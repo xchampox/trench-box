@@ -1,0 +1,206 @@
+export type Side = "south" | "north";
+
+export interface Point2D {
+  x: number;
+  y: number;
+}
+
+export interface BoardConfig {
+  width: number;
+  height: number;
+}
+
+export interface DeploymentZone {
+  id: string;
+  side: Side;
+  label: string;
+  points: Point2D[];
+}
+
+export type ScenarioMarkerKind = "objective" | "interactable" | "relic";
+
+export interface ScenarioMarker {
+  id: string;
+  label: string;
+  kind: ScenarioMarkerKind;
+  x: number;
+  y: number;
+  z: number;
+  controlledBy: "neutral" | Side;
+  carriedByUnitId?: string | null;
+}
+
+export interface TerrainPiece {
+  id: string;
+  label: string;
+  presetId: string;
+  floorZ: number;
+  blockingZ: number;
+  tags: string[];
+  locked: boolean;
+  points: Point2D[];
+}
+
+export type BaseShape =
+  | { kind: "round"; mm: number }
+  | { kind: "oval"; widthMm: number; lengthMm: number };
+
+export interface UnitAura {
+  radiusInches: number;
+  label: string;
+}
+
+export interface UnitProfile {
+  id: string;
+  code: string;
+  name: string;
+  unitType: string;
+  side: Side;
+  base: BaseShape;
+  silhouetteHeight: number;
+  move: number;
+  fly: boolean;
+  keywords: string[];
+  auras: UnitAura[];
+  rangedDice?: number | null;
+  meleeDice?: number | null;
+  armour?: number;
+  equipment?: string[];
+  abilities?: string[];
+  ducats?: number;
+  glory?: number;
+}
+
+export interface UnitState {
+  x: number;
+  y: number;
+  z: number;
+  rot: number;
+  markers: Record<string, number>;
+  flags: string[];
+  notes?: string;
+}
+
+export interface RollLogEntry {
+  id: string;
+  timestamp: number;
+  label: string;
+  diceCount: number;
+  keepCount: number;
+  keepMode: "highest" | "lowest";
+  flatModifier: number;
+  rolled: number[];
+  kept: number[];
+  total: number;
+  outcome: string;
+}
+
+export interface RosterSide {
+  name: string;
+  faction?: string;
+  profiles: UnitProfile[];
+}
+
+export interface MatchState {
+  schemaVersion: 1;
+  rulesetId: string;
+  board: BoardConfig;
+  turn: number;
+  maxTurns: number;
+  vp: { south: number; north: number };
+  deedsVp: { south: number; north: number };
+  sidePools: { south: Record<string, number>; north: Record<string, number> };
+  deploymentZones: DeploymentZone[];
+  terrain: TerrainPiece[];
+  scenarioMarkers: ScenarioMarker[];
+  rosters: {
+    south: RosterSide;
+    north: RosterSide;
+  };
+  units: Record<string, UnitState>;
+  rollLog: RollLogEntry[];
+  note: string;
+}
+
+/* ============================================================================
+ * Swappable Ruleset Interfaces (never hardcoded in engine logic)
+ * ========================================================================== */
+
+export interface BoardSizePreset {
+  id: string;
+  label: string;
+  width: number;
+  height: number;
+  isDefault?: boolean;
+}
+
+export interface BaseCatalogEntry {
+  id: string;
+  label: string;
+  base: BaseShape;
+  silhouetteHeight: number;
+}
+
+export interface MarkerTypeDef {
+  id: string;
+  label: string;
+  color: string;
+  max: number;
+}
+
+export interface StatusFlagDef {
+  id: string;
+  label: string;
+  halvesHeight?: boolean;
+}
+
+export interface TerrainPresetDef {
+  id: string;
+  label: string;
+  floorZ: number;
+  blockingZ: number;
+  tags: string[];
+}
+
+export interface DiceRulesConfig {
+  successTarget: number;
+  critTarget: number;
+  armourCap: number;
+  injuryBrackets: {
+    noEffectMax: number;
+    minorMax: number;
+    downMax: number;
+  };
+}
+
+export interface RulesetConstants {
+  id: string;
+  label: string;
+  boardSizes: BoardSizePreset[];
+  baseCatalog: BaseCatalogEntry[];
+  markerTypes: MarkerTypeDef[];
+  statusFlags: StatusFlagDef[];
+  terrainPresets: TerrainPresetDef[];
+  dice: DiceRulesConfig;
+}
+
+/* ============================================================================
+ * Transient UI / Viewport State
+ * ========================================================================== */
+
+export type EntityKind = "unit" | "terrain" | "marker" | "dz";
+
+export interface SelectedEntity {
+  kind: EntityKind;
+  id: string;
+}
+
+export type EntitySelection = SelectedEntity | null;
+
+export type AuraDisplayMode = "all" | "selected" | "off";
+
+export type TerrainFootprintShape =
+  | "box_6x6"
+  | "l_ruin_8x5"
+  | "strip_8x2_5"
+  | "crater_4";

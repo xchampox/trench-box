@@ -1,0 +1,132 @@
+{
+  "id": "v1_0",
+  "label": "Trench Crusade v1.0",
+  "boardSizes": [
+    {
+      "id": "standard_48",
+      "label": "Standard (48\" × 48\")",
+      "width": 48,
+      "height": 48,
+      "isDefault": true
+    },
+    {
+      "id": "skirmish_36",
+      "label": "Skirmish (36\" × 36\")",
+      "width": 36,
+      "height": 36,
+      "isDefault": false
+    }
+  ],
+  "baseCatalog": [
+    {
+      "id": "round_25",
+      "label": "25mm Round",
+      "base": { "kind": "round", "mm": 25 },
+      "silhouetteHeight": 1.5
+    },
+    {
+      "id": "round_32",
+      "label": "32mm Round",
+      "base": { "kind": "round", "mm": 32 },
+      "silhouetteHeight": 1.5
+    },
+    {
+      "id": "round_40",
+      "label": "40mm Round",
+      "base": { "kind": "round", "mm": 40 },
+      "silhouetteHeight": 2.0
+    },
+    {
+      "id": "round_50",
+      "label": "50mm Round",
+      "base": { "kind": "round", "mm": 50 },
+      "silhouetteHeight": 2.5
+    },
+    {
+      "id": "round_60",
+      "label": "60mm Round",
+      "base": { "kind": "round", "mm": 60 },
+      "silhouetteHeight": 3.0
+    },
+    {
+      "id": "oval_30x60",
+      "label": "30×60mm Oval",
+      "base": { "kind": "oval", "widthMm": 30, "lengthMm": 60 },
+      "silhouetteHeight": 1.75
+    }
+  ],
+  "markerTypes": [
+    { "id": "blood", "label": "Blood", "color": "#c93b3b", "max": 6 },
+    { "id": "sin", "label": "Sin", "color": "#9b4dca", "max": 6 },
+    { "id": "blessing", "label": "Blessing", "color": "#d4a843", "max": 6 },
+    { "id": "infection", "label": "Infection", "color": "#5ea342", "max": 6 }
+  ],
+  "statusFlags": [
+    { "id": "down", "label": "Down", "halvesHeight": true },
+    { "id": "activated", "label": "Activated", "halvesHeight": false },
+    { "id": "tough_spent", "label": "Tough Spent", "halvesHeight": false },
+    { "id": "shaken", "label": "Shaken", "halvesHeight": false },
+    { "id": "ooa", "label": "Out of Action", "halvesHeight": false }
+  ],
+  "terrainPresets": [
+    {
+      "id": "ruin",
+      "label": "Ruin",
+      "floorZ": 3,
+      "blockingZ": 3,
+      "tags": ["cover", "blocking", "climbable", "elevated"]
+    },
+    {
+      "id": "blocker",
+      "label": "Solid Blocker",
+      "floorZ": 4,
+      "blockingZ": 4,
+      "tags": ["cover", "blocking", "impassable", "elevated"]
+    },
+    {
+      "id": "low_wall",
+      "label": "Low Wall",
+      "floorZ": 0,
+      "blockingZ": 1,
+      "tags": ["cover", "blocking"]
+    },
+    {
+      "id": "hill",
+      "label": "Hill",
+      "floorZ": 3,
+      "blockingZ": 3,
+      "tags": ["blocking", "climbable", "elevated"]
+    },
+    {
+      "id": "trench",
+      "label": "Trench",
+      "floorZ": -2,
+      "blockingZ": 0,
+      "tags": ["cover", "trench"]
+    },
+    {
+      "id": "difficult",
+      "label": "Difficult Ground",
+      "floorZ": 0,
+      "blockingZ": 0,
+      "tags": ["difficult", "cover"]
+    },
+    {
+      "id": "dangerous",
+      "label": "Dangerous Ground",
+      "floorZ": 0,
+      "blockingZ": 0,
+      "tags": ["dangerous", "difficult"]
+    }
+  ],
+  "dice": {
+    "successTarget": 7,
+    "critTarget": 12,
+    "armourCap": -3,
+    "injuryBrackets": {
+      "noEffectMax": 1,
+      "minorMax": 6,
+      "downMax": 8
+    }
+  }
+}

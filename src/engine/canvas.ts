@@ -1,0 +1,1728 @@
+import {
+  distance2D,
+  distanceToPolygonEdges,
+  formatBaseLabel,
+  getBaseRadiiInches,
+  getEffectiveSilhouetteHeight,
+  pointInBase,
+  pointInPolygon,
+  polygonCentroid,
+} from "./geometry";
+import type { EngineStore } from "./state";
+import type {
+  BaseShape,
+  DeploymentZone,
+  EntitySelection,
+  Point2D,
+  ScenarioMarker,
+  TerrainPiece,
+  UnitProfile,
+  UnitState,
+} from "./types";
+
+export interface ViewportTelemetry {
+  cursorWorld: Point2D | null;
+  inBounds: boolean;
+  zoomPercent: number;
+}
+
+type DragState =
+  | {
+      kind: "pan";
+      startScreenX: number;
+      startScreenY: number;
+      startOffsetX: number;
+      startOffsetY: number;
+    }
+  | {
+      kind: "unit";
+      unitId: string;
+      grabOffsetWorld: Point2D;
+      startUnitPos: Point2D;
+      startRot: number;
+      moved: boolean;
+    }
+  | {
+      kind: "marker";
+      markerId: string;
+      grabOffsetWorld: Point2D;
+      moved: boolean;
+    }
+  | {
+      kind: "terrain";
+      terrainId: string;
+      lastWorld: Point2D;
+      moved: boolean;
+    }
+  | {
+      kind: "dz";
+      dzId: string;
+      lastWorld: Point2D;
+      moved: boolean;
+    }
+  | {
+      kind: "vertex";
+      entityKind: "terrain" | "dz";
+      entityId: string;
+      vertexIndex: number;
+      moved: boolean;
+    };
+
+const BASE_PX_PER_INCH = 18;
+const MIN_PX_PER_INCH = 5;
+const MAX_PX_PER_INCH = 140;
+const VERTEX_HANDLE_RADIUS_PX = 6;
+const VERTEX_HIT_RADIUS_PX = 10;
+
+export class BattlefieldCanvas {
+  private container: HTMLElement;
+  private canvas: HTMLCanvasElement;
+  private ctx: CanvasRenderingContext2D;
+  private tooltipEl: HTMLDivElement;
+  private store: EngineStore;
+  private onTelemetry?: (telemetry: ViewportTelemetry) => void;
+
+  private cssWidth = 800;
+  private cssHeight = 600;
+  private dpr = 1;
+
+  // Viewport transform:
+  // sx = offsetX + wx * pxPerInch
+  // sy = offsetY + (board.height - wy) * pxPerInch
+  private pxPerInch = BASE_PX_PER_INCH;
+  private offsetX = 60;
+  private offsetY = 60;
+  private lastBoardKey = "";
+
+  // Interaction state
+  private dragState: DragState | null = null;
+  private hovered: EntitySelection = null;
+  private hoveredVertex: {
+    entityKind: "terrain" | "dz";
+    entityId: string;
+    vertexIndex: number;
+  } | null = null;
+  private lastCursorScreen: Point2D | null = null;
+  private lastCursorWorld: Point2D | null = null;
+  private isSpacePressed = false;
+  private rafPending = false;
+  private resizeObserver: ResizeObserver;
+
+  constructor(
+    container: HTMLElement,
+    store: EngineStore,
+    onTelemetry?: (telemetry: ViewportTelemetry) => void
+  ) {
+    this.container = container;
+    this.store = store;
+    this.onTelemetry = onTelemetry;
+
+    this.canvas = document.createElement("canvas");
+    this.canvas.className = "battlefield-canvas";
+    this.container.appendChild(this.canvas);
+
+    const ctx = this.canvas.getContext("2d");
+    if (!ctx) {
+      throw new Error("2D canvas context unavailable");
+    }
+    this.ctx = ctx;
+
+    this.tooltipEl = document.createElement("div");
+    this.tooltipEl.className = "canvas-tooltip hidden";
+    this.container.appendChild(this.tooltipEl);
+
+    const board = this.store.getState().board;
+    this.lastBoardKey = `${board.width}x${board.height}`;
+
+    this.resizeObserver = new ResizeObserver(() => {
+      const wasInitial = this.cssWidth === 800 && this.cssHeight === 600;
+      this.syncCanvasSize();
+      if (wasInitial) {
+        this.fitBoard();
+      } else {
+        this.requestRender();
+      }
+    });
+    this.resizeObserver.observe(this.container);
+
+    this.bindEvents();
+    this.syncCanvasSize();
+    this.fitBoard();
+
+    this.store.subscribe(() => {
+      const b = this.store.getState().board;
+      const key = `${b.width}x${b.height}`;
+      if (key !== this.lastBoardKey) {
+        this.lastBoardKey = key;
+        this.fitBoard();
+      } else {
+        this.requestRender();
+      }
+    });
+  }
+
+  /* ==========================================================================
+   * Coordinate Transforms (Y-Flipped: y=0 South at BOTTOM, y=H North at TOP)
+   * ======================================================================== */
+
+  worldToScreen(wx: number, wy: number): Point2D {
+    const boardHeight = this.store.getState().board.height;
+    return {
+      x: this.offsetX + wx * this.pxPerInch,
+      y: this.offsetY + (boardHeight - wy) * this.pxPerInch,
+    };
+  }
+
+  screenToWorld(sx: number, sy: number): Point2D {
+    const boardHeight = this.store.getState().board.height;
+    return {
+      x: (sx - this.offsetX) / this.pxPerInch,
+      y: boardHeight - (sy - this.offsetY) / this.pxPerInch,
+    };
+  }
+
+  fitBoard(): void {
+    const { width, height } = this.store.getState().board;
+    const padding = 58;
+    const availW = Math.max(120, this.cssWidth - padding * 2);
+    const availH = Math.max(120, this.cssHeight - padding * 2);
+
+    this.pxPerInch = Math.max(
+      MIN_PX_PER_INCH,
+      Math.min(MAX_PX_PER_INCH, Math.min(availW / width, availH / height))
+    );
+
+    const boardPxW = width * this.pxPerInch;
+    const boardPxH = height * this.pxPerInch;
+    this.offsetX = (this.cssWidth - boardPxW) / 2;
+    this.offsetY = (this.cssHeight - boardPxH) / 2;
+
+    this.emitTelemetry();
+    this.requestRender();
+  }
+
+  getZoomPercent(): number {
+    return Math.round((this.pxPerInch / BASE_PX_PER_INCH) * 100);
+  }
+
+  /**
+   * Rotates the currently selected entity (or hovered entity if nothing is selected)
+   * by `deltaDeg` clockwise.
+   */
+  rotateActiveOrHovered(deltaDeg: number): boolean {
+    const target = this.store.getSelection() ?? this.hovered;
+    if (!target) return false;
+
+    if (target.kind === "unit") {
+      this.store.rotateUnit(target.id, deltaDeg);
+      this.updateTooltip();
+      return true;
+    }
+    if (target.kind === "terrain") {
+      const piece = this.store
+        .getState()
+        .terrain.find((t) => t.id === target.id);
+      if (piece && !piece.locked) {
+        this.store.rotateTerrain(target.id, deltaDeg);
+        this.updateTooltip();
+        return true;
+      }
+    }
+    return false;
+  }
+
+  setSpacePressed(pressed: boolean): void {
+    if (this.isSpacePressed === pressed) return;
+    this.isSpacePressed = pressed;
+    this.updateCursorStyle();
+  }
+
+  /* ==========================================================================
+   * Sizing & Event Wiring
+   * ======================================================================== */
+
+  private syncCanvasSize(): void {
+    const rect = this.container.getBoundingClientRect();
+    this.cssWidth = Math.max(1, Math.floor(rect.width));
+    this.cssHeight = Math.max(1, Math.floor(rect.height));
+    this.dpr = window.devicePixelRatio || 1;
+
+    this.canvas.width = Math.floor(this.cssWidth * this.dpr);
+    this.canvas.height = Math.floor(this.cssHeight * this.dpr);
+    this.canvas.style.width = `${this.cssWidth}px`;
+    this.canvas.style.height = `${this.cssHeight}px`;
+  }
+
+  private bindEvents(): void {
+    this.canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+
+    this.canvas.addEventListener(
+      "wheel",
+      (e) => {
+        e.preventDefault();
+        const rect = this.canvas.getBoundingClientRect();
+        const sx = e.clientX - rect.left;
+        const sy = e.clientY - rect.top;
+
+        const worldBefore = this.screenToWorld(sx, sy);
+        const zoomFactor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
+        const nextScale = Math.max(
+          MIN_PX_PER_INCH,
+          Math.min(MAX_PX_PER_INCH, this.pxPerInch * zoomFactor)
+        );
+
+        const boardHeight = this.store.getState().board.height;
+        this.pxPerInch = nextScale;
+        this.offsetX = sx - worldBefore.x * this.pxPerInch;
+        this.offsetY = sy - (boardHeight - worldBefore.y) * this.pxPerInch;
+
+        this.lastCursorScreen = { x: sx, y: sy };
+        this.lastCursorWorld = this.screenToWorld(sx, sy);
+        this.emitTelemetry();
+        this.updateTooltip();
+        this.requestRender();
+      },
+      { passive: false }
+    );
+
+    this.canvas.addEventListener("pointerdown", (e) => this.onPointerDown(e));
+    this.canvas.addEventListener("pointermove", (e) => this.onPointerMove(e));
+    this.canvas.addEventListener("pointerup", (e) => this.onPointerUp(e));
+    this.canvas.addEventListener("pointercancel", (e) => this.onPointerUp(e));
+    this.canvas.addEventListener("pointerleave", () => {
+      if (!this.dragState) {
+        this.lastCursorWorld = null;
+        this.lastCursorScreen = null;
+        this.hovered = null;
+        this.hoveredVertex = null;
+        this.hideTooltip();
+        this.emitTelemetry();
+        this.requestRender();
+      }
+    });
+  }
+
+  private onPointerDown(e: PointerEvent): void {
+    const rect = this.canvas.getBoundingClientRect();
+    const sx = e.clientX - rect.left;
+    const sy = e.clientY - rect.top;
+    const world = this.screenToWorld(sx, sy);
+
+    this.lastCursorScreen = { x: sx, y: sy };
+    this.lastCursorWorld = world;
+
+    // Right-drag, Middle-drag, or Space + Left-drag -> Camera Pan
+    if (
+      e.button === 2 ||
+      e.button === 1 ||
+      (e.button === 0 && this.isSpacePressed)
+    ) {
+      e.preventDefault();
+      this.canvas.setPointerCapture(e.pointerId);
+      this.dragState = {
+        kind: "pan",
+        startScreenX: sx,
+        startScreenY: sy,
+        startOffsetX: this.offsetX,
+        startOffsetY: this.offsetY,
+      };
+      this.hideTooltip();
+      this.updateCursorStyle();
+      return;
+    }
+
+    if (e.button !== 0) return;
+
+    // 1. Check vertex handle hit on currently selected editable polygon
+    const vertexHit = this.hitTestSelectedPolygonVertex(sx, sy);
+    if (vertexHit) {
+      this.canvas.setPointerCapture(e.pointerId);
+      this.store.beginGesture();
+      this.dragState = {
+        kind: "vertex",
+        entityKind: vertexHit.entityKind,
+        entityId: vertexHit.entityId,
+        vertexIndex: vertexHit.vertexIndex,
+        moved: false,
+      };
+      this.hideTooltip();
+      this.updateCursorStyle();
+      return;
+    }
+
+    // 2. Hit-test entities in priority order: Unit -> Marker -> Terrain -> DZ border
+    const hit = this.hitTestEntity(world, sx, sy);
+    if (!hit) {
+      this.store.selectEntity(null);
+      this.updateCursorStyle();
+      this.requestRender();
+      return;
+    }
+
+    this.store.selectEntity(hit);
+
+    if (hit.kind === "unit") {
+      const u = this.store.getState().units[hit.id];
+      if (u) {
+        this.canvas.setPointerCapture(e.pointerId);
+        this.store.beginGesture();
+        this.dragState = {
+          kind: "unit",
+          unitId: hit.id,
+          grabOffsetWorld: { x: u.x - world.x, y: u.y - world.y },
+          startUnitPos: { x: u.x, y: u.y },
+          startRot: u.rot,
+          moved: false,
+        };
+        this.hideTooltip();
+      }
+    } else if (hit.kind === "marker") {
+      const m = this.store
+        .getState()
+        .scenarioMarkers.find((item) => item.id === hit.id);
+      if (m) {
+        this.canvas.setPointerCapture(e.pointerId);
+        this.store.beginGesture();
+        this.dragState = {
+          kind: "marker",
+          markerId: hit.id,
+          grabOffsetWorld: { x: m.x - world.x, y: m.y - world.y },
+          moved: false,
+        };
+        this.hideTooltip();
+      }
+    } else if (hit.kind === "terrain") {
+      const piece = this.store
+        .getState()
+        .terrain.find((item) => item.id === hit.id);
+      if (piece && !piece.locked) {
+        this.canvas.setPointerCapture(e.pointerId);
+        this.store.beginGesture();
+        this.dragState = {
+          kind: "terrain",
+          terrainId: hit.id,
+          lastWorld: world,
+          moved: false,
+        };
+        this.hideTooltip();
+      }
+    } else if (hit.kind === "dz") {
+      this.canvas.setPointerCapture(e.pointerId);
+      this.store.beginGesture();
+      this.dragState = {
+        kind: "dz",
+        dzId: hit.id,
+        lastWorld: world,
+        moved: false,
+      };
+      this.hideTooltip();
+    }
+
+    this.updateCursorStyle();
+    this.requestRender();
+  }
+
+  private onPointerMove(e: PointerEvent): void {
+    const rect = this.canvas.getBoundingClientRect();
+    const sx = e.clientX - rect.left;
+    const sy = e.clientY - rect.top;
+    const world = this.screenToWorld(sx, sy);
+
+    this.lastCursorScreen = { x: sx, y: sy };
+    this.lastCursorWorld = world;
+    this.emitTelemetry();
+
+    if (this.dragState) {
+      if (this.dragState.kind === "pan") {
+        this.offsetX =
+          this.dragState.startOffsetX + (sx - this.dragState.startScreenX);
+        this.offsetY =
+          this.dragState.startOffsetY + (sy - this.dragState.startScreenY);
+        this.lastCursorWorld = this.screenToWorld(sx, sy);
+        this.emitTelemetry();
+        this.requestRender();
+        return;
+      }
+
+      if (this.dragState.kind === "unit") {
+        const nextX = world.x + this.dragState.grabOffsetWorld.x;
+        const nextY = world.y + this.dragState.grabOffsetWorld.y;
+        this.dragState.moved = true;
+        this.store.moveUnit(this.dragState.unitId, nextX, nextY, {
+          commit: false,
+        });
+        return;
+      }
+
+      if (this.dragState.kind === "marker") {
+        const nextX = world.x + this.dragState.grabOffsetWorld.x;
+        const nextY = world.y + this.dragState.grabOffsetWorld.y;
+        this.dragState.moved = true;
+        this.store.moveScenarioMarker(this.dragState.markerId, nextX, nextY, {
+          commit: false,
+        });
+        return;
+      }
+
+      if (this.dragState.kind === "terrain") {
+        const dx = world.x - this.dragState.lastWorld.x;
+        const dy = world.y - this.dragState.lastWorld.y;
+        this.dragState.lastWorld = world;
+        this.dragState.moved = true;
+        this.store.moveTerrain(this.dragState.terrainId, dx, dy, {
+          commit: false,
+        });
+        return;
+      }
+
+      if (this.dragState.kind === "dz") {
+        const dx = world.x - this.dragState.lastWorld.x;
+        const dy = world.y - this.dragState.lastWorld.y;
+        this.dragState.lastWorld = world;
+        this.dragState.moved = true;
+        this.store.moveDeploymentZone(this.dragState.dzId, dx, dy, {
+          commit: false,
+        });
+        return;
+      }
+
+      if (this.dragState.kind === "vertex") {
+        this.dragState.moved = true;
+        if (this.dragState.entityKind === "terrain") {
+          this.store.moveTerrainVertex(
+            this.dragState.entityId,
+            this.dragState.vertexIndex,
+            world.x,
+            world.y,
+            { commit: false }
+          );
+        } else {
+          this.store.moveDeploymentZoneVertex(
+            this.dragState.entityId,
+            this.dragState.vertexIndex,
+            world.x,
+            world.y,
+            { commit: false }
+          );
+        }
+        return;
+      }
+    }
+
+    // Idle hover inspection
+    const prevHovered = this.hovered;
+    const prevVertex = this.hoveredVertex;
+
+    this.hoveredVertex = this.hitTestSelectedPolygonVertex(sx, sy);
+    this.hovered = this.hoveredVertex
+      ? this.store.getSelection()
+      : this.hitTestEntity(world, sx, sy);
+
+    this.updateCursorStyle();
+    this.updateTooltip();
+
+    if (
+      prevHovered?.kind !== this.hovered?.kind ||
+      prevHovered?.id !== this.hovered?.id ||
+      prevVertex?.vertexIndex !== this.hoveredVertex?.vertexIndex
+    ) {
+      this.requestRender();
+    }
+  }
+
+  private onPointerUp(e: PointerEvent): void {
+    if (!this.dragState) return;
+    if (this.canvas.hasPointerCapture(e.pointerId)) {
+      this.canvas.releasePointerCapture(e.pointerId);
+    }
+
+    if (this.dragState.kind !== "pan") {
+      this.store.commitGesture();
+    }
+
+    this.dragState = null;
+    this.updateCursorStyle();
+    this.updateTooltip();
+    this.requestRender();
+  }
+
+  /* ==========================================================================
+   * Hit-Testing
+   * ======================================================================== */
+
+  private hitTestSelectedPolygonVertex(
+    sx: number,
+    sy: number
+  ): {
+    entityKind: "terrain" | "dz";
+    entityId: string;
+    vertexIndex: number;
+  } | null {
+    const sel = this.store.getSelection();
+    if (!sel) return null;
+
+    if (sel.kind === "terrain") {
+      const piece = this.store
+        .getState()
+        .terrain.find((t) => t.id === sel.id);
+      if (!piece || piece.locked) return null;
+      for (let i = 0; i < piece.points.length; i++) {
+        const sp = this.worldToScreen(piece.points[i].x, piece.points[i].y);
+        if (Math.hypot(sx - sp.x, sy - sp.y) <= VERTEX_HIT_RADIUS_PX) {
+          return { entityKind: "terrain", entityId: piece.id, vertexIndex: i };
+        }
+      }
+    } else if (sel.kind === "dz") {
+      const dz = this.store
+        .getState()
+        .deploymentZones.find((d) => d.id === sel.id);
+      if (!dz) return null;
+      for (let i = 0; i < dz.points.length; i++) {
+        const sp = this.worldToScreen(dz.points[i].x, dz.points[i].y);
+        if (Math.hypot(sx - sp.x, sy - sp.y) <= VERTEX_HIT_RADIUS_PX) {
+          return { entityKind: "dz", entityId: dz.id, vertexIndex: i };
+        }
+      }
+    }
+    return null;
+  }
+
+  private hitTestEntity(
+    world: Point2D,
+    sx: number,
+    sy: number
+  ): EntitySelection {
+    const state = this.store.getState();
+
+    // 1. Units (reverse draw order so top-most unit wins)
+    const allUnits = [
+      ...state.rosters.south.profiles,
+      ...state.rosters.north.profiles,
+    ];
+    for (let i = allUnits.length - 1; i >= 0; i--) {
+      const profile = allUnits[i];
+      const uState = state.units[profile.id];
+      if (!uState) continue;
+      if (
+        pointInBase(
+          world,
+          { x: uState.x, y: uState.y },
+          uState.rot,
+          profile.base
+        )
+      ) {
+        return { kind: "unit", id: profile.id };
+      }
+    }
+
+    // 2. Scenario Markers
+    const markerHitRadiusWorld = Math.max(0.75, 12 / this.pxPerInch);
+    for (let i = state.scenarioMarkers.length - 1; i >= 0; i--) {
+      const marker = state.scenarioMarkers[i];
+      if (distance2D(world, { x: marker.x, y: marker.y }) <= markerHitRadiusWorld) {
+        return { kind: "marker", id: marker.id };
+      }
+    }
+
+    // 3. Terrain Pieces (reverse draw order)
+    for (let i = state.terrain.length - 1; i >= 0; i--) {
+      const piece = state.terrain[i];
+      if (pointInPolygon(world, piece.points)) {
+        return { kind: "terrain", id: piece.id };
+      }
+    }
+
+    // 4. Deployment Zones (hit border within 9px or label badge so interior open ground stays clickable)
+    const edgeThresholdWorld = 9 / this.pxPerInch;
+    for (let i = state.deploymentZones.length - 1; i >= 0; i--) {
+      const dz = state.deploymentZones[i];
+      if (distanceToPolygonEdges(world, dz.points) <= edgeThresholdWorld) {
+        return { kind: "dz", id: dz.id };
+      }
+      const c = polygonCentroid(dz.points);
+      const sc = this.worldToScreen(c.x, c.y);
+      if (Math.abs(sx - sc.x) <= 72 && Math.abs(sy - sc.y) <= 15) {
+        return { kind: "dz", id: dz.id };
+      }
+    }
+
+    return null;
+  }
+
+  private updateCursorStyle(): void {
+    if (this.dragState?.kind === "pan") {
+      this.canvas.style.cursor = "grabbing";
+      return;
+    }
+    if (this.isSpacePressed) {
+      this.canvas.style.cursor = "grab";
+      return;
+    }
+    if (this.dragState) {
+      this.canvas.style.cursor = "grabbing";
+      return;
+    }
+    if (this.hoveredVertex) {
+      this.canvas.style.cursor = "crosshair";
+      return;
+    }
+    if (this.hovered) {
+      if (this.hovered.kind === "terrain") {
+        const piece = this.store
+          .getState()
+          .terrain.find((t) => t.id === this.hovered?.id);
+        this.canvas.style.cursor = piece?.locked ? "pointer" : "move";
+        return;
+      }
+      this.canvas.style.cursor = "move";
+      return;
+    }
+    this.canvas.style.cursor = "default";
+  }
+
+  private emitTelemetry(): void {
+    if (!this.onTelemetry) return;
+    const board = this.store.getState().board;
+    const w = this.lastCursorWorld;
+    const inBounds = Boolean(
+      w && w.x >= 0 && w.x <= board.width && w.y >= 0 && w.y <= board.height
+    );
+    this.onTelemetry({
+      cursorWorld: w,
+      inBounds,
+      zoomPercent: this.getZoomPercent(),
+    });
+  }
+
+  /* ==========================================================================
+   * Hover Tooltip
+   * ======================================================================== */
+
+  private hideTooltip(): void {
+    this.tooltipEl.classList.add("hidden");
+  }
+
+  private updateTooltip(): void {
+    if (this.dragState || !this.hovered || !this.lastCursorScreen) {
+      this.hideTooltip();
+      return;
+    }
+
+    const state = this.store.getState();
+    const ruleset = this.store.getRuleset();
+    let html = "";
+
+    if (this.hovered.kind === "unit") {
+      const profile = this.store.findUnitProfile(this.hovered.id);
+      const uState = state.units[this.hovered.id];
+      if (!profile || !uState) {
+        this.hideTooltip();
+        return;
+      }
+      const effHeight = getEffectiveSilhouetteHeight(
+        profile,
+        uState,
+        ruleset.statusFlags
+      );
+      const sideBadge =
+        profile.side === "south"
+          ? `<span class="tt-pill tt-south">SOUTH</span>`
+          : `<span class="tt-pill tt-north">NORTH</span>`;
+      const auraSummary =
+        profile.auras.length > 0
+          ? `<div class="tt-row">Auras: <strong>${profile.auras
+              .map((a) => `${a.radiusInches}"`)
+              .join(", ")}</strong> (base-edge)</div>`
+          : "";
+
+      html = `
+        <div class="tt-head">
+          <strong>[${escapeHtml(profile.code)}] ${escapeHtml(profile.name)}</strong>
+          ${sideBadge}
+        </div>
+        <div class="tt-row">Base: <strong>${escapeHtml(formatBaseLabel(profile.base))}</strong> • Silhouette: <strong>${effHeight}"</strong></div>
+        <div class="tt-row">Move: <strong>${profile.move}"${profile.fly ? " (FLY)" : ""}</strong> • Z: <strong>${formatSignedInches(uState.z)}</strong> • Facing: <strong>${Math.round(uState.rot)}°</strong></div>
+        ${auraSummary}
+      `;
+    } else if (this.hovered.kind === "terrain") {
+      const piece = state.terrain.find((t) => t.id === this.hovered?.id);
+      if (!piece) {
+        this.hideTooltip();
+        return;
+      }
+      const lockBadge = piece.locked
+        ? `<span class="tt-pill tt-locked">LOCKED</span>`
+        : `<span class="tt-pill">UNLOCKED</span>`;
+      const tagsText =
+        piece.tags.length > 0 ? piece.tags.join(", ") : "none";
+      html = `
+        <div class="tt-head">
+          <strong>${escapeHtml(piece.label)}</strong>
+          ${lockBadge}
+        </div>
+        <div class="tt-row">Floor Z: <strong>${formatSignedInches(piece.floorZ)}</strong> • Blocking Z: <strong>${formatSignedInches(piece.blockingZ)}</strong></div>
+        <div class="tt-row tt-muted">Tags: ${escapeHtml(tagsText)}</div>
+      `;
+    } else if (this.hovered.kind === "marker") {
+      const marker = state.scenarioMarkers.find(
+        (m) => m.id === this.hovered?.id
+      );
+      if (!marker) {
+        this.hideTooltip();
+        return;
+      }
+      html = `
+        <div class="tt-head">
+          <strong>${escapeHtml(marker.label)}</strong>
+          <span class="tt-pill">${escapeHtml(marker.kind.toUpperCase())}</span>
+        </div>
+        <div class="tt-row">Pos: <strong>(${marker.x.toFixed(1)}", ${marker.y.toFixed(1)}")</strong> • Z: <strong>${formatSignedInches(marker.z)}</strong></div>
+      `;
+    } else if (this.hovered.kind === "dz") {
+      const dz = state.deploymentZones.find((d) => d.id === this.hovered?.id);
+      if (!dz) {
+        this.hideTooltip();
+        return;
+      }
+      html = `
+        <div class="tt-head">
+          <strong>${escapeHtml(dz.label)}</strong>
+          <span class="tt-pill ${dz.side === "south" ? "tt-south" : "tt-north"}">${dz.side.toUpperCase()}</span>
+        </div>
+        <div class="tt-row tt-muted">Click to select & drag corner vertices to reshape</div>
+      `;
+    }
+
+    this.tooltipEl.innerHTML = html;
+    this.tooltipEl.classList.remove("hidden");
+
+    const pad = 14;
+    const tipRect = this.tooltipEl.getBoundingClientRect();
+    let left = this.lastCursorScreen.x + 16;
+    let top = this.lastCursorScreen.y + 16;
+
+    if (left + tipRect.width + pad > this.cssWidth) {
+      left = Math.max(pad, this.lastCursorScreen.x - tipRect.width - 16);
+    }
+    if (top + tipRect.height + pad > this.cssHeight) {
+      top = Math.max(pad, this.lastCursorScreen.y - tipRect.height - 16);
+    }
+
+    this.tooltipEl.style.left = `${left}px`;
+    this.tooltipEl.style.top = `${top}px`;
+  }
+
+  /* ==========================================================================
+   * Render Pipeline
+   * ======================================================================== */
+
+  requestRender(): void {
+    if (this.rafPending) return;
+    this.rafPending = true;
+    window.requestAnimationFrame(() => {
+      this.rafPending = false;
+      this.render();
+    });
+  }
+
+  private render(): void {
+    const ctx = this.ctx;
+    const state = this.store.getState();
+    const selection = this.store.getSelection();
+
+    ctx.save();
+    ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+
+    // 1. Background table void
+    ctx.fillStyle = "#0b0d10";
+    ctx.fillRect(0, 0, this.cssWidth, this.cssHeight);
+
+    // 2. Board surface, 1"/6" grid, and 4-edge coordinate labels
+    this.drawBoardAndGrid(ctx, state.board.width, state.board.height);
+
+    // 3. Deployment Zones
+    for (const dz of state.deploymentZones) {
+      const isSelected = selection?.kind === "dz" && selection.id === dz.id;
+      const isHovered =
+        this.hovered?.kind === "dz" && this.hovered.id === dz.id;
+      this.drawDeploymentZone(ctx, dz, isSelected, isHovered);
+    }
+
+    // 4. Terrain Polygons
+    for (const piece of state.terrain) {
+      const isSelected =
+        selection?.kind === "terrain" && selection.id === piece.id;
+      const isHovered =
+        this.hovered?.kind === "terrain" && this.hovered.id === piece.id;
+      this.drawTerrainPiece(ctx, piece, isSelected, isHovered);
+    }
+
+    // 5. Dynamic Base-Edge Aura Rings (beneath tokens for clean readability)
+    this.drawDynamicAuras(ctx);
+
+    // 6. Scenario Markers
+    for (const marker of state.scenarioMarkers) {
+      const isSelected =
+        selection?.kind === "marker" && selection.id === marker.id;
+      const isHovered =
+        this.hovered?.kind === "marker" && this.hovered.id === marker.id;
+      this.drawScenarioMarker(ctx, marker, isSelected, isHovered);
+    }
+
+    // 7. Active Token Drag Ghost & Live Drag Ruler (behind live token)
+    let activeDragUnitInfo: {
+      profile: UnitProfile;
+      currentState: UnitState;
+      startPos: Point2D;
+      startRot: number;
+    } | null = null;
+
+    if (this.dragState?.kind === "unit") {
+      const profile = this.store.findUnitProfile(this.dragState.unitId);
+      const uState = state.units[this.dragState.unitId];
+      if (profile && uState) {
+        activeDragUnitInfo = {
+          profile,
+          currentState: uState,
+          startPos: this.dragState.startUnitPos,
+          startRot: this.dragState.startRot,
+        };
+        this.drawDragGhostAndLine(
+          ctx,
+          profile,
+          this.dragState.startUnitPos,
+          this.dragState.startRot,
+          { x: uState.x, y: uState.y }
+        );
+      }
+    }
+
+    // 8. Unit Tokens
+    const allUnits = [
+      ...state.rosters.south.profiles,
+      ...state.rosters.north.profiles,
+    ];
+    for (const profile of allUnits) {
+      const uState = state.units[profile.id];
+      if (!uState) continue;
+      const isSelected =
+        selection?.kind === "unit" && selection.id === profile.id;
+      const isHovered =
+        this.hovered?.kind === "unit" && this.hovered.id === profile.id;
+      this.drawUnitToken(ctx, profile, uState, isSelected, isHovered);
+    }
+
+    // 9. Live Drag Ruler Distance Pill (on top of tokens so never obscured)
+    if (activeDragUnitInfo) {
+      this.drawDragDistanceBadge(
+        ctx,
+        activeDragUnitInfo.profile,
+        activeDragUnitInfo.startPos,
+        {
+          x: activeDragUnitInfo.currentState.x,
+          y: activeDragUnitInfo.currentState.y,
+        }
+      );
+    }
+
+    // 10. Polygon Vertex Handles for Selected Editable Polygon
+    if (selection?.kind === "terrain") {
+      const piece = state.terrain.find((t) => t.id === selection.id);
+      if (piece && !piece.locked) {
+        this.drawPolygonVertexHandles(ctx, piece.points, "terrain", piece.id);
+      }
+    } else if (selection?.kind === "dz") {
+      const dz = state.deploymentZones.find((d) => d.id === selection.id);
+      if (dz) {
+        this.drawPolygonVertexHandles(ctx, dz.points, "dz", dz.id);
+      }
+    }
+
+    ctx.restore();
+  }
+
+  private drawBoardAndGrid(
+    ctx: CanvasRenderingContext2D,
+    boardW: number,
+    boardH: number
+  ): void {
+    const topLeft = this.worldToScreen(0, boardH); // North-West corner on screen
+    const pxW = boardW * this.pxPerInch;
+    const pxH = boardH * this.pxPerInch;
+
+    // Drop shadow & grimdark tabletop mat gradient
+    ctx.save();
+    ctx.shadowColor = "rgba(0, 0, 0, 0.72)";
+    ctx.shadowBlur = 28;
+    ctx.shadowOffsetY = 8;
+    const grad = ctx.createRadialGradient(
+      topLeft.x + pxW * 0.5,
+      topLeft.y + pxH * 0.5,
+      Math.min(pxW, pxH) * 0.1,
+      topLeft.x + pxW * 0.5,
+      topLeft.y + pxH * 0.5,
+      Math.max(pxW, pxH) * 0.75
+    );
+    grad.addColorStop(0, "#1a1f24");
+    grad.addColorStop(1, "#12161a");
+    ctx.fillStyle = grad;
+    ctx.fillRect(topLeft.x, topLeft.y, pxW, pxH);
+    ctx.restore();
+
+    // 1" Subtle Minor Grid
+    if (this.pxPerInch >= 8) {
+      const minorAlpha = Math.min(0.075, ((this.pxPerInch - 8) / 14) * 0.075);
+      ctx.strokeStyle = `rgba(220, 214, 198, ${minorAlpha.toFixed(3)})`;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      for (let x = 1; x < boardW; x++) {
+        if (x % 6 === 0) continue;
+        const sx = Math.round(topLeft.x + x * this.pxPerInch) + 0.5;
+        ctx.moveTo(sx, topLeft.y);
+        ctx.lineTo(sx, topLeft.y + pxH);
+      }
+      for (let y = 1; y < boardH; y++) {
+        if (y % 6 === 0) continue;
+        const sy = Math.round(topLeft.y + (boardH - y) * this.pxPerInch) + 0.5;
+        ctx.moveTo(topLeft.x, sy);
+        ctx.lineTo(topLeft.x + pxW, sy);
+      }
+      ctx.stroke();
+    }
+
+    // 6" Major Grid
+    ctx.strokeStyle = "rgba(212, 168, 67, 0.17)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (let x = 6; x < boardW; x += 6) {
+      const sx = Math.round(topLeft.x + x * this.pxPerInch) + 0.5;
+      ctx.moveTo(sx, topLeft.y);
+      ctx.lineTo(sx, topLeft.y + pxH);
+    }
+    for (let y = 6; y < boardH; y += 6) {
+      const sy = Math.round(topLeft.y + (boardH - y) * this.pxPerInch) + 0.5;
+      ctx.moveTo(topLeft.x, sy);
+      ctx.lineTo(topLeft.x + pxW, sy);
+    }
+    ctx.stroke();
+
+    // Subtle center crosshair
+    const centerScreen = this.worldToScreen(boardW / 2, boardH / 2);
+    ctx.strokeStyle = "rgba(212, 168, 67, 0.35)";
+    ctx.lineWidth = 1.25;
+    ctx.beginPath();
+    ctx.moveTo(centerScreen.x - 8, centerScreen.y);
+    ctx.lineTo(centerScreen.x + 8, centerScreen.y);
+    ctx.moveTo(centerScreen.x, centerScreen.y - 8);
+    ctx.lineTo(centerScreen.x, centerScreen.y + 8);
+    ctx.stroke();
+
+    // Board frame border
+    ctx.strokeStyle = "#6e6249";
+    ctx.lineWidth = 2;
+    ctx.strokeRect(topLeft.x, topLeft.y, pxW, pxH);
+
+    // Inch Coordinate Labels along all 4 board edges
+    const step =
+      this.pxPerInch >= 38 ? 1 : this.pxPerInch >= 20 ? 2 : 6;
+
+    ctx.fillStyle = "#9d988c";
+    ctx.strokeStyle = "#6e6249";
+    ctx.lineWidth = 1;
+    ctx.font = "600 11px 'Segoe UI', system-ui, sans-serif";
+
+    // South (bottom) & North (top) X-axis labels
+    ctx.textAlign = "center";
+    for (let x = 0; x <= boardW; x += step) {
+      const sx = topLeft.x + x * this.pxPerInch;
+      const bottomY = topLeft.y + pxH;
+      const topY = topLeft.y;
+
+      ctx.beginPath();
+      ctx.moveTo(sx, bottomY);
+      ctx.lineTo(sx, bottomY + 5);
+      ctx.moveTo(sx, topY);
+      ctx.lineTo(sx, topY - 5);
+      ctx.stroke();
+
+      ctx.textBaseline = "top";
+      ctx.fillText(`${x}"`, sx, bottomY + 7);
+      ctx.textBaseline = "bottom";
+      ctx.fillText(`${x}"`, sx, topY - 7);
+    }
+
+    // West (left) & East (right) Y-axis labels (y=0 at bottom, y=boardH at top)
+    ctx.textBaseline = "middle";
+    for (let y = 0; y <= boardH; y += step) {
+      const sy = topLeft.y + (boardH - y) * this.pxPerInch;
+      const leftX = topLeft.x;
+      const rightX = topLeft.x + pxW;
+
+      ctx.beginPath();
+      ctx.moveTo(leftX, sy);
+      ctx.lineTo(leftX - 5, sy);
+      ctx.moveTo(rightX, sy);
+      ctx.lineTo(rightX + 5, sy);
+      ctx.stroke();
+
+      ctx.textAlign = "right";
+      ctx.fillText(`${y}"`, leftX - 8, sy);
+      ctx.textAlign = "left";
+      ctx.fillText(`${y}"`, rightX + 8, sy);
+    }
+
+    // Compass Side Labels (NORTH top, SOUTH bottom)
+    ctx.font = "700 11px 'Segoe UI', system-ui, sans-serif";
+    ctx.textAlign = "center";
+
+    ctx.fillStyle = "rgba(214, 92, 102, 0.78)";
+    ctx.textBaseline = "bottom";
+    ctx.fillText(
+      `▲ NORTH EDGE (y = ${boardH}")`,
+      topLeft.x + pxW / 2,
+      topLeft.y - 24
+    );
+
+    ctx.fillStyle = "rgba(92, 190, 209, 0.82)";
+    ctx.textBaseline = "top";
+    ctx.fillText(
+      `▼ SOUTH EDGE (y = 0")`,
+      topLeft.x + pxW / 2,
+      topLeft.y + pxH + 24
+    );
+  }
+
+  private drawDeploymentZone(
+    ctx: CanvasRenderingContext2D,
+    dz: DeploymentZone,
+    isSelected: boolean,
+    isHovered: boolean
+  ): void {
+    if (dz.points.length < 3) return;
+    const isSouth = dz.side === "south";
+
+    ctx.save();
+    ctx.beginPath();
+    dz.points.forEach((pt, idx) => {
+      const sp = this.worldToScreen(pt.x, pt.y);
+      if (idx === 0) ctx.moveTo(sp.x, sp.y);
+      else ctx.lineTo(sp.x, sp.y);
+    });
+    ctx.closePath();
+
+    ctx.fillStyle = isSouth
+      ? "rgba(38, 118, 135, 0.13)"
+      : "rgba(156, 40, 52, 0.13)";
+    ctx.fill();
+
+    ctx.setLineDash([7, 5]);
+    ctx.lineWidth = isSelected ? 2.5 : isHovered ? 2 : 1.5;
+    ctx.strokeStyle = isSelected
+      ? "#f0c75e"
+      : isSouth
+      ? "rgba(84, 188, 209, 0.68)"
+      : "rgba(219, 86, 98, 0.68)";
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Label pill at centroid
+    const c = polygonCentroid(dz.points);
+    const sc = this.worldToScreen(c.x, c.y);
+    this.drawPillLabel(
+      ctx,
+      sc.x,
+      sc.y,
+      dz.label,
+      isSouth ? "rgba(17, 46, 54, 0.86)" : "rgba(58, 18, 23, 0.86)",
+      isSelected
+        ? "#f0c75e"
+        : isSouth
+        ? "rgba(84, 188, 209, 0.7)"
+        : "rgba(219, 86, 98, 0.7)",
+      "#e8e4da"
+    );
+    ctx.restore();
+  }
+
+  private drawTerrainPiece(
+    ctx: CanvasRenderingContext2D,
+    piece: TerrainPiece,
+    isSelected: boolean,
+    isHovered: boolean
+  ): void {
+    if (piece.points.length < 3) return;
+
+    const palette = getTerrainVisualStyle(piece);
+    ctx.save();
+    ctx.beginPath();
+    piece.points.forEach((pt, idx) => {
+      const sp = this.worldToScreen(pt.x, pt.y);
+      if (idx === 0) ctx.moveTo(sp.x, sp.y);
+      else ctx.lineTo(sp.x, sp.y);
+    });
+    ctx.closePath();
+
+    ctx.fillStyle = palette.fill;
+    ctx.fill();
+
+    if (palette.dashed) {
+      ctx.setLineDash([6, 4]);
+    }
+    ctx.lineWidth = isSelected ? 2.8 : isHovered ? 2.2 : palette.borderWidth;
+    ctx.strokeStyle = isSelected
+      ? "#f0c75e"
+      : isHovered
+      ? "#e5d5a7"
+      : palette.stroke;
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Centroid label + floorZ/blockingZ height badge
+    const c = polygonCentroid(piece.points);
+    const sc = this.worldToScreen(c.x, c.y);
+    const titleText = piece.locked ? `🔒 ${piece.label}` : piece.label;
+    const elevText = `Floor ${formatSignedInches(piece.floorZ)} • Block ${formatSignedInches(piece.blockingZ)}`;
+
+    ctx.font = "700 11px 'Segoe UI', system-ui, sans-serif";
+    const w1 = ctx.measureText(titleText).width;
+    ctx.font = "600 10px 'Segoe UI', system-ui, sans-serif";
+    const w2 = ctx.measureText(elevText).width;
+    const boxW = Math.max(w1, w2) + 16;
+    const boxH = 32;
+
+    ctx.fillStyle = "rgba(13, 16, 20, 0.84)";
+    ctx.strokeStyle = isSelected ? "#f0c75e" : palette.stroke;
+    ctx.lineWidth = 1;
+    roundRectPath(ctx, sc.x - boxW / 2, sc.y - boxH / 2, boxW, boxH, 5);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.font = "700 11px 'Segoe UI', system-ui, sans-serif";
+    ctx.fillStyle = "#ece8de";
+    ctx.fillText(titleText, sc.x, sc.y - 6.5);
+
+    ctx.font = "600 10px 'Segoe UI', system-ui, sans-serif";
+    ctx.fillStyle = "#d4a843";
+    ctx.fillText(elevText, sc.x, sc.y + 7.5);
+
+    ctx.restore();
+  }
+
+  private drawDynamicAuras(ctx: CanvasRenderingContext2D): void {
+    const mode = this.store.getAuraMode();
+    if (mode === "off") return;
+
+    const state = this.store.getState();
+    const selection = this.store.getSelection();
+    const allUnits = [
+      ...state.rosters.south.profiles,
+      ...state.rosters.north.profiles,
+    ];
+
+    for (const profile of allUnits) {
+      if (profile.auras.length === 0) continue;
+      if (
+        mode === "selected" &&
+        (selection?.kind !== "unit" || selection.id !== profile.id)
+      ) {
+        continue;
+      }
+
+      const uState = state.units[profile.id];
+      if (!uState) continue;
+
+      const { rx, ry, isRound } = getBaseRadiiInches(profile.base);
+      const centerScreen = this.worldToScreen(uState.x, uState.y);
+      const isSouth = profile.side === "south";
+
+      for (const aura of profile.auras) {
+        if (
+          aura.radiusInches <= 0 ||
+          !this.store.isAuraRadiusEnabled(aura.radiusInches)
+        ) {
+          continue;
+        }
+
+        const auraRxPx = (rx + aura.radiusInches) * this.pxPerInch;
+        const auraRyPx = (ry + aura.radiusInches) * this.pxPerInch;
+
+        ctx.save();
+        ctx.translate(centerScreen.x, centerScreen.y);
+        if (!isRound) {
+          ctx.rotate((uState.rot * Math.PI) / 180);
+        }
+
+        ctx.beginPath();
+        if (isRound) {
+          ctx.arc(0, 0, auraRxPx, 0, Math.PI * 2);
+        } else {
+          ctx.ellipse(0, 0, auraRxPx, auraRyPx, 0, 0, Math.PI * 2);
+        }
+
+        ctx.fillStyle = isSouth
+          ? "rgba(72, 181, 201, 0.055)"
+          : "rgba(219, 86, 98, 0.055)";
+        ctx.fill();
+
+        ctx.setLineDash([6, 5]);
+        ctx.lineWidth = 1.5;
+        ctx.strokeStyle = isSouth
+          ? "rgba(104, 206, 224, 0.65)"
+          : "rgba(235, 112, 122, 0.65)";
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.restore();
+
+        // Small upright aura radius badge at North/top edge of ring
+        const tagY = centerScreen.y - auraRyPx;
+        ctx.save();
+        ctx.font = "600 10px 'Segoe UI', system-ui, sans-serif";
+        const tagText = `${profile.code} +${aura.radiusInches}"`;
+        const tw = ctx.measureText(tagText).width + 10;
+        ctx.fillStyle = "rgba(13, 16, 20, 0.82)";
+        ctx.strokeStyle = isSouth
+          ? "rgba(104, 206, 224, 0.65)"
+          : "rgba(235, 112, 122, 0.65)";
+        ctx.lineWidth = 1;
+        roundRectPath(ctx, centerScreen.x - tw / 2, tagY - 8, tw, 16, 8);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = isSouth ? "#8be1f0" : "#f59ca4";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(tagText, centerScreen.x, tagY);
+        ctx.restore();
+      }
+    }
+  }
+
+  private drawScenarioMarker(
+    ctx: CanvasRenderingContext2D,
+    marker: ScenarioMarker,
+    isSelected: boolean,
+    isHovered: boolean
+  ): void {
+    const sp = this.worldToScreen(marker.x, marker.y);
+    const radiusPx = Math.max(12, 0.75 * this.pxPerInch);
+
+    ctx.save();
+    ctx.translate(sp.x, sp.y);
+
+    if (isSelected || isHovered) {
+      ctx.beginPath();
+      ctx.arc(0, 0, radiusPx + 5, 0, Math.PI * 2);
+      ctx.strokeStyle = isSelected ? "#f5d061" : "rgba(245, 208, 97, 0.55)";
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    }
+
+    // Outer tactical crosshair ticks
+    ctx.strokeStyle = "#d4a843";
+    ctx.lineWidth = 1.5;
+    const tickIn = radiusPx + 1;
+    const tickOut = radiusPx + 6;
+    ctx.beginPath();
+    ctx.moveTo(0, -tickIn);
+    ctx.lineTo(0, -tickOut);
+    ctx.moveTo(0, tickIn);
+    ctx.lineTo(0, tickOut);
+    ctx.moveTo(-tickIn, 0);
+    ctx.lineTo(-tickOut, 0);
+    ctx.moveTo(tickIn, 0);
+    ctx.lineTo(tickOut, 0);
+    ctx.stroke();
+
+    // Marker disc
+    ctx.beginPath();
+    ctx.arc(0, 0, radiusPx, 0, Math.PI * 2);
+    ctx.fillStyle =
+      marker.controlledBy === "south"
+        ? "rgba(34, 98, 112, 0.9)"
+        : marker.controlledBy === "north"
+        ? "rgba(122, 31, 40, 0.9)"
+        : "rgba(38, 33, 24, 0.92)";
+    ctx.fill();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = "#e0b44c";
+    ctx.stroke();
+
+    // Inner ring
+    ctx.beginPath();
+    ctx.arc(0, 0, radiusPx * 0.72, 0, Math.PI * 2);
+    ctx.strokeStyle = "rgba(224, 180, 76, 0.4)";
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    ctx.fillStyle = "#f7eed7";
+    ctx.font = "700 11px 'Segoe UI', system-ui, sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(marker.label, 0, 0.5);
+
+    ctx.restore();
+  }
+
+  private drawUnitToken(
+    ctx: CanvasRenderingContext2D,
+    profile: UnitProfile,
+    uState: UnitState,
+    isSelected: boolean,
+    isHovered: boolean
+  ): void {
+    const sp = this.worldToScreen(uState.x, uState.y);
+    const { rx, ry, isRound } = getBaseRadiiInches(profile.base);
+    const rxPx = Math.max(4, rx * this.pxPerInch);
+    const ryPx = Math.max(4, ry * this.pxPerInch);
+    const isSouth = profile.side === "south";
+
+    ctx.save();
+    ctx.translate(sp.x, sp.y);
+
+    // Rotated base body & facing notch
+    ctx.save();
+    ctx.rotate((uState.rot * Math.PI) / 180);
+
+    // Selection / hover halo
+    if (isSelected || isHovered) {
+      ctx.beginPath();
+      if (isRound) {
+        ctx.arc(0, 0, rxPx + 4.5, 0, Math.PI * 2);
+      } else {
+        ctx.ellipse(0, 0, rxPx + 4.5, ryPx + 4.5, 0, 0, Math.PI * 2);
+      }
+      ctx.strokeStyle = isSelected ? "#ffe07d" : "rgba(255, 224, 125, 0.55)";
+      ctx.lineWidth = isSelected ? 2.6 : 1.8;
+      ctx.stroke();
+    }
+
+    // Shadow + Base Fill
+    ctx.save();
+    ctx.shadowColor = "rgba(0, 0, 0, 0.65)";
+    ctx.shadowBlur = 7;
+    ctx.shadowOffsetY = 2;
+    ctx.beginPath();
+    if (isRound) {
+      ctx.arc(0, 0, rxPx, 0, Math.PI * 2);
+    } else {
+      ctx.ellipse(0, 0, rxPx, ryPx, 0, 0, Math.PI * 2);
+    }
+    const baseGrad = ctx.createRadialGradient(
+      0,
+      -ryPx * 0.25,
+      Math.min(rxPx, ryPx) * 0.1,
+      0,
+      0,
+      Math.max(rxPx, ryPx)
+    );
+    if (isSouth) {
+      // Slate-teal / gold
+      baseGrad.addColorStop(0, "#2b6f7e");
+      baseGrad.addColorStop(1, "#163b44");
+    } else {
+      // Crimson / brass
+      baseGrad.addColorStop(0, "#992834");
+      baseGrad.addColorStop(1, "#52131a");
+    }
+    ctx.fillStyle = baseGrad;
+    ctx.fill();
+    ctx.restore();
+
+    // Metallic base rim
+    ctx.beginPath();
+    if (isRound) {
+      ctx.arc(0, 0, rxPx, 0, Math.PI * 2);
+    } else {
+      ctx.ellipse(0, 0, rxPx, ryPx, 0, 0, Math.PI * 2);
+    }
+    ctx.lineWidth = Math.max(1.8, Math.min(3, rxPx * 0.14));
+    ctx.strokeStyle = isSouth ? "#dfb44b" : "#cf8a4c";
+    ctx.stroke();
+
+    // Clear Directional Facing Notch / Chevron at forward edge (screen -Y at rot=0)
+    const notchHalfW = Math.max(3.5, Math.min(8, rxPx * 0.36));
+    const notchTipY = -(ryPx + Math.max(3.5, ryPx * 0.22));
+    const notchBaseY = -(ryPx - Math.max(2, ryPx * 0.14));
+
+    ctx.beginPath();
+    ctx.moveTo(0, notchTipY);
+    ctx.lineTo(notchHalfW, notchBaseY);
+    ctx.lineTo(-notchHalfW, notchBaseY);
+    ctx.closePath();
+    ctx.fillStyle = isSouth ? "#ffe082" : "#f5b97a";
+    ctx.fill();
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = "#111317";
+    ctx.stroke();
+
+    ctx.restore(); // Restore rotation so text stays upright!
+
+    // Upright Unit Code Label
+    const fontSize = Math.max(9, Math.min(13, Math.round(rxPx * 0.72)));
+    ctx.font = `700 ${fontSize}px 'Segoe UI', system-ui, sans-serif`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = "#f7f3e8";
+    ctx.shadowColor = "rgba(0, 0, 0, 0.85)";
+    ctx.shadowBlur = 3;
+    ctx.fillText(profile.code, 0, 0.5);
+
+    // Optional Z elevation micro-tag if z !== 0
+    if (uState.z !== 0) {
+      ctx.shadowBlur = 0;
+      const zText = `z${formatSignedInches(uState.z)}`;
+      ctx.font = "700 9px 'Segoe UI', system-ui, sans-serif";
+      const zw = ctx.measureText(zText).width + 8;
+      const zx = rxPx * 0.7;
+      const zy = ryPx * 0.7;
+      ctx.fillStyle = "rgba(12, 15, 19, 0.9)";
+      ctx.strokeStyle = "#d4a843";
+      ctx.lineWidth = 1;
+      roundRectPath(ctx, zx - zw / 2, zy - 7, zw, 14, 4);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = "#f0c75e";
+      ctx.fillText(zText, zx, zy);
+    }
+
+    ctx.restore();
+  }
+
+  private drawDragGhostAndLine(
+    ctx: CanvasRenderingContext2D,
+    profile: UnitProfile,
+    startWorld: Point2D,
+    startRot: number,
+    currentWorld: Point2D
+  ): void {
+    const startScreen = this.worldToScreen(startWorld.x, startWorld.y);
+    const currScreen = this.worldToScreen(currentWorld.x, currentWorld.y);
+    const { rx, ry, isRound } = getBaseRadiiInches(profile.base);
+    const rxPx = Math.max(4, rx * this.pxPerInch);
+    const ryPx = Math.max(4, ry * this.pxPerInch);
+    const movedDist = distance2D(startWorld, currentWorld);
+    const overMove = movedDist > profile.move + 1e-4;
+
+    // Ghost base outline at drag start
+    ctx.save();
+    ctx.translate(startScreen.x, startScreen.y);
+    ctx.rotate((startRot * Math.PI) / 180);
+    ctx.beginPath();
+    if (isRound) {
+      ctx.arc(0, 0, rxPx, 0, Math.PI * 2);
+    } else {
+      ctx.ellipse(0, 0, rxPx, ryPx, 0, 0, Math.PI * 2);
+    }
+    ctx.fillStyle = "rgba(224, 180, 76, 0.12)";
+    ctx.fill();
+    ctx.setLineDash([4, 4]);
+    ctx.lineWidth = 1.6;
+    ctx.strokeStyle = "rgba(240, 199, 94, 0.7)";
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.restore();
+
+    // Dashed path line from start center to live center
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(startScreen.x, startScreen.y);
+    ctx.lineTo(currScreen.x, currScreen.y);
+    ctx.setLineDash([7, 5]);
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = overMove ? "#f09848" : "#7ee0a8";
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    ctx.beginPath();
+    ctx.arc(startScreen.x, startScreen.y, 3, 0, Math.PI * 2);
+    ctx.fillStyle = "#f0c75e";
+    ctx.fill();
+    ctx.restore();
+  }
+
+  private drawDragDistanceBadge(
+    ctx: CanvasRenderingContext2D,
+    profile: UnitProfile,
+    startWorld: Point2D,
+    currentWorld: Point2D
+  ): void {
+    const currScreen = this.worldToScreen(currentWorld.x, currentWorld.y);
+    const { ry } = getBaseRadiiInches(profile.base);
+    const ryPx = Math.max(8, ry * this.pxPerInch);
+
+    const movedDist = distance2D(startWorld, currentWorld);
+    const overMove = movedDist > profile.move + 1e-4;
+    const label = `${movedDist.toFixed(2)}" / Move ${profile.move}"${
+      profile.fly ? " • FLY" : ""
+    }`;
+
+    this.drawPillLabel(
+      ctx,
+      currScreen.x,
+      currScreen.y - ryPx - 20,
+      label,
+      "rgba(12, 15, 19, 0.94)",
+      overMove ? "#f09848" : "#7ee0a8",
+      overMove ? "#ffd2a6" : "#d8ffea"
+    );
+  }
+
+  private drawPolygonVertexHandles(
+    ctx: CanvasRenderingContext2D,
+    points: Point2D[],
+    entityKind: "terrain" | "dz",
+    entityId: string
+  ): void {
+    ctx.save();
+    for (let i = 0; i < points.length; i++) {
+      const sp = this.worldToScreen(points[i].x, points[i].y);
+      const isHovered =
+        this.hoveredVertex?.entityKind === entityKind &&
+        this.hoveredVertex.entityId === entityId &&
+        this.hoveredVertex.vertexIndex === i;
+
+      ctx.beginPath();
+      ctx.arc(
+        sp.x,
+        sp.y,
+        isHovered ? VERTEX_HANDLE_RADIUS_PX + 1.5 : VERTEX_HANDLE_RADIUS_PX,
+        0,
+        Math.PI * 2
+      );
+      ctx.fillStyle = isHovered ? "#fff1b8" : "#f0c75e";
+      ctx.fill();
+      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = "#111317";
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  private drawPillLabel(
+    ctx: CanvasRenderingContext2D,
+    cx: number,
+    cy: number,
+    text: string,
+    bg: string,
+    border: string,
+    fg: string
+  ): void {
+    ctx.save();
+    ctx.font = "700 11px 'Segoe UI', system-ui, sans-serif";
+    const padX = 10;
+    const h = 22;
+    const w = ctx.measureText(text).width + padX * 2;
+    ctx.fillStyle = bg;
+    ctx.strokeStyle = border;
+    ctx.lineWidth = 1.25;
+    roundRectPath(ctx, cx - w / 2, cy - h / 2, w, h, 6);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = fg;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(text, cx, cy + 0.5);
+    ctx.restore();
+  }
+}
+
+/* ============================================================================
+ * Visual Helpers
+ * ========================================================================== */
+
+function getTerrainVisualStyle(piece: TerrainPiece): {
+  fill: string;
+  stroke: string;
+  borderWidth: number;
+  dashed: boolean;
+} {
+  if (piece.presetId === "blocker" || piece.tags.includes("impassable")) {
+    return {
+      fill: "rgba(38, 42, 48, 0.88)",
+      stroke: "#cbd5e1",
+      borderWidth: 2.2,
+      dashed: false,
+    };
+  }
+  if (piece.presetId === "ruin") {
+    return {
+      fill: "rgba(74, 82, 94, 0.58)",
+      stroke: "#a3b1c2",
+      borderWidth: 1.8,
+      dashed: false,
+    };
+  }
+  if (piece.presetId === "low_wall") {
+    return {
+      fill: "rgba(126, 102, 66, 0.62)",
+      stroke: "#deb97e",
+      borderWidth: 1.8,
+      dashed: false,
+    };
+  }
+  if (piece.presetId === "hill") {
+    return {
+      fill: "rgba(74, 92, 62, 0.48)",
+      stroke: "#9ebd84",
+      borderWidth: 1.8,
+      dashed: false,
+    };
+  }
+  if (piece.presetId === "trench" || piece.tags.includes("trench")) {
+    return {
+      fill: "rgba(33, 25, 20, 0.8)",
+      stroke: "#9c7853",
+      borderWidth: 2,
+      dashed: false,
+    };
+  }
+  if (piece.presetId === "dangerous" || piece.tags.includes("dangerous")) {
+    return {
+      fill: "rgba(138, 48, 34, 0.42)",
+      stroke: "#e06d53",
+      borderWidth: 1.6,
+      dashed: true,
+    };
+  }
+  return {
+    fill: "rgba(94, 80, 58, 0.42)",
+    stroke: "#bfa378",
+    borderWidth: 1.6,
+    dashed: true,
+  };
+}
+
+function roundRectPath(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number
+): void {
+  const radius = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + radius, y);
+  ctx.arcTo(x + w, y, x + w, y + h, radius);
+  ctx.arcTo(x + w, y + h, x, y + h, radius);
+  ctx.arcTo(x, y + h, x, y, radius);
+  ctx.arcTo(x, y, x + w, y, radius);
+  ctx.closePath();
+}
+
+export function formatSignedInches(val: number): string {
+  if (val > 0) return `+${val}"`;
+  return `${val}"`;
+}
+
+function escapeHtml(raw: string): string {
+  return raw
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
+// Keep unused-type check happy if BaseShape referenced indirectly
+export type { BaseShape };
