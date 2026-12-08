@@ -100,8 +100,8 @@
     {
       "id": "trench",
       "label": "Trench",
-      "floorZ": -2,
-      "blockingZ": 0,
+      "floorZ": -1,
+      "blockingZ": -1,
       "tags": ["cover", "trench"]
     },
     {

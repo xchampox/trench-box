@@ -1,7 +1,9 @@
 import {
   buildTerrainFootprint,
+  getTerrainFloorAtPoint,
   normalizeDegrees,
   rotatePolygonAroundCentroid,
+  round2,
   roundCoord,
   translatePolygon,
 } from "./geometry";
@@ -11,10 +13,13 @@ import type {
   BoardConfig,
   DeploymentZone,
   EntitySelection,
+  LoSPair,
   MatchState,
   MoveCapMode,
   Point2D,
+  RollLogEntry,
   RulesetConstants,
+  SavedCheckpoint,
   ScenarioMarker,
   ScenarioMarkerKind,
   Side,
@@ -22,10 +27,13 @@ import type {
   TerrainPiece,
   UnitAura,
   UnitProfile,
+  UnitState,
 } from "./types";
 
 const AUTOSAVE_STORAGE_KEY = "trench_box.autosave.v1";
+const CHECKPOINTS_STORAGE_KEY = "trench_box.checkpoints.v1";
 const MAX_HISTORY_STEPS = 50;
+const MAX_CHECKPOINT_SLOTS = 5;
 
 export interface MutationOptions {
   /**
@@ -114,25 +122,410 @@ export function createBlankMatchState(
   };
 }
 
-function isValidSavedMatchState(raw: unknown): raw is MatchState {
+function isFiniteNumber(v: unknown): v is number {
+  return typeof v === "number" && Number.isFinite(v);
+}
+
+function isValidPoint2D(raw: unknown): raw is Point2D {
   if (!raw || typeof raw !== "object") return false;
-  const s = raw as Partial<MatchState>;
-  return (
-    s.schemaVersion === 1 &&
-    typeof s.rulesetId === "string" &&
-    Boolean(s.board) &&
-    typeof s.board?.width === "number" &&
-    typeof s.board?.height === "number" &&
-    Array.isArray(s.deploymentZones) &&
-    Array.isArray(s.terrain) &&
-    Array.isArray(s.scenarioMarkers) &&
-    Boolean(s.rosters?.south) &&
-    Array.isArray(s.rosters?.south?.profiles) &&
-    Boolean(s.rosters?.north) &&
-    Array.isArray(s.rosters?.north?.profiles) &&
-    Boolean(s.units) &&
-    typeof s.units === "object"
-  );
+  const p = raw as Partial<Point2D>;
+  return isFiniteNumber(p.x) && isFiniteNumber(p.y);
+}
+
+function isValidBaseShape(raw: unknown): raw is BaseShape {
+  if (!raw || typeof raw !== "object") return false;
+  const b = raw as { kind?: unknown; mm?: unknown; widthMm?: unknown; lengthMm?: unknown };
+  if (b.kind === "round") {
+    return isFiniteNumber(b.mm) && b.mm > 0;
+  }
+  if (b.kind === "oval") {
+    return (
+      isFiniteNumber(b.widthMm) &&
+      b.widthMm > 0 &&
+      isFiniteNumber(b.lengthMm) &&
+      b.lengthMm > 0
+    );
+  }
+  return false;
+}
+
+export function validateAndNormalizeMatchState(
+  raw: unknown
+): { ok: true; state: MatchState } | { ok: false; error: string } {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return { ok: false, error: "Root payload must be a JSON object." };
+  }
+  const s = raw as Record<string, unknown>;
+
+  if (s.schemaVersion !== 1) {
+    return {
+      ok: false,
+      error: `Unsupported or missing schemaVersion (expected 1, got ${JSON.stringify(
+        s.schemaVersion
+      )}).`,
+    };
+  }
+  if (typeof s.rulesetId !== "string" || !s.rulesetId.trim()) {
+    return { ok: false, error: "Missing valid string rulesetId." };
+  }
+
+  const boardRaw = s.board as Partial<BoardConfig> | undefined;
+  if (
+    !boardRaw ||
+    typeof boardRaw !== "object" ||
+    !isFiniteNumber(boardRaw.width) ||
+    !isFiniteNumber(boardRaw.height) ||
+    boardRaw.width <= 0 ||
+    boardRaw.height <= 0
+  ) {
+    return {
+      ok: false,
+      error: "Invalid board dimensions (width and height must be positive numbers).",
+    };
+  }
+
+  if (!Array.isArray(s.deploymentZones)) {
+    return { ok: false, error: "deploymentZones must be an array." };
+  }
+  const deploymentZones: DeploymentZone[] = [];
+  for (let i = 0; i < s.deploymentZones.length; i++) {
+    const dz = s.deploymentZones[i] as Partial<DeploymentZone>;
+    if (
+      !dz ||
+      typeof dz !== "object" ||
+      typeof dz.id !== "string" ||
+      (dz.side !== "south" && dz.side !== "north") ||
+      typeof dz.label !== "string" ||
+      !Array.isArray(dz.points) ||
+      dz.points.length < 3 ||
+      !dz.points.every(isValidPoint2D)
+    ) {
+      return {
+        ok: false,
+        error: `Invalid deploymentZone at index ${i}.`,
+      };
+    }
+    deploymentZones.push({
+      id: dz.id,
+      side: dz.side,
+      label: dz.label,
+      points: dz.points.map((p) => ({ x: roundCoord(p.x), y: roundCoord(p.y) })),
+    });
+  }
+
+  if (!Array.isArray(s.terrain)) {
+    return { ok: false, error: "terrain must be an array." };
+  }
+  const terrain: TerrainPiece[] = [];
+  for (let i = 0; i < s.terrain.length; i++) {
+    const t = s.terrain[i] as Partial<TerrainPiece>;
+    if (
+      !t ||
+      typeof t !== "object" ||
+      typeof t.id !== "string" ||
+      typeof t.label !== "string" ||
+      typeof t.presetId !== "string" ||
+      !isFiniteNumber(t.floorZ) ||
+      !isFiniteNumber(t.blockingZ) ||
+      !Array.isArray(t.points) ||
+      t.points.length < 3 ||
+      !t.points.every(isValidPoint2D)
+    ) {
+      return { ok: false, error: `Invalid terrain piece at index ${i}.` };
+    }
+    terrain.push({
+      id: t.id,
+      label: t.label,
+      presetId: t.presetId,
+      floorZ: roundCoord(t.floorZ),
+      blockingZ: roundCoord(t.blockingZ),
+      tags: Array.isArray(t.tags)
+        ? t.tags.filter((tag): tag is string => typeof tag === "string")
+        : [],
+      locked: Boolean(t.locked),
+      points: t.points.map((p) => ({ x: roundCoord(p.x), y: roundCoord(p.y) })),
+    });
+  }
+
+  if (!Array.isArray(s.scenarioMarkers)) {
+    return { ok: false, error: "scenarioMarkers must be an array." };
+  }
+  const scenarioMarkers: ScenarioMarker[] = [];
+  for (let i = 0; i < s.scenarioMarkers.length; i++) {
+    const m = s.scenarioMarkers[i] as Partial<ScenarioMarker>;
+    const validKind =
+      m?.kind === "objective" ||
+      m?.kind === "interactable" ||
+      m?.kind === "relic";
+    const validCtrl =
+      m?.controlledBy === "neutral" ||
+      m?.controlledBy === "south" ||
+      m?.controlledBy === "north";
+    if (
+      !m ||
+      typeof m !== "object" ||
+      typeof m.id !== "string" ||
+      typeof m.label !== "string" ||
+      !validKind ||
+      !validCtrl ||
+      !isFiniteNumber(m.x) ||
+      !isFiniteNumber(m.y) ||
+      !isFiniteNumber(m.z)
+    ) {
+      return { ok: false, error: `Invalid scenarioMarker at index ${i}.` };
+    }
+    scenarioMarkers.push({
+      id: m.id,
+      label: m.label,
+      kind: m.kind!,
+      x: roundCoord(m.x),
+      y: roundCoord(m.y),
+      z: roundCoord(m.z),
+      controlledBy: m.controlledBy!,
+      carriedByUnitId:
+        typeof m.carriedByUnitId === "string" ? m.carriedByUnitId : null,
+    });
+  }
+
+  const rostersRaw = s.rosters as
+    | { south?: Record<string, unknown>; north?: Record<string, unknown> }
+    | undefined;
+  if (
+    !rostersRaw ||
+    typeof rostersRaw !== "object" ||
+    !rostersRaw.south ||
+    !rostersRaw.north ||
+    !Array.isArray(rostersRaw.south.profiles) ||
+    !Array.isArray(rostersRaw.north.profiles)
+  ) {
+    return {
+      ok: false,
+      error: "rosters.south.profiles and rosters.north.profiles must be arrays.",
+    };
+  }
+
+  const parseProfiles = (
+    rawList: unknown[],
+    expectedSide: Side
+  ): { ok: true; profiles: UnitProfile[] } | { ok: false; error: string } => {
+    const out: UnitProfile[] = [];
+    for (let i = 0; i < rawList.length; i++) {
+      const p = rawList[i] as Partial<UnitProfile>;
+      if (
+        !p ||
+        typeof p !== "object" ||
+        typeof p.id !== "string" ||
+        typeof p.code !== "string" ||
+        typeof p.name !== "string" ||
+        !isValidBaseShape(p.base) ||
+        !isFiniteNumber(p.silhouetteHeight) ||
+        p.silhouetteHeight <= 0 ||
+        !isFiniteNumber(p.move) ||
+        p.move < 0
+      ) {
+        return {
+          ok: false,
+          error: `Invalid ${expectedSide} UnitProfile at index ${i}.`,
+        };
+      }
+      const auras: UnitAura[] = Array.isArray(p.auras)
+        ? p.auras
+            .filter(
+              (a): a is UnitAura =>
+                Boolean(a) &&
+                typeof a === "object" &&
+                isFiniteNumber((a as UnitAura).radiusInches) &&
+                (a as UnitAura).radiusInches > 0
+            )
+            .map((a) => ({
+              radiusInches: roundCoord(a.radiusInches),
+              label:
+                typeof a.label === "string" && a.label.trim()
+                  ? a.label
+                  : `${roundCoord(a.radiusInches)}" Aura`,
+            }))
+        : [];
+
+      const profile: UnitProfile = {
+        id: p.id,
+        code: p.code,
+        name: p.name,
+        unitType: typeof p.unitType === "string" ? p.unitType : "Trooper",
+        side: expectedSide,
+        base: structuredClone(p.base),
+        silhouetteHeight: roundCoord(p.silhouetteHeight),
+        move: roundCoord(p.move),
+        fly: Boolean(p.fly),
+        keywords: Array.isArray(p.keywords)
+          ? p.keywords.filter((k): k is string => typeof k === "string")
+          : [],
+        auras,
+      };
+      if (p.rangedDice !== undefined) profile.rangedDice = p.rangedDice;
+      if (p.meleeDice !== undefined) profile.meleeDice = p.meleeDice;
+      if (isFiniteNumber(p.armour)) profile.armour = p.armour;
+      if (Array.isArray(p.equipment)) profile.equipment = [...p.equipment];
+      if (Array.isArray(p.abilities)) profile.abilities = [...p.abilities];
+      if (isFiniteNumber(p.ducats)) profile.ducats = p.ducats;
+      if (isFiniteNumber(p.glory)) profile.glory = p.glory;
+
+      out.push(profile);
+    }
+    return { ok: true, profiles: out };
+  };
+
+  const southParsed = parseProfiles(rostersRaw.south.profiles, "south");
+  if (!southParsed.ok) return southParsed;
+  const northParsed = parseProfiles(rostersRaw.north.profiles, "north");
+  if (!northParsed.ok) return northParsed;
+
+  if (!s.units || typeof s.units !== "object" || Array.isArray(s.units)) {
+    return { ok: false, error: "units must be an object map." };
+  }
+  const units: Record<string, UnitState> = {};
+  for (const [unitId, rawUnit] of Object.entries(
+    s.units as Record<string, unknown>
+  )) {
+    if (!rawUnit || typeof rawUnit !== "object") {
+      return { ok: false, error: `Invalid unit state for "${unitId}".` };
+    }
+    const u = rawUnit as Partial<UnitState>;
+    if (
+      !isFiniteNumber(u.x) ||
+      !isFiniteNumber(u.y) ||
+      !isFiniteNumber(u.z) ||
+      !isFiniteNumber(u.rot)
+    ) {
+      return {
+        ok: false,
+        error: `Unit "${unitId}" must have numeric x, y, z, and rot.`,
+      };
+    }
+    const markers: Record<string, number> = {};
+    if (u.markers && typeof u.markers === "object") {
+      for (const [mKey, mVal] of Object.entries(u.markers)) {
+        if (isFiniteNumber(mVal) && mVal > 0) {
+          markers[mKey] = Math.round(mVal);
+        }
+      }
+    }
+    const flags = Array.isArray(u.flags)
+      ? Array.from(
+          new Set(u.flags.filter((f): f is string => typeof f === "string"))
+        )
+      : [];
+
+    const unitState: UnitState = {
+      x: roundCoord(u.x),
+      y: roundCoord(u.y),
+      z: roundCoord(u.z),
+      rot: roundCoord(normalizeDegrees(u.rot)),
+      markers,
+      flags,
+    };
+    if (typeof u.notes === "string" && u.notes.trim()) {
+      unitState.notes = u.notes.trim();
+    }
+    units[unitId] = unitState;
+  }
+
+  // Ensure carriedByUnitId references exist in units
+  for (const marker of scenarioMarkers) {
+    if (marker.carriedByUnitId && !units[marker.carriedByUnitId]) {
+      marker.carriedByUnitId = null;
+    }
+  }
+
+  const parsePoolRecord = (rawPool: unknown): Record<string, number> => {
+    const out: Record<string, number> = {};
+    if (rawPool && typeof rawPool === "object" && !Array.isArray(rawPool)) {
+      for (const [k, v] of Object.entries(rawPool as Record<string, unknown>)) {
+        if (isFiniteNumber(v)) {
+          out[k] = Math.max(0, Math.round(v));
+        }
+      }
+    }
+    return out;
+  };
+
+  const vpRaw = (s.vp ?? {}) as Partial<{ south: number; north: number }>;
+  const deedsRaw = (s.deedsVp ?? {}) as Partial<{
+    south: number;
+    north: number;
+  }>;
+  const poolsRaw = (s.sidePools ?? {}) as Partial<{
+    south: unknown;
+    north: unknown;
+  }>;
+
+  const normalized: MatchState = {
+    schemaVersion: 1,
+    rulesetId: s.rulesetId,
+    board: {
+      width: boardRaw.width,
+      height: boardRaw.height,
+    },
+    turn: isFiniteNumber(s.turn) ? Math.max(1, Math.round(s.turn)) : 1,
+    maxTurns: isFiniteNumber(s.maxTurns)
+      ? Math.max(1, Math.round(s.maxTurns))
+      : 6,
+    vp: {
+      south: isFiniteNumber(vpRaw.south)
+        ? Math.max(0, Math.round(vpRaw.south))
+        : 0,
+      north: isFiniteNumber(vpRaw.north)
+        ? Math.max(0, Math.round(vpRaw.north))
+        : 0,
+    },
+    deedsVp: {
+      south: isFiniteNumber(deedsRaw.south)
+        ? Math.max(0, Math.round(deedsRaw.south))
+        : 0,
+      north: isFiniteNumber(deedsRaw.north)
+        ? Math.max(0, Math.round(deedsRaw.north))
+        : 0,
+    },
+    sidePools: {
+      south: parsePoolRecord(poolsRaw.south),
+      north: parsePoolRecord(poolsRaw.north),
+    },
+    deploymentZones,
+    terrain,
+    scenarioMarkers,
+    rosters: {
+      south: {
+        name:
+          typeof rostersRaw.south.name === "string" &&
+          rostersRaw.south.name.trim()
+            ? rostersRaw.south.name.trim()
+            : "South Force",
+        ...(typeof rostersRaw.south.faction === "string"
+          ? { faction: rostersRaw.south.faction }
+          : {}),
+        profiles: southParsed.profiles,
+      },
+      north: {
+        name:
+          typeof rostersRaw.north.name === "string" &&
+          rostersRaw.north.name.trim()
+            ? rostersRaw.north.name.trim()
+            : "North Force",
+        ...(typeof rostersRaw.north.faction === "string"
+          ? { faction: rostersRaw.north.faction }
+          : {}),
+        profiles: northParsed.profiles,
+      },
+    },
+    units,
+    rollLog: Array.isArray(s.rollLog) ? (s.rollLog as RollLogEntry[]) : [],
+    note: typeof s.note === "string" ? s.note : "",
+  };
+
+  return { ok: true, state: normalized };
+}
+
+function isValidSavedMatchState(raw: unknown): raw is MatchState {
+  return validateAndNormalizeMatchState(raw).ok;
 }
 
 export class EngineStore {
@@ -147,12 +540,16 @@ export class EngineStore {
   private auraMode: AuraDisplayMode = "all";
   private disabledAuraRadii = new Set<number>();
   private moveCapMode: MoveCapMode = "clamp";
+  private autoSnapZ = true;
+  private losPair: LoSPair | null = null;
+  private checkpoints: SavedCheckpoint[] = [];
 
   private listeners = new Set<() => void>();
 
   constructor(ruleset: RulesetConstants) {
     this.ruleset = ruleset;
     this.state = this.loadFromLocalStorage() ?? createBlankMatchState(ruleset);
+    this.checkpoints = this.loadCheckpointsFromStorage();
   }
 
   /* ==========================================================================
@@ -190,6 +587,22 @@ export class EngineStore {
 
   getMoveCapMode(): MoveCapMode {
     return this.moveCapMode;
+  }
+
+  getAutoSnapZ(): boolean {
+    return this.autoSnapZ;
+  }
+
+  getLoSPair(): LoSPair | null {
+    return this.losPair;
+  }
+
+  getCheckpoints(): SavedCheckpoint[] {
+    return this.checkpoints;
+  }
+
+  getMaxCheckpointSlots(): number {
+    return MAX_CHECKPOINT_SLOTS;
   }
 
   isAuraRadiusEnabled(radiusInches: number): boolean {
@@ -383,20 +796,34 @@ export class EngineStore {
   }
 
   private validateSelectionExists(): void {
-    if (!this.selection) return;
-    const { kind, id } = this.selection;
-    let exists = false;
-    if (kind === "unit") {
-      exists = Boolean(this.state.units[id] && this.findUnitProfile(id));
-    } else if (kind === "terrain") {
-      exists = this.state.terrain.some((t) => t.id === id);
-    } else if (kind === "marker") {
-      exists = this.state.scenarioMarkers.some((m) => m.id === id);
-    } else if (kind === "dz") {
-      exists = this.state.deploymentZones.some((d) => d.id === id);
+    if (this.selection) {
+      const { kind, id } = this.selection;
+      let exists = false;
+      if (kind === "unit") {
+        exists = Boolean(this.state.units[id] && this.findUnitProfile(id));
+      } else if (kind === "terrain") {
+        exists = this.state.terrain.some((t) => t.id === id);
+      } else if (kind === "marker") {
+        exists = this.state.scenarioMarkers.some((m) => m.id === id);
+      } else if (kind === "dz") {
+        exists = this.state.deploymentZones.some((d) => d.id === id);
+      }
+      if (!exists) {
+        this.selection = null;
+      }
     }
-    if (!exists) {
-      this.selection = null;
+
+    if (this.losPair) {
+      const { observerId, targetId } = this.losPair;
+      const obsValid = Boolean(
+        this.state.units[observerId] && this.findUnitProfile(observerId)
+      );
+      const tgtValid = Boolean(
+        this.state.units[targetId] && this.findUnitProfile(targetId)
+      );
+      if (!obsValid || !tgtValid || observerId === targetId) {
+        this.losPair = null;
+      }
     }
   }
 
@@ -424,6 +851,65 @@ export class EngineStore {
     if (this.moveCapMode === mode) return;
     this.moveCapMode = mode;
     this.emit();
+  }
+
+  setAutoSnapZ(enabled: boolean): void {
+    if (this.autoSnapZ === enabled) return;
+    this.autoSnapZ = enabled;
+    this.emit();
+  }
+
+  toggleAutoSnapZ(): void {
+    this.autoSnapZ = !this.autoSnapZ;
+    this.emit();
+  }
+
+  setLoSPair(pair: LoSPair | null): void {
+    if (!pair) {
+      if (!this.losPair) return;
+      this.losPair = null;
+      this.emit();
+      return;
+    }
+    if (pair.observerId === pair.targetId) return;
+    const obsValid = Boolean(
+      this.state.units[pair.observerId] &&
+        this.findUnitProfile(pair.observerId)
+    );
+    const tgtValid = Boolean(
+      this.state.units[pair.targetId] && this.findUnitProfile(pair.targetId)
+    );
+    if (!obsValid || !tgtValid) return;
+
+    if (
+      this.losPair?.observerId === pair.observerId &&
+      this.losPair?.targetId === pair.targetId
+    ) {
+      return;
+    }
+    this.losPair = {
+      observerId: pair.observerId,
+      targetId: pair.targetId,
+    };
+    this.emit();
+  }
+
+  swapLoSPair(): void {
+    if (!this.losPair) return;
+    const prevObs = this.losPair.observerId;
+    const prevTgt = this.losPair.targetId;
+    this.losPair = {
+      observerId: prevTgt,
+      targetId: prevObs,
+    };
+    if (this.selection?.kind === "unit" && this.selection.id === prevObs) {
+      this.selection = { kind: "unit", id: prevTgt };
+    }
+    this.emit();
+  }
+
+  clearLoSPair(): void {
+    this.setLoSPair(null);
   }
 
   toggleAuraRadiusFilter(radiusInches: number): void {
@@ -456,6 +942,7 @@ export class EngineStore {
     const currentBoard = { ...this.state.board };
     const blank = createBlankMatchState(this.ruleset, currentBoard);
     this.selection = null;
+    this.losPair = null;
     this.disabledAuraRadii.clear();
     this.mutate((draft) => {
       Object.assign(draft, blank);
@@ -528,7 +1015,145 @@ export class EngineStore {
       if (!u) return;
       u.x = roundCoord(x);
       u.y = roundCoord(y);
+      for (const marker of draft.scenarioMarkers) {
+        if (marker.carriedByUnitId === unitId) {
+          marker.x = u.x;
+          marker.y = u.y;
+          marker.z = u.z;
+        }
+      }
     }, opts);
+  }
+
+  snapUnitZToTerrain(unitId: string, opts?: MutationOptions): void {
+    const current = this.state.units[unitId];
+    if (!current) return;
+    const targetZ = roundCoord(
+      getTerrainFloorAtPoint({ x: current.x, y: current.y }, this.state.terrain)
+    );
+    this.mutate((draft) => {
+      const u = draft.units[unitId];
+      if (!u) return;
+      u.z = targetZ;
+      for (const marker of draft.scenarioMarkers) {
+        if (marker.carriedByUnitId === unitId) {
+          marker.z = u.z;
+        }
+      }
+    }, opts);
+  }
+
+  updateUnitProfile(
+    unitId: string,
+    patch: Partial<
+      Pick<
+        UnitProfile,
+        "code" | "name" | "move" | "fly" | "silhouetteHeight" | "auras"
+      >
+    >
+  ): void {
+    if (!this.findUnitProfile(unitId)) return;
+    this.mutate((draft) => {
+      const p =
+        draft.rosters.south.profiles.find((item) => item.id === unitId) ??
+        draft.rosters.north.profiles.find((item) => item.id === unitId);
+      if (!p) return;
+
+      if (typeof patch.code === "string" && patch.code.trim()) {
+        p.code = patch.code.trim().slice(0, 8);
+      }
+      if (typeof patch.name === "string" && patch.name.trim()) {
+        p.name = patch.name.trim().slice(0, 48);
+      }
+      if (typeof patch.move === "number" && Number.isFinite(patch.move)) {
+        p.move = roundCoord(Math.max(0, Math.min(48, patch.move)));
+      }
+      if (typeof patch.fly === "boolean") {
+        p.fly = patch.fly;
+      }
+      if (
+        typeof patch.silhouetteHeight === "number" &&
+        Number.isFinite(patch.silhouetteHeight)
+      ) {
+        p.silhouetteHeight = roundCoord(
+          Math.max(0.25, Math.min(24, patch.silhouetteHeight))
+        );
+      }
+      if (Array.isArray(patch.auras)) {
+        p.auras = patch.auras.map((a) => ({
+          radiusInches: roundCoord(a.radiusInches),
+          label: a.label,
+        }));
+      }
+    });
+  }
+
+  updateUnitState(
+    unitId: string,
+    patch: Partial<Pick<UnitState, "z" | "rot" | "notes">>
+  ): void {
+    if (!this.state.units[unitId]) return;
+    this.mutate((draft) => {
+      const u = draft.units[unitId];
+      if (!u) return;
+      if (typeof patch.z === "number" && Number.isFinite(patch.z)) {
+        u.z = roundCoord(Math.max(-24, Math.min(36, patch.z)));
+        for (const marker of draft.scenarioMarkers) {
+          if (marker.carriedByUnitId === unitId) {
+            marker.z = u.z;
+          }
+        }
+      }
+      if (typeof patch.rot === "number" && Number.isFinite(patch.rot)) {
+        u.rot = roundCoord(normalizeDegrees(patch.rot));
+      }
+      if (patch.notes !== undefined) {
+        const trimmed = patch.notes.trim();
+        if (trimmed) {
+          u.notes = trimmed;
+        } else {
+          delete u.notes;
+        }
+      }
+    });
+  }
+
+  setUnitMarker(unitId: string, markerId: string, value: number): void {
+    if (!this.state.units[unitId]) return;
+    const def = this.ruleset.markerTypes.find((m) => m.id === markerId);
+    const max = def?.max ?? 6;
+    const clamped = Math.max(0, Math.min(max, Math.round(value)));
+
+    this.mutate((draft) => {
+      const u = draft.units[unitId];
+      if (!u) return;
+      if (clamped <= 0) {
+        delete u.markers[markerId];
+      } else {
+        u.markers[markerId] = clamped;
+      }
+    });
+  }
+
+  adjustUnitMarker(unitId: string, markerId: string, delta: number): void {
+    const u = this.state.units[unitId];
+    if (!u) return;
+    const current = u.markers[markerId] ?? 0;
+    this.setUnitMarker(unitId, markerId, current + delta);
+  }
+
+  toggleUnitFlag(unitId: string, flagId: string): void {
+    if (!this.state.units[unitId]) return;
+    this.mutate((draft) => {
+      const u = draft.units[unitId];
+      if (!u) return;
+      const idx = u.flags.indexOf(flagId);
+      if (idx >= 0) {
+        u.flags.splice(idx, 1);
+      } else {
+        u.flags.push(flagId);
+      }
+    });
   }
 
   rotateUnit(
@@ -667,6 +1292,56 @@ export class EngineStore {
     });
   }
 
+  updateTerrainPiece(
+    terrainId: string,
+    patch: Partial<
+      Pick<TerrainPiece, "label" | "floorZ" | "blockingZ" | "locked" | "tags">
+    >
+  ): void {
+    if (!this.state.terrain.some((t) => t.id === terrainId)) return;
+    this.mutate((draft) => {
+      const target = draft.terrain.find((t) => t.id === terrainId);
+      if (!target) return;
+      if (typeof patch.label === "string" && patch.label.trim()) {
+        target.label = patch.label.trim().slice(0, 40);
+      }
+      if (typeof patch.floorZ === "number" && Number.isFinite(patch.floorZ)) {
+        target.floorZ = roundCoord(Math.max(-24, Math.min(36, patch.floorZ)));
+      }
+      if (
+        typeof patch.blockingZ === "number" &&
+        Number.isFinite(patch.blockingZ)
+      ) {
+        target.blockingZ = roundCoord(
+          Math.max(-24, Math.min(36, patch.blockingZ))
+        );
+      }
+      if (typeof patch.locked === "boolean") {
+        target.locked = patch.locked;
+      }
+      if (Array.isArray(patch.tags)) {
+        target.tags = Array.from(
+          new Set(patch.tags.map((t) => t.trim()).filter(Boolean))
+        );
+      }
+    });
+  }
+
+  toggleTerrainTag(terrainId: string, tag: string): void {
+    const clean = tag.trim();
+    if (!clean || !this.state.terrain.some((t) => t.id === terrainId)) return;
+    this.mutate((draft) => {
+      const target = draft.terrain.find((t) => t.id === terrainId);
+      if (!target) return;
+      const idx = target.tags.indexOf(clean);
+      if (idx >= 0) {
+        target.tags.splice(idx, 1);
+      } else {
+        target.tags.push(clean);
+      }
+    });
+  }
+
   setAllTerrainLocked(locked: boolean): void {
     if (this.state.terrain.length === 0) return;
     if (this.state.terrain.every((t) => t.locked === locked)) return;
@@ -796,6 +1471,23 @@ export class EngineStore {
     });
   }
 
+  updateDeploymentZone(
+    dzId: string,
+    patch: Partial<Pick<DeploymentZone, "label" | "side">>
+  ): void {
+    if (!this.state.deploymentZones.some((d) => d.id === dzId)) return;
+    this.mutate((draft) => {
+      const dz = draft.deploymentZones.find((d) => d.id === dzId);
+      if (!dz) return;
+      if (typeof patch.label === "string" && patch.label.trim()) {
+        dz.label = patch.label.trim().slice(0, 40);
+      }
+      if (patch.side === "south" || patch.side === "north") {
+        dz.side = patch.side;
+      }
+    });
+  }
+
   /* ==========================================================================
    * Scenario Marker Actions
    * ======================================================================== */
@@ -844,9 +1536,73 @@ export class EngineStore {
     this.mutate((draft) => {
       const marker = draft.scenarioMarkers.find((m) => m.id === markerId);
       if (!marker) return;
-      marker.x = roundCoord(x);
-      marker.y = roundCoord(y);
+      const nextX = roundCoord(x);
+      const nextY = roundCoord(y);
+      if (marker.carriedByUnitId) {
+        const carrier = draft.units[marker.carriedByUnitId];
+        if (
+          !carrier ||
+          Math.abs(carrier.x - nextX) > 1e-3 ||
+          Math.abs(carrier.y - nextY) > 1e-3
+        ) {
+          marker.carriedByUnitId = null;
+        }
+      }
+      marker.x = nextX;
+      marker.y = nextY;
     }, opts);
+  }
+
+  updateScenarioMarker(
+    markerId: string,
+    patch: Partial<
+      Pick<
+        ScenarioMarker,
+        "label" | "kind" | "controlledBy" | "z" | "carriedByUnitId"
+      >
+    >
+  ): void {
+    if (!this.state.scenarioMarkers.some((m) => m.id === markerId)) return;
+    this.mutate((draft) => {
+      const marker = draft.scenarioMarkers.find((m) => m.id === markerId);
+      if (!marker) return;
+
+      if (typeof patch.label === "string" && patch.label.trim()) {
+        marker.label = patch.label.trim().slice(0, 20);
+      }
+      if (
+        patch.kind === "objective" ||
+        patch.kind === "interactable" ||
+        patch.kind === "relic"
+      ) {
+        marker.kind = patch.kind;
+      }
+      if (
+        patch.controlledBy === "neutral" ||
+        patch.controlledBy === "south" ||
+        patch.controlledBy === "north"
+      ) {
+        marker.controlledBy = patch.controlledBy;
+      }
+      if (typeof patch.z === "number" && Number.isFinite(patch.z)) {
+        marker.z = roundCoord(Math.max(-24, Math.min(36, patch.z)));
+      }
+      if (patch.carriedByUnitId !== undefined) {
+        const nextCarrierId =
+          patch.carriedByUnitId && draft.units[patch.carriedByUnitId]
+            ? patch.carriedByUnitId
+            : null;
+        marker.carriedByUnitId = nextCarrierId;
+        if (nextCarrierId) {
+          const carrier = draft.units[nextCarrierId];
+          if (carrier) {
+            marker.x = carrier.x;
+            marker.y = carrier.y;
+            marker.z = carrier.z;
+          }
+        }
+      }
+    });
   }
 
   deleteScenarioMarker(markerId: string): void {
@@ -856,6 +1612,307 @@ export class EngineStore {
         (m) => m.id !== markerId
       );
     });
+  }
+
+  /* ==========================================================================
+   * Match Metadata & Side Resource Pool Actions
+   * ======================================================================== */
+
+  updateMatchMeta(patch: {
+    turn?: number;
+    maxTurns?: number;
+    note?: string;
+    vp?: Partial<{ south: number; north: number }>;
+    deedsVp?: Partial<{ south: number; north: number }>;
+    rosterNames?: Partial<{ south: string; north: string }>;
+  }): void {
+    this.mutate((draft) => {
+      if (typeof patch.turn === "number" && Number.isFinite(patch.turn)) {
+        draft.turn = Math.max(1, Math.min(99, Math.round(patch.turn)));
+      }
+      if (
+        typeof patch.maxTurns === "number" &&
+        Number.isFinite(patch.maxTurns)
+      ) {
+        draft.maxTurns = Math.max(1, Math.min(99, Math.round(patch.maxTurns)));
+      }
+      if (typeof patch.note === "string") {
+        draft.note = patch.note.slice(0, 240);
+      }
+      if (patch.vp) {
+        if (
+          typeof patch.vp.south === "number" &&
+          Number.isFinite(patch.vp.south)
+        ) {
+          draft.vp.south = Math.max(0, Math.round(patch.vp.south));
+        }
+        if (
+          typeof patch.vp.north === "number" &&
+          Number.isFinite(patch.vp.north)
+        ) {
+          draft.vp.north = Math.max(0, Math.round(patch.vp.north));
+        }
+      }
+      if (patch.deedsVp) {
+        if (
+          typeof patch.deedsVp.south === "number" &&
+          Number.isFinite(patch.deedsVp.south)
+        ) {
+          draft.deedsVp.south = Math.max(0, Math.round(patch.deedsVp.south));
+        }
+        if (
+          typeof patch.deedsVp.north === "number" &&
+          Number.isFinite(patch.deedsVp.north)
+        ) {
+          draft.deedsVp.north = Math.max(0, Math.round(patch.deedsVp.north));
+        }
+      }
+      if (patch.rosterNames) {
+        if (
+          typeof patch.rosterNames.south === "string" &&
+          patch.rosterNames.south.trim()
+        ) {
+          draft.rosters.south.name = patch.rosterNames.south.trim().slice(0, 36);
+        }
+        if (
+          typeof patch.rosterNames.north === "string" &&
+          patch.rosterNames.north.trim()
+        ) {
+          draft.rosters.north.name = patch.rosterNames.north.trim().slice(0, 36);
+        }
+      }
+    });
+  }
+
+  advanceTurnAndClearActivated(): void {
+    this.mutate((draft) => {
+      draft.turn = Math.max(1, draft.turn + 1);
+      for (const u of Object.values(draft.units)) {
+        u.flags = u.flags.filter((f) => f !== "activated");
+      }
+    });
+  }
+
+  setSidePoolValue(side: Side, key: string, value: number): void {
+    const cleanKey = key.trim().slice(0, 24);
+    if (!cleanKey) return;
+    const clamped = Math.max(0, Math.round(value));
+    this.mutate((draft) => {
+      draft.sidePools[side][cleanKey] = clamped;
+    });
+  }
+
+  adjustSidePoolValue(side: Side, key: string, delta: number): void {
+    const current = this.state.sidePools[side][key] ?? 0;
+    this.setSidePoolValue(side, key, current + delta);
+  }
+
+  deleteSidePoolKey(side: Side, key: string): void {
+    if (!(key in this.state.sidePools[side])) return;
+    this.mutate((draft) => {
+      delete draft.sidePools[side][key];
+    });
+  }
+
+  /* ==========================================================================
+   * Named Checkpoints (5 Slots), .tc-match.json File I/O & Clipboard Bridge
+   * ======================================================================== */
+
+  private loadCheckpointsFromStorage(): SavedCheckpoint[] {
+    try {
+      const raw = window.localStorage.getItem(CHECKPOINTS_STORAGE_KEY);
+      if (!raw) return [];
+      const parsed: unknown = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return [];
+      const valid: SavedCheckpoint[] = [];
+      for (const item of parsed) {
+        if (!item || typeof item !== "object") continue;
+        const slot = item as Partial<SavedCheckpoint>;
+        const validated = validateAndNormalizeMatchState(slot.state);
+        if (
+          typeof slot.id === "string" &&
+          typeof slot.name === "string" &&
+          typeof slot.savedAt === "number" &&
+          validated.ok
+        ) {
+          valid.push({
+            id: slot.id,
+            name: slot.name,
+            savedAt: slot.savedAt,
+            turn: validated.state.turn,
+            unitCount: Object.keys(validated.state.units).length,
+            state: validated.state,
+          });
+        }
+        if (valid.length >= MAX_CHECKPOINT_SLOTS) break;
+      }
+      return valid;
+    } catch {
+      return [];
+    }
+  }
+
+  private saveCheckpointsToStorage(): void {
+    try {
+      window.localStorage.setItem(
+        CHECKPOINTS_STORAGE_KEY,
+        JSON.stringify(this.checkpoints)
+      );
+    } catch {
+      // Ignore storage quota errors silently
+    }
+  }
+
+  saveCheckpoint(
+    name?: string,
+    overwriteId?: string
+  ): { ok: true; slot: SavedCheckpoint } | { ok: false; error: string } {
+    const unitCount = Object.keys(this.state.units).length;
+    const snapshot = cloneMatchState(this.state);
+
+    if (overwriteId) {
+      const existing = this.checkpoints.find((c) => c.id === overwriteId);
+      if (!existing) {
+        return { ok: false, error: "Target checkpoint slot not found." };
+      }
+      if (name && name.trim()) {
+        existing.name = name.trim().slice(0, 36);
+      }
+      existing.savedAt = Date.now();
+      existing.turn = this.state.turn;
+      existing.unitCount = unitCount;
+      existing.state = snapshot;
+      this.saveCheckpointsToStorage();
+      this.emit();
+      return { ok: true, slot: existing };
+    }
+
+    if (this.checkpoints.length >= MAX_CHECKPOINT_SLOTS) {
+      return {
+        ok: false,
+        error: `All ${MAX_CHECKPOINT_SLOTS} checkpoint slots are full. Overwrite or delete a slot first.`,
+      };
+    }
+
+    const defaultLabel = `Turn ${this.state.turn} (${
+      this.checkpoints.length + 1
+    })`;
+    const slot: SavedCheckpoint = {
+      id: makeId("ckpt"),
+      name: (name?.trim() || defaultLabel).slice(0, 36),
+      savedAt: Date.now(),
+      turn: this.state.turn,
+      unitCount,
+      state: snapshot,
+    };
+
+    this.checkpoints.push(slot);
+    this.saveCheckpointsToStorage();
+    this.emit();
+    return { ok: true, slot };
+  }
+
+  loadCheckpoint(checkpointId: string): boolean {
+    const slot = this.checkpoints.find((c) => c.id === checkpointId);
+    if (!slot) return false;
+    this.applyImportedMatchState(slot.state);
+    return true;
+  }
+
+  deleteCheckpoint(checkpointId: string): boolean {
+    const beforeLen = this.checkpoints.length;
+    this.checkpoints = this.checkpoints.filter((c) => c.id !== checkpointId);
+    if (this.checkpoints.length === beforeLen) return false;
+    this.saveCheckpointsToStorage();
+    this.emit();
+    return true;
+  }
+
+  parseMatchStateJson(
+    rawJson: string
+  ): { ok: true; state: MatchState } | { ok: false; error: string } {
+    const trimmed = rawJson.trim();
+    if (!trimmed) {
+      return { ok: false, error: "JSON input is empty." };
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Malformed JSON";
+      return { ok: false, error: `JSON Parse Error: ${msg}` };
+    }
+    return validateAndNormalizeMatchState(parsed);
+  }
+
+  /**
+   * Applies an imported/pasted/checkpoint MatchState onto the centralized store
+   * and pushes the previous board state onto the 50-step Undo stack so Ctrl+Z
+   * immediately reverts any load or paste.
+   */
+  applyImportedMatchState(nextState: MatchState): void {
+    this.gestureSnapshot = null;
+    const clean = cloneMatchState(nextState);
+    this.mutate((draft) => {
+      Object.assign(draft, clean);
+    });
+  }
+
+  importMatchStateJson(
+    rawJson: string
+  ): { ok: true } | { ok: false; error: string } {
+    const validated = this.parseMatchStateJson(rawJson);
+    if (!validated.ok) {
+      return validated;
+    }
+    this.applyImportedMatchState(validated.state);
+    return { ok: true };
+  }
+
+  /**
+   * Pretty-printed JSON for `.tc-match.json` file download.
+   */
+  serializePrettyMatchJson(): string {
+    return JSON.stringify(this.state, null, 2);
+  }
+
+  /**
+   * Compact Clipboard Bridge `STATE` JSON rounding all `x, y, z` coordinates
+   * to 2 decimal places and all unit `rot` values to integer degrees.
+   */
+  serializeCompactStateJson(): string {
+    const compact = cloneMatchState(this.state);
+
+    for (const dz of compact.deploymentZones) {
+      dz.points = dz.points.map((p) => ({
+        x: round2(p.x),
+        y: round2(p.y),
+      }));
+    }
+
+    for (const piece of compact.terrain) {
+      piece.floorZ = round2(piece.floorZ);
+      piece.blockingZ = round2(piece.blockingZ);
+      piece.points = piece.points.map((p) => ({
+        x: round2(p.x),
+        y: round2(p.y),
+      }));
+    }
+
+    for (const marker of compact.scenarioMarkers) {
+      marker.x = round2(marker.x);
+      marker.y = round2(marker.y);
+      marker.z = round2(marker.z);
+    }
+
+    for (const u of Object.values(compact.units)) {
+      u.x = round2(u.x);
+      u.y = round2(u.y);
+      u.z = round2(u.z);
+      u.rot = Math.round(normalizeDegrees(u.rot)) % 360;
+    }
+
+    return JSON.stringify(compact);
   }
 
   /* ==========================================================================

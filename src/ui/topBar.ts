@@ -19,6 +19,7 @@ export class TopBar {
   private coordsEl!: HTMLSpanElement;
   private auraModeBtns = new Map<AuraDisplayMode, HTMLButtonElement>();
   private moveCapBtns = new Map<MoveCapMode, HTMLButtonElement>();
+  private autoZBtn!: HTMLButtonElement;
   private auraPillsContainer!: HTMLDivElement;
   private deleteBtn!: HTMLButtonElement;
 
@@ -73,6 +74,9 @@ export class TopBar {
           <button type="button" class="seg-btn" data-move-cap="clamp" title="Clamp dragged tokens to Move stat (Hold Shift mid-drag to bypass)">Clamp</button>
           <button type="button" class="seg-btn" data-move-cap="free" title="Free sandbox movement without Move stat clamping">Free</button>
         </div>
+        <button type="button" class="tb-btn tb-toggle-pill active" id="tb-auto-z" title="Auto-Z: Snap dragged unit elevation (Z) to topmost terrain floor on drop">
+          Auto-Z: ON
+        </button>
       </div>
 
       <div class="topbar-group topbar-aura-group">
@@ -105,6 +109,11 @@ export class TopBar {
     this.auraPillsContainer =
       this.root.querySelector<HTMLDivElement>("#tb-aura-pills")!;
     this.deleteBtn = this.root.querySelector<HTMLButtonElement>("#tb-delete")!;
+    this.autoZBtn = this.root.querySelector<HTMLButtonElement>("#tb-auto-z")!;
+
+    this.autoZBtn.addEventListener("click", () =>
+      this.store.toggleAutoSnapZ()
+    );
 
     this.root
       .querySelector<HTMLButtonElement>("#tb-toggle-left")!
@@ -178,6 +187,10 @@ export class TopBar {
     for (const [mode, btn] of this.moveCapBtns.entries()) {
       btn.classList.toggle("active", mode === activeMoveCap);
     }
+
+    const autoZ = this.store.getAutoSnapZ();
+    this.autoZBtn.textContent = autoZ ? "Auto-Z: ON" : "Auto-Z: OFF";
+    this.autoZBtn.classList.toggle("active", autoZ);
 
     // Auto-generate dynamic radius filter pills from active board tokens
     const radii = this.store.getActiveBoardAuraRadii();

@@ -206,3 +206,55 @@ export type TerrainFootprintShape =
   | "l_ruin_8x5"
   | "strip_8x2_5"
   | "crater_4";
+
+export interface LoSPair {
+  observerId: string;
+  targetId: string;
+}
+
+export type LoSStatus = "CLEAR" | "PARTIAL" | "BLOCKED";
+
+export interface LoSInterval25D {
+  dStart: number;
+  dEnd: number;
+  floorZ: number;
+  obstacleTop: number;
+  terrainId: string | null;
+  label: string;
+}
+
+export interface LoSRaySample25D {
+  targetZ: number;
+  clear: boolean;
+  clipDist: number | null;
+  clipZ: number | null;
+}
+
+export interface LoSResult25D {
+  observerId: string;
+  targetId: string;
+  p1: Point2D;
+  p2: Point2D;
+  horizGap: number;
+  gap3D: number;
+  z1: number;
+  h1: number;
+  eyeZ: number;
+  z2: number;
+  h2: number;
+  minVisibleTargetZ: number;
+  status: LoSStatus;
+  intervals: LoSInterval25D[];
+  topRay: LoSRaySample25D;
+  midRay: LoSRaySample25D;
+  baseRay: LoSRaySample25D;
+}
+
+export interface SavedCheckpoint {
+  id: string;
+  name: string;
+  savedAt: number;
+  turn: number;
+  unitCount: number;
+  state: MatchState;
+}

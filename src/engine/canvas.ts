@@ -1,4 +1,5 @@
 import {
+  computeLoS25D,
   distance2D,
   distanceToPolygonEdges,
   formatBaseLabel,
@@ -502,6 +503,32 @@ export class BattlefieldCanvas {
 
     if (e.button !== 0) return;
 
+    // Alt + Left-Click on a unit sets transient 2.5D LoS Target without dragging
+    if (e.altKey) {
+      const altHit = this.hitTestEntity(world, sx, sy);
+      if (altHit?.kind === "unit") {
+        const sel = this.store.getSelection();
+        const existingPair = this.store.getLoSPair();
+        const observerId =
+          sel?.kind === "unit"
+            ? sel.id
+            : existingPair?.observerId ?? null;
+
+        if (observerId && observerId !== altHit.id) {
+          this.store.setLoSPair({
+            observerId,
+            targetId: altHit.id,
+          });
+        } else {
+          this.store.selectEntity(altHit);
+        }
+        this.updateCursorStyle();
+        this.updateTooltip();
+        this.requestRender();
+      }
+      return;
+    }
+
     // 1. Check vertex handle hit on currently selected editable polygon
     const vertexHit = this.hitTestSelectedPolygonVertex(sx, sy);
     if (vertexHit) {
@@ -734,6 +761,11 @@ export class BattlefieldCanvas {
 
     if (kind === "unit") {
       this.syncDraggedUnitPosition();
+      if (this.dragState.moved && this.store.getAutoSnapZ()) {
+        this.store.snapUnitZToTerrain(this.dragState.unitId, {
+          commit: false,
+        });
+      }
     }
 
     if (kind !== "pan") {
@@ -815,10 +847,13 @@ export class BattlefieldCanvas {
       }
     }
 
-    // 2. Scenario Markers
+    // 2. Scenario Markers (skip ground hit-test if actively carried on a unit base)
     const markerHitRadiusWorld = Math.max(0.75, 12 / this.pxPerInch);
     for (let i = state.scenarioMarkers.length - 1; i >= 0; i--) {
       const marker = state.scenarioMarkers[i];
+      if (marker.carriedByUnitId && state.units[marker.carriedByUnitId]) {
+        continue;
+      }
       if (distance2D(world, { x: marker.x, y: marker.y }) <= markerHitRadiusWorld) {
         return { kind: "marker", id: marker.id };
       }
@@ -924,6 +959,7 @@ export class BattlefieldCanvas {
         uState,
         ruleset.statusFlags
       );
+      const isHalved = Math.abs(effHeight - profile.silhouetteHeight) > 1e-4;
       const sideBadge =
         profile.side === "south"
           ? `<span class="tt-pill tt-south">SOUTH</span>`
@@ -935,13 +971,47 @@ export class BattlefieldCanvas {
               .join(", ")}</strong> (base-edge)</div>`
           : "";
 
+      const activeMarkerBits = ruleset.markerTypes
+        .filter((m) => (uState.markers[m.id] ?? 0) > 0)
+        .map(
+          (m) =>
+            `<span style="color:${escapeHtml(m.color)};font-weight:700">${escapeHtml(
+              m.label
+            )}: ${uState.markers[m.id]}</span>`
+        );
+      const markerRow =
+        activeMarkerBits.length > 0
+          ? `<div class="tt-row">Markers: ${activeMarkerBits.join(" • ")}</div>`
+          : "";
+
+      const activeFlagLabels = uState.flags.map((fid) => {
+        const def = ruleset.statusFlags.find((f) => f.id === fid);
+        return def ? def.label : fid;
+      });
+      const flagRow =
+        activeFlagLabels.length > 0
+          ? `<div class="tt-row">Status: <strong>${escapeHtml(
+              activeFlagLabels.join(", ")
+            )}</strong></div>`
+          : "";
+
       html = `
         <div class="tt-head">
           <strong>[${escapeHtml(profile.code)}] ${escapeHtml(profile.name)}</strong>
           ${sideBadge}
         </div>
-        <div class="tt-row">Base: <strong>${escapeHtml(formatBaseLabel(profile.base))}</strong> • Silhouette: <strong>${effHeight}"</strong></div>
-        <div class="tt-row">Move: <strong>${profile.move}"${profile.fly ? " (FLY)" : ""}</strong> • Z: <strong>${formatSignedInches(uState.z)}</strong> • Facing: <strong>${Math.round(uState.rot)}°</strong></div>
+        <div class="tt-row">Base: <strong>${escapeHtml(
+          formatBaseLabel(profile.base)
+        )}</strong> • Silhouette: <strong>${effHeight}"${
+          isHalved ? ` (½ of ${profile.silhouetteHeight}")` : ""
+        }</strong></div>
+        <div class="tt-row">Move: <strong>${profile.move}"${
+          profile.fly ? " (FLY)" : ""
+        }</strong> • Z: <strong>${formatSignedInches(
+          uState.z
+        )}</strong> • Facing: <strong>${Math.round(uState.rot)}°</strong></div>
+        ${markerRow}
+        ${flagRow}
         ${auraSummary}
       `;
     } else if (this.hovered.kind === "terrain") {
@@ -971,12 +1041,33 @@ export class BattlefieldCanvas {
         this.hideTooltip();
         return;
       }
+      const ctrlClass =
+        marker.controlledBy === "south"
+          ? "tt-south"
+          : marker.controlledBy === "north"
+          ? "tt-north"
+          : "";
+      const carrier = marker.carriedByUnitId
+        ? this.store.findUnitProfile(marker.carriedByUnitId)
+        : undefined;
+      const carrierRow = carrier
+        ? `<div class="tt-row">Carried by: <strong>[${escapeHtml(
+            carrier.code
+          )}] ${escapeHtml(carrier.name)}</strong></div>`
+        : "";
       html = `
         <div class="tt-head">
           <strong>${escapeHtml(marker.label)}</strong>
-          <span class="tt-pill">${escapeHtml(marker.kind.toUpperCase())}</span>
+          <span class="tt-pill ${ctrlClass}">${escapeHtml(
+            marker.kind.toUpperCase()
+          )} • ${marker.controlledBy.toUpperCase()}</span>
         </div>
-        <div class="tt-row">Pos: <strong>(${marker.x.toFixed(1)}", ${marker.y.toFixed(1)}")</strong> • Z: <strong>${formatSignedInches(marker.z)}</strong></div>
+        <div class="tt-row">Pos: <strong>(${marker.x.toFixed(
+          1
+        )}", ${marker.y.toFixed(1)}")</strong> • Z: <strong>${formatSignedInches(
+          marker.z
+        )}</strong></div>
+        ${carrierRow}
       `;
     } else if (this.hovered.kind === "dz") {
       const dz = state.deploymentZones.find((d) => d.id === this.hovered?.id);
@@ -1060,8 +1151,11 @@ export class BattlefieldCanvas {
     // 5. Dynamic Base-Edge Aura Rings (beneath tokens for clean readability)
     this.drawDynamicAuras(ctx);
 
-    // 6. Scenario Markers
+    // 6. Scenario Markers (on ground; carried markers render as carrier tether badges on their carrier unit)
     for (const marker of state.scenarioMarkers) {
+      if (marker.carriedByUnitId && state.units[marker.carriedByUnitId]) {
+        continue;
+      }
       const isSelected =
         selection?.kind === "marker" && selection.id === marker.id;
       const isHovered =
@@ -1116,6 +1210,9 @@ export class BattlefieldCanvas {
         this.hovered?.kind === "unit" && this.hovered.id === profile.id;
       this.drawUnitToken(ctx, profile, uState, isSelected, isHovered);
     }
+
+    // 8.5. Live Two-Token 2D/3D Range & 2.5D Vertical LoS Ray Overlay
+    this.drawLoSOverlay(ctx, Boolean(activeDragVisuals));
 
     // 9. Live Drag Ruler Distance Pill (on top of tokens so never obscured)
     if (activeDragVisuals) {
@@ -1504,6 +1601,13 @@ export class BattlefieldCanvas {
     const sp = this.worldToScreen(marker.x, marker.y);
     const radiusPx = Math.max(12, 0.75 * this.pxPerInch);
 
+    const rimColor =
+      marker.controlledBy === "south"
+        ? "#58bed1"
+        : marker.controlledBy === "north"
+        ? "#f06e7c"
+        : "#e0b44c";
+
     ctx.save();
     ctx.translate(sp.x, sp.y);
 
@@ -1511,44 +1615,60 @@ export class BattlefieldCanvas {
       ctx.beginPath();
       ctx.arc(0, 0, radiusPx + 5, 0, Math.PI * 2);
       ctx.strokeStyle = isSelected ? "#f5d061" : "rgba(245, 208, 97, 0.55)";
-      ctx.lineWidth = 2;
+      ctx.lineWidth = 2.2;
       ctx.stroke();
     }
 
-    // Outer tactical crosshair ticks
-    ctx.strokeStyle = "#d4a843";
+    // Outer tactical ticks / relic diamond frame
+    ctx.strokeStyle = rimColor;
     ctx.lineWidth = 1.5;
-    const tickIn = radiusPx + 1;
-    const tickOut = radiusPx + 6;
-    ctx.beginPath();
-    ctx.moveTo(0, -tickIn);
-    ctx.lineTo(0, -tickOut);
-    ctx.moveTo(0, tickIn);
-    ctx.lineTo(0, tickOut);
-    ctx.moveTo(-tickIn, 0);
-    ctx.lineTo(-tickOut, 0);
-    ctx.moveTo(tickIn, 0);
-    ctx.lineTo(tickOut, 0);
-    ctx.stroke();
+    if (marker.kind === "relic") {
+      const d = radiusPx + 5;
+      ctx.beginPath();
+      ctx.moveTo(0, -d);
+      ctx.lineTo(d, 0);
+      ctx.lineTo(0, d);
+      ctx.lineTo(-d, 0);
+      ctx.closePath();
+      ctx.stroke();
+    } else {
+      const tickIn = radiusPx + 1;
+      const tickOut = radiusPx + 6;
+      ctx.beginPath();
+      ctx.moveTo(0, -tickIn);
+      ctx.lineTo(0, -tickOut);
+      ctx.moveTo(0, tickIn);
+      ctx.lineTo(0, tickOut);
+      ctx.moveTo(-tickIn, 0);
+      ctx.lineTo(-tickOut, 0);
+      ctx.moveTo(tickIn, 0);
+      ctx.lineTo(tickOut, 0);
+      ctx.stroke();
+    }
 
-    // Marker disc
+    // Marker disc tinted by controlledBy
     ctx.beginPath();
     ctx.arc(0, 0, radiusPx, 0, Math.PI * 2);
     ctx.fillStyle =
       marker.controlledBy === "south"
-        ? "rgba(34, 98, 112, 0.9)"
+        ? "rgba(30, 108, 125, 0.92)"
         : marker.controlledBy === "north"
-        ? "rgba(122, 31, 40, 0.9)"
+        ? "rgba(142, 34, 46, 0.92)"
         : "rgba(38, 33, 24, 0.92)";
     ctx.fill();
     ctx.lineWidth = 2;
-    ctx.strokeStyle = "#e0b44c";
+    ctx.strokeStyle = rimColor;
     ctx.stroke();
 
     // Inner ring
     ctx.beginPath();
     ctx.arc(0, 0, radiusPx * 0.72, 0, Math.PI * 2);
-    ctx.strokeStyle = "rgba(224, 180, 76, 0.4)";
+    ctx.strokeStyle =
+      marker.controlledBy === "south"
+        ? "rgba(139, 225, 240, 0.45)"
+        : marker.controlledBy === "north"
+        ? "rgba(247, 156, 164, 0.45)"
+        : "rgba(224, 180, 76, 0.4)";
     ctx.lineWidth = 1;
     ctx.stroke();
 
@@ -1557,6 +1677,20 @@ export class BattlefieldCanvas {
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.fillText(marker.label, 0, 0.5);
+
+    if (marker.z !== 0) {
+      const zTxt = `z${formatSignedInches(marker.z)}`;
+      ctx.font = "700 8.5px 'Segoe UI', system-ui, sans-serif";
+      const zw = ctx.measureText(zTxt).width + 6;
+      ctx.fillStyle = "rgba(12, 15, 19, 0.9)";
+      ctx.strokeStyle = rimColor;
+      ctx.lineWidth = 1;
+      roundRectPath(ctx, -zw / 2, radiusPx + 4, zw, 12, 3);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = "#f0c75e";
+      ctx.fillText(zTxt, 0, radiusPx + 10.5);
+    }
 
     ctx.restore();
   }
@@ -1574,15 +1708,29 @@ export class BattlefieldCanvas {
     const ryPx = Math.max(4, ry * this.pxPerInch);
     const isSouth = profile.side === "south";
 
+    const ruleset = this.store.getRuleset();
+    const state = this.store.getState();
+    const selection = this.store.getSelection();
+
+    const isOoA = uState.flags.includes("ooa");
+    const isActivated = uState.flags.includes("activated");
+    const isHalvedHeight = ruleset.statusFlags.some(
+      (f) => f.halvesHeight && uState.flags.includes(f.id)
+    );
+    const extraFlags = uState.flags.filter((fid) => {
+      if (fid === "ooa" || fid === "activated") return false;
+      const def = ruleset.statusFlags.find((f) => f.id === fid);
+      if (def?.halvesHeight) return false;
+      return true;
+    });
+
     ctx.save();
     ctx.translate(sp.x, sp.y);
 
-    // Rotated base body & facing notch
-    ctx.save();
-    ctx.rotate((uState.rot * Math.PI) / 180);
-
-    // Selection / hover halo
+    // 1. Selection / hover halo stays full alpha even when OoA
     if (isSelected || isHovered) {
+      ctx.save();
+      ctx.rotate((uState.rot * Math.PI) / 180);
       ctx.beginPath();
       if (isRound) {
         ctx.arc(0, 0, rxPx + 4.5, 0, Math.PI * 2);
@@ -1592,7 +1740,15 @@ export class BattlefieldCanvas {
       ctx.strokeStyle = isSelected ? "#ffe07d" : "rgba(255, 224, 125, 0.55)";
       ctx.lineWidth = isSelected ? 2.6 : 1.8;
       ctx.stroke();
+      ctx.restore();
     }
+
+    // 2. Rotated base body & facing notch (dimmed to 35% opacity when Out of Action)
+    ctx.save();
+    if (isOoA) {
+      ctx.globalAlpha = 0.35;
+    }
+    ctx.rotate((uState.rot * Math.PI) / 180);
 
     // Shadow + Base Fill
     ctx.save();
@@ -1614,11 +1770,9 @@ export class BattlefieldCanvas {
       Math.max(rxPx, ryPx)
     );
     if (isSouth) {
-      // Slate-teal / gold
       baseGrad.addColorStop(0, "#2b6f7e");
       baseGrad.addColorStop(1, "#163b44");
     } else {
-      // Crimson / brass
       baseGrad.addColorStop(0, "#992834");
       baseGrad.addColorStop(1, "#52131a");
     }
@@ -1637,6 +1791,24 @@ export class BattlefieldCanvas {
     ctx.strokeStyle = isSouth ? "#dfb44b" : "#cf8a4c";
     ctx.stroke();
 
+    // Dashed amber inner ring when Down / halved silhouette height
+    if (isHalvedHeight && !isOoA) {
+      ctx.save();
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      const inRx = Math.max(2, rxPx - 3.2);
+      const inRy = Math.max(2, ryPx - 3.2);
+      if (isRound) {
+        ctx.arc(0, 0, inRx, 0, Math.PI * 2);
+      } else {
+        ctx.ellipse(0, 0, inRx, inRy, 0, 0, Math.PI * 2);
+      }
+      ctx.strokeStyle = "#fbbf24";
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      ctx.restore();
+    }
+
     // Clear Directional Facing Notch / Chevron at forward edge (screen -Y at rot=0)
     const notchHalfW = Math.max(3.5, Math.min(8, rxPx * 0.36));
     const notchTipY = -(ryPx + Math.max(3.5, ryPx * 0.22));
@@ -1653,9 +1825,13 @@ export class BattlefieldCanvas {
     ctx.strokeStyle = "#111317";
     ctx.stroke();
 
-    ctx.restore(); // Restore rotation so text stays upright!
+    ctx.restore(); // Restore rotation & OoA alpha
 
-    // Upright Unit Code Label
+    // 3. Upright Unit Code Label (dimmed when OoA)
+    ctx.save();
+    if (isOoA) {
+      ctx.globalAlpha = 0.42;
+    }
     const fontSize = Math.max(9, Math.min(13, Math.round(rxPx * 0.72)));
     ctx.font = `700 ${fontSize}px 'Segoe UI', system-ui, sans-serif`;
     ctx.textAlign = "center";
@@ -1663,27 +1839,362 @@ export class BattlefieldCanvas {
     ctx.fillStyle = "#f7f3e8";
     ctx.shadowColor = "rgba(0, 0, 0, 0.85)";
     ctx.shadowBlur = 3;
-    ctx.fillText(profile.code, 0, 0.5);
+    ctx.fillText(profile.code, 0, isOoA ? 6 : 0.5);
+    ctx.restore();
 
-    // Optional Z elevation micro-tag if z !== 0
+    // 4. Out of Action Skull & Crossed-X Overlay (high contrast over dimmed 35% token)
+    if (isOoA) {
+      ctx.save();
+      ctx.globalAlpha = 0.9;
+      const xSpan = Math.max(6, Math.min(rxPx, ryPx) * 0.65);
+      ctx.beginPath();
+      ctx.moveTo(-xSpan, -xSpan);
+      ctx.lineTo(xSpan, xSpan);
+      ctx.moveTo(xSpan, -xSpan);
+      ctx.lineTo(-xSpan, xSpan);
+      ctx.strokeStyle = "#0b0d10";
+      ctx.lineWidth = 4.2;
+      ctx.lineCap = "round";
+      ctx.stroke();
+
+      ctx.strokeStyle = "#ef4444";
+      ctx.lineWidth = 2.2;
+      ctx.stroke();
+
+      ctx.font = `${Math.max(10, Math.round(rxPx * 0.75))}px 'Segoe UI Emoji', 'Segoe UI Symbol', sans-serif`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillStyle = "#f5f0e6";
+      ctx.fillText("☠", 0, -2);
+      ctx.restore();
+    }
+
+    // 5. Ruleset-Driven Colored Marker Pips / Counts arrayed above token
+    const activeMarkers = ruleset.markerTypes
+      .map((def) => ({ def, count: uState.markers[def.id] ?? 0 }))
+      .filter((item) => item.count > 0);
+
+    if (activeMarkers.length > 0) {
+      const pipR = 6.5;
+      const stepX = 14.5;
+      const startX = -((activeMarkers.length - 1) * stepX) / 2;
+      const pipY = -(ryPx + 9);
+
+      ctx.save();
+      ctx.font = "800 9px 'Segoe UI', system-ui, sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+
+      activeMarkers.forEach((item, idx) => {
+        const px = startX + idx * stepX;
+        ctx.beginPath();
+        ctx.arc(px, pipY, pipR, 0, Math.PI * 2);
+        ctx.fillStyle = item.def.color;
+        ctx.fill();
+        ctx.lineWidth = 1.4;
+        ctx.strokeStyle = "#0b0d10";
+        ctx.stroke();
+
+        ctx.fillStyle = "#ffffff";
+        ctx.fillText(`${item.count}`, px, pipY + 0.5);
+      });
+      ctx.restore();
+    }
+
+    // 6. Active Status Flag Indicators (Activated tick, Down badge, Secondary flags)
+    if (isActivated && !isOoA) {
+      const ax = rxPx * 0.78;
+      const ay = -ryPx * 0.72;
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(ax, ay, 6.2, 0, Math.PI * 2);
+      ctx.fillStyle = "#10382e";
+      ctx.fill();
+      ctx.lineWidth = 1.4;
+      ctx.strokeStyle = "#34d399";
+      ctx.stroke();
+      ctx.fillStyle = "#a7f3d0";
+      ctx.font = "800 9px 'Segoe UI', system-ui, sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText("✓", ax, ay + 0.5);
+      ctx.restore();
+    }
+
+    if (isHalvedHeight && !isOoA) {
+      const dy = ryPx + 8;
+      const dText = "DOWN";
+      ctx.save();
+      ctx.font = "800 8.5px 'Segoe UI', system-ui, sans-serif";
+      const dw = ctx.measureText(dText).width + 8;
+      ctx.fillStyle = "rgba(44, 26, 5, 0.94)";
+      ctx.strokeStyle = "#f59e0b";
+      ctx.lineWidth = 1.1;
+      roundRectPath(ctx, -dw / 2, dy - 6.5, dw, 13, 4);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = "#fde68a";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(dText, 0, dy + 0.5);
+      ctx.restore();
+    }
+
+    if (extraFlags.length > 0 && !isOoA) {
+      const shortTags = extraFlags
+        .map((fid) => {
+          if (fid === "shaken") return "SHK";
+          if (fid === "tough_spent") return "TGH";
+          const def = ruleset.statusFlags.find((f) => f.id === fid);
+          return (def?.label ?? fid).slice(0, 3).toUpperCase();
+        })
+        .join("•");
+      const fx = -rxPx * 0.78;
+      const fy = ryPx * 0.72;
+      ctx.save();
+      ctx.font = "700 8.5px 'Segoe UI', system-ui, sans-serif";
+      const fw = ctx.measureText(shortTags).width + 7;
+      ctx.fillStyle = "rgba(24, 28, 36, 0.92)";
+      ctx.strokeStyle = "#94a3b8";
+      ctx.lineWidth = 1;
+      roundRectPath(ctx, fx - fw / 2, fy - 6.5, fw, 13, 4);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = "#e2e8f0";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(shortTags, fx, fy + 0.5);
+      ctx.restore();
+    }
+
+    // 7. Carried Scenario Marker Tether Badge (cleanly outside left rim so never overlaps top marker pips)
+    const carriedMarkers = state.scenarioMarkers.filter(
+      (m) => m.carriedByUnitId === profile.id
+    );
+    if (carriedMarkers.length > 0) {
+      const anySelected = carriedMarkers.some(
+        (m) => selection?.kind === "marker" && selection.id === m.id
+      );
+      const first = carriedMarkers[0];
+      const tagText = `⊕ ${carriedMarkers.map((m) => m.label).join(",")}`;
+      ctx.save();
+      ctx.font = "800 9px 'Segoe UI', system-ui, sans-serif";
+      const cw = ctx.measureText(tagText).width + 8;
+      const cx = -(rxPx + cw / 2 + 4);
+      const cy = 0;
+      ctx.fillStyle =
+        first.controlledBy === "south"
+          ? "rgba(22, 82, 96, 0.95)"
+          : first.controlledBy === "north"
+          ? "rgba(116, 26, 36, 0.95)"
+          : "rgba(44, 36, 20, 0.95)";
+      ctx.strokeStyle = anySelected ? "#ffe07d" : "#f0c75e";
+      ctx.lineWidth = anySelected ? 1.8 : 1.2;
+      roundRectPath(ctx, cx - cw / 2, cy - 7, cw, 14, 4);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = "#fff3c4";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(tagText, cx, cy + 0.5);
+      ctx.restore();
+    }
+
+    // 8. Z elevation micro-tag if z !== 0
     if (uState.z !== 0) {
-      ctx.shadowBlur = 0;
       const zText = `z${formatSignedInches(uState.z)}`;
+      ctx.save();
       ctx.font = "700 9px 'Segoe UI', system-ui, sans-serif";
       const zw = ctx.measureText(zText).width + 8;
-      const zx = rxPx * 0.7;
-      const zy = ryPx * 0.7;
-      ctx.fillStyle = "rgba(12, 15, 19, 0.9)";
-      ctx.strokeStyle = "#d4a843";
+      const zx = rxPx + zw / 2 + 4;
+      const zy = ryPx * 0.45;
+      ctx.fillStyle = "rgba(12, 15, 19, 0.92)";
+      ctx.strokeStyle = uState.z > 0 ? "#d4a843" : "#a8825a";
       ctx.lineWidth = 1;
       roundRectPath(ctx, zx - zw / 2, zy - 7, zw, 14, 4);
       ctx.fill();
       ctx.stroke();
-      ctx.fillStyle = "#f0c75e";
-      ctx.fillText(zText, zx, zy);
+      ctx.fillStyle = uState.z > 0 ? "#f0c75e" : "#e2c39e";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(zText, zx, zy + 0.5);
+      ctx.restore();
     }
 
     ctx.restore();
+  }
+
+  private drawLoSOverlay(
+    ctx: CanvasRenderingContext2D,
+    hasActiveUnitDrag: boolean
+  ): void {
+    const pair = this.store.getLoSPair();
+    if (!pair) return;
+
+    const state = this.store.getState();
+    const obsProfile = this.store.findUnitProfile(pair.observerId);
+    const obsState = state.units[pair.observerId];
+    const tgtProfile = this.store.findUnitProfile(pair.targetId);
+    const tgtState = state.units[pair.targetId];
+    if (!obsProfile || !obsState || !tgtProfile || !tgtState) return;
+
+    const los = computeLoS25D({
+      observerProfile: obsProfile,
+      observerState: obsState,
+      targetProfile: tgtProfile,
+      targetState: tgtState,
+      terrain: state.terrain,
+      statusFlags: this.store.getRuleset().statusFlags,
+    });
+
+    const palette =
+      los.status === "CLEAR"
+        ? {
+            stroke: "#34d399",
+            bg: "rgba(9, 34, 26, 0.95)",
+            fg: "#d1fae5",
+          }
+        : los.status === "PARTIAL"
+        ? {
+            stroke: "#fbbf24",
+            bg: "rgba(42, 28, 6, 0.95)",
+            fg: "#fef3c7",
+          }
+        : {
+            stroke: "#f87171",
+            bg: "rgba(48, 14, 18, 0.95)",
+            fg: "#fee2e2",
+          };
+
+    // Subtle Target & Observer Reticle Rings
+    for (const item of [
+      { p: obsProfile, u: obsState, tag: "A" },
+      { p: tgtProfile, u: tgtState, tag: "B" },
+    ]) {
+      const sp = this.worldToScreen(item.u.x, item.u.y);
+      const { rx, ry, isRound } = getBaseRadiiInches(item.p.base);
+      const rxPx = Math.max(4, rx * this.pxPerInch) + 7.5;
+      const ryPx = Math.max(4, ry * this.pxPerInch) + 7.5;
+
+      ctx.save();
+      ctx.translate(sp.x, sp.y);
+      ctx.rotate((item.u.rot * Math.PI) / 180);
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      if (isRound) {
+        ctx.arc(0, 0, rxPx, 0, Math.PI * 2);
+      } else {
+        ctx.ellipse(0, 0, rxPx, ryPx, 0, 0, Math.PI * 2);
+      }
+      ctx.strokeStyle = palette.stroke;
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    const p1Screen = this.worldToScreen(los.p1.x, los.p1.y);
+    const p2Screen = this.worldToScreen(los.p2.x, los.p2.y);
+
+    ctx.save();
+
+    // Dark outer contrast casing behind sight line
+    ctx.beginPath();
+    ctx.moveTo(p1Screen.x, p1Screen.y);
+    ctx.lineTo(p2Screen.x, p2Screen.y);
+    ctx.strokeStyle = "rgba(10, 12, 16, 0.72)";
+    ctx.lineWidth = 4.5;
+    ctx.stroke();
+
+    if (
+      los.status === "BLOCKED" &&
+      los.horizGap > 1e-5 &&
+      los.topRay.clipDist !== null
+    ) {
+      const frac = Math.max(
+        0,
+        Math.min(1, los.topRay.clipDist / los.horizGap)
+      );
+      const clipScreen: Point2D = {
+        x: p1Screen.x + (p2Screen.x - p1Screen.x) * frac,
+        y: p1Screen.y + (p2Screen.y - p1Screen.y) * frac,
+      };
+
+      // Solid ray up to blocking face
+      ctx.beginPath();
+      ctx.moveTo(p1Screen.x, p1Screen.y);
+      ctx.lineTo(clipScreen.x, clipScreen.y);
+      ctx.strokeStyle = palette.stroke;
+      ctx.lineWidth = 2.4;
+      ctx.stroke();
+
+      // Dashed occluded ray beyond blocker
+      ctx.beginPath();
+      ctx.moveTo(clipScreen.x, clipScreen.y);
+      ctx.lineTo(p2Screen.x, p2Screen.y);
+      ctx.setLineDash([5, 5]);
+      ctx.strokeStyle = "rgba(248, 113, 113, 0.6)";
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Bold 'X' at clip point
+      const r = 5;
+      ctx.beginPath();
+      ctx.moveTo(clipScreen.x - r, clipScreen.y - r);
+      ctx.lineTo(clipScreen.x + r, clipScreen.y + r);
+      ctx.moveTo(clipScreen.x + r, clipScreen.y - r);
+      ctx.lineTo(clipScreen.x - r, clipScreen.y + r);
+      ctx.strokeStyle = "#0b0d10";
+      ctx.lineWidth = 3.8;
+      ctx.stroke();
+      ctx.strokeStyle = "#fca5a5";
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    } else {
+      ctx.beginPath();
+      ctx.moveTo(p1Screen.x, p1Screen.y);
+      ctx.lineTo(p2Screen.x, p2Screen.y);
+      if (los.status === "PARTIAL") {
+        ctx.setLineDash([8, 4]);
+      }
+      ctx.strokeStyle = palette.stroke;
+      ctx.lineWidth = 2.4;
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    // Closest base-edge endpoint dots
+    for (const pt of [p1Screen, p2Screen]) {
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, 3.8, 0, Math.PI * 2);
+      ctx.fillStyle = palette.stroke;
+      ctx.fill();
+      ctx.lineWidth = 1.4;
+      ctx.strokeStyle = "#0b0d10";
+      ctx.stroke();
+    }
+
+    ctx.restore();
+
+    // Crisp range & LoS pill centered along p1 -> p2
+    const midX = (p1Screen.x + p2Screen.x) * 0.5;
+    const midY =
+      (p1Screen.y + p2Screen.y) * 0.5 + (hasActiveUnitDrag ? 22 : -14);
+    const clampedX = Math.max(130, Math.min(this.cssWidth - 130, midX));
+    const clampedY = Math.max(22, Math.min(this.cssHeight - 22, midY));
+    const label = `2D: ${los.horizGap.toFixed(2)}" • 3D: ${los.gap3D.toFixed(
+      2
+    )}" • ${los.status}`;
+
+    this.drawPillLabel(
+      ctx,
+      clampedX,
+      clampedY,
+      label,
+      palette.bg,
+      palette.stroke,
+      palette.fg
+    );
   }
 
   private drawGhostBaseOutline(

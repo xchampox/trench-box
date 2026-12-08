@@ -1,0 +1,530 @@
+import type { LoSRaySample25D, LoSResult25D, UnitProfile } from "./types";
+
+const SLICE_HEIGHT_CSS_PX = 164;
+
+export class LoSSliceRenderer {
+  private container: HTMLElement;
+  private canvas: HTMLCanvasElement;
+  private ctx: CanvasRenderingContext2D;
+  private resizeObserver: ResizeObserver;
+
+  private cssWidth = 280;
+  private cssHeight = SLICE_HEIGHT_CSS_PX;
+  private dpr = 1;
+
+  private lastResult: LoSResult25D | null = null;
+  private lastObserver?: UnitProfile;
+  private lastTarget?: UnitProfile;
+
+  constructor(container: HTMLElement) {
+    this.container = container;
+    this.canvas = document.createElement("canvas");
+    this.canvas.className = "los-slice-canvas";
+    this.container.appendChild(this.canvas);
+
+    const ctx = this.canvas.getContext("2d");
+    if (!ctx) {
+      throw new Error("2D context unavailable for LoS slice canvas");
+    }
+    this.ctx = ctx;
+
+    this.resizeObserver = new ResizeObserver(() => {
+      this.syncSize();
+      this.redraw();
+    });
+    this.resizeObserver.observe(this.container);
+
+    this.syncSize();
+    this.redraw();
+  }
+
+  private syncSize(): void {
+    const rect = this.container.getBoundingClientRect();
+    this.cssWidth = Math.max(200, Math.floor(rect.width || 280));
+    this.cssHeight = SLICE_HEIGHT_CSS_PX;
+    this.dpr = window.devicePixelRatio || 1;
+
+    this.canvas.width = Math.floor(this.cssWidth * this.dpr);
+    this.canvas.height = Math.floor(this.cssHeight * this.dpr);
+    this.canvas.style.width = `${this.cssWidth}px`;
+    this.canvas.style.height = `${this.cssHeight}px`;
+  }
+
+  render(
+    result: LoSResult25D | null,
+    observerProfile?: UnitProfile,
+    targetProfile?: UnitProfile
+  ): void {
+    this.lastResult = result;
+    this.lastObserver = observerProfile;
+    this.lastTarget = targetProfile;
+    this.redraw();
+  }
+
+  private redraw(): void {
+    const ctx = this.ctx;
+    const w = this.cssWidth;
+    const h = this.cssHeight;
+
+    ctx.save();
+    ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+
+    // Background frame
+    ctx.fillStyle = "#0c1015";
+    ctx.fillRect(0, 0, w, h);
+
+    if (!this.lastResult || !this.lastObserver || !this.lastTarget) {
+      this.drawEmptyState(ctx, w, h);
+      ctx.restore();
+      return;
+    }
+
+    const res = this.lastResult;
+    const obs = this.lastObserver;
+    const tgt = this.lastTarget;
+
+    // Layout margins: Observer silhouette column sits [x0 - colW .. x0], Target sits [x1 .. x1 + colW]
+    const colW = 12;
+    const padLeft = 30 + colW;
+    const padRight = 14 + colW;
+    const padTop = 20;
+    const padBottom = 22;
+
+    const plotW = Math.max(40, w - padLeft - padRight);
+    const plotH = Math.max(40, h - padTop - padBottom);
+    const x0 = padLeft;
+    const x1 = padLeft + plotW;
+    const yTop = padTop;
+    const yBottom = padTop + plotH;
+
+    const domainDist = Math.max(0.01, res.horizGap);
+    const dToX = (d: number): number => {
+      if (res.horizGap <= 1e-5) {
+        return x0 + plotW * 0.5;
+      }
+      return x0 + (Math.max(0, Math.min(domainDist, d)) / domainDist) * plotW;
+    };
+
+    let minZ = Math.min(0, res.z1, res.z2);
+    let maxZ = Math.max(2.0, res.eyeZ, res.z2 + res.h2);
+    for (const iv of res.intervals) {
+      minZ = Math.min(minZ, iv.floorZ, iv.obstacleTop);
+      maxZ = Math.max(maxZ, iv.floorZ, iv.obstacleTop);
+    }
+    minZ -= 0.6;
+    maxZ += 0.85;
+    const zSpan = Math.max(1, maxZ - minZ);
+
+    const zToY = (z: number): number =>
+      yBottom - ((z - minZ) / zSpan) * plotH;
+
+    // 1. Subtle elevation grid & Y-axis labels
+    const zStep = zSpan > 9 ? 2 : 1;
+    const firstTickZ = Math.ceil(minZ / zStep) * zStep;
+    ctx.font = "600 9.5px Consolas, monospace";
+    ctx.textAlign = "right";
+    ctx.textBaseline = "middle";
+
+    for (let zTick = firstTickZ; zTick <= maxZ; zTick += zStep) {
+      const py = Math.round(zToY(zTick)) + 0.5;
+      if (py < yTop - 2 || py > yBottom + 2) continue;
+
+      ctx.beginPath();
+      ctx.moveTo(x0 - colW, py);
+      ctx.lineTo(x1 + colW, py);
+      if (zTick === 0) {
+        ctx.strokeStyle = "rgba(212, 168, 67, 0.42)";
+        ctx.setLineDash([4, 3]);
+      } else {
+        ctx.strokeStyle = "rgba(255, 255, 255, 0.06)";
+        ctx.setLineDash([]);
+      }
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      const label = zTick > 0 ? `+${zTick}"` : `${zTick}"`;
+      ctx.fillStyle = zTick === 0 ? "#d4a843" : "#7f8691";
+      ctx.fillText(label, x0 - colW - 4, py);
+    }
+
+    // 2. Earth substrate & Intersected Terrain Blocks across [0..horizGap]
+    if (res.horizGap > 1e-5) {
+      for (const iv of res.intervals) {
+        const ix0 = dToX(iv.dStart);
+        const ix1 = dToX(iv.dEnd);
+        const iw = Math.max(1, ix1 - ix0);
+
+        // Sub-surface earth fill up to min(0, obstacleTop) so trenches show a dipped cavity
+        const earthSurfaceZ = iv.terrainId ? Math.min(0, iv.obstacleTop) : 0;
+        const yEarth = zToY(earthSurfaceZ);
+        if (yBottom > yEarth) {
+          ctx.fillStyle = "rgba(58, 48, 36, 0.34)";
+          ctx.fillRect(ix0, yEarth, iw, yBottom - yEarth);
+        }
+
+        if (!iv.terrainId) {
+          // Natural 0" open ground surface line
+          ctx.strokeStyle = "#6e6249";
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.moveTo(ix0, zToY(0));
+          ctx.lineTo(ix1, zToY(0));
+          ctx.stroke();
+          continue;
+        }
+
+        // Terrain mass or trench cavity profile
+        if (iv.obstacleTop < 0) {
+          // Recessed trench cavity floor & side walls up to 0"
+          const yTrench = zToY(iv.obstacleTop);
+          const yZero = zToY(0);
+          ctx.fillStyle = "rgba(20, 15, 12, 0.65)";
+          ctx.fillRect(ix0, yZero, iw, yTrench - yZero);
+
+          ctx.strokeStyle = "#a8825a";
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          ctx.moveTo(ix0, yZero);
+          ctx.lineTo(ix0, yTrench);
+          ctx.lineTo(ix1, yTrench);
+          ctx.lineTo(ix1, yZero);
+          ctx.stroke();
+        } else {
+          const baseZ = Math.min(0, iv.floorZ);
+          const yBase = zToY(baseZ);
+          const yBlockTop = zToY(iv.obstacleTop);
+          const bh = Math.max(2, yBase - yBlockTop);
+
+          ctx.fillStyle =
+            iv.obstacleTop > 0
+              ? "rgba(64, 74, 88, 0.72)"
+              : "rgba(92, 78, 56, 0.45)";
+          ctx.fillRect(ix0, yBlockTop, iw, bh);
+
+          ctx.strokeStyle = iv.obstacleTop > 0 ? "#b8c7d9" : "#bfa378";
+          ctx.lineWidth = 1.5;
+          ctx.strokeRect(ix0, yBlockTop, iw, bh);
+        }
+
+        // Compact terrain label if wide enough
+        if (iw >= 34) {
+          const zTag =
+            iv.obstacleTop > 0 ? `+${iv.obstacleTop}"` : `${iv.obstacleTop}"`;
+          const rawLabel = `${iv.label} (${zTag})`;
+          ctx.save();
+          ctx.font = "600 9px 'Segoe UI', system-ui, sans-serif";
+          ctx.fillStyle = "#dfd9cc";
+          ctx.textAlign = "center";
+          ctx.textBaseline = "bottom";
+          const midX = (ix0 + ix1) * 0.5;
+          const labelY = Math.min(
+            yBottom - 3,
+            Math.max(yTop + 11, zToY(iv.obstacleTop) - 3)
+          );
+          const clippedText = truncateToWidth(ctx, rawLabel, iw - 4);
+          if (clippedText) {
+            ctx.fillText(clippedText, midX, labelY);
+          }
+          ctx.restore();
+        }
+      }
+    }
+
+    const obsStartX = res.horizGap <= 1e-5 ? x0 + plotW * 0.5 - colW : x0 - colW;
+    const obsEdgeX = obsStartX + colW;
+    const tgtEdgeX = res.horizGap <= 1e-5 ? x0 + plotW * 0.5 : x1;
+
+    // 3. Sight Cone Shading (for CLEAR or PARTIAL)
+    const eyeScreenX = obsEdgeX;
+    const eyeScreenY = zToY(res.eyeZ);
+    const tgtTopY = zToY(res.z2 + res.h2);
+    const tgtBaseY = zToY(res.z2);
+
+    if (res.status === "CLEAR") {
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(eyeScreenX, eyeScreenY);
+      ctx.lineTo(tgtEdgeX, tgtTopY);
+      ctx.lineTo(tgtEdgeX, tgtBaseY);
+      ctx.closePath();
+      ctx.fillStyle = "rgba(52, 211, 153, 0.09)";
+      ctx.fill();
+      ctx.restore();
+    } else if (res.status === "PARTIAL") {
+      const visBottomZ = Math.max(
+        res.z2,
+        Math.min(res.z2 + res.h2, res.minVisibleTargetZ)
+      );
+      const visBottomY = zToY(visBottomZ);
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(eyeScreenX, eyeScreenY);
+      ctx.lineTo(tgtEdgeX, tgtTopY);
+      ctx.lineTo(tgtEdgeX, visBottomY);
+      ctx.closePath();
+      ctx.fillStyle = "rgba(251, 191, 36, 0.12)";
+      ctx.fill();
+
+      // Shadow-horizon ray in amber
+      ctx.beginPath();
+      ctx.moveTo(eyeScreenX, eyeScreenY);
+      ctx.lineTo(tgtEdgeX, visBottomY);
+      ctx.setLineDash([3, 3]);
+      ctx.strokeStyle = "rgba(251, 191, 36, 0.75)";
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 4. Observer & Target Silhouette Blocks
+    this.drawSilhouetteColumn(
+      ctx,
+      obsStartX,
+      colW,
+      zToY(res.z1 + res.h1),
+      zToY(res.z1),
+      obs.side === "south",
+      obs.code,
+      null
+    );
+
+    const partialShadowY =
+      res.status === "PARTIAL" &&
+      Number.isFinite(res.minVisibleTargetZ) &&
+      res.minVisibleTargetZ > res.z2 &&
+      res.minVisibleTargetZ < res.z2 + res.h2
+        ? zToY(res.minVisibleTargetZ)
+        : null;
+
+    this.drawSilhouetteColumn(
+      ctx,
+      tgtEdgeX,
+      colW,
+      tgtTopY,
+      tgtBaseY,
+      tgt.side === "south",
+      tgt.code,
+      partialShadowY
+    );
+
+    // 5. Sight Rays (Base ray & Top ray)
+    this.drawSightRay(
+      ctx,
+      eyeScreenX,
+      eyeScreenY,
+      tgtEdgeX,
+      tgtBaseY,
+      res.baseRay,
+      dToX,
+      zToY,
+      false
+    );
+    this.drawSightRay(
+      ctx,
+      eyeScreenX,
+      eyeScreenY,
+      tgtEdgeX,
+      tgtTopY,
+      res.topRay,
+      dToX,
+      zToY,
+      true
+    );
+
+    // 6. Observer Eye Marker
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(eyeScreenX, eyeScreenY, 3.6, 0, Math.PI * 2);
+    ctx.fillStyle = "#ffe07d";
+    ctx.fill();
+    ctx.lineWidth = 1.4;
+    ctx.strokeStyle = "#0b0d10";
+    ctx.stroke();
+    ctx.restore();
+
+    // 7. Bottom Horizontal Distance Axis
+    ctx.strokeStyle = "#2d3542";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(x0, yBottom + 4);
+    ctx.lineTo(x1, yBottom + 4);
+    ctx.stroke();
+
+    ctx.font = "600 9.5px Consolas, monospace";
+    ctx.fillStyle = "#98948a";
+    ctx.textBaseline = "top";
+
+    if (res.horizGap <= 1e-5) {
+      ctx.textAlign = "center";
+      ctx.fillText(`0.00" (Base Contact)`, x0 + plotW * 0.5, yBottom + 7);
+    } else {
+      ctx.textAlign = "left";
+      ctx.fillText(`0"`, x0, yBottom + 7);
+      if (plotW >= 130) {
+        ctx.textAlign = "center";
+        ctx.fillText(`${(res.horizGap * 0.5).toFixed(1)}"`, x0 + plotW * 0.5, yBottom + 7);
+      }
+      ctx.textAlign = "right";
+      ctx.fillStyle = "#e6e2d8";
+      ctx.fillText(`${res.horizGap.toFixed(2)}"`, x1, yBottom + 7);
+    }
+
+    ctx.restore();
+  }
+
+  private drawSilhouetteColumn(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    width: number,
+    yTop: number,
+    yBottom: number,
+    isSouth: boolean,
+    code: string,
+    partialSplitY: number | null
+  ): void {
+    const height = Math.max(3, yBottom - yTop);
+    ctx.save();
+
+    if (partialSplitY !== null && partialSplitY > yTop && partialSplitY < yBottom) {
+      // Visible upper segment
+      ctx.fillStyle = isSouth
+        ? "rgba(62, 172, 194, 0.88)"
+        : "rgba(214, 72, 86, 0.88)";
+      ctx.fillRect(x, yTop, width, partialSplitY - yTop);
+
+      // Shadowed lower segment
+      ctx.fillStyle = isSouth
+        ? "rgba(24, 62, 72, 0.55)"
+        : "rgba(82, 22, 29, 0.55)";
+      ctx.fillRect(x, partialSplitY, width, yBottom - partialSplitY);
+
+      ctx.strokeStyle = "#fbbf24";
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(x - 1, partialSplitY);
+      ctx.lineTo(x + width + 1, partialSplitY);
+      ctx.stroke();
+    } else {
+      ctx.fillStyle = isSouth
+        ? "rgba(50, 146, 166, 0.82)"
+        : "rgba(184, 52, 66, 0.82)";
+      ctx.fillRect(x, yTop, width, height);
+    }
+
+    ctx.strokeStyle = isSouth ? "#7ce3f7" : "#f7949e";
+    ctx.lineWidth = 1.4;
+    ctx.strokeRect(x, yTop, width, height);
+
+    // Code badge above column
+    ctx.font = "700 9.5px 'Segoe UI', system-ui, sans-serif";
+    ctx.fillStyle = isSouth ? "#9be8f7" : "#ffb8c0";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "bottom";
+    ctx.fillText(code, x + width * 0.5, Math.max(11, yTop - 3));
+
+    ctx.restore();
+  }
+
+  private drawSightRay(
+    ctx: CanvasRenderingContext2D,
+    xStart: number,
+    yStart: number,
+    xEnd: number,
+    yEnd: number,
+    ray: LoSRaySample25D,
+    dToX: (d: number) => number,
+    zToY: (z: number) => number,
+    isPrimaryTopRay: boolean
+  ): void {
+    ctx.save();
+    if (ray.clear) {
+      ctx.beginPath();
+      ctx.moveTo(xStart, yStart);
+      ctx.lineTo(xEnd, yEnd);
+      ctx.strokeStyle = isPrimaryTopRay
+        ? "#34d399"
+        : "rgba(52, 211, 153, 0.72)";
+      ctx.lineWidth = isPrimaryTopRay ? 2 : 1.4;
+      ctx.stroke();
+      ctx.restore();
+      return;
+    }
+
+    const clipX =
+      ray.clipDist !== null ? dToX(ray.clipDist) : (xStart + xEnd) * 0.5;
+    const clipY =
+      ray.clipZ !== null ? zToY(ray.clipZ) : (yStart + yEnd) * 0.5;
+
+    // Solid ray up to obstacle hit point
+    ctx.beginPath();
+    ctx.moveTo(xStart, yStart);
+    ctx.lineTo(clipX, clipY);
+    ctx.strokeStyle = isPrimaryTopRay
+      ? "#f87171"
+      : "rgba(248, 113, 113, 0.72)";
+    ctx.lineWidth = isPrimaryTopRay ? 1.9 : 1.3;
+    ctx.stroke();
+
+    // Dashed occluded continuation beyond obstacle
+    ctx.beginPath();
+    ctx.moveTo(clipX, clipY);
+    ctx.lineTo(xEnd, yEnd);
+    ctx.setLineDash([3, 3]);
+    ctx.strokeStyle = "rgba(248, 113, 113, 0.34)";
+    ctx.lineWidth = 1.1;
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Crisp 'X' clip marker
+    const r = isPrimaryTopRay ? 3.4 : 2.6;
+    ctx.beginPath();
+    ctx.moveTo(clipX - r, clipY - r);
+    ctx.lineTo(clipX + r, clipY + r);
+    ctx.moveTo(clipX + r, clipY - r);
+    ctx.lineTo(clipX - r, clipY + r);
+    ctx.strokeStyle = "#fca5a5";
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
+  private drawEmptyState(
+    ctx: CanvasRenderingContext2D,
+    w: number,
+    h: number
+  ): void {
+    const midY = Math.round(h * 0.65) + 0.5;
+    ctx.strokeStyle = "rgba(212, 168, 67, 0.25)";
+    ctx.setLineDash([4, 4]);
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(16, midY);
+    ctx.lineTo(w - 16, midY);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    ctx.fillStyle = "#98948a";
+    ctx.font = "600 11px 'Segoe UI', system-ui, sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText("Select an Observer token, then", w * 0.5, h * 0.38);
+    ctx.fillStyle = "#d4a843";
+    ctx.fillText("Alt + Click a Target (or pick above)", w * 0.5, h * 0.52);
+  }
+}
+
+function truncateToWidth(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  maxWidth: number
+): string {
+  if (maxWidth <= 12) return "";
+  if (ctx.measureText(text).width <= maxWidth) return text;
+  let trimmed = text;
+  while (trimmed.length > 3 && ctx.measureText(`${trimmed}…`).width > maxWidth) {
+    trimmed = trimmed.slice(0, -1);
+  }
+  return trimmed.length > 2 ? `${trimmed}…` : "";
+}

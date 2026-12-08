@@ -1,8 +1,14 @@
 import type {
   BaseShape,
+  LoSInterval25D,
+  LoSRaySample25D,
+  LoSResult25D,
+  LoSStatus,
   Point2D,
   StatusFlagDef,
   TerrainFootprintShape,
+  TerrainPiece,
+  UnitAura,
   UnitProfile,
   UnitState,
 } from "./types";
@@ -465,6 +471,486 @@ export function rotatePolygonAroundCentroid(
 
 export function roundCoord(val: number): number {
   return Math.round(val * 1000) / 1000;
+}
+
+export function round2(val: number): number {
+  return Math.round(val * 100) / 100;
+}
+
+export function parseAuraRadiiInput(raw: string): UnitAura[] {
+  if (!raw.trim()) return [];
+  const parts = raw.split(",");
+  const seen = new Set<number>();
+  const result: UnitAura[] = [];
+
+  for (const part of parts) {
+    const cleaned = part.replace(/[^0-9.]/g, "").trim();
+    if (!cleaned) continue;
+    const val = Number.parseFloat(cleaned);
+    if (Number.isFinite(val) && val > 0 && val <= 96) {
+      const rounded = Math.round(val * 100) / 100;
+      if (!seen.has(rounded)) {
+        seen.add(rounded);
+        result.push({
+          radiusInches: rounded,
+          label: `${rounded}" Aura`,
+        });
+      }
+    }
+  }
+  return result;
+}
+
+export function formatAuraRadiiInput(auras: UnitAura[]): string {
+  return auras.map((a) => `${a.radiusInches}`).join(", ");
+}
+
+/**
+ * Returns the visually topmost TerrainPiece (reverse draw order) whose polygon
+ * contains `point`, or `null` if on open ground.
+ */
+export function getTopmostTerrainAtPoint(
+  point: Point2D,
+  terrain: TerrainPiece[]
+): TerrainPiece | null {
+  for (let i = terrain.length - 1; i >= 0; i--) {
+    const piece = terrain[i];
+    if (pointInPolygon(point, piece.points)) {
+      return piece;
+    }
+  }
+  return null;
+}
+
+/**
+ * Returns `floorZ` of the visually topmost terrain polygon containing `point`,
+ * or `0` if on open ground.
+ */
+export function getTerrainFloorAtPoint(
+  point: Point2D,
+  terrain: TerrainPiece[]
+): number {
+  const piece = getTopmostTerrainAtPoint(point, terrain);
+  return piece ? piece.floorZ : 0;
+}
+
+/* ============================================================================
+ * 2.5D Vertical Line-of-Sight Raycasting
+ * ========================================================================== */
+
+export const LOS_EPSILON = 1e-3;
+
+export interface ComputeLoS25DInput {
+  observerProfile: UnitProfile;
+  observerState: UnitState;
+  targetProfile: UnitProfile;
+  targetState: UnitState;
+  terrain: TerrainPiece[];
+  statusFlags: StatusFlagDef[];
+}
+
+function collectSegmentEdgeParamTs(
+  p1: Point2D,
+  p2: Point2D,
+  v0: Point2D,
+  v1: Point2D,
+  outTs: number[]
+): void {
+  const rx = p2.x - p1.x;
+  const ry = p2.y - p1.y;
+  const sx = v1.x - v0.x;
+  const sy = v1.y - v0.y;
+  const qpx = v0.x - p1.x;
+  const qpy = v0.y - p1.y;
+
+  const rxs = rx * sy - ry * sx;
+  const qpxr = qpx * ry - qpy * rx;
+
+  if (Math.abs(rxs) > 1e-9) {
+    const t = (qpx * sy - qpy * sx) / rxs;
+    const u = qpxr / rxs;
+    if (t >= -1e-7 && t <= 1 + 1e-7 && u >= -1e-7 && u <= 1 + 1e-7) {
+      outTs.push(Math.max(0, Math.min(1, t)));
+    }
+    return;
+  }
+
+  // Collinear overlap: push projected endpoints of v0..v1 onto p1..p2
+  if (Math.abs(qpxr) <= 1e-7) {
+    const rLenSq = rx * rx + ry * ry;
+    if (rLenSq <= 1e-12) return;
+    const t0 = (qpx * rx + qpy * ry) / rLenSq;
+    const t1 = ((v1.x - p1.x) * rx + (v1.y - p1.y) * ry) / rLenSq;
+    if (t0 >= -1e-7 && t0 <= 1 + 1e-7) {
+      outTs.push(Math.max(0, Math.min(1, t0)));
+    }
+    if (t1 >= -1e-7 && t1 <= 1 + 1e-7) {
+      outTs.push(Math.max(0, Math.min(1, t1)));
+    }
+  }
+}
+
+function evaluateTerrainPointElevation(
+  pt: Point2D,
+  terrain: TerrainPiece[]
+): {
+  floorZ: number;
+  obstacleTop: number;
+  terrainId: string | null;
+  label: string;
+} {
+  const matching: TerrainPiece[] = [];
+  for (let i = 0; i < terrain.length; i++) {
+    if (pointInPolygon(pt, terrain[i].points)) {
+      matching.push(terrain[i]);
+    }
+  }
+
+  if (matching.length === 0) {
+    return {
+      floorZ: 0,
+      obstacleTop: 0,
+      terrainId: null,
+      label: "Open Ground",
+    };
+  }
+
+  const topmost = matching[matching.length - 1];
+  const hasExcavation = matching.some((p) => p.floorZ < 0);
+  const naturalSurface = hasExcavation
+    ? Math.min(...matching.map((p) => p.floorZ))
+    : 0;
+
+  let bestBlocker = topmost;
+  for (const piece of matching) {
+    if (piece.blockingZ >= bestBlocker.blockingZ) {
+      bestBlocker = piece;
+    }
+  }
+
+  const obstacleTop = Math.max(naturalSurface, bestBlocker.blockingZ);
+
+  return {
+    floorZ: topmost.floorZ,
+    obstacleTop,
+    terrainId: bestBlocker.id,
+    label: bestBlocker.label,
+  };
+}
+
+/**
+ * Slices the 2D base-edge segment `p1 -> p2` across all terrain polygons and
+ * open-ground intervals, then evaluates 2.5D vertical sight rays from Observer
+ * eye (`z1 + h1`) to Target `[z2, z2 + h2]`.
+ */
+export function computeLoS25D(input: ComputeLoS25DInput): LoSResult25D {
+  const {
+    observerProfile,
+    observerState,
+    targetProfile,
+    targetState,
+    terrain,
+    statusFlags,
+  } = input;
+
+  const gapInfo = measureBaseEdgeGap2D(
+    {
+      center: { x: observerState.x, y: observerState.y },
+      rot: observerState.rot,
+      base: observerProfile.base,
+    },
+    {
+      center: { x: targetState.x, y: targetState.y },
+      rot: targetState.rot,
+      base: targetProfile.base,
+    }
+  );
+
+  const z1 = observerState.z;
+  const z2 = targetState.z;
+  const h1 = getEffectiveSilhouetteHeight(
+    observerProfile,
+    observerState,
+    statusFlags
+  );
+  const h2 = getEffectiveSilhouetteHeight(
+    targetProfile,
+    targetState,
+    statusFlags
+  );
+  const eyeZ = z1 + h1;
+  const horizGap = gapInfo.gap2D;
+  const gap3D = measureBaseEdgeGap3D(horizGap, z1, z2);
+
+  // Degenerate base-to-base contact / overlapping bases (horizGap ~ 0)
+  if (horizGap <= 1e-5) {
+    const contactPt: Point2D = {
+      x: (gapInfo.pointA.x + gapInfo.pointB.x) * 0.5,
+      y: (gapInfo.pointA.y + gapInfo.pointB.y) * 0.5,
+    };
+    const obsFloor = getTerrainFloorAtPoint(
+      { x: observerState.x, y: observerState.y },
+      terrain
+    );
+    const tgtFloor = getTerrainFloorAtPoint(
+      { x: targetState.x, y: targetState.y },
+      terrain
+    );
+
+    // Check if both centers sit inside a shared taller solid obstacle
+    let sharedBlocker: TerrainPiece | null = null;
+    for (const piece of terrain) {
+      if (
+        pointInPolygon({ x: observerState.x, y: observerState.y }, piece.points) &&
+        pointInPolygon({ x: targetState.x, y: targetState.y }, piece.points)
+      ) {
+        if (!sharedBlocker || piece.blockingZ > sharedBlocker.blockingZ) {
+          sharedBlocker = piece;
+        }
+      }
+    }
+
+    const obstacleTop = sharedBlocker
+      ? sharedBlocker.blockingZ
+      : Math.min(obsFloor, tgtFloor, 0);
+    const interval: LoSInterval25D = {
+      dStart: 0,
+      dEnd: 0,
+      floorZ: obsFloor,
+      obstacleTop,
+      terrainId: sharedBlocker?.id ?? null,
+      label: sharedBlocker?.label ?? "Contact",
+    };
+
+    const thresh = obstacleTop - LOS_EPSILON;
+    const eyeBlocked = eyeZ < thresh;
+    const evalZeroRay = (targetZ: number): LoSRaySample25D => {
+      const clear = !eyeBlocked && targetZ >= thresh;
+      return {
+        targetZ,
+        clear,
+        clipDist: clear ? null : 0,
+        clipZ: clear ? null : Math.min(eyeZ, obstacleTop),
+      };
+    };
+
+    const topRay = evalZeroRay(z2 + h2);
+    const midRay = evalZeroRay(z2 + h2 * 0.5);
+    const baseRay = evalZeroRay(z2);
+    const minVisibleTargetZ = eyeBlocked ? Number.POSITIVE_INFINITY : thresh;
+    const status: LoSStatus =
+      topRay.clear && baseRay.clear
+        ? "CLEAR"
+        : topRay.clear
+        ? "PARTIAL"
+        : "BLOCKED";
+
+    return {
+      observerId: observerProfile.id,
+      targetId: targetProfile.id,
+      p1: contactPt,
+      p2: contactPt,
+      horizGap: 0,
+      gap3D,
+      z1,
+      h1,
+      eyeZ,
+      z2,
+      h2,
+      minVisibleTargetZ,
+      status,
+      intervals: [interval],
+      topRay,
+      midRay,
+      baseRay,
+    };
+  }
+
+  const p1 = gapInfo.pointA;
+  const p2 = gapInfo.pointB;
+  const segLen = Math.max(1e-5, distance2D(p1, p2));
+
+  // 1. Collect all intersection breakpoints t in [0, 1] across all terrain edges
+  const rawTs: number[] = [0, 1];
+  for (const piece of terrain) {
+    const pts = piece.points;
+    if (pts.length < 3) continue;
+    for (let i = 0; i < pts.length; i++) {
+      const v0 = pts[i];
+      const v1 = pts[(i + 1) % pts.length];
+      collectSegmentEdgeParamTs(p1, p2, v0, v1, rawTs);
+    }
+  }
+
+  rawTs.sort((a, b) => a - b);
+  const uniqueTs: number[] = [];
+  for (const t of rawTs) {
+    if (
+      uniqueTs.length === 0 ||
+      t - uniqueTs[uniqueTs.length - 1] > 1e-6
+    ) {
+      uniqueTs.push(t);
+    }
+  }
+  if (uniqueTs[uniqueTs.length - 1] < 1 - 1e-6) {
+    uniqueTs.push(1);
+  } else {
+    uniqueTs[uniqueTs.length - 1] = 1;
+  }
+
+  // 2. Build & merge exact [dStart, dEnd] elevation intervals
+  const intervals: LoSInterval25D[] = [];
+  for (let i = 0; i < uniqueTs.length - 1; i++) {
+    const t0 = uniqueTs[i];
+    const t1 = uniqueTs[i + 1];
+    const dStart = t0 * segLen;
+    const dEnd = t1 * segLen;
+    if (dEnd - dStart <= 1e-5) continue;
+
+    const tMid = (t0 + t1) * 0.5;
+    const midPt: Point2D = {
+      x: p1.x + (p2.x - p1.x) * tMid,
+      y: p1.y + (p2.y - p1.y) * tMid,
+    };
+
+    const elev = evaluateTerrainPointElevation(midPt, terrain);
+    const prev = intervals[intervals.length - 1];
+    if (
+      prev &&
+      prev.terrainId === elev.terrainId &&
+      Math.abs(prev.floorZ - elev.floorZ) < 1e-6 &&
+      Math.abs(prev.obstacleTop - elev.obstacleTop) < 1e-6
+    ) {
+      prev.dEnd = dEnd;
+    } else {
+      intervals.push({
+        dStart,
+        dEnd,
+        floorZ: elev.floorZ,
+        obstacleTop: elev.obstacleTop,
+        terrainId: elev.terrainId,
+        label: elev.label,
+      });
+    }
+  }
+
+  if (intervals.length === 0) {
+    intervals.push({
+      dStart: 0,
+      dEnd: segLen,
+      floorZ: 0,
+      obstacleTop: 0,
+      terrainId: null,
+      label: "Open Ground",
+    });
+  }
+
+  // 3. Analytic minimum visible target Z across all obstacle intervals
+  let eyeSubmergedAtOrigin = false;
+  let maxRequiredSlope = Number.NEGATIVE_INFINITY;
+
+  for (const iv of intervals) {
+    const thresh = iv.obstacleTop - LOS_EPSILON;
+    if (iv.dStart <= 1e-6 && eyeZ < thresh) {
+      eyeSubmergedAtOrigin = true;
+      break;
+    }
+    if (iv.dStart > 1e-6) {
+      maxRequiredSlope = Math.max(maxRequiredSlope, (thresh - eyeZ) / iv.dStart);
+    }
+    if (iv.dEnd > 1e-6) {
+      maxRequiredSlope = Math.max(maxRequiredSlope, (thresh - eyeZ) / iv.dEnd);
+    }
+  }
+
+  const minVisibleTargetZ = eyeSubmergedAtOrigin
+    ? Number.POSITIVE_INFINITY
+    : maxRequiredSlope === Number.NEGATIVE_INFINITY
+    ? Number.NEGATIVE_INFINITY
+    : eyeZ + maxRequiredSlope * segLen;
+
+  // 4. Evaluate top, mid, and base sight rays with exact first-hit clip coordinates
+  const evaluateRay = (targetZ: number): LoSRaySample25D => {
+    const rayAt = (d: number): number =>
+      eyeZ + (targetZ - eyeZ) * (d / segLen);
+
+    for (const iv of intervals) {
+      const thresh = iv.obstacleTop - LOS_EPSILON;
+      const zStart = rayAt(iv.dStart);
+      const zEnd = rayAt(iv.dEnd);
+
+      if (zStart < thresh) {
+        return {
+          targetZ,
+          clear: false,
+          clipDist: iv.dStart,
+          clipZ: zStart,
+        };
+      }
+      if (zEnd < thresh) {
+        const dz = zEnd - zStart;
+        const frac =
+          Math.abs(dz) > 1e-9
+            ? Math.max(0, Math.min(1, (thresh - zStart) / dz))
+            : 0;
+        const clipDist = iv.dStart + frac * (iv.dEnd - iv.dStart);
+        return {
+          targetZ,
+          clear: false,
+          clipDist,
+          clipZ: iv.obstacleTop,
+        };
+      }
+    }
+
+    return {
+      targetZ,
+      clear: true,
+      clipDist: null,
+      clipZ: null,
+    };
+  };
+
+  const topRay = evaluateRay(z2 + h2);
+  const midRay = evaluateRay(z2 + h2 * 0.5);
+  const baseRay = evaluateRay(z2);
+
+  const anyVisible =
+    !eyeSubmergedAtOrigin && minVisibleTargetZ <= z2 + h2 + 1e-6;
+  const fullVisible =
+    !eyeSubmergedAtOrigin &&
+    topRay.clear &&
+    baseRay.clear &&
+    minVisibleTargetZ <= z2 + 1e-6;
+
+  let status: LoSStatus;
+  if (fullVisible) {
+    status = "CLEAR";
+  } else if (anyVisible || topRay.clear || midRay.clear || baseRay.clear) {
+    status = "PARTIAL";
+  } else {
+    status = "BLOCKED";
+  }
+
+  return {
+    observerId: observerProfile.id,
+    targetId: targetProfile.id,
+    p1,
+    p2,
+    horizGap,
+    gap3D,
+    z1,
+    h1,
+    eyeZ,
+    z2,
+    h2,
+    minVisibleTargetZ,
+    status,
+    intervals,
+    topRay,
+    midRay,
+    baseRay,
+  };
 }
 
 export function buildTerrainFootprint(

@@ -1,10 +1,7 @@
 import { formatSignedInches } from "../engine/canvas";
+import { parseAuraRadiiInput } from "../engine/geometry";
 import type { EngineStore } from "../engine/state";
-import type {
-  Side,
-  TerrainFootprintShape,
-  UnitAura,
-} from "../engine/types";
+import type { Side, TerrainFootprintShape } from "../engine/types";
 
 export class SpawnerDrawer {
   private root: HTMLElement;
@@ -197,6 +194,7 @@ export class SpawnerDrawer {
 
           <ul class="shortcut-list">
             <li><kbd>Drag</kbd> Move token (<kbd>Shift</kbd> = Free bypass)</li>
+            <li><kbd>Alt+Click</kbd> Set 2.5D LoS Target token</li>
             <li><kbd>Right-Click</kbd> (mid-drag) Add corner waypoint</li>
             <li><kbd>Backspace</kbd> Undo WP • <kbd>Esc</kbd> Cancel drag</li>
             <li><kbd>Q</kbd> / <kbd>E</kbd> Rotate 15° (<kbd>Shift</kbd> = 45°)</li>
@@ -380,28 +378,4 @@ export class SpawnerDrawer {
 
     this.deleteSelectedBtn.disabled = !this.store.canDeleteSelection();
   }
-}
-
-function parseAuraRadiiInput(raw: string): UnitAura[] {
-  if (!raw.trim()) return [];
-  const parts = raw.split(",");
-  const seen = new Set<number>();
-  const result: UnitAura[] = [];
-
-  for (const part of parts) {
-    const cleaned = part.replace(/[^0-9.]/g, "").trim();
-    if (!cleaned) continue;
-    const val = Number.parseFloat(cleaned);
-    if (Number.isFinite(val) && val > 0 && val <= 96) {
-      const rounded = Math.round(val * 100) / 100;
-      if (!seen.has(rounded)) {
-        seen.add(rounded);
-        result.push({
-          radiusInches: rounded,
-          label: `${rounded}" Aura`,
-        });
-      }
-    }
-  }
-  return result;
 }
