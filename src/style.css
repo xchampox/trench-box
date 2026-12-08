@@ -1154,29 +1154,481 @@ kbd {
   background: rgba(185, 56, 56, 0.25);
 }
 
-/* Pass 3 Collapsed Placeholder */
-.pass3-details {
-  padding: 8px 11px;
-}
+/* ============================================================================
+ * 5. Ruleset-Driven Dice & Bloodbath Tray (M1 Pass 3)
+ * ========================================================================== */
 
-.pass3-summary {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  cursor: pointer;
-  list-style: none;
-}
-
-.pass3-summary::-webkit-details-marker {
-  display: none;
-}
-
-.pass3-summary .card-title {
+.no-margin {
   margin: 0;
 }
 
-.pass3-details[open] .pass3-summary {
-  margin-bottom: 6px;
+.dice-tray-card {
+  border-color: rgba(212, 168, 67, 0.32);
+}
+
+.dice-actor-badge {
+  max-width: 136px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dice-mode-tabs .seg-btn {
+  padding: 5px 4px;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.dice-mode-tabs .dice-tab-bloodbath.active {
+  background: rgba(168, 38, 52, 0.38);
+  color: #ffd0d5;
+  box-shadow: inset 0 0 0 1px rgba(224, 92, 106, 0.45);
+}
+
+.dice-thresholds-hint {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  background: rgba(0, 0, 0, 0.22);
+  border: 1px solid rgba(255, 255, 255, 0.04);
+  border-radius: 4px;
+  padding: 4px 7px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.dice-mod-section,
+.dice-armour-block {
+  background: rgba(0, 0, 0, 0.18);
+  border: 1px solid rgba(255, 255, 255, 0.05);
+  border-radius: 5px;
+  padding: 6px 7px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.dice-control-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.dice-mod-readout {
+  min-width: 58px !important;
+  font-size: 11.5px !important;
+  color: var(--text-main);
+}
+
+.dice-flat-readout {
+  min-width: 26px !important;
+  font-size: 12px !important;
+  color: var(--text-main);
+}
+
+.mod-pos {
+  color: #6ee7b7 !important;
+}
+
+.mod-neg {
+  color: #fca5a5 !important;
+}
+
+.dice-quick-pills-row,
+.dice-armour-pills-row {
+  display: flex;
+  gap: 4px;
+}
+
+.dice-quick-pill,
+.dice-armour-pill {
+  flex: 1;
+  text-align: center;
+  padding: 4px 4px;
+  font-variant-numeric: tabular-nums;
+}
+
+.dice-armour-pill.active {
+  background: rgba(92, 190, 209, 0.22);
+  border-color: #58bed1;
+  color: #c5f6ff;
+}
+
+.dice-pool-desc {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent-gold-bright);
+  text-align: center;
+  padding: 2px 4px;
+  border-radius: 3px;
+  background: rgba(212, 168, 67, 0.08);
+}
+
+.dice-pool-desc.pool-pos {
+  color: #a7f3d0;
+  background: rgba(16, 185, 129, 0.12);
+}
+
+.dice-pool-desc.pool-neg {
+  color: #fecaca;
+  background: rgba(239, 68, 68, 0.12);
+}
+
+.dice-flat-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  background: rgba(0, 0, 0, 0.18);
+  border: 1px solid rgba(255, 255, 255, 0.05);
+  border-radius: 5px;
+  padding: 5px 7px;
+}
+
+.dice-flat-labels {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.dice-action-row {
+  display: flex;
+  gap: 6px;
+  align-items: stretch;
+}
+
+.dice-roll-btn {
+  flex: 1;
+  background: linear-gradient(180deg, #b88a2d 0%, #86611b 100%);
+  border-color: #f0c75e;
+  color: #fffdf7;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  padding: 8px 10px;
+  box-shadow: 0 2px 10px rgba(212, 168, 67, 0.22);
+}
+
+.dice-roll-btn:hover:not(:disabled) {
+  background: linear-gradient(180deg, #cca03c 0%, #9b7223 100%);
+}
+
+.dice-roll-btn.bloodbath-roll {
+  background: linear-gradient(180deg, #a62b38 0%, #731a24 100%);
+  border-color: #f27482;
+  box-shadow: 0 2px 12px rgba(185, 45, 60, 0.32);
+}
+
+.dice-roll-btn.bloodbath-roll:hover:not(:disabled) {
+  background: linear-gradient(180deg, #bf3443 0%, #89212d 100%);
+}
+
+/* Latest Roll Banner & Visual d6 Tiles */
+.dice-latest-banner {
+  background: #10141a;
+  border: 1px solid var(--border-brass);
+  border-radius: 6px;
+  padding: 8px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.dice-latest-empty {
+  font-size: 11px;
+  color: var(--text-muted);
+  text-align: center;
+  padding: 6px 4px;
+}
+
+.dice-latest-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.dice-latest-meta {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  flex: 1;
+}
+
+.dice-latest-actor {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.roll-mode-pill {
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  padding: 2px 5px;
+  border-radius: 3px;
+  flex-shrink: 0;
+}
+
+.roll-mode-pill.compact {
+  font-size: 9px;
+  padding: 1px 4px;
+}
+
+.roll-mode-std {
+  background: rgba(212, 168, 67, 0.16);
+  border: 1px solid rgba(212, 168, 67, 0.4);
+  color: var(--accent-gold-bright);
+}
+
+.roll-mode-bloodbath {
+  background: rgba(185, 45, 60, 0.28);
+  border: 1px solid rgba(235, 94, 108, 0.55);
+  color: #ffc8ce;
+}
+
+.dice-tiles-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 0;
+}
+
+.die-tile {
+  position: relative;
+  width: 34px;
+  height: 34px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-family: Consolas, "SFMono-Regular", monospace;
+  font-size: 16px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+
+.die-tile.kept {
+  background: linear-gradient(180deg, #27303d 0%, #1a2029 100%);
+  border: 1.5px solid #e0ba63;
+  color: #fff8e7;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.55),
+    inset 0 1px 0 rgba(255, 255, 255, 0.12);
+}
+
+.die-tile.kept.die-six {
+  background: linear-gradient(180deg, #42351b 0%, #292010 100%);
+  border-color: #ffd66b;
+  color: #ffe38f;
+  box-shadow: 0 0 8px rgba(240, 199, 94, 0.28);
+}
+
+.die-tile.dropped {
+  background: rgba(15, 18, 22, 0.65);
+  border: 1px dashed #3d4554;
+  color: #6f7785;
+  opacity: 0.56;
+}
+
+.die-tile.dropped span {
+  text-decoration: line-through;
+  text-decoration-thickness: 2px;
+}
+
+.die-tile.dropped::after {
+  content: "";
+  position: absolute;
+  width: 74%;
+  height: 1.5px;
+  background: rgba(239, 68, 68, 0.65);
+  transform: rotate(-32deg);
+  pointer-events: none;
+}
+
+.dice-math-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding-top: 5px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.dice-math-expr {
+  color: #c8c3b7;
+  min-width: 0;
+  line-height: 1.35;
+}
+
+.dice-math-total {
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.dice-math-total strong {
+  font-size: 13.5px;
+  color: #fff7e2;
+  margin-left: 2px;
+}
+
+/* Outcome Classification Badges */
+.outcome-badge {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  padding: 2px 7px;
+  border-radius: 4px;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.outcome-badge.compact {
+  font-size: 9px;
+  padding: 1px 5px;
+}
+
+.outcome-critical {
+  background: rgba(240, 199, 94, 0.24);
+  border: 1px solid #f7d06b;
+  color: #fff0b8;
+}
+
+.outcome-success {
+  background: rgba(16, 185, 129, 0.22);
+  border: 1px solid #34d399;
+  color: #bbf7d0;
+}
+
+.outcome-fail {
+  background: rgba(100, 116, 139, 0.24);
+  border: 1px solid #64748b;
+  color: #cbd5e1;
+}
+
+.outcome-no-effect {
+  background: rgba(71, 85, 105, 0.25);
+  border: 1px solid #64748b;
+  color: #cbd5e1;
+}
+
+.outcome-minor {
+  background: rgba(245, 158, 11, 0.2);
+  border: 1px solid #fbbf24;
+  color: #fde68a;
+}
+
+.outcome-down {
+  background: rgba(234, 88, 12, 0.24);
+  border: 1px solid #fb923c;
+  color: #fed7aa;
+}
+
+.outcome-ooa {
+  background: rgba(220, 38, 38, 0.3);
+  border: 1px solid #f87171;
+  color: #fecaca;
+}
+
+/* Scrollable Compact Roll History */
+.dice-history-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.roll-history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 210px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.roll-hist-row {
+  background: var(--bg-input);
+  border: 1px solid rgba(255, 255, 255, 0.05);
+  border-radius: 5px;
+  padding: 5px 7px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.roll-hist-top {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.roll-hist-turn {
+  font-size: 10px;
+  font-weight: 800;
+  color: var(--accent-gold);
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.roll-hist-actor {
+  font-size: 10.5px;
+  color: var(--text-main);
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.roll-hist-bottom {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11px;
+  font-family: Consolas, "SFMono-Regular", monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.hist-dice {
+  color: #e6e0d0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hist-dropped {
+  color: #707887;
+  text-decoration: line-through;
+  opacity: 0.75;
+}
+
+.hist-mods {
+  font-family: var(--font-ui);
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.hist-total {
+  color: var(--text-muted);
+  flex-shrink: 0;
+  margin-left: auto;
+}
+
+.hist-total strong {
+  color: var(--accent-gold-bright);
+  font-size: 12px;
 }
 
 .rs-empty {
@@ -1214,30 +1666,6 @@ kbd {
 .rs-stat-grid strong {
   font-size: 11.5px;
   color: var(--text-main);
-}
-
-.placeholder-card {
-  border-style: dashed;
-  border-color: #2f3642;
-  background: rgba(25, 30, 37, 0.55);
-}
-
-.placeholder-tag {
-  align-self: flex-start;
-  font-size: 9.5px;
-  font-weight: 800;
-  letter-spacing: 0.06em;
-  padding: 2px 6px;
-  border-radius: 3px;
-  background: rgba(212, 168, 67, 0.12);
-  color: var(--accent-gold);
-}
-
-.placeholder-copy {
-  margin: 0;
-  font-size: 11.5px;
-  line-height: 1.45;
-  color: var(--text-muted);
 }
 
 /* ============================================================================

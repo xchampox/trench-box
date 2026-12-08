@@ -1,5 +1,17 @@
 import { formatSignedInches } from "../engine/canvas";
 import {
+  clampArmourMod,
+  clampInt,
+  describeDicePool,
+  formatSignedInt,
+  getArmourPillValues,
+  MAX_DICE_MOD,
+  MAX_FLAT_MOD,
+  MIN_DICE_MOD,
+  MIN_FLAT_MOD,
+  rollDicePool,
+} from "../engine/dice";
+import {
   computeLoS25D,
   formatAuraRadiiInput,
   formatBaseLabel,
@@ -9,8 +21,10 @@ import {
   polygonCentroid,
 } from "../engine/geometry";
 import { LoSSliceRenderer } from "../engine/losSlice";
-import type { EngineStore } from "../engine/state";
+import { MAX_ROLL_LOG_ENTRIES, type EngineStore } from "../engine/state";
 import type {
+  DiceRollMode,
+  RollLogEntry,
   ScenarioMarkerKind,
   Side,
   UnitProfile,
@@ -35,6 +49,7 @@ const STANDARD_TERRAIN_TAGS = [
 ] as const;
 
 const QUICK_Z_PILLS = [-1, 0, 3, 4] as const;
+const QUICK_DICE_MOD_PILLS = [-2, -1, 0, 1, 2] as const;
 
 export class RightSidebar {
   private root: HTMLElement;
@@ -79,6 +94,29 @@ export class RightSidebar {
   private ckptListEl!: HTMLDivElement;
   private importFileInput!: HTMLInputElement;
 
+  // 5. Dice & Bloodbath Tray elements & transient UI modifier state
+  private diceMode: DiceRollMode = "action";
+  private diceMod = 0;
+  private armourMod = 0;
+  private flatMod = 0;
+
+  private diceActorBadgeEl!: HTMLSpanElement;
+  private diceThresholdsHintEl!: HTMLDivElement;
+  private diceModDecBtn!: HTMLButtonElement;
+  private diceModIncBtn!: HTMLButtonElement;
+  private diceModValEl!: HTMLElement;
+  private dicePoolDescEl!: HTMLDivElement;
+  private diceArmourBlockEl!: HTMLDivElement;
+  private flatModDecBtn!: HTMLButtonElement;
+  private flatModIncBtn!: HTMLButtonElement;
+  private flatModValEl!: HTMLElement;
+  private diceRollBtn!: HTMLButtonElement;
+  private diceResetBtn!: HTMLButtonElement;
+  private diceLatestEl!: HTMLDivElement;
+  private diceHistoryCountEl!: HTMLSpanElement;
+  private diceClearLogBtn!: HTMLButtonElement;
+  private diceHistoryListEl!: HTMLDivElement;
+
   constructor(
     container: HTMLElement,
     store: EngineStore,
@@ -106,10 +144,26 @@ export class RightSidebar {
       )
       .join("");
 
+    const quickDicePillsHtml = QUICK_DICE_MOD_PILLS.map(
+      (mod) =>
+        `<button type="button" class="mini-chip dice-quick-pill" data-dice-quick-mod="${mod}">${formatSignedInt(
+          mod
+        )}</button>`
+    ).join("");
+
+    const armourPillsHtml = getArmourPillValues(ruleset.dice)
+      .map(
+        (arm) =>
+          `<button type="button" class="mini-chip dice-armour-pill" data-dice-armour="${arm}">${
+            arm === 0 ? "0" : `${arm}`
+          }</button>`
+      )
+      .join("");
+
     this.root.innerHTML = `
       <div class="drawer-header">
         <h2>Tactical Inspector</h2>
-        <span class="drawer-sub">2.5D LoS • Match Tracker • State Bridge</span>
+        <span class="drawer-sub">2.5D LoS • Match Tracker • Dice Tray</span>
       </div>
 
       <div class="drawer-scroll">
@@ -270,16 +324,75 @@ export class RightSidebar {
           </div>
         </section>
 
-        <!-- 5. PASS 3 DICE POOL TRAY PLACEHOLDER (COLLAPSED) -->
-        <details class="panel-card placeholder-card pass3-details">
-          <summary class="pass3-summary">
-            <span class="card-title">5. Dice Pool Tray</span>
-            <span class="placeholder-tag">M1 PASS 3</span>
-          </summary>
-          <p class="placeholder-copy">
-            Reserved for ruleset-driven <code>2D6</code> / <code>3D6</code> (<code>Bloodbath</code> / <code>DEADLY</code>) manual dice pool roller, <code>±N DICE</code>, flat modifiers, kept/dropped dice display, and roll log.
-          </p>
-        </details>
+        <!-- 5. RULESET-DRIVEN DICE & BLOODBATH TRAY (M1 PASS 3) -->
+        <section class="panel-card dice-tray-card">
+          <div class="card-head-row">
+            <h3 class="card-title">5. Dice &amp; Bloodbath Tray</h3>
+            <span id="rs-dice-actor-badge" class="rs-kind-badge dice-actor-badge" title="Active roll actor / pair">Table</span>
+          </div>
+
+          <div class="segmented-group full-seg dice-mode-tabs" role="tablist" aria-label="Dice Roll Mode">
+            <button type="button" class="seg-btn" data-dice-mode="action">Action 2D6</button>
+            <button type="button" class="seg-btn" data-dice-mode="injury">Injury 2D6</button>
+            <button type="button" class="seg-btn dice-tab-bloodbath" data-dice-mode="bloodbath">Bloodbath 3D6</button>
+          </div>
+          <div id="rs-dice-thresholds-hint" class="dice-thresholds-hint"></div>
+
+          <div class="dice-mod-section">
+            <div class="dice-control-head">
+              <span class="field-label no-margin">±DICE Pool (${MIN_DICE_MOD}..+${MAX_DICE_MOD})</span>
+              <div class="stepper-inline">
+                <button type="button" id="rs-dice-mod-dec" class="step-btn" title="Remove 1 Die (−1 DICE)">−</button>
+                <strong id="rs-dice-mod-val" class="dice-mod-readout">0 DICE</strong>
+                <button type="button" id="rs-dice-mod-inc" class="step-btn" title="Add 1 Die (+1 DICE)">+</button>
+              </div>
+            </div>
+            <div class="dice-quick-pills-row">${quickDicePillsHtml}</div>
+            <div id="rs-dice-pool-desc" class="dice-pool-desc"></div>
+          </div>
+
+          <div id="rs-dice-armour-block" class="dice-armour-block hidden">
+            <div class="dice-control-head">
+              <span class="field-label no-margin">Target Armour (Cap ${formatSignedInt(
+                ruleset.dice.armourCap
+              )})</span>
+            </div>
+            <div class="dice-armour-pills-row">${armourPillsHtml}</div>
+          </div>
+
+          <div class="dice-flat-row">
+            <div class="dice-flat-labels">
+              <span class="field-label no-margin">Flat Mod (${MIN_FLAT_MOD}..+${MAX_FLAT_MOD})</span>
+              <span class="rs-micro-hint">Weapon / ability bonus</span>
+            </div>
+            <div class="stepper-inline">
+              <button type="button" id="rs-flat-mod-dec" class="step-btn" title="Decrease Flat Modifier">−</button>
+              <strong id="rs-flat-mod-val" class="dice-flat-readout">0</strong>
+              <button type="button" id="rs-flat-mod-inc" class="step-btn" title="Increase Flat Modifier">+</button>
+            </div>
+          </div>
+
+          <div class="dice-action-row">
+            <button type="button" id="rs-dice-roll-btn" class="action-btn dice-roll-btn">
+              🎲 ROLL 2D6
+            </button>
+            <button type="button" id="rs-dice-reset-btn" class="action-btn ghost-btn compact-btn" title="Reset ±DICE, Armour, and Flat modifiers to 0">
+              Reset Mods (0)
+            </button>
+          </div>
+
+          <div id="rs-dice-latest" class="dice-latest-banner"></div>
+
+          <div class="card-sep"></div>
+
+          <div class="dice-history-head">
+            <span id="rs-dice-history-count" class="field-label no-margin">Roll History (0/${MAX_ROLL_LOG_ENTRIES})</span>
+            <button type="button" id="rs-dice-clear-log" class="mini-btn danger-mini" title="Clear roll history (Undoable via Ctrl+Z)">
+              Clear
+            </button>
+          </div>
+          <div id="rs-dice-history-list" class="roll-history-list"></div>
+        </section>
       </div>
     `;
 
@@ -344,6 +457,44 @@ export class RightSidebar {
       this.root.querySelector<HTMLDivElement>("#rs-ckpt-list")!;
     this.importFileInput = this.root.querySelector<HTMLInputElement>(
       "#rs-import-file-input"
+    )!;
+
+    this.diceActorBadgeEl = this.root.querySelector<HTMLSpanElement>(
+      "#rs-dice-actor-badge"
+    )!;
+    this.diceThresholdsHintEl = this.root.querySelector<HTMLDivElement>(
+      "#rs-dice-thresholds-hint"
+    )!;
+    this.diceModDecBtn =
+      this.root.querySelector<HTMLButtonElement>("#rs-dice-mod-dec")!;
+    this.diceModIncBtn =
+      this.root.querySelector<HTMLButtonElement>("#rs-dice-mod-inc")!;
+    this.diceModValEl =
+      this.root.querySelector<HTMLElement>("#rs-dice-mod-val")!;
+    this.dicePoolDescEl =
+      this.root.querySelector<HTMLDivElement>("#rs-dice-pool-desc")!;
+    this.diceArmourBlockEl = this.root.querySelector<HTMLDivElement>(
+      "#rs-dice-armour-block"
+    )!;
+    this.flatModDecBtn =
+      this.root.querySelector<HTMLButtonElement>("#rs-flat-mod-dec")!;
+    this.flatModIncBtn =
+      this.root.querySelector<HTMLButtonElement>("#rs-flat-mod-inc")!;
+    this.flatModValEl =
+      this.root.querySelector<HTMLElement>("#rs-flat-mod-val")!;
+    this.diceRollBtn =
+      this.root.querySelector<HTMLButtonElement>("#rs-dice-roll-btn")!;
+    this.diceResetBtn =
+      this.root.querySelector<HTMLButtonElement>("#rs-dice-reset-btn")!;
+    this.diceLatestEl =
+      this.root.querySelector<HTMLDivElement>("#rs-dice-latest")!;
+    this.diceHistoryCountEl = this.root.querySelector<HTMLSpanElement>(
+      "#rs-dice-history-count"
+    )!;
+    this.diceClearLogBtn =
+      this.root.querySelector<HTMLButtonElement>("#rs-dice-clear-log")!;
+    this.diceHistoryListEl = this.root.querySelector<HTMLDivElement>(
+      "#rs-dice-history-list"
     )!;
 
     this.bindStaticEvents();
@@ -536,6 +687,83 @@ export class RightSidebar {
       .addEventListener("click", () => {
         this.callbacks.onOpenPasteModal();
       });
+
+    // 5. Dice & Bloodbath Tray controls
+    this.root
+      .querySelectorAll<HTMLButtonElement>("[data-dice-mode]")
+      .forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const nextMode = btn.dataset.diceMode as DiceRollMode;
+          if (
+            nextMode === "action" ||
+            nextMode === "injury" ||
+            nextMode === "bloodbath"
+          ) {
+            this.diceMode = nextMode;
+            this.syncDiceTray();
+          }
+        });
+      });
+
+    this.diceModDecBtn.addEventListener("click", () => {
+      this.diceMod = clampInt(this.diceMod - 1, MIN_DICE_MOD, MAX_DICE_MOD);
+      this.syncDiceTray();
+    });
+
+    this.diceModIncBtn.addEventListener("click", () => {
+      this.diceMod = clampInt(this.diceMod + 1, MIN_DICE_MOD, MAX_DICE_MOD);
+      this.syncDiceTray();
+    });
+
+    this.root
+      .querySelectorAll<HTMLButtonElement>("[data-dice-quick-mod]")
+      .forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const val = Number(btn.dataset.diceQuickMod ?? "0");
+          this.diceMod = clampInt(val, MIN_DICE_MOD, MAX_DICE_MOD);
+          this.syncDiceTray();
+        });
+      });
+
+    this.root
+      .querySelectorAll<HTMLButtonElement>("[data-dice-armour]")
+      .forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const val = Number(btn.dataset.diceArmour ?? "0");
+          this.armourMod = clampArmourMod(val, this.store.getRuleset().dice);
+          this.syncDiceTray();
+        });
+      });
+
+    this.flatModDecBtn.addEventListener("click", () => {
+      this.flatMod = clampInt(this.flatMod - 1, MIN_FLAT_MOD, MAX_FLAT_MOD);
+      this.syncDiceTray();
+    });
+
+    this.flatModIncBtn.addEventListener("click", () => {
+      this.flatMod = clampInt(this.flatMod + 1, MIN_FLAT_MOD, MAX_FLAT_MOD);
+      this.syncDiceTray();
+    });
+
+    this.diceResetBtn.addEventListener("click", () => {
+      this.diceMod = 0;
+      this.armourMod = 0;
+      this.flatMod = 0;
+      this.syncDiceTray();
+    });
+
+    this.diceRollBtn.addEventListener("click", () => {
+      this.handleExecuteRoll();
+    });
+
+    this.diceClearLogBtn.addEventListener("click", () => {
+      if (this.store.getState().rollLog.length === 0) return;
+      this.store.clearRollLog();
+      this.callbacks.onToast(
+        "Cleared roll history (press Ctrl+Z to undo).",
+        "info"
+      );
+    });
   }
 
   /* ==========================================================================
@@ -547,6 +775,7 @@ export class RightSidebar {
     this.syncLoSCard();
     this.syncMatchTracker();
     this.syncCheckpoints();
+    this.syncDiceTray();
   }
 
   private getAllBoardUnits(): UnitProfile[] {
@@ -1816,6 +2045,312 @@ export class RightSidebar {
         );
       }
     }
+  }
+
+  /* ==========================================================================
+   * 5. Ruleset-Driven Dice & Bloodbath Tray (M1 Pass 3)
+   * ======================================================================== */
+
+  private resolveRollActorContext(): {
+    actorLabel: string;
+    badgeText: string;
+  } {
+    const state = this.store.getState();
+    const sel = this.store.getSelection();
+    const pair = this.store.getLoSPair();
+
+    const formatFull = (p: UnitProfile): string => `[${p.code}] ${p.name}`;
+
+    if (pair) {
+      const obs = this.store.findUnitProfile(pair.observerId);
+      const tgt = this.store.findUnitProfile(pair.targetId);
+      const obsValid = Boolean(obs && state.units[pair.observerId]);
+      const tgtValid = Boolean(tgt && state.units[pair.targetId]);
+      const unrelatedUnitSelected =
+        sel?.kind === "unit" &&
+        sel.id !== pair.observerId &&
+        sel.id !== pair.targetId;
+
+      if (obsValid && tgtValid && obs && tgt && !unrelatedUnitSelected) {
+        return {
+          actorLabel: `${formatFull(obs)} -> ${formatFull(tgt)}`,
+          badgeText: `${obs.code} → ${tgt.code}`,
+        };
+      }
+    }
+
+    if (sel?.kind === "unit" && state.units[sel.id]) {
+      const unit = this.store.findUnitProfile(sel.id);
+      if (unit) {
+        return {
+          actorLabel: formatFull(unit),
+          badgeText: `[${unit.code}] ${unit.name}`,
+        };
+      }
+    }
+
+    return {
+      actorLabel: "Table",
+      badgeText: "Table",
+    };
+  }
+
+  private handleExecuteRoll(): void {
+    const state = this.store.getState();
+    const rulesetDice = this.store.getRuleset().dice;
+    const { actorLabel } = this.resolveRollActorContext();
+
+    const entry = rollDicePool({
+      rulesetDice,
+      mode: this.diceMode,
+      diceMod: this.diceMod,
+      armourMod: this.diceMode === "action" ? 0 : this.armourMod,
+      flatMod: this.flatMod,
+      turn: state.turn,
+      actorLabel,
+    });
+
+    this.store.recordRoll(entry);
+  }
+
+  private syncDiceTray(): void {
+    const state = this.store.getState();
+    const diceCfg = this.store.getRuleset().dice;
+    const { actorLabel, badgeText } = this.resolveRollActorContext();
+
+    this.diceActorBadgeEl.textContent = badgeText;
+    this.diceActorBadgeEl.title = `Roll Actor Context: ${actorLabel}`;
+
+    this.root
+      .querySelectorAll<HTMLButtonElement>("[data-dice-mode]")
+      .forEach((btn) => {
+        btn.classList.toggle("active", btn.dataset.diceMode === this.diceMode);
+      });
+
+    if (this.diceMode === "action") {
+      this.diceThresholdsHintEl.textContent = `Target ${diceCfg.successTarget}+ Success • ${diceCfg.critTarget}+ Critical`;
+    } else {
+      const b = diceCfg.injuryBrackets;
+      this.diceThresholdsHintEl.textContent = `≤${b.noEffectMax} No Effect • ${
+        b.noEffectMax + 1
+      }–${b.minorMax} Minor • ${b.minorMax + 1}–${b.downMax} Down • ${
+        b.downMax + 1
+      }+ OoA`;
+    }
+
+    const poolDesc = describeDicePool(this.diceMode, this.diceMod);
+    this.diceModValEl.textContent = `${formatSignedInt(this.diceMod)} DICE`;
+    this.diceModValEl.classList.toggle("mod-pos", this.diceMod > 0);
+    this.diceModValEl.classList.toggle("mod-neg", this.diceMod < 0);
+    this.diceModDecBtn.disabled = this.diceMod <= MIN_DICE_MOD;
+    this.diceModIncBtn.disabled = this.diceMod >= MAX_DICE_MOD;
+
+    this.root
+      .querySelectorAll<HTMLButtonElement>("[data-dice-quick-mod]")
+      .forEach((btn) => {
+        const val = Number(btn.dataset.diceQuickMod ?? "NaN");
+        btn.classList.toggle("active", val === this.diceMod);
+      });
+
+    this.dicePoolDescEl.textContent = poolDesc.summaryText;
+    this.dicePoolDescEl.classList.toggle("pool-pos", this.diceMod > 0);
+    this.dicePoolDescEl.classList.toggle("pool-neg", this.diceMod < 0);
+
+    const showArmour = this.diceMode !== "action";
+    this.diceArmourBlockEl.classList.toggle("hidden", !showArmour);
+    if (showArmour) {
+      this.root
+        .querySelectorAll<HTMLButtonElement>("[data-dice-armour]")
+        .forEach((btn) => {
+          const val = Number(btn.dataset.diceArmour ?? "NaN");
+          btn.classList.toggle("active", val === this.armourMod);
+        });
+    }
+
+    this.flatModValEl.textContent = formatSignedInt(this.flatMod);
+    this.flatModValEl.classList.toggle("mod-pos", this.flatMod > 0);
+    this.flatModValEl.classList.toggle("mod-neg", this.flatMod < 0);
+    this.flatModDecBtn.disabled = this.flatMod <= MIN_FLAT_MOD;
+    this.flatModIncBtn.disabled = this.flatMod >= MAX_FLAT_MOD;
+
+    const modeActionTag =
+      this.diceMode === "action"
+        ? "ACTION"
+        : this.diceMode === "injury"
+        ? "INJURY"
+        : "BLOODBATH";
+    this.diceRollBtn.textContent = `🎲 ROLL ${modeActionTag} (${poolDesc.poolSize}D6)`;
+    this.diceRollBtn.classList.toggle(
+      "bloodbath-roll",
+      this.diceMode === "bloodbath"
+    );
+
+    this.diceResetBtn.disabled =
+      this.diceMod === 0 && this.armourMod === 0 && this.flatMod === 0;
+
+    this.renderLatestRollBanner(state.rollLog[0] ?? null);
+    this.renderRollHistoryList(state.rollLog);
+  }
+
+  private renderLatestRollBanner(latest: RollLogEntry | null): void {
+    if (!latest) {
+      this.diceLatestEl.innerHTML = `
+        <div class="dice-latest-empty">
+          No rolls yet — set pool &amp; modifiers above and click <strong>ROLL</strong>.
+        </div>
+      `;
+      return;
+    }
+
+    const modeBadgeLabel =
+      latest.mode === "action"
+        ? "ACTION 2D6"
+        : latest.mode === "injury"
+        ? "INJURY 2D6"
+        : "BLOODBATH 3D6";
+    const modeClass =
+      latest.mode === "bloodbath" ? "roll-mode-bloodbath" : "roll-mode-std";
+    const outcomeClass = getOutcomeBadgeClass(latest.outcome);
+
+    const diceTilesHtml = latest.allDice
+      .map((die) => {
+        if (die.kept) {
+          const sixClass = die.value === 6 ? " die-six" : "";
+          return `<div class="die-tile kept${sixClass}" title="Kept d6: ${die.value}"><span>${die.value}</span></div>`;
+        }
+        return `<div class="die-tile dropped" title="Dropped d6: ${die.value}"><span>${die.value}</span></div>`;
+      })
+      .join("");
+
+    const keptFaces = latest.allDice
+      .filter((d) => d.kept)
+      .map((d) => d.value);
+    const mathParts: string[] = [
+      `Kept (${keptFaces.join(" + ")}) = ${latest.keptSum}`,
+    ];
+    if (latest.mode !== "action" && latest.armourMod !== 0) {
+      mathParts.push(`Arm ${formatSignedInt(latest.armourMod)}`);
+    }
+    if (latest.flatMod !== 0) {
+      mathParts.push(`Flat ${formatSignedInt(latest.flatMod)}`);
+    }
+
+    this.diceLatestEl.innerHTML = `
+      <div class="dice-latest-head">
+        <div class="dice-latest-meta">
+          <span class="roll-mode-pill ${modeClass}">${modeBadgeLabel}</span>
+          <span class="dice-latest-actor" title="${escapeHtml(
+            `Turn ${latest.turn} • ${latest.actorLabel}`
+          )}">T${latest.turn} • ${escapeHtml(latest.actorLabel)}</span>
+        </div>
+        <span class="outcome-badge ${outcomeClass}">${escapeHtml(
+          latest.outcomeLabel
+        )}</span>
+      </div>
+
+      <div class="dice-tiles-row">
+        ${diceTilesHtml}
+      </div>
+
+      <div class="dice-math-row">
+        <span class="dice-math-expr">${escapeHtml(mathParts.join(" · "))}</span>
+        <span class="dice-math-total">Total <strong>${latest.total}</strong></span>
+      </div>
+    `;
+  }
+
+  private renderRollHistoryList(rollLog: RollLogEntry[]): void {
+    this.diceHistoryCountEl.textContent = `Roll History (${rollLog.length}/${MAX_ROLL_LOG_ENTRIES})`;
+    this.diceClearLogBtn.disabled = rollLog.length === 0;
+
+    if (rollLog.length === 0) {
+      this.diceHistoryListEl.innerHTML = `<div class="rs-micro-hint">Roll history is empty.</div>`;
+      return;
+    }
+
+    this.diceHistoryListEl.innerHTML = rollLog
+      .map((entry) => {
+        const shortMode =
+          entry.mode === "action"
+            ? "ACT"
+            : entry.mode === "injury"
+            ? "INJ"
+            : "BB 3D6";
+        const modeClass =
+          entry.mode === "bloodbath" ? "roll-mode-bloodbath" : "roll-mode-std";
+        const outcomeClass = getOutcomeBadgeClass(entry.outcome);
+
+        const keptStr = entry.allDice
+          .filter((d) => d.kept)
+          .map((d) => d.value)
+          .join(", ");
+        const droppedVals = entry.allDice
+          .filter((d) => !d.kept)
+          .map((d) => d.value);
+        const droppedHtml =
+          droppedVals.length > 0
+            ? ` <span class="hist-dropped" title="Dropped dice">${droppedVals.join(
+                ", "
+              )}</span>`
+            : "";
+
+        const modTags: string[] = [];
+        if (entry.diceMod !== 0) {
+          modTags.push(`${formatSignedInt(entry.diceMod)}D`);
+        }
+        if (entry.mode !== "action" && entry.armourMod !== 0) {
+          modTags.push(`Arm ${formatSignedInt(entry.armourMod)}`);
+        }
+        if (entry.flatMod !== 0) {
+          modTags.push(`Flat ${formatSignedInt(entry.flatMod)}`);
+        }
+        const modsHtml =
+          modTags.length > 0
+            ? `<span class="hist-mods">${escapeHtml(
+                modTags.join(" · ")
+              )}</span>`
+            : "";
+
+        return `
+          <div class="roll-hist-row">
+            <div class="roll-hist-top">
+              <span class="roll-hist-turn">T${entry.turn}</span>
+              <span class="roll-mode-pill compact ${modeClass}">${shortMode}</span>
+              <span class="roll-hist-actor" title="${escapeHtml(
+                entry.actorLabel
+              )}">${escapeHtml(entry.actorLabel)}</span>
+              <span class="outcome-badge compact ${outcomeClass}">${escapeHtml(
+                entry.outcomeLabel
+              )}</span>
+            </div>
+            <div class="roll-hist-bottom">
+              <span class="hist-dice">[${keptStr}]${droppedHtml}</span>
+              ${modsHtml}
+              <span class="hist-total">= <strong>${entry.total}</strong></span>
+            </div>
+          </div>
+        `;
+      })
+      .join("");
+  }
+}
+
+function getOutcomeBadgeClass(outcome: RollLogEntry["outcome"]): string {
+  switch (outcome) {
+    case "CRITICAL":
+      return "outcome-critical";
+    case "SUCCESS":
+      return "outcome-success";
+    case "FAIL":
+      return "outcome-fail";
+    case "NO_EFFECT":
+      return "outcome-no-effect";
+    case "MINOR_HIT":
+      return "outcome-minor";
+    case "DOWN":
+      return "outcome-down";
+    case "OUT_OF_ACTION":
+      return "outcome-ooa";
   }
 }
 

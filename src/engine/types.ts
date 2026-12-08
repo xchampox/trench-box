@@ -81,18 +81,37 @@ export interface UnitState {
   notes?: string;
 }
 
+export type DiceRollMode = "action" | "injury" | "bloodbath";
+
+export type ActionRollOutcome = "FAIL" | "SUCCESS" | "CRITICAL";
+
+export type InjuryRollOutcome =
+  | "NO_EFFECT"
+  | "MINOR_HIT"
+  | "DOWN"
+  | "OUT_OF_ACTION";
+
+export type RollOutcome = ActionRollOutcome | InjuryRollOutcome;
+
+export interface RolledDie {
+  value: number;
+  kept: boolean;
+}
+
 export interface RollLogEntry {
   id: string;
   timestamp: number;
-  label: string;
-  diceCount: number;
-  keepCount: number;
-  keepMode: "highest" | "lowest";
-  flatModifier: number;
-  rolled: number[];
-  kept: number[];
+  turn: number;
+  mode: DiceRollMode;
+  actorLabel: string;
+  diceMod: number;
+  armourMod: number;
+  flatMod: number;
+  allDice: RolledDie[];
+  keptSum: number;
   total: number;
-  outcome: string;
+  outcome: RollOutcome;
+  outcomeLabel: string;
 }
 
 export interface RosterSide {

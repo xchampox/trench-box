@@ -8,16 +8,21 @@ import {
   translatePolygon,
 } from "./geometry";
 import type {
+  ActionRollOutcome,
   AuraDisplayMode,
   BaseShape,
   BoardConfig,
   DeploymentZone,
+  DiceRollMode,
   EntitySelection,
+  InjuryRollOutcome,
   LoSPair,
   MatchState,
   MoveCapMode,
   Point2D,
+  RolledDie,
   RollLogEntry,
+  RollOutcome,
   RulesetConstants,
   SavedCheckpoint,
   ScenarioMarker,
@@ -34,6 +39,7 @@ const AUTOSAVE_STORAGE_KEY = "trench_box.autosave.v1";
 const CHECKPOINTS_STORAGE_KEY = "trench_box.checkpoints.v1";
 const MAX_HISTORY_STEPS = 50;
 const MAX_CHECKPOINT_SLOTS = 5;
+export const MAX_ROLL_LOG_ENTRIES = 30;
 
 export interface MutationOptions {
   /**
@@ -147,6 +153,116 @@ function isValidBaseShape(raw: unknown): raw is BaseShape {
     );
   }
   return false;
+}
+
+const VALID_ACTION_OUTCOMES = new Set<ActionRollOutcome>([
+  "FAIL",
+  "SUCCESS",
+  "CRITICAL",
+]);
+
+const VALID_INJURY_OUTCOMES = new Set<InjuryRollOutcome>([
+  "NO_EFFECT",
+  "MINOR_HIT",
+  "DOWN",
+  "OUT_OF_ACTION",
+]);
+
+const DEFAULT_OUTCOME_LABELS: Record<RollOutcome, string> = {
+  FAIL: "Fail",
+  SUCCESS: "Success",
+  CRITICAL: "Critical",
+  NO_EFFECT: "No Effect",
+  MINOR_HIT: "Minor Hit",
+  DOWN: "Down",
+  OUT_OF_ACTION: "Out of Action",
+};
+
+function isValidRollOutcomeForMode(
+  mode: DiceRollMode,
+  outcome: unknown
+): outcome is RollOutcome {
+  if (typeof outcome !== "string") return false;
+  if (mode === "action") {
+    return VALID_ACTION_OUTCOMES.has(outcome as ActionRollOutcome);
+  }
+  return VALID_INJURY_OUTCOMES.has(outcome as InjuryRollOutcome);
+}
+
+function normalizeRollLogEntry(raw: unknown): RollLogEntry | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const e = raw as Partial<RollLogEntry>;
+
+  const mode = e.mode;
+  if (mode !== "action" && mode !== "injury" && mode !== "bloodbath") {
+    return null;
+  }
+  if (typeof e.id !== "string" || !e.id.trim()) return null;
+  if (
+    !isFiniteNumber(e.timestamp) ||
+    !isFiniteNumber(e.turn) ||
+    !isFiniteNumber(e.diceMod) ||
+    !isFiniteNumber(e.armourMod) ||
+    !isFiniteNumber(e.flatMod) ||
+    !isFiniteNumber(e.keptSum) ||
+    !isFiniteNumber(e.total)
+  ) {
+    return null;
+  }
+  if (!isValidRollOutcomeForMode(mode, e.outcome)) {
+    return null;
+  }
+  if (!Array.isArray(e.allDice) || e.allDice.length === 0) {
+    return null;
+  }
+
+  const allDice: RolledDie[] = [];
+  for (const rawDie of e.allDice) {
+    if (!rawDie || typeof rawDie !== "object") return null;
+    const d = rawDie as Partial<RolledDie>;
+    if (!isFiniteNumber(d.value) || typeof d.kept !== "boolean") return null;
+    const face = Math.round(d.value);
+    if (face < 1 || face > 6) return null;
+    allDice.push({ value: face, kept: d.kept });
+  }
+
+  const actorLabel =
+    typeof e.actorLabel === "string" && e.actorLabel.trim()
+      ? e.actorLabel.trim().slice(0, 80)
+      : "Table";
+  const outcomeLabel =
+    typeof e.outcomeLabel === "string" && e.outcomeLabel.trim()
+      ? e.outcomeLabel.trim().slice(0, 40)
+      : DEFAULT_OUTCOME_LABELS[e.outcome];
+
+  return {
+    id: e.id.trim(),
+    timestamp: Math.round(e.timestamp),
+    turn: Math.max(1, Math.round(e.turn)),
+    mode,
+    actorLabel,
+    diceMod: Math.round(e.diceMod),
+    armourMod: Math.round(e.armourMod),
+    flatMod: Math.round(e.flatMod),
+    allDice,
+    keptSum: Math.round(e.keptSum),
+    total: Math.round(e.total),
+    outcome: e.outcome,
+    outcomeLabel,
+  };
+}
+
+function normalizeRollLog(rawList: unknown): RollLogEntry[] {
+  if (!Array.isArray(rawList)) return [];
+  const valid: RollLogEntry[] = [];
+  for (const item of rawList) {
+    const normalized = normalizeRollLogEntry(item);
+    if (normalized) {
+      valid.push(normalized);
+      if (valid.length >= MAX_ROLL_LOG_ENTRIES) break;
+    }
+  }
+  return valid;
 }
 
 export function validateAndNormalizeMatchState(
@@ -517,15 +633,28 @@ export function validateAndNormalizeMatchState(
       },
     },
     units,
-    rollLog: Array.isArray(s.rollLog) ? (s.rollLog as RollLogEntry[]) : [],
+    rollLog: normalizeRollLog(s.rollLog),
     note: typeof s.note === "string" ? s.note : "",
   };
 
   return { ok: true, state: normalized };
 }
 
-function isValidSavedMatchState(raw: unknown): raw is MatchState {
-  return validateAndNormalizeMatchState(raw).ok;
+export function parseAndValidateMatchStateJson(
+  rawJson: string
+): { ok: true; state: MatchState } | { ok: false; error: string } {
+  const trimmed = rawJson.trim();
+  if (!trimmed) {
+    return { ok: false, error: "JSON input is empty." };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "Malformed JSON";
+    return { ok: false, error: `JSON Parse Error: ${msg}` };
+  }
+  return validateAndNormalizeMatchState(parsed);
 }
 
 export class EngineStore {
@@ -669,8 +798,9 @@ export class EngineStore {
       const raw = window.localStorage.getItem(AUTOSAVE_STORAGE_KEY);
       if (!raw) return null;
       const parsed: unknown = JSON.parse(raw);
-      if (isValidSavedMatchState(parsed)) {
-        return parsed;
+      const validated = validateAndNormalizeMatchState(parsed);
+      if (validated.ok) {
+        return validated.state;
       }
     } catch {
       // Ignore corrupt or unavailable localStorage
@@ -1715,6 +1845,28 @@ export class EngineStore {
   }
 
   /* ==========================================================================
+   * Dice Roll History Actions
+   * ======================================================================== */
+
+  recordRoll(entry: RollLogEntry): void {
+    const normalized = normalizeRollLogEntry(entry);
+    if (!normalized) return;
+    this.mutate((draft) => {
+      draft.rollLog = [normalized, ...draft.rollLog].slice(
+        0,
+        MAX_ROLL_LOG_ENTRIES
+      );
+    });
+  }
+
+  clearRollLog(): void {
+    if (this.state.rollLog.length === 0) return;
+    this.mutate((draft) => {
+      draft.rollLog = [];
+    });
+  }
+
+  /* ==========================================================================
    * Named Checkpoints (5 Slots), .tc-match.json File I/O & Clipboard Bridge
    * ======================================================================== */
 
@@ -1831,18 +1983,7 @@ export class EngineStore {
   parseMatchStateJson(
     rawJson: string
   ): { ok: true; state: MatchState } | { ok: false; error: string } {
-    const trimmed = rawJson.trim();
-    if (!trimmed) {
-      return { ok: false, error: "JSON input is empty." };
-    }
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(trimmed);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "Malformed JSON";
-      return { ok: false, error: `JSON Parse Error: ${msg}` };
-    }
-    return validateAndNormalizeMatchState(parsed);
+    return parseAndValidateMatchStateJson(rawJson);
   }
 
   /**
