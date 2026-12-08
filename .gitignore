@@ -4,3 +4,5 @@ dist/
 *.log
 docs/rules-pdfs/
 *.pdf
+
+docs/ref-data/
