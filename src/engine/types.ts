@@ -45,10 +45,12 @@ export type BaseShape =
   | { kind: "round"; mm: number }
   | { kind: "oval"; widthMm: number; lengthMm: number };
 
-export interface UnitAura {
+export interface AuraSpec {
   radiusInches: number;
   label: string;
 }
+
+export type UnitAura = AuraSpec;
 
 export interface UnitProfile {
   id: string;
@@ -192,6 +194,60 @@ export interface DiceRulesConfig {
   };
 }
 
+export type EquipmentRange = number | "melee" | null;
+
+export interface CatalogFactionDef {
+  id: string;
+  name: string;
+  parentId?: string;
+}
+
+export interface CatalogModelDef {
+  id: string;
+  name: string;
+  factionId?: string;
+  base: BaseShape;
+  silhouetteHeight: number;
+  defaultMove?: number;
+  fly?: boolean;
+  rangedDice?: number | null;
+  meleeDice?: number | null;
+  armour?: number;
+  keywords?: string[];
+  abilityIds?: string[];
+}
+
+export interface CatalogEquipmentDef {
+  id: string;
+  name: string;
+  category: string;
+  equipType?: string | null;
+  rangeInches: EquipmentRange;
+  modifiers: string[];
+  rulesText: string;
+  abilityIds?: string[];
+  aura?: AuraSpec;
+}
+
+export interface CatalogRuleEntry {
+  id: string;
+  name: string;
+  rulesText: string;
+  aura?: AuraSpec;
+}
+
+export interface RulesetCatalog {
+  rulesetId: string;
+  factions: Record<string, CatalogFactionDef>;
+  models: Record<string, CatalogModelDef>;
+  equipment: Record<string, CatalogEquipmentDef>;
+  abilities: Record<string, CatalogRuleEntry>;
+  upgrades: Record<string, CatalogRuleEntry>;
+  advancements: Record<string, CatalogRuleEntry>;
+  injuries: Record<string, CatalogRuleEntry>;
+  keywords: Record<string, CatalogRuleEntry>;
+}
+
 export interface RulesetConstants {
   id: string;
   label: string;
@@ -201,6 +257,7 @@ export interface RulesetConstants {
   statusFlags: StatusFlagDef[];
   terrainPresets: TerrainPresetDef[];
   dice: DiceRulesConfig;
+  catalog: RulesetCatalog;
 }
 
 /* ============================================================================
