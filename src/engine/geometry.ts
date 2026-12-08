@@ -82,6 +82,135 @@ export function distance2D(a: Point2D, b: Point2D): number {
   return Math.hypot(b.x - a.x, b.y - a.y);
 }
 
+export interface PolylineClampResult {
+  point: Point2D;
+  totalLength: number;
+  clampedLength: number;
+  overshoot: number;
+  isClamped: boolean;
+  clampedPath: Point2D[];
+  overshootPath: Point2D[];
+}
+
+export function totalPolylineLength(points: Point2D[]): number {
+  if (points.length < 2) return 0;
+  let total = 0;
+  for (let i = 1; i < points.length; i++) {
+    total += distance2D(points[i - 1], points[i]);
+  }
+  return total;
+}
+
+/**
+ * Evaluates a multi-segment movement polyline `[start, ...waypoints, cursor]`
+ * against `maxDist` (in inches), returning the exact clamped `{ x, y }` point,
+ * overshoot distance, and split sub-polylines (`0..maxDist` and `maxDist..cursor`).
+ */
+export function pointAtDistanceAlongPolyline(
+  points: Point2D[],
+  maxDist: number
+): PolylineClampResult {
+  if (points.length === 0) {
+    return {
+      point: { x: 0, y: 0 },
+      totalLength: 0,
+      clampedLength: 0,
+      overshoot: 0,
+      isClamped: false,
+      clampedPath: [],
+      overshootPath: [],
+    };
+  }
+
+  if (points.length === 1) {
+    const p = { x: points[0].x, y: points[0].y };
+    return {
+      point: p,
+      totalLength: 0,
+      clampedLength: 0,
+      overshoot: 0,
+      isClamped: false,
+      clampedPath: [p],
+      overshootPath: [],
+    };
+  }
+
+  const cap = Math.max(0, maxDist);
+  const totalLength = totalPolylineLength(points);
+
+  if (totalLength <= cap + 1e-6) {
+    const last = points[points.length - 1];
+    return {
+      point: { x: last.x, y: last.y },
+      totalLength,
+      clampedLength: totalLength,
+      overshoot: 0,
+      isClamped: false,
+      clampedPath: points.map((p) => ({ x: p.x, y: p.y })),
+      overshootPath: [],
+    };
+  }
+
+  if (cap <= 1e-9) {
+    const start = { x: points[0].x, y: points[0].y };
+    return {
+      point: start,
+      totalLength,
+      clampedLength: 0,
+      overshoot: totalLength,
+      isClamped: true,
+      clampedPath: [start],
+      overshootPath: points.map((p) => ({ x: p.x, y: p.y })),
+    };
+  }
+
+  let accumulated = 0;
+  for (let i = 0; i < points.length - 1; i++) {
+    const a = points[i];
+    const b = points[i + 1];
+    const segLen = distance2D(a, b);
+    if (segLen <= 1e-9) continue;
+
+    if (accumulated + segLen >= cap - 1e-9) {
+      const remain = Math.max(0, cap - accumulated);
+      const t = Math.max(0, Math.min(1, remain / segLen));
+      const capPoint: Point2D = {
+        x: a.x + (b.x - a.x) * t,
+        y: a.y + (b.y - a.y) * t,
+      };
+      const clampedPath = [
+        ...points.slice(0, i + 1).map((p) => ({ x: p.x, y: p.y })),
+        capPoint,
+      ];
+      const overshootPath = [
+        capPoint,
+        ...points.slice(i + 1).map((p) => ({ x: p.x, y: p.y })),
+      ];
+      return {
+        point: capPoint,
+        totalLength,
+        clampedLength: cap,
+        overshoot: Math.max(0, totalLength - cap),
+        isClamped: true,
+        clampedPath,
+        overshootPath,
+      };
+    }
+    accumulated += segLen;
+  }
+
+  const fallback = points[points.length - 1];
+  return {
+    point: { x: fallback.x, y: fallback.y },
+    totalLength,
+    clampedLength: totalLength,
+    overshoot: 0,
+    isClamped: false,
+    clampedPath: points.map((p) => ({ x: p.x, y: p.y })),
+    overshootPath: [],
+  };
+}
+
 export function pointInBase(
   point: Point2D,
   center: Point2D,

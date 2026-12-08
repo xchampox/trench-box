@@ -4,9 +4,12 @@ import {
   formatBaseLabel,
   getBaseRadiiInches,
   getEffectiveSilhouetteHeight,
+  pointAtDistanceAlongPolyline,
   pointInBase,
   pointInPolygon,
   polygonCentroid,
+  type PolylineClampResult,
+  roundCoord,
 } from "./geometry";
 import type { EngineStore } from "./state";
 import type {
@@ -29,6 +32,8 @@ export interface ViewportTelemetry {
 type DragState =
   | {
       kind: "pan";
+      pointerId: number;
+      panButton: number;
       startScreenX: number;
       startScreenY: number;
       startOffsetX: number;
@@ -36,37 +41,57 @@ type DragState =
     }
   | {
       kind: "unit";
+      pointerId: number;
       unitId: string;
       grabOffsetWorld: Point2D;
       startUnitPos: Point2D;
       startRot: number;
+      waypoints: Point2D[];
+      desiredPos: Point2D;
       moved: boolean;
     }
   | {
       kind: "marker";
+      pointerId: number;
       markerId: string;
       grabOffsetWorld: Point2D;
       moved: boolean;
     }
   | {
       kind: "terrain";
+      pointerId: number;
       terrainId: string;
       lastWorld: Point2D;
       moved: boolean;
     }
   | {
       kind: "dz";
+      pointerId: number;
       dzId: string;
       lastWorld: Point2D;
       moved: boolean;
     }
   | {
       kind: "vertex";
+      pointerId: number;
       entityKind: "terrain" | "dz";
       entityId: string;
       vertexIndex: number;
       moved: boolean;
     };
+
+interface ActiveUnitDragVisuals {
+  profile: UnitProfile;
+  currentState: UnitState;
+  startPos: Point2D;
+  startRot: number;
+  waypoints: Point2D[];
+  desiredPos: Point2D;
+  rawPoints: Point2D[];
+  clampInfo: PolylineClampResult;
+  isActivelyClamped: boolean;
+  shiftBypass: boolean;
+}
 
 const BASE_PX_PER_INCH = 18;
 const MIN_PX_PER_INCH = 5;
@@ -105,6 +130,9 @@ export class BattlefieldCanvas {
   private lastCursorScreen: Point2D | null = null;
   private lastCursorWorld: Point2D | null = null;
   private isSpacePressed = false;
+  private isShiftPressed = false;
+  private isSyncingUnitDrag = false;
+  private lastWaypointTimestamp = 0;
   private rafPending = false;
   private resizeObserver: ResizeObserver;
 
@@ -150,6 +178,9 @@ export class BattlefieldCanvas {
     this.fitBoard();
 
     this.store.subscribe(() => {
+      if (this.dragState?.kind === "unit" && !this.isSyncingUnitDrag) {
+        this.syncDraggedUnitPosition();
+      }
       const b = this.store.getState().board;
       const key = `${b.width}x${b.height}`;
       if (key !== this.lastBoardKey) {
@@ -212,9 +243,11 @@ export class BattlefieldCanvas {
   rotateActiveOrHovered(deltaDeg: number): boolean {
     const target = this.store.getSelection() ?? this.hovered;
     if (!target) return false;
+    const midGesture =
+      this.dragState !== null && this.dragState.kind !== "pan";
 
     if (target.kind === "unit") {
-      this.store.rotateUnit(target.id, deltaDeg);
+      this.store.rotateUnit(target.id, deltaDeg, { commit: !midGesture });
       this.updateTooltip();
       return true;
     }
@@ -223,7 +256,7 @@ export class BattlefieldCanvas {
         .getState()
         .terrain.find((t) => t.id === target.id);
       if (piece && !piece.locked) {
-        this.store.rotateTerrain(target.id, deltaDeg);
+        this.store.rotateTerrain(target.id, deltaDeg, { commit: !midGesture });
         this.updateTooltip();
         return true;
       }
@@ -235,6 +268,44 @@ export class BattlefieldCanvas {
     if (this.isSpacePressed === pressed) return;
     this.isSpacePressed = pressed;
     this.updateCursorStyle();
+  }
+
+  setShiftPressed(pressed: boolean): void {
+    if (this.isShiftPressed === pressed) return;
+    this.isShiftPressed = pressed;
+    if (this.dragState?.kind === "unit") {
+      this.syncDraggedUnitPosition();
+      this.requestRender();
+    }
+  }
+
+  isDraggingUnit(): boolean {
+    return this.dragState?.kind === "unit";
+  }
+
+  popDragWaypoint(): boolean {
+    if (this.dragState?.kind !== "unit") return false;
+    if (this.dragState.waypoints.length === 0) return false;
+    this.dragState.waypoints.pop();
+    this.syncDraggedUnitPosition();
+    this.requestRender();
+    return true;
+  }
+
+  cancelActiveDrag(): boolean {
+    if (!this.dragState) return false;
+    const { pointerId, kind } = this.dragState;
+    if (this.canvas.hasPointerCapture(pointerId)) {
+      this.canvas.releasePointerCapture(pointerId);
+    }
+    this.dragState = null;
+    if (kind !== "pan") {
+      this.store.cancelGesture();
+    }
+    this.updateCursorStyle();
+    this.updateTooltip();
+    this.requestRender();
+    return true;
   }
 
   /* ==========================================================================
@@ -286,9 +357,11 @@ export class BattlefieldCanvas {
     );
 
     this.canvas.addEventListener("pointerdown", (e) => this.onPointerDown(e));
-    this.canvas.addEventListener("pointermove", (e) => this.onPointerMove(e));
-    this.canvas.addEventListener("pointerup", (e) => this.onPointerUp(e));
-    this.canvas.addEventListener("pointercancel", (e) => this.onPointerUp(e));
+    window.addEventListener("pointermove", (e) => this.onPointerMove(e));
+    window.addEventListener("pointerup", (e) => this.onPointerUp(e));
+    window.addEventListener("pointercancel", (e) => this.onPointerUp(e));
+    this.canvas.addEventListener("mousedown", (e) => this.onMouseDown(e));
+    window.addEventListener("mouseup", (e) => this.onMouseUp(e));
     this.canvas.addEventListener("pointerleave", () => {
       if (!this.dragState) {
         this.lastCursorWorld = null;
@@ -302,14 +375,108 @@ export class BattlefieldCanvas {
     });
   }
 
+  private onMouseDown(e: MouseEvent): void {
+    // Handle chorded Right-Click while Left-dragging a unit token (W3C Pointer Events
+    // do not emit a second pointerdown for chorded mouse buttons).
+    if (this.dragState?.kind === "unit" && e.button === 2) {
+      e.preventDefault();
+      e.stopPropagation();
+      const rect = this.canvas.getBoundingClientRect();
+      const sx = e.clientX - rect.left;
+      const sy = e.clientY - rect.top;
+      const world = this.screenToWorld(sx, sy);
+      this.tryAddUnitDragWaypoint(world);
+    }
+  }
+
+  private onMouseUp(e: MouseEvent): void {
+    // If left button is released while right button was still held during a chorded click,
+    // commit the unit drag immediately.
+    if (this.dragState?.kind === "unit" && e.button === 0) {
+      this.finishActiveDrag();
+    }
+  }
+
+  private tryAddUnitDragWaypoint(cursorWorld: Point2D): void {
+    if (this.dragState?.kind !== "unit") return;
+    const now = performance.now();
+    if (now - this.lastWaypointTimestamp < 25) return;
+
+    const wp: Point2D = {
+      x: cursorWorld.x + this.dragState.grabOffsetWorld.x,
+      y: cursorWorld.y + this.dragState.grabOffsetWorld.y,
+    };
+    const lastAnchor =
+      this.dragState.waypoints.length > 0
+        ? this.dragState.waypoints[this.dragState.waypoints.length - 1]
+        : this.dragState.startUnitPos;
+
+    if (distance2D(lastAnchor, wp) < 0.02) return;
+
+    this.lastWaypointTimestamp = now;
+    this.dragState.waypoints.push(wp);
+    this.dragState.desiredPos = { x: wp.x, y: wp.y };
+    this.dragState.moved = true;
+    this.syncDraggedUnitPosition();
+    this.requestRender();
+  }
+
+  private syncDraggedUnitPosition(): void {
+    if (this.dragState?.kind !== "unit") return;
+    const profile = this.store.findUnitProfile(this.dragState.unitId);
+    const uState = this.store.getState().units[this.dragState.unitId];
+    if (!profile || !uState) return;
+
+    const rawPoints: Point2D[] = [
+      this.dragState.startUnitPos,
+      ...this.dragState.waypoints,
+      this.dragState.desiredPos,
+    ];
+    const shouldClamp =
+      this.store.getMoveCapMode() === "clamp" && !this.isShiftPressed;
+    const clampInfo = pointAtDistanceAlongPolyline(rawPoints, profile.move);
+    const target =
+      shouldClamp && clampInfo.isClamped
+        ? clampInfo.point
+        : this.dragState.desiredPos;
+
+    const nextX = roundCoord(target.x);
+    const nextY = roundCoord(target.y);
+    if (
+      Math.abs(uState.x - nextX) <= 1e-4 &&
+      Math.abs(uState.y - nextY) <= 1e-4
+    ) {
+      return;
+    }
+
+    this.isSyncingUnitDrag = true;
+    try {
+      this.store.moveUnit(this.dragState.unitId, nextX, nextY, {
+        commit: false,
+      });
+    } finally {
+      this.isSyncingUnitDrag = false;
+    }
+  }
+
   private onPointerDown(e: PointerEvent): void {
     const rect = this.canvas.getBoundingClientRect();
     const sx = e.clientX - rect.left;
     const sy = e.clientY - rect.top;
     const world = this.screenToWorld(sx, sy);
 
+    this.isShiftPressed = e.shiftKey;
     this.lastCursorScreen = { x: sx, y: sy };
     this.lastCursorWorld = world;
+
+    // If already left-dragging a unit, Right-Click drops a corner waypoint instead of panning
+    if (this.dragState?.kind === "unit") {
+      if (e.button === 2) {
+        e.preventDefault();
+        this.tryAddUnitDragWaypoint(world);
+      }
+      return;
+    }
 
     // Right-drag, Middle-drag, or Space + Left-drag -> Camera Pan
     if (
@@ -321,6 +488,8 @@ export class BattlefieldCanvas {
       this.canvas.setPointerCapture(e.pointerId);
       this.dragState = {
         kind: "pan",
+        pointerId: e.pointerId,
+        panButton: e.button,
         startScreenX: sx,
         startScreenY: sy,
         startOffsetX: this.offsetX,
@@ -340,6 +509,7 @@ export class BattlefieldCanvas {
       this.store.beginGesture();
       this.dragState = {
         kind: "vertex",
+        pointerId: e.pointerId,
         entityKind: vertexHit.entityKind,
         entityId: vertexHit.entityId,
         vertexIndex: vertexHit.vertexIndex,
@@ -368,10 +538,13 @@ export class BattlefieldCanvas {
         this.store.beginGesture();
         this.dragState = {
           kind: "unit",
+          pointerId: e.pointerId,
           unitId: hit.id,
           grabOffsetWorld: { x: u.x - world.x, y: u.y - world.y },
           startUnitPos: { x: u.x, y: u.y },
           startRot: u.rot,
+          waypoints: [],
+          desiredPos: { x: u.x, y: u.y },
           moved: false,
         };
         this.hideTooltip();
@@ -385,6 +558,7 @@ export class BattlefieldCanvas {
         this.store.beginGesture();
         this.dragState = {
           kind: "marker",
+          pointerId: e.pointerId,
           markerId: hit.id,
           grabOffsetWorld: { x: m.x - world.x, y: m.y - world.y },
           moved: false,
@@ -400,6 +574,7 @@ export class BattlefieldCanvas {
         this.store.beginGesture();
         this.dragState = {
           kind: "terrain",
+          pointerId: e.pointerId,
           terrainId: hit.id,
           lastWorld: world,
           moved: false,
@@ -411,6 +586,7 @@ export class BattlefieldCanvas {
       this.store.beginGesture();
       this.dragState = {
         kind: "dz",
+        pointerId: e.pointerId,
         dzId: hit.id,
         lastWorld: world,
         moved: false,
@@ -423,11 +599,15 @@ export class BattlefieldCanvas {
   }
 
   private onPointerMove(e: PointerEvent): void {
+    if (!this.dragState && e.target !== this.canvas) {
+      return;
+    }
     const rect = this.canvas.getBoundingClientRect();
     const sx = e.clientX - rect.left;
     const sy = e.clientY - rect.top;
     const world = this.screenToWorld(sx, sy);
 
+    this.isShiftPressed = e.shiftKey;
     this.lastCursorScreen = { x: sx, y: sy };
     this.lastCursorWorld = world;
     this.emitTelemetry();
@@ -447,10 +627,10 @@ export class BattlefieldCanvas {
       if (this.dragState.kind === "unit") {
         const nextX = world.x + this.dragState.grabOffsetWorld.x;
         const nextY = world.y + this.dragState.grabOffsetWorld.y;
+        this.dragState.desiredPos = { x: nextX, y: nextY };
         this.dragState.moved = true;
-        this.store.moveUnit(this.dragState.unitId, nextX, nextY, {
-          commit: false,
-        });
+        this.syncDraggedUnitPosition();
+        this.requestRender();
         return;
       }
 
@@ -532,11 +712,31 @@ export class BattlefieldCanvas {
 
   private onPointerUp(e: PointerEvent): void {
     if (!this.dragState) return;
-    if (this.canvas.hasPointerCapture(e.pointerId)) {
-      this.canvas.releasePointerCapture(e.pointerId);
+    if (e.type === "pointerup") {
+      if (this.dragState.kind === "pan") {
+        if (e.button !== this.dragState.panButton) return;
+      } else {
+        // Entity/vertex drags are primary (left-button === 0) gestures.
+        // Releasing secondary buttons (such as Right-Click button === 2 after dropping a waypoint)
+        // must never terminate the active left-drag.
+        if (e.button !== 0) return;
+      }
+    }
+    this.finishActiveDrag();
+  }
+
+  private finishActiveDrag(): void {
+    if (!this.dragState) return;
+    const { pointerId, kind } = this.dragState;
+    if (this.canvas.hasPointerCapture(pointerId)) {
+      this.canvas.releasePointerCapture(pointerId);
     }
 
-    if (this.dragState.kind !== "pan") {
+    if (kind === "unit") {
+      this.syncDraggedUnitPosition();
+    }
+
+    if (kind !== "pan") {
       this.store.commitGesture();
     }
 
@@ -869,31 +1069,36 @@ export class BattlefieldCanvas {
       this.drawScenarioMarker(ctx, marker, isSelected, isHovered);
     }
 
-    // 7. Active Token Drag Ghost & Live Drag Ruler (behind live token)
-    let activeDragUnitInfo: {
-      profile: UnitProfile;
-      currentState: UnitState;
-      startPos: Point2D;
-      startRot: number;
-    } | null = null;
+    // 7. Active Token Drag Ghost, Multi-Segment Path & Forward Overshoot Ghost (behind live token)
+    let activeDragVisuals: ActiveUnitDragVisuals | null = null;
 
     if (this.dragState?.kind === "unit") {
       const profile = this.store.findUnitProfile(this.dragState.unitId);
       const uState = state.units[this.dragState.unitId];
       if (profile && uState) {
-        activeDragUnitInfo = {
+        const rawPoints: Point2D[] = [
+          this.dragState.startUnitPos,
+          ...this.dragState.waypoints,
+          this.dragState.desiredPos,
+        ];
+        const moveCapMode = this.store.getMoveCapMode();
+        const shiftBypass = moveCapMode === "clamp" && this.isShiftPressed;
+        const shouldClamp = moveCapMode === "clamp" && !this.isShiftPressed;
+        const clampInfo = pointAtDistanceAlongPolyline(rawPoints, profile.move);
+
+        activeDragVisuals = {
           profile,
           currentState: uState,
           startPos: this.dragState.startUnitPos,
           startRot: this.dragState.startRot,
+          waypoints: this.dragState.waypoints,
+          desiredPos: this.dragState.desiredPos,
+          rawPoints,
+          clampInfo,
+          isActivelyClamped: shouldClamp && clampInfo.isClamped,
+          shiftBypass,
         };
-        this.drawDragGhostAndLine(
-          ctx,
-          profile,
-          this.dragState.startUnitPos,
-          this.dragState.startRot,
-          { x: uState.x, y: uState.y }
-        );
+        this.drawUnitDragUnderlay(ctx, activeDragVisuals);
       }
     }
 
@@ -913,16 +1118,8 @@ export class BattlefieldCanvas {
     }
 
     // 9. Live Drag Ruler Distance Pill (on top of tokens so never obscured)
-    if (activeDragUnitInfo) {
-      this.drawDragDistanceBadge(
-        ctx,
-        activeDragUnitInfo.profile,
-        activeDragUnitInfo.startPos,
-        {
-          x: activeDragUnitInfo.currentState.x,
-          y: activeDragUnitInfo.currentState.y,
-        }
-      );
+    if (activeDragVisuals) {
+      this.drawUnitDragDistanceBadge(ctx, activeDragVisuals);
     }
 
     // 10. Polygon Vertex Handles for Selected Editable Polygon
@@ -1489,82 +1686,243 @@ export class BattlefieldCanvas {
     ctx.restore();
   }
 
-  private drawDragGhostAndLine(
+  private drawGhostBaseOutline(
     ctx: CanvasRenderingContext2D,
     profile: UnitProfile,
-    startWorld: Point2D,
-    startRot: number,
-    currentWorld: Point2D
+    worldPos: Point2D,
+    rotDeg: number,
+    fillColor: string,
+    strokeColor: string,
+    showFacingNotch: boolean
   ): void {
-    const startScreen = this.worldToScreen(startWorld.x, startWorld.y);
-    const currScreen = this.worldToScreen(currentWorld.x, currentWorld.y);
+    const sp = this.worldToScreen(worldPos.x, worldPos.y);
     const { rx, ry, isRound } = getBaseRadiiInches(profile.base);
     const rxPx = Math.max(4, rx * this.pxPerInch);
     const ryPx = Math.max(4, ry * this.pxPerInch);
-    const movedDist = distance2D(startWorld, currentWorld);
-    const overMove = movedDist > profile.move + 1e-4;
 
-    // Ghost base outline at drag start
     ctx.save();
-    ctx.translate(startScreen.x, startScreen.y);
-    ctx.rotate((startRot * Math.PI) / 180);
+    ctx.translate(sp.x, sp.y);
+    ctx.rotate((rotDeg * Math.PI) / 180);
+
     ctx.beginPath();
     if (isRound) {
       ctx.arc(0, 0, rxPx, 0, Math.PI * 2);
     } else {
       ctx.ellipse(0, 0, rxPx, ryPx, 0, 0, Math.PI * 2);
     }
-    ctx.fillStyle = "rgba(224, 180, 76, 0.12)";
+    ctx.fillStyle = fillColor;
     ctx.fill();
-    ctx.setLineDash([4, 4]);
-    ctx.lineWidth = 1.6;
-    ctx.strokeStyle = "rgba(240, 199, 94, 0.7)";
-    ctx.stroke();
-    ctx.setLineDash([]);
-    ctx.restore();
-
-    // Dashed path line from start center to live center
-    ctx.save();
-    ctx.beginPath();
-    ctx.moveTo(startScreen.x, startScreen.y);
-    ctx.lineTo(currScreen.x, currScreen.y);
-    ctx.setLineDash([7, 5]);
-    ctx.lineWidth = 2;
-    ctx.strokeStyle = overMove ? "#f09848" : "#7ee0a8";
+    ctx.setLineDash([5, 4]);
+    ctx.lineWidth = 1.8;
+    ctx.strokeStyle = strokeColor;
     ctx.stroke();
     ctx.setLineDash([]);
 
-    ctx.beginPath();
-    ctx.arc(startScreen.x, startScreen.y, 3, 0, Math.PI * 2);
-    ctx.fillStyle = "#f0c75e";
-    ctx.fill();
+    if (showFacingNotch) {
+      const notchHalfW = Math.max(3, Math.min(7, rxPx * 0.32));
+      const notchTipY = -(ryPx + Math.max(3, ryPx * 0.2));
+      const notchBaseY = -(ryPx - Math.max(1.5, ryPx * 0.12));
+      ctx.beginPath();
+      ctx.moveTo(0, notchTipY);
+      ctx.lineTo(notchHalfW, notchBaseY);
+      ctx.lineTo(-notchHalfW, notchBaseY);
+      ctx.closePath();
+      ctx.fillStyle = strokeColor;
+      ctx.fill();
+    }
+
     ctx.restore();
   }
 
-  private drawDragDistanceBadge(
+  private drawPolylineWorld(
     ctx: CanvasRenderingContext2D,
-    profile: UnitProfile,
-    startWorld: Point2D,
-    currentWorld: Point2D
+    points: Point2D[],
+    strokeStyle: string,
+    lineWidth: number,
+    dash: number[]
   ): void {
-    const currScreen = this.worldToScreen(currentWorld.x, currentWorld.y);
-    const { ry } = getBaseRadiiInches(profile.base);
-    const ryPx = Math.max(8, ry * this.pxPerInch);
+    if (points.length < 2) return;
+    ctx.save();
+    ctx.beginPath();
+    points.forEach((pt, idx) => {
+      const sp = this.worldToScreen(pt.x, pt.y);
+      if (idx === 0) ctx.moveTo(sp.x, sp.y);
+      else ctx.lineTo(sp.x, sp.y);
+    });
+    ctx.setLineDash(dash);
+    ctx.lineWidth = lineWidth;
+    ctx.strokeStyle = strokeStyle;
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.restore();
+  }
 
-    const movedDist = distance2D(startWorld, currentWorld);
-    const overMove = movedDist > profile.move + 1e-4;
-    const label = `${movedDist.toFixed(2)}" / Move ${profile.move}"${
-      profile.fly ? " • FLY" : ""
-    }`;
+  private drawUnitDragUnderlay(
+    ctx: CanvasRenderingContext2D,
+    v: ActiveUnitDragVisuals
+  ): void {
+    // 1. Start-position ghost base outline
+    this.drawGhostBaseOutline(
+      ctx,
+      v.profile,
+      v.startPos,
+      v.startRot,
+      "rgba(224, 180, 76, 0.12)",
+      "rgba(240, 199, 94, 0.72)",
+      false
+    );
+
+    const startScreen = this.worldToScreen(v.startPos.x, v.startPos.y);
+
+    // 2. Movement polyline(s), Move-Cap marker, and Forward Overshoot Ghost
+    if (v.isActivelyClamped) {
+      // 0..profile.move valid segment
+      this.drawPolylineWorld(
+        ctx,
+        v.clampInfo.clampedPath,
+        "#7ee0a8",
+        2.2,
+        [7, 5]
+      );
+
+      // profile.move..cursor overshoot segment
+      this.drawPolylineWorld(
+        ctx,
+        v.clampInfo.overshootPath,
+        "#f07850",
+        1.9,
+        [4, 4]
+      );
+
+      // Translucent Forward Overshoot Ghost at cursor desiredPos (preserving live oval rotation)
+      this.drawGhostBaseOutline(
+        ctx,
+        v.profile,
+        v.desiredPos,
+        v.currentState.rot,
+        "rgba(240, 120, 80, 0.13)",
+        "rgba(245, 138, 98, 0.85)",
+        true
+      );
+
+      // Center dot inside forward ghost + Cap marker ring at exact clamped point
+      const ghostScreen = this.worldToScreen(v.desiredPos.x, v.desiredPos.y);
+      const capScreen = this.worldToScreen(
+        v.clampInfo.point.x,
+        v.clampInfo.point.y
+      );
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(ghostScreen.x, ghostScreen.y, 3.2, 0, Math.PI * 2);
+      ctx.fillStyle = "#f58a62";
+      ctx.fill();
+
+      ctx.beginPath();
+      ctx.arc(capScreen.x, capScreen.y, 6, 0, Math.PI * 2);
+      ctx.strokeStyle = "#7ee0a8";
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.restore();
+    } else {
+      const overMove = v.clampInfo.totalLength > v.profile.move + 1e-4;
+      const lineColor = v.shiftBypass
+        ? "#f0c75e"
+        : overMove
+        ? "#f09848"
+        : "#7ee0a8";
+      this.drawPolylineWorld(ctx, v.rawPoints, lineColor, 2.2, [7, 5]);
+    }
+
+    // Start anchor dot
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(startScreen.x, startScreen.y, 3.5, 0, Math.PI * 2);
+    ctx.fillStyle = "#f0c75e";
+    ctx.fill();
+    ctx.restore();
+
+    // 3. Numbered corner waypoint nodes (1, 2, 3...)
+    if (v.waypoints.length > 0) {
+      let cumDist = 0;
+      let prev = v.startPos;
+      ctx.save();
+      ctx.font = "700 10px 'Segoe UI', system-ui, sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+
+      for (let i = 0; i < v.waypoints.length; i++) {
+        const wp = v.waypoints[i];
+        cumDist += distance2D(prev, wp);
+        prev = wp;
+        const beyondCap =
+          v.isActivelyClamped && cumDist > v.profile.move + 1e-4;
+        const sp = this.worldToScreen(wp.x, wp.y);
+
+        ctx.beginPath();
+        ctx.arc(sp.x, sp.y, 8.5, 0, Math.PI * 2);
+        ctx.fillStyle = "#101419";
+        ctx.fill();
+        ctx.lineWidth = 1.8;
+        ctx.strokeStyle = beyondCap ? "#f07850" : "#7ee0a8";
+        ctx.stroke();
+
+        ctx.fillStyle = beyondCap ? "#ffd4c2" : "#e8fff1";
+        ctx.fillText(`${i + 1}`, sp.x, sp.y + 0.5);
+      }
+      ctx.restore();
+    }
+  }
+
+  private drawUnitDragDistanceBadge(
+    ctx: CanvasRenderingContext2D,
+    v: ActiveUnitDragVisuals
+  ): void {
+    const anchorScreen = this.worldToScreen(v.desiredPos.x, v.desiredPos.y);
+    const { ry } = getBaseRadiiInches(v.profile.base);
+    const ryPx = Math.max(8, ry * this.pxPerInch);
+    const flySuffix = v.profile.fly ? " • FLY" : "";
+
+    let label: string;
+    let border: string;
+    let fg: string;
+
+    if (v.isActivelyClamped) {
+      label = `${v.profile.move.toFixed(2)}" (Cap) • Ghost ${v.clampInfo.totalLength.toFixed(
+        2
+      )}" (+${v.clampInfo.overshoot.toFixed(2)}")${flySuffix}`;
+      border = "#f07850";
+      fg = "#ffd4c2";
+    } else if (v.shiftBypass) {
+      label = `${v.clampInfo.totalLength.toFixed(2)}" / Move ${
+        v.profile.move
+      }"${flySuffix} [SHIFT FREE]`;
+      border = "#f0c75e";
+      fg = "#fff1bf";
+    } else if (v.clampInfo.totalLength > v.profile.move + 1e-4) {
+      label = `${v.clampInfo.totalLength.toFixed(2)}" / Move ${
+        v.profile.move
+      }"${flySuffix} [FREE]`;
+      border = "#f09848";
+      fg = "#ffd2a6";
+    } else {
+      label = `${v.clampInfo.totalLength.toFixed(2)}" / Move ${
+        v.profile.move
+      }"${flySuffix}`;
+      border = "#7ee0a8";
+      fg = "#d8ffea";
+    }
+
+    const clampedX = Math.max(120, Math.min(this.cssWidth - 120, anchorScreen.x));
+    const clampedY = Math.max(20, Math.min(this.cssHeight - 20, anchorScreen.y - ryPx - 22));
 
     this.drawPillLabel(
       ctx,
-      currScreen.x,
-      currScreen.y - ryPx - 20,
+      clampedX,
+      clampedY,
       label,
-      "rgba(12, 15, 19, 0.94)",
-      overMove ? "#f09848" : "#7ee0a8",
-      overMove ? "#ffd2a6" : "#d8ffea"
+      "rgba(12, 15, 19, 0.95)",
+      border,
+      fg
     );
   }
 

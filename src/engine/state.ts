@@ -12,6 +12,7 @@ import type {
   DeploymentZone,
   EntitySelection,
   MatchState,
+  MoveCapMode,
   Point2D,
   RulesetConstants,
   ScenarioMarker,
@@ -145,6 +146,7 @@ export class EngineStore {
   private selection: EntitySelection = null;
   private auraMode: AuraDisplayMode = "all";
   private disabledAuraRadii = new Set<number>();
+  private moveCapMode: MoveCapMode = "clamp";
 
   private listeners = new Set<() => void>();
 
@@ -184,6 +186,10 @@ export class EngineStore {
 
   getAuraMode(): AuraDisplayMode {
     return this.auraMode;
+  }
+
+  getMoveCapMode(): MoveCapMode {
+    return this.moveCapMode;
   }
 
   isAuraRadiusEnabled(radiusInches: number): boolean {
@@ -411,6 +417,12 @@ export class EngineStore {
   setAuraMode(mode: AuraDisplayMode): void {
     if (this.auraMode === mode) return;
     this.auraMode = mode;
+    this.emit();
+  }
+
+  setMoveCapMode(mode: MoveCapMode): void {
+    if (this.moveCapMode === mode) return;
+    this.moveCapMode = mode;
     this.emit();
   }
 

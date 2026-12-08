@@ -199,6 +199,8 @@ export type EntitySelection = SelectedEntity | null;
 
 export type AuraDisplayMode = "all" | "selected" | "off";
 
+export type MoveCapMode = "clamp" | "free";
+
 export type TerrainFootprintShape =
   | "box_6x6"
   | "l_ruin_8x5"

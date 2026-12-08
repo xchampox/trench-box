@@ -113,6 +113,8 @@ function bootstrap(): void {
 
   // Global keyboard shortcuts
   window.addEventListener("keydown", (e) => {
+    canvas.setShiftPressed(e.shiftKey);
+
     const modalOpen = !clearModalEl.classList.contains("hidden");
     if (modalOpen) {
       if (e.key === "Escape") {
@@ -122,11 +124,36 @@ function bootstrap(): void {
       return;
     }
 
+    // Escape mid-drag cancels active drag cleanly with zero Undo entry
+    if (e.key === "Escape") {
+      if (canvas.cancelActiveDrag()) {
+        e.preventDefault();
+        return;
+      }
+      if (!isEditableElement(e.target)) {
+        store.selectEntity(null);
+      }
+      return;
+    }
+
+    // Backspace mid-unit-drag removes the most recent waypoint (never deletes dragged token)
+    if (canvas.isDraggingUnit()) {
+      if (e.key === "Backspace") {
+        e.preventDefault();
+        canvas.popDragWaypoint();
+        return;
+      }
+      if (e.key === "Delete") {
+        e.preventDefault();
+        return;
+      }
+    }
+
     const ctrlOrMeta = e.ctrlKey || e.metaKey;
 
     // Undo: Ctrl+Z
     if (ctrlOrMeta && !e.shiftKey && e.key.toLowerCase() === "z") {
-      if (!isEditableElement(e.target)) {
+      if (!isEditableElement(e.target) && !canvas.isDraggingUnit()) {
         e.preventDefault();
         store.undo();
       }
@@ -138,7 +165,7 @@ function bootstrap(): void {
       (ctrlOrMeta && e.key.toLowerCase() === "y") ||
       (ctrlOrMeta && e.shiftKey && e.key.toLowerCase() === "z")
     ) {
-      if (!isEditableElement(e.target)) {
+      if (!isEditableElement(e.target) && !canvas.isDraggingUnit()) {
         e.preventDefault();
         store.redo();
       }
@@ -173,14 +200,10 @@ function bootstrap(): void {
       }
       return;
     }
-
-    if (e.key === "Escape") {
-      store.cancelGesture();
-      store.selectEntity(null);
-    }
   });
 
   window.addEventListener("keyup", (e) => {
+    canvas.setShiftPressed(e.shiftKey);
     if (e.code === "Space") {
       canvas.setSpacePressed(false);
     }
@@ -188,6 +211,7 @@ function bootstrap(): void {
 
   window.addEventListener("blur", () => {
     canvas.setSpacePressed(false);
+    canvas.setShiftPressed(false);
   });
 }
 

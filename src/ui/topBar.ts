@@ -1,6 +1,6 @@
 import type { ViewportTelemetry } from "../engine/canvas";
 import type { EngineStore } from "../engine/state";
-import type { AuraDisplayMode } from "../engine/types";
+import type { AuraDisplayMode, MoveCapMode } from "../engine/types";
 
 export interface TopBarCallbacks {
   onFitBoard: () => void;
@@ -18,6 +18,7 @@ export class TopBar {
   private zoomEl!: HTMLSpanElement;
   private coordsEl!: HTMLSpanElement;
   private auraModeBtns = new Map<AuraDisplayMode, HTMLButtonElement>();
+  private moveCapBtns = new Map<MoveCapMode, HTMLButtonElement>();
   private auraPillsContainer!: HTMLDivElement;
   private deleteBtn!: HTMLButtonElement;
 
@@ -45,7 +46,7 @@ export class TopBar {
         <div class="brand-title">
           <span class="brand-mark">☩</span>
           <span class="brand-name">TRENCH BOX</span>
-          <span class="ruleset-badge">${ruleset.label}</span>
+          <span class="ruleset-badge" title="${ruleset.label}">${ruleset.id.replace("_", ".")}</span>
         </div>
       </div>
 
@@ -58,12 +59,20 @@ export class TopBar {
         </button>
         <div class="tb-divider"></div>
         <button type="button" class="tb-btn" id="tb-fit" title="Fit Battlefield to Viewport">
-          ⊡ Fit Board
+          ⊡ Fit
         </button>
         <span class="tb-readout" id="tb-zoom" title="Viewport Zoom">100%</span>
         <span class="tb-coords" id="tb-coords" title="Live Cursor World Coordinates (Inches)">
           X: --" &nbsp;Y: --"
         </span>
+      </div>
+
+      <div class="topbar-group topbar-move-group">
+        <span class="tb-section-label">Move:</span>
+        <div class="segmented-group" role="group" aria-label="Movement Cap Mode">
+          <button type="button" class="seg-btn" data-move-cap="clamp" title="Clamp dragged tokens to Move stat (Hold Shift mid-drag to bypass)">Clamp</button>
+          <button type="button" class="seg-btn" data-move-cap="free" title="Free sandbox movement without Move stat clamping">Free</button>
+        </div>
       </div>
 
       <div class="topbar-group topbar-aura-group">
@@ -81,7 +90,7 @@ export class TopBar {
           ✕ Delete
         </button>
         <button type="button" class="tb-btn tb-danger" id="tb-clear" title="Clear / Reset Table to Blank Board">
-          Clear / New Table
+          Clear Table
         </button>
         <button type="button" class="tb-btn tb-icon-btn" id="tb-toggle-right" title="Toggle Right Inspector Sidebar">
           Inspector ☷
@@ -127,6 +136,14 @@ export class TopBar {
         this.auraModeBtns.set(mode, btn);
         btn.addEventListener("click", () => this.store.setAuraMode(mode));
       });
+
+    this.root
+      .querySelectorAll<HTMLButtonElement>("[data-move-cap]")
+      .forEach((btn) => {
+        const mode = btn.dataset.moveCap as MoveCapMode;
+        this.moveCapBtns.set(mode, btn);
+        btn.addEventListener("click", () => this.store.setMoveCapMode(mode));
+      });
   }
 
   updateTelemetry(telemetry: ViewportTelemetry): void {
@@ -155,6 +172,11 @@ export class TopBar {
     const activeMode = this.store.getAuraMode();
     for (const [mode, btn] of this.auraModeBtns.entries()) {
       btn.classList.toggle("active", mode === activeMode);
+    }
+
+    const activeMoveCap = this.store.getMoveCapMode();
+    for (const [mode, btn] of this.moveCapBtns.entries()) {
+      btn.classList.toggle("active", mode === activeMoveCap);
     }
 
     // Auto-generate dynamic radius filter pills from active board tokens

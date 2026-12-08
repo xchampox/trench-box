@@ -196,7 +196,9 @@ export class SpawnerDrawer {
           </div>
 
           <ul class="shortcut-list">
-            <li><kbd>Drag</kbd> Free move (live ruler on tokens)</li>
+            <li><kbd>Drag</kbd> Move token (<kbd>Shift</kbd> = Free bypass)</li>
+            <li><kbd>Right-Click</kbd> (mid-drag) Add corner waypoint</li>
+            <li><kbd>Backspace</kbd> Undo WP • <kbd>Esc</kbd> Cancel drag</li>
             <li><kbd>Q</kbd> / <kbd>E</kbd> Rotate 15° (<kbd>Shift</kbd> = 45°)</li>
             <li><kbd>Wheel</kbd> Zoom • <kbd>Right / Space+Drag</kbd> Pan</li>
             <li><kbd>Del</kbd> Delete • <kbd>Ctrl+Z</kbd> / <kbd>Y</kbd> Undo/Redo</li>
