@@ -23,6 +23,10 @@ export class TopBar {
   private autoZBtn!: HTMLButtonElement;
   private assistBtn!: HTMLButtonElement;
   private meleeRangeBtn!: HTMLButtonElement;
+  private threatRingsBtn!: HTMLButtonElement;
+  private losQuickGroupEl!: HTMLDivElement;
+  private losPinBtn!: HTMLButtonElement;
+  private losClearBtn!: HTMLButtonElement;
   private auraPillsContainer!: HTMLDivElement;
   private deleteBtn!: HTMLButtonElement;
 
@@ -90,6 +94,17 @@ export class TopBar {
         <button type="button" class="tb-btn tb-toggle-pill" id="tb-melee-range" title="Show 3D ${ruleset.movement.meleeRangeInches}&quot; Melee engagement rings &amp; opposing tethers">
           ⚔ Melee ${ruleset.movement.meleeRangeInches}"
         </button>
+        <button type="button" class="tb-btn tb-toggle-pill" id="tb-threat-rings" title="Project enemy Melee Threat contours &amp; 1&quot; friendly screen bubbles (Shortcut: T)">
+          🎯 Threat (T)
+        </button>
+        <div class="tb-los-quick hidden" id="tb-los-quick">
+          <button type="button" class="tb-btn tb-toggle-pill" id="tb-los-pin" title="Pin active 2.5D Sightline across clicks &amp; drags">
+            📌 Pin LoS
+          </button>
+          <button type="button" class="tb-btn" id="tb-los-clear" title="Clear active 2.5D Sightline (Esc)">
+            ✕ LoS
+          </button>
+        </div>
       </div>
 
       <div class="topbar-group topbar-aura-group">
@@ -126,6 +141,14 @@ export class TopBar {
     this.assistBtn = this.root.querySelector<HTMLButtonElement>("#tb-assist")!;
     this.meleeRangeBtn =
       this.root.querySelector<HTMLButtonElement>("#tb-melee-range")!;
+    this.threatRingsBtn =
+      this.root.querySelector<HTMLButtonElement>("#tb-threat-rings")!;
+    this.losQuickGroupEl =
+      this.root.querySelector<HTMLDivElement>("#tb-los-quick")!;
+    this.losPinBtn =
+      this.root.querySelector<HTMLButtonElement>("#tb-los-pin")!;
+    this.losClearBtn =
+      this.root.querySelector<HTMLButtonElement>("#tb-los-clear")!;
 
     this.autoZBtn.addEventListener("click", () =>
       this.store.toggleAutoSnapZ()
@@ -135,6 +158,15 @@ export class TopBar {
     );
     this.meleeRangeBtn.addEventListener("click", () =>
       this.store.toggleShowMeleeRange()
+    );
+    this.threatRingsBtn.addEventListener("click", () =>
+      this.store.toggleShowThreatRings()
+    );
+    this.losPinBtn.addEventListener("click", () =>
+      this.store.toggleLoSPinned()
+    );
+    this.losClearBtn.addEventListener("click", () =>
+      this.store.clearLoSPair()
     );
 
     this.root
@@ -226,6 +258,15 @@ export class TopBar {
 
     const meleeOn = this.store.getShowMeleeRange();
     this.meleeRangeBtn.classList.toggle("active", meleeOn);
+
+    const threatOn = this.store.getShowThreatRings();
+    this.threatRingsBtn.classList.toggle("active", threatOn);
+
+    const hasLoS = Boolean(this.store.getLoSPair());
+    const losPinned = this.store.getLoSPinned();
+    this.losQuickGroupEl.classList.toggle("hidden", !hasLoS);
+    this.losPinBtn.classList.toggle("active", losPinned);
+    this.losPinBtn.textContent = losPinned ? "📌 Pinned" : "📌 Pin LoS";
 
     // Auto-generate dynamic radius filter pills from active board tokens
     const radii = this.store.getActiveBoardAuraRadii();

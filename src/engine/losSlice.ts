@@ -10,14 +10,17 @@ export class LoSSliceRenderer {
 
   private cssWidth = 280;
   private cssHeight = SLICE_HEIGHT_CSS_PX;
+  private targetHeightPx: number;
   private dpr = 1;
 
   private lastResult: LoSResult25D | null = null;
   private lastObserver?: UnitProfile;
   private lastTarget?: UnitProfile;
 
-  constructor(container: HTMLElement) {
+  constructor(container: HTMLElement, heightPx = SLICE_HEIGHT_CSS_PX) {
     this.container = container;
+    this.targetHeightPx = heightPx;
+    this.cssHeight = heightPx;
     this.canvas = document.createElement("canvas");
     this.canvas.className = "los-slice-canvas";
     this.container.appendChild(this.canvas);
@@ -41,7 +44,7 @@ export class LoSSliceRenderer {
   private syncSize(): void {
     const rect = this.container.getBoundingClientRect();
     this.cssWidth = Math.max(200, Math.floor(rect.width || 280));
-    this.cssHeight = SLICE_HEIGHT_CSS_PX;
+    this.cssHeight = this.targetHeightPx;
     this.dpr = window.devicePixelRatio || 1;
 
     this.canvas.width = Math.floor(this.cssWidth * this.dpr);
@@ -58,6 +61,13 @@ export class LoSSliceRenderer {
     this.lastResult = result;
     this.lastObserver = observerProfile;
     this.lastTarget = targetProfile;
+    const rect = this.container.getBoundingClientRect();
+    if (
+      rect.width > 0 &&
+      Math.abs(Math.floor(rect.width) - this.cssWidth) >= 1
+    ) {
+      this.syncSize();
+    }
     this.redraw();
   }
 

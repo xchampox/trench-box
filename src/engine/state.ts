@@ -17,12 +17,18 @@ import {
 } from "./geometry";
 import type {
   ActionRollOutcome,
+  ActiveActivationState,
+  ActiveDragAllowanceMode,
+  ActiveMovementSlot,
   AuraDisplayMode,
   BaseShape,
   BoardConfig,
+  CanvasPickMode,
   DeploymentZone,
   DiceRollMode,
+  DownStandDecision,
   EntitySelection,
+  ForcedMoveConfig,
   InjuryRollOutcome,
   LoSPair,
   MatchState,
@@ -36,6 +42,7 @@ import type {
   ScenarioMarker,
   ScenarioMarkerKind,
   Side,
+  SideWarbandState,
   TerrainFootprintShape,
   TerrainPiece,
   UnitAura,
@@ -156,6 +163,12 @@ export function createBlankMatchState(
     board,
     turn: 1,
     maxTurns: 6,
+    activeSide: "south",
+    sideState: {
+      south: { shaken: false },
+      north: { shaken: false },
+    },
+    activeActivation: null,
     vp: { south: 0, north: 0 },
     deedsVp: { south: 0, north: 0 },
     sidePools: { south: {}, north: {} },
@@ -759,6 +772,114 @@ export function validateAndNormalizeMatchState(
     north: unknown;
   }>;
 
+  const parseSideWarbandState = (rawSide: unknown): SideWarbandState => {
+    if (!rawSide || typeof rawSide !== "object" || Array.isArray(rawSide)) {
+      return { shaken: false };
+    }
+    const obj = rawSide as Partial<SideWarbandState>;
+    const out: SideWarbandState = {
+      shaken: Boolean(obj.shaken),
+    };
+    if (isFiniteNumber(obj.moraleCheckedTurn)) {
+      out.moraleCheckedTurn = Math.max(1, Math.round(obj.moraleCheckedTurn));
+    }
+    if (typeof obj.fled === "boolean" && obj.fled) {
+      out.fled = true;
+    }
+    return out;
+  };
+
+  const rawSideState = (s.sideState ?? {}) as {
+    south?: unknown;
+    north?: unknown;
+  };
+  const activeSide: Side = s.activeSide === "north" ? "north" : "south";
+
+  const parseActiveActivation = (
+    rawAct: unknown
+  ): ActiveActivationState | null => {
+    if (!rawAct || typeof rawAct !== "object" || Array.isArray(rawAct)) {
+      return null;
+    }
+    const a = rawAct as Partial<ActiveActivationState>;
+    if (typeof a.unitId !== "string" || !units[a.unitId]) {
+      return null;
+    }
+    const validDownDecisions = new Set<DownStandDecision>([
+      "pending",
+      "stood_half",
+      "stood_free",
+      "stay_down",
+    ]);
+    const validSlots = new Set<ActiveMovementSlot>([
+      "move",
+      "charge",
+      "retreat",
+    ]);
+    const validDragModes = new Set<ActiveDragAllowanceMode>([
+      "idle",
+      "move",
+      "charge",
+      "retreat",
+      "dash",
+    ]);
+
+    return {
+      unitId: a.unitId,
+      fireteamPartnerId:
+        typeof a.fireteamPartnerId === "string" && units[a.fireteamPartnerId]
+          ? a.fireteamPartnerId
+          : null,
+      refereeOverride: Boolean(a.refereeOverride),
+      downDecision: validDownDecisions.has(a.downDecision as DownStandDecision)
+        ? (a.downDecision as DownStandDecision)
+        : "stood_free",
+      stoodUpFromDown: Boolean(a.stoodUpFromDown),
+      movementSlot: validSlots.has(a.movementSlot as ActiveMovementSlot)
+        ? (a.movementSlot as ActiveMovementSlot)
+        : null,
+      moveAllowanceInches: isFiniteNumber(a.moveAllowanceInches)
+        ? Math.max(0, roundCoord(a.moveAllowanceInches))
+        : 0,
+      moveUsedInches: isFiniteNumber(a.moveUsedInches)
+        ? Math.max(0, roundCoord(a.moveUsedInches))
+        : 0,
+      chargeTargetIds: Array.isArray(a.chargeTargetIds)
+        ? a.chargeTargetIds.filter(
+            (id): id is string => typeof id === "string" && Boolean(units[id])
+          )
+        : [],
+      chargeBonusRoll: isFiniteNumber(a.chargeBonusRoll)
+        ? Math.round(a.chargeBonusRoll)
+        : null,
+      dashAttempted: Boolean(a.dashAttempted),
+      dashPassed: Boolean(a.dashPassed),
+      dashFailedEndPending: Boolean(a.dashFailedEndPending),
+      dashAllowanceInches: isFiniteNumber(a.dashAllowanceInches)
+        ? Math.max(0, roundCoord(a.dashAllowanceInches))
+        : 0,
+      dashUsedInches: isFiniteNumber(a.dashUsedInches)
+        ? Math.max(0, roundCoord(a.dashUsedInches))
+        : 0,
+      activeDragMode: validDragModes.has(
+        a.activeDragMode as ActiveDragAllowanceMode
+      )
+        ? (a.activeDragMode as ActiveDragAllowanceMode)
+        : "idle",
+      shootUsed: Boolean(a.shootUsed),
+      shootWasAssault: Boolean(a.shootWasAssault),
+      shootWasHeavy: Boolean(a.shootWasHeavy),
+      fightUsed: Boolean(a.fightUsed),
+      spellsCastIds: Array.isArray(a.spellsCastIds)
+        ? a.spellsCastIds.filter((x): x is string => typeof x === "string")
+        : [],
+      taediumRiskyPending: Boolean(a.taediumRiskyPending),
+      appliedTriggers: Array.isArray(a.appliedTriggers)
+        ? a.appliedTriggers.filter((x): x is string => typeof x === "string")
+        : [],
+    };
+  };
+
   const normalized: MatchState = {
     schemaVersion: 1,
     rulesetId: s.rulesetId,
@@ -770,6 +891,12 @@ export function validateAndNormalizeMatchState(
     maxTurns: isFiniteNumber(s.maxTurns)
       ? Math.max(1, Math.round(s.maxTurns))
       : 6,
+    activeSide,
+    sideState: {
+      south: parseSideWarbandState(rawSideState.south),
+      north: parseSideWarbandState(rawSideState.north),
+    },
+    activeActivation: parseActiveActivation(s.activeActivation),
     vp: {
       south: isFiniteNumber(vpRaw.south)
         ? Math.max(0, Math.round(vpRaw.south))
@@ -857,8 +984,15 @@ export class EngineStore {
   private moveCapMode: MoveCapMode = "clamp";
   private autoSnapZ = true;
   private showMeleeRange = false;
+  private showThreatRings = false;
   private assistEnabled = true;
   private losPair: LoSPair | null = null;
+  private losPinned = false;
+  private forcedMoveConfig: ForcedMoveConfig = {
+    active: false,
+    mode: "push_pull",
+  };
+  private canvasPickMode: CanvasPickMode = null;
   private checkpoints: SavedCheckpoint[] = [];
 
   private listeners = new Set<() => void>();
@@ -915,12 +1049,28 @@ export class EngineStore {
     return this.showMeleeRange;
   }
 
+  getShowThreatRings(): boolean {
+    return this.showThreatRings;
+  }
+
   getAssistEnabled(): boolean {
     return this.assistEnabled;
   }
 
   getLoSPair(): LoSPair | null {
     return this.losPair;
+  }
+
+  getLoSPinned(): boolean {
+    return this.losPinned;
+  }
+
+  getForcedMoveConfig(): ForcedMoveConfig {
+    return this.forcedMoveConfig;
+  }
+
+  getCanvasPickMode(): CanvasPickMode {
+    return this.canvasPickMode;
   }
 
   getCheckpoints(): SavedCheckpoint[] {
@@ -1249,6 +1399,39 @@ export class EngineStore {
       );
       if (!obsValid || !tgtValid || observerId === targetId) {
         this.losPair = null;
+        this.losPinned = false;
+      }
+    }
+
+    if (this.state.activeActivation) {
+      const actId = this.state.activeActivation.unitId;
+      const actUnit = this.state.units[actId];
+      if (
+        !actUnit ||
+        !this.findUnitProfile(actId) ||
+        isUnitNonBlocking(actUnit, this.ruleset.statusFlags)
+      ) {
+        this.state.activeActivation = null;
+      } else if (this.state.activeActivation.fireteamPartnerId) {
+        const partnerId = this.state.activeActivation.fireteamPartnerId;
+        const pUnit = this.state.units[partnerId];
+        if (
+          !pUnit ||
+          !this.findUnitProfile(partnerId) ||
+          isUnitNonBlocking(pUnit, this.ruleset.statusFlags)
+        ) {
+          this.state.activeActivation.fireteamPartnerId = null;
+        }
+      }
+    }
+
+    if (this.canvasPickMode) {
+      const actorId =
+        this.canvasPickMode.kind === "los_target"
+          ? this.canvasPickMode.observerId
+          : this.canvasPickMode.chargerId;
+      if (!this.state.units[actorId] || !this.findUnitProfile(actorId)) {
+        this.canvasPickMode = null;
       }
     }
   }
@@ -1263,6 +1446,8 @@ export class EngineStore {
       this.selection?.id === selection?.id;
     if (same) return;
     this.selection = selection;
+    this.forcedMoveConfig = { ...this.forcedMoveConfig, active: false };
+    this.canvasPickMode = null;
     this.validateSelectionExists();
     this.emit();
   }
@@ -1301,6 +1486,43 @@ export class EngineStore {
 
   toggleShowMeleeRange(): void {
     this.showMeleeRange = !this.showMeleeRange;
+    this.emit();
+  }
+
+  setShowThreatRings(enabled: boolean): void {
+    if (this.showThreatRings === enabled) return;
+    this.showThreatRings = enabled;
+    this.emit();
+  }
+
+  toggleShowThreatRings(): void {
+    this.showThreatRings = !this.showThreatRings;
+    this.emit();
+  }
+
+  setForcedMoveConfig(patch: Partial<ForcedMoveConfig>): void {
+    const next: ForcedMoveConfig = {
+      active: patch.active ?? this.forcedMoveConfig.active,
+      mode: patch.mode ?? this.forcedMoveConfig.mode,
+    };
+    if (
+      next.active === this.forcedMoveConfig.active &&
+      next.mode === this.forcedMoveConfig.mode
+    ) {
+      return;
+    }
+    this.forcedMoveConfig = next;
+    this.emit();
+  }
+
+  setCanvasPickMode(mode: CanvasPickMode): void {
+    this.canvasPickMode = mode;
+    this.emit();
+  }
+
+  clearCanvasPickMode(): void {
+    if (!this.canvasPickMode) return;
+    this.canvasPickMode = null;
     this.emit();
   }
 
@@ -1360,7 +1582,30 @@ export class EngineStore {
   }
 
   clearLoSPair(): void {
+    this.losPinned = false;
     this.setLoSPair(null);
+  }
+
+  setLoSPinned(pinned: boolean): void {
+    if (this.losPinned === pinned) return;
+    this.losPinned = pinned;
+    this.emit();
+  }
+
+  toggleLoSPinned(): void {
+    this.losPinned = !this.losPinned;
+    this.emit();
+  }
+
+  /**
+   * Auto-dismisses any active LoS ray when `losPinned === false`.
+   * Returns `true` if an unpinned sightline was cleared.
+   */
+  dismissUnpinnedLoS(): boolean {
+    if (!this.losPair || this.losPinned) return false;
+    this.losPair = null;
+    this.emit();
+    return true;
   }
 
   toggleAuraRadiusFilter(radiusInches: number): void {
@@ -1394,6 +1639,9 @@ export class EngineStore {
     const blank = createBlankMatchState(this.ruleset, currentBoard);
     this.selection = null;
     this.losPair = null;
+    this.losPinned = false;
+    this.forcedMoveConfig = { active: false, mode: "push_pull" };
+    this.canvasPickMode = null;
     this.disabledAuraRadii.clear();
     this.mutate((draft) => {
       Object.assign(draft, blank);
@@ -2039,6 +2287,21 @@ export class EngineStore {
           u.flags.push(flag);
         }
       }
+      if (
+        addFlags.includes("activated") &&
+        draft.activeActivation?.unitId === unitId
+      ) {
+        u.flags = u.flags.filter((f) => f !== "deferred");
+        draft.activeActivation = null;
+        const actorProfile = this.findUnitProfile(unitId);
+        if (actorProfile) {
+          const oppSide: Side =
+            actorProfile.side === "south" ? "north" : "south";
+          if (this.sideHasUnactivatedUnits(draft, oppSide)) {
+            draft.activeSide = oppSide;
+          }
+        }
+      }
       this.resolveDraftUnitNonOverlap(draft, unitId, prev);
       for (const marker of draft.scenarioMarkers) {
         if (marker.carriedByUnitId === unitId) {
@@ -2609,11 +2872,510 @@ export class EngineStore {
   }
 
   advanceTurnAndClearActivated(): void {
+    this.forcedMoveConfig = { active: false, mode: this.forcedMoveConfig.mode };
+    this.canvasPickMode = null;
     this.mutate((draft) => {
       draft.turn = Math.max(1, draft.turn + 1);
+      draft.activeActivation = null;
       for (const u of Object.values(draft.units)) {
-        u.flags = u.flags.filter((f) => f !== "activated");
+        u.flags = u.flags.filter((f) => f !== "activated" && f !== "deferred");
       }
+    });
+  }
+
+  /* ==========================================================================
+   * Turn Economy, Morale & Unit Activation Actions (Rules-Agnostic Store)
+   * ======================================================================== */
+
+  setActiveSide(side: Side): void {
+    if (this.state.activeSide === side) return;
+    this.mutate((draft) => {
+      draft.activeSide = side;
+    });
+  }
+
+  setSideWarbandState(side: Side, patch: Partial<SideWarbandState>): void {
+    this.mutate((draft) => {
+      if (!draft.sideState) {
+        draft.sideState = {
+          south: { shaken: false },
+          north: { shaken: false },
+        };
+      }
+      const target = draft.sideState[side];
+      if (typeof patch.shaken === "boolean") {
+        target.shaken = patch.shaken;
+      }
+      if (typeof patch.moraleCheckedTurn === "number") {
+        target.moraleCheckedTurn = Math.max(
+          1,
+          Math.round(patch.moraleCheckedTurn)
+        );
+      }
+      if (typeof patch.fled === "boolean") {
+        if (patch.fled) {
+          target.fled = true;
+        } else {
+          delete target.fled;
+        }
+      }
+    });
+  }
+
+  private sideHasUnactivatedUnits(draft: MatchState, side: Side): boolean {
+    for (const p of draft.rosters[side].profiles) {
+      const u = draft.units[p.id];
+      if (!u || isUnitNonBlocking(u, this.ruleset.statusFlags)) continue;
+      if (!u.flags.includes("activated")) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  startUnitActivation(input: {
+    unitId: string;
+    fireteamPartnerId?: string | null;
+    moveAllowanceInches: number;
+    dashAllowanceInches: number;
+    isStartingDown?: boolean;
+  }): void {
+    const profile = this.findUnitProfile(input.unitId);
+    const u = this.state.units[input.unitId];
+    if (!profile || !u || isUnitNonBlocking(u, this.ruleset.statusFlags)) {
+      return;
+    }
+
+    const startingDown =
+      input.isStartingDown ?? u.flags.includes("down");
+    const validPartner =
+      input.fireteamPartnerId &&
+      input.fireteamPartnerId !== input.unitId &&
+      this.state.units[input.fireteamPartnerId] &&
+      this.findUnitProfile(input.fireteamPartnerId)?.side === profile.side
+        ? input.fireteamPartnerId
+        : null;
+
+    this.forcedMoveConfig = { active: false, mode: this.forcedMoveConfig.mode };
+    this.canvasPickMode = null;
+    this.selection = { kind: "unit", id: input.unitId };
+
+    this.mutate((draft) => {
+      draft.activeSide = profile.side;
+      draft.activeActivation = {
+        unitId: input.unitId,
+        fireteamPartnerId: validPartner,
+        refereeOverride: false,
+        downDecision: startingDown ? "pending" : "stood_free",
+        stoodUpFromDown: false,
+        movementSlot: null,
+        moveAllowanceInches: startingDown
+          ? 0
+          : Math.max(0, roundCoord(input.moveAllowanceInches)),
+        moveUsedInches: 0,
+        chargeTargetIds: [],
+        chargeBonusRoll: null,
+        dashAttempted: false,
+        dashPassed: false,
+        dashFailedEndPending: false,
+        dashAllowanceInches: startingDown
+          ? 0
+          : Math.max(0, roundCoord(input.dashAllowanceInches)),
+        dashUsedInches: 0,
+        activeDragMode: "idle",
+        shootUsed: false,
+        shootWasAssault: false,
+        shootWasHeavy: false,
+        fightUsed: false,
+        spellsCastIds: [],
+        taediumRiskyPending: false,
+        appliedTriggers: [],
+      };
+    });
+  }
+
+  resolveActivationDownStand(
+    decision: "stood_half" | "stood_free" | "stay_down",
+    allowances: { moveAllowanceInches: number; dashAllowanceInches: number }
+  ): void {
+    const act = this.state.activeActivation;
+    if (!act) return;
+
+    this.mutate((draft) => {
+      const a = draft.activeActivation;
+      if (!a) return;
+      const u = draft.units[a.unitId];
+      if (!u) return;
+
+      a.downDecision = decision;
+      if (decision === "stood_half" || decision === "stood_free") {
+        u.flags = u.flags.filter((f) => f !== "down");
+        a.stoodUpFromDown = decision === "stood_half";
+        a.moveAllowanceInches = Math.max(
+          0,
+          roundCoord(allowances.moveAllowanceInches)
+        );
+        a.dashAllowanceInches = Math.max(
+          0,
+          roundCoord(allowances.dashAllowanceInches)
+        );
+        this.resolveDraftUnitNonOverlap(draft, a.unitId);
+      } else {
+        if (!u.flags.includes("down")) {
+          u.flags.push("down");
+        }
+        a.stoodUpFromDown = false;
+        a.moveAllowanceInches = 0;
+        a.dashAllowanceInches = 0;
+      }
+    });
+  }
+
+  updateActiveActivation(
+    patch: Partial<ActiveActivationState>,
+    opts?: MutationOptions
+  ): void {
+    if (!this.state.activeActivation) return;
+    this.mutate((draft) => {
+      if (!draft.activeActivation) return;
+      Object.assign(draft.activeActivation, patch);
+    }, opts);
+  }
+
+  /**
+   * Atomically commits final unit coordinates `(x, y, z)` AND increments
+   * `moveUsedInches` (or `dashUsedInches`) on `activeActivation` in ONE single Undo snapshot.
+   * Consumes any open `gestureSnapshot` from `beginGesture()` without rolling back
+   * uncommitted drag coordinates or re-clamping against newly spent movement.
+   */
+  commitActivatedUnitMove(input: {
+    unitId: string;
+    x: number;
+    y: number;
+    z?: number;
+    spentInches: number;
+    usedAtDragStart?: number;
+    mode?: ActiveDragAllowanceMode;
+    approachFrom?: Point2D;
+  }): void {
+    const existing = this.state.units[input.unitId];
+    if (!existing) {
+      this.cancelGesture();
+      return;
+    }
+
+    const before = this.gestureSnapshot ?? cloneMatchState(this.state);
+    this.gestureSnapshot = null;
+
+    const beforeUnit = before.units[input.unitId] ?? existing;
+    const prevPos: Point2D = input.approachFrom ?? {
+      x: beforeUnit.x,
+      y: beforeUnit.y,
+    };
+
+    const u = this.state.units[input.unitId];
+    if (u) {
+      u.x = roundCoord(input.x);
+      u.y = roundCoord(input.y);
+      if (typeof input.z === "number" && Number.isFinite(input.z)) {
+        u.z = roundCoord(input.z);
+      }
+      this.resolveDraftUnitNonOverlap(this.state, input.unitId, prevPos);
+      for (const marker of this.state.scenarioMarkers) {
+        if (marker.carriedByUnitId === input.unitId) {
+          marker.x = u.x;
+          marker.y = u.y;
+          marker.z = u.z;
+        }
+      }
+    }
+
+    const landedUnit = this.state.units[input.unitId];
+    const disp3D = landedUnit
+      ? Math.hypot(
+          landedUnit.x - beforeUnit.x,
+          landedUnit.y - beforeUnit.y,
+          landedUnit.z - beforeUnit.z
+        )
+      : 0;
+    const effectiveSpent =
+      disp3D < 0.01 || input.spentInches < 0.01
+        ? 0
+        : roundCoord(input.spentInches);
+
+    if (disp3D < 0.01 && effectiveSpent === 0) {
+      // Blocked or zero-distance (<0.01") drag: restore clean pre-drag state and spend 0"
+      this.state = before;
+      this.validateSelectionExists();
+      this.emit();
+      return;
+    }
+
+    if (!this.forcedMoveConfig.active && effectiveSpent >= 0.01) {
+      const a = this.state.activeActivation;
+      if (a && a.unitId === input.unitId) {
+        const effectiveMode = input.mode ?? a.activeDragMode;
+        if (effectiveMode === "dash") {
+          const baseUsed =
+            typeof input.usedAtDragStart === "number" &&
+            Number.isFinite(input.usedAtDragStart)
+              ? input.usedAtDragStart
+              : before.activeActivation?.unitId === input.unitId
+              ? before.activeActivation.dashUsedInches
+              : a.dashUsedInches;
+          a.activeDragMode = "dash";
+          a.dashUsedInches = roundCoord(Math.max(0, baseUsed + effectiveSpent));
+        } else {
+          const baseUsed =
+            typeof input.usedAtDragStart === "number" &&
+            Number.isFinite(input.usedAtDragStart)
+              ? input.usedAtDragStart
+              : before.activeActivation?.unitId === input.unitId
+              ? before.activeActivation.moveUsedInches
+              : a.moveUsedInches;
+          if (a.movementSlot === null) {
+            a.movementSlot =
+              effectiveMode === "charge"
+                ? "charge"
+                : effectiveMode === "retreat"
+                ? "retreat"
+                : "move";
+          }
+          if (a.activeDragMode === "idle") {
+            a.activeDragMode = a.movementSlot;
+          }
+          a.moveUsedInches = roundCoord(Math.max(0, baseUsed + effectiveSpent));
+        }
+      }
+    }
+
+    if (!statesEqual(before, this.state)) {
+      this.pushUndoSnapshot(before);
+      this.saveToLocalStorage();
+    }
+
+    this.syncAutoAuraDeclutter();
+    this.validateSelectionExists();
+    this.emit();
+  }
+
+  recordActivationMovementSpent(
+    unitId: string,
+    spentInches: number,
+    opts?: MutationOptions
+  ): void {
+    if (this.forcedMoveConfig.active) return;
+    const act = this.state.activeActivation;
+    if (!act || act.unitId !== unitId || spentInches <= 1e-4) return;
+
+    this.mutate((draft) => {
+      const a = draft.activeActivation;
+      if (!a || a.unitId !== unitId) return;
+      if (a.activeDragMode === "dash") {
+        a.dashUsedInches = roundCoord(
+          Math.max(0, a.dashUsedInches + spentInches)
+        );
+      } else {
+        if (a.movementSlot === null) {
+          a.movementSlot =
+            a.activeDragMode === "charge"
+              ? "charge"
+              : a.activeDragMode === "retreat"
+              ? "retreat"
+              : "move";
+        }
+        a.moveUsedInches = roundCoord(
+          Math.max(0, a.moveUsedInches + spentInches)
+        );
+      }
+    }, opts);
+  }
+
+  applyActivationTrigger(input: {
+    triggerKey?: string;
+    unitPatches?: {
+      unitId: string;
+      markerDeltas?: Record<string, number>;
+      addFlags?: readonly string[];
+      removeFlags?: readonly string[];
+    }[];
+    activationPatch?: Partial<ActiveActivationState>;
+  }): void {
+    this.mutate((draft) => {
+      for (const up of input.unitPatches ?? []) {
+        const u = draft.units[up.unitId];
+        if (!u) continue;
+        if (up.markerDeltas) {
+          for (const [markerId, delta] of Object.entries(up.markerDeltas)) {
+            if (!isFiniteNumber(delta) || delta === 0) continue;
+            const def = this.ruleset.markerTypes.find((m) => m.id === markerId);
+            const max = def?.max ?? 6;
+            const next = Math.max(
+              0,
+              Math.min(max, Math.round((u.markers[markerId] ?? 0) + delta))
+            );
+            if (next <= 0) {
+              delete u.markers[markerId];
+            } else {
+              u.markers[markerId] = next;
+            }
+          }
+        }
+        if (up.removeFlags) {
+          const rem = new Set(up.removeFlags);
+          u.flags = u.flags.filter((f) => !rem.has(f));
+        }
+        if (up.addFlags) {
+          for (const flag of up.addFlags) {
+            if (flag && !u.flags.includes(flag)) {
+              u.flags.push(flag);
+            }
+          }
+        }
+      }
+
+      if (draft.activeActivation) {
+        if (
+          input.triggerKey &&
+          !draft.activeActivation.appliedTriggers.includes(input.triggerKey)
+        ) {
+          draft.activeActivation.appliedTriggers.push(input.triggerKey);
+        }
+        if (input.activationPatch) {
+          Object.assign(draft.activeActivation, input.activationPatch);
+        }
+      }
+    });
+  }
+
+  castActivationSpell(input: {
+    spellId: string;
+    deductions?: { unitId: string; markerId: string; amount: number }[];
+    activationPatch?: Partial<ActiveActivationState>;
+  }): void {
+    const cleanSpell = input.spellId.trim();
+    if (!cleanSpell || !this.state.activeActivation) return;
+
+    this.mutate((draft) => {
+      const a = draft.activeActivation;
+      if (!a) return;
+      for (const ded of input.deductions ?? []) {
+        if (!isFiniteNumber(ded.amount) || ded.amount <= 0) continue;
+        const u = draft.units[ded.unitId];
+        if (!u) continue;
+        const cur = u.markers[ded.markerId] ?? 0;
+        const next = Math.max(0, cur - Math.round(ded.amount));
+        if (next <= 0) {
+          delete u.markers[ded.markerId];
+        } else {
+          u.markers[ded.markerId] = next;
+        }
+      }
+      a.spellsCastIds.push(cleanSpell);
+      if (input.activationPatch) {
+        Object.assign(a, input.activationPatch);
+      }
+    });
+  }
+
+  deferActiveUnit(input?: {
+    deduction?: { unitId: string; markerId: string; amount: number };
+    nextSide?: Side;
+  }): void {
+    const act = this.state.activeActivation;
+    if (!act) return;
+    const actorProfile = this.findUnitProfile(act.unitId);
+
+    this.forcedMoveConfig = { active: false, mode: this.forcedMoveConfig.mode };
+    this.canvasPickMode = null;
+
+    this.mutate((draft) => {
+      if (input?.deduction && input.deduction.amount > 0) {
+        const uDed = draft.units[input.deduction.unitId];
+        if (uDed) {
+          const cur = uDed.markers[input.deduction.markerId] ?? 0;
+          const next = Math.max(0, cur - Math.round(input.deduction.amount));
+          if (next <= 0) delete uDed.markers[input.deduction.markerId];
+          else uDed.markers[input.deduction.markerId] = next;
+        }
+      }
+
+      const uActor = draft.units[act.unitId];
+      if (uActor && !uActor.flags.includes("deferred")) {
+        uActor.flags.push("deferred");
+      }
+      draft.activeActivation = null;
+
+      if (input?.nextSide) {
+        draft.activeSide = input.nextSide;
+      } else if (actorProfile) {
+        const oppSide: Side =
+          actorProfile.side === "south" ? "north" : "south";
+        if (this.sideHasUnactivatedUnits(draft, oppSide)) {
+          draft.activeSide = oppSide;
+        }
+      }
+    });
+  }
+
+  endUnitActivation(input?: {
+    unitId?: string;
+    enemyBloodUnitIds?: readonly string[];
+    nextSide?: Side;
+  }): void {
+    const targetId = input?.unitId ?? this.state.activeActivation?.unitId;
+    if (!targetId || !this.state.units[targetId]) return;
+    const actorProfile = this.findUnitProfile(targetId);
+    const partnerId =
+      this.state.activeActivation?.unitId === targetId
+        ? this.state.activeActivation.fireteamPartnerId ?? null
+        : null;
+
+    this.forcedMoveConfig = { active: false, mode: this.forcedMoveConfig.mode };
+    this.canvasPickMode = null;
+
+    this.mutate((draft) => {
+      const bloodDef = this.ruleset.markerTypes.find((m) => m.id === "blood");
+      const bloodMax = bloodDef?.max ?? 6;
+      for (const enemyId of input?.enemyBloodUnitIds ?? []) {
+        const eu = draft.units[enemyId];
+        if (!eu) continue;
+        const nextBlood = Math.min(bloodMax, (eu.markers.blood ?? 0) + 1);
+        eu.markers.blood = nextBlood;
+      }
+
+      for (const doneId of [targetId, ...(partnerId ? [partnerId] : [])]) {
+        const uDone = draft.units[doneId];
+        if (!uDone) continue;
+        uDone.flags = uDone.flags.filter((f) => f !== "deferred");
+        if (!uDone.flags.includes("activated")) {
+          uDone.flags.push("activated");
+        }
+      }
+
+      if (draft.activeActivation?.unitId === targetId) {
+        draft.activeActivation = null;
+      }
+
+      if (input?.nextSide) {
+        draft.activeSide = input.nextSide;
+      } else if (actorProfile) {
+        const oppSide: Side =
+          actorProfile.side === "south" ? "north" : "south";
+        if (this.sideHasUnactivatedUnits(draft, oppSide)) {
+          draft.activeSide = oppSide;
+        } else {
+          draft.activeSide = actorProfile.side;
+        }
+      }
+    });
+  }
+
+  cancelActiveActivation(): void {
+    if (!this.state.activeActivation) return;
+    this.canvasPickMode = null;
+    this.mutate((draft) => {
+      draft.activeActivation = null;
     });
   }
 

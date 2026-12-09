@@ -67,6 +67,7 @@
     { "id": "tough_spent", "label": "Tough Spent", "halvesHeight": false },
     { "id": "shaken", "label": "Shaken", "halvesHeight": false },
     { "id": "dug_in", "label": "Dug In", "halvesHeight": false },
+    { "id": "deferred", "label": "Deferred", "halvesHeight": false },
     { "id": "ooa", "label": "Out of Action", "halvesHeight": false, "nonBlocking": true }
   ],
   "terrainPresets": [
@@ -137,7 +138,13 @@
     "fallMinDropInches": 3.0,
     "fallBonusDicePerInches": 3.0,
     "maxChargeInches": 12.0,
+    "difficultTerrainMultiplier": 2.0,
+    "difficultTag": "difficult",
+    "slowDashMoveInches": 3.0,
     "slopeTags": ["slope", "ramp"],
     "trenchTag": "trench"
+  },
+  "morale": {
+    "casualtyThresholdRatio": 0.5
   }
 }

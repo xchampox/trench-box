@@ -1,0 +1,1923 @@
+import {
+  computeLoS25D,
+  getTopmostTerrainAtPoint,
+  isUnitNonBlocking,
+  measureBaseEdgeGap2D,
+  measureBaseEdgeGap3D,
+  roundCoord,
+} from "../../engine/geometry";
+import type {
+  ForcedMoveConfig,
+  LoSStatus,
+  MatchState,
+  Point2D,
+  RulesetCatalog,
+  RulesetConstants,
+  Side,
+  UnitProfile,
+  UnitSpatialOverlaySpec,
+  UnitState,
+} from "../../engine/types";
+import { resolveEquipmentDetails } from "./index";
+
+/* ============================================================================
+ * Token / Loadout / Faction Normalization Helpers
+ * ========================================================================== */
+
+function normalizeToken(raw: string): string {
+  return raw
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9_]+/g, " ")
+    .trim();
+}
+
+function normalizeId(raw: string): string {
+  return raw.trim().toLowerCase();
+}
+
+export interface CollectedUnitTokens {
+  ids: Set<string>;
+  names: Set<string>;
+  equipmentModifiers: Set<string>;
+}
+
+/**
+ * Collects all normalized IDs, display names, catalog fallback traits, and equipment modifiers
+ * carried by a `UnitProfile` (supporting both Trench Companion exports and custom sandbox tokens).
+ */
+export function collectUnitTraitTokens(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog,
+  rosterFaction?: string
+): CollectedUnitTokens {
+  const ids = new Set<string>();
+  const names = new Set<string>();
+  const equipmentModifiers = new Set<string>();
+
+  const pushRaw = (id?: string, name?: string) => {
+    if (id) {
+      const cleanId = normalizeId(id);
+      if (cleanId) {
+        ids.add(cleanId);
+        if (cleanId.startsWith("gl_")) {
+          ids.add(`kw_${cleanId.slice(3)}`);
+        } else if (cleanId.startsWith("ij_")) {
+          ids.add(`in_${cleanId.slice(3)}`);
+        }
+        names.add(normalizeToken(id));
+      }
+    }
+    if (name) {
+      const cleanName = normalizeToken(
+        name.replace(/\s*\((?:x|×)\d+\)\s*$/i, "")
+      );
+      if (cleanName) {
+        names.add(cleanName);
+      }
+    }
+  };
+
+  if (profile.modelId) {
+    pushRaw(profile.modelId, profile.unitTypeLabel ?? profile.unitType);
+    const catModel =
+      catalog?.models[profile.modelId] ??
+      catalog?.models[profile.modelId.toLowerCase()];
+    if (catModel) {
+      if (catModel.factionId) pushRaw(catModel.factionId);
+      for (const kw of catModel.keywords ?? []) pushRaw(kw, kw);
+      for (const aid of catModel.abilityIds ?? []) {
+        pushRaw(aid, catalog?.abilities[aid]?.name);
+      }
+    }
+  }
+
+  pushRaw(undefined, profile.name);
+  pushRaw(undefined, profile.unitType);
+  if (profile.unitTypeLabel) pushRaw(undefined, profile.unitTypeLabel);
+  if (rosterFaction) pushRaw(rosterFaction, rosterFaction);
+
+  for (const kw of profile.keywords) pushRaw(kw, kw);
+  for (const eq of profile.equipment ?? []) pushRaw(eq, eq);
+  for (const ab of profile.abilities ?? []) pushRaw(ab, ab);
+
+  if (profile.loadout) {
+    for (const eq of profile.loadout.equipment) {
+      pushRaw(eq.id, eq.name);
+      for (const aid of eq.abilityIds ?? []) {
+        pushRaw(aid, catalog?.abilities[aid]?.name);
+      }
+      if (catalog) {
+        const det = resolveEquipmentDetails(catalog, eq);
+        for (const mod of det.modifiers) {
+          equipmentModifiers.add(normalizeToken(mod));
+        }
+        const catEq =
+          catalog.equipment[eq.id] ?? catalog.equipment[eq.id.toLowerCase()];
+        for (const aid of catEq?.abilityIds ?? []) {
+          pushRaw(aid, catalog.abilities[aid]?.name);
+        }
+      } else if (eq.type) {
+        equipmentModifiers.add(normalizeToken(eq.type));
+      }
+    }
+    for (const ab of profile.loadout.abilities) pushRaw(ab.id, ab.name);
+    for (const up of profile.loadout.upgrades) pushRaw(up.id, up.name);
+    for (const adv of profile.loadout.advancements) pushRaw(adv.id, adv.name);
+    for (const inj of profile.loadout.injuries) pushRaw(inj.id, inj.name);
+    for (const kw of profile.loadout.keywords) pushRaw(kw.id, kw.name);
+  }
+
+  return { ids, names, equipmentModifiers };
+}
+
+function hasAnyIdOrName(
+  tokens: CollectedUnitTokens,
+  targetIds: readonly string[],
+  targetNames: readonly string[]
+): boolean {
+  for (const id of targetIds) {
+    if (tokens.ids.has(id.toLowerCase())) return true;
+  }
+  for (const name of targetNames) {
+    if (tokens.names.has(normalizeToken(name))) return true;
+  }
+  return false;
+}
+
+/* ============================================================================
+ * Core Keyword, Equipment, Ability & Subfaction Predicates
+ * ========================================================================== */
+
+export function unitHasStrong(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  const t = collectUnitTraitTokens(profile, catalog);
+  if (t.equipmentModifiers.has("strong")) return true;
+  return hasAnyIdOrName(
+    t,
+    [
+      "kw_strong",
+      "ab_strong",
+      "ab_amalgamstrong",
+      "kw_negate_kw_heavy",
+      "up_tankpalanquin",
+    ],
+    ["strong", "negate heavy"]
+  );
+}
+
+export function unitCarriesHeavyBattlekit(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  const t = collectUnitTraitTokens(profile, catalog);
+  if (t.equipmentModifiers.has("heavy")) return true;
+  return hasAnyIdOrName(t, ["kw_heavy"], ["heavy"]);
+}
+
+export function unitHasBulkyD3Charge(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  const t = collectUnitTraitTokens(profile, catalog);
+  return hasAnyIdOrName(
+    t,
+    [
+      "eq_machinearmour",
+      "eq_highlandmachinearmour",
+      "up_machinearmour",
+      "up_highlandmachinearmour",
+      "ab_bulky",
+      "ab_celticbulk",
+      "eq_tankpalanquin",
+      "up_tankpalanquin",
+      "ab_bulkytank",
+    ],
+    [
+      "machine armour",
+      "machine armor",
+      "celtic machine armour",
+      "celtic machine armor",
+      "tank palanquin",
+    ]
+  );
+}
+
+export function unitHasSlow(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog,
+  rosterFaction?: string
+): boolean {
+  const t = collectUnitTraitTokens(profile, catalog, rosterFaction);
+  return hasAnyIdOrName(
+    t,
+    [
+      "kw_slow",
+      "ab_slow",
+      "ab_scriptureguardian_slow",
+      "ab_slowandcreeping",
+      "rl_slow",
+      "fc_hereticlegion_fv_trenchghosts",
+    ],
+    ["slow", "slow and creeping", "trench ghosts"]
+  );
+}
+
+export function unitIgnoresDifficultTerrain(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog,
+  rosterFaction?: string
+): boolean {
+  if (profile.fly) return true;
+  const t = collectUnitTraitTokens(profile, catalog, rosterFaction);
+  return hasAnyIdOrName(
+    t,
+    [
+      "kw_negatedifficultterrain",
+      "kw_negate_kw_difficultterrain",
+      "ab_undeadhorror",
+      "rl_undeadhorror",
+      "fc_hereticlegion_fv_trenchghosts",
+      "ab_assaultbeast",
+      "md_helltick",
+    ],
+    ["negate difficult terrain", "undead horror", "trench ghosts", "hell tick"]
+  );
+}
+
+export function unitHasShroudOfBalak(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  const t = collectUnitTraitTokens(profile, catalog);
+  return hasAnyIdOrName(
+    t,
+    ["eq_shroudofbalak", "up_shroudofbalak"],
+    ["shroud of balak"]
+  );
+}
+
+export function unitHasMusicalInstrument(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  const t = collectUnitTraitTokens(profile, catalog);
+  return hasAnyIdOrName(
+    t,
+    ["eq_musicalinstrument", "ab_fanfare", "ab_angelicfanfare"],
+    ["musical instrument", "fanfare", "angelic fanfare"]
+  );
+}
+
+export function unitHasBeaconOfCorruption(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  const t = collectUnitTraitTokens(profile, catalog);
+  return hasAnyIdOrName(
+    t,
+    ["ab_beaconofcorruption"],
+    ["beacon of corruption"]
+  );
+}
+
+export function unitHasTotemic(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  const t = collectUnitTraitTokens(profile, catalog);
+  return hasAnyIdOrName(t, ["ab_totemic"], ["totemic"]);
+}
+
+export function unitIsDemonic(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  const t = collectUnitTraitTokens(profile, catalog);
+  return hasAnyIdOrName(t, ["kw_demonic"], ["demonic"]);
+}
+
+export function unitIsElite(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  const t = collectUnitTraitTokens(profile, catalog);
+  return hasAnyIdOrName(t, ["kw_elite"], ["elite"]);
+}
+
+export function unitNegatesFire(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): { negates: boolean; reason: string | null } {
+  const t = collectUnitTraitTokens(profile, catalog);
+  if (hasAnyIdOrName(t, ["kw_negate_kw_fire"], ["negate fire"])) {
+    return { negates: true, reason: "NEGATE FIRE" };
+  }
+  if (unitIsDemonic(profile, catalog)) {
+    return { negates: true, reason: "DEMONIC" };
+  }
+  return { negates: false, reason: null };
+}
+
+export function unitIsPossessed(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  const t = collectUnitTraitTokens(profile, catalog);
+  return hasAnyIdOrName(t, ["in_possessed", "ij_possessed"], ["possessed"]);
+}
+
+export function unitHasChargeOfHatred(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  const t = collectUnitTraitTokens(profile, catalog);
+  return hasAnyIdOrName(
+    t,
+    [
+      "ab_chargeofhatred",
+      "up_goetic_wrath_chargeofhatred",
+      "up_goetic_chargeofhatred",
+    ],
+    ["charge of hatred"]
+  );
+}
+
+export function unitHasCrownOfHellfire(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  const t = collectUnitTraitTokens(profile, catalog);
+  return hasAnyIdOrName(
+    t,
+    ["eq_crownofhellfire", "ab_searingflames"],
+    ["crown of hellfire", "searing flames"]
+  );
+}
+
+export function unitRegenerateInfo(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): { amount: number; hasBlessedStigmata: boolean } {
+  const t = collectUnitTraitTokens(profile, catalog);
+  let maxAmount = 0;
+
+  for (const id of t.ids) {
+    const m = id.match(/^(?:kw|gl|ab)_regenerate(?:_(\d+))?$/);
+    if (m) {
+      maxAmount = Math.max(maxAmount, m[1] ? Number.parseInt(m[1], 10) : 1);
+    }
+    if (id === "up_alchemicalformulae_regenerativetissue") {
+      maxAmount = Math.max(maxAmount, 1);
+    }
+  }
+
+  for (const name of t.names) {
+    const m = name.match(/^regenerate(?:\s+(\d+))?$/);
+    if (m) {
+      maxAmount = Math.max(maxAmount, m[1] ? Number.parseInt(m[1], 10) : 1);
+    }
+    if (name === "regenerative tissue") {
+      maxAmount = Math.max(maxAmount, 1);
+    }
+  }
+
+  const hasBlessedStigmata = hasAnyIdOrName(
+    t,
+    ["ab_blessedstigmata"],
+    ["blessed stigmata"]
+  );
+
+  return { amount: maxAmount, hasBlessedStigmata };
+}
+
+export type CourtDeadlySin =
+  | "sloth"
+  | "pride"
+  | "lust"
+  | "wrath"
+  | "envy"
+  | "gluttony"
+  | "greed";
+
+export function detectSideDeadlySin(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  side: Side
+): CourtDeadlySin | null {
+  const roster = state.rosters[side];
+  const headerHay = `${roster.faction ?? ""} ${roster.name}`.toLowerCase();
+  if (/silk\s*bed\s*of\s*sloth|\bsloth\b/.test(headerHay)) return "sloth";
+  if (/\bpride\b/.test(headerHay)) return "pride";
+  if (/\blust\b/.test(headerHay)) return "lust";
+  if (/\bwrath\b/.test(headerHay)) return "wrath";
+  if (/\benvy\b/.test(headerHay)) return "envy";
+  if (/\bgluttony\b/.test(headerHay)) return "gluttony";
+  if (/\bgreed\b/.test(headerHay)) return "greed";
+
+  const sins: CourtDeadlySin[] = [
+    "sloth",
+    "pride",
+    "lust",
+    "wrath",
+    "envy",
+    "gluttony",
+    "greed",
+  ];
+
+  for (const p of roster.profiles) {
+    if (!state.units[p.id]) continue;
+    const t = collectUnitTraitTokens(p, ruleset.catalog, roster.faction);
+    for (const sin of sins) {
+      if (
+        t.ids.has(`md_desecratedsaint_${sin}`) ||
+        t.ids.has(`ab_demonicaura_${sin}`) ||
+        [...t.ids].some((id) => id.startsWith(`up_goetic_${sin}_`))
+      ) {
+        return sin;
+      }
+    }
+    if (t.names.has("silk bed of sloth") || t.names.has("taedium operandi")) {
+      return "sloth";
+    }
+    if (t.names.has("non pavebo")) {
+      return "pride";
+    }
+  }
+  return null;
+}
+
+export function warbandHasCharmOfAcedia(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  side: Side
+): boolean {
+  for (const p of state.rosters[side].profiles) {
+    const u = state.units[p.id];
+    if (!u || isUnitNonBlocking(u, ruleset.statusFlags)) continue;
+    const t = collectUnitTraitTokens(
+      p,
+      ruleset.catalog,
+      state.rosters[side].faction
+    );
+    if (
+      hasAnyIdOrName(
+        t,
+        [
+          "go_charmofacedia",
+          "up_goetic_sloth_charmofacedia",
+          "up_goetic_charmofacedia",
+        ],
+        ["charm of acedia"]
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function unitCanUseTaediumOperandi(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  unitId: string
+): boolean {
+  const profile =
+    state.rosters.south.profiles.find((p) => p.id === unitId) ??
+    state.rosters.north.profiles.find((p) => p.id === unitId);
+  const u = state.units[unitId];
+  if (!profile || !u || isUnitNonBlocking(u, ruleset.statusFlags)) return false;
+
+  const rosterFaction = state.rosters[profile.side].faction;
+  const t = collectUnitTraitTokens(profile, ruleset.catalog, rosterFaction);
+  if (
+    hasAnyIdOrName(
+      t,
+      ["ab_taediumoperandi", "up_taediumoperandi", "rl_silkbedofsloth"],
+      ["taedium operandi", "silk bed of sloth"]
+    )
+  ) {
+    return unitIsDemonic(profile, ruleset.catalog);
+  }
+  return (
+    unitIsDemonic(profile, ruleset.catalog) &&
+    detectSideDeadlySin(state, ruleset, profile.side) === "sloth"
+  );
+}
+
+/* ============================================================================
+ * Proximity, Musical Instrument, Engagement & Sin Battery Helpers
+ * ========================================================================== */
+
+export interface NearbyUnitDistance {
+  unitId: string;
+  code: string;
+  name: string;
+  side: Side;
+  gap2D: number;
+  gap3D: number;
+}
+
+export function getEngagedOpposingUnits(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  unitId: string
+): NearbyUnitDistance[] {
+  const profile =
+    state.rosters.south.profiles.find((p) => p.id === unitId) ??
+    state.rosters.north.profiles.find((p) => p.id === unitId);
+  const u = state.units[unitId];
+  if (!profile || !u || isUnitNonBlocking(u, ruleset.statusFlags)) return [];
+
+  const meleeRange = ruleset.movement.meleeRangeInches;
+  const oppSide: Side = profile.side === "south" ? "north" : "south";
+  const out: NearbyUnitDistance[] = [];
+
+  for (const opp of state.rosters[oppSide].profiles) {
+    const oppState = state.units[opp.id];
+    if (!oppState || isUnitNonBlocking(oppState, ruleset.statusFlags)) continue;
+    const gap2D = measureBaseEdgeGap2D(
+      { center: { x: u.x, y: u.y }, rot: u.rot, base: profile.base },
+      { center: { x: oppState.x, y: oppState.y }, rot: oppState.rot, base: opp.base }
+    ).gap2D;
+    const gap3D = measureBaseEdgeGap3D(gap2D, u.z, oppState.z);
+    if (gap3D <= meleeRange + 1e-4) {
+      out.push({
+        unitId: opp.id,
+        code: opp.code,
+        name: opp.name,
+        side: opp.side,
+        gap2D,
+        gap3D,
+      });
+    }
+  }
+  return out.sort((a, b) => a.gap3D - b.gap3D);
+}
+
+export function findNearbyMusicalInstrument(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  unitId: string,
+  maxRadiusInches = 4.0
+): NearbyUnitDistance | null {
+  const profile =
+    state.rosters.south.profiles.find((p) => p.id === unitId) ??
+    state.rosters.north.profiles.find((p) => p.id === unitId);
+  const u = state.units[unitId];
+  if (!profile || !u || isUnitNonBlocking(u, ruleset.statusFlags)) return null;
+
+  let best: NearbyUnitDistance | null = null;
+  for (const friend of state.rosters[profile.side].profiles) {
+    const fState = state.units[friend.id];
+    if (!fState || isUnitNonBlocking(fState, ruleset.statusFlags)) continue;
+    if (fState.flags.includes("down")) continue;
+    if (!unitHasMusicalInstrument(friend, ruleset.catalog)) continue;
+
+    const gap2D =
+      friend.id === unitId
+        ? 0
+        : measureBaseEdgeGap2D(
+            { center: { x: u.x, y: u.y }, rot: u.rot, base: profile.base },
+            {
+              center: { x: fState.x, y: fState.y },
+              rot: fState.rot,
+              base: friend.base,
+            }
+          ).gap2D;
+    const gap3D =
+      friend.id === unitId ? 0 : measureBaseEdgeGap3D(gap2D, u.z, fState.z);
+    if (gap3D <= maxRadiusInches + 1e-4) {
+      if (!best || gap3D < best.gap3D) {
+        best = {
+          unitId: friend.id,
+          code: friend.code,
+          name: friend.name,
+          side: friend.side,
+          gap2D,
+          gap3D,
+        };
+      }
+    }
+  }
+  return best;
+}
+
+export function computeDashRollModifiers(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  unitId: string
+): { diceMod: number; badges: string[] } {
+  const profile =
+    state.rosters.south.profiles.find((p) => p.id === unitId) ??
+    state.rosters.north.profiles.find((p) => p.id === unitId);
+  const u = state.units[unitId];
+  if (!profile || !u) return { diceMod: 0, badges: [] };
+
+  let diceMod = 0;
+  const badges: string[] = [];
+
+  const instrument = findNearbyMusicalInstrument(state, ruleset, unitId);
+  if (instrument) {
+    diceMod += 1;
+    badges.push(`🎺 Musical Instrument ≤4" ([${instrument.code}]) +1D`);
+  }
+
+  const t = collectUnitTraitTokens(
+    profile,
+    ruleset.catalog,
+    state.rosters[profile.side].faction
+  );
+  if (
+    hasAnyIdOrName(
+      t,
+      ["up_goetic_wrath_blindrage", "up_goetic_blindrage"],
+      ["blind rage"]
+    )
+  ) {
+    diceMod += 1;
+    badges.push("🔥 Blind Rage +1D");
+  }
+  if (hasAnyIdOrName(t, ["ab_lopingdash"], ["loping dash"])) {
+    diceMod += 2;
+    badges.push("🐺 Loping Dash +2D");
+  }
+
+  if (u.flags.includes("down")) {
+    diceMod -= 1;
+    badges.push("⬇ Down −1D");
+  }
+
+  return { diceMod, badges };
+}
+
+export interface SinBatteryCandidate {
+  unitId: string;
+  code: string;
+  name: string;
+  sinCount: number;
+  isSelf: boolean;
+}
+
+export function getEligibleSinBatteries(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  side: Side,
+  casterId?: string
+): SinBatteryCandidate[] {
+  const isLust = detectSideDeadlySin(state, ruleset, side) === "lust";
+  const out: SinBatteryCandidate[] = [];
+
+  for (const p of state.rosters[side].profiles) {
+    const u = state.units[p.id];
+    if (!u || isUnitNonBlocking(u, ruleset.statusFlags)) continue;
+    const sinCount = u.markers.sin ?? 0;
+    if (sinCount <= 0) continue;
+
+    const eligible =
+      p.id === casterId || isLust || unitIsDemonic(p, ruleset.catalog);
+    if (eligible) {
+      out.push({
+        unitId: p.id,
+        code: p.code,
+        name: p.name,
+        sinCount,
+        isSelf: p.id === casterId,
+      });
+    }
+  }
+
+  return out.sort(
+    (a, b) => Number(b.isSelf) - Number(a.isSelf) || b.sinCount - a.sinCount
+  );
+}
+
+/* ============================================================================
+ * Charge Bonus, Movement Allowance & Stand-Up Halving Math
+ * ========================================================================== */
+
+export type ChargeBonusKind = "flat_max" | "heavy_zero" | "d3" | "d6";
+
+export interface ChargeBonusSpec {
+  kind: ChargeBonusKind;
+  dieSides: 0 | 3 | 6;
+  maxBonusInches: number;
+  label: string;
+}
+
+/**
+ * Resolves a unit's Charge Bonus mechanic:
+ *  1. `Charge of Hatred`: flat `maxChargeInches` (`12"`), no roll needed.
+ *  2. Non-`STRONG` carrying `HEAVY` battlekit: `+0"` bonus (`baseMove` only).
+ *  3. `Machine Armour` / `Tank Palanquin` (`Bulky`): `+D3"` bonus (`1..3"`).
+ *  4. Standard unit: `+D6"` bonus (`1..6"`).
+ */
+export function resolveUnitChargeBonusSpec(
+  profile: UnitProfile,
+  catalog: RulesetCatalog | undefined,
+  ruleset: RulesetConstants
+): ChargeBonusSpec {
+  const maxCharge = ruleset.movement.maxChargeInches;
+
+  if (unitHasChargeOfHatred(profile, catalog)) {
+    return {
+      kind: "flat_max",
+      dieSides: 0,
+      maxBonusInches: Math.max(0, maxCharge - profile.move),
+      label: `Charge of Hatred (Flat ${maxCharge}")`,
+    };
+  }
+
+  if (
+    !unitHasStrong(profile, catalog) &&
+    unitCarriesHeavyBattlekit(profile, catalog)
+  ) {
+    return {
+      kind: "heavy_zero",
+      dieSides: 0,
+      maxBonusInches: 0,
+      label: 'HEAVY Battlekit (+0" Charge Bonus)',
+    };
+  }
+
+  if (unitHasBulkyD3Charge(profile, catalog)) {
+    return {
+      kind: "d3",
+      dieSides: 3,
+      maxBonusInches: 3,
+      label: 'Bulky Armour (+D3" Charge Bonus)',
+    };
+  }
+
+  return {
+    kind: "d6",
+    dieSides: 6,
+    maxBonusInches: 6,
+    label: 'Standard Charge (+D6" Bonus)',
+  };
+}
+
+export function computeStandardMoveAllowance(
+  profile: UnitProfile,
+  stoodUpFromDown: boolean,
+  isDownOrStayingDown = false
+): number {
+  if (isDownOrStayingDown) return 0;
+  return roundCoord(profile.move * (stoodUpFromDown ? 0.5 : 1.0));
+}
+
+export function computeDashMoveAllowance(
+  profile: UnitProfile,
+  ruleset: RulesetConstants,
+  stoodUpFromDown: boolean,
+  rosterFaction?: string,
+  isDownOrStayingDown = false
+): number {
+  if (isDownOrStayingDown) return 0;
+  const baseDash = unitHasSlow(profile, ruleset.catalog, rosterFaction)
+    ? ruleset.movement.slowDashMoveInches
+    : profile.move;
+  return roundCoord(baseDash * (stoodUpFromDown ? 0.5 : 1.0));
+}
+
+export function computeChargeMoveAllowance(
+  profile: UnitProfile,
+  ruleset: RulesetConstants,
+  stoodUpFromDown: boolean,
+  bonusRollD6OrD3: number | null,
+  isDownOrStayingDown = false
+): number {
+  if (isDownOrStayingDown) return 0;
+  const spec = resolveUnitChargeBonusSpec(profile, ruleset.catalog, ruleset);
+  const maxCharge = ruleset.movement.maxChargeInches;
+
+  let rawTotal: number;
+  if (spec.kind === "flat_max") {
+    rawTotal = maxCharge;
+  } else if (spec.kind === "heavy_zero") {
+    rawTotal = Math.min(maxCharge, profile.move);
+  } else {
+    const bonus = Math.max(
+      1,
+      Math.min(spec.dieSides, Math.round(bonusRollD6OrD3 ?? 1))
+    );
+    rawTotal = Math.min(maxCharge, profile.move + bonus);
+  }
+
+  return roundCoord(rawTotal * (stoodUpFromDown ? 0.5 : 1.0));
+}
+
+export function computeUnitMaxThreatReachInches(
+  profile: UnitProfile,
+  uState: UnitState,
+  ruleset: RulesetConstants
+): number {
+  if (isUnitNonBlocking(uState, ruleset.statusFlags)) return 0;
+  const spec = resolveUnitChargeBonusSpec(profile, ruleset.catalog, ruleset);
+  const maxCharge = ruleset.movement.maxChargeInches;
+
+  let maxRawCharge: number;
+  if (spec.kind === "flat_max") {
+    maxRawCharge = maxCharge;
+  } else if (spec.kind === "heavy_zero") {
+    maxRawCharge = Math.min(maxCharge, profile.move);
+  } else {
+    maxRawCharge = Math.min(maxCharge, profile.move + spec.maxBonusInches);
+  }
+
+  const isCurrentlyDown = uState.flags.includes("down");
+  const effectiveCharge = isCurrentlyDown ? maxRawCharge * 0.5 : maxRawCharge;
+  return roundCoord(effectiveCharge + ruleset.movement.meleeRangeInches);
+}
+
+/* ============================================================================
+ * Charge Target Candidate & Interposing 1" Screen Lane Evaluator
+ * ========================================================================== */
+
+export interface ChargeTargetCandidate {
+  targetId: string;
+  code: string;
+  name: string;
+  gap2D: number;
+  gap3D: number;
+  losStatus: LoSStatus;
+  within12Inches: boolean;
+  isVisible: boolean;
+  interposingScreens: { unitId: string; code: string; name: string; minGap3D: number }[];
+}
+
+export function evaluateChargeTargetCandidates(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  chargerId: string
+): ChargeTargetCandidate[] {
+  const charger =
+    state.rosters.south.profiles.find((p) => p.id === chargerId) ??
+    state.rosters.north.profiles.find((p) => p.id === chargerId);
+  const cState = state.units[chargerId];
+  if (!charger || !cState) return [];
+
+  const oppSide: Side = charger.side === "south" ? "north" : "south";
+  const maxCharge = ruleset.movement.maxChargeInches;
+  const meleeRange = ruleset.movement.meleeRangeInches;
+
+  const activeEnemies = state.rosters[oppSide].profiles
+    .map((p) => ({ profile: p, state: state.units[p.id] }))
+    .filter(
+      (x): x is { profile: UnitProfile; state: UnitState } =>
+        Boolean(x.state) && !isUnitNonBlocking(x.state, ruleset.statusFlags)
+    );
+
+  const out: ChargeTargetCandidate[] = [];
+
+  for (const enemy of activeEnemies) {
+    const los = computeLoS25D({
+      observerProfile: charger,
+      observerState: cState,
+      targetProfile: enemy.profile,
+      targetState: enemy.state,
+      terrain: state.terrain,
+      statusFlags: ruleset.statusFlags,
+    });
+
+    const isVisible = los.status !== "BLOCKED";
+    const within12Inches = los.gap3D <= maxCharge + 1e-4;
+
+    // Sample direct charge lane from charger center toward target center to detect interposing <1" enemy screens
+    const screens: {
+      unitId: string;
+      code: string;
+      name: string;
+      minGap3D: number;
+    }[] = [];
+
+    const samples = 28;
+    const screenMinGap = new Map<string, number>();
+
+    for (let s = 1; s <= samples; s++) {
+      const t = s / samples;
+      const candPos: Point2D = {
+        x: cState.x + (enemy.state.x - cState.x) * t,
+        y: cState.y + (enemy.state.y - cState.y) * t,
+      };
+      const candZ = cState.z + (enemy.state.z - cState.z) * t;
+
+      const distToTarget2D = measureBaseEdgeGap2D(
+        { center: candPos, rot: cState.rot, base: charger.base },
+        {
+          center: { x: enemy.state.x, y: enemy.state.y },
+          rot: enemy.state.rot,
+          base: enemy.profile.base,
+        },
+        48
+      ).gap2D;
+      const distToTarget3D = measureBaseEdgeGap3D(
+        distToTarget2D,
+        candZ,
+        enemy.state.z
+      );
+
+      // Check other enemies before we enter melee reach of the chosen target
+      if (distToTarget3D > meleeRange * 0.5) {
+        for (const other of activeEnemies) {
+          if (other.profile.id === enemy.profile.id) continue;
+          const g2 = measureBaseEdgeGap2D(
+            { center: candPos, rot: cState.rot, base: charger.base },
+            {
+              center: { x: other.state.x, y: other.state.y },
+              rot: other.state.rot,
+              base: other.profile.base,
+            },
+            48
+          ).gap2D;
+          const g3 = measureBaseEdgeGap3D(g2, candZ, other.state.z);
+          if (g3 <= meleeRange - 1e-3 && g3 < distToTarget3D - 0.05) {
+            const prev = screenMinGap.get(other.profile.id);
+            if (prev === undefined || g3 < prev) {
+              screenMinGap.set(other.profile.id, g3);
+            }
+          }
+        }
+      }
+
+      if (distToTarget3D <= 0.05) break;
+    }
+
+    for (const [screenId, minGap3D] of screenMinGap.entries()) {
+      const sp = activeEnemies.find((e) => e.profile.id === screenId);
+      if (sp) {
+        screens.push({
+          unitId: screenId,
+          code: sp.profile.code,
+          name: sp.profile.name,
+          minGap3D: roundCoord(minGap3D),
+        });
+      }
+    }
+
+    out.push({
+      targetId: enemy.profile.id,
+      code: enemy.profile.code,
+      name: enemy.profile.name,
+      gap2D: los.horizGap,
+      gap3D: los.gap3D,
+      losStatus: los.status,
+      within12Inches,
+      isVisible,
+      interposingScreens: screens,
+    });
+  }
+
+  return out.sort((a, b) => a.gap3D - b.gap3D);
+}
+
+/* ============================================================================
+ * Start-of-Activation & End-of-Activation Hook Evaluators
+ * ========================================================================== */
+
+export interface StartActivationHookItem {
+  key: string;
+  kind: "apply_marker" | "warning" | "reminder";
+  label: string;
+  detail: string;
+  markerDelta?: { unitId: string; markerId: string; delta: number; alsoBlessing?: number };
+  applied: boolean;
+}
+
+export function evaluateStartOfActivationHooks(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  unitId: string
+): StartActivationHookItem[] {
+  const profile =
+    state.rosters.south.profiles.find((p) => p.id === unitId) ??
+    state.rosters.north.profiles.find((p) => p.id === unitId);
+  const u = state.units[unitId];
+  if (!profile || !u) return [];
+
+  const appliedSet = new Set(state.activeActivation?.appliedTriggers ?? []);
+  const hooks: StartActivationHookItem[] = [];
+
+  // 1. Possessed scar (>1" from all enemies)
+  if (unitIsPossessed(profile, ruleset.catalog)) {
+    const engaged = getEngagedOpposingUnits(state, ruleset, unitId);
+    if (engaged.length === 0) {
+      hooks.push({
+        key: "possessed_dash",
+        kind: "warning",
+        label: "⚠ POSSESSED",
+        detail:
+          "Must take straight-line Risky Dash toward nearest visible enemy (or ≥3\" away from start) first!",
+        applied: false,
+      });
+    }
+  }
+
+  // 2. Beacon of Corruption (+1 Sin on self)
+  if (unitHasBeaconOfCorruption(profile, ruleset.catalog)) {
+    hooks.push({
+      key: "beacon_of_corruption",
+      kind: "apply_marker",
+      label: "+1 Sin (Beacon of Corruption)",
+      detail: "Place 1 Sin Marker on this unit at start of activation.",
+      markerDelta: { unitId, markerId: "sin", delta: 1 },
+      applied: appliedSet.has("beacon_of_corruption"),
+    });
+  }
+
+  // 3. Totemic (+1 Sin when friendly DEMONIC unit activates within <=1" of friendly Totemic model)
+  if (unitIsDemonic(profile, ruleset.catalog)) {
+    let totemicCarrier: UnitProfile | null = null;
+    for (const friend of state.rosters[profile.side].profiles) {
+      if (friend.id === unitId) continue;
+      const fState = state.units[friend.id];
+      if (!fState || isUnitNonBlocking(fState, ruleset.statusFlags)) continue;
+      if (!unitHasTotemic(friend, ruleset.catalog)) continue;
+      const g2 = measureBaseEdgeGap2D(
+        { center: { x: u.x, y: u.y }, rot: u.rot, base: profile.base },
+        {
+          center: { x: fState.x, y: fState.y },
+          rot: fState.rot,
+          base: friend.base,
+        }
+      ).gap2D;
+      const g3 = measureBaseEdgeGap3D(g2, u.z, fState.z);
+      if (g3 <= 1.0 + 1e-4) {
+        totemicCarrier = friend;
+        break;
+      }
+    }
+    if (totemicCarrier) {
+      hooks.push({
+        key: "totemic_sin",
+        kind: "apply_marker",
+        label: `+1 Sin (Totemic ≤1" [${totemicCarrier.code}])`,
+        detail: `Activated DEMONIC unit within 1" of [${totemicCarrier.code}] ${totemicCarrier.name}.`,
+        markerDelta: { unitId, markerId: "sin", delta: 1 },
+        applied: appliedSet.has("totemic_sin"),
+      });
+    }
+  }
+
+  // 4. Non Pavebo (+2 Sin reminder if Pride ELITE starts in open)
+  if (
+    unitIsElite(profile, ruleset.catalog) &&
+    detectSideDeadlySin(state, ruleset, profile.side) === "pride"
+  ) {
+    const underTerrain = getTopmostTerrainAtPoint(
+      { x: u.x, y: u.y },
+      state.terrain
+    );
+    const inCover = Boolean(underTerrain && underTerrain.tags.includes("cover"));
+    if (!inCover) {
+      hooks.push({
+        key: "non_pavebo",
+        kind: "apply_marker",
+        label: "+2 Sin (Non Pavebo — Open)",
+        detail: "Pride ELITE starting activation in the open gains +2 Sin.",
+        markerDelta: { unitId, markerId: "sin", delta: 2 },
+        applied: appliedSet.has("non_pavebo"),
+      });
+    }
+  }
+
+  // 5. Existing Infection > 0 -> +1 Infection tick
+  const curInfection = u.markers.infection ?? 0;
+  if (curInfection > 0) {
+    hooks.push({
+      key: "infection_tick",
+      kind: "apply_marker",
+      label: `+1 Infection (Tick ${curInfection}→${Math.min(6, curInfection + 1)})`,
+      detail: "Model with Infection Markers gains +1 Infection on activation.",
+      markerDelta: { unitId, markerId: "infection", delta: 1 },
+      applied: appliedSet.has("infection_tick"),
+    });
+  }
+
+  // 6. REGENERATE N -> -N Blood (plus Blessed Stigmata +1 Blessing if applicable)
+  const regen = unitRegenerateInfo(profile, ruleset.catalog);
+  const curBlood = u.markers.blood ?? 0;
+  if (regen.amount > 0 && curBlood > 0) {
+    const removeCount = Math.min(regen.amount, curBlood);
+    hooks.push({
+      key: "regenerate_blood",
+      kind: "apply_marker",
+      label: regen.hasBlessedStigmata
+        ? `−${removeCount} Blood / +${removeCount} Blessing (Regenerate)`
+        : `−${removeCount} Blood (Regenerate ${regen.amount})`,
+      detail: `Remove up to ${regen.amount} Blood Marker(s) at start of activation.`,
+      markerDelta: {
+        unitId,
+        markerId: "blood",
+        delta: -removeCount,
+        ...(regen.hasBlessedStigmata ? { alsoBlessing: removeCount } : {}),
+      },
+      applied: appliedSet.has("regenerate_blood"),
+    });
+  }
+
+  return hooks;
+}
+
+export interface EndActivationEnemyTarget {
+  unitId: string;
+  code: string;
+  name: string;
+  gap3D: number;
+  negatesFire: boolean;
+  negateReason: string | null;
+}
+
+export function evaluateEndOfActivationSearingFlames(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  unitId: string
+): EndActivationEnemyTarget[] {
+  const profile =
+    state.rosters.south.profiles.find((p) => p.id === unitId) ??
+    state.rosters.north.profiles.find((p) => p.id === unitId);
+  const u = state.units[unitId];
+  if (!profile || !u || !unitHasCrownOfHellfire(profile, ruleset.catalog)) {
+    return [];
+  }
+
+  const nearbyEnemies = getEngagedOpposingUnits(state, ruleset, unitId);
+  return nearbyEnemies.map((enemy) => {
+    const oppProfile =
+      state.rosters.south.profiles.find((p) => p.id === enemy.unitId) ??
+      state.rosters.north.profiles.find((p) => p.id === enemy.unitId);
+    const nf = oppProfile
+      ? unitNegatesFire(oppProfile, ruleset.catalog)
+      : { negates: false, reason: null };
+    return {
+      unitId: enemy.unitId,
+      code: enemy.code,
+      name: enemy.name,
+      gap3D: enemy.gap3D,
+      negatesFire: nf.negates,
+      negateReason: nf.reason,
+    };
+  });
+}
+
+/* ============================================================================
+ * Action Availability, Weapon Profiles, Spells & Lockouts
+ * ========================================================================== */
+
+export interface UnitRangedWeaponOption {
+  id: string;
+  name: string;
+  rangeLabel: string;
+  isAssault: boolean;
+  isHeavy: boolean;
+  locked: boolean;
+  lockReason: string | null;
+}
+
+export interface UnitSpellOption {
+  id: string;
+  name: string;
+  costHint: number;
+  castsThisActivation: number;
+  maxCastsPerActivation: number;
+  locked: boolean;
+  lockReason: string | null;
+}
+
+export interface ActionButtonStatus {
+  enabled: boolean;
+  reason: string | null;
+}
+
+export interface EvaluatedActivationEconomy {
+  hasStrong: boolean;
+  hasSlow: boolean;
+  hasShroudOfBalak: boolean;
+  carriesHeavy: boolean;
+  chargeSpec: ChargeBonusSpec;
+  isEngaged: boolean;
+  engagedEnemies: NearbyUnitDistance[];
+  isRollForcedRisky: boolean;
+  riskyReason: string | null;
+  moveStatus: ActionButtonStatus;
+  chargeStatus: ActionButtonStatus;
+  retreatStatus: ActionButtonStatus;
+  dashStatus: ActionButtonStatus;
+  shootStatus: ActionButtonStatus;
+  fightStatus: ActionButtonStatus;
+  castSpellStatus: ActionButtonStatus;
+  deferStatus: ActionButtonStatus;
+  taediumStatus: ActionButtonStatus & { visible: boolean };
+  rangedWeapons: UnitRangedWeaponOption[];
+  knownSpells: UnitSpellOption[];
+  maxCastsPerSpell: number;
+}
+
+export function extractUnitRangedWeapons(
+  profile: UnitProfile,
+  catalog: RulesetCatalog
+): Omit<UnitRangedWeaponOption, "locked" | "lockReason">[] {
+  const out: Omit<UnitRangedWeaponOption, "locked" | "lockReason">[] = [];
+  for (const ref of profile.loadout?.equipment ?? []) {
+    const det = resolveEquipmentDetails(catalog, ref);
+    const catEq =
+      catalog.equipment[ref.id] ?? catalog.equipment[ref.id.toLowerCase()];
+    const catLower = det.category.toLowerCase();
+    const isRanged =
+      (typeof catEq?.rangeInches === "number" && catEq.rangeInches > 0) ||
+      catLower.includes("ranged") ||
+      catLower.includes("grenade") ||
+      (det.rangeLabel !== null && det.rangeLabel !== "Melee");
+    if (!isRanged) continue;
+
+    const modsUpper = det.modifiers.map((m) => m.toUpperCase());
+    const isAssault = modsUpper.some((m) => m.includes("ASSAULT"));
+    const isHeavy = modsUpper.some((m) => m.includes("HEAVY"));
+    out.push({
+      id: det.id,
+      name: det.name,
+      rangeLabel: det.rangeLabel ?? "Ranged",
+      isAssault,
+      isHeavy,
+    });
+  }
+  return out;
+}
+
+export function extractUnitKnownSpells(
+  profile: UnitProfile,
+  catalog: RulesetCatalog
+): { id: string; name: string; costHint: number }[] {
+  const out: { id: string; name: string; costHint: number }[] = [];
+  const seen = new Set<string>();
+
+  const inspectEntry = (id: string, name: string, rulesText: string) => {
+    const hay = `${id} ${name} ${rulesText}`;
+    if (!/goetic\s*\(|cast\s+spell\s+action|cast\s+this\s+spell/i.test(hay)) {
+      return;
+    }
+    const normId = normalizeId(id || name);
+    if (seen.has(normId)) return;
+    seen.add(normId);
+    const costMatch = hay.match(/goetic\s*\((\d+)/i);
+    const costHint = costMatch ? Number.parseInt(costMatch[1], 10) : 1;
+    out.push({ id: normId, name, costHint });
+  };
+
+  for (const up of profile.loadout?.upgrades ?? []) {
+    const catUp =
+      catalog.upgrades[up.id] ?? catalog.upgrades[up.id.toLowerCase()];
+    inspectEntry(up.id, catUp?.name ?? up.name, catUp?.rulesText ?? "");
+  }
+  for (const ab of profile.loadout?.abilities ?? []) {
+    const catAb =
+      catalog.abilities[ab.id] ?? catalog.abilities[ab.id.toLowerCase()];
+    inspectEntry(ab.id, catAb?.name ?? ab.name, catAb?.rulesText ?? "");
+  }
+
+  return out;
+}
+
+export function evaluateActivationEconomy(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  unitId: string,
+  opts?: { isClimbPromptOpen?: boolean }
+): EvaluatedActivationEconomy | null {
+  const profile =
+    state.rosters.south.profiles.find((p) => p.id === unitId) ??
+    state.rosters.north.profiles.find((p) => p.id === unitId);
+  const u = state.units[unitId];
+  const act = state.activeActivation;
+  if (!profile || !u || !act || act.unitId !== unitId) return null;
+
+  const rosterFaction = state.rosters[profile.side].faction;
+  const override = act.refereeOverride;
+  const hasStrong = unitHasStrong(profile, ruleset.catalog);
+  const hasSlow = unitHasSlow(profile, ruleset.catalog, rosterFaction);
+  const hasShroudOfBalak = unitHasShroudOfBalak(profile, ruleset.catalog);
+  const carriesHeavy = unitCarriesHeavyBattlekit(profile, ruleset.catalog);
+  const chargeSpec = resolveUnitChargeBonusSpec(
+    profile,
+    ruleset.catalog,
+    ruleset
+  );
+
+  const engagedEnemies = getEngagedOpposingUnits(state, ruleset, unitId);
+  const isEngaged = engagedEnemies.length > 0;
+  const isDownLocked =
+    act.downDecision === "pending" ||
+    act.downDecision === "stay_down" ||
+    u.flags.includes("down");
+
+  const hasMovedOrDashed =
+    act.movementSlot !== null ||
+    act.moveUsedInches > 1e-4 ||
+    act.dashPassed ||
+    act.dashUsedInches > 1e-4;
+
+  const sideShaken = Boolean(state.sideState?.[profile.side]?.shaken);
+  const isRollForcedRisky = sideShaken || act.taediumRiskyPending;
+  const riskyReason = act.taediumRiskyPending
+    ? "Taedium Operandi (+2 Sin)"
+    : sideShaken
+    ? "Warband SHAKEN"
+    : null;
+
+  const gate = (condLocked: boolean, reason: string): ActionButtonStatus => {
+    if (!condLocked || override) return { enabled: true, reason: null };
+    return { enabled: false, reason };
+  };
+
+  // 1. Move
+  let moveStatus: ActionButtonStatus = { enabled: true, reason: null };
+  if (act.dashFailedEndPending) {
+    moveStatus = gate(true, "Activation ended by failed Risky Roll.");
+  } else if (isDownLocked) {
+    moveStatus = gate(true, "Unit is Down — choose Stand Up first.");
+  } else if (act.movementSlot !== null && act.movementSlot !== "move") {
+    moveStatus = gate(
+      true,
+      `Already chose ${act.movementSlot.toUpperCase()} in movement slot.`
+    );
+  } else if (isEngaged && act.movementSlot !== "move") {
+    moveStatus = gate(
+      true,
+      'Engaged ≤1" with enemy — must Retreat or Fight instead of Move.'
+    );
+  } else if (act.shootUsed && act.shootWasHeavy && !hasStrong) {
+    moveStatus = gate(
+      true,
+      "Fired HEAVY weapon without STRONG — cannot Move afterward."
+    );
+  }
+
+  // 2. Charge
+  let chargeStatus: ActionButtonStatus = { enabled: true, reason: null };
+  if (act.dashFailedEndPending) {
+    chargeStatus = gate(true, "Activation ended by failed Risky Roll.");
+  } else if (isDownLocked) {
+    chargeStatus = gate(true, "Unit is Down — choose Stand Up first.");
+  } else if (act.movementSlot !== null && act.movementSlot !== "charge") {
+    chargeStatus = gate(
+      true,
+      `Already chose ${act.movementSlot.toUpperCase()} in movement slot.`
+    );
+  } else if (isEngaged && act.movementSlot !== "charge") {
+    chargeStatus = gate(true, 'Already engaged ≤1" with an enemy.');
+  } else if (act.shootUsed && !act.shootWasAssault) {
+    chargeStatus = gate(
+      true,
+      "Non-ASSAULT Shoot locks out Charge this activation."
+    );
+  } else if (act.shootUsed && act.shootWasHeavy && !hasStrong) {
+    chargeStatus = gate(
+      true,
+      "Fired HEAVY weapon without STRONG — cannot Charge afterward."
+    );
+  }
+
+  // 3. Retreat
+  let retreatStatus: ActionButtonStatus = { enabled: true, reason: null };
+  if (act.dashFailedEndPending) {
+    retreatStatus = gate(true, "Activation ended by failed Risky Roll.");
+  } else if (isDownLocked) {
+    retreatStatus = gate(true, "Unit is Down — choose Stand Up first.");
+  } else if (act.movementSlot !== null && act.movementSlot !== "retreat") {
+    retreatStatus = gate(
+      true,
+      `Already chose ${act.movementSlot.toUpperCase()} in movement slot.`
+    );
+  } else if (!isEngaged && act.movementSlot !== "retreat") {
+    retreatStatus = gate(true, 'Not engaged ≤1" with any enemy.');
+  } else if (act.shootUsed && act.shootWasHeavy && !hasStrong) {
+    retreatStatus = gate(
+      true,
+      "Fired HEAVY weapon without STRONG — cannot Retreat afterward."
+    );
+  }
+
+  // 4. Dash (symmetric HEAVY Shoot <-> Dash lockout + Shroud of Balak lockout)
+  let dashStatus: ActionButtonStatus = { enabled: true, reason: null };
+  if (act.dashFailedEndPending) {
+    dashStatus = gate(true, "Failed Risky Dash — Activation ended.");
+  } else if (isDownLocked) {
+    dashStatus = gate(true, "Unit is Down — choose Stand Up first.");
+  } else if (hasShroudOfBalak) {
+    dashStatus = gate(true, "Shroud of Balak disables Dash.");
+  } else if (act.shootUsed && act.shootWasHeavy && !hasStrong) {
+    dashStatus = gate(
+      true,
+      "Fired HEAVY weapon/grenade without STRONG — cannot Dash afterward."
+    );
+  } else if (act.dashAttempted && !act.dashPassed) {
+    dashStatus = gate(true, "Dash already attempted this activation.");
+  }
+
+  // 5. Shoot & Ranged Weapon options
+  const rawWeapons = extractUnitRangedWeapons(profile, ruleset.catalog);
+  const weaponTemplates =
+    rawWeapons.length > 0
+      ? rawWeapons
+      : [
+          {
+            id: "generic_standard_ranged",
+            name: "Standard Ranged Attack",
+            rangeLabel: "Ranged",
+            isAssault: false,
+            isHeavy: false,
+          },
+          {
+            id: "generic_assault_ranged",
+            name: "ASSAULT Ranged / Grenade",
+            rangeLabel: "Assault",
+            isAssault: true,
+            isHeavy: false,
+          },
+          {
+            id: "generic_heavy_ranged",
+            name: "HEAVY Ranged / Artillery",
+            rangeLabel: "Heavy",
+            isAssault: false,
+            isHeavy: true,
+          },
+        ];
+
+  const rangedWeapons: UnitRangedWeaponOption[] = weaponTemplates.map((w) => {
+    if (override) {
+      return { ...w, locked: false, lockReason: null };
+    }
+    if (w.isHeavy && hasMovedOrDashed && !hasStrong) {
+      return {
+        ...w,
+        locked: true,
+        lockReason: "Moved/Dashed this activation — HEAVY Shoot requires STRONG.",
+      };
+    }
+    if (act.movementSlot === "charge" && !w.isAssault) {
+      return {
+        ...w,
+        locked: true,
+        lockReason: "Charged this activation — only ASSAULT ranged allowed.",
+      };
+    }
+    return { ...w, locked: false, lockReason: null };
+  });
+
+  let shootStatus: ActionButtonStatus = { enabled: true, reason: null };
+  if (act.dashFailedEndPending) {
+    shootStatus = gate(true, "Activation ended by failed Risky Roll.");
+  } else if (isEngaged) {
+    shootStatus = gate(true, 'Engaged ≤1" in Melee — cannot Shoot.');
+  } else if (
+    rawWeapons.length > 0 &&
+    rangedWeapons.every((w) => w.locked)
+  ) {
+    shootStatus = gate(
+      true,
+      rangedWeapons[0].lockReason ?? "All ranged weapons locked."
+    );
+  }
+
+  // 6. Fight
+  let fightStatus: ActionButtonStatus = { enabled: true, reason: null };
+  if (act.dashFailedEndPending) {
+    fightStatus = gate(true, "Activation ended by failed Risky Roll.");
+  } else if (!isEngaged) {
+    fightStatus = gate(true, 'No enemy within ≤1" Melee range.');
+  } else if (act.shootUsed && !act.shootWasAssault) {
+    fightStatus = gate(
+      true,
+      "Non-ASSAULT Shoot locks out Charge/Fight this activation."
+    );
+  }
+
+  // 7. Cast Spell
+  const maxCastsPerSpell = hasShroudOfBalak ? 2 : 1;
+  const castCounts = new Map<string, number>();
+  for (const sid of act.spellsCastIds) {
+    const key = normalizeId(sid);
+    castCounts.set(key, (castCounts.get(key) ?? 0) + 1);
+  }
+
+  const baseSpells = extractUnitKnownSpells(profile, ruleset.catalog);
+  const knownSpells: UnitSpellOption[] = baseSpells.map((sp) => {
+    const count = castCounts.get(normalizeId(sp.id)) ?? 0;
+    const locked = !override && count >= maxCastsPerSpell;
+    return {
+      ...sp,
+      castsThisActivation: count,
+      maxCastsPerActivation: maxCastsPerSpell,
+      locked,
+      lockReason: locked
+        ? `Max ${maxCastsPerSpell} cast(s) of ${sp.name} per activation.`
+        : null,
+    };
+  });
+
+  const castSpellStatus = act.dashFailedEndPending
+    ? gate(true, "Activation ended by failed Risky Roll.")
+    : { enabled: true, reason: null };
+
+  // 8. Defer (Entropy's Arrow)
+  const hasActedYet =
+    hasMovedOrDashed ||
+    act.shootUsed ||
+    act.fightUsed ||
+    act.spellsCastIds.length > 0;
+  const deferStatus = act.dashFailedEndPending
+    ? gate(true, "Activation ended by failed Risky Roll.")
+    : hasActedYet
+    ? gate(true, "Cannot Defer after already carrying out actions.")
+    : { enabled: true, reason: null };
+
+  // 9. Taedium Operandi (+2 Sin -> Next normal roll becomes Risky; rejected on Dash / Climb)
+  const canTaedium = unitCanUseTaediumOperandi(state, ruleset, unitId);
+  const isDashOrClimbActive =
+    act.activeDragMode === "dash" || Boolean(opts?.isClimbPromptOpen);
+  let taediumInner: ActionButtonStatus = { enabled: true, reason: null };
+  if (act.dashFailedEndPending) {
+    taediumInner = gate(true, "Activation ended by failed Risky Roll.");
+  } else if (isDashOrClimbActive) {
+    // Strictly rejected during Dash/Climb even conceptually
+    taediumInner = {
+      enabled: false,
+      reason: "Taedium Operandi cannot be used on Dash or Climb.",
+    };
+  } else if (act.appliedTriggers.includes("taedium_operandi")) {
+    taediumInner = gate(true, "Taedium Operandi already used this activation.");
+  }
+
+  return {
+    hasStrong,
+    hasSlow,
+    hasShroudOfBalak,
+    carriesHeavy,
+    chargeSpec,
+    isEngaged,
+    engagedEnemies,
+    isRollForcedRisky,
+    riskyReason,
+    moveStatus,
+    chargeStatus,
+    retreatStatus,
+    dashStatus,
+    shootStatus,
+    fightStatus,
+    castSpellStatus,
+    deferStatus,
+    taediumStatus: {
+      visible: canTaedium || override,
+      ...taediumInner,
+    },
+    rangedWeapons,
+    knownSpells,
+    maxCastsPerSpell,
+  };
+}
+
+export function canCastDistinctSpell(
+  spellsCastIds: readonly string[],
+  spellIdOrName: string,
+  hasShroudOfBalak: boolean,
+  refereeOverride = false
+): { allowed: boolean; currentCount: number; maxAllowed: number } {
+  const maxAllowed = hasShroudOfBalak ? 2 : 1;
+  const key = normalizeId(spellIdOrName);
+  const currentCount = spellsCastIds.filter(
+    (s) => normalizeId(s) === key
+  ).length;
+  return {
+    allowed: refereeOverride || currentCount < maxAllowed,
+    currentCount,
+    maxAllowed,
+  };
+}
+
+/* ============================================================================
+ * Morale Phase Evaluator
+ * ========================================================================== */
+
+export interface SideMoraleEvaluation {
+  side: Side;
+  rosterName: string;
+  totalDeployed: number;
+  downCount: number;
+  ooaCount: number;
+  casualties: number;
+  threshold: number;
+  thresholdMet: boolean;
+  shaken: boolean;
+  fled: boolean;
+  requiresMoraleCheck: boolean;
+  hasProudDefiance: boolean;
+  suggestedDiceMod: number;
+  modifierBadges: string[];
+}
+
+export function evaluateSideMoraleStatus(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  side: Side
+): SideMoraleEvaluation {
+  const roster = state.rosters[side];
+  const oppSide: Side = side === "south" ? "north" : "south";
+  const deployedProfiles = roster.profiles.filter((p) =>
+    Boolean(state.units[p.id])
+  );
+
+  let downCount = 0;
+  let ooaCount = 0;
+  let hasProudDefiance = false;
+
+  for (const p of deployedProfiles) {
+    const u = state.units[p.id];
+    if (!u) continue;
+    const isOoA = isUnitNonBlocking(u, ruleset.statusFlags);
+    if (isOoA) {
+      ooaCount += 1;
+    } else {
+      if (u.flags.includes("down")) {
+        downCount += 1;
+      }
+      const t = collectUnitTraitTokens(p, ruleset.catalog, roster.faction);
+      if (
+        hasAnyIdOrName(
+          t,
+          ["up_goetic_pride_prouddefiance", "up_goetic_prouddefiance"],
+          ["proud defiance"]
+        )
+      ) {
+        hasProudDefiance = true;
+      }
+    }
+  }
+
+  const totalDeployed = deployedProfiles.length;
+  const casualties = downCount + ooaCount;
+  const ratio = ruleset.morale?.casualtyThresholdRatio ?? 0.5;
+  const threshold = totalDeployed > 0 ? Math.ceil(totalDeployed * ratio) : 0;
+  const thresholdMet = totalDeployed > 0 && casualties >= threshold;
+  const shaken = Boolean(state.sideState?.[side]?.shaken);
+  const fled = Boolean(state.sideState?.[side]?.fled);
+  const requiresMoraleCheck =
+    totalDeployed > 0 && !fled && (thresholdMet || shaken);
+
+  // Check opposing Black Grail terror penalty (-1 DICE unless Court or Black Grail)
+  let suggestedDiceMod = 0;
+  const modifierBadges: string[] = [];
+
+  const oppHasBlackGrail = state.rosters[oppSide].profiles.some((p) => {
+    const u = state.units[p.id];
+    if (!u || isUnitNonBlocking(u, ruleset.statusFlags)) return false;
+    const t = collectUnitTraitTokens(
+      p,
+      ruleset.catalog,
+      state.rosters[oppSide].faction
+    );
+    return hasAnyIdOrName(
+      t,
+      ["kw_blackgrail", "fc_cultoftheblackgrail"],
+      ["black grail", "cult of the black grail"]
+    );
+  });
+
+  const ownImmuneToGrailMorale = deployedProfiles.some((p) => {
+    const t = collectUnitTraitTokens(p, ruleset.catalog, roster.faction);
+    return hasAnyIdOrName(
+      t,
+      [
+        "kw_blackgrail",
+        "kw_demonic",
+        "fc_cultoftheblackgrail",
+        "fc_courtofthesevenheadedserpent",
+      ],
+      ["black grail", "demonic", "court of the seven headed serpent"]
+    );
+  });
+
+  if (oppHasBlackGrail && !ownImmuneToGrailMorale) {
+    suggestedDiceMod -= 1;
+    modifierBadges.push("☣ Black Grail Terror −1D");
+  }
+  if (hasProudDefiance) {
+    modifierBadges.push("👑 Proud Defiance (Auto-Pass / Exempt)");
+  }
+
+  return {
+    side,
+    rosterName: roster.name,
+    totalDeployed,
+    downCount,
+    ooaCount,
+    casualties,
+    threshold,
+    thresholdMet,
+    shaken,
+    fled,
+    requiresMoraleCheck,
+    hasProudDefiance,
+    suggestedDiceMod,
+    modifierBadges,
+  };
+}
+
+/* ============================================================================
+ * Spatial Overlay & Active Drag Allowance Builder (Feeds Rules-Agnostic Canvas)
+ * ========================================================================== */
+
+export function buildUnitSpatialOverlaySpec(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  unitId: string,
+  forcedMove: ForcedMoveConfig
+): UnitSpatialOverlaySpec | null {
+  const profile =
+    state.rosters.south.profiles.find((p) => p.id === unitId) ??
+    state.rosters.north.profiles.find((p) => p.id === unitId);
+  const u = state.units[unitId];
+  if (!profile || !u || isUnitNonBlocking(u, ruleset.statusFlags)) return null;
+
+  const rosterFaction = state.rosters[profile.side].faction;
+  const ignoreDifficult = unitIgnoresDifficultTerrain(
+    profile,
+    ruleset.catalog,
+    rosterFaction
+  );
+  const threatRadius = computeUnitMaxThreatReachInches(
+    profile,
+    u,
+    ruleset
+  );
+  const threatLabel = `⚔ Threat ${threatRadius.toFixed(1)}"`;
+
+  // 1. Forced Move (Push/Pull or Teleport) overrides normal activation drag spending
+  if (forcedMove.active) {
+    const isTeleport = forcedMove.mode === "teleport";
+    return {
+      innerMoveRadiusInches: null,
+      outerDashRadiusInches: null,
+      threatRadiusInches: threatRadius,
+      threatLabel,
+      activeDragAllowance: {
+        maxMoveInches: 96,
+        modeLabel: isTeleport ? "TELEPORT" : "FORCED MOVE",
+        ignoreDifficultTerrain: isTeleport ? true : ignoreDifficult,
+        ignoreClimbAndFall: isTeleport,
+        suppressFreeStrikes: true,
+        enforceEnemyEngagementBuffer: false,
+        requireEndDisengaged: false,
+      },
+    };
+  }
+
+  const act = state.activeActivation;
+
+  // 2. Active Activation Unit
+  if (act && act.unitId === unitId) {
+    const override = act.refereeOverride;
+    const isDownLocked =
+      act.downDecision === "pending" ||
+      act.downDecision === "stay_down" ||
+      u.flags.includes("down");
+    const hasShroud = unitHasShroudOfBalak(profile, ruleset.catalog);
+    const hasStrong = unitHasStrong(profile, ruleset.catalog);
+    const heavyShootLockedMove =
+      !override && act.shootUsed && act.shootWasHeavy && !hasStrong;
+
+    const remMove =
+      isDownLocked || heavyShootLockedMove || act.dashFailedEndPending
+        ? 0
+        : Math.max(0, roundCoord(act.moveAllowanceInches - act.moveUsedInches));
+
+    const canStillDash =
+      !isDownLocked &&
+      !heavyShootLockedMove &&
+      !act.dashFailedEndPending &&
+      (!hasShroud || override) &&
+      (!act.dashAttempted || act.dashPassed);
+
+    const remDash = canStillDash
+      ? Math.max(0, roundCoord(act.dashAllowanceInches - act.dashUsedInches))
+      : 0;
+
+    const innerTone: "move" | "charge" | "retreat" =
+      act.movementSlot === "charge"
+        ? "charge"
+        : act.movementSlot === "retreat"
+        ? "retreat"
+        : "move";
+
+    const innerPrefix =
+      act.activeDragMode === "dash"
+        ? "Dash"
+        : innerTone === "charge"
+        ? "Charge"
+        : innerTone === "retreat"
+        ? "Retreat"
+        : "Move";
+
+    const activeRemPrimary =
+      act.activeDragMode === "dash" ? remDash : remMove;
+
+    const innerRadius = activeRemPrimary > 0 ? activeRemPrimary : null;
+    const outerRadius =
+      act.activeDragMode !== "dash" && remDash > 0 && remMove + remDash > remMove
+        ? roundCoord(remMove + remDash)
+        : null;
+
+    let dragMax = activeRemPrimary;
+    let modeLabel = innerPrefix;
+    let enforceBuffer = !override;
+    let exemptIds: readonly string[] | undefined;
+    let requireDisengaged = false;
+
+    if (act.activeDragMode === "dash") {
+      dragMax = remDash;
+      modeLabel = "Dash";
+      enforceBuffer = !override;
+    } else if (act.movementSlot === "charge" || act.activeDragMode === "charge") {
+      dragMax = remMove;
+      modeLabel = "Charge";
+      enforceBuffer = !override;
+      exemptIds = act.chargeTargetIds;
+    } else if (act.movementSlot === "retreat" || act.activeDragMode === "retreat") {
+      dragMax = remMove;
+      modeLabel = "Retreat";
+      enforceBuffer = false;
+      requireDisengaged = !override;
+    } else if (act.movementSlot === "move" || act.activeDragMode === "move") {
+      dragMax = remMove;
+      modeLabel = act.stoodUpFromDown ? "Move (½)" : "Move";
+      enforceBuffer = !override;
+    } else {
+      // Activated but no movement slot clicked yet: preview effective Move
+      const engaged = getEngagedOpposingUnits(state, ruleset, unitId).length > 0;
+      dragMax = engaged && !override ? 0 : remMove;
+      modeLabel = engaged ? "Engaged (Pick Retreat)" : "Move";
+      enforceBuffer = !override;
+    }
+
+    return {
+      innerMoveRadiusInches: innerRadius,
+      innerMoveLabel:
+        innerRadius !== null
+          ? `${innerPrefix} ${innerRadius.toFixed(1)}"`
+          : undefined,
+      innerMoveTone: innerTone,
+      outerDashRadiusInches: outerRadius,
+      outerDashLabel:
+        outerRadius !== null
+          ? `${innerPrefix}+Dash ${outerRadius.toFixed(1)}"`
+          : undefined,
+      threatRadiusInches: threatRadius,
+      threatLabel,
+      activeDragAllowance: {
+        maxMoveInches: override ? 96 : dragMax,
+        modeLabel,
+        ignoreDifficultTerrain: ignoreDifficult,
+        ignoreClimbAndFall: false,
+        suppressFreeStrikes: false,
+        enforceEnemyEngagementBuffer: enforceBuffer,
+        exemptEnemyTargetIds: exemptIds,
+        requireEndDisengaged: requireDisengaged,
+      },
+    };
+  }
+
+  // 3. Idle Selected Unit (Sandbox Preview Contours)
+  const isDown = u.flags.includes("down");
+  const idleMove = computeStandardMoveAllowance(profile, isDown, false);
+  const hasShroud = unitHasShroudOfBalak(profile, ruleset.catalog);
+  const idleDash = hasShroud
+    ? 0
+    : computeDashMoveAllowance(profile, ruleset, isDown, rosterFaction, false);
+
+  return {
+    innerMoveRadiusInches: idleMove > 0 ? idleMove : null,
+    innerMoveLabel: isDown
+      ? `Stand+Move ${idleMove.toFixed(1)}"`
+      : `Move ${idleMove.toFixed(1)}"`,
+    innerMoveTone: "move",
+    outerDashRadiusInches:
+      idleDash > 0 ? roundCoord(idleMove + idleDash) : null,
+    outerDashLabel:
+      idleDash > 0
+        ? `Move+Dash ${roundCoord(idleMove + idleDash).toFixed(1)}"`
+        : undefined,
+    threatRadiusInches: threatRadius,
+    threatLabel,
+    activeDragAllowance: {
+      maxMoveInches: profile.move,
+      modeLabel: "Move",
+      ignoreDifficultTerrain: ignoreDifficult,
+      ignoreClimbAndFall: false,
+      suppressFreeStrikes: false,
+      enforceEnemyEngagementBuffer: false,
+      requireEndDisengaged: false,
+    },
+  };
+}

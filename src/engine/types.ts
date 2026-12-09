@@ -156,12 +156,65 @@ export interface RosterSide {
   profiles: UnitProfile[];
 }
 
+export interface SideWarbandState {
+  shaken: boolean;
+  moraleCheckedTurn?: number;
+  fled?: boolean;
+}
+
+export type ActiveMovementSlot = "move" | "charge" | "retreat";
+
+export type ActiveDragAllowanceMode =
+  | "idle"
+  | "move"
+  | "charge"
+  | "retreat"
+  | "dash";
+
+export type DownStandDecision =
+  | "pending"
+  | "stood_half"
+  | "stood_free"
+  | "stay_down";
+
+export interface ActiveActivationState {
+  unitId: string;
+  fireteamPartnerId?: string | null;
+  refereeOverride: boolean;
+  downDecision: DownStandDecision;
+  stoodUpFromDown: boolean;
+  movementSlot: ActiveMovementSlot | null;
+  moveAllowanceInches: number;
+  moveUsedInches: number;
+  chargeTargetIds: string[];
+  chargeBonusRoll: number | null;
+  dashAttempted: boolean;
+  dashPassed: boolean;
+  dashFailedEndPending: boolean;
+  dashAllowanceInches: number;
+  dashUsedInches: number;
+  activeDragMode: ActiveDragAllowanceMode;
+  shootUsed: boolean;
+  shootWasAssault: boolean;
+  shootWasHeavy: boolean;
+  fightUsed: boolean;
+  spellsCastIds: string[];
+  taediumRiskyPending: boolean;
+  appliedTriggers: string[];
+}
+
 export interface MatchState {
   schemaVersion: 1;
   rulesetId: string;
   board: BoardConfig;
   turn: number;
   maxTurns: number;
+  activeSide?: Side;
+  sideState?: {
+    south: SideWarbandState;
+    north: SideWarbandState;
+  };
+  activeActivation?: ActiveActivationState | null;
   vp: { south: number; north: number };
   deedsVp: { south: number; north: number };
   sidePools: { south: Record<string, number>; north: Record<string, number> };
@@ -236,8 +289,15 @@ export interface MovementRulesConfig {
   fallMinDropInches: number;
   fallBonusDicePerInches: number;
   maxChargeInches: number;
+  difficultTerrainMultiplier: number;
+  difficultTag: string;
+  slowDashMoveInches: number;
   slopeTags: string[];
   trenchTag: string;
+}
+
+export interface MoraleRulesConfig {
+  casualtyThresholdRatio: number;
 }
 
 export type EquipmentRange = number | "melee" | null;
@@ -304,6 +364,7 @@ export interface RulesetConstants {
   terrainPresets: TerrainPresetDef[];
   dice: DiceRulesConfig;
   movement: MovementRulesConfig;
+  morale: MoraleRulesConfig;
   catalog: RulesetCatalog;
 }
 
@@ -354,6 +415,42 @@ export type EntitySelection = SelectedEntity | null;
 export type AuraDisplayMode = "all" | "selected" | "off";
 
 export type MoveCapMode = "clamp" | "free";
+
+export type ForcedMoveKind = "push_pull" | "teleport";
+
+export interface ForcedMoveConfig {
+  active: boolean;
+  mode: ForcedMoveKind;
+}
+
+export type CanvasPickMode =
+  | { kind: "los_target"; observerId: string }
+  | { kind: "charge_target"; chargerId: string }
+  | null;
+
+export interface UnitSpatialOverlaySpec {
+  /** Remaining Move / Charge / Retreat contour radius outward from base edge (null to hide). */
+  innerMoveRadiusInches: number | null;
+  innerMoveLabel?: string;
+  innerMoveTone?: "move" | "charge" | "retreat";
+  /** Combined Move + Dash potential radius outward from base edge (null to hide). */
+  outerDashRadiusInches: number | null;
+  outerDashLabel?: string;
+  /** Max melee threat reach outward from base edge when Threat (T) is active. */
+  threatRadiusInches: number | null;
+  threatLabel?: string;
+  /** Effective maxMove allowance for an active drag gesture, plus rules-agnostic flags. */
+  activeDragAllowance?: {
+    maxMoveInches: number;
+    modeLabel: string;
+    ignoreDifficultTerrain: boolean;
+    ignoreClimbAndFall: boolean;
+    suppressFreeStrikes: boolean;
+    enforceEnemyEngagementBuffer: boolean;
+    exemptEnemyTargetIds?: readonly string[];
+    requireEndDisengaged: boolean;
+  };
+}
 
 export type TerrainFootprintShape =
   | "box_6x6"

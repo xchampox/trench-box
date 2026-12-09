@@ -1,0 +1,2109 @@
+import {
+  clampInt,
+  describeDicePool,
+  formatSignedInt,
+  MAX_DICE_MOD,
+  MIN_DICE_MOD,
+  rollDicePool,
+} from "../engine/dice";
+import { isUnitNonBlocking } from "../engine/geometry";
+import type { EngineStore } from "../engine/state";
+import type { ForcedMoveKind, RollLogEntry, UnitProfile } from "../engine/types";
+import {
+  canCastDistinctSpell,
+  computeChargeMoveAllowance,
+  computeDashMoveAllowance,
+  computeDashRollModifiers,
+  computeStandardMoveAllowance,
+  evaluateActivationEconomy,
+  evaluateChargeTargetCandidates,
+  evaluateEndOfActivationSearingFlames,
+  evaluateStartOfActivationHooks,
+  getEligibleSinBatteries,
+  unitHasShroudOfBalak,
+  warbandHasCharmOfAcedia,
+} from "../rulesets/v1_0";
+import type { ToastTone } from "./rightSidebar";
+
+export interface ActivationBarCallbacks {
+  onToast: (message: string, tone?: ToastTone) => void;
+  onPanToUnit: (unitId: string) => void;
+  isClimbPromptOpen: () => boolean;
+}
+
+type OpenSubPopover =
+  | null
+  | "charge"
+  | "dash"
+  | "shoot"
+  | "spell"
+  | "defer"
+  | "end_searing";
+
+function escapeHtml(raw: string): string {
+  return raw
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
+function formatStatDice(val: number | null | undefined): string {
+  if (val === null || val === undefined) return "—";
+  return val > 0 ? `+${val}D` : `${val}D`;
+}
+
+export class ActivationBar {
+  private container: HTMLElement;
+  private store: EngineStore;
+  private callbacks: ActivationBarCallbacks;
+  private rootEl: HTMLDivElement;
+
+  private lastSelectedUnitId: string | null = null;
+  private stagedFireteamPartnerId = "";
+  private openPopover: OpenSubPopover = null;
+
+  // Charge popover transient state
+  private selectedChargeTargetIds = new Set<string>();
+
+  // Dash popover transient state
+  private dashDiceMod = 0;
+  private dashLastRoll: RollLogEntry | null = null;
+  private dashAcediaCarrierId = "";
+
+  // Cast Spell popover transient state
+  private selectedSpellId = "up_goetic_burninginferno";
+  private customSpellName = "";
+  private spellSinCost = 1;
+  private spellSinCarrierId = "";
+
+  // Defer popover transient state
+  private deferSpendSin = false;
+  private deferSinCarrierId = "";
+
+  // End Activation Searing Flames transient state
+  private searingCheckedEnemyIds = new Set<string>();
+
+  constructor(
+    canvasStageContainer: HTMLElement,
+    store: EngineStore,
+    callbacks: ActivationBarCallbacks
+  ) {
+    this.container = canvasStageContainer;
+    this.store = store;
+    this.callbacks = callbacks;
+
+    this.rootEl = document.createElement("div");
+    this.rootEl.id = "activation-bar";
+    this.rootEl.className = "activation-bar-wrap hidden";
+    this.rootEl.setAttribute("role", "region");
+    this.rootEl.setAttribute("aria-label", "Unit Activation Action Bar");
+    this.container.appendChild(this.rootEl);
+
+    this.rootEl.addEventListener("pointerdown", (e) => e.stopPropagation());
+    this.rootEl.addEventListener("wheel", (e) => e.stopPropagation());
+
+    this.render();
+    this.store.subscribe(() => this.render());
+  }
+
+  isVisible(): boolean {
+    return !this.rootEl.classList.contains("hidden");
+  }
+
+  closeSubPopover(): boolean {
+    if (!this.openPopover) return false;
+    this.openPopover = null;
+    this.store.clearCanvasPickMode();
+    this.render();
+    return true;
+  }
+
+  /**
+   * Invoked when the user clicks an opposing unit on the canvas during `charge_target` pick mode.
+   */
+  handleBoardPickedChargeTarget(chargerId: string, targetId: string): void {
+    const act = this.store.getState().activeActivation;
+    if (!act || act.unitId !== chargerId) return;
+    this.selectedChargeTargetIds.add(targetId);
+    this.openPopover = "charge";
+    this.render();
+  }
+
+  private resetTransientForUnit(unitId: string | null): void {
+    this.lastSelectedUnitId = unitId;
+    this.stagedFireteamPartnerId = "";
+    this.openPopover = null;
+    this.selectedChargeTargetIds.clear();
+    this.dashLastRoll = null;
+    this.customSpellName = "";
+  }
+
+  private handleStartActivation(profile: UnitProfile): void {
+    this.store.dismissUnpinnedLoS();
+    const state = this.store.getState();
+    const ruleset = this.store.getRuleset();
+    const u = state.units[profile.id];
+    if (!u) return;
+
+    const isStartingDown = u.flags.includes("down");
+    const rosterFaction = state.rosters[profile.side].faction;
+    const moveAllowance = computeStandardMoveAllowance(
+      profile,
+      false,
+      isStartingDown
+    );
+    const dashAllowance = computeDashMoveAllowance(
+      profile,
+      ruleset,
+      false,
+      rosterFaction,
+      isStartingDown
+    );
+
+    this.openPopover = null;
+    this.selectedChargeTargetIds.clear();
+    this.dashLastRoll = null;
+
+    this.store.startUnitActivation({
+      unitId: profile.id,
+      fireteamPartnerId: this.stagedFireteamPartnerId || null,
+      moveAllowanceInches: moveAllowance,
+      dashAllowanceInches: dashAllowance,
+      isStartingDown,
+    });
+  }
+
+  private openDashPopover(unitId: string): void {
+    const state = this.store.getState();
+    const ruleset = this.store.getRuleset();
+    const profile = this.store.findUnitProfile(unitId);
+    const mods = computeDashRollModifiers(state, ruleset, unitId);
+    this.dashDiceMod = clampInt(mods.diceMod, MIN_DICE_MOD, MAX_DICE_MOD);
+    this.dashLastRoll = null;
+    if (profile) {
+      const batteries = getEligibleSinBatteries(
+        state,
+        ruleset,
+        profile.side,
+        unitId
+      );
+      this.dashAcediaCarrierId = batteries[0]?.unitId ?? "";
+    }
+    this.openPopover = "dash";
+    this.render();
+  }
+
+  private openChargePopover(unitId: string): void {
+    const state = this.store.getState();
+    const ruleset = this.store.getRuleset();
+    const act = state.activeActivation;
+    this.selectedChargeTargetIds = new Set(act?.chargeTargetIds ?? []);
+    if (this.selectedChargeTargetIds.size === 0) {
+      const candidates = evaluateChargeTargetCandidates(state, ruleset, unitId);
+      const firstLegal = candidates.find(
+        (c) => c.within12Inches && c.isVisible && c.interposingScreens.length === 0
+      ) ?? candidates.find((c) => c.within12Inches && c.isVisible);
+      if (firstLegal) {
+        this.selectedChargeTargetIds.add(firstLegal.targetId);
+      }
+    }
+    this.openPopover = "charge";
+    this.render();
+  }
+
+  private openSpellPopover(unitId: string): void {
+    const state = this.store.getState();
+    const ruleset = this.store.getRuleset();
+    const profile = this.store.findUnitProfile(unitId);
+    const econ = evaluateActivationEconomy(state, ruleset, unitId);
+    if (econ && econ.knownSpells.length > 0) {
+      const firstUnlocked =
+        econ.knownSpells.find((s) => !s.locked) ?? econ.knownSpells[0];
+      this.selectedSpellId = firstUnlocked.id;
+      this.spellSinCost = firstUnlocked.costHint;
+    } else {
+      this.selectedSpellId = "__custom__";
+      this.spellSinCost = 1;
+    }
+    if (profile) {
+      const batteries = getEligibleSinBatteries(
+        state,
+        ruleset,
+        profile.side,
+        unitId
+      );
+      this.spellSinCarrierId = batteries[0]?.unitId ?? "";
+    }
+    this.openPopover = "spell";
+    this.render();
+  }
+
+  private openDeferPopover(unitId: string): void {
+    const state = this.store.getState();
+    const ruleset = this.store.getRuleset();
+    const profile = this.store.findUnitProfile(unitId);
+    if (profile) {
+      const batteries = getEligibleSinBatteries(
+        state,
+        ruleset,
+        profile.side,
+        unitId
+      );
+      this.deferSinCarrierId = batteries[0]?.unitId ?? "";
+      this.deferSpendSin = batteries.length > 0;
+    }
+    this.openPopover = "defer";
+    this.render();
+  }
+
+  private handleRequestEndActivation(unitId: string): void {
+    this.store.dismissUnpinnedLoS();
+    const state = this.store.getState();
+    const ruleset = this.store.getRuleset();
+    const searingTargets = evaluateEndOfActivationSearingFlames(
+      state,
+      ruleset,
+      unitId
+    );
+    if (searingTargets.length > 0) {
+      this.searingCheckedEnemyIds = new Set(
+        searingTargets.filter((t) => !t.negatesFire).map((t) => t.unitId)
+      );
+      this.openPopover = "end_searing";
+      this.render();
+      return;
+    }
+
+    this.openPopover = null;
+    const profile = this.store.findUnitProfile(unitId);
+    this.store.endUnitActivation({ unitId });
+    this.callbacks.onToast(
+      `Ended activation for [${profile?.code ?? unitId}] (Ctrl+Z to undo).`,
+      "info"
+    );
+  }
+
+  private renderIdleSelectedBar(profile: UnitProfile): void {
+    const state = this.store.getState();
+    const ruleset = this.store.getRuleset();
+    const u = state.units[profile.id];
+    if (!u) return;
+
+    const forced = this.store.getForcedMoveConfig();
+    const isActivated = u.flags.includes("activated");
+    const isDeferred = u.flags.includes("deferred");
+    const isDown = u.flags.includes("down");
+
+    const friendlyCandidates = state.rosters[profile.side].profiles.filter(
+      (p) => {
+        if (p.id === profile.id) return false;
+        const pu = state.units[p.id];
+        if (!pu || isUnitNonBlocking(pu, ruleset.statusFlags)) return false;
+        return !pu.flags.includes("activated");
+      }
+    );
+
+    if (
+      this.stagedFireteamPartnerId &&
+      !friendlyCandidates.some((p) => p.id === this.stagedFireteamPartnerId)
+    ) {
+      this.stagedFireteamPartnerId = "";
+    }
+
+    const partnerOptsHtml = [
+      `<option value="">Solo Activation</option>`,
+      ...friendlyCandidates.map(
+        (p) =>
+          `<option value="${escapeHtml(p.id)}" ${
+            p.id === this.stagedFireteamPartnerId ? "selected" : ""
+          }>⚡ Fireteam w/ [${escapeHtml(p.code)}] ${escapeHtml(
+            p.name
+          )}</option>`
+      ),
+    ].join("");
+
+    const otherActive = state.activeActivation
+      ? this.store.findUnitProfile(state.activeActivation.unitId)
+      : undefined;
+    const jumpActiveHtml =
+      otherActive && otherActive.id !== profile.id
+        ? `
+          <button
+            type="button"
+            id="act-jump-active"
+            class="act-btn act-amber-btn"
+            title="Another unit is currently mid-activation — click to jump back to it"
+          >
+            ↩ Active: [${escapeHtml(otherActive.code)}]
+          </button>
+        `
+        : "";
+
+    const rangedStat = profile.stats?.rangedDice ?? profile.rangedDice;
+    const meleeStat = profile.stats?.meleeDice ?? profile.meleeDice;
+    const armStat = profile.stats?.armour ?? profile.armour ?? 0;
+
+    const statusChips: string[] = [];
+    if (isActivated) {
+      statusChips.push(`<span class="act-status-pill spent">✓ ACTIVATED</span>`);
+    } else if (isDeferred) {
+      statusChips.push(`<span class="act-status-pill deferred">⏳ DEFERRED</span>`);
+    }
+    if (isDown) {
+      statusChips.push(`<span class="act-status-pill down">⬇ DOWN</span>`);
+    }
+    if (this.stagedFireteamPartnerId) {
+      statusChips.push(
+        `<span class="act-status-pill fireteam" title="Fireteam simultaneous activation: Concentrated Attack (+1 Blood on hit) unlocked!">⚡ CONCENTRATED ATTACK</span>`
+      );
+    }
+
+    const forcedModeGroup = forced.active
+      ? `
+        <div class="segmented-group act-forced-modes">
+          <button type="button" class="seg-btn ${
+            forced.mode === "push_pull" ? "active" : ""
+          }" data-forced-kind="push_pull" title="Push / Pull (Suppresses Free Strikes &amp; Move cost)">Push/Pull</button>
+          <button type="button" class="seg-btn ${
+            forced.mode === "teleport" ? "active" : ""
+          }" data-forced-kind="teleport" title="Teleport (Ignores Climb, Fall, Difficult Terrain &amp; Free Strikes)">Teleport</button>
+        </div>
+      `
+      : "";
+
+    this.rootEl.innerHTML = `
+      <div class="activation-bar idle-bar side-${profile.side}">
+        <div class="act-unit-summary">
+          <span class="act-code-badge side-${profile.side}">${escapeHtml(
+      profile.code
+    )}</span>
+          <div class="act-name-stack">
+            <strong class="act-unit-name" title="${escapeHtml(profile.name)}">${escapeHtml(
+      profile.name
+    )}</strong>
+            <span class="act-unit-stats">
+              Mv <strong>${profile.move}"${profile.fly ? " FLY" : ""}</strong>
+              • Rng <strong>${formatStatDice(rangedStat)}</strong>
+              • Mel <strong>${formatStatDice(meleeStat)}</strong>
+              • Arm <strong>${armStat}</strong>
+            </span>
+          </div>
+          ${statusChips.join("")}
+        </div>
+
+        <div class="act-idle-controls">
+          ${jumpActiveHtml}
+
+          <select id="act-fireteam-select" class="field-input compact-select act-ft-select" title="Optional Fireteam Partner (Simultaneous Activation)">
+            ${partnerOptsHtml}
+          </select>
+
+          <button
+            type="button"
+            id="act-forced-toggle"
+            class="act-btn ${forced.active ? "act-forced-active" : ""}"
+            title="Forced Move (Left-Hand Path, Tormentor Chain, Puppet Master): Drag without spending Move/Retreat and suppress Free-Strike skulls"
+          >
+            ⇄ Forced Move${forced.active ? ": ON" : ""}
+          </button>
+          ${forcedModeGroup}
+
+          <button
+            type="button"
+            id="act-start-btn"
+            class="act-btn ${isActivated ? "act-secondary-cta" : "act-primary-cta"}"
+            title="${
+              isActivated
+                ? "Unit already marked Activated this Turn — click to re-open activation"
+                : "Begin this unit's Activation (Ctrl+Z undoable)"
+            }"
+          >
+            ${isActivated ? "↺ Re-Activate" : "▶ Start Activation"}
+          </button>
+        </div>
+      </div>
+    `;
+
+    this.rootEl
+      .querySelector<HTMLSelectElement>("#act-fireteam-select")
+      ?.addEventListener("change", (e) => {
+        this.stagedFireteamPartnerId = (e.target as HTMLSelectElement).value;
+        this.render();
+      });
+
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#act-forced-toggle")
+      ?.addEventListener("click", () => {
+        this.store.dismissUnpinnedLoS();
+        this.store.setForcedMoveConfig({ active: !forced.active });
+      });
+
+    this.rootEl
+      .querySelectorAll<HTMLButtonElement>("[data-forced-kind]")
+      .forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const mode = btn.dataset.forcedKind as ForcedMoveKind;
+          if (mode === "push_pull" || mode === "teleport") {
+            this.store.setForcedMoveConfig({ active: true, mode });
+          }
+        });
+      });
+
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#act-jump-active")
+      ?.addEventListener("click", () => {
+        const actId = this.store.getState().activeActivation?.unitId;
+        if (actId) {
+          this.store.selectEntity({ kind: "unit", id: actId });
+          this.callbacks.onPanToUnit(actId);
+        }
+      });
+
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#act-start-btn")
+      ?.addEventListener("click", () => this.handleStartActivation(profile));
+  }
+
+  private renderSubPopoverHtml(profile: UnitProfile): string {
+    const state = this.store.getState();
+    const ruleset = this.store.getRuleset();
+    const act = state.activeActivation;
+    if (!act || act.unitId !== profile.id || !this.openPopover) return "";
+
+    const econ = evaluateActivationEconomy(state, ruleset, profile.id, {
+      isClimbPromptOpen: this.callbacks.isClimbPromptOpen(),
+    });
+    if (!econ) return "";
+
+    // 1. CHARGE POPOVER
+    if (this.openPopover === "charge") {
+      const candidates = evaluateChargeTargetCandidates(
+        state,
+        ruleset,
+        profile.id
+      );
+      const spec = econ.chargeSpec;
+      const pickActive =
+        this.store.getCanvasPickMode()?.kind === "charge_target";
+
+      const rowsHtml =
+        candidates.length === 0
+          ? `<div class="rs-micro-hint">No active enemy models on the board.</div>`
+          : candidates
+              .map((c) => {
+                const legal = c.within12Inches && c.isVisible;
+                const disabled = !legal && !act.refereeOverride;
+                const checked = this.selectedChargeTargetIds.has(c.targetId);
+                const screenWarn =
+                  c.interposingScreens.length > 0
+                    ? `<div class="act-screen-warn">⚠ Interposing Screen (&lt;1"): [${c.interposingScreens
+                        .map((s) => escapeHtml(s.code))
+                        .join(", ")}] — Must target screen!</div>`
+                    : "";
+                return `
+                  <label class="act-target-row ${disabled ? "disabled" : ""} ${
+                  checked ? "checked" : ""
+                }">
+                    <input
+                      type="checkbox"
+                      data-charge-tgt="${escapeHtml(c.targetId)}"
+                      ${checked ? "checked" : ""}
+                      ${disabled ? "disabled" : ""}
+                    />
+                    <span class="act-tgt-main">
+                      <strong>[${escapeHtml(c.code)}] ${escapeHtml(c.name)}</strong>
+                      <span class="act-tgt-meta">${c.gap3D.toFixed(2)}" • ${
+                  c.losStatus
+                }${!c.within12Inches ? " (>12\")" : ""}</span>
+                    </span>
+                    ${screenWarn}
+                  </label>
+                `;
+              })
+              .join("");
+
+      const previewFlatAllowance = computeChargeMoveAllowance(
+        profile,
+        ruleset,
+        act.stoodUpFromDown,
+        null,
+        false
+      );
+
+      const actionBtnHtml =
+        spec.dieSides === 0
+          ? `
+            <button type="button" id="act-charge-commit-flat" class="action-btn primary-btn compact-btn" ${
+              this.selectedChargeTargetIds.size === 0 && !act.refereeOverride
+                ? "disabled"
+                : ""
+            }>
+              ⚔ Lock Charge (${previewFlatAllowance.toFixed(1)}") — ${escapeHtml(
+              spec.label
+            )}
+            </button>
+          `
+          : `
+            <button type="button" id="act-charge-roll" class="action-btn dice-roll-btn compact-btn" ${
+              this.selectedChargeTargetIds.size === 0 && !act.refereeOverride
+                ? "disabled"
+                : ""
+            }>
+              🎲 Roll Charge +D${spec.dieSides}" (${escapeHtml(spec.label)})
+            </button>
+          `;
+
+      return `
+        <div class="act-sub-popover">
+          <div class="act-pop-head">
+            <strong>⚔ Declare Charge Target(s) (≤12" Visible)</strong>
+            <div class="btn-row">
+              <button type="button" id="act-charge-pick-board" class="mini-btn ${
+                pickActive ? "primary-mini" : ""
+              }">
+                ${pickActive ? "🎯 Click Enemy on Board..." : "🎯 Pick on Board"}
+              </button>
+              <button type="button" data-close-pop class="mini-btn">✕</button>
+            </div>
+          </div>
+          <div class="act-targets-list">${rowsHtml}</div>
+          <div class="act-pop-foot">
+            <span class="rs-micro-hint">${
+              act.stoodUpFromDown
+                ? "½ Stand-Up active: total (Move + Charge Bonus) is halved."
+                : "Unlocks ≤1\" melee contact on declared target(s)."
+            }</span>
+            ${actionBtnHtml}
+          </div>
+        </div>
+      `;
+    }
+
+    // 2. RISKY DASH POPOVER
+    if (this.openPopover === "dash") {
+      const mods = computeDashRollModifiers(state, ruleset, profile.id);
+      const pool = describeDicePool("action", this.dashDiceMod);
+      const rosterFaction = state.rosters[profile.side].faction;
+      const dashDist = computeDashMoveAllowance(
+        profile,
+        ruleset,
+        act.stoodUpFromDown,
+        rosterFaction,
+        false
+      );
+
+      const hasAcedia = warbandHasCharmOfAcedia(state, ruleset, profile.side);
+      const sinBatteries = getEligibleSinBatteries(
+        state,
+        ruleset,
+        profile.side,
+        profile.id
+      );
+      if (
+        this.dashAcediaCarrierId &&
+        !sinBatteries.some((b) => b.unitId === this.dashAcediaCarrierId)
+      ) {
+        this.dashAcediaCarrierId = sinBatteries[0]?.unitId ?? "";
+      }
+
+      const acediaAlreadyCast = !canCastDistinctSpell(
+        act.spellsCastIds,
+        "up_goetic_sloth_charmofacedia",
+        unitHasShroudOfBalak(profile, ruleset.catalog),
+        act.refereeOverride
+      ).allowed;
+
+      const acediaHtml =
+        hasAcedia && sinBatteries.length > 0 && !acediaAlreadyCast
+          ? `
+            <div class="act-acedia-row">
+              <select id="act-acedia-carrier" class="field-input compact-select">
+                ${sinBatteries
+                  .map(
+                    (b) =>
+                      `<option value="${escapeHtml(b.unitId)}" ${
+                        b.unitId === this.dashAcediaCarrierId ? "selected" : ""
+                      }>[${escapeHtml(b.code)}] ${escapeHtml(b.name)} (${
+                        b.sinCount
+                      } Sin)</option>`
+                  )
+                  .join("")}
+              </select>
+              <button type="button" id="act-dash-acedia" class="action-btn brass-btn compact-btn">
+                ✦ Charm of Acedia (1 Sin → Auto-Pass)
+              </button>
+            </div>
+          `
+          : "";
+
+      const badgesHtml =
+        mods.badges.length > 0
+          ? `<div class="chip-wrap">${mods.badges
+              .map(
+                (b) => `<span class="assist-hint-badge">${escapeHtml(b)}</span>`
+              )
+              .join("")}</div>`
+          : "";
+
+      const lastRollHtml = this.dashLastRoll
+        ? `
+          <div class="assist-roll-box">
+            <div class="assist-roll-top">
+              <div class="dice-tiles-row">
+                ${this.dashLastRoll.allDice
+                  .map((d) =>
+                    d.kept
+                      ? `<div class="die-tile assist-die kept${
+                          d.value === 6 ? " die-six" : ""
+                        }"><span>${d.value}</span></div>`
+                      : `<div class="die-tile assist-die dropped"><span>${d.value}</span></div>`
+                  )
+                  .join("")}
+              </div>
+              <span class="outcome-badge ${
+                this.dashLastRoll.outcome === "FAIL"
+                  ? "outcome-fail"
+                  : "outcome-success"
+              }">${escapeHtml(this.dashLastRoll.outcomeLabel)} (${
+            this.dashLastRoll.total
+          })</span>
+            </div>
+          </div>
+        `
+        : "";
+
+      return `
+        <div class="act-sub-popover">
+          <div class="act-pop-head">
+            <strong>💨 Risky Dash (${dashDist.toFixed(1)}" Allowance${
+        econ.hasSlow ? " • SLOW 3\" Base" : ""
+      })</strong>
+            <button type="button" data-close-pop class="mini-btn">✕</button>
+          </div>
+          ${badgesHtml}
+          <div class="assist-mod-row">
+            <span class="assist-mod-lbl">Risky 2D6 (${
+              ruleset.dice.successTarget
+            }+)</span>
+            <div class="stepper-inline">
+              <button type="button" id="act-dash-mod-dec" class="step-btn" ${
+                this.dashDiceMod <= MIN_DICE_MOD ? "disabled" : ""
+              }>−</button>
+              <strong class="dice-mod-readout ${
+                this.dashDiceMod > 0
+                  ? "mod-pos"
+                  : this.dashDiceMod < 0
+                  ? "mod-neg"
+                  : ""
+              }">${formatSignedInt(this.dashDiceMod)} DICE</strong>
+              <button type="button" id="act-dash-mod-inc" class="step-btn" ${
+                this.dashDiceMod >= MAX_DICE_MOD ? "disabled" : ""
+              }>+</button>
+            </div>
+            <button type="button" id="act-dash-roll" class="action-btn dice-roll-btn compact-btn">
+              🎲 Roll Risky Dash (${pool.poolSize}D6)
+            </button>
+          </div>
+          ${acediaHtml}
+          ${lastRollHtml}
+        </div>
+      `;
+    }
+
+    // 3. SHOOT POPOVER
+    if (this.openPopover === "shoot") {
+      const weaponsHtml = econ.rangedWeapons
+        .map((w, idx) => {
+          const tags: string[] = [w.rangeLabel];
+          if (w.isAssault) tags.push("ASSAULT");
+          if (w.isHeavy) tags.push("HEAVY");
+          return `
+            <button
+              type="button"
+              class="act-weapon-row ${w.locked ? "locked" : ""}"
+              data-shoot-idx="${idx}"
+              ${w.locked ? "disabled" : ""}
+              title="${escapeHtml(
+                w.lockReason ??
+                  (w.isAssault
+                    ? "ASSAULT: Keeps Charge unlocked!"
+                    : "Non-ASSAULT: Locks out Charge/Fight this activation.")
+              )}"
+            >
+              <div class="act-wpn-main">
+                <strong>${escapeHtml(w.name)}</strong>
+                <span class="act-wpn-tags">${escapeHtml(tags.join(" • "))}</span>
+              </div>
+              ${
+                w.lockReason
+                  ? `<span class="act-wpn-lock">${escapeHtml(w.lockReason)}</span>`
+                  : `<span class="act-wpn-cta">Log Shoot →</span>`
+              }
+            </button>
+          `;
+        })
+        .join("");
+
+      const riskyCheckHtml = econ.isRollForcedRisky
+        ? `
+          <div class="act-risky-strip">
+            <span>⚠ <strong>${escapeHtml(
+              econ.riskyReason ?? "RISKY"
+            )}:</strong> Failed Shoot roll ends Activation!</span>
+            <button type="button" id="act-flag-risky-fail" class="mini-btn danger-mini">
+              Mark Roll Failed
+            </button>
+          </div>
+        `
+        : "";
+
+      return `
+        <div class="act-sub-popover">
+          <div class="act-pop-head">
+            <strong>🎯 Shoot Action — Pick Weapon Profile</strong>
+            <button type="button" data-close-pop class="mini-btn">✕</button>
+          </div>
+          <div class="act-weapons-list">${weaponsHtml}</div>
+          ${riskyCheckHtml}
+        </div>
+      `;
+    }
+
+    // 4. CAST SPELL POPOVER
+    if (this.openPopover === "spell") {
+      const presetSpells = [
+        ...econ.knownSpells,
+        ...[
+          {
+            id: "entropys_arrow",
+            name: "Entropy's Arrow",
+            costHint: 1,
+          },
+          {
+            id: "up_goetic_sloth_charmofacedia",
+            name: "Charm of Acedia",
+            costHint: 1,
+          },
+          {
+            id: "up_goetic_burninginferno",
+            name: "Burning Inferno",
+            costHint: 1,
+          },
+        ]
+          .filter((p) => !econ.knownSpells.some((k) => k.id === p.id))
+          .map((p) => {
+            const check = canCastDistinctSpell(
+              act.spellsCastIds,
+              p.id,
+              econ.hasShroudOfBalak,
+              act.refereeOverride
+            );
+            return {
+              ...p,
+              castsThisActivation: check.currentCount,
+              maxCastsPerActivation: check.maxAllowed,
+              locked: !check.allowed,
+              lockReason: !check.allowed
+                ? `Max ${check.maxAllowed} cast(s) per activation.`
+                : null,
+            };
+          }),
+      ];
+
+      const sinBatteries = getEligibleSinBatteries(
+        state,
+        ruleset,
+        profile.side,
+        profile.id
+      );
+      if (
+        this.spellSinCarrierId &&
+        this.spellSinCarrierId !== "__none__" &&
+        !sinBatteries.some((b) => b.unitId === this.spellSinCarrierId)
+      ) {
+        this.spellSinCarrierId = sinBatteries[0]?.unitId ?? "__none__";
+      }
+
+      const activeSpellKey =
+        this.selectedSpellId === "__custom__"
+          ? this.customSpellName.trim() || "custom_spell"
+          : this.selectedSpellId;
+      const castCheck = canCastDistinctSpell(
+        act.spellsCastIds,
+        activeSpellKey,
+        econ.hasShroudOfBalak,
+        act.refereeOverride
+      );
+      const selectedCarrier = sinBatteries.find(
+        (b) => b.unitId === this.spellSinCarrierId
+      );
+      const insufficientSin =
+        this.spellSinCost > 0 &&
+        this.spellSinCarrierId !== "__none__" &&
+        (!selectedCarrier || selectedCarrier.sinCount < this.spellSinCost);
+
+      return `
+        <div class="act-sub-popover">
+          <div class="act-pop-head">
+            <strong>✦ Cast Spell (Max ${econ.maxCastsPerSpell}/spell${
+        econ.hasShroudOfBalak ? " • Shroud of Balak" : ""
+      })</strong>
+            <button type="button" data-close-pop class="mini-btn">✕</button>
+          </div>
+
+          <div class="grid-2col">
+            <div>
+              <label class="field-label" for="act-spell-select">Spell</label>
+              <select id="act-spell-select" class="field-input compact-select">
+                ${presetSpells
+                  .map(
+                    (sp) =>
+                      `<option value="${escapeHtml(sp.id)}" ${
+                        sp.id === this.selectedSpellId ? "selected" : ""
+                      }>${escapeHtml(sp.name)} [${sp.castsThisActivation}/${
+                        sp.maxCastsPerActivation
+                      }]</option>`
+                  )
+                  .join("")}
+                <option value="__custom__" ${
+                  this.selectedSpellId === "__custom__" ? "selected" : ""
+                }>Custom Spell...</option>
+              </select>
+            </div>
+            <div>
+              <label class="field-label" for="act-spell-carrier">Sin Battery (DEMONIC / Lust)</label>
+              <select id="act-spell-carrier" class="field-input compact-select">
+                ${sinBatteries
+                  .map(
+                    (b) =>
+                      `<option value="${escapeHtml(b.unitId)}" ${
+                        b.unitId === this.spellSinCarrierId ? "selected" : ""
+                      }>[${escapeHtml(b.code)}] (${b.sinCount} Sin)</option>`
+                  )
+                  .join("")}
+                <option value="__none__" ${
+                  this.spellSinCarrierId === "__none__" ||
+                  sinBatteries.length === 0
+                    ? "selected"
+                    : ""
+                }>0 Sin / Manual</option>
+              </select>
+            </div>
+          </div>
+
+          ${
+            this.selectedSpellId === "__custom__"
+              ? `<input type="text" id="act-spell-custom" class="field-input compact-input" placeholder="Spell name..." value="${escapeHtml(
+                  this.customSpellName
+                )}" />`
+              : ""
+          }
+
+          <div class="assist-mod-row">
+            <span class="assist-mod-lbl">Sin Cost</span>
+            <div class="stepper-inline">
+              <button type="button" id="act-spell-cost-dec" class="step-btn" ${
+                this.spellSinCost <= 0 ? "disabled" : ""
+              }>−</button>
+              <strong>${this.spellSinCost} Sin</strong>
+              <button type="button" id="act-spell-cost-inc" class="step-btn" ${
+                this.spellSinCost >= 6 ? "disabled" : ""
+              }>+</button>
+            </div>
+            <button
+              type="button"
+              id="act-spell-commit"
+              class="action-btn primary-btn compact-btn"
+              ${!castCheck.allowed || insufficientSin ? "disabled" : ""}
+            >
+              ✦ Cast (${castCheck.currentCount}/${castCheck.maxAllowed})
+            </button>
+          </div>
+          ${
+            !castCheck.allowed
+              ? `<div class="act-screen-warn">Already cast ${castCheck.currentCount}/${castCheck.maxAllowed} times this activation.</div>`
+              : ""
+          }
+        </div>
+      `;
+    }
+
+    // 5. DEFER (ENTROPY'S ARROW) POPOVER
+    if (this.openPopover === "defer") {
+      const sinBatteries = getEligibleSinBatteries(
+        state,
+        ruleset,
+        profile.side,
+        profile.id
+      );
+      if (
+        this.deferSinCarrierId &&
+        !sinBatteries.some((b) => b.unitId === this.deferSinCarrierId)
+      ) {
+        this.deferSinCarrierId = sinBatteries[0]?.unitId ?? "";
+      }
+
+      return `
+        <div class="act-sub-popover">
+          <div class="act-pop-head">
+            <strong>⏳ Defer Activation (Entropy's Arrow)</strong>
+            <button type="button" data-close-pop class="mini-btn">✕</button>
+          </div>
+          <label class="checkbox-row">
+            <input type="checkbox" id="act-defer-spend" ${
+              this.deferSpendSin && sinBatteries.length > 0 ? "checked" : ""
+            } ${sinBatteries.length === 0 ? "disabled" : ""} />
+            <span>Spend 1 Sin Marker (Entropy's Arrow)</span>
+          </label>
+          ${
+            this.deferSpendSin && sinBatteries.length > 0
+              ? `
+                <select id="act-defer-carrier" class="field-input compact-select">
+                  ${sinBatteries
+                    .map(
+                      (b) =>
+                        `<option value="${escapeHtml(b.unitId)}" ${
+                          b.unitId === this.deferSinCarrierId ? "selected" : ""
+                        }>[${escapeHtml(b.code)}] ${escapeHtml(b.name)} (${
+                          b.sinCount
+                        } Sin)</option>`
+                    )
+                    .join("")}
+                </select>
+              `
+              : ""
+          }
+          <div class="act-pop-foot">
+            <span class="rs-micro-hint">Slides [${escapeHtml(
+              profile.code
+            )}] to ⏳ Deferred slot without marking Activated.</span>
+            <button type="button" id="act-defer-commit" class="action-btn brass-btn compact-btn">
+              ⏳ Confirm Defer
+            </button>
+          </div>
+        </div>
+      `;
+    }
+
+    // 6. END ACTIVATION — CROWN OF HELLFIRE / SEARING FLAMES PROMPT
+    if (this.openPopover === "end_searing") {
+      const targets = evaluateEndOfActivationSearingFlames(
+        state,
+        ruleset,
+        profile.id
+      );
+      const rows = targets
+        .map((t) => {
+          const checked = this.searingCheckedEnemyIds.has(t.unitId);
+          return `
+            <label class="act-target-row ${checked ? "checked" : ""}">
+              <input type="checkbox" data-searing-tgt="${escapeHtml(
+                t.unitId
+              )}" ${checked ? "checked" : ""} />
+              <span class="act-tgt-main">
+                <strong>[${escapeHtml(t.code)}] ${escapeHtml(t.name)}</strong>
+                <span class="act-tgt-meta">${t.gap3D.toFixed(2)}"${
+            t.negatesFire
+              ? ` • 🛡 ${escapeHtml(t.negateReason ?? "NEGATE FIRE")}`
+              : " • +1 Blood"
+          }</span>
+              </span>
+            </label>
+          `;
+        })
+        .join("");
+
+      return `
+        <div class="act-sub-popover">
+          <div class="act-pop-head">
+            <strong>🔥 Searing Flames (Crown of Hellfire): Enemies ≤1"</strong>
+            <button type="button" data-close-pop class="mini-btn">✕</button>
+          </div>
+          <div class="act-targets-list">${rows}</div>
+          <div class="act-pop-foot">
+            <button type="button" id="act-searing-skip" class="action-btn ghost-btn compact-btn">
+              Skip &amp; End Activation
+            </button>
+            <button type="button" id="act-searing-apply" class="action-btn danger-btn compact-btn">
+              🔥 Apply +1 Blood &amp; End Activation
+            </button>
+          </div>
+        </div>
+      `;
+    }
+
+    return "";
+  }
+
+  private renderActiveUnitBar(profile: UnitProfile): void {
+    const state = this.store.getState();
+    const ruleset = this.store.getRuleset();
+    const act = state.activeActivation;
+    const u = state.units[profile.id];
+    if (!act || !u) return;
+
+    const econ = evaluateActivationEconomy(state, ruleset, profile.id, {
+      isClimbPromptOpen: this.callbacks.isClimbPromptOpen(),
+    });
+    if (!econ) return;
+
+    const hooks = evaluateStartOfActivationHooks(state, ruleset, profile.id);
+    const forced = this.store.getForcedMoveConfig();
+
+    // 1. Start-of-Activation & Down Decision Strip
+    const stripParts: string[] = [];
+
+    if (act.downDecision === "pending") {
+      const rosterFaction = state.rosters[profile.side].faction;
+      const halfMove = computeStandardMoveAllowance(profile, true, false);
+      const halfDash = computeDashMoveAllowance(
+        profile,
+        ruleset,
+        true,
+        rosterFaction,
+        false
+      );
+      stripParts.push(`
+        <div class="act-down-prompt">
+          <span>⬇ <strong>STARTING DOWN:</strong></span>
+          <button type="button" id="act-stand-half" class="mini-btn primary-mini" title="Clears Down and halves Move (${halfMove}\"), Retreat, Dash (${halfDash}\"), and Charge total for this Activation">
+            Stand Up (½ Move: ${halfMove}")
+          </button>
+          <button type="button" id="act-stand-free" class="mini-btn" title="Clears Down without halving Move (Skill / Castigator / Effect)">
+            Free Stand Up
+          </button>
+          <button type="button" id="act-stay-down" class="mini-btn" title="Remain Down (0\" Move allowance, −1 DICE on Action rolls)">
+            Stay Down (0")
+          </button>
+        </div>
+      `);
+    }
+
+    if (act.dashFailedEndPending) {
+      stripParts.push(`
+        <div class="act-failed-risky-banner">
+          <strong>🛑 ACTIVATION ENDED — FAILED RISKY ROLL</strong>
+          <button type="button" id="act-commit-failed-end" class="mini-btn danger-mini">
+            ⏹ End Activation Now
+          </button>
+        </div>
+      `);
+    }
+
+    for (const hook of hooks) {
+      if (hook.kind === "warning") {
+        stripParts.push(
+          `<span class="act-hook-warn" title="${escapeHtml(
+            hook.detail
+          )}">${escapeHtml(hook.label)}: ${escapeHtml(hook.detail)}</span>`
+        );
+      } else if (hook.applied) {
+        stripParts.push(
+          `<span class="act-hook-done" title="${escapeHtml(
+            hook.detail
+          )}">✓ ${escapeHtml(hook.label)}</span>`
+        );
+      } else {
+        stripParts.push(
+          `<button type="button" class="act-hook-chip" data-apply-hook="${escapeHtml(
+            hook.key
+          )}" title="${escapeHtml(hook.detail)}">✦ ${escapeHtml(
+            hook.label
+          )}</button>`
+        );
+      }
+    }
+
+    if (econ.isRollForcedRisky) {
+      stripParts.push(
+        `<span class="act-risky-pill" title="All normal Success Rolls for this unit are RISKY (${escapeHtml(
+          econ.riskyReason ?? ""
+        )})">⚠ RISKY ROLLS (${escapeHtml(econ.riskyReason ?? "")})</span>`
+      );
+    }
+
+    if (act.fireteamPartnerId) {
+      const partner = this.store.findUnitProfile(act.fireteamPartnerId);
+      if (partner) {
+        stripParts.push(
+          `<button type="button" class="act-hook-chip fireteam-chip" id="act-select-partner" title="Fireteam simultaneous partner — Concentrated Attack active! Click to select partner">⚡ Fireteam [${escapeHtml(
+            partner.code
+          )}] • Concentrated Attack</button>`
+        );
+      }
+    }
+
+    if (
+      act.movementSlot === "retreat" &&
+      econ.engagedEnemies.length > 0
+    ) {
+      stripParts.push(
+        `<span class="act-hook-warn">⚔ Free Strike (1 Melee Weapon each from ${econ.engagedEnemies
+          .map((e) => `[${escapeHtml(e.code)}]`)
+          .join(", ")}) before moving — end &gt;1.0"!</span>`
+      );
+    }
+
+    const remMove = Math.max(
+      0,
+      Number((act.moveAllowanceInches - act.moveUsedInches).toFixed(1))
+    );
+    const remDash = Math.max(
+      0,
+      Number((act.dashAllowanceInches - act.dashUsedInches).toFixed(1))
+    );
+
+    const subPopoverHtml = this.renderSubPopoverHtml(profile);
+
+    const taediumBtnHtml = econ.taediumStatus.visible
+      ? `
+        <button
+          type="button"
+          id="act-btn-taedium"
+          class="act-btn act-sloth-btn ${
+            act.taediumRiskyPending ? "active" : ""
+          }"
+          ${!econ.taediumStatus.enabled ? "disabled" : ""}
+          title="${escapeHtml(
+            econ.taediumStatus.reason ??
+              "Taedium Operandi (Silk Bed of Sloth): Gain +2 Sin and convert next normal Success Roll into a RISKY Roll (cannot be used on Dash/Climb)"
+          )}"
+        >
+          ⚡ Taedium (+2 Sin)
+        </button>
+      `
+      : "";
+
+    this.rootEl.innerHTML = `
+      ${subPopoverHtml}
+      <div class="activation-bar active-bar side-${profile.side}">
+        ${
+          stripParts.length > 0
+            ? `<div class="act-hooks-strip">${stripParts.join("")}</div>`
+            : ""
+        }
+
+        <div class="act-main-row">
+          <div class="act-actor-tag">
+            <span class="act-code-badge side-${profile.side}">▶ ${escapeHtml(
+      profile.code
+    )}</span>
+            ${
+              act.stoodUpFromDown
+                ? `<span class="act-half-tag" title="Stood up from Down — Movement halved for entire Activation">½ MV</span>`
+                : ""
+            }
+          </div>
+
+          <div class="act-slot-group" role="group" aria-label="Movement Slot (Move, Charge, or Retreat)">
+            <button
+              type="button"
+              id="act-btn-move"
+              class="act-btn ${
+                act.activeDragMode === "move" ||
+                (act.movementSlot === "move" && act.activeDragMode !== "dash")
+                  ? "active"
+                  : ""
+              }"
+              ${!econ.moveStatus.enabled ? "disabled" : ""}
+              title="${escapeHtml(
+                econ.moveStatus.reason ??
+                  `Standard Move (${remMove}" remaining; cannot enter ≤1" of enemies)`
+              )}"
+            >
+              Move ${remMove}"
+            </button>
+
+            <button
+              type="button"
+              id="act-btn-charge"
+              class="act-btn ${
+                act.activeDragMode === "charge" ||
+                this.openPopover === "charge" ||
+                (act.movementSlot === "charge" && act.activeDragMode !== "dash")
+                  ? "active"
+                  : ""
+              }"
+              ${!econ.chargeStatus.enabled ? "disabled" : ""}
+              title="${escapeHtml(
+                econ.chargeStatus.reason ??
+                  `Declare Charge (${econ.chargeSpec.label})`
+              )}"
+            >
+              ⚔ Charge${
+                act.movementSlot === "charge" ? ` ${remMove}"` : ""
+              }
+            </button>
+
+            <button
+              type="button"
+              id="act-btn-retreat"
+              class="act-btn ${
+                act.activeDragMode === "retreat" ||
+                (act.movementSlot === "retreat" &&
+                  act.activeDragMode !== "dash")
+                  ? "active"
+                  : ""
+              }"
+              ${!econ.retreatStatus.enabled ? "disabled" : ""}
+              title="${escapeHtml(
+                econ.retreatStatus.reason ??
+                  'Retreat from ≤1" engagement (enemies get 1 Free Strike each; must end >1" away)'
+              )}"
+            >
+              ↩ Retreat
+            </button>
+          </div>
+
+          <button
+            type="button"
+            id="act-btn-dash"
+            class="act-btn ${
+              act.activeDragMode === "dash" || this.openPopover === "dash"
+                ? "active"
+                : act.dashPassed
+                ? "passed"
+                : ""
+            }"
+            ${!econ.dashStatus.enabled ? "disabled" : ""}
+            title="${escapeHtml(
+              econ.dashStatus.reason ??
+                (act.dashPassed
+                  ? `Dash Passed! Drag up to ${remDash}" remaining`
+                  : "Risky 7+ Action Roll — Failure ends Activation immediately!")
+            )}"
+          >
+            💨 Dash ${act.dashPassed ? `${remDash}"` : "(Risky)"}
+          </button>
+
+          <div class="act-sep"></div>
+
+          <button
+            type="button"
+            id="act-btn-shoot"
+            class="act-btn ${
+              this.openPopover === "shoot"
+                ? "active"
+                : act.shootUsed
+                ? "passed"
+                : ""
+            }"
+            ${!econ.shootStatus.enabled ? "disabled" : ""}
+            title="${escapeHtml(
+              econ.shootStatus.reason ?? "Log Ranged Attack (ASSAULT / HEAVY checks)"
+            )}"
+          >
+            🎯 Shoot${act.shootUsed ? " ✓" : ""}
+          </button>
+
+          <button
+            type="button"
+            id="act-btn-fight"
+            class="act-btn ${act.fightUsed ? "passed" : ""}"
+            ${!econ.fightStatus.enabled ? "disabled" : ""}
+            title="${escapeHtml(
+              econ.fightStatus.reason ?? 'Log Melee Fight Action (≤1" enemy)'
+            )}"
+          >
+            🗡 Fight${act.fightUsed ? " ✓" : ""}
+          </button>
+
+          <button
+            type="button"
+            id="act-btn-spell"
+            class="act-btn ${
+              this.openPopover === "spell"
+                ? "active"
+                : act.spellsCastIds.length > 0
+                ? "passed"
+                : ""
+            }"
+            ${!econ.castSpellStatus.enabled ? "disabled" : ""}
+            title="${escapeHtml(
+              econ.castSpellStatus.reason ??
+                "Cast Goetic Spell & spend Sin markers"
+            )}"
+          >
+            ✦ Spell${
+              act.spellsCastIds.length > 0
+                ? ` (${act.spellsCastIds.length})`
+                : ""
+            }
+          </button>
+
+          ${taediumBtnHtml}
+
+          <button
+            type="button"
+            id="act-btn-defer"
+            class="act-btn"
+            ${!econ.deferStatus.enabled ? "disabled" : ""}
+            title="${escapeHtml(
+              econ.deferStatus.reason ??
+                "Defer Activation (Entropy's Arrow) — moves unit to ⏳ Deferred slot"
+            )}"
+          >
+            ⏳ Defer
+          </button>
+
+          <div class="act-sep"></div>
+
+          <button
+            type="button"
+            id="act-forced-active-btn"
+            class="act-btn ${forced.active ? "act-forced-active" : ""}"
+            title="Forced Move (Push/Pull/Teleport without spending Move allowance)"
+          >
+            ⇄${forced.active ? ` ${forced.mode === "teleport" ? "TP" : "Push"}` : ""}
+          </button>
+
+          <button
+            type="button"
+            id="act-btn-override"
+            class="act-btn act-override-btn ${
+              act.refereeOverride ? "active" : ""
+            }"
+            title="Referee Override: Unlock all action lockouts &amp; movement caps for niche relics/scenarios"
+          >
+            ${act.refereeOverride ? "🔓 Override: ON" : "🔒 Override"}
+          </button>
+
+          <button
+            type="button"
+            id="act-btn-end"
+            class="act-btn act-end-cta"
+            title="Complete Activation, mark Activated, and pass initiative"
+          >
+            ⏹ End Activation
+          </button>
+        </div>
+      </div>
+    `;
+
+    this.bindActiveEvents(profile);
+  }
+
+  private bindActiveEvents(profile: UnitProfile): void {
+    const state = this.store.getState();
+    const ruleset = this.store.getRuleset();
+    const act = state.activeActivation;
+    if (!act) return;
+
+    const rosterFaction = state.rosters[profile.side].faction;
+
+    this.rootEl
+      .querySelectorAll<HTMLButtonElement>("[data-close-pop]")
+      .forEach((btn) =>
+        btn.addEventListener("click", () => {
+          this.openPopover = null;
+          this.store.clearCanvasPickMode();
+          this.render();
+        })
+      );
+
+    // Down Stand-Up decisions
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#act-stand-half")
+      ?.addEventListener("click", () => {
+        this.store.dismissUnpinnedLoS();
+        this.store.resolveActivationDownStand("stood_half", {
+          moveAllowanceInches: computeStandardMoveAllowance(
+            profile,
+            true,
+            false
+          ),
+          dashAllowanceInches: computeDashMoveAllowance(
+            profile,
+            ruleset,
+            true,
+            rosterFaction,
+            false
+          ),
+        });
+      });
+
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#act-stand-free")
+      ?.addEventListener("click", () => {
+        this.store.dismissUnpinnedLoS();
+        this.store.resolveActivationDownStand("stood_free", {
+          moveAllowanceInches: computeStandardMoveAllowance(
+            profile,
+            false,
+            false
+          ),
+          dashAllowanceInches: computeDashMoveAllowance(
+            profile,
+            ruleset,
+            false,
+            rosterFaction,
+            false
+          ),
+        });
+      });
+
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#act-stay-down")
+      ?.addEventListener("click", () => {
+        this.store.dismissUnpinnedLoS();
+        this.store.resolveActivationDownStand("stay_down", {
+          moveAllowanceInches: 0,
+          dashAllowanceInches: 0,
+        });
+      });
+
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#act-commit-failed-end")
+      ?.addEventListener("click", () =>
+        this.handleRequestEndActivation(profile.id)
+      );
+
+    // Start-of-activation 1-click hook chips
+    const hooks = evaluateStartOfActivationHooks(state, ruleset, profile.id);
+    this.rootEl
+      .querySelectorAll<HTMLButtonElement>("[data-apply-hook]")
+      .forEach((btn) => {
+        btn.addEventListener("click", () => {
+          this.store.dismissUnpinnedLoS();
+          const key = btn.dataset.applyHook;
+          const hook = hooks.find((h) => h.key === key);
+          if (!hook?.markerDelta) return;
+          const deltas: Record<string, number> = {
+            [hook.markerDelta.markerId]: hook.markerDelta.delta,
+          };
+          if (hook.markerDelta.alsoBlessing) {
+            deltas.blessing = hook.markerDelta.alsoBlessing;
+          }
+          this.store.applyActivationTrigger({
+            triggerKey: hook.key,
+            unitPatches: [
+              {
+                unitId: hook.markerDelta.unitId,
+                markerDeltas: deltas,
+              },
+            ],
+          });
+          this.callbacks.onToast(`Applied ${hook.label}.`, "info");
+        });
+      });
+
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#act-select-partner")
+      ?.addEventListener("click", () => {
+        if (act.fireteamPartnerId) {
+          this.store.selectEntity({ kind: "unit", id: act.fireteamPartnerId });
+          this.callbacks.onPanToUnit(act.fireteamPartnerId);
+        }
+      });
+
+    // Main Action Buttons
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#act-btn-move")
+      ?.addEventListener("click", () => {
+        this.store.dismissUnpinnedLoS();
+        this.openPopover = null;
+        this.store.setForcedMoveConfig({ active: false });
+        const moveAllow = computeStandardMoveAllowance(
+          profile,
+          act.stoodUpFromDown,
+          false
+        );
+        this.store.updateActiveActivation({
+          movementSlot: "move",
+          activeDragMode: "move",
+          moveAllowanceInches: moveAllow,
+        });
+      });
+
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#act-btn-charge")
+      ?.addEventListener("click", () => {
+        this.store.dismissUnpinnedLoS();
+        this.store.setForcedMoveConfig({ active: false });
+        if (
+          act.movementSlot === "charge" &&
+          act.activeDragMode !== "charge"
+        ) {
+          this.openPopover = null;
+          this.store.updateActiveActivation({ activeDragMode: "charge" });
+          return;
+        }
+        if (this.openPopover === "charge") {
+          this.closeSubPopover();
+        } else {
+          this.openChargePopover(profile.id);
+        }
+      });
+
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#act-btn-retreat")
+      ?.addEventListener("click", () => {
+        this.store.dismissUnpinnedLoS();
+        this.openPopover = null;
+        this.store.setForcedMoveConfig({ active: false });
+        const retreatAllow = computeStandardMoveAllowance(
+          profile,
+          act.stoodUpFromDown,
+          false
+        );
+        this.store.updateActiveActivation({
+          movementSlot: "retreat",
+          activeDragMode: "retreat",
+          moveAllowanceInches: retreatAllow,
+        });
+      });
+
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#act-btn-dash")
+      ?.addEventListener("click", () => {
+        this.store.dismissUnpinnedLoS();
+        this.store.setForcedMoveConfig({ active: false });
+        if (act.dashPassed) {
+          this.openPopover = null;
+          this.store.updateActiveActivation({
+            activeDragMode:
+              act.activeDragMode === "dash"
+                ? act.movementSlot ?? "idle"
+                : "dash",
+          });
+          return;
+        }
+        if (this.openPopover === "dash") {
+          this.closeSubPopover();
+        } else {
+          this.openDashPopover(profile.id);
+        }
+      });
+
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#act-btn-shoot")
+      ?.addEventListener("click", () => {
+        this.store.dismissUnpinnedLoS();
+        this.openPopover = this.openPopover === "shoot" ? null : "shoot";
+        this.render();
+      });
+
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#act-btn-fight")
+      ?.addEventListener("click", () => {
+        this.store.dismissUnpinnedLoS();
+        this.openPopover = null;
+        this.store.updateActiveActivation({
+          fightUsed: true,
+          taediumRiskyPending: false,
+        });
+        this.callbacks.onToast(
+          `Logged Fight Action for [${profile.code}].`,
+          "info"
+        );
+      });
+
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#act-btn-spell")
+      ?.addEventListener("click", () => {
+        this.store.dismissUnpinnedLoS();
+        if (this.openPopover === "spell") {
+          this.closeSubPopover();
+        } else {
+          this.openSpellPopover(profile.id);
+        }
+      });
+
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#act-btn-taedium")
+      ?.addEventListener("click", () => {
+        this.store.dismissUnpinnedLoS();
+        this.store.applyActivationTrigger({
+          triggerKey: "taedium_operandi",
+          unitPatches: [{ unitId: profile.id, markerDeltas: { sin: 2 } }],
+          activationPatch: { taediumRiskyPending: true },
+        });
+        this.callbacks.onToast(
+          `Taedium Operandi: +2 Sin on [${profile.code}] — next normal Success Roll is RISKY!`,
+          "info"
+        );
+      });
+
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#act-btn-defer")
+      ?.addEventListener("click", () => {
+        this.store.dismissUnpinnedLoS();
+        if (this.openPopover === "defer") {
+          this.closeSubPopover();
+        } else {
+          this.openDeferPopover(profile.id);
+        }
+      });
+
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#act-forced-active-btn")
+      ?.addEventListener("click", () => {
+        this.store.dismissUnpinnedLoS();
+        const cur = this.store.getForcedMoveConfig();
+        if (!cur.active) {
+          this.store.setForcedMoveConfig({ active: true, mode: "push_pull" });
+        } else if (cur.mode === "push_pull") {
+          this.store.setForcedMoveConfig({ active: true, mode: "teleport" });
+        } else {
+          this.store.setForcedMoveConfig({ active: false });
+        }
+      });
+
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#act-btn-override")
+      ?.addEventListener("click", () => {
+        this.store.updateActiveActivation({
+          refereeOverride: !act.refereeOverride,
+        });
+      });
+
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#act-btn-end")
+      ?.addEventListener("click", () =>
+        this.handleRequestEndActivation(profile.id)
+      );
+
+    // Sub-Popover Controls
+    this.bindPopoverEvents(profile);
+  }
+
+  private bindPopoverEvents(profile: UnitProfile): void {
+    const state = this.store.getState();
+    const ruleset = this.store.getRuleset();
+    const act = state.activeActivation;
+    if (!act || !this.openPopover) return;
+
+    const econ = evaluateActivationEconomy(state, ruleset, profile.id, {
+      isClimbPromptOpen: this.callbacks.isClimbPromptOpen(),
+    });
+    if (!econ) return;
+
+    // CHARGE POPOVER EVENTS
+    if (this.openPopover === "charge") {
+      this.rootEl
+        .querySelectorAll<HTMLInputElement>("[data-charge-tgt]")
+        .forEach((chk) => {
+          chk.addEventListener("change", () => {
+            const tid = chk.dataset.chargeTgt;
+            if (!tid) return;
+            if (chk.checked) this.selectedChargeTargetIds.add(tid);
+            else this.selectedChargeTargetIds.delete(tid);
+            this.render();
+          });
+        });
+
+      this.rootEl
+        .querySelector<HTMLButtonElement>("#act-charge-pick-board")
+        ?.addEventListener("click", () => {
+          const cur = this.store.getCanvasPickMode();
+          if (cur?.kind === "charge_target") {
+            this.store.clearCanvasPickMode();
+          } else {
+            this.store.setCanvasPickMode({
+              kind: "charge_target",
+              chargerId: profile.id,
+            });
+          }
+        });
+
+      this.rootEl
+        .querySelector<HTMLButtonElement>("#act-charge-commit-flat")
+        ?.addEventListener("click", () => {
+          const allowance = computeChargeMoveAllowance(
+            profile,
+            ruleset,
+            act.stoodUpFromDown,
+            null,
+            false
+          );
+          this.openPopover = null;
+          this.store.clearCanvasPickMode();
+          this.store.updateActiveActivation({
+            movementSlot: "charge",
+            activeDragMode: "charge",
+            chargeTargetIds: [...this.selectedChargeTargetIds],
+            chargeBonusRoll: 0,
+            moveAllowanceInches: allowance,
+          });
+          this.callbacks.onToast(
+            `Charge locked at ${allowance.toFixed(1)}" (${
+              econ.chargeSpec.label
+            }) — drag [${profile.code}] into melee!`,
+            "success"
+          );
+        });
+
+      this.rootEl
+        .querySelector<HTMLButtonElement>("#act-charge-roll")
+        ?.addEventListener("click", () => {
+          const rawD6 = Math.floor(Math.random() * 6) + 1;
+          const bonus =
+            econ.chargeSpec.dieSides === 3 ? Math.ceil(rawD6 / 2) : rawD6;
+          const allowance = computeChargeMoveAllowance(
+            profile,
+            ruleset,
+            act.stoodUpFromDown,
+            bonus,
+            false
+          );
+          this.openPopover = null;
+          this.store.clearCanvasPickMode();
+          this.store.updateActiveActivation({
+            movementSlot: "charge",
+            activeDragMode: "charge",
+            chargeTargetIds: [...this.selectedChargeTargetIds],
+            chargeBonusRoll: bonus,
+            moveAllowanceInches: allowance,
+          });
+          this.callbacks.onToast(
+            `Rolled +${bonus}" Charge Bonus → ${allowance.toFixed(
+              1
+            )}" total Charge allowance!`,
+            "success"
+          );
+        });
+    }
+
+    // DASH POPOVER EVENTS
+    if (this.openPopover === "dash") {
+      this.rootEl
+        .querySelector<HTMLButtonElement>("#act-dash-mod-dec")
+        ?.addEventListener("click", () => {
+          this.dashDiceMod = clampInt(
+            this.dashDiceMod - 1,
+            MIN_DICE_MOD,
+            MAX_DICE_MOD
+          );
+          this.render();
+        });
+
+      this.rootEl
+        .querySelector<HTMLButtonElement>("#act-dash-mod-inc")
+        ?.addEventListener("click", () => {
+          this.dashDiceMod = clampInt(
+            this.dashDiceMod + 1,
+            MIN_DICE_MOD,
+            MAX_DICE_MOD
+          );
+          this.render();
+        });
+
+      this.rootEl
+        .querySelector<HTMLSelectElement>("#act-acedia-carrier")
+        ?.addEventListener("change", (e) => {
+          this.dashAcediaCarrierId = (e.target as HTMLSelectElement).value;
+        });
+
+      this.rootEl
+        .querySelector<HTMLButtonElement>("#act-dash-acedia")
+        ?.addEventListener("click", () => {
+          if (!this.dashAcediaCarrierId) return;
+          const rosterFaction = state.rosters[profile.side].faction;
+          const dashAllow = computeDashMoveAllowance(
+            profile,
+            ruleset,
+            act.stoodUpFromDown,
+            rosterFaction,
+            false
+          );
+          this.openPopover = null;
+          this.store.castActivationSpell({
+            spellId: "up_goetic_sloth_charmofacedia",
+            deductions: [
+              {
+                unitId: this.dashAcediaCarrierId,
+                markerId: "sin",
+                amount: 1,
+              },
+            ],
+            activationPatch: {
+              dashAttempted: true,
+              dashPassed: true,
+              dashFailedEndPending: false,
+              dashAllowanceInches: dashAllow,
+              activeDragMode: "dash",
+            },
+          });
+          this.callbacks.onToast(
+            `Charm of Acedia (1 Sin): [${profile.code}] auto-passed Dash (${dashAllow.toFixed(
+              1
+            )}")!`,
+            "success"
+          );
+        });
+
+      this.rootEl
+        .querySelector<HTMLButtonElement>("#act-dash-roll")
+        ?.addEventListener("click", () => {
+          const entry = rollDicePool({
+            rulesetDice: ruleset.dice,
+            mode: "action",
+            diceMod: this.dashDiceMod,
+            turn: state.turn,
+            actorLabel: `[${profile.code}] ${profile.name} (Risky Dash)`,
+          });
+          this.dashLastRoll = entry;
+          this.store.recordRoll(entry);
+
+          const rosterFaction = state.rosters[profile.side].faction;
+          const dashAllow = computeDashMoveAllowance(
+            profile,
+            ruleset,
+            act.stoodUpFromDown,
+            rosterFaction,
+            false
+          );
+
+          if (entry.outcome === "FAIL") {
+            this.openPopover = null;
+            this.store.updateActiveActivation({
+              dashAttempted: true,
+              dashPassed: false,
+              dashFailedEndPending: true,
+              activeDragMode: "idle",
+            });
+            this.callbacks.onToast(
+              `[${profile.code}] FAILED Risky Dash (${entry.total}) — Activation Ended!`,
+              "error"
+            );
+          } else {
+            this.openPopover = null;
+            this.store.updateActiveActivation({
+              dashAttempted: true,
+              dashPassed: true,
+              dashFailedEndPending: false,
+              dashAllowanceInches: dashAllow,
+              activeDragMode: "dash",
+            });
+            this.callbacks.onToast(
+              `[${profile.code}] PASSED Dash (${entry.total}) — drag up to ${dashAllow.toFixed(
+                1
+              )}"!`,
+              "success"
+            );
+          }
+        });
+    }
+
+    // SHOOT POPOVER EVENTS
+    if (this.openPopover === "shoot") {
+      this.rootEl
+        .querySelectorAll<HTMLButtonElement>("[data-shoot-idx]")
+        .forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const idx = Number(btn.dataset.shootIdx ?? "-1");
+            const wpn = econ.rangedWeapons[idx];
+            if (!wpn || wpn.locked) return;
+            this.openPopover = null;
+            this.store.updateActiveActivation({
+              shootUsed: true,
+              shootWasAssault: wpn.isAssault,
+              shootWasHeavy: wpn.isHeavy,
+              taediumRiskyPending: false,
+            });
+            this.callbacks.onToast(
+              `Logged Shoot (${wpn.name}) for [${profile.code}].`,
+              "info"
+            );
+          });
+        });
+
+      this.rootEl
+        .querySelector<HTMLButtonElement>("#act-flag-risky-fail")
+        ?.addEventListener("click", () => {
+          this.openPopover = null;
+          this.store.updateActiveActivation({
+            shootUsed: true,
+            taediumRiskyPending: false,
+            dashFailedEndPending: true,
+          });
+        });
+    }
+
+    // CAST SPELL POPOVER EVENTS
+    if (this.openPopover === "spell") {
+      this.rootEl
+        .querySelector<HTMLSelectElement>("#act-spell-select")
+        ?.addEventListener("change", (e) => {
+          this.selectedSpellId = (e.target as HTMLSelectElement).value;
+          const match = econ.knownSpells.find(
+            (s) => s.id === this.selectedSpellId
+          );
+          if (match) this.spellSinCost = match.costHint;
+          this.render();
+        });
+
+      this.rootEl
+        .querySelector<HTMLSelectElement>("#act-spell-carrier")
+        ?.addEventListener("change", (e) => {
+          this.spellSinCarrierId = (e.target as HTMLSelectElement).value;
+          this.render();
+        });
+
+      this.rootEl
+        .querySelector<HTMLInputElement>("#act-spell-custom")
+        ?.addEventListener("input", (e) => {
+          this.customSpellName = (e.target as HTMLInputElement).value;
+        });
+
+      this.rootEl
+        .querySelector<HTMLButtonElement>("#act-spell-cost-dec")
+        ?.addEventListener("click", () => {
+          this.spellSinCost = Math.max(0, this.spellSinCost - 1);
+          this.render();
+        });
+
+      this.rootEl
+        .querySelector<HTMLButtonElement>("#act-spell-cost-inc")
+        ?.addEventListener("click", () => {
+          this.spellSinCost = Math.min(6, this.spellSinCost + 1);
+          this.render();
+        });
+
+      this.rootEl
+        .querySelector<HTMLButtonElement>("#act-spell-commit")
+        ?.addEventListener("click", () => {
+          const spellId =
+            this.selectedSpellId === "__custom__"
+              ? this.customSpellName.trim() || "custom_spell"
+              : this.selectedSpellId;
+          const deductions =
+            this.spellSinCost > 0 &&
+            this.spellSinCarrierId &&
+            this.spellSinCarrierId !== "__none__"
+              ? [
+                  {
+                    unitId: this.spellSinCarrierId,
+                    markerId: "sin",
+                    amount: this.spellSinCost,
+                  },
+                ]
+              : [];
+          this.openPopover = null;
+          this.store.castActivationSpell({
+            spellId,
+            deductions,
+          });
+          this.callbacks.onToast(
+            `Cast spell "${spellId}"${
+              deductions.length > 0 ? ` (−${this.spellSinCost} Sin)` : ""
+            }.`,
+            "success"
+          );
+        });
+    }
+
+    // DEFER POPOVER EVENTS
+    if (this.openPopover === "defer") {
+      this.rootEl
+        .querySelector<HTMLInputElement>("#act-defer-spend")
+        ?.addEventListener("change", (e) => {
+          this.deferSpendSin = (e.target as HTMLInputElement).checked;
+          this.render();
+        });
+
+      this.rootEl
+        .querySelector<HTMLSelectElement>("#act-defer-carrier")
+        ?.addEventListener("change", (e) => {
+          this.deferSinCarrierId = (e.target as HTMLSelectElement).value;
+        });
+
+      this.rootEl
+        .querySelector<HTMLButtonElement>("#act-defer-commit")
+        ?.addEventListener("click", () => {
+          this.openPopover = null;
+          const deduction =
+            this.deferSpendSin && this.deferSinCarrierId
+              ? {
+                  unitId: this.deferSinCarrierId,
+                  markerId: "sin",
+                  amount: 1,
+                }
+              : undefined;
+          this.store.deferActiveUnit({ deduction });
+          this.callbacks.onToast(
+            `Deferred [${profile.code}] to ⏳ Deferred slot (Ctrl+Z to undo).`,
+            "info"
+          );
+        });
+    }
+
+    // END SEARING FLAMES POPOVER EVENTS
+    if (this.openPopover === "end_searing") {
+      this.rootEl
+        .querySelectorAll<HTMLInputElement>("[data-searing-tgt]")
+        .forEach((chk) => {
+          chk.addEventListener("change", () => {
+            const tid = chk.dataset.searingTgt;
+            if (!tid) return;
+            if (chk.checked) this.searingCheckedEnemyIds.add(tid);
+            else this.searingCheckedEnemyIds.delete(tid);
+          });
+        });
+
+      this.rootEl
+        .querySelector<HTMLButtonElement>("#act-searing-skip")
+        ?.addEventListener("click", () => {
+          this.openPopover = null;
+          this.store.endUnitActivation({ unitId: profile.id });
+          this.callbacks.onToast(
+            `Ended activation for [${profile.code}].`,
+            "info"
+          );
+        });
+
+      this.rootEl
+        .querySelector<HTMLButtonElement>("#act-searing-apply")
+        ?.addEventListener("click", () => {
+          const ids = [...this.searingCheckedEnemyIds];
+          this.openPopover = null;
+          this.store.endUnitActivation({
+            unitId: profile.id,
+            enemyBloodUnitIds: ids,
+          });
+          this.callbacks.onToast(
+            `Searing Flames: applied +1 Blood to ${ids.length} enemy unit(s) & ended [${profile.code}] activation.`,
+            "success"
+          );
+        });
+    }
+  }
+
+  private render(): void {
+    const state = this.store.getState();
+    const ruleset = this.store.getRuleset();
+    const sel = this.store.getSelection();
+
+    if (!sel || sel.kind !== "unit") {
+      this.resetTransientForUnit(null);
+      this.rootEl.classList.add("hidden");
+      this.rootEl.innerHTML = "";
+      this.container.classList.remove("has-activation-bar");
+      return;
+    }
+
+    const profile = this.store.findUnitProfile(sel.id);
+    const u = state.units[sel.id];
+    if (!profile || !u || isUnitNonBlocking(u, ruleset.statusFlags)) {
+      this.resetTransientForUnit(null);
+      this.rootEl.classList.add("hidden");
+      this.rootEl.innerHTML = "";
+      this.container.classList.remove("has-activation-bar");
+      return;
+    }
+
+    if (this.lastSelectedUnitId !== profile.id) {
+      this.resetTransientForUnit(profile.id);
+    }
+
+    this.rootEl.classList.remove("hidden");
+    this.container.classList.add("has-activation-bar");
+
+    if (state.activeActivation?.unitId === profile.id) {
+      this.renderActiveUnitBar(profile);
+    } else {
+      this.renderIdleSelectedBar(profile);
+    }
+  }
+}

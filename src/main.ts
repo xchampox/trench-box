@@ -1,8 +1,14 @@
 import { BattlefieldCanvas } from "./engine/canvas";
 import { EngineStore } from "./engine/state";
-import { v1_0Ruleset } from "./rulesets/v1_0";
+import {
+  buildUnitSpatialOverlaySpec,
+  v1_0Ruleset,
+} from "./rulesets/v1_0";
 import "./style.css";
+import { ActivationBar } from "./ui/activationBar";
+import { ActivationRibbon } from "./ui/activationRibbon";
 import { AssistToast } from "./ui/assistToast";
+import { LoSHudCard } from "./ui/losHudCard";
 import { RightSidebar, type ToastTone } from "./ui/rightSidebar";
 import { SpawnerDrawer } from "./ui/spawnerDrawer";
 import { TopBar } from "./ui/topBar";
@@ -134,6 +140,8 @@ function bootstrap(): void {
     onToast: (msg, tone) => showToast(msg, tone),
   });
 
+  let activationBar: ActivationBar | null = null;
+
   const canvas = new BattlefieldCanvas(canvasStageEl, store, {
     onTelemetry: (telemetry) => {
       topBar?.updateTelemetry(telemetry);
@@ -144,6 +152,36 @@ function bootstrap(): void {
     onCompleteUnitDrag: (ev) => {
       assistToast.presentFromDrag(ev);
     },
+    getUnitOverlaySpec: (unitId) =>
+      buildUnitSpatialOverlaySpec(
+        store.getState(),
+        store.getRuleset(),
+        unitId,
+        store.getForcedMoveConfig()
+      ),
+    onPickChargeTarget: (chargerId, targetId) => {
+      activationBar?.handleBoardPickedChargeTarget(chargerId, targetId);
+    },
+  });
+
+  const panToUnit = (unitId: string): void => {
+    const u = store.getState().units[unitId];
+    if (u) {
+      canvas.panToWorld(u.x, u.y);
+    }
+  };
+
+  const activationRibbon = new ActivationRibbon(canvasStageEl, store, {
+    onPanToUnit: (unitId) => panToUnit(unitId),
+    onToast: (msg, tone) => showToast(msg, tone),
+  });
+
+  new LoSHudCard(canvasStageEl, store);
+
+  activationBar = new ActivationBar(canvasStageEl, store, {
+    onToast: (msg, tone) => showToast(msg, tone),
+    onPanToUnit: (unitId) => panToUnit(unitId),
+    isClimbPromptOpen: () => assistToast.isOpen(),
   });
 
   const openClearModal = (): void => {
@@ -364,10 +402,24 @@ function bootstrap(): void {
       return;
     }
 
-    // Escape mid-drag cancels active drag cleanly with zero Undo entry; next dismisses Assist toast
+    // Escape mid-drag cancels active drag cleanly with zero Undo entry; next dismisses popovers, Assist toast, and unpinned LoS
     if (e.key === "Escape") {
       if (canvas.cancelActiveDrag()) {
         e.preventDefault();
+        return;
+      }
+      if (store.getCanvasPickMode()) {
+        e.preventDefault();
+        store.clearCanvasPickMode();
+        return;
+      }
+      if (activationBar?.closeSubPopover()) {
+        e.preventDefault();
+        return;
+      }
+      if (activationRibbon.isMoraleOpen()) {
+        e.preventDefault();
+        activationRibbon.closeMoralePopover();
         return;
       }
       if (assistToast.isOpen()) {
@@ -376,6 +428,10 @@ function bootstrap(): void {
         return;
       }
       if (!isEditableElement(e.target)) {
+        if (store.dismissUnpinnedLoS()) {
+          e.preventDefault();
+          return;
+        }
         if (store.getSelection()) {
           store.selectEntity(null);
         } else if (store.getLoSPair()) {
@@ -440,6 +496,12 @@ function bootstrap(): void {
     if (e.key.toLowerCase() === "e") {
       e.preventDefault();
       canvas.rotateActiveOrHovered(e.shiftKey ? 45 : 15);
+      return;
+    }
+
+    if (!ctrlOrMeta && e.key.toLowerCase() === "t") {
+      e.preventDefault();
+      store.toggleShowThreatRings();
       return;
     }
 

@@ -39,8 +39,10 @@ import {
   resolveKeywordRefFromLabel,
   resolveRuleEntryDetails,
 } from "../rulesets/v1_0";
+import { formatLoSVerdictLabel } from "./losHudCard";
 
 export type ToastTone = "info" | "success" | "error";
+export type RightSidebarTab = "inspector" | "match" | "dice_los";
 
 export interface RightSidebarCallbacks {
   onToast: (message: string, tone?: ToastTone) => void;
@@ -68,6 +70,10 @@ export class RightSidebar {
   private store: EngineStore;
   private callbacks: RightSidebarCallbacks;
 
+  private activeTab: RightSidebarTab = "inspector";
+  private lastAutoSwitchedSelectionKey = "none";
+  private drawerScrollEl!: HTMLDivElement;
+
   // 1. Entity Inspector state
   private inspectorBodyEl!: HTMLDivElement;
   private inspectorBadgeEl!: HTMLSpanElement;
@@ -79,8 +85,13 @@ export class RightSidebar {
   private losStatusBadgeEl!: HTMLSpanElement;
   private losObserverSelect!: HTMLSelectElement;
   private losTargetSelect!: HTMLSelectElement;
+  private losPickBoardBtn!: HTMLButtonElement;
   private losSwapBtn!: HTMLButtonElement;
+  private losPinBtn!: HTMLButtonElement;
   private losClearBtn!: HTMLButtonElement;
+  private losSliceWrapEl!: HTMLDivElement;
+  private losSliceHeaderPinBtn!: HTMLButtonElement;
+  private losSliceCloseBtn!: HTMLButtonElement;
   private losMetricsEl!: HTMLDivElement;
   private losSliceRenderer!: LoSSliceRenderer;
   private pendingObserverId: string | null = null;
@@ -178,244 +189,286 @@ export class RightSidebar {
       .join("");
 
     this.root.innerHTML = `
-      <div class="drawer-header">
-        <h2>Tactical Inspector</h2>
-        <span class="drawer-sub">2.5D LoS • Match Tracker • Dice Tray</span>
+      <div class="drawer-header rs-tabbed-header">
+        <div class="rs-header-top">
+          <h2>Tactical Inspector</h2>
+        </div>
+        <div class="rs-tabs-bar" role="tablist" aria-label="Sidebar Views">
+          <button type="button" class="rs-tab-btn active" role="tab" aria-selected="true" data-rs-tab="inspector">
+            Inspector
+          </button>
+          <button type="button" class="rs-tab-btn" role="tab" aria-selected="false" data-rs-tab="match">
+            Match &amp; Saves
+          </button>
+          <button type="button" class="rs-tab-btn" role="tab" aria-selected="false" data-rs-tab="dice_los">
+            Dice &amp; LoS
+          </button>
+        </div>
       </div>
 
       <div class="drawer-scroll">
-        <!-- 1. ENTITY INSPECTOR -->
-        <section class="panel-card">
-          <div class="card-head-row">
-            <h3 class="card-title">1. Entity Inspector</h3>
-            <span id="rs-inspector-kind-badge" class="rs-kind-badge">BOARD</span>
-          </div>
-          <div id="rs-inspector-body" class="rs-inspector-body"></div>
-        </section>
-
-        <!-- 2. TWO-TOKEN RANGE & 2.5D LOS SLICE -->
-        <section class="panel-card">
-          <div class="card-head-row">
-            <h3 class="card-title">2. Range &amp; 2.5D LoS</h3>
-            <span id="rs-los-status-badge" class="los-badge los-idle">IDLE</span>
-          </div>
-
-          <div class="grid-2col">
-            <div>
-              <label class="field-label" for="rs-los-observer">Observer (A)</label>
-              <select id="rs-los-observer" class="field-input compact-select"></select>
+        <!-- TAB 1: INSPECTOR -->
+        <div id="rs-tab-inspector" class="rs-tab-pane">
+          <section class="panel-card">
+            <div class="card-head-row">
+              <h3 class="card-title">Entity Inspector</h3>
+              <span id="rs-inspector-kind-badge" class="rs-kind-badge">BOARD</span>
             </div>
-            <div>
-              <label class="field-label" for="rs-los-target">Measure / LoS Target (B)</label>
-              <select id="rs-los-target" class="field-input compact-select"></select>
-            </div>
-          </div>
+            <div id="rs-inspector-body" class="rs-inspector-body"></div>
+          </section>
+        </div>
 
-          <div class="btn-row">
-            <button type="button" id="rs-los-swap" class="action-btn secondary-btn compact-btn">
-              ⇄ Swap A ↔ B
-            </button>
-            <button type="button" id="rs-los-clear" class="action-btn ghost-btn compact-btn">
-              Clear
-            </button>
-          </div>
-
-          <div id="rs-los-metrics" class="los-metrics-bar hidden"></div>
-          <div id="rs-los-slice-mount" class="los-slice-frame"></div>
-          <div class="rs-micro-hint">Tip: Select Observer, then <kbd>Alt+Click</kbd> any unit on board.</div>
-        </section>
-
-        <!-- 3. MATCH TRACKER -->
-        <section class="panel-card">
-          <div class="card-head-row">
-            <h3 class="card-title">3. Match Tracker</h3>
-            <div class="stepper-inline">
-              <button type="button" id="rs-turn-prev" class="step-btn" title="Previous Turn">−</button>
-              <span id="rs-turn-label" class="turn-readout">Turn 1 / 6</span>
-              <button type="button" id="rs-turn-next" class="step-btn" title="Increment Turn">+</button>
-            </div>
-          </div>
-
-          <button type="button" id="rs-next-turn-clear" class="action-btn brass-btn compact-btn full-width">
-            ⏭ Next Turn &amp; Clear Activated
-          </button>
-
-          <div class="tracker-sides-grid">
-            <!-- SOUTH -->
-            <div class="tracker-side-box side-box-south">
-              <input type="text" id="rs-south-name" class="field-input compact-input side-name-south" maxlength="36" aria-label="South Force Name" />
-              <div id="rs-south-unit-count" class="side-roster-count">0 Active</div>
-              <div class="vp-row">
-                <span>VP</span>
-                <div class="stepper-inline">
-                  <button type="button" class="step-btn" data-vp-step="south:-1">−</button>
-                  <strong id="rs-south-vp">0</strong>
-                  <button type="button" class="step-btn" data-vp-step="south:1">+</button>
-                </div>
-              </div>
-              <div class="vp-row">
-                <span>Deeds</span>
-                <div class="stepper-inline">
-                  <button type="button" class="step-btn" data-deeds-step="south:-1">−</button>
-                  <strong id="rs-south-deeds">0</strong>
-                  <button type="button" class="step-btn" data-deeds-step="south:1">+</button>
-                </div>
-              </div>
-              <div id="rs-south-board-markers" class="side-board-markers"></div>
-            </div>
-
-            <!-- NORTH -->
-            <div class="tracker-side-box side-box-north">
-              <input type="text" id="rs-north-name" class="field-input compact-input side-name-north" maxlength="36" aria-label="North Force Name" />
-              <div id="rs-north-unit-count" class="side-roster-count">0 Active</div>
-              <div class="vp-row">
-                <span>VP</span>
-                <div class="stepper-inline">
-                  <button type="button" class="step-btn" data-vp-step="north:-1">−</button>
-                  <strong id="rs-north-vp">0</strong>
-                  <button type="button" class="step-btn" data-vp-step="north:1">+</button>
-                </div>
-              </div>
-              <div class="vp-row">
-                <span>Deeds</span>
-                <div class="stepper-inline">
-                  <button type="button" class="step-btn" data-deeds-step="north:-1">−</button>
-                  <strong id="rs-north-deeds">0</strong>
-                  <button type="button" class="step-btn" data-deeds-step="north:1">+</button>
-                </div>
-              </div>
-              <div id="rs-north-board-markers" class="side-board-markers"></div>
-            </div>
-          </div>
-
-          <details class="collapsible-sub">
-            <summary>Side Resource Pools</summary>
-            <div class="sub-body">
-              <div class="chip-wrap">${poolPresetBtns}</div>
-              <div class="btn-row">
-                <input type="text" id="rs-pool-key-input" class="field-input compact-input" maxlength="24" placeholder="Custom pool (e.g. Glory)" />
-                <button type="button" id="rs-pool-add-btn" class="action-btn secondary-btn compact-btn">+ Add</button>
-              </div>
-              <div id="rs-pools-list" class="pools-list"></div>
-            </div>
-          </details>
-
-          <div>
-            <label class="field-label" for="rs-match-note">Turn / Match Note</label>
-            <input type="text" id="rs-match-note" class="field-input compact-input" maxlength="240" placeholder="1-line tactical note..." />
-          </div>
-        </section>
-
-        <!-- 4. CHECKPOINTS, FILE I/O & CLIPBOARD BRIDGE -->
-        <section class="panel-card">
-          <h3 class="card-title">4. Save &amp; State Bridge</h3>
-
-          <div class="field-label">Named Checkpoints (Max 5 Slots)</div>
-          <div class="btn-row">
-            <input type="text" id="rs-ckpt-name" class="field-input compact-input" maxlength="36" placeholder="Checkpoint label..." />
-            <button type="button" id="rs-ckpt-save" class="action-btn primary-btn compact-btn">
-              Save (0/5)
-            </button>
-          </div>
-          <div id="rs-ckpt-list" class="ckpt-list"></div>
-
-          <div class="card-sep"></div>
-
-          <div class="field-label">Match File (.tc-match.json)</div>
-          <div class="grid-2col">
-            <button type="button" id="rs-export-file" class="action-btn secondary-btn compact-btn">
-              ⬇ Export File
-            </button>
-            <button type="button" id="rs-import-file-btn" class="action-btn secondary-btn compact-btn">
-              ⬆ Import File
-            </button>
-          </div>
-          <input type="file" id="rs-import-file-input" class="hidden" accept=".json,.tc-match.json,application/json" />
-
-          <div class="card-sep"></div>
-
-          <div class="field-label">Clipboard STATE Bridge</div>
-          <div class="grid-2col">
-            <button type="button" id="rs-copy-state" class="action-btn brass-btn compact-btn" title="Copy compact STATE JSON (x/y/z rounded to 2 decimals, rot integer degrees)">
-              📋 Copy STATE
-            </button>
-            <button type="button" id="rs-paste-state" class="action-btn secondary-btn compact-btn" title="Paste and validate STATE JSON (Undoable via Ctrl+Z)">
-              📥 Paste STATE
-            </button>
-          </div>
-        </section>
-
-        <!-- 5. RULESET-DRIVEN DICE & BLOODBATH TRAY (M1 PASS 3) -->
-        <section class="panel-card dice-tray-card">
-          <div class="card-head-row">
-            <h3 class="card-title">5. Dice &amp; Bloodbath Tray</h3>
-            <span id="rs-dice-actor-badge" class="rs-kind-badge dice-actor-badge" title="Active roll actor / pair">Table</span>
-          </div>
-
-          <div class="segmented-group full-seg dice-mode-tabs" role="tablist" aria-label="Dice Roll Mode">
-            <button type="button" class="seg-btn" data-dice-mode="action">Action 2D6</button>
-            <button type="button" class="seg-btn" data-dice-mode="injury">Injury 2D6</button>
-            <button type="button" class="seg-btn dice-tab-bloodbath" data-dice-mode="bloodbath">Bloodbath 3D6</button>
-          </div>
-          <div id="rs-dice-thresholds-hint" class="dice-thresholds-hint"></div>
-
-          <div class="dice-mod-section">
-            <div class="dice-control-head">
-              <span class="field-label no-margin">±DICE Pool (${MIN_DICE_MOD}..+${MAX_DICE_MOD})</span>
+        <!-- TAB 2: MATCH & SAVES -->
+        <div id="rs-tab-match" class="rs-tab-pane hidden">
+          <!-- MATCH TRACKER -->
+          <section class="panel-card">
+            <div class="card-head-row">
+              <h3 class="card-title">Match Tracker</h3>
               <div class="stepper-inline">
-                <button type="button" id="rs-dice-mod-dec" class="step-btn" title="Remove 1 Die (−1 DICE)">−</button>
-                <strong id="rs-dice-mod-val" class="dice-mod-readout">0 DICE</strong>
-                <button type="button" id="rs-dice-mod-inc" class="step-btn" title="Add 1 Die (+1 DICE)">+</button>
+                <button type="button" id="rs-turn-prev" class="step-btn" title="Previous Turn">−</button>
+                <span id="rs-turn-label" class="turn-readout">Turn 1 / 6</span>
+                <button type="button" id="rs-turn-next" class="step-btn" title="Increment Turn">+</button>
               </div>
             </div>
-            <div class="dice-quick-pills-row">${quickDicePillsHtml}</div>
-            <div id="rs-dice-pool-desc" class="dice-pool-desc"></div>
-          </div>
 
-          <div id="rs-dice-armour-block" class="dice-armour-block hidden">
-            <div class="dice-control-head">
-              <span class="field-label no-margin">Target Armour (Cap ${formatSignedInt(
-                ruleset.dice.armourCap
-              )})</span>
-            </div>
-            <div class="dice-armour-pills-row">${armourPillsHtml}</div>
-          </div>
-
-          <div class="dice-flat-row">
-            <div class="dice-flat-labels">
-              <span class="field-label no-margin">Flat Mod (${MIN_FLAT_MOD}..+${MAX_FLAT_MOD})</span>
-              <span class="rs-micro-hint">Weapon / ability bonus</span>
-            </div>
-            <div class="stepper-inline">
-              <button type="button" id="rs-flat-mod-dec" class="step-btn" title="Decrease Flat Modifier">−</button>
-              <strong id="rs-flat-mod-val" class="dice-flat-readout">0</strong>
-              <button type="button" id="rs-flat-mod-inc" class="step-btn" title="Increase Flat Modifier">+</button>
-            </div>
-          </div>
-
-          <div class="dice-action-row">
-            <button type="button" id="rs-dice-roll-btn" class="action-btn dice-roll-btn">
-              🎲 ROLL 2D6
+            <button type="button" id="rs-next-turn-clear" class="action-btn brass-btn compact-btn full-width">
+              ⏭ Next Turn &amp; Clear Activated / Deferred
             </button>
-            <button type="button" id="rs-dice-reset-btn" class="action-btn ghost-btn compact-btn" title="Reset ±DICE, Armour, and Flat modifiers to 0">
-              Reset Mods (0)
-            </button>
-          </div>
 
-          <div id="rs-dice-latest" class="dice-latest-banner"></div>
+            <div class="tracker-sides-grid">
+              <!-- SOUTH -->
+              <div class="tracker-side-box side-box-south">
+                <input type="text" id="rs-south-name" class="field-input compact-input side-name-south" maxlength="36" aria-label="South Force Name" />
+                <div id="rs-south-unit-count" class="side-roster-count">0 Active</div>
+                <div class="vp-row">
+                  <span>VP</span>
+                  <div class="stepper-inline">
+                    <button type="button" class="step-btn" data-vp-step="south:-1">−</button>
+                    <strong id="rs-south-vp">0</strong>
+                    <button type="button" class="step-btn" data-vp-step="south:1">+</button>
+                  </div>
+                </div>
+                <div class="vp-row">
+                  <span>Deeds</span>
+                  <div class="stepper-inline">
+                    <button type="button" class="step-btn" data-deeds-step="south:-1">−</button>
+                    <strong id="rs-south-deeds">0</strong>
+                    <button type="button" class="step-btn" data-deeds-step="south:1">+</button>
+                  </div>
+                </div>
+                <div id="rs-south-board-markers" class="side-board-markers"></div>
+              </div>
 
-          <div class="card-sep"></div>
+              <!-- NORTH -->
+              <div class="tracker-side-box side-box-north">
+                <input type="text" id="rs-north-name" class="field-input compact-input side-name-north" maxlength="36" aria-label="North Force Name" />
+                <div id="rs-north-unit-count" class="side-roster-count">0 Active</div>
+                <div class="vp-row">
+                  <span>VP</span>
+                  <div class="stepper-inline">
+                    <button type="button" class="step-btn" data-vp-step="north:-1">−</button>
+                    <strong id="rs-north-vp">0</strong>
+                    <button type="button" class="step-btn" data-vp-step="north:1">+</button>
+                  </div>
+                </div>
+                <div class="vp-row">
+                  <span>Deeds</span>
+                  <div class="stepper-inline">
+                    <button type="button" class="step-btn" data-deeds-step="north:-1">−</button>
+                    <strong id="rs-north-deeds">0</strong>
+                    <button type="button" class="step-btn" data-deeds-step="north:1">+</button>
+                  </div>
+                </div>
+                <div id="rs-north-board-markers" class="side-board-markers"></div>
+              </div>
+            </div>
 
-          <div class="dice-history-head">
-            <span id="rs-dice-history-count" class="field-label no-margin">Roll History (0/${MAX_ROLL_LOG_ENTRIES})</span>
-            <button type="button" id="rs-dice-clear-log" class="mini-btn danger-mini" title="Clear roll history (Undoable via Ctrl+Z)">
-              Clear
-            </button>
-          </div>
-          <div id="rs-dice-history-list" class="roll-history-list"></div>
-        </section>
+            <details class="collapsible-sub">
+              <summary>Side Resource Pools</summary>
+              <div class="sub-body">
+                <div class="chip-wrap">${poolPresetBtns}</div>
+                <div class="btn-row">
+                  <input type="text" id="rs-pool-key-input" class="field-input compact-input" maxlength="24" placeholder="Custom pool (e.g. Glory)" />
+                  <button type="button" id="rs-pool-add-btn" class="action-btn secondary-btn compact-btn">+ Add</button>
+                </div>
+                <div id="rs-pools-list" class="pools-list"></div>
+              </div>
+            </details>
+
+            <div>
+              <label class="field-label" for="rs-match-note">Turn / Match Note</label>
+              <input type="text" id="rs-match-note" class="field-input compact-input" maxlength="240" placeholder="1-line tactical note..." />
+            </div>
+          </section>
+
+          <!-- CHECKPOINTS, FILE I/O & CLIPBOARD BRIDGE -->
+          <section class="panel-card">
+            <h3 class="card-title">Save &amp; State Bridge</h3>
+
+            <div class="field-label">Named Checkpoints (Max 5 Slots)</div>
+            <div class="btn-row">
+              <input type="text" id="rs-ckpt-name" class="field-input compact-input" maxlength="36" placeholder="Checkpoint label..." />
+              <button type="button" id="rs-ckpt-save" class="action-btn primary-btn compact-btn">
+                Save (0/5)
+              </button>
+            </div>
+            <div id="rs-ckpt-list" class="ckpt-list"></div>
+
+            <div class="card-sep"></div>
+
+            <div class="field-label">Match File (.tc-match.json)</div>
+            <div class="grid-2col">
+              <button type="button" id="rs-export-file" class="action-btn secondary-btn compact-btn">
+                ⬇ Export File
+              </button>
+              <button type="button" id="rs-import-file-btn" class="action-btn secondary-btn compact-btn">
+                ⬆ Import File
+              </button>
+            </div>
+            <input type="file" id="rs-import-file-input" class="hidden" accept=".json,.tc-match.json,application/json" />
+
+            <div class="card-sep"></div>
+
+            <div class="field-label">Clipboard STATE Bridge</div>
+            <div class="grid-2col">
+              <button type="button" id="rs-copy-state" class="action-btn brass-btn compact-btn" title="Copy compact STATE JSON (x/y/z rounded to 2 decimals, rot integer degrees)">
+                📋 Copy STATE
+              </button>
+              <button type="button" id="rs-paste-state" class="action-btn secondary-btn compact-btn" title="Paste and validate STATE JSON (Undoable via Ctrl+Z)">
+                📥 Paste STATE
+              </button>
+            </div>
+          </section>
+        </div>
+
+        <!-- TAB 3: DICE & LOS -->
+        <div id="rs-tab-dice-los" class="rs-tab-pane hidden">
+          <!-- RULESET-DRIVEN DICE & BLOODBATH TRAY -->
+          <section class="panel-card dice-tray-card">
+            <div class="card-head-row">
+              <h3 class="card-title">Dice &amp; Bloodbath Tray</h3>
+              <span id="rs-dice-actor-badge" class="rs-kind-badge dice-actor-badge" title="Active roll actor / pair">Table</span>
+            </div>
+
+            <div class="segmented-group full-seg dice-mode-tabs" role="tablist" aria-label="Dice Roll Mode">
+              <button type="button" class="seg-btn" data-dice-mode="action">Action 2D6</button>
+              <button type="button" class="seg-btn" data-dice-mode="injury">Injury 2D6</button>
+              <button type="button" class="seg-btn dice-tab-bloodbath" data-dice-mode="bloodbath">Bloodbath 3D6</button>
+            </div>
+            <div id="rs-dice-thresholds-hint" class="dice-thresholds-hint"></div>
+
+            <div class="dice-mod-section">
+              <div class="dice-control-head">
+                <span class="field-label no-margin">±DICE Pool (${MIN_DICE_MOD}..+${MAX_DICE_MOD})</span>
+                <div class="stepper-inline">
+                  <button type="button" id="rs-dice-mod-dec" class="step-btn" title="Remove 1 Die (−1 DICE)">−</button>
+                  <strong id="rs-dice-mod-val" class="dice-mod-readout">0 DICE</strong>
+                  <button type="button" id="rs-dice-mod-inc" class="step-btn" title="Add 1 Die (+1 DICE)">+</button>
+                </div>
+              </div>
+              <div class="dice-quick-pills-row">${quickDicePillsHtml}</div>
+              <div id="rs-dice-pool-desc" class="dice-pool-desc"></div>
+            </div>
+
+            <div id="rs-dice-armour-block" class="dice-armour-block hidden">
+              <div class="dice-control-head">
+                <span class="field-label no-margin">Target Armour (Cap ${formatSignedInt(
+                  ruleset.dice.armourCap
+                )})</span>
+              </div>
+              <div class="dice-armour-pills-row">${armourPillsHtml}</div>
+            </div>
+
+            <div class="dice-flat-row">
+              <div class="dice-flat-labels">
+                <span class="field-label no-margin">Flat Mod (${MIN_FLAT_MOD}..+${MAX_FLAT_MOD})</span>
+                <span class="rs-micro-hint">Weapon / ability bonus</span>
+              </div>
+              <div class="stepper-inline">
+                <button type="button" id="rs-flat-mod-dec" class="step-btn" title="Decrease Flat Modifier">−</button>
+                <strong id="rs-flat-mod-val" class="dice-flat-readout">0</strong>
+                <button type="button" id="rs-flat-mod-inc" class="step-btn" title="Increase Flat Modifier">+</button>
+              </div>
+            </div>
+
+            <div class="dice-action-row">
+              <button type="button" id="rs-dice-roll-btn" class="action-btn dice-roll-btn">
+                🎲 ROLL 2D6
+              </button>
+              <button type="button" id="rs-dice-reset-btn" class="action-btn ghost-btn compact-btn" title="Reset ±DICE, Armour, and Flat modifiers to 0">
+                Reset Mods (0)
+              </button>
+            </div>
+
+            <div id="rs-dice-latest" class="dice-latest-banner"></div>
+
+            <div class="card-sep"></div>
+
+            <div class="dice-history-head">
+              <span id="rs-dice-history-count" class="field-label no-margin">Roll History (0/${MAX_ROLL_LOG_ENTRIES})</span>
+              <button type="button" id="rs-dice-clear-log" class="mini-btn danger-mini" title="Clear roll history (Undoable via Ctrl+Z)">
+                Clear
+              </button>
+            </div>
+            <div id="rs-dice-history-list" class="roll-history-list"></div>
+          </section>
+
+          <!-- TWO-TOKEN RANGE & 2.5D LOS PICKER -->
+          <section class="panel-card">
+            <div class="card-head-row">
+              <h3 class="card-title">Range &amp; 2.5D LoS</h3>
+              <span id="rs-los-status-badge" class="los-badge los-idle">IDLE</span>
+            </div>
+
+            <div class="grid-2col">
+              <div>
+                <label class="field-label" for="rs-los-observer">Observer (A)</label>
+                <select id="rs-los-observer" class="field-input compact-select"></select>
+              </div>
+              <div>
+                <label class="field-label" for="rs-los-target">Measure / LoS Target (B)</label>
+                <select id="rs-los-target" class="field-input compact-select"></select>
+              </div>
+            </div>
+
+            <div class="btn-row">
+              <button type="button" id="rs-los-pick-board" class="action-btn secondary-btn compact-btn" title="Click a target unit directly on the battlefield">
+                🎯 Pick
+              </button>
+              <button type="button" id="rs-los-swap" class="action-btn secondary-btn compact-btn">
+                ⇄ Swap
+              </button>
+              <button type="button" id="rs-los-pin" class="action-btn ghost-btn compact-btn los-pin-btn" title="Pin sightline so clicking/dragging does not auto-dismiss">
+                📌 Pin
+              </button>
+              <button type="button" id="rs-los-clear" class="action-btn ghost-btn compact-btn">
+                Clear
+              </button>
+            </div>
+
+            <div id="rs-los-slice-wrap" class="los-slice-wrap hidden">
+              <div class="los-slice-header">
+                <span class="los-slice-title">2.5D Side-Profile Slice</span>
+                <div class="los-slice-head-actions">
+                  <button type="button" id="rs-los-slice-pin" class="mini-btn los-pin-btn" title="Keep sightline live across board clicks &amp; drags">
+                    📌 Pin
+                  </button>
+                  <button type="button" id="rs-los-slice-close" class="mini-btn" title="Close Sightline (Esc)">
+                    ✕
+                  </button>
+                </div>
+              </div>
+              <div id="rs-los-metrics" class="los-metrics-bar"></div>
+              <div id="rs-los-slice-mount" class="los-slice-frame"></div>
+            </div>
+            <div class="rs-micro-hint">Tip: <kbd>Alt+Click</kbd> any unit on the board to pop up the floating 2.5D LoS HUD directly over the canvas.</div>
+          </section>
+        </div>
       </div>
     `;
+
+    this.drawerScrollEl =
+      this.root.querySelector<HTMLDivElement>(".drawer-scroll")!;
 
     // Query references
     this.inspectorBodyEl =
@@ -431,10 +484,22 @@ export class RightSidebar {
       this.root.querySelector<HTMLSelectElement>("#rs-los-observer")!;
     this.losTargetSelect =
       this.root.querySelector<HTMLSelectElement>("#rs-los-target")!;
+    this.losPickBoardBtn =
+      this.root.querySelector<HTMLButtonElement>("#rs-los-pick-board")!;
     this.losSwapBtn =
       this.root.querySelector<HTMLButtonElement>("#rs-los-swap")!;
+    this.losPinBtn =
+      this.root.querySelector<HTMLButtonElement>("#rs-los-pin")!;
     this.losClearBtn =
       this.root.querySelector<HTMLButtonElement>("#rs-los-clear")!;
+    this.losSliceWrapEl =
+      this.root.querySelector<HTMLDivElement>("#rs-los-slice-wrap")!;
+    this.losSliceHeaderPinBtn = this.root.querySelector<HTMLButtonElement>(
+      "#rs-los-slice-pin"
+    )!;
+    this.losSliceCloseBtn = this.root.querySelector<HTMLButtonElement>(
+      "#rs-los-slice-close"
+    )!;
     this.losMetricsEl =
       this.root.querySelector<HTMLDivElement>("#rs-los-metrics")!;
     const sliceMount = this.root.querySelector<HTMLDivElement>(
@@ -535,7 +600,53 @@ export class RightSidebar {
     this.bindStaticEvents();
   }
 
+  setActiveTab(tab: RightSidebarTab): void {
+    if (this.activeTab === tab) return;
+    this.activeTab = tab;
+    this.root
+      .querySelectorAll<HTMLButtonElement>("[data-rs-tab]")
+      .forEach((btn) => {
+        const isCurrent = btn.dataset.rsTab === tab;
+        btn.classList.toggle("active", isCurrent);
+        btn.setAttribute("aria-selected", isCurrent ? "true" : "false");
+      });
+
+    this.root
+      .querySelector<HTMLDivElement>("#rs-tab-inspector")
+      ?.classList.toggle("hidden", tab !== "inspector");
+    this.root
+      .querySelector<HTMLDivElement>("#rs-tab-match")
+      ?.classList.toggle("hidden", tab !== "match");
+    this.root
+      .querySelector<HTMLDivElement>("#rs-tab-dice-los")
+      ?.classList.toggle("hidden", tab !== "dice_los");
+
+    if (this.drawerScrollEl) {
+      this.drawerScrollEl.scrollTop = 0;
+    }
+
+    if (tab === "dice_los") {
+      this.syncLoSCard();
+    }
+  }
+
   private bindStaticEvents(): void {
+    // 1-Click Top Sidebar Tabs
+    this.root
+      .querySelectorAll<HTMLButtonElement>("[data-rs-tab]")
+      .forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const nextTab = btn.dataset.rsTab as RightSidebarTab;
+          if (
+            nextTab === "inspector" ||
+            nextTab === "match" ||
+            nextTab === "dice_los"
+          ) {
+            this.setActiveTab(nextTab);
+          }
+        });
+      });
+
     // LoS Pair controls
     this.losObserverSelect.addEventListener("change", () => {
       const obsId = this.losObserverSelect.value || null;
@@ -570,11 +681,40 @@ export class RightSidebar {
       this.store.setLoSPair({ observerId: obsId, targetId: tgtId });
     });
 
+    this.losPickBoardBtn.addEventListener("click", () => {
+      const obsId =
+        this.losObserverSelect.value ||
+        this.pendingObserverId ||
+        (this.store.getSelection()?.kind === "unit"
+          ? this.store.getSelection()!.id
+          : null);
+      if (!obsId) return;
+      const curMode = this.store.getCanvasPickMode();
+      if (curMode?.kind === "los_target") {
+        this.store.clearCanvasPickMode();
+      } else {
+        this.store.setCanvasPickMode({ kind: "los_target", observerId: obsId });
+      }
+    });
+
     this.losSwapBtn.addEventListener("click", () => {
       this.store.swapLoSPair();
     });
 
+    this.losPinBtn.addEventListener("click", () => {
+      this.store.toggleLoSPinned();
+    });
+
+    this.losSliceHeaderPinBtn.addEventListener("click", () => {
+      this.store.toggleLoSPinned();
+    });
+
     this.losClearBtn.addEventListener("click", () => {
+      this.pendingObserverId = null;
+      this.store.clearLoSPair();
+    });
+
+    this.losSliceCloseBtn.addEventListener("click", () => {
       this.pendingObserverId = null;
       this.store.clearLoSPair();
     });
@@ -806,6 +946,15 @@ export class RightSidebar {
    * ======================================================================== */
 
   private syncFromStore(): void {
+    const sel = this.store.getSelection();
+    const selKey = sel ? `${sel.kind}:${sel.id}` : "none";
+    if (selKey !== this.lastAutoSwitchedSelectionKey) {
+      this.lastAutoSwitchedSelectionKey = selKey;
+      if (sel !== null && this.activeTab !== "inspector") {
+        this.setActiveTab("inspector");
+      }
+    }
+
     this.syncEntityInspector();
     this.syncLoSCard();
     this.syncMatchTracker();
@@ -964,6 +1113,7 @@ export class RightSidebar {
   }
 
   private flashAndRevealDiceTray(): void {
+    this.setActiveTab("dice_los");
     this.diceTrayCardEl.classList.remove("prefill-flash");
     void this.diceTrayCardEl.offsetWidth;
     this.diceTrayCardEl.classList.add("prefill-flash");
@@ -2359,13 +2509,24 @@ export class RightSidebar {
       : "Pick Target (B)";
     this.losTargetSelect.disabled = !activeObsId || units.length < 2;
 
+    const isPickingLoS = this.store.getCanvasPickMode()?.kind === "los_target";
+    this.losPickBoardBtn.disabled = !activeObsId || units.length < 2;
+    this.losPickBoardBtn.textContent = isPickingLoS ? "🎯 Click..." : "🎯 Pick";
+    this.losPickBoardBtn.classList.toggle("brass-btn", isPickingLoS);
+
+    const pinned = this.store.getLoSPinned();
     this.losSwapBtn.disabled = !pair;
+    this.losPinBtn.disabled = !pair && !pinned;
+    this.losPinBtn.classList.toggle("active", pinned);
+    this.losPinBtn.textContent = pinned ? "📌 Pinned" : "📌 Pin";
+    this.losSliceHeaderPinBtn.classList.toggle("active", pinned);
+    this.losSliceHeaderPinBtn.textContent = pinned ? "📌 Pinned" : "📌 Pin";
     this.losClearBtn.disabled = !pair;
 
     if (!pair) {
       this.losStatusBadgeEl.className = "los-badge los-idle";
       this.losStatusBadgeEl.textContent = "IDLE";
-      this.losMetricsEl.classList.add("hidden");
+      this.losSliceWrapEl.classList.add("hidden");
       this.losSliceRenderer.render(null);
       return;
     }
@@ -2378,10 +2539,12 @@ export class RightSidebar {
     if (!obsProfile || !obsState || !tgtProfile || !tgtState) {
       this.losStatusBadgeEl.className = "los-badge los-idle";
       this.losStatusBadgeEl.textContent = "IDLE";
-      this.losMetricsEl.classList.add("hidden");
+      this.losSliceWrapEl.classList.add("hidden");
       this.losSliceRenderer.render(null);
       return;
     }
+
+    this.losSliceWrapEl.classList.remove("hidden");
 
     const los = computeLoS25D({
       observerProfile: obsProfile,
@@ -2399,7 +2562,7 @@ export class RightSidebar {
         ? "los-partial"
         : "los-blocked";
     this.losStatusBadgeEl.className = `los-badge ${statusClass}`;
-    this.losStatusBadgeEl.textContent = los.status;
+    this.losStatusBadgeEl.textContent = formatLoSVerdictLabel(los.status);
 
     this.losMetricsEl.classList.remove("hidden");
     this.losMetricsEl.innerHTML = `
@@ -2821,7 +2984,23 @@ export class RightSidebar {
       });
 
     if (this.diceMode === "action") {
-      this.diceThresholdsHintEl.textContent = `Target ${diceCfg.successTarget}+ Success • ${diceCfg.critTarget}+ Critical`;
+      const sel = this.store.getSelection();
+      const selProfile =
+        sel?.kind === "unit" ? this.store.findUnitProfile(sel.id) : undefined;
+      const sideShaken = Boolean(
+        selProfile && state.sideState?.[selProfile.side]?.shaken
+      );
+      const taediumRisky = Boolean(
+        selProfile &&
+          state.activeActivation?.unitId === selProfile.id &&
+          state.activeActivation.taediumRiskyPending
+      );
+      const riskySuffix = taediumRisky
+        ? " • ⚡ RISKY (Taedium Operandi)"
+        : sideShaken
+        ? " • ⚠ RISKY (Warband Shaken)"
+        : "";
+      this.diceThresholdsHintEl.textContent = `Target ${diceCfg.successTarget}+ Success • ${diceCfg.critTarget}+ Critical${riskySuffix}`;
     } else {
       const b = diceCfg.injuryBrackets;
       this.diceThresholdsHintEl.textContent = `≤${b.noEffectMax} No Effect • ${

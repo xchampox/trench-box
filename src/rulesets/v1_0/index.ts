@@ -236,8 +236,16 @@ export const v1_0Ruleset: RulesetConstants = {
     fallMinDropInches: rawConstants.movement.fallMinDropInches,
     fallBonusDicePerInches: rawConstants.movement.fallBonusDicePerInches,
     maxChargeInches: rawConstants.movement.maxChargeInches,
+    difficultTerrainMultiplier:
+      rawConstants.movement.difficultTerrainMultiplier ?? 2.0,
+    difficultTag: rawConstants.movement.difficultTag ?? "difficult",
+    slowDashMoveInches: rawConstants.movement.slowDashMoveInches ?? 3.0,
     slopeTags: [...rawConstants.movement.slopeTags],
     trenchTag: rawConstants.movement.trenchTag,
+  },
+  morale: {
+    casualtyThresholdRatio:
+      rawConstants.morale?.casualtyThresholdRatio ?? 0.5,
   },
   catalog: v1_0Catalog,
 };
@@ -927,3 +935,5 @@ export function extractInitialKeywordMarkers(
   }
   return out;
 }
+
+export * from "./activationRules";

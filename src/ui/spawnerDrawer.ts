@@ -370,7 +370,8 @@ export class SpawnerDrawer {
 
           <ul class="shortcut-list">
             <li><kbd>Drag</kbd> Move token (<kbd>Shift</kbd> = Free bypass)</li>
-            <li><kbd>Alt+Click</kbd> Set 2.5D LoS Target token</li>
+            <li><kbd>Alt+Click</kbd> Set 2.5D LoS Target (<kbd>📌</kbd> to pin)</li>
+            <li><kbd>T</kbd> Toggle Enemy Melee Threat &amp; 1" Screens</li>
             <li><kbd>Right-Click</kbd> (mid-drag) Add corner waypoint</li>
             <li><kbd>Backspace</kbd> Undo WP • <kbd>Esc</kbd> Cancel drag</li>
             <li><kbd>Q</kbd> / <kbd>E</kbd> Rotate 15° (<kbd>Shift</kbd> = 45°)</li>

@@ -538,14 +538,17 @@ const FLUSH_CONTACT_MARGIN_IN = 1.5e-3;
 
 /**
  * Computes the exact Minimum Translation Vector (MTV) `{ x, y }` to push `moving`
- * out of `blocker` into flush `0.00"` base contact, or `null` if they do not overlap.
+ * out of `blocker` (optionally inflated by `extraBufferInches` via Minkowski disk sum)
+ * into flush contact, or `null` if they do not violate the required separation.
  * Works across round-round, round-oval, and rotated oval-oval bases.
  */
 export function computeBaseOverlapMTV(
   moving: { center: Point2D; rot: number; base: BaseShape },
   blocker: { center: Point2D; rot: number; base: BaseShape },
-  approachFrom?: Point2D
+  approachFrom?: Point2D,
+  extraBufferInches = 0
 ): Point2D | null {
+  const extra = Math.max(0, extraBufferInches);
   const dx = moving.center.x - blocker.center.x;
   const dy = moving.center.y - blocker.center.y;
   const centerDist = Math.hypot(dx, dy);
@@ -564,7 +567,9 @@ export function computeBaseOverlapMTV(
 
   if (moving.base.kind === "round" && blocker.base.kind === "round") {
     const minDist =
-      mmToInches(moving.base.mm) / 2 + mmToInches(blocker.base.mm) / 2;
+      mmToInches(moving.base.mm) / 2 +
+      mmToInches(blocker.base.mm) / 2 +
+      extra;
     if (centerDist >= minDist - 1e-5) {
       return null;
     }
@@ -584,7 +589,7 @@ export function computeBaseOverlapMTV(
   }
 
   // Degenerate dead-center drop for oval/round pairs: slide back along approach ray `u`
-  // to exact ray-tangent distance t* = min_{u·n > 0} (hA(n) + hB(n)) / (u·n).
+  // to exact ray-tangent distance t* = min_{u·n > 0} (hA(n) + hB(n) + extra) / (u·n).
   if (centerDist < 1e-4) {
     const u = resolveFallbackApproachUnit();
     const dirs = 96;
@@ -598,7 +603,8 @@ export function computeBaseOverlapMTV(
       if (dot <= 1e-3) continue;
       const sup =
         baseSupportRadiusInWorldDir(moving.rot, moving.base, n) +
-        baseSupportRadiusInWorldDir(blocker.rot, blocker.base, n);
+        baseSupportRadiusInWorldDir(blocker.rot, blocker.base, n) +
+        extra;
       const t = sup / dot;
       if (t < minT) {
         minT = t;
@@ -615,7 +621,8 @@ export function computeBaseOverlapMTV(
         if (dot <= 1e-3) continue;
         const sup =
           baseSupportRadiusInWorldDir(moving.rot, moving.base, n) +
-          baseSupportRadiusInWorldDir(blocker.rot, blocker.base, n);
+          baseSupportRadiusInWorldDir(blocker.rot, blocker.base, n) +
+          extra;
         const t = sup / dot;
         if (t < minT) {
           minT = t;
@@ -631,8 +638,8 @@ export function computeBaseOverlapMTV(
     };
   }
 
-  // General case (|d| >= 1e-4): evaluate signed separation sep(n) = (d · n) - (hA(n) + hB(n))
-  // over all unit normals n on [0, 2*pi). If max_n sep(n) >= 0, bases do NOT overlap.
+  // General case (|d| >= 1e-4): evaluate signed separation sep(n) = (d · n) - (hA(n) + hB(n) + extra)
+  // over all unit normals n on [0, 2*pi). If max_n sep(n) >= 0, bases do NOT violate separation.
   // Otherwise n* = argmax_n sep(n) is the exact Minimum Translation Vector normal!
   const dirs = 96;
   let maxSep = Number.NEGATIVE_INFINITY;
@@ -642,7 +649,8 @@ export function computeBaseOverlapMTV(
     const n = { x: Math.cos(phi), y: Math.sin(phi) };
     const sup =
       baseSupportRadiusInWorldDir(moving.rot, moving.base, n) +
-      baseSupportRadiusInWorldDir(blocker.rot, blocker.base, n);
+      baseSupportRadiusInWorldDir(blocker.rot, blocker.base, n) +
+      extra;
     return dx * n.x + dy * n.y - sup;
   };
 
@@ -681,6 +689,12 @@ export function computeBaseOverlapMTV(
   };
 }
 
+export interface EnemyEngagementBufferSpec {
+  opposingSide: Side;
+  bufferInches: number;
+  exemptUnitIds?: readonly string[];
+}
+
 export interface ResolveNonOverlappingInput {
   candidate: Point2D;
   rot: number;
@@ -690,22 +704,70 @@ export interface ResolveNonOverlappingInput {
   blockers: readonly UnitFootprint3D[];
   board?: BoardConfig;
   approachFrom?: Point2D;
+  enemyEngagementBuffer?: EnemyEngagementBufferSpec;
 }
 
 /**
  * Resolves overlap at a candidate landing spot (or after Q/E oval rotation or spawn)
- * across all active blockers whose vertical `[z, z + effHeight]` span overlaps `[zEnd, zEnd + effHeight]`,
- * snapping flush into exact `0.00"` base contact via multi-body relaxation.
+ * across all active blockers whose vertical `[z, z + effHeight]` span overlaps `[zEnd, zEnd + effHeight]`
+ * (plus any optional 3D `enemyEngagementBuffer` around non-exempt opposing units),
+ * snapping flush into exact `0.00"` contact (or `> bufferInches` separation) via multi-body relaxation.
  */
 export function resolveNonOverlappingPosition(
   input: ResolveNonOverlappingInput
 ): Point2D {
-  const { candidate, rot, base, zEnd, effHeight, blockers, board, approachFrom } =
-    input;
+  const {
+    candidate,
+    rot,
+    base,
+    zEnd,
+    effHeight,
+    blockers,
+    board,
+    approachFrom,
+    enemyEngagementBuffer,
+  } = input;
 
-  const activeBlockers = blockers.filter((b) =>
-    areVerticalSpansOverlapping(zEnd, effHeight, b.z, b.effHeight)
-  );
+  const exemptIds = enemyEngagementBuffer?.exemptUnitIds
+    ? new Set(enemyEngagementBuffer.exemptUnitIds)
+    : null;
+
+  const blockerConstraints: {
+    blocker: UnitFootprint3D;
+    extraHorizBuffer: number;
+  }[] = [];
+
+  for (const b of blockers) {
+    let extraHorizBuffer = 0;
+    if (
+      enemyEngagementBuffer &&
+      enemyEngagementBuffer.bufferInches > 0 &&
+      b.side === enemyEngagementBuffer.opposingSide &&
+      (!exemptIds || !exemptIds.has(b.id))
+    ) {
+      const dz = Math.abs(zEnd - b.z);
+      if (dz < enemyEngagementBuffer.bufferInches) {
+        extraHorizBuffer = Math.sqrt(
+          Math.max(
+            0,
+            enemyEngagementBuffer.bufferInches *
+              enemyEngagementBuffer.bufferInches -
+              dz * dz
+          )
+        );
+      }
+    }
+
+    const overlapsVertically = areVerticalSpansOverlapping(
+      zEnd,
+      effHeight,
+      b.z,
+      b.effHeight
+    );
+    if (overlapsVertically || extraHorizBuffer > 0) {
+      blockerConstraints.push({ blocker: b, extraHorizBuffer });
+    }
+  }
 
   const halfExtX = baseSupportRadiusInWorldDir(rot, base, { x: 1, y: 0 });
   const halfExtY = baseSupportRadiusInWorldDir(rot, base, { x: 0, y: 1 });
@@ -722,19 +784,23 @@ export function resolveNonOverlappingPosition(
     };
   };
 
-  if (activeBlockers.length === 0) {
+  if (blockerConstraints.length === 0) {
     return clampBoard(candidate);
   }
 
-  const relaxFrom = (seed: Point2D, maxIters: number): { pos: Point2D; clear: boolean } => {
+  const relaxFrom = (
+    seed: Point2D,
+    maxIters: number
+  ): { pos: Point2D; clear: boolean } => {
     let pos = clampBoard(seed);
     for (let iter = 0; iter < maxIters; iter++) {
       let moved = false;
-      for (const blocker of activeBlockers) {
+      for (const { blocker, extraHorizBuffer } of blockerConstraints) {
         const mtv = computeBaseOverlapMTV(
           { center: pos, rot, base },
           blocker,
-          iter === 0 ? approachFrom : undefined
+          iter === 0 ? approachFrom : undefined,
+          extraHorizBuffer
         );
         if (mtv) {
           pos = { x: pos.x + mtv.x, y: pos.y + mtv.y };
@@ -747,10 +813,16 @@ export function resolveNonOverlappingPosition(
       }
     }
 
-    const stillOverlapping = activeBlockers.some((b) =>
-      areBasesOverlapping2D({ center: pos, rot, base }, b, 1e-4)
+    const stillViolating = blockerConstraints.some(
+      ({ blocker, extraHorizBuffer }) =>
+        computeBaseOverlapMTV(
+          { center: pos, rot, base },
+          blocker,
+          undefined,
+          extraHorizBuffer
+        ) !== null
     );
-    return { pos, clear: !stillOverlapping };
+    return { pos, clear: !stillViolating };
   };
 
   const primary = relaxFrom(candidate, 28);
@@ -1008,12 +1080,15 @@ export interface EvaluateMovePath3DInput {
   effHeight: number;
   maxMove: number;
   fly: boolean;
+  ignoreDifficultTerrain?: boolean;
+  ignoreClimbAndFall?: boolean;
   autoSnapZ: boolean;
   clampToMove: boolean;
   terrain: TerrainPiece[];
   movementRules: MovementRulesConfig;
   blockers?: readonly UnitFootprint3D[];
   board?: BoardConfig;
+  enemyEngagementBuffer?: EnemyEngagementBufferSpec;
 }
 
 export interface EvaluatedMovePath3D {
@@ -1035,6 +1110,8 @@ export interface EvaluatedMovePath3D {
   previewClimbEvents: ClimbEvent[];
   previewFallEvents: FallEvent[];
   traversedHazardTags: string[];
+  traversedDifficultPenalty: boolean;
+  clampedByEngagementBuffer: boolean;
 }
 
 interface PolylineTerrainInterval {
@@ -1287,12 +1364,15 @@ export function evaluateMovePath3D(
     effHeight,
     maxMove,
     fly,
+    ignoreDifficultTerrain = false,
+    ignoreClimbAndFall = false,
     autoSnapZ,
     clampToMove,
     terrain,
     movementRules,
     blockers,
     board,
+    enemyEngagementBuffer,
   } = input;
 
   if (rawPoints.length === 0) {
@@ -1315,6 +1395,8 @@ export function evaluateMovePath3D(
       previewClimbEvents: [],
       previewFallEvents: [],
       traversedHazardTags: [],
+      traversedDifficultPenalty: false,
+      clampedByEngagementBuffer: false,
     };
   }
 
@@ -1323,11 +1405,17 @@ export function evaluateMovePath3D(
   const horizLength = totalPolylineLength(rawPoints);
   const cap = Math.max(0, maxMove);
 
-  const resolveLanding = (pt: Point2D, zVal: number): Point2D => {
+  const resolveLanding = (
+    pt: Point2D,
+    zVal: number
+  ): { pos: Point2D; pushedByBuffer: boolean } => {
     if (!blockers || blockers.length === 0) {
-      return { x: roundCoord(pt.x), y: roundCoord(pt.y) };
+      return {
+        pos: { x: roundCoord(pt.x), y: roundCoord(pt.y) },
+        pushedByBuffer: false,
+      };
     }
-    const resolved = resolveNonOverlappingPosition({
+    const resolvedWithBuffer = resolveNonOverlappingPosition({
       candidate: pt,
       rot,
       base,
@@ -1336,8 +1424,30 @@ export function evaluateMovePath3D(
       blockers,
       board,
       approachFrom: startPos,
+      enemyEngagementBuffer,
     });
-    return { x: roundCoord(resolved.x), y: roundCoord(resolved.y) };
+    let pushedByBuffer = false;
+    if (enemyEngagementBuffer) {
+      const resolvedNoBuffer = resolveNonOverlappingPosition({
+        candidate: pt,
+        rot,
+        base,
+        zEnd: zVal,
+        effHeight,
+        blockers,
+        board,
+        approachFrom: startPos,
+      });
+      pushedByBuffer =
+        distance2D(resolvedWithBuffer, resolvedNoBuffer) > 5e-3;
+    }
+    return {
+      pos: {
+        x: roundCoord(resolvedWithBuffer.x),
+        y: roundCoord(resolvedWithBuffer.y),
+      },
+      pushedByBuffer,
+    };
   };
 
   // 1. Auto-Z OFF: pure horizontal 2D movement at fixed startZ (zero climb/fall)
@@ -1345,7 +1455,7 @@ export function evaluateMovePath3D(
     const polyClamp = pointAtDistanceAlongPolyline(rawPoints, cap);
     const activelyClamped = clampToMove && polyClamp.isClamped;
     const rawTarget = activelyClamped ? polyClamp.point : desiredPos;
-    const landingPos = resolveLanding(rawTarget, startZ);
+    const { pos: landingPos, pushedByBuffer } = resolveLanding(rawTarget, startZ);
     return {
       landingPos,
       landingZ: startZ,
@@ -1367,19 +1477,58 @@ export function evaluateMovePath3D(
       previewClimbEvents: [],
       previewFallEvents: [],
       traversedHazardTags: [],
+      traversedDifficultPenalty: false,
+      clampedByEngagementBuffer: pushedByBuffer,
     };
   }
 
   const intervals = slicePolylineByTerrain(rawPoints, terrain);
   const desiredEndZ = getTerrainFloorAtPoint(desiredPos, terrain);
 
-  // 2. FLYING (`fly === true`): true 3D diagonal hypotenuse distance, zero climb/fall
+  // 1.5. TELEPORT / FORCED IGNORE CLIMB & DIFFICULT (`ignoreClimbAndFall === true`)
+  if (ignoreClimbAndFall) {
+    const polyClamp = pointAtDistanceAlongPolyline(rawPoints, cap);
+    const activelyClamped = clampToMove && polyClamp.isClamped;
+    const rawTarget = activelyClamped ? polyClamp.point : desiredPos;
+    const rawZ = getTerrainFloorAtPoint(rawTarget, terrain);
+    const { pos: landingPos, pushedByBuffer } = resolveLanding(rawTarget, rawZ);
+    const landingZ = getTerrainFloorAtPoint(landingPos, terrain);
+    return {
+      landingPos,
+      landingZ,
+      desiredEndZ,
+      horizLength,
+      effectiveMoveDist: horizLength,
+      clampedEffectiveDist: activelyClamped ? polyClamp.clampedLength : horizLength,
+      totalClimbCost: 0,
+      isClamped: activelyClamped,
+      clampedAtWallBase: false,
+      shortClimbHeight: null,
+      overshoot: activelyClamped ? polyClamp.overshoot : 0,
+      clampedPath: activelyClamped
+        ? polyClamp.clampedPath
+        : rawPoints.map((p) => ({ x: p.x, y: p.y })),
+      overshootPath: activelyClamped ? polyClamp.overshootPath : [],
+      climbEvents: [],
+      fallEvents: [],
+      previewClimbEvents: [],
+      previewFallEvents: [],
+      traversedHazardTags: [],
+      traversedDifficultPenalty: false,
+      clampedByEngagementBuffer: pushedByBuffer,
+    };
+  }
+
+  // 2. FLYING (`fly === true`): true 3D diagonal hypotenuse distance, zero climb/fall/difficult penalty
   if (fly) {
     const effectiveMoveDist = Math.hypot(horizLength, desiredEndZ - startZ);
     const activelyClamped = clampToMove && effectiveMoveDist > cap + 1e-6;
 
     if (!activelyClamped) {
-      const landingPos = resolveLanding(desiredPos, desiredEndZ);
+      const { pos: landingPos, pushedByBuffer } = resolveLanding(
+        desiredPos,
+        desiredEndZ
+      );
       const landingZ = getTerrainFloorAtPoint(landingPos, terrain);
       return {
         landingPos,
@@ -1403,6 +1552,8 @@ export function evaluateMovePath3D(
         previewClimbEvents: [],
         previewFallEvents: [],
         traversedHazardTags: [],
+        traversedDifficultPenalty: false,
+        clampedByEngagementBuffer: pushedByBuffer,
       };
     }
 
@@ -1424,7 +1575,10 @@ export function evaluateMovePath3D(
     }
 
     const split = pointAtDistanceAlongPolyline(rawPoints, bestS);
-    const landingPos = resolveLanding(split.point, bestZ);
+    const { pos: landingPos, pushedByBuffer } = resolveLanding(
+      split.point,
+      bestZ
+    );
     const landingZ = getTerrainFloorAtPoint(landingPos, terrain);
     const clampedEff = Math.min(cap, Math.hypot(bestS, landingZ - startZ));
 
@@ -1447,14 +1601,19 @@ export function evaluateMovePath3D(
       previewClimbEvents: [],
       previewFallEvents: [],
       traversedHazardTags: [],
+      traversedDifficultPenalty: false,
+      clampedByEngagementBuffer: pushedByBuffer,
     };
   }
 
-  // 3. GROUND (`fly === false`, Auto-Z ON): sheer climbs, free steps/slopes/trench exits, and 3"+ drops
+  // 3. GROUND (`fly === false`, Auto-Z ON): sheer climbs, free steps/slopes/trench exits, 2x difficult terrain, and 3"+ drops
   let cumEffective = 0;
   let totalClimbCost = 0;
   let prevZ = startZ;
   let prevTerrain = getTopmostTerrainAtPoint(startPos, terrain);
+  const diffTag = movementRules.difficultTag || "difficult";
+  const diffMult = Math.max(1, movementRules.difficultTerrainMultiplier || 2.0);
+  let traversedDifficultPenalty = false;
 
   const climbEvents: ClimbEvent[] = [];
   const fallEvents: FallEvent[] = [];
@@ -1573,26 +1732,43 @@ export function evaluateMovePath3D(
     }
 
     const ds = Math.max(0, iv.sEnd - iv.sStart);
+    const isDifficultInterval = Boolean(
+      !ignoreDifficultTerrain &&
+        ds > 1e-6 &&
+        nextTerrain &&
+        nextTerrain.tags.includes(diffTag) &&
+        diffMult > 1 + 1e-6
+    );
+    const segMult = isDifficultInterval ? diffMult : 1.0;
+    const segCost = ds * segMult;
+
+    if (isDifficultInterval) {
+      traversedDifficultPenalty = true;
+    }
     if (!hasClamped) {
       collectHazards(nextTerrain);
     }
 
-    if (clampToMove && !hasClamped && cumEffective + ds > cap + 1e-6) {
-      const remain = Math.max(0, cap - cumEffective);
-      clampArcS = iv.sStart + remain;
+    if (clampToMove && !hasClamped && cumEffective + segCost > cap + 1e-6) {
+      const remainAllowance = Math.max(0, cap - cumEffective);
+      const remainHoriz = remainAllowance / segMult;
+      clampArcS = iv.sStart + remainHoriz;
       rawClampPoint = pointAtDistanceAlongPolyline(rawPoints, clampArcS).point;
       rawClampZ = iv.floorZ;
       clampedEffectiveDist = cap;
       hasClamped = true;
     }
 
-    cumEffective += ds;
+    cumEffective += segCost;
   }
 
   const effectiveMoveDist = cumEffective;
 
   if (!hasClamped) {
-    const landingPos = resolveLanding(desiredPos, prevZ);
+    const { pos: landingPos, pushedByBuffer } = resolveLanding(
+      desiredPos,
+      prevZ
+    );
     const landingZ = getTerrainFloorAtPoint(landingPos, terrain);
     return {
       landingPos,
@@ -1613,13 +1789,16 @@ export function evaluateMovePath3D(
       previewClimbEvents,
       previewFallEvents,
       traversedHazardTags: [...hazardSet],
+      traversedDifficultPenalty,
+      clampedByEngagementBuffer: pushedByBuffer,
     };
   }
 
   const split = pointAtDistanceAlongPolyline(rawPoints, clampArcS);
-  const landingPos = clampedAtWallBase
-    ? rawClampPoint
+  const resolvedClamp = clampedAtWallBase
+    ? { pos: rawClampPoint, pushedByBuffer: false }
     : resolveLanding(rawClampPoint, rawClampZ);
+  const landingPos = resolvedClamp.pos;
   const landingZ = clampedAtWallBase
     ? rawClampZ
     : getTerrainFloorAtPoint(landingPos, terrain);
@@ -1656,6 +1835,8 @@ export function evaluateMovePath3D(
     previewClimbEvents,
     previewFallEvents,
     traversedHazardTags: [...hazardSet],
+    traversedDifficultPenalty,
+    clampedByEngagementBuffer: resolvedClamp.pushedByBuffer,
   };
 }
 
