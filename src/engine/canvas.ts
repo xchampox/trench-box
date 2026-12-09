@@ -1,22 +1,28 @@
 import {
   computeLoS25D,
+  computeMeleeEngagements,
   distance2D,
   distanceToPolygonEdges,
+  evaluateMovePath3D,
+  type EvaluatedMovePath3D,
   formatBaseLabel,
   getBaseRadiiInches,
   getEffectiveSilhouetteHeight,
-  pointAtDistanceAlongPolyline,
+  isUnitNonBlocking,
+  measureBaseEdgeGap2D,
+  measureBaseEdgeGap3D,
   pointInBase,
   pointInPolygon,
   polygonCentroid,
-  type PolylineClampResult,
   roundCoord,
 } from "./geometry";
 import type { EngineStore } from "./state";
 import type {
   BaseShape,
+  ClimbEvent,
   DeploymentZone,
   EntitySelection,
+  FallEvent,
   Point2D,
   ScenarioMarker,
   TerrainPiece,
@@ -28,6 +34,20 @@ export interface ViewportTelemetry {
   cursorWorld: Point2D | null;
   inBounds: boolean;
   zoomPercent: number;
+}
+
+export interface CompletedUnitDragEvent {
+  unitId: string;
+  climbEvents: ClimbEvent[];
+  fallEvents: FallEvent[];
+  shiftBypass: boolean;
+  autoSnapZ: boolean;
+}
+
+export interface BattlefieldCanvasCallbacks {
+  onTelemetry?: (telemetry: ViewportTelemetry) => void;
+  onStartDrag?: () => void;
+  onCompleteUnitDrag?: (event: CompletedUnitDragEvent) => void;
 }
 
 type DragState =
@@ -46,7 +66,9 @@ type DragState =
       unitId: string;
       grabOffsetWorld: Point2D;
       startUnitPos: Point2D;
+      startZ: number;
       startRot: number;
+      startedEngaged: boolean;
       waypoints: Point2D[];
       desiredPos: Point2D;
       moved: boolean;
@@ -85,11 +107,13 @@ interface ActiveUnitDragVisuals {
   profile: UnitProfile;
   currentState: UnitState;
   startPos: Point2D;
+  startZ: number;
   startRot: number;
+  startedEngaged: boolean;
   waypoints: Point2D[];
   desiredPos: Point2D;
   rawPoints: Point2D[];
-  clampInfo: PolylineClampResult;
+  eval3D: EvaluatedMovePath3D;
   isActivelyClamped: boolean;
   shiftBypass: boolean;
 }
@@ -106,7 +130,7 @@ export class BattlefieldCanvas {
   private ctx: CanvasRenderingContext2D;
   private tooltipEl: HTMLDivElement;
   private store: EngineStore;
-  private onTelemetry?: (telemetry: ViewportTelemetry) => void;
+  private callbacks: BattlefieldCanvasCallbacks;
 
   private cssWidth = 800;
   private cssHeight = 600;
@@ -140,11 +164,16 @@ export class BattlefieldCanvas {
   constructor(
     container: HTMLElement,
     store: EngineStore,
-    onTelemetry?: (telemetry: ViewportTelemetry) => void
+    callbacksOrTelemetry?:
+      | BattlefieldCanvasCallbacks
+      | ((telemetry: ViewportTelemetry) => void)
   ) {
     this.container = container;
     this.store = store;
-    this.onTelemetry = onTelemetry;
+    this.callbacks =
+      typeof callbacksOrTelemetry === "function"
+        ? { onTelemetry: callbacksOrTelemetry }
+        : callbacksOrTelemetry ?? {};
 
     this.canvas = document.createElement("canvas");
     this.canvas.className = "battlefield-canvas";
@@ -422,30 +451,61 @@ export class BattlefieldCanvas {
     this.requestRender();
   }
 
-  private syncDraggedUnitPosition(): void {
-    if (this.dragState?.kind !== "unit") return;
+  private computeActiveDragEvaluation(): EvaluatedMovePath3D | null {
+    if (this.dragState?.kind !== "unit") return null;
     const profile = this.store.findUnitProfile(this.dragState.unitId);
     const uState = this.store.getState().units[this.dragState.unitId];
-    if (!profile || !uState) return;
+    if (!profile || !uState) return null;
 
+    const state = this.store.getState();
+    const ruleset = this.store.getRuleset();
     const rawPoints: Point2D[] = [
       this.dragState.startUnitPos,
       ...this.dragState.waypoints,
       this.dragState.desiredPos,
     ];
-    const shouldClamp =
+    const clampToMove =
       this.store.getMoveCapMode() === "clamp" && !this.isShiftPressed;
-    const clampInfo = pointAtDistanceAlongPolyline(rawPoints, profile.move);
-    const target =
-      shouldClamp && clampInfo.isClamped
-        ? clampInfo.point
-        : this.dragState.desiredPos;
+    const effHeight = getEffectiveSilhouetteHeight(
+      profile,
+      uState,
+      ruleset.statusFlags
+    );
+    const blockers = isUnitNonBlocking(uState, ruleset.statusFlags)
+      ? []
+      : this.store.getActiveUnitFootprints(this.dragState.unitId);
 
-    const nextX = roundCoord(target.x);
-    const nextY = roundCoord(target.y);
+    return evaluateMovePath3D({
+      rawPoints,
+      startZ: this.dragState.startZ,
+      rot: uState.rot,
+      base: profile.base,
+      effHeight,
+      maxMove: profile.move,
+      fly: profile.fly,
+      autoSnapZ: this.store.getAutoSnapZ(),
+      clampToMove,
+      terrain: state.terrain,
+      movementRules: ruleset.movement,
+      blockers,
+      board: state.board,
+    });
+  }
+
+  private syncDraggedUnitPosition(): void {
+    if (this.dragState?.kind !== "unit") return;
+    const uState = this.store.getState().units[this.dragState.unitId];
+    if (!uState) return;
+    const eval3D = this.computeActiveDragEvaluation();
+    if (!eval3D) return;
+
+    const nextX = roundCoord(eval3D.landingPos.x);
+    const nextY = roundCoord(eval3D.landingPos.y);
+    const nextZ = roundCoord(eval3D.landingZ);
     if (
       Math.abs(uState.x - nextX) <= 1e-4 &&
-      Math.abs(uState.y - nextY) <= 1e-4
+      Math.abs(uState.y - nextY) <= 1e-4 &&
+      Math.abs(uState.z - nextZ) <= 1e-4
     ) {
       return;
     }
@@ -454,6 +514,8 @@ export class BattlefieldCanvas {
     try {
       this.store.moveUnit(this.dragState.unitId, nextX, nextY, {
         commit: false,
+        z: nextZ,
+        approachFrom: this.dragState.startUnitPos,
       });
     } finally {
       this.isSyncingUnitDrag = false;
@@ -532,6 +594,7 @@ export class BattlefieldCanvas {
     // 1. Check vertex handle hit on currently selected editable polygon
     const vertexHit = this.hitTestSelectedPolygonVertex(sx, sy);
     if (vertexHit) {
+      this.callbacks.onStartDrag?.();
       this.canvas.setPointerCapture(e.pointerId);
       this.store.beginGesture();
       this.dragState = {
@@ -560,7 +623,28 @@ export class BattlefieldCanvas {
 
     if (hit.kind === "unit") {
       const u = this.store.getState().units[hit.id];
-      if (u) {
+      const profile = this.store.findUnitProfile(hit.id);
+      if (u && profile) {
+        this.callbacks.onStartDrag?.();
+        const ruleset = this.store.getRuleset();
+        const meleeRange = ruleset.movement.meleeRangeInches;
+        let startedEngaged = false;
+        if (!isUnitNonBlocking(u, ruleset.statusFlags)) {
+          const others = this.store.getActiveUnitFootprints(hit.id);
+          for (const other of others) {
+            if (other.side === profile.side) continue;
+            const gap2D = measureBaseEdgeGap2D(
+              { center: { x: u.x, y: u.y }, rot: u.rot, base: profile.base },
+              other
+            ).gap2D;
+            const gap3D = measureBaseEdgeGap3D(gap2D, u.z, other.z);
+            if (gap3D <= meleeRange + 1e-4) {
+              startedEngaged = true;
+              break;
+            }
+          }
+        }
+
         this.canvas.setPointerCapture(e.pointerId);
         this.store.beginGesture();
         this.dragState = {
@@ -569,7 +653,9 @@ export class BattlefieldCanvas {
           unitId: hit.id,
           grabOffsetWorld: { x: u.x - world.x, y: u.y - world.y },
           startUnitPos: { x: u.x, y: u.y },
+          startZ: u.z,
           startRot: u.rot,
+          startedEngaged,
           waypoints: [],
           desiredPos: { x: u.x, y: u.y },
           moved: false,
@@ -581,6 +667,7 @@ export class BattlefieldCanvas {
         .getState()
         .scenarioMarkers.find((item) => item.id === hit.id);
       if (m) {
+        this.callbacks.onStartDrag?.();
         this.canvas.setPointerCapture(e.pointerId);
         this.store.beginGesture();
         this.dragState = {
@@ -597,6 +684,7 @@ export class BattlefieldCanvas {
         .getState()
         .terrain.find((item) => item.id === hit.id);
       if (piece && !piece.locked) {
+        this.callbacks.onStartDrag?.();
         this.canvas.setPointerCapture(e.pointerId);
         this.store.beginGesture();
         this.dragState = {
@@ -609,6 +697,7 @@ export class BattlefieldCanvas {
         this.hideTooltip();
       }
     } else if (hit.kind === "dz") {
+      this.callbacks.onStartDrag?.();
       this.canvas.setPointerCapture(e.pointerId);
       this.store.beginGesture();
       this.dragState = {
@@ -759,12 +848,24 @@ export class BattlefieldCanvas {
       this.canvas.releasePointerCapture(pointerId);
     }
 
+    let completedUnitDrag: CompletedUnitDragEvent | null = null;
+
     if (kind === "unit") {
       this.syncDraggedUnitPosition();
-      if (this.dragState.moved && this.store.getAutoSnapZ()) {
-        this.store.snapUnitZToTerrain(this.dragState.unitId, {
-          commit: false,
-        });
+      if (this.dragState.moved) {
+        const eval3D = this.computeActiveDragEvaluation();
+        if (
+          eval3D &&
+          (eval3D.climbEvents.length > 0 || eval3D.fallEvents.length > 0)
+        ) {
+          completedUnitDrag = {
+            unitId: this.dragState.unitId,
+            climbEvents: eval3D.climbEvents,
+            fallEvents: eval3D.fallEvents,
+            shiftBypass: this.isShiftPressed,
+            autoSnapZ: this.store.getAutoSnapZ(),
+          };
+        }
       }
     }
 
@@ -776,6 +877,10 @@ export class BattlefieldCanvas {
     this.updateCursorStyle();
     this.updateTooltip();
     this.requestRender();
+
+    if (completedUnitDrag) {
+      this.callbacks.onCompleteUnitDrag?.(completedUnitDrag);
+    }
   }
 
   /* ==========================================================================
@@ -916,13 +1021,13 @@ export class BattlefieldCanvas {
   }
 
   private emitTelemetry(): void {
-    if (!this.onTelemetry) return;
+    if (!this.callbacks.onTelemetry) return;
     const board = this.store.getState().board;
     const w = this.lastCursorWorld;
     const inBounds = Boolean(
       w && w.x >= 0 && w.x <= board.width && w.y >= 0 && w.y <= board.height
     );
-    this.onTelemetry({
+    this.callbacks.onTelemetry({
       cursorWorld: w,
       inBounds,
       zoomPercent: this.getZoomPercent(),
@@ -1165,6 +1270,42 @@ export class BattlefieldCanvas {
     // 5. Dynamic Base-Edge Aura Rings (beneath tokens for clean readability)
     this.drawDynamicAuras(ctx);
 
+    // 5.5. Prepare Active Unit Drag 3D Evaluation (so Melee Rings & Drag Underlay share exact data)
+    let activeDragVisuals: ActiveUnitDragVisuals | null = null;
+
+    if (this.dragState?.kind === "unit") {
+      const profile = this.store.findUnitProfile(this.dragState.unitId);
+      const uState = state.units[this.dragState.unitId];
+      const eval3D = this.computeActiveDragEvaluation();
+      if (profile && uState && eval3D) {
+        const rawPoints: Point2D[] = [
+          this.dragState.startUnitPos,
+          ...this.dragState.waypoints,
+          this.dragState.desiredPos,
+        ];
+        const moveCapMode = this.store.getMoveCapMode();
+        const shiftBypass = moveCapMode === "clamp" && this.isShiftPressed;
+
+        activeDragVisuals = {
+          profile,
+          currentState: uState,
+          startPos: this.dragState.startUnitPos,
+          startZ: this.dragState.startZ,
+          startRot: this.dragState.startRot,
+          startedEngaged: this.dragState.startedEngaged,
+          waypoints: this.dragState.waypoints,
+          desiredPos: this.dragState.desiredPos,
+          rawPoints,
+          eval3D,
+          isActivelyClamped: eval3D.isClamped,
+          shiftBypass,
+        };
+      }
+    }
+
+    // 5.6. 1" Melee Engagement Rings (beneath tokens)
+    this.drawMeleeRingsUnderlay(ctx, activeDragVisuals);
+
     // 6. Scenario Markers (on ground; carried markers render as carrier tether badges on their carrier unit)
     for (const marker of state.scenarioMarkers) {
       if (marker.carriedByUnitId && state.units[marker.carriedByUnitId]) {
@@ -1178,36 +1319,8 @@ export class BattlefieldCanvas {
     }
 
     // 7. Active Token Drag Ghost, Multi-Segment Path & Forward Overshoot Ghost (behind live token)
-    let activeDragVisuals: ActiveUnitDragVisuals | null = null;
-
-    if (this.dragState?.kind === "unit") {
-      const profile = this.store.findUnitProfile(this.dragState.unitId);
-      const uState = state.units[this.dragState.unitId];
-      if (profile && uState) {
-        const rawPoints: Point2D[] = [
-          this.dragState.startUnitPos,
-          ...this.dragState.waypoints,
-          this.dragState.desiredPos,
-        ];
-        const moveCapMode = this.store.getMoveCapMode();
-        const shiftBypass = moveCapMode === "clamp" && this.isShiftPressed;
-        const shouldClamp = moveCapMode === "clamp" && !this.isShiftPressed;
-        const clampInfo = pointAtDistanceAlongPolyline(rawPoints, profile.move);
-
-        activeDragVisuals = {
-          profile,
-          currentState: uState,
-          startPos: this.dragState.startUnitPos,
-          startRot: this.dragState.startRot,
-          waypoints: this.dragState.waypoints,
-          desiredPos: this.dragState.desiredPos,
-          rawPoints,
-          clampInfo,
-          isActivelyClamped: shouldClamp && clampInfo.isClamped,
-          shiftBypass,
-        };
-        this.drawUnitDragUnderlay(ctx, activeDragVisuals);
-      }
+    if (activeDragVisuals) {
+      this.drawUnitDragUnderlay(ctx, activeDragVisuals);
     }
 
     // 8. Unit Tokens
@@ -1224,6 +1337,9 @@ export class BattlefieldCanvas {
         this.hovered?.kind === "unit" && this.hovered.id === profile.id;
       this.drawUnitToken(ctx, profile, uState, isSelected, isHovered);
     }
+
+    // 8.25. High-Visibility ⚔ Melee Engagement Tethers (above tokens so 0.00" contact badges stay crisp)
+    this.drawMeleeEngagementTethers(ctx, activeDragVisuals);
 
     // 8.5. Live Two-Token 2D/3D Range & 2.5D Vertical LoS Ray Overlay
     this.drawLoSOverlay(ctx, Boolean(activeDragVisuals));
@@ -1488,7 +1604,10 @@ export class BattlefieldCanvas {
     // Centroid label + floorZ/blockingZ height badge
     const c = polygonCentroid(piece.points);
     const sc = this.worldToScreen(c.x, c.y);
-    const titleText = piece.locked ? `🔒 ${piece.label}` : piece.label;
+    const minedPrefix = piece.tags.includes("mined") ? "💣 " : "";
+    const titleText = piece.locked
+      ? `🔒 ${minedPrefix}${piece.label}`
+      : `${minedPrefix}${piece.label}`;
     const elevText = `Floor ${formatSignedInches(piece.floorZ)} • Block ${formatSignedInches(piece.blockingZ)}`;
 
     ctx.font = "700 11px 'Segoe UI', system-ui, sans-serif";
@@ -1523,6 +1642,7 @@ export class BattlefieldCanvas {
     if (mode === "off") return;
 
     const state = this.store.getState();
+    const ruleset = this.store.getRuleset();
     const selection = this.store.getSelection();
     const allUnits = [
       ...state.rosters.south.profiles,
@@ -1531,15 +1651,18 @@ export class BattlefieldCanvas {
 
     for (const profile of allUnits) {
       if (profile.auras.length === 0) continue;
-      if (
-        mode === "selected" &&
-        (selection?.kind !== "unit" || selection.id !== profile.id)
-      ) {
+      const isSelectedUnit =
+        selection?.kind === "unit" && selection.id === profile.id;
+      const isHoveredUnit =
+        this.hovered?.kind === "unit" && this.hovered.id === profile.id;
+
+      if (mode === "selected" && !isSelectedUnit && !isHoveredUnit) {
         continue;
       }
 
       const uState = state.units[profile.id];
       if (!uState) continue;
+      if (isUnitNonBlocking(uState, ruleset.statusFlags)) continue;
 
       const { rx, ry, isRound } = getBaseRadiiInches(profile.base);
       const centerScreen = this.worldToScreen(uState.x, uState.y);
@@ -1603,6 +1726,162 @@ export class BattlefieldCanvas {
         ctx.fillText(tagText, centerScreen.x, tagY);
         ctx.restore();
       }
+    }
+  }
+
+  private drawMeleeRingsUnderlay(
+    ctx: CanvasRenderingContext2D,
+    activeDrag: ActiveUnitDragVisuals | null
+  ): void {
+    const showAllMelee = this.store.getShowMeleeRange();
+    if (!showAllMelee && !activeDrag) return;
+
+    const ruleset = this.store.getRuleset();
+    const meleeRange = ruleset.movement.meleeRangeInches;
+    if (meleeRange <= 0) return;
+
+    const footprints = this.store.getActiveUnitFootprints();
+    if (footprints.length === 0) return;
+
+    const engagements = computeMeleeEngagements(footprints, meleeRange);
+    const engagedOpposingIds = new Set<string>();
+    for (const pair of engagements) {
+      if (pair.opposing) {
+        engagedOpposingIds.add(pair.unitAId);
+        engagedOpposingIds.add(pair.unitBId);
+      }
+    }
+
+    const dragId = activeDrag?.profile.id ?? null;
+    const dragSide = activeDrag?.profile.side ?? null;
+
+    for (const fp of footprints) {
+      if (!showAllMelee && activeDrag) {
+        if (fp.id !== dragId) {
+          // While dragging, auto-highlight nearby opposing 1" melee rings
+          if (fp.side === dragSide) continue;
+          const distLanding = distance2D(fp.center, {
+            x: activeDrag.currentState.x,
+            y: activeDrag.currentState.y,
+          });
+          const distDesired = distance2D(fp.center, activeDrag.desiredPos);
+          if (Math.min(distLanding, distDesired) > meleeRange + 4.0) {
+            continue;
+          }
+        }
+      }
+
+      const { rx, ry, isRound } = getBaseRadiiInches(fp.base);
+      const ringRxPx = (rx + meleeRange) * this.pxPerInch;
+      const ringRyPx = (ry + meleeRange) * this.pxPerInch;
+      const sp = this.worldToScreen(fp.center.x, fp.center.y);
+      const isEngaged = engagedOpposingIds.has(fp.id);
+
+      ctx.save();
+      ctx.translate(sp.x, sp.y);
+      if (!isRound) {
+        ctx.rotate((fp.rot * Math.PI) / 180);
+      }
+
+      ctx.beginPath();
+      if (isRound) {
+        ctx.arc(0, 0, ringRxPx, 0, Math.PI * 2);
+      } else {
+        ctx.ellipse(0, 0, ringRxPx, ringRyPx, 0, 0, Math.PI * 2);
+      }
+
+      ctx.fillStyle = isEngaged
+        ? "rgba(239, 68, 68, 0.085)"
+        : "rgba(245, 158, 11, 0.035)";
+      ctx.fill();
+
+      ctx.setLineDash([4, 4]);
+      ctx.lineWidth = isEngaged ? 1.7 : 1.25;
+      ctx.strokeStyle = isEngaged
+        ? "rgba(248, 113, 113, 0.78)"
+        : "rgba(245, 180, 75, 0.45)";
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+    }
+  }
+
+  private drawMeleeEngagementTethers(
+    ctx: CanvasRenderingContext2D,
+    activeDrag: ActiveUnitDragVisuals | null
+  ): void {
+    const showAllMelee = this.store.getShowMeleeRange();
+    if (!showAllMelee && !activeDrag) return;
+
+    const meleeRange = this.store.getRuleset().movement.meleeRangeInches;
+    if (meleeRange <= 0) return;
+
+    const footprints = this.store.getActiveUnitFootprints();
+    if (footprints.length < 2) return;
+
+    const engagements = computeMeleeEngagements(footprints, meleeRange);
+    const dragId = activeDrag?.profile.id ?? null;
+
+    for (const pair of engagements) {
+      if (!pair.opposing) continue;
+      if (
+        !showAllMelee &&
+        pair.unitAId !== dragId &&
+        pair.unitBId !== dragId
+      ) {
+        continue;
+      }
+
+      const pAScreen = this.worldToScreen(pair.pointA.x, pair.pointA.y);
+      const pBScreen = this.worldToScreen(pair.pointB.x, pair.pointB.y);
+      const isFlush = pair.gap3D <= 0.02;
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(pAScreen.x, pAScreen.y);
+      ctx.lineTo(pBScreen.x, pBScreen.y);
+      ctx.strokeStyle = "rgba(10, 12, 16, 0.85)";
+      ctx.lineWidth = 4.2;
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(pAScreen.x, pAScreen.y);
+      ctx.lineTo(pBScreen.x, pBScreen.y);
+      ctx.strokeStyle = isFlush ? "#fde047" : "#f87171";
+      ctx.lineWidth = 2.2;
+      ctx.stroke();
+
+      for (const pt of [pAScreen, pBScreen]) {
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, 3.0, 0, Math.PI * 2);
+        ctx.fillStyle = isFlush ? "#fde047" : "#f87171";
+        ctx.fill();
+      }
+      ctx.restore();
+
+      const midX = (pAScreen.x + pBScreen.x) * 0.5;
+      const midY = (pAScreen.y + pBScreen.y) * 0.5;
+      const badgeText = isFlush
+        ? `⚔ 0.00"`
+        : `⚔ ${pair.gap3D.toFixed(2)}"`;
+
+      ctx.save();
+      ctx.font = "800 9.5px 'Segoe UI', system-ui, sans-serif";
+      const bw = ctx.measureText(badgeText).width + 10;
+      const bh = 16;
+      ctx.fillStyle = isFlush
+        ? "rgba(66, 20, 24, 0.96)"
+        : "rgba(44, 16, 20, 0.92)";
+      ctx.strokeStyle = isFlush ? "#fde047" : "#f87171";
+      ctx.lineWidth = 1.25;
+      roundRectPath(ctx, midX - bw / 2, midY - bh / 2, bw, bh, 8);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = isFlush ? "#fef08a" : "#fecaca";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(badgeText, midX, midY + 0.5);
+      ctx.restore();
     }
   }
 
@@ -2301,19 +2580,19 @@ export class BattlefieldCanvas {
 
     // 2. Movement polyline(s), Move-Cap marker, and Forward Overshoot Ghost
     if (v.isActivelyClamped) {
-      // 0..profile.move valid segment
+      // 0..cap valid segment
       this.drawPolylineWorld(
         ctx,
-        v.clampInfo.clampedPath,
+        v.eval3D.clampedPath,
         "#7ee0a8",
         2.2,
         [7, 5]
       );
 
-      // profile.move..cursor overshoot segment
+      // cap..cursor overshoot segment
       this.drawPolylineWorld(
         ctx,
-        v.clampInfo.overshootPath,
+        v.eval3D.overshootPath,
         "#f07850",
         1.9,
         [4, 4]
@@ -2330,11 +2609,11 @@ export class BattlefieldCanvas {
         true
       );
 
-      // Center dot inside forward ghost + Cap marker ring at exact clamped point
+      // Center dot inside forward ghost + Cap marker ring at exact clamped landing point
       const ghostScreen = this.worldToScreen(v.desiredPos.x, v.desiredPos.y);
       const capScreen = this.worldToScreen(
-        v.clampInfo.point.x,
-        v.clampInfo.point.y
+        v.eval3D.landingPos.x,
+        v.eval3D.landingPos.y
       );
       ctx.save();
       ctx.beginPath();
@@ -2344,12 +2623,12 @@ export class BattlefieldCanvas {
 
       ctx.beginPath();
       ctx.arc(capScreen.x, capScreen.y, 6, 0, Math.PI * 2);
-      ctx.strokeStyle = "#7ee0a8";
+      ctx.strokeStyle = v.eval3D.clampedAtWallBase ? "#fbbf24" : "#7ee0a8";
       ctx.lineWidth = 2;
       ctx.stroke();
       ctx.restore();
     } else {
-      const overMove = v.clampInfo.totalLength > v.profile.move + 1e-4;
+      const overMove = v.eval3D.effectiveMoveDist > v.profile.move + 1e-4;
       const lineColor = v.shiftBypass
         ? "#f0c75e"
         : overMove
@@ -2405,40 +2684,137 @@ export class BattlefieldCanvas {
     const anchorScreen = this.worldToScreen(v.desiredPos.x, v.desiredPos.y);
     const { ry } = getBaseRadiiInches(v.profile.base);
     const ryPx = Math.max(8, ry * this.pxPerInch);
-    const flySuffix = v.profile.fly ? " • FLY" : "";
+    const ruleset = this.store.getRuleset();
+    const meleeRange = ruleset.movement.meleeRangeInches;
+    const ev = v.eval3D;
 
-    let label: string;
+    const deltaFlyZ = roundCoord(ev.desiredEndZ - v.startZ);
+    const flySuffix = v.profile.fly
+      ? Math.abs(deltaFlyZ) > 1e-4
+        ? ` • 3D FLY (ΔZ ${formatSignedInches(deltaFlyZ)})`
+        : " • FLY"
+      : "";
+
+    let distText: string;
     let border: string;
     let fg: string;
 
     if (v.isActivelyClamped) {
-      label = `${v.profile.move.toFixed(2)}" (Cap) • Ghost ${v.clampInfo.totalLength.toFixed(
-        2
-      )}" (+${v.clampInfo.overshoot.toFixed(2)}")${flySuffix}`;
-      border = "#f07850";
-      fg = "#ffd4c2";
+      if (ev.clampedAtWallBase && ev.shortClimbHeight !== null) {
+        distText = `${ev.clampedEffectiveDist.toFixed(
+          2
+        )}" (Wall Base — Short of +${ev.shortClimbHeight}" Climb) • Ghost ${ev.effectiveMoveDist.toFixed(
+          2
+        )}"`;
+        border = "#fbbf24";
+        fg = "#fef3c7";
+      } else {
+        distText = `${ev.clampedEffectiveDist.toFixed(
+          2
+        )}" (Cap) • Ghost ${ev.effectiveMoveDist.toFixed(
+          2
+        )}" (+${ev.overshoot.toFixed(2)}")${flySuffix}`;
+        border = "#f07850";
+        fg = "#ffd4c2";
+      }
     } else if (v.shiftBypass) {
-      label = `${v.clampInfo.totalLength.toFixed(2)}" / Move ${
+      distText = `${ev.effectiveMoveDist.toFixed(2)}" / Move ${
         v.profile.move
       }"${flySuffix} [SHIFT FREE]`;
       border = "#f0c75e";
       fg = "#fff1bf";
-    } else if (v.clampInfo.totalLength > v.profile.move + 1e-4) {
-      label = `${v.clampInfo.totalLength.toFixed(2)}" / Move ${
+    } else if (ev.effectiveMoveDist > v.profile.move + 1e-4) {
+      distText = `${ev.effectiveMoveDist.toFixed(2)}" / Move ${
         v.profile.move
       }"${flySuffix} [FREE]`;
       border = "#f09848";
       fg = "#ffd2a6";
     } else {
-      label = `${v.clampInfo.totalLength.toFixed(2)}" / Move ${
+      distText = `${ev.effectiveMoveDist.toFixed(2)}" / Move ${
         v.profile.move
       }"${flySuffix}`;
       border = "#7ee0a8";
       fg = "#d8ffea";
     }
 
-    const clampedX = Math.max(120, Math.min(this.cssWidth - 120, anchorScreen.x));
-    const clampedY = Math.max(20, Math.min(this.cssHeight - 20, anchorScreen.y - ryPx - 22));
+    // Collect tactical verticality, terrain hazard, and 3D melee proximity callouts
+    const callouts: string[] = [];
+
+    if (!v.profile.fly && this.store.getAutoSnapZ()) {
+      if (!ev.clampedAtWallBase && ev.totalClimbCost > 1e-4) {
+        callouts.push(`🧗 CLIMB +${ev.totalClimbCost.toFixed(1)}"`);
+      }
+      if (ev.previewFallEvents.length > 0) {
+        const lastFall = ev.previewFallEvents[ev.previewFallEvents.length - 1];
+        callouts.push(
+          `⬇ DROP -${lastFall.dropInches.toFixed(1)}" (+${lastFall.bonusInjuryDice}D INJ)`
+        );
+      }
+    }
+
+    if (ev.traversedHazardTags.includes("mined")) {
+      callouts.push("💣 MINED");
+    }
+    if (ev.traversedHazardTags.includes("dangerous")) {
+      callouts.push("⚠ DANGEROUS");
+    }
+
+    if (!isUnitNonBlocking(v.currentState, ruleset.statusFlags)) {
+      const others = this.store.getActiveUnitFootprints(v.profile.id);
+      let minEnemyGap3D = Number.POSITIVE_INFINITY;
+      for (const other of others) {
+        if (other.side === v.profile.side) continue;
+        const gap2D = measureBaseEdgeGap2D(
+          {
+            center: { x: v.currentState.x, y: v.currentState.y },
+            rot: v.currentState.rot,
+            base: v.profile.base,
+          },
+          other
+        ).gap2D;
+        const gap3D = measureBaseEdgeGap3D(gap2D, v.currentState.z, other.z);
+        if (gap3D < minEnemyGap3D) {
+          minEnemyGap3D = gap3D;
+        }
+      }
+
+      if (v.startedEngaged) {
+        if (minEnemyGap3D <= 0.02) {
+          callouts.push(`⚔ BASE CONTACT 0.00"`);
+          callouts.push(`⚠ RETREAT`);
+        } else {
+          callouts.push(`⚠ RETREAT`);
+          border = "#f87171";
+        }
+      } else if (minEnemyGap3D <= 0.02) {
+        callouts.push(`⚔ BASE CONTACT 0.00"`);
+        border = "#fde047";
+        fg = "#fef9c3";
+      } else if (minEnemyGap3D <= meleeRange + 1e-4) {
+        callouts.push(`⚔ ≤${meleeRange}" ENEMY (Charge)`);
+        border = "#fb923c";
+      }
+    }
+
+    const label =
+      callouts.length > 0 ? `${distText} • ${callouts.join(" • ")}` : distText;
+
+    ctx.save();
+    ctx.font = "700 11px 'Segoe UI', system-ui, sans-serif";
+    const halfW = Math.min(
+      this.cssWidth * 0.48,
+      ctx.measureText(label).width * 0.5 + 14
+    );
+    ctx.restore();
+
+    const clampedX = Math.max(
+      halfW,
+      Math.min(this.cssWidth - halfW, anchorScreen.x)
+    );
+    const clampedY = Math.max(
+      20,
+      Math.min(this.cssHeight - 20, anchorScreen.y - ryPx - 22)
+    );
 
     this.drawPillLabel(
       ctx,
@@ -2558,6 +2934,14 @@ function getTerrainVisualStyle(piece: TerrainPiece): {
       stroke: "#9c7853",
       borderWidth: 2,
       dashed: false,
+    };
+  }
+  if (piece.tags.includes("mined")) {
+    return {
+      fill: "rgba(154, 52, 18, 0.44)",
+      stroke: "#fb923c",
+      borderWidth: 1.9,
+      dashed: true,
     };
   }
   if (piece.presetId === "dangerous" || piece.tags.includes("dangerous")) {

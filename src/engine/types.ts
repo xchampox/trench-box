@@ -207,6 +207,7 @@ export interface StatusFlagDef {
   id: string;
   label: string;
   halvesHeight?: boolean;
+  nonBlocking?: boolean;
 }
 
 export interface TerrainPresetDef {
@@ -228,6 +229,17 @@ export interface DiceRulesConfig {
   };
 }
 
+export interface MovementRulesConfig {
+  meleeRangeInches: number;
+  freeStepUpMaxInches: number;
+  trenchFreeExitMaxInches: number;
+  fallMinDropInches: number;
+  fallBonusDicePerInches: number;
+  maxChargeInches: number;
+  slopeTags: string[];
+  trenchTag: string;
+}
+
 export type EquipmentRange = number | "melee" | null;
 
 export interface CatalogFactionDef {
@@ -241,7 +253,7 @@ export interface CatalogModelDef {
   name: string;
   factionId?: string;
   base: BaseShape;
-  silhouetteHeight: number;
+  silhouetteHeight?: number;
   defaultMove?: number;
   fly?: boolean;
   rangedDice?: number | null;
@@ -291,7 +303,39 @@ export interface RulesetConstants {
   statusFlags: StatusFlagDef[];
   terrainPresets: TerrainPresetDef[];
   dice: DiceRulesConfig;
+  movement: MovementRulesConfig;
   catalog: RulesetCatalog;
+}
+
+/* ============================================================================
+ * 3D Movement, Climb / Fall Events & Melee Engagement Types
+ * ========================================================================== */
+
+export interface ClimbEvent {
+  climbHeight: number;
+  wallBasePoint: Point2D;
+  lowerZ: number;
+  upperZ: number;
+  terrainId: string | null;
+  terrainLabel: string;
+}
+
+export interface FallEvent {
+  dropInches: number;
+  bonusInjuryDice: number;
+  fromZ: number;
+  toZ: number;
+  fromTerrainLabel?: string;
+}
+
+export interface MeleeEngagementPair {
+  unitAId: string;
+  unitBId: string;
+  opposing: boolean;
+  gap2D: number;
+  gap3D: number;
+  pointA: Point2D;
+  pointB: Point2D;
 }
 
 /* ============================================================================

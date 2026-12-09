@@ -21,6 +21,8 @@ export class TopBar {
   private auraModeBtns = new Map<AuraDisplayMode, HTMLButtonElement>();
   private moveCapBtns = new Map<MoveCapMode, HTMLButtonElement>();
   private autoZBtn!: HTMLButtonElement;
+  private assistBtn!: HTMLButtonElement;
+  private meleeRangeBtn!: HTMLButtonElement;
   private auraPillsContainer!: HTMLDivElement;
   private deleteBtn!: HTMLButtonElement;
 
@@ -82,14 +84,20 @@ export class TopBar {
         <button type="button" class="tb-btn tb-toggle-pill active" id="tb-auto-z" title="Auto-Z: Snap dragged unit elevation (Z) to topmost terrain floor on drop">
           Auto-Z: ON
         </button>
+        <button type="button" class="tb-btn tb-toggle-pill active" id="tb-assist" title="Smart Assist: Non-blocking Climb &amp; 3&quot;+ Fall prompts on drop (Suppressed when Shift is held or Auto-Z is OFF)">
+          Assist: ON
+        </button>
+        <button type="button" class="tb-btn tb-toggle-pill" id="tb-melee-range" title="Show 3D ${ruleset.movement.meleeRangeInches}&quot; Melee engagement rings &amp; opposing tethers">
+          ⚔ Melee ${ruleset.movement.meleeRangeInches}"
+        </button>
       </div>
 
       <div class="topbar-group topbar-aura-group">
         <span class="tb-section-label">Auras:</span>
-        <div class="segmented-group" role="group" aria-label="Aura Display Mode">
-          <button type="button" class="seg-btn" data-aura-mode="all">All</button>
-          <button type="button" class="seg-btn" data-aura-mode="selected">Selected</button>
-          <button type="button" class="seg-btn" data-aura-mode="off">Off</button>
+        <div class="segmented-group" role="group" aria-label="Aura Display Mode (Auto-defaults to Selected when >8 units on board)">
+          <button type="button" class="seg-btn" data-aura-mode="selected" title="Decluttered: Show auras only for Selected &amp; Hovered units">Selected</button>
+          <button type="button" class="seg-btn" data-aura-mode="all" title="Show all active unit auras on board">All</button>
+          <button type="button" class="seg-btn" data-aura-mode="off" title="Hide all aura rings">Off</button>
         </div>
         <div class="aura-pills" id="tb-aura-pills"></div>
       </div>
@@ -115,9 +123,18 @@ export class TopBar {
       this.root.querySelector<HTMLDivElement>("#tb-aura-pills")!;
     this.deleteBtn = this.root.querySelector<HTMLButtonElement>("#tb-delete")!;
     this.autoZBtn = this.root.querySelector<HTMLButtonElement>("#tb-auto-z")!;
+    this.assistBtn = this.root.querySelector<HTMLButtonElement>("#tb-assist")!;
+    this.meleeRangeBtn =
+      this.root.querySelector<HTMLButtonElement>("#tb-melee-range")!;
 
     this.autoZBtn.addEventListener("click", () =>
       this.store.toggleAutoSnapZ()
+    );
+    this.assistBtn.addEventListener("click", () =>
+      this.store.toggleAssistEnabled()
+    );
+    this.meleeRangeBtn.addEventListener("click", () =>
+      this.store.toggleShowMeleeRange()
     );
 
     this.root
@@ -152,7 +169,9 @@ export class TopBar {
       .forEach((btn) => {
         const mode = btn.dataset.auraMode as AuraDisplayMode;
         this.auraModeBtns.set(mode, btn);
-        btn.addEventListener("click", () => this.store.setAuraMode(mode));
+        btn.addEventListener("click", () =>
+          this.store.setAuraMode(mode, true)
+        );
       });
 
     this.root
@@ -200,6 +219,13 @@ export class TopBar {
     const autoZ = this.store.getAutoSnapZ();
     this.autoZBtn.textContent = autoZ ? "Auto-Z: ON" : "Auto-Z: OFF";
     this.autoZBtn.classList.toggle("active", autoZ);
+
+    const assistOn = this.store.getAssistEnabled();
+    this.assistBtn.textContent = assistOn ? "Assist: ON" : "Assist: OFF";
+    this.assistBtn.classList.toggle("active", assistOn);
+
+    const meleeOn = this.store.getShowMeleeRange();
+    this.meleeRangeBtn.classList.toggle("active", meleeOn);
 
     // Auto-generate dynamic radius filter pills from active board tokens
     const radii = this.store.getActiveBoardAuraRadii();

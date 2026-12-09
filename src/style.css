@@ -661,6 +661,9 @@ kbd {
   border: 1px solid rgba(255, 255, 255, 0.04);
   border-radius: 4px;
   padding: 4px 7px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .rs-micro-hint {
@@ -683,6 +686,9 @@ kbd {
 .compact-select {
   padding: 4px 6px;
   font-size: 11.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .compact-btn {
@@ -2064,21 +2070,37 @@ kbd {
   flex: 1;
 }
 
+.wbi-title-wrap h3 {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .wbi-model-name-line {
   display: flex;
   align-items: center;
   gap: 6px;
-  flex-wrap: wrap;
+  min-width: 0;
 }
 
 .wbi-model-name {
   font-size: 12.5px;
   color: #f4efe4;
+  min-width: 0;
+  max-width: 290px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .wbi-model-type {
   font-size: 11px;
   color: #b7b1a4;
+  min-width: 0;
+  max-width: 190px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .wbi-model-type.muted {
@@ -2402,7 +2424,7 @@ kbd {
   display: flex;
   align-items: center;
   gap: 5px;
-  flex-wrap: wrap;
+  min-width: 0;
 }
 
 .ds-chevron {
@@ -2415,6 +2437,10 @@ kbd {
 .ds-item-name {
   font-size: 11.5px;
   color: #f3eee2;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .ds-item-injury .ds-item-name {
@@ -2560,4 +2586,360 @@ kbd {
 
 .hidden {
   display: none !important;
+}
+
+/* ============================================================================
+ * Milestone 2 Pass 3 — Staging Overrides, Melee Proximity, Marker Totals & Smart Assist
+ * ========================================================================== */
+
+.tt-head strong {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wbi-fixture-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  background: rgba(42, 120, 136, 0.14);
+  border: 1px solid rgba(88, 190, 209, 0.38);
+  border-radius: 6px;
+  padding: 7px 10px;
+}
+
+.wbi-fixture-controls {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.wbi-fixture-select {
+  flex: 1;
+  min-width: 0;
+}
+
+.wbi-fixture-controls .secondary-btn {
+  flex: 0 0 auto;
+}
+
+.wbi-base-select {
+  background: #232b36;
+  color: #e4ebf5;
+  border: 1px solid #48566b;
+  border-radius: 4px;
+  padding: 1px 4px;
+  font-size: 10px;
+  font-weight: 800;
+  font-family: inherit;
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+}
+
+.wbi-base-select:focus {
+  outline: none;
+  border-color: var(--accent-gold-bright);
+}
+
+.wbi-height-pill {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(212, 168, 67, 0.14);
+  border: 1px solid rgba(212, 168, 67, 0.35);
+  color: var(--accent-gold-bright);
+  font-variant-numeric: tabular-nums;
+}
+
+.wbi-blessed-pill {
+  font-size: 10px;
+  font-weight: 800;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(212, 168, 67, 0.24);
+  border: 1px solid rgba(240, 199, 94, 0.65);
+  color: #fff3c4;
+  flex-shrink: 0;
+}
+
+/* Card 1 Melee Proximity Readout */
+.melee-prox-box {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  background: rgba(0, 0, 0, 0.22);
+  border: 1px solid rgba(255, 255, 255, 0.05);
+  border-radius: 5px;
+  padding: 5px 7px;
+  min-height: 28px;
+}
+
+.melee-prox-pill {
+  border-radius: 4px;
+  padding: 2px 6px;
+  font-size: 10.5px;
+  font-weight: 700;
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.melee-prox-pill.opposing {
+  background: rgba(220, 38, 38, 0.25);
+  border: 1px solid rgba(248, 113, 113, 0.65);
+  color: #fecaca;
+}
+
+.melee-prox-pill.opposing:hover {
+  background: rgba(220, 38, 38, 0.38);
+  border-color: #fde047;
+}
+
+.melee-prox-pill.friendly {
+  background: rgba(42, 120, 136, 0.2);
+  border: 1px solid rgba(88, 190, 209, 0.45);
+  color: #bae6fd;
+}
+
+/* Card 3 Per-Side Active Roster & Live Board Marker Totals */
+.side-roster-count {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--text-muted);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  margin-top: -2px;
+}
+
+.side-board-markers {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 3px;
+  padding-top: 4px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.board-marker-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 5px;
+  border-radius: 4px;
+  background: var(--bg-input);
+  border: 1px solid rgba(255, 255, 255, 0.05);
+  font-size: 9.5px;
+  font-variant-numeric: tabular-nums;
+  min-width: 0;
+}
+
+.board-marker-pill.zero {
+  opacity: 0.48;
+}
+
+.board-marker-pill.nonzero {
+  border-color: rgba(212, 168, 67, 0.42);
+  background: rgba(212, 168, 67, 0.1);
+}
+
+.board-marker-pill .bm-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.board-marker-pill .bm-short {
+  color: var(--text-muted);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.board-marker-pill strong {
+  margin-left: auto;
+  font-size: 10.5px;
+  color: var(--text-main);
+}
+
+.board-marker-pill.nonzero strong {
+  color: var(--accent-gold-bright);
+}
+
+/* Bottom-Right Non-Blocking Smart Assist Toast Card */
+.assist-toast-card {
+  position: absolute;
+  right: 14px;
+  bottom: 14px;
+  z-index: 36;
+  width: 312px;
+  max-width: calc(100% - 28px);
+  background: rgba(18, 22, 29, 0.96);
+  border: 1.5px solid var(--accent-gold);
+  border-radius: 8px;
+  padding: 10px 11px;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.82);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  pointer-events: auto;
+}
+
+.assist-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.assist-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.assist-kicker {
+  font-size: 12px;
+  font-weight: 800;
+  color: var(--accent-gold-bright);
+  letter-spacing: 0.02em;
+}
+
+.assist-kicker.fall-kicker {
+  color: #fb923c;
+}
+
+.assist-step-pill {
+  font-size: 9.5px;
+  font-weight: 800;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-main);
+}
+
+.assist-unit-line {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  font-size: 11.5px;
+  background: rgba(0, 0, 0, 0.26);
+  border: 1px solid rgba(255, 255, 255, 0.05);
+  border-radius: 5px;
+  padding: 4px 7px;
+}
+
+.assist-unit-line strong {
+  color: #f6f1e4;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.assist-sub {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.assist-hint-badge {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 3px 8px;
+  border-radius: 5px;
+  background: rgba(16, 185, 129, 0.16);
+  border: 1px solid rgba(52, 211, 153, 0.5);
+  color: #a7f3d0;
+}
+
+.assist-mod-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  background: rgba(0, 0, 0, 0.2);
+  border: 1px solid rgba(255, 255, 255, 0.05);
+  border-radius: 5px;
+  padding: 4px 7px;
+}
+
+.assist-mod-lbl {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.assist-armour-pills {
+  display: flex;
+  gap: 4px;
+}
+
+.assist-arm-pill {
+  padding: 2px 7px;
+  font-variant-numeric: tabular-nums;
+}
+
+.assist-arm-pill.active {
+  background: rgba(92, 190, 209, 0.24);
+  border-color: #58bed1;
+  color: #c5f6ff;
+}
+
+.assist-roll-box {
+  background: #0f1319;
+  border: 1px solid rgba(212, 168, 67, 0.38);
+  border-radius: 6px;
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.assist-roll-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.assist-die {
+  width: 28px;
+  height: 28px;
+  font-size: 14px;
+}
+
+.assist-roll-math {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 10.5px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  padding-top: 4px;
+}
+
+.assist-roll-math strong {
+  font-size: 12.5px;
+  color: #fff7e2;
+}
+
+.assist-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.assist-actions .action-btn {
+  flex: 1 1 auto;
 }

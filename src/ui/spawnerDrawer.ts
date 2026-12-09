@@ -9,6 +9,8 @@ import type {
 } from "../engine/types";
 import { generateSmartTokenCodes } from "../importers/trenchCompanion";
 import {
+  extractInitialKeywordMarkers,
+  lookupBaseCatalogSilhouetteHeight,
   resolveKeywordRefFromLabel,
   resolveUnitAuras,
 } from "../rulesets/v1_0";
@@ -657,6 +659,9 @@ export class SpawnerDrawer {
       : "Mercenary / Campaign Unit";
     const move = model.defaultMove ?? 6;
     const fly = Boolean(model.fly);
+    const resolvedHeight =
+      model.silhouetteHeight ??
+      lookupBaseCatalogSilhouetteHeight(model.base, ruleset.baseCatalog);
     const innateAuras = resolveUnitAuras(
       [model.id, ...(model.abilityIds ?? [])],
       ruleset.id
@@ -698,9 +703,9 @@ export class SpawnerDrawer {
         <span class="sp-cat-faction-tag">${escapeHtml(factionLabel)}</span>
       </div>
       <div class="sp-cat-stats">
-        <span>${escapeHtml(formatBaseLabel(model.base))} (H ${
-      model.silhouetteHeight
-    }")</span>
+        <span>${escapeHtml(formatBaseLabel(model.base))} (H ${resolvedHeight.toFixed(
+      2
+    )}")</span>
         <span>•</span>
         <span>Move <strong>${move}"${fly ? " FLY" : ""}</strong></span>
       </div>
@@ -755,6 +760,9 @@ export class SpawnerDrawer {
       this.catCodeInput.value.trim() || this.computeAutoCatalogCode(model);
     const move = model.defaultMove ?? 6;
     const fly = Boolean(model.fly);
+    const resolvedHeight =
+      model.silhouetteHeight ??
+      lookupBaseCatalogSilhouetteHeight(model.base, ruleset.baseCatalog);
     const innateAuras = resolveUnitAuras(
       [model.id, ...(model.abilityIds ?? [])],
       ruleset.id
@@ -767,11 +775,15 @@ export class SpawnerDrawer {
     const keywordRefs = (model.keywords ?? [])
       .map((kw) => resolveKeywordRefFromLabel(catalog, kw))
       .filter((k) => Boolean(k.name));
+    const initialMarkers = extractInitialKeywordMarkers(
+      model.keywords ?? [],
+      ruleset
+    );
 
     this.store.spawnUnit({
       side: this.selectedSide,
       base: model.base,
-      silhouetteHeight: model.silhouetteHeight,
+      silhouetteHeight: resolvedHeight,
       code,
       name: customName,
       unitType: model.name,
@@ -781,6 +793,7 @@ export class SpawnerDrawer {
       fly,
       keywords: model.keywords ? [...model.keywords] : [],
       auras: innateAuras,
+      ...(Object.keys(initialMarkers).length > 0 ? { initialMarkers } : {}),
       stats: {
         meleeDice: model.meleeDice ?? null,
         rangedDice: model.rangedDice ?? null,

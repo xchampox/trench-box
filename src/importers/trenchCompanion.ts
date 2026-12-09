@@ -8,7 +8,12 @@ import type {
   UnitLoadoutEntryRef,
   UnitLoadoutEquipmentRef,
 } from "../engine/types";
-import { resolveModelBase, resolveUnitAuras } from "../rulesets/v1_0";
+import {
+  extractInitialKeywordMarkers,
+  lookupBaseCatalogSilhouetteHeight,
+  resolveModelBase,
+  resolveUnitAuras,
+} from "../rulesets/v1_0";
 
 export interface StagedWarbandModel {
   stagingIndex: number;
@@ -20,10 +25,12 @@ export interface StagedWarbandModel {
   modelName: string;
   base: BaseShape;
   silhouetteHeight: number;
+  explicitSilhouetteHeight?: number;
   move: number;
   fly: boolean;
   auras: UnitAura[];
   keywords: string[];
+  initialMarkers: Record<string, number>;
   stats: UnitCombatStats;
   loadout: UnitLoadout;
 }
@@ -45,7 +52,21 @@ export type ParseWarbandResult =
   | { ok: true; warband: ParsedTrenchCompanionWarband }
   | { ok: false; error: string; isMatchStatePayload?: boolean };
 
-const CODE_STOP_WORDS = new Set(["OF", "THE", "AND", "A", "AN"]);
+const CODE_STOP_WORDS = new Set([
+  "OF",
+  "THE",
+  "AND",
+  "A",
+  "AN",
+  "IN",
+  "ON",
+  "AT",
+  "TO",
+  "FOR",
+  "WITH",
+  "BY",
+  "FROM",
+]);
 
 const MACHINE_ARMOUR_IDS = new Set([
   "eq_machinearmour",
@@ -71,11 +92,11 @@ function normalizeAsciiAlphaNumWords(raw: string): string[] {
 }
 
 /**
- * Derives a clean 2-character uppercase alphanumeric stem from a custom model name:
- * - Multi-word / asterisk-censored names take leading initials:
- *   "Big Boss" -> "BB", "S******er" -> ["S", "ER"] -> "SE", "Desecrated Saint of Sloth" -> "DS"
- * - Single-word names (including quoted names like "''Sniper''") take first 2 chars:
- *   "''Sniper''" -> "SN", "Wretched" -> "WR"
+ * Derives a clean 2–3 character uppercase alphanumeric stem from a custom model name,
+ * capping strictly to at most the first 2–3 content-word initials even on 100–130 char lore names:
+ * - 1 word: first 2 chars ("Wretched" -> "WR", "''Sniper''" -> "SN")
+ * - 2 content words: 2 initials ("Big Boss" -> "BB", "S******er" -> "SE")
+ * - 3+ content words: 3 initials ("Desecrated Saint of Sloth" -> "DSS", 128-char lore name -> 3 chars)
  */
 export function deriveTokenCodeStem(
   customName: string,
@@ -89,6 +110,9 @@ export function deriveTokenCodeStem(
     }
     const filtered = words.filter((w) => !CODE_STOP_WORDS.has(w));
     const chosen = filtered.length >= 2 ? filtered : words;
+    if (chosen.length >= 3) {
+      return `${chosen[0][0]}${chosen[1][0]}${chosen[2][0]}`;
+    }
     return `${chosen[0][0]}${chosen[1][0]}`;
   };
 
@@ -96,22 +120,22 @@ export function deriveTokenCodeStem(
   const secondary = extract(fallbackModelName);
 
   if (primary && primary.length >= 2) {
-    return primary.slice(0, 2);
+    return primary.slice(0, 3);
   }
   if (primary && primary.length === 1) {
     const pad = secondary && secondary.length > 0 ? secondary[0] : "U";
-    return `${primary}${pad}`;
+    return `${primary}${pad}`.slice(0, 3);
   }
   if (secondary && secondary.length >= 2) {
-    return secondary.slice(0, 2);
+    return secondary.slice(0, 3);
   }
   return "UN";
 }
 
 /**
  * Generates clean, unique 2–3 character alphanumeric token codes across a roster batch,
- * numbering duplicates cleanly ("WR1", "WR2", "WR3") while keeping unique stems short
- * ("BB", "SN", "SE") and avoiding collisions with `existingBoardCodes`.
+ * numbering duplicates cleanly ("WR1", "WR2", "DS1", "DS2") while keeping unique stems short
+ * ("BB", "SN", "DSS") and avoiding collisions with `existingBoardCodes`.
  */
 export function generateSmartTokenCodes(
   items: readonly { name: string; modelName: string }[],
@@ -128,29 +152,33 @@ export function generateSmartTokenCodes(
   const stems = items.map((item) =>
     deriveTokenCodeStem(item.name, item.modelName)
   );
+  const prefixBatchCounts = new Map<string, number>();
   const stemBatchCounts = new Map<string, number>();
   for (const stem of stems) {
     stemBatchCounts.set(stem, (stemBatchCounts.get(stem) ?? 0) + 1);
+    const pref = stem.slice(0, 2);
+    prefixBatchCounts.set(pref, (prefixBatchCounts.get(pref) ?? 0) + 1);
   }
 
-  const nextNumByStem = new Map<string, number>();
+  const nextNumByPrefix = new Map<string, number>();
   const codes: string[] = [];
 
   for (const stem of stems) {
     const isDuplicateInBatch = (stemBatchCounts.get(stem) ?? 0) > 1;
     if (!isDuplicateInBatch && !used.has(stem)) {
       used.add(stem);
-      codes.push(stem);
+      codes.push(stem.slice(0, 3));
       continue;
     }
 
-    let n = nextNumByStem.get(stem) ?? 1;
-    while (used.has(`${stem}${n}`)) {
+    const numPrefix = stem.slice(0, 2);
+    let n = nextNumByPrefix.get(numPrefix) ?? 1;
+    while (used.has(`${numPrefix}${n}`)) {
       n++;
     }
-    const numbered = `${stem}${n}`;
+    const numbered = `${numPrefix}${n}`;
     used.add(numbered);
-    nextNumByStem.set(stem, n + 1);
+    nextNumByPrefix.set(numPrefix, n + 1);
     codes.push(numbered);
   }
 
@@ -476,17 +504,31 @@ function hasMachineArmourUpgrade(
   return false;
 }
 
-function lookup40mmRoundBase(ruleset: RulesetConstants): {
-  base: BaseShape;
-  silhouetteHeight: number;
-} {
-  const entry = ruleset.baseCatalog.find(
-    (b) => b.base.kind === "round" && b.base.mm === 40
-  );
-  return {
-    base: { kind: "round", mm: 40 },
-    silhouetteHeight: entry?.silhouetteHeight ?? 2.0,
-  };
+function extractRawKeywordInputs(
+  rawArr: unknown,
+  fallbackKeywords?: readonly string[]
+): (string | { id?: string; name?: string })[] {
+  if (Array.isArray(rawArr) && rawArr.length > 0) {
+    const out: (string | { id?: string; name?: string })[] = [];
+    for (const item of rawArr) {
+      if (typeof item === "string") {
+        out.push(item);
+      } else if (item && typeof item === "object") {
+        const rec = item as Record<string, unknown>;
+        const id =
+          typeof rec["keyword-id"] === "string"
+            ? (rec["keyword-id"] as string).trim()
+            : "";
+        const name =
+          typeof rec["keyword-name"] === "string"
+            ? (rec["keyword-name"] as string).trim()
+            : "";
+        if (id || name) out.push({ id, name });
+      }
+    }
+    return out;
+  }
+  return fallbackKeywords ? [...fallbackKeywords] : [];
 }
 
 /**
@@ -498,7 +540,7 @@ export function parseTrenchCompanionWarband(
   ruleset: RulesetConstants,
   existingBoardCodes?: Iterable<string>
 ): ParseWarbandResult {
-  const trimmed = rawJson.trim();
+  const trimmed = rawJson.replace(/^\uFEFF/, "").trim();
   if (!trimmed) {
     return {
       ok: false,
@@ -651,18 +693,27 @@ export function parseTrenchCompanionWarband(
       { normalizePrefix: "keyword" }
     );
 
-    // Edge-case check: Machine Armour upgrades <40mm round bases to 40mm round / 2.0" silhouette
+    // Edge-case check: Machine Armour upgrades <40mm round bases to 40mm round
     let base: BaseShape = resolvedBase.base;
-    let silhouetteHeight = resolvedBase.silhouetteHeight;
+    const explicitSilhouetteHeight =
+      matchedCatalogModel?.silhouetteHeight ??
+      resolvedBase.explicitSilhouetteHeight;
     if (
       base.kind === "round" &&
       base.mm < 40 &&
       hasMachineArmourUpgrade(equipment, upgrades)
     ) {
-      const upgraded = lookup40mmRoundBase(ruleset);
-      base = upgraded.base;
-      silhouetteHeight = upgraded.silhouetteHeight;
+      base = { kind: "round", mm: 40 };
     }
+    const silhouetteHeight =
+      explicitSilhouetteHeight ??
+      lookupBaseCatalogSilhouetteHeight(base, ruleset.baseCatalog);
+
+    // Seed initial Blessing markers from kw_blessed_N / BLESSED N keywords
+    const initialMarkers = extractInitialKeywordMarkers(
+      extractRawKeywordInputs(m.keywords, matchedCatalogModel?.keywords),
+      ruleset
+    );
 
     // Parse Move + Fly
     const { move, fly } = parseMoveAndFly(
@@ -719,10 +770,14 @@ export function parseTrenchCompanionWarband(
       modelName,
       base,
       silhouetteHeight,
+      ...(explicitSilhouetteHeight !== undefined
+        ? { explicitSilhouetteHeight }
+        : {}),
       move,
       fly,
       auras,
       keywords: keywordLabels,
+      initialMarkers,
       stats: {
         meleeDice,
         rangedDice,
@@ -795,6 +850,9 @@ export function stagedModelToDeployUnit(
     fly: model.fly,
     keywords: [...model.keywords],
     auras: model.auras.map((a) => ({ ...a })),
+    ...(Object.keys(model.initialMarkers).length > 0
+      ? { initialMarkers: { ...model.initialMarkers } }
+      : {}),
     stats: structuredClone(model.stats),
     loadout: structuredClone(model.loadout),
   };

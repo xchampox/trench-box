@@ -17,6 +17,9 @@ import {
   formatBaseLabel,
   getEffectiveSilhouetteHeight,
   getTopmostTerrainAtPoint,
+  isUnitNonBlocking,
+  measureBaseEdgeGap2D,
+  measureBaseEdgeGap3D,
   parseAuraRadiiInput,
   polygonCentroid,
 } from "../engine/geometry";
@@ -48,6 +51,8 @@ const STANDARD_TERRAIN_TAGS = [
   "cover",
   "difficult",
   "dangerous",
+  "mined",
+  "slope",
   "impassable",
   "blocking",
   "trench",
@@ -91,6 +96,10 @@ export class RightSidebar {
   private northVpValEl!: HTMLSpanElement;
   private southDeedsValEl!: HTMLSpanElement;
   private northDeedsValEl!: HTMLSpanElement;
+  private southUnitCountEl!: HTMLDivElement;
+  private northUnitCountEl!: HTMLDivElement;
+  private southBoardMarkersEl!: HTMLDivElement;
+  private northBoardMarkersEl!: HTMLDivElement;
   private poolKeyInput!: HTMLInputElement;
   private poolsListEl!: HTMLDivElement;
   private matchNoteInput!: HTMLInputElement;
@@ -235,6 +244,7 @@ export class RightSidebar {
             <!-- SOUTH -->
             <div class="tracker-side-box side-box-south">
               <input type="text" id="rs-south-name" class="field-input compact-input side-name-south" maxlength="36" aria-label="South Force Name" />
+              <div id="rs-south-unit-count" class="side-roster-count">0 Active</div>
               <div class="vp-row">
                 <span>VP</span>
                 <div class="stepper-inline">
@@ -251,11 +261,13 @@ export class RightSidebar {
                   <button type="button" class="step-btn" data-deeds-step="south:1">+</button>
                 </div>
               </div>
+              <div id="rs-south-board-markers" class="side-board-markers"></div>
             </div>
 
             <!-- NORTH -->
             <div class="tracker-side-box side-box-north">
               <input type="text" id="rs-north-name" class="field-input compact-input side-name-north" maxlength="36" aria-label="North Force Name" />
+              <div id="rs-north-unit-count" class="side-roster-count">0 Active</div>
               <div class="vp-row">
                 <span>VP</span>
                 <div class="stepper-inline">
@@ -272,6 +284,7 @@ export class RightSidebar {
                   <button type="button" class="step-btn" data-deeds-step="north:1">+</button>
                 </div>
               </div>
+              <div id="rs-north-board-markers" class="side-board-markers"></div>
             </div>
           </div>
 
@@ -450,6 +463,18 @@ export class RightSidebar {
       this.root.querySelector<HTMLSpanElement>("#rs-south-deeds")!;
     this.northDeedsValEl =
       this.root.querySelector<HTMLSpanElement>("#rs-north-deeds")!;
+    this.southUnitCountEl = this.root.querySelector<HTMLDivElement>(
+      "#rs-south-unit-count"
+    )!;
+    this.northUnitCountEl = this.root.querySelector<HTMLDivElement>(
+      "#rs-north-unit-count"
+    )!;
+    this.southBoardMarkersEl = this.root.querySelector<HTMLDivElement>(
+      "#rs-south-board-markers"
+    )!;
+    this.northBoardMarkersEl = this.root.querySelector<HTMLDivElement>(
+      "#rs-north-board-markers"
+    )!;
     this.poolKeyInput =
       this.root.querySelector<HTMLInputElement>("#rs-pool-key-input")!;
     this.poolsListEl =
@@ -1119,7 +1144,9 @@ export class RightSidebar {
               <button type="button" class="ds-item-toggle" aria-expanded="false">
                 <div class="ds-item-title-row">
                   <span class="ds-chevron">▸</span>
-                  <strong class="ds-item-name">${escapeHtml(det.name)}</strong>
+                  <strong class="ds-item-name" title="${escapeHtml(
+                    det.name
+                  )}">${escapeHtml(det.name)}</strong>
                   ${countBadge}
                 </div>
                 ${metaRow}
@@ -1380,9 +1407,12 @@ export class RightSidebar {
         </div>
         <div>
           <label class="field-label" for="ui-unit-name">Name</label>
-          <input type="text" id="ui-unit-name" class="field-input compact-input" maxlength="48" />
+          <input type="text" id="ui-unit-name" class="field-input compact-input" maxlength="180" />
         </div>
       </div>
+
+      <div class="field-label">Melee Proximity (≤${ruleset.movement.meleeRangeInches}")</div>
+      <div id="ui-unit-melee-prox" class="melee-prox-box"></div>
 
       <div class="field-label">Elevation Z (Unrestricted)</div>
       <div class="z-control-row">
@@ -1653,11 +1683,93 @@ export class RightSidebar {
       const typeLabel = (profile.unitTypeLabel ?? profile.unitType ?? "").trim();
       const typePrefix =
         typeLabel && typeLabel !== "Trooper" ? `${typeLabel} • ` : "";
-      submetaEl.textContent = `${typePrefix}${formatBaseLabel(
+      const fullSub = `${typePrefix}${formatBaseLabel(
         profile.base
       )} • Pos (${u.x.toFixed(2)}", ${u.y.toFixed(2)}") • Facing ${Math.round(
         u.rot
       )}°`;
+      submetaEl.textContent = fullSub;
+      submetaEl.title = fullSub;
+    }
+
+    const nameInEl =
+      this.inspectorBodyEl.querySelector<HTMLInputElement>("#ui-unit-name");
+    if (nameInEl) {
+      nameInEl.title = profile.name;
+    }
+
+    // Update live 3D Melee Proximity readout (<= meleeRangeInches)
+    const meleeBoxEl = this.inspectorBodyEl.querySelector<HTMLDivElement>(
+      "#ui-unit-melee-prox"
+    );
+    if (meleeBoxEl) {
+      const meleeRange = ruleset.movement.meleeRangeInches;
+      if (isUnitNonBlocking(u, ruleset.statusFlags)) {
+        meleeBoxEl.innerHTML = `<span class="rs-micro-hint">Out of Action (Non-blocking)</span>`;
+      } else {
+        const others = this.store.getActiveUnitFootprints(profile.id);
+        const nearby: {
+          id: string;
+          code: string;
+          name: string;
+          opposing: boolean;
+          gap3D: number;
+        }[] = [];
+
+        for (const other of others) {
+          const gap2D = measureBaseEdgeGap2D(
+            { center: { x: u.x, y: u.y }, rot: u.rot, base: profile.base },
+            other
+          ).gap2D;
+          const gap3D = measureBaseEdgeGap3D(gap2D, u.z, other.z);
+          if (gap3D <= meleeRange + 1e-4) {
+            const pOther = this.store.findUnitProfile(other.id);
+            nearby.push({
+              id: other.id,
+              code: pOther?.code ?? other.id,
+              name: pOther?.name ?? "Unit",
+              opposing: other.side !== profile.side,
+              gap3D,
+            });
+          }
+        }
+
+        nearby.sort(
+          (a, b) =>
+            Number(b.opposing) - Number(a.opposing) || a.gap3D - b.gap3D
+        );
+
+        if (nearby.length === 0) {
+          meleeBoxEl.innerHTML = `<span class="rs-micro-hint">Clear — No active units within ≤${meleeRange}"</span>`;
+        } else {
+          meleeBoxEl.innerHTML = nearby
+            .map((item) => {
+              const distStr =
+                item.gap3D <= 0.02 ? `0.00"` : `${item.gap3D.toFixed(2)}"`;
+              const cls = item.opposing
+                ? "melee-prox-pill opposing"
+                : "melee-prox-pill friendly";
+              const icon = item.opposing ? "⚔ " : "";
+              return `<button type="button" class="${cls}" data-jump-unit="${escapeHtml(
+                item.id
+              )}" title="${escapeHtml(
+                `[${item.code}] ${item.name} (${distStr})`
+              )}">${icon}[${escapeHtml(item.code)}] ${distStr}</button>`;
+            })
+            .join("");
+
+          meleeBoxEl
+            .querySelectorAll<HTMLButtonElement>("[data-jump-unit]")
+            .forEach((btn) => {
+              btn.addEventListener("click", () => {
+                const targetId = btn.dataset.jumpUnit;
+                if (targetId) {
+                  this.store.selectEntity({ kind: "unit", id: targetId });
+                }
+              });
+            });
+        }
+      }
     }
 
     const dsMoveValEl = this.inspectorBodyEl.querySelector<HTMLElement>(
@@ -2214,12 +2326,18 @@ export class RightSidebar {
       `<option value="">— Select Observer —</option>`,
       ...units.map(
         (u) =>
-          `<option value="${escapeHtml(u.id)}">[${escapeHtml(
-            u.code
-          )}] ${escapeHtml(u.name)}</option>`
+          `<option value="${escapeHtml(u.id)}" title="${escapeHtml(
+            `[${u.code}] ${u.name}`
+          )}">[${escapeHtml(u.code)}] ${escapeHtml(u.name)}</option>`
       ),
     ].join("");
     this.losObserverSelect.value = activeObsId ?? "";
+    const selectedObsProfile = activeObsId
+      ? this.store.findUnitProfile(activeObsId)
+      : undefined;
+    this.losObserverSelect.title = selectedObsProfile
+      ? `[${selectedObsProfile.code}] ${selectedObsProfile.name}`
+      : "Select Observer (A)";
 
     this.losTargetSelect.innerHTML = [
       `<option value="">— Pick Target —</option>`,
@@ -2227,12 +2345,18 @@ export class RightSidebar {
         .filter((u) => u.id !== activeObsId)
         .map(
           (u) =>
-            `<option value="${escapeHtml(u.id)}">[${escapeHtml(
-              u.code
-            )}] ${escapeHtml(u.name)}</option>`
+            `<option value="${escapeHtml(u.id)}" title="${escapeHtml(
+              `[${u.code}] ${u.name}`
+            )}">[${escapeHtml(u.code)}] ${escapeHtml(u.name)}</option>`
         ),
     ].join("");
     this.losTargetSelect.value = activeTgtId;
+    const selectedTgtProfile = activeTgtId
+      ? this.store.findUnitProfile(activeTgtId)
+      : undefined;
+    this.losTargetSelect.title = selectedTgtProfile
+      ? `[${selectedTgtProfile.code}] ${selectedTgtProfile.name}`
+      : "Pick Target (B)";
     this.losTargetSelect.disabled = !activeObsId || units.length < 2;
 
     this.losSwapBtn.disabled = !pair;
@@ -2305,10 +2429,66 @@ export class RightSidebar {
     setInputValueIfUnfocused(this.southNameInput, state.rosters.south.name);
     setInputValueIfUnfocused(this.northNameInput, state.rosters.north.name);
 
+    const ruleset = this.store.getRuleset();
     this.southVpValEl.textContent = `${state.vp.south}`;
     this.northVpValEl.textContent = `${state.vp.north}`;
     this.southDeedsValEl.textContent = `${state.deedsVp.south}`;
     this.northDeedsValEl.textContent = `${state.deedsVp.north}`;
+
+    // Live per-side active unit counts & Board Marker totals summed across non-OoA units
+    const renderSideBoardMarkers = (
+      side: Side,
+      countEl: HTMLDivElement,
+      markersEl: HTMLDivElement
+    ): void => {
+      const profiles = state.rosters[side].profiles.filter((p) =>
+        Boolean(state.units[p.id])
+      );
+      const activeProfiles = profiles.filter(
+        (p) => !isUnitNonBlocking(state.units[p.id], ruleset.statusFlags)
+      );
+      countEl.textContent =
+        profiles.length === 0
+          ? "0 Models"
+          : `${activeProfiles.length}/${profiles.length} Active`;
+
+      const totals = new Map<string, number>();
+      for (const mDef of ruleset.markerTypes) {
+        let sum = 0;
+        for (const p of activeProfiles) {
+          sum += state.units[p.id]?.markers[mDef.id] ?? 0;
+        }
+        totals.set(mDef.id, sum);
+      }
+
+      markersEl.innerHTML = ruleset.markerTypes
+        .map((mDef) => {
+          const sum = totals.get(mDef.id) ?? 0;
+          const activeCls = sum > 0 ? "nonzero" : "zero";
+          return `
+            <span
+              class="board-marker-pill ${activeCls}"
+              title="Live ${escapeHtml(mDef.label)} markers across active ${side} units: ${sum}"
+            >
+              <span class="bm-dot" style="background:${escapeHtml(mDef.color)}"></span>
+              <span class="bm-short">${escapeHtml(mDef.label.slice(0, 3))}</span>
+              <strong>${sum}</strong>
+            </span>
+          `;
+        })
+        .join("");
+    };
+
+    renderSideBoardMarkers(
+      "south",
+      this.southUnitCountEl,
+      this.southBoardMarkersEl
+    );
+    renderSideBoardMarkers(
+      "north",
+      this.northUnitCountEl,
+      this.northBoardMarkersEl
+    );
 
     setInputValueIfUnfocused(this.matchNoteInput, state.note);
 

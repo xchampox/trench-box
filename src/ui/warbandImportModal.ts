@@ -1,5 +1,5 @@
 import type { EngineStore, WarbandDeployMode } from "../engine/state";
-import type { BaseShape, Side } from "../engine/types";
+import type { BaseCatalogEntry, BaseShape, Side } from "../engine/types";
 import {
   parseTrenchCompanionWarband,
   refreshAutoStagedCodes,
@@ -14,11 +14,78 @@ export interface WarbandImportModalCallbacks {
 
 type ModalViewMode = "input" | "staging";
 
+interface WarbandFixtureItem {
+  key: string;
+  fileName: string;
+  displayLabel: string;
+  rawJson: string;
+}
+
+const WARBAND_FIXTURE_RAW_MAP = import.meta.glob<string>(
+  "/tests/fixtures/warbands/*.json",
+  { query: "?raw", import: "default", eager: true }
+);
+
+function loadSavedWarbandFixtures(): WarbandFixtureItem[] {
+  const entries = Object.entries(WARBAND_FIXTURE_RAW_MAP);
+  if (entries.length === 0) return [];
+
+  const items: WarbandFixtureItem[] = [];
+  for (const [key, rawJson] of entries) {
+    if (typeof rawJson !== "string") continue;
+    const fileName = key.split("/").pop() ?? key;
+    let displayLabel = fileName;
+    try {
+      const cleaned = rawJson.replace(/^\uFEFF/, "").trim();
+      const parsed = JSON.parse(cleaned) as Record<string, unknown>;
+      const wbName =
+        typeof parsed["warband-name"] === "string"
+          ? (parsed["warband-name"] as string).trim()
+          : "";
+      const count = Array.isArray(parsed.models) ? parsed.models.length : null;
+      if (wbName) {
+        displayLabel =
+          count !== null
+            ? `${wbName} (${count} models — ${fileName})`
+            : `${wbName} (${fileName})`;
+      }
+    } catch {
+      // Keep filename fallback
+    }
+    items.push({ key, fileName, displayLabel, rawJson });
+  }
+  return items.sort((a, b) => a.displayLabel.localeCompare(b.displayLabel));
+}
+
 function formatShortBaseBadge(base: BaseShape): string {
   if (base.kind === "round") {
     return `${base.mm}mm`;
   }
   return `${base.widthMm}×${base.lengthMm}mm`;
+}
+
+function findMatchingBaseCatalogId(
+  base: BaseShape,
+  baseCatalog: readonly BaseCatalogEntry[]
+): string {
+  for (const entry of baseCatalog) {
+    if (
+      base.kind === "round" &&
+      entry.base.kind === "round" &&
+      entry.base.mm === base.mm
+    ) {
+      return entry.id;
+    }
+    if (
+      base.kind === "oval" &&
+      entry.base.kind === "oval" &&
+      entry.base.widthMm === base.widthMm &&
+      entry.base.lengthMm === base.lengthMm
+    ) {
+      return entry.id;
+    }
+  }
+  return "";
 }
 
 function formatStatDiceBadge(val: number | null): string {
@@ -43,9 +110,13 @@ export class WarbandImportModal {
   private deployMode: WarbandDeployMode = "replace_side";
   private stagedWarband: ParsedTrenchCompanionWarband | null = null;
   private rawJsonCache = "";
+  private fixtures: WarbandFixtureItem[] = [];
 
   // Input view elements
   private inputViewEl!: HTMLDivElement;
+  private fixtureBarEl!: HTMLDivElement;
+  private fixtureSelectEl!: HTMLSelectElement;
+  private loadFixtureBtn!: HTMLButtonElement;
   private pasteClipboardBtn!: HTMLButtonElement;
   private jsonTextareaEl!: HTMLTextAreaElement;
   private dropzoneEl!: HTMLDivElement;
@@ -79,6 +150,7 @@ export class WarbandImportModal {
     this.backdropEl.setAttribute("aria-labelledby", "wbi-modal-title");
     mountContainer.appendChild(this.backdropEl);
 
+    this.fixtures = loadSavedWarbandFixtures();
     this.buildDOM();
   }
 
@@ -169,6 +241,14 @@ export class WarbandImportModal {
   }
 
   private buildDOM(): void {
+    const hasFixtures = this.fixtures.length > 0;
+    const fixtureOptionsHtml = this.fixtures
+      .map(
+        (f, idx) =>
+          `<option value="${idx}">${escapeHtml(f.displayLabel)}</option>`
+      )
+      .join("");
+
     this.backdropEl.innerHTML = `
       <div class="modal-dialog wbi-modal-dialog">
         <!-- VIEW 1: INPUT (CLIPBOARD PASTE + RAW JSON TEXTAREA + FILE / DROP) -->
@@ -179,6 +259,20 @@ export class WarbandImportModal {
               <span class="wbi-sub">Trench Companion exports warbands by copying raw JSON to your clipboard.</span>
             </div>
             <button type="button" id="wbi-close-input" class="mini-btn" title="Close (Esc)">✕</button>
+          </div>
+
+          <div id="wbi-fixture-bar" class="wbi-fixture-bar ${
+            hasFixtures ? "" : "hidden"
+          }">
+            <label class="field-label no-margin" for="wbi-fixture-select">Quick-Load Saved Fixture</label>
+            <div class="wbi-fixture-controls">
+              <select id="wbi-fixture-select" class="field-input compact-select wbi-fixture-select">
+                ${fixtureOptionsHtml}
+              </select>
+              <button type="button" id="wbi-load-fixture" class="action-btn secondary-btn compact-btn">
+                Load Fixture →
+              </button>
+            </div>
           </div>
 
           <div class="wbi-primary-paste-bar">
@@ -285,6 +379,13 @@ export class WarbandImportModal {
 
     this.inputViewEl =
       this.backdropEl.querySelector<HTMLDivElement>("#wbi-view-input")!;
+    this.fixtureBarEl =
+      this.backdropEl.querySelector<HTMLDivElement>("#wbi-fixture-bar")!;
+    this.fixtureSelectEl = this.backdropEl.querySelector<HTMLSelectElement>(
+      "#wbi-fixture-select"
+    )!;
+    this.loadFixtureBtn =
+      this.backdropEl.querySelector<HTMLButtonElement>("#wbi-load-fixture")!;
     this.pasteClipboardBtn = this.backdropEl.querySelector<HTMLButtonElement>(
       "#wbi-paste-clipboard"
     )!;
@@ -334,6 +435,18 @@ export class WarbandImportModal {
         .querySelector<HTMLButtonElement>(selector)!
         .addEventListener("click", () => this.close());
     }
+
+    // 0. Saved Fixture Quick-Loader (only shown when tests/fixtures/warbands/*.json exist)
+    this.loadFixtureBtn.addEventListener("click", () => {
+      const idx = Number(this.fixtureSelectEl.value);
+      const item = this.fixtures[idx];
+      if (!item) return;
+      this.clearError();
+      this.rawJsonCache = item.rawJson;
+      this.jsonTextareaEl.value = item.rawJson;
+      this.tryStageRawJson(item.rawJson);
+    });
+    void this.fixtureBarEl;
 
     // 1. Direct Clipboard Paste button
     this.pasteClipboardBtn.addEventListener("click", async () => {
@@ -537,7 +650,9 @@ export class WarbandImportModal {
     const wb = this.stagedWarband;
     if (!wb) return;
 
+    const ruleset = this.store.getRuleset();
     this.warbandTitleEl.textContent = `⚔ ${wb.warbandName}`;
+    this.warbandTitleEl.title = wb.warbandName;
     const factionPart = wb.inferredFactionName
       ? `<span class="wbi-faction-pill">${escapeHtml(
           wb.inferredFactionName
@@ -562,7 +677,9 @@ export class WarbandImportModal {
         const distinctType =
           m.modelName.trim().toLowerCase() !== m.customName.trim().toLowerCase();
         const typeHtml = distinctType
-          ? `<span class="wbi-model-type">${escapeHtml(m.modelName)}</span>`
+          ? `<span class="wbi-model-type" title="${escapeHtml(
+              m.modelName
+            )}">${escapeHtml(m.modelName)}</span>`
           : `<span class="wbi-model-type muted">Base Unit</span>`;
 
         const costBits: string[] = [];
@@ -586,6 +703,12 @@ export class WarbandImportModal {
               )}">⚠ ${m.loadout.injuries.length} Inj</span>`
             : "";
 
+        const blessedCount = m.initialMarkers.blessing ?? 0;
+        const blessedBadge =
+          blessedCount > 0
+            ? `<span class="wbi-blessed-pill" title="Seeds ${blessedCount} Blessing Marker(s) on deploy">✦ Blessed ${blessedCount}</span>`
+            : "";
+
         const auraPillsHtml = m.auras
           .map(
             (a) =>
@@ -594,6 +717,30 @@ export class WarbandImportModal {
               }" ${escapeHtml(a.label)}</span>`
           )
           .join("");
+
+        const matchedBaseId = findMatchingBaseCatalogId(
+          m.base,
+          ruleset.baseCatalog
+        );
+        const baseSelectOptions = [
+          ...(matchedBaseId
+            ? []
+            : [
+                `<option value="__custom__" selected>${escapeHtml(
+                  formatShortBaseBadge(m.base)
+                )}</option>`,
+              ]),
+          ...ruleset.baseCatalog.map(
+            (entry) =>
+              `<option value="${escapeHtml(entry.id)}" ${
+                entry.id === matchedBaseId ? "selected" : ""
+              }>${escapeHtml(formatShortBaseBadge(entry.base))}</option>`
+          ),
+        ].join("");
+        const heightSourceHint =
+          m.explicitSilhouetteHeight !== undefined
+            ? `Measured STL body height (${m.silhouetteHeight.toFixed(2)}")`
+            : `Base default silhouette height (${m.silhouetteHeight.toFixed(2)}")`;
 
         return `
           <div class="wbi-model-row ${m.checked ? "" : "unchecked"}" data-wbi-row="${idx}">
@@ -614,15 +761,26 @@ export class WarbandImportModal {
             />
             <div class="wbi-model-main">
               <div class="wbi-model-name-line">
-                <strong class="wbi-model-name">${escapeHtml(m.customName)}</strong>
+                <strong class="wbi-model-name" title="${escapeHtml(
+                  m.customName
+                )}">${escapeHtml(m.customName)}</strong>
                 ${typeHtml}
+                ${blessedBadge}
                 ${costBadge}
                 ${injuryBadge}
               </div>
               <div class="wbi-model-badges-line">
-                <span class="wbi-base-pill" title="Resolved base & ${m.silhouetteHeight}&quot; silhouette">${escapeHtml(
-          formatShortBaseBadge(m.base)
-        )}</span>
+                <select
+                  class="wbi-base-select"
+                  data-wbi-base="${idx}"
+                  aria-label="Override Base Size for ${escapeHtml(m.customName)}"
+                  title="Override model base footprint"
+                >
+                  ${baseSelectOptions}
+                </select>
+                <span class="wbi-height-pill" data-wbi-height="${idx}" title="${escapeHtml(
+                  heightSourceHint
+                )}">H ${m.silhouetteHeight.toFixed(2)}"</span>
                 <span class="wbi-stat-pill">${m.move}"${
           m.fly ? " FLY" : ""
         }</span>
@@ -666,6 +824,34 @@ export class WarbandImportModal {
           if (!model) return;
           model.code = codeIn.value.trim();
           model.codeManuallyEdited = true;
+        });
+      });
+
+    this.modelsListEl
+      .querySelectorAll<HTMLSelectElement>("[data-wbi-base]")
+      .forEach((baseSel) => {
+        baseSel.addEventListener("change", () => {
+          const idx = Number(baseSel.dataset.wbiBase);
+          const model = wb.models[idx];
+          if (!model) return;
+          const entry = ruleset.baseCatalog.find((b) => b.id === baseSel.value);
+          if (!entry) return;
+
+          model.base = structuredClone(entry.base);
+          // Preserve explicit measured STL silhouetteHeight if present; else update from baseCatalog
+          model.silhouetteHeight =
+            model.explicitSilhouetteHeight ?? entry.silhouetteHeight;
+
+          const heightEl = this.modelsListEl.querySelector<HTMLSpanElement>(
+            `[data-wbi-height="${idx}"]`
+          );
+          if (heightEl) {
+            heightEl.textContent = `H ${model.silhouetteHeight.toFixed(2)}"`;
+            heightEl.title =
+              model.explicitSilhouetteHeight !== undefined
+                ? `Measured STL body height (${model.silhouetteHeight.toFixed(2)}")`
+                : `Base default silhouette height (${model.silhouetteHeight.toFixed(2)}")`;
+          }
         });
       });
 

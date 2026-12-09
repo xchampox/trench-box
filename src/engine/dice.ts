@@ -185,7 +185,7 @@ export function rollDicePool(input: RollDiceInput): RollLogEntry {
   const turn = Number.isFinite(input.turn)
     ? Math.max(1, Math.round(input.turn))
     : 1;
-  const actorLabel = (input.actorLabel ?? "").trim().slice(0, 80) || "Table";
+  const actorLabel = (input.actorLabel ?? "").trim().slice(0, 220) || "Table";
 
   return {
     id: makeRollId(),

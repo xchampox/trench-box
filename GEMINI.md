@@ -70,3 +70,9 @@ Store all ruleset numbers here (never hardcoded in engine `.ts` files):
 - **Milestone 2:** Full `v1_0` catalog + direct drag-and-drop Trench Companion `.json` warband file importer.
 - **Milestone 3:** Full `v1_0` scenarios + seeded rule-legal random terrain generator + optional Smart Assist modifier auto-fill.
 - **Milestone 4:** In-App AI Opponent Agent (Tactical Sensor Digest + Gemini API step-by-step activation controller).
+
+## Workflow & Verification Upgrades
+- **Roadmap Sync:** Always consult `docs/ROADMAP.md` alongside `GEMINI.md` at the start of every planning pass so new features align with upcoming state hooks.
+- **Git Cleanliness Check:** Before modifying files on a new pass, run `git status --short`; if uncommitted work from a prior pass exists, note it clearly in the plan summary.
+- **Headless Math Tests First:** Prefer fast deterministic Node unit tests (`npm.cmd test` via `node --test`) to verify geometry, collisions, catalog resolution, and combat math in <1s before running lightweight browser visual sanity checks (never trigger unnecessary file downloads in the browser sandbox).
+- **BOM-Safe Fixtures:** Strip leading `\uFEFF` BOM characters before `JSON.parse` on user/fixture files, and keep boot state 100% empty even when `tests/fixtures/warbands/*.json` dev fixtures are available in the Import modal.

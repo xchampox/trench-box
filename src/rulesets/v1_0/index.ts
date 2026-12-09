@@ -118,10 +118,10 @@ function loadRulesetCatalog(raw: unknown, fallbackRulesetId: string): RulesetCat
         name: typeof m.name === "string" ? m.name : id,
         ...(typeof m.factionId === "string" ? { factionId: m.factionId } : {}),
         base,
-        silhouetteHeight:
-          typeof m.silhouetteHeight === "number" && Number.isFinite(m.silhouetteHeight)
-            ? m.silhouetteHeight
-            : 1.5,
+        ...(typeof m.silhouetteHeight === "number" &&
+        Number.isFinite(m.silhouetteHeight)
+          ? { silhouetteHeight: m.silhouetteHeight }
+          : {}),
         ...(typeof m.defaultMove === "number" ? { defaultMove: m.defaultMove } : {}),
         ...(typeof m.fly === "boolean" ? { fly: m.fly } : {}),
         rangedDice: typeof m.rangedDice === "number" ? m.rangedDice : null,
@@ -208,6 +208,9 @@ export const v1_0Ruleset: RulesetConstants = {
     id: f.id,
     label: f.label,
     halvesHeight: Boolean(f.halvesHeight),
+    ...("nonBlocking" in f && Boolean(f.nonBlocking)
+      ? { nonBlocking: true }
+      : {}),
   })),
   terrainPresets: rawConstants.terrainPresets.map((t) => ({
     id: t.id,
@@ -225,6 +228,16 @@ export const v1_0Ruleset: RulesetConstants = {
       minorMax: rawConstants.dice.injuryBrackets.minorMax,
       downMax: rawConstants.dice.injuryBrackets.downMax,
     },
+  },
+  movement: {
+    meleeRangeInches: rawConstants.movement.meleeRangeInches,
+    freeStepUpMaxInches: rawConstants.movement.freeStepUpMaxInches,
+    trenchFreeExitMaxInches: rawConstants.movement.trenchFreeExitMaxInches,
+    fallMinDropInches: rawConstants.movement.fallMinDropInches,
+    fallBonusDicePerInches: rawConstants.movement.fallBonusDicePerInches,
+    maxChargeInches: rawConstants.movement.maxChargeInches,
+    slopeTags: [...rawConstants.movement.slopeTags],
+    trenchTag: rawConstants.movement.trenchTag,
   },
   catalog: v1_0Catalog,
 };
@@ -257,7 +270,7 @@ function normalizeLookupKey(raw: string): string {
     .trim();
 }
 
-function lookupSilhouetteHeight(
+export function lookupBaseCatalogSilhouetteHeight(
   base: BaseShape,
   baseCatalog: readonly BaseCatalogEntry[]
 ): number {
@@ -318,7 +331,26 @@ function inferArchetypeBaseFallback(
 export interface ResolvedModelBase {
   base: BaseShape;
   silhouetteHeight: number;
+  explicitSilhouetteHeight?: number;
   matchedModelId: string | null;
+}
+
+function buildResolvedFromCatalogModel(
+  m: CatalogModelDef,
+  baseCatalog: readonly BaseCatalogEntry[]
+): ResolvedModelBase {
+  const base = cloneBaseShape(m.base);
+  const explicit =
+    typeof m.silhouetteHeight === "number" && Number.isFinite(m.silhouetteHeight)
+      ? m.silhouetteHeight
+      : undefined;
+  return {
+    base,
+    silhouetteHeight:
+      explicit ?? lookupBaseCatalogSilhouetteHeight(base, baseCatalog),
+    ...(explicit !== undefined ? { explicitSilhouetteHeight: explicit } : {}),
+    matchedModelId: m.id,
+  };
 }
 
 /**
@@ -337,11 +369,7 @@ export function resolveModelBase(
   if (rawId) {
     const direct = models[rawId] ?? models[rawId.toLowerCase()];
     if (direct) {
-      return {
-        base: cloneBaseShape(direct.base),
-        silhouetteHeight: direct.silhouetteHeight,
-        matchedModelId: direct.id,
-      };
+      return buildResolvedFromCatalogModel(direct, ruleset.baseCatalog);
     }
 
     // Strip variant / subfaction / sin suffixes progressively (e.g. md_desecratedsaint_custom -> md_desecratedsaint)
@@ -351,11 +379,7 @@ export function resolveModelBase(
       if (idx > 3) {
         const root = lowerId.slice(0, idx);
         if (models[root]) {
-          return {
-            base: cloneBaseShape(models[root].base),
-            silhouetteHeight: models[root].silhouetteHeight,
-            matchedModelId: models[root].id,
-          };
+          return buildResolvedFromCatalogModel(models[root], ruleset.baseCatalog);
         }
       }
     }
@@ -365,11 +389,10 @@ export function resolveModelBase(
       parts.pop();
       const candidateId = parts.join("_");
       if (models[candidateId]) {
-        return {
-          base: cloneBaseShape(models[candidateId].base),
-          silhouetteHeight: models[candidateId].silhouetteHeight,
-          matchedModelId: models[candidateId].id,
-        };
+        return buildResolvedFromCatalogModel(
+          models[candidateId],
+          ruleset.baseCatalog
+        );
       }
     }
   }
@@ -385,11 +408,7 @@ export function resolveModelBase(
     for (const m of Object.values(models)) {
       const mNorm = normalizeLookupKey(m.name);
       if (mNorm === targetNorm) {
-        return {
-          base: cloneBaseShape(m.base),
-          silhouetteHeight: m.silhouetteHeight,
-          matchedModelId: m.id,
-        };
+        return buildResolvedFromCatalogModel(m, ruleset.baseCatalog);
       }
       if (!strippedMatch && strippedNorm && mNorm === strippedNorm) {
         strippedMatch = m;
@@ -397,18 +416,17 @@ export function resolveModelBase(
     }
 
     if (strippedMatch) {
-      return {
-        base: cloneBaseShape(strippedMatch.base),
-        silhouetteHeight: strippedMatch.silhouetteHeight,
-        matchedModelId: strippedMatch.id,
-      };
+      return buildResolvedFromCatalogModel(strippedMatch, ruleset.baseCatalog);
     }
   }
 
   const fallbackBase = inferArchetypeBaseFallback(rawId, rawName);
   return {
     base: fallbackBase,
-    silhouetteHeight: lookupSilhouetteHeight(fallbackBase, ruleset.baseCatalog),
+    silhouetteHeight: lookupBaseCatalogSilhouetteHeight(
+      fallbackBase,
+      ruleset.baseCatalog
+    ),
     matchedModelId: null,
   };
 }
@@ -785,12 +803,20 @@ export function resolveRuleEntryDetails(
 
   const cleanName = stripCountSuffix(ref.name.trim());
   const normName = normalizeLookupKey(cleanName);
+  const strippedNumericAlias = aliasId.replace(/_-?\d+$/, "");
+  const strippedParamName = normalizeLookupKey(
+    cleanName.replace(/\s*\(?[+-]?\d+\)?\s*$/, "")
+  );
 
   let matched: CatalogRuleEntry | undefined =
     dict[rawId] ??
     dict[lowerId] ??
     dict[aliasId] ??
-    nameIndex.rulesByKindAndNormName[kind].get(normName);
+    dict[strippedNumericAlias] ??
+    nameIndex.rulesByKindAndNormName[kind].get(normName) ??
+    (strippedParamName
+      ? nameIndex.rulesByKindAndNormName[kind].get(strippedParamName)
+      : undefined);
 
   // Cross-dictionary fallback if Trench Companion categorizes a trait across abilities/upgrades/keywords
   if (!matched) {
@@ -855,4 +881,49 @@ export function resolveKeywordRefFromLabel(
     id: `kw_${normalizeLookupKey(trimmed).replace(/\s+/g, "_")}`,
     name: trimmed.toUpperCase(),
   };
+}
+
+/**
+ * Extracts initial deploy markers granted by parameterized unit keywords
+ * (e.g. `"kw_blessed_1"` / `"BLESSED 2"` / `"BLESSED (1)"` -> `{ blessing: N }`, clamped `0..max`).
+ */
+export function extractInitialKeywordMarkers(
+  rawKeywords: readonly (string | { id?: string; name?: string })[],
+  ruleset: RulesetConstants
+): Record<string, number> {
+  let blessedTotal = 0;
+
+  for (const item of rawKeywords) {
+    let rawId = "";
+    let rawName = "";
+    if (typeof item === "string") {
+      rawName = item.trim();
+      rawId = rawName;
+    } else if (item && typeof item === "object") {
+      rawId = typeof item.id === "string" ? item.id.trim() : "";
+      rawName = typeof item.name === "string" ? item.name.trim() : "";
+    }
+    if (!rawId && !rawName) continue;
+
+    const idMatch = rawId.match(/^(?:kw|gl)_blessed_(\d+)$/i);
+    if (idMatch) {
+      blessedTotal += Number.parseInt(idMatch[1], 10);
+      continue;
+    }
+
+    const nameMatch = rawName.match(/^blessed\s*\(?(\d+)\)?(?:\s*\((?:x|×)(\d+)\))?$/i);
+    if (nameMatch) {
+      const val = Number.parseInt(nameMatch[1], 10);
+      const mult = nameMatch[2] ? Number.parseInt(nameMatch[2], 10) : 1;
+      blessedTotal += val * Math.max(1, mult);
+    }
+  }
+
+  const out: Record<string, number> = {};
+  if (blessedTotal > 0) {
+    const blessingDef = ruleset.markerTypes.find((m) => m.id === "blessing");
+    const max = blessingDef?.max ?? 6;
+    out.blessing = Math.max(0, Math.min(max, Math.round(blessedTotal)));
+  }
+  return out;
 }

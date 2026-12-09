@@ -1,15 +1,19 @@
 import {
   buildTerrainFootprint,
   getBaseRadiiInches,
+  getEffectiveSilhouetteHeight,
   getTerrainFloorAtPoint,
+  isUnitNonBlocking,
   measureBaseEdgeGap2D,
   normalizeDegrees,
   pointInPolygon,
   polygonCentroid,
+  resolveNonOverlappingPosition,
   rotatePolygonAroundCentroid,
   round2,
   roundCoord,
   translatePolygon,
+  type UnitFootprint3D,
 } from "./geometry";
 import type {
   ActionRollOutcome,
@@ -72,6 +76,7 @@ export interface SpawnUnitInput {
   keywords?: string[];
   stats?: UnitCombatStats;
   loadout?: UnitLoadout;
+  initialMarkers?: Record<string, number>;
   x?: number;
   y?: number;
   z?: number;
@@ -94,6 +99,7 @@ export interface DeployWarbandUnitInput {
   auras?: UnitAura[];
   stats?: UnitCombatStats;
   loadout?: UnitLoadout;
+  initialMarkers?: Record<string, number>;
 }
 
 export interface DeployImportedWarbandInput {
@@ -266,7 +272,7 @@ function normalizeRollLogEntry(raw: unknown): RollLogEntry | null {
 
   const actorLabel =
     typeof e.actorLabel === "string" && e.actorLabel.trim()
-      ? e.actorLabel.trim().slice(0, 80)
+      ? e.actorLabel.trim().slice(0, 220)
       : "Table";
   const outcomeLabel =
     typeof e.outcomeLabel === "string" && e.outcomeLabel.trim()
@@ -822,7 +828,7 @@ export function validateAndNormalizeMatchState(
 export function parseAndValidateMatchStateJson(
   rawJson: string
 ): { ok: true; state: MatchState } | { ok: false; error: string } {
-  const trimmed = rawJson.trim();
+  const trimmed = rawJson.replace(/^\uFEFF/, "").trim();
   if (!trimmed) {
     return { ok: false, error: "JSON input is empty." };
   }
@@ -846,9 +852,12 @@ export class EngineStore {
   // Transient UI state (not serialized into MatchState)
   private selection: EntitySelection = null;
   private auraMode: AuraDisplayMode = "all";
+  private auraModeManuallySet = false;
   private disabledAuraRadii = new Set<number>();
   private moveCapMode: MoveCapMode = "clamp";
   private autoSnapZ = true;
+  private showMeleeRange = false;
+  private assistEnabled = true;
   private losPair: LoSPair | null = null;
   private checkpoints: SavedCheckpoint[] = [];
 
@@ -858,6 +867,7 @@ export class EngineStore {
     this.ruleset = ruleset;
     this.state = this.loadFromLocalStorage() ?? createBlankMatchState(ruleset);
     this.checkpoints = this.loadCheckpointsFromStorage();
+    this.syncAutoAuraDeclutter();
   }
 
   /* ==========================================================================
@@ -899,6 +909,14 @@ export class EngineStore {
 
   getAutoSnapZ(): boolean {
     return this.autoSnapZ;
+  }
+
+  getShowMeleeRange(): boolean {
+    return this.showMeleeRange;
+  }
+
+  getAssistEnabled(): boolean {
+    return this.assistEnabled;
   }
 
   getLoSPair(): LoSPair | null {
@@ -968,6 +986,102 @@ export class EngineStore {
     return `O${idx}`;
   }
 
+  /**
+   * Builds active non-blocking (`!ooa`) 3D unit footprints from `draft` (optionally excluding `excludeUnitId`).
+   */
+  getActiveUnitFootprints(
+    excludeUnitId?: string,
+    draftState: MatchState = this.state
+  ): UnitFootprint3D[] {
+    const out: UnitFootprint3D[] = [];
+    for (const p of [
+      ...draftState.rosters.south.profiles,
+      ...draftState.rosters.north.profiles,
+    ]) {
+      if (excludeUnitId && p.id === excludeUnitId) continue;
+      const u = draftState.units[p.id];
+      if (!u) continue;
+      if (isUnitNonBlocking(u, this.ruleset.statusFlags)) continue;
+      out.push({
+        id: p.id,
+        side: p.side,
+        center: { x: u.x, y: u.y },
+        rot: u.rot,
+        base: p.base,
+        z: u.z,
+        effHeight: getEffectiveSilhouetteHeight(
+          p,
+          u,
+          this.ruleset.statusFlags
+        ),
+      });
+    }
+    return out;
+  }
+
+  private sanitizeInitialMarkers(
+    raw?: Record<string, number>
+  ): Record<string, number> {
+    const out: Record<string, number> = {};
+    if (!raw) return out;
+    for (const [markerId, val] of Object.entries(raw)) {
+      if (typeof val !== "number" || !Number.isFinite(val)) continue;
+      const def = this.ruleset.markerTypes.find((m) => m.id === markerId);
+      const max = def?.max ?? 6;
+      const clamped = Math.max(0, Math.min(max, Math.round(val)));
+      if (clamped > 0) {
+        out[markerId] = clamped;
+      }
+    }
+    return out;
+  }
+
+  private resolveDraftUnitNonOverlap(
+    draft: MatchState,
+    unitId: string,
+    approachFrom?: Point2D
+  ): void {
+    const u = draft.units[unitId];
+    if (!u) return;
+    if (isUnitNonBlocking(u, this.ruleset.statusFlags)) return;
+    const profile =
+      draft.rosters.south.profiles.find((p) => p.id === unitId) ??
+      draft.rosters.north.profiles.find((p) => p.id === unitId);
+    if (!profile) return;
+
+    const effHeight = getEffectiveSilhouetteHeight(
+      profile,
+      u,
+      this.ruleset.statusFlags
+    );
+    const blockers = this.getActiveUnitFootprints(unitId, draft);
+    const resolved = resolveNonOverlappingPosition({
+      candidate: { x: u.x, y: u.y },
+      rot: u.rot,
+      base: profile.base,
+      zEnd: u.z,
+      effHeight,
+      blockers,
+      board: draft.board,
+      approachFrom,
+    });
+    u.x = roundCoord(resolved.x);
+    u.y = roundCoord(resolved.y);
+    for (const marker of draft.scenarioMarkers) {
+      if (marker.carriedByUnitId === unitId) {
+        marker.x = u.x;
+        marker.y = u.y;
+        marker.z = u.z;
+      }
+    }
+  }
+
+  private syncAutoAuraDeclutter(): void {
+    if (this.auraModeManuallySet) return;
+    const activeCount = Object.keys(this.state.units).length;
+    this.auraMode = activeCount > 8 ? "selected" : "all";
+  }
+
   /* ==========================================================================
    * Persistence & 50-Step Undo / Redo Stack
    * ======================================================================== */
@@ -1026,6 +1140,7 @@ export class EngineStore {
       }
     }
 
+    this.syncAutoAuraDeclutter();
     this.validateSelectionExists();
     this.emit();
   }
@@ -1085,6 +1200,7 @@ export class EngineStore {
       this.redoStack.shift();
     }
     this.state = prev;
+    this.syncAutoAuraDeclutter();
     this.validateSelectionExists();
     this.saveToLocalStorage();
     this.emit();
@@ -1099,6 +1215,7 @@ export class EngineStore {
       this.undoStack.shift();
     }
     this.state = next;
+    this.syncAutoAuraDeclutter();
     this.validateSelectionExists();
     this.saveToLocalStorage();
     this.emit();
@@ -1150,7 +1267,10 @@ export class EngineStore {
     this.emit();
   }
 
-  setAuraMode(mode: AuraDisplayMode): void {
+  setAuraMode(mode: AuraDisplayMode, manual = false): void {
+    if (manual) {
+      this.auraModeManuallySet = true;
+    }
     if (this.auraMode === mode) return;
     this.auraMode = mode;
     this.emit();
@@ -1170,6 +1290,28 @@ export class EngineStore {
 
   toggleAutoSnapZ(): void {
     this.autoSnapZ = !this.autoSnapZ;
+    this.emit();
+  }
+
+  setShowMeleeRange(enabled: boolean): void {
+    if (this.showMeleeRange === enabled) return;
+    this.showMeleeRange = enabled;
+    this.emit();
+  }
+
+  toggleShowMeleeRange(): void {
+    this.showMeleeRange = !this.showMeleeRange;
+    this.emit();
+  }
+
+  setAssistEnabled(enabled: boolean): void {
+    if (this.assistEnabled === enabled) return;
+    this.assistEnabled = enabled;
+    this.emit();
+  }
+
+  toggleAssistEnabled(): void {
+    this.assistEnabled = !this.assistEnabled;
     this.emit();
   }
 
@@ -1317,6 +1459,8 @@ export class EngineStore {
           )
         : 0);
 
+    const initialMarkers = this.sanitizeInitialMarkers(input.initialMarkers);
+
     this.mutate((draft) => {
       draft.rosters[input.side].profiles.push(profile);
       draft.units[id] = {
@@ -1324,9 +1468,18 @@ export class EngineStore {
         y: spawnY,
         z: spawnZ,
         rot: normalizeDegrees(input.rot ?? defaultRot),
-        markers: {},
+        markers: initialMarkers,
         flags: [],
       };
+      this.resolveDraftUnitNonOverlap(draft, id);
+      if (input.z === undefined && this.autoSnapZ) {
+        draft.units[id].z = roundCoord(
+          getTerrainFloorAtPoint(
+            { x: draft.units[id].x, y: draft.units[id].y },
+            draft.terrain
+          )
+        );
+      }
     });
 
     this.selectEntity({ kind: "unit", id });
@@ -1640,7 +1793,7 @@ export class EngineStore {
         const profile: UnitProfile = {
           id,
           code,
-          name: nameClean.slice(0, 48),
+          name: nameClean.slice(0, 180),
           unitType: typeClean,
           ...(u.unitTypeLabel?.trim()
             ? { unitTypeLabel: u.unitTypeLabel.trim() }
@@ -1668,11 +1821,12 @@ export class EngineStore {
           y: roundCoord(pos.y),
           z,
           rot: facingRot,
-          markers: {},
+          markers: this.sanitizeInitialMarkers(u.initialMarkers),
           flags: [],
         };
+        this.resolveDraftUnitNonOverlap(draft, id);
         placedFootprints.push({
-          center: { x: roundCoord(pos.x), y: roundCoord(pos.y) },
+          center: { x: draft.units[id].x, y: draft.units[id].y },
           rot: facingRot,
           base: profile.base,
         });
@@ -1690,14 +1844,23 @@ export class EngineStore {
     unitId: string,
     x: number,
     y: number,
-    opts?: MutationOptions
+    opts?: MutationOptions & { z?: number; approachFrom?: Point2D }
   ): void {
-    if (!this.state.units[unitId]) return;
+    const existing = this.state.units[unitId];
+    if (!existing) return;
+    const prevPos: Point2D = opts?.approachFrom ?? {
+      x: existing.x,
+      y: existing.y,
+    };
     this.mutate((draft) => {
       const u = draft.units[unitId];
       if (!u) return;
       u.x = roundCoord(x);
       u.y = roundCoord(y);
+      if (typeof opts?.z === "number" && Number.isFinite(opts.z)) {
+        u.z = roundCoord(opts.z);
+      }
+      this.resolveDraftUnitNonOverlap(draft, unitId, prevPos);
       for (const marker of draft.scenarioMarkers) {
         if (marker.carriedByUnitId === unitId) {
           marker.x = u.x;
@@ -1718,8 +1881,11 @@ export class EngineStore {
       const u = draft.units[unitId];
       if (!u) return;
       u.z = targetZ;
+      this.resolveDraftUnitNonOverlap(draft, unitId);
       for (const marker of draft.scenarioMarkers) {
         if (marker.carriedByUnitId === unitId) {
+          marker.x = u.x;
+          marker.y = u.y;
           marker.z = u.z;
         }
       }
@@ -1746,7 +1912,7 @@ export class EngineStore {
         p.code = patch.code.trim().slice(0, 8);
       }
       if (typeof patch.name === "string" && patch.name.trim()) {
-        p.name = patch.name.trim().slice(0, 48);
+        p.name = patch.name.trim().slice(0, 180);
       }
       if (typeof patch.move === "number" && Number.isFinite(patch.move)) {
         p.move = roundCoord(Math.max(0, Math.min(48, patch.move)));
@@ -1781,14 +1947,12 @@ export class EngineStore {
       if (!u) return;
       if (typeof patch.z === "number" && Number.isFinite(patch.z)) {
         u.z = roundCoord(Math.max(-24, Math.min(36, patch.z)));
-        for (const marker of draft.scenarioMarkers) {
-          if (marker.carriedByUnitId === unitId) {
-            marker.z = u.z;
-          }
-        }
       }
       if (typeof patch.rot === "number" && Number.isFinite(patch.rot)) {
         u.rot = roundCoord(normalizeDegrees(patch.rot));
+      }
+      if (patch.z !== undefined || patch.rot !== undefined) {
+        this.resolveDraftUnitNonOverlap(draft, unitId);
       }
       if (patch.notes !== undefined) {
         const trimmed = patch.notes.trim();
@@ -1836,6 +2000,7 @@ export class EngineStore {
       } else {
         u.flags.push(flagId);
       }
+      this.resolveDraftUnitNonOverlap(draft, unitId);
     });
   }
 
@@ -1849,7 +2014,83 @@ export class EngineStore {
       const u = draft.units[unitId];
       if (!u) return;
       u.rot = roundCoord(normalizeDegrees(u.rot + deltaDeg));
+      this.resolveDraftUnitNonOverlap(draft, unitId);
     }, opts);
+  }
+
+  /**
+   * Single-commit relocation + flag addition (e.g. failed Sheer Climb fallback to wall base + Activated).
+   */
+  relocateUnitWithFlags(
+    unitId: string,
+    pos: { x: number; y: number; z: number },
+    addFlags: readonly string[]
+  ): void {
+    if (!this.state.units[unitId]) return;
+    this.mutate((draft) => {
+      const u = draft.units[unitId];
+      if (!u) return;
+      const prev = { x: u.x, y: u.y };
+      u.x = roundCoord(pos.x);
+      u.y = roundCoord(pos.y);
+      u.z = roundCoord(pos.z);
+      for (const flag of addFlags) {
+        if (flag && !u.flags.includes(flag)) {
+          u.flags.push(flag);
+        }
+      }
+      this.resolveDraftUnitNonOverlap(draft, unitId, prev);
+      for (const marker of draft.scenarioMarkers) {
+        if (marker.carriedByUnitId === unitId) {
+          marker.x = u.x;
+          marker.y = u.y;
+          marker.z = u.z;
+        }
+      }
+    });
+  }
+
+  /**
+   * Single-commit marker delta + flag addition (e.g. applying a Fall Injury roll outcome on explicit user click).
+   */
+  applyUnitOutcomePatch(
+    unitId: string,
+    patch: {
+      markerDeltas?: Record<string, number>;
+      addFlags?: readonly string[];
+    }
+  ): void {
+    if (!this.state.units[unitId]) return;
+    this.mutate((draft) => {
+      const u = draft.units[unitId];
+      if (!u) return;
+      if (patch.markerDeltas) {
+        for (const [markerId, delta] of Object.entries(patch.markerDeltas)) {
+          if (typeof delta !== "number" || !Number.isFinite(delta) || delta === 0) {
+            continue;
+          }
+          const def = this.ruleset.markerTypes.find((m) => m.id === markerId);
+          const max = def?.max ?? 6;
+          const next = Math.max(
+            0,
+            Math.min(max, Math.round((u.markers[markerId] ?? 0) + delta))
+          );
+          if (next <= 0) {
+            delete u.markers[markerId];
+          } else {
+            u.markers[markerId] = next;
+          }
+        }
+      }
+      if (patch.addFlags) {
+        for (const flag of patch.addFlags) {
+          if (flag && !u.flags.includes(flag)) {
+            u.flags.push(flag);
+          }
+        }
+      }
+      this.resolveDraftUnitNonOverlap(draft, unitId);
+    });
   }
 
   deleteUnit(unitId: string): void {

@@ -2,6 +2,7 @@ import { BattlefieldCanvas } from "./engine/canvas";
 import { EngineStore } from "./engine/state";
 import { v1_0Ruleset } from "./rulesets/v1_0";
 import "./style.css";
+import { AssistToast } from "./ui/assistToast";
 import { RightSidebar, type ToastTone } from "./ui/rightSidebar";
 import { SpawnerDrawer } from "./ui/spawnerDrawer";
 import { TopBar } from "./ui/topBar";
@@ -129,8 +130,20 @@ function bootstrap(): void {
 
   let topBar: TopBar | null = null;
 
-  const canvas = new BattlefieldCanvas(canvasStageEl, store, (telemetry) => {
-    topBar?.updateTelemetry(telemetry);
+  const assistToast = new AssistToast(canvasStageEl, store, {
+    onToast: (msg, tone) => showToast(msg, tone),
+  });
+
+  const canvas = new BattlefieldCanvas(canvasStageEl, store, {
+    onTelemetry: (telemetry) => {
+      topBar?.updateTelemetry(telemetry);
+    },
+    onStartDrag: () => {
+      assistToast.dismiss();
+    },
+    onCompleteUnitDrag: (ev) => {
+      assistToast.presentFromDrag(ev);
+    },
   });
 
   const openClearModal = (): void => {
@@ -293,7 +306,7 @@ function bootstrap(): void {
     if (!file) return;
 
     try {
-      const text = await file.text();
+      const text = (await file.text()).replace(/^\uFEFF/, "");
       let isMatchState = file.name.toLowerCase().endsWith(".tc-match.json");
       if (!isMatchState) {
         try {
@@ -351,10 +364,15 @@ function bootstrap(): void {
       return;
     }
 
-    // Escape mid-drag cancels active drag cleanly with zero Undo entry
+    // Escape mid-drag cancels active drag cleanly with zero Undo entry; next dismisses Assist toast
     if (e.key === "Escape") {
       if (canvas.cancelActiveDrag()) {
         e.preventDefault();
+        return;
+      }
+      if (assistToast.isOpen()) {
+        e.preventDefault();
+        assistToast.dismiss();
         return;
       }
       if (!isEditableElement(e.target)) {

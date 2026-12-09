@@ -112,6 +112,28 @@
     }
   },
   "models": {
+    "md_alchemist": {
+      "id": "md_alchemist",
+      "name": "Jabirean Alchemist",
+      "factionId": "fc_ironsultanate",
+      "base": {
+        "kind": "round",
+        "mm": 32
+      },
+      "silhouetteHeight": 1.55,
+      "defaultMove": 6,
+      "rangedDice": 2,
+      "meleeDice": 1,
+      "armour": 0,
+      "keywords": [
+        "SULTANATE",
+        "ELITE"
+      ],
+      "abilityIds": [
+        "ab_masteryoftheelements",
+        "ab_elementalchange"
+      ]
+    },
     "md_amalgam": {
       "id": "md_amalgam",
       "name": "Amalgam",
@@ -120,7 +142,7 @@
         "kind": "round",
         "mm": 60
       },
-      "silhouetteHeight": 3,
+      "silhouetteHeight": 3.15,
       "defaultMove": 6,
       "rangedDice": 0,
       "meleeDice": 0,
@@ -146,7 +168,7 @@
         "kind": "round",
         "mm": 60
       },
-      "silhouetteHeight": 3,
+      "silhouetteHeight": 3.95,
       "defaultMove": 6,
       "rangedDice": null,
       "meleeDice": 2,
@@ -170,7 +192,7 @@
         "kind": "round",
         "mm": 60
       },
-      "silhouetteHeight": 3,
+      "silhouetteHeight": 3.95,
       "defaultMove": 6,
       "rangedDice": 0,
       "meleeDice": 2,
@@ -193,7 +215,7 @@
         "kind": "round",
         "mm": 60
       },
-      "silhouetteHeight": 3,
+      "silhouetteHeight": 3.95,
       "defaultMove": 6,
       "rangedDice": 0,
       "meleeDice": 2,
@@ -218,7 +240,7 @@
         "kind": "round",
         "mm": 32
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 1.65,
       "defaultMove": 6,
       "rangedDice": 1,
       "meleeDice": 1,
@@ -236,7 +258,7 @@
         "kind": "round",
         "mm": 32
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 1.65,
       "defaultMove": 6,
       "rangedDice": 1,
       "meleeDice": 1,
@@ -254,7 +276,7 @@
         "kind": "round",
         "mm": 32
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 1.65,
       "defaultMove": 6,
       "rangedDice": 1,
       "meleeDice": 1,
@@ -275,7 +297,7 @@
         "kind": "round",
         "mm": 32
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 2.8,
       "defaultMove": 6,
       "rangedDice": 0,
       "meleeDice": -1,
@@ -298,7 +320,6 @@
         "kind": "round",
         "mm": 32
       },
-      "silhouetteHeight": 1.5,
       "defaultMove": 6,
       "rangedDice": 0,
       "meleeDice": -1,
@@ -321,7 +342,7 @@
         "kind": "round",
         "mm": 32
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 2.8,
       "defaultMove": 6,
       "rangedDice": 0,
       "meleeDice": -1,
@@ -344,7 +365,7 @@
         "kind": "round",
         "mm": 25
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 1.4,
       "defaultMove": 6,
       "rangedDice": 0,
       "meleeDice": -1,
@@ -365,7 +386,7 @@
         "kind": "round",
         "mm": 25
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 1.4,
       "defaultMove": 6,
       "rangedDice": 0,
       "meleeDice": -1,
@@ -382,7 +403,7 @@
         "kind": "round",
         "mm": 25
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 1.4,
       "defaultMove": 6,
       "rangedDice": 0,
       "meleeDice": -1,
@@ -399,7 +420,7 @@
         "kind": "round",
         "mm": 25
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 1.4,
       "defaultMove": 6,
       "rangedDice": 0,
       "meleeDice": -1,
@@ -416,7 +437,7 @@
         "kind": "round",
         "mm": 25
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 1.4,
       "defaultMove": 6,
       "rangedDice": 0,
       "meleeDice": -1,
@@ -433,7 +454,6 @@
         "kind": "round",
         "mm": 32
       },
-      "silhouetteHeight": 1.5,
       "defaultMove": 6,
       "rangedDice": -2,
       "meleeDice": 2,
@@ -456,7 +476,6 @@
         "widthMm": 80,
         "lengthMm": 120
       },
-      "silhouetteHeight": 4,
       "defaultMove": 8,
       "rangedDice": null,
       "meleeDice": 2,
@@ -478,7 +497,7 @@
         "kind": "round",
         "mm": 60
       },
-      "silhouetteHeight": 3,
+      "silhouetteHeight": 3.35,
       "defaultMove": 6,
       "rangedDice": 0,
       "meleeDice": 2,
@@ -503,7 +522,7 @@
         "kind": "round",
         "mm": 32
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 1.55,
       "defaultMove": 6,
       "rangedDice": 1,
       "meleeDice": 1,
@@ -525,7 +544,6 @@
         "kind": "round",
         "mm": 32
       },
-      "silhouetteHeight": 1.5,
       "defaultMove": 6,
       "rangedDice": 0,
       "meleeDice": 1,
@@ -543,7 +561,7 @@
         "kind": "round",
         "mm": 25
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 1.4,
       "defaultMove": 6,
       "rangedDice": 0,
       "meleeDice": 1,
@@ -566,7 +584,7 @@
         "kind": "round",
         "mm": 25
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 1.4,
       "defaultMove": 6,
       "rangedDice": 0,
       "meleeDice": 0,
@@ -587,7 +605,7 @@
         "kind": "round",
         "mm": 25
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 1.4,
       "defaultMove": 6,
       "rangedDice": 0,
       "meleeDice": 0,
@@ -605,7 +623,7 @@
         "kind": "round",
         "mm": 40
       },
-      "silhouetteHeight": 2,
+      "silhouetteHeight": 2.35,
       "defaultMove": 6,
       "rangedDice": -3,
       "meleeDice": 2,
@@ -628,7 +646,6 @@
         "kind": "round",
         "mm": 40
       },
-      "silhouetteHeight": 2,
       "defaultMove": 6,
       "rangedDice": 1,
       "meleeDice": 1,
@@ -649,7 +666,7 @@
         "kind": "round",
         "mm": 32
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 1.65,
       "defaultMove": 6,
       "rangedDice": 0,
       "meleeDice": 1,
@@ -673,7 +690,7 @@
         "kind": "round",
         "mm": 32
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 1.65,
       "defaultMove": 6,
       "rangedDice": 0,
       "meleeDice": 1,
@@ -697,7 +714,7 @@
         "kind": "round",
         "mm": 25
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 1.4,
       "defaultMove": 6,
       "rangedDice": null,
       "meleeDice": 0,
@@ -711,7 +728,6 @@
         "kind": "round",
         "mm": 40
       },
-      "silhouetteHeight": 2,
       "defaultMove": 6,
       "rangedDice": -1,
       "meleeDice": 1,
@@ -734,7 +750,7 @@
         "kind": "round",
         "mm": 32
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 1.55,
       "defaultMove": 6,
       "rangedDice": 1,
       "meleeDice": 2,
@@ -757,7 +773,7 @@
         "kind": "round",
         "mm": 32
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 1.4,
       "defaultMove": 6,
       "rangedDice": 1,
       "meleeDice": 1,
@@ -778,7 +794,7 @@
         "kind": "round",
         "mm": 60
       },
-      "silhouetteHeight": 3,
+      "silhouetteHeight": 4,
       "defaultMove": 6,
       "rangedDice": null,
       "meleeDice": 3,
@@ -804,7 +820,7 @@
         "kind": "round",
         "mm": 60
       },
-      "silhouetteHeight": 3,
+      "silhouetteHeight": 4,
       "defaultMove": 6,
       "rangedDice": null,
       "meleeDice": 3,
@@ -830,7 +846,7 @@
         "kind": "round",
         "mm": 60
       },
-      "silhouetteHeight": 3,
+      "silhouetteHeight": 4,
       "defaultMove": 6,
       "rangedDice": null,
       "meleeDice": 3,
@@ -856,7 +872,7 @@
         "kind": "round",
         "mm": 60
       },
-      "silhouetteHeight": 3,
+      "silhouetteHeight": 4,
       "defaultMove": 6,
       "rangedDice": null,
       "meleeDice": 3,
@@ -882,7 +898,7 @@
         "kind": "round",
         "mm": 60
       },
-      "silhouetteHeight": 3,
+      "silhouetteHeight": 4,
       "defaultMove": 6,
       "rangedDice": null,
       "meleeDice": 3,
@@ -908,7 +924,7 @@
         "kind": "round",
         "mm": 60
       },
-      "silhouetteHeight": 3,
+      "silhouetteHeight": 4,
       "defaultMove": 6,
       "rangedDice": null,
       "meleeDice": 3,
@@ -934,7 +950,7 @@
         "kind": "round",
         "mm": 60
       },
-      "silhouetteHeight": 3,
+      "silhouetteHeight": 4,
       "defaultMove": 6,
       "rangedDice": null,
       "meleeDice": 3,
@@ -960,7 +976,7 @@
         "kind": "round",
         "mm": 60
       },
-      "silhouetteHeight": 3,
+      "silhouetteHeight": 4,
       "defaultMove": 6,
       "rangedDice": null,
       "meleeDice": 3,
@@ -985,7 +1001,6 @@
         "kind": "round",
         "mm": 120
       },
-      "silhouetteHeight": 4,
       "defaultMove": 10,
       "rangedDice": 3,
       "meleeDice": 3,
@@ -1010,7 +1025,6 @@
         "kind": "round",
         "mm": 25
       },
-      "silhouetteHeight": 1.5,
       "defaultMove": 6,
       "rangedDice": null,
       "meleeDice": null,
@@ -1024,7 +1038,7 @@
         "kind": "round",
         "mm": 25
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 1.4,
       "defaultMove": 6,
       "rangedDice": null,
       "meleeDice": -1,
@@ -1046,7 +1060,7 @@
         "kind": "round",
         "mm": 25
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 1.4,
       "defaultMove": 6,
       "rangedDice": null,
       "meleeDice": -1,
@@ -1068,7 +1082,6 @@
         "kind": "round",
         "mm": 32
       },
-      "silhouetteHeight": 1.5,
       "defaultMove": 6,
       "rangedDice": 1,
       "meleeDice": 2,
@@ -1095,7 +1108,6 @@
         "kind": "round",
         "mm": 32
       },
-      "silhouetteHeight": 1.5,
       "defaultMove": 6,
       "rangedDice": 1,
       "meleeDice": 1,
@@ -1118,7 +1130,6 @@
         "kind": "round",
         "mm": 25
       },
-      "silhouetteHeight": 1.5,
       "defaultMove": 6,
       "fly": true,
       "rangedDice": null,
@@ -1143,7 +1154,7 @@
         "kind": "round",
         "mm": 60
       },
-      "silhouetteHeight": 3,
+      "silhouetteHeight": 3.2,
       "defaultMove": 9,
       "fly": true,
       "rangedDice": null,
@@ -1152,7 +1163,8 @@
       "keywords": [
         "BLACK GRAIL",
         "INFILTRATOR",
-        "FEAR"
+        "FEAR",
+        "FLYING"
       ],
       "abilityIds": [
         "ab_plagueriddenflesh",
@@ -1168,7 +1180,6 @@
         "kind": "round",
         "mm": 40
       },
-      "silhouetteHeight": 2,
       "defaultMove": 6,
       "rangedDice": 1,
       "meleeDice": 1,
@@ -1193,7 +1204,6 @@
         "kind": "round",
         "mm": 40
       },
-      "silhouetteHeight": 2,
       "defaultMove": 6,
       "rangedDice": 1,
       "meleeDice": 1,
@@ -1218,7 +1228,7 @@
         "kind": "round",
         "mm": 25
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 1.4,
       "defaultMove": 5,
       "rangedDice": null,
       "meleeDice": -1,
@@ -1240,7 +1250,7 @@
         "kind": "round",
         "mm": 25
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 1.4,
       "defaultMove": 5,
       "rangedDice": 0,
       "meleeDice": -1,
@@ -1262,7 +1272,7 @@
         "kind": "round",
         "mm": 25
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 1.4,
       "defaultMove": 5,
       "rangedDice": null,
       "meleeDice": 0,
@@ -1286,7 +1296,7 @@
         "kind": "round",
         "mm": 25
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 1.4,
       "defaultMove": 6,
       "fly": true,
       "rangedDice": null,
@@ -1294,7 +1304,8 @@
       "armour": 0,
       "keywords": [
         "BLACK GRAIL",
-        "FEAR"
+        "FEAR",
+        "FLYING"
       ],
       "abilityIds": [
         "ab_overwhelminghorde"
@@ -1308,7 +1319,7 @@
         "kind": "round",
         "mm": 25
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 1.4,
       "defaultMove": 6,
       "fly": true,
       "rangedDice": null,
@@ -1331,7 +1342,7 @@
         "kind": "round",
         "mm": 25
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 1.4,
       "defaultMove": 5,
       "rangedDice": null,
       "meleeDice": 0,
@@ -1354,11 +1365,20 @@
         "kind": "round",
         "mm": 60
       },
-      "silhouetteHeight": 3,
+      "silhouetteHeight": 3.2,
       "defaultMove": 6,
+      "fly": true,
       "rangedDice": null,
       "meleeDice": 2,
-      "armour": 0
+      "armour": 0,
+      "keywords": [
+        "FLYING"
+      ],
+      "abilityIds": [
+        "ab_plagueriddenflesh",
+        "ab_dormanthunger",
+        "ab_gnashingandwailing"
+      ]
     },
     "md_guarddog": {
       "id": "md_guarddog",
@@ -1367,7 +1387,7 @@
         "kind": "round",
         "mm": 25
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 1.05,
       "defaultMove": 8,
       "rangedDice": 0,
       "meleeDice": 0,
@@ -1377,6 +1397,24 @@
         "ab_guarddog"
       ]
     },
+    "md_heavymechanisedinfantry": {
+      "id": "md_heavymechanisedinfantry",
+      "name": "Mechanized Heavy Infantry",
+      "factionId": "fc_newantioch",
+      "base": {
+        "kind": "round",
+        "mm": 40
+      },
+      "silhouetteHeight": 2.15,
+      "defaultMove": 6,
+      "rangedDice": 1,
+      "meleeDice": 0,
+      "armour": 0,
+      "keywords": [
+        "NEW ANTIOCH",
+        "STRONG"
+      ]
+    },
     "md_hellhound": {
       "id": "md_hellhound",
       "name": "Hellhound",
@@ -1384,7 +1422,7 @@
         "kind": "round",
         "mm": 25
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 1.05,
       "defaultMove": 8,
       "rangedDice": 0,
       "meleeDice": 1,
@@ -1402,7 +1440,7 @@
         "kind": "round",
         "mm": 40
       },
-      "silhouetteHeight": 2,
+      "silhouetteHeight": 2.15,
       "defaultMove": 6,
       "rangedDice": 0,
       "meleeDice": 2,
@@ -1425,7 +1463,6 @@
         "kind": "round",
         "mm": 25
       },
-      "silhouetteHeight": 1.5,
       "defaultMove": 10,
       "rangedDice": null,
       "meleeDice": 1,
@@ -1443,7 +1480,6 @@
         "kind": "round",
         "mm": 40
       },
-      "silhouetteHeight": 2,
       "defaultMove": 10,
       "fly": true,
       "rangedDice": 0,
@@ -1468,7 +1504,7 @@
         "kind": "round",
         "mm": 32
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 1.65,
       "defaultMove": 6,
       "rangedDice": -2,
       "meleeDice": 2,
@@ -1491,7 +1527,7 @@
         "kind": "round",
         "mm": 32
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 1.55,
       "defaultMove": 6,
       "rangedDice": 1,
       "meleeDice": 2,
@@ -1515,7 +1551,7 @@
         "kind": "round",
         "mm": 32
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 1.65,
       "defaultMove": 6,
       "rangedDice": -2,
       "meleeDice": 2,
@@ -1537,7 +1573,7 @@
         "kind": "round",
         "mm": 32
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 1.65,
       "defaultMove": 6,
       "rangedDice": -2,
       "meleeDice": 2,
@@ -1559,7 +1595,7 @@
         "kind": "round",
         "mm": 32
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 1.55,
       "defaultMove": 6,
       "rangedDice": 2,
       "meleeDice": 2,
@@ -1582,7 +1618,6 @@
         "kind": "round",
         "mm": 32
       },
-      "silhouetteHeight": 1.5,
       "defaultMove": 6,
       "rangedDice": 2,
       "meleeDice": 2,
@@ -1606,7 +1641,6 @@
         "kind": "round",
         "mm": 32
       },
-      "silhouetteHeight": 1.5,
       "defaultMove": 6,
       "rangedDice": 2,
       "meleeDice": 2,
@@ -1630,7 +1664,7 @@
         "kind": "round",
         "mm": 32
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 1.55,
       "defaultMove": 6,
       "rangedDice": 2,
       "meleeDice": 2,
@@ -1653,7 +1687,7 @@
         "kind": "round",
         "mm": 25
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 1.4,
       "defaultMove": 6,
       "rangedDice": 0,
       "meleeDice": 0,
@@ -1673,7 +1707,7 @@
         "kind": "round",
         "mm": 25
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 1.4,
       "defaultMove": 6,
       "rangedDice": 0,
       "meleeDice": 0,
@@ -1693,7 +1727,6 @@
         "kind": "round",
         "mm": 25
       },
-      "silhouetteHeight": 1.5,
       "defaultMove": 6,
       "rangedDice": 0,
       "meleeDice": 0,
@@ -1716,7 +1749,7 @@
         "widthMm": 30,
         "lengthMm": 60
       },
-      "silhouetteHeight": 1.75,
+      "silhouetteHeight": 1.05,
       "defaultMove": 8,
       "rangedDice": null,
       "meleeDice": 1,
@@ -1741,7 +1774,7 @@
         "widthMm": 30,
         "lengthMm": 60
       },
-      "silhouetteHeight": 1.75,
+      "silhouetteHeight": 1.05,
       "defaultMove": 8,
       "rangedDice": null,
       "meleeDice": 1,
@@ -1766,7 +1799,7 @@
         "widthMm": 30,
         "lengthMm": 60
       },
-      "silhouetteHeight": 1.75,
+      "silhouetteHeight": 1.05,
       "defaultMove": 8,
       "rangedDice": null,
       "meleeDice": 1,
@@ -1790,7 +1823,7 @@
         "kind": "round",
         "mm": 32
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 1.55,
       "defaultMove": 6,
       "rangedDice": 2,
       "meleeDice": 1,
@@ -1815,7 +1848,7 @@
         "kind": "round",
         "mm": 32
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 1.55,
       "defaultMove": 6,
       "rangedDice": 2,
       "meleeDice": 1,
@@ -1837,7 +1870,7 @@
         "kind": "round",
         "mm": 32
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 1.4,
       "defaultMove": 6,
       "rangedDice": 1,
       "meleeDice": 1,
@@ -1858,7 +1891,6 @@
         "kind": "round",
         "mm": 32
       },
-      "silhouetteHeight": 1.5,
       "defaultMove": 6,
       "rangedDice": 1,
       "meleeDice": 1,
@@ -1881,7 +1913,7 @@
         "kind": "round",
         "mm": 32
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 1.4,
       "defaultMove": 6,
       "rangedDice": 1,
       "meleeDice": 1,
@@ -1902,7 +1934,7 @@
         "kind": "round",
         "mm": 32
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 1.4,
       "defaultMove": 6,
       "rangedDice": 1,
       "meleeDice": 1,
@@ -1924,7 +1956,7 @@
         "kind": "round",
         "mm": 32
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 1.4,
       "defaultMove": 6,
       "rangedDice": 1,
       "meleeDice": 1,
@@ -1946,7 +1978,6 @@
         "kind": "round",
         "mm": 25
       },
-      "silhouetteHeight": 1.5,
       "defaultMove": 6,
       "rangedDice": 0,
       "meleeDice": -1,
@@ -1963,7 +1994,7 @@
         "kind": "round",
         "mm": 32
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 1.55,
       "defaultMove": 6,
       "rangedDice": 2,
       "meleeDice": 2,
@@ -1986,7 +2017,7 @@
         "kind": "round",
         "mm": 32
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 1.55,
       "defaultMove": 6,
       "rangedDice": 2,
       "meleeDice": 2,
@@ -2010,7 +2041,7 @@
         "kind": "round",
         "mm": 32
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 1.55,
       "defaultMove": 6,
       "rangedDice": 2,
       "meleeDice": 2,
@@ -2031,7 +2062,6 @@
         "kind": "round",
         "mm": 32
       },
-      "silhouetteHeight": 1.5,
       "defaultMove": 6,
       "rangedDice": 2,
       "meleeDice": 2,
@@ -2056,7 +2086,6 @@
         "kind": "round",
         "mm": 32
       },
-      "silhouetteHeight": 1.5,
       "defaultMove": 6,
       "rangedDice": 2,
       "meleeDice": 2,
@@ -2082,7 +2111,7 @@
         "kind": "round",
         "mm": 50
       },
-      "silhouetteHeight": 2.5,
+      "silhouetteHeight": 1.7,
       "defaultMove": 8,
       "rangedDice": null,
       "meleeDice": 1,
@@ -2107,7 +2136,7 @@
         "widthMm": 30,
         "lengthMm": 60
       },
-      "silhouetteHeight": 1.75,
+      "silhouetteHeight": 1.7,
       "defaultMove": 8,
       "rangedDice": null,
       "meleeDice": 1,
@@ -2129,7 +2158,7 @@
         "kind": "round",
         "mm": 50
       },
-      "silhouetteHeight": 2.5,
+      "silhouetteHeight": 3.05,
       "defaultMove": 6,
       "rangedDice": 1,
       "meleeDice": 4,
@@ -2156,7 +2185,7 @@
         "kind": "round",
         "mm": 50
       },
-      "silhouetteHeight": 2.5,
+      "silhouetteHeight": 3.05,
       "defaultMove": 6,
       "rangedDice": 1,
       "meleeDice": 4,
@@ -2182,7 +2211,7 @@
         "kind": "round",
         "mm": 50
       },
-      "silhouetteHeight": 2.5,
+      "silhouetteHeight": 3.05,
       "defaultMove": 6,
       "rangedDice": 1,
       "meleeDice": 4,
@@ -2211,7 +2240,7 @@
         "kind": "round",
         "mm": 32
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 1.4,
       "defaultMove": 6,
       "rangedDice": 1,
       "meleeDice": 1,
@@ -2230,7 +2259,7 @@
         "kind": "round",
         "mm": 32
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 1.4,
       "defaultMove": 6,
       "rangedDice": 1,
       "meleeDice": 1,
@@ -2248,7 +2277,7 @@
         "kind": "round",
         "mm": 25
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 1.05,
       "defaultMove": 8,
       "rangedDice": 0,
       "meleeDice": 0,
@@ -2266,7 +2295,7 @@
         "kind": "round",
         "mm": 60
       },
-      "silhouetteHeight": 3,
+      "silhouetteHeight": 3.2,
       "defaultMove": 6,
       "rangedDice": null,
       "meleeDice": 2,
@@ -2294,7 +2323,7 @@
         "kind": "round",
         "mm": 40
       },
-      "silhouetteHeight": 2,
+      "silhouetteHeight": 2.15,
       "defaultMove": 6,
       "rangedDice": 1,
       "meleeDice": 0,
@@ -2312,7 +2341,7 @@
         "kind": "round",
         "mm": 40
       },
-      "silhouetteHeight": 2,
+      "silhouetteHeight": 2.15,
       "defaultMove": 6,
       "rangedDice": 1,
       "meleeDice": 0,
@@ -2330,7 +2359,7 @@
         "kind": "round",
         "mm": 40
       },
-      "silhouetteHeight": 2,
+      "silhouetteHeight": 2.15,
       "defaultMove": 6,
       "rangedDice": 0,
       "meleeDice": 1,
@@ -2348,7 +2377,6 @@
         "kind": "round",
         "mm": 40
       },
-      "silhouetteHeight": 2,
       "defaultMove": 6,
       "rangedDice": 0,
       "meleeDice": 1,
@@ -2369,7 +2397,6 @@
         "kind": "round",
         "mm": 25
       },
-      "silhouetteHeight": 1.5,
       "defaultMove": 6,
       "rangedDice": -1,
       "meleeDice": -1,
@@ -2386,7 +2413,7 @@
         "kind": "round",
         "mm": 25
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 1.05,
       "defaultMove": 8,
       "rangedDice": 0,
       "meleeDice": 0,
@@ -2404,7 +2431,6 @@
         "kind": "round",
         "mm": 32
       },
-      "silhouetteHeight": 1.5,
       "defaultMove": 8,
       "rangedDice": 1,
       "meleeDice": 2,
@@ -2425,7 +2451,7 @@
         "widthMm": 30,
         "lengthMm": 60
       },
-      "silhouetteHeight": 1.75,
+      "silhouetteHeight": 1.7,
       "defaultMove": 8,
       "fly": true,
       "rangedDice": 0,
@@ -2449,7 +2475,7 @@
         "kind": "round",
         "mm": 32
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 2.15,
       "defaultMove": 6,
       "rangedDice": 0,
       "meleeDice": 2,
@@ -2470,9 +2496,9 @@
       "factionId": "fc_cultoftheblackgrail_fv_thegreathunger",
       "base": {
         "kind": "round",
-        "mm": 32
+        "mm": 40
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 2.15,
       "defaultMove": 6,
       "rangedDice": 0,
       "meleeDice": 2,
@@ -2496,7 +2522,7 @@
         "kind": "round",
         "mm": 32
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 2.15,
       "defaultMove": 6,
       "rangedDice": 1,
       "meleeDice": 2,
@@ -2521,7 +2547,6 @@
         "kind": "round",
         "mm": 32
       },
-      "silhouetteHeight": 1.5,
       "defaultMove": 6,
       "rangedDice": 0,
       "meleeDice": 2,
@@ -2547,7 +2572,7 @@
         "kind": "round",
         "mm": 50
       },
-      "silhouetteHeight": 2.5,
+      "silhouetteHeight": 3.55,
       "defaultMove": 8,
       "fly": true,
       "rangedDice": 3,
@@ -2575,7 +2600,7 @@
         "kind": "round",
         "mm": 25
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 1.4,
       "defaultMove": 6,
       "rangedDice": null,
       "meleeDice": 0,
@@ -2589,7 +2614,7 @@
         "kind": "round",
         "mm": 40
       },
-      "silhouetteHeight": 2,
+      "silhouetteHeight": 2.15,
       "defaultMove": 6,
       "rangedDice": null,
       "meleeDice": 1,
@@ -2610,7 +2635,7 @@
         "kind": "round",
         "mm": 25
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 1.4,
       "defaultMove": 6,
       "rangedDice": 0,
       "meleeDice": 1,
@@ -2631,7 +2656,7 @@
         "kind": "round",
         "mm": 25
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 1.4,
       "defaultMove": 6,
       "rangedDice": 0,
       "meleeDice": 1,
@@ -2653,7 +2678,7 @@
         "kind": "round",
         "mm": 25
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 1.4,
       "defaultMove": 6,
       "rangedDice": 0,
       "meleeDice": 1,
@@ -2674,7 +2699,6 @@
         "kind": "round",
         "mm": 25
       },
-      "silhouetteHeight": 1.5,
       "defaultMove": 6,
       "rangedDice": 0,
       "meleeDice": 1,
@@ -2694,7 +2718,6 @@
         "kind": "round",
         "mm": 32
       },
-      "silhouetteHeight": 1.5,
       "defaultMove": 6,
       "rangedDice": 2,
       "meleeDice": 2,
@@ -2718,7 +2741,7 @@
         "kind": "round",
         "mm": 50
       },
-      "silhouetteHeight": 2.5,
+      "silhouetteHeight": 2.3,
       "defaultMove": 6,
       "rangedDice": null,
       "meleeDice": 2,
@@ -2740,7 +2763,6 @@
         "kind": "round",
         "mm": 32
       },
-      "silhouetteHeight": 1.5,
       "defaultMove": 6,
       "rangedDice": 1,
       "meleeDice": 1,
@@ -2762,7 +2784,7 @@
         "kind": "round",
         "mm": 25
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 1.4,
       "defaultMove": 6,
       "rangedDice": 2,
       "meleeDice": -1,
@@ -2784,7 +2806,7 @@
         "kind": "round",
         "mm": 50
       },
-      "silhouetteHeight": 2.5,
+      "silhouetteHeight": 2.9,
       "defaultMove": 6,
       "fly": true,
       "rangedDice": 1,
@@ -2810,7 +2832,7 @@
         "kind": "round",
         "mm": 25
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 1.4,
       "defaultMove": 8,
       "rangedDice": 1,
       "meleeDice": 1,
@@ -2829,9 +2851,9 @@
       "factionId": "fc_trenchpilgrim_fv_warpilgimageofsaintmethodius",
       "base": {
         "kind": "round",
-        "mm": 25
+        "mm": 32
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 1.4,
       "defaultMove": 8,
       "rangedDice": 1,
       "meleeDice": 1,
@@ -2852,7 +2874,7 @@
         "kind": "round",
         "mm": 32
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 1.4,
       "defaultMove": 6,
       "rangedDice": 1,
       "meleeDice": 2,
@@ -2875,7 +2897,7 @@
         "kind": "round",
         "mm": 32
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 1.4,
       "defaultMove": 6,
       "rangedDice": 1,
       "meleeDice": 2,
@@ -2900,7 +2922,7 @@
         "kind": "round",
         "mm": 32
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 1.4,
       "defaultMove": 6,
       "rangedDice": 1,
       "meleeDice": 2,
@@ -2926,7 +2948,7 @@
         "kind": "round",
         "mm": 25
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 1.4,
       "defaultMove": 6,
       "rangedDice": 1,
       "meleeDice": 0,
@@ -2950,7 +2972,6 @@
         "kind": "round",
         "mm": 25
       },
-      "silhouetteHeight": 1.5,
       "defaultMove": 6,
       "rangedDice": 0,
       "meleeDice": 0,
@@ -2973,7 +2994,7 @@
         "kind": "round",
         "mm": 25
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 1.9,
       "defaultMove": 6,
       "rangedDice": 0,
       "meleeDice": 0,
@@ -2997,7 +3018,6 @@
         "widthMm": 80,
         "lengthMm": 120
       },
-      "silhouetteHeight": 4,
       "defaultMove": 8,
       "rangedDice": null,
       "meleeDice": 2,
@@ -3022,7 +3042,6 @@
         "kind": "round",
         "mm": 25
       },
-      "silhouetteHeight": 1.5,
       "defaultMove": 5,
       "rangedDice": 0,
       "meleeDice": -1,
@@ -3044,7 +3063,6 @@
         "kind": "round",
         "mm": 120
       },
-      "silhouetteHeight": 4,
       "defaultMove": 10,
       "rangedDice": 3,
       "meleeDice": 3,
@@ -3069,7 +3087,6 @@
         "kind": "round",
         "mm": 25
       },
-      "silhouetteHeight": 1.5,
       "defaultMove": 6,
       "fly": true,
       "rangedDice": null,
@@ -3092,7 +3109,6 @@
         "kind": "round",
         "mm": 25
       },
-      "silhouetteHeight": 1.5,
       "defaultMove": 6,
       "rangedDice": null,
       "meleeDice": null,
@@ -3109,7 +3125,7 @@
         "kind": "round",
         "mm": 32
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 1.55,
       "defaultMove": 6,
       "rangedDice": 1,
       "meleeDice": 1,
@@ -3131,7 +3147,6 @@
         "kind": "round",
         "mm": 32
       },
-      "silhouetteHeight": 1.5,
       "defaultMove": 6,
       "rangedDice": 1,
       "meleeDice": 1,
@@ -3153,7 +3168,7 @@
         "kind": "round",
         "mm": 32
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 1.55,
       "defaultMove": 6,
       "rangedDice": 1,
       "meleeDice": 1,
@@ -3176,7 +3191,7 @@
         "kind": "round",
         "mm": 32
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 1.55,
       "defaultMove": 6,
       "rangedDice": 1,
       "meleeDice": 1,
@@ -3200,7 +3215,6 @@
         "kind": "round",
         "mm": 32
       },
-      "silhouetteHeight": 1.5,
       "defaultMove": 6,
       "rangedDice": 1,
       "meleeDice": 1,
@@ -3222,7 +3236,7 @@
         "kind": "round",
         "mm": 32
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 1.55,
       "defaultMove": 6,
       "rangedDice": 1,
       "meleeDice": 1,
@@ -3246,7 +3260,6 @@
         "kind": "round",
         "mm": 32
       },
-      "silhouetteHeight": 1.5,
       "defaultMove": 6,
       "rangedDice": 1,
       "meleeDice": 1,
@@ -3268,7 +3281,7 @@
         "kind": "round",
         "mm": 25
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 1.05,
       "defaultMove": 8,
       "rangedDice": null,
       "meleeDice": 0,
@@ -3286,7 +3299,7 @@
         "kind": "round",
         "mm": 25
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 1.05,
       "defaultMove": 8,
       "rangedDice": null,
       "meleeDice": 1,
@@ -3304,7 +3317,7 @@
         "kind": "round",
         "mm": 25
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 1.05,
       "defaultMove": 8,
       "rangedDice": null,
       "meleeDice": 0,
@@ -3323,7 +3336,7 @@
         "kind": "round",
         "mm": 25
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 1.05,
       "defaultMove": 8,
       "rangedDice": null,
       "meleeDice": 1,
@@ -3342,7 +3355,7 @@
         "kind": "round",
         "mm": 25
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 1.05,
       "defaultMove": 8,
       "rangedDice": null,
       "meleeDice": 0,
@@ -3361,7 +3374,7 @@
         "kind": "round",
         "mm": 25
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 1.05,
       "defaultMove": 8,
       "rangedDice": null,
       "meleeDice": 0,
@@ -3380,7 +3393,7 @@
         "kind": "round",
         "mm": 25
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 1.4,
       "defaultMove": 6,
       "rangedDice": 0,
       "meleeDice": 0,
@@ -3397,7 +3410,7 @@
         "kind": "round",
         "mm": 25
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 1.4,
       "defaultMove": 6,
       "rangedDice": 0,
       "meleeDice": 0,
@@ -3413,7 +3426,7 @@
         "kind": "round",
         "mm": 25
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 1.05,
       "defaultMove": 8,
       "rangedDice": 0,
       "meleeDice": 0,
@@ -3431,7 +3444,7 @@
         "kind": "round",
         "mm": 32
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 1.55,
       "defaultMove": 6,
       "rangedDice": 2,
       "meleeDice": 2,
@@ -3455,7 +3468,6 @@
         "kind": "round",
         "mm": 32
       },
-      "silhouetteHeight": 1.5,
       "defaultMove": 6,
       "rangedDice": 2,
       "meleeDice": 2,
@@ -3478,7 +3490,7 @@
         "kind": "round",
         "mm": 32
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 1.55,
       "defaultMove": 6,
       "rangedDice": 2,
       "meleeDice": 2,
@@ -3502,7 +3514,7 @@
         "kind": "round",
         "mm": 50
       },
-      "silhouetteHeight": 2.5,
+      "silhouetteHeight": 2.4,
       "defaultMove": 8,
       "rangedDice": null,
       "meleeDice": 2,
@@ -3526,7 +3538,6 @@
         "kind": "round",
         "mm": 32
       },
-      "silhouetteHeight": 1.5,
       "defaultMove": 6,
       "rangedDice": 0,
       "meleeDice": 1,
@@ -3546,7 +3557,6 @@
         "kind": "round",
         "mm": 32
       },
-      "silhouetteHeight": 1.5,
       "defaultMove": 6,
       "rangedDice": 0,
       "meleeDice": 1,
@@ -3565,7 +3575,7 @@
         "kind": "round",
         "mm": 25
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 1.4,
       "defaultMove": 6,
       "rangedDice": -1,
       "meleeDice": -1,
@@ -3587,7 +3597,7 @@
         "kind": "round",
         "mm": 25
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 1.4,
       "defaultMove": 6,
       "rangedDice": -1,
       "meleeDice": -1,
@@ -3607,7 +3617,7 @@
         "kind": "round",
         "mm": 25
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 1.4,
       "defaultMove": 6,
       "rangedDice": -1,
       "meleeDice": -1,
@@ -3629,7 +3639,7 @@
         "kind": "round",
         "mm": 25
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 1.4,
       "defaultMove": 6,
       "rangedDice": 0,
       "meleeDice": 0,
@@ -3649,7 +3659,7 @@
         "kind": "round",
         "mm": 25
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 1.4,
       "defaultMove": 6,
       "rangedDice": 0,
       "meleeDice": 0,
@@ -3669,7 +3679,7 @@
         "kind": "round",
         "mm": 32
       },
-      "silhouetteHeight": 1.5,
+      "silhouetteHeight": 1.7,
       "defaultMove": 6,
       "rangedDice": 0,
       "meleeDice": 1,
@@ -3691,7 +3701,6 @@
         "kind": "round",
         "mm": 32
       },
-      "silhouetteHeight": 1.5,
       "defaultMove": 6,
       "rangedDice": 2,
       "meleeDice": 2,
@@ -3714,7 +3723,6 @@
         "kind": "round",
         "mm": 32
       },
-      "silhouetteHeight": 1.5,
       "defaultMove": 6,
       "rangedDice": 2,
       "meleeDice": 2,
@@ -7570,11 +7578,11 @@
     },
     "ab_demonicaura_wrath": {
       "id": "ab_demonicaura_wrath",
-      "name": "Aura of Wrath",
+      "name": "Seething Heat (Aura of Wrath)",
       "rulesText": "Add +1 DICE to rolls for Melee Attacks and the Risky Success Roll for taking a Dash ACTION for friendly models that are within 8\" of this Desecrated Saint (including the Desecrated Saint themselves).",
       "aura": {
         "radiusInches": 8,
-        "label": "Aura of Wrath"
+        "label": "Seething Heat"
       }
     },
     "ab_demonichorror": {
@@ -8743,6 +8751,15 @@
       "aura": {
         "radiusInches": 1,
         "label": "Searing Flames"
+      }
+    },
+    "ab_seethingheat": {
+      "id": "ab_seethingheat",
+      "name": "Seething Heat",
+      "rulesText": "Add +1 DICE to rolls for Melee Attacks and the Risky Success Roll for taking a Dash ACTION for friendly models that are within 8\" of this Desecrated Saint (including the Desecrated Saint themselves).",
+      "aura": {
+        "radiusInches": 8,
+        "label": "Seething Heat"
       }
     },
     "ab_selfsacrifice": {

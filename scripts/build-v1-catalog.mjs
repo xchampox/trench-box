@@ -250,6 +250,7 @@ const VERIFIED_BASE_OVERRIDES = {
   md_combatengineer: round(25),
   md_combatmedic: round(25),
   md_mechanisedheavyinfantry: round(40),
+  md_heavymechanisedinfantry: round(40),
   md_mechanisedheavyinfantry_alba: round(40),
   md_mechanisedheavyinfantry_abyssianna: round(40),
   md_mechanisedheavyinfantry_fv_kingdomofalbaassaultdetachment: round(40),
@@ -265,7 +266,7 @@ const VERIFIED_BASE_OVERRIDES = {
   md_ecclesiasticprisoner: round(25),
   md_ecclesiasticprisoner_sacredaffliction: round(25),
   md_stigmaticnun: round(25),
-  md_stigmaticnun_saintmethodius: round(25),
+  md_stigmaticnun_saintmethodius: round(32),
   md_anchoriteshrine: round(60),
   md_anchoriteshrine_saintmethodius: round(60),
   md_anchoriteshrine_warpilgramageofstmethodius: round(60),
@@ -273,13 +274,18 @@ const VERIFIED_BASE_OVERRIDES = {
   // Iron Sultanate
   md_yuzbasicaptain: round(32),
   md_jabireanalchemist: round(32),
+  md_alchemist: round(32),
   md_sultanateassassin: round(32),
   md_sultanatemasterassassin: round(32),
   md_sultanateassassin_mv_masterassassin: round(32),
   md_azeb: round(25),
   md_azebs: round(25),
+  md_azeb_mv_acolyte: round(25),
+  md_assassinacolyte: round(25),
   md_sultanatesapper: round(25),
   md_janissaries: round(32),
+  md_janissaries_mv_dervish: round(32),
+  md_dervish: round(32),
   md_lionofjabir: round(50),
   md_lionsofjabir: oval(30, 60),
   md_brazenbull: round(60),
@@ -293,7 +299,7 @@ const VERIFIED_BASE_OVERRIDES = {
   md_lordoftumors_hunger: round(50),
   md_plagueknight: round(32),
   md_plagueknight_executor: round(32),
-  md_plagueknight_butcherknight: round(32),
+  md_plagueknight_butcherknight: round(40),
   md_plagueknight_fv_dirgeofthegreathegemon: round(32),
   md_executor: round(32),
   md_corpseguard: round(32),
@@ -302,6 +308,10 @@ const VERIFIED_BASE_OVERRIDES = {
   md_houndsoftheblackgrail_prowler: oval(30, 60),
   md_houndoftheblackgrail: oval(30, 60),
   md_grailthrall: round(25),
+  md_grailthrall_hunger: round(25),
+  md_grailthrall_cradle_hunger: round(25),
+  md_ravenous: round(25),
+  md_cradleravenous: round(25),
   md_heraldofbeelzebub: round(40),
   md_amalgam: round(60),
   md_matagothag: round(60),
@@ -322,6 +332,15 @@ const VERIFIED_BASE_OVERRIDES = {
   md_mamlukfaris_mv_sipahi: round(32),
   md_sipahi: round(32),
   md_trenchdog: round(25),
+  md_guarddog: round(25),
+  md_mercydog: round(25),
+  md_hellhound: round(25),
+  md_martyrdomdog: round(25),
+  md_trenchdog_attackdog: round(25),
+  md_trenchdog_guarddog: round(25),
+  md_trenchdog_hellhound: round(25),
+  md_trenchdog_martyrdomdog: round(25),
+  md_trenchdog_mercydog: round(25),
   md_wardog: round(25),
   md_helltick: round(25),
   md_beastofnomansland: oval(80, 120),
@@ -329,6 +348,138 @@ const VERIFIED_BASE_OVERRIDES = {
   md_thedragon: round(120),
   md_dragon: round(120),
 };
+
+/**
+ * Weapon/banner-stripped measured physical STL body heights in inches (1" = 25.4mm).
+ * Emitted as optional `silhouetteHeight` on CatalogModelEntry in catalog.json; models
+ * without an entry omit `silhouetteHeight` and fall back to `ruleset.baseCatalog` defaults.
+ */
+const VERIFIED_SILHOUETTE_INCHES = {
+  // 1.05"
+  md_trenchdog: 1.05,
+  md_guarddog: 1.05,
+  md_mercydog: 1.05,
+  md_hellhound: 1.05,
+  md_wardog: 1.05,
+  md_martyrdomdog: 1.05,
+  md_houndsoftheblackgrail: 1.05,
+  md_houndsoftheblackgrail_prowler: 1.05,
+  md_houndoftheblackgrail: 1.05,
+
+  // 1.40"
+  md_wretched: 1.4,
+  md_wretched_court: 1.4,
+  md_wretchedheretic: 1.4,
+  md_grailthrall: 1.4,
+  md_grailthrall_hunger: 1.4,
+  md_grailthrall_cradle_hunger: 1.4,
+  md_ravenous: 1.4,
+  md_cradleravenous: 1.4,
+  md_azeb: 1.4,
+  md_azebs: 1.4,
+  md_azeb_mv_acolyte: 1.4,
+  md_assassinacolyte: 1.4,
+  md_sultanatesapper: 1.4,
+  md_sultanateassassin: 1.4,
+  md_sultanateassassin_mv_masterassassin: 1.4,
+  md_sultanatemasterassassin: 1.4,
+  md_janissaries: 1.4,
+  md_janissaries_mv_dervish: 1.4,
+  md_dervish: 1.4,
+  md_mamlukfaris: 1.4,
+  md_stigmaticnun: 1.4,
+  md_stigmaticnun_saintmethodius: 1.4,
+  md_trenchpilgrim: 1.4,
+  md_ecclesiasticprisoner: 1.4,
+  md_yeoman: 1.4,
+  md_shocktrooper: 1.4,
+  md_shocktroopers: 1.4,
+  md_combatengineer: 1.4,
+  md_combatmedic: 1.4,
+  md_heretictrooper: 1.4,
+  md_sniperpriest: 1.4,
+
+  // 1.55"
+  md_hunterofthelefthandpath: 1.55,
+  md_deathcommando: 1.55,
+  md_hereticdeathcommando: 1.55,
+  md_warprophet: 1.55,
+  md_hereticpriest: 1.55,
+  md_castigator: 1.55,
+  md_trenchcleric: 1.55,
+  md_lieutenant: 1.55,
+  md_alchemist: 1.55,
+  md_jabireanalchemist: 1.55,
+
+  // 1.65"
+  md_corpseguard: 1.65,
+  md_corpseguard_husk: 1.65,
+  md_anointedheavyinfantry: 1.65,
+  md_annointedheavyinfantry: 1.65,
+  md_hereticchorister: 1.65,
+  md_heretichorister: 1.65,
+
+  // 1.70"
+  md_yokefiend: 1.7,
+  md_pitlocust: 1.7,
+  md_lionofjabir: 1.7,
+  md_lionsofjabir: 1.7,
+
+  // 1.90"
+  md_takwincreation_golem: 1.9,
+
+  // 2.15"
+  md_hellknight: 2.15,
+  md_plagueknight: 2.15,
+  md_plagueknight_butcherknight: 2.15,
+  md_scriptureguardian: 2.15,
+  md_mechanisedheavyinfantry: 2.15,
+  md_heavymechanisedinfantry: 2.15,
+
+  // 2.30" / 2.35" / 2.40"
+  md_sineater: 2.3,
+  md_communicant: 2.35,
+  md_warwolfassaultbeast: 2.4,
+
+  // 2.80" / 2.90"
+  md_artillerywitch: 2.8,
+  md_sorcerer: 2.9,
+
+  // 3.05" / 3.15" / 3.35"
+  md_lordoftumors: 3.05,
+  md_lordoftumours: 3.05,
+  md_lordoftumors_hunger: 3.05,
+  md_amalgam: 3.15,
+  md_brazenbull: 3.35,
+
+  // 3.20"
+  md_matagothag: 3.2,
+  md_gergorigula: 3.2,
+  md_gregorigula: 3.2,
+
+  // 3.55"
+  md_praetor: 3.55,
+
+  // 3.95"
+  md_anchoriteshrine: 3.95,
+  md_anchoriteshrine_saintmethodius: 3.95,
+  md_anchoriteshrine_warpilgramageofstmethodius: 3.95,
+
+  // 4.00"
+  md_desecratedsaint: 4.0,
+  md_desecratedsaint_sloth: 4.0,
+  md_desecratedsaint_pride: 4.0,
+  md_desecratedsaint_lust: 4.0,
+  md_desecratedsaint_wrath: 4.0,
+  md_desecratedsaint_envy: 4.0,
+  md_desecratedsaint_gluttony: 4.0,
+  md_desecratedsaint_greed: 4.0,
+};
+
+const VERIFIED_FLY_OVERRIDES = new Set([
+  "md_gergorigula",
+  "md_gregorigula",
+]);
 
 function parseRawBaseArray(raw) {
   if (!Array.isArray(raw) || raw.length === 0) return null;
@@ -373,35 +524,6 @@ function inferFallbackBase(modelId, modelName) {
   return { base: round(32), mapped: false };
 }
 
-function buildSilhouetteLookup(baseCatalog) {
-  const roundMap = new Map();
-  const ovalMap = new Map();
-  for (const entry of baseCatalog) {
-    if (entry.base?.kind === "round") {
-      roundMap.set(entry.base.mm, entry.silhouetteHeight);
-    } else if (entry.base?.kind === "oval") {
-      const w = Math.min(entry.base.widthMm, entry.base.lengthMm);
-      const l = Math.max(entry.base.widthMm, entry.base.lengthMm);
-      ovalMap.set(`${w}x${l}`, entry.silhouetteHeight);
-    }
-  }
-
-  return function deriveSilhouetteHeight(base) {
-    if (base.kind === "round") {
-      if (roundMap.has(base.mm)) return roundMap.get(base.mm);
-      if (base.mm >= 80) return 4.0;
-      if (base.mm >= 60) return 3.0;
-      if (base.mm >= 50) return 2.5;
-      if (base.mm >= 40) return 2.0;
-      return 1.5;
-    }
-    const key = `${base.widthMm}x${base.lengthMm}`;
-    if (ovalMap.has(key)) return ovalMap.get(key);
-    if (base.lengthMm >= 100) return 4.0;
-    return 1.75;
-  };
-}
-
 /* ============================================================================
  * 4. Verified Persistent Board Auras
  * ========================================================================== */
@@ -411,7 +533,8 @@ const VERIFIED_ABILITY_AURAS = {
   ab_demonicaura_sloth: { radiusInches: 8, label: "Soporific Smog" },
   ab_soporificsmog: { radiusInches: 8, label: "Soporific Smog" },
   ab_demonicaura_pride: { radiusInches: 8, label: "Aura of Pride" },
-  ab_demonicaura_wrath: { radiusInches: 8, label: "Aura of Wrath" },
+  ab_demonicaura_wrath: { radiusInches: 8, label: "Seething Heat" },
+  ab_seethingheat: { radiusInches: 8, label: "Seething Heat" },
   ab_demonicaura_gluttony: { radiusInches: 8, label: "Aura of Famine" },
   ab_demonicaura_lust: { radiusInches: 4, label: "Aura of Lust" },
   ab_demonicaura_envy: { radiusInches: 12, label: "Aura of Envy" },
@@ -484,7 +607,6 @@ function parseFirstNumber(val) {
 
 function buildCatalog() {
   const constants = readJson(CONSTANTS_PATH);
-  const deriveSilhouetteHeight = buildSilhouetteLookup(constants.baseCatalog);
 
   // Raw Reference Datasets
   const tcsFactions = readJson(path.join(TCS_DIR, "faction/faction.json"));
@@ -613,6 +735,21 @@ function buildCatalog() {
     name: "Soporific Smog",
     rulesText: slothRulesText,
     aura: VERIFIED_ABILITY_AURAS.ab_soporificsmog,
+  };
+  const wrathRulesText =
+    abilities.ab_demonicaura_wrath?.rulesText ||
+    'Add +1 DICE to rolls for Melee Attacks and the Risky Success Roll for taking a Dash ACTION for friendly models that are within 8" of this Desecrated Saint (including the Desecrated Saint themselves).';
+  abilities.ab_demonicaura_wrath = {
+    id: "ab_demonicaura_wrath",
+    name: "Seething Heat (Aura of Wrath)",
+    rulesText: wrathRulesText,
+    aura: VERIFIED_ABILITY_AURAS.ab_demonicaura_wrath,
+  };
+  abilities.ab_seethingheat = {
+    id: "ab_seethingheat",
+    name: "Seething Heat",
+    rulesText: wrathRulesText,
+    aura: VERIFIED_ABILITY_AURAS.ab_seethingheat,
   };
   if (!abilities.ab_beaconofcorruption) {
     abilities.ab_beaconofcorruption = {
@@ -887,24 +1024,48 @@ function buildCatalog() {
     return fallback.base;
   }
 
+  function resolveVerifiedSilhouette(modelId, parentBaseId, base) {
+    if (typeof VERIFIED_SILHOUETTE_INCHES[modelId] === "number") {
+      return VERIFIED_SILHOUETTE_INCHES[modelId];
+    }
+    if (
+      parentBaseId &&
+      typeof VERIFIED_SILHOUETTE_INCHES[parentBaseId] === "number" &&
+      models[parentBaseId] &&
+      JSON.stringify(models[parentBaseId].base) === JSON.stringify(base)
+    ) {
+      return VERIFIED_SILHOUETTE_INCHES[parentBaseId];
+    }
+    return undefined;
+  }
+
   // 1. TCS base models
   for (const m of tcsModels) {
     if (!m.id) continue;
     const name = stripMarkup(m.name);
     const base = resolveVerifiedModelBase(m.id, name, m.stats?.base);
-    const silhouetteHeight = deriveSilhouetteHeight(base);
+    const silhouetteHeight = resolveVerifiedSilhouette(m.id, null, base);
     const defaultMove = parseFirstNumber(m.stats?.movement);
     const kwIds = Array.isArray(m.keywords) ? m.keywords : [];
-    const fly = m.stats?.movetype === 1 || kwIds.includes("kw_flying");
+    const fly =
+      VERIFIED_FLY_OVERRIDES.has(m.id) ||
+      m.stats?.movetype === 1 ||
+      kwIds.includes("kw_flying");
     const rangedDice = typeof m.stats?.ranged === "number" ? m.stats.ranged : null;
     const meleeDice = typeof m.stats?.melee === "number" ? m.stats.melee : null;
     const armour = typeof m.stats?.armour === "number" ? m.stats.armour : 0;
     const kwLabels = [...new Set(kwIds.map(resolveKeywordLabel))];
+    if (fly && !kwLabels.includes("FLYING")) kwLabels.push("FLYING");
     const abilityIds = Array.isArray(m.abilities)
       ? [...new Set(m.abilities.filter((a) => typeof a === "string"))]
       : [];
     if (m.id === "md_desecratedsaint" && !abilityIds.includes("ab_totemic")) {
       abilityIds.unshift("ab_totemic");
+    }
+    if (m.id === "md_matagothag") {
+      for (const reqAb of ["ab_frenziedfollowers", "ab_cadreofflesh"]) {
+        if (!abilityIds.includes(reqAb)) abilityIds.push(reqAb);
+      }
     }
 
     const factionId = modelFactionMap.get(m.id);
@@ -913,7 +1074,7 @@ function buildCatalog() {
       name,
       ...(factionId ? { factionId } : {}),
       base,
-      silhouetteHeight,
+      ...(typeof silhouetteHeight === "number" ? { silhouetteHeight } : {}),
       ...(typeof defaultMove === "number" ? { defaultMove } : {}),
       ...(fly ? { fly: true } : {}),
       rangedDice,
@@ -931,7 +1092,7 @@ function buildCatalog() {
     const mergedStats = { ...(parent?.stats ?? {}), ...(v.stats ?? {}) };
     const name = stripMarkup(v.name || parent?.name || v.id);
     const base = resolveVerifiedModelBase(v.id, name, mergedStats.base);
-    const silhouetteHeight = deriveSilhouetteHeight(base);
+    const silhouetteHeight = resolveVerifiedSilhouette(v.id, v.base_id, base);
     const defaultMove = parseFirstNumber(mergedStats.movement);
 
     const cutKw = new Set(Array.isArray(v.cut_keywords) ? v.cut_keywords : []);
@@ -939,11 +1100,15 @@ function buildCatalog() {
       ...((parent?.keywords ?? []).filter((k) => !cutKw.has(k))),
       ...(Array.isArray(v.keywords) ? v.keywords : []),
     ];
-    const fly = mergedStats.movetype === 1 || kwIds.includes("kw_flying");
+    const fly =
+      VERIFIED_FLY_OVERRIDES.has(v.id) ||
+      mergedStats.movetype === 1 ||
+      kwIds.includes("kw_flying");
     const rangedDice = typeof mergedStats.ranged === "number" ? mergedStats.ranged : null;
     const meleeDice = typeof mergedStats.melee === "number" ? mergedStats.melee : null;
     const armour = typeof mergedStats.armour === "number" ? mergedStats.armour : 0;
     const kwLabels = [...new Set(kwIds.map(resolveKeywordLabel))];
+    if (fly && !kwLabels.includes("FLYING")) kwLabels.push("FLYING");
 
     const cutAb = new Set(Array.isArray(v.cut_abilities) ? v.cut_abilities : []);
     const abilityIds = [
@@ -960,7 +1125,7 @@ function buildCatalog() {
       name,
       ...(factionId ? { factionId } : {}),
       base,
-      silhouetteHeight,
+      ...(typeof silhouetteHeight === "number" ? { silhouetteHeight } : {}),
       ...(typeof defaultMove === "number" ? { defaultMove } : {}),
       ...(fly ? { fly: true } : {}),
       rangedDice,
@@ -976,7 +1141,7 @@ function buildCatalog() {
     if (!m.id || models[m.id]) continue;
     const name = stripMarkup(m.name);
     const base = resolveVerifiedModelBase(m.id, name, m.base);
-    const silhouetteHeight = deriveSilhouetteHeight(base);
+    const silhouetteHeight = resolveVerifiedSilhouette(m.id, null, base);
     const defaultMove = parseFirstNumber(m.movement);
 
     const kwIds = Array.isArray(m.tags)
@@ -984,7 +1149,10 @@ function buildCatalog() {
           .map((t) => (typeof t?.val === "string" && t.val ? t.val : t?.tag_name ? `kw_${t.tag_name}` : ""))
           .filter(Boolean)
       : [];
-    const fly = Boolean(m.eventtags?.flying) || kwIds.some((k) => k.includes("flying"));
+    const fly =
+      VERIFIED_FLY_OVERRIDES.has(m.id) ||
+      Boolean(m.eventtags?.flying) ||
+      kwIds.some((k) => k.includes("flying"));
     const rangedNum = parseFirstNumber(m.ranged);
     const meleeNum = parseFirstNumber(m.melee);
     const armourNum = parseFirstNumber(m.armour);
@@ -1001,6 +1169,9 @@ function buildCatalog() {
           ),
         ]
       : [];
+    if (m.id === "md_gregorigula" && abilityIds.length === 0 && models.md_gergorigula?.abilityIds) {
+      abilityIds.push(...models.md_gergorigula.abilityIds);
+    }
 
     const factionId = normalizeFactionId(m.faction_id);
     models[m.id] = {
@@ -1008,7 +1179,7 @@ function buildCatalog() {
       name,
       ...(factionId ? { factionId } : {}),
       base,
-      silhouetteHeight,
+      ...(typeof silhouetteHeight === "number" ? { silhouetteHeight } : {}),
       ...(typeof defaultMove === "number" ? { defaultMove } : {}),
       ...(fly ? { fly: true } : {}),
       rangedDice: typeof rangedNum === "number" ? rangedNum : null,
@@ -1019,7 +1190,7 @@ function buildCatalog() {
     };
   }
 
-  // 4. Live Trench Companion v1.0 sin-split Desecrated Saint IDs
+  // 4. Live Trench Companion v1.0 sin-split Desecrated Saint IDs & canonical aliases
   const saintTemplate = models.md_desecratedsaint;
   const SAINT_SINS = [
     { sin: "sloth", title: "Sloth", auraAb: "ab_demonicaura_sloth" },
@@ -1033,14 +1204,31 @@ function buildCatalog() {
   for (const { sin, title, auraAb } of SAINT_SINS) {
     const id = `md_desecratedsaint_${sin}`;
     const base = VERIFIED_BASE_OVERRIDES[id];
+    const silhouetteHeight = VERIFIED_SILHOUETTE_INCHES[id];
     models[id] = {
       ...saintTemplate,
       id,
       name: `Desecrated Saint of ${title}`,
       factionId: "fc_courtofthesevenheadedserpent",
       base,
-      silhouetteHeight: deriveSilhouetteHeight(base),
+      ...(typeof silhouetteHeight === "number" ? { silhouetteHeight } : {}),
       abilityIds: ["ab_totemic", auraAb, "ab_annihilator"],
+    };
+  }
+
+  // Ensure common canonical alias IDs exist when referenced directly
+  if (!models.md_alchemist && models.md_jabireanalchemist) {
+    models.md_alchemist = {
+      ...models.md_jabireanalchemist,
+      id: "md_alchemist",
+      silhouetteHeight: VERIFIED_SILHOUETTE_INCHES.md_alchemist,
+    };
+  }
+  if (!models.md_heavymechanisedinfantry && models.md_mechanisedheavyinfantry) {
+    models.md_heavymechanisedinfantry = {
+      ...models.md_mechanisedheavyinfantry,
+      id: "md_heavymechanisedinfantry",
+      silhouetteHeight: VERIFIED_SILHOUETTE_INCHES.md_heavymechanisedinfantry,
     };
   }
 
