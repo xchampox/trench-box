@@ -967,9 +967,22 @@ export class BattlefieldCanvas {
       const auraSummary =
         profile.auras.length > 0
           ? `<div class="tt-row">Auras: <strong>${profile.auras
-              .map((a) => `${a.radiusInches}"`)
+              .map((a) => {
+                const defaultLabel = `${a.radiusInches}" Aura`;
+                return a.label && a.label !== defaultLabel
+                  ? `${a.radiusInches}" (${escapeHtml(a.label)})`
+                  : `${a.radiusInches}"`;
+              })
               .join(", ")}</strong> (base-edge)</div>`
           : "";
+      const typeLabel = (profile.unitTypeLabel ?? profile.unitType ?? "").trim();
+      const showTypeRow =
+        Boolean(typeLabel) &&
+        typeLabel !== "Trooper" &&
+        typeLabel.toLowerCase() !== profile.name.trim().toLowerCase();
+      const typeRow = showTypeRow
+        ? `<div class="tt-row tt-muted">${escapeHtml(typeLabel)}</div>`
+        : "";
 
       const activeMarkerBits = ruleset.markerTypes
         .filter((m) => (uState.markers[m.id] ?? 0) > 0)
@@ -1000,6 +1013,7 @@ export class BattlefieldCanvas {
           <strong>[${escapeHtml(profile.code)}] ${escapeHtml(profile.name)}</strong>
           ${sideBadge}
         </div>
+        ${typeRow}
         <div class="tt-row">Base: <strong>${escapeHtml(
           formatBaseLabel(profile.base)
         )}</strong> • Silhouette: <strong>${effHeight}"${

@@ -5,6 +5,7 @@ import "./style.css";
 import { RightSidebar, type ToastTone } from "./ui/rightSidebar";
 import { SpawnerDrawer } from "./ui/spawnerDrawer";
 import { TopBar } from "./ui/topBar";
+import { WarbandImportModal } from "./ui/warbandImportModal";
 
 function isEditableElement(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -74,6 +75,19 @@ function bootstrap(): void {
       </div>
     </div>
 
+    <div id="warband-modal-mount"></div>
+
+    <div id="global-drop-overlay" class="global-drop-overlay hidden" aria-hidden="true">
+      <div class="global-drop-box">
+        <div class="global-drop-title">⬇ Drop JSON File to Import</div>
+        <div class="global-drop-sub">
+          Trench Companion <code>.json</code> warband → Pre-Deploy Staging Checklist
+          <br />
+          <code>.tc-match.json</code> match file → Load Match State (<kbd>Ctrl+Z</kbd> undoable)
+        </div>
+      </div>
+    </div>
+
     <div id="toast-container" class="toast-container" aria-live="polite"></div>
   `;
 
@@ -90,6 +104,12 @@ function bootstrap(): void {
   )!;
   const pasteErrorEl =
     appRoot.querySelector<HTMLDivElement>("#paste-state-error")!;
+  const warbandModalMountEl = appRoot.querySelector<HTMLDivElement>(
+    "#warband-modal-mount"
+  )!;
+  const globalDropOverlayEl = appRoot.querySelector<HTMLDivElement>(
+    "#global-drop-overlay"
+  )!;
   const toastContainerEl =
     appRoot.querySelector<HTMLDivElement>("#toast-container")!;
 
@@ -135,6 +155,10 @@ function bootstrap(): void {
     pasteErrorEl.textContent = "";
   };
 
+  const warbandModal = new WarbandImportModal(warbandModalMountEl, store, {
+    onToast: (msg, tone) => showToast(msg, tone),
+  });
+
   topBar = new TopBar(topBarEl, store, {
     onFitBoard: () => canvas.fitBoard(),
     onToggleLeftDrawer: () => {
@@ -144,9 +168,13 @@ function bootstrap(): void {
       rightSidebarEl.classList.toggle("collapsed");
     },
     onRequestClearTable: () => openClearModal(),
+    onOpenWarbandImport: () => warbandModal.open(),
   });
 
-  new SpawnerDrawer(leftDrawerEl, store);
+  new SpawnerDrawer(leftDrawerEl, store, {
+    onOpenWarbandImport: (preferredSide) => warbandModal.open(preferredSide),
+    onToast: (msg, tone) => showToast(msg, tone),
+  });
   new RightSidebar(rightSidebarEl, store, {
     onToast: (msg, tone) => showToast(msg, tone),
     onOpenPasteModal: () => openPasteModal(),
@@ -220,15 +248,103 @@ function bootstrap(): void {
     }
   });
 
+  // Global window .json / .tc-match.json file drag-and-drop
+  let fileDragDepth = 0;
+  const eventHasFiles = (e: DragEvent): boolean =>
+    Boolean(e.dataTransfer && Array.from(e.dataTransfer.types).includes("Files"));
+
+  window.addEventListener("dragenter", (e) => {
+    if (!eventHasFiles(e)) return;
+    e.preventDefault();
+    fileDragDepth += 1;
+    if (!warbandModal.isOpen()) {
+      globalDropOverlayEl.classList.remove("hidden");
+    }
+  });
+
+  window.addEventListener("dragover", (e) => {
+    if (!eventHasFiles(e)) return;
+    e.preventDefault();
+    if (e.dataTransfer) {
+      e.dataTransfer.dropEffect = "copy";
+    }
+    if (!warbandModal.isOpen()) {
+      globalDropOverlayEl.classList.remove("hidden");
+    }
+  });
+
+  window.addEventListener("dragleave", (e) => {
+    if (!eventHasFiles(e)) return;
+    e.preventDefault();
+    fileDragDepth = Math.max(0, fileDragDepth - 1);
+    if (fileDragDepth === 0 || e.relatedTarget === null) {
+      fileDragDepth = 0;
+      globalDropOverlayEl.classList.add("hidden");
+    }
+  });
+
+  window.addEventListener("drop", async (e) => {
+    if (!eventHasFiles(e)) return;
+    e.preventDefault();
+    fileDragDepth = 0;
+    globalDropOverlayEl.classList.add("hidden");
+
+    const file = e.dataTransfer?.files?.[0];
+    if (!file) return;
+
+    try {
+      const text = await file.text();
+      let isMatchState = file.name.toLowerCase().endsWith(".tc-match.json");
+      if (!isMatchState) {
+        try {
+          const parsed = JSON.parse(text) as Record<string, unknown>;
+          if (
+            parsed &&
+            typeof parsed === "object" &&
+            !Array.isArray(parsed) &&
+            (parsed.schemaVersion === 1 ||
+              ("rosters" in parsed && "units" in parsed && "board" in parsed))
+          ) {
+            isMatchState = true;
+          }
+        } catch {
+          // Non-JSON or malformed JSON falls through to warband modal error banner
+        }
+      }
+
+      if (isMatchState) {
+        if (warbandModal.isOpen()) {
+          warbandModal.close();
+        }
+        const res = store.importMatchStateJson(text);
+        if (!res.ok) {
+          showToast(`Match import failed: ${res.error}`, "error");
+          return;
+        }
+        showToast(
+          `Loaded match save "${file.name}" (press Ctrl+Z to undo).`,
+          "success"
+        );
+        return;
+      }
+
+      warbandModal.openWithJsonText(text, file.name);
+    } catch {
+      showToast(`Failed to read dropped file "${file.name}".`, "error");
+    }
+  });
+
   // Global keyboard shortcuts
   window.addEventListener("keydown", (e) => {
     canvas.setShiftPressed(e.shiftKey);
 
     const clearOpen = !clearModalEl.classList.contains("hidden");
     const pasteOpen = !pasteModalEl.classList.contains("hidden");
-    if (clearOpen || pasteOpen) {
+    const warbandOpen = warbandModal.isOpen();
+    if (clearOpen || pasteOpen || warbandOpen) {
       if (e.key === "Escape") {
         e.preventDefault();
+        if (warbandOpen) warbandModal.close();
         if (clearOpen) closeClearModal();
         if (pasteOpen) closePasteModal();
       }

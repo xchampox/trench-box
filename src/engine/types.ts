@@ -52,11 +52,43 @@ export interface AuraSpec {
 
 export type UnitAura = AuraSpec;
 
+export interface UnitCombatStats {
+  meleeDice: number | null;
+  rangedDice: number | null;
+  armour: number;
+  costDucats?: number;
+  costGlory?: number;
+}
+
+export interface UnitLoadoutEquipmentRef {
+  id: string;
+  name: string;
+  type?: string;
+  count?: number;
+  abilityIds?: string[];
+}
+
+export interface UnitLoadoutEntryRef {
+  id: string;
+  name: string;
+}
+
+export interface UnitLoadout {
+  equipment: UnitLoadoutEquipmentRef[];
+  abilities: UnitLoadoutEntryRef[];
+  upgrades: UnitLoadoutEntryRef[];
+  advancements: UnitLoadoutEntryRef[];
+  injuries: UnitLoadoutEntryRef[];
+  keywords: UnitLoadoutEntryRef[];
+}
+
 export interface UnitProfile {
   id: string;
   code: string;
   name: string;
   unitType: string;
+  unitTypeLabel?: string;
+  modelId?: string;
   side: Side;
   base: BaseShape;
   silhouetteHeight: number;
@@ -64,6 +96,8 @@ export interface UnitProfile {
   fly: boolean;
   keywords: string[];
   auras: UnitAura[];
+  stats?: UnitCombatStats;
+  loadout?: UnitLoadout;
   rangedDice?: number | null;
   meleeDice?: number | null;
   armour?: number;

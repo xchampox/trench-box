@@ -1,7 +1,11 @@
 import {
   buildTerrainFootprint,
+  getBaseRadiiInches,
   getTerrainFloorAtPoint,
+  measureBaseEdgeGap2D,
   normalizeDegrees,
+  pointInPolygon,
+  polygonCentroid,
   rotatePolygonAroundCentroid,
   round2,
   roundCoord,
@@ -31,6 +35,10 @@ import type {
   TerrainFootprintShape,
   TerrainPiece,
   UnitAura,
+  UnitCombatStats,
+  UnitLoadout,
+  UnitLoadoutEntryRef,
+  UnitLoadoutEquipmentRef,
   UnitProfile,
   UnitState,
 } from "./types";
@@ -56,14 +64,44 @@ export interface SpawnUnitInput {
   code?: string;
   name?: string;
   unitType?: string;
+  unitTypeLabel?: string;
+  modelId?: string;
   move?: number;
   fly?: boolean;
   auras?: UnitAura[];
   keywords?: string[];
+  stats?: UnitCombatStats;
+  loadout?: UnitLoadout;
   x?: number;
   y?: number;
   z?: number;
   rot?: number;
+}
+
+export type WarbandDeployMode = "replace_side" | "append";
+
+export interface DeployWarbandUnitInput {
+  code: string;
+  name: string;
+  unitType?: string;
+  unitTypeLabel?: string;
+  modelId?: string;
+  base: BaseShape;
+  silhouetteHeight: number;
+  move: number;
+  fly: boolean;
+  keywords?: string[];
+  auras?: UnitAura[];
+  stats?: UnitCombatStats;
+  loadout?: UnitLoadout;
+}
+
+export interface DeployImportedWarbandInput {
+  side: Side;
+  warbandName?: string;
+  faction?: string;
+  mode: WarbandDeployMode;
+  units: DeployWarbandUnitInput[];
 }
 
 export interface SpawnTerrainInput {
@@ -263,6 +301,133 @@ function normalizeRollLog(rawList: unknown): RollLogEntry[] {
     }
   }
   return valid;
+}
+
+function normalizeUnitCombatStats(raw: unknown): UnitCombatStats | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const s = raw as Partial<UnitCombatStats>;
+  const meleeDice =
+    s.meleeDice === null
+      ? null
+      : isFiniteNumber(s.meleeDice)
+      ? Math.round(s.meleeDice)
+      : null;
+  const rangedDice =
+    s.rangedDice === null
+      ? null
+      : isFiniteNumber(s.rangedDice)
+      ? Math.round(s.rangedDice)
+      : null;
+  const armour = isFiniteNumber(s.armour) ? Math.round(s.armour) : 0;
+  const out: UnitCombatStats = {
+    meleeDice,
+    rangedDice,
+    armour,
+  };
+  if (isFiniteNumber(s.costDucats)) {
+    out.costDucats = Math.max(0, Math.round(s.costDucats));
+  }
+  if (isFiniteNumber(s.costGlory)) {
+    out.costGlory = Math.max(0, Math.round(s.costGlory));
+  }
+  return out;
+}
+
+function normalizeLoadoutEntryList(rawList: unknown): UnitLoadoutEntryRef[] {
+  if (!Array.isArray(rawList)) return [];
+  const out: UnitLoadoutEntryRef[] = [];
+  for (const item of rawList) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const entry = item as Partial<UnitLoadoutEntryRef>;
+    const id = typeof entry.id === "string" ? entry.id.trim() : "";
+    const name = typeof entry.name === "string" ? entry.name.trim() : "";
+    if (!id && !name) continue;
+    out.push({
+      id: id || name,
+      name: name || id,
+    });
+  }
+  return out;
+}
+
+function normalizeLoadoutEquipmentList(
+  rawList: unknown
+): UnitLoadoutEquipmentRef[] {
+  if (!Array.isArray(rawList)) return [];
+  const out: UnitLoadoutEquipmentRef[] = [];
+  for (const item of rawList) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const eq = item as Partial<UnitLoadoutEquipmentRef>;
+    const id = typeof eq.id === "string" ? eq.id.trim() : "";
+    const name = typeof eq.name === "string" ? eq.name.trim() : "";
+    if (!id && !name) continue;
+    const normalized: UnitLoadoutEquipmentRef = {
+      id: id || name,
+      name: name || id,
+    };
+    if (typeof eq.type === "string" && eq.type.trim()) {
+      normalized.type = eq.type.trim();
+    }
+    if (isFiniteNumber(eq.count) && Math.round(eq.count) > 1) {
+      normalized.count = Math.round(eq.count);
+    }
+    if (Array.isArray(eq.abilityIds)) {
+      const aids = eq.abilityIds
+        .filter((x): x is string => typeof x === "string" && x.trim().length > 0)
+        .map((x) => x.trim());
+      if (aids.length > 0) {
+        normalized.abilityIds = aids;
+      }
+    }
+    out.push(normalized);
+  }
+  return out;
+}
+
+function normalizeUnitLoadout(raw: unknown): UnitLoadout | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const l = raw as Partial<UnitLoadout>;
+  return {
+    equipment: normalizeLoadoutEquipmentList(l.equipment),
+    abilities: normalizeLoadoutEntryList(l.abilities),
+    upgrades: normalizeLoadoutEntryList(l.upgrades),
+    advancements: normalizeLoadoutEntryList(l.advancements),
+    injuries: normalizeLoadoutEntryList(l.injuries),
+    keywords: normalizeLoadoutEntryList(l.keywords),
+  };
+}
+
+function getPolygonHorizontalSpanAtY(
+  polygon: Point2D[],
+  y: number,
+  boardWidth: number,
+  edgeMargin: number
+): { minX: number; maxX: number } | null {
+  if (polygon.length < 3) return null;
+  const xs: number[] = [];
+  for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
+    const p1 = polygon[j];
+    const p2 = polygon[i];
+    if ((p1.y > y) !== (p2.y > y)) {
+      const x = p1.x + ((y - p1.y) * (p2.x - p1.x)) / (p2.y - p1.y);
+      xs.push(x);
+    }
+  }
+  if (xs.length < 2) return null;
+  xs.sort((a, b) => a - b);
+  let bestMin = 0;
+  let bestMax = 0;
+  let bestLen = -1;
+  for (let i = 0; i + 1 < xs.length; i += 2) {
+    const lo = Math.max(edgeMargin, xs[i] + 0.8);
+    const hi = Math.min(boardWidth - edgeMargin, xs[i + 1] - 0.8);
+    if (hi - lo > bestLen) {
+      bestLen = hi - lo;
+      bestMin = lo;
+      bestMax = hi;
+    }
+  }
+  return bestLen >= 1.0 ? { minX: bestMin, maxX: bestMax } : null;
 }
 
 export function validateAndNormalizeMatchState(
@@ -477,6 +642,20 @@ export function validateAndNormalizeMatchState(
           : [],
         auras,
       };
+      if (typeof p.unitTypeLabel === "string" && p.unitTypeLabel.trim()) {
+        profile.unitTypeLabel = p.unitTypeLabel.trim();
+      }
+      if (typeof p.modelId === "string" && p.modelId.trim()) {
+        profile.modelId = p.modelId.trim();
+      }
+      const normStats = normalizeUnitCombatStats(p.stats);
+      if (normStats) {
+        profile.stats = normStats;
+      }
+      const normLoadout = normalizeUnitLoadout(p.loadout);
+      if (normLoadout) {
+        profile.loadout = normLoadout;
+      }
       if (p.rangedDice !== undefined) profile.rangedDice = p.rangedDice;
       if (p.meleeDice !== undefined) profile.meleeDice = p.meleeDice;
       if (isFiniteNumber(p.armour)) profile.armour = p.armour;
@@ -1103,11 +1282,17 @@ export class EngineStore {
         : roundCoord(Math.max(2, this.state.board.height - 6 - rowOffset));
     const defaultRot = input.side === "south" ? 0 : 180;
 
+    const unitTypeClean =
+      input.unitType?.trim() || input.unitTypeLabel?.trim() || "Trooper";
     const profile: UnitProfile = {
       id,
       code,
       name,
-      unitType: input.unitType?.trim() || "Trooper",
+      unitType: unitTypeClean,
+      ...(input.unitTypeLabel?.trim()
+        ? { unitTypeLabel: input.unitTypeLabel.trim() }
+        : {}),
+      ...(input.modelId?.trim() ? { modelId: input.modelId.trim() } : {}),
       side: input.side,
       base: structuredClone(input.base),
       silhouetteHeight: input.silhouetteHeight,
@@ -1115,14 +1300,29 @@ export class EngineStore {
       fly: Boolean(input.fly),
       keywords: input.keywords ? [...input.keywords] : [],
       auras: input.auras ? input.auras.map((a) => ({ ...a })) : [],
+      ...(input.stats ? { stats: structuredClone(input.stats) } : {}),
+      ...(input.loadout ? { loadout: structuredClone(input.loadout) } : {}),
     };
+
+    const spawnX = input.x ?? defaultX;
+    const spawnY = input.y ?? defaultY;
+    const spawnZ =
+      input.z ??
+      (this.autoSnapZ
+        ? roundCoord(
+            getTerrainFloorAtPoint(
+              { x: spawnX, y: spawnY },
+              this.state.terrain
+            )
+          )
+        : 0);
 
     this.mutate((draft) => {
       draft.rosters[input.side].profiles.push(profile);
       draft.units[id] = {
-        x: input.x ?? defaultX,
-        y: input.y ?? defaultY,
-        z: input.z ?? 0,
+        x: spawnX,
+        y: spawnY,
+        z: spawnZ,
         rot: normalizeDegrees(input.rot ?? defaultRot),
         markers: {},
         flags: [],
@@ -1131,6 +1331,359 @@ export class EngineStore {
 
     this.selectEntity({ kind: "unit", id });
     return id;
+  }
+
+  /**
+   * Centralized single-commit action for deploying an imported warband onto `side`.
+   * Updates `rosters[side].name`, replaces or appends units in a neat non-overlapping
+   * 1–2 rank formation inside `side`'s Deployment Zone (if present, else y = 6" for
+   * South facing 0° North, or y = board.height - 6" for North facing 180° South),
+   * and records ONE Undo snapshot.
+   */
+  deployImportedWarband(input: DeployImportedWarbandInput): string[] {
+    const { side, mode, units } = input;
+    const deployedIds: string[] = [];
+
+    this.mutate((draft) => {
+      const cleanWarbandName = input.warbandName?.trim();
+      if (cleanWarbandName) {
+        draft.rosters[side].name = cleanWarbandName.slice(0, 36);
+      }
+      if (typeof input.faction === "string" && input.faction.trim()) {
+        draft.rosters[side].faction = input.faction.trim();
+      }
+
+      if (mode === "replace_side") {
+        const removedIds = new Set(
+          draft.rosters[side].profiles.map((p) => p.id)
+        );
+        draft.rosters[side].profiles = [];
+        for (const oldId of removedIds) {
+          delete draft.units[oldId];
+        }
+        for (const marker of draft.scenarioMarkers) {
+          if (marker.carriedByUnitId && removedIds.has(marker.carriedByUnitId)) {
+            marker.carriedByUnitId = null;
+          }
+        }
+      }
+
+      if (units.length === 0) {
+        return;
+      }
+
+      const boardW = draft.board.width;
+      const boardH = draft.board.height;
+      const facingRot = side === "south" ? 0 : 180;
+      const edgeMargin = 1.6;
+
+      // Track existing unit codes & placed footprints on the board
+      const usedCodes = new Set<string>(
+        [
+          ...draft.rosters.south.profiles,
+          ...draft.rosters.north.profiles,
+        ].map((p) => p.code.toUpperCase())
+      );
+
+      const placedFootprints: {
+        center: Point2D;
+        rot: number;
+        base: BaseShape;
+      }[] = [];
+      for (const p of [
+        ...draft.rosters.south.profiles,
+        ...draft.rosters.north.profiles,
+      ]) {
+        const uState = draft.units[p.id];
+        if (uState) {
+          placedFootprints.push({
+            center: { x: uState.x, y: uState.y },
+            rot: uState.rot,
+            base: p.base,
+          });
+        }
+      }
+
+      // Determine deployment zone & candidate rank Y lines
+      const sideDz =
+        draft.deploymentZones.find((dz) => dz.side === side) ?? null;
+
+      let primarySpanMinX = Math.min(2.5, boardW / 2);
+      let primarySpanMaxX = Math.max(primarySpanMinX, boardW - 2.5);
+      let rankYs: number[] = [];
+
+      if (sideDz && sideDz.points.length >= 3) {
+        const rawMinY = Math.max(
+          edgeMargin,
+          Math.min(...sideDz.points.map((p) => p.y))
+        );
+        const rawMaxY = Math.min(
+          boardH - edgeMargin,
+          Math.max(...sideDz.points.map((p) => p.y))
+        );
+        const rawMinX = Math.max(
+          edgeMargin,
+          Math.min(...sideDz.points.map((p) => p.x))
+        );
+        const rawMaxX = Math.min(
+          boardW - edgeMargin,
+          Math.max(...sideDz.points.map((p) => p.x))
+        );
+        primarySpanMinX = rawMinX;
+        primarySpanMaxX = Math.max(rawMinX + 1, rawMaxX);
+
+        const dzDepth = Math.max(0.5, rawMaxY - rawMinY);
+        const clampDzY = (y: number): number =>
+          Math.max(
+            rawMinY + Math.min(1.5, dzDepth * 0.25),
+            Math.min(rawMaxY - Math.min(1.5, dzDepth * 0.25), y)
+          );
+
+        if (side === "south") {
+          const y1 = clampDzY(rawMinY + dzDepth * 0.65);
+          const y2 = clampDzY(y1 - 3.1);
+          const y3 = clampDzY(y2 - 2.9);
+          rankYs = [y1, y2, y3];
+        } else {
+          const y1 = clampDzY(rawMaxY - dzDepth * 0.65);
+          const y2 = clampDzY(y1 + 3.1);
+          const y3 = clampDzY(y2 + 2.9);
+          rankYs = [y1, y2, y3];
+        }
+      } else {
+        if (side === "south") {
+          const y1 = Math.min(boardH - edgeMargin, 6);
+          const y2 = Math.max(edgeMargin, y1 - 3.0);
+          const y3 = Math.min(boardH - edgeMargin, y1 + 3.0);
+          rankYs = [y1, y2, y3];
+        } else {
+          const y1 = Math.max(edgeMargin, boardH - 6);
+          const y2 = Math.min(boardH - edgeMargin, y1 + 3.0);
+          const y3 = Math.max(edgeMargin, y1 - 3.0);
+          rankYs = [y1, y2, y3];
+        }
+      }
+
+      const spanAtY = (y: number): { minX: number; maxX: number } => {
+        if (sideDz) {
+          const scanned = getPolygonHorizontalSpanAtY(
+            sideDz.points,
+            y,
+            boardW,
+            edgeMargin
+          );
+          if (scanned) return scanned;
+        }
+        return { minX: primarySpanMinX, maxX: primarySpanMaxX };
+      };
+
+      const preferredGapX = 0.95;
+      const radiiList = units.map((u) => getBaseRadiiInches(u.base));
+      const rank1Span = spanAtY(rankYs[0]);
+      const usableW1 = Math.max(4, rank1Span.maxX - rank1Span.minX);
+      const totalBaseWidths = radiiList.reduce((sum, r) => sum + 2 * r.rx, 0);
+      const widthInSingleRank =
+        totalBaseWidths + Math.max(0, units.length - 1) * preferredGapX;
+
+      const numRanks =
+        units.length <= 8 && widthInSingleRank <= usableW1
+          ? 1
+          : widthInSingleRank <= usableW1 * 2.15
+          ? 2
+          : 3;
+
+      // Split units cleanly across 1–2 (or 3 for huge 24+ rosters) balanced ranks
+      const ranks: number[][] = [];
+      let cursorIdx = 0;
+      for (let r = 0; r < numRanks; r++) {
+        const remaining = units.length - cursorIdx;
+        const ranksLeft = numRanks - r;
+        const take = Math.ceil(remaining / ranksLeft);
+        if (take <= 0) break;
+        const slice: number[] = [];
+        for (let k = 0; k < take; k++) {
+          slice.push(cursorIdx++);
+        }
+        ranks.push(slice);
+      }
+
+      const desiredPositions: Point2D[] = new Array(units.length);
+      for (let rIdx = 0; rIdx < ranks.length; rIdx++) {
+        const indices = ranks[rIdx];
+        const y = rankYs[Math.min(rIdx, rankYs.length - 1)];
+        const span = spanAtY(y);
+        const availW = Math.max(2, span.maxX - span.minX);
+        const sumDiameters = indices.reduce(
+          (acc, idx) => acc + 2 * radiiList[idx].rx,
+          0
+        );
+        const gapsCount = Math.max(1, indices.length - 1);
+        const fitGap =
+          indices.length > 1
+            ? Math.max(
+                0.25,
+                Math.min(preferredGapX, (availW - sumDiameters) / gapsCount)
+              )
+            : 0;
+        const rowTotalW =
+          sumDiameters + Math.max(0, indices.length - 1) * fitGap;
+        const spanCenter = (span.minX + span.maxX) * 0.5;
+        let xCursor = spanCenter - rowTotalW * 0.5;
+
+        for (const uIdx of indices) {
+          const rx = radiiList[uIdx].rx;
+          let px = Math.max(
+            edgeMargin + rx,
+            Math.min(boardW - edgeMargin - rx, xCursor + rx)
+          );
+          let py = y;
+          xCursor += 2 * rx + fitGap;
+
+          if (sideDz && !pointInPolygon({ x: px, y: py }, sideDz.points)) {
+            const centroid = polygonCentroid(sideDz.points);
+            for (let step = 1; step <= 8; step++) {
+              const t = step / 8;
+              const cand = {
+                x: px + (centroid.x - px) * t,
+                y: py + (centroid.y - py) * t,
+              };
+              if (pointInPolygon(cand, sideDz.points)) {
+                px = cand.x;
+                py = cand.y;
+                break;
+              }
+            }
+          }
+          desiredPositions[uIdx] = { x: px, y: py };
+        }
+      }
+
+      const ensureNonOverlappingPos = (
+        desired: Point2D,
+        base: BaseShape
+      ): Point2D => {
+        const { rx, ry } = getBaseRadiiInches(base);
+        const minX = edgeMargin + rx;
+        const maxX = Math.max(minX, boardW - edgeMargin - rx);
+        const minY = edgeMargin + ry;
+        const maxY = Math.max(minY, boardH - edgeMargin - ry);
+        const clampPt = (pt: Point2D): Point2D => ({
+          x: Math.max(minX, Math.min(maxX, pt.x)),
+          y: Math.max(minY, Math.min(maxY, pt.y)),
+        });
+
+        const isFree = (pt: Point2D): boolean => {
+          for (const other of placedFootprints) {
+            const gap = measureBaseEdgeGap2D(
+              { center: pt, rot: facingRot, base },
+              other,
+              48
+            ).gap2D;
+            if (gap < 0.15) return false;
+          }
+          return true;
+        };
+
+        const initial = clampPt(desired);
+        if (isFree(initial)) return initial;
+
+        const dirY = side === "south" ? 1 : -1;
+        for (let ring = 1; ring <= 14; ring++) {
+          const radius = ring * 1.35;
+          const samples = 12;
+          for (let s = 0; s < samples; s++) {
+            const angle = (s / samples) * Math.PI * 2;
+            const cand = clampPt({
+              x: initial.x + Math.cos(angle) * radius,
+              y: initial.y + Math.sin(angle) * radius * dirY,
+            });
+            if (sideDz && ring <= 8 && !pointInPolygon(cand, sideDz.points)) {
+              continue;
+            }
+            if (isFree(cand)) return cand;
+          }
+        }
+        return initial;
+      };
+
+      const resolveUniqueCode = (rawCode: string): string => {
+        const cleaned = rawCode.trim().slice(0, 8) || (side === "south" ? "S" : "N");
+        if (!usedCodes.has(cleaned.toUpperCase())) {
+          usedCodes.add(cleaned.toUpperCase());
+          return cleaned;
+        }
+        const stem = cleaned.replace(/\d+$/, "") || cleaned;
+        let idx = 1;
+        while (usedCodes.has(`${stem}${idx}`.toUpperCase())) {
+          idx++;
+        }
+        const unique = `${stem}${idx}`.slice(0, 8);
+        usedCodes.add(unique.toUpperCase());
+        return unique;
+      };
+
+      for (let i = 0; i < units.length; i++) {
+        const u = units[i];
+        const id = makeId("unit");
+        const code = resolveUniqueCode(u.code);
+        const typeClean =
+          u.unitType?.trim() || u.unitTypeLabel?.trim() || "Trooper";
+        const nameClean = u.name.trim() || typeClean;
+        const pos = ensureNonOverlappingPos(
+          desiredPositions[i] ?? { x: boardW / 2, y: rankYs[0] },
+          u.base
+        );
+        const z = this.autoSnapZ
+          ? roundCoord(getTerrainFloorAtPoint(pos, draft.terrain))
+          : 0;
+
+        const profile: UnitProfile = {
+          id,
+          code,
+          name: nameClean.slice(0, 48),
+          unitType: typeClean,
+          ...(u.unitTypeLabel?.trim()
+            ? { unitTypeLabel: u.unitTypeLabel.trim() }
+            : {}),
+          ...(u.modelId?.trim() ? { modelId: u.modelId.trim() } : {}),
+          side,
+          base: structuredClone(u.base),
+          silhouetteHeight: roundCoord(u.silhouetteHeight),
+          move: roundCoord(Math.max(0, u.move)),
+          fly: Boolean(u.fly),
+          keywords: u.keywords ? [...u.keywords] : [],
+          auras: u.auras
+            ? u.auras.map((a) => ({
+                radiusInches: roundCoord(a.radiusInches),
+                label: a.label,
+              }))
+            : [],
+          ...(u.stats ? { stats: structuredClone(u.stats) } : {}),
+          ...(u.loadout ? { loadout: structuredClone(u.loadout) } : {}),
+        };
+
+        draft.rosters[side].profiles.push(profile);
+        draft.units[id] = {
+          x: roundCoord(pos.x),
+          y: roundCoord(pos.y),
+          z,
+          rot: facingRot,
+          markers: {},
+          flags: [],
+        };
+        placedFootprints.push({
+          center: { x: roundCoord(pos.x), y: roundCoord(pos.y) },
+          rot: facingRot,
+          base: profile.base,
+        });
+        deployedIds.push(id);
+      }
+    });
+
+    if (deployedIds.length > 0) {
+      this.selectEntity({ kind: "unit", id: deployedIds[0] });
+    }
+    return deployedIds;
   }
 
   moveUnit(

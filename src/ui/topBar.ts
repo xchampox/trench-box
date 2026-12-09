@@ -7,6 +7,7 @@ export interface TopBarCallbacks {
   onToggleLeftDrawer: () => void;
   onToggleRightSidebar: () => void;
   onRequestClearTable: () => void;
+  onOpenWarbandImport: () => void;
 }
 
 export class TopBar {
@@ -49,6 +50,10 @@ export class TopBar {
           <span class="brand-name">TRENCH BOX</span>
           <span class="ruleset-badge" title="${ruleset.label}">${ruleset.id.replace("_", ".")}</span>
         </div>
+        <div class="tb-divider"></div>
+        <button type="button" class="tb-btn tb-import-btn" id="tb-import-warband" title="Import Trench Companion Warband (Clipboard Paste, Raw JSON, or .json File)">
+          ⚔ Import Warband
+        </button>
       </div>
 
       <div class="topbar-group">
@@ -118,6 +123,10 @@ export class TopBar {
     this.root
       .querySelector<HTMLButtonElement>("#tb-toggle-left")!
       .addEventListener("click", () => callbacks.onToggleLeftDrawer());
+
+    this.root
+      .querySelector<HTMLButtonElement>("#tb-import-warband")!
+      .addEventListener("click", () => callbacks.onOpenWarbandImport());
 
     this.root
       .querySelector<HTMLButtonElement>("#tb-toggle-right")!

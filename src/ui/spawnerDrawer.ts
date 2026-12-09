@@ -1,13 +1,56 @@
 import { formatSignedInches } from "../engine/canvas";
-import { parseAuraRadiiInput } from "../engine/geometry";
+import { formatBaseLabel, parseAuraRadiiInput } from "../engine/geometry";
 import type { EngineStore } from "../engine/state";
-import type { Side, TerrainFootprintShape } from "../engine/types";
+import type {
+  BaseShape,
+  CatalogModelDef,
+  Side,
+  TerrainFootprintShape,
+} from "../engine/types";
+import { generateSmartTokenCodes } from "../importers/trenchCompanion";
+import {
+  resolveKeywordRefFromLabel,
+  resolveUnitAuras,
+} from "../rulesets/v1_0";
+import type { ToastTone } from "./rightSidebar";
+
+export interface SpawnerDrawerCallbacks {
+  onOpenWarbandImport?: (preferredSide: Side) => void;
+  onToast?: (message: string, tone?: ToastTone) => void;
+}
+
+type TokenSpawnerMode = "custom" | "catalog";
+
+const MERCENARIES_FILTER_VALUE = "__mercenaries__";
+
+function formatShortBase(base: BaseShape): string {
+  if (base.kind === "round") {
+    return `${base.mm}mm`;
+  }
+  return `${base.widthMm}×${base.lengthMm}mm`;
+}
+
+function formatDiceStat(val: number | null | undefined): string {
+  if (val === null || val === undefined) return "—";
+  return val > 0 ? `+${val}D` : `${val}D`;
+}
+
+function escapeHtml(raw: string): string {
+  return raw
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
 
 export class SpawnerDrawer {
   private root: HTMLElement;
   private store: EngineStore;
+  private callbacks?: SpawnerDrawerCallbacks;
 
   private selectedSide: Side = "south";
+  private spawnerMode: TokenSpawnerMode = "custom";
+  private deduplicatedModels: CatalogModelDef[] = [];
 
   // Board Setup controls
   private boardSizeSelect!: HTMLSelectElement;
@@ -15,15 +58,29 @@ export class SpawnerDrawer {
   private lockAllTerrainCheckbox!: HTMLInputElement;
   private terrainLockStatusEl!: HTMLSpanElement;
 
-  // Token Spawner controls
+  // Shared Token Spawner controls
   private sideSouthBtn!: HTMLButtonElement;
   private sideNorthBtn!: HTMLButtonElement;
+  private modeBtns = new Map<TokenSpawnerMode, HTMLButtonElement>();
+  private customPaneEl!: HTMLDivElement;
+  private catalogPaneEl!: HTMLDivElement;
+
+  // Custom Token controls
   private baseSelect!: HTMLSelectElement;
   private codeInput!: HTMLInputElement;
   private nameInput!: HTMLInputElement;
   private moveInput!: HTMLInputElement;
   private flyCheckbox!: HTMLInputElement;
   private aurasInput!: HTMLInputElement;
+
+  // Catalog Unit controls
+  private catFactionSelect!: HTMLSelectElement;
+  private catSearchInput!: HTMLInputElement;
+  private catModelSelect!: HTMLSelectElement;
+  private catPreviewEl!: HTMLDivElement;
+  private catCodeInput!: HTMLInputElement;
+  private catNameInput!: HTMLInputElement;
+  private spawnCatalogBtn!: HTMLButtonElement;
 
   // Terrain & Marker Spawner controls
   private terrainPresetSelect!: HTMLSelectElement;
@@ -34,13 +91,75 @@ export class SpawnerDrawer {
   private togglePieceLockBtn!: HTMLButtonElement;
   private deleteSelectedBtn!: HTMLButtonElement;
 
-  constructor(container: HTMLElement, store: EngineStore) {
+  constructor(
+    container: HTMLElement,
+    store: EngineStore,
+    callbacks?: SpawnerDrawerCallbacks
+  ) {
     this.root = container;
     this.store = store;
+    this.callbacks = callbacks;
 
+    this.prepareCatalogModelList();
     this.buildDOM();
+    this.populateCatalogModels();
     this.syncFromStore();
     this.store.subscribe(() => this.syncFromStore());
+  }
+
+  private prepareCatalogModelList(): void {
+    const { models } = this.store.getRuleset().catalog;
+    const byKey = new Map<string, CatalogModelDef>();
+
+    const richness = (m: CatalogModelDef): number =>
+      (m.abilityIds?.length ?? 0) * 3 + (m.keywords?.length ?? 0);
+
+    for (const m of Object.values(models)) {
+      const key = `${m.factionId ?? ""}::${m.name.trim().toLowerCase()}`;
+      const prev = byKey.get(key);
+      if (!prev || richness(m) > richness(prev)) {
+        byKey.set(key, m);
+      }
+    }
+
+    this.deduplicatedModels = [...byKey.values()].sort((a, b) =>
+      a.name.localeCompare(b.name)
+    );
+  }
+
+  private buildFactionOptionsHtml(): string {
+    const { factions } = this.store.getRuleset().catalog;
+    const allFactions = Object.values(factions);
+    const baseFactions = allFactions
+      .filter((f) => !f.parentId)
+      .sort((a, b) => a.name.localeCompare(b.name));
+
+    const options: string[] = [
+      `<option value="">All Factions &amp; Mercenaries (${this.deduplicatedModels.length})</option>`,
+    ];
+
+    for (const base of baseFactions) {
+      options.push(
+        `<option value="${escapeHtml(base.id)}">${escapeHtml(
+          base.name
+        )}</option>`
+      );
+      const children = allFactions
+        .filter((f) => f.parentId === base.id)
+        .sort((a, b) => a.name.localeCompare(b.name));
+      for (const child of children) {
+        options.push(
+          `<option value="${escapeHtml(child.id)}">&nbsp;&nbsp;↳ ${escapeHtml(
+            child.name
+          )}</option>`
+        );
+      }
+    }
+
+    options.push(
+      `<option value="${MERCENARIES_FILTER_VALUE}">Mercenaries &amp; Unaligned</option>`
+    );
+    return options.join("");
   }
 
   private buildDOM(): void {
@@ -48,8 +167,7 @@ export class SpawnerDrawer {
 
     const boardOptionsHtml = ruleset.boardSizes
       .map(
-        (b) =>
-          `<option value="${b.width}x${b.height}">${b.label}</option>`
+        (b) => `<option value="${b.width}x${b.height}">${b.label}</option>`
       )
       .join("");
 
@@ -70,6 +188,8 @@ export class SpawnerDrawer {
           )} / Block ${formatSignedInches(preset.blockingZ)})</option>`
       )
       .join("");
+
+    const factionOptionsHtml = this.buildFactionOptionsHtml();
 
     this.root.innerHTML = `
       <div class="drawer-header">
@@ -103,9 +223,17 @@ export class SpawnerDrawer {
           </label>
         </section>
 
-        <!-- 2. TOKEN SPAWNER -->
+        <!-- 2. TOKEN & WARBAND SPAWNER -->
         <section class="panel-card">
-          <h3 class="card-title">2. Token Spawner</h3>
+          <div class="card-head-row">
+            <h3 class="card-title">2. Token Spawner</h3>
+          </div>
+
+          <button type="button" id="sp-import-warband" class="action-btn brass-btn full-width" title="Paste Trench Companion Warband JSON or drop a .json file">
+            ⚔ Import Warband (JSON / Paste)
+          </button>
+
+          <div class="card-sep"></div>
 
           <div class="field-label">Side</div>
           <div class="side-toggle-row">
@@ -117,39 +245,85 @@ export class SpawnerDrawer {
             </button>
           </div>
 
-          <label class="field-label" for="sp-base-size">Base Size & Silhouette</label>
-          <select id="sp-base-size" class="field-input">
-            ${baseOptionsHtml}
-          </select>
-
-          <div class="grid-2col">
-            <div>
-              <label class="field-label" for="sp-unit-code">Code (Auto)</label>
-              <input type="text" id="sp-unit-code" class="field-input" maxlength="8" placeholder="S1" />
-            </div>
-            <div>
-              <label class="field-label" for="sp-unit-move">Move (in)</label>
-              <input type="number" id="sp-unit-move" class="field-input" value="6" min="0" max="36" step="0.5" />
-            </div>
+          <div class="segmented-group full-seg" role="tablist" aria-label="Token Spawner Mode">
+            <button type="button" class="seg-btn active" data-sp-mode="custom">Custom Token</button>
+            <button type="button" class="seg-btn" data-sp-mode="catalog">Catalog Unit</button>
           </div>
 
-          <label class="field-label" for="sp-unit-name">Unit Name</label>
-          <input type="text" id="sp-unit-name" class="field-input" maxlength="40" placeholder="e.g. Trench Pilgrim / Heretic Trooper" />
+          <!-- PANE A: CUSTOM SANDBOX TOKEN SPAWNER -->
+          <div id="sp-pane-custom" class="sp-mode-pane">
+            <label class="field-label" for="sp-base-size">Base Size &amp; Silhouette</label>
+            <select id="sp-base-size" class="field-input">
+              ${baseOptionsHtml}
+            </select>
 
-          <div class="grid-2col align-center-row">
-            <div>
-              <label class="field-label" for="sp-unit-auras">Base-Edge Auras (in)</label>
-              <input type="text" id="sp-unit-auras" class="field-input" placeholder="e.g. 1, 8 or 6" />
+            <div class="grid-2col">
+              <div>
+                <label class="field-label" for="sp-unit-code">Code (Auto)</label>
+                <input type="text" id="sp-unit-code" class="field-input" maxlength="8" placeholder="S1" />
+              </div>
+              <div>
+                <label class="field-label" for="sp-unit-move">Move (in)</label>
+                <input type="number" id="sp-unit-move" class="field-input" value="6" min="0" max="36" step="0.5" />
+              </div>
             </div>
-            <label class="checkbox-row fly-checkbox">
-              <input type="checkbox" id="sp-unit-fly" />
-              <span>Fly</span>
-            </label>
+
+            <label class="field-label" for="sp-unit-name">Unit Name</label>
+            <input type="text" id="sp-unit-name" class="field-input" maxlength="40" placeholder="e.g. Trench Pilgrim / Heretic Trooper" />
+
+            <div class="grid-2col align-center-row">
+              <div>
+                <label class="field-label" for="sp-unit-auras">Base-Edge Auras (in)</label>
+                <input type="text" id="sp-unit-auras" class="field-input" placeholder="e.g. 1, 8 or 6" />
+              </div>
+              <label class="checkbox-row fly-checkbox">
+                <input type="checkbox" id="sp-unit-fly" />
+                <span>Fly</span>
+              </label>
+            </div>
+
+            <button type="button" id="sp-spawn-token" class="action-btn primary-btn full-width">
+              + Spawn Token
+            </button>
           </div>
 
-          <button type="button" id="sp-spawn-token" class="action-btn primary-btn">
-            + Spawn Token
-          </button>
+          <!-- PANE B: CATALOG-BACKED QUICK UNIT SPAWNER -->
+          <div id="sp-pane-catalog" class="sp-mode-pane hidden">
+            <div>
+              <label class="field-label" for="sp-cat-faction">Faction Filter</label>
+              <select id="sp-cat-faction" class="field-input compact-select">
+                ${factionOptionsHtml}
+              </select>
+            </div>
+
+            <div>
+              <label class="field-label" for="sp-cat-search">Search &amp; Select Model</label>
+              <input
+                type="search"
+                id="sp-cat-search"
+                class="field-input compact-input sp-cat-search"
+                placeholder="Filter models (e.g. Sin Eater, Praetor)..."
+              />
+              <select id="sp-cat-model" class="field-input"></select>
+            </div>
+
+            <div id="sp-cat-preview" class="sp-cat-preview"></div>
+
+            <div class="grid-code-name">
+              <div>
+                <label class="field-label" for="sp-cat-code">Code (Auto)</label>
+                <input type="text" id="sp-cat-code" class="field-input compact-input" maxlength="8" placeholder="PR" />
+              </div>
+              <div>
+                <label class="field-label" for="sp-cat-name">Custom Name (Opt.)</label>
+                <input type="text" id="sp-cat-name" class="field-input compact-input" maxlength="48" placeholder="Uses model name" />
+              </div>
+            </div>
+
+            <button type="button" id="sp-spawn-catalog" class="action-btn primary-btn full-width">
+              + Spawn Catalog Unit
+            </button>
+          </div>
         </section>
 
         <!-- 3. TERRAIN & MARKER SPAWNER -->
@@ -219,6 +393,11 @@ export class SpawnerDrawer {
       this.root.querySelector<HTMLButtonElement>("#sp-side-south")!;
     this.sideNorthBtn =
       this.root.querySelector<HTMLButtonElement>("#sp-side-north")!;
+    this.customPaneEl =
+      this.root.querySelector<HTMLDivElement>("#sp-pane-custom")!;
+    this.catalogPaneEl =
+      this.root.querySelector<HTMLDivElement>("#sp-pane-catalog")!;
+
     this.baseSelect =
       this.root.querySelector<HTMLSelectElement>("#sp-base-size")!;
     this.codeInput =
@@ -231,6 +410,21 @@ export class SpawnerDrawer {
       this.root.querySelector<HTMLInputElement>("#sp-unit-fly")!;
     this.aurasInput =
       this.root.querySelector<HTMLInputElement>("#sp-unit-auras")!;
+
+    this.catFactionSelect =
+      this.root.querySelector<HTMLSelectElement>("#sp-cat-faction")!;
+    this.catSearchInput =
+      this.root.querySelector<HTMLInputElement>("#sp-cat-search")!;
+    this.catModelSelect =
+      this.root.querySelector<HTMLSelectElement>("#sp-cat-model")!;
+    this.catPreviewEl =
+      this.root.querySelector<HTMLDivElement>("#sp-cat-preview")!;
+    this.catCodeInput =
+      this.root.querySelector<HTMLInputElement>("#sp-cat-code")!;
+    this.catNameInput =
+      this.root.querySelector<HTMLInputElement>("#sp-cat-name")!;
+    this.spawnCatalogBtn =
+      this.root.querySelector<HTMLButtonElement>("#sp-spawn-catalog")!;
 
     this.terrainPresetSelect =
       this.root.querySelector<HTMLSelectElement>("#sp-terrain-preset")!;
@@ -269,12 +463,46 @@ export class SpawnerDrawer {
       this.store.setAllTerrainLocked(this.lockAllTerrainCheckbox.checked);
     });
 
+    this.root
+      .querySelector<HTMLButtonElement>("#sp-import-warband")!
+      .addEventListener("click", () => {
+        this.callbacks?.onOpenWarbandImport?.(this.selectedSide);
+      });
+
     this.sideSouthBtn.addEventListener("click", () => this.setSide("south"));
     this.sideNorthBtn.addEventListener("click", () => this.setSide("north"));
 
     this.root
+      .querySelectorAll<HTMLButtonElement>("[data-sp-mode]")
+      .forEach((btn) => {
+        const mode = btn.dataset.spMode as TokenSpawnerMode;
+        this.modeBtns.set(mode, btn);
+        btn.addEventListener("click", () => this.setSpawnerMode(mode));
+      });
+
+    this.root
       .querySelector<HTMLButtonElement>("#sp-spawn-token")!
-      .addEventListener("click", () => this.handleSpawnToken());
+      .addEventListener("click", () => this.handleSpawnCustomToken());
+
+    this.catFactionSelect.addEventListener("change", () => {
+      this.populateCatalogModels();
+    });
+
+    this.catSearchInput.addEventListener("input", () => {
+      this.populateCatalogModels();
+    });
+
+    this.catModelSelect.addEventListener("change", () => {
+      this.syncCatalogModelPreview();
+    });
+
+    this.catNameInput.addEventListener("input", () => {
+      this.syncCatalogCodePlaceholder();
+    });
+
+    this.spawnCatalogBtn.addEventListener("click", () => {
+      this.handleSpawnCatalogUnit();
+    });
 
     this.root
       .querySelector<HTMLButtonElement>("#sp-spawn-terrain")!
@@ -303,7 +531,195 @@ export class SpawnerDrawer {
     this.syncFromStore();
   }
 
-  private handleSpawnToken(): void {
+  private setSpawnerMode(mode: TokenSpawnerMode): void {
+    if (this.spawnerMode === mode) return;
+    this.spawnerMode = mode;
+    for (const [m, btn] of this.modeBtns.entries()) {
+      btn.classList.toggle("active", m === mode);
+    }
+    this.customPaneEl.classList.toggle("hidden", mode !== "custom");
+    this.catalogPaneEl.classList.toggle("hidden", mode !== "catalog");
+    this.syncCatalogModelPreview();
+  }
+
+  private getFilteredCatalogModels(): CatalogModelDef[] {
+    const { factions } = this.store.getRuleset().catalog;
+    const selectedFaction = this.catFactionSelect.value;
+    const query = this.catSearchInput.value.trim().toLowerCase();
+    const selectedFactionDef = selectedFaction
+      ? factions[selectedFaction]
+      : undefined;
+    const isBaseFaction = Boolean(
+      selectedFactionDef && !selectedFactionDef.parentId
+    );
+
+    return this.deduplicatedModels.filter((m) => {
+      if (selectedFaction === MERCENARIES_FILTER_VALUE) {
+        if (m.factionId) return false;
+      } else if (selectedFaction) {
+        if (!m.factionId) return false;
+        if (m.factionId !== selectedFaction) {
+          const modelFactionParent = factions[m.factionId]?.parentId;
+          if (!(isBaseFaction && modelFactionParent === selectedFaction)) {
+            return false;
+          }
+        }
+      }
+
+      if (query) {
+        const factionName = m.factionId
+          ? factions[m.factionId]?.name ?? ""
+          : "mercenary";
+        const kwText = (m.keywords ?? []).join(" ");
+        const hay = `${m.name} ${factionName} ${kwText}`.toLowerCase();
+        if (!hay.includes(query)) return false;
+      }
+      return true;
+    });
+  }
+
+  private populateCatalogModels(): void {
+    const prevValue = this.catModelSelect.value;
+    const matches = this.getFilteredCatalogModels();
+
+    if (matches.length === 0) {
+      this.catModelSelect.innerHTML = `<option value="">— No matching models —</option>`;
+      this.spawnCatalogBtn.disabled = true;
+      this.syncCatalogModelPreview();
+      return;
+    }
+
+    this.spawnCatalogBtn.disabled = false;
+    this.catModelSelect.innerHTML = matches
+      .map(
+        (m) =>
+          `<option value="${escapeHtml(m.id)}">${escapeHtml(
+            m.name
+          )} (${escapeHtml(formatShortBase(m.base))})</option>`
+      )
+      .join("");
+
+    if (prevValue && matches.some((m) => m.id === prevValue)) {
+      this.catModelSelect.value = prevValue;
+    } else {
+      this.catModelSelect.value = matches[0].id;
+    }
+
+    this.syncCatalogModelPreview();
+  }
+
+  private getSelectedCatalogModel(): CatalogModelDef | undefined {
+    const id = this.catModelSelect.value;
+    if (!id) return undefined;
+    return this.store.getRuleset().catalog.models[id];
+  }
+
+  private getAllActiveBoardCodes(): Set<string> {
+    const state = this.store.getState();
+    const out = new Set<string>();
+    for (const p of [
+      ...state.rosters.south.profiles,
+      ...state.rosters.north.profiles,
+    ]) {
+      if (state.units[p.id]) {
+        out.add(p.code.toUpperCase());
+      }
+    }
+    return out;
+  }
+
+  private computeAutoCatalogCode(model: CatalogModelDef): string {
+    const customName = this.catNameInput.value.trim() || model.name;
+    return generateSmartTokenCodes(
+      [{ name: customName, modelName: model.name }],
+      this.getAllActiveBoardCodes()
+    )[0];
+  }
+
+  private syncCatalogCodePlaceholder(): void {
+    const model = this.getSelectedCatalogModel();
+    if (!model) return;
+    this.catCodeInput.placeholder = this.computeAutoCatalogCode(model);
+    this.catNameInput.placeholder = model.name;
+  }
+
+  private syncCatalogModelPreview(): void {
+    const model = this.getSelectedCatalogModel();
+    if (!model) {
+      this.catPreviewEl.innerHTML = `<div class="rs-micro-hint">No catalog model selected.</div>`;
+      return;
+    }
+
+    const ruleset = this.store.getRuleset();
+    const { catalog } = ruleset;
+    const factionLabel = model.factionId
+      ? catalog.factions[model.factionId]?.name ?? model.factionId
+      : "Mercenary / Campaign Unit";
+    const move = model.defaultMove ?? 6;
+    const fly = Boolean(model.fly);
+    const innateAuras = resolveUnitAuras(
+      [model.id, ...(model.abilityIds ?? [])],
+      ruleset.id
+    );
+
+    const abilityNames = (model.abilityIds ?? [])
+      .map((aid) => catalog.abilities[aid]?.name ?? aid)
+      .filter(Boolean);
+
+    const auraHtml =
+      innateAuras.length > 0
+        ? `<div class="sp-cat-aura-row">${innateAuras
+            .map(
+              (a) =>
+                `<span class="wbi-aura-pill">◎ ${a.radiusInches}" ${escapeHtml(
+                  a.label
+                )}</span>`
+            )
+            .join("")}</div>`
+        : "";
+
+    const traitsLine =
+      abilityNames.length > 0
+        ? `<div class="sp-cat-traits"><strong>Abilities:</strong> ${escapeHtml(
+            abilityNames.join(", ")
+          )}</div>`
+        : "";
+
+    const kwLine =
+      model.keywords && model.keywords.length > 0
+        ? `<div class="sp-cat-traits muted">${escapeHtml(
+            model.keywords.join(" • ")
+          )}</div>`
+        : "";
+
+    this.catPreviewEl.innerHTML = `
+      <div class="sp-cat-head">
+        <strong>${escapeHtml(model.name)}</strong>
+        <span class="sp-cat-faction-tag">${escapeHtml(factionLabel)}</span>
+      </div>
+      <div class="sp-cat-stats">
+        <span>${escapeHtml(formatBaseLabel(model.base))} (H ${
+      model.silhouetteHeight
+    }")</span>
+        <span>•</span>
+        <span>Move <strong>${move}"${fly ? " FLY" : ""}</strong></span>
+      </div>
+      <div class="sp-cat-stats">
+        <span>Ranged <strong>${formatDiceStat(model.rangedDice)}</strong></span>
+        <span>•</span>
+        <span>Melee <strong>${formatDiceStat(model.meleeDice)}</strong></span>
+        <span>•</span>
+        <span>Armour <strong>${model.armour ?? 0}</strong></span>
+      </div>
+      ${auraHtml}
+      ${traitsLine}
+      ${kwLine}
+    `;
+
+    this.syncCatalogCodePlaceholder();
+  }
+
+  private handleSpawnCustomToken(): void {
     const ruleset = this.store.getRuleset();
     const baseEntry =
       ruleset.baseCatalog.find((b) => b.id === this.baseSelect.value) ??
@@ -326,6 +742,68 @@ export class SpawnerDrawer {
 
     // Clear explicit code so sequential clicks auto-increment cleanly
     this.codeInput.value = "";
+  }
+
+  private handleSpawnCatalogUnit(): void {
+    const model = this.getSelectedCatalogModel();
+    if (!model) return;
+
+    const ruleset = this.store.getRuleset();
+    const { catalog } = ruleset;
+    const customName = this.catNameInput.value.trim() || model.name;
+    const code =
+      this.catCodeInput.value.trim() || this.computeAutoCatalogCode(model);
+    const move = model.defaultMove ?? 6;
+    const fly = Boolean(model.fly);
+    const innateAuras = resolveUnitAuras(
+      [model.id, ...(model.abilityIds ?? [])],
+      ruleset.id
+    );
+
+    const abilities = (model.abilityIds ?? []).map((aid) => ({
+      id: aid,
+      name: catalog.abilities[aid]?.name ?? aid,
+    }));
+    const keywordRefs = (model.keywords ?? [])
+      .map((kw) => resolveKeywordRefFromLabel(catalog, kw))
+      .filter((k) => Boolean(k.name));
+
+    this.store.spawnUnit({
+      side: this.selectedSide,
+      base: model.base,
+      silhouetteHeight: model.silhouetteHeight,
+      code,
+      name: customName,
+      unitType: model.name,
+      unitTypeLabel: model.name,
+      modelId: model.id,
+      move,
+      fly,
+      keywords: model.keywords ? [...model.keywords] : [],
+      auras: innateAuras,
+      stats: {
+        meleeDice: model.meleeDice ?? null,
+        rangedDice: model.rangedDice ?? null,
+        armour: model.armour ?? 0,
+      },
+      loadout: {
+        equipment: [],
+        abilities,
+        upgrades: [],
+        advancements: [],
+        injuries: [],
+        keywords: keywordRefs,
+      },
+    });
+
+    this.catCodeInput.value = "";
+    this.syncCatalogCodePlaceholder();
+    this.callbacks?.onToast?.(
+      `Spawned [${code}] ${customName} on ${
+        this.selectedSide === "south" ? "South" : "North"
+      }.`,
+      "info"
+    );
   }
 
   private handleSpawnTerrain(): void {
@@ -358,6 +836,7 @@ export class SpawnerDrawer {
       lockedTerrain > 0 && lockedTerrain < totalTerrain;
 
     this.codeInput.placeholder = this.store.getNextUnitCode(this.selectedSide);
+    this.syncCatalogCodePlaceholder();
 
     const nextObj = this.store.getNextObjectiveLabel();
     this.spawnObjectiveBtn.textContent = `⊕ Spawn Objective Marker (${nextObj})`;

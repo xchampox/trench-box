@@ -27,8 +27,15 @@ import type {
   RollLogEntry,
   ScenarioMarkerKind,
   Side,
+  UnitCombatStats,
+  UnitLoadoutEntryRef,
   UnitProfile,
 } from "../engine/types";
+import {
+  resolveEquipmentDetails,
+  resolveKeywordRefFromLabel,
+  resolveRuleEntryDetails,
+} from "../rulesets/v1_0";
 
 export type ToastTone = "info" | "success" | "error";
 
@@ -100,6 +107,7 @@ export class RightSidebar {
   private armourMod = 0;
   private flatMod = 0;
 
+  private diceTrayCardEl!: HTMLElement;
   private diceActorBadgeEl!: HTMLSpanElement;
   private diceThresholdsHintEl!: HTMLDivElement;
   private diceModDecBtn!: HTMLButtonElement;
@@ -459,6 +467,8 @@ export class RightSidebar {
       "#rs-import-file-input"
     )!;
 
+    this.diceTrayCardEl =
+      this.root.querySelector<HTMLElement>(".dice-tray-card")!;
     this.diceActorBadgeEl = this.root.querySelector<HTMLSpanElement>(
       "#rs-dice-actor-badge"
     )!;
@@ -906,8 +916,374 @@ export class RightSidebar {
     }
   }
 
+  private extractEffectiveStats(profile: UnitProfile): UnitCombatStats | null {
+    if (profile.stats) {
+      return profile.stats;
+    }
+    if (
+      profile.rangedDice !== undefined ||
+      profile.meleeDice !== undefined ||
+      typeof profile.armour === "number" ||
+      typeof profile.ducats === "number" ||
+      typeof profile.glory === "number"
+    ) {
+      return {
+        rangedDice: profile.rangedDice ?? null,
+        meleeDice: profile.meleeDice ?? null,
+        armour: profile.armour ?? 0,
+        costDucats: profile.ducats,
+        costGlory: profile.glory,
+      };
+    }
+    return null;
+  }
+
+  private flashAndRevealDiceTray(): void {
+    this.diceTrayCardEl.classList.remove("prefill-flash");
+    void this.diceTrayCardEl.offsetWidth;
+    this.diceTrayCardEl.classList.add("prefill-flash");
+    this.diceTrayCardEl.scrollIntoView({
+      behavior: "smooth",
+      block: "nearest",
+    });
+  }
+
+  private buildUnitDatasheetHtml(profile: UnitProfile): {
+    html: string;
+    hasDatasheet: boolean;
+    keywordRules: { name: string; rulesText: string }[];
+  } {
+    const ruleset = this.store.getRuleset();
+    const { catalog } = ruleset;
+    const stats = this.extractEffectiveStats(profile);
+    const loadout = profile.loadout;
+
+    const equipment = loadout?.equipment ?? [];
+    const abilities = loadout?.abilities ?? [];
+    const upgrades = loadout?.upgrades ?? [];
+    const advancements = loadout?.advancements ?? [];
+    const injuries = loadout?.injuries ?? [];
+
+    let keywordRefs: UnitLoadoutEntryRef[] = loadout?.keywords ?? [];
+    if (keywordRefs.length === 0 && profile.keywords.length > 0) {
+      keywordRefs = profile.keywords
+        .map((k) => resolveKeywordRefFromLabel(catalog, k))
+        .filter((k) => Boolean(k.name));
+    }
+
+    const hasAnyLoadout =
+      equipment.length > 0 ||
+      abilities.length > 0 ||
+      upgrades.length > 0 ||
+      advancements.length > 0 ||
+      injuries.length > 0 ||
+      keywordRefs.length > 0;
+
+    if (!stats && !hasAnyLoadout) {
+      return { html: "", hasDatasheet: false, keywordRules: [] };
+    }
+
+    const sections: string[] = [];
+
+    // 1. Combat Stats Bar with 1-click -> Dice Tray pre-fill buttons
+    if (stats) {
+      const costParts: string[] = [];
+      if ((stats.costDucats ?? 0) > 0) {
+        costParts.push(`${stats.costDucats} Ducats`);
+      }
+      if ((stats.costGlory ?? 0) > 0) {
+        costParts.push(`${stats.costGlory} Glory`);
+      }
+      const costBadgeHtml =
+        costParts.length > 0
+          ? `<span class="ds-cost-badge">${escapeHtml(
+              costParts.join(" • ")
+            )}</span>`
+          : "";
+
+      const rangedHtml =
+        stats.rangedDice !== null
+          ? `
+            <button
+              type="button"
+              class="ds-stat-tile ds-stat-btn"
+              data-prefill-action="ranged:${stats.rangedDice}"
+              title="Pre-fill Action 2D6 (${formatSignedInt(
+                stats.rangedDice
+              )} DICE) in Card 5 without rolling"
+            >
+              <span class="ds-stat-lbl">Ranged</span>
+              <strong>${formatSignedInt(stats.rangedDice)}D</strong>
+              <span class="ds-to-dice">→ Dice Tray</span>
+            </button>
+          `
+          : `
+            <div class="ds-stat-tile ds-stat-na" title="No Ranged Attack characteristic">
+              <span class="ds-stat-lbl">Ranged</span>
+              <strong>—</strong>
+              <span class="ds-to-dice muted">N/A</span>
+            </div>
+          `;
+
+      const meleeHtml =
+        stats.meleeDice !== null
+          ? `
+            <button
+              type="button"
+              class="ds-stat-tile ds-stat-btn"
+              data-prefill-action="melee:${stats.meleeDice}"
+              title="Pre-fill Action 2D6 (${formatSignedInt(
+                stats.meleeDice
+              )} DICE) in Card 5 without rolling"
+            >
+              <span class="ds-stat-lbl">Melee</span>
+              <strong>${formatSignedInt(stats.meleeDice)}D</strong>
+              <span class="ds-to-dice">→ Dice Tray</span>
+            </button>
+          `
+          : `
+            <div class="ds-stat-tile ds-stat-na" title="No Melee Attack characteristic">
+              <span class="ds-stat-lbl">Melee</span>
+              <strong>—</strong>
+              <span class="ds-to-dice muted">N/A</span>
+            </div>
+          `;
+
+      const armourHtml = `
+        <button
+          type="button"
+          class="ds-stat-tile ds-stat-btn ds-armour-btn"
+          data-prefill-armour="${stats.armour}"
+          title="Pre-fill Injury / Bloodbath Target Armour (${stats.armour}) in Card 5 without rolling"
+        >
+          <span class="ds-stat-lbl">Armour</span>
+          <strong>${stats.armour}</strong>
+          <span class="ds-to-dice">→ Dice Tray</span>
+        </button>
+      `;
+
+      sections.push(`
+        <div class="ds-combat-block">
+          <div class="ds-combat-head">
+            <span class="field-label no-margin">Combat Profile</span>
+            ${costBadgeHtml}
+          </div>
+          <div class="ds-stats-grid">
+            <div class="ds-stat-tile">
+              <span class="ds-stat-lbl">Move</span>
+              <strong id="ui-ds-move-val">${profile.move}"${
+        profile.fly ? " FLY" : ""
+      }</strong>
+              <span class="ds-to-dice muted">${
+                profile.fly ? "Flying" : "Infantry"
+              }</span>
+            </div>
+            ${rangedHtml}
+            ${meleeHtml}
+            ${armourHtml}
+          </div>
+        </div>
+      `);
+    }
+
+    // 2. Weapons & Equipment
+    if (equipment.length > 0) {
+      const eqCardsHtml = equipment
+        .map((ref) => {
+          const det = resolveEquipmentDetails(catalog, ref);
+          const countBadge =
+            (ref.count ?? 1) > 1
+              ? `<span class="ds-count-badge" title="Carrying ${ref.count} copies">×${ref.count}</span>`
+              : "";
+          const rangePill = det.rangeLabel
+            ? `<span class="ds-range-pill">${escapeHtml(det.rangeLabel)}</span>`
+            : "";
+          const modPills = det.modifiers
+            .map((m) => `<span class="ds-mod-pill">${escapeHtml(m)}</span>`)
+            .join("");
+          const auraBadge = det.aura
+            ? `<span class="ds-aura-badge">◎ ${
+                det.aura.radiusInches
+              }" ${escapeHtml(det.aura.label)}</span>`
+            : "";
+          const metaRow =
+            rangePill || modPills || auraBadge
+              ? `<div class="ds-item-pills">${rangePill}${auraBadge}${modPills}</div>`
+              : "";
+          const rulesBody =
+            det.rulesText ||
+            "Standard battlekit equipment (no additional special rules text).";
+
+          return `
+            <div class="ds-item-card" data-ds-expandable>
+              <button type="button" class="ds-item-toggle" aria-expanded="false">
+                <div class="ds-item-title-row">
+                  <span class="ds-chevron">▸</span>
+                  <strong class="ds-item-name">${escapeHtml(det.name)}</strong>
+                  ${countBadge}
+                </div>
+                ${metaRow}
+              </button>
+              <div class="ds-item-rules hidden">${escapeHtml(rulesBody)}</div>
+            </div>
+          `;
+        })
+        .join("");
+
+      sections.push(`
+        <details class="collapsible-sub ds-section" open>
+          <summary>Weapons &amp; Equipment (${equipment.length})</summary>
+          <div class="ds-items-stack">${eqCardsHtml}</div>
+        </details>
+      `);
+    }
+
+    // 3. Abilities & Goetic Upgrades
+    const totalAbUp = abilities.length + upgrades.length;
+    if (totalAbUp > 0) {
+      const abRows = abilities.map((ref) => {
+        const det = resolveRuleEntryDetails(catalog, "abilities", ref);
+        const auraBadge = det.aura
+          ? `<span class="ds-aura-badge">◎ ${
+              det.aura.radiusInches
+            }" ${escapeHtml(det.aura.label)}</span>`
+          : "";
+        return `
+          <div class="ds-item-card" data-ds-expandable>
+            <button type="button" class="ds-item-toggle" aria-expanded="false">
+              <div class="ds-item-title-row">
+                <span class="ds-chevron">▸</span>
+                <strong class="ds-item-name">${escapeHtml(det.name)}</strong>
+                ${auraBadge}
+              </div>
+            </button>
+            <div class="ds-item-rules hidden">${escapeHtml(
+              det.rulesText || "No additional rules text in catalog."
+            )}</div>
+          </div>
+        `;
+      });
+
+      const upRows = upgrades.map((ref) => {
+        const det = resolveRuleEntryDetails(catalog, "upgrades", ref);
+        const isGoetic = ref.id.toLowerCase().includes("goetic");
+        const tagLabel = isGoetic ? "GOETIC" : "UPGRADE";
+        const auraBadge = det.aura
+          ? `<span class="ds-aura-badge">◎ ${
+              det.aura.radiusInches
+            }" ${escapeHtml(det.aura.label)}</span>`
+          : "";
+        return `
+          <div class="ds-item-card ds-item-upgrade" data-ds-expandable>
+            <button type="button" class="ds-item-toggle" aria-expanded="false">
+              <div class="ds-item-title-row">
+                <span class="ds-chevron">▸</span>
+                <strong class="ds-item-name">${escapeHtml(det.name)}</strong>
+                <span class="ds-upgrade-tag">${tagLabel}</span>
+                ${auraBadge}
+              </div>
+            </button>
+            <div class="ds-item-rules hidden">${escapeHtml(
+              det.rulesText || "No additional rules text in catalog."
+            )}</div>
+          </div>
+        `;
+      });
+
+      sections.push(`
+        <details class="collapsible-sub ds-section" open>
+          <summary>Abilities &amp; Goetic Upgrades (${totalAbUp})</summary>
+          <div class="ds-items-stack">${[...abRows, ...upRows].join("")}</div>
+        </details>
+      `);
+    }
+
+    // 4. Advancements & Injuries
+    const totalAdvInj = advancements.length + injuries.length;
+    if (totalAdvInj > 0) {
+      const advRows = advancements.map((ref) => {
+        const det = resolveRuleEntryDetails(catalog, "advancements", ref);
+        return `
+          <div class="ds-item-card" data-ds-expandable>
+            <button type="button" class="ds-item-toggle" aria-expanded="false">
+              <div class="ds-item-title-row">
+                <span class="ds-chevron">▸</span>
+                <strong class="ds-item-name">${escapeHtml(det.name)}</strong>
+                <span class="ds-adv-tag">ADVANCEMENT</span>
+              </div>
+            </button>
+            <div class="ds-item-rules hidden">${escapeHtml(
+              det.rulesText || "Campaign advancement skill."
+            )}</div>
+          </div>
+        `;
+      });
+
+      const injRows = injuries.map((ref) => {
+        const det = resolveRuleEntryDetails(catalog, "injuries", ref);
+        return `
+          <div class="ds-item-card ds-item-injury" data-ds-expandable>
+            <button type="button" class="ds-item-toggle" aria-expanded="false">
+              <div class="ds-item-title-row">
+                <span class="ds-chevron">▸</span>
+                <strong class="ds-item-name">${escapeHtml(det.name)}</strong>
+                <span class="ds-injury-tag">⚠ INJURY</span>
+              </div>
+            </button>
+            <div class="ds-item-rules hidden">${escapeHtml(
+              det.rulesText || "Campaign trauma / permanent injury."
+            )}</div>
+          </div>
+        `;
+      });
+
+      sections.push(`
+        <details class="collapsible-sub ds-section" open>
+          <summary>Advancements &amp; Injuries (${totalAdvInj})</summary>
+          <div class="ds-items-stack">${[...injRows, ...advRows].join("")}</div>
+        </details>
+      `);
+    }
+
+    // 5. Keyword Chips with Live Glossary Expansion
+    const keywordRules: { name: string; rulesText: string }[] = [];
+    if (keywordRefs.length > 0) {
+      const kwChipsHtml = keywordRefs
+        .map((ref, idx) => {
+          const det = resolveRuleEntryDetails(catalog, "keywords", ref);
+          keywordRules.push({
+            name: det.name,
+            rulesText:
+              det.rulesText ||
+              "Faction / unit classification keyword (referenced by abilities, equipment, or scenario rules).",
+          });
+          return `<button type="button" class="ds-kw-chip" data-ds-kw="${idx}" title="Click to view ${escapeHtml(
+            det.name
+          )} keyword rule">${escapeHtml(det.name)}</button>`;
+        })
+        .join("");
+
+      sections.push(`
+        <details class="collapsible-sub ds-section" open>
+          <summary>Keywords (${keywordRefs.length})</summary>
+          <div class="sub-body">
+            <div class="chip-wrap">${kwChipsHtml}</div>
+            <div id="ui-ds-kw-drawer" class="ds-kw-drawer hidden"></div>
+          </div>
+        </details>
+      `);
+    }
+
+    return {
+      html: `<div class="ds-wrapper">${sections.join("")}</div>`,
+      hasDatasheet: true,
+      keywordRules,
+    };
+  }
+
   private buildUnitInspectorDOM(unitId: string): void {
     const ruleset = this.store.getRuleset();
+    const profile = this.store.findUnitProfile(unitId);
 
     const quickZPillsHtml = QUICK_Z_PILLS.map(
       (zVal) =>
@@ -950,20 +1326,11 @@ export class RightSidebar {
       )
       .join("");
 
-    this.inspectorBodyEl.innerHTML = `
-      <div class="rs-submeta" id="ui-unit-submeta"></div>
+    const datasheet = profile
+      ? this.buildUnitDatasheetHtml(profile)
+      : { html: "", hasDatasheet: false, keywordRules: [] };
 
-      <div class="grid-code-name">
-        <div>
-          <label class="field-label" for="ui-unit-code">Code</label>
-          <input type="text" id="ui-unit-code" class="field-input compact-input" maxlength="8" />
-        </div>
-        <div>
-          <label class="field-label" for="ui-unit-name">Name</label>
-          <input type="text" id="ui-unit-name" class="field-input compact-input" maxlength="48" />
-        </div>
-      </div>
-
+    const sandboxFieldsHtml = `
       <div class="grid-2col align-center-row">
         <div>
           <label class="field-label" for="ui-unit-move">Move (in)</label>
@@ -988,7 +1355,34 @@ export class RightSidebar {
         <input type="text" id="ui-unit-auras" class="field-input compact-input" placeholder="e.g. 6, 8" />
       </div>
 
-      <div class="card-sep"></div>
+      <div>
+        <label class="field-label" for="ui-unit-notes">Unit Notes</label>
+        <input type="text" id="ui-unit-notes" class="field-input compact-input" maxlength="140" placeholder="Equipment / status note..." />
+      </div>
+    `;
+
+    const profileConfigBlock = datasheet.hasDatasheet
+      ? `
+        <details class="collapsible-sub">
+          <summary>Sandbox Profile &amp; Notes</summary>
+          <div class="sub-body">${sandboxFieldsHtml}</div>
+        </details>
+      `
+      : `<div class="card-sep"></div>${sandboxFieldsHtml}`;
+
+    this.inspectorBodyEl.innerHTML = `
+      <div class="rs-submeta" id="ui-unit-submeta"></div>
+
+      <div class="grid-code-name">
+        <div>
+          <label class="field-label" for="ui-unit-code">Code</label>
+          <input type="text" id="ui-unit-code" class="field-input compact-input" maxlength="8" />
+        </div>
+        <div>
+          <label class="field-label" for="ui-unit-name">Name</label>
+          <input type="text" id="ui-unit-name" class="field-input compact-input" maxlength="48" />
+        </div>
+      </div>
 
       <div class="field-label">Elevation Z (Unrestricted)</div>
       <div class="z-control-row">
@@ -1011,10 +1405,9 @@ export class RightSidebar {
 
       <div id="ui-unit-carried-wrap" class="hidden"></div>
 
-      <div>
-        <label class="field-label" for="ui-unit-notes">Unit Notes</label>
-        <input type="text" id="ui-unit-notes" class="field-input compact-input" maxlength="140" placeholder="Equipment / status note..." />
-      </div>
+      ${datasheet.hasDatasheet ? `<div class="card-sep"></div>${datasheet.html}` : ""}
+
+      ${profileConfigBlock}
     `;
 
     const codeIn = this.inspectorBodyEl.querySelector<HTMLInputElement>(
@@ -1136,6 +1529,114 @@ export class RightSidebar {
     notesIn.addEventListener("change", () => {
       this.store.updateUnitState(unitId, { notes: notesIn.value });
     });
+
+    // 1-Click Dice Tray Pre-Fill handlers (no auto-roll)
+    this.inspectorBodyEl
+      .querySelectorAll<HTMLButtonElement>("[data-prefill-action]")
+      .forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const [kind, rawMod] = (btn.dataset.prefillAction ?? "").split(":");
+          const modVal = Number(rawMod);
+          if (!Number.isFinite(modVal)) return;
+          this.diceMode = "action";
+          this.diceMod = clampInt(modVal, MIN_DICE_MOD, MAX_DICE_MOD);
+          this.syncDiceTray();
+          this.flashAndRevealDiceTray();
+          const curProfile = this.store.findUnitProfile(unitId);
+          const statName = kind === "ranged" ? "Ranged" : "Melee";
+          this.callbacks.onToast(
+            `Pre-filled Action 2D6 (${formatSignedInt(
+              this.diceMod
+            )} DICE) from [${curProfile?.code ?? ""}] ${statName}.`,
+            "info"
+          );
+        });
+      });
+
+    this.inspectorBodyEl
+      .querySelectorAll<HTMLButtonElement>("[data-prefill-armour]")
+      .forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const armVal = Number(btn.dataset.prefillArmour ?? "0");
+          if (!Number.isFinite(armVal)) return;
+          if (this.diceMode === "action") {
+            this.diceMode = "injury";
+          }
+          this.armourMod = clampArmourMod(
+            armVal,
+            this.store.getRuleset().dice
+          );
+          this.syncDiceTray();
+          this.flashAndRevealDiceTray();
+          const curProfile = this.store.findUnitProfile(unitId);
+          const modeLabel =
+            this.diceMode === "bloodbath" ? "Bloodbath 3D6" : "Injury 2D6";
+          this.callbacks.onToast(
+            `Pre-filled ${modeLabel} (Target Armour ${this.armourMod}) from [${
+              curProfile?.code ?? ""
+            }].`,
+            "info"
+          );
+        });
+      });
+
+    // Datasheet expandable item drawers
+    this.inspectorBodyEl
+      .querySelectorAll<HTMLDivElement>("[data-ds-expandable]")
+      .forEach((card) => {
+        const toggleBtn = card.querySelector<HTMLButtonElement>(
+          ".ds-item-toggle"
+        );
+        const rulesEl = card.querySelector<HTMLDivElement>(".ds-item-rules");
+        const chevEl = card.querySelector<HTMLSpanElement>(".ds-chevron");
+        if (!toggleBtn || !rulesEl) return;
+
+        toggleBtn.addEventListener("click", () => {
+          const willOpen = rulesEl.classList.contains("hidden");
+          rulesEl.classList.toggle("hidden", !willOpen);
+          card.classList.toggle("expanded", willOpen);
+          toggleBtn.setAttribute("aria-expanded", willOpen ? "true" : "false");
+          if (chevEl) {
+            chevEl.textContent = willOpen ? "▾" : "▸";
+          }
+        });
+      });
+
+    // Keyword chip live glossary drawer
+    const kwDrawerEl = this.inspectorBodyEl.querySelector<HTMLDivElement>(
+      "#ui-ds-kw-drawer"
+    );
+    const kwChips = this.inspectorBodyEl.querySelectorAll<HTMLButtonElement>(
+      "[data-ds-kw]"
+    );
+    if (kwDrawerEl && kwChips.length > 0) {
+      let activeKwIdx: number | null = null;
+      kwChips.forEach((chip) => {
+        chip.addEventListener("click", () => {
+          const idx = Number(chip.dataset.dsKw);
+          const kwEntry = datasheet.keywordRules[idx];
+          if (!kwEntry) return;
+
+          if (activeKwIdx === idx) {
+            activeKwIdx = null;
+            kwChips.forEach((c) => c.classList.remove("active"));
+            kwDrawerEl.classList.add("hidden");
+            kwDrawerEl.innerHTML = "";
+            return;
+          }
+
+          activeKwIdx = idx;
+          kwChips.forEach((c) =>
+            c.classList.toggle("active", Number(c.dataset.dsKw) === idx)
+          );
+          kwDrawerEl.innerHTML = `
+            <div class="ds-kw-drawer-title">${escapeHtml(kwEntry.name)}</div>
+            <div class="ds-kw-drawer-text">${escapeHtml(kwEntry.rulesText)}</div>
+          `;
+          kwDrawerEl.classList.remove("hidden");
+        });
+      });
+    }
   }
 
   private updateUnitInspectorValues(
@@ -1149,9 +1650,21 @@ export class RightSidebar {
       "#ui-unit-submeta"
     );
     if (submetaEl) {
-      submetaEl.textContent = `${formatBaseLabel(profile.base)} • Pos (${u.x.toFixed(
-        2
-      )}", ${u.y.toFixed(2)}") • Facing ${Math.round(u.rot)}°`;
+      const typeLabel = (profile.unitTypeLabel ?? profile.unitType ?? "").trim();
+      const typePrefix =
+        typeLabel && typeLabel !== "Trooper" ? `${typeLabel} • ` : "";
+      submetaEl.textContent = `${typePrefix}${formatBaseLabel(
+        profile.base
+      )} • Pos (${u.x.toFixed(2)}", ${u.y.toFixed(2)}") • Facing ${Math.round(
+        u.rot
+      )}°`;
+    }
+
+    const dsMoveValEl = this.inspectorBodyEl.querySelector<HTMLElement>(
+      "#ui-ds-move-val"
+    );
+    if (dsMoveValEl) {
+      dsMoveValEl.textContent = `${profile.move}"${profile.fly ? " FLY" : ""}`;
     }
 
     setInputValueIfUnfocused(

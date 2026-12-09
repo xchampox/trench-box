@@ -9,6 +9,8 @@ import type {
   EquipmentRange,
   RulesetCatalog,
   RulesetConstants,
+  UnitLoadoutEntryRef,
+  UnitLoadoutEquipmentRef,
 } from "../../engine/types";
 import rawCatalogJson from "./catalog.json";
 import rawConstants from "./constants.json";
@@ -498,17 +500,35 @@ export function resolveUnitAuras(
     }
   };
 
+  const pushByNormalizedName = (rawName?: string) => {
+    if (!rawName) return;
+    const byName = auraIndex.byNormalizedName.get(normalizeLookupKey(rawName));
+    if (byName) {
+      for (const aura of byName) {
+        pushAura(aura);
+      }
+    }
+  };
+
   const collectByAbilityId = (abilityId: string) => {
-    const ab = catalog.abilities[abilityId];
-    if (ab?.aura) pushAura(ab.aura);
+    const ab = catalog.abilities[abilityId] ?? catalog.abilities[abilityId.toLowerCase()];
+    if (ab?.aura) {
+      pushAura(ab.aura);
+    } else if (ab?.name) {
+      pushByNormalizedName(ab.name);
+    }
   };
 
   const collectByEquipment = (eq: CatalogEquipmentDef) => {
+    const beforeSize = collected.size;
     if (eq.aura) pushAura(eq.aura);
     if (eq.abilityIds) {
       for (const aid of eq.abilityIds) {
         collectByAbilityId(aid);
       }
+    }
+    if (collected.size === beforeSize) {
+      pushByNormalizedName(eq.name);
     }
   };
 
@@ -538,33 +558,301 @@ export function resolveUnitAuras(
 
     const ab = catalog.abilities[token] ?? catalog.abilities[lower];
     if (ab) {
-      pushAura(ab.aura);
+      if (ab.aura) pushAura(ab.aura);
+      else pushByNormalizedName(ab.name);
       continue;
     }
 
     const up = catalog.upgrades[token] ?? catalog.upgrades[lower];
     if (up) {
-      pushAura(up.aura);
+      if (up.aura) pushAura(up.aura);
+      else pushByNormalizedName(up.name);
       continue;
     }
 
     const adv = catalog.advancements[token] ?? catalog.advancements[lower];
     if (adv) {
-      pushAura(adv.aura);
+      if (adv.aura) pushAura(adv.aura);
+      else pushByNormalizedName(adv.name);
       continue;
     }
 
     // 2. Fallback normalized display-name lookup
-    const normName = normalizeLookupKey(token);
-    const byName = auraIndex.byNormalizedName.get(normName);
-    if (byName) {
-      for (const aura of byName) {
-        pushAura(aura);
-      }
-    }
+    pushByNormalizedName(token);
   }
 
   return [...collected.values()].sort(
     (a, b) => a.radiusInches - b.radiusInches || a.label.localeCompare(b.label)
   );
+}
+
+/* ============================================================================
+ * Live Catalog Datasheet Lookup Helpers (Render-Time Resolution, Zero State Bloat)
+ * ========================================================================== */
+
+export type CatalogRuleDictKind =
+  | "abilities"
+  | "upgrades"
+  | "advancements"
+  | "injuries"
+  | "keywords";
+
+export interface ResolvedEquipmentDetails {
+  id: string;
+  name: string;
+  category: string;
+  rangeLabel: string | null;
+  modifiers: string[];
+  rulesText: string;
+  aura?: AuraSpec;
+}
+
+export interface ResolvedRuleDetails {
+  id: string;
+  name: string;
+  rulesText: string;
+  aura?: AuraSpec;
+}
+
+interface CatalogNameLookupIndex {
+  equipmentByNormName: Map<string, CatalogEquipmentDef>;
+  rulesByKindAndNormName: Record<
+    CatalogRuleDictKind,
+    Map<string, CatalogRuleEntry>
+  >;
+}
+
+const NAME_LOOKUP_CACHE = new WeakMap<RulesetCatalog, CatalogNameLookupIndex>();
+
+function stripCountSuffix(rawName: string): string {
+  return rawName.replace(/\s*\((?:x|×)\d+\)\s*$/i, "").trim();
+}
+
+function getCatalogNameLookupIndex(
+  catalog: RulesetCatalog
+): CatalogNameLookupIndex {
+  const cached = NAME_LOOKUP_CACHE.get(catalog);
+  if (cached) return cached;
+
+  const equipmentByNormName = new Map<string, CatalogEquipmentDef>();
+  for (const eq of Object.values(catalog.equipment)) {
+    const key = normalizeLookupKey(eq.name);
+    if (key && (!equipmentByNormName.has(key) || eq.rulesText)) {
+      equipmentByNormName.set(key, eq);
+    }
+  }
+
+  const buildRuleMap = (
+    dict: Record<string, CatalogRuleEntry>
+  ): Map<string, CatalogRuleEntry> => {
+    const map = new Map<string, CatalogRuleEntry>();
+    for (const entry of Object.values(dict)) {
+      const keys = [normalizeLookupKey(entry.name)];
+      const parenMatch = entry.name.match(/^([^(]+)\(([^)]+)\)/);
+      if (parenMatch) {
+        keys.push(
+          normalizeLookupKey(parenMatch[1]),
+          normalizeLookupKey(parenMatch[2])
+        );
+      }
+      for (const k of keys) {
+        if (!k) continue;
+        const existing = map.get(k);
+        if (!existing || (!existing.rulesText && entry.rulesText) || (!existing.aura && entry.aura)) {
+          map.set(k, entry);
+        }
+      }
+    }
+    return map;
+  };
+
+  const index: CatalogNameLookupIndex = {
+    equipmentByNormName,
+    rulesByKindAndNormName: {
+      abilities: buildRuleMap(catalog.abilities),
+      upgrades: buildRuleMap(catalog.upgrades),
+      advancements: buildRuleMap(catalog.advancements),
+      injuries: buildRuleMap(catalog.injuries),
+      keywords: buildRuleMap(catalog.keywords),
+    },
+  };
+  NAME_LOOKUP_CACHE.set(catalog, index);
+  return index;
+}
+
+export function resolveEquipmentDetails(
+  catalog: RulesetCatalog,
+  ref: UnitLoadoutEquipmentRef
+): ResolvedEquipmentDetails {
+  const nameIndex = getCatalogNameLookupIndex(catalog);
+  const auraIndex = getCatalogAuraIndex(catalog);
+
+  const rawId = ref.id.trim();
+  const lowerId = rawId.toLowerCase();
+  const cleanRefName = stripCountSuffix(ref.name.trim());
+  const matched =
+    catalog.equipment[rawId] ??
+    catalog.equipment[lowerId] ??
+    nameIndex.equipmentByNormName.get(normalizeLookupKey(cleanRefName));
+
+  let rangeLabel: string | null = null;
+  if (matched) {
+    if (matched.rangeInches === "melee") {
+      rangeLabel = "Melee";
+    } else if (typeof matched.rangeInches === "number" && matched.rangeInches > 0) {
+      rangeLabel = `${matched.rangeInches}"`;
+    }
+  }
+  if (!rangeLabel && ref.type) {
+    if (ref.type.toLowerCase() === "melee") {
+      rangeLabel = "Melee";
+    }
+  }
+
+  const modifiers: string[] = matched
+    ? [...matched.modifiers]
+    : ref.type
+    ? [ref.type]
+    : [];
+
+  const linkedAbilityIds = [
+    ...new Set([...(matched?.abilityIds ?? []), ...(ref.abilityIds ?? [])]),
+  ];
+
+  let aura: AuraSpec | undefined = matched?.aura;
+  if (!aura) {
+    for (const aid of linkedAbilityIds) {
+      const ab = catalog.abilities[aid] ?? catalog.abilities[aid.toLowerCase()];
+      if (ab?.aura) {
+        aura = ab.aura;
+        break;
+      }
+    }
+  }
+  if (!aura) {
+    const byName = auraIndex.byNormalizedName.get(
+      normalizeLookupKey(matched?.name ?? cleanRefName)
+    );
+    if (byName && byName.length > 0) {
+      aura = byName[0];
+    }
+  }
+
+  const textParts: string[] = [];
+  if (matched?.rulesText) {
+    textParts.push(matched.rulesText);
+  }
+  for (const aid of ref.abilityIds ?? []) {
+    const ab = catalog.abilities[aid] ?? catalog.abilities[aid.toLowerCase()];
+    if (ab?.rulesText) {
+      const alreadyIncluded = textParts.some((t) =>
+        t.toLowerCase().includes(ab.rulesText.slice(0, 32).toLowerCase())
+      );
+      if (!alreadyIncluded) {
+        textParts.push(`${ab.name}: ${ab.rulesText}`);
+      }
+    }
+  }
+
+  return {
+    id: matched?.id ?? (rawId || cleanRefName),
+    name: ref.name.trim() || matched?.name || rawId,
+    category: matched?.category ?? ref.type?.toLowerCase() ?? "equipment",
+    rangeLabel,
+    modifiers,
+    rulesText: textParts.join(" ").trim(),
+    ...(aura ? { aura } : {}),
+  };
+}
+
+export function resolveRuleEntryDetails(
+  catalog: RulesetCatalog,
+  kind: CatalogRuleDictKind,
+  ref: UnitLoadoutEntryRef
+): ResolvedRuleDetails {
+  const nameIndex = getCatalogNameLookupIndex(catalog);
+  const auraIndex = getCatalogAuraIndex(catalog);
+  const dict = catalog[kind];
+
+  const rawId = ref.id.trim();
+  const lowerId = rawId.toLowerCase();
+  let aliasId = lowerId;
+  if (kind === "injuries" && lowerId.startsWith("ij_")) {
+    aliasId = `in_${lowerId.slice(3)}`;
+  } else if (kind === "keywords" && lowerId.startsWith("gl_")) {
+    aliasId = `kw_${lowerId.slice(3)}`;
+  }
+
+  const cleanName = stripCountSuffix(ref.name.trim());
+  const normName = normalizeLookupKey(cleanName);
+
+  let matched: CatalogRuleEntry | undefined =
+    dict[rawId] ??
+    dict[lowerId] ??
+    dict[aliasId] ??
+    nameIndex.rulesByKindAndNormName[kind].get(normName);
+
+  // Cross-dictionary fallback if Trench Companion categorizes a trait across abilities/upgrades/keywords
+  if (!matched) {
+    const fallbackKinds: CatalogRuleDictKind[] =
+      kind === "abilities"
+        ? ["upgrades", "keywords"]
+        : kind === "upgrades"
+        ? ["abilities", "keywords"]
+        : kind === "keywords"
+        ? ["abilities"]
+        : [];
+    for (const fbKind of fallbackKinds) {
+      const fbDict = catalog[fbKind];
+      matched =
+        fbDict[rawId] ??
+        fbDict[lowerId] ??
+        nameIndex.rulesByKindAndNormName[fbKind].get(normName);
+      if (matched) break;
+    }
+  }
+
+  let aura = matched?.aura;
+  if (
+    !aura &&
+    (kind === "abilities" || kind === "upgrades" || kind === "advancements")
+  ) {
+    const byName = auraIndex.byNormalizedName.get(
+      normalizeLookupKey(matched?.name ?? cleanName)
+    );
+    if (byName && byName.length > 0) {
+      aura = byName[0];
+    }
+  }
+
+  return {
+    id: matched?.id ?? (rawId || cleanName),
+    name: ref.name.trim() || matched?.name || rawId,
+    rulesText: matched?.rulesText ?? "",
+    ...(aura ? { aura } : {}),
+  };
+}
+
+export function resolveKeywordRefFromLabel(
+  catalog: RulesetCatalog,
+  rawIdOrLabel: string
+): UnitLoadoutEntryRef {
+  const trimmed = rawIdOrLabel.trim();
+  if (!trimmed) return { id: "", name: "" };
+  const lower = trimmed.toLowerCase();
+  const alias = lower.startsWith("gl_") ? `kw_${lower.slice(3)}` : lower;
+  const direct = catalog.keywords[trimmed] ?? catalog.keywords[alias];
+  if (direct) {
+    return { id: direct.id, name: direct.name };
+  }
+  const byName = getCatalogNameLookupIndex(catalog).rulesByKindAndNormName.keywords.get(
+    normalizeLookupKey(trimmed)
+  );
+  if (byName) {
+    return { id: byName.id, name: byName.name };
+  }
+  return {
+    id: `kw_${normalizeLookupKey(trimmed).replace(/\s+/g, "_")}`,
+    name: trimmed.toUpperCase(),
+  };
 }
