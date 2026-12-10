@@ -6,3 +6,6 @@ docs/rules-pdfs/
 *.pdf
 
 docs/ref-data/
+
+# Local rules PDFs
+references/
