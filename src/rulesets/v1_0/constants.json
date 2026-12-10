@@ -83,7 +83,29 @@
       "label": "Solid Blocker",
       "floorZ": 4,
       "blockingZ": 4,
-      "tags": ["cover", "blocking", "impassable", "elevated"]
+      "tags": ["blocking", "climbable", "elevated"]
+    },
+    {
+      "id": "landmark",
+      "label": "Impassable Landmark / Statue",
+      "floorZ": 4,
+      "blockingZ": 4,
+      "tags": ["blocking", "impassable"]
+    },
+    {
+      "id": "chasm",
+      "label": "Impassable Hazard (Lava / Chasm)",
+      "floorZ": 0,
+      "blockingZ": 0,
+      "tags": ["impassable"]
+    },
+    {
+      "id": "barbed_wire",
+      "label": "Barbed Wire (6\"×1.5\")",
+      "floorZ": 0,
+      "blockingZ": 0,
+      "defaultShape": "wire_6x1_5",
+      "tags": ["difficult", "dangerous"]
     },
     {
       "id": "low_wall",
@@ -140,6 +162,9 @@
     "maxChargeInches": 12.0,
     "difficultTerrainMultiplier": 2.0,
     "difficultTag": "difficult",
+    "impassableTag": "impassable",
+    "freeClimbBaseWidth": true,
+    "maxLedgeOverhangRatio": 0.35,
     "slowDashMoveInches": 3.0,
     "slopeTags": ["slope", "ramp"],
     "trenchTag": "trench"

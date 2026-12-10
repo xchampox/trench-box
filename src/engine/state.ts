@@ -8,6 +8,7 @@ import {
   normalizeDegrees,
   pointInPolygon,
   polygonCentroid,
+  resolveLandingPosition3D,
   resolveNonOverlappingPosition,
   rotatePolygonAroundCentroid,
   round2,
@@ -1189,7 +1190,8 @@ export class EngineStore {
   private resolveDraftUnitNonOverlap(
     draft: MatchState,
     unitId: string,
-    approachFrom?: Point2D
+    approachFrom?: Point2D,
+    opts?: { autoTerrainZ?: boolean; bypassLedgeBalance?: boolean }
   ): void {
     const u = draft.units[unitId];
     if (!u) return;
@@ -1205,18 +1207,44 @@ export class EngineStore {
       this.ruleset.statusFlags
     );
     const blockers = this.getActiveUnitFootprints(unitId, draft);
-    const resolved = resolveNonOverlappingPosition({
-      candidate: { x: u.x, y: u.y },
-      rot: u.rot,
-      base: profile.base,
-      zEnd: u.z,
-      effHeight,
-      blockers,
-      board: draft.board,
-      approachFrom,
-    });
-    u.x = roundCoord(resolved.x);
-    u.y = roundCoord(resolved.y);
+    const isOverrideActive = Boolean(
+      draft.activeActivation?.unitId === unitId &&
+        draft.activeActivation.refereeOverride
+    );
+
+    if (opts?.autoTerrainZ) {
+      const resolved3D = resolveLandingPosition3D({
+        candidate: { x: u.x, y: u.y },
+        rot: u.rot,
+        base: profile.base,
+        effHeight,
+        terrain: draft.terrain,
+        movementRules: this.ruleset.movement,
+        blockers,
+        board: draft.board,
+        approachFrom,
+        bypassLedgeBalance: opts.bypassLedgeBalance ?? isOverrideActive,
+      });
+      u.x = roundCoord(resolved3D.pos.x);
+      u.y = roundCoord(resolved3D.pos.y);
+      u.z = roundCoord(resolved3D.z);
+    } else {
+      const resolved = resolveNonOverlappingPosition({
+        candidate: { x: u.x, y: u.y },
+        rot: u.rot,
+        base: profile.base,
+        zEnd: u.z,
+        effHeight,
+        blockers,
+        board: draft.board,
+        approachFrom,
+        terrain: draft.terrain,
+        movementRules: this.ruleset.movement,
+      });
+      u.x = roundCoord(resolved.x);
+      u.y = roundCoord(resolved.y);
+    }
+
     for (const marker of draft.scenarioMarkers) {
       if (marker.carriedByUnitId === unitId) {
         marker.x = u.x;
@@ -1696,13 +1724,15 @@ export class EngineStore {
 
     const spawnX = input.x ?? defaultX;
     const spawnY = input.y ?? defaultY;
+    const impassableTag = this.ruleset.movement.impassableTag || "impassable";
     const spawnZ =
       input.z ??
       (this.autoSnapZ
         ? roundCoord(
             getTerrainFloorAtPoint(
               { x: spawnX, y: spawnY },
-              this.state.terrain
+              this.state.terrain,
+              impassableTag
             )
           )
         : 0);
@@ -1719,15 +1749,9 @@ export class EngineStore {
         markers: initialMarkers,
         flags: [],
       };
-      this.resolveDraftUnitNonOverlap(draft, id);
-      if (input.z === undefined && this.autoSnapZ) {
-        draft.units[id].z = roundCoord(
-          getTerrainFloorAtPoint(
-            { x: draft.units[id].x, y: draft.units[id].y },
-            draft.terrain
-          )
-        );
-      }
+      this.resolveDraftUnitNonOverlap(draft, id, undefined, {
+        autoTerrainZ: input.z === undefined && this.autoSnapZ,
+      });
     });
 
     this.selectEntity({ kind: "unit", id });
@@ -2034,8 +2058,12 @@ export class EngineStore {
           desiredPositions[i] ?? { x: boardW / 2, y: rankYs[0] },
           u.base
         );
+        const impassableTag =
+          this.ruleset.movement.impassableTag || "impassable";
         const z = this.autoSnapZ
-          ? roundCoord(getTerrainFloorAtPoint(pos, draft.terrain))
+          ? roundCoord(
+              getTerrainFloorAtPoint(pos, draft.terrain, impassableTag)
+            )
           : 0;
 
         const profile: UnitProfile = {
@@ -2072,7 +2100,9 @@ export class EngineStore {
           markers: this.sanitizeInitialMarkers(u.initialMarkers),
           flags: [],
         };
-        this.resolveDraftUnitNonOverlap(draft, id);
+        this.resolveDraftUnitNonOverlap(draft, id, undefined, {
+          autoTerrainZ: this.autoSnapZ,
+        });
         placedFootprints.push({
           center: { x: draft.units[id].x, y: draft.units[id].y },
           rot: facingRot,
@@ -2122,14 +2152,21 @@ export class EngineStore {
   snapUnitZToTerrain(unitId: string, opts?: MutationOptions): void {
     const current = this.state.units[unitId];
     if (!current) return;
+    const impassableTag = this.ruleset.movement.impassableTag || "impassable";
     const targetZ = roundCoord(
-      getTerrainFloorAtPoint({ x: current.x, y: current.y }, this.state.terrain)
+      getTerrainFloorAtPoint(
+        { x: current.x, y: current.y },
+        this.state.terrain,
+        impassableTag
+      )
     );
     this.mutate((draft) => {
       const u = draft.units[unitId];
       if (!u) return;
       u.z = targetZ;
-      this.resolveDraftUnitNonOverlap(draft, unitId);
+      this.resolveDraftUnitNonOverlap(draft, unitId, undefined, {
+        autoTerrainZ: true,
+      });
       for (const marker of draft.scenarioMarkers) {
         if (marker.carriedByUnitId === unitId) {
           marker.x = u.x;
@@ -2258,11 +2295,21 @@ export class EngineStore {
     opts?: MutationOptions
   ): void {
     if (!this.state.units[unitId]) return;
+    const impassableTag = this.ruleset.movement.impassableTag || "impassable";
     this.mutate((draft) => {
       const u = draft.units[unitId];
       if (!u) return;
+      const floorAtPos = getTerrainFloorAtPoint(
+        { x: u.x, y: u.y },
+        draft.terrain,
+        impassableTag
+      );
+      const shouldAutoZ =
+        this.autoSnapZ && Math.abs(u.z - floorAtPos) <= 2e-3;
       u.rot = roundCoord(normalizeDegrees(u.rot + deltaDeg));
-      this.resolveDraftUnitNonOverlap(draft, unitId);
+      this.resolveDraftUnitNonOverlap(draft, unitId, undefined, {
+        autoTerrainZ: shouldAutoZ,
+      });
     }, opts);
   }
 
@@ -2394,7 +2441,10 @@ export class EngineStore {
 
     const points = input.points
       ? input.points.map((p) => ({ x: roundCoord(p.x), y: roundCoord(p.y) }))
-      : buildTerrainFootprint(input.shape ?? "box_6x6", center);
+      : buildTerrainFootprint(
+          input.shape ?? preset.defaultShape ?? "box_6x6",
+          center
+        );
 
     const samePresetCount =
       this.state.terrain.filter((t) => t.presetId === preset.id).length + 1;

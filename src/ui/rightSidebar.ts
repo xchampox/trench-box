@@ -1981,9 +1981,11 @@ export class RightSidebar {
         btn.classList.toggle("active", Math.abs(u.z - zVal) < 1e-4);
       });
 
+    const impassableTag = ruleset.movement.impassableTag || "impassable";
     const underPiece = getTopmostTerrainAtPoint(
       { x: u.x, y: u.y },
-      state.terrain
+      state.terrain,
+      { ignoreTag: impassableTag }
     );
     const snapTargetZ = underPiece ? underPiece.floorZ : 0;
     const snapBtn =

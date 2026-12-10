@@ -268,6 +268,7 @@ export interface TerrainPresetDef {
   label: string;
   floorZ: number;
   blockingZ: number;
+  defaultShape?: TerrainFootprintShape;
   tags: string[];
 }
 
@@ -291,6 +292,9 @@ export interface MovementRulesConfig {
   maxChargeInches: number;
   difficultTerrainMultiplier: number;
   difficultTag: string;
+  impassableTag: string;
+  freeClimbBaseWidth: boolean;
+  maxLedgeOverhangRatio: number;
   slowDashMoveInches: number;
   slopeTags: string[];
   trenchTag: string;
@@ -375,6 +379,7 @@ export interface RulesetConstants {
 export interface ClimbEvent {
   climbHeight: number;
   wallBasePoint: Point2D;
+  fullLedgePoint?: Point2D;
   lowerZ: number;
   upperZ: number;
   terrainId: string | null;
@@ -456,6 +461,7 @@ export type TerrainFootprintShape =
   | "box_6x6"
   | "l_ruin_8x5"
   | "strip_8x2_5"
+  | "wire_6x1_5"
   | "crater_4";
 
 export interface LoSPair {

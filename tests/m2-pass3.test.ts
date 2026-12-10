@@ -135,7 +135,8 @@ describe("Milestone 2 Pass 3 — Geometry, Physics, Verticality & Catalog Harden
     ]);
 
     // A) Affordable sheer climb: start at (20, 15, z=0), drag 3" North to (20, 18, z=+3).
-    // Effective move = 3" horiz + 3" sheer climb = 6.0" <= Move 6"!
+    // With v1_0 freeClimbBaseWidth=true (32mm round R ≈ 0.63"):
+    //   d_approach (to y=16.37") = 1.37", deltaZ = 3.00", d_onRoof (past y=17.63") = 0.37" -> 4.74" <= 6.0"!
     const okClimb = evaluateMovePath3D({
       rawPoints: [
         { x: 20, y: 15 },
@@ -153,10 +154,11 @@ describe("Milestone 2 Pass 3 — Geometry, Physics, Verticality & Catalog Harden
       movementRules: v1_0Ruleset.movement,
     });
 
+    const r32 = 32 / 25.4 / 2;
     assert.equal(okClimb.isClamped, false);
     assert.equal(okClimb.landingZ, 3);
     assert.equal(okClimb.totalClimbCost, 3);
-    assert.ok(Math.abs(okClimb.effectiveMoveDist - 6.0) < 1e-6);
+    assert.ok(Math.abs(okClimb.effectiveMoveDist - (6.0 - 2 * r32)) < 1e-3);
     assert.equal(okClimb.climbEvents.length, 1);
     assert.equal(okClimb.climbEvents[0].climbHeight, 3);
     assert.equal(okClimb.climbEvents[0].lowerZ, 0);
@@ -166,6 +168,28 @@ describe("Milestone 2 Pass 3 — Geometry, Physics, Verticality & Catalog Harden
       pointInPolygon(okClimb.climbEvents[0].wallBasePoint, ruin.points),
       false
     );
+
+    // Also verify rulesets with freeClimbBaseWidth=false retain full 3.0" horiz + 3.0" climb = 6.0"
+    const legacyNoFreeWidthClimb = evaluateMovePath3D({
+      rawPoints: [
+        { x: 20, y: 15 },
+        { x: 20, y: 18 },
+      ],
+      startZ: 0,
+      rot: 0,
+      base: { kind: "round", mm: 32 },
+      effHeight: 1.5,
+      maxMove: 6,
+      fly: false,
+      autoSnapZ: true,
+      clampToMove: true,
+      terrain: [ruin],
+      movementRules: {
+        ...v1_0Ruleset.movement,
+        freeClimbBaseWidth: false,
+      },
+    });
+    assert.ok(Math.abs(legacyNoFreeWidthClimb.effectiveMoveDist - 6.0) < 1e-6);
 
     // B) Short of +deltaZ under Move-Cap Clamp: start at (20, 12.5, z=0), drag to (20, 18.5).
     // Distance to wall y=17 is 4.5" (<= 6"), but 4.5" + 3.0" climb = 7.5" > 6.0"!

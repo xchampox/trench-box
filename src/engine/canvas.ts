@@ -516,10 +516,9 @@ export class BattlefieldCanvas {
       : this.store.getActiveUnitFootprints(this.dragState.unitId);
 
     const oppSide: Side = profile.side === "south" ? "north" : "south";
+    const bypassEscapeHatch = this.isShiftPressed || refereeOverride;
     const enemyEngagementBuffer =
-      this.dragState.enforceEnemyEngagementBufferAtStart &&
-      !this.isShiftPressed &&
-      !refereeOverride
+      this.dragState.enforceEnemyEngagementBufferAtStart && !bypassEscapeHatch
         ? {
             opposingSide: oppSide,
             bufferInches: ruleset.movement.meleeRangeInches,
@@ -537,6 +536,8 @@ export class BattlefieldCanvas {
       fly: profile.fly,
       ignoreDifficultTerrain: this.dragState.ignoreDifficultTerrainAtStart,
       ignoreClimbAndFall: this.dragState.ignoreClimbAndFallAtStart,
+      bypassLedgeBalance: bypassEscapeHatch,
+      bypassObstacleRouting: bypassEscapeHatch,
       autoSnapZ: this.store.getAutoSnapZ(),
       clampToMove,
       terrain: state.terrain,
@@ -3002,7 +3003,31 @@ export class BattlefieldCanvas {
         : overMove
         ? "#f09848"
         : "#7ee0a8";
-      this.drawPolylineWorld(ctx, v.rawPoints, lineColor, 2.2, [7, 5]);
+      const pathToDraw =
+        v.eval3D.clampedPath.length >= 2 ? v.eval3D.clampedPath : v.rawPoints;
+      this.drawPolylineWorld(ctx, pathToDraw, lineColor, 2.2, [7, 5]);
+
+      if (
+        v.eval3D.gapTooNarrow &&
+        distance2D(v.eval3D.landingPos, v.desiredPos) > 0.05
+      ) {
+        this.drawPolylineWorld(
+          ctx,
+          [v.eval3D.landingPos, v.desiredPos],
+          "#f87171",
+          1.9,
+          [4, 4]
+        );
+        this.drawGhostBaseOutline(
+          ctx,
+          v.profile,
+          v.desiredPos,
+          v.currentState.rot,
+          "rgba(248, 113, 113, 0.12)",
+          "rgba(248, 113, 113, 0.85)",
+          true
+        );
+      }
     }
 
     // Start anchor dot
@@ -3510,8 +3535,16 @@ export class BattlefieldCanvas {
       fg = "#d8ffea";
     }
 
-    // Collect tactical verticality, terrain hazard, difficult 2x, and 3D melee proximity callouts
+    // Collect tactical verticality, obstacle routing/gap, terrain hazard, difficult 2x, and 3D melee proximity callouts
     const callouts: string[] = [];
+
+    if (ev.gapTooNarrow) {
+      callouts.push("⛔ GAP TOO NARROW");
+      border = "#f87171";
+    }
+    if (ev.routedAroundObstacle) {
+      callouts.push("🧱 ROUTED AROUND OBSTACLE");
+    }
 
     if (ev.traversedDifficultPenalty) {
       callouts.push("🌿 DIFFICULT ×2");
@@ -3701,11 +3734,27 @@ function getTerrainVisualStyle(piece: TerrainPiece): {
   borderWidth: number;
   dashed: boolean;
 } {
-  if (piece.presetId === "blocker" || piece.tags.includes("impassable")) {
+  if (piece.tags.includes("impassable") && !piece.tags.includes("blocking")) {
     return {
-      fill: "rgba(38, 42, 48, 0.88)",
+      fill: "rgba(32, 16, 18, 0.88)",
+      stroke: "#f87171",
+      borderWidth: 2.1,
+      dashed: true,
+    };
+  }
+  if (piece.tags.includes("impassable")) {
+    return {
+      fill: "rgba(30, 34, 40, 0.92)",
+      stroke: "#e2e8f0",
+      borderWidth: 2.3,
+      dashed: false,
+    };
+  }
+  if (piece.presetId === "blocker") {
+    return {
+      fill: "rgba(52, 58, 68, 0.82)",
       stroke: "#cbd5e1",
-      borderWidth: 2.2,
+      borderWidth: 2.1,
       dashed: false,
     };
   }
@@ -3746,6 +3795,14 @@ function getTerrainVisualStyle(piece: TerrainPiece): {
       fill: "rgba(154, 52, 18, 0.44)",
       stroke: "#fb923c",
       borderWidth: 1.9,
+      dashed: true,
+    };
+  }
+  if (piece.presetId === "barbed_wire") {
+    return {
+      fill: "rgba(104, 56, 38, 0.46)",
+      stroke: "#e58e65",
+      borderWidth: 1.8,
       dashed: true,
     };
   }

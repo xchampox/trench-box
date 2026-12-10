@@ -9,6 +9,7 @@ import type {
   EquipmentRange,
   RulesetCatalog,
   RulesetConstants,
+  TerrainPresetDef,
   UnitLoadoutEntryRef,
   UnitLoadoutEquipmentRef,
 } from "../../engine/types";
@@ -217,6 +218,9 @@ export const v1_0Ruleset: RulesetConstants = {
     label: t.label,
     floorZ: t.floorZ,
     blockingZ: t.blockingZ,
+    ...("defaultShape" in t && typeof t.defaultShape === "string"
+      ? { defaultShape: t.defaultShape as TerrainPresetDef["defaultShape"] }
+      : {}),
     tags: [...t.tags],
   })),
   dice: {
@@ -239,6 +243,10 @@ export const v1_0Ruleset: RulesetConstants = {
     difficultTerrainMultiplier:
       rawConstants.movement.difficultTerrainMultiplier ?? 2.0,
     difficultTag: rawConstants.movement.difficultTag ?? "difficult",
+    impassableTag: rawConstants.movement.impassableTag ?? "impassable",
+    freeClimbBaseWidth: rawConstants.movement.freeClimbBaseWidth ?? true,
+    maxLedgeOverhangRatio:
+      rawConstants.movement.maxLedgeOverhangRatio ?? 0.35,
     slowDashMoveInches: rawConstants.movement.slowDashMoveInches ?? 3.0,
     slopeTags: [...rawConstants.movement.slopeTags],
     trenchTag: rawConstants.movement.trenchTag,

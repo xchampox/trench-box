@@ -342,6 +342,7 @@ export class SpawnerDrawer {
             <option value="box_6x6">6" × 6" Ruin / Block Box</option>
             <option value="l_ruin_8x5">8" × 5" L-Ruin Polygon</option>
             <option value="strip_8x2_5">8" × 2.5" Trench / Wall Strip</option>
+            <option value="wire_6x1_5">6" × 1.5" Barbed Wire Strip</option>
             <option value="crater_4">4" Rough Crater Polygon</option>
           </select>
 
@@ -505,6 +506,15 @@ export class SpawnerDrawer {
 
     this.spawnCatalogBtn.addEventListener("click", () => {
       this.handleSpawnCatalogUnit();
+    });
+
+    this.terrainPresetSelect.addEventListener("change", () => {
+      const preset = this.store
+        .getRuleset()
+        .terrainPresets.find((p) => p.id === this.terrainPresetSelect.value);
+      if (preset?.defaultShape) {
+        this.terrainShapeSelect.value = preset.defaultShape;
+      }
     });
 
     this.root
