@@ -2,11 +2,17 @@ import type {
   AuraSpec,
   BaseCatalogEntry,
   BaseShape,
+  CatalogArmouryEntry,
   CatalogEquipmentDef,
   CatalogFactionDef,
+  CatalogFactionSpecialRule,
+  CatalogGlobalBattlekitRule,
   CatalogModelDef,
+  CatalogModelVariantOverride,
   CatalogRuleEntry,
+  CatalogSinScalingTier,
   EquipmentRange,
+  RulesCurrency,
   RulesetCatalog,
   RulesetConstants,
   TerrainPresetDef,
@@ -59,24 +65,75 @@ function parseAuraSpec(raw: unknown): AuraSpec | undefined {
   return undefined;
 }
 
+function parseCurrency(raw: unknown): RulesCurrency | null | undefined {
+  if (raw === "ducats" || raw === "glory") return raw;
+  if (raw === null) return null;
+  return undefined;
+}
+
 function parseRuleEntryDict(rawDict: unknown): Record<string, CatalogRuleEntry> {
   const out: Record<string, CatalogRuleEntry> = {};
   if (!rawDict || typeof rawDict !== "object") return out;
   for (const [key, val] of Object.entries(rawDict as Record<string, unknown>)) {
     if (!val || typeof val !== "object") continue;
-    const entry = val as {
-      id?: unknown;
-      name?: unknown;
-      rulesText?: unknown;
-      aura?: unknown;
-    };
+    const entry = val as Record<string, unknown>;
     const id = typeof entry.id === "string" ? entry.id : key;
     const aura = parseAuraSpec(entry.aura);
+    const currency = parseCurrency(entry.currency);
+    let sinScaling: Record<string, CatalogSinScalingTier> | undefined;
+    if (entry.sinScaling && typeof entry.sinScaling === "object") {
+      sinScaling = {};
+      for (const [sk, sv] of Object.entries(
+        entry.sinScaling as Record<string, unknown>
+      )) {
+        if (!sv || typeof sv !== "object") continue;
+        const tier = sv as Record<string, unknown>;
+        sinScaling[sk] = {
+          keywords: Array.isArray(tier.keywords)
+            ? tier.keywords.filter((x): x is string => typeof x === "string")
+            : [],
+          ...(Array.isArray(tier.conditionalKeywords)
+            ? {
+                conditionalKeywords: tier.conditionalKeywords.filter(
+                  (x): x is string => typeof x === "string"
+                ),
+              }
+            : {}),
+          ...(typeof tier.notes === "string" ? { notes: tier.notes } : {}),
+        };
+      }
+    }
     out[key] = {
       id,
       name: typeof entry.name === "string" ? entry.name : id,
       rulesText: typeof entry.rulesText === "string" ? entry.rulesText : "",
       ...(aura ? { aura } : {}),
+      ...(entry.powerKind === "spell" ||
+      entry.powerKind === "ability" ||
+      entry.powerKind === "upgrade"
+        ? { powerKind: entry.powerKind }
+        : {}),
+      ...(typeof entry.cost === "number" || entry.cost === null
+        ? { cost: entry.cost }
+        : {}),
+      ...(currency !== undefined ? { currency } : {}),
+      ...(typeof entry.sinCost === "string" || entry.sinCost === null
+        ? { sinCost: entry.sinCost }
+        : {}),
+      ...(Array.isArray(entry.stipulations)
+        ? {
+            stipulations: entry.stipulations.filter(
+              (x): x is string => typeof x === "string"
+            ),
+          }
+        : {}),
+      ...(sinScaling ? { sinScaling } : {}),
+      ...(typeof entry.rulesVersion === "string"
+        ? { rulesVersion: entry.rulesVersion }
+        : {}),
+      ...(typeof entry.sourcePdf === "string"
+        ? { sourcePdf: entry.sourcePdf }
+        : {}),
     };
   }
   return out;
@@ -95,12 +152,59 @@ function loadRulesetCatalog(raw: unknown, fallbackRulesetId: string): RulesetCat
   if (obj.factions && typeof obj.factions === "object") {
     for (const [k, v] of Object.entries(obj.factions as Record<string, unknown>)) {
       if (!v || typeof v !== "object") continue;
-      const f = v as { id?: unknown; name?: unknown; parentId?: unknown };
+      const f = v as Record<string, unknown>;
       const id = typeof f.id === "string" ? f.id : k;
+      const extendsId =
+        typeof f.extends === "string"
+          ? f.extends
+          : typeof f.parentId === "string"
+            ? f.parentId
+            : undefined;
+      const parentId =
+        typeof f.parentId === "string" ? f.parentId : extendsId;
       factions[k] = {
         id,
         name: typeof f.name === "string" ? f.name : id,
-        ...(typeof f.parentId === "string" ? { parentId: f.parentId } : {}),
+        ...(parentId ? { parentId } : {}),
+        ...(extendsId ? { extends: extendsId } : {}),
+        ...(typeof f.rulesVersion === "string"
+          ? { rulesVersion: f.rulesVersion }
+          : {}),
+        ...(typeof f.sourcePdf === "string" ? { sourcePdf: f.sourcePdf } : {}),
+        ...(Array.isArray(f.excludedUnitIds)
+          ? {
+              excludedUnitIds: f.excludedUnitIds.filter(
+                (x): x is string => typeof x === "string"
+              ),
+            }
+          : {}),
+        ...(Array.isArray(f.promotedMercenaryIds)
+          ? {
+              promotedMercenaryIds: f.promotedMercenaryIds.filter(
+                (x): x is string => typeof x === "string"
+              ),
+            }
+          : {}),
+        ...(typeof f.disallowMercenaries === "boolean"
+          ? { disallowMercenaries: f.disallowMercenaries }
+          : {}),
+        ...(typeof f.providesFullRoster === "boolean"
+          ? { providesFullRoster: f.providesFullRoster }
+          : {}),
+        ...(Array.isArray(f.specialRules)
+          ? {
+              specialRules: f.specialRules as CatalogFactionSpecialRule[],
+            }
+          : {}),
+        ...(Array.isArray(f.armoury)
+          ? { armoury: f.armoury as CatalogArmouryEntry[] }
+          : {}),
+        ...(Array.isArray(f.globalBattlekitRules)
+          ? {
+              globalBattlekitRules:
+                f.globalBattlekitRules as CatalogGlobalBattlekitRule[],
+            }
+          : {}),
       };
     }
   }
@@ -114,25 +218,79 @@ function loadRulesetCatalog(raw: unknown, fallbackRulesetId: string): RulesetCat
       const base = parseBaseShape(
         m.base as { kind: string; mm?: number; widthMm?: number; lengthMm?: number }
       );
+      const currency = parseCurrency(m.currency);
       models[k] = {
         id,
         name: typeof m.name === "string" ? m.name : id,
         ...(typeof m.factionId === "string" ? { factionId: m.factionId } : {}),
+        ...(typeof m.replacesUnitId === "string"
+          ? { replacesUnitId: m.replacesUnitId }
+          : {}),
+        ...(typeof m.isMercenary === "boolean"
+          ? { isMercenary: m.isMercenary }
+          : {}),
+        ...(Array.isArray(m.availableToFactionIds)
+          ? {
+              availableToFactionIds: m.availableToFactionIds.filter(
+                (x): x is string => typeof x === "string"
+              ),
+            }
+          : {}),
         base,
         ...(typeof m.silhouetteHeight === "number" &&
         Number.isFinite(m.silhouetteHeight)
           ? { silhouetteHeight: m.silhouetteHeight }
           : {}),
         ...(typeof m.defaultMove === "number" ? { defaultMove: m.defaultMove } : {}),
+        ...(typeof m.movement === "number" ? { movement: m.movement } : {}),
+        ...(m.movementType === "infantry" || m.movementType === "flying"
+          ? { movementType: m.movementType }
+          : {}),
         ...(typeof m.fly === "boolean" ? { fly: m.fly } : {}),
         rangedDice: typeof m.rangedDice === "number" ? m.rangedDice : null,
         meleeDice: typeof m.meleeDice === "number" ? m.meleeDice : null,
         ...(typeof m.armour === "number" ? { armour: m.armour } : {}),
+        ...(typeof m.cost === "number" || m.cost === null
+          ? { cost: m.cost }
+          : {}),
+        ...(currency !== undefined ? { currency } : {}),
+        ...(typeof m.limit === "string" || m.limit === null
+          ? { limit: m.limit }
+          : {}),
         ...(Array.isArray(m.keywords)
           ? { keywords: m.keywords.filter((x): x is string => typeof x === "string") }
           : {}),
         ...(Array.isArray(m.abilityIds)
           ? { abilityIds: m.abilityIds.filter((x): x is string => typeof x === "string") }
+          : {}),
+        ...(Array.isArray(m.innateEquipment)
+          ? {
+              innateEquipment: m.innateEquipment.filter(
+                (x): x is string => typeof x === "string"
+              ),
+            }
+          : {}),
+        ...(Array.isArray(m.innatePowers)
+          ? {
+              innatePowers: m.innatePowers.filter(
+                (x): x is string => typeof x === "string"
+              ),
+            }
+          : {}),
+        ...(typeof m.goeticSlots === "number"
+          ? { goeticSlots: m.goeticSlots }
+          : {}),
+        ...(typeof m.rulesVersion === "string"
+          ? { rulesVersion: m.rulesVersion }
+          : {}),
+        ...(typeof m.sourcePdf === "string" ? { sourcePdf: m.sourcePdf } : {}),
+        ...(m.variantOverrides && typeof m.variantOverrides === "object"
+          ? {
+              variantOverrides: m.variantOverrides as Record<
+                string,
+                CatalogModelVariantOverride
+              >,
+            }
           : {}),
       };
     }
@@ -145,6 +303,7 @@ function loadRulesetCatalog(raw: unknown, fallbackRulesetId: string): RulesetCat
       const e = v as Record<string, unknown>;
       const id = typeof e.id === "string" ? e.id : k;
       const aura = parseAuraSpec(e.aura);
+      const currency = parseCurrency(e.currency);
       equipment[k] = {
         id,
         name: typeof e.name === "string" ? e.name : id,
@@ -152,15 +311,59 @@ function loadRulesetCatalog(raw: unknown, fallbackRulesetId: string): RulesetCat
         ...(typeof e.equipType === "string" || e.equipType === null
           ? { equipType: e.equipType }
           : {}),
+        ...(typeof e.type === "string" || e.type === null
+          ? { type: e.type }
+          : {}),
+        ...(typeof e.hands === "number" || e.hands === null
+          ? { hands: e.hands }
+          : {}),
         rangeInches: parseEquipmentRange(e.rangeInches),
+        ...(typeof e.range === "string" || e.range === null
+          ? { range: e.range }
+          : {}),
+        ...(typeof e.meleeCapable === "boolean"
+          ? { meleeCapable: e.meleeCapable }
+          : {}),
         modifiers: Array.isArray(e.modifiers)
           ? e.modifiers.filter((x): x is string => typeof x === "string")
           : [],
+        ...(Array.isArray(e.keywords)
+          ? {
+              keywords: e.keywords.filter(
+                (x): x is string => typeof x === "string"
+              ),
+            }
+          : {}),
+        ...(Array.isArray(e.specialRules)
+          ? {
+              specialRules: e.specialRules.filter(
+                (x): x is string => typeof x === "string"
+              ),
+            }
+          : {}),
+        ...(Array.isArray(e.stipulations)
+          ? {
+              stipulations: e.stipulations.filter(
+                (x): x is string => typeof x === "string"
+              ),
+            }
+          : {}),
+        ...(typeof e.cost === "number" || e.cost === null
+          ? { cost: e.cost }
+          : {}),
+        ...(currency !== undefined ? { currency } : {}),
+        ...(typeof e.limit === "number" || e.limit === null
+          ? { limit: e.limit }
+          : {}),
         rulesText: typeof e.rulesText === "string" ? e.rulesText : "",
         ...(Array.isArray(e.abilityIds)
           ? { abilityIds: e.abilityIds.filter((x): x is string => typeof x === "string") }
           : {}),
         ...(aura ? { aura } : {}),
+        ...(typeof e.rulesVersion === "string"
+          ? { rulesVersion: e.rulesVersion }
+          : {}),
+        ...(typeof e.sourcePdf === "string" ? { sourcePdf: e.sourcePdf } : {}),
       };
     }
   }
@@ -246,7 +449,14 @@ export const v1_0Ruleset: RulesetConstants = {
     impassableTag: rawConstants.movement.impassableTag ?? "impassable",
     freeClimbBaseWidth: rawConstants.movement.freeClimbBaseWidth ?? true,
     maxLedgeOverhangRatio:
-      rawConstants.movement.maxLedgeOverhangRatio ?? 0.35,
+      rawConstants.movement.maxLedgeOverhangRatio ?? 0.4,
+    areaTerrainMinOverlapRatio:
+      (rawConstants.movement as Record<string, unknown>)
+        .areaTerrainMinOverlapRatio as number | undefined ?? 0.5,
+    gapSqueezeRatio:
+      (rawConstants.movement as Record<string, unknown>).gapSqueezeRatio as
+        | number
+        | undefined ?? 0.5,
     slowDashMoveInches: rawConstants.movement.slowDashMoveInches ?? 3.0,
     slopeTags: [...rawConstants.movement.slopeTags],
     trenchTag: rawConstants.movement.trenchTag,
@@ -271,6 +481,290 @@ export function getRuleset(id?: string): RulesetConstants {
 
 export function getRulesetCatalog(id?: string): RulesetCatalog {
   return getRuleset(id).catalog;
+}
+
+/* ============================================================================
+ * Hidden Legacy ID Alias Resolvers & Faction Roster Inheritance
+ * ========================================================================== */
+
+const LEGACY_FACTION_ID_ALIASES: Readonly<Record<string, string>> = {
+  fc_newantioch_fv_kingdomofalbaassaultdetatchment:
+    "fc_newantioch_fv_kingdomofalbaassaultdetachment",
+  fc_newantioch_fc_stortruppenofthefreestateofprussia:
+    "fc_newantioch_fv_freestateofprussia",
+  fc_ironsultanate_fv_fidaiofalamut: "fc_ironsultanate_fv_assassinsofalamut",
+  fc_principalityofnewantioch: "fc_newantioch",
+  fc_trenchpilgrims: "fc_trenchpilgrim",
+  fc_hereticlegions: "fc_hereticlegion",
+  fc_sultanateoftheironwall: "fc_ironsultanate",
+};
+
+const LEGACY_MODEL_ID_ALIASES: Readonly<Record<string, string>> = {
+  md_wretched_court: "md_wretched",
+  md_shocktroopers: "md_shocktrooper",
+  md_shocktrooper_fv_kingdomofalba: "md_shocktrooper_alba",
+  md_shocktroopers_alba: "md_shocktrooper_alba",
+  md_heavymechanisedinfantry: "md_mechanisedheavyinfantry",
+  md_heavymechanisedinfantry_fv_kingdomofalba: "md_mechanisedheavyinfantry_alba",
+  md_lieutenant_fv_kingdomofalba: "md_lieutenant_alba",
+  md_lieutenant_fv_eirerangers: "md_lieutenant_eire",
+  md_trenchcleric_eirerangers: "md_trenchcleric_eire",
+  md_trenchcleric_fv_eirerangers: "md_trenchcleric_eire",
+  md_trenchcleric_expiditiaryforces_holywarriors: "md_holywarrior",
+  md_yeoman_survivor: "md_yeoman",
+  md_trenchdog: "md_trenchcompanion",
+  md_gergorigula: "md_gregorigula",
+  md_grailthrall_hunger: "md_ravenous",
+  md_takwincreation_golem: "md_homunculus",
+  md_takwincreation: "md_homunculus",
+  md_alchemist: "md_jabireanalchemist",
+  md_yuzbasi: "md_yuzbasicaptain",
+  md_lionofjabir: "md_lionsofjabir",
+  md_azebs: "md_azeb",
+  md_azeb_mv_acolyte: "md_azeb",
+  md_janissaries_mv_dervish: "md_dervish",
+  md_sultanateassassin_mv_masterassassin: "md_masterassassin",
+  md_sultanatemasterassassin: "md_masterassassin",
+  md_lordoftumours: "md_lordoftumors",
+  md_annointedheavyinfantry: "md_anointedheavyinfantry",
+  md_heretichorister: "md_hereticchorister",
+  md_deathcommando: "md_hereticdeathcommando",
+  md_wretched_hereticnavalraiders: "md_wretchedheretic_hereticnavalraiders",
+};
+
+export function resolveCatalogFaction(
+  catalog: RulesetCatalog,
+  factionId: string | undefined | null
+): CatalogFactionDef | undefined {
+  if (!factionId) return undefined;
+  const trimmed = factionId.trim();
+  if (!trimmed) return undefined;
+  const lower = trimmed.toLowerCase();
+  const aliased = LEGACY_FACTION_ID_ALIASES[lower];
+  return (
+    catalog.factions[trimmed] ??
+    catalog.factions[lower] ??
+    (aliased ? catalog.factions[aliased] : undefined)
+  );
+}
+
+export function resolveCatalogModel(
+  catalog: RulesetCatalog,
+  modelId: string | undefined | null
+): CatalogModelDef | undefined {
+  if (!modelId) return undefined;
+  const trimmed = modelId.trim();
+  if (!trimmed) return undefined;
+  const lower = trimmed.toLowerCase();
+  const aliased = LEGACY_MODEL_ID_ALIASES[lower];
+  return (
+    catalog.models[trimmed] ??
+    catalog.models[lower] ??
+    (aliased ? catalog.models[aliased] : undefined)
+  );
+}
+
+/**
+ * Returns the chainable inheritance lineage `[factionId, parentId, rootId, ...]`
+ * following `extends` / `parentId` links (cycle-safe, supports multi-level nesting).
+ */
+export function getFactionAncestryChain(
+  catalog: RulesetCatalog,
+  factionId: string | undefined | null
+): string[] {
+  if (!factionId) return [];
+  const resolvedStart = resolveCatalogFaction(catalog, factionId);
+  let curr: string | undefined = resolvedStart?.id ?? factionId.trim();
+  if (!curr) return [];
+  const chain: string[] = [];
+  const seen = new Set<string>();
+  while (curr && !seen.has(curr)) {
+    seen.add(curr);
+    chain.push(curr);
+    const def: CatalogFactionDef | undefined = resolveCatalogFaction(
+      catalog,
+      curr
+    );
+    const nextParent = def?.extends ?? def?.parentId;
+    curr = nextParent
+      ? resolveCatalogFaction(catalog, nextParent)?.id ?? nextParent
+      : undefined;
+  }
+  return chain;
+}
+
+export function factionInheritsFrom(
+  catalog: RulesetCatalog,
+  factionId: string | undefined | null,
+  ancestorId: string
+): boolean {
+  if (!factionId || !ancestorId) return false;
+  const resolvedAncestor =
+    resolveCatalogFaction(catalog, ancestorId)?.id ?? ancestorId.trim();
+  return getFactionAncestryChain(catalog, factionId).includes(resolvedAncestor);
+}
+
+export const MERCENARIES_FILTER_ID = "__mercenaries__";
+
+export interface ResolvedFactionRoster {
+  inFactionModels: CatalogModelDef[];
+  mercenaryModels: CatalogModelDef[];
+}
+
+export function isMercenaryCatalogModel(model: CatalogModelDef): boolean {
+  return Boolean(model.isMercenary || !model.factionId);
+}
+
+/**
+ * Resolves the clean recruitment roster and eligible Mercenaries for a selected
+ * faction/variant (or `""` for All Factions & Mercenaries, or `"__mercenaries__"`):
+ * - Variant-modified units (`replacesUnitId`) replace their parent unit cleanly.
+ * - Variant recruitment exclusions (`excludedUnitIds`) strip forbidden parent units.
+ * - Sibling subfactions never bleed into parent or sibling dropdowns.
+ * - Promoted Mercenaries (`promotedMercenaryIds`, e.g. Goetic Warlock in Greed,
+ *   Sin Eater in Gluttony) move into `inFactionModels` without duplicating in `mercenaryModels`.
+ */
+export function resolveFactionRosterModels(
+  catalog: RulesetCatalog,
+  selectedFactionId: string | undefined | null
+): ResolvedFactionRoster {
+  const allModels = Object.values(catalog.models);
+  const sortByName = (a: CatalogModelDef, b: CatalogModelDef) =>
+    a.name.localeCompare(b.name) || a.id.localeCompare(b.id);
+
+  const rawSelection = (selectedFactionId ?? "").trim();
+
+  if (rawSelection === MERCENARIES_FILTER_ID) {
+    return {
+      inFactionModels: [],
+      mercenaryModels: allModels.filter(isMercenaryCatalogModel).sort(sortByName),
+    };
+  }
+
+  if (!rawSelection) {
+    return {
+      inFactionModels: allModels
+        .filter((m) => !isMercenaryCatalogModel(m))
+        .sort(sortByName),
+      mercenaryModels: allModels.filter(isMercenaryCatalogModel).sort(sortByName),
+    };
+  }
+
+  const targetFaction = resolveCatalogFaction(catalog, rawSelection);
+  if (!targetFaction) {
+    return { inFactionModels: [], mercenaryModels: [] };
+  }
+
+  const chain = getFactionAncestryChain(catalog, targetFaction.id);
+  const topDown = [...chain].reverse(); // [rootId, ..., targetFaction.id]
+
+  let startIdx = 0;
+  for (let i = 0; i < topDown.length; i++) {
+    if (catalog.factions[topDown[i]]?.providesFullRoster) {
+      startIdx = i;
+    }
+  }
+
+  const rosterMap = new Map<string, CatalogModelDef>();
+  const promotedMercs = new Set<string>();
+
+  for (let idx = startIdx; idx < topDown.length; idx++) {
+    const stepFid = topDown[idx];
+    const stepDef = catalog.factions[stepFid];
+    const stepExcluded = new Set<string>(
+      (stepDef?.excludedUnitIds ?? []).map(
+        (eid) => resolveCatalogModel(catalog, eid)?.id ?? eid
+      )
+    );
+
+    // 1. Remove any inherited unit excluded at this variant tier
+    for (const [slotKey, existing] of [...rosterMap.entries()]) {
+      if (
+        stepExcluded.has(slotKey) ||
+        stepExcluded.has(existing.id) ||
+        (existing.replacesUnitId && stepExcluded.has(existing.replacesUnitId))
+      ) {
+        rosterMap.delete(slotKey);
+      }
+    }
+
+    // 2. Add or replace units owned directly by this tier
+    const tierModels = allModels
+      .filter((m) => !isMercenaryCatalogModel(m) && m.factionId === stepFid)
+      .sort((a, b) => a.id.localeCompare(b.id));
+
+    for (const m of tierModels) {
+      if (stepExcluded.has(m.id)) continue;
+
+      if (idx > startIdx && m.replacesUnitId) {
+        const canonReplaces =
+          resolveCatalogModel(catalog, m.replacesUnitId)?.id ?? m.replacesUnitId;
+        if (stepExcluded.has(canonReplaces)) continue;
+
+        let matchedSlotKey: string | undefined;
+        if (rosterMap.has(canonReplaces)) {
+          matchedSlotKey = canonReplaces;
+        } else {
+          for (const [k, existing] of rosterMap.entries()) {
+            if (
+              existing.id === canonReplaces ||
+              existing.replacesUnitId === canonReplaces
+            ) {
+              matchedSlotKey = k;
+              break;
+            }
+          }
+        }
+        rosterMap.set(matchedSlotKey ?? canonReplaces, m);
+      } else {
+        rosterMap.set(m.id, m);
+      }
+    }
+
+    // 3. Promote explicitly recruited Mercenaries into the in-faction roster
+    for (const rawMercId of stepDef?.promotedMercenaryIds ?? []) {
+      const mercModel = resolveCatalogModel(catalog, rawMercId);
+      const canonMercId = mercModel?.id ?? rawMercId;
+      promotedMercs.add(canonMercId);
+      if (mercModel && !stepExcluded.has(canonMercId)) {
+        rosterMap.set(canonMercId, mercModel);
+      }
+    }
+  }
+
+  const inFactionModels = [...rosterMap.values()].sort(sortByName);
+
+  const disallowMercs = topDown.some((fid) =>
+    Boolean(catalog.factions[fid]?.disallowMercenaries)
+  );
+  if (disallowMercs) {
+    return { inFactionModels, mercenaryModels: [] };
+  }
+
+  const allExcluded = new Set<string>(
+    topDown.flatMap((fid) =>
+      (catalog.factions[fid]?.excludedUnitIds ?? []).map(
+        (eid) => resolveCatalogModel(catalog, eid)?.id ?? eid
+      )
+    )
+  );
+
+  const topDownSet = new Set<string>(topDown);
+  const mercenaryModels = allModels
+    .filter((m) => {
+      if (!isMercenaryCatalogModel(m)) return false;
+      if (promotedMercs.has(m.id) || allExcluded.has(m.id)) return false;
+      if (m.availableToFactionIds && m.availableToFactionIds.length > 0) {
+        return m.availableToFactionIds.some((af) => {
+          const canonAf = resolveCatalogFaction(catalog, af)?.id ?? af;
+          return topDownSet.has(canonAf);
+        });
+      }
+      return true;
+    })
+    .sort(sortByName);
+
+  return { inFactionModels, mercenaryModels };
 }
 
 /* ============================================================================
@@ -383,7 +877,7 @@ export function resolveModelBase(
 
   const rawId = typeof modelId === "string" ? modelId.trim() : "";
   if (rawId) {
-    const direct = models[rawId] ?? models[rawId.toLowerCase()];
+    const direct = resolveCatalogModel(ruleset.catalog, rawId);
     if (direct) {
       return buildResolvedFromCatalogModel(direct, ruleset.baseCatalog);
     }
@@ -394,8 +888,12 @@ export function resolveModelBase(
       const idx = lowerId.indexOf(marker);
       if (idx > 3) {
         const root = lowerId.slice(0, idx);
-        if (models[root]) {
-          return buildResolvedFromCatalogModel(models[root], ruleset.baseCatalog);
+        const rootMatch = resolveCatalogModel(ruleset.catalog, root);
+        if (rootMatch) {
+          return buildResolvedFromCatalogModel(
+            rootMatch,
+            ruleset.baseCatalog
+          );
         }
       }
     }
@@ -404,9 +902,10 @@ export function resolveModelBase(
     while (parts.length > 2) {
       parts.pop();
       const candidateId = parts.join("_");
-      if (models[candidateId]) {
+      const candidateMatch = resolveCatalogModel(ruleset.catalog, candidateId);
+      if (candidateMatch) {
         return buildResolvedFromCatalogModel(
-          models[candidateId],
+          candidateMatch,
           ruleset.baseCatalog
         );
       }
@@ -574,7 +1073,7 @@ export function resolveUnitAuras(
     const lower = token.toLowerCase();
 
     // 1. Direct ID lookup across models, equipment, abilities, upgrades, advancements
-    const model = catalog.models[token] ?? catalog.models[lower];
+    const model = resolveCatalogModel(catalog, token);
     if (model) {
       if (model.abilityIds) {
         for (const aid of model.abilityIds) {

@@ -653,11 +653,18 @@ export class WarbandImportModal {
     const ruleset = this.store.getRuleset();
     this.warbandTitleEl.textContent = `⚔ ${wb.warbandName}`;
     this.warbandTitleEl.title = wb.warbandName;
+    const inferredFactionDef = wb.inferredFactionId
+      ? ruleset.catalog.factions[wb.inferredFactionId]
+      : undefined;
+    const wbVersionBadge =
+      inferredFactionDef?.rulesVersion === "1.0.2"
+        ? ` <span class="rules-version-badge" title="Crossover supplement rules version 1.0.2">[1.0.2]</span>`
+        : "";
     const factionPart = wb.inferredFactionName
       ? `<span class="wbi-faction-pill">${escapeHtml(
           wb.inferredFactionName
-        )}</span>`
-      : "";
+        )}</span>${wbVersionBadge}`
+      : wbVersionBadge;
     this.warbandMetaEl.innerHTML = `
       ${factionPart}
       <span>Rating: <strong>${wb.ducatRating}D</strong> / <strong>${wb.gloryRating}G</strong></span>
@@ -742,6 +749,12 @@ export class WarbandImportModal {
             ? `Measured STL body height (${m.silhouetteHeight.toFixed(2)}")`
             : `Base default silhouette height (${m.silhouetteHeight.toFixed(2)}")`;
 
+        const catModelDef = ruleset.catalog.models[m.modelId];
+        const modelVersionBadge =
+          catModelDef?.rulesVersion === "1.0.2"
+            ? `<span class="rules-version-badge" title="Crossover supplement rules version 1.0.2">[1.0.2]</span>`
+            : "";
+
         return `
           <div class="wbi-model-row ${m.checked ? "" : "unchecked"}" data-wbi-row="${idx}">
             <input
@@ -765,6 +778,7 @@ export class WarbandImportModal {
                   m.customName
                 )}">${escapeHtml(m.customName)}</strong>
                 ${typeHtml}
+                ${modelVersionBadge}
                 ${blessedBadge}
                 ${costBadge}
                 ${injuryBadge}

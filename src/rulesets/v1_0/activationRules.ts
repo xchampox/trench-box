@@ -1,6 +1,6 @@
 import {
   computeLoS25D,
-  getTopmostTerrainAtPoint,
+  isBaseInAreaTerrain,
   isUnitNonBlocking,
   measureBaseEdgeGap2D,
   measureBaseEdgeGap3D,
@@ -18,7 +18,7 @@ import type {
   UnitSpatialOverlaySpec,
   UnitState,
 } from "../../engine/types";
-import { resolveEquipmentDetails } from "./index";
+import { resolveCatalogModel, resolveEquipmentDetails } from "./index";
 
 /* ============================================================================
  * Token / Loadout / Faction Normalization Helpers
@@ -81,14 +81,31 @@ export function collectUnitTraitTokens(
 
   if (profile.modelId) {
     pushRaw(profile.modelId, profile.unitTypeLabel ?? profile.unitType);
-    const catModel =
-      catalog?.models[profile.modelId] ??
-      catalog?.models[profile.modelId.toLowerCase()];
+    const catModel = catalog
+      ? resolveCatalogModel(catalog, profile.modelId)
+      : undefined;
     if (catModel) {
+      pushRaw(catModel.id, catModel.name);
       if (catModel.factionId) pushRaw(catModel.factionId);
       for (const kw of catModel.keywords ?? []) pushRaw(kw, kw);
       for (const aid of catModel.abilityIds ?? []) {
         pushRaw(aid, catalog?.abilities[aid]?.name);
+      }
+      for (const pid of catModel.innatePowers ?? []) {
+        pushRaw(
+          pid,
+          catalog?.upgrades[pid]?.name ?? catalog?.abilities[pid]?.name
+        );
+      }
+      for (const eid of catModel.innateEquipment ?? []) {
+        const catEq = catalog?.equipment[eid];
+        pushRaw(eid, catEq?.name);
+        for (const mod of catEq?.modifiers ?? []) {
+          equipmentModifiers.add(normalizeToken(mod));
+        }
+        for (const kw of catEq?.keywords ?? []) {
+          equipmentModifiers.add(normalizeToken(kw));
+        }
       }
     }
   }
@@ -258,6 +275,166 @@ export function unitHasShroudOfBalak(
     ["eq_shroudofbalak", "up_shroudofbalak"],
     ["shroud of balak"]
   );
+}
+
+export function unitHasTough(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  const t = collectUnitTraitTokens(profile, catalog);
+  if (
+    hasAnyIdOrName(
+      t,
+      ["up_goetic_bodyofgold", "up_goetic_greed_bodyofgold"],
+      ["body of gold"]
+    )
+  ) {
+    return false;
+  }
+  if (t.equipmentModifiers.has("tough")) return true;
+  if (unitHasShroudOfBalak(profile, catalog)) return true;
+  return hasAnyIdOrName(t, ["kw_tough", "ab_tough"], ["tough"]);
+}
+
+export function unitHasTroopFlag(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  const t = collectUnitTraitTokens(profile, catalog);
+  return hasAnyIdOrName(
+    t,
+    ["eq_troopflag", "up_troopflag", "ab_troopflag"],
+    ["troop flag"]
+  );
+}
+
+export function unitIsWretched(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  const t = collectUnitTraitTokens(profile, catalog);
+  if (
+    hasAnyIdOrName(
+      t,
+      ["md_wretched", "md_wretched_court", "md_wretchedheretic"],
+      ["wretched", "wretched of the court"]
+    )
+  ) {
+    return true;
+  }
+  return [...t.names].some((n) => /\bwretched\b/.test(n));
+}
+
+export function unitIsPraetorOrSorcerer(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  const t = collectUnitTraitTokens(profile, catalog);
+  if (
+    hasAnyIdOrName(
+      t,
+      ["md_praetor", "md_sorcerer", "ab_superior"],
+      ["praetor", "sorcerer", "superior"]
+    )
+  ) {
+    return true;
+  }
+  return [...t.names].some((n) => /\b(?:praetor|sorcerer)\b/.test(n));
+}
+
+/**
+ * Returns true if `profile` has any Goetic Powers or Goetic Spells (innate or purchased).
+ * Used for High Cathedra of Pride's `Non Pavebo` Sin-pool restriction (excluding other
+ * friendly models with Goetic Powers while keeping 0-Goetic DEMONIC units such as
+ * Yoke Fiends, Pit Locusts, and Desecrated Saints eligible as Sin batteries).
+ */
+export function unitHasAnyGoeticPower(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  if (profile.modelId && catalog) {
+    const catModel = resolveCatalogModel(catalog, profile.modelId);
+    if ((catModel?.innatePowers?.length ?? 0) > 0) {
+      return true;
+    }
+  }
+
+  const isGoeticToken = (id?: string, name?: string): boolean => {
+    const cleanId = id ? normalizeId(id) : "";
+    if (
+      cleanId.startsWith("ab_demonicaura") ||
+      cleanId === "ab_auraofsin" ||
+      cleanId === "ab_totemic"
+    ) {
+      return false;
+    }
+    if (
+      cleanId.startsWith("up_goetic_") ||
+      cleanId.startsWith("go_") ||
+      cleanId === "up_bloodmagic" ||
+      cleanId === "up_lefthandpath" ||
+      cleanId === "up_oraclebeastcloak" ||
+      cleanId === "up_shadowwalker" ||
+      cleanId === "up_entropysarrow" ||
+      cleanId === "ab_goeticgaze" ||
+      cleanId === "ab_reaperofsouls" ||
+      cleanId === "ab_goeticmagick"
+    ) {
+      return true;
+    }
+    if (cleanId && catalog) {
+      const catEntry =
+        catalog.upgrades[cleanId] ?? catalog.abilities[cleanId];
+      if (catEntry) {
+        if (
+          catEntry.powerKind === "spell" ||
+          (cleanId.startsWith("up_") && catEntry.powerKind === "ability")
+        ) {
+          return true;
+        }
+        if (
+          /goetic\s*\(|cast\s+spell\s+action|goetic\s+(?:spell|power)/i.test(
+            catEntry.rulesText ?? ""
+          )
+        ) {
+          return true;
+        }
+      }
+    }
+    if (name) {
+      const normName = normalizeToken(name);
+      if (
+        /\bgoetic\b/.test(normName) ||
+        normName === "burning inferno" ||
+        normName === "blood magic" ||
+        normName === "left hand path" ||
+        normName === "oracle beast cloak" ||
+        normName === "shadow walker" ||
+        normName === "entropys arrow" ||
+        normName === "light of samael" ||
+        normName === "proud defiance" ||
+        normName === "too proud to fall"
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const t = collectUnitTraitTokens(profile, catalog);
+  for (const id of t.ids) {
+    if (isGoeticToken(id)) return true;
+  }
+  for (const up of profile.loadout?.upgrades ?? []) {
+    if (isGoeticToken(up.id, up.name)) return true;
+  }
+  for (const ab of profile.loadout?.abilities ?? []) {
+    if (isGoeticToken(ab.id, ab.name)) return true;
+  }
+  for (const abName of profile.abilities ?? []) {
+    if (isGoeticToken(abName, abName)) return true;
+  }
+  return false;
 }
 
 export function unitHasMusicalInstrument(
@@ -435,15 +612,30 @@ export function detectSideDeadlySin(
       if (
         t.ids.has(`md_desecratedsaint_${sin}`) ||
         t.ids.has(`ab_demonicaura_${sin}`) ||
-        [...t.ids].some((id) => id.startsWith(`up_goetic_${sin}_`))
+        [...t.ids].some(
+          (id) =>
+            id.startsWith(`up_goetic_${sin}_`) ||
+            (id.startsWith("fc_courtofthesevenheadedserpent_fv_") &&
+              id.includes(sin))
+        )
       ) {
         return sin;
       }
     }
-    if (t.names.has("silk bed of sloth") || t.names.has("taedium operandi")) {
+    if (
+      t.names.has("silk bed of sloth") ||
+      t.names.has("the silk bed of sloth") ||
+      t.names.has("taedium operandi") ||
+      t.names.has("morphean mind")
+    ) {
       return "sloth";
     }
-    if (t.names.has("non pavebo")) {
+    if (
+      t.names.has("non pavebo") ||
+      t.names.has("high cathedra of pride") ||
+      t.names.has("the high cathedra of pride") ||
+      t.names.has("proud standard")
+    ) {
       return "pride";
     }
   }
@@ -480,6 +672,13 @@ export function warbandHasCharmOfAcedia(
   return false;
 }
 
+export function getUnitTaediumSinGain(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): 1 | 2 {
+  return unitIsElite(profile, catalog) ? 2 : 1;
+}
+
 export function unitCanUseTaediumOperandi(
   state: MatchState,
   ruleset: RulesetConstants,
@@ -506,6 +705,114 @@ export function unitCanUseTaediumOperandi(
     unitIsDemonic(profile, ruleset.catalog) &&
     detectSideDeadlySin(state, ruleset, profile.side) === "sloth"
   );
+}
+
+/**
+ * High Cathedra of Pride — `Proud Standard`:
+ * As long as a friendly model carrying a `Troop Flag` in a Pride warband is on the
+ * battlefield and neither `Down` nor `Out of Action`, friendly Attacks achieve a
+ * Critical Success on `11+` (`critTarget - 1`) instead of `12+`.
+ */
+export function sideHasActiveProudStandard(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  side: Side
+): boolean {
+  if (detectSideDeadlySin(state, ruleset, side) !== "pride") return false;
+  for (const p of state.rosters[side].profiles) {
+    const u = state.units[p.id];
+    if (!u || isUnitNonBlocking(u, ruleset.statusFlags)) continue;
+    if (u.flags.includes("down")) continue;
+    if (unitHasTroopFlag(p, ruleset.catalog)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function getSideCritThreshold(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  side: Side
+): number {
+  const baseCrit = ruleset.dice.critTarget;
+  return sideHasActiveProudStandard(state, ruleset, side)
+    ? Math.max(2, baseCrit - 1)
+    : baseCrit;
+}
+
+/**
+ * Trench Crusade v1.1 `Perversion of God's Laws` Contract (Pass 5B Ready):
+ *
+ * CRITICAL RAW RULE: When a friendly `DEMONIC` model in a Court warband would have one
+ * or more `BLOOD MARKERS` placed next to it, the **OPPONENT / ATTACKER** (NEVER the
+ * defending Court player!) may instead choose, per Blood Marker dealt, to remove
+ * `1 SIN MARKER` from that `DEMONIC` model rather than placing that `BLOOD MARKER`.
+ *
+ * `Perversion of God's Laws` is strictly an opponent/attacker-chosen Sin-drain option
+ * per Blood Marker dealt — NEVER a defender-chosen damage shield.
+ */
+export interface PerversionOfGodsLawsOption {
+  readonly choiceOwner: "opponent";
+  readonly defenderCanChoose: false;
+  eligible: boolean;
+  targetUnitId: string;
+  incomingBloodMarkers: number;
+  currentSinMarkers: number;
+  maxSinRemovableByOpponent: number;
+}
+
+export function evaluatePerversionOfGodsLawsOption(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  targetUnitId: string,
+  incomingBloodMarkers: number
+): PerversionOfGodsLawsOption {
+  const incoming = Math.max(0, Math.round(incomingBloodMarkers));
+  const profile =
+    state.rosters.south.profiles.find((p) => p.id === targetUnitId) ??
+    state.rosters.north.profiles.find((p) => p.id === targetUnitId);
+  const u = state.units[targetUnitId];
+  const currentSin = Math.max(0, Math.round(u?.markers.sin ?? 0));
+  const isEligibleDemonic = Boolean(
+    profile && u && unitIsDemonic(profile, ruleset.catalog)
+  );
+  const maxRemovable = isEligibleDemonic
+    ? Math.min(incoming, currentSin)
+    : 0;
+
+  return {
+    choiceOwner: "opponent",
+    defenderCanChoose: false,
+    eligible: maxRemovable > 0,
+    targetUnitId,
+    incomingBloodMarkers: incoming,
+    currentSinMarkers: currentSin,
+    maxSinRemovableByOpponent: maxRemovable,
+  };
+}
+
+export function resolveOpponentPerversionChoice(input: {
+  incomingBloodMarkers: number;
+  currentSinMarkers: number;
+  opponentChosenSinToRemove: number;
+}): {
+  readonly choiceOwner: "opponent";
+  bloodMarkersToPlace: number;
+  sinMarkersToRemove: number;
+} {
+  const incoming = Math.max(0, Math.round(input.incomingBloodMarkers));
+  const currentSin = Math.max(0, Math.round(input.currentSinMarkers));
+  const maxRemovable = Math.min(incoming, currentSin);
+  const removed = Math.max(
+    0,
+    Math.min(maxRemovable, Math.round(input.opponentChosenSinToRemove))
+  );
+  return {
+    choiceOwner: "opponent",
+    bloodMarkersToPlace: incoming - removed,
+    sinMarkersToRemove: removed,
+  };
 }
 
 /* ============================================================================
@@ -668,7 +975,9 @@ export function getEligibleSinBatteries(
   side: Side,
   casterId?: string
 ): SinBatteryCandidate[] {
-  const isLust = detectSideDeadlySin(state, ruleset, side) === "lust";
+  const deadlySin = detectSideDeadlySin(state, ruleset, side);
+  const isLust = deadlySin === "lust";
+  const isPride = deadlySin === "pride";
   const out: SinBatteryCandidate[] = [];
 
   for (const p of state.rosters[side].profiles) {
@@ -676,6 +985,17 @@ export function getEligibleSinBatteries(
     if (!u || isUnitNonBlocking(u, ruleset.statusFlags)) continue;
     const sinCount = u.markers.sin ?? 0;
     if (sinCount <= 0) continue;
+
+    // High Cathedra of Pride (`Non Pavebo`): when casting a spell, cannot spend Sin Markers
+    // from OTHER friendly models that have any Goetic Powers (own Sin + 0-Goetic DEMONIC models remain valid).
+    if (
+      isPride &&
+      casterId &&
+      p.id !== casterId &&
+      unitHasAnyGoeticPower(p, ruleset.catalog)
+    ) {
+      continue;
+    }
 
     const eligible =
       p.id === casterId || isLust || unitIsDemonic(p, ruleset.catalog);
@@ -1063,15 +1383,19 @@ export function evaluateStartOfActivationHooks(
   }
 
   // 4. Non Pavebo (+2 Sin reminder if Pride ELITE starts in open)
-  if (
-    unitIsElite(profile, ruleset.catalog) &&
-    detectSideDeadlySin(state, ruleset, profile.side) === "pride"
-  ) {
-    const underTerrain = getTopmostTerrainAtPoint(
-      { x: u.x, y: u.y },
-      state.terrain
+  const deadlySin = detectSideDeadlySin(state, ruleset, profile.side);
+  if (unitIsElite(profile, ruleset.catalog) && deadlySin === "pride") {
+    const minAreaOverlap =
+      ruleset.movement.areaTerrainMinOverlapRatio ?? 0.5;
+    const inCover = state.terrain.some(
+      (piece) =>
+        piece.tags.includes("cover") &&
+        isBaseInAreaTerrain(
+          { center: { x: u.x, y: u.y }, rot: u.rot, base: profile.base },
+          piece.points,
+          minAreaOverlap
+        )
     );
-    const inCover = Boolean(underTerrain && underTerrain.tags.includes("cover"));
     if (!inCover) {
       hooks.push({
         key: "non_pavebo",
@@ -1080,6 +1404,49 @@ export function evaluateStartOfActivationHooks(
         detail: "Pride ELITE starting activation in the open gains +2 Sin.",
         markerDelta: { unitId, markerId: "sin", delta: 2 },
         applied: appliedSet.has("non_pavebo"),
+      });
+    }
+  }
+
+  // 4.5. High Cathedra of Pride — Superior (+1 Sin on Activation for Pride Praetors & Sorcerers
+  //      if within <=18" and in LoS of any Wretched model, friend or foe)
+  if (
+    deadlySin === "pride" &&
+    unitIsPraetorOrSorcerer(profile, ruleset.catalog)
+  ) {
+    let bestWretched: { profile: UnitProfile; gap3D: number } | null = null;
+    for (const checkSide of ["south", "north"] as const) {
+      for (const other of state.rosters[checkSide].profiles) {
+        if (other.id === unitId) continue;
+        const otherState = state.units[other.id];
+        if (!otherState || isUnitNonBlocking(otherState, ruleset.statusFlags)) {
+          continue;
+        }
+        if (!unitIsWretched(other, ruleset.catalog)) continue;
+
+        const los = computeLoS25D({
+          observerProfile: profile,
+          observerState: u,
+          targetProfile: other,
+          targetState: otherState,
+          terrain: state.terrain,
+          statusFlags: ruleset.statusFlags,
+        });
+        if (los.gap3D <= 18.0 + 1e-4 && los.status !== "BLOCKED") {
+          if (!bestWretched || los.gap3D < bestWretched.gap3D) {
+            bestWretched = { profile: other, gap3D: los.gap3D };
+          }
+        }
+      }
+    }
+    if (bestWretched) {
+      hooks.push({
+        key: "pride_superior",
+        kind: "apply_marker",
+        label: `+1 Sin (Superior ≤18" LoS [${bestWretched.profile.code}])`,
+        detail: `Pride Praetor/Sorcerer within 18" and in LoS of Wretched [${bestWretched.profile.code}] ${bestWretched.profile.name} (${bestWretched.gap3D.toFixed(1)}").`,
+        markerDelta: { unitId, markerId: "sin", delta: 1 },
+        applied: appliedSet.has("pride_superior"),
       });
     }
   }
@@ -1195,8 +1562,11 @@ export interface ActionButtonStatus {
 export interface EvaluatedActivationEconomy {
   hasStrong: boolean;
   hasSlow: boolean;
+  hasTough: boolean;
   hasShroudOfBalak: boolean;
   carriesHeavy: boolean;
+  taediumSinGain: 1 | 2;
+  critThreshold: number;
   chargeSpec: ChargeBonusSpec;
   isEngaged: boolean;
   engagedEnemies: NearbyUnitDistance[];
@@ -1254,28 +1624,77 @@ export function extractUnitKnownSpells(
   const out: { id: string; name: string; costHint: number }[] = [];
   const seen = new Set<string>();
 
-  const inspectEntry = (id: string, name: string, rulesText: string) => {
+  const inspectEntry = (
+    id: string,
+    name: string,
+    rulesText: string,
+    powerKind?: string,
+    sinCost?: number | string | null
+  ) => {
     const hay = `${id} ${name} ${rulesText}`;
-    if (!/goetic\s*\(|cast\s+spell\s+action|cast\s+this\s+spell/i.test(hay)) {
+    if (
+      powerKind !== "spell" &&
+      !/goetic\s*\(|cast\s+spell\s+action|cast\s+this\s+spell/i.test(hay)
+    ) {
       return;
     }
     const normId = normalizeId(id || name);
     if (seen.has(normId)) return;
     seen.add(normId);
-    const costMatch = hay.match(/goetic\s*\((\d+)/i);
-    const costHint = costMatch ? Number.parseInt(costMatch[1], 10) : 1;
+    const costMatch = hay.match(/goetic\s*\((\d+)|cost:\s*(\d+)\s*sin/i);
+    const parsedCost = costMatch
+      ? Number.parseInt(costMatch[1] ?? costMatch[2], 10)
+      : 1;
+    const explicitSinNum =
+      typeof sinCost === "number"
+        ? sinCost
+        : typeof sinCost === "string"
+        ? Number.parseInt(sinCost, 10)
+        : Number.NaN;
+    const costHint =
+      Number.isFinite(explicitSinNum) && explicitSinNum > 0
+        ? explicitSinNum
+        : parsedCost;
     out.push({ id: normId, name, costHint });
   };
+
+  if (profile.modelId) {
+    const catModel = resolveCatalogModel(catalog, profile.modelId);
+    for (const pid of catModel?.innatePowers ?? []) {
+      const catEntry = catalog.upgrades[pid] ?? catalog.abilities[pid];
+      if (catEntry) {
+        inspectEntry(
+          pid,
+          catEntry.name,
+          catEntry.rulesText ?? "",
+          catEntry.powerKind,
+          catEntry.sinCost
+        );
+      }
+    }
+  }
 
   for (const up of profile.loadout?.upgrades ?? []) {
     const catUp =
       catalog.upgrades[up.id] ?? catalog.upgrades[up.id.toLowerCase()];
-    inspectEntry(up.id, catUp?.name ?? up.name, catUp?.rulesText ?? "");
+    inspectEntry(
+      up.id,
+      catUp?.name ?? up.name,
+      catUp?.rulesText ?? "",
+      catUp?.powerKind,
+      catUp?.sinCost
+    );
   }
   for (const ab of profile.loadout?.abilities ?? []) {
     const catAb =
       catalog.abilities[ab.id] ?? catalog.abilities[ab.id.toLowerCase()];
-    inspectEntry(ab.id, catAb?.name ?? ab.name, catAb?.rulesText ?? "");
+    inspectEntry(
+      ab.id,
+      catAb?.name ?? ab.name,
+      catAb?.rulesText ?? "",
+      catAb?.powerKind,
+      catAb?.sinCost
+    );
   }
 
   return out;
@@ -1298,8 +1717,11 @@ export function evaluateActivationEconomy(
   const override = act.refereeOverride;
   const hasStrong = unitHasStrong(profile, ruleset.catalog);
   const hasSlow = unitHasSlow(profile, ruleset.catalog, rosterFaction);
+  const hasTough = unitHasTough(profile, ruleset.catalog);
   const hasShroudOfBalak = unitHasShroudOfBalak(profile, ruleset.catalog);
   const carriesHeavy = unitCarriesHeavyBattlekit(profile, ruleset.catalog);
+  const taediumSinGain = getUnitTaediumSinGain(profile, ruleset.catalog);
+  const critThreshold = getSideCritThreshold(state, ruleset, profile.side);
   const chargeSpec = resolveUnitChargeBonusSpec(
     profile,
     ruleset.catalog,
@@ -1322,7 +1744,7 @@ export function evaluateActivationEconomy(
   const sideShaken = Boolean(state.sideState?.[profile.side]?.shaken);
   const isRollForcedRisky = sideShaken || act.taediumRiskyPending;
   const riskyReason = act.taediumRiskyPending
-    ? "Taedium Operandi (+2 Sin)"
+    ? `Taedium Operandi (+${taediumSinGain} Sin)`
     : sideShaken
     ? "Warband SHAKEN"
     : null;
@@ -1495,31 +1917,41 @@ export function evaluateActivationEconomy(
     );
   }
 
-  // 7. Cast Spell
+  // 7. Cast Spell (with v1.1 Shroud of Balak same-spell 2nd-cast lockout rule)
   const maxCastsPerSpell = hasShroudOfBalak ? 2 : 1;
   const castCounts = new Map<string, number>();
   for (const sid of act.spellsCastIds) {
     const key = normalizeId(sid);
     castCounts.set(key, (castCounts.get(key) ?? 0) + 1);
   }
+  const hasDoubleCastSameSpell = Array.from(castCounts.values()).some(
+    (c) => c >= 2
+  );
 
   const baseSpells = extractUnitKnownSpells(profile, ruleset.catalog);
   const knownSpells: UnitSpellOption[] = baseSpells.map((sp) => {
-    const count = castCounts.get(normalizeId(sp.id)) ?? 0;
-    const locked = !override && count >= maxCastsPerSpell;
+    const check = canCastDistinctSpell(
+      act.spellsCastIds,
+      sp.id,
+      hasShroudOfBalak,
+      override
+    );
     return {
       ...sp,
-      castsThisActivation: count,
-      maxCastsPerActivation: maxCastsPerSpell,
-      locked,
-      lockReason: locked
-        ? `Max ${maxCastsPerSpell} cast(s) of ${sp.name} per activation.`
-        : null,
+      castsThisActivation: check.currentCount,
+      maxCastsPerActivation: check.maxAllowed,
+      locked: !check.allowed,
+      lockReason: check.lockReason,
     };
   });
 
   const castSpellStatus = act.dashFailedEndPending
     ? gate(true, "Activation ended by failed Risky Roll.")
+    : hasShroudOfBalak && hasDoubleCastSameSpell
+    ? gate(
+        true,
+        "Shroud of Balak: no further Cast Spell Actions allowed after double-casting."
+      )
     : { enabled: true, reason: null };
 
   // 8. Defer (Entropy's Arrow)
@@ -1554,8 +1986,11 @@ export function evaluateActivationEconomy(
   return {
     hasStrong,
     hasSlow,
+    hasTough,
     hasShroudOfBalak,
     carriesHeavy,
+    taediumSinGain,
+    critThreshold,
     chargeSpec,
     isEngaged,
     engagedEnemies,
@@ -1584,16 +2019,84 @@ export function canCastDistinctSpell(
   spellIdOrName: string,
   hasShroudOfBalak: boolean,
   refereeOverride = false
-): { allowed: boolean; currentCount: number; maxAllowed: number } {
-  const maxAllowed = hasShroudOfBalak ? 2 : 1;
+): {
+  allowed: boolean;
+  currentCount: number;
+  maxAllowed: number;
+  lockReason: string | null;
+} {
   const key = normalizeId(spellIdOrName);
-  const currentCount = spellsCastIds.filter(
-    (s) => normalizeId(s) === key
-  ).length;
+  const counts = new Map<string, number>();
+  for (const s of spellsCastIds) {
+    const k = normalizeId(s);
+    counts.set(k, (counts.get(k) ?? 0) + 1);
+  }
+  const totalCasts = spellsCastIds.length;
+  const currentCount = counts.get(key) ?? 0;
+
+  if (!hasShroudOfBalak) {
+    const allowed = refereeOverride || currentCount < 1;
+    return {
+      allowed,
+      currentCount,
+      maxAllowed: 1,
+      lockReason: allowed ? null : "Max 1 cast of each spell per activation.",
+    };
+  }
+
+  // v1.1 Shroud of Balak:
+  // If the model has ONLY taken the Cast Spell ACTION once during its Activation, it can take
+  // another Cast Spell ACTION to cast the SAME Goetic Spell a second time. If it does so, it
+  // cannot take the Cast Spell ACTION again for the rest of that Activation.
+  const hasDoubleCastAnySpell = Array.from(counts.values()).some(
+    (c) => c >= 2
+  );
+
+  if (!refereeOverride && hasDoubleCastAnySpell) {
+    return {
+      allowed: false,
+      currentCount,
+      maxAllowed: currentCount >= 2 ? 2 : 0,
+      lockReason:
+        "Shroud of Balak: no further Cast Spell Actions allowed after double-casting.",
+    };
+  }
+
+  if (currentCount === 0) {
+    return {
+      allowed: true,
+      currentCount: 0,
+      maxAllowed: totalCasts === 0 ? 2 : 1,
+      lockReason: null,
+    };
+  }
+
+  if (currentCount === 1) {
+    if (totalCasts === 1) {
+      return {
+        allowed: true,
+        currentCount: 1,
+        maxAllowed: 2,
+        lockReason: null,
+      };
+    }
+    return {
+      allowed: refereeOverride,
+      currentCount: 1,
+      maxAllowed: 1,
+      lockReason: refereeOverride
+        ? null
+        : "Shroud of Balak double-cast requires only 1 Cast Spell Action taken so far.",
+    };
+  }
+
   return {
-    allowed: refereeOverride || currentCount < maxAllowed,
+    allowed: refereeOverride,
     currentCount,
-    maxAllowed,
+    maxAllowed: 2,
+    lockReason: refereeOverride
+      ? null
+      : "Shroud of Balak: max 2 casts of the same spell per activation.",
   };
 }
 

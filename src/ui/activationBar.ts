@@ -20,6 +20,7 @@ import {
   evaluateEndOfActivationSearingFlames,
   evaluateStartOfActivationHooks,
   getEligibleSinBatteries,
+  getUnitTaediumSinGain,
   unitHasShroudOfBalak,
   warbandHasCharmOfAcedia,
 } from "../rulesets/v1_0";
@@ -805,7 +806,8 @@ export class ActivationBar {
               maxCastsPerActivation: check.maxAllowed,
               locked: !check.allowed,
               lockReason: !check.allowed
-                ? `Max ${check.maxAllowed} cast(s) per activation.`
+                ? check.lockReason ??
+                  `Max ${check.maxAllowed} cast(s) per activation.`
                 : null,
             };
           }),
@@ -922,7 +924,10 @@ export class ActivationBar {
           </div>
           ${
             !castCheck.allowed
-              ? `<div class="act-screen-warn">Already cast ${castCheck.currentCount}/${castCheck.maxAllowed} times this activation.</div>`
+              ? `<div class="act-screen-warn">${escapeHtml(
+                  castCheck.lockReason ??
+                    `Already cast ${castCheck.currentCount}/${castCheck.maxAllowed} times this activation.`
+                )}</div>`
               : ""
           }
         </div>
@@ -1167,10 +1172,10 @@ export class ActivationBar {
           ${!econ.taediumStatus.enabled ? "disabled" : ""}
           title="${escapeHtml(
             econ.taediumStatus.reason ??
-              "Taedium Operandi (Silk Bed of Sloth): Gain +2 Sin and convert next normal Success Roll into a RISKY Roll (cannot be used on Dash/Climb)"
+              `Taedium Operandi (Silk Bed of Sloth): Gain +${econ.taediumSinGain} Sin and convert next normal Success Roll into a RISKY Roll (cannot be used on Dash/Climb)`
           )}"
         >
-          ⚡ Taedium (+2 Sin)
+          ⚡ Taedium (+${econ.taediumSinGain} Sin)
         </button>
       `
       : "";
@@ -1614,13 +1619,14 @@ export class ActivationBar {
       .querySelector<HTMLButtonElement>("#act-btn-taedium")
       ?.addEventListener("click", () => {
         this.store.dismissUnpinnedLoS();
+        const sinGain = getUnitTaediumSinGain(profile, ruleset.catalog);
         this.store.applyActivationTrigger({
           triggerKey: "taedium_operandi",
-          unitPatches: [{ unitId: profile.id, markerDeltas: { sin: 2 } }],
+          unitPatches: [{ unitId: profile.id, markerDeltas: { sin: sinGain } }],
           activationPatch: { taediumRiskyPending: true },
         });
         this.callbacks.onToast(
-          `Taedium Operandi: +2 Sin on [${profile.code}] — next normal Success Roll is RISKY!`,
+          `Taedium Operandi: +${sinGain} Sin on [${profile.code}] — next normal Success Roll is RISKY!`,
           "info"
         );
       });

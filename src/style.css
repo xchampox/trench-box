@@ -367,6 +367,19 @@ body,
   border-color: var(--accent-gold);
 }
 
+.field-input optgroup {
+  background: var(--bg-panel);
+  color: var(--accent-gold);
+  font-style: normal;
+  font-weight: 700;
+}
+
+.field-input option {
+  background: var(--bg-input);
+  color: var(--text-main);
+  font-weight: 400;
+}
+
 .grid-2col {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -4049,4 +4062,26 @@ kbd {
   50% {
     opacity: 0.72;
   }
+}
+
+/* M2 Pass 5A — Subtle [1.0.2] crossover version badge */
+.sp-cat-faction-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.rules-version-badge {
+  display: inline-block;
+  font-size: 9px;
+  font-weight: 700;
+  font-family: Consolas, "SFMono-Regular", monospace;
+  letter-spacing: 0.03em;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: rgba(180, 140, 68, 0.16);
+  border: 1px solid rgba(212, 168, 67, 0.42);
+  color: #e6c87c;
+  white-space: nowrap;
+  flex-shrink: 0;
 }

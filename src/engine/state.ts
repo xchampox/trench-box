@@ -1,5 +1,6 @@
 import {
   buildTerrainFootprint,
+  clampCenterToBaseFootprintReach2D,
   getBaseRadiiInches,
   getEffectiveSilhouetteHeight,
   getTerrainFloorAtPoint,
@@ -825,6 +826,30 @@ export function validateAndNormalizeMatchState(
       "dash",
     ]);
 
+    const parsePose = (
+      rawPose: unknown
+    ): { x: number; y: number; rot: number } | null | undefined => {
+      if (rawPose === null) return null;
+      if (!rawPose || typeof rawPose !== "object" || Array.isArray(rawPose)) {
+        return undefined;
+      }
+      const p = rawPose as { x?: unknown; y?: unknown; rot?: unknown };
+      if (
+        !isFiniteNumber(p.x) ||
+        !isFiniteNumber(p.y) ||
+        !isFiniteNumber(p.rot)
+      ) {
+        return undefined;
+      }
+      return {
+        x: roundCoord(p.x),
+        y: roundCoord(p.y),
+        rot: roundCoord(normalizeDegrees(p.rot)),
+      };
+    };
+    const moveStartPose = parsePose(a.moveStartPose);
+    const dashStartPose = parsePose(a.dashStartPose);
+
     return {
       unitId: a.unitId,
       fireteamPartnerId:
@@ -878,6 +903,8 @@ export function validateAndNormalizeMatchState(
       appliedTriggers: Array.isArray(a.appliedTriggers)
         ? a.appliedTriggers.filter((x): x is string => typeof x === "string")
         : [],
+      ...(moveStartPose !== undefined ? { moveStartPose } : {}),
+      ...(dashStartPose !== undefined ? { dashStartPose } : {}),
     };
   };
 
@@ -1251,6 +1278,71 @@ export class EngineStore {
         marker.y = u.y;
         marker.z = u.z;
       }
+    }
+  }
+
+  /**
+   * v1.1 Oval Anti-Pivot Rule: at the end of a normal Move or Dash, no point on an oval
+   * model's final base footprint may finish further than its Movement/Dash allowance from
+   * its starting base footprint (preventing 30x60mm pivot-stretching after or during moves).
+   */
+  private enforceActiveOvalAntiPivot(
+    draft: MatchState,
+    unitId: string,
+    opts?: { autoTerrainZ?: boolean }
+  ): void {
+    if (this.forcedMoveConfig.active) return;
+    const a = draft.activeActivation;
+    if (!a || a.unitId !== unitId || a.refereeOverride) return;
+    const u = draft.units[unitId];
+    const profile =
+      draft.rosters.south.profiles.find((p) => p.id === unitId) ??
+      draft.rosters.north.profiles.find((p) => p.id === unitId);
+    if (!u || !profile || profile.base.kind !== "oval") return;
+
+    let startPose: { x: number; y: number; rot: number } | null | undefined =
+      null;
+    let reachCap = 0;
+
+    if (
+      a.activeDragMode === "dash" ||
+      (a.dashPassed && a.dashStartPose && a.dashUsedInches > 1e-4)
+    ) {
+      startPose = a.dashStartPose;
+      reachCap = a.dashAllowanceInches;
+    } else if (
+      a.activeDragMode !== "charge" &&
+      a.activeDragMode !== "retreat" &&
+      a.movementSlot !== "charge" &&
+      a.movementSlot !== "retreat" &&
+      (a.movementSlot === "move" ||
+        a.activeDragMode === "move" ||
+        a.moveUsedInches > 1e-4)
+    ) {
+      startPose = a.moveStartPose;
+      reachCap = a.moveAllowanceInches;
+    }
+
+    if (!startPose || reachCap <= 0) return;
+
+    const clampRes = clampCenterToBaseFootprintReach2D({
+      startCenter: { x: startPose.x, y: startPose.y },
+      startRot: startPose.rot,
+      endCenter: { x: u.x, y: u.y },
+      endRot: u.rot,
+      base: profile.base,
+      maxReachInches: reachCap,
+    });
+
+    if (clampRes.clamped) {
+      u.x = roundCoord(clampRes.center.x);
+      u.y = roundCoord(clampRes.center.y);
+      this.resolveDraftUnitNonOverlap(
+        draft,
+        unitId,
+        { x: startPose.x, y: startPose.y },
+        opts
+      );
     }
   }
 
@@ -2239,6 +2331,9 @@ export class EngineStore {
       if (patch.z !== undefined || patch.rot !== undefined) {
         this.resolveDraftUnitNonOverlap(draft, unitId);
       }
+      if (patch.rot !== undefined) {
+        this.enforceActiveOvalAntiPivot(draft, unitId);
+      }
       if (patch.notes !== undefined) {
         const trimmed = patch.notes.trim();
         if (trimmed) {
@@ -2308,6 +2403,9 @@ export class EngineStore {
         this.autoSnapZ && Math.abs(u.z - floorAtPos) <= 2e-3;
       u.rot = roundCoord(normalizeDegrees(u.rot + deltaDeg));
       this.resolveDraftUnitNonOverlap(draft, unitId, undefined, {
+        autoTerrainZ: shouldAutoZ,
+      });
+      this.enforceActiveOvalAntiPivot(draft, unitId, {
         autoTerrainZ: shouldAutoZ,
       });
     }, opts);
@@ -3040,6 +3138,12 @@ export class EngineStore {
         spellsCastIds: [],
         taediumRiskyPending: false,
         appliedTriggers: [],
+        moveStartPose: {
+          x: roundCoord(u.x),
+          y: roundCoord(u.y),
+          rot: roundCoord(normalizeDegrees(u.rot)),
+        },
+        dashStartPose: null,
       };
     });
   }
@@ -3070,6 +3174,11 @@ export class EngineStore {
           roundCoord(allowances.dashAllowanceInches)
         );
         this.resolveDraftUnitNonOverlap(draft, a.unitId);
+        a.moveStartPose = {
+          x: roundCoord(u.x),
+          y: roundCoord(u.y),
+          rot: roundCoord(normalizeDegrees(u.rot)),
+        };
       } else {
         if (!u.flags.includes("down")) {
           u.flags.push("down");
@@ -3087,8 +3196,36 @@ export class EngineStore {
   ): void {
     if (!this.state.activeActivation) return;
     this.mutate((draft) => {
-      if (!draft.activeActivation) return;
-      Object.assign(draft.activeActivation, patch);
+      const a = draft.activeActivation;
+      if (!a) return;
+      const u = draft.units[a.unitId];
+      Object.assign(a, patch);
+      if (u) {
+        if (
+          (patch.movementSlot === "move" || patch.activeDragMode === "move") &&
+          patch.moveStartPose === undefined &&
+          !a.moveStartPose &&
+          a.moveUsedInches <= 1e-4
+        ) {
+          a.moveStartPose = {
+            x: roundCoord(u.x),
+            y: roundCoord(u.y),
+            rot: roundCoord(normalizeDegrees(u.rot)),
+          };
+        }
+        if (
+          (patch.dashPassed === true || patch.activeDragMode === "dash") &&
+          patch.dashStartPose === undefined &&
+          !a.dashStartPose &&
+          a.dashUsedInches <= 1e-4
+        ) {
+          a.dashStartPose = {
+            x: roundCoord(u.x),
+            y: roundCoord(u.y),
+            rot: roundCoord(normalizeDegrees(u.rot)),
+          };
+        }
+      }
     }, opts);
   }
 
@@ -3173,6 +3310,13 @@ export class EngineStore {
               : before.activeActivation?.unitId === input.unitId
               ? before.activeActivation.dashUsedInches
               : a.dashUsedInches;
+          if (!a.dashStartPose && baseUsed <= 1e-4) {
+            a.dashStartPose = {
+              x: roundCoord(beforeUnit.x),
+              y: roundCoord(beforeUnit.y),
+              rot: roundCoord(normalizeDegrees(beforeUnit.rot)),
+            };
+          }
           a.activeDragMode = "dash";
           a.dashUsedInches = roundCoord(Math.max(0, baseUsed + effectiveSpent));
         } else {
@@ -3183,6 +3327,13 @@ export class EngineStore {
               : before.activeActivation?.unitId === input.unitId
               ? before.activeActivation.moveUsedInches
               : a.moveUsedInches;
+          if (!a.moveStartPose && baseUsed <= 1e-4) {
+            a.moveStartPose = {
+              x: roundCoord(beforeUnit.x),
+              y: roundCoord(beforeUnit.y),
+              rot: roundCoord(normalizeDegrees(beforeUnit.rot)),
+            };
+          }
           if (a.movementSlot === null) {
             a.movementSlot =
               effectiveMode === "charge"
@@ -3196,6 +3347,7 @@ export class EngineStore {
           }
           a.moveUsedInches = roundCoord(Math.max(0, baseUsed + effectiveSpent));
         }
+        this.enforceActiveOvalAntiPivot(this.state, input.unitId);
       }
     }
 

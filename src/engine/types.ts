@@ -186,6 +186,7 @@ export interface ActiveActivationState {
   movementSlot: ActiveMovementSlot | null;
   moveAllowanceInches: number;
   moveUsedInches: number;
+  moveStartPose?: { x: number; y: number; rot: number } | null;
   chargeTargetIds: string[];
   chargeBonusRoll: number | null;
   dashAttempted: boolean;
@@ -193,6 +194,7 @@ export interface ActiveActivationState {
   dashFailedEndPending: boolean;
   dashAllowanceInches: number;
   dashUsedInches: number;
+  dashStartPose?: { x: number; y: number; rot: number } | null;
   activeDragMode: ActiveDragAllowanceMode;
   shootUsed: boolean;
   shootWasAssault: boolean;
@@ -295,6 +297,8 @@ export interface MovementRulesConfig {
   impassableTag: string;
   freeClimbBaseWidth: boolean;
   maxLedgeOverhangRatio: number;
+  areaTerrainMinOverlapRatio?: number;
+  gapSqueezeRatio?: number;
   slowDashMoveInches: number;
   slopeTags: string[];
   trenchTag: string;
@@ -305,26 +309,97 @@ export interface MoraleRulesConfig {
 }
 
 export type EquipmentRange = number | "melee" | null;
+export type RulesCurrency = "ducats" | "glory";
+
+export interface CatalogArmouryUnitOverride {
+  forUnits: string[];
+  cost?: number | null;
+  currency?: RulesCurrency | null;
+  addedKeywords?: string[];
+  notes?: string;
+}
+
+export interface CatalogArmouryEntry {
+  itemId: string;
+  name: string;
+  category: string;
+  cost: number | null;
+  currency: RulesCurrency | null;
+  costRange?: string;
+  limit?: number | null;
+  stipulations: string[];
+  addedKeywords?: string[];
+  unitOverrides?: CatalogArmouryUnitOverride[];
+  overrideNotes?: string;
+}
+
+export interface CatalogGlobalBattlekitRule {
+  ifHasKeyword: string;
+  addKeywords: string[];
+  notes?: string;
+}
+
+export interface CatalogFactionSpecialRule {
+  name: string;
+  rulesText: string;
+}
+
+export interface CatalogModelVariantOverride {
+  cost?: number | null;
+  currency?: RulesCurrency | null;
+  limit?: string | null;
+  rangedDice?: number | null;
+  meleeDice?: number | null;
+  armour?: number | null;
+  goeticSlots?: number | null;
+  addedAbilities?: string[];
+  addedKeywords?: string[];
+  notes?: string;
+}
 
 export interface CatalogFactionDef {
   id: string;
   name: string;
   parentId?: string;
+  extends?: string;
+  rulesVersion?: string;
+  sourcePdf?: string;
+  excludedUnitIds?: string[];
+  promotedMercenaryIds?: string[];
+  disallowMercenaries?: boolean;
+  providesFullRoster?: boolean;
+  specialRules?: CatalogFactionSpecialRule[];
+  armoury?: CatalogArmouryEntry[];
+  globalBattlekitRules?: CatalogGlobalBattlekitRule[];
 }
 
 export interface CatalogModelDef {
   id: string;
   name: string;
   factionId?: string;
+  replacesUnitId?: string;
+  isMercenary?: boolean;
+  availableToFactionIds?: string[];
   base: BaseShape;
   silhouetteHeight?: number;
   defaultMove?: number;
+  movement?: number;
+  movementType?: "infantry" | "flying";
   fly?: boolean;
   rangedDice?: number | null;
   meleeDice?: number | null;
   armour?: number;
+  cost?: number | null;
+  currency?: RulesCurrency | null;
+  limit?: string | null;
   keywords?: string[];
   abilityIds?: string[];
+  innateEquipment?: string[];
+  innatePowers?: string[];
+  goeticSlots?: number;
+  rulesVersion?: string;
+  sourcePdf?: string;
+  variantOverrides?: Record<string, CatalogModelVariantOverride>;
 }
 
 export interface CatalogEquipmentDef {
@@ -332,11 +407,29 @@ export interface CatalogEquipmentDef {
   name: string;
   category: string;
   equipType?: string | null;
+  type?: string | null;
+  hands?: number | null;
   rangeInches: EquipmentRange;
+  range?: string | null;
+  meleeCapable?: boolean;
   modifiers: string[];
+  keywords?: string[];
+  specialRules?: string[];
+  stipulations?: string[];
+  cost?: number | null;
+  currency?: RulesCurrency | null;
+  limit?: number | null;
   rulesText: string;
   abilityIds?: string[];
   aura?: AuraSpec;
+  rulesVersion?: string;
+  sourcePdf?: string;
+}
+
+export interface CatalogSinScalingTier {
+  keywords: string[];
+  conditionalKeywords?: string[];
+  notes?: string;
 }
 
 export interface CatalogRuleEntry {
@@ -344,6 +437,14 @@ export interface CatalogRuleEntry {
   name: string;
   rulesText: string;
   aura?: AuraSpec;
+  powerKind?: "spell" | "ability" | "upgrade";
+  cost?: number | null;
+  currency?: RulesCurrency | null;
+  sinCost?: string | null;
+  stipulations?: string[];
+  sinScaling?: Record<string, CatalogSinScalingTier>;
+  rulesVersion?: string;
+  sourcePdf?: string;
 }
 
 export interface RulesetCatalog {

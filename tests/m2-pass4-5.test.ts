@@ -98,7 +98,7 @@ describe("Milestone 2 Pass 4.5 — Terrain Footprint Collision, Gap-Squeeze Rout
 
     assert.equal(v1_0Ruleset.movement.impassableTag, "impassable");
     assert.equal(v1_0Ruleset.movement.freeClimbBaseWidth, true);
-    assert.equal(v1_0Ruleset.movement.maxLedgeOverhangRatio, 0.35);
+    assert.equal(v1_0Ruleset.movement.maxLedgeOverhangRatio, 0.4);
 
     // Legacy saved "blocker" terrain does NOT get "impassable" injected during normalization
     const legacyMatchJson = JSON.stringify({
@@ -540,8 +540,9 @@ describe("Milestone 2 Pass 4.5 — Terrain Footprint Collision, Gap-Squeeze Rout
     assert.deepEqual(passOvalLengthwise.landingPos, { x: 20, y: 26 });
     assert.ok(Math.abs(passOvalLengthwise.effectiveMoveDist - 12.0) < 1e-4);
 
-    // C) Broadside 30x60mm Oval (rot = 90°, 2.362" major axis > 1.50" gap) is blocked from the gap!
-    const blockOvalBroadside = evaluateMovePath3D({
+    // C) Under v1.1 50% Base Minor Width squeeze, both Broadside 30x60mm Oval (50% of 30mm = 0.591" <= 1.50")
+    //    and 60mm Round Saint (50% of 60mm = 1.181" <= 1.50") CAN squeeze through the 1.50" alley when ending in open space!
+    const squeezeOvalBroadside = evaluateMovePath3D({
       rawPoints: dragPoints,
       startZ: 0,
       rot: 90,
@@ -554,13 +555,11 @@ describe("Milestone 2 Pass 4.5 — Terrain Footprint Collision, Gap-Squeeze Rout
       terrain: alleyTerrain,
       movementRules: v1_0Ruleset.movement,
     });
-    assert.equal(blockOvalBroadside.gapTooNarrow, true);
-    assert.equal(blockOvalBroadside.routedAroundObstacle, true);
-    assert.ok(blockOvalBroadside.effectiveMoveDist > 20.0);
-    assert.equal(blockOvalBroadside.isClamped, true);
+    assert.equal(squeezeOvalBroadside.gapTooNarrow, false);
+    assert.equal(squeezeOvalBroadside.routedAroundObstacle, false);
+    assert.deepEqual(squeezeOvalBroadside.landingPos, { x: 20, y: 26 });
 
-    // D) 60mm Round Saint (2.362" diameter > 1.50" gap) is blocked from the gap (both finite detour & sealed breach)!
-    const block60Finite = evaluateMovePath3D({
+    const squeeze60Pass = evaluateMovePath3D({
       rawPoints: dragPoints,
       startZ: 0,
       rot: 0,
@@ -573,17 +572,51 @@ describe("Milestone 2 Pass 4.5 — Terrain Footprint Collision, Gap-Squeeze Rout
       terrain: alleyTerrain,
       movementRules: v1_0Ruleset.movement,
     });
+    assert.equal(squeeze60Pass.gapTooNarrow, false);
+    assert.equal(squeeze60Pass.routedAroundObstacle, false);
+    assert.deepEqual(squeeze60Pass.landingPos, { x: 20, y: 26 });
+
+    // D) 1.00" (25.4mm < 30mm = 50% of 60mm) narrow alley blocks 60mm Round Saint (both finite detour & sealed breach)!
+    const tightLeft = makeBoxTerrain(
+      "tight_l",
+      "landmark",
+      4,
+      ["blocking", "impassable"],
+      { minX: 13.5, maxX: 19.5, minY: 17, maxY: 23 },
+      4
+    );
+    const tightRight = makeBoxTerrain(
+      "tight_r",
+      "chasm",
+      0,
+      ["impassable"],
+      { minX: 20.5, maxX: 26.5, minY: 17, maxY: 23 },
+      0
+    );
+    const block60Finite = evaluateMovePath3D({
+      rawPoints: dragPoints,
+      startZ: 0,
+      rot: 0,
+      base: { kind: "round", mm: 60 },
+      effHeight: 4.0,
+      maxMove: 12,
+      fly: false,
+      autoSnapZ: true,
+      clampToMove: true,
+      terrain: [tightLeft, tightRight],
+      movementRules: v1_0Ruleset.movement,
+    });
     assert.equal(block60Finite.gapTooNarrow, true);
     assert.equal(block60Finite.routedAroundObstacle, true);
     assert.ok(block60Finite.effectiveMoveDist > 20.0);
 
-    // Sealed cross-board chasm/landmark wall with ONLY the 1.50" breach: 60mm Saint wedges cleanly at south jaws
+    // Sealed cross-board chasm/landmark wall with ONLY the 1.00" (<30mm) breach: 60mm Saint wedges cleanly at south jaws
     const sealedLeft = makeBoxTerrain(
       "sealed_l",
       "landmark",
       4,
       ["blocking", "impassable"],
-      { minX: 0, maxX: 19.25, minY: 17, maxY: 23 },
+      { minX: 0, maxX: 19.5, minY: 17, maxY: 23 },
       4
     );
     const sealedRight = makeBoxTerrain(
@@ -591,7 +624,7 @@ describe("Milestone 2 Pass 4.5 — Terrain Footprint Collision, Gap-Squeeze Rout
       "chasm",
       0,
       ["impassable"],
-      { minX: 20.75, maxX: 48, minY: 17, maxY: 23 },
+      { minX: 20.5, maxX: 48, minY: 17, maxY: 23 },
       0
     );
     const block60Sealed = evaluateMovePath3D({
@@ -610,7 +643,7 @@ describe("Milestone 2 Pass 4.5 — Terrain Footprint Collision, Gap-Squeeze Rout
     });
     assert.equal(block60Sealed.gapTooNarrow, true);
     assert.ok(
-      block60Sealed.landingPos.y < 16.2 && block60Sealed.landingPos.y > 15.8
+      block60Sealed.landingPos.y < 16.05 && block60Sealed.landingPos.y > 15.75
     );
     assert.equal(
       areBaseAndPolygonOverlapping2D(
@@ -725,7 +758,7 @@ describe("Milestone 2 Pass 4.5 — Terrain Footprint Collision, Gap-Squeeze Rout
     assert.equal(pastLipMove.clampedToLedge, true);
     assert.equal(pastLipMove.landingPos.x, 20);
     assert.ok(
-      pastLipMove.landingPos.y > 17.25 && pastLipMove.landingPos.y < 17.33
+      pastLipMove.landingPos.y > 17.16 && pastLipMove.landingPos.y < 17.24
     );
     const clampedSupport = computeBaseSupportAtElevation(
       pastLipMove.landingPos,
@@ -736,8 +769,8 @@ describe("Milestone 2 Pass 4.5 — Terrain Footprint Collision, Gap-Squeeze Rout
       v1_0Ruleset.movement
     );
     assert.ok(
-      clampedSupport.supportedRatio >= 0.648 &&
-        clampedSupport.supportedRatio <= 0.665
+      clampedSupport.supportedRatio >= 0.598 &&
+        clampedSupport.supportedRatio <= 0.615
     );
 
     // C) Seamless bridging across adjacent co-elevated roof surfaces within <= freeStepUpMaxInches (4.0" + 3.5")
@@ -1108,7 +1141,7 @@ describe("Milestone 2 Pass 4.5 — Terrain Footprint Collision, Gap-Squeeze Rout
       [narrowTrench],
       v1_0Ruleset.movement
     );
-    assert.ok(reject60Sup.supportedRatio >= 0.648);
+    assert.ok(reject60Sup.supportedRatio >= 0.598);
 
     const rejectOvalBroadsideNarrow = evaluateMovePath3D({
       rawPoints: [
@@ -1161,7 +1194,7 @@ describe("Milestone 2 Pass 4.5 — Terrain Footprint Collision, Gap-Squeeze Rout
       [spawnedNarrowPiece],
       v1_0Ruleset.movement
     );
-    assert.ok(poppedSup.supportedRatio >= 0.648);
+    assert.ok(poppedSup.supportedRatio >= 0.598);
 
     // D) At z = 0" Along a Sunken Trench Lip: up to 35% parapet overhang over trench2 (y in [18.75..21.25]),
     //    smooth clamp at 35% when targeting too close to the parapet lip, and clean drop to -2.0" once dragged inside!
@@ -1215,7 +1248,7 @@ describe("Milestone 2 Pass 4.5 — Terrain Footprint Collision, Gap-Squeeze Rout
     assert.equal(parapetClamp60.landingZ, 0);
     assert.equal(parapetClamp60.clampedToLedge, true);
     assert.ok(
-      parapetClamp60.landingPos.y > 18.41 && parapetClamp60.landingPos.y < 18.5
+      parapetClamp60.landingPos.y > 18.5 && parapetClamp60.landingPos.y < 18.6
     );
     const clampedParapetSup = computeBaseSupportAtElevation(
       parapetClamp60.landingPos,
@@ -1226,8 +1259,8 @@ describe("Milestone 2 Pass 4.5 — Terrain Footprint Collision, Gap-Squeeze Rout
       v1_0Ruleset.movement
     );
     assert.ok(
-      clampedParapetSup.supportedRatio >= 0.648 &&
-        clampedParapetSup.supportedRatio <= 0.665
+      clampedParapetSup.supportedRatio >= 0.598 &&
+        clampedParapetSup.supportedRatio <= 0.615
     );
 
     const dropIntoTrench32 = evaluateMovePath3D({
@@ -1250,11 +1283,11 @@ describe("Milestone 2 Pass 4.5 — Terrain Footprint Collision, Gap-Squeeze Rout
     assert.equal(dropIntoTrench32.fallEvents.length, 0);
     assert.ok(Math.abs(dropIntoTrench32.effectiveMoveDist - 4.0) < 1e-4);
 
-    // E) Trench Entry/Exit Climb Symmetry:
-    //    - Exiting -2.0" trench (< 3.0" trenchFreeExitMaxInches) has 0" climb cost & 0 ClimbEvents.
-    //    - Deep -3.0" trench ([16..24] x [17..23], floorZ = -3.0"):
-    //      * Dropping in triggers a 3.0" FallEvent (+1D Injury)
-    //      * Climbing out from 0.00" flush inner wall triggers +3.0" Sheer Climb with freeClimbBaseWidth!
+    // E) Trench Entry/Exit Climb Symmetry (v1.1 <= 3.0" inclusive free trench exit):
+    //    - Exiting -2.0" OR -3.0" trench (<= 3.0" trenchFreeExitMaxInches) has 0" climb cost & 0 ClimbEvents.
+    //    - Extra-deep -4.0" trench ([16..24] x [17..23], floorZ = -4.0"):
+    //      * Dropping in triggers a 4.0" FallEvent (+1D Injury)
+    //      * Climbing out from 0.00" flush inner wall triggers +4.0" Sheer Climb with freeClimbBaseWidth!
     const freeExit2 = evaluateMovePath3D({
       rawPoints: [
         { x: 20, y: 20 },
@@ -1276,16 +1309,44 @@ describe("Milestone 2 Pass 4.5 — Terrain Footprint Collision, Gap-Squeeze Rout
     assert.equal(freeExit2.climbEvents.length, 0);
     assert.ok(Math.abs(freeExit2.effectiveMoveDist - 4.0) < 1e-4);
 
-    const deepTrench3 = makeBoxTerrain(
-      "deep_trench_3",
+    const trench3Inclusive = makeBoxTerrain(
+      "trench_3_inclusive",
       "trench",
       -3,
       ["cover", "trench"],
       { minX: 16, maxX: 24, minY: 17, maxY: 23 },
       0
     );
+    const freeExit3 = evaluateMovePath3D({
+      rawPoints: [
+        { x: 20, y: 20 },
+        { x: 20, y: 16 },
+      ],
+      startZ: -3,
+      rot: 0,
+      base: base32,
+      effHeight: 1.5,
+      maxMove: 6,
+      fly: false,
+      autoSnapZ: true,
+      clampToMove: true,
+      terrain: [trench3Inclusive],
+      movementRules: v1_0Ruleset.movement,
+    });
+    assert.equal(freeExit3.landingZ, 0);
+    assert.equal(freeExit3.totalClimbCost, 0);
+    assert.equal(freeExit3.climbEvents.length, 0);
 
-    const fallIntoDeep3 = evaluateMovePath3D({
+    const deepTrench4 = makeBoxTerrain(
+      "deep_trench_4",
+      "trench",
+      -4,
+      ["cover", "trench"],
+      { minX: 16, maxX: 24, minY: 17, maxY: 23 },
+      0
+    );
+
+    const fallIntoDeep4 = evaluateMovePath3D({
       rawPoints: [
         { x: 20, y: 15 },
         { x: 20, y: 20 },
@@ -1298,22 +1359,22 @@ describe("Milestone 2 Pass 4.5 — Terrain Footprint Collision, Gap-Squeeze Rout
       fly: false,
       autoSnapZ: true,
       clampToMove: true,
-      terrain: [deepTrench3],
+      terrain: [deepTrench4],
       movementRules: v1_0Ruleset.movement,
     });
-    assert.equal(fallIntoDeep3.landingZ, -3);
-    assert.equal(fallIntoDeep3.fallEvents.length, 1);
-    assert.equal(fallIntoDeep3.fallEvents[0].dropInches, 3);
-    assert.equal(fallIntoDeep3.fallEvents[0].bonusInjuryDice, 1);
-    assert.ok(Math.abs(fallIntoDeep3.effectiveMoveDist - 5.0) < 1e-4);
+    assert.equal(fallIntoDeep4.landingZ, -4);
+    assert.equal(fallIntoDeep4.fallEvents.length, 1);
+    assert.equal(fallIntoDeep4.fallEvents[0].dropInches, 4);
+    assert.equal(fallIntoDeep4.fallEvents[0].bonusInjuryDice, 1);
+    assert.ok(Math.abs(fallIntoDeep4.effectiveMoveDist - 5.0) < 1e-4);
 
     const innerFlushStart: Point2D = { x: 20, y: 17 + r32 }; // 0.00" flush against south inner wall y=17
     const parapetFullLedgeY = 17 - r32; // +R past south lip onto z=0" open ground
 
-    // Perching on the <=35% overhang z=0" parapet lip from 0.00" inner wall costs strictly 3.00"!
+    // Perching on the <=40% overhang z=0" parapet lip from 0.00" inner wall costs strictly 4.00"!
     const deepParapetClimb = evaluateMovePath3D({
       rawPoints: [innerFlushStart, { x: 20, y: 16.8 }],
-      startZ: -3,
+      startZ: -4,
       rot: 0,
       base: base32,
       effHeight: 1.5,
@@ -1321,19 +1382,19 @@ describe("Milestone 2 Pass 4.5 — Terrain Footprint Collision, Gap-Squeeze Rout
       fly: false,
       autoSnapZ: true,
       clampToMove: true,
-      terrain: [deepTrench3],
+      terrain: [deepTrench4],
       movementRules: v1_0Ruleset.movement,
     });
     assert.equal(deepParapetClimb.isClamped, false);
     assert.equal(deepParapetClimb.landingZ, 0);
-    assert.equal(deepParapetClimb.totalClimbCost, 3);
+    assert.equal(deepParapetClimb.totalClimbCost, 4);
     assert.equal(deepParapetClimb.climbEvents.length, 1);
-    assert.ok(Math.abs(deepParapetClimb.effectiveMoveDist - 3.0) < 1e-4);
+    assert.ok(Math.abs(deepParapetClimb.effectiveMoveDist - 4.0) < 1e-4);
 
-    // Climbing out of -3.0" trench and moving 3.00" past fullLedgePoint across z=0" ground = exact 6.00" spent!
+    // Climbing out of -4.0" trench and moving 2.00" past fullLedgePoint across z=0" ground = exact 6.00" spent!
     const deepFullClimb = evaluateMovePath3D({
-      rawPoints: [innerFlushStart, { x: 20, y: parapetFullLedgeY - 3.0 }],
-      startZ: -3,
+      rawPoints: [innerFlushStart, { x: 20, y: parapetFullLedgeY - 2.0 }],
+      startZ: -4,
       rot: 0,
       base: base32,
       effHeight: 1.5,
@@ -1341,16 +1402,16 @@ describe("Milestone 2 Pass 4.5 — Terrain Footprint Collision, Gap-Squeeze Rout
       fly: false,
       autoSnapZ: true,
       clampToMove: true,
-      terrain: [deepTrench3],
+      terrain: [deepTrench4],
       movementRules: v1_0Ruleset.movement,
     });
     assert.equal(deepFullClimb.isClamped, false);
     assert.equal(deepFullClimb.landingZ, 0);
-    assert.equal(deepFullClimb.totalClimbCost, 3);
+    assert.equal(deepFullClimb.totalClimbCost, 4);
     assert.equal(deepFullClimb.climbEvents.length, 1);
     assert.ok(Math.abs(deepFullClimb.effectiveMoveDist - 6.0) < 1e-3);
     assert.ok(
-      Math.abs(deepFullClimb.landingPos.y - (parapetFullLedgeY - 3.0)) < 2e-3
+      Math.abs(deepFullClimb.landingPos.y - (parapetFullLedgeY - 2.0)) < 2e-3
     );
   });
 });

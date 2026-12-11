@@ -500,8 +500,13 @@ describe("Milestone 2 Pass 3 — Geometry, Physics, Verticality & Catalog Harden
     const { models } = v1_0Ruleset.catalog;
 
     // 1.05" dogs & hounds vs 4.00" Desecrated Saints
-    assert.deepEqual(models.md_trenchdog.base, { kind: "round", mm: 25 });
-    assert.equal(models.md_trenchdog.silhouetteHeight, 1.05);
+    assert.deepEqual(models.md_trenchcompanion.base, { kind: "round", mm: 25 });
+    assert.equal(models.md_trenchcompanion.silhouetteHeight, 1.05);
+    // Legacy Trench Companion ID md_trenchdog resolves cleanly via hidden alias
+    assert.equal(models.md_trenchdog, undefined);
+    const legacyDogResolved = resolveModelBase("md_trenchdog");
+    assert.deepEqual(legacyDogResolved.base, { kind: "round", mm: 25 });
+    assert.equal(legacyDogResolved.silhouetteHeight, 1.05);
     assert.equal(models.md_houndsoftheblackgrail.silhouetteHeight, 1.05);
 
     assert.deepEqual(models.md_desecratedsaint.base, { kind: "round", mm: 60 });
@@ -517,9 +522,10 @@ describe("Milestone 2 Pass 3 — Geometry, Physics, Verticality & Catalog Harden
       ["3:Cadre of Flesh", "8:Frenzied Followers"]
     );
 
-    assert.deepEqual(models.md_gergorigula.base, { kind: "round", mm: 60 });
-    assert.equal(models.md_gergorigula.silhouetteHeight, 3.2);
-    assert.equal(models.md_gergorigula.fly, true);
+    assert.equal(models.md_gergorigula, undefined);
+    const legacyGulaResolved = resolveModelBase("md_gergorigula");
+    assert.deepEqual(legacyGulaResolved.base, { kind: "round", mm: 60 });
+    assert.equal(legacyGulaResolved.silhouetteHeight, 3.2);
     assert.deepEqual(models.md_gregorigula.base, { kind: "round", mm: 60 });
     assert.equal(models.md_gregorigula.silhouetteHeight, 3.2);
     assert.equal(models.md_gregorigula.fly, true);
@@ -563,17 +569,22 @@ describe("Milestone 2 Pass 3 — Geometry, Physics, Verticality & Catalog Harden
     assert.deepEqual(models.md_mamlukfaris.base, { kind: "round", mm: 32 });
     assert.equal(models.md_mamlukfaris.silhouetteHeight, 1.4);
 
-    assert.deepEqual(models.md_grailthrall_hunger.base, {
+    assert.deepEqual(models.md_ravenous.base, {
       kind: "round",
       mm: 25,
     });
-    assert.equal(models.md_grailthrall_hunger.silhouetteHeight, 1.4);
+    assert.equal(models.md_ravenous.silhouetteHeight, 1.4);
+    assert.equal(resolveModelBase("md_grailthrall_hunger").silhouetteHeight, 1.4);
 
-    assert.deepEqual(models.md_takwincreation_golem.base, {
+    assert.deepEqual(models.md_homunculus.base, {
       kind: "round",
       mm: 25,
     });
-    assert.equal(models.md_takwincreation_golem.silhouetteHeight, 1.9);
+    assert.equal(models.md_homunculus.silhouetteHeight, 1.9);
+    assert.equal(
+      resolveModelBase("md_takwincreation_golem").silhouetteHeight,
+      1.9
+    );
 
     // Inline parenthetical STL overrides
     assert.equal(models.md_communicant.silhouetteHeight, 2.35);

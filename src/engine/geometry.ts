@@ -1977,6 +1977,176 @@ function exactUnitDiskPolygonAreaRatio(tildePoly: readonly Point2D[]): number {
 }
 
 /**
+ * Computes the exact closed-form area overlap fraction `[0..1]` of a round or rotated
+ * oval base footprint inside a 2D polygon (`Area(Base ∩ Polygon) / Area(Base)`).
+ */
+export function computeBasePolygonOverlapRatio(
+  footprint: { center: Point2D; rot: number; base: BaseShape },
+  polygon: readonly Point2D[]
+): number {
+  if (polygon.length < 3) return 0;
+  const { rx, ry } = getBaseRadiiInches(footprint.base);
+  if (rx <= 0 || ry <= 0) return 0;
+  const tildePoly = transformPolygonToUnitCircleSpace(
+    polygon,
+    footprint.center,
+    footprint.rot,
+    rx,
+    ry
+  );
+  return exactUnitDiskPolygonAreaRatio(tildePoly);
+}
+
+/**
+ * Trench Crusade v1.1 "In Terrain" rule: a model is inside area terrain (Difficult,
+ * Dangerous, Objective, etc.) iff strictly more than `minOverlapRatio` (`> 0.50`)
+ * of its base footprint area lies inside the terrain boundary.
+ */
+export function isBaseInAreaTerrain(
+  footprint: { center: Point2D; rot: number; base: BaseShape },
+  polygon: readonly Point2D[],
+  minOverlapRatio = 0.5
+): boolean {
+  return computeBasePolygonOverlapRatio(footprint, polygon) > minOverlapRatio + 1e-6;
+}
+
+/**
+ * Exact 2D Euclidean distance from a world point `pt` to a round or rotated oval base footprint
+ * (`0` if `pt` lies inside or on the base boundary).
+ */
+export function measurePointToBaseFootprintDistance2D(
+  pt: Point2D,
+  footprint: { center: Point2D; rot: number; base: BaseShape }
+): number {
+  if (footprint.base.kind === "round") {
+    const r = mmToInches(footprint.base.mm) * 0.5;
+    return Math.max(0, distance2D(pt, footprint.center) - r);
+  }
+
+  const { rx, ry } = getBaseRadiiInches(footprint.base);
+  if (rx <= 0 || ry <= 0) return distance2D(pt, footprint.center);
+
+  const loc = worldToLocal(pt, footprint.center, footprint.rot);
+  const px = Math.abs(loc.x);
+  const py = Math.abs(loc.y);
+  const normSq = (px / rx) * (px / rx) + (py / ry) * (py / ry);
+  if (normSq <= 1 + 1e-12) return 0;
+
+  // Exact point-to-ellipse projection via 1D secular root on t > 0:
+  //   (rx * px / (t + rx^2))^2 + (ry * py / (t + ry^2))^2 = 1
+  const rx2 = rx * rx;
+  const ry2 = ry * ry;
+  let lo = 0;
+  let hi = Math.max(rx * px, ry * py) * 2 + Math.max(rx2, ry2);
+  for (let iter = 0; iter < 32; iter++) {
+    const mid = (lo + hi) * 0.5;
+    const tx = (rx * px) / (mid + rx2);
+    const ty = (ry * py) / (mid + ry2);
+    if (tx * tx + ty * ty > 1) {
+      lo = mid;
+    } else {
+      hi = mid;
+    }
+  }
+  const tStar = (lo + hi) * 0.5;
+  const qx = (rx2 * px) / (tStar + rx2);
+  const qy = (ry2 * py) / (tStar + ry2);
+  return Math.hypot(px - qx, py - qy);
+}
+
+/**
+ * v1.1 Oval Anti-Pivot Reach Metric:
+ * Computes `max_{p in endFootprint} dist(p, startFootprint)` — the furthest distance any
+ * point on the model's final base footprint finishes from its starting base footprint.
+ */
+export function measureMaxBaseFootprintReach2D(
+  startFootprint: { center: Point2D; rot: number; base: BaseShape },
+  endFootprint: { center: Point2D; rot: number; base: BaseShape },
+  samples = 96
+): number {
+  if (
+    startFootprint.base.kind === "round" &&
+    endFootprint.base.kind === "round" &&
+    startFootprint.base.mm === endFootprint.base.mm
+  ) {
+    return distance2D(startFootprint.center, endFootprint.center);
+  }
+
+  const perim = sampleBasePerimeter(
+    endFootprint.center,
+    endFootprint.rot,
+    endFootprint.base,
+    samples
+  );
+  let maxDist = 0;
+  for (const pt of perim) {
+    const d = measurePointToBaseFootprintDistance2D(pt, startFootprint);
+    if (d > maxDist) {
+      maxDist = d;
+    }
+  }
+  return maxDist;
+}
+
+/**
+ * Clamps `endCenter` back along the segment toward `startCenter` so that no point on
+ * `(clampedCenter, endRot)` finishes further than `maxReachInches` from `(startCenter, startRot)`.
+ */
+export function clampCenterToBaseFootprintReach2D(input: {
+  startCenter: Point2D;
+  startRot: number;
+  endCenter: Point2D;
+  endRot: number;
+  base: BaseShape;
+  maxReachInches: number;
+}): { center: Point2D; clamped: boolean; maxReach: number } {
+  const { startCenter, startRot, endCenter, endRot, base, maxReachInches } = input;
+  const cap = Math.max(0, maxReachInches);
+  const startFp = { center: startCenter, rot: startRot, base };
+  const curReach = measureMaxBaseFootprintReach2D(startFp, {
+    center: endCenter,
+    rot: endRot,
+    base,
+  });
+  if (curReach <= cap + 1e-5) {
+    return { center: endCenter, clamped: false, maxReach: curReach };
+  }
+
+  let lo = 0;
+  let hi = 1;
+  for (let iter = 0; iter < 20; iter++) {
+    const mid = (lo + hi) * 0.5;
+    const cand = {
+      x: startCenter.x + (endCenter.x - startCenter.x) * mid,
+      y: startCenter.y + (endCenter.y - startCenter.y) * mid,
+    };
+    const r = measureMaxBaseFootprintReach2D(startFp, {
+      center: cand,
+      rot: endRot,
+      base,
+    });
+    if (r <= cap) {
+      lo = mid;
+    } else {
+      hi = mid;
+    }
+  }
+  const clampedCenter = {
+    x: startCenter.x + (endCenter.x - startCenter.x) * lo,
+    y: startCenter.y + (endCenter.y - startCenter.y) * lo,
+  };
+  return {
+    center: clampedCenter,
+    clamped: true,
+    maxReach: measureMaxBaseFootprintReach2D(startFp, {
+      center: clampedCenter,
+      rot: endRot,
+      base,
+    }),
+  };
+}
+
+/**
  * Computes the exact supported area fraction `[0..1]` of a round or rotated oval base
  * standing at elevation `zEnd` in normalized unit-circle space:
  *  - Uses closed-form Green's theorem sector-triangle clipping (`1e-15` analytic precision)
@@ -2296,7 +2466,7 @@ export function resolveLandingPosition3D(
   const freeStep = movementRules.freeStepUpMaxInches;
   const maxOverhang = Math.max(
     0,
-    Math.min(1, movementRules.maxLedgeOverhangRatio ?? 0.35)
+    Math.min(1, movementRules.maxLedgeOverhangRatio ?? 0.4)
   );
   const minSupportRatio = 1 - maxOverhang;
   const { rx, ry } = getBaseRadiiInches(base);
@@ -2794,6 +2964,7 @@ export function routeGroundPathAroundImpassable(input: {
   terrain: readonly TerrainPiece[];
   impassableTag: string;
   board?: BoardConfig;
+  gapSqueezeRatio?: number;
 }): GroundObstacleRouteResult {
   const { rawPoints, rot, base, terrain, impassableTag, board } = input;
   if (rawPoints.length < 2) {
@@ -2823,6 +2994,18 @@ export function routeGroundPathAroundImpassable(input: {
       gapTooNarrow: false,
     };
   }
+
+  const baseMinorRadius = Math.min(rx, ry);
+  const maxBaseRadius = Math.max(rx, ry);
+  const squeezeRatio = Math.max(
+    0.1,
+    Math.min(1.0, input.gapSqueezeRatio ?? 1.0)
+  );
+  const canSqueeze = squeezeRatio < 1 - 1e-4;
+  const squeezeClearRad = Math.max(
+    1e-3,
+    squeezeRatio * baseMinorRadius - 1.5e-3
+  );
 
   const worldToTilde = (pt: Point2D): Point2D => {
     const loc = worldToLocal(pt, { x: 0, y: 0 }, rot);
@@ -2858,10 +3041,166 @@ export function routeGroundPathAroundImpassable(input: {
       if (p.y < minV) minV = p.y;
       if (p.y > maxV) maxV = p.y;
     }
-    return { piece, pts, isCCW, minU, maxU, minV, maxV };
+    let minX = Number.POSITIVE_INFINITY;
+    let maxX = Number.NEGATIVE_INFINITY;
+    let minY = Number.POSITIVE_INFINITY;
+    let maxY = Number.NEGATIVE_INFINITY;
+    for (const wp of piece.points) {
+      if (wp.x < minX) minX = wp.x;
+      if (wp.x > maxX) maxX = wp.x;
+      if (wp.y < minY) minY = wp.y;
+      if (wp.y > maxY) maxY = wp.y;
+    }
+    const worldCCW = signedPolygonArea2(piece.points) >= 0;
+    return {
+      piece,
+      pts,
+      isCCW,
+      minU,
+      maxU,
+      minV,
+      maxV,
+      minX,
+      maxX,
+      minY,
+      maxY,
+      worldCCW,
+    };
   });
 
   const CLEAR_RAD = 1 - 2.5e-3;
+
+  const isWorldInBoardSqueeze = (pt: Point2D): boolean => {
+    if (!board) return true;
+    return (
+      pt.x >= squeezeClearRad - 3e-3 &&
+      pt.x <= board.width - squeezeClearRad + 3e-3 &&
+      pt.y >= squeezeClearRad - 3e-3 &&
+      pt.y <= board.height - squeezeClearRad + 3e-3
+    );
+  };
+
+  const pointClearsWorldRadius = (wp: Point2D, minWorldRad: number): boolean => {
+    for (const obs of tildeObstacles) {
+      if (
+        wp.x < obs.minX - minWorldRad ||
+        wp.x > obs.maxX + minWorldRad ||
+        wp.y < obs.minY - minWorldRad ||
+        wp.y > obs.maxY + minWorldRad
+      ) {
+        continue;
+      }
+      if (pointInPolygon(wp, obs.piece.points)) return false;
+      if (distanceToPolygonEdges(wp, obs.piece.points) < minWorldRad) {
+        return false;
+      }
+    }
+    return true;
+  };
+
+  const isPointInConfinedOpening = (wp: Point2D): boolean => {
+    const confineRange = maxBaseRadius * 2 + squeezeClearRad + 0.15;
+    let nearbyObsCount = 0;
+    for (const obs of tildeObstacles) {
+      if (
+        wp.x < obs.minX - confineRange ||
+        wp.x > obs.maxX + confineRange ||
+        wp.y < obs.minY - confineRange ||
+        wp.y > obs.maxY + confineRange
+      ) {
+        continue;
+      }
+      const d = distanceToPolygonEdges(wp, obs.piece.points);
+      if (d <= confineRange) {
+        nearbyObsCount += 1;
+        if (nearbyObsCount >= 2) return true;
+
+        // Also support a concave doorway/notch within a single polygon (two non-adjacent opposing edges)
+        const wPts = obs.piece.points;
+        if (wPts.length >= 5) {
+          const closeNormals: Point2D[] = [];
+          for (let i = 0; i < wPts.length; i++) {
+            const a = wPts[i];
+            const b = wPts[(i + 1) % wPts.length];
+            if (distanceToSegment(wp, a, b) <= maxBaseRadius * 1.35) {
+              closeNormals.push(getPolygonEdgeOutwardNormal(a, b, obs.worldCCW));
+            }
+          }
+          for (let i = 0; i < closeNormals.length; i++) {
+            for (let j = i + 1; j < closeNormals.length; j++) {
+              if (
+                closeNormals[i].x * closeNormals[j].x +
+                  closeNormals[i].y * closeNormals[j].y <
+                -0.25
+              ) {
+                return true;
+              }
+            }
+          }
+        }
+      }
+    }
+    if (nearbyObsCount === 1 && board) {
+      const distToBoardEdge = Math.min(
+        wp.x,
+        board.width - wp.x,
+        wp.y,
+        board.height - wp.y
+      );
+      if (distToBoardEdge <= maxBaseRadius * 2 + 0.1) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const segmentClearsWorldSqueeze = (wU: Point2D, wV: Point2D): boolean => {
+    if (!canSqueeze) return false;
+    if (!isWorldInBoardSqueeze(wU) || !isWorldInBoardSqueeze(wV)) return false;
+
+    const segMinX = Math.min(wU.x, wV.x) - squeezeClearRad;
+    const segMaxX = Math.max(wU.x, wV.x) + squeezeClearRad;
+    const segMinY = Math.min(wU.y, wV.y) - squeezeClearRad;
+    const segMaxY = Math.max(wU.y, wV.y) + squeezeClearRad;
+
+    for (const obs of tildeObstacles) {
+      if (
+        obs.maxX < segMinX ||
+        obs.minX > segMaxX ||
+        obs.maxY < segMinY ||
+        obs.minY > segMaxY
+      ) {
+        continue;
+      }
+      const wPts = obs.piece.points;
+      if (pointInPolygon(wU, wPts) || pointInPolygon(wV, wPts)) return false;
+      for (let i = 0; i < wPts.length; i++) {
+        const a = wPts[i];
+        const b = wPts[(i + 1) % wPts.length];
+        if (segmentToSegmentDistance(wU, wV, a, b) < squeezeClearRad) {
+          return false;
+        }
+      }
+    }
+
+    // Ensure every sub-100%-clearance portion of the segment is genuinely passing through
+    // a confined opening/gap rather than clipping an isolated obstacle's exterior corner!
+    const segLen = distance2D(wU, wV);
+    const steps = Math.max(4, Math.min(24, Math.ceil(segLen / Math.max(0.25, baseMinorRadius * 0.5))));
+    for (let s = 0; s <= steps; s++) {
+      const t = s / steps;
+      const wp = {
+        x: wU.x + (wV.x - wU.x) * t,
+        y: wU.y + (wV.y - wU.y) * t,
+      };
+      if (!pointClearsTilde(worldToTilde(wp), CLEAR_RAD)) {
+        if (!isPointInConfinedOpening(wp)) {
+          return false;
+        }
+      }
+    }
+    return true;
+  };
 
   const pointClearsTilde = (tp: Point2D, minRad = CLEAR_RAD): boolean => {
     for (const obs of tildeObstacles) {
@@ -2983,6 +3322,95 @@ export function routeGroundPathAroundImpassable(input: {
       }
     }
 
+    // Add v1.1 narrow-opening squeeze portal nodes (throat midpoint + entry/exit portals)
+    // between pairs of impassable polygons separated by [2 * squeezeClearRad, 2 * maxBaseRadius + 0.25]
+    if (canSqueeze) {
+      const minGapW = squeezeClearRad * 2;
+      const maxGapW = maxBaseRadius * 2 + 0.25;
+      const pushPortalCandidate = (wp: Point2D, requireFullClear: boolean) => {
+        if (requireFullClear) {
+          if (!isWorldInBoard(wp)) return;
+          const tp = worldToTilde(wp);
+          if (!pointClearsTilde(tp, 0.9985)) return;
+          nodes.push({ world: wp, tilde: tp });
+        } else {
+          if (!isWorldInBoardSqueeze(wp)) return;
+          if (!pointClearsWorldRadius(wp, squeezeClearRad)) return;
+          nodes.push({ world: wp, tilde: worldToTilde(wp) });
+        }
+      };
+
+      for (let i = 0; i < tildeObstacles.length; i++) {
+        const ptsA = tildeObstacles[i].piece.points;
+        for (let j = i + 1; j < tildeObstacles.length; j++) {
+          const ptsB = tildeObstacles[j].piece.points;
+          if (
+            tildeObstacles[j].minX > tildeObstacles[i].maxX + maxGapW ||
+            tildeObstacles[j].maxX < tildeObstacles[i].minX - maxGapW ||
+            tildeObstacles[j].minY > tildeObstacles[i].maxY + maxGapW ||
+            tildeObstacles[j].maxY < tildeObstacles[i].minY - maxGapW
+          ) {
+            continue;
+          }
+
+          const addThroatPair = (pA: Point2D, pB: Point2D) => {
+            const gapW = distance2D(pA, pB);
+            if (gapW < minGapW || gapW > maxGapW) return;
+            const mid = { x: (pA.x + pB.x) * 0.5, y: (pA.y + pB.y) * 0.5 };
+            pushPortalCandidate(mid, false);
+            const nx = (pB.x - pA.x) / gapW;
+            const ny = (pB.y - pA.y) / gapW;
+            // Tangent along gap channel is (-ny, nx)
+            const tx = -ny;
+            const ty = nx;
+            for (const dist of [maxBaseRadius + 0.06, maxBaseRadius * 2 + 0.12]) {
+              pushPortalCandidate({ x: mid.x + tx * dist, y: mid.y + ty * dist }, true);
+              pushPortalCandidate({ x: mid.x - tx * dist, y: mid.y - ty * dist }, true);
+              pushPortalCandidate({ x: mid.x + tx * dist, y: mid.y + ty * dist }, false);
+              pushPortalCandidate({ x: mid.x - tx * dist, y: mid.y - ty * dist }, false);
+            }
+          };
+
+          const projectOntoSegment = (
+            p: Point2D,
+            a: Point2D,
+            b: Point2D
+          ): Point2D => {
+            const dx = b.x - a.x;
+            const dy = b.y - a.y;
+            const lenSq = dx * dx + dy * dy;
+            if (lenSq <= 1e-12) return { x: a.x, y: a.y };
+            const t = Math.max(
+              0,
+              Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / lenSq)
+            );
+            return { x: a.x + dx * t, y: a.y + dy * t };
+          };
+
+          for (const vA of ptsA) {
+            for (let eb = 0; eb < ptsB.length; eb++) {
+              const projB = projectOntoSegment(
+                vA,
+                ptsB[eb],
+                ptsB[(eb + 1) % ptsB.length]
+              );
+              addThroatPair(vA, projB);
+            }
+          }
+          for (const vB of ptsB) {
+            for (let ea = 0; ea < ptsA.length; ea++) {
+              const projA = projectOntoSegment(
+                vB,
+                ptsA[ea],
+                ptsA[(ea + 1) % ptsA.length]
+              );
+              addThroatPair(projA, vB);
+            }
+          }
+        }
+      }
+    }
+
     cachedObstacleNodes = nodes;
     return nodes;
   };
@@ -3009,7 +3437,7 @@ export function routeGroundPathAroundImpassable(input: {
         difficultTag: "difficult",
         impassableTag,
         freeClimbBaseWidth: true,
-        maxLedgeOverhangRatio: 0.35,
+        maxLedgeOverhangRatio: 0.4,
         slowDashMoveInches: 3,
         slopeTags: ["slope", "ramp"],
         trenchTag: "trench",
@@ -3051,7 +3479,10 @@ export function routeGroundPathAroundImpassable(input: {
       return overlappingCount >= 2;
     })();
 
-    if (segmentClearsTilde(startT, goalT)) {
+    if (
+      segmentClearsTilde(startT, goalT) ||
+      segmentClearsWorldSqueeze(startW, goalW)
+    ) {
       return {
         legPoints: [startW, goalW],
         routed: false,
@@ -3099,7 +3530,12 @@ export function routeGroundPathAroundImpassable(input: {
         const tentativeG = gCost[u] + edgeDist;
         if (tentativeG >= gCost[v] - 1e-7) continue;
 
-        if (!segmentClearsTilde(uNode.tilde, vNode.tilde)) continue;
+        if (
+          !segmentClearsTilde(uNode.tilde, vNode.tilde) &&
+          !segmentClearsWorldSqueeze(uNode.world, vNode.world)
+        ) {
+          continue;
+        }
 
         gCost[v] = tentativeG;
         parent[v] = u;
@@ -3108,18 +3544,28 @@ export function routeGroundPathAroundImpassable(input: {
       }
     }
 
+    let squeezedThroughGap = false;
     if (parent[1] !== -1) {
       const path: Point2D[] = [];
       let cur = 1;
       while (cur !== -1) {
+        const pIdx = parent[cur];
+        if (
+          pIdx !== -1 &&
+          !segmentClearsTilde(allNodes[pIdx].tilde, allNodes[cur].tilde)
+        ) {
+          squeezedThroughGap = true;
+        }
         path.push(allNodes[cur].world);
-        cur = parent[cur];
+        cur = pIdx;
       }
       path.reverse();
       return {
         legPoints: path,
         routed: path.length > 2,
-        narrowGap: directCenterlineClear || rawGoalSqueezedByTwoObstacles,
+        narrowGap:
+          (!squeezedThroughGap && directCenterlineClear) ||
+          rawGoalSqueezedByTwoObstacles,
       };
     }
 
@@ -3232,6 +3678,11 @@ export interface EvaluateMovePath3DInput {
   blockers?: readonly UnitFootprint3D[];
   board?: BoardConfig;
   enemyEngagementBuffer?: EnemyEngagementBufferSpec;
+  footprintReachCap?: {
+    startCenter: Point2D;
+    startRot: number;
+    maxReachInches: number;
+  };
 }
 
 export interface EvaluatedMovePath3D {
@@ -3500,6 +3951,7 @@ export function evaluateMovePath3D(
     blockers,
     board,
     enemyEngagementBuffer,
+    footprintReachCap,
   } = input;
 
   if (rawPoints.length === 0) {
@@ -3534,9 +3986,92 @@ export function evaluateMovePath3D(
 
   const impassableTag = movementRules.impassableTag || "impassable";
   const freeClimbBaseWidth = movementRules.freeClimbBaseWidth ?? true;
+  const gapSqueezeRatio = movementRules.gapSqueezeRatio ?? 0.5;
+  const minAreaOverlap = movementRules.areaTerrainMinOverlapRatio ?? 0.5;
   const startPos = rawPoints[0];
   const rawDesiredPos = rawPoints[rawPoints.length - 1];
   const cap = Math.max(0, maxMove);
+
+  const { rx: baseRx, ry: baseRy } = getBaseRadiiInches(base);
+  const baseArea = Math.PI * baseRx * baseRy;
+  const impassablePolys = terrain.filter(
+    (p) => p.points.length >= 3 && p.tags.includes(impassableTag)
+  );
+
+  const polygonAreaAbs = (pts: readonly Point2D[]): number => {
+    let sum = 0;
+    for (let i = 0; i < pts.length; i++) {
+      const a = pts[i];
+      const b = pts[(i + 1) % pts.length];
+      sum += a.x * b.y - b.x * a.y;
+    }
+    return Math.abs(sum) * 0.5;
+  };
+
+  const isFootprintInTerrain = (
+    center: Point2D,
+    piece: TerrainPiece | null,
+    forMinedContact = false
+  ): boolean => {
+    if (!piece || piece.points.length < 3) return false;
+    if (isBaseInAreaTerrain({ center, rot, base }, piece.points, minAreaOverlap)) {
+      return true;
+    }
+    if (
+      forMinedContact &&
+      piece.tags.includes("mined") &&
+      polygonAreaAbs(piece.points) <= 0.5 * baseArea + 1e-6
+    ) {
+      return areBaseAndPolygonOverlapping2D(
+        { center, rot, base },
+        piece.points,
+        1e-5
+      );
+    }
+    return false;
+  };
+
+  const collectLandingHazardsAt = (
+    pos: Point2D,
+    zVal: number,
+    includeDifficult: boolean
+  ): string[] => {
+    const tags = new Set<string>();
+    for (const piece of terrain) {
+      if (piece.tags.includes(impassableTag)) continue;
+      if (
+        Math.abs(piece.floorZ - zVal) >
+        movementRules.freeStepUpMaxInches + 1e-4
+      ) {
+        continue;
+      }
+      if (
+        includeDifficult &&
+        piece.tags.includes(movementRules.difficultTag || "difficult") &&
+        isFootprintInTerrain(pos, piece, false)
+      ) {
+        tags.add(movementRules.difficultTag || "difficult");
+      }
+      if (
+        piece.tags.includes("dangerous") &&
+        isFootprintInTerrain(pos, piece, false)
+      ) {
+        tags.add("dangerous");
+      }
+      if (
+        piece.tags.includes("mined") &&
+        isFootprintInTerrain(pos, piece, true)
+      ) {
+        tags.add("mined");
+      }
+    }
+    return [...tags];
+  };
+
+  const overlapsAnyImpassable = (pt: Point2D): boolean =>
+    impassablePolys.some((p) =>
+      areBaseAndPolygonOverlapping2D({ center: pt, rot, base }, p.points, 1e-4)
+    );
 
   const resolveFixedZLanding = (
     pt: Point2D,
@@ -3592,6 +4127,7 @@ export function evaluateMovePath3D(
             terrain,
             impassableTag,
             board,
+            gapSqueezeRatio,
           })
         : {
             points: rawPoints.map((p) => ({ x: p.x, y: p.y })),
@@ -3601,14 +4137,30 @@ export function evaluateMovePath3D(
     const pathPts = routeRes.points;
     const horizLength = totalPolylineLength(pathPts);
     const polyClamp = pointAtDistanceAlongPolyline(pathPts, cap);
-    const activelyClamped = clampToMove && polyClamp.isClamped;
+    let activelyClamped = clampToMove && polyClamp.isClamped;
     const rawTarget = activelyClamped
       ? polyClamp.point
       : pathPts[pathPts.length - 1];
-    const { pos: landingPos, pushedByBuffer } = resolveFixedZLanding(
+    let { pos: landingPos, pushedByBuffer } = resolveFixedZLanding(
       rawTarget,
       startZ
     );
+    if (clampToMove && footprintReachCap) {
+      const reachRes = clampCenterToBaseFootprintReach2D({
+        startCenter: footprintReachCap.startCenter,
+        startRot: footprintReachCap.startRot,
+        endCenter: landingPos,
+        endRot: rot,
+        base,
+        maxReachInches: footprintReachCap.maxReachInches,
+      });
+      if (reachRes.clamped) {
+        activelyClamped = true;
+        const fixedReach = resolveFixedZLanding(reachRes.center, startZ);
+        landingPos = fixedReach.pos;
+        pushedByBuffer = pushedByBuffer || fixedReach.pushedByBuffer;
+      }
+    }
     const clampedPath = activelyClamped
       ? [...polyClamp.clampedPath.slice(0, -1), { x: landingPos.x, y: landingPos.y }]
       : [...pathPts.slice(0, -1), { x: landingPos.x, y: landingPos.y }];
@@ -3738,36 +4290,75 @@ export function evaluateMovePath3D(
     const activelyClamped = clampToMove && effectiveMoveDist > cap + 1e-6;
 
     if (!activelyClamped) {
+      let resolvedFly = desired3D;
+      let reachWasClamped = false;
+      if (clampToMove && footprintReachCap) {
+        const reachRes = clampCenterToBaseFootprintReach2D({
+          startCenter: footprintReachCap.startCenter,
+          startRot: footprintReachCap.startRot,
+          endCenter: desired3D.pos,
+          endRot: rot,
+          base,
+          maxReachInches: footprintReachCap.maxReachInches,
+        });
+        if (reachRes.clamped) {
+          reachWasClamped = true;
+          resolvedFly = resolveLandingPosition3D({
+            candidate: reachRes.center,
+            rot,
+            base,
+            effHeight,
+            terrain,
+            movementRules,
+            blockers,
+            board,
+            approachFrom: startPos,
+            enemyEngagementBuffer,
+            bypassLedgeBalance,
+          });
+        }
+      }
       const finalFlyPos: Point2D = {
-        x: roundCoord(desired3D.pos.x),
-        y: roundCoord(desired3D.pos.y),
+        x: roundCoord(resolvedFly.pos.x),
+        y: roundCoord(resolvedFly.pos.y),
       };
+      const finalClampedPath = [...flyPoints.slice(0, -1), finalFlyPos];
+      const clampedEff = reachWasClamped
+        ? Math.hypot(totalPolylineLength(finalClampedPath), resolvedFly.z - startZ)
+        : effectiveMoveDist;
+      const flyHazards = collectLandingHazardsAt(
+        finalFlyPos,
+        resolvedFly.z,
+        false
+      );
       return {
         landingPos: finalFlyPos,
-        landingZ: desired3D.z,
+        landingZ: resolvedFly.z,
         desiredEndZ: desired3D.z,
         horizLength,
         effectiveMoveDist,
-        clampedEffectiveDist: effectiveMoveDist,
+        clampedEffectiveDist: clampedEff,
         totalClimbCost: 0,
-        isClamped: false,
+        isClamped: reachWasClamped,
         clampedAtWallBase: false,
         shortClimbHeight: null,
-        overshoot: 0,
-        clampedPath: [...flyPoints.slice(0, -1), finalFlyPos],
-        overshootPath: [],
+        overshoot: reachWasClamped
+          ? Math.max(0, effectiveMoveDist - clampedEff)
+          : 0,
+        clampedPath: finalClampedPath,
+        overshootPath: reachWasClamped ? [finalFlyPos, desired3D.pos] : [],
         routedPath: flyPoints,
         routedAroundObstacle: false,
         gapTooNarrow: false,
-        clampedToLedge: desired3D.clampedToLedge,
-        droppedFromThinLedge: desired3D.droppedFromThinLedge,
+        clampedToLedge: resolvedFly.clampedToLedge,
+        droppedFromThinLedge: resolvedFly.droppedFromThinLedge,
         climbEvents: [],
         fallEvents: [],
         previewClimbEvents: [],
         previewFallEvents: [],
-        traversedHazardTags: [],
+        traversedHazardTags: flyHazards,
         traversedDifficultPenalty: false,
-        clampedByEngagementBuffer: desired3D.pushedByBuffer,
+        clampedByEngagementBuffer: resolvedFly.pushedByBuffer,
       };
     }
 
@@ -3780,7 +4371,11 @@ export function evaluateMovePath3D(
         const preS = Math.max(0, iv.sStart - preRad - FLUSH_CONTACT_MARGIN_IN);
         const prePt = pointAtDistanceAlongPolyline(flyPoints, preS).point;
         const preZ = getTerrainFloorAtPoint(prePt, terrain, impassableTag);
-        if (Math.hypot(preS, preZ - startZ) <= cap + 1e-6 && preS >= bestS) {
+        if (
+          Math.hypot(preS, preZ - startZ) <= cap + 1e-6 &&
+          preS >= bestS &&
+          !overlapsAnyImpassable(prePt)
+        ) {
           bestS = preS;
         }
         continue;
@@ -3790,15 +4385,40 @@ export function evaluateMovePath3D(
         const maxHorizOnFloor = Math.sqrt(Math.max(0, cap * cap - dz * dz));
         if (maxHorizOnFloor >= iv.sStart - 1e-6) {
           const candS = Math.min(iv.sEnd, maxHorizOnFloor);
-          if (candS >= bestS) {
-            bestS = candS;
+          const candPt = pointAtDistanceAlongPolyline(flyPoints, candS).point;
+          if (!overlapsAnyImpassable(candPt)) {
+            if (candS >= bestS) {
+              bestS = candS;
+            }
+          } else {
+            // Search within [iv.sStart, candS] in case iv.sStart is clear and candS encroached on an upcoming rim
+            const startPt = pointAtDistanceAlongPolyline(
+              flyPoints,
+              iv.sStart
+            ).point;
+            if (!overlapsAnyImpassable(startPt)) {
+              let lo = iv.sStart;
+              let hi = candS;
+              for (let iter = 0; iter < 14; iter++) {
+                const mid = (lo + hi) * 0.5;
+                const midPt = pointAtDistanceAlongPolyline(flyPoints, mid).point;
+                if (!overlapsAnyImpassable(midPt)) {
+                  lo = mid;
+                } else {
+                  hi = mid;
+                }
+              }
+              if (lo >= bestS) {
+                bestS = lo;
+              }
+            }
           }
         }
       }
     }
 
     const split = pointAtDistanceAlongPolyline(flyPoints, bestS);
-    const clamped3D = resolveLandingPosition3D({
+    let clamped3D = resolveLandingPosition3D({
       candidate: split.point,
       rot,
       base,
@@ -3811,6 +4431,31 @@ export function evaluateMovePath3D(
       enemyEngagementBuffer,
       bypassLedgeBalance,
     });
+    if (clampToMove && footprintReachCap) {
+      const reachRes = clampCenterToBaseFootprintReach2D({
+        startCenter: footprintReachCap.startCenter,
+        startRot: footprintReachCap.startRot,
+        endCenter: clamped3D.pos,
+        endRot: rot,
+        base,
+        maxReachInches: footprintReachCap.maxReachInches,
+      });
+      if (reachRes.clamped) {
+        clamped3D = resolveLandingPosition3D({
+          candidate: reachRes.center,
+          rot,
+          base,
+          effHeight,
+          terrain,
+          movementRules,
+          blockers,
+          board,
+          approachFrom: startPos,
+          enemyEngagementBuffer,
+          bypassLedgeBalance,
+        });
+      }
+    }
     const finalClampedFlyPos: Point2D = {
       x: roundCoord(clamped3D.pos.x),
       y: roundCoord(clamped3D.pos.y),
@@ -3823,6 +4468,11 @@ export function evaluateMovePath3D(
     const clampedEff = Math.min(
       cap,
       Math.hypot(landedHoriz, clamped3D.z - startZ)
+    );
+    const clampedFlyHazards = collectLandingHazardsAt(
+      finalClampedFlyPos,
+      clamped3D.z,
+      false
     );
 
     return {
@@ -3848,15 +4498,15 @@ export function evaluateMovePath3D(
       fallEvents: [],
       previewClimbEvents: [],
       previewFallEvents: [],
-      traversedHazardTags: [],
+      traversedHazardTags: clampedFlyHazards,
       traversedDifficultPenalty: false,
       clampedByEngagementBuffer: clamped3D.pushedByBuffer,
     };
   }
 
   // 3. GROUND (`fly === false`, Auto-Z ON):
-  //    a) Route around `"impassable"` terrain polygons (unless `bypassObstacleRouting` via Shift/Override).
-  //    b) Pre-resolve desired 3D landing (`35%` ledge overhang / thin-fence drop / solid walls) so unstandable
+  //    a) Route around `"impassable"` terrain polygons (with 50% base-width mid-move gap squeeze, unless `bypassObstacleRouting`).
+  //    b) Pre-resolve desired 3D landing (`40%` ledge overhang / thin-fence drop / solid walls) so unstandable
   //       `0.5"` fences drop cleanly to `0"` ground without charging false climb costs.
   //    c) Evaluate arc-length intervals with Free Base-Width Upward Sheer Climbs (`freeClimbBaseWidth`).
   const initialRoute = !bypassObstacleRouting
@@ -3867,6 +4517,7 @@ export function evaluateMovePath3D(
         terrain,
         impassableTag,
         board,
+        gapSqueezeRatio,
       })
     : {
         points: rawPoints.map((p) => ({ x: p.x, y: p.y })),
@@ -3924,16 +4575,29 @@ export function evaluateMovePath3D(
   let rawClampZ = desiredEndZ;
   let clampedEffectiveDist = 0;
 
-  const collectHazards = (piece: TerrainPiece | null) => {
-    if (!piece) return;
-    for (const tag of ["mined", "dangerous", "difficult"]) {
-      if (piece.tags.includes(tag)) {
-        hazardSet.add(tag);
+  const intervalEntersAreaTerrain = (
+    s0: number,
+    s1: number,
+    piece: TerrainPiece | null,
+    forMined = false
+  ): boolean => {
+    if (!piece || piece.points.length < 3) return false;
+    const endS = Math.max(s0, s1);
+    const span = endS - s0;
+    const steps = Math.max(2, Math.min(8, Math.ceil(span / 0.25) + 1));
+    for (let k = 0; k <= steps; k++) {
+      const s = steps === 0 ? s0 : s0 + (span * k) / steps;
+      const pt = pointAtDistanceAlongPolyline(routedPoints, s).point;
+      if (isFootprintInTerrain(pt, piece, forMined)) {
+        return true;
       }
     }
+    return false;
   };
 
-  collectHazards(prevTerrain);
+  for (const tag of collectLandingHazardsAt(startPos, startZ, true)) {
+    hazardSet.add(tag);
+  }
 
   const isUpwardSheerTransition = (
     fromZ: number,
@@ -3948,12 +4612,13 @@ export function evaluateMovePath3D(
         toTerrain.tags.some((t) => movementRules.slopeTags.includes(t))
     );
     if (isSlope) return false;
-    const isFreeTrenchExit = Boolean(
+    const isFreeTrenchOrSideExit = Boolean(
       fromTerrain &&
-        fromTerrain.tags.includes(movementRules.trenchTag) &&
-        deltaZ < movementRules.trenchFreeExitMaxInches - 1e-6
+        (fromTerrain.tags.includes(movementRules.trenchTag) ||
+          fromTerrain.tags.some((t) => movementRules.slopeTags.includes(t))) &&
+        deltaZ <= movementRules.trenchFreeExitMaxInches + 1e-6
     );
-    return !isFreeTrenchExit;
+    return !isFreeTrenchOrSideExit;
   };
 
   let pendingFreeRoofEndS = 0;
@@ -4095,22 +4760,17 @@ export function evaluateMovePath3D(
 
     const ds = Math.max(0, paidEndS - paidStartS);
     const rawIntervalLen = Math.max(0, iv.sEnd - iv.sStart);
+    const wasClampedBeforeInterval = hasClamped;
     const isDifficultInterval = Boolean(
       !ignoreDifficultTerrain &&
         rawIntervalLen > 1e-6 &&
         nextTerrain &&
         nextTerrain.tags.includes(diffTag) &&
-        diffMult > 1 + 1e-6
+        diffMult > 1 + 1e-6 &&
+        intervalEntersAreaTerrain(iv.sStart, iv.sEnd, nextTerrain, false)
     );
     const segMult = isDifficultInterval && ds > 1e-6 ? diffMult : 1.0;
     const segCost = ds * segMult;
-
-    if (isDifficultInterval && ds > 1e-6) {
-      traversedDifficultPenalty = true;
-    }
-    if (!hasClamped) {
-      collectHazards(nextTerrain);
-    }
 
     if (clampToMove && !hasClamped && cumEffective + segCost > cap + 1e-6) {
       const remainAllowance = Math.max(0, cap - cumEffective);
@@ -4125,6 +4785,36 @@ export function evaluateMovePath3D(
       hasClamped = true;
     }
 
+    if (!wasClampedBeforeInterval && nextTerrain) {
+      const traversedEndS = hasClamped
+        ? Math.min(iv.sEnd, clampArcS)
+        : iv.sEnd;
+      if (traversedEndS >= iv.sStart - 1e-6) {
+        const traversedPaidLen =
+          Math.min(paidEndS, traversedEndS) - paidStartS;
+        if (
+          isDifficultInterval &&
+          traversedPaidLen > 1e-6 &&
+          intervalEntersAreaTerrain(iv.sStart, traversedEndS, nextTerrain, false)
+        ) {
+          traversedDifficultPenalty = true;
+          hazardSet.add(diffTag);
+        }
+        if (
+          nextTerrain.tags.includes("dangerous") &&
+          intervalEntersAreaTerrain(iv.sStart, traversedEndS, nextTerrain, false)
+        ) {
+          hazardSet.add("dangerous");
+        }
+        if (
+          nextTerrain.tags.includes("mined") &&
+          intervalEntersAreaTerrain(iv.sStart, traversedEndS, nextTerrain, true)
+        ) {
+          hazardSet.add("mined");
+        }
+      }
+    }
+
     cumEffective += segCost;
     if (iv.sEnd >= pendingFreeRoofEndS - 1e-6) {
       pendingFreeRoofEndS = 0;
@@ -4134,44 +4824,85 @@ export function evaluateMovePath3D(
   const effectiveMoveDist = cumEffective;
 
   if (!hasClamped) {
+    let resolvedUnclamped = desired3D;
+    let reachWasClamped = false;
+    if (clampToMove && footprintReachCap) {
+      const reachRes = clampCenterToBaseFootprintReach2D({
+        startCenter: footprintReachCap.startCenter,
+        startRot: footprintReachCap.startRot,
+        endCenter: desired3D.pos,
+        endRot: rot,
+        base,
+        maxReachInches: footprintReachCap.maxReachInches,
+      });
+      if (reachRes.clamped) {
+        reachWasClamped = true;
+        resolvedUnclamped = resolveLandingPosition3D({
+          candidate: reachRes.center,
+          rot,
+          base,
+          effHeight,
+          terrain,
+          movementRules,
+          blockers,
+          board,
+          approachFrom: startPos,
+          enemyEngagementBuffer,
+          bypassLedgeBalance,
+        });
+      }
+    }
+
     const finalLanding: Point2D = {
-      x: roundCoord(desired3D.pos.x),
-      y: roundCoord(desired3D.pos.y),
+      x: roundCoord(resolvedUnclamped.pos.x),
+      y: roundCoord(resolvedUnclamped.pos.y),
     };
+    for (const tag of collectLandingHazardsAt(
+      finalLanding,
+      resolvedUnclamped.z,
+      !ignoreDifficultTerrain
+    )) {
+      hazardSet.add(tag);
+    }
+    const finalClampedPath = [
+      ...routedPoints.slice(0, -1).map((p) => ({ x: p.x, y: p.y })),
+      finalLanding,
+    ];
+    const clampedEff = reachWasClamped
+      ? Math.min(effectiveMoveDist, totalPolylineLength(finalClampedPath))
+      : effectiveMoveDist;
     return {
       landingPos: finalLanding,
-      landingZ: desired3D.z,
+      landingZ: resolvedUnclamped.z,
       desiredEndZ,
       horizLength,
       effectiveMoveDist,
-      clampedEffectiveDist: effectiveMoveDist,
+      clampedEffectiveDist: clampedEff,
       totalClimbCost,
-      isClamped: false,
+      isClamped: reachWasClamped,
       clampedAtWallBase: false,
       shortClimbHeight: null,
-      overshoot: 0,
-      clampedPath: [
-        ...routedPoints.slice(0, -1).map((p) => ({ x: p.x, y: p.y })),
-        finalLanding,
-      ],
-      overshootPath: [],
+      overshoot: reachWasClamped
+        ? Math.max(0, effectiveMoveDist - clampedEff)
+        : 0,
+      clampedPath: finalClampedPath,
+      overshootPath: reachWasClamped ? [finalLanding, desired3D.pos] : [],
       routedPath: routedPoints,
       routedAroundObstacle: initialRoute.routedAroundObstacle,
       gapTooNarrow: initialRoute.gapTooNarrow,
-      clampedToLedge: desired3D.clampedToLedge,
-      droppedFromThinLedge: desired3D.droppedFromThinLedge,
+      clampedToLedge: resolvedUnclamped.clampedToLedge,
+      droppedFromThinLedge: resolvedUnclamped.droppedFromThinLedge,
       climbEvents,
       fallEvents,
       previewClimbEvents,
       previewFallEvents,
       traversedHazardTags: [...hazardSet],
       traversedDifficultPenalty,
-      clampedByEngagementBuffer: desired3D.pushedByBuffer,
+      clampedByEngagementBuffer: resolvedUnclamped.pushedByBuffer,
     };
   }
 
-  const split = pointAtDistanceAlongPolyline(routedPoints, clampArcS);
-  const resolvedClamp = clampedAtWallBase
+  let resolvedClamp = clampedAtWallBase
     ? {
         pos: rawClampPoint,
         z: rawClampZ,
@@ -4192,11 +4923,94 @@ export function evaluateMovePath3D(
         enemyEngagementBuffer,
         bypassLedgeBalance,
       });
+
+  // Mid-squeeze destination check: if clamping stopped inside a 50% narrow gap where 100% of the
+  // base cannot fit without overlapping impassable terrain, back off along routedPoints to the entrance.
+  if (!clampedAtWallBase && overlapsAnyImpassable(resolvedClamp.pos)) {
+    const step = 0.1;
+    let sPrev = clampArcS;
+    let sFound: number | null = null;
+    for (let s = clampArcS - step; s >= -step + 1e-6; s -= step) {
+      const sClamped = Math.max(0, s);
+      const pt = pointAtDistanceAlongPolyline(routedPoints, sClamped).point;
+      if (!overlapsAnyImpassable(pt)) {
+        let lo = sClamped;
+        let hi = sPrev;
+        for (let iter = 0; iter < 12; iter++) {
+          const mid = (lo + hi) * 0.5;
+          const midPt = pointAtDistanceAlongPolyline(routedPoints, mid).point;
+          if (!overlapsAnyImpassable(midPt)) {
+            lo = mid;
+          } else {
+            hi = mid;
+          }
+        }
+        sFound = lo;
+        break;
+      }
+      sPrev = sClamped;
+      if (sClamped <= 0) break;
+    }
+    if (sFound !== null) {
+      const arcDelta = Math.max(0, clampArcS - sFound);
+      clampArcS = sFound;
+      rawClampPoint = pointAtDistanceAlongPolyline(routedPoints, clampArcS).point;
+      clampedEffectiveDist = Math.max(0, clampedEffectiveDist - arcDelta);
+      resolvedClamp = resolveLandingPosition3D({
+        candidate: rawClampPoint,
+        rot,
+        base,
+        effHeight,
+        terrain,
+        movementRules,
+        blockers,
+        board,
+        approachFrom: startPos,
+        enemyEngagementBuffer,
+        bypassLedgeBalance,
+      });
+    }
+  }
+
+  if (clampToMove && footprintReachCap) {
+    const reachRes = clampCenterToBaseFootprintReach2D({
+      startCenter: footprintReachCap.startCenter,
+      startRot: footprintReachCap.startRot,
+      endCenter: resolvedClamp.pos,
+      endRot: rot,
+      base,
+      maxReachInches: footprintReachCap.maxReachInches,
+    });
+    if (reachRes.clamped) {
+      resolvedClamp = resolveLandingPosition3D({
+        candidate: reachRes.center,
+        rot,
+        base,
+        effHeight,
+        terrain,
+        movementRules,
+        blockers,
+        board,
+        approachFrom: startPos,
+        enemyEngagementBuffer,
+        bypassLedgeBalance,
+      });
+    }
+  }
+
+  const split = pointAtDistanceAlongPolyline(routedPoints, clampArcS);
   const landingPos: Point2D = {
     x: roundCoord(resolvedClamp.pos.x),
     y: roundCoord(resolvedClamp.pos.y),
   };
   const landingZ = resolvedClamp.z;
+  for (const tag of collectLandingHazardsAt(
+    landingPos,
+    landingZ,
+    !ignoreDifficultTerrain
+  )) {
+    hazardSet.add(tag);
+  }
 
   const clampedPath =
     split.clampedPath.length > 0

@@ -526,6 +526,45 @@ export class BattlefieldCanvas {
           }
         : undefined;
 
+    let footprintReachCap:
+      | { startCenter: Point2D; startRot: number; maxReachInches: number }
+      | undefined;
+    if (
+      clampToMove &&
+      isActiveUnit &&
+      state.activeActivation?.unitId === profile.id
+    ) {
+      const act = state.activeActivation;
+      if (act.activeDragMode === "dash") {
+        const pose = act.dashStartPose ?? {
+          x: this.dragState.startUnitPos.x,
+          y: this.dragState.startUnitPos.y,
+          rot: uState.rot,
+        };
+        footprintReachCap = {
+          startCenter: { x: pose.x, y: pose.y },
+          startRot: pose.rot,
+          maxReachInches: act.dashAllowanceInches,
+        };
+      } else if (
+        act.activeDragMode !== "charge" &&
+        act.activeDragMode !== "retreat" &&
+        act.movementSlot !== "charge" &&
+        act.movementSlot !== "retreat"
+      ) {
+        const pose = act.moveStartPose ?? {
+          x: this.dragState.startUnitPos.x,
+          y: this.dragState.startUnitPos.y,
+          rot: uState.rot,
+        };
+        footprintReachCap = {
+          startCenter: { x: pose.x, y: pose.y },
+          startRot: pose.rot,
+          maxReachInches: act.moveAllowanceInches,
+        };
+      }
+    }
+
     return evaluateMovePath3D({
       rawPoints,
       startZ: this.dragState.startZ,
@@ -545,6 +584,7 @@ export class BattlefieldCanvas {
       blockers,
       board: state.board,
       enemyEngagementBuffer,
+      footprintReachCap,
     });
   }
 

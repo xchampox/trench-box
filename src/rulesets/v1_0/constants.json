@@ -164,7 +164,9 @@
     "difficultTag": "difficult",
     "impassableTag": "impassable",
     "freeClimbBaseWidth": true,
-    "maxLedgeOverhangRatio": 0.35,
+    "maxLedgeOverhangRatio": 0.40,
+    "areaTerrainMinOverlapRatio": 0.50,
+    "gapSqueezeRatio": 0.50,
     "slowDashMoveInches": 3.0,
     "slopeTags": ["slope", "ramp"],
     "trenchTag": "trench"

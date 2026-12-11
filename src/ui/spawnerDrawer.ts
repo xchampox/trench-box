@@ -10,7 +10,10 @@ import type {
 import { generateSmartTokenCodes } from "../importers/trenchCompanion";
 import {
   extractInitialKeywordMarkers,
+  isMercenaryCatalogModel,
   lookupBaseCatalogSilhouetteHeight,
+  MERCENARIES_FILTER_ID,
+  resolveFactionRosterModels,
   resolveKeywordRefFromLabel,
   resolveUnitAuras,
 } from "../rulesets/v1_0";
@@ -23,7 +26,7 @@ export interface SpawnerDrawerCallbacks {
 
 type TokenSpawnerMode = "custom" | "catalog";
 
-const MERCENARIES_FILTER_VALUE = "__mercenaries__";
+const MERCENARIES_FILTER_VALUE = MERCENARIES_FILTER_ID;
 
 function formatShortBase(base: BaseShape): string {
   if (base.kind === "round") {
@@ -52,7 +55,7 @@ export class SpawnerDrawer {
 
   private selectedSide: Side = "south";
   private spawnerMode: TokenSpawnerMode = "custom";
-  private deduplicatedModels: CatalogModelDef[] = [];
+  private totalCatalogModelCount = 0;
 
   // Board Setup controls
   private boardSizeSelect!: HTMLSelectElement;
@@ -111,51 +114,49 @@ export class SpawnerDrawer {
 
   private prepareCatalogModelList(): void {
     const { models } = this.store.getRuleset().catalog;
-    const byKey = new Map<string, CatalogModelDef>();
-
-    const richness = (m: CatalogModelDef): number =>
-      (m.abilityIds?.length ?? 0) * 3 + (m.keywords?.length ?? 0);
-
-    for (const m of Object.values(models)) {
-      const key = `${m.factionId ?? ""}::${m.name.trim().toLowerCase()}`;
-      const prev = byKey.get(key);
-      if (!prev || richness(m) > richness(prev)) {
-        byKey.set(key, m);
-      }
-    }
-
-    this.deduplicatedModels = [...byKey.values()].sort((a, b) =>
-      a.name.localeCompare(b.name)
-    );
+    this.totalCatalogModelCount = Object.keys(models).length;
   }
 
   private buildFactionOptionsHtml(): string {
     const { factions } = this.store.getRuleset().catalog;
     const allFactions = Object.values(factions);
+    const parentOf = (f: { extends?: string; parentId?: string }) =>
+      f.extends ?? f.parentId;
     const baseFactions = allFactions
-      .filter((f) => !f.parentId)
+      .filter((f) => !parentOf(f))
       .sort((a, b) => a.name.localeCompare(b.name));
 
     const options: string[] = [
-      `<option value="">All Factions &amp; Mercenaries (${this.deduplicatedModels.length})</option>`,
+      `<option value="">All Factions &amp; Mercenaries (${this.totalCatalogModelCount})</option>`,
     ];
 
+    const appendChildren = (parentId: string, depth: number, visited: Set<string>) => {
+      const children = allFactions
+        .filter((f) => parentOf(f) === parentId && !visited.has(f.id))
+        .sort((a, b) => a.name.localeCompare(b.name));
+      const indent = "&nbsp;&nbsp;".repeat(depth);
+      for (const child of children) {
+        visited.add(child.id);
+        const verTag = child.rulesVersion === "1.0.2" ? " [1.0.2]" : "";
+        options.push(
+          `<option value="${escapeHtml(child.id)}">${indent}↳ ${escapeHtml(
+            child.name
+          )}${verTag}</option>`
+        );
+        appendChildren(child.id, depth + 1, visited);
+      }
+    };
+
+    const visited = new Set<string>();
     for (const base of baseFactions) {
+      visited.add(base.id);
+      const verTag = base.rulesVersion === "1.0.2" ? " [1.0.2]" : "";
       options.push(
         `<option value="${escapeHtml(base.id)}">${escapeHtml(
           base.name
-        )}</option>`
+        )}${verTag}</option>`
       );
-      const children = allFactions
-        .filter((f) => f.parentId === base.id)
-        .sort((a, b) => a.name.localeCompare(b.name));
-      for (const child of children) {
-        options.push(
-          `<option value="${escapeHtml(child.id)}">&nbsp;&nbsp;↳ ${escapeHtml(
-            child.name
-          )}</option>`
-        );
-      }
+      appendChildren(base.id, 1, visited);
     }
 
     options.push(
@@ -555,67 +556,93 @@ export class SpawnerDrawer {
     this.syncCatalogModelPreview();
   }
 
-  private getFilteredCatalogModels(): CatalogModelDef[] {
-    const { factions } = this.store.getRuleset().catalog;
+  private getFilteredCatalogRoster(): {
+    inFactionModels: CatalogModelDef[];
+    mercenaryModels: CatalogModelDef[];
+  } {
+    const { catalog } = this.store.getRuleset();
+    const { factions } = catalog;
     const selectedFaction = this.catFactionSelect.value;
     const query = this.catSearchInput.value.trim().toLowerCase();
-    const selectedFactionDef = selectedFaction
-      ? factions[selectedFaction]
-      : undefined;
-    const isBaseFaction = Boolean(
-      selectedFactionDef && !selectedFactionDef.parentId
-    );
 
-    return this.deduplicatedModels.filter((m) => {
-      if (selectedFaction === MERCENARIES_FILTER_VALUE) {
-        if (m.factionId) return false;
-      } else if (selectedFaction) {
-        if (!m.factionId) return false;
-        if (m.factionId !== selectedFaction) {
-          const modelFactionParent = factions[m.factionId]?.parentId;
-          if (!(isBaseFaction && modelFactionParent === selectedFaction)) {
-            return false;
-          }
-        }
-      }
+    const roster = resolveFactionRosterModels(catalog, selectedFaction);
+    if (!query) {
+      return roster;
+    }
 
-      if (query) {
-        const factionName = m.factionId
-          ? factions[m.factionId]?.name ?? ""
-          : "mercenary";
-        const kwText = (m.keywords ?? []).join(" ");
-        const hay = `${m.name} ${factionName} ${kwText}`.toLowerCase();
-        if (!hay.includes(query)) return false;
-      }
-      return true;
-    });
+    const matchesQuery = (m: CatalogModelDef): boolean => {
+      const factionName = m.factionId
+        ? factions[m.factionId]?.name ?? ""
+        : "mercenary";
+      const kwText = (m.keywords ?? []).join(" ");
+      const hay = `${m.name} ${factionName} ${kwText}`.toLowerCase();
+      return hay.includes(query);
+    };
+
+    return {
+      inFactionModels: roster.inFactionModels.filter(matchesQuery),
+      mercenaryModels: roster.mercenaryModels.filter(matchesQuery),
+    };
   }
 
   private populateCatalogModels(): void {
     const prevValue = this.catModelSelect.value;
-    const matches = this.getFilteredCatalogModels();
+    const selectedFaction = this.catFactionSelect.value;
+    const { inFactionModels, mercenaryModels } = this.getFilteredCatalogRoster();
+    const allMatches = [...inFactionModels, ...mercenaryModels];
+    const { factions } = this.store.getRuleset().catalog;
 
-    if (matches.length === 0) {
+    if (allMatches.length === 0) {
       this.catModelSelect.innerHTML = `<option value="">— No matching models —</option>`;
       this.spawnCatalogBtn.disabled = true;
       this.syncCatalogModelPreview();
       return;
     }
 
-    this.spawnCatalogBtn.disabled = false;
-    this.catModelSelect.innerHTML = matches
-      .map(
-        (m) =>
-          `<option value="${escapeHtml(m.id)}">${escapeHtml(
-            m.name
-          )} (${escapeHtml(formatShortBase(m.base))})</option>`
-      )
-      .join("");
+    const duplicateNamesInAll = new Set<string>();
+    if (!selectedFaction) {
+      const seenNames = new Set<string>();
+      for (const m of inFactionModels) {
+        const key = m.name.trim().toLowerCase();
+        if (seenNames.has(key)) duplicateNamesInAll.add(key);
+        else seenNames.add(key);
+      }
+    }
 
-    if (prevValue && matches.some((m) => m.id === prevValue)) {
+    const renderOption = (m: CatalogModelDef): string => {
+      const is102 =
+        m.rulesVersion === "1.0.2" ||
+        (m.factionId && factions[m.factionId]?.rulesVersion === "1.0.2");
+      const verTag = is102 ? " [1.0.2]" : "";
+      const disambigFaction =
+        !selectedFaction &&
+        m.factionId &&
+        duplicateNamesInAll.has(m.name.trim().toLowerCase())
+          ? ` — ${factions[m.factionId]?.name ?? m.factionId}`
+          : "";
+      return `<option value="${escapeHtml(m.id)}">${escapeHtml(
+        `${m.name}${disambigFaction}`
+      )}${verTag} (${escapeHtml(formatShortBase(m.base))})</option>`;
+    };
+
+    this.spawnCatalogBtn.disabled = false;
+    const htmlParts: string[] = [];
+    if (inFactionModels.length > 0) {
+      htmlParts.push(inFactionModels.map(renderOption).join(""));
+    }
+    if (mercenaryModels.length > 0) {
+      htmlParts.push(
+        `<optgroup label="Mercenaries">${mercenaryModels
+          .map(renderOption)
+          .join("")}</optgroup>`
+      );
+    }
+    this.catModelSelect.innerHTML = htmlParts.join("");
+
+    if (prevValue && allMatches.some((m) => m.id === prevValue)) {
       this.catModelSelect.value = prevValue;
     } else {
-      this.catModelSelect.value = matches[0].id;
+      this.catModelSelect.value = allMatches[0].id;
     }
 
     this.syncCatalogModelPreview();
@@ -665,9 +692,19 @@ export class SpawnerDrawer {
 
     const ruleset = this.store.getRuleset();
     const { catalog } = ruleset;
-    const factionLabel = model.factionId
-      ? catalog.factions[model.factionId]?.name ?? model.factionId
-      : "Mercenary / Campaign Unit";
+    const selectedFactionId = this.catFactionSelect.value;
+    const selectedFactionDef =
+      selectedFactionId && selectedFactionId !== MERCENARIES_FILTER_VALUE
+        ? catalog.factions[selectedFactionId]
+        : undefined;
+    const isPromotedMerc =
+      isMercenaryCatalogModel(model) &&
+      Boolean(selectedFactionDef?.promotedMercenaryIds?.includes(model.id));
+    const factionLabel = isPromotedMerc
+      ? `${selectedFactionDef!.name} (In-Roster)`
+      : isMercenaryCatalogModel(model)
+        ? "Mercenary"
+        : catalog.factions[model.factionId!]?.name ?? model.factionId!;
     const move = model.defaultMove ?? 6;
     const fly = Boolean(model.fly);
     const resolvedHeight =
@@ -708,10 +745,24 @@ export class SpawnerDrawer {
           )}</div>`
         : "";
 
+    const modelFactionDef = model.factionId
+      ? catalog.factions[model.factionId]
+      : undefined;
+    const isVersion102 =
+      model.rulesVersion === "1.0.2" ||
+      modelFactionDef?.rulesVersion === "1.0.2" ||
+      selectedFactionDef?.rulesVersion === "1.0.2";
+    const versionBadgeHtml = isVersion102
+      ? `<span class="rules-version-badge" title="Crossover supplement rules version 1.0.2">[1.0.2]</span>`
+      : "";
+
     this.catPreviewEl.innerHTML = `
       <div class="sp-cat-head">
         <strong>${escapeHtml(model.name)}</strong>
-        <span class="sp-cat-faction-tag">${escapeHtml(factionLabel)}</span>
+        <span class="sp-cat-faction-wrap">
+          <span class="sp-cat-faction-tag">${escapeHtml(factionLabel)}</span>
+          ${versionBadgeHtml}
+        </span>
       </div>
       <div class="sp-cat-stats">
         <span>${escapeHtml(formatBaseLabel(model.base))} (H ${resolvedHeight.toFixed(

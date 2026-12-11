@@ -11,6 +11,8 @@ import type {
 import {
   extractInitialKeywordMarkers,
   lookupBaseCatalogSilhouetteHeight,
+  resolveCatalogFaction,
+  resolveCatalogModel,
   resolveModelBase,
   resolveUnitAuras,
 } from "../rulesets/v1_0";
@@ -630,11 +632,9 @@ export function parseTrenchCompanionWarband(
     const m = rawModel as Record<string, unknown>;
     const rawModelId =
       typeof m["model-id"] === "string" ? (m["model-id"] as string).trim() : "";
-    const catalogDirect =
-      (rawModelId &&
-        (ruleset.catalog.models[rawModelId] ??
-          ruleset.catalog.models[rawModelId.toLowerCase()])) ||
-      undefined;
+    const catalogDirect = rawModelId
+      ? resolveCatalogModel(ruleset.catalog, rawModelId)
+      : undefined;
 
     const rawModelName =
       typeof m["model-name"] === "string"
@@ -815,7 +815,7 @@ export function parseTrenchCompanionWarband(
     }
   }
   const inferredFactionName = inferredFactionId
-    ? ruleset.catalog.factions[inferredFactionId]?.name
+    ? resolveCatalogFaction(ruleset.catalog, inferredFactionId)?.name
     : undefined;
 
   return {
