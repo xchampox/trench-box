@@ -1,5 +1,6 @@
 import { BattlefieldCanvas } from "./engine/canvas";
 import { EngineStore } from "./engine/state";
+import type { Point2D } from "./engine/types";
 import {
   buildUnitSpatialOverlaySpec,
   v1_0Ruleset,
@@ -8,11 +9,14 @@ import "./style.css";
 import { ActivationBar } from "./ui/activationBar";
 import { ActivationRibbon } from "./ui/activationRibbon";
 import { AssistToast } from "./ui/assistToast";
+import { CombatPanel } from "./ui/combatPanel";
+import { makeDraggable } from "./ui/draggable";
 import { LoSHudCard } from "./ui/losHudCard";
 import { RightSidebar, type ToastTone } from "./ui/rightSidebar";
 import { SpawnerDrawer } from "./ui/spawnerDrawer";
 import { TopBar } from "./ui/topBar";
 import { WarbandImportModal } from "./ui/warbandImportModal";
+import { XcomHoverCard } from "./ui/xcomHoverCard";
 
 function isEditableElement(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -43,7 +47,16 @@ function bootstrap(): void {
 
     <div id="clear-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="clear-modal-title">
       <div class="modal-dialog">
-        <h3 id="clear-modal-title">Clear / New Table?</h3>
+        <div class="modal-drag-head draggable-handle">
+          <div class="pop-head-title-row">
+            <span class="drag-grip" aria-hidden="true">⠿</span>
+            <h3 id="clear-modal-title">Clear / New Table?</h3>
+          </div>
+          <div class="header-drag-actions">
+            <button type="button" class="mini-btn drag-reset-btn" data-drag-reset title="Reset window position">↺</button>
+            <button type="button" id="modal-close-clear" class="mini-btn" title="Close (Esc)">✕</button>
+          </div>
+        </div>
         <p>
           Reset the battlefield to a clean blank board? All tokens, terrain polygons, deployment zones, and markers will be cleared.
           <br /><br />
@@ -58,7 +71,16 @@ function bootstrap(): void {
 
     <div id="paste-state-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="paste-modal-title">
       <div class="modal-dialog paste-modal-dialog">
-        <h3 id="paste-modal-title">Paste STATE JSON</h3>
+        <div class="modal-drag-head draggable-handle">
+          <div class="pop-head-title-row">
+            <span class="drag-grip" aria-hidden="true">⠿</span>
+            <h3 id="paste-modal-title">Paste STATE JSON</h3>
+          </div>
+          <div class="header-drag-actions">
+            <button type="button" class="mini-btn drag-reset-btn" data-drag-reset title="Reset window position">↺</button>
+            <button type="button" id="modal-close-paste" class="mini-btn" title="Close (Esc)">✕</button>
+          </div>
+        </div>
         <p>
           Paste a compact <code>STATE</code> JSON string or <code>.tc-match.json</code> payload below. Validated state pushes onto the Undo stack (<kbd>Ctrl+Z</kbd> reverts).
         </p>
@@ -94,8 +116,6 @@ function bootstrap(): void {
         </div>
       </div>
     </div>
-
-    <div id="toast-container" class="toast-container" aria-live="polite"></div>
   `;
 
   const topBarEl = appRoot.querySelector<HTMLElement>("#top-bar")!;
@@ -117,8 +137,14 @@ function bootstrap(): void {
   const globalDropOverlayEl = appRoot.querySelector<HTMLDivElement>(
     "#global-drop-overlay"
   )!;
-  const toastContainerEl =
-    appRoot.querySelector<HTMLDivElement>("#toast-container")!;
+  const bottomHudEl = document.createElement("div");
+  bottomHudEl.id = "bottom-center-hud";
+  bottomHudEl.className = "bottom-center-hud";
+  const toastContainerEl = document.createElement("div");
+  toastContainerEl.id = "toast-container";
+  toastContainerEl.className = "toast-container";
+  toastContainerEl.setAttribute("aria-live", "polite");
+  bottomHudEl.appendChild(toastContainerEl);
 
   const showToast = (message: string, tone: ToastTone = "info"): void => {
     const item = document.createElement("div");
@@ -141,6 +167,98 @@ function bootstrap(): void {
   });
 
   let activationBar: ActivationBar | null = null;
+  let canvasRef: BattlefieldCanvas | null = null;
+  let lastCombatHover: {
+    screenPos: Point2D | null;
+    worldPos: Point2D | null;
+    hoveredUnitId: string | null;
+  } = {
+    screenPos: null,
+    worldPos: null,
+    hoveredUnitId: null,
+  };
+
+  const xcomHoverCard = new XcomHoverCard(canvasStageEl);
+
+  const refreshXcomHoverCard = (): void => {
+    const ct = store.getCombatTargeting();
+    if (!ct || !canvasRef) {
+      xcomHoverCard.resetAndHide();
+      return;
+    }
+    const state = store.getState();
+    const atkState = state.units[ct.attackerId];
+    const attackerScreen = atkState
+      ? canvasRef.worldToScreen(atkState.x, atkState.y)
+      : null;
+
+    const isLocked = Boolean(ct.lockedTargetUnitId || ct.lockedTargetPoint);
+    if (isLocked) {
+      let targetScreen: Point2D | null = null;
+      if (ct.lockedTargetUnitId && state.units[ct.lockedTargetUnitId]) {
+        const tu = state.units[ct.lockedTargetUnitId]!;
+        targetScreen = canvasRef.worldToScreen(tu.x, tu.y);
+      } else if (ct.lockedTargetPoint) {
+        targetScreen = canvasRef.worldToScreen(
+          ct.lockedTargetPoint.x,
+          ct.lockedTargetPoint.y
+        );
+      }
+      const preview = combatPanel.buildPreviewForCandidate(null, null);
+      xcomHoverCard.update(
+        {
+          cursorScreen: lastCombatHover.screenPos ?? targetScreen,
+          attackerScreen,
+          targetScreen,
+          targetLocked: true,
+        },
+        preview
+      );
+      return;
+    }
+
+    if (!lastCombatHover.screenPos) {
+      if (!xcomHoverCard.isPinned()) {
+        xcomHoverCard.hide();
+      }
+      return;
+    }
+
+    const preview = combatPanel.buildPreviewForCandidate(
+      lastCombatHover.hoveredUnitId,
+      lastCombatHover.worldPos
+    );
+    const targetScreen = preview?.targetUnit
+      ? canvasRef.worldToScreen(
+          preview.targetUnit.state.x,
+          preview.targetUnit.state.y
+        )
+      : preview?.targetPoint
+      ? canvasRef.worldToScreen(
+          preview.targetPoint.x,
+          preview.targetPoint.y
+        )
+      : lastCombatHover.screenPos;
+
+    xcomHoverCard.update(
+      {
+        cursorScreen: lastCombatHover.screenPos,
+        attackerScreen,
+        targetScreen,
+        targetLocked: false,
+      },
+      preview
+    );
+  };
+
+  const combatPanel = new CombatPanel(canvasStageEl, store, {
+    onToast: (msg, tone) => showToast(msg, tone),
+    onTogglesChanged: () => refreshXcomHoverCard(),
+  });
+
+  store.subscribe(() => {
+    refreshXcomHoverCard();
+  });
 
   const canvas = new BattlefieldCanvas(canvasStageEl, store, {
     onTelemetry: (telemetry) => {
@@ -148,6 +266,9 @@ function bootstrap(): void {
     },
     onStartDrag: () => {
       assistToast.dismiss();
+      if (!xcomHoverCard.isPinned()) {
+        xcomHoverCard.hide();
+      }
     },
     onCompleteUnitDrag: (ev) => {
       assistToast.presentFromDrag(ev);
@@ -162,7 +283,19 @@ function bootstrap(): void {
     onPickChargeTarget: (chargerId, targetId) => {
       activationBar?.handleBoardPickedChargeTarget(chargerId, targetId);
     },
+    getCombatTargetingOverlay: (hoveredUnitId, cursorWorld) =>
+      combatPanel.buildCanvasOverlaySpec(hoveredUnitId, cursorWorld),
+    onCombatHoverUpdate: ({ screenPos, worldPos, hoveredUnitId }) => {
+      lastCombatHover = { screenPos, worldPos, hoveredUnitId };
+      refreshXcomHoverCard();
+    },
+    onPickCombatTarget: (picked) => {
+      const handled = combatPanel.handleCanvasPick(picked);
+      refreshXcomHoverCard();
+      return handled;
+    },
   });
+  canvasRef = canvas;
 
   const panToUnit = (unitId: string): void => {
     const u = store.getState().units[unitId];
@@ -178,10 +311,28 @@ function bootstrap(): void {
 
   new LoSHudCard(canvasStageEl, store);
 
+  canvasStageEl.appendChild(bottomHudEl);
+
   activationBar = new ActivationBar(canvasStageEl, store, {
+    mountEl: bottomHudEl,
     onToast: (msg, tone) => showToast(msg, tone),
     onPanToUnit: (unitId) => panToUnit(unitId),
     isClimbPromptOpen: () => assistToast.isOpen(),
+    onOpenCombatPanel: (unitId, opts) => {
+      combatPanel.openForUnit(unitId, opts);
+    },
+  });
+
+  const clearModalDialogEl =
+    clearModalEl.querySelector<HTMLDivElement>(".modal-dialog")!;
+  const clearModalDrag = makeDraggable(clearModalDialogEl, ".modal-drag-head", {
+    paddingPx: 12,
+  });
+
+  const pasteModalDialogEl =
+    pasteModalEl.querySelector<HTMLDivElement>(".modal-dialog")!;
+  const pasteModalDrag = makeDraggable(pasteModalDialogEl, ".modal-drag-head", {
+    paddingPx: 12,
   });
 
   const openClearModal = (): void => {
@@ -190,6 +341,7 @@ function bootstrap(): void {
 
   const closeClearModal = (): void => {
     clearModalEl.classList.add("hidden");
+    clearModalDrag.resetPosition();
   };
 
   const openPasteModal = (): void => {
@@ -202,6 +354,7 @@ function bootstrap(): void {
 
   const closePasteModal = (): void => {
     pasteModalEl.classList.add("hidden");
+    pasteModalDrag.resetPosition();
     pasteErrorEl.classList.add("hidden");
     pasteErrorEl.textContent = "";
   };
@@ -240,6 +393,10 @@ function bootstrap(): void {
 
   // Clear Table confirmation modal handlers
   appRoot
+    .querySelector<HTMLButtonElement>("#modal-close-clear")!
+    .addEventListener("click", () => closeClearModal());
+
+  appRoot
     .querySelector<HTMLButtonElement>("#modal-cancel-clear")!
     .addEventListener("click", () => closeClearModal());
 
@@ -258,6 +415,10 @@ function bootstrap(): void {
   });
 
   // Paste STATE modal handlers
+  appRoot
+    .querySelector<HTMLButtonElement>("#modal-close-paste")!
+    .addEventListener("click", () => closePasteModal());
+
   appRoot
     .querySelector<HTMLButtonElement>("#modal-cancel-paste")!
     .addEventListener("click", () => closePasteModal());
@@ -408,6 +569,11 @@ function bootstrap(): void {
         e.preventDefault();
         return;
       }
+      if (combatPanel.close()) {
+        e.preventDefault();
+        xcomHoverCard.resetAndHide();
+        return;
+      }
       if (store.getCanvasPickMode()) {
         e.preventDefault();
         store.clearCanvasPickMode();
@@ -502,6 +668,22 @@ function bootstrap(): void {
     if (!ctrlOrMeta && e.key.toLowerCase() === "t") {
       e.preventDefault();
       store.toggleShowThreatRings();
+      return;
+    }
+
+    if (
+      !ctrlOrMeta &&
+      e.key.toLowerCase() === "p" &&
+      store.getCombatTargeting()
+    ) {
+      e.preventDefault();
+      const pinned = xcomHoverCard.togglePin();
+      showToast(
+        pinned
+          ? "Pinned XCOM Odds Card (drag header to move • press P to unpin)."
+          : "Unpinned XCOM Odds Card — resumed sightline-clear auto-offset.",
+        "info"
+      );
       return;
     }
 

@@ -9,13 +9,14 @@ import type {
 } from "../engine/types";
 import { generateSmartTokenCodes } from "../importers/trenchCompanion";
 import {
+  buildStarterCatalogUnitLoadout,
+  computeUnitWeregildAndStats,
   extractInitialKeywordMarkers,
   isMercenaryCatalogModel,
   lookupBaseCatalogSilhouetteHeight,
   MERCENARIES_FILTER_ID,
   resolveFactionRosterModels,
-  resolveKeywordRefFromLabel,
-  resolveUnitAuras,
+  resolveUnitEffectiveFactionId,
 } from "../rulesets/v1_0";
 import type { ToastTone } from "./rightSidebar";
 
@@ -692,31 +693,62 @@ export class SpawnerDrawer {
 
     const ruleset = this.store.getRuleset();
     const { catalog } = ruleset;
-    const selectedFactionId = this.catFactionSelect.value;
+    const selectedFactionId = this.catFactionSelect.value.trim();
     const selectedFactionDef =
       selectedFactionId && selectedFactionId !== MERCENARIES_FILTER_VALUE
         ? catalog.factions[selectedFactionId]
         : undefined;
+    const previewFactionId =
+      selectedFactionDef?.id ?? model.factionId ?? null;
+    const previewLoadout = buildStarterCatalogUnitLoadout(
+      catalog,
+      model,
+      previewFactionId
+    );
+    const previewMetrics = computeUnitWeregildAndStats({
+      state: this.store.getState(),
+      ruleset,
+      factionId: previewFactionId,
+      profile: {
+        id: "spawner_card_preview",
+        code: "PRV",
+        name: model.name,
+        unitType: model.name,
+        unitTypeLabel: model.name,
+        modelId: model.id,
+        ...(previewFactionId ? { factionId: previewFactionId } : {}),
+        side: this.selectedSide,
+        base: model.base,
+        silhouetteHeight:
+          model.silhouetteHeight ??
+          lookupBaseCatalogSilhouetteHeight(model.base, ruleset.baseCatalog),
+        move: model.defaultMove ?? 6,
+        fly: Boolean(model.fly),
+        keywords: model.keywords ? [...model.keywords] : [],
+        auras: [],
+        loadout: previewLoadout,
+      },
+    });
+
     const isPromotedMerc =
       isMercenaryCatalogModel(model) &&
       Boolean(selectedFactionDef?.promotedMercenaryIds?.includes(model.id));
     const factionLabel = isPromotedMerc
       ? `${selectedFactionDef!.name} (In-Roster)`
-      : isMercenaryCatalogModel(model)
-        ? "Mercenary"
-        : catalog.factions[model.factionId!]?.name ?? model.factionId!;
+      : selectedFactionDef && !isMercenaryCatalogModel(model)
+        ? selectedFactionDef.name
+        : isMercenaryCatalogModel(model)
+          ? "Mercenary"
+          : catalog.factions[model.factionId!]?.name ?? model.factionId!;
     const move = model.defaultMove ?? 6;
-    const fly = Boolean(model.fly);
+    const fly = previewMetrics.fly;
     const resolvedHeight =
       model.silhouetteHeight ??
       lookupBaseCatalogSilhouetteHeight(model.base, ruleset.baseCatalog);
-    const innateAuras = resolveUnitAuras(
-      [model.id, ...(model.abilityIds ?? [])],
-      ruleset.id
-    );
+    const innateAuras = previewMetrics.auras;
 
-    const abilityNames = (model.abilityIds ?? [])
-      .map((aid) => catalog.abilities[aid]?.name ?? aid)
+    const abilityNames = previewLoadout.abilities
+      .map((ab) => ab.name)
       .filter(Boolean);
 
     const auraHtml =
@@ -772,11 +804,18 @@ export class SpawnerDrawer {
         <span>Move <strong>${move}"${fly ? " FLY" : ""}</strong></span>
       </div>
       <div class="sp-cat-stats">
-        <span>Ranged <strong>${formatDiceStat(model.rangedDice)}</strong></span>
+        <span>Ranged <strong>${formatDiceStat(previewMetrics.rangedDice)}</strong></span>
         <span>•</span>
-        <span>Melee <strong>${formatDiceStat(model.meleeDice)}</strong></span>
+        <span>Melee <strong>${formatDiceStat(previewMetrics.meleeDice)}</strong></span>
         <span>•</span>
-        <span>Armour <strong>${model.armour ?? 0}</strong></span>
+        <span>Armour <strong>${previewMetrics.armour}</strong></span>
+        ${
+          previewMetrics.costGlory > 0
+            ? `<span>•</span><span>Cost <strong>${previewMetrics.costGlory} Glory</strong></span>`
+            : previewMetrics.costDucats > 0
+            ? `<span>•</span><span>Cost <strong>${previewMetrics.costDucats} Ducats</strong></span>`
+            : ""
+        }
       </div>
       ${auraHtml}
       ${traitsLine}
@@ -825,20 +864,62 @@ export class SpawnerDrawer {
     const resolvedHeight =
       model.silhouetteHeight ??
       lookupBaseCatalogSilhouetteHeight(model.base, ruleset.baseCatalog);
-    const innateAuras = resolveUnitAuras(
-      [model.id, ...(model.abilityIds ?? [])],
-      ruleset.id
+    const selectedFidRaw = this.catFactionSelect.value.trim();
+    const modelFacDef = model.factionId
+      ? catalog.factions[model.factionId]
+      : undefined;
+    // Stamp explicit unit factionId when user selected a specific Faction Filter,
+    // OR when the catalog model itself belongs to a specific subfaction variant (e.g. Desecrated Saint (Sloth)).
+    const explicitUnitFactionId =
+      selectedFidRaw && selectedFidRaw !== MERCENARIES_FILTER_VALUE
+        ? selectedFidRaw
+        : modelFacDef && (modelFacDef.extends || modelFacDef.parentId)
+          ? modelFacDef.id
+          : null;
+
+    const draftForFid = {
+      id: "spawn_preview",
+      code,
+      name: customName,
+      unitType: model.name,
+      unitTypeLabel: model.name,
+      modelId: model.id,
+      ...(explicitUnitFactionId ? { factionId: explicitUnitFactionId } : {}),
+      side: this.selectedSide,
+      base: model.base,
+      silhouetteHeight: resolvedHeight,
+      move,
+      fly,
+      keywords: model.keywords ? [...model.keywords] : [],
+      auras: [],
+    };
+    const effectiveFactionId = resolveUnitEffectiveFactionId(
+      this.store.getState(),
+      catalog,
+      draftForFid
     );
 
-    const abilities = (model.abilityIds ?? []).map((aid) => ({
-      id: aid,
-      name: catalog.abilities[aid]?.name ?? aid,
-    }));
-    const keywordRefs = (model.keywords ?? [])
-      .map((kw) => resolveKeywordRefFromLabel(catalog, kw))
-      .filter((k) => Boolean(k.name));
+    const starterLoadout = buildStarterCatalogUnitLoadout(
+      catalog,
+      model,
+      effectiveFactionId
+    );
+
+    const tempProfile = {
+      ...draftForFid,
+      loadout: starterLoadout,
+    };
+
+    const metrics = computeUnitWeregildAndStats({
+      state: this.store.getState(),
+      ruleset,
+      factionId: effectiveFactionId,
+      profile: tempProfile,
+    });
+    starterLoadout.keywords = metrics.keywordRefs;
+
     const initialMarkers = extractInitialKeywordMarkers(
-      model.keywords ?? [],
+      metrics.keywords,
       ruleset
     );
 
@@ -851,24 +932,20 @@ export class SpawnerDrawer {
       unitType: model.name,
       unitTypeLabel: model.name,
       modelId: model.id,
+      ...(explicitUnitFactionId ? { factionId: explicitUnitFactionId } : {}),
       move,
-      fly,
-      keywords: model.keywords ? [...model.keywords] : [],
-      auras: innateAuras,
+      fly: metrics.fly,
+      keywords: metrics.keywords,
+      auras: metrics.auras,
       ...(Object.keys(initialMarkers).length > 0 ? { initialMarkers } : {}),
       stats: {
-        meleeDice: model.meleeDice ?? null,
-        rangedDice: model.rangedDice ?? null,
-        armour: model.armour ?? 0,
+        meleeDice: metrics.meleeDice,
+        rangedDice: metrics.rangedDice,
+        armour: metrics.armour,
+        costDucats: metrics.costDucats,
+        costGlory: metrics.costGlory,
       },
-      loadout: {
-        equipment: [],
-        abilities,
-        upgrades: [],
-        advancements: [],
-        injuries: [],
-        keywords: keywordRefs,
-      },
+      loadout: starterLoadout,
     });
 
     this.catCodeInput.value = "";

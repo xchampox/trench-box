@@ -9,12 +9,15 @@ import type {
   UnitLoadoutEquipmentRef,
 } from "../engine/types";
 import {
+  COURT_SIN_FACTION_IDS,
   extractInitialKeywordMarkers,
   lookupBaseCatalogSilhouetteHeight,
   resolveCatalogFaction,
   resolveCatalogModel,
+  resolveFactionFromNameHint,
   resolveModelBase,
   resolveUnitAuras,
+  type CourtDeadlySin,
 } from "../rulesets/v1_0";
 
 export interface StagedWarbandModel {
@@ -618,7 +621,64 @@ export function parseTrenchCompanionWarband(
   const gloryRating = parseNonNegInt(root["glory-rating"], 0);
 
   const factionTally = new Map<string, number>();
+  const subfactionTally = new Map<string, number>();
   const draftModels: Omit<StagedWarbandModel, "code">[] = [];
+
+  const bumpSubfactionIfVariant = (fid: string | undefined | null) => {
+    if (!fid) return;
+    const fDef = ruleset.catalog.factions[fid];
+    if (fDef && (fDef.extends || fDef.parentId)) {
+      subfactionTally.set(fDef.id, (subfactionTally.get(fDef.id) ?? 0) + 1);
+    }
+  };
+
+  const inspectTokenForSubfaction = (rawId: string | undefined) => {
+    if (!rawId) return;
+    const low = rawId.trim().toLowerCase();
+    if (!low) return;
+    if (
+      low === "eq_shroudofbalak" ||
+      low === "up_shroudofbalak" ||
+      low === "ab_witchknight" ||
+      low === "up_dispassionategaze" ||
+      low === "ab_taediumoperandi"
+    ) {
+      bumpSubfactionIfVariant(COURT_SIN_FACTION_IDS.sloth);
+      return;
+    }
+    if (low === "eq_gloriouslight") {
+      bumpSubfactionIfVariant(COURT_SIN_FACTION_IDS.pride);
+      return;
+    }
+    if (low === "eq_naamahritescourge") {
+      bumpSubfactionIfVariant(COURT_SIN_FACTION_IDS.lust);
+      return;
+    }
+    if (low === "eq_ironmaidenflail" || low === "up_eateroftheflesh") {
+      bumpSubfactionIfVariant(COURT_SIN_FACTION_IDS.gluttony);
+      return;
+    }
+    if (low === "ab_hellfirespit") {
+      bumpSubfactionIfVariant(COURT_SIN_FACTION_IDS.wrath);
+      return;
+    }
+    for (const [sin, fid] of Object.entries(COURT_SIN_FACTION_IDS) as Array<
+      [CourtDeadlySin, string]
+    >) {
+      if (
+        low === `md_desecratedsaint_${sin}` ||
+        low === `ab_demonicaura_${sin}` ||
+        low.startsWith(`up_goetic_${sin}_`)
+      ) {
+        bumpSubfactionIfVariant(fid);
+        return;
+      }
+    }
+    const catUp = ruleset.catalog.upgrades[low];
+    if (catUp?.factionId) {
+      bumpSubfactionIfVariant(catUp.factionId);
+    }
+  };
 
   for (let idx = 0; idx < root.models.length; idx++) {
     const rawModel = root.models[idx];
@@ -658,6 +718,7 @@ export function parseTrenchCompanionWarband(
     if (matchedCatalogModel?.factionId) {
       const fid = matchedCatalogModel.factionId;
       factionTally.set(fid, (factionTally.get(fid) ?? 0) + 1);
+      bumpSubfactionIfVariant(fid);
     }
 
     // Parse equipment, abilities, upgrades, advancements, injuries, keywords
@@ -692,6 +753,10 @@ export function parseTrenchCompanionWarband(
       "keyword-name",
       { normalizePrefix: "keyword" }
     );
+
+    for (const eq of equipment) inspectTokenForSubfaction(eq.id);
+    for (const ab of abilities) inspectTokenForSubfaction(ab.id);
+    for (const up of upgrades) inspectTokenForSubfaction(up.id);
 
     // Edge-case check: Machine Armour upgrades <40mm round bases to 40mm round
     let base: BaseShape = resolvedBase.base;
@@ -807,13 +872,96 @@ export function parseTrenchCompanionWarband(
   }));
 
   let inferredFactionId: string | undefined;
+
+  // 1. Check explicit root faction / subfaction / variant fields first
+  for (const key of [
+    "subfaction-id",
+    "variant-id",
+    "subfaction",
+    "variant",
+    "faction-id",
+    "faction",
+  ]) {
+    const rawVal = root[key];
+    if (typeof rawVal === "string" && rawVal.trim()) {
+      const resolved =
+        resolveCatalogFaction(ruleset.catalog, rawVal.trim())?.id ??
+        resolveFactionFromNameHint(ruleset.catalog, rawVal.trim());
+      if (resolved) {
+        inferredFactionId = resolved;
+        break;
+      }
+    }
+  }
+
+  // 2. Tally base faction across models
+  let bestBaseFid: string | undefined;
   let bestTally = 0;
   for (const [fid, count] of factionTally.entries()) {
     if (count > bestTally) {
       bestTally = count;
-      inferredFactionId = fid;
+      bestBaseFid = fid;
     }
   }
+
+  // 3. Check warband name hint for a specific subfaction variant
+  if (!inferredFactionId || !ruleset.catalog.factions[inferredFactionId]?.extends) {
+    const fromWarbandName = resolveFactionFromNameHint(
+      ruleset.catalog,
+      warbandName
+    );
+    if (fromWarbandName) {
+      const fDef = ruleset.catalog.factions[fromWarbandName];
+      if (
+        !inferredFactionId ||
+        (fDef &&
+          (fDef.extends === (inferredFactionId ?? bestBaseFid) ||
+            fDef.parentId === (inferredFactionId ?? bestBaseFid)))
+      ) {
+        inferredFactionId = fromWarbandName;
+      }
+    }
+  }
+
+  // 4. Prefer a detected subfaction variant (e.g. Silk Bed of Sloth) over its parent base faction
+  if (!inferredFactionId || !ruleset.catalog.factions[inferredFactionId]?.extends) {
+    const parentTarget = inferredFactionId ?? bestBaseFid;
+    let bestSubFid: string | undefined;
+    let bestSubCount = 0;
+    for (const [sfid, count] of subfactionTally.entries()) {
+      const sfDef = ruleset.catalog.factions[sfid];
+      if (
+        !parentTarget ||
+        sfDef?.extends === parentTarget ||
+        sfDef?.parentId === parentTarget
+      ) {
+        if (count > bestSubCount) {
+          bestSubCount = count;
+          bestSubFid = sfid;
+        }
+      }
+    }
+    if (bestSubFid) {
+      inferredFactionId = bestSubFid;
+    }
+  }
+
+  if (!inferredFactionId) {
+    inferredFactionId = bestBaseFid;
+  }
+
+  // 5. Apply Sloth `Witch Knight` (+1 DICE Ranged) to staged Sloth Hell Knights if exported with 0D
+  if (inferredFactionId === COURT_SIN_FACTION_IDS.sloth) {
+    for (const sm of stagedModels) {
+      if (
+        sm.modelId.toLowerCase() === "md_hellknight" &&
+        (sm.stats.rangedDice === null || sm.stats.rangedDice < 1)
+      ) {
+        sm.stats.rangedDice = 1;
+      }
+    }
+  }
+
   const inferredFactionName = inferredFactionId
     ? resolveCatalogFaction(ruleset.catalog, inferredFactionId)?.name
     : undefined;

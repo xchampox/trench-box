@@ -1,9 +1,11 @@
 import {
   computeLoS25D,
   computeMeleeEngagements,
+  computeUnitCoverHugContacts,
   distance2D,
   distanceToPolygonEdges,
   evaluateMovePath3D,
+  evaluateTargetCover25D,
   type EvaluatedMovePath3D,
   formatBaseLabel,
   getBaseRadiiInches,
@@ -47,12 +49,47 @@ export interface CompletedUnitDragEvent {
   autoSnapZ: boolean;
 }
 
+export interface CombatCanvasBadge {
+  text: string;
+  tone: "neutral" | "good" | "warn" | "bad";
+}
+
+export interface CombatCanvasOverlaySpec {
+  attackerId: string;
+  fromWorld: Point2D;
+  toWorld: Point2D;
+  legal: boolean;
+  lineTone: "clear" | "cover" | "blocked" | "melee";
+  maxRangeInches?: number | null;
+  badges: CombatCanvasBadge[];
+  blastCircle?: {
+    center: Point2D;
+    radiusInches: number;
+    enemyUnitIds: string[];
+    friendlySplashUnitIds: string[];
+    meleeChainFriendlyUnitIds: string[];
+  } | null;
+}
+
 export interface BattlefieldCanvasCallbacks {
   onTelemetry?: (telemetry: ViewportTelemetry) => void;
   onStartDrag?: () => void;
   onCompleteUnitDrag?: (event: CompletedUnitDragEvent) => void;
   getUnitOverlaySpec?: (unitId: string) => UnitSpatialOverlaySpec | null;
   onPickChargeTarget?: (chargerId: string, targetId: string) => void;
+  getCombatTargetingOverlay?: (
+    hoveredUnitId: string | null,
+    cursorWorld: Point2D | null
+  ) => CombatCanvasOverlaySpec | null;
+  onCombatHoverUpdate?: (info: {
+    screenPos: Point2D | null;
+    worldPos: Point2D | null;
+    hoveredUnitId: string | null;
+  }) => void;
+  onPickCombatTarget?: (picked: {
+    unitId: string | null;
+    worldPoint: Point2D;
+  }) => boolean;
 }
 
 type DragState =
@@ -299,17 +336,33 @@ export class BattlefieldCanvas {
     return Math.round((this.pxPerInch / BASE_PX_PER_INCH) * 100);
   }
 
+  private canDragUnit(unitId: string): boolean {
+    const act = this.store.getState().activeActivation;
+    if (!act) return true;
+    if (act.unitId === unitId) return true;
+    if (act.refereeOverride) return true;
+    if (this.store.getForcedMoveConfig().active) return true;
+    if (this.store.getMoveCapMode() === "free") return true;
+    return false;
+  }
+
   /**
    * Rotates the currently selected entity (or hovered entity if nothing is selected)
    * by `deltaDeg` clockwise.
    */
   rotateActiveOrHovered(deltaDeg: number): boolean {
-    const target = this.store.getSelection() ?? this.hovered;
-    if (!target) return false;
     const midGesture =
       this.dragState !== null && this.dragState.kind !== "pan";
+    const target: EntitySelection =
+      this.dragState?.kind === "unit"
+        ? { kind: "unit", id: this.dragState.unitId }
+        : this.store.getSelection() ?? this.hovered;
+    if (!target) return false;
 
     if (target.kind === "unit") {
+      if (!midGesture && !this.canDragUnit(target.id)) {
+        return false;
+      }
       this.store.rotateUnit(target.id, deltaDeg, { commit: !midGesture });
       this.updateTooltip();
       return true;
@@ -432,6 +485,11 @@ export class BattlefieldCanvas {
         this.hovered = null;
         this.hoveredVertex = null;
         this.hideTooltip();
+        this.callbacks.onCombatHoverUpdate?.({
+          screenPos: null,
+          worldPos: null,
+          hoveredUnitId: null,
+        });
         this.emitTelemetry();
         this.requestRender();
       }
@@ -691,6 +749,12 @@ export class BattlefieldCanvas {
     const pickMode = this.store.getCanvasPickMode();
     if (pickMode) {
       const pickedHit = this.hitTestEntity(world, sx, sy);
+      if (pickedHit?.kind === "unit") {
+        this.store.selectEntity(pickedHit, {
+          forceFocus: true,
+          preservePickMode: true,
+        });
+      }
       if (pickMode.kind === "los_target") {
         if (
           pickedHit?.kind === "unit" &&
@@ -718,6 +782,24 @@ export class BattlefieldCanvas {
           }
         }
         this.store.clearCanvasPickMode();
+        this.updateCursorStyle();
+        this.requestRender();
+        return;
+      }
+    }
+
+    // Interactive Combat Targeting mode (Shoot / Fight / Free Strike / Torture / Offensive Spell)
+    if (this.store.getCombatTargeting()) {
+      const pickedHit = this.hitTestEntity(world, sx, sy);
+      const pickedUnitId = pickedHit?.kind === "unit" ? pickedHit.id : null;
+      if (pickedHit?.kind === "unit") {
+        this.store.selectEntity(pickedHit, { forceFocus: true });
+      }
+      const handled = this.callbacks.onPickCombatTarget?.({
+        unitId: pickedUnitId,
+        worldPoint: world,
+      });
+      if (handled) {
         this.updateCursorStyle();
         this.requestRender();
         return;
@@ -755,9 +837,14 @@ export class BattlefieldCanvas {
       return;
     }
 
-    this.store.selectEntity(hit);
+    this.store.selectEntity(hit, { forceFocus: true });
 
     if (hit.kind === "unit") {
+      if (!this.canDragUnit(hit.id)) {
+        this.updateCursorStyle();
+        this.requestRender();
+        return;
+      }
       const u = this.store.getState().units[hit.id];
       const profile = this.store.findUnitProfile(hit.id);
       if (u && profile) {
@@ -1031,6 +1118,16 @@ export class BattlefieldCanvas {
     this.updateCursorStyle();
     this.updateTooltip();
 
+    if (this.store.getCombatTargeting()) {
+      this.callbacks.onCombatHoverUpdate?.({
+        screenPos: this.lastCursorScreen,
+        worldPos: this.lastCursorWorld,
+        hoveredUnitId: this.hovered?.kind === "unit" ? this.hovered.id : null,
+      });
+      this.requestRender();
+      return;
+    }
+
     if (
       prevHovered?.kind !== this.hovered?.kind ||
       prevHovered?.id !== this.hovered?.id ||
@@ -1260,7 +1357,7 @@ export class BattlefieldCanvas {
       this.canvas.style.cursor = "grabbing";
       return;
     }
-    if (this.store.getCanvasPickMode()) {
+    if (this.store.getCanvasPickMode() || this.store.getCombatTargeting()) {
       this.canvas.style.cursor = "crosshair";
       return;
     }
@@ -1274,6 +1371,10 @@ export class BattlefieldCanvas {
           .getState()
           .terrain.find((t) => t.id === this.hovered?.id);
         this.canvas.style.cursor = piece?.locked ? "pointer" : "move";
+        return;
+      }
+      if (this.hovered.kind === "unit" && !this.canDragUnit(this.hovered.id)) {
+        this.canvas.style.cursor = "pointer";
         return;
       }
       this.canvas.style.cursor = "move";
@@ -1305,7 +1406,12 @@ export class BattlefieldCanvas {
   }
 
   private updateTooltip(): void {
-    if (this.dragState || !this.hovered || !this.lastCursorScreen) {
+    if (
+      this.dragState ||
+      !this.hovered ||
+      !this.lastCursorScreen ||
+      this.store.getCombatTargeting()
+    ) {
       this.hideTooltip();
       return;
     }
@@ -1618,8 +1724,16 @@ export class BattlefieldCanvas {
       this.drawActiveDragTacticalCues(ctx, activeDragVisuals);
     }
 
+    // 8.45. Live Cover-Hug Placement & Targeting Arcs + Shield Pips (<=0.5" qualifying terrain)
+    this.drawCoverHugFeedback(ctx, activeDragVisuals);
+
     // 8.5. Live Two-Token 2D/3D Range & 2.5D Vertical LoS Ray Overlay
     this.drawLoSOverlay(ctx, Boolean(activeDragVisuals));
+
+    // 8.6. Active XCOM Combat Targeting Ray & BLAST Splash Overlay
+    if (!activeDragVisuals && this.store.getCombatTargeting()) {
+      this.drawCombatTargetingOverlay(ctx);
+    }
 
     // 9. Live Drag Ruler Distance Pill (on top of tokens so never obscured)
     if (activeDragVisuals) {
@@ -2287,8 +2401,10 @@ export class BattlefieldCanvas {
     const isHalvedHeight = ruleset.statusFlags.some(
       (f) => f.halvesHeight && uState.flags.includes(f.id)
     );
+    const isDown = uState.flags.includes("down") || isHalvedHeight;
+    const isActiveTurnUnit = state.activeActivation?.unitId === profile.id;
     const extraFlags = uState.flags.filter((fid) => {
-      if (fid === "ooa" || fid === "activated") return false;
+      if (fid === "ooa" || fid === "activated" || fid === "down") return false;
       const def = ruleset.statusFlags.find((f) => f.id === fid);
       if (def?.halvesHeight) return false;
       return true;
@@ -2297,7 +2413,25 @@ export class BattlefieldCanvas {
     ctx.save();
     ctx.translate(sp.x, sp.y);
 
-    // 1. Selection / hover halo stays full alpha even when OoA
+    // 1. Acting-unit halo + Inspected selection / hover halo
+    if (isActiveTurnUnit && !isOoA) {
+      ctx.save();
+      ctx.rotate((uState.rot * Math.PI) / 180);
+      ctx.beginPath();
+      const actPad = isSelected ? 7.5 : 4.8;
+      if (isRound) {
+        ctx.arc(0, 0, rxPx + actPad, 0, Math.PI * 2);
+      } else {
+        ctx.ellipse(0, 0, rxPx + actPad, ryPx + actPad, 0, 0, Math.PI * 2);
+      }
+      ctx.setLineDash([6, 3]);
+      ctx.strokeStyle = "#34d399";
+      ctx.lineWidth = 2.1;
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+    }
+
     if (isSelected || isHovered) {
       ctx.save();
       ctx.rotate((uState.rot * Math.PI) / 180);
@@ -2397,19 +2531,19 @@ export class BattlefieldCanvas {
     }
 
     // Dashed amber inner ring when Down / halved silhouette height
-    if (isHalvedHeight && !isOoA) {
+    if (isDown && !isOoA) {
       ctx.save();
       ctx.setLineDash([4, 3]);
       ctx.beginPath();
-      const inRx = Math.max(2, rxPx - 3.2);
-      const inRy = Math.max(2, ryPx - 3.2);
+      const inRx = Math.max(2, rxPx - 3.0);
+      const inRy = Math.max(2, ryPx - 3.0);
       if (isRound) {
         ctx.arc(0, 0, inRx, 0, Math.PI * 2);
       } else {
         ctx.ellipse(0, 0, inRx, inRy, 0, 0, Math.PI * 2);
       }
       ctx.strokeStyle = "#fbbf24";
-      ctx.lineWidth = 1.5;
+      ctx.lineWidth = 1.8;
       ctx.stroke();
       ctx.restore();
     }
@@ -2560,9 +2694,8 @@ export class BattlefieldCanvas {
       }
     }
 
-    // 6. Active Status Flag Seals (`Activated ✓`, `Deferred ⏳`, tilted iron `DOWN`, `TOUGH`/secondary)
+    // 6. Active Status Flag Seals (`Activated ✓`, `Deferred ⏳`, high-contrast `⬇ DOWN`, `TOUGH`/secondary)
     const isDeferred = uState.flags.includes("deferred");
-    const isActiveTurnUnit = state.activeActivation?.unitId === profile.id;
 
     if (isActiveTurnUnit && !isOoA) {
       const ax = rxPx * 0.78;
@@ -2617,21 +2750,32 @@ export class BattlefieldCanvas {
       ctx.restore();
     }
 
-    if (isHalvedHeight && !isOoA) {
-      const dy = ryPx + 7.5;
-      const dText = "DOWN";
+    if (isDown && !isOoA) {
+      const dy = Math.max(ryPx + 5.5, 11);
+      const dText = "⬇ DOWN";
       ctx.save();
       ctx.translate(0, dy);
-      ctx.rotate(-0.11); // Diegetic tilted iron DOWN stamp
-      ctx.font = "900 8.5px 'Segoe UI', system-ui, sans-serif";
-      const dw = ctx.measureText(dText).width + 9;
-      ctx.fillStyle = "rgba(38, 22, 6, 0.96)";
-      ctx.strokeStyle = "#f59e0b";
-      ctx.lineWidth = 1.35;
-      roundRectPath(ctx, -dw / 2, -6.5, dw, 13, 3.5);
-      ctx.fill();
+      ctx.font = "900 8.8px 'Segoe UI', system-ui, sans-serif";
+      const dw = Math.ceil(ctx.measureText(dText).width) + 10;
+      const dh = 13.5;
+
+      // High-contrast obsidian halo so the badge pops over dark terrain, mud, and adjacent bases
+      roundRectPath(ctx, -dw / 2, -dh / 2, dw, dh, 4);
+      ctx.strokeStyle = "rgba(5, 7, 10, 0.96)";
+      ctx.lineWidth = 3.2;
       ctx.stroke();
-      ctx.fillStyle = "#fde68a";
+
+      const downGrad = ctx.createLinearGradient(0, -dh / 2, 0, dh / 2);
+      downGrad.addColorStop(0, "#fbbf24");
+      downGrad.addColorStop(1, "#d97706");
+      ctx.fillStyle = downGrad;
+      ctx.fill();
+
+      ctx.strokeStyle = "#fef08a";
+      ctx.lineWidth = 1.15;
+      ctx.stroke();
+
+      ctx.fillStyle = "#170d02";
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       ctx.fillText(dText, 0, 0.5);
@@ -3762,6 +3906,429 @@ export class BattlefieldCanvas {
     ctx.fillText(text, cx, cy + 0.5);
     ctx.restore();
   }
+
+  private drawCombatTargetingOverlay(ctx: CanvasRenderingContext2D): void {
+    if (!this.callbacks.getCombatTargetingOverlay) return;
+    const hoveredUnitId =
+      this.hovered?.kind === "unit" ? this.hovered.id : null;
+    const spec = this.callbacks.getCombatTargetingOverlay(
+      hoveredUnitId,
+      this.lastCursorWorld
+    );
+    if (!spec) return;
+
+    const state = this.store.getState();
+    const atkProfile = this.store.findUnitProfile(spec.attackerId);
+    const atkState = state.units[spec.attackerId];
+
+    // 1. Optional faint weapon max-range contour around attacker
+    if (
+      atkProfile &&
+      atkState &&
+      typeof spec.maxRangeInches === "number" &&
+      spec.maxRangeInches > 0
+    ) {
+      const { rx, ry } = getBaseRadiiInches(atkProfile.base);
+      const centerSc = this.worldToScreen(atkState.x, atkState.y);
+      ctx.save();
+      ctx.translate(centerSc.x, centerSc.y);
+      ctx.rotate((atkState.rot * Math.PI) / 180);
+      ctx.beginPath();
+      ctx.ellipse(
+        0,
+        0,
+        (rx + spec.maxRangeInches) * this.pxPerInch,
+        (ry + spec.maxRangeInches) * this.pxPerInch,
+        0,
+        0,
+        Math.PI * 2
+      );
+      ctx.setLineDash([6, 6]);
+      ctx.lineWidth = 1.25;
+      ctx.strokeStyle = "rgba(240, 199, 94, 0.35)";
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 2. Optional BLAST radius preview circle + unit splash highlights (including 1" friendly melee chain-splash!)
+    if (spec.blastCircle && spec.blastCircle.radiusInches > 0) {
+      const bc = spec.blastCircle;
+      const centerSc = this.worldToScreen(bc.center.x, bc.center.y);
+      const radPx = bc.radiusInches * this.pxPerInch;
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(centerSc.x, centerSc.y, radPx, 0, Math.PI * 2);
+      ctx.fillStyle = "rgba(239, 68, 68, 0.14)";
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.setLineDash([7, 5]);
+      ctx.strokeStyle = "rgba(248, 113, 113, 0.85)";
+      ctx.stroke();
+      ctx.restore();
+
+      const drawUnitSplashRing = (
+        uid: string,
+        stroke: string,
+        fill: string,
+        tagText?: string
+      ): void => {
+        const up = this.store.findUnitProfile(uid);
+        const us = state.units[uid];
+        if (!up || !us) return;
+        const { rx, ry } = getBaseRadiiInches(up.base);
+        const sc = this.worldToScreen(us.x, us.y);
+        ctx.save();
+        ctx.translate(sc.x, sc.y);
+        ctx.rotate((us.rot * Math.PI) / 180);
+        ctx.beginPath();
+        ctx.ellipse(
+          0,
+          0,
+          rx * this.pxPerInch + 6,
+          ry * this.pxPerInch + 6,
+          0,
+          0,
+          Math.PI * 2
+        );
+        ctx.fillStyle = fill;
+        ctx.fill();
+        ctx.lineWidth = 2.5;
+        ctx.strokeStyle = stroke;
+        ctx.stroke();
+        ctx.restore();
+
+        if (tagText) {
+          this.drawPillLabel(
+            ctx,
+            sc.x,
+            sc.y - ry * this.pxPerInch - 16,
+            tagText,
+            "rgba(24, 15, 10, 0.94)",
+            stroke,
+            "#fde68a"
+          );
+        }
+      };
+
+      for (const eid of bc.enemyUnitIds) {
+        drawUnitSplashRing(eid, "#ef4444", "rgba(239, 68, 68, 0.2)");
+      }
+      for (const fid of bc.friendlySplashUnitIds) {
+        drawUnitSplashRing(
+          fid,
+          "#f59e0b",
+          "rgba(245, 158, 11, 0.24)",
+          "⚠ FRIENDLY BLAST"
+        );
+      }
+      for (const cid of bc.meleeChainFriendlyUnitIds) {
+        drawUnitSplashRing(
+          cid,
+          "#fb923c",
+          "rgba(251, 146, 60, 0.28)",
+          '⚠ 1" MELEE SPLASH'
+        );
+      }
+    }
+
+    // 3. Sightline ray from attacker perimeter to hovered/locked target
+    const p1 = this.worldToScreen(spec.fromWorld.x, spec.fromWorld.y);
+    const p2 = this.worldToScreen(spec.toWorld.x, spec.toWorld.y);
+
+    const strokeByTone: Record<CombatCanvasOverlaySpec["lineTone"], string> = {
+      clear: "#34d399",
+      cover: "#fbbf24",
+      blocked: "#f87171",
+      melee: "#f0c75e",
+    };
+    const stroke = strokeByTone[spec.lineTone];
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(p1.x, p1.y);
+    ctx.lineTo(p2.x, p2.y);
+    ctx.lineWidth = 2.5;
+    if (!spec.legal || spec.lineTone === "blocked") {
+      ctx.setLineDash([6, 5]);
+    }
+    ctx.strokeStyle = stroke;
+    ctx.stroke();
+
+    // Reticle ring at target point
+    ctx.setLineDash([]);
+    ctx.beginPath();
+    ctx.arc(p2.x, p2.y, 7, 0, Math.PI * 2);
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = stroke;
+    ctx.stroke();
+    ctx.restore();
+
+    // 4. Midpoint range / LoS / Cover / Elevation pill strip
+    if (spec.badges.length > 0) {
+      const midX = (p1.x + p2.x) * 0.5;
+      const midY = (p1.y + p2.y) * 0.5 - 14;
+      const joined = spec.badges.map((b) => b.text).join(" • ");
+      const hasBad = spec.badges.some((b) => b.tone === "bad");
+      const hasWarn = spec.badges.some((b) => b.tone === "warn");
+      const pillBorder = hasBad ? "#f87171" : hasWarn ? "#fbbf24" : "#34d399";
+      const pillFg = hasBad ? "#fecaca" : hasWarn ? "#fef3c7" : "#d1fae5";
+      this.drawPillLabel(
+        ctx,
+        Math.max(90, Math.min(this.cssWidth - 90, midX)),
+        Math.max(22, Math.min(this.cssHeight - 22, midY)),
+        joined,
+        "rgba(12, 15, 20, 0.94)",
+        pillBorder,
+        pillFg
+      );
+    }
+  }
+
+  /**
+   * Draws subtle Cover-Hug arcs & miniature shield pips along any adjacent qualifying terrain
+   * piece within `coverContactToleranceInches` (`0.5"`):
+   * - During unit drag/move: highlights every qualifying terrain wall/parapet within `0.5"` so
+   *   the player knows before releasing that the unit can claim Cover from that piece.
+   * - During Combat Targeting / LoS hover: shows shield pips on the target's adjacent walls,
+   *   glowing bright amber-emerald when that wall actively blocks/grants Cover against the current
+   *   sightline, and muted brass-slate when flanked.
+   */
+  private drawCoverHugFeedback(
+    ctx: CanvasRenderingContext2D,
+    activeDragVisuals: ActiveUnitDragVisuals | null
+  ): void {
+    const state = this.store.getState();
+    if (state.terrain.length === 0) return;
+    const ruleset = this.store.getRuleset();
+    const tol =
+      ruleset.los?.coverContactToleranceInches ??
+      ruleset.los?.coverContactEpsilonInches ??
+      0.5;
+    const minH = ruleset.los?.coverMinHeightInches ?? 0.5;
+    const infTags = ruleset.los?.infiniteHeightTags;
+
+    interface CoverHugSubject {
+      profile: UnitProfile;
+      pos: UnitState;
+      observerProfile?: UnitProfile;
+      observerState?: UnitState;
+    }
+
+    const subjects: CoverHugSubject[] = [];
+
+    if (activeDragVisuals) {
+      subjects.push({
+        profile: activeDragVisuals.profile,
+        pos: activeDragVisuals.currentState,
+      });
+    } else {
+      const ct = this.store.getCombatTargeting();
+      if (ct) {
+        const obsProf = this.store.findUnitProfile(ct.attackerId);
+        const obsState = state.units[ct.attackerId];
+        const candTargetId =
+          ct.lockedTargetUnitId ??
+          (this.hovered?.kind === "unit" && this.hovered.id !== ct.attackerId
+            ? this.hovered.id
+            : null);
+        if (candTargetId) {
+          const tgtProf = this.store.findUnitProfile(candTargetId);
+          const tgtState = state.units[candTargetId];
+          if (tgtProf && tgtState && !isUnitNonBlocking(tgtState, ruleset.statusFlags)) {
+            subjects.push({
+              profile: tgtProf,
+              pos: tgtState,
+              observerProfile: obsProf,
+              observerState: obsState,
+            });
+          }
+        }
+      } else {
+        const losPair = this.store.getLoSPair();
+        if (losPair) {
+          const obsProf = this.store.findUnitProfile(losPair.observerId);
+          const obsState = state.units[losPair.observerId];
+          const tgtProf = this.store.findUnitProfile(losPair.targetId);
+          const tgtState = state.units[losPair.targetId];
+          if (tgtProf && tgtState && !isUnitNonBlocking(tgtState, ruleset.statusFlags)) {
+            subjects.push({
+              profile: tgtProf,
+              pos: tgtState,
+              observerProfile: obsProf,
+              observerState: obsState,
+            });
+          }
+        }
+      }
+    }
+
+    if (subjects.length === 0) return;
+
+    for (const subj of subjects) {
+      const contacts = computeUnitCoverHugContacts({
+        unitProfile: subj.profile,
+        unitPos: subj.pos,
+        terrain: state.terrain,
+        contactToleranceInches: tol,
+        minHeightInches: minH,
+        infiniteHeightTags: infTags,
+      });
+      if (contacts.length === 0) continue;
+
+      let activeCoverTerrainId: string | null = null;
+      const hasObserver = Boolean(subj.observerProfile && subj.observerState);
+      if (subj.observerProfile && subj.observerState) {
+        const cov = evaluateTargetCover25D({
+          observerProfile: subj.observerProfile,
+          observerState: subj.observerState,
+          targetProfile: subj.profile,
+          targetState: subj.pos,
+          terrain: state.terrain,
+          statusFlags: ruleset.statusFlags,
+          allowDugIn: false,
+          contactToleranceInches: tol,
+          minHeightInches: minH,
+          infiniteHeightTags: infTags,
+        });
+        if (cov.hasCover && cov.terrainId) {
+          activeCoverTerrainId = cov.terrainId;
+        }
+      }
+
+      const { rx, ry } = getBaseRadiiInches(subj.profile.base);
+      const centerSc = this.worldToScreen(subj.pos.x, subj.pos.y);
+
+      for (const c of contacts) {
+        const isGrantingAgainstRay =
+          !hasObserver || activeCoverTerrainId === c.terrainId;
+        const primaryStroke = !hasObserver
+          ? "#34d399"
+          : isGrantingAgainstRay
+          ? "#fbbf24"
+          : "rgba(148, 163, 184, 0.55)";
+        const glowStroke = !hasObserver
+          ? "rgba(52, 211, 153, 0.28)"
+          : isGrantingAgainstRay
+          ? "rgba(251, 191, 36, 0.32)"
+          : "rgba(148, 163, 184, 0.16)";
+
+        const terrSc = this.worldToScreen(
+          c.terrainEdgePoint.x,
+          c.terrainEdgePoint.y
+        );
+        const baseSc = this.worldToScreen(c.baseEdgePoint.x, c.baseEdgePoint.y);
+
+        // Screen-space angle from unit center toward terrain contact (note Y-flip!)
+        const screenAngle = Math.atan2(
+          terrSc.y - centerSc.y,
+          terrSc.x - centerSc.x
+        );
+        const avgRadPx = ((rx + ry) * 0.5) * this.pxPerInch + 4;
+
+        ctx.save();
+        // 1. Subtle Cover-Hug Arc along the base rim facing the wall
+        ctx.beginPath();
+        ctx.arc(
+          centerSc.x,
+          centerSc.y,
+          avgRadPx,
+          screenAngle - 0.54,
+          screenAngle + 0.54
+        );
+        ctx.lineWidth = 4.5;
+        ctx.lineCap = "round";
+        ctx.strokeStyle = glowStroke;
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.arc(
+          centerSc.x,
+          centerSc.y,
+          avgRadPx,
+          screenAngle - 0.5,
+          screenAngle + 0.5
+        );
+        ctx.lineWidth = 2.2;
+        ctx.lineCap = "round";
+        ctx.strokeStyle = primaryStroke;
+        ctx.stroke();
+
+        // 2. Short tether + highlighted 0.8" edge bar along the terrain boundary
+        if (c.gap2D > 0.03) {
+          ctx.beginPath();
+          ctx.moveTo(baseSc.x, baseSc.y);
+          ctx.lineTo(terrSc.x, terrSc.y);
+          ctx.setLineDash([3, 3]);
+          ctx.lineWidth = 1.4;
+          ctx.strokeStyle = primaryStroke;
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+
+        const halfTickPx = Math.min(18, Math.max(8, 0.45 * this.pxPerInch));
+        // Note: world +y flips to screen -y
+        const tx = c.edgeTangent.x;
+        const ty = -c.edgeTangent.y;
+        ctx.beginPath();
+        ctx.moveTo(terrSc.x - tx * halfTickPx, terrSc.y - ty * halfTickPx);
+        ctx.lineTo(terrSc.x + tx * halfTickPx, terrSc.y + ty * halfTickPx);
+        ctx.lineWidth = 3;
+        ctx.lineCap = "round";
+        ctx.strokeStyle = primaryStroke;
+        ctx.stroke();
+
+        // 3. Tiny Vector Shield Crest Pip centered on `terrSc`
+        this.drawMiniShieldPip(
+          ctx,
+          terrSc.x,
+          terrSc.y,
+          isGrantingAgainstRay ? primaryStroke : "#94a3b8",
+          !hasObserver
+            ? "rgba(6, 36, 28, 0.95)"
+            : isGrantingAgainstRay
+            ? "rgba(42, 28, 6, 0.95)"
+            : "rgba(15, 23, 34, 0.88)"
+        );
+        ctx.restore();
+      }
+    }
+  }
+
+  private drawMiniShieldPip(
+    ctx: CanvasRenderingContext2D,
+    cx: number,
+    cy: number,
+    stroke: string,
+    fill: string
+  ): void {
+    const w = 6.2;
+    const h = 7.4;
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.beginPath();
+    ctx.moveTo(0, -h);
+    ctx.lineTo(w, -h * 0.62);
+    ctx.lineTo(w * 0.88, h * 0.12);
+    ctx.quadraticCurveTo(w * 0.45, h * 0.72, 0, h);
+    ctx.quadraticCurveTo(-w * 0.45, h * 0.72, -w * 0.88, h * 0.12);
+    ctx.lineTo(-w, -h * 0.62);
+    ctx.closePath();
+    ctx.fillStyle = fill;
+    ctx.fill();
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = stroke;
+    ctx.stroke();
+
+    // Inner vertical shield spine accent
+    ctx.beginPath();
+    ctx.moveTo(0, -h * 0.55);
+    ctx.lineTo(0, h * 0.58);
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = stroke;
+    ctx.stroke();
+    ctx.restore();
+  }
 }
 
 /* ============================================================================
@@ -3774,6 +4341,14 @@ function getTerrainVisualStyle(piece: TerrainPiece): {
   borderWidth: number;
   dashed: boolean;
 } {
+  if (piece.tags.includes("smoke")) {
+    return {
+      fill: "rgba(148, 163, 184, 0.36)",
+      stroke: "#cbd5e1",
+      borderWidth: 2,
+      dashed: true,
+    };
+  }
   if (piece.tags.includes("impassable") && !piece.tags.includes("blocking")) {
     return {
       fill: "rgba(32, 16, 18, 0.88)",

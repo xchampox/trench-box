@@ -173,5 +173,12 @@
   },
   "morale": {
     "casualtyThresholdRatio": 0.5
+  },
+  "los": {
+    "infiniteHeightTags": ["smoke"],
+    "coverTag": "cover",
+    "coverContactToleranceInches": 0.5,
+    "coverMinHeightInches": 0.5,
+    "elevatedAdvantageInches": 3.0
   }
 }

@@ -1,0 +1,1623 @@
+import type {
+  CombatCanvasBadge,
+  CombatCanvasOverlaySpec,
+} from "../engine/canvas";
+import {
+  getBloodbathMarkerCost,
+  resolveGroundPointElevationZ,
+} from "../engine/combat";
+import { formatOddsPercent } from "../engine/diceOdds";
+import {
+  computeLoS25D,
+  computeUnitToPointLoS25D,
+  isUnitNonBlocking,
+} from "../engine/geometry";
+import type { EngineStore } from "../engine/state";
+import type {
+  CombatActionMode,
+  CombatTargetingState,
+  Point2D,
+} from "../engine/types";
+import {
+  buildCombatPreviewContext,
+  executeCombatSubAttack,
+  extractUnitCombatActions,
+  type CombatAttackToggles,
+  type CombatPreviewContext,
+  type PerTargetInjuryDecision,
+  type UnitCombatActionOption,
+} from "../rulesets/v1_0";
+import type { ToastTone } from "./rightSidebar";
+import { makeDraggable, type DraggableController } from "./draggable";
+
+function escapeHtml(raw: string): string {
+  return raw
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
+function parseManualDiceCsv(raw: string): number[] | null {
+  const cleaned = raw.trim();
+  if (!cleaned) return null;
+  const nums = cleaned
+    .split(/[\s,;]+/)
+    .map((tok) => Number.parseInt(tok, 10))
+    .filter((n) => Number.isFinite(n) && n >= 1 && n <= 6);
+  return nums.length > 0 ? nums : null;
+}
+
+export interface CombatPanelCallbacks {
+  onToast: (message: string, tone?: ToastTone) => void;
+  onTogglesChanged?: () => void;
+}
+
+export class CombatPanel {
+  private container: HTMLElement;
+  private store: EngineStore;
+  private callbacks: CombatPanelCallbacks;
+
+  private panelEl: HTMLDivElement;
+  private hudLogEl: HTMLDivElement;
+  private hudLogExpanded = false;
+  private panelDrag: DraggableController;
+  private hudLogDrag: DraggableController;
+
+  // Transient UI state while targeting/resolving an attack
+  private toggles: CombatAttackToggles = {};
+  private scatterAngleDeg = 0;
+  private mortalSufferingCount = 0;
+  private mortalSufferingRecipientId = "";
+  private perversionStripCount = 0;
+  private oracleBeastCloakUsed = false;
+  private tormentorPullInches = 12;
+
+  private showManualDiceInputs = false;
+  private manualRedirectDieText = "";
+  private manualActionDiceText = "";
+  private manualInjuryDiceText = "";
+
+  private lastAttackSignature = "";
+
+  constructor(
+    canvasStageContainer: HTMLElement,
+    store: EngineStore,
+    callbacks: CombatPanelCallbacks
+  ) {
+    this.container = canvasStageContainer;
+    this.store = store;
+    this.callbacks = callbacks;
+
+    this.panelEl = document.createElement("div");
+    this.panelEl.id = "combat-resolution-panel";
+    this.panelEl.className = "combat-panel hidden";
+    this.panelEl.addEventListener("pointerdown", (e) => e.stopPropagation());
+    this.panelEl.addEventListener("wheel", (e) => e.stopPropagation());
+    this.container.appendChild(this.panelEl);
+
+    this.hudLogEl = document.createElement("div");
+    this.hudLogEl.id = "combat-hud-log";
+    this.hudLogEl.className = "combat-hud-log hidden";
+    this.hudLogEl.addEventListener("pointerdown", (e) => e.stopPropagation());
+    this.hudLogEl.addEventListener("wheel", (e) => e.stopPropagation());
+    this.container.appendChild(this.hudLogEl);
+
+    this.panelDrag = makeDraggable(this.panelEl, ".cbt-head", {
+      boundsEl: this.container,
+      paddingPx: 10,
+    });
+    this.hudLogDrag = makeDraggable(this.hudLogEl, ".cbt-hud-drag-bar", {
+      boundsEl: this.container,
+      paddingPx: 10,
+    });
+
+    this.render();
+    this.store.subscribe(() => this.render());
+  }
+
+  isOpen(): boolean {
+    return Boolean(this.store.getCombatTargeting());
+  }
+
+  close(): boolean {
+    if (!this.store.getCombatTargeting()) return false;
+    this.store.clearCombatTargeting();
+    return true;
+  }
+
+  /**
+   * Opens targeting & resolution for `attackerId` in a preferred `mode` (`shoot`, `fight`, `free_strike`, `torture`, `spell`)
+   * or specific `actionKey`.
+   */
+  openForUnit(
+    attackerId: string,
+    opts?: {
+      preferredMode?: CombatActionMode;
+      actionKey?: string;
+      freeStrikeOnly?: boolean;
+      ignoreActivationLocks?: boolean;
+    }
+  ): boolean {
+    const state = this.store.getState();
+    const ruleset = this.store.getRuleset();
+    const actions = extractUnitCombatActions(state, ruleset, attackerId, {
+      freeStrikeOnly: opts?.freeStrikeOnly,
+      ignoreActivationLocks: opts?.ignoreActivationLocks,
+    });
+    if (actions.length === 0) {
+      this.callbacks.onToast(
+        "No combat actions available on this unit.",
+        "error"
+      );
+      return false;
+    }
+
+    let chosen: UnitCombatActionOption | undefined;
+    if (opts?.actionKey) {
+      chosen = actions.find((a) => a.actionKey === opts.actionKey);
+    }
+    if (!chosen && opts?.preferredMode) {
+      chosen =
+        actions.find(
+          (a) => a.actionMode === opts.preferredMode && a.enabled
+        ) ?? actions.find((a) => a.actionMode === opts.preferredMode);
+    }
+    if (!chosen) {
+      chosen = actions.find((a) => a.enabled) ?? actions[0];
+    }
+
+    this.resetTogglesForNewAction();
+    this.store.dismissUnpinnedLoS();
+    this.store.setCombatTargeting({
+      attackerId,
+      actionMode: chosen.actionMode,
+      actionKey: chosen.actionKey,
+      isOffHand: chosen.isOffHand,
+      sinCost: chosen.sinCostFixed,
+      groundTargetMode: false,
+      lockedTargetUnitId: null,
+      lockedTargetPoint: null,
+      lockedExtraTargetIds: [],
+      subAttackIndex: 1,
+      subAttackTotal: chosen.subAttackCount,
+    });
+    return true;
+  }
+
+  private resetTogglesForNewAction(): void {
+    this.toggles = {};
+    this.scatterAngleDeg = 0;
+    this.mortalSufferingCount = 0;
+    this.mortalSufferingRecipientId = "";
+    this.perversionStripCount = 0;
+    this.oracleBeastCloakUsed = false;
+    this.tormentorPullInches = 12;
+    this.manualRedirectDieText = "";
+    this.manualActionDiceText = "";
+    this.manualInjuryDiceText = "";
+  }
+
+  getActiveActionOption(
+    ct: CombatTargetingState
+  ): UnitCombatActionOption | null {
+    const state = this.store.getState();
+    const ruleset = this.store.getRuleset();
+    const ignoreLocks = state.activeActivation?.unitId !== ct.attackerId;
+    const activeSeqKey =
+      (ct.subAttackIndex ?? 1) > 1 ? ct.actionKey : undefined;
+    const actions = extractUnitCombatActions(state, ruleset, ct.attackerId, {
+      freeStrikeOnly: ct.actionMode === "free_strike",
+      ignoreActivationLocks: ignoreLocks,
+      activeSequenceActionKey: activeSeqKey,
+    });
+    return (
+      actions.find((a) => a.actionKey === ct.actionKey) ??
+      actions.find((a) => a.actionMode === ct.actionMode && a.enabled) ??
+      actions[0] ??
+      null
+    );
+  }
+
+  private sanitizeTogglesForLiveState(
+    ct: CombatTargetingState,
+    targetUnitId: string | null
+  ): void {
+    const state = this.store.getState();
+    const atkState = state.units[ct.attackerId];
+    if (atkState) {
+      const maxAtkBless = atkState.markers.blessing ?? 0;
+      const maxAtkBlood = atkState.markers.blood ?? 0;
+      if ((this.toggles.attackerBlessingSpent ?? 0) > maxAtkBless) {
+        this.toggles.attackerBlessingSpent = maxAtkBless;
+      }
+      if ((this.toggles.attackerBloodSpentByOpponent ?? 0) > maxAtkBlood) {
+        this.toggles.attackerBloodSpentByOpponent = maxAtkBlood;
+      }
+    }
+
+    if (targetUnitId) {
+      const tgtState = state.units[targetUnitId];
+      if (tgtState) {
+        const tgtBlood = tgtState.markers.blood ?? 0;
+        const tgtBless = tgtState.markers.blessing ?? 0;
+        const tgtDown = tgtState.flags.includes("down");
+        const bbCost = getBloodbathMarkerCost(tgtDown, 0);
+        if (this.toggles.useBloodbath && tgtBlood < bbCost) {
+          this.toggles.useBloodbath = false;
+        }
+        const maxExtraBlood = Math.max(
+          0,
+          tgtBlood - (this.toggles.useBloodbath ? bbCost : 0)
+        );
+        if ((this.toggles.extraBloodDiceSpent ?? 0) > maxExtraBlood) {
+          this.toggles.extraBloodDiceSpent = maxExtraBlood;
+        }
+        if ((this.toggles.targetBlessingSpent ?? 0) > tgtBless) {
+          this.toggles.targetBlessingSpent = tgtBless;
+        }
+      }
+    }
+  }
+
+  /**
+   * Builds live `CombatPreviewContext` for either a hovered candidate or the locked target.
+   */
+  buildPreviewForCandidate(
+    hoveredUnitId: string | null,
+    cursorWorld: Point2D | null
+  ): CombatPreviewContext | null {
+    const ct = this.store.getCombatTargeting();
+    if (!ct) return null;
+    const action = this.getActiveActionOption(ct);
+    if (!action || action.isCharmOfAcedia) return null;
+
+    const state = this.store.getState();
+    const ruleset = this.store.getRuleset();
+
+    let targetUnitId: string | null = ct.lockedTargetUnitId ?? null;
+    let targetPoint: { x: number; y: number; z: number } | null =
+      ct.lockedTargetPoint ?? null;
+
+    if (!targetUnitId && !targetPoint) {
+      if (ct.groundTargetMode && action.allowGroundPointTarget && cursorWorld) {
+        targetPoint = {
+          x: cursorWorld.x,
+          y: cursorWorld.y,
+          z: resolveGroundPointElevationZ(
+            cursorWorld,
+            state.terrain,
+            ruleset.los
+          ),
+        };
+      } else if (hoveredUnitId && hoveredUnitId !== ct.attackerId) {
+        targetUnitId = hoveredUnitId;
+      } else if (
+        action.allowGroundPointTarget &&
+        !hoveredUnitId &&
+        cursorWorld
+      ) {
+        targetPoint = {
+          x: cursorWorld.x,
+          y: cursorWorld.y,
+          z: resolveGroundPointElevationZ(
+            cursorWorld,
+            state.terrain,
+            ruleset.los
+          ),
+        };
+      }
+    }
+
+    if (!targetUnitId && !targetPoint) return null;
+
+    this.sanitizeTogglesForLiveState(ct, targetUnitId);
+
+    return buildCombatPreviewContext({
+      state,
+      ruleset,
+      attackerId: ct.attackerId,
+      action,
+      targetUnitId,
+      targetPoint,
+      toggles: {
+        ...this.toggles,
+        oracleBeastCloakPreview: this.oracleBeastCloakUsed,
+        previousTargetId: ct.previousTargetId ?? null,
+        lockedSameTargetId: ct.lockedSameTargetId ?? null,
+      },
+    });
+  }
+
+  /**
+   * Rules-agnostic geometric spec consumed by `BattlefieldCanvas.drawCombatTargetingOverlay()`.
+   */
+  buildCanvasOverlaySpec(
+    hoveredUnitId: string | null,
+    cursorWorld: Point2D | null
+  ): CombatCanvasOverlaySpec | null {
+    const ct = this.store.getCombatTargeting();
+    if (!ct) return null;
+    const action = this.getActiveActionOption(ct);
+    if (!action) return null;
+
+    const state = this.store.getState();
+    const ruleset = this.store.getRuleset();
+    const atkProfile = this.store.findUnitProfile(ct.attackerId);
+    const atkState = state.units[ct.attackerId];
+    if (!atkProfile || !atkState) return null;
+
+    const maxRange =
+      typeof action.rangeInches === "number"
+        ? action.rangeInches
+        : ruleset.movement.meleeRangeInches;
+
+    const preview = this.buildPreviewForCandidate(hoveredUnitId, cursorWorld);
+    if (!preview || (!preview.targetUnit && !preview.targetPoint)) {
+      return {
+        attackerId: ct.attackerId,
+        fromWorld: { x: atkState.x, y: atkState.y },
+        toWorld: { x: atkState.x, y: atkState.y },
+        legal: true,
+        lineTone: "clear",
+        maxRangeInches: maxRange,
+        badges: [],
+        blastCircle: null,
+      };
+    }
+
+    let fromWorld: Point2D = { x: atkState.x, y: atkState.y };
+    let toWorld: Point2D = preview.targetUnit
+      ? { x: preview.targetUnit.state.x, y: preview.targetUnit.state.y }
+      : { x: preview.targetPoint!.x, y: preview.targetPoint!.y };
+
+    if (preview.targetUnit) {
+      const los = computeLoS25D({
+        observerProfile: atkProfile,
+        observerState: atkState,
+        targetProfile: preview.targetUnit.profile,
+        targetState: preview.targetUnit.state,
+        terrain: state.terrain,
+        statusFlags: ruleset.statusFlags,
+        infiniteHeightTags: ruleset.los?.infiniteHeightTags,
+      });
+      fromWorld = los.p1;
+      toWorld = los.p2;
+    } else if (preview.targetPoint) {
+      const ptLos = computeUnitToPointLoS25D({
+        observerProfile: atkProfile,
+        observerState: atkState,
+        targetPoint: preview.targetPoint,
+        terrain: state.terrain,
+        statusFlags: ruleset.statusFlags,
+        infiniteHeightTags: ruleset.los?.infiniteHeightTags,
+      });
+      fromWorld = ptLos.p1;
+      toWorld = ptLos.p2;
+    }
+
+    const { legality, cover, blastPreview } = preview;
+    const badges: CombatCanvasBadge[] = [];
+
+    if (!legality.legal) {
+      badges.push({
+        text: legality.reason ?? "ILLEGAL TARGET",
+        tone: "bad",
+      });
+    } else {
+      badges.push({
+        text: action.isMeleeAttack
+          ? `MELEE ${legality.gap3D.toFixed(2)}"`
+          : action.isPistolInMelee
+          ? `PISTOL ${legality.gap3D.toFixed(2)}"`
+          : `${legality.gap3D.toFixed(1)}" ${
+              legality.isLongRange ? "LONG" : "SHORT"
+            }`,
+        tone: legality.isLongRange ? "warn" : "good",
+      });
+
+      if (cover.hasCover) {
+        badges.push({
+          text: action.isOphidianRifle
+            ? "COVER (+1D OPHIDIAN)"
+            : action.parsed.hasIgnoreCover && action.isRangedAttack
+            ? "IGNORE COVER"
+            : action.isMeleeAttack
+            ? "DEFENDED OBSTACLE (-1D)"
+            : "COVER (-1D)",
+          tone:
+            action.isOphidianRifle ||
+            (action.parsed.hasIgnoreCover && action.isRangedAttack)
+              ? "good"
+              : "warn",
+        });
+      } else if (action.requiresLoS) {
+        badges.push({ text: "TRUE LOS", tone: "good" });
+      } else {
+        badges.push({ text: "NO LOS REQ", tone: "good" });
+      }
+
+      if (legality.isElevatedPosition) {
+        badges.push({ text: 'ELEV +3.0"+ (+1D)', tone: "good" });
+      }
+      if (legality.shootingIntoMelee.applies) {
+        badges.push({ text: "INTO MELEE (50%)", tone: "warn" });
+      }
+    }
+
+    const lineTone: CombatCanvasOverlaySpec["lineTone"] = !legality.legal
+      ? "blocked"
+      : action.isMeleeAttack
+      ? "melee"
+      : cover.hasCover
+      ? "cover"
+      : "clear";
+
+    const blastCircle =
+      blastPreview && blastPreview.blastCenter
+        ? {
+            center: {
+              x: blastPreview.blastCenter.x,
+              y: blastPreview.blastCenter.y,
+            },
+            radiusInches: action.parsed.blastRadiusInches,
+            enemyUnitIds: blastPreview.hits
+              .filter((h) => !h.isFriendlyToAttacker)
+              .map((h) => h.unitId),
+            friendlySplashUnitIds: blastPreview.hits
+              .filter((h) => h.isFriendlyToAttacker && !h.isMeleeChainSplash)
+              .map((h) => h.unitId),
+            meleeChainFriendlyUnitIds: blastPreview.hits
+              .filter((h) => h.isMeleeChainSplash)
+              .map((h) => h.unitId),
+          }
+        : null;
+
+    return {
+      attackerId: ct.attackerId,
+      fromWorld,
+      toWorld,
+      legal: legality.legal,
+      lineTone,
+      maxRangeInches: maxRange,
+      badges,
+      blastCircle,
+    };
+  }
+
+  /**
+   * Handles left-clicking a unit or ground point on the battlefield while targeting is active.
+   */
+  handleCanvasPick(picked: {
+    unitId: string | null;
+    worldPoint: Point2D;
+  }): boolean {
+    const ct = this.store.getCombatTargeting();
+    if (!ct) return false;
+    const action = this.getActiveActionOption(ct);
+    if (!action) return false;
+
+    const state = this.store.getState();
+    const ruleset = this.store.getRuleset();
+
+    if (picked.unitId) {
+      this.store.selectEntity(
+        { kind: "unit", id: picked.unitId },
+        { forceFocus: true }
+      );
+      if (picked.unitId === ct.attackerId) {
+        return true;
+      }
+    }
+
+    if (
+      picked.unitId &&
+      picked.unitId !== ct.attackerId &&
+      !ct.groundTargetMode
+    ) {
+      // Multi-target Raining Blood (2-3 Sin): clicking additional enemies adds/toggles them!
+      if (
+        action.isRainingBlood &&
+        action.maxTargetsCount > 1 &&
+        ct.lockedTargetUnitId &&
+        ct.lockedTargetUnitId !== picked.unitId
+      ) {
+        const curExtras = new Set(ct.lockedExtraTargetIds ?? []);
+        if (curExtras.has(picked.unitId)) {
+          curExtras.delete(picked.unitId);
+        } else if (1 + curExtras.size < action.maxTargetsCount) {
+          curExtras.add(picked.unitId);
+        }
+        this.store.patchCombatTargeting({
+          lockedExtraTargetIds: [...curExtras],
+        });
+        return true;
+      }
+
+      this.store.patchCombatTargeting({
+        lockedTargetUnitId: picked.unitId,
+        lockedTargetPoint: null,
+        lockedExtraTargetIds: [],
+      });
+      return true;
+    }
+
+    if (
+      action.allowGroundPointTarget &&
+      (ct.groundTargetMode || !picked.unitId)
+    ) {
+      const z = resolveGroundPointElevationZ(
+        picked.worldPoint,
+        state.terrain,
+        ruleset.los
+      );
+      this.store.patchCombatTargeting({
+        lockedTargetUnitId: null,
+        lockedTargetPoint: {
+          x: Number(picked.worldPoint.x.toFixed(2)),
+          y: Number(picked.worldPoint.y.toFixed(2)),
+          z,
+        },
+        lockedExtraTargetIds: [],
+      });
+      return true;
+    }
+
+    return true;
+  }
+
+  private handleResolveAttack(): void {
+    const ct = this.store.getCombatTargeting();
+    if (!ct) return;
+    const action = this.getActiveActionOption(ct);
+    if (!action) return;
+
+    const state = this.store.getState();
+    const ruleset = this.store.getRuleset();
+
+    const subIdx = ct.subAttackIndex ?? 1;
+    const subTotal =
+      action.canExcruciate && this.toggles.useExcruciate
+        ? 2
+        : ct.subAttackTotal ?? action.subAttackCount;
+
+    const manualRedirectDie = this.showManualDiceInputs
+      ? parseManualDiceCsv(this.manualRedirectDieText)?.[0] ?? null
+      : null;
+    const manualActionDice = this.showManualDiceInputs
+      ? parseManualDiceCsv(this.manualActionDiceText)
+      : null;
+    const manualInjuryDice = this.showManualDiceInputs
+      ? parseManualDiceCsv(this.manualInjuryDiceText)
+      : null;
+
+    const perTargetDecisions: Record<string, PerTargetInjuryDecision> = {};
+    if (ct.lockedTargetUnitId) {
+      perTargetDecisions[ct.lockedTargetUnitId] = {
+        useBloodbath: this.toggles.useBloodbath,
+        extraBloodDiceSpent: this.toggles.extraBloodDiceSpent,
+        targetBlessingSpent: this.toggles.targetBlessingSpent,
+        serpentMoonSinSpent: this.toggles.serpentMoonSinSpent,
+        oracleBeastCloakUsed: this.oracleBeastCloakUsed,
+        mortalSufferingSinConverted: this.mortalSufferingCount,
+        mortalSufferingRecipientId:
+          this.mortalSufferingRecipientId || undefined,
+        perversionSinStripped: this.perversionStripCount,
+        naamahriteOpponentIgnoreArmour:
+          this.toggles.naamahriteOpponentIgnoreArmour,
+        tormentorPullInches: action.isTormentorChain
+          ? this.tormentorPullInches
+          : 0,
+        manualInjuryDice,
+      };
+    }
+
+    const plan = executeCombatSubAttack({
+      state,
+      ruleset,
+      attackerId: ct.attackerId,
+      action,
+      targetUnitId: ct.lockedTargetUnitId,
+      extraTargetUnitIds: ct.lockedExtraTargetIds,
+      targetPoint: ct.lockedTargetPoint,
+      toggles: {
+        ...this.toggles,
+        previousTargetId: ct.previousTargetId ?? null,
+        lockedSameTargetId: ct.lockedSameTargetId ?? null,
+      },
+      scatterAngleDeg: this.scatterAngleDeg,
+      perTargetDecisions,
+      manualRedirectDie,
+      manualActionDice,
+      subAttackIndex: subIdx,
+      subAttackTotal: subTotal,
+    });
+
+    if (!plan.legal) {
+      this.callbacks.onToast(
+        plan.illegalReason ?? "Illegal attack target.",
+        "error"
+      );
+      return;
+    }
+
+    const isSmgSecond =
+      Boolean(action.isSubmachineGun) &&
+      Boolean(state.activeActivation?.shootUsed) &&
+      subIdx === 1;
+
+    // Commit this sub-attack immediately as ONE Undo snapshot (Fix #10!)
+    this.store.commitCombatSubAttack({
+      attackerId: ct.attackerId,
+      actionMode: action.actionMode,
+      weaponSlotKey: action.slotKey,
+      spellId: action.actionMode === "spell" ? action.sourceId : undefined,
+      isAssaultWeapon: action.parsed.hasAssault,
+      isHeavyWeapon: action.parsed.hasHeavy,
+      isSubmachineGun: Boolean(action.isSubmachineGun),
+      isSubmachineGunSecondBurst: isSmgSecond,
+      subAttackIndex: subIdx,
+      unitDeltas: plan.unitDeltas,
+      setsCharmOfAcediaPending: plan.setsCharmOfAcediaPending,
+      consumesCharmOfAcedia: plan.consumesCharmOfAcedia,
+      consumesTaediumRisky: plan.consumesTaediumRisky,
+      marksReloadEndAfterSequence: plan.marksReloadEndAfterSequence,
+      endsAttackerActivation: Boolean(plan.endsAttackerActivationReason),
+      combatLogEntry: plan.combatLogEntry,
+      rollLogEntries: plan.rollLogEntries,
+    });
+
+    // Clear one-shot manual dice text after each roll
+    this.manualRedirectDieText = "";
+    this.manualActionDiceText = "";
+    this.manualInjuryDiceText = "";
+    this.toggles.attackerBlessingSpent = 0;
+    this.toggles.attackerBloodSpentByOpponent = 0;
+    this.toggles.useBlackHeart = false;
+    this.toggles.useTaediumRisky = false;
+    if (!plan.nextSubAttackRecommended) {
+      this.toggles.useBloodMagic = false;
+    }
+    this.toggles.useBloodbath = false;
+    this.toggles.extraBloodDiceSpent = 0;
+    this.toggles.targetBlessingSpent = 0;
+    this.oracleBeastCloakUsed = false;
+
+    // Build crisp toast summary
+    const tgtSummary =
+      plan.targetInjuries.length === 0
+        ? plan.actionRoll?.outcome === "FAIL"
+          ? "Missed!"
+          : "Applied!"
+        : plan.targetInjuries
+            .map(
+              (ti) =>
+                `[${ti.targetProfile.code}] ${ti.injury.outcomeLabel}${
+                  ti.injury.finalBloodPlacedOnTarget > 0
+                    ? ` (+${ti.injury.finalBloodPlacedOnTarget} Blood)`
+                    : ""
+                }`
+            )
+            .join(", ");
+
+    this.callbacks.onToast(
+      `${action.shortLabel}${
+        subTotal > 1 ? ` [${subIdx}/${subTotal}]` : ""
+      }: ${plan.actionRoll?.outcome ?? "CAST"} → ${tgtSummary}${
+        plan.endsAttackerActivationReason
+          ? ` (${plan.endsAttackerActivationReason} — Activation Ended)`
+          : ""
+      }`,
+      plan.actionRoll?.outcome === "FAIL" ? "info" : "success"
+    );
+
+    // Fix #10: If multi-attack sequence has more sub-attacks (AUTOMATIC / CLEAVE), keep targeting open for sub-attack + 1!
+    if (plan.nextSubAttackRecommended) {
+      const nextSameTarget = action.focusedFireSameTargetOnly
+        ? ct.lockedTargetUnitId
+        : null;
+      const keepPrev = ct.lockedTargetUnitId;
+      const stillAlive =
+        keepPrev &&
+        !isUnitNonBlocking(
+          this.store.getState().units[keepPrev]!,
+          ruleset.statusFlags
+        );
+      this.store.setCombatTargeting({
+        ...ct,
+        subAttackIndex: subIdx + 1,
+        subAttackTotal: subTotal,
+        previousTargetId: keepPrev,
+        lockedSameTargetId: nextSameTarget,
+        lockedTargetUnitId: stillAlive ? keepPrev : null,
+      });
+      return;
+    }
+
+    // If Fight Action just finished Primary weapon and an Off-Hand melee weapon is now ready, auto-advance to Off-Hand!
+    if (
+      action.actionMode === "fight" &&
+      !plan.endsAttackerActivationReason &&
+      this.store.getState().activeActivation?.unitId === ct.attackerId
+    ) {
+      const nextActions = extractUnitCombatActions(
+        this.store.getState(),
+        ruleset,
+        ct.attackerId
+      );
+      const nextMelee = nextActions.find(
+        (a) => a.actionMode === "fight" && a.enabled
+      );
+      if (nextMelee) {
+        const keepTgt =
+          ct.lockedTargetUnitId &&
+          !isUnitNonBlocking(
+            this.store.getState().units[ct.lockedTargetUnitId]!,
+            ruleset.statusFlags
+          )
+            ? ct.lockedTargetUnitId
+            : null;
+        this.store.setCombatTargeting({
+          attackerId: ct.attackerId,
+          actionMode: "fight",
+          actionKey: nextMelee.actionKey,
+          isOffHand: nextMelee.isOffHand,
+          lockedTargetUnitId: keepTgt,
+          subAttackIndex: 1,
+          subAttackTotal: nextMelee.subAttackCount,
+        });
+        return;
+      }
+    }
+
+    this.store.clearCombatTargeting();
+  }
+
+  private renderHudCombatLog(): void {
+    const entries = this.store.getState().combatLog ?? [];
+    if (entries.length === 0) {
+      this.hudLogEl.classList.add("hidden");
+      return;
+    }
+    this.hudLogEl.classList.remove("hidden");
+    const latest = entries[0];
+
+    const listHtml = this.hudLogExpanded
+      ? `
+        <div class="cbt-hud-list">
+          ${entries
+            .slice(0, 12)
+            .map((e) => {
+              const sub =
+                e.subAttackTotal && e.subAttackTotal > 1
+                  ? ` [${e.subAttackIndex}/${e.subAttackTotal}]`
+                  : "";
+              const tgts =
+                e.targets.length === 0
+                  ? `<span class="rs-micro-hint">${escapeHtml(
+                      e.actionOutcome ?? "MISS"
+                    )}</span>`
+                  : e.targets
+                      .map(
+                        (t) =>
+                          `<span>[${escapeHtml(t.code)}] <strong>${escapeHtml(
+                            t.outcomeLabel
+                          )}</strong>${
+                            t.bloodPlaced > 0 ? ` +${t.bloodPlaced}🩸` : ""
+                          }</span>`
+                      )
+                      .join(" • ");
+              return `
+                <div class="cbt-hud-item">
+                  <div class="cbt-hud-item-top">
+                    <span>T${e.turn} <strong>${escapeHtml(
+                e.attackerLabel
+              )}</strong> • ${escapeHtml(e.weaponOrSpellLabel)}${escapeHtml(
+                sub
+              )}</span>
+                    <span class="cbt-hud-out">${escapeHtml(
+                      e.actionOutcome ?? ""
+                    )}</span>
+                  </div>
+                  <div class="cbt-hud-item-sub">→ ${escapeHtml(
+                    e.targetLabel
+                  )}: ${tgts}</div>
+                </div>
+              `;
+            })
+            .join("")}
+        </div>
+      `
+      : "";
+
+    this.hudLogEl.innerHTML = `
+      <div class="cbt-hud-pill-row">
+        <span class="cbt-hud-drag-bar draggable-handle" title="Drag Combat Log (double-click to reset)">⠿</span>
+        <button type="button" id="cbt-hud-toggle" class="cbt-hud-pill" title="Toggle Combat Log">
+          <span>⚔ Combat Log (${entries.length}): <strong>${escapeHtml(
+      latest.weaponOrSpellLabel
+    )}</strong> → ${escapeHtml(latest.actionOutcome ?? "OK")}</span>
+          <span>${this.hudLogExpanded ? "▴" : "▾"}</span>
+        </button>
+        <button type="button" class="mini-btn drag-reset-btn" data-drag-reset title="Reset Combat Log position">↺</button>
+      </div>
+      ${listHtml}
+    `;
+    this.hudLogDrag?.clampIntoBounds();
+
+    this.hudLogEl
+      .querySelector<HTMLButtonElement>("#cbt-hud-toggle")
+      ?.addEventListener("click", () => {
+        this.hudLogExpanded = !this.hudLogExpanded;
+        this.renderHudCombatLog();
+      });
+  }
+
+  render(): void {
+    this.renderHudCombatLog();
+
+    const ct = this.store.getCombatTargeting();
+    if (!ct) {
+      this.panelEl.classList.add("hidden");
+      this.lastAttackSignature = "";
+      return;
+    }
+
+    const state = this.store.getState();
+    const ruleset = this.store.getRuleset();
+    const attacker = this.store.findUnitProfile(ct.attackerId);
+    const atkState = state.units[ct.attackerId];
+    if (!attacker || !atkState) {
+      this.panelEl.classList.add("hidden");
+      return;
+    }
+
+    const sig = `${ct.attackerId}:${ct.actionKey}:${ct.subAttackIndex ?? 1}`;
+    if (sig !== this.lastAttackSignature) {
+      this.lastAttackSignature = sig;
+    }
+
+    const ignoreLocks = state.activeActivation?.unitId !== ct.attackerId;
+    const activeSeqKey =
+      (ct.subAttackIndex ?? 1) > 1 ? ct.actionKey : undefined;
+    const allActions = extractUnitCombatActions(state, ruleset, ct.attackerId, {
+      freeStrikeOnly: ct.actionMode === "free_strike",
+      ignoreActivationLocks: ignoreLocks,
+      activeSequenceActionKey: activeSeqKey,
+    });
+    const action = this.getActiveActionOption(ct);
+    if (!action) {
+      this.panelEl.classList.add("hidden");
+      return;
+    }
+
+    // Build candidate target dropdown list
+    const allBoardUnits = [
+      ...state.rosters.south.profiles,
+      ...state.rosters.north.profiles,
+    ].filter(
+      (p) =>
+        p.id !== ct.attackerId &&
+        state.units[p.id] &&
+        !isUnitNonBlocking(state.units[p.id], ruleset.statusFlags) &&
+        (action.actionMode === "torture"
+          ? p.side === attacker.side
+          : p.side !== attacker.side)
+    );
+
+    this.sanitizeTogglesForLiveState(ct, ct.lockedTargetUnitId ?? null);
+
+    const preview = action.isCharmOfAcedia
+      ? null
+      : buildCombatPreviewContext({
+          state,
+          ruleset,
+          attackerId: ct.attackerId,
+          action,
+          targetUnitId: ct.lockedTargetUnitId,
+          targetPoint: ct.lockedTargetPoint,
+          toggles: {
+            ...this.toggles,
+            oracleBeastCloakPreview: this.oracleBeastCloakUsed,
+            previousTargetId: ct.previousTargetId ?? null,
+            lockedSameTargetId: ct.lockedSameTargetId ?? null,
+          },
+        });
+
+    const subTotal =
+      action.canExcruciate && this.toggles.useExcruciate
+        ? 2
+        : ct.subAttackTotal ?? action.subAttackCount;
+    const subIdx = ct.subAttackIndex ?? 1;
+
+    const actionOptionsHtml = allActions
+      .map(
+        (a) =>
+          `<option value="${escapeHtml(a.actionKey)}" ${
+            a.actionKey === action.actionKey ? "selected" : ""
+          } ${!a.enabled ? "disabled" : ""}>[${a.actionMode
+            .toUpperCase()
+            .replace("_", " ")}] ${escapeHtml(a.label)}${
+            !a.enabled && a.disabledReason
+              ? ` — ${escapeHtml(a.disabledReason)}`
+              : ""
+          }</option>`
+      )
+      .join("");
+
+    const targetSelectHtml = action.isCharmOfAcedia
+      ? `<div class="rs-micro-hint">Self-buff: makes next Success Roll this Activation an automatic Success.</div>`
+      : `
+        <div class="cbt-target-row">
+          <select id="cbt-target-select" class="field-input compact-select">
+            <option value="">🎯 Click Target on Board (or select here)...</option>
+            ${allBoardUnits
+              .map(
+                (u) =>
+                  `<option value="${escapeHtml(u.id)}" ${
+                    u.id === ct.lockedTargetUnitId ? "selected" : ""
+                  }>[${escapeHtml(u.code)}] ${escapeHtml(u.name)}</option>`
+              )
+              .join("")}
+          </select>
+          ${
+            action.allowGroundPointTarget
+              ? `<button type="button" id="cbt-ground-mode-btn" class="mini-btn ${
+                  ct.groundTargetMode || ct.lockedTargetPoint
+                    ? "primary-mini"
+                    : ""
+                }" title="Target a 1mm visible battlefield ground point">⊕ Ground Pt</button>`
+              : ""
+          }
+        </div>
+      `;
+
+    const extraRainingTargetsHtml =
+      action.isRainingBlood &&
+      action.maxTargetsCount > 1 &&
+      ct.lockedTargetUnitId
+        ? `
+          <div class="cbt-extra-targets">
+            <span class="rs-micro-hint">Raining Blood (${action.maxTargetsCount} Targets — click additional enemies on board):</span>
+            <div class="chip-wrap">
+              ${allBoardUnits
+                .filter((u) => u.id !== ct.lockedTargetUnitId)
+                .map((u) => {
+                  const sel = (ct.lockedExtraTargetIds ?? []).includes(u.id);
+                  return `<button type="button" class="mini-chip ${
+                    sel ? "active" : ""
+                  }" data-cbt-extra-tgt="${escapeHtml(u.id)}">[${escapeHtml(
+                    u.code
+                  )}]</button>`;
+                })
+                .join("")}
+            </div>
+          </div>
+        `
+        : "";
+
+    // Odds & Modifiers Summary Strip
+    let oddsStripHtml = "";
+    if (preview) {
+      if (!preview.legality.legal) {
+        oddsStripHtml = `<div class="cbt-illegal-box">⛔ ${escapeHtml(
+          preview.legality.reason ?? "Select a legal target in range & LoS."
+        )}</div>`;
+      } else if (preview.odds) {
+        const o = preview.odds;
+        oddsStripHtml = `
+          <div class="cbt-odds-bar">
+            <div><span>HIT</span><strong>${formatOddsPercent(
+              o.action.hitProb
+            )}</strong><small>Crit ${formatOddsPercent(
+          o.action.critProb
+        )}</small></div>
+            <div><span>MINOR</span><strong>${formatOddsPercent(
+              o.minorHitProb
+            )}</strong></div>
+            <div><span>DOWN</span><strong>${formatOddsPercent(
+              o.downProb
+            )}</strong></div>
+            <div class="kill"><span>KILL (OoA)</span><strong>${formatOddsPercent(
+              o.outOfActionProb
+            )}</strong></div>
+          </div>
+        `;
+      }
+    }
+
+    const def = preview?.targetDefense;
+    const atkBlessMax = atkState.markers.blessing ?? 0;
+    const atkBloodMax = atkState.markers.blood ?? 0;
+    const tgtState = ct.lockedTargetUnitId
+      ? state.units[ct.lockedTargetUnitId]
+      : undefined;
+    const tgtBloodMax = tgtState?.markers.blood ?? 0;
+    const tgtBlessMax = tgtState?.markers.blessing ?? 0;
+
+    // Marker & Court Reaction Controls
+    const controlsHtml = action.isCharmOfAcedia
+      ? ""
+      : `
+        <div class="cbt-controls-grid">
+          ${
+            action.rollKind === "2d6"
+              ? `
+                <div class="cbt-ctrl-item">
+                  <span>Atk Blessing (+1D/${atkBlessMax})</span>
+                  <input type="number" id="cbt-atk-bless" class="field-input compact-input cbt-num" min="0" max="${atkBlessMax}" value="${
+                  this.toggles.attackerBlessingSpent ?? 0
+                }" ${atkBlessMax === 0 ? "disabled" : ""} />
+                </div>
+                <div class="cbt-ctrl-item">
+                  <span>Atk Blood (−1D/${atkBloodMax})</span>
+                  <input type="number" id="cbt-atk-blood" class="field-input compact-input cbt-num" min="0" max="${atkBloodMax}" value="${
+                  this.toggles.attackerBloodSpentByOpponent ?? 0
+                }" ${atkBloodMax === 0 ? "disabled" : ""} />
+                </div>
+              `
+              : ""
+          }
+          ${
+            def && action.actionMode !== "torture" && action.rollKind !== "no_roll"
+              ? `
+                <div class="cbt-ctrl-item">
+                  <span>Tgt Blood (+1 InjD/${def.maxExtraBloodDice})</span>
+                  <input type="number" id="cbt-tgt-blood" class="field-input compact-input cbt-num" min="0" max="${
+                    def.maxExtraBloodDice
+                  }" value="${Math.min(
+                  def.maxExtraBloodDice,
+                  this.toggles.extraBloodDiceSpent ?? 0
+                )}" ${def.maxExtraBloodDice === 0 ? "disabled" : ""} />
+                </div>
+                <div class="cbt-ctrl-item">
+                  <span>Tgt Blessing (−1 InjD/${tgtBlessMax})</span>
+                  <input type="number" id="cbt-tgt-bless" class="field-input compact-input cbt-num" min="0" max="${tgtBlessMax}" value="${
+                  this.toggles.targetBlessingSpent ?? 0
+                }" ${tgtBlessMax === 0 ? "disabled" : ""} />
+                </div>
+              `
+              : ""
+          }
+          <div class="cbt-ctrl-item">
+            <span>Manual ±ActD / ±InjD / ±Flat</span>
+            <div class="cbt-triple-num">
+              <input type="number" id="cbt-man-actd" class="field-input compact-input cbt-num" min="-6" max="6" value="${
+                this.toggles.manualActionDiceMod ?? 0
+              }" title="Manual Action ±DICE" />
+              <input type="number" id="cbt-man-injd" class="field-input compact-input cbt-num" min="-6" max="6" value="${
+                this.toggles.manualInjuryDiceMod ?? 0
+              }" title="Manual Injury ±DICE" />
+              <input type="number" id="cbt-man-flat" class="field-input compact-input cbt-num" min="-6" max="6" value="${
+                this.toggles.manualInjuryFlatMod ?? 0
+              }" title="Manual Flat Injury Modifier" />
+            </div>
+          </div>
+        </div>
+
+        <div class="chip-wrap cbt-reaction-chips">
+          ${
+            def?.bloodbathAvailable
+              ? `<button type="button" class="mini-chip bloodbath-chip ${
+                  this.toggles.useBloodbath ? "active" : ""
+                }" id="cbt-tog-bloodbath">🩸 Bloodbath (${
+                  def.bloodbathCost
+                }/${tgtBloodMax} Blood → ${
+                  action.parsed.hasDeadly ? "4D6!" : action.isTortureInstrument ? "2D6" : "3D6"
+                })</button>`
+              : ""
+          }
+          ${
+            action.isBowOfLethe
+              ? `<button type="button" class="mini-chip active" id="cbt-tog-bow">🏹 Bow of Lethe: ${
+                  (this.toggles.bowOfLetheMode ?? "injury_dice") ===
+                  "injury_dice"
+                    ? "+2 INJURY DICE"
+                    : "IGNORE ARMOUR"
+                }</button>`
+              : ""
+          }
+          ${
+            action.canExcruciate
+              ? `<button type="button" class="mini-chip ${
+                  this.toggles.useExcruciate ? "active" : ""
+                }" id="cbt-tog-excruciate">⚙ Excruciate (AUTOMATIC 2, RELOAD)</button>`
+              : ""
+          }
+          ${
+            preview?.blackHeartAvailable
+              ? `<button type="button" class="mini-chip ${
+                  this.toggles.useBlackHeart ? "active" : ""
+                }" id="cbt-tog-blackheart">🖤 Black Heart (1 Sin → +1D)</button>`
+              : ""
+          }
+          ${
+            preview?.bloodMagicAvailable
+              ? `<button type="button" class="mini-chip ${
+                  this.toggles.useBloodMagic ? "active" : ""
+                }" id="cbt-tog-bloodmagic">🩸 Blood Magic (1 Sin → +1 InjD All)</button>`
+              : ""
+          }
+          ${
+            preview?.taediumEligible
+              ? `<button type="button" class="mini-chip ${
+                  preview.taediumIsOn ? "active" : ""
+                }" id="cbt-tog-taedium" ${
+                  preview.taediumArmedFromBar ? "disabled" : ""
+                } title="${
+                  preview.taediumArmedFromBar
+                    ? "Taedium Operandi already triggered via Activation Bar for this roll (+0 DICE, RISKY)"
+                    : `Taedium Operandi (Silk Bed of Sloth): +0 DICE, places +${preview.taediumSinGain} Sin at Success Roll step and makes this roll RISKY`
+                }">⚡ Taedium${
+                  preview.taediumArmedFromBar ? " Armed" : ""
+                } (+${preview.taediumSinGain} Sin, RISKY)</button>`
+              : ""
+          }
+          ${
+            def && def.serpentMoonMaxSin >= 2
+              ? `<button type="button" class="mini-chip ${
+                  (this.toggles.serpentMoonSinSpent ?? 0) > 0 ? "active" : ""
+                }" id="cbt-tog-serpent">🌙 Serpent Moon (${
+                  this.toggles.serpentMoonSinSpent ?? 0
+                } Sin → -${Math.floor(
+                  (this.toggles.serpentMoonSinSpent ?? 0) / 2
+                )} Flat)</button>`
+              : ""
+          }
+          ${
+            def?.oracleBeastCloakAvailable
+              ? `<button type="button" class="mini-chip ${
+                  this.oracleBeastCloakUsed ? "active" : ""
+                }" id="cbt-tog-oracle">🧥 Oracle Cloak (3 Sin → No Effect)</button>`
+              : ""
+          }
+          ${
+            action.isIronMaidenFlail
+              ? `<button type="button" class="mini-chip ${
+                  this.toggles.ironMaidenCrushedInside ? "active" : ""
+                }" id="cbt-tog-ironmaiden">⛓ Crushed Inside (IGNORE ARMOUR, +1 Sin)</button>`
+              : ""
+          }
+          ${
+            action.isNaamahriteScourge
+              ? `<button type="button" class="mini-chip ${
+                  this.toggles.naamahriteOpponentIgnoreArmour ? "active" : ""
+                }" id="cbt-tog-naamahrite">⚔ Opponent: ${
+                  this.toggles.naamahriteOpponentIgnoreArmour
+                    ? "IGNORE ARMOUR (Minor=NoEff)"
+                    : "Grant +1 Sin"
+                }</button>`
+              : ""
+          }
+        </div>
+
+        ${
+          preview?.mortalSufferingAvailable ||
+          def?.perversionAvailable ||
+          action.isTormentorChain ||
+          action.parsed.hasScatter
+            ? `
+              <div class="cbt-special-row">
+                ${
+                  preview?.mortalSufferingAvailable
+                    ? `
+                      <div class="cbt-ctrl-item">
+                        <span>Mortal Suffering (Blood→Sin)</span>
+                        <div class="btn-row">
+                          <input type="number" id="cbt-mortal-cnt" class="field-input compact-input cbt-num" min="0" max="6" value="${
+                            this.mortalSufferingCount
+                          }" />
+                          <select id="cbt-mortal-rec" class="field-input compact-select">
+                            ${preview.mortalSufferingRecipients
+                              .map(
+                                (r) =>
+                                  `<option value="${escapeHtml(r.unitId)}" ${
+                                    r.unitId === this.mortalSufferingRecipientId
+                                      ? "selected"
+                                      : ""
+                                  }>[${escapeHtml(r.code)}]</option>`
+                              )
+                              .join("")}
+                          </select>
+                        </div>
+                      </div>
+                    `
+                    : ""
+                }
+                ${
+                  def?.perversionAvailable
+                    ? `
+                      <div class="cbt-ctrl-item">
+                        <span>Opponent Perversion (Strip Sin)</span>
+                        <input type="number" id="cbt-perv-cnt" class="field-input compact-input cbt-num" min="0" max="${
+                          tgtState?.markers.sin ?? 0
+                        }" value="${this.perversionStripCount}" />
+                      </div>
+                    `
+                    : ""
+                }
+                ${
+                  action.isTormentorChain
+                    ? `
+                      <div class="cbt-ctrl-item">
+                        <span>Tormentor Pull (0–12")</span>
+                        <input type="number" id="cbt-pull-dist" class="field-input compact-input cbt-num" min="0" max="12" step="1" value="${
+                          this.tormentorPullInches
+                        }" />
+                      </div>
+                    `
+                    : ""
+                }
+                ${
+                  action.parsed.hasScatter
+                    ? `
+                      <div class="cbt-ctrl-item">
+                        <span>Opponent Scatter Bearing (°)</span>
+                        <input type="number" id="cbt-scatter-deg" class="field-input compact-input cbt-num" min="0" max="359" step="45" value="${
+                          this.scatterAngleDeg
+                        }" title="0°=N, 90°=E, 180°=S, 270°=W" />
+                      </div>
+                    `
+                    : ""
+                }
+              </div>
+            `
+            : ""
+        }
+      `;
+
+    const manualDiceBlockHtml = `
+      <div class="cbt-manual-toggle-row">
+        <button type="button" id="cbt-toggle-manual" class="mini-btn ${
+          this.showManualDiceInputs ? "primary-mini" : ""
+        }">
+          ⌨ ${this.showManualDiceInputs ? "Hide Physical Dice" : "Physical Dice"}
+        </button>
+        ${
+          this.showManualDiceInputs
+            ? `
+              <input type="text" id="cbt-man-act-csv" class="field-input compact-input" placeholder="Action D6s (e.g. 5,4)" value="${escapeHtml(
+                this.manualActionDiceText
+              )}" />
+              <input type="text" id="cbt-man-inj-csv" class="field-input compact-input" placeholder="Injury D6s (e.g. 6,3)" value="${escapeHtml(
+                this.manualInjuryDiceText
+              )}" />
+              ${
+                preview?.legality.shootingIntoMelee.applies
+                  ? `<input type="text" id="cbt-man-red-csv" class="field-input compact-input cbt-num" placeholder="1D6" value="${escapeHtml(
+                      this.manualRedirectDieText
+                    )}" title="Shooting into Melee 1D6 (1-3 Friendly, 4-6 Target)" />`
+                  : ""
+              }
+            `
+            : ""
+        }
+      </div>
+    `;
+
+    const canExecute =
+      action.isCharmOfAcedia || Boolean(preview?.legality.legal);
+    const sel = this.store.getSelection();
+    const isAttackerInspected =
+      sel?.kind === "unit" && sel.id === attacker.id;
+
+    this.panelEl.innerHTML = `
+      <div class="cbt-head draggable-handle">
+        <div class="cbt-head-title">
+          <span class="drag-grip" aria-hidden="true">⠿</span>
+          <button
+            type="button"
+            id="cbt-focus-attacker-btn"
+            class="act-code-badge clickable-unit-badge side-${attacker.side} ${
+      isAttackerInspected ? "is-inspected" : ""
+    }"
+            data-no-drag
+            title="Click to inspect attacker [${escapeHtml(
+              attacker.code
+            )}] ${escapeHtml(attacker.name)} in Right Sidebar"
+          >⚔ ${escapeHtml(attacker.code)}</button>
+          <strong>Tactical Combat${
+            subTotal > 1 ? ` — Attack ${subIdx}/${subTotal}` : ""
+          }</strong>
+        </div>
+        <div class="header-drag-actions">
+          <button type="button" class="mini-btn drag-reset-btn" data-drag-reset title="Reset panel position (or double-click header)">↺</button>
+          <button type="button" id="cbt-close-btn" class="mini-btn" title="Close Combat Panel (Esc)">✕</button>
+        </div>
+      </div>
+
+      <select id="cbt-action-select" class="field-input compact-select">
+        ${actionOptionsHtml}
+      </select>
+
+      ${targetSelectHtml}
+      ${extraRainingTargetsHtml}
+      ${oddsStripHtml}
+      ${controlsHtml}
+      ${manualDiceBlockHtml}
+
+      <div class="cbt-footer">
+        <span class="rs-micro-hint">${
+          action.parsed.hasReload ||
+          (action.canExcruciate && this.toggles.useExcruciate)
+            ? "⚠ RELOAD: Ends Activation after attack completes"
+            : "Ctrl+Z reverts any resolved sub-attack"
+        }</span>
+        <button type="button" id="cbt-execute-btn" class="action-btn dice-roll-btn compact-btn" ${
+          !canExecute ? "disabled" : ""
+        }>
+          ${
+            action.isCharmOfAcedia
+              ? "✦ Cast Charm of Acedia"
+              : action.rollKind === "no_roll"
+              ? `✦ Apply ${escapeHtml(action.shortLabel)}`
+              : `🎲 Resolve ${escapeHtml(action.shortLabel)}${
+                  subTotal > 1 ? ` (${subIdx}/${subTotal})` : ""
+                }`
+          }
+        </button>
+      </div>
+    `;
+
+    this.panelEl.classList.remove("hidden");
+    this.panelDrag.clampIntoBounds();
+    this.bindPanelEvents(ct, action, def?.serpentMoonMaxSin ?? 0);
+    this.callbacks.onTogglesChanged?.();
+  }
+
+  private bindPanelEvents(
+    ct: CombatTargetingState,
+    action: UnitCombatActionOption,
+    serpentMoonMaxSin: 0 | 2 | 4 | 6
+  ): void {
+    this.panelEl
+      .querySelector<HTMLButtonElement>("#cbt-close-btn")
+      ?.addEventListener("click", () => this.close());
+
+    this.panelEl
+      .querySelector<HTMLButtonElement>("#cbt-focus-attacker-btn")
+      ?.addEventListener("click", () => {
+        this.store.selectEntity(
+          { kind: "unit", id: ct.attackerId },
+          { forceFocus: true }
+        );
+      });
+
+    this.panelEl
+      .querySelector<HTMLSelectElement>("#cbt-action-select")
+      ?.addEventListener("change", (e) => {
+        const nextKey = (e.target as HTMLSelectElement).value;
+        const state = this.store.getState();
+        const ruleset = this.store.getRuleset();
+        const ignoreLocks = state.activeActivation?.unitId !== ct.attackerId;
+        const nextAct = extractUnitCombatActions(
+          state,
+          ruleset,
+          ct.attackerId,
+          {
+            freeStrikeOnly: ct.actionMode === "free_strike",
+            ignoreActivationLocks: ignoreLocks,
+          }
+        ).find((a) => a.actionKey === nextKey);
+        if (!nextAct) return;
+        this.resetTogglesForNewAction();
+        this.store.setCombatTargeting({
+          attackerId: ct.attackerId,
+          actionMode: nextAct.actionMode,
+          actionKey: nextAct.actionKey,
+          isOffHand: nextAct.isOffHand,
+          sinCost: nextAct.sinCostFixed,
+          groundTargetMode: false,
+          lockedTargetUnitId: ct.lockedTargetUnitId,
+          lockedTargetPoint: null,
+          lockedExtraTargetIds: [],
+          subAttackIndex: 1,
+          subAttackTotal: nextAct.subAttackCount,
+        });
+      });
+
+    this.panelEl
+      .querySelector<HTMLSelectElement>("#cbt-target-select")
+      ?.addEventListener("change", (e) => {
+        const val = (e.target as HTMLSelectElement).value || null;
+        if (val) {
+          this.store.selectEntity(
+            { kind: "unit", id: val },
+            { forceFocus: true }
+          );
+        }
+        this.store.patchCombatTargeting({
+          lockedTargetUnitId: val,
+          lockedTargetPoint: null,
+          groundTargetMode: false,
+          lockedExtraTargetIds: [],
+        });
+      });
+
+    this.panelEl
+      .querySelector<HTMLButtonElement>("#cbt-ground-mode-btn")
+      ?.addEventListener("click", () => {
+        this.store.patchCombatTargeting({
+          groundTargetMode: !ct.groundTargetMode,
+          lockedTargetUnitId: null,
+        });
+      });
+
+    this.panelEl
+      .querySelectorAll<HTMLButtonElement>("[data-cbt-extra-tgt]")
+      .forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const uid = btn.dataset.cbtExtraTgt;
+          if (!uid) return;
+          this.store.selectEntity(
+            { kind: "unit", id: uid },
+            { forceFocus: true }
+          );
+          const set = new Set(ct.lockedExtraTargetIds ?? []);
+          if (set.has(uid)) set.delete(uid);
+          else if (1 + set.size < action.maxTargetsCount) set.add(uid);
+          this.store.patchCombatTargeting({ lockedExtraTargetIds: [...set] });
+        });
+      });
+
+    const bindNum = (
+      sel: string,
+      apply: (val: number) => void
+    ): void => {
+      const el = this.panelEl.querySelector<HTMLInputElement>(sel);
+      el?.addEventListener("change", () => {
+        const v = Number.parseInt(el.value, 10);
+        apply(Number.isFinite(v) ? v : 0);
+        this.render();
+      });
+    };
+
+    bindNum("#cbt-atk-bless", (v) => {
+      this.toggles.attackerBlessingSpent = Math.max(0, v);
+    });
+    bindNum("#cbt-atk-blood", (v) => {
+      this.toggles.attackerBloodSpentByOpponent = Math.max(0, v);
+    });
+    bindNum("#cbt-tgt-blood", (v) => {
+      this.toggles.extraBloodDiceSpent = Math.max(0, v);
+    });
+    bindNum("#cbt-tgt-bless", (v) => {
+      this.toggles.targetBlessingSpent = Math.max(0, v);
+    });
+    bindNum("#cbt-man-actd", (v) => {
+      this.toggles.manualActionDiceMod = v;
+    });
+    bindNum("#cbt-man-injd", (v) => {
+      this.toggles.manualInjuryDiceMod = v;
+    });
+    bindNum("#cbt-man-flat", (v) => {
+      this.toggles.manualInjuryFlatMod = v;
+    });
+    bindNum("#cbt-mortal-cnt", (v) => {
+      this.mortalSufferingCount = Math.max(0, v);
+    });
+    bindNum("#cbt-perv-cnt", (v) => {
+      this.perversionStripCount = Math.max(0, v);
+    });
+    bindNum("#cbt-pull-dist", (v) => {
+      this.tormentorPullInches = Math.max(0, Math.min(12, v));
+    });
+    bindNum("#cbt-scatter-deg", (v) => {
+      this.scatterAngleDeg = ((v % 360) + 360) % 360;
+    });
+
+    this.panelEl
+      .querySelector<HTMLSelectElement>("#cbt-mortal-rec")
+      ?.addEventListener("change", (e) => {
+        this.mortalSufferingRecipientId = (e.target as HTMLSelectElement).value;
+      });
+
+    this.panelEl
+      .querySelector<HTMLButtonElement>("#cbt-tog-bloodbath")
+      ?.addEventListener("click", () => {
+        this.toggles.useBloodbath = !this.toggles.useBloodbath;
+        this.render();
+      });
+
+    this.panelEl
+      .querySelector<HTMLButtonElement>("#cbt-tog-bow")
+      ?.addEventListener("click", () => {
+        this.toggles.bowOfLetheMode =
+          (this.toggles.bowOfLetheMode ?? "injury_dice") === "injury_dice"
+            ? "ignore_armour"
+            : "injury_dice";
+        this.render();
+      });
+
+    this.panelEl
+      .querySelector<HTMLButtonElement>("#cbt-tog-excruciate")
+      ?.addEventListener("click", () => {
+        this.toggles.useExcruciate = !this.toggles.useExcruciate;
+        this.render();
+      });
+
+    this.panelEl
+      .querySelector<HTMLButtonElement>("#cbt-tog-blackheart")
+      ?.addEventListener("click", () => {
+        this.toggles.useBlackHeart = !this.toggles.useBlackHeart;
+        this.render();
+      });
+
+    this.panelEl
+      .querySelector<HTMLButtonElement>("#cbt-tog-bloodmagic")
+      ?.addEventListener("click", () => {
+        this.toggles.useBloodMagic = !this.toggles.useBloodMagic;
+        this.render();
+      });
+
+    this.panelEl
+      .querySelector<HTMLButtonElement>("#cbt-tog-taedium")
+      ?.addEventListener("click", () => {
+        this.toggles.useTaediumRisky = !this.toggles.useTaediumRisky;
+        this.render();
+      });
+
+    this.panelEl
+      .querySelector<HTMLButtonElement>("#cbt-tog-serpent")
+      ?.addEventListener("click", () => {
+        const cur = this.toggles.serpentMoonSinSpent ?? 0;
+        const next = (cur + 2 > serpentMoonMaxSin ? 0 : cur + 2) as
+          | 0
+          | 2
+          | 4
+          | 6;
+        this.toggles.serpentMoonSinSpent = next;
+        this.render();
+      });
+
+    this.panelEl
+      .querySelector<HTMLButtonElement>("#cbt-tog-oracle")
+      ?.addEventListener("click", () => {
+        this.oracleBeastCloakUsed = !this.oracleBeastCloakUsed;
+        this.render();
+      });
+
+    this.panelEl
+      .querySelector<HTMLButtonElement>("#cbt-tog-ironmaiden")
+      ?.addEventListener("click", () => {
+        this.toggles.ironMaidenCrushedInside =
+          !this.toggles.ironMaidenCrushedInside;
+        this.render();
+      });
+
+    this.panelEl
+      .querySelector<HTMLButtonElement>("#cbt-tog-naamahrite")
+      ?.addEventListener("click", () => {
+        this.toggles.naamahriteOpponentIgnoreArmour =
+          !this.toggles.naamahriteOpponentIgnoreArmour;
+        this.render();
+      });
+
+    this.panelEl
+      .querySelector<HTMLButtonElement>("#cbt-toggle-manual")
+      ?.addEventListener("click", () => {
+        this.showManualDiceInputs = !this.showManualDiceInputs;
+        this.render();
+      });
+
+    this.panelEl
+      .querySelector<HTMLInputElement>("#cbt-man-act-csv")
+      ?.addEventListener("input", (e) => {
+        this.manualActionDiceText = (e.target as HTMLInputElement).value;
+      });
+    this.panelEl
+      .querySelector<HTMLInputElement>("#cbt-man-inj-csv")
+      ?.addEventListener("input", (e) => {
+        this.manualInjuryDiceText = (e.target as HTMLInputElement).value;
+      });
+    this.panelEl
+      .querySelector<HTMLInputElement>("#cbt-man-red-csv")
+      ?.addEventListener("input", (e) => {
+        this.manualRedirectDieText = (e.target as HTMLInputElement).value;
+      });
+
+    this.panelEl
+      .querySelector<HTMLButtonElement>("#cbt-execute-btn")
+      ?.addEventListener("click", () => this.handleResolveAttack());
+  }
+}

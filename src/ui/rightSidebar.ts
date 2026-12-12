@@ -24,8 +24,13 @@ import {
   polygonCentroid,
 } from "../engine/geometry";
 import { LoSSliceRenderer } from "../engine/losSlice";
-import { MAX_ROLL_LOG_ENTRIES, type EngineStore } from "../engine/state";
+import {
+  MAX_COMBAT_LOG_ENTRIES,
+  MAX_ROLL_LOG_ENTRIES,
+  type EngineStore,
+} from "../engine/state";
 import type {
+  CombatLogEntry,
   DiceRollMode,
   RollLogEntry,
   ScenarioMarkerKind,
@@ -35,10 +40,19 @@ import type {
   UnitProfile,
 } from "../engine/types";
 import {
+  computeUnitWeregildAndStats,
+  COURT_SIN_FACTION_IDS,
+  resolveBaseArchetypeModelId,
   resolveEquipmentDetails,
   resolveKeywordRefFromLabel,
   resolveRuleEntryDetails,
+  resolveUnitEffectiveFactionId,
 } from "../rulesets/v1_0";
+import {
+  createDefaultLoadoutEditorUIState,
+  mountUnitLoadoutEditor,
+  type LoadoutEditorUIState,
+} from "./loadoutEditor";
 import { formatLoSVerdictLabel } from "./losHudCard";
 
 export type ToastTone = "info" | "success" | "error";
@@ -57,6 +71,7 @@ const STANDARD_TERRAIN_TAGS = [
   "slope",
   "impassable",
   "blocking",
+  "smoke",
   "trench",
   "climbable",
   "elevated",
@@ -72,12 +87,16 @@ export class RightSidebar {
 
   private activeTab: RightSidebarTab = "inspector";
   private lastAutoSwitchedSelectionKey = "none";
+  private lastAutoSwitchedFocusSeq = -1;
   private drawerScrollEl!: HTMLDivElement;
 
   // 1. Entity Inspector state
   private inspectorBodyEl!: HTMLDivElement;
   private inspectorBadgeEl!: HTMLSpanElement;
   private renderedEntityKey = "";
+  private renderedUnitLoadoutKey = "";
+  private loadoutUiState: LoadoutEditorUIState =
+    createDefaultLoadoutEditorUIState();
   private renderedCarrierUnitIdsKey = "";
   private renderedTerrainTagsKey = "";
 
@@ -144,6 +163,9 @@ export class RightSidebar {
   private diceHistoryCountEl!: HTMLSpanElement;
   private diceClearLogBtn!: HTMLButtonElement;
   private diceHistoryListEl!: HTMLDivElement;
+  private combatLogCountEl!: HTMLSpanElement;
+  private combatLogClearBtn!: HTMLButtonElement;
+  private combatLogListEl!: HTMLDivElement;
 
   constructor(
     container: HTMLElement,
@@ -411,6 +433,16 @@ export class RightSidebar {
               </button>
             </div>
             <div id="rs-dice-history-list" class="roll-history-list"></div>
+
+            <div class="card-sep"></div>
+
+            <div class="dice-history-head">
+              <span id="rs-combat-log-count" class="field-label no-margin">Combat Log (0/${MAX_COMBAT_LOG_ENTRIES})</span>
+              <button type="button" id="rs-combat-clear-log" class="mini-btn danger-mini" title="Clear combat log (Undoable via Ctrl+Z)">
+                Clear
+              </button>
+            </div>
+            <div id="rs-combat-log-list" class="roll-history-list"></div>
           </section>
 
           <!-- TWO-TOKEN RANGE & 2.5D LOS PICKER -->
@@ -596,6 +628,19 @@ export class RightSidebar {
     this.diceHistoryListEl = this.root.querySelector<HTMLDivElement>(
       "#rs-dice-history-list"
     )!;
+    this.combatLogCountEl = this.root.querySelector<HTMLSpanElement>(
+      "#rs-combat-log-count"
+    )!;
+    this.combatLogClearBtn = this.root.querySelector<HTMLButtonElement>(
+      "#rs-combat-clear-log"
+    )!;
+    this.combatLogListEl = this.root.querySelector<HTMLDivElement>(
+      "#rs-combat-log-list"
+    )!;
+
+    this.combatLogClearBtn.addEventListener("click", () => {
+      this.store.clearCombatLog();
+    });
 
     this.bindStaticEvents();
   }
@@ -948,8 +993,13 @@ export class RightSidebar {
   private syncFromStore(): void {
     const sel = this.store.getSelection();
     const selKey = sel ? `${sel.kind}:${sel.id}` : "none";
-    if (selKey !== this.lastAutoSwitchedSelectionKey) {
+    const focusSeq = this.store.getSelectionFocusSeq();
+    if (
+      selKey !== this.lastAutoSwitchedSelectionKey ||
+      focusSeq !== this.lastAutoSwitchedFocusSeq
+    ) {
       this.lastAutoSwitchedSelectionKey = selKey;
+      this.lastAutoSwitchedFocusSeq = focusSeq;
       if (sel !== null && this.activeTab !== "inspector") {
         this.setActiveTab("inspector");
       }
@@ -1029,8 +1079,19 @@ export class RightSidebar {
       if (!profile || !u) return;
 
       this.inspectorBadgeEl.textContent = `${profile.side.toUpperCase()} UNIT`;
-      if (this.renderedEntityKey !== nextKey) {
+      const loadoutKey = JSON.stringify({
+        fid: profile.factionId ?? state.rosters[profile.side].faction ?? "",
+        sb: Boolean(profile.sandboxLoadoutOverride),
+        ld: profile.loadout ?? null,
+        st: profile.stats ?? null,
+        kw: profile.keywords,
+      });
+      if (
+        this.renderedEntityKey !== nextKey ||
+        this.renderedUnitLoadoutKey !== loadoutKey
+      ) {
         this.renderedEntityKey = nextKey;
+        this.renderedUnitLoadoutKey = loadoutKey;
         this.buildUnitInspectorDOM(profile.id);
       }
       this.updateUnitInspectorValues(profile, u);
@@ -1091,7 +1152,24 @@ export class RightSidebar {
   }
 
   private extractEffectiveStats(profile: UnitProfile): UnitCombatStats | null {
+    const state = this.store.getState();
+    const ruleset = this.store.getRuleset();
+    const effectiveFid = resolveUnitEffectiveFactionId(
+      state,
+      ruleset.catalog,
+      profile
+    );
+    const isSlothHellKnight =
+      resolveBaseArchetypeModelId(ruleset.catalog, profile) ===
+        "md_hellknight" && effectiveFid === COURT_SIN_FACTION_IDS.sloth;
+
     if (profile.stats) {
+      if (isSlothHellKnight && (profile.stats.rangedDice ?? 0) < 1) {
+        return {
+          ...profile.stats,
+          rangedDice: 1,
+        };
+      }
       return profile.stats;
     }
     if (
@@ -1101,12 +1179,29 @@ export class RightSidebar {
       typeof profile.ducats === "number" ||
       typeof profile.glory === "number"
     ) {
+      const baseRng = profile.rangedDice ?? null;
       return {
-        rangedDice: profile.rangedDice ?? null,
+        rangedDice:
+          isSlothHellKnight && (baseRng ?? 0) < 1 ? 1 : baseRng,
         meleeDice: profile.meleeDice ?? null,
         armour: profile.armour ?? 0,
         costDucats: profile.ducats,
         costGlory: profile.glory,
+      };
+    }
+    if (profile.modelId) {
+      const metrics = computeUnitWeregildAndStats({
+        state,
+        ruleset,
+        factionId: effectiveFid,
+        profile,
+      });
+      return {
+        rangedDice: metrics.rangedDice,
+        meleeDice: metrics.meleeDice,
+        armour: metrics.armour,
+        costDucats: metrics.costDucats,
+        costGlory: metrics.costGlory,
       };
     }
     return null;
@@ -1548,6 +1643,7 @@ export class RightSidebar {
       : `<div class="card-sep"></div>${sandboxFieldsHtml}`;
 
     this.inspectorBodyEl.innerHTML = `
+      <div id="ui-unit-acting-context" class="rs-acting-context hidden"></div>
       <div class="rs-submeta" id="ui-unit-submeta"></div>
 
       <div class="grid-code-name">
@@ -1584,6 +1680,9 @@ export class RightSidebar {
       <div class="chip-wrap">${flagChipsHtml}</div>
 
       <div id="ui-unit-carried-wrap" class="hidden"></div>
+
+      <div class="card-sep"></div>
+      <div id="ui-unit-loadout-editor-mount"></div>
 
       ${datasheet.hasDatasheet ? `<div class="card-sep"></div>${datasheet.html}` : ""}
 
@@ -1760,6 +1859,19 @@ export class RightSidebar {
         });
       });
 
+    const loadoutMountEl = this.inspectorBodyEl.querySelector<HTMLDivElement>(
+      "#ui-unit-loadout-editor-mount"
+    );
+    if (loadoutMountEl) {
+      mountUnitLoadoutEditor(
+        loadoutMountEl,
+        this.store,
+        unitId,
+        this.loadoutUiState,
+        (msg, tone) => this.callbacks.onToast(msg, tone)
+      );
+    }
+
     // Datasheet expandable item drawers
     this.inspectorBodyEl
       .querySelectorAll<HTMLDivElement>("[data-ds-expandable]")
@@ -1825,6 +1937,67 @@ export class RightSidebar {
   ): void {
     const state = this.store.getState();
     const ruleset = this.store.getRuleset();
+
+    const actingCtxEl = this.inspectorBodyEl.querySelector<HTMLDivElement>(
+      "#ui-unit-acting-context"
+    );
+    if (actingCtxEl) {
+      const act = state.activeActivation;
+      const ct = this.store.getCombatTargeting();
+      const chips: string[] = [];
+
+      if (act && act.unitId !== profile.id) {
+        const actingProfile = this.store.findUnitProfile(act.unitId);
+        if (actingProfile) {
+          chips.push(
+            `<button type="button" class="mini-chip active" data-rs-focus-unit="${escapeHtml(
+              actingProfile.id
+            )}" title="Click to inspect currently activating unit [${escapeHtml(
+              actingProfile.code
+            )}] ${escapeHtml(actingProfile.name)}">↩ Acting: ▶ [${escapeHtml(
+              actingProfile.code
+            )}]</button>`
+          );
+        }
+      }
+      if (ct && ct.attackerId !== profile.id && ct.attackerId !== act?.unitId) {
+        const atkProfile = this.store.findUnitProfile(ct.attackerId);
+        if (atkProfile) {
+          chips.push(
+            `<button type="button" class="mini-chip active" data-rs-focus-unit="${escapeHtml(
+              atkProfile.id
+            )}" title="Click to inspect current attacker [${escapeHtml(
+              atkProfile.code
+            )}] ${escapeHtml(atkProfile.name)}">↩ Attacker: ⚔ [${escapeHtml(
+              atkProfile.code
+            )}]</button>`
+          );
+        }
+      }
+
+      if (chips.length > 0) {
+        actingCtxEl.classList.remove("hidden");
+        actingCtxEl.innerHTML = `<span class="rs-micro-hint">Inspecting [${escapeHtml(
+          profile.code
+        )}]</span>${chips.join("")}`;
+        actingCtxEl
+          .querySelectorAll<HTMLButtonElement>("[data-rs-focus-unit]")
+          .forEach((btn) => {
+            btn.addEventListener("click", () => {
+              const uid = btn.dataset.rsFocusUnit;
+              if (uid) {
+                this.store.selectEntity(
+                  { kind: "unit", id: uid },
+                  { forceFocus: true }
+                );
+              }
+            });
+          });
+      } else {
+        actingCtxEl.classList.add("hidden");
+        actingCtxEl.innerHTML = "";
+      }
+    }
 
     const submetaEl = this.inspectorBodyEl.querySelector<HTMLDivElement>(
       "#ui-unit-submeta"
@@ -3064,6 +3237,80 @@ export class RightSidebar {
 
     this.renderLatestRollBanner(state.rollLog[0] ?? null);
     this.renderRollHistoryList(state.rollLog);
+    this.renderCombatLogList(state.combatLog ?? []);
+  }
+
+  private renderCombatLogList(entries: CombatLogEntry[]): void {
+    this.combatLogCountEl.textContent = `Combat Log (${entries.length}/${MAX_COMBAT_LOG_ENTRIES})`;
+    this.combatLogClearBtn.disabled = entries.length === 0;
+
+    if (entries.length === 0) {
+      this.combatLogListEl.innerHTML = `<div class="rs-micro-hint">No combat attacks resolved yet.</div>`;
+      return;
+    }
+
+    this.combatLogListEl.innerHTML = entries
+      .map((entry) => {
+        const subBadge =
+          entry.subAttackTotal && entry.subAttackTotal > 1
+            ? ` [${entry.subAttackIndex}/${entry.subAttackTotal}]`
+            : "";
+        const outBadge = entry.actionOutcome ?? "HIT";
+        const outCls =
+          outBadge === "CRITICAL"
+            ? "outcome-critical"
+            : outBadge === "SUCCESS" ||
+              outBadge === "AUTO_SUCCESS" ||
+              outBadge === "NO_ROLL"
+            ? "outcome-success"
+            : "outcome-fail";
+        const tgtLines = entry.targets
+          .map((t) => {
+            const splash = t.isMeleeChainSplash
+              ? " [1\" Chain]"
+              : t.isFriendlySplash
+              ? " [Friendly]"
+              : "";
+            const bld =
+              t.bloodPlaced > 0 ? ` (+${t.bloodPlaced} Blood)` : "";
+            const sinNote = t.sinGainedByAttacker
+              ? ` (+${t.sinGainedByAttacker} Sin)`
+              : t.sinStrippedByOpponent
+              ? ` (-${t.sinStrippedByOpponent} Sin)`
+              : "";
+            return `<div class="cbt-log-tgt">↳ <strong>[${escapeHtml(
+              t.code
+            )}]</strong>${escapeHtml(splash)}: <strong>${escapeHtml(
+              t.outcomeLabel
+            )}</strong>${escapeHtml(bld)}${escapeHtml(sinNote)}</div>`;
+          })
+          .join("");
+
+        return `
+          <div class="roll-hist-row">
+            <div class="roll-hist-top">
+              <span class="roll-hist-turn">T${entry.turn}</span>
+              <span class="roll-hist-actor" title="${escapeHtml(
+                `${entry.attackerLabel} • ${entry.weaponOrSpellLabel} → ${entry.targetLabel}`
+              )}">${escapeHtml(entry.attackerLabel)} • ${escapeHtml(
+          entry.weaponOrSpellLabel
+        )}${escapeHtml(subBadge)}</span>
+              <span class="outcome-badge compact ${outCls}">${escapeHtml(
+          outBadge
+        )}</span>
+            </div>
+            <div class="roll-hist-bottom">
+              <span>→ ${escapeHtml(entry.targetLabel)}${
+          entry.rangeInches !== undefined
+            ? ` (${entry.rangeInches.toFixed(1)}")`
+            : ""
+        }</span>
+            </div>
+            ${tgtLines}
+          </div>
+        `;
+      })
+      .join("");
   }
 
   private renderLatestRollBanner(latest: RollLogEntry | null): void {

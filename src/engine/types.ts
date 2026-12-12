@@ -89,6 +89,8 @@ export interface UnitProfile {
   unitType: string;
   unitTypeLabel?: string;
   modelId?: string;
+  factionId?: string;
+  sandboxLoadoutOverride?: boolean;
   side: Side;
   base: BaseShape;
   silhouetteHeight: number;
@@ -115,6 +117,7 @@ export interface UnitState {
   markers: Record<string, number>;
   flags: string[];
   notes?: string;
+  oracleCloakUsedTurn?: number;
 }
 
 export type DiceRollMode = "action" | "injury" | "bloodbath";
@@ -148,6 +151,58 @@ export interface RollLogEntry {
   total: number;
   outcome: RollOutcome;
   outcomeLabel: string;
+}
+
+export interface CombatLogTargetSummary {
+  unitId: string;
+  code: string;
+  name: string;
+  isFriendlySplash?: boolean;
+  isMeleeChainSplash?: boolean;
+  injuryPoolDesc?: string;
+  injuryDice?: RolledDie[];
+  injuryFlatMod?: number;
+  injuryTotal?: number;
+  outcome: InjuryRollOutcome | "TAKEN_DOWN" | "BLOOD_ONLY";
+  outcomeLabel: string;
+  bloodPlaced: number;
+  bloodSpent?: number;
+  blessingSpent?: number;
+  sinGainedByAttacker?: number;
+  sinStrippedByOpponent?: number;
+  notes: string[];
+}
+
+export interface CombatLogEntry {
+  id: string;
+  timestamp: number;
+  turn: number;
+  kind: "shoot" | "fight" | "free_strike" | "torture" | "spell";
+  attackerId: string;
+  attackerLabel: string;
+  weaponOrSpellLabel: string;
+  targetLabel: string;
+  rangeInches?: number;
+  subAttackIndex?: number;
+  subAttackTotal?: number;
+  meleeRedirectRoll?: {
+    die: number;
+    redirectedToUnitId: string | null;
+    redirectedToLabel?: string | null;
+    autoFailed: boolean;
+  };
+  actionPoolDesc?: string;
+  actionDice?: RolledDie[];
+  actionTotal?: number;
+  actionOutcome?: ActionRollOutcome | "AUTO_SUCCESS" | "FUMBLE" | "NO_ROLL";
+  scatterInfo?: {
+    distanceInches: number;
+    angleDeg: number;
+    finalPoint: Point2D;
+    blocked: boolean;
+  };
+  targets: CombatLogTargetSummary[];
+  activationEndedReason?: string | null;
 }
 
 export interface RosterSide {
@@ -200,8 +255,11 @@ export interface ActiveActivationState {
   shootWasAssault: boolean;
   shootWasHeavy: boolean;
   fightUsed: boolean;
+  fightWeaponsUsed?: string[];
   spellsCastIds: string[];
   taediumRiskyPending: boolean;
+  charmOfAcediaPending?: boolean;
+  reloadEndPending?: boolean;
   appliedTriggers: string[];
 }
 
@@ -229,6 +287,7 @@ export interface MatchState {
   };
   units: Record<string, UnitState>;
   rollLog: RollLogEntry[];
+  combatLog?: CombatLogEntry[];
   note: string;
 }
 
@@ -306,6 +365,15 @@ export interface MovementRulesConfig {
 
 export interface MoraleRulesConfig {
   casualtyThresholdRatio: number;
+}
+
+export interface LoSRulesConfig {
+  infiniteHeightTags: string[];
+  coverTag: string;
+  coverContactToleranceInches: number;
+  coverContactEpsilonInches?: number;
+  coverMinHeightInches: number;
+  elevatedAdvantageInches: number;
 }
 
 export type EquipmentRange = number | "melee" | null;
@@ -436,6 +504,7 @@ export interface CatalogRuleEntry {
   id: string;
   name: string;
   rulesText: string;
+  factionId?: string;
   aura?: AuraSpec;
   powerKind?: "spell" | "ability" | "upgrade";
   cost?: number | null;
@@ -470,6 +539,7 @@ export interface RulesetConstants {
   dice: DiceRulesConfig;
   movement: MovementRulesConfig;
   morale: MoraleRulesConfig;
+  los?: LoSRulesConfig;
   catalog: RulesetCatalog;
 }
 
@@ -527,6 +597,31 @@ export type ForcedMoveKind = "push_pull" | "teleport";
 export interface ForcedMoveConfig {
   active: boolean;
   mode: ForcedMoveKind;
+}
+
+export type CombatActionMode =
+  | "shoot"
+  | "fight"
+  | "free_strike"
+  | "torture"
+  | "spell";
+
+export interface CombatTargetingState {
+  attackerId: string;
+  actionMode: CombatActionMode;
+  actionKey: string;
+  isOffHand?: boolean;
+  sinCost?: number;
+  sinDeductions?: { unitId: string; amount: number }[];
+  groundTargetMode?: boolean;
+  lockedTargetUnitId?: string | null;
+  lockedTargetPoint?: { x: number; y: number; z: number } | null;
+  lockedExtraTargetIds?: string[];
+  subAttackIndex?: number;
+  subAttackTotal?: number;
+  previousTargetId?: string | null;
+  lockedSameTargetId?: string | null;
+  excruciateActive?: boolean;
 }
 
 export type CanvasPickMode =

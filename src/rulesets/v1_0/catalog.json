@@ -405,53 +405,6 @@
           "currency": "ducats",
           "limit": null,
           "stipulations": []
-        },
-        {
-          "itemId": "eq_enemymodelsthathavethenegatefirekeywordfiendboundgatlinggun20ducatslimit3",
-          "name": "enemy models that have the NEGATE FIRE Keyword. Fiendbound Gatling Gun | 20 Ducats | Limit: 3",
-          "category": "equipment",
-          "cost": 20,
-          "currency": "ducats",
-          "limit": null,
-          "stipulations": []
-        },
-        {
-          "itemId": "eq_reloadkeywordsheadtaker15ducatslimit2",
-          "name": "RELOAD Keywords. Headtaker | 15 Ducats | Limit: 2",
-          "category": "equipment",
-          "cost": 15,
-          "currency": "ducats",
-          "limit": null,
-          "stipulations": []
-        },
-        {
-          "itemId": "eq_forthisweaponifthetargethasnotyetbeenactivatedthisturnironmaidenflail4gloryhellknightonlylimit2",
-          "name": "for this weapon if the target has not yet been Activated this Turn. Iron Maiden Flail | 4 Glory | Hell Knight only, Limit: 2",
-          "category": "equipment",
-          "cost": 4,
-          "currency": "glory",
-          "limit": null,
-          "stipulations": []
-        },
-        {
-          "itemId": "eq_attackmadebyayokefiendthathasarestrainingmuzzleserpentassaultgun45ducatslimit2",
-          "name": "Attack made by a Yoke Fiend that has a Restraining Muzzle. Serpent Assault Gun | 45 Ducats | Limit: 2",
-          "category": "equipment",
-          "cost": 45,
-          "currency": "ducats",
-          "limit": null,
-          "stipulations": []
-        },
-        {
-          "itemId": "eq_tortureinstrument10ducatsdemoniconly",
-          "name": "Torture Instrument | 10 Ducats | DEMONIC only",
-          "category": "equipment",
-          "cost": 10,
-          "currency": "ducats",
-          "limit": null,
-          "stipulations": [
-            "HEAVY"
-          ]
         }
       ],
       "specialRules": [
@@ -886,15 +839,6 @@
             "Hell Knight only",
             "Limit: 1"
           ]
-        },
-        {
-          "itemId": "eq_areautomaticallycastattheirmaximumcostcravenvassalage5gloryhellknightonlylimit1",
-          "name": "are automatically cast at their maximum cost. Craven Vassalage | 5 Glory | Hell Knight only, Limit: 1",
-          "category": "equipment",
-          "cost": 5,
-          "currency": "glory",
-          "limit": null,
-          "stipulations": []
         }
       ],
       "specialRules": [
@@ -1352,15 +1296,6 @@
             "ELITE only",
             "Limit: 1"
           ]
-        },
-        {
-          "itemId": "eq_thetemptfateactionandthetargetmodelistakendownhornofluxuria30ducatseliteonlylimit1",
-          "name": "the Tempt Fate ACTION and the target model is taken Down. Horn of Luxuria | 30 Ducats | ELITE only, Limit: 1",
-          "category": "equipment",
-          "cost": 30,
-          "currency": "ducats",
-          "limit": null,
-          "stipulations": []
         }
       ],
       "specialRules": [
@@ -1829,15 +1764,6 @@
             "ELITE only",
             "Limit: 1"
           ]
-        },
-        {
-          "itemId": "eq_queensbonesstolensentimentality12ducatslimit4",
-          "name": "Queen's Bones. Stolen Sentimentality | 12 Ducats | Limit: 4",
-          "category": "equipment",
-          "cost": 12,
-          "currency": "ducats",
-          "limit": null,
-          "stipulations": []
         }
       ],
       "specialRules": [
@@ -2329,24 +2255,6 @@
             "Headgear",
             "Limit: 1"
           ]
-        },
-        {
-          "itemId": "eq_modelandcannotbelostorremovedforanyreasongloriouslight20ducatshellknightordesceratedsaintonlylimit2",
-          "name": "model and cannot be lost or removed for any reason. Glorious Light | 20 Ducats | Hell Knight or Descerated Saint only, Limit: 2",
-          "category": "armour",
-          "cost": 20,
-          "currency": "ducats",
-          "limit": null,
-          "stipulations": []
-        },
-        {
-          "itemId": "eq_thattargetthismodellaurelsofthesupreme3glorypraetororsorcereronly",
-          "name": "that target this model. Laurels of the Supreme | 3 Glory | Praetor or Sorcerer only,",
-          "category": "equipment",
-          "cost": 3,
-          "currency": "glory",
-          "limit": null,
-          "stipulations": []
         }
       ],
       "specialRules": [
@@ -2799,24 +2707,6 @@
             "ELITE only",
             "Limit: 1"
           ]
-        },
-        {
-          "itemId": "eq_enemymodelslanxciborumexquisitorum8gloryeliteonlylimit1",
-          "name": "enemy models. Lanx Ciborum Exquisitorum | 8 Glory | ELITE only, Limit: 1",
-          "category": "equipment",
-          "cost": 8,
-          "currency": "glory",
-          "limit": null,
-          "stipulations": []
-        },
-        {
-          "itemId": "eq_itasopenterraintawdryfinery45ducatseliteonlylimit1",
-          "name": "it as Open terrain. Tawdry Finery | 45 Ducats | ELITE only, Limit: 1",
-          "category": "equipment",
-          "cost": 45,
-          "currency": "ducats",
-          "limit": null,
-          "stipulations": []
         }
       ],
       "specialRules": [
@@ -3255,24 +3145,6 @@
             "Shield Combo",
             "Limit: 1"
           ]
-        },
-        {
-          "itemId": "eq_keywordtoallmeleeattacksitmakeslessermarkofcain25ducatseliteonlylimit1",
-          "name": "Keyword to all Melee Attacks it makes. Lesser Mark of Cain | 25 Ducats | ELITE only, Limit: 1",
-          "category": "equipment",
-          "cost": 25,
-          "currency": "ducats",
-          "limit": null,
-          "stipulations": []
-        },
-        {
-          "itemId": "eq_injurydicekeywordlocustgait10ducatshellknightsonly",
-          "name": "INJURY DICE Keyword. Locust Gait | 10 Ducats | Hell Knights only",
-          "category": "equipment",
-          "cost": 10,
-          "currency": "ducats",
-          "limit": null,
-          "stipulations": []
         }
       ],
       "specialRules": [
@@ -3738,15 +3610,6 @@
             "ELITE only",
             "Limit: 1"
           ]
-        },
-        {
-          "itemId": "eq_recoveryresultonthetraumatableshroudofbalak50ducatssorcereronly",
-          "name": "Recovery result on the Trauma Table. Shroud of Balak | 50 Ducats | Sorcerer only",
-          "category": "equipment",
-          "cost": 50,
-          "currency": "ducats",
-          "limit": null,
-          "stipulations": []
         }
       ],
       "globalBattlekitRules": [
@@ -3976,8 +3839,8 @@
           "stipulations": []
         },
         {
-          "itemId": "eq_parasitegrenadesshield",
-          "name": "Parasite Grenades Shield",
+          "itemId": "eq_parasitegrenades",
+          "name": "Parasite Grenades",
           "category": "grenade",
           "cost": 15,
           "currency": "ducats",
@@ -3987,7 +3850,7 @@
         {
           "itemId": "eq_blackgrailshield",
           "name": "Black Grail Shield",
-          "category": "grenade",
+          "category": "shield",
           "cost": 20,
           "currency": "ducats",
           "limit": null,
@@ -3999,7 +3862,7 @@
         {
           "itemId": "eq_trenchshield",
           "name": "Trench Shield",
-          "category": "grenade",
+          "category": "shield",
           "cost": 10,
           "currency": "ducats",
           "limit": null,
@@ -4097,33 +3960,6 @@
         {
           "itemId": "eq_unholytrinket",
           "name": "Unholy Trinket",
-          "category": "equipment",
-          "cost": 15,
-          "currency": "ducats",
-          "limit": null,
-          "stipulations": []
-        },
-        {
-          "itemId": "eq_attackstakenforamodelthathasacompoundeyeshelmetcorruptionbelcher30ducatslimit2",
-          "name": "Attacks taken for a model that has a Compound Eyes Helmet. Corruption Belcher | 30 Ducats | Limit: 2",
-          "category": "equipment",
-          "cost": 30,
-          "currency": "ducats",
-          "limit": null,
-          "stipulations": []
-        },
-        {
-          "itemId": "eq_themodelthathadthemisremovedfromthewarbandrosterinfestedrifle15ducatsbayonetlug",
-          "name": "the model that had them is removed from the Warband Roster. Infested Rifle | 15 Ducats | Bayonet Lug",
-          "category": "equipment",
-          "cost": 15,
-          "currency": "ducats",
-          "limit": null,
-          "stipulations": []
-        },
-        {
-          "itemId": "eq_rollfortheattackhastheinfectionmarkerskeywordparasitegrenades15ducats",
-          "name": "Roll for the attack has the INFECTION MARKERS Keyword. Parasite Grenades | 15 Ducats",
           "category": "equipment",
           "cost": 15,
           "currency": "ducats",
@@ -4552,8 +4388,8 @@
           "stipulations": []
         },
         {
-          "itemId": "eq_incendiarygrenadesshield",
-          "name": "Incendiary Grenades Shield",
+          "itemId": "eq_incendiarygrenades",
+          "name": "Incendiary Grenades",
           "category": "grenade",
           "cost": 10,
           "currency": "ducats",
@@ -4563,7 +4399,7 @@
         {
           "itemId": "eq_trenchshield",
           "name": "Trench Shield",
-          "category": "grenade",
+          "category": "shield",
           "cost": 10,
           "currency": "ducats",
           "limit": null,
@@ -5182,17 +5018,6 @@
           "currency": "ducats",
           "limit": null,
           "stipulations": []
-        },
-        {
-          "itemId": "eq_thesetormentorchainshavetheandacostof3glory",
-          "name": "These Tormentor Chains have the and a cost of 3 Glory .",
-          "category": "equipment",
-          "cost": 3,
-          "currency": "glory",
-          "limit": 2,
-          "stipulations": [
-            "Limit: 2 stipulation"
-          ]
         }
       ],
       "providesFullRoster": true,
@@ -5285,17 +5110,6 @@
       "extends": "fc_hereticlegion",
       "rulesVersion": "1.1",
       "sourcePdf": "Heretic-Legions-Compendium.pdf",
-      "armoury": [
-        {
-          "itemId": "eq_successtheenemymodelstaysonitsfeettarnishedarmour50ducatslimit1",
-          "name": "Success, the enemy model stays on its feet. Tarnished Armour | 50 Ducats | Limit: 1",
-          "category": "equipment",
-          "cost": 50,
-          "currency": "ducats",
-          "limit": null,
-          "stipulations": []
-        }
-      ],
       "specialRules": [
         {
           "name": "Corrupt Merchants",
@@ -5345,17 +5159,6 @@
       "extends": "fc_hereticlegion",
       "rulesVersion": "1.1",
       "sourcePdf": "Heretic-Legions-Compendium.pdf",
-      "armoury": [
-        {
-          "itemId": "eq_modelwiththesarcophagusmineisthentakenoutofactiontankpalanquin60ducatshereticpriestonly",
-          "name": "model with the Sarcophagus Mine is then taken Out of Action. Tank Palanquin | 60 Ducats | Heretic Priest only",
-          "category": "armour",
-          "cost": 60,
-          "currency": "ducats",
-          "limit": null,
-          "stipulations": []
-        }
-      ],
       "specialRules": [
         {
           "name": "Barbed Wire Banshee",
@@ -5619,8 +5422,8 @@
           ]
         },
         {
-          "itemId": "eq_incendiarygrenadesshield",
-          "name": "Incendiary Grenades Shield",
+          "itemId": "eq_incendiarygrenades",
+          "name": "Incendiary Grenades",
           "category": "grenade",
           "cost": 10,
           "currency": "ducats",
@@ -5632,7 +5435,7 @@
         {
           "itemId": "eq_trenchshield",
           "name": "Trench Shield",
-          "category": "grenade",
+          "category": "shield",
           "cost": 10,
           "currency": "ducats",
           "limit": null,
@@ -5853,60 +5656,6 @@
           "stipulations": [
             "Limit: 2"
           ]
-        },
-        {
-          "itemId": "eq_themodelalaybozan10ducatssultanatesappersonlyshieldcombo",
-          "name": "the model. Alaybozan | 10 Ducats | Sultanate Sappers only, Shield Combo",
-          "category": "equipment",
-          "cost": 10,
-          "currency": "ducats",
-          "limit": null,
-          "stipulations": []
-        },
-        {
-          "itemId": "eq_attackingweaponhastheignorearmourkeywordalchemicalfire10ducatseliteonlylimit3",
-          "name": "attacking weapon has the IGNORE ARMOUR Keyword. Alchemical Fire | 10 Ducats | ELITE only, Limit: 3",
-          "category": "armour",
-          "cost": 10,
-          "currency": "ducats",
-          "limit": null,
-          "stipulations": []
-        },
-        {
-          "itemId": "eq_alchemicalfireareunaffectedbythenegatefirekeywordassassinsdagger15ducatssultanateassassinonly",
-          "name": "Alchemical Fire are unaffected by the NEGATE FIRE Keyword. Assassin's Dagger | 15 Ducats | Sultanate Assassin only",
-          "category": "equipment",
-          "cost": 15,
-          "currency": "ducats",
-          "limit": null,
-          "stipulations": []
-        },
-        {
-          "itemId": "eq_thecoverrangedattackmodifiercorrosiveammunition10ducatslimit5",
-          "name": "the Cover Ranged Attack modifier. Corrosive Ammunition | 10 Ducats | Limit: 5",
-          "category": "equipment",
-          "cost": 10,
-          "currency": "ducats",
-          "limit": null,
-          "stipulations": []
-        },
-        {
-          "itemId": "eq_jezzailorasiegejezzailflamecannon60ducatsbrazenbullonlylimit1",
-          "name": "Jezzail or a Siege Jezzail. Flame Cannon | 60 Ducats | Brazen Bull only, Limit: 1",
-          "category": "equipment",
-          "cost": 60,
-          "currency": "ducats",
-          "limit": null,
-          "stipulations": []
-        },
-        {
-          "itemId": "eq_clubmuradbombard50ducatsbrazenbullonlylimit1",
-          "name": "Club. M.U.R.A.D. Bombard | 50 Ducats | Brazen Bull only, Limit: 1",
-          "category": "equipment",
-          "cost": 50,
-          "currency": "ducats",
-          "limit": null,
-          "stipulations": []
         }
       ]
     },
@@ -5970,17 +5719,6 @@
       "extends": "fc_ironsultanate",
       "rulesVersion": "1.1",
       "sourcePdf": "The-Sultanate-of-the-Iron-Wall-Compendium.pdf",
-      "armoury": [
-        {
-          "itemId": "eq_therestofthegamebannerofdesertwind30ducatslimit1",
-          "name": "the rest of the game. Banner of Desert Wind | 30 Ducats | Limit: 1",
-          "category": "equipment",
-          "cost": 30,
-          "currency": "ducats",
-          "limit": null,
-          "stipulations": []
-        }
-      ],
       "specialRules": [
         {
           "name": "Far from the Sublime Gate",
@@ -6320,18 +6058,6 @@
           ]
         },
         {
-          "itemId": "eq_heavyballisticshield",
-          "name": "Heavy Ballistic Shield",
-          "category": "shield",
-          "cost": 15,
-          "currency": "ducats",
-          "limit": null,
-          "stipulations": [
-            "Models wearing Machine Armour only",
-            "Shield Combo"
-          ]
-        },
-        {
           "itemId": "eq_trenchshield",
           "name": "Trench Shield",
           "category": "shield",
@@ -6339,7 +6065,7 @@
           "currency": "ducats",
           "limit": null,
           "stipulations": [
-            "Shield Combo"
+            "Combo Shield Combo"
           ]
         },
         {
@@ -6528,17 +6254,6 @@
       "extends": "fc_newantioch",
       "rulesVersion": "1.1",
       "sourcePdf": "The-Principality-of-New-Antioch-Compendium.pdf",
-      "armoury": [
-        {
-          "itemId": "eq_modelwithananfarrotabot4gloryholywarrioronlylimit1",
-          "name": "model with an Anfarro. Tabot | 4 Glory | Holy warrior only, Limit: 1",
-          "category": "equipment",
-          "cost": 4,
-          "currency": "glory",
-          "limit": null,
-          "stipulations": []
-        }
-      ],
       "specialRules": [
         {
           "name": "Abyssinian Healers",
@@ -6862,7 +6577,7 @@
           "currency": "ducats",
           "limit": null,
           "stipulations": [
-            "Models wearing Machine Armour only",
+            "Armour only",
             "Shield Combo"
           ]
         },
@@ -6885,7 +6600,7 @@
           "currency": "ducats",
           "limit": null,
           "stipulations": [
-            "Hauptmann & Mechanized Heavy Infantry only Hauptmann & Mechanized"
+            "Heavy Infantry only Hauptmann & Mechanized"
           ]
         },
         {
@@ -7120,26 +6835,6 @@
       "extends": "fc_newantioch",
       "rulesVersion": "1.0.2",
       "sourcePdf": "The-Red-Brigade-1.0.2.pdf",
-      "armoury": [
-        {
-          "itemId": "eq_fightingunarmedinbattletheyaretreatedasnonelitetroopswardogscannotbecomeeliteyoumaybuyanydoggrenadesormolotovcocktailatthecostof5ducatswhilethedogs",
-          "name": "fighting unarmed. In battle they are treated as non-ELITE Troops. War Dogs cannot become ELITE. You may buy any dog Grenades or Molotov Cocktail at the cost of +5 Ducats. While the dogs",
-          "category": "equipment",
-          "cost": 5,
-          "currency": "ducats",
-          "limit": null,
-          "stipulations": []
-        },
-        {
-          "itemId": "eq_fourpawsdogsmaytakeanydashactionorjumpdivingchargeactionwithbonus1dicetheycannoclimbverticalsurfacesforthecostofadditional5ducatsanydogcanbe",
-          "name": "Four Paws: Dogs may take any Dash ACTION or jump/Diving Charge ACTION with bonus +1 DICE. They canno climb vertical surfaces. For the cost of additional +5 Ducats any dog can be",
-          "category": "equipment",
-          "cost": 5,
-          "currency": "ducats",
-          "limit": null,
-          "stipulations": []
-        }
-      ],
       "specialRules": [
         {
           "name": "Displeasure of the Church",
@@ -7430,8 +7125,8 @@
           "stipulations": []
         },
         {
-          "itemId": "eq_warcrossshield",
-          "name": "Warcross Shield",
+          "itemId": "eq_warcross",
+          "name": "Warcross",
           "category": "grenade",
           "cost": 5,
           "currency": "ducats",
@@ -7441,7 +7136,7 @@
         {
           "itemId": "eq_holyiconshield",
           "name": "Holy Icon Shield",
-          "category": "grenade",
+          "category": "shield",
           "cost": 2,
           "currency": "glory",
           "limit": null,
@@ -7453,7 +7148,7 @@
         {
           "itemId": "eq_trenchshield",
           "name": "Trench Shield",
-          "category": "grenade",
+          "category": "shield",
           "cost": 10,
           "currency": "ducats",
           "limit": null,
@@ -7593,17 +7288,6 @@
           "stipulations": [
             "Limit: 1"
           ]
-        },
-        {
-          "itemId": "eq_4dicetogetherifanecclesiasticprisonerdetonatesitsmartyrdomdeviceandsurvivesthegameyoumusteitherbuyitanewmartyrdomdevicefor25ducatsoruseitwithoutoneminenhelmtypearmour",
-          "name": "4 dice together. If an Ecclesiastic Prisoner detonates its Martyrdom Device and survives the game, you must either buy it a new Martyrdom Device for 25 Ducats or use it without one. Minenhelm Type Armour",
-          "category": "equipment",
-          "cost": 25,
-          "currency": "ducats",
-          "limit": null,
-          "stipulations": [
-            "Range Keywords"
-          ]
         }
       ]
     },
@@ -7614,17 +7298,6 @@
       "extends": "fc_trenchpilgrim",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Pilgrims-Compendium.pdf",
-      "armoury": [
-        {
-          "itemId": "eq_andintheirlineofsightsacrificiallamb5ducats",
-          "name": "and in their Line of Sight. Sacrificial Lamb | 5 Ducats",
-          "category": "equipment",
-          "cost": 5,
-          "currency": "ducats",
-          "limit": null,
-          "stipulations": []
-        }
-      ],
       "specialRules": [
         {
           "name": "Blood of the Lamb",
@@ -8120,17 +7793,6 @@
           "stipulations": [
             "Limit: 1"
           ]
-        },
-        {
-          "itemId": "eq_penitentsphylactery12ducatslimit2",
-          "name": "Penitent's Phylactery | 12 Ducats | Limit: 2",
-          "category": "armour",
-          "cost": 12,
-          "currency": "ducats",
-          "limit": null,
-          "stipulations": [
-            "IMPERVIOUS"
-          ]
         }
       ],
       "providesFullRoster": true,
@@ -8224,6 +7886,15 @@
           ]
         },
         {
+          "itemId": "eq_antimaterielrifle",
+          "name": "Anti-Materiel Rifle",
+          "category": "ranged",
+          "cost": 40,
+          "currency": "ducats",
+          "limit": null,
+          "stipulations": []
+        },
+        {
           "itemId": "eq_autocannon",
           "name": "Autocannon",
           "category": "ranged",
@@ -8269,8 +7940,8 @@
           "stipulations": []
         },
         {
-          "itemId": "eq_ofbattlekitgasfilters",
-          "name": "of Battlekit. • Gas Filters",
+          "itemId": "eq_gasfilters",
+          "name": "Gas Filters",
           "category": "ranged",
           "cost": 5,
           "currency": "ducats",
@@ -9788,7 +9459,16 @@
       "innatePowers": [
         "up_bloodmagic"
       ],
-      "goeticSlots": 1
+      "goeticSlots": 1,
+      "variantOverrides": {
+        "fc_courtofthesevenheadedserpent_fv_thesilkbedofsloth": {
+          "rangedDice": 1,
+          "goeticSlots": 2,
+          "addedAbilities": [
+            "ab_witchknight"
+          ]
+        }
+      }
     },
     "md_heraldofbeelzebub": {
       "id": "md_heraldofbeelzebub",
@@ -12049,20 +11729,6 @@
       "rulesVersion": "1.1",
       "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf"
     },
-    "eq_4dicetogetherifanecclesiasticprisonerdetonatesitsmartyrdomdeviceandsurvivesthegameyoumusteitherbuyitanewmartyrdomdevicefor25ducatsoruseitwithoutoneminenhelmtypearmour": {
-      "id": "eq_4dicetogetherifanecclesiasticprisonerdetonatesitsmartyrdomdeviceandsurvivesthegameyoumusteitherbuyitanewmartyrdomdevicefor25ducatsoruseitwithoutoneminenhelmtypearmour",
-      "name": "4 dice together. If an Ecclesiastic Prisoner detonates its Martyrdom Device and survives the game, you must either buy it a new Martyrdom Device for 25 Ducats or use it without one. Minenhelm Type Armour",
-      "category": "equipment",
-      "rangeInches": null,
-      "meleeCapable": false,
-      "modifiers": [],
-      "rulesText": "",
-      "cost": 25,
-      "currency": "ducats",
-      "stipulations": [
-        "Range Keywords"
-      ]
-    },
     "eq_alaybozan": {
       "id": "eq_alaybozan",
       "name": "Alaybozan",
@@ -12139,17 +11805,6 @@
       ],
       "rulesVersion": "1.1",
       "sourcePdf": "The-Sultanate-of-the-Iron-Wall-Compendium.pdf"
-    },
-    "eq_alchemicalfireareunaffectedbythenegatefirekeywordassassinsdagger15ducatssultanateassassinonly": {
-      "id": "eq_alchemicalfireareunaffectedbythenegatefirekeywordassassinsdagger15ducatssultanateassassinonly",
-      "name": "Alchemical Fire are unaffected by the NEGATE FIRE Keyword. Assassin's Dagger | 15 Ducats | Sultanate Assassin only",
-      "category": "equipment",
-      "rangeInches": null,
-      "meleeCapable": false,
-      "modifiers": [],
-      "rulesText": "",
-      "cost": 15,
-      "currency": "ducats"
     },
     "eq_alchemistarmour": {
       "id": "eq_alchemistarmour",
@@ -12233,17 +11888,6 @@
         "Limit: 1"
       ],
       "limit": 1
-    },
-    "eq_andintheirlineofsightsacrificiallamb5ducats": {
-      "id": "eq_andintheirlineofsightsacrificiallamb5ducats",
-      "name": "and in their Line of Sight. Sacrificial Lamb | 5 Ducats",
-      "category": "equipment",
-      "rangeInches": null,
-      "meleeCapable": false,
-      "modifiers": [],
-      "rulesText": "",
-      "cost": 5,
-      "currency": "ducats"
     },
     "eq_anfarrowarriorscrown": {
       "id": "eq_anfarrowarriorscrown",
@@ -12400,17 +12044,6 @@
       ],
       "rulesVersion": "1.1",
       "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf"
-    },
-    "eq_areautomaticallycastattheirmaximumcostcravenvassalage5gloryhellknightonlylimit1": {
-      "id": "eq_areautomaticallycastattheirmaximumcostcravenvassalage5gloryhellknightonlylimit1",
-      "name": "are automatically cast at their maximum cost. Craven Vassalage | 5 Glory | Hell Knight only, Limit: 1",
-      "category": "equipment",
-      "rangeInches": null,
-      "meleeCapable": false,
-      "modifiers": [],
-      "rulesText": "",
-      "cost": 5,
-      "currency": "glory"
     },
     "eq_armouredsanctum": {
       "id": "eq_armouredsanctum",
@@ -12621,39 +12254,6 @@
       "rulesVersion": "1.0.2",
       "sourcePdf": "The-Red-Brigade-1.0.2.pdf"
     },
-    "eq_attackingweaponhastheignorearmourkeywordalchemicalfire10ducatseliteonlylimit3": {
-      "id": "eq_attackingweaponhastheignorearmourkeywordalchemicalfire10ducatseliteonlylimit3",
-      "name": "attacking weapon has the IGNORE ARMOUR Keyword. Alchemical Fire | 10 Ducats | ELITE only, Limit: 3",
-      "category": "armour",
-      "rangeInches": null,
-      "meleeCapable": false,
-      "modifiers": [],
-      "rulesText": "",
-      "cost": 10,
-      "currency": "ducats"
-    },
-    "eq_attackmadebyayokefiendthathasarestrainingmuzzleserpentassaultgun45ducatslimit2": {
-      "id": "eq_attackmadebyayokefiendthathasarestrainingmuzzleserpentassaultgun45ducatslimit2",
-      "name": "Attack made by a Yoke Fiend that has a Restraining Muzzle. Serpent Assault Gun | 45 Ducats | Limit: 2",
-      "category": "equipment",
-      "rangeInches": null,
-      "meleeCapable": false,
-      "modifiers": [],
-      "rulesText": "",
-      "cost": 45,
-      "currency": "ducats"
-    },
-    "eq_attackstakenforamodelthathasacompoundeyeshelmetcorruptionbelcher30ducatslimit2": {
-      "id": "eq_attackstakenforamodelthathasacompoundeyeshelmetcorruptionbelcher30ducatslimit2",
-      "name": "Attacks taken for a model that has a Compound Eyes Helmet. Corruption Belcher | 30 Ducats | Limit: 2",
-      "category": "equipment",
-      "rangeInches": null,
-      "meleeCapable": false,
-      "modifiers": [],
-      "rulesText": "",
-      "cost": 30,
-      "currency": "ducats"
-    },
     "eq_autocannon": {
       "id": "eq_autocannon",
       "name": "Autocannon",
@@ -12694,6 +12294,8 @@
       "meleeCapable": true,
       "modifiers": [
         "1-Handed",
+        "ASSAULT",
+        "AUTOMATIC 2",
         "PISTOL"
       ],
       "rulesText": "",
@@ -12702,6 +12304,8 @@
       "hands": 1,
       "range": "12\"/Melee",
       "keywords": [
+        "ASSAULT",
+        "AUTOMATIC 2",
         "PISTOL"
       ],
       "specialRules": [],
@@ -13634,17 +13238,6 @@
       "rulesVersion": "1.1",
       "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf"
     },
-    "eq_clubmuradbombard50ducatsbrazenbullonlylimit1": {
-      "id": "eq_clubmuradbombard50ducatsbrazenbullonlylimit1",
-      "name": "Club. M.U.R.A.D. Bombard | 50 Ducats | Brazen Bull only, Limit: 1",
-      "category": "equipment",
-      "rangeInches": null,
-      "meleeCapable": false,
-      "modifiers": [],
-      "rulesText": "",
-      "cost": 50,
-      "currency": "ducats"
-    },
     "eq_coinhammer": {
       "id": "eq_coinhammer",
       "name": "Coin Hammer",
@@ -14146,28 +13739,6 @@
       ],
       "limit": 1
     },
-    "eq_enemymodelslanxciborumexquisitorum8gloryeliteonlylimit1": {
-      "id": "eq_enemymodelslanxciborumexquisitorum8gloryeliteonlylimit1",
-      "name": "enemy models. Lanx Ciborum Exquisitorum | 8 Glory | ELITE only, Limit: 1",
-      "category": "equipment",
-      "rangeInches": null,
-      "meleeCapable": false,
-      "modifiers": [],
-      "rulesText": "",
-      "cost": 8,
-      "currency": "glory"
-    },
-    "eq_enemymodelsthathavethenegatefirekeywordfiendboundgatlinggun20ducatslimit3": {
-      "id": "eq_enemymodelsthathavethenegatefirekeywordfiendboundgatlinggun20ducatslimit3",
-      "name": "enemy models that have the NEGATE FIRE Keyword. Fiendbound Gatling Gun | 20 Ducats | Limit: 3",
-      "category": "equipment",
-      "rangeInches": null,
-      "meleeCapable": false,
-      "modifiers": [],
-      "rulesText": "",
-      "cost": 20,
-      "currency": "ducats"
-    },
     "eq_engineerbodyarmour": {
       "id": "eq_engineerbodyarmour",
       "name": "Engineer Body Armour",
@@ -14219,9 +13790,9 @@
     "eq_executionersaxe": {
       "id": "eq_executionersaxe",
       "name": "Executioner's Axe",
-      "category": "equipment",
-      "rangeInches": null,
-      "meleeCapable": false,
+      "category": "melee",
+      "rangeInches": "melee",
+      "meleeCapable": true,
       "modifiers": [
         "2-Handed",
         "+2 INJURY DICE",
@@ -14232,6 +13803,7 @@
       "equipType": "2-Handed",
       "type": "2-Handed",
       "hands": 2,
+      "range": "Melee",
       "keywords": [
         "+2 INJURY DICE",
         "CLEAVE 2",
@@ -14352,17 +13924,6 @@
       ],
       "rulesVersion": "1.1",
       "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf"
-    },
-    "eq_fightingunarmedinbattletheyaretreatedasnonelitetroopswardogscannotbecomeeliteyoumaybuyanydoggrenadesormolotovcocktailatthecostof5ducatswhilethedogs": {
-      "id": "eq_fightingunarmedinbattletheyaretreatedasnonelitetroopswardogscannotbecomeeliteyoumaybuyanydoggrenadesormolotovcocktailatthecostof5ducatswhilethedogs",
-      "name": "fighting unarmed. In battle they are treated as non-ELITE Troops. War Dogs cannot become ELITE. You may buy any dog Grenades or Molotov Cocktail at the cost of +5 Ducats. While the dogs",
-      "category": "equipment",
-      "rangeInches": null,
-      "meleeCapable": false,
-      "modifiers": [],
-      "rulesText": "",
-      "cost": 5,
-      "currency": "ducats"
     },
     "eq_fireshield": {
       "id": "eq_fireshield",
@@ -14549,28 +14110,6 @@
       ],
       "limit": 1
     },
-    "eq_forthisweaponifthetargethasnotyetbeenactivatedthisturnironmaidenflail4gloryhellknightonlylimit2": {
-      "id": "eq_forthisweaponifthetargethasnotyetbeenactivatedthisturnironmaidenflail4gloryhellknightonlylimit2",
-      "name": "for this weapon if the target has not yet been Activated this Turn. Iron Maiden Flail | 4 Glory | Hell Knight only, Limit: 2",
-      "category": "equipment",
-      "rangeInches": null,
-      "meleeCapable": false,
-      "modifiers": [],
-      "rulesText": "",
-      "cost": 4,
-      "currency": "glory"
-    },
-    "eq_fourpawsdogsmaytakeanydashactionorjumpdivingchargeactionwithbonus1dicetheycannoclimbverticalsurfacesforthecostofadditional5ducatsanydogcanbe": {
-      "id": "eq_fourpawsdogsmaytakeanydashactionorjumpdivingchargeactionwithbonus1dicetheycannoclimbverticalsurfacesforthecostofadditional5ducatsanydogcanbe",
-      "name": "Four Paws: Dogs may take any Dash ACTION or jump/Diving Charge ACTION with bonus +1 DICE. They canno climb vertical surfaces. For the cost of additional +5 Ducats any dog can be",
-      "category": "equipment",
-      "rangeInches": null,
-      "meleeCapable": false,
-      "modifiers": [],
-      "rulesText": "",
-      "cost": 5,
-      "currency": "ducats"
-    },
     "eq_gasbombs": {
       "id": "eq_gasbombs",
       "name": "Gas Bombs",
@@ -14651,6 +14190,8 @@
         "NEGATE GAS"
       ],
       "rulesText": "",
+      "cost": 5,
+      "currency": "ducats",
       "equipType": "Equipment",
       "type": "Equipment",
       "keywords": [
@@ -14659,9 +14200,7 @@
       ],
       "specialRules": [],
       "rulesVersion": "1.1",
-      "sourcePdf": "Trench-Pilgrims-Compendium.pdf",
-      "cost": 5,
-      "currency": "ducats"
+      "sourcePdf": "Trench-Pilgrims-Compendium.pdf"
     },
     "eq_gasgrenades": {
       "id": "eq_gasgrenades",
@@ -15240,12 +14779,6 @@
         "COVER"
       ],
       "rulesText": "",
-      "cost": 15,
-      "currency": "ducats",
-      "stipulations": [
-        "Models wearing Machine Armour only",
-        "Shield Combo"
-      ],
       "equipType": "Shield",
       "type": "Shield",
       "keywords": [
@@ -15253,7 +14786,13 @@
       ],
       "specialRules": [],
       "rulesVersion": "1.1",
-      "sourcePdf": "Free-State-of-Prussia-Compendium.pdf"
+      "sourcePdf": "Free-State-of-Prussia-Compendium.pdf",
+      "cost": 15,
+      "currency": "ducats",
+      "stipulations": [
+        "Models wearing Machine Armour only",
+        "Shield Combo"
+      ]
     },
     "eq_heavyflamethrower": {
       "id": "eq_heavyflamethrower",
@@ -15775,20 +15314,6 @@
         "Limit: 2"
       ]
     },
-    "eq_incendiarygrenadesshield": {
-      "id": "eq_incendiarygrenadesshield",
-      "name": "Incendiary Grenades Shield",
-      "category": "grenade",
-      "rangeInches": null,
-      "meleeCapable": false,
-      "modifiers": [],
-      "rulesText": "",
-      "cost": 10,
-      "currency": "ducats",
-      "stipulations": [
-        "Jabirean Alchemist only"
-      ]
-    },
     "eq_infernalbomb": {
       "id": "eq_infernalbomb",
       "name": "Infernal Bomb",
@@ -15898,17 +15423,6 @@
       ],
       "rulesVersion": "1.1",
       "sourcePdf": "The-Cult-of-the-Black-Grail-Compendium.pdf"
-    },
-    "eq_injurydicekeywordlocustgait10ducatshellknightsonly": {
-      "id": "eq_injurydicekeywordlocustgait10ducatshellknightsonly",
-      "name": "INJURY DICE Keyword. Locust Gait | 10 Ducats | Hell Knights only",
-      "category": "equipment",
-      "rangeInches": null,
-      "meleeCapable": false,
-      "modifiers": [],
-      "rulesText": "",
-      "cost": 10,
-      "currency": "ducats"
     },
     "eq_ironcapirote": {
       "id": "eq_ironcapirote",
@@ -16030,17 +15544,6 @@
       "rulesVersion": "1.1",
       "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf"
     },
-    "eq_itasopenterraintawdryfinery45ducatseliteonlylimit1": {
-      "id": "eq_itasopenterraintawdryfinery45ducatseliteonlylimit1",
-      "name": "it as Open terrain. Tawdry Finery | 45 Ducats | ELITE only, Limit: 1",
-      "category": "equipment",
-      "rangeInches": null,
-      "meleeCapable": false,
-      "modifiers": [],
-      "rulesText": "",
-      "cost": 45,
-      "currency": "ducats"
-    },
     "eq_jawedbascinet": {
       "id": "eq_jawedbascinet",
       "name": "Jawed Bascinet",
@@ -16123,34 +15626,12 @@
       "rulesVersion": "1.1",
       "sourcePdf": "The-Sultanate-of-the-Iron-Wall-Compendium.pdf"
     },
-    "eq_jezzailorasiegejezzailflamecannon60ducatsbrazenbullonlylimit1": {
-      "id": "eq_jezzailorasiegejezzailflamecannon60ducatsbrazenbullonlylimit1",
-      "name": "Jezzail or a Siege Jezzail. Flame Cannon | 60 Ducats | Brazen Bull only, Limit: 1",
-      "category": "equipment",
-      "rangeInches": null,
-      "meleeCapable": false,
-      "modifiers": [],
-      "rulesText": "",
-      "cost": 60,
-      "currency": "ducats"
-    },
-    "eq_keywordtoallmeleeattacksitmakeslessermarkofcain25ducatseliteonlylimit1": {
-      "id": "eq_keywordtoallmeleeattacksitmakeslessermarkofcain25ducatseliteonlylimit1",
-      "name": "Keyword to all Melee Attacks it makes. Lesser Mark of Cain | 25 Ducats | ELITE only, Limit: 1",
-      "category": "equipment",
-      "rangeInches": null,
-      "meleeCapable": false,
-      "modifiers": [],
-      "rulesText": "",
-      "cost": 25,
-      "currency": "ducats"
-    },
     "eq_kilij": {
       "id": "eq_kilij",
       "name": "Kilij",
-      "category": "equipment",
-      "rangeInches": null,
-      "meleeCapable": false,
+      "category": "melee",
+      "rangeInches": "melee",
+      "meleeCapable": true,
       "modifiers": [
         "1-Handed",
         "+1 INJURY MODIFIER",
@@ -16160,6 +15641,7 @@
       "equipType": "1-Handed",
       "type": "1-Handed",
       "hands": 1,
+      "range": "Melee",
       "keywords": [
         "+1 INJURY MODIFIER",
         "CRITICAL"
@@ -16430,8 +15912,8 @@
     "eq_locustspitter": {
       "id": "eq_locustspitter",
       "name": "Locust Spitter",
-      "category": "equipment",
-      "rangeInches": null,
+      "category": "ranged",
+      "rangeInches": 18,
       "meleeCapable": false,
       "modifiers": [
         "2-Handed",
@@ -16442,6 +15924,7 @@
       "equipType": "2-Handed",
       "type": "2-Handed",
       "hands": 2,
+      "range": "18\"",
       "keywords": [
         "-1 INJURY DICE",
         "IGNORE ARMOUR"
@@ -16679,8 +16162,8 @@
     "eq_masterworkjezzail": {
       "id": "eq_masterworkjezzail",
       "name": "Masterwork Jezzail",
-      "category": "equipment",
-      "rangeInches": null,
+      "category": "ranged",
+      "rangeInches": 36,
       "meleeCapable": false,
       "modifiers": [
         "2-Handed",
@@ -16691,6 +16174,7 @@
       "equipType": "2-Handed",
       "type": "2-Handed",
       "hands": 2,
+      "range": "36\"",
       "keywords": [
         "+1 DICE",
         "CRITICAL"
@@ -16839,39 +16323,6 @@
         "Limit: 1"
       ],
       "limit": 1
-    },
-    "eq_modelandcannotbelostorremovedforanyreasongloriouslight20ducatshellknightordesceratedsaintonlylimit2": {
-      "id": "eq_modelandcannotbelostorremovedforanyreasongloriouslight20ducatshellknightordesceratedsaintonlylimit2",
-      "name": "model and cannot be lost or removed for any reason. Glorious Light | 20 Ducats | Hell Knight or Descerated Saint only, Limit: 2",
-      "category": "armour",
-      "rangeInches": null,
-      "meleeCapable": false,
-      "modifiers": [],
-      "rulesText": "",
-      "cost": 20,
-      "currency": "ducats"
-    },
-    "eq_modelwithananfarrotabot4gloryholywarrioronlylimit1": {
-      "id": "eq_modelwithananfarrotabot4gloryholywarrioronlylimit1",
-      "name": "model with an Anfarro. Tabot | 4 Glory | Holy warrior only, Limit: 1",
-      "category": "equipment",
-      "rangeInches": null,
-      "meleeCapable": false,
-      "modifiers": [],
-      "rulesText": "",
-      "cost": 4,
-      "currency": "glory"
-    },
-    "eq_modelwiththesarcophagusmineisthentakenoutofactiontankpalanquin60ducatshereticpriestonly": {
-      "id": "eq_modelwiththesarcophagusmineisthentakenoutofactiontankpalanquin60ducatshereticpriestonly",
-      "name": "model with the Sarcophagus Mine is then taken Out of Action. Tank Palanquin | 60 Ducats | Heretic Priest only",
-      "category": "armour",
-      "rangeInches": null,
-      "meleeCapable": false,
-      "modifiers": [],
-      "rulesText": "",
-      "cost": 60,
-      "currency": "ducats"
     },
     "eq_molotovcocktail": {
       "id": "eq_molotovcocktail",
@@ -17057,17 +16508,6 @@
       "rulesVersion": "1.1",
       "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf"
     },
-    "eq_ofbattlekitgasfilters": {
-      "id": "eq_ofbattlekitgasfilters",
-      "name": "of Battlekit. • Gas Filters",
-      "category": "ranged",
-      "rangeInches": null,
-      "meleeCapable": false,
-      "modifiers": [],
-      "rulesText": "",
-      "cost": 5,
-      "currency": "ducats"
-    },
     "eq_ophidianrifle": {
       "id": "eq_ophidianrifle",
       "name": "Ophidian Rifle",
@@ -17142,6 +16582,8 @@
         "IGNORE LONG RANGE"
       ],
       "rulesText": "Terrifying Hallucinations: If a Parasite Grenade hits a target, after resolving the Injury Roll, you can make a forced move with the target model up to 3\". The move must be in a straight line, but can be in any direction, and can be used to make the model move within 1\" of an enemy, make a retreat move, Climb, Jump, or Jump Down. The model cannot make a Diving Charge and does not count as charging if it finishes the move within 1\" of an enemy model.",
+      "cost": 15,
+      "currency": "ducats",
       "equipType": "Grenade",
       "type": "Grenade",
       "range": "8\"",
@@ -17155,20 +16597,7 @@
         "Terrifying Hallucinations: If a Parasite Grenade hits a target, after resolving the Injury Roll, you can make a forced move with the target model up to 3\". The move must be in a straight line, but can be in any direction, and can be used to make the model move within 1\" of an enemy, make a retreat move, Climb, Jump, or Jump Down. The model cannot make a Diving Charge and does not count as charging if it finishes the move within 1\" of an enemy model."
       ],
       "rulesVersion": "1.1",
-      "sourcePdf": "The-Cult-of-the-Black-Grail-Compendium.pdf",
-      "cost": 15,
-      "currency": "ducats"
-    },
-    "eq_parasitegrenadesshield": {
-      "id": "eq_parasitegrenadesshield",
-      "name": "Parasite Grenades Shield",
-      "category": "grenade",
-      "rangeInches": null,
-      "meleeCapable": false,
-      "modifiers": [],
-      "rulesText": "",
-      "cost": 15,
-      "currency": "ducats"
+      "sourcePdf": "The-Cult-of-the-Black-Grail-Compendium.pdf"
     },
     "eq_penitentsphylactery": {
       "id": "eq_penitentsphylactery",
@@ -17191,26 +16620,12 @@
       "rulesVersion": "1.1",
       "sourcePdf": "Procession-of-the-Sacred-Affliction-Compendium.pdf"
     },
-    "eq_penitentsphylactery12ducatslimit2": {
-      "id": "eq_penitentsphylactery12ducatslimit2",
-      "name": "Penitent's Phylactery | 12 Ducats | Limit: 2",
-      "category": "armour",
-      "rangeInches": null,
-      "meleeCapable": false,
-      "modifiers": [],
-      "rulesText": "",
-      "cost": 12,
-      "currency": "ducats",
-      "stipulations": [
-        "IMPERVIOUS"
-      ]
-    },
     "eq_pestilentfang": {
       "id": "eq_pestilentfang",
       "name": "Pestilent Fang",
-      "category": "equipment",
-      "rangeInches": null,
-      "meleeCapable": false,
+      "category": "melee",
+      "rangeInches": "melee",
+      "meleeCapable": true,
       "modifiers": [
         "2-Handed",
         "+1 INJURY MODIFIER",
@@ -17220,6 +16635,7 @@
       "equipType": "2-Handed",
       "type": "2-Handed",
       "hands": 2,
+      "range": "Melee",
       "keywords": [
         "+1 INJURY MODIFIER",
         "HEAVY"
@@ -17291,14 +16707,17 @@
       "rangeInches": 12,
       "meleeCapable": true,
       "modifiers": [
-        "1-Handed"
+        "1-Handed",
+        "PISTOL"
       ],
       "rulesText": "",
       "equipType": "1-Handed",
       "type": "1-Handed",
       "hands": 1,
       "range": "12\"/Melee",
-      "keywords": [],
+      "keywords": [
+        "PISTOL"
+      ],
       "specialRules": [],
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf",
@@ -17523,17 +16942,6 @@
       "rulesVersion": "1.1",
       "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf"
     },
-    "eq_queensbonesstolensentimentality12ducatslimit4": {
-      "id": "eq_queensbonesstolensentimentality12ducatslimit4",
-      "name": "Queen's Bones. Stolen Sentimentality | 12 Ducats | Limit: 4",
-      "category": "equipment",
-      "rangeInches": null,
-      "meleeCapable": false,
-      "modifiers": [],
-      "rulesText": "",
-      "cost": 12,
-      "currency": "ducats"
-    },
     "eq_raggedvestments": {
       "id": "eq_raggedvestments",
       "name": "Ragged Vestments",
@@ -17552,17 +16960,6 @@
       "specialRules": [],
       "rulesVersion": "1.1",
       "sourcePdf": "Procession-of-the-Sacred-Affliction-Compendium.pdf"
-    },
-    "eq_recoveryresultonthetraumatableshroudofbalak50ducatssorcereronly": {
-      "id": "eq_recoveryresultonthetraumatableshroudofbalak50ducatssorcereronly",
-      "name": "Recovery result on the Trauma Table. Shroud of Balak | 50 Ducats | Sorcerer only",
-      "category": "equipment",
-      "rangeInches": null,
-      "meleeCapable": false,
-      "modifiers": [],
-      "rulesText": "",
-      "cost": 50,
-      "currency": "ducats"
     },
     "eq_redbanner": {
       "id": "eq_redbanner",
@@ -17658,17 +17055,6 @@
       ],
       "limit": 1
     },
-    "eq_reloadkeywordsheadtaker15ducatslimit2": {
-      "id": "eq_reloadkeywordsheadtaker15ducatslimit2",
-      "name": "RELOAD Keywords. Headtaker | 15 Ducats | Limit: 2",
-      "category": "equipment",
-      "rangeInches": null,
-      "meleeCapable": false,
-      "modifiers": [],
-      "rulesText": "",
-      "cost": 15,
-      "currency": "ducats"
-    },
     "eq_restrainingmuzzle": {
       "id": "eq_restrainingmuzzle",
       "name": "Restraining Muzzle",
@@ -17753,17 +17139,6 @@
         "Limit: 2"
       ],
       "limit": 2
-    },
-    "eq_rollfortheattackhastheinfectionmarkerskeywordparasitegrenades15ducats": {
-      "id": "eq_rollfortheattackhastheinfectionmarkerskeywordparasitegrenades15ducats",
-      "name": "Roll for the attack has the INFECTION MARKERS Keyword. Parasite Grenades | 15 Ducats",
-      "category": "equipment",
-      "rangeInches": null,
-      "meleeCapable": false,
-      "modifiers": [],
-      "rulesText": "",
-      "cost": 15,
-      "currency": "ducats"
     },
     "eq_ruinouspernach": {
       "id": "eq_ruinouspernach",
@@ -18115,8 +17490,8 @@
     "eq_shotgun": {
       "id": "eq_shotgun",
       "name": "Shotgun",
-      "category": "equipment",
-      "rangeInches": null,
+      "category": "ranged",
+      "rangeInches": 12,
       "meleeCapable": false,
       "modifiers": [
         "2-Handed",
@@ -18127,6 +17502,7 @@
       "equipType": "2-Handed",
       "type": "2-Handed",
       "hands": 2,
+      "range": "12\"",
       "keywords": [
         "+1 DICE",
         "SHOTGUN"
@@ -18263,14 +17639,19 @@
       "rangeInches": 12,
       "meleeCapable": true,
       "modifiers": [
-        "1-Handed"
+        "1-Handed",
+        "ASSAULT",
+        "PISTOL"
       ],
       "rulesText": "Silent: Add +1 DICE to the roll if the attacker is in contact with a terrain piece that is at least ½\" tall and that lies in between it and the target model.",
       "equipType": "1-Handed",
       "type": "1-Handed",
       "hands": 1,
       "range": "12\"/Melee",
-      "keywords": [],
+      "keywords": [
+        "ASSAULT",
+        "PISTOL"
+      ],
       "specialRules": [
         "Silent: Add +1 DICE to the roll if the attacker is in contact with a terrain piece that is at least ½\" tall and that lies in between it and the target model."
       ],
@@ -18569,17 +17950,6 @@
       ],
       "limit": 1
     },
-    "eq_successtheenemymodelstaysonitsfeettarnishedarmour50ducatslimit1": {
-      "id": "eq_successtheenemymodelstaysonitsfeettarnishedarmour50ducatslimit1",
-      "name": "Success, the enemy model stays on its feet. Tarnished Armour | 50 Ducats | Limit: 1",
-      "category": "equipment",
-      "rangeInches": null,
-      "meleeCapable": false,
-      "modifiers": [],
-      "rulesText": "",
-      "cost": 50,
-      "currency": "ducats"
-    },
     "eq_sultanategrandcannon": {
       "id": "eq_sultanategrandcannon",
       "name": "Sultanate Grand Cannon",
@@ -18874,28 +18244,6 @@
       "rulesVersion": "1.1",
       "sourcePdf": "Mercenaries-Compendium.pdf"
     },
-    "eq_thattargetthismodellaurelsofthesupreme3glorypraetororsorcereronly": {
-      "id": "eq_thattargetthismodellaurelsofthesupreme3glorypraetororsorcereronly",
-      "name": "that target this model. Laurels of the Supreme | 3 Glory | Praetor or Sorcerer only,",
-      "category": "equipment",
-      "rangeInches": null,
-      "meleeCapable": false,
-      "modifiers": [],
-      "rulesText": "",
-      "cost": 3,
-      "currency": "glory"
-    },
-    "eq_thecoverrangedattackmodifiercorrosiveammunition10ducatslimit5": {
-      "id": "eq_thecoverrangedattackmodifiercorrosiveammunition10ducatslimit5",
-      "name": "the Cover Ranged Attack modifier. Corrosive Ammunition | 10 Ducats | Limit: 5",
-      "category": "equipment",
-      "rangeInches": null,
-      "meleeCapable": false,
-      "modifiers": [],
-      "rulesText": "",
-      "cost": 10,
-      "currency": "ducats"
-    },
     "eq_themarkofcain": {
       "id": "eq_themarkofcain",
       "name": "The Mark of Cain",
@@ -18919,65 +18267,6 @@
         "Limit: 1"
       ],
       "limit": 1
-    },
-    "eq_themodelalaybozan10ducatssultanatesappersonlyshieldcombo": {
-      "id": "eq_themodelalaybozan10ducatssultanatesappersonlyshieldcombo",
-      "name": "the model. Alaybozan | 10 Ducats | Sultanate Sappers only, Shield Combo",
-      "category": "equipment",
-      "rangeInches": null,
-      "meleeCapable": false,
-      "modifiers": [],
-      "rulesText": "",
-      "cost": 10,
-      "currency": "ducats"
-    },
-    "eq_themodelthathadthemisremovedfromthewarbandrosterinfestedrifle15ducatsbayonetlug": {
-      "id": "eq_themodelthathadthemisremovedfromthewarbandrosterinfestedrifle15ducatsbayonetlug",
-      "name": "the model that had them is removed from the Warband Roster. Infested Rifle | 15 Ducats | Bayonet Lug",
-      "category": "equipment",
-      "rangeInches": null,
-      "meleeCapable": false,
-      "modifiers": [],
-      "rulesText": "",
-      "cost": 15,
-      "currency": "ducats"
-    },
-    "eq_therestofthegamebannerofdesertwind30ducatslimit1": {
-      "id": "eq_therestofthegamebannerofdesertwind30ducatslimit1",
-      "name": "the rest of the game. Banner of Desert Wind | 30 Ducats | Limit: 1",
-      "category": "equipment",
-      "rangeInches": null,
-      "meleeCapable": false,
-      "modifiers": [],
-      "rulesText": "",
-      "cost": 30,
-      "currency": "ducats"
-    },
-    "eq_thesetormentorchainshavetheandacostof3glory": {
-      "id": "eq_thesetormentorchainshavetheandacostof3glory",
-      "name": "These Tormentor Chains have the and a cost of 3 Glory .",
-      "category": "equipment",
-      "rangeInches": null,
-      "meleeCapable": false,
-      "modifiers": [],
-      "rulesText": "",
-      "cost": 3,
-      "currency": "glory",
-      "limit": 2,
-      "stipulations": [
-        "Limit: 2 stipulation"
-      ]
-    },
-    "eq_thetemptfateactionandthetargetmodelistakendownhornofluxuria30ducatseliteonlylimit1": {
-      "id": "eq_thetemptfateactionandthetargetmodelistakendownhornofluxuria30ducatseliteonlylimit1",
-      "name": "the Tempt Fate ACTION and the target model is taken Down. Horn of Luxuria | 30 Ducats | ELITE only, Limit: 1",
-      "category": "equipment",
-      "rangeInches": null,
-      "meleeCapable": false,
-      "modifiers": [],
-      "rulesText": "",
-      "cost": 30,
-      "currency": "ducats"
     },
     "eq_titanzulfiqar": {
       "id": "eq_titanzulfiqar",
@@ -19072,20 +18361,6 @@
       ],
       "rulesVersion": "1.1",
       "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf"
-    },
-    "eq_tortureinstrument10ducatsdemoniconly": {
-      "id": "eq_tortureinstrument10ducatsdemoniconly",
-      "name": "Torture Instrument | 10 Ducats | DEMONIC only",
-      "category": "equipment",
-      "rangeInches": null,
-      "meleeCapable": false,
-      "modifiers": [],
-      "rulesText": "",
-      "cost": 10,
-      "currency": "ducats",
-      "stipulations": [
-        "HEAVY"
-      ]
     },
     "eq_tracerbullets": {
       "id": "eq_tracerbullets",
@@ -19532,6 +18807,8 @@
         "IGNORE LONG RANGE"
       ],
       "rulesText": "MM MM",
+      "cost": 5,
+      "currency": "ducats",
       "equipType": "Grenade",
       "type": "Grenade",
       "range": "8\"",
@@ -19541,20 +18818,7 @@
       ],
       "specialRules": [],
       "rulesVersion": "1.1",
-      "sourcePdf": "Procession-of-the-Sacred-Affliction-Compendium.pdf",
-      "cost": 5,
-      "currency": "ducats"
-    },
-    "eq_warcrossshield": {
-      "id": "eq_warcrossshield",
-      "name": "Warcross Shield",
-      "category": "grenade",
-      "rangeInches": null,
-      "meleeCapable": false,
-      "modifiers": [],
-      "rulesText": "",
-      "cost": 5,
-      "currency": "ducats"
+      "sourcePdf": "Procession-of-the-Sacred-Affliction-Compendium.pdf"
     },
     "eq_windamulet": {
       "id": "eq_windamulet",
@@ -20196,6 +19460,13 @@
       "rulesVersion": "1.0.2",
       "sourcePdf": "The-Red-Brigade-1.0.2.pdf"
     },
+    "ab_hellfirespit": {
+      "id": "ab_hellfirespit",
+      "name": "Hellfire Spit",
+      "rulesText": "Hellfire Spit ACTION (+10 Ducats): If this Pit Locust has 2 or more SIN MARKERS next to it, it can make a Ranged Attack with a Range of 4\". This Ranged Attack has the ASSAULT, FIRE, and FLAMETHROWER Keywords.",
+      "rulesVersion": "1.1",
+      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf"
+    },
     "ab_hereticlegionnaires": {
       "id": "ab_hereticlegionnaires",
       "name": "Heretic Legionnaires",
@@ -20639,6 +19910,13 @@
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Pilgrims-Compendium.pdf"
     },
+    "ab_witchknight": {
+      "id": "ab_witchknight",
+      "name": "Witch Knight",
+      "rulesText": "This Hell Knight can have an additional Goetic Power, and has a Ranged Characteristic of +1 DICE.",
+      "rulesVersion": "1.1",
+      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf"
+    },
     "ab_zealotstrength": {
       "id": "ab_zealotstrength",
       "name": "Zealot Strength",
@@ -20660,7 +19938,8 @@
         "ELITE only"
       ],
       "rulesVersion": "1.1",
-      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf"
+      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf",
+      "factionId": "fc_courtofthesevenheadedserpent_fv_thehungeringthroneofgluttony"
     },
     "up_blessingoftheserpentmoon": {
       "id": "up_blessingoftheserpentmoon",
@@ -20674,7 +19953,8 @@
         "Sorcerer only"
       ],
       "rulesVersion": "1.1",
-      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf"
+      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf",
+      "factionId": "fc_courtofthesevenheadedserpent"
     },
     "up_bloodmagic": {
       "id": "up_bloodmagic",
@@ -20688,7 +19968,8 @@
         "Hell Knight only"
       ],
       "rulesVersion": "1.1",
-      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf"
+      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf",
+      "factionId": "fc_courtofthesevenheadedserpent"
     },
     "up_calloftheflesh": {
       "id": "up_calloftheflesh",
@@ -20702,7 +19983,8 @@
         "Praetors & Sorcerers only"
       ],
       "rulesVersion": "1.1",
-      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf"
+      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf",
+      "factionId": "fc_courtofthesevenheadedserpent_fv_thefleshdivanoflust"
     },
     "up_covetedposition": {
       "id": "up_covetedposition",
@@ -20717,7 +19999,8 @@
         "Limit: 2"
       ],
       "rulesVersion": "1.1",
-      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf"
+      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf",
+      "factionId": "fc_courtofthesevenheadedserpent_fv_theblackklismosofenvy"
     },
     "up_cravenvassalage": {
       "id": "up_cravenvassalage",
@@ -20732,7 +20015,8 @@
         "Limit: 1"
       ],
       "rulesVersion": "1.1",
-      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf"
+      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf",
+      "factionId": "fc_courtofthesevenheadedserpent_fv_theblackklismosofenvy"
     },
     "up_dispassionategaze": {
       "id": "up_dispassionategaze",
@@ -20746,7 +20030,8 @@
         "Hell Knights only"
       ],
       "rulesVersion": "1.1",
-      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf"
+      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf",
+      "factionId": "fc_courtofthesevenheadedserpent_fv_thesilkbedofsloth"
     },
     "up_eateroftheflesh": {
       "id": "up_eateroftheflesh",
@@ -20761,7 +20046,8 @@
         "Limit: 3"
       ],
       "rulesVersion": "1.1",
-      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf"
+      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf",
+      "factionId": "fc_courtofthesevenheadedserpent_fv_thehungeringthroneofgluttony"
     },
     "up_entropysarrow": {
       "id": "up_entropysarrow",
@@ -20776,7 +20062,8 @@
         "Limit: 3"
       ],
       "rulesVersion": "1.1",
-      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf"
+      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf",
+      "factionId": "fc_courtofthesevenheadedserpent_fv_thesilkbedofsloth"
     },
     "up_exquisitepain": {
       "id": "up_exquisitepain",
@@ -20791,7 +20078,8 @@
         "Limit: 3"
       ],
       "rulesVersion": "1.1",
-      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf"
+      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf",
+      "factionId": "fc_courtofthesevenheadedserpent_fv_thefleshdivanoflust"
     },
     "up_foolsreward": {
       "id": "up_foolsreward",
@@ -20806,7 +20094,8 @@
         "Limit: 1"
       ],
       "rulesVersion": "1.1",
-      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf"
+      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf",
+      "factionId": "fc_courtofthesevenheadedserpent_fv_thegoldenseatofgreed"
     },
     "up_forbiddenpleasures": {
       "id": "up_forbiddenpleasures",
@@ -20820,7 +20109,8 @@
         "Praetors & Sorcerers only"
       ],
       "rulesVersion": "1.1",
-      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf"
+      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf",
+      "factionId": "fc_courtofthesevenheadedserpent_fv_thefleshdivanoflust"
     },
     "up_goetic_burninginferno": {
       "id": "up_goetic_burninginferno",
@@ -20835,6 +20125,7 @@
       ],
       "rulesVersion": "1.1",
       "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf",
+      "factionId": "fc_courtofthesevenheadedserpent",
       "sinScaling": {
         "1": {
           "keywords": [
@@ -20878,7 +20169,8 @@
         "Limit: 2"
       ],
       "rulesVersion": "1.1",
-      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf"
+      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf",
+      "factionId": "fc_courtofthesevenheadedserpent"
     },
     "up_goetic_greed_bodyofgold": {
       "id": "up_goetic_greed_bodyofgold",
@@ -20893,7 +20185,8 @@
         "Limit: 1"
       ],
       "rulesVersion": "1.1",
-      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf"
+      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf",
+      "factionId": "fc_courtofthesevenheadedserpent_fv_thegoldenseatofgreed"
     },
     "up_goetic_pride_lightofsamael": {
       "id": "up_goetic_pride_lightofsamael",
@@ -20907,7 +20200,8 @@
         "Praetors & Sorcerers only"
       ],
       "rulesVersion": "1.1",
-      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf"
+      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf",
+      "factionId": "fc_courtofthesevenheadedserpent_fv_thehighcathedraofpride"
     },
     "up_goetic_pride_prouddefiance": {
       "id": "up_goetic_pride_prouddefiance",
@@ -20921,7 +20215,8 @@
         "ELITE only"
       ],
       "rulesVersion": "1.1",
-      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf"
+      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf",
+      "factionId": "fc_courtofthesevenheadedserpent_fv_thehighcathedraofpride"
     },
     "up_goetic_pride_tooproudtofall": {
       "id": "up_goetic_pride_tooproudtofall",
@@ -20935,7 +20230,8 @@
         "Praetors & Sorcerers only"
       ],
       "rulesVersion": "1.1",
-      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf"
+      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf",
+      "factionId": "fc_courtofthesevenheadedserpent_fv_thehighcathedraofpride"
     },
     "up_goetic_sloth_charmofacedia": {
       "id": "up_goetic_sloth_charmofacedia",
@@ -20949,7 +20245,8 @@
         "ELITE only"
       ],
       "rulesVersion": "1.1",
-      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf"
+      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf",
+      "factionId": "fc_courtofthesevenheadedserpent_fv_thesilkbedofsloth"
     },
     "up_goetic_sloth_daemoniummeridianum": {
       "id": "up_goetic_sloth_daemoniummeridianum",
@@ -20965,6 +20262,7 @@
       ],
       "rulesVersion": "1.1",
       "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf",
+      "factionId": "fc_courtofthesevenheadedserpent_fv_thesilkbedofsloth",
       "aura": {
         "radiusInches": 6,
         "label": "Daemonium"
@@ -20983,7 +20281,8 @@
         "Limit: 3"
       ],
       "rulesVersion": "1.1",
-      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf"
+      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf",
+      "factionId": "fc_courtofthesevenheadedserpent_fv_theironcuruleofwrath"
     },
     "up_goetic_wrath_chargeofhatred": {
       "id": "up_goetic_wrath_chargeofhatred",
@@ -20998,7 +20297,8 @@
         "Limit: 3"
       ],
       "rulesVersion": "1.1",
-      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf"
+      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf",
+      "factionId": "fc_courtofthesevenheadedserpent_fv_theironcuruleofwrath"
     },
     "up_goeticportal": {
       "id": "up_goeticportal",
@@ -21026,7 +20326,8 @@
         "ELITE only"
       ],
       "rulesVersion": "1.1",
-      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf"
+      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf",
+      "factionId": "fc_courtofthesevenheadedserpent_fv_thegoldenseatofgreed"
     },
     "up_hornofluxuria": {
       "id": "up_hornofluxuria",
@@ -21041,7 +20342,8 @@
         "Limit: 1"
       ],
       "rulesVersion": "1.1",
-      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf"
+      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf",
+      "factionId": "fc_courtofthesevenheadedserpent_fv_thefleshdivanoflust"
     },
     "up_infernalchallenge": {
       "id": "up_infernalchallenge",
@@ -21055,7 +20357,8 @@
         "Hell Knights only"
       ],
       "rulesVersion": "1.1",
-      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf"
+      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf",
+      "factionId": "fc_courtofthesevenheadedserpent"
     },
     "up_lanceofasmoday": {
       "id": "up_lanceofasmoday",
@@ -21069,7 +20372,8 @@
         "Hell Knights & Desecrated Saint only"
       ],
       "rulesVersion": "1.1",
-      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf"
+      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf",
+      "factionId": "fc_courtofthesevenheadedserpent_fv_thefleshdivanoflust"
     },
     "up_lefthandpath": {
       "id": "up_lefthandpath",
@@ -21083,7 +20387,8 @@
         "Hunter of the Left-Hand Path only"
       ],
       "rulesVersion": "1.1",
-      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf"
+      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf",
+      "factionId": "fc_courtofthesevenheadedserpent"
     },
     "up_meatshield": {
       "id": "up_meatshield",
@@ -21098,7 +20403,8 @@
         "Limit: 1"
       ],
       "rulesVersion": "1.1",
-      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf"
+      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf",
+      "factionId": "fc_courtofthesevenheadedserpent_fv_theblackklismosofenvy"
     },
     "up_oraclebeastcloak": {
       "id": "up_oraclebeastcloak",
@@ -21112,7 +20418,8 @@
         "Hunter of the Left-Hand Path only"
       ],
       "rulesVersion": "1.1",
-      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf"
+      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf",
+      "factionId": "fc_courtofthesevenheadedserpent"
     },
     "up_rainingblood": {
       "id": "up_rainingblood",
@@ -21127,7 +20434,8 @@
         "Limit: 3"
       ],
       "rulesVersion": "1.1",
-      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf"
+      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf",
+      "factionId": "fc_courtofthesevenheadedserpent"
     },
     "up_shadowwalker": {
       "id": "up_shadowwalker",
@@ -21141,7 +20449,8 @@
         "Hunter of the Left-Hand Path only"
       ],
       "rulesVersion": "1.1",
-      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf"
+      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf",
+      "factionId": "fc_courtofthesevenheadedserpent"
     },
     "up_shroudofbalak": {
       "id": "up_shroudofbalak",
@@ -21155,7 +20464,8 @@
         "Sorcerer only"
       ],
       "rulesVersion": "1.1",
-      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf"
+      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf",
+      "factionId": "fc_courtofthesevenheadedserpent_fv_thesilkbedofsloth"
     },
     "up_slavemaster": {
       "id": "up_slavemaster",
@@ -21169,7 +20479,8 @@
         "ELITE only"
       ],
       "rulesVersion": "1.1",
-      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf"
+      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf",
+      "factionId": "fc_courtofthesevenheadedserpent"
     },
     "up_uncaringgluttony": {
       "id": "up_uncaringgluttony",
@@ -21184,7 +20495,8 @@
         "Limit: 1"
       ],
       "rulesVersion": "1.1",
-      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf"
+      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf",
+      "factionId": "fc_courtofthesevenheadedserpent_fv_thehungeringthroneofgluttony"
     },
     "up_undocreation": {
       "id": "up_undocreation",
@@ -21199,7 +20511,8 @@
         "Limit: 1"
       ],
       "rulesVersion": "1.1",
-      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf"
+      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf",
+      "factionId": "fc_courtofthesevenheadedserpent_fv_theironcuruleofwrath"
     },
     "up_whatisyoursismine": {
       "id": "up_whatisyoursismine",
@@ -21213,7 +20526,8 @@
         "ELITE only"
       ],
       "rulesVersion": "1.1",
-      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf"
+      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf",
+      "factionId": "fc_courtofthesevenheadedserpent_fv_theblackklismosofenvy"
     },
     "up_woundedpride": {
       "id": "up_woundedpride",
@@ -21227,7 +20541,8 @@
         "ELITE only"
       ],
       "rulesVersion": "1.1",
-      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf"
+      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf",
+      "factionId": "fc_courtofthesevenheadedserpent_fv_thehighcathedraofpride"
     }
   },
   "advancements": {

@@ -1,0 +1,1991 @@
+import type {
+  AuraSpec,
+  CatalogArmouryEntry,
+  CatalogEquipmentDef,
+  CatalogGlobalBattlekitRule,
+  CatalogModelDef,
+  MatchState,
+  RulesCurrency,
+  RulesetCatalog,
+  RulesetConstants,
+  UnitLoadout,
+  UnitLoadoutEntryRef,
+  UnitLoadoutEquipmentRef,
+  UnitProfile,
+} from "../../engine/types";
+import {
+  factionInheritsFrom,
+  getFactionAncestryChain,
+  resolveCatalogFaction,
+  resolveCatalogModel,
+  resolveKeywordRefFromLabel,
+  resolveUnitAuras,
+} from "./index";
+
+/* ============================================================================
+ * Paid Unit-Entry Upgrade Definitions (Never Active Unless Purchased/Equipped)
+ * ========================================================================== */
+
+export interface UnitEntryUpgradeDef {
+  id: string;
+  name: string;
+  cost: number;
+  currency: RulesCurrency;
+  addedKeywords: string[];
+  rulesText: string;
+  forBaseModelIds: readonly string[];
+  requiredFactionId?: string;
+}
+
+export const PAID_UNIT_ENTRY_UPGRADES: readonly UnitEntryUpgradeDef[] = [
+  {
+    id: "ab_corpsecandles",
+    name: "Corpse Candles",
+    cost: 5,
+    currency: "ducats",
+    addedKeywords: ["FEAR"],
+    rulesText: "A Hell Knight can have the FEAR Keyword at a cost of +5 Ducats.",
+    forBaseModelIds: ["md_hellknight"],
+  },
+  {
+    id: "ab_auxiliasorcerer",
+    name: "Auxilia Sorcerer",
+    cost: 5,
+    currency: "ducats",
+    addedKeywords: ["LEADER"],
+    rulesText: "A Sorcerer can have the LEADER Keyword at a cost of +5 Ducats.",
+    forBaseModelIds: ["md_sorcerer"],
+  },
+  {
+    id: "ab_hellfirespit",
+    name: "Hellfire Spit",
+    cost: 10,
+    currency: "ducats",
+    addedKeywords: [],
+    rulesText:
+      'Hellfire Spit ACTION (+10 Ducats): If this Pit Locust has 2 or more SIN MARKERS next to it, it can make a Ranged Attack with a Range of 4" (ASSAULT, FIRE, FLAMETHROWER).',
+    forBaseModelIds: ["md_pitlocust"],
+    requiredFactionId: "fc_courtofthesevenheadedserpent_fv_theironcuruleofwrath",
+  },
+];
+
+export const PAID_UNIT_UPGRADE_ID_SET: ReadonlySet<string> = new Set(
+  PAID_UNIT_ENTRY_UPGRADES.map((u) => u.id)
+);
+
+/* ============================================================================
+ * Normalization & Archetype Identity Helpers
+ * ========================================================================== */
+
+function normText(raw: string): string {
+  return raw
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+export function resolveBaseArchetypeModelId(
+  catalog: RulesetCatalog,
+  profile: UnitProfile
+): string | null {
+  const catModel = resolveCatalogModel(catalog, profile.modelId);
+  if (catModel) {
+    if (catModel.replacesUnitId) {
+      return (
+        resolveCatalogModel(catalog, catModel.replacesUnitId)?.id ??
+        catModel.replacesUnitId
+      );
+    }
+    return catModel.id;
+  }
+  const nm = normText(profile.unitTypeLabel ?? profile.unitType ?? profile.name);
+  for (const m of Object.values(catalog.models)) {
+    if (normText(m.name) === nm) {
+      return m.replacesUnitId ?? m.id;
+    }
+  }
+  return profile.modelId?.trim().toLowerCase() ?? null;
+}
+
+export type CourtDeadlySin =
+  | "sloth"
+  | "pride"
+  | "lust"
+  | "wrath"
+  | "envy"
+  | "gluttony"
+  | "greed";
+
+export const COURT_BASE_FACTION_ID = "fc_courtofthesevenheadedserpent";
+
+export const COURT_SIN_FACTION_IDS: Readonly<Record<CourtDeadlySin, string>> = {
+  sloth: "fc_courtofthesevenheadedserpent_fv_thesilkbedofsloth",
+  pride: "fc_courtofthesevenheadedserpent_fv_thehighcathedraofpride",
+  lust: "fc_courtofthesevenheadedserpent_fv_thefleshdivanoflust",
+  wrath: "fc_courtofthesevenheadedserpent_fv_theironcuruleofwrath",
+  envy: "fc_courtofthesevenheadedserpent_fv_theblackklismosofenvy",
+  gluttony: "fc_courtofthesevenheadedserpent_fv_thehungeringthroneofgluttony",
+  greed: "fc_courtofthesevenheadedserpent_fv_thegoldenseatofgreed",
+};
+
+export function detectFactionDeadlySin(
+  factionId: string | null | undefined
+): CourtDeadlySin | null {
+  if (!factionId) return null;
+  const clean = factionId.trim().toLowerCase();
+  if (!clean || clean === COURT_BASE_FACTION_ID) return null;
+  for (const [sin, fid] of Object.entries(COURT_SIN_FACTION_IDS) as Array<
+    [CourtDeadlySin, string]
+  >) {
+    if (clean === fid) return sin;
+  }
+  return null;
+}
+
+function inferUnitOwnSubfactionId(
+  catalog: RulesetCatalog,
+  profile: UnitProfile
+): string | null {
+  const catModel = resolveCatalogModel(catalog, profile.modelId);
+  if (catModel?.factionId) {
+    const mFac = catalog.factions[catModel.factionId];
+    if (mFac && (mFac.extends || mFac.parentId)) {
+      return mFac.id;
+    }
+  }
+
+  const checkEntryId = (rawId: string | undefined): string | null => {
+    if (!rawId) return null;
+    const low = rawId.trim().toLowerCase();
+    if (!low) return null;
+
+    if (
+      low === "eq_shroudofbalak" ||
+      low === "up_shroudofbalak" ||
+      low === "ab_witchknight" ||
+      low === "up_dispassionategaze" ||
+      low === "ab_taediumoperandi"
+    ) {
+      return COURT_SIN_FACTION_IDS.sloth;
+    }
+    if (low === "eq_gloriouslight") {
+      return COURT_SIN_FACTION_IDS.pride;
+    }
+    if (low === "eq_naamahritescourge") {
+      return COURT_SIN_FACTION_IDS.lust;
+    }
+    if (low === "eq_ironmaidenflail" || low === "up_eateroftheflesh") {
+      return COURT_SIN_FACTION_IDS.gluttony;
+    }
+    if (low === "ab_hellfirespit") {
+      return COURT_SIN_FACTION_IDS.wrath;
+    }
+
+    for (const [sin, fid] of Object.entries(COURT_SIN_FACTION_IDS) as Array<
+      [CourtDeadlySin, string]
+    >) {
+      if (
+        low === `md_desecratedsaint_${sin}` ||
+        low === `ab_demonicaura_${sin}` ||
+        low.startsWith(`up_goetic_${sin}_`)
+      ) {
+        return fid;
+      }
+    }
+
+    const catUp = catalog.upgrades[low];
+    if (catUp?.factionId) {
+      const uFac = catalog.factions[catUp.factionId];
+      if (uFac && (uFac.extends || uFac.parentId)) {
+        return uFac.id;
+      }
+    }
+    return null;
+  };
+
+  for (const eq of profile.loadout?.equipment ?? []) {
+    const hit = checkEntryId(eq.id);
+    if (hit) return hit;
+  }
+  for (const up of profile.loadout?.upgrades ?? []) {
+    const hit = checkEntryId(up.id);
+    if (hit) return hit;
+  }
+  for (const ab of profile.loadout?.abilities ?? []) {
+    const hit = checkEntryId(ab.id);
+    if (hit) return hit;
+  }
+  for (const eq of profile.equipment ?? []) {
+    const hit = checkEntryId(eq);
+    if (hit) return hit;
+  }
+  for (const ab of profile.abilities ?? []) {
+    const hit = checkEntryId(ab);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+export function resolveFactionFromNameHint(
+  catalog: RulesetCatalog,
+  rawName: string | null | undefined
+): string | null {
+  const clean = normText(rawName ?? "");
+  if (!clean || clean === "south force" || clean === "north force") {
+    return null;
+  }
+  // Check subfaction variants BEFORE base factions so "Court - Silk Bed of Sloth" matches Sloth
+  const ordered = Object.values(catalog.factions).sort(
+    (a, b) =>
+      Number(Boolean(b.extends || b.parentId)) -
+        Number(Boolean(a.extends || a.parentId)) ||
+      b.name.length - a.name.length
+  );
+  for (const f of ordered) {
+    const fn = normText(f.name);
+    if (!fn) continue;
+    const fnNoThe = fn.replace(/^the\s+/, "");
+    if (
+      clean === fn ||
+      clean.includes(fn) ||
+      (fnNoThe.length >= 6 && (clean === fnNoThe || clean.includes(fnNoThe)))
+    ) {
+      return f.id;
+    }
+  }
+  return null;
+}
+
+export function resolveUnitEffectiveFactionId(
+  state: MatchState | null | undefined,
+  catalog: RulesetCatalog,
+  profile: UnitProfile
+): string | null {
+  // 1. Explicit unit-level factionId always wins
+  if (profile.factionId) {
+    const resolved = resolveCatalogFaction(catalog, profile.factionId);
+    if (resolved) return resolved.id;
+  }
+
+  // 2. Side roster factionId
+  const sideRoster = state?.rosters[profile.side];
+  if (sideRoster?.faction) {
+    const resolved = resolveCatalogFaction(catalog, sideRoster.faction);
+    if (resolved) return resolved.id;
+  }
+
+  // 3. Side roster name hint (e.g. "The Silk Bed of Sloth", "High Cathedra of Pride")
+  const fromRosterName = resolveFactionFromNameHint(catalog, sideRoster?.name);
+  if (fromRosterName) return fromRosterName;
+
+  // 4. Unit's own variant-exclusive tokens (when neither unit nor roster faction is set)
+  const ownSubfaction = inferUnitOwnSubfactionId(catalog, profile);
+  if (ownSubfaction) return ownSubfaction;
+
+  // 5. Fallback to catalog model's base factionId (e.g. Base Court `fc_courtofthesevenheadedserpent`)
+  const modelFid = resolveCatalogModel(catalog, profile.modelId)?.factionId;
+  if (modelFid) {
+    const resolved = resolveCatalogFaction(catalog, modelFid);
+    if (resolved) return resolved.id;
+  }
+
+  return null;
+}
+
+export function isDesecratedSaintProfile(
+  catalog: RulesetCatalog,
+  profile: UnitProfile
+): boolean {
+  const baseId = resolveBaseArchetypeModelId(catalog, profile);
+  if (baseId === "md_desecratedsaint") return true;
+  if (profile.modelId?.toLowerCase().startsWith("md_desecratedsaint")) {
+    return true;
+  }
+  return /\bdesecrated saint\b/i.test(
+    `${profile.unitTypeLabel ?? ""} ${profile.unitType} ${profile.name}`
+  );
+}
+
+export function isUnitUpgradePurchased(
+  profile: UnitProfile,
+  upgradeId: string
+): boolean {
+  const target = upgradeId.trim().toLowerCase();
+  const def = PAID_UNIT_ENTRY_UPGRADES.find((u) => u.id === target);
+  const normDefName = def ? normText(def.name) : "";
+
+  for (const up of profile.loadout?.upgrades ?? []) {
+    if (
+      up.id.trim().toLowerCase() === target ||
+      (normDefName && normText(up.name) === normDefName)
+    ) {
+      return true;
+    }
+  }
+  // Note: SpawnerDrawer historically copied `model.abilityIds` into `loadout.abilities`.
+  // To avoid false positives on `ab_corpsecandles` / `ab_auxiliasorcerer`, an entry in
+  // `loadout.abilities` only counts as purchased if the granted keyword is also on `profile.keywords`
+  // (as happens in Trench Companion warband exports) OR if `ab_hellfirespit` was explicitly added.
+  if (def && def.addedKeywords.length > 0) {
+    const upperKws = new Set(profile.keywords.map((k) => k.trim().toUpperCase()));
+    if (def.addedKeywords.every((kw) => upperKws.has(kw))) {
+      return true;
+    }
+  }
+  if (target === "ab_hellfirespit") {
+    for (const ab of profile.loadout?.abilities ?? []) {
+      if (
+        ab.id.trim().toLowerCase() === target ||
+        normText(ab.name) === "hellfire spit"
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+export function isFirstPromotedGreedWarlock(
+  state: MatchState | null | undefined,
+  catalog: RulesetCatalog,
+  factionId: string | null,
+  profile: UnitProfile
+): boolean {
+  if (
+    factionId !== "fc_courtofthesevenheadedserpent_fv_thegoldenseatofgreed" ||
+    resolveBaseArchetypeModelId(catalog, profile) !== "md_goeticwarlock"
+  ) {
+    return false;
+  }
+  if (!state) return true;
+  const sideProfiles = state.rosters[profile.side].profiles.filter(
+    (p) => resolveBaseArchetypeModelId(catalog, p) === "md_goeticwarlock"
+  );
+  return sideProfiles.length === 0 || sideProfiles[0].id === profile.id;
+}
+
+export function isPromotedGluttonySinEater(
+  catalog: RulesetCatalog,
+  factionId: string | null,
+  profile: UnitProfile
+): boolean {
+  return (
+    factionId ===
+      "fc_courtofthesevenheadedserpent_fv_thehungeringthroneofgluttony" &&
+    resolveBaseArchetypeModelId(catalog, profile) === "md_sineater"
+  );
+}
+
+/**
+ * Collects effective uppercase unit keywords (model innate + purchased unit upgrades +
+ * variant recruitment promotions like Gluttony Sin Eater / Greed Goetic Warlock + non-weapon gear).
+ */
+export function resolveEffectiveUnitKeywords(
+  state: MatchState | null | undefined,
+  catalog: RulesetCatalog,
+  factionId: string | null,
+  profile: UnitProfile
+): Set<string> {
+  const out = new Set<string>();
+  const catModel = resolveCatalogModel(catalog, profile.modelId);
+
+  for (const kw of catModel?.keywords ?? []) {
+    out.add(kw.trim().toUpperCase());
+  }
+  for (const kw of profile.keywords ?? []) {
+    out.add(kw.trim().toUpperCase());
+  }
+  for (const kwRef of profile.loadout?.keywords ?? []) {
+    if (kwRef.name) out.add(kwRef.name.trim().toUpperCase());
+  }
+
+  // Promoted Court Mercenary keyword replacements
+  if (
+    isPromotedGluttonySinEater(catalog, factionId, profile) ||
+    isFirstPromotedGreedWarlock(state, catalog, factionId, profile)
+  ) {
+    out.delete("MERCENARY");
+    out.add("THE COURT");
+    out.add("ELITE");
+    out.add("LIMITED POTENTIAL");
+  }
+
+  // Paid Unit-Entry Upgrades (Corpse Candles -> FEAR, Auxilia Sorcerer -> LEADER)
+  // If NOT purchased, strip unpurchased optional keyword if it wasn't innate on the model
+  for (const upg of PAID_UNIT_ENTRY_UPGRADES) {
+    if (isUnitUpgradePurchased(profile, upg.id)) {
+      for (const kw of upg.addedKeywords) out.add(kw);
+    }
+  }
+
+  // Non-weapon equipment keywords (Rulebook p. 33: Other Battlekit Keywords apply to the model profile)
+  for (const eqRef of profile.loadout?.equipment ?? []) {
+    const catEq =
+      catalog.equipment[eqRef.id] ?? catalog.equipment[eqRef.id.toLowerCase()];
+    if (!catEq) continue;
+    if (
+      catEq.category === "equipment" ||
+      catEq.category === "glory" ||
+      catEq.equipType === "Equipment" ||
+      catEq.equipType === "Special"
+    ) {
+      for (const kw of catEq.keywords ?? []) {
+        if (kw !== "HELD" && kw !== "INNATE" && kw !== "CONSUMABLE") {
+          out.add(kw.trim().toUpperCase());
+        }
+      }
+    }
+  }
+
+  // Body of Gold -> adds GOLEM and removes TOUGH
+  const hasBodyOfGold = (profile.loadout?.upgrades ?? []).some(
+    (u) =>
+      u.id.toLowerCase().includes("bodyofgold") ||
+      normText(u.name) === "body of gold"
+  );
+  if (hasBodyOfGold) {
+    out.add("GOLEM");
+    out.delete("TOUGH");
+  }
+
+  // Wrath unmuzzled Yoke Fiend -> NEGATE DIFFICULT TERRAIN
+  const baseId = resolveBaseArchetypeModelId(catalog, profile);
+  if (
+    baseId === "md_yokefiend" &&
+    factionId === "fc_courtofthesevenheadedserpent_fv_theironcuruleofwrath" &&
+    !(profile.loadout?.equipment ?? []).some(
+      (e) => e.id.toLowerCase() === "eq_restrainingmuzzle"
+    )
+  ) {
+    out.add("NEGATE DIFFICULT TERRAIN");
+  }
+
+  // Lust Desecrated Saint -> FLYING
+  if (
+    isDesecratedSaintProfile(catalog, profile) &&
+    factionId === "fc_courtofthesevenheadedserpent_fv_thefleshdivanoflust"
+  ) {
+    out.add("FLYING");
+  }
+
+  return out;
+}
+
+/* ============================================================================
+ * Faction Armoury, Unit Overrides, Global Battlekit Rules & Stipulations
+ * ========================================================================== */
+
+export interface ResolvedArmouryOption {
+  itemId: string;
+  name: string;
+  category: string;
+  equipType: string;
+  hands: number | null;
+  rangeLabel: string | null;
+  rangeInches: number | "melee" | null;
+  meleeCapable: boolean;
+  cost: number | null;
+  currency: RulesCurrency | null;
+  limit: number | null;
+  stipulations: string[];
+  keywords: string[];
+  modifiers: string[];
+  rulesText: string;
+  isStarterInnate: boolean;
+  isEligibleForUnit: boolean;
+  ineligibleReason: string | null;
+  canEquipNow: boolean;
+  equipLockReason: string | null;
+  equippedCount: number;
+}
+
+export function collectGlobalBattlekitRules(
+  catalog: RulesetCatalog,
+  factionId: string | null
+): CatalogGlobalBattlekitRule[] {
+  if (!factionId) return [];
+  const chain = [...getFactionAncestryChain(catalog, factionId)].reverse();
+  const out: CatalogGlobalBattlekitRule[] = [];
+  for (const fid of chain) {
+    for (const rule of catalog.factions[fid]?.globalBattlekitRules ?? []) {
+      out.push(rule);
+    }
+  }
+  return out;
+}
+
+export function resolveMergedFactionArmouryEntries(
+  catalog: RulesetCatalog,
+  factionId: string | null
+): CatalogArmouryEntry[] {
+  if (!factionId || factionId === "__all__") {
+    return Object.values(catalog.equipment)
+      .filter((e) => !e.keywords?.includes("INNATE") || e.cost !== undefined)
+      .map((e) => ({
+        itemId: e.id,
+        name: e.name,
+        category: e.category,
+        cost: e.cost ?? null,
+        currency: e.currency ?? null,
+        limit: e.limit ?? null,
+        stipulations: e.stipulations ?? [],
+      }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  const chain = [...getFactionAncestryChain(catalog, factionId)].reverse();
+  let map = new Map<string, CatalogArmouryEntry>();
+
+  for (const fid of chain) {
+    const fDef = catalog.factions[fid];
+    const arm = fDef?.armoury ?? [];
+    if (arm.length === 0) continue;
+
+    // Full variant armoury table (Court Deadly Sins, Prussia, Naval Raiders, Sacred Affliction)
+    if (arm.length >= 20 || fDef?.providesFullRoster) {
+      map = new Map();
+      for (const entry of arm) {
+        map.set(entry.itemId, structuredClone(entry));
+      }
+    } else {
+      // Delta additions / overrides on top of parent armoury
+      for (const entry of arm) {
+        map.set(entry.itemId, structuredClone(entry));
+      }
+    }
+  }
+
+  return [...map.values()];
+}
+
+function matchesUnitNameTarget(
+  rawClause: string,
+  catalog: RulesetCatalog,
+  profile: UnitProfile
+): boolean {
+  const clause = normText(rawClause).replace(/\bdescerated\b/g, "desecrated");
+  const baseId = resolveBaseArchetypeModelId(catalog, profile) ?? "";
+  const catModel = resolveCatalogModel(catalog, profile.modelId);
+  const unitNames = new Set<string>();
+  const addVariants = (s?: string) => {
+    if (!s) return;
+    const n = normText(s.replace(/\([^)]*\)/g, ""));
+    if (!n) return;
+    unitNames.add(n);
+    if (n.endsWith("s")) unitNames.add(n.slice(0, -1));
+    else unitNames.add(`${n}s`);
+    if (n.endsWith("es")) unitNames.add(n.slice(0, -2));
+  };
+  addVariants(catModel?.name);
+  if (catModel?.replacesUnitId) {
+    addVariants(catalog.models[catModel.replacesUnitId]?.name);
+  }
+  addVariants(profile.unitTypeLabel);
+  addVariants(profile.unitType);
+  addVariants(profile.name);
+  if (baseId === "md_wretched") {
+    addVariants("Wretched");
+    addVariants("Wretched of the Court");
+  }
+  if (isDesecratedSaintProfile(catalog, profile)) {
+    addVariants("Desecrated Saint");
+  }
+
+  for (const un of unitNames) {
+    if (un.length >= 4 && clause.includes(un)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function evaluateStipulationEligibility(input: {
+  state: MatchState | null | undefined;
+  catalog: RulesetCatalog;
+  factionId: string | null;
+  profile: UnitProfile;
+  itemCategory: string;
+  itemId: string;
+  stipulations: readonly string[];
+  unitKeywords: ReadonlySet<string>;
+  isGoetic?: boolean;
+}): { eligible: boolean; reason: string | null } {
+  const {
+    state,
+    catalog,
+    factionId,
+    profile,
+    itemCategory,
+    itemId,
+    stipulations,
+    unitKeywords,
+    isGoetic = false,
+  } = input;
+
+  const baseId = resolveBaseArchetypeModelId(catalog, profile);
+  const isSaint = isDesecratedSaintProfile(catalog, profile);
+  const lowerItemId = itemId.toLowerCase();
+
+  // 1. Model-level Battlekit prohibitions (when evaluating Battlekit, not Goetic Powers)
+  if (!isGoetic) {
+    if (
+      isPromotedGluttonySinEater(catalog, factionId, profile) ||
+      isFirstPromotedGreedWarlock(state, catalog, factionId, profile)
+    ) {
+      return {
+        eligible: false,
+        reason: "Promoted Court Mercenary cannot purchase additional Battlekit.",
+      };
+    }
+
+    if (
+      baseId === "md_sorcerer" &&
+      (itemCategory === "ranged" || itemCategory === "grenade")
+    ) {
+      return {
+        eligible: false,
+        reason: "Sorcerer cannot equip Ranged Weapons or Grenades.",
+      };
+    }
+
+    if (baseId === "md_pitlocust" && lowerItemId !== "eq_crownofhellfire") {
+      return {
+        eligible: false,
+        reason: "Pit Locusts can only equip a Crown of Hellfire.",
+      };
+    }
+
+    if (isSaint) {
+      const isMelee = itemCategory === "melee";
+      const isTormentor = lowerItemId === "eq_tormentorchain";
+      const isSlothMatchlock =
+        lowerItemId === "eq_desidianmatchlock" &&
+        factionId === "fc_courtofthesevenheadedserpent_fv_thesilkbedofsloth";
+      const explicitlyAllowsSaint = stipulations.some((s) =>
+        /desecrated|descerated/i.test(s)
+      );
+      if (
+        !isMelee &&
+        !isTormentor &&
+        !isSlothMatchlock &&
+        !explicitlyAllowsSaint
+      ) {
+        return {
+          eligible: false,
+          reason:
+            "Desecrated Saint is restricted to Melee Weapons + Tormentor Chain (and variant Saint gear).",
+        };
+      }
+    }
+
+    // Lust unmuzzled Yoke Fiend (`Lustful`): cannot have Armour or Shields
+    if (
+      baseId === "md_yokefiend" &&
+      factionId === "fc_courtofthesevenheadedserpent_fv_thefleshdivanoflust" &&
+      (itemCategory === "armour" || itemCategory === "shield") &&
+      !(profile.loadout?.equipment ?? []).some(
+        (e) => e.id.toLowerCase() === "eq_restrainingmuzzle"
+      )
+    ) {
+      return {
+        eligible: false,
+        reason:
+          "Lustful Yoke Fiend (without Restraining Muzzle) cannot wear Armour or Shields.",
+      };
+    }
+
+    // Bayonet requires an equipped Ranged weapon with Bayonet Lug
+    if (lowerItemId === "eq_bayonet") {
+      const hasLug = (profile.loadout?.equipment ?? []).some((eq) => {
+        const catEq =
+          catalog.equipment[eq.id] ?? catalog.equipment[eq.id.toLowerCase()];
+        return (catEq?.stipulations ?? []).some((s) => /bayonet lug/i.test(s));
+      });
+      if (!hasLug) {
+        return {
+          eligible: false,
+          reason: "Requires a Ranged Weapon with a Bayonet Lug.",
+        };
+      }
+    }
+  }
+
+  // 2. Item-level `... only` stipulations
+  for (const rawStip of stipulations) {
+    const s = rawStip.trim();
+    if (!/\bonly\b/i.test(s)) continue;
+
+    if (/models wearing machine armour only/i.test(s)) {
+      const hasMachineArmour = (profile.loadout?.equipment ?? []).some((e) =>
+        /machinearmour/i.test(e.id)
+      );
+      if (!hasMachineArmour) {
+        return { eligible: false, reason: s };
+      }
+      continue;
+    }
+
+    const beforeOnly = s.replace(/\bonly\b.*$/i, "").trim();
+    let clauseMatched = false;
+
+    if (/\belite\b/i.test(beforeOnly) && unitKeywords.has("ELITE")) {
+      clauseMatched = true;
+    }
+    if (/\bdemonic\b/i.test(beforeOnly) && unitKeywords.has("DEMONIC")) {
+      clauseMatched = true;
+    }
+    if (/\bleader\b/i.test(beforeOnly) && unitKeywords.has("LEADER")) {
+      clauseMatched = true;
+    }
+    if (
+      !clauseMatched &&
+      matchesUnitNameTarget(beforeOnly, catalog, profile)
+    ) {
+      clauseMatched = true;
+    }
+
+    if (!clauseMatched) {
+      return { eligible: false, reason: s };
+    }
+  }
+
+  return { eligible: true, reason: null };
+}
+
+const LEGACY_EQUIPMENT_ID_ALIASES: Readonly<Record<string, string>> = {
+  eq_swordaxe: "eq_sword",
+  eq_sword_axe: "eq_sword",
+  eq_greatswordaxe: "eq_greatsword",
+  eq_greatsword_axe: "eq_greatsword",
+  eq_greathammermaul: "eq_greathammer",
+  eq_greathammer_maul: "eq_greathammer",
+  eq_flailscourge: "eq_flail",
+  eq_flail_scourge: "eq_flail",
+  eq_fraggrenades: "eq_grenades",
+  eq_fraggrenade: "eq_grenades",
+};
+
+export function resolveCatalogEquipmentByIdOrName(
+  catalog: RulesetCatalog,
+  itemId: string,
+  fallbackName?: string
+): CatalogEquipmentDef | undefined {
+  const trimmed = itemId.trim();
+  const low = trimmed.toLowerCase();
+  const aliased = LEGACY_EQUIPMENT_ID_ALIASES[low];
+  const direct =
+    catalog.equipment[trimmed] ??
+    catalog.equipment[low] ??
+    (aliased ? catalog.equipment[aliased] : undefined);
+  if (direct) return direct;
+
+  if (fallbackName) {
+    const targetNorm = normText(fallbackName.replace(/\s*\((?:x|×)\d+\)\s*$/i, ""));
+    if (targetNorm) {
+      for (const e of Object.values(catalog.equipment)) {
+        if (normText(e.name) === targetNorm) return e;
+      }
+    }
+  }
+  return undefined;
+}
+
+export function resolveEffectiveEquipmentProfile(
+  catalog: RulesetCatalog,
+  factionId: string | null,
+  profile: UnitProfile,
+  itemId: string,
+  armEntry?: CatalogArmouryEntry,
+  fallbackName?: string
+): {
+  eq: CatalogEquipmentDef;
+  cost: number | null;
+  currency: RulesCurrency | null;
+  limit: number | null;
+  stipulations: string[];
+  keywords: string[];
+  modifiers: string[];
+  isStarterInnate: boolean;
+} | null {
+  const eq = resolveCatalogEquipmentByIdOrName(catalog, itemId, fallbackName);
+  if (!eq) return null;
+
+  const catModel = resolveCatalogModel(catalog, profile.modelId);
+  const isStarterInnate = Boolean(
+    catModel?.innateEquipment?.some(
+      (id) => id.toLowerCase() === eq.id.toLowerCase()
+    ) ||
+      ((isPromotedGluttonySinEater(catalog, factionId, profile) ||
+        isFirstPromotedGreedWarlock(null, catalog, factionId, profile)) &&
+        (profile.loadout?.equipment ?? []).some(
+          (e) => e.id.toLowerCase() === eq.id.toLowerCase()
+        ))
+  );
+
+  let cost = armEntry !== undefined ? armEntry.cost : eq.cost ?? null;
+  let currency =
+    armEntry !== undefined ? armEntry.currency : eq.currency ?? null;
+  const limit = armEntry !== undefined ? armEntry.limit ?? null : eq.limit ?? null;
+  const stipulations =
+    armEntry !== undefined ? [...armEntry.stipulations] : [...(eq.stipulations ?? [])];
+  const kwSet = new Set<string>((eq.keywords ?? []).map((k) => k.toUpperCase()));
+  for (const ak of armEntry?.addedKeywords ?? []) {
+    kwSet.add(ak.toUpperCase());
+  }
+
+  // Unit-specific armoury overrides (e.g. Envy Desecrated Saint Iron Maiden Flail = 40 Ducats + FIRE, INNATE)
+  for (const uo of armEntry?.unitOverrides ?? []) {
+    if (
+      uo.forUnits.some((targetName) =>
+        matchesUnitNameTarget(targetName, catalog, profile)
+      )
+    ) {
+      if (uo.cost !== undefined) cost = uo.cost;
+      if (uo.currency !== undefined) currency = uo.currency;
+      for (const ak of uo.addedKeywords ?? []) {
+        kwSet.add(ak.toUpperCase());
+      }
+    }
+  }
+
+  // Global Battlekit Keyword rules (e.g. Sloth: HEAVY -> CUMBERSOME)
+  for (const gb of collectGlobalBattlekitRules(catalog, factionId)) {
+    if (kwSet.has(gb.ifHasKeyword.toUpperCase())) {
+      for (const addKw of gb.addKeywords) {
+        kwSet.add(addKw.toUpperCase());
+      }
+    }
+  }
+
+  if (isStarterInnate) {
+    cost = 0;
+    kwSet.add("INNATE");
+  }
+
+  const keywords = [...kwSet];
+  const modifiers: string[] = [];
+  if (eq.type && eq.type !== "Equipment" && eq.type !== "Special") {
+    modifiers.push(eq.type);
+  }
+  for (const kw of keywords) {
+    if (!modifiers.includes(kw)) {
+      modifiers.push(kw);
+    }
+  }
+
+  return {
+    eq,
+    cost,
+    currency,
+    limit,
+    stipulations,
+    keywords,
+    modifiers,
+    isStarterInnate,
+  };
+}
+
+/* ============================================================================
+ * Hand & Slot Validator (Standard 2H/2H, HELD, Shield Combo, STRONG & 3-Arm Saint)
+ * ========================================================================== */
+
+export interface LoadoutValidationReport {
+  valid: boolean;
+  sandboxOverride: boolean;
+  isDesecratedSaint: boolean;
+  rangedHandsUsed: number;
+  rangedHandsMax: number;
+  meleeHandsUsed: number;
+  meleeHandsMax: number;
+  saintArmsUsed: number;
+  saintArmsMax: number;
+  armourCount: number;
+  shieldCount: number;
+  grenadeTypeCount: number;
+  headgearCount: number;
+  heavyCount: number;
+  violations: string[];
+}
+
+function isHeadgearItem(
+  eq: CatalogEquipmentDef,
+  stipulations: readonly string[]
+): boolean {
+  if (stipulations.some((s) => /\bheadgear\b/i.test(s))) return true;
+  return /\b(helmet|bascinet|minenhelm|coif|mask of)\b/i.test(eq.name) &&
+    !/\bgas mask\b/i.test(eq.name);
+}
+
+function hasShieldComboStipulation(stipulations: readonly string[]): boolean {
+  return stipulations.some((s) => /shield\s*combo/i.test(s));
+}
+
+export function validateUnitLoadout(input: {
+  state: MatchState | null | undefined;
+  catalog: RulesetCatalog;
+  factionId: string | null;
+  profile: UnitProfile;
+  equipmentList?: readonly UnitLoadoutEquipmentRef[];
+  sandboxOverride?: boolean;
+}): LoadoutValidationReport {
+  const { state, catalog, factionId, profile } = input;
+  const sandboxOverride = Boolean(
+    input.sandboxOverride ?? profile.sandboxLoadoutOverride
+  );
+  const equipmentRefs =
+    input.equipmentList ?? profile.loadout?.equipment ?? [];
+  const mergedArmoury = resolveMergedFactionArmouryEntries(catalog, factionId);
+  const armById = new Map(mergedArmoury.map((a) => [a.itemId.toLowerCase(), a]));
+
+  const unitKws = resolveEffectiveUnitKeywords(
+    state,
+    catalog,
+    factionId,
+    profile
+  );
+  const hasStrong =
+    unitKws.has("STRONG") || unitKws.has("NEGATE HEAVY");
+  const hasNegateCumbersome = unitKws.has("NEGATE CUMBERSOME");
+  const isSaint = isDesecratedSaintProfile(catalog, profile);
+
+  const violations: string[] = [];
+
+  // Expand equipped items (respecting `count`) while keeping starter innate items accounted for
+  interface ExpandedEquipped {
+    itemId: string;
+    name: string;
+    count: number;
+    resolved: NonNullable<ReturnType<typeof resolveEffectiveEquipmentProfile>>;
+  }
+
+  const expanded: ExpandedEquipped[] = [];
+  const catModel = resolveCatalogModel(catalog, profile.modelId);
+  const seenInnate = new Set<string>();
+
+  for (const ref of equipmentRefs) {
+    const resolvedEq = resolveCatalogEquipmentByIdOrName(
+      catalog,
+      ref.id,
+      ref.name
+    );
+    const lowId = (resolvedEq?.id ?? ref.id.trim()).toLowerCase();
+    const res = resolveEffectiveEquipmentProfile(
+      catalog,
+      factionId,
+      profile,
+      resolvedEq?.id ?? ref.id,
+      armById.get(lowId),
+      ref.name
+    );
+    if (!res) continue;
+    const count = Math.max(1, Math.round(ref.count ?? 1));
+    if (res.isStarterInnate) seenInnate.add(res.eq.id.toLowerCase());
+    expanded.push({
+      itemId: res.eq.id,
+      name: res.eq.name,
+      count,
+      resolved: res,
+    });
+  }
+
+  // Ensure starter innate items (e.g. Infernal Iron Armour, Bow of Lethe) are counted in slots
+  for (const innateId of catModel?.innateEquipment ?? []) {
+    if (seenInnate.has(innateId.toLowerCase())) continue;
+    const res = resolveEffectiveEquipmentProfile(
+      catalog,
+      factionId,
+      profile,
+      innateId,
+      armById.get(innateId.toLowerCase())
+    );
+    if (res) {
+      expanded.push({
+        itemId: res.eq.id,
+        name: res.eq.name,
+        count: 1,
+        resolved: res,
+      });
+    }
+  }
+
+  let armourCount = 0;
+  let shieldCount = 0;
+  let shieldHasCombo = false;
+  let grenadeTypeCount = 0;
+  let headgearCount = 0;
+  let heavyCount = 0;
+  let heldItemCount = 0;
+  let heldWeaponCount = 0;
+  let totalWeaponCount = 0;
+  let has2HWeapon = false;
+  let hasMachineArmour = false;
+
+  const nonWeaponSeen = new Set<string>();
+
+  // Weapon hand accumulators (for non-Saint standard 2H Ranged + 2H Melee models)
+  let rangedWeaponHands = 0;
+  let rangedHas2HShieldCombo = false;
+  let rangedHasNonCombo2H = false;
+
+  const melee2HWeapons: { cumbersome: boolean; shieldCombo: boolean }[] = [];
+  let melee1HHands = 0;
+
+  // Saint 3-arm accumulators
+  let saintArmsUsed = 0;
+  let saint2HMeleeCount = 0;
+  let saintTormentorCount = 0;
+  let saintMatchlockCount = 0;
+
+  for (const item of expanded) {
+    const { eq, stipulations, keywords } = item.resolved;
+    const cat = eq.category.toLowerCase();
+    const lowId = eq.id.toLowerCase();
+    const isHeld = keywords.includes("HELD");
+    const isHeavy = keywords.includes("HEAVY");
+    const isCumbersome =
+      keywords.includes("CUMBERSOME") && !hasNegateCumbersome;
+    const isShieldCombo = hasShieldComboStipulation(stipulations);
+    const isBayonet = lowId === "eq_bayonet";
+
+    // Stipulation check
+    const stipCheck = evaluateStipulationEligibility({
+      state,
+      catalog,
+      factionId,
+      profile,
+      itemCategory: cat,
+      itemId: eq.id,
+      stipulations,
+      unitKeywords: unitKws,
+    });
+    if (!stipCheck.eligible && !item.resolved.isStarterInnate) {
+      violations.push(`${eq.name}: ${stipCheck.reason}`);
+    }
+
+    for (let c = 0; c < item.count; c++) {
+      if (isHeavy) heavyCount += 1;
+      if (isHeadgearItem(eq, stipulations)) headgearCount += 1;
+      if (/machinearmour/i.test(lowId)) hasMachineArmour = true;
+      if (isHeld) heldItemCount += 1;
+
+      if (cat === "armour") {
+        armourCount += 1;
+      } else if (cat === "shield") {
+        shieldCount += 1;
+        if (isShieldCombo) shieldHasCombo = true;
+      } else if (cat === "grenade") {
+        if (c === 0) grenadeTypeCount += 1;
+      } else if (cat === "ranged") {
+        totalWeaponCount += 1;
+        const h = eq.hands ?? 1;
+        if (h >= 2) has2HWeapon = true;
+        if (isHeld) {
+          // CRITICAL RAW (Fix #5): A 1H Ranged weapon with HELD (e.g. Bow of Lethe)
+          // occupies 1 hand across BOTH Ranged & Melee — do NOT double-count as 2 Ranged hands!
+          heldWeaponCount += 1;
+          rangedWeaponHands += Math.max(0, h - 1);
+        } else {
+          rangedWeaponHands += h;
+          if (h >= 2) {
+            if (isShieldCombo) rangedHas2HShieldCombo = true;
+            else rangedHasNonCombo2H = true;
+          }
+        }
+
+        if (isSaint) {
+          saintArmsUsed += 1;
+          if (lowId === "eq_tormentorchain") saintTormentorCount += 1;
+          else if (lowId === "eq_desidianmatchlock") saintMatchlockCount += 1;
+          else {
+            violations.push(
+              `Desecrated Saint cannot wield ranged weapon ${eq.name}.`
+            );
+          }
+        }
+      } else if (cat === "melee") {
+        if (!isBayonet) {
+          totalWeaponCount += 1;
+          const h = eq.hands ?? 1;
+          if (h >= 2) {
+            has2HWeapon = true;
+            melee2HWeapons.push({
+              cumbersome: isCumbersome,
+              shieldCombo: isShieldCombo,
+            });
+          } else if (isHeld) {
+            heldWeaponCount += 1;
+          } else {
+            melee1HHands += 1;
+          }
+
+          if (isSaint) {
+            saintArmsUsed += 1;
+            if (h >= 2) saint2HMeleeCount += 1;
+          }
+        }
+      } else {
+        // Equipment / Glory / Special
+        if (c > 0 || nonWeaponSeen.has(lowId)) {
+          violations.push(`Duplicate Equipment not allowed: ${eq.name}.`);
+        }
+        nonWeaponSeen.add(lowId);
+        if (isSaint && isHeld) {
+          // Fix #5: Pride Desecrated Saint carrying Troop Flag (HELD) uses 1 of its 3 arm slots
+          saintArmsUsed += 1;
+        }
+      }
+    }
+  }
+
+  // Category cap violations
+  if (armourCount > 1) {
+    violations.push(`Max 1 suit of Armour (${armourCount} equipped).`);
+  }
+  if (shieldCount > 1) {
+    violations.push(`Max 1 Shield (${shieldCount} equipped).`);
+  }
+  if (hasMachineArmour && shieldCount > 0) {
+    violations.push("Machine Armour (Bulky) cannot be combined with a Shield.");
+  }
+  if (grenadeTypeCount > 1) {
+    violations.push(`Max 1 type of Grenade (${grenadeTypeCount} equipped).`);
+  }
+  if (headgearCount > 1) {
+    violations.push(`Max 1 piece of Headgear (${headgearCount} equipped).`);
+  }
+  if (heavyCount > 1) {
+    violations.push(`Max 1 HEAVY Battlekit item (${heavyCount} equipped).`);
+  }
+
+  let rangedHandsUsed = 0;
+  let meleeHandsUsed = 0;
+
+  if (isSaint) {
+    if (saint2HMeleeCount > 1) {
+      violations.push(
+        "Desecrated Saint may carry at most one 2-Handed Melee Weapon."
+      );
+    }
+    if (saintTormentorCount > 1) {
+      violations.push(
+        "Desecrated Saint may carry at most one Tormentor Chain."
+      );
+    }
+    if (saintMatchlockCount > 1) {
+      violations.push(
+        "Desecrated Saint may carry at most one Desidian Matchlock."
+      );
+    }
+    if (saintArmsUsed > 3) {
+      violations.push(
+        `Desecrated Saint exceeds 3 arm slots (${saintArmsUsed}/3 used).`
+      );
+    }
+    meleeHandsUsed = saintArmsUsed;
+    rangedHandsUsed = saintTormentorCount + saintMatchlockCount;
+  } else {
+    // Standard 2H Ranged + 2H Melee hand model
+    // 1. Permanent hands (HELD items + Shield)
+    const shieldHand = shieldCount > 0 ? 1 : 0;
+
+    // Fix #5: HELD bans 2-Handed weapons and Weapon + Shield combos on standard models
+    if (heldItemCount > 0) {
+      if (has2HWeapon) {
+        violations.push(
+          "HELD Battlekit prohibits equipping any 2-Handed Weapons."
+        );
+      }
+      if (totalWeaponCount > 0 && shieldCount > 0) {
+        violations.push(
+          "HELD Battlekit prohibits carrying both a Weapon and a Shield."
+        );
+      }
+    }
+
+    // 2. Ranged Hands
+    let effRangedShieldHand = shieldHand;
+    if (
+      shieldHand > 0 &&
+      shieldHasCombo &&
+      rangedHas2HShieldCombo &&
+      !rangedHasNonCombo2H &&
+      rangedWeaponHands === 2 &&
+      heldItemCount === 0
+    ) {
+      // Shield Combo: 2H Shield-Combo Ranged weapon + Shield Combo Shield shares the 2 hands
+      effRangedShieldHand = 0;
+    } else if (shieldHand > 0 && (rangedHasNonCombo2H || (rangedHas2HShieldCombo && !shieldHasCombo))) {
+      violations.push(
+        "Cannot pair a 2-Handed Ranged Weapon with a Shield without Shield Combo on both."
+      );
+    }
+    rangedHandsUsed = heldItemCount + effRangedShieldHand + rangedWeaponHands;
+
+    // 3. Melee Hands (STRONG lets ONE non-CUMBERSOME 2H Melee weapon use 1 hand when no HELD ban applies)
+    let strongDiscountUsed = false;
+    let melee2HHandsTotal = 0;
+    let meleeHasCombo2H = false;
+    let meleeHasNonCombo2H = false;
+
+    for (const m2 of melee2HWeapons) {
+      if (
+        hasStrong &&
+        !strongDiscountUsed &&
+        !m2.cumbersome &&
+        heldItemCount === 0
+      ) {
+        melee2HHandsTotal += 1;
+        strongDiscountUsed = true;
+      } else {
+        melee2HHandsTotal += 2;
+        if (m2.shieldCombo) meleeHasCombo2H = true;
+        else meleeHasNonCombo2H = true;
+      }
+    }
+
+    let effMeleeShieldHand = shieldHand;
+    if (
+      shieldHand > 0 &&
+      shieldHasCombo &&
+      meleeHasCombo2H &&
+      !meleeHasNonCombo2H &&
+      melee2HHandsTotal === 2 &&
+      melee1HHands === 0 &&
+      heldItemCount === 0
+    ) {
+      effMeleeShieldHand = 0;
+    } else if (
+      shieldHand > 0 &&
+      melee2HHandsTotal >= 2 &&
+      (meleeHasNonCombo2H || !shieldHasCombo)
+    ) {
+      violations.push(
+        "Cannot pair a 2-Handed Melee Weapon with a Shield without Shield Combo (or STRONG non-CUMBERSOME)."
+      );
+    }
+
+    meleeHandsUsed =
+      heldItemCount + effMeleeShieldHand + melee1HHands + melee2HHandsTotal;
+
+    if (rangedHandsUsed > 2) {
+      violations.push(
+        `Exceeds 2 Ranged hands (${rangedHandsUsed}/2 hands used).`
+      );
+    }
+    if (meleeHandsUsed > 2) {
+      violations.push(
+        `Exceeds 2 Melee hands (${meleeHandsUsed}/2 hands used).`
+      );
+    }
+  }
+
+  return {
+    valid: sandboxOverride || violations.length === 0,
+    sandboxOverride,
+    isDesecratedSaint: isSaint,
+    rangedHandsUsed,
+    rangedHandsMax: isSaint ? 1 : 2,
+    meleeHandsUsed,
+    meleeHandsMax: isSaint ? 3 : 2,
+    saintArmsUsed,
+    saintArmsMax: 3,
+    armourCount,
+    shieldCount,
+    grenadeTypeCount,
+    headgearCount,
+    heavyCount,
+    violations,
+  };
+}
+
+/* ============================================================================
+ * Faction Armoury Picker, Goetic Power Picker & Unit-Entry Upgrade Picker
+ * ========================================================================== */
+
+export function resolveUnitArmouryChoices(input: {
+  state: MatchState | null | undefined;
+  catalog: RulesetCatalog;
+  factionId: string | null;
+  profile: UnitProfile;
+  sandboxOverride?: boolean;
+  includeAllCatalogItems?: boolean;
+}): ResolvedArmouryOption[] {
+  const { state, catalog, factionId, profile } = input;
+  const sandboxOverride = Boolean(
+    input.sandboxOverride ?? profile.sandboxLoadoutOverride
+  );
+  const effectiveFilterFid =
+    sandboxOverride && input.includeAllCatalogItems ? "__all__" : factionId;
+  const entries = resolveMergedFactionArmouryEntries(
+    catalog,
+    effectiveFilterFid
+  );
+  const unitKws = resolveEffectiveUnitKeywords(
+    state,
+    catalog,
+    factionId,
+    profile
+  );
+
+  const curEquip = profile.loadout?.equipment ?? [];
+  const countMap = new Map<string, number>();
+  for (const ref of curEquip) {
+    const k = ref.id.trim().toLowerCase();
+    countMap.set(k, (countMap.get(k) ?? 0) + Math.max(1, ref.count ?? 1));
+  }
+  const catModel = resolveCatalogModel(catalog, profile.modelId);
+  for (const innId of catModel?.innateEquipment ?? []) {
+    const k = innId.toLowerCase();
+    if (!countMap.has(k)) countMap.set(k, 1);
+  }
+
+  // Ensure any innate item on the unit also shows up in the list
+  const entryMap = new Map<string, CatalogArmouryEntry>();
+  for (const e of entries) {
+    entryMap.set(e.itemId.toLowerCase(), e);
+  }
+  for (const innId of catModel?.innateEquipment ?? []) {
+    const low = innId.toLowerCase();
+    if (!entryMap.has(low) && catalog.equipment[innId]) {
+      const eq = catalog.equipment[innId];
+      entryMap.set(low, {
+        itemId: eq.id,
+        name: eq.name,
+        category: eq.category,
+        cost: 0,
+        currency: null,
+        stipulations: eq.stipulations ?? [],
+      });
+    }
+  }
+
+  const out: ResolvedArmouryOption[] = [];
+
+  for (const armEntry of entryMap.values()) {
+    const resolved = resolveEffectiveEquipmentProfile(
+      catalog,
+      factionId,
+      profile,
+      armEntry.itemId,
+      armEntry
+    );
+    if (!resolved) continue;
+    const { eq } = resolved;
+    const lowId = eq.id.toLowerCase();
+    const equippedCount = countMap.get(lowId) ?? 0;
+
+    const stipEval = evaluateStipulationEligibility({
+      state,
+      catalog,
+      factionId,
+      profile,
+      itemCategory: eq.category.toLowerCase(),
+      itemId: eq.id,
+      stipulations: resolved.stipulations,
+      unitKeywords: unitKws,
+    });
+
+    // Simulate adding +1 copy of this item to check hand/slot legality
+    const simEquip: UnitLoadoutEquipmentRef[] = curEquip.map((r) => ({ ...r }));
+    const existingRef = simEquip.find(
+      (r) => r.id.trim().toLowerCase() === lowId
+    );
+    if (existingRef) {
+      existingRef.count = Math.max(1, existingRef.count ?? 1) + 1;
+    } else {
+      simEquip.push({ id: eq.id, name: eq.name, count: 1 });
+    }
+
+    const simReport = validateUnitLoadout({
+      state,
+      catalog,
+      factionId,
+      profile,
+      equipmentList: simEquip,
+      sandboxOverride: false,
+    });
+
+    const isEligible = resolved.isStarterInnate || stipEval.eligible;
+    const canEquipWithoutOverride =
+      !resolved.isStarterInnate &&
+      isEligible &&
+      simReport.violations.length === 0;
+    const lockReason = resolved.isStarterInnate
+      ? "Innate Battlekit (always equipped)"
+      : !stipEval.eligible
+      ? stipEval.reason
+      : simReport.violations[0] ?? null;
+
+    let rangeLabel: string | null = eq.range ?? null;
+    if (!rangeLabel) {
+      if (eq.rangeInches === "melee") rangeLabel = "Melee";
+      else if (typeof eq.rangeInches === "number")
+        rangeLabel = `${eq.rangeInches}"`;
+    }
+
+    out.push({
+      itemId: eq.id,
+      name: eq.name,
+      category: eq.category,
+      equipType: eq.equipType ?? eq.type ?? "Equipment",
+      hands: eq.hands ?? null,
+      rangeLabel,
+      rangeInches: eq.rangeInches,
+      meleeCapable: Boolean(eq.meleeCapable),
+      cost: resolved.cost,
+      currency: resolved.currency,
+      limit: resolved.limit,
+      stipulations: resolved.stipulations,
+      keywords: resolved.keywords,
+      modifiers: resolved.modifiers,
+      rulesText: eq.rulesText,
+      isStarterInnate: resolved.isStarterInnate,
+      isEligibleForUnit: sandboxOverride || isEligible,
+      ineligibleReason: stipEval.reason,
+      canEquipNow: sandboxOverride ? !resolved.isStarterInnate : canEquipWithoutOverride,
+      equipLockReason: lockReason,
+      equippedCount,
+    });
+  }
+
+  const catOrder: Record<string, number> = {
+    ranged: 1,
+    melee: 2,
+    grenade: 3,
+    shield: 4,
+    armour: 5,
+    equipment: 6,
+    glory: 7,
+  };
+  return out.sort(
+    (a, b) =>
+      (catOrder[a.category] ?? 9) - (catOrder[b.category] ?? 9) ||
+      a.name.localeCompare(b.name)
+  );
+}
+
+export interface ResolvedGoeticOption {
+  id: string;
+  name: string;
+  powerKind: "spell" | "ability" | "upgrade";
+  cost: number | null;
+  currency: RulesCurrency | null;
+  sinCost: string | null;
+  stipulations: string[];
+  rulesText: string;
+  isInnate: boolean;
+  isEquipped: boolean;
+  canEquipNow: boolean;
+  lockReason: string | null;
+}
+
+export function resolveUnitGoeticSlotsAndChoices(input: {
+  state: MatchState | null | undefined;
+  catalog: RulesetCatalog;
+  factionId: string | null;
+  profile: UnitProfile;
+  sandboxOverride?: boolean;
+}): {
+  maxPurchasableSlots: number;
+  usedPurchasableSlots: number;
+  options: ResolvedGoeticOption[];
+} {
+  const { state, catalog, factionId, profile } = input;
+  const sandboxOverride = Boolean(
+    input.sandboxOverride ?? profile.sandboxLoadoutOverride
+  );
+  const catModel = resolveCatalogModel(catalog, profile.modelId);
+  const baseId = resolveBaseArchetypeModelId(catalog, profile);
+  const unitKws = resolveEffectiveUnitKeywords(
+    state,
+    catalog,
+    factionId,
+    profile
+  );
+
+  // Determine variant-aware Goetic Slot cap (Fix #4)
+  let maxSlots = catModel?.goeticSlots ?? 0;
+  if (factionId && catModel?.variantOverrides?.[factionId]?.goeticSlots != null) {
+    maxSlots = catModel.variantOverrides[factionId].goeticSlots!;
+  }
+  // Sloth Witch Knight -> Hell Knights get 2 purchasable Goetic slots
+  if (
+    baseId === "md_hellknight" &&
+    factionId === "fc_courtofthesevenheadedserpent_fv_thesilkbedofsloth"
+  ) {
+    maxSlots = Math.max(maxSlots, 2);
+  }
+  // Gluttony Pit Locust -> 1 slot for Eater of the Flesh
+  const isGluttonyLocust =
+    baseId === "md_pitlocust" &&
+    factionId ===
+      "fc_courtofthesevenheadedserpent_fv_thehungeringthroneofgluttony";
+  if (isGluttonyLocust) {
+    maxSlots = Math.max(maxSlots, 1);
+  }
+  // Gluttony Sin Eater -> 1 Goetic slot
+  if (isPromotedGluttonySinEater(catalog, factionId, profile)) {
+    maxSlots = Math.max(maxSlots, 1);
+  }
+  // Greed's first Goetic Warlock -> +1 additional Goetic slot
+  if (isFirstPromotedGreedWarlock(state, catalog, factionId, profile)) {
+    maxSlots = Math.max(maxSlots, 1);
+  }
+  // Lust Desecrated Saint -> eligible for Lance of Asmoday
+  const isLustSaint =
+    isDesecratedSaintProfile(catalog, profile) &&
+    factionId === "fc_courtofthesevenheadedserpent_fv_thefleshdivanoflust";
+  if (isLustSaint) {
+    maxSlots = Math.max(maxSlots, 1);
+  }
+
+  const innateSet = new Set<string>(
+    (catModel?.innatePowers ?? []).map((p) => p.toLowerCase())
+  );
+  if (baseId === "md_goeticwarlock") {
+    innateSet.add("up_goeticportal");
+  }
+
+  const equippedSet = new Set<string>(innateSet);
+  for (const up of profile.loadout?.upgrades ?? []) {
+    const low = up.id.trim().toLowerCase();
+    if (!PAID_UNIT_UPGRADE_ID_SET.has(low)) {
+      equippedSet.add(low);
+    }
+  }
+
+  let usedPurchasable = 0;
+  for (const eqId of equippedSet) {
+    if (!innateSet.has(eqId) && catalog.upgrades[eqId]) {
+      usedPurchasable += 1;
+    }
+  }
+
+  const isCourtLineage =
+    factionInheritsFrom(
+      catalog,
+      factionId,
+      "fc_courtofthesevenheadedserpent"
+    ) ||
+    unitKws.has("THE COURT") ||
+    baseId === "md_goeticwarlock";
+
+  if (!isCourtLineage && !sandboxOverride && equippedSet.size === 0) {
+    return {
+      maxPurchasableSlots: 0,
+      usedPurchasableSlots: 0,
+      options: [],
+    };
+  }
+
+  const ancestrySet = new Set<string>(
+    getFactionAncestryChain(catalog, factionId)
+  );
+  if (isCourtLineage) {
+    ancestrySet.add("fc_courtofthesevenheadedserpent");
+  }
+
+  const options: ResolvedGoeticOption[] = [];
+  for (const entry of Object.values(catalog.upgrades)) {
+    // Skip duplicate non-power equipment shadow entry `up_shroudofbalak` (Shroud of Balak is Battlekit Equipment)
+    if (entry.id === "up_shroudofbalak") continue;
+
+    const lowId = entry.id.toLowerCase();
+    const isInnate = innateSet.has(lowId);
+    const isEquipped = equippedSet.has(lowId);
+
+    // Faction scoping: Base Court powers + active Deadly Sin powers (unless Sandbox Override)
+    const powerFid = entry.factionId;
+    const inFaction =
+      isInnate ||
+      isEquipped ||
+      sandboxOverride ||
+      !powerFid ||
+      ancestrySet.has(powerFid) ||
+      (baseId === "md_goeticwarlock" &&
+        (entry.stipulations ?? []).some((s) => /goetic warlock/i.test(s)));
+
+    if (!inFaction) continue;
+
+    const stipEval = evaluateStipulationEligibility({
+      state,
+      catalog,
+      factionId,
+      profile,
+      itemCategory: "upgrade",
+      itemId: entry.id,
+      stipulations: entry.stipulations ?? [],
+      unitKeywords: unitKws,
+      isGoetic: true,
+    });
+
+    const gluttonyLocustBlocked =
+      isGluttonyLocust && lowId !== "up_eateroftheflesh";
+    const slotsFull = !isEquipped && usedPurchasable >= maxSlots;
+    const zeroCostInnateOtherUnit =
+      !isInnate && entry.cost === null && !sandboxOverride;
+
+    let lockReason: string | null = null;
+    if (isInnate) lockReason = "Innate Goetic Power";
+    else if (zeroCostInnateOtherUnit)
+      lockReason = "Innate-only power for specific unit";
+    else if (gluttonyLocustBlocked)
+      lockReason = "Gluttony Pit Locusts can only take Eater of the Flesh.";
+    else if (!stipEval.eligible) lockReason = stipEval.reason;
+    else if (slotsFull)
+      lockReason = `Goetic slots full (${usedPurchasable}/${maxSlots}).`;
+
+    const canEquipNow = sandboxOverride
+      ? !isInnate
+      : !isInnate &&
+        !zeroCostInnateOtherUnit &&
+        !gluttonyLocustBlocked &&
+        stipEval.eligible &&
+        (isEquipped || !slotsFull);
+
+    options.push({
+      id: entry.id,
+      name: entry.name,
+      powerKind: entry.powerKind ?? "upgrade",
+      cost: isInnate ? 0 : entry.cost ?? null,
+      currency: entry.currency ?? null,
+      sinCost: entry.sinCost ?? null,
+      stipulations: entry.stipulations ?? [],
+      rulesText: entry.rulesText,
+      isInnate,
+      isEquipped,
+      canEquipNow,
+      lockReason,
+    });
+  }
+
+  options.sort(
+    (a, b) =>
+      Number(b.isInnate) - Number(a.isInnate) ||
+      Number(b.isEquipped) - Number(a.isEquipped) ||
+      a.name.localeCompare(b.name)
+  );
+
+  return {
+    maxPurchasableSlots: maxSlots,
+    usedPurchasableSlots: usedPurchasable,
+    options,
+  };
+}
+
+export interface ResolvedUnitEntryUpgradeOption {
+  def: UnitEntryUpgradeDef;
+  isEquipped: boolean;
+}
+
+export function resolveAvailableUnitEntryUpgrades(
+  catalog: RulesetCatalog,
+  factionId: string | null,
+  profile: UnitProfile,
+  sandboxOverride = false
+): ResolvedUnitEntryUpgradeOption[] {
+  const baseId = resolveBaseArchetypeModelId(catalog, profile);
+  const out: ResolvedUnitEntryUpgradeOption[] = [];
+
+  for (const def of PAID_UNIT_ENTRY_UPGRADES) {
+    const equipped = isUnitUpgradePurchased(profile, def.id);
+    const modelMatches = Boolean(
+      baseId && def.forBaseModelIds.includes(baseId)
+    );
+    const factionMatches =
+      !def.requiredFactionId || def.requiredFactionId === factionId;
+
+    if (equipped || sandboxOverride || (modelMatches && factionMatches)) {
+      out.push({ def, isEquipped: equipped });
+    }
+  }
+  return out;
+}
+
+/* ============================================================================
+ * Dynamic Weregild, Effective Combat Stats & Derived Profile Recomputer
+ * ========================================================================== */
+
+export interface RecomputedUnitLoadoutMetrics {
+  costDucats: number;
+  costGlory: number;
+  rangedDice: number | null;
+  meleeDice: number | null;
+  armour: number;
+  fly: boolean;
+  keywords: string[];
+  keywordRefs: UnitLoadoutEntryRef[];
+  auras: AuraSpec[];
+}
+
+export function computeUnitWeregildAndStats(input: {
+  state: MatchState | null | undefined;
+  ruleset: RulesetConstants;
+  factionId: string | null;
+  profile: UnitProfile;
+}): RecomputedUnitLoadoutMetrics {
+  const { state, ruleset, factionId, profile } = input;
+  const { catalog } = ruleset;
+  const catModel = resolveCatalogModel(catalog, profile.modelId);
+  const baseId = resolveBaseArchetypeModelId(catalog, profile);
+  const isSaint = isDesecratedSaintProfile(catalog, profile);
+
+  let costDucats = 0;
+  let costGlory = 0;
+
+  const addCost = (val: number | null | undefined, curr: RulesCurrency | null | undefined) => {
+    if (typeof val !== "number" || !Number.isFinite(val) || val <= 0) return;
+    if (curr === "glory") costGlory += Math.round(val);
+    else costDucats += Math.round(val);
+  };
+
+  // 1. Base Recruitment Cost (respecting Variant Overrides + Gluttony Sin Eater / Greed 1st Warlock)
+  if (isPromotedGluttonySinEater(catalog, factionId, profile)) {
+    addCost(140, "ducats");
+  } else if (isFirstPromotedGreedWarlock(state, catalog, factionId, profile)) {
+    addCost(100, "ducats");
+  } else if (catModel) {
+    const vo = factionId ? catModel.variantOverrides?.[factionId] : undefined;
+    const baseCost = vo?.cost !== undefined ? vo.cost : catModel.cost;
+    const baseCurr = vo?.currency !== undefined ? vo.currency : catModel.currency;
+    addCost(baseCost, baseCurr);
+  }
+
+  // 2. Equipped Battlekit Costs & Armour Calculation (never double-counting innate armour)
+  const mergedArm = resolveMergedFactionArmouryEntries(catalog, factionId);
+  const armById = new Map(mergedArm.map((a) => [a.itemId.toLowerCase(), a]));
+
+  const innateEquipIds = new Set(
+    (catModel?.innateEquipment ?? []).map((id) => id.toLowerCase())
+  );
+  // Base intrinsic armour when innate equipment armour is stripped
+  let intrinsicArmour = catModel?.armour ?? profile.stats?.armour ?? profile.armour ?? 0;
+  if (
+    isSaint &&
+    factionId === "fc_courtofthesevenheadedserpent_fv_thefleshdivanoflust"
+  ) {
+    intrinsicArmour = -2;
+  }
+  for (const innId of innateEquipIds) {
+    const innEq = catalog.equipment[innId];
+    const m = (innEq?.keywords ?? []).join(" ").match(/(-?\d+)\s+INJURY\s+MODIFIER/i);
+    if (m) {
+      // Model's printed `armour` already includes its innate armour piece (e.g. Hell Knight -2)
+      intrinsicArmour = Math.min(0, intrinsicArmour - Number.parseInt(m[1], 10));
+    }
+  }
+
+  let gearArmourMod = 0;
+  const activeEquipIds = new Set<string>(innateEquipIds);
+  for (const ref of profile.loadout?.equipment ?? []) {
+    const lowId = ref.id.trim().toLowerCase();
+    activeEquipIds.add(lowId);
+    const res = resolveEffectiveEquipmentProfile(
+      catalog,
+      factionId,
+      profile,
+      ref.id,
+      armById.get(lowId)
+    );
+    if (!res) continue;
+    const count = Math.max(1, Math.round(ref.count ?? 1));
+    if (!res.isStarterInnate) {
+      addCost((res.cost ?? 0) * count, res.currency);
+    }
+  }
+
+  for (const lowId of activeEquipIds) {
+    const res = resolveEffectiveEquipmentProfile(
+      catalog,
+      factionId,
+      profile,
+      lowId,
+      armById.get(lowId)
+    );
+    if (!res) continue;
+    const cat = res.eq.category.toLowerCase();
+    if (cat === "armour" || cat === "shield") {
+      const m = res.keywords
+        .join(" ")
+        .match(/([+-]?\d+)\s+INJURY\s+MODIFIER/i);
+      if (m) {
+        gearArmourMod += Number.parseInt(m[1], 10);
+      }
+    }
+    // Pride Saint Cloak of the Morningstar replaces Saint's -3 armour with Cloak modifier
+    if (isSaint && lowId === "eq_cloakofthemorningstar") {
+      intrinsicArmour = 0;
+      const m = `${res.keywords.join(" ")} ${res.eq.rulesText}`.match(
+        /(-?\d+)\s+INJURY\s+MODIFIER/i
+      );
+      if (m && gearArmourMod === 0) {
+        gearArmourMod += Number.parseInt(m[1], 10);
+      }
+    }
+  }
+
+  const rawArmour = intrinsicArmour + gearArmourMod;
+  const cappedDisplayArmour = Math.max(ruleset.dice.armourCap, rawArmour);
+
+  // 3. Goetic Power & Paid Unit-Entry Upgrade Costs
+  const innatePowers = new Set(
+    (catModel?.innatePowers ?? []).map((p) => p.toLowerCase())
+  );
+  for (const upRef of profile.loadout?.upgrades ?? []) {
+    const lowId = upRef.id.trim().toLowerCase();
+    if (PAID_UNIT_UPGRADE_ID_SET.has(lowId)) continue;
+    if (innatePowers.has(lowId)) continue;
+    const upEntry = catalog.upgrades[upRef.id] ?? catalog.upgrades[lowId];
+    if (upEntry) {
+      addCost(upEntry.cost, upEntry.currency);
+    }
+  }
+  for (const paidDef of PAID_UNIT_ENTRY_UPGRADES) {
+    if (isUnitUpgradePurchased(profile, paidDef.id)) {
+      addCost(paidDef.cost, paidDef.currency);
+    }
+  }
+
+  // 4. Effective Ranged / Melee Stats (Fix #4: Sloth Witch Knight -> +1 DICE Ranged)
+  let rangedDice =
+    catModel !== undefined
+      ? catModel.rangedDice ?? null
+      : profile.stats?.rangedDice ?? profile.rangedDice ?? null;
+  let meleeDice =
+    catModel !== undefined
+      ? catModel.meleeDice ?? null
+      : profile.stats?.meleeDice ?? profile.meleeDice ?? null;
+
+  if (factionId && catModel?.variantOverrides?.[factionId]) {
+    const vo = catModel.variantOverrides[factionId];
+    if (vo.rangedDice !== undefined) rangedDice = vo.rangedDice;
+    if (vo.meleeDice !== undefined) meleeDice = vo.meleeDice;
+  }
+  if (
+    baseId === "md_hellknight" &&
+    factionId === "fc_courtofthesevenheadedserpent_fv_thesilkbedofsloth"
+  ) {
+    rangedDice = 1;
+  }
+
+  // 5. Effective Keywords, Fly & Persistent Board Auras
+  const kwSet = resolveEffectiveUnitKeywords(state, catalog, factionId, profile);
+  // Strip optional paid upgrade keywords if the paid upgrade is NOT purchased
+  if (baseId === "md_hellknight" && !isUnitUpgradePurchased(profile, "ab_corpsecandles")) {
+    kwSet.delete("FEAR");
+  }
+  if (
+    baseId === "md_sorcerer" &&
+    !isUnitUpgradePurchased(profile, "ab_auxiliasorcerer") &&
+    !activeEquipIds.has("eq_troopflag")
+  ) {
+    kwSet.delete("LEADER");
+  }
+
+  const keywords = [...kwSet];
+  const keywordRefs = keywords
+    .map((kw) => resolveKeywordRefFromLabel(catalog, kw))
+    .filter((k) => Boolean(k.name));
+  const fly = Boolean(catModel?.fly || profile.fly || kwSet.has("FLYING"));
+
+  const auraTokens: string[] = [];
+  if (profile.modelId) auraTokens.push(profile.modelId);
+  for (const aid of catModel?.abilityIds ?? []) {
+    if (!PAID_UNIT_UPGRADE_ID_SET.has(aid) || isUnitUpgradePurchased(profile, aid)) {
+      auraTokens.push(aid);
+    }
+  }
+  for (const eqId of activeEquipIds) auraTokens.push(eqId);
+  for (const ab of profile.loadout?.abilities ?? []) {
+    if (
+      !PAID_UNIT_UPGRADE_ID_SET.has(ab.id.toLowerCase()) ||
+      isUnitUpgradePurchased(profile, ab.id)
+    ) {
+      auraTokens.push(ab.id, ab.name);
+    }
+  }
+  for (const up of profile.loadout?.upgrades ?? []) {
+    auraTokens.push(up.id, up.name);
+  }
+  const auras = resolveUnitAuras(auraTokens, ruleset.id);
+
+  return {
+    costDucats,
+    costGlory,
+    rangedDice,
+    meleeDice,
+    armour: cappedDisplayArmour,
+    fly,
+    keywords,
+    keywordRefs,
+    auras,
+  };
+}
+
+/**
+ * Builds the clean starter `UnitLoadout` for a newly spawned Catalog Unit
+ * (seeding `innateEquipment` and `innatePowers`, while keeping optional paid
+ * unit-entry upgrades like `Corpse Candles` / `Auxilia Sorcerer` unpurchased).
+ */
+export function buildStarterCatalogUnitLoadout(
+  catalog: RulesetCatalog,
+  model: CatalogModelDef,
+  factionId: string | null
+): UnitLoadout {
+  const equipment: UnitLoadoutEquipmentRef[] = [];
+  for (const eid of model.innateEquipment ?? []) {
+    const eq = catalog.equipment[eid];
+    if (eq) {
+      equipment.push({ id: eq.id, name: eq.name, count: 1 });
+    }
+  }
+
+  const abilities: UnitLoadoutEntryRef[] = [];
+  for (const aid of model.abilityIds ?? []) {
+    if (PAID_UNIT_UPGRADE_ID_SET.has(aid.toLowerCase())) continue;
+    abilities.push({
+      id: aid,
+      name: catalog.abilities[aid]?.name ?? aid,
+    });
+  }
+  if (
+    model.id === "md_hellknight" &&
+    factionId === "fc_courtofthesevenheadedserpent_fv_thesilkbedofsloth" &&
+    catalog.abilities.ab_witchknight
+  ) {
+    abilities.push({
+      id: "ab_witchknight",
+      name: catalog.abilities.ab_witchknight.name,
+    });
+  }
+
+  const upgrades: UnitLoadoutEntryRef[] = [];
+  for (const pid of model.innatePowers ?? []) {
+    const entry = catalog.upgrades[pid] ?? catalog.abilities[pid];
+    upgrades.push({
+      id: pid,
+      name: entry?.name ?? pid,
+    });
+  }
+  if (model.id === "md_goeticwarlock" && catalog.upgrades.up_goeticportal) {
+    upgrades.push({
+      id: "up_goeticportal",
+      name: catalog.upgrades.up_goeticportal.name,
+    });
+  }
+
+  const keywords = (model.keywords ?? [])
+    .map((kw) => resolveKeywordRefFromLabel(catalog, kw))
+    .filter((k) => Boolean(k.name));
+
+  return {
+    equipment,
+    abilities,
+    upgrades,
+    advancements: [],
+    injuries: [],
+    keywords,
+  };
+}

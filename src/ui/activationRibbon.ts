@@ -15,6 +15,11 @@ import {
   type SideMoraleEvaluation,
 } from "../rulesets/v1_0";
 import type { ToastTone } from "./rightSidebar";
+import {
+  createDraggablePersistedState,
+  makeDraggable,
+  type DraggableController,
+} from "./draggable";
 
 export interface ActivationRibbonCallbacks {
   onPanToUnit: (unitId: string) => void;
@@ -37,6 +42,8 @@ export class ActivationRibbon {
 
   private moraleOpen = false;
   private moraleTurnSeed = -1;
+  private moraleDragState = createDraggablePersistedState();
+  private moraleDragCtrl: DraggableController | null = null;
   private moraleDiceMod: Record<Side, number> = { south: 0, north: 0 };
   private moraleLastRoll: Record<Side, RollLogEntry | null> = {
     south: null,
@@ -74,6 +81,7 @@ export class ActivationRibbon {
   closeMoralePopover(): void {
     if (!this.moraleOpen) return;
     this.moraleOpen = false;
+    this.moraleDragState = createDraggablePersistedState();
     this.autoPromptDismissedTurn = this.store.getState().turn;
     this.render();
   }
@@ -498,12 +506,18 @@ export class ActivationRibbon {
     const popoverHtml = this.moraleOpen
       ? `
         <div class="morale-popover" role="dialog" aria-label="Morale Phase &amp; Turn Transition">
-          <div class="morale-pop-head">
-            <div>
-              <strong>⚔ End of Turn ${state.turn} — Morale Phase &amp; Turn Transition</strong>
-              <span class="rs-micro-hint">Check warbands at ≥50% casualties (rounded up) or already Shaken</span>
+          <div class="morale-pop-head draggable-handle">
+            <div class="pop-head-title-row">
+              <span class="drag-grip" aria-hidden="true">⠿</span>
+              <div>
+                <strong>⚔ End of Turn ${state.turn} — Morale Phase &amp; Turn Transition</strong>
+                <span class="rs-micro-hint">Check warbands at ≥50% casualties (rounded up) or already Shaken</span>
+              </div>
             </div>
-            <button type="button" id="rib-morale-close" class="mini-btn" title="Close">✕</button>
+            <div class="header-drag-actions">
+              <button type="button" class="mini-btn drag-reset-btn" data-drag-reset title="Reset popover position">↺</button>
+              <button type="button" id="rib-morale-close" class="mini-btn" title="Close">✕</button>
+            </div>
           </div>
           <div class="morale-sides-grid">
             ${this.renderMoraleSideCard(southEval)}
@@ -555,6 +569,17 @@ export class ActivationRibbon {
       ${popoverHtml}
     `;
 
+    this.moraleDragCtrl?.destroy();
+    this.moraleDragCtrl = null;
+    const moralePopEl =
+      this.rootEl.querySelector<HTMLElement>(".morale-popover");
+    if (moralePopEl) {
+      this.moraleDragCtrl = makeDraggable(moralePopEl, ".morale-pop-head", {
+        persistedState: this.moraleDragState,
+        paddingPx: 10,
+      });
+    }
+
     this.bindEvents();
   }
 
@@ -566,7 +591,10 @@ export class ActivationRibbon {
           const uid = btn.dataset.ribUnit;
           if (!uid) return;
           this.store.dismissUnpinnedLoS();
-          this.store.selectEntity({ kind: "unit", id: uid });
+          this.store.selectEntity(
+            { kind: "unit", id: uid },
+            { forceFocus: true }
+          );
           this.callbacks.onPanToUnit(uid);
         });
       });

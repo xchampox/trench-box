@@ -19,6 +19,7 @@ import type {
   UnitProfile,
 } from "../engine/types";
 import type { ToastTone } from "./rightSidebar";
+import { makeDraggable, type DraggableController } from "./draggable";
 
 export interface CompletedUnitDragAssistInput {
   unitId: string;
@@ -98,6 +99,7 @@ export class AssistToast {
   private store: EngineStore;
   private callbacks: AssistToastCallbacks;
   private rootEl: HTMLDivElement;
+  private dragCtrl: DraggableController;
 
   private queue: AssistPromptItem[] = [];
   private currentIdx = 0;
@@ -128,6 +130,11 @@ export class AssistToast {
     // Prevent pointer events on the Assist card from starting canvas drags underneath
     this.rootEl.addEventListener("pointerdown", (e) => e.stopPropagation());
     this.rootEl.addEventListener("wheel", (e) => e.stopPropagation());
+
+    this.dragCtrl = makeDraggable(this.rootEl, ".assist-head", {
+      boundsEl: this.container,
+      paddingPx: 10,
+    });
 
     this.store.subscribe(() => {
       if (!this.isOpen()) return;
@@ -309,14 +316,18 @@ export class AssistToast {
           : "Auto-Pass (Effect)";
 
       this.rootEl.innerHTML = `
-        <div class="assist-head">
+        <div class="assist-head draggable-handle">
           <div class="assist-title-wrap">
+            <span class="drag-grip" aria-hidden="true">⠿</span>
             <span class="assist-kicker">🧗 Sheer Climb (+${ev.climbHeight.toFixed(
               1
             )}")</span>
             ${stepBadge}
           </div>
-          <button type="button" id="ast-close" class="mini-btn" title="Dismiss (Esc)">✕</button>
+          <div class="header-drag-actions">
+            <button type="button" class="mini-btn drag-reset-btn" data-drag-reset title="Reset position (or double-click header)">↺</button>
+            <button type="button" id="ast-close" class="mini-btn" title="Dismiss (Esc)">✕</button>
+          </div>
         </div>
 
         <div class="assist-unit-line" title="${escapeHtml(unitTitle)}">
@@ -434,14 +445,18 @@ export class AssistToast {
       this.currentIdx + 1 < this.queue.length ? "Next →" : "Dismiss";
 
     this.rootEl.innerHTML = `
-      <div class="assist-head assist-head-fall">
+      <div class="assist-head assist-head-fall draggable-handle">
         <div class="assist-title-wrap">
+          <span class="drag-grip" aria-hidden="true">⠿</span>
           <span class="assist-kicker fall-kicker">⬇ Fall Drop (−${ev.dropInches.toFixed(
             1
           )}")</span>
           ${stepBadge}
         </div>
-        <button type="button" id="ast-close" class="mini-btn" title="Dismiss (Esc)">✕</button>
+        <div class="header-drag-actions">
+          <button type="button" class="mini-btn drag-reset-btn" data-drag-reset title="Reset position (or double-click header)">↺</button>
+          <button type="button" id="ast-close" class="mini-btn" title="Dismiss (Esc)">✕</button>
+        </div>
       </div>
 
       <div class="assist-unit-line" title="${escapeHtml(unitTitle)}">
@@ -581,6 +596,7 @@ export class AssistToast {
   }
 
   private bindCommonControls(): void {
+    this.dragCtrl.clampIntoBounds();
     this.rootEl
       .querySelector<HTMLButtonElement>("#ast-close")
       ?.addEventListener("click", () => this.dismiss());

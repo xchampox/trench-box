@@ -1,0 +1,3571 @@
+import {
+  computeNetInjuryModifier,
+  computeStraightLinePullDestination,
+  evaluateAttackTargetLegality,
+  getBloodbathMarkerCost,
+  getInjuryKeepCount,
+  isBaseEligibleForMaxDiameterMm,
+  resolveBlastAndScatterTargets,
+  resolveCombatActionRoll,
+  resolveGroundPointElevationZ,
+  resolveShootingIntoMeleePreRoll,
+  resolveTargetInjury,
+  type AttackTargetLegalityResult,
+  type CombatModifierTerm,
+  type NetInjuryModifierBreakdown,
+  type ResolvedBlastOutcome,
+  type ResolvedCombatActionRoll,
+  type ResolvedTargetInjury,
+} from "../../engine/combat";
+import {
+  computeCombinedAttackOdds,
+  type CombinedAttackOddsResult,
+  type InjuryOddsInput,
+} from "../../engine/diceOdds";
+import {
+  computeLoS25D,
+  evaluateTargetCover25D,
+  isUnitNonBlocking,
+  measureBaseEdgeGap2D,
+  measureBaseEdgeGap3D,
+  type TargetCoverEvaluation25D,
+} from "../../engine/geometry";
+import type {
+  CombatActionMode,
+  CombatLogEntry,
+  CombatLogTargetSummary,
+  MatchState,
+  RollLogEntry,
+  RulesetConstants,
+  Side,
+  UnitProfile,
+  UnitState,
+} from "../../engine/types";
+import {
+  canCastDistinctSpell,
+  collectUnitTraitTokens,
+  getEligibleSinBatteries,
+  getEngagedOpposingUnits,
+  getSideCritThreshold,
+  unitHasShroudOfBalak,
+} from "./activationRules";
+import { resolveCatalogModel } from "./index";
+import {
+  computeUnitWeregildAndStats,
+  COURT_BASE_FACTION_ID,
+  COURT_SIN_FACTION_IDS,
+  isDesecratedSaintProfile,
+  isUnitUpgradePurchased,
+  resolveBaseArchetypeModelId,
+  resolveEffectiveEquipmentProfile,
+  resolveEffectiveUnitKeywords,
+  resolveMergedFactionArmouryEntries,
+  resolveUnitEffectiveFactionId,
+} from "./loadoutRules";
+
+/* ============================================================================
+ * Keyword Parsing & Unit Lookup Helpers
+ * ========================================================================== */
+
+function findUnitProfile(
+  state: MatchState,
+  unitId: string
+): UnitProfile | undefined {
+  return (
+    state.rosters.south.profiles.find((p) => p.id === unitId) ??
+    state.rosters.north.profiles.find((p) => p.id === unitId)
+  );
+}
+
+function listAllBoardUnits(
+  state: MatchState
+): Array<{ profile: UnitProfile; state: UnitState }> {
+  const out: Array<{ profile: UnitProfile; state: UnitState }> = [];
+  for (const side of ["south", "north"] as const) {
+    for (const p of state.rosters[side].profiles) {
+      const u = state.units[p.id];
+      if (u) out.push({ profile: p, state: u });
+    }
+  }
+  return out;
+}
+
+export interface ParsedWeaponKeywords {
+  actionDiceMod: number;
+  injuryDiceMod: number;
+  flatInjuryMod: number;
+  hasAssault: boolean;
+  hasHeavy: boolean;
+  hasCumbersome: boolean;
+  hasPistol: boolean;
+  hasShotgun: boolean;
+  hasFlamethrower: boolean;
+  hasCritical: boolean;
+  hasDeadly: boolean;
+  hasIgnoreCover: boolean;
+  hasIgnoreLongRange: boolean;
+  hasIgnoreArmour: boolean;
+  hasIgnoreOffHand: boolean;
+  armourPiercingCount: number;
+  hasFire: boolean;
+  hasGas: boolean;
+  hasShrapnel: boolean;
+  hasRisky: boolean;
+  hasReload: boolean;
+  hasFumble: boolean;
+  hasScatter: boolean;
+  hasBlock: boolean;
+  blastRadiusInches: number;
+  automaticCount: number;
+  cleaveCount: number;
+}
+
+export function parseWeaponKeywords(
+  keywords: readonly string[]
+): ParsedWeaponKeywords {
+  let actionDiceMod = 0;
+  let injuryDiceMod = 0;
+  let flatInjuryMod = 0;
+  let hasAssault = false;
+  let hasHeavy = false;
+  let hasCumbersome = false;
+  let hasPistol = false;
+  let hasShotgun = false;
+  let hasFlamethrower = false;
+  let hasCritical = false;
+  let hasDeadly = false;
+  let hasIgnoreCover = false;
+  let hasIgnoreLongRange = false;
+  let hasIgnoreArmour = false;
+  let hasIgnoreOffHand = false;
+  let armourPiercingCount = 0;
+  let hasFire = false;
+  let hasGas = false;
+  let hasShrapnel = false;
+  let hasRisky = false;
+  let hasReload = false;
+  let hasFumble = false;
+  let hasScatter = false;
+  let hasBlock = false;
+  let blastRadiusInches = 0;
+  let automaticCount = 1;
+  let cleaveCount = 1;
+
+  for (const raw of keywords) {
+    const kw = raw.trim().toUpperCase();
+    if (!kw) continue;
+
+    const mInjDice = kw.match(/^([+-]?\d+)\s+INJURY\s+DICE$/);
+    if (mInjDice) {
+      injuryDiceMod += Number.parseInt(mInjDice[1], 10);
+      continue;
+    }
+
+    const mActDice = kw.match(/^([+-]?\d+)\s+DICE$/);
+    if (mActDice) {
+      actionDiceMod += Number.parseInt(mActDice[1], 10);
+      continue;
+    }
+
+    const mFlatInj = kw.match(/^([+-]?\d+)\s+INJURY\s+MODIFIER$/);
+    if (mFlatInj) {
+      flatInjuryMod += Number.parseInt(mFlatInj[1], 10);
+      continue;
+    }
+
+    const mBlast = kw.match(/^BLAST\s+(\d+(?:\.\d+)?)\s*"?$/);
+    if (mBlast) {
+      blastRadiusInches = Math.max(
+        blastRadiusInches,
+        Number.parseFloat(mBlast[1])
+      );
+      continue;
+    }
+
+    const mAuto = kw.match(/^AUTOMATIC\s*\(?(\d+)\)?$/);
+    if (mAuto) {
+      automaticCount = Math.max(automaticCount, Number.parseInt(mAuto[1], 10));
+      continue;
+    }
+
+    const mCleave = kw.match(/^CLEAVE\s*\(?(\d+)\)?$/);
+    if (mCleave) {
+      cleaveCount = Math.max(cleaveCount, Number.parseInt(mCleave[1], 10));
+      continue;
+    }
+
+    if (kw === "ASSAULT") hasAssault = true;
+    else if (kw === "HEAVY") hasHeavy = true;
+    else if (kw === "CUMBERSOME") hasCumbersome = true;
+    else if (kw === "PISTOL") hasPistol = true;
+    else if (kw === "SHOTGUN") hasShotgun = true;
+    else if (kw === "FLAMETHROWER") hasFlamethrower = true;
+    else if (kw === "CRITICAL") hasCritical = true;
+    else if (kw === "DEADLY") hasDeadly = true;
+    else if (/^IGNORES?\s+COVER$/.test(kw)) hasIgnoreCover = true;
+    else if (/^IGNORES?\s+LONG\s+RANGE$/.test(kw)) hasIgnoreLongRange = true;
+    else if (/^IGNORES?\s+ARMOUR$/.test(kw)) hasIgnoreArmour = true;
+    else if (/^IGNORES?\s+OFF-?HAND(\s+WEAPON)?$/.test(kw))
+      hasIgnoreOffHand = true;
+    else if (kw === "ARMOUR PIERCING") armourPiercingCount += 1;
+    else if (kw === "FIRE") hasFire = true;
+    else if (kw === "GAS") hasGas = true;
+    else if (kw === "SHRAPNEL") hasShrapnel = true;
+    else if (kw === "RISKY") hasRisky = true;
+    else if (kw === "RELOAD") hasReload = true;
+    else if (kw === "FUMBLE") hasFumble = true;
+    else if (kw === "SCATTER") hasScatter = true;
+    else if (kw === "BLOCK") hasBlock = true;
+  }
+
+  return {
+    actionDiceMod,
+    injuryDiceMod,
+    flatInjuryMod,
+    hasAssault,
+    hasHeavy,
+    hasCumbersome,
+    hasPistol,
+    hasShotgun,
+    hasFlamethrower,
+    hasCritical,
+    hasDeadly,
+    hasIgnoreCover,
+    hasIgnoreLongRange,
+    hasIgnoreArmour,
+    hasIgnoreOffHand,
+    armourPiercingCount,
+    hasFire,
+    hasGas,
+    hasShrapnel,
+    hasRisky,
+    hasReload,
+    hasFumble,
+    hasScatter,
+    hasBlock,
+    blastRadiusInches,
+    automaticCount,
+    cleaveCount,
+  };
+}
+
+/* ============================================================================
+ * Unit Combat Action Extractor (Shoot, Fight, Free Strike, Torture, Goetic Spells)
+ * ========================================================================== */
+
+export interface UnitCombatActionOption {
+  actionKey: string;
+  actionMode: CombatActionMode;
+  sourceId: string;
+  slotKey: string;
+  label: string;
+  shortLabel: string;
+  category: "ranged" | "melee" | "grenade" | "spell" | "torture" | "unarmed";
+  isRangedAttack: boolean;
+  isMeleeAttack: boolean;
+  isPistolInMelee: boolean;
+  isGrenade: boolean;
+  isOffHand: boolean;
+  rangeInches: number | "melee";
+  rangeDisplay: string;
+  requiresLoS: boolean;
+  allowGroundPointTarget: boolean;
+  rollKind: "2d6" | "auto_success" | "no_roll";
+  keywords: string[];
+  parsed: ParsedWeaponKeywords;
+  rulesText: string;
+  /** Multi-attack / multi-target traits */
+  subAttackCount: number;
+  focusedFireSameTargetOnly: boolean;
+  automaticSpreadInches: number | null;
+  maxTargetsCount: number;
+  /** Special weapon / spell flags */
+  sinCostFixed?: number;
+  sinCostMin?: number;
+  sinCostMax?: number;
+  canExcruciate?: boolean;
+  isBowOfLethe?: boolean;
+  isOphidianRifle?: boolean;
+  isHeadtaker?: boolean;
+  isDesidianMatchlock?: boolean;
+  isHeavyShotgun?: boolean;
+  isTormentorChain?: boolean;
+  isTortureInstrument?: boolean;
+  isDemonicAuraGrenade?: boolean;
+  isIncendiaryGrenade?: boolean;
+  isSniperRifle?: boolean;
+  isMisericordia?: boolean;
+  isAntiTankHammer?: boolean;
+  isIronMaidenFlail?: boolean;
+  isNaamahriteScourge?: boolean;
+  isSilencedPistol?: boolean;
+  isSubmachineGun?: boolean;
+  isBurningInferno?: boolean;
+  isRainingBlood?: boolean;
+  isDispassionateGaze?: boolean;
+  isCharmOfAcedia?: boolean;
+  /** Availability within current activation */
+  enabled: boolean;
+  disabledReason: string | null;
+}
+
+export function planDefaultSinDeductions(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  side: Side,
+  casterId: string,
+  sinNeeded: number
+): {
+  totalAvailable: number;
+  canAfford: boolean;
+  deductions: { unitId: string; amount: number }[];
+} {
+  const batteries = getEligibleSinBatteries(state, ruleset, side, casterId);
+  const totalAvailable = batteries.reduce((acc, b) => acc + b.sinCount, 0);
+  if (sinNeeded <= 0) {
+    return { totalAvailable, canAfford: true, deductions: [] };
+  }
+  if (totalAvailable < sinNeeded) {
+    return { totalAvailable, canAfford: false, deductions: [] };
+  }
+  let rem = sinNeeded;
+  const deductions: { unitId: string; amount: number }[] = [];
+  for (const b of batteries) {
+    if (rem <= 0) break;
+    const take = Math.min(rem, b.sinCount);
+    if (take > 0) {
+      deductions.push({ unitId: b.unitId, amount: take });
+      rem -= take;
+    }
+  }
+  return { totalAvailable, canAfford: true, deductions };
+}
+
+function isUnitTouchingFriendlyModel(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  unitProfile: UnitProfile,
+  unitState: UnitState
+): boolean {
+  for (const f of state.rosters[unitProfile.side].profiles) {
+    if (f.id === unitProfile.id) continue;
+    const fs = state.units[f.id];
+    if (!fs || isUnitNonBlocking(fs, ruleset.statusFlags)) continue;
+    const g2 = measureBaseEdgeGap2D(
+      {
+        center: { x: unitState.x, y: unitState.y },
+        rot: unitState.rot,
+        base: unitProfile.base,
+      },
+      { center: { x: fs.x, y: fs.y }, rot: fs.rot, base: f.base }
+    );
+    const g3 = measureBaseEdgeGap3D(g2.gap2D, unitState.z, fs.z);
+    if (g3 <= 0.08) return true;
+  }
+  return false;
+}
+
+function buildStateWithPendingSinDeltas(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  deltaMap: ReadonlyMap<string, { markerDeltas: Record<string, number> }>
+): MatchState {
+  const maxSin = ruleset.markerTypes.find((m) => m.id === "sin")?.max ?? 6;
+  let changed = false;
+  const nextUnits: Record<string, UnitState> = { ...state.units };
+  for (const [uid, delta] of deltaMap.entries()) {
+    const dSin = delta.markerDeltas.sin ?? 0;
+    if (!dSin || !nextUnits[uid]) continue;
+    const cur = nextUnits[uid].markers.sin ?? 0;
+    const nextSin = Math.max(0, Math.min(maxSin, Math.round(cur + dSin)));
+    const nextMarkers = { ...nextUnits[uid].markers };
+    if (nextSin <= 0) delete nextMarkers.sin;
+    else nextMarkers.sin = nextSin;
+    nextUnits[uid] = {
+      ...nextUnits[uid],
+      markers: nextMarkers,
+    };
+    changed = true;
+  }
+  return changed ? { ...state, units: nextUnits } : state;
+}
+
+export function extractUnitCombatActions(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  unitId: string,
+  opts?: {
+    freeStrikeOnly?: boolean;
+    ignoreActivationLocks?: boolean;
+    /** Keeps an ongoing AUTOMATIC / CLEAVE weapon enabled across sub-attacks 2..N */
+    activeSequenceActionKey?: string;
+  }
+): UnitCombatActionOption[] {
+  const profile = findUnitProfile(state, unitId);
+  const uState = state.units[unitId];
+  if (!profile || !uState || isUnitNonBlocking(uState, ruleset.statusFlags)) {
+    return [];
+  }
+
+  const { catalog } = ruleset;
+  const factionId = resolveUnitEffectiveFactionId(state, catalog, profile);
+  const metrics = computeUnitWeregildAndStats({
+    state,
+    ruleset,
+    factionId,
+    profile,
+  });
+  const unitKws = new Set(metrics.keywords);
+  const baseModelId = resolveBaseArchetypeModelId(catalog, profile);
+  const isSaint = isDesecratedSaintProfile(catalog, profile);
+  const hasStrong = unitKws.has("STRONG") || unitKws.has("NEGATE HEAVY");
+
+  const act =
+    state.activeActivation?.unitId === unitId ? state.activeActivation : null;
+  const refereeOverride = Boolean(
+    opts?.ignoreActivationLocks || act?.refereeOverride
+  );
+  const freeStrikeOnly = Boolean(opts?.freeStrikeOnly);
+
+  const engagedEnemies = getEngagedOpposingUnits(state, ruleset, unitId);
+  const isEngaged = engagedEnemies.length > 0;
+
+  // Gather active equipment instances (starter innate + loadout.equipment)
+  const mergedArm = resolveMergedFactionArmouryEntries(catalog, factionId);
+  const armById = new Map(mergedArm.map((a) => [a.itemId.toLowerCase(), a]));
+  const catModel = resolveCatalogModel(catalog, profile.modelId);
+
+  interface EquippedInstance {
+    slotKey: string;
+    eqId: string;
+    name: string;
+    category: string;
+    rangeInches: number | "melee" | null;
+    rangeLabel: string;
+    meleeCapable: boolean;
+    keywords: string[];
+    rulesText: string;
+  }
+
+  const equipped: EquippedInstance[] = [];
+  const seenInnate = new Set<string>();
+
+  for (let idx = 0; idx < (profile.loadout?.equipment ?? []).length; idx++) {
+    const ref = profile.loadout!.equipment[idx];
+    const lowId = ref.id.trim().toLowerCase();
+    const res = resolveEffectiveEquipmentProfile(
+      catalog,
+      factionId,
+      profile,
+      ref.id,
+      armById.get(lowId),
+      ref.name
+    );
+    if (!res) continue;
+    if (res.isStarterInnate) seenInnate.add(res.eq.id.toLowerCase());
+    const count = Math.max(1, Math.round(ref.count ?? 1));
+    const copies = res.eq.category === "grenade" ? 1 : count;
+    for (let c = 0; c < copies; c++) {
+      equipped.push({
+        slotKey: `${res.eq.id}#${idx}_${c}`,
+        eqId: res.eq.id,
+        name: copies > 1 ? `${res.eq.name} #${c + 1}` : res.eq.name,
+        category: res.eq.category.toLowerCase(),
+        rangeInches: res.eq.rangeInches,
+        rangeLabel:
+          res.eq.range ??
+          (typeof res.eq.rangeInches === "number"
+            ? `${res.eq.rangeInches}"`
+            : "Melee"),
+        meleeCapable: Boolean(
+          res.eq.meleeCapable || res.eq.category.toLowerCase() === "melee"
+        ),
+        keywords: res.keywords,
+        rulesText: res.eq.rulesText,
+      });
+    }
+  }
+
+  for (const innId of catModel?.innateEquipment ?? []) {
+    if (seenInnate.has(innId.toLowerCase())) continue;
+    const res = resolveEffectiveEquipmentProfile(
+      catalog,
+      factionId,
+      profile,
+      innId,
+      armById.get(innId.toLowerCase())
+    );
+    if (!res) continue;
+    equipped.push({
+      slotKey: `${res.eq.id}#innate`,
+      eqId: res.eq.id,
+      name: res.eq.name,
+      category: res.eq.category.toLowerCase(),
+      rangeInches: res.eq.rangeInches,
+      rangeLabel:
+        res.eq.range ??
+        (typeof res.eq.rangeInches === "number"
+          ? `${res.eq.rangeInches}"`
+          : "Melee"),
+      meleeCapable: Boolean(
+        res.eq.meleeCapable || res.eq.category.toLowerCase() === "melee"
+      ),
+      keywords: res.keywords,
+      rulesText: res.eq.rulesText,
+    });
+  }
+
+  const actions: UnitCombatActionOption[] = [];
+
+  // -------------------------------------------------------------------------
+  // 1. RANGED (`Shoot`) ACTIONS
+  // -------------------------------------------------------------------------
+  if (!freeStrikeOnly && metrics.rangedDice !== null) {
+    for (const item of equipped) {
+      if (typeof item.rangeInches !== "number") continue;
+      const lowId = item.eqId.toLowerCase();
+      const parsed = parseWeaponKeywords(item.keywords);
+      const isGrenade = item.category === "grenade";
+      const isFocusedFire =
+        lowId === "eq_automaticrifle" ||
+        lowId === "eq_heavyflamethrower" ||
+        /focused fire/i.test(item.rulesText);
+      const canExcruciate =
+        lowId === "eq_fiendboundgatlinggun" &&
+        (hasStrong ||
+          isUnitTouchingFriendlyModel(state, ruleset, profile, uState));
+
+      const actionKey = `shoot:${item.slotKey}`;
+      const isOngoingSequence = opts?.activeSequenceActionKey === actionKey;
+      const smgSecondAvailable =
+        lowId === "eq_submachinegun" &&
+        (act?.appliedTriggers ?? []).includes("smg_first_burst_used") &&
+        !(act?.appliedTriggers ?? []).includes("smg_second_burst_used");
+
+      let enabled = true;
+      let disabledReason: string | null = null;
+
+      if (!refereeOverride) {
+        if (isEngaged) {
+          enabled = false;
+          disabledReason = 'Cannot Shoot while engaged within 1" of an enemy.';
+        } else if (act) {
+          if (act.reloadEndPending || act.dashFailedEndPending) {
+            enabled = false;
+            disabledReason = "Activation has ended.";
+          } else if (
+            !isOngoingSequence &&
+            act.shootUsed &&
+            !smgSecondAvailable
+          ) {
+            enabled = false;
+            disabledReason = "Shoot ACTION already taken this Activation.";
+          } else if (
+            (act.movementSlot === "charge" || act.fightUsed) &&
+            !parsed.hasAssault
+          ) {
+            enabled = false;
+            disabledReason =
+              "Requires ASSAULT to Shoot in the same Activation as Charge or Fight.";
+          } else if (
+            parsed.hasHeavy &&
+            !hasStrong &&
+            (act.movementSlot !== null || act.dashAttempted)
+          ) {
+            enabled = false;
+            disabledReason =
+              "HEAVY weapon cannot Shoot in the same Activation as moving/dashing (without STRONG).";
+          }
+        }
+      }
+
+      actions.push({
+        actionKey,
+        actionMode: "shoot",
+        sourceId: item.eqId,
+        slotKey: item.slotKey,
+        label: `${item.name} (${item.rangeInches}")`,
+        shortLabel: item.name,
+        category: isGrenade ? "grenade" : "ranged",
+        isRangedAttack: true,
+        isMeleeAttack: false,
+        isPistolInMelee: false,
+        isGrenade,
+        isOffHand: false,
+        rangeInches: item.rangeInches,
+        rangeDisplay: `${item.rangeInches}"`,
+        requiresLoS: true,
+        allowGroundPointTarget: !isGrenade && parsed.blastRadiusInches > 0,
+        rollKind: parsed.hasFlamethrower ? "auto_success" : "2d6",
+        keywords: item.keywords,
+        parsed,
+        rulesText: item.rulesText,
+        subAttackCount: parsed.automaticCount,
+        focusedFireSameTargetOnly: isFocusedFire,
+        automaticSpreadInches: parsed.automaticCount > 1 ? 6 : null,
+        maxTargetsCount: 1,
+        canExcruciate,
+        isBowOfLethe: lowId === "eq_bowoflethe",
+        isOphidianRifle: lowId === "eq_ophidianrifle",
+        isDesidianMatchlock: lowId === "eq_desidianmatchlock",
+        isHeavyShotgun: lowId === "eq_heavyshotgun",
+        isTormentorChain: lowId === "eq_tormentorchain",
+        isDemonicAuraGrenade: lowId === "eq_demonicauragrenade",
+        isIncendiaryGrenade: lowId === "eq_incendiarygrenades",
+        isSniperRifle: lowId === "eq_sniperrifle",
+        isSilencedPistol: lowId === "eq_silencedpistol",
+        isSubmachineGun: lowId === "eq_submachinegun",
+        enabled,
+        disabledReason,
+      });
+    }
+
+    // Fix #3: Wrath Pit Locust purchased `Hellfire Spit` (`4"`, ASSAULT, FIRE, FLAMETHROWER at 2+ Sin)
+    if (
+      baseModelId === "md_pitlocust" &&
+      isUnitUpgradePurchased(profile, "ab_hellfirespit")
+    ) {
+      const kws = ["ASSAULT", "FIRE", "FLAMETHROWER"];
+      const parsed = parseWeaponKeywords(kws);
+      const ownSin = uState.markers.sin ?? 0;
+      let enabled = true;
+      let disabledReason: string | null = null;
+
+      const hfActionKey = "shoot:ab_hellfirespit";
+      const hfOngoing = opts?.activeSequenceActionKey === hfActionKey;
+      if (!refereeOverride) {
+        if (ownSin < 2) {
+          enabled = false;
+          disabledReason = `Hellfire Spit requires 2+ SIN MARKERS next to this Pit Locust (has ${ownSin}).`;
+        } else if (isEngaged) {
+          enabled = false;
+          disabledReason = 'Cannot Shoot while engaged within 1" of an enemy.';
+        } else if (!hfOngoing && act?.shootUsed) {
+          enabled = false;
+          disabledReason = "Shoot ACTION already taken this Activation.";
+        }
+      }
+
+      actions.push({
+        actionKey: "shoot:ab_hellfirespit",
+        actionMode: "shoot",
+        sourceId: "ab_hellfirespit",
+        slotKey: "ab_hellfirespit",
+        label: 'Hellfire Spit (4")',
+        shortLabel: "Hellfire Spit",
+        category: "ranged",
+        isRangedAttack: true,
+        isMeleeAttack: false,
+        isPistolInMelee: false,
+        isGrenade: false,
+        isOffHand: false,
+        rangeInches: 4,
+        rangeDisplay: '4"',
+        requiresLoS: true,
+        allowGroundPointTarget: false,
+        rollKind: "auto_success",
+        keywords: kws,
+        parsed,
+        rulesText:
+          'If this Pit Locust has 2+ SIN MARKERS, make a 4" Ranged Attack (ASSAULT, FIRE, FLAMETHROWER).',
+        subAttackCount: 1,
+        focusedFireSameTargetOnly: false,
+        automaticSpreadInches: null,
+        maxTargetsCount: 1,
+        enabled,
+        disabledReason,
+      });
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // 2. MELEE (`Fight` & `Free Strike`) + `PISTOL` IN MELEE + `Torture ACTION`
+  // -------------------------------------------------------------------------
+  const mode: CombatActionMode = freeStrikeOnly ? "free_strike" : "fight";
+  const usedSlotList = act?.fightWeaponsUsed ?? [];
+  const usedSlots = new Set(usedSlotList);
+
+  // Determine how many melee weapon slots can still swing in this Fight Action:
+  // - Free Strike: 1 weapon total
+  // - Desecrated Saint (`Annihilator`): 1 separate Fight Action per equipped Melee Weapon (no Off-Hand)
+  // - Standard model: Primary weapon + optional 2nd Off-Hand 1H weapon (max 2 slots unless Shovel replaces all)
+  const meleeCandidates = equipped.filter(
+    (e) =>
+      e.meleeCapable ||
+      parseWeaponKeywords(e.keywords).hasPistol ||
+      e.eqId.toLowerCase() === "eq_shovel"
+  );
+
+  // Add Pit Locust innate `Insectile Stingers` (Fix #3: Wrath swaps SHRAPNEL -> FIRE)
+  if (baseModelId === "md_pitlocust") {
+    const isWrath = factionId === COURT_SIN_FACTION_IDS.wrath;
+    meleeCandidates.push({
+      slotKey: "ab_insectilestingers#innate",
+      eqId: "ab_insectilestingers",
+      name: isWrath
+        ? "Insectile Stingers (Wrath)"
+        : "Insectile Stingers",
+      category: "melee",
+      rangeInches: "melee",
+      rangeLabel: "Melee",
+      meleeCapable: true,
+      keywords: isWrath ? ["CLEAVE 2", "FIRE"] : ["CLEAVE 2", "SHRAPNEL"],
+      rulesText: isWrath
+        ? "CLEAVE 2, FIRE (Wrath replaces SHRAPNEL with FIRE)."
+        : "CLEAVE 2, SHRAPNEL.",
+    });
+  }
+
+  const checkMeleeSlotAvailability = (
+    slotKey: string,
+    isShovel: boolean,
+    candidateActionKey: string
+  ): { enabled: boolean; reason: string | null; isOffHand: boolean } => {
+    if (!isEngaged && !refereeOverride) {
+      return {
+        enabled: false,
+        reason: 'No opposing model within 1" melee reach.',
+        isOffHand: false,
+      };
+    }
+    if (freeStrikeOnly || refereeOverride || !act) {
+      return { enabled: true, reason: null, isOffHand: false };
+    }
+    if (act.reloadEndPending || act.dashFailedEndPending) {
+      return {
+        enabled: false,
+        reason: "Activation has ended.",
+        isOffHand: false,
+      };
+    }
+    if (act.shootUsed && !act.shootWasAssault) {
+      return {
+        enabled: false,
+        reason: "Cannot Fight after a non-ASSAULT Shoot ACTION.",
+        isOffHand: false,
+      };
+    }
+    if (opts?.activeSequenceActionKey === candidateActionKey) {
+      const idx = usedSlotList.indexOf(slotKey);
+      return {
+        enabled: true,
+        reason: null,
+        isOffHand: !isSaint && idx === 1,
+      };
+    }
+    if (usedSlots.has(slotKey)) {
+      return {
+        enabled: false,
+        reason: "This weapon has already attacked in Fight this Activation.",
+        isOffHand: false,
+      };
+    }
+    if (usedSlots.has("eq_shovel_used") || (isShovel && usedSlots.size > 0)) {
+      return {
+        enabled: false,
+        reason: "Shovel replaces all other Melee Weapons in Fight.",
+        isOffHand: false,
+      };
+    }
+    if (isSaint) {
+      // Annihilator: 1 separate Fight Action per equipped Melee Weapon, never Off-Hand
+      return { enabled: true, reason: null, isOffHand: false };
+    }
+    if (usedSlots.size >= 2) {
+      return {
+        enabled: false,
+        reason: "Fight ACTION complete (Primary + Off-Hand used).",
+        isOffHand: true,
+      };
+    }
+    return {
+      enabled: true,
+      reason: null,
+      isOffHand: usedSlots.size === 1,
+    };
+  };
+
+  let addedAnyMeleeOption = false;
+
+  for (const item of meleeCandidates) {
+    const lowId = item.eqId.toLowerCase();
+    const isShovel = lowId === "eq_shovel";
+    const baseParsed = parseWeaponKeywords(item.keywords);
+    const meleeActionKey = `${mode}:melee:${item.slotKey}`;
+    const slotAvail = checkMeleeSlotAvailability(
+      isShovel ? "eq_shovel_used" : item.slotKey,
+      isShovel,
+      meleeActionKey
+    );
+
+    // A) Melee Swing (for melee weapons, Shovel, and dual-purpose `12"/Melee` weapons)
+    if ((item.meleeCapable || isShovel) && metrics.meleeDice !== null) {
+      addedAnyMeleeOption = true;
+      let effectiveKws = [...item.keywords];
+      // Flail/Scourge `Unwieldy`: loses `+1 DICE` when used Off-Hand!
+      if (
+        slotAvail.isOffHand &&
+        (lowId === "eq_flail" || /unwieldy/i.test(item.rulesText))
+      ) {
+        effectiveKws = effectiveKws.filter(
+          (k) => k.trim().toUpperCase() !== "+1 DICE"
+        );
+      }
+      const parsed = parseWeaponKeywords(effectiveKws);
+
+      actions.push({
+        actionKey: meleeActionKey,
+        actionMode: mode,
+        sourceId: item.eqId,
+        slotKey: isShovel ? "eq_shovel_used" : item.slotKey,
+        label: slotAvail.isOffHand
+          ? `${item.name} [Off-Hand]`
+          : baseParsed.hasPistol && item.category === "ranged"
+          ? `${item.name} [Melee Club]`
+          : item.name,
+        shortLabel: item.name,
+        category: "melee",
+        isRangedAttack: false,
+        isMeleeAttack: true,
+        isPistolInMelee: false,
+        isGrenade: false,
+        isOffHand: slotAvail.isOffHand,
+        rangeInches: "melee",
+        rangeDisplay: 'Melee (1")',
+        requiresLoS: true,
+        allowGroundPointTarget: false,
+        rollKind: "2d6",
+        keywords: effectiveKws,
+        parsed,
+        rulesText: item.rulesText,
+        subAttackCount: parsed.cleaveCount,
+        focusedFireSameTargetOnly: false,
+        automaticSpreadInches: null,
+        maxTargetsCount: 1,
+        isHeadtaker: lowId === "eq_headtaker",
+        isDesidianMatchlock: lowId === "eq_desidianmatchlock",
+        isTortureInstrument: lowId === "eq_tortureinstrument",
+        isMisericordia: lowId === "eq_misericordia",
+        isAntiTankHammer: lowId === "eq_antitankhammer",
+        isIronMaidenFlail: lowId === "eq_ironmaidenflail",
+        isNaamahriteScourge: lowId === "eq_naamahritescourge",
+        enabled: slotAvail.enabled,
+        disabledReason: slotAvail.reason,
+      });
+    }
+
+    // B) Fix #6: `PISTOL` used in `Fight` or `Free Strike` makes a SINGLE RANGED ATTACK (`Ranged` stat, no `FEAR`)
+    if (baseParsed.hasPistol && metrics.rangedDice !== null) {
+      addedAnyMeleeOption = true;
+      const pistolActionKey = `${mode}:pistol:${item.slotKey}`;
+      const pistolAvail = checkMeleeSlotAvailability(
+        item.slotKey,
+        false,
+        pistolActionKey
+      );
+      actions.push({
+        actionKey: pistolActionKey,
+        actionMode: mode,
+        sourceId: item.eqId,
+        slotKey: item.slotKey,
+        label: pistolAvail.isOffHand
+          ? `${item.name} [PISTOL Shot ≤1", Off-Hand]`
+          : `${item.name} [PISTOL Shot ≤1"]`,
+        shortLabel: `${item.name} (Pistol)`,
+        category: "ranged",
+        isRangedAttack: true,
+        isMeleeAttack: false,
+        isPistolInMelee: true,
+        isGrenade: false,
+        isOffHand: pistolAvail.isOffHand,
+        rangeInches: ruleset.movement.meleeRangeInches,
+        rangeDisplay: '≤1" Ranged (PISTOL)',
+        requiresLoS: true,
+        allowGroundPointTarget: false,
+        rollKind: "2d6",
+        keywords: item.keywords,
+        parsed: { ...baseParsed, automaticCount: 1, cleaveCount: 1 },
+        rulesText: item.rulesText,
+        subAttackCount: 1,
+        focusedFireSameTargetOnly: false,
+        automaticSpreadInches: null,
+        maxTargetsCount: 1,
+        isDesidianMatchlock: lowId === "eq_desidianmatchlock",
+        isSilencedPistol: lowId === "eq_silencedpistol",
+        enabled: pistolAvail.enabled,
+        disabledReason: pistolAvail.reason,
+      });
+    }
+  }
+
+  // Unarmed Fallback when no melee weapons exist
+  if (!addedAnyMeleeOption && metrics.meleeDice !== null) {
+    const unarmedKws = ["-1 DICE", "-1 INJURY DICE"];
+    const unarmedKey = `${mode}:unarmed`;
+    const slotAvail = checkMeleeSlotAvailability("unarmed#0", false, unarmedKey);
+    if (!slotAvail.isOffHand) {
+      actions.push({
+        actionKey: unarmedKey,
+        actionMode: mode,
+        sourceId: "unarmed",
+        slotKey: "unarmed#0",
+        label: "Unarmed Strike (-1D / -1 InjD)",
+        shortLabel: "Unarmed",
+        category: "unarmed",
+        isRangedAttack: false,
+        isMeleeAttack: true,
+        isPistolInMelee: false,
+        isGrenade: false,
+        isOffHand: false,
+        rangeInches: "melee",
+        rangeDisplay: 'Melee (1")',
+        requiresLoS: true,
+        allowGroundPointTarget: false,
+        rollKind: "2d6",
+        keywords: unarmedKws,
+        parsed: parseWeaponKeywords(unarmedKws),
+        rulesText: "Unarmed Melee Attack (-1 DICE, -1 INJURY DICE).",
+        subAttackCount: 1,
+        focusedFireSameTargetOnly: false,
+        automaticSpreadInches: null,
+        maxTargetsCount: 1,
+        enabled: slotAvail.enabled,
+        disabledReason: slotAvail.reason,
+      });
+    }
+  }
+
+  // Torture ACTION (friendly non-DEMONIC within 1" instead of Fight)
+  if (
+    !freeStrikeOnly &&
+    equipped.some((e) => e.eqId.toLowerCase() === "eq_tortureinstrument") &&
+    metrics.meleeDice !== null
+  ) {
+    const tortureBlocked =
+      !refereeOverride &&
+      Boolean(act && (act.fightUsed || (usedSlots.size ?? 0) > 0));
+    actions.push({
+      actionKey: "torture:eq_tortureinstrument",
+      actionMode: "torture",
+      sourceId: "eq_tortureinstrument",
+      slotKey: "torture",
+      label: 'Torture ACTION (Friendly ≤1" → +1 Sin & Down)',
+      shortLabel: "Torture",
+      category: "torture",
+      isRangedAttack: false,
+      isMeleeAttack: true,
+      isPistolInMelee: false,
+      isGrenade: false,
+      isOffHand: false,
+      rangeInches: "melee",
+      rangeDisplay: 'Friendly ≤1"',
+      requiresLoS: true,
+      allowGroundPointTarget: false,
+      rollKind: "2d6",
+      keywords: [],
+      parsed: parseWeaponKeywords([]),
+      rulesText:
+        'Target a friendly non-DEMONIC model within 1". On Success/Crit: place 1 SIN MARKER on attacker and target is taken Down (no Injury Roll).',
+      subAttackCount: 1,
+      focusedFireSameTargetOnly: false,
+      automaticSpreadInches: null,
+      maxTargetsCount: 1,
+      isTortureInstrument: true,
+      enabled: !tortureBlocked,
+      disabledReason: tortureBlocked
+        ? "Cannot take Torture ACTION in the same Activation as Fight."
+        : null,
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // 3. OFFENSIVE & SELF-BUFF COMBAT GOETIC SPELLS (`Cast Spell`)
+  // -------------------------------------------------------------------------
+  if (!freeStrikeOnly) {
+    const tokens = collectUnitTraitTokens(
+      profile,
+      catalog,
+      factionId ?? undefined
+    );
+    const hasPower = (id: string, nameNorm: string): boolean =>
+      tokens.ids.has(id) || tokens.names.has(nameNorm);
+
+    const hasShroud = unitHasShroudOfBalak(profile, catalog);
+    const checkSpellEnabled = (
+      spellId: string,
+      sinNeeded: number,
+      needsRangedStat = false,
+      candidateActionKey?: string
+    ): { enabled: boolean; reason: string | null } => {
+      if (needsRangedStat && metrics.rangedDice === null) {
+        return {
+          enabled: false,
+          reason: "Caster has no Ranged characteristic.",
+        };
+      }
+      if (needsRangedStat && isEngaged && !refereeOverride) {
+        return {
+          enabled: false,
+          reason: 'Cannot make a Ranged Spell Attack while engaged within 1".',
+        };
+      }
+      if (
+        !refereeOverride &&
+        act &&
+        (!candidateActionKey || opts?.activeSequenceActionKey !== candidateActionKey)
+      ) {
+        const castCheck = canCastDistinctSpell(
+          act.spellsCastIds,
+          spellId,
+          hasShroud,
+          refereeOverride
+        );
+        if (!castCheck.allowed) {
+          return {
+            enabled: false,
+            reason:
+              castCheck.lockReason ??
+              "This spell was already cast this Activation.",
+          };
+        }
+      }
+      const sinPlan = planDefaultSinDeductions(
+        state,
+        ruleset,
+        profile.side,
+        unitId,
+        sinNeeded
+      );
+      if (!sinPlan.canAfford) {
+        return {
+          enabled: false,
+          reason: `Requires ${sinNeeded} SIN MARKER(S) (${sinPlan.totalAvailable} available).`,
+        };
+      }
+      return { enabled: true, reason: null };
+    };
+
+    // Burning Inferno (1, 2, or 3 Sin)
+    if (hasPower("up_goetic_burninginferno", "burning inferno")) {
+      for (const tier of [1, 2, 3] as const) {
+        const kws =
+          tier === 1
+            ? ['BLAST 1"', "FIRE", "SCATTER"]
+            : tier === 2
+            ? ["ARMOUR PIERCING", 'BLAST 2"', "FIRE", "SCATTER"]
+            : ["ARMOUR PIERCING", 'BLAST 3"', "FIRE", "SCATTER"];
+        const avail = checkSpellEnabled("up_goetic_burninginferno", tier, true);
+        actions.push({
+          actionKey: `spell:up_goetic_burninginferno:${tier}`,
+          actionMode: "spell",
+          sourceId: "up_goetic_burninginferno",
+          slotKey: `up_goetic_burninginferno:${tier}`,
+          label: `Burning Inferno (${tier} Sin — BLAST ${tier}")`,
+          shortLabel: `Burning Inferno (${tier} Sin)`,
+          category: "spell",
+          isRangedAttack: true,
+          isMeleeAttack: false,
+          isPistolInMelee: false,
+          isGrenade: false,
+          isOffHand: false,
+          rangeInches: 36,
+          rangeDisplay: '36"',
+          requiresLoS: true,
+          allowGroundPointTarget: true,
+          rollKind: "2d6",
+          keywords: kws,
+          parsed: parseWeaponKeywords(kws),
+          rulesText:
+            tier === 3
+              ? '36" Ranged Spell (ARMOUR PIERCING, BLAST 3", FIRE, SCATTER; IGNORE ARMOUR on directly hit target or model whose base the target point scatters onto).'
+              : `36" Ranged Spell (${kws.join(", ")}).`,
+          subAttackCount: 1,
+          focusedFireSameTargetOnly: false,
+          automaticSpreadInches: null,
+          maxTargetsCount: 1,
+          sinCostFixed: tier,
+          isBurningInferno: true,
+          enabled: avail.enabled,
+          disabledReason: avail.reason,
+        });
+      }
+    }
+
+    // Raining Blood (1-3 Sin, 18", No LoS, No Roll)
+    if (hasPower("up_rainingblood", "raining blood")) {
+      for (const tier of [1, 2, 3] as const) {
+        const avail = checkSpellEnabled("up_rainingblood", tier, false);
+        actions.push({
+          actionKey: `spell:up_rainingblood:${tier}`,
+          actionMode: "spell",
+          sourceId: "up_rainingblood",
+          slotKey: `up_rainingblood:${tier}`,
+          label: `Raining Blood (${tier} Sin — ${tier} Target${tier > 1 ? "s" : ""} ≤18", No LoS)`,
+          shortLabel: `Raining Blood (${tier} Sin)`,
+          category: "spell",
+          isRangedAttack: false,
+          isMeleeAttack: false,
+          isPistolInMelee: false,
+          isGrenade: false,
+          isOffHand: false,
+          rangeInches: 18,
+          rangeDisplay: '18" (No LoS)',
+          requiresLoS: false,
+          allowGroundPointTarget: false,
+          rollKind: "no_roll",
+          keywords: [],
+          parsed: parseWeaponKeywords([]),
+          rulesText: `Target up to ${tier} enemy model(s) within 18" (no LoS required): place 1 BLOOD MARKER on each.`,
+          subAttackCount: 1,
+          focusedFireSameTargetOnly: false,
+          automaticSpreadInches: null,
+          maxTargetsCount: tier,
+          sinCostFixed: tier,
+          isRainingBlood: true,
+          enabled: avail.enabled,
+          disabledReason: avail.reason,
+        });
+      }
+    }
+
+    // Dispassionate Gaze (1 Sin, 12", LoS, No Roll: 1 Blood, or 2 if target already Activated)
+    if (hasPower("up_dispassionategaze", "dispassionate gaze")) {
+      const avail = checkSpellEnabled("up_dispassionategaze", 1, false);
+      actions.push({
+        actionKey: "spell:up_dispassionategaze:1",
+        actionMode: "spell",
+        sourceId: "up_dispassionategaze",
+        slotKey: "up_dispassionategaze:1",
+        label: 'Dispassionate Gaze (1 Sin — 12" LoS, 1–2 Blood)',
+        shortLabel: "Dispassionate Gaze",
+        category: "spell",
+        isRangedAttack: false,
+        isMeleeAttack: false,
+        isPistolInMelee: false,
+        isGrenade: false,
+        isOffHand: false,
+        rangeInches: 12,
+        rangeDisplay: '12" LoS',
+        requiresLoS: true,
+        allowGroundPointTarget: false,
+        rollKind: "no_roll",
+        keywords: [],
+        parsed: parseWeaponKeywords([]),
+        rulesText:
+          'Target 1 enemy model within 12" and LoS: place 1 BLOOD MARKER (or 2 if target has already Activated this Turn).',
+        subAttackCount: 1,
+        focusedFireSameTargetOnly: false,
+        automaticSpreadInches: null,
+        maxTargetsCount: 1,
+        sinCostFixed: 1,
+        isDispassionateGaze: true,
+        enabled: avail.enabled,
+        disabledReason: avail.reason,
+      });
+    }
+
+    // Charm of Acedia (1 Sin self-buff: next Success Roll this Activation is auto-Success)
+    if (hasPower("up_goetic_sloth_charmofacedia", "charm of acedia")) {
+      const avail = checkSpellEnabled(
+        "up_goetic_sloth_charmofacedia",
+        1,
+        false
+      );
+      actions.push({
+        actionKey: "spell:up_goetic_sloth_charmofacedia:1",
+        actionMode: "spell",
+        sourceId: "up_goetic_sloth_charmofacedia",
+        slotKey: "up_goetic_sloth_charmofacedia:1",
+        label: "Charm of Acedia (1 Sin — Next Roll Auto-Success)",
+        shortLabel: "Charm of Acedia",
+        category: "spell",
+        isRangedAttack: false,
+        isMeleeAttack: false,
+        isPistolInMelee: false,
+        isGrenade: false,
+        isOffHand: false,
+        rangeInches: 0,
+        rangeDisplay: "Self",
+        requiresLoS: false,
+        allowGroundPointTarget: false,
+        rollKind: "no_roll",
+        keywords: [],
+        parsed: parseWeaponKeywords([]),
+        rulesText:
+          "Next Success Roll or Risky Success Roll made for this spellcaster this Activation is automatically a Success.",
+        subAttackCount: 1,
+        focusedFireSameTargetOnly: false,
+        automaticSpreadInches: null,
+        maxTargetsCount: 0,
+        sinCostFixed: 1,
+        isCharmOfAcedia: true,
+        enabled: avail.enabled,
+        disabledReason: avail.reason,
+      });
+    }
+  }
+
+  return actions;
+}
+
+/* ============================================================================
+ * Defender Armour Split (Fix #9: Non-IMPERVIOUS Profile/Gear vs IMPERVIOUS)
+ * ========================================================================== */
+
+export interface DefenderArmourSplit {
+  nonImperviousArmourMod: number;
+  imperviousArmourMod: number;
+  totalArmourBeforeIgnore: number;
+  labels: string[];
+}
+
+export function resolveDefenderArmourSplit(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  targetProfile: UnitProfile
+): DefenderArmourSplit {
+  const { catalog } = ruleset;
+  const factionId = resolveUnitEffectiveFactionId(
+    state,
+    catalog,
+    targetProfile
+  );
+  const catModel = resolveCatalogModel(catalog, targetProfile.modelId);
+  const isSaint = isDesecratedSaintProfile(catalog, targetProfile);
+
+  const mergedArm = resolveMergedFactionArmouryEntries(catalog, factionId);
+  const armById = new Map(mergedArm.map((a) => [a.itemId.toLowerCase(), a]));
+
+  const innateEquipIds = new Set(
+    (catModel?.innateEquipment ?? []).map((id) => id.toLowerCase())
+  );
+  const activeEquipIds = new Set<string>(innateEquipIds);
+  for (const ref of targetProfile.loadout?.equipment ?? []) {
+    activeEquipIds.add(ref.id.trim().toLowerCase());
+  }
+
+  // Start from printed profile armour (e.g. Desecrated Saint -3, Pit Locust -2, Hell Knight -2)
+  // and subtract any innate equipment armour piece so innate gear isn't double-counted.
+  let intrinsicProfileArmour =
+    catModel?.armour ?? targetProfile.stats?.armour ?? targetProfile.armour ?? 0;
+  if (
+    isSaint &&
+    factionId === "fc_courtofthesevenheadedserpent_fv_thefleshdivanoflust"
+  ) {
+    intrinsicProfileArmour = -2;
+  }
+  for (const innId of innateEquipIds) {
+    const innEq = catalog.equipment[innId];
+    const m = (innEq?.keywords ?? [])
+      .join(" ")
+      .match(/([+-]?\d+)\s+INJURY\s+MODIFIER/i);
+    if (m) {
+      intrinsicProfileArmour = Math.min(
+        0,
+        intrinsicProfileArmour - Number.parseInt(m[1], 10)
+      );
+    }
+  }
+  if (isSaint && activeEquipIds.has("eq_cloakofthemorningstar")) {
+    intrinsicProfileArmour = 0;
+  }
+
+  // Profile-only intrinsic armour (Desecrated Saint -3, Pit Locust -2) is non-IMPERVIOUS unless unit itself has IMPERVIOUS keyword
+  const unitKws = resolveEffectiveUnitKeywords(
+    state,
+    catalog,
+    factionId,
+    targetProfile
+  );
+  const unitInnateImpervious = unitKws.has("IMPERVIOUS");
+
+  let nonImperviousArmourMod = unitInnateImpervious
+    ? 0
+    : Math.min(0, intrinsicProfileArmour);
+  let imperviousArmourMod = unitInnateImpervious
+    ? Math.min(0, intrinsicProfileArmour)
+    : 0;
+  const labels: string[] = [];
+
+  if (intrinsicProfileArmour < 0) {
+    labels.push(
+      unitInnateImpervious
+        ? `Innate Armour (${intrinsicProfileArmour}, IMPERVIOUS)`
+        : `Profile Armour (${intrinsicProfileArmour})`
+    );
+  }
+
+  for (const lowId of activeEquipIds) {
+    const res = resolveEffectiveEquipmentProfile(
+      catalog,
+      factionId,
+      targetProfile,
+      lowId,
+      armById.get(lowId)
+    );
+    if (!res) continue;
+    const cat = res.eq.category.toLowerCase();
+    if (cat !== "armour" && cat !== "shield") continue;
+    const m = res.keywords
+      .join(" ")
+      .match(/([+-]?\d+)\s+INJURY\s+MODIFIER/i);
+    const val = m ? Number.parseInt(m[1], 10) : 0;
+    if (val >= 0) continue;
+    const isImp = res.keywords.includes("IMPERVIOUS");
+    if (isImp) {
+      imperviousArmourMod += val;
+      labels.push(`${res.eq.name} (${val}, IMPERVIOUS)`);
+    } else {
+      nonImperviousArmourMod += val;
+      labels.push(`${res.eq.name} (${val})`);
+    }
+  }
+
+  return {
+    nonImperviousArmourMod,
+    imperviousArmourMod,
+    totalArmourBeforeIgnore: nonImperviousArmourMod + imperviousArmourMod,
+    labels,
+  };
+}
+
+/* ============================================================================
+ * Tactical Combat Preview & Exact Closed-Form Odds Builder
+ * ========================================================================== */
+
+export interface CombatAttackToggles {
+  /** Attacker markers & spells */
+  attackerBlessingSpent?: number;
+  attackerBloodSpentByOpponent?: number;
+  manualActionDiceMod?: number;
+  useBlackHeart?: boolean; // 1 Sin -> +1 DICE
+  useCharmOfAcedia?: boolean; // auto-Success if active on activation
+  useTaediumRisky?: boolean; // +0 DICE, +2/+1 Sin + RISKY (Sloth DEMONIC only; disabled out of activation & on roll-less spells)
+  useBloodMagic?: boolean; // 1 Sin -> +1 INJURY DICE on all hits
+  useExcruciate?: boolean; // Fiendbound Gatling Gun -> AUTOMATIC 2, RELOAD
+  bowOfLetheMode?: "injury_dice" | "ignore_armour";
+  ironMaidenCrushedInside?: boolean;
+  /** Target markers, reactions & manual overrides */
+  useBloodbath?: boolean;
+  extraBloodDiceSpent?: number; // Spent ON TOP OF Bloodbath cost (Fix #9)
+  targetBlessingSpent?: number;
+  manualInjuryDiceMod?: number;
+  manualInjuryFlatMod?: number;
+  serpentMoonSinSpent?: 0 | 2 | 4 | 6;
+  oracleBeastCloakPreview?: boolean;
+  naamahriteOpponentIgnoreArmour?: boolean;
+  /** sequential multi-attack tracking */
+  previousTargetId?: string | null;
+  lockedSameTargetId?: string | null;
+}
+
+export interface TargetDefenseProfile {
+  unitId: string;
+  isDemonic: boolean;
+  isGolem: boolean;
+  hasToughKeyword: boolean;
+  hasUnspentTough: boolean;
+  hasStandfast: boolean;
+  inSoporificSmog: boolean;
+  negatesFire: boolean;
+  negatesGas: boolean;
+  negatesShrapnel: boolean;
+  cannotBeForcedMoved: boolean;
+  armourSplit: DefenderArmourSplit;
+  netInjuryOnNormal: NetInjuryModifierBreakdown;
+  netInjuryOnCrit: NetInjuryModifierBreakdown;
+  injuryModifiers: CombatModifierTerm[];
+  baseInjuryDiceMod: number;
+  critBonusInjuryDice: number;
+  bloodbathAvailable: boolean;
+  bloodbathCost: number;
+  maxExtraBloodDice: number;
+  serpentMoonMaxSin: 0 | 2 | 4 | 6;
+  oracleBeastCloakAvailable: boolean;
+  perversionAvailable: boolean;
+}
+
+export interface CombatPreviewContext {
+  attackerProfile: UnitProfile;
+  attackerState: UnitState;
+  action: UnitCombatActionOption;
+  targetUnit: { profile: UnitProfile; state: UnitState } | null;
+  targetPoint: { x: number; y: number; z: number } | null;
+  legality: AttackTargetLegalityResult;
+  cover: TargetCoverEvaluation25D;
+  critThreshold: number;
+  proudStandardActive: boolean;
+  actionModifiers: CombatModifierTerm[];
+  totalActionDiceMod: number;
+  effectiveRollKind: "2d6" | "auto_success" | "no_roll";
+  isRisky: boolean;
+  taediumEligible: boolean;
+  taediumSinGain: 1 | 2;
+  taediumIsOn: boolean;
+  taediumArmedFromBar: boolean;
+  blackHeartAvailable: boolean;
+  bloodMagicAvailable: boolean;
+  mortalSufferingAvailable: boolean;
+  mortalSufferingRecipients: { unitId: string; code: string; name: string }[];
+  blastPreview: ResolvedBlastOutcome | null;
+  targetDefense: TargetDefenseProfile | null;
+  odds: CombinedAttackOddsResult | null;
+}
+
+export function isTargetInOpposingSlothSoporificSmog(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  targetProfile: UnitProfile,
+  targetState: UnitState
+): boolean {
+  const oppSide: Side = targetProfile.side === "south" ? "north" : "south";
+
+  for (const opp of state.rosters[oppSide].profiles) {
+    const os = state.units[opp.id];
+    if (!os || isUnitNonBlocking(os, ruleset.statusFlags)) continue;
+    if (!isDesecratedSaintProfile(ruleset.catalog, opp)) continue;
+    if (
+      resolveUnitEffectiveFactionId(state, ruleset.catalog, opp) !==
+      COURT_SIN_FACTION_IDS.sloth
+    ) {
+      continue;
+    }
+    const g2 = measureBaseEdgeGap2D(
+      {
+        center: { x: targetState.x, y: targetState.y },
+        rot: targetState.rot,
+        base: targetProfile.base,
+      },
+      { center: { x: os.x, y: os.y }, rot: os.rot, base: opp.base }
+    );
+    const g3 = measureBaseEdgeGap3D(g2.gap2D, targetState.z, os.z);
+    if (g3 <= 8.0 + 1e-4) return true;
+  }
+  return false;
+}
+
+function getFriendlyYokeFiendTotalSin(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  side: Side
+): number {
+  let total = 0;
+  for (const p of state.rosters[side].profiles) {
+    const u = state.units[p.id];
+    if (!u || isUnitNonBlocking(u, ruleset.statusFlags)) continue;
+    if (resolveBaseArchetypeModelId(ruleset.catalog, p) === "md_yokefiend") {
+      total += Math.max(0, u.markers.sin ?? 0);
+    }
+  }
+  return total;
+}
+
+function isWithinDistanceOfFriendly(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  profile: UnitProfile,
+  uState: UnitState,
+  maxInches: number
+): boolean {
+  for (const f of state.rosters[profile.side].profiles) {
+    if (f.id === profile.id) continue;
+    const fs = state.units[f.id];
+    if (!fs || isUnitNonBlocking(fs, ruleset.statusFlags)) continue;
+    const g2 = measureBaseEdgeGap2D(
+      { center: { x: uState.x, y: uState.y }, rot: uState.rot, base: profile.base },
+      { center: { x: fs.x, y: fs.y }, rot: fs.rot, base: f.base }
+    );
+    const g3 = measureBaseEdgeGap3D(g2.gap2D, uState.z, fs.z);
+    if (g3 <= maxInches + 1e-4) return true;
+  }
+  return false;
+}
+
+function getBaseMinMm(profile: UnitProfile): number {
+  return profile.base.kind === "round"
+    ? profile.base.mm
+    : Math.min(profile.base.widthMm, profile.base.lengthMm);
+}
+
+export function buildTargetDefenseProfile(input: {
+  state: MatchState;
+  ruleset: RulesetConstants;
+  attackerProfile: UnitProfile;
+  attackerFactionId: string | null;
+  attackerKws: ReadonlySet<string>;
+  attackerTokens: ReturnType<typeof collectUnitTraitTokens>;
+  attackerDucatWeregild: number;
+  action: UnitCombatActionOption;
+  targetProfile: UnitProfile;
+  targetState: UnitState;
+  isLongRange: boolean;
+  isPrimaryDirectOrScatterBaseTarget: boolean;
+  toggles: CombatAttackToggles;
+}): TargetDefenseProfile {
+  const {
+    state,
+    ruleset,
+    attackerProfile,
+    attackerFactionId,
+    attackerTokens,
+    attackerDucatWeregild,
+    action,
+    targetProfile,
+    targetState,
+    isLongRange,
+    isPrimaryDirectOrScatterBaseTarget,
+    toggles,
+  } = input;
+  const { catalog } = ruleset;
+  const targetFactionId = resolveUnitEffectiveFactionId(
+    state,
+    catalog,
+    targetProfile
+  );
+  const targetMetrics = computeUnitWeregildAndStats({
+    state,
+    ruleset,
+    factionId: targetFactionId,
+    profile: targetProfile,
+  });
+  const targetKws = new Set(targetMetrics.keywords);
+  const targetTokens = collectUnitTraitTokens(
+    targetProfile,
+    catalog,
+    targetFactionId ?? undefined
+  );
+
+  const isDemonic = targetKws.has("DEMONIC");
+  const isGolem = targetKws.has("GOLEM");
+  const hasToughKeyword = targetKws.has("TOUGH");
+  const hasUnspentTough =
+    hasToughKeyword && !targetState.flags.includes("tough_spent");
+  const hasStandfast = targetTokens.ids.has("eq_machinearmour");
+  const inSoporificSmog = isTargetInOpposingSlothSoporificSmog(
+    state,
+    ruleset,
+    targetProfile,
+    targetState
+  );
+  const negatesFire = isDemonic || targetKws.has("NEGATE FIRE");
+  const negatesGas =
+    isGolem ||
+    targetKws.has("NEGATE GAS") ||
+    targetTokens.ids.has("eq_gasmask");
+  const negatesShrapnel =
+    targetKws.has("NEGATE SHRAPNEL") || targetTokens.ids.has("eq_combathelmet");
+  const cannotBeForcedMoved = targetTokens.ids.has("eq_cloakofthemorningstar");
+
+  const armourSplit = resolveDefenderArmourSplit(state, ruleset, targetProfile);
+  const targetIsDown = targetState.flags.includes("down");
+  const targetIsActivated = targetState.flags.includes("activated");
+
+  // Build Injury Dice modifier terms
+  const injuryModifiers: CombatModifierTerm[] = [];
+  if (action.parsed.injuryDiceMod !== 0) {
+    injuryModifiers.push({
+      label: `Weapon (${action.shortLabel})`,
+      value: action.parsed.injuryDiceMod,
+    });
+  }
+
+  const bowMode = toggles.bowOfLetheMode ?? "injury_dice";
+  if (action.isBowOfLethe && bowMode === "injury_dice") {
+    injuryModifiers.push({ label: "Fell Arrows (+2 INJURY DICE)", value: 2 });
+  }
+
+  if (action.isMeleeAttack && targetIsDown) {
+    injuryModifiers.push({ label: "Melee vs Down", value: 1 });
+  }
+
+  if (
+    action.isRangedAttack &&
+    action.parsed.hasShotgun &&
+    isLongRange &&
+    !action.parsed.hasIgnoreLongRange
+  ) {
+    injuryModifiers.push({ label: "Shotgun Long Range", value: -1 });
+  }
+
+  if (action.isHeavyShotgun && !isLongRange) {
+    injuryModifiers.push({
+      label: "Tungsten-Orichalcum Shot (Short Range)",
+      value: 1,
+    });
+  }
+
+  if (
+    action.isMeleeAttack &&
+    hasToughKeyword &&
+    (attackerTokens.ids.has("up_infernalchallenge") ||
+      attackerTokens.names.has("infernal challenge"))
+  ) {
+    injuryModifiers.push({ label: "Infernal Challenge (vs TOUGH)", value: 1 });
+  }
+
+  // Gluttony unmuzzled Yoke Fiend (`Gluttonous`): +1 INJURY DICE in Melee vs smaller base than own
+  const attackerBaseId = resolveBaseArchetypeModelId(catalog, attackerProfile);
+  const attackerUnmuzzledYoke =
+    attackerBaseId === "md_yokefiend" &&
+    !attackerTokens.ids.has("eq_restrainingmuzzle");
+  if (
+    action.isMeleeAttack &&
+    attackerUnmuzzledYoke &&
+    attackerFactionId ===
+      "fc_courtofthesevenheadedserpent_fv_thehungeringthroneofgluttony" &&
+    getBaseMinMm(targetProfile) < getBaseMinMm(attackerProfile)
+  ) {
+    injuryModifiers.push({ label: "Gluttonous (Smaller Base)", value: 1 });
+  }
+
+  if (toggles.useBloodMagic) {
+    injuryModifiers.push({ label: "Blood Magic (1 Sin)", value: 1 });
+  }
+
+  if (toggles.manualInjuryDiceMod) {
+    injuryModifiers.push({
+      label: "Manual Injury Dice",
+      value: Math.round(toggles.manualInjuryDiceMod),
+    });
+  }
+
+  const baseInjuryDiceMod = injuryModifiers.reduce((s, t) => s + t.value, 0);
+  const critBonusInjuryDice = !isPrimaryDirectOrScatterBaseTarget
+    ? 0
+    : action.parsed.hasCritical
+    ? 2
+    : 1;
+
+  // Flat Injury Modifiers + IGNORE ARMOUR / ARMOUR PIERCING
+  let weaponFlatMod = action.parsed.flatInjuryMod;
+  if (action.isHeadtaker && !targetIsActivated) {
+    weaponFlatMod += 2;
+  }
+  if (action.isDesidianMatchlock && targetIsActivated) {
+    weaponFlatMod += 1;
+  }
+
+  let apCount = action.parsed.armourPiercingCount;
+  // Greed unmuzzled Yoke Fiend (`Greedy`): ARMOUR PIERCING on Melee Attacks vs enemy with >= Ducat value
+  if (
+    action.isMeleeAttack &&
+    attackerUnmuzzledYoke &&
+    attackerFactionId ===
+      "fc_courtofthesevenheadedserpent_fv_thegoldenseatofgreed" &&
+    targetMetrics.costDucats >= attackerDucatWeregild
+  ) {
+    apCount += 1;
+  }
+
+  // Fix #8: 3-Sin Burning Inferno applies IGNORE ARMOUR ONLY on direct hit target or scatter-base hit!
+  const burningInferno3Ignore = Boolean(
+    action.isBurningInferno &&
+      action.sinCostFixed === 3 &&
+      isPrimaryDirectOrScatterBaseTarget
+  );
+
+  const ignoreArmourNormal = Boolean(
+    action.parsed.hasIgnoreArmour ||
+      (action.isBowOfLethe && bowMode === "ignore_armour") ||
+      (action.isMisericordia && targetIsDown) ||
+      (action.isIronMaidenFlail && toggles.ironMaidenCrushedInside) ||
+      (action.isNaamahriteScourge && toggles.naamahriteOpponentIgnoreArmour) ||
+      burningInferno3Ignore
+  );
+
+  const ignoreArmourOnCrit = Boolean(
+    ignoreArmourNormal ||
+      (isPrimaryDirectOrScatterBaseTarget &&
+        (action.isSniperRifle || action.isIncendiaryGrenade))
+  );
+
+  // Blessing of the Serpent Moon (Sorcerer defender: 2/4/6 Sin -> -1/-2/-3 INJURY MODIFIER)
+  let serpentMoonMaxSin: 0 | 2 | 4 | 6 = 0;
+  if (
+    targetTokens.ids.has("up_blessingoftheserpentmoon") ||
+    targetTokens.names.has("blessing of the serpent moon")
+  ) {
+    const sinPool = planDefaultSinDeductions(
+      state,
+      ruleset,
+      targetProfile.side,
+      targetProfile.id,
+      1
+    ).totalAvailable;
+    if (sinPool >= 6) serpentMoonMaxSin = 6;
+    else if (sinPool >= 4) serpentMoonMaxSin = 4;
+    else if (sinPool >= 2) serpentMoonMaxSin = 2;
+  }
+  const actualSerpentSin = Math.min(
+    serpentMoonMaxSin,
+    toggles.serpentMoonSinSpent ?? 0
+  );
+  const defenderReactionFlatMod = -Math.floor(actualSerpentSin / 2);
+
+  const netInjuryOnNormal = computeNetInjuryModifier({
+    rulesetDice: ruleset.dice,
+    nonImperviousArmourMod: armourSplit.nonImperviousArmourMod,
+    imperviousArmourMod: armourSplit.imperviousArmourMod,
+    ignoreArmour: ignoreArmourNormal,
+    armourPiercingCount: apCount,
+    weaponFlatMod,
+    defenderReactionFlatMod,
+    manualFlatMod: toggles.manualInjuryFlatMod ?? 0,
+  });
+
+  const netInjuryOnCrit = computeNetInjuryModifier({
+    rulesetDice: ruleset.dice,
+    nonImperviousArmourMod: armourSplit.nonImperviousArmourMod,
+    imperviousArmourMod: armourSplit.imperviousArmourMod,
+    ignoreArmour: ignoreArmourOnCrit,
+    armourPiercingCount: apCount,
+    weaponFlatMod,
+    defenderReactionFlatMod,
+    manualFlatMod: toggles.manualInjuryFlatMod ?? 0,
+  });
+
+  const curBlood = targetState.markers.blood ?? 0;
+  const bbCost = getBloodbathMarkerCost(targetIsDown, 0);
+  const bloodbathAvailable = curBlood >= bbCost;
+  const maxExtraBloodDice = toggles.useBloodbath && bloodbathAvailable
+    ? Math.max(0, curBlood - bbCost)
+    : curBlood;
+
+  // Oracle Beast Cloak (3 Sin, once per Turn)
+  const hasOracleCloak =
+    targetTokens.ids.has("up_oraclebeastcloak") ||
+    targetTokens.names.has("oracle beast cloak");
+  const oracleSinPlan = hasOracleCloak
+    ? planDefaultSinDeductions(
+        state,
+        ruleset,
+        targetProfile.side,
+        targetProfile.id,
+        3
+      )
+    : null;
+  const oracleBeastCloakAvailable = Boolean(
+    hasOracleCloak &&
+      targetState.oracleCloakUsedTurn !== state.turn &&
+      oracleSinPlan?.canAfford
+  );
+
+  // Perversion of God's Laws: opponent choice whenever DEMONIC Court target has >= 1 Sin
+  const perversionAvailable =
+    isDemonic && (targetState.markers.sin ?? 0) > 0;
+
+  return {
+    unitId: targetProfile.id,
+    isDemonic,
+    isGolem,
+    hasToughKeyword,
+    hasUnspentTough,
+    hasStandfast,
+    inSoporificSmog,
+    negatesFire,
+    negatesGas,
+    negatesShrapnel,
+    cannotBeForcedMoved,
+    armourSplit,
+    netInjuryOnNormal,
+    netInjuryOnCrit,
+    injuryModifiers,
+    baseInjuryDiceMod,
+    critBonusInjuryDice,
+    bloodbathAvailable,
+    bloodbathCost: bbCost,
+    maxExtraBloodDice,
+    serpentMoonMaxSin,
+    oracleBeastCloakAvailable,
+    perversionAvailable,
+  };
+}
+
+export function buildCombatPreviewContext(input: {
+  state: MatchState;
+  ruleset: RulesetConstants;
+  attackerId: string;
+  action: UnitCombatActionOption;
+  targetUnitId?: string | null;
+  targetPoint?: { x: number; y: number; z: number } | null;
+  toggles?: CombatAttackToggles;
+}): CombatPreviewContext | null {
+  const { state, ruleset, attackerId, action } = input;
+  const toggles = input.toggles ?? {};
+  const attackerProfile = findUnitProfile(state, attackerId);
+  const attackerState = state.units[attackerId];
+  if (!attackerProfile || !attackerState) return null;
+
+  const { catalog } = ruleset;
+  const attackerFactionId = resolveUnitEffectiveFactionId(
+    state,
+    catalog,
+    attackerProfile
+  );
+  const attackerMetrics = computeUnitWeregildAndStats({
+    state,
+    ruleset,
+    factionId: attackerFactionId,
+    profile: attackerProfile,
+  });
+  const attackerKws = new Set(attackerMetrics.keywords);
+  const attackerTokens = collectUnitTraitTokens(
+    attackerProfile,
+    catalog,
+    attackerFactionId ?? undefined
+  );
+
+  const targetProfile = input.targetUnitId
+    ? findUnitProfile(state, input.targetUnitId)
+    : undefined;
+  const targetState =
+    targetProfile && state.units[targetProfile.id]
+      ? state.units[targetProfile.id]
+      : undefined;
+  const targetUnit =
+    targetProfile && targetState
+      ? { profile: targetProfile, state: targetState }
+      : null;
+
+  const targetPoint =
+    !targetUnit && input.targetPoint
+      ? {
+          x: input.targetPoint.x,
+          y: input.targetPoint.y,
+          z:
+            typeof input.targetPoint.z === "number"
+              ? input.targetPoint.z
+              : resolveGroundPointElevationZ(
+                  input.targetPoint,
+                  state.terrain,
+                  ruleset.los
+                ),
+        }
+      : null;
+
+  let targetIsDemonic = false;
+  let targetKws = new Set<string>();
+  let targetTokens: ReturnType<typeof collectUnitTraitTokens> | null = null;
+  if (targetUnit) {
+    const tFid = resolveUnitEffectiveFactionId(
+      state,
+      catalog,
+      targetUnit.profile
+    );
+    targetKws = resolveEffectiveUnitKeywords(
+      state,
+      catalog,
+      tFid,
+      targetUnit.profile
+    );
+    targetIsDemonic = targetKws.has("DEMONIC");
+    targetTokens = collectUnitTraitTokens(
+      targetUnit.profile,
+      catalog,
+      tFid ?? undefined
+    );
+  }
+
+  const prevProfile = toggles.previousTargetId
+    ? findUnitProfile(state, toggles.previousTargetId)
+    : undefined;
+  const prevUnit =
+    prevProfile && state.units[prevProfile.id]
+      ? { profile: prevProfile, state: state.units[prevProfile.id] }
+      : null;
+
+  const allUnits = listAllBoardUnits(state);
+
+  const legality = evaluateAttackTargetLegality({
+    board: state.board,
+    terrain: state.terrain,
+    statusFlags: ruleset.statusFlags,
+    losRules: ruleset.los,
+    meleeRangeInches: ruleset.movement.meleeRangeInches,
+    attackerProfile,
+    attackerState,
+    allUnits,
+    isMeleeAttack: action.isMeleeAttack,
+    isRangedAttack: action.isRangedAttack,
+    isPistolInMelee: action.isPistolInMelee,
+    targetsFriendlyNonDemonicOnly: action.actionMode === "torture",
+    targetIsDemonic,
+    rangeInches: action.rangeInches,
+    requiresLoS: action.requiresLoS,
+    allowGroundPointTarget: action.allowGroundPointTarget,
+    isGrenade: action.isGrenade,
+    targetUnit,
+    targetPoint,
+    previousTargetUnit: prevUnit,
+    maxSpreadFromPreviousInches: action.automaticSpreadInches,
+    lockedSameTargetId: toggles.lockedSameTargetId ?? null,
+  });
+
+  // Strict Cover / Defended Obstacle AND-logic (Fix #1)
+  const cover: TargetCoverEvaluation25D = targetUnit
+    ? evaluateTargetCover25D({
+        observerProfile: attackerProfile,
+        observerState: attackerState,
+        targetProfile: targetUnit.profile,
+        targetState: targetUnit.state,
+        terrain: state.terrain,
+        statusFlags: ruleset.statusFlags,
+        allowDugIn: action.isRangedAttack,
+        contactToleranceInches:
+          ruleset.los?.coverContactToleranceInches ??
+          ruleset.los?.coverContactEpsilonInches ??
+          0.5,
+        minHeightInches: ruleset.los?.coverMinHeightInches ?? 0.5,
+        infiniteHeightTags: ruleset.los?.infiniteHeightTags,
+      })
+    : {
+        hasCover: false,
+        reason: null,
+        terrainId: null,
+        terrainLabel: null,
+      };
+
+  // Action Dice Modifier Breakdown
+  const actionModifiers: CombatModifierTerm[] = [];
+
+  if (action.rollKind === "2d6") {
+    const baseStat = action.isRangedAttack
+      ? attackerMetrics.rangedDice ?? 0
+      : attackerMetrics.meleeDice ?? 0;
+    if (baseStat !== 0) {
+      actionModifiers.push({
+        label: action.isRangedAttack ? "Ranged Stat" : "Melee Stat",
+        value: baseStat,
+      });
+    }
+
+    if (action.parsed.actionDiceMod !== 0) {
+      actionModifiers.push({
+        label: `Weapon (${action.shortLabel})`,
+        value: action.parsed.actionDiceMod,
+      });
+    }
+
+    // Ranged Modifiers
+    if (action.isRangedAttack) {
+      if (legality.isElevatedPosition) {
+        actionModifiers.push({ label: 'Elevated (+3.0"+)', value: 1 });
+      }
+
+      if (cover.hasCover) {
+        if (action.isOphidianRifle) {
+          actionModifiers.push({
+            label: "Ophidian Inversion (Cover)",
+            value: 1,
+          });
+        } else if (!action.parsed.hasIgnoreCover) {
+          actionModifiers.push({ label: "Cover", value: -1 });
+        }
+      }
+
+      if (legality.isLongRange) {
+        if (action.isOphidianRifle) {
+          actionModifiers.push({
+            label: "Ophidian Inversion (Long Range)",
+            value: 1,
+          });
+        } else if (
+          !action.parsed.hasShotgun &&
+          !action.parsed.hasIgnoreLongRange
+        ) {
+          actionModifiers.push({ label: "Long Range", value: -1 });
+        }
+      }
+
+      // Silenced Pistol `Silent`: +1 DICE if attacker is in contact with >=0.5" terrain between attacker and target
+      if (action.isSilencedPistol && targetUnit) {
+        const attackerHasInterposingCover = evaluateTargetCover25D({
+          observerProfile: targetUnit.profile,
+          observerState: targetUnit.state,
+          targetProfile: attackerProfile,
+          targetState: attackerState,
+          terrain: state.terrain,
+          statusFlags: ruleset.statusFlags,
+          allowDugIn: false,
+          contactToleranceInches:
+            ruleset.los?.coverContactToleranceInches ??
+            ruleset.los?.coverContactEpsilonInches ??
+            0.5,
+          minHeightInches: ruleset.los?.coverMinHeightInches ?? 0.5,
+          infiniteHeightTags: ruleset.los?.infiniteHeightTags,
+        });
+        if (attackerHasInterposingCover.hasCover) {
+          actionModifiers.push({ label: "Silent (Behind Cover)", value: 1 });
+        }
+      }
+    }
+
+    // Melee Modifiers (ONLY when `isMeleeAttack`, so PISTOL in Fight/Free Strike is exempt per Fix #6!)
+    if (action.isMeleeAttack) {
+      if (cover.hasCover) {
+        actionModifiers.push({ label: "Defended Obstacle", value: -1 });
+      }
+
+      if (
+        action.isOffHand &&
+        !action.parsed.hasIgnoreOffHand &&
+        !attackerKws.has("IGNORE OFF-HAND") &&
+        !attackerKws.has("IGNORES OFF-HAND WEAPON")
+      ) {
+        actionModifiers.push({ label: "Off-Hand Weapon", value: -1 });
+      }
+
+      if (
+        targetKws.has("FEAR") &&
+        !attackerKws.has("FEAR") &&
+        !attackerKws.has("NEGATE FEAR")
+      ) {
+        actionModifiers.push({ label: "FEAR", value: -1 });
+      }
+
+      const attackerChargedThisTurn =
+        state.activeActivation?.unitId === attackerId &&
+        state.activeActivation.movementSlot === "charge";
+      const targetHasBlock = Boolean(
+        targetUnit &&
+          (targetKws.has("BLOCK") ||
+            (targetUnit.profile.loadout?.equipment ?? []).some((e) => {
+              const catEq = catalog.equipment[e.id.toLowerCase()];
+              return (catEq?.keywords ?? []).some(
+                (k) => k.toUpperCase() === "BLOCK"
+              );
+            }))
+      );
+      if (attackerChargedThisTurn && targetHasBlock) {
+        actionModifiers.push({ label: "BLOCK (vs Charge)", value: -1 });
+      }
+    } else if (
+      action.isPistolInMelee &&
+      action.isOffHand &&
+      !action.parsed.hasIgnoreOffHand
+    ) {
+      actionModifiers.push({ label: "Off-Hand Weapon", value: -1 });
+    }
+
+    // Fix #4: Passive Court Combat Dice Modifiers
+    const attackerBaseId = resolveBaseArchetypeModelId(
+      catalog,
+      attackerProfile
+    );
+    const hasMuzzle = attackerTokens.ids.has("eq_restrainingmuzzle");
+
+    if (attackerBaseId === "md_yokefiend") {
+      if (action.isRangedAttack && hasMuzzle) {
+        actionModifiers.push({
+          label: "Brought to Heel (Muzzle)",
+          value: 1,
+        });
+      }
+      if (
+        action.isMeleeAttack &&
+        getFriendlyYokeFiendTotalSin(state, ruleset, attackerProfile.side) >= 3
+      ) {
+        actionModifiers.push({ label: "Glory Lost (3+ Yoke Sin)", value: 1 });
+      }
+      if (
+        !hasMuzzle &&
+        attackerFactionId ===
+          "fc_courtofthesevenheadedserpent_fv_thesilkbedofsloth" &&
+        targetUnit?.state.flags.includes("activated")
+      ) {
+        actionModifiers.push({
+          label: "Slothful (Target Activated)",
+          value: 1,
+        });
+      }
+      if (
+        !hasMuzzle &&
+        attackerFactionId ===
+          "fc_courtofthesevenheadedserpent_fv_thegoldenseatofgreed" &&
+        isWithinDistanceOfFriendly(
+          state,
+          ruleset,
+          attackerProfile,
+          attackerState,
+          3.0
+        )
+      ) {
+        actionModifiers.push({ label: 'Greedy (Friendly ≤3")', value: -1 });
+      }
+    }
+
+    if (
+      attackerBaseId === "md_hellknight" &&
+      attackerFactionId ===
+        "fc_courtofthesevenheadedserpent_fv_theblackklismosofenvy" &&
+      (attackerState.markers.sin ?? 0) >= 3
+    ) {
+      actionModifiers.push({ label: "Envious Fury (3+ Sin)", value: 1 });
+    }
+
+    if (targetTokens?.ids.has("eq_gloriouslight")) {
+      actionModifiers.push({
+        label: "Glorious Light (Target)",
+        value: -1,
+      });
+    }
+
+    // Attacker Down, Markers & Reactions
+    if (attackerState.flags.includes("down")) {
+      actionModifiers.push({ label: "Attacker Down", value: -1 });
+    }
+
+    const atkBloodSpent = Math.max(
+      0,
+      Math.min(
+        attackerState.markers.blood ?? 0,
+        Math.round(toggles.attackerBloodSpentByOpponent ?? 0)
+      )
+    );
+    if (atkBloodSpent > 0) {
+      actionModifiers.push({
+        label: `Blood Spent on Attacker (${atkBloodSpent})`,
+        value: -atkBloodSpent,
+      });
+    }
+
+    const atkBlessSpent = Math.max(
+      0,
+      Math.min(
+        attackerState.markers.blessing ?? 0,
+        Math.round(toggles.attackerBlessingSpent ?? 0)
+      )
+    );
+    if (atkBlessSpent > 0) {
+      actionModifiers.push({
+        label: `Attacker Blessing (${atkBlessSpent})`,
+        value: atkBlessSpent,
+      });
+    }
+
+    if (toggles.useBlackHeart) {
+      actionModifiers.push({ label: "Black Heart (1 Sin)", value: 1 });
+    }
+
+    if (toggles.manualActionDiceMod) {
+      actionModifiers.push({
+        label: "Manual Dice Mod",
+        value: Math.round(toggles.manualActionDiceMod),
+      });
+    }
+  }
+
+  const totalActionDiceMod = actionModifiers.reduce((s, t) => s + t.value, 0);
+
+  // Court v1.1 Sloth `Taedium Operandi` (Compendium p. 40):
+  // - Strictly Silk Bed of Sloth (`COURT_SIN_FACTION_IDS.sloth`) + friendly `DEMONIC` model
+  // - Adds 0 DICE to the Success Roll; converts a normal Success Roll into a RISKY Success Roll
+  //   and immediately places +2 Sin (ELITE) or +1 Sin (non-ELITE) at the Success Roll step (before Injury Rolls!)
+  // - Shares once-per-Activation lock (`taedium_operandi`) with ActivationBar; disabled out-of-activation & on roll-less/already-risky rolls.
+  const attackerIsSloth = attackerFactionId === COURT_SIN_FACTION_IDS.sloth;
+  const attackerIsDemonic = attackerKws.has("DEMONIC");
+  const taediumSinGain: 1 | 2 = attackerKws.has("ELITE") ? 2 : 1;
+  const activeActForAttacker =
+    state.activeActivation?.unitId === attackerId
+      ? state.activeActivation
+      : null;
+  const taediumArmedFromBar = Boolean(
+    activeActForAttacker?.taediumRiskyPending
+  );
+  const taediumAlreadyUsed = Boolean(
+    activeActForAttacker &&
+      (activeActForAttacker.appliedTriggers.includes("taedium_operandi") ||
+        activeActForAttacker.appliedTriggers.includes(
+          "sloth_taedium_operandi"
+        )) &&
+      !activeActForAttacker.taediumRiskyPending
+  );
+
+  const charmActive = Boolean(
+    action.rollKind === "2d6" &&
+      (toggles.useCharmOfAcedia ??
+        Boolean(activeActForAttacker?.charmOfAcediaPending))
+  );
+
+  const sideShaken = Boolean(state.sideState?.[attackerProfile.side]?.shaken);
+
+  const taediumEligible =
+    attackerIsSloth &&
+    attackerIsDemonic &&
+    action.actionMode !== "free_strike" &&
+    action.rollKind === "2d6" &&
+    !action.parsed.hasRisky &&
+    !sideShaken &&
+    !charmActive &&
+    Boolean(activeActForAttacker) &&
+    !taediumAlreadyUsed;
+
+  const taediumIsOn =
+    taediumEligible &&
+    Boolean(toggles.useTaediumRisky ?? taediumArmedFromBar);
+
+  const effectiveRollKind: "2d6" | "auto_success" | "no_roll" =
+    action.rollKind === "no_roll"
+      ? "no_roll"
+      : action.rollKind === "auto_success" || charmActive
+      ? "auto_success"
+      : "2d6";
+
+  const isRisky =
+    effectiveRollKind === "2d6" &&
+    (action.parsed.hasRisky || sideShaken || taediumIsOn);
+
+  const critThreshold = getSideCritThreshold(
+    state,
+    ruleset,
+    attackerProfile.side,
+    attackerProfile
+  );
+  const proudStandardActive = critThreshold < ruleset.dice.critTarget;
+
+  // Spell reaction availability (accounting for primary spell Sin cost first,
+  // plus +2/+1 Sin credited at the Success Roll step by Taedium BEFORE Injury Rolls!)
+  const baseSpellSinCost = action.sinCostFixed ?? 0;
+  const sinAvailAfterBase =
+    planDefaultSinDeductions(
+      state,
+      ruleset,
+      attackerProfile.side,
+      attackerId,
+      1
+    ).totalAvailable - baseSpellSinCost;
+
+  const hasBlackHeart =
+    attackerTokens.ids.has("up_goetic_greed_blackheart") ||
+    attackerTokens.names.has("black heart");
+  const blackHeartAvailable =
+    effectiveRollKind === "2d6" && hasBlackHeart && sinAvailAfterBase >= 1;
+  const effectiveBlackHeart = Boolean(
+    toggles.useBlackHeart && blackHeartAvailable
+  );
+
+  const maxSinPerUnit =
+    ruleset.markerTypes.find((m) => m.id === "sin")?.max ?? 6;
+  const curAttackerSin = Math.max(0, attackerState.markers.sin ?? 0);
+  const pendingTaediumSinCredit =
+    taediumIsOn && !taediumArmedFromBar
+      ? Math.max(
+          0,
+          Math.min(maxSinPerUnit, curAttackerSin + taediumSinGain) -
+            curAttackerSin
+        )
+      : 0;
+
+  const hasBloodMagic =
+    attackerTokens.ids.has("up_bloodmagic") ||
+    attackerTokens.names.has("blood magic");
+  const bloodMagicCastAllowed =
+    !activeActForAttacker ||
+    canCastDistinctSpell(
+      activeActForAttacker.spellsCastIds,
+      "up_bloodmagic",
+      unitHasShroudOfBalak(attackerProfile, catalog),
+      activeActForAttacker.refereeOverride
+    ).allowed;
+  const sinAvailBeforeInjury =
+    sinAvailAfterBase -
+    (effectiveBlackHeart ? 1 : 0) +
+    pendingTaediumSinCredit;
+  const bloodMagicAvailable =
+    action.actionMode !== "torture" &&
+    !action.isRainingBlood &&
+    !action.isDispassionateGaze &&
+    hasBloodMagic &&
+    bloodMagicCastAllowed &&
+    sinAvailBeforeInjury >= 1;
+
+  // Mortal Suffering: Base Court (`fc_courtofthesevenheadedserpent`, NO Deadly Sin variant) ONLY!
+  const isBaseCourtOnly = attackerFactionId === COURT_BASE_FACTION_ID;
+  const mortalSufferingRecipients: {
+    unitId: string;
+    code: string;
+    name: string;
+  }[] = [];
+  if (isBaseCourtOnly) {
+    for (const f of state.rosters[attackerProfile.side].profiles) {
+      const fs = state.units[f.id];
+      if (!fs || isUnitNonBlocking(fs, ruleset.statusFlags)) continue;
+      const fKws = resolveEffectiveUnitKeywords(
+        state,
+        catalog,
+        attackerFactionId,
+        f
+      );
+      if (fKws.has("DEMONIC")) {
+        mortalSufferingRecipients.push({
+          unitId: f.id,
+          code: f.code,
+          name: f.name,
+        });
+      }
+    }
+  }
+  const mortalSufferingAvailable =
+    isBaseCourtOnly &&
+    mortalSufferingRecipients.length > 0 &&
+    action.actionMode !== "torture";
+
+  // Direct-hit BLAST preview (showing exact splash & 1" friendly melee chain-splash!)
+  const blastPreview =
+    action.parsed.blastRadiusInches > 0 && (targetUnit || targetPoint)
+      ? resolveBlastAndScatterTargets({
+          board: state.board,
+          terrain: state.terrain,
+          statusFlags: ruleset.statusFlags,
+          losRules: ruleset.los,
+          impassableTag: ruleset.movement.impassableTag,
+          meleeRangeInches: ruleset.movement.meleeRangeInches,
+          attackerSide: attackerProfile.side,
+          attackerProfile,
+          attackerState,
+          allUnits,
+          blastRadiusInches: action.parsed.blastRadiusInches,
+          blastIgnoresLoS: action.isDemonicAuraGrenade,
+          hasScatter: action.parsed.hasScatter,
+          successTarget: ruleset.dice.successTarget,
+          actionOutcome: "SUCCESS",
+          actionKeptSum: ruleset.dice.successTarget,
+          primaryTargetUnit: targetUnit,
+          originalTargetPoint: targetPoint,
+        })
+      : null;
+
+  // Target Defense & Exact Closed-Form Odds
+  // If targeting a ground point with BLAST, preview odds against the primary enemy caught in the blast (if any)
+  let oddsTargetUnit = targetUnit;
+  let isPrimaryForOdds = Boolean(targetUnit);
+  if (!oddsTargetUnit && blastPreview) {
+    const firstEnemy = blastPreview.hits.find((h) => !h.isFriendlyToAttacker);
+    if (firstEnemy) {
+      const ep = findUnitProfile(state, firstEnemy.unitId);
+      const es = ep ? state.units[ep.id] : undefined;
+      if (ep && es) {
+        oddsTargetUnit = { profile: ep, state: es };
+        isPrimaryForOdds = firstEnemy.getsDirectOrScatterBaseHitBonus;
+      }
+    }
+  }
+
+  let targetDefense: TargetDefenseProfile | null = null;
+  let odds: CombinedAttackOddsResult | null = null;
+
+  if (oddsTargetUnit) {
+    targetDefense = buildTargetDefenseProfile({
+      state,
+      ruleset,
+      attackerProfile,
+      attackerFactionId,
+      attackerKws,
+      attackerTokens,
+      attackerDucatWeregild: attackerMetrics.costDucats,
+      action,
+      targetProfile: oddsTargetUnit.profile,
+      targetState: oddsTargetUnit.state,
+      isLongRange: legality.isLongRange,
+      isPrimaryDirectOrScatterBaseTarget: isPrimaryForOdds,
+      toggles: {
+        ...toggles,
+        useBloodMagic: Boolean(toggles.useBloodMagic && bloodMagicAvailable),
+      },
+    });
+
+    const curBlood = oddsTargetUnit.state.markers.blood ?? 0;
+    const curBless = oddsTargetUnit.state.markers.blessing ?? 0;
+    const useBb = Boolean(
+      toggles.useBloodbath && targetDefense.bloodbathAvailable
+    );
+    const remBlood = useBb
+      ? Math.max(0, curBlood - targetDefense.bloodbathCost)
+      : curBlood;
+    const extraBlood = Math.max(
+      0,
+      Math.min(remBlood, Math.round(toggles.extraBloodDiceSpent ?? 0))
+    );
+    const blessSpent = Math.max(
+      0,
+      Math.min(curBless, Math.round(toggles.targetBlessingSpent ?? 0))
+    );
+
+    const keepCount = getInjuryKeepCount({
+      isBloodbath: useBb,
+      isDeadly: action.parsed.hasDeadly,
+      isTortureInstrument: Boolean(action.isTortureInstrument),
+    });
+
+    const baseInjOdds: InjuryOddsInput = {
+      rulesetDice: ruleset.dice,
+      keepCount,
+      injuryDiceMod:
+        targetDefense.baseInjuryDiceMod + extraBlood - blessSpent,
+      netFlatMod: targetDefense.netInjuryOnNormal.netFlatMod,
+      isBloodbath: useBb,
+      forceMinorHit: Boolean(action.isTormentorChain),
+      forceTakenDown: action.actionMode === "torture",
+      forceBloodOnly: Boolean(
+        action.isRainingBlood || action.isDispassionateGaze
+      ),
+      soporificSmogMinorToDown: targetDefense.inSoporificSmog,
+      standfastDownToMinor: targetDefense.hasStandfast,
+      minorCountsAsNoEffect: Boolean(
+        action.isNaamahriteScourge && toggles.naamahriteOpponentIgnoreArmour
+      ),
+      isGolem: targetDefense.isGolem,
+      hasUnspentTough: targetDefense.hasUnspentTough,
+      oracleBeastCloakActive: Boolean(toggles.oracleBeastCloakPreview),
+    };
+
+    let bbComparisonSpec: InjuryOddsInput | null = null;
+    if (!useBb && targetDefense.bloodbathAvailable && !action.isTormentorChain && action.actionMode !== "torture" && action.rollKind !== "no_roll") {
+      const bbExtra = Math.max(
+        0,
+        curBlood - targetDefense.bloodbathCost
+      );
+      bbComparisonSpec = {
+        ...baseInjOdds,
+        keepCount: getInjuryKeepCount({
+          isBloodbath: true,
+          isDeadly: action.parsed.hasDeadly,
+          isTortureInstrument: Boolean(action.isTortureInstrument),
+        }),
+        injuryDiceMod:
+          targetDefense.baseInjuryDiceMod + bbExtra - blessSpent,
+        isBloodbath: true,
+      };
+    }
+
+    odds = computeCombinedAttackOdds({
+      action: {
+        rulesetDice: ruleset.dice,
+        diceMod: totalActionDiceMod,
+        critTargetOverride: critThreshold,
+        autoSuccess: effectiveRollKind !== "2d6",
+        canCrit: effectiveRollKind === "2d6",
+        hasFumble: action.parsed.hasFumble,
+        isRisky,
+        shootingIntoMelee: legality.shootingIntoMelee.applies,
+      },
+      injuryOnNormalHit: baseInjOdds,
+      critBonusInjuryDice: targetDefense.critBonusInjuryDice,
+      critNetFlatModOverride: targetDefense.netInjuryOnCrit.netFlatMod,
+      bloodbathInjuryOnNormalHit: bbComparisonSpec,
+    });
+  } else if (targetPoint) {
+    // Ground-point targeting with 0 models inside blast radius: still compute Action roll odds
+    odds = computeCombinedAttackOdds({
+      action: {
+        rulesetDice: ruleset.dice,
+        diceMod: totalActionDiceMod,
+        critTargetOverride: critThreshold,
+        autoSuccess: effectiveRollKind !== "2d6",
+        canCrit: effectiveRollKind === "2d6",
+        hasFumble: action.parsed.hasFumble,
+        isRisky,
+        shootingIntoMelee: false,
+      },
+      injuryOnNormalHit: {
+        rulesetDice: ruleset.dice,
+        keepCount: 2,
+        injuryDiceMod: 0,
+        netFlatMod: 0,
+        forceBloodOnly: true,
+      },
+      critBonusInjuryDice: 0,
+    });
+  }
+
+  return {
+    attackerProfile,
+    attackerState,
+    action,
+    targetUnit,
+    targetPoint,
+    legality,
+    cover,
+    critThreshold,
+    proudStandardActive,
+    actionModifiers,
+    totalActionDiceMod,
+    effectiveRollKind,
+    isRisky,
+    taediumEligible,
+    taediumSinGain,
+    taediumIsOn,
+    taediumArmedFromBar,
+    blackHeartAvailable,
+    bloodMagicAvailable,
+    mortalSufferingAvailable,
+    mortalSufferingRecipients,
+    blastPreview,
+    targetDefense,
+    odds,
+  };
+}
+
+/* ============================================================================
+ * Deterministic Combat Sub-Attack Executor (Produces Atomic State Commit Plan)
+ * ========================================================================== */
+
+export interface PerTargetInjuryDecision {
+  useBloodbath?: boolean;
+  extraBloodDiceSpent?: number;
+  targetBlessingSpent?: number;
+  serpentMoonSinSpent?: 0 | 2 | 4 | 6;
+  oracleBeastCloakUsed?: boolean;
+  mortalSufferingSinConverted?: number;
+  mortalSufferingRecipientId?: string;
+  perversionSinStripped?: number;
+  naamahriteOpponentIgnoreArmour?: boolean;
+  tormentorPullInches?: number;
+  manualInjuryDice?: readonly number[] | null;
+}
+
+export interface ExecuteCombatSubAttackInput {
+  state: MatchState;
+  ruleset: RulesetConstants;
+  attackerId: string;
+  action: UnitCombatActionOption;
+  targetUnitId?: string | null;
+  /** Additional targets for multi-target roll-less spells like Raining Blood (2-3 Sin). */
+  extraTargetUnitIds?: readonly string[];
+  targetPoint?: { x: number; y: number; z: number } | null;
+  toggles?: CombatAttackToggles;
+  scatterAngleDeg?: number;
+  perTargetDecisions?: Readonly<Record<string, PerTargetInjuryDecision>>;
+  sinDeductionsOverride?: readonly { unitId: string; amount: number }[];
+  manualRedirectDie?: number | null;
+  preferredRedirectFriendlyId?: string | null;
+  manualActionDice?: readonly number[] | null;
+  subAttackIndex?: number;
+  subAttackTotal?: number;
+  rng?: () => number;
+}
+
+export interface UnitCombatStateDelta {
+  unitId: string;
+  markerDeltas: Record<string, number>;
+  addFlags: string[];
+  removeFlags: string[];
+  setOracleCloakUsedTurn?: number;
+  movedTo?: { x: number; y: number; z: number };
+}
+
+export interface ExecutedCombatSubAttackPlan {
+  legal: boolean;
+  illegalReason: string | null;
+  actionRoll: ResolvedCombatActionRoll | null;
+  meleeRedirect: {
+    rolled: boolean;
+    die: number;
+    redirectedToUnitId: string | null;
+    redirectedToLabel: string | null;
+    autoFailed: boolean;
+  } | null;
+  blastOutcome: ResolvedBlastOutcome | null;
+  targetInjuries: Array<{
+    targetProfile: UnitProfile;
+    isFriendlySplash: boolean;
+    isMeleeChainSplash: boolean;
+    injury: ResolvedTargetInjury;
+    pulledTo?: { x: number; y: number; z: number; movedInches: number } | null;
+  }>;
+  unitDeltas: UnitCombatStateDelta[];
+  endsAttackerActivationReason: string | null;
+  marksReloadEndAfterSequence: boolean;
+  setsCharmOfAcediaPending: boolean;
+  consumesCharmOfAcedia: boolean;
+  consumesTaediumRisky: boolean;
+  subAttackIndex: number;
+  subAttackTotal: number;
+  nextSubAttackRecommended: boolean;
+  combatLogEntry: CombatLogEntry;
+  rollLogEntries: RollLogEntry[];
+}
+
+function getOrCreateDelta(
+  map: Map<string, UnitCombatStateDelta>,
+  unitId: string
+): UnitCombatStateDelta {
+  let d = map.get(unitId);
+  if (!d) {
+    d = {
+      unitId,
+      markerDeltas: {},
+      addFlags: [],
+      removeFlags: [],
+    };
+    map.set(unitId, d);
+  }
+  return d;
+}
+
+function addMarkerDelta(
+  d: UnitCombatStateDelta,
+  markerId: string,
+  delta: number
+): void {
+  if (delta === 0) return;
+  d.markerDeltas[markerId] = (d.markerDeltas[markerId] ?? 0) + delta;
+}
+
+function makeCombatId(prefix: string): string {
+  return `${prefix}_${Date.now().toString(36)}_${Math.random()
+    .toString(36)
+    .slice(2, 7)}`;
+}
+
+export function executeCombatSubAttack(
+  input: ExecuteCombatSubAttackInput
+): ExecutedCombatSubAttackPlan {
+  const { state, ruleset, attackerId, action } = input;
+  const toggles = input.toggles ?? {};
+  const rng = input.rng ?? Math.random;
+  const subIdx = input.subAttackIndex ?? 1;
+  const subTotal =
+    input.subAttackTotal ??
+    (action.canExcruciate && toggles.useExcruciate
+      ? 2
+      : action.subAttackCount);
+
+  const deltaMap = new Map<string, UnitCombatStateDelta>();
+  const rollLogEntries: RollLogEntry[] = [];
+
+  // Self-buff spell: Charm of Acedia (no target required)
+  if (action.isCharmOfAcedia) {
+    const attackerProfile = findUnitProfile(state, attackerId)!;
+    const sinDeductions =
+      input.sinDeductionsOverride ??
+      planDefaultSinDeductions(
+        state,
+        ruleset,
+        attackerProfile.side,
+        attackerId,
+        action.sinCostFixed ?? 1
+      ).deductions;
+    for (const sd of sinDeductions) {
+      addMarkerDelta(getOrCreateDelta(deltaMap, sd.unitId), "sin", -sd.amount);
+    }
+
+    const logEntry: CombatLogEntry = {
+      id: makeCombatId("cbt"),
+      timestamp: Date.now(),
+      turn: state.turn,
+      kind: "spell",
+      attackerId,
+      attackerLabel: `[${attackerProfile.code}] ${attackerProfile.name}`,
+      weaponOrSpellLabel: action.shortLabel,
+      targetLabel: "Self",
+      actionOutcome: "NO_ROLL",
+      targets: [],
+    };
+
+    return {
+      legal: true,
+      illegalReason: null,
+      actionRoll: null,
+      meleeRedirect: null,
+      blastOutcome: null,
+      targetInjuries: [],
+      unitDeltas: [...deltaMap.values()],
+      endsAttackerActivationReason: null,
+      marksReloadEndAfterSequence: false,
+      setsCharmOfAcediaPending: true,
+      consumesCharmOfAcedia: false,
+      consumesTaediumRisky: false,
+      subAttackIndex: 1,
+      subAttackTotal: 1,
+      nextSubAttackRecommended: false,
+      combatLogEntry: logEntry,
+      rollLogEntries: [],
+    };
+  }
+
+  const preview = buildCombatPreviewContext({
+    state,
+    ruleset,
+    attackerId,
+    action,
+    targetUnitId: input.targetUnitId,
+    targetPoint: input.targetPoint,
+    toggles,
+  });
+
+  if (!preview || !preview.legality.legal) {
+    const fallbackAtk = findUnitProfile(state, attackerId);
+    const reason = preview?.legality.reason ?? "Invalid attack configuration.";
+    return {
+      legal: false,
+      illegalReason: reason,
+      actionRoll: null,
+      meleeRedirect: null,
+      blastOutcome: null,
+      targetInjuries: [],
+      unitDeltas: [],
+      endsAttackerActivationReason: null,
+      marksReloadEndAfterSequence: false,
+      setsCharmOfAcediaPending: false,
+      consumesCharmOfAcedia: false,
+      consumesTaediumRisky: false,
+      subAttackIndex: subIdx,
+      subAttackTotal: subTotal,
+      nextSubAttackRecommended: false,
+      combatLogEntry: {
+        id: makeCombatId("cbt"),
+        timestamp: Date.now(),
+        turn: state.turn,
+        kind: action.actionMode,
+        attackerId,
+        attackerLabel: fallbackAtk
+          ? `[${fallbackAtk.code}] ${fallbackAtk.name}`
+          : attackerId,
+        weaponOrSpellLabel: action.shortLabel,
+        targetLabel: "Illegal Target",
+        targets: [],
+      },
+      rollLogEntries: [],
+    };
+  }
+
+  const { attackerProfile, attackerState } = preview;
+  const attackerFactionId = resolveUnitEffectiveFactionId(
+    state,
+    ruleset.catalog,
+    attackerProfile
+  );
+  const attackerMetrics = computeUnitWeregildAndStats({
+    state,
+    ruleset,
+    factionId: attackerFactionId,
+    profile: attackerProfile,
+  });
+  const attackerKws = new Set(attackerMetrics.keywords);
+  const attackerTokens = collectUnitTraitTokens(
+    attackerProfile,
+    ruleset.catalog,
+    attackerFactionId ?? undefined
+  );
+
+  // 1. Deduct attacker pre-roll markers & Sin costs (only deduct spell base Sin on subAttackIndex === 1)
+  const atkBlessSpent = Math.max(
+    0,
+    Math.min(
+      attackerState.markers.blessing ?? 0,
+      Math.round(toggles.attackerBlessingSpent ?? 0)
+    )
+  );
+  if (atkBlessSpent > 0) {
+    addMarkerDelta(
+      getOrCreateDelta(deltaMap, attackerId),
+      "blessing",
+      -atkBlessSpent
+    );
+  }
+  const atkBloodSpent = Math.max(
+    0,
+    Math.min(
+      attackerState.markers.blood ?? 0,
+      Math.round(toggles.attackerBloodSpentByOpponent ?? 0)
+    )
+  );
+  if (atkBloodSpent > 0) {
+    addMarkerDelta(
+      getOrCreateDelta(deltaMap, attackerId),
+      "blood",
+      -atkBloodSpent
+    );
+  }
+
+  let preRollSinCostToPay = subIdx === 1 ? action.sinCostFixed ?? 0 : 0;
+  if (
+    toggles.useBlackHeart &&
+    preview.blackHeartAvailable &&
+    preview.effectiveRollKind === "2d6"
+  ) {
+    preRollSinCostToPay += 1;
+  }
+  if (preRollSinCostToPay > 0) {
+    const sinDeductions =
+      input.sinDeductionsOverride ??
+      planDefaultSinDeductions(
+        state,
+        ruleset,
+        attackerProfile.side,
+        attackerId,
+        preRollSinCostToPay
+      ).deductions;
+    for (const sd of sinDeductions) {
+      addMarkerDelta(getOrCreateDelta(deltaMap, sd.unitId), "sin", -sd.amount);
+    }
+  }
+
+  // 2. Shooting into Melee Pre-Roll (1D6: 1-3 redirects to friendly within 1" in LoS/range, or auto-fails)
+  let effectiveTargetUnit = preview.targetUnit;
+  let effectiveActionDiceMod = preview.totalActionDiceMod;
+  let meleeRedirect: ExecutedCombatSubAttackPlan["meleeRedirect"] = null;
+
+  if (preview.legality.shootingIntoMelee.applies) {
+    const pre = resolveShootingIntoMeleePreRoll({
+      shootingIntoMelee: preview.legality.shootingIntoMelee,
+      manualDie: input.manualRedirectDie,
+      preferredRedirectFriendlyId: input.preferredRedirectFriendlyId,
+      rng,
+    });
+
+    if (pre.autoFailed) {
+      meleeRedirect = {
+        rolled: true,
+        die: pre.die,
+        redirectedToUnitId: null,
+        redirectedToLabel: null,
+        autoFailed: true,
+      };
+
+      const marksReload =
+        action.parsed.hasReload ||
+        Boolean(action.canExcruciate && toggles.useExcruciate);
+
+      const targetLabel = preview.targetUnit
+        ? `[${preview.targetUnit.profile.code}] ${preview.targetUnit.profile.name}`
+        : "Target";
+
+      return {
+        legal: true,
+        illegalReason: null,
+        actionRoll: null,
+        meleeRedirect,
+        blastOutcome: null,
+        targetInjuries: [],
+        unitDeltas: [...deltaMap.values()],
+        endsAttackerActivationReason: null,
+        marksReloadEndAfterSequence: marksReload && subIdx >= subTotal,
+        setsCharmOfAcediaPending: false,
+        consumesCharmOfAcedia: false,
+        consumesTaediumRisky: false,
+        subAttackIndex: subIdx,
+        subAttackTotal: subTotal,
+        nextSubAttackRecommended: subIdx < subTotal,
+        combatLogEntry: {
+          id: makeCombatId("cbt"),
+          timestamp: Date.now(),
+          turn: state.turn,
+          kind: action.actionMode,
+          attackerId,
+          attackerLabel: `[${attackerProfile.code}] ${attackerProfile.name}`,
+          weaponOrSpellLabel: action.shortLabel,
+          targetLabel,
+          rangeInches: Number(preview.legality.gap3D.toFixed(2)),
+          subAttackIndex: subTotal > 1 ? subIdx : undefined,
+          subAttackTotal: subTotal > 1 ? subTotal : undefined,
+          meleeRedirectRoll: {
+            die: pre.die,
+            redirectedToUnitId: null,
+            redirectedToLabel: null,
+            autoFailed: true,
+          },
+          actionOutcome: "FAIL",
+          targets: [],
+        },
+        rollLogEntries,
+      };
+    }
+
+    if (pre.redirectedToUnitId) {
+      const redProf = findUnitProfile(state, pre.redirectedToUnitId);
+      const redState = redProf ? state.units[redProf.id] : undefined;
+      if (redProf && redState) {
+        effectiveTargetUnit = { profile: redProf, state: redState };
+        meleeRedirect = {
+          rolled: true,
+          die: pre.die,
+          redirectedToUnitId: redProf.id,
+          redirectedToLabel: `[${redProf.code}] ${redProf.name}`,
+          autoFailed: false,
+        };
+        // Re-evaluate Action Dice modifier against the redirected friendly model (Cover/Long Range/Elevation)
+        const redLos = computeLoS25D({
+          observerProfile: attackerProfile,
+          observerState: attackerState,
+          targetProfile: redProf,
+          targetState: redState,
+          terrain: state.terrain,
+          statusFlags: ruleset.statusFlags,
+          infiniteHeightTags: ruleset.los?.infiniteHeightTags,
+        });
+        const redCover = evaluateTargetCover25D({
+          observerProfile: attackerProfile,
+          observerState: attackerState,
+          targetProfile: redProf,
+          targetState: redState,
+          terrain: state.terrain,
+          statusFlags: ruleset.statusFlags,
+          los: redLos,
+          allowDugIn: true,
+          contactToleranceInches:
+            ruleset.los?.coverContactToleranceInches ??
+            ruleset.los?.coverContactEpsilonInches ??
+            0.5,
+          minHeightInches: ruleset.los?.coverMinHeightInches ?? 0.5,
+          infiniteHeightTags: ruleset.los?.infiniteHeightTags,
+        });
+        const redLong =
+          typeof action.rangeInches === "number" &&
+          redLos.gap3D > action.rangeInches * 0.5 + 1e-4;
+        const redElev =
+          attackerState.z - redState.z >=
+          (ruleset.los?.elevatedAdvantageInches ?? 3.0) - 1e-4;
+
+        // Adjust cover/range/elev differences relative to original preview
+        let diff = 0;
+        if (redElev !== preview.legality.isElevatedPosition) {
+          diff += redElev ? 1 : -1;
+        }
+        if (redCover.hasCover !== preview.cover.hasCover) {
+          if (action.isOphidianRifle) diff += redCover.hasCover ? 1 : -1;
+          else if (!action.parsed.hasIgnoreCover)
+            diff += redCover.hasCover ? -1 : 1;
+        }
+        if (redLong !== preview.legality.isLongRange) {
+          if (action.isOphidianRifle) diff += redLong ? 1 : -1;
+          else if (
+            !action.parsed.hasShotgun &&
+            !action.parsed.hasIgnoreLongRange
+          ) {
+            diff += redLong ? -1 : 1;
+          }
+        }
+        effectiveActionDiceMod += diff;
+      }
+    } else {
+      meleeRedirect = {
+        rolled: true,
+        die: pre.die,
+        redirectedToUnitId: null,
+        redirectedToLabel: null,
+        autoFailed: false,
+      };
+    }
+  }
+
+  // 3. Resolve Action / Success Roll (and credit Sloth `Taedium Operandi` +2/+1 Sin right here BEFORE Injury Rolls!)
+  const consumesCharm = Boolean(
+    action.rollKind === "2d6" &&
+      (toggles.useCharmOfAcedia ??
+        (state.activeActivation?.unitId === attackerId &&
+          state.activeActivation.charmOfAcediaPending))
+  );
+  const consumesTaedium = Boolean(!consumesCharm && preview.taediumIsOn);
+  if (consumesTaedium && !preview.taediumArmedFromBar) {
+    const maxSin = ruleset.markerTypes.find((m) => m.id === "sin")?.max ?? 6;
+    const curSinAfterPreRoll = Math.max(
+      0,
+      (attackerState.markers.sin ?? 0) +
+        (deltaMap.get(attackerId)?.markerDeltas.sin ?? 0)
+    );
+    const taediumCredit = Math.max(
+      0,
+      Math.min(maxSin, curSinAfterPreRoll + preview.taediumSinGain) -
+        curSinAfterPreRoll
+    );
+    if (taediumCredit > 0) {
+      addMarkerDelta(
+        getOrCreateDelta(deltaMap, attackerId),
+        "sin",
+        taediumCredit
+      );
+    }
+  }
+
+  const actionRoll = resolveCombatActionRoll({
+    rulesetDice: ruleset.dice,
+    rollKind: preview.effectiveRollKind,
+    diceMod: effectiveActionDiceMod,
+    critTargetOverride: preview.critThreshold,
+    canCrit: preview.effectiveRollKind === "2d6",
+    hasFumble: action.parsed.hasFumble,
+    isRisky: preview.isRisky,
+    manualActionDice: input.manualActionDice,
+    rng,
+  });
+
+  if (actionRoll.allDice.length > 0) {
+    rollLogEntries.push({
+      id: makeCombatId("roll"),
+      timestamp: Date.now(),
+      turn: state.turn,
+      mode: "action",
+      actorLabel: `[${attackerProfile.code}] ${action.shortLabel}`,
+      diceMod: effectiveActionDiceMod,
+      armourMod: 0,
+      flatMod: 0,
+      allDice: actionRoll.allDice,
+      keptSum: actionRoll.keptSum,
+      total: actionRoll.keptSum,
+      outcome:
+        actionRoll.outcome === "CRITICAL"
+          ? "CRITICAL"
+          : actionRoll.outcome === "SUCCESS"
+          ? "SUCCESS"
+          : "FAIL",
+      outcomeLabel:
+        actionRoll.outcome === "FUMBLE" ? "Fumble!" : actionRoll.outcome,
+    });
+  }
+
+  // Weapon self-triggers on hit:
+  // - Anti-Tank Hammer (`Dangerous`): +1 Blood on attacker on Success/Crit
+  // - Iron Maiden Flail (`Crushed Inside`): +1 Sin on attacker on Success/Crit
+  // - Torture ACTION: +1 Sin on attacker on Success/Crit
+  if (actionRoll.isHit) {
+    if (action.isAntiTankHammer) {
+      addMarkerDelta(getOrCreateDelta(deltaMap, attackerId), "blood", 1);
+    }
+    if (action.isIronMaidenFlail && toggles.ironMaidenCrushedInside) {
+      addMarkerDelta(getOrCreateDelta(deltaMap, attackerId), "sin", 1);
+    }
+    if (action.actionMode === "torture") {
+      addMarkerDelta(getOrCreateDelta(deltaMap, attackerId), "sin", 1);
+    }
+  }
+
+  // 4. Determine Hit Targets (Single / Multi-Target Spell / FUMBLE Self-Hit / BLAST + SCATTER)
+  interface ResolvedHitSlot {
+    profile: UnitProfile;
+    state: UnitState;
+    isPrimaryCritEligible: boolean;
+    getsDirectOrScatterBaseBonus: boolean;
+    isFriendlySplash: boolean;
+    isMeleeChainSplash: boolean;
+  }
+
+  const hitSlots: ResolvedHitSlot[] = [];
+  let blastOutcome: ResolvedBlastOutcome | null = null;
+  const allUnits = listAllBoardUnits(state);
+
+  if (action.parsed.blastRadiusInches > 0) {
+    // Fix #7 & Fix #8: BLAST + SCATTER + FUMBLE Self-Blast + 1" Melee Friendly Chain-Splash + Deduplication
+    blastOutcome = resolveBlastAndScatterTargets({
+      board: state.board,
+      terrain: state.terrain,
+      statusFlags: ruleset.statusFlags,
+      losRules: ruleset.los,
+      impassableTag: ruleset.movement.impassableTag,
+      meleeRangeInches: ruleset.movement.meleeRangeInches,
+      attackerSide: attackerProfile.side,
+      attackerProfile,
+      attackerState,
+      allUnits,
+      blastRadiusInches: action.parsed.blastRadiusInches,
+      blastIgnoresLoS: action.isDemonicAuraGrenade,
+      hasScatter: action.parsed.hasScatter,
+      scatterAngleDeg: input.scatterAngleDeg ?? 0,
+      successTarget: ruleset.dice.successTarget,
+      actionOutcome: actionRoll.outcome,
+      actionKeptSum: actionRoll.keptSum,
+      primaryTargetUnit: effectiveTargetUnit,
+      originalTargetPoint: preview.targetPoint,
+    });
+
+    for (const h of blastOutcome.hits) {
+      const hp = findUnitProfile(state, h.unitId);
+      const hs = hp ? state.units[hp.id] : undefined;
+      if (!hp || !hs) continue;
+      hitSlots.push({
+        profile: hp,
+        state: hs,
+        isPrimaryCritEligible: h.isPrimaryTarget && actionRoll.isCrit,
+        getsDirectOrScatterBaseBonus: h.getsDirectOrScatterBaseHitBonus,
+        isFriendlySplash: h.isFriendlyToAttacker,
+        isMeleeChainSplash: h.isMeleeChainSplash,
+      });
+    }
+  } else if (actionRoll.isFumbleSelfHit) {
+    // Non-BLAST FUMBLE hits the attacking model itself as a Normal Success
+    hitSlots.push({
+      profile: attackerProfile,
+      state: attackerState,
+      isPrimaryCritEligible: false,
+      getsDirectOrScatterBaseBonus: true,
+      isFriendlySplash: true,
+      isMeleeChainSplash: false,
+    });
+  } else if (actionRoll.isHit && effectiveTargetUnit) {
+    hitSlots.push({
+      profile: effectiveTargetUnit.profile,
+      state: effectiveTargetUnit.state,
+      isPrimaryCritEligible: actionRoll.isCrit,
+      getsDirectOrScatterBaseBonus: true,
+      isFriendlySplash:
+        effectiveTargetUnit.profile.side === attackerProfile.side,
+      isMeleeChainSplash: false,
+    });
+
+    // Multi-target Raining Blood (2-3 Sin)
+    if (action.isRainingBlood && (input.extraTargetUnitIds?.length ?? 0) > 0) {
+      const seen = new Set<string>([effectiveTargetUnit.profile.id]);
+      for (const extraId of input.extraTargetUnitIds!) {
+        if (hitSlots.length >= action.maxTargetsCount) break;
+        if (seen.has(extraId)) continue;
+        const ep = findUnitProfile(state, extraId);
+        const es = ep ? state.units[ep.id] : undefined;
+        if (!ep || !es || ep.side === attackerProfile.side) continue;
+        if (isUnitNonBlocking(es, ruleset.statusFlags)) continue;
+        const los = computeLoS25D({
+          observerProfile: attackerProfile,
+          observerState: attackerState,
+          targetProfile: ep,
+          targetState: es,
+          terrain: state.terrain,
+          statusFlags: ruleset.statusFlags,
+          infiniteHeightTags: ruleset.los?.infiniteHeightTags,
+        });
+        if (los.gap3D <= 18 + 1e-4) {
+          seen.add(extraId);
+          hitSlots.push({
+            profile: ep,
+            state: es,
+            isPrimaryCritEligible: false,
+            getsDirectOrScatterBaseBonus: true,
+            isFriendlySplash: false,
+            isMeleeChainSplash: false,
+          });
+        }
+      }
+    }
+  }
+
+  // 5. Resolve Injury & Riders for Each Hit Target (deducting `Blood Magic` 1 Sin right before Injury Rolls!)
+  const effectiveBloodMagicActive = Boolean(
+    toggles.useBloodMagic &&
+      preview.bloodMagicAvailable &&
+      hitSlots.length > 0
+  );
+  let bloodMagicCastSpent = false;
+  if (effectiveBloodMagicActive && subIdx === 1 && !input.sinDeductionsOverride) {
+    const stateAfterRoll = buildStateWithPendingSinDeltas(
+      state,
+      ruleset,
+      deltaMap
+    );
+    const bmPlan = planDefaultSinDeductions(
+      stateAfterRoll,
+      ruleset,
+      attackerProfile.side,
+      attackerId,
+      1
+    );
+    if (bmPlan.canAfford) {
+      for (const sd of bmPlan.deductions) {
+        addMarkerDelta(getOrCreateDelta(deltaMap, sd.unitId), "sin", -sd.amount);
+      }
+      bloodMagicCastSpent = true;
+    }
+  }
+
+  const targetInjuries: ExecutedCombatSubAttackPlan["targetInjuries"] = [];
+  const logTargets: CombatLogTargetSummary[] = [];
+
+  for (const slot of hitSlots) {
+    const tDecision = input.perTargetDecisions?.[slot.profile.id] ?? {
+      useBloodbath:
+        slot.profile.id === effectiveTargetUnit?.profile.id
+          ? toggles.useBloodbath
+          : false,
+      extraBloodDiceSpent:
+        slot.profile.id === effectiveTargetUnit?.profile.id
+          ? toggles.extraBloodDiceSpent
+          : 0,
+      targetBlessingSpent:
+        slot.profile.id === effectiveTargetUnit?.profile.id
+          ? toggles.targetBlessingSpent
+          : 0,
+      serpentMoonSinSpent:
+        slot.profile.id === effectiveTargetUnit?.profile.id
+          ? toggles.serpentMoonSinSpent
+          : 0,
+      oracleBeastCloakUsed: false,
+      naamahriteOpponentIgnoreArmour: toggles.naamahriteOpponentIgnoreArmour,
+    };
+
+    const def = buildTargetDefenseProfile({
+      state,
+      ruleset,
+      attackerProfile,
+      attackerFactionId,
+      attackerKws,
+      attackerTokens,
+      attackerDucatWeregild: attackerMetrics.costDucats,
+      action,
+      targetProfile: slot.profile,
+      targetState: slot.state,
+      isLongRange: preview.legality.isLongRange,
+      isPrimaryDirectOrScatterBaseTarget: slot.getsDirectOrScatterBaseBonus,
+      toggles: {
+        ...toggles,
+        useBloodMagic:
+          effectiveBloodMagicActive &&
+          (subIdx > 1 || bloodMagicCastSpent || Boolean(input.sinDeductionsOverride)),
+        useBloodbath: tDecision.useBloodbath,
+        extraBloodDiceSpent: tDecision.extraBloodDiceSpent,
+        targetBlessingSpent: tDecision.targetBlessingSpent,
+        serpentMoonSinSpent: tDecision.serpentMoonSinSpent,
+        naamahriteOpponentIgnoreArmour:
+          tDecision.naamahriteOpponentIgnoreArmour,
+      },
+    });
+
+    // Lust Naamahrite Scourge: if opponent declined IGNORE ARMOUR, +1 Sin on attacker
+    if (
+      action.isNaamahriteScourge &&
+      !tDecision.naamahriteOpponentIgnoreArmour
+    ) {
+      addMarkerDelta(getOrCreateDelta(deltaMap, attackerId), "sin", 1);
+    }
+
+    // Deduct Serpent Moon Sin if defender Sorcerer cast it
+    const serpentSin = Math.min(
+      def.serpentMoonMaxSin,
+      tDecision.serpentMoonSinSpent ?? 0
+    );
+    if (serpentSin > 0) {
+      const sPlan = planDefaultSinDeductions(
+        state,
+        ruleset,
+        slot.profile.side,
+        slot.profile.id,
+        serpentSin
+      );
+      if (sPlan.canAfford) {
+        for (const sd of sPlan.deductions) {
+          addMarkerDelta(
+            getOrCreateDelta(deltaMap, sd.unitId),
+            "sin",
+            -sd.amount
+          );
+        }
+      }
+    }
+
+    // Deduct Oracle Beast Cloak (3 Sin, once/Turn) if used
+    const useOracle = Boolean(
+      tDecision.oracleBeastCloakUsed && def.oracleBeastCloakAvailable
+    );
+    if (useOracle) {
+      const oPlan = planDefaultSinDeductions(
+        state,
+        ruleset,
+        slot.profile.side,
+        slot.profile.id,
+        3
+      );
+      if (oPlan.canAfford) {
+        for (const sd of oPlan.deductions) {
+          addMarkerDelta(
+            getOrCreateDelta(deltaMap, sd.unitId),
+            "sin",
+            -sd.amount
+          );
+        }
+        getOrCreateDelta(deltaMap, slot.profile.id).setOracleCloakUsedTurn =
+          state.turn;
+      }
+    }
+
+    const critBonus = slot.isPrimaryCritEligible
+      ? action.parsed.hasCritical
+        ? 2
+        : 1
+      : 0;
+    const netFlat = slot.isPrimaryCritEligible
+      ? def.netInjuryOnCrit.netFlatMod
+      : def.netInjuryOnNormal.netFlatMod;
+
+    const directBloodCount = action.isRainingBlood
+      ? 1
+      : action.isDispassionateGaze
+      ? slot.state.flags.includes("activated")
+        ? 2
+        : 1
+      : null;
+
+    // Mortal Suffering applies only against opposing models in Base Court warbands
+    const allowMortal =
+      preview.mortalSufferingAvailable &&
+      slot.profile.side !== attackerProfile.side;
+
+    const injury = resolveTargetInjury({
+      rulesetDice: ruleset.dice,
+      targetCurrentBlood: slot.state.markers.blood ?? 0,
+      targetCurrentBlessing: slot.state.markers.blessing ?? 0,
+      targetIsAlreadyDown: slot.state.flags.includes("down"),
+      targetIsActiveInActivation:
+        state.activeActivation?.unitId === slot.profile.id,
+      useBloodbath: Boolean(tDecision.useBloodbath),
+      extraBloodDiceSpent: tDecision.extraBloodDiceSpent ?? 0,
+      targetBlessingSpent: tDecision.targetBlessingSpent ?? 0,
+      baseInjuryDiceMod: def.baseInjuryDiceMod + critBonus,
+      netFlatMod: netFlat,
+      isDeadly: action.parsed.hasDeadly,
+      isTortureInstrument: Boolean(action.isTortureInstrument),
+      doubleRollBloodMarkers: Boolean(
+        action.isTortureInstrument || action.isDemonicAuraGrenade
+      ),
+      forceMinorHitNoRoll: Boolean(action.isTormentorChain),
+      forceTakenDownNoRoll: action.actionMode === "torture",
+      directBloodPlacementNoRoll: directBloodCount,
+      hasFire: action.parsed.hasFire,
+      hasGas: action.parsed.hasGas,
+      hasShrapnel: action.parsed.hasShrapnel,
+      targetNegatesFire: def.negatesFire,
+      targetNegatesGas: def.negatesGas,
+      targetNegatesShrapnel: def.negatesShrapnel,
+      targetIsGolem: def.isGolem,
+      targetHasUnspentTough: def.hasUnspentTough,
+      targetHasStandfast: def.hasStandfast,
+      targetInSoporificSmog: def.inSoporificSmog,
+      naamahriteMinorAsNoEffect: Boolean(
+        action.isNaamahriteScourge && tDecision.naamahriteOpponentIgnoreArmour
+      ),
+      oracleBeastCloakUsed: useOracle,
+      mortalSufferingSinConverted: allowMortal
+        ? tDecision.mortalSufferingSinConverted ?? 0
+        : 0,
+      perversionSinStripped: def.perversionAvailable
+        ? tDecision.perversionSinStripped ?? 0
+        : 0,
+      targetCurrentSin: slot.state.markers.sin ?? 0,
+      manualInjuryDice: tDecision.manualInjuryDice,
+      rng,
+    });
+
+    if (injury.allDice.length > 0) {
+      rollLogEntries.push({
+        id: makeCombatId("roll"),
+        timestamp: Date.now(),
+        turn: state.turn,
+        mode: injury.keepCount >= 3 ? "bloodbath" : "injury",
+        actorLabel: `[${slot.profile.code}] Injury vs ${action.shortLabel}`,
+        diceMod: injury.totalInjuryDiceMod,
+        armourMod: Math.min(0, netFlat),
+        flatMod: Math.max(0, netFlat),
+        allDice: injury.allDice,
+        keptSum: injury.keptSum,
+        total: injury.total,
+        outcome:
+          injury.finalOutcome === "TAKEN_DOWN"
+            ? "DOWN"
+            : injury.finalOutcome === "BLOOD_ONLY"
+            ? "MINOR_HIT"
+            : injury.finalOutcome,
+        outcomeLabel: injury.outcomeLabel,
+      });
+    }
+
+    // Apply target marker & flag deltas
+    const tDelta = getOrCreateDelta(deltaMap, slot.profile.id);
+    if (injury.bloodSpentFromTarget > 0) {
+      addMarkerDelta(tDelta, "blood", -injury.bloodSpentFromTarget);
+    }
+    if (injury.blessingSpentFromTarget > 0) {
+      addMarkerDelta(tDelta, "blessing", -injury.blessingSpentFromTarget);
+    }
+    if (injury.finalBloodPlacedOnTarget > 0) {
+      addMarkerDelta(tDelta, "blood", injury.finalBloodPlacedOnTarget);
+    }
+    if (injury.perversionSinStripped > 0) {
+      addMarkerDelta(tDelta, "sin", -injury.perversionSinStripped);
+    }
+    if (injury.appliesDownFlag) {
+      tDelta.addFlags.push("down");
+      tDelta.removeFlags.push("dug_in");
+    }
+    if (injury.appliesOoaFlag) {
+      tDelta.addFlags.push("ooa");
+      tDelta.removeFlags.push("dug_in");
+    }
+    if (injury.spendsToughFlag) {
+      tDelta.addFlags.push("tough_spent");
+    }
+
+    // Apply Mortal Suffering +Sin to chosen friendly DEMONIC recipient (defaults to attacker if DEMONIC, else first eligible)
+    if (injury.mortalSufferingSinGained > 0 && preview.mortalSufferingRecipients.length > 0) {
+      const recId =
+        tDecision.mortalSufferingRecipientId &&
+        preview.mortalSufferingRecipients.some(
+          (r) => r.unitId === tDecision.mortalSufferingRecipientId
+        )
+          ? tDecision.mortalSufferingRecipientId
+          : preview.mortalSufferingRecipients.find((r) => r.unitId === attackerId)
+              ?.unitId ?? preview.mortalSufferingRecipients[0].unitId;
+      addMarkerDelta(
+        getOrCreateDelta(deltaMap, recId),
+        "sin",
+        injury.mortalSufferingSinGained
+      );
+    }
+
+    // Tormentor Chain `Dragged Forwards` <= 12" straight-line pull on <= 40mm base
+    let pulledTo: {
+      x: number;
+      y: number;
+      z: number;
+      movedInches: number;
+    } | null = null;
+    const pullReq = tDecision.tormentorPullInches ?? 0;
+    if (
+      action.isTormentorChain &&
+      pullReq > 0 &&
+      !injury.appliesOoaFlag &&
+      !def.cannotBeForcedMoved &&
+      isBaseEligibleForMaxDiameterMm(slot.profile, 40)
+    ) {
+      pulledTo = computeStraightLinePullDestination({
+        board: state.board,
+        terrain: state.terrain,
+        statusFlags: ruleset.statusFlags,
+        losRules: ruleset.los,
+        attackerProfile,
+        attackerState,
+        targetProfile: slot.profile,
+        targetState: slot.state,
+        allUnits,
+        pullDistanceInches: Math.min(12, pullReq),
+      });
+      if (pulledTo.movedInches > 1e-3) {
+        tDelta.movedTo = {
+          x: pulledTo.x,
+          y: pulledTo.y,
+          z: pulledTo.z,
+        };
+        tDelta.removeFlags.push("dug_in");
+        injury.notes.push(
+          `Dragged Forwards: pulled ${pulledTo.movedInches.toFixed(1)}" toward attacker`
+        );
+      }
+    }
+
+    targetInjuries.push({
+      targetProfile: slot.profile,
+      isFriendlySplash: slot.isFriendlySplash,
+      isMeleeChainSplash: slot.isMeleeChainSplash,
+      injury,
+      pulledTo,
+    });
+
+    logTargets.push({
+      unitId: slot.profile.id,
+      code: slot.profile.code,
+      name: slot.profile.name,
+      isFriendlySplash: slot.isFriendlySplash || undefined,
+      isMeleeChainSplash: slot.isMeleeChainSplash || undefined,
+      injuryPoolDesc: injury.poolSummary,
+      injuryDice: injury.allDice.length > 0 ? injury.allDice : undefined,
+      injuryFlatMod: injury.netFlatMod,
+      injuryTotal: injury.allDice.length > 0 ? injury.total : undefined,
+      outcome: injury.finalOutcome,
+      outcomeLabel: injury.outcomeLabel,
+      bloodPlaced: injury.finalBloodPlacedOnTarget,
+      bloodSpent: injury.bloodSpentFromTarget || undefined,
+      blessingSpent: injury.blessingSpentFromTarget || undefined,
+      sinGainedByAttacker: injury.mortalSufferingSinGained || undefined,
+      sinStrippedByOpponent: injury.perversionSinStripped || undefined,
+      notes: [...injury.notes],
+    });
+  }
+
+  // 6. Determine Activation-End Triggers (Fix #10: RELOAD triggers ONLY after all X sub-attacks complete!)
+  const hasReload =
+    action.parsed.hasReload ||
+    Boolean(action.canExcruciate && toggles.useExcruciate);
+
+  let endsAttackerActivationReason: string | null = null;
+  const attackerSelfKnockedDownOrOoa = targetInjuries.some(
+    (ti) =>
+      ti.targetProfile.id === attackerId &&
+      (ti.injury.appliesDownFlag || ti.injury.appliesOoaFlag)
+  );
+
+  if (attackerSelfKnockedDownOrOoa) {
+    endsAttackerActivationReason = "Attacker incapacitated by self-hit";
+  } else if (actionRoll.endsActivationOnRiskyFail) {
+    endsAttackerActivationReason = "RISKY Success Roll failed";
+  } else if (hasReload && subIdx >= subTotal) {
+    endsAttackerActivationReason = "RELOAD completed";
+  }
+
+  const nextSubAttackRecommended =
+    !endsAttackerActivationReason && subIdx < subTotal;
+
+  const targetLabel = effectiveTargetUnit
+    ? `[${effectiveTargetUnit.profile.code}] ${effectiveTargetUnit.profile.name}`
+    : preview.targetPoint
+    ? `Point (${preview.targetPoint.x.toFixed(1)}", ${preview.targetPoint.y.toFixed(1)}")`
+    : "Target";
+
+  const combatLogEntry: CombatLogEntry = {
+    id: makeCombatId("cbt"),
+    timestamp: Date.now(),
+    turn: state.turn,
+    kind: action.actionMode,
+    attackerId,
+    attackerLabel: `[${attackerProfile.code}] ${attackerProfile.name}`,
+    weaponOrSpellLabel: action.shortLabel,
+    targetLabel,
+    rangeInches: Number(preview.legality.gap3D.toFixed(2)),
+    subAttackIndex: subTotal > 1 ? subIdx : undefined,
+    subAttackTotal: subTotal > 1 ? subTotal : undefined,
+    ...(meleeRedirect?.rolled
+      ? {
+          meleeRedirectRoll: {
+            die: meleeRedirect.die,
+            redirectedToUnitId: meleeRedirect.redirectedToUnitId,
+            redirectedToLabel: meleeRedirect.redirectedToLabel,
+            autoFailed: meleeRedirect.autoFailed,
+          },
+        }
+      : {}),
+    actionPoolDesc: actionRoll.poolSummary,
+    actionDice: actionRoll.allDice.length > 0 ? actionRoll.allDice : undefined,
+    actionTotal:
+      actionRoll.outcome === "NO_ROLL" ? undefined : actionRoll.keptSum,
+    actionOutcome: actionRoll.outcome,
+    ...(blastOutcome?.scatterApplied && blastOutcome.blastCenter
+      ? {
+          scatterInfo: {
+            distanceInches: blastOutcome.scatterDistanceInches,
+            angleDeg: blastOutcome.scatterAngleDeg,
+            finalPoint: {
+              x: Number(blastOutcome.blastCenter.x.toFixed(2)),
+              y: Number(blastOutcome.blastCenter.y.toFixed(2)),
+            },
+            blocked: blastOutcome.scatterBlockedOrOffBoard,
+          },
+        }
+      : {}),
+    targets: logTargets,
+    activationEndedReason: endsAttackerActivationReason,
+  };
+
+  return {
+    legal: true,
+    illegalReason: null,
+    actionRoll,
+    meleeRedirect,
+    blastOutcome,
+    targetInjuries,
+    unitDeltas: [...deltaMap.values()],
+    endsAttackerActivationReason,
+    marksReloadEndAfterSequence: Boolean(hasReload && subIdx >= subTotal),
+    setsCharmOfAcediaPending: false,
+    consumesCharmOfAcedia: consumesCharm,
+    consumesTaediumRisky: consumesTaedium,
+    subAttackIndex: subIdx,
+    subAttackTotal: subTotal,
+    nextSubAttackRecommended,
+    combatLogEntry,
+    rollLogEntries,
+  };
+}

@@ -997,9 +997,13 @@ def order_lines_reading_flow(lines: list[dict[str, Any]], is_rulebook: bool = Fa
 # ============================================================================
 
 ARMOURY_CATEGORY_MAP = {
+    "ranged weapon": "ranged",
     "ranged weapons": "ranged",
+    "melee weapon": "melee",
     "melee weapons": "melee",
+    "grenade": "grenade",
     "grenades": "grenade",
+    "shield": "shield",
     "shields": "shield",
     "armour": "armour",
     "equipment": "equipment",
@@ -1361,6 +1365,7 @@ class CatalogBuilder:
         sin_cost: str | None,
         stipulations: list[str],
         sin_scaling: dict[str, Any] | None = None,
+        faction_id: str | None = None,
         rules_version: str,
         source_pdf: str,
     ) -> str:
@@ -1370,6 +1375,7 @@ class CatalogBuilder:
         existing = self.upgrades.get(uid)
         if rules_version != "1.1" and existing and existing.get("rulesVersion") == "1.1":
             return uid
+        eff_fid = faction_id or (existing.get("factionId") if existing else None)
         entry: dict[str, Any] = {
             "id": uid,
             "name": clean_name,
@@ -1382,6 +1388,8 @@ class CatalogBuilder:
             "rulesVersion": rules_version,
             "sourcePdf": source_pdf,
         }
+        if eff_fid:
+            entry["factionId"] = eff_fid
         if sin_scaling:
             entry["sinScaling"] = sin_scaling
         aura = VERIFIED_UPGRADE_AURAS.get(uid) or (existing.get("aura") if existing else None)
@@ -1624,6 +1632,10 @@ def parse_battlekit_cards_from_lines(
             i += max(1, hdr_span)
             continue
         item_name = segs[0]
+        if ". " in item_name and not item_name.upper().startswith("M.U.R.A.D"):
+            tail_cand = item_name.rsplit(". ", 1)[-1].strip()
+            if tail_cand and tail_cand[0].isupper():
+                item_name = tail_cand
         # Skip if header is actually a Goetic Spell ('Spell (Cost ...)')
         if any(re.search(r"\bSpell\s*\(Cost", s, re.IGNORECASE) for s in segs[1:]):
             i += max(1, hdr_span)
@@ -1699,14 +1711,31 @@ def parse_battlekit_cards_from_lines(
                     break
 
                 if lj["x0"] < split_tr:
-                    # Handle merged 'Equipment -' cell
-                    if lt.lower().startswith("equipment") and lt.rstrip().endswith("-"):
+                    # Handle merged Type + Range span (e.g. 'Equipment -', '2-Handed 12"', '1-Handed Melee')
+                    m_tr = re.match(
+                        r"^(\d+\s*-\s*Handed|Grenade|Shield|Armour|Equipment|Special)\s+(Melee|\d+\s*(?:\"|”|’’|'')?(?:/Melee)?|-|–)$",
+                        lt.strip(),
+                        re.IGNORECASE,
+                    )
+                    if m_tr:
+                        type_cells.append({**lj, "text": m_tr.group(1)})
+                        range_cells.append({**lj, "text": m_tr.group(2)})
+                    elif lt.lower().startswith("equipment") and lt.rstrip().endswith("-"):
                         type_cells.append({**lj, "text": "Equipment"})
                         range_cells.append({**lj, "text": "-"})
                     else:
                         type_cells.append(lj)
                 elif lj["x0"] < split_rk:
-                    range_cells.append(lj)
+                    m_rk = re.match(
+                        r"^(Melee|\d+\s*(?:\"|”|’’|'')?(?:\s*/\s*Melee)?|-|–)\s+(.+)$",
+                        lt.strip(),
+                        re.IGNORECASE,
+                    )
+                    if m_rk:
+                        range_cells.append({**lj, "text": m_rk.group(1)})
+                        kw_cells.append({**lj, "text": m_rk.group(2)})
+                    else:
+                        range_cells.append(lj)
                 else:
                     kw_cells.append(lj)
                 if lj["y0"] > last_table_y:
@@ -2032,11 +2061,20 @@ def parse_armoury_tables_on_page(
                 cur_cat = None
                 r_idx += 1
                 continue
+            if (
+                cur_cat is not None
+                and row[0]["bold"]
+                and row[0]["size"] >= (26.0 if ph > 1000 else 13.5)
+                and any(w in first_txt.lower() for w in ("battlekit", "goetic", "special rules", "warband entries"))
+            ):
+                cur_cat = None
+                r_idx += 1
+                continue
             if cur_cat is None:
                 r_idx += 1
                 continue
             # Stop if Battlekit card descriptions begin in same column (e.g. 'Name | 8 <DUCATS>')
-            if "|" in first_txt:
+            if any("|" in c["text"] for c in row):
                 cur_cat = None
                 r_idx += 1
                 continue
@@ -2055,11 +2093,24 @@ def parse_armoury_tables_on_page(
                     name_cells = [m_merged.group(1)]
                     stip_cells = [m_merged.group(2)]
 
-            if cost_val is None and (name_cells or stip_cells) and r_idx + 1 < len(rows):
+            joined_nm_pre = " ".join(name_cells).strip()
+            if (
+                cost_val is None
+                and (name_cells or stip_cells)
+                and r_idx + 1 < len(rows)
+                and len(joined_nm_pre) <= 34
+                and not joined_nm_pre.endswith(".")
+                and ":" not in joined_nm_pre
+            ):
                 nxt = sorted(rows[r_idx + 1], key=lambda c: c["x0"])
                 nxt_txt = " ".join(c["text"] for c in nxt)
                 c2, cur2, rng2 = parse_cost_token(nxt_txt)
-                if c2 is not None and nxt[0]["text"].lower() not in ARMOURY_CATEGORY_MAP:
+                if (
+                    c2 is not None
+                    and nxt[0]["text"].strip().lower() not in ARMOURY_CATEGORY_MAP
+                    and "|" not in nxt_txt
+                    and not any(c["x0"] < stip_x and c["text"].strip().startswith(("•", "+")) for c in nxt)
+                ):
                     cost_val, cost_curr, cost_rng = c2, cur2, rng2
                     name_cells.extend(c["text"] for c in nxt if c["x0"] < stip_x)
                     stip_cells.extend(c["text"] for c in nxt if stip_x <= c["x0"] < cost_x)
@@ -2109,7 +2160,13 @@ def parse_armoury_tables_on_page(
             if cost_val is not None and name_cells:
                 raw_item_name = re.sub(r"^[•+*]+\s*", "", " ".join(name_cells)).strip()
                 raw_item_name = strip_currency_tokens(raw_item_name).strip(" *")
-                if raw_item_name and not raw_item_name.lower().startswith(("turn", "1", "2", "3", "4+")):
+                if (
+                    raw_item_name
+                    and len(raw_item_name) <= 44
+                    and ":" not in raw_item_name
+                    and not raw_item_name.endswith(".")
+                    and not raw_item_name.lower().startswith(("turn", "1", "2", "3", "4+", "for ", "if ", "when ", "attack ", "the ", "in "))
+                ):
                     stips = split_stipulations(" ".join(stip_cells))
                     lim = parse_limit_from_stipulations(stips)
                     eid = builder.upsert_equipment(
@@ -2146,6 +2203,7 @@ def parse_goetic_powers_from_lines(
     builder: CatalogBuilder,
     lines: list[dict[str, Any]],
     *,
+    faction_id: str | None = None,
     rules_version: str,
     source_pdf: str,
 ) -> int:
@@ -2253,6 +2311,7 @@ def parse_goetic_powers_from_lines(
             sin_cost=sin_cost,
             stipulations=p_stips,
             sin_scaling=sin_scaling,
+            faction_id=faction_id,
             rules_version=rules_version,
             source_pdf=source_pdf,
         )
@@ -2922,6 +2981,7 @@ def ingest_compendium_pdf(
         parse_goetic_powers_from_lines(
             builder,
             sec_lines,
+            faction_id=fid,
             rules_version=rules_version,
             source_pdf=fname,
         )
@@ -3005,6 +3065,30 @@ def apply_post_ingestion_links_and_saints(builder: CatalogBuilder) -> None:
             ),
             "rulesVersion": "1.1",
             "sourcePdf": court_pdf,
+        }
+    if "ab_witchknight" not in builder.abilities:
+        builder.abilities["ab_witchknight"] = {
+            "id": "ab_witchknight",
+            "name": "Witch Knight",
+            "rulesText": "This Hell Knight can have an additional Goetic Power, and has a Ranged Characteristic of +1 DICE.",
+            "rulesVersion": "1.1",
+            "sourcePdf": court_pdf,
+        }
+    if "ab_hellfirespit" not in builder.abilities:
+        builder.abilities["ab_hellfirespit"] = {
+            "id": "ab_hellfirespit",
+            "name": "Hellfire Spit",
+            "rulesText": 'Hellfire Spit ACTION (+10 Ducats): If this Pit Locust has 2 or more SIN MARKERS next to it, it can make a Ranged Attack with a Range of 4". This Ranged Attack has the ASSAULT, FIRE, and FLAMETHROWER Keywords.',
+            "rulesVersion": "1.1",
+            "sourcePdf": court_pdf,
+        }
+    hk_model = builder.models.get("md_hellknight")
+    if hk_model:
+        hk_vo = hk_model.setdefault("variantOverrides", {})
+        hk_vo["fc_courtofthesevenheadedserpent_fv_thesilkbedofsloth"] = {
+            "rangedDice": 1,
+            "goeticSlots": 2,
+            "addedAbilities": ["ab_witchknight"],
         }
 
     def clone_variant_unit(
@@ -3671,7 +3755,27 @@ def validate_canaries(catalog: dict[str, Any]) -> None:
         f"Gas Grenades mismatch: range={gas_g.get('range')} keywords={gas_g.get('keywords')}",
     )
 
-    # 5. Burning Inferno 1/2/3 Sin scaling
+    # Standard Shotgun v1.1 RAW: 12" Ranged, 2-Handed, strictly ["+1 DICE", "SHOTGUN"] (NO ASSAULT)
+    shotgun = eq.get("eq_shotgun")
+    assert_eq(
+        shotgun is not None
+        and shotgun.get("category") == "ranged"
+        and shotgun.get("rangeInches") == 12
+        and shotgun.get("keywords") == ["+1 DICE", "SHOTGUN"]
+        and "ASSAULT" not in (shotgun.get("keywords") or []),
+        f"Standard Shotgun mismatch: {shotgun}",
+    )
+    assert_eq(
+        up["up_goetic_sloth_charmofacedia"].get("factionId") == sloth_id
+        and up["up_goetic_burninginferno"].get("factionId") == "fc_courtofthesevenheadedserpent",
+        f"Goetic factionId scoping mismatch: acedia={up['up_goetic_sloth_charmofacedia']}",
+    )
+    for fid_chk, f_chk in fc.items():
+        for arm_chk in f_chk.get("armoury") or []:
+            assert_eq(
+                "|" not in arm_chk["name"] and len(arm_chk["itemId"]) <= 48,
+                f"Malformed armoury entry in {fid_chk}: {arm_chk}",
+            )
     binf = up.get("up_goetic_burninginferno") or up.get("up_burninginferno")
     scaling = (binf or {}).get("sinScaling") or {}
     assert_eq(

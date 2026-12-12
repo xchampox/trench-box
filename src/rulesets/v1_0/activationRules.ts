@@ -19,6 +19,14 @@ import type {
   UnitState,
 } from "../../engine/types";
 import { resolveCatalogModel, resolveEquipmentDetails } from "./index";
+import {
+  COURT_SIN_FACTION_IDS,
+  detectFactionDeadlySin,
+  isUnitUpgradePurchased,
+  PAID_UNIT_UPGRADE_ID_SET,
+  resolveUnitEffectiveFactionId,
+  type CourtDeadlySin,
+} from "./loadoutRules";
 
 /* ============================================================================
  * Token / Loadout / Faction Normalization Helpers
@@ -89,6 +97,12 @@ export function collectUnitTraitTokens(
       if (catModel.factionId) pushRaw(catModel.factionId);
       for (const kw of catModel.keywords ?? []) pushRaw(kw, kw);
       for (const aid of catModel.abilityIds ?? []) {
+        if (
+          PAID_UNIT_UPGRADE_ID_SET.has(aid.toLowerCase()) &&
+          !isUnitUpgradePurchased(profile, aid)
+        ) {
+          continue;
+        }
         pushRaw(aid, catalog?.abilities[aid]?.name);
       }
       for (const pid of catModel.innatePowers ?? []) {
@@ -571,14 +585,7 @@ export function unitRegenerateInfo(
   return { amount: maxAmount, hasBlessedStigmata };
 }
 
-export type CourtDeadlySin =
-  | "sloth"
-  | "pride"
-  | "lust"
-  | "wrath"
-  | "envy"
-  | "gluttony"
-  | "greed";
+export type { CourtDeadlySin };
 
 export function detectSideDeadlySin(
   state: MatchState,
@@ -586,6 +593,14 @@ export function detectSideDeadlySin(
   side: Side
 ): CourtDeadlySin | null {
   const roster = state.rosters[side];
+  if (roster.faction) {
+    const resolved = ruleset.catalog.factions[roster.faction.trim().toLowerCase()];
+    if (resolved) {
+      // Explicit Base Court (`fc_courtofthesevenheadedserpent`) has NO Deadly Sin!
+      return detectFactionDeadlySin(resolved.id);
+    }
+  }
+
   const headerHay = `${roster.faction ?? ""} ${roster.name}`.toLowerCase();
   if (/silk\s*bed\s*of\s*sloth|\bsloth\b/.test(headerHay)) return "sloth";
   if (/\bpride\b/.test(headerHay)) return "pride";
@@ -607,6 +622,11 @@ export function detectSideDeadlySin(
 
   for (const p of roster.profiles) {
     if (!state.units[p.id]) continue;
+    const pSin = detectFactionDeadlySin(
+      resolveUnitEffectiveFactionId(state, ruleset.catalog, p)
+    );
+    if (pSin) return pSin;
+
     const t = collectUnitTraitTokens(p, ruleset.catalog, roster.faction);
     for (const sin of sins) {
       if (
@@ -689,21 +709,23 @@ export function unitCanUseTaediumOperandi(
     state.rosters.north.profiles.find((p) => p.id === unitId);
   const u = state.units[unitId];
   if (!profile || !u || isUnitNonBlocking(u, ruleset.statusFlags)) return false;
+  if (!unitIsDemonic(profile, ruleset.catalog)) return false;
 
-  const rosterFaction = state.rosters[profile.side].faction;
-  const t = collectUnitTraitTokens(profile, ruleset.catalog, rosterFaction);
-  if (
-    hasAnyIdOrName(
-      t,
-      ["ab_taediumoperandi", "up_taediumoperandi", "rl_silkbedofsloth"],
-      ["taedium operandi", "silk bed of sloth"]
-    )
-  ) {
-    return unitIsDemonic(profile, ruleset.catalog);
+  const effectiveFid = resolveUnitEffectiveFactionId(
+    state,
+    ruleset.catalog,
+    profile
+  );
+  if (effectiveFid) {
+    return effectiveFid === COURT_SIN_FACTION_IDS.sloth;
   }
-  return (
-    unitIsDemonic(profile, ruleset.catalog) &&
-    detectSideDeadlySin(state, ruleset, profile.side) === "sloth"
+
+  // Generic custom token without a catalog factionId: check explicit ability token
+  const t = collectUnitTraitTokens(profile, ruleset.catalog);
+  return hasAnyIdOrName(
+    t,
+    ["ab_taediumoperandi", "up_taediumoperandi", "rl_silkbedofsloth"],
+    ["taedium operandi", "silk bed of sloth"]
   );
 }
 
@@ -716,9 +738,17 @@ export function unitCanUseTaediumOperandi(
 export function sideHasActiveProudStandard(
   state: MatchState,
   ruleset: RulesetConstants,
-  side: Side
+  side: Side,
+  actorProfile?: UnitProfile
 ): boolean {
-  if (detectSideDeadlySin(state, ruleset, side) !== "pride") return false;
+  const actorFid = actorProfile
+    ? resolveUnitEffectiveFactionId(state, ruleset.catalog, actorProfile)
+    : null;
+  const isPride = actorFid
+    ? actorFid === COURT_SIN_FACTION_IDS.pride
+    : detectSideDeadlySin(state, ruleset, side) === "pride";
+  if (!isPride) return false;
+
   for (const p of state.rosters[side].profiles) {
     const u = state.units[p.id];
     if (!u || isUnitNonBlocking(u, ruleset.statusFlags)) continue;
@@ -733,10 +763,11 @@ export function sideHasActiveProudStandard(
 export function getSideCritThreshold(
   state: MatchState,
   ruleset: RulesetConstants,
-  side: Side
+  side: Side,
+  actorProfile?: UnitProfile
 ): number {
   const baseCrit = ruleset.dice.critTarget;
-  return sideHasActiveProudStandard(state, ruleset, side)
+  return sideHasActiveProudStandard(state, ruleset, side, actorProfile)
     ? Math.max(2, baseCrit - 1)
     : baseCrit;
 }
@@ -975,7 +1006,16 @@ export function getEligibleSinBatteries(
   side: Side,
   casterId?: string
 ): SinBatteryCandidate[] {
-  const deadlySin = detectSideDeadlySin(state, ruleset, side);
+  const casterProfile = casterId
+    ? state.rosters.south.profiles.find((p) => p.id === casterId) ??
+      state.rosters.north.profiles.find((p) => p.id === casterId)
+    : undefined;
+  const casterFid = casterProfile
+    ? resolveUnitEffectiveFactionId(state, ruleset.catalog, casterProfile)
+    : null;
+  const deadlySin = casterFid
+    ? detectFactionDeadlySin(casterFid)
+    : detectSideDeadlySin(state, ruleset, side);
   const isLust = deadlySin === "lust";
   const isPride = deadlySin === "pride";
   const out: SinBatteryCandidate[] = [];
@@ -1383,7 +1423,10 @@ export function evaluateStartOfActivationHooks(
   }
 
   // 4. Non Pavebo (+2 Sin reminder if Pride ELITE starts in open)
-  const deadlySin = detectSideDeadlySin(state, ruleset, profile.side);
+  const unitFid = resolveUnitEffectiveFactionId(state, ruleset.catalog, profile);
+  const deadlySin = unitFid
+    ? detectFactionDeadlySin(unitFid)
+    : detectSideDeadlySin(state, ruleset, profile.side);
   if (unitIsElite(profile, ruleset.catalog) && deadlySin === "pride") {
     const minAreaOverlap =
       ruleset.movement.areaTerrainMinOverlapRatio ?? 0.5;
@@ -1704,7 +1747,11 @@ export function evaluateActivationEconomy(
   state: MatchState,
   ruleset: RulesetConstants,
   unitId: string,
-  opts?: { isClimbPromptOpen?: boolean }
+  opts?: {
+    isClimbPromptOpen?: boolean;
+    isOutOfActivation?: boolean;
+    isRollLessAction?: boolean;
+  }
 ): EvaluatedActivationEconomy | null {
   const profile =
     state.rosters.south.profiles.find((p) => p.id === unitId) ??
@@ -1721,7 +1768,12 @@ export function evaluateActivationEconomy(
   const hasShroudOfBalak = unitHasShroudOfBalak(profile, ruleset.catalog);
   const carriesHeavy = unitCarriesHeavyBattlekit(profile, ruleset.catalog);
   const taediumSinGain = getUnitTaediumSinGain(profile, ruleset.catalog);
-  const critThreshold = getSideCritThreshold(state, ruleset, profile.side);
+  const critThreshold = getSideCritThreshold(
+    state,
+    ruleset,
+    profile.side,
+    profile
+  );
   const chargeSpec = resolveUnitChargeBonusSpec(
     profile,
     ruleset.catalog,
@@ -1754,10 +1806,16 @@ export function evaluateActivationEconomy(
     return { enabled: false, reason };
   };
 
+  const activationEndedByRollOrReload =
+    act.dashFailedEndPending || Boolean(act.reloadEndPending);
+  const endReason = act.reloadEndPending
+    ? "Activation ended by RELOAD weapon."
+    : "Activation ended by failed Risky Roll.";
+
   // 1. Move
   let moveStatus: ActionButtonStatus = { enabled: true, reason: null };
-  if (act.dashFailedEndPending) {
-    moveStatus = gate(true, "Activation ended by failed Risky Roll.");
+  if (activationEndedByRollOrReload) {
+    moveStatus = gate(true, endReason);
   } else if (isDownLocked) {
     moveStatus = gate(true, "Unit is Down — choose Stand Up first.");
   } else if (act.movementSlot !== null && act.movementSlot !== "move") {
@@ -1779,8 +1837,8 @@ export function evaluateActivationEconomy(
 
   // 2. Charge
   let chargeStatus: ActionButtonStatus = { enabled: true, reason: null };
-  if (act.dashFailedEndPending) {
-    chargeStatus = gate(true, "Activation ended by failed Risky Roll.");
+  if (activationEndedByRollOrReload) {
+    chargeStatus = gate(true, endReason);
   } else if (isDownLocked) {
     chargeStatus = gate(true, "Unit is Down — choose Stand Up first.");
   } else if (act.movementSlot !== null && act.movementSlot !== "charge") {
@@ -1802,10 +1860,20 @@ export function evaluateActivationEconomy(
     );
   }
 
+  // Check Tormentor Chain `Deadly Embrace` among engaged enemies
+  const engagedTormentorEnemy = engagedEnemies.find((e) => {
+    const ep =
+      state.rosters.south.profiles.find((p) => p.id === e.unitId) ??
+      state.rosters.north.profiles.find((p) => p.id === e.unitId);
+    if (!ep) return false;
+    const et = collectUnitTraitTokens(ep, ruleset.catalog);
+    return hasAnyIdOrName(et, ["eq_tormentorchain"], ["tormentor chain"]);
+  });
+
   // 3. Retreat
   let retreatStatus: ActionButtonStatus = { enabled: true, reason: null };
-  if (act.dashFailedEndPending) {
-    retreatStatus = gate(true, "Activation ended by failed Risky Roll.");
+  if (activationEndedByRollOrReload) {
+    retreatStatus = gate(true, endReason);
   } else if (isDownLocked) {
     retreatStatus = gate(true, "Unit is Down — choose Stand Up first.");
   } else if (act.movementSlot !== null && act.movementSlot !== "retreat") {
@@ -1815,6 +1883,11 @@ export function evaluateActivationEconomy(
     );
   } else if (!isEngaged && act.movementSlot !== "retreat") {
     retreatStatus = gate(true, 'Not engaged ≤1" with any enemy.');
+  } else if (engagedTormentorEnemy) {
+    retreatStatus = gate(
+      true,
+      `Deadly Embrace ([${engagedTormentorEnemy.code}] Tormentor Chain ≤1") blocks Retreat.`
+    );
   } else if (act.shootUsed && act.shootWasHeavy && !hasStrong) {
     retreatStatus = gate(
       true,
@@ -1824,8 +1897,8 @@ export function evaluateActivationEconomy(
 
   // 4. Dash (symmetric HEAVY Shoot <-> Dash lockout + Shroud of Balak lockout)
   let dashStatus: ActionButtonStatus = { enabled: true, reason: null };
-  if (act.dashFailedEndPending) {
-    dashStatus = gate(true, "Failed Risky Dash — Activation ended.");
+  if (activationEndedByRollOrReload) {
+    dashStatus = gate(true, endReason);
   } else if (isDownLocked) {
     dashStatus = gate(true, "Unit is Down — choose Stand Up first.");
   } else if (hasShroudOfBalak) {
@@ -1879,21 +1952,29 @@ export function evaluateActivationEconomy(
         lockReason: "Moved/Dashed this activation — HEAVY Shoot requires STRONG.",
       };
     }
-    if (act.movementSlot === "charge" && !w.isAssault) {
+    if ((act.movementSlot === "charge" || act.fightUsed) && !w.isAssault) {
       return {
         ...w,
         locked: true,
-        lockReason: "Charged this activation — only ASSAULT ranged allowed.",
+        lockReason:
+          "Charged/Fought this activation — only ASSAULT ranged allowed.",
       };
     }
     return { ...w, locked: false, lockReason: null };
   });
 
+  const smgSecondBurstAvailable =
+    rawWeapons.some((w) => w.id.toLowerCase() === "eq_submachinegun") &&
+    act.appliedTriggers.includes("smg_first_burst_used") &&
+    !act.appliedTriggers.includes("smg_second_burst_used");
+
   let shootStatus: ActionButtonStatus = { enabled: true, reason: null };
-  if (act.dashFailedEndPending) {
-    shootStatus = gate(true, "Activation ended by failed Risky Roll.");
+  if (activationEndedByRollOrReload) {
+    shootStatus = gate(true, endReason);
   } else if (isEngaged) {
     shootStatus = gate(true, 'Engaged ≤1" in Melee — cannot Shoot.');
+  } else if (act.shootUsed && !smgSecondBurstAvailable) {
+    shootStatus = gate(true, "Shoot ACTION already taken this Activation.");
   } else if (
     rawWeapons.length > 0 &&
     rangedWeapons.every((w) => w.locked)
@@ -1906,8 +1987,8 @@ export function evaluateActivationEconomy(
 
   // 6. Fight
   let fightStatus: ActionButtonStatus = { enabled: true, reason: null };
-  if (act.dashFailedEndPending) {
-    fightStatus = gate(true, "Activation ended by failed Risky Roll.");
+  if (activationEndedByRollOrReload) {
+    fightStatus = gate(true, endReason);
   } else if (!isEngaged) {
     fightStatus = gate(true, 'No enemy within ≤1" Melee range.');
   } else if (act.shootUsed && !act.shootWasAssault) {
@@ -1945,8 +2026,8 @@ export function evaluateActivationEconomy(
     };
   });
 
-  const castSpellStatus = act.dashFailedEndPending
-    ? gate(true, "Activation ended by failed Risky Roll.")
+  const castSpellStatus = activationEndedByRollOrReload
+    ? gate(true, endReason)
     : hasShroudOfBalak && hasDoubleCastSameSpell
     ? gate(
         true,
@@ -1960,26 +2041,40 @@ export function evaluateActivationEconomy(
     act.shootUsed ||
     act.fightUsed ||
     act.spellsCastIds.length > 0;
-  const deferStatus = act.dashFailedEndPending
-    ? gate(true, "Activation ended by failed Risky Roll.")
+  const deferStatus = activationEndedByRollOrReload
+    ? gate(true, endReason)
     : hasActedYet
     ? gate(true, "Cannot Defer after already carrying out actions.")
     : { enabled: true, reason: null };
 
-  // 9. Taedium Operandi (+2 Sin -> Next normal roll becomes Risky; rejected on Dash / Climb)
+  // 9. Taedium Operandi (+2/+1 Sin -> Next normal roll becomes Risky; rejected on Dash / Climb / Free Strike / Roll-less Spells)
   const canTaedium = unitCanUseTaediumOperandi(state, ruleset, unitId);
   const isDashOrClimbActive =
     act.activeDragMode === "dash" || Boolean(opts?.isClimbPromptOpen);
   let taediumInner: ActionButtonStatus = { enabled: true, reason: null };
-  if (act.dashFailedEndPending) {
-    taediumInner = gate(true, "Activation ended by failed Risky Roll.");
+  if (activationEndedByRollOrReload) {
+    taediumInner = gate(true, endReason);
+  } else if (opts?.isOutOfActivation) {
+    taediumInner = {
+      enabled: false,
+      reason:
+        "Rulebook p. 15: Once-per-Activation abilities cannot be used out of Activation (e.g. Free Strikes).",
+    };
+  } else if (opts?.isRollLessAction) {
+    taediumInner = {
+      enabled: false,
+      reason: "Taedium Operandi requires a normal Success Roll (cannot be used on roll-less spells).",
+    };
   } else if (isDashOrClimbActive) {
     // Strictly rejected during Dash/Climb even conceptually
     taediumInner = {
       enabled: false,
       reason: "Taedium Operandi cannot be used on Dash or Climb.",
     };
-  } else if (act.appliedTriggers.includes("taedium_operandi")) {
+  } else if (
+    act.appliedTriggers.includes("taedium_operandi") ||
+    act.appliedTriggers.includes("sloth_taedium_operandi")
+  ) {
     taediumInner = gate(true, "Taedium Operandi already used this activation.");
   }
 

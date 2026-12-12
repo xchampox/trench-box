@@ -3,6 +3,7 @@ import { computeLoS25D } from "../engine/geometry";
 import { LoSSliceRenderer } from "../engine/losSlice";
 import type { EngineStore } from "../engine/state";
 import type { LoSStatus } from "../engine/types";
+import { makeDraggable, type DraggableController } from "./draggable";
 
 function escapeHtml(raw: string): string {
   return raw
@@ -42,6 +43,7 @@ export class LoSHudCard {
   private metricsEl!: HTMLDivElement;
   private sliceRenderer!: LoSSliceRenderer;
   private ribbonObserver: ResizeObserver | null = null;
+  private dragCtrl!: DraggableController;
 
   constructor(canvasStageContainer: HTMLElement, store: EngineStore) {
     this.stageEl = canvasStageContainer;
@@ -58,6 +60,11 @@ export class LoSHudCard {
     this.rootEl.addEventListener("wheel", (e) => e.stopPropagation());
 
     this.buildDOM();
+    this.dragCtrl = makeDraggable(this.rootEl, ".los-hud-head", {
+      boundsEl: this.stageEl,
+      paddingPx: 10,
+      onReset: () => this.syncDefaultTopOffset(),
+    });
     this.observeRibbonHeight();
     this.sync();
     this.store.subscribe(() => this.sync());
@@ -65,7 +72,8 @@ export class LoSHudCard {
 
   private buildDOM(): void {
     this.rootEl.innerHTML = `
-      <div class="los-hud-head">
+      <div class="los-hud-head draggable-handle">
+        <span class="drag-grip" aria-hidden="true">⠿</span>
         <div id="los-hud-pair" class="los-hud-pair"></div>
         <span id="los-hud-verdict" class="los-badge los-idle">IDLE</span>
         <div class="los-hud-actions">
@@ -84,6 +92,14 @@ export class LoSHudCard {
             title="Swap Observer (A) and Target (B)"
           >
             ⇄ Swap
+          </button>
+          <button
+            type="button"
+            class="mini-btn drag-reset-btn"
+            data-drag-reset
+            title="Reset HUD position (or double-click header)"
+          >
+            ↺
           </button>
           <button
             type="button"
@@ -127,23 +143,26 @@ export class LoSHudCard {
     });
   }
 
-  private observeRibbonHeight(): void {
-    const syncTopOffset = (): void => {
-      const ribbonEl =
-        this.stageEl.querySelector<HTMLElement>("#activation-ribbon");
-      if (!ribbonEl) return;
-      const barEl = ribbonEl.querySelector<HTMLElement>(
-        ".activation-ribbon-bar, .rib-empty-boot"
-      );
-      const h = barEl ? barEl.offsetHeight : ribbonEl.offsetHeight;
-      this.rootEl.style.top = `${Math.max(42, Math.ceil(h) + 16)}px`;
-    };
+  private syncDefaultTopOffset(): void {
+    if (this.dragCtrl?.isCustomPositioned()) return;
+    const ribbonEl =
+      this.stageEl.querySelector<HTMLElement>("#activation-ribbon");
+    if (!ribbonEl) return;
+    const barEl = ribbonEl.querySelector<HTMLElement>(
+      ".activation-ribbon-bar, .rib-empty-boot"
+    );
+    const h = barEl ? barEl.offsetHeight : ribbonEl.offsetHeight;
+    this.rootEl.style.top = `${Math.max(42, Math.ceil(h) + 16)}px`;
+  }
 
-    syncTopOffset();
+  private observeRibbonHeight(): void {
+    this.syncDefaultTopOffset();
     const ribbonEl =
       this.stageEl.querySelector<HTMLElement>("#activation-ribbon");
     if (ribbonEl && typeof ResizeObserver !== "undefined") {
-      this.ribbonObserver = new ResizeObserver(() => syncTopOffset());
+      this.ribbonObserver = new ResizeObserver(() =>
+        this.syncDefaultTopOffset()
+      );
       this.ribbonObserver.observe(ribbonEl);
     }
   }
@@ -170,18 +189,13 @@ export class LoSHudCard {
       return;
     }
 
-    // Re-check ribbon height before unhiding in case roster rows wrapped
-    const ribbonBar = this.stageEl.querySelector<HTMLElement>(
-      "#activation-ribbon .activation-ribbon-bar, #activation-ribbon .rib-empty-boot"
-    );
-    if (ribbonBar) {
-      this.rootEl.style.top = `${Math.max(
-        42,
-        Math.ceil(ribbonBar.offsetHeight) + 16
-      )}px`;
+    // Re-check ribbon height before unhiding in case roster rows wrapped (unless user dragged to custom spot)
+    if (!this.dragCtrl.isCustomPositioned()) {
+      this.syncDefaultTopOffset();
     }
 
     this.rootEl.classList.remove("hidden");
+    this.dragCtrl.clampIntoBounds();
 
     const pinned = this.store.getLoSPinned();
     this.pinBtn.classList.toggle("active", pinned);

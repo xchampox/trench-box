@@ -7,6 +7,7 @@ import {
   type ParsedTrenchCompanionWarband,
 } from "../importers/trenchCompanion";
 import type { ToastTone } from "./rightSidebar";
+import { makeDraggable, type DraggableController } from "./draggable";
 
 export interface WarbandImportModalCallbacks {
   onToast: (message: string, tone?: ToastTone) => void;
@@ -111,6 +112,7 @@ export class WarbandImportModal {
   private stagedWarband: ParsedTrenchCompanionWarband | null = null;
   private rawJsonCache = "";
   private fixtures: WarbandFixtureItem[] = [];
+  private dragCtrl!: DraggableController;
 
   // Input view elements
   private inputViewEl!: HTMLDivElement;
@@ -200,6 +202,7 @@ export class WarbandImportModal {
 
   close(): void {
     this.backdropEl.classList.add("hidden");
+    this.dragCtrl?.resetPosition();
     this.clearError();
   }
 
@@ -253,12 +256,18 @@ export class WarbandImportModal {
       <div class="modal-dialog wbi-modal-dialog">
         <!-- VIEW 1: INPUT (CLIPBOARD PASTE + RAW JSON TEXTAREA + FILE / DROP) -->
         <div id="wbi-view-input" class="wbi-view">
-          <div class="wbi-head-row">
-            <div>
-              <h3 id="wbi-modal-title">⚔ Import Trench Companion Warband</h3>
-              <span class="wbi-sub">Trench Companion exports warbands by copying raw JSON to your clipboard.</span>
+          <div class="wbi-head-row draggable-handle">
+            <div class="pop-head-title-row">
+              <span class="drag-grip" aria-hidden="true">⠿</span>
+              <div>
+                <h3 id="wbi-modal-title">⚔ Import Trench Companion Warband</h3>
+                <span class="wbi-sub">Trench Companion exports warbands by copying raw JSON to your clipboard.</span>
+              </div>
             </div>
-            <button type="button" id="wbi-close-input" class="mini-btn" title="Close (Esc)">✕</button>
+            <div class="header-drag-actions">
+              <button type="button" class="mini-btn drag-reset-btn" data-drag-reset title="Reset window position">↺</button>
+              <button type="button" id="wbi-close-input" class="mini-btn" title="Close (Esc)">✕</button>
+            </div>
           </div>
 
           <div id="wbi-fixture-bar" class="wbi-fixture-bar ${
@@ -314,15 +323,19 @@ export class WarbandImportModal {
 
         <!-- VIEW 2: PRE-DEPLOY WARBAND STAGING CHECKLIST -->
         <div id="wbi-view-staging" class="wbi-view hidden">
-          <div class="wbi-head-row">
-            <div class="wbi-title-wrap">
-              <h3 id="wbi-staging-title">Warband Roster</h3>
-              <div id="wbi-staging-meta" class="wbi-staging-meta"></div>
+          <div class="wbi-head-row draggable-handle">
+            <div class="pop-head-title-row">
+              <span class="drag-grip" aria-hidden="true">⠿</span>
+              <div class="wbi-title-wrap">
+                <h3 id="wbi-staging-title">Warband Roster</h3>
+                <div id="wbi-staging-meta" class="wbi-staging-meta"></div>
+              </div>
             </div>
             <div class="wbi-head-actions">
               <button type="button" id="wbi-swap-json" class="action-btn secondary-btn compact-btn">
                 ← Paste / Load Different JSON
               </button>
+              <button type="button" class="mini-btn drag-reset-btn" data-drag-reset title="Reset window position">↺</button>
               <button type="button" id="wbi-close-staging" class="mini-btn" title="Close (Esc)">✕</button>
             </div>
           </div>
@@ -414,6 +427,12 @@ export class WarbandImportModal {
       this.backdropEl.querySelector<HTMLDivElement>("#wbi-models-list")!;
     this.deployBtn =
       this.backdropEl.querySelector<HTMLButtonElement>("#wbi-deploy-btn")!;
+
+    const dialogEl =
+      this.backdropEl.querySelector<HTMLDivElement>(".wbi-modal-dialog")!;
+    this.dragCtrl = makeDraggable(dialogEl, ".wbi-head-row", {
+      paddingPx: 12,
+    });
 
     this.bindEvents();
   }

@@ -26,6 +26,9 @@ import type {
   BaseShape,
   BoardConfig,
   CanvasPickMode,
+  CombatActionMode,
+  CombatLogEntry,
+  CombatTargetingState,
   DeploymentZone,
   DiceRollMode,
   DownStandDecision,
@@ -61,6 +64,7 @@ const CHECKPOINTS_STORAGE_KEY = "trench_box.checkpoints.v1";
 const MAX_HISTORY_STEPS = 50;
 const MAX_CHECKPOINT_SLOTS = 5;
 export const MAX_ROLL_LOG_ENTRIES = 30;
+export const MAX_COMBAT_LOG_ENTRIES = 40;
 
 export interface MutationOptions {
   /**
@@ -79,6 +83,8 @@ export interface SpawnUnitInput {
   unitType?: string;
   unitTypeLabel?: string;
   modelId?: string;
+  factionId?: string;
+  sandboxLoadoutOverride?: boolean;
   move?: number;
   fly?: boolean;
   auras?: UnitAura[];
@@ -100,6 +106,8 @@ export interface DeployWarbandUnitInput {
   unitType?: string;
   unitTypeLabel?: string;
   modelId?: string;
+  factionId?: string;
+  sandboxLoadoutOverride?: boolean;
   base: BaseShape;
   silhouetteHeight: number;
   move: number;
@@ -183,6 +191,7 @@ export function createBlankMatchState(
     },
     units: {},
     rollLog: [],
+    combatLog: [],
     note: "",
   };
 }
@@ -669,6 +678,12 @@ export function validateAndNormalizeMatchState(
       if (typeof p.modelId === "string" && p.modelId.trim()) {
         profile.modelId = p.modelId.trim();
       }
+      if (typeof p.factionId === "string" && p.factionId.trim()) {
+        profile.factionId = p.factionId.trim();
+      }
+      if (typeof p.sandboxLoadoutOverride === "boolean" && p.sandboxLoadoutOverride) {
+        profile.sandboxLoadoutOverride = true;
+      }
       const normStats = normalizeUnitCombatStats(p.stats);
       if (normStats) {
         profile.stats = normStats;
@@ -741,6 +756,9 @@ export function validateAndNormalizeMatchState(
     };
     if (typeof u.notes === "string" && u.notes.trim()) {
       unitState.notes = u.notes.trim();
+    }
+    if (isFiniteNumber(u.oracleCloakUsedTurn)) {
+      unitState.oracleCloakUsedTurn = Math.max(1, Math.round(u.oracleCloakUsedTurn));
     }
     units[unitId] = unitState;
   }
@@ -896,10 +914,19 @@ export function validateAndNormalizeMatchState(
       shootWasAssault: Boolean(a.shootWasAssault),
       shootWasHeavy: Boolean(a.shootWasHeavy),
       fightUsed: Boolean(a.fightUsed),
+      ...(Array.isArray(a.fightWeaponsUsed)
+        ? {
+            fightWeaponsUsed: a.fightWeaponsUsed.filter(
+              (x): x is string => typeof x === "string"
+            ),
+          }
+        : {}),
       spellsCastIds: Array.isArray(a.spellsCastIds)
         ? a.spellsCastIds.filter((x): x is string => typeof x === "string")
         : [],
       taediumRiskyPending: Boolean(a.taediumRiskyPending),
+      ...(a.charmOfAcediaPending ? { charmOfAcediaPending: true } : {}),
+      ...(a.reloadEndPending ? { reloadEndPending: true } : {}),
       appliedTriggers: Array.isArray(a.appliedTriggers)
         ? a.appliedTriggers.filter((x): x is string => typeof x === "string")
         : [],
@@ -974,6 +1001,18 @@ export function validateAndNormalizeMatchState(
     },
     units,
     rollLog: normalizeRollLog(s.rollLog),
+    combatLog: Array.isArray(s.combatLog)
+      ? (s.combatLog
+          .filter(
+            (e): e is CombatLogEntry =>
+              Boolean(e) &&
+              typeof e === "object" &&
+              typeof (e as CombatLogEntry).id === "string" &&
+              typeof (e as CombatLogEntry).attackerLabel === "string" &&
+              Array.isArray((e as CombatLogEntry).targets)
+          )
+          .slice(0, MAX_COMBAT_LOG_ENTRIES) as CombatLogEntry[])
+      : [],
     note: typeof s.note === "string" ? s.note : "",
   };
 
@@ -1006,6 +1045,7 @@ export class EngineStore {
 
   // Transient UI state (not serialized into MatchState)
   private selection: EntitySelection = null;
+  private selectionFocusSeq = 0;
   private auraMode: AuraDisplayMode = "all";
   private auraModeManuallySet = false;
   private disabledAuraRadii = new Set<number>();
@@ -1021,6 +1061,7 @@ export class EngineStore {
     mode: "push_pull",
   };
   private canvasPickMode: CanvasPickMode = null;
+  private combatTargeting: CombatTargetingState | null = null;
   private checkpoints: SavedCheckpoint[] = [];
 
   private listeners = new Set<() => void>();
@@ -1061,6 +1102,10 @@ export class EngineStore {
     return this.selection;
   }
 
+  getSelectionFocusSeq(): number {
+    return this.selectionFocusSeq;
+  }
+
   getAuraMode(): AuraDisplayMode {
     return this.auraMode;
   }
@@ -1099,6 +1144,10 @@ export class EngineStore {
 
   getCanvasPickMode(): CanvasPickMode {
     return this.canvasPickMode;
+  }
+
+  getCombatTargeting(): CombatTargetingState | null {
+    return this.combatTargeting;
   }
 
   getCheckpoints(): SavedCheckpoint[] {
@@ -1554,20 +1603,47 @@ export class EngineStore {
         this.canvasPickMode = null;
       }
     }
+
+    if (this.combatTargeting) {
+      const atkUnit = this.state.units[this.combatTargeting.attackerId];
+      if (
+        !atkUnit ||
+        !this.findUnitProfile(this.combatTargeting.attackerId) ||
+        isUnitNonBlocking(atkUnit, this.ruleset.statusFlags)
+      ) {
+        this.combatTargeting = null;
+      }
+    }
   }
 
   /* ==========================================================================
    * View & Aura Controls
    * ======================================================================== */
 
-  selectEntity(selection: EntitySelection): void {
+  selectEntity(
+    selection: EntitySelection,
+    opts?: { forceFocus?: boolean; preservePickMode?: boolean }
+  ): void {
     const same =
       this.selection?.kind === selection?.kind &&
       this.selection?.id === selection?.id;
-    if (same) return;
+    if (same) {
+      if (opts?.forceFocus && selection !== null) {
+        this.selectionFocusSeq += 1;
+        this.emit();
+      }
+      return;
+    }
     this.selection = selection;
-    this.forcedMoveConfig = { ...this.forcedMoveConfig, active: false };
-    this.canvasPickMode = null;
+    if (selection !== null) {
+      this.selectionFocusSeq += 1;
+    }
+    if (!this.state.activeActivation) {
+      this.forcedMoveConfig = { ...this.forcedMoveConfig, active: false };
+    }
+    if (!opts?.preservePickMode) {
+      this.canvasPickMode = null;
+    }
     this.validateSelectionExists();
     this.emit();
   }
@@ -1643,6 +1719,30 @@ export class EngineStore {
   clearCanvasPickMode(): void {
     if (!this.canvasPickMode) return;
     this.canvasPickMode = null;
+    this.emit();
+  }
+
+  setCombatTargeting(targeting: CombatTargetingState | null): void {
+    this.combatTargeting = targeting ? structuredClone(targeting) : null;
+    if (targeting) {
+      this.canvasPickMode = null;
+    }
+    this.validateSelectionExists();
+    this.emit();
+  }
+
+  patchCombatTargeting(patch: Partial<CombatTargetingState>): void {
+    if (!this.combatTargeting) return;
+    this.combatTargeting = {
+      ...this.combatTargeting,
+      ...structuredClone(patch),
+    };
+    this.emit();
+  }
+
+  clearCombatTargeting(): void {
+    if (!this.combatTargeting) return;
+    this.combatTargeting = null;
     this.emit();
   }
 
@@ -1803,6 +1903,8 @@ export class EngineStore {
         ? { unitTypeLabel: input.unitTypeLabel.trim() }
         : {}),
       ...(input.modelId?.trim() ? { modelId: input.modelId.trim() } : {}),
+      ...(input.factionId?.trim() ? { factionId: input.factionId.trim() } : {}),
+      ...(input.sandboxLoadoutOverride ? { sandboxLoadoutOverride: true } : {}),
       side: input.side,
       base: structuredClone(input.base),
       silhouetteHeight: input.silhouetteHeight,
@@ -1810,7 +1912,20 @@ export class EngineStore {
       fly: Boolean(input.fly),
       keywords: input.keywords ? [...input.keywords] : [],
       auras: input.auras ? input.auras.map((a) => ({ ...a })) : [],
-      ...(input.stats ? { stats: structuredClone(input.stats) } : {}),
+      ...(input.stats
+        ? {
+            stats: structuredClone(input.stats),
+            rangedDice: input.stats.rangedDice,
+            meleeDice: input.stats.meleeDice,
+            armour: input.stats.armour,
+            ...(input.stats.costDucats !== undefined
+              ? { ducats: input.stats.costDucats }
+              : {}),
+            ...(input.stats.costGlory !== undefined
+              ? { glory: input.stats.costGlory }
+              : {}),
+          }
+        : {}),
       ...(input.loadout ? { loadout: structuredClone(input.loadout) } : {}),
     };
 
@@ -2167,6 +2282,12 @@ export class EngineStore {
             ? { unitTypeLabel: u.unitTypeLabel.trim() }
             : {}),
           ...(u.modelId?.trim() ? { modelId: u.modelId.trim() } : {}),
+          ...(u.factionId?.trim()
+            ? { factionId: u.factionId.trim() }
+            : typeof input.faction === "string" && input.faction.trim()
+            ? { factionId: input.faction.trim() }
+            : {}),
+          ...(u.sandboxLoadoutOverride ? { sandboxLoadoutOverride: true } : {}),
           side,
           base: structuredClone(u.base),
           silhouetteHeight: roundCoord(u.silhouetteHeight),
@@ -2310,6 +2431,72 @@ export class EngineStore {
           radiusInches: roundCoord(a.radiusInches),
           label: a.label,
         }));
+      }
+    });
+  }
+
+  /**
+   * Single-snapshot atomic update for the On-the-Fly Unit Loadout / Battlekit / Goetic Editor.
+   */
+  updateUnitLoadout(
+    unitId: string,
+    patch: {
+      factionId?: string | null;
+      sandboxLoadoutOverride?: boolean;
+      loadout?: UnitLoadout;
+      stats?: UnitCombatStats;
+      keywords?: string[];
+      auras?: UnitAura[];
+      fly?: boolean;
+      base?: BaseShape;
+    }
+  ): void {
+    if (!this.findUnitProfile(unitId)) return;
+    this.mutate((draft) => {
+      const p =
+        draft.rosters.south.profiles.find((item) => item.id === unitId) ??
+        draft.rosters.north.profiles.find((item) => item.id === unitId);
+      if (!p) return;
+
+      if (patch.factionId !== undefined) {
+        const cleanFid = patch.factionId?.trim();
+        if (cleanFid) p.factionId = cleanFid;
+        else delete p.factionId;
+      }
+      if (patch.sandboxLoadoutOverride !== undefined) {
+        if (patch.sandboxLoadoutOverride) p.sandboxLoadoutOverride = true;
+        else delete p.sandboxLoadoutOverride;
+      }
+      if (patch.loadout !== undefined) {
+        p.loadout = structuredClone(patch.loadout);
+      }
+      if (patch.stats !== undefined) {
+        p.stats = structuredClone(patch.stats);
+        p.rangedDice = patch.stats.rangedDice;
+        p.meleeDice = patch.stats.meleeDice;
+        p.armour = patch.stats.armour;
+        if (patch.stats.costDucats !== undefined) {
+          p.ducats = patch.stats.costDucats;
+        }
+        if (patch.stats.costGlory !== undefined) {
+          p.glory = patch.stats.costGlory;
+        }
+      }
+      if (patch.keywords !== undefined) {
+        p.keywords = [...patch.keywords];
+      }
+      if (patch.auras !== undefined) {
+        p.auras = patch.auras.map((a) => ({
+          radiusInches: roundCoord(a.radiusInches),
+          label: a.label,
+        }));
+      }
+      if (typeof patch.fly === "boolean") {
+        p.fly = patch.fly;
+      }
+      if (patch.base && isValidBaseShape(patch.base)) {
+        p.base = structuredClone(patch.base);
+        this.resolveDraftUnitNonOverlap(draft, unitId);
       }
     });
   }
@@ -3022,6 +3209,7 @@ export class EngineStore {
   advanceTurnAndClearActivated(): void {
     this.forcedMoveConfig = { active: false, mode: this.forcedMoveConfig.mode };
     this.canvasPickMode = null;
+    this.combatTargeting = null;
     this.mutate((draft) => {
       draft.turn = Math.max(1, draft.turn + 1);
       draft.activeActivation = null;
@@ -3106,6 +3294,7 @@ export class EngineStore {
 
     this.forcedMoveConfig = { active: false, mode: this.forcedMoveConfig.mode };
     this.canvasPickMode = null;
+    this.combatTargeting = null;
     this.selection = { kind: "unit", id: input.unitId };
 
     this.mutate((draft) => {
@@ -3490,6 +3679,7 @@ export class EngineStore {
 
     this.forcedMoveConfig = { active: false, mode: this.forcedMoveConfig.mode };
     this.canvasPickMode = null;
+    this.combatTargeting = null;
 
     this.mutate((draft) => {
       if (input?.deduction && input.deduction.amount > 0) {
@@ -3535,6 +3725,7 @@ export class EngineStore {
 
     this.forcedMoveConfig = { active: false, mode: this.forcedMoveConfig.mode };
     this.canvasPickMode = null;
+    this.combatTargeting = null;
 
     this.mutate((draft) => {
       const bloodDef = this.ruleset.markerTypes.find((m) => m.id === "blood");
@@ -3576,6 +3767,7 @@ export class EngineStore {
   cancelActiveActivation(): void {
     if (!this.state.activeActivation) return;
     this.canvasPickMode = null;
+    this.combatTargeting = null;
     this.mutate((draft) => {
       draft.activeActivation = null;
     });
@@ -3621,6 +3813,224 @@ export class EngineStore {
     if (this.state.rollLog.length === 0) return;
     this.mutate((draft) => {
       draft.rollLog = [];
+    });
+  }
+
+  /**
+   * Commits a single resolved combat sub-attack (Shoot, Fight, Free Strike, Torture, or Spell)
+   * as ONE Undo snapshot — updating markers, Down/OoA/Tough flags, forced pulls, activation
+   * weapon slots / RELOAD / RISKY termination, Combat Log, and Roll Log atomically.
+   */
+  commitCombatSubAttack(input: {
+    attackerId: string;
+    actionMode: CombatActionMode;
+    weaponSlotKey?: string;
+    spellId?: string;
+    isAssaultWeapon?: boolean;
+    isHeavyWeapon?: boolean;
+    isSubmachineGun?: boolean;
+    isSubmachineGunSecondBurst?: boolean;
+    alsoSpellsCastIds?: readonly string[];
+    subAttackIndex?: number;
+    unitDeltas: ReadonlyArray<{
+      unitId: string;
+      markerDeltas: Record<string, number>;
+      addFlags: string[];
+      removeFlags: string[];
+      setOracleCloakUsedTurn?: number;
+      movedTo?: { x: number; y: number; z: number };
+    }>;
+    setsCharmOfAcediaPending?: boolean;
+    consumesCharmOfAcedia?: boolean;
+    consumesTaediumRisky?: boolean;
+    marksReloadEndAfterSequence?: boolean;
+    endsAttackerActivation?: boolean;
+    combatLogEntry: CombatLogEntry;
+    rollLogEntries?: readonly RollLogEntry[];
+  }): void {
+    const attackerProfile = this.findUnitProfile(input.attackerId);
+    if (!attackerProfile || !this.state.units[input.attackerId]) return;
+
+    this.mutate((draft) => {
+      // 1. Apply unit marker, flag, Oracle Cloak cooldown, and forced-pull position deltas
+      for (const delta of input.unitDeltas) {
+        const u = draft.units[delta.unitId];
+        if (!u) continue;
+
+        for (const [markerId, dVal] of Object.entries(delta.markerDeltas)) {
+          if (!isFiniteNumber(dVal) || dVal === 0) continue;
+          const def = this.ruleset.markerTypes.find((m) => m.id === markerId);
+          const max = def?.max ?? 6;
+          const next = Math.max(
+            0,
+            Math.min(max, Math.round((u.markers[markerId] ?? 0) + dVal))
+          );
+          if (next <= 0) delete u.markers[markerId];
+          else u.markers[markerId] = next;
+        }
+
+        if (delta.removeFlags.length > 0) {
+          const remSet = new Set(delta.removeFlags);
+          u.flags = u.flags.filter((f) => !remSet.has(f));
+        }
+        for (const addF of delta.addFlags) {
+          if (addF && !u.flags.includes(addF)) {
+            u.flags.push(addF);
+          }
+        }
+
+        if (isFiniteNumber(delta.setOracleCloakUsedTurn)) {
+          u.oracleCloakUsedTurn = Math.max(
+            1,
+            Math.round(delta.setOracleCloakUsedTurn)
+          );
+        }
+
+        if (delta.movedTo) {
+          const prevPos = { x: u.x, y: u.y };
+          u.x = roundCoord(delta.movedTo.x);
+          u.y = roundCoord(delta.movedTo.y);
+          u.z = roundCoord(delta.movedTo.z);
+          this.resolveDraftUnitNonOverlap(draft, delta.unitId, prevPos);
+          for (const marker of draft.scenarioMarkers) {
+            if (marker.carriedByUnitId === delta.unitId) {
+              marker.x = u.x;
+              marker.y = u.y;
+              marker.z = u.z;
+            }
+          }
+        }
+
+        // If an active unit other than the attacker was knocked Down or OoA (e.g. via Free Strike), end its activation
+        if (
+          draft.activeActivation?.unitId === delta.unitId &&
+          delta.unitId !== input.attackerId &&
+          (delta.addFlags.includes("down") || delta.addFlags.includes("ooa"))
+        ) {
+          const tgtProf =
+            draft.rosters.south.profiles.find((p) => p.id === delta.unitId) ??
+            draft.rosters.north.profiles.find((p) => p.id === delta.unitId);
+          u.flags = u.flags.filter((f) => f !== "deferred");
+          if (!u.flags.includes("activated")) u.flags.push("activated");
+          draft.activeActivation = null;
+          if (tgtProf) {
+            const opp: Side = tgtProf.side === "south" ? "north" : "south";
+            if (this.sideHasUnactivatedUnits(draft, opp)) {
+              draft.activeSide = opp;
+            }
+          }
+        }
+      }
+
+      // 2. Update active activation tracking if the attacker is the active unit
+      const act = draft.activeActivation;
+      if (act && act.unitId === input.attackerId) {
+        const isFirstSubAttack = (input.subAttackIndex ?? 1) <= 1;
+        if (input.actionMode === "shoot") {
+          if (isFirstSubAttack) {
+            if (!act.shootUsed && input.isSubmachineGun) {
+              if (!act.appliedTriggers.includes("smg_first_burst_used")) {
+                act.appliedTriggers.push("smg_first_burst_used");
+              }
+            } else if (act.shootUsed && input.isSubmachineGunSecondBurst) {
+              if (!act.appliedTriggers.includes("smg_second_burst_used")) {
+                act.appliedTriggers.push("smg_second_burst_used");
+              }
+            }
+          }
+          act.shootUsed = true;
+          act.shootWasAssault = Boolean(input.isAssaultWeapon);
+          act.shootWasHeavy = Boolean(input.isHeavyWeapon);
+        } else if (input.actionMode === "fight") {
+          act.fightUsed = true;
+          const prevUsed = act.fightWeaponsUsed ?? [];
+          if (
+            input.weaponSlotKey &&
+            !prevUsed.includes(input.weaponSlotKey)
+          ) {
+            act.fightWeaponsUsed = [...prevUsed, input.weaponSlotKey];
+          }
+        } else if (input.actionMode === "torture") {
+          act.fightUsed = true;
+        } else if (input.actionMode === "spell" && input.spellId) {
+          if (isFirstSubAttack) {
+            act.spellsCastIds.push(input.spellId);
+          }
+        }
+        for (const extraSpellId of input.alsoSpellsCastIds ?? []) {
+          if (extraSpellId && isFirstSubAttack) {
+            act.spellsCastIds.push(extraSpellId);
+          }
+        }
+
+        if (input.setsCharmOfAcediaPending) {
+          act.charmOfAcediaPending = true;
+        } else if (input.consumesCharmOfAcedia) {
+          act.charmOfAcediaPending = false;
+        }
+
+        if (input.consumesTaediumRisky) {
+          act.taediumRiskyPending = false;
+          if (!act.appliedTriggers.includes("taedium_operandi")) {
+            act.appliedTriggers.push("taedium_operandi");
+          }
+        }
+
+        if (input.marksReloadEndAfterSequence) {
+          act.reloadEndPending = true;
+        }
+
+        if (input.endsAttackerActivation) {
+          const partnerId = act.fireteamPartnerId ?? null;
+          for (const doneId of [
+            input.attackerId,
+            ...(partnerId ? [partnerId] : []),
+          ]) {
+            const uDone = draft.units[doneId];
+            if (!uDone) continue;
+            uDone.flags = uDone.flags.filter((f) => f !== "deferred");
+            if (!uDone.flags.includes("activated")) {
+              uDone.flags.push("activated");
+            }
+          }
+          draft.activeActivation = null;
+          const oppSide: Side =
+            attackerProfile.side === "south" ? "north" : "south";
+          if (this.sideHasUnactivatedUnits(draft, oppSide)) {
+            draft.activeSide = oppSide;
+          } else {
+            draft.activeSide = attackerProfile.side;
+          }
+        }
+      }
+
+      // 3. Prepend Combat Log & Roll Log entries
+      const prevCombatLog = draft.combatLog ?? [];
+      draft.combatLog = [
+        structuredClone(input.combatLogEntry),
+        ...prevCombatLog,
+      ].slice(0, MAX_COMBAT_LOG_ENTRIES);
+
+      if (input.rollLogEntries && input.rollLogEntries.length > 0) {
+        const validRolls: RollLogEntry[] = [];
+        for (const r of input.rollLogEntries) {
+          const norm = normalizeRollLogEntry(r);
+          if (norm) validRolls.push(norm);
+        }
+        if (validRolls.length > 0) {
+          draft.rollLog = [...validRolls.reverse(), ...draft.rollLog].slice(
+            0,
+            MAX_ROLL_LOG_ENTRIES
+          );
+        }
+      }
+    });
+  }
+
+  clearCombatLog(): void {
+    if (!this.state.combatLog || this.state.combatLog.length === 0) return;
+    this.mutate((draft) => {
+      draft.combatLog = [];
     });
   }
 

@@ -5066,7 +5066,10 @@ export interface ComputeLoS25DInput {
   targetState: UnitState;
   terrain: TerrainPiece[];
   statusFlags: StatusFlagDef[];
+  infiniteHeightTags?: readonly string[];
 }
+
+const DEFAULT_INFINITE_HEIGHT_TAGS: readonly string[] = ["smoke"];
 
 function collectSegmentEdgeParamTs(
   p1: Point2D,
@@ -5111,7 +5114,8 @@ function collectSegmentEdgeParamTs(
 
 function evaluateTerrainPointElevation(
   pt: Point2D,
-  terrain: TerrainPiece[]
+  terrain: readonly TerrainPiece[],
+  infiniteTagSet?: ReadonlySet<string>
 ): {
   floorZ: number;
   obstacleTop: number;
@@ -5135,6 +5139,20 @@ function evaluateTerrainPointElevation(
   }
 
   const topmost = matching[matching.length - 1];
+  if (infiniteTagSet && infiniteTagSet.size > 0) {
+    for (let i = matching.length - 1; i >= 0; i--) {
+      const piece = matching[i];
+      if (piece.tags.some((t) => infiniteTagSet.has(t))) {
+        return {
+          floorZ: topmost.floorZ,
+          obstacleTop: Number.POSITIVE_INFINITY,
+          terrainId: piece.id,
+          label: piece.label,
+        };
+      }
+    }
+  }
+
   const hasExcavation = matching.some((p) => p.floorZ < 0);
   const naturalSurface = hasExcavation
     ? Math.min(...matching.map((p) => p.floorZ))
@@ -5170,7 +5188,9 @@ export function computeLoS25D(input: ComputeLoS25DInput): LoSResult25D {
     targetState,
     terrain,
     statusFlags,
+    infiniteHeightTags = DEFAULT_INFINITE_HEIGHT_TAGS,
   } = input;
+  const infSet = new Set(infiniteHeightTags);
 
   const gapInfo = measureBaseEdgeGap2D(
     {
@@ -5216,20 +5236,36 @@ export function computeLoS25D(input: ComputeLoS25DInput): LoSResult25D {
       terrain
     );
 
-    // Check if both centers sit inside a shared taller solid obstacle
+    // Check if either center or contactPt sits inside infinite-height Smoke, or if both sit inside a shared taller obstacle
     let sharedBlocker: TerrainPiece | null = null;
+    let infiniteSmokeBlocker: TerrainPiece | null = null;
     for (const piece of terrain) {
+      const obsIn = pointInPolygon(
+        { x: observerState.x, y: observerState.y },
+        piece.points
+      );
+      const tgtIn = pointInPolygon(
+        { x: targetState.x, y: targetState.y },
+        piece.points
+      );
+      const contactIn = pointInPolygon(contactPt, piece.points);
       if (
-        pointInPolygon({ x: observerState.x, y: observerState.y }, piece.points) &&
-        pointInPolygon({ x: targetState.x, y: targetState.y }, piece.points)
+        (obsIn || tgtIn || contactIn) &&
+        piece.tags.some((t) => infSet.has(t))
       ) {
+        infiniteSmokeBlocker = piece;
+      }
+      if (obsIn && tgtIn) {
         if (!sharedBlocker || piece.blockingZ > sharedBlocker.blockingZ) {
           sharedBlocker = piece;
         }
       }
     }
 
-    const obstacleTop = sharedBlocker
+    const activeBlocker = infiniteSmokeBlocker ?? sharedBlocker;
+    const obstacleTop = infiniteSmokeBlocker
+      ? Number.POSITIVE_INFINITY
+      : sharedBlocker
       ? sharedBlocker.blockingZ
       : Math.min(obsFloor, tgtFloor, 0);
     const interval: LoSInterval25D = {
@@ -5237,8 +5273,8 @@ export function computeLoS25D(input: ComputeLoS25DInput): LoSResult25D {
       dEnd: 0,
       floorZ: obsFloor,
       obstacleTop,
-      terrainId: sharedBlocker?.id ?? null,
-      label: sharedBlocker?.label ?? "Contact",
+      terrainId: activeBlocker?.id ?? null,
+      label: activeBlocker?.label ?? "Contact",
     };
 
     const thresh = obstacleTop - LOS_EPSILON;
@@ -5332,13 +5368,14 @@ export function computeLoS25D(input: ComputeLoS25DInput): LoSResult25D {
       y: p1.y + (p2.y - p1.y) * tMid,
     };
 
-    const elev = evaluateTerrainPointElevation(midPt, terrain);
+    const elev = evaluateTerrainPointElevation(midPt, terrain, infSet);
     const prev = intervals[intervals.length - 1];
     if (
       prev &&
       prev.terrainId === elev.terrainId &&
       Math.abs(prev.floorZ - elev.floorZ) < 1e-6 &&
-      Math.abs(prev.obstacleTop - elev.obstacleTop) < 1e-6
+      (prev.obstacleTop === elev.obstacleTop ||
+        Math.abs(prev.obstacleTop - elev.obstacleTop) < 1e-6)
     ) {
       prev.dEnd = dEnd;
     } else {
@@ -5469,6 +5506,716 @@ export function computeLoS25D(input: ComputeLoS25DInput): LoSResult25D {
     topRay,
     midRay,
     baseRay,
+  };
+}
+
+function findClosestPointOnBasePerimeter2D(
+  targetPt: Point2D,
+  footprint: { center: Point2D; rot: number; base: BaseShape },
+  samples = 96
+): { point: Point2D; gap2D: number } {
+  const insideDist = measurePointToBaseFootprintDistance2D(targetPt, footprint);
+  if (insideDist <= 1e-7) {
+    return { point: { x: targetPt.x, y: targetPt.y }, gap2D: 0 };
+  }
+  if (footprint.base.kind === "round") {
+    const r = mmToInches(footprint.base.mm) * 0.5;
+    const dx = targetPt.x - footprint.center.x;
+    const dy = targetPt.y - footprint.center.y;
+    const len = Math.hypot(dx, dy);
+    if (len <= 1e-9) {
+      return {
+        point: { x: footprint.center.x + r, y: footprint.center.y },
+        gap2D: 0,
+      };
+    }
+    return {
+      point: {
+        x: footprint.center.x + (dx / len) * r,
+        y: footprint.center.y + (dy / len) * r,
+      },
+      gap2D: Math.max(0, len - r),
+    };
+  }
+
+  const perim = sampleBasePerimeter(
+    footprint.center,
+    footprint.rot,
+    footprint.base,
+    samples
+  );
+  let bestPt = perim[0] ?? footprint.center;
+  let bestDist = Number.POSITIVE_INFINITY;
+  for (const pt of perim) {
+    const d = distance2D(targetPt, pt);
+    if (d < bestDist) {
+      bestDist = d;
+      bestPt = pt;
+    }
+  }
+  return { point: bestPt, gap2D: insideDist };
+}
+
+function evaluateSegmentSpanLoS25D(
+  p1: Point2D,
+  eyeZ: number,
+  p2: Point2D,
+  z2: number,
+  h2: number,
+  terrain: readonly TerrainPiece[],
+  infSet: ReadonlySet<string>
+): LoSStatus {
+  const segLen = distance2D(p1, p2);
+  if (segLen <= 1e-5) {
+    const elev = evaluateTerrainPointElevation(p1, terrain, infSet);
+    if (!Number.isFinite(elev.obstacleTop)) return "BLOCKED";
+    const thresh = elev.obstacleTop - LOS_EPSILON;
+    if (eyeZ < thresh || z2 + h2 < thresh) return "BLOCKED";
+    return z2 >= thresh ? "CLEAR" : "PARTIAL";
+  }
+
+  const rawTs: number[] = [0, 1];
+  for (const piece of terrain) {
+    const pts = piece.points;
+    if (pts.length < 3) continue;
+    for (let i = 0; i < pts.length; i++) {
+      collectSegmentEdgeParamTs(
+        p1,
+        p2,
+        pts[i],
+        pts[(i + 1) % pts.length],
+        rawTs
+      );
+    }
+  }
+  rawTs.sort((a, b) => a - b);
+  const uniqueTs: number[] = [];
+  for (const t of rawTs) {
+    if (uniqueTs.length === 0 || t - uniqueTs[uniqueTs.length - 1] > 1e-6) {
+      uniqueTs.push(t);
+    }
+  }
+  if (uniqueTs[uniqueTs.length - 1] < 1 - 1e-6) uniqueTs.push(1);
+  else uniqueTs[uniqueTs.length - 1] = 1;
+
+  let eyeSubmergedAtOrigin = false;
+  let maxRequiredSlope = Number.NEGATIVE_INFINITY;
+
+  for (let i = 0; i < uniqueTs.length - 1; i++) {
+    const t0 = uniqueTs[i];
+    const t1 = uniqueTs[i + 1];
+    const dStart = t0 * segLen;
+    const dEnd = t1 * segLen;
+    if (dEnd - dStart <= 1e-5) continue;
+    const tMid = (t0 + t1) * 0.5;
+    const midPt = {
+      x: p1.x + (p2.x - p1.x) * tMid,
+      y: p1.y + (p2.y - p1.y) * tMid,
+    };
+    const elev = evaluateTerrainPointElevation(midPt, terrain, infSet);
+    if (!Number.isFinite(elev.obstacleTop)) {
+      return "BLOCKED";
+    }
+    const thresh = elev.obstacleTop - LOS_EPSILON;
+    if (dStart <= 1e-6 && eyeZ < thresh) {
+      eyeSubmergedAtOrigin = true;
+      break;
+    }
+    if (dStart > 1e-6) {
+      maxRequiredSlope = Math.max(maxRequiredSlope, (thresh - eyeZ) / dStart);
+    }
+    if (dEnd > 1e-6) {
+      maxRequiredSlope = Math.max(maxRequiredSlope, (thresh - eyeZ) / dEnd);
+    }
+  }
+
+  if (eyeSubmergedAtOrigin) return "BLOCKED";
+  const minVisZ =
+    maxRequiredSlope === Number.NEGATIVE_INFINITY
+      ? Number.NEGATIVE_INFINITY
+      : eyeZ + maxRequiredSlope * segLen;
+  if (minVisZ <= z2 + 1e-6) return "CLEAR";
+  if (minVisZ <= z2 + h2 + 1e-6) return "PARTIAL";
+  return "BLOCKED";
+}
+
+/**
+ * 2.5D LoS & 3D base-edge distance from a Unit to a `1mm` (`~0.04"`) battlefield/terrain point `(x, y, z)`.
+ * Used for non-Grenade `BLAST` ground-point targeting.
+ */
+export function computeUnitToPointLoS25D(input: {
+  observerProfile: UnitProfile;
+  observerState: UnitState;
+  targetPoint: { x: number; y: number; z: number };
+  terrain: readonly TerrainPiece[];
+  statusFlags: readonly StatusFlagDef[];
+  infiniteHeightTags?: readonly string[];
+}): { p1: Point2D; p2: Point2D; horizGap: number; gap3D: number; status: LoSStatus } {
+  const {
+    observerProfile,
+    observerState,
+    targetPoint,
+    terrain,
+    statusFlags,
+    infiniteHeightTags = DEFAULT_INFINITE_HEIGHT_TAGS,
+  } = input;
+  const closest = findClosestPointOnBasePerimeter2D(
+    { x: targetPoint.x, y: targetPoint.y },
+    {
+      center: { x: observerState.x, y: observerState.y },
+      rot: observerState.rot,
+      base: observerProfile.base,
+    }
+  );
+  const h1 = getEffectiveSilhouetteHeight(
+    observerProfile,
+    observerState,
+    statusFlags as StatusFlagDef[]
+  );
+  const eyeZ = observerState.z + h1;
+  const p2 = { x: targetPoint.x, y: targetPoint.y };
+  const gap3D = measureBaseEdgeGap3D(closest.gap2D, observerState.z, targetPoint.z);
+  const status = evaluateSegmentSpanLoS25D(
+    closest.point,
+    eyeZ,
+    p2,
+    targetPoint.z,
+    0.04, // 1mm target spot (~0.0394")
+    terrain,
+    new Set(infiniteHeightTags)
+  );
+  return {
+    p1: closest.point,
+    p2,
+    horizGap: closest.gap2D,
+    gap3D,
+    status,
+  };
+}
+
+/**
+ * 2.5D LoS & 3D base-edge distance from a Blast Center point `(x, y, z)` to a Unit `[unit.z, unit.z + effHeight]`.
+ */
+export function computePointToUnitLoS25D(input: {
+  originPoint: { x: number; y: number; z: number };
+  targetProfile: UnitProfile;
+  targetState: UnitState;
+  terrain: readonly TerrainPiece[];
+  statusFlags: readonly StatusFlagDef[];
+  infiniteHeightTags?: readonly string[];
+}): { p1: Point2D; p2: Point2D; horizGap: number; gap3D: number; status: LoSStatus } {
+  const {
+    originPoint,
+    targetProfile,
+    targetState,
+    terrain,
+    statusFlags,
+    infiniteHeightTags = DEFAULT_INFINITE_HEIGHT_TAGS,
+  } = input;
+  const closest = findClosestPointOnBasePerimeter2D(
+    { x: originPoint.x, y: originPoint.y },
+    {
+      center: { x: targetState.x, y: targetState.y },
+      rot: targetState.rot,
+      base: targetProfile.base,
+    }
+  );
+  const h2 = getEffectiveSilhouetteHeight(
+    targetProfile,
+    targetState,
+    statusFlags as StatusFlagDef[]
+  );
+  const p1 = { x: originPoint.x, y: originPoint.y };
+  const gap3D = measureBaseEdgeGap3D(closest.gap2D, originPoint.z, targetState.z);
+  const status = evaluateSegmentSpanLoS25D(
+    p1,
+    originPoint.z + 0.04,
+    closest.point,
+    targetState.z,
+    h2,
+    terrain,
+    new Set(infiniteHeightTags)
+  );
+  return {
+    p1,
+    p2: closest.point,
+    horizGap: closest.gap2D,
+    gap3D,
+    status,
+  };
+}
+
+/**
+ * 2.5D LoS between two `1mm` points `(x, y, z)` — used for `SCATTER` legality check
+ * (Line of Sight between scattered impact point and original target point/model).
+ */
+export function computePointToPointLoS25D(input: {
+  pointA: { x: number; y: number; z: number };
+  pointB: { x: number; y: number; z: number };
+  terrain: readonly TerrainPiece[];
+  infiniteHeightTags?: readonly string[];
+}): LoSStatus {
+  const infSet = new Set(input.infiniteHeightTags ?? DEFAULT_INFINITE_HEIGHT_TAGS);
+  return evaluateSegmentSpanLoS25D(
+    { x: input.pointA.x, y: input.pointA.y },
+    input.pointA.z + 0.04,
+    { x: input.pointB.x, y: input.pointB.y },
+    input.pointB.z,
+    0.04,
+    input.terrain,
+    infSet
+  );
+}
+
+export interface EvaluateTargetCover25DInput {
+  observerProfile: UnitProfile;
+  observerState: UnitState;
+  targetProfile: UnitProfile;
+  targetState: UnitState;
+  terrain: readonly TerrainPiece[];
+  statusFlags: readonly StatusFlagDef[];
+  los?: LoSResult25D;
+  /** True for Ranged Cover (`Dug In` applies); false for Melee `Defended Obstacle`. */
+  allowDugIn?: boolean;
+  /** Maximum base-edge to terrain-edge distance in inches to claim Cover (default 0.5"). */
+  contactToleranceInches?: number;
+  /** Backwards-compatible alias for `contactToleranceInches`. */
+  contactEpsilonInches?: number;
+  minHeightInches?: number;
+  infiniteHeightTags?: readonly string[];
+}
+
+export interface TargetCoverEvaluation25D {
+  hasCover: boolean;
+  reason: "dug_in" | "terrain" | null;
+  terrainId: string | null;
+  terrainLabel: string | null;
+}
+
+export interface CoverHugContact {
+  terrainId: string;
+  terrainLabel: string;
+  gap2D: number;
+  baseEdgePoint: Point2D;
+  terrainEdgePoint: Point2D;
+  edgeTangent: Point2D;
+  angleFromCenterRad: number;
+}
+
+function findClosestPointOnPolygonBoundary(
+  pt: Point2D,
+  polygon: readonly Point2D[]
+): { point: Point2D; tangent: Point2D; dist: number } {
+  let bestPt: Point2D = polygon[0] ?? pt;
+  let bestTan: Point2D = { x: 1, y: 0 };
+  let bestDistSq = Number.POSITIVE_INFINITY;
+
+  for (let i = 0; i < polygon.length; i++) {
+    const a = polygon[i];
+    const b = polygon[(i + 1) % polygon.length];
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const lenSq = dx * dx + dy * dy;
+    let t = 0;
+    if (lenSq > 1e-12) {
+      t = Math.max(0, Math.min(1, ((pt.x - a.x) * dx + (pt.y - a.y) * dy) / lenSq));
+    }
+    const qx = a.x + dx * t;
+    const qy = a.y + dy * t;
+    const dSq = (pt.x - qx) * (pt.x - qx) + (pt.y - qy) * (pt.y - qy);
+    if (dSq < bestDistSq) {
+      bestDistSq = dSq;
+      bestPt = { x: qx, y: qy };
+      const len = Math.sqrt(lenSq);
+      bestTan = len > 1e-9 ? { x: dx / len, y: dy / len } : { x: 1, y: 0 };
+    }
+  }
+
+  return {
+    point: bestPt,
+    tangent: bestTan,
+    dist: Math.sqrt(bestDistSq),
+  };
+}
+
+/**
+ * Finds all adjacent qualifying Cover terrain pieces within `contactToleranceInches` (default `0.5"`)
+ * of a unit's base (`>= minHeightInches` high and `>=` unit base width across the contact normal),
+ * returning exact contact points on the base rim and terrain edge for live Cover-Hug visual feedback.
+ */
+export function computeUnitCoverHugContacts(input: {
+  unitProfile: UnitProfile;
+  unitPos: { x: number; y: number; z: number; rot: number };
+  terrain: readonly TerrainPiece[];
+  contactToleranceInches?: number;
+  minHeightInches?: number;
+  infiniteHeightTags?: readonly string[];
+}): CoverHugContact[] {
+  const {
+    unitProfile,
+    unitPos,
+    terrain,
+    contactToleranceInches = 0.5,
+    minHeightInches = 0.5,
+    infiniteHeightTags = DEFAULT_INFINITE_HEIGHT_TAGS,
+  } = input;
+
+  const infSet = new Set(infiniteHeightTags);
+  const center = { x: unitPos.x, y: unitPos.y };
+  const footprint = {
+    center,
+    rot: unitPos.rot,
+    base: unitProfile.base,
+  };
+  const perimeterSamples = sampleBasePerimeter(
+    center,
+    unitPos.rot,
+    unitProfile.base,
+    48
+  );
+
+  const contacts: CoverHugContact[] = [];
+
+  for (const piece of terrain) {
+    if (piece.points.length < 3) continue;
+    if (piece.tags.some((t) => infSet.has(t))) continue;
+
+    const isSunken = piece.floorZ < -1e-5;
+    const pieceTopZ = isSunken
+      ? Math.max(0, piece.blockingZ)
+      : Math.max(piece.floorZ, piece.blockingZ);
+
+    if (unitPos.z > pieceTopZ + 0.15) continue;
+
+    const standingOnElevatedTop =
+      !isSunken &&
+      piece.floorZ >= minHeightInches - 1e-4 &&
+      Math.abs(unitPos.z - piece.floorZ) <= 0.15;
+    const effectiveWallHeight = isSunken
+      ? pieceTopZ - unitPos.z
+      : standingOnElevatedTop
+      ? pieceTopZ
+      : piece.blockingZ - unitPos.z;
+    if (effectiveWallHeight < minHeightInches - 1e-4) continue;
+
+    const gap2D = measureBaseToPolygonGap2D(footprint, piece.points);
+    if (gap2D > contactToleranceInches + 1e-4) continue;
+
+    // Locate closest boundary contact between base perimeter and polygon edges
+    let bestBasePt = center;
+    let bestTerrPt = piece.points[0];
+    let bestTan: Point2D = { x: 1, y: 0 };
+    let bestPairDist = Number.POSITIVE_INFINITY;
+
+    const centerInside = pointInPolygon(center, piece.points);
+    if (centerInside) {
+      const fromCenter = findClosestPointOnPolygonBoundary(center, piece.points);
+      const dirToEdge =
+        fromCenter.dist > 1e-6
+          ? {
+              x: (fromCenter.point.x - center.x) / fromCenter.dist,
+              y: (fromCenter.point.y - center.y) / fromCenter.dist,
+            }
+          : { x: 0, y: 1 };
+      const supR = baseSupportRadiusInWorldDir(
+        unitPos.rot,
+        unitProfile.base,
+        dirToEdge
+      );
+      // Only show edge cover-hug pip when hugging within `contactToleranceInches` of the roof/trench rim
+      if (fromCenter.dist - supR > contactToleranceInches + 1e-4) {
+        continue;
+      }
+      bestTerrPt = fromCenter.point;
+      bestTan = fromCenter.tangent;
+      bestBasePt = {
+        x: center.x + dirToEdge.x * Math.min(supR, fromCenter.dist),
+        y: center.y + dirToEdge.y * Math.min(supR, fromCenter.dist),
+      };
+      bestPairDist = Math.max(0, fromCenter.dist - supR);
+    } else {
+      for (const samplePt of perimeterSamples) {
+        const cand = findClosestPointOnPolygonBoundary(samplePt, piece.points);
+        if (cand.dist < bestPairDist) {
+          bestPairDist = cand.dist;
+          bestBasePt = samplePt;
+          bestTerrPt = cand.point;
+          bestTan = cand.tangent;
+        }
+      }
+    }
+
+    // Width check across perpendicular direction to contact ray (`center -> bestTerrPt`)
+    const cdx = bestTerrPt.x - center.x;
+    const cdy = bestTerrPt.y - center.y;
+    const cLen = Math.hypot(cdx, cdy);
+    const perpDir: Point2D =
+      cLen > 1e-6 ? { x: -cdy / cLen, y: cdx / cLen } : bestTan;
+    const reqWidth =
+      2 * baseSupportRadiusInWorldDir(unitPos.rot, unitProfile.base, perpDir);
+
+    let minPerp = Number.POSITIVE_INFINITY;
+    let maxPerp = Number.NEGATIVE_INFINITY;
+    for (const v of piece.points) {
+      const proj = v.x * perpDir.x + v.y * perpDir.y;
+      if (proj < minPerp) minPerp = proj;
+      if (proj > maxPerp) maxPerp = proj;
+    }
+    if (maxPerp - minPerp < reqWidth - 1e-3) continue;
+
+    contacts.push({
+      terrainId: piece.id,
+      terrainLabel: piece.label,
+      gap2D: centerInside ? bestPairDist : gap2D,
+      baseEdgePoint: bestBasePt,
+      terrainEdgePoint: bestTerrPt,
+      edgeTangent: bestTan,
+      angleFromCenterRad: Math.atan2(bestTerrPt.y - center.y, bestTerrPt.x - center.x),
+    });
+  }
+
+  return contacts;
+}
+
+/**
+ * Trench Crusade v1.1 Rulebook p. 19 Strict `Cover` & `Defended Obstacle` Evaluator (`AND`-Logic):
+ *
+ * CRITICAL RAW RULE: `PARTIAL` LoS alone NEVER grants Cover!
+ * A target gets Cover iff:
+ *   1. `allowDugIn !== false` and target has `"dug_in"` flag (unmoved `Shovel` on Open terrain), OR
+ *   2. ALL THREE hold for *the exact same terrain piece `T`*:
+ *      (a) Target is on or within `<= contactToleranceInches` (`0.5"`) of `T` (at compatible elevation),
+ *      (b) `T` is at least `minHeightInches` (`0.5"`) high and at least as wide as target's base, AND
+ *      (c) *That same piece `T`* lies between attacker and target and partially obscures target's `[z2, z2 + h2]`.
+ */
+export function evaluateTargetCover25D(
+  input: EvaluateTargetCover25DInput
+): TargetCoverEvaluation25D {
+  const {
+    observerProfile,
+    observerState,
+    targetProfile,
+    targetState,
+    terrain,
+    statusFlags,
+    allowDugIn = true,
+    minHeightInches = 0.5,
+    infiniteHeightTags = DEFAULT_INFINITE_HEIGHT_TAGS,
+  } = input;
+  const contactTolerance =
+    input.contactToleranceInches ?? input.contactEpsilonInches ?? 0.5;
+
+  if (allowDugIn && targetState.flags.includes("dug_in")) {
+    return {
+      hasCover: true,
+      reason: "dug_in",
+      terrainId: null,
+      terrainLabel: "Dug In (Shovel)",
+    };
+  }
+
+  const los =
+    input.los ??
+    computeLoS25D({
+      observerProfile,
+      observerState,
+      targetProfile,
+      targetState,
+      terrain: terrain as TerrainPiece[],
+      statusFlags: statusFlags as StatusFlagDef[],
+      infiniteHeightTags,
+    });
+
+  if (los.status === "BLOCKED") {
+    return {
+      hasCover: false,
+      reason: null,
+      terrainId: null,
+      terrainLabel: null,
+    };
+  }
+
+  const infSet = new Set(infiniteHeightTags);
+  const p1 = los.p1;
+  const p2 = los.p2;
+  const segLen = distance2D(p1, p2);
+  const eyeZ = los.eyeZ;
+  const z1 = los.z1;
+  const z2 = los.z2;
+
+  // Direction perpendicular to sight ray (falls back to center-to-center when bases touch)
+  const rawDx =
+    segLen > 1e-5 ? p2.x - p1.x : targetState.x - observerState.x;
+  const rawDy =
+    segLen > 1e-5 ? p2.y - p1.y : targetState.y - observerState.y;
+  const rawLen = Math.hypot(rawDx, rawDy);
+  const perpDir: Point2D =
+    rawLen > 1e-6
+      ? { x: -rawDy / rawLen, y: rawDx / rawLen }
+      : { x: 1, y: 0 };
+
+  const targetBaseWidth =
+    2 *
+    baseSupportRadiusInWorldDir(targetState.rot, targetProfile.base, perpDir);
+
+  const targetFootprint = {
+    center: { x: targetState.x, y: targetState.y },
+    rot: targetState.rot,
+    base: targetProfile.base,
+  };
+
+  for (const piece of terrain) {
+    if (piece.points.length < 3) continue;
+    if (piece.tags.some((t) => infSet.has(t))) continue;
+
+    const isSunken = piece.floorZ < -1e-5;
+    const pieceTopZ = isSunken
+      ? Math.max(0, piece.blockingZ)
+      : Math.max(piece.floorZ, piece.blockingZ);
+
+    // Vertical plausibility for contact: target cannot be perched well above `pieceTopZ`
+    if (z2 > pieceTopZ + 0.15) continue;
+
+    // (a) Target is on or within `<= contactTolerance` (0.5") of `piece`
+    if (
+      measureBaseToPolygonGap2D(targetFootprint, piece.points) >
+      contactTolerance + 1e-4
+    ) {
+      continue;
+    }
+
+    // (b.1) `piece` is >= minHeightInches (0.5") high relative to target's standing level (or lower ground when perched on `piece`)
+    const standingOnElevatedTop =
+      !isSunken &&
+      piece.floorZ >= minHeightInches - 1e-4 &&
+      Math.abs(z2 - piece.floorZ) <= 0.15;
+    const effectiveWallHeight = isSunken
+      ? pieceTopZ - z2
+      : standingOnElevatedTop
+      ? pieceTopZ - Math.min(0, z1)
+      : piece.blockingZ - z2;
+    if (effectiveWallHeight < minHeightInches - 1e-4) {
+      continue;
+    }
+
+    // (b.2) `piece` is at least as wide as target's base across the attack line
+    let minPerp = Number.POSITIVE_INFINITY;
+    let maxPerp = Number.NEGATIVE_INFINITY;
+    for (const v of piece.points) {
+      const proj = v.x * perpDir.x + v.y * perpDir.y;
+      if (proj < minPerp) minPerp = proj;
+      if (proj > maxPerp) maxPerp = proj;
+    }
+    if (maxPerp - minPerp < targetBaseWidth - 1e-3) {
+      continue;
+    }
+
+    // (c) That SAME `piece` lies between attacker and target and partially obscures target's `[z2, z2 + h2]`
+    let piecePartiallyObscures = false;
+
+    if (segLen <= 1e-5) {
+      // Base-to-base contact across a thin wall/parapet lip
+      const obsInside = pointInPolygon(
+        { x: observerState.x, y: observerState.y },
+        piece.points
+      );
+      const tgtInside = pointInPolygon(
+        { x: targetState.x, y: targetState.y },
+        piece.points
+      );
+      const contactInside = pointInPolygon(p1, piece.points);
+      const effectiveObstTop = isSunken ? pieceTopZ : piece.blockingZ;
+      if (
+        (contactInside || obsInside !== tgtInside) &&
+        Math.min(eyeZ, z2) < effectiveObstTop - LOS_EPSILON
+      ) {
+        piecePartiallyObscures = true;
+      }
+    } else {
+      const pieceTs: number[] = [0, 1];
+      for (let i = 0; i < piece.points.length; i++) {
+        collectSegmentEdgeParamTs(
+          p1,
+          p2,
+          piece.points[i],
+          piece.points[(i + 1) % piece.points.length],
+          pieceTs
+        );
+      }
+      pieceTs.sort((a, b) => a - b);
+      const uTs: number[] = [];
+      for (const t of pieceTs) {
+        if (uTs.length === 0 || t - uTs[uTs.length - 1] > 1e-6) {
+          uTs.push(t);
+        }
+      }
+
+      const rayToTargetBaseAt = (d: number): number =>
+        eyeZ + (z2 - eyeZ) * (d / segLen);
+
+      if (isSunken && z2 <= piece.floorZ + 0.15) {
+        // Target is inside sunken trench: check if ray crosses trench rim from higher ground outside
+        for (const tCross of uTs) {
+          if (tCross <= 1e-5 || tCross >= 1 - 1e-5) continue;
+          const dRim = tCross * segLen;
+          const beforePt = {
+            x: p1.x + (p2.x - p1.x) * Math.max(0, tCross - 1e-3),
+            y: p1.y + (p2.y - p1.y) * Math.max(0, tCross - 1e-3),
+          };
+          const afterPt = {
+            x: p1.x + (p2.x - p1.x) * Math.min(1, tCross + 1e-3),
+            y: p1.y + (p2.y - p1.y) * Math.min(1, tCross + 1e-3),
+          };
+          if (
+            !pointInPolygon(beforePt, piece.points) &&
+            pointInPolygon(afterPt, piece.points) &&
+            rayToTargetBaseAt(dRim) < pieceTopZ - LOS_EPSILON
+          ) {
+            piecePartiallyObscures = true;
+            break;
+          }
+        }
+      } else {
+        const obstTop = standingOnElevatedTop ? pieceTopZ : piece.blockingZ;
+        for (let i = 0; i < uTs.length - 1; i++) {
+          const t0 = uTs[i];
+          const t1 = uTs[i + 1];
+          if (t1 - t0 <= 1e-6) continue;
+          const tMid = (t0 + t1) * 0.5;
+          const midPt = {
+            x: p1.x + (p2.x - p1.x) * tMid,
+            y: p1.y + (p2.y - p1.y) * tMid,
+          };
+          if (!pointInPolygon(midPt, piece.points)) continue;
+          const dStart = t0 * segLen;
+          const dEnd = t1 * segLen;
+          if (
+            (dStart > 1e-6 &&
+              rayToTargetBaseAt(dStart) < obstTop - LOS_EPSILON) ||
+            (dEnd > 1e-6 && rayToTargetBaseAt(dEnd) < obstTop - LOS_EPSILON)
+          ) {
+            piecePartiallyObscures = true;
+            break;
+          }
+        }
+      }
+    }
+
+    if (piecePartiallyObscures) {
+      return {
+        hasCover: true,
+        reason: "terrain",
+        terrainId: piece.id,
+        terrainLabel: piece.label,
+      };
+    }
+  }
+
+  return {
+    hasCover: false,
+    reason: null,
+    terrainId: null,
+    terrainLabel: null,
   };
 }
 

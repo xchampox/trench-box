@@ -8,28 +8,53 @@ import {
 } from "../engine/dice";
 import { isUnitNonBlocking } from "../engine/geometry";
 import type { EngineStore } from "../engine/state";
-import type { ForcedMoveKind, RollLogEntry, UnitProfile } from "../engine/types";
+import type {
+  CombatActionMode,
+  ForcedMoveKind,
+  RollLogEntry,
+  UnitProfile,
+} from "../engine/types";
 import {
   canCastDistinctSpell,
   computeChargeMoveAllowance,
   computeDashMoveAllowance,
   computeDashRollModifiers,
   computeStandardMoveAllowance,
+  computeUnitWeregildAndStats,
+  COURT_SIN_FACTION_IDS,
   evaluateActivationEconomy,
   evaluateChargeTargetCandidates,
   evaluateEndOfActivationSearingFlames,
   evaluateStartOfActivationHooks,
   getEligibleSinBatteries,
+  getEngagedOpposingUnits,
   getUnitTaediumSinGain,
+  resolveBaseArchetypeModelId,
+  resolveUnitEffectiveFactionId,
   unitHasShroudOfBalak,
   warbandHasCharmOfAcedia,
 } from "../rulesets/v1_0";
 import type { ToastTone } from "./rightSidebar";
+import {
+  createDraggablePersistedState,
+  makeDraggable,
+  type DraggableController,
+} from "./draggable";
 
 export interface ActivationBarCallbacks {
   onToast: (message: string, tone?: ToastTone) => void;
   onPanToUnit: (unitId: string) => void;
   isClimbPromptOpen: () => boolean;
+  mountEl?: HTMLElement;
+  onOpenCombatPanel?: (
+    unitId: string,
+    opts?: {
+      preferredMode?: CombatActionMode;
+      actionKey?: string;
+      freeStrikeOnly?: boolean;
+      ignoreActivationLocks?: boolean;
+    }
+  ) => void;
 }
 
 type OpenSubPopover =
@@ -63,6 +88,8 @@ export class ActivationBar {
   private lastSelectedUnitId: string | null = null;
   private stagedFireteamPartnerId = "";
   private openPopover: OpenSubPopover = null;
+  private subPopoverDragState = createDraggablePersistedState();
+  private subPopoverDragCtrl: DraggableController | null = null;
 
   // Charge popover transient state
   private selectedChargeTargetIds = new Set<string>();
@@ -99,7 +126,7 @@ export class ActivationBar {
     this.rootEl.className = "activation-bar-wrap hidden";
     this.rootEl.setAttribute("role", "region");
     this.rootEl.setAttribute("aria-label", "Unit Activation Action Bar");
-    this.container.appendChild(this.rootEl);
+    (callbacks.mountEl ?? this.container).appendChild(this.rootEl);
 
     this.rootEl.addEventListener("pointerdown", (e) => e.stopPropagation());
     this.rootEl.addEventListener("wheel", (e) => e.stopPropagation());
@@ -115,6 +142,7 @@ export class ActivationBar {
   closeSubPopover(): boolean {
     if (!this.openPopover) return false;
     this.openPopover = null;
+    this.subPopoverDragState = createDraggablePersistedState();
     this.store.clearCanvasPickMode();
     this.render();
     return true;
@@ -135,6 +163,7 @@ export class ActivationBar {
     this.lastSelectedUnitId = unitId;
     this.stagedFireteamPartnerId = "";
     this.openPopover = null;
+    this.subPopoverDragState = createDraggablePersistedState();
     this.selectedChargeTargetIds.clear();
     this.dashLastRoll = null;
     this.customSpellName = "";
@@ -295,6 +324,8 @@ export class ActivationBar {
     const isActivated = u.flags.includes("activated");
     const isDeferred = u.flags.includes("deferred");
     const isDown = u.flags.includes("down");
+    const isEngaged =
+      getEngagedOpposingUnits(state, ruleset, profile.id).length > 0;
 
     const friendlyCandidates = state.rosters[profile.side].profiles.filter(
       (p) => {
@@ -341,9 +372,37 @@ export class ActivationBar {
         `
         : "";
 
-    const rangedStat = profile.stats?.rangedDice ?? profile.rangedDice;
-    const meleeStat = profile.stats?.meleeDice ?? profile.meleeDice;
-    const armStat = profile.stats?.armour ?? profile.armour ?? 0;
+    const effectiveFid = resolveUnitEffectiveFactionId(
+      state,
+      ruleset.catalog,
+      profile
+    );
+    const computedMetrics = profile.modelId
+      ? computeUnitWeregildAndStats({
+          state,
+          ruleset,
+          factionId: effectiveFid,
+          profile,
+        })
+      : null;
+    const isSlothHellKnight =
+      resolveBaseArchetypeModelId(ruleset.catalog, profile) ===
+        "md_hellknight" && effectiveFid === COURT_SIN_FACTION_IDS.sloth;
+    const rawRangedStat =
+      profile.stats?.rangedDice ??
+      profile.rangedDice ??
+      computedMetrics?.rangedDice;
+    const rangedStat =
+      isSlothHellKnight && (rawRangedStat ?? 0) < 1 ? 1 : rawRangedStat;
+    const meleeStat =
+      profile.stats?.meleeDice ??
+      profile.meleeDice ??
+      computedMetrics?.meleeDice;
+    const armStat =
+      profile.stats?.armour ??
+      profile.armour ??
+      computedMetrics?.armour ??
+      0;
 
     const statusChips: string[] = [];
     if (isActivated) {
@@ -376,9 +435,14 @@ export class ActivationBar {
     this.rootEl.innerHTML = `
       <div class="activation-bar idle-bar side-${profile.side}">
         <div class="act-unit-summary">
-          <span class="act-code-badge side-${profile.side}">${escapeHtml(
-      profile.code
-    )}</span>
+          <button
+            type="button"
+            id="act-focus-idle-btn"
+            class="act-code-badge clickable-unit-badge side-${profile.side} is-inspected"
+            title="Click to focus [${escapeHtml(profile.code)}] ${escapeHtml(
+      profile.name
+    )} in Right Sidebar"
+          >${escapeHtml(profile.code)}</button>
           <div class="act-name-stack">
             <strong class="act-unit-name" title="${escapeHtml(profile.name)}">${escapeHtml(
       profile.name
@@ -409,6 +473,30 @@ export class ActivationBar {
             ⇄ Forced Move${forced.active ? ": ON" : ""}
           </button>
           ${forcedModeGroup}
+
+          ${
+            isEngaged
+              ? `
+                <button
+                  type="button"
+                  id="act-idle-free-strike"
+                  class="act-btn act-amber-btn"
+                  title="Resolve out-of-activation Free Strike (1 Melee Weapon or PISTOL; Taedium disabled)"
+                >
+                  💀 Free Strike
+                </button>
+              `
+              : ""
+          }
+
+          <button
+            type="button"
+            id="act-idle-attack"
+            class="act-btn"
+            title="Open XCOM Combat Targeting &amp; Attack Resolution for this unit"
+          >
+            ⚔ Attack
+          </button>
 
           <button
             type="button"
@@ -452,13 +540,42 @@ export class ActivationBar {
       });
 
     this.rootEl
+      .querySelector<HTMLButtonElement>("#act-focus-idle-btn")
+      ?.addEventListener("click", () => {
+        this.store.selectEntity(
+          { kind: "unit", id: profile.id },
+          { forceFocus: true }
+        );
+      });
+
+    this.rootEl
       .querySelector<HTMLButtonElement>("#act-jump-active")
       ?.addEventListener("click", () => {
         const actId = this.store.getState().activeActivation?.unitId;
         if (actId) {
-          this.store.selectEntity({ kind: "unit", id: actId });
+          this.store.selectEntity(
+            { kind: "unit", id: actId },
+            { forceFocus: true }
+          );
           this.callbacks.onPanToUnit(actId);
         }
+      });
+
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#act-idle-free-strike")
+      ?.addEventListener("click", () => {
+        this.callbacks.onOpenCombatPanel?.(profile.id, {
+          preferredMode: "free_strike",
+          freeStrikeOnly: true,
+        });
+      });
+
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#act-idle-attack")
+      ?.addEventListener("click", () => {
+        this.callbacks.onOpenCombatPanel?.(profile.id, {
+          ignoreActivationLocks: true,
+        });
       });
 
     this.rootEl
@@ -557,14 +674,18 @@ export class ActivationBar {
 
       return `
         <div class="act-sub-popover">
-          <div class="act-pop-head">
-            <strong>⚔ Declare Charge Target(s) (≤12" Visible)</strong>
+          <div class="act-pop-head draggable-handle">
+            <div class="pop-head-title-row">
+              <span class="drag-grip" aria-hidden="true">⠿</span>
+              <strong>⚔ Declare Charge Target(s) (≤12" Visible)</strong>
+            </div>
             <div class="btn-row">
               <button type="button" id="act-charge-pick-board" class="mini-btn ${
                 pickActive ? "primary-mini" : ""
               }">
                 ${pickActive ? "🎯 Click Enemy on Board..." : "🎯 Pick on Board"}
               </button>
+              <button type="button" class="mini-btn drag-reset-btn" data-drag-reset title="Reset popover position">↺</button>
               <button type="button" data-close-pop class="mini-btn">✕</button>
             </div>
           </div>
@@ -676,11 +797,17 @@ export class ActivationBar {
 
       return `
         <div class="act-sub-popover">
-          <div class="act-pop-head">
-            <strong>💨 Risky Dash (${dashDist.toFixed(1)}" Allowance${
+          <div class="act-pop-head draggable-handle">
+            <div class="pop-head-title-row">
+              <span class="drag-grip" aria-hidden="true">⠿</span>
+              <strong>💨 Risky Dash (${dashDist.toFixed(1)}" Allowance${
         econ.hasSlow ? " • SLOW 3\" Base" : ""
       })</strong>
-            <button type="button" data-close-pop class="mini-btn">✕</button>
+            </div>
+            <div class="header-drag-actions">
+              <button type="button" class="mini-btn drag-reset-btn" data-drag-reset title="Reset popover position">↺</button>
+              <button type="button" data-close-pop class="mini-btn">✕</button>
+            </div>
           </div>
           ${badgesHtml}
           <div class="assist-mod-row">
@@ -761,9 +888,15 @@ export class ActivationBar {
 
       return `
         <div class="act-sub-popover">
-          <div class="act-pop-head">
-            <strong>🎯 Shoot Action — Pick Weapon Profile</strong>
-            <button type="button" data-close-pop class="mini-btn">✕</button>
+          <div class="act-pop-head draggable-handle">
+            <div class="pop-head-title-row">
+              <span class="drag-grip" aria-hidden="true">⠿</span>
+              <strong>🎯 Shoot Action — Pick Weapon Profile</strong>
+            </div>
+            <div class="header-drag-actions">
+              <button type="button" class="mini-btn drag-reset-btn" data-drag-reset title="Reset popover position">↺</button>
+              <button type="button" data-close-pop class="mini-btn">✕</button>
+            </div>
           </div>
           <div class="act-weapons-list">${weaponsHtml}</div>
           ${riskyCheckHtml}
@@ -845,13 +978,28 @@ export class ActivationBar {
         this.spellSinCarrierId !== "__none__" &&
         (!selectedCarrier || selectedCarrier.sinCount < this.spellSinCost);
 
+      const isCombatPanelSpell =
+        Boolean(this.callbacks.onOpenCombatPanel) &&
+        [
+          "up_goetic_burninginferno",
+          "up_rainingblood",
+          "up_dispassionategaze",
+          "up_goetic_sloth_charmofacedia",
+        ].includes(this.selectedSpellId);
+
       return `
         <div class="act-sub-popover">
-          <div class="act-pop-head">
-            <strong>✦ Cast Spell (Max ${econ.maxCastsPerSpell}/spell${
+          <div class="act-pop-head draggable-handle">
+            <div class="pop-head-title-row">
+              <span class="drag-grip" aria-hidden="true">⠿</span>
+              <strong>✦ Cast Spell (Max ${econ.maxCastsPerSpell}/spell${
         econ.hasShroudOfBalak ? " • Shroud of Balak" : ""
       })</strong>
-            <button type="button" data-close-pop class="mini-btn">✕</button>
+            </div>
+            <div class="header-drag-actions">
+              <button type="button" class="mini-btn drag-reset-btn" data-drag-reset title="Reset popover position">↺</button>
+              <button type="button" data-close-pop class="mini-btn">✕</button>
+            </div>
           </div>
 
           <div class="grid-2col">
@@ -913,14 +1061,20 @@ export class ActivationBar {
                 this.spellSinCost >= 6 ? "disabled" : ""
               }>+</button>
             </div>
-            <button
-              type="button"
-              id="act-spell-commit"
-              class="action-btn primary-btn compact-btn"
-              ${!castCheck.allowed || insufficientSin ? "disabled" : ""}
-            >
-              ✦ Cast (${castCheck.currentCount}/${castCheck.maxAllowed})
-            </button>
+            ${
+              isCombatPanelSpell
+                ? `<button type="button" id="act-spell-open-combat" class="action-btn primary-btn compact-btn" ${
+                    !castCheck.allowed ? "disabled" : ""
+                  } title="Arms targeting in Tactical Combat without marking cast until Resolve commits">🎯 Aim &amp; Cast in Combat →</button>`
+                : `<button
+                    type="button"
+                    id="act-spell-commit"
+                    class="action-btn primary-btn compact-btn"
+                    ${!castCheck.allowed || insufficientSin ? "disabled" : ""}
+                  >
+                    ✦ Cast (${castCheck.currentCount}/${castCheck.maxAllowed})
+                  </button>`
+            }
           </div>
           ${
             !castCheck.allowed
@@ -951,9 +1105,15 @@ export class ActivationBar {
 
       return `
         <div class="act-sub-popover">
-          <div class="act-pop-head">
-            <strong>⏳ Defer Activation (Entropy's Arrow)</strong>
-            <button type="button" data-close-pop class="mini-btn">✕</button>
+          <div class="act-pop-head draggable-handle">
+            <div class="pop-head-title-row">
+              <span class="drag-grip" aria-hidden="true">⠿</span>
+              <strong>⏳ Defer Activation (Entropy's Arrow)</strong>
+            </div>
+            <div class="header-drag-actions">
+              <button type="button" class="mini-btn drag-reset-btn" data-drag-reset title="Reset popover position">↺</button>
+              <button type="button" data-close-pop class="mini-btn">✕</button>
+            </div>
           </div>
           <label class="checkbox-row">
             <input type="checkbox" id="act-defer-spend" ${
@@ -1021,9 +1181,15 @@ export class ActivationBar {
 
       return `
         <div class="act-sub-popover">
-          <div class="act-pop-head">
-            <strong>🔥 Searing Flames (Crown of Hellfire): Enemies ≤1"</strong>
-            <button type="button" data-close-pop class="mini-btn">✕</button>
+          <div class="act-pop-head draggable-handle">
+            <div class="pop-head-title-row">
+              <span class="drag-grip" aria-hidden="true">⠿</span>
+              <strong>🔥 Searing Flames (Crown of Hellfire): Enemies ≤1"</strong>
+            </div>
+            <div class="header-drag-actions">
+              <button type="button" class="mini-btn drag-reset-btn" data-drag-reset title="Reset popover position">↺</button>
+              <button type="button" data-close-pop class="mini-btn">✕</button>
+            </div>
           </div>
           <div class="act-targets-list">${rows}</div>
           <div class="act-pop-foot">
@@ -1085,10 +1251,12 @@ export class ActivationBar {
       `);
     }
 
-    if (act.dashFailedEndPending) {
+    if (act.dashFailedEndPending || act.reloadEndPending) {
       stripParts.push(`
         <div class="act-failed-risky-banner">
-          <strong>🛑 ACTIVATION ENDED — FAILED RISKY ROLL</strong>
+          <strong>🛑 ACTIVATION ENDED — ${
+            act.reloadEndPending ? "RELOAD COMPLETED" : "FAILED RISKY ROLL"
+          }</strong>
           <button type="button" id="act-commit-failed-end" class="mini-btn danger-mini">
             ⏹ End Activation Now
           </button>
@@ -1150,6 +1318,41 @@ export class ActivationBar {
       );
     }
 
+    const sel = this.store.getSelection();
+    const isActorInspected = sel?.kind === "unit" && sel.id === profile.id;
+    if (sel?.kind === "unit" && sel.id !== profile.id) {
+      const inspectedProfile = this.store.findUnitProfile(sel.id);
+      const inspectedUnit = state.units[sel.id];
+      if (
+        inspectedProfile &&
+        inspectedUnit &&
+        !isUnitNonBlocking(inspectedUnit, ruleset.statusFlags)
+      ) {
+        const inspectedEngaged =
+          getEngagedOpposingUnits(state, ruleset, inspectedProfile.id).length >
+          0;
+        stripParts.push(
+          `<span class="act-inspecting-tag" title="Right Sidebar is inspecting [${escapeHtml(
+            inspectedProfile.code
+          )}] — Activation stays locked to [${escapeHtml(
+            profile.code
+          )}]">👁 Inspecting [${escapeHtml(inspectedProfile.code)}]</span>`
+        );
+        if (inspectedEngaged) {
+          stripParts.push(
+            `<button type="button" class="act-hook-chip" id="act-inspected-free-strike" title="Resolve out-of-activation Free Strike from inspected unit [${escapeHtml(
+              inspectedProfile.code
+            )}]">💀 [${escapeHtml(inspectedProfile.code)}] Free Strike</button>`
+          );
+        }
+        stripParts.push(
+          `<button type="button" class="act-hook-chip" id="act-inspected-attack" title="Open out-of-activation Combat Panel for inspected unit [${escapeHtml(
+            inspectedProfile.code
+          )}]">⚔ [${escapeHtml(inspectedProfile.code)}] Attack</button>`
+        );
+      }
+    }
+
     const remMove = Math.max(
       0,
       Number((act.moveAllowanceInches - act.moveUsedInches).toFixed(1))
@@ -1172,10 +1375,10 @@ export class ActivationBar {
           ${!econ.taediumStatus.enabled ? "disabled" : ""}
           title="${escapeHtml(
             econ.taediumStatus.reason ??
-              `Taedium Operandi (Silk Bed of Sloth): Gain +${econ.taediumSinGain} Sin and convert next normal Success Roll into a RISKY Roll (cannot be used on Dash/Climb)`
+              `Taedium Operandi (Silk Bed of Sloth): +0 DICE, gain +${econ.taediumSinGain} Sin and convert next normal Success Roll into a RISKY Roll (cannot be used on Dash/Climb)`
           )}"
         >
-          ⚡ Taedium (+${econ.taediumSinGain} Sin)
+          ⚡ Taedium (+${econ.taediumSinGain} Sin, RISKY)
         </button>
       `
       : "";
@@ -1191,9 +1394,16 @@ export class ActivationBar {
 
         <div class="act-main-row">
           <div class="act-actor-tag">
-            <span class="act-code-badge side-${profile.side}">▶ ${escapeHtml(
-      profile.code
-    )}</span>
+            <button
+              type="button"
+              id="act-focus-actor-btn"
+              class="act-code-badge clickable-unit-badge side-${profile.side} ${
+      isActorInspected ? "is-inspected" : ""
+    }"
+              title="Click to inspect acting unit [${escapeHtml(
+                profile.code
+              )}] ${escapeHtml(profile.name)} in Right Sidebar"
+            >▶ ${escapeHtml(profile.code)}</button>
             ${
               act.stoodUpFromDown
                 ? `<span class="act-half-tag" title="Stood up from Down — Movement halved for entire Activation">½ MV</span>`
@@ -1386,6 +1596,17 @@ export class ActivationBar {
       </div>
     `;
 
+    this.subPopoverDragCtrl?.destroy();
+    this.subPopoverDragCtrl = null;
+    const subPopEl =
+      this.rootEl.querySelector<HTMLElement>(".act-sub-popover");
+    if (subPopEl) {
+      this.subPopoverDragCtrl = makeDraggable(subPopEl, ".act-pop-head", {
+        persistedState: this.subPopoverDragState,
+        paddingPx: 10,
+      });
+    }
+
     this.bindActiveEvents(profile);
   }
 
@@ -1402,6 +1623,7 @@ export class ActivationBar {
       .forEach((btn) =>
         btn.addEventListener("click", () => {
           this.openPopover = null;
+          this.subPopoverDragState = createDraggablePersistedState();
           this.store.clearCanvasPickMode();
           this.render();
         })
@@ -1494,10 +1716,45 @@ export class ActivationBar {
       });
 
     this.rootEl
+      .querySelector<HTMLButtonElement>("#act-focus-actor-btn")
+      ?.addEventListener("click", () => {
+        this.store.selectEntity(
+          { kind: "unit", id: profile.id },
+          { forceFocus: true }
+        );
+      });
+
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#act-inspected-free-strike")
+      ?.addEventListener("click", () => {
+        const curSel = this.store.getSelection();
+        if (curSel?.kind === "unit") {
+          this.callbacks.onOpenCombatPanel?.(curSel.id, {
+            preferredMode: "free_strike",
+            freeStrikeOnly: true,
+          });
+        }
+      });
+
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#act-inspected-attack")
+      ?.addEventListener("click", () => {
+        const curSel = this.store.getSelection();
+        if (curSel?.kind === "unit") {
+          this.callbacks.onOpenCombatPanel?.(curSel.id, {
+            ignoreActivationLocks: true,
+          });
+        }
+      });
+
+    this.rootEl
       .querySelector<HTMLButtonElement>("#act-select-partner")
       ?.addEventListener("click", () => {
         if (act.fireteamPartnerId) {
-          this.store.selectEntity({ kind: "unit", id: act.fireteamPartnerId });
+          this.store.selectEntity(
+            { kind: "unit", id: act.fireteamPartnerId },
+            { forceFocus: true }
+          );
           this.callbacks.onPanToUnit(act.fireteamPartnerId);
         }
       });
@@ -1585,6 +1842,13 @@ export class ActivationBar {
       .querySelector<HTMLButtonElement>("#act-btn-shoot")
       ?.addEventListener("click", () => {
         this.store.dismissUnpinnedLoS();
+        if (this.callbacks.onOpenCombatPanel) {
+          this.openPopover = null;
+          this.callbacks.onOpenCombatPanel(profile.id, {
+            preferredMode: "shoot",
+          });
+          return;
+        }
         this.openPopover = this.openPopover === "shoot" ? null : "shoot";
         this.render();
       });
@@ -1594,6 +1858,12 @@ export class ActivationBar {
       ?.addEventListener("click", () => {
         this.store.dismissUnpinnedLoS();
         this.openPopover = null;
+        if (this.callbacks.onOpenCombatPanel) {
+          this.callbacks.onOpenCombatPanel(profile.id, {
+            preferredMode: "fight",
+          });
+          return;
+        }
         this.store.updateActiveActivation({
           fightUsed: true,
           taediumRiskyPending: false,
@@ -1968,6 +2238,22 @@ export class ActivationBar {
         });
 
       this.rootEl
+        .querySelector<HTMLButtonElement>("#act-spell-open-combat")
+        ?.addEventListener("click", () => {
+          const tier = Math.max(1, Math.min(3, this.spellSinCost || 1));
+          const key =
+            this.selectedSpellId === "up_dispassionategaze" ||
+            this.selectedSpellId === "up_goetic_sloth_charmofacedia"
+              ? `spell:${this.selectedSpellId}:1`
+              : `spell:${this.selectedSpellId}:${tier}`;
+          this.openPopover = null;
+          this.callbacks.onOpenCombatPanel?.(profile.id, {
+            preferredMode: "spell",
+            actionKey: key,
+          });
+        });
+
+      this.rootEl
         .querySelector<HTMLButtonElement>("#act-spell-commit")
         ?.addEventListener("click", () => {
           const spellId =
@@ -2079,8 +2365,29 @@ export class ActivationBar {
   private render(): void {
     const state = this.store.getState();
     const ruleset = this.store.getRuleset();
-    const sel = this.store.getSelection();
+    const act = state.activeActivation;
 
+    // When an Activation is active, lock the Activation Bar strictly to the acting unit
+    // so inspecting any other unit, terrain piece, or empty ground never hides or hijacks it.
+    if (act) {
+      const actingProfile = this.store.findUnitProfile(act.unitId);
+      const actingUnit = state.units[act.unitId];
+      if (
+        actingProfile &&
+        actingUnit &&
+        !isUnitNonBlocking(actingUnit, ruleset.statusFlags)
+      ) {
+        if (this.lastSelectedUnitId !== actingProfile.id) {
+          this.resetTransientForUnit(actingProfile.id);
+        }
+        this.rootEl.classList.remove("hidden");
+        this.container.classList.add("has-activation-bar");
+        this.renderActiveUnitBar(actingProfile);
+        return;
+      }
+    }
+
+    const sel = this.store.getSelection();
     if (!sel || sel.kind !== "unit") {
       this.resetTransientForUnit(null);
       this.rootEl.classList.add("hidden");
@@ -2105,11 +2412,6 @@ export class ActivationBar {
 
     this.rootEl.classList.remove("hidden");
     this.container.classList.add("has-activation-bar");
-
-    if (state.activeActivation?.unitId === profile.id) {
-      this.renderActiveUnitBar(profile);
-    } else {
-      this.renderIdleSelectedBar(profile);
-    }
+    this.renderIdleSelectedBar(profile);
   }
 }

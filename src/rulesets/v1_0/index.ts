@@ -107,6 +107,9 @@ function parseRuleEntryDict(rawDict: unknown): Record<string, CatalogRuleEntry> 
       id,
       name: typeof entry.name === "string" ? entry.name : id,
       rulesText: typeof entry.rulesText === "string" ? entry.rulesText : "",
+      ...(typeof entry.factionId === "string" && entry.factionId.trim()
+        ? { factionId: entry.factionId.trim() }
+        : {}),
       ...(aura ? { aura } : {}),
       ...(entry.powerKind === "spell" ||
       entry.powerKind === "ability" ||
@@ -464,6 +467,53 @@ export const v1_0Ruleset: RulesetConstants = {
   morale: {
     casualtyThresholdRatio:
       rawConstants.morale?.casualtyThresholdRatio ?? 0.5,
+  },
+  los: {
+    infiniteHeightTags: Array.isArray(
+      (rawConstants as Record<string, unknown>).los &&
+        ((rawConstants as Record<string, unknown>).los as Record<string, unknown>)
+          .infiniteHeightTags
+    )
+      ? [
+          ...(((rawConstants as Record<string, unknown>).los as {
+            infiniteHeightTags: string[];
+          }).infiniteHeightTags),
+        ]
+      : ["smoke"],
+    coverTag:
+      ((rawConstants as Record<string, unknown>).los as
+        | { coverTag?: string }
+        | undefined)?.coverTag ?? "cover",
+    coverContactToleranceInches:
+      ((rawConstants as Record<string, unknown>).los as
+        | {
+            coverContactToleranceInches?: number;
+            coverContactEpsilonInches?: number;
+          }
+        | undefined)?.coverContactToleranceInches ??
+      ((rawConstants as Record<string, unknown>).los as
+        | { coverContactEpsilonInches?: number }
+        | undefined)?.coverContactEpsilonInches ??
+      0.5,
+    coverContactEpsilonInches:
+      ((rawConstants as Record<string, unknown>).los as
+        | {
+            coverContactToleranceInches?: number;
+            coverContactEpsilonInches?: number;
+          }
+        | undefined)?.coverContactToleranceInches ??
+      ((rawConstants as Record<string, unknown>).los as
+        | { coverContactEpsilonInches?: number }
+        | undefined)?.coverContactEpsilonInches ??
+      0.5,
+    coverMinHeightInches:
+      ((rawConstants as Record<string, unknown>).los as
+        | { coverMinHeightInches?: number }
+        | undefined)?.coverMinHeightInches ?? 0.5,
+    elevatedAdvantageInches:
+      ((rawConstants as Record<string, unknown>).los as
+        | { elevatedAdvantageInches?: number }
+        | undefined)?.elevatedAdvantageInches ?? 3.0,
   },
   catalog: v1_0Catalog,
 };
@@ -1444,3 +1494,5 @@ export function extractInitialKeywordMarkers(
 }
 
 export * from "./activationRules";
+export * from "./loadoutRules";
+export * from "./combatRules";
