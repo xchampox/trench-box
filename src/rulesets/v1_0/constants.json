@@ -169,7 +169,16 @@
     "gapSqueezeRatio": 0.50,
     "slowDashMoveInches": 3.0,
     "slopeTags": ["slope", "ramp"],
-    "trenchTag": "trench"
+    "trenchTag": "trench",
+    "trenchWallTags": ["trench", "trench_wall"],
+    "climbingDeviceTags": ["ladder", "stairs", "ramp", "climb_device"],
+    "raisedGroundTag": "raised_ground",
+    "steepRaisedGroundMinInches": 3.0,
+    "gapJumpMinDepthInches": 1.0,
+    "gapJumpMaxMoveRatio": 0.5,
+    "divingChargeMinDropInches": 3.0,
+    "ledgeFallProximityInches": 1.0,
+    "dangerousTag": "dangerous"
   },
   "morale": {
     "casualtyThresholdRatio": 0.5

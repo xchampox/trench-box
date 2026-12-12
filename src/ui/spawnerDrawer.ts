@@ -1,11 +1,17 @@
 import { formatSignedInches } from "../engine/canvas";
-import { formatBaseLabel, parseAuraRadiiInput } from "../engine/geometry";
+import {
+  formatBaseLabel,
+  getCompoundGroupPieces,
+  parseAuraRadiiInput,
+} from "../engine/geometry";
 import type { EngineStore } from "../engine/state";
 import type {
   BaseShape,
   CatalogModelDef,
   Side,
   TerrainFootprintShape,
+  TerrainPrefabCategory,
+  TerrainPrefabDef,
 } from "../engine/types";
 import { generateSmartTokenCodes } from "../importers/trenchCompanion";
 import {
@@ -26,6 +32,19 @@ export interface SpawnerDrawerCallbacks {
 }
 
 type TokenSpawnerMode = "custom" | "catalog";
+type TerrainSpawnerMode = "prefabs" | "custom";
+
+const PREFAB_CATEGORY_ORDER: {
+  id: TerrainPrefabCategory;
+  label: string;
+}[] = [
+  { id: "ruined_buildings", label: "Ruined Buildings (Compound)" },
+  { id: "trenches_raised", label: "Trenches & Raised Ground" },
+  { id: "linear_cover", label: "Linear Cover" },
+  { id: "difficult_terrain", label: "Difficult Terrain (×2 Move)" },
+  { id: "dangerous_terrain", label: "Dangerous Terrain (Risky)" },
+  { id: "landmarks_smoke", label: "Landmarks & Smoke" },
+];
 
 const MERCENARIES_FILTER_VALUE = MERCENARIES_FILTER_ID;
 
@@ -89,6 +108,13 @@ export class SpawnerDrawer {
   private spawnCatalogBtn!: HTMLButtonElement;
 
   // Terrain & Marker Spawner controls
+  private terrainSpawnerMode: TerrainSpawnerMode = "prefabs";
+  private terrainModeBtns = new Map<TerrainSpawnerMode, HTMLButtonElement>();
+  private terrainPrefabPaneEl!: HTMLDivElement;
+  private terrainCustomPaneEl!: HTMLDivElement;
+  private terrainPrefabSelect!: HTMLSelectElement;
+  private terrainPrefabPreviewEl!: HTMLDivElement;
+  private terrainPrefabRotSelect!: HTMLSelectElement;
   private terrainPresetSelect!: HTMLSelectElement;
   private terrainShapeSelect!: HTMLSelectElement;
   private spawnObjectiveBtn!: HTMLButtonElement;
@@ -192,6 +218,21 @@ export class SpawnerDrawer {
           )} / Block ${formatSignedInches(preset.blockingZ)})</option>`
       )
       .join("");
+
+    const prefabs = ruleset.terrainPrefabs ?? [];
+    const terrainPrefabOptionsHtml = PREFAB_CATEGORY_ORDER.map((cat) => {
+      const catItems = prefabs.filter((p) => p.category === cat.id);
+      if (catItems.length === 0) return "";
+      const opts = catItems
+        .map(
+          (p) =>
+            `<option value="${escapeHtml(p.id)}">${escapeHtml(p.label)}${
+              p.parts.length > 1 ? ` (${p.parts.length}p)` : ""
+            }</option>`
+        )
+        .join("");
+      return `<optgroup label="${escapeHtml(cat.label)}">${opts}</optgroup>`;
+    }).join("");
 
     const factionOptionsHtml = this.buildFactionOptionsHtml();
 
@@ -334,23 +375,56 @@ export class SpawnerDrawer {
         <section class="panel-card">
           <h3 class="card-title">3. Terrain &amp; Markers</h3>
 
-          <label class="field-label" for="sp-terrain-preset">Terrain Preset</label>
-          <select id="sp-terrain-preset" class="field-input">
-            ${terrainPresetOptionsHtml}
-          </select>
+          <div class="segmented-group full-seg" role="tablist" aria-label="Terrain Spawner Mode">
+            <button type="button" class="seg-btn active" data-terr-mode="prefabs">v1.1 Prefabs (${prefabs.length})</button>
+            <button type="button" class="seg-btn" data-terr-mode="custom">Custom Polygon</button>
+          </div>
 
-          <label class="field-label" for="sp-terrain-shape">Footprint Shape</label>
-          <select id="sp-terrain-shape" class="field-input">
-            <option value="box_6x6">6" × 6" Ruin / Block Box</option>
-            <option value="l_ruin_8x5">8" × 5" L-Ruin Polygon</option>
-            <option value="strip_8x2_5">8" × 2.5" Trench / Wall Strip</option>
-            <option value="wire_6x1_5">6" × 1.5" Barbed Wire Strip</option>
-            <option value="crater_4">4" Rough Crater Polygon</option>
-          </select>
+          <!-- PANE 3A: 20-PREFAB V1.1 TERRAIN PALETTE -->
+          <div id="sp-terr-pane-prefabs" class="sp-mode-pane">
+            <label class="field-label" for="sp-terrain-prefab">Standard v1.1 Battlefield Prefab</label>
+            <select id="sp-terrain-prefab" class="field-input">
+              ${terrainPrefabOptionsHtml}
+            </select>
 
-          <button type="button" id="sp-spawn-terrain" class="action-btn secondary-btn full-width">
-            + Spawn Terrain Piece
-          </button>
+            <div id="sp-prefab-preview" class="sp-cat-preview"></div>
+
+            <div class="grid-2col align-center-row">
+              <div>
+                <label class="field-label" for="sp-prefab-rot">Orientation</label>
+                <select id="sp-prefab-rot" class="field-input compact-select">
+                  <option value="0">0° (North)</option>
+                  <option value="90">90° (East)</option>
+                  <option value="180">180° (South)</option>
+                  <option value="270">270° (West)</option>
+                </select>
+              </div>
+              <button type="button" id="sp-spawn-prefab" class="action-btn primary-btn" style="margin-top:16px">
+                + Spawn Prefab
+              </button>
+            </div>
+          </div>
+
+          <!-- PANE 3B: CUSTOM PRIMITIVE POLYGON SPAWNER -->
+          <div id="sp-terr-pane-custom" class="sp-mode-pane hidden">
+            <label class="field-label" for="sp-terrain-preset">Terrain Preset</label>
+            <select id="sp-terrain-preset" class="field-input">
+              ${terrainPresetOptionsHtml}
+            </select>
+
+            <label class="field-label" for="sp-terrain-shape">Footprint Shape</label>
+            <select id="sp-terrain-shape" class="field-input">
+              <option value="box_6x6">6" × 6" Ruin / Block Box</option>
+              <option value="l_ruin_8x5">8" × 5" L-Ruin Polygon</option>
+              <option value="strip_8x2_5">8" × 2.5" Trench / Wall Strip</option>
+              <option value="wire_6x1_5">6" × 1.5" Barbed Wire Strip</option>
+              <option value="crater_4">4" Rough Crater Polygon</option>
+            </select>
+
+            <button type="button" id="sp-spawn-terrain" class="action-btn secondary-btn full-width">
+              + Spawn Terrain Piece
+            </button>
+          </div>
 
           <div class="card-sep"></div>
 
@@ -372,7 +446,9 @@ export class SpawnerDrawer {
           </div>
 
           <ul class="shortcut-list">
-            <li><kbd>Drag</kbd> Move token (<kbd>Shift</kbd> = Free bypass)</li>
+            <li><kbd>Tab</kbd> Toggle X-Ray • <kbd>Hold V</kbd> Momentary X-Ray</li>
+            <li><kbd>?</kbd> / <kbd>L</kbd> Visual Terrain &amp; Board Legend</li>
+            <li><kbd>Drag</kbd> Move token (<kbd>Alt</kbd> = Under/Top floor • <kbd>Shift</kbd> = Free)</li>
             <li><kbd>Alt+Click</kbd> Set 2.5D LoS Target (<kbd>📌</kbd> to pin)</li>
             <li><kbd>T</kbd> Toggle Enemy Melee Threat &amp; 1" Screens</li>
             <li><kbd>Right-Click</kbd> (mid-drag) Add corner waypoint</li>
@@ -432,6 +508,21 @@ export class SpawnerDrawer {
     this.spawnCatalogBtn =
       this.root.querySelector<HTMLButtonElement>("#sp-spawn-catalog")!;
 
+    this.terrainPrefabPaneEl = this.root.querySelector<HTMLDivElement>(
+      "#sp-terr-pane-prefabs"
+    )!;
+    this.terrainCustomPaneEl = this.root.querySelector<HTMLDivElement>(
+      "#sp-terr-pane-custom"
+    )!;
+    this.terrainPrefabSelect = this.root.querySelector<HTMLSelectElement>(
+      "#sp-terrain-prefab"
+    )!;
+    this.terrainPrefabPreviewEl = this.root.querySelector<HTMLDivElement>(
+      "#sp-prefab-preview"
+    )!;
+    this.terrainPrefabRotSelect = this.root.querySelector<HTMLSelectElement>(
+      "#sp-prefab-rot"
+    )!;
     this.terrainPresetSelect =
       this.root.querySelector<HTMLSelectElement>("#sp-terrain-preset")!;
     this.terrainShapeSelect =
@@ -510,6 +601,22 @@ export class SpawnerDrawer {
       this.handleSpawnCatalogUnit();
     });
 
+    this.root
+      .querySelectorAll<HTMLButtonElement>("[data-terr-mode]")
+      .forEach((btn) => {
+        const mode = btn.dataset.terrMode as TerrainSpawnerMode;
+        this.terrainModeBtns.set(mode, btn);
+        btn.addEventListener("click", () => this.setTerrainSpawnerMode(mode));
+      });
+
+    this.terrainPrefabSelect.addEventListener("change", () => {
+      this.syncTerrainPrefabPreview();
+    });
+
+    this.root
+      .querySelector<HTMLButtonElement>("#sp-spawn-prefab")!
+      .addEventListener("click", () => this.handleSpawnTerrainPrefab());
+
     this.terrainPresetSelect.addEventListener("change", () => {
       const preset = this.store
         .getRuleset()
@@ -522,6 +629,8 @@ export class SpawnerDrawer {
     this.root
       .querySelector<HTMLButtonElement>("#sp-spawn-terrain")!
       .addEventListener("click", () => this.handleSpawnTerrain());
+
+    this.syncTerrainPrefabPreview();
 
     this.spawnObjectiveBtn.addEventListener("click", () => {
       this.store.spawnScenarioMarker();
@@ -958,6 +1067,84 @@ export class SpawnerDrawer {
     );
   }
 
+  private setTerrainSpawnerMode(mode: TerrainSpawnerMode): void {
+    if (this.terrainSpawnerMode === mode) return;
+    this.terrainSpawnerMode = mode;
+    for (const [m, btn] of this.terrainModeBtns.entries()) {
+      btn.classList.toggle("active", m === mode);
+    }
+    this.terrainPrefabPaneEl.classList.toggle("hidden", mode !== "prefabs");
+    this.terrainCustomPaneEl.classList.toggle("hidden", mode !== "custom");
+  }
+
+  private getSelectedTerrainPrefab(): TerrainPrefabDef | undefined {
+    const id = this.terrainPrefabSelect.value;
+    return (this.store.getRuleset().terrainPrefabs ?? []).find(
+      (p) => p.id === id
+    );
+  }
+
+  private syncTerrainPrefabPreview(): void {
+    const prefab = this.getSelectedTerrainPrefab();
+    if (!prefab) {
+      this.terrainPrefabPreviewEl.innerHTML = `<div class="rs-micro-hint">No v1.1 prefab selected.</div>`;
+      return;
+    }
+
+    const isCompound = prefab.parts.length > 1;
+    const partLabel = isCompound
+      ? `Compound • ${prefab.parts.length} parts`
+      : "Single Piece";
+    const maxFloor = Math.max(...prefab.parts.map((p) => p.floorZ));
+    const minFloor = Math.min(...prefab.parts.map((p) => p.floorZ));
+    const maxBlock = Math.max(...prefab.parts.map((p) => p.blockingZ));
+    const uniqueTags = Array.from(
+      new Set(prefab.parts.flatMap((p) => p.tags))
+    );
+
+    const floorBadge =
+      minFloor !== maxFloor
+        ? `Floor ${formatSignedInches(minFloor)}..${formatSignedInches(maxFloor)}`
+        : `Floor ${formatSignedInches(maxFloor)}`;
+
+    this.terrainPrefabPreviewEl.innerHTML = `
+      <div class="sp-cat-head">
+        <strong>${escapeHtml(prefab.label)}</strong>
+        <span class="sp-cat-faction-tag">${escapeHtml(partLabel)}</span>
+      </div>
+      <div class="sp-cat-stats">
+        <span>${escapeHtml(floorBadge)}</span>
+        <span>•</span>
+        <span>Max Block <strong>${formatSignedInches(maxBlock)}</strong></span>
+      </div>
+      <div class="sp-cat-traits">${escapeHtml(prefab.summary)}</div>
+      ${
+        uniqueTags.length > 0
+          ? `<div class="sp-cat-traits muted">Tags: ${escapeHtml(
+              uniqueTags.join(", ")
+            )}</div>`
+          : ""
+      }
+    `;
+  }
+
+  private handleSpawnTerrainPrefab(): void {
+    const prefab = this.getSelectedTerrainPrefab();
+    if (!prefab) return;
+    const rotDeg = Number(this.terrainPrefabRotSelect.value) || 0;
+    const spawned = this.store.spawnTerrainPrefab(prefab.id, {
+      rotDeg,
+    });
+    if (spawned.length > 0) {
+      this.callbacks?.onToast?.(
+        `Spawned "${prefab.label}"${
+          spawned.length > 1 ? ` (${spawned.length}-part compound group)` : ""
+        }${rotDeg !== 0 ? ` @ ${rotDeg}°` : ""}.`,
+        "info"
+      );
+    }
+  }
+
   private handleSpawnTerrain(): void {
     const presetId = this.terrainPresetSelect.value;
     const shape = this.terrainShapeSelect.value as TerrainFootprintShape;
@@ -996,10 +1183,18 @@ export class SpawnerDrawer {
     if (sel?.kind === "terrain") {
       const piece = state.terrain.find((t) => t.id === sel.id);
       if (piece) {
+        const groupCount = getCompoundGroupPieces(
+          piece.id,
+          state.terrain
+        ).length;
+        const suffix =
+          groupCount > 1 && !this.store.getTerrainSinglePartEditMode()
+            ? " Group"
+            : " Piece";
         this.togglePieceLockBtn.classList.remove("hidden");
         this.togglePieceLockBtn.textContent = piece.locked
-          ? "🔓 Unlock Piece"
-          : "🔒 Lock Piece";
+          ? `🔓 Unlock${suffix}`
+          : `🔒 Lock${suffix}`;
       } else {
         this.togglePieceLockBtn.classList.add("hidden");
       }

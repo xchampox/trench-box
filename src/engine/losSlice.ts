@@ -120,6 +120,12 @@ export class LoSSliceRenderer {
     for (const iv of res.intervals) {
       minZ = Math.min(minZ, iv.floorZ, iv.obstacleTop);
       maxZ = Math.max(maxZ, iv.floorZ, iv.obstacleTop);
+      if (iv.slabs) {
+        for (const slab of iv.slabs) {
+          minZ = Math.min(minZ, slab.bottomZ);
+          maxZ = Math.max(maxZ, slab.topZ);
+        }
+      }
     }
     minZ -= 0.6;
     maxZ += 0.85;
@@ -158,7 +164,7 @@ export class LoSSliceRenderer {
       ctx.fillText(label, x0 - colW - 4, py);
     }
 
-    // 2. Earth substrate & Intersected Terrain Blocks across [0..horizGap]
+    // 2. Earth substrate, Intersected Terrain Blocks, & Suspended Hollow Decks across [0..horizGap]
     if (res.horizGap > 1e-5) {
       for (const iv of res.intervals) {
         const ix0 = dToX(iv.dStart);
@@ -181,11 +187,7 @@ export class LoSSliceRenderer {
           ctx.moveTo(ix0, zToY(0));
           ctx.lineTo(ix1, zToY(0));
           ctx.stroke();
-          continue;
-        }
-
-        // Terrain mass or trench cavity profile
-        if (iv.obstacleTop < 0) {
+        } else if (iv.obstacleTop < 0) {
           // Recessed trench cavity floor & side walls up to 0"
           const yTrench = zToY(iv.obstacleTop);
           const yZero = zToY(0);
@@ -201,7 +203,7 @@ export class LoSSliceRenderer {
           ctx.lineTo(ix1, yZero);
           ctx.stroke();
         } else {
-          const baseZ = Math.min(0, iv.floorZ);
+          const baseZ = Math.min(0, iv.floorZ, iv.obstacleTop);
           const yBase = zToY(baseZ);
           const yBlockTop = zToY(iv.obstacleTop);
           const bh = Math.max(2, yBase - yBlockTop);
@@ -217,11 +219,29 @@ export class LoSSliceRenderer {
           ctx.strokeRect(ix0, yBlockTop, iw, bh);
         }
 
+        // Suspended hollow bridge/overhang slabs `[bottomZ, topZ]`
+        if (iv.slabs && iv.slabs.length > 0) {
+          for (const slab of iv.slabs) {
+            const yTopSlab = zToY(slab.topZ);
+            const yBotSlab = zToY(slab.bottomZ);
+            const sh = Math.max(3, yBotSlab - yTopSlab);
+            ctx.fillStyle = "rgba(116, 86, 52, 0.84)";
+            ctx.fillRect(ix0, yTopSlab, iw, sh);
+            ctx.strokeStyle = "#f0c75e";
+            ctx.lineWidth = 1.4;
+            ctx.strokeRect(ix0, yTopSlab, iw, sh);
+          }
+        }
+
         // Compact terrain label if wide enough
-        if (iw >= 34) {
-          const zTag =
-            iv.obstacleTop > 0 ? `+${iv.obstacleTop}"` : `${iv.obstacleTop}"`;
-          const rawLabel = `${iv.label} (${zTag})`;
+        const topLabelPiece =
+          iv.slabs && iv.slabs.length > 0
+            ? iv.slabs[iv.slabs.length - 1]
+            : null;
+        if (iw >= 34 && (iv.terrainId || topLabelPiece)) {
+          const labelTopZ = topLabelPiece ? topLabelPiece.topZ : iv.obstacleTop;
+          const zTag = labelTopZ > 0 ? `+${labelTopZ}"` : `${labelTopZ}"`;
+          const rawLabel = `${topLabelPiece ? topLabelPiece.label : iv.label} (${zTag})`;
           ctx.save();
           ctx.font = "600 9px 'Segoe UI', system-ui, sans-serif";
           ctx.fillStyle = "#dfd9cc";
@@ -230,7 +250,7 @@ export class LoSSliceRenderer {
           const midX = (ix0 + ix1) * 0.5;
           const labelY = Math.min(
             yBottom - 3,
-            Math.max(yTop + 11, zToY(iv.obstacleTop) - 3)
+            Math.max(yTop + 11, zToY(labelTopZ) - 3)
           );
           const clippedText = truncateToWidth(ctx, rawLabel, iw - 4);
           if (clippedText) {

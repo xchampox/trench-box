@@ -1,12 +1,18 @@
 import type {
   BaseShape,
   BoardConfig,
+  ClimbEdgeKind,
   ClimbEvent,
+  DangerousTerrainEvent,
   FallEvent,
+  GapJumpEvent,
+  GapJumpFallLandingSpec,
+  LedgeDropProximity,
   LoSInterval25D,
   LoSRaySample25D,
   LoSResult25D,
   LoSStatus,
+  LoSSuspendedSlab25D,
   MeleeEngagementPair,
   MovementRulesConfig,
   Point2D,
@@ -1438,8 +1444,44 @@ function areBaseAndSunkenWallsViolated(
   return false;
 }
 
+/**
+ * Returns true if `piece` is a structural barrier (wall, window sill, parapet, or
+ * linear cover wall tagged `"non_standable"` / `"wall"`) on which a unit base may
+ * NEVER rest at the end of a move, spawn, or deployment (though non-impassable
+ * barriers may still be vaulted/crossed onto a walkable surface beyond).
+ */
+export function isNonStandableBarrierPiece(piece: TerrainPiece): boolean {
+  if (piece.points.length < 3) return false;
+  if (piece.partRole === "breach") return false;
+  if (
+    piece.partRole === "wall" ||
+    piece.partRole === "window" ||
+    piece.partRole === "doorway"
+  ) {
+    return true;
+  }
+  if (piece.tags.includes("non_standable") || piece.tags.includes("wall")) {
+    return true;
+  }
+  return false;
+}
+
+export function doesPieceSolidMassOverlapUnitZ(
+  piece: TerrainPiece,
+  zEnd: number,
+  effHeight: number
+): boolean {
+  const lowZ = piece.undersideZ ?? Number.NEGATIVE_INFINITY;
+  const pieceTopZ =
+    piece.floorZ < -1e-5
+      ? Math.max(0, piece.blockingZ)
+      : Math.max(piece.floorZ, piece.blockingZ);
+  return pieceTopZ > zEnd + 0.05 && lowZ < zEnd + effHeight - 1e-4;
+}
+
 function collectSolidTerrainObstaclePolygons(
   zEnd: number,
+  effHeight: number,
   terrain: readonly TerrainPiece[] | undefined,
   movementRules: MovementRulesConfig | undefined
 ): TerrainPiece[] {
@@ -1451,7 +1493,26 @@ function collectSolidTerrainObstaclePolygons(
   const out: TerrainPiece[] = [];
   for (const piece of terrain) {
     if (piece.points.length < 3) continue;
+    // Hollow suspended bridges/overhangs/lintels (`undersideZ`) with clear headroom above the unit do not block the underpass
+    if (
+      piece.undersideZ !== undefined &&
+      zEnd + effHeight <= piece.undersideZ + 1e-4
+    ) {
+      continue;
+    }
     if (piece.tags.includes(impassableTag)) {
+      if (
+        piece.undersideZ === undefined ||
+        doesPieceSolidMassOverlapUnitZ(piece, zEnd, effHeight)
+      ) {
+        out.push(piece);
+      }
+      continue;
+    }
+    if (
+      isNonStandableBarrierPiece(piece) &&
+      doesPieceSolidMassOverlapUnitZ(piece, zEnd, effHeight)
+    ) {
       out.push(piece);
       continue;
     }
@@ -1510,12 +1571,9 @@ function resolveNonOverlappingWithStatus(
       }
     }
 
-    const overlapsVertically = areVerticalSpansOverlapping(
-      zEnd,
-      effHeight,
-      b.z,
-      b.effHeight
-    );
+    // Rulebook pp. 15, 18, 20: Unit-to-unit base footprints only block overlap when |z1 - z2| < 2.0"
+    // (never colliding Z 0" underpass units with Z +3" overhead bridge/mezzanine units).
+    const overlapsVertically = Math.abs(zEnd - b.z) < 2.0 - 1e-4;
     if (overlapsVertically || extraHorizBuffer > 0) {
       blockerConstraints.push({ blocker: b, extraHorizBuffer });
     }
@@ -1523,6 +1581,7 @@ function resolveNonOverlappingWithStatus(
 
   const solidPolygons = collectSolidTerrainObstaclePolygons(
     zEnd,
+    effHeight,
     terrain,
     movementRules
   );
@@ -1824,17 +1883,106 @@ export function rotatePolygonAroundCentroid(
   deltaDeg: number
 ): Point2D[] {
   const center = polygonCentroid(points);
+  return rotatePolygonAroundPivot(points, center, deltaDeg);
+}
+
+export function rotatePolygonAroundPivot(
+  points: readonly Point2D[],
+  pivot: Point2D,
+  deltaDeg: number
+): Point2D[] {
   const rad = (deltaDeg * Math.PI) / 180;
   const cos = Math.cos(rad);
   const sin = Math.sin(rad);
   return points.map((p) => {
-    const dx = p.x - center.x;
-    const dy = p.y - center.y;
+    const dx = p.x - pivot.x;
+    const dy = p.y - pivot.y;
     return {
-      x: roundCoord(center.x + dx * cos + dy * sin),
-      y: roundCoord(center.y - dx * sin + dy * cos),
+      x: roundCoord(pivot.x + dx * cos + dy * sin),
+      y: roundCoord(pivot.y - dx * sin + dy * cos),
     };
   });
+}
+
+/**
+ * Returns all TerrainPieces belonging to the same compound group (`compoundId`),
+ * or `[piece]` for standalone single-polygon terrain pieces.
+ */
+export function getCompoundGroupPieces(
+  terrainIdOrCompoundId: string,
+  terrain: readonly TerrainPiece[]
+): TerrainPiece[] {
+  const direct = terrain.find((p) => p.id === terrainIdOrCompoundId);
+  if (direct) {
+    if (direct.compoundId) {
+      return terrain.filter((p) => p.compoundId === direct.compoundId);
+    }
+    return [direct];
+  }
+  return terrain.filter((p) => p.compoundId === terrainIdOrCompoundId);
+}
+
+/**
+ * Computes the area-weighted centroid of a compound terrain group (falling back to
+ * vertex mean for zero-area segments).
+ */
+export function computeTerrainPiecesCentroid(
+  pieces: readonly TerrainPiece[]
+): Point2D {
+  if (pieces.length === 0) return { x: 0, y: 0 };
+  if (pieces.length === 1) return polygonCentroid(pieces[0].points);
+
+  let totalArea = 0;
+  let sumX = 0;
+  let sumY = 0;
+  let vertCount = 0;
+  let vSumX = 0;
+  let vSumY = 0;
+
+  for (const piece of pieces) {
+    for (const pt of piece.points) {
+      vSumX += pt.x;
+      vSumY += pt.y;
+      vertCount += 1;
+    }
+    if (piece.points.length < 3) continue;
+    const area = Math.abs(signedPolygonArea2(piece.points)) * 0.5;
+    if (area <= 1e-6) continue;
+    const c = polygonCentroid(piece.points);
+    totalArea += area;
+    sumX += c.x * area;
+    sumY += c.y * area;
+  }
+
+  if (totalArea > 1e-6) {
+    return { x: sumX / totalArea, y: sumY / totalArea };
+  }
+  if (vertCount > 0) {
+    return { x: vSumX / vertCount, y: vSumY / vertCount };
+  }
+  return { x: 0, y: 0 };
+}
+
+export function translateTerrainPieces(
+  pieces: readonly TerrainPiece[],
+  dx: number,
+  dy: number
+): TerrainPiece[] {
+  return pieces.map((piece) => ({
+    ...piece,
+    points: translatePolygon(piece.points, dx, dy),
+  }));
+}
+
+export function rotateTerrainPiecesAroundPivot(
+  pieces: readonly TerrainPiece[],
+  pivot: Point2D,
+  deltaDeg: number
+): TerrainPiece[] {
+  return pieces.map((piece) => ({
+    ...piece,
+    points: rotatePolygonAroundPivot(piece.points, pivot, deltaDeg),
+  }));
 }
 
 export function roundCoord(val: number): number {
@@ -1897,20 +2045,147 @@ export function getTopmostTerrainAtPoint(
 }
 
 /**
- * Returns walkable `floorZ` of the visually topmost non-impassable terrain polygon
- * containing `point`, or `0` if on open ground.
+ * Returns walkable `floorZ` of the visually topmost standable (non-impassable,
+ * non-barrier) terrain polygon containing `point`, or `0` if on open ground.
  */
 export function getTerrainFloorAtPoint(
   point: Point2D,
   terrain: readonly TerrainPiece[],
   impassableTag = "impassable"
 ): number {
-  const piece = getTopmostTerrainAtPoint(
-    point,
-    terrain,
-    impassableTag ? { ignoreTag: impassableTag } : undefined
-  );
-  return piece ? piece.floorZ : 0;
+  for (let i = terrain.length - 1; i >= 0; i--) {
+    const piece = terrain[i];
+    if (impassableTag && piece.tags.includes(impassableTag)) continue;
+    if (isNonStandableBarrierPiece(piece)) continue;
+    if (pointInPolygon(point, piece.points)) {
+      return piece.floorZ;
+    }
+  }
+  return 0;
+}
+
+/**
+ * Returns all valid stacked walkable floor elevations (`floorZ`, sorted ascending)
+ * at `point` that have sufficient vertical headroom clearance (`floorZ + effHeight <= undersideZ`)
+ * beneath any overhead suspended bridge or upper deck.
+ */
+export function getStackedWalkableFloorsAtPoint(
+  point: Point2D,
+  effHeight: number,
+  terrain: readonly TerrainPiece[],
+  movementRules: MovementRulesConfig
+): number[] {
+  const impassableTag = movementRules.impassableTag || "impassable";
+  const freeStep = movementRules.freeStepUpMaxInches;
+
+  const containing: TerrainPiece[] = [];
+  for (const piece of terrain) {
+    if (piece.points.length < 3) continue;
+    if (pointInPolygon(point, piece.points)) {
+      containing.push(piece);
+    }
+  }
+  if (containing.length === 0) return [0];
+
+  const rawCandidates: number[] = [];
+  const zeroReplacedBySolidToEarth = containing.some((p) => {
+    if (p.undersideZ !== undefined) return false;
+    if (p.tags.includes("smoke")) return false;
+    if (p.tags.includes(impassableTag) || isNonStandableBarrierPiece(p)) {
+      return true;
+    }
+    return Math.abs(p.floorZ) > 1e-4;
+  });
+  if (!zeroReplacedBySolidToEarth) {
+    rawCandidates.push(0);
+  }
+
+  for (const p of containing) {
+    if (p.tags.includes(impassableTag) || isNonStandableBarrierPiece(p)) {
+      continue;
+    }
+    rawCandidates.push(roundCoord(p.floorZ));
+  }
+
+  rawCandidates.sort((a, b) => a - b);
+  const uniqueCandidates: number[] = [];
+  for (const z of rawCandidates) {
+    if (
+      uniqueCandidates.length === 0 ||
+      Math.abs(z - uniqueCandidates[uniqueCandidates.length - 1]) > 0.05
+    ) {
+      uniqueCandidates.push(z);
+    }
+  }
+
+  const validFloors: number[] = [];
+  for (const fz of uniqueCandidates) {
+    let blockedByCeilingOrMass = false;
+    for (const above of containing) {
+      if (above.tags.includes("smoke")) continue;
+      const aboveTop =
+        above.floorZ < -1e-5
+          ? Math.max(0, above.blockingZ)
+          : Math.max(above.floorZ, above.blockingZ);
+
+      if (above.undersideZ !== undefined) {
+        const isStandingSurfaceItself =
+          !above.tags.includes(impassableTag) &&
+          !isNonStandableBarrierPiece(above) &&
+          Math.abs(above.floorZ - fz) <= 0.05;
+        if (isStandingSurfaceItself) continue;
+
+        if (
+          fz + effHeight > above.undersideZ + 1e-4 &&
+          fz < aboveTop - 1e-4
+        ) {
+          blockedByCeilingOrMass = true;
+          break;
+        }
+      } else {
+        if (
+          above.tags.includes(impassableTag) ||
+          isNonStandableBarrierPiece(above)
+        ) {
+          if (aboveTop > fz + 0.05) {
+            blockedByCeilingOrMass = true;
+            break;
+          }
+        } else if (above.floorZ > fz + freeStep + 1e-4) {
+          blockedByCeilingOrMass = true;
+          break;
+        }
+      }
+    }
+    if (!blockedByCeilingOrMass) {
+      validFloors.push(fz);
+    }
+  }
+
+  return validFloors;
+}
+
+/**
+ * Returns the highest overhanging suspended deck (`piece.undersideZ !== undefined`)
+ * directly above a unit standing at `(pos, unitZ)` (`unitZ < piece.floorZ`), or `null`.
+ */
+export function isUnitUnderOverhangingDeck(
+  pos: Point2D,
+  unitZ: number,
+  terrain: readonly TerrainPiece[]
+): TerrainPiece | null {
+  let highestDeck: TerrainPiece | null = null;
+  for (const piece of terrain) {
+    if (piece.points.length < 3) continue;
+    if (piece.undersideZ === undefined) continue;
+    if (isNonStandableBarrierPiece(piece)) continue;
+    if (unitZ >= piece.floorZ - 0.1) continue;
+    if (!pointInPolygon(pos, piece.points)) continue;
+    if (!highestDeck || piece.floorZ > highestDeck.floorZ) {
+      highestDeck = piece;
+    }
+  }
+  return highestDeck;
 }
 
 /* ============================================================================
@@ -2008,6 +2283,128 @@ export function isBaseInAreaTerrain(
   minOverlapRatio = 0.5
 ): boolean {
   return computeBasePolygonOverlapRatio(footprint, polygon) > minOverlapRatio + 1e-6;
+}
+
+/**
+ * Computes the area overlap fraction `[0..1]` of a base footprint with the 2D union
+ * of multiple polygons (used for unified compound terrain `"on or in the terrain piece"` checks).
+ */
+export function computeBasePolygonUnionOverlapRatio(
+  footprint: { center: Point2D; rot: number; base: BaseShape },
+  polygons: readonly (readonly Point2D[])[]
+): number {
+  const valid = polygons.filter((p) => p.length >= 3);
+  if (valid.length === 0) return 0;
+  if (valid.length === 1) {
+    return computeBasePolygonOverlapRatio(footprint, valid[0]);
+  }
+  const { rx, ry } = getBaseRadiiInches(footprint.base);
+  if (rx <= 0 || ry <= 0) return 0;
+
+  const tildePolys = valid.map((poly) =>
+    transformPolygonToUnitCircleSpace(
+      poly,
+      footprint.center,
+      footprint.rot,
+      rx,
+      ry
+    )
+  );
+
+  const slices = 32;
+  let totalChordLen = 0;
+  let coveredLen = 0;
+
+  for (let k = 0; k < slices; k++) {
+    const v = -1 + (2 * k + 1) / slices;
+    const halfW = Math.sqrt(Math.max(0, 1 - v * v));
+    if (halfW <= 1e-7) continue;
+    totalChordLen += 2 * halfW;
+
+    const breaks: number[] = [-halfW, halfW];
+    for (const pts of tildePolys) {
+      for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+        const p1 = pts[j];
+        const p2 = pts[i];
+        if (p1.y > v !== p2.y > v) {
+          const uCross = p1.x + ((v - p1.y) * (p2.x - p1.x)) / (p2.y - p1.y);
+          if (uCross > -halfW + 1e-7 && uCross < halfW - 1e-7) {
+            breaks.push(uCross);
+          }
+        }
+      }
+    }
+    breaks.sort((a, b) => a - b);
+    for (let b = 0; b < breaks.length - 1; b++) {
+      const du = breaks[b + 1] - breaks[b];
+      if (du <= 1e-7) continue;
+      const mid = { x: (breaks[b] + breaks[b + 1]) * 0.5, y: v };
+      if (tildePolys.some((pts) => pointInPolygon(mid, pts))) {
+        coveredLen += du;
+      }
+    }
+  }
+
+  for (let k = 0; k < slices; k++) {
+    const u = -1 + (2 * k + 1) / slices;
+    const halfH = Math.sqrt(Math.max(0, 1 - u * u));
+    if (halfH <= 1e-7) continue;
+    totalChordLen += 2 * halfH;
+
+    const breaks: number[] = [-halfH, halfH];
+    for (const pts of tildePolys) {
+      for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+        const p1 = pts[j];
+        const p2 = pts[i];
+        if (p1.x > u !== p2.x > u) {
+          const vCross = p1.y + ((u - p1.x) * (p2.y - p1.y)) / (p2.x - p1.x);
+          if (vCross > -halfH + 1e-7 && vCross < halfH - 1e-7) {
+            breaks.push(vCross);
+          }
+        }
+      }
+    }
+    breaks.sort((a, b) => a - b);
+    for (let b = 0; b < breaks.length - 1; b++) {
+      const dv = breaks[b + 1] - breaks[b];
+      if (dv <= 1e-7) continue;
+      const mid = { x: u, y: (breaks[b] + breaks[b + 1]) * 0.5 };
+      if (tildePolys.some((pts) => pointInPolygon(mid, pts))) {
+        coveredLen += dv;
+      }
+    }
+  }
+
+  return totalChordLen > 1e-9
+    ? Math.max(0, Math.min(1, coveredLen / totalChordLen))
+    : 0;
+}
+
+/**
+ * Evaluates whether a model is `"on or in"` a standalone or compound terrain piece
+ * (`> 50%` base area inside the unified compound footprint or standing on one of its decks).
+ */
+export function isBaseOnOrInUnifiedTerrain(
+  footprint: { center: Point2D; rot: number; base: BaseShape },
+  unitZ: number,
+  terrainIdOrCompoundId: string,
+  terrain: readonly TerrainPiece[],
+  minOverlapRatio = 0.5
+): boolean {
+  const group = getCompoundGroupPieces(terrainIdOrCompoundId, terrain);
+  if (group.length === 0) return false;
+  const maxTopZ = Math.max(
+    ...group.map((p) => Math.max(p.floorZ, p.blockingZ))
+  );
+  const minFloorZ = Math.min(...group.map((p) => p.floorZ));
+  if (unitZ < minFloorZ - 0.25 || unitZ > maxTopZ + 0.25) return false;
+  return (
+    computeBasePolygonUnionOverlapRatio(
+      footprint,
+      group.map((p) => p.points)
+    ) >
+    minOverlapRatio + 1e-6
+  );
 }
 
 /**
@@ -2176,6 +2573,9 @@ export function computeBaseSupportAtElevation(
     surfPiece: TerrainPiece | null,
     surfZ: number
   ): boolean => {
+    if (surfPiece && isNonStandableBarrierPiece(surfPiece)) {
+      return false;
+    }
     if (zEnd < -1e-5) {
       // Inside sunken terrain (zEnd < 0"): z = 0" open ground is solid earthen wall, not floor support
       if (!surfPiece) return false;
@@ -2203,6 +2603,7 @@ export function computeBaseSupportAtElevation(
   };
 
   // Pre-filter walkable terrain whose AABB intersects the base footprint AABB
+  // (ignoring overhead suspended decks `undersideZ` that float above `zEnd`)
   const localWalkable: {
     piece: TerrainPiece;
     floorZ: number;
@@ -2216,6 +2617,13 @@ export function computeBaseSupportAtElevation(
   for (let i = 0; i < terrain.length; i++) {
     const piece = terrain[i];
     if (piece.points.length < 3 || piece.tags.includes(impassableTag)) continue;
+    if (
+      piece.undersideZ !== undefined &&
+      piece.floorZ > zEnd + freeStep + 1e-5 &&
+      piece.undersideZ >= zEnd + 0.25
+    ) {
+      continue;
+    }
 
     let minX = Number.POSITIVE_INFINITY;
     let maxX = Number.NEGATIVE_INFINITY;
@@ -2427,6 +2835,8 @@ export interface ResolveLandingPosition3DInput {
   approachFrom?: Point2D;
   enemyEngagementBuffer?: EnemyEngagementBufferSpec;
   bypassLedgeBalance?: boolean;
+  /** Optional desired elevation layer when `candidate` sits under/on stacked walkable floors (`undersideZ`). */
+  preferredTargetZ?: number | null;
 }
 
 export interface ResolvedLandingPosition3D {
@@ -2460,7 +2870,22 @@ export function resolveLandingPosition3D(
     approachFrom,
     enemyEngagementBuffer,
     bypassLedgeBalance = false,
+    preferredTargetZ = null,
   } = input;
+
+  // When explicitly targeting a lower underpass elevation (`preferredTargetZ`), ignore suspended
+  // overhead decks/parapets whose `undersideZ` clears `[preferredTargetZ, preferredTargetZ + effHeight]`.
+  const rawTerrain = terrain;
+  const terrainForLayer =
+    preferredTargetZ !== null && preferredTargetZ !== undefined
+      ? rawTerrain.filter(
+          (p) =>
+            !(
+              p.undersideZ !== undefined &&
+              preferredTargetZ + effHeight <= p.undersideZ + 1e-4
+            )
+        )
+      : rawTerrain;
 
   const impassableTag = movementRules.impassableTag || "impassable";
   const freeStep = movementRules.freeStepUpMaxInches;
@@ -2486,7 +2911,7 @@ export function resolveLandingPosition3D(
       board,
       approachFrom,
       enemyEngagementBuffer,
-      terrain,
+      terrain: terrainForLayer,
       movementRules,
     });
     let pushedByBuffer = false;
@@ -2500,7 +2925,7 @@ export function resolveLandingPosition3D(
         blockers,
         board,
         approachFrom,
-        terrain,
+        terrain: terrainForLayer,
         movementRules,
       });
       pushedByBuffer =
@@ -2518,12 +2943,15 @@ export function resolveLandingPosition3D(
     return relaxed.clear && distance2D(pt, relaxed.pos) <= 3e-3;
   };
 
-  let targetZ = getTerrainFloorAtPoint(candidate, terrain, impassableTag);
+  const getFloorAt = (pt: Point2D): number =>
+    getTerrainFloorAtPoint(pt, terrainForLayer, impassableTag);
+
+  let targetZ = getFloorAt(candidate);
   const rel0 = relaxAtZ(candidate, targetZ);
   let pos0 = rel0.pos;
   let clear0 = rel0.clear;
   let pushedByBuffer = rel0.pushedByBuffer;
-  const postRelaxZ = getTerrainFloorAtPoint(pos0, terrain, impassableTag);
+  const postRelaxZ = getFloorAt(pos0);
 
   // If pushing out of an obstacle moved the center onto a different elevation, re-relax once
   if (
@@ -2539,7 +2967,7 @@ export function resolveLandingPosition3D(
     targetZ = postRelaxZ;
   }
 
-  if (bypassLedgeBalance || terrain.length === 0) {
+  if (bypassLedgeBalance || terrainForLayer.length === 0) {
     return {
       pos: pos0,
       z: roundCoord(targetZ),
@@ -2559,7 +2987,7 @@ export function resolveLandingPosition3D(
       rot,
       base,
       targetZ,
-      terrain,
+      terrainForLayer,
       movementRules
     );
     if (clear0 && supSunken0.supportedRatio >= sunkenMinSupport) {
@@ -2574,11 +3002,11 @@ export function resolveLandingPosition3D(
 
     const cavityPolys = collectSunkenCavityPolygons(
       targetZ,
-      terrain,
+      terrainForLayer,
       movementRules
     );
     const isValidSunkenFit = (pt: Point2D): boolean => {
-      const zPt = getTerrainFloorAtPoint(pt, terrain, impassableTag);
+      const zPt = getFloorAt(pt);
       if (zPt >= -1e-5 || Math.abs(zPt - targetZ) > freeStep + 1e-5) {
         return false;
       }
@@ -2588,7 +3016,7 @@ export function resolveLandingPosition3D(
         rot,
         base,
         zPt,
-        terrain,
+        terrainForLayer,
         movementRules
       );
       return sup.supportedRatio >= sunkenMinSupport;
@@ -2625,7 +3053,7 @@ export function resolveLandingPosition3D(
     }
 
     if (bestSunkenFit && bestSunkenDist <= maxR * 1.8) {
-      const zFit = getTerrainFloorAtPoint(bestSunkenFit, terrain, impassableTag);
+      const zFit = getFloorAt(bestSunkenFit);
       return {
         pos: { x: roundCoord(bestSunkenFit.x), y: roundCoord(bestSunkenFit.y) },
         z: roundCoord(zFit),
@@ -2679,7 +3107,7 @@ export function resolveLandingPosition3D(
         x: proj.x + nOut.x * 0.05,
         y: proj.y + nOut.y * 0.05,
       };
-      const seedZ = getTerrainFloorAtPoint(parapetPt, terrain, impassableTag);
+      const seedZ = getFloorAt(parapetPt);
       if (seedZ < -1e-5) continue;
 
       const rawDist = distance2D(candidate, parapetPt);
@@ -2718,7 +3146,7 @@ export function resolveLandingPosition3D(
     rot,
     base,
     targetZ,
-    terrain,
+    terrainForLayer,
     movementRules
   );
   if (sup0.supportedRatio >= minSupportRatio - 1e-4) {
@@ -2734,7 +3162,7 @@ export function resolveLandingPosition3D(
   }
 
   const isValidBalancedPerch = (pt: Point2D): boolean => {
-    const zPt = getTerrainFloorAtPoint(pt, terrain, impassableTag);
+    const zPt = getFloorAt(pt);
     if (zPt < -1e-5) return false;
     if (Math.abs(zPt - targetZ) > freeStep + 1e-5) return false;
     if (!isPositionClearAtZ(pt, zPt)) return false;
@@ -2743,7 +3171,7 @@ export function resolveLandingPosition3D(
       rot,
       base,
       zPt,
-      terrain,
+      terrainForLayer,
       movementRules
     );
     return sup.supportedRatio >= minSupportRatio - 1e-4;
@@ -2771,12 +3199,12 @@ export function resolveLandingPosition3D(
       rot,
       base,
       targetZ,
-      terrain,
+      terrainForLayer,
       movementRules
     );
     if (isValidBalancedPerch(walkCur)) {
       const clamped = bisectToTightestLedge(walkCur);
-      const zClamped = getTerrainFloorAtPoint(clamped, terrain, impassableTag);
+      const zClamped = getFloorAt(clamped);
       return {
         pos: { x: roundCoord(clamped.x), y: roundCoord(clamped.y) },
         z: roundCoord(zClamped),
@@ -2805,7 +3233,7 @@ export function resolveLandingPosition3D(
 
   if (isValidBalancedPerch(walkCur)) {
     const clamped = bisectToTightestLedge(walkCur);
-    const zClamped = getTerrainFloorAtPoint(clamped, terrain, impassableTag);
+    const zClamped = getFloorAt(clamped);
     return {
       pos: { x: roundCoord(clamped.x), y: roundCoord(clamped.y) },
       z: roundCoord(zClamped),
@@ -2817,10 +3245,10 @@ export function resolveLandingPosition3D(
 
   // Step B: Probe supporting piece centroid & local radial ring for narrow corners / L-wings
   const anchorSeeds: Point2D[] = [];
-  const hostPiece = getTopmostTerrainAtPoint(pos0, terrain, {
+  const hostPiece = getTopmostTerrainAtPoint(pos0, terrainForLayer, {
     ignoreTag: impassableTag,
   });
-  if (hostPiece) {
+  if (hostPiece && !isNonStandableBarrierPiece(hostPiece)) {
     anchorSeeds.push(polygonCentroid(hostPiece.points));
   }
   for (const rMul of [0.3, 0.6, 0.95, 1.3]) {
@@ -2851,11 +3279,7 @@ export function resolveLandingPosition3D(
     bestValidAnchor &&
     bestAnchorDist <= maxR * (rejectedSunkenFloor ? 2.5 : 1.8)
   ) {
-    const zClamped = getTerrainFloorAtPoint(
-      bestValidAnchor,
-      terrain,
-      impassableTag
-    );
+    const zClamped = getFloorAt(bestValidAnchor);
     return {
       pos: {
         x: roundCoord(bestValidAnchor.x),
@@ -2881,9 +3305,11 @@ export function resolveLandingPosition3D(
   // Step C: Elevated feature is too thin to support 65% of this base (e.g. 0.5" fence vs 40mm/60mm base).
   // Drop to lower walkable ground beneath/beside the feature and resolve 0.00" flush outside it!
   let lowerZ = 0;
-  for (let i = terrain.length - 1; i >= 0; i--) {
-    const piece = terrain[i];
-    if (piece.tags.includes(impassableTag)) continue;
+  for (let i = terrainForLayer.length - 1; i >= 0; i--) {
+    const piece = terrainForLayer[i];
+    if (piece.tags.includes(impassableTag) || isNonStandableBarrierPiece(piece)) {
+      continue;
+    }
     if (piece.floorZ >= targetZ - freeStep - 1e-5) continue;
     if (pointInPolygon(candidate, piece.points)) {
       lowerZ = piece.floorZ;
@@ -2894,9 +3320,10 @@ export function resolveLandingPosition3D(
   const dropped = relaxAtZ(candidate, lowerZ);
   const finalZ = Math.min(
     targetZ - freeStep - 0.01,
-    getTerrainFloorAtPoint(dropped.pos, terrain, impassableTag)
+    getFloorAt(dropped.pos)
   );
-  const resolvedZ = finalZ <= targetZ - freeStep ? getTerrainFloorAtPoint(dropped.pos, terrain, impassableTag) : lowerZ;
+  const resolvedZ =
+    finalZ <= targetZ - freeStep ? getFloorAt(dropped.pos) : lowerZ;
 
   return {
     pos: { x: roundCoord(dropped.pos.x), y: roundCoord(dropped.pos.y) },
@@ -2965,6 +3392,9 @@ export function routeGroundPathAroundImpassable(input: {
   impassableTag: string;
   board?: BoardConfig;
   gapSqueezeRatio?: number;
+  /** Optional vertical span(s) `[z, z + effHeight]` of the moving model so suspended upper-floor lintels (`undersideZ`) do not block `Z 0"` underpass doorways. */
+  activeElevationsZ?: readonly number[];
+  effHeight?: number;
 }): GroundObstacleRouteResult {
   const { rawPoints, rot, base, terrain, impassableTag, board } = input;
   if (rawPoints.length < 2) {
@@ -2975,9 +3405,22 @@ export function routeGroundPathAroundImpassable(input: {
     };
   }
 
-  const impassablePolys = terrain.filter(
-    (t) => t.points.length >= 3 && t.tags.includes(impassableTag)
-  );
+  const activeZs = input.activeElevationsZ;
+  const effH = input.effHeight;
+  const impassablePolys = terrain.filter((t) => {
+    if (t.points.length < 3 || !t.tags.includes(impassableTag)) return false;
+    if (
+      t.undersideZ !== undefined &&
+      activeZs &&
+      activeZs.length > 0 &&
+      effH !== undefined
+    ) {
+      return activeZs.some((zVal) =>
+        doesPieceSolidMassOverlapUnitZ(t, zVal, effH)
+      );
+    }
+    return true;
+  });
   if (impassablePolys.length === 0) {
     return {
       points: rawPoints.map((p) => ({ x: p.x, y: p.y })),
@@ -3666,6 +4109,12 @@ export interface EvaluateMovePath3DInput {
   base: BaseShape;
   effHeight: number;
   maxMove: number;
+  /** Effective Movement Characteristic for the current action (for `0.5 * Move` Gap Jump max span). */
+  effectiveMoveCharacteristic?: number;
+  /** When true, unladdered `>= fallMinDropInches` drops are traversed as a Sheer Climb Down (`|deltaZ|` cost + Risky Roll, 0 Fall). */
+  preferClimbDown?: boolean;
+  /** Optional desired elevation tier when destination has 2+ stacked walkable floors (`[Alt]` floor switcher). */
+  preferredTargetZ?: number | null;
   fly: boolean;
   ignoreDifficultTerrain?: boolean;
   ignoreClimbAndFall?: boolean;
@@ -3708,9 +4157,16 @@ export interface EvaluatedMovePath3D {
   fallEvents: FallEvent[];
   previewClimbEvents: ClimbEvent[];
   previewFallEvents: FallEvent[];
+  openClimbEvents: ClimbEvent[];
+  previewOpenClimbEvents: ClimbEvent[];
+  gapJumpEvents: GapJumpEvent[];
+  previewGapJumpEvents: GapJumpEvent[];
+  dangerousTerrainEvents: DangerousTerrainEvent[];
   traversedHazardTags: string[];
   traversedDifficultPenalty: boolean;
   clampedByEngagementBuffer: boolean;
+  /** Valid stacked walkable elevations at destination (`length >= 2` enables `[Alt]` floor switching). */
+  availableTargetFloors: number[];
 }
 
 interface PolylineTerrainInterval {
@@ -3722,20 +4178,216 @@ interface PolylineTerrainInterval {
   terrainPiece: TerrainPiece | null;
   floorZ: number;
   overImpassable: boolean;
+  isBarrierVault?: boolean;
+}
+
+interface SliceLayerStickyContext {
+  startZ: number;
+  effHeight: number;
+  baseMaxRadius: number;
+  movementRules: MovementRulesConfig;
+  preferredTargetZ?: number | null;
+  targetGoalPoint?: Point2D;
 }
 
 function slicePolylineByTerrain(
   rawPoints: Point2D[],
   terrain: TerrainPiece[],
-  impassableTag: string
+  impassableTag: string,
+  layerCtx?: SliceLayerStickyContext
 ): PolylineTerrainInterval[] {
+  const findMatchingFloorPieceAt = (
+    pt: Point2D,
+    chosenZ: number
+  ): TerrainPiece | null => {
+    for (let i = terrain.length - 1; i >= 0; i--) {
+      const piece = terrain[i];
+      if (piece.points.length < 3) continue;
+      if (piece.tags.includes(impassableTag)) continue;
+      if (isNonStandableBarrierPiece(piece)) continue;
+      if (!pointInPolygon(pt, piece.points)) continue;
+      if (Math.abs(piece.floorZ - chosenZ) <= 0.1) {
+        return piece;
+      }
+    }
+    return null;
+  };
+
+  const findTopBlockingBarrierAt = (
+    pt: Point2D,
+    curZ: number,
+    effH: number
+  ): TerrainPiece | null => {
+    for (let i = terrain.length - 1; i >= 0; i--) {
+      const piece = terrain[i];
+      if (piece.points.length < 3) continue;
+      if (piece.tags.includes(impassableTag)) continue;
+      if (!isNonStandableBarrierPiece(piece)) continue;
+      if (!doesPieceSolidMassOverlapUnitZ(piece, curZ, effH)) continue;
+      if (pointInPolygon(pt, piece.points)) {
+        return piece;
+      }
+    }
+    return null;
+  };
+
+  const goalStackedFloors =
+    layerCtx && layerCtx.targetGoalPoint
+      ? getStackedWalkableFloorsAtPoint(
+          layerCtx.targetGoalPoint,
+          layerCtx.effHeight,
+          terrain,
+          layerCtx.movementRules
+        )
+      : null;
+
+  const chooseLayerFloorAt = (
+    midPt: Point2D,
+    entryPt: Point2D,
+    runningZ: number
+  ): {
+    floorZ: number;
+    terrainPiece: TerrainPiece | null;
+    overImpassable: boolean;
+    isBarrierVault: boolean;
+    nextRunningZ: number;
+  } => {
+    if (!layerCtx) {
+      const walkablePiece = getTopmostTerrainAtPoint(midPt, terrain, {
+        ignoreTag: impassableTag,
+      });
+      const rawTop = getTopmostTerrainAtPoint(midPt, terrain);
+      const overImpassable = Boolean(
+        rawTop && rawTop.tags.includes(impassableTag)
+      );
+      const fz = walkablePiece ? walkablePiece.floorZ : 0;
+      return {
+        floorZ: fz,
+        terrainPiece: walkablePiece,
+        overImpassable,
+        isBarrierVault: false,
+        nextRunningZ: fz,
+      };
+    }
+
+    const { effHeight, movementRules, preferredTargetZ, baseMaxRadius } =
+      layerCtx;
+    const freeStep = movementRules.freeStepUpMaxInches;
+    const climbingDeviceTags = movementRules.climbingDeviceTags ?? [
+      "ladder",
+      "stairs",
+      "ramp",
+      "climb_device",
+    ];
+
+    // Check impassable blocking at runningZ
+    let overImpassable = false;
+    for (let i = terrain.length - 1; i >= 0; i--) {
+      const p = terrain[i];
+      if (p.points.length < 3 || !p.tags.includes(impassableTag)) continue;
+      if (
+        p.undersideZ !== undefined &&
+        runningZ + effHeight <= p.undersideZ + 1e-4
+      ) {
+        continue;
+      }
+      if (pointInPolygon(midPt, p.points)) {
+        overImpassable = true;
+        break;
+      }
+    }
+
+    // Check non-impassable structural barrier (sandbag, stone/curtain wall, window sill, parapet)
+    const barrier = findTopBlockingBarrierAt(midPt, runningZ, effHeight);
+    if (barrier) {
+      const crestZ = Math.max(barrier.floorZ, barrier.blockingZ);
+      const nextRunZ =
+        crestZ > runningZ + freeStep + 1e-5 ? crestZ : runningZ;
+      return {
+        floorZ: crestZ,
+        terrainPiece: barrier,
+        overImpassable,
+        isBarrierVault: true,
+        nextRunningZ: nextRunZ,
+      };
+    }
+
+    const floors = getStackedWalkableFloorsAtPoint(
+      midPt,
+      effHeight,
+      terrain,
+      movementRules
+    );
+    let chosenZ = runningZ;
+    if (floors.length === 1) {
+      chosenZ = floors[0];
+    } else if (floors.length >= 2) {
+      const prefMatch =
+        preferredTargetZ !== null && preferredTargetZ !== undefined
+          ? floors.find((f) => Math.abs(f - preferredTargetZ) <= 0.2)
+          : undefined;
+      const goalAlsoHasPref =
+        prefMatch !== undefined &&
+        (!goalStackedFloors ||
+          goalStackedFloors.some((gf) => Math.abs(gf - prefMatch) <= 0.2));
+
+      if (prefMatch !== undefined && goalAlsoHasPref) {
+        chosenZ = prefMatch;
+      } else {
+        // Check if entering across an Open-climb ladder/stairs/ramp connecting runningZ to a higher stacked floor
+        const maxReach = Math.max(0.55, baseMaxRadius + 0.25);
+        let ladderTargetZ: number | undefined;
+        for (const fUp of floors) {
+          if (fUp <= runningZ + freeStep + 1e-4) continue;
+          const hasDevice = terrain.some((dev) => {
+            if (dev.points.length < 3) return false;
+            if (!dev.tags.some((t) => climbingDeviceTags.includes(t))) {
+              return false;
+            }
+            if (dev.floorZ < runningZ - 0.55 || dev.floorZ > fUp + 0.55) {
+              return false;
+            }
+            const d = pointInPolygon(entryPt, dev.points)
+              ? 0
+              : distanceToPolygonEdges(entryPt, dev.points);
+            return d <= maxReach + 1e-4;
+          });
+          if (hasDevice) {
+            ladderTargetZ = fUp;
+            break;
+          }
+        }
+
+        if (ladderTargetZ !== undefined) {
+          chosenZ = ladderTargetZ;
+        } else {
+          const sticky = floors.find(
+            (f) => Math.abs(f - runningZ) <= freeStep + 1e-4
+          );
+          if (sticky !== undefined) {
+            chosenZ = sticky;
+          } else {
+            chosenZ = floors.reduce((best, f) =>
+              Math.abs(f - runningZ) < Math.abs(best - runningZ) ? f : best
+            );
+          }
+        }
+      }
+    }
+
+    return {
+      floorZ: chosenZ,
+      terrainPiece: findMatchingFloorPieceAt(midPt, chosenZ),
+      overImpassable,
+      isBarrierVault: false,
+      nextRunningZ: chosenZ,
+    };
+  };
+
   if (rawPoints.length === 0) return [];
   if (rawPoints.length === 1) {
     const p = rawPoints[0];
-    const walkablePiece = getTopmostTerrainAtPoint(p, terrain, {
-      ignoreTag: impassableTag,
-    });
-    const rawTop = getTopmostTerrainAtPoint(p, terrain);
+    const picked = chooseLayerFloorAt(p, p, layerCtx ? layerCtx.startZ : 0);
     return [
       {
         sStart: 0,
@@ -3743,15 +4395,17 @@ function slicePolylineByTerrain(
         pStart: p,
         pEnd: p,
         segDir: { x: 0, y: 1 },
-        terrainPiece: walkablePiece,
-        floorZ: walkablePiece ? walkablePiece.floorZ : 0,
-        overImpassable: Boolean(rawTop && rawTop.tags.includes(impassableTag)),
+        terrainPiece: picked.terrainPiece,
+        floorZ: picked.floorZ,
+        overImpassable: picked.overImpassable,
+        isBarrierVault: picked.isBarrierVault,
       },
     ];
   }
 
   const intervals: PolylineTerrainInterval[] = [];
   let cumS = 0;
+  let runningZ = layerCtx ? layerCtx.startZ : 0;
 
   for (let segIdx = 0; segIdx < rawPoints.length - 1; segIdx++) {
     const a = rawPoints[segIdx];
@@ -3795,14 +4449,6 @@ function slicePolylineByTerrain(
         x: a.x + (b.x - a.x) * tMid,
         y: a.y + (b.y - a.y) * tMid,
       };
-      const walkablePiece = getTopmostTerrainAtPoint(midPt, terrain, {
-        ignoreTag: impassableTag,
-      });
-      const rawTop = getTopmostTerrainAtPoint(midPt, terrain);
-      const overImpassable = Boolean(
-        rawTop && rawTop.tags.includes(impassableTag)
-      );
-      const floorZ = walkablePiece ? walkablePiece.floorZ : 0;
       const pStart: Point2D = {
         x: a.x + (b.x - a.x) * t0,
         y: a.y + (b.y - a.y) * t0,
@@ -3811,13 +4457,16 @@ function slicePolylineByTerrain(
         x: a.x + (b.x - a.x) * t1,
         y: a.y + (b.y - a.y) * t1,
       };
+      const picked = chooseLayerFloorAt(midPt, pStart, runningZ);
+      runningZ = picked.nextRunningZ;
 
       const prev = intervals[intervals.length - 1];
       if (
         prev &&
-        (prev.terrainPiece?.id ?? null) === (walkablePiece?.id ?? null) &&
-        Math.abs(prev.floorZ - floorZ) < 1e-6 &&
-        prev.overImpassable === overImpassable &&
+        (prev.terrainPiece?.id ?? null) === (picked.terrainPiece?.id ?? null) &&
+        Math.abs(prev.floorZ - picked.floorZ) < 1e-6 &&
+        prev.overImpassable === picked.overImpassable &&
+        Boolean(prev.isBarrierVault) === picked.isBarrierVault &&
         Math.abs(prev.segDir.x - segDir.x) < 1e-4 &&
         Math.abs(prev.segDir.y - segDir.y) < 1e-4
       ) {
@@ -3831,9 +4480,10 @@ function slicePolylineByTerrain(
           pStart,
           pEnd,
           segDir,
-          terrainPiece: walkablePiece,
-          floorZ,
-          overImpassable,
+          terrainPiece: picked.terrainPiece,
+          floorZ: picked.floorZ,
+          overImpassable: picked.overImpassable,
+          isBarrierVault: picked.isBarrierVault,
         });
       }
     }
@@ -3843,19 +4493,17 @@ function slicePolylineByTerrain(
 
   if (intervals.length === 0) {
     const p = rawPoints[0];
-    const walkablePiece = getTopmostTerrainAtPoint(p, terrain, {
-      ignoreTag: impassableTag,
-    });
-    const rawTop = getTopmostTerrainAtPoint(p, terrain);
+    const picked = chooseLayerFloorAt(p, p, layerCtx ? layerCtx.startZ : 0);
     intervals.push({
       sStart: 0,
       sEnd: 0,
       pStart: p,
       pEnd: p,
       segDir: { x: 0, y: 1 },
-      terrainPiece: walkablePiece,
-      floorZ: walkablePiece ? walkablePiece.floorZ : 0,
-      overImpassable: Boolean(rawTop && rawTop.tags.includes(impassableTag)),
+      terrainPiece: picked.terrainPiece,
+      floorZ: picked.floorZ,
+      overImpassable: picked.overImpassable,
+      isBarrierVault: picked.isBarrierVault,
     });
   }
 
@@ -3925,6 +4573,405 @@ function computeWallBasePoint(
   };
 }
 
+export function extractDangerousTerrainRiders(piece: TerrainPiece): {
+  hasFire: boolean;
+  hasGas: boolean;
+  hasShrapnel: boolean;
+} {
+  return {
+    hasFire:
+      piece.tags.includes("dangerous_fire") || piece.tags.includes("fire"),
+    hasGas: piece.tags.includes("dangerous_gas") || piece.tags.includes("gas"),
+    hasShrapnel:
+      piece.tags.includes("dangerous_shrapnel") ||
+      piece.tags.includes("shrapnel"),
+  };
+}
+
+/**
+ * Checks whether a unit currently standing at `(pos, z)` has `> 50%` base footprint
+ * overlap inside any `DANGEROUS` terrain piece at compatible elevation (used for
+ * Rulebook p. 25 Start-of-Activation Dangerous Terrain checks).
+ */
+export function detectDangerousTerrainAtPosition(input: {
+  pos: Point2D;
+  z: number;
+  rot: number;
+  base: BaseShape;
+  terrain: readonly TerrainPiece[];
+  movementRules: MovementRulesConfig;
+}): DangerousTerrainEvent | null {
+  const { pos, z, rot, base, terrain, movementRules } = input;
+  const impassableTag = movementRules.impassableTag || "impassable";
+  const dangerousTag = movementRules.dangerousTag || "dangerous";
+  const minOverlap = movementRules.areaTerrainMinOverlapRatio ?? 0.5;
+  const footprint = { center: pos, rot, base };
+
+  for (let i = terrain.length - 1; i >= 0; i--) {
+    const piece = terrain[i];
+    if (piece.points.length < 3 || piece.tags.includes(impassableTag)) continue;
+    if (!piece.tags.includes(dangerousTag)) continue;
+    if (Math.abs(piece.floorZ - z) > movementRules.freeStepUpMaxInches + 1e-4) {
+      continue;
+    }
+    if (isBaseInAreaTerrain(footprint, piece.points, minOverlap)) {
+      const riders = extractDangerousTerrainRiders(piece);
+      return {
+        terrainId: piece.id,
+        terrainLabel: piece.compoundLabel
+          ? `${piece.compoundLabel} (${piece.label})`
+          : piece.label,
+        entryPos: { x: roundCoord(pos.x), y: roundCoord(pos.y) },
+        entryZ: roundCoord(z),
+        spentInchesAtEntry: 0,
+        ...riders,
+      };
+    }
+  }
+  return null;
+}
+
+/**
+ * Solves the lowest/first valid flat walkable surface directly beneath an elevated
+ * ledge edge `(edgePoint, outwardDir, upperZ)`, keeping the fallen base clear of
+ * walls, impassable terrain, board edges, and unit blockers.
+ */
+export function solveFlatSurfaceBelowLedgeEdge(input: {
+  edgePoint: Point2D;
+  outwardDir: Point2D;
+  upperZ: number;
+  rot: number;
+  base: BaseShape;
+  effHeight: number;
+  terrain: readonly TerrainPiece[];
+  movementRules: MovementRulesConfig;
+  blockers?: readonly UnitFootprint3D[];
+  board?: BoardConfig;
+}): GapJumpFallLandingSpec {
+  const {
+    edgePoint,
+    outwardDir,
+    upperZ,
+    rot,
+    base,
+    effHeight,
+    terrain,
+    movementRules,
+    blockers = [],
+    board,
+  } = input;
+  const impassableTag = movementRules.impassableTag || "impassable";
+  const dLen = Math.hypot(outwardDir.x, outwardDir.y);
+  const uDir =
+    dLen > 1e-6
+      ? { x: outwardDir.x / dLen, y: outwardDir.y / dLen }
+      : { x: 0, y: -1 };
+  const dirRadius = baseSupportRadiusInWorldDir(rot, base, uDir);
+  const probeCenter: Point2D = {
+    x: edgePoint.x + uDir.x * (dirRadius + FLUSH_CONTACT_MARGIN_IN + 0.04),
+    y: edgePoint.y + uDir.y * (dirRadius + FLUSH_CONTACT_MARGIN_IN + 0.04),
+  };
+
+  // Filter out terrain decks at or above `upperZ - 0.05"` so the fallen base lands BELOW the ledge
+  const lowerTerrain = terrain.filter(
+    (p) =>
+      p.tags.includes(impassableTag) ||
+      p.floorZ < upperZ - 0.05
+  );
+  const rawBelowZ = getTerrainFloorAtPoint(
+    probeCenter,
+    lowerTerrain,
+    impassableTag
+  );
+  const targetBelowZ = rawBelowZ < upperZ - 1e-4 ? rawBelowZ : 0;
+
+  const landed = resolveLandingPosition3D({
+    candidate: probeCenter,
+    rot,
+    base,
+    effHeight,
+    terrain: lowerTerrain,
+    movementRules,
+    blockers,
+    board,
+    approachFrom: edgePoint,
+  });
+
+  const finalZ =
+    landed.z < upperZ - 1e-4 ? landed.z : roundCoord(Math.min(0, targetBelowZ));
+  const finalPos =
+    landed.z < upperZ - 1e-4
+      ? { x: roundCoord(landed.pos.x), y: roundCoord(landed.pos.y) }
+      : (() => {
+          const rel = resolveNonOverlappingPosition({
+            candidate: probeCenter,
+            rot,
+            base,
+            zEnd: finalZ,
+            effHeight,
+            blockers,
+            board,
+            approachFrom: edgePoint,
+            terrain: lowerTerrain,
+            movementRules,
+          });
+          return { x: roundCoord(rel.x), y: roundCoord(rel.y) };
+        })();
+
+  const dropInches = roundCoord(Math.max(0, upperZ - finalZ));
+  const bonusDiv = Math.max(0.1, movementRules.fallBonusDicePerInches);
+  const bonusInjuryDice =
+    dropInches >= movementRules.fallMinDropInches - 1e-6
+      ? Math.floor((dropInches + 1e-6) / bonusDiv)
+      : 0;
+
+  return {
+    pos: finalPos,
+    z: finalZ,
+    dropInches,
+    bonusInjuryDice,
+  };
+}
+
+/**
+ * Rulebook p. 23 Ledge Knockdown Drop-Off Detector:
+ * Checks whether a model standing at `(unitPos, z)` is within `thresholdInches` (default `1.0"`)
+ * of an open ledge drop-off (`outsideFloorZ < unitZ - freeStepUpMaxInches`), ignoring co-elevated
+ * connected decks/bridges and blocking falls across ANY solid wall segment whose absolute
+ * `blockingZ >= unitZ + 1.5"` (or `floorZ >= unitZ + 1.5"`), regardless of `"climbable"` vs `"impassable"`.
+ */
+export function detectLedgeDropOffProximity(input: {
+  unitPos: { x: number; y: number; z: number; rot: number };
+  base: BaseShape;
+  effHeight: number;
+  terrain: readonly TerrainPiece[];
+  movementRules: MovementRulesConfig;
+  blockers?: readonly UnitFootprint3D[];
+  board?: BoardConfig;
+  thresholdInches?: number;
+}): LedgeDropProximity | null {
+  const {
+    unitPos,
+    base,
+    effHeight,
+    terrain,
+    movementRules,
+    blockers = [],
+    board,
+  } = input;
+  const threshold =
+    input.thresholdInches ?? movementRules.ledgeFallProximityInches ?? 1.0;
+  const impassableTag = movementRules.impassableTag || "impassable";
+  const freeStep = movementRules.freeStepUpMaxInches;
+  const unitZ = unitPos.z;
+  const center = { x: unitPos.x, y: unitPos.y };
+  const footprint = { center, rot: unitPos.rot, base };
+
+  const isEdgeSampleBlockedByTallWall = (
+    q: Point2D,
+    outDir: Point2D
+  ): boolean => {
+    const wallMinTopZ = unitZ + 1.5 - 1e-4;
+    const pIn = { x: q.x - outDir.x * 0.12, y: q.y - outDir.y * 0.12 };
+    const pOut1 = { x: q.x + outDir.x * 0.08, y: q.y + outDir.y * 0.08 };
+    const pOut2 = { x: q.x + outDir.x * 0.28, y: q.y + outDir.y * 0.28 };
+
+    for (const w of terrain) {
+      if (w.points.length < 3) continue;
+      if (w.blockingZ < wallMinTopZ && w.floorZ < wallMinTopZ) continue;
+      if (w.undersideZ !== undefined && w.undersideZ >= unitZ + 1.0) continue;
+      if (
+        pointInPolygon(pIn, w.points) ||
+        pointInPolygon(q, w.points) ||
+        pointInPolygon(pOut1, w.points) ||
+        pointInPolygon(pOut2, w.points)
+      ) {
+        return true;
+      }
+      const ts: number[] = [];
+      for (let i = 0; i < w.points.length; i++) {
+        collectSegmentEdgeParamTs(
+          pIn,
+          pOut2,
+          w.points[i],
+          w.points[(i + 1) % w.points.length],
+          ts
+        );
+        if (ts.length > 0) return true;
+      }
+    }
+    return false;
+  };
+
+  let bestGap = Number.POSITIVE_INFINITY;
+  let bestDrop = 0;
+  let bestEdgePt = null as Point2D | null;
+  let bestOutDir: Point2D = { x: 0, y: -1 };
+  let bestPiece = null as TerrainPiece | null;
+
+  const projectOnSeg = (p: Point2D, a: Point2D, b: Point2D): Point2D => {
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const lenSq = dx * dx + dy * dy;
+    if (lenSq <= 1e-12) return { x: a.x, y: a.y };
+    const t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / lenSq));
+    return { x: a.x + dx * t, y: a.y + dy * t };
+  };
+
+  const evaluateCandidateEdgePoint = (
+    q: Point2D,
+    outDir: Point2D,
+    sourcePiece: TerrainPiece
+  ) => {
+    const gap = measurePointToBaseFootprintDistance2D(q, footprint);
+    if (gap > threshold + 1e-4) return;
+
+    const qOut = { x: q.x + outDir.x * 0.15, y: q.y + outDir.y * 0.15 };
+    if (
+      board &&
+      (qOut.x < 0.05 ||
+        qOut.x > board.width - 0.05 ||
+        qOut.y < 0.05 ||
+        qOut.y > board.height - 0.05)
+    ) {
+      return;
+    }
+
+    const rawTopOut = getTopmostTerrainAtPoint(qOut, terrain);
+    if (
+      rawTopOut &&
+      rawTopOut.tags.includes(impassableTag) &&
+      (rawTopOut.undersideZ === undefined ||
+        rawTopOut.undersideZ < unitZ + 1.0) &&
+      (rawTopOut.blockingZ >= unitZ + 1.5 - 1e-4 ||
+        rawTopOut.floorZ >= unitZ - freeStep - 1e-4)
+    ) {
+      return;
+    }
+
+    const outsideFloorZ = getTerrainFloorAtPoint(qOut, terrain, impassableTag);
+    const drop = unitZ - outsideFloorZ;
+    if (drop <= freeStep + 1e-4) return;
+
+    if (isEdgeSampleBlockedByTallWall(q, outDir)) return;
+
+    if (
+      gap < bestGap - 1e-4 ||
+      (Math.abs(gap - bestGap) <= 1e-4 && drop > bestDrop)
+    ) {
+      bestGap = gap;
+      bestDrop = drop;
+      bestEdgePt = q;
+      bestOutDir = outDir;
+      bestPiece = sourcePiece;
+    }
+  };
+
+  // 1. Elevated decks supporting the standing model (`floorZ ~ unitZ > 0`)
+  if (unitZ > 1e-4) {
+    const deckPieces = terrain.filter(
+      (p) =>
+        p.points.length >= 3 &&
+        !p.tags.includes(impassableTag) &&
+        Math.abs(p.floorZ - unitZ) <= 0.15 &&
+        computeBasePolygonOverlapRatio(footprint, p.points) > 1e-4
+    );
+
+    for (const piece of deckPieces) {
+      const pts = piece.points;
+      const isCCW = signedPolygonArea2(pts) >= 0;
+      for (let i = 0; i < pts.length; i++) {
+        const a = pts[i];
+        const b = pts[(i + 1) % pts.length];
+        const segLen = distance2D(a, b);
+        if (segLen <= 1e-6) continue;
+        const outDir = getPolygonEdgeOutwardNormal(a, b, isCCW);
+
+        evaluateCandidateEdgePoint(projectOnSeg(center, a, b), outDir, piece);
+        const steps = Math.max(2, Math.ceil(segLen / 0.2));
+        for (let s = 0; s <= steps; s++) {
+          const t = s / steps;
+          // Nudge endpoints slightly inward from corners so corner normals don't hit adjacent walls falsely
+          const tClamped = Math.max(0.02, Math.min(0.98, t));
+          evaluateCandidateEdgePoint(
+            { x: a.x + (b.x - a.x) * tClamped, y: a.y + (b.y - a.y) * tClamped },
+            outDir,
+            piece
+          );
+        }
+      }
+    }
+  }
+
+  // 2. Sunken pits/deep trenches adjacent to the standing model (`cavity.floorZ < unitZ - freeStep`)
+  const sunkenCavities = terrain.filter(
+    (p) =>
+      p.points.length >= 3 &&
+      !p.tags.includes(impassableTag) &&
+      p.floorZ < unitZ - freeStep - 1e-4 &&
+      measureBaseToPolygonGap2D(footprint, p.points) <= threshold + 1e-4
+  );
+  for (const cavity of sunkenCavities) {
+    const pts = cavity.points;
+    const isCCW = signedPolygonArea2(pts) >= 0;
+    for (let i = 0; i < pts.length; i++) {
+      const a = pts[i];
+      const b = pts[(i + 1) % pts.length];
+      const segLen = distance2D(a, b);
+      if (segLen <= 1e-6) continue;
+      const extNormal = getPolygonEdgeOutwardNormal(a, b, isCCW);
+      const intoCavityDir = { x: -extNormal.x, y: -extNormal.y };
+
+      evaluateCandidateEdgePoint(projectOnSeg(center, a, b), intoCavityDir, cavity);
+      const steps = Math.max(2, Math.ceil(segLen / 0.2));
+      for (let s = 0; s <= steps; s++) {
+        const tClamped = Math.max(0.02, Math.min(0.98, s / steps));
+        evaluateCandidateEdgePoint(
+          { x: a.x + (b.x - a.x) * tClamped, y: a.y + (b.y - a.y) * tClamped },
+          intoCavityDir,
+          cavity
+        );
+      }
+    }
+  }
+
+  if (!bestEdgePt || !bestPiece) {
+    return null;
+  }
+
+  const landing = solveFlatSurfaceBelowLedgeEdge({
+    edgePoint: bestEdgePt,
+    outwardDir: bestOutDir,
+    upperZ: unitZ,
+    rot: unitPos.rot,
+    base,
+    effHeight,
+    terrain,
+    movementRules,
+    blockers,
+    board,
+  });
+
+  if (landing.dropInches <= freeStep + 1e-4) {
+    return null;
+  }
+
+  const chosenPiece: TerrainPiece = bestPiece;
+  return {
+    withinThreshold: true,
+    gapToLedgeInches: roundCoord(bestGap),
+    ledgeEdgePoint: { x: roundCoord(bestEdgePt.x), y: roundCoord(bestEdgePt.y) },
+    outwardNormal: bestOutDir,
+    fromZ: roundCoord(unitZ),
+    fromTerrainId: chosenPiece.id,
+    fromTerrainLabel: chosenPiece.compoundLabel ?? chosenPiece.label,
+    fallLandingPos: landing.pos,
+    fallLandingZ: landing.z,
+    dropInches: landing.dropInches,
+    bonusInjuryDice: landing.bonusInjuryDice,
+  };
+}
+
 /**
  * Pure ruleset-driven 3D Flying vs. Ground Sheer-Wall Climb / Drop / Obstacle-Routing evaluator.
  * Reads all vertical thresholds, overhang ratios, and terrain tags strictly from `input.movementRules`.
@@ -3978,9 +5025,15 @@ export function evaluateMovePath3D(
       fallEvents: [],
       previewClimbEvents: [],
       previewFallEvents: [],
+      openClimbEvents: [],
+      previewOpenClimbEvents: [],
+      gapJumpEvents: [],
+      previewGapJumpEvents: [],
+      dangerousTerrainEvents: [],
       traversedHazardTags: [],
       traversedDifficultPenalty: false,
       clampedByEngagementBuffer: false,
+      availableTargetFloors: [startZ],
     };
   }
 
@@ -3993,10 +5046,98 @@ export function evaluateMovePath3D(
   const cap = Math.max(0, maxMove);
 
   const { rx: baseRx, ry: baseRy } = getBaseRadiiInches(base);
+  const baseMaxR = Math.max(baseRx, baseRy);
   const baseArea = Math.PI * baseRx * baseRy;
-  const impassablePolys = terrain.filter(
-    (p) => p.points.length >= 3 && p.tags.includes(impassableTag)
-  );
+
+  const overlapsAnyRestingBarrierAt = (pt: Point2D, zVal: number): boolean =>
+    terrain.some((p) => {
+      if (p.points.length < 3) return false;
+      if (!p.tags.includes(impassableTag) && !isNonStandableBarrierPiece(p)) {
+        return false;
+      }
+      if (
+        p.tags.includes(impassableTag) &&
+        p.undersideZ === undefined
+      ) {
+        return areBaseAndPolygonOverlapping2D(
+          { center: pt, rot, base },
+          p.points,
+          1e-4
+        );
+      }
+      if (!doesPieceSolidMassOverlapUnitZ(p, zVal, effHeight)) {
+        return false;
+      }
+      return areBaseAndPolygonOverlapping2D(
+        { center: pt, rot, base },
+        p.points,
+        1e-4
+      );
+    });
+
+  const isCursorInsideNonStandableBarrierAt = (
+    pt: Point2D,
+    zVal: number
+  ): boolean =>
+    terrain.some((p) => {
+      if (p.points.length < 3) return false;
+      if (!p.tags.includes(impassableTag) && !isNonStandableBarrierPiece(p)) {
+        return false;
+      }
+      if (
+        p.tags.includes(impassableTag) &&
+        p.undersideZ === undefined
+      ) {
+        return pointInPolygon(pt, p.points);
+      }
+      if (!doesPieceSolidMassOverlapUnitZ(p, zVal, effHeight)) {
+        return false;
+      }
+      return pointInPolygon(pt, p.points);
+    });
+
+  const backOffGoalBeforeNearBarrierFace = (
+    legStart: Point2D,
+    goalPt: Point2D,
+    zVal: number
+  ): Point2D => {
+    if (!isCursorInsideNonStandableBarrierAt(goalPt, zVal)) {
+      return goalPt;
+    }
+    const legLen = distance2D(legStart, goalPt);
+    if (legLen <= 1e-5) return goalPt;
+    const steps = Math.max(8, Math.ceil(legLen / 0.05));
+    let tPrev = 1;
+    for (let k = steps - 1; k >= 0; k--) {
+      const t = k / steps;
+      const cand = {
+        x: legStart.x + (goalPt.x - legStart.x) * t,
+        y: legStart.y + (goalPt.y - legStart.y) * t,
+      };
+      if (!overlapsAnyRestingBarrierAt(cand, zVal)) {
+        let lo = t;
+        let hi = tPrev;
+        for (let iter = 0; iter < 12; iter++) {
+          const mid = (lo + hi) * 0.5;
+          const midPt = {
+            x: legStart.x + (goalPt.x - legStart.x) * mid,
+            y: legStart.y + (goalPt.y - legStart.y) * mid,
+          };
+          if (!overlapsAnyRestingBarrierAt(midPt, zVal)) {
+            lo = mid;
+          } else {
+            hi = mid;
+          }
+        }
+        return {
+          x: legStart.x + (goalPt.x - legStart.x) * lo,
+          y: legStart.y + (goalPt.y - legStart.y) * lo,
+        };
+      }
+      tPrev = t;
+    }
+    return legStart;
+  };
 
   const polygonAreaAbs = (pts: readonly Point2D[]): number => {
     let sum = 0;
@@ -4068,10 +5209,8 @@ export function evaluateMovePath3D(
     return [...tags];
   };
 
-  const overlapsAnyImpassable = (pt: Point2D): boolean =>
-    impassablePolys.some((p) =>
-      areBaseAndPolygonOverlapping2D({ center: pt, rot, base }, p.points, 1e-4)
-    );
+  const overlapsAnyImpassable = (pt: Point2D, zVal = startZ): boolean =>
+    overlapsAnyRestingBarrierAt(pt, zVal);
 
   const resolveFixedZLanding = (
     pt: Point2D,
@@ -4128,6 +5267,8 @@ export function evaluateMovePath3D(
             impassableTag,
             board,
             gapSqueezeRatio,
+            activeElevationsZ: [startZ],
+            effHeight,
           })
         : {
             points: rawPoints.map((p) => ({ x: p.x, y: p.y })),
@@ -4189,14 +5330,26 @@ export function evaluateMovePath3D(
       fallEvents: [],
       previewClimbEvents: [],
       previewFallEvents: [],
+      openClimbEvents: [],
+      previewOpenClimbEvents: [],
+      gapJumpEvents: [],
+      previewGapJumpEvents: [],
+      dangerousTerrainEvents: [],
       traversedHazardTags: [],
       traversedDifficultPenalty: false,
       clampedByEngagementBuffer: pushedByBuffer,
+      availableTargetFloors: [startZ],
     };
   }
 
   // 1.5. TELEPORT / FORCED IGNORE CLIMB & DIFFICULT (`ignoreClimbAndFall === true`)
   if (ignoreClimbAndFall) {
+    const availableTargetFloors = getStackedWalkableFloorsAtPoint(
+      rawDesiredPos,
+      effHeight,
+      terrain,
+      movementRules
+    );
     const horizLength = totalPolylineLength(rawPoints);
     const polyClamp = pointAtDistanceAlongPolyline(rawPoints, cap);
     const activelyClamped = clampToMove && polyClamp.isClamped;
@@ -4213,6 +5366,7 @@ export function evaluateMovePath3D(
       approachFrom: startPos,
       enemyEngagementBuffer,
       bypassLedgeBalance,
+      preferredTargetZ: input.preferredTargetZ ?? null,
     });
     const desired3D = activelyClamped
       ? resolveLandingPosition3D({
@@ -4227,6 +5381,7 @@ export function evaluateMovePath3D(
           approachFrom: startPos,
           enemyEngagementBuffer,
           bypassLedgeBalance,
+          preferredTargetZ: input.preferredTargetZ ?? null,
         })
       : resolved3D;
     const clampedPath = activelyClamped
@@ -4258,17 +5413,58 @@ export function evaluateMovePath3D(
       fallEvents: [],
       previewClimbEvents: [],
       previewFallEvents: [],
+      openClimbEvents: [],
+      previewOpenClimbEvents: [],
+      gapJumpEvents: [],
+      previewGapJumpEvents: [],
+      dangerousTerrainEvents: [],
       traversedHazardTags: [],
       traversedDifficultPenalty: false,
       clampedByEngagementBuffer: resolved3D.pushedByBuffer,
+      availableTargetFloors,
     };
   }
 
   // 2. FLYING (`fly === true`): ignores mid-path ground obstacle detours, enforces legal destination landing
   //    and true 3D diagonal hypotenuse between actual start (x0, y0, startZ) and actual landing (xEnd, yEnd, zEnd).
   if (fly) {
+    const flyAvailableFloors = getStackedWalkableFloorsAtPoint(
+      rawDesiredPos,
+      effHeight,
+      terrain,
+      movementRules
+    );
+    const flyTargetLayerZ =
+      input.preferredTargetZ !== null &&
+      input.preferredTargetZ !== undefined &&
+      flyAvailableFloors.some(
+        (f) => Math.abs(f - input.preferredTargetZ!) <= 0.2
+      )
+        ? flyAvailableFloors.find(
+            (f) => Math.abs(f - input.preferredTargetZ!) <= 0.2
+          )!
+        : flyAvailableFloors.length >= 2 &&
+          flyAvailableFloors.some(
+            (f) =>
+              Math.abs(f - startZ) <= movementRules.freeStepUpMaxInches + 1e-4
+          )
+        ? flyAvailableFloors.find(
+            (f) =>
+              Math.abs(f - startZ) <= movementRules.freeStepUpMaxInches + 1e-4
+          )!
+        : flyAvailableFloors.length > 0
+        ? flyAvailableFloors[flyAvailableFloors.length - 1]
+        : startZ;
+    const flyPrevAnchor =
+      rawPoints.length >= 2 ? rawPoints[rawPoints.length - 2] : startPos;
+    const flySafeGoal = backOffGoalBeforeNearBarrierFace(
+      flyPrevAnchor,
+      rawDesiredPos,
+      flyTargetLayerZ
+    );
+
     const desired3D = resolveLandingPosition3D({
-      candidate: rawDesiredPos,
+      candidate: flySafeGoal,
       rot,
       base,
       effHeight,
@@ -4276,9 +5472,10 @@ export function evaluateMovePath3D(
       movementRules,
       blockers,
       board,
-      approachFrom: startPos,
+      approachFrom: flyPrevAnchor,
       enemyEngagementBuffer,
       bypassLedgeBalance,
+      preferredTargetZ: flyTargetLayerZ,
     });
 
     const flyPoints = [
@@ -4315,6 +5512,7 @@ export function evaluateMovePath3D(
             approachFrom: startPos,
             enemyEngagementBuffer,
             bypassLedgeBalance,
+            preferredTargetZ: flyTargetLayerZ,
           });
         }
       }
@@ -4331,6 +5529,18 @@ export function evaluateMovePath3D(
         resolvedFly.z,
         false
       );
+      const movedWhileFlying =
+        horizLength > 1e-5 || Math.abs(resolvedFly.z - startZ) > 1e-5;
+      const flyLandingDanger = movedWhileFlying
+        ? detectDangerousTerrainAtPosition({
+            pos: finalFlyPos,
+            z: resolvedFly.z,
+            rot,
+            base,
+            terrain,
+            movementRules,
+          })
+        : null;
       return {
         landingPos: finalFlyPos,
         landingZ: resolvedFly.z,
@@ -4356,17 +5566,32 @@ export function evaluateMovePath3D(
         fallEvents: [],
         previewClimbEvents: [],
         previewFallEvents: [],
+        openClimbEvents: [],
+        previewOpenClimbEvents: [],
+        gapJumpEvents: [],
+        previewGapJumpEvents: [],
+        dangerousTerrainEvents: flyLandingDanger
+          ? [{ ...flyLandingDanger, spentInchesAtEntry: roundCoord(clampedEff) }]
+          : [],
         traversedHazardTags: flyHazards,
         traversedDifficultPenalty: false,
         clampedByEngagementBuffer: resolvedFly.pushedByBuffer,
+        availableTargetFloors: flyAvailableFloors,
       };
     }
 
-    const intervals = slicePolylineByTerrain(flyPoints, terrain, impassableTag);
+    const intervals = slicePolylineByTerrain(flyPoints, terrain, impassableTag, {
+      startZ,
+      effHeight,
+      baseMaxRadius: baseMaxR,
+      movementRules,
+      preferredTargetZ: flyTargetLayerZ,
+      targetGoalPoint: desired3D.pos,
+    });
     let bestS = 0;
     for (const iv of intervals) {
-      if (iv.overImpassable) {
-        // Cannot end a clamped flight perched atop an impassable blocker; allow backing off to outer rim
+      if (iv.overImpassable || iv.isBarrierVault) {
+        // Cannot end a clamped flight perched atop an impassable or non-standable barrier; back off to outer rim
         const preRad = baseSupportRadiusInWorldDir(rot, base, iv.segDir);
         const preS = Math.max(0, iv.sStart - preRad - FLUSH_CONTACT_MARGIN_IN);
         const prePt = pointAtDistanceAlongPolyline(flyPoints, preS).point;
@@ -4374,7 +5599,7 @@ export function evaluateMovePath3D(
         if (
           Math.hypot(preS, preZ - startZ) <= cap + 1e-6 &&
           preS >= bestS &&
-          !overlapsAnyImpassable(prePt)
+          !overlapsAnyImpassable(prePt, preZ)
         ) {
           bestS = preS;
         }
@@ -4386,7 +5611,7 @@ export function evaluateMovePath3D(
         if (maxHorizOnFloor >= iv.sStart - 1e-6) {
           const candS = Math.min(iv.sEnd, maxHorizOnFloor);
           const candPt = pointAtDistanceAlongPolyline(flyPoints, candS).point;
-          if (!overlapsAnyImpassable(candPt)) {
+          if (!overlapsAnyImpassable(candPt, iv.floorZ)) {
             if (candS >= bestS) {
               bestS = candS;
             }
@@ -4396,13 +5621,13 @@ export function evaluateMovePath3D(
               flyPoints,
               iv.sStart
             ).point;
-            if (!overlapsAnyImpassable(startPt)) {
+            if (!overlapsAnyImpassable(startPt, iv.floorZ)) {
               let lo = iv.sStart;
               let hi = candS;
               for (let iter = 0; iter < 14; iter++) {
                 const mid = (lo + hi) * 0.5;
                 const midPt = pointAtDistanceAlongPolyline(flyPoints, mid).point;
-                if (!overlapsAnyImpassable(midPt)) {
+                if (!overlapsAnyImpassable(midPt, iv.floorZ)) {
                   lo = mid;
                 } else {
                   hi = mid;
@@ -4430,6 +5655,7 @@ export function evaluateMovePath3D(
       approachFrom: startPos,
       enemyEngagementBuffer,
       bypassLedgeBalance,
+      preferredTargetZ: flyTargetLayerZ,
     });
     if (clampToMove && footprintReachCap) {
       const reachRes = clampCenterToBaseFootprintReach2D({
@@ -4453,6 +5679,7 @@ export function evaluateMovePath3D(
           approachFrom: startPos,
           enemyEngagementBuffer,
           bypassLedgeBalance,
+          preferredTargetZ: flyTargetLayerZ,
         });
       }
     }
@@ -4474,6 +5701,18 @@ export function evaluateMovePath3D(
       clamped3D.z,
       false
     );
+    const movedClampedFly =
+      landedHoriz > 1e-5 || Math.abs(clamped3D.z - startZ) > 1e-5;
+    const clampedFlyDanger = movedClampedFly
+      ? detectDangerousTerrainAtPosition({
+          pos: finalClampedFlyPos,
+          z: clamped3D.z,
+          rot,
+          base,
+          terrain,
+          movementRules,
+        })
+      : null;
 
     return {
       landingPos: finalClampedFlyPos,
@@ -4498,26 +5737,134 @@ export function evaluateMovePath3D(
       fallEvents: [],
       previewClimbEvents: [],
       previewFallEvents: [],
+      openClimbEvents: [],
+      previewOpenClimbEvents: [],
+      gapJumpEvents: [],
+      previewGapJumpEvents: [],
+      dangerousTerrainEvents: clampedFlyDanger
+        ? [{ ...clampedFlyDanger, spentInchesAtEntry: roundCoord(clampedEff) }]
+        : [],
       traversedHazardTags: clampedFlyHazards,
       traversedDifficultPenalty: false,
       clampedByEngagementBuffer: clamped3D.pushedByBuffer,
+      availableTargetFloors: flyAvailableFloors,
     };
   }
 
   // 3. GROUND (`fly === false`, Auto-Z ON):
-  //    a) Route around `"impassable"` terrain polygons (with 50% base-width mid-move gap squeeze, unless `bypassObstacleRouting`).
+  //    a) Route around `"impassable"` terrain polygons (with 50% base-width mid-move gap squeeze, unless `bypassObstacleRouting`,
+  //       allowing direct leaps over sunken jumpable chasms whose crossing width <= `0.5 * effectiveMoveCharacteristic`).
   //    b) Pre-resolve desired 3D landing (`40%` ledge overhang / thin-fence drop / solid walls) so unstandable
   //       `0.5"` fences drop cleanly to `0"` ground without charging false climb costs.
-  //    c) Evaluate arc-length intervals with Free Base-Width Upward Sheer Climbs (`freeClimbBaseWidth`).
+  //    c) Evaluate arc-length intervals with Open Ladders/Trenches, Sheer Climbs (up & optional down), Gap Jumps, and Dangerous Entry events.
+  const effMoveCharacteristic = Math.max(
+    0,
+    input.effectiveMoveCharacteristic ?? maxMove
+  );
+  const gapJumpMinDepth = movementRules.gapJumpMinDepthInches ?? 1.0;
+  const maxGapJumpWidth = Math.max(
+    0,
+    (movementRules.gapJumpMaxMoveRatio ?? 0.5) * effMoveCharacteristic
+  );
+  const preferClimbDown = Boolean(input.preferClimbDown);
+  const climbingDeviceTags = movementRules.climbingDeviceTags ?? [
+    "ladder",
+    "stairs",
+    "ramp",
+    "climb_device",
+  ];
+  const trenchWallTags = movementRules.trenchWallTags ?? [
+    movementRules.trenchTag || "trench",
+    "trench_wall",
+  ];
+  const dangerousTag = movementRules.dangerousTag || "dangerous";
+
+  const endFloorPreviewZ = getTerrainFloorAtPoint(
+    rawDesiredPos,
+    terrain,
+    impassableTag
+  );
+  const minDirectLedgeZ = Math.min(startZ, endFloorPreviewZ);
+  const terrainForRouting =
+    !bypassObstacleRouting && maxGapJumpWidth > 1e-4 && rawPoints.length >= 2
+      ? terrain.filter((piece) => {
+          if (!piece.tags.includes(impassableTag) || piece.points.length < 3) {
+            return true;
+          }
+          // Only sunken chasm pits strictly >= gapJumpMinDepth below both ledges with non-blocking tops can be jumped directly
+          if (
+            piece.floorZ > minDirectLedgeZ - gapJumpMinDepth + 1e-5 ||
+            piece.blockingZ > minDirectLedgeZ + 1e-4
+          ) {
+            return true;
+          }
+          if (
+            pointInPolygon(startPos, piece.points) ||
+            pointInPolygon(rawDesiredPos, piece.points)
+          ) {
+            return true;
+          }
+          let maxCrossSpan = 0;
+          for (let sIdx = 0; sIdx < rawPoints.length - 1; sIdx++) {
+            const pA = rawPoints[sIdx];
+            const pB = rawPoints[sIdx + 1];
+            const segL = distance2D(pA, pB);
+            if (segL <= 1e-6) continue;
+            const ts: number[] = [];
+            for (let eIdx = 0; eIdx < piece.points.length; eIdx++) {
+              collectSegmentEdgeParamTs(
+                pA,
+                pB,
+                piece.points[eIdx],
+                piece.points[(eIdx + 1) % piece.points.length],
+                ts
+              );
+            }
+            if (ts.length >= 2) {
+              ts.sort((a, b) => a - b);
+              const span = (ts[ts.length - 1] - ts[0]) * segL;
+              if (span > maxCrossSpan) maxCrossSpan = span;
+            }
+          }
+          return !(maxCrossSpan > 1e-5 && maxCrossSpan <= maxGapJumpWidth + 1e-4);
+        })
+      : terrain;
+
+  const rawGoalFloorsForRouting = getStackedWalkableFloorsAtPoint(
+    rawDesiredPos,
+    effHeight,
+    terrain,
+    movementRules
+  );
+  const routeTargetLayerZ =
+    input.preferredTargetZ !== null &&
+    input.preferredTargetZ !== undefined &&
+    rawGoalFloorsForRouting.some(
+      (f) => Math.abs(f - input.preferredTargetZ!) <= 0.2
+    )
+      ? rawGoalFloorsForRouting.find(
+          (f) => Math.abs(f - input.preferredTargetZ!) <= 0.2
+        )!
+      : rawGoalFloorsForRouting.length > 0
+      ? rawGoalFloorsForRouting.reduce((best, f) =>
+          Math.abs(f - startZ) < Math.abs(best - startZ) ? f : best
+        )
+      : endFloorPreviewZ;
+
   const initialRoute = !bypassObstacleRouting
     ? routeGroundPathAroundImpassable({
         rawPoints,
         rot,
         base,
-        terrain,
+        terrain: terrainForRouting,
         impassableTag,
         board,
         gapSqueezeRatio,
+        activeElevationsZ:
+          Math.abs(routeTargetLayerZ - startZ) > 0.05
+            ? [startZ, routeTargetLayerZ]
+            : [startZ],
+        effHeight,
       })
     : {
         points: rawPoints.map((p) => ({ x: p.x, y: p.y })),
@@ -4529,8 +5876,56 @@ export function evaluateMovePath3D(
     initialRoute.points.length >= 2
       ? initialRoute.points[initialRoute.points.length - 2]
       : startPos;
+
+  // Determine layer-sticky destination floor across `initialRoute.points` (respecting ladders & `[Alt]` preferredTargetZ)
+  const rawRouteEnd = initialRoute.points[initialRoute.points.length - 1];
+  const previewIntervals = slicePolylineByTerrain(
+    initialRoute.points,
+    terrain,
+    impassableTag,
+    {
+      startZ,
+      effHeight,
+      baseMaxRadius: baseMaxR,
+      movementRules,
+      preferredTargetZ: input.preferredTargetZ ?? null,
+      targetGoalPoint: rawDesiredPos,
+    }
+  );
+  let stickyPreviewEndZ = startZ;
+  for (let pIdx = previewIntervals.length - 1; pIdx >= 0; pIdx--) {
+    if (!previewIntervals[pIdx].isBarrierVault) {
+      stickyPreviewEndZ = previewIntervals[pIdx].floorZ;
+      break;
+    }
+  }
+  let availableTargetFloors = getStackedWalkableFloorsAtPoint(
+    rawDesiredPos,
+    effHeight,
+    terrain,
+    movementRules
+  );
+  const chosenGroundTargetLayerZ =
+    input.preferredTargetZ !== null &&
+    input.preferredTargetZ !== undefined &&
+    availableTargetFloors.some(
+      (f) => Math.abs(f - input.preferredTargetZ!) <= 0.2
+    )
+      ? availableTargetFloors.find(
+          (f) => Math.abs(f - input.preferredTargetZ!) <= 0.2
+        )!
+      : stickyPreviewEndZ;
+
+  // If the cursor ended directly inside a parapet, window sill, or linear wall (without crossing clear onto a far floor),
+  // back off along the final approach leg to clamp 0.00" flush against the near face.
+  const safeGroundGoal = backOffGoalBeforeNearBarrierFace(
+    preApproach,
+    rawRouteEnd,
+    chosenGroundTargetLayerZ
+  );
+
   const desired3D = resolveLandingPosition3D({
-    candidate: initialRoute.points[initialRoute.points.length - 1],
+    candidate: safeGroundGoal,
     rot,
     base,
     effHeight,
@@ -4541,7 +5936,19 @@ export function evaluateMovePath3D(
     approachFrom: preApproach,
     enemyEngagementBuffer,
     bypassLedgeBalance,
+    preferredTargetZ: chosenGroundTargetLayerZ,
   });
+  if (availableTargetFloors.length < 2) {
+    const landedFloors = getStackedWalkableFloorsAtPoint(
+      desired3D.pos,
+      effHeight,
+      terrain,
+      movementRules
+    );
+    if (landedFloors.length >= 2) {
+      availableTargetFloors = landedFloors;
+    }
+  }
 
   const routedPoints: Point2D[] = [
     ...initialRoute.points.slice(0, -1).map((p) => ({ x: p.x, y: p.y })),
@@ -4549,7 +5956,14 @@ export function evaluateMovePath3D(
   ];
   const horizLength = totalPolylineLength(routedPoints);
   const desiredEndZ = desired3D.z;
-  const intervals = slicePolylineByTerrain(routedPoints, terrain, impassableTag);
+  const intervals = slicePolylineByTerrain(routedPoints, terrain, impassableTag, {
+    startZ,
+    effHeight,
+    baseMaxRadius: baseMaxR,
+    movementRules,
+    preferredTargetZ: chosenGroundTargetLayerZ,
+    targetGoalPoint: desired3D.pos,
+  });
 
   let cumEffective = 0;
   let totalClimbCost = 0;
@@ -4565,6 +5979,11 @@ export function evaluateMovePath3D(
   const fallEvents: FallEvent[] = [];
   const previewClimbEvents: ClimbEvent[] = [];
   const previewFallEvents: FallEvent[] = [];
+  const openClimbEvents: ClimbEvent[] = [];
+  const previewOpenClimbEvents: ClimbEvent[] = [];
+  const gapJumpEvents: GapJumpEvent[] = [];
+  const previewGapJumpEvents: GapJumpEvent[] = [];
+  const airborneArcSpans: { s0: number; s1: number }[] = [];
   const hazardSet = new Set<string>();
 
   let hasClamped = false;
@@ -4599,41 +6018,327 @@ export function evaluateMovePath3D(
     hazardSet.add(tag);
   }
 
-  const isUpwardSheerTransition = (
+  const findNearbyClimbingDevice = (
+    crossPt: Point2D,
+    lowerZ: number,
+    upperZ: number
+  ): TerrainPiece | null => {
+    const maxReach = Math.max(0.55, Math.max(baseRx, baseRy) + 0.25);
+    let bestDev: TerrainPiece | null = null;
+    let bestDist = Number.POSITIVE_INFINITY;
+    for (const piece of terrain) {
+      if (piece.points.length < 3) continue;
+      if (!piece.tags.some((t) => climbingDeviceTags.includes(t))) continue;
+      if (piece.floorZ < lowerZ - 0.55 || piece.floorZ > upperZ + 0.55) continue;
+      const d = pointInPolygon(crossPt, piece.points)
+        ? 0
+        : distanceToPolygonEdges(crossPt, piece.points);
+      if (d <= maxReach + 1e-4 && d < bestDist) {
+        bestDist = d;
+        bestDev = piece;
+      }
+    }
+    return bestDev;
+  };
+
+  const hasTrenchWallTransition = (
     fromZ: number,
     fromTerrain: TerrainPiece | null,
     toZ: number,
     toTerrain: TerrainPiece | null
   ): boolean => {
+    const absDelta = Math.abs(toZ - fromZ);
+    if (absDelta > movementRules.trenchFreeExitMaxInches + 1e-6) return false;
+    const fromHasTrenchWall = Boolean(
+      fromTerrain &&
+        (fromTerrain.tags.includes("trench_wall") ||
+          (toZ > fromZ &&
+            fromTerrain.tags.some((t) => trenchWallTags.includes(t))))
+    );
+    const toHasTrenchWall = Boolean(
+      toTerrain &&
+        (toTerrain.tags.includes("trench_wall") ||
+          (toZ < fromZ &&
+            toTerrain.tags.some((t) => trenchWallTags.includes(t))))
+    );
+    return fromHasTrenchWall || toHasTrenchWall;
+  };
+
+  const classifyVerticalTransition = (
+    fromZ: number,
+    fromTerrain: TerrainPiece | null,
+    toZ: number,
+    toTerrain: TerrainPiece | null,
+    crossPt: Point2D
+  ): {
+    edgeKind: "open_step" | "open_slope" | ClimbEdgeKind;
+    verticalCost: number;
+    riskyClimb: boolean;
+    causesFall: boolean;
+    device: TerrainPiece | null;
+  } => {
     const deltaZ = toZ - fromZ;
-    if (deltaZ <= movementRules.freeStepUpMaxInches + 1e-6) return false;
-    const isSlope = Boolean(
+    const absDelta = Math.abs(deltaZ);
+    if (absDelta <= movementRules.freeStepUpMaxInches + 1e-6) {
+      return {
+        edgeKind: "open_step",
+        verticalCost: 0,
+        riskyClimb: false,
+        causesFall: false,
+        device: null,
+      };
+    }
+
+    const fromSlope = Boolean(
+      fromTerrain &&
+        fromTerrain.tags.some((t) => movementRules.slopeTags.includes(t))
+    );
+    const toSlope = Boolean(
       toTerrain &&
         toTerrain.tags.some((t) => movementRules.slopeTags.includes(t))
     );
-    if (isSlope) return false;
-    const isFreeTrenchOrSideExit = Boolean(
-      fromTerrain &&
-        (fromTerrain.tags.includes(movementRules.trenchTag) ||
-          fromTerrain.tags.some((t) => movementRules.slopeTags.includes(t))) &&
-        deltaZ <= movementRules.trenchFreeExitMaxInches + 1e-6
+    if (
+      (deltaZ > 0 && (toSlope || (fromSlope && absDelta <= movementRules.trenchFreeExitMaxInches + 1e-6))) ||
+      (deltaZ < 0 && (fromSlope || toSlope))
+    ) {
+      return {
+        edgeKind: "open_slope",
+        verticalCost: 0,
+        riskyClimb: false,
+        causesFall: false,
+        device: null,
+      };
+    }
+
+    const device = findNearbyClimbingDevice(
+      crossPt,
+      Math.min(fromZ, toZ),
+      Math.max(fromZ, toZ)
     );
-    return !isFreeTrenchOrSideExit;
+    if (device) {
+      const devIsSlope = device.tags.some((t) =>
+        movementRules.slopeTags.includes(t)
+      );
+      return {
+        edgeKind: "open_ladder",
+        verticalCost: devIsSlope ? 0 : absDelta,
+        riskyClimb: false,
+        causesFall: false,
+        device,
+      };
+    }
+
+    if (hasTrenchWallTransition(fromZ, fromTerrain, toZ, toTerrain)) {
+      return {
+        edgeKind: "open_trench",
+        verticalCost: 0,
+        riskyClimb: false,
+        causesFall: false,
+        device: null,
+      };
+    }
+
+    if (deltaZ > 0) {
+      return {
+        edgeKind: "sheer",
+        verticalCost: absDelta,
+        riskyClimb: true,
+        causesFall: false,
+        device: null,
+      };
+    }
+
+    if (preferClimbDown && absDelta >= movementRules.fallMinDropInches - 1e-6) {
+      return {
+        edgeKind: "sheer",
+        verticalCost: absDelta,
+        riskyClimb: true,
+        causesFall: false,
+        device: null,
+      };
+    }
+
+    return {
+      edgeKind: "sheer",
+      verticalCost: 0,
+      riskyClimb: false,
+      causesFall: absDelta >= movementRules.fallMinDropInches - 1e-6,
+      device: null,
+    };
+  };
+
+  // Detect whether interval `idx` (`zTakeoff`) leaps across depression intervals `[idx + 1 .. k - 1]` onto `intervals[k]` (`zLanding`)
+  const detectGapCrossingFromInterval = (
+    idx: number,
+    zTakeoff: number,
+    takeoffTerrain: TerrainPiece | null
+  ): {
+    landingIdx: number;
+    gapWidth: number;
+    minDepressionZ: number;
+    depthInches: number;
+    isTinyFreeCrack: boolean;
+    jumpDir: Point2D;
+    baseWidthInDir: number;
+  } | null => {
+    const ivTakeoff = intervals[idx];
+    if (ivTakeoff.overImpassable) return null;
+
+    for (let k = idx + 2; k < intervals.length; k++) {
+      const ivLand = intervals[k];
+      if (ivLand.overImpassable) continue;
+
+      const zLanding = ivLand.floorZ;
+      const minLedgeZ = Math.min(zTakeoff, zLanding);
+      const pTakeoff = ivTakeoff.pEnd;
+      const pLanding = ivLand.pStart;
+      const chordDist = distance2D(pTakeoff, pLanding);
+      const arcGap = Math.max(0, ivLand.sStart - ivTakeoff.sEnd);
+      const gapWidth = Math.max(chordDist, arcGap);
+      if (gapWidth <= 1e-5) continue;
+
+      // Every intermediate interval must be a depression >= gapJumpMinDepth below both ledges
+      let allDepressed = true;
+      let minDepZ = Number.POSITIVE_INFINITY;
+      let walkingWouldBeNonOpen = false;
+
+      for (let j = idx + 1; j < k; j++) {
+        const midIv = intervals[j];
+        const midPt = {
+          x: (midIv.pStart.x + midIv.pEnd.x) * 0.5,
+          y: (midIv.pStart.y + midIv.pEnd.y) * 0.5,
+        };
+        const rawTop = getTopmostTerrainAtPoint(midPt, terrain);
+        const effFloorZ =
+          midIv.overImpassable && rawTop ? rawTop.floorZ : midIv.floorZ;
+        const effBlockZ =
+          midIv.overImpassable && rawTop ? rawTop.blockingZ : midIv.floorZ;
+
+        if (
+          effFloorZ > minLedgeZ - gapJumpMinDepth + 1e-5 ||
+          effBlockZ > minLedgeZ + 1e-4
+        ) {
+          allDepressed = false;
+          break;
+        }
+        if (effFloorZ < minDepZ) minDepZ = effFloorZ;
+        if (
+          midIv.overImpassable ||
+          (midIv.terrainPiece &&
+            (midIv.terrainPiece.tags.includes(diffTag) ||
+              midIv.terrainPiece.tags.includes(dangerousTag) ||
+              midIv.terrainPiece.tags.includes("mined")))
+        ) {
+          walkingWouldBeNonOpen = true;
+        }
+      }
+
+      if (!allDepressed) break;
+
+      // Check if walking down into `intervals[idx + 1]` and up onto `ivLand` would already be free Open terrain
+      if (!walkingWouldBeNonOpen) {
+        const firstDep = intervals[idx + 1];
+        const lastDep = intervals[k - 1];
+        const downClass = classifyVerticalTransition(
+          zTakeoff,
+          takeoffTerrain,
+          firstDep.floorZ,
+          firstDep.terrainPiece,
+          ivTakeoff.pEnd
+        );
+        const upClass = classifyVerticalTransition(
+          lastDep.floorZ,
+          lastDep.terrainPiece,
+          zLanding,
+          ivLand.terrainPiece,
+          ivLand.pStart
+        );
+        if (
+          !downClass.riskyClimb &&
+          !downClass.causesFall &&
+          downClass.verticalCost <= 1e-6 &&
+          !upClass.riskyClimb &&
+          !upClass.causesFall &&
+          upClass.verticalCost <= 1e-6
+        ) {
+          return null;
+        }
+      }
+
+      const jumpDir =
+        chordDist > 1e-6
+          ? {
+              x: (pLanding.x - pTakeoff.x) / chordDist,
+              y: (pLanding.y - pTakeoff.y) / chordDist,
+            }
+          : ivTakeoff.segDir;
+      const baseWidthInDir =
+        2 * baseSupportRadiusInWorldDir(rot, base, jumpDir);
+
+      if (gapWidth < baseWidthInDir - 1e-4) {
+        return {
+          landingIdx: k,
+          gapWidth,
+          minDepressionZ: minDepZ,
+          depthInches: minLedgeZ - minDepZ,
+          isTinyFreeCrack: true,
+          jumpDir,
+          baseWidthInDir,
+        };
+      }
+
+      if (gapWidth <= maxGapJumpWidth + 1e-4) {
+        return {
+          landingIdx: k,
+          gapWidth,
+          minDepressionZ: minDepZ,
+          depthInches: minLedgeZ - minDepZ,
+          isTinyFreeCrack: false,
+          jumpDir,
+          baseWidthInDir,
+        };
+      }
+
+      return null;
+    }
+
+    return null;
   };
 
   let pendingFreeRoofEndS = 0;
 
   for (let i = 0; i < intervals.length; i++) {
     const iv = intervals[i];
-    const nextZ = iv.floorZ;
-    const nextTerrain = iv.terrainPiece;
+    const isFreeStepBarrierVault = Boolean(
+      iv.isBarrierVault &&
+        iv.floorZ >= prevZ - 1e-6 &&
+        iv.floorZ - prevZ <= movementRules.freeStepUpMaxInches + 1e-6
+    );
+    const isThinUnstandableDropLip = Boolean(
+      !iv.isBarrierVault &&
+        iv.floorZ < prevZ - 1e-5 &&
+        i + 1 < intervals.length &&
+        intervals[i + 1].floorZ < iv.floorZ - 1e-5 &&
+        iv.sEnd - iv.sStart <
+          baseSupportRadiusInWorldDir(rot, base, iv.segDir) - 1e-4
+    );
+    const skipIntermediateZ =
+      isFreeStepBarrierVault || isThinUnstandableDropLip;
+    const nextZ = skipIntermediateZ ? prevZ : iv.floorZ;
+    const nextTerrain = skipIntermediateZ ? prevTerrain : iv.terrainPiece;
 
     if (Math.abs(nextZ - prevZ) > 1e-5 && (i > 0 || iv.sEnd > 1e-6)) {
       const deltaZ = nextZ - prevZ;
+      const trans = classifyVerticalTransition(
+        prevZ,
+        prevTerrain,
+        nextZ,
+        nextTerrain,
+        iv.pStart
+      );
 
       if (deltaZ > 0) {
-        if (isUpwardSheerTransition(prevZ, prevTerrain, nextZ, nextTerrain)) {
-          // Sheer Climb!
+        if (trans.riskyClimb || trans.verticalCost > 1e-6 || trans.edgeKind === "open_trench") {
           const wallBase = computeWallBasePoint(
             routedPoints,
             iv.sStart,
@@ -4657,56 +6362,216 @@ export function evaluateMovePath3D(
             routedPoints,
             fullLedgeArcS
           ).point;
+          const roundedLedgePt = {
+            x: roundCoord(fullLedgePt.x),
+            y: roundCoord(fullLedgePt.y),
+          };
 
           const climbEv: ClimbEvent = {
             climbHeight: roundCoord(deltaZ),
             wallBasePoint: wallBase.point,
-            fullLedgePoint: {
-              x: roundCoord(fullLedgePt.x),
-              y: roundCoord(fullLedgePt.y),
-            },
+            fullLedgePoint: roundedLedgePt,
             lowerZ: prevZ,
             upperZ: nextZ,
-            terrainId: nextTerrain?.id ?? prevTerrain?.id ?? null,
+            terrainId:
+              trans.device?.id ?? nextTerrain?.id ?? prevTerrain?.id ?? null,
             terrainLabel:
+              trans.device?.label ??
               nextTerrain?.label ??
               (prevTerrain ? `${prevTerrain.label} Parapet` : "Sheer Wall"),
+            direction: "up",
+            startZ: prevZ,
+            endZ: nextZ,
+            startSidePoint: wallBase.point,
+            endSidePoint: roundedLedgePt,
+            spentInchesBeforeClimb: roundCoord(cumEffective),
+            edgeKind:
+              trans.edgeKind === "open_ladder" ||
+              trans.edgeKind === "open_trench"
+                ? trans.edgeKind
+                : "sheer",
+            requiresRiskyRoll: trans.riskyClimb,
           };
-          previewClimbEvents.push(climbEv);
-          totalClimbCost += deltaZ;
+
+          if (trans.riskyClimb) {
+            previewClimbEvents.push(climbEv);
+          } else {
+            previewOpenClimbEvents.push(climbEv);
+          }
+
+          if (trans.verticalCost > 1e-6) {
+            totalClimbCost += trans.verticalCost;
+            if (freeClimbBaseWidth) {
+              pendingFreeRoofEndS = Math.max(
+                pendingFreeRoofEndS,
+                iv.sStart + wallBase.dirRadius
+              );
+            }
+
+            if (
+              clampToMove &&
+              !hasClamped &&
+              cumEffective + trans.verticalCost > cap + 1e-6
+            ) {
+              hasClamped = true;
+              clampedAtWallBase = true;
+              shortClimbHeight = roundCoord(trans.verticalCost);
+              clampArcS = wallBase.backoffArcS;
+              rawClampPoint = wallBase.point;
+              rawClampZ = prevZ;
+              clampedEffectiveDist = cumEffective;
+            }
+
+            cumEffective += trans.verticalCost;
+          }
+
+          if (!hasClamped) {
+            if (trans.riskyClimb) {
+              climbEvents.push(climbEv);
+            } else {
+              openClimbEvents.push(climbEv);
+            }
+          }
+        }
+      } else {
+        // Downward transition
+        pendingFreeRoofEndS = 0;
+        const drop = prevZ - nextZ;
+        const dirRad = baseSupportRadiusInWorldDir(rot, base, iv.segDir);
+        const topBackoffS = Math.max(0, iv.sStart - dirRad);
+        const rawTopLedgePt = pointAtDistanceAlongPolyline(
+          routedPoints,
+          topBackoffS
+        ).point;
+        const topLedgePos = {
+          x: roundCoord(rawTopLedgePt.x),
+          y: roundCoord(rawTopLedgePt.y),
+        };
+        const bottomAdvanceS = Math.min(
+          horizLength,
+          iv.sStart + dirRad + FLUSH_CONTACT_MARGIN_IN
+        );
+        const rawBottomCand = pointAtDistanceAlongPolyline(
+          routedPoints,
+          bottomAdvanceS
+        ).point;
+        const relBottom = resolveNonOverlappingPosition({
+          candidate: rawBottomCand,
+          rot,
+          base,
+          zEnd: nextZ,
+          effHeight,
+          blockers: blockers ?? [],
+          board,
+          approachFrom: iv.pStart,
+          terrain,
+          movementRules,
+        });
+        const fallLandingPos = {
+          x: roundCoord(relBottom.x),
+          y: roundCoord(relBottom.y),
+        };
+
+        if (trans.riskyClimb) {
+          // Explicit Sheer Climb Down (`preferClimbDown === true` on unladdered >= 3.0" drop)
+          const downClimbEv: ClimbEvent = {
+            climbHeight: roundCoord(drop),
+            wallBasePoint: fallLandingPos,
+            fullLedgePoint: topLedgePos,
+            lowerZ: nextZ,
+            upperZ: prevZ,
+            terrainId: prevTerrain?.id ?? nextTerrain?.id ?? null,
+            terrainLabel: prevTerrain?.label ?? "Sheer Ledge",
+            direction: "down",
+            startZ: prevZ,
+            endZ: nextZ,
+            startSidePoint: topLedgePos,
+            endSidePoint: fallLandingPos,
+            spentInchesBeforeClimb: roundCoord(cumEffective),
+            edgeKind: "sheer",
+            requiresRiskyRoll: true,
+          };
+          previewClimbEvents.push(downClimbEv);
+          totalClimbCost += trans.verticalCost;
 
           if (freeClimbBaseWidth) {
             pendingFreeRoofEndS = Math.max(
               pendingFreeRoofEndS,
-              iv.sStart + wallBase.dirRadius
+              iv.sStart + dirRad
             );
           }
 
           if (
             clampToMove &&
             !hasClamped &&
-            cumEffective + deltaZ > cap + 1e-6
+            cumEffective + trans.verticalCost > cap + 1e-6
           ) {
-            // Move-Cap runs short of +deltaZ: clamp real unit at wallBasePoint on lowerZ!
             hasClamped = true;
             clampedAtWallBase = true;
-            shortClimbHeight = roundCoord(deltaZ);
-            clampArcS = wallBase.backoffArcS;
-            rawClampPoint = wallBase.point;
+            shortClimbHeight = roundCoord(trans.verticalCost);
+            clampArcS = topBackoffS;
+            rawClampPoint = topLedgePos;
             rawClampZ = prevZ;
             clampedEffectiveDist = cumEffective;
           }
 
-          cumEffective += deltaZ;
+          cumEffective += trans.verticalCost;
           if (!hasClamped) {
-            climbEvents.push(climbEv);
+            climbEvents.push(downClimbEv);
           }
-        }
-      } else {
-        // Downward transition: 0" vertical cost, zero free base-width jump, check >= fallMinDropInches
-        pendingFreeRoofEndS = 0;
-        const drop = prevZ - nextZ;
-        if (drop >= movementRules.fallMinDropInches - 1e-6) {
+        } else if (
+          trans.edgeKind === "open_ladder" ||
+          trans.edgeKind === "open_trench"
+        ) {
+          const openDownEv: ClimbEvent = {
+            climbHeight: roundCoord(drop),
+            wallBasePoint: fallLandingPos,
+            fullLedgePoint: topLedgePos,
+            lowerZ: nextZ,
+            upperZ: prevZ,
+            terrainId:
+              trans.device?.id ?? prevTerrain?.id ?? nextTerrain?.id ?? null,
+            terrainLabel:
+              trans.device?.label ?? prevTerrain?.label ?? "Open Descent",
+            direction: "down",
+            startZ: prevZ,
+            endZ: nextZ,
+            startSidePoint: topLedgePos,
+            endSidePoint: fallLandingPos,
+            spentInchesBeforeClimb: roundCoord(cumEffective),
+            edgeKind: trans.edgeKind,
+            requiresRiskyRoll: false,
+          };
+          previewOpenClimbEvents.push(openDownEv);
+
+          if (trans.verticalCost > 1e-6) {
+            totalClimbCost += trans.verticalCost;
+            if (freeClimbBaseWidth) {
+              pendingFreeRoofEndS = Math.max(
+                pendingFreeRoofEndS,
+                iv.sStart + dirRad
+              );
+            }
+            if (
+              clampToMove &&
+              !hasClamped &&
+              cumEffective + trans.verticalCost > cap + 1e-6
+            ) {
+              hasClamped = true;
+              clampedAtWallBase = true;
+              shortClimbHeight = roundCoord(trans.verticalCost);
+              clampArcS = topBackoffS;
+              rawClampPoint = topLedgePos;
+              rawClampZ = prevZ;
+              clampedEffectiveDist = cumEffective;
+            }
+            cumEffective += trans.verticalCost;
+          }
+
+          if (!hasClamped) {
+            openClimbEvents.push(openDownEv);
+          }
+        } else if (trans.causesFall) {
           const bonusDiv = Math.max(0.1, movementRules.fallBonusDicePerInches);
           const fallEv: FallEvent = {
             dropInches: roundCoord(drop),
@@ -4714,6 +6579,11 @@ export function evaluateMovePath3D(
             fromZ: prevZ,
             toZ: nextZ,
             ...(prevTerrain ? { fromTerrainLabel: prevTerrain.label } : {}),
+            topLedgePos,
+            fallLandingPos,
+            fallLandingZ: nextZ,
+            spentInchesAtDrop: roundCoord(cumEffective),
+            canClimbDown: !clampToMove || cumEffective + drop <= cap + 1e-6,
           };
           previewFallEvents.push(fallEv);
           if (!hasClamped) {
@@ -4726,35 +6596,50 @@ export function evaluateMovePath3D(
       prevTerrain = nextTerrain;
     }
 
+    // Check if `iv` ends at a jumpable gap `[iv.sEnd .. intervals[k].sStart]`
+    const gapCrossing = detectGapCrossingFromInterval(i, prevZ, prevTerrain);
+
     // Determine paid horizontal arc span `[paidStartS, paidEndS]` on this interval:
-    //  - After an upward sheer climb (`freeClimbBaseWidth`), `[iv.sStart, min(iv.sEnd, pendingFreeRoofEndS)]`
+    //  - After an upward sheer/ladder climb or gap jump (`freeClimbBaseWidth`), `[iv.sStart, min(iv.sEnd, pendingFreeRoofEndS)]`
     //    is the free `0.00"` ledge placement zone up to `fullLedgePoint` (`+R`).
-    //  - Before an upcoming upward sheer climb (`freeClimbBaseWidth`), approach ends at flush outer wall
-    //    contact `s_wall - R_dir` (`wallBasePoint`).
+    //  - Before an upcoming vertical climb (`verticalCost > 0`) or gap jump, approach ends at flush outer
+    //    contact `s_edge - R_dir`.
     let paidStartS = freeClimbBaseWidth
       ? Math.min(iv.sEnd, Math.max(iv.sStart, pendingFreeRoofEndS))
       : iv.sStart;
     let paidEndS = iv.sEnd;
 
-    if (freeClimbBaseWidth && i + 1 < intervals.length) {
+    if (gapCrossing && !gapCrossing.isTinyFreeCrack && freeClimbBaseWidth) {
+      const takeoffDirRad = baseSupportRadiusInWorldDir(
+        rot,
+        base,
+        gapCrossing.jumpDir
+      );
+      const rawTakeoffS = iv.sEnd - takeoffDirRad;
+      const takeoffContactS =
+        rawTakeoffS <= 2.5e-3 ? 0 : Math.max(iv.sStart, rawTakeoffS);
+      paidEndS = Math.min(paidEndS, takeoffContactS);
+    } else if (freeClimbBaseWidth && !gapCrossing && i + 1 < intervals.length) {
       const nextIv = intervals[i + 1];
-      if (
-        isUpwardSheerTransition(
+      if (Math.abs(nextIv.floorZ - nextZ) > 1e-5) {
+        const upcoming = classifyVerticalTransition(
           nextZ,
           nextTerrain,
           nextIv.floorZ,
-          nextIv.terrainPiece
-        )
-      ) {
-        const approachDirRad = baseSupportRadiusInWorldDir(
-          rot,
-          base,
-          nextIv.segDir
+          nextIv.terrainPiece,
+          nextIv.pStart
         );
-        const rawContactS = nextIv.sStart - approachDirRad;
-        const contactS =
-          rawContactS <= 2.5e-3 ? 0 : Math.max(iv.sStart, rawContactS);
-        paidEndS = Math.min(paidEndS, contactS);
+        if (upcoming.verticalCost > 1e-6) {
+          const approachDirRad = baseSupportRadiusInWorldDir(
+            rot,
+            base,
+            nextIv.segDir
+          );
+          const rawContactS = nextIv.sStart - approachDirRad;
+          const contactS =
+            rawContactS <= 2.5e-3 ? 0 : Math.max(iv.sStart, rawContactS);
+          paidEndS = Math.min(paidEndS, contactS);
+        }
       }
     }
 
@@ -4801,7 +6686,7 @@ export function evaluateMovePath3D(
           hazardSet.add(diffTag);
         }
         if (
-          nextTerrain.tags.includes("dangerous") &&
+          nextTerrain.tags.includes(dangerousTag) &&
           intervalEntersAreaTerrain(iv.sStart, traversedEndS, nextTerrain, false)
         ) {
           hazardSet.add("dangerous");
@@ -4819,9 +6704,290 @@ export function evaluateMovePath3D(
     if (iv.sEnd >= pendingFreeRoofEndS - 1e-6) {
       pendingFreeRoofEndS = 0;
     }
+
+    // Execute Gap Crossing (if detected from end of `iv` to start of `intervals[gapCrossing.landingIdx]`)
+    if (gapCrossing) {
+      const ivLand = intervals[gapCrossing.landingIdx];
+      const zTakeoff = prevZ;
+      const zLanding = ivLand.floorZ;
+      const upwardDeltaZ = Math.max(0, zLanding - zTakeoff);
+      const dropOnLanding = Math.max(0, zTakeoff - zLanding);
+
+      if (gapCrossing.isTinyFreeCrack) {
+        // Gaps narrower than the model's base are crossed freely as Open terrain
+        const crackCost = gapCrossing.gapWidth + upwardDeltaZ;
+        if (
+          clampToMove &&
+          !hasClamped &&
+          cumEffective + crackCost > cap + 1e-6
+        ) {
+          const takeoffDirRad = baseSupportRadiusInWorldDir(
+            rot,
+            base,
+            gapCrossing.jumpDir
+          );
+          const backoffS = Math.max(iv.sStart, iv.sEnd - takeoffDirRad);
+          hasClamped = true;
+          clampedAtWallBase = true;
+          clampArcS = backoffS;
+          rawClampPoint = pointAtDistanceAlongPolyline(
+            routedPoints,
+            backoffS
+          ).point;
+          rawClampZ = zTakeoff;
+          clampedEffectiveDist = cumEffective;
+        } else if (!hasClamped) {
+          airborneArcSpans.push({ s0: iv.sEnd, s1: ivLand.sStart });
+        }
+        cumEffective += crackCost;
+        prevZ = zLanding;
+        prevTerrain = ivLand.terrainPiece;
+        i = gapCrossing.landingIdx - 1;
+        continue;
+      }
+
+      const takeoffDirRad = baseSupportRadiusInWorldDir(
+        rot,
+        base,
+        gapCrossing.jumpDir
+      );
+      const rawTakeoffS = iv.sEnd - takeoffDirRad;
+      const takeoffArcS =
+        rawTakeoffS <= 2.5e-3 ? 0 : Math.max(iv.sStart, rawTakeoffS);
+      const rawTakeoffPt = pointAtDistanceAlongPolyline(
+        routedPoints,
+        takeoffArcS
+      ).point;
+      const takeoffStandPos = {
+        x: roundCoord(rawTakeoffPt.x),
+        y: roundCoord(rawTakeoffPt.y),
+      };
+
+      const landingDirRad = baseSupportRadiusInWorldDir(
+        rot,
+        base,
+        gapCrossing.jumpDir
+      );
+      const landingStableS = Math.min(
+        horizLength,
+        ivLand.sStart + (freeClimbBaseWidth ? landingDirRad : 0)
+      );
+      const rawLandingPt = pointAtDistanceAlongPolyline(
+        routedPoints,
+        landingStableS
+      ).point;
+      const landingPosOnFarLedge = {
+        x: roundCoord(rawLandingPt.x),
+        y: roundCoord(rawLandingPt.y),
+      };
+
+      const takeoffFallLanding = solveFlatSurfaceBelowLedgeEdge({
+        edgePoint: iv.pEnd,
+        outwardDir: gapCrossing.jumpDir,
+        upperZ: zTakeoff,
+        rot,
+        base,
+        effHeight,
+        terrain,
+        movementRules,
+        blockers,
+        board,
+      });
+      const landingFallLanding = solveFlatSurfaceBelowLedgeEdge({
+        edgePoint: ivLand.pStart,
+        outwardDir: { x: -gapCrossing.jumpDir.x, y: -gapCrossing.jumpDir.y },
+        upperZ: zLanding,
+        rot,
+        base,
+        effHeight,
+        terrain,
+        movementRules,
+        blockers,
+        board,
+      });
+
+      const totalJumpCost = gapCrossing.gapWidth + upwardDeltaZ;
+      if (upwardDeltaZ > 1e-6) {
+        totalClimbCost += upwardDeltaZ;
+      }
+
+      const gapEv: GapJumpEvent = {
+        gapWidthInches: roundCoord(gapCrossing.gapWidth),
+        depthInches: roundCoord(gapCrossing.depthInches),
+        upwardDeltaZ: roundCoord(upwardDeltaZ),
+        dropOnLandingInches: roundCoord(dropOnLanding),
+        totalJumpCostInches: roundCoord(totalJumpCost),
+        spentInchesAtTakeoff: roundCoord(cumEffective),
+        takeoffEdgePoint: {
+          x: roundCoord(iv.pEnd.x),
+          y: roundCoord(iv.pEnd.y),
+        },
+        landingEdgePoint: {
+          x: roundCoord(ivLand.pStart.x),
+          y: roundCoord(ivLand.pStart.y),
+        },
+        takeoffStandPos,
+        landingPos: landingPosOnFarLedge,
+        zTakeoff,
+        zLanding,
+        ...(prevTerrain ? { fromTerrainLabel: prevTerrain.label } : {}),
+        ...(ivLand.terrainPiece
+          ? { toTerrainLabel: ivLand.terrainPiece.label }
+          : {}),
+        takeoffFallLanding,
+        landingFallLanding,
+      };
+      previewGapJumpEvents.push(gapEv);
+
+      if (dropOnLanding >= movementRules.fallMinDropInches - 1e-6) {
+        const bonusDiv = Math.max(0.1, movementRules.fallBonusDicePerInches);
+        const jumpFallEv: FallEvent = {
+          dropInches: roundCoord(dropOnLanding),
+          bonusInjuryDice: Math.floor((dropOnLanding + 1e-6) / bonusDiv),
+          fromZ: zTakeoff,
+          toZ: zLanding,
+          ...(prevTerrain ? { fromTerrainLabel: prevTerrain.label } : {}),
+          topLedgePos: takeoffStandPos,
+          fallLandingPos: landingPosOnFarLedge,
+          fallLandingZ: zLanding,
+          spentInchesAtDrop: roundCoord(cumEffective + totalJumpCost),
+          canClimbDown: false,
+        };
+        previewFallEvents.push(jumpFallEv);
+        if (
+          !(
+            clampToMove &&
+            !hasClamped &&
+            cumEffective + totalJumpCost > cap + 1e-6
+          ) &&
+          !hasClamped
+        ) {
+          fallEvents.push(jumpFallEv);
+        }
+      }
+
+      if (
+        clampToMove &&
+        !hasClamped &&
+        cumEffective + totalJumpCost > cap + 1e-6
+      ) {
+        hasClamped = true;
+        clampedAtWallBase = true;
+        shortClimbHeight =
+          upwardDeltaZ > 1e-6 ? roundCoord(upwardDeltaZ) : null;
+        clampArcS = takeoffArcS;
+        rawClampPoint = takeoffStandPos;
+        rawClampZ = zTakeoff;
+        clampedEffectiveDist = cumEffective;
+      }
+
+      cumEffective += totalJumpCost;
+      if (!hasClamped) {
+        gapJumpEvents.push(gapEv);
+        airborneArcSpans.push({ s0: iv.sEnd, s1: ivLand.sStart });
+      }
+      if (freeClimbBaseWidth) {
+        pendingFreeRoofEndS = Math.max(
+          pendingFreeRoofEndS,
+          ivLand.sStart + landingDirRad
+        );
+      }
+      prevZ = zLanding;
+      prevTerrain = ivLand.terrainPiece;
+      i = gapCrossing.landingIdx - 1;
+    }
   }
 
   const effectiveMoveDist = cumEffective;
+
+  // Detect strict `<= 50% -> > 50%` Dangerous Terrain ground entry along actual traversed path (max 1 per move; never triggered merely by walking OUT of a Dangerous piece started in, nor while airborne over a gap)
+  const detectFirstGroundDangerousEntry = (
+    actualPath: Point2D[],
+    finalZ: number,
+    totalSpent: number
+  ): DangerousTerrainEvent[] => {
+    const dangerousPieces = terrain.filter(
+      (p) =>
+        p.points.length >= 3 &&
+        !p.tags.includes(impassableTag) &&
+        p.tags.includes(dangerousTag)
+    );
+    if (dangerousPieces.length === 0 || actualPath.length < 2) return [];
+    const pathLen = totalPolylineLength(actualPath);
+    if (pathLen <= 1e-5) return [];
+
+    const isAirborneAtArc = (s: number): boolean =>
+      airborneArcSpans.some((sp) => s > sp.s0 + 1e-5 && s < sp.s1 - 1e-5);
+
+    const isInsidePieceAt = (pt: Point2D, zVal: number, piece: TerrainPiece): boolean =>
+      Math.abs(piece.floorZ - zVal) <= movementRules.freeStepUpMaxInches + 1e-4 &&
+      isFootprintInTerrain(pt, piece, false);
+
+    const prevInside = new Map<string, boolean>();
+    for (const piece of dangerousPieces) {
+      prevInside.set(piece.id, isInsidePieceAt(startPos, startZ, piece));
+    }
+
+    const step = 0.1;
+    const samples = Math.max(2, Math.ceil(pathLen / step));
+    let prevS = 0;
+
+    for (let k = 1; k <= samples; k++) {
+      const s = (pathLen * k) / samples;
+      if (isAirborneAtArc(s)) {
+        prevS = s;
+        continue;
+      }
+      const pt = pointAtDistanceAlongPolyline(actualPath, s).point;
+      const zAtS =
+        k === samples
+          ? finalZ
+          : getTerrainFloorAtPoint(pt, terrain, impassableTag);
+
+      for (const piece of dangerousPieces) {
+        const wasIn = prevInside.get(piece.id) ?? false;
+        const nowIn = isInsidePieceAt(pt, zAtS, piece);
+        if (!wasIn && nowIn) {
+          let lo = isAirborneAtArc(prevS) ? s : prevS;
+          let hi = s;
+          for (let iter = 0; iter < 8; iter++) {
+            const mid = (lo + hi) * 0.5;
+            const midPt = pointAtDistanceAlongPolyline(actualPath, mid).point;
+            const midZ = getTerrainFloorAtPoint(midPt, terrain, impassableTag);
+            if (isInsidePieceAt(midPt, midZ, piece)) {
+              hi = mid;
+            } else {
+              lo = mid;
+            }
+          }
+          const entryPt = pointAtDistanceAlongPolyline(actualPath, hi).point;
+          const entryZ =
+            k === samples && hi >= pathLen - 1e-4
+              ? finalZ
+              : getTerrainFloorAtPoint(entryPt, terrain, impassableTag);
+          const riders = extractDangerousTerrainRiders(piece);
+          const approxSpent =
+            pathLen > 1e-6 ? totalSpent * Math.min(1, hi / pathLen) : totalSpent;
+          return [
+            {
+              terrainId: piece.id,
+              terrainLabel: piece.compoundLabel
+                ? `${piece.compoundLabel} (${piece.label})`
+                : piece.label,
+              entryPos: { x: roundCoord(entryPt.x), y: roundCoord(entryPt.y) },
+              entryZ: roundCoord(entryZ),
+              spentInchesAtEntry: roundCoord(approxSpent),
+              ...riders,
+            },
+          ];
+        }
+        prevInside.set(piece.id, nowIn);
+      }
+      prevS = s;
+    }
+
+    return [];
+  };
 
   if (!hasClamped) {
     let resolvedUnclamped = desired3D;
@@ -4849,6 +7015,7 @@ export function evaluateMovePath3D(
           approachFrom: startPos,
           enemyEngagementBuffer,
           bypassLedgeBalance,
+          preferredTargetZ: chosenGroundTargetLayerZ,
         });
       }
     }
@@ -4871,6 +7038,11 @@ export function evaluateMovePath3D(
     const clampedEff = reachWasClamped
       ? Math.min(effectiveMoveDist, totalPolylineLength(finalClampedPath))
       : effectiveMoveDist;
+    const dangerousTerrainEvents = detectFirstGroundDangerousEntry(
+      finalClampedPath,
+      resolvedUnclamped.z,
+      clampedEff
+    );
     return {
       landingPos: finalLanding,
       landingZ: resolvedUnclamped.z,
@@ -4896,9 +7068,15 @@ export function evaluateMovePath3D(
       fallEvents,
       previewClimbEvents,
       previewFallEvents,
+      openClimbEvents,
+      previewOpenClimbEvents,
+      gapJumpEvents,
+      previewGapJumpEvents,
+      dangerousTerrainEvents,
       traversedHazardTags: [...hazardSet],
       traversedDifficultPenalty,
       clampedByEngagementBuffer: resolvedUnclamped.pushedByBuffer,
+      availableTargetFloors,
     };
   }
 
@@ -4922,24 +7100,42 @@ export function evaluateMovePath3D(
         approachFrom: startPos,
         enemyEngagementBuffer,
         bypassLedgeBalance,
+        preferredTargetZ: rawClampZ,
       });
 
-  // Mid-squeeze destination check: if clamping stopped inside a 50% narrow gap where 100% of the
-  // base cannot fit without overlapping impassable terrain, back off along routedPoints to the entrance.
-  if (!clampedAtWallBase && overlapsAnyImpassable(resolvedClamp.pos)) {
+  // Mid-squeeze / mid-vault destination check: if clamping stopped inside a 50% narrow doorway gap
+  // or overlapping a non-standable barrier (parapet, window sill, sandbag, linear wall), back off along
+  // routedPoints to flush near-face contact.
+  const rawClampOverlapsNonStandable = terrain.some(
+    (p) =>
+      p.points.length >= 3 &&
+      !p.tags.includes(impassableTag) &&
+      isNonStandableBarrierPiece(p) &&
+      doesPieceSolidMassOverlapUnitZ(p, rawClampZ, effHeight) &&
+      areBaseAndPolygonOverlapping2D(
+        { center: rawClampPoint, rot, base },
+        p.points,
+        1e-4
+      )
+  );
+  if (
+    !clampedAtWallBase &&
+    (overlapsAnyImpassable(resolvedClamp.pos, resolvedClamp.z) ||
+      rawClampOverlapsNonStandable)
+  ) {
     const step = 0.1;
     let sPrev = clampArcS;
     let sFound: number | null = null;
     for (let s = clampArcS - step; s >= -step + 1e-6; s -= step) {
       const sClamped = Math.max(0, s);
       const pt = pointAtDistanceAlongPolyline(routedPoints, sClamped).point;
-      if (!overlapsAnyImpassable(pt)) {
+      if (!overlapsAnyImpassable(pt, rawClampZ)) {
         let lo = sClamped;
         let hi = sPrev;
         for (let iter = 0; iter < 12; iter++) {
           const mid = (lo + hi) * 0.5;
           const midPt = pointAtDistanceAlongPolyline(routedPoints, mid).point;
-          if (!overlapsAnyImpassable(midPt)) {
+          if (!overlapsAnyImpassable(midPt, rawClampZ)) {
             lo = mid;
           } else {
             hi = mid;
@@ -4968,6 +7164,7 @@ export function evaluateMovePath3D(
         approachFrom: startPos,
         enemyEngagementBuffer,
         bypassLedgeBalance,
+        preferredTargetZ: rawClampZ,
       });
     }
   }
@@ -4994,6 +7191,7 @@ export function evaluateMovePath3D(
         approachFrom: startPos,
         enemyEngagementBuffer,
         bypassLedgeBalance,
+        preferredTargetZ: rawClampZ,
       });
     }
   }
@@ -5024,6 +7222,12 @@ export function evaluateMovePath3D(
       ? [{ x: landingPos.x, y: landingPos.y }, ...split.overshootPath.slice(1)]
       : split.overshootPath;
 
+  const dangerousTerrainEvents = detectFirstGroundDangerousEntry(
+    clampedPath,
+    landingZ,
+    clampedEffectiveDist
+  );
+
   return {
     landingPos,
     landingZ,
@@ -5047,9 +7251,15 @@ export function evaluateMovePath3D(
     fallEvents,
     previewClimbEvents,
     previewFallEvents,
+    openClimbEvents,
+    previewOpenClimbEvents,
+    gapJumpEvents,
+    previewGapJumpEvents,
+    dangerousTerrainEvents,
     traversedHazardTags: [...hazardSet],
     traversedDifficultPenalty,
     clampedByEngagementBuffer: resolvedClamp.pushedByBuffer,
+    availableTargetFloors,
   };
 }
 
@@ -5121,6 +7331,7 @@ function evaluateTerrainPointElevation(
   obstacleTop: number;
   terrainId: string | null;
   label: string;
+  slabs: LoSSuspendedSlab25D[];
 } {
   const matching: TerrainPiece[] = [];
   for (let i = 0; i < terrain.length; i++) {
@@ -5135,6 +7346,7 @@ function evaluateTerrainPointElevation(
       obstacleTop: 0,
       terrainId: null,
       label: "Open Ground",
+      slabs: [],
     };
   }
 
@@ -5148,30 +7360,280 @@ function evaluateTerrainPointElevation(
           obstacleTop: Number.POSITIVE_INFINITY,
           terrainId: piece.id,
           label: piece.label,
+          slabs: [],
         };
       }
     }
   }
 
-  const hasExcavation = matching.some((p) => p.floorZ < 0);
+  const solidPieces = matching.filter((p) => p.undersideZ === undefined);
+  const hollowPieces = matching.filter((p) => p.undersideZ !== undefined);
+
+  const hasExcavation = solidPieces.some((p) => p.floorZ < 0);
   const naturalSurface = hasExcavation
-    ? Math.min(...matching.map((p) => p.floorZ))
+    ? Math.min(...solidPieces.map((p) => p.floorZ))
     : 0;
 
-  let bestBlocker = topmost;
-  for (const piece of matching) {
-    if (piece.blockingZ >= bestBlocker.blockingZ) {
-      bestBlocker = piece;
+  let bestSolidBlocker: TerrainPiece | null = null;
+  for (const piece of solidPieces) {
+    if (
+      !bestSolidBlocker ||
+      piece.blockingZ >= bestSolidBlocker.blockingZ
+    ) {
+      bestSolidBlocker = piece;
     }
   }
 
-  const obstacleTop = Math.max(naturalSurface, bestBlocker.blockingZ);
+  const obstacleTop = bestSolidBlocker
+    ? Math.max(naturalSurface, bestSolidBlocker.blockingZ)
+    : naturalSurface;
+
+  const rawSlabs: LoSSuspendedSlab25D[] = [];
+  for (const hp of hollowPieces) {
+    const bot = hp.undersideZ!;
+    const top = Math.max(hp.floorZ, hp.blockingZ);
+    if (top > bot + 1e-4 && top > obstacleTop + 1e-4) {
+      rawSlabs.push({
+        bottomZ: Math.max(bot, obstacleTop),
+        topZ: top,
+        terrainId: hp.id,
+        label: hp.label,
+      });
+    }
+  }
+  rawSlabs.sort((a, b) => a.bottomZ - b.bottomZ || a.topZ - b.topZ);
+  const slabs: LoSSuspendedSlab25D[] = [];
+  for (const s of rawSlabs) {
+    const last = slabs[slabs.length - 1];
+    if (last && s.bottomZ <= last.topZ + 1e-4) {
+      if (s.topZ > last.topZ) {
+        last.topZ = s.topZ;
+        last.terrainId = s.terrainId;
+        last.label = s.label;
+      }
+    } else {
+      slabs.push({ ...s });
+    }
+  }
 
   return {
-    floorZ: topmost.floorZ,
+    floorZ: bestSolidBlocker ? bestSolidBlocker.floorZ : 0,
     obstacleTop,
-    terrainId: bestBlocker.id,
-    label: bestBlocker.label,
+    terrainId: bestSolidBlocker?.id ?? null,
+    label: bestSolidBlocker?.label ?? "Open Ground",
+    slabs,
+  };
+}
+
+function areSlabListsEqual(
+  a: readonly LoSSuspendedSlab25D[] | undefined,
+  b: readonly LoSSuspendedSlab25D[] | undefined
+): boolean {
+  const la = a?.length ?? 0;
+  const lb = b?.length ?? 0;
+  if (la !== lb) return false;
+  for (let i = 0; i < la; i++) {
+    const sa = a![i];
+    const sb = b![i];
+    if (
+      sa.terrainId !== sb.terrainId ||
+      Math.abs(sa.bottomZ - sb.bottomZ) > 1e-6 ||
+      Math.abs(sa.topZ - sb.topZ) > 1e-6
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Computes exact 1D shadow intervals `[lowZ, highZ]` projected from `eyeZ` at `d = 0`
+ * through all solid ground blocks `[-∞, obstacleTop]` and suspended hollow slabs `[bottomZ, topZ]`
+ * onto the target vertical line at `d = segLen`, returning `{ fullVisible, anyVisible, minVisibleTargetZ }`.
+ */
+function evaluateTargetVerticalVisibilityWindow(
+  eyeZ: number,
+  z2: number,
+  h2: number,
+  segLen: number,
+  intervals: readonly LoSInterval25D[]
+): {
+  fullVisible: boolean;
+  anyVisible: boolean;
+  minVisibleTargetZ: number;
+} {
+  const shadows: Array<{ lo: number; hi: number }> = [];
+  const addShadowForRect = (
+    dStart: number,
+    dEnd: number,
+    zLow: number,
+    zHigh: number
+  ): boolean => {
+    if (zHigh <= zLow + 2 * LOS_EPSILON) return false;
+    const L = Number.isFinite(zLow) ? zLow + LOS_EPSILON : Number.NEGATIVE_INFINITY;
+    const U = Number.isFinite(zHigh) ? zHigh - LOS_EPSILON : Number.POSITIVE_INFINITY;
+    if (U <= L) return false;
+
+    if (dStart <= 1e-6) {
+      if (eyeZ > L && eyeZ < U) {
+        shadows.push({
+          lo: Number.NEGATIVE_INFINITY,
+          hi: Number.POSITIVE_INFINITY,
+        });
+        return true;
+      }
+      if (dEnd <= 1e-6) return false;
+      const projEndL = Number.isFinite(L)
+        ? eyeZ + (L - eyeZ) * (segLen / dEnd)
+        : Number.NEGATIVE_INFINITY;
+      const projEndU = Number.isFinite(U)
+        ? eyeZ + (U - eyeZ) * (segLen / dEnd)
+        : Number.POSITIVE_INFINITY;
+      if (eyeZ >= U) {
+        shadows.push({
+          lo: Number.NEGATIVE_INFINITY,
+          hi: projEndU,
+        });
+      } else {
+        shadows.push({
+          lo: projEndL,
+          hi: Number.POSITIVE_INFINITY,
+        });
+      }
+      return false;
+    }
+
+    const proj1L = Number.isFinite(L)
+      ? eyeZ + (L - eyeZ) * (segLen / dStart)
+      : Number.NEGATIVE_INFINITY;
+    const proj2L = Number.isFinite(L)
+      ? eyeZ + (L - eyeZ) * (segLen / dEnd)
+      : Number.NEGATIVE_INFINITY;
+    const proj1U = Number.isFinite(U)
+      ? eyeZ + (U - eyeZ) * (segLen / dStart)
+      : Number.POSITIVE_INFINITY;
+    const proj2U = Number.isFinite(U)
+      ? eyeZ + (U - eyeZ) * (segLen / dEnd)
+      : Number.POSITIVE_INFINITY;
+
+    shadows.push({
+      lo: Math.min(proj1L, proj2L),
+      hi: Math.max(proj1U, proj2U),
+    });
+    return false;
+  };
+
+  for (const iv of intervals) {
+    if (!Number.isFinite(iv.obstacleTop)) {
+      return {
+        fullVisible: false,
+        anyVisible: false,
+        minVisibleTargetZ: Number.POSITIVE_INFINITY,
+      };
+    }
+    if (
+      addShadowForRect(
+        iv.dStart,
+        iv.dEnd,
+        Number.NEGATIVE_INFINITY,
+        iv.obstacleTop
+      )
+    ) {
+      return {
+        fullVisible: false,
+        anyVisible: false,
+        minVisibleTargetZ: Number.POSITIVE_INFINITY,
+      };
+    }
+    if (iv.slabs) {
+      for (const slab of iv.slabs) {
+        if (addShadowForRect(iv.dStart, iv.dEnd, slab.bottomZ, slab.topZ)) {
+          return {
+            fullVisible: false,
+            anyVisible: false,
+            minVisibleTargetZ: Number.POSITIVE_INFINITY,
+          };
+        }
+      }
+    }
+  }
+
+  const tgtLo = z2;
+  const tgtHi = z2 + h2;
+  const clipped = shadows
+    .filter((s) => s.hi > tgtLo + 1e-6 && s.lo < tgtHi - 1e-6)
+    .map((s) => ({
+      lo: Math.max(tgtLo, s.lo),
+      hi: Math.min(tgtHi, s.hi),
+    }))
+    .sort((a, b) => a.lo - b.lo || a.hi - b.hi);
+
+  if (clipped.length === 0) {
+    return {
+      fullVisible: true,
+      anyVisible: true,
+      minVisibleTargetZ: tgtLo,
+    };
+  }
+
+  const merged: Array<{ lo: number; hi: number }> = [];
+  for (const seg of clipped) {
+    const last = merged[merged.length - 1];
+    if (last && seg.lo <= last.hi + 1e-6) {
+      last.hi = Math.max(last.hi, seg.hi);
+    } else {
+      merged.push({ ...seg });
+    }
+  }
+
+  if (merged[0].lo > tgtLo + 1e-6) {
+    return {
+      fullVisible: false,
+      anyVisible: true,
+      minVisibleTargetZ: tgtLo,
+    };
+  }
+  if (merged[0].hi < tgtHi - 1e-6) {
+    return {
+      fullVisible: false,
+      anyVisible: true,
+      minVisibleTargetZ: merged[0].hi,
+    };
+  }
+  return {
+    fullVisible: false,
+    anyVisible: false,
+    minVisibleTargetZ: Number.POSITIVE_INFINITY,
+  };
+}
+
+function clipRayAgainstRect(
+  dStart: number,
+  dEnd: number,
+  zStart: number,
+  zEnd: number,
+  zLow: number,
+  zHigh: number
+): { clipDist: number; clipZ: number } | null {
+  const L = Number.isFinite(zLow) ? zLow + LOS_EPSILON : Number.NEGATIVE_INFINITY;
+  const U = Number.isFinite(zHigh) ? zHigh - LOS_EPSILON : Number.POSITIVE_INFINITY;
+  if (U <= L) return null;
+  if (Math.max(zStart, zEnd) <= L || Math.min(zStart, zEnd) >= U) {
+    return null;
+  }
+  if (zStart > L && zStart < U) {
+    return { clipDist: dStart, clipZ: zStart };
+  }
+  const dz = zEnd - zStart;
+  if (Math.abs(dz) <= 1e-9) {
+    return { clipDist: dStart, clipZ: zStart };
+  }
+  const hitFaceZ = dz > 0 ? zLow : zHigh;
+  const threshZ = dz > 0 ? L : U;
+  const frac = Math.max(0, Math.min(1, (threshZ - zStart) / dz));
+  return {
+    clipDist: dStart + frac * (dEnd - dStart),
+    clipZ: Number.isFinite(hitFaceZ) ? hitFaceZ : zStart,
   };
 }
 
@@ -5237,7 +7699,8 @@ export function computeLoS25D(input: ComputeLoS25DInput): LoSResult25D {
     );
 
     // Check if either center or contactPt sits inside infinite-height Smoke, or if both sit inside a shared taller obstacle
-    let sharedBlocker: TerrainPiece | null = null;
+    let sharedSolidBlocker: TerrainPiece | null = null;
+    const sharedSlabs: LoSSuspendedSlab25D[] = [];
     let infiniteSmokeBlocker: TerrainPiece | null = null;
     for (const piece of terrain) {
       const obsIn = pointInPolygon(
@@ -5256,17 +7719,30 @@ export function computeLoS25D(input: ComputeLoS25DInput): LoSResult25D {
         infiniteSmokeBlocker = piece;
       }
       if (obsIn && tgtIn) {
-        if (!sharedBlocker || piece.blockingZ > sharedBlocker.blockingZ) {
-          sharedBlocker = piece;
+        if (piece.undersideZ !== undefined) {
+          const top = Math.max(piece.floorZ, piece.blockingZ);
+          if (top > piece.undersideZ + 1e-4) {
+            sharedSlabs.push({
+              bottomZ: piece.undersideZ,
+              topZ: top,
+              terrainId: piece.id,
+              label: piece.label,
+            });
+          }
+        } else if (
+          !sharedSolidBlocker ||
+          piece.blockingZ > sharedSolidBlocker.blockingZ
+        ) {
+          sharedSolidBlocker = piece;
         }
       }
     }
 
-    const activeBlocker = infiniteSmokeBlocker ?? sharedBlocker;
+    const activeBlocker = infiniteSmokeBlocker ?? sharedSolidBlocker;
     const obstacleTop = infiniteSmokeBlocker
       ? Number.POSITIVE_INFINITY
-      : sharedBlocker
-      ? sharedBlocker.blockingZ
+      : sharedSolidBlocker
+      ? sharedSolidBlocker.blockingZ
       : Math.min(obsFloor, tgtFloor, 0);
     const interval: LoSInterval25D = {
       dStart: 0,
@@ -5275,28 +7751,64 @@ export function computeLoS25D(input: ComputeLoS25DInput): LoSResult25D {
       obstacleTop,
       terrainId: activeBlocker?.id ?? null,
       label: activeBlocker?.label ?? "Contact",
+      ...(sharedSlabs.length > 0 ? { slabs: sharedSlabs } : {}),
     };
 
     const thresh = obstacleTop - LOS_EPSILON;
-    const eyeBlocked = eyeZ < thresh;
+    const eyeBlockedBySolid = eyeZ < thresh;
+    const eyeBlockedBySlab = sharedSlabs.some(
+      (s) => eyeZ > s.bottomZ + LOS_EPSILON && eyeZ < s.topZ - LOS_EPSILON
+    );
     const evalZeroRay = (targetZ: number): LoSRaySample25D => {
-      const clear = !eyeBlocked && targetZ >= thresh;
+      if (eyeBlockedBySolid || targetZ < thresh) {
+        return {
+          targetZ,
+          clear: false,
+          clipDist: 0,
+          clipZ: Math.min(eyeZ, obstacleTop),
+        };
+      }
+      if (eyeBlockedBySlab) {
+        return {
+          targetZ,
+          clear: false,
+          clipDist: 0,
+          clipZ: eyeZ,
+        };
+      }
+      const lo = Math.min(eyeZ, targetZ);
+      const hi = Math.max(eyeZ, targetZ);
+      for (const s of sharedSlabs) {
+        if (hi > s.bottomZ + LOS_EPSILON && lo < s.topZ - LOS_EPSILON) {
+          return {
+            targetZ,
+            clear: false,
+            clipDist: 0,
+            clipZ: eyeZ <= s.bottomZ ? s.bottomZ : s.topZ,
+          };
+        }
+      }
       return {
         targetZ,
-        clear,
-        clipDist: clear ? null : 0,
-        clipZ: clear ? null : Math.min(eyeZ, obstacleTop),
+        clear: true,
+        clipDist: null,
+        clipZ: null,
       };
     };
 
     const topRay = evalZeroRay(z2 + h2);
     const midRay = evalZeroRay(z2 + h2 * 0.5);
     const baseRay = evalZeroRay(z2);
-    const minVisibleTargetZ = eyeBlocked ? Number.POSITIVE_INFINITY : thresh;
+    const minVisibleTargetZ =
+      topRay.clear || midRay.clear || baseRay.clear
+        ? baseRay.clear
+          ? z2
+          : Math.max(z2, thresh)
+        : Number.POSITIVE_INFINITY;
     const status: LoSStatus =
       topRay.clear && baseRay.clear
         ? "CLEAR"
-        : topRay.clear
+        : topRay.clear || midRay.clear || baseRay.clear
         ? "PARTIAL"
         : "BLOCKED";
 
@@ -5375,7 +7887,8 @@ export function computeLoS25D(input: ComputeLoS25DInput): LoSResult25D {
       prev.terrainId === elev.terrainId &&
       Math.abs(prev.floorZ - elev.floorZ) < 1e-6 &&
       (prev.obstacleTop === elev.obstacleTop ||
-        Math.abs(prev.obstacleTop - elev.obstacleTop) < 1e-6)
+        Math.abs(prev.obstacleTop - elev.obstacleTop) < 1e-6) &&
+      areSlabListsEqual(prev.slabs, elev.slabs)
     ) {
       prev.dEnd = dEnd;
     } else {
@@ -5386,6 +7899,7 @@ export function computeLoS25D(input: ComputeLoS25DInput): LoSResult25D {
         obstacleTop: elev.obstacleTop,
         terrainId: elev.terrainId,
         label: elev.label,
+        ...(elev.slabs.length > 0 ? { slabs: elev.slabs } : {}),
       });
     }
   }
@@ -5401,60 +7915,56 @@ export function computeLoS25D(input: ComputeLoS25DInput): LoSResult25D {
     });
   }
 
-  // 3. Analytic minimum visible target Z across all obstacle intervals
-  let eyeSubmergedAtOrigin = false;
-  let maxRequiredSlope = Number.NEGATIVE_INFINITY;
-
-  for (const iv of intervals) {
-    const thresh = iv.obstacleTop - LOS_EPSILON;
-    if (iv.dStart <= 1e-6 && eyeZ < thresh) {
-      eyeSubmergedAtOrigin = true;
-      break;
-    }
-    if (iv.dStart > 1e-6) {
-      maxRequiredSlope = Math.max(maxRequiredSlope, (thresh - eyeZ) / iv.dStart);
-    }
-    if (iv.dEnd > 1e-6) {
-      maxRequiredSlope = Math.max(maxRequiredSlope, (thresh - eyeZ) / iv.dEnd);
-    }
-  }
-
-  const minVisibleTargetZ = eyeSubmergedAtOrigin
-    ? Number.POSITIVE_INFINITY
-    : maxRequiredSlope === Number.NEGATIVE_INFINITY
-    ? Number.NEGATIVE_INFINITY
-    : eyeZ + maxRequiredSlope * segLen;
-
-  // 4. Evaluate top, mid, and base sight rays with exact first-hit clip coordinates
+  // 3. Evaluate top, mid, and base sight rays with exact first-hit clip coordinates
+  //    against both solid `[-∞, obstacleTop]` and suspended hollow slabs `[bottomZ, topZ]`
   const evaluateRay = (targetZ: number): LoSRaySample25D => {
     const rayAt = (d: number): number =>
       eyeZ + (targetZ - eyeZ) * (d / segLen);
 
     for (const iv of intervals) {
-      const thresh = iv.obstacleTop - LOS_EPSILON;
-      const zStart = rayAt(iv.dStart);
-      const zEnd = rayAt(iv.dEnd);
-
-      if (zStart < thresh) {
+      if (!Number.isFinite(iv.obstacleTop)) {
         return {
           targetZ,
           clear: false,
           clipDist: iv.dStart,
-          clipZ: zStart,
+          clipZ: rayAt(iv.dStart),
         };
       }
-      if (zEnd < thresh) {
-        const dz = zEnd - zStart;
-        const frac =
-          Math.abs(dz) > 1e-9
-            ? Math.max(0, Math.min(1, (thresh - zStart) / dz))
-            : 0;
-        const clipDist = iv.dStart + frac * (iv.dEnd - iv.dStart);
+      const zStart = rayAt(iv.dStart);
+      const zEnd = rayAt(iv.dEnd);
+
+      let bestHit = clipRayAgainstRect(
+        iv.dStart,
+        iv.dEnd,
+        zStart,
+        zEnd,
+        Number.NEGATIVE_INFINITY,
+        iv.obstacleTop
+      );
+      if (iv.slabs) {
+        for (const slab of iv.slabs) {
+          const slabHit = clipRayAgainstRect(
+            iv.dStart,
+            iv.dEnd,
+            zStart,
+            zEnd,
+            slab.bottomZ,
+            slab.topZ
+          );
+          if (
+            slabHit &&
+            (!bestHit || slabHit.clipDist < bestHit.clipDist - 1e-6)
+          ) {
+            bestHit = slabHit;
+          }
+        }
+      }
+      if (bestHit) {
         return {
           targetZ,
           clear: false,
-          clipDist,
-          clipZ: iv.obstacleTop,
+          clipDist: bestHit.clipDist,
+          clipZ: bestHit.clipZ,
         };
       }
     }
@@ -5471,18 +7981,24 @@ export function computeLoS25D(input: ComputeLoS25DInput): LoSResult25D {
   const midRay = evaluateRay(z2 + h2 * 0.5);
   const baseRay = evaluateRay(z2);
 
-  const anyVisible =
-    !eyeSubmergedAtOrigin && minVisibleTargetZ <= z2 + h2 + 1e-6;
-  const fullVisible =
-    !eyeSubmergedAtOrigin &&
-    topRay.clear &&
-    baseRay.clear &&
-    minVisibleTargetZ <= z2 + 1e-6;
+  const visWindow = evaluateTargetVerticalVisibilityWindow(
+    eyeZ,
+    z2,
+    h2,
+    segLen,
+    intervals
+  );
+  const minVisibleTargetZ = visWindow.minVisibleTargetZ;
 
   let status: LoSStatus;
-  if (fullVisible) {
+  if (visWindow.fullVisible && topRay.clear && baseRay.clear) {
     status = "CLEAR";
-  } else if (anyVisible || topRay.clear || midRay.clear || baseRay.clear) {
+  } else if (
+    visWindow.anyVisible ||
+    topRay.clear ||
+    midRay.clear ||
+    baseRay.clear
+  ) {
     status = "PARTIAL";
   } else {
     status = "BLOCKED";
@@ -5571,6 +8087,15 @@ function evaluateSegmentSpanLoS25D(
     if (!Number.isFinite(elev.obstacleTop)) return "BLOCKED";
     const thresh = elev.obstacleTop - LOS_EPSILON;
     if (eyeZ < thresh || z2 + h2 < thresh) return "BLOCKED";
+    for (const s of elev.slabs) {
+      if (
+        (eyeZ > s.bottomZ + LOS_EPSILON && eyeZ < s.topZ - LOS_EPSILON) ||
+        (Math.max(eyeZ, z2 + h2) > s.bottomZ + LOS_EPSILON &&
+          Math.min(eyeZ, z2) < s.topZ - LOS_EPSILON)
+      ) {
+        return "BLOCKED";
+      }
+    }
     return z2 >= thresh ? "CLEAR" : "PARTIAL";
   }
 
@@ -5598,9 +8123,7 @@ function evaluateSegmentSpanLoS25D(
   if (uniqueTs[uniqueTs.length - 1] < 1 - 1e-6) uniqueTs.push(1);
   else uniqueTs[uniqueTs.length - 1] = 1;
 
-  let eyeSubmergedAtOrigin = false;
-  let maxRequiredSlope = Number.NEGATIVE_INFINITY;
-
+  const intervals: LoSInterval25D[] = [];
   for (let i = 0; i < uniqueTs.length - 1; i++) {
     const t0 = uniqueTs[i];
     const t1 = uniqueTs[i + 1];
@@ -5616,26 +8139,26 @@ function evaluateSegmentSpanLoS25D(
     if (!Number.isFinite(elev.obstacleTop)) {
       return "BLOCKED";
     }
-    const thresh = elev.obstacleTop - LOS_EPSILON;
-    if (dStart <= 1e-6 && eyeZ < thresh) {
-      eyeSubmergedAtOrigin = true;
-      break;
-    }
-    if (dStart > 1e-6) {
-      maxRequiredSlope = Math.max(maxRequiredSlope, (thresh - eyeZ) / dStart);
-    }
-    if (dEnd > 1e-6) {
-      maxRequiredSlope = Math.max(maxRequiredSlope, (thresh - eyeZ) / dEnd);
-    }
+    intervals.push({
+      dStart,
+      dEnd,
+      floorZ: elev.floorZ,
+      obstacleTop: elev.obstacleTop,
+      terrainId: elev.terrainId,
+      label: elev.label,
+      ...(elev.slabs.length > 0 ? { slabs: elev.slabs } : {}),
+    });
   }
 
-  if (eyeSubmergedAtOrigin) return "BLOCKED";
-  const minVisZ =
-    maxRequiredSlope === Number.NEGATIVE_INFINITY
-      ? Number.NEGATIVE_INFINITY
-      : eyeZ + maxRequiredSlope * segLen;
-  if (minVisZ <= z2 + 1e-6) return "CLEAR";
-  if (minVisZ <= z2 + h2 + 1e-6) return "PARTIAL";
+  const visWindow = evaluateTargetVerticalVisibilityWindow(
+    eyeZ,
+    z2,
+    h2,
+    segLen,
+    intervals
+  );
+  if (visWindow.fullVisible) return "CLEAR";
+  if (visWindow.anyVisible) return "PARTIAL";
   return "BLOCKED";
 }
 
@@ -5795,11 +8318,46 @@ export interface TargetCoverEvaluation25D {
 export interface CoverHugContact {
   terrainId: string;
   terrainLabel: string;
+  mergedTerrainIds?: string[];
   gap2D: number;
   baseEdgePoint: Point2D;
   terrainEdgePoint: Point2D;
   edgeTangent: Point2D;
   angleFromCenterRad: number;
+}
+
+function isTerrainPieceCoverWallAtElevation(
+  piece: TerrainPiece,
+  unitZ: number,
+  minHeightInches: number,
+  infSet: ReadonlySet<string>
+): boolean {
+  if (piece.points.length < 3) return false;
+  if (piece.tags.some((t) => infSet.has(t))) return false;
+  if (
+    piece.partRole === "ladder" ||
+    piece.partRole === "floor" ||
+    piece.partRole === "footprint" ||
+    piece.partRole === "breach" ||
+    piece.tags.includes("ladder") ||
+    piece.tags.includes("stairs") ||
+    piece.tags.includes("ramp") ||
+    piece.tags.includes("climb_device")
+  ) {
+    return false;
+  }
+  if (piece.undersideZ !== undefined && piece.undersideZ > unitZ + 0.25) {
+    return false;
+  }
+  const effectiveObstTopZ =
+    piece.floorZ < -1e-5 ? Math.max(0, piece.blockingZ) : piece.blockingZ;
+  return effectiveObstTopZ >= unitZ + minHeightInches - 1e-4;
+}
+
+function angularDistanceRad(a: number, b: number): number {
+  let diff = Math.abs(a - b) % (Math.PI * 2);
+  if (diff > Math.PI) diff = Math.PI * 2 - diff;
+  return diff;
 }
 
 function findClosestPointOnPolygonBoundary(
@@ -5874,29 +8432,24 @@ export function computeUnitCoverHugContacts(input: {
     48
   );
 
-  const contacts: CoverHugContact[] = [];
+  const rawContacts: Array<{ contact: CoverHugContact; obstTopZ: number }> = [];
 
   for (const piece of terrain) {
-    if (piece.points.length < 3) continue;
-    if (piece.tags.some((t) => infSet.has(t))) continue;
+    if (
+      !isTerrainPieceCoverWallAtElevation(
+        piece,
+        unitPos.z,
+        minHeightInches,
+        infSet
+      )
+    ) {
+      continue;
+    }
 
     const isSunken = piece.floorZ < -1e-5;
     const pieceTopZ = isSunken
       ? Math.max(0, piece.blockingZ)
-      : Math.max(piece.floorZ, piece.blockingZ);
-
-    if (unitPos.z > pieceTopZ + 0.15) continue;
-
-    const standingOnElevatedTop =
-      !isSunken &&
-      piece.floorZ >= minHeightInches - 1e-4 &&
-      Math.abs(unitPos.z - piece.floorZ) <= 0.15;
-    const effectiveWallHeight = isSunken
-      ? pieceTopZ - unitPos.z
-      : standingOnElevatedTop
-      ? pieceTopZ
-      : piece.blockingZ - unitPos.z;
-    if (effectiveWallHeight < minHeightInches - 1e-4) continue;
+      : piece.blockingZ;
 
     const gap2D = measureBaseToPolygonGap2D(footprint, piece.points);
     if (gap2D > contactToleranceInches + 1e-4) continue;
@@ -5956,22 +8509,73 @@ export function computeUnitCoverHugContacts(input: {
 
     let minPerp = Number.POSITIVE_INFINITY;
     let maxPerp = Number.NEGATIVE_INFINITY;
-    for (const v of piece.points) {
-      const proj = v.x * perpDir.x + v.y * perpDir.y;
-      if (proj < minPerp) minPerp = proj;
-      if (proj > maxPerp) maxPerp = proj;
+    const widthParts = piece.compoundId
+      ? terrain.filter(
+          (sib) =>
+            sib.compoundId === piece.compoundId &&
+            isTerrainPieceCoverWallAtElevation(
+              sib,
+              unitPos.z,
+              minHeightInches,
+              infSet
+            )
+        )
+      : [piece];
+    for (const wp of widthParts) {
+      for (const v of wp.points) {
+        const proj = v.x * perpDir.x + v.y * perpDir.y;
+        if (proj < minPerp) minPerp = proj;
+        if (proj > maxPerp) maxPerp = proj;
+      }
     }
     if (maxPerp - minPerp < reqWidth - 1e-3) continue;
 
-    contacts.push({
-      terrainId: piece.id,
-      terrainLabel: piece.label,
-      gap2D: centerInside ? bestPairDist : gap2D,
-      baseEdgePoint: bestBasePt,
-      terrainEdgePoint: bestTerrPt,
-      edgeTangent: bestTan,
-      angleFromCenterRad: Math.atan2(bestTerrPt.y - center.y, bestTerrPt.x - center.x),
+    rawContacts.push({
+      obstTopZ: pieceTopZ,
+      contact: {
+        terrainId: piece.id,
+        terrainLabel: piece.compoundLabel ?? piece.label,
+        mergedTerrainIds: [piece.id],
+        gap2D: centerInside ? bestPairDist : gap2D,
+        baseEdgePoint: bestBasePt,
+        terrainEdgePoint: bestTerrPt,
+        edgeTangent: bestTan,
+        angleFromCenterRad: Math.atan2(
+          bestTerrPt.y - center.y,
+          bestTerrPt.x - center.x
+        ),
+      },
     });
+  }
+
+  // Deduplicate adjacent/corner sub-part contacts by direction & edge proximity so shield pips never stack
+  rawContacts.sort((a, b) => {
+    const gapDiff = a.contact.gap2D - b.contact.gap2D;
+    if (Math.abs(gapDiff) > 0.025) return gapDiff;
+    return b.obstTopZ - a.obstTopZ;
+  });
+
+  const contacts: CoverHugContact[] = [];
+  for (const item of rawContacts) {
+    const cand = item.contact;
+    const existing = contacts.find(
+      (kept) =>
+        angularDistanceRad(
+          kept.angleFromCenterRad,
+          cand.angleFromCenterRad
+        ) < 0.55 ||
+        distance2D(kept.terrainEdgePoint, cand.terrainEdgePoint) < 0.45
+    );
+    if (existing) {
+      if (!existing.mergedTerrainIds) {
+        existing.mergedTerrainIds = [existing.terrainId];
+      }
+      if (!existing.mergedTerrainIds.includes(cand.terrainId)) {
+        existing.mergedTerrainIds.push(cand.terrainId);
+      }
+      continue;
+    }
+    contacts.push(cand);
   }
 
   return contacts;
@@ -5985,7 +8589,7 @@ export function computeUnitCoverHugContacts(input: {
  *   1. `allowDugIn !== false` and target has `"dug_in"` flag (unmoved `Shovel` on Open terrain), OR
  *   2. ALL THREE hold for *the exact same terrain piece `T`*:
  *      (a) Target is on or within `<= contactToleranceInches` (`0.5"`) of `T` (at compatible elevation),
- *      (b) `T` is at least `minHeightInches` (`0.5"`) high and at least as wide as target's base, AND
+ *      (b) `T` is at least `minHeightInches` (`0.5"`) high above `target.z` (`blockingZ >= target.z + 0.5"`) and at least as wide as target's base, AND
  *      (c) *That same piece `T`* lies between attacker and target and partially obscures target's `[z2, z2 + h2]`.
  */
 export function evaluateTargetCover25D(
@@ -6040,7 +8644,6 @@ export function evaluateTargetCover25D(
   const p2 = los.p2;
   const segLen = distance2D(p1, p2);
   const eyeZ = los.eyeZ;
-  const z1 = los.z1;
   const z2 = los.z2;
 
   // Direction perpendicular to sight ray (falls back to center-to-center when bases touch)
@@ -6065,46 +8668,45 @@ export function evaluateTargetCover25D(
   };
 
   for (const piece of terrain) {
-    if (piece.points.length < 3) continue;
-    if (piece.tags.some((t) => infSet.has(t))) continue;
-
-    const isSunken = piece.floorZ < -1e-5;
-    const pieceTopZ = isSunken
-      ? Math.max(0, piece.blockingZ)
-      : Math.max(piece.floorZ, piece.blockingZ);
-
-    // Vertical plausibility for contact: target cannot be perched well above `pieceTopZ`
-    if (z2 > pieceTopZ + 0.15) continue;
-
-    // (a) Target is on or within `<= contactTolerance` (0.5") of `piece`
     if (
-      measureBaseToPolygonGap2D(targetFootprint, piece.points) >
-      contactTolerance + 1e-4
+      !isTerrainPieceCoverWallAtElevation(piece, z2, minHeightInches, infSet)
     ) {
       continue;
     }
 
-    // (b.1) `piece` is >= minHeightInches (0.5") high relative to target's standing level (or lower ground when perched on `piece`)
-    const standingOnElevatedTop =
-      !isSunken &&
-      piece.floorZ >= minHeightInches - 1e-4 &&
-      Math.abs(z2 - piece.floorZ) <= 0.15;
-    const effectiveWallHeight = isSunken
-      ? pieceTopZ - z2
-      : standingOnElevatedTop
-      ? pieceTopZ - Math.min(0, z1)
-      : piece.blockingZ - z2;
-    if (effectiveWallHeight < minHeightInches - 1e-4) {
+    const isSunken = piece.floorZ < -1e-5;
+    const pieceTopZ = isSunken
+      ? Math.max(0, piece.blockingZ)
+      : piece.blockingZ;
+
+    // For compound terrain (`compoundId`), gather all qualifying >= minHeightInches cover parts of the same logical piece
+    const compoundQualifyingParts = piece.compoundId
+      ? terrain.filter(
+          (sib) =>
+            sib.compoundId === piece.compoundId &&
+            isTerrainPieceCoverWallAtElevation(sib, z2, minHeightInches, infSet)
+        )
+      : [piece];
+
+    // (a) Target is on or within `<= contactTolerance` (0.5") of this terrain piece (or qualifying cover part of the same compound piece)
+    const minCompoundGap = Math.min(
+      ...compoundQualifyingParts.map((part) =>
+        measureBaseToPolygonGap2D(targetFootprint, part.points)
+      )
+    );
+    if (minCompoundGap > contactTolerance + 1e-4) {
       continue;
     }
 
-    // (b.2) `piece` is at least as wide as target's base across the attack line
+    // (b.2) `piece` (or its connected compound cover structure) is at least as wide as target's base across the attack line
     let minPerp = Number.POSITIVE_INFINITY;
     let maxPerp = Number.NEGATIVE_INFINITY;
-    for (const v of piece.points) {
-      const proj = v.x * perpDir.x + v.y * perpDir.y;
-      if (proj < minPerp) minPerp = proj;
-      if (proj > maxPerp) maxPerp = proj;
+    for (const wp of compoundQualifyingParts) {
+      for (const v of wp.points) {
+        const proj = v.x * perpDir.x + v.y * perpDir.y;
+        if (proj < minPerp) minPerp = proj;
+        if (proj > maxPerp) maxPerp = proj;
+      }
     }
     if (maxPerp - minPerp < targetBaseWidth - 1e-3) {
       continue;
@@ -6176,7 +8778,10 @@ export function evaluateTargetCover25D(
           }
         }
       } else {
-        const obstTop = standingOnElevatedTop ? pieceTopZ : piece.blockingZ;
+        const obstTop = piece.blockingZ;
+        const obstBot = piece.undersideZ ?? Number.NEGATIVE_INFINITY;
+        const rayToTargetTopAt = (d: number): number =>
+          eyeZ + (z2 + los.h2 - eyeZ) * (d / segLen);
         for (let i = 0; i < uTs.length - 1; i++) {
           const t0 = uTs[i];
           const t1 = uTs[i + 1];
@@ -6189,11 +8794,15 @@ export function evaluateTargetCover25D(
           if (!pointInPolygon(midPt, piece.points)) continue;
           const dStart = t0 * segLen;
           const dEnd = t1 * segLen;
-          if (
-            (dStart > 1e-6 &&
-              rayToTargetBaseAt(dStart) < obstTop - LOS_EPSILON) ||
-            (dEnd > 1e-6 && rayToTargetBaseAt(dEnd) < obstTop - LOS_EPSILON)
-          ) {
+          const startHits =
+            dStart > 1e-6 &&
+            rayToTargetBaseAt(dStart) < obstTop - LOS_EPSILON &&
+            rayToTargetTopAt(dStart) > obstBot + LOS_EPSILON;
+          const endHits =
+            dEnd > 1e-6 &&
+            rayToTargetBaseAt(dEnd) < obstTop - LOS_EPSILON &&
+            rayToTargetTopAt(dEnd) > obstBot + LOS_EPSILON;
+          if (startHits || endHits) {
             piecePartiallyObscures = true;
             break;
           }
@@ -6206,7 +8815,7 @@ export function evaluateTargetCover25D(
         hasCover: true,
         reason: "terrain",
         terrainId: piece.id,
-        terrainLabel: piece.label,
+        terrainLabel: piece.compoundLabel ?? piece.label,
       };
     }
   }

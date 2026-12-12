@@ -319,6 +319,18 @@ export class XcomHoverCard {
     }
 
     const alerts: string[] = [];
+    if (preview.divingChargeBonusActive) {
+      alerts.push(
+        `<span class="xcom-alert good">🦅 Diving Charge Armed (+1D Melee)</span>`
+      );
+    }
+    if (preview.targetLedgeDrop) {
+      alerts.push(
+        `<span class="xcom-alert warn">⚠ Ledge ≤1.0" (−${preview.targetLedgeDrop.dropInches.toFixed(
+          1
+        )}" Fall on Down)</span>`
+      );
+    }
     if (legality.shootingIntoMelee.applies) {
       alerts.push(
         `<span class="xcom-alert warn">⚠ Into Melee: 50% Friendly Redirect</span>`

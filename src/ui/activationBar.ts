@@ -32,6 +32,7 @@ import {
   resolveBaseArchetypeModelId,
   resolveUnitEffectiveFactionId,
   unitHasShroudOfBalak,
+  unitStandsUpWithoutPenalty,
   warbandHasCharmOfAcedia,
 } from "../rulesets/v1_0";
 import type { ToastTone } from "./rightSidebar";
@@ -53,6 +54,16 @@ export interface ActivationBarCallbacks {
       actionKey?: string;
       freeStrikeOnly?: boolean;
       ignoreActivationLocks?: boolean;
+    }
+  ) => void;
+  onOpenDangerousTerrainPrompt?: (
+    unitId: string,
+    hazard: {
+      terrainId: string;
+      terrainLabel: string;
+      hasFire: boolean;
+      hasGas: boolean;
+      hasShrapnel: boolean;
     }
   ) => void;
 }
@@ -181,7 +192,8 @@ export class ActivationBar {
     const moveAllowance = computeStandardMoveAllowance(
       profile,
       false,
-      isStartingDown
+      isStartingDown,
+      ruleset.catalog
     );
     const dashAllowance = computeDashMoveAllowance(
       profile,
@@ -1227,7 +1239,22 @@ export class ActivationBar {
 
     if (act.downDecision === "pending") {
       const rosterFaction = state.rosters[profile.side].faction;
-      const halfMove = computeStandardMoveAllowance(profile, true, false);
+      const freeStandInnate = unitStandsUpWithoutPenalty(
+        profile,
+        ruleset.catalog
+      );
+      const fullMove = computeStandardMoveAllowance(
+        profile,
+        false,
+        false,
+        ruleset.catalog
+      );
+      const halfMove = computeStandardMoveAllowance(
+        profile,
+        true,
+        false,
+        ruleset.catalog
+      );
       const halfDash = computeDashMoveAllowance(
         profile,
         ruleset,
@@ -1238,13 +1265,27 @@ export class ActivationBar {
       stripParts.push(`
         <div class="act-down-prompt">
           <span>⬇ <strong>STARTING DOWN:</strong></span>
-          <button type="button" id="act-stand-half" class="mini-btn primary-mini" title="Clears Down and halves Move (${halfMove}\"), Retreat, Dash (${halfDash}\"), and Charge total for this Activation">
-            Stand Up (½ Move: ${halfMove}")
+          ${
+            freeStandInnate
+              ? ""
+              : `<button type="button" id="act-stand-half" class="mini-btn primary-mini" title="Clears Down and halves Move (${halfMove}&quot;), Retreat, Dash (${halfDash}&quot;), and Charge total for this Activation">
+                  Stand Up (½ Move: ${halfMove}")
+                </button>`
+          }
+          <button type="button" id="act-stand-free" class="mini-btn ${
+            freeStandInnate ? "primary-mini" : ""
+          }" title="Clears Down without halving Move (${
+            freeStandInnate
+              ? "Relentless / Nimble innate 100% Stand-Up"
+              : "Skill / Castigator / Effect"
+          })">
+            ${
+              freeStandInnate
+                ? `Free Stand Up (${fullMove}")`
+                : "Free Stand Up"
+            }
           </button>
-          <button type="button" id="act-stand-free" class="mini-btn" title="Clears Down without halving Move (Skill / Castigator / Effect)">
-            Free Stand Up
-          </button>
-          <button type="button" id="act-stay-down" class="mini-btn" title="Remain Down (0\" Move allowance, −1 DICE on Action rolls)">
+          <button type="button" id="act-stay-down" class="mini-btn" title="Remain Down (0&quot; Move allowance, −1 DICE on Action rolls)">
             Stay Down (0")
           </button>
         </div>
@@ -1264,8 +1305,22 @@ export class ActivationBar {
       `);
     }
 
+    if (act.divingChargeBonusPending) {
+      stripParts.push(
+        `<span class="act-hook-done" title="Diving Charge Passed — +1 DICE armed for next Melee Attack this Activation">🦅 Diving Charge (+1D Next Melee)</span>`
+      );
+    }
+
     for (const hook of hooks) {
-      if (hook.kind === "warning") {
+      if (hook.dangerousTerrain) {
+        stripParts.push(
+          `<button type="button" class="act-hook-chip" data-roll-start-danger="${escapeHtml(
+            hook.key
+          )}" title="${escapeHtml(hook.detail)}">🎲 ${escapeHtml(
+            hook.label
+          )}</button>`
+        );
+      } else if (hook.kind === "warning") {
         stripParts.push(
           `<span class="act-hook-warn" title="${escapeHtml(
             hook.detail
@@ -1638,7 +1693,8 @@ export class ActivationBar {
           moveAllowanceInches: computeStandardMoveAllowance(
             profile,
             true,
-            false
+            false,
+            ruleset.catalog
           ),
           dashAllowanceInches: computeDashMoveAllowance(
             profile,
@@ -1658,7 +1714,8 @@ export class ActivationBar {
           moveAllowanceInches: computeStandardMoveAllowance(
             profile,
             false,
-            false
+            false,
+            ruleset.catalog
           ),
           dashAllowanceInches: computeDashMoveAllowance(
             profile,
@@ -1688,6 +1745,21 @@ export class ActivationBar {
 
     // Start-of-activation 1-click hook chips
     const hooks = evaluateStartOfActivationHooks(state, ruleset, profile.id);
+    this.rootEl
+      .querySelectorAll<HTMLButtonElement>("[data-roll-start-danger]")
+      .forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const key = btn.dataset.rollStartDanger;
+          const hook = hooks.find((h) => h.key === key);
+          if (hook?.dangerousTerrain) {
+            this.callbacks.onOpenDangerousTerrainPrompt?.(
+              profile.id,
+              hook.dangerousTerrain
+            );
+          }
+        });
+      });
+
     this.rootEl
       .querySelectorAll<HTMLButtonElement>("[data-apply-hook]")
       .forEach((btn) => {
@@ -1769,7 +1841,8 @@ export class ActivationBar {
         const moveAllow = computeStandardMoveAllowance(
           profile,
           act.stoodUpFromDown,
-          false
+          false,
+          ruleset.catalog
         );
         this.store.updateActiveActivation({
           movementSlot: "move",
@@ -1807,7 +1880,8 @@ export class ActivationBar {
         const retreatAllow = computeStandardMoveAllowance(
           profile,
           act.stoodUpFromDown,
-          false
+          false,
+          ruleset.catalog
         );
         this.store.updateActiveActivation({
           movementSlot: "retreat",

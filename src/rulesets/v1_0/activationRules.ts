@@ -1,5 +1,7 @@
 import {
   computeLoS25D,
+  computeUnitCoverHugContacts,
+  detectDangerousTerrainAtPosition,
   isBaseInAreaTerrain,
   isUnitNonBlocking,
   measureBaseEdgeGap2D,
@@ -7,6 +9,7 @@ import {
   roundCoord,
 } from "../../engine/geometry";
 import type {
+  DangerousTerrainEvent,
   ForcedMoveConfig,
   LoSStatus,
   MatchState,
@@ -390,6 +393,8 @@ export function unitHasAnyGoeticPower(
       cleanId === "up_oraclebeastcloak" ||
       cleanId === "up_shadowwalker" ||
       cleanId === "up_entropysarrow" ||
+      cleanId === "up_goeticportal" ||
+      cleanId === "ab_goeticportal" ||
       cleanId === "ab_goeticgaze" ||
       cleanId === "ab_reaperofsouls" ||
       cleanId === "ab_goeticmagick"
@@ -764,9 +769,11 @@ export function getSideCritThreshold(
   state: MatchState,
   ruleset: RulesetConstants,
   side: Side,
-  actorProfile?: UnitProfile
+  actorProfile?: UnitProfile,
+  forAttack = true
 ): number {
   const baseCrit = ruleset.dice.critTarget;
+  if (!forAttack) return baseCrit;
   return sideHasActiveProudStandard(state, ruleset, side, actorProfile)
     ? Math.max(2, baseCrit - 1)
     : baseCrit;
@@ -983,6 +990,14 @@ export function computeDashRollModifiers(
     diceMod += 2;
     badges.push("🐺 Loping Dash +2D");
   }
+  if (hasAnyIdOrName(t, ["ab_agile"], ["agile"])) {
+    diceMod += 1;
+    badges.push("🐕 Agile +1D");
+  }
+  if (hasAnyIdOrName(t, ["ab_fourpaws"], ["four paws"])) {
+    diceMod += 1;
+    badges.push("🐾 Four Paws +1D");
+  }
 
   if (u.flags.includes("down")) {
     diceMod -= 1;
@@ -1120,13 +1135,28 @@ export function resolveUnitChargeBonusSpec(
   };
 }
 
+export function unitStandsUpWithoutPenalty(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  const t = collectUnitTraitTokens(profile, catalog);
+  return hasAnyIdOrName(
+    t,
+    ["ab_relentless", "sk_nimble"],
+    ["relentless", "nimble"]
+  );
+}
+
 export function computeStandardMoveAllowance(
   profile: UnitProfile,
   stoodUpFromDown: boolean,
-  isDownOrStayingDown = false
+  isDownOrStayingDown = false,
+  catalog?: RulesetCatalog
 ): number {
   if (isDownOrStayingDown) return 0;
-  return roundCoord(profile.move * (stoodUpFromDown ? 0.5 : 1.0));
+  const halved =
+    stoodUpFromDown && !unitStandsUpWithoutPenalty(profile, catalog);
+  return roundCoord(profile.move * (halved ? 0.5 : 1.0));
 }
 
 export function computeDashMoveAllowance(
@@ -1140,7 +1170,9 @@ export function computeDashMoveAllowance(
   const baseDash = unitHasSlow(profile, ruleset.catalog, rosterFaction)
     ? ruleset.movement.slowDashMoveInches
     : profile.move;
-  return roundCoord(baseDash * (stoodUpFromDown ? 0.5 : 1.0));
+  const halved =
+    stoodUpFromDown && !unitStandsUpWithoutPenalty(profile, ruleset.catalog);
+  return roundCoord(baseDash * (halved ? 0.5 : 1.0));
 }
 
 export function computeChargeMoveAllowance(
@@ -1167,7 +1199,9 @@ export function computeChargeMoveAllowance(
     rawTotal = Math.min(maxCharge, profile.move + bonus);
   }
 
-  return roundCoord(rawTotal * (stoodUpFromDown ? 0.5 : 1.0));
+  const halved =
+    stoodUpFromDown && !unitStandsUpWithoutPenalty(profile, ruleset.catalog);
+  return roundCoord(rawTotal * (halved ? 0.5 : 1.0));
 }
 
 export function computeUnitMaxThreatReachInches(
@@ -1188,7 +1222,9 @@ export function computeUnitMaxThreatReachInches(
     maxRawCharge = Math.min(maxCharge, profile.move + spec.maxBonusInches);
   }
 
-  const isCurrentlyDown = uState.flags.includes("down");
+  const isCurrentlyDown =
+    uState.flags.includes("down") &&
+    !unitStandsUpWithoutPenalty(profile, ruleset.catalog);
   const effectiveCharge = isCurrentlyDown ? maxRawCharge * 0.5 : maxRawCharge;
   return roundCoord(effectiveCharge + ruleset.movement.meleeRangeInches);
 }
@@ -1344,7 +1380,44 @@ export interface StartActivationHookItem {
   label: string;
   detail: string;
   markerDelta?: { unitId: string; markerId: string; delta: number; alsoBlessing?: number };
+  dangerousTerrain?: DangerousTerrainEvent;
   applied: boolean;
+}
+
+export function evaluateStartOfActivationDangerousTerrain(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  unitId: string
+): DangerousTerrainEvent | null {
+  const profile =
+    state.rosters.south.profiles.find((p) => p.id === unitId) ??
+    state.rosters.north.profiles.find((p) => p.id === unitId);
+  const u = state.units[unitId];
+  if (!profile || !u || isUnitNonBlocking(u, ruleset.statusFlags)) return null;
+
+  const t = collectUnitTraitTokens(
+    profile,
+    ruleset.catalog,
+    state.rosters[profile.side].faction
+  );
+  if (
+    hasAnyIdOrName(
+      t,
+      ["kw_negate_kw_dangerousterrain", "kw_negatedangerousterrain"],
+      ["negate dangerous terrain"]
+    )
+  ) {
+    return null;
+  }
+
+  return detectDangerousTerrainAtPosition({
+    pos: { x: u.x, y: u.y },
+    z: u.z,
+    rot: u.rot,
+    base: profile.base,
+    terrain: state.terrain,
+    movementRules: ruleset.movement,
+  });
 }
 
 export function evaluateStartOfActivationHooks(
@@ -1360,6 +1433,30 @@ export function evaluateStartOfActivationHooks(
 
   const appliedSet = new Set(state.activeActivation?.appliedTriggers ?? []);
   const hooks: StartActivationHookItem[] = [];
+
+  // 0. Dangerous Terrain Start-of-Activation check (>50% base inside Dangerous Terrain, Rulebook p. 25)
+  const startDanger = evaluateStartOfActivationDangerousTerrain(
+    state,
+    ruleset,
+    unitId
+  );
+  if (startDanger) {
+    const rider = startDanger.hasFire
+      ? " (FIRE)"
+      : startDanger.hasGas
+      ? " (GAS)"
+      : startDanger.hasShrapnel
+      ? " (SHRAPNEL)"
+      : "";
+    hooks.push({
+      key: "start_dangerous_terrain",
+      kind: "warning",
+      label: `⚠ DANGEROUS${rider}: ${startDanger.terrainLabel}`,
+      detail: `Starting Activation >50% inside ${startDanger.terrainLabel} — take a Risky Success Roll (Failure → Injury Roll${rider} & End Activation).`,
+      dangerousTerrain: startDanger,
+      applied: appliedSet.has("start_dangerous_terrain"),
+    });
+  }
 
   // 1. Possessed scar (>1" from all enemies)
   if (unitIsPossessed(profile, ruleset.catalog)) {
@@ -1422,7 +1519,7 @@ export function evaluateStartOfActivationHooks(
     }
   }
 
-  // 4. Non Pavebo (+2 Sin reminder if Pride ELITE starts in open)
+  // 4. Non Pavebo (+2 Sin when Pride ELITE Activates in Open terrain and NOT in Cover)
   const unitFid = resolveUnitEffectiveFactionId(state, ruleset.catalog, profile);
   const deadlySin = unitFid
     ? detectFactionDeadlySin(unitFid)
@@ -1430,21 +1527,55 @@ export function evaluateStartOfActivationHooks(
   if (unitIsElite(profile, ruleset.catalog) && deadlySin === "pride") {
     const minAreaOverlap =
       ruleset.movement.areaTerrainMinOverlapRatio ?? 0.5;
-    const inCover = state.terrain.some(
+    const impassableTag = ruleset.movement.impassableTag || "impassable";
+    const difficultTag = ruleset.movement.difficultTag || "difficult";
+    const dangerousTag = ruleset.movement.dangerousTag || "dangerous";
+    const freeStep = ruleset.movement.freeStepUpMaxInches;
+    const footprint = {
+      center: { x: u.x, y: u.y },
+      rot: u.rot,
+      base: profile.base,
+    };
+
+    const inNonOpenAreaTerrain = state.terrain.some(
       (piece) =>
-        piece.tags.includes("cover") &&
-        isBaseInAreaTerrain(
-          { center: { x: u.x, y: u.y }, rot: u.rot, base: profile.base },
-          piece.points,
-          minAreaOverlap
-        )
+        !piece.tags.includes(impassableTag) &&
+        Math.abs(piece.floorZ - u.z) <= freeStep + 1e-4 &&
+        (piece.tags.includes(difficultTag) ||
+          piece.tags.includes(dangerousTag)) &&
+        isBaseInAreaTerrain(footprint, piece.points, minAreaOverlap)
     );
-    if (!inCover) {
+
+    const isDugIn = u.flags.includes("dug_in");
+    const coverContacts = computeUnitCoverHugContacts({
+      unitProfile: profile,
+      unitPos: u,
+      terrain: state.terrain,
+      contactToleranceInches: ruleset.los?.coverContactToleranceInches ?? 0.5,
+      minHeightInches: ruleset.los?.coverMinHeightInches ?? 0.5,
+      infiniteHeightTags: ruleset.los?.infiniteHeightTags,
+    });
+    const inCoverArea = state.terrain.some(
+      (piece) =>
+        !piece.tags.includes(impassableTag) &&
+        piece.partRole !== "footprint" &&
+        piece.partRole !== "floor" &&
+        piece.partRole !== "ladder" &&
+        piece.partRole !== "breach" &&
+        piece.tags.includes("cover") &&
+        (piece.floorZ < -1e-5 ||
+          piece.blockingZ >= u.z + (ruleset.los?.coverMinHeightInches ?? 0.5) - 1e-4) &&
+        Math.abs(piece.floorZ - u.z) <=
+          Math.max(freeStep, ruleset.movement.trenchFreeExitMaxInches) + 1e-4 &&
+        isBaseInAreaTerrain(footprint, piece.points, minAreaOverlap)
+    );
+
+    if (!inNonOpenAreaTerrain && !isDugIn && coverContacts.length === 0 && !inCoverArea) {
       hooks.push({
         key: "non_pavebo",
         kind: "apply_marker",
         label: "+2 Sin (Non Pavebo — Open)",
-        detail: "Pride ELITE starting activation in the open gains +2 Sin.",
+        detail: "Pride ELITE starting activation in Open terrain without Cover gains +2 Sin.",
         markerDelta: { unitId, markerId: "sin", delta: 2 },
         applied: appliedSet.has("non_pavebo"),
       });
@@ -1751,6 +1882,7 @@ export function evaluateActivationEconomy(
     isClimbPromptOpen?: boolean;
     isOutOfActivation?: boolean;
     isRollLessAction?: boolean;
+    isAlreadyRiskyAction?: boolean;
   }
 ): EvaluatedActivationEconomy | null {
   const profile =
@@ -1790,6 +1922,7 @@ export function evaluateActivationEconomy(
   const hasMovedOrDashed =
     act.movementSlot !== null ||
     act.moveUsedInches > 1e-4 ||
+    act.dashAttempted ||
     act.dashPassed ||
     act.dashUsedInches > 1e-4;
 
@@ -2047,7 +2180,7 @@ export function evaluateActivationEconomy(
     ? gate(true, "Cannot Defer after already carrying out actions.")
     : { enabled: true, reason: null };
 
-  // 9. Taedium Operandi (+2/+1 Sin -> Next normal roll becomes Risky; rejected on Dash / Climb / Free Strike / Roll-less Spells)
+  // 9. Taedium Operandi (+2/+1 Sin -> Next normal roll becomes Risky; rejected on Dash / Climb / Free Strike / Roll-less / Already-Risky)
   const canTaedium = unitCanUseTaediumOperandi(state, ruleset, unitId);
   const isDashOrClimbActive =
     act.activeDragMode === "dash" || Boolean(opts?.isClimbPromptOpen);
@@ -2060,10 +2193,18 @@ export function evaluateActivationEconomy(
       reason:
         "Rulebook p. 15: Once-per-Activation abilities cannot be used out of Activation (e.g. Free Strikes).",
     };
-  } else if (opts?.isRollLessAction) {
+  } else if (opts?.isRollLessAction || act.charmOfAcediaPending) {
     taediumInner = {
       enabled: false,
-      reason: "Taedium Operandi requires a normal Success Roll (cannot be used on roll-less spells).",
+      reason:
+        "Taedium Operandi requires a normal Success Roll (cannot be used on roll-less or auto-Success actions).",
+    };
+  } else if (opts?.isAlreadyRiskyAction || sideShaken) {
+    taediumInner = {
+      enabled: false,
+      reason: sideShaken
+        ? "Warband is SHAKEN: all Success Rolls are already Risky."
+        : "Taedium Operandi cannot be used on an already-Risky roll.",
     };
   } else if (isDashOrClimbActive) {
     // Strictly rejected during Dash/Climb even conceptually
@@ -2362,6 +2503,7 @@ export function buildUnitSpatialOverlaySpec(
       threatLabel,
       activeDragAllowance: {
         maxMoveInches: 96,
+        effectiveMoveCharacteristicInches: profile.move,
         modeLabel: isTeleport ? "TELEPORT" : "FORCED MOVE",
         ignoreDifficultTerrain: isTeleport ? true : ignoreDifficult,
         ignoreClimbAndFall: isTeleport,
@@ -2449,7 +2591,7 @@ export function buildUnitSpatialOverlaySpec(
       requireDisengaged = !override;
     } else if (act.movementSlot === "move" || act.activeDragMode === "move") {
       dragMax = remMove;
-      modeLabel = act.stoodUpFromDown ? "Move (½)" : "Move";
+      modeLabel = "Move";
       enforceBuffer = !override;
     } else {
       // Activated but no movement slot clicked yet: preview effective Move
@@ -2458,6 +2600,18 @@ export function buildUnitSpatialOverlaySpec(
       modeLabel = engaged ? "Engaged (Pick Retreat)" : "Move";
       enforceBuffer = !override;
     }
+
+    const effectiveMoveCharacteristicInches =
+      act.activeDragMode === "dash"
+        ? act.dashAllowanceInches
+        : act.moveAllowanceInches > 0
+        ? act.moveAllowanceInches
+        : computeStandardMoveAllowance(
+            profile,
+            act.stoodUpFromDown,
+            isDownLocked,
+            ruleset.catalog
+          );
 
     return {
       innerMoveRadiusInches: innerRadius,
@@ -2475,6 +2629,7 @@ export function buildUnitSpatialOverlaySpec(
       threatLabel,
       activeDragAllowance: {
         maxMoveInches: override ? 96 : dragMax,
+        effectiveMoveCharacteristicInches,
         modeLabel,
         ignoreDifficultTerrain: ignoreDifficult,
         ignoreClimbAndFall: false,
@@ -2488,7 +2643,12 @@ export function buildUnitSpatialOverlaySpec(
 
   // 3. Idle Selected Unit (Sandbox Preview Contours)
   const isDown = u.flags.includes("down");
-  const idleMove = computeStandardMoveAllowance(profile, isDown, false);
+  const idleMove = computeStandardMoveAllowance(
+    profile,
+    isDown,
+    false,
+    ruleset.catalog
+  );
   const hasShroud = unitHasShroudOfBalak(profile, ruleset.catalog);
   const idleDash = hasShroud
     ? 0
@@ -2509,7 +2669,8 @@ export function buildUnitSpatialOverlaySpec(
     threatRadiusInches: threatRadius,
     threatLabel,
     activeDragAllowance: {
-      maxMoveInches: profile.move,
+      maxMoveInches: idleMove,
+      effectiveMoveCharacteristicInches: idleMove,
       modeLabel: "Move",
       ignoreDifficultTerrain: ignoreDifficult,
       ignoreClimbAndFall: false,

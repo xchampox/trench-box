@@ -1,37 +1,82 @@
-import { formatSignedInches } from "../engine/canvas";
 import {
-  clampArmourMod,
+  formatSignedInches,
+  type CompletedUnitDragEvent,
+} from "../engine/canvas";
+import {
   clampInt,
   describeDicePool,
   formatSignedInt,
-  getArmourPillValues,
   MAX_DICE_MOD,
-  MAX_FLAT_MOD,
   MIN_DICE_MOD,
-  MIN_FLAT_MOD,
-  rollDicePool,
 } from "../engine/dice";
 import type { EngineStore } from "../engine/state";
+import type { ResolvedStuntOutcome } from "../engine/stunts";
 import type {
+  ActiveDragAllowanceMode,
   ClimbEvent,
+  DangerousTerrainEvent,
   FallEvent,
+  GapJumpEvent,
+  Point2D,
   RollLogEntry,
-  UnitProfile,
 } from "../engine/types";
-import type { ToastTone } from "./rightSidebar";
+import {
+  checkDivingChargeEligibility,
+  evaluateUnitStuntModifiers,
+  executeV1DangerousTerrain,
+  executeV1DivingCharge,
+  executeV1FallingInjury,
+  executeV1GapJump,
+  executeV1SheerClimb,
+  unitHasMountaineerKit,
+} from "../rulesets/v1_0";
 import { makeDraggable, type DraggableController } from "./draggable";
+import type { ToastTone } from "./rightSidebar";
 
-export interface CompletedUnitDragAssistInput {
-  unitId: string;
-  climbEvents: ClimbEvent[];
-  fallEvents: FallEvent[];
-  shiftBypass: boolean;
-  autoSnapZ: boolean;
-}
+export { unitHasMountaineerKit };
+
+export type CompletedUnitDragAssistInput = CompletedUnitDragEvent;
+
+type DescentSubMode = "jump_down" | "climb_down" | "diving_charge";
 
 type AssistPromptItem =
-  | { kind: "climb"; unitId: string; event: ClimbEvent }
-  | { kind: "fall"; unitId: string; event: FallEvent };
+  | {
+      kind: "dangerous";
+      unitId: string;
+      phase: "activation_start" | "move_entry";
+      event: DangerousTerrainEvent;
+      usedAtDragStart: number;
+      dragMode: ActiveDragAllowanceMode;
+    }
+  | {
+      kind: "climb";
+      unitId: string;
+      event: ClimbEvent;
+      usedAtDragStart: number;
+      dragMode: ActiveDragAllowanceMode;
+    }
+  | {
+      kind: "gap_jump";
+      unitId: string;
+      event: GapJumpEvent;
+      usedAtDragStart: number;
+      dragMode: ActiveDragAllowanceMode;
+    }
+  | {
+      kind: "descent";
+      unitId: string;
+      fallEvent: FallEvent | null;
+      perchedFlyDrop: {
+        dropInches: number;
+        landingPos: Point2D;
+        landingZ: number;
+      } | null;
+      canClimbDown: boolean;
+      canDivingCharge: boolean;
+      divingTargetId: string | null;
+      usedAtDragStart: number;
+      dragMode: ActiveDragAllowanceMode;
+    };
 
 export interface AssistToastCallbacks {
   onToast: (message: string, tone?: ToastTone) => void;
@@ -43,6 +88,16 @@ function escapeHtml(raw: string): string {
     .replaceAll("<", "&lt;")
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;");
+}
+
+function parseManualDiceCsv(raw: string): number[] | undefined {
+  const cleaned = raw.trim();
+  if (!cleaned) return undefined;
+  const nums = cleaned
+    .split(/[\s,;]+/)
+    .map((tok) => Number.parseInt(tok, 10))
+    .filter((n) => Number.isFinite(n) && n >= 1 && n <= 6);
+  return nums.length > 0 ? nums : undefined;
 }
 
 function getOutcomeBadgeClass(outcome: RollLogEntry["outcome"]): string {
@@ -64,36 +119,6 @@ function getOutcomeBadgeClass(outcome: RollLogEntry["outcome"]): string {
   }
 }
 
-export function unitHasMountaineerKit(profile: UnitProfile): boolean {
-  const tokens: string[] = [];
-  if (profile.loadout) {
-    for (const eq of profile.loadout.equipment) {
-      tokens.push(eq.id, eq.name, ...(eq.abilityIds ?? []));
-    }
-    for (const ab of profile.loadout.abilities) {
-      tokens.push(ab.id, ab.name);
-    }
-    for (const up of profile.loadout.upgrades) {
-      tokens.push(up.id, up.name);
-    }
-  }
-  if (profile.equipment) tokens.push(...profile.equipment);
-  if (profile.abilities) tokens.push(...profile.abilities);
-
-  for (const raw of tokens) {
-    const lower = raw.trim().toLowerCase();
-    if (!lower) continue;
-    if (
-      lower === "eq_mountaineerkit" ||
-      lower === "ab_mountaineer" ||
-      /mountaineer\s*kit|ropes\s*and\s*pitons/i.test(lower)
-    ) {
-      return true;
-    }
-  }
-  return false;
-}
-
 export class AssistToast {
   private container: HTMLElement;
   private store: EngineStore;
@@ -104,12 +129,17 @@ export class AssistToast {
   private queue: AssistPromptItem[] = [];
   private currentIdx = 0;
 
-  // Transient per-prompt roll controls
-  private diceMod = 0;
-  private armourMod = 0;
-  private flatMod = 0;
-  private hasMountaineer = false;
-  private lastRoll: RollLogEntry | null = null;
+  // Per-prompt transient controls
+  private descentMode: DescentSubMode = "jump_down";
+  private opponentFallEdge: "takeoff" | "landing" = "takeoff";
+  private manualActionModDelta = 0;
+  private manualInjuryModDelta = 0;
+  private blessingSpent = 0;
+  private bloodSpentByOpponent = 0;
+  private showPhysicalDice = false;
+  private physicalActionCsv = "";
+  private physicalInjuryCsv = "";
+  private resolvedOutcome: ResolvedStuntOutcome | null = null;
 
   constructor(
     canvasStageContainer: HTMLElement,
@@ -124,10 +154,9 @@ export class AssistToast {
     this.rootEl.id = "smart-assist-toast";
     this.rootEl.className = "assist-toast-card hidden";
     this.rootEl.setAttribute("role", "region");
-    this.rootEl.setAttribute("aria-label", "Smart Movement Assist");
+    this.rootEl.setAttribute("aria-label", "Smart Verticality & Hazard Assist");
     this.container.appendChild(this.rootEl);
 
-    // Prevent pointer events on the Assist card from starting canvas drags underneath
     this.rootEl.addEventListener("pointerdown", (e) => e.stopPropagation());
     this.rootEl.addEventListener("wheel", (e) => e.stopPropagation());
 
@@ -148,7 +177,10 @@ export class AssistToast {
         return;
       }
       const state = this.store.getState();
-      if (!state.units[active.unitId] || !this.store.findUnitProfile(active.unitId)) {
+      if (
+        !state.units[active.unitId] ||
+        !this.store.findUnitProfile(active.unitId)
+      ) {
         this.dismiss();
       }
     });
@@ -161,22 +193,170 @@ export class AssistToast {
   dismiss(): void {
     this.queue = [];
     this.currentIdx = 0;
-    this.lastRoll = null;
+    this.resolvedOutcome = null;
     this.rootEl.classList.add("hidden");
     this.rootEl.innerHTML = "";
   }
 
+  presentStartActivationDanger(
+    unitId: string,
+    hazard: {
+      terrainId: string;
+      terrainLabel: string;
+      hasFire: boolean;
+      hasGas: boolean;
+      hasShrapnel: boolean;
+    }
+  ): void {
+    const u = this.store.getState().units[unitId];
+    if (!u) return;
+    this.queue = [
+      {
+        kind: "dangerous",
+        unitId,
+        phase: "activation_start",
+        event: {
+          terrainId: hazard.terrainId,
+          terrainLabel: hazard.terrainLabel,
+          entryPos: { x: u.x, y: u.y },
+          entryZ: u.z,
+          spentInchesAtEntry: 0,
+          hasFire: hazard.hasFire,
+          hasGas: hazard.hasGas,
+          hasShrapnel: hazard.hasShrapnel,
+        },
+        usedAtDragStart: 0,
+        dragMode: "move",
+      },
+    ];
+    this.currentIdx = 0;
+    this.initPromptState();
+    this.rootEl.classList.remove("hidden");
+    this.render();
+  }
+
   presentFromDrag(input: CompletedUnitDragAssistInput): void {
-    if (!this.store.getAssistEnabled() || !input.autoSnapZ || input.shiftBypass) {
+    if (
+      !this.store.getAssistEnabled() ||
+      !input.autoSnapZ ||
+      input.shiftBypass
+    ) {
       return;
     }
 
+    const state = this.store.getState();
+    const ruleset = this.store.getRuleset();
+    const uNow = state.units[input.unitId];
+    if (!uNow) return;
+
+    const dragMode: ActiveDragAllowanceMode = input.dragModeAtStart ?? "move";
+    const usedAtDragStart = input.usedAtDragStart ?? 0;
+    const isChargeMove =
+      dragMode === "charge" ||
+      (state.activeActivation?.unitId === input.unitId &&
+        state.activeActivation.movementSlot === "charge");
+
     const items: AssistPromptItem[] = [];
-    for (const ev of input.climbEvents) {
-      items.push({ kind: "climb", unitId: input.unitId, event: ev });
+
+    for (const ev of input.dangerousTerrainEvents ?? []) {
+      items.push({
+        kind: "dangerous",
+        unitId: input.unitId,
+        phase: "move_entry",
+        event: ev,
+        usedAtDragStart,
+        dragMode,
+      });
     }
+
+    for (const ev of input.climbEvents) {
+      items.push({
+        kind: "climb",
+        unitId: input.unitId,
+        event: ev,
+        usedAtDragStart,
+        dragMode,
+      });
+    }
+
+    for (const ev of input.gapJumpEvents ?? []) {
+      items.push({
+        kind: "gap_jump",
+        unitId: input.unitId,
+        event: ev,
+        usedAtDragStart,
+        dragMode,
+      });
+    }
+
     for (const ev of input.fallEvents) {
-      items.push({ kind: "fall", unitId: input.unitId, event: ev });
+      const fallLandingPos = ev.fallLandingPos ?? { x: uNow.x, y: uNow.y };
+      const fallLandingZ = ev.fallLandingZ ?? ev.toZ;
+      const diveCheck = checkDivingChargeEligibility(
+        state,
+        ruleset,
+        input.unitId,
+        {
+          dropInches: ev.dropInches,
+          fallLandingPos,
+          fallLandingZ,
+          forceChargeContext: isChargeMove,
+        }
+      );
+
+      let maxAllowance = Number.POSITIVE_INFINITY;
+      if (state.activeActivation?.unitId === input.unitId) {
+        const act = state.activeActivation;
+        maxAllowance =
+          dragMode === "dash"
+            ? act.dashAllowanceInches
+            : act.moveAllowanceInches;
+      }
+      const remBeforeDrop =
+        maxAllowance - (usedAtDragStart + (ev.spentInchesAtDrop ?? 0));
+      const canClimbDown = Boolean(
+        ev.canClimbDown && remBeforeDrop >= ev.dropInches - 1e-4
+      );
+
+      items.push({
+        kind: "descent",
+        unitId: input.unitId,
+        fallEvent: ev,
+        perchedFlyDrop: null,
+        canClimbDown,
+        canDivingCharge: diveCheck.eligible,
+        divingTargetId: diveCheck.targetIdsWithinMelee[0] ?? null,
+        usedAtDragStart,
+        dragMode,
+      });
+    }
+
+    if (input.perchedFlyDrop && input.fallEvents.length === 0) {
+      const pDrop = input.perchedFlyDrop;
+      const diveCheck = checkDivingChargeEligibility(
+        state,
+        ruleset,
+        input.unitId,
+        {
+          dropInches: pDrop.dropInches,
+          fallLandingPos: pDrop.landingPos,
+          fallLandingZ: pDrop.landingZ,
+          forceChargeContext: isChargeMove,
+        }
+      );
+      if (diveCheck.eligible) {
+        items.push({
+          kind: "descent",
+          unitId: input.unitId,
+          fallEvent: null,
+          perchedFlyDrop: pDrop,
+          canClimbDown: false,
+          canDivingCharge: true,
+          divingTargetId: diveCheck.targetIdsWithinMelee[0] ?? null,
+          usedAtDragStart,
+          dragMode,
+        });
+      }
     }
 
     if (items.length === 0) {
@@ -190,8 +370,8 @@ export class AssistToast {
     this.render();
   }
 
-  private advanceOrDismiss(): void {
-    if (this.currentIdx + 1 < this.queue.length) {
+  private advanceOrDismiss(stopRemainingQueue = false): void {
+    if (!stopRemainingQueue && this.currentIdx + 1 < this.queue.length) {
       this.currentIdx += 1;
       this.initPromptState();
       this.render();
@@ -201,32 +381,24 @@ export class AssistToast {
   }
 
   private initPromptState(): void {
-    this.lastRoll = null;
+    this.resolvedOutcome = null;
+    this.manualActionModDelta = 0;
+    this.manualInjuryModDelta = 0;
+    this.blessingSpent = 0;
+    this.bloodSpentByOpponent = 0;
+    this.physicalActionCsv = "";
+    this.physicalInjuryCsv = "";
+    this.opponentFallEdge = "takeoff";
+
     const item = this.queue[this.currentIdx];
     if (!item) return;
 
-    const profile = this.store.findUnitProfile(item.unitId);
-    const rulesetDice = this.store.getRuleset().dice;
-
-    if (item.kind === "climb") {
-      this.hasMountaineer = profile ? unitHasMountaineerKit(profile) : false;
-      this.diceMod = this.hasMountaineer ? 1 : 0;
-      this.armourMod = 0;
-      this.flatMod = 0;
-    } else {
-      this.hasMountaineer = false;
-      this.diceMod = clampInt(
-        item.event.bonusInjuryDice,
-        MIN_DICE_MOD,
-        MAX_DICE_MOD
-      );
-      const rawArmour = profile?.stats?.armour ?? profile?.armour ?? 0;
-      this.armourMod = clampArmourMod(rawArmour, rulesetDice);
-      this.flatMod = 0;
+    if (item.kind === "descent") {
+      this.descentMode = item.canDivingCharge ? "diving_charge" : "jump_down";
     }
   }
 
-  private renderRollResultHtml(roll: RollLogEntry): string {
+  private renderRollEntryHtml(roll: RollLogEntry): string {
     const outcomeClass = getOutcomeBadgeClass(roll.outcome);
     const diceTiles = roll.allDice
       .map((d) => {
@@ -256,11 +428,44 @@ export class AssistToast {
     )}</span>
         </div>
         <div class="assist-roll-math">
-          <span>${escapeHtml(mathParts.join(" · "))}</span>
+          <span>${escapeHtml(roll.actorLabel)} • ${escapeHtml(
+      mathParts.join(" · ")
+    )}</span>
           <span>Total <strong>${roll.total}</strong></span>
         </div>
       </div>
     `;
+  }
+
+  private didOutcomeStopMovement(outcome: ResolvedStuntOutcome): boolean {
+    return (
+      outcome.endsActivation ||
+      Boolean(outcome.relocateTo) ||
+      outcome.addFlags.includes("down") ||
+      outcome.addFlags.includes("ooa")
+    );
+  }
+
+  private commitStuntOutcome(
+    outcome: ResolvedStuntOutcome,
+    triggerKey?: string
+  ): void {
+    const item = this.queue[this.currentIdx];
+    if (!item) return;
+
+    this.store.commitStuntOutcome(item.unitId, outcome, {
+      triggerKey,
+      usedAtMoveStart: item.usedAtDragStart,
+    });
+
+    this.resolvedOutcome = outcome;
+    const stopped = this.didOutcomeStopMovement(outcome);
+    this.callbacks.onToast(outcome.summary, stopped ? "error" : "info");
+
+    if (stopped && this.currentIdx + 1 < this.queue.length) {
+      this.queue = this.queue.slice(0, this.currentIdx + 1);
+    }
+    this.render();
   }
 
   private render(): void {
@@ -270,14 +475,15 @@ export class AssistToast {
       return;
     }
 
+    const state = this.store.getState();
+    const ruleset = this.store.getRuleset();
     const profile = this.store.findUnitProfile(item.unitId);
-    const uState = this.store.getState().units[item.unitId];
+    const uState = state.units[item.unitId];
     if (!profile || !uState) {
       this.dismiss();
       return;
     }
 
-    const ruleset = this.store.getRuleset();
     const stepBadge =
       this.queue.length > 1
         ? `<span class="assist-step-pill">${this.currentIdx + 1}/${
@@ -285,334 +491,684 @@ export class AssistToast {
           }</span>`
         : "";
     const unitTitle = `[${profile.code}] ${profile.name}`;
+    const maxBless = uState.markers.blessing ?? 0;
+    const maxBlood = uState.markers.blood ?? 0;
+    if (this.blessingSpent > maxBless) this.blessingSpent = maxBless;
+    if (this.bloodSpentByOpponent > maxBlood)
+      this.bloodSpentByOpponent = maxBlood;
 
-    if (item.kind === "climb") {
+    let kickerHtml = "";
+    let subLine = "";
+    let modeSwitcherHtml = "";
+    let extraControlsHtml = "";
+    let isInjuryOnly = false;
+    let baseDiceMod = 0;
+    let traitBadges: string[] = [];
+    let autoPassReason: string | null = null;
+
+    if (item.kind === "dangerous") {
       const ev = item.event;
-      const poolDesc = describeDicePool("action", this.diceMod);
-      const mountaineerHtml = this.hasMountaineer
-        ? `<div class="assist-hint-badge" title="Loadout includes Mountaineer Kit / Ropes and Pitons (+1 DICE pre-applied)">⛏ Mountaineer Kit equipped (+1D)</div>`
+      const rider = ev.hasFire
+        ? " (FIRE)"
+        : ev.hasGas
+        ? " (GAS)"
+        : ev.hasShrapnel
+        ? " (SHRAPNEL)"
         : "";
-
-      const rollHtml = this.lastRoll
-        ? this.renderRollResultHtml(this.lastRoll)
-        : "";
-
-      const failActionHtml =
-        this.lastRoll?.outcome === "FAIL"
-          ? `
-            <button type="button" id="ast-climb-park" class="action-btn danger-btn compact-btn full-width">
-              ↩ Park at Wall Base (z${formatSignedInches(
-                ev.lowerZ
-              )}) &amp; Mark Activated
-            </button>
-          `
-          : "";
-
-      const dismissLabel =
-        this.currentIdx + 1 < this.queue.length
-          ? "Next Prompt →"
-          : this.lastRoll
-          ? "Keep on Roof"
-          : "Auto-Pass (Effect)";
-
-      this.rootEl.innerHTML = `
-        <div class="assist-head draggable-handle">
-          <div class="assist-title-wrap">
-            <span class="drag-grip" aria-hidden="true">⠿</span>
-            <span class="assist-kicker">🧗 Sheer Climb (+${ev.climbHeight.toFixed(
-              1
-            )}")</span>
-            ${stepBadge}
-          </div>
-          <div class="header-drag-actions">
-            <button type="button" class="mini-btn drag-reset-btn" data-drag-reset title="Reset position (or double-click header)">↺</button>
-            <button type="button" id="ast-close" class="mini-btn" title="Dismiss (Esc)">✕</button>
-          </div>
-        </div>
-
-        <div class="assist-unit-line" title="${escapeHtml(unitTitle)}">
-          <strong>${escapeHtml(unitTitle)}</strong>
-          <span class="assist-sub">→ ${escapeHtml(
-            ev.terrainLabel
-          )} (${formatSignedInches(ev.upperZ)})</span>
-        </div>
-
-        ${mountaineerHtml}
-
+      kickerHtml = `<span class="assist-kicker fall-kicker">⚠ Dangerous Terrain${escapeHtml(
+        rider
+      )}</span>`;
+      subLine = `${
+        item.phase === "activation_start" ? "Activating in" : "Entered"
+      } ${ev.terrainLabel} • Risky 2D6`;
+      const mods = evaluateUnitStuntModifiers(
+        state,
+        ruleset,
+        item.unitId,
+        "dangerous_terrain",
+        {
+          blessingSpent: this.blessingSpent,
+          bloodSpentByOpponent: this.bloodSpentByOpponent,
+          manualActionDiceMod: this.manualActionModDelta,
+        }
+      );
+      baseDiceMod = mods.diceMod;
+      traitBadges = mods.badges;
+      if (mods.negatesDangerousTerrain) {
+        autoPassReason = "NEGATE DANGEROUS TERRAIN active — immune!";
+      }
+    } else if (item.kind === "climb") {
+      const ev = item.event;
+      const startZ =
+        ev.startZ ?? (ev.direction === "down" ? ev.upperZ : ev.lowerZ);
+      const endZ =
+        ev.endZ ?? (ev.direction === "down" ? ev.lowerZ : ev.upperZ);
+      const dirWord = ev.direction === "down" ? "Climb Down" : "Sheer Climb";
+      kickerHtml = `<span class="assist-kicker">🧗 ${dirWord} (${
+        ev.direction === "down" ? "−" : "+"
+      }${ev.climbHeight.toFixed(1)}")</span>`;
+      subLine = `${ev.terrainLabel} (${formatSignedInches(
+        startZ
+      )} → ${formatSignedInches(endZ)}) • Risky`;
+      const mods = evaluateUnitStuntModifiers(
+        state,
+        ruleset,
+        item.unitId,
+        "sheer_climb",
+        {
+          blessingSpent: this.blessingSpent,
+          bloodSpentByOpponent: this.bloodSpentByOpponent,
+          manualActionDiceMod: this.manualActionModDelta,
+        }
+      );
+      baseDiceMod = mods.diceMod;
+      traitBadges = mods.badges;
+      if (mods.autoPassClimbAndJump) {
+        autoPassReason = "Levitate / Auto-Climb active — passes automatically!";
+      }
+    } else if (item.kind === "gap_jump") {
+      const ev = item.event;
+      kickerHtml = `<span class="assist-kicker">🏃 Gap Jump (${ev.gapWidthInches.toFixed(
+        2
+      )}")</span>`;
+      subLine = `Takeoff ${formatSignedInches(
+        ev.zTakeoff
+      )} → Far Ledge ${formatSignedInches(ev.zLanding)} • Risky`;
+      const mods = evaluateUnitStuntModifiers(
+        state,
+        ruleset,
+        item.unitId,
+        "gap_jump",
+        {
+          blessingSpent: this.blessingSpent,
+          bloodSpentByOpponent: this.bloodSpentByOpponent,
+          manualActionDiceMod: this.manualActionModDelta,
+        }
+      );
+      baseDiceMod = mods.diceMod;
+      traitBadges = mods.badges;
+      const dTakeoff = ev.takeoffFallLanding.dropInches;
+      const dLand = ev.landingFallLanding.dropInches;
+      extraControlsHtml = `
         <div class="assist-mod-row">
-          <span class="assist-mod-lbl" title="${escapeHtml(
-            poolDesc.summaryText
-          )}">Action 2D6 (${ruleset.dice.successTarget}+)</span>
-          <div class="stepper-inline">
-            <button type="button" id="ast-dice-dec" class="step-btn" ${
-              this.diceMod <= MIN_DICE_MOD ? "disabled" : ""
-            }>−</button>
-            <strong class="dice-mod-readout ${
-              this.diceMod > 0 ? "mod-pos" : this.diceMod < 0 ? "mod-neg" : ""
-            }">${formatSignedInt(this.diceMod)} DICE</strong>
-            <button type="button" id="ast-dice-inc" class="step-btn" ${
-              this.diceMod >= MAX_DICE_MOD ? "disabled" : ""
-            }>+</button>
+          <span class="assist-mod-lbl" title="Rulebook p. 20: On a failed Gap Jump, opponent chooses which side of the gap the model Falls from">Fail Fall Side</span>
+          <div class="segmented-group">
+            <button type="button" class="seg-btn ${
+              this.opponentFallEdge === "takeoff" ? "active" : ""
+            }" data-ast-edge="takeoff">Takeoff (−${dTakeoff.toFixed(1)}")</button>
+            <button type="button" class="seg-btn ${
+              this.opponentFallEdge === "landing" ? "active" : ""
+            }" data-ast-edge="landing">Far Edge (−${dLand.toFixed(1)}")</button>
           </div>
         </div>
+      `;
+    } else if (item.kind === "descent") {
+      const dropInches =
+        item.fallEvent?.dropInches ?? item.perchedFlyDrop?.dropInches ?? 3.0;
+      const fromZ =
+        item.fallEvent?.fromZ ??
+        (item.perchedFlyDrop
+          ? item.perchedFlyDrop.landingZ + item.perchedFlyDrop.dropInches
+          : uState.z);
+      const toZ =
+        item.fallEvent?.toZ ?? item.perchedFlyDrop?.landingZ ?? uState.z;
 
-        ${rollHtml}
-        ${failActionHtml}
+      const modeButtons: string[] = [];
+      if (item.canDivingCharge) {
+        modeButtons.push(
+          `<button type="button" class="seg-btn ${
+            this.descentMode === "diving_charge" ? "active" : ""
+          }" data-ast-descent="diving_charge">🦅 Diving Charge</button>`
+        );
+      }
+      modeButtons.push(
+        `<button type="button" class="seg-btn ${
+          this.descentMode === "jump_down" ? "active" : ""
+        }" data-ast-descent="jump_down">${
+          item.perchedFlyDrop ? "🪽 Normal Fly" : "⬇ Jump Down"
+        }</button>`
+      );
+      if (item.canClimbDown && item.fallEvent) {
+        modeButtons.push(
+          `<button type="button" class="seg-btn ${
+            this.descentMode === "climb_down" ? "active" : ""
+          }" data-ast-descent="climb_down">🧗 Climb Down (${dropInches.toFixed(
+            1
+          )}")</button>`
+        );
+      }
+      if (modeButtons.length > 1) {
+        modeSwitcherHtml = `
+          <div class="segmented-group full-seg">${modeButtons.join("")}</div>
+        `;
+      }
 
+      if (this.descentMode === "diving_charge") {
+        const tgtProf = item.divingTargetId
+          ? this.store.findUnitProfile(item.divingTargetId)
+          : undefined;
+        kickerHtml = `<span class="assist-kicker">🦅 Diving Charge (−${dropInches.toFixed(
+          1
+        )}")</span>`;
+        subLine = `${
+          tgtProf ? `Onto [${tgtProf.code}] • ` : ""
+        }Pass: Skip Fall & +1D Next Melee • Fail: Down + Fall`;
+        const mods = evaluateUnitStuntModifiers(
+          state,
+          ruleset,
+          item.unitId,
+          "diving_charge",
+          {
+            blessingSpent: this.blessingSpent,
+            bloodSpentByOpponent: this.bloodSpentByOpponent,
+            manualActionDiceMod: this.manualActionModDelta,
+          }
+        );
+        baseDiceMod = mods.diceMod;
+        traitBadges = mods.badges;
+      } else if (this.descentMode === "climb_down") {
+        kickerHtml = `<span class="assist-kicker">🧗 Climb Down (−${dropInches.toFixed(
+          1
+        )}")</span>`;
+        subLine = `Costs ${dropInches.toFixed(
+          1
+        )}" Move • Pass: Safe 0-Fall • Fail: Stay on Top Ledge (${formatSignedInches(
+          fromZ
+        )})`;
+        const mods = evaluateUnitStuntModifiers(
+          state,
+          ruleset,
+          item.unitId,
+          "sheer_climb",
+          {
+            blessingSpent: this.blessingSpent,
+            bloodSpentByOpponent: this.bloodSpentByOpponent,
+            manualActionDiceMod: this.manualActionModDelta,
+          }
+        );
+        baseDiceMod = mods.diceMod;
+        traitBadges = mods.badges;
+        if (mods.autoPassClimbAndJump) {
+          autoPassReason = "Levitate / Auto-Climb — descends safely!";
+        }
+      } else {
+        isInjuryOnly = true;
+        kickerHtml = `<span class="assist-kicker fall-kicker">⬇ Jump Down (−${dropInches.toFixed(
+          1
+        )}")</span>`;
+        subLine = `${formatSignedInches(fromZ)} → ${formatSignedInches(
+          toZ
+        )} (0" Move Cost • +${Math.floor(dropInches / 3)}D Fall Injury)`;
+        const mods = evaluateUnitStuntModifiers(
+          state,
+          ruleset,
+          item.unitId,
+          "falling_injury"
+        );
+        const dropBonus = Math.floor(dropInches / 3);
+        baseDiceMod = clampInt(
+          dropBonus + mods.fallInjuryDiceMod + this.manualInjuryModDelta,
+          MIN_DICE_MOD,
+          MAX_DICE_MOD
+        );
+        traitBadges = [`Fall +${dropBonus} InjD`, ...mods.fallInjuryBadges];
+        if (mods.immuneToFallInjury || item.perchedFlyDrop) {
+          autoPassReason = "FLYING — immune to Falling Injury (Rulebook p. 25)!";
+        }
+      }
+    }
+
+    const poolDesc = describeDicePool(
+      isInjuryOnly ? "injury" : "action",
+      baseDiceMod
+    );
+
+    const badgesHtml =
+      traitBadges.length > 0
+        ? `<div class="chip-wrap">${traitBadges
+            .map((b) => `<span class="assist-hint-badge">${escapeHtml(b)}</span>`)
+            .join("")}</div>`
+        : "";
+
+    const markerSpendHtml =
+      !isInjuryOnly && !this.resolvedOutcome && (maxBless > 0 || maxBlood > 0)
+        ? `
+          <div class="assist-mod-row">
+            <span class="assist-mod-lbl">Markers</span>
+            <div class="btn-row">
+              ${
+                maxBless > 0
+                  ? `<button type="button" id="ast-cycle-bless" class="mini-chip ${
+                      this.blessingSpent > 0 ? "active" : ""
+                    }">✦ Bless +${this.blessingSpent}D (${maxBless})</button>`
+                  : ""
+              }
+              ${
+                maxBlood > 0
+                  ? `<button type="button" id="ast-cycle-blood" class="mini-chip ${
+                      this.bloodSpentByOpponent > 0 ? "active" : ""
+                    }">🩸 Opp Blood −${this.bloodSpentByOpponent}D (${maxBlood})</button>`
+                  : ""
+              }
+            </div>
+          </div>
+        `
+        : "";
+
+    const physicalDiceHtml = !this.resolvedOutcome
+      ? `
+        <div class="assist-mod-row" style="flex-wrap:wrap">
+          <button type="button" id="ast-tog-phys" class="mini-btn ${
+            this.showPhysicalDice ? "primary-mini" : ""
+          }">⌨ ${this.showPhysicalDice ? "Hide Physical Dice" : "Physical Dice"}</button>
+          ${
+            this.showPhysicalDice
+              ? `
+                ${
+                  !isInjuryOnly
+                    ? `<input type="text" id="ast-phys-act" class="field-input compact-input" style="flex:1;min-width:96px" placeholder="Action D6s (5,3)" value="${escapeHtml(
+                        this.physicalActionCsv
+                      )}" />`
+                    : ""
+                }
+                <input type="text" id="ast-phys-inj" class="field-input compact-input" style="flex:1;min-width:96px" placeholder="Injury D6s (4,2)" value="${escapeHtml(
+                  this.physicalInjuryCsv
+                )}" />
+              `
+              : ""
+          }
+        </div>
+      `
+      : "";
+
+    const resolvedHtml = this.resolvedOutcome
+      ? `
+        ${this.resolvedOutcome.rollLogEntries
+          .map((r) => this.renderRollEntryHtml(r))
+          .join("")}
+        <div class="assist-hint-badge">${escapeHtml(
+          this.resolvedOutcome.summary
+        )}</div>
+      `
+      : autoPassReason
+      ? `<div class="assist-hint-badge">✓ ${escapeHtml(autoPassReason)}</div>`
+      : "";
+
+    const nextLabel =
+      this.currentIdx + 1 < this.queue.length ? "Next Stunt →" : "Done";
+
+    const actionButtonsHtml = this.resolvedOutcome
+      ? `
         <div class="assist-actions">
-          <button type="button" id="ast-roll-climb" class="action-btn dice-roll-btn compact-btn">
-            🎲 Roll Climb (${poolDesc.poolSize}D6)
+          <button type="button" id="ast-next-btn" class="action-btn primary-btn compact-btn">
+            ${nextLabel}
           </button>
-          <button type="button" id="ast-auto-pass" class="action-btn secondary-btn compact-btn">
-            ${dismissLabel}
+        </div>
+      `
+      : autoPassReason && isInjuryOnly
+      ? `
+        <div class="assist-actions">
+          <button type="button" id="ast-next-btn" class="action-btn primary-btn compact-btn">
+            ✓ No Fall Roll Needed (${nextLabel})
+          </button>
+        </div>
+      `
+      : `
+        <div class="assist-actions">
+          <button type="button" id="ast-execute-stunt" class="action-btn dice-roll-btn compact-btn">
+            🎲 ${
+              autoPassReason
+                ? "Auto-Pass & Apply"
+                : isInjuryOnly
+                ? `Roll Fall Injury (${poolDesc.poolSize}D6)`
+                : `Roll & Resolve (${poolDesc.poolSize}D6)`
+            }
+          </button>
+          <button type="button" id="ast-skip-btn" class="action-btn ghost-btn compact-btn" title="Keep current board state without rolling">
+            Skip
           </button>
         </div>
       `;
 
-      this.bindCommonControls();
-
-      this.rootEl
-        .querySelector<HTMLButtonElement>("#ast-roll-climb")!
-        .addEventListener("click", () => {
-          const entry = rollDicePool({
-            rulesetDice: ruleset.dice,
-            mode: "action",
-            diceMod: this.diceMod,
-            turn: this.store.getState().turn,
-            actorLabel: `[${profile.code}] ${profile.name} (Climb +${ev.climbHeight}")`,
-          });
-          this.store.recordRoll(entry);
-          this.lastRoll = entry;
-          this.render();
-        });
-
-      this.rootEl
-        .querySelector<HTMLButtonElement>("#ast-auto-pass")!
-        .addEventListener("click", () => this.advanceOrDismiss());
-
-      const parkBtn =
-        this.rootEl.querySelector<HTMLButtonElement>("#ast-climb-park");
-      parkBtn?.addEventListener("click", () => {
-        this.store.relocateUnitWithFlags(
-          profile.id,
-          {
-            x: ev.wallBasePoint.x,
-            y: ev.wallBasePoint.y,
-            z: ev.lowerZ,
-          },
-          ["activated"]
-        );
-        this.callbacks.onToast(
-          `Parked [${profile.code}] at wall base (z${formatSignedInches(
-            ev.lowerZ
-          )}) & marked Activated (Ctrl+Z to undo).`,
-          "info"
-        );
-        this.advanceOrDismiss();
-      });
-
-      return;
-    }
-
-    // Fall Drop (3"+) Assist Card
-    const ev = item.event;
-    const poolDesc = describeDicePool("injury", this.diceMod);
-    const armourPillsHtml = getArmourPillValues(ruleset.dice)
-      .map(
-        (arm) =>
-          `<button type="button" class="mini-chip assist-arm-pill ${
-            arm === this.armourMod ? "active" : ""
-          }" data-ast-arm="${arm}">${arm === 0 ? "0" : `${arm}`}</button>`
-      )
-      .join("");
-
-    const rollHtml = this.lastRoll
-      ? this.renderRollResultHtml(this.lastRoll)
-      : "";
-
-    let applyBtnHtml = "";
-    if (this.lastRoll) {
-      if (this.lastRoll.outcome === "MINOR_HIT") {
-        applyBtnHtml = `<button type="button" id="ast-apply-fall" class="action-btn brass-btn compact-btn">Apply Result (+1 Blood)</button>`;
-      } else if (this.lastRoll.outcome === "DOWN") {
-        applyBtnHtml = `<button type="button" id="ast-apply-fall" class="action-btn brass-btn compact-btn">Apply Result (+1 Blood &amp; Down)</button>`;
-      } else if (this.lastRoll.outcome === "OUT_OF_ACTION") {
-        applyBtnHtml = `<button type="button" id="ast-apply-fall" class="action-btn danger-btn compact-btn">Apply Result (Out of Action)</button>`;
-      }
-    }
-
-    const dismissLabel =
-      this.currentIdx + 1 < this.queue.length ? "Next →" : "Dismiss";
-
     this.rootEl.innerHTML = `
-      <div class="assist-head assist-head-fall draggable-handle">
+      <div class="assist-head ${
+        isInjuryOnly ? "assist-head-fall" : ""
+      } draggable-handle">
         <div class="assist-title-wrap">
           <span class="drag-grip" aria-hidden="true">⠿</span>
-          <span class="assist-kicker fall-kicker">⬇ Fall Drop (−${ev.dropInches.toFixed(
-            1
-          )}")</span>
+          ${kickerHtml}
           ${stepBadge}
         </div>
         <div class="header-drag-actions">
-          <button type="button" class="mini-btn drag-reset-btn" data-drag-reset title="Reset position (or double-click header)">↺</button>
+          <button type="button" class="mini-btn drag-reset-btn" data-drag-reset title="Reset position">↺</button>
           <button type="button" id="ast-close" class="mini-btn" title="Dismiss (Esc)">✕</button>
         </div>
       </div>
 
       <div class="assist-unit-line" title="${escapeHtml(unitTitle)}">
         <strong>${escapeHtml(unitTitle)}</strong>
-        <span class="assist-sub">${formatSignedInches(
-          ev.fromZ
-        )} → ${formatSignedInches(ev.toZ)} (+${ev.bonusInjuryDice}D Fall)</span>
+        <span class="assist-sub">${escapeHtml(subLine)}</span>
       </div>
 
-      <div class="assist-mod-row">
-        <span class="assist-mod-lbl">Injury ±DICE</span>
-        <div class="stepper-inline">
-          <button type="button" id="ast-dice-dec" class="step-btn" ${
-            this.diceMod <= MIN_DICE_MOD ? "disabled" : ""
-          }>−</button>
-          <strong class="dice-mod-readout ${
-            this.diceMod > 0 ? "mod-pos" : this.diceMod < 0 ? "mod-neg" : ""
-          }">${formatSignedInt(this.diceMod)} DICE</strong>
-          <button type="button" id="ast-dice-inc" class="step-btn" ${
-            this.diceMod >= MAX_DICE_MOD ? "disabled" : ""
-          }>+</button>
-        </div>
-      </div>
+      ${modeSwitcherHtml}
+      ${badgesHtml}
+      ${extraControlsHtml}
 
-      <div class="assist-mod-row">
-        <span class="assist-mod-lbl">Armour</span>
-        <div class="assist-armour-pills">${armourPillsHtml}</div>
-      </div>
+      ${
+        !this.resolvedOutcome && !autoPassReason
+          ? `
+            <div class="assist-mod-row">
+              <span class="assist-mod-lbl" title="${escapeHtml(
+                poolDesc.summaryText
+              )}">${
+              isInjuryOnly
+                ? "Fall Injury Pool"
+                : `Risky 2D6 (${ruleset.dice.successTarget}+)`
+            }</span>
+              <div class="stepper-inline">
+                <button type="button" id="ast-dice-dec" class="step-btn" ${
+                  baseDiceMod <= MIN_DICE_MOD ? "disabled" : ""
+                }>−</button>
+                <strong class="dice-mod-readout ${
+                  baseDiceMod > 0
+                    ? "mod-pos"
+                    : baseDiceMod < 0
+                    ? "mod-neg"
+                    : ""
+                }">${formatSignedInt(baseDiceMod)} DICE</strong>
+                <button type="button" id="ast-dice-inc" class="step-btn" ${
+                  baseDiceMod >= MAX_DICE_MOD ? "disabled" : ""
+                }>+</button>
+              </div>
+            </div>
+          `
+          : ""
+      }
 
-      <div class="assist-mod-row">
-        <span class="assist-mod-lbl">Flat Mod</span>
-        <div class="stepper-inline">
-          <button type="button" id="ast-flat-dec" class="step-btn" ${
-            this.flatMod <= MIN_FLAT_MOD ? "disabled" : ""
-          }>−</button>
-          <strong class="dice-flat-readout ${
-            this.flatMod > 0 ? "mod-pos" : this.flatMod < 0 ? "mod-neg" : ""
-          }">${formatSignedInt(this.flatMod)}</strong>
-          <button type="button" id="ast-flat-inc" class="step-btn" ${
-            this.flatMod >= MAX_FLAT_MOD ? "disabled" : ""
-          }>+</button>
-        </div>
-      </div>
-
-      ${rollHtml}
-
-      <div class="assist-actions">
-        <button type="button" id="ast-roll-fall" class="action-btn dice-roll-btn compact-btn">
-          🎲 Roll Fall Injury (${poolDesc.poolSize}D6)
-        </button>
-        ${applyBtnHtml}
-        <button type="button" id="ast-dismiss" class="action-btn ghost-btn compact-btn">
-          ${dismissLabel}
-        </button>
-      </div>
+      ${markerSpendHtml}
+      ${physicalDiceHtml}
+      ${resolvedHtml}
+      ${actionButtonsHtml}
     `;
 
-    this.bindCommonControls();
-
-    this.rootEl
-      .querySelectorAll<HTMLButtonElement>("[data-ast-arm]")
-      .forEach((btn) => {
-        btn.addEventListener("click", () => {
-          const val = Number(btn.dataset.astArm ?? "0");
-          this.armourMod = clampArmourMod(val, ruleset.dice);
-          this.render();
-        });
-      });
-
-    this.rootEl
-      .querySelector<HTMLButtonElement>("#ast-flat-dec")
-      ?.addEventListener("click", () => {
-        this.flatMod = clampInt(this.flatMod - 1, MIN_FLAT_MOD, MAX_FLAT_MOD);
-        this.render();
-      });
-
-    this.rootEl
-      .querySelector<HTMLButtonElement>("#ast-flat-inc")
-      ?.addEventListener("click", () => {
-        this.flatMod = clampInt(this.flatMod + 1, MIN_FLAT_MOD, MAX_FLAT_MOD);
-        this.render();
-      });
-
-    this.rootEl
-      .querySelector<HTMLButtonElement>("#ast-roll-fall")!
-      .addEventListener("click", () => {
-        const entry = rollDicePool({
-          rulesetDice: ruleset.dice,
-          mode: "injury",
-          diceMod: this.diceMod,
-          armourMod: this.armourMod,
-          flatMod: this.flatMod,
-          turn: this.store.getState().turn,
-          actorLabel: `[${profile.code}] ${profile.name} (Fall -${ev.dropInches}")`,
-        });
-        this.store.recordRoll(entry);
-        this.lastRoll = entry;
-        this.render();
-      });
-
-    this.rootEl
-      .querySelector<HTMLButtonElement>("#ast-apply-fall")
-      ?.addEventListener("click", () => {
-        if (!this.lastRoll) return;
-        if (this.lastRoll.outcome === "MINOR_HIT") {
-          this.store.applyUnitOutcomePatch(profile.id, {
-            markerDeltas: { blood: 1 },
-          });
-          this.callbacks.onToast(
-            `Applied Fall Minor Hit (+1 Blood) to [${profile.code}] (Ctrl+Z to undo).`,
-            "info"
-          );
-        } else if (this.lastRoll.outcome === "DOWN") {
-          this.store.applyUnitOutcomePatch(profile.id, {
-            markerDeltas: { blood: 1 },
-            addFlags: ["down"],
-          });
-          this.callbacks.onToast(
-            `Applied Fall Down (+1 Blood & Down) to [${profile.code}] (Ctrl+Z to undo).`,
-            "info"
-          );
-        } else if (this.lastRoll.outcome === "OUT_OF_ACTION") {
-          this.store.applyUnitOutcomePatch(profile.id, {
-            addFlags: ["ooa"],
-          });
-          this.callbacks.onToast(
-            `Applied Fall Out of Action to [${profile.code}] (Ctrl+Z to undo).`,
-            "error"
-          );
-        }
-        this.advanceOrDismiss();
-      });
-
-    this.rootEl
-      .querySelector<HTMLButtonElement>("#ast-dismiss")!
-      .addEventListener("click", () => this.advanceOrDismiss());
+    this.dragCtrl.clampIntoBounds();
+    this.bindRenderedControls(item, isInjuryOnly);
   }
 
-  private bindCommonControls(): void {
-    this.dragCtrl.clampIntoBounds();
+  private bindRenderedControls(
+    item: AssistPromptItem,
+    isInjuryOnly: boolean
+  ): void {
     this.rootEl
       .querySelector<HTMLButtonElement>("#ast-close")
       ?.addEventListener("click", () => this.dismiss());
 
     this.rootEl
+      .querySelector<HTMLButtonElement>("#ast-skip-btn")
+      ?.addEventListener("click", () => this.advanceOrDismiss(false));
+
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#ast-next-btn")
+      ?.addEventListener("click", () => {
+        const stopQueue = Boolean(
+          this.resolvedOutcome && this.didOutcomeStopMovement(this.resolvedOutcome)
+        );
+        this.advanceOrDismiss(stopQueue);
+      });
+
+    this.rootEl
+      .querySelectorAll<HTMLButtonElement>("[data-ast-descent]")
+      .forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const mode = btn.dataset.astDescent as DescentSubMode;
+          if (mode) {
+            this.descentMode = mode;
+            this.manualActionModDelta = 0;
+            this.manualInjuryModDelta = 0;
+            this.render();
+          }
+        });
+      });
+
+    this.rootEl
+      .querySelectorAll<HTMLButtonElement>("[data-ast-edge]")
+      .forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const edge = btn.dataset.astEdge as "takeoff" | "landing";
+          if (edge === "takeoff" || edge === "landing") {
+            this.opponentFallEdge = edge;
+            this.render();
+          }
+        });
+      });
+
+    this.rootEl
       .querySelector<HTMLButtonElement>("#ast-dice-dec")
       ?.addEventListener("click", () => {
-        this.diceMod = clampInt(this.diceMod - 1, MIN_DICE_MOD, MAX_DICE_MOD);
+        if (isInjuryOnly) this.manualInjuryModDelta -= 1;
+        else this.manualActionModDelta -= 1;
         this.render();
       });
 
     this.rootEl
       .querySelector<HTMLButtonElement>("#ast-dice-inc")
       ?.addEventListener("click", () => {
-        this.diceMod = clampInt(this.diceMod + 1, MIN_DICE_MOD, MAX_DICE_MOD);
+        if (isInjuryOnly) this.manualInjuryModDelta += 1;
+        else this.manualActionModDelta += 1;
         this.render();
       });
+
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#ast-cycle-bless")
+      ?.addEventListener("click", () => {
+        const max =
+          this.store.getState().units[item.unitId]?.markers.blessing ?? 0;
+        this.blessingSpent =
+          this.blessingSpent + 1 > max ? 0 : this.blessingSpent + 1;
+        this.render();
+      });
+
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#ast-cycle-blood")
+      ?.addEventListener("click", () => {
+        const max =
+          this.store.getState().units[item.unitId]?.markers.blood ?? 0;
+        this.bloodSpentByOpponent =
+          this.bloodSpentByOpponent + 1 > max
+            ? 0
+            : this.bloodSpentByOpponent + 1;
+        this.render();
+      });
+
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#ast-tog-phys")
+      ?.addEventListener("click", () => {
+        this.showPhysicalDice = !this.showPhysicalDice;
+        this.render();
+      });
+
+    this.rootEl
+      .querySelector<HTMLInputElement>("#ast-phys-act")
+      ?.addEventListener("input", (e) => {
+        this.physicalActionCsv = (e.target as HTMLInputElement).value;
+      });
+
+    this.rootEl
+      .querySelector<HTMLInputElement>("#ast-phys-inj")
+      ?.addEventListener("input", (e) => {
+        this.physicalInjuryCsv = (e.target as HTMLInputElement).value;
+      });
+
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#ast-execute-stunt")
+      ?.addEventListener("click", () => this.handleExecuteStunt(item));
+  }
+
+  private handleExecuteStunt(item: AssistPromptItem): void {
+    const state = this.store.getState();
+    const ruleset = this.store.getRuleset();
+    const manualActionDice = this.showPhysicalDice
+      ? parseManualDiceCsv(this.physicalActionCsv)
+      : undefined;
+    const manualInjuryDice = this.showPhysicalDice
+      ? parseManualDiceCsv(this.physicalInjuryCsv)
+      : undefined;
+
+    const rollOpts = {
+      blessingSpent: this.blessingSpent,
+      bloodSpentByOpponent: this.bloodSpentByOpponent,
+      manualActionDiceMod: this.manualActionModDelta,
+      manualInjuryDiceMod: this.manualInjuryModDelta,
+      manualActionDice,
+      manualInjuryDice,
+    };
+
+    if (item.kind === "dangerous") {
+      const outcome = executeV1DangerousTerrain(
+        state,
+        ruleset,
+        item.unitId,
+        item.event,
+        item.phase,
+        rollOpts
+      );
+      if (outcome) {
+        this.commitStuntOutcome(
+          outcome,
+          item.phase === "activation_start"
+            ? "start_dangerous_terrain"
+            : undefined
+        );
+      }
+      return;
+    }
+
+    if (item.kind === "climb") {
+      const outcome = executeV1SheerClimb(
+        state,
+        ruleset,
+        item.unitId,
+        item.event,
+        rollOpts
+      );
+      if (outcome) {
+        this.commitStuntOutcome(outcome);
+      }
+      return;
+    }
+
+    if (item.kind === "gap_jump") {
+      const outcome = executeV1GapJump(
+        state,
+        ruleset,
+        item.unitId,
+        item.event,
+        {
+          ...rollOpts,
+          failedFallSide: this.opponentFallEdge,
+        }
+      );
+      if (outcome) {
+        this.commitStuntOutcome(outcome);
+      }
+      return;
+    }
+
+    if (item.kind === "descent") {
+      const uNow = state.units[item.unitId];
+      if (!uNow) return;
+      const dropInches =
+        item.fallEvent?.dropInches ?? item.perchedFlyDrop?.dropInches ?? 3.0;
+      const landingPos =
+        item.fallEvent?.fallLandingPos ??
+        item.perchedFlyDrop?.landingPos ?? {
+          x: uNow.x,
+          y: uNow.y,
+        };
+      const landingZ =
+        item.fallEvent?.fallLandingZ ??
+        item.perchedFlyDrop?.landingZ ??
+        uNow.z;
+
+      if (this.descentMode === "diving_charge") {
+        const outcome = executeV1DivingCharge(
+          state,
+          ruleset,
+          item.unitId,
+          {
+            dropInches,
+            landingPos,
+            landingZ,
+            spentInchesAtLanding: item.fallEvent?.spentInchesAtDrop,
+          },
+          rollOpts
+        );
+        if (outcome) {
+          this.commitStuntOutcome(outcome);
+        }
+        return;
+      }
+
+      if (this.descentMode === "climb_down" && item.fallEvent) {
+        const fe = item.fallEvent;
+        const synthClimbDown: ClimbEvent = {
+          terrainId: null,
+          terrainLabel: fe.fromTerrainLabel ?? "Sheer Ledge Descent",
+          direction: "down",
+          lowerZ: fe.toZ,
+          upperZ: fe.fromZ,
+          startZ: fe.fromZ,
+          endZ: fe.toZ,
+          climbHeight: fe.dropInches,
+          wallBasePoint: landingPos,
+          startSidePoint: fe.topLedgePos ?? landingPos,
+          endSidePoint: landingPos,
+          spentInchesBeforeClimb: fe.spentInchesAtDrop ?? 0,
+          edgeKind: "sheer",
+          requiresRiskyRoll: true,
+        };
+        const outcome = executeV1SheerClimb(
+          state,
+          ruleset,
+          item.unitId,
+          synthClimbDown,
+          rollOpts
+        );
+        if (outcome) {
+          // Charge +|deltaZ| climb-down movement cost if passed during an active activation!
+          if (
+            outcome.passed &&
+            state.activeActivation?.unitId === item.unitId
+          ) {
+            const curUsed =
+              item.dragMode === "dash"
+                ? state.activeActivation.dashUsedInches
+                : state.activeActivation.moveUsedInches;
+            outcome.clampedMoveSpentInches = Number(
+              (curUsed - item.usedAtDragStart + fe.dropInches).toFixed(2)
+            );
+          }
+          this.commitStuntOutcome(outcome);
+        }
+        return;
+      }
+
+      // Standard Jump Down Falling Injury
+      const outcome = executeV1FallingInjury(
+        state,
+        ruleset,
+        item.unitId,
+        {
+          dropInches,
+          fallLandingPos: landingPos,
+          fallLandingZ: landingZ,
+          spentInchesAtDrop: item.fallEvent?.spentInchesAtDrop,
+        },
+        rollOpts
+      );
+      if (outcome) {
+        this.commitStuntOutcome(outcome);
+      }
+    }
   }
 }

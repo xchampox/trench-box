@@ -24,16 +24,21 @@ import {
 } from "../../engine/diceOdds";
 import {
   computeLoS25D,
+  detectLedgeDropOffProximity,
   evaluateTargetCover25D,
+  getEffectiveSilhouetteHeight,
   isUnitNonBlocking,
   measureBaseEdgeGap2D,
   measureBaseEdgeGap3D,
+  roundCoord,
   type TargetCoverEvaluation25D,
+  type UnitFootprint3D,
 } from "../../engine/geometry";
 import type {
   CombatActionMode,
   CombatLogEntry,
   CombatLogTargetSummary,
+  LedgeDropProximity,
   MatchState,
   RollLogEntry,
   RulesetConstants,
@@ -62,6 +67,11 @@ import {
   resolveMergedFactionArmouryEntries,
   resolveUnitEffectiveFactionId,
 } from "./loadoutRules";
+import {
+  evaluateUnitStuntModifiers,
+  executeV1FallingInjury,
+  executeV1LedgeKnockdown,
+} from "./stuntRules";
 
 /* ============================================================================
  * Keyword Parsing & Unit Lookup Helpers
@@ -161,7 +171,7 @@ export function parseWeaponKeywords(
       continue;
     }
 
-    const mActDice = kw.match(/^([+-]?\d+)\s+DICE$/);
+    const mActDice = kw.match(/^([+-]?\d+)\s+DICE(?:\s+AND)?$/);
     if (mActDice) {
       actionDiceMod += Number.parseInt(mActDice[1], 10);
       continue;
@@ -298,6 +308,7 @@ export interface UnitCombatActionOption {
   isAntiTankHammer?: boolean;
   isIronMaidenFlail?: boolean;
   isNaamahriteScourge?: boolean;
+  isLanceOfAsmoday?: boolean;
   isSilencedPistol?: boolean;
   isSubmachineGun?: boolean;
   isBurningInferno?: boolean;
@@ -615,6 +626,7 @@ export function extractUnitCombatActions(
         isSniperRifle: lowId === "eq_sniperrifle",
         isSilencedPistol: lowId === "eq_silencedpistol",
         isSubmachineGun: lowId === "eq_submachinegun",
+        isLanceOfAsmoday: lowId === "eq_lanceofasmoday",
         enabled,
         disabledReason,
       });
@@ -1407,6 +1419,8 @@ export interface CombatPreviewContext {
   bloodMagicAvailable: boolean;
   mortalSufferingAvailable: boolean;
   mortalSufferingRecipients: { unitId: string; code: string; name: string }[];
+  divingChargeBonusActive: boolean;
+  targetLedgeDrop: LedgeDropProximity | null;
   blastPreview: ResolvedBlastOutcome | null;
   targetDefense: TargetDefenseProfile | null;
   odds: CombinedAttackOddsResult | null;
@@ -1927,6 +1941,11 @@ export function buildCombatPreviewContext(input: {
 
   // Action Dice Modifier Breakdown
   const actionModifiers: CombatModifierTerm[] = [];
+  const divingChargeBonusActive = Boolean(
+    action.isMeleeAttack &&
+      state.activeActivation?.unitId === attackerId &&
+      state.activeActivation.divingChargeBonusPending
+  );
 
   if (action.rollKind === "2d6") {
     const baseStat = action.isRangedAttack
@@ -2002,6 +2021,9 @@ export function buildCombatPreviewContext(input: {
 
     // Melee Modifiers (ONLY when `isMeleeAttack`, so PISTOL in Fight/Free Strike is exempt per Fix #6!)
     if (action.isMeleeAttack) {
+      if (divingChargeBonusActive) {
+        actionModifiers.push({ label: "Diving Charge", value: 1 });
+      }
       if (cover.hasCover) {
         actionModifiers.push({ label: "Defended Obstacle", value: -1 });
       }
@@ -2215,11 +2237,15 @@ export function buildCombatPreviewContext(input: {
     effectiveRollKind === "2d6" &&
     (action.parsed.hasRisky || sideShaken || taediumIsOn);
 
+  const isAttackAction =
+    action.isRangedAttack ||
+    (action.isMeleeAttack && action.actionMode !== "torture");
   const critThreshold = getSideCritThreshold(
     state,
     ruleset,
     attackerProfile.side,
-    attackerProfile
+    attackerProfile,
+    isAttackAction
   );
   const proudStandardActive = critThreshold < ruleset.dice.critTarget;
 
@@ -2478,6 +2504,46 @@ export function buildCombatPreviewContext(input: {
     });
   }
 
+  const targetLedgeDrop: LedgeDropProximity | null =
+    targetUnit && !targetUnit.state.flags.includes("down")
+      ? detectLedgeDropOffProximity({
+          unitPos: {
+            x: targetUnit.state.x,
+            y: targetUnit.state.y,
+            z: targetUnit.state.z,
+            rot: targetUnit.state.rot,
+          },
+          base: targetUnit.profile.base,
+          effHeight: getEffectiveSilhouetteHeight(
+            targetUnit.profile,
+            targetUnit.state,
+            ruleset.statusFlags
+          ),
+          terrain: state.terrain,
+          movementRules: ruleset.movement,
+          blockers: allUnits
+            .filter(
+              (u) =>
+                u.profile.id !== targetUnit.profile.id &&
+                !isUnitNonBlocking(u.state, ruleset.statusFlags)
+            )
+            .map((u) => ({
+              id: u.profile.id,
+              side: u.profile.side,
+              center: { x: u.state.x, y: u.state.y },
+              rot: u.state.rot,
+              base: u.profile.base,
+              z: u.state.z,
+              effHeight: getEffectiveSilhouetteHeight(
+                u.profile,
+                u.state,
+                ruleset.statusFlags
+              ),
+            })),
+          board: state.board,
+        })
+      : null;
+
   return {
     attackerProfile,
     attackerState,
@@ -2500,6 +2566,8 @@ export function buildCombatPreviewContext(input: {
     bloodMagicAvailable,
     mortalSufferingAvailable,
     mortalSufferingRecipients,
+    divingChargeBonusActive,
+    targetLedgeDrop,
     blastPreview,
     targetDefense,
     odds,
@@ -2522,6 +2590,20 @@ export interface PerTargetInjuryDecision {
   naamahriteOpponentIgnoreArmour?: boolean;
   tormentorPullInches?: number;
   manualInjuryDice?: readonly number[] | null;
+  manualLedgeSaveDice?: readonly number[] | null;
+  manualLedgeFallInjuryDice?: readonly number[] | null;
+  manualPullFallInjuryDice?: readonly number[] | null;
+}
+
+export interface PendingManualLedgeCheck {
+  unitId: string;
+  code: string;
+  name: string;
+  ledge: LedgeDropProximity;
+  saveDiceMod: number;
+  saveBadges: string[];
+  immuneToFallInjury: boolean;
+  fallInjuryDiceMod: number;
 }
 
 export interface ExecuteCombatSubAttackInput {
@@ -2542,6 +2624,8 @@ export interface ExecuteCombatSubAttackInput {
   manualActionDice?: readonly number[] | null;
   subAttackIndex?: number;
   subAttackTotal?: number;
+  /** When true (Manual Physical Dice UI), pauses before committing if a standing <=1.0" ledge target was knocked Down without manualLedgeSaveDice filled yet. */
+  pauseBeforeUnfilledManualLedgeChecks?: boolean;
   rng?: () => number;
 }
 
@@ -2579,6 +2663,8 @@ export interface ExecutedCombatSubAttackPlan {
   setsCharmOfAcediaPending: boolean;
   consumesCharmOfAcedia: boolean;
   consumesTaediumRisky: boolean;
+  consumesDivingChargeBonus?: boolean;
+  pendingManualLedgeChecks?: PendingManualLedgeCheck[];
   subAttackIndex: number;
   subAttackTotal: number;
   nextSubAttackRecommended: boolean;
@@ -3167,6 +3253,184 @@ export function executeCombatSubAttack(
 
   const targetInjuries: ExecutedCombatSubAttackPlan["targetInjuries"] = [];
   const logTargets: CombatLogTargetSummary[] = [];
+  const pendingManualLedgeChecks: PendingManualLedgeCheck[] = [];
+
+  const buildActiveBlockersExcluding = (
+    excludeUnitId: string
+  ): UnitFootprint3D[] =>
+    allUnits
+      .filter(
+        (u) =>
+          u.profile.id !== excludeUnitId &&
+          !isUnitNonBlocking(u.state, ruleset.statusFlags)
+      )
+      .map((u) => ({
+        id: u.profile.id,
+        side: u.profile.side,
+        center: { x: u.state.x, y: u.state.y },
+        rot: u.state.rot,
+        base: u.profile.base,
+        z: u.state.z,
+        effHeight: getEffectiveSilhouetteHeight(
+          u.profile,
+          u.state,
+          ruleset.statusFlags
+        ),
+      }));
+
+  const maybeResolvePostDownLedgeKnockdown = (opts: {
+    targetProfile: UnitProfile;
+    targetState: UnitState;
+    wasStandingBefore: boolean;
+    tDelta: UnitCombatStateDelta;
+    tDecision?: PerTargetInjuryDecision;
+    notesOut: string[];
+  }): CombatLogTargetSummary["ledgeCheck"] | undefined => {
+    const {
+      targetProfile,
+      targetState,
+      wasStandingBefore,
+      tDelta,
+      tDecision,
+      notesOut,
+    } = opts;
+    if (!wasStandingBefore) return undefined;
+    if (tDelta.addFlags.includes("ooa") || !tDelta.addFlags.includes("down")) {
+      return undefined;
+    }
+
+    const checkPos = tDelta.movedTo ?? {
+      x: targetState.x,
+      y: targetState.y,
+      z: targetState.z,
+    };
+    const ledge = detectLedgeDropOffProximity({
+      unitPos: {
+        x: checkPos.x,
+        y: checkPos.y,
+        z: checkPos.z,
+        rot: targetState.rot,
+      },
+      base: targetProfile.base,
+      effHeight: getEffectiveSilhouetteHeight(
+        targetProfile,
+        targetState,
+        ruleset.statusFlags
+      ),
+      terrain: state.terrain,
+      movementRules: ruleset.movement,
+      blockers: buildActiveBlockersExcluding(targetProfile.id),
+      board: state.board,
+    });
+
+    if (!ledge || !ledge.withinThreshold) return undefined;
+
+    if (
+      input.pauseBeforeUnfilledManualLedgeChecks &&
+      (!tDecision?.manualLedgeSaveDice ||
+        tDecision.manualLedgeSaveDice.length === 0)
+    ) {
+      const stuntMods = evaluateUnitStuntModifiers(
+        state,
+        ruleset,
+        targetProfile.id,
+        "ledge_knockdown",
+        { overrideIsDown: false }
+      );
+      pendingManualLedgeChecks.push({
+        unitId: targetProfile.id,
+        code: targetProfile.code,
+        name: targetProfile.name,
+        ledge,
+        saveDiceMod: stuntMods.diceMod,
+        saveBadges: stuntMods.badges,
+        immuneToFallInjury: stuntMods.immuneToFallInjury,
+        fallInjuryDiceMod:
+          ledge.bonusInjuryDice + stuntMods.fallInjuryDiceMod,
+      });
+      return undefined;
+    }
+
+    const ledgeRes = executeV1LedgeKnockdown(
+      state,
+      ruleset,
+      targetProfile.id,
+      ledge,
+      {
+        applyTriggeringDownDirectly: false,
+        currentBloodOverride: Math.max(
+          0,
+          (targetState.markers.blood ?? 0) + (tDelta.markerDeltas.blood ?? 0)
+        ),
+        currentBlessingOverride: Math.max(
+          0,
+          (targetState.markers.blessing ?? 0) +
+            (tDelta.markerDeltas.blessing ?? 0)
+        ),
+        currentSinOverride: Math.max(
+          0,
+          (targetState.markers.sin ?? 0) + (tDelta.markerDeltas.sin ?? 0)
+        ),
+        manualActionDice: tDecision?.manualLedgeSaveDice,
+        manualInjuryDice: tDecision?.manualLedgeFallInjuryDice,
+        rng,
+      }
+    );
+    if (!ledgeRes || !ledgeRes.actionRoll) return undefined;
+
+    for (const [mKey, mVal] of Object.entries(ledgeRes.markerDeltas)) {
+      addMarkerDelta(tDelta, mKey, mVal);
+    }
+    if ((ledgeRes.extraAlreadyDownBloodFromTrigger ?? 0) > 0) {
+      addMarkerDelta(
+        tDelta,
+        "blood",
+        ledgeRes.extraAlreadyDownBloodFromTrigger!
+      );
+    }
+    for (const f of ledgeRes.addFlags) {
+      if (f && !tDelta.addFlags.includes(f)) {
+        tDelta.addFlags.push(f);
+      }
+    }
+    if (ledgeRes.addFlags.includes("ooa")) {
+      tDelta.addFlags = tDelta.addFlags.filter((f) => f !== "down");
+    }
+    if (ledgeRes.relocateTo) {
+      tDelta.movedTo = {
+        x: ledgeRes.relocateTo.x,
+        y: ledgeRes.relocateTo.y,
+        z: ledgeRes.relocateTo.z,
+      };
+      if (!tDelta.removeFlags.includes("dug_in")) {
+        tDelta.removeFlags.push("dug_in");
+      }
+    }
+    rollLogEntries.push(...ledgeRes.rollLogEntries);
+    notesOut.push(...ledgeRes.notes);
+
+    return {
+      rolledDice: ledgeRes.actionRoll.allDice,
+      total: ledgeRes.actionRoll.keptSum,
+      passed: ledgeRes.passed,
+      ...(ledgeRes.passed
+        ? {}
+        : {
+            dropInches: ledge.dropInches,
+            fallInjuryDice:
+              ledgeRes.injuryResult && ledgeRes.injuryResult.allDice.length > 0
+                ? ledgeRes.injuryResult.allDice
+                : undefined,
+            fallInjuryTotal:
+              ledgeRes.injuryResult && ledgeRes.injuryResult.allDice.length > 0
+                ? ledgeRes.injuryResult.total
+                : undefined,
+            fallOutcomeLabel:
+              ledgeRes.injuryResult?.outcomeLabel ?? "No Fall Injury Roll",
+            relocatedTo: ledgeRes.relocateTo ?? undefined,
+          }),
+    };
+  };
 
   for (const slot of hitSlots) {
     const tDecision = input.perTargetDecisions?.[slot.profile.id] ?? {
@@ -3407,13 +3671,14 @@ export function executeCombatSubAttack(
       );
     }
 
-    // Tormentor Chain `Dragged Forwards` <= 12" straight-line pull on <= 40mm base
+    // Tormentor Chain `Dragged Forwards` <= 12" straight-line pull on <= 40mm base (+ Falling check if pulled off >= 3.0" ledge, Fix #6)
     let pulledTo: {
       x: number;
       y: number;
       z: number;
       movedInches: number;
     } | null = null;
+    let forcedPullFallSummary: CombatLogTargetSummary["forcedPullFall"];
     const pullReq = tDecision.tormentorPullInches ?? 0;
     if (
       action.isTormentorChain &&
@@ -3444,8 +3709,103 @@ export function executeCombatSubAttack(
         injury.notes.push(
           `Dragged Forwards: pulled ${pulledTo.movedInches.toFixed(1)}" toward attacker`
         );
+
+        const pullDropInches = roundCoord(
+          Math.max(0, slot.state.z - pulledTo.z)
+        );
+        if (pullDropInches >= ruleset.movement.fallMinDropInches - 1e-6) {
+          const pullFall = executeV1FallingInjury(
+            state,
+            ruleset,
+            slot.profile.id,
+            {
+              dropInches: pullDropInches,
+              fallLandingPos: { x: pulledTo.x, y: pulledTo.y },
+              fallLandingZ: pulledTo.z,
+            },
+            {
+              manualInjuryDice: tDecision.manualPullFallInjuryDice,
+              rng,
+            }
+          );
+          if (pullFall) {
+            for (const [mk, mv] of Object.entries(pullFall.markerDeltas)) {
+              addMarkerDelta(tDelta, mk, mv);
+            }
+            for (const f of pullFall.addFlags) {
+              if (f && !tDelta.addFlags.includes(f)) {
+                tDelta.addFlags.push(f);
+              }
+            }
+            rollLogEntries.push(...pullFall.rollLogEntries);
+            injury.notes.push(...pullFall.notes);
+            forcedPullFallSummary = {
+              dropInches: pullDropInches,
+              fallInjuryDice:
+                pullFall.injuryResult && pullFall.injuryResult.allDice.length > 0
+                  ? pullFall.injuryResult.allDice
+                  : undefined,
+              fallInjuryTotal:
+                pullFall.injuryResult && pullFall.injuryResult.allDice.length > 0
+                  ? pullFall.injuryResult.total
+                  : undefined,
+              fallOutcomeLabel:
+                pullFall.injuryResult?.outcomeLabel ?? "No Fall Injury Roll",
+              immuneToFallInjury: pullFall.skippedRoll,
+            };
+          }
+        }
       }
     }
+
+    // Lance of Asmoday Ranged Critical `New Sensations`: primary target is also Taken Down if still standing after Injury Roll (Fix #6)
+    const wasStandingBefore = !slot.state.flags.includes("down");
+    if (
+      action.isLanceOfAsmoday &&
+      action.isRangedAttack &&
+      actionRoll.isCrit &&
+      slot.profile.id === effectiveTargetUnit?.profile.id &&
+      !tDelta.addFlags.includes("ooa") &&
+      !tDelta.addFlags.includes("down") &&
+      wasStandingBefore
+    ) {
+      addMarkerDelta(tDelta, "blood", 1);
+      tDelta.addFlags.push("down");
+      if (!tDelta.removeFlags.includes("dug_in")) {
+        tDelta.removeFlags.push("dug_in");
+      }
+      injury.notes.push(
+        "New Sensations (Lance of Asmoday Crit): target is Taken Down (+1 Blood & Down)"
+      );
+    }
+
+    // Rulebook p. 23 & Fix #6: Post-Injury Ledge Knockdown Check (runs AFTER Oracle Beast Cloak / Standfast / Torture / New Sensations!)
+    const ledgeCheckSummary = maybeResolvePostDownLedgeKnockdown({
+      targetProfile: slot.profile,
+      targetState: slot.state,
+      wasStandingBefore,
+      tDelta,
+      tDecision,
+      notesOut: injury.notes,
+    });
+
+    const netBloodPlacedOnTarget = Math.max(
+      0,
+      (tDelta.markerDeltas.blood ?? 0) + injury.bloodSpentFromTarget
+    );
+    const finalTargetOutcome = tDelta.addFlags.includes("ooa")
+      ? "OUT_OF_ACTION"
+      : tDelta.addFlags.includes("down") &&
+        injury.finalOutcome !== "DOWN" &&
+        injury.finalOutcome !== "TAKEN_DOWN"
+      ? "TAKEN_DOWN"
+      : injury.finalOutcome;
+    const finalTargetOutcomeLabel =
+      finalTargetOutcome === "OUT_OF_ACTION"
+        ? "Out of Action"
+        : finalTargetOutcome === "TAKEN_DOWN"
+        ? "Taken Down"
+        : injury.outcomeLabel;
 
     targetInjuries.push({
       targetProfile: slot.profile,
@@ -3465,15 +3825,121 @@ export function executeCombatSubAttack(
       injuryDice: injury.allDice.length > 0 ? injury.allDice : undefined,
       injuryFlatMod: injury.netFlatMod,
       injuryTotal: injury.allDice.length > 0 ? injury.total : undefined,
-      outcome: injury.finalOutcome,
-      outcomeLabel: injury.outcomeLabel,
-      bloodPlaced: injury.finalBloodPlacedOnTarget,
+      outcome: finalTargetOutcome,
+      outcomeLabel: finalTargetOutcomeLabel,
+      bloodPlaced: netBloodPlacedOnTarget,
       bloodSpent: injury.bloodSpentFromTarget || undefined,
       blessingSpent: injury.blessingSpentFromTarget || undefined,
       sinGainedByAttacker: injury.mortalSufferingSinGained || undefined,
       sinStrippedByOpponent: injury.perversionSinStripped || undefined,
+      ...(ledgeCheckSummary ? { ledgeCheck: ledgeCheckSummary } : {}),
+      ...(forcedPullFallSummary
+        ? { forcedPullFall: forcedPullFallSummary }
+        : {}),
       notes: [...injury.notes],
     });
+  }
+
+  // Lance of Asmoday Ranged Critical `New Sensations`: all OTHER enemy models within 2.0" (3D) of primary target are Taken Down (Fix #6)
+  if (
+    action.isLanceOfAsmoday &&
+    action.isRangedAttack &&
+    actionRoll.isCrit &&
+    effectiveTargetUnit
+  ) {
+    const primaryCenterState = effectiveTargetUnit.state;
+    const primaryProf = effectiveTargetUnit.profile;
+    const alreadyHitIds = new Set(hitSlots.map((s) => s.profile.id));
+
+    for (const cand of allUnits) {
+      if (cand.profile.side === attackerProfile.side) continue;
+      if (alreadyHitIds.has(cand.profile.id)) continue;
+      if (isUnitNonBlocking(cand.state, ruleset.statusFlags)) continue;
+
+      const g2 = measureBaseEdgeGap2D(
+        {
+          center: { x: primaryCenterState.x, y: primaryCenterState.y },
+          rot: primaryCenterState.rot,
+          base: primaryProf.base,
+        },
+        {
+          center: { x: cand.state.x, y: cand.state.y },
+          rot: cand.state.rot,
+          base: cand.profile.base,
+        }
+      ).gap2D;
+      const g3 = measureBaseEdgeGap3D(g2, primaryCenterState.z, cand.state.z);
+      if (g3 > 2.0 + 1e-4) continue;
+
+      const secDecision = input.perTargetDecisions?.[cand.profile.id];
+      const secWasStanding = !cand.state.flags.includes("down");
+      const secInjury = resolveTargetInjury({
+        rulesetDice: ruleset.dice,
+        targetCurrentBlood: cand.state.markers.blood ?? 0,
+        targetCurrentBlessing: cand.state.markers.blessing ?? 0,
+        targetIsAlreadyDown: !secWasStanding,
+        targetIsActiveInActivation:
+          state.activeActivation?.unitId === cand.profile.id,
+        useBloodbath: false,
+        extraBloodDiceSpent: 0,
+        targetBlessingSpent: 0,
+        baseInjuryDiceMod: 0,
+        netFlatMod: 0,
+        forceTakenDownNoRoll: true,
+        perversionSinStripped: secDecision?.perversionSinStripped ?? 0,
+        targetCurrentSin: cand.state.markers.sin ?? 0,
+        rng,
+      });
+
+      const secDelta = getOrCreateDelta(deltaMap, cand.profile.id);
+      if (secInjury.finalBloodPlacedOnTarget > 0) {
+        addMarkerDelta(secDelta, "blood", secInjury.finalBloodPlacedOnTarget);
+      }
+      if (secInjury.perversionSinStripped > 0) {
+        addMarkerDelta(secDelta, "sin", -secInjury.perversionSinStripped);
+      }
+      if (secInjury.appliesDownFlag) {
+        secDelta.addFlags.push("down");
+        secDelta.removeFlags.push("dug_in");
+      }
+
+      const secNotes = [
+        `New Sensations (≤2" of [${primaryProf.code}]): Taken Down`,
+        ...secInjury.notes,
+      ];
+      const secLedgeCheck = maybeResolvePostDownLedgeKnockdown({
+        targetProfile: cand.profile,
+        targetState: cand.state,
+        wasStandingBefore: secWasStanding,
+        tDelta: secDelta,
+        tDecision: secDecision,
+        notesOut: secNotes,
+      });
+
+      const secOutcome = secDelta.addFlags.includes("ooa")
+        ? "OUT_OF_ACTION"
+        : "TAKEN_DOWN";
+      targetInjuries.push({
+        targetProfile: cand.profile,
+        isFriendlySplash: false,
+        isMeleeChainSplash: false,
+        injury: secInjury,
+        pulledTo: null,
+      });
+      logTargets.push({
+        unitId: cand.profile.id,
+        code: cand.profile.code,
+        name: cand.profile.name,
+        injuryPoolDesc: "New Sensations (Lance of Asmoday Crit)",
+        outcome: secOutcome,
+        outcomeLabel:
+          secOutcome === "OUT_OF_ACTION" ? "Out of Action" : "Taken Down",
+        bloodPlaced: Math.max(0, secDelta.markerDeltas.blood ?? 0),
+        sinStrippedByOpponent: secInjury.perversionSinStripped || undefined,
+        ...(secLedgeCheck ? { ledgeCheck: secLedgeCheck } : {}),
+        notes: secNotes,
+      });
+    }
   }
 
   // 6. Determine Activation-End Triggers (Fix #10: RELOAD triggers ONLY after all X sub-attacks complete!)
@@ -3562,6 +4028,10 @@ export function executeCombatSubAttack(
     setsCharmOfAcediaPending: false,
     consumesCharmOfAcedia: consumesCharm,
     consumesTaediumRisky: consumesTaedium,
+    consumesDivingChargeBonus: preview.divingChargeBonusActive,
+    ...(pendingManualLedgeChecks.length > 0
+      ? { pendingManualLedgeChecks }
+      : {}),
     subAttackIndex: subIdx,
     subAttackTotal: subTotal,
     nextSubAttackRecommended,

@@ -21,6 +21,7 @@ import type {
 } from "../../engine/types";
 import rawCatalogJson from "./catalog.json";
 import rawConstants from "./constants.json";
+import { TERRAIN_PREFABS_V1_1 } from "./terrainPrefabs";
 
 function parseBaseShape(raw: {
   kind: string;
@@ -429,6 +430,9 @@ export const v1_0Ruleset: RulesetConstants = {
       : {}),
     tags: [...t.tags],
   })),
+  terrainPrefabs: TERRAIN_PREFABS_V1_1.map((prefab) =>
+    structuredClone(prefab)
+  ),
   dice: {
     successTarget: rawConstants.dice.successTarget,
     critTarget: rawConstants.dice.critTarget,
@@ -463,6 +467,45 @@ export const v1_0Ruleset: RulesetConstants = {
     slowDashMoveInches: rawConstants.movement.slowDashMoveInches ?? 3.0,
     slopeTags: [...rawConstants.movement.slopeTags],
     trenchTag: rawConstants.movement.trenchTag,
+    trenchWallTags: Array.isArray(
+      (rawConstants.movement as Record<string, unknown>).trenchWallTags
+    )
+      ? [
+          ...((rawConstants.movement as { trenchWallTags: string[] })
+            .trenchWallTags),
+        ]
+      : [rawConstants.movement.trenchTag, "trench_wall"],
+    climbingDeviceTags: Array.isArray(
+      (rawConstants.movement as Record<string, unknown>).climbingDeviceTags
+    )
+      ? [
+          ...((rawConstants.movement as { climbingDeviceTags: string[] })
+            .climbingDeviceTags),
+        ]
+      : ["ladder", "stairs", "ramp", "climb_device"],
+    raisedGroundTag:
+      ((rawConstants.movement as Record<string, unknown>).raisedGroundTag as
+        | string
+        | undefined) ?? "raised_ground",
+    steepRaisedGroundMinInches:
+      ((rawConstants.movement as Record<string, unknown>)
+        .steepRaisedGroundMinInches as number | undefined) ?? 3.0,
+    gapJumpMinDepthInches:
+      ((rawConstants.movement as Record<string, unknown>)
+        .gapJumpMinDepthInches as number | undefined) ?? 1.0,
+    gapJumpMaxMoveRatio:
+      ((rawConstants.movement as Record<string, unknown>)
+        .gapJumpMaxMoveRatio as number | undefined) ?? 0.5,
+    divingChargeMinDropInches:
+      ((rawConstants.movement as Record<string, unknown>)
+        .divingChargeMinDropInches as number | undefined) ?? 3.0,
+    ledgeFallProximityInches:
+      ((rawConstants.movement as Record<string, unknown>)
+        .ledgeFallProximityInches as number | undefined) ?? 1.0,
+    dangerousTag:
+      ((rawConstants.movement as Record<string, unknown>).dangerousTag as
+        | string
+        | undefined) ?? "dangerous",
   },
   morale: {
     casualtyThresholdRatio:
@@ -1496,3 +1539,5 @@ export function extractInitialKeywordMarkers(
 export * from "./activationRules";
 export * from "./loadoutRules";
 export * from "./combatRules";
+export * from "./terrainPrefabs";
+export * from "./stuntRules";

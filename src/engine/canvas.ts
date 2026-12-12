@@ -1,6 +1,7 @@
 import {
   computeLoS25D,
   computeMeleeEngagements,
+  computeTerrainPiecesCentroid,
   computeUnitCoverHugContacts,
   distance2D,
   distanceToPolygonEdges,
@@ -9,8 +10,10 @@ import {
   type EvaluatedMovePath3D,
   formatBaseLabel,
   getBaseRadiiInches,
+  getCompoundGroupPieces,
   getEffectiveSilhouetteHeight,
   isUnitNonBlocking,
+  isUnitUnderOverhangingDeck,
   measureBaseEdgeGap2D,
   measureBaseEdgeGap3D,
   pointInBase,
@@ -23,9 +26,11 @@ import type {
   ActiveDragAllowanceMode,
   BaseShape,
   ClimbEvent,
+  DangerousTerrainEvent,
   DeploymentZone,
   EntitySelection,
   FallEvent,
+  GapJumpEvent,
   Point2D,
   ScenarioMarker,
   Side,
@@ -44,7 +49,18 @@ export interface ViewportTelemetry {
 export interface CompletedUnitDragEvent {
   unitId: string;
   climbEvents: ClimbEvent[];
+  openClimbEvents: ClimbEvent[];
   fallEvents: FallEvent[];
+  gapJumpEvents: GapJumpEvent[];
+  dangerousTerrainEvents: DangerousTerrainEvent[];
+  perchedFlyDrop?: {
+    dropInches: number;
+    landingPos: Point2D;
+    landingZ: number;
+  } | null;
+  dragModeAtStart: ActiveDragAllowanceMode;
+  usedAtDragStart: number;
+  effectiveMoveCharacteristicAtStart: number;
   shiftBypass: boolean;
   autoSnapZ: boolean;
 }
@@ -118,6 +134,7 @@ type DragState =
       dragModeAtStart: ActiveDragAllowanceMode;
       usedAtDragStart: number;
       remainingAtDragStart: number;
+      effectiveMoveCharacteristicAtStart: number;
       modeLabelAtStart: string;
       ignoreDifficultTerrainAtStart: boolean;
       ignoreClimbAndFallAtStart: boolean;
@@ -125,6 +142,8 @@ type DragState =
       enforceEnemyEngagementBufferAtStart: boolean;
       exemptEnemyTargetIdsAtStart?: readonly string[];
       requireEndDisengagedAtStart: boolean;
+      preferredTargetZ: number | null;
+      cycleStackedUnitOnClickId: string | null;
       waypoints: Point2D[];
       desiredPos: Point2D;
       moved: boolean;
@@ -173,6 +192,8 @@ interface ActiveUnitDragVisuals {
   eval3D: EvaluatedMovePath3D;
   maxMove: number;
   modeLabel: string;
+  dragModeAtStart: ActiveDragAllowanceMode;
+  exemptEnemyTargetIds?: readonly string[];
   suppressFreeStrikes: boolean;
   requireEndDisengaged: boolean;
   isActivelyClamped: boolean;
@@ -218,6 +239,7 @@ export class BattlefieldCanvas {
   private isSpacePressed = false;
   private isShiftPressed = false;
   private isSyncingUnitDrag = false;
+  private xrayCycledElevatedUnitId: string | null = null;
   private lastWaypointTimestamp = 0;
   private rafPending = false;
   private resizeObserver: ResizeObserver;
@@ -476,6 +498,12 @@ export class BattlefieldCanvas {
     window.addEventListener("pointermove", (e) => this.onPointerMove(e));
     window.addEventListener("pointerup", (e) => this.onPointerUp(e));
     window.addEventListener("pointercancel", (e) => this.onPointerUp(e));
+    this.canvas.addEventListener("lostpointercapture", () => {
+      if (this.dragState) this.finishActiveDrag();
+    });
+    window.addEventListener("blur", () => {
+      if (this.dragState) this.finishActiveDrag();
+    });
     this.canvas.addEventListener("mousedown", (e) => this.onMouseDown(e));
     window.addEventListener("mouseup", (e) => this.onMouseUp(e));
     this.canvas.addEventListener("pointerleave", () => {
@@ -540,6 +568,26 @@ export class BattlefieldCanvas {
     this.dragState.moved = true;
     this.syncDraggedUnitPosition();
     this.requestRender();
+  }
+
+  /**
+   * Cycles the desired target elevation (`[Alt]` mid-drag floor switcher) whenever
+   * the active drag destination hovers 2+ valid stacked walkable floors (e.g. `0"`
+   * under a bridge vs `+3"` on top, or `+3"` vs `+6"` under the Sniper Tower overhang).
+   */
+  cycleActiveDragTargetFloor(): number | null {
+    if (this.dragState?.kind !== "unit") return null;
+    const eval3D = this.computeActiveDragEvaluation();
+    if (!eval3D || eval3D.availableTargetFloors.length < 2) return null;
+    const floors = eval3D.availableTargetFloors;
+    const curZ = eval3D.landingZ;
+    let curIdx = floors.findIndex((f) => Math.abs(f - curZ) <= 0.2);
+    if (curIdx < 0) curIdx = 0;
+    const nextZ = floors[(curIdx + 1) % floors.length];
+    this.dragState.preferredTargetZ = nextZ;
+    this.syncDraggedUnitPosition();
+    this.requestRender();
+    return nextZ;
   }
 
   private computeActiveDragEvaluation(): EvaluatedMovePath3D | null {
@@ -630,6 +678,9 @@ export class BattlefieldCanvas {
       base: profile.base,
       effHeight,
       maxMove,
+      effectiveMoveCharacteristic:
+        this.dragState.effectiveMoveCharacteristicAtStart,
+      preferredTargetZ: this.dragState.preferredTargetZ,
       fly: profile.fly,
       ignoreDifficultTerrain: this.dragState.ignoreDifficultTerrainAtStart,
       ignoreClimbAndFall: this.dragState.ignoreClimbAndFallAtStart,
@@ -829,6 +880,7 @@ export class BattlefieldCanvas {
     }
 
     // 2. Hit-test entities in priority order: Unit -> Marker -> Terrain -> DZ border
+    const prevSelection = this.store.getSelection();
     const hit = this.hitTestEntity(world, sx, sy);
     if (!hit) {
       this.store.selectEntity(null);
@@ -837,14 +889,34 @@ export class BattlefieldCanvas {
       return;
     }
 
+    let cycleStackedUnitOnClickId: string | null = null;
+    if (hit.kind === "unit") {
+      const stackedUnits = this.getUnitsAtWorldPoint(world);
+      if (stackedUnits.length >= 2 && prevSelection?.kind === "unit") {
+        const curIdx = stackedUnits.findIndex(
+          (uProf) => uProf.id === prevSelection.id
+        );
+        if (curIdx >= 0) {
+          cycleStackedUnitOnClickId =
+            stackedUnits[(curIdx + 1) % stackedUnits.length].id;
+        }
+      }
+    }
+
+    if (hit.kind === "unit" && !this.canDragUnit(hit.id)) {
+      const targetSelectId = cycleStackedUnitOnClickId ?? hit.id;
+      this.store.selectEntity(
+        { kind: "unit", id: targetSelectId },
+        { forceFocus: true }
+      );
+      this.updateCursorStyle();
+      this.requestRender();
+      return;
+    }
+
     this.store.selectEntity(hit, { forceFocus: true });
 
     if (hit.kind === "unit") {
-      if (!this.canDragUnit(hit.id)) {
-        this.updateCursorStyle();
-        this.requestRender();
-        return;
-      }
       const u = this.store.getState().units[hit.id];
       const profile = this.store.findUnitProfile(hit.id);
       if (u && profile) {
@@ -918,7 +990,12 @@ export class BattlefieldCanvas {
             : 0;
         const remainingAtDragStart = dragAllowAtStart
           ? dragAllowAtStart.maxMoveInches
+          : u.flags.includes("down")
+          ? roundCoord(profile.move * 0.5)
           : profile.move;
+        const effectiveMoveCharacteristicAtStart =
+          dragAllowAtStart?.effectiveMoveCharacteristicInches ??
+          remainingAtDragStart;
 
         this.dragState = {
           kind: "unit",
@@ -938,6 +1015,7 @@ export class BattlefieldCanvas {
           dragModeAtStart,
           usedAtDragStart,
           remainingAtDragStart,
+          effectiveMoveCharacteristicAtStart,
           modeLabelAtStart: dragAllowAtStart
             ? dragAllowAtStart.modeLabel
             : "Move",
@@ -957,6 +1035,8 @@ export class BattlefieldCanvas {
           requireEndDisengagedAtStart: Boolean(
             dragAllowAtStart?.requireEndDisengaged
           ),
+          preferredTargetZ: null,
+          cycleStackedUnitOnClickId,
           waypoints: [],
           desiredPos: { x: u.x, y: u.y },
           moved: false,
@@ -1030,6 +1110,17 @@ export class BattlefieldCanvas {
     this.emitTelemetry();
 
     if (this.dragState) {
+      if (e.pointerType === "mouse") {
+        const buttonStillHeld =
+          this.dragState.kind === "pan"
+            ? e.buttons !== 0
+            : (e.buttons & 1) !== 0;
+        if (!buttonStillHeld) {
+          this.finishActiveDrag();
+          return;
+        }
+      }
+
       if (this.dragState.kind === "pan") {
         this.offsetX =
           this.dragState.startOffsetX + (sx - this.dragState.startScreenX);
@@ -1045,8 +1136,16 @@ export class BattlefieldCanvas {
         const nextX = world.x + this.dragState.grabOffsetWorld.x;
         const nextY = world.y + this.dragState.grabOffsetWorld.y;
         this.dragState.desiredPos = { x: nextX, y: nextY };
-        this.dragState.moved = true;
-        this.syncDraggedUnitPosition();
+        if (
+          !this.dragState.moved &&
+          distance2D(this.dragState.startUnitPos, { x: nextX, y: nextY }) >=
+            0.02
+        ) {
+          this.dragState.moved = true;
+        }
+        if (this.dragState.moved) {
+          this.syncDraggedUnitPosition();
+        }
         this.requestRender();
         return;
       }
@@ -1171,6 +1270,16 @@ export class BattlefieldCanvas {
 
       if (!activeDrag.moved || !eval3D) {
         this.store.cancelGesture();
+        if (!activeDrag.moved && activeDrag.cycleStackedUnitOnClickId) {
+          const nextId = activeDrag.cycleStackedUnitOnClickId;
+          const nextZ = this.store.getState().units[nextId]?.z ?? 0;
+          this.xrayCycledElevatedUnitId =
+            this.store.isXRayActive() && nextZ > 0.5 + 1e-4 ? nextId : null;
+          this.store.selectEntity(
+            { kind: "unit", id: nextId },
+            { forceFocus: true }
+          );
+        }
       } else {
         const nextX = roundCoord(eval3D.landingPos.x);
         const nextY = roundCoord(eval3D.landingPos.y);
@@ -1208,14 +1317,43 @@ export class BattlefieldCanvas {
             this.store.commitGesture();
           }
 
+          let perchedFlyDrop: CompletedUnitDragEvent["perchedFlyDrop"] = null;
+          const draggedProfile = this.store.findUnitProfile(activeDrag.unitId);
+          const minDiveDrop =
+            this.store.getRuleset().movement.divingChargeMinDropInches ?? 3.0;
+          if (
+            draggedProfile?.fly &&
+            eval3D.fallEvents.length === 0 &&
+            activeDrag.startZ - nextZ >= minDiveDrop - 1e-4 &&
+            (activeDrag.dragModeAtStart === "charge" ||
+              this.store.getState().activeActivation?.movementSlot === "charge")
+          ) {
+            perchedFlyDrop = {
+              dropInches: roundCoord(activeDrag.startZ - nextZ),
+              landingPos: { x: nextX, y: nextY },
+              landingZ: nextZ,
+            };
+          }
+
           if (
             eval3D.climbEvents.length > 0 ||
-            eval3D.fallEvents.length > 0
+            eval3D.fallEvents.length > 0 ||
+            eval3D.gapJumpEvents.length > 0 ||
+            eval3D.dangerousTerrainEvents.length > 0 ||
+            Boolean(perchedFlyDrop)
           ) {
             completedUnitDrag = {
               unitId: activeDrag.unitId,
               climbEvents: eval3D.climbEvents,
+              openClimbEvents: eval3D.openClimbEvents,
               fallEvents: eval3D.fallEvents,
+              gapJumpEvents: eval3D.gapJumpEvents,
+              dangerousTerrainEvents: eval3D.dangerousTerrainEvents,
+              perchedFlyDrop,
+              dragModeAtStart: activeDrag.dragModeAtStart,
+              usedAtDragStart: activeDrag.usedAtDragStart,
+              effectiveMoveCharacteristicAtStart:
+                activeDrag.effectiveMoveCharacteristicAtStart,
               shiftBypass: this.isShiftPressed,
               autoSnapZ: this.store.getAutoSnapZ(),
             };
@@ -1258,6 +1396,9 @@ export class BattlefieldCanvas {
         .getState()
         .terrain.find((t) => t.id === sel.id);
       if (!piece || piece.locked) return null;
+      if (piece.compoundId && !this.store.getTerrainSinglePartEditMode()) {
+        return null;
+      }
       for (let i = 0; i < piece.points.length; i++) {
         const sp = this.worldToScreen(piece.points[i].x, piece.points[i].y);
         if (Math.hypot(sx - sp.x, sy - sp.y) <= VERTEX_HIT_RADIUS_PX) {
@@ -1279,19 +1420,18 @@ export class BattlefieldCanvas {
     return null;
   }
 
-  private hitTestEntity(
-    world: Point2D,
-    sx: number,
-    sy: number
-  ): EntitySelection {
+  private getUnitsAtWorldPoint(world: Point2D): UnitProfile[] {
     const state = this.store.getState();
-
-    // 1. Units (reverse draw order so top-most unit wins)
+    const xrayActive = this.store.isXRayActive();
+    if (!xrayActive) {
+      this.xrayCycledElevatedUnitId = null;
+    }
     const allUnits = [
       ...state.rosters.south.profiles,
       ...state.rosters.north.profiles,
     ];
-    for (let i = allUnits.length - 1; i >= 0; i--) {
+    const hits: Array<{ profile: UnitProfile; z: number; order: number }> = [];
+    for (let i = 0; i < allUnits.length; i++) {
       const profile = allUnits[i];
       const uState = state.units[profile.id];
       if (!uState) continue;
@@ -1303,8 +1443,42 @@ export class BattlefieldCanvas {
           profile.base
         )
       ) {
-        return { kind: "unit", id: profile.id };
+        hits.push({ profile, z: uState.z, order: i });
       }
+    }
+    return sortStackedUnitHitsForPicking(hits, xrayActive);
+  }
+
+  private hitTestEntity(
+    world: Point2D,
+    sx: number,
+    sy: number
+  ): EntitySelection {
+    const state = this.store.getState();
+    const xrayActive = this.store.isXRayActive();
+
+    // 1. Units (topmost Z wins normally; in X-Ray mode lower Z <= 0.5" units win first, while still allowing intentional click-cycling)
+    const unitHits = this.getUnitsAtWorldPoint(world);
+    if (unitHits.length > 0) {
+      if (unitHits.length >= 2) {
+        const curSel = this.store.getSelection();
+        if (curSel?.kind === "unit") {
+          const matchedSel = unitHits.find((u) => u.id === curSel.id);
+          if (matchedSel) {
+            const firstHitZ = state.units[unitHits[0].id]?.z ?? 0;
+            const curSelZ = state.units[matchedSel.id]?.z ?? 0;
+            const preferLowerGroundInXRay =
+              xrayActive &&
+              firstHitZ <= 0.5 + 1e-4 &&
+              curSelZ > 0.5 + 1e-4 &&
+              this.xrayCycledElevatedUnitId !== matchedSel.id;
+            if (!preferLowerGroundInXRay) {
+              return { kind: "unit", id: matchedSel.id };
+            }
+          }
+        }
+      }
+      return { kind: "unit", id: unitHits[0].id };
     }
 
     // 2. Scenario Markers (skip ground hit-test if actively carried on a unit base)
@@ -1512,11 +1686,23 @@ export class BattlefieldCanvas {
         : `<span class="tt-pill">UNLOCKED</span>`;
       const tagsText =
         piece.tags.length > 0 ? piece.tags.join(", ") : "none";
+      const compoundRow = piece.compoundId
+        ? `<div class="tt-row">Compound: <strong>${escapeHtml(
+            piece.compoundLabel ?? piece.compoundId
+          )}</strong> (${
+            getCompoundGroupPieces(piece.id, state.terrain).length
+          } parts • ${
+            this.store.getTerrainSinglePartEditMode()
+              ? "Single-Part Mode"
+              : "Unified Group"
+          })</div>`
+        : "";
       html = `
         <div class="tt-head">
           <strong>${escapeHtml(piece.label)}</strong>
           ${lockBadge}
         </div>
+        ${compoundRow}
         <div class="tt-row">Floor Z: <strong>${formatSignedInches(piece.floorZ)}</strong> • Blocking Z: <strong>${formatSignedInches(piece.blockingZ)}</strong></div>
         <div class="tt-row tt-muted">Tags: ${escapeHtml(tagsText)}</div>
       `;
@@ -1626,22 +1812,85 @@ export class BattlefieldCanvas {
       this.drawDeploymentZone(ctx, dz, isSelected, isHovered);
     }
 
-    // 4. Terrain Polygons
+    // 4. Terrain Polygons (+ Compound Unified Group Badges & X-Ray Elevation Overlay)
+    const xray = this.store.isXRayActive();
+    const singlePartMode = this.store.getTerrainSinglePartEditMode();
+    const selectedTerrainPiece =
+      selection?.kind === "terrain"
+        ? state.terrain.find((t) => t.id === selection.id)
+        : undefined;
+    const hoveredTerrainPiece =
+      this.hovered?.kind === "terrain"
+        ? state.terrain.find((t) => t.id === this.hovered?.id)
+        : undefined;
+    const selectedCompoundId =
+      !singlePartMode && selectedTerrainPiece?.compoundId
+        ? selectedTerrainPiece.compoundId
+        : null;
+    const hoveredCompoundId =
+      !singlePartMode && hoveredTerrainPiece?.compoundId
+        ? hoveredTerrainPiece.compoundId
+        : null;
+
+    const floorPillIds = selectRepresentativeFloorPillIds(state.terrain);
+
     for (const piece of state.terrain) {
       const isSelected =
-        selection?.kind === "terrain" && selection.id === piece.id;
+        (selection?.kind === "terrain" && selection.id === piece.id) ||
+        Boolean(selectedCompoundId && piece.compoundId === selectedCompoundId);
       const isHovered =
-        this.hovered?.kind === "terrain" && this.hovered.id === piece.id;
-      this.drawTerrainPiece(ctx, piece, isSelected, isHovered);
+        (this.hovered?.kind === "terrain" && this.hovered.id === piece.id) ||
+        Boolean(hoveredCompoundId && piece.compoundId === hoveredCompoundId);
+      this.drawTerrainPiece(
+        ctx,
+        piece,
+        isSelected,
+        isHovered,
+        xray,
+        singlePartMode,
+        state.terrain
+      );
+    }
+
+    if (!xray && !singlePartMode) {
+      this.drawNormalTerrainMicroBadges(
+        ctx,
+        state.terrain,
+        floorPillIds,
+        selection?.kind === "terrain" ? selection.id : null,
+        this.hovered?.kind === "terrain" ? this.hovered.id : null,
+        selectedCompoundId,
+        hoveredCompoundId
+      );
+    }
+
+    if (!singlePartMode) {
+      this.drawCompoundTerrainGroupBadges(
+        ctx,
+        state.terrain,
+        selectedCompoundId,
+        hoveredCompoundId,
+        xray
+      );
+    }
+
+    if (xray) {
+      this.drawXRayElevationOverlay(ctx, state.terrain, floorPillIds);
     }
 
     // 5. Dynamic Base-Edge Aura Rings (beneath tokens for clean readability)
     this.drawDynamicAuras(ctx);
 
-    // 5.5. Prepare Active Unit Drag 3D Evaluation (so Melee Rings & Drag Underlay share exact data)
+    // 5.5. Prepare Active Unit Drag 3D Evaluation (only while actively previewing a non-zero drag)
     let activeDragVisuals: ActiveUnitDragVisuals | null = null;
 
-    if (this.dragState?.kind === "unit") {
+    if (
+      this.dragState?.kind === "unit" &&
+      this.dragState.moved &&
+      (this.dragState.waypoints.length > 0 ||
+        distance2D(this.dragState.startUnitPos, this.dragState.desiredPos) >=
+          0.02)
+    ) {
       const profile = this.store.findUnitProfile(this.dragState.unitId);
       const uState = state.units[this.dragState.unitId];
       const eval3D = this.computeActiveDragEvaluation();
@@ -1670,6 +1919,8 @@ export class BattlefieldCanvas {
           eval3D,
           maxMove: this.dragState.remainingAtDragStart,
           modeLabel: this.dragState.modeLabelAtStart,
+          dragModeAtStart: this.dragState.dragModeAtStart,
+          exemptEnemyTargetIds: this.dragState.exemptEnemyTargetIdsAtStart,
           suppressFreeStrikes: this.dragState.suppressFreeStrikesAtStart,
           requireEndDisengaged: this.dragState.requireEndDisengagedAtStart,
           isActivelyClamped: eval3D.isClamped,
@@ -1701,20 +1952,77 @@ export class BattlefieldCanvas {
       this.drawUnitDragUnderlay(ctx, activeDragVisuals);
     }
 
-    // 8. Unit Tokens
+    // 8. Unit Tokens (sorted ascending by Z normally; in X-Ray mode blurred elevated units draw beneath razor-sharp ground/focused units)
     const allUnits = [
       ...state.rosters.south.profiles,
       ...state.rosters.north.profiles,
     ];
-    for (const profile of allUnits) {
-      const uState = state.units[profile.id];
-      if (!uState) continue;
+    const combatTargetingNow = this.store.getCombatTargeting();
+    const isUnitOutOfFocus = (unitId: string, uState: UnitState): boolean => {
+      const isDragged = Boolean(
+        this.dragState?.kind === "unit" && this.dragState.unitId === unitId
+      );
+      const isHoveredNow = Boolean(
+        this.hovered?.kind === "unit" && this.hovered.id === unitId
+      );
+      const isCombatTargetNow = Boolean(
+        combatTargetingNow &&
+          (isHoveredNow || combatTargetingNow.lockedTargetUnitId === unitId)
+      );
+      if (xray) {
+        return computeXRayElevatedUnitVisualStyle({
+          xrayActive: true,
+          unitZ: uState.z,
+          isActivelyDragged: isDragged,
+          isHoveredCombatTarget: isCombatTargetNow,
+          isHoveredUnit: isHoveredNow,
+        }).blurred;
+      }
+      return computeUnderDeckUnitVisualStyle({
+        xrayActive: false,
+        isUnderOverhangingDeck: Boolean(
+          !uState.flags.includes("ooa") &&
+            isUnitUnderOverhangingDeck(
+              { x: uState.x, y: uState.y },
+              uState.z,
+              state.terrain
+            )
+        ),
+        isActivelyDragged: isDragged,
+        isHoveredOrTargeted: isHoveredNow || isCombatTargetNow,
+      }).blurred;
+    };
+
+    const sortedUnits = allUnits
+      .map((profile, idx) => ({
+        profile,
+        uState: state.units[profile.id],
+        idx,
+      }))
+      .filter(
+        (entry): entry is { profile: UnitProfile; uState: UnitState; idx: number } =>
+          Boolean(entry.uState)
+      )
+      .sort((a, b) => {
+        const aBlur = isUnitOutOfFocus(a.profile.id, a.uState);
+        const bBlur = isUnitOutOfFocus(b.profile.id, b.uState);
+        if (aBlur !== bBlur) return aBlur ? -1 : 1;
+        if (Math.abs(a.uState.z - b.uState.z) > 0.05) {
+          return a.uState.z - b.uState.z;
+        }
+        return a.idx - b.idx;
+      });
+
+    for (const { profile, uState } of sortedUnits) {
       const isSelected =
         selection?.kind === "unit" && selection.id === profile.id;
       const isHovered =
         this.hovered?.kind === "unit" && this.hovered.id === profile.id;
       this.drawUnitToken(ctx, profile, uState, isSelected, isHovered);
     }
+
+    // 8.1. Under-Deck X-Ray Ghost Rings & Stacked Underpass Callouts (always visible even when Tab X-Ray is OFF)
+    this.drawUnderDeckUnitCues(ctx, sortedUnits, selection, activeDragVisuals);
 
     // 8.25. High-Visibility ⚔ Melee Engagement Tethers (above tokens so 0.00" contact badges stay crisp)
     this.drawMeleeEngagementTethers(ctx, activeDragVisuals);
@@ -1743,7 +2051,11 @@ export class BattlefieldCanvas {
     // 10. Polygon Vertex Handles for Selected Editable Polygon
     if (selection?.kind === "terrain") {
       const piece = state.terrain.find((t) => t.id === selection.id);
-      if (piece && !piece.locked) {
+      if (
+        piece &&
+        !piece.locked &&
+        (!piece.compoundId || this.store.getTerrainSinglePartEditMode())
+      ) {
         this.drawPolygonVertexHandles(ctx, piece.points, "terrain", piece.id);
       }
     } else if (selection?.kind === "dz") {
@@ -1751,6 +2063,11 @@ export class BattlefieldCanvas {
       if (dz) {
         this.drawPolygonVertexHandles(ctx, dz.points, "dz", dz.id);
       }
+    }
+
+    // 11. Tactical X-Ray HUD Indicator Banner
+    if (xray) {
+      this.drawXRayHudBanner(ctx);
     }
 
     ctx.restore();
@@ -1963,68 +2280,1336 @@ export class BattlefieldCanvas {
     ctx: CanvasRenderingContext2D,
     piece: TerrainPiece,
     isSelected: boolean,
-    isHovered: boolean
+    isHovered: boolean,
+    xray = false,
+    singlePartMode = false,
+    allTerrain: readonly TerrainPiece[] = []
   ): void {
     if (piece.points.length < 3) return;
 
     const palette = getTerrainVisualStyle(piece);
-    ctx.save();
-    ctx.beginPath();
-    piece.points.forEach((pt, idx) => {
-      const sp = this.worldToScreen(pt.x, pt.y);
-      if (idx === 0) ctx.moveTo(sp.x, sp.y);
-      else ctx.lineTo(sp.x, sp.y);
-    });
-    ctx.closePath();
+    const aperture = classifyMultiFloorAperturePiece(piece, allTerrain);
+    const isGroundWindowUpperLintel =
+      aperture?.kind === "win_ground" && aperture.isSecondaryHiddenPart;
+    const isSolidSheerWall =
+      (piece.partRole === "wall" || piece.tags.includes("wall")) &&
+      piece.partRole !== "doorway" &&
+      aperture?.kind !== "door_ground" &&
+      !isGroundWindowUpperLintel;
+    const isTallWallOrRoof =
+      piece.blockingZ > 1.5 + 1e-4 &&
+      (piece.partRole === "wall" ||
+        piece.partRole === "doorway" ||
+        piece.tags.includes("wall") ||
+        (piece.tags.includes("impassable") &&
+          piece.blockingZ > piece.floorZ + 0.5) ||
+        (piece.tags.includes("impassable") && piece.floorZ >= 2.0));
 
-    ctx.fillStyle = palette.fill;
+    const siblingBreaches =
+      piece.compoundId && !aperture
+        ? allTerrain.filter(
+            (other) =>
+              other.id !== piece.id &&
+              other.compoundId === piece.compoundId &&
+              (other.partRole === "breach" ||
+                other.tags.includes("aperture_breach_both"))
+          )
+        : [];
+
+    const traceScreenPolygon = (): void => {
+      ctx.beginPath();
+      piece.points.forEach((pt, idx) => {
+        const sp = this.worldToScreen(pt.x, pt.y);
+        if (idx === 0) ctx.moveTo(sp.x, sp.y);
+        else ctx.lineTo(sp.x, sp.y);
+      });
+      ctx.closePath();
+    };
+
+    ctx.save();
+    traceScreenPolygon();
+
+    if (aperture?.kind === "breach_both") {
+      // Full-height un-linteled breach (`BREACH 0"&+3"`): open threshold (no solid outer box stroke!), broken jambs + chevron track
+      ctx.fillStyle = xray
+        ? "rgba(34, 211, 238, 0.14)"
+        : "rgba(34, 211, 238, 0.08)";
+      ctx.fill();
+      if (isSelected || isHovered) {
+        ctx.setLineDash([4, 3]);
+        ctx.lineWidth = isSelected ? 2.2 : 1.6;
+        ctx.strokeStyle = isSelected ? "#f0c75e" : "#67e8f9";
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      this.drawTerrainSubPartDetail(ctx, piece, aperture);
+      ctx.restore();
+      return;
+    }
+
+    if (xray && isTallWallOrRoof) {
+      // Tactical X-Ray: fade tall walls, upper lintels & solid roofs to ghostly wireframe
+      ctx.fillStyle =
+        aperture?.kind === "door_ground"
+          ? "rgba(16, 46, 40, 0.14)"
+          : "rgba(30, 41, 59, 0.16)";
+      ctx.fill();
+      ctx.setLineDash([5, 4]);
+      ctx.lineWidth = isSelected ? 2.2 : 1.35;
+      ctx.strokeStyle = isSelected
+        ? "rgba(240, 199, 94, 0.72)"
+        : aperture?.kind === "door_ground"
+        ? "rgba(52, 211, 153, 0.45)"
+        : "rgba(125, 211, 252, 0.38)";
+      ctx.stroke();
+      ctx.setLineDash([]);
+      if (aperture?.kind === "door_ground") {
+        // Keep ground-level DOOR @0" archway ticks crisp in X-Ray (pill rendered by X-Ray non-overlapping badge pass)
+        this.drawTerrainSubPartDetail(ctx, piece, aperture);
+      }
+      ctx.restore();
+      return;
+    }
+
+    if (xray && aperture?.isUpperOnly) {
+      // Fade upper-floor-only `@+3"` / `@+6"` windows in Tab X-Ray so `@0"` & `0"&+3"` openings stand out
+      ctx.globalAlpha *= 0.28;
+    }
+
+    ctx.fillStyle =
+      aperture?.kind === "door_ground"
+        ? "rgba(40, 50, 60, 0.88)"
+        : isGroundWindowUpperLintel
+        ? "rgba(40, 50, 60, 0.32)"
+        : aperture?.kind === "win_both"
+        ? "rgba(92, 118, 110, 0.48)"
+        : palette.fill;
     ctx.fill();
 
-    if (palette.dashed) {
-      ctx.setLineDash([6, 4]);
+    if (isGroundWindowUpperLintel) {
+      // Semi-transparent upper wall lintel above a ground-only `WIN @0"` sill so the +1" amber ground sill shines through clearly
+      ctx.lineWidth = isSelected ? 2.2 : 1.25;
+      ctx.strokeStyle = isSelected
+        ? "#f0c75e"
+        : "rgba(226, 232, 240, 0.45)";
+      ctx.stroke();
+    } else if (isSolidSheerWall) {
+      // Double white/grey architectural wall border matching the Visual Terrain Legend
+      if (this.pxPerInch >= 11) {
+        ctx.save();
+        traceScreenPolygon();
+        ctx.clip();
+        ctx.lineWidth = 6.2;
+        ctx.strokeStyle = "rgba(148, 163, 184, 0.86)";
+        ctx.stroke();
+        ctx.lineWidth = 3.8;
+        ctx.strokeStyle = "rgba(15, 19, 26, 0.96)";
+        ctx.stroke();
+        ctx.restore();
+        traceScreenPolygon();
+      }
+      ctx.lineWidth = isSelected ? 2.6 : isHovered ? 2.2 : 1.75;
+      ctx.strokeStyle = isSelected
+        ? "#f0c75e"
+        : isHovered
+        ? "#e5d5a7"
+        : "#f1f5f9";
+      ctx.stroke();
+    } else if (aperture?.kind === "door_ground") {
+      // Lintelled Ground Doorway (`DOOR @0"`): upper solid wall band with subtle masonry inner border + emerald ground-arch frame
+      if (this.pxPerInch >= 11) {
+        ctx.save();
+        traceScreenPolygon();
+        ctx.clip();
+        ctx.lineWidth = 4.6;
+        ctx.strokeStyle = "rgba(148, 163, 184, 0.52)";
+        ctx.stroke();
+        ctx.restore();
+        traceScreenPolygon();
+      }
+      ctx.setLineDash([4, 3]);
+      ctx.lineWidth = isSelected ? 2.4 : isHovered ? 2.0 : 1.65;
+      ctx.strokeStyle = isSelected
+        ? "#f0c75e"
+        : isHovered
+        ? "#a7f3d0"
+        : "#34d399";
+      ctx.stroke();
+      ctx.setLineDash([]);
+    } else if (aperture?.kind === "win_both") {
+      // Two-tone amber + cyan double dashed frame for Dual-Level Stacked Windows (`WIN 0"&+3"`)
+      if (this.pxPerInch >= 11) {
+        ctx.save();
+        traceScreenPolygon();
+        ctx.clip();
+        ctx.setLineDash([5, 3]);
+        ctx.lineDashOffset = 4;
+        ctx.lineWidth = 4.2;
+        ctx.strokeStyle = "#38bdf8";
+        ctx.stroke();
+        ctx.restore();
+        traceScreenPolygon();
+      }
+      ctx.setLineDash([5, 3]);
+      ctx.lineWidth = isSelected ? 2.6 : isHovered ? 2.2 : 1.85;
+      ctx.strokeStyle = isSelected
+        ? "#f0c75e"
+        : isHovered
+        ? "#fef08a"
+        : "#facc15";
+      ctx.stroke();
+      ctx.setLineDash([]);
+    } else if (siblingBreaches.length > 0) {
+      // Break/omit solid outer footprint & deck strokes across full-height `BREACH 0"&+3"` openings
+      if (palette.dashed) {
+        ctx.setLineDash([6, 4]);
+      }
+      ctx.lineWidth = isSelected ? 2.8 : isHovered ? 2.2 : palette.borderWidth;
+      ctx.strokeStyle = isSelected
+        ? "#f0c75e"
+        : isHovered
+        ? "#e5d5a7"
+        : palette.stroke;
+      this.strokePolygonSkippingBreaches(ctx, piece.points, siblingBreaches);
+      ctx.setLineDash([]);
+    } else {
+      if (palette.dashed) {
+        ctx.setLineDash([6, 4]);
+      }
+      ctx.lineWidth = isSelected ? 2.8 : isHovered ? 2.2 : palette.borderWidth;
+      ctx.strokeStyle = isSelected
+        ? "#f0c75e"
+        : isHovered
+        ? "#e5d5a7"
+        : palette.stroke;
+      ctx.stroke();
+      ctx.setLineDash([]);
     }
-    ctx.lineWidth = isSelected ? 2.8 : isHovered ? 2.2 : palette.borderWidth;
-    ctx.strokeStyle = isSelected
-      ? "#f0c75e"
-      : isHovered
-      ? "#e5d5a7"
-      : palette.stroke;
-    ctx.stroke();
-    ctx.setLineDash([]);
 
-    // Centroid label + floorZ/blockingZ height badge
-    const c = polygonCentroid(piece.points);
-    const sc = this.worldToScreen(c.x, c.y);
-    const minedPrefix = piece.tags.includes("mined") ? "💣 " : "";
+    // Architectural vector details for ladders, multi-floor windows/breaches, bridges, and hazards
+    this.drawTerrainSubPartDetail(ctx, piece, aperture);
+
+    // If part of a compound group in Unified Group mode, skip cluttered per-wall 2-line boxes
+    // (handled cleanly by `drawNormalTerrainMicroBadges` + `drawCompoundTerrainGroupBadges`)
+    if (piece.compoundId && !singlePartMode) {
+      ctx.restore();
+      return;
+    }
+
+    // Standalone terrain nameplate (outer South/North margin + 0.26 unit-overlap fade on walkable/area pieces; centroid in Single-Part Edit mode)
+    const minedPrefix = piece.tags.includes("mined")
+      ? "💣 "
+      : piece.tags.includes("dangerous_fire")
+      ? "🔥 "
+      : piece.tags.includes("dangerous_gas")
+      ? "☣ "
+      : "";
     const titleText = piece.locked
       ? `🔒 ${minedPrefix}${piece.label}`
       : `${minedPrefix}${piece.label}`;
     const elevText = `Floor ${formatSignedInches(piece.floorZ)} • Block ${formatSignedInches(piece.blockingZ)}`;
 
-    ctx.font = "700 11px 'Segoe UI', system-ui, sans-serif";
+    ctx.font = "700 10.5px 'Segoe UI', system-ui, sans-serif";
     const w1 = ctx.measureText(titleText).width;
-    ctx.font = "600 10px 'Segoe UI', system-ui, sans-serif";
+    ctx.font = "600 9.5px 'Segoe UI', system-ui, sans-serif";
     const w2 = ctx.measureText(elevText).width;
-    const boxW = Math.max(w1, w2) + 16;
-    const boxH = 32;
+    const boxW = Math.max(w1, w2) + 14;
+    const boxH = 29;
 
-    ctx.fillStyle = "rgba(13, 16, 20, 0.84)";
-    ctx.strokeStyle = isSelected ? "#f0c75e" : palette.stroke;
-    ctx.lineWidth = 1;
-    roundRectPath(ctx, sc.x - boxW / 2, sc.y - boxH / 2, boxW, boxH, 5);
+    const useOuterMargin =
+      !singlePartMode && shouldUseOuterMarginNameplate(piece);
+    let labelCx: number;
+    let labelCy: number;
+    if (useOuterMargin) {
+      const placed = this.computeOuterMarginScreenCenter(
+        [piece],
+        boxH
+      );
+      labelCx = placed.cx;
+      labelCy = placed.cy;
+    } else {
+      const c = polygonCentroid(piece.points);
+      const sc = this.worldToScreen(c.x, c.y);
+      labelCx = sc.x;
+      labelCy = sc.y;
+    }
+
+    const overlapsUnit = this.doesScreenBoxOverlapAnyActiveUnit(
+      labelCx - boxW * 0.5,
+      labelCx + boxW * 0.5,
+      labelCy - boxH * 0.5,
+      labelCy + boxH * 0.5
+    );
+    if (!isSelected && !isHovered) {
+      if (overlapsUnit) {
+        ctx.globalAlpha *= 0.26;
+      } else if (xray) {
+        ctx.globalAlpha *= 0.72;
+      }
+    }
+
+    ctx.fillStyle = "rgba(11, 15, 20, 0.88)";
+    ctx.strokeStyle = isSelected
+      ? "#f0c75e"
+      : isHovered
+      ? "#e5d5a7"
+      : palette.stroke;
+    ctx.lineWidth = isSelected ? 1.8 : 1.05;
+    roundRectPath(
+      ctx,
+      labelCx - boxW / 2,
+      labelCy - boxH / 2,
+      boxW,
+      boxH,
+      5
+    );
     ctx.fill();
     ctx.stroke();
 
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.font = "700 11px 'Segoe UI', system-ui, sans-serif";
+    ctx.font = "700 10.5px 'Segoe UI', system-ui, sans-serif";
     ctx.fillStyle = "#ece8de";
-    ctx.fillText(titleText, sc.x, sc.y - 6.5);
+    ctx.fillText(titleText, labelCx, labelCy - 5.8);
 
-    ctx.font = "600 10px 'Segoe UI', system-ui, sans-serif";
+    ctx.font = "600 9.5px 'Segoe UI', system-ui, sans-serif";
     ctx.fillStyle = "#d4a843";
-    ctx.fillText(elevText, sc.x, sc.y + 7.5);
+    ctx.fillText(elevText, labelCx, labelCy + 6.8);
 
+    ctx.restore();
+  }
+
+  private strokePolygonSkippingBreaches(
+    ctx: CanvasRenderingContext2D,
+    points: readonly Point2D[],
+    breachPieces: readonly TerrainPiece[]
+  ): void {
+    const n = points.length;
+    if (n < 2) return;
+    ctx.beginPath();
+    const samples = 24;
+    for (let i = 0; i < n; i++) {
+      const a = points[i];
+      const b = points[(i + 1) % n];
+      const edgeLen = distance2D(a, b);
+      if (edgeLen <= 1e-5) continue;
+      const steps = Math.max(samples, Math.ceil(edgeLen / 0.15));
+      let penDown = false;
+      for (let s = 0; s <= steps; s++) {
+        const t = s / steps;
+        const wx = a.x + (b.x - a.x) * t;
+        const wy = a.y + (b.y - a.y) * t;
+        const pt = { x: wx, y: wy };
+        const insideBreach = breachPieces.some(
+          (bp) =>
+            pointInPolygon(pt, bp.points) ||
+            distanceToPolygonEdges(pt, bp.points) <= 0.06
+        );
+        const sp = this.worldToScreen(wx, wy);
+        if (insideBreach) {
+          penDown = false;
+        } else if (!penDown) {
+          ctx.moveTo(sp.x, sp.y);
+          penDown = true;
+        } else {
+          ctx.lineTo(sp.x, sp.y);
+        }
+      }
+    }
+    ctx.stroke();
+  }
+
+  private computeOuterMarginScreenCenter(
+    parts: readonly TerrainPiece[],
+    boxH: number
+  ): { cx: number; cy: number } {
+    const centroid = computeTerrainPiecesCentroid(parts);
+    let minWX = Number.POSITIVE_INFINITY;
+    let maxWX = Number.NEGATIVE_INFINITY;
+    let minWY = Number.POSITIVE_INFINITY;
+    let maxWY = Number.NEGATIVE_INFINITY;
+    for (const part of parts) {
+      for (const pt of part.points) {
+        if (pt.x < minWX) minWX = pt.x;
+        if (pt.x > maxWX) maxWX = pt.x;
+        if (pt.y < minWY) minWY = pt.y;
+        if (pt.y > maxWY) maxWY = pt.y;
+      }
+    }
+    if (!Number.isFinite(minWY)) {
+      const sc = this.worldToScreen(centroid.x, centroid.y);
+      return { cx: sc.x, cy: sc.y };
+    }
+    const anchorWX = Math.max(
+      minWX,
+      Math.min(maxWX, (minWX + maxWX) * 0.5 * 0.7 + centroid.x * 0.3)
+    );
+    const southSc = this.worldToScreen(anchorWX, minWY);
+    const northSc = this.worldToScreen(anchorWX, maxWY);
+    return computeOuterMarginNameplateBox({
+      anchorScreenX: southSc.x,
+      southScreenY: southSc.y,
+      northScreenY: northSc.y,
+      minWorldY: minWY,
+      boxHeightPx: boxH,
+      viewportHeightPx: this.cssHeight,
+    });
+  }
+
+  private doesScreenBoxOverlapAnyActiveUnit(
+    boxLeft: number,
+    boxRight: number,
+    boxTop: number,
+    boxBottom: number
+  ): boolean {
+    const state = this.store.getState();
+    const ruleset = this.store.getRuleset();
+    for (const profile of [
+      ...state.rosters.south.profiles,
+      ...state.rosters.north.profiles,
+    ]) {
+      const u = state.units[profile.id];
+      if (!u || isUnitNonBlocking(u, ruleset.statusFlags)) continue;
+      const sc = this.worldToScreen(u.x, u.y);
+      const { rx, ry } = getBaseRadiiInches(profile.base);
+      const rPx = Math.max(rx, ry) * this.pxPerInch + 12;
+      if (
+        sc.x + rPx >= boxLeft - 4 &&
+        sc.x - rPx <= boxRight + 4 &&
+        sc.y + rPx + 12 >= boxTop - 4 &&
+        sc.y - rPx <= boxBottom + 4
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private drawTerrainSubPartDetail(
+    ctx: CanvasRenderingContext2D,
+    piece: TerrainPiece,
+    aperture: ClassifiedMultiFloorAperture | null = null
+  ): void {
+    const isLadder =
+      piece.partRole === "ladder" ||
+      piece.tags.includes("ladder") ||
+      piece.tags.includes("stairs") ||
+      piece.tags.includes("ramp") ||
+      piece.tags.includes("climb_device");
+    if (isLadder && piece.points.length >= 4) {
+      // Draw crisp ladder rungs between opposite longer rails
+      const p0 = piece.points[0];
+      const p1 = piece.points[1];
+      const p2 = piece.points[2];
+      const p3 = piece.points[3];
+      const d01 = distance2D(p0, p1);
+      const d12 = distance2D(p1, p2);
+      const [rA0, rA1, rB0, rB1] =
+        d12 >= d01 ? [p1, p2, p0, p3] : [p0, p1, p3, p2];
+      const rungs = Math.max(3, Math.min(8, Math.round(Math.max(d01, d12) * 3.5)));
+      ctx.save();
+      ctx.strokeStyle = "rgba(52, 211, 153, 0.88)";
+      ctx.lineWidth = 1.6;
+      for (let i = 1; i <= rungs; i++) {
+        const t = i / (rungs + 1);
+        const a = this.worldToScreen(
+          rA0.x + (rA1.x - rA0.x) * t,
+          rA0.y + (rA1.y - rA0.y) * t
+        );
+        const b = this.worldToScreen(
+          rB0.x + (rB1.x - rB0.x) * t,
+          rB0.y + (rB1.y - rB0.y) * t
+        );
+        ctx.beginPath();
+        ctx.moveTo(a.x, a.y);
+        ctx.lineTo(b.x, b.y);
+        ctx.stroke();
+      }
+      ctx.restore();
+      return;
+    }
+
+    if (
+      (piece.partRole === "window" ||
+        piece.partRole === "doorway" ||
+        piece.partRole === "breach" ||
+        aperture?.kind === "door_ground" ||
+        aperture?.kind === "breach_both") &&
+      piece.points.length >= 4
+    ) {
+      if (aperture?.isSecondaryHiddenPart) return;
+      const p0 = piece.points[0];
+      const p1 = piece.points[1];
+      const p2 = piece.points[2];
+      const p3 = piece.points[3];
+      const d01 = distance2D(p0, p1);
+      const d12 = distance2D(p1, p2);
+      const mA =
+        d01 >= d12
+          ? { x: (p0.x + p3.x) * 0.5, y: (p0.y + p3.y) * 0.5 }
+          : { x: (p0.x + p1.x) * 0.5, y: (p0.y + p1.y) * 0.5 };
+      const mB =
+        d01 >= d12
+          ? { x: (p1.x + p2.x) * 0.5, y: (p1.y + p2.y) * 0.5 }
+          : { x: (p3.x + p2.x) * 0.5, y: (p3.y + p2.y) * 0.5 };
+      const sA = this.worldToScreen(mA.x, mA.y);
+      const sB = this.worldToScreen(mB.x, mB.y);
+      const dx = sB.x - sA.x;
+      const dy = sB.y - sA.y;
+      const len = Math.hypot(dx, dy);
+      if (len < 3) return;
+      const nx = -dy / len;
+      const ny = dx / len;
+      const ux = dx / len;
+      const uy = dy / len;
+
+      ctx.save();
+      if (aperture?.kind === "breach_both") {
+        // Broken-wall jagged masonry jamb ticks on both flanking ends + subtle pass-through chevron track
+        const jambHalf = 5.0;
+        ctx.lineWidth = 2.1;
+        ctx.strokeStyle = "#e2e8f0";
+        for (const [endPt, dirSign] of [
+          [sA, 1],
+          [sB, -1],
+        ] as const) {
+          ctx.beginPath();
+          ctx.moveTo(
+            endPt.x - nx * jambHalf,
+            endPt.y - ny * jambHalf
+          );
+          ctx.lineTo(
+            endPt.x - nx * (jambHalf * 0.28) + ux * dirSign * 2.4,
+            endPt.y - ny * (jambHalf * 0.28) + uy * dirSign * 2.4
+          );
+          ctx.lineTo(
+            endPt.x + nx * (jambHalf * 0.32) + ux * dirSign * 0.6,
+            endPt.y + ny * (jambHalf * 0.32) + uy * dirSign * 0.6
+          );
+          ctx.lineTo(
+            endPt.x + nx * jambHalf,
+            endPt.y + ny * jambHalf
+          );
+          ctx.stroke();
+        }
+
+        // Subtle cyan pass-through threshold track + perpendicular chevrons
+        const midX = (sA.x + sB.x) * 0.5;
+        const midY = (sA.y + sB.y) * 0.5;
+        ctx.setLineDash([2.5, 2.5]);
+        ctx.lineWidth = 1.4;
+        ctx.strokeStyle = "rgba(103, 232, 249, 0.78)";
+        ctx.beginPath();
+        ctx.moveTo(sA.x + ux * 3, sA.y + uy * 3);
+        ctx.lineTo(sB.x - ux * 3, sB.y - uy * 3);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        if (len >= 12) {
+          ctx.lineWidth = 1.5;
+          ctx.strokeStyle = "rgba(34, 211, 238, 0.88)";
+          for (const sideOff of [-len * 0.22, len * 0.22]) {
+            const cx = midX + ux * sideOff;
+            const cy = midY + uy * sideOff;
+            ctx.beginPath();
+            ctx.moveTo(cx - ux * 2.3 - nx * 2.2, cy - uy * 2.3 - ny * 2.2);
+            ctx.lineTo(cx + nx * 2.2, cy + ny * 2.2);
+            ctx.lineTo(cx + ux * 2.3 - nx * 2.2, cy + uy * 2.3 - ny * 2.2);
+            ctx.stroke();
+          }
+        }
+      } else if (aperture?.kind === "win_both") {
+        // Two-tone amber + cyan dual-tier sill ticks for Stacked Windows (`WIN 0"&+3"`)
+        const off = 2.2;
+        ctx.setLineDash([3, 2.5]);
+        ctx.lineWidth = 1.65;
+        ctx.strokeStyle = "#fde68a";
+        ctx.beginPath();
+        ctx.moveTo(sA.x - nx * off, sA.y - ny * off);
+        ctx.lineTo(sB.x - nx * off, sB.y - ny * off);
+        ctx.stroke();
+
+        ctx.strokeStyle = "#38bdf8";
+        ctx.beginPath();
+        ctx.moveTo(sA.x + nx * off, sA.y + ny * off);
+        ctx.lineTo(sB.x + nx * off, sB.y + ny * off);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        const tickHalf = 4.0;
+        ctx.lineWidth = 1.8;
+        ctx.strokeStyle = "#7dd3fc";
+        for (const endPt of [sA, sB]) {
+          ctx.beginPath();
+          ctx.moveTo(endPt.x - nx * tickHalf, endPt.y - ny * tickHalf);
+          ctx.lineTo(endPt.x + nx * tickHalf, endPt.y + ny * tickHalf);
+          ctx.stroke();
+        }
+      } else if (aperture?.kind === "door_ground") {
+        // Ground-only doorway under lintel (`DOOR @0"`): ground threshold arch dashes + inward jamb brackets
+        ctx.setLineDash([3, 2.5]);
+        ctx.strokeStyle = "#6ee7b7";
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.moveTo(sA.x, sA.y);
+        ctx.lineTo(sB.x, sB.y);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        const tickHalf = 3.8;
+        ctx.lineWidth = 1.9;
+        ctx.strokeStyle = "#34d399";
+        for (const [endPt, dirSign] of [
+          [sA, 1],
+          [sB, -1],
+        ] as const) {
+          ctx.beginPath();
+          ctx.moveTo(
+            endPt.x - nx * tickHalf + ux * dirSign * 2.2,
+            endPt.y - ny * tickHalf + uy * dirSign * 2.2
+          );
+          ctx.lineTo(
+            endPt.x - nx * tickHalf,
+            endPt.y - ny * tickHalf
+          );
+          ctx.lineTo(
+            endPt.x + nx * tickHalf,
+            endPt.y + ny * tickHalf
+          );
+          ctx.lineTo(
+            endPt.x + nx * tickHalf + ux * dirSign * 2.2,
+            endPt.y + ny * tickHalf + uy * dirSign * 2.2
+          );
+          ctx.stroke();
+        }
+      } else {
+        // Single-floor window sill (`WIN @0"`, `WIN @+3"`, `WIN @+6"`)
+        ctx.setLineDash([3, 3]);
+        ctx.strokeStyle = aperture?.isUpperOnly ? "#fcd34d" : "#fde68a";
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.moveTo(sA.x, sA.y);
+        ctx.lineTo(sB.x, sB.y);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      ctx.restore();
+    }
+  }
+
+  private computeFloorBadgeInwardDirections(
+    floorScreenAnchor: Point2D,
+    placedBoxes: readonly ScreenBadgeBox[]
+  ): { normalDir: Point2D; tangentDir: Point2D } {
+    let nearestDist = Number.POSITIVE_INFINITY;
+    let awayX = 0;
+    let awayY = -1;
+    for (const b of placedBoxes) {
+      const bcx = (b.minX + b.maxX) * 0.5;
+      const bcy = (b.minY + b.maxY) * 0.5;
+      const dx = floorScreenAnchor.x - bcx;
+      const dy = floorScreenAnchor.y - bcy;
+      const dist = Math.hypot(dx, dy);
+      if (dist < nearestDist && dist <= 90) {
+        nearestDist = dist;
+        if (dist > 1e-3) {
+          awayX = dx / dist;
+          awayY = dy / dist;
+        }
+      }
+    }
+    return {
+      normalDir: { x: awayX, y: awayY },
+      tangentDir: { x: -awayY, y: awayX },
+    };
+  }
+
+  private drawNormalTerrainMicroBadges(
+    ctx: CanvasRenderingContext2D,
+    terrain: readonly TerrainPiece[],
+    floorPillIds: ReadonlySet<string>,
+    selectedTerrainId: string | null,
+    hoveredTerrainId: string | null,
+    selectedCompoundId: string | null,
+    hoveredCompoundId: string | null
+  ): void {
+    if (terrain.length === 0 || this.pxPerInch < 12) return;
+
+    const placedBoxes: ScreenBadgeBox[] = [];
+
+    // Sub-Pass 1: Aperture Pills (`BREACH`, `DOOR`, `WIN`) & `⇈ LADDER` Pills
+    // Rendered AFTER all terrain polygons so upper lintels/walls never dim `@0"` pill text (`>= 0.95` contrast).
+    for (const piece of terrain) {
+      if (piece.points.length < 3) continue;
+      if (!piece.compoundId) continue;
+
+      const highlighted =
+        selectedTerrainId === piece.id ||
+        hoveredTerrainId === piece.id ||
+        Boolean(selectedCompoundId && piece.compoundId === selectedCompoundId) ||
+        Boolean(hoveredCompoundId && piece.compoundId === hoveredCompoundId);
+
+      const isLadder =
+        piece.partRole === "ladder" ||
+        piece.tags.includes("ladder") ||
+        piece.tags.includes("stairs") ||
+        piece.tags.includes("ramp") ||
+        piece.tags.includes("climb_device");
+      const aperture = classifyMultiFloorAperturePiece(piece, terrain);
+
+      let tag: string | null = null;
+      let fg = "#fde68a";
+      let border = "rgba(212, 168, 67, 0.8)";
+
+      if (isLadder) {
+        const upperZ = findConnectedUpperDeckFloorZ(piece, terrain);
+        if (piece.floorZ > 0.1 && upperZ !== null) {
+          tag =
+            this.pxPerInch >= 16
+              ? `⇈ ${formatSignedInches(piece.floorZ)}→${formatSignedInches(upperZ)}`
+              : "⇈";
+        } else {
+          tag = this.pxPerInch >= 16 ? "⇈ LADDER" : "⇈";
+        }
+        fg = "#a7f3d0";
+        border = "#34d399";
+      } else if (aperture && !aperture.isSecondaryHiddenPart) {
+        const maxEdge = computeMaxPolygonEdgeLength(piece.points);
+        if (highlighted || (this.pxPerInch >= 13 && maxEdge >= 0.95)) {
+          tag = aperture.pillText;
+          fg = aperture.fgColor;
+          border = aperture.borderColor;
+        }
+      }
+
+      if (!tag) continue;
+
+      const c = polygonCentroid(piece.points);
+      const sc = this.worldToScreen(c.x, c.y);
+      ctx.save();
+      ctx.font = "800 8.5px 'Segoe UI', system-ui, sans-serif";
+      const tw = ctx.measureText(tag).width + 8;
+      const th = 13;
+      const placed = placeNonOverlappingXRayBadge({
+        cx: sc.x,
+        cy: sc.y,
+        width: tw,
+        height: th,
+        text: tag,
+        placedBoxes,
+      });
+      if (placed) {
+        ctx.fillStyle = "rgba(11, 14, 19, 0.94)";
+        ctx.strokeStyle = border;
+        ctx.lineWidth = 1.1;
+        roundRectPath(ctx, placed.x - tw / 2, placed.y - th / 2, tw, th, 4);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = fg;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(tag, placed.x, placed.y + 0.5);
+      }
+      ctx.restore();
+    }
+
+    // Sub-Pass 2: `Z +X"` Walkable Floor Badges in the SAME shared `placedBoxes` collision pass,
+    // nudging inward inside their walkable deck polygon so `Z +3"` never touches `BREACH 0"&+3"` or `DOOR @0"`.
+    for (const piece of terrain) {
+      if (piece.points.length < 3) continue;
+      if (!isFloorElevationPillCandidate(piece) || !floorPillIds.has(piece.id)) {
+        continue;
+      }
+
+      const tag = `Z ${formatSignedInches(piece.floorZ)}`;
+      const fg =
+        piece.floorZ < -0.1
+          ? "#fde68a"
+          : piece.floorZ > 3.5
+          ? "#f5d0fe"
+          : "#99f6e4";
+      const border =
+        piece.floorZ < -0.1
+          ? "#f59e0b"
+          : piece.floorZ > 3.5
+          ? "#e879f9"
+          : "#2dd4bf";
+
+      const worldAnchor = computeFloorPillWorldAnchor(piece, terrain);
+      const sc = this.worldToScreen(worldAnchor.x, worldAnchor.y);
+      const { normalDir, tangentDir } = this.computeFloorBadgeInwardDirections(
+        sc,
+        placedBoxes
+      );
+
+      ctx.save();
+      ctx.font = "800 8.5px 'Segoe UI', system-ui, sans-serif";
+      const tw = ctx.measureText(tag).width + 8;
+      const th = 13;
+      const placed =
+        placeNonOverlappingXRayBadge({
+          cx: sc.x,
+          cy: sc.y,
+          width: tw,
+          height: th,
+          text: tag,
+          placedBoxes,
+          normalDir,
+          tangentDir,
+          inwardStepsPx: [8, 15, 22, 30],
+          isValidCandidate: (cand) =>
+            pointInPolygon(this.screenToWorld(cand.x, cand.y), piece.points),
+        }) ??
+        placeNonOverlappingXRayBadge({
+          cx: sc.x,
+          cy: sc.y,
+          width: tw,
+          height: th,
+          text: tag,
+          placedBoxes,
+          normalDir,
+          tangentDir,
+          inwardStepsPx: [8, 15, 22, 30],
+        });
+
+      if (placed) {
+        ctx.fillStyle = "rgba(11, 14, 19, 0.94)";
+        ctx.strokeStyle = border;
+        ctx.lineWidth = 1.1;
+        roundRectPath(ctx, placed.x - tw / 2, placed.y - th / 2, tw, th, 4);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = fg;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(tag, placed.x, placed.y + 0.5);
+      }
+      ctx.restore();
+    }
+  }
+
+  private drawCompoundTerrainGroupBadges(
+    ctx: CanvasRenderingContext2D,
+    terrain: readonly TerrainPiece[],
+    selectedCompoundId: string | null,
+    hoveredCompoundId: string | null,
+    xray: boolean
+  ): void {
+    const groups = new Map<string, TerrainPiece[]>();
+    for (const p of terrain) {
+      if (!p.compoundId) continue;
+      let list = groups.get(p.compoundId);
+      if (!list) {
+        list = [];
+        groups.set(p.compoundId, list);
+      }
+      list.push(p);
+    }
+    if (groups.size === 0) return;
+
+    const state = this.store.getState();
+    const ruleset = this.store.getRuleset();
+    const activeTokenScreenBoxes: Array<{
+      minX: number;
+      maxX: number;
+      minY: number;
+      maxY: number;
+    }> = [];
+    for (const profile of [
+      ...state.rosters.south.profiles,
+      ...state.rosters.north.profiles,
+    ]) {
+      const u = state.units[profile.id];
+      if (!u || isUnitNonBlocking(u, ruleset.statusFlags)) continue;
+      const sc = this.worldToScreen(u.x, u.y);
+      const { rx, ry } = getBaseRadiiInches(profile.base);
+      const rPx = Math.max(rx, ry) * this.pxPerInch + 12;
+      activeTokenScreenBoxes.push({
+        minX: sc.x - rPx,
+        maxX: sc.x + rPx,
+        minY: sc.y - rPx,
+        maxY: sc.y + rPx + 12,
+      });
+    }
+
+    for (const [cid, parts] of groups.entries()) {
+      const isSelected = selectedCompoundId === cid;
+      const isHovered = hoveredCompoundId === cid;
+      const centroid = computeTerrainPiecesCentroid(parts);
+
+      let minWX = Number.POSITIVE_INFINITY;
+      let maxWX = Number.NEGATIVE_INFINITY;
+      let minWY = Number.POSITIVE_INFINITY;
+      let maxWY = Number.NEGATIVE_INFINITY;
+      for (const part of parts) {
+        for (const pt of part.points) {
+          if (pt.x < minWX) minWX = pt.x;
+          if (pt.x > maxWX) maxWX = pt.x;
+          if (pt.y < minWY) minWY = pt.y;
+          if (pt.y > maxWY) maxWY = pt.y;
+        }
+      }
+      if (!Number.isFinite(minWY)) continue;
+
+      const anyLocked = parts.some((p) => p.locked);
+      const baseTitle =
+        parts.find((p) => p.compoundLabel)?.compoundLabel ?? parts[0].label;
+      const titleText = anyLocked ? `🔒 ${baseTitle}` : baseTitle;
+
+      const numericDeckZs = Array.from(
+        new Set(
+          parts
+            .filter((p) => isFloorElevationPillCandidate(p))
+            .map((p) => roundCoord(p.floorZ))
+        )
+      ).sort((a, b) => a - b);
+      const maxBlock = Math.max(...parts.map((p) => p.blockingZ));
+      const subText =
+        numericDeckZs.length > 1
+          ? `Decks ${numericDeckZs.map((z) => formatSignedInches(z)).join(" / ")}`
+          : numericDeckZs.length === 1
+          ? `Deck ${formatSignedInches(numericDeckZs[0])}`
+          : `Height ${formatSignedInches(maxBlock)}`;
+
+      ctx.save();
+      ctx.font = "700 10.5px 'Segoe UI', system-ui, sans-serif";
+      const w1 = ctx.measureText(titleText).width;
+      ctx.font = "600 9.5px 'Segoe UI', system-ui, sans-serif";
+      const w2 = ctx.measureText(subText).width;
+      const boxW = Math.max(w1, w2) + 14;
+      const boxH = 28;
+
+      // Anchor cleanly along the outer South (bottom) margin of the compound footprint
+      // (flipping to outer North margin if near the South board edge or viewport bottom)
+      const anchorWX = Math.max(
+        minWX,
+        Math.min(maxWX, (minWX + maxWX) * 0.5 * 0.7 + centroid.x * 0.3)
+      );
+      const southSc = this.worldToScreen(anchorWX, minWY);
+      const northSc = this.worldToScreen(anchorWX, maxWY);
+      let cy = southSc.y + boxH * 0.5 + 7;
+      if (minWY < 2.2 || cy + boxH * 0.5 > this.cssHeight - 16) {
+        cy = northSc.y - boxH * 0.5 - 7;
+      }
+      const cx = southSc.x;
+
+      const boxLeft = cx - boxW * 0.5;
+      const boxRight = cx + boxW * 0.5;
+      const boxTop = cy - boxH * 0.5;
+      const boxBottom = cy + boxH * 0.5;
+
+      const overlapsUnit = activeTokenScreenBoxes.some(
+        (tb) =>
+          tb.maxX >= boxLeft - 4 &&
+          tb.minX <= boxRight + 4 &&
+          tb.maxY >= boxTop - 4 &&
+          tb.minY <= boxBottom + 4
+      );
+
+      if (!isSelected && !isHovered) {
+        if (overlapsUnit) {
+          ctx.globalAlpha = 0.26;
+        } else if (xray) {
+          ctx.globalAlpha = 0.72;
+        }
+      }
+
+      ctx.fillStyle = "rgba(11, 15, 20, 0.88)";
+      ctx.strokeStyle = isSelected
+        ? "#f0c75e"
+        : isHovered
+        ? "#e5d5a7"
+        : "rgba(148, 163, 184, 0.65)";
+      ctx.lineWidth = isSelected ? 1.8 : 1.1;
+      roundRectPath(ctx, boxLeft, boxTop, boxW, boxH, 5);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.font = "700 10.5px 'Segoe UI', system-ui, sans-serif";
+      ctx.fillStyle = "#f1ede2";
+      ctx.fillText(titleText, cx, cy - 5.5);
+      ctx.font = "600 9.5px 'Segoe UI', system-ui, sans-serif";
+      ctx.fillStyle = "#d4a843";
+      ctx.fillText(subText, cx, cy + 6.5);
+      ctx.restore();
+    }
+  }
+
+  private drawXRayElevationOverlay(
+    ctx: CanvasRenderingContext2D,
+    terrain: readonly TerrainPiece[],
+    floorPillIds?: ReadonlySet<string>
+  ): void {
+    if (terrain.length === 0) return;
+
+    const placedBoxes: ScreenBadgeBox[] = [];
+
+    // Pass 1: Walkable Elevation Tier Color-Tinting & Sliced Open-Only 1.0" Ledge Drop-Off Rims
+    for (const piece of terrain) {
+      if (piece.points.length < 3) continue;
+      if (!isWalkableXRayDeckPiece(piece)) continue;
+
+      let fillTint = "rgba(148, 163, 184, 0.08)";
+      let strokeTint = "rgba(148, 163, 184, 0.45)";
+      if (piece.floorZ < -0.1) {
+        fillTint = "rgba(217, 119, 6, 0.22)";
+        strokeTint = "#f59e0b";
+      } else if (piece.floorZ > 3.5) {
+        fillTint = "rgba(192, 132, 254, 0.26)";
+        strokeTint = "#e879f9";
+      } else if (piece.floorZ >= 0.5) {
+        fillTint = "rgba(45, 212, 191, 0.22)";
+        strokeTint = "#2dd4bf";
+      }
+
+      const siblingBreaches = piece.compoundId
+        ? terrain.filter(
+            (other) =>
+              other.id !== piece.id &&
+              other.compoundId === piece.compoundId &&
+              (other.partRole === "breach" ||
+                other.tags.includes("aperture_breach_both"))
+          )
+        : [];
+
+      ctx.save();
+      ctx.beginPath();
+      piece.points.forEach((pt, idx) => {
+        const sp = this.worldToScreen(pt.x, pt.y);
+        if (idx === 0) ctx.moveTo(sp.x, sp.y);
+        else ctx.lineTo(sp.x, sp.y);
+      });
+      ctx.closePath();
+      ctx.fillStyle = fillTint;
+      ctx.fill();
+      ctx.strokeStyle = strokeTint;
+      ctx.lineWidth = 1.8;
+      if (siblingBreaches.length > 0) {
+        this.strokePolygonSkippingBreaches(ctx, piece.points, siblingBreaches);
+      } else {
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    const { rimSegments, climbPillSegments } =
+      computeOpenXRayLedgeSegments(terrain);
+
+    // Draw coral-red 1.0" Ledge Knockdown rims ONLY along genuine open un-walled drop-off segments
+    ctx.save();
+    for (const rim of rimSegments) {
+      const sa = this.worldToScreen(rim.start.x, rim.start.y);
+      const sb = this.worldToScreen(rim.end.x, rim.end.y);
+      ctx.beginPath();
+      ctx.moveTo(sa.x, sa.y);
+      ctx.lineTo(sb.x, sb.y);
+      ctx.strokeStyle = "rgba(251, 113, 133, 0.92)";
+      ctx.lineWidth = 2.8;
+      ctx.stroke();
+
+      const insetWorld = Math.min(1.0, rim.segLenInches * 0.45);
+      const ia = this.worldToScreen(
+        rim.start.x - rim.outNormal.x * insetWorld,
+        rim.start.y - rim.outNormal.y * insetWorld
+      );
+      const ib = this.worldToScreen(
+        rim.end.x - rim.outNormal.x * insetWorld,
+        rim.end.y - rim.outNormal.y * insetWorld
+      );
+      ctx.beginPath();
+      ctx.moveTo(ia.x, ia.y);
+      ctx.lineTo(ib.x, ib.y);
+      ctx.setLineDash([4, 4]);
+      ctx.strokeStyle = "rgba(251, 113, 133, 0.52)";
+      ctx.lineWidth = 1.25;
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+    ctx.restore();
+
+    // Pass 2: Ladders, Explicit Multi-Floor Apertures (`WIN`, `DOOR`, `BREACH`) & Standalone Climbable Walls
+    // Placed into `placedBoxes` first so aperture badges stay pinned to their exact wall opening.
+    for (const piece of terrain) {
+      if (piece.points.length < 3) continue;
+      const isLadder = isLadderTerrainPiece(piece);
+      const aperture = classifyMultiFloorAperturePiece(piece, terrain);
+
+      if (isLadder) {
+        ctx.save();
+        ctx.beginPath();
+        piece.points.forEach((pt, idx) => {
+          const sp = this.worldToScreen(pt.x, pt.y);
+          if (idx === 0) ctx.moveTo(sp.x, sp.y);
+          else ctx.lineTo(sp.x, sp.y);
+        });
+        ctx.closePath();
+        ctx.fillStyle = "rgba(16, 185, 129, 0.28)";
+        ctx.fill();
+        ctx.strokeStyle = "#34d399";
+        ctx.lineWidth = 2;
+        ctx.stroke();
+
+        const c = polygonCentroid(piece.points);
+        const sc = this.worldToScreen(c.x, c.y);
+        const upperZ = findConnectedUpperDeckFloorZ(piece, terrain);
+        const lText =
+          piece.floorZ > 0.1 && upperZ !== null
+            ? `⇈ ${formatSignedInches(piece.floorZ)}→${formatSignedInches(upperZ)}`
+            : "⇈ OPEN CLIMB";
+        ctx.font = "800 9px 'Segoe UI', system-ui, sans-serif";
+        const lw = ctx.measureText(lText).width + 8;
+        const lh = 14;
+        const placed = placeNonOverlappingXRayBadge({
+          cx: sc.x,
+          cy: sc.y,
+          width: lw,
+          height: lh,
+          text: lText,
+          placedBoxes,
+        });
+        if (placed) {
+          ctx.fillStyle = "rgba(6, 40, 32, 0.94)";
+          ctx.strokeStyle = "#34d399";
+          ctx.lineWidth = 1.2;
+          roundRectPath(ctx, placed.x - lw / 2, placed.y - lh / 2, lw, lh, 4);
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = "#a7f3d0";
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText(lText, placed.x, placed.y + 0.5);
+        }
+        ctx.restore();
+      } else if (
+        aperture &&
+        !aperture.isSecondaryHiddenPart &&
+        this.pxPerInch >= 13
+      ) {
+        const c = polygonCentroid(piece.points);
+        const sc = this.worldToScreen(c.x, c.y);
+        ctx.save();
+        if (aperture.isUpperOnly) {
+          ctx.globalAlpha *= 0.28;
+        }
+        ctx.font = "800 8.5px 'Segoe UI', system-ui, sans-serif";
+        const ww = ctx.measureText(aperture.pillText).width + 8;
+        const wh = 13;
+        const placed = placeNonOverlappingXRayBadge({
+          cx: sc.x,
+          cy: sc.y,
+          width: ww,
+          height: wh,
+          text: aperture.pillText,
+          placedBoxes,
+        });
+        if (placed) {
+          ctx.fillStyle = "rgba(16, 20, 28, 0.94)";
+          ctx.strokeStyle = aperture.borderColor;
+          ctx.lineWidth = 1.1;
+          roundRectPath(ctx, placed.x - ww / 2, placed.y - wh / 2, ww, wh, 4);
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = aperture.fgColor;
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText(aperture.pillText, placed.x, placed.y + 0.5);
+        }
+        ctx.restore();
+      } else if (
+        !isWalkableXRayDeckPiece(piece) &&
+        !isLadder &&
+        !piece.tags.includes("impassable") &&
+        piece.blockingZ > 1.0 + 1e-4 &&
+        !piece.tags.includes("smoke") &&
+        !aperture
+      ) {
+        // Climbable standalone linear wall (e.g. 1.5" Ruined Stone Wall / 3.5" High Curtain Wall)
+        const c = polygonCentroid(piece.points);
+        const sc = this.worldToScreen(c.x, c.y);
+        const wText = `🧗 SHEER +${piece.blockingZ.toFixed(1)}"`;
+        ctx.save();
+        ctx.font = "800 8.5px 'Segoe UI', system-ui, sans-serif";
+        const ww = ctx.measureText(wText).width + 8;
+        const wh = 13;
+        const placed = placeNonOverlappingXRayBadge({
+          cx: sc.x,
+          cy: sc.y,
+          width: ww,
+          height: wh,
+          text: wText,
+          placedBoxes,
+        });
+        if (placed) {
+          ctx.fillStyle = "rgba(48, 26, 6, 0.94)";
+          ctx.strokeStyle = "#f59e0b";
+          ctx.lineWidth = 1.1;
+          roundRectPath(ctx, placed.x - ww / 2, placed.y - wh / 2, ww, wh, 4);
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = "#fde68a";
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText(wText, placed.x, placed.y + 0.5);
+        }
+        ctx.restore();
+      }
+    }
+
+    // Pass 3: `Z +X"` Floor Contour Badges in the SAME shared `placedBoxes` collision pass,
+    // nudging inward away from `BREACH 0"&+3"` / `DOOR @0"` while staying inside the walkable deck polygon.
+    for (const piece of terrain) {
+      if (piece.points.length < 3) continue;
+      if (
+        !isFloorElevationPillCandidate(piece) ||
+        (floorPillIds && !floorPillIds.has(piece.id))
+      ) {
+        continue;
+      }
+      const strokeTint =
+        piece.floorZ < -0.1
+          ? "#f59e0b"
+          : piece.floorZ > 3.5
+          ? "#e879f9"
+          : "#2dd4bf";
+      const badgeFg =
+        piece.floorZ < -0.1
+          ? "#fde68a"
+          : piece.floorZ > 3.5
+          ? "#fae8ff"
+          : "#ccfbf1";
+
+      const c = computeFloorPillWorldAnchor(piece, terrain);
+      const sc = this.worldToScreen(c.x, c.y);
+      const { normalDir, tangentDir } = this.computeFloorBadgeInwardDirections(
+        sc,
+        placedBoxes
+      );
+      const zLabel = `Z ${formatSignedInches(piece.floorZ)}`;
+      ctx.save();
+      ctx.font = "800 10px 'Segoe UI', system-ui, sans-serif";
+      const zw = ctx.measureText(zLabel).width + 10;
+      const zh = 16;
+      const placed =
+        placeNonOverlappingXRayBadge({
+          cx: sc.x,
+          cy: sc.y,
+          width: zw,
+          height: zh,
+          text: zLabel,
+          placedBoxes,
+          normalDir,
+          tangentDir,
+          inwardStepsPx: [8, 16, 24, 34],
+          isValidCandidate: (cand) =>
+            pointInPolygon(this.screenToWorld(cand.x, cand.y), piece.points),
+        }) ??
+        placeNonOverlappingXRayBadge({
+          cx: sc.x,
+          cy: sc.y,
+          width: zw,
+          height: zh,
+          text: zLabel,
+          placedBoxes,
+          normalDir,
+          tangentDir,
+          inwardStepsPx: [8, 16, 24, 34],
+        });
+      if (placed) {
+        ctx.fillStyle = "rgba(9, 13, 18, 0.94)";
+        ctx.strokeStyle = strokeTint;
+        ctx.lineWidth = 1.3;
+        roundRectPath(ctx, placed.x - zw / 2, placed.y - zh / 2, zw, zh, 5);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = badgeFg;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(zLabel, placed.x, placed.y + 0.5);
+      }
+      ctx.restore();
+    }
+
+    // Pass 4: Prioritized Open-Ledge Climb Pills (`🧗 +6.0"` before `🧗 +3.0"`, max 1 per open ledge direction),
+    // nudging away from unit tokens and skipping any `🧗` pill that overlaps an active unit token.
+    if (this.pxPerInch >= 12 && climbPillSegments.length > 0) {
+      ctx.save();
+      ctx.font = "800 8.5px 'Segoe UI', system-ui, sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      for (const seg of climbPillSegments) {
+        const sa = this.worldToScreen(seg.start.x, seg.start.y);
+        const sb = this.worldToScreen(seg.end.x, seg.end.y);
+        const sm = this.worldToScreen(seg.mid.x, seg.mid.y);
+        const sOut = this.worldToScreen(
+          seg.mid.x + seg.outNormal.x,
+          seg.mid.y + seg.outNormal.y
+        );
+        const sDx = sb.x - sa.x;
+        const sDy = sb.y - sa.y;
+        const sLen = Math.hypot(sDx, sDy);
+        const nDx = sOut.x - sm.x;
+        const nDy = sOut.y - sm.y;
+        const nLen = Math.hypot(nDx, nDy);
+
+        const bw = ctx.measureText(seg.badgeText).width + 7;
+        const bh = 13;
+        const placed = placeNonOverlappingXRayBadge({
+          cx: sm.x,
+          cy: sm.y,
+          width: bw,
+          height: bh,
+          text: seg.badgeText,
+          placedBoxes,
+          tangentDir:
+            sLen > 1e-4 ? { x: sDx / sLen, y: sDy / sLen } : { x: 1, y: 0 },
+          normalDir:
+            nLen > 1e-4 ? { x: nDx / nLen, y: nDy / nLen } : { x: 0, y: 1 },
+          edgeLenPx: sLen,
+          isValidCandidate: (cand) =>
+            !this.doesScreenBoxOverlapAnyActiveUnit(
+              cand.x - bw * 0.5,
+              cand.x + bw * 0.5,
+              cand.y - bh * 0.5,
+              cand.y + bh * 0.5
+            ),
+        });
+        if (!placed) continue;
+
+        ctx.fillStyle = seg.isOpenTraversal
+          ? "rgba(6, 42, 34, 0.94)"
+          : "rgba(48, 26, 6, 0.94)";
+        ctx.strokeStyle = seg.isOpenTraversal ? "#34d399" : "#f59e0b";
+        ctx.lineWidth = 1.1;
+        roundRectPath(ctx, placed.x - bw / 2, placed.y - bh / 2, bw, bh, 4);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = seg.isOpenTraversal ? "#a7f3d0" : "#fde68a";
+        ctx.fillText(seg.badgeText, placed.x, placed.y + 0.5);
+      }
+      ctx.restore();
+    }
+  }
+
+  private drawXRayHudBanner(ctx: CanvasRenderingContext2D): void {
+    const text =
+      '👁 X-RAY ELEVATION [Tab / Hold V]  •  Teal: +3"  •  Violet: +6"  •  ⇈ Open Climb  •  🧗 Sheer  •  Coral: 1" Ledge';
+    ctx.save();
+    ctx.font = "700 10.5px 'Segoe UI', system-ui, sans-serif";
+    const w = Math.min(this.cssWidth - 28, ctx.measureText(text).width + 22);
+    const x = 14;
+    const y = 14;
+    ctx.fillStyle = "rgba(9, 16, 24, 0.92)";
+    ctx.strokeStyle = "#38bdf8";
+    ctx.lineWidth = 1.4;
+    roundRectPath(ctx, x, y, w, 24, 6);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = "#e0f2fe";
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    ctx.fillText(text, x + 11, y + 12.5);
     ctx.restore();
   }
 
@@ -2379,6 +3964,105 @@ export class BattlefieldCanvas {
     ctx.restore();
   }
 
+  private drawUnderDeckUnitCues(
+    ctx: CanvasRenderingContext2D,
+    sortedUnits: ReadonlyArray<{
+      profile: UnitProfile;
+      uState: UnitState;
+      idx: number;
+    }>,
+    selection: EntitySelection,
+    activeDragVisuals: ActiveUnitDragVisuals | null = null
+  ): void {
+    const state = this.store.getState();
+    if (state.terrain.length === 0 || sortedUnits.length === 0) return;
+
+    for (const { profile, uState } of sortedUnits) {
+      if (uState.flags.includes("ooa")) continue;
+      const overhangDeck = isUnitUnderOverhangingDeck(
+        { x: uState.x, y: uState.y },
+        uState.z,
+        state.terrain
+      );
+      if (!overhangDeck) continue;
+
+      const isSelected =
+        selection?.kind === "unit" && selection.id === profile.id;
+      const isHovered =
+        this.hovered?.kind === "unit" && this.hovered.id === profile.id;
+      const sp = this.worldToScreen(uState.x, uState.y);
+      const { rx, ry, isRound } = getBaseRadiiInches(profile.base);
+      const rxPx = Math.max(5, rx * this.pxPerInch);
+      const ryPx = Math.max(5, ry * this.pxPerInch);
+
+      // Check if an upper-deck unit overlaps this under-deck unit in 2D
+      const coveredByUpperUnit = sortedUnits.some(
+        (other) =>
+          other.profile.id !== profile.id &&
+          !other.uState.flags.includes("ooa") &&
+          other.uState.z > uState.z + 0.25 &&
+          distance2D(
+            { x: uState.x, y: uState.y },
+            { x: other.uState.x, y: other.uState.y }
+          ) <=
+            Math.max(rx, ry) + 1.0
+      );
+
+      ctx.save();
+      ctx.translate(sp.x, sp.y);
+      ctx.rotate((uState.rot * Math.PI) / 180);
+
+      // Dashed X-Ray ghost ring around base perimeter so token is unmistakable under bridges/overhangs
+      ctx.beginPath();
+      if (isRound) {
+        ctx.arc(0, 0, rxPx + 2.5, 0, Math.PI * 2);
+      } else {
+        ctx.ellipse(0, 0, rxPx + 2.5, ryPx + 2.5, 0, 0, Math.PI * 2);
+      }
+      ctx.setLineDash([4, 3]);
+      ctx.lineWidth = isSelected ? 2.4 : 1.75;
+      ctx.strokeStyle = isSelected
+        ? "#ffe07d"
+        : isHovered
+        ? "#7dd3fc"
+        : "rgba(56, 189, 248, 0.88)";
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+
+      // Suppress token underpass pill during an active drag of this unit (drag ruler pill already prints `⬇ Under Z 0"`)
+      const isActivelyDraggingThisUnit =
+        activeDragVisuals?.profile.id === profile.id;
+      if (
+        !isActivelyDraggingThisUnit &&
+        (this.pxPerInch >= 11 || coveredByUpperUnit || isSelected)
+      ) {
+        const tag = coveredByUpperUnit
+          ? `⬇ ${profile.code} Z ${formatSignedInches(uState.z)}`
+          : `⬇ UNDER Z ${formatSignedInches(uState.z)}`;
+        ctx.save();
+        ctx.font = "800 8.5px 'Segoe UI', system-ui, sans-serif";
+        const tw = ctx.measureText(tag).width + 8;
+        const bottomOffset = uState.flags.includes("down") ? 24 : 11;
+        const badgeX = coveredByUpperUnit ? sp.x + rxPx + tw * 0.5 + 5 : sp.x;
+        const badgeY = coveredByUpperUnit
+          ? sp.y - 2
+          : sp.y + ryPx + bottomOffset;
+        ctx.fillStyle = "rgba(8, 22, 34, 0.92)";
+        ctx.strokeStyle = isSelected ? "#ffe07d" : "#38bdf8";
+        ctx.lineWidth = 1.1;
+        roundRectPath(ctx, badgeX - tw / 2, badgeY - 6.5, tw, 13, 4);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = isSelected ? "#fef08a" : "#bae6fd";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(tag, badgeX, badgeY + 0.5);
+        ctx.restore();
+      }
+    }
+  }
+
   private drawUnitToken(
     ctx: CanvasRenderingContext2D,
     profile: UnitProfile,
@@ -2410,7 +4094,48 @@ export class BattlefieldCanvas {
       return true;
     });
 
+    const combatTargeting = this.store.getCombatTargeting();
+    const xrayActive = this.store.isXRayActive();
+    const isActivelyDragged = Boolean(
+      this.dragState?.kind === "unit" && this.dragState.unitId === profile.id
+    );
+    const isHoveredCombatTarget = Boolean(
+      combatTargeting &&
+        (isHovered || combatTargeting.lockedTargetUnitId === profile.id)
+    );
+    const xrayStyle = computeXRayElevatedUnitVisualStyle({
+      xrayActive,
+      unitZ: uState.z,
+      isActivelyDragged,
+      isHoveredCombatTarget,
+      isHoveredUnit: isHovered,
+    });
+    const underDeckStyle = computeUnderDeckUnitVisualStyle({
+      xrayActive,
+      isUnderOverhangingDeck: Boolean(
+        !isOoA &&
+          isUnitUnderOverhangingDeck(
+            { x: uState.x, y: uState.y },
+            uState.z,
+            state.terrain
+          )
+      ),
+      isActivelyDragged,
+      isHoveredOrTargeted: isHovered || isHoveredCombatTarget,
+    });
+
     ctx.save();
+    if (xrayStyle.blurred) {
+      ctx.globalAlpha *= xrayStyle.alphaMultiplier;
+      if ("filter" in ctx) {
+        ctx.filter = xrayStyle.filter;
+      }
+    } else if (underDeckStyle.blurred) {
+      ctx.globalAlpha *= underDeckStyle.alphaMultiplier;
+      if ("filter" in ctx) {
+        ctx.filter = underDeckStyle.filter;
+      }
+    }
     ctx.translate(sp.x, sp.y);
 
     // 1. Acting-unit halo + Inspected selection / hover halo
@@ -2447,10 +4172,12 @@ export class BattlefieldCanvas {
       ctx.restore();
     }
 
-    // 2. Rotated base body & facing notch (dimmed to 35% opacity when Out of Action)
+    // 2. Rotated base body & facing notch (dimmed to 35% when OoA, or 76% + cool overhead shadow tint when under a deck in Normal view)
     ctx.save();
     if (isOoA) {
-      ctx.globalAlpha = 0.35;
+      ctx.globalAlpha *= 0.35;
+    } else if (underDeckStyle.isUnderDeckShaded) {
+      ctx.globalAlpha *= underDeckStyle.discAlphaMultiplier;
     }
     ctx.rotate((uState.rot * Math.PI) / 180);
 
@@ -2483,6 +4210,19 @@ export class BattlefieldCanvas {
     ctx.fillStyle = baseGrad;
     ctx.fill();
     ctx.restore();
+
+    if (underDeckStyle.coolShadowOverlayAlpha > 0) {
+      ctx.save();
+      ctx.beginPath();
+      if (isRound) {
+        ctx.arc(0, 0, rxPx, 0, Math.PI * 2);
+      } else {
+        ctx.ellipse(0, 0, rxPx, ryPx, 0, 0, Math.PI * 2);
+      }
+      ctx.fillStyle = `rgba(10, 22, 38, ${underDeckStyle.coolShadowOverlayAlpha})`;
+      ctx.fill();
+      ctx.restore();
+    }
 
     // Metallic base rim
     ctx.beginPath();
@@ -3222,6 +4962,45 @@ export class BattlefieldCanvas {
     ctx.fill();
     ctx.restore();
 
+    // 2.5. Gap Jump Leap Arcs across elevated gaps
+    if (v.eval3D.previewGapJumpEvents.length > 0) {
+      for (const jump of v.eval3D.previewGapJumpEvents) {
+        const sTakeoff = this.worldToScreen(
+          jump.takeoffEdgePoint.x,
+          jump.takeoffEdgePoint.y
+        );
+        const sLanding = this.worldToScreen(
+          jump.landingEdgePoint.x,
+          jump.landingEdgePoint.y
+        );
+        const midX = (sTakeoff.x + sLanding.x) * 0.5;
+        const midY =
+          (sTakeoff.y + sLanding.y) * 0.5 -
+          Math.max(14, Math.hypot(sLanding.x - sTakeoff.x, sLanding.y - sTakeoff.y) * 0.28);
+
+        ctx.save();
+        ctx.beginPath();
+        ctx.moveTo(sTakeoff.x, sTakeoff.y);
+        ctx.quadraticCurveTo(midX, midY, sLanding.x, sLanding.y);
+        ctx.setLineDash([5, 3]);
+        ctx.strokeStyle = "#38bdf8";
+        ctx.lineWidth = 2.6;
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        for (const pt of [sTakeoff, sLanding]) {
+          ctx.beginPath();
+          ctx.arc(pt.x, pt.y, 4.2, 0, Math.PI * 2);
+          ctx.fillStyle = "#38bdf8";
+          ctx.fill();
+          ctx.lineWidth = 1.4;
+          ctx.strokeStyle = "#0b0d10";
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+    }
+
     // 3. Numbered corner waypoint nodes (1, 2, 3...)
     if (v.waypoints.length > 0) {
       let cumDist = 0;
@@ -3700,27 +5479,54 @@ export class BattlefieldCanvas {
         fg = "#ffd4c2";
       }
     } else if (v.shiftBypass) {
-      distText = `${ev.effectiveMoveDist.toFixed(2)}" / ${v.modeLabel} ${
-        v.maxMove
-      }"${flySuffix} [SHIFT FREE]`;
+      const capText = formatMoveAllowanceDisplay(
+        v.maxMove,
+        v.profile.move,
+        v.currentState.flags.includes("down")
+      );
+      distText = `${ev.effectiveMoveDist.toFixed(2)}" / ${v.modeLabel} ${capText}"${flySuffix} [SHIFT FREE]`;
       border = "#f0c75e";
       fg = "#fff1bf";
     } else if (ev.effectiveMoveDist > v.maxMove + 1e-4) {
-      distText = `${ev.effectiveMoveDist.toFixed(2)}" / ${v.modeLabel} ${
-        v.maxMove
-      }"${flySuffix} [FREE]`;
+      const capText = formatMoveAllowanceDisplay(
+        v.maxMove,
+        v.profile.move,
+        v.currentState.flags.includes("down")
+      );
+      distText = `${ev.effectiveMoveDist.toFixed(2)}" / ${v.modeLabel} ${capText}"${flySuffix} [FREE]`;
       border = "#f09848";
       fg = "#ffd2a6";
     } else {
-      distText = `${ev.effectiveMoveDist.toFixed(2)}" / ${v.modeLabel} ${
-        v.maxMove
-      }"${flySuffix}`;
+      const capText = formatMoveAllowanceDisplay(
+        v.maxMove,
+        v.profile.move,
+        v.currentState.flags.includes("down")
+      );
+      distText = `${ev.effectiveMoveDist.toFixed(2)}" / ${v.modeLabel} ${capText}"${flySuffix}`;
       border = "#7ee0a8";
       fg = "#d8ffea";
     }
 
     // Collect tactical verticality, obstacle routing/gap, terrain hazard, difficult 2x, and 3D melee proximity callouts
     const callouts: string[] = [];
+
+    if (ev.availableTargetFloors.length >= 2) {
+      const floors = ev.availableTargetFloors;
+      const curFloorIdx = Math.max(
+        0,
+        floors.findIndex((f) => Math.abs(f - ev.landingZ) <= 0.2)
+      );
+      const nextFloorZ = floors[(curFloorIdx + 1) % floors.length];
+      const isUnderpass = curFloorIdx < floors.length - 1;
+      const curTag = isUnderpass
+        ? `⬇ Under Z ${formatSignedInches(ev.landingZ)}`
+        : `⬆ Top Z ${formatSignedInches(ev.landingZ)}`;
+      const nextTag =
+        nextFloorZ < ev.landingZ - 0.1
+          ? `Under ${formatSignedInches(nextFloorZ)}`
+          : `Top ${formatSignedInches(nextFloorZ)}`;
+      callouts.push(`${curTag} • [Alt] ${nextTag}`);
+    }
 
     if (ev.gapTooNarrow) {
       callouts.push("⛔ GAP TOO NARROW");
@@ -3734,22 +5540,110 @@ export class BattlefieldCanvas {
       callouts.push("🌿 DIFFICULT ×2");
     }
 
-    if (!v.profile.fly && this.store.getAutoSnapZ()) {
-      if (!ev.clampedAtWallBase && ev.totalClimbCost > 1e-4) {
-        callouts.push(`🧗 CLIMB +${ev.totalClimbCost.toFixed(1)}"`);
+    const state = this.store.getState();
+    const isChargingDrag =
+      v.dragModeAtStart === "charge" ||
+      (state.activeActivation?.unitId === v.profile.id &&
+        state.activeActivation.movementSlot === "charge");
+
+    const isLandingWithinMeleeOfChargeTarget = (
+      landingCenter: Point2D,
+      landingZ: number
+    ): boolean => {
+      if (!isChargingDrag) return false;
+      const candidateTargets = this.store
+        .getActiveUnitFootprints(v.profile.id)
+        .filter((o) => {
+          if (o.side === v.profile.side) return false;
+          if (
+            v.exemptEnemyTargetIds &&
+            v.exemptEnemyTargetIds.length > 0 &&
+            !v.exemptEnemyTargetIds.includes(o.id)
+          ) {
+            return false;
+          }
+          return true;
+        });
+      for (const tgt of candidateTargets) {
+        const g2 = measureBaseEdgeGap2D(
+          {
+            center: landingCenter,
+            rot: v.currentState.rot,
+            base: v.profile.base,
+          },
+          tgt
+        ).gap2D;
+        const g3 = measureBaseEdgeGap3D(g2, landingZ, tgt.z);
+        if (g3 <= meleeRange + 1e-4) return true;
       }
-      if (ev.previewFallEvents.length > 0) {
-        const lastFall = ev.previewFallEvents[ev.previewFallEvents.length - 1];
+      return false;
+    };
+
+    if (!v.profile.fly && this.store.getAutoSnapZ()) {
+      if (!ev.clampedAtWallBase && ev.climbEvents.length > 0) {
+        const sheerTotal = ev.climbEvents.reduce((s, c) => s + c.climbHeight, 0);
+        callouts.push(`[CLIMB +${sheerTotal.toFixed(1)}" • RISKY]`);
+      } else if (!ev.clampedAtWallBase && ev.openClimbEvents.length > 0) {
+        const openTotal = ev.openClimbEvents.reduce((s, c) => s + c.climbHeight, 0);
+        callouts.push(`[⇈ OPEN CLIMB +${openTotal.toFixed(1)}"]`);
+      }
+
+      if (ev.gapJumpEvents.length > 0) {
+        const lastJump = ev.gapJumpEvents[ev.gapJumpEvents.length - 1];
         callouts.push(
-          `⬇ DROP -${lastFall.dropInches.toFixed(1)}" (+${lastFall.bonusInjuryDice}D INJ)`
+          `[JUMP ${lastJump.gapWidthInches.toFixed(1)}" GAP • RISKY]`
         );
+      }
+
+      if (ev.fallEvents.length > 0) {
+        const lastFall = ev.fallEvents[ev.fallEvents.length - 1];
+        const minDiveDrop = ruleset.movement.divingChargeMinDropInches ?? 3.0;
+        const fallPos = lastFall.fallLandingPos ?? ev.landingPos;
+        const fallZ = lastFall.fallLandingZ ?? lastFall.toZ;
+        if (
+          lastFall.dropInches >= minDiveDrop - 1e-4 &&
+          isLandingWithinMeleeOfChargeTarget(fallPos, fallZ)
+        ) {
+          callouts.push(
+            `[🦅 DIVING CHARGE -${lastFall.dropInches.toFixed(1)}" • RISKY → +1D MELEE]`
+          );
+          border = "#38bdf8";
+          fg = "#e0f2fe";
+        } else {
+          callouts.push(
+            `[DROP -${lastFall.dropInches.toFixed(1)}" • FALL +${lastFall.bonusInjuryDice} InjD]`
+          );
+        }
+      }
+    } else if (v.profile.fly && isChargingDrag) {
+      const minDiveDrop = ruleset.movement.divingChargeMinDropInches ?? 3.0;
+      const flyDrop = v.startZ - ev.landingZ;
+      if (
+        flyDrop >= minDiveDrop - 1e-4 &&
+        isLandingWithinMeleeOfChargeTarget(ev.landingPos, ev.landingZ)
+      ) {
+        callouts.push(
+          `[🦅 DIVING CHARGE -${flyDrop.toFixed(1)}" • RISKY → +1D MELEE]`
+        );
+        border = "#38bdf8";
+        fg = "#e0f2fe";
       }
     }
 
     if (ev.traversedHazardTags.includes("mined")) {
       callouts.push("💣 MINED");
     }
-    if (ev.traversedHazardTags.includes("dangerous")) {
+    if (ev.dangerousTerrainEvents.length > 0) {
+      const ev0 = ev.dangerousTerrainEvents[0];
+      const rider = ev0.hasFire
+        ? " (FIRE)"
+        : ev0.hasGas
+        ? " (GAS)"
+        : ev0.hasShrapnel
+        ? " (SHRAPNEL)"
+        : "";
+      callouts.push(`[⚠ DANGEROUS${rider} • RISKY]`);
+    } else if (ev.traversedHazardTags.includes("dangerous")) {
       callouts.push("⚠ DANGEROUS");
     }
 
@@ -4201,7 +6095,10 @@ export class BattlefieldCanvas {
 
       for (const c of contacts) {
         const isGrantingAgainstRay =
-          !hasObserver || activeCoverTerrainId === c.terrainId;
+          !hasObserver ||
+          (activeCoverTerrainId !== null &&
+            (activeCoverTerrainId === c.terrainId ||
+              Boolean(c.mergedTerrainIds?.includes(activeCoverTerrainId))));
         const primaryStroke = !hasObserver
           ? "#34d399"
           : isGrantingAgainstRay
@@ -4349,6 +6246,58 @@ function getTerrainVisualStyle(piece: TerrainPiece): {
       dashed: true,
     };
   }
+  if (
+    piece.partRole === "ladder" ||
+    piece.tags.includes("ladder") ||
+    piece.tags.includes("stairs") ||
+    piece.tags.includes("ramp") ||
+    piece.tags.includes("climb_device")
+  ) {
+    return {
+      fill: "rgba(20, 74, 58, 0.78)",
+      stroke: "#34d399",
+      borderWidth: 1.9,
+      dashed: false,
+    };
+  }
+  if (piece.partRole === "window") {
+    return {
+      fill: "rgba(168, 130, 72, 0.56)",
+      stroke: "#facc15",
+      borderWidth: 1.8,
+      dashed: true,
+    };
+  }
+  if (piece.partRole === "wall" || piece.tags.includes("wall")) {
+    return {
+      fill: "rgba(44, 50, 60, 0.90)",
+      stroke: "#cbd5e1",
+      borderWidth: 2.1,
+      dashed: false,
+    };
+  }
+  if (piece.tags.includes("bridge")) {
+    return {
+      fill: "rgba(116, 86, 52, 0.72)",
+      stroke: "#d9a76a",
+      borderWidth: 2.0,
+      dashed: false,
+    };
+  }
+  if (
+    (piece.partRole === "floor" && piece.floorZ > 0.5) ||
+    (piece.floorZ > 3.5 && piece.tags.includes("elevated"))
+  ) {
+    return {
+      fill:
+        piece.floorZ > 3.5
+          ? "rgba(88, 76, 108, 0.68)"
+          : "rgba(68, 82, 96, 0.64)",
+      stroke: piece.floorZ > 3.5 ? "#d8b4fe" : "#93c5fd",
+      borderWidth: 1.9,
+      dashed: false,
+    };
+  }
   if (piece.tags.includes("impassable") && !piece.tags.includes("blocking")) {
     return {
       fill: "rgba(32, 16, 18, 0.88)",
@@ -4362,6 +6311,30 @@ function getTerrainVisualStyle(piece: TerrainPiece): {
       fill: "rgba(30, 34, 40, 0.92)",
       stroke: "#e2e8f0",
       borderWidth: 2.3,
+      dashed: false,
+    };
+  }
+  if (piece.tags.includes("dangerous_fire")) {
+    return {
+      fill: "rgba(180, 52, 20, 0.48)",
+      stroke: "#fb923c",
+      borderWidth: 1.9,
+      dashed: true,
+    };
+  }
+  if (piece.tags.includes("dangerous_gas")) {
+    return {
+      fill: "rgba(116, 148, 28, 0.42)",
+      stroke: "#bef264",
+      borderWidth: 1.9,
+      dashed: true,
+    };
+  }
+  if (piece.tags.includes("trench_wall") && piece.floorZ > 0) {
+    return {
+      fill: "rgba(86, 72, 52, 0.64)",
+      stroke: "#c2a174",
+      borderWidth: 2.0,
       dashed: false,
     };
   }
@@ -4458,6 +6431,1088 @@ function roundRectPath(
 export function formatSignedInches(val: number): string {
   if (val > 0) return `+${val}"`;
   return `${val}"`;
+}
+
+function formatMoveAllowanceDisplay(
+  val: number,
+  baseMove: number,
+  isDown: boolean
+): string {
+  if (Math.abs(val - Math.round(val)) < 1e-4) {
+    return isDown || val < baseMove - 1e-4
+      ? val.toFixed(1)
+      : `${Math.round(val)}`;
+  }
+  if (Math.abs(val * 10 - Math.round(val * 10)) < 1e-3) {
+    return val.toFixed(1);
+  }
+  return val.toFixed(2);
+}
+
+/**
+ * Strict `partRole` filter for `Z +X"` floor elevation badges:
+ * ONLY walkable `"floor"`, `"bank"`, or `"trench_lane"` surfaces with `floorZ !== 0`
+ * (or legacy/standalone non-wall/non-ladder terrain), NEVER `"window"`, `"wall"`,
+ * `"cover"`, `"ladder"`, or `"footprint"` sub-parts.
+ */
+export function isFloorElevationPillCandidate(piece: TerrainPiece): boolean {
+  if (piece.points.length < 3) return false;
+  if (Math.abs(piece.floorZ) <= 0.05) return false;
+  if (piece.partRole) {
+    return (
+      piece.partRole === "floor" ||
+      piece.partRole === "bank" ||
+      piece.partRole === "trench_lane"
+    );
+  }
+  return (
+    !piece.tags.includes("impassable") &&
+    !piece.tags.includes("wall") &&
+    !piece.tags.includes("ladder") &&
+    !piece.tags.includes("stairs") &&
+    !piece.tags.includes("ramp") &&
+    !piece.tags.includes("climb_device") &&
+    !piece.tags.includes("smoke")
+  );
+}
+
+function polygonUnsignedArea(points: readonly Point2D[]): number {
+  if (points.length < 3) return 0;
+  let sum = 0;
+  for (let i = 0; i < points.length; i++) {
+    const a = points[i];
+    const b = points[(i + 1) % points.length];
+    sum += a.x * b.y - b.x * a.y;
+  }
+  return Math.abs(sum) * 0.5;
+}
+
+function arePolygonsTouchingOrAdjacent(
+  polyA: Point2D[],
+  polyB: Point2D[],
+  maxGapInches = 0.25
+): boolean {
+  for (const pt of polyA) {
+    if (
+      pointInPolygon(pt, polyB) ||
+      distanceToPolygonEdges(pt, polyB) <= maxGapInches
+    ) {
+      return true;
+    }
+  }
+  for (const pt of polyB) {
+    if (
+      pointInPolygon(pt, polyA) ||
+      distanceToPolygonEdges(pt, polyA) <= maxGapInches
+    ) {
+      return true;
+    }
+  }
+  for (let i = 0; i < polyA.length; i++) {
+    const mid = {
+      x: (polyA[i].x + polyA[(i + 1) % polyA.length].x) * 0.5,
+      y: (polyA[i].y + polyA[(i + 1) % polyA.length].y) * 0.5,
+    };
+    if (
+      pointInPolygon(mid, polyB) ||
+      distanceToPolygonEdges(mid, polyB) <= maxGapInches
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Deduplicates co-elevated adjacent floor slabs so a continuous deck at the same `floorZ`
+ * displays one clean `Z +X"` pill while distinct elevation tiers (e.g. `+3"` & `+6"` on
+ * `2-Story Sniper Tower`) or separated walkways across a chasm each display their own badge.
+ */
+export function selectRepresentativeFloorPillIds(
+  terrain: readonly TerrainPiece[]
+): Set<string> {
+  const candidates = terrain.filter(isFloorElevationPillCandidate);
+  const visited = new Set<string>();
+  const kept = new Set<string>();
+
+  for (let i = 0; i < candidates.length; i++) {
+    const seed = candidates[i];
+    if (visited.has(seed.id)) continue;
+
+    const cluster: TerrainPiece[] = [seed];
+    visited.add(seed.id);
+    for (let q = 0; q < cluster.length; q++) {
+      const cur = cluster[q];
+      for (let j = 0; j < candidates.length; j++) {
+        const other = candidates[j];
+        if (visited.has(other.id)) continue;
+        if (Math.abs(cur.floorZ - other.floorZ) > 0.05) continue;
+        if (
+          arePolygonsTouchingOrAdjacent(cur.points, other.points, 0.25)
+        ) {
+          visited.add(other.id);
+          cluster.push(other);
+        }
+      }
+    }
+
+    let best = cluster[0];
+    let bestArea = polygonUnsignedArea(best.points);
+    for (let k = 1; k < cluster.length; k++) {
+      const area = polygonUnsignedArea(cluster[k].points);
+      if (area > bestArea) {
+        best = cluster[k];
+        bestArea = area;
+      }
+    }
+    kept.add(best.id);
+  }
+
+  return kept;
+}
+
+/**
+ * Finds an uncovered interior world anchor for a floor deck's `Z +X"` badge so lower-tier
+ * badges (e.g. `+3"` Tier-1 deck under a `+6"` Crow's Nest, or L-shaped decks) sit cleanly
+ * on the visible playable floor rather than underneath an upper story or wall.
+ */
+export function computeFloorPillWorldAnchor(
+  piece: TerrainPiece,
+  allTerrain: readonly TerrainPiece[]
+): Point2D {
+  const rawCentroid = polygonCentroid(piece.points);
+  const upperOverlays = allTerrain.filter(
+    (other) =>
+      other.id !== piece.id &&
+      other.points.length >= 3 &&
+      (other.floorZ > piece.floorZ + 0.25 ||
+        (other.blockingZ > piece.floorZ + 0.25 &&
+          (other.partRole === "wall" ||
+            other.partRole === "window" ||
+            other.partRole === "doorway" ||
+            other.partRole === "breach" ||
+            other.partRole === "ladder")))
+  );
+
+  const isUncoveredInterior = (pt: Point2D): boolean => {
+    if (!pointInPolygon(pt, piece.points)) return false;
+    for (const ov of upperOverlays) {
+      if (pointInPolygon(pt, ov.points)) return false;
+    }
+    return true;
+  };
+
+  if (
+    isUncoveredInterior(rawCentroid) &&
+    distanceToPolygonEdges(rawCentroid, piece.points) >= 0.45 &&
+    upperOverlays.every(
+      (ov) => distanceToPolygonEdges(rawCentroid, ov.points) >= 0.35
+    )
+  ) {
+    return rawCentroid;
+  }
+
+  let minX = Number.POSITIVE_INFINITY;
+  let maxX = Number.NEGATIVE_INFINITY;
+  let minY = Number.POSITIVE_INFINITY;
+  let maxY = Number.NEGATIVE_INFINITY;
+  for (const pt of piece.points) {
+    if (pt.x < minX) minX = pt.x;
+    if (pt.x > maxX) maxX = pt.x;
+    if (pt.y < minY) minY = pt.y;
+    if (pt.y > maxY) maxY = pt.y;
+  }
+
+  let bestPt: Point2D | null = null;
+  let bestClearance = -1;
+  const steps = 6;
+  for (let ix = 1; ix <= steps; ix++) {
+    const x = minX + ((maxX - minX) * ix) / (steps + 1);
+    for (let iy = 1; iy <= steps; iy++) {
+      const y = minY + ((maxY - minY) * iy) / (steps + 1);
+      const cand = { x, y };
+      if (!isUncoveredInterior(cand)) continue;
+      let clearance = distanceToPolygonEdges(cand, piece.points);
+      for (const ov of upperOverlays) {
+        clearance = Math.min(clearance, distanceToPolygonEdges(cand, ov.points));
+      }
+      if (clearance > bestClearance) {
+        bestClearance = clearance;
+        bestPt = cand;
+      }
+    }
+  }
+
+  return bestPt ?? rawCentroid;
+}
+
+function findConnectedUpperDeckFloorZ(
+  ladderPiece: TerrainPiece,
+  allTerrain: readonly TerrainPiece[]
+): number | null {
+  let bestUpperZ: number | null = null;
+  for (const other of allTerrain) {
+    if (other.id === ladderPiece.id || other.points.length < 3) continue;
+    if (!isFloorElevationPillCandidate(other)) continue;
+    if (other.floorZ <= ladderPiece.floorZ + 0.45) continue;
+    if (!arePolygonsTouchingOrAdjacent(ladderPiece.points, other.points, 0.35)) {
+      continue;
+    }
+    if (bestUpperZ === null || other.floorZ > bestUpperZ) {
+      bestUpperZ = roundCoord(other.floorZ);
+    }
+  }
+  return bestUpperZ;
+}
+
+function computeMaxPolygonEdgeLength(points: readonly Point2D[]): number {
+  let maxLen = 0;
+  for (let i = 0; i < points.length; i++) {
+    const d = distance2D(points[i], points[(i + 1) % points.length]);
+    if (d > maxLen) maxLen = d;
+  }
+  return maxLen;
+}
+
+export interface UnitUnderDeckNormalVisualStyle {
+  isUnderDeckShaded: boolean;
+  blurred: boolean;
+  filter: string;
+  alphaMultiplier: number;
+  discAlphaMultiplier: number;
+  coolShadowOverlayAlpha: number;
+}
+
+/**
+ * Computes Normal-view light out-of-focus treatment (`blur(0.85px)` + `0.78` alpha)
+ * for units standing underneath a suspended bridge/overhang (`unit.z < deck.floorZ`),
+ * snapping back to `0px` blur / `1.0` crisp opacity when Tactical X-Ray is ON or while
+ * actively dragged, hovered, or targeted.
+ */
+export function computeUnderDeckUnitVisualStyle(input: {
+  xrayActive: boolean;
+  isUnderOverhangingDeck: boolean;
+  isActivelyDragged: boolean;
+  isHoveredOrTargeted?: boolean;
+}): UnitUnderDeckNormalVisualStyle {
+  if (
+    input.xrayActive ||
+    !input.isUnderOverhangingDeck ||
+    input.isActivelyDragged ||
+    input.isHoveredOrTargeted
+  ) {
+    return {
+      isUnderDeckShaded: false,
+      blurred: false,
+      filter: "none",
+      alphaMultiplier: 1,
+      discAlphaMultiplier: 1,
+      coolShadowOverlayAlpha: 0,
+    };
+  }
+  return {
+    isUnderDeckShaded: true,
+    blurred: true,
+    filter: "blur(0.85px)",
+    alphaMultiplier: 0.78,
+    discAlphaMultiplier: 1,
+    coolShadowOverlayAlpha: 0.14,
+  };
+}
+
+export function shouldUseOuterMarginNameplate(piece: TerrainPiece): boolean {
+  if (piece.compoundId) return false;
+  if (
+    piece.partRole === "wall" ||
+    piece.partRole === "window" ||
+    piece.partRole === "doorway" ||
+    piece.partRole === "cover" ||
+    piece.partRole === "landmark"
+  ) {
+    return false;
+  }
+  if (piece.tags.includes("impassable") || piece.tags.includes("non_standable")) {
+    return false;
+  }
+  return true;
+}
+
+export function computeOuterMarginNameplateBox(input: {
+  anchorScreenX: number;
+  southScreenY: number;
+  northScreenY: number;
+  minWorldY: number;
+  boxHeightPx: number;
+  viewportHeightPx: number;
+}): { cx: number; cy: number; side: "south" | "north" } {
+  const southCy = input.southScreenY + input.boxHeightPx * 0.5 + 7;
+  if (
+    input.minWorldY < 2.2 ||
+    southCy + input.boxHeightPx * 0.5 > input.viewportHeightPx - 16
+  ) {
+    return {
+      cx: input.anchorScreenX,
+      cy: input.northScreenY - input.boxHeightPx * 0.5 - 7,
+      side: "north",
+    };
+  }
+  return {
+    cx: input.anchorScreenX,
+    cy: southCy,
+    side: "south",
+  };
+}
+
+export interface ScreenBadgeBox {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+  text?: string;
+}
+
+/**
+ * Deduplicates and nudges screen-space badges (`🧗 +X"`, `⇈`, `Z +X"`, aperture tags)
+ * across a shared `placedBoxes` pass so multi-tier edges, walkways, and openings
+ * never render overlapping pills.
+ */
+export function placeNonOverlappingXRayBadge(input: {
+  cx: number;
+  cy: number;
+  width: number;
+  height: number;
+  text: string;
+  placedBoxes: ScreenBadgeBox[];
+  tangentDir?: Point2D;
+  normalDir?: Point2D;
+  edgeLenPx?: number;
+  paddingPx?: number;
+  inwardStepsPx?: readonly number[];
+  isValidCandidate?: (cand: Point2D) => boolean;
+}): Point2D | null {
+  const pad = input.paddingPx ?? 3;
+  const hw = input.width * 0.5;
+  const hh = input.height * 0.5;
+
+  // Deduplicate identical pill text at virtually the same seam location
+  for (const b of input.placedBoxes) {
+    if (b.text === input.text) {
+      const bcx = (b.minX + b.maxX) * 0.5;
+      const bcy = (b.minY + b.maxY) * 0.5;
+      if (Math.hypot(bcx - input.cx, bcy - input.cy) <= 18) {
+        return null;
+      }
+    }
+  }
+
+  const collides = (x: number, y: number): boolean => {
+    const minX = x - hw - pad;
+    const maxX = x + hw + pad;
+    const minY = y - hh - pad;
+    const maxY = y + hh + pad;
+    for (const b of input.placedBoxes) {
+      if (
+        b.maxX >= minX &&
+        b.minX <= maxX &&
+        b.maxY >= minY &&
+        b.minY <= maxY
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const candidates: Point2D[] = [{ x: input.cx, y: input.cy }];
+  const tx = input.tangentDir?.x ?? 1;
+  const ty = input.tangentDir?.y ?? 0;
+  const nx = input.normalDir?.x ?? 0;
+  const ny = input.normalDir?.y ?? 1;
+  const maxTanShift =
+    input.edgeLenPx !== undefined
+      ? Math.max(0, input.edgeLenPx * 0.45 - hw * 0.25)
+      : Math.max(48, input.width + pad + 6);
+
+  const tanClear = Math.ceil(input.width + pad + 2);
+  const normClear = Math.ceil(input.height + pad + 2);
+
+  if (input.inwardStepsPx && input.inwardStepsPx.length > 0) {
+    for (const inStep of input.inwardStepsPx) {
+      candidates.push({
+        x: input.cx + nx * inStep,
+        y: input.cy + ny * inStep,
+      });
+    }
+    for (const inStep of [0, 6, 12]) {
+      for (const tStep of [normClear, -normClear, normClear * 1.8, -normClear * 1.8]) {
+        candidates.push({
+          x: input.cx + nx * inStep + tx * tStep,
+          y: input.cy + ny * inStep + ty * tStep,
+        });
+      }
+    }
+  }
+
+  for (const shift of [22, -22, tanClear, -tanClear]) {
+    if (Math.abs(shift) <= maxTanShift + 1e-3) {
+      candidates.push({
+        x: input.cx + tx * shift,
+        y: input.cy + ty * shift,
+      });
+    }
+  }
+  for (const nShift of [normClear, -normClear, normClear * 2, -normClear * 2]) {
+    candidates.push({
+      x: input.cx + nx * nShift,
+      y: input.cy + ny * nShift,
+    });
+    if (maxTanShift >= 16) {
+      candidates.push({
+        x: input.cx + tx * 18 + nx * nShift,
+        y: input.cy + ty * 18 + ny * nShift,
+      });
+      candidates.push({
+        x: input.cx - tx * 18 + nx * nShift,
+        y: input.cy - ty * 18 + ny * nShift,
+      });
+    }
+  }
+
+  for (const cand of candidates) {
+    if (input.isValidCandidate && !input.isValidCandidate(cand)) {
+      continue;
+    }
+    if (!collides(cand.x, cand.y)) {
+      input.placedBoxes.push({
+        minX: cand.x - hw,
+        maxX: cand.x + hw,
+        minY: cand.y - hh,
+        maxY: cand.y + hh,
+        text: input.text,
+      });
+      return cand;
+    }
+  }
+
+  return null;
+}
+
+export interface ComputedXRayLedgeSegment {
+  pieceId: string;
+  groupKey: string;
+  pieceFloorZ: number;
+  start: Point2D;
+  end: Point2D;
+  mid: Point2D;
+  outNormal: Point2D;
+  segLenInches: number;
+  dropDelta: number;
+  isOpenTraversal: boolean;
+  badgeText: string;
+}
+
+function isLadderTerrainPiece(p: TerrainPiece): boolean {
+  return (
+    p.partRole === "ladder" ||
+    p.tags.includes("ladder") ||
+    p.tags.includes("stairs") ||
+    p.tags.includes("ramp") ||
+    p.tags.includes("climb_device")
+  );
+}
+
+function isWalkableXRayDeckPiece(p: TerrainPiece): boolean {
+  return (
+    !p.tags.includes("impassable") &&
+    !p.tags.includes("wall") &&
+    !p.tags.includes("non_standable") &&
+    !p.tags.includes("aperture_breach_both") &&
+    p.partRole !== "wall" &&
+    p.partRole !== "window" &&
+    p.partRole !== "doorway" &&
+    p.partRole !== "breach" &&
+    p.partRole !== "cover" &&
+    p.partRole !== "landmark" &&
+    !isLadderTerrainPiece(p)
+  );
+}
+
+/**
+ * Slices elevated walkable deck edges to extract:
+ *  1. `rimSegments`: Open un-walled `>= 1.0"` drop-off segments (excluding solid perimeter walls & lintels).
+ *  2. `climbPillSegments`: Deduplicated & prioritized `🧗 +X"` / `⇈ OPEN +X"` climb pills
+ *     (computing true base-landing drop height so `+6.0"` beats narrow `+3.0"` outer lips,
+ *     excluding wall/ladder/window/breach spans, and capping to at most `1` pill per continuous open ledge direction).
+ */
+export function computeOpenXRayLedgeSegments(
+  terrain: readonly TerrainPiece[]
+): {
+  rimSegments: ComputedXRayLedgeSegment[];
+  climbPillSegments: ComputedXRayLedgeSegment[];
+} {
+  const rimSegments: ComputedXRayLedgeSegment[] = [];
+  const rawClimbCandidates: ComputedXRayLedgeSegment[] = [];
+
+  for (const piece of terrain) {
+    if (piece.points.length < 3 || piece.floorZ < 1.0 - 1e-4) continue;
+    if (!isWalkableXRayDeckPiece(piece)) continue;
+
+    const isTrenchOpenEdge =
+      piece.tags.includes("trench_wall") && piece.floorZ <= 3.0 + 1e-4;
+    const groupKey = piece.compoundId ?? piece.id;
+    const nPts = piece.points.length;
+
+    for (let i = 0; i < nPts; i++) {
+      const a = piece.points[i];
+      const b = piece.points[(i + 1) % nPts];
+      const edgeLen = distance2D(a, b);
+      if (edgeLen < 0.35) continue;
+
+      const edgeMid = { x: (a.x + b.x) * 0.5, y: (a.y + b.y) * 0.5 };
+      let nx = -(b.y - a.y) / edgeLen;
+      let ny = (b.x - a.x) / edgeLen;
+      if (
+        pointInPolygon(
+          { x: edgeMid.x + nx * 0.08, y: edgeMid.y + ny * 0.08 },
+          piece.points
+        )
+      ) {
+        nx = -nx;
+        ny = -ny;
+      }
+
+      const steps = Math.max(4, Math.ceil(edgeLen / 0.15));
+      interface SliceEval {
+        t0: number;
+        t1: number;
+        rimOpen: boolean;
+        climbEligible: boolean;
+        dropDelta: number;
+      }
+      const slices: SliceEval[] = [];
+
+      for (let s = 0; s < steps; s++) {
+        const t0 = s / steps;
+        const t1 = (s + 1) / steps;
+        const tm = (s + 0.5) / steps;
+        const mx = a.x + (b.x - a.x) * tm;
+        const my = a.y + (b.y - a.y) * tm;
+
+        let blockedByWall = false;
+        let touchesLadder = false;
+        let touchesWindowOrBreach = false;
+        let seamBridged = false;
+
+        for (const other of terrain) {
+          if (other.id === piece.id || other.points.length < 3) continue;
+          const otherWalkable = isWalkableXRayDeckPiece(other);
+          const otherLadder = isLadderTerrainPiece(other);
+          const topZ = Math.max(other.floorZ, other.blockingZ);
+          const botZ = other.undersideZ ?? Number.NEGATIVE_INFINITY;
+
+          // Solid walls, pillars, and upper doorway/window lintels blocking `[piece.floorZ, piece.floorZ + 1.45"]`
+          if (
+            !otherWalkable &&
+            !otherLadder &&
+            topZ >= piece.floorZ + 1.45 &&
+            botZ <= piece.floorZ + 1.0
+          ) {
+            for (const d of [-0.30, -0.14, 0.0, 0.14, 0.28, 0.42]) {
+              if (
+                pointInPolygon({ x: mx + nx * d, y: my + ny * d }, other.points)
+              ) {
+                blockedByWall = true;
+                break;
+              }
+            }
+          }
+          if (blockedByWall) break;
+
+          if (otherLadder) {
+            for (const d of [-0.32, -0.14, 0.0, 0.14, 0.35]) {
+              if (
+                pointInPolygon({ x: mx + nx * d, y: my + ny * d }, other.points)
+              ) {
+                touchesLadder = true;
+                break;
+              }
+            }
+          }
+
+          if (
+            other.partRole === "window" &&
+            other.blockingZ >= piece.floorZ + 0.45 &&
+            botZ <= piece.floorZ + 0.5
+          ) {
+            for (const d of [-0.32, -0.14, 0.0, 0.14, 0.32]) {
+              if (
+                pointInPolygon({ x: mx + nx * d, y: my + ny * d }, other.points)
+              ) {
+                touchesWindowOrBreach = true;
+                break;
+              }
+            }
+          } else if (
+            other.partRole === "breach" ||
+            other.tags.includes("aperture_breach_both")
+          ) {
+            for (const d of [-0.25, 0.0, 0.25]) {
+              if (
+                pointInPolygon({ x: mx + nx * d, y: my + ny * d }, other.points)
+              ) {
+                touchesWindowOrBreach = true;
+                break;
+              }
+            }
+          }
+
+          // Co-elevated adjacent walkable slab or higher solid bank just outside the seam
+          if (otherWalkable) {
+            const probeSeam = { x: mx + nx * 0.12, y: my + ny * 0.12 };
+            if (pointInPolygon(probeSeam, other.points)) {
+              if (Math.abs(other.floorZ - piece.floorZ) <= 0.05) {
+                seamBridged = true;
+              } else if (
+                other.floorZ > piece.floorZ + 0.05 &&
+                (other.undersideZ === undefined ||
+                  other.undersideZ <= piece.floorZ + 1.0)
+              ) {
+                blockedByWall = true;
+                break;
+              }
+            }
+          }
+        }
+
+        if (blockedByWall || seamBridged) {
+          slices.push({
+            t0,
+            t1,
+            rimOpen: false,
+            climbEligible: false,
+            dropDelta: 0,
+          });
+          continue;
+        }
+
+        // Measure actual landing floor elevation at +0.55" outward (real base-landing distance),
+        // so narrow <0.55" lower-deck lips beneath a +6.0" overhang resolve to the true +6.0" outer drop.
+        const probeLanding = { x: mx + nx * 0.55, y: my + ny * 0.55 };
+        let landingFloorZ = 0;
+        let foundLowerWalkable = false;
+        for (const other of terrain) {
+          if (other.id === piece.id || other.points.length < 3) continue;
+          if (!isWalkableXRayDeckPiece(other)) continue;
+          if (other.floorZ >= piece.floorZ - 0.05) continue;
+          if (pointInPolygon(probeLanding, other.points)) {
+            if (!foundLowerWalkable || other.floorZ > landingFloorZ) {
+              landingFloorZ = other.floorZ;
+              foundLowerWalkable = true;
+            }
+          }
+        }
+
+        const dropDelta = roundCoord(piece.floorZ - landingFloorZ);
+        if (dropDelta < 1.0 - 1e-4) {
+          slices.push({
+            t0,
+            t1,
+            rimOpen: false,
+            climbEligible: false,
+            dropDelta: 0,
+          });
+          continue;
+        }
+
+        slices.push({
+          t0,
+          t1,
+          rimOpen: true,
+          climbEligible: !touchesLadder && !touchesWindowOrBreach,
+          dropDelta,
+        });
+      }
+
+      const emitContiguousRuns = (
+        filterFn: (sl: SliceEval) => boolean,
+        minLenInches: number,
+        targetList: ComputedXRayLedgeSegment[]
+      ): void => {
+        let runStartIdx = -1;
+        let runDrop = 0;
+        const flushRun = (endIdxInclusive: number): void => {
+          if (runStartIdx < 0) return;
+          const tStart = slices[runStartIdx].t0;
+          const tEnd = slices[endIdxInclusive].t1;
+          const segLenInches = (tEnd - tStart) * edgeLen;
+          if (segLenInches >= minLenInches) {
+            const start = {
+              x: a.x + (b.x - a.x) * tStart,
+              y: a.y + (b.y - a.y) * tStart,
+            };
+            const end = {
+              x: a.x + (b.x - a.x) * tEnd,
+              y: a.y + (b.y - a.y) * tEnd,
+            };
+            const mid = {
+              x: (start.x + end.x) * 0.5,
+              y: (start.y + end.y) * 0.5,
+            };
+            const isOpenTraversal =
+              isTrenchOpenEdge && runDrop <= 3.0 + 1e-4;
+            const badgeText = isOpenTraversal
+              ? `⇈ OPEN +${runDrop.toFixed(1)}"`
+              : `🧗 +${runDrop.toFixed(1)}"`;
+            targetList.push({
+              pieceId: piece.id,
+              groupKey,
+              pieceFloorZ: piece.floorZ,
+              start,
+              end,
+              mid,
+              outNormal: { x: nx, y: ny },
+              segLenInches,
+              dropDelta: runDrop,
+              isOpenTraversal,
+              badgeText,
+            });
+          }
+          runStartIdx = -1;
+        };
+
+        for (let s = 0; s < slices.length; s++) {
+          const sl = slices[s];
+          if (!filterFn(sl)) {
+            flushRun(s - 1);
+            continue;
+          }
+          if (runStartIdx < 0) {
+            runStartIdx = s;
+            runDrop = sl.dropDelta;
+          } else if (Math.abs(sl.dropDelta - runDrop) > 0.2) {
+            flushRun(s - 1);
+            runStartIdx = s;
+            runDrop = sl.dropDelta;
+          }
+        }
+        flushRun(slices.length - 1);
+      };
+
+      emitContiguousRuns((sl) => sl.rimOpen, 0.35, rimSegments);
+      emitContiguousRuns((sl) => sl.climbEligible, 0.95, rawClimbCandidates);
+    }
+  }
+
+  // Sort highest actual drop (`+6.0"` before `+3.0"`), then highest deck Z, then longest open ledge
+  rawClimbCandidates.sort(
+    (a, b) =>
+      b.dropDelta - a.dropDelta ||
+      b.pieceFloorZ - a.pieceFloorZ ||
+      b.segLenInches - a.segLenInches
+  );
+
+  // Cluster co-directional parallel/stacked open ledges within each compound/piece
+  // so at most `1` climb pill renders per continuous open ledge direction (and `+6.0"` always wins over `+3.0"`).
+  const climbPillSegments: ComputedXRayLedgeSegment[] = [];
+  for (const cand of rawClimbCandidates) {
+    const tx = -cand.outNormal.y;
+    const ty = cand.outNormal.x;
+    const candT0 = Math.min(
+      cand.start.x * tx + cand.start.y * ty,
+      cand.end.x * tx + cand.end.y * ty
+    );
+    const candT1 = Math.max(
+      cand.start.x * tx + cand.start.y * ty,
+      cand.end.x * tx + cand.end.y * ty
+    );
+
+    const subsumed = climbPillSegments.some((kept) => {
+      if (kept.groupKey !== cand.groupKey) return false;
+      const dotN =
+        kept.outNormal.x * cand.outNormal.x +
+        kept.outNormal.y * cand.outNormal.y;
+      if (dotN < 0.88) return false;
+
+      const normalOffset = Math.abs(
+        (cand.mid.x - kept.mid.x) * kept.outNormal.x +
+          (cand.mid.y - kept.mid.y) * kept.outNormal.y
+      );
+      if (normalOffset > 0.65) return false;
+
+      // Same continuous open ledge direction & normal plane (or stacked +6" over +3" outer rim)
+      const keptT0 = Math.min(
+        kept.start.x * tx + kept.start.y * ty,
+        kept.end.x * tx + kept.end.y * ty
+      );
+      const keptT1 = Math.max(
+        kept.start.x * tx + kept.start.y * ty,
+        kept.end.x * tx + kept.end.y * ty
+      );
+      const tangentGap = Math.max(0, Math.max(candT0, keptT0) - Math.min(candT1, keptT1));
+      return tangentGap <= 2.5;
+    });
+
+    if (!subsumed) {
+      climbPillSegments.push(cand);
+    }
+  }
+
+  return { rimSegments, climbPillSegments };
+}
+
+export interface XRayElevatedUnitVisualStyle {
+  blurred: boolean;
+  filter: string;
+  alphaMultiplier: number;
+}
+
+/**
+ * Computes the symmetric light depth-of-field blur (`blur(0.9px)` at `+3"`, `blur(1.15px)` at `+6"`)
+ * and `0.76` alpha applied to elevated units (`z > 0.5"`) while Tactical X-Ray (`Tab` / `Hold V`) is active,
+ * snapping to `0px` blur / `1.0` alpha whenever actively dragged, hovered, or targeted.
+ */
+export function computeXRayElevatedUnitVisualStyle(input: {
+  xrayActive: boolean;
+  unitZ: number;
+  isActivelyDragged: boolean;
+  isHoveredCombatTarget: boolean;
+  isHoveredUnit?: boolean;
+}): XRayElevatedUnitVisualStyle {
+  if (
+    !input.xrayActive ||
+    input.unitZ <= 0.5 + 1e-4 ||
+    input.isActivelyDragged ||
+    input.isHoveredCombatTarget ||
+    input.isHoveredUnit
+  ) {
+    return { blurred: false, filter: "none", alphaMultiplier: 1 };
+  }
+  const blurPx = input.unitZ >= 4.5 ? "blur(1.15px)" : "blur(0.9px)";
+  return {
+    blurred: true,
+    filter: blurPx,
+    alphaMultiplier: 0.76,
+  };
+}
+
+/**
+ * Sorts stacked overlapping unit hit-test candidates:
+ * - Normal mode: topmost `Z` first (`b.z - a.z`).
+ * - Tactical X-Ray mode: lower-elevation (`Z <= 0.5"`) ground/underpass units first (`a.z - b.z`).
+ */
+export function sortStackedUnitHitsForPicking(
+  hits: ReadonlyArray<{ profile: UnitProfile; z: number; order: number }>,
+  xrayActive: boolean
+): UnitProfile[] {
+  const copy = [...hits];
+  if (xrayActive) {
+    copy.sort((a, b) => {
+      const aLow = a.z <= 0.5 + 1e-4;
+      const bLow = b.z <= 0.5 + 1e-4;
+      if (aLow !== bLow) return aLow ? -1 : 1;
+      if (Math.abs(a.z - b.z) > 0.05) return a.z - b.z;
+      return b.order - a.order;
+    });
+  } else {
+    copy.sort((a, b) => {
+      if (Math.abs(b.z - a.z) > 0.05) return b.z - a.z;
+      return b.order - a.order;
+    });
+  }
+  return copy.map((h) => h.profile);
+}
+
+export type MultiFloorApertureKind =
+  | "door_ground"
+  | "win_ground"
+  | "win_upper"
+  | "win_both"
+  | "breach_both";
+
+export interface ClassifiedMultiFloorAperture {
+  kind: MultiFloorApertureKind;
+  pillText: string;
+  isUpperOnly: boolean;
+  isSecondaryHiddenPart: boolean;
+  dualTierTicks: boolean;
+  fgColor: string;
+  borderColor: string;
+}
+
+/**
+ * Classifies multi-story ruin doorways, windows, and breaches into the three v1.1 elevation tiers:
+ *  1. Ground-Only (`DOOR @0"`, `WIN @0"`) — open/step-over at `Z 0"`, solid upper lintel at `Z +3"`.
+ *  2. Upper-Floor-Only (`WIN @+3"`, `WIN @+6"`) — solid `0"→+3"` lower wall + `1"` upper sill (fades in X-Ray).
+ *  3. Both Floors (`WIN 0"&+3"`, `BREACH 0"&+3"`) — open/climb-through on both ground and upper floor.
+ */
+export function classifyMultiFloorAperturePiece(
+  piece: TerrainPiece,
+  allTerrain: readonly TerrainPiece[]
+): ClassifiedMultiFloorAperture | null {
+  if (piece.points.length < 3) return null;
+
+  if (
+    piece.partRole === "breach" ||
+    piece.tags.includes("aperture_breach_both")
+  ) {
+    return {
+      kind: "breach_both",
+      pillText: 'BREACH 0"&+3"',
+      isUpperOnly: false,
+      isSecondaryHiddenPart: false,
+      dualTierTicks: true,
+      fgColor: "#a5f3fc",
+      borderColor: "#22d3ee",
+    };
+  }
+
+  const c = polygonCentroid(piece.points);
+  const isCoLocated = (other: TerrainPiece): boolean => {
+    if (other.id === piece.id || other.points.length < 3) return false;
+    if (
+      piece.compoundId &&
+      other.compoundId &&
+      piece.compoundId !== other.compoundId
+    ) {
+      return false;
+    }
+    return (
+      pointInPolygon(c, other.points) ||
+      pointInPolygon(polygonCentroid(other.points), piece.points) ||
+      distance2D(c, polygonCentroid(other.points)) < 0.35
+    );
+  };
+
+  if (piece.partRole === "doorway") {
+    return {
+      kind: "door_ground",
+      pillText: 'DOOR @0"',
+      isUpperOnly: false,
+      isSecondaryHiddenPart: false,
+      dualTierTicks: false,
+      fgColor: "#a7f3d0",
+      borderColor: "#34d399",
+    };
+  }
+
+  const isWallPart =
+    piece.partRole === "wall" || piece.tags.includes("wall");
+  if (isWallPart) {
+    if (piece.undersideZ !== undefined && piece.undersideZ >= 1.8) {
+      const hasGroundWindowBelow = allTerrain.some(
+        (other) =>
+          other.partRole === "window" &&
+          other.undersideZ === undefined &&
+          other.blockingZ <= 2.0 &&
+          isCoLocated(other)
+      );
+      if (hasGroundWindowBelow) {
+        return {
+          kind: "win_ground",
+          pillText: 'WIN @0"',
+          isUpperOnly: false,
+          isSecondaryHiddenPart: true,
+          dualTierTicks: false,
+          fgColor: "#fef08a",
+          borderColor: "#eab308",
+        };
+      }
+      return {
+        kind: "door_ground",
+        pillText: 'DOOR @0"',
+        isUpperOnly: false,
+        isSecondaryHiddenPart: false,
+        dualTierTicks: false,
+        fgColor: "#a7f3d0",
+        borderColor: "#34d399",
+      };
+    }
+    return null;
+  }
+
+  if (piece.partRole === "window") {
+    const isGroundTierWindow =
+      piece.undersideZ === undefined && piece.blockingZ <= 2.0;
+    if (isGroundTierWindow) {
+      const upperWindowAbove = allTerrain.find(
+        (other) =>
+          other.partRole === "window" &&
+          other.blockingZ >= 2.5 &&
+          isCoLocated(other)
+      );
+      if (upperWindowAbove) {
+        const upperDeckZ = roundCoord(
+          upperWindowAbove.floorZ >= 1.5
+            ? upperWindowAbove.floorZ
+            : Math.max(3, upperWindowAbove.blockingZ - 1.0)
+        );
+        return {
+          kind: "win_both",
+          pillText: `WIN 0"&${formatSignedInches(upperDeckZ)}`,
+          isUpperOnly: false,
+          isSecondaryHiddenPart: false,
+          dualTierTicks: true,
+          fgColor: "#fef08a",
+          borderColor: "#38bdf8",
+        };
+      }
+      return {
+        kind: "win_ground",
+        pillText: 'WIN @0"',
+        isUpperOnly: false,
+        isSecondaryHiddenPart: false,
+        dualTierTicks: false,
+        fgColor: "#fef08a",
+        borderColor: "#eab308",
+      };
+    }
+
+    // Elevated window/parapet (`blockingZ > 2.0`)
+    const hasCoLocatedGroundWindow = allTerrain.some(
+      (other) =>
+        other.partRole === "window" &&
+        other.undersideZ === undefined &&
+        other.blockingZ <= 2.0 &&
+        isCoLocated(other)
+    );
+    if (hasCoLocatedGroundWindow) {
+      return {
+        kind: "win_both",
+        pillText: 'WIN 0"&+3"',
+        isUpperOnly: false,
+        isSecondaryHiddenPart: true,
+        dualTierTicks: true,
+        fgColor: "#fef08a",
+        borderColor: "#38bdf8",
+      };
+    }
+
+    let upperDeckZ = piece.floorZ >= 1.5 ? roundCoord(piece.floorZ) : 0;
+    if (upperDeckZ < 1.5) {
+      const adjDeck = allTerrain.find(
+        (other) =>
+          isFloorElevationPillCandidate(other) &&
+          other.floorZ >= 1.5 &&
+          other.floorZ < piece.blockingZ - 0.25 &&
+          arePolygonsTouchingOrAdjacent(piece.points, other.points, 0.35)
+      );
+      upperDeckZ = adjDeck
+        ? roundCoord(adjDeck.floorZ)
+        : roundCoord(Math.max(3, piece.blockingZ - 1.0));
+    }
+
+    return {
+      kind: "win_upper",
+      pillText: `WIN @${formatSignedInches(upperDeckZ)}`,
+      isUpperOnly: true,
+      isSecondaryHiddenPart: false,
+      dualTierTicks: false,
+      fgColor: "#fde68a",
+      borderColor: "#f59e0b",
+    };
+  }
+
+  return null;
 }
 
 function escapeHtml(raw: string): string {

@@ -173,7 +173,7 @@ function inferUnitOwnSubfactionId(
     if (low === "eq_gloriouslight") {
       return COURT_SIN_FACTION_IDS.pride;
     }
-    if (low === "eq_naamahritescourge") {
+    if (low === "eq_naamahritescourge" || low === "eq_lanceofasmoday") {
       return COURT_SIN_FACTION_IDS.lust;
     }
     if (low === "eq_ironmaidenflail" || low === "up_eateroftheflesh") {
@@ -831,6 +831,13 @@ export function resolveEffectiveEquipmentProfile(
   const stipulations =
     armEntry !== undefined ? [...armEntry.stipulations] : [...(eq.stipulations ?? [])];
   const kwSet = new Set<string>((eq.keywords ?? []).map((k) => k.toUpperCase()));
+  if (eq.id.toLowerCase() === "eq_lanceofasmoday") {
+    kwSet.delete("+1 DICE AND");
+    kwSet.add("+1 DICE");
+    kwSet.add("ASSAULT");
+    kwSet.add("CUMBERSOME");
+    kwSet.add("IGNORE LONG RANGE");
+  }
   for (const ak of armEntry?.addedKeywords ?? []) {
     kwSet.add(ak.toUpperCase());
   }
@@ -1155,7 +1162,7 @@ export function validateUnitLoadout(input: {
   if (headgearCount > 1) {
     violations.push(`Max 1 piece of Headgear (${headgearCount} equipped).`);
   }
-  if (heavyCount > 1) {
+  if (heavyCount > 1 && !hasStrong) {
     violations.push(`Max 1 HEAVY Battlekit item (${heavyCount} equipped).`);
   }
 

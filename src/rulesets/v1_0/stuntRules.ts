@@ -1,0 +1,830 @@
+import {
+  isUnitNonBlocking,
+  measureBaseEdgeGap2D,
+  measureBaseEdgeGap3D,
+} from "../../engine/geometry";
+import {
+  resolveDangerousTerrainStunt,
+  resolveDivingChargeStunt,
+  resolveFallingInjuryStunt,
+  resolveGapJumpStunt,
+  resolveLedgeKnockdownStunt,
+  resolveSheerClimbStunt,
+  type EnvironmentalTargetDefenseSpec,
+  type ResolvedStuntOutcome,
+  type StuntKind,
+} from "../../engine/stunts";
+import type {
+  ClimbEvent,
+  DangerousTerrainEvent,
+  GapJumpEvent,
+  LedgeDropProximity,
+  MatchState,
+  Point2D,
+  RulesetCatalog,
+  RulesetConstants,
+  Side,
+  UnitProfile,
+} from "../../engine/types";
+import { collectUnitTraitTokens } from "./activationRules";
+import {
+  isTargetInOpposingSlothSoporificSmog,
+  planDefaultSinDeductions,
+  resolveDefenderArmourSplit,
+} from "./combatRules";
+import {
+  resolveEffectiveUnitKeywords,
+  resolveUnitEffectiveFactionId,
+} from "./loadoutRules";
+
+/* ============================================================================
+ * Trench Crusade v1.1 Verticality & Hazard Trait Predicates
+ * ========================================================================== */
+
+function normalizeNormName(raw: string): string {
+  return raw
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9_]+/g, " ")
+    .trim();
+}
+
+function findUnit(
+  state: MatchState,
+  unitId: string
+): { profile: UnitProfile; state: MatchState["units"][string] } | null {
+  const profile =
+    state.rosters.south.profiles.find((p) => p.id === unitId) ??
+    state.rosters.north.profiles.find((p) => p.id === unitId);
+  const uState = profile ? state.units[profile.id] : undefined;
+  return profile && uState ? { profile, state: uState } : null;
+}
+
+export function unitHasFreeStandUpFromDown(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  const t = collectUnitTraitTokens(profile, catalog);
+  return (
+    t.ids.has("ab_relentless") ||
+    t.ids.has("sk_nimble") ||
+    t.names.has("relentless") ||
+    t.names.has("nimble")
+  );
+}
+
+export function unitHasMountaineerKit(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  const t = collectUnitTraitTokens(profile, catalog);
+  return (
+    t.ids.has("eq_mountaineerkit") ||
+    t.ids.has("ab_mountaineer") ||
+    t.names.has("mountaineer kit") ||
+    t.names.has("mountaineer")
+  );
+}
+
+export function unitHasAthletic(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  const t = collectUnitTraitTokens(profile, catalog);
+  return t.ids.has("sk_athletic") || t.names.has("athletic");
+}
+
+export function unitHasAgile(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  const t = collectUnitTraitTokens(profile, catalog);
+  return t.ids.has("ab_agile") || t.names.has("agile");
+}
+
+export function unitHasFourPaws(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  const t = collectUnitTraitTokens(profile, catalog);
+  return t.ids.has("ab_fourpaws") || t.names.has("four paws");
+}
+
+export function unitHasLevitate(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  const t = collectUnitTraitTokens(profile, catalog);
+  return t.ids.has("ab_levitate") || t.names.has("levitate");
+}
+
+export function unitIsImmuneToFallInjury(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  profile: UnitProfile
+): boolean {
+  if (profile.fly) return true;
+  if (unitHasLevitate(profile, ruleset.catalog)) return true;
+  const fid = resolveUnitEffectiveFactionId(state, ruleset.catalog, profile);
+  const kws = resolveEffectiveUnitKeywords(
+    state,
+    ruleset.catalog,
+    fid,
+    profile
+  );
+  return kws.has("FLYING");
+}
+
+export function unitNegatesDangerousTerrain(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  profile: UnitProfile
+): boolean {
+  const t = collectUnitTraitTokens(profile, ruleset.catalog);
+  if (
+    t.ids.has("kw_negate_kw_dangerousterrain") ||
+    t.ids.has("kw_negatedangerousterrain") ||
+    t.names.has(normalizeNormName("negate dangerous terrain"))
+  ) {
+    return true;
+  }
+  const fid = resolveUnitEffectiveFactionId(state, ruleset.catalog, profile);
+  const kws = resolveEffectiveUnitKeywords(
+    state,
+    ruleset.catalog,
+    fid,
+    profile
+  );
+  return kws.has("NEGATE DANGEROUS TERRAIN");
+}
+
+/* ============================================================================
+ * Environmental Defender Profile & Stunt Modifier Evaluator
+ * ========================================================================== */
+
+export interface StuntRollOptions {
+  blessingSpent?: number;
+  bloodSpentByOpponent?: number;
+  manualActionDiceMod?: number;
+  manualInjuryDiceMod?: number;
+  manualInjuryFlatMod?: number;
+  targetBlessingSpentForInjury?: number;
+  useBloodbathOnInjury?: boolean;
+  extraBloodDiceSpentForInjury?: number;
+  oracleBeastCloakUsed?: boolean;
+  perversionSinStripped?: number;
+  manualActionDice?: readonly number[] | null;
+  manualInjuryDice?: readonly number[] | null;
+  rng?: () => number;
+}
+
+export function buildEnvironmentalTargetDefenseSpec(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  unitId: string,
+  opts?: {
+    overrideAlreadyDown?: boolean;
+    targetBlessingSpent?: number;
+    useBloodbath?: boolean;
+    extraBloodDiceSpent?: number;
+    manualFlatMod?: number;
+    oracleBeastCloakUsed?: boolean;
+    perversionSinStripped?: number;
+  }
+): EnvironmentalTargetDefenseSpec | null {
+  const found = findUnit(state, unitId);
+  if (!found) return null;
+  const { profile, state: uState } = found;
+  const { catalog } = ruleset;
+  const fid = resolveUnitEffectiveFactionId(state, catalog, profile);
+  const kws = resolveEffectiveUnitKeywords(state, catalog, fid, profile);
+  const tokens = collectUnitTraitTokens(profile, catalog, fid ?? undefined);
+
+  const isDemonic = kws.has("DEMONIC");
+  const isGolem = kws.has("GOLEM");
+  const hasUnspentTough =
+    kws.has("TOUGH") && !uState.flags.includes("tough_spent");
+  const hasStandfast = tokens.ids.has("eq_machinearmour");
+  const inSoporificSmog = isTargetInOpposingSlothSoporificSmog(
+    state,
+    ruleset,
+    profile,
+    uState
+  );
+  const negatesFire = isDemonic || kws.has("NEGATE FIRE");
+  const negatesGas =
+    isGolem || kws.has("NEGATE GAS") || tokens.ids.has("eq_gasmask");
+  const negatesShrapnel =
+    kws.has("NEGATE SHRAPNEL") || tokens.ids.has("eq_combathelmet");
+  const armourSplit = resolveDefenderArmourSplit(state, ruleset, profile);
+
+  const hasOracle =
+    tokens.ids.has("up_oraclebeastcloak") ||
+    tokens.names.has("oracle beast cloak");
+  const canAffordOracle =
+    hasOracle &&
+    uState.oracleCloakUsedTurn !== state.turn &&
+    planDefaultSinDeductions(state, ruleset, profile.side, profile.id, 3)
+      .canAfford;
+
+  const isAlreadyDown =
+    opts?.overrideAlreadyDown ?? uState.flags.includes("down");
+
+  return {
+    targetCurrentBlood: uState.markers.blood ?? 0,
+    targetCurrentBlessing: uState.markers.blessing ?? 0,
+    targetCurrentSin: uState.markers.sin ?? 0,
+    targetIsAlreadyDown: isAlreadyDown,
+    targetIsActiveInActivation: state.activeActivation?.unitId === profile.id,
+    nonImperviousArmourMod: armourSplit.nonImperviousArmourMod,
+    imperviousArmourMod: armourSplit.imperviousArmourMod,
+    manualFlatMod: opts?.manualFlatMod ?? 0,
+    targetBlessingSpent: opts?.targetBlessingSpent ?? 0,
+    useBloodbath: Boolean(opts?.useBloodbath),
+    extraBloodDiceSpent: opts?.extraBloodDiceSpent ?? 0,
+    targetNegatesFire: negatesFire,
+    targetNegatesGas: negatesGas,
+    targetNegatesShrapnel: negatesShrapnel,
+    targetIsGolem: isGolem,
+    targetHasUnspentTough: hasUnspentTough,
+    targetHasStandfast: hasStandfast,
+    targetInSoporificSmog: inSoporificSmog,
+    oracleBeastCloakUsed: Boolean(
+      opts?.oracleBeastCloakUsed && canAffordOracle
+    ),
+    perversionSinStripped: isDemonic ? opts?.perversionSinStripped ?? 0 : 0,
+  };
+}
+
+export interface EvaluatedUnitStuntModifiers {
+  diceMod: number;
+  badges: string[];
+  autoPassClimbAndJump: boolean;
+  fallInjuryDiceMod: number;
+  fallInjuryBadges: string[];
+  immuneToFallInjury: boolean;
+  negatesDangerousTerrain: boolean;
+  actualBlessingSpent: number;
+  actualBloodSpent: number;
+}
+
+export function evaluateUnitStuntModifiers(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  unitId: string,
+  stuntKind: StuntKind,
+  opts?: {
+    blessingSpent?: number;
+    bloodSpentByOpponent?: number;
+    manualActionDiceMod?: number;
+    /** For Ledge Knockdown: evaluated BEFORE triggering Down applies, so false for standing models! */
+    overrideIsDown?: boolean;
+  }
+): EvaluatedUnitStuntModifiers {
+  const found = findUnit(state, unitId);
+  if (!found) {
+    return {
+      diceMod: 0,
+      badges: [],
+      autoPassClimbAndJump: false,
+      fallInjuryDiceMod: 0,
+      fallInjuryBadges: [],
+      immuneToFallInjury: false,
+      negatesDangerousTerrain: false,
+      actualBlessingSpent: 0,
+      actualBloodSpent: 0,
+    };
+  }
+
+  const { profile, state: uState } = found;
+  const { catalog } = ruleset;
+
+  let diceMod = 0;
+  const badges: string[] = [];
+
+  const hasMountaineer = unitHasMountaineerKit(profile, catalog);
+  const hasAthletic = unitHasAthletic(profile, catalog);
+  const hasAgile = unitHasAgile(profile, catalog);
+  const hasFourPaws = unitHasFourPaws(profile, catalog);
+  const hasLevitate = unitHasLevitate(profile, catalog);
+
+  if (stuntKind === "sheer_climb") {
+    if (hasMountaineer) {
+      diceMod += 1;
+      badges.push("🧗 Mountaineer Kit +1D");
+    }
+    if (hasAthletic) {
+      diceMod += 1;
+      badges.push("🏃 Athletic +1D");
+    }
+    if (hasAgile) {
+      diceMod += 1;
+      badges.push("🐕 Agile +1D");
+    }
+    if (hasFourPaws) {
+      diceMod += 1;
+      badges.push("🐾 Four Paws +1D");
+    }
+  } else if (stuntKind === "gap_jump") {
+    if (hasAthletic) {
+      diceMod += 1;
+      badges.push("🏃 Athletic +1D");
+    }
+    if (hasAgile) {
+      diceMod += 1;
+      badges.push("🐕 Agile +1D");
+    }
+    if (hasFourPaws) {
+      diceMod += 1;
+      badges.push("🐾 Four Paws +1D");
+    }
+  } else if (stuntKind === "diving_charge") {
+    if (hasAthletic) {
+      diceMod += 1;
+      badges.push("🏃 Athletic +1D");
+    }
+    if (hasAgile) {
+      diceMod += 1;
+      badges.push("🐕 Agile +1D");
+    }
+  }
+
+  const isDown = opts?.overrideIsDown ?? uState.flags.includes("down");
+  if (isDown) {
+    diceMod -= 1;
+    badges.push("⬇ Down −1D");
+  }
+
+  const actualBlessingSpent = Math.max(
+    0,
+    Math.min(
+      uState.markers.blessing ?? 0,
+      Math.round(opts?.blessingSpent ?? 0)
+    )
+  );
+  if (actualBlessingSpent > 0) {
+    diceMod += actualBlessingSpent;
+    badges.push(`✨ Blessing +${actualBlessingSpent}D`);
+  }
+
+  const actualBloodSpent = Math.max(
+    0,
+    Math.min(
+      uState.markers.blood ?? 0,
+      Math.round(opts?.bloodSpentByOpponent ?? 0)
+    )
+  );
+  if (actualBloodSpent > 0) {
+    diceMod -= actualBloodSpent;
+    badges.push(`🩸 Blood −${actualBloodSpent}D`);
+  }
+
+  const manualMod = Math.round(opts?.manualActionDiceMod ?? 0);
+  if (manualMod !== 0) {
+    diceMod += manualMod;
+    badges.push(`Manual ${manualMod > 0 ? `+${manualMod}` : manualMod}D`);
+  }
+
+  let fallInjuryDiceMod = 0;
+  const fallInjuryBadges: string[] = [];
+  if (hasAthletic) {
+    fallInjuryDiceMod -= 1;
+    fallInjuryBadges.push("🏃 Athletic −1 INJURY DICE");
+  }
+  if (hasFourPaws) {
+    fallInjuryDiceMod -= 1;
+    fallInjuryBadges.push("🐾 Four Paws −1 INJURY DICE");
+  }
+
+  const immuneToFallInjury = unitIsImmuneToFallInjury(state, ruleset, profile);
+  if (immuneToFallInjury) {
+    fallInjuryBadges.push("🪽 Fall Injury Immune");
+  }
+  const negatesDangerousTerrain = unitNegatesDangerousTerrain(
+    state,
+    ruleset,
+    profile
+  );
+
+  return {
+    diceMod,
+    badges,
+    autoPassClimbAndJump: hasLevitate,
+    fallInjuryDiceMod,
+    fallInjuryBadges,
+    immuneToFallInjury,
+    negatesDangerousTerrain,
+    actualBlessingSpent,
+    actualBloodSpent,
+  };
+}
+
+/* ============================================================================
+ * Diving Charge Eligibility Checker (Fix #5: Base-of-Drop `<= 1.0"` & Perched FLYING)
+ * ========================================================================== */
+
+export interface DivingChargeEligibility {
+  eligible: boolean;
+  dropInches: number;
+  landingPos: Point2D;
+  landingZ: number;
+  targetIdsWithinMelee: string[];
+  targetLabels: string[];
+  isPerchedFlyer: boolean;
+}
+
+export function checkDivingChargeEligibility(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  chargerId: string,
+  input: {
+    dropInches: number;
+    fallLandingPos: Point2D;
+    fallLandingZ: number;
+    chargerRot?: number;
+    forceChargeContext?: boolean;
+  }
+): DivingChargeEligibility {
+  const found = findUnit(state, chargerId);
+  if (!found) {
+    return {
+      eligible: false,
+      dropInches: input.dropInches,
+      landingPos: input.fallLandingPos,
+      landingZ: input.fallLandingZ,
+      targetIdsWithinMelee: [],
+      targetLabels: [],
+      isPerchedFlyer: false,
+    };
+  }
+
+  const { profile: chargerProfile, state: chargerState } = found;
+  const act =
+    state.activeActivation?.unitId === chargerId ? state.activeActivation : null;
+  const isCharging =
+    Boolean(input.forceChargeContext) ||
+    act?.movementSlot === "charge" ||
+    act?.activeDragMode === "charge";
+
+  const minDrop =
+    ruleset.movement.divingChargeMinDropInches ??
+    ruleset.movement.fallMinDropInches ??
+    3.0;
+  const meleeRange = ruleset.movement.meleeRangeInches ?? 1.0;
+  const isPerchedFlyer = unitIsImmuneToFallInjury(
+    state,
+    ruleset,
+    chargerProfile
+  );
+
+  if (!isCharging || input.dropInches < minDrop - 1e-4) {
+    return {
+      eligible: false,
+      dropInches: input.dropInches,
+      landingPos: input.fallLandingPos,
+      landingZ: input.fallLandingZ,
+      targetIdsWithinMelee: [],
+      targetLabels: [],
+      isPerchedFlyer,
+    };
+  }
+
+  const oppSide: Side = chargerProfile.side === "south" ? "north" : "south";
+  const declaredSet =
+    act && act.chargeTargetIds.length > 0
+      ? new Set(act.chargeTargetIds)
+      : null;
+
+  const rot = input.chargerRot ?? chargerState.rot;
+  const targetIdsWithinMelee: string[] = [];
+  const targetLabels: string[] = [];
+
+  for (const enemy of state.rosters[oppSide].profiles) {
+    if (declaredSet && !declaredSet.has(enemy.id)) continue;
+    const eState = state.units[enemy.id];
+    if (!eState || isUnitNonBlocking(eState, ruleset.statusFlags)) continue;
+
+    // Fix #5: Measure strictly from `fallLandingPos` right at the base of the >= 3.0" drop!
+    const g2 = measureBaseEdgeGap2D(
+      {
+        center: input.fallLandingPos,
+        rot,
+        base: chargerProfile.base,
+      },
+      {
+        center: { x: eState.x, y: eState.y },
+        rot: eState.rot,
+        base: enemy.base,
+      }
+    ).gap2D;
+    const g3 = measureBaseEdgeGap3D(g2, input.fallLandingZ, eState.z);
+    if (g3 <= meleeRange + 1e-4) {
+      targetIdsWithinMelee.push(enemy.id);
+      targetLabels.push(`[${enemy.code}] ${enemy.name}`);
+    }
+  }
+
+  return {
+    eligible: targetIdsWithinMelee.length > 0,
+    dropInches: input.dropInches,
+    landingPos: input.fallLandingPos,
+    landingZ: input.fallLandingZ,
+    targetIdsWithinMelee,
+    targetLabels,
+    isPerchedFlyer,
+  };
+}
+
+/* ============================================================================
+ * High-Level v1.1 Stunt Executors
+ * ========================================================================== */
+
+export function executeV1SheerClimb(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  unitId: string,
+  climbEvent: ClimbEvent,
+  opts?: StuntRollOptions
+): ResolvedStuntOutcome | null {
+  const found = findUnit(state, unitId);
+  if (!found) return null;
+  const mods = evaluateUnitStuntModifiers(
+    state,
+    ruleset,
+    unitId,
+    "sheer_climb",
+    opts
+  );
+  return resolveSheerClimbStunt({
+    rulesetDice: ruleset.dice,
+    actorLabel: `[${found.profile.code}] ${found.profile.name}`,
+    turn: state.turn,
+    climbEvent,
+    actionDiceMod: mods.diceMod,
+    autoPassClimbAndJump: mods.autoPassClimbAndJump,
+    bloodSpentForAction: mods.actualBloodSpent,
+    blessingSpentForAction: mods.actualBlessingSpent,
+    manualActionDice: opts?.manualActionDice,
+    rng: opts?.rng,
+  });
+}
+
+export function executeV1GapJump(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  unitId: string,
+  gapEvent: GapJumpEvent,
+  opts?: StuntRollOptions & { failedFallSide?: "takeoff" | "landing" }
+): ResolvedStuntOutcome | null {
+  const found = findUnit(state, unitId);
+  const defense = buildEnvironmentalTargetDefenseSpec(state, ruleset, unitId, {
+    targetBlessingSpent: opts?.targetBlessingSpentForInjury,
+    useBloodbath: opts?.useBloodbathOnInjury,
+    extraBloodDiceSpent: opts?.extraBloodDiceSpentForInjury,
+    manualFlatMod: opts?.manualInjuryFlatMod,
+    oracleBeastCloakUsed: opts?.oracleBeastCloakUsed,
+    perversionSinStripped: opts?.perversionSinStripped,
+  });
+  if (!found || !defense) return null;
+
+  const mods = evaluateUnitStuntModifiers(
+    state,
+    ruleset,
+    unitId,
+    "gap_jump",
+    opts
+  );
+  return resolveGapJumpStunt({
+    rulesetDice: ruleset.dice,
+    movementRules: ruleset.movement,
+    actorLabel: `[${found.profile.code}] ${found.profile.name}`,
+    turn: state.turn,
+    gapEvent,
+    actionDiceMod: mods.diceMod,
+    autoPassClimbAndJump: mods.autoPassClimbAndJump,
+    immuneToFallInjury: mods.immuneToFallInjury,
+    traitFallInjuryDiceMod: mods.fallInjuryDiceMod,
+    manualInjuryDiceMod: opts?.manualInjuryDiceMod,
+    failedFallSide: opts?.failedFallSide,
+    bloodSpentForAction: mods.actualBloodSpent,
+    blessingSpentForAction: mods.actualBlessingSpent,
+    defense,
+    manualActionDice: opts?.manualActionDice,
+    manualFallInjuryDice: opts?.manualInjuryDice,
+    rng: opts?.rng,
+  });
+}
+
+export function executeV1FallingInjury(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  unitId: string,
+  fallSpec: {
+    dropInches: number;
+    fallLandingPos?: Point2D;
+    fallLandingZ?: number;
+    spentInchesAtDrop?: number;
+  },
+  opts?: StuntRollOptions & { overrideAlreadyDown?: boolean }
+): ResolvedStuntOutcome | null {
+  const found = findUnit(state, unitId);
+  const defense = buildEnvironmentalTargetDefenseSpec(state, ruleset, unitId, {
+    overrideAlreadyDown: opts?.overrideAlreadyDown,
+    targetBlessingSpent: opts?.targetBlessingSpentForInjury,
+    useBloodbath: opts?.useBloodbathOnInjury,
+    extraBloodDiceSpent: opts?.extraBloodDiceSpentForInjury,
+    manualFlatMod: opts?.manualInjuryFlatMod,
+    oracleBeastCloakUsed: opts?.oracleBeastCloakUsed,
+    perversionSinStripped: opts?.perversionSinStripped,
+  });
+  if (!found || !defense) return null;
+
+  const mods = evaluateUnitStuntModifiers(
+    state,
+    ruleset,
+    unitId,
+    "falling_injury",
+    opts
+  );
+  return resolveFallingInjuryStunt({
+    rulesetDice: ruleset.dice,
+    movementRules: ruleset.movement,
+    actorLabel: `[${found.profile.code}] ${found.profile.name}`,
+    turn: state.turn,
+    dropInches: fallSpec.dropInches,
+    fallLandingPos: fallSpec.fallLandingPos,
+    fallLandingZ: fallSpec.fallLandingZ,
+    spentInchesAtDrop: fallSpec.spentInchesAtDrop,
+    immuneToFallInjury: mods.immuneToFallInjury,
+    traitFallInjuryDiceMod: mods.fallInjuryDiceMod,
+    manualInjuryDiceMod: opts?.manualInjuryDiceMod,
+    defense,
+    manualInjuryDice: opts?.manualInjuryDice,
+    rng: opts?.rng,
+  });
+}
+
+export function executeV1DivingCharge(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  unitId: string,
+  diveSpec: {
+    dropInches: number;
+    landingPos: Point2D;
+    landingZ: number;
+    spentInchesAtLanding?: number;
+  },
+  opts?: StuntRollOptions
+): ResolvedStuntOutcome | null {
+  const found = findUnit(state, unitId);
+  const defense = buildEnvironmentalTargetDefenseSpec(state, ruleset, unitId, {
+    targetBlessingSpent: opts?.targetBlessingSpentForInjury,
+    useBloodbath: opts?.useBloodbathOnInjury,
+    extraBloodDiceSpent: opts?.extraBloodDiceSpentForInjury,
+    manualFlatMod: opts?.manualInjuryFlatMod,
+    oracleBeastCloakUsed: opts?.oracleBeastCloakUsed,
+    perversionSinStripped: opts?.perversionSinStripped,
+  });
+  if (!found || !defense) return null;
+
+  const mods = evaluateUnitStuntModifiers(
+    state,
+    ruleset,
+    unitId,
+    "diving_charge",
+    opts
+  );
+  return resolveDivingChargeStunt({
+    rulesetDice: ruleset.dice,
+    movementRules: ruleset.movement,
+    actorLabel: `[${found.profile.code}] ${found.profile.name}`,
+    turn: state.turn,
+    dropInches: diveSpec.dropInches,
+    landingPos: diveSpec.landingPos,
+    landingZ: diveSpec.landingZ,
+    spentInchesAtLanding: diveSpec.spentInchesAtLanding,
+    actionDiceMod: mods.diceMod,
+    immuneToFallInjury: mods.immuneToFallInjury,
+    traitFallInjuryDiceMod: mods.fallInjuryDiceMod,
+    manualInjuryDiceMod: opts?.manualInjuryDiceMod,
+    bloodSpentForAction: mods.actualBloodSpent,
+    blessingSpentForAction: mods.actualBlessingSpent,
+    defense,
+    manualActionDice: opts?.manualActionDice,
+    manualFallInjuryDice: opts?.manualInjuryDice,
+    rng: opts?.rng,
+  });
+}
+
+export function executeV1LedgeKnockdown(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  unitId: string,
+  ledge: LedgeDropProximity,
+  opts?: StuntRollOptions & {
+    applyTriggeringDownDirectly?: boolean;
+    /** Current blood on target right before Ledge check (accounting for any blood spent/dealt in the triggering hit). */
+    currentBloodOverride?: number;
+    currentBlessingOverride?: number;
+    currentSinOverride?: number;
+  }
+): ResolvedStuntOutcome | null {
+  const found = findUnit(state, unitId);
+  const wasAlreadyDown = found?.state.flags.includes("down") ?? false;
+  const defense = buildEnvironmentalTargetDefenseSpec(state, ruleset, unitId, {
+    overrideAlreadyDown: wasAlreadyDown,
+    targetBlessingSpent: opts?.targetBlessingSpentForInjury,
+    useBloodbath: opts?.useBloodbathOnInjury,
+    extraBloodDiceSpent: opts?.extraBloodDiceSpentForInjury,
+    manualFlatMod: opts?.manualInjuryFlatMod,
+    oracleBeastCloakUsed: opts?.oracleBeastCloakUsed,
+    perversionSinStripped: opts?.perversionSinStripped,
+  });
+  if (!found || !defense) return null;
+
+  if (typeof opts?.currentBloodOverride === "number") {
+    defense.targetCurrentBlood = Math.max(0, opts.currentBloodOverride);
+  }
+  if (typeof opts?.currentBlessingOverride === "number") {
+    defense.targetCurrentBlessing = Math.max(0, opts.currentBlessingOverride);
+  }
+  if (typeof opts?.currentSinOverride === "number") {
+    defense.targetCurrentSin = Math.max(0, opts.currentSinOverride);
+  }
+
+  // Rulebook p. 23: Ledge save is rolled BEFORE the model is marked Down -> overrideIsDown = wasAlreadyDown (false for standing models!)
+  const mods = evaluateUnitStuntModifiers(
+    state,
+    ruleset,
+    unitId,
+    "ledge_knockdown",
+    {
+      ...opts,
+      overrideIsDown: wasAlreadyDown,
+    }
+  );
+
+  return resolveLedgeKnockdownStunt({
+    rulesetDice: ruleset.dice,
+    movementRules: ruleset.movement,
+    actorLabel: `[${found.profile.code}] ${found.profile.name}`,
+    turn: state.turn,
+    ledge,
+    actionDiceMod: mods.diceMod,
+    immuneToFallInjury: mods.immuneToFallInjury,
+    traitFallInjuryDiceMod: mods.fallInjuryDiceMod,
+    manualFallInjuryDiceMod: opts?.manualInjuryDiceMod,
+    bloodSpentForSave: mods.actualBloodSpent,
+    blessingSpentForSave: mods.actualBlessingSpent,
+    applyTriggeringDownDirectly: opts?.applyTriggeringDownDirectly,
+    defenseBeforeTriggeringDown: defense,
+    manualLedgeSaveDice: opts?.manualActionDice,
+    manualFallInjuryDice: opts?.manualInjuryDice,
+    rng: opts?.rng,
+  });
+}
+
+export function executeV1DangerousTerrain(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  unitId: string,
+  hazard: DangerousTerrainEvent,
+  triggerPhase: "activation_start" | "move_entry",
+  opts?: StuntRollOptions
+): ResolvedStuntOutcome | null {
+  const found = findUnit(state, unitId);
+  const defense = buildEnvironmentalTargetDefenseSpec(state, ruleset, unitId, {
+    targetBlessingSpent: opts?.targetBlessingSpentForInjury,
+    useBloodbath: opts?.useBloodbathOnInjury,
+    extraBloodDiceSpent: opts?.extraBloodDiceSpentForInjury,
+    manualFlatMod: opts?.manualInjuryFlatMod,
+    oracleBeastCloakUsed: opts?.oracleBeastCloakUsed,
+    perversionSinStripped: opts?.perversionSinStripped,
+  });
+  if (!found || !defense) return null;
+
+  const mods = evaluateUnitStuntModifiers(
+    state,
+    ruleset,
+    unitId,
+    "dangerous_terrain",
+    opts
+  );
+  return resolveDangerousTerrainStunt({
+    rulesetDice: ruleset.dice,
+    actorLabel: `[${found.profile.code}] ${found.profile.name}`,
+    turn: state.turn,
+    hazard,
+    triggerPhase,
+    actionDiceMod: mods.diceMod,
+    negatesDangerousTerrain: mods.negatesDangerousTerrain,
+    manualInjuryDiceMod: opts?.manualInjuryDiceMod,
+    bloodSpentForAction: mods.actualBloodSpent,
+    blessingSpentForAction: mods.actualBlessingSpent,
+    defense,
+    manualActionDice: opts?.manualActionDice,
+    manualInjuryDice: opts?.manualInjuryDice,
+    rng: opts?.rng,
+  });
+}

@@ -24,6 +24,7 @@ import {
   extractUnitCombatActions,
   type CombatAttackToggles,
   type CombatPreviewContext,
+  type PendingManualLedgeCheck,
   type PerTargetInjuryDecision,
   type UnitCombatActionOption,
 } from "../rulesets/v1_0";
@@ -77,6 +78,9 @@ export class CombatPanel {
   private manualRedirectDieText = "";
   private manualActionDiceText = "";
   private manualInjuryDiceText = "";
+  private pendingManualLedgeChecks: PendingManualLedgeCheck[] = [];
+  private manualLedgeSaveByUnit: Record<string, string> = {};
+  private manualLedgeFallInjByUnit: Record<string, string> = {};
 
   private lastAttackSignature = "";
 
@@ -196,6 +200,9 @@ export class CombatPanel {
     this.manualRedirectDieText = "";
     this.manualActionDiceText = "";
     this.manualInjuryDiceText = "";
+    this.pendingManualLedgeChecks = [];
+    this.manualLedgeSaveByUnit = {};
+    this.manualLedgeFallInjByUnit = {};
   }
 
   getActiveActionOption(
@@ -440,6 +447,15 @@ export class CombatPanel {
       if (legality.isElevatedPosition) {
         badges.push({ text: 'ELEV +3.0"+ (+1D)', tone: "good" });
       }
+      if (preview.divingChargeBonusActive) {
+        badges.push({ text: "🦅 DIVING +1D", tone: "good" });
+      }
+      if (preview.targetLedgeDrop) {
+        badges.push({
+          text: `⚠ LEDGE -${preview.targetLedgeDrop.dropInches.toFixed(1)}"`,
+          tone: "warn",
+        });
+      }
       if (legality.shootingIntoMelee.applies) {
         badges.push({ text: "INTO MELEE (50%)", tone: "warn" });
       }
@@ -609,8 +625,34 @@ export class CombatPanel {
           ? this.tormentorPullInches
           : 0,
         manualInjuryDice,
+        manualLedgeSaveDice: this.showManualDiceInputs
+          ? parseManualDiceCsv(
+              this.manualLedgeSaveByUnit[ct.lockedTargetUnitId] ?? ""
+            )
+          : null,
+        manualLedgeFallInjuryDice: this.showManualDiceInputs
+          ? parseManualDiceCsv(
+              this.manualLedgeFallInjByUnit[ct.lockedTargetUnitId] ?? ""
+            )
+          : null,
       };
     }
+
+    for (const pend of this.pendingManualLedgeChecks) {
+      const existing = perTargetDecisions[pend.unitId] ?? {};
+      perTargetDecisions[pend.unitId] = {
+        ...existing,
+        manualLedgeSaveDice: this.showManualDiceInputs
+          ? parseManualDiceCsv(this.manualLedgeSaveByUnit[pend.unitId] ?? "")
+          : null,
+        manualLedgeFallInjuryDice: this.showManualDiceInputs
+          ? parseManualDiceCsv(this.manualLedgeFallInjByUnit[pend.unitId] ?? "")
+          : null,
+      };
+    }
+
+    const pauseForLedge =
+      this.showManualDiceInputs && this.pendingManualLedgeChecks.length === 0;
 
     const plan = executeCombatSubAttack({
       state,
@@ -629,6 +671,7 @@ export class CombatPanel {
       perTargetDecisions,
       manualRedirectDie,
       manualActionDice,
+      pauseBeforeUnfilledManualLedgeChecks: pauseForLedge,
       subAttackIndex: subIdx,
       subAttackTotal: subTotal,
     });
@@ -638,6 +681,20 @@ export class CombatPanel {
         plan.illegalReason ?? "Illegal attack target.",
         "error"
       );
+      return;
+    }
+
+    if (
+      pauseForLedge &&
+      plan.pendingManualLedgeChecks &&
+      plan.pendingManualLedgeChecks.length > 0
+    ) {
+      this.pendingManualLedgeChecks = plan.pendingManualLedgeChecks;
+      this.callbacks.onToast(
+        `Ledge Knockdown triggered (≤1.0" of ledge)! Enter physical Ledge Save D6s (or click Commit to auto-roll).`,
+        "info"
+      );
+      this.render();
       return;
     }
 
@@ -671,6 +728,9 @@ export class CombatPanel {
     this.manualRedirectDieText = "";
     this.manualActionDiceText = "";
     this.manualInjuryDiceText = "";
+    this.pendingManualLedgeChecks = [];
+    this.manualLedgeSaveByUnit = {};
+    this.manualLedgeFallInjByUnit = {};
     this.toggles.attackerBlessingSpent = 0;
     this.toggles.attackerBloodSpentByOpponent = 0;
     this.toggles.useBlackHeart = false;
@@ -798,14 +858,23 @@ export class CombatPanel {
                       e.actionOutcome ?? "MISS"
                     )}</span>`
                   : e.targets
-                      .map(
-                        (t) =>
-                          `<span>[${escapeHtml(t.code)}] <strong>${escapeHtml(
-                            t.outcomeLabel
-                          )}</strong>${
-                            t.bloodPlaced > 0 ? ` +${t.bloodPlaced}🩸` : ""
-                          }</span>`
-                      )
+                      .map((t) => {
+                        const ledgeTag = t.ledgeCheck
+                          ? t.ledgeCheck.passed
+                            ? " [Ledge Held]"
+                            : ` [Fell -${(t.ledgeCheck.dropInches ?? 3).toFixed(1)}"]`
+                          : "";
+                        const pullTag = t.forcedPullFall
+                          ? ` [Pulled Off -${t.forcedPullFall.dropInches.toFixed(
+                              1
+                            )}"]`
+                          : "";
+                        return `<span>[${escapeHtml(t.code)}] <strong>${escapeHtml(
+                          t.outcomeLabel
+                        )}</strong>${
+                          t.bloodPlaced > 0 ? ` +${t.bloodPlaced}🩸` : ""
+                        }${escapeHtml(ledgeTag)}${escapeHtml(pullTag)}</span>`;
+                      })
                       .join(" • ");
               return `
                 <div class="cbt-hud-item">
@@ -1266,6 +1335,40 @@ export class CombatPanel {
         }
       `;
 
+    const pendingLedgeHtml =
+      this.showManualDiceInputs && this.pendingManualLedgeChecks.length > 0
+        ? `
+          <div class="cbt-illegal-box" style="border-color:#fbbf24;color:#fef3c7;display:flex;flex-direction:column;gap:6px">
+            <strong>⚠ Ledge Knockdown Check (Rulebook p. 23 — No Down Penalty)</strong>
+            ${this.pendingManualLedgeChecks
+              .map(
+                (p) => `
+                  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                    <span><strong>[${escapeHtml(p.code)}]</strong> (−${p.ledge.dropInches.toFixed(
+                  1
+                )}")</span>
+                    <input type="text" data-cbt-ledge-save="${escapeHtml(
+                      p.unitId
+                    )}" class="field-input compact-input" style="flex:1;min-width:96px" placeholder="Ledge Save D6s (5,3)" value="${escapeHtml(
+                  this.manualLedgeSaveByUnit[p.unitId] ?? ""
+                )}" />
+                    ${
+                      !p.immuneToFallInjury && p.ledge.dropInches >= 3.0 - 1e-4
+                        ? `<input type="text" data-cbt-ledge-inj="${escapeHtml(
+                            p.unitId
+                          )}" class="field-input compact-input" style="flex:1;min-width:96px" placeholder="Fall Inj D6s (4,2)" value="${escapeHtml(
+                            this.manualLedgeFallInjByUnit[p.unitId] ?? ""
+                          )}" />`
+                        : ""
+                    }
+                  </div>
+                `
+              )
+              .join("")}
+          </div>
+        `
+        : "";
+
     const manualDiceBlockHtml = `
       <div class="cbt-manual-toggle-row">
         <button type="button" id="cbt-toggle-manual" class="mini-btn ${
@@ -1293,6 +1396,7 @@ export class CombatPanel {
             : ""
         }
       </div>
+      ${pendingLedgeHtml}
     `;
 
     const canExecute =
@@ -1347,7 +1451,9 @@ export class CombatPanel {
           !canExecute ? "disabled" : ""
         }>
           ${
-            action.isCharmOfAcedia
+            this.pendingManualLedgeChecks.length > 0
+              ? `🎲 Commit Attack + Ledge Roll`
+              : action.isCharmOfAcedia
               ? "✦ Cast Charm of Acedia"
               : action.rollKind === "no_roll"
               ? `✦ Apply ${escapeHtml(action.shortLabel)}`
@@ -1419,6 +1525,7 @@ export class CombatPanel {
     this.panelEl
       .querySelector<HTMLSelectElement>("#cbt-target-select")
       ?.addEventListener("change", (e) => {
+        this.pendingManualLedgeChecks = [];
         const val = (e.target as HTMLSelectElement).value || null;
         if (val) {
           this.store.selectEntity(
@@ -1614,6 +1721,24 @@ export class CombatPanel {
       .querySelector<HTMLInputElement>("#cbt-man-red-csv")
       ?.addEventListener("input", (e) => {
         this.manualRedirectDieText = (e.target as HTMLInputElement).value;
+      });
+
+    this.panelEl
+      .querySelectorAll<HTMLInputElement>("[data-cbt-ledge-save]")
+      .forEach((inp) => {
+        inp.addEventListener("input", () => {
+          const uid = inp.dataset.cbtLedgeSave;
+          if (uid) this.manualLedgeSaveByUnit[uid] = inp.value;
+        });
+      });
+
+    this.panelEl
+      .querySelectorAll<HTMLInputElement>("[data-cbt-ledge-inj]")
+      .forEach((inp) => {
+        inp.addEventListener("input", () => {
+          const uid = inp.dataset.cbtLedgeInj;
+          if (uid) this.manualLedgeFallInjByUnit[uid] = inp.value;
+        });
       });
 
     this.panelEl

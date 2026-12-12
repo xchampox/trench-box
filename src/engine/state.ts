@@ -1,10 +1,13 @@
 import {
   buildTerrainFootprint,
   clampCenterToBaseFootprintReach2D,
+  computeTerrainPiecesCentroid,
   getBaseRadiiInches,
+  getCompoundGroupPieces,
   getEffectiveSilhouetteHeight,
   getTerrainFloorAtPoint,
   isUnitNonBlocking,
+  localToWorld,
   measureBaseEdgeGap2D,
   normalizeDegrees,
   pointInPolygon,
@@ -12,11 +15,13 @@ import {
   resolveLandingPosition3D,
   resolveNonOverlappingPosition,
   rotatePolygonAroundCentroid,
+  rotatePolygonAroundPivot,
   round2,
   roundCoord,
   translatePolygon,
   type UnitFootprint3D,
 } from "./geometry";
+import type { ResolvedStuntOutcome } from "./stunts";
 import type {
   ActionRollOutcome,
   ActiveActivationState,
@@ -49,6 +54,7 @@ import type {
   Side,
   SideWarbandState,
   TerrainFootprintShape,
+  TerrainPartRole,
   TerrainPiece,
   UnitAura,
   UnitCombatStats,
@@ -527,6 +533,22 @@ export function validateAndNormalizeMatchState(
   if (!Array.isArray(s.terrain)) {
     return { ok: false, error: "terrain must be an array." };
   }
+  const validPartRoles = new Set<TerrainPartRole>([
+    "footprint",
+    "floor",
+    "wall",
+    "window",
+    "doorway",
+    "breach",
+    "ladder",
+    "bank",
+    "trench_lane",
+    "cover",
+    "difficult",
+    "hazard",
+    "landmark",
+    "smoke",
+  ]);
   const terrain: TerrainPiece[] = [];
   for (let i = 0; i < s.terrain.length; i++) {
     const t = s.terrain[i] as Partial<TerrainPiece>;
@@ -544,17 +566,38 @@ export function validateAndNormalizeMatchState(
     ) {
       return { ok: false, error: `Invalid terrain piece at index ${i}.` };
     }
+    const cleanCompoundId =
+      typeof t.compoundId === "string" && t.compoundId.trim()
+        ? t.compoundId.trim()
+        : undefined;
+    const cleanCompoundLabel =
+      typeof t.compoundLabel === "string" && t.compoundLabel.trim()
+        ? t.compoundLabel.trim()
+        : undefined;
+    const cleanPartRole =
+      typeof t.partRole === "string" &&
+      validPartRoles.has(t.partRole as TerrainPartRole)
+        ? (t.partRole as TerrainPartRole)
+        : undefined;
+    const cleanUndersideZ = isFiniteNumber(t.undersideZ)
+      ? roundCoord(t.undersideZ)
+      : undefined;
+
     terrain.push({
       id: t.id,
       label: t.label,
       presetId: t.presetId,
       floorZ: roundCoord(t.floorZ),
       blockingZ: roundCoord(t.blockingZ),
+      ...(cleanUndersideZ !== undefined ? { undersideZ: cleanUndersideZ } : {}),
       tags: Array.isArray(t.tags)
         ? t.tags.filter((tag): tag is string => typeof tag === "string")
         : [],
       locked: Boolean(t.locked),
       points: t.points.map((p) => ({ x: roundCoord(p.x), y: roundCoord(p.y) })),
+      ...(cleanCompoundId ? { compoundId: cleanCompoundId } : {}),
+      ...(cleanCompoundLabel ? { compoundLabel: cleanCompoundLabel } : {}),
+      ...(cleanPartRole ? { partRole: cleanPartRole } : {}),
     });
   }
 
@@ -927,6 +970,7 @@ export function validateAndNormalizeMatchState(
       taediumRiskyPending: Boolean(a.taediumRiskyPending),
       ...(a.charmOfAcediaPending ? { charmOfAcediaPending: true } : {}),
       ...(a.reloadEndPending ? { reloadEndPending: true } : {}),
+      ...(a.divingChargeBonusPending ? { divingChargeBonusPending: true } : {}),
       appliedTriggers: Array.isArray(a.appliedTriggers)
         ? a.appliedTriggers.filter((x): x is string => typeof x === "string")
         : [],
@@ -1054,6 +1098,10 @@ export class EngineStore {
   private showMeleeRange = false;
   private showThreatRings = false;
   private assistEnabled = true;
+  private xrayToggled = false;
+  private xrayMomentaryHeld = false;
+  private legendOpen = false;
+  private terrainSinglePartEditMode = false;
   private losPair: LoSPair | null = null;
   private losPinned = false;
   private forcedMoveConfig: ForcedMoveConfig = {
@@ -1128,6 +1176,22 @@ export class EngineStore {
 
   getAssistEnabled(): boolean {
     return this.assistEnabled;
+  }
+
+  isXRayActive(): boolean {
+    return this.xrayToggled || this.xrayMomentaryHeld;
+  }
+
+  getXRayToggled(): boolean {
+    return this.xrayToggled;
+  }
+
+  isLegendOpen(): boolean {
+    return this.legendOpen;
+  }
+
+  getTerrainSinglePartEditMode(): boolean {
+    return this.terrainSinglePartEditMode;
   }
 
   getLoSPair(): LoSPair | null {
@@ -1744,6 +1808,48 @@ export class EngineStore {
     if (!this.combatTargeting) return;
     this.combatTargeting = null;
     this.emit();
+  }
+
+  setXRayToggled(enabled: boolean): void {
+    if (this.xrayToggled === enabled) return;
+    this.xrayToggled = enabled;
+    this.emit();
+  }
+
+  toggleXRay(): boolean {
+    this.xrayToggled = !this.xrayToggled;
+    this.emit();
+    return this.xrayToggled;
+  }
+
+  setXRayMomentary(held: boolean): void {
+    if (this.xrayMomentaryHeld === held) return;
+    this.xrayMomentaryHeld = held;
+    this.emit();
+  }
+
+  setLegendOpen(open: boolean): void {
+    if (this.legendOpen === open) return;
+    this.legendOpen = open;
+    this.emit();
+  }
+
+  toggleLegend(): boolean {
+    this.legendOpen = !this.legendOpen;
+    this.emit();
+    return this.legendOpen;
+  }
+
+  setTerrainSinglePartEditMode(enabled: boolean): void {
+    if (this.terrainSinglePartEditMode === enabled) return;
+    this.terrainSinglePartEditMode = enabled;
+    this.emit();
+  }
+
+  toggleTerrainSinglePartEditMode(): boolean {
+    this.terrainSinglePartEditMode = !this.terrainSinglePartEditMode;
+    this.emit();
+    return this.terrainSinglePartEditMode;
   }
 
   setAssistEnabled(enabled: boolean): void {
@@ -2707,8 +2813,109 @@ export class EngineStore {
   }
 
   /* ==========================================================================
-   * Terrain Actions
+   * Terrain Actions (Standalone Polygons & Multi-Part Compound v1.1 Prefabs)
    * ======================================================================== */
+
+  private getEditableTerrainTargetPieces(
+    terrainList: TerrainPiece[],
+    terrainId: string
+  ): TerrainPiece[] {
+    const target = terrainList.find((t) => t.id === terrainId);
+    if (!target) return [];
+    if (!this.terrainSinglePartEditMode && target.compoundId) {
+      return terrainList.filter((t) => t.compoundId === target.compoundId);
+    }
+    return [target];
+  }
+
+  /**
+   * Spawns a single-part or multi-part compound v1.1 terrain prefab (`this.ruleset.terrainPrefabs`)
+   * in one atomic Undo snapshot, linking child parts via `compoundId` & `compoundLabel`.
+   */
+  spawnTerrainPrefab(
+    prefabId: string,
+    opts?: { center?: Point2D; rotDeg?: number; label?: string }
+  ): string[] {
+    const prefab = this.ruleset.terrainPrefabs?.find((p) => p.id === prefabId);
+    if (!prefab) {
+      const fallbackId = this.spawnTerrain({
+        presetId: prefabId,
+        center: opts?.center,
+        label: opts?.label,
+      });
+      return [fallbackId];
+    }
+
+    const existingCompoundKeys = new Set<string>();
+    let logicalCount = 0;
+    for (const t of this.state.terrain) {
+      if (t.compoundId) {
+        if (!existingCompoundKeys.has(t.compoundId)) {
+          existingCompoundKeys.add(t.compoundId);
+          logicalCount += 1;
+        }
+      } else {
+        logicalCount += 1;
+      }
+    }
+
+    const staggerX = ((logicalCount % 5) - 2) * 4.5;
+    const staggerY = ((Math.floor(logicalCount / 5) % 3) - 1) * 4.5;
+    const center: Point2D = opts?.center ?? {
+      x: roundCoord(this.state.board.width / 2 + staggerX),
+      y: roundCoord(this.state.board.height / 2 + staggerY),
+    };
+    const rotDeg = normalizeDegrees(opts?.rotDeg ?? 0);
+
+    const existingSamePrefab = new Set<string>();
+    for (const t of this.state.terrain) {
+      if (t.compoundLabel?.startsWith(prefab.shortLabel)) {
+        existingSamePrefab.add(t.compoundId ?? t.id);
+      } else if (!t.compoundId && t.label.startsWith(prefab.shortLabel)) {
+        existingSamePrefab.add(t.id);
+      }
+    }
+    const instanceNum = existingSamePrefab.size + 1;
+    const baseName =
+      opts?.label?.trim() || `${prefab.shortLabel} ${instanceNum}`;
+    const isCompound = prefab.isCompound || prefab.parts.length > 1;
+    const compoundId = isCompound ? makeId("cmp") : undefined;
+
+    const spawnedPieces: TerrainPiece[] = prefab.parts.map((part) => {
+      const id = makeId("terrain");
+      const worldPts = part.localPoints.map((lp) => {
+        const wp = localToWorld(lp, center, rotDeg);
+        return { x: roundCoord(wp.x), y: roundCoord(wp.y) };
+      });
+      return {
+        id,
+        label: isCompound ? `${baseName} • ${part.label}` : baseName,
+        presetId: part.presetId,
+        floorZ: roundCoord(part.floorZ),
+        blockingZ: roundCoord(part.blockingZ),
+        ...(part.undersideZ !== undefined
+          ? { undersideZ: roundCoord(part.undersideZ) }
+          : {}),
+        tags: [...part.tags],
+        locked: false,
+        points: worldPts,
+        ...(compoundId ? { compoundId, compoundLabel: baseName } : {}),
+        partRole: part.partRole,
+      };
+    });
+
+    if (spawnedPieces.length === 0) return [];
+
+    this.mutate((draft) => {
+      draft.terrain.push(...spawnedPieces);
+    });
+
+    // Prefer selecting an elevated deck or main body part first so its summary shows cleanly in Inspector
+    const preferredSelect =
+      spawnedPieces.find((p) => p.partRole === "floor") ?? spawnedPieces[0];
+    this.selectEntity({ kind: "terrain", id: preferredSelect.id });
+    return spawnedPieces.map((p) => p.id);
+  }
 
   spawnTerrain(input: SpawnTerrainInput): string {
     const preset =
@@ -2761,14 +2968,22 @@ export class EngineStore {
     dy: number,
     opts?: MutationOptions
   ): void {
-    const piece = this.state.terrain.find((t) => t.id === terrainId);
-    if (!piece || piece.locked) return;
+    const group = this.getEditableTerrainTargetPieces(
+      this.state.terrain,
+      terrainId
+    );
+    if (group.length === 0 || group.some((p) => p.locked)) return;
     if (Math.abs(dx) < 1e-6 && Math.abs(dy) < 1e-6) return;
 
     this.mutate((draft) => {
-      const target = draft.terrain.find((t) => t.id === terrainId);
-      if (!target || target.locked) return;
-      target.points = translatePolygon(target.points, dx, dy);
+      const targets = this.getEditableTerrainTargetPieces(
+        draft.terrain,
+        terrainId
+      );
+      if (targets.length === 0 || targets.some((p) => p.locked)) return;
+      for (const target of targets) {
+        target.points = translatePolygon(target.points, dx, dy);
+      }
     }, opts);
   }
 
@@ -2777,13 +2992,33 @@ export class EngineStore {
     deltaDeg: number,
     opts?: MutationOptions
   ): void {
-    const piece = this.state.terrain.find((t) => t.id === terrainId);
-    if (!piece || piece.locked) return;
+    const group = this.getEditableTerrainTargetPieces(
+      this.state.terrain,
+      terrainId
+    );
+    if (group.length === 0 || group.some((p) => p.locked)) return;
 
     this.mutate((draft) => {
-      const target = draft.terrain.find((t) => t.id === terrainId);
-      if (!target || target.locked) return;
-      target.points = rotatePolygonAroundCentroid(target.points, deltaDeg);
+      const targets = this.getEditableTerrainTargetPieces(
+        draft.terrain,
+        terrainId
+      );
+      if (targets.length === 0 || targets.some((p) => p.locked)) return;
+      if (targets.length === 1) {
+        targets[0].points = rotatePolygonAroundCentroid(
+          targets[0].points,
+          deltaDeg
+        );
+      } else {
+        const pivot = computeTerrainPiecesCentroid(targets);
+        for (const target of targets) {
+          target.points = rotatePolygonAroundPivot(
+            target.points,
+            pivot,
+            deltaDeg
+          );
+        }
+      }
     }, opts);
   }
 
@@ -2805,11 +3040,107 @@ export class EngineStore {
   }
 
   toggleTerrainLock(terrainId: string): void {
-    if (!this.state.terrain.some((t) => t.id === terrainId)) return;
+    const piece = this.state.terrain.find((t) => t.id === terrainId);
+    if (!piece) return;
+    const nextLocked = !piece.locked;
     this.mutate((draft) => {
-      const target = draft.terrain.find((t) => t.id === terrainId);
-      if (target) {
-        target.locked = !target.locked;
+      const targets = this.getEditableTerrainTargetPieces(
+        draft.terrain,
+        terrainId
+      );
+      for (const target of targets) {
+        target.locked = nextLocked;
+      }
+    });
+  }
+
+  duplicateTerrain(terrainId: string, offset?: Point2D): string[] {
+    const sourcePieces = this.getEditableTerrainTargetPieces(
+      this.state.terrain,
+      terrainId
+    );
+    if (sourcePieces.length === 0) return [];
+
+    const dx = offset?.x ?? 2.5;
+    const dy = offset?.y ?? 2.5;
+    const isCompoundGroup =
+      sourcePieces.length > 1 ||
+      Boolean(sourcePieces[0].compoundId && !this.terrainSinglePartEditMode);
+    const newCompoundId = isCompoundGroup ? makeId("cmp") : undefined;
+    const baseCompoundLabel = sourcePieces[0].compoundLabel
+      ? `${sourcePieces[0].compoundLabel} Copy`.slice(0, 44)
+      : undefined;
+
+    const clones: TerrainPiece[] = sourcePieces.map((src) => ({
+      ...structuredClone(src),
+      id: makeId("terrain"),
+      locked: false,
+      label: isCompoundGroup ? src.label : `${src.label} Copy`.slice(0, 44),
+      points: translatePolygon(src.points, dx, dy),
+      ...(newCompoundId
+        ? {
+            compoundId: newCompoundId,
+            compoundLabel: baseCompoundLabel ?? `${src.label} Copy`,
+          }
+        : { compoundId: undefined, compoundLabel: undefined }),
+    }));
+    for (const c of clones) {
+      if (!newCompoundId) {
+        delete c.compoundId;
+        delete c.compoundLabel;
+      }
+    }
+
+    this.mutate((draft) => {
+      draft.terrain.push(...clones);
+    });
+
+    const preferred =
+      clones.find((p) => p.partRole === "floor") ?? clones[0];
+    this.selectEntity({ kind: "terrain", id: preferred.id });
+    return clones.map((c) => c.id);
+  }
+
+  ungroupCompoundTerrain(terrainIdOrCompoundId: string): void {
+    const group = getCompoundGroupPieces(
+      terrainIdOrCompoundId,
+      this.state.terrain
+    );
+    if (group.length === 0 || !group[0].compoundId) return;
+    const targetCompoundId = group[0].compoundId;
+
+    this.mutate((draft) => {
+      for (const piece of draft.terrain) {
+        if (piece.compoundId === targetCompoundId) {
+          delete piece.compoundId;
+          delete piece.compoundLabel;
+        }
+      }
+    });
+  }
+
+  updateCompoundTerrainLabel(terrainId: string, nextLabel: string): void {
+    const clean = nextLabel.trim().slice(0, 44);
+    if (!clean) return;
+    const piece = this.state.terrain.find((t) => t.id === terrainId);
+    if (!piece) return;
+
+    this.mutate((draft) => {
+      if (piece.compoundId && !this.terrainSinglePartEditMode) {
+        for (const sib of draft.terrain) {
+          if (sib.compoundId === piece.compoundId) {
+            const oldPrefix = sib.compoundLabel ? `${sib.compoundLabel} • ` : "";
+            const partSuffix =
+              oldPrefix && sib.label.startsWith(oldPrefix)
+                ? sib.label.slice(oldPrefix.length)
+                : sib.label;
+            sib.compoundLabel = clean;
+            sib.label = `${clean} • ${partSuffix}`.slice(0, 64);
+          }
+        }
+      } else {
+        const target = draft.terrain.find((t) => t.id === terrainId);
+        if (target) target.label = clean;
       }
     });
   }
@@ -2882,10 +3213,14 @@ export class EngineStore {
   }
 
   deleteTerrain(terrainId: string): void {
-    const piece = this.state.terrain.find((t) => t.id === terrainId);
-    if (!piece || piece.locked) return;
+    const group = this.getEditableTerrainTargetPieces(
+      this.state.terrain,
+      terrainId
+    );
+    if (group.length === 0 || group.some((p) => p.locked)) return;
+    const removeIds = new Set(group.map((p) => p.id));
     this.mutate((draft) => {
-      draft.terrain = draft.terrain.filter((t) => t.id !== terrainId);
+      draft.terrain = draft.terrain.filter((t) => !removeIds.has(t.id));
     });
   }
 
@@ -3817,6 +4152,154 @@ export class EngineStore {
   }
 
   /**
+   * Commits a resolved 3D Verticality or Dangerous Terrain Stunt (Sheer Climb, Gap Jump,
+   * Falling Injury, Diving Charge, Ledge Knockdown, or Dangerous Terrain) in ONE atomic Undo snapshot.
+   */
+  commitStuntOutcome(
+    unitId: string,
+    outcome: ResolvedStuntOutcome,
+    opts?: {
+      triggerKey?: string;
+      usedAtMoveStart?: number;
+      extraMarkerDeductions?: ReadonlyArray<{
+        unitId: string;
+        markerId: string;
+        amount: number;
+      }>;
+    }
+  ): void {
+    const actorProfile = this.findUnitProfile(unitId);
+    if (!actorProfile || !this.state.units[unitId]) return;
+
+    if (outcome.endsActivation) {
+      this.forcedMoveConfig = {
+        active: false,
+        mode: this.forcedMoveConfig.mode,
+      };
+      this.canvasPickMode = null;
+      this.combatTargeting = null;
+    }
+
+    this.mutate((draft) => {
+      const u = draft.units[unitId];
+      if (!u) return;
+
+      for (const ded of opts?.extraMarkerDeductions ?? []) {
+        if (!isFiniteNumber(ded.amount) || ded.amount <= 0) continue;
+        const du = draft.units[ded.unitId];
+        if (!du) continue;
+        const cur = du.markers[ded.markerId] ?? 0;
+        const next = Math.max(0, cur - Math.round(ded.amount));
+        if (next <= 0) delete du.markers[ded.markerId];
+        else du.markers[ded.markerId] = next;
+      }
+
+      for (const [markerId, dVal] of Object.entries(outcome.markerDeltas)) {
+        if (!isFiniteNumber(dVal) || dVal === 0) continue;
+        const def = this.ruleset.markerTypes.find((m) => m.id === markerId);
+        const max = def?.max ?? 6;
+        const next = Math.max(
+          0,
+          Math.min(max, Math.round((u.markers[markerId] ?? 0) + dVal))
+        );
+        if (next <= 0) delete u.markers[markerId];
+        else u.markers[markerId] = next;
+      }
+
+      if (outcome.removeFlags.length > 0) {
+        const remSet = new Set(outcome.removeFlags);
+        u.flags = u.flags.filter((f) => !remSet.has(f));
+      }
+      for (const addF of outcome.addFlags) {
+        if (addF && !u.flags.includes(addF)) {
+          u.flags.push(addF);
+        }
+      }
+
+      if (isFiniteNumber(outcome.setOracleCloakUsedTurn)) {
+        u.oracleCloakUsedTurn = Math.max(
+          1,
+          Math.round(outcome.setOracleCloakUsedTurn)
+        );
+      }
+
+      if (outcome.relocateTo) {
+        const prevPos = { x: u.x, y: u.y };
+        u.x = roundCoord(outcome.relocateTo.x);
+        u.y = roundCoord(outcome.relocateTo.y);
+        u.z = roundCoord(outcome.relocateTo.z);
+        this.resolveDraftUnitNonOverlap(draft, unitId, prevPos);
+        for (const marker of draft.scenarioMarkers) {
+          if (marker.carriedByUnitId === unitId) {
+            marker.x = u.x;
+            marker.y = u.y;
+            marker.z = u.z;
+          }
+        }
+      }
+
+      const act = draft.activeActivation;
+      if (act && act.unitId === unitId) {
+        if (
+          typeof outcome.clampedMoveSpentInches === "number" &&
+          typeof opts?.usedAtMoveStart === "number"
+        ) {
+          const nextSpent = roundCoord(
+            Math.max(0, opts.usedAtMoveStart + outcome.clampedMoveSpentInches)
+          );
+          if (act.activeDragMode === "dash") {
+            act.dashUsedInches = nextSpent;
+          } else {
+            act.moveUsedInches = nextSpent;
+          }
+        }
+        if (outcome.setsDivingChargeBonusPending) {
+          act.divingChargeBonusPending = true;
+        }
+        if (
+          opts?.triggerKey &&
+          !act.appliedTriggers.includes(opts.triggerKey)
+        ) {
+          act.appliedTriggers.push(opts.triggerKey);
+        }
+        if (outcome.endsActivation) {
+          const partnerId = act.fireteamPartnerId ?? null;
+          for (const doneId of [unitId, ...(partnerId ? [partnerId] : [])]) {
+            const uDone = draft.units[doneId];
+            if (!uDone) continue;
+            uDone.flags = uDone.flags.filter((f) => f !== "deferred");
+            if (!uDone.flags.includes("activated")) {
+              uDone.flags.push("activated");
+            }
+          }
+          draft.activeActivation = null;
+          const oppSide: Side =
+            actorProfile.side === "south" ? "north" : "south";
+          if (this.sideHasUnactivatedUnits(draft, oppSide)) {
+            draft.activeSide = oppSide;
+          } else {
+            draft.activeSide = actorProfile.side;
+          }
+        }
+      }
+
+      if (outcome.rollLogEntries.length > 0) {
+        const validRolls: RollLogEntry[] = [];
+        for (const r of outcome.rollLogEntries) {
+          const norm = normalizeRollLogEntry(r);
+          if (norm) validRolls.push(norm);
+        }
+        if (validRolls.length > 0) {
+          draft.rollLog = [...validRolls.reverse(), ...draft.rollLog].slice(
+            0,
+            MAX_ROLL_LOG_ENTRIES
+          );
+        }
+      }
+    });
+  }
+
+  /**
    * Commits a single resolved combat sub-attack (Shoot, Fight, Free Strike, Torture, or Spell)
    * as ONE Undo snapshot — updating markers, Down/OoA/Tough flags, forced pulls, activation
    * weapon slots / RELOAD / RISKY termination, Combat Log, and Roll Log atomically.
@@ -3843,6 +4326,7 @@ export class EngineStore {
     setsCharmOfAcediaPending?: boolean;
     consumesCharmOfAcedia?: boolean;
     consumesTaediumRisky?: boolean;
+    consumesDivingChargeBonus?: boolean;
     marksReloadEndAfterSequence?: boolean;
     endsAttackerActivation?: boolean;
     combatLogEntry: CombatLogEntry;
@@ -3974,6 +4458,13 @@ export class EngineStore {
           if (!act.appliedTriggers.includes("taedium_operandi")) {
             act.appliedTriggers.push("taedium_operandi");
           }
+        }
+
+        if (
+          input.consumesDivingChargeBonus ||
+          (input.actionMode === "fight" && act.divingChargeBonusPending)
+        ) {
+          act.divingChargeBonusPending = false;
         }
 
         if (input.marksReloadEndAfterSequence) {

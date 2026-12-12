@@ -11,6 +11,7 @@ import { ActivationRibbon } from "./ui/activationRibbon";
 import { AssistToast } from "./ui/assistToast";
 import { CombatPanel } from "./ui/combatPanel";
 import { makeDraggable } from "./ui/draggable";
+import { LegendCard } from "./ui/legendCard";
 import { LoSHudCard } from "./ui/losHudCard";
 import { RightSidebar, type ToastTone } from "./ui/rightSidebar";
 import { SpawnerDrawer } from "./ui/spawnerDrawer";
@@ -310,6 +311,7 @@ function bootstrap(): void {
   });
 
   new LoSHudCard(canvasStageEl, store);
+  new LegendCard(canvasStageEl, store);
 
   canvasStageEl.appendChild(bottomHudEl);
 
@@ -320,6 +322,9 @@ function bootstrap(): void {
     isClimbPromptOpen: () => assistToast.isOpen(),
     onOpenCombatPanel: (unitId, opts) => {
       combatPanel.openForUnit(unitId, opts);
+    },
+    onOpenDangerousTerrainPrompt: (unitId, hazard) => {
+      assistToast.presentStartActivationDanger(unitId, hazard);
     },
   });
 
@@ -593,6 +598,11 @@ function bootstrap(): void {
         assistToast.dismiss();
         return;
       }
+      if (store.isLegendOpen()) {
+        e.preventDefault();
+        store.setLegendOpen(false);
+        return;
+      }
       if (!isEditableElement(e.target)) {
         if (store.dismissUnpinnedLoS()) {
           e.preventDefault();
@@ -607,8 +617,15 @@ function bootstrap(): void {
       return;
     }
 
-    // Backspace mid-unit-drag removes the most recent waypoint (never deletes dragged token)
+    // Mid-unit-drag keyboard controls: Backspace pops waypoint, Alt toggles stacked target floor
     if (canvas.isDraggingUnit()) {
+      if (e.key === "Alt") {
+        e.preventDefault();
+        if (!e.repeat) {
+          canvas.cycleActiveDragTargetFloor();
+        }
+        return;
+      }
       if (e.key === "Backspace") {
         e.preventDefault();
         canvas.popDragWaypoint();
@@ -665,6 +682,29 @@ function bootstrap(): void {
       return;
     }
 
+    if (!ctrlOrMeta && !e.altKey && e.key === "Tab") {
+      e.preventDefault();
+      store.toggleXRay();
+      return;
+    }
+
+    if (
+      !ctrlOrMeta &&
+      !e.altKey &&
+      (e.key === "?" || e.key.toLowerCase() === "l")
+    ) {
+      e.preventDefault();
+      store.toggleLegend();
+      return;
+    }
+
+    if (!ctrlOrMeta && !e.altKey && e.key.toLowerCase() === "v") {
+      if (!e.repeat) {
+        store.setXRayMomentary(true);
+      }
+      return;
+    }
+
     if (!ctrlOrMeta && e.key.toLowerCase() === "t") {
       e.preventDefault();
       store.toggleShowThreatRings();
@@ -700,11 +740,15 @@ function bootstrap(): void {
     if (e.code === "Space") {
       canvas.setSpacePressed(false);
     }
+    if (e.key.toLowerCase() === "v") {
+      store.setXRayMomentary(false);
+    }
   });
 
   window.addEventListener("blur", () => {
     canvas.setSpacePressed(false);
     canvas.setShiftPressed(false);
+    store.setXRayMomentary(false);
   });
 }
 

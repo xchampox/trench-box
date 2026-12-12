@@ -18,6 +18,8 @@ export interface RollDiceInput {
   diceMod: number;
   armourMod?: number;
   flatMod?: number;
+  /** Optional Critical threshold override for Attack rolls only (e.g. `11` under Pride `Proud Standard`). */
+  critTargetOverride?: number;
   turn: number;
   actorLabel: string;
   rng?: () => number;
@@ -97,9 +99,11 @@ export function describeDicePool(
 
 export function classifyActionTotal(
   total: number,
-  rulesetDice: DiceRulesConfig
+  rulesetDice: DiceRulesConfig,
+  critTargetOverride?: number
 ): { outcome: ActionRollOutcome; outcomeLabel: string } {
-  if (total >= rulesetDice.critTarget) {
+  const critTarget = critTargetOverride ?? rulesetDice.critTarget;
+  if (total >= critTarget) {
     return { outcome: "CRITICAL", outcomeLabel: "Critical" };
   }
   if (total >= rulesetDice.successTarget) {
@@ -179,7 +183,7 @@ export function rollDicePool(input: RollDiceInput): RollLogEntry {
 
   const { outcome, outcomeLabel } =
     mode === "action"
-      ? classifyActionTotal(total, rulesetDice)
+      ? classifyActionTotal(total, rulesetDice, input.critTargetOverride)
       : classifyInjuryTotal(total, rulesetDice);
 
   const turn = Number.isFinite(input.turn)

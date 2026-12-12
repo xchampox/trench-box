@@ -1871,13 +1871,16 @@ export function computeStraightLinePullDestination(input: {
     terrain,
   });
 
-  // Guarantee 2D non-overlap against attacker base if elevations differed
-  const atkMtv = computeBaseOverlapMTV(
-    { center: resolvedPos, rot: targetState.rot, base: targetProfile.base },
-    { center: goal, rot: attackerState.rot, base: attackerProfile.base },
-    start,
-    0
-  );
+  // Guarantee 2D non-overlap against attacker base only when on the same vertical collision tier (|Δz| < 2.0")
+  const atkMtv =
+    Math.abs(candidateZ - attackerState.z) < 2.0 - 1e-4
+      ? computeBaseOverlapMTV(
+          { center: resolvedPos, rot: targetState.rot, base: targetProfile.base },
+          { center: goal, rot: attackerState.rot, base: attackerProfile.base },
+          start,
+          0
+        )
+      : null;
   const finalXY = atkMtv
     ? { x: resolvedPos.x + atkMtv.x, y: resolvedPos.y + atkMtv.y }
     : resolvedPos;

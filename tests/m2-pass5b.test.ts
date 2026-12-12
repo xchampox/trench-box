@@ -1271,7 +1271,7 @@ describe("Milestone 2 Pass 5B — v1.1 Combat Engine, Loadout Editor & XCOM Hove
       subAttackTotal: 3,
       perTargetDecisions: {
         [enemySorcId]: {
-          manualInjuryDice: [4, 3], // 7 -> DOWN on already-Down target -> 2 Blood
+          manualInjuryDice: [4, 3, 2], // +1 InjD (Target Down): 7 -> DOWN on already-Down target -> 2 Blood
           perversionSinStripped: 2,
         },
       },
@@ -1322,7 +1322,7 @@ describe("Milestone 2 Pass 5B — v1.1 Combat Engine, Loadout Editor & XCOM Hove
       attackerId: praetorId,
       action: tcAct,
       targetUnitId: enemySorcId,
-      manualActionDice: [5, 5, 2, 1],
+      manualActionDice: [5, 5, 2, 1, 1],
       perTargetDecisions: {
         [enemySorcId]: { tormentorPullInches: 12 },
       },

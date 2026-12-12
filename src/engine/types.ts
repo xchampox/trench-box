@@ -30,15 +30,36 @@ export interface ScenarioMarker {
   carriedByUnitId?: string | null;
 }
 
+export type TerrainPartRole =
+  | "footprint"
+  | "floor"
+  | "wall"
+  | "window"
+  | "doorway"
+  | "breach"
+  | "ladder"
+  | "bank"
+  | "trench_lane"
+  | "cover"
+  | "difficult"
+  | "hazard"
+  | "landmark"
+  | "smoke";
+
 export interface TerrainPiece {
   id: string;
   label: string;
   presetId: string;
   floorZ: number;
   blockingZ: number;
+  /** Optional clear headroom ceiling below a suspended deck/bridge (`undefined` = solid earth/rock down to `-∞`). */
+  undersideZ?: number;
   tags: string[];
   locked: boolean;
   points: Point2D[];
+  compoundId?: string;
+  compoundLabel?: string;
+  partRole?: TerrainPartRole;
 }
 
 export type BaseShape =
@@ -170,6 +191,23 @@ export interface CombatLogTargetSummary {
   blessingSpent?: number;
   sinGainedByAttacker?: number;
   sinStrippedByOpponent?: number;
+  ledgeCheck?: {
+    rolledDice: RolledDie[];
+    total: number;
+    passed: boolean;
+    dropInches?: number;
+    fallInjuryDice?: RolledDie[];
+    fallInjuryTotal?: number;
+    fallOutcomeLabel?: string;
+    relocatedTo?: { x: number; y: number; z: number };
+  };
+  forcedPullFall?: {
+    dropInches: number;
+    fallInjuryDice?: RolledDie[];
+    fallInjuryTotal?: number;
+    fallOutcomeLabel: string;
+    immuneToFallInjury?: boolean;
+  };
   notes: string[];
 }
 
@@ -260,6 +298,7 @@ export interface ActiveActivationState {
   taediumRiskyPending: boolean;
   charmOfAcediaPending?: boolean;
   reloadEndPending?: boolean;
+  divingChargeBonusPending?: boolean;
   appliedTriggers: string[];
 }
 
@@ -333,6 +372,38 @@ export interface TerrainPresetDef {
   tags: string[];
 }
 
+export type TerrainPrefabCategory =
+  | "ruined_buildings"
+  | "trenches_raised"
+  | "linear_cover"
+  | "difficult_terrain"
+  | "dangerous_terrain"
+  | "landmarks_smoke";
+
+export interface TerrainPrefabPartDef {
+  partKey: string;
+  label: string;
+  presetId: string;
+  partRole: TerrainPartRole;
+  floorZ: number;
+  blockingZ: number;
+  undersideZ?: number;
+  tags: string[];
+  /** Local coordinates in inches relative to prefab center (0, 0) (+x East, +y North). */
+  localPoints: Point2D[];
+}
+
+export interface TerrainPrefabDef {
+  id: string;
+  label: string;
+  shortLabel: string;
+  category: TerrainPrefabCategory;
+  categoryLabel: string;
+  summary: string;
+  isCompound: boolean;
+  parts: TerrainPrefabPartDef[];
+}
+
 export interface DiceRulesConfig {
   successTarget: number;
   critTarget: number;
@@ -361,6 +432,15 @@ export interface MovementRulesConfig {
   slowDashMoveInches: number;
   slopeTags: string[];
   trenchTag: string;
+  trenchWallTags?: string[];
+  climbingDeviceTags?: string[];
+  raisedGroundTag?: string;
+  steepRaisedGroundMinInches?: number;
+  gapJumpMinDepthInches?: number;
+  gapJumpMaxMoveRatio?: number;
+  divingChargeMinDropInches?: number;
+  ledgeFallProximityInches?: number;
+  dangerousTag?: string;
 }
 
 export interface MoraleRulesConfig {
@@ -536,6 +616,7 @@ export interface RulesetConstants {
   markerTypes: MarkerTypeDef[];
   statusFlags: StatusFlagDef[];
   terrainPresets: TerrainPresetDef[];
+  terrainPrefabs?: TerrainPrefabDef[];
   dice: DiceRulesConfig;
   movement: MovementRulesConfig;
   morale: MoraleRulesConfig;
@@ -547,6 +628,8 @@ export interface RulesetConstants {
  * 3D Movement, Climb / Fall Events & Melee Engagement Types
  * ========================================================================== */
 
+export type ClimbEdgeKind = "sheer" | "open_ladder" | "open_trench";
+
 export interface ClimbEvent {
   climbHeight: number;
   wallBasePoint: Point2D;
@@ -555,6 +638,14 @@ export interface ClimbEvent {
   upperZ: number;
   terrainId: string | null;
   terrainLabel: string;
+  direction?: "up" | "down";
+  startZ?: number;
+  endZ?: number;
+  startSidePoint?: Point2D;
+  endSidePoint?: Point2D;
+  spentInchesBeforeClimb?: number;
+  edgeKind?: ClimbEdgeKind;
+  requiresRiskyRoll?: boolean;
 }
 
 export interface FallEvent {
@@ -563,6 +654,62 @@ export interface FallEvent {
   fromZ: number;
   toZ: number;
   fromTerrainLabel?: string;
+  topLedgePos?: Point2D;
+  fallLandingPos?: Point2D;
+  fallLandingZ?: number;
+  spentInchesAtDrop?: number;
+  canClimbDown?: boolean;
+}
+
+export interface GapJumpFallLandingSpec {
+  pos: Point2D;
+  z: number;
+  dropInches: number;
+  bonusInjuryDice: number;
+}
+
+export interface GapJumpEvent {
+  gapWidthInches: number;
+  depthInches: number;
+  upwardDeltaZ: number;
+  dropOnLandingInches: number;
+  totalJumpCostInches: number;
+  spentInchesAtTakeoff: number;
+  takeoffEdgePoint: Point2D;
+  landingEdgePoint: Point2D;
+  takeoffStandPos: Point2D;
+  landingPos: Point2D;
+  zTakeoff: number;
+  zLanding: number;
+  fromTerrainLabel?: string;
+  toTerrainLabel?: string;
+  takeoffFallLanding: GapJumpFallLandingSpec;
+  landingFallLanding: GapJumpFallLandingSpec;
+}
+
+export interface DangerousTerrainEvent {
+  terrainId: string;
+  terrainLabel: string;
+  entryPos: Point2D;
+  entryZ: number;
+  spentInchesAtEntry: number;
+  hasFire: boolean;
+  hasGas: boolean;
+  hasShrapnel: boolean;
+}
+
+export interface LedgeDropProximity {
+  withinThreshold: boolean;
+  gapToLedgeInches: number;
+  ledgeEdgePoint: Point2D;
+  outwardNormal: Point2D;
+  fromZ: number;
+  fromTerrainId: string | null;
+  fromTerrainLabel: string | null;
+  fallLandingPos: Point2D;
+  fallLandingZ: number;
+  dropInches: number;
+  bonusInjuryDice: number;
 }
 
 export interface MeleeEngagementPair {
@@ -643,6 +790,7 @@ export interface UnitSpatialOverlaySpec {
   /** Effective maxMove allowance for an active drag gesture, plus rules-agnostic flags. */
   activeDragAllowance?: {
     maxMoveInches: number;
+    effectiveMoveCharacteristicInches?: number;
     modeLabel: string;
     ignoreDifficultTerrain: boolean;
     ignoreClimbAndFall: boolean;
@@ -667,6 +815,13 @@ export interface LoSPair {
 
 export type LoSStatus = "CLEAR" | "PARTIAL" | "BLOCKED";
 
+export interface LoSSuspendedSlab25D {
+  bottomZ: number;
+  topZ: number;
+  terrainId: string;
+  label: string;
+}
+
 export interface LoSInterval25D {
   dStart: number;
   dEnd: number;
@@ -674,6 +829,8 @@ export interface LoSInterval25D {
   obstacleTop: number;
   terrainId: string | null;
   label: string;
+  /** Optional suspended hollow decks/bridges `[bottomZ, topZ]` overhead on this interval. */
+  slabs?: LoSSuspendedSlab25D[];
 }
 
 export interface LoSRaySample25D {

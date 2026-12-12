@@ -15,6 +15,7 @@ import {
   computeLoS25D,
   formatAuraRadiiInput,
   formatBaseLabel,
+  getCompoundGroupPieces,
   getEffectiveSilhouetteHeight,
   getTopmostTerrainAtPoint,
   isUnitNonBlocking,
@@ -67,12 +68,20 @@ const STANDARD_TERRAIN_TAGS = [
   "cover",
   "difficult",
   "dangerous",
+  "dangerous_fire",
+  "dangerous_gas",
+  "dangerous_shrapnel",
   "mined",
+  "trench",
+  "trench_wall",
+  "ladder",
+  "raised_ground",
+  "wall",
+  "bridge",
   "slope",
   "impassable",
   "blocking",
   "smoke",
-  "trench",
   "climbable",
   "elevated",
 ] as const;
@@ -1102,11 +1111,24 @@ export class RightSidebar {
       const piece = state.terrain.find((t) => t.id === sel.id);
       if (!piece) return;
 
-      this.inspectorBadgeEl.textContent = piece.locked ? "TERRAIN 🔒" : "TERRAIN";
+      const groupPieces = getCompoundGroupPieces(piece.id, state.terrain);
+      const isCompound = groupPieces.length > 1 && Boolean(piece.compoundId);
+      this.inspectorBadgeEl.textContent = isCompound
+        ? piece.locked
+          ? "COMPOUND 🔒"
+          : "COMPOUND"
+        : piece.locked
+        ? "TERRAIN 🔒"
+        : "TERRAIN";
       const allTags = Array.from(
         new Set([...STANDARD_TERRAIN_TAGS, ...piece.tags])
       );
-      const tagsKey = allTags.join("|");
+      const tagsKey = [
+        allTags.join("|"),
+        piece.compoundId ?? "",
+        groupPieces.map((p) => p.id).join(","),
+        this.store.getTerrainSinglePartEditMode() ? "single" : "group",
+      ].join("::");
       if (
         this.renderedEntityKey !== nextKey ||
         this.renderedTerrainTagsKey !== tagsKey
@@ -2234,6 +2256,12 @@ export class RightSidebar {
   }
 
   private buildTerrainInspectorDOM(terrainId: string, allTags: string[]): void {
+    const state = this.store.getState();
+    const piece = state.terrain.find((t) => t.id === terrainId);
+    const groupPieces = getCompoundGroupPieces(terrainId, state.terrain);
+    const isCompound = Boolean(piece?.compoundId && groupPieces.length > 1);
+    const singlePartMode = this.store.getTerrainSinglePartEditMode();
+
     const tagChipsHtml = allTags
       .map(
         (tag) =>
@@ -2243,12 +2271,48 @@ export class RightSidebar {
       )
       .join("");
 
+    const compoundSectionHtml = isCompound
+      ? `
+        <div class="rs-acting-context" style="display:flex;flex-direction:column;gap:6px">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+            <strong>🏛 Compound Group (${groupPieces.length} parts)</strong>
+            <button type="button" id="ui-terr-part-mode" class="mini-chip ${
+              singlePartMode ? "active" : ""
+            }" title="Toggle Unified Group transform vs Single Sub-Part vertex/move editing">
+              ${singlePartMode ? "🔧 Single Part Mode" : "🔗 Unified Group Mode"}
+            </button>
+          </div>
+          <div class="grid-code-name" style="grid-template-columns:1fr auto">
+            <input type="text" id="ui-terr-compound-label" class="field-input compact-input" maxlength="48" placeholder="Compound group label..." />
+            <button type="button" id="ui-terr-ungroup" class="action-btn ghost-btn compact-btn" title="Detach all sub-parts into standalone terrain polygons">
+              Ungroup
+            </button>
+          </div>
+          <select id="ui-terr-part-select" class="field-input compact-select" title="Inspect a specific sub-part of this compound piece">
+            ${groupPieces
+              .map(
+                (gp) =>
+                  `<option value="${escapeHtml(gp.id)}" ${
+                    gp.id === terrainId ? "selected" : ""
+                  }>${escapeHtml(gp.label)} (Floor ${formatSignedInches(
+                    gp.floorZ
+                  )} / Block ${formatSignedInches(gp.blockingZ)})</option>`
+              )
+              .join("")}
+          </select>
+        </div>
+      `
+      : "";
+
     this.inspectorBodyEl.innerHTML = `
+      ${compoundSectionHtml}
       <div class="rs-submeta" id="ui-terr-submeta"></div>
 
       <div>
-        <label class="field-label" for="ui-terr-label">Label</label>
-        <input type="text" id="ui-terr-label" class="field-input compact-input" maxlength="40" />
+        <label class="field-label" for="ui-terr-label">${
+          isCompound ? "Sub-Part Label" : "Label"
+        }</label>
+        <input type="text" id="ui-terr-label" class="field-input compact-input" maxlength="52" />
       </div>
 
       <div class="grid-2col">
@@ -2270,11 +2334,30 @@ export class RightSidebar {
         </div>
       </div>
 
+      <div>
+        <div class="field-label">Transform (${
+          isCompound && !singlePartMode ? "Entire Compound Group" : "Selected Piece"
+        })</div>
+        <div class="btn-row">
+          <button type="button" class="action-btn secondary-btn compact-btn" data-terr-rot="-45">−45°</button>
+          <button type="button" class="action-btn secondary-btn compact-btn" data-terr-rot="-15">−15°</button>
+          <button type="button" class="action-btn secondary-btn compact-btn" data-terr-rot="15">+15°</button>
+          <button type="button" class="action-btn secondary-btn compact-btn" data-terr-rot="45">+45°</button>
+          <button type="button" id="ui-terr-dup-btn" class="action-btn brass-btn compact-btn" title="Duplicate ${
+            isCompound && !singlePartMode ? "entire compound group" : "piece"
+          }">
+            ⧉ Dup
+          </button>
+        </div>
+      </div>
+
       <button type="button" id="ui-terr-lock-btn" class="action-btn secondary-btn compact-btn full-width">
         Lock Piece
       </button>
 
-      <div class="field-label">Semantic Tags</div>
+      <div class="field-label">Semantic Tags ${
+        isCompound ? "(Sub-Part)" : ""
+      }</div>
       <div class="chip-wrap">${tagChipsHtml}</div>
     `;
 
@@ -2287,10 +2370,73 @@ export class RightSidebar {
     const blockIn = this.inspectorBodyEl.querySelector<HTMLInputElement>(
       "#ui-terr-block"
     )!;
+    const compoundLabelIn = this.inspectorBodyEl.querySelector<HTMLInputElement>(
+      "#ui-terr-compound-label"
+    );
 
     for (const el of [labelIn, floorIn, blockIn]) {
       bindBlurOnEnter(el);
     }
+    if (compoundLabelIn && piece?.compoundId) {
+      bindBlurOnEnter(compoundLabelIn);
+      compoundLabelIn.addEventListener("change", () => {
+        this.store.updateCompoundTerrainLabel(terrainId, compoundLabelIn.value);
+      });
+    }
+
+    this.inspectorBodyEl
+      .querySelector<HTMLButtonElement>("#ui-terr-part-mode")
+      ?.addEventListener("click", () => {
+        const nextSingle = this.store.toggleTerrainSinglePartEditMode();
+        this.callbacks.onToast(
+          nextSingle
+            ? "Single-Part Edit Mode ON: drag/reshape individual sub-parts."
+            : "Unified Compound Group Mode ON: move/rotate/delete entire structure together.",
+          "info"
+        );
+      });
+
+    this.inspectorBodyEl
+      .querySelector<HTMLButtonElement>("#ui-terr-ungroup")
+      ?.addEventListener("click", () => {
+        this.store.ungroupCompoundTerrain(terrainId);
+        this.callbacks.onToast(
+          "Ungrouped compound terrain into standalone polygons (Ctrl+Z to undo).",
+          "info"
+        );
+      });
+
+    this.inspectorBodyEl
+      .querySelector<HTMLSelectElement>("#ui-terr-part-select")
+      ?.addEventListener("change", (e) => {
+        const nextId = (e.target as HTMLSelectElement).value;
+        if (nextId) {
+          this.store.selectEntity({ kind: "terrain", id: nextId });
+        }
+      });
+
+    this.inspectorBodyEl
+      .querySelectorAll<HTMLButtonElement>("[data-terr-rot]")
+      .forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const deg = Number(btn.dataset.terrRot ?? "0");
+          if (Number.isFinite(deg) && deg !== 0) {
+            this.store.rotateTerrain(terrainId, deg);
+          }
+        });
+      });
+
+    this.inspectorBodyEl
+      .querySelector<HTMLButtonElement>("#ui-terr-dup-btn")
+      ?.addEventListener("click", () => {
+        const dup = this.store.duplicateTerrain(terrainId);
+        if (dup.length > 0) {
+          this.callbacks.onToast(
+            `Duplicated ${dup.length > 1 ? `compound group (${dup.length} parts)` : "terrain piece"}.`,
+            "info"
+          );
+        }
+      });
 
     labelIn.addEventListener("change", () => {
       this.store.updateTerrainPiece(terrainId, { label: labelIn.value });
@@ -2356,16 +2502,31 @@ export class RightSidebar {
   }
 
   private updateTerrainInspectorValues(terrainId: string): void {
-    const piece = this.store.getState().terrain.find((t) => t.id === terrainId);
+    const state = this.store.getState();
+    const piece = state.terrain.find((t) => t.id === terrainId);
     if (!piece) return;
+
+    const groupPieces = getCompoundGroupPieces(terrainId, state.terrain);
+    const isCompound = Boolean(piece.compoundId && groupPieces.length > 1);
+    const singlePartMode = this.store.getTerrainSinglePartEditMode();
 
     const c = polygonCentroid(piece.points);
     const subEl =
       this.inspectorBodyEl.querySelector<HTMLDivElement>("#ui-terr-submeta");
     if (subEl) {
-      subEl.textContent = `Preset: ${piece.presetId} • Centroid (${c.x.toFixed(
+      const roleBit = piece.partRole ? ` • Role: ${piece.partRole}` : "";
+      subEl.textContent = `Preset: ${piece.presetId}${roleBit} • Centroid (${c.x.toFixed(
         1
       )}", ${c.y.toFixed(1)}") • ${piece.points.length} vertices`;
+    }
+
+    if (isCompound) {
+      setInputValueIfUnfocused(
+        this.inspectorBodyEl.querySelector<HTMLInputElement>(
+          "#ui-terr-compound-label"
+        ),
+        piece.compoundLabel ?? piece.label
+      );
     }
 
     setInputValueIfUnfocused(
@@ -2381,12 +2542,20 @@ export class RightSidebar {
       `${piece.blockingZ}`
     );
 
+    this.inspectorBodyEl
+      .querySelectorAll<HTMLButtonElement>("[data-terr-rot]")
+      .forEach((btn) => {
+        btn.disabled = piece.locked;
+      });
+
     const lockBtn =
       this.inspectorBodyEl.querySelector<HTMLButtonElement>("#ui-terr-lock-btn");
     if (lockBtn) {
+      const noun =
+        isCompound && !singlePartMode ? "Compound Group" : "Terrain Piece";
       lockBtn.textContent = piece.locked
-        ? "🔓 Unlock Terrain Piece"
-        : "🔒 Lock Terrain Piece";
+        ? `🔓 Unlock ${noun}`
+        : `🔒 Lock ${noun}`;
       lockBtn.classList.toggle("brass-btn", piece.locked);
       lockBtn.classList.toggle("secondary-btn", !piece.locked);
     }
@@ -3278,11 +3447,29 @@ export class RightSidebar {
               : t.sinStrippedByOpponent
               ? ` (-${t.sinStrippedByOpponent} Sin)`
               : "";
+            const ledgeNote = t.ledgeCheck
+              ? t.ledgeCheck.passed
+                ? ` [Ledge Save: Held]`
+                : ` [Ledge Fall -${(t.ledgeCheck.dropInches ?? 3).toFixed(1)}"${
+                    t.ledgeCheck.fallOutcomeLabel
+                      ? `: ${t.ledgeCheck.fallOutcomeLabel}`
+                      : ""
+                  }]`
+              : "";
+            const pullFallNote = t.forcedPullFall
+              ? ` [Pulled Off -${t.forcedPullFall.dropInches.toFixed(1)}"${
+                  t.forcedPullFall.fallOutcomeLabel
+                    ? `: ${t.forcedPullFall.fallOutcomeLabel}`
+                    : ""
+                }]`
+              : "";
             return `<div class="cbt-log-tgt">↳ <strong>[${escapeHtml(
               t.code
             )}]</strong>${escapeHtml(splash)}: <strong>${escapeHtml(
               t.outcomeLabel
-            )}</strong>${escapeHtml(bld)}${escapeHtml(sinNote)}</div>`;
+            )}</strong>${escapeHtml(bld)}${escapeHtml(sinNote)}${escapeHtml(
+              ledgeNote
+            )}${escapeHtml(pullFallNote)}</div>`;
           })
           .join("");
 

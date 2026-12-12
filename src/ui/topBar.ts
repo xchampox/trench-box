@@ -24,6 +24,8 @@ export class TopBar {
   private assistBtn!: HTMLButtonElement;
   private meleeRangeBtn!: HTMLButtonElement;
   private threatRingsBtn!: HTMLButtonElement;
+  private xrayBtn!: HTMLButtonElement;
+  private legendBtn!: HTMLButtonElement;
   private losQuickGroupEl!: HTMLDivElement;
   private losPinBtn!: HTMLButtonElement;
   private losClearBtn!: HTMLButtonElement;
@@ -97,6 +99,12 @@ export class TopBar {
         <button type="button" class="tb-btn tb-toggle-pill" id="tb-threat-rings" title="Project enemy Melee Threat contours &amp; 1&quot; friendly screen bubbles (Shortcut: T)">
           🎯 Threat (T)
         </button>
+        <button type="button" class="tb-btn tb-toggle-pill" id="tb-xray" title="Tactical X-Ray &amp; Elevation View: Wireframe tall walls/roofs, elevation tier colors, 1&quot; ledge rims &amp; Open/Sheer climb edges (Shortcut: Tab toggle / Hold V)">
+          👁 X-Ray (Tab)
+        </button>
+        <button type="button" class="tb-btn tb-toggle-pill" id="tb-legend" title="Visual Terrain &amp; Symbol Legend (Shortcut: ? or L)">
+          🗺 Legend (?)
+        </button>
         <div class="tb-los-quick hidden" id="tb-los-quick">
           <button type="button" class="tb-btn tb-toggle-pill" id="tb-los-pin" title="Pin active 2.5D Sightline across clicks &amp; drags">
             📌 Pin LoS
@@ -143,6 +151,8 @@ export class TopBar {
       this.root.querySelector<HTMLButtonElement>("#tb-melee-range")!;
     this.threatRingsBtn =
       this.root.querySelector<HTMLButtonElement>("#tb-threat-rings")!;
+    this.xrayBtn = this.root.querySelector<HTMLButtonElement>("#tb-xray")!;
+    this.legendBtn = this.root.querySelector<HTMLButtonElement>("#tb-legend")!;
     this.losQuickGroupEl =
       this.root.querySelector<HTMLDivElement>("#tb-los-quick")!;
     this.losPinBtn =
@@ -162,6 +172,8 @@ export class TopBar {
     this.threatRingsBtn.addEventListener("click", () =>
       this.store.toggleShowThreatRings()
     );
+    this.xrayBtn.addEventListener("click", () => this.store.toggleXRay());
+    this.legendBtn.addEventListener("click", () => this.store.toggleLegend());
     this.losPinBtn.addEventListener("click", () =>
       this.store.toggleLoSPinned()
     );
@@ -261,6 +273,12 @@ export class TopBar {
 
     const threatOn = this.store.getShowThreatRings();
     this.threatRingsBtn.classList.toggle("active", threatOn);
+
+    const xrayOn = this.store.isXRayActive();
+    this.xrayBtn.classList.toggle("active", xrayOn);
+
+    const legendOn = this.store.isLegendOpen();
+    this.legendBtn.classList.toggle("active", legendOn);
 
     const hasLoS = Boolean(this.store.getLoSPair());
     const losPinned = this.store.getLoSPinned();
