@@ -157,7 +157,6 @@ function bootstrap(): void {
   toastContainerEl.id = "toast-container";
   toastContainerEl.className = "toast-container";
   toastContainerEl.setAttribute("aria-live", "polite");
-  bottomHudEl.appendChild(toastContainerEl);
 
   const showToast = (message: string, tone: ToastTone = "info"): void => {
     const item = document.createElement("div");
@@ -397,6 +396,7 @@ function bootstrap(): void {
   new LegendCard(canvasStageEl, store);
 
   canvasStageEl.appendChild(bottomHudEl);
+  canvasStageEl.appendChild(toastContainerEl);
 
   activationBar = new ActivationBar(canvasStageEl, store, {
     mountEl: bottomHudEl,

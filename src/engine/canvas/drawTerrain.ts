@@ -28,6 +28,7 @@ import {
   computeOuterMarginNameplateBox,
   type ScreenBadgeBox,
   placeNonOverlappingXRayBadge,
+  polygonUnsignedArea,
   isPieceEffectivelyLocked,
 } from "./canvasTypes";
 
@@ -1579,6 +1580,147 @@ function drawRaisedEarthworkBankDetail(
   ctx.restore();
 }
 
+/**
+ * Computes the unit upslope direction vector for a walkable ramp/rear-approach piece:
+ *  1. Finds the sibling platform piece sharing `rampPiece.compoundId` (`other.id !== rampPiece.id`,
+ *     picking highest `floorZ`, or largest polygon area / highest `blockingZ` if `floorZ` ties).
+ *  2. Finds the ramp polygon edge `(A, B)` whose midpoint has minimum distance to that sibling platform polygon.
+ *  3. Computes the unit normal perpendicular to `(B - A)` and flips sign so `dot(normal, siblingCentroid - rampCentroid) > 0`.
+ *     (Fallback when standalone with no sibling: normal to longest edge oriented toward `rampCentroid -> boardCenter`.)
+ */
+export function computeRampUpslopeVector(
+  rampPiece: TerrainPiece,
+  allTerrain: readonly TerrainPiece[],
+  boardCenter: Point2D = { x: 24, y: 24 }
+): Point2D {
+  const pts = rampPiece.points;
+  const n = pts.length;
+  if (n < 2) return { x: 0, y: 1 };
+
+  const rampCentroid = polygonCentroid(pts);
+
+  let sibling: TerrainPiece | null = null;
+  let siblingArea = -1;
+  if (rampPiece.compoundId) {
+    for (const other of allTerrain) {
+      if (
+        other.id === rampPiece.id ||
+        other.compoundId !== rampPiece.compoundId ||
+        other.points.length < 3
+      ) {
+        continue;
+      }
+      const area = polygonUnsignedArea(other.points);
+      if (!sibling) {
+        sibling = other;
+        siblingArea = area;
+        continue;
+      }
+      const dz = other.floorZ - sibling.floorZ;
+      if (dz > 1e-4) {
+        sibling = other;
+        siblingArea = area;
+      } else if (Math.abs(dz) <= 1e-4) {
+        const dArea = area - siblingArea;
+        if (dArea > 1e-4) {
+          sibling = other;
+          siblingArea = area;
+        } else if (
+          Math.abs(dArea) <= 1e-4 &&
+          other.blockingZ > sibling.blockingZ + 1e-4
+        ) {
+          sibling = other;
+          siblingArea = area;
+        }
+      }
+    }
+  }
+
+  if (sibling) {
+    const siblingCentroid = polygonCentroid(sibling.points);
+    const toSibX = siblingCentroid.x - rampCentroid.x;
+    const toSibY = siblingCentroid.y - rampCentroid.y;
+    const toSibLen = Math.hypot(toSibX, toSibY);
+
+    let bestDist = Number.POSITIVE_INFINITY;
+    let bestScore = -1;
+    let bestNormal: Point2D | null = null;
+
+    for (let i = 0; i < n; i++) {
+      const a = pts[i];
+      const b = pts[(i + 1) % n];
+      const ex = b.x - a.x;
+      const ey = b.y - a.y;
+      const eLen = Math.hypot(ex, ey);
+      if (eLen <= 1e-5) continue;
+
+      const mid = { x: (a.x + b.x) * 0.5, y: (a.y + b.y) * 0.5 };
+      const dist = pointInPolygon(mid, sibling.points)
+        ? 0
+        : distanceToPolygonEdges(mid, sibling.points);
+
+      let nx = -ey / eLen;
+      let ny = ex / eLen;
+      let dotSib = nx * toSibX + ny * toSibY;
+      if (dotSib < 0) {
+        nx = -nx;
+        ny = -ny;
+        dotSib = -dotSib;
+      } else if (Math.abs(dotSib) <= 1e-9) {
+        const toMidX = mid.x - rampCentroid.x;
+        const toMidY = mid.y - rampCentroid.y;
+        if (nx * toMidX + ny * toMidY < 0) {
+          nx = -nx;
+          ny = -ny;
+        }
+      }
+
+      const align = toSibLen > 1e-5 ? Math.max(0.05, dotSib / toSibLen) : 1;
+      const tieScore = eLen * align;
+
+      if (
+        dist < bestDist - 1e-3 ||
+        (Math.abs(dist - bestDist) <= 1e-3 && tieScore > bestScore)
+      ) {
+        bestDist = dist;
+        bestScore = tieScore;
+        bestNormal = { x: nx, y: ny };
+      }
+    }
+
+    if (bestNormal) {
+      return bestNormal;
+    }
+  }
+
+  // Standalone fallback: normal to longest edge oriented toward `rampCentroid -> boardCenter`
+  let longestLen = 0;
+  let bestA = pts[0];
+  let bestB = pts[1 % n];
+  for (let i = 0; i < n; i++) {
+    const a = pts[i];
+    const b = pts[(i + 1) % n];
+    const eLen = distance2D(a, b);
+    if (eLen > longestLen) {
+      longestLen = eLen;
+      bestA = a;
+      bestB = b;
+    }
+  }
+  if (longestLen <= 1e-5) {
+    return { x: 0, y: 1 };
+  }
+  let nx = -(bestB.y - bestA.y) / longestLen;
+  let ny = (bestB.x - bestA.x) / longestLen;
+  const toCenterX = boardCenter.x - rampCentroid.x;
+  const toCenterY = boardCenter.y - rampCentroid.y;
+  if (nx * toCenterX + ny * toCenterY < 0) {
+    nx = -nx;
+    ny = -ny;
+  }
+  return { x: nx, y: ny };
+}
+
 function drawWalkableRampDetail(
   rc: CanvasRenderContext,
   ctx: CanvasRenderingContext2D,
@@ -1587,86 +1729,64 @@ function drawWalkableRampDetail(
 ): void {
   if (rc.pxPerInch < 7.5 || piece.points.length < 3) return;
   const pts = piece.points;
-  const n = pts.length;
-
-  // Determine upslope edge (touching higher sibling deck/crest) vs ground-entry base edge
-  const higherNeighbors = allTerrain.filter(
-    (other) =>
-      other.id !== piece.id &&
-      (!piece.compoundId || other.compoundId === piece.compoundId) &&
-      other.points.length >= 3 &&
-      Math.max(other.floorZ, other.blockingZ) > piece.floorZ + 0.3
-  );
-
-  let highEdgeIdx = -1;
-  let bestDist = Number.POSITIVE_INFINITY;
-  for (let i = 0; i < n; i++) {
-    const a = pts[i];
-    const b = pts[(i + 1) % n];
-    const mid = { x: (a.x + b.x) * 0.5, y: (a.y + b.y) * 0.5 };
-    for (const hn of higherNeighbors) {
-      const d = pointInPolygon(mid, hn.points)
-        ? 0
-        : distanceToPolygonEdges(mid, hn.points);
-      if (d < bestDist) {
-        bestDist = d;
-        highEdgeIdx = i;
-      }
-    }
-  }
-
-  let lowPt: Point2D;
-  let highPt: Point2D;
-  let crossHalfW: number;
-  if (highEdgeIdx >= 0 && bestDist <= 0.45 && n >= 4) {
-    const oppIdx = (highEdgeIdx + Math.floor(n / 2)) % n;
-    highPt = {
-      x: (pts[highEdgeIdx].x + pts[(highEdgeIdx + 1) % n].x) * 0.5,
-      y: (pts[highEdgeIdx].y + pts[(highEdgeIdx + 1) % n].y) * 0.5,
-    };
-    lowPt = {
-      x: (pts[oppIdx].x + pts[(oppIdx + 1) % n].x) * 0.5,
-      y: (pts[oppIdx].y + pts[(oppIdx + 1) % n].y) * 0.5,
-    };
-    crossHalfW =
-      Math.min(
-        distance2D(pts[highEdgeIdx], pts[(highEdgeIdx + 1) % n]),
-        distance2D(pts[oppIdx], pts[(oppIdx + 1) % n])
-      ) * 0.46;
-  } else {
-    const axes = computePolygonPrincipalAxes(pts);
-    lowPt = {
-      x: axes.centroid.x - axes.nx * (axes.shortSpan * 0.45),
-      y: axes.centroid.y - axes.ny * (axes.shortSpan * 0.45),
-    };
-    highPt = {
-      x: axes.centroid.x + axes.nx * (axes.shortSpan * 0.45),
-      y: axes.centroid.y + axes.ny * (axes.shortSpan * 0.45),
-    };
-    crossHalfW = axes.longSpan * 0.44;
-  }
-
-  const dx = highPt.x - lowPt.x;
-  const dy = highPt.y - lowPt.y;
-  const slopeLen = Math.hypot(dx, dy);
-  if (slopeLen < 0.25) return;
-  const upX = dx / slopeLen;
-  const upY = dy / slopeLen;
+  const board = rc.store.getState().board;
+  const boardCenter: Point2D = {
+    x: board.width * 0.5,
+    y: board.height * 0.5,
+  };
+  const centroid = polygonCentroid(pts);
+  const upslope = computeRampUpslopeVector(piece, allTerrain, boardCenter);
+  const upX = upslope.x;
+  const upY = upslope.y;
+  // Lateral axis strictly parallel to the shared crest seam (B - A)
   const latX = -upY;
   const latY = upX;
+
+  let minU = Number.POSITIVE_INFINITY;
+  let maxU = Number.NEGATIVE_INFINITY;
+  let minV = Number.POSITIVE_INFINITY;
+  let maxV = Number.NEGATIVE_INFINITY;
+  for (const pt of pts) {
+    const dx = pt.x - centroid.x;
+    const dy = pt.y - centroid.y;
+    const u = dx * upX + dy * upY;
+    const v = dx * latX + dy * latY;
+    if (u < minU) minU = u;
+    if (u > maxU) maxU = u;
+    if (v < minV) minV = v;
+    if (v > maxV) maxV = v;
+  }
+
+  const slopeLen = maxU - minU;
+  const latSpan = maxV - minV;
+  if (slopeLen < 0.25 || latSpan < 0.25) return;
+
+  const midV = (minV + maxV) * 0.5;
+  const lowPt: Point2D = {
+    x: centroid.x + upX * minU + latX * midV,
+    y: centroid.y + upY * minU + latY * midV,
+  };
+  const plankHalfW = latSpan * 0.52;
+  const crossHalfW = latSpan * 0.4;
 
   ctx.save();
   clipToWorldPolygon(rc, ctx, pts);
 
-  // 1. Timber-revetment step slats across the ramp
+  // 1. Timber-revetment step slats parallel to the shared crest seam (B - A)
   const slatCount = Math.max(2, Math.min(5, Math.round(slopeLen / 0.36)));
   ctx.beginPath();
   for (let i = 1; i <= slatCount; i++) {
     const t = i / (slatCount + 1);
-    const cx = lowPt.x + dx * t;
-    const cy = lowPt.y + dy * t;
-    const s0 = rc.worldToScreen(cx - latX * crossHalfW, cy - latY * crossHalfW);
-    const s1 = rc.worldToScreen(cx + latX * crossHalfW, cy + latY * crossHalfW);
+    const cx = lowPt.x + upX * (slopeLen * t);
+    const cy = lowPt.y + upY * (slopeLen * t);
+    const s0 = rc.worldToScreen(
+      cx - latX * plankHalfW,
+      cy - latY * plankHalfW
+    );
+    const s1 = rc.worldToScreen(
+      cx + latX * plankHalfW,
+      cy + latY * plankHalfW
+    );
     ctx.moveTo(s0.x, s0.y);
     ctx.lineTo(s1.x, s1.y);
   }
@@ -1674,9 +1794,9 @@ function drawWalkableRampDetail(
   ctx.strokeStyle = "rgba(38, 27, 17, 0.55)";
   ctx.stroke();
 
-  // 2. Muted ochre/amber directional chevrons pointing upslope
+  // 2. Muted ochre/amber directional chevrons pointing strictly along +upslope
   const chevronColumns =
-    crossHalfW >= 1.15 ? [-crossHalfW * 0.48, crossHalfW * 0.48] : [0];
+    crossHalfW >= 1.15 ? [-crossHalfW * 0.46, crossHalfW * 0.46] : [0];
   const chevronTiers = slopeLen >= 1.1 ? [0.36, 0.68] : [0.52];
   const chevHalfW = Math.min(0.26, Math.max(0.14, crossHalfW * 0.22));
   const chevDepth = Math.min(0.22, Math.max(0.12, slopeLen * 0.16));
@@ -1684,8 +1804,10 @@ function drawWalkableRampDetail(
   ctx.beginPath();
   for (const colOff of chevronColumns) {
     for (const tierT of chevronTiers) {
-      const tipX = lowPt.x + upX * (slopeLen * tierT + chevDepth * 0.5) + latX * colOff;
-      const tipY = lowPt.y + upY * (slopeLen * tierT + chevDepth * 0.5) + latY * colOff;
+      const tipX =
+        lowPt.x + upX * (slopeLen * tierT + chevDepth * 0.5) + latX * colOff;
+      const tipY =
+        lowPt.y + upY * (slopeLen * tierT + chevDepth * 0.5) + latY * colOff;
       const wL = rc.worldToScreen(
         tipX - upX * chevDepth - latX * chevHalfW,
         tipY - upY * chevDepth - latY * chevHalfW

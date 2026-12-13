@@ -140,16 +140,50 @@ export function drawDeploymentZonePills(
     const isSelected = selectedDzId === dz.id;
     const isHovered = hoveredDzId === dz.id;
 
-    const worldAnchor = computeDeploymentZonePillWorldAnchor(
+    const rawWorldAnchor = computeDeploymentZonePillWorldAnchor(
       dz,
       state.board,
       state.terrain
     );
-    const sc = rc.worldToScreen(worldAnchor.x, worldAnchor.y);
+    let minDzY = Number.POSITIVE_INFINITY;
+    let maxDzY = Number.NEGATIVE_INFINITY;
+    let polyMinScreenY = Number.POSITIVE_INFINITY;
+    let polyMaxScreenY = Number.NEGATIVE_INFINITY;
+    for (const pt of dz.points) {
+      if (pt.y < minDzY) minDzY = pt.y;
+      if (pt.y > maxDzY) maxDzY = pt.y;
+      const sp = rc.worldToScreen(pt.x, pt.y);
+      if (sp.y < polyMinScreenY) polyMinScreenY = sp.y;
+      if (sp.y > polyMaxScreenY) polyMaxScreenY = sp.y;
+    }
+
+    const rimInsetInches = 1.0;
+    const targetRimY = isSouth
+      ? Math.max(rawWorldAnchor.y, rimInsetInches)
+      : Math.min(rawWorldAnchor.y, state.board.height - rimInsetInches);
+    const worldAnchor: Point2D =
+      maxDzY - minDzY >= 1.5
+        ? {
+            x: rawWorldAnchor.x,
+            y: Math.max(minDzY + 0.55, Math.min(maxDzY - 0.55, targetRimY)),
+          }
+        : rawWorldAnchor;
+
+    const rawSc = rc.worldToScreen(worldAnchor.x, worldAnchor.y);
     const pw = ctx.measureText(dz.label).width + 20;
     const ph = 22;
+    const minScreenY = ph * 0.5 + 10;
+    const maxScreenY = Math.max(minScreenY, rc.cssHeight - (ph * 0.5 + 10));
+    const dzVisibleVertically =
+      polyMaxScreenY >= 0 && polyMinScreenY <= rc.cssHeight;
+    const clampScreenY = (sy: number): number =>
+      dzVisibleVertically ? Math.max(minScreenY, Math.min(maxScreenY, sy)) : sy;
+    const sc: Point2D = {
+      x: rawSc.x,
+      y: clampScreenY(rawSc.y),
+    };
 
-    const placed =
+    const placedRaw =
       placeNonOverlappingXRayBadge({
         cx: sc.x,
         cy: sc.y,
@@ -161,6 +195,12 @@ export function drawDeploymentZonePills(
         normalDir: { x: 0, y: isSouth ? -1 : 1 },
         edgeLenPx: Math.max(180, state.board.width * rc.pxPerInch * 0.45),
         isValidCandidate: (cand) => {
+          if (
+            dzVisibleVertically &&
+            (cand.y < minScreenY - 1e-3 || cand.y > maxScreenY + 1e-3)
+          ) {
+            return false;
+          }
           const wPt = rc.screenToWorld(cand.x, cand.y);
           if (
             !pointInPolygon(wPt, dz.points) &&
@@ -175,6 +215,11 @@ export function drawDeploymentZonePills(
           return true;
         },
       }) ?? sc;
+
+    const placed: Point2D = {
+      x: placedRaw.x,
+      y: clampScreenY(placedRaw.y),
+    };
 
     resolvedCenters.set(dz.id, placed);
 

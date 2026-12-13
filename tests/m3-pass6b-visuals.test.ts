@@ -14,6 +14,7 @@ import {
   drawNormalTerrainMicroBadges,
 } from "../src/engine/canvas/drawOverlays";
 import {
+  computeRampUpslopeVector,
   drawBoardAndGrid,
   drawCompoundTerrainGroupBadges,
   drawDeploymentZone,
@@ -26,6 +27,12 @@ import {
   isRockyPlateauOrHillPiece,
   isWalkableRampPiece,
 } from "../src/engine/canvas/drawTerrain";
+import {
+  distance2D,
+  distanceToPolygonEdges,
+  pointInPolygon,
+  polygonCentroid,
+} from "../src/engine/geometry";
 import { EngineStore } from "../src/engine/state";
 import type {
   BattlefieldArchetypeId,
@@ -379,7 +386,7 @@ describe("Milestone 3 Polish Pass B: Battlefield Canvas Textures, Skyway Depth &
 
     const overlayTracker = createMockCanvas2D();
     const badgeBoxes: ScreenBadgeBox[] = [];
-    drawDeploymentZonePills(
+    const resolvedDzCenters = drawDeploymentZonePills(
       rc,
       overlayTracker.ctx,
       store.getState(),
@@ -388,6 +395,45 @@ describe("Milestone 3 Polish Pass B: Battlefield Canvas Textures, Skyway Depth &
       badgeBoxes
     );
     assert.equal(overlayTracker.fillTexts.length, 2);
+    assert.ok(
+      Math.abs(
+        resolvedDzCenters.get(northDz.id)!.y -
+          rc.worldToScreen(24, store.getState().board.height - 1.0).y
+      ) <= 0.5,
+      "Expected North DZ pill to offset ~1.0\" inside North board edge"
+    );
+
+    // Clamp DZ pill screen-space Y center by `pillHeight / 2 + 10px` (21px) when board edges approach viewport rim
+    const tightRc: CanvasRenderContext = {
+      ...rc,
+      cssHeight: 900,
+      worldToScreen(wx: number, wy: number): Point2D {
+        const h = store.getState().board.height;
+        return {
+          x: 60 + wx * 18,
+          y: 40 + (h - wy) * 18, // y=0 at 904 (> cssHeight), y=1" at 886 (> 900 - 21 = 879)
+        };
+      },
+      screenToWorld(sx: number, sy: number): Point2D {
+        const h = store.getState().board.height;
+        return {
+          x: (sx - 60) / 18,
+          y: h - (sy - 40) / 18,
+        };
+      },
+    };
+    const clampedCenters = drawDeploymentZonePills(
+      tightRc,
+      createMockCanvas2D().ctx,
+      store.getState(),
+      null,
+      null,
+      []
+    );
+    assert.ok(
+      clampedCenters.get(southDz.id)!.y <= 900 - (22 * 0.5 + 10) + 1e-6,
+      `Expected South DZ pill Y center clamped <= ${900 - 21}, got ${clampedCenters.get(southDz.id)!.y}`
+    );
 
     // Programmatic `isDzReshapeAllowed` remains true in Sandbox, while hover tooltip requires <=0.85" vertex proximity or Edit Terrain mode
     assert.equal(isDzReshapeAllowed(store.getState()), true);
@@ -631,5 +677,109 @@ describe("Milestone 3 Polish Pass B: Battlefield Canvas Textures, Skyway Depth &
       avgTerrainMs < 2.0,
       `Expected < 2.0ms average procedural terrain render cost, got ${avgTerrainMs.toFixed(2)}ms`
     );
+  });
+
+  it("4. computes true upslope ramp vectors perpendicular to the shared crest edge across South, North, and rotated plateau/berm ramps", async () => {
+    const { generateVerifiedBattlefield, v1_0Ruleset } = await import(
+      "../src/rulesets/v1_0"
+    );
+    const store = new EngineStore(v1_0Ruleset);
+    const rotations = [0, 180, 37, -53, 128];
+    const prefabs = ["rocky_plateau", "earthwork_artillery_berm"] as const;
+
+    let idx = 0;
+    for (const prefabId of prefabs) {
+      for (const rotDeg of rotations) {
+        const cx = 10 + (idx % 4) * 9;
+        const cy = 10 + Math.floor(idx / 4) * 12;
+        idx += 1;
+        const spawnedIds = store.spawnTerrainPrefab(prefabId, {
+          center: { x: cx, y: cy },
+          rotDeg,
+        });
+        const allTerrain = store.getState().terrain;
+        const parts = spawnedIds.map(
+          (id) => allTerrain.find((t) => t.id === id)!
+        );
+        const ramp = parts.find((p) => isWalkableRampPiece(p))!;
+        const sibling = parts.find((p) => p.id !== ramp.id)!;
+        assert.ok(ramp && sibling, `Missing ramp/sibling on ${prefabId}`);
+
+        const upslope = computeRampUpslopeVector(ramp, allTerrain);
+        assert.ok(
+          Math.abs(Math.hypot(upslope.x, upslope.y) - 1) < 1e-6,
+          "Expected unit-length upslope vector"
+        );
+
+        const rampC = polygonCentroid(ramp.points);
+        const sibC = polygonCentroid(sibling.points);
+        const dotToSibling =
+          upslope.x * (sibC.x - rampC.x) + upslope.y * (sibC.y - rampC.y);
+        assert.ok(
+          dotToSibling > 0,
+          `Expected dot(upslope, siblingCentroid - rampCentroid) > 0 on ${prefabId} rot=${rotDeg}, got ${dotToSibling}`
+        );
+
+        // Identify shared crest edge (minimum midpoint distance to sibling platform)
+        let crestA = ramp.points[0];
+        let crestB = ramp.points[1];
+        let minMidDist = Number.POSITIVE_INFINITY;
+        for (let i = 0; i < ramp.points.length; i++) {
+          const a = ramp.points[i];
+          const b = ramp.points[(i + 1) % ramp.points.length];
+          const mid = { x: (a.x + b.x) * 0.5, y: (a.y + b.y) * 0.5 };
+          const d = pointInPolygon(mid, sibling.points)
+            ? 0
+            : distanceToPolygonEdges(mid, sibling.points);
+          if (d < minMidDist) {
+            minMidDist = d;
+            crestA = a;
+            crestB = b;
+          }
+        }
+        const crestLen = distance2D(crestA, crestB);
+        const crestUnit = {
+          x: (crestB.x - crestA.x) / crestLen,
+          y: (crestB.y - crestA.y) / crestLen,
+        };
+        const dotCrest =
+          upslope.x * crestUnit.x + upslope.y * crestUnit.y;
+        assert.ok(
+          Math.abs(dotCrest) < 0.05,
+          `Expected upslope perpendicular to shared crest edge (|dot| < 0.05) on ${prefabId} rot=${rotDeg}, got ${dotCrest}`
+        );
+      }
+    }
+
+    // Verify all walkable compound ramps generated on a full battlefield also orient strictly upslope
+    const gen = generateVerifiedBattlefield({
+      board: { width: 48, height: 48 },
+      archetype: "no_mans_land",
+      symmetry: "rotational_180",
+      seed: 11,
+      anchorClaimNoMansLandObjectives: true,
+      ruleset: v1_0Ruleset,
+    });
+    const genRamps = gen.terrain.filter(
+      (p) => isWalkableRampPiece(p) && Boolean(p.compoundId)
+    );
+    assert.ok(genRamps.length >= 2, "Expected generated battlefield to include compound ramps");
+    for (const ramp of genRamps) {
+      const siblings = gen.terrain.filter(
+        (o) => o.id !== ramp.id && o.compoundId === ramp.compoundId
+      );
+      if (siblings.length === 0) continue;
+      siblings.sort((a, b) => b.floorZ - a.floorZ);
+      const sibling = siblings[0];
+      const upslope = computeRampUpslopeVector(ramp, gen.terrain);
+      const rampC = polygonCentroid(ramp.points);
+      const sibC = polygonCentroid(sibling.points);
+      const dotToSibling =
+        upslope.x * (sibC.x - rampC.x) + upslope.y * (sibC.y - rampC.y);
+      assert.ok(
+        dotToSibling > 0,
+        `Expected generated ramp ${ramp.label} upslope vector to point onto platform`
+      );
+    }
   });
 });
