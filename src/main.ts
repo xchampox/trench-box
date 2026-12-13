@@ -275,9 +275,18 @@ function bootstrap(): void {
     refreshXcomHoverCard();
   });
 
+  const topCenterHudEl = document.createElement("div");
+  topCenterHudEl.id = "top-center-hud";
+  topCenterHudEl.className = "top-center-hud";
+
   const canvas = new BattlefieldCanvas(canvasStageEl, store, {
     onTelemetry: (telemetry) => {
       topBar?.updateTelemetry(telemetry);
+    },
+    getTopHudInsetPx: () => {
+      if (!topCenterHudEl.isConnected) return 0;
+      const h = topCenterHudEl.getBoundingClientRect().height;
+      return Number.isFinite(h) && h > 4 ? h + 10 : 0;
     },
     onStartDrag: () => {
       assistToast.dismiss();
@@ -358,14 +367,14 @@ function bootstrap(): void {
     }
   };
 
-  const topCenterHudEl = document.createElement("div");
-  topCenterHudEl.id = "top-center-hud";
-  topCenterHudEl.className = "top-center-hud";
   canvasStageEl.appendChild(topCenterHudEl);
 
   const matchSetupModal = new MatchSetupModal(matchSetupModalMountEl, store, {
     onToast: (msg, tone) => showToast(msg, tone),
-    onFitBoard: () => canvas.fitBoard(),
+    onFitBoard: () => {
+      canvas.fitBoard();
+      window.requestAnimationFrame(() => canvas.ensureTopHudClearance());
+    },
   });
 
   turnHud = new TurnHud(topCenterHudEl, store, {
@@ -373,6 +382,9 @@ function bootstrap(): void {
     onOpenMatchSetup: () => matchSetupModal.open(),
     onPanToUnit: (unitId) => panToUnit(unitId),
     onFitBoard: () => canvas.fitBoard(),
+    onLayoutChanged: () => {
+      window.requestAnimationFrame(() => canvas.ensureTopHudClearance());
+    },
   });
 
   const activationRibbon = new ActivationRibbon(topCenterHudEl, store, {

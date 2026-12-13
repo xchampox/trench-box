@@ -8,6 +8,7 @@ import {
   chooseSimultaneousMoraleOrder,
   countDeploymentForceModels,
   deployUnitFromBench,
+  doesFootprintTouchDangerousTerrain,
   getEligibleBenchUnitsForCurrentStep,
   lockTerrainAndBeginDzRollOff,
   resolveDzChoiceAndStartDeployment,
@@ -32,6 +33,7 @@ export interface TurnHudCallbacks {
   onOpenMatchSetup: () => void;
   onPanToUnit: (unitId: string) => void;
   onFitBoard: () => void;
+  onLayoutChanged?: () => void;
 }
 
 function escapeHtml(raw: string): string {
@@ -67,6 +69,7 @@ export class TurnHud {
   private selectedMorpheanTargetId = "";
   private manualMoraleText: Record<Side, string> = { south: "", north: "" };
   private knownClaimedSignature = "";
+  private lastLayoutSignature = "";
 
   constructor(
     canvasStageContainer: HTMLElement,
@@ -150,11 +153,16 @@ export class TurnHud {
           side: nextStep.side,
           allowInfiltrateBand: nextStep.wave === "infiltrator",
         });
+        this.store.selectUnit(nextStep.units[0].id, {
+          preservePickMode: true,
+        });
       } else {
         this.store.clearCanvasPickMode();
+        this.store.selectUnit(unitId, { preservePickMode: true });
       }
     } else {
       this.store.clearCanvasPickMode();
+      this.store.selectUnit(unitId, { preservePickMode: true });
       this.callbacks.onToast(
         "Deployment complete — Turn 1 Initiative Phase started!",
         "success"
@@ -308,18 +316,31 @@ export class TurnHud {
         : [dzMinY + 1.8, (dzMinY + dzMaxY) * 0.5, dzMaxY - 1.8];
 
     let chosenSpot: Point2D | null = null;
-    for (const cy of yList) {
-      for (let gx = 2.2; gx <= bw - 2.2; gx += 1.5) {
-        const res = validateDeploymentPlacement(state, ruleset, descriptor, {
-          unitId: unit.id,
-          x: gx,
-          y: cy,
-          useNormalFallback,
-        });
-        if (res.ok) {
+    const dangerousTag = ruleset.movement.dangerousTag ?? "dangerous";
+    for (const avoidDangerous of [true, false]) {
+      for (const cy of yList) {
+        for (let gx = 2.2; gx <= bw - 2.2; gx += 1.5) {
+          const res = validateDeploymentPlacement(state, ruleset, descriptor, {
+            unitId: unit.id,
+            x: gx,
+            y: cy,
+            useNormalFallback,
+          });
+          if (!res.ok) continue;
+          if (
+            avoidDangerous &&
+            doesFootprintTouchDangerousTerrain(
+              { center: { x: gx, y: cy }, rot: res.rot, base: unit.base },
+              state.terrain,
+              dangerousTag
+            )
+          ) {
+            continue;
+          }
           chosenSpot = { x: gx, y: cy };
           break;
         }
+        if (chosenSpot) break;
       }
       if (chosenSpot) break;
     }
@@ -341,6 +362,7 @@ export class TurnHud {
         useNormalFallback,
       });
     });
+    this.store.selectUnit(unit.id, { preservePickMode: true });
   }
 
   private renderDeedsPopoverHtml(): string {
@@ -543,6 +565,9 @@ export class TurnHud {
             })</span>`
           : `<span class="thud-wave-pill">Wave 1: Standard Models (Wholly in Own DZ)</span>`;
 
+      const curSel = this.store.getSelection();
+      const selectedUnitId = curSel?.kind === "unit" ? curSel.id : null;
+
       const chipsHtml = (step?.units ?? [])
         .map((u) => {
           const cls = descriptor.classifyDeploymentUnit(state, ruleset, u);
@@ -558,12 +583,17 @@ export class TurnHud {
             tags.push("+Dog");
           }
           const isArmed = activePickUnitId === u.id;
+          const isSelected = selectedUnitId === u.id;
           return `
             <button
               type="button"
-              class="thud-bench-chip side-${u.side} ${isArmed ? "armed" : ""}"
+              class="thud-bench-chip side-${u.side} ${isArmed ? "armed" : ""} ${
+            isSelected ? "is-selected" : ""
+          }"
               data-thud-arm-deploy="${escapeHtml(u.id)}"
-              title="Click to arm [${escapeHtml(u.code)}] ${escapeHtml(
+              title="Click to inspect &amp; arm [${escapeHtml(
+                u.code
+              )}] ${escapeHtml(
             u.name
           )}, then click on the battlefield to deploy"
             >
@@ -636,6 +666,25 @@ export class TurnHud {
           this.selectedMorpheanTargetId = oppUnits[0]?.id ?? "";
         }
 
+        const morpheanChipsHtml = oppUnits
+          .map(
+            (p) => `
+              <button
+                type="button"
+                class="thud-bench-chip side-${p.side} ${
+              p.id === this.selectedMorpheanTargetId ? "armed" : ""
+            }"
+                data-thud-morphean-chip="${escapeHtml(p.id)}"
+                title="Hover or click to inspect &amp; target [${escapeHtml(
+                  p.code
+                )}] ${escapeHtml(p.name)}"
+              >
+                <strong>[${escapeHtml(p.code)}]</strong> ${escapeHtml(p.name)}
+              </button>
+            `
+          )
+          .join("");
+
         return `
           <div class="thud-phase-drawer">
             <div class="thud-drawer-row">
@@ -650,6 +699,7 @@ export class TurnHud {
                 )} to lock 1 enemy model out of their 1st Activation?
               </span>
             </div>
+            <div class="thud-bench-strip">${morpheanChipsHtml}</div>
             <div class="thud-drawer-row">
               <select id="thud-morphean-target" class="field-input compact-select thud-inline-sel">
                 ${oppUnits
@@ -691,7 +741,9 @@ export class TurnHud {
                   (t) => `
                     <button type="button" class="mini-btn primary-mini" data-thud-task="${escapeHtml(
                       t.id
-                    )}" title="${escapeHtml(t.detail)}">
+                    )}" data-thud-task-unit="${escapeHtml(
+                    t.unitId ?? ""
+                  )}" title="${escapeHtml(t.detail)}">
                       ✓ ${escapeHtml(t.label)}
                     </button>
                   `
@@ -976,6 +1028,7 @@ export class TurnHud {
       this.deedsPopoverOpen = false;
       this.rootEl.classList.add("hidden");
       this.rootEl.innerHTML = "";
+      this.lastLayoutSignature = "";
       return;
     }
 
@@ -1090,6 +1143,14 @@ export class TurnHud {
     `;
 
     this.bindEvents();
+
+    const layoutSig = `${sc.phase}:${sc.deployment?.wave ?? ""}:${
+      this.deedsPopoverOpen
+    }`;
+    if (layoutSig !== this.lastLayoutSignature) {
+      this.lastLayoutSignature = layoutSig;
+      this.callbacks.onLayoutChanged?.();
+    }
   }
 
   private bindEvents(): void {
@@ -1226,9 +1287,16 @@ export class TurnHud {
     this.rootEl
       .querySelectorAll<HTMLInputElement>("[data-thud-sac]")
       .forEach((chk) => {
+        const uid = chk.dataset.thudSac;
+        chk.closest("label")?.addEventListener("pointerenter", () => {
+          if (uid) this.store.selectUnit(uid, { preservePickMode: true });
+        });
         chk.addEventListener("change", () => {
-          const uid = chk.dataset.thudSac;
           if (!uid) return;
+          this.store.selectUnit(uid, {
+            forceFocus: true,
+            preservePickMode: true,
+          });
           if (chk.checked) this.stagedSacrificeIds.add(uid);
           else this.stagedSacrificeIds.delete(uid);
         });
@@ -1259,13 +1327,17 @@ export class TurnHud {
         btn.addEventListener("click", () => {
           const uid = btn.dataset.thudArmDeploy;
           if (!uid || !sc.deployment) return;
+          const prof = this.store.findUnitProfile(uid);
+          if (!prof) return;
+          this.store.selectUnit(uid, {
+            forceFocus: true,
+            preservePickMode: true,
+          });
           const cur = this.store.getCanvasPickMode();
           if (cur?.kind === "deploy_unit" && cur.unitId === uid) {
             this.store.clearCanvasPickMode();
             return;
           }
-          const prof = this.store.findUnitProfile(uid);
-          if (!prof) return;
           this.store.setCanvasPickMode({
             kind: "deploy_unit",
             unitId: uid,
@@ -1302,10 +1374,41 @@ export class TurnHud {
       });
 
     // Initiative Phase & Morphean Mind
+    const morpheanSelectEl =
+      this.rootEl.querySelector<HTMLSelectElement>("#thud-morphean-target");
+    morpheanSelectEl?.addEventListener("change", (e) => {
+      this.selectedMorpheanTargetId = (e.target as HTMLSelectElement).value;
+      if (this.selectedMorpheanTargetId) {
+        this.store.selectUnit(this.selectedMorpheanTargetId, {
+          forceFocus: true,
+          preservePickMode: true,
+        });
+      }
+    });
+    morpheanSelectEl?.addEventListener("focus", () => {
+      if (this.selectedMorpheanTargetId) {
+        this.store.selectUnit(this.selectedMorpheanTargetId, {
+          preservePickMode: true,
+        });
+      }
+    });
+
     this.rootEl
-      .querySelector<HTMLSelectElement>("#thud-morphean-target")
-      ?.addEventListener("change", (e) => {
-        this.selectedMorpheanTargetId = (e.target as HTMLSelectElement).value;
+      .querySelectorAll<HTMLButtonElement>("[data-thud-morphean-chip]")
+      .forEach((chip) => {
+        const uid = chip.dataset.thudMorpheanChip;
+        if (!uid) return;
+        chip.addEventListener("pointerenter", () => {
+          this.store.selectUnit(uid, { preservePickMode: true });
+        });
+        chip.addEventListener("click", () => {
+          this.selectedMorpheanTargetId = uid;
+          if (morpheanSelectEl) morpheanSelectEl.value = uid;
+          this.store.selectUnit(uid, {
+            forceFocus: true,
+            preservePickMode: true,
+          });
+        });
       });
 
     this.rootEl
@@ -1342,9 +1445,21 @@ export class TurnHud {
     this.rootEl
       .querySelectorAll<HTMLButtonElement>("[data-thud-task]")
       .forEach((btn) => {
+        const taskUnitId = btn.dataset.thudTaskUnit;
+        btn.addEventListener("pointerenter", () => {
+          if (taskUnitId) {
+            this.store.selectUnit(taskUnitId, { preservePickMode: true });
+          }
+        });
         btn.addEventListener("click", () => {
           const tid = btn.dataset.thudTask;
           if (!tid) return;
+          if (taskUnitId) {
+            this.store.selectUnit(taskUnitId, {
+              forceFocus: true,
+              preservePickMode: true,
+            });
+          }
           this.store.applyMatchStateMutation((draft) => {
             resolveStartOfTurnTask(draft, tid);
           });

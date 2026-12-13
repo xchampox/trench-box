@@ -195,9 +195,12 @@ describe("M2 Pass 5.5 — Compound Ruins, 20-Prefab v1.1 Terrain Roster, 3D Vert
     store.setXRayMomentary(false);
     assert.equal(store.isXRayActive(), false);
 
-    // Validate 20-Prefab v1.1 Terrain Roster across all 6 Rulebook pp. 29-31 categories
+    // Validate Expanded (>=34) v1.1 Terrain Roster across all 6 Rulebook pp. 29-31 categories
     const prefabs = v1_0Ruleset.terrainPrefabs ?? [];
-    assert.equal(prefabs.length, 20);
+    assert.ok(
+      prefabs.length >= 34,
+      `Expected >=34 terrain prefabs, got ${prefabs.length}`
+    );
     const categories = new Set(prefabs.map((p) => p.category));
     assert.deepEqual(
       categories,

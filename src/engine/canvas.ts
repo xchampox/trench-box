@@ -113,6 +113,8 @@ export interface BattlefieldCanvasCallbacks {
     cursorWorld: Point2D | null
   ) => ScenarioCanvasOverlaySpec | null;
   onPickDeployPoint?: (unitId: string, worldPoint: Point2D) => boolean;
+  /** Live rendered height in CSS px of any top-center HUD (`TurnHud` / phase drawers / ribbon) so camera framing keeps North DZ visible below open drawers. */
+  getTopHudInsetPx?: () => number;
   validateUnitDrop?: (input: {
     unitId: string;
     x: number;
@@ -342,10 +344,12 @@ export class BattlefieldCanvas {
 
   fitBoard(): void {
     const { width, height } = this.store.getState().board;
+    const topHudInset = Math.max(0, this.callbacks.getTopHudInsetPx?.() ?? 0);
     const padX = 56;
-    const padY = 68;
+    const padTop = Math.max(68, Math.ceil(topHudInset) + 26);
+    const padBottom = 56;
     const availW = Math.max(120, this.cssWidth - padX * 2);
-    const availH = Math.max(120, this.cssHeight - padY * 2);
+    const availH = Math.max(120, this.cssHeight - padTop - padBottom);
 
     this.pxPerInch = Math.max(
       MIN_PX_PER_INCH,
@@ -355,16 +359,41 @@ export class BattlefieldCanvas {
     const boardPxW = width * this.pxPerInch;
     const boardPxH = height * this.pxPerInch;
     this.offsetX = (this.cssWidth - boardPxW) / 2;
-    this.offsetY = (this.cssHeight - boardPxH) / 2;
+    this.offsetY = padTop + (availH - boardPxH) / 2;
 
     this.emitTelemetry();
     this.requestRender();
   }
 
+  /**
+   * Ensures an expanded `TurnHud` phase drawer (Deployment Bench, Morale, etc.) does not
+   * cover the North board edge (`y = H` / North DZ) at board-overview zoom levels.
+   */
+  ensureTopHudClearance(): void {
+    const topHudInset = Math.max(0, this.callbacks.getTopHudInsetPx?.() ?? 0);
+    if (topHudInset <= 0 || this.cssHeight <= 160) return;
+    const { width, height } = this.store.getState().board;
+    const minTopY = Math.ceil(topHudInset) + 20;
+    if (this.offsetY >= minTopY) return;
+
+    const boardPxH = height * this.pxPerInch;
+    const availH = this.cssHeight - minTopY - 40;
+    if (boardPxH <= Math.max(120, availH)) {
+      this.offsetY = minTopY + Math.max(0, (availH - boardPxH) * 0.5);
+      this.emitTelemetry();
+      this.requestRender();
+    } else if (width * this.pxPerInch <= this.cssWidth - 60) {
+      // Board is near full-table fit zoom, so re-fit cleanly below the open drawer
+      this.fitBoard();
+    }
+  }
+
   panToWorld(wx: number, wy: number): void {
     const boardHeight = this.store.getState().board.height;
+    const topHudInset = Math.max(0, this.callbacks.getTopHudInsetPx?.() ?? 0);
+    const centerScreenY = ( Math.min(this.cssHeight * 0.45, topHudInset) + this.cssHeight ) * 0.5;
     this.offsetX = this.cssWidth * 0.5 - wx * this.pxPerInch;
-    this.offsetY = this.cssHeight * 0.5 - (boardHeight - wy) * this.pxPerInch;
+    this.offsetY = centerScreenY - (boardHeight - wy) * this.pxPerInch;
     this.emitTelemetry();
     this.requestRender();
   }
@@ -1099,7 +1128,7 @@ export class BattlefieldCanvas {
         this.hideTooltip();
       }
     } else if (hit.kind === "dz") {
-      if (!this.store.getState().scenarioState) {
+      if (isDzReshapeAllowed(this.store.getState())) {
         this.callbacks.onStartDrag?.();
         this.canvas.setPointerCapture(e.pointerId);
         this.store.beginGesture();
@@ -1447,7 +1476,7 @@ export class BattlefieldCanvas {
       }
     } else if (sel.kind === "dz") {
       const stNow = this.store.getState();
-      if (stNow.scenarioState) return null;
+      if (!isDzReshapeAllowed(stNow)) return null;
       const dz = stNow.deploymentZones.find((d) => d.id === sel.id);
       if (!dz) return null;
       for (let i = 0; i < dz.points.length; i++) {
@@ -1541,8 +1570,8 @@ export class BattlefieldCanvas {
       }
     }
 
-    // 4. Deployment Zones (hit border within 9px or label badge in pure Sandbox only, so scenario play never triggers DZ reshape prompts)
-    if (!state.scenarioState) {
+    // 4. Deployment Zones (hit border within 9px or label badge ONLY in pure Sandbox or `terrain_review`)
+    if (isDzReshapeAllowed(state)) {
       const edgeThresholdWorld = 9 / this.pxPerInch;
       for (let i = state.deploymentZones.length - 1; i >= 0; i--) {
         const dz = state.deploymentZones[i];
@@ -1801,20 +1830,21 @@ export class BattlefieldCanvas {
         ${carrierRow}
       `;
     } else if (this.hovered.kind === "dz") {
+      if (!isDzReshapeAllowed(state)) {
+        this.hideTooltip();
+        return;
+      }
       const dz = state.deploymentZones.find((d) => d.id === this.hovered?.id);
       if (!dz) {
         this.hideTooltip();
         return;
       }
-      const dzHintRow = !state.scenarioState
-        ? `<div class="tt-row tt-muted">Click to select &amp; drag corner vertices to reshape</div>`
-        : `<div class="tt-row tt-muted">Scenario Deployment Zone (Locked)</div>`;
       html = `
         <div class="tt-head">
           <strong>${escapeHtml(dz.label)}</strong>
           <span class="tt-pill ${dz.side === "south" ? "tt-south" : "tt-north"}">${dz.side.toUpperCase()}</span>
         </div>
-        ${dzHintRow}
+        <div class="tt-row tt-muted">Click to select &amp; drag corner vertices to reshape</div>
       `;
     }
 
@@ -1923,6 +1953,74 @@ export class BattlefieldCanvas {
     }
 
     const floorPillIds = selectRepresentativeFloorPillIds(state.terrain);
+    const scenarioOverlay =
+      this.callbacks.getScenarioOverlay?.(this.lastCursorWorld) ?? null;
+
+    // Shared per-frame screen-space badge collision registry across `⊕ OBJ`, `Z +X"`, apertures, and `⬇ UNDER Z 0"`
+    const frameBadgeBoxes: ScreenBadgeBox[] = [];
+    const resolvedObjectiveMedallions = new Map<string, Point2D>();
+
+    ctx.save();
+    ctx.font = "800 9.5px 'Segoe UI', system-ui, sans-serif";
+    if (scenarioOverlay) {
+      const discRadiusPx = Math.max(10, 0.58 * this.pxPerInch);
+      for (const obj of scenarioOverlay.objectives) {
+        const sp = this.worldToScreen(obj.center.x, obj.center.y);
+        const badgeText = formatObjectiveMedallionText({
+          idOrLabel: obj.objectiveId || obj.label,
+          controlledBy: obj.controlledBy,
+          southCount: obj.southCount,
+          northCount: obj.northCount,
+        });
+        const pw = ctx.measureText(badgeText).width + 12;
+        const ph = 15;
+        const py = sp.y + discRadiusPx + 11;
+        const placed =
+          placeNonOverlappingXRayBadge({
+            cx: sp.x,
+            cy: py,
+            width: pw,
+            height: ph,
+            text: badgeText,
+            placedBoxes: frameBadgeBoxes,
+          }) ?? { x: sp.x, y: py };
+        resolvedObjectiveMedallions.set(`overlay:${obj.objectiveId}`, placed);
+      }
+    }
+    for (const marker of state.scenarioMarkers) {
+      if (marker.carriedByUnitId && state.units[marker.carriedByUnitId]) {
+        continue;
+      }
+      if (marker.kind !== "objective") continue;
+      const handledByScenarioOverlay = Boolean(
+        scenarioOverlay?.objectives.some(
+          (obj) =>
+            obj.objectiveId === marker.id ||
+            distance2D(obj.center, { x: marker.x, y: marker.y }) <= 0.75
+        )
+      );
+      if (handledByScenarioOverlay) continue;
+      const sp = this.worldToScreen(marker.x, marker.y);
+      const radiusPx = Math.max(10, Math.min(20, 0.55 * this.pxPerInch));
+      const medallion = formatObjectiveMedallionText({
+        idOrLabel: marker.label || marker.id,
+        controlledBy: marker.controlledBy,
+      });
+      const mw = ctx.measureText(medallion).width + 12;
+      const mh = 15;
+      const my = sp.y + radiusPx + 11;
+      const placed =
+        placeNonOverlappingXRayBadge({
+          cx: sp.x,
+          cy: my,
+          width: mw,
+          height: mh,
+          text: medallion,
+          placedBoxes: frameBadgeBoxes,
+        }) ?? { x: sp.x, y: my };
+      resolvedObjectiveMedallions.set(`marker:${marker.id}`, placed);
+    }
+    ctx.restore();
 
     for (const piece of state.terrain) {
       const isSelected =
@@ -1956,7 +2054,8 @@ export class BattlefieldCanvas {
         hoveredCompoundId,
         labelMode,
         editTerrainMode,
-        spotlightWorldCenters
+        spotlightWorldCenters,
+        frameBadgeBoxes
       );
     }
 
@@ -1973,12 +2072,15 @@ export class BattlefieldCanvas {
     }
 
     if (xray) {
-      this.drawXRayElevationOverlay(ctx, state.terrain, floorPillIds);
+      this.drawXRayElevationOverlay(
+        ctx,
+        state.terrain,
+        floorPillIds,
+        frameBadgeBoxes
+      );
     }
 
     // 4.9. Scenario Underlay (Infiltrator +6" Guide Lines & Objective Control Rings)
-    const scenarioOverlay =
-      this.callbacks.getScenarioOverlay?.(this.lastCursorWorld) ?? null;
     if (scenarioOverlay) {
       this.drawScenarioOverlayUnderlay(ctx, scenarioOverlay);
     }
@@ -2062,7 +2164,8 @@ export class BattlefieldCanvas {
         marker,
         isSelected,
         isHovered,
-        handledByScenarioOverlay
+        handledByScenarioOverlay,
+        resolvedObjectiveMedallions.get(`marker:${marker.id}`)
       );
     }
 
@@ -2141,7 +2244,13 @@ export class BattlefieldCanvas {
     }
 
     // 8.1. Under-Deck X-Ray Ghost Rings & Stacked Underpass Callouts (always visible even when Tab X-Ray is OFF)
-    this.drawUnderDeckUnitCues(ctx, sortedUnits, selection, activeDragVisuals);
+    this.drawUnderDeckUnitCues(
+      ctx,
+      sortedUnits,
+      selection,
+      activeDragVisuals,
+      frameBadgeBoxes
+    );
 
     // 8.25. High-Visibility ⚔ Melee Engagement Tethers (above tokens so 0.00" contact badges stay crisp)
     this.drawMeleeEngagementTethers(ctx, activeDragVisuals);
@@ -2169,7 +2278,11 @@ export class BattlefieldCanvas {
 
     // 9.5. Scenario Top Badges & Deployment Ghost Preview
     if (scenarioOverlay) {
-      this.drawScenarioOverlayTop(ctx, scenarioOverlay);
+      this.drawScenarioOverlayTop(
+        ctx,
+        scenarioOverlay,
+        resolvedObjectiveMedallions
+      );
     }
 
     // 10. Polygon Vertex Handles for Selected Editable Polygon
@@ -2182,7 +2295,7 @@ export class BattlefieldCanvas {
       ) {
         this.drawPolygonVertexHandles(ctx, piece.points, "terrain", piece.id);
       }
-    } else if (selection?.kind === "dz" && !state.scenarioState) {
+    } else if (selection?.kind === "dz" && isDzReshapeAllowed(state)) {
       const dz = state.deploymentZones.find((d) => d.id === selection.id);
       if (dz) {
         this.drawPolygonVertexHandles(ctx, dz.points, "dz", dz.id);
@@ -3153,7 +3266,8 @@ export class BattlefieldCanvas {
     hoveredCompoundId: string | null,
     labelMode: CanvasLabelMode = "clean",
     editTerrainMode = true,
-    spotlightWorldCenters: readonly Point2D[] = []
+    spotlightWorldCenters: readonly Point2D[] = [],
+    sharedPlacedBoxes?: ScreenBadgeBox[]
   ): void {
     if (terrain.length === 0 || this.pxPerInch < 12) return;
 
@@ -3184,7 +3298,7 @@ export class BattlefieldCanvas {
       return false;
     };
 
-    const placedBoxes: ScreenBadgeBox[] = [];
+    const placedBoxes: ScreenBadgeBox[] = sharedPlacedBoxes ?? [];
 
     // Sub-Pass 1: Aperture Pills (`BREACH`, `DOOR`, `WIN`) & `⇈ LADDER` Pills
     // Rendered AFTER all terrain polygons so upper lintels/walls never dim `@0"` pill text (`>= 0.95` contrast).
@@ -3509,11 +3623,12 @@ export class BattlefieldCanvas {
   private drawXRayElevationOverlay(
     ctx: CanvasRenderingContext2D,
     terrain: readonly TerrainPiece[],
-    floorPillIds?: ReadonlySet<string>
+    floorPillIds?: ReadonlySet<string>,
+    sharedPlacedBoxes?: ScreenBadgeBox[]
   ): void {
     if (terrain.length === 0) return;
 
-    const placedBoxes: ScreenBadgeBox[] = [];
+    const placedBoxes: ScreenBadgeBox[] = sharedPlacedBoxes ?? [];
 
     // Pass 1: Walkable Elevation Tier Color-Tinting & Sliced Open-Only 1.0" Ledge Drop-Off Rims
     for (const piece of terrain) {
@@ -4156,7 +4271,8 @@ export class BattlefieldCanvas {
     marker: ScenarioMarker,
     isSelected: boolean,
     isHovered: boolean,
-    handledByScenarioOverlay = false
+    handledByScenarioOverlay = false,
+    resolvedMedallionScreen?: Point2D
   ): void {
     const sp = this.worldToScreen(marker.x, marker.y);
     const radiusPx = Math.max(10, 0.58 * this.pxPerInch);
@@ -4253,11 +4369,14 @@ export class BattlefieldCanvas {
         ctx.font = "800 9.5px 'Segoe UI', system-ui, sans-serif";
         const mw = ctx.measureText(medallion).width + 12;
         const mh = 15;
-        const my = radiusPx + 11;
+        const mx = resolvedMedallionScreen ? resolvedMedallionScreen.x - sp.x : 0;
+        const my = resolvedMedallionScreen
+          ? resolvedMedallionScreen.y - sp.y
+          : radiusPx + 11;
         ctx.fillStyle = "rgba(11, 14, 19, 0.92)";
         ctx.strokeStyle = rimColor;
         ctx.lineWidth = 1.15;
-        roundRectPath(ctx, -mw * 0.5, my - mh * 0.5, mw, mh, 7.5);
+        roundRectPath(ctx, mx - mw * 0.5, my - mh * 0.5, mw, mh, 7.5);
         ctx.fill();
         ctx.stroke();
         ctx.fillStyle =
@@ -4268,7 +4387,7 @@ export class BattlefieldCanvas {
             : "#f3cf7a";
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
-        ctx.fillText(medallion, 0, my + 0.5);
+        ctx.fillText(medallion, mx, my + 0.5);
       }
     } else {
       ctx.fillStyle = "#f7eed7";
@@ -4303,10 +4422,12 @@ export class BattlefieldCanvas {
       idx: number;
     }>,
     selection: EntitySelection,
-    activeDragVisuals: ActiveUnitDragVisuals | null = null
+    activeDragVisuals: ActiveUnitDragVisuals | null = null,
+    sharedPlacedBoxes?: ScreenBadgeBox[]
   ): void {
     const state = this.store.getState();
     if (state.terrain.length === 0 || sortedUnits.length === 0) return;
+    const placedBoxes = sharedPlacedBoxes ?? [];
 
     for (const { profile, uState } of sortedUnits) {
       if (uState.flags.includes("ooa")) continue;
@@ -4379,16 +4500,33 @@ export class BattlefieldCanvas {
         const badgeY = coveredByUpperUnit
           ? sp.y - 2
           : sp.y + ryPx + bottomOffset;
+        const placed =
+          placeNonOverlappingXRayBadge({
+            cx: badgeX,
+            cy: badgeY,
+            width: tw,
+            height: 13,
+            text: tag,
+            placedBoxes,
+            normalDir: { x: 0, y: 1 },
+            tangentDir: { x: 1, y: 0 },
+            inwardStepsPx: [
+              15,
+              -2 * (ryPx + bottomOffset),
+              30,
+              -2 * (ryPx + bottomOffset) - 15,
+            ],
+          }) ?? { x: badgeX, y: badgeY };
         ctx.fillStyle = "rgba(8, 22, 34, 0.92)";
         ctx.strokeStyle = isSelected ? "#ffe07d" : "#38bdf8";
         ctx.lineWidth = 1.1;
-        roundRectPath(ctx, badgeX - tw / 2, badgeY - 6.5, tw, 13, 4);
+        roundRectPath(ctx, placed.x - tw / 2, placed.y - 6.5, tw, 13, 4);
         ctx.fill();
         ctx.stroke();
         ctx.fillStyle = isSelected ? "#fef08a" : "#bae6fd";
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
-        ctx.fillText(tag, badgeX, badgeY + 0.5);
+        ctx.fillText(tag, placed.x, placed.y + 0.5);
         ctx.restore();
       }
     }
@@ -6636,7 +6774,8 @@ export class BattlefieldCanvas {
 
   private drawScenarioOverlayTop(
     ctx: CanvasRenderingContext2D,
-    overlay: ScenarioCanvasOverlaySpec
+    overlay: ScenarioCanvasOverlaySpec,
+    resolvedObjectiveMedallions?: ReadonlyMap<string, Point2D>
   ): void {
     ctx.save();
 
@@ -6663,12 +6802,16 @@ export class BattlefieldCanvas {
       }
 
       const discRadiusPx = Math.max(10, 0.58 * this.pxPerInch);
-      const py = sp.y + discRadiusPx + 11;
+      const resolved = resolvedObjectiveMedallions?.get(
+        `overlay:${obj.objectiveId}`
+      );
+      const px = resolved ? resolved.x : sp.x;
+      const py = resolved ? resolved.y : sp.y + discRadiusPx + 11;
       ctx.font = "800 9.5px 'Segoe UI', system-ui, sans-serif";
       const tw = ctx.measureText(badgeText).width;
       const pw = tw + 12;
       const ph = 15;
-      roundRectPath(ctx, sp.x - pw * 0.5, py - ph * 0.5, pw, ph, 7.5);
+      roundRectPath(ctx, px - pw * 0.5, py - ph * 0.5, pw, ph, 7.5);
       ctx.fillStyle = "rgba(11, 14, 19, 0.92)";
       ctx.fill();
       ctx.strokeStyle = border;
@@ -6677,7 +6820,7 @@ export class BattlefieldCanvas {
       ctx.fillStyle = fg;
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
-      ctx.fillText(badgeText, sp.x, py + 0.5);
+      ctx.fillText(badgeText, px, py + 0.5);
     }
 
     // 2. Interactive Deployment Placement Ghost
@@ -8029,6 +8172,16 @@ export function isTerrainEditModeActive(state: MatchState): boolean {
   return !state.scenarioState || state.scenarioState.phase === "terrain_review";
 }
 
+/**
+ * Deployment Zone hover reshape card, click-selection, and corner vertex dragging
+ * are ONLY enabled in pure Sandbox (`matchConfig == null`) or during pre-game `terrain_review`.
+ */
+export function isDzReshapeAllowed(state: MatchState): boolean {
+  return (
+    state.matchConfig == null && state.scenarioState == null
+  ) || state.scenarioState?.phase === "terrain_review";
+}
+
 export function isPieceEffectivelyLocked(
   piece: TerrainPiece,
   state: MatchState
@@ -8213,6 +8366,142 @@ export function auditCompoundMicroPillWorldAnchors(
   }
 
   return { totalPlaced, maxDetachInches, detachedPills };
+}
+
+/**
+ * Deterministic headless screen-space badge collision auditor verifying that `⊕ OBJ`, `Z +X"` floor
+ * elevation pills, and `⬇ UNDER Z 0"` under-deck unit callouts share a unified collision registry
+ * and nudge cleanly with zero overlapping boxes.
+ */
+export function auditStackedBadgeCollisionLayout(input: {
+  terrain: readonly TerrainPiece[];
+  objectives: ReadonlyArray<{
+    id: string;
+    x: number;
+    y: number;
+    controlledBy?: "neutral" | "contested" | Side;
+  }>;
+  underDeckUnits: ReadonlyArray<{
+    code: string;
+    x: number;
+    y: number;
+    z: number;
+    baseRadiusInches: number;
+    isDown?: boolean;
+  }>;
+  pxPerInch: number;
+}): {
+  placedBoxes: ScreenBadgeBox[];
+  overlappingPairs: Array<{ a: string; b: string }>;
+} {
+  const { terrain, objectives, underDeckUnits, pxPerInch } = input;
+  const worldToScreen = (wx: number, wy: number): Point2D => ({
+    x: wx * pxPerInch,
+    y: -wy * pxPerInch,
+  });
+  const screenToWorld = (sx: number, sy: number): Point2D => ({
+    x: sx / pxPerInch,
+    y: -sy / pxPerInch,
+  });
+
+  const placedBoxes: ScreenBadgeBox[] = [];
+  const discRadiusPx = Math.max(10, 0.58 * pxPerInch);
+
+  // 1. Objective Medallions (`⊕ OBJ`)
+  for (const obj of objectives) {
+    const sp = worldToScreen(obj.x, obj.y);
+    const text = formatObjectiveMedallionText({
+      idOrLabel: obj.id,
+      controlledBy: obj.controlledBy ?? "neutral",
+    });
+    const pw = text.length * 6.0 + 12;
+    const ph = 15;
+    placeNonOverlappingXRayBadge({
+      cx: sp.x,
+      cy: sp.y + discRadiusPx + 11,
+      width: pw,
+      height: ph,
+      text,
+      placedBoxes,
+    });
+  }
+
+  // 2. Floor Elevation Badges (`Z +3"`)
+  const floorPillIds = selectRepresentativeFloorPillIds(terrain);
+  for (const piece of terrain) {
+    if (piece.points.length < 3) continue;
+    if (!isFloorElevationPillCandidate(piece) || !floorPillIds.has(piece.id)) {
+      continue;
+    }
+    const tag = `Z ${formatSignedInches(piece.floorZ)}`;
+    const anchor = computeFloorPillWorldAnchor(piece, terrain);
+    const sc = worldToScreen(anchor.x, anchor.y);
+    const tw = tag.length * 5.6 + 8;
+    const th = 13;
+    placeNonOverlappingXRayBadge({
+      cx: sc.x,
+      cy: sc.y,
+      width: tw,
+      height: th,
+      text: tag,
+      placedBoxes,
+      normalDir: { x: 0, y: -1 },
+      tangentDir: { x: 1, y: 0 },
+      inwardStepsPx: [6, 12, 18, 25],
+      isValidCandidate: (cand) =>
+        pointInPolygon(screenToWorld(cand.x, cand.y), piece.points),
+    });
+  }
+
+  // 3. Under-Deck Unit Callouts (`⬇ UNDER Z 0"`)
+  for (const u of underDeckUnits) {
+    const overhang = isUnitUnderOverhangingDeck(
+      { x: u.x, y: u.y },
+      u.z,
+      terrain
+    );
+    if (!overhang) continue;
+    const sp = worldToScreen(u.x, u.y);
+    const ryPx = Math.max(5, u.baseRadiusInches * pxPerInch);
+    const bottomOffset = u.isDown ? 24 : 11;
+    const tag = `⬇ UNDER Z ${formatSignedInches(u.z)}`;
+    const tw = tag.length * 5.6 + 8;
+    const badgeY = sp.y + ryPx + bottomOffset;
+    placeNonOverlappingXRayBadge({
+      cx: sp.x,
+      cy: badgeY,
+      width: tw,
+      height: 13,
+      text: tag,
+      placedBoxes,
+      normalDir: { x: 0, y: 1 },
+      tangentDir: { x: 1, y: 0 },
+      inwardStepsPx: [
+        15,
+        -2 * (ryPx + bottomOffset),
+        30,
+        -2 * (ryPx + bottomOffset) - 15,
+      ],
+    });
+  }
+
+  const overlappingPairs: Array<{ a: string; b: string }> = [];
+  for (let i = 0; i < placedBoxes.length; i++) {
+    const a = placedBoxes[i];
+    for (let j = i + 1; j < placedBoxes.length; j++) {
+      const b = placedBoxes[j];
+      if (
+        a.maxX > b.minX + 1e-3 &&
+        a.minX < b.maxX - 1e-3 &&
+        a.maxY > b.minY + 1e-3 &&
+        a.minY < b.maxY - 1e-3
+      ) {
+        overlappingPairs.push({ a: a.text ?? "", b: b.text ?? "" });
+      }
+    }
+  }
+
+  return { placedBoxes, overlappingPairs };
 }
 
 // Keep unused-type check happy if BaseShape referenced indirectly

@@ -1481,6 +1481,43 @@ export function doesPieceSolidMassOverlapUnitZ(
   return pieceTopZ > zEnd + 0.05 && lowZ < zEnd + effHeight - 1e-4;
 }
 
+/**
+ * Elevation-aware impassable/barrier check:
+ * - Barriers or walls whose `blockingZ <= zEnd + 0.05` never block a unit standing or moving on
+ *   an overhead walkable `floorZ` (e.g. `+2.95"` perimeter walls beneath a flush `+3.0"` bunker roof).
+ * - Suspended lintels/overhangs (`undersideZ`) with clear headroom (`zEnd + effHeight <= undersideZ`) do not block underpasses.
+ * - Ground-level impassable voids/chasms (`blockingZ <= 0`, no `undersideZ`) block at/below their rim without blocking overhead bridges.
+ */
+export function doesImpassableOrBarrierBlockAtZ(
+  piece: TerrainPiece,
+  zEnd: number,
+  effHeight: number,
+  impassableTag = "impassable"
+): boolean {
+  if (piece.points.length < 3 || piece.tags.includes("smoke")) return false;
+  if (
+    piece.undersideZ !== undefined &&
+    zEnd + effHeight <= piece.undersideZ + 1e-4
+  ) {
+    return false;
+  }
+  if (doesPieceSolidMassOverlapUnitZ(piece, zEnd, effHeight)) {
+    return true;
+  }
+  if (
+    piece.tags.includes(impassableTag) &&
+    !isNonStandableBarrierPiece(piece) &&
+    piece.undersideZ === undefined
+  ) {
+    const pieceTopZ =
+      piece.floorZ < -1e-5
+        ? Math.max(0, piece.blockingZ)
+        : Math.max(piece.floorZ, piece.blockingZ);
+    return zEnd <= pieceTopZ + 0.02;
+  }
+  return false;
+}
+
 function collectSolidTerrainObstaclePolygons(
   zEnd: number,
   effHeight: number,
@@ -1505,8 +1542,7 @@ function collectSolidTerrainObstaclePolygons(
     }
     if (piece.tags.includes(impassableTag)) {
       if (
-        piece.undersideZ === undefined ||
-        doesPieceSolidMassOverlapUnitZ(piece, zEnd, effHeight)
+        doesImpassableOrBarrierBlockAtZ(piece, zEnd, effHeight, impassableTag)
       ) {
         out.push(piece);
       }
@@ -2627,6 +2663,12 @@ export function computeBaseSupportAtElevation(
     const piece = terrain[i];
     if (piece.points.length < 3 || piece.tags.includes(impassableTag)) continue;
     if (
+      isNonStandableBarrierPiece(piece) &&
+      !doesPieceSolidMassOverlapUnitZ(piece, zEnd, 1.5)
+    ) {
+      continue;
+    }
+    if (
       piece.undersideZ !== undefined &&
       piece.floorZ > zEnd + freeStep + 1e-5 &&
       piece.undersideZ >= zEnd + 0.25
@@ -2786,10 +2828,24 @@ export function computeBaseSupportAtElevation(
       let surfPiece: TerrainPiece | null = null;
       let surfZ = 0;
       for (let pIdx = activeOnCol.length - 1; pIdx >= 0; pIdx--) {
-        if (pointInPolygon({ x: u, y: vMid }, activeOnCol[pIdx].tildePoints)) {
-          surfPiece = activeOnCol[pIdx].piece;
-          surfZ = activeOnCol[pIdx].floorZ;
+        const cand = activeOnCol[pIdx];
+        if (
+          cand.piece.undersideZ !== undefined &&
+          isSurfaceSupporting(cand.piece, cand.floorZ) &&
+          pointInPolygon({ x: u, y: vMid }, cand.tildePoints)
+        ) {
+          surfPiece = cand.piece;
+          surfZ = cand.floorZ;
           break;
+        }
+      }
+      if (!surfPiece) {
+        for (let pIdx = activeOnCol.length - 1; pIdx >= 0; pIdx--) {
+          if (pointInPolygon({ x: u, y: vMid }, activeOnCol[pIdx].tildePoints)) {
+            surfPiece = activeOnCol[pIdx].piece;
+            surfZ = activeOnCol[pIdx].floorZ;
+            break;
+          }
         }
       }
 
@@ -3416,16 +3472,39 @@ export function routeGroundPathAroundImpassable(input: {
 
   const activeZs = input.activeElevationsZ;
   const effH = input.effHeight;
+  const walkableOverheadDecks =
+    activeZs && activeZs.length > 0 && effH !== undefined
+      ? terrain.filter(
+          (d) =>
+            d.points.length >= 3 &&
+            !d.tags.includes("smoke") &&
+            !d.tags.includes(impassableTag) &&
+            !isNonStandableBarrierPiece(d) &&
+            d.floorZ > 0.5
+        )
+      : [];
   const impassablePolys = terrain.filter((t) => {
     if (t.points.length < 3 || !t.tags.includes(impassableTag)) return false;
-    if (
-      t.undersideZ !== undefined &&
-      activeZs &&
-      activeZs.length > 0 &&
-      effH !== undefined
-    ) {
+    if (activeZs && activeZs.length > 0 && effH !== undefined) {
+      const pieceTopZ = Math.max(t.floorZ, t.blockingZ);
+      const tCentroid = polygonCentroid(t.points);
+      const coveringDeck = walkableOverheadDecks.find(
+        (d) =>
+          d.floorZ >= pieceTopZ - 0.05 && pointInPolygon(tCentroid, d.points)
+      );
+      if (
+        coveringDeck &&
+        activeZs.some((zVal) => Math.abs(zVal - coveringDeck.floorZ) <= 0.2)
+      ) {
+        return doesImpassableOrBarrierBlockAtZ(
+          t,
+          coveringDeck.floorZ,
+          effH,
+          impassableTag
+        );
+      }
       return activeZs.some((zVal) =>
-        doesPieceSolidMassOverlapUnitZ(t, zVal, effH)
+        doesImpassableOrBarrierBlockAtZ(t, zVal, effH, impassableTag)
       );
     }
     return true;
@@ -4289,25 +4368,27 @@ function slicePolylineByTerrain(
       "climb_device",
     ];
 
-    // Check impassable blocking at runningZ
-    let overImpassable = false;
-    for (let i = terrain.length - 1; i >= 0; i--) {
-      const p = terrain[i];
-      if (p.points.length < 3 || !p.tags.includes(impassableTag)) continue;
-      if (
-        p.undersideZ !== undefined &&
-        runningZ + effHeight <= p.undersideZ + 1e-4
-      ) {
-        continue;
+    // Check impassable blocking at a given elevation
+    const checkImpassableAtZ = (zCheck: number): boolean => {
+      for (let i = terrain.length - 1; i >= 0; i--) {
+        const p = terrain[i];
+        if (p.points.length < 3 || !p.tags.includes(impassableTag)) continue;
+        if (!doesImpassableOrBarrierBlockAtZ(p, zCheck, effHeight, impassableTag)) {
+          continue;
+        }
+        if (pointInPolygon(midPt, p.points)) {
+          return true;
+        }
       }
-      if (pointInPolygon(midPt, p.points)) {
-        overImpassable = true;
-        break;
-      }
-    }
+      return false;
+    };
+
+    const overImpassableAtRunningZ = checkImpassableAtZ(runningZ);
 
     // Check non-impassable structural barrier (sandbag, stone/curtain wall, window sill, parapet)
-    const barrier = findTopBlockingBarrierAt(midPt, runningZ, effHeight);
+    const barrier = !overImpassableAtRunningZ
+      ? findTopBlockingBarrierAt(midPt, runningZ, effHeight)
+      : null;
     if (barrier) {
       const crestZ = Math.max(barrier.floorZ, barrier.blockingZ);
       const nextRunZ =
@@ -4315,7 +4396,7 @@ function slicePolylineByTerrain(
       return {
         floorZ: crestZ,
         terrainPiece: barrier,
-        overImpassable,
+        overImpassable: false,
         isBarrierVault: true,
         nextRunningZ: nextRunZ,
       };
@@ -4383,6 +4464,11 @@ function slicePolylineByTerrain(
         }
       }
     }
+
+    const overImpassable =
+      Math.abs(chosenZ - runningZ) <= 1e-4
+        ? overImpassableAtRunningZ
+        : checkImpassableAtZ(chosenZ);
 
     return {
       floorZ: chosenZ,
@@ -5065,17 +5151,7 @@ export function evaluateMovePath3D(
       if (!p.tags.includes(impassableTag) && !isNonStandableBarrierPiece(p)) {
         return false;
       }
-      if (
-        p.tags.includes(impassableTag) &&
-        p.undersideZ === undefined
-      ) {
-        return areBaseAndPolygonOverlapping2D(
-          { center: pt, rot, base },
-          p.points,
-          1e-4
-        );
-      }
-      if (!doesPieceSolidMassOverlapUnitZ(p, zVal, effHeight)) {
+      if (!doesImpassableOrBarrierBlockAtZ(p, zVal, effHeight, impassableTag)) {
         return false;
       }
       return areBaseAndPolygonOverlapping2D(
@@ -5094,13 +5170,7 @@ export function evaluateMovePath3D(
       if (!p.tags.includes(impassableTag) && !isNonStandableBarrierPiece(p)) {
         return false;
       }
-      if (
-        p.tags.includes(impassableTag) &&
-        p.undersideZ === undefined
-      ) {
-        return pointInPolygon(pt, p.points);
-      }
-      if (!doesPieceSolidMassOverlapUnitZ(p, zVal, effHeight)) {
+      if (!doesImpassableOrBarrierBlockAtZ(p, zVal, effHeight, impassableTag)) {
         return false;
       }
       return pointInPolygon(pt, p.points);
@@ -8386,6 +8456,9 @@ function isTerrainPieceCoverWallAtElevation(
   }
   const effectiveObstTopZ =
     piece.floorZ < -1e-5 ? Math.max(0, piece.blockingZ) : piece.blockingZ;
+  if (effectiveObstTopZ <= unitZ + 0.05) {
+    return false;
+  }
   return effectiveObstTopZ >= unitZ + minHeightInches - 1e-4;
 }
 

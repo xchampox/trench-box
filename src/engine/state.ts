@@ -1828,7 +1828,8 @@ export class EngineStore {
       const { kind, id } = this.selection;
       let exists = false;
       if (kind === "unit") {
-        exists = Boolean(this.state.units[id] && this.findUnitProfile(id));
+        // Retain unit selection for undeployed roster units on the Deployment Bench as well as deployed board tokens
+        exists = Boolean(this.findUnitProfile(id));
       } else if (kind === "terrain") {
         exists = this.state.terrain.some((t) => t.id === id);
       } else if (kind === "marker") {
@@ -1936,6 +1937,13 @@ export class EngineStore {
     }
     this.validateSelectionExists();
     this.emit();
+  }
+
+  selectUnit(
+    unitId: string | null,
+    opts?: { forceFocus?: boolean; preservePickMode?: boolean }
+  ): void {
+    this.selectEntity(unitId ? { kind: "unit", id: unitId } : null, opts);
   }
 
   setAuraMode(mode: AuraDisplayMode, manual = false): void {
@@ -2851,7 +2859,9 @@ export class EngineStore {
       }
       if (patch.base && isValidBaseShape(patch.base)) {
         p.base = structuredClone(patch.base);
-        this.resolveDraftUnitNonOverlap(draft, unitId);
+        if (draft.units[unitId]) {
+          this.resolveDraftUnitNonOverlap(draft, unitId);
+        }
       }
     });
   }

@@ -9,6 +9,7 @@ import {
   baseSupportRadiusInWorldDir,
   computeLoS25D,
   distanceToPolygonEdges,
+  doesImpassableOrBarrierBlockAtZ,
   doesPieceSolidMassOverlapUnitZ,
   getBaseRadiiInches,
   getTerrainFloorAtPoint,
@@ -938,7 +939,14 @@ export function validateDeploymentPlacement(
       continue;
     }
 
-    const isImpassable = piece.tags.includes(impassableTag);
+    const isImpassable =
+      piece.tags.includes(impassableTag) &&
+      doesImpassableOrBarrierBlockAtZ(
+        piece,
+        z,
+        profile.silhouetteHeight,
+        impassableTag
+      );
     const isBarrier =
       isNonStandableBarrierPiece(piece) &&
       doesPieceSolidMassOverlapUnitZ(piece, z, profile.silhouetteHeight);
@@ -1155,6 +1163,29 @@ function buildRegularOctagonTerrainPoints(
   return pts;
 }
 
+export function doesFootprintTouchDangerousTerrain(
+  footprint: { center: Point2D; rot: number; base: BaseShape },
+  terrain: readonly TerrainPiece[],
+  dangerousTag = "dangerous"
+): boolean {
+  for (const piece of terrain) {
+    if (piece.points.length < 3) continue;
+    if (
+      !piece.tags.includes(dangerousTag) &&
+      !piece.tags.includes("mined")
+    ) {
+      continue;
+    }
+    if (
+      pointInPolygon(footprint.center, piece.points) ||
+      areBaseAndPolygonOverlapping2D(footprint, piece.points, 1e-3)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function findLegalNearbyDzSpotForDeployable(
   draft: MatchState,
   ruleset: RulesetConstants,
@@ -1190,54 +1221,67 @@ function findLegalNearbyDzSpotForDeployable(
     }
   }
 
-  for (const cand of candidateOffsets) {
-    const candFootprint = { center: cand, rot: 0, base };
-    if (
-      ownDz &&
-      !isBaseWhollyWithinZone(candFootprint, ownDz, draft.board)
-    ) {
-      continue;
-    }
-    const candZ = roundCoord(
-      getTerrainFloorAtPoint(cand, draft.terrain, impassableTag)
-    );
-    const hitsImpassable = draft.terrain.some((t) => {
-      if (t.points.length < 3) return false;
-      if (t.tags.some((tag) => infTags.has(tag))) return false;
-      if (t.undersideZ !== undefined && candZ + 2.0 <= t.undersideZ + 1e-4) {
-        return false;
-      }
-      const blocksSpot =
-        t.tags.includes(impassableTag) ||
-        (isNonStandableBarrierPiece(t) &&
-          doesPieceSolidMassOverlapUnitZ(t, candZ, 2.0)) ||
-        (t.floorZ > candZ + freeStep + 1e-4 &&
-          !t.tags.includes("slope") &&
-          !t.tags.includes("ramp") &&
-          !t.tags.includes("ladder"));
-      if (!blocksSpot) return false;
-      return areBaseAndPolygonOverlapping2D(candFootprint, t.points, 1e-3);
-    });
-    if (hitsImpassable) continue;
-
-    let hitsUnit = false;
-    for (const p of [
-      ...draft.rosters.south.profiles,
-      ...draft.rosters.north.profiles,
-    ]) {
-      const u = draft.units[p.id];
-      if (!u) continue;
+  for (const avoidDangerous of [true, false]) {
+    for (const cand of candidateOffsets) {
+      const candFootprint = { center: cand, rot: 0, base };
       if (
-        areBasesOverlapping2D(
+        ownDz &&
+        !isBaseWhollyWithinZone(candFootprint, ownDz, draft.board)
+      ) {
+        continue;
+      }
+      if (
+        avoidDangerous &&
+        doesFootprintTouchDangerousTerrain(
           candFootprint,
-          { center: { x: u.x, y: u.y }, rot: u.rot, base: p.base }
+          draft.terrain,
+          ruleset.movement.dangerousTag ?? "dangerous"
         )
       ) {
-        hitsUnit = true;
-        break;
+        continue;
       }
+      const candZ = roundCoord(
+        getTerrainFloorAtPoint(cand, draft.terrain, impassableTag)
+      );
+      const hitsImpassable = draft.terrain.some((t) => {
+        if (t.points.length < 3) return false;
+        if (t.tags.some((tag) => infTags.has(tag))) return false;
+        if (t.undersideZ !== undefined && candZ + 2.0 <= t.undersideZ + 1e-4) {
+          return false;
+        }
+        const blocksSpot =
+          (t.tags.includes(impassableTag) &&
+            doesImpassableOrBarrierBlockAtZ(t, candZ, 2.0, impassableTag)) ||
+          (isNonStandableBarrierPiece(t) &&
+            doesPieceSolidMassOverlapUnitZ(t, candZ, 2.0)) ||
+          (t.floorZ > candZ + freeStep + 1e-4 &&
+            !t.tags.includes("slope") &&
+            !t.tags.includes("ramp") &&
+            !t.tags.includes("ladder"));
+        if (!blocksSpot) return false;
+        return areBaseAndPolygonOverlapping2D(candFootprint, t.points, 1e-3);
+      });
+      if (hitsImpassable) continue;
+
+      let hitsUnit = false;
+      for (const p of [
+        ...draft.rosters.south.profiles,
+        ...draft.rosters.north.profiles,
+      ]) {
+        const u = draft.units[p.id];
+        if (!u) continue;
+        if (
+          areBasesOverlapping2D(
+            candFootprint,
+            { center: { x: u.x, y: u.y }, rot: u.rot, base: p.base }
+          )
+        ) {
+          hitsUnit = true;
+          break;
+        }
+      }
+      if (!hitsUnit) return cand;
     }
-    if (!hitsUnit) return cand;
   }
 
   return ownDz ? polygonCentroid(ownDz.points) : anchor;
@@ -1485,6 +1529,7 @@ export function autoDeployRemainingUnits(
 
     let bestSpot: Point2D | null = null;
     let bestScore = Number.NEGATIVE_INFINITY;
+    const dangerousTag = ruleset.movement.dangerousTag ?? "dangerous";
 
     for (const cy of yCandidates) {
       for (const cx of xCandidates) {
@@ -1497,6 +1542,15 @@ export function autoDeployRemainingUnits(
             draft.scenarioState.deployment.infiltratorMode === "normal",
         });
         if (!res.ok) continue;
+        if (
+          doesFootprintTouchDangerousTerrain(
+            { center: { x: cx, y: cy }, rot: res.rot, base: unit.base },
+            draft.terrain,
+            dangerousTag
+          )
+        ) {
+          continue;
+        }
 
         let score = 0;
         if (
@@ -1523,19 +1577,31 @@ export function autoDeployRemainingUnits(
     }
 
     if (!bestSpot) {
-      // Fallback denser grid scan inside own DZ
-      for (let gy = dzMinY + 1.4; gy <= dzMaxY - 1.4; gy += 1.2) {
-        for (let gx = 1.8; gx <= bw - 1.8; gx += 1.4) {
-          const res = validateDeploymentPlacement(draft, ruleset, descriptor, {
-            unitId: unit.id,
-            x: gx,
-            y: gy,
-            useNormalFallback: true,
-          });
-          if (res.ok) {
+      // Fallback denser grid scan inside own DZ (strictly skipping dangerous terrain first)
+      for (const avoidDangerous of [true, false]) {
+        for (let gy = dzMinY + 1.4; gy <= dzMaxY - 1.4; gy += 1.2) {
+          for (let gx = 1.8; gx <= bw - 1.8; gx += 1.4) {
+            const res = validateDeploymentPlacement(draft, ruleset, descriptor, {
+              unitId: unit.id,
+              x: gx,
+              y: gy,
+              useNormalFallback: true,
+            });
+            if (!res.ok) continue;
+            if (
+              avoidDangerous &&
+              doesFootprintTouchDangerousTerrain(
+                { center: { x: gx, y: gy }, rot: res.rot, base: unit.base },
+                draft.terrain,
+                dangerousTag
+              )
+            ) {
+              continue;
+            }
             bestSpot = { x: gx, y: gy };
             break;
           }
+          if (bestSpot) break;
         }
         if (bestSpot) break;
       }

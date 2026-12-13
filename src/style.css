@@ -5353,6 +5353,26 @@ button.clickable-unit-badge.is-inspected {
   box-shadow: 0 0 0 1px rgba(52, 211, 153, 0.5);
 }
 
+.thud-bench-chip.is-selected:not(.armed) {
+  border-color: #d4a843;
+  background: rgba(212, 168, 67, 0.2);
+  box-shadow: 0 0 0 1px rgba(212, 168, 67, 0.45);
+}
+
+.rs-bench-pill {
+  display: inline-block;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  padding: 2px 7px;
+  margin-right: 4px;
+  border-radius: 999px;
+  background: rgba(212, 168, 67, 0.2);
+  border: 1px solid rgba(212, 168, 67, 0.55);
+  color: #fde68a;
+  vertical-align: middle;
+}
+
 .thud-chip-meta {
   font-size: 9.5px;
   padding: 1px 4px;

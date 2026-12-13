@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   auditCompoundMicroPillWorldAnchors,
+  auditStackedBadgeCollisionLayout,
   formatObjectiveMedallionText,
+  isDzReshapeAllowed,
   isPieceEffectivelyLocked,
   isTerrainEditModeActive,
 } from "../src/engine/canvas";
@@ -11,6 +13,8 @@ import {
   areBasesOverlapping2D,
   computeLoS25D,
   computeTerrainPiecesCentroid,
+  computeUnitCoverHugContacts,
+  detectLedgeDropOffProximity,
   evaluateMovePath3D,
   evaluateTargetCover25D,
   isBaseOnOrInUnifiedTerrain,
@@ -24,6 +28,7 @@ import {
   chooseFirstActivationSide,
   chooseSimultaneousMoraleOrder,
   deployUnitFromBench,
+  doesFootprintTouchDangerousTerrain,
   initializeScenarioMatch,
   isUnitLockedByMorpheanMind,
   resolveDzChoiceAndStartDeployment,
@@ -1838,8 +1843,8 @@ describe("Milestone 3 Pass 6A — Engine-Verified v1.1 Map Generator & Scenario 
   });
 
   it("8. Pass 6A Overhaul: validates v1.1 Smoke passability & +6.0\" LoS occlusion, strict wholly-within base-disc rim check & Field Shrine non-overlap, enterable compound Armoured Bunker, Clean label mode, and 0 floating ghost pills", () => {
-    // 1. Enterable Compound Armoured Bunker & 20-prefab invariant
-    assert.equal(v1_0Ruleset.terrainPrefabs?.length, 20);
+    // 1. Enterable Compound Armoured Bunker & >=34-prefab invariant
+    assert.ok((v1_0Ruleset.terrainPrefabs?.length ?? 0) >= 34);
     const bunkerPrefab = v1_0Ruleset.terrainPrefabs?.find(
       (p) => p.id === "bunker_armoured"
     );
@@ -2288,5 +2293,404 @@ describe("Milestone 3 Pass 6A — Engine-Verified v1.1 Map Generator & Scenario 
         assert.ok(pillAudit.maxDetachInches <= 0.45 + 1e-4);
       }
     }
+  });
+
+  it("9. Pass 6A Polish: validates 35-prefab variety, organic smoke variation & anti-row constraint, 0 hazards/dugouts in DZs, dangerous-free auto-deploy (incl. DOG/YF), bench unit selection retention, DZ reshape gating, badge unstacking, and flush coverless +3.0\" bunker roof", () => {
+    // 1. All 15 new compact prefabs exist and spawn with valid compound micro-pill anchors
+    const requiredNewIds = [
+      "ruin_chapel_apse",
+      "ruin_corner_storefront",
+      "ruin_shattered_bastion",
+      "ruin_boiler_corridor",
+      "ruin_flatiron_wedge",
+      "trench_zigzag_firebay",
+      "trench_l_sap",
+      "emplacement_mortar_pit",
+      "earthwork_artillery_berm",
+      "landmark_wrecked_tank",
+      "landmark_felled_statue",
+      "cover_supply_strongpoint",
+      "cover_crescent_sandbags",
+      "cover_tank_traps",
+      "difficult_mud_shellscrape",
+    ];
+    const prefabSet = new Set(
+      (v1_0Ruleset.terrainPrefabs ?? []).map((p) => p.id)
+    );
+    for (const pid of requiredNewIds) {
+      assert.equal(prefabSet.has(pid), true, `Missing new prefab "${pid}"`);
+    }
+
+    const prefabAuditStore = new EngineStore(v1_0Ruleset);
+    for (const pid of [
+      "bunker_armoured",
+      "ruin_chapel_apse",
+      "ruin_corner_storefront",
+      "ruin_shattered_bastion",
+      "ruin_boiler_corridor",
+      "ruin_flatiron_wedge",
+    ]) {
+      prefabAuditStore.spawnTerrainPrefab(pid, {
+        center: { x: 18, y: 18 },
+        rotDeg: 0,
+      });
+      const pillAudit = auditCompoundMicroPillWorldAnchors(
+        prefabAuditStore.getState().terrain,
+        20
+      );
+      assert.equal(
+        pillAudit.detachedPills.length,
+        0,
+        `Detached micro-pills in ${pid}: ${JSON.stringify(
+          pillAudit.detachedPills
+        )}`
+      );
+      prefabAuditStore.clearTable();
+    }
+
+    // 2. Across 12 seeds on 36x36: 0 Dangerous hazards or giant dugouts in North/South DZs,
+    //    varied organic smoke polygons, and never >=3 smoke pods lined up across y = 18"
+    for (let s = 1; s <= 12; s++) {
+      const gen = generateVerifiedBattlefield({
+        board: { width: 36, height: 36 },
+        archetype: "no_mans_land",
+        symmetry: s % 3 === 0 ? "asymmetric" : s % 2 === 0 ? "quasi_symmetric" : "rotational_180",
+        seed: 4200 + s * 31,
+        ruleset: v1_0Ruleset,
+      });
+      assert.equal(gen.audit.passed, true, gen.audit.failures.join(" | "));
+      const dzDepth = 6;
+
+      const smokePieces = gen.terrain.filter((t) => t.tags.includes("smoke"));
+      let equatorSmokeCount = 0;
+      for (const sm of smokePieces) {
+        const cy =
+          sm.points.reduce((acc, p) => acc + p.y, 0) / sm.points.length;
+        if (Math.abs(cy - 18) < 2.15) {
+          equatorSmokeCount += 1;
+        }
+        assert.ok(
+          sm.points.length >= 12,
+          "Generated smoke plumes should have multi-lobe organic perimeter vertices"
+        );
+      }
+      assert.ok(
+        equatorSmokeCount <= 2,
+        `Seed ${s}: expected <=2 smoke banks near y=18", got ${equatorSmokeCount}`
+      );
+
+      for (const piece of gen.terrain) {
+        if (piece.tags.includes("dangerous")) {
+          for (const pt of piece.points) {
+            assert.ok(
+              pt.y >= dzDepth + 1.0 - 1e-2 &&
+                pt.y <= 36 - dzDepth - 1.0 + 1e-2,
+              `Dangerous terrain "${piece.label}" leaked into DZ at y=${pt.y}`
+            );
+          }
+        }
+      }
+    }
+
+    // 3. Bench unit selection retention & autoDeployRemainingUnits strictly avoiding dangerous terrain (including paired DOG & YF)
+    const matchStore = new EngineStore(v1_0Ruleset);
+    const makeTestUnit = (
+      id: string,
+      code: string,
+      name: string,
+      side: "south" | "north",
+      extra?: Partial<UnitProfile>
+    ): UnitProfile => ({
+      id,
+      code,
+      name,
+      unitType: "Trooper",
+      side,
+      base: { kind: "round", mm: 25 },
+      silhouetteHeight: 1.5,
+      move: 6,
+      fly: false,
+      keywords: [],
+      auras: [],
+      ...extra,
+    });
+
+    const southUnits: UnitProfile[] = [
+      makeTestUnit("s_yf", "YF", "Yeoman Handler", "south", {
+        loadout: {
+          equipment: [{ id: "eq_trenchdog", name: "Trench Dog" }],
+          abilities: [],
+          upgrades: [],
+          advancements: [],
+          injuries: [],
+          keywords: [],
+        },
+      }),
+      makeTestUnit("s_dog", "DOG", "Trench Dog", "south", {
+        modelId: "md_trenchdog",
+        keywords: ["DOG"],
+      }),
+      makeTestUnit("s_infil", "INF", "Trench Ghost", "south", {
+        loadout: {
+          equipment: [],
+          abilities: [{ id: "ab_infiltrator", name: "Infiltrator" }],
+          upgrades: [],
+          advancements: [],
+          injuries: [],
+          keywords: [],
+        },
+      }),
+    ];
+    const northUnits: UnitProfile[] = [
+      makeTestUnit("n_1", "HT1", "Heretic Trooper", "north"),
+      makeTestUnit("n_2", "HT2", "Heretic Trooper 2", "north"),
+    ];
+
+    matchStore.applyMatchStateMutation((draft) => {
+      const gen = generateVerifiedBattlefield({
+        board: { width: 36, height: 36 },
+        archetype: "no_mans_land",
+        symmetry: "rotational_180",
+        seed: 707,
+        ruleset: v1_0Ruleset,
+      });
+      initializeScenarioMatch(
+        draft,
+        v1_0Ruleset,
+        CLAIM_NO_MANS_LAND_SCENARIO,
+        {
+          board: { width: 36, height: 36 },
+          matchConfig: {
+            scenarioId: CLAIM_NO_MANS_LAND_SCENARIO.id,
+            scenarioName: CLAIM_NO_MANS_LAND_SCENARIO.name,
+            archetype: "no_mans_land",
+            symmetry: "rotational_180",
+            seed: 707,
+          },
+          terrain: gen.terrain,
+          deploymentZones: gen.deploymentZones,
+          scenarioMarkers: gen.scenarioMarkers,
+          southRoster: {
+            name: "New Antioch",
+            faction: "fc_newantioch",
+            profiles: southUnits,
+          },
+          northRoster: {
+            name: "Heretic Legion",
+            faction: "fc_hereticlegion",
+            profiles: northUnits,
+          },
+          startInTerrainReview: true,
+        }
+      );
+    });
+
+    // DZ reshape is allowed in pure Sandbox and `terrain_review`, and suppressed in later Match phases
+    assert.equal(isDzReshapeAllowed(new EngineStore(v1_0Ruleset).getState()), true);
+    assert.equal(isDzReshapeAllowed(matchStore.getState()), true);
+
+    matchStore.applyMatchStateMutation((draft) => {
+      draft.scenarioState!.phase = "deployment_rolloff";
+      draft.scenarioState!.dzRollOff = {
+        southRoll: 5,
+        northRoll: 2,
+        chooserSide: "south",
+        reason: "rolloff",
+        decided: false,
+        swappedSides: false,
+      };
+      resolveDzChoiceAndStartDeployment(
+        draft,
+        v1_0Ruleset,
+        CLAIM_NO_MANS_LAND_SCENARIO,
+        { swapSides: false }
+      );
+      // Plant a manual dangerous hazard right across the preferred central South DZ auto-deploy coordinate (18, 4.2)
+      // to verify autoDeployRemainingUnits routes YF & co-deployed DOG around it!
+      draft.terrain.push({
+        id: "manual_dz_hazard",
+        label: "Test Hellfire Patch",
+        presetId: "dangerous",
+        floorZ: 0,
+        blockingZ: 0,
+        tags: ["dangerous", "fire"],
+        locked: false,
+        points: [
+          { x: 14, y: 1.0 },
+          { x: 22, y: 1.0 },
+          { x: 22, y: 5.5 },
+          { x: 14, y: 5.5 },
+        ],
+      });
+    });
+
+    assert.equal(
+      isDzReshapeAllowed(matchStore.getState()),
+      false,
+      "DZ reshape hover/drag must be suppressed during deployment & active match phases"
+    );
+
+    // Clicking an undeployed bench unit selects it and retains selection while `units[id]` is still undefined
+    assert.equal(matchStore.getState().units["s_yf"], undefined);
+    matchStore.selectUnit("s_yf", { forceFocus: true, preservePickMode: true });
+    assert.deepEqual(matchStore.getSelection(), { kind: "unit", id: "s_yf" });
+
+    matchStore.applyMatchStateMutation((draft) => {
+      autoDeployRemainingUnits(
+        draft,
+        v1_0Ruleset,
+        CLAIM_NO_MANS_LAND_SCENARIO
+      );
+    });
+
+    const deployedState = matchStore.getState();
+    for (const uid of ["s_yf", "s_dog", "s_infil", "n_1", "n_2"]) {
+      const us = deployedState.units[uid];
+      const up = matchStore.findUnitProfile(uid)!;
+      assert.ok(us, `Expected ${uid} to be auto-deployed`);
+      assert.equal(
+        doesFootprintTouchDangerousTerrain(
+          { center: { x: us.x, y: us.y }, rot: us.rot, base: up.base },
+          deployedState.terrain
+        ),
+        false,
+        `Auto-deployed unit ${up.code} must strictly avoid dangerous terrain, landed at (${us.x}, ${us.y})`
+      );
+    }
+
+    // 4. Flush, Coverless +3.0" Bunker Roof Plane:
+    //    - Ground 0" -> +3.0" LoS through solid walls is BLOCKED (airtight)
+    //    - Unit at Z +3.0" on roof has 0 Cover, crosses roof with 0 obstacle detours, and Jumps Down off any edge
+    const bunkerStore = new EngineStore(v1_0Ruleset);
+    bunkerStore.spawnTerrainPrefab("bunker_armoured", {
+      center: { x: 18, y: 18 },
+      rotDeg: 0,
+    });
+    const bunkerTerrain = bunkerStore.getState().terrain;
+    const dummyObs = makeTestUnit("b_obs", "OBS", "Observer", "south", {
+      base: { kind: "round", mm: 32 },
+      silhouetteHeight: 1.5,
+    });
+    const dummyTgt = makeTestUnit("b_tgt", "TGT", "Target", "north", {
+      base: { kind: "round", mm: 32 },
+      silhouetteHeight: 1.5,
+    });
+
+    // Ground-to-ground LoS across solid bunker corner walls (`x = 15.8`) is 100% BLOCKED
+    const groundWallLos = computeLoS25D({
+      observerProfile: dummyObs,
+      observerState: { x: 15.8, y: 13.5, z: 0, rot: 0, markers: {}, flags: [] },
+      targetProfile: dummyTgt,
+      targetState: { x: 15.8, y: 22.5, z: 0, rot: 180, markers: {}, flags: [] },
+      terrain: bunkerTerrain,
+      statusFlags: v1_0Ruleset.statusFlags,
+    });
+    assert.equal(
+      groundWallLos.status,
+      "BLOCKED",
+      "Ground LoS through bunker solid 2.95\" walls + [2.5, 3.0] roof slab must be 100% BLOCKED"
+    );
+
+    // Standing anywhere on the +3.0" roof grants ZERO Cover and ZERO Cover-Hug contacts
+    for (const roofPt of [
+      { x: 18.0, y: 18.0 },
+      { x: 18.0, y: 20.3 },
+      { x: 15.6, y: 18.0 },
+    ]) {
+      const hugContacts = computeUnitCoverHugContacts({
+        unitProfile: dummyTgt,
+        unitPos: { x: roofPt.x, y: roofPt.y, z: 3.0, rot: 0 },
+        terrain: bunkerTerrain,
+      });
+      assert.equal(
+        hugContacts.length,
+        0,
+        `Flush +3.0" bunker roof must have 0 Cover-Hug contacts at (${roofPt.x}, ${roofPt.y})`
+      );
+      const roofCover = evaluateTargetCover25D({
+        observerProfile: dummyObs,
+        observerState: { x: 18.0, y: 26.0, z: 0, rot: 180, markers: {}, flags: [] },
+        targetProfile: dummyTgt,
+        targetState: { x: roofPt.x, y: roofPt.y, z: 3.0, rot: 0, markers: {}, flags: [] },
+        terrain: bunkerTerrain,
+        statusFlags: v1_0Ruleset.statusFlags,
+      });
+      assert.equal(
+        roofCover.hasCover,
+        false,
+        "Flush +3.0\" bunker roof must grant 0 Cover on top"
+      );
+    }
+
+    // Crossing the +3.0" roof edge-to-edge has 0 obstacle detours (`routedAroundObstacle === false`)
+    const crossRoofPath = evaluateMovePath3D({
+      rawPoints: [
+        { x: 15.6, y: 18.0 },
+        { x: 20.4, y: 18.0 },
+      ],
+      startZ: 3.0,
+      rot: 0,
+      base: { kind: "round", mm: 32 },
+      effHeight: 1.5,
+      maxMove: 8,
+      fly: false,
+      autoSnapZ: true,
+      clampToMove: false,
+      terrain: bunkerTerrain,
+      movementRules: v1_0Ruleset.movement!,
+    });
+    assert.equal(crossRoofPath.routedAroundObstacle, false);
+    assert.equal(crossRoofPath.landingZ, 3.0);
+
+    // Jumping Down off the North / West / East edges of the +3.0" roof works directly with 0 obstacle detour
+    const jumpDownNorth = evaluateMovePath3D({
+      rawPoints: [
+        { x: 18.0, y: 19.5 },
+        { x: 18.0, y: 22.4 },
+      ],
+      startZ: 3.0,
+      rot: 0,
+      base: { kind: "round", mm: 32 },
+      effHeight: 1.5,
+      maxMove: 8,
+      fly: false,
+      autoSnapZ: true,
+      clampToMove: false,
+      terrain: bunkerTerrain,
+      movementRules: v1_0Ruleset.movement!,
+    });
+    assert.equal(jumpDownNorth.routedAroundObstacle, false);
+    assert.equal(jumpDownNorth.landingZ, 0);
+    assert.equal(jumpDownNorth.fallEvents.length, 1);
+    assert.equal(roundCoord(jumpDownNorth.fallEvents[0].dropInches), 3.0);
+
+    // Ledge proximity detection recognizes open +3.0" drop-off rim along bunker roof edge
+    const roofEdgeLedge = detectLedgeDropOffProximity({
+      unitPos: { x: 18.0, y: 20.3, z: 3.0, rot: 0 },
+      base: { kind: "round", mm: 32 },
+      effHeight: 1.5,
+      terrain: bunkerTerrain,
+      movementRules: v1_0Ruleset.movement!,
+    });
+    assert.ok(roofEdgeLedge !== null);
+    assert.equal(roundCoord(roofEdgeLedge.dropInches), 3.0);
+
+    // 5. Screen-space badge collision unstacking across `⊕ OBJ`, `Z +3"`, and `⬇ UNDER Z 0"`
+    const badgeAudit = auditStackedBadgeCollisionLayout({
+      terrain: bunkerTerrain,
+      objectives: [{ id: "obj_3", x: 18.0, y: 18.0, controlledBy: "neutral" }],
+      underDeckUnits: [
+        { code: "UN1", x: 18.0, y: 18.0, z: 0, baseRadiusInches: 0.63 },
+      ],
+      pxPerInch: 20,
+    });
+    assert.equal(badgeAudit.placedBoxes.length, 3);
+    assert.equal(
+      badgeAudit.overlappingPairs.length,
+      0,
+      `Expected 0 overlapping badges among ⊕ OBJ, Z +3", and ⬇ UNDER Z 0", got ${JSON.stringify(
+        badgeAudit.overlappingPairs
+      )}`
+    );
   });
 });

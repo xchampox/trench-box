@@ -1084,10 +1084,14 @@ export class RightSidebar {
 
     if (sel.kind === "unit") {
       const profile = this.store.findUnitProfile(sel.id);
-      const u = state.units[sel.id];
-      if (!profile || !u) return;
+      if (!profile) return;
+      const u = state.units[sel.id] ?? null;
+      const isDeployed = Boolean(u);
+      const unitDomKey = `${nextKey}:${isDeployed ? "board" : "bench"}`;
 
-      this.inspectorBadgeEl.textContent = `${profile.side.toUpperCase()} UNIT`;
+      this.inspectorBadgeEl.textContent = isDeployed
+        ? `${profile.side.toUpperCase()} UNIT`
+        : `${profile.side.toUpperCase()} • BENCH`;
       const loadoutKey = JSON.stringify({
         fid: profile.factionId ?? state.rosters[profile.side].faction ?? "",
         sb: Boolean(profile.sandboxLoadoutOverride),
@@ -1096,12 +1100,12 @@ export class RightSidebar {
         kw: profile.keywords,
       });
       if (
-        this.renderedEntityKey !== nextKey ||
+        this.renderedEntityKey !== unitDomKey ||
         this.renderedUnitLoadoutKey !== loadoutKey
       ) {
-        this.renderedEntityKey = nextKey;
+        this.renderedEntityKey = unitDomKey;
         this.renderedUnitLoadoutKey = loadoutKey;
-        this.buildUnitInspectorDOM(profile.id);
+        this.buildUnitInspectorDOM(profile.id, isDeployed);
       }
       this.updateUnitInspectorValues(profile, u);
       return;
@@ -1575,7 +1579,7 @@ export class RightSidebar {
     };
   }
 
-  private buildUnitInspectorDOM(unitId: string): void {
+  private buildUnitInspectorDOM(unitId: string, isDeployed = true): void {
     const ruleset = this.store.getRuleset();
     const profile = this.store.findUnitProfile(unitId);
 
@@ -1648,11 +1652,16 @@ export class RightSidebar {
         <label class="field-label" for="ui-unit-auras">Base-Edge Auras (in, comma-sep)</label>
         <input type="text" id="ui-unit-auras" class="field-input compact-input" placeholder="e.g. 6, 8" />
       </div>
-
-      <div>
-        <label class="field-label" for="ui-unit-notes">Unit Notes</label>
-        <input type="text" id="ui-unit-notes" class="field-input compact-input" maxlength="140" placeholder="Equipment / status note..." />
-      </div>
+      ${
+        isDeployed
+          ? `
+        <div>
+          <label class="field-label" for="ui-unit-notes">Unit Notes</label>
+          <input type="text" id="ui-unit-notes" class="field-input compact-input" maxlength="140" placeholder="Equipment / status note..." />
+        </div>
+      `
+          : ""
+      }
     `;
 
     const profileConfigBlock = datasheet.hasDatasheet
@@ -1663,6 +1672,34 @@ export class RightSidebar {
         </details>
       `
       : `<div class="card-sep"></div>${sandboxFieldsHtml}`;
+
+    const onBoardControlsHtml = isDeployed
+      ? `
+        <div class="field-label">Melee Proximity (≤${ruleset.movement.meleeRangeInches}")</div>
+        <div id="ui-unit-melee-prox" class="melee-prox-box"></div>
+
+        <div class="field-label">Elevation Z (Unrestricted)</div>
+        <div class="z-control-row">
+          <button type="button" id="ui-unit-z-dec" class="step-btn wide-step">−0.5"</button>
+          <input type="number" id="ui-unit-z" class="field-input compact-input text-center" step="0.25" min="-24" max="36" />
+          <button type="button" id="ui-unit-z-inc" class="step-btn wide-step">+0.5"</button>
+        </div>
+        <div class="chip-wrap">${quickZPillsHtml}</div>
+        <button type="button" id="ui-unit-snap-z" class="action-btn secondary-btn compact-btn full-width">
+          ⤓ Snap z to Terrain
+        </button>
+
+        <div class="card-sep"></div>
+
+        <div class="field-label">Markers</div>
+        <div class="markers-grid">${markerRowsHtml}</div>
+
+        <div class="field-label">Status Flags</div>
+        <div class="chip-wrap">${flagChipsHtml}</div>
+
+        <div id="ui-unit-carried-wrap" class="hidden"></div>
+      `
+      : "";
 
     this.inspectorBodyEl.innerHTML = `
       <div id="ui-unit-acting-context" class="rs-acting-context hidden"></div>
@@ -1679,29 +1716,7 @@ export class RightSidebar {
         </div>
       </div>
 
-      <div class="field-label">Melee Proximity (≤${ruleset.movement.meleeRangeInches}")</div>
-      <div id="ui-unit-melee-prox" class="melee-prox-box"></div>
-
-      <div class="field-label">Elevation Z (Unrestricted)</div>
-      <div class="z-control-row">
-        <button type="button" id="ui-unit-z-dec" class="step-btn wide-step">−0.5"</button>
-        <input type="number" id="ui-unit-z" class="field-input compact-input text-center" step="0.25" min="-24" max="36" />
-        <button type="button" id="ui-unit-z-inc" class="step-btn wide-step">+0.5"</button>
-      </div>
-      <div class="chip-wrap">${quickZPillsHtml}</div>
-      <button type="button" id="ui-unit-snap-z" class="action-btn secondary-btn compact-btn full-width">
-        ⤓ Snap z to Terrain
-      </button>
-
-      <div class="card-sep"></div>
-
-      <div class="field-label">Markers</div>
-      <div class="markers-grid">${markerRowsHtml}</div>
-
-      <div class="field-label">Status Flags</div>
-      <div class="chip-wrap">${flagChipsHtml}</div>
-
-      <div id="ui-unit-carried-wrap" class="hidden"></div>
+      ${onBoardControlsHtml}
 
       <div class="card-sep"></div>
       <div id="ui-unit-loadout-editor-mount"></div>
@@ -1730,13 +1745,13 @@ export class RightSidebar {
       "#ui-unit-auras"
     )!;
     const zIn =
-      this.inspectorBodyEl.querySelector<HTMLInputElement>("#ui-unit-z")!;
+      this.inspectorBodyEl.querySelector<HTMLInputElement>("#ui-unit-z");
     const notesIn = this.inspectorBodyEl.querySelector<HTMLInputElement>(
       "#ui-unit-notes"
-    )!;
+    );
 
     for (const el of [codeIn, nameIn, moveIn, silIn, aurasIn, zIn, notesIn]) {
-      bindBlurOnEnter(el);
+      if (el) bindBlurOnEnter(el);
     }
 
     codeIn.addEventListener("change", () => {
@@ -1766,7 +1781,7 @@ export class RightSidebar {
       });
     });
 
-    zIn.addEventListener("change", () => {
+    zIn?.addEventListener("change", () => {
       const val = Number.parseFloat(zIn.value);
       if (Number.isFinite(val)) {
         this.store.updateUnitState(unitId, { z: val });
@@ -1774,15 +1789,15 @@ export class RightSidebar {
     });
 
     this.inspectorBodyEl
-      .querySelector<HTMLButtonElement>("#ui-unit-z-dec")!
-      .addEventListener("click", () => {
+      .querySelector<HTMLButtonElement>("#ui-unit-z-dec")
+      ?.addEventListener("click", () => {
         const cur = this.store.getState().units[unitId]?.z ?? 0;
         this.store.updateUnitState(unitId, { z: cur - 0.5 });
       });
 
     this.inspectorBodyEl
-      .querySelector<HTMLButtonElement>("#ui-unit-z-inc")!
-      .addEventListener("click", () => {
+      .querySelector<HTMLButtonElement>("#ui-unit-z-inc")
+      ?.addEventListener("click", () => {
         const cur = this.store.getState().units[unitId]?.z ?? 0;
         this.store.updateUnitState(unitId, { z: cur + 0.5 });
       });
@@ -1799,8 +1814,8 @@ export class RightSidebar {
       });
 
     this.inspectorBodyEl
-      .querySelector<HTMLButtonElement>("#ui-unit-snap-z")!
-      .addEventListener("click", () => {
+      .querySelector<HTMLButtonElement>("#ui-unit-snap-z")
+      ?.addEventListener("click", () => {
         this.store.snapUnitZToTerrain(unitId);
       });
 
@@ -1827,7 +1842,7 @@ export class RightSidebar {
         });
       });
 
-    notesIn.addEventListener("change", () => {
+    notesIn?.addEventListener("change", () => {
       this.store.updateUnitState(unitId, { notes: notesIn.value });
     });
 
@@ -1955,7 +1970,7 @@ export class RightSidebar {
 
   private updateUnitInspectorValues(
     profile: UnitProfile,
-    u: { x: number; y: number; z: number; rot: number; markers: Record<string, number>; flags: string[]; notes?: string }
+    u: { x: number; y: number; z: number; rot: number; markers: Record<string, number>; flags: string[]; notes?: string } | null
   ): void {
     const state = this.store.getState();
     const ruleset = this.store.getRuleset();
@@ -2028,13 +2043,21 @@ export class RightSidebar {
       const typeLabel = (profile.unitTypeLabel ?? profile.unitType ?? "").trim();
       const typePrefix =
         typeLabel && typeLabel !== "Trooper" ? `${typeLabel} • ` : "";
-      const fullSub = `${typePrefix}${formatBaseLabel(
-        profile.base
-      )} • Pos (${u.x.toFixed(2)}", ${u.y.toFixed(2)}") • Facing ${Math.round(
-        u.rot
-      )}°`;
-      submetaEl.textContent = fullSub;
-      submetaEl.title = fullSub;
+      if (u) {
+        const fullSub = `${typePrefix}${formatBaseLabel(
+          profile.base
+        )} • Pos (${u.x.toFixed(2)}", ${u.y.toFixed(2)}") • Facing ${Math.round(
+          u.rot
+        )}°`;
+        submetaEl.textContent = fullSub;
+        submetaEl.title = fullSub;
+      } else {
+        const baseDesc = `${typePrefix}${formatBaseLabel(profile.base)}`;
+        submetaEl.innerHTML = `<span class="rs-bench-pill">UNDEPLOYED • BENCH</span> <span>${escapeHtml(
+          baseDesc
+        )}</span>`;
+        submetaEl.title = `UNDEPLOYED • BENCH • ${baseDesc}`;
+      }
     }
 
     const nameInEl =
@@ -2047,7 +2070,7 @@ export class RightSidebar {
     const meleeBoxEl = this.inspectorBodyEl.querySelector<HTMLDivElement>(
       "#ui-unit-melee-prox"
     );
-    if (meleeBoxEl) {
+    if (meleeBoxEl && u) {
       const meleeRange = ruleset.movement.meleeRangeInches;
       if (isUnitNonBlocking(u, ruleset.statusFlags)) {
         meleeBoxEl.innerHTML = `<span class="rs-micro-hint">Out of Action (Non-blocking)</span>`;
@@ -2148,6 +2171,18 @@ export class RightSidebar {
       this.inspectorBodyEl.querySelector<HTMLInputElement>("#ui-unit-auras"),
       formatAuraRadiiInput(profile.auras)
     );
+
+    if (!u) {
+      const effEl = this.inspectorBodyEl.querySelector<HTMLDivElement>(
+        "#ui-unit-eff-height"
+      );
+      if (effEl) {
+        effEl.textContent = `Eff: ${profile.silhouetteHeight}"`;
+        effEl.classList.remove("halved");
+      }
+      return;
+    }
+
     setInputValueIfUnfocused(
       this.inspectorBodyEl.querySelector<HTMLInputElement>("#ui-unit-z"),
       `${u.z}`
