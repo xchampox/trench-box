@@ -33,6 +33,7 @@ import {
   isFloorElevationPillCandidate,
   selectRepresentativeFloorPillIds,
   computeFloorPillWorldAnchor,
+  computeDeploymentZonePillWorldAnchor,
   findConnectedUpperDeckFloorZ,
   computeMaxPolygonEdgeLength,
   type ScreenBadgeBox,
@@ -43,6 +44,7 @@ import {
   computeFloorBadgeInwardDirections,
   computePieceScreenAxes,
   isLadderTerrainPiece,
+  isWalkableRampPiece,
   classifyMultiFloorAperturePiece,
 } from "./drawTerrain";
 
@@ -119,6 +121,83 @@ export function resolveFrameObjectiveMedallions(
   return resolvedObjectiveMedallions;
 }
 
+export function drawDeploymentZonePills(
+  rc: CanvasRenderContext,
+  ctx: CanvasRenderingContext2D,
+  state: MatchState,
+  selectedDzId: string | null,
+  hoveredDzId: string | null,
+  frameBadgeBoxes: ScreenBadgeBox[]
+): Map<string, Point2D> {
+  const resolvedCenters = new Map<string, Point2D>();
+  if (state.deploymentZones.length === 0) return resolvedCenters;
+
+  ctx.save();
+  ctx.font = "700 11px 'Segoe UI', system-ui, sans-serif";
+  for (const dz of state.deploymentZones) {
+    if (dz.points.length < 3) continue;
+    const isSouth = dz.side === "south";
+    const isSelected = selectedDzId === dz.id;
+    const isHovered = hoveredDzId === dz.id;
+
+    const worldAnchor = computeDeploymentZonePillWorldAnchor(
+      dz,
+      state.board,
+      state.terrain
+    );
+    const sc = rc.worldToScreen(worldAnchor.x, worldAnchor.y);
+    const pw = ctx.measureText(dz.label).width + 20;
+    const ph = 22;
+
+    const placed =
+      placeNonOverlappingXRayBadge({
+        cx: sc.x,
+        cy: sc.y,
+        width: pw,
+        height: ph,
+        text: dz.label,
+        placedBoxes: frameBadgeBoxes,
+        tangentDir: { x: 1, y: 0 },
+        normalDir: { x: 0, y: isSouth ? -1 : 1 },
+        edgeLenPx: Math.max(180, state.board.width * rc.pxPerInch * 0.45),
+        isValidCandidate: (cand) => {
+          const wPt = rc.screenToWorld(cand.x, cand.y);
+          if (
+            !pointInPolygon(wPt, dz.points) &&
+            distanceToPolygonEdges(wPt, dz.points) > 0.55
+          ) {
+            return false;
+          }
+          for (const piece of state.terrain) {
+            if (piece.points.length < 3) continue;
+            if (pointInPolygon(wPt, piece.points)) return false;
+          }
+          return true;
+        },
+      }) ?? sc;
+
+    resolvedCenters.set(dz.id, placed);
+
+    drawPillLabel(
+      ctx,
+      placed.x,
+      placed.y,
+      dz.label,
+      isSouth ? "rgba(15, 42, 50, 0.93)" : "rgba(54, 16, 22, 0.93)",
+      isSelected
+        ? "#f0c75e"
+        : isHovered
+        ? "#e5d5a7"
+        : isSouth
+        ? "rgba(84, 188, 209, 0.82)"
+        : "rgba(219, 86, 98, 0.82)",
+      "#f1ede2"
+    );
+  }
+  ctx.restore();
+  return resolvedCenters;
+}
+
 export function drawNormalTerrainMicroBadges(rc: CanvasRenderContext, 
   ctx: CanvasRenderingContext2D,
   terrain: readonly TerrainPiece[],
@@ -183,19 +262,31 @@ export function drawNormalTerrainMicroBadges(rc: CanvasRenderContext,
             selectedCompoundId && piece.compoundId === selectedCompoundId
           )));
 
+    const isWalkableRamp = isWalkableRampPiece(piece);
     const isLadder =
-      piece.partRole === "ladder" ||
-      piece.tags.includes("ladder") ||
-      piece.tags.includes("stairs") ||
-      piece.tags.includes("ramp") ||
-      piece.tags.includes("climb_device");
+      !isWalkableRamp &&
+      (piece.partRole === "ladder" ||
+        piece.tags.includes("ladder") ||
+        piece.tags.includes("stairs") ||
+        piece.tags.includes("ramp") ||
+        piece.tags.includes("climb_device"));
     const aperture = classifyMultiFloorAperturePiece(piece, terrain);
 
     let tag: string | null = null;
     let fg = "#fde68a";
     let border = "rgba(212, 168, 67, 0.8)";
 
-    if (isLadder) {
+    if (isWalkableRamp) {
+      const upperZ = findConnectedUpperDeckFloorZ(piece, terrain);
+      tag =
+        rc.pxPerInch >= 16
+          ? upperZ !== null
+            ? `⇈ RAMP →${formatSignedInches(upperZ)}`
+            : "⇈ RAMP"
+          : "⇈";
+      fg = "#fde68a";
+      border = "#d99b38";
+    } else if (isLadder) {
       const upperZ = findConnectedUpperDeckFloorZ(piece, terrain);
       if (piece.floorZ > 0.1 && upperZ !== null) {
         tag =

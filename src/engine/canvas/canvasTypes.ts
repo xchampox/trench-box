@@ -11,8 +11,11 @@ import type {
 } from "../state";
 import type {
   ActiveDragAllowanceMode,
+  BoardConfig,
+  CanvasLabelMode,
   ClimbEvent,
   DangerousTerrainEvent,
+  DeploymentZone,
   EntitySelection,
   FallEvent,
   GapJumpEvent,
@@ -220,6 +223,7 @@ export interface CanvasRenderContext {
     vertexIndex: number;
   } | null;
   readonly lastCursorWorld: Point2D | null;
+  readonly domTerrainTooltipActive?: boolean;
   worldToScreen(wx: number, wy: number): Point2D;
   screenToWorld(sx: number, sy: number): Point2D;
 }
@@ -821,6 +825,146 @@ export function isDzReshapeAllowed(state: MatchState): boolean {
   return (
     state.matchConfig == null && state.scenarioState == null
   ) || state.scenarioState?.phase === "terrain_review";
+}
+
+/**
+ * Gates ONLY the floating DOM hover tooltip card (`Click to select & drag corner vertices to reshape`)
+ * while preserving `isDzReshapeAllowed(state)` for click-selection and vertex dragging.
+ * Shows the tooltip only when the cursor is within `0.85"` of a DZ corner vertex handle
+ * or when explicit terrain edit mode (`Single-Part Edit Mode`) is active.
+ */
+export function shouldShowDzReshapeTooltip(input: {
+  state: MatchState;
+  dzPoints: readonly Point2D[];
+  cursorWorld: Point2D | null;
+  editTerrainActive: boolean;
+  hasHoveredDzVertex?: boolean;
+}): boolean {
+  if (!isDzReshapeAllowed(input.state)) return false;
+  if (input.editTerrainActive || input.hasHoveredDzVertex) return true;
+  if (!input.cursorWorld) return false;
+  for (const pt of input.dzPoints) {
+    if (distance2D(input.cursorWorld, pt) <= 0.85) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function formatSingleTerrainNameSegment(
+  rawSegment: string,
+  labelMode: CanvasLabelMode
+): string {
+  const trimmed = rawSegment.trim();
+  const match = /^(.*[A-Za-z)"\]])\s+#?(\d+)(\s+Copy)?$/i.exec(trimmed);
+  if (!match) return rawSegment;
+  const [, base, num, copySuffix] = match;
+  const suffix = copySuffix ?? "";
+  if (labelMode === "full") {
+    return `${base} #${num}${suffix}`;
+  }
+  return `${base}${suffix}`;
+}
+
+/**
+ * Display-only terrain name formatter: strips auto-appended numeric instance suffixes
+ * in `clean` and `tactical` modes (`"Desecrated Shrine 27"` -> `"Desecrated Shrine"`),
+ * showing `#27` (`"Desecrated Shrine #27"`) only in `full` mode. Never mutates state.
+ */
+export function formatTerrainDisplayName(
+  rawName: string,
+  labelMode: CanvasLabelMode
+): string {
+  if (!rawName) return rawName;
+  const sep = " • ";
+  const sepIdx = rawName.indexOf(sep);
+  if (sepIdx > 0) {
+    const prefix = rawName.slice(0, sepIdx);
+    const rest = rawName.slice(sepIdx + sep.length);
+    return `${formatSingleTerrainNameSegment(prefix, labelMode)}${sep}${rest}`;
+  }
+  return formatSingleTerrainNameSegment(rawName, labelMode);
+}
+
+/**
+ * Anchors North/South Deployment Zone pills near the outer board edges (`y ≈ boardHeight - 0.8"`
+ * and `y ≈ 0.8"`) and nudges laterally if a DZ terrain piece sits under `boardWidth / 2`.
+ */
+export function computeDeploymentZonePillWorldAnchor(
+  dz: DeploymentZone,
+  board: BoardConfig,
+  terrain: readonly TerrainPiece[]
+): Point2D {
+  if (dz.points.length === 0) {
+    return { x: board.width * 0.5, y: dz.side === "north" ? board.height - 0.8 : 0.8 };
+  }
+  let minX = Number.POSITIVE_INFINITY;
+  let maxX = Number.NEGATIVE_INFINITY;
+  let minY = Number.POSITIVE_INFINITY;
+  let maxY = Number.NEGATIVE_INFINITY;
+  for (const pt of dz.points) {
+    if (pt.x < minX) minX = pt.x;
+    if (pt.x > maxX) maxX = pt.x;
+    if (pt.y < minY) minY = pt.y;
+    if (pt.y > maxY) maxY = pt.y;
+  }
+
+  const targetOuterY = dz.side === "north" ? board.height - 0.8 : 0.8;
+  const spanY = maxY - minY;
+  const anchorY =
+    spanY >= 1.1
+      ? Math.max(minY + 0.55, Math.min(maxY - 0.55, targetOuterY))
+      : (minY + maxY) * 0.5;
+
+  const spanX = maxX - minX;
+  const midX = (minX + maxX) * 0.5;
+  const minCandX = spanX >= 7 ? minX + 3.2 : minX + spanX * 0.2;
+  const maxCandX = spanX >= 7 ? maxX - 3.2 : maxX - spanX * 0.2;
+
+  const measureTerrainClearance = (cx: number): number => {
+    let minClear = Number.POSITIVE_INFINITY;
+    const sampleXs = [cx - 2.4, cx - 1.2, cx, cx + 1.2, cx + 2.4];
+    const sampleYs = [anchorY - 0.4, anchorY, anchorY + 0.4];
+    for (const piece of terrain) {
+      if (piece.points.length < 3) continue;
+      for (const sx of sampleXs) {
+        for (const sy of sampleYs) {
+          const probe = { x: sx, y: sy };
+          if (pointInPolygon(probe, piece.points)) {
+            return 0;
+          }
+          const d = distanceToPolygonEdges(probe, piece.points);
+          if (d < minClear) minClear = d;
+        }
+      }
+    }
+    return minClear;
+  };
+
+  const xOffsets = [0, -4.5, 4.5, -9, 9, -13.5, 13.5, -18, 18];
+  let bestX = Math.max(minCandX, Math.min(maxCandX, midX));
+  let bestClearance = -1;
+
+  for (const dx of xOffsets) {
+    const candX = Math.max(minCandX, Math.min(maxCandX, midX + dx));
+    if (
+      dz.points.length >= 3 &&
+      !pointInPolygon({ x: candX, y: anchorY }, dz.points) &&
+      distanceToPolygonEdges({ x: candX, y: anchorY }, dz.points) > 0.35
+    ) {
+      continue;
+    }
+    const clearance = measureTerrainClearance(candX);
+    if (clearance >= 0.45) {
+      return { x: roundCoord(candX), y: roundCoord(anchorY) };
+    }
+    if (clearance > bestClearance) {
+      bestClearance = clearance;
+      bestX = candX;
+    }
+  }
+
+  return { x: roundCoord(bestX), y: roundCoord(anchorY) };
 }
 
 export function isPieceEffectivelyLocked(

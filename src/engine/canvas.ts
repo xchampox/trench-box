@@ -11,7 +11,6 @@ import {
   measureBaseEdgeGap3D,
   pointInBase,
   pointInPolygon,
-  polygonCentroid,
   roundCoord,
 } from "./geometry";
 import type {
@@ -36,12 +35,15 @@ import {
   VERTEX_HIT_RADIUS_PX,
   type CanvasRenderContext,
   formatSignedInches,
+  formatTerrainDisplayName,
+  computeDeploymentZonePillWorldAnchor,
   selectRepresentativeFloorPillIds,
   type ScreenBadgeBox,
   sortStackedUnitHitsForPicking,
   escapeHtml,
   isTerrainEditModeActive,
   isDzReshapeAllowed,
+  shouldShowDzReshapeTooltip,
   isPieceEffectivelyLocked,
 } from "./canvas/canvasTypes";
 import {
@@ -63,6 +65,7 @@ import {
 } from "./canvas/drawUnits";
 import {
   resolveFrameObjectiveMedallions,
+  drawDeploymentZonePills,
   drawNormalTerrainMicroBadges,
   drawScenarioMarker,
   drawLoSOverlay,
@@ -109,6 +112,7 @@ export class BattlefieldCanvas {
   private isShiftPressed = false;
   private isSyncingUnitDrag = false;
   private xrayCycledElevatedUnitId: string | null = null;
+  private lastResolvedDzPillScreens = new Map<string, Point2D>();
   private lastWaypointTimestamp = 0;
   private rafPending = false;
   private resizeObserver: ResizeObserver;
@@ -1430,9 +1434,20 @@ export class BattlefieldCanvas {
         if (distanceToPolygonEdges(world, dz.points) <= edgeThresholdWorld) {
           return { kind: "dz", id: dz.id };
         }
-        const c = polygonCentroid(dz.points);
-        const sc = this.worldToScreen(c.x, c.y);
-        if (Math.abs(sx - sc.x) <= 72 && Math.abs(sy - sc.y) <= 15) {
+        const resolvedSc =
+          this.lastResolvedDzPillScreens.get(dz.id) ??
+          (() => {
+            const anchor = computeDeploymentZonePillWorldAnchor(
+              dz,
+              state.board,
+              state.terrain
+            );
+            return this.worldToScreen(anchor.x, anchor.y);
+          })();
+        if (
+          Math.abs(sx - resolvedSc.x) <= 78 &&
+          Math.abs(sy - resolvedSc.y) <= 14
+        ) {
           return { kind: "dz", id: dz.id };
         }
       }
@@ -1615,6 +1630,11 @@ export class BattlefieldCanvas {
         this.hideTooltip();
         return;
       }
+      const labelMode = this.store.getLabelMode();
+      const displayLabel = formatTerrainDisplayName(piece.label, labelMode);
+      const displayCompoundLabel = piece.compoundLabel
+        ? formatTerrainDisplayName(piece.compoundLabel, labelMode)
+        : piece.compoundId ?? "";
       const effectivelyLocked = isPieceEffectivelyLocked(piece, state);
       const lockBadge = effectivelyLocked
         ? `<span class="tt-pill tt-locked">LOCKED</span>`
@@ -1623,7 +1643,7 @@ export class BattlefieldCanvas {
         piece.tags.length > 0 ? piece.tags.join(", ") : "none";
       const compoundRow = piece.compoundId
         ? `<div class="tt-row">Compound: <strong>${escapeHtml(
-            piece.compoundLabel ?? piece.compoundId
+            displayCompoundLabel
           )}</strong> (${
             getCompoundGroupPieces(piece.id, state.terrain).length
           } parts • ${
@@ -1634,7 +1654,7 @@ export class BattlefieldCanvas {
         : "";
       html = `
         <div class="tt-head">
-          <strong>${escapeHtml(piece.label)}</strong>
+          <strong>${escapeHtml(displayLabel)}</strong>
           ${lockBadge}
         </div>
         ${compoundRow}
@@ -1682,12 +1702,17 @@ export class BattlefieldCanvas {
         ${carrierRow}
       `;
     } else if (this.hovered.kind === "dz") {
-      if (!isDzReshapeAllowed(state)) {
-        this.hideTooltip();
-        return;
-      }
       const dz = state.deploymentZones.find((d) => d.id === this.hovered?.id);
-      if (!dz) {
+      if (
+        !dz ||
+        !shouldShowDzReshapeTooltip({
+          state,
+          dzPoints: dz.points,
+          cursorWorld: this.lastCursorWorld,
+          editTerrainActive: this.store.getTerrainSinglePartEditMode(),
+          hasHoveredDzVertex: this.hoveredVertex?.entityKind === "dz",
+        })
+      ) {
         this.hideTooltip();
         return;
       }
@@ -1733,6 +1758,13 @@ export class BattlefieldCanvas {
   }
 
   private getRenderContext(): CanvasRenderContext {
+    const domTerrainTooltipActive = Boolean(
+      !this.dragState &&
+        this.hovered?.kind === "terrain" &&
+        this.lastCursorScreen &&
+        !this.store.getCombatTargeting() &&
+        !this.tooltipEl.classList.contains("hidden")
+    );
     return {
       store: this.store,
       callbacks: this.callbacks,
@@ -1743,6 +1775,7 @@ export class BattlefieldCanvas {
       hovered: this.hovered,
       hoveredVertex: this.hoveredVertex,
       lastCursorWorld: this.lastCursorWorld,
+      domTerrainTooltipActive,
       worldToScreen: (wx: number, wy: number) => this.worldToScreen(wx, wy),
       screenToWorld: (sx: number, sy: number) => this.screenToWorld(sx, sy),
     };
@@ -1834,14 +1867,15 @@ export class BattlefieldCanvas {
       scenarioOverlay,
       frameBadgeBoxes
     );
-    for (const piece of state.terrain) {
+    const renderPiece = (piece: (typeof state.terrain)[number]): void => {
       const isSelected =
         (selection?.kind === "terrain" && selection.id === piece.id) ||
         Boolean(selectedCompoundId && piece.compoundId === selectedCompoundId);
       const isHovered =
         (this.hovered?.kind === "terrain" && this.hovered.id === piece.id) ||
         Boolean(hoveredCompoundId && piece.compoundId === hoveredCompoundId);
-      drawTerrainPiece(rc, 
+      drawTerrainPiece(
+        rc,
         ctx,
         piece,
         isSelected,
@@ -1853,6 +1887,26 @@ export class BattlefieldCanvas {
         editTerrainMode,
         state
       );
+    };
+
+    // Layer 4a: Ground, trench, plateau, ramp, landmark, and ruin pieces (preserving compound part order)
+    for (const piece of state.terrain) {
+      const isElevatedBridge =
+        piece.tags.includes("bridge") && piece.floorZ >= 2.0 - 1e-4;
+      if (isElevatedBridge || piece.tags.includes("smoke")) continue;
+      renderPiece(piece);
+    }
+    // Layer 4b: Elevated +2.0"+ skyway bridges above z=0 trenches, mud, and ruin walls
+    for (const piece of state.terrain) {
+      const isElevatedBridge =
+        piece.tags.includes("bridge") && piece.floorZ >= 2.0 - 1e-4;
+      if (!isElevatedBridge || piece.tags.includes("smoke")) continue;
+      renderPiece(piece);
+    }
+    // Layer 4c: Translucent billowing smoke banks softly overlaying ground terrain
+    for (const piece of state.terrain) {
+      if (!piece.tags.includes("smoke")) continue;
+      renderPiece(piece);
     }
 
     if (!xray && !singlePartMode) {
@@ -1896,6 +1950,16 @@ export class BattlefieldCanvas {
     if (scenarioOverlay) {
       drawScenarioOverlayUnderlay(rc, ctx, scenarioOverlay);
     }
+
+    // 4.95. Deployment Zone Pills (rendered ABOVE terrain fills/outlines & nudged clear of DZ terrain)
+    this.lastResolvedDzPillScreens = drawDeploymentZonePills(
+      rc,
+      ctx,
+      state,
+      selection?.kind === "dz" ? selection.id : null,
+      this.hovered?.kind === "dz" ? this.hovered.id : null,
+      frameBadgeBoxes
+    );
 
     // 5. Dynamic Base-Edge Aura Rings (beneath tokens for clean readability)
     drawDynamicAuras(rc, ctx);
