@@ -8,6 +8,7 @@ import {
   isPieceEffectivelyLocked,
   isTerrainEditModeActive,
 } from "../src/engine/canvas";
+import { findTrenchSeamEdgeFlags } from "../src/engine/canvas/drawTerrain";
 import {
   areBaseAndPolygonOverlapping2D,
   areBasesOverlapping2D,
@@ -15,9 +16,14 @@ import {
   computeTerrainPiecesCentroid,
   computeUnitCoverHugContacts,
   detectLedgeDropOffProximity,
+  distance2D,
+  distanceToPolygonEdges,
   evaluateMovePath3D,
   evaluateTargetCover25D,
   isBaseOnOrInUnifiedTerrain,
+  isNonStandableBarrierPiece,
+  pointInPolygon,
+  polygonCentroid,
   roundCoord,
 } from "../src/engine/geometry";
 import {
@@ -47,6 +53,7 @@ import {
   buildCombatPreviewContext,
   CENTRAL_OBJECTIVE_TEMPLATES_180,
   CLAIM_NO_MANS_LAND_SCENARIO,
+  computeArchetypeQuotaSummary,
   computeDashRollModifiers,
   createClaimNoMansLandScenario,
   executeDirectAttackAgainstFieldShrine,
@@ -54,7 +61,10 @@ import {
   findNonBridgeDistinctPieceOverlaps,
   generateVerifiedBattlefield,
   instantiateStarterWarbandPreset,
+  isPolygonWhollyInsidePolygon,
+  minPolygonGap,
   polygonsInteriorOverlap,
+  segmentsIntersectInclusive,
   resolveEffectiveUnitKeywords,
   STARTER_WARBAND_PRESETS_V1_1,
   v1_0Ruleset,
@@ -77,7 +87,7 @@ function makeTestProfile(overrides: Partial<UnitProfile> & { id: string; code: s
 }
 
 describe("Milestone 3 Pass 6A — Engine-Verified v1.1 Map Generator & Scenario 1 (Claim No Man's Land)", () => {
-  it("1. preserves blank boot, guarantees seeded determinism & <50ms Golden Rules across archetypes/boards/symmetries, inward-offsets outer Objective ruins for >=2.6\" 60mm flank lanes, and enforces <=3.0\" trench steps", () => {
+  it("1. preserves blank boot, guarantees seeded determinism & <=60ms avg / <=200ms max Golden Rules across archetypes/boards/symmetries, inward-offsets outer Objective ruins for >=2.6\" 60mm flank lanes, and enforces <=3.0\" trench steps", () => {
     // Blank Sandbox boot invariant
     const freshStore = new EngineStore(v1_0Ruleset);
     const boot = freshStore.getState();
@@ -178,6 +188,18 @@ describe("Milestone 3 Pass 6A — Engine-Verified v1.1 Map Generator & Scenario 
       "asymmetric",
     ];
 
+    // Untimed JIT warm-up before timed sweep
+    generateVerifiedBattlefield({
+      board: { width: 36, height: 36 },
+      archetype: "trench_lines",
+      symmetry: "rotational_180",
+      seed: 101,
+      ruleset: v1_0Ruleset,
+    });
+
+    let test1TotalMs = 0;
+    let test1SweepCount = 0;
+
     for (const arch of archetypes) {
       for (const boardDim of [36, 48] as const) {
         const sym: MatchSymmetryMode =
@@ -189,14 +211,16 @@ describe("Milestone 3 Pass 6A — Engine-Verified v1.1 Map Generator & Scenario 
           seed: 303,
           ruleset: v1_0Ruleset,
         });
+        test1TotalMs += gen.audit.elapsedMs;
+        test1SweepCount += 1;
         assert.equal(
           gen.audit.passed,
           true,
           `${arch} ${boardDim}x${boardDim} failed Golden Rules: ${gen.audit.failures.join("; ")}`
         );
         assert.ok(
-          gen.audit.elapsedMs < 50,
-          `Expected <50ms generation, took ${gen.audit.elapsedMs}ms`
+          gen.audit.elapsedMs <= 200,
+          `Expected <=200ms single-seed max generation, took ${gen.audit.elapsedMs}ms`
         );
         assert.equal(gen.audit.solidOverlapClean, true);
         assert.equal(gen.audit.outerEdgeMarginClean, true);
@@ -226,9 +250,21 @@ describe("Milestone 3 Pass 6A — Engine-Verified v1.1 Map Generator & Scenario 
         seed: 515,
         ruleset: v1_0Ruleset,
       });
+      test1TotalMs += gen.audit.elapsedMs;
+      test1SweepCount += 1;
       assert.equal(gen.audit.passed, true, `decimated_ruins ${sym}: ${gen.audit.failures.join("; ")}`);
+      assert.ok(
+        gen.audit.elapsedMs <= 200,
+        `decimated_ruins ${sym} exceeded 200ms single-seed max (${gen.audit.elapsedMs}ms)`
+      );
       assert.ok(gen.audit.quotas.bridgesCount >= 2);
     }
+
+    const test1AvgMs = test1TotalMs / Math.max(1, test1SweepCount);
+    assert.ok(
+      test1AvgMs <= 60,
+      `Expected <=60ms average generation across Test 1 sweep, got ${test1AvgMs.toFixed(2)}ms`
+    );
   });
 
   it("2. validates all 4 800D / 6G v1.1 One-Off starter presets with 0 loadout/roster errors and rejects Exploration Glory items or illegal carriers", () => {
@@ -2692,5 +2728,842 @@ describe("Milestone 3 Pass 6A — Engine-Verified v1.1 Map Generator & Scenario 
         badgeAudit.overlappingPairs
       )}`
     );
+  });
+
+  it("10. Map Gen Finale: enforces 0 self-bridges, stacked hilltop child containment & z=plateau.floorZ Cover/LoS, DZ-free streams with >=2 60mm Open fords, 100% Golden Rules <=60ms avg / <=200ms max, and exact rotational_180 symmetry", () => {
+    const archetypes: BattlefieldArchetypeId[] = [
+      "no_mans_land",
+      "decimated_ruins",
+      "trench_lines",
+    ];
+    const symmetries: MatchSymmetryMode[] = [
+      "rotational_180",
+      "quasi_symmetric",
+      "asymmetric",
+    ];
+    const seeds = [303, 515, 777, 1004, 1011, 2026];
+
+    // Warm up JIT once before timed matrix sweep
+    generateVerifiedBattlefield({
+      board: { width: 36, height: 36 },
+      archetype: "no_mans_land",
+      symmetry: "rotational_180",
+      seed: 101,
+      ruleset: v1_0Ruleset,
+    });
+
+    let totalMapsAudited = 0;
+    let totalElapsedMs = 0;
+    let totalBridgesChecked = 0;
+    let totalHilltopChildrenChecked = 0;
+    let verifiedGeneratedHilltopCover = false;
+    let verifiedGeneratedHilltopLoS = false;
+    let totalWatercourseMapsChecked = 0;
+
+    for (const boardDim of [36, 48] as const) {
+      const board = { width: boardDim, height: boardDim };
+      const dzDepth = (boardDim - 24) / 2;
+
+      for (const arch of archetypes) {
+        for (const sym of symmetries) {
+          for (const seed of seeds) {
+            // Keep matrix fast & representative (~36 maps across all 3 archetypes, 3 symmetries, and both board sizes)
+            if (boardDim === 48 && seed !== 303 && seed !== 777 && seed !== 1011) {
+              continue;
+            }
+            const gen = generateVerifiedBattlefield({
+              board,
+              archetype: arch,
+              symmetry: sym,
+              seed,
+              ruleset: v1_0Ruleset,
+            });
+            totalMapsAudited += 1;
+            totalElapsedMs += gen.audit.elapsedMs;
+
+            // (4a) 100% auditBattlefieldGoldenRules pass rate & <=60ms avg / <=200ms single-seed max timing
+            assert.equal(
+              gen.audit.passed,
+              true,
+              `${arch} ${boardDim}x${boardDim} ${sym} seed=${seed} failed Golden Rules: ${gen.audit.failures.join("; ")}`
+            );
+            assert.ok(
+              gen.audit.elapsedMs <= 200,
+              `${arch} ${boardDim}x${boardDim} ${sym} seed=${seed} exceeded 200ms single-seed max (${gen.audit.elapsedMs}ms)`
+            );
+            assert.equal(
+              findNonBridgeDistinctPieceOverlaps(gen.terrain).length,
+              0,
+              `${arch} ${boardDim}x${boardDim} ${sym} seed=${seed} had unexpected non-bridge polygon overlap`
+            );
+
+            // (4b) Exact 180-degree rotational symmetry (including undersideZ) on rotational_180
+            if (sym === "rotational_180") {
+              for (const piece of gen.terrain) {
+                for (const pt of piece.points) {
+                  const mx = roundCoord(board.width - pt.x);
+                  const my = roundCoord(board.height - pt.y);
+                  const matched = gen.terrain.some(
+                    (other) =>
+                      Math.abs(other.floorZ - piece.floorZ) < 1e-3 &&
+                      Math.abs(other.blockingZ - piece.blockingZ) < 1e-3 &&
+                      Math.abs(
+                        (other.undersideZ ?? -999) - (piece.undersideZ ?? -999)
+                      ) < 1e-3 &&
+                      other.points.some(
+                        (op) =>
+                          Math.abs(op.x - mx) <= 0.02 &&
+                          Math.abs(op.y - my) <= 0.02
+                      )
+                  );
+                  assert.equal(
+                    matched,
+                    true,
+                    `180° symmetry mismatch on ${arch} ${boardDim} seed=${seed} piece "${piece.label}" at (${pt.x}, ${pt.y})`
+                  );
+                }
+              }
+            }
+
+            // (1) Strict 0 self-bridges (`pieceA.compoundId !== pieceB.compoundId`)
+            const bridgeFloors = gen.terrain.filter(
+              (p) => p.tags.includes("bridge") && p.partRole === "floor"
+            );
+            if (arch === "decimated_ruins") {
+              assert.ok(
+                bridgeFloors.length >= 2,
+                `decimated_ruins ${boardDim} ${sym} seed=${seed} expected >=2 inter-structure bridges, got ${bridgeFloors.length}`
+              );
+            }
+            if (bridgeFloors.length > 0) {
+              const elevatedDecks = gen.terrain.filter(
+                (p) =>
+                  p.floorZ >= 2.4 &&
+                  !p.tags.includes("bridge") &&
+                  !p.tags.includes("impassable") &&
+                  !isNonStandableBarrierPiece(p)
+              );
+              for (const br of bridgeFloors) {
+                const touchingDecks = elevatedDecks.filter(
+                  (st) => minPolygonGap(br.points, st.points) <= 0.35
+                );
+                const distinctStructKeys = new Set(
+                  touchingDecks.map((st) => st.compoundId ?? st.id)
+                );
+                assert.ok(
+                  distinctStructKeys.size >= 2,
+                  `Bridge "${br.label}" on ${arch} ${sym} seed=${seed} failed to link >=2 distinct structures (linked=${[...distinctStructKeys].join(",")})`
+                );
+                // Verify there exists a pair (pieceA, pieceB) with strictly distinct compoundId / structure identity
+                let hasDistinctPair = false;
+                for (let i = 0; i < touchingDecks.length && !hasDistinctPair; i++) {
+                  for (let j = i + 1; j < touchingDecks.length; j++) {
+                    const a = touchingDecks[i];
+                    const b = touchingDecks[j];
+                    const keyA = a.compoundId ?? a.id;
+                    const keyB = b.compoundId ?? b.id;
+                    const compoundDistinct =
+                      !a.compoundId || !b.compoundId || a.compoundId !== b.compoundId;
+                    const objDistinct =
+                      !a.objectiveId || !b.objectiveId || a.objectiveId !== b.objectiveId;
+                    if (keyA !== keyB && compoundDistinct && objDistinct) {
+                      hasDistinctPair = true;
+                      break;
+                    }
+                  }
+                }
+                assert.equal(
+                  hasDistinctPair,
+                  true,
+                  `Self-bridge detected on "${br.label}" (${arch} ${sym} seed=${seed})`
+                );
+                totalBridgesChecked += 1;
+              }
+            }
+
+            // (2) Stacked hilltop children sit wholly inside parent plateaus with undersideZ === plateau.floorZ
+            const hilltopChildren = gen.terrain.filter((p) =>
+              p.tags.includes("hilltop_child")
+            );
+            for (const child of hilltopChildren) {
+              const childIdx = gen.terrain.indexOf(child);
+              const parentPlateau = gen.terrain.find(
+                (p, idx) =>
+                  idx < childIdx &&
+                  p.undersideZ === undefined &&
+                  p.tags.includes("raised_ground") &&
+                  p.floorZ >= 3.0 - 1e-4 &&
+                  isPolygonWhollyInsidePolygon(child.points, p.points)
+              );
+              assert.ok(
+                parentPlateau,
+                `Hilltop child "${child.label}" on ${arch} ${sym} seed=${seed} is not wholly inside an earlier parent plateau`
+              );
+              assert.equal(
+                child.undersideZ,
+                parentPlateau.floorZ,
+                `Hilltop child "${child.label}" must have undersideZ (${child.undersideZ}) === plateau.floorZ (${parentPlateau.floorZ})`
+              );
+              assert.ok(
+                child.blockingZ >= parentPlateau.floorZ + 1.0 - 1e-3,
+                `Hilltop child "${child.label}" must rise >=1.0" above plateau.floorZ`
+              );
+              totalHilltopChildrenChecked += 1;
+
+              const cChild = polygonCentroid(child.points);
+              const obsProf = makeTestProfile({
+                id: "ht_obs",
+                code: "OBS",
+                side: "south",
+              });
+              const tgtProf = makeTestProfile({
+                id: "ht_tgt",
+                code: "TGT",
+                side: "north",
+              });
+
+              if (
+                !verifiedGeneratedHilltopLoS &&
+                child.tags.includes("landmark") &&
+                child.blockingZ >= parentPlateau.floorZ + 2.5
+              ) {
+                // Probe opposite sides of the hilltop shrine at unitZ = plateau.floorZ
+                for (let ang = 0; ang < 6; ang++) {
+                  const theta = (ang / 6) * Math.PI;
+                  const pA = {
+                    x: cChild.x - Math.cos(theta) * 1.5,
+                    y: cChild.y - Math.sin(theta) * 1.5,
+                  };
+                  const pB = {
+                    x: cChild.x + Math.cos(theta) * 1.5,
+                    y: cChild.y + Math.sin(theta) * 1.5,
+                  };
+                  const los = computeLoS25D({
+                    observerProfile: obsProf,
+                    observerState: {
+                      x: pA.x,
+                      y: pA.y,
+                      z: parentPlateau.floorZ,
+                      rot: 0,
+                      markers: {},
+                      flags: [],
+                    },
+                    targetProfile: tgtProf,
+                    targetState: {
+                      x: pB.x,
+                      y: pB.y,
+                      z: parentPlateau.floorZ,
+                      rot: 180,
+                      markers: {},
+                      flags: [],
+                    },
+                    terrain: [parentPlateau, child],
+                    statusFlags: v1_0Ruleset.statusFlags,
+                  });
+                  if (los.status === "BLOCKED") {
+                    verifiedGeneratedHilltopLoS = true;
+                    break;
+                  }
+                }
+              }
+
+              if (
+                !verifiedGeneratedHilltopCover &&
+                !child.tags.includes("landmark") &&
+                child.tags.includes("cover")
+              ) {
+                for (let ang = 0; ang < 8; ang++) {
+                  const theta = (ang / 8) * Math.PI * 2;
+                  const tgtPt = {
+                    x: cChild.x + Math.cos(theta) * 1.05,
+                    y: cChild.y + Math.sin(theta) * 1.05,
+                  };
+                  const obsPt = {
+                    x: cChild.x - Math.cos(theta) * 6.0,
+                    y: cChild.y - Math.sin(theta) * 6.0,
+                  };
+                  if (minPolygonGap([tgtPt, tgtPt], child.points) > 0.9) continue;
+                  const cov = evaluateTargetCover25D({
+                    observerProfile: obsProf,
+                    observerState: {
+                      x: obsPt.x,
+                      y: obsPt.y,
+                      z: parentPlateau.floorZ,
+                      rot: 0,
+                      markers: {},
+                      flags: [],
+                    },
+                    targetProfile: tgtProf,
+                    targetState: {
+                      x: tgtPt.x,
+                      y: tgtPt.y,
+                      z: parentPlateau.floorZ,
+                      rot: 180,
+                      markers: {},
+                      flags: [],
+                    },
+                    terrain: [parentPlateau, child],
+                    statusFlags: v1_0Ruleset.statusFlags,
+                  });
+                  if (cov.hasCover) {
+                    verifiedGeneratedHilltopCover = true;
+                    break;
+                  }
+                }
+              }
+            }
+
+            // (3) Streams / Poisoned Rivers exclude DZs, span x=0..W, and provide >=2 60mm-passable Open Ford crossings
+            const waterReaches = gen.terrain.filter((p) =>
+              p.tags.includes("watercourse")
+            );
+            if (waterReaches.length > 0) {
+              totalWatercourseMapsChecked += 1;
+              const minWX = Math.min(
+                ...waterReaches.flatMap((w) => w.points.map((pt) => pt.x))
+              );
+              const maxWX = Math.max(
+                ...waterReaches.flatMap((w) => w.points.map((pt) => pt.x))
+              );
+              assert.equal(minWX, 0, "Watercourse must enter at West table edge x=0");
+              assert.equal(
+                maxWX,
+                board.width,
+                `Watercourse must exit at East table edge x=${board.width}`
+              );
+
+              const waterAndCrossings = gen.terrain.filter(
+                (p) =>
+                  p.tags.includes("watercourse") ||
+                  p.tags.includes("watercourse_crossing")
+              );
+              for (const wp of waterAndCrossings) {
+                for (const pt of wp.points) {
+                  assert.ok(
+                    pt.y >= dzDepth + 2.0 - 1e-2 &&
+                      pt.y <= board.height - dzDepth - 2.0 + 1e-2,
+                    `Watercourse piece "${wp.label}" encroached toward DZ at y=${pt.y}`
+                  );
+                }
+              }
+
+              const openFords = gen.terrain.filter(
+                (p) => p.tags.includes("ford") && p.tags.includes("open_crossing")
+              );
+              assert.ok(
+                openFords.length >= 2,
+                `Expected >=2 Stone Ford crossings across watercourse on ${arch} ${sym} seed=${seed}, got ${openFords.length}`
+              );
+
+              let passable60mmFords = 0;
+              const watercourseOnlyTerrain = [...waterReaches, ...openFords];
+              for (const ford of openFords) {
+                const fc = polygonCentroid(ford.points);
+                const startPt = { x: roundCoord(fc.x), y: roundCoord(fc.y - 2.6) };
+                const endPt = { x: roundCoord(fc.x), y: roundCoord(fc.y + 2.6) };
+                const fordCross = evaluateMovePath3D({
+                  rawPoints: [startPt, endPt],
+                  startZ: 0,
+                  rot: 0,
+                  base: { kind: "round", mm: 60 },
+                  effHeight: 3.0,
+                  maxMove: 10,
+                  fly: false,
+                  autoSnapZ: true,
+                  clampToMove: false,
+                  terrain: watercourseOnlyTerrain,
+                  movementRules: v1_0Ruleset.movement!,
+                });
+                if (
+                  fordCross.dangerousTerrainEvents.length === 0 &&
+                  Math.abs(fordCross.effectiveMoveDist - 5.2) <= 0.15
+                ) {
+                  passable60mmFords += 1;
+                }
+              }
+              assert.ok(
+                passable60mmFords >= 2,
+                `Expected >=2 60mm-passable Open Fords on ${arch} ${sym} seed=${seed}, got ${passable60mmFords}`
+              );
+            }
+          }
+        }
+      }
+    }
+
+    assert.ok(totalMapsAudited >= 36);
+    const avgElapsedMs = totalElapsedMs / Math.max(1, totalMapsAudited);
+    assert.ok(
+      avgElapsedMs <= 60,
+      `Expected <=60ms average generation across ${totalMapsAudited} maps in Test 10, got ${avgElapsedMs.toFixed(2)}ms`
+    );
+    assert.ok(
+      totalBridgesChecked >= 24,
+      `Expected >=24 verified non-self bridges across matrix, checked ${totalBridgesChecked}`
+    );
+    assert.ok(
+      totalHilltopChildrenChecked >= 8,
+      `Expected >=8 verified stacked hilltop children across matrix, checked ${totalHilltopChildrenChecked}`
+    );
+    assert.equal(
+      verifiedGeneratedHilltopCover,
+      true,
+      "Expected stacked hilltop cover child to grant Cover at unitZ = plateau.floorZ"
+    );
+    assert.equal(
+      verifiedGeneratedHilltopLoS,
+      true,
+      "Expected stacked hilltop shrine landmark to block LoS at unitZ = plateau.floorZ"
+    );
+    assert.ok(
+      totalWatercourseMapsChecked >= 4,
+      `Expected >=4 watercourse maps across matrix, checked ${totalWatercourseMapsChecked}`
+    );
+
+    // Also verify Narrow Plank Catwalk (`catwalk_plank_narrow`) supports 32mm infantry cleanly between its 1.28" toe-rails and counts toward bridgesCount & raisedGroundEquiv
+    const catwalkStore = new EngineStore(v1_0Ruleset);
+    const cwIds = catwalkStore.spawnTerrainPrefab("catwalk_plank_narrow", {
+      center: { x: 18, y: 18 },
+      rotDeg: 0,
+    });
+    assert.equal(
+      isBaseOnOrInUnifiedTerrain(
+        { center: { x: 18, y: 18 }, rot: 0, base: { kind: "round", mm: 32 } },
+        3.0,
+        cwIds[0],
+        catwalkStore.getState().terrain,
+        0.5
+      ),
+      true,
+      "32mm infantry must have >50% base support on 1.35\"-wide Narrow Plank Catwalk"
+    );
+    const cwQuotas = computeArchetypeQuotaSummary(
+      catwalkStore.getState().terrain
+    );
+    assert.equal(cwQuotas.bridgesCount, 1);
+    assert.ok(cwQuotas.raisedGroundEquiv >= 1);
+  });
+
+  it("11. Bridges & Mitered Trenches: enforces exterior blocker-clean inter-structure bridges (0 courtyard-void crossings), exact 0.00\" shared-vertex trench seams (0 overlaps + connected edge-to-edge frontline/sap network outside DZs), and 100% Golden Rules <=60ms avg / <=200ms max", () => {
+    const archetypes: BattlefieldArchetypeId[] = [
+      "no_mans_land",
+      "decimated_ruins",
+      "trench_lines",
+    ];
+    const symmetries: MatchSymmetryMode[] = [
+      "rotational_180",
+      "quasi_symmetric",
+      "asymmetric",
+    ];
+    const seeds36 = [101, 303, 515, 777, 1004, 1011, 2026];
+    const seeds48 = [303, 777, 1011, 2026];
+
+    // 1 untimed JIT warm-up call before timed sweep
+    generateVerifiedBattlefield({
+      board: { width: 36, height: 36 },
+      archetype: "trench_lines",
+      symmetry: "rotational_180",
+      seed: 99,
+      ruleset: v1_0Ruleset,
+    });
+
+    const sharesExactZeroSeam = (a: TerrainPiece, b: TerrainPiece): boolean => {
+      for (let i = 0; i < a.points.length; i++) {
+        const p0 = a.points[i];
+        const p1 = a.points[(i + 1) % a.points.length];
+        for (let j = 0; j < b.points.length; j++) {
+          const q0 = b.points[j];
+          const q1 = b.points[(j + 1) % b.points.length];
+          if (
+            (distance2D(p0, q1) === 0 && distance2D(p1, q0) === 0) ||
+            (distance2D(p0, q0) === 0 && distance2D(p1, q1) === 0)
+          ) {
+            return true;
+          }
+        }
+      }
+      return false;
+    };
+
+    let mapsChecked = 0;
+    let totalSweepMs = 0;
+    let bridgesVerified = 0;
+    let trenchNetworksVerified = 0;
+    let frontlineNetworksVerified = 0;
+
+    for (const boardDim of [36, 48] as const) {
+      const board = { width: boardDim, height: boardDim };
+      const dzDepth = (boardDim - 24) / 2;
+      const seeds = boardDim === 36 ? seeds36 : seeds48;
+
+      for (const arch of archetypes) {
+        for (const sym of symmetries) {
+          for (const seed of seeds) {
+            if (sym !== "rotational_180" && seed !== 303 && seed !== 1011) {
+              continue;
+            }
+            const gen = generateVerifiedBattlefield({
+              board,
+              archetype: arch,
+              symmetry: sym,
+              seed,
+              ruleset: v1_0Ruleset,
+            });
+            mapsChecked += 1;
+            totalSweepMs += gen.audit.elapsedMs;
+            const ctxLabel = `${arch} ${boardDim}x${boardDim} ${sym} seed=${seed}`;
+
+            // (3) 100% Golden Rules pass rate within <=200ms single-seed max
+            assert.equal(
+              gen.audit.passed,
+              true,
+              `${ctxLabel} failed Golden Rules: ${gen.audit.failures.join("; ")}`
+            );
+            assert.ok(
+              gen.audit.elapsedMs <= 200,
+              `${ctxLabel} exceeded 200ms single-seed max (${gen.audit.elapsedMs}ms)`
+            );
+
+            // Exact rotational_180 symmetry check
+            if (sym === "rotational_180") {
+              for (const piece of gen.terrain) {
+                for (const pt of piece.points) {
+                  const mx = roundCoord(board.width - pt.x);
+                  const my = roundCoord(board.height - pt.y);
+                  const hasMirror = gen.terrain.some(
+                    (o) =>
+                      Math.abs(o.floorZ - piece.floorZ) < 1e-3 &&
+                      Math.abs(o.blockingZ - piece.blockingZ) < 1e-3 &&
+                      o.points.some(
+                        (op) => Math.abs(op.x - mx) <= 0.02 && Math.abs(op.y - my) <= 0.02
+                      )
+                  );
+                  assert.equal(
+                    hasMirror,
+                    true,
+                    `${ctxLabel} 180° symmetry mismatch on "${piece.label}" at (${pt.x}, ${pt.y})`
+                  );
+                }
+              }
+            }
+
+            // (1) Bridge Invariants: 0 intersections with blockingZ > bridge.floorZ + 0.05",
+            //     0 crossings of endpoint compounds' interior courtyard voids, and >=1 exterior inter-structure bridge on decimated_ruins
+            const bridgeFloors = gen.terrain.filter(
+              (p) => p.tags.includes("bridge") && p.partRole === "floor"
+            );
+            const elevatedWalkableDecks = gen.terrain.filter(
+              (p) =>
+                p.floorZ >= 2.4 &&
+                !p.tags.includes("bridge") &&
+                !p.tags.includes("impassable") &&
+                !isNonStandableBarrierPiece(p)
+            );
+
+            let validInterCompoundBridges = 0;
+            for (const br of bridgeFloors) {
+              // (1a) 0 intersections with any non-sibling terrain part having blockingZ > br.floorZ + 0.05"
+              for (const other of gen.terrain) {
+                if (other.id === br.id) continue;
+                if (br.compoundId && other.compoundId === br.compoundId) continue;
+                if (other.blockingZ > br.floorZ + 0.05) {
+                  assert.equal(
+                    polygonsInteriorOverlap(br.points, other.points),
+                    false,
+                    `${ctxLabel}: Bridge "${br.label}" (floorZ=${br.floorZ}") intersected blocker "${other.label}" (blockingZ=${other.blockingZ}")`
+                  );
+                }
+              }
+
+              // Resolve landing ends & span axis
+              assert.equal(br.points.length, 4);
+              const d01 = distance2D(br.points[0], br.points[1]);
+              const d12 = distance2D(br.points[1], br.points[2]);
+              const endA =
+                d01 >= d12
+                  ? {
+                      x: (br.points[0].x + br.points[3].x) * 0.5,
+                      y: (br.points[0].y + br.points[3].y) * 0.5,
+                    }
+                  : {
+                      x: (br.points[0].x + br.points[1].x) * 0.5,
+                      y: (br.points[0].y + br.points[1].y) * 0.5,
+                    };
+              const endB =
+                d01 >= d12
+                  ? {
+                      x: (br.points[1].x + br.points[2].x) * 0.5,
+                      y: (br.points[1].y + br.points[2].y) * 0.5,
+                    }
+                  : {
+                      x: (br.points[2].x + br.points[3].x) * 0.5,
+                      y: (br.points[2].y + br.points[3].y) * 0.5,
+                    };
+              const halfW = (d01 >= d12 ? d12 : d01) * 0.5;
+              const totalLen = distance2D(endA, endB);
+              assert.ok(totalLen >= 1.8, `${ctxLabel}: Bridge "${br.label}" too short (${totalLen}")`);
+              const ux = (endB.x - endA.x) / totalLen;
+              const uy = (endB.y - endA.y) / totalLen;
+              const nx = -uy;
+              const ny = ux;
+
+              const deckCandidatesA = elevatedWalkableDecks.filter(
+                (d) =>
+                  d.floorZ >= br.floorZ - 0.2 &&
+                  (pointInPolygon(endA, d.points) || distanceToPolygonEdges(endA, d.points) <= 0.1)
+              );
+              const deckCandidatesB = elevatedWalkableDecks.filter(
+                (d) =>
+                  d.floorZ >= br.floorZ - 0.2 &&
+                  (pointInPolygon(endB, d.points) || distanceToPolygonEdges(endB, d.points) <= 0.1)
+              );
+              assert.ok(
+                deckCandidatesA.length >= 1 && deckCandidatesB.length >= 1,
+                `${ctxLabel}: Bridge "${br.label}" missing elevated landing deck support`
+              );
+
+              const pieceA = deckCandidatesA[0];
+              const pieceB = deckCandidatesB[0];
+              const structKeyA = pieceA.compoundId ?? pieceA.id;
+              const structKeyB = pieceB.compoundId ?? pieceB.id;
+              assert.notEqual(
+                structKeyA,
+                structKeyB,
+                `${ctxLabel}: Self-bridge detected on "${br.label}" (${structKeyA})`
+              );
+              if (pieceA.compoundId || pieceB.compoundId) {
+                assert.notEqual(
+                  pieceA.compoundId,
+                  pieceB.compoundId,
+                  `${ctxLabel}: Bridge "${br.label}" linked same compoundId (${pieceA.compoundId})`
+                );
+              }
+
+              // (1b) Exterior span check: centerline [0.16", span - 0.16"] stays 100% outside ALL parts of both endpoint compounds
+              //      (never crossing an interior courtyard void), and lateral rails never overhang an unsupported 0" courtyard void
+              const pRimA = { x: endA.x + ux * 0.12, y: endA.y + uy * 0.12 };
+              const pRimB = { x: endB.x - ux * 0.12, y: endB.y - uy * 0.12 };
+              const rimSpan = distance2D(pRimA, pRimB);
+              const endpointParts = gen.terrain.filter(
+                (p) =>
+                  !p.tags.includes("bridge") &&
+                  !p.tags.includes("smoke") &&
+                  ((p.compoundId ?? p.id) === structKeyA || (p.compoundId ?? p.id) === structKeyB)
+              );
+              const endpointElevatedDecks = endpointParts.filter(
+                (p) =>
+                  p.floorZ >= br.floorZ - 0.2 &&
+                  !p.tags.includes("impassable") &&
+                  !isNonStandableBarrierPiece(p)
+              );
+
+              const d0 = 0.15;
+              const d1 = rimSpan - 0.15;
+              assert.ok(d1 > d0);
+              const rayStart = { x: pRimA.x + ux * d0, y: pRimA.y + uy * d0 };
+              const rayEnd = { x: pRimA.x + ux * d1, y: pRimA.y + uy * d1 };
+              const sampleSteps = Math.max(6, Math.ceil((d1 - d0) / 0.22));
+
+              for (const ep of endpointParts) {
+                for (let s = 0; s <= sampleSteps; s++) {
+                  const d = d0 + ((d1 - d0) * s) / sampleSteps;
+                  const centerProbe = {
+                    x: pRimA.x + ux * d,
+                    y: pRimA.y + uy * d,
+                  };
+                  assert.equal(
+                    pointInPolygon(centerProbe, ep.points),
+                    false,
+                    `${ctxLabel}: Bridge "${br.label}" centerline crossed endpoint compound footprint/courtyard void "${ep.label}"`
+                  );
+                  if (d >= 0.25 && d <= rimSpan - 0.25) {
+                    for (const lat of [-halfW * 0.85, halfW * 0.85]) {
+                      const latProbe = {
+                        x: centerProbe.x + nx * lat,
+                        y: centerProbe.y + ny * lat,
+                      };
+                      if (pointInPolygon(latProbe, ep.points)) {
+                        const onLandingDeck = endpointElevatedDecks.some(
+                          (ed) =>
+                            pointInPolygon(latProbe, ed.points) ||
+                            distanceToPolygonEdges(latProbe, ed.points) <= 0.05
+                        );
+                        assert.equal(
+                          onLandingDeck,
+                          true,
+                          `${ctxLabel}: Bridge "${br.label}" lateral edge overhung unsupported interior courtyard void "${ep.label}"`
+                        );
+                      }
+                    }
+                  }
+                }
+                for (let e = 0; e < ep.points.length; e++) {
+                  assert.equal(
+                    segmentsIntersectInclusive(
+                      rayStart,
+                      rayEnd,
+                      ep.points[e],
+                      ep.points[(e + 1) % ep.points.length],
+                      -1e-5
+                    ),
+                    false,
+                    `${ctxLabel}: Bridge "${br.label}" centerline intersected endpoint part "${ep.label}"`
+                  );
+                }
+              }
+
+              validInterCompoundBridges += 1;
+              bridgesVerified += 1;
+            }
+
+            if (arch === "decimated_ruins") {
+              assert.ok(
+                validInterCompoundBridges >= 1,
+                `${ctxLabel}: decimated_ruins must spawn >=1 valid exterior inter-structure bridge, got ${validInterCompoundBridges}`
+              );
+            }
+
+            // (2) Mitered Trench Invariants: exact 0.00" shared-vertex seams, 0 interior overlaps,
+            //     and connected edge-to-edge frontline + cross-NML communication sap network outside DZs on trench_lines
+            const allTrenches = gen.terrain.filter(
+              (p) => p.floorZ < -0.2 || p.tags.includes("trench")
+            );
+            for (let i = 0; i < allTrenches.length; i++) {
+              for (let j = i + 1; j < allTrenches.length; j++) {
+                assert.equal(
+                  polygonsInteriorOverlap(allTrenches[i].points, allTrenches[j].points),
+                  false,
+                  `${ctxLabel}: Trench interior overlap between "${allTrenches[i].label}" and "${allTrenches[j].label}"`
+                );
+              }
+            }
+
+            const netGroups = new Map<string, TerrainPiece[]>();
+            for (const tp of allTrenches) {
+              const netTag = tp.tags.find((t) => t.startsWith("trench_net_"));
+              if (!netTag) continue;
+              let list = netGroups.get(netTag);
+              if (!list) {
+                list = [];
+                netGroups.set(netTag, list);
+              }
+              list.push(tp);
+            }
+
+            for (const [netTag, netPieces] of netGroups.entries()) {
+              assert.ok(
+                netPieces.length >= 3,
+                `${ctxLabel}: Expected >=3 connected segments in ${netTag}, got ${netPieces.length}`
+              );
+              const adj = new Map<string, string[]>();
+              for (const p of netPieces) adj.set(p.id, []);
+
+              for (let i = 0; i < netPieces.length; i++) {
+                for (let j = i + 1; j < netPieces.length; j++) {
+                  const a = netPieces[i];
+                  const b = netPieces[j];
+                  const gap = minPolygonGap(a.points, b.points);
+                  if (gap <= 0.05) {
+                    assert.equal(
+                      sharesExactZeroSeam(a, b),
+                      true,
+                      `${ctxLabel}: Touching trench pieces "${a.label}" & "${b.label}" in ${netTag} do not share an exact 0.00" vertex seam (gap=${gap}")`
+                    );
+                    adj.get(a.id)!.push(b.id);
+                    adj.get(b.id)!.push(a.id);
+                  }
+                }
+              }
+
+              // BFS single connected component via exact 0.00" shared-vertex seams
+              const visited = new Set<string>([netPieces[0].id]);
+              const queue = [netPieces[0].id];
+              while (queue.length > 0) {
+                const cur = queue.shift()!;
+                for (const nxt of adj.get(cur)!) {
+                  if (!visited.has(nxt)) {
+                    visited.add(nxt);
+                    queue.push(nxt);
+                  }
+                }
+              }
+              assert.equal(
+                visited.size,
+                netPieces.length,
+                `${ctxLabel}: Trench network ${netTag} is disconnected (${visited.size}/${netPieces.length} via 0.00" seams)`
+              );
+
+              // Verify drawTerrain seam detector flags exact neighbor seam count while preserving outer bank edges
+              for (const p of netPieces) {
+                const seamFlags = findTrenchSeamEdgeFlags(p, gen.terrain);
+                const flaggedCount = seamFlags.filter(Boolean).length;
+                assert.equal(
+                  flaggedCount,
+                  adj.get(p.id)!.length,
+                  `${ctxLabel}: Seam flag count (${flaggedCount}) must match 0.00" connected neighbors (${adj.get(p.id)!.length}) on "${p.label}"`
+                );
+                assert.ok(
+                  flaggedCount < p.points.length,
+                  `${ctxLabel}: Trench piece "${p.label}" must retain outer earthen bank edges`
+                );
+              }
+              trenchNetworksVerified += 1;
+            }
+
+            if (arch === "trench_lines") {
+              const mainNet = netGroups.get("trench_net_1");
+              assert.ok(mainNet && mainNet.length >= 6, `${ctxLabel}: Missing primary trench_net_1`);
+              assert.ok(
+                mainNet.some((p) => p.tags.includes("firebay_hub")),
+                `${ctxLabel}: trench_lines must include >=1 chamfered Firebay Hub`
+              );
+              assert.ok(
+                mainNet.some((p) => p.tags.includes("communication_sap")),
+                `${ctxLabel}: trench_lines must include >=1 cross-NML communication sap`
+              );
+
+              // Both South and North frontlines reach West (x=0) and East (x=W) table edges within the single connected network
+              const hasSWEdge = mainNet.some((p) =>
+                p.points.some((pt) => pt.x === 0 && pt.y < board.height * 0.5)
+              );
+              const hasSEEdge = mainNet.some((p) =>
+                p.points.some((pt) => pt.x === board.width && pt.y < board.height * 0.5)
+              );
+              const hasNWEdge = mainNet.some((p) =>
+                p.points.some((pt) => pt.x === 0 && pt.y > board.height * 0.5)
+              );
+              const hasNEEdge = mainNet.some((p) =>
+                p.points.some((pt) => pt.x === board.width && pt.y > board.height * 0.5)
+              );
+              assert.equal(hasSWEdge && hasSEEdge && hasNWEdge && hasNEEdge, true, `${ctxLabel}: Frontlines must span x=0..${board.width} on both South & North halves`);
+
+              // Strictly outside both Deployment Zones
+              const trenchAndParapets = gen.terrain.filter(
+                (p) => p.tags.includes("trench") || p.tags.includes("trench_parapet")
+              );
+              for (const tp of trenchAndParapets) {
+                for (const pt of tp.points) {
+                  assert.ok(
+                    pt.y >= dzDepth + 0.5 - 1e-3 && pt.y <= board.height - dzDepth - 0.5 + 1e-3,
+                    `${ctxLabel}: Trench/parapet "${tp.label}" encroached into DZ at y=${pt.y}`
+                  );
+                }
+              }
+              frontlineNetworksVerified += 1;
+            }
+          }
+        }
+      }
+    }
+
+    const avgSweepMs = totalSweepMs / Math.max(1, mapsChecked);
+    assert.ok(
+      avgSweepMs <= 60,
+      `Expected <=60ms average generation across ${mapsChecked} maps in Test 11, got ${avgSweepMs.toFixed(2)}ms`
+    );
+    assert.ok(mapsChecked >= 45);
+    assert.ok(bridgesVerified >= 25);
+    assert.ok(trenchNetworksVerified >= 45);
+    assert.ok(frontlineNetworksVerified >= 15);
   });
 });

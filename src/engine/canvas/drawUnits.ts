@@ -1,0 +1,1489 @@
+import {
+  computeMeleeEngagements,
+  computeUnitCoverHugContacts,
+  distance2D,
+  evaluateTargetCover25D,
+  getBaseRadiiInches,
+  isUnitNonBlocking,
+  isUnitUnderOverhangingDeck,
+} from "../geometry";
+import type {
+  EntitySelection,
+  MatchState,
+  Point2D,
+  Side,
+  UnitProfile,
+  UnitState,
+} from "../types";
+import {
+  type ActiveUnitDragVisuals,
+  type CanvasRenderContext,
+  roundRectPath,
+  formatSignedInches,
+  computeUnderDeckUnitVisualStyle,
+  type ScreenBadgeBox,
+  placeNonOverlappingXRayBadge,
+  computeXRayElevatedUnitVisualStyle,
+} from "./canvasTypes";
+
+export function renderSortedUnitTokens(
+  rc: CanvasRenderContext,
+  ctx: CanvasRenderingContext2D,
+  state: MatchState,
+  selection: EntitySelection,
+  xray: boolean
+): { profile: UnitProfile; uState: UnitState; idx: number }[] {
+  const allUnits = [
+    ...state.rosters.south.profiles,
+    ...state.rosters.north.profiles,
+  ];
+  const combatTargetingNow = rc.store.getCombatTargeting();
+  const isUnitOutOfFocus = (unitId: string, uState: UnitState): boolean => {
+    const isDragged = Boolean(
+      rc.dragState?.kind === "unit" && rc.dragState.unitId === unitId
+    );
+    const isHoveredNow = Boolean(
+      rc.hovered?.kind === "unit" && rc.hovered.id === unitId
+    );
+    const isCombatTargetNow = Boolean(
+      combatTargetingNow &&
+        (isHoveredNow || combatTargetingNow.lockedTargetUnitId === unitId)
+    );
+    if (xray) {
+      return computeXRayElevatedUnitVisualStyle({
+        xrayActive: true,
+        unitZ: uState.z,
+        isActivelyDragged: isDragged,
+        isHoveredCombatTarget: isCombatTargetNow,
+        isHoveredUnit: isHoveredNow,
+      }).blurred;
+    }
+    return computeUnderDeckUnitVisualStyle({
+      xrayActive: false,
+      isUnderOverhangingDeck: Boolean(
+        !uState.flags.includes("ooa") &&
+          isUnitUnderOverhangingDeck(
+            { x: uState.x, y: uState.y },
+            uState.z,
+            state.terrain
+          )
+      ),
+      isActivelyDragged: isDragged,
+      isHoveredOrTargeted: isHoveredNow || isCombatTargetNow,
+    }).blurred;
+  };
+
+  const sortedUnits = allUnits
+    .map((profile, idx) => ({
+      profile,
+      uState: state.units[profile.id],
+      idx,
+    }))
+    .filter(
+      (entry): entry is { profile: UnitProfile; uState: UnitState; idx: number } =>
+        Boolean(entry.uState)
+    )
+    .sort((a, b) => {
+      const aBlur = isUnitOutOfFocus(a.profile.id, a.uState);
+      const bBlur = isUnitOutOfFocus(b.profile.id, b.uState);
+      if (aBlur !== bBlur) return aBlur ? -1 : 1;
+      if (Math.abs(a.uState.z - b.uState.z) > 0.05) {
+        return a.uState.z - b.uState.z;
+      }
+      return a.idx - b.idx;
+    });
+
+  for (const { profile, uState } of sortedUnits) {
+    const isSelected =
+      selection?.kind === "unit" && selection.id === profile.id;
+    const isHovered =
+      rc.hovered?.kind === "unit" && rc.hovered.id === profile.id;
+    drawUnitToken(rc, ctx, profile, uState, isSelected, isHovered);
+  }
+  return sortedUnits;
+}
+
+export function drawDynamicAuras(rc: CanvasRenderContext, ctx: CanvasRenderingContext2D): void {
+  const mode = rc.store.getAuraMode();
+  if (mode === "off") return;
+
+  const state = rc.store.getState();
+  const ruleset = rc.store.getRuleset();
+  const selection = rc.store.getSelection();
+  const allUnits = [
+    ...state.rosters.south.profiles,
+    ...state.rosters.north.profiles,
+  ];
+
+  for (const profile of allUnits) {
+    if (profile.auras.length === 0) continue;
+    const isSelectedUnit =
+      selection?.kind === "unit" && selection.id === profile.id;
+    const isHoveredUnit =
+      rc.hovered?.kind === "unit" && rc.hovered.id === profile.id;
+
+    if (mode === "selected" && !isSelectedUnit && !isHoveredUnit) {
+      continue;
+    }
+
+    const uState = state.units[profile.id];
+    if (!uState) continue;
+    if (isUnitNonBlocking(uState, ruleset.statusFlags)) continue;
+
+    const { rx, ry, isRound } = getBaseRadiiInches(profile.base);
+    const centerScreen = rc.worldToScreen(uState.x, uState.y);
+    const isSouth = profile.side === "south";
+
+    for (const aura of profile.auras) {
+      if (
+        aura.radiusInches <= 0 ||
+        !rc.store.isAuraRadiusEnabled(aura.radiusInches)
+      ) {
+        continue;
+      }
+
+      const auraRxPx = (rx + aura.radiusInches) * rc.pxPerInch;
+      const auraRyPx = (ry + aura.radiusInches) * rc.pxPerInch;
+
+      ctx.save();
+      ctx.translate(centerScreen.x, centerScreen.y);
+      if (!isRound) {
+        ctx.rotate((uState.rot * Math.PI) / 180);
+      }
+
+      ctx.beginPath();
+      if (isRound) {
+        ctx.arc(0, 0, auraRxPx, 0, Math.PI * 2);
+      } else {
+        ctx.ellipse(0, 0, auraRxPx, auraRyPx, 0, 0, Math.PI * 2);
+      }
+
+      ctx.fillStyle = isSouth
+        ? "rgba(72, 181, 201, 0.055)"
+        : "rgba(219, 86, 98, 0.055)";
+      ctx.fill();
+
+      ctx.setLineDash([6, 5]);
+      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = isSouth
+        ? "rgba(104, 206, 224, 0.65)"
+        : "rgba(235, 112, 122, 0.65)";
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+
+      // Small upright aura radius badge at North/top edge of ring
+      const tagY = centerScreen.y - auraRyPx;
+      ctx.save();
+      ctx.font = "600 10px 'Segoe UI', system-ui, sans-serif";
+      const tagText = `${profile.code} +${aura.radiusInches}"`;
+      const tw = ctx.measureText(tagText).width + 10;
+      ctx.fillStyle = "rgba(13, 16, 20, 0.82)";
+      ctx.strokeStyle = isSouth
+        ? "rgba(104, 206, 224, 0.65)"
+        : "rgba(235, 112, 122, 0.65)";
+      ctx.lineWidth = 1;
+      roundRectPath(ctx, centerScreen.x - tw / 2, tagY - 8, tw, 16, 8);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = isSouth ? "#8be1f0" : "#f59ca4";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(tagText, centerScreen.x, tagY);
+      ctx.restore();
+    }
+  }
+}
+
+export function drawMeleeRingsUnderlay(rc: CanvasRenderContext, 
+  ctx: CanvasRenderingContext2D,
+  activeDrag: ActiveUnitDragVisuals | null
+): void {
+  const showAllMelee = rc.store.getShowMeleeRange();
+  if (!showAllMelee && !activeDrag) return;
+
+  const ruleset = rc.store.getRuleset();
+  const meleeRange = ruleset.movement.meleeRangeInches;
+  if (meleeRange <= 0) return;
+
+  const footprints = rc.store.getActiveUnitFootprints();
+  if (footprints.length === 0) return;
+
+  const engagements = computeMeleeEngagements(footprints, meleeRange);
+  const engagedOpposingIds = new Set<string>();
+  for (const pair of engagements) {
+    if (pair.opposing) {
+      engagedOpposingIds.add(pair.unitAId);
+      engagedOpposingIds.add(pair.unitBId);
+    }
+  }
+
+  const dragId = activeDrag?.profile.id ?? null;
+  const dragSide = activeDrag?.profile.side ?? null;
+
+  for (const fp of footprints) {
+    if (!showAllMelee && activeDrag) {
+      if (fp.id !== dragId) {
+        // While dragging, auto-highlight nearby opposing 1" melee rings
+        if (fp.side === dragSide) continue;
+        const distLanding = distance2D(fp.center, {
+          x: activeDrag.currentState.x,
+          y: activeDrag.currentState.y,
+        });
+        const distDesired = distance2D(fp.center, activeDrag.desiredPos);
+        if (Math.min(distLanding, distDesired) > meleeRange + 4.0) {
+          continue;
+        }
+      }
+    }
+
+    const { rx, ry, isRound } = getBaseRadiiInches(fp.base);
+    const ringRxPx = (rx + meleeRange) * rc.pxPerInch;
+    const ringRyPx = (ry + meleeRange) * rc.pxPerInch;
+    const sp = rc.worldToScreen(fp.center.x, fp.center.y);
+    const isEngaged = engagedOpposingIds.has(fp.id);
+
+    ctx.save();
+    ctx.translate(sp.x, sp.y);
+    if (!isRound) {
+      ctx.rotate((fp.rot * Math.PI) / 180);
+    }
+
+    ctx.beginPath();
+    if (isRound) {
+      ctx.arc(0, 0, ringRxPx, 0, Math.PI * 2);
+    } else {
+      ctx.ellipse(0, 0, ringRxPx, ringRyPx, 0, 0, Math.PI * 2);
+    }
+
+    ctx.fillStyle = isEngaged
+      ? "rgba(239, 68, 68, 0.085)"
+      : "rgba(245, 158, 11, 0.035)";
+    ctx.fill();
+
+    ctx.setLineDash([4, 4]);
+    ctx.lineWidth = isEngaged ? 1.7 : 1.25;
+    ctx.strokeStyle = isEngaged
+      ? "rgba(248, 113, 113, 0.78)"
+      : "rgba(245, 180, 75, 0.45)";
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.restore();
+  }
+}
+
+export function drawMeleeEngagementTethers(rc: CanvasRenderContext, 
+  ctx: CanvasRenderingContext2D,
+  activeDrag: ActiveUnitDragVisuals | null
+): void {
+  const showAllMelee = rc.store.getShowMeleeRange();
+  if (!showAllMelee && !activeDrag) return;
+
+  const meleeRange = rc.store.getRuleset().movement.meleeRangeInches;
+  if (meleeRange <= 0) return;
+
+  const footprints = rc.store.getActiveUnitFootprints();
+  if (footprints.length < 2) return;
+
+  const engagements = computeMeleeEngagements(footprints, meleeRange);
+  const dragId = activeDrag?.profile.id ?? null;
+
+  for (const pair of engagements) {
+    if (!pair.opposing) continue;
+    if (
+      !showAllMelee &&
+      pair.unitAId !== dragId &&
+      pair.unitBId !== dragId
+    ) {
+      continue;
+    }
+
+    const pAScreen = rc.worldToScreen(pair.pointA.x, pair.pointA.y);
+    const pBScreen = rc.worldToScreen(pair.pointB.x, pair.pointB.y);
+    const isFlush = pair.gap3D <= 0.02;
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(pAScreen.x, pAScreen.y);
+    ctx.lineTo(pBScreen.x, pBScreen.y);
+    ctx.strokeStyle = "rgba(10, 12, 16, 0.85)";
+    ctx.lineWidth = 4.2;
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(pAScreen.x, pAScreen.y);
+    ctx.lineTo(pBScreen.x, pBScreen.y);
+    ctx.strokeStyle = isFlush ? "#fde047" : "#f87171";
+    ctx.lineWidth = 2.2;
+    ctx.stroke();
+
+    for (const pt of [pAScreen, pBScreen]) {
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, 3.0, 0, Math.PI * 2);
+      ctx.fillStyle = isFlush ? "#fde047" : "#f87171";
+      ctx.fill();
+    }
+    ctx.restore();
+
+    const midX = (pAScreen.x + pBScreen.x) * 0.5;
+    const midY = (pAScreen.y + pBScreen.y) * 0.5;
+    const badgeText = isFlush
+      ? `⚔ 0.00"`
+      : `⚔ ${pair.gap3D.toFixed(2)}"`;
+
+    ctx.save();
+    ctx.font = "800 9.5px 'Segoe UI', system-ui, sans-serif";
+    const bw = ctx.measureText(badgeText).width + 10;
+    const bh = 16;
+    ctx.fillStyle = isFlush
+      ? "rgba(66, 20, 24, 0.96)"
+      : "rgba(44, 16, 20, 0.92)";
+    ctx.strokeStyle = isFlush ? "#fde047" : "#f87171";
+    ctx.lineWidth = 1.25;
+    roundRectPath(ctx, midX - bw / 2, midY - bh / 2, bw, bh, 8);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = isFlush ? "#fef08a" : "#fecaca";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(badgeText, midX, midY + 0.5);
+    ctx.restore();
+  }
+}
+
+export function drawUnderDeckUnitCues(rc: CanvasRenderContext, 
+  ctx: CanvasRenderingContext2D,
+  sortedUnits: ReadonlyArray<{
+    profile: UnitProfile;
+    uState: UnitState;
+    idx: number;
+  }>,
+  selection: EntitySelection,
+  activeDragVisuals: ActiveUnitDragVisuals | null = null,
+  sharedPlacedBoxes?: ScreenBadgeBox[]
+): void {
+  const state = rc.store.getState();
+  if (state.terrain.length === 0 || sortedUnits.length === 0) return;
+  const placedBoxes = sharedPlacedBoxes ?? [];
+
+  for (const { profile, uState } of sortedUnits) {
+    if (uState.flags.includes("ooa")) continue;
+    const overhangDeck = isUnitUnderOverhangingDeck(
+      { x: uState.x, y: uState.y },
+      uState.z,
+      state.terrain
+    );
+    if (!overhangDeck) continue;
+
+    const isSelected =
+      selection?.kind === "unit" && selection.id === profile.id;
+    const isHovered =
+      rc.hovered?.kind === "unit" && rc.hovered.id === profile.id;
+    const sp = rc.worldToScreen(uState.x, uState.y);
+    const { rx, ry, isRound } = getBaseRadiiInches(profile.base);
+    const rxPx = Math.max(5, rx * rc.pxPerInch);
+    const ryPx = Math.max(5, ry * rc.pxPerInch);
+
+    // Check if an upper-deck unit overlaps this under-deck unit in 2D
+    const coveredByUpperUnit = sortedUnits.some(
+      (other) =>
+        other.profile.id !== profile.id &&
+        !other.uState.flags.includes("ooa") &&
+        other.uState.z > uState.z + 0.25 &&
+        distance2D(
+          { x: uState.x, y: uState.y },
+          { x: other.uState.x, y: other.uState.y }
+        ) <=
+          Math.max(rx, ry) + 1.0
+    );
+
+    ctx.save();
+    ctx.translate(sp.x, sp.y);
+    ctx.rotate((uState.rot * Math.PI) / 180);
+
+    // Dashed X-Ray ghost ring around base perimeter so token is unmistakable under bridges/overhangs
+    ctx.beginPath();
+    if (isRound) {
+      ctx.arc(0, 0, rxPx + 2.5, 0, Math.PI * 2);
+    } else {
+      ctx.ellipse(0, 0, rxPx + 2.5, ryPx + 2.5, 0, 0, Math.PI * 2);
+    }
+    ctx.setLineDash([4, 3]);
+    ctx.lineWidth = isSelected ? 2.4 : 1.75;
+    ctx.strokeStyle = isSelected
+      ? "#ffe07d"
+      : isHovered
+      ? "#7dd3fc"
+      : "rgba(56, 189, 248, 0.88)";
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.restore();
+
+    // Suppress token underpass pill during an active drag of this unit (drag ruler pill already prints `⬇ Under Z 0"`)
+    const isActivelyDraggingThisUnit =
+      activeDragVisuals?.profile.id === profile.id;
+    if (
+      !isActivelyDraggingThisUnit &&
+      (rc.pxPerInch >= 11 || coveredByUpperUnit || isSelected)
+    ) {
+      const tag = coveredByUpperUnit
+        ? `⬇ ${profile.code} Z ${formatSignedInches(uState.z)}`
+        : `⬇ UNDER Z ${formatSignedInches(uState.z)}`;
+      ctx.save();
+      ctx.font = "800 8.5px 'Segoe UI', system-ui, sans-serif";
+      const tw = ctx.measureText(tag).width + 8;
+      const bottomOffset = uState.flags.includes("down") ? 24 : 11;
+      const badgeX = coveredByUpperUnit ? sp.x + rxPx + tw * 0.5 + 5 : sp.x;
+      const badgeY = coveredByUpperUnit
+        ? sp.y - 2
+        : sp.y + ryPx + bottomOffset;
+      const placed =
+        placeNonOverlappingXRayBadge({
+          cx: badgeX,
+          cy: badgeY,
+          width: tw,
+          height: 13,
+          text: tag,
+          placedBoxes,
+          normalDir: { x: 0, y: 1 },
+          tangentDir: { x: 1, y: 0 },
+          inwardStepsPx: [
+            15,
+            -2 * (ryPx + bottomOffset),
+            30,
+            -2 * (ryPx + bottomOffset) - 15,
+          ],
+        }) ?? { x: badgeX, y: badgeY };
+      ctx.fillStyle = "rgba(8, 22, 34, 0.92)";
+      ctx.strokeStyle = isSelected ? "#ffe07d" : "#38bdf8";
+      ctx.lineWidth = 1.1;
+      roundRectPath(ctx, placed.x - tw / 2, placed.y - 6.5, tw, 13, 4);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = isSelected ? "#fef08a" : "#bae6fd";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(tag, placed.x, placed.y + 0.5);
+      ctx.restore();
+    }
+  }
+}
+
+export function drawUnitToken(rc: CanvasRenderContext, 
+  ctx: CanvasRenderingContext2D,
+  profile: UnitProfile,
+  uState: UnitState,
+  isSelected: boolean,
+  isHovered: boolean
+): void {
+  const sp = rc.worldToScreen(uState.x, uState.y);
+  const { rx, ry, isRound } = getBaseRadiiInches(profile.base);
+  const rxPx = Math.max(4, rx * rc.pxPerInch);
+  const ryPx = Math.max(4, ry * rc.pxPerInch);
+  const isSouth = profile.side === "south";
+
+  const ruleset = rc.store.getRuleset();
+  const state = rc.store.getState();
+  const selection = rc.store.getSelection();
+
+  const isOoA = uState.flags.includes("ooa");
+  const isActivated = uState.flags.includes("activated");
+  const isHalvedHeight = ruleset.statusFlags.some(
+    (f) => f.halvesHeight && uState.flags.includes(f.id)
+  );
+  const isDown = uState.flags.includes("down") || isHalvedHeight;
+  const isActiveTurnUnit = state.activeActivation?.unitId === profile.id;
+  const extraFlags = uState.flags.filter((fid) => {
+    if (fid === "ooa" || fid === "activated" || fid === "down") return false;
+    const def = ruleset.statusFlags.find((f) => f.id === fid);
+    if (def?.halvesHeight) return false;
+    return true;
+  });
+
+  const combatTargeting = rc.store.getCombatTargeting();
+  const xrayActive = rc.store.isXRayActive();
+  const isActivelyDragged = Boolean(
+    rc.dragState?.kind === "unit" && rc.dragState.unitId === profile.id
+  );
+  const isHoveredCombatTarget = Boolean(
+    combatTargeting &&
+      (isHovered || combatTargeting.lockedTargetUnitId === profile.id)
+  );
+  const xrayStyle = computeXRayElevatedUnitVisualStyle({
+    xrayActive,
+    unitZ: uState.z,
+    isActivelyDragged,
+    isHoveredCombatTarget,
+    isHoveredUnit: isHovered,
+  });
+  const underDeckStyle = computeUnderDeckUnitVisualStyle({
+    xrayActive,
+    isUnderOverhangingDeck: Boolean(
+      !isOoA &&
+        isUnitUnderOverhangingDeck(
+          { x: uState.x, y: uState.y },
+          uState.z,
+          state.terrain
+        )
+    ),
+    isActivelyDragged,
+    isHoveredOrTargeted: isHovered || isHoveredCombatTarget,
+  });
+
+  ctx.save();
+  if (xrayStyle.blurred) {
+    ctx.globalAlpha *= xrayStyle.alphaMultiplier;
+    if ("filter" in ctx) {
+      ctx.filter = xrayStyle.filter;
+    }
+  } else if (underDeckStyle.blurred) {
+    ctx.globalAlpha *= underDeckStyle.alphaMultiplier;
+    if ("filter" in ctx) {
+      ctx.filter = underDeckStyle.filter;
+    }
+  }
+  ctx.translate(sp.x, sp.y);
+
+  // 1. Acting-unit halo + Inspected selection / hover halo
+  if (isActiveTurnUnit && !isOoA) {
+    ctx.save();
+    ctx.rotate((uState.rot * Math.PI) / 180);
+    ctx.beginPath();
+    const actPad = isSelected ? 7.5 : 4.8;
+    if (isRound) {
+      ctx.arc(0, 0, rxPx + actPad, 0, Math.PI * 2);
+    } else {
+      ctx.ellipse(0, 0, rxPx + actPad, ryPx + actPad, 0, 0, Math.PI * 2);
+    }
+    ctx.setLineDash([6, 3]);
+    ctx.strokeStyle = "#34d399";
+    ctx.lineWidth = 2.1;
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.restore();
+  }
+
+  if (isSelected || isHovered) {
+    ctx.save();
+    ctx.rotate((uState.rot * Math.PI) / 180);
+    ctx.beginPath();
+    if (isRound) {
+      ctx.arc(0, 0, rxPx + 4.5, 0, Math.PI * 2);
+    } else {
+      ctx.ellipse(0, 0, rxPx + 4.5, ryPx + 4.5, 0, 0, Math.PI * 2);
+    }
+    ctx.strokeStyle = isSelected ? "#ffe07d" : "rgba(255, 224, 125, 0.55)";
+    ctx.lineWidth = isSelected ? 2.6 : 1.8;
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // 2. Rotated base body & facing notch (dimmed to 35% when OoA, or 76% + cool overhead shadow tint when under a deck in Normal view)
+  ctx.save();
+  if (isOoA) {
+    ctx.globalAlpha *= 0.35;
+  } else if (underDeckStyle.isUnderDeckShaded) {
+    ctx.globalAlpha *= underDeckStyle.discAlphaMultiplier;
+  }
+  ctx.rotate((uState.rot * Math.PI) / 180);
+
+  // Shadow + Base Fill
+  ctx.save();
+  ctx.shadowColor = "rgba(0, 0, 0, 0.65)";
+  ctx.shadowBlur = 7;
+  ctx.shadowOffsetY = 2;
+  ctx.beginPath();
+  if (isRound) {
+    ctx.arc(0, 0, rxPx, 0, Math.PI * 2);
+  } else {
+    ctx.ellipse(0, 0, rxPx, ryPx, 0, 0, Math.PI * 2);
+  }
+  const baseGrad = ctx.createRadialGradient(
+    0,
+    -ryPx * 0.25,
+    Math.min(rxPx, ryPx) * 0.1,
+    0,
+    0,
+    Math.max(rxPx, ryPx)
+  );
+  if (isSouth) {
+    baseGrad.addColorStop(0, "#2b6f7e");
+    baseGrad.addColorStop(1, "#163b44");
+  } else {
+    baseGrad.addColorStop(0, "#992834");
+    baseGrad.addColorStop(1, "#52131a");
+  }
+  ctx.fillStyle = baseGrad;
+  ctx.fill();
+  ctx.restore();
+
+  if (underDeckStyle.coolShadowOverlayAlpha > 0) {
+    ctx.save();
+    ctx.beginPath();
+    if (isRound) {
+      ctx.arc(0, 0, rxPx, 0, Math.PI * 2);
+    } else {
+      ctx.ellipse(0, 0, rxPx, ryPx, 0, 0, Math.PI * 2);
+    }
+    ctx.fillStyle = `rgba(10, 22, 38, ${underDeckStyle.coolShadowOverlayAlpha})`;
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // Metallic base rim
+  ctx.beginPath();
+  if (isRound) {
+    ctx.arc(0, 0, rxPx, 0, Math.PI * 2);
+  } else {
+    ctx.ellipse(0, 0, rxPx, ryPx, 0, 0, Math.PI * 2);
+  }
+  ctx.lineWidth = Math.max(1.8, Math.min(3, rxPx * 0.14));
+  ctx.strokeStyle = isSouth ? "#dfb44b" : "#cf8a4c";
+  ctx.stroke();
+
+  // Cracked-iron fracture accent around base rim when `tough_spent` is active
+  if (uState.flags.includes("tough_spent") && !isOoA) {
+    ctx.save();
+    const crackAngles = [-0.68, 0.72, 2.38, -2.35];
+    for (const ang of crackAngles) {
+      const cosA = Math.cos(ang);
+      const sinA = Math.sin(ang);
+      const rOuterX = rxPx + 1.5;
+      const rOuterY = ryPx + 1.5;
+      const rMidX = Math.max(2, rxPx - 2.6);
+      const rMidY = Math.max(2, ryPx - 2.6);
+      const rInX = Math.max(1, rxPx - 5.2);
+      const rInY = Math.max(1, ryPx - 5.2);
+
+      ctx.beginPath();
+      ctx.moveTo(cosA * rOuterX, sinA * rOuterY);
+      ctx.lineTo(
+        Math.cos(ang + 0.11) * rMidX,
+        Math.sin(ang + 0.11) * rMidY
+      );
+      ctx.lineTo(
+        Math.cos(ang - 0.08) * rInX,
+        Math.sin(ang - 0.08) * rInY
+      );
+      ctx.strokeStyle = "#080a0d";
+      ctx.lineWidth = 2.6;
+      ctx.stroke();
+
+      ctx.strokeStyle = "#e2e8f0";
+      ctx.lineWidth = 1.15;
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // Dashed amber inner ring when Down / halved silhouette height
+  if (isDown && !isOoA) {
+    ctx.save();
+    ctx.setLineDash([4, 3]);
+    ctx.beginPath();
+    const inRx = Math.max(2, rxPx - 3.0);
+    const inRy = Math.max(2, ryPx - 3.0);
+    if (isRound) {
+      ctx.arc(0, 0, inRx, 0, Math.PI * 2);
+    } else {
+      ctx.ellipse(0, 0, inRx, inRy, 0, 0, Math.PI * 2);
+    }
+    ctx.strokeStyle = "#fbbf24";
+    ctx.lineWidth = 1.8;
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Clear Directional Facing Notch / Chevron at forward edge (screen -Y at rot=0)
+  const notchHalfW = Math.max(3.5, Math.min(8, rxPx * 0.36));
+  const notchTipY = -(ryPx + Math.max(3.5, ryPx * 0.22));
+  const notchBaseY = -(ryPx - Math.max(2, ryPx * 0.14));
+
+  ctx.beginPath();
+  ctx.moveTo(0, notchTipY);
+  ctx.lineTo(notchHalfW, notchBaseY);
+  ctx.lineTo(-notchHalfW, notchBaseY);
+  ctx.closePath();
+  ctx.fillStyle = isSouth ? "#ffe082" : "#f5b97a";
+  ctx.fill();
+  ctx.lineWidth = 1;
+  ctx.strokeStyle = "#111317";
+  ctx.stroke();
+
+  ctx.restore(); // Restore rotation & OoA alpha
+
+  // 3. Upright Unit Code Label (dimmed when OoA)
+  ctx.save();
+  if (isOoA) {
+    ctx.globalAlpha = 0.42;
+  }
+  const fontSize = Math.max(9, Math.min(13, Math.round(rxPx * 0.72)));
+  ctx.font = `700 ${fontSize}px 'Segoe UI', system-ui, sans-serif`;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillStyle = "#f7f3e8";
+  ctx.shadowColor = "rgba(0, 0, 0, 0.85)";
+  ctx.shadowBlur = 3;
+  ctx.fillText(profile.code, 0, isOoA ? 6 : 0.5);
+  ctx.restore();
+
+  // 4. Out of Action Skull & Crossed-X Overlay (high contrast over dimmed 35% token)
+  if (isOoA) {
+    ctx.save();
+    ctx.globalAlpha = 0.9;
+    const xSpan = Math.max(6, Math.min(rxPx, ryPx) * 0.65);
+    ctx.beginPath();
+    ctx.moveTo(-xSpan, -xSpan);
+    ctx.lineTo(xSpan, xSpan);
+    ctx.moveTo(xSpan, -xSpan);
+    ctx.lineTo(-xSpan, xSpan);
+    ctx.strokeStyle = "#0b0d10";
+    ctx.lineWidth = 4.2;
+    ctx.lineCap = "round";
+    ctx.stroke();
+
+    ctx.strokeStyle = "#ef4444";
+    ctx.lineWidth = 2.2;
+    ctx.stroke();
+
+    ctx.font = `${Math.max(10, Math.round(rxPx * 0.75))}px 'Segoe UI Emoji', 'Segoe UI Symbol', sans-serif`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = "#f5f0e6";
+    ctx.fillText("☠", 0, -2);
+    ctx.restore();
+  }
+
+  // 5. Diegetic Orbiting Base-Rim Marker Pips (`Blood`, `Sin`, `Blessing`, `Infection`)
+  //    + Crisp numeric summary pills on hover/selection/zoom-out so 5 vs 6 never blurs
+  const activeMarkers = ruleset.markerTypes
+    .map((def) => ({ def, count: uState.markers[def.id] ?? 0 }))
+    .filter((item) => item.count > 0);
+
+  if (activeMarkers.length > 0) {
+    const showIndividualRimPips = rc.pxPerInch >= 14 && !isOoA;
+
+    if (showIndividualRimPips) {
+      const pipR = Math.max(2.6, Math.min(4.2, rxPx * 0.2));
+      const orbitRx = rxPx + pipR + 2.4;
+      const orbitRy = ryPx + pipR + 2.4;
+
+      // Build individual pip list grouped by marker type across upper rim arc (-90° center)
+      const totalPips = activeMarkers.reduce((s, m) => s + m.count, 0);
+      const groupGaps = Math.max(0, activeMarkers.length - 1);
+      const maxArcRad = Math.PI * 1.32; // ~238° upper arc avoiding bottom DOWN seal
+      const rawStepRad = 0.27;
+      const rawGroupGapRad = 0.2;
+      const neededSpan =
+        Math.max(0, totalPips - 1) * rawStepRad + groupGaps * rawGroupGapRad;
+      const scale = neededSpan > maxArcRad ? maxArcRad / neededSpan : 1;
+      const stepRad = rawStepRad * scale;
+      const gapRad = rawGroupGapRad * scale;
+      const actualSpan =
+        Math.max(0, totalPips - 1) * stepRad + groupGaps * gapRad;
+
+      let cursorAngle = -Math.PI * 0.5 - actualSpan * 0.5;
+
+      ctx.save();
+      activeMarkers.forEach((group, gIdx) => {
+        const isSin = group.def.id === "sin";
+        for (let k = 0; k < group.count; k++) {
+          const px = Math.cos(cursorAngle) * orbitRx;
+          const py = Math.sin(cursorAngle) * orbitRy;
+
+          ctx.beginPath();
+          ctx.arc(px, py, pipR, 0, Math.PI * 2);
+          ctx.fillStyle = group.def.color;
+          ctx.fill();
+          ctx.lineWidth = isSin ? 1.4 : 1.2;
+          ctx.strokeStyle = isSin ? "#f0c75e" : "#0b0d10";
+          ctx.stroke();
+
+          if (k < group.count - 1) {
+            cursorAngle += stepRad;
+          }
+        }
+        if (gIdx < activeMarkers.length - 1) {
+          cursorAngle += stepRad + gapRad;
+        }
+      });
+      ctx.restore();
+    }
+
+    // Render crisp numeric count pills when zoomed out, hovered/selected, or any count >= 4
+    const hasHighCount = activeMarkers.some((m) => m.count >= 4);
+    if (!showIndividualRimPips || isHovered || isSelected || hasHighCount) {
+      const pillR = 6.2;
+      const stepX = 14.2;
+      const startX = -((activeMarkers.length - 1) * stepX) / 2;
+      const pipY = showIndividualRimPips ? -(ryPx + 15.5) : -(ryPx + 9);
+
+      ctx.save();
+      ctx.font = "800 9px 'Segoe UI', system-ui, sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+
+      activeMarkers.forEach((item, idx) => {
+        const px = startX + idx * stepX;
+        ctx.beginPath();
+        ctx.arc(px, pipY, pillR, 0, Math.PI * 2);
+        ctx.fillStyle = item.def.color;
+        ctx.fill();
+        ctx.lineWidth = item.def.id === "sin" ? 1.4 : 1.3;
+        ctx.strokeStyle = item.def.id === "sin" ? "#f0c75e" : "#0b0d10";
+        ctx.stroke();
+
+        ctx.fillStyle = "#ffffff";
+        ctx.fillText(`${item.count}`, px, pipY + 0.5);
+      });
+      ctx.restore();
+    }
+  }
+
+  // 6. Active Status Flag Seals (`Activated ✓`, `Deferred ⏳`, high-contrast `⬇ DOWN`, `TOUGH`/secondary)
+  const isDeferred = uState.flags.includes("deferred");
+
+  if (isActiveTurnUnit && !isOoA) {
+    const ax = rxPx * 0.78;
+    const ay = -ryPx * 0.72;
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(ax, ay, 6.6, 0, Math.PI * 2);
+    ctx.fillStyle = "#3f2e08";
+    ctx.fill();
+    ctx.lineWidth = 1.6;
+    ctx.strokeStyle = "#f0c75e";
+    ctx.stroke();
+    ctx.fillStyle = "#fde68a";
+    ctx.font = "800 9px 'Segoe UI', system-ui, sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText("▶", ax + 0.5, ay + 0.5);
+    ctx.restore();
+  } else if (isActivated && !isOoA) {
+    const ax = rxPx * 0.78;
+    const ay = -ryPx * 0.72;
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(ax, ay, 6.2, 0, Math.PI * 2);
+    ctx.fillStyle = "#10382e";
+    ctx.fill();
+    ctx.lineWidth = 1.4;
+    ctx.strokeStyle = "#34d399";
+    ctx.stroke();
+    ctx.fillStyle = "#a7f3d0";
+    ctx.font = "800 9px 'Segoe UI', system-ui, sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText("✓", ax, ay + 0.5);
+    ctx.restore();
+  } else if (isDeferred && !isOoA) {
+    const ax = rxPx * 0.78;
+    const ay = -ryPx * 0.72;
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(ax, ay, 6.6, 0, Math.PI * 2);
+    ctx.fillStyle = "#2b163d";
+    ctx.fill();
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = "#d8b4fe";
+    ctx.stroke();
+    ctx.fillStyle = "#f3e8ff";
+    ctx.font = "700 8.5px 'Segoe UI Emoji', 'Segoe UI', sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText("⏳", ax, ay + 0.5);
+    ctx.restore();
+  }
+
+  if (isDown && !isOoA) {
+    const dy = Math.max(ryPx + 5.5, 11);
+    const dText = "⬇ DOWN";
+    ctx.save();
+    ctx.translate(0, dy);
+    ctx.font = "900 8.8px 'Segoe UI', system-ui, sans-serif";
+    const dw = Math.ceil(ctx.measureText(dText).width) + 10;
+    const dh = 13.5;
+
+    // High-contrast obsidian halo so the badge pops over dark terrain, mud, and adjacent bases
+    roundRectPath(ctx, -dw / 2, -dh / 2, dw, dh, 4);
+    ctx.strokeStyle = "rgba(5, 7, 10, 0.96)";
+    ctx.lineWidth = 3.2;
+    ctx.stroke();
+
+    const downGrad = ctx.createLinearGradient(0, -dh / 2, 0, dh / 2);
+    downGrad.addColorStop(0, "#fbbf24");
+    downGrad.addColorStop(1, "#d97706");
+    ctx.fillStyle = downGrad;
+    ctx.fill();
+
+    ctx.strokeStyle = "#fef08a";
+    ctx.lineWidth = 1.15;
+    ctx.stroke();
+
+    ctx.fillStyle = "#170d02";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(dText, 0, 0.5);
+    ctx.restore();
+  }
+
+  const filteredExtraFlags = extraFlags.filter((fid) => fid !== "deferred");
+  if (filteredExtraFlags.length > 0 && !isOoA) {
+    const hasToughSpent = filteredExtraFlags.includes("tough_spent");
+    const shortTags = filteredExtraFlags
+      .map((fid) => {
+        if (fid === "shaken") return "SHK";
+        if (fid === "tough_spent") return "⚡TGH";
+        const def = ruleset.statusFlags.find((f) => f.id === fid);
+        return (def?.label ?? fid).slice(0, 3).toUpperCase();
+      })
+      .join("•");
+    const fx = -rxPx * 0.78;
+    const fy = ryPx * 0.72;
+    ctx.save();
+    ctx.font = "800 8px 'Segoe UI', system-ui, sans-serif";
+    const fw = ctx.measureText(shortTags).width + 7;
+    ctx.fillStyle = hasToughSpent
+      ? "rgba(46, 18, 22, 0.94)"
+      : "rgba(24, 28, 36, 0.92)";
+    ctx.strokeStyle = hasToughSpent ? "#fca5a5" : "#94a3b8";
+    ctx.lineWidth = 1.1;
+    roundRectPath(ctx, fx - fw / 2, fy - 6.5, fw, 13, 3.5);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = hasToughSpent ? "#fee2e2" : "#e2e8f0";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(shortTags, fx, fy + 0.5);
+    ctx.restore();
+  }
+
+  // 7. Carried Scenario Marker Tether Badge (cleanly outside left rim so never overlaps top marker pips)
+  const carriedMarkers = state.scenarioMarkers.filter(
+    (m) => m.carriedByUnitId === profile.id
+  );
+  if (carriedMarkers.length > 0) {
+    const anySelected = carriedMarkers.some(
+      (m) => selection?.kind === "marker" && selection.id === m.id
+    );
+    const first = carriedMarkers[0];
+    const tagText = `⊕ ${carriedMarkers.map((m) => m.label).join(",")}`;
+    ctx.save();
+    ctx.font = "800 9px 'Segoe UI', system-ui, sans-serif";
+    const cw = ctx.measureText(tagText).width + 8;
+    const cx = -(rxPx + cw / 2 + 4);
+    const cy = 0;
+    ctx.fillStyle =
+      first.controlledBy === "south"
+        ? "rgba(22, 82, 96, 0.95)"
+        : first.controlledBy === "north"
+        ? "rgba(116, 26, 36, 0.95)"
+        : "rgba(44, 36, 20, 0.95)";
+    ctx.strokeStyle = anySelected ? "#ffe07d" : "#f0c75e";
+    ctx.lineWidth = anySelected ? 1.8 : 1.2;
+    roundRectPath(ctx, cx - cw / 2, cy - 7, cw, 14, 4);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = "#fff3c4";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(tagText, cx, cy + 0.5);
+    ctx.restore();
+  }
+
+  // 8. Z elevation micro-tag if z !== 0
+  if (uState.z !== 0) {
+    const zText = `z${formatSignedInches(uState.z)}`;
+    ctx.save();
+    ctx.font = "700 9px 'Segoe UI', system-ui, sans-serif";
+    const zw = ctx.measureText(zText).width + 8;
+    const zx = rxPx + zw / 2 + 4;
+    const zy = ryPx * 0.45;
+    ctx.fillStyle = "rgba(12, 15, 19, 0.92)";
+    ctx.strokeStyle = uState.z > 0 ? "#d4a843" : "#a8825a";
+    ctx.lineWidth = 1;
+    roundRectPath(ctx, zx - zw / 2, zy - 7, zw, 14, 4);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = uState.z > 0 ? "#f0c75e" : "#e2c39e";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(zText, zx, zy + 0.5);
+    ctx.restore();
+  }
+
+  ctx.restore();
+}
+
+export function drawMovementAndThreatContours(rc: CanvasRenderContext, 
+  ctx: CanvasRenderingContext2D,
+  activeDrag: ActiveUnitDragVisuals | null
+): void {
+  const getSpec = rc.callbacks.getUnitOverlaySpec;
+  if (!getSpec) return;
+
+  const state = rc.store.getState();
+  const ruleset = rc.store.getRuleset();
+  const selection = rc.store.getSelection();
+  const showThreat = rc.store.getShowThreatRings();
+  const meleeRange = ruleset.movement.meleeRangeInches;
+
+  const drawBaseRing = (
+    profile: UnitProfile,
+    center: Point2D,
+    rotDeg: number,
+    radiusInches: number,
+    fillStyle: string,
+    strokeStyle: string,
+    lineWidth: number,
+    dash: number[],
+    badgeText: string | undefined,
+    badgeAnchor: "top" | "bottom",
+    badgeFg: string
+  ) => {
+    if (radiusInches <= 0) return;
+    const { rx, ry, isRound } = getBaseRadiiInches(profile.base);
+    const ringRxPx = (rx + radiusInches) * rc.pxPerInch;
+    const ringRyPx = (ry + radiusInches) * rc.pxPerInch;
+    const sp = rc.worldToScreen(center.x, center.y);
+
+    ctx.save();
+    ctx.translate(sp.x, sp.y);
+    if (!isRound) {
+      ctx.rotate((rotDeg * Math.PI) / 180);
+    }
+    ctx.beginPath();
+    if (isRound) {
+      ctx.arc(0, 0, ringRxPx, 0, Math.PI * 2);
+    } else {
+      ctx.ellipse(0, 0, ringRxPx, ringRyPx, 0, 0, Math.PI * 2);
+    }
+    ctx.fillStyle = fillStyle;
+    ctx.fill();
+    ctx.setLineDash(dash);
+    ctx.lineWidth = lineWidth;
+    ctx.strokeStyle = strokeStyle;
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.restore();
+
+    if (badgeText) {
+      const tagY =
+        badgeAnchor === "top" ? sp.y - ringRyPx : sp.y + ringRyPx;
+      ctx.save();
+      ctx.font = "700 9.5px 'Segoe UI', system-ui, sans-serif";
+      const tw = ctx.measureText(badgeText).width + 10;
+      ctx.fillStyle = "rgba(11, 14, 18, 0.88)";
+      ctx.strokeStyle = strokeStyle;
+      ctx.lineWidth = 1.1;
+      roundRectPath(ctx, sp.x - tw / 2, tagY - 7.5, tw, 15, 7);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = badgeFg;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(badgeText, sp.x, tagY + 0.5);
+      ctx.restore();
+    }
+  };
+
+  // 1. Selected / Activating Unit Two-Tone Move & Move+Dash Contours
+  const focalUnitId =
+    state.activeActivation?.unitId ??
+    (selection?.kind === "unit" ? selection.id : null);
+
+  if (focalUnitId) {
+    const profile = rc.store.findUnitProfile(focalUnitId);
+    const uState = state.units[focalUnitId];
+    if (
+      profile &&
+      uState &&
+      !isUnitNonBlocking(uState, ruleset.statusFlags)
+    ) {
+      const spec = getSpec(focalUnitId);
+      const anchorPos =
+        activeDrag && activeDrag.profile.id === focalUnitId
+          ? activeDrag.startPos
+          : { x: uState.x, y: uState.y };
+      const anchorRot =
+        activeDrag && activeDrag.profile.id === focalUnitId
+          ? activeDrag.startRot
+          : uState.rot;
+
+      if (spec) {
+        if (spec.outerDashRadiusInches && spec.outerDashRadiusInches > 0) {
+          drawBaseRing(
+            profile,
+            anchorPos,
+            anchorRot,
+            spec.outerDashRadiusInches,
+            "rgba(212, 168, 67, 0.025)",
+            "rgba(240, 199, 94, 0.58)",
+            1.45,
+            [7, 5],
+            spec.outerDashLabel,
+            "bottom",
+            "#fde68a"
+          );
+        }
+        if (spec.innerMoveRadiusInches && spec.innerMoveRadiusInches > 0) {
+          const tone = spec.innerMoveTone ?? "move";
+          const stroke =
+            tone === "charge"
+              ? "rgba(251, 146, 60, 0.85)"
+              : tone === "retreat"
+              ? "rgba(248, 113, 113, 0.82)"
+              : "rgba(94, 234, 212, 0.82)";
+          const fill =
+            tone === "charge"
+              ? "rgba(251, 146, 60, 0.04)"
+              : tone === "retreat"
+              ? "rgba(248, 113, 113, 0.04)"
+              : "rgba(45, 212, 191, 0.038)";
+          const fg =
+            tone === "charge"
+              ? "#fed7aa"
+              : tone === "retreat"
+              ? "#fecaca"
+              : "#ccfbf1";
+
+          drawBaseRing(
+            profile,
+            anchorPos,
+            anchorRot,
+            spec.innerMoveRadiusInches,
+            fill,
+            stroke,
+            1.9,
+            [],
+            spec.innerMoveLabel,
+            "top",
+            fg
+          );
+        }
+      }
+    }
+  }
+
+  // 2. Threat (T) Melee Reach Contours & Friendly 1" Interposing Screen Bubbles
+  if (!showThreat) return;
+
+  const selectedUnitProfile =
+    selection?.kind === "unit"
+      ? rc.store.findUnitProfile(selection.id)
+      : undefined;
+  const hoveredUnitProfile =
+    rc.hovered?.kind === "unit"
+      ? rc.store.findUnitProfile(rc.hovered.id)
+      : undefined;
+
+  const friendlyRefSide: Side =
+    (focalUnitId ? rc.store.findUnitProfile(focalUnitId)?.side : undefined) ??
+    state.activeSide ??
+    "south";
+  const enemySide: Side = friendlyRefSide === "south" ? "north" : "south";
+
+  // Highlight 1" friendly screen bubbles so Wretched / chaff charge-blocking lanes stand out
+  for (const fProfile of state.rosters[friendlyRefSide].profiles) {
+    const fState = state.units[fProfile.id];
+    if (!fState || isUnitNonBlocking(fState, ruleset.statusFlags)) continue;
+    drawBaseRing(
+      fProfile,
+      { x: fState.x, y: fState.y },
+      fState.rot,
+      meleeRange,
+      "rgba(56, 189, 248, 0.055)",
+      "rgba(56, 189, 248, 0.52)",
+      1.3,
+      [3, 3],
+      undefined,
+      "top",
+      "#bae6fd"
+    );
+  }
+
+  // Project melee threat contours on hovered/selected enemy (or all Ready enemies if none hovered/selected)
+  const specificEnemyIds = new Set<string>();
+  if (selectedUnitProfile && selectedUnitProfile.side === enemySide) {
+    specificEnemyIds.add(selectedUnitProfile.id);
+  }
+  if (hoveredUnitProfile && hoveredUnitProfile.side === enemySide) {
+    specificEnemyIds.add(hoveredUnitProfile.id);
+  }
+
+  for (const eProfile of state.rosters[enemySide].profiles) {
+    const eState = state.units[eProfile.id];
+    if (!eState || isUnitNonBlocking(eState, ruleset.statusFlags)) continue;
+    if (specificEnemyIds.size > 0) {
+      if (!specificEnemyIds.has(eProfile.id)) continue;
+    } else if (eState.flags.includes("activated")) {
+      continue;
+    }
+
+    const eSpec = getSpec(eProfile.id);
+    if (eSpec?.threatRadiusInches && eSpec.threatRadiusInches > 0) {
+      drawBaseRing(
+        eProfile,
+        { x: eState.x, y: eState.y },
+        eState.rot,
+        eSpec.threatRadiusInches,
+        "rgba(239, 68, 68, 0.045)",
+        "rgba(248, 113, 113, 0.75)",
+        1.7,
+        [8, 5],
+        `[${eProfile.code}] ${eSpec.threatLabel ?? `Threat ${eSpec.threatRadiusInches}"`}`,
+        "top",
+        "#fecaca"
+      );
+    }
+  }
+}
+
+/**
+ * Draws subtle Cover-Hug arcs & miniature shield pips along any adjacent qualifying terrain
+ * piece within `coverContactToleranceInches` (`0.5"`):
+ * - During unit drag/move: highlights every qualifying terrain wall/parapet within `0.5"` so
+ *   the player knows before releasing that the unit can claim Cover from that piece.
+ * - During Combat Targeting / LoS hover: shows shield pips on the target's adjacent walls,
+ *   glowing bright amber-emerald when that wall actively blocks/grants Cover against the current
+ *   sightline, and muted brass-slate when flanked.
+ */
+export function drawCoverHugFeedback(rc: CanvasRenderContext, 
+  ctx: CanvasRenderingContext2D,
+  activeDragVisuals: ActiveUnitDragVisuals | null
+): void {
+  const state = rc.store.getState();
+  if (state.terrain.length === 0) return;
+  const ruleset = rc.store.getRuleset();
+  const tol =
+    ruleset.los?.coverContactToleranceInches ??
+    ruleset.los?.coverContactEpsilonInches ??
+    0.5;
+  const minH = ruleset.los?.coverMinHeightInches ?? 0.5;
+  const infTags = ruleset.los?.infiniteHeightTags;
+
+  interface CoverHugSubject {
+    profile: UnitProfile;
+    pos: UnitState;
+    observerProfile?: UnitProfile;
+    observerState?: UnitState;
+  }
+
+  const subjects: CoverHugSubject[] = [];
+
+  if (activeDragVisuals) {
+    subjects.push({
+      profile: activeDragVisuals.profile,
+      pos: activeDragVisuals.currentState,
+    });
+  } else {
+    const ct = rc.store.getCombatTargeting();
+    if (ct) {
+      const obsProf = rc.store.findUnitProfile(ct.attackerId);
+      const obsState = state.units[ct.attackerId];
+      const candTargetId =
+        ct.lockedTargetUnitId ??
+        (rc.hovered?.kind === "unit" && rc.hovered.id !== ct.attackerId
+          ? rc.hovered.id
+          : null);
+      if (candTargetId) {
+        const tgtProf = rc.store.findUnitProfile(candTargetId);
+        const tgtState = state.units[candTargetId];
+        if (tgtProf && tgtState && !isUnitNonBlocking(tgtState, ruleset.statusFlags)) {
+          subjects.push({
+            profile: tgtProf,
+            pos: tgtState,
+            observerProfile: obsProf,
+            observerState: obsState,
+          });
+        }
+      }
+    } else {
+      const losPair = rc.store.getLoSPair();
+      if (losPair) {
+        const obsProf = rc.store.findUnitProfile(losPair.observerId);
+        const obsState = state.units[losPair.observerId];
+        const tgtProf = rc.store.findUnitProfile(losPair.targetId);
+        const tgtState = state.units[losPair.targetId];
+        if (tgtProf && tgtState && !isUnitNonBlocking(tgtState, ruleset.statusFlags)) {
+          subjects.push({
+            profile: tgtProf,
+            pos: tgtState,
+            observerProfile: obsProf,
+            observerState: obsState,
+          });
+        }
+      }
+    }
+  }
+
+  if (subjects.length === 0) return;
+
+  for (const subj of subjects) {
+    const contacts = computeUnitCoverHugContacts({
+      unitProfile: subj.profile,
+      unitPos: subj.pos,
+      terrain: state.terrain,
+      contactToleranceInches: tol,
+      minHeightInches: minH,
+      infiniteHeightTags: infTags,
+    });
+    if (contacts.length === 0) continue;
+
+    let activeCoverTerrainId: string | null = null;
+    const hasObserver = Boolean(subj.observerProfile && subj.observerState);
+    if (subj.observerProfile && subj.observerState) {
+      const cov = evaluateTargetCover25D({
+        observerProfile: subj.observerProfile,
+        observerState: subj.observerState,
+        targetProfile: subj.profile,
+        targetState: subj.pos,
+        terrain: state.terrain,
+        statusFlags: ruleset.statusFlags,
+        allowDugIn: false,
+        contactToleranceInches: tol,
+        minHeightInches: minH,
+        infiniteHeightTags: infTags,
+      });
+      if (cov.hasCover && cov.terrainId) {
+        activeCoverTerrainId = cov.terrainId;
+      }
+    }
+
+    const { rx, ry } = getBaseRadiiInches(subj.profile.base);
+    const centerSc = rc.worldToScreen(subj.pos.x, subj.pos.y);
+
+    for (const c of contacts) {
+      const isGrantingAgainstRay =
+        !hasObserver ||
+        (activeCoverTerrainId !== null &&
+          (activeCoverTerrainId === c.terrainId ||
+            Boolean(c.mergedTerrainIds?.includes(activeCoverTerrainId))));
+      const primaryStroke = !hasObserver
+        ? "#34d399"
+        : isGrantingAgainstRay
+        ? "#fbbf24"
+        : "rgba(148, 163, 184, 0.55)";
+      const glowStroke = !hasObserver
+        ? "rgba(52, 211, 153, 0.28)"
+        : isGrantingAgainstRay
+        ? "rgba(251, 191, 36, 0.32)"
+        : "rgba(148, 163, 184, 0.16)";
+
+      const terrSc = rc.worldToScreen(
+        c.terrainEdgePoint.x,
+        c.terrainEdgePoint.y
+      );
+      const baseSc = rc.worldToScreen(c.baseEdgePoint.x, c.baseEdgePoint.y);
+
+      // Screen-space angle from unit center toward terrain contact (note Y-flip!)
+      const screenAngle = Math.atan2(
+        terrSc.y - centerSc.y,
+        terrSc.x - centerSc.x
+      );
+      const avgRadPx = ((rx + ry) * 0.5) * rc.pxPerInch + 4;
+
+      ctx.save();
+      // 1. Subtle Cover-Hug Arc along the base rim facing the wall
+      ctx.beginPath();
+      ctx.arc(
+        centerSc.x,
+        centerSc.y,
+        avgRadPx,
+        screenAngle - 0.54,
+        screenAngle + 0.54
+      );
+      ctx.lineWidth = 4.5;
+      ctx.lineCap = "round";
+      ctx.strokeStyle = glowStroke;
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(
+        centerSc.x,
+        centerSc.y,
+        avgRadPx,
+        screenAngle - 0.5,
+        screenAngle + 0.5
+      );
+      ctx.lineWidth = 2.2;
+      ctx.lineCap = "round";
+      ctx.strokeStyle = primaryStroke;
+      ctx.stroke();
+
+      // 2. Short tether + highlighted 0.8" edge bar along the terrain boundary
+      if (c.gap2D > 0.03) {
+        ctx.beginPath();
+        ctx.moveTo(baseSc.x, baseSc.y);
+        ctx.lineTo(terrSc.x, terrSc.y);
+        ctx.setLineDash([3, 3]);
+        ctx.lineWidth = 1.4;
+        ctx.strokeStyle = primaryStroke;
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+
+      const halfTickPx = Math.min(18, Math.max(8, 0.45 * rc.pxPerInch));
+      // Note: world +y flips to screen -y
+      const tx = c.edgeTangent.x;
+      const ty = -c.edgeTangent.y;
+      ctx.beginPath();
+      ctx.moveTo(terrSc.x - tx * halfTickPx, terrSc.y - ty * halfTickPx);
+      ctx.lineTo(terrSc.x + tx * halfTickPx, terrSc.y + ty * halfTickPx);
+      ctx.lineWidth = 3;
+      ctx.lineCap = "round";
+      ctx.strokeStyle = primaryStroke;
+      ctx.stroke();
+
+      // 3. Tiny Vector Shield Crest Pip centered on `terrSc`
+      drawMiniShieldPip(
+        ctx,
+        terrSc.x,
+        terrSc.y,
+        isGrantingAgainstRay ? primaryStroke : "#94a3b8",
+        !hasObserver
+          ? "rgba(6, 36, 28, 0.95)"
+          : isGrantingAgainstRay
+          ? "rgba(42, 28, 6, 0.95)"
+          : "rgba(15, 23, 34, 0.88)"
+      );
+      ctx.restore();
+    }
+  }
+}
+
+export function drawMiniShieldPip(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  stroke: string,
+  fill: string
+): void {
+  const w = 6.2;
+  const h = 7.4;
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.beginPath();
+  ctx.moveTo(0, -h);
+  ctx.lineTo(w, -h * 0.62);
+  ctx.lineTo(w * 0.88, h * 0.12);
+  ctx.quadraticCurveTo(w * 0.45, h * 0.72, 0, h);
+  ctx.quadraticCurveTo(-w * 0.45, h * 0.72, -w * 0.88, h * 0.12);
+  ctx.lineTo(-w, -h * 0.62);
+  ctx.closePath();
+  ctx.fillStyle = fill;
+  ctx.fill();
+  ctx.lineWidth = 1.5;
+  ctx.strokeStyle = stroke;
+  ctx.stroke();
+
+  // Inner vertical shield spine accent
+  ctx.beginPath();
+  ctx.moveTo(0, -h * 0.55);
+  ctx.lineTo(0, h * 0.58);
+  ctx.lineWidth = 1;
+  ctx.strokeStyle = stroke;
+  ctx.stroke();
+  ctx.restore();
+}
