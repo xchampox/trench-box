@@ -5091,3 +5091,629 @@ button.clickable-unit-badge.is-inspected {
   font-size: 10px;
   color: #9ca6b4;
 }
+
+/* ============================================================================
+ * M3 Pass 6A: Match / Map Gen Button, Match Setup Modal & Top-Center Turn HUD
+ * ========================================================================== */
+
+.tb-match-btn {
+  border-color: rgba(212, 168, 67, 0.55);
+  background: linear-gradient(180deg, rgba(212, 168, 67, 0.22), rgba(145, 108, 30, 0.18));
+  color: #fde68a;
+  font-weight: 700;
+}
+
+.tb-match-btn:hover:not(:disabled) {
+  border-color: #eab308;
+  background: linear-gradient(180deg, rgba(212, 168, 67, 0.34), rgba(145, 108, 30, 0.28));
+  color: #fef9c3;
+}
+
+.top-center-hud {
+  position: absolute;
+  top: 8px;
+  left: 10px;
+  right: 10px;
+  z-index: 32;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  pointer-events: none;
+}
+
+.top-center-hud .activation-ribbon-wrap {
+  position: static;
+  width: 100%;
+}
+
+.turn-hud-wrap {
+  width: 100%;
+  max-width: 1240px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  pointer-events: none;
+  position: relative;
+}
+
+.turn-hud-bar {
+  pointer-events: auto;
+  width: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  background: rgba(14, 17, 23, 0.95);
+  border: 1px solid var(--border-brass);
+  border-radius: 8px;
+  padding: 5px 10px;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.72);
+}
+
+.thud-left,
+.thud-score-cluster,
+.thud-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.thud-scen-badge {
+  font-size: 11.5px;
+  font-weight: 800;
+  color: #f3e5b5;
+  letter-spacing: 0.03em;
+}
+
+.thud-turn-pill {
+  font-size: 11px;
+  font-weight: 800;
+  padding: 2px 7px;
+  border-radius: 10px;
+  background: rgba(212, 168, 67, 0.18);
+  border: 1px solid rgba(212, 168, 67, 0.45);
+  color: #fde68a;
+}
+
+.thud-phase-pill {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 10px;
+  background: rgba(56, 189, 248, 0.14);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  color: #bae6fd;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.thud-phase-pill.phase-morale {
+  background: rgba(245, 158, 11, 0.18);
+  border-color: rgba(245, 158, 11, 0.5);
+  color: #fde68a;
+}
+
+.thud-phase-pill.phase-game_over {
+  background: rgba(16, 185, 129, 0.2);
+  border-color: rgba(16, 185, 129, 0.55);
+  color: #a7f3d0;
+}
+
+.thud-side-score {
+  font-size: 11.5px;
+  padding: 2px 8px;
+  border-radius: 5px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(0, 0, 0, 0.28);
+}
+
+.thud-side-score.side-south {
+  border-color: rgba(88, 190, 209, 0.45);
+  color: #bae6fd;
+}
+
+.thud-side-score.side-north {
+  border-color: rgba(214, 92, 102, 0.45);
+  color: #fecdd3;
+}
+
+.thud-shaken-tag {
+  font-style: normal;
+  font-size: 9.5px;
+  font-weight: 800;
+  padding: 1px 4px;
+  margin-left: 4px;
+  border-radius: 3px;
+  background: rgba(239, 68, 68, 0.28);
+  border: 1px solid rgba(248, 113, 113, 0.6);
+  color: #fecaca;
+}
+
+.thud-obj-pips {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.thud-obj-pip {
+  font-size: 9.5px;
+  font-weight: 800;
+  padding: 2px 5px;
+  border-radius: 4px;
+  border: 1px solid rgba(212, 168, 67, 0.35);
+  background: rgba(24, 28, 34, 0.9);
+  color: #cbd5e1;
+}
+
+.thud-obj-pip.pip-south {
+  border-color: #38bdf8;
+  background: rgba(14, 116, 144, 0.42);
+  color: #e0f2fe;
+}
+
+.thud-obj-pip.pip-north {
+  border-color: #f43f5e;
+  background: rgba(159, 18, 57, 0.42);
+  color: #ffe4e6;
+}
+
+.thud-obj-pip.pip-contested {
+  border-color: #eab308;
+  background: rgba(161, 98, 7, 0.4);
+  color: #fef08a;
+}
+
+.thud-phase-drawer {
+  pointer-events: auto;
+  width: 100%;
+  max-width: 1120px;
+  background: rgba(16, 20, 27, 0.95);
+  border: 1px solid rgba(212, 168, 67, 0.42);
+  border-radius: 8px;
+  padding: 7px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 11.5px;
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.68);
+}
+
+.thud-drawer-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.thud-actions-inline {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.thud-inline-sel {
+  width: auto;
+  min-width: 170px;
+}
+
+.thud-wave-pill {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 10px;
+  background: rgba(148, 163, 184, 0.16);
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  color: #e2e8f0;
+}
+
+.thud-wave-pill.wave-infil {
+  background: rgba(16, 185, 129, 0.18);
+  border-color: rgba(52, 211, 153, 0.48);
+  color: #a7f3d0;
+}
+
+.thud-bench-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding-top: 2px;
+}
+
+.thud-bench-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 5px;
+  font-size: 11px;
+  cursor: pointer;
+  background: rgba(26, 32, 41, 0.92);
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  color: #e2e8f0;
+}
+
+.thud-bench-chip.side-south {
+  border-color: rgba(56, 189, 248, 0.45);
+}
+
+.thud-bench-chip.side-north {
+  border-color: rgba(244, 63, 94, 0.45);
+}
+
+.thud-bench-chip.armed {
+  border-color: #34d399;
+  background: rgba(16, 185, 129, 0.25);
+  color: #ecfdf5;
+  box-shadow: 0 0 0 1px rgba(52, 211, 153, 0.5);
+}
+
+.thud-chip-meta {
+  font-size: 9.5px;
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: rgba(0, 0, 0, 0.35);
+  color: #fde68a;
+}
+
+.thud-sac-row,
+.thud-tasks-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding-top: 4px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.thud-morale-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+  gap: 8px;
+}
+
+.thud-morale-card {
+  background: rgba(0, 0, 0, 0.26);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 6px;
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.thud-morale-card.side-south {
+  border-left: 3px solid #38bdf8;
+}
+
+.thud-morale-card.side-north {
+  border-left: 3px solid #f43f5e;
+}
+
+.thud-mc-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.thud-mc-meta {
+  font-size: 10.5px;
+  color: #cbd5e1;
+}
+
+.thud-m-pill {
+  font-size: 9.5px;
+  font-weight: 800;
+  padding: 1px 6px;
+  border-radius: 8px;
+}
+
+.thud-m-pill.ok {
+  background: rgba(16, 185, 129, 0.2);
+  color: #a7f3d0;
+}
+
+.thud-m-pill.warn {
+  background: rgba(245, 158, 11, 0.22);
+  color: #fde68a;
+}
+
+.thud-m-pill.req {
+  background: rgba(239, 68, 68, 0.24);
+  color: #fecaca;
+}
+
+.thud-morale-btns {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.thud-phys-dice {
+  width: 96px;
+  padding: 2px 6px;
+  font-size: 11px;
+}
+
+.thud-score-foot {
+  padding-top: 5px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.thud-deeds-popover {
+  pointer-events: auto;
+  width: 100%;
+  max-width: 560px;
+  background: rgba(15, 19, 26, 0.97);
+  border: 1px solid var(--border-brass);
+  border-radius: 8px;
+  padding: 8px 10px;
+  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.8);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.thud-pop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: 5px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  font-size: 12px;
+}
+
+.thud-deeds-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 320px;
+  overflow-y: auto;
+}
+
+.thud-deed-row {
+  background: rgba(0, 0, 0, 0.25);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 6px;
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.thud-deed-row.is-claimed {
+  border-color: rgba(212, 168, 67, 0.45);
+}
+
+.thud-deed-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+}
+
+.thud-deed-desc {
+  font-size: 10.5px;
+  color: #b5bcc7;
+}
+
+.thud-deed-override {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 2px;
+}
+
+.thud-deed-claim {
+  font-size: 10px;
+  font-weight: 800;
+  padding: 1px 6px;
+  border-radius: 8px;
+}
+
+.thud-deed-claim.claim-south {
+  background: rgba(14, 116, 144, 0.35);
+  border: 1px solid #38bdf8;
+  color: #e0f2fe;
+}
+
+.thud-deed-claim.claim-north {
+  background: rgba(159, 18, 57, 0.35);
+  border: 1px solid #f43f5e;
+  color: #ffe4e6;
+}
+
+.thud-deed-open {
+  font-size: 10px;
+  color: #94a3b8;
+}
+
+.thud-gameover-banner {
+  border-color: rgba(16, 185, 129, 0.6);
+  background: rgba(12, 24, 22, 0.96);
+}
+
+.thud-win-headline {
+  font-size: 13px;
+  color: #a7f3d0;
+}
+
+.thud-win-breakdown {
+  font-size: 11.5px;
+  color: #e2e8f0;
+  margin-top: 2px;
+}
+
+.thud-win-deeds {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 4px;
+}
+
+/* Match Setup Modal */
+.msm-dialog {
+  width: min(820px, 95vw);
+  max-height: 90vh;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.msm-mode-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.msm-tab-btn {
+  padding: 7px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: rgba(0, 0, 0, 0.26);
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.msm-tab-btn.active {
+  border-color: var(--border-brass);
+  background: rgba(212, 168, 67, 0.18);
+  color: #fde68a;
+}
+
+.msm-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 8px;
+}
+
+.msm-seed-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.msm-seed-input {
+  width: 120px;
+}
+
+.msm-audit-banner {
+  border-radius: 7px;
+  padding: 7px 10px;
+  border: 1px solid rgba(52, 211, 153, 0.45);
+  background: rgba(16, 185, 129, 0.1);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.msm-audit-banner.audit-warn {
+  border-color: rgba(245, 158, 11, 0.5);
+  background: rgba(245, 158, 11, 0.1);
+}
+
+.msm-audit-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+}
+
+.msm-audit-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.msm-audit-pill {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.35);
+  color: #e2e8f0;
+}
+
+.msm-forces-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(310px, 1fr));
+  gap: 10px;
+}
+
+.msm-force-card {
+  background: rgba(0, 0, 0, 0.24);
+  border: 1px solid var(--border-subtle);
+  border-radius: 7px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.msm-force-south {
+  border-top: 2px solid #38bdf8;
+}
+
+.msm-force-north {
+  border-top: 2px solid #f43f5e;
+}
+
+.msm-force-status {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11px;
+}
+
+.msm-force-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.msm-legal-pill {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 8px;
+}
+
+.msm-legal-pill.ok {
+  background: rgba(16, 185, 129, 0.2);
+  color: #a7f3d0;
+}
+
+.msm-legal-pill.warn {
+  background: rgba(245, 158, 11, 0.22);
+  color: #fde68a;
+}
+
+.msm-force-units-preview {
+  font-size: 10px;
+  color: #94a3b8;
+  line-height: 1.35;
+}
+
+.msm-custom-json-box {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.msm-file-lbl {
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+}

@@ -63,9 +63,11 @@ export interface AttackTargetLegalityInput {
   requiresLoS: boolean;
   allowGroundPointTarget?: boolean;
   isGrenade?: boolean;
-  /** Candidate target: either a unit OR a 3D battlefield point. */
+  /** Candidate target: either a unit, a targetable destructible terrain piece, OR a 3D battlefield point. */
   targetUnit?: { profile: UnitProfile; state: UnitState } | null;
   targetPoint?: { x: number; y: number; z: number } | null;
+  targetTerrainId?: string | null;
+  ignoreTerrainIds?: ReadonlySet<string>;
   /** Sequential multi-attack constraints (e.g. AUTOMATIC 6" spread, Focused Fire same-target lock). */
   previousTargetUnit?: { profile: UnitProfile; state: UnitState } | null;
   maxSpreadFromPreviousInches?: number | null;
@@ -201,9 +203,13 @@ export function evaluateAttackTargetLegality(
     };
   }
 
-  // Ground-point targeting (non-Grenade BLAST only)
+  // Ground-point or targetable-terrain targeting (non-Grenade BLAST, or direct attack on targetTerrainId e.g. Field Shrine)
   if (input.targetPoint && !input.targetUnit) {
-    if (input.isGrenade || !input.allowGroundPointTarget) {
+    const targetingDestructibleTerrain = Boolean(input.targetTerrainId);
+    if (
+      !targetingDestructibleTerrain &&
+      (input.isGrenade || !input.allowGroundPointTarget)
+    ) {
       return {
         legal: false,
         reason: input.isGrenade
@@ -239,6 +245,19 @@ export function evaluateAttackTargetLegality(
       };
     }
 
+    const effectiveIgnore = new Set<string>(input.ignoreTerrainIds ?? []);
+    if (input.targetTerrainId) {
+      effectiveIgnore.add(input.targetTerrainId);
+    }
+    for (const piece of terrain) {
+      if (
+        piece.tags.includes("targetable_terrain") &&
+        pointInPolygon({ x: pt.x, y: pt.y }, piece.points)
+      ) {
+        effectiveIgnore.add(piece.id);
+      }
+    }
+
     const ptLoS = computeUnitToPointLoS25D({
       observerProfile: attackerProfile,
       observerState: attackerState,
@@ -246,6 +265,7 @@ export function evaluateAttackTargetLegality(
       terrain,
       statusFlags,
       infiniteHeightTags: infTags,
+      ignoreTerrainIds: effectiveIgnore.size > 0 ? effectiveIgnore : undefined,
     });
 
     const maxRange =

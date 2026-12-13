@@ -118,8 +118,12 @@ export class LoSSliceRenderer {
     let minZ = Math.min(0, res.z1, res.z2);
     let maxZ = Math.max(2.0, res.eyeZ, res.z2 + res.h2);
     for (const iv of res.intervals) {
-      minZ = Math.min(minZ, iv.floorZ, iv.obstacleTop);
-      maxZ = Math.max(maxZ, iv.floorZ, iv.obstacleTop);
+      const finiteTop =
+        Number.isFinite(iv.obstacleTop) && iv.obstacleTop < 50
+          ? iv.obstacleTop
+          : iv.floorZ;
+      minZ = Math.min(minZ, iv.floorZ, finiteTop);
+      maxZ = Math.max(maxZ, iv.floorZ, finiteTop);
       if (iv.slabs) {
         for (const slab of iv.slabs) {
           minZ = Math.min(minZ, slab.bottomZ);
@@ -171,8 +175,13 @@ export class LoSSliceRenderer {
         const ix1 = dToX(iv.dEnd);
         const iw = Math.max(1, ix1 - ix0);
 
+        const isInfiniteBlocker =
+          !Number.isFinite(iv.obstacleTop) || iv.obstacleTop >= 50;
+
         // Sub-surface earth fill up to min(0, obstacleTop) so trenches show a dipped cavity
-        const earthSurfaceZ = iv.terrainId ? Math.min(0, iv.obstacleTop) : 0;
+        const earthSurfaceZ = iv.terrainId
+          ? Math.min(0, isInfiniteBlocker ? iv.floorZ : iv.obstacleTop)
+          : 0;
         const yEarth = zToY(earthSurfaceZ);
         if (yBottom > yEarth) {
           ctx.fillStyle = "rgba(58, 48, 36, 0.34)";
@@ -187,6 +196,20 @@ export class LoSSliceRenderer {
           ctx.moveTo(ix0, zToY(0));
           ctx.lineTo(ix1, zToY(0));
           ctx.stroke();
+        } else if (isInfiniteBlocker) {
+          // Rulebook v1.1 p. 31 Smoke: infinite-height vertical LoS column
+          const baseZ = Math.max(0, iv.floorZ);
+          const yBase = zToY(baseZ);
+          const colH = Math.max(2, yBase - yTop);
+          ctx.fillStyle = "rgba(148, 163, 184, 0.28)";
+          ctx.fillRect(ix0, yTop, iw, colH);
+
+          ctx.save();
+          ctx.setLineDash([4, 3]);
+          ctx.strokeStyle = "#cbd5e1";
+          ctx.lineWidth = 1.4;
+          ctx.strokeRect(ix0, yTop, iw, colH);
+          ctx.restore();
         } else if (iv.obstacleTop < 0) {
           // Recessed trench cavity floor & side walls up to 0"
           const yTrench = zToY(iv.obstacleTop);
@@ -240,7 +263,12 @@ export class LoSSliceRenderer {
             : null;
         if (iw >= 34 && (iv.terrainId || topLabelPiece)) {
           const labelTopZ = topLabelPiece ? topLabelPiece.topZ : iv.obstacleTop;
-          const zTag = labelTopZ > 0 ? `+${labelTopZ}"` : `${labelTopZ}"`;
+          const zTag =
+            !Number.isFinite(labelTopZ) || labelTopZ >= 50
+              ? "∞ LoS"
+              : labelTopZ > 0
+              ? `+${labelTopZ}"`
+              : `${labelTopZ}"`;
           const rawLabel = `${topLabelPiece ? topLabelPiece.label : iv.label} (${zTag})`;
           ctx.save();
           ctx.font = "600 9px 'Segoe UI', system-ui, sans-serif";

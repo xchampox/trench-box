@@ -355,6 +355,10 @@ export function evaluateUnitStuntModifiers(
     diceMod -= 1;
     badges.push("⬇ Down −1D");
   }
+  if (uState.flags.includes("shell_shocked")) {
+    diceMod -= 1;
+    badges.push("💥 Shell-shocked −1D");
+  }
 
   const actualBlessingSpent = Math.max(
     0,

@@ -30,6 +30,7 @@ import type {
   AuraDisplayMode,
   BaseShape,
   BoardConfig,
+  CanvasLabelMode,
   CanvasPickMode,
   CombatActionMode,
   CombatLogEntry,
@@ -38,9 +39,11 @@ import type {
   DiceRollMode,
   DownStandDecision,
   EntitySelection,
+  FireteamMemberEconomySnapshot,
   ForcedMoveConfig,
   InjuryRollOutcome,
   LoSPair,
+  MatchConfig,
   MatchState,
   MoveCapMode,
   Point2D,
@@ -51,6 +54,7 @@ import type {
   SavedCheckpoint,
   ScenarioMarker,
   ScenarioMarkerKind,
+  ScenarioRuntimeState,
   Side,
   SideWarbandState,
   TerrainFootprintShape,
@@ -148,6 +152,50 @@ export interface SpawnScenarioMarkerInput {
   y?: number;
   z?: number;
   controlledBy?: "neutral" | Side;
+}
+
+export interface ScenarioEngineLifecycleHooks {
+  onUnitMoveCommitted?: (ctx: {
+    draft: MatchState;
+    before: MatchState;
+    ruleset: RulesetConstants;
+    unitId: string;
+    mode: ActiveDragAllowanceMode;
+    spentInches: number;
+  }) => void;
+  onCombatSubAttackCommitted?: (ctx: {
+    draft: MatchState;
+    before: MatchState;
+    ruleset: RulesetConstants;
+    attackerId: string;
+    actionMode: CombatActionMode;
+    isMeleeAttack?: boolean;
+    isTrueAttack?: boolean;
+    unitDeltas: ReadonlyArray<{
+      unitId: string;
+      markerDeltas: Record<string, number>;
+      addFlags: string[];
+      removeFlags: string[];
+    }>;
+    combatLogEntry?: CombatLogEntry | null;
+  }) => void;
+  onUnitMarkersOrFlagsChanged?: (ctx: {
+    draft: MatchState;
+    before: MatchState;
+    ruleset: RulesetConstants;
+  }) => void;
+}
+
+export function isProtectedScenarioTerrainPiece(
+  state: MatchState,
+  piece: TerrainPiece
+): boolean {
+  if (!state.scenarioState) return false;
+  if (state.scenarioState.phase === "terrain_review") {
+    // Even during pre-game review, Objective buildings cannot be deleted or ungrouped (p. 79)
+    return Boolean(piece.objectiveId || piece.tags.includes("indestructible"));
+  }
+  return Boolean(piece.objectiveId || piece.tags.includes("indestructible"));
 }
 
 function cloneMatchState(state: MatchState): MatchState {
@@ -582,6 +630,10 @@ export function validateAndNormalizeMatchState(
     const cleanUndersideZ = isFiniteNumber(t.undersideZ)
       ? roundCoord(t.undersideZ)
       : undefined;
+    const cleanObjectiveId =
+      typeof t.objectiveId === "string" && t.objectiveId.trim()
+        ? t.objectiveId.trim()
+        : undefined;
 
     terrain.push({
       id: t.id,
@@ -598,6 +650,7 @@ export function validateAndNormalizeMatchState(
       ...(cleanCompoundId ? { compoundId: cleanCompoundId } : {}),
       ...(cleanCompoundLabel ? { compoundLabel: cleanCompoundLabel } : {}),
       ...(cleanPartRole ? { partRole: cleanPartRole } : {}),
+      ...(cleanObjectiveId ? { objectiveId: cleanObjectiveId } : {}),
     });
   }
 
@@ -803,6 +856,28 @@ export function validateAndNormalizeMatchState(
     if (isFiniteNumber(u.oracleCloakUsedTurn)) {
       unitState.oracleCloakUsedTurn = Math.max(1, Math.round(u.oracleCloakUsedTurn));
     }
+    if (
+      u.boundAmmunition &&
+      typeof u.boundAmmunition === "object" &&
+      !Array.isArray(u.boundAmmunition)
+    ) {
+      const bound: Record<string, string> = {};
+      for (const [wk, av] of Object.entries(
+        u.boundAmmunition as Record<string, unknown>
+      )) {
+        if (
+          typeof wk === "string" &&
+          wk.trim() &&
+          typeof av === "string" &&
+          av.trim()
+        ) {
+          bound[wk.trim()] = av.trim();
+        }
+      }
+      if (Object.keys(bound).length > 0) {
+        unitState.boundAmmunition = bound;
+      }
+    }
     units[unitId] = unitState;
   }
 
@@ -911,12 +986,107 @@ export function validateAndNormalizeMatchState(
     const moveStartPose = parsePose(a.moveStartPose);
     const dashStartPose = parsePose(a.dashStartPose);
 
+    const parsePartnerSnapshot = (
+      rawSnap: unknown
+    ): FireteamMemberEconomySnapshot | null => {
+      if (!rawSnap || typeof rawSnap !== "object" || Array.isArray(rawSnap)) {
+        return null;
+      }
+      const ps = rawSnap as Partial<FireteamMemberEconomySnapshot>;
+      if (typeof ps.unitId !== "string" || !units[ps.unitId]) return null;
+      const pMovePose = parsePose(ps.moveStartPose);
+      const pDashPose = parsePose(ps.dashStartPose);
+      return {
+        unitId: ps.unitId,
+        ...(typeof ps.beganActivationDown === "boolean"
+          ? { beganActivationDown: ps.beganActivationDown }
+          : {}),
+        downDecision: validDownDecisions.has(ps.downDecision as DownStandDecision)
+          ? (ps.downDecision as DownStandDecision)
+          : "stood_free",
+        stoodUpFromDown: Boolean(ps.stoodUpFromDown),
+        movementSlot: validSlots.has(ps.movementSlot as ActiveMovementSlot)
+          ? (ps.movementSlot as ActiveMovementSlot)
+          : null,
+        moveAllowanceInches: isFiniteNumber(ps.moveAllowanceInches)
+          ? Math.max(0, roundCoord(ps.moveAllowanceInches))
+          : 0,
+        moveUsedInches: isFiniteNumber(ps.moveUsedInches)
+          ? Math.max(0, roundCoord(ps.moveUsedInches))
+          : 0,
+        chargeTargetIds: Array.isArray(ps.chargeTargetIds)
+          ? ps.chargeTargetIds.filter(
+              (id): id is string => typeof id === "string" && Boolean(units[id])
+            )
+          : [],
+        chargeBonusRoll: isFiniteNumber(ps.chargeBonusRoll)
+          ? Math.round(ps.chargeBonusRoll)
+          : null,
+        dashAttempted: Boolean(ps.dashAttempted),
+        dashPassed: Boolean(ps.dashPassed),
+        dashFailedEndPending: Boolean(ps.dashFailedEndPending),
+        dashAllowanceInches: isFiniteNumber(ps.dashAllowanceInches)
+          ? Math.max(0, roundCoord(ps.dashAllowanceInches))
+          : 0,
+        dashUsedInches: isFiniteNumber(ps.dashUsedInches)
+          ? Math.max(0, roundCoord(ps.dashUsedInches))
+          : 0,
+        activeDragMode: validDragModes.has(
+          ps.activeDragMode as ActiveDragAllowanceMode
+        )
+          ? (ps.activeDragMode as ActiveDragAllowanceMode)
+          : "idle",
+        shootUsed: Boolean(ps.shootUsed),
+        shootWasAssault: Boolean(ps.shootWasAssault),
+        shootWasHeavy: Boolean(ps.shootWasHeavy),
+        fightUsed: Boolean(ps.fightUsed),
+        ...(Array.isArray(ps.fightWeaponsUsed)
+          ? {
+              fightWeaponsUsed: ps.fightWeaponsUsed.filter(
+                (x): x is string => typeof x === "string"
+              ),
+            }
+          : {}),
+        spellsCastIds: Array.isArray(ps.spellsCastIds)
+          ? ps.spellsCastIds.filter((x): x is string => typeof x === "string")
+          : [],
+        taediumRiskyPending: Boolean(ps.taediumRiskyPending),
+        ...(ps.charmOfAcediaPending ? { charmOfAcediaPending: true } : {}),
+        ...(ps.reloadEndPending ? { reloadEndPending: true } : {}),
+        ...(ps.divingChargeBonusPending ? { divingChargeBonusPending: true } : {}),
+        appliedTriggers: Array.isArray(ps.appliedTriggers)
+          ? ps.appliedTriggers.filter((x): x is string => typeof x === "string")
+          : [],
+        ...(pMovePose !== undefined ? { moveStartPose: pMovePose } : {}),
+        ...(pDashPose !== undefined ? { dashStartPose: pDashPose } : {}),
+      };
+    };
+
+    const validPartnerId =
+      typeof a.fireteamPartnerId === "string" && units[a.fireteamPartnerId]
+        ? a.fireteamPartnerId
+        : null;
+
     return {
       unitId: a.unitId,
-      fireteamPartnerId:
-        typeof a.fireteamPartnerId === "string" && units[a.fireteamPartnerId]
-          ? a.fireteamPartnerId
-          : null,
+      fireteamPartnerId: validPartnerId,
+      ...(validPartnerId
+        ? {
+            fireteamPartnerSnapshot: parsePartnerSnapshot(
+              a.fireteamPartnerSnapshot
+            ),
+          }
+        : {}),
+      ...(Array.isArray(a.jointHitTargetIds)
+        ? {
+            jointHitTargetIds: a.jointHitTargetIds.filter(
+              (x): x is string => typeof x === "string"
+            ),
+          }
+        : {}),
+      ...(typeof a.beganActivationDown === "boolean"
+        ? { beganActivationDown: a.beganActivationDown }
+        : {}),
       refereeOverride: Boolean(a.refereeOverride),
       downDecision: validDownDecisions.has(a.downDecision as DownStandDecision)
         ? (a.downDecision as DownStandDecision)
@@ -979,6 +1149,24 @@ export function validateAndNormalizeMatchState(
     };
   };
 
+  const parsedMatchConfig: MatchConfig | undefined =
+    s.matchConfig &&
+    typeof s.matchConfig === "object" &&
+    !Array.isArray(s.matchConfig) &&
+    typeof (s.matchConfig as MatchConfig).scenarioId === "string" &&
+    typeof (s.matchConfig as MatchConfig).scenarioName === "string" &&
+    isFiniteNumber((s.matchConfig as MatchConfig).seed)
+      ? structuredClone(s.matchConfig as MatchConfig)
+      : undefined;
+
+  const parsedScenarioState: ScenarioRuntimeState | undefined =
+    s.scenarioState &&
+    typeof s.scenarioState === "object" &&
+    !Array.isArray(s.scenarioState) &&
+    typeof (s.scenarioState as ScenarioRuntimeState).phase === "string"
+      ? structuredClone(s.scenarioState as ScenarioRuntimeState)
+      : undefined;
+
   const normalized: MatchState = {
     schemaVersion: 1,
     rulesetId: s.rulesetId,
@@ -996,6 +1184,8 @@ export function validateAndNormalizeMatchState(
       north: parseSideWarbandState(rawSideState.north),
     },
     activeActivation: parseActiveActivation(s.activeActivation),
+    ...(parsedMatchConfig ? { matchConfig: parsedMatchConfig } : {}),
+    ...(parsedScenarioState ? { scenarioState: parsedScenarioState } : {}),
     vp: {
       south: isFiniteNumber(vpRaw.south)
         ? Math.max(0, Math.round(vpRaw.south))
@@ -1101,6 +1291,7 @@ export class EngineStore {
   private xrayToggled = false;
   private xrayMomentaryHeld = false;
   private legendOpen = false;
+  private labelMode: CanvasLabelMode = "clean";
   private terrainSinglePartEditMode = false;
   private losPair: LoSPair | null = null;
   private losPinned = false;
@@ -1111,6 +1302,7 @@ export class EngineStore {
   private canvasPickMode: CanvasPickMode = null;
   private combatTargeting: CombatTargetingState | null = null;
   private checkpoints: SavedCheckpoint[] = [];
+  private scenarioHooks: ScenarioEngineLifecycleHooks | null = null;
 
   private listeners = new Set<() => void>();
 
@@ -1188,6 +1380,10 @@ export class EngineStore {
 
   isLegendOpen(): boolean {
     return this.legendOpen;
+  }
+
+  getLabelMode(): CanvasLabelMode {
+    return this.labelMode;
   }
 
   getTerrainSinglePartEditMode(): boolean {
@@ -1503,6 +1699,21 @@ export class EngineStore {
     this.redoStack = [];
   }
 
+  registerScenarioHooks(hooks: ScenarioEngineLifecycleHooks | null): void {
+    this.scenarioHooks = hooks;
+  }
+
+  /**
+   * Public centralized mutation entrypoint for structured scenario/match phase transitions.
+   * Commits inside a single 50-step Undo snapshot and auto-saves to localStorage.
+   */
+  applyMatchStateMutation(
+    mutator: (draft: MatchState) => void,
+    opts?: MutationOptions
+  ): void {
+    this.mutate(mutator, opts);
+  }
+
   /**
    * Executes a centralized mutation on `this.state`.
    * When `opts.commit` is true (default), records a single Undo snapshot and auto-saves.
@@ -1515,6 +1726,14 @@ export class EngineStore {
     const before = shouldCommit ? cloneMatchState(this.state) : null;
 
     mutator(this.state);
+
+    if (shouldCommit && this.scenarioHooks?.onUnitMarkersOrFlagsChanged && this.state.scenarioState) {
+      this.scenarioHooks.onUnitMarkersOrFlagsChanged({
+        draft: this.state,
+        before: before ?? this.state,
+        ruleset: this.ruleset,
+      });
+    }
 
     if (shouldCommit && before) {
       if (!statesEqual(before, this.state)) {
@@ -1654,17 +1873,24 @@ export class EngineStore {
           isUnitNonBlocking(pUnit, this.ruleset.statusFlags)
         ) {
           this.state.activeActivation.fireteamPartnerId = null;
+          this.state.activeActivation.fireteamPartnerSnapshot = null;
         }
       }
     }
 
     if (this.canvasPickMode) {
-      const actorId =
-        this.canvasPickMode.kind === "los_target"
-          ? this.canvasPickMode.observerId
-          : this.canvasPickMode.chargerId;
-      if (!this.state.units[actorId] || !this.findUnitProfile(actorId)) {
-        this.canvasPickMode = null;
+      if (this.canvasPickMode.kind === "deploy_unit") {
+        if (!this.findUnitProfile(this.canvasPickMode.unitId)) {
+          this.canvasPickMode = null;
+        }
+      } else {
+        const actorId =
+          this.canvasPickMode.kind === "los_target"
+            ? this.canvasPickMode.observerId
+            : this.canvasPickMode.chargerId;
+        if (!this.state.units[actorId] || !this.findUnitProfile(actorId)) {
+          this.canvasPickMode = null;
+        }
       }
     }
 
@@ -1838,6 +2064,20 @@ export class EngineStore {
     this.legendOpen = !this.legendOpen;
     this.emit();
     return this.legendOpen;
+  }
+
+  setLabelMode(mode: CanvasLabelMode): void {
+    if (this.labelMode === mode) return;
+    this.labelMode = mode;
+    this.emit();
+  }
+
+  cycleLabelMode(): CanvasLabelMode {
+    const order: CanvasLabelMode[] = ["clean", "tactical", "full"];
+    const idx = order.indexOf(this.labelMode);
+    this.labelMode = order[(idx + 1) % order.length];
+    this.emit();
+    return this.labelMode;
   }
 
   setTerrainSinglePartEditMode(enabled: boolean): void {
@@ -2449,6 +2689,7 @@ export class EngineStore {
       x: existing.x,
       y: existing.y,
     };
+    const prevZ = existing.z;
     this.mutate((draft) => {
       const u = draft.units[unitId];
       if (!u) return;
@@ -2458,6 +2699,14 @@ export class EngineStore {
         u.z = roundCoord(opts.z);
       }
       this.resolveDraftUnitNonOverlap(draft, unitId, prevPos);
+      if (
+        (opts?.commit ?? true) &&
+        draft.scenarioState?.phase !== "deployment" &&
+        Math.hypot(u.x - prevPos.x, u.y - prevPos.y, u.z - prevZ) >= 0.01 &&
+        u.flags.includes("dug_in")
+      ) {
+        u.flags = u.flags.filter((f) => f !== "dug_in");
+      }
       for (const marker of draft.scenarioMarkers) {
         if (marker.carriedByUnitId === unitId) {
           marker.x = u.x;
@@ -2717,9 +2966,16 @@ export class EngineStore {
       const u = draft.units[unitId];
       if (!u) return;
       const prev = { x: u.x, y: u.y };
+      const prevZ = u.z;
       u.x = roundCoord(pos.x);
       u.y = roundCoord(pos.y);
       u.z = roundCoord(pos.z);
+      if (
+        draft.scenarioState?.phase !== "deployment" &&
+        Math.hypot(u.x - prev.x, u.y - prev.y, u.z - prevZ) >= 0.01
+      ) {
+        u.flags = u.flags.filter((f) => f !== "dug_in");
+      }
       for (const flag of addFlags) {
         if (flag && !u.flags.includes(flag)) {
           u.flags.push(flag);
@@ -2727,12 +2983,28 @@ export class EngineStore {
       }
       if (
         addFlags.includes("activated") &&
-        draft.activeActivation?.unitId === unitId
+        (draft.activeActivation?.unitId === unitId ||
+          draft.activeActivation?.fireteamPartnerId === unitId)
       ) {
+        const partnerId =
+          draft.activeActivation.unitId === unitId
+            ? draft.activeActivation.fireteamPartnerId
+            : draft.activeActivation.unitId;
         u.flags = u.flags.filter((f) => f !== "deferred");
+        if (partnerId && draft.units[partnerId]) {
+          draft.units[partnerId].flags = draft.units[partnerId].flags.filter(
+            (f) => f !== "deferred"
+          );
+          if (!draft.units[partnerId].flags.includes("activated")) {
+            draft.units[partnerId].flags.push("activated");
+          }
+        }
         draft.activeActivation = null;
         const actorProfile = this.findUnitProfile(unitId);
         if (actorProfile) {
+          if (draft.scenarioState?.sideFirstActivationTaken) {
+            draft.scenarioState.sideFirstActivationTaken[actorProfile.side] = true;
+          }
           const oppSide: Side =
             actorProfile.side === "south" ? "north" : "south";
           if (this.sideHasUnactivatedUnits(draft, oppSide)) {
@@ -3042,6 +3314,14 @@ export class EngineStore {
   toggleTerrainLock(terrainId: string): void {
     const piece = this.state.terrain.find((t) => t.id === terrainId);
     if (!piece) return;
+    if (
+      piece.locked &&
+      this.state.scenarioState &&
+      this.state.scenarioState.phase !== "terrain_review" &&
+      isProtectedScenarioTerrainPiece(this.state, piece)
+    ) {
+      return;
+    }
     const nextLocked = !piece.locked;
     this.mutate((draft) => {
       const targets = this.getEditableTerrainTargetPieces(
@@ -3049,6 +3329,14 @@ export class EngineStore {
         terrainId
       );
       for (const target of targets) {
+        if (
+          !nextLocked &&
+          draft.scenarioState &&
+          draft.scenarioState.phase !== "terrain_review" &&
+          isProtectedScenarioTerrainPiece(draft, target)
+        ) {
+          continue;
+        }
         target.locked = nextLocked;
       }
     });
@@ -3107,6 +3395,9 @@ export class EngineStore {
       this.state.terrain
     );
     if (group.length === 0 || !group[0].compoundId) return;
+    if (group.some((p) => isProtectedScenarioTerrainPiece(this.state, p))) {
+      return;
+    }
     const targetCompoundId = group[0].compoundId;
 
     this.mutate((draft) => {
@@ -3200,6 +3491,14 @@ export class EngineStore {
     if (this.state.terrain.every((t) => t.locked === locked)) return;
     this.mutate((draft) => {
       for (const piece of draft.terrain) {
+        if (
+          !locked &&
+          draft.scenarioState &&
+          draft.scenarioState.phase !== "terrain_review" &&
+          isProtectedScenarioTerrainPiece(draft, piece)
+        ) {
+          continue;
+        }
         piece.locked = locked;
       }
     });
@@ -3217,7 +3516,14 @@ export class EngineStore {
       this.state.terrain,
       terrainId
     );
-    if (group.length === 0 || group.some((p) => p.locked)) return;
+    if (
+      group.length === 0 ||
+      group.some(
+        (p) => p.locked || isProtectedScenarioTerrainPiece(this.state, p)
+      )
+    ) {
+      return;
+    }
     const removeIds = new Set(group.map((p) => p.id));
     this.mutate((draft) => {
       draft.terrain = draft.terrain.filter((t) => !removeIds.has(t.id));
@@ -3610,6 +3916,9 @@ export class EngineStore {
     moveAllowanceInches: number;
     dashAllowanceInches: number;
     isStartingDown?: boolean;
+    partnerMoveAllowanceInches?: number;
+    partnerDashAllowanceInches?: number;
+    partnerIsStartingDown?: boolean;
   }): void {
     const profile = this.findUnitProfile(input.unitId);
     const u = this.state.units[input.unitId];
@@ -3623,9 +3932,54 @@ export class EngineStore {
       input.fireteamPartnerId &&
       input.fireteamPartnerId !== input.unitId &&
       this.state.units[input.fireteamPartnerId] &&
+      !isUnitNonBlocking(
+        this.state.units[input.fireteamPartnerId],
+        this.ruleset.statusFlags
+      ) &&
       this.findUnitProfile(input.fireteamPartnerId)?.side === profile.side
         ? input.fireteamPartnerId
         : null;
+
+    let partnerSnapshot: FireteamMemberEconomySnapshot | null = null;
+    if (validPartner) {
+      const pu = this.state.units[validPartner]!;
+      const pProfile = this.findUnitProfile(validPartner)!;
+      const pDown = input.partnerIsStartingDown ?? pu.flags.includes("down");
+      const pMoveAllow =
+        input.partnerMoveAllowanceInches ?? (pDown ? 0 : pProfile.move);
+      const pDashAllow =
+        input.partnerDashAllowanceInches ?? (pDown ? 0 : pProfile.move);
+      partnerSnapshot = {
+        unitId: validPartner,
+        beganActivationDown: pDown,
+        downDecision: pDown ? "pending" : "stood_free",
+        stoodUpFromDown: false,
+        movementSlot: null,
+        moveAllowanceInches: pDown ? 0 : Math.max(0, roundCoord(pMoveAllow)),
+        moveUsedInches: 0,
+        chargeTargetIds: [],
+        chargeBonusRoll: null,
+        dashAttempted: false,
+        dashPassed: false,
+        dashFailedEndPending: false,
+        dashAllowanceInches: pDown ? 0 : Math.max(0, roundCoord(pDashAllow)),
+        dashUsedInches: 0,
+        activeDragMode: "idle",
+        shootUsed: false,
+        shootWasAssault: false,
+        shootWasHeavy: false,
+        fightUsed: false,
+        spellsCastIds: [],
+        taediumRiskyPending: false,
+        appliedTriggers: [],
+        moveStartPose: {
+          x: roundCoord(pu.x),
+          y: roundCoord(pu.y),
+          rot: roundCoord(normalizeDegrees(pu.rot)),
+        },
+        dashStartPose: null,
+      };
+    }
 
     this.forcedMoveConfig = { active: false, mode: this.forcedMoveConfig.mode };
     this.canvasPickMode = null;
@@ -3634,9 +3988,15 @@ export class EngineStore {
 
     this.mutate((draft) => {
       draft.activeSide = profile.side;
+      if (draft.scenarioState?.sideFirstActivationTaken) {
+        draft.scenarioState.sideFirstActivationTaken[profile.side] = true;
+      }
       draft.activeActivation = {
         unitId: input.unitId,
         fireteamPartnerId: validPartner,
+        ...(partnerSnapshot ? { fireteamPartnerSnapshot: partnerSnapshot } : {}),
+        ...(validPartner ? { jointHitTargetIds: [] } : {}),
+        beganActivationDown: startingDown,
         refereeOverride: false,
         downDecision: startingDown ? "pending" : "stood_free",
         stoodUpFromDown: false,
@@ -3670,6 +4030,151 @@ export class EngineStore {
         dashStartPose: null,
       };
     });
+  }
+
+  /**
+   * Freely switches the currently acting member within a simultaneous `FIRETEAM` joint activation,
+   * preserving each member's personal movement/action usage and shared `jointHitTargetIds` (`Concentrated Attack`).
+   */
+  switchFireteamActiveMember(): boolean {
+    const act = this.state.activeActivation;
+    if (!act || !act.fireteamPartnerId) return false;
+    const partnerId = act.fireteamPartnerId;
+    const partnerUnit = this.state.units[partnerId];
+    const partnerProfile = this.findUnitProfile(partnerId);
+    if (
+      !partnerUnit ||
+      !partnerProfile ||
+      isUnitNonBlocking(partnerUnit, this.ruleset.statusFlags)
+    ) {
+      return false;
+    }
+
+    this.forcedMoveConfig = { active: false, mode: this.forcedMoveConfig.mode };
+    this.canvasPickMode = null;
+    this.combatTargeting = null;
+    this.selection = { kind: "unit", id: partnerId };
+
+    this.mutate((draft) => {
+      const a = draft.activeActivation;
+      if (!a || !a.fireteamPartnerId) return;
+      const oldActorId = a.unitId;
+      const newActorId = a.fireteamPartnerId;
+      const newActorUnit = draft.units[newActorId];
+      const newActorProfile = this.findUnitProfile(newActorId);
+      if (!newActorUnit || !newActorProfile) return;
+
+      const savedOldSnapshot: FireteamMemberEconomySnapshot = {
+        unitId: oldActorId,
+        beganActivationDown: a.beganActivationDown,
+        downDecision: a.downDecision,
+        stoodUpFromDown: a.stoodUpFromDown,
+        movementSlot: a.movementSlot,
+        moveAllowanceInches: a.moveAllowanceInches,
+        moveUsedInches: a.moveUsedInches,
+        moveStartPose: a.moveStartPose ? { ...a.moveStartPose } : null,
+        chargeTargetIds: [...a.chargeTargetIds],
+        chargeBonusRoll: a.chargeBonusRoll,
+        dashAttempted: a.dashAttempted,
+        dashPassed: a.dashPassed,
+        dashFailedEndPending: a.dashFailedEndPending,
+        dashAllowanceInches: a.dashAllowanceInches,
+        dashUsedInches: a.dashUsedInches,
+        dashStartPose: a.dashStartPose ? { ...a.dashStartPose } : null,
+        activeDragMode: "idle",
+        shootUsed: a.shootUsed,
+        shootWasAssault: a.shootWasAssault,
+        shootWasHeavy: a.shootWasHeavy,
+        fightUsed: a.fightUsed,
+        ...(a.fightWeaponsUsed ? { fightWeaponsUsed: [...a.fightWeaponsUsed] } : {}),
+        spellsCastIds: [...a.spellsCastIds],
+        taediumRiskyPending: a.taediumRiskyPending,
+        ...(a.charmOfAcediaPending ? { charmOfAcediaPending: true } : {}),
+        ...(a.reloadEndPending ? { reloadEndPending: true } : {}),
+        ...(a.divingChargeBonusPending ? { divingChargeBonusPending: true } : {}),
+        appliedTriggers: [...a.appliedTriggers],
+      };
+
+      const pDown = newActorUnit.flags.includes("down");
+      const incoming: FireteamMemberEconomySnapshot =
+        a.fireteamPartnerSnapshot && a.fireteamPartnerSnapshot.unitId === newActorId
+          ? structuredClone(a.fireteamPartnerSnapshot)
+          : {
+              unitId: newActorId,
+              beganActivationDown: pDown,
+              downDecision: pDown ? "pending" : "stood_free",
+              stoodUpFromDown: false,
+              movementSlot: null,
+              moveAllowanceInches: pDown ? 0 : newActorProfile.move,
+              moveUsedInches: 0,
+              chargeTargetIds: [],
+              chargeBonusRoll: null,
+              dashAttempted: false,
+              dashPassed: false,
+              dashFailedEndPending: false,
+              dashAllowanceInches: pDown ? 0 : newActorProfile.move,
+              dashUsedInches: 0,
+              activeDragMode: "idle",
+              shootUsed: false,
+              shootWasAssault: false,
+              shootWasHeavy: false,
+              fightUsed: false,
+              spellsCastIds: [],
+              taediumRiskyPending: false,
+              appliedTriggers: [],
+              moveStartPose: {
+                x: roundCoord(newActorUnit.x),
+                y: roundCoord(newActorUnit.y),
+                rot: roundCoord(normalizeDegrees(newActorUnit.rot)),
+              },
+              dashStartPose: null,
+            };
+
+      draft.activeActivation = {
+        unitId: newActorId,
+        fireteamPartnerId: oldActorId,
+        fireteamPartnerSnapshot: savedOldSnapshot,
+        jointHitTargetIds: [...(a.jointHitTargetIds ?? [])],
+        beganActivationDown: incoming.beganActivationDown,
+        refereeOverride: a.refereeOverride,
+        downDecision: incoming.downDecision,
+        stoodUpFromDown: incoming.stoodUpFromDown,
+        movementSlot: incoming.movementSlot,
+        moveAllowanceInches: incoming.moveAllowanceInches,
+        moveUsedInches: incoming.moveUsedInches,
+        moveStartPose: incoming.moveStartPose ?? {
+          x: roundCoord(newActorUnit.x),
+          y: roundCoord(newActorUnit.y),
+          rot: roundCoord(normalizeDegrees(newActorUnit.rot)),
+        },
+        chargeTargetIds: [...incoming.chargeTargetIds],
+        chargeBonusRoll: incoming.chargeBonusRoll,
+        dashAttempted: incoming.dashAttempted,
+        dashPassed: incoming.dashPassed,
+        dashFailedEndPending: incoming.dashFailedEndPending,
+        dashAllowanceInches: incoming.dashAllowanceInches,
+        dashUsedInches: incoming.dashUsedInches,
+        dashStartPose: incoming.dashStartPose ?? null,
+        activeDragMode: "idle",
+        shootUsed: incoming.shootUsed,
+        shootWasAssault: incoming.shootWasAssault,
+        shootWasHeavy: incoming.shootWasHeavy,
+        fightUsed: incoming.fightUsed,
+        ...(incoming.fightWeaponsUsed
+          ? { fightWeaponsUsed: [...incoming.fightWeaponsUsed] }
+          : {}),
+        spellsCastIds: [...incoming.spellsCastIds],
+        taediumRiskyPending: incoming.taediumRiskyPending,
+        ...(incoming.charmOfAcediaPending ? { charmOfAcediaPending: true } : {}),
+        ...(incoming.reloadEndPending ? { reloadEndPending: true } : {}),
+        ...(incoming.divingChargeBonusPending
+          ? { divingChargeBonusPending: true }
+          : {}),
+        appliedTriggers: [...incoming.appliedTriggers],
+      };
+    });
+
+    return true;
   }
 
   resolveActivationDownStand(
@@ -3822,10 +4327,21 @@ export class EngineStore {
       return;
     }
 
+    if (
+      landedUnit &&
+      disp3D >= 0.01 &&
+      this.state.scenarioState?.phase !== "deployment" &&
+      landedUnit.flags.includes("dug_in")
+    ) {
+      landedUnit.flags = landedUnit.flags.filter((f) => f !== "dug_in");
+    }
+
+    let usedMoveMode: ActiveDragAllowanceMode = input.mode ?? "move";
     if (!this.forcedMoveConfig.active && effectiveSpent >= 0.01) {
       const a = this.state.activeActivation;
       if (a && a.unitId === input.unitId) {
         const effectiveMode = input.mode ?? a.activeDragMode;
+        usedMoveMode = effectiveMode;
         if (effectiveMode === "dash") {
           const baseUsed =
             typeof input.usedAtDragStart === "number" &&
@@ -3873,6 +4389,22 @@ export class EngineStore {
         }
         this.enforceActiveOvalAntiPivot(this.state, input.unitId);
       }
+    }
+
+    if (this.state.scenarioState && this.scenarioHooks) {
+      this.scenarioHooks.onUnitMoveCommitted?.({
+        draft: this.state,
+        before,
+        ruleset: this.ruleset,
+        unitId: input.unitId,
+        mode: usedMoveMode,
+        spentInches: effectiveSpent,
+      });
+      this.scenarioHooks.onUnitMarkersOrFlagsChanged?.({
+        draft: this.state,
+        before,
+        ruleset: this.ruleset,
+      });
     }
 
     if (!statesEqual(before, this.state)) {
@@ -4085,6 +4617,10 @@ export class EngineStore {
         draft.activeActivation = null;
       }
 
+      if (actorProfile && draft.scenarioState?.sideFirstActivationTaken) {
+        draft.scenarioState.sideFirstActivationTaken[actorProfile.side] = true;
+      }
+
       if (input?.nextSide) {
         draft.activeSide = input.nextSide;
       } else if (actorProfile) {
@@ -4225,10 +4761,18 @@ export class EngineStore {
 
       if (outcome.relocateTo) {
         const prevPos = { x: u.x, y: u.y };
+        const prevZ = u.z;
         u.x = roundCoord(outcome.relocateTo.x);
         u.y = roundCoord(outcome.relocateTo.y);
         u.z = roundCoord(outcome.relocateTo.z);
         this.resolveDraftUnitNonOverlap(draft, unitId, prevPos);
+        if (
+          draft.scenarioState?.phase !== "deployment" &&
+          Math.hypot(u.x - prevPos.x, u.y - prevPos.y, u.z - prevZ) >= 0.01 &&
+          u.flags.includes("dug_in")
+        ) {
+          u.flags = u.flags.filter((f) => f !== "dug_in");
+        }
         for (const marker of draft.scenarioMarkers) {
           if (marker.carriedByUnitId === unitId) {
             marker.x = u.x;
@@ -4329,13 +4873,24 @@ export class EngineStore {
     consumesDivingChargeBonus?: boolean;
     marksReloadEndAfterSequence?: boolean;
     endsAttackerActivation?: boolean;
-    combatLogEntry: CombatLogEntry;
+    removedTerrainIds?: readonly string[];
+    isMeleeAttack?: boolean;
+    isTrueAttack?: boolean;
+    combatLogEntry?: CombatLogEntry | null;
     rollLogEntries?: readonly RollLogEntry[];
   }): void {
     const attackerProfile = this.findUnitProfile(input.attackerId);
     if (!attackerProfile || !this.state.units[input.attackerId]) return;
+    const beforeSnapshot = cloneMatchState(this.state);
 
     this.mutate((draft) => {
+      if (input.removedTerrainIds && input.removedTerrainIds.length > 0) {
+        const remSet = new Set(input.removedTerrainIds);
+        draft.terrain = draft.terrain.filter(
+          (t) => !remSet.has(t.id) || isProtectedScenarioTerrainPiece(draft, t)
+        );
+      }
+
       // 1. Apply unit marker, flag, Oracle Cloak cooldown, and forced-pull position deltas
       for (const delta of input.unitDeltas) {
         const u = draft.units[delta.unitId];
@@ -4385,20 +4940,34 @@ export class EngineStore {
           }
         }
 
-        // If an active unit other than the attacker was knocked Down or OoA (e.g. via Free Strike), end its activation
+        // If either member of the active activation (or solo active unit) was knocked Down or OoA, immediately end activation for BOTH Fireteam members!
         if (
-          draft.activeActivation?.unitId === delta.unitId &&
-          delta.unitId !== input.attackerId &&
+          draft.activeActivation &&
+          (draft.activeActivation.unitId === delta.unitId ||
+            draft.activeActivation.fireteamPartnerId === delta.unitId) &&
           (delta.addFlags.includes("down") || delta.addFlags.includes("ooa"))
         ) {
-          const tgtProf =
-            draft.rosters.south.profiles.find((p) => p.id === delta.unitId) ??
-            draft.rosters.north.profiles.find((p) => p.id === delta.unitId);
-          u.flags = u.flags.filter((f) => f !== "deferred");
-          if (!u.flags.includes("activated")) u.flags.push("activated");
+          const curAct = draft.activeActivation;
+          const actSideProf =
+            draft.rosters.south.profiles.find((p) => p.id === curAct.unitId) ??
+            draft.rosters.north.profiles.find((p) => p.id === curAct.unitId);
+          for (const doneId of [
+            curAct.unitId,
+            ...(curAct.fireteamPartnerId ? [curAct.fireteamPartnerId] : []),
+          ]) {
+            const uDone = draft.units[doneId];
+            if (!uDone) continue;
+            uDone.flags = uDone.flags.filter((f) => f !== "deferred");
+            if (!uDone.flags.includes("activated")) {
+              uDone.flags.push("activated");
+            }
+          }
           draft.activeActivation = null;
-          if (tgtProf) {
-            const opp: Side = tgtProf.side === "south" ? "north" : "south";
+          if (actSideProf) {
+            if (draft.scenarioState?.sideFirstActivationTaken) {
+              draft.scenarioState.sideFirstActivationTaken[actSideProf.side] = true;
+            }
+            const opp: Side = actSideProf.side === "south" ? "north" : "south";
             if (this.sideHasUnactivatedUnits(draft, opp)) {
               draft.activeSide = opp;
             }
@@ -4409,6 +4978,23 @@ export class EngineStore {
       // 2. Update active activation tracking if the attacker is the active unit
       const act = draft.activeActivation;
       if (act && act.unitId === input.attackerId) {
+        // Track hits landed by this Fireteam member for Concentrated Attack
+        if (
+          act.fireteamPartnerId &&
+          input.combatLogEntry &&
+          (input.combatLogEntry.actionOutcome === "SUCCESS" ||
+            input.combatLogEntry.actionOutcome === "CRITICAL" ||
+            input.combatLogEntry.actionOutcome === "AUTO_SUCCESS")
+        ) {
+          const jointList = act.jointHitTargetIds ?? [];
+          for (const t of input.combatLogEntry.targets) {
+            const key = `${input.attackerId}:${t.unitId}`;
+            if (!jointList.includes(key)) {
+              jointList.push(key);
+            }
+          }
+          act.jointHitTargetIds = jointList;
+        }
         const isFirstSubAttack = (input.subAttackIndex ?? 1) <= 1;
         if (input.actionMode === "shoot") {
           if (isFirstSubAttack) {
@@ -4496,11 +5082,13 @@ export class EngineStore {
       }
 
       // 3. Prepend Combat Log & Roll Log entries
-      const prevCombatLog = draft.combatLog ?? [];
-      draft.combatLog = [
-        structuredClone(input.combatLogEntry),
-        ...prevCombatLog,
-      ].slice(0, MAX_COMBAT_LOG_ENTRIES);
+      if (input.combatLogEntry) {
+        const prevCombatLog = draft.combatLog ?? [];
+        draft.combatLog = [
+          structuredClone(input.combatLogEntry),
+          ...prevCombatLog,
+        ].slice(0, MAX_COMBAT_LOG_ENTRIES);
+      }
 
       if (input.rollLogEntries && input.rollLogEntries.length > 0) {
         const validRolls: RollLogEntry[] = [];
@@ -4514,6 +5102,20 @@ export class EngineStore {
             MAX_ROLL_LOG_ENTRIES
           );
         }
+      }
+
+      if (draft.scenarioState && this.scenarioHooks?.onCombatSubAttackCommitted) {
+        this.scenarioHooks.onCombatSubAttackCommitted({
+          draft,
+          before: beforeSnapshot,
+          ruleset: this.ruleset,
+          attackerId: input.attackerId,
+          actionMode: input.actionMode,
+          isMeleeAttack: input.isMeleeAttack,
+          isTrueAttack: input.isTrueAttack,
+          unitDeltas: input.unitDeltas,
+          combatLogEntry: input.combatLogEntry,
+        });
       }
     });
   }
@@ -4723,7 +5325,11 @@ export class EngineStore {
     if (!this.selection) return false;
     if (this.selection.kind === "terrain") {
       const piece = this.state.terrain.find((t) => t.id === this.selection?.id);
-      return Boolean(piece && !piece.locked);
+      return Boolean(
+        piece &&
+          !piece.locked &&
+          !isProtectedScenarioTerrainPiece(this.state, piece)
+      );
     }
     return true;
   }
@@ -4737,7 +5343,13 @@ export class EngineStore {
     }
     if (kind === "terrain") {
       const piece = this.state.terrain.find((t) => t.id === id);
-      if (!piece || piece.locked) return false;
+      if (
+        !piece ||
+        piece.locked ||
+        isProtectedScenarioTerrainPiece(this.state, piece)
+      ) {
+        return false;
+      }
       this.deleteTerrain(id);
       return true;
     }

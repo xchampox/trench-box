@@ -24,12 +24,15 @@ import {
 } from "../../engine/diceOdds";
 import {
   computeLoS25D,
+  computePointToPointLoS25D,
   detectLedgeDropOffProximity,
+  distanceToPolygonEdges,
   evaluateTargetCover25D,
   getEffectiveSilhouetteHeight,
   isUnitNonBlocking,
   measureBaseEdgeGap2D,
   measureBaseEdgeGap3D,
+  pointInPolygon,
   roundCoord,
   type TargetCoverEvaluation25D,
   type UnitFootprint3D,
@@ -41,6 +44,7 @@ import type {
   LedgeDropProximity,
   MatchState,
   RollLogEntry,
+  RulesetCatalog,
   RulesetConstants,
   Side,
   UnitProfile,
@@ -54,7 +58,7 @@ import {
   getSideCritThreshold,
   unitHasShroudOfBalak,
 } from "./activationRules";
-import { resolveCatalogModel } from "./index";
+import { factionInheritsFrom, resolveCatalogModel } from "./index";
 import {
   computeUnitWeregildAndStats,
   COURT_BASE_FACTION_ID,
@@ -98,6 +102,68 @@ function listAllBoardUnits(
     }
   }
   return out;
+}
+
+export function resolveAmmunitionConferredKeyword(
+  catalog: RulesetCatalog,
+  ammoItemId: string
+): { keyword: string; label: string } | null {
+  const low = ammoItemId.trim().toLowerCase();
+  const eq = catalog.equipment[low];
+  if (low === "eq_contractincendiaryammunition") {
+    return { keyword: "FIRE", label: "Contract Incendiary" };
+  }
+  if (!eq) return null;
+  for (const raw of [...(eq.keywords ?? []), ...(eq.modifiers ?? [])]) {
+    const m = raw.match(/^AMMUNITION\s*\(([^)]+)\)$/i);
+    if (m) {
+      return {
+        keyword: m[1].trim().toUpperCase(),
+        label: eq.name.replace(/\s*Ammunition|\s*Bullets/i, "").trim(),
+      };
+    }
+  }
+  if (/incendiary/i.test(eq.name)) {
+    return { keyword: "FIRE", label: "Incendiary" };
+  }
+  return null;
+}
+
+export function isWeaponEligibleForAmmunition(
+  catalog: RulesetCatalog,
+  weaponItemId: string,
+  ammoItemId: string
+): boolean {
+  const wLow = weaponItemId.trim().toLowerCase();
+  const aLow = ammoItemId.trim().toLowerCase();
+  const wEq = catalog.equipment[wLow];
+  if (!wEq) return false;
+  if (!resolveAmmunitionConferredKeyword(catalog, aLow)) return false;
+
+  // Guiding Path / Volatile Concoction special Sultanate exceptions (p. 24 / Sultanate)
+  if (aLow === "eq_alchemicalammunition" || aLow === "eq_corrosiveammunition") {
+    return (
+      wLow === "eq_alaybozan" ||
+      wLow === "eq_halberdgun" ||
+      wLow === "eq_jezzail" ||
+      wLow === "eq_siegejezzail"
+    );
+  }
+
+  if (wEq.category.toLowerCase() !== "ranged" || typeof wEq.rangeInches !== "number") {
+    return false;
+  }
+  const kws = new Set(
+    [...(wEq.keywords ?? []), ...(wEq.modifiers ?? [])].map((k) =>
+      k.trim().toUpperCase()
+    )
+  );
+  for (const forbidden of ["BLAST", "FIRE", "GAS", "SHRAPNEL"]) {
+    if (kws.has(forbidden) || [...kws].some((k) => k.startsWith(`${forbidden} `))) {
+      return false;
+    }
+  }
+  return true;
 }
 
 export interface ParsedWeaponKeywords {
@@ -527,6 +593,29 @@ export function extractUnitCombatActions(
   }
 
   const actions: UnitCombatActionOption[] = [];
+  const boundAmmoMap = uState.boundAmmunition ?? {};
+
+  const getWeaponKeywordsWithBoundAmmo = (item: {
+    slotKey: string;
+    eqId: string;
+    name: string;
+    keywords: string[];
+  }): { keywords: string[]; ammoBadge: string | null } => {
+    const ammoId =
+      boundAmmoMap[item.slotKey] ??
+      boundAmmoMap[item.eqId] ??
+      boundAmmoMap[item.eqId.toLowerCase()];
+    if (!ammoId) return { keywords: item.keywords, ammoBadge: null };
+    const conferred = resolveAmmunitionConferredKeyword(catalog, ammoId);
+    if (!conferred) return { keywords: item.keywords, ammoBadge: null };
+    if (item.keywords.includes(conferred.keyword)) {
+      return { keywords: item.keywords, ammoBadge: conferred.label };
+    }
+    return {
+      keywords: [...item.keywords, conferred.keyword],
+      ammoBadge: `${conferred.label}: ${conferred.keyword}`,
+    };
+  };
 
   // -------------------------------------------------------------------------
   // 1. RANGED (`Shoot`) ACTIONS
@@ -535,7 +624,8 @@ export function extractUnitCombatActions(
     for (const item of equipped) {
       if (typeof item.rangeInches !== "number") continue;
       const lowId = item.eqId.toLowerCase();
-      const parsed = parseWeaponKeywords(item.keywords);
+      const withAmmo = getWeaponKeywordsWithBoundAmmo(item);
+      const parsed = parseWeaponKeywords(withAmmo.keywords);
       const isGrenade = item.category === "grenade";
       const isFocusedFire =
         lowId === "eq_automaticrifle" ||
@@ -595,7 +685,9 @@ export function extractUnitCombatActions(
         actionMode: "shoot",
         sourceId: item.eqId,
         slotKey: item.slotKey,
-        label: `${item.name} (${item.rangeInches}")`,
+        label: withAmmo.ammoBadge
+          ? `${item.name} [${withAmmo.ammoBadge}] (${item.rangeInches}")`
+          : `${item.name} (${item.rangeInches}")`,
         shortLabel: item.name,
         category: isGrenade ? "grenade" : "ranged",
         isRangedAttack: true,
@@ -608,7 +700,7 @@ export function extractUnitCombatActions(
         requiresLoS: true,
         allowGroundPointTarget: !isGrenade && parsed.blastRadiusInches > 0,
         rollKind: parsed.hasFlamethrower ? "auto_success" : "2d6",
-        keywords: item.keywords,
+        keywords: withAmmo.keywords,
         parsed,
         rulesText: item.rulesText,
         subAttackCount: parsed.automaticCount,
@@ -869,6 +961,8 @@ export function extractUnitCombatActions(
     // B) Fix #6: `PISTOL` used in `Fight` or `Free Strike` makes a SINGLE RANGED ATTACK (`Ranged` stat, no `FEAR`)
     if (baseParsed.hasPistol && metrics.rangedDice !== null) {
       addedAnyMeleeOption = true;
+      const withAmmo = getWeaponKeywordsWithBoundAmmo(item);
+      const pistolParsed = parseWeaponKeywords(withAmmo.keywords);
       const pistolActionKey = `${mode}:pistol:${item.slotKey}`;
       const pistolAvail = checkMeleeSlotAvailability(
         item.slotKey,
@@ -895,8 +989,8 @@ export function extractUnitCombatActions(
         requiresLoS: true,
         allowGroundPointTarget: false,
         rollKind: "2d6",
-        keywords: item.keywords,
-        parsed: { ...baseParsed, automaticCount: 1, cleaveCount: 1 },
+        keywords: withAmmo.keywords,
+        parsed: { ...pistolParsed, automaticCount: 1, cleaveCount: 1 },
         rulesText: item.rulesText,
         subAttackCount: 1,
         focusedFireSameTargetOnly: false,
@@ -1391,6 +1485,7 @@ export interface TargetDefenseProfile {
   critBonusInjuryDice: number;
   bloodbathAvailable: boolean;
   bloodbathCost: number;
+  bloodbathCostDiscount: number;
   maxExtraBloodDice: number;
   serpentMoonMaxSin: 0 | 2 | 4 | 6;
   oracleBeastCloakAvailable: boolean;
@@ -1636,6 +1731,15 @@ export function buildTargetDefenseProfile(input: {
     injuryModifiers.push({ label: "Blood Magic (1 Sin)", value: 1 });
   }
 
+  // Martyrdom Pills (`<= 32mm` base, Rulebook p. 40): -1 INJURY DICE to attacks that hit the model
+  const targetHasMartyrdomPills = targetState.flags.includes("martyrdom_pills");
+  if (targetHasMartyrdomPills) {
+    injuryModifiers.push({
+      label: "Martyrdom Pills (-1 INJURY DICE)",
+      value: -1,
+    });
+  }
+
   if (toggles.manualInjuryDiceMod) {
     injuryModifiers.push({
       label: "Manual Injury Dice",
@@ -1739,7 +1843,33 @@ export function buildTargetDefenseProfile(input: {
   });
 
   const curBlood = targetState.markers.blood ?? 0;
-  const bbCost = getBloodbathMarkerCost(targetIsDown, 0);
+  const attackerKwsForConcentrated = resolveEffectiveUnitKeywords(
+    state,
+    catalog,
+    attackerFactionId,
+    attackerProfile
+  );
+  const partnerId =
+    state.activeActivation?.unitId === attackerProfile.id
+      ? state.activeActivation.fireteamPartnerId ?? null
+      : null;
+  const partnerHitEarlier = Boolean(
+    partnerId &&
+      (state.activeActivation?.jointHitTargetIds ?? []).includes(
+        `${partnerId}:${targetProfile.id}`
+      )
+  );
+  const concentratedAttackDiscount =
+    !targetIsDown &&
+    partnerHitEarlier &&
+    attackerKwsForConcentrated.has("FIRETEAM") &&
+    (attackerKwsForConcentrated.has("NEW ANTIOCH") ||
+      factionInheritsFrom(catalog, attackerFactionId, "fc_newantioch"))
+      ? 3
+      : 0;
+  const martyrdomDiscount = targetHasMartyrdomPills ? 1 : 0;
+  const bloodbathCostDiscount = concentratedAttackDiscount + martyrdomDiscount;
+  const bbCost = getBloodbathMarkerCost(targetIsDown, bloodbathCostDiscount);
   const bloodbathAvailable = curBlood >= bbCost;
   const maxExtraBloodDice = toggles.useBloodbath && bloodbathAvailable
     ? Math.max(0, curBlood - bbCost)
@@ -1788,6 +1918,7 @@ export function buildTargetDefenseProfile(input: {
     critBonusInjuryDice,
     bloodbathAvailable,
     bloodbathCost: bbCost,
+    bloodbathCostDiscount,
     maxExtraBloodDice,
     serpentMoonMaxSin,
     oracleBeastCloakAvailable,
@@ -1915,7 +2046,7 @@ export function buildCombatPreviewContext(input: {
     lockedSameTargetId: toggles.lockedSameTargetId ?? null,
   });
 
-  // Strict Cover / Defended Obstacle AND-logic (Fix #1)
+  // Strict Cover / Defended Obstacle AND-logic (Fix #1) + 360° Shovel `Dug In` COVER Keyword (Rulebook pp. 25, 41)
   const cover: TargetCoverEvaluation25D = targetUnit
     ? evaluateTargetCover25D({
         observerProfile: attackerProfile,
@@ -1924,7 +2055,7 @@ export function buildCombatPreviewContext(input: {
         targetState: targetUnit.state,
         terrain: state.terrain,
         statusFlags: ruleset.statusFlags,
-        allowDugIn: action.isRangedAttack,
+        allowDugIn: true,
         contactToleranceInches:
           ruleset.los?.coverContactToleranceInches ??
           ruleset.los?.coverContactEpsilonInches ??
@@ -2024,7 +2155,7 @@ export function buildCombatPreviewContext(input: {
       if (divingChargeBonusActive) {
         actionModifiers.push({ label: "Diving Charge", value: 1 });
       }
-      if (cover.hasCover) {
+      if (cover.hasCover && !action.parsed.hasIgnoreCover) {
         actionModifiers.push({ label: "Defended Obstacle", value: -1 });
       }
 
@@ -2067,6 +2198,10 @@ export function buildCombatPreviewContext(input: {
       !action.parsed.hasIgnoreOffHand
     ) {
       actionModifiers.push({ label: "Off-Hand Weapon", value: -1 });
+    }
+
+    if (attackerState.flags.includes("shell_shocked")) {
+      actionModifiers.push({ label: "Shell-shocked", value: -1 });
     }
 
     // Fix #4: Passive Court Combat Dice Modifiers
@@ -2658,6 +2793,7 @@ export interface ExecutedCombatSubAttackPlan {
     pulledTo?: { x: number; y: number; z: number; movedInches: number } | null;
   }>;
   unitDeltas: UnitCombatStateDelta[];
+  removedTerrainIds?: string[];
   endsAttackerActivationReason: string | null;
   marksReloadEndAfterSequence: boolean;
   setsCharmOfAcediaPending: boolean;
@@ -3568,6 +3704,7 @@ export function executeCombatSubAttack(
       targetIsActiveInActivation:
         state.activeActivation?.unitId === slot.profile.id,
       useBloodbath: Boolean(tDecision.useBloodbath),
+      bloodbathCostDiscount: def.bloodbathCostDiscount,
       extraBloodDiceSpent: tDecision.extraBloodDiceSpent ?? 0,
       targetBlessingSpent: tDecision.targetBlessingSpent ?? 0,
       baseInjuryDiceMod: def.baseInjuryDiceMod + critBonus,
@@ -4015,6 +4152,42 @@ export function executeCombatSubAttack(
     activationEndedReason: endsAttackerActivationReason,
   };
 
+  // Tear It Down! (Rulebook p. 40): Any Field Shrine in the blast radius of a BLAST weapon is destroyed immediately
+  const removedTerrainIds: string[] = [];
+  if (blastOutcome?.blastCenter && action.parsed.blastRadiusInches > 0) {
+    const bc = blastOutcome.blastCenter;
+    const rad = action.parsed.blastRadiusInches;
+    for (const piece of state.terrain) {
+      if (!piece.tags.includes("field_shrine")) continue;
+      const dist2D = pointInPolygon({ x: bc.x, y: bc.y }, piece.points)
+        ? 0
+        : distanceToPolygonEdges({ x: bc.x, y: bc.y }, piece.points);
+      const shrineBaseZ = Math.max(0, piece.floorZ - 1.0);
+      const dist3D = Math.hypot(dist2D, bc.z - shrineBaseZ);
+      if (dist3D > rad + 1e-4) continue;
+      if (!action.isDemonicAuraGrenade) {
+        const shrineCenter = {
+          x:
+            piece.points.reduce((s, p) => s + p.x, 0) /
+            Math.max(1, piece.points.length),
+          y:
+            piece.points.reduce((s, p) => s + p.y, 0) /
+            Math.max(1, piece.points.length),
+          z: piece.blockingZ,
+        };
+        const losToShrine = computePointToPointLoS25D({
+          pointA: bc,
+          pointB: shrineCenter,
+          terrain: state.terrain,
+          infiniteHeightTags: ruleset.los?.infiniteHeightTags,
+          ignoreTerrainIds: new Set([piece.id]),
+        });
+        if (losToShrine === "BLOCKED") continue;
+      }
+      removedTerrainIds.push(piece.id);
+    }
+  }
+
   return {
     legal: true,
     illegalReason: null,
@@ -4023,6 +4196,7 @@ export function executeCombatSubAttack(
     blastOutcome,
     targetInjuries,
     unitDeltas: [...deltaMap.values()],
+    ...(removedTerrainIds.length > 0 ? { removedTerrainIds } : {}),
     endsAttackerActivationReason,
     marksReloadEndAfterSequence: Boolean(hasReload && subIdx >= subTotal),
     setsCharmOfAcediaPending: false,
@@ -4035,6 +4209,190 @@ export function executeCombatSubAttack(
     subAttackIndex: subIdx,
     subAttackTotal: subTotal,
     nextSubAttackRecommended,
+    combatLogEntry,
+    rollLogEntries,
+  };
+}
+
+/**
+ * Resolves a direct Ranged or Melee Attack targeting an on-table `Field Shrine` terrain piece
+ * (`Tear It Down!`, Rulebook p. 40): excludes the Field Shrine itself from self-blocking LoS,
+ * requires no Injury Roll, and removes the Field Shrine from `state.terrain` on hit.
+ */
+export function executeDirectAttackAgainstFieldShrine(input: {
+  state: MatchState;
+  ruleset: RulesetConstants;
+  attackerId: string;
+  action: UnitCombatActionOption;
+  shrineTerrainId: string;
+  manualActionDice?: readonly number[];
+  rng?: () => number;
+}): {
+  legal: boolean;
+  illegalReason: string | null;
+  hit: boolean;
+  actionRoll: ResolvedCombatActionRoll | null;
+  removedTerrainIds: string[];
+  combatLogEntry: CombatLogEntry | null;
+  rollLogEntries: RollLogEntry[];
+} {
+  const { state, ruleset, attackerId, action, shrineTerrainId } = input;
+  const attackerProfile = findUnitProfile(state, attackerId);
+  const attackerState = state.units[attackerId];
+  const shrine = state.terrain.find(
+    (t) => t.id === shrineTerrainId && t.tags.includes("field_shrine")
+  );
+  if (!attackerProfile || !attackerState || !shrine) {
+    return {
+      legal: false,
+      illegalReason: "Attacker or target Field Shrine not found.",
+      hit: false,
+      actionRoll: null,
+      removedTerrainIds: [],
+      combatLogEntry: null,
+      rollLogEntries: [],
+    };
+  }
+
+  const cx =
+    shrine.points.reduce((s, p) => s + p.x, 0) /
+    Math.max(1, shrine.points.length);
+  const cy =
+    shrine.points.reduce((s, p) => s + p.y, 0) /
+    Math.max(1, shrine.points.length);
+  const cz = Math.max(0, shrine.floorZ - 1.0);
+
+  const legality = evaluateAttackTargetLegality({
+    board: state.board,
+    terrain: state.terrain,
+    statusFlags: ruleset.statusFlags,
+    losRules: ruleset.los,
+    meleeRangeInches: ruleset.movement.meleeRangeInches,
+    attackerProfile,
+    attackerState,
+    allUnits: listAllBoardUnits(state),
+    isMeleeAttack: action.isMeleeAttack,
+    isRangedAttack: action.isRangedAttack,
+    isPistolInMelee: action.isPistolInMelee,
+    rangeInches: action.rangeInches,
+    requiresLoS: action.requiresLoS,
+    allowGroundPointTarget: true,
+    isGrenade: false,
+    targetPoint: { x: cx, y: cy, z: cz + 0.5 },
+    targetTerrainId: shrine.id,
+    ignoreTerrainIds: new Set([shrine.id]),
+  });
+
+  if (!legality.legal) {
+    return {
+      legal: false,
+      illegalReason: legality.reason,
+      hit: false,
+      actionRoll: null,
+      removedTerrainIds: [],
+      combatLogEntry: null,
+      rollLogEntries: [],
+    };
+  }
+
+  const attackerFactionId = resolveUnitEffectiveFactionId(
+    state,
+    ruleset.catalog,
+    attackerProfile
+  );
+  const attackerMetrics = computeUnitWeregildAndStats({
+    state,
+    ruleset,
+    factionId: attackerFactionId,
+    profile: attackerProfile,
+  });
+  let diceMod =
+    (action.isRangedAttack
+      ? attackerMetrics.rangedDice ?? 0
+      : attackerMetrics.meleeDice ?? 0) + action.parsed.actionDiceMod;
+  if (action.isRangedAttack && legality.isLongRange && !action.parsed.hasShotgun && !action.parsed.hasIgnoreLongRange) {
+    diceMod -= 1;
+  }
+  if (action.isRangedAttack && legality.isElevatedPosition) {
+    diceMod += 1;
+  }
+  if (attackerState.flags.includes("down")) diceMod -= 1;
+  if (attackerState.flags.includes("shell_shocked")) diceMod -= 1;
+
+  const critThreshold = getSideCritThreshold(
+    state,
+    ruleset,
+    attackerProfile.side,
+    attackerProfile
+  );
+  const actionRoll = resolveCombatActionRoll({
+    rulesetDice: ruleset.dice,
+    rollKind: action.rollKind,
+    diceMod,
+    isRisky: Boolean(state.sideState?.[attackerProfile.side]?.shaken),
+    critTargetOverride: critThreshold,
+    manualActionDice: input.manualActionDice,
+    rng: input.rng,
+  });
+
+  const hit = actionRoll.isHit;
+  const removedTerrainIds = hit ? [shrine.id] : [];
+  const rollOutcomeLabel =
+    actionRoll.outcome === "CRITICAL"
+      ? "Critical"
+      : actionRoll.outcome === "SUCCESS"
+      ? "Success"
+      : "Fail";
+  const rollLogEntries: RollLogEntry[] =
+    actionRoll.allDice.length > 0
+      ? [
+          {
+            id: makeCombatId("roll"),
+            timestamp: Date.now(),
+            turn: state.turn,
+            mode: "action",
+            actorLabel: `[${attackerProfile.code}] Attack vs ${shrine.label}`,
+            diceMod,
+            armourMod: 0,
+            flatMod: 0,
+            allDice: actionRoll.allDice,
+            keptSum: actionRoll.keptSum,
+            total: actionRoll.keptSum,
+            outcome:
+              actionRoll.outcome === "CRITICAL"
+                ? "CRITICAL"
+                : actionRoll.outcome === "SUCCESS"
+                ? "SUCCESS"
+                : "FAIL",
+            outcomeLabel: rollOutcomeLabel,
+          },
+        ]
+      : [];
+
+  const combatLogEntry: CombatLogEntry = {
+    id: makeCombatId("cbt"),
+    timestamp: Date.now(),
+    turn: state.turn,
+    kind: action.actionMode,
+    attackerId,
+    attackerLabel: `[${attackerProfile.code}] ${attackerProfile.name}`,
+    weaponOrSpellLabel: action.shortLabel,
+    targetLabel: shrine.label,
+    rangeInches: Number(legality.gap3D.toFixed(2)),
+    actionPoolDesc: actionRoll.poolSummary,
+    actionDice: actionRoll.allDice.length > 0 ? actionRoll.allDice : undefined,
+    actionTotal:
+      actionRoll.outcome === "NO_ROLL" ? undefined : actionRoll.keptSum,
+    actionOutcome: actionRoll.outcome,
+    targets: [],
+  };
+
+  return {
+    legal: true,
+    illegalReason: null,
+    hit,
+    actionRoll,
+    removedTerrainIds,
     combatLogEntry,
     rollLogEntries,
   };

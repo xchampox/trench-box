@@ -1,8 +1,14 @@
 import { BattlefieldCanvas } from "./engine/canvas";
+import {
+  buildScenarioCanvasOverlaySpec,
+  validateDeploymentPlacement,
+} from "./engine/matchLoop";
 import { EngineStore } from "./engine/state";
 import type { Point2D } from "./engine/types";
 import {
   buildUnitSpatialOverlaySpec,
+  CLAIM_NO_MANS_LAND_SCENARIO,
+  getScenarioDescriptor,
   v1_0Ruleset,
 } from "./rulesets/v1_0";
 import "./style.css";
@@ -13,9 +19,11 @@ import { CombatPanel } from "./ui/combatPanel";
 import { makeDraggable } from "./ui/draggable";
 import { LegendCard } from "./ui/legendCard";
 import { LoSHudCard } from "./ui/losHudCard";
+import { MatchSetupModal } from "./ui/matchSetupModal";
 import { RightSidebar, type ToastTone } from "./ui/rightSidebar";
 import { SpawnerDrawer } from "./ui/spawnerDrawer";
 import { TopBar } from "./ui/topBar";
+import { TurnHud } from "./ui/turnHud";
 import { WarbandImportModal } from "./ui/warbandImportModal";
 import { XcomHoverCard } from "./ui/xcomHoverCard";
 
@@ -106,6 +114,7 @@ function bootstrap(): void {
     </div>
 
     <div id="warband-modal-mount"></div>
+    <div id="match-setup-modal-mount"></div>
 
     <div id="global-drop-overlay" class="global-drop-overlay hidden" aria-hidden="true">
       <div class="global-drop-box">
@@ -135,6 +144,9 @@ function bootstrap(): void {
   const warbandModalMountEl = appRoot.querySelector<HTMLDivElement>(
     "#warband-modal-mount"
   )!;
+  const matchSetupModalMountEl = appRoot.querySelector<HTMLDivElement>(
+    "#match-setup-modal-mount"
+  )!;
   const globalDropOverlayEl = appRoot.querySelector<HTMLDivElement>(
     "#global-drop-overlay"
   )!;
@@ -160,8 +172,10 @@ function bootstrap(): void {
   };
 
   const store = new EngineStore(v1_0Ruleset);
+  store.registerScenarioHooks(CLAIM_NO_MANS_LAND_SCENARIO.buildLifecycleHooks());
 
   let topBar: TopBar | null = null;
+  let turnHud: TurnHud | null = null;
 
   const assistToast = new AssistToast(canvasStageEl, store, {
     onToast: (msg, tone) => showToast(msg, tone),
@@ -295,6 +309,45 @@ function bootstrap(): void {
       refreshXcomHoverCard();
       return handled;
     },
+    getScenarioOverlay: (cursorWorld) => {
+      const st = store.getState();
+      if (!st.matchConfig || !st.scenarioState) return null;
+      return buildScenarioCanvasOverlaySpec(
+        st,
+        store.getRuleset(),
+        getScenarioDescriptor(st.matchConfig.scenarioId),
+        store.getCanvasPickMode(),
+        cursorWorld
+      );
+    },
+    onPickDeployPoint: (unitId, worldPoint) =>
+      turnHud ? turnHud.handleCanvasDeployPick(unitId, worldPoint) : false,
+    validateUnitDrop: (input) => {
+      const st = store.getState();
+      if (
+        !st.matchConfig ||
+        st.scenarioState?.phase !== "deployment" ||
+        input.shiftBypass
+      ) {
+        return { ok: true };
+      }
+      const desc = getScenarioDescriptor(st.matchConfig.scenarioId);
+      const check = validateDeploymentPlacement(st, store.getRuleset(), desc, {
+        unitId: input.unitId,
+        x: input.x,
+        y: input.y,
+        z: input.z,
+        rot: input.rot,
+        useNormalFallback:
+          st.scenarioState.deployment?.infiltratorMode === "normal",
+        ignoreTurnOrder: true,
+      });
+      if (!check.ok) {
+        showToast(check.reason, "error");
+        return { ok: false, reason: check.reason };
+      }
+      return { ok: true };
+    },
   });
   canvasRef = canvas;
 
@@ -305,9 +358,27 @@ function bootstrap(): void {
     }
   };
 
-  const activationRibbon = new ActivationRibbon(canvasStageEl, store, {
+  const topCenterHudEl = document.createElement("div");
+  topCenterHudEl.id = "top-center-hud";
+  topCenterHudEl.className = "top-center-hud";
+  canvasStageEl.appendChild(topCenterHudEl);
+
+  const matchSetupModal = new MatchSetupModal(matchSetupModalMountEl, store, {
+    onToast: (msg, tone) => showToast(msg, tone),
+    onFitBoard: () => canvas.fitBoard(),
+  });
+
+  turnHud = new TurnHud(topCenterHudEl, store, {
+    onToast: (msg, tone) => showToast(msg, tone),
+    onOpenMatchSetup: () => matchSetupModal.open(),
+    onPanToUnit: (unitId) => panToUnit(unitId),
+    onFitBoard: () => canvas.fitBoard(),
+  });
+
+  const activationRibbon = new ActivationRibbon(topCenterHudEl, store, {
     onPanToUnit: (unitId) => panToUnit(unitId),
     onToast: (msg, tone) => showToast(msg, tone),
+    onScenarioEndTurn: () => turnHud?.triggerEndTurnToMorale(),
   });
 
   new LoSHudCard(canvasStageEl, store);
@@ -378,6 +449,7 @@ function bootstrap(): void {
     },
     onRequestClearTable: () => openClearModal(),
     onOpenWarbandImport: () => warbandModal.open(),
+    onOpenMatchSetup: () => matchSetupModal.open(),
   });
 
   new SpawnerDrawer(leftDrawerEl, store, {
@@ -558,9 +630,11 @@ function bootstrap(): void {
     const clearOpen = !clearModalEl.classList.contains("hidden");
     const pasteOpen = !pasteModalEl.classList.contains("hidden");
     const warbandOpen = warbandModal.isOpen();
-    if (clearOpen || pasteOpen || warbandOpen) {
+    const matchSetupOpen = matchSetupModal.isOpen();
+    if (clearOpen || pasteOpen || warbandOpen || matchSetupOpen) {
       if (e.key === "Escape") {
         e.preventDefault();
+        if (matchSetupOpen) matchSetupModal.close();
         if (warbandOpen) warbandModal.close();
         if (clearOpen) closeClearModal();
         if (pasteOpen) closePasteModal();
@@ -582,6 +656,10 @@ function bootstrap(): void {
       if (store.getCanvasPickMode()) {
         e.preventDefault();
         store.clearCanvasPickMode();
+        return;
+      }
+      if (turnHud?.closePopovers()) {
+        e.preventDefault();
         return;
       }
       if (activationBar?.closeSubPopover()) {
@@ -702,6 +780,19 @@ function bootstrap(): void {
       if (!e.repeat) {
         store.setXRayMomentary(true);
       }
+      return;
+    }
+
+    if (!ctrlOrMeta && !e.altKey && e.key.toLowerCase() === "c") {
+      e.preventDefault();
+      const mode = store.cycleLabelMode();
+      const modeLabel =
+        mode === "clean"
+          ? "Clean (Spotlight + Compact ⊕ OBJ)"
+          : mode === "tactical"
+          ? "Tactical (Board-Wide ⊕ OBJ & Z +X\")"
+          : "Full (All Nameplates & Pills)";
+      showToast(`🏷 Labels: ${modeLabel}`, "info");
       return;
     }
 

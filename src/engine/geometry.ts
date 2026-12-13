@@ -1452,6 +1452,7 @@ function areBaseAndSunkenWallsViolated(
  */
 export function isNonStandableBarrierPiece(piece: TerrainPiece): boolean {
   if (piece.points.length < 3) return false;
+  if (piece.tags.includes("smoke")) return false;
   if (piece.partRole === "breach") return false;
   if (
     piece.partRole === "wall" ||
@@ -1471,6 +1472,7 @@ export function doesPieceSolidMassOverlapUnitZ(
   zEnd: number,
   effHeight: number
 ): boolean {
+  if (piece.tags.includes("smoke")) return false;
   const lowZ = piece.undersideZ ?? Number.NEGATIVE_INFINITY;
   const pieceTopZ =
     piece.floorZ < -1e-5
@@ -1493,6 +1495,7 @@ function collectSolidTerrainObstaclePolygons(
   const out: TerrainPiece[] = [];
   for (const piece of terrain) {
     if (piece.points.length < 3) continue;
+    if (piece.tags.includes("smoke")) continue;
     // Hollow suspended bridges/overhangs/lintels (`undersideZ`) with clear headroom above the unit do not block the underpass
     if (
       piece.undersideZ !== undefined &&
@@ -1919,7 +1922,11 @@ export function getCompoundGroupPieces(
     }
     return [direct];
   }
-  return terrain.filter((p) => p.compoundId === terrainIdOrCompoundId);
+  const byCompound = terrain.filter(
+    (p) => p.compoundId === terrainIdOrCompoundId
+  );
+  if (byCompound.length > 0) return byCompound;
+  return terrain.filter((p) => p.objectiveId === terrainIdOrCompoundId);
 }
 
 /**
@@ -2055,6 +2062,7 @@ export function getTerrainFloorAtPoint(
 ): number {
   for (let i = terrain.length - 1; i >= 0; i--) {
     const piece = terrain[i];
+    if (piece.tags.includes("smoke")) continue;
     if (impassableTag && piece.tags.includes(impassableTag)) continue;
     if (isNonStandableBarrierPiece(piece)) continue;
     if (pointInPolygon(point, piece.points)) {
@@ -2311,7 +2319,7 @@ export function computeBasePolygonUnionOverlapRatio(
     )
   );
 
-  const slices = 32;
+  const slices = 48;
   let totalChordLen = 0;
   let coveredLen = 0;
 
@@ -2398,11 +2406,12 @@ export function isBaseOnOrInUnifiedTerrain(
   );
   const minFloorZ = Math.min(...group.map((p) => p.floorZ));
   if (unitZ < minFloorZ - 0.25 || unitZ > maxTopZ + 0.25) return false;
+  const walkableParts = group.filter((p) => !isNonStandableBarrierPiece(p));
+  const unionPolys = (walkableParts.length > 0 ? walkableParts : group).map(
+    (p) => p.points
+  );
   return (
-    computeBasePolygonUnionOverlapRatio(
-      footprint,
-      group.map((p) => p.points)
-    ) >
+    computeBasePolygonUnionOverlapRatio(footprint, unionPolys) >
     minOverlapRatio + 1e-6
   );
 }
@@ -4778,6 +4787,7 @@ export function detectLedgeDropOffProximity(input: {
 
     for (const w of terrain) {
       if (w.points.length < 3) continue;
+      if (w.tags.includes("smoke")) continue;
       if (w.blockingZ < wallMinTopZ && w.floorZ < wallMinTopZ) continue;
       if (w.undersideZ !== undefined && w.undersideZ >= unitZ + 1.0) continue;
       if (
@@ -7277,6 +7287,21 @@ export interface ComputeLoS25DInput {
   terrain: TerrainPiece[];
   statusFlags: StatusFlagDef[];
   infiniteHeightTags?: readonly string[];
+  ignoreTerrainIds?: ReadonlySet<string>;
+}
+
+function filterIgnoredTerrainPieces(
+  terrain: readonly TerrainPiece[],
+  ignoreTerrainIds?: ReadonlySet<string>
+): TerrainPiece[] {
+  if (!ignoreTerrainIds || ignoreTerrainIds.size === 0) {
+    return terrain as TerrainPiece[];
+  }
+  return terrain.filter(
+    (t) =>
+      !ignoreTerrainIds.has(t.id) &&
+      (!t.compoundId || !ignoreTerrainIds.has(t.compoundId))
+  );
 }
 
 const DEFAULT_INFINITE_HEIGHT_TAGS: readonly string[] = ["smoke"];
@@ -7648,10 +7673,12 @@ export function computeLoS25D(input: ComputeLoS25DInput): LoSResult25D {
     observerState,
     targetProfile,
     targetState,
-    terrain,
+    terrain: rawTerrain,
     statusFlags,
     infiniteHeightTags = DEFAULT_INFINITE_HEIGHT_TAGS,
+    ignoreTerrainIds,
   } = input;
+  const terrain = filterIgnoredTerrainPieces(rawTerrain, ignoreTerrainIds);
   const infSet = new Set(infiniteHeightTags);
 
   const gapInfo = measureBaseEdgeGap2D(
@@ -8173,15 +8200,18 @@ export function computeUnitToPointLoS25D(input: {
   terrain: readonly TerrainPiece[];
   statusFlags: readonly StatusFlagDef[];
   infiniteHeightTags?: readonly string[];
+  ignoreTerrainIds?: ReadonlySet<string>;
 }): { p1: Point2D; p2: Point2D; horizGap: number; gap3D: number; status: LoSStatus } {
   const {
     observerProfile,
     observerState,
     targetPoint,
-    terrain,
+    terrain: rawTerrain,
     statusFlags,
     infiniteHeightTags = DEFAULT_INFINITE_HEIGHT_TAGS,
+    ignoreTerrainIds,
   } = input;
+  const terrain = filterIgnoredTerrainPieces(rawTerrain, ignoreTerrainIds);
   const closest = findClosestPointOnBasePerimeter2D(
     { x: targetPoint.x, y: targetPoint.y },
     {
@@ -8226,15 +8256,18 @@ export function computePointToUnitLoS25D(input: {
   terrain: readonly TerrainPiece[];
   statusFlags: readonly StatusFlagDef[];
   infiniteHeightTags?: readonly string[];
+  ignoreTerrainIds?: ReadonlySet<string>;
 }): { p1: Point2D; p2: Point2D; horizGap: number; gap3D: number; status: LoSStatus } {
   const {
     originPoint,
     targetProfile,
     targetState,
-    terrain,
+    terrain: rawTerrain,
     statusFlags,
     infiniteHeightTags = DEFAULT_INFINITE_HEIGHT_TAGS,
+    ignoreTerrainIds,
   } = input;
+  const terrain = filterIgnoredTerrainPieces(rawTerrain, ignoreTerrainIds);
   const closest = findClosestPointOnBasePerimeter2D(
     { x: originPoint.x, y: originPoint.y },
     {
@@ -8277,15 +8310,17 @@ export function computePointToPointLoS25D(input: {
   pointB: { x: number; y: number; z: number };
   terrain: readonly TerrainPiece[];
   infiniteHeightTags?: readonly string[];
+  ignoreTerrainIds?: ReadonlySet<string>;
 }): LoSStatus {
   const infSet = new Set(input.infiniteHeightTags ?? DEFAULT_INFINITE_HEIGHT_TAGS);
+  const terrain = filterIgnoredTerrainPieces(input.terrain, input.ignoreTerrainIds);
   return evaluateSegmentSpanLoS25D(
     { x: input.pointA.x, y: input.pointA.y },
     input.pointA.z + 0.04,
     { x: input.pointB.x, y: input.pointB.y },
     input.pointB.z,
     0.04,
-    input.terrain,
+    terrain,
     infSet
   );
 }

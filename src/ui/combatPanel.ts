@@ -713,8 +713,14 @@ export class CombatPanel {
       isHeavyWeapon: action.parsed.hasHeavy,
       isSubmachineGun: Boolean(action.isSubmachineGun),
       isSubmachineGunSecondBurst: isSmgSecond,
+      isMeleeAttack: action.isMeleeAttack,
+      isTrueAttack: Boolean(
+        (action.isRangedAttack || action.isMeleeAttack) &&
+          !action.isRainingBlood
+      ),
       subAttackIndex: subIdx,
       unitDeltas: plan.unitDeltas,
+      removedTerrainIds: plan.removedTerrainIds,
       setsCharmOfAcediaPending: plan.setsCharmOfAcediaPending,
       consumesCharmOfAcedia: plan.consumesCharmOfAcedia,
       consumesTaediumRisky: plan.consumesTaediumRisky,

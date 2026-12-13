@@ -1,0 +1,1464 @@
+import { describeDicePool } from "../engine/dice";
+import { isUnitNonBlocking } from "../engine/geometry";
+import {
+  applyMorpheanMindDecision,
+  autoDeployRemainingUnits,
+  beginMoralePhase,
+  chooseFirstActivationSide,
+  chooseSimultaneousMoraleOrder,
+  countDeploymentForceModels,
+  deployUnitFromBench,
+  getEligibleBenchUnitsForCurrentStep,
+  lockTerrainAndBeginDzRollOff,
+  resolveDzChoiceAndStartDeployment,
+  resolveSideMoraleCheck,
+  resolveStartOfTurnTask,
+  scoreTurnObjectivesAndAdvance,
+  syncDeedsVp,
+  validateDeploymentPlacement,
+} from "../engine/matchLoop";
+import type { EngineStore } from "../engine/state";
+import type { Point2D, Side, UnitProfile } from "../engine/types";
+import {
+  collectUnitTraitTokens,
+  generateVerifiedBattlefield,
+  getScenarioDescriptor,
+  resolveBaseArchetypeModelId,
+} from "../rulesets/v1_0";
+import type { ToastTone } from "./rightSidebar";
+
+export interface TurnHudCallbacks {
+  onToast: (message: string, tone?: ToastTone) => void;
+  onOpenMatchSetup: () => void;
+  onPanToUnit: (unitId: string) => void;
+  onFitBoard: () => void;
+}
+
+function escapeHtml(raw: string): string {
+  return raw
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
+function parseManualDiceList(raw: string): number[] | null {
+  const nums = raw
+    .split(/[\s,;]+/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .map((s) => Number.parseInt(s, 10));
+  if (nums.length === 0 || nums.some((n) => !Number.isFinite(n))) {
+    return null;
+  }
+  return nums;
+}
+
+export class TurnHud {
+  private container: HTMLElement;
+  private store: EngineStore;
+  private callbacks: TurnHudCallbacks;
+  private rootEl: HTMLDivElement;
+
+  private deedsPopoverOpen = false;
+  private terrainEditedFlag = false;
+  private terrainBuilderSide: Side = "south";
+  private stagedSacrificeIds = new Set<string>();
+  private selectedMorpheanTargetId = "";
+  private manualMoraleText: Record<Side, string> = { south: "", north: "" };
+  private knownClaimedSignature = "";
+
+  constructor(
+    canvasStageContainer: HTMLElement,
+    store: EngineStore,
+    callbacks: TurnHudCallbacks
+  ) {
+    this.container = canvasStageContainer;
+    this.store = store;
+    this.callbacks = callbacks;
+
+    this.rootEl = document.createElement("div");
+    this.rootEl.id = "turn-hud";
+    this.rootEl.className = "turn-hud-wrap hidden";
+    this.rootEl.setAttribute("role", "region");
+    this.rootEl.setAttribute("aria-label", "Scenario Match Turn & Phase HUD");
+    this.container.appendChild(this.rootEl);
+
+    this.rootEl.addEventListener("pointerdown", (e) => e.stopPropagation());
+    this.rootEl.addEventListener("wheel", (e) => e.stopPropagation());
+
+    this.syncClaimedDeedTracker(true);
+    this.render();
+    this.store.subscribe(() => {
+      this.syncClaimedDeedTracker(false);
+      this.render();
+    });
+  }
+
+  closePopovers(): boolean {
+    if (!this.deedsPopoverOpen) return false;
+    this.deedsPopoverOpen = false;
+    this.render();
+    return true;
+  }
+
+  /**
+   * Invoked when the player clicks a point on the canvas while `deploy_unit` pick mode is armed.
+   */
+  handleCanvasDeployPick(unitId: string, worldPoint: Point2D): boolean {
+    const state = this.store.getState();
+    const ruleset = this.store.getRuleset();
+    const sc = state.scenarioState;
+    const cfg = state.matchConfig;
+    if (!sc || !cfg || sc.phase !== "deployment") return false;
+
+    const descriptor = getScenarioDescriptor(cfg.scenarioId);
+    const useNormalFallback = sc.deployment?.infiltratorMode === "normal";
+    const check = validateDeploymentPlacement(state, ruleset, descriptor, {
+      unitId,
+      x: worldPoint.x,
+      y: worldPoint.y,
+      useNormalFallback,
+    });
+    if (!check.ok) {
+      this.callbacks.onToast(check.reason, "error");
+      return true;
+    }
+
+    const prof = this.store.findUnitProfile(unitId);
+    this.store.applyMatchStateMutation((draft) => {
+      deployUnitFromBench(draft, ruleset, descriptor, {
+        unitId,
+        x: worldPoint.x,
+        y: worldPoint.y,
+        useNormalFallback,
+      });
+    });
+
+    // Auto-arm next eligible bench unit if still in deployment!
+    const after = this.store.getState();
+    if (after.scenarioState?.phase === "deployment") {
+      const nextStep = getEligibleBenchUnitsForCurrentStep(
+        after,
+        ruleset,
+        descriptor
+      );
+      if (nextStep && nextStep.units.length > 0) {
+        this.store.setCanvasPickMode({
+          kind: "deploy_unit",
+          unitId: nextStep.units[0].id,
+          side: nextStep.side,
+          allowInfiltrateBand: nextStep.wave === "infiltrator",
+        });
+      } else {
+        this.store.clearCanvasPickMode();
+      }
+    } else {
+      this.store.clearCanvasPickMode();
+      this.callbacks.onToast(
+        "Deployment complete — Turn 1 Initiative Phase started!",
+        "success"
+      );
+      return true;
+    }
+
+    this.callbacks.onToast(
+      `Deployed [${prof?.code ?? unitId}] at (${worldPoint.x.toFixed(
+        1
+      )}", ${worldPoint.y.toFixed(1)}").`,
+      "info"
+    );
+    return true;
+  }
+
+  triggerEndTurnToMorale(): void {
+    const state = this.store.getState();
+    const cfg = state.matchConfig;
+    if (!cfg || !state.scenarioState) return;
+    const descriptor = getScenarioDescriptor(cfg.scenarioId);
+    const ruleset = this.store.getRuleset();
+
+    this.store.clearCanvasPickMode();
+    this.store.clearCombatTargeting();
+    this.store.applyMatchStateMutation((draft) => {
+      beginMoralePhase(draft, ruleset, descriptor);
+    });
+    this.callbacks.onToast(
+      `Turn ${state.turn} Activations ended — entering Morale & Objective Scoring Phase.`,
+      "info"
+    );
+  }
+
+  private syncClaimedDeedTracker(silent: boolean): void {
+    const state = this.store.getState();
+    const sc = state.scenarioState;
+    if (!sc) {
+      this.knownClaimedSignature = "";
+      return;
+    }
+    const entries = Object.values(sc.claimedDeeds);
+    const prevSet = new Set(
+      this.knownClaimedSignature ? this.knownClaimedSignature.split("|") : []
+    );
+    const nextKeys = entries.map((c) => `${c.deedId}:${c.side}`);
+    this.knownClaimedSignature = nextKeys.sort().join("|");
+
+    if (!silent && nextKeys.length > prevSet.size) {
+      for (const claim of entries) {
+        const k = `${claim.deedId}:${claim.side}`;
+        if (!prevSet.has(k)) {
+          const sideName = state.rosters[claim.side].name;
+          this.callbacks.onToast(
+            `🏆 Glorious Deed Claimed: ${claim.deedName} (+1 VP for ${sideName})!`,
+            "success"
+          );
+        }
+      }
+    }
+  }
+
+  private detectPreDeployWretchedSacrifices(): Array<{
+    unit: UnitProfile;
+    side: Side;
+    reasonLabel: string;
+  }> {
+    const state = this.store.getState();
+    const { catalog } = this.store.getRuleset();
+    const out: Array<{ unit: UnitProfile; side: Side; reasonLabel: string }> =
+      [];
+
+    for (const side of ["south", "north"] as const) {
+      const profiles = state.rosters[side].profiles;
+      const sideHasAltar = profiles.some((p) => {
+        const t = collectUnitTraitTokens(p, catalog, state.rosters[side].faction);
+        return t.ids.has("eq_altaroftorment") || t.names.has("altar of torment");
+      });
+      const sideHasMaidenFlail = profiles.some((p) => {
+        const t = collectUnitTraitTokens(p, catalog, state.rosters[side].faction);
+        return (
+          t.ids.has("eq_ironmaidenflail") || t.names.has("iron maiden flail")
+        );
+      });
+      if (!sideHasAltar && !sideHasMaidenFlail) continue;
+
+      for (const p of profiles) {
+        const baseArch = resolveBaseArchetypeModelId(catalog, p);
+        if (
+          baseArch === "md_wretched" ||
+          baseArch === "md_wretchedheretic"
+        ) {
+          const reasons: string[] = [];
+          if (sideHasAltar) reasons.push("Altar Pain Engine");
+          if (sideHasMaidenFlail) reasons.push("Iron Maiden Crushed Inside");
+          out.push({
+            unit: p,
+            side,
+            reasonLabel: reasons.join(" / "),
+          });
+        }
+      }
+    }
+    return out;
+  }
+
+  private placeSingleNextBenchUnit(targetUnitId?: string): void {
+    const state = this.store.getState();
+    const ruleset = this.store.getRuleset();
+    const cfg = state.matchConfig;
+    const sc = state.scenarioState;
+    if (!cfg || !sc || sc.phase !== "deployment") return;
+    const descriptor = getScenarioDescriptor(cfg.scenarioId);
+    const step = getEligibleBenchUnitsForCurrentStep(
+      state,
+      ruleset,
+      descriptor
+    );
+    if (!step || step.units.length === 0) return;
+
+    const unit =
+      (targetUnitId
+        ? step.units.find((u) => u.id === targetUnitId)
+        : undefined) ?? step.units[0];
+    const ownDz = state.deploymentZones.find((d) => d.side === unit.side);
+    const bw = state.board.width;
+    const bh = state.board.height;
+    const dzMinY = ownDz
+      ? Math.min(...ownDz.points.map((p) => p.y))
+      : unit.side === "south"
+      ? 0
+      : bh - 6;
+    const dzMaxY = ownDz
+      ? Math.max(...ownDz.points.map((p) => p.y))
+      : unit.side === "south"
+      ? 6
+      : bh;
+    const band =
+      step.wave === "infiltrator"
+        ? sc.deployment?.infiltratorBandInches ?? 6
+        : 0;
+    const useNormalFallback = sc.deployment?.infiltratorMode === "normal";
+
+    const yList =
+      unit.side === "south"
+        ? step.wave === "infiltrator"
+          ? [dzMaxY + Math.max(1.5, band - 1.6), dzMaxY + 2.0, dzMaxY - 1.8]
+          : [dzMaxY - 1.8, (dzMinY + dzMaxY) * 0.5, dzMinY + 1.8]
+        : step.wave === "infiltrator"
+        ? [dzMinY - Math.max(1.5, band - 1.6), dzMinY - 2.0, dzMinY + 1.8]
+        : [dzMinY + 1.8, (dzMinY + dzMaxY) * 0.5, dzMaxY - 1.8];
+
+    let chosenSpot: Point2D | null = null;
+    for (const cy of yList) {
+      for (let gx = 2.2; gx <= bw - 2.2; gx += 1.5) {
+        const res = validateDeploymentPlacement(state, ruleset, descriptor, {
+          unitId: unit.id,
+          x: gx,
+          y: cy,
+          useNormalFallback,
+        });
+        if (res.ok) {
+          chosenSpot = { x: gx, y: cy };
+          break;
+        }
+      }
+      if (chosenSpot) break;
+    }
+
+    if (!chosenSpot) {
+      this.callbacks.onToast(
+        `Could not find an open automatic slot for [${unit.code}] — click a valid spot on the board.`,
+        "error"
+      );
+      return;
+    }
+
+    this.store.clearCanvasPickMode();
+    this.store.applyMatchStateMutation((draft) => {
+      deployUnitFromBench(draft, ruleset, descriptor, {
+        unitId: unit.id,
+        x: chosenSpot!.x,
+        y: chosenSpot!.y,
+        useNormalFallback,
+      });
+    });
+  }
+
+  private renderDeedsPopoverHtml(): string {
+    if (!this.deedsPopoverOpen) return "";
+    const state = this.store.getState();
+    const ruleset = this.store.getRuleset();
+    const sc = state.scenarioState;
+    const cfg = state.matchConfig;
+    if (!sc || !cfg) return "";
+
+    const descriptor = getScenarioDescriptor(cfg.scenarioId);
+    const activeDeeds = descriptor.resolveActiveGloriousDeeds(state, ruleset);
+
+    const rows = activeDeeds
+      .map((d) => {
+        const claim = sc.claimedDeeds[d.id];
+        const claimPill = claim
+          ? `<span class="thud-deed-claim claim-${claim.side}">✓ ${escapeHtml(
+              state.rosters[claim.side].name
+            )} (T${claim.turn})</span>`
+          : `<span class="thud-deed-open">Unclaimed (+${d.vp} VP)</span>`;
+        return `
+          <div class="thud-deed-row ${claim ? "is-claimed" : ""}">
+            <div class="thud-deed-top">
+              <strong>🏆 ${escapeHtml(d.name)}</strong>
+              ${claimPill}
+            </div>
+            <div class="thud-deed-desc">${escapeHtml(d.summary)}</div>
+            <div class="thud-deed-override">
+              <span class="rs-micro-hint">Referee:</span>
+              <button type="button" class="mini-btn ${
+                claim?.side === "south" ? "primary-mini" : ""
+              }" data-thud-deed-set="${escapeHtml(d.id)}:south">Claim South</button>
+              <button type="button" class="mini-btn ${
+                claim?.side === "north" ? "primary-mini" : ""
+              }" data-thud-deed-set="${escapeHtml(d.id)}:north">Claim North</button>
+              ${
+                claim
+                  ? `<button type="button" class="mini-btn" data-thud-deed-set="${escapeHtml(
+                      d.id
+                    )}:clear">Clear</button>`
+                  : ""
+              }
+            </div>
+          </div>
+        `;
+      })
+      .join("");
+
+    return `
+      <div class="thud-deeds-popover" role="dialog" aria-label="Glorious Deeds Tracker">
+        <div class="thud-pop-head">
+          <strong>🏆 Glorious Deeds (+1 VP each, Once per Match)</strong>
+          <button type="button" id="thud-close-deeds" class="mini-btn">✕</button>
+        </div>
+        <div class="thud-deeds-list">${rows}</div>
+      </div>
+    `;
+  }
+
+  private renderPhaseDrawerHtml(): string {
+    const state = this.store.getState();
+    const ruleset = this.store.getRuleset();
+    const sc = state.scenarioState;
+    const cfg = state.matchConfig;
+    if (!sc || !cfg) return "";
+
+    const descriptor = getScenarioDescriptor(cfg.scenarioId);
+    const southName = state.rosters.south.name;
+    const northName = state.rosters.north.name;
+
+    // 1. TERRAIN REVIEW
+    if (sc.phase === "terrain_review") {
+      return `
+        <div class="thud-phase-drawer">
+          <div class="thud-drawer-row">
+            <span class="thud-phase-hint">🛠 <strong>Pre-Game Terrain Review:</strong> Drag or rotate non-objective terrain freely. Objective Ruins remain anchored.</span>
+            <label class="checkbox-row">
+              <input type="checkbox" id="thud-ter-edited" ${
+                this.terrainEditedFlag ? "checked" : ""
+              } />
+              <span>Asymmetric Edit (Non-builder chooses DZ, p. 32)</span>
+            </label>
+            ${
+              this.terrainEditedFlag
+                ? `
+                  <select id="thud-ter-builder" class="field-input compact-select thud-inline-sel">
+                    <option value="south" ${
+                      this.terrainBuilderSide === "south" ? "selected" : ""
+                    }>Builder: ${escapeHtml(southName)}</option>
+                    <option value="north" ${
+                      this.terrainBuilderSide === "north" ? "selected" : ""
+                    }>Builder: ${escapeHtml(northName)}</option>
+                  </select>
+                `
+                : ""
+            }
+            <button type="button" id="thud-reroll-map" class="action-btn secondary-btn compact-btn">
+              🎲 Reroll Seed
+            </button>
+            <button type="button" id="thud-lock-terrain" class="action-btn primary-btn compact-btn">
+              🔒 Lock Terrain &amp; Roll Off DZs →
+            </button>
+          </div>
+        </div>
+      `;
+    }
+
+    // 2. DZ ROLL-OFF
+    if (sc.phase === "deployment_rolloff" && sc.dzRollOff) {
+      const ro = sc.dzRollOff;
+      const chooserName = state.rosters[ro.chooserSide].name;
+      const sacrifices = this.detectPreDeployWretchedSacrifices();
+      const sacHtml =
+        sacrifices.length > 0
+          ? `
+            <div class="thud-sac-row">
+              <span class="rs-micro-hint">Pre-Deployment Wretched Sacrifices (excluded from starting Morale count):</span>
+              ${sacrifices
+                .map(
+                  (s) => `
+                    <label class="checkbox-row">
+                      <input type="checkbox" data-thud-sac="${escapeHtml(
+                        s.unit.id
+                      )}" ${
+                    this.stagedSacrificeIds.has(s.unit.id) ? "checked" : ""
+                  } />
+                      <span>[${escapeHtml(s.unit.code)}] ${escapeHtml(
+                    s.unit.name
+                  )} (${escapeHtml(s.reasonLabel)})</span>
+                    </label>
+                  `
+                )
+                .join("")}
+            </div>
+          `
+          : "";
+
+      const headline =
+        ro.reason === "asymmetric_non_builder"
+          ? `Asymmetric Layout (p. 32): Non-builder <strong>${escapeHtml(
+              chooserName
+            )}</strong> chooses Deployment Zone.`
+          : `DZ Roll-Off: ${escapeHtml(southName)} rolled <strong>${
+              ro.southRoll
+            }</strong> vs ${escapeHtml(northName)} rolled <strong>${
+              ro.northRoll
+            }</strong> — <strong>${escapeHtml(
+              chooserName
+            )}</strong> chooses Deployment Zone!`;
+
+      return `
+        <div class="thud-phase-drawer">
+          <div class="thud-drawer-row">
+            <span>🎲 ${headline}</span>
+            <div class="thud-actions-inline">
+              <button type="button" id="thud-dz-keep" class="action-btn primary-btn compact-btn">
+                ✓ Keep Current DZs &amp; Deploy
+              </button>
+              <button type="button" id="thud-dz-swap" class="action-btn secondary-btn compact-btn">
+                ⇄ Swap North ⇄ South DZs &amp; Deploy
+              </button>
+            </div>
+          </div>
+          ${sacHtml}
+        </div>
+      `;
+    }
+
+    // 3. DEPLOYMENT BENCH
+    if (sc.phase === "deployment" && sc.deployment) {
+      const dep = sc.deployment;
+      const step = getEligibleBenchUnitsForCurrentStep(
+        state,
+        ruleset,
+        descriptor
+      );
+      const sForceCount = countDeploymentForceModels(
+        state,
+        ruleset,
+        descriptor,
+        "south"
+      );
+      const nForceCount = countDeploymentForceModels(
+        state,
+        ruleset,
+        descriptor,
+        "north"
+      );
+      const pickMode = this.store.getCanvasPickMode();
+      const activePickUnitId =
+        pickMode?.kind === "deploy_unit" ? pickMode.unitId : null;
+
+      const waveBadge =
+        dep.wave === "infiltrator"
+          ? `<span class="thud-wave-pill wave-infil">Wave 2: INFILTRATORS (${
+              dep.infiltratorMode === "normal"
+                ? `Own DZ + ${dep.infiltratorBandInches}"`
+                : 'Special ≥8" Out of LoS'
+            })</span>`
+          : `<span class="thud-wave-pill">Wave 1: Standard Models (Wholly in Own DZ)</span>`;
+
+      const chipsHtml = (step?.units ?? [])
+        .map((u) => {
+          const cls = descriptor.classifyDeploymentUnit(state, ruleset, u);
+          const tags: string[] = [];
+          if (cls.isInsomniac) tags.push("INSOMNIAC 1ST");
+          if (cls.isInfiltrator) tags.push("INFIL");
+          if (cls.seedDugInOnOpen) tags.push("Shovel");
+          if (cls.activatesMartyrdomPills) tags.push("Pills");
+          if (Object.keys(cls.boundAmmunitionMap).length > 0) tags.push("Ammo");
+          if (cls.isParanoid) tags.push('Paranoid >8"');
+          if (cls.isShellShocked) tags.push("Shell-shock");
+          if (descriptor.findPairedCompanionToCoDeploy?.(state, ruleset, u)) {
+            tags.push("+Dog");
+          }
+          const isArmed = activePickUnitId === u.id;
+          return `
+            <button
+              type="button"
+              class="thud-bench-chip side-${u.side} ${isArmed ? "armed" : ""}"
+              data-thud-arm-deploy="${escapeHtml(u.id)}"
+              title="Click to arm [${escapeHtml(u.code)}] ${escapeHtml(
+            u.name
+          )}, then click on the battlefield to deploy"
+            >
+              <strong>[${escapeHtml(u.code)}]</strong> ${escapeHtml(u.name)}
+              ${
+                tags.length > 0
+                  ? `<span class="thud-chip-meta">${escapeHtml(
+                      tags.join("•")
+                    )}</span>`
+                  : ""
+              }
+            </button>
+          `;
+        })
+        .join("");
+
+      return `
+        <div class="thud-phase-drawer">
+          <div class="thud-drawer-row">
+            <span>
+              <strong>${escapeHtml(
+                state.rosters[dep.nextSide].name
+              )}</strong> to deploy 1 model
+              <span class="rs-micro-hint">(Force count S:${sForceCount} vs N:${nForceCount})</span>
+            </span>
+            ${waveBadge}
+            <div class="thud-actions-inline">
+              <button type="button" id="thud-place-one" class="action-btn secondary-btn compact-btn" title="Automatically place the next 1 eligible model for ${escapeHtml(
+                state.rosters[dep.nextSide].name
+              )}">
+                📍 Place Next 1
+              </button>
+              <button type="button" id="thud-autodeploy-all" class="action-btn brass-btn compact-btn" title="Instantly deploy all remaining models on both sides into legal DZ / Infiltrator positions">
+                ⚡ Auto-Deploy Remaining
+              </button>
+            </div>
+          </div>
+          <div class="thud-bench-strip">
+            ${
+              chipsHtml ||
+              `<span class="rs-micro-hint">No remaining models in this wave.</span>`
+            }
+          </div>
+        </div>
+      `;
+    }
+
+    // 4. INITIATIVE PHASE
+    if (sc.phase === "initiative" && sc.initiative) {
+      const init = sc.initiative;
+      const tieText = init.tieBreakRoll
+        ? ` (Tie D6: S ${init.tieBreakRoll.south} vs N ${init.tieBreakRoll.north})`
+        : "";
+      const holderName = state.rosters[init.winnerSide].name;
+      const otherSide: Side = init.winnerSide === "south" ? "north" : "south";
+      const otherName = state.rosters[otherSide].name;
+
+      // Step A: Sloth Morphean Mind BEFORE Start-of-Turn tasks & 1st/2nd activation choice
+      if (init.morpheanMindAvailable && !init.morpheanMindDecided) {
+        const oppSide: Side =
+          init.rawWinnerSide === "south" ? "north" : "south";
+        const oppUnits = state.rosters[oppSide].profiles.filter((p) => {
+          const u = state.units[p.id];
+          return Boolean(u && !isUnitNonBlocking(u, ruleset.statusFlags));
+        });
+        if (
+          !this.selectedMorpheanTargetId ||
+          !oppUnits.some((p) => p.id === this.selectedMorpheanTargetId)
+        ) {
+          this.selectedMorpheanTargetId = oppUnits[0]?.id ?? "";
+        }
+
+        return `
+          <div class="thud-phase-drawer">
+            <div class="thud-drawer-row">
+              <span>
+                🦥 <strong>Morphean Mind (${escapeHtml(
+                  state.rosters[init.rawWinnerSide].name
+                )} won Initiative — Standing S:${
+          init.standingCounts.south
+        } vs N:${init.standingCounts.north}${escapeHtml(tieText)}):</strong>
+                Give Initiative to ${escapeHtml(
+                  state.rosters[oppSide].name
+                )} to lock 1 enemy model out of their 1st Activation?
+              </span>
+            </div>
+            <div class="thud-drawer-row">
+              <select id="thud-morphean-target" class="field-input compact-select thud-inline-sel">
+                ${oppUnits
+                  .map(
+                    (p) =>
+                      `<option value="${escapeHtml(p.id)}" ${
+                        p.id === this.selectedMorpheanTargetId ? "selected" : ""
+                      }>Lock [${escapeHtml(p.code)}] ${escapeHtml(
+                        p.name
+                      )}</option>`
+                  )
+                  .join("")}
+              </select>
+              <button type="button" id="thud-morphean-give" class="action-btn brass-btn compact-btn" ${
+                oppUnits.length === 0 ? "disabled" : ""
+              }>
+                🎁 Give Initiative &amp; Lock Enemy Model
+              </button>
+              <button type="button" id="thud-morphean-keep" class="action-btn secondary-btn compact-btn">
+                Keep Initiative
+              </button>
+            </div>
+          </div>
+        `;
+      }
+
+      const unresolvedTasks = init.pendingStartOfTurnTasks.filter(
+        (t) => !t.resolved
+      );
+      const tasksHtml =
+        unresolvedTasks.length > 0
+          ? `
+            <div class="thud-tasks-row">
+              <span class="rs-micro-hint">Start-of-Turn Tasks (ordered by ${escapeHtml(
+                holderName
+              )}):</span>
+              ${unresolvedTasks
+                .map(
+                  (t) => `
+                    <button type="button" class="mini-btn primary-mini" data-thud-task="${escapeHtml(
+                      t.id
+                    )}" title="${escapeHtml(t.detail)}">
+                      ✓ ${escapeHtml(t.label)}
+                    </button>
+                  `
+                )
+                .join("")}
+            </div>
+          `
+          : "";
+
+      const lockedNote = init.morpheanMindLockedUnitId
+        ? (() => {
+            const lp = this.store.findUnitProfile(
+              init.morpheanMindLockedUnitId!
+            );
+            return lp
+              ? ` • 🦥 Locked [${escapeHtml(lp.code)}] from 1st Activation`
+              : "";
+          })()
+        : "";
+
+      return `
+        <div class="thud-phase-drawer">
+          <div class="thud-drawer-row">
+            <span>
+              ⚡ <strong>Turn ${state.turn} Initiative:</strong> Standing S:<strong>${
+        init.standingCounts.south
+      }</strong> vs N:<strong>${init.standingCounts.north}</strong>${escapeHtml(
+        tieText
+      )}
+              → <strong>${escapeHtml(
+                holderName
+              )}</strong> holds Initiative${lockedNote}
+            </span>
+            <div class="thud-actions-inline">
+              <button type="button" data-thud-first-side="${
+                init.winnerSide
+              }" class="action-btn primary-btn compact-btn">
+                ▶ ${escapeHtml(holderName)} Activates 1st
+              </button>
+              <button type="button" data-thud-first-side="${otherSide}" class="action-btn secondary-btn compact-btn">
+                ⏭ Pass (${escapeHtml(otherName)} Activates 1st)
+              </button>
+            </div>
+          </div>
+          ${tasksHtml}
+        </div>
+      `;
+    }
+
+    // 5. MORALE & END-OF-TURN SCORING
+    if (sc.phase === "morale" && sc.moralePhase) {
+      const mp = sc.moralePhase;
+      const sInfo = descriptor.evaluateMorale(state, ruleset, "south");
+      const nInfo = descriptor.evaluateMorale(state, ruleset, "north");
+      const initHolder: Side = sc.initiative?.winnerSide ?? "south";
+
+      const orderBanner = !mp.orderDecided
+        ? `
+          <div class="thud-drawer-row thud-morale-order-bar">
+            <span>⚖ Both Forces must test Morale! Initiative holder <strong>${escapeHtml(
+              state.rosters[initHolder].name
+            )}</strong> chooses who rolls first:</span>
+            <div class="thud-actions-inline">
+              <button type="button" data-thud-morale-order="south" class="action-btn secondary-btn compact-btn">
+                ${escapeHtml(southName)} Rolls 1st
+              </button>
+              <button type="button" data-thud-morale-order="north" class="action-btn secondary-btn compact-btn">
+                ${escapeHtml(northName)} Rolls 1st
+              </button>
+            </div>
+          </div>
+        `
+        : "";
+
+      const orderedSides: Side[] =
+        mp.orderFirstSide === "north" ? ["north", "south"] : ["south", "north"];
+
+      const sideCards = orderedSides
+        .map((side) => {
+          const info = side === "south" ? sInfo : nInfo;
+          const otherSide: Side = side === "south" ? "north" : "south";
+          const checked = mp.checkedSides[side];
+          const waitingForOther =
+            !checked &&
+            mp.orderDecided &&
+            mp.orderFirstSide === otherSide &&
+            !mp.checkedSides[otherSide];
+          const pool = describeDicePool("action", info.diceMod);
+
+          let actionControls = "";
+          if (!checked && !waitingForOther) {
+            if (info.hasGreatBanner) {
+              actionControls = `
+                <div class="thud-morale-btns">
+                  <button type="button" class="action-btn primary-btn compact-btn" data-thud-morale-act="${side}:great_banner_pass">
+                    🚩 Great Banner: Hold Ground
+                  </button>
+                  <button type="button" class="action-btn danger-btn compact-btn" data-thud-morale-act="${side}:great_banner_flee">
+                    🏳 Choose to Flee
+                  </button>
+                </div>
+              `;
+            } else if (info.hasProudDefiance) {
+              actionControls = `
+                <div class="thud-morale-btns">
+                  <button type="button" class="action-btn primary-btn compact-btn" data-thud-morale-act="${side}:roll">
+                    🛡 Confirm Proud Defiance (Immune)
+                  </button>
+                </div>
+              `;
+            } else {
+              actionControls = `
+                <div class="thud-morale-btns">
+                  <button type="button" class="action-btn dice-roll-btn compact-btn" data-thud-morale-act="${side}:roll">
+                    🎲 Roll ${pool.poolSize}D6 (${
+                info.diceMod >= 0 ? `+${info.diceMod}` : info.diceMod
+              }D)
+                  </button>
+                  <input
+                    type="text"
+                    class="field-input thud-phys-dice"
+                    data-thud-phys-in="${side}"
+                    value="${escapeHtml(this.manualMoraleText[side])}"
+                    placeholder="${pool.poolSize}d6 e.g. 4,5"
+                    title="Enter ${pool.poolSize} physical D6 value(s)"
+                  />
+                  <button type="button" class="action-btn secondary-btn compact-btn" data-thud-morale-act="${side}:manual_dice">
+                    Physical
+                  </button>
+                </div>
+              `;
+            }
+          } else if (
+            checked &&
+            info.requiresMoraleCheck &&
+            Boolean(state.sideState?.[side]?.shaken) &&
+            !mp.passedSides[side]
+          ) {
+            actionControls = `
+              <div class="thud-morale-btns">
+                <span class="thud-shaken-note">⚠ Failed → Marked SHAKEN</span>
+                <button type="button" class="action-btn danger-btn compact-btn" data-thud-morale-act="${side}:sound_retreat">
+                  🏳 Sound the Retreat
+                </button>
+              </div>
+            `;
+          } else if (waitingForOther) {
+            actionControls = `<span class="rs-micro-hint">Waiting for ${escapeHtml(
+              state.rosters[otherSide].name
+            )} to roll first...</span>`;
+          }
+
+          const statePill = !info.requiresMoraleCheck
+            ? `<span class="thud-m-pill ok">✓ Morale Secure</span>`
+            : checked
+            ? mp.passedSides[side]
+              ? `<span class="thud-m-pill ok">✓ Passed Morale</span>`
+              : `<span class="thud-m-pill warn">⚠ Shaken</span>`
+            : `<span class="thud-m-pill req">⚠ Check Required</span>`;
+
+          return `
+            <div class="thud-morale-card side-${side}">
+              <div class="thud-mc-top">
+                <strong>${escapeHtml(info.rosterName)}</strong>
+                ${statePill}
+              </div>
+              <div class="thud-mc-meta">
+                Casualties <strong>${info.casualtiesWeight}</strong> (${
+            info.downWeight
+          }⬇ + ${info.ooaWeight}☠) / Threshold <strong>${
+            info.threshold
+          }</strong> (Start ${info.startingMoraleCount}${
+            info.shrineStandingBonus > 0
+              ? ` +${info.shrineStandingBonus} Shrine`
+              : ""
+          })
+                ${
+                  info.modifierBadges.length > 0
+                    ? ` • ${info.modifierBadges.map(escapeHtml).join(", ")}`
+                    : ""
+                }
+              </div>
+              ${actionControls}
+            </div>
+          `;
+        })
+        .join("");
+
+      const objs = descriptor.evaluateObjectives(state, ruleset);
+      const southVpGain = objs
+        .filter((o) => o.controlledBy === "south")
+        .reduce((s, o) => s + o.vpValue, 0);
+      const northVpGain = objs
+        .filter((o) => o.controlledBy === "north")
+        .reduce((s, o) => s + o.vpValue, 0);
+      const bothChecked = mp.checkedSides.south && mp.checkedSides.north;
+
+      return `
+        <div class="thud-phase-drawer">
+          ${orderBanner}
+          <div class="thud-morale-grid">${sideCards}</div>
+          <div class="thud-drawer-row thud-score-foot">
+            <span>
+              ☩ <strong>End of Turn ${state.turn} Objective Scoring:</strong>
+              ${escapeHtml(southName)} <strong>+${southVpGain} VP</strong> •
+              ${escapeHtml(northName)} <strong>+${northVpGain} VP</strong>
+            </span>
+            <button
+              type="button"
+              id="thud-score-advance"
+              class="action-btn primary-btn compact-btn"
+              ${!bothChecked ? "disabled" : ""}
+            >
+              🏆 Score Objectives &amp; ${
+                state.turn >= state.maxTurns
+                  ? "Finish Match"
+                  : `Start Turn ${state.turn + 1}`
+              }
+            </button>
+          </div>
+        </div>
+      `;
+    }
+
+    // 6. GAME OVER SUMMARY
+    if (sc.phase === "game_over" && sc.winner) {
+      const sObj = state.vp.south;
+      const sDeed = state.deedsVp.south;
+      const nObj = state.vp.north;
+      const nDeed = state.deedsVp.north;
+      const claimedList = Object.values(sc.claimedDeeds)
+        .map(
+          (c) =>
+            `<span class="thud-deed-claim claim-${c.side}">🏆 ${escapeHtml(
+              c.deedName
+            )} (${escapeHtml(state.rosters[c.side].name)})</span>`
+        )
+        .join(" ");
+
+      return `
+        <div class="thud-phase-drawer thud-gameover-banner">
+          <div class="thud-drawer-row">
+            <div>
+              <strong class="thud-win-headline">🏁 ${escapeHtml(
+                sc.winner.summary
+              )}</strong>
+              <div class="thud-win-breakdown">
+                ${escapeHtml(southName)}: <strong>${
+        sObj + sDeed
+      } VP</strong> (${sObj} Objectives + ${sDeed} Deeds)
+                &nbsp;•&nbsp;
+                ${escapeHtml(northName)}: <strong>${
+        nObj + nDeed
+      } VP</strong> (${nObj} Objectives + ${nDeed} Deeds)
+              </div>
+              ${
+                claimedList
+                  ? `<div class="thud-win-deeds">${claimedList}</div>`
+                  : ""
+              }
+            </div>
+            <div class="thud-actions-inline">
+              <button type="button" id="thud-new-match" class="action-btn primary-btn compact-btn">
+                ⚔ New Match
+              </button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    return "";
+  }
+
+  private render(): void {
+    const state = this.store.getState();
+    const ruleset = this.store.getRuleset();
+    const cfg = state.matchConfig;
+    const sc = state.scenarioState;
+
+    if (!cfg || !sc) {
+      this.deedsPopoverOpen = false;
+      this.rootEl.classList.add("hidden");
+      this.rootEl.innerHTML = "";
+      return;
+    }
+
+    this.rootEl.classList.remove("hidden");
+    const descriptor = getScenarioDescriptor(cfg.scenarioId);
+    const activeDeeds = descriptor.resolveActiveGloriousDeeds(state, ruleset);
+    const claimedCount = Object.keys(sc.claimedDeeds).length;
+    const objectives = descriptor.evaluateObjectives(state, ruleset);
+
+    const southTotalVp = state.vp.south + state.deedsVp.south;
+    const northTotalVp = state.vp.north + state.deedsVp.north;
+    const southShaken = Boolean(state.sideState?.south?.shaken);
+    const northShaken = Boolean(state.sideState?.north?.shaken);
+
+    const phaseLabelMap: Record<string, string> = {
+      terrain_review: "Terrain Review",
+      deployment_rolloff: "DZ Roll-Off",
+      deployment:
+        sc.deployment?.wave === "infiltrator"
+          ? "Deployment: Infiltrators"
+          : "Deployment: Standard",
+      initiative: "Initiative Phase",
+      activation: `Activation: ${
+        state.rosters[state.activeSide ?? "south"].name
+      }`,
+      morale: "Morale & Scoring",
+      game_over: "Match Complete",
+    };
+
+    const objPipsHtml = objectives
+      .map((obj) => {
+        const short = obj.label.replace(/Objective\s*/i, "");
+        return `<span class="thud-obj-pip pip-${
+          obj.controlledBy
+        }" title="${escapeHtml(
+          `${obj.label}: ${obj.controlledBy.toUpperCase()} (S:${
+            obj.southUnitIds.length
+          } / N:${obj.northUnitIds.length}) • +${obj.vpValue} VP`
+        )}">${escapeHtml(short)}</span>`;
+      })
+      .join("");
+
+    const endTurnBtnHtml =
+      sc.phase === "activation"
+        ? `
+          <button type="button" id="thud-end-turn" class="action-btn brass-btn compact-btn" title="Finish Turn ${state.turn} Activations and enter Morale &amp; Objective Scoring">
+            End Turn ${state.turn} → Morale
+          </button>
+        `
+        : "";
+
+    this.rootEl.innerHTML = `
+      <div class="turn-hud-bar">
+        <div class="thud-left">
+          <span class="thud-scen-badge">☩ ${escapeHtml(cfg.scenarioName)}</span>
+          <span class="thud-turn-pill">Turn ${state.turn}/${
+      state.maxTurns
+    }</span>
+          <span class="thud-phase-pill phase-${sc.phase}">${escapeHtml(
+      phaseLabelMap[sc.phase] ?? sc.phase
+    )}</span>
+        </div>
+
+        <div class="thud-score-cluster">
+          <span class="thud-side-score side-south" title="South Force: ${
+            state.vp.south
+          } Objective VP + ${state.deedsVp.south} Glorious Deeds VP">
+            ${escapeHtml(state.rosters.south.name)}: <strong>${southTotalVp} VP</strong>
+            ${southShaken ? `<em class="thud-shaken-tag">SHAKEN</em>` : ""}
+          </span>
+          <div class="thud-obj-pips" aria-label="5 Scenario Objectives">${objPipsHtml}</div>
+          <span class="thud-side-score side-north" title="North Force: ${
+            state.vp.north
+          } Objective VP + ${state.deedsVp.north} Glorious Deeds VP">
+            ${escapeHtml(state.rosters.north.name)}: <strong>${northTotalVp} VP</strong>
+            ${northShaken ? `<em class="thud-shaken-tag">SHAKEN</em>` : ""}
+          </span>
+        </div>
+
+        <div class="thud-right">
+          ${endTurnBtnHtml}
+          <button
+            type="button"
+            id="thud-toggle-deeds"
+            class="tb-btn tb-toggle-pill ${
+              this.deedsPopoverOpen ? "active" : ""
+            }"
+            title="Glorious Deeds Tracker (+1 VP each)"
+          >
+            🏆 Deeds (${claimedCount}/${activeDeeds.length})
+          </button>
+          <button
+            type="button"
+            id="thud-open-setup"
+            class="mini-btn"
+            title="Open Match Setup &amp; Map Generator"
+          >
+            ⚙
+          </button>
+          <button
+            type="button"
+            id="thud-exit-sandbox"
+            class="mini-btn"
+            title="Exit structured Match Mode and continue on this board in free Sandbox (Ctrl+Z undoable)"
+          >
+            ✕
+          </button>
+        </div>
+      </div>
+      ${this.renderPhaseDrawerHtml()}
+      ${this.renderDeedsPopoverHtml()}
+    `;
+
+    this.bindEvents();
+  }
+
+  private bindEvents(): void {
+    const state = this.store.getState();
+    const ruleset = this.store.getRuleset();
+    const cfg = state.matchConfig;
+    const sc = state.scenarioState;
+    if (!cfg || !sc) return;
+    const descriptor = getScenarioDescriptor(cfg.scenarioId);
+
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#thud-toggle-deeds")
+      ?.addEventListener("click", () => {
+        this.deedsPopoverOpen = !this.deedsPopoverOpen;
+        this.render();
+      });
+
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#thud-close-deeds")
+      ?.addEventListener("click", () => {
+        this.deedsPopoverOpen = false;
+        this.render();
+      });
+
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#thud-open-setup")
+      ?.addEventListener("click", () => this.callbacks.onOpenMatchSetup());
+
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#thud-new-match")
+      ?.addEventListener("click", () => this.callbacks.onOpenMatchSetup());
+
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#thud-exit-sandbox")
+      ?.addEventListener("click", () => {
+        this.store.clearCanvasPickMode();
+        this.store.applyMatchStateMutation((draft) => {
+          draft.matchConfig = null;
+          draft.scenarioState = null;
+          for (const piece of draft.terrain) {
+            piece.locked = false;
+          }
+        });
+        this.callbacks.onToast(
+          "Exited Scenario Match Mode — board unlocked for free Sandbox play (Ctrl+Z to undo).",
+          "info"
+        );
+      });
+
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#thud-end-turn")
+      ?.addEventListener("click", () => this.triggerEndTurnToMorale());
+
+    //Referee Glorious Deeds overrides
+    this.rootEl
+      .querySelectorAll<HTMLButtonElement>("[data-thud-deed-set]")
+      .forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const [deedId, act] = (btn.dataset.thudDeedSet ?? "").split(":");
+          if (!deedId) return;
+          const activeDeeds = descriptor.resolveActiveGloriousDeeds(
+            state,
+            ruleset
+          );
+          const def = activeDeeds.find((d) => d.id === deedId);
+          if (!def) return;
+          this.store.applyMatchStateMutation((draft) => {
+            if (!draft.scenarioState) return;
+            if (act === "clear") {
+              delete draft.scenarioState.claimedDeeds[deedId];
+            } else if (act === "south" || act === "north") {
+              draft.scenarioState.claimedDeeds[deedId] = {
+                deedId: def.id,
+                deedName: def.name,
+                side: act,
+                turn: draft.turn,
+              };
+            }
+            syncDeedsVp(draft, ruleset);
+          });
+        });
+      });
+
+    // Terrain Review
+    this.rootEl
+      .querySelector<HTMLInputElement>("#thud-ter-edited")
+      ?.addEventListener("change", (e) => {
+        this.terrainEditedFlag = (e.target as HTMLInputElement).checked;
+        this.render();
+      });
+
+    this.rootEl
+      .querySelector<HTMLSelectElement>("#thud-ter-builder")
+      ?.addEventListener("change", (e) => {
+        this.terrainBuilderSide = (e.target as HTMLSelectElement).value as Side;
+      });
+
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#thud-reroll-map")
+      ?.addEventListener("click", () => {
+        const nextSeed = ((cfg.seed + 137) % 99991) + 1;
+        const gen = generateVerifiedBattlefield({
+          board: state.board,
+          archetype: cfg.archetype,
+          symmetry: cfg.symmetry,
+          seed: nextSeed,
+          anchorClaimNoMansLandObjectives: true,
+          ruleset,
+        });
+        this.store.applyMatchStateMutation((draft) => {
+          if (draft.matchConfig) draft.matchConfig.seed = gen.seed;
+          draft.terrain = gen.terrain.map((t) => ({
+            ...t,
+            locked: Boolean(t.objectiveId || t.tags.includes("indestructible")),
+          }));
+          draft.deploymentZones = gen.deploymentZones;
+          draft.scenarioMarkers = gen.scenarioMarkers;
+        });
+        this.callbacks.onToast(`Rerolled battlefield (Seed ${gen.seed}).`, "info");
+      });
+
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#thud-lock-terrain")
+      ?.addEventListener("click", () => {
+        this.store.applyMatchStateMutation((draft) => {
+          lockTerrainAndBeginDzRollOff(draft, {
+            editedManually: this.terrainEditedFlag,
+            builderSide: this.terrainBuilderSide,
+          });
+        });
+      });
+
+    // DZ Roll-off & Pre-deploy Wretched Sacrifices
+    this.rootEl
+      .querySelectorAll<HTMLInputElement>("[data-thud-sac]")
+      .forEach((chk) => {
+        chk.addEventListener("change", () => {
+          const uid = chk.dataset.thudSac;
+          if (!uid) return;
+          if (chk.checked) this.stagedSacrificeIds.add(uid);
+          else this.stagedSacrificeIds.delete(uid);
+        });
+      });
+
+    const startDep = (swapSides: boolean): void => {
+      const sacrifices = [...this.stagedSacrificeIds];
+      this.stagedSacrificeIds.clear();
+      this.store.applyMatchStateMutation((draft) => {
+        resolveDzChoiceAndStartDeployment(draft, ruleset, descriptor, {
+          swapSides,
+          sacrificedUnitIds: sacrifices,
+        });
+      });
+    };
+
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#thud-dz-keep")
+      ?.addEventListener("click", () => startDep(false));
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#thud-dz-swap")
+      ?.addEventListener("click", () => startDep(true));
+
+    // Deployment Bench
+    this.rootEl
+      .querySelectorAll<HTMLButtonElement>("[data-thud-arm-deploy]")
+      .forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const uid = btn.dataset.thudArmDeploy;
+          if (!uid || !sc.deployment) return;
+          const cur = this.store.getCanvasPickMode();
+          if (cur?.kind === "deploy_unit" && cur.unitId === uid) {
+            this.store.clearCanvasPickMode();
+            return;
+          }
+          const prof = this.store.findUnitProfile(uid);
+          if (!prof) return;
+          this.store.setCanvasPickMode({
+            kind: "deploy_unit",
+            unitId: uid,
+            side: prof.side,
+            allowInfiltrateBand: sc.deployment.wave === "infiltrator",
+          });
+        });
+      });
+
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#thud-place-one")
+      ?.addEventListener("click", () => {
+        const cur = this.store.getCanvasPickMode();
+        const targetId = cur?.kind === "deploy_unit" ? cur.unitId : undefined;
+        this.placeSingleNextBenchUnit(targetId);
+      });
+
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#thud-autodeploy-all")
+      ?.addEventListener("click", () => {
+        this.store.clearCanvasPickMode();
+        let placedCount = 0;
+        this.store.applyMatchStateMutation((draft) => {
+          placedCount = autoDeployRemainingUnits(
+            draft,
+            ruleset,
+            descriptor
+          ).length;
+        });
+        this.callbacks.onToast(
+          `Auto-deployed ${placedCount} remaining models — Turn 1 Initiative Phase!`,
+          "success"
+        );
+      });
+
+    // Initiative Phase & Morphean Mind
+    this.rootEl
+      .querySelector<HTMLSelectElement>("#thud-morphean-target")
+      ?.addEventListener("change", (e) => {
+        this.selectedMorpheanTargetId = (e.target as HTMLSelectElement).value;
+      });
+
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#thud-morphean-give")
+      ?.addEventListener("click", () => {
+        let err: string | null = null;
+        this.store.applyMatchStateMutation((draft) => {
+          const res = applyMorpheanMindDecision(draft, ruleset, {
+            giveInitiative: true,
+            lockedEnemyUnitId: this.selectedMorpheanTargetId,
+          });
+          if (!res.ok) err = res.reason;
+        });
+        if (err) this.callbacks.onToast(err, "error");
+        else {
+          const lp = this.store.findUnitProfile(this.selectedMorpheanTargetId);
+          this.callbacks.onToast(
+            `Morphean Mind: Transferred Initiative and locked [${
+              lp?.code ?? "Enemy"
+            }] out of opponent's 1st Activation!`,
+            "info"
+          );
+        }
+      });
+
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#thud-morphean-keep")
+      ?.addEventListener("click", () => {
+        this.store.applyMatchStateMutation((draft) => {
+          applyMorpheanMindDecision(draft, ruleset, { giveInitiative: false });
+        });
+      });
+
+    this.rootEl
+      .querySelectorAll<HTMLButtonElement>("[data-thud-task]")
+      .forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const tid = btn.dataset.thudTask;
+          if (!tid) return;
+          this.store.applyMatchStateMutation((draft) => {
+            resolveStartOfTurnTask(draft, tid);
+          });
+        });
+      });
+
+    this.rootEl
+      .querySelectorAll<HTMLButtonElement>("[data-thud-first-side]")
+      .forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const firstSide = btn.dataset.thudFirstSide as Side;
+          if (firstSide !== "south" && firstSide !== "north") return;
+          this.store.applyMatchStateMutation((draft) => {
+            chooseFirstActivationSide(draft, firstSide);
+          });
+          this.callbacks.onToast(
+            `Turn ${state.turn} Activations started — ${state.rosters[firstSide].name} activates first!`,
+            "info"
+          );
+        });
+      });
+
+    // Morale & End-of-Turn Objective Scoring
+    this.rootEl
+      .querySelectorAll<HTMLButtonElement>("[data-thud-morale-order]")
+      .forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const firstSide = btn.dataset.thudMoraleOrder as Side;
+          if (firstSide !== "south" && firstSide !== "north") return;
+          this.store.applyMatchStateMutation((draft) => {
+            chooseSimultaneousMoraleOrder(draft, firstSide);
+          });
+        });
+      });
+
+    this.rootEl
+      .querySelectorAll<HTMLInputElement>("[data-thud-phys-in]")
+      .forEach((inp) => {
+        inp.addEventListener("input", () => {
+          const side = inp.dataset.thudPhysIn as Side;
+          this.manualMoraleText[side] = inp.value;
+        });
+      });
+
+    this.rootEl
+      .querySelectorAll<HTMLButtonElement>("[data-thud-morale-act]")
+      .forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const [sideStr, modeStr] = (btn.dataset.thudMoraleAct ?? "").split(":");
+          const side = sideStr as Side;
+          if (side !== "south" && side !== "north") return;
+          const manualDice =
+            modeStr === "manual_dice"
+              ? parseManualDiceList(this.manualMoraleText[side]) ?? []
+              : undefined;
+
+          let err: string | null = null;
+          let outcomeMsg: string | null = null;
+          let outcomeTone: ToastTone = "info";
+
+          this.store.applyMatchStateMutation((draft) => {
+            const res = resolveSideMoraleCheck(draft, ruleset, descriptor, {
+              side,
+              mode: modeStr as Parameters<typeof resolveSideMoraleCheck>[3]["mode"],
+              manualDice,
+            });
+            if (!res.ok) {
+              err = res.reason;
+              return;
+            }
+            const rName = draft.rosters[side].name;
+            if (res.fled) {
+              outcomeMsg = `${rName} routed / fled the battlefield!`;
+              outcomeTone = "error";
+            } else if (res.passed) {
+              outcomeMsg = `${rName} passed Morale Check${
+                res.rollEntry ? ` (${res.rollEntry.total})` : ""
+              }!`;
+              outcomeTone = "success";
+            } else {
+              outcomeMsg = `${rName} failed Morale${
+                res.rollEntry ? ` (${res.rollEntry.total})` : ""
+              } — marked SHAKEN!`;
+              outcomeTone = "error";
+            }
+          });
+
+          if (err) {
+            this.callbacks.onToast(err, "error");
+          } else if (outcomeMsg) {
+            this.manualMoraleText[side] = "";
+            this.callbacks.onToast(outcomeMsg, outcomeTone);
+          }
+        });
+      });
+
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#thud-score-advance")
+      ?.addEventListener("click", () => {
+        let err: string | null = null;
+        let msg = "";
+        this.store.applyMatchStateMutation((draft) => {
+          const prevTurn = draft.turn;
+          const res = scoreTurnObjectivesAndAdvance(draft, ruleset, descriptor);
+          if (!res.ok) {
+            err = res.reason;
+            return;
+          }
+          msg = res.gameEnded
+            ? `Scored Turn ${prevTurn} Objectives (+${res.awardedVp.south}S / +${res.awardedVp.north}N VP) — Match Complete!`
+            : `Scored Turn ${prevTurn} Objectives (+${res.awardedVp.south}S / +${res.awardedVp.north}N VP) — Turn ${draft.turn} Initiative!`;
+        });
+        if (err) this.callbacks.onToast(err, "error");
+        else if (msg) this.callbacks.onToast(msg, "success");
+      });
+  }
+}

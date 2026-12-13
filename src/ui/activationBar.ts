@@ -7,6 +7,7 @@ import {
   rollDicePool,
 } from "../engine/dice";
 import { isUnitNonBlocking } from "../engine/geometry";
+import { isUnitLockedByMorpheanMind } from "../engine/matchLoop";
 import type { EngineStore } from "../engine/state";
 import type {
   CombatActionMode,
@@ -30,6 +31,7 @@ import {
   getEngagedOpposingUnits,
   getUnitTaediumSinGain,
   resolveBaseArchetypeModelId,
+  resolveEffectiveUnitKeywords,
   resolveUnitEffectiveFactionId,
   unitHasShroudOfBalak,
   unitStandsUpWithoutPenalty,
@@ -187,6 +189,51 @@ export class ActivationBar {
     const u = state.units[profile.id];
     if (!u) return;
 
+    if (state.scenarioState && state.scenarioState.phase !== "activation") {
+      this.callbacks.onToast(
+        `Cannot start unit activations during the ${state.scenarioState.phase.replace("_", " ")} phase.`,
+        "error"
+      );
+      return;
+    }
+
+    if (
+      state.scenarioState?.phase === "activation" &&
+      state.activeSide &&
+      profile.side !== state.activeSide
+    ) {
+      this.callbacks.onToast(
+        `It is ${state.rosters[state.activeSide].name}'s turn to activate.`,
+        "error"
+      );
+      return;
+    }
+
+    const morpheanCheck = isUnitLockedByMorpheanMind(
+      state,
+      ruleset,
+      profile.id
+    );
+    if (morpheanCheck.locked) {
+      this.callbacks.onToast(
+        morpheanCheck.reason ?? "Locked by Morphean Mind.",
+        "error"
+      );
+      return;
+    }
+
+    const partnerId = this.stagedFireteamPartnerId || null;
+    if (partnerId) {
+      const partnerLock = isUnitLockedByMorpheanMind(state, ruleset, partnerId);
+      if (partnerLock.locked) {
+        this.callbacks.onToast(
+          partnerLock.reason ?? "Fireteam partner is locked by Morphean Mind.",
+          "error"
+        );
+        return;
+      }
+    }
+
     const isStartingDown = u.flags.includes("down");
     const rosterFaction = state.rosters[profile.side].faction;
     const moveAllowance = computeStandardMoveAllowance(
@@ -203,16 +250,43 @@ export class ActivationBar {
       isStartingDown
     );
 
+    let partnerMoveAllowanceInches: number | undefined;
+    let partnerDashAllowanceInches: number | undefined;
+    let partnerIsStartingDown: boolean | undefined;
+    if (partnerId) {
+      const partnerProf = this.store.findUnitProfile(partnerId);
+      const partnerUnit = state.units[partnerId];
+      if (partnerProf && partnerUnit) {
+        partnerIsStartingDown = partnerUnit.flags.includes("down");
+        partnerMoveAllowanceInches = computeStandardMoveAllowance(
+          partnerProf,
+          false,
+          partnerIsStartingDown,
+          ruleset.catalog
+        );
+        partnerDashAllowanceInches = computeDashMoveAllowance(
+          partnerProf,
+          ruleset,
+          false,
+          rosterFaction,
+          partnerIsStartingDown
+        );
+      }
+    }
+
     this.openPopover = null;
     this.selectedChargeTargetIds.clear();
     this.dashLastRoll = null;
 
     this.store.startUnitActivation({
       unitId: profile.id,
-      fireteamPartnerId: this.stagedFireteamPartnerId || null,
+      fireteamPartnerId: partnerId,
       moveAllowanceInches: moveAllowance,
       dashAllowanceInches: dashAllowance,
       isStartingDown,
+      partnerMoveAllowanceInches,
+      partnerDashAllowanceInches,
+      partnerIsStartingDown,
     });
   }
 
@@ -339,12 +413,47 @@ export class ActivationBar {
     const isEngaged =
       getEngagedOpposingUnits(state, ruleset, profile.id).length > 0;
 
+    const selfEffFid = resolveUnitEffectiveFactionId(
+      state,
+      ruleset.catalog,
+      profile
+    );
+    const selfHasFireteam = resolveEffectiveUnitKeywords(
+      state,
+      ruleset.catalog,
+      selfEffFid,
+      profile
+    ).has("FIRETEAM");
+    const requireFireteamKeyword = Boolean(state.scenarioState);
+
     const friendlyCandidates = state.rosters[profile.side].profiles.filter(
       (p) => {
         if (p.id === profile.id) return false;
         const pu = state.units[p.id];
         if (!pu || isUnitNonBlocking(pu, ruleset.statusFlags)) return false;
-        return !pu.flags.includes("activated");
+        if (pu.flags.includes("activated")) return false;
+        if (requireFireteamKeyword) {
+          if (!selfHasFireteam) return false;
+          const pFid = resolveUnitEffectiveFactionId(
+            state,
+            ruleset.catalog,
+            p
+          );
+          if (
+            !resolveEffectiveUnitKeywords(
+              state,
+              ruleset.catalog,
+              pFid,
+              p
+            ).has("FIRETEAM")
+          ) {
+            return false;
+          }
+          if (isUnitLockedByMorpheanMind(state, ruleset, p.id).locked) {
+            return false;
+          }
+        }
+        return true;
       }
     );
 
@@ -1355,9 +1464,18 @@ export class ActivationBar {
       const partner = this.store.findUnitProfile(act.fireteamPartnerId);
       if (partner) {
         stripParts.push(
-          `<button type="button" class="act-hook-chip fireteam-chip" id="act-select-partner" title="Fireteam simultaneous partner — Concentrated Attack active! Click to select partner">⚡ Fireteam [${escapeHtml(
+          `<button type="button" class="act-hook-chip fireteam-chip" id="act-switch-partner" title="Switch active Fireteam control to [${escapeHtml(
             partner.code
-          )}] • Concentrated Attack</button>`
+          )}] ${escapeHtml(
+            partner.name
+          )} (freely alternate actions between both Fireteam members)">⇄ Switch to [${escapeHtml(
+            partner.code
+          )}] (Fireteam)</button>`
+        );
+        stripParts.push(
+          `<button type="button" class="act-hook-chip" id="act-select-partner" title="Inspect partner [${escapeHtml(
+            partner.code
+          )}] in Right Sidebar">👁 [${escapeHtml(partner.code)}]</button>`
         );
       }
     }
@@ -1816,6 +1934,20 @@ export class ActivationBar {
           this.callbacks.onOpenCombatPanel?.(curSel.id, {
             ignoreActivationLocks: true,
           });
+        }
+      });
+
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#act-switch-partner")
+      ?.addEventListener("click", () => {
+        const nextPartnerId = act.fireteamPartnerId;
+        if (nextPartnerId && this.store.switchFireteamActiveMember()) {
+          this.openPopover = null;
+          this.store.selectEntity(
+            { kind: "unit", id: nextPartnerId },
+            { forceFocus: true }
+          );
+          this.callbacks.onPanToUnit(nextPartnerId);
         }
       });
 

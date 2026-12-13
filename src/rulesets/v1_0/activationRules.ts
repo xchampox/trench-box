@@ -27,6 +27,8 @@ import {
   detectFactionDeadlySin,
   isUnitUpgradePurchased,
   PAID_UNIT_UPGRADE_ID_SET,
+  resolveBaseArchetypeModelId,
+  resolveEffectiveUnitKeywords,
   resolveUnitEffectiveFactionId,
   type CourtDeadlySin,
 } from "./loadoutRules";
@@ -1002,6 +1004,10 @@ export function computeDashRollModifiers(
   if (u.flags.includes("down")) {
     diceMod -= 1;
     badges.push("⬇ Down −1D");
+  }
+  if (u.flags.includes("shell_shocked")) {
+    diceMod -= 1;
+    badges.push("💥 Shell-shocked −1D");
   }
 
   return { diceMod, badges };
@@ -2344,6 +2350,10 @@ export interface SideMoraleEvaluation {
   side: Side;
   rosterName: string;
   totalDeployed: number;
+  startingMoraleCount: number;
+  shrineCount: number;
+  shrineStandingBonus: number;
+  effectiveTotal: number;
   downCount: number;
   ooaCount: number;
   casualties: number;
@@ -2353,6 +2363,8 @@ export interface SideMoraleEvaluation {
   fled: boolean;
   requiresMoraleCheck: boolean;
   hasProudDefiance: boolean;
+  hasGreatBanner: boolean;
+  hasStandingLeader: boolean;
   suggestedDiceMod: number;
   modifierBadges: string[];
 }
@@ -2364,24 +2376,46 @@ export function evaluateSideMoraleStatus(
 ): SideMoraleEvaluation {
   const roster = state.rosters[side];
   const oppSide: Side = side === "south" ? "north" : "south";
-  const deployedProfiles = roster.profiles.filter((p) =>
-    Boolean(state.units[p.id])
+
+  const isTrenchCompanionProfile = (p: UnitProfile): boolean =>
+    resolveBaseArchetypeModelId(ruleset.catalog, p) === "md_trenchcompanion" ||
+    (p.modelId ?? "").toLowerCase() === "md_trenchcompanion";
+
+  const isNotOfThisEarthProfile = (p: UnitProfile): boolean => {
+    const t = collectUnitTraitTokens(p, ruleset.catalog, roster.faction);
+    return hasAnyIdOrName(
+      t,
+      ["sk_notofthisearth", "ab_notofthisearth"],
+      ["not of this earth"]
+    );
+  };
+
+  const deployedProfiles = roster.profiles.filter(
+    (p) => Boolean(state.units[p.id]) && !isTrenchCompanionProfile(p)
   );
 
   let downCount = 0;
   let ooaCount = 0;
   let hasProudDefiance = false;
+  let hasGreatBanner = false;
+  let hasStandingLeader = false;
+  let liveWeightSum = 0;
 
   for (const p of deployedProfiles) {
     const u = state.units[p.id];
     if (!u) continue;
+    const moraleWeight = isNotOfThisEarthProfile(p) ? 2 : 1;
+    liveWeightSum += moraleWeight;
+
     const isOoA = isUnitNonBlocking(u, ruleset.statusFlags);
     if (isOoA) {
-      ooaCount += 1;
+      ooaCount += moraleWeight;
     } else {
-      if (u.flags.includes("down")) {
-        downCount += 1;
+      const isDown = u.flags.includes("down");
+      if (isDown) {
+        downCount += moraleWeight;
       }
+
       const t = collectUnitTraitTokens(p, ruleset.catalog, roster.faction);
       if (
         hasAnyIdOrName(
@@ -2392,23 +2426,73 @@ export function evaluateSideMoraleStatus(
       ) {
         hasProudDefiance = true;
       }
+      if (
+        hasAnyIdOrName(
+          t,
+          ["eq_greatbannerofnewantioch"],
+          ["great banner of new antioch"]
+        )
+      ) {
+        hasGreatBanner = true;
+      }
+
+      if (!isDown) {
+        const effFid = resolveUnitEffectiveFactionId(state, ruleset.catalog, p);
+        const effKws = resolveEffectiveUnitKeywords(
+          state,
+          ruleset.catalog,
+          effFid,
+          p
+        );
+        if (effKws.has("LEADER") || unitHasTroopFlag(p, ruleset.catalog)) {
+          hasStandingLeader = true;
+        }
+      }
     }
   }
 
-  const totalDeployed = deployedProfiles.length;
+  const snapshotStart = state.scenarioState?.startingMoraleCount?.[side];
+  const startingMoraleCount =
+    typeof snapshotStart === "number" && snapshotStart > 0
+      ? snapshotStart
+      : liveWeightSum;
+
+  // If any post-deployment casualty was deleted from state.units rather than flagged OoA, count difference
+  if (startingMoraleCount > liveWeightSum) {
+    ooaCount += startingMoraleCount - liveWeightSum;
+  }
+
+  // Friendly on-table Field Shrines add +3 standing models each, max +9 (Rulebook p. 40)
+  const shrineCount = state.terrain.filter(
+    (piece) =>
+      piece.tags.includes("field_shrine") &&
+      piece.tags.includes(`owner_${side}`)
+  ).length;
+  const shrineStandingBonus = Math.min(9, shrineCount * 3);
+
+  const effectiveTotal = startingMoraleCount + shrineStandingBonus;
   const casualties = downCount + ooaCount;
   const ratio = ruleset.morale?.casualtyThresholdRatio ?? 0.5;
-  const threshold = totalDeployed > 0 ? Math.ceil(totalDeployed * ratio) : 0;
-  const thresholdMet = totalDeployed > 0 && casualties >= threshold;
+  const threshold =
+    effectiveTotal > 0 ? Math.ceil(effectiveTotal * ratio) : 0;
+  const thresholdMet = startingMoraleCount > 0 && casualties >= threshold;
   const shaken = Boolean(state.sideState?.[side]?.shaken);
   const fled = Boolean(state.sideState?.[side]?.fled);
   const requiresMoraleCheck =
-    totalDeployed > 0 && !fled && (thresholdMet || shaken);
+    startingMoraleCount > 0 &&
+    !fled &&
+    !hasProudDefiance &&
+    (thresholdMet || shaken);
 
-  // Check opposing Black Grail terror penalty (-1 DICE unless Court or Black Grail)
   let suggestedDiceMod = 0;
   const modifierBadges: string[] = [];
 
+  if (hasStandingLeader) {
+    suggestedDiceMod += 1;
+    modifierBadges.push("👑 Leader / Troop Flag +1D");
+  }
+
+  // Check opposing Black Grail terror penalty (-1 DICE unless Court or Black Grail)
   const oppHasBlackGrail = state.rosters[oppSide].profiles.some((p) => {
     const u = state.units[p.id];
     if (!u || isUnitNonBlocking(u, ruleset.statusFlags)) return false;
@@ -2442,14 +2526,26 @@ export function evaluateSideMoraleStatus(
     suggestedDiceMod -= 1;
     modifierBadges.push("☣ Black Grail Terror −1D");
   }
+  if (shrineStandingBonus > 0) {
+    modifierBadges.push(
+      `⛪ Field Shrine ×${shrineCount} (+${shrineStandingBonus} Standing)`
+    );
+  }
+  if (hasGreatBanner) {
+    modifierBadges.push("🚩 Great Banner (Choose Pass or Flee)");
+  }
   if (hasProudDefiance) {
-    modifierBadges.push("👑 Proud Defiance (Auto-Pass / Exempt)");
+    modifierBadges.push("👑 Proud Defiance (Exempt — Never Tests Morale)");
   }
 
   return {
     side,
     rosterName: roster.name,
-    totalDeployed,
+    totalDeployed: deployedProfiles.length,
+    startingMoraleCount,
+    shrineCount,
+    shrineStandingBonus,
+    effectiveTotal,
     downCount,
     ooaCount,
     casualties,
@@ -2459,6 +2555,8 @@ export function evaluateSideMoraleStatus(
     fled,
     requiresMoraleCheck,
     hasProudDefiance,
+    hasGreatBanner,
+    hasStandingLeader,
     suggestedDiceMod,
     modifierBadges,
   };

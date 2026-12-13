@@ -25,13 +25,16 @@ import type { EngineStore } from "./state";
 import type {
   ActiveDragAllowanceMode,
   BaseShape,
+  CanvasLabelMode,
   ClimbEvent,
   DangerousTerrainEvent,
   DeploymentZone,
   EntitySelection,
   FallEvent,
   GapJumpEvent,
+  MatchState,
   Point2D,
+  ScenarioCanvasOverlaySpec,
   ScenarioMarker,
   Side,
   TerrainPiece,
@@ -106,6 +109,18 @@ export interface BattlefieldCanvasCallbacks {
     unitId: string | null;
     worldPoint: Point2D;
   }) => boolean;
+  getScenarioOverlay?: (
+    cursorWorld: Point2D | null
+  ) => ScenarioCanvasOverlaySpec | null;
+  onPickDeployPoint?: (unitId: string, worldPoint: Point2D) => boolean;
+  validateUnitDrop?: (input: {
+    unitId: string;
+    x: number;
+    y: number;
+    z: number;
+    rot: number;
+    shiftBypass: boolean;
+  }) => { ok: boolean; reason?: string | null };
 }
 
 type DragState =
@@ -796,9 +811,15 @@ export class BattlefieldCanvas {
       return;
     }
 
-    // Interactive board target-picking modes (LoS Target or Charge Target)
+    // Interactive board target-picking modes (LoS Target, Charge Target, or Deploy Unit)
     const pickMode = this.store.getCanvasPickMode();
     if (pickMode) {
+      if (pickMode.kind === "deploy_unit") {
+        this.callbacks.onPickDeployPoint?.(pickMode.unitId, world);
+        this.updateCursorStyle();
+        this.requestRender();
+        return;
+      }
       const pickedHit = this.hitTestEntity(world, sx, sy);
       if (pickedHit?.kind === "unit") {
         this.store.selectEntity(pickedHit, {
@@ -1044,10 +1065,11 @@ export class BattlefieldCanvas {
         this.hideTooltip();
       }
     } else if (hit.kind === "marker") {
-      const m = this.store
-        .getState()
-        .scenarioMarkers.find((item) => item.id === hit.id);
-      if (m) {
+      const stNow = this.store.getState();
+      const m = stNow.scenarioMarkers.find((item) => item.id === hit.id);
+      const canDragMarker =
+        Boolean(m) && (!stNow.scenarioState || m!.kind !== "objective");
+      if (m && canDragMarker) {
         this.callbacks.onStartDrag?.();
         this.canvas.setPointerCapture(e.pointerId);
         this.store.beginGesture();
@@ -1061,10 +1083,9 @@ export class BattlefieldCanvas {
         this.hideTooltip();
       }
     } else if (hit.kind === "terrain") {
-      const piece = this.store
-        .getState()
-        .terrain.find((item) => item.id === hit.id);
-      if (piece && !piece.locked) {
+      const stNow = this.store.getState();
+      const piece = stNow.terrain.find((item) => item.id === hit.id);
+      if (piece && !isPieceEffectivelyLocked(piece, stNow)) {
         this.callbacks.onStartDrag?.();
         this.canvas.setPointerCapture(e.pointerId);
         this.store.beginGesture();
@@ -1078,17 +1099,19 @@ export class BattlefieldCanvas {
         this.hideTooltip();
       }
     } else if (hit.kind === "dz") {
-      this.callbacks.onStartDrag?.();
-      this.canvas.setPointerCapture(e.pointerId);
-      this.store.beginGesture();
-      this.dragState = {
-        kind: "dz",
-        pointerId: e.pointerId,
-        dzId: hit.id,
-        lastWorld: world,
-        moved: false,
-      };
-      this.hideTooltip();
+      if (!this.store.getState().scenarioState) {
+        this.callbacks.onStartDrag?.();
+        this.canvas.setPointerCapture(e.pointerId);
+        this.store.beginGesture();
+        this.dragState = {
+          kind: "dz",
+          pointerId: e.pointerId,
+          dzId: hit.id,
+          lastWorld: world,
+          moved: false,
+        };
+        this.hideTooltip();
+      }
     }
 
     this.updateCursorStyle();
@@ -1227,6 +1250,11 @@ export class BattlefieldCanvas {
       return;
     }
 
+    if (this.store.getCanvasPickMode()?.kind === "deploy_unit") {
+      this.requestRender();
+      return;
+    }
+
     if (
       prevHovered?.kind !== this.hovered?.kind ||
       prevHovered?.id !== this.hovered?.id ||
@@ -1295,6 +1323,19 @@ export class BattlefieldCanvas {
             : roundCoord(eval3D.clampedEffectiveDist);
 
         if (disp3D < 0.01) {
+          this.store.cancelGesture();
+        } else if (
+          !activeDrag.isActivatedUnitDrag &&
+          this.callbacks.validateUnitDrop &&
+          !this.callbacks.validateUnitDrop({
+            unitId: activeDrag.unitId,
+            x: nextX,
+            y: nextY,
+            z: nextZ,
+            rot: this.store.getState().units[activeDrag.unitId]?.rot ?? activeDrag.startRot,
+            shiftBypass: this.isShiftPressed,
+          }).ok
+        ) {
           this.store.cancelGesture();
         } else {
           if (activeDrag.isActivatedUnitDrag) {
@@ -1392,10 +1433,9 @@ export class BattlefieldCanvas {
     if (!sel) return null;
 
     if (sel.kind === "terrain") {
-      const piece = this.store
-        .getState()
-        .terrain.find((t) => t.id === sel.id);
-      if (!piece || piece.locked) return null;
+      const stNow = this.store.getState();
+      const piece = stNow.terrain.find((t) => t.id === sel.id);
+      if (!piece || isPieceEffectivelyLocked(piece, stNow)) return null;
       if (piece.compoundId && !this.store.getTerrainSinglePartEditMode()) {
         return null;
       }
@@ -1406,9 +1446,9 @@ export class BattlefieldCanvas {
         }
       }
     } else if (sel.kind === "dz") {
-      const dz = this.store
-        .getState()
-        .deploymentZones.find((d) => d.id === sel.id);
+      const stNow = this.store.getState();
+      if (stNow.scenarioState) return null;
+      const dz = stNow.deploymentZones.find((d) => d.id === sel.id);
       if (!dz) return null;
       for (let i = 0; i < dz.points.length; i++) {
         const sp = this.worldToScreen(dz.points[i].x, dz.points[i].y);
@@ -1501,17 +1541,19 @@ export class BattlefieldCanvas {
       }
     }
 
-    // 4. Deployment Zones (hit border within 9px or label badge so interior open ground stays clickable)
-    const edgeThresholdWorld = 9 / this.pxPerInch;
-    for (let i = state.deploymentZones.length - 1; i >= 0; i--) {
-      const dz = state.deploymentZones[i];
-      if (distanceToPolygonEdges(world, dz.points) <= edgeThresholdWorld) {
-        return { kind: "dz", id: dz.id };
-      }
-      const c = polygonCentroid(dz.points);
-      const sc = this.worldToScreen(c.x, c.y);
-      if (Math.abs(sx - sc.x) <= 72 && Math.abs(sy - sc.y) <= 15) {
-        return { kind: "dz", id: dz.id };
+    // 4. Deployment Zones (hit border within 9px or label badge in pure Sandbox only, so scenario play never triggers DZ reshape prompts)
+    if (!state.scenarioState) {
+      const edgeThresholdWorld = 9 / this.pxPerInch;
+      for (let i = state.deploymentZones.length - 1; i >= 0; i--) {
+        const dz = state.deploymentZones[i];
+        if (distanceToPolygonEdges(world, dz.points) <= edgeThresholdWorld) {
+          return { kind: "dz", id: dz.id };
+        }
+        const c = polygonCentroid(dz.points);
+        const sc = this.worldToScreen(c.x, c.y);
+        if (Math.abs(sx - sc.x) <= 72 && Math.abs(sy - sc.y) <= 15) {
+          return { kind: "dz", id: dz.id };
+        }
       }
     }
 
@@ -1541,10 +1583,21 @@ export class BattlefieldCanvas {
     }
     if (this.hovered) {
       if (this.hovered.kind === "terrain") {
-        const piece = this.store
-          .getState()
-          .terrain.find((t) => t.id === this.hovered?.id);
-        this.canvas.style.cursor = piece?.locked ? "pointer" : "move";
+        const stNow = this.store.getState();
+        const piece = stNow.terrain.find((t) => t.id === this.hovered?.id);
+        this.canvas.style.cursor =
+          piece && isPieceEffectivelyLocked(piece, stNow) ? "pointer" : "move";
+        return;
+      }
+      if (this.hovered.kind === "marker") {
+        const stNow = this.store.getState();
+        const m = stNow.scenarioMarkers.find((item) => item.id === this.hovered?.id);
+        this.canvas.style.cursor =
+          stNow.scenarioState && m?.kind === "objective" ? "pointer" : "move";
+        return;
+      }
+      if (this.hovered.kind === "dz" && this.store.getState().scenarioState) {
+        this.canvas.style.cursor = "default";
         return;
       }
       if (this.hovered.kind === "unit" && !this.canDragUnit(this.hovered.id)) {
@@ -1681,7 +1734,8 @@ export class BattlefieldCanvas {
         this.hideTooltip();
         return;
       }
-      const lockBadge = piece.locked
+      const effectivelyLocked = isPieceEffectivelyLocked(piece, state);
+      const lockBadge = effectivelyLocked
         ? `<span class="tt-pill tt-locked">LOCKED</span>`
         : `<span class="tt-pill">UNLOCKED</span>`;
       const tagsText =
@@ -1703,7 +1757,11 @@ export class BattlefieldCanvas {
           ${lockBadge}
         </div>
         ${compoundRow}
-        <div class="tt-row">Floor Z: <strong>${formatSignedInches(piece.floorZ)}</strong> • Blocking Z: <strong>${formatSignedInches(piece.blockingZ)}</strong></div>
+        <div class="tt-row">Floor Z: <strong>${formatSignedInches(piece.floorZ)}</strong> • Blocking Z: <strong>${
+          piece.tags.includes("smoke") || piece.blockingZ >= 50
+            ? "∞ (Infinite LoS)"
+            : formatSignedInches(piece.blockingZ)
+        }</strong></div>
         <div class="tt-row tt-muted">Tags: ${escapeHtml(tagsText)}</div>
       `;
     } else if (this.hovered.kind === "marker") {
@@ -1748,12 +1806,15 @@ export class BattlefieldCanvas {
         this.hideTooltip();
         return;
       }
+      const dzHintRow = !state.scenarioState
+        ? `<div class="tt-row tt-muted">Click to select &amp; drag corner vertices to reshape</div>`
+        : `<div class="tt-row tt-muted">Scenario Deployment Zone (Locked)</div>`;
       html = `
         <div class="tt-head">
           <strong>${escapeHtml(dz.label)}</strong>
           <span class="tt-pill ${dz.side === "south" ? "tt-south" : "tt-north"}">${dz.side.toUpperCase()}</span>
         </div>
-        <div class="tt-row tt-muted">Click to select & drag corner vertices to reshape</div>
+        ${dzHintRow}
       `;
     }
 
@@ -1814,6 +1875,8 @@ export class BattlefieldCanvas {
 
     // 4. Terrain Polygons (+ Compound Unified Group Badges & X-Ray Elevation Overlay)
     const xray = this.store.isXRayActive();
+    const labelMode = this.store.getLabelMode();
+    const editTerrainMode = isTerrainEditModeActive(state);
     const singlePartMode = this.store.getTerrainSinglePartEditMode();
     const selectedTerrainPiece =
       selection?.kind === "terrain"
@@ -1832,6 +1895,33 @@ export class BattlefieldCanvas {
         ? hoveredTerrainPiece.compoundId
         : null;
 
+    // 6.5" local spotlight anchors around actively dragged, acting, selected, or hovered units
+    const spotlightWorldCenters: Point2D[] = [];
+    const pushUnitSpotlight = (uid?: string | null): void => {
+      if (!uid) return;
+      const us = state.units[uid];
+      if (us) {
+        spotlightWorldCenters.push({ x: us.x, y: us.y });
+      }
+    };
+    if (this.dragState?.kind === "unit") {
+      pushUnitSpotlight(this.dragState.unitId);
+      spotlightWorldCenters.push({
+        x: this.dragState.desiredPos.x,
+        y: this.dragState.desiredPos.y,
+      });
+    }
+    if (state.activeActivation) {
+      pushUnitSpotlight(state.activeActivation.unitId);
+      pushUnitSpotlight(state.activeActivation.fireteamPartnerId);
+    }
+    if (selection?.kind === "unit") {
+      pushUnitSpotlight(selection.id);
+    }
+    if (this.hovered?.kind === "unit") {
+      pushUnitSpotlight(this.hovered.id);
+    }
+
     const floorPillIds = selectRepresentativeFloorPillIds(state.terrain);
 
     for (const piece of state.terrain) {
@@ -1848,7 +1938,10 @@ export class BattlefieldCanvas {
         isHovered,
         xray,
         singlePartMode,
-        state.terrain
+        state.terrain,
+        labelMode,
+        editTerrainMode,
+        state
       );
     }
 
@@ -1860,7 +1953,10 @@ export class BattlefieldCanvas {
         selection?.kind === "terrain" ? selection.id : null,
         this.hovered?.kind === "terrain" ? this.hovered.id : null,
         selectedCompoundId,
-        hoveredCompoundId
+        hoveredCompoundId,
+        labelMode,
+        editTerrainMode,
+        spotlightWorldCenters
       );
     }
 
@@ -1870,12 +1966,21 @@ export class BattlefieldCanvas {
         state.terrain,
         selectedCompoundId,
         hoveredCompoundId,
-        xray
+        xray,
+        labelMode,
+        editTerrainMode
       );
     }
 
     if (xray) {
       this.drawXRayElevationOverlay(ctx, state.terrain, floorPillIds);
+    }
+
+    // 4.9. Scenario Underlay (Infiltrator +6" Guide Lines & Objective Control Rings)
+    const scenarioOverlay =
+      this.callbacks.getScenarioOverlay?.(this.lastCursorWorld) ?? null;
+    if (scenarioOverlay) {
+      this.drawScenarioOverlayUnderlay(ctx, scenarioOverlay);
     }
 
     // 5. Dynamic Base-Edge Aura Rings (beneath tokens for clean readability)
@@ -1944,7 +2049,21 @@ export class BattlefieldCanvas {
         selection?.kind === "marker" && selection.id === marker.id;
       const isHovered =
         this.hovered?.kind === "marker" && this.hovered.id === marker.id;
-      this.drawScenarioMarker(ctx, marker, isSelected, isHovered);
+      const handledByScenarioOverlay = Boolean(
+        marker.kind === "objective" &&
+          scenarioOverlay?.objectives.some(
+            (obj) =>
+              obj.objectiveId === marker.id ||
+              distance2D(obj.center, { x: marker.x, y: marker.y }) <= 0.75
+          )
+      );
+      this.drawScenarioMarker(
+        ctx,
+        marker,
+        isSelected,
+        isHovered,
+        handledByScenarioOverlay
+      );
     }
 
     // 7. Active Token Drag Ghost, Multi-Segment Path & Forward Overshoot Ghost (behind live token)
@@ -2048,17 +2167,22 @@ export class BattlefieldCanvas {
       this.drawUnitDragDistanceBadge(ctx, activeDragVisuals);
     }
 
+    // 9.5. Scenario Top Badges & Deployment Ghost Preview
+    if (scenarioOverlay) {
+      this.drawScenarioOverlayTop(ctx, scenarioOverlay);
+    }
+
     // 10. Polygon Vertex Handles for Selected Editable Polygon
     if (selection?.kind === "terrain") {
       const piece = state.terrain.find((t) => t.id === selection.id);
       if (
         piece &&
-        !piece.locked &&
+        !isPieceEffectivelyLocked(piece, state) &&
         (!piece.compoundId || this.store.getTerrainSinglePartEditMode())
       ) {
         this.drawPolygonVertexHandles(ctx, piece.points, "terrain", piece.id);
       }
-    } else if (selection?.kind === "dz") {
+    } else if (selection?.kind === "dz" && !state.scenarioState) {
       const dz = state.deploymentZones.find((d) => d.id === selection.id);
       if (dz) {
         this.drawPolygonVertexHandles(ctx, dz.points, "dz", dz.id);
@@ -2283,7 +2407,10 @@ export class BattlefieldCanvas {
     isHovered: boolean,
     xray = false,
     singlePartMode = false,
-    allTerrain: readonly TerrainPiece[] = []
+    allTerrain: readonly TerrainPiece[] = [],
+    labelMode: CanvasLabelMode = "clean",
+    editTerrainMode = true,
+    state?: MatchState
   ): void {
     if (piece.points.length < 3) return;
 
@@ -2489,9 +2616,55 @@ export class BattlefieldCanvas {
     // Architectural vector details for ladders, multi-floor windows/breaches, bridges, and hazards
     this.drawTerrainSubPartDetail(ctx, piece, aperture);
 
+    // Compact deployable Shrine / Altar emblem directly on the 40mm / 60mm base
+    const isFieldShrine = piece.tags.includes("field_shrine");
+    const isAltarOfTorment = piece.tags.includes("altar_of_torment");
+    if (isFieldShrine || isAltarOfTorment) {
+      const c = polygonCentroid(piece.points);
+      const sc = this.worldToScreen(c.x, c.y);
+      const isSouthOwner = piece.tags.includes("owner_south");
+      const isNorthOwner = piece.tags.includes("owner_north");
+      const accent = isSouthOwner
+        ? "#7dd3fc"
+        : isNorthOwner
+        ? "#fda4af"
+        : "#f0c75e";
+      const ringRadPx = Math.max(
+        8,
+        (isAltarOfTorment ? 0.82 : 0.56) * this.pxPerInch
+      );
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(sc.x, sc.y, ringRadPx, 0, Math.PI * 2);
+      ctx.fillStyle = "rgba(12, 16, 22, 0.78)";
+      ctx.fill();
+      ctx.lineWidth = 1.4;
+      ctx.strokeStyle = accent;
+      ctx.stroke();
+
+      const fontPx = Math.max(10, Math.min(18, Math.round(ringRadPx * 1.15)));
+      ctx.font = `700 ${fontPx}px 'Segoe UI Emoji', 'Segoe UI Symbol', 'Segoe UI', sans-serif`;
+      ctx.fillStyle = accent;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(isFieldShrine ? "⛩" : "⛧", sc.x, sc.y + 0.5);
+      ctx.restore();
+    }
+
     // If part of a compound group in Unified Group mode, skip cluttered per-wall 2-line boxes
     // (handled cleanly by `drawNormalTerrainMicroBadges` + `drawCompoundTerrainGroupBadges`)
     if (piece.compoundId && !singlePartMode) {
+      ctx.restore();
+      return;
+    }
+
+    // Clean & Tactical modes hide standalone terrain nameplates & Floor • Block subtitles
+    // unless directly hovered or selected while editing terrain.
+    const showStandaloneNameplate =
+      labelMode === "full" ||
+      isHovered ||
+      (isSelected && (editTerrainMode || singlePartMode));
+    if (!showStandaloneNameplate) {
       ctx.restore();
       return;
     }
@@ -2504,10 +2677,17 @@ export class BattlefieldCanvas {
       : piece.tags.includes("dangerous_gas")
       ? "☣ "
       : "";
-    const titleText = piece.locked
+    const effectivelyLocked = state
+      ? isPieceEffectivelyLocked(piece, state)
+      : piece.locked;
+    const titleText = effectivelyLocked
       ? `🔒 ${minedPrefix}${piece.label}`
       : `${minedPrefix}${piece.label}`;
-    const elevText = `Floor ${formatSignedInches(piece.floorZ)} • Block ${formatSignedInches(piece.blockingZ)}`;
+    const blockStr =
+      piece.tags.includes("smoke") || piece.blockingZ >= 50
+        ? "∞"
+        : formatSignedInches(piece.blockingZ);
+    const elevText = `Floor ${formatSignedInches(piece.floorZ)} • Block ${blockStr}`;
 
     ctx.font = "700 10.5px 'Segoe UI', system-ui, sans-serif";
     const w1 = ctx.measureText(titleText).width;
@@ -2924,6 +3104,45 @@ export class BattlefieldCanvas {
     };
   }
 
+  private computePieceScreenAxes(piece: TerrainPiece): {
+    tangentDir: Point2D;
+    normalDir: Point2D;
+    edgeLenPx: number;
+  } {
+    let bestLen = 0;
+    let bestA = piece.points[0] ?? { x: 0, y: 0 };
+    let bestB = piece.points[1] ?? { x: 1, y: 0 };
+    for (let i = 0; i < piece.points.length; i++) {
+      const a = piece.points[i];
+      const b = piece.points[(i + 1) % piece.points.length];
+      const len = distance2D(a, b);
+      if (len > bestLen) {
+        bestLen = len;
+        bestA = a;
+        bestB = b;
+      }
+    }
+    const sa = this.worldToScreen(bestA.x, bestA.y);
+    const sb = this.worldToScreen(bestB.x, bestB.y);
+    const dx = sb.x - sa.x;
+    const dy = sb.y - sa.y;
+    const sLen = Math.hypot(dx, dy);
+    if (sLen <= 1e-4) {
+      return {
+        tangentDir: { x: 1, y: 0 },
+        normalDir: { x: 0, y: 1 },
+        edgeLenPx: 0,
+      };
+    }
+    const tx = dx / sLen;
+    const ty = dy / sLen;
+    return {
+      tangentDir: { x: tx, y: ty },
+      normalDir: { x: -ty, y: tx },
+      edgeLenPx: sLen,
+    };
+  }
+
   private drawNormalTerrainMicroBadges(
     ctx: CanvasRenderingContext2D,
     terrain: readonly TerrainPiece[],
@@ -2931,9 +3150,39 @@ export class BattlefieldCanvas {
     selectedTerrainId: string | null,
     hoveredTerrainId: string | null,
     selectedCompoundId: string | null,
-    hoveredCompoundId: string | null
+    hoveredCompoundId: string | null,
+    labelMode: CanvasLabelMode = "clean",
+    editTerrainMode = true,
+    spotlightWorldCenters: readonly Point2D[] = []
   ): void {
     if (terrain.length === 0 || this.pxPerInch < 12) return;
+
+    const SPOTLIGHT_RADIUS_INCHES = 6.5;
+    const isZoomedIn = this.pxPerInch >= 28;
+    const isPieceSpotlighted = (piece: TerrainPiece): boolean => {
+      if (
+        hoveredTerrainId === piece.id ||
+        Boolean(hoveredCompoundId && piece.compoundId === hoveredCompoundId)
+      ) {
+        return true;
+      }
+      if (
+        editTerrainMode &&
+        (selectedTerrainId === piece.id ||
+          Boolean(selectedCompoundId && piece.compoundId === selectedCompoundId))
+      ) {
+        return true;
+      }
+      for (const center of spotlightWorldCenters) {
+        if (
+          pointInPolygon(center, piece.points) ||
+          distanceToPolygonEdges(center, piece.points) <= SPOTLIGHT_RADIUS_INCHES
+        ) {
+          return true;
+        }
+      }
+      return false;
+    };
 
     const placedBoxes: ScreenBadgeBox[] = [];
 
@@ -2943,11 +3192,19 @@ export class BattlefieldCanvas {
       if (piece.points.length < 3) continue;
       if (!piece.compoundId) continue;
 
+      const spotlighted = isPieceSpotlighted(piece);
+      if (labelMode !== "full" && !isZoomedIn && !spotlighted) {
+        continue;
+      }
+
       const highlighted =
-        selectedTerrainId === piece.id ||
         hoveredTerrainId === piece.id ||
-        Boolean(selectedCompoundId && piece.compoundId === selectedCompoundId) ||
-        Boolean(hoveredCompoundId && piece.compoundId === hoveredCompoundId);
+        Boolean(hoveredCompoundId && piece.compoundId === hoveredCompoundId) ||
+        (editTerrainMode &&
+          (selectedTerrainId === piece.id ||
+            Boolean(
+              selectedCompoundId && piece.compoundId === selectedCompoundId
+            )));
 
       const isLadder =
         piece.partRole === "ladder" ||
@@ -2986,6 +3243,7 @@ export class BattlefieldCanvas {
 
       const c = polygonCentroid(piece.points);
       const sc = this.worldToScreen(c.x, c.y);
+      const axes = this.computePieceScreenAxes(piece);
       ctx.save();
       ctx.font = "800 8.5px 'Segoe UI', system-ui, sans-serif";
       const tw = ctx.measureText(tag).width + 8;
@@ -2997,6 +3255,16 @@ export class BattlefieldCanvas {
         height: th,
         text: tag,
         placedBoxes,
+        tangentDir: axes.tangentDir,
+        normalDir: axes.normalDir,
+        edgeLenPx: axes.edgeLenPx,
+        isValidCandidate: (cand) => {
+          const wPt = this.screenToWorld(cand.x, cand.y);
+          return (
+            pointInPolygon(wPt, piece.points) ||
+            distanceToPolygonEdges(wPt, piece.points) <= 0.45
+          );
+        },
       });
       if (placed) {
         ctx.fillStyle = "rgba(11, 14, 19, 0.94)";
@@ -3014,10 +3282,17 @@ export class BattlefieldCanvas {
     }
 
     // Sub-Pass 2: `Z +X"` Walkable Floor Badges in the SAME shared `placedBoxes` collision pass,
-    // nudging inward inside their walkable deck polygon so `Z +3"` never touches `BREACH 0"&+3"` or `DOOR @0"`.
+    // strictly inside their walkable deck polygon so `Z +3"` never floats outside or overlaps `BREACH`/`DOOR`.
     for (const piece of terrain) {
       if (piece.points.length < 3) continue;
       if (!isFloorElevationPillCandidate(piece) || !floorPillIds.has(piece.id)) {
+        continue;
+      }
+      if (
+        labelMode === "clean" &&
+        !isZoomedIn &&
+        !isPieceSpotlighted(piece)
+      ) {
         continue;
       }
 
@@ -3046,31 +3321,19 @@ export class BattlefieldCanvas {
       ctx.font = "800 8.5px 'Segoe UI', system-ui, sans-serif";
       const tw = ctx.measureText(tag).width + 8;
       const th = 13;
-      const placed =
-        placeNonOverlappingXRayBadge({
-          cx: sc.x,
-          cy: sc.y,
-          width: tw,
-          height: th,
-          text: tag,
-          placedBoxes,
-          normalDir,
-          tangentDir,
-          inwardStepsPx: [8, 15, 22, 30],
-          isValidCandidate: (cand) =>
-            pointInPolygon(this.screenToWorld(cand.x, cand.y), piece.points),
-        }) ??
-        placeNonOverlappingXRayBadge({
-          cx: sc.x,
-          cy: sc.y,
-          width: tw,
-          height: th,
-          text: tag,
-          placedBoxes,
-          normalDir,
-          tangentDir,
-          inwardStepsPx: [8, 15, 22, 30],
-        });
+      const placed = placeNonOverlappingXRayBadge({
+        cx: sc.x,
+        cy: sc.y,
+        width: tw,
+        height: th,
+        text: tag,
+        placedBoxes,
+        normalDir,
+        tangentDir,
+        inwardStepsPx: [6, 12, 18, 25],
+        isValidCandidate: (cand) =>
+          pointInPolygon(this.screenToWorld(cand.x, cand.y), piece.points),
+      });
 
       if (placed) {
         ctx.fillStyle = "rgba(11, 14, 19, 0.94)";
@@ -3093,7 +3356,9 @@ export class BattlefieldCanvas {
     terrain: readonly TerrainPiece[],
     selectedCompoundId: string | null,
     hoveredCompoundId: string | null,
-    xray: boolean
+    xray: boolean,
+    labelMode: CanvasLabelMode = "clean",
+    editTerrainMode = true
   ): void {
     const groups = new Map<string, TerrainPiece[]>();
     for (const p of terrain) {
@@ -3135,6 +3400,10 @@ export class BattlefieldCanvas {
     for (const [cid, parts] of groups.entries()) {
       const isSelected = selectedCompoundId === cid;
       const isHovered = hoveredCompoundId === cid;
+      const showCompoundNameplate =
+        labelMode === "full" || isHovered || (isSelected && editTerrainMode);
+      if (!showCompoundNameplate) continue;
+
       const centroid = computeTerrainPiecesCentroid(parts);
 
       let minWX = Number.POSITIVE_INFINITY;
@@ -3151,7 +3420,7 @@ export class BattlefieldCanvas {
       }
       if (!Number.isFinite(minWY)) continue;
 
-      const anyLocked = parts.some((p) => p.locked);
+      const anyLocked = parts.some((p) => isPieceEffectivelyLocked(p, state));
       const baseTitle =
         parts.find((p) => p.compoundLabel)?.compoundLabel ?? parts[0].label;
       const titleText = anyLocked ? `🔒 ${baseTitle}` : baseTitle;
@@ -3353,6 +3622,7 @@ export class BattlefieldCanvas {
 
         const c = polygonCentroid(piece.points);
         const sc = this.worldToScreen(c.x, c.y);
+        const axes = this.computePieceScreenAxes(piece);
         const upperZ = findConnectedUpperDeckFloorZ(piece, terrain);
         const lText =
           piece.floorZ > 0.1 && upperZ !== null
@@ -3368,6 +3638,16 @@ export class BattlefieldCanvas {
           height: lh,
           text: lText,
           placedBoxes,
+          tangentDir: axes.tangentDir,
+          normalDir: axes.normalDir,
+          edgeLenPx: axes.edgeLenPx,
+          isValidCandidate: (cand) => {
+            const wPt = this.screenToWorld(cand.x, cand.y);
+            return (
+              pointInPolygon(wPt, piece.points) ||
+              distanceToPolygonEdges(wPt, piece.points) <= 0.45
+            );
+          },
         });
         if (placed) {
           ctx.fillStyle = "rgba(6, 40, 32, 0.94)";
@@ -3389,6 +3669,7 @@ export class BattlefieldCanvas {
       ) {
         const c = polygonCentroid(piece.points);
         const sc = this.worldToScreen(c.x, c.y);
+        const axes = this.computePieceScreenAxes(piece);
         ctx.save();
         if (aperture.isUpperOnly) {
           ctx.globalAlpha *= 0.28;
@@ -3403,6 +3684,16 @@ export class BattlefieldCanvas {
           height: wh,
           text: aperture.pillText,
           placedBoxes,
+          tangentDir: axes.tangentDir,
+          normalDir: axes.normalDir,
+          edgeLenPx: axes.edgeLenPx,
+          isValidCandidate: (cand) => {
+            const wPt = this.screenToWorld(cand.x, cand.y);
+            return (
+              pointInPolygon(wPt, piece.points) ||
+              distanceToPolygonEdges(wPt, piece.points) <= 0.45
+            );
+          },
         });
         if (placed) {
           ctx.fillStyle = "rgba(16, 20, 28, 0.94)";
@@ -3428,6 +3719,7 @@ export class BattlefieldCanvas {
         // Climbable standalone linear wall (e.g. 1.5" Ruined Stone Wall / 3.5" High Curtain Wall)
         const c = polygonCentroid(piece.points);
         const sc = this.worldToScreen(c.x, c.y);
+        const axes = this.computePieceScreenAxes(piece);
         const wText = `🧗 SHEER +${piece.blockingZ.toFixed(1)}"`;
         ctx.save();
         ctx.font = "800 8.5px 'Segoe UI', system-ui, sans-serif";
@@ -3440,6 +3732,16 @@ export class BattlefieldCanvas {
           height: wh,
           text: wText,
           placedBoxes,
+          tangentDir: axes.tangentDir,
+          normalDir: axes.normalDir,
+          edgeLenPx: axes.edgeLenPx,
+          isValidCandidate: (cand) => {
+            const wPt = this.screenToWorld(cand.x, cand.y);
+            return (
+              pointInPolygon(wPt, piece.points) ||
+              distanceToPolygonEdges(wPt, piece.points) <= 0.45
+            );
+          },
         });
         if (placed) {
           ctx.fillStyle = "rgba(48, 26, 6, 0.94)";
@@ -3491,31 +3793,19 @@ export class BattlefieldCanvas {
       ctx.font = "800 10px 'Segoe UI', system-ui, sans-serif";
       const zw = ctx.measureText(zLabel).width + 10;
       const zh = 16;
-      const placed =
-        placeNonOverlappingXRayBadge({
-          cx: sc.x,
-          cy: sc.y,
-          width: zw,
-          height: zh,
-          text: zLabel,
-          placedBoxes,
-          normalDir,
-          tangentDir,
-          inwardStepsPx: [8, 16, 24, 34],
-          isValidCandidate: (cand) =>
-            pointInPolygon(this.screenToWorld(cand.x, cand.y), piece.points),
-        }) ??
-        placeNonOverlappingXRayBadge({
-          cx: sc.x,
-          cy: sc.y,
-          width: zw,
-          height: zh,
-          text: zLabel,
-          placedBoxes,
-          normalDir,
-          tangentDir,
-          inwardStepsPx: [8, 16, 24, 34],
-        });
+      const placed = placeNonOverlappingXRayBadge({
+        cx: sc.x,
+        cy: sc.y,
+        width: zw,
+        height: zh,
+        text: zLabel,
+        placedBoxes,
+        normalDir,
+        tangentDir,
+        inwardStepsPx: [8, 16, 24, 34],
+        isValidCandidate: (cand) =>
+          pointInPolygon(this.screenToWorld(cand.x, cand.y), piece.points),
+      });
       if (placed) {
         ctx.fillStyle = "rgba(9, 13, 18, 0.94)";
         ctx.strokeStyle = strokeTint;
@@ -3865,10 +4155,11 @@ export class BattlefieldCanvas {
     ctx: CanvasRenderingContext2D,
     marker: ScenarioMarker,
     isSelected: boolean,
-    isHovered: boolean
+    isHovered: boolean,
+    handledByScenarioOverlay = false
   ): void {
     const sp = this.worldToScreen(marker.x, marker.y);
-    const radiusPx = Math.max(12, 0.75 * this.pxPerInch);
+    const radiusPx = Math.max(10, 0.58 * this.pxPerInch);
 
     const rimColor =
       marker.controlledBy === "south"
@@ -3902,7 +4193,7 @@ export class BattlefieldCanvas {
       ctx.stroke();
     } else {
       const tickIn = radiusPx + 1;
-      const tickOut = radiusPx + 6;
+      const tickOut = radiusPx + 5;
       ctx.beginPath();
       ctx.moveTo(0, -tickIn);
       ctx.lineTo(0, -tickOut);
@@ -3920,18 +4211,18 @@ export class BattlefieldCanvas {
     ctx.arc(0, 0, radiusPx, 0, Math.PI * 2);
     ctx.fillStyle =
       marker.controlledBy === "south"
-        ? "rgba(30, 108, 125, 0.92)"
+        ? "rgba(30, 108, 125, 0.88)"
         : marker.controlledBy === "north"
-        ? "rgba(142, 34, 46, 0.92)"
-        : "rgba(38, 33, 24, 0.92)";
+        ? "rgba(142, 34, 46, 0.88)"
+        : "rgba(38, 33, 24, 0.88)";
     ctx.fill();
-    ctx.lineWidth = 2;
+    ctx.lineWidth = 1.8;
     ctx.strokeStyle = rimColor;
     ctx.stroke();
 
-    // Inner ring
+    // Inner crosshair / ring
     ctx.beginPath();
-    ctx.arc(0, 0, radiusPx * 0.72, 0, Math.PI * 2);
+    ctx.arc(0, 0, radiusPx * 0.65, 0, Math.PI * 2);
     ctx.strokeStyle =
       marker.controlledBy === "south"
         ? "rgba(139, 225, 240, 0.45)"
@@ -3941,13 +4232,53 @@ export class BattlefieldCanvas {
     ctx.lineWidth = 1;
     ctx.stroke();
 
-    ctx.fillStyle = "#f7eed7";
-    ctx.font = "700 11px 'Segoe UI', system-ui, sans-serif";
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillText(marker.label, 0, 0.5);
+    if (marker.kind === "objective") {
+      // Crisp white-cross reticle pip inside disc (never cramming "Objective 1 (SW)" across a 12px disc)
+      const crossR = Math.max(3.5, radiusPx * 0.42);
+      ctx.strokeStyle = "#f7eed7";
+      ctx.lineWidth = 1.7;
+      ctx.beginPath();
+      ctx.moveTo(-crossR, 0);
+      ctx.lineTo(crossR, 0);
+      ctx.moveTo(0, -crossR);
+      ctx.lineTo(0, crossR);
+      ctx.stroke();
 
-    if (marker.z !== 0) {
+      // Single compact medallion when not already rendered by active Scenario Overlay
+      if (!handledByScenarioOverlay) {
+        const medallion = formatObjectiveMedallionText({
+          idOrLabel: marker.label || marker.id,
+          controlledBy: marker.controlledBy,
+        });
+        ctx.font = "800 9.5px 'Segoe UI', system-ui, sans-serif";
+        const mw = ctx.measureText(medallion).width + 12;
+        const mh = 15;
+        const my = radiusPx + 11;
+        ctx.fillStyle = "rgba(11, 14, 19, 0.92)";
+        ctx.strokeStyle = rimColor;
+        ctx.lineWidth = 1.15;
+        roundRectPath(ctx, -mw * 0.5, my - mh * 0.5, mw, mh, 7.5);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle =
+          marker.controlledBy === "south"
+            ? "#7dd3fc"
+            : marker.controlledBy === "north"
+            ? "#fda4af"
+            : "#f3cf7a";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(medallion, 0, my + 0.5);
+      }
+    } else {
+      ctx.fillStyle = "#f7eed7";
+      ctx.font = "700 10px 'Segoe UI', system-ui, sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(marker.label, 0, 0.5);
+    }
+
+    if (marker.z !== 0 && marker.kind !== "objective") {
       const zTxt = `z${formatSignedInches(marker.z)}`;
       ctx.font = "700 8.5px 'Segoe UI', system-ui, sans-serif";
       const zw = ctx.measureText(zTxt).width + 6;
@@ -6226,6 +6557,176 @@ export class BattlefieldCanvas {
     ctx.stroke();
     ctx.restore();
   }
+
+  private drawScenarioOverlayUnderlay(
+    ctx: CanvasRenderingContext2D,
+    overlay: ScenarioCanvasOverlaySpec
+  ): void {
+    ctx.save();
+
+    // 1. Deployment +6" Infiltrator Guide Lines
+    for (const line of overlay.guideLines) {
+      const a = this.worldToScreen(line.p1.x, line.p1.y);
+      const b = this.worldToScreen(line.p2.x, line.p2.y);
+      const isSouth = line.side === "south";
+      const stroke = isSouth
+        ? "rgba(92, 190, 209, 0.55)"
+        : "rgba(214, 92, 102, 0.55)";
+
+      ctx.save();
+      ctx.setLineDash([8, 6]);
+      ctx.lineWidth = 1.6;
+      ctx.strokeStyle = stroke;
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      const midX = (a.x + b.x) * 0.5;
+      const midY = (a.y + b.y) * 0.5 + (isSouth ? -10 : 10);
+      ctx.font = "700 10px 'Segoe UI', system-ui, sans-serif";
+      const tw = ctx.measureText(line.label).width;
+      const pw = tw + 14;
+      const ph = 16;
+      roundRectPath(ctx, midX - pw * 0.5, midY - ph * 0.5, pw, ph, 4);
+      ctx.fillStyle = "rgba(12, 15, 19, 0.86)";
+      ctx.fill();
+      ctx.strokeStyle = stroke;
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.fillStyle = isSouth ? "#7dd3fc" : "#fda4af";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(line.label, midX, midY);
+      ctx.restore();
+    }
+
+    // 2. Objective Control Rings around the 5 Objective Ruins
+    for (const obj of overlay.objectives) {
+      const sp = this.worldToScreen(obj.center.x, obj.center.y);
+      const rPx = Math.max(18, obj.radiusInches * this.pxPerInch);
+      let ringStroke = "rgba(212, 168, 67, 0.52)";
+      let ringFill = "rgba(212, 168, 67, 0.04)";
+      if (obj.controlledBy === "south") {
+        ringStroke = "rgba(92, 190, 209, 0.78)";
+        ringFill = "rgba(38, 118, 135, 0.09)";
+      } else if (obj.controlledBy === "north") {
+        ringStroke = "rgba(214, 92, 102, 0.78)";
+        ringFill = "rgba(156, 40, 52, 0.09)";
+      } else if (obj.controlledBy === "contested") {
+        ringStroke = "rgba(250, 204, 21, 0.82)";
+        ringFill = "rgba(250, 204, 21, 0.08)";
+      }
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(sp.x, sp.y, rPx, 0, Math.PI * 2);
+      ctx.fillStyle = ringFill;
+      ctx.fill();
+      ctx.setLineDash([6, 4]);
+      ctx.lineWidth = obj.controlledBy === "neutral" ? 1.4 : 2.1;
+      ctx.strokeStyle = ringStroke;
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    ctx.restore();
+  }
+
+  private drawScenarioOverlayTop(
+    ctx: CanvasRenderingContext2D,
+    overlay: ScenarioCanvasOverlaySpec
+  ): void {
+    ctx.save();
+
+    // 1. Unified Compact Objective Medallion (`⊕ OBJ 1` / `⊕ OBJ 1 • SOUTH 1:0`)
+    for (const obj of overlay.objectives) {
+      const sp = this.worldToScreen(obj.center.x, obj.center.y);
+      const badgeText = formatObjectiveMedallionText({
+        idOrLabel: obj.objectiveId || obj.label,
+        controlledBy: obj.controlledBy,
+        southCount: obj.southCount,
+        northCount: obj.northCount,
+      });
+      let fg = "#f3cf7a";
+      let border = "rgba(212, 168, 67, 0.78)";
+      if (obj.controlledBy === "south") {
+        fg = "#7dd3fc";
+        border = "#38bdf8";
+      } else if (obj.controlledBy === "north") {
+        fg = "#fda4af";
+        border = "#f43f5e";
+      } else if (obj.controlledBy === "contested") {
+        fg = "#fde047";
+        border = "#eab308";
+      }
+
+      const discRadiusPx = Math.max(10, 0.58 * this.pxPerInch);
+      const py = sp.y + discRadiusPx + 11;
+      ctx.font = "800 9.5px 'Segoe UI', system-ui, sans-serif";
+      const tw = ctx.measureText(badgeText).width;
+      const pw = tw + 12;
+      const ph = 15;
+      roundRectPath(ctx, sp.x - pw * 0.5, py - ph * 0.5, pw, ph, 7.5);
+      ctx.fillStyle = "rgba(11, 14, 19, 0.92)";
+      ctx.fill();
+      ctx.strokeStyle = border;
+      ctx.lineWidth = 1.15;
+      ctx.stroke();
+      ctx.fillStyle = fg;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(badgeText, sp.x, py + 0.5);
+    }
+
+    // 2. Interactive Deployment Placement Ghost
+    const ghost = overlay.deployGhost;
+    if (ghost) {
+      const sp = this.worldToScreen(ghost.center.x, ghost.center.y);
+      const { rx, ry } = getBaseRadiiInches(ghost.base);
+      const rxPx = rx * this.pxPerInch;
+      const ryPx = ry * this.pxPerInch;
+      const stroke = ghost.valid ? "#34d399" : "#f87171";
+      const fill = ghost.valid
+        ? "rgba(16, 185, 129, 0.25)"
+        : "rgba(239, 68, 68, 0.25)";
+
+      ctx.save();
+      ctx.translate(sp.x, sp.y);
+      ctx.rotate((ghost.rot * Math.PI) / 180);
+      ctx.beginPath();
+      ctx.ellipse(0, 0, rxPx, ryPx, 0, 0, Math.PI * 2);
+      ctx.fillStyle = fill;
+      ctx.fill();
+      ctx.setLineDash(ghost.valid ? [] : [5, 3]);
+      ctx.lineWidth = 2.2;
+      ctx.strokeStyle = stroke;
+      ctx.stroke();
+      ctx.restore();
+
+      const pillText = ghost.valid
+        ? `DEPLOY [${ghost.code}]`
+        : `${ghost.code}: ${ghost.reason ?? "Illegal placement"}`;
+      ctx.font = "700 11px 'Segoe UI', system-ui, sans-serif";
+      const tw = ctx.measureText(pillText).width;
+      const pw = tw + 14;
+      const ph = 19;
+      const py = sp.y - Math.max(rxPx, ryPx) - 16;
+      roundRectPath(ctx, sp.x - pw * 0.5, py - ph * 0.5, pw, ph, 4);
+      ctx.fillStyle = "rgba(11, 14, 18, 0.92)";
+      ctx.fill();
+      ctx.strokeStyle = stroke;
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+      ctx.fillStyle = ghost.valid ? "#a7f3d0" : "#fecaca";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(pillText, sp.x, py);
+    }
+
+    ctx.restore();
+  }
 }
 
 /* ============================================================================
@@ -6853,7 +7354,7 @@ export function placeNonOverlappingXRayBadge(input: {
     }
   }
 
-  for (const shift of [22, -22, tanClear, -tanClear]) {
+  for (const shift of [8, -8, 14, -14, 22, -22, tanClear, -tanClear]) {
     if (Math.abs(shift) <= maxTanShift + 1e-3) {
       candidates.push({
         x: input.cx + tx * shift,
@@ -6861,19 +7362,20 @@ export function placeNonOverlappingXRayBadge(input: {
       });
     }
   }
-  for (const nShift of [normClear, -normClear, normClear * 2, -normClear * 2]) {
+  for (const nShift of [6, -6, 11, -11, normClear, -normClear, normClear * 2, -normClear * 2]) {
     candidates.push({
       x: input.cx + nx * nShift,
       y: input.cy + ny * nShift,
     });
-    if (maxTanShift >= 16) {
+    if (maxTanShift >= 10) {
+      const stepT = Math.min(18, maxTanShift);
       candidates.push({
-        x: input.cx + tx * 18 + nx * nShift,
-        y: input.cy + ty * 18 + ny * nShift,
+        x: input.cx + tx * stepT + nx * nShift,
+        y: input.cy + ty * stepT + ny * nShift,
       });
       candidates.push({
-        x: input.cx - tx * 18 + nx * nShift,
-        y: input.cy - ty * 18 + ny * nShift,
+        x: input.cx - tx * stepT + nx * nShift,
+        y: input.cy - ty * stepT + ny * nShift,
       });
     }
   }
@@ -7379,7 +7881,7 @@ export function classifyMultiFloorAperturePiece(
     return (
       pointInPolygon(c, other.points) ||
       pointInPolygon(polygonCentroid(other.points), piece.points) ||
-      distance2D(c, polygonCentroid(other.points)) < 0.35
+      distance2D(c, polygonCentroid(other.points)) < 0.45
     );
   };
 
@@ -7521,6 +8023,196 @@ function escapeHtml(raw: string): string {
     .replaceAll("<", "&lt;")
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;");
+}
+
+export function isTerrainEditModeActive(state: MatchState): boolean {
+  return !state.scenarioState || state.scenarioState.phase === "terrain_review";
+}
+
+export function isPieceEffectivelyLocked(
+  piece: TerrainPiece,
+  state: MatchState
+): boolean {
+  if (piece.locked) return true;
+  if (
+    !isTerrainEditModeActive(state) &&
+    (Boolean(piece.objectiveId) || piece.tags.includes("indestructible"))
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function formatCompactObjectiveTag(idOrLabel: string): string {
+  const m = /obj(?:ective)?[_\s-]*(\d+)/i.exec(idOrLabel);
+  if (m) return `OBJ ${m[1]}`;
+  const trimmed = idOrLabel.trim();
+  return trimmed.length <= 10
+    ? trimmed.toUpperCase()
+    : `${trimmed.slice(0, 9).toUpperCase()}…`;
+}
+
+export function formatObjectiveMedallionText(input: {
+  idOrLabel: string;
+  controlledBy: "neutral" | "contested" | Side;
+  southCount?: number;
+  northCount?: number;
+}): string {
+  const tag = formatCompactObjectiveTag(input.idOrLabel);
+  const s = input.southCount;
+  const n = input.northCount;
+  const hasCounts = typeof s === "number" && typeof n === "number";
+  if (input.controlledBy === "south") {
+    return hasCounts ? `⊕ ${tag} • SOUTH ${s}:${n}` : `⊕ ${tag} • SOUTH`;
+  }
+  if (input.controlledBy === "north") {
+    return hasCounts ? `⊕ ${tag} • NORTH ${n}:${s}` : `⊕ ${tag} • NORTH`;
+  }
+  if (input.controlledBy === "contested") {
+    return hasCounts ? `⊕ ${tag} • CONTESTED ${s}:${n}` : `⊕ ${tag} • CONTESTED`;
+  }
+  return `⊕ ${tag}`;
+}
+
+/**
+ * Deterministic headless auditor for compound micro-pill (`WIN`, `DOOR`, `BREACH`, `⇈ LADDER`, `Z +X"`)
+ * placement across arbitrary board translations, rotations, and zoom scales (`pxPerInch`).
+ * Verifies zero disembodied ghost pills float > `0.45"` away from their sub-part polygon.
+ */
+export function auditCompoundMicroPillWorldAnchors(
+  terrain: readonly TerrainPiece[],
+  pxPerInch: number
+): {
+  totalPlaced: number;
+  maxDetachInches: number;
+  detachedPills: Array<{ pieceId: string; text: string; distInches: number }>;
+} {
+  const worldToScreen = (wx: number, wy: number): Point2D => ({
+    x: wx * pxPerInch,
+    y: -wy * pxPerInch,
+  });
+  const screenToWorld = (sx: number, sy: number): Point2D => ({
+    x: sx / pxPerInch,
+    y: -sy / pxPerInch,
+  });
+
+  const placedBoxes: ScreenBadgeBox[] = [];
+  const floorPillIds = selectRepresentativeFloorPillIds(terrain);
+  let totalPlaced = 0;
+  let maxDetachInches = 0;
+  const detachedPills: Array<{
+    pieceId: string;
+    text: string;
+    distInches: number;
+  }> = [];
+
+  for (const piece of terrain) {
+    if (piece.points.length < 3 || !piece.compoundId) continue;
+    const isLadder = isLadderTerrainPiece(piece);
+    const aperture = classifyMultiFloorAperturePiece(piece, terrain);
+    let tag: string | null = null;
+    if (isLadder) {
+      tag = pxPerInch >= 16 ? "⇈ LADDER" : "⇈";
+    } else if (aperture && !aperture.isSecondaryHiddenPart) {
+      const maxEdge = computeMaxPolygonEdgeLength(piece.points);
+      if (pxPerInch >= 13 && maxEdge >= 0.95) {
+        tag = aperture.pillText;
+      }
+    }
+    if (!tag) continue;
+
+    let bestLen = 0;
+    let bestA = piece.points[0];
+    let bestB = piece.points[1];
+    for (let i = 0; i < piece.points.length; i++) {
+      const a = piece.points[i];
+      const b = piece.points[(i + 1) % piece.points.length];
+      const len = distance2D(a, b);
+      if (len > bestLen) {
+        bestLen = len;
+        bestA = a;
+        bestB = b;
+      }
+    }
+    const sa = worldToScreen(bestA.x, bestA.y);
+    const sb = worldToScreen(bestB.x, bestB.y);
+    const sLen = Math.hypot(sb.x - sa.x, sb.y - sa.y);
+    const tx = sLen > 1e-4 ? (sb.x - sa.x) / sLen : 1;
+    const ty = sLen > 1e-4 ? (sb.y - sa.y) / sLen : 0;
+
+    const c = polygonCentroid(piece.points);
+    const sc = worldToScreen(c.x, c.y);
+    const tw = tag.length * 5.6 + 8;
+    const th = 13;
+
+    const placed = placeNonOverlappingXRayBadge({
+      cx: sc.x,
+      cy: sc.y,
+      width: tw,
+      height: th,
+      text: tag,
+      placedBoxes,
+      tangentDir: { x: tx, y: ty },
+      normalDir: { x: -ty, y: tx },
+      edgeLenPx: sLen,
+      isValidCandidate: (cand) => {
+        const wPt = screenToWorld(cand.x, cand.y);
+        return (
+          pointInPolygon(wPt, piece.points) ||
+          distanceToPolygonEdges(wPt, piece.points) <= 0.45
+        );
+      },
+    });
+    if (placed) {
+      totalPlaced += 1;
+      const wPt = screenToWorld(placed.x, placed.y);
+      const dist = pointInPolygon(wPt, piece.points)
+        ? 0
+        : distanceToPolygonEdges(wPt, piece.points);
+      if (dist > maxDetachInches) maxDetachInches = dist;
+      if (dist > 0.46) {
+        detachedPills.push({ pieceId: piece.id, text: tag, distInches: dist });
+      }
+    }
+  }
+
+  for (const piece of terrain) {
+    if (piece.points.length < 3) continue;
+    if (!isFloorElevationPillCandidate(piece) || !floorPillIds.has(piece.id)) {
+      continue;
+    }
+    const tag = `Z ${formatSignedInches(piece.floorZ)}`;
+    const worldAnchor = computeFloorPillWorldAnchor(piece, terrain);
+    const sc = worldToScreen(worldAnchor.x, worldAnchor.y);
+    const tw = tag.length * 5.6 + 8;
+    const th = 13;
+    const placed = placeNonOverlappingXRayBadge({
+      cx: sc.x,
+      cy: sc.y,
+      width: tw,
+      height: th,
+      text: tag,
+      placedBoxes,
+      normalDir: { x: 0, y: -1 },
+      tangentDir: { x: 1, y: 0 },
+      inwardStepsPx: [6, 12, 18, 25],
+      isValidCandidate: (cand) =>
+        pointInPolygon(screenToWorld(cand.x, cand.y), piece.points),
+    });
+    if (placed) {
+      totalPlaced += 1;
+      const wPt = screenToWorld(placed.x, placed.y);
+      const dist = pointInPolygon(wPt, piece.points)
+        ? 0
+        : distanceToPolygonEdges(wPt, piece.points);
+      if (dist > maxDetachInches) maxDetachInches = dist;
+      if (dist > 1e-3) {
+        detachedPills.push({ pieceId: piece.id, text: tag, distInches: dist });
+      }
+    }
+  }
+
+  return { totalPlaced, maxDetachInches, detachedPills };
 }
 
 // Keep unused-type check happy if BaseShape referenced indirectly

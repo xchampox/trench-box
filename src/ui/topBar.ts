@@ -1,6 +1,10 @@
 import type { ViewportTelemetry } from "../engine/canvas";
 import type { EngineStore } from "../engine/state";
-import type { AuraDisplayMode, MoveCapMode } from "../engine/types";
+import type {
+  AuraDisplayMode,
+  CanvasLabelMode,
+  MoveCapMode,
+} from "../engine/types";
 
 export interface TopBarCallbacks {
   onFitBoard: () => void;
@@ -8,6 +12,7 @@ export interface TopBarCallbacks {
   onToggleRightSidebar: () => void;
   onRequestClearTable: () => void;
   onOpenWarbandImport: () => void;
+  onOpenMatchSetup: () => void;
 }
 
 export class TopBar {
@@ -20,6 +25,7 @@ export class TopBar {
   private coordsEl!: HTMLSpanElement;
   private auraModeBtns = new Map<AuraDisplayMode, HTMLButtonElement>();
   private moveCapBtns = new Map<MoveCapMode, HTMLButtonElement>();
+  private labelModeBtns = new Map<CanvasLabelMode, HTMLButtonElement>();
   private autoZBtn!: HTMLButtonElement;
   private assistBtn!: HTMLButtonElement;
   private meleeRangeBtn!: HTMLButtonElement;
@@ -59,8 +65,11 @@ export class TopBar {
           <span class="ruleset-badge" title="${ruleset.label}">${ruleset.id.replace("_", ".")}</span>
         </div>
         <div class="tb-divider"></div>
+        <button type="button" class="tb-btn tb-match-btn" id="tb-open-match-setup" title="Launch Scenario 1 (Claim No Man's Land) Match or Generate Seeded v1.1 Battlefield Terrain">
+          ⚔ Match / Map Gen
+        </button>
         <button type="button" class="tb-btn tb-import-btn" id="tb-import-warband" title="Import Trench Companion Warband (Clipboard Paste, Raw JSON, or .json File)">
-          ⚔ Import Warband
+          📥 Import Warband
         </button>
       </div>
 
@@ -102,6 +111,13 @@ export class TopBar {
         <button type="button" class="tb-btn tb-toggle-pill" id="tb-xray" title="Tactical X-Ray &amp; Elevation View: Wireframe tall walls/roofs, elevation tier colors, 1&quot; ledge rims &amp; Open/Sheer climb edges (Shortcut: Tab toggle / Hold V)">
           👁 X-Ray (Tab)
         </button>
+        <div class="tb-divider"></div>
+        <span class="tb-section-label" title="Canvas Terrain &amp; Objective Labels (Shortcut: C)">🏷 Labels:</span>
+        <div class="segmented-group" role="group" aria-label="Canvas Label Density Mode (Shortcut: C)">
+          <button type="button" class="seg-btn" data-label-mode="clean" title="Clean (Default — Shortcut: C): Hide terrain nameplates &amp; micro-pills until hovered, zoomed in, or within 6.5&quot; spotlight; show compact ⊕ OBJ medallions">Clean</button>
+          <button type="button" class="seg-btn" data-label-mode="tactical" title="Tactical (Shortcut: C): Show ⊕ OBJ 1..5 &amp; Z +X&quot; elevation badges board-wide; keep nameplates &amp; aperture pills spotlight/zoom-gated">Tactical</button>
+          <button type="button" class="seg-btn" data-label-mode="full" title="Full (Shortcut: C): Show all terrain nameplates, Floor • Block subtitles, and aperture pills">Full</button>
+        </div>
         <button type="button" class="tb-btn tb-toggle-pill" id="tb-legend" title="Visual Terrain &amp; Symbol Legend (Shortcut: ? or L)">
           🗺 Legend (?)
         </button>
@@ -186,6 +202,10 @@ export class TopBar {
       .addEventListener("click", () => callbacks.onToggleLeftDrawer());
 
     this.root
+      .querySelector<HTMLButtonElement>("#tb-open-match-setup")!
+      .addEventListener("click", () => callbacks.onOpenMatchSetup());
+
+    this.root
       .querySelector<HTMLButtonElement>("#tb-import-warband")!
       .addEventListener("click", () => callbacks.onOpenWarbandImport());
 
@@ -225,6 +245,14 @@ export class TopBar {
         this.moveCapBtns.set(mode, btn);
         btn.addEventListener("click", () => this.store.setMoveCapMode(mode));
       });
+
+    this.root
+      .querySelectorAll<HTMLButtonElement>("[data-label-mode]")
+      .forEach((btn) => {
+        const mode = btn.dataset.labelMode as CanvasLabelMode;
+        this.labelModeBtns.set(mode, btn);
+        btn.addEventListener("click", () => this.store.setLabelMode(mode));
+      });
   }
 
   updateTelemetry(telemetry: ViewportTelemetry): void {
@@ -258,6 +286,11 @@ export class TopBar {
     const activeMoveCap = this.store.getMoveCapMode();
     for (const [mode, btn] of this.moveCapBtns.entries()) {
       btn.classList.toggle("active", mode === activeMoveCap);
+    }
+
+    const activeLabelMode = this.store.getLabelMode();
+    for (const [mode, btn] of this.labelModeBtns.entries()) {
+      btn.classList.toggle("active", mode === activeLabelMode);
     }
 
     const autoZ = this.store.getAutoSnapZ();

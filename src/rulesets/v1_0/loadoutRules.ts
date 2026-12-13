@@ -18,6 +18,7 @@ import {
   getFactionAncestryChain,
   resolveCatalogFaction,
   resolveCatalogModel,
+  resolveFactionRosterModels,
   resolveKeywordRefFromLabel,
   resolveUnitAuras,
 } from "./index";
@@ -470,6 +471,11 @@ export function resolveEffectiveUnitKeywords(
     out.add("FLYING");
   }
 
+  // Martyrdom Pills active on board (`<= 32mm` base, Rulebook p. 40) -> NEGATE FEAR
+  if (state?.units?.[profile.id]?.flags.includes("martyrdom_pills")) {
+    out.add("NEGATE FEAR");
+  }
+
   return out;
 }
 
@@ -538,6 +544,90 @@ export function resolveMergedFactionArmouryEntries(
   const chain = [...getFactionAncestryChain(catalog, factionId)].reverse();
   let map = new Map<string, CatalogArmouryEntry>();
 
+  const expandConcatenatedPdfArmouryRow = (
+    entry: CatalogArmouryEntry
+  ): CatalogArmouryEntry[] => {
+    switch (entry.itemId) {
+      case "eq_automaticrifleautomaticshotgun":
+        return [
+          {
+            itemId: "eq_automaticrifle",
+            name: "Automatic Rifle",
+            category: "ranged",
+            cost: 40,
+            currency: "ducats",
+            limit: 1,
+            stipulations: ["Bayonet Lug", "Limit: 1"],
+          },
+          {
+            itemId: "eq_automaticshotgun",
+            name: "Automatic Shotgun",
+            category: "ranged",
+            cost: 20,
+            currency: "ducats",
+            limit: null,
+            stipulations: ["Bayonet Lug", "Shield Combo"],
+          },
+        ];
+      case "eq_semiautomaticrifleshotgun":
+        return [
+          {
+            itemId: "eq_semiautomaticrifle",
+            name: "Semi-Automatic Rifle",
+            category: "ranged",
+            cost: 15,
+            currency: "ducats",
+            limit: null,
+            stipulations: ["Bayonet Lug"],
+          },
+          {
+            itemId: "eq_shotgun",
+            name: "Shotgun",
+            category: "ranged",
+            cost: 10,
+            currency: "ducats",
+            limit: null,
+            stipulations: ["Bayonet Lug", "Shield Combo"],
+          },
+        ];
+      case "eq_sniperriflesubmachinegun":
+        return [
+          {
+            itemId: "eq_sniperrifle",
+            name: "Sniper Rifle",
+            category: "ranged",
+            cost: 35,
+            currency: "ducats",
+            limit: 3,
+            stipulations: ["Limit: 3"],
+          },
+          {
+            itemId: "eq_submachinegun",
+            name: "Submachine Gun",
+            category: "ranged",
+            cost: 30,
+            currency: "ducats",
+            limit: 2,
+            stipulations: ["Limit: 2", "Bayonet Lug", "Shield Combo"],
+          },
+        ];
+      case "eq_semiautomaticriflebayonetlug":
+        return [
+          {
+            itemId: "eq_semiautomaticrifle",
+            name: "Semi-Automatic Rifle",
+            category: "ranged",
+            cost: 15,
+            currency: "ducats",
+            limit: null,
+            stipulations: ["Bayonet Lug"],
+          },
+        ];
+      default:
+        return [structuredClone(entry)];
+    }
+  };
+
   for (const fid of chain) {
     const fDef = catalog.factions[fid];
     const arm = fDef?.armoury ?? [];
@@ -547,12 +637,16 @@ export function resolveMergedFactionArmouryEntries(
     if (arm.length >= 20 || fDef?.providesFullRoster) {
       map = new Map();
       for (const entry of arm) {
-        map.set(entry.itemId, structuredClone(entry));
+        for (const expanded of expandConcatenatedPdfArmouryRow(entry)) {
+          map.set(expanded.itemId, expanded);
+        }
       }
     } else {
       // Delta additions / overrides on top of parent armoury
       for (const entry of arm) {
-        map.set(entry.itemId, structuredClone(entry));
+        for (const expanded of expandConcatenatedPdfArmouryRow(entry)) {
+          map.set(expanded.itemId, expanded);
+        }
       }
     }
   }
@@ -1994,5 +2088,390 @@ export function buildStarterCatalogUnitLoadout(
     advancements: [],
     injuries: [],
     keywords,
+  };
+}
+
+/* ============================================================================
+ * Strict v1.1 One-Off Warband Roster Validator (Rulebook pp. 65–66, 76)
+ * ========================================================================== */
+
+export interface WarbandRosterValidationReport {
+  valid: boolean;
+  totalDucats: number;
+  totalGlory: number;
+  fieldStrength: number;
+  unitReports: {
+    unitId: string;
+    code: string;
+    name: string;
+    violations: string[];
+  }[];
+  rosterViolations: string[];
+}
+
+function parseModelLimitRange(
+  rawLimit: string | null | undefined
+): { min: number; max: number } | null {
+  if (!rawLimit) return null;
+  const trimmed = rawLimit.trim().toLowerCase();
+  if (!trimmed || trimmed === "unlimited") return null;
+  if (/^\d+$/.test(trimmed)) {
+    const exact = Number(trimmed);
+    return { min: exact, max: exact };
+  }
+  const m = trimmed.match(/^(\d+)\s*-\s*(\d+)$/);
+  if (m) {
+    return { min: Number(m[1]), max: Number(m[2]) };
+  }
+  return null;
+}
+
+export function validateWarbandRoster(input: {
+  state?: MatchState | null;
+  ruleset: RulesetConstants;
+  factionId: string;
+  profiles: readonly UnitProfile[];
+  maxDucats?: number;
+  maxGlory?: number;
+  maxFieldStrength?: number;
+  enforceOneOffArmouryOnly?: boolean;
+}): WarbandRosterValidationReport {
+  const { ruleset, factionId, profiles } = input;
+  const { catalog } = ruleset;
+  const maxDucats = input.maxDucats ?? 800;
+  const maxGlory = input.maxGlory ?? 6;
+  const maxFieldStrength = input.maxFieldStrength ?? 12;
+  const enforceOneOffArmouryOnly = input.enforceOneOffArmouryOnly ?? true;
+
+  const synthState: MatchState =
+    input.state ??
+    ({
+      schemaVersion: 1,
+      rulesetId: ruleset.id,
+      board: { width: 36, height: 36 },
+      turn: 1,
+      maxTurns: 4,
+      vp: { south: 0, north: 0 },
+      deedsVp: { south: 0, north: 0 },
+      sidePools: { south: {}, north: {} },
+      deploymentZones: [],
+      terrain: [],
+      scenarioMarkers: [],
+      rosters: {
+        south: { name: "Force", faction: factionId, profiles: [...profiles] },
+        north: { name: "Opponent", profiles: [] },
+      },
+      units: {},
+      rollLog: [],
+      note: "",
+    } as MatchState);
+
+  const mergedArmoury = resolveMergedFactionArmouryEntries(catalog, factionId);
+  const armById = new Map(
+    mergedArmoury.map((a) => [a.itemId.toLowerCase(), a])
+  );
+  const rosterPool = resolveFactionRosterModels(catalog, factionId);
+  const eligibleModels = [
+    ...rosterPool.inFactionModels,
+    ...rosterPool.mercenaryModels,
+  ];
+  const allowedModelSet = new Set(
+    eligibleModels.map((m) => m.id.toLowerCase())
+  );
+
+  let totalDucats = 0;
+  let totalGlory = 0;
+  let fieldStrength = 0;
+  const modelCounts = new Map<string, number>();
+  const itemCounts = new Map<string, number>();
+  const unitReports: WarbandRosterValidationReport["unitReports"] = [];
+  const rosterViolations: string[] = [];
+
+  let hasAnyElite = false;
+  let prideTroopFlagOnEligibleCarrier = false;
+
+  for (const profile of profiles) {
+    const uViolations: string[] = [];
+    const catModel = resolveCatalogModel(catalog, profile.modelId);
+    const baseArchetype = resolveBaseArchetypeModelId(catalog, profile);
+
+    if (!catModel) {
+      uViolations.push(`Unknown catalog modelId "${profile.modelId ?? ""}".`);
+    } else {
+      const mKey = catModel.id.toLowerCase();
+      if (!allowedModelSet.has(mKey)) {
+        uViolations.push(
+          `Model "${catModel.name}" (${catModel.id}) is not available to faction "${factionId}".`
+        );
+      }
+      modelCounts.set(mKey, (modelCounts.get(mKey) ?? 0) + 1);
+    }
+
+    // Field strength (Cradle Thralls in Great Hunger exempt; Trench Companion included)
+    const isCradleThrall =
+      factionId === "fc_cultoftheblackgrail_fv_thegreathunger" &&
+      baseArchetype === "md_ravenous" &&
+      (profile.keywords ?? []).some((k) => k.toUpperCase() === "INFILTRATOR");
+    if (!isCradleThrall) {
+      fieldStrength += 1;
+    }
+
+    const metrics = computeUnitWeregildAndStats({
+      state: synthState,
+      ruleset,
+      factionId,
+      profile,
+    });
+    totalDucats += metrics.costDucats;
+    totalGlory += metrics.costGlory;
+
+    const unitKws = new Set(metrics.keywords);
+    if (unitKws.has("ELITE")) {
+      hasAnyElite = true;
+    }
+
+    const loadoutRep = validateUnitLoadout({
+      state: synthState,
+      catalog,
+      factionId,
+      profile,
+      sandboxOverride: false,
+    });
+    uViolations.push(...loadoutRep.violations);
+
+    // Goetic slot & eligibility check
+    const goeticRep = resolveUnitGoeticSlotsAndChoices({
+      state: synthState,
+      catalog,
+      factionId,
+      profile,
+      sandboxOverride: false,
+    });
+    if (goeticRep.usedPurchasableSlots > goeticRep.maxPurchasableSlots) {
+      uViolations.push(
+        `Exceeds Goetic Power slots (${goeticRep.usedPurchasableSlots}/${goeticRep.maxPurchasableSlots}).`
+      );
+    }
+    const innatePowers = new Set(
+      (catModel?.innatePowers ?? []).map((p) => p.toLowerCase())
+    );
+    if (baseArchetype === "md_goeticwarlock") {
+      innatePowers.add("up_goeticportal");
+    }
+    for (const up of profile.loadout?.upgrades ?? []) {
+      const lowUp = up.id.trim().toLowerCase();
+      if (innatePowers.has(lowUp)) continue;
+      if (PAID_UNIT_UPGRADE_ID_SET.has(lowUp)) {
+        const pDef = PAID_UNIT_ENTRY_UPGRADES.find((d) => d.id === lowUp);
+        if (
+          pDef &&
+          (!baseArchetype ||
+            !pDef.forBaseModelIds.includes(baseArchetype) ||
+            (pDef.requiredFactionId && pDef.requiredFactionId !== factionId))
+        ) {
+          uViolations.push(`Ineligible unit upgrade "${up.name}".`);
+        }
+        continue;
+      }
+      const gOpt = goeticRep.options.find(
+        (o) => o.id.toLowerCase() === lowUp
+      );
+      if (!gOpt || !gOpt.canEquipNow) {
+        uViolations.push(
+          `Ineligible Goetic Power "${up.name}": ${
+            gOpt?.lockReason ?? "Not available to faction/model."
+          }`
+        );
+      }
+    }
+
+    // Equipment Armoury membership, limits, Pride Troop Flag, Martyrdom Pills base cap, Wretched cap
+    const innateEqSet = new Set(
+      (catModel?.innateEquipment ?? []).map((e) => e.toLowerCase())
+    );
+    let unitWeaponCount = 0;
+    for (const innateId of innateEqSet) {
+      const catInnate = catalog.equipment[innateId];
+      if (
+        catInnate &&
+        (catInnate.category === "ranged" || catInnate.category === "melee")
+      ) {
+        unitWeaponCount += 1;
+      }
+    }
+
+    for (const eqRef of profile.loadout?.equipment ?? []) {
+      const resolvedEq = resolveCatalogEquipmentByIdOrName(
+        catalog,
+        eqRef.id,
+        eqRef.name
+      );
+      const lowId = (resolvedEq?.id ?? eqRef.id.trim()).toLowerCase();
+      const cnt = Math.max(1, Math.round(eqRef.count ?? 1));
+
+      if (resolvedEq) {
+        const cat = resolvedEq.category.toLowerCase();
+        if (cat === "ranged" || cat === "melee" || lowId === "eq_shovel") {
+          unitWeaponCount += cnt;
+        }
+      }
+
+      if (innateEqSet.has(lowId)) continue;
+
+      const armEntry = armById.get(lowId);
+      if (enforceOneOffArmouryOnly && !armEntry) {
+        uViolations.push(
+          `"${eqRef.name}" (${lowId}) is not in faction "${factionId}" Armoury (Exploration/other-faction items forbidden in One-Off Forces).`
+        );
+      }
+      if (armEntry) {
+        itemCounts.set(lowId, (itemCounts.get(lowId) ?? 0) + cnt);
+        if (
+          cnt > 1 &&
+          armEntry.stipulations.some((s) => /1\s*per\s*model/i.test(s))
+        ) {
+          uViolations.push(`"${eqRef.name}" is limited to 1 per model.`);
+        }
+      }
+
+      if (lowId === "eq_martyrdompills") {
+        const baseOk =
+          profile.base.kind === "round" && profile.base.mm <= 32 + 1e-4;
+        if (!baseOk) {
+          uViolations.push(
+            "Martyrdom Pills cannot be used by models on a base larger than 32mm."
+          );
+        }
+      }
+
+      if (
+        lowId === "eq_troopflag" &&
+        (unitKws.has("ELITE") || isDesecratedSaintProfile(catalog, profile))
+      ) {
+        prideTroopFlagOnEligibleCarrier = true;
+      }
+    }
+
+    // Wretched Battlekit cap: <= 10D, 0G, and >= 1 Weapon (Compendium p. 9 / Rulebook)
+    if (baseArchetype === "md_wretched" || baseArchetype === "md_wretchedheretic") {
+      const baseCostD =
+        catModel?.currency === "ducats" ? catModel.cost ?? 0 : 0;
+      const baseCostG =
+        catModel?.currency === "glory" ? catModel.cost ?? 0 : 0;
+      const kitDucats = metrics.costDucats - baseCostD;
+      const kitGlory = metrics.costGlory - baseCostG;
+      if (kitDucats > 10 || kitGlory > 0) {
+        uViolations.push(
+          `Wretched Battlekit exceeds 10 Ducats / 0 Glory cap (${kitDucats}D / ${kitGlory}G equipped).`
+        );
+      }
+      if (unitWeaponCount < 1) {
+        uViolations.push("Wretched must be equipped with at least 1 Weapon.");
+      }
+    }
+
+    unitReports.push({
+      unitId: profile.id,
+      code: profile.code,
+      name: profile.name,
+      violations: uViolations,
+    });
+  }
+
+  // Budget & Field Strength checks
+  if (totalDucats > maxDucats) {
+    rosterViolations.push(
+      `Exceeds ${maxDucats} Ducat budget (${totalDucats}D spent).`
+    );
+  }
+  if (totalGlory > maxGlory) {
+    rosterViolations.push(
+      `Exceeds ${maxGlory} Glory budget (${totalGlory}G spent).`
+    );
+  }
+  if (fieldStrength > maxFieldStrength) {
+    rosterViolations.push(
+      `Exceeds Maximum Field Strength ${maxFieldStrength} (${fieldStrength} models).`
+    );
+  }
+
+  // Per-model recruitment limits ("1", "0-1", "0-2", etc.)
+  for (const m of rosterPool.inFactionModels) {
+    const effLimit =
+      m.variantOverrides?.[factionId]?.limit !== undefined
+        ? m.variantOverrides[factionId].limit
+        : m.limit;
+    const range = parseModelLimitRange(effLimit);
+    if (!range) continue;
+    const count = modelCounts.get(m.id.toLowerCase()) ?? 0;
+    if (count < range.min) {
+      rosterViolations.push(
+        `Mandatory model "${m.name}" requires at least ${range.min} (has ${count}).`
+      );
+    }
+    if (count > range.max) {
+      rosterViolations.push(
+        `Model "${m.name}" exceeds limit ${effLimit} (has ${count}).`
+      );
+    }
+  }
+  for (const m of rosterPool.mercenaryModels) {
+    const count = modelCounts.get(m.id.toLowerCase()) ?? 0;
+    if (count === 0) continue;
+    const range = parseModelLimitRange(m.limit ?? "0-1");
+    if (range && count > range.max) {
+      rosterViolations.push(
+        `Mercenary "${m.name}" exceeds limit ${m.limit ?? "0-1"} (has ${count}).`
+      );
+    }
+  }
+
+  // Per-item Armoury limits
+  for (const [lowId, cnt] of itemCounts.entries()) {
+    const arm = armById.get(lowId);
+    if (arm && typeof arm.limit === "number" && cnt > arm.limit) {
+      rosterViolations.push(
+        `Armoury item "${arm.name}" exceeds Limit: ${arm.limit} (has ${cnt}).`
+      );
+    }
+  }
+
+  // Court & Deadly Sin subfaction mandatory roster stipulations
+  if (
+    factionInheritsFrom(catalog, factionId, "fc_courtofthesevenheadedserpent")
+  ) {
+    if (!hasAnyElite) {
+      rosterViolations.push(
+        "Court of the Seven-Headed Serpent Warband must include at least 1 ELITE model."
+      );
+    }
+    if (factionId === "fc_courtofthesevenheadedserpent_fv_thesilkbedofsloth") {
+      const sorcCount = modelCounts.get("md_sorcerer") ?? 0;
+      if (sorcCount < 1) {
+        rosterViolations.push(
+          "The Silk Bed of Sloth must include 1 Sorcerer (Compendium p. 39)."
+        );
+      }
+    }
+    if (
+      factionId === "fc_courtofthesevenheadedserpent_fv_thehighcathedraofpride"
+    ) {
+      const flagCount = itemCounts.get("eq_troopflag") ?? 0;
+      if (flagCount !== 1 || !prideTroopFlagOnEligibleCarrier) {
+        rosterViolations.push(
+          "The High Cathedra of Pride must equip 1 Troop Flag on an ELITE or Desecrated Saint (Compendium p. 18)."
+        );
+      }
+    }
+  }
+
+  const anyUnitErrors = unitReports.some((r) => r.violations.length > 0);
+  return {
+    valid: !anyUnitErrors && rosterViolations.length === 0,
+    totalDucats,
+    totalGlory,
+    fieldStrength,
+    unitReports,
+    rosterViolations,
   };
 }

@@ -1,0 +1,2292 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import {
+  auditCompoundMicroPillWorldAnchors,
+  formatObjectiveMedallionText,
+  isPieceEffectivelyLocked,
+  isTerrainEditModeActive,
+} from "../src/engine/canvas";
+import {
+  areBaseAndPolygonOverlapping2D,
+  areBasesOverlapping2D,
+  computeLoS25D,
+  computeTerrainPiecesCentroid,
+  evaluateMovePath3D,
+  evaluateTargetCover25D,
+  isBaseOnOrInUnifiedTerrain,
+  roundCoord,
+} from "../src/engine/geometry";
+import {
+  applyMorpheanMindDecision,
+  autoDeployRemainingUnits,
+  beginMoralePhase,
+  beginTurnInitiativePhase,
+  chooseFirstActivationSide,
+  chooseSimultaneousMoraleOrder,
+  deployUnitFromBench,
+  initializeScenarioMatch,
+  isUnitLockedByMorpheanMind,
+  resolveDzChoiceAndStartDeployment,
+  resolveSideMoraleCheck,
+  scoreTurnObjectivesAndAdvance,
+  validateDeploymentPlacement,
+} from "../src/engine/matchLoop";
+import { EngineStore } from "../src/engine/state";
+import type {
+  BattlefieldArchetypeId,
+  MatchSymmetryMode,
+  TerrainPiece,
+  UnitProfile,
+} from "../src/engine/types";
+import {
+  buildCombatPreviewContext,
+  CENTRAL_OBJECTIVE_TEMPLATES_180,
+  CLAIM_NO_MANS_LAND_SCENARIO,
+  computeDashRollModifiers,
+  createClaimNoMansLandScenario,
+  executeDirectAttackAgainstFieldShrine,
+  extractUnitCombatActions,
+  findNonBridgeDistinctPieceOverlaps,
+  generateVerifiedBattlefield,
+  instantiateStarterWarbandPreset,
+  polygonsInteriorOverlap,
+  resolveEffectiveUnitKeywords,
+  STARTER_WARBAND_PRESETS_V1_1,
+  v1_0Ruleset,
+  validateUnitLoadout,
+  validateWarbandRoster,
+} from "../src/rulesets/v1_0";
+
+function makeTestProfile(overrides: Partial<UnitProfile> & { id: string; code: string; side: "south" | "north" }): UnitProfile {
+  return {
+    name: overrides.code,
+    unitType: "Trooper",
+    base: { kind: "round", mm: 32 },
+    silhouetteHeight: 1.5,
+    move: 6,
+    fly: false,
+    keywords: [],
+    auras: [],
+    ...overrides,
+  };
+}
+
+describe("Milestone 3 Pass 6A — Engine-Verified v1.1 Map Generator & Scenario 1 (Claim No Man's Land)", () => {
+  it("1. preserves blank boot, guarantees seeded determinism & <50ms Golden Rules across archetypes/boards/symmetries, inward-offsets outer Objective ruins for >=2.6\" 60mm flank lanes, and enforces <=3.0\" trench steps", () => {
+    // Blank Sandbox boot invariant
+    const freshStore = new EngineStore(v1_0Ruleset);
+    const boot = freshStore.getState();
+    assert.equal(Object.keys(boot.units).length, 0);
+    assert.equal(boot.terrain.length, 0);
+    assert.equal(boot.matchConfig ?? null, null);
+    assert.equal(boot.scenarioState ?? null, null);
+
+    // Seeded determinism
+    const g1 = generateVerifiedBattlefield({
+      board: { width: 36, height: 36 },
+      archetype: "no_mans_land",
+      symmetry: " rotational_180",
+      seed: 777,
+      ruleset: v1_0Ruleset,
+    });
+    const g2 = generateVerifiedBattlefield({
+      board: { width: 36, height: 36 },
+      archetype: "no_mans_land",
+      symmetry: "rotational_180",
+      seed: 777,
+      ruleset: v1_0Ruleset,
+    });
+    assert.deepEqual(g1.terrain, g2.terrain);
+    assert.deepEqual(g1.deploymentZones, g2.deploymentZones);
+    assert.deepEqual(g1.scenarioMarkers, g2.scenarioMarkers);
+    assert.equal(g1.symmetry, "rotational_180");
+
+    // Exact Scenario 1 white-cross Objective coordinates on 36x36: (6,12), (30,12), (18,18), (6,24), (30,24)
+    const expectedCoords36 = [
+      { id: "obj_1", x: 6, y: 12 },
+      { id: "obj_2", x: 30, y: 12 },
+      { id: "obj_3", x: 18, y: 18 },
+      { id: "obj_4", x: 6, y: 24 },
+      { id: "obj_5", x: 30, y: 24 },
+    ];
+    assert.equal(g1.scenarioMarkers.length, 5);
+    for (const exp of expectedCoords36) {
+      const marker = g1.scenarioMarkers.find((m) => m.id === exp.id);
+      assert.ok(marker, `Missing marker ${exp.id}`);
+      assert.equal(marker.x, exp.x);
+      assert.equal(marker.y, exp.y);
+
+      const objPieces = g1.terrain.filter((t) => t.objectiveId === exp.id);
+      assert.ok(objPieces.length > 0, `Missing objective building for ${exp.id}`);
+      assert.ok(objPieces.every((t) => t.tags.includes("indestructible")));
+
+      // Verify a 32mm base placed at the exact white-cross coordinate overlaps >50% of the building
+      const coversCoord = isBaseOnOrInUnifiedTerrain(
+        { center: { x: exp.x, y: exp.y }, rot: 0, base: { kind: "round", mm: 32 } },
+        0,
+        objPieces[0].id,
+        g1.terrain,
+        0.5
+      );
+      assert.equal(coversCoord, true, `Objective building ${exp.id} must cover (${exp.x}, ${exp.y})`);
+
+      // Refinement #2: Outer objectives are offset inward leaving >=2.6" flank lane for 60mm (2.36") bases
+      if (exp.x === 6) {
+        const minX = Math.min(...objPieces.flatMap((p) => p.points.map((pt) => pt.x)));
+        assert.ok(minX >= 2.6, `Expected >=2.6" West flank lane for 60mm bases, got ${minX}"`);
+      } else if (exp.x === 30) {
+        const maxX = Math.max(...objPieces.flatMap((p) => p.points.map((pt) => pt.x)));
+        assert.ok(36 - maxX >= 2.6, `Expected >=2.6" East flank lane for 60mm bases, got ${36 - maxX}"`);
+      }
+    }
+
+    // 180-degree rotational symmetry invariance on rotational_180
+    for (const piece of g1.terrain) {
+      for (const pt of piece.points) {
+        const mx = roundCoord(36 - pt.x);
+        const my = roundCoord(36 - pt.y);
+        const match = g1.terrain.some(
+          (other) =>
+            Math.abs(other.floorZ - piece.floorZ) < 1e-3 &&
+            Math.abs(other.blockingZ - piece.blockingZ) < 1e-3 &&
+            other.points.some(
+              (op) => Math.abs(op.x - mx) <= 0.02 && Math.abs(op.y - my) <= 0.02
+            )
+        );
+        assert.equal(
+          match,
+          true,
+          `180° symmetry mismatch for ${piece.label} vertex (${pt.x}, ${pt.y})`
+        );
+      }
+    }
+
+    // Audit across all 3 archetypes, 36x36 & 48x48, and 3 symmetry modes
+    const archetypes: BattlefieldArchetypeId[] = [
+      "no_mans_land",
+      "decimated_ruins",
+      "trench_lines",
+    ];
+    const symmetries: MatchSymmetryMode[] = [
+      "rotational_180",
+      "quasi_symmetric",
+      "asymmetric",
+    ];
+
+    for (const arch of archetypes) {
+      for (const boardDim of [36, 48] as const) {
+        const sym: MatchSymmetryMode =
+          boardDim === 36 ? "rotational_180" : "quasi_symmetric";
+        const gen = generateVerifiedBattlefield({
+          board: { width: boardDim, height: boardDim },
+          archetype: arch,
+          symmetry: sym,
+          seed: 303,
+          ruleset: v1_0Ruleset,
+        });
+        assert.equal(
+          gen.audit.passed,
+          true,
+          `${arch} ${boardDim}x${boardDim} failed Golden Rules: ${gen.audit.failures.join("; ")}`
+        );
+        assert.ok(
+          gen.audit.elapsedMs < 50,
+          `Expected <50ms generation, took ${gen.audit.elapsedMs}ms`
+        );
+        assert.equal(gen.audit.solidOverlapClean, true);
+        assert.equal(gen.audit.outerEdgeMarginClean, true);
+        assert.equal(gen.audit.trenchStepClean, true);
+        assert.equal(gen.audit.noBowlingAlleys, true);
+        assert.ok(gen.audit.southProtectedDzSlots >= 8);
+        assert.ok(gen.audit.northProtectedDzSlots >= 8);
+        assert.equal(gen.audit.saint60mmReachableObjectives, 5);
+        assert.ok(gen.audit.saint60mmDistinctCrossingRoutes >= 2);
+        assert.equal(gen.audit.quotasMet, true);
+
+        if (arch === "trench_lines") {
+          const trenchPieces = gen.terrain.filter((t) => t.tags.includes("trench"));
+          const minTx = Math.min(...trenchPieces.flatMap((t) => t.points.map((p) => p.x)));
+          const maxTx = Math.max(...trenchPieces.flatMap((t) => t.points.map((p) => p.x)));
+          assert.equal(minTx, 0, "Trench Lines must reach West edge (x=0)");
+          assert.equal(maxTx, boardDim, "Trench Lines must reach East edge (x=W)");
+        }
+      }
+    }
+
+    for (const sym of symmetries) {
+      const gen = generateVerifiedBattlefield({
+        board: { width: 36, height: 36 },
+        archetype: "decimated_ruins",
+        symmetry: sym,
+        seed: 515,
+        ruleset: v1_0Ruleset,
+      });
+      assert.equal(gen.audit.passed, true, `decimated_ruins ${sym}: ${gen.audit.failures.join("; ")}`);
+      assert.ok(gen.audit.quotas.bridgesCount >= 2);
+    }
+  });
+
+  it("2. validates all 4 800D / 6G v1.1 One-Off starter presets with 0 loadout/roster errors and rejects Exploration Glory items or illegal carriers", () => {
+    assert.equal(STARTER_WARBAND_PRESETS_V1_1.length, 4);
+
+    for (const preset of STARTER_WARBAND_PRESETS_V1_1) {
+      const built = instantiateStarterWarbandPreset(
+        v1_0Ruleset,
+        preset.id,
+        "south"
+      );
+      assert.equal(
+        built.totalDucats,
+        800,
+        `Preset ${preset.id} expected 800D, got ${built.totalDucats}D`
+      );
+      assert.equal(
+        built.totalGlory,
+        6,
+        `Preset ${preset.id} expected 6G, got ${built.totalGlory}G`
+      );
+
+      const report = validateWarbandRoster({
+        ruleset: v1_0Ruleset,
+        factionId: built.faction,
+        profiles: built.profiles,
+      });
+      assert.equal(
+        report.valid,
+        true,
+        `Preset ${preset.id} failed roster validation: ${[
+          ...report.rosterViolations,
+          ...report.unitReports.flatMap((u) =>
+            u.violations.map((v) => `[${u.code}] ${v}`)
+          ),
+        ].join(" | ")}`
+      );
+      assert.ok(report.fieldStrength <= 12);
+
+      // Specific v1.1 RAW checks for Sloth & Pride
+      if (preset.id === "court_sloth_800") {
+        const sorcerers = built.profiles.filter((p) => p.modelId === "md_sorcerer");
+        assert.equal(sorcerers.length, 1, "Sloth must include mandatory 1 Sorcerer");
+        assert.ok(
+          sorcerers[0].loadout?.equipment.some((e) => e.id === "eq_shroudofbalak"),
+          "Shroud of Balak must be equipped on the Sorcerer"
+        );
+        const hellKnights = built.profiles.filter((p) => p.modelId === "md_hellknight");
+        assert.ok(
+          hellKnights.every(
+            (hk) => !hk.loadout?.equipment.some((e) => e.id === "eq_shroudofbalak")
+          ),
+          "Hell Knights cannot equip Shroud of Balak"
+        );
+        const hunter = built.profiles.find(
+          (p) => p.modelId === "md_hunterofthelefthandpath"
+        );
+        assert.ok(hunter, "Sloth preset should recruit Hunter of the Left-Hand Path");
+        assert.equal(hunter.glory, 5, "Hunter base model cost is 5 Glory");
+        assert.equal(hunter.ducats, 70, "Hunter pays 0D base + 70D Battlekit");
+      }
+
+      if (preset.id === "court_pride_800") {
+        const flagBearer = built.profiles.find((p) =>
+          p.loadout?.equipment.some((e) => e.id === "eq_troopflag")
+        );
+        assert.ok(flagBearer, "Pride must field mandatory Troop Flag");
+        assert.ok(
+          flagBearer.keywords.includes("ELITE") ||
+            flagBearer.modelId === "md_desecratedsaint"
+        );
+      }
+    }
+
+    // Negative check 1: Exploration-only Glory item (Cruel Helmet) rejected in One-Off mode
+    const na = instantiateStarterWarbandPreset(
+      v1_0Ruleset,
+      "new_antioch_800",
+      "south"
+    );
+    na.profiles[0].loadout!.equipment.push({
+      id: "eq_cruelhelmet",
+      name: "Cruel Helmet",
+      count: 1,
+    });
+    const badExpRep = validateWarbandRoster({
+      ruleset: v1_0Ruleset,
+      factionId: na.faction,
+      profiles: na.profiles,
+    });
+    assert.equal(badExpRep.valid, false);
+
+    // Negative check 2: Shroud of Balak on Hell Knight rejected by validateUnitLoadout & validateWarbandRoster
+    const sloth = instantiateStarterWarbandPreset(
+      v1_0Ruleset,
+      "court_sloth_800",
+      "north"
+    );
+    const hk = sloth.profiles.find((p) => p.modelId === "md_hellknight")!;
+    hk.loadout!.equipment.push({
+      id: "eq_shroudofbalak",
+      name: "Shroud of Balak",
+      count: 1,
+    });
+    const hkLoadout = validateUnitLoadout({
+      state: null,
+      catalog: v1_0Ruleset.catalog,
+      factionId: sloth.faction,
+      profile: hk,
+    });
+    assert.equal(hkLoadout.valid, false);
+  });
+
+  it("3. enforces Standard Deployment order (Trench Companion count, 0-standard edge case, Insomniac, Paranoid, Shell-shocked), Ammunition & Martyrdom Pills hooks, 360° Shovel Dug In Cover, and Normal vs Special Infiltrator modes", () => {
+    const store = new EngineStore(v1_0Ruleset);
+    store.registerScenarioHooks(CLAIM_NO_MANS_LAND_SCENARIO.buildLifecycleHooks());
+
+    const gen = generateVerifiedBattlefield({
+      board: { width: 36, height: 36 },
+      archetype: "no_mans_land",
+      symmetry: "rotational_180",
+      seed: 101,
+      ruleset: v1_0Ruleset,
+    });
+
+    // South has 2 models + 1 Trench Companion = 3 Force models (plus Field Shrine Battlekit which doesn't count)
+    // North has 2 models -> South must deploy first!
+    const southHandler = makeTestProfile({
+      id: "s_handler",
+      code: "SH",
+      side: "south",
+      modelId: "md_yeoman",
+      factionId: "fc_principalityofnewantioch",
+      base: { kind: "round", mm: 32 },
+      loadout: {
+        equipment: [
+          { id: "eq_boltactionrifle", name: "Bolt Action Rifle", count: 1 },
+          { id: "eq_incendiaryammunition", name: "Incendiary Ammunition", count: 1 },
+          { id: "eq_shovel", name: "Shovel", count: 1 },
+          { id: "eq_martyrdompills", name: "Martyrdom Pills", count: 1 },
+          { id: "eq_fieldshrine", name: "Field Shrine", count: 1 },
+        ],
+        abilities: [],
+        upgrades: [],
+        advancements: [],
+        injuries: [{ id: "in_shellshocked", name: "Shell-shocked" }],
+        keywords: [],
+      },
+    });
+    const southDog = makeTestProfile({
+      id: "s_dog",
+      code: "DOG",
+      side: "south",
+      modelId: "md_trenchcompanion",
+      factionId: "fc_principalityofnewantioch",
+      base: { kind: "round", mm: 25 },
+    });
+    const southInsomniacInfil = makeTestProfile({
+      id: "s_insom",
+      code: "INS",
+      side: "south",
+      modelId: "md_sniperpriest",
+      factionId: "fc_principalityofnewantioch",
+      keywords: ["INFILTRATOR"],
+      loadout: {
+        equipment: [{ id: "eq_sniperrifle", name: "Sniper Rifle", count: 1 }],
+        abilities: [],
+        upgrades: [],
+        advancements: [],
+        injuries: [
+          { id: "in_insomniac", name: "Insomniac" },
+          { id: "in_paranoid", name: "Paranoid" },
+        ],
+        keywords: [{ id: "kw_infiltrator", name: "INFILTRATOR" }],
+      },
+    });
+
+    const northStd = makeTestProfile({
+      id: "n_std",
+      code: "NS",
+      side: "north",
+      modelId: "md_heretictrooper",
+      factionId: "fc_hereticlegion",
+      base: { kind: "round", mm: 40 }, // >32mm so Martyrdom Pills must NOT activate!
+      loadout: {
+        equipment: [
+          { id: "eq_boltactionrifle", name: "Bolt Action Rifle", count: 1 },
+          { id: "eq_martyrdompills", name: "Martyrdom Pills", count: 1 },
+        ],
+        abilities: [],
+        upgrades: [],
+        advancements: [],
+        injuries: [],
+        keywords: [],
+      },
+    });
+    const northInfil = makeTestProfile({
+      id: "n_infil",
+      code: "NIN",
+      side: "north",
+      modelId: "md_deathcommando",
+      factionId: "fc_hereticlegion",
+      keywords: ["INFILTRATOR"],
+    });
+
+    store.applyMatchStateMutation((draft) => {
+      // Clear non-objective scatter in DZ so deterministic test coordinates are pure Open ground
+      const cleanTerrain = gen.terrain.filter((t) => Boolean(t.objectiveId));
+      initializeScenarioMatch(draft, v1_0Ruleset, CLAIM_NO_MANS_LAND_SCENARIO, {
+        board: { width: 36, height: 36 },
+        matchConfig: {
+          scenarioId: CLAIM_NO_MANS_LAND_SCENARIO.id,
+          scenarioName: CLAIM_NO_MANS_LAND_SCENARIO.name,
+          seed: 101,
+          archetype: "no_mans_land",
+          symmetry: "rotational_180",
+        },
+        terrain: cleanTerrain,
+        deploymentZones: gen.deploymentZones,
+        scenarioMarkers: gen.scenarioMarkers,
+        southRoster: {
+          name: "New Antioch",
+          faction: "fc_principalityofnewantioch",
+          profiles: [southHandler, southDog, southInsomniacInfil],
+        },
+        northRoster: {
+          name: "Heretic Legion",
+          faction: "fc_hereticlegion",
+          profiles: [northStd, northInfil],
+        },
+      });
+      resolveDzChoiceAndStartDeployment(
+        draft,
+        v1_0Ruleset,
+        CLAIM_NO_MANS_LAND_SCENARIO
+      );
+    });
+
+    // South (3 models incl. Trench Companion vs North 2) deploys first, and Insomniac MUST go first (losing INFILTRATOR)!
+    assert.equal(store.getState().scenarioState?.deployment?.nextSide, "south");
+    const tryHandlerFirst = validateDeploymentPlacement(
+      store.getState(),
+      v1_0Ruleset,
+      CLAIM_NO_MANS_LAND_SCENARIO,
+      { unitId: "s_handler", x: 18, y: 3 }
+    );
+    assert.equal(tryHandlerFirst.ok, false);
+    assert.match(tryHandlerFirst.reason, /Insomniac/i);
+
+    // Insomniac lost INFILTRATOR so cannot deploy in +6" band (y=9)
+    const tryInsomInfil = validateDeploymentPlacement(
+      store.getState(),
+      v1_0Ruleset,
+      CLAIM_NO_MANS_LAND_SCENARIO,
+      { unitId: "s_insom", x: 5, y: 9, useNormalFallback: true }
+    );
+    assert.equal(tryInsomInfil.ok, false);
+
+    // Deploy Insomniac/Paranoid at (4, 3)
+    store.applyMatchStateMutation((draft) => {
+      const r = deployUnitFromBench(draft, v1_0Ruleset, CLAIM_NO_MANS_LAND_SCENARIO, {
+        unitId: "s_insom",
+        x: 4,
+        y: 3,
+      });
+      assert.equal(r.ok, true);
+    });
+
+    // Next is North's standard model (40mm base -> Martyrdom Pills NOT activated)
+    assert.equal(store.getState().scenarioState?.deployment?.nextSide, "north");
+    store.applyMatchStateMutation((draft) => {
+      const r = deployUnitFromBench(draft, v1_0Ruleset, CLAIM_NO_MANS_LAND_SCENARIO, {
+        unitId: "n_std",
+        x: 18,
+        y: 33,
+      });
+      assert.equal(r.ok, true);
+    });
+    assert.equal(
+      store.getState().units.n_std.flags.includes("martyrdom_pills"),
+      false
+    );
+
+    // Next is South's Handler: Paranoid friend is at (4,3), so deploying at (8,3) (<=8") is rejected!
+    const tooCloseToParanoid = validateDeploymentPlacement(
+      store.getState(),
+      v1_0Ruleset,
+      CLAIM_NO_MANS_LAND_SCENARIO,
+      { unitId: "s_handler", x: 8, y: 3 }
+    );
+    assert.equal(tooCloseToParanoid.ok, false);
+    assert.match(tooCloseToParanoid.reason, /Paranoid/i);
+
+    // Deploy Handler at (18, 3) on Open ground with manual Shell-shocked die = 2
+    store.applyMatchStateMutation((draft) => {
+      const r = deployUnitFromBench(draft, v1_0Ruleset, CLAIM_NO_MANS_LAND_SCENARIO, {
+        unitId: "s_handler",
+        x: 18,
+        y: 3,
+        manualShellShockDie: 2,
+      });
+      assert.equal(r.ok, true);
+      if (r.ok) {
+        assert.deepEqual(r.coDeployedUnitIds, ["s_dog"]);
+      }
+    });
+
+    const shState = store.getState().units.s_handler;
+    assert.ok(shState.flags.includes("dug_in"), "Shovel on Open terrain must seed dug_in");
+    assert.ok(shState.flags.includes("martyrdom_pills"), "<=32mm Martyrdom Pills must activate");
+    assert.ok(shState.flags.includes("shell_shocked"), "Shell-shocked D6=2 must apply -1D flag");
+    assert.equal(
+      shState.boundAmmunition?.eq_boltactionrifle,
+      "eq_incendiaryammunition",
+      "Incendiary Ammunition must bind to Bolt Action Rifle"
+    );
+    assert.ok(
+      store.getState().terrain.some((t) => t.tags.includes("field_shrine")),
+      "Field Shrine deployable terrain must spawn in DZ"
+    );
+    assert.ok(
+      resolveEffectiveUnitKeywords(
+        store.getState(),
+        v1_0Ruleset.catalog,
+        "fc_principalityofnewantioch",
+        southHandler
+      ).has("NEGATE FEAR"),
+      "Martyrdom Pills must grant NEGATE FEAR"
+    );
+    const dashMods = computeDashRollModifiers(store.getState(), v1_0Ruleset, "s_handler");
+    assert.equal(dashMods.diceMod, -1, "Shell-shocked must apply -1 DICE to Dash");
+
+    // Wave automatically transitioned to "infiltrator" for North's Death Commando!
+    assert.equal(store.getState().scenarioState?.deployment?.wave, "infiltrator");
+    assert.equal(store.getState().scenarioState?.deployment?.nextSide, "north");
+
+    // Normal Infiltrator band: DZ (y in [30,36]) + 6.0" -> y=25.0" valid, y=22.0" rejected!
+    const validNormalInfil = validateDeploymentPlacement(
+      store.getState(),
+      v1_0Ruleset,
+      CLAIM_NO_MANS_LAND_SCENARIO,
+      { unitId: "n_infil", x: 18, y: 25, useNormalFallback: true }
+    );
+    assert.equal(validNormalInfil.ok, true);
+    const tooDeepNormalInfil = validateDeploymentPlacement(
+      store.getState(),
+      v1_0Ruleset,
+      CLAIM_NO_MANS_LAND_SCENARIO,
+      { unitId: "n_infil", x: 18, y: 22, useNormalFallback: true }
+    );
+    assert.equal(tooDeepNormalInfil.ok, false);
+
+    store.applyMatchStateMutation((draft) => {
+      const r = deployUnitFromBench(draft, v1_0Ruleset, CLAIM_NO_MANS_LAND_SCENARIO, {
+        unitId: "n_infil",
+        x: 18,
+        y: 25,
+        useNormalFallback: true,
+      });
+      assert.equal(r.ok, true);
+    });
+    // All units deployed -> Turn 1 Initiative!
+    assert.equal(store.getState().scenarioState?.phase, "initiative");
+
+    // Refinement #7: Verify 360° Dug In grants -1D Ranged Cover AND -1D Melee Defended Obstacle without any wall, and clears on move!
+    store.applyMatchStateMutation((draft) => {
+      chooseFirstActivationSide(draft, "north");
+      // Place n_std in open ground 10" North of s_handler with 0 terrain between them
+      draft.units.n_std.x = 18;
+      draft.units.n_std.y = 13;
+      draft.units.n_std.z = 0;
+    });
+    const northActions = extractUnitCombatActions(
+      store.getState(),
+      v1_0Ruleset,
+      "n_std",
+      { ignoreActivationLocks: true }
+    );
+    const rifleAct = northActions.find((a) => a.isRangedAttack)!;
+    const rangedPrev = buildCombatPreviewContext({
+      state: store.getState(),
+      ruleset: v1_0Ruleset,
+      attackerId: "n_std",
+      action: rifleAct,
+      targetUnitId: "s_handler",
+    });
+    assert.equal(rangedPrev.cover.hasCover, true, "Dug In must grant 360° Ranged Cover");
+    assert.ok(
+      rangedPrev.targetDefense?.injuryModifiers.some(
+        (t) => t.label.includes("Martyrdom Pills") && t.value === -1
+      ),
+      "Martyrdom Pills must apply -1 INJURY DICE"
+    );
+    assert.equal(
+      rangedPrev.targetDefense?.bloodbathCost,
+      5,
+      "Martyrdom Pills must reduce standing Bloodbath cost from 6 to 5"
+    );
+
+    // Bound Incendiary Ammunition confers FIRE to s_handler's Bolt Action Rifle!
+    const southActions = extractUnitCombatActions(
+      store.getState(),
+      v1_0Ruleset,
+      "s_handler",
+      { ignoreActivationLocks: true }
+    );
+    const boundRifle = southActions.find((a) => a.sourceId === "eq_boltactionrifle")!;
+    assert.equal(boundRifle.parsed.hasFire, true, "Bound Incendiary Ammunition must confer FIRE");
+
+    // Move n_std into open-ground melee (0.5" away) and verify 360° Melee Defended Obstacle (-1D)
+    store.applyMatchStateMutation((draft) => {
+      draft.units.n_std.x = 18;
+      draft.units.n_std.y = 4.5;
+    });
+    const meleeAct = extractUnitCombatActions(store.getState(), v1_0Ruleset, "n_std", {
+      ignoreActivationLocks: true,
+    }).find((a) => a.isMeleeAttack)!;
+    const meleePrev = buildCombatPreviewContext({
+      state: store.getState(),
+      ruleset: v1_0Ruleset,
+      attackerId: "n_std",
+      action: meleeAct,
+      targetUnitId: "s_handler",
+    });
+    assert.ok(
+      meleePrev.actionModifiers.some(
+        (t) => t.label.includes("Defended Obstacle") && t.value === -1
+      ),
+      "Dug In must grant 360° Melee Defended Obstacle (-1D)"
+    );
+
+    // Moving s_handler >=0.01" clears dug_in immediately!
+    store.moveUnit("s_handler", 18.5, 3, { commit: true });
+    assert.equal(store.getState().units.s_handler.flags.includes("dug_in"), false);
+
+    // Refinement #8 & #9: 0-standard-model wave transition + Special Infiltrator mode (LoS + 8" + Binoculars 16" + Guardian 12")
+    const specialScenario = createClaimNoMansLandScenario({ infiltratorMode: "special" });
+    const spStore = new EngineStore(v1_0Ruleset);
+    const binocGuard = makeTestProfile({
+      id: "s_binoc",
+      code: "BIN",
+      side: "south",
+      loadout: {
+        equipment: [{ id: "eq_binoculars", name: "Binoculars", count: 1 }],
+        abilities: [{ id: "ab_guardian", name: "Guardian" }],
+        upgrades: [],
+        advancements: [],
+        injuries: [],
+        keywords: [],
+      },
+    });
+    const onlyInfilNorth = makeTestProfile({
+      id: "n_only_inf",
+      code: "ONI",
+      side: "north",
+      keywords: ["INFILTRATOR"],
+    });
+    const wallBlocker: TerrainPiece = {
+      id: "los_wall",
+      label: "Solid Wall",
+      presetId: "blocker",
+      floorZ: 4,
+      blockingZ: 4,
+      tags: ["impassable", "blocking", "wall"],
+      locked: true,
+      points: [
+        { x: 10, y: 14 },
+        { x: 26, y: 14 },
+        { x: 26, y: 15.5 },
+        { x: 10, y: 15.5 },
+      ],
+    };
+
+    spStore.applyMatchStateMutation((draft) => {
+      initializeScenarioMatch(draft, v1_0Ruleset, specialScenario, {
+        board: { width: 36, height: 36 },
+        matchConfig: {
+          scenarioId: specialScenario.id,
+          scenarioName: specialScenario.name,
+          seed: 9,
+          archetype: "no_mans_land",
+          symmetry: "rotational_180",
+        },
+        terrain: [wallBlocker],
+        deploymentZones: gen.deploymentZones,
+        scenarioMarkers: [],
+        southRoster: { name: "South", profiles: [binocGuard] },
+        northRoster: { name: "North", profiles: [onlyInfilNorth] }, // 0 standard models on North!
+      });
+      resolveDzChoiceAndStartDeployment(draft, v1_0Ruleset, specialScenario);
+      // South deploys its sole standard model at (18, 4); North has 0 standard models -> transitions cleanly to Infiltrator wave!
+      const r = deployUnitFromBench(draft, v1_0Ruleset, specialScenario, {
+        unitId: "s_binoc",
+        x: 18,
+        y: 4,
+      });
+      assert.equal(r.ok, true);
+    });
+    assert.equal(spStore.getState().scenarioState?.deployment?.wave, "infiltrator");
+    assert.equal(spStore.getState().scenarioState?.deployment?.nextSide, "north");
+
+    // Behind wall at (18, 17) is out of LoS, ~12" away -> blocked by Binoculars 16" outside own DZ!
+    const blockedByBinoc = validateDeploymentPlacement(
+      spStore.getState(),
+      v1_0Ruleset,
+      specialScenario,
+      { unitId: "n_only_inf", x: 18, y: 17 }
+    );
+    assert.equal(blockedByBinoc.ok, false);
+    assert.match(blockedByBinoc.reason, /16\.0"/);
+
+    // Behind wall at (18, 22) is out of LoS AND >16" from (18, 4) -> LEGAL in Special Infiltrator mode!
+    const legalSpecial = validateDeploymentPlacement(
+      spStore.getState(),
+      v1_0Ruleset,
+      specialScenario,
+      { unitId: "n_only_inf", x: 18, y: 22 }
+    );
+    assert.equal(legalSpecial.ok, true);
+  });
+
+  it("4. enforces Initiative standing count (Not of this Earth 0 vs 2), Morphean Mind full Initiative transfer & 1st-activation lock, and Alternating + FIRETEAM mutual early termination", () => {
+    const store = new EngineStore(v1_0Ruleset);
+    store.registerScenarioHooks(CLAIM_NO_MANS_LAND_SCENARIO.buildLifecycleHooks());
+
+    // Sloth (South) has 1 Sorcerer + 1 Pit Locust w/ Not of this Earth -> Initiative standing count = 1, Morale count = 3!
+    // New Antioch (North) has 2 Fireteam Yeomen -> Initiative standing count = 2 -> Sloth wins raw Initiative!
+    const slothSorc = makeTestProfile({
+      id: "s_sorc",
+      code: "SOR",
+      side: "south",
+      modelId: "md_sorcerer",
+      factionId: "fc_courtofthesevenheadedserpent_fv_thesilkbedofsloth",
+    });
+    const notOfEarthUnit = makeTestProfile({
+      id: "s_note",
+      code: "NOE",
+      side: "south",
+      modelId: "md_homunculus",
+      factionId: "fc_courtofthesevenheadedserpent_fv_thesilkbedofsloth",
+      loadout: {
+        equipment: [],
+        abilities: [{ id: "sk_notofthisearth", name: "Not of this Earth" }],
+        upgrades: [],
+        advancements: [],
+        injuries: [],
+        keywords: [],
+      },
+    });
+    const ft1 = makeTestProfile({
+      id: "n_ft1",
+      code: "FT1",
+      side: "north",
+      modelId: "md_yeoman",
+      factionId: "fc_principalityofnewantioch",
+      keywords: ["FIRETEAM", "NEW ANTIOCH"],
+    });
+    const ft2 = makeTestProfile({
+      id: "n_ft2",
+      code: "FT2",
+      side: "north",
+      modelId: "md_yeoman",
+      factionId: "fc_principalityofnewantioch",
+      keywords: ["FIRETEAM", "NEW ANTIOCH"],
+    });
+
+    const gen = generateVerifiedBattlefield({
+      board: { width: 36, height: 36 },
+      archetype: "no_mans_land",
+      symmetry: "rotational_180",
+      seed: 42,
+      ruleset: v1_0Ruleset,
+    });
+
+    store.applyMatchStateMutation((draft) => {
+      initializeScenarioMatch(draft, v1_0Ruleset, CLAIM_NO_MANS_LAND_SCENARIO, {
+        board: { width: 36, height: 36 },
+        matchConfig: {
+          scenarioId: CLAIM_NO_MANS_LAND_SCENARIO.id,
+          scenarioName: CLAIM_NO_MANS_LAND_SCENARIO.name,
+          seed: 42,
+          archetype: "no_mans_land",
+          symmetry: "rotational_180",
+        },
+        terrain: gen.terrain,
+        deploymentZones: gen.deploymentZones,
+        scenarioMarkers: gen.scenarioMarkers,
+        southRoster: {
+          name: "Sloth",
+          faction: "fc_courtofthesevenheadedserpent_fv_thesilkbedofsloth",
+          profiles: [slothSorc, notOfEarthUnit],
+        },
+        northRoster: {
+          name: "New Antioch",
+          faction: "fc_principalityofnewantioch",
+          profiles: [ft1, ft2],
+        },
+      });
+      resolveDzChoiceAndStartDeployment(draft, v1_0Ruleset, CLAIM_NO_MANS_LAND_SCENARIO);
+      autoDeployRemainingUnits(draft, v1_0Ruleset, CLAIM_NO_MANS_LAND_SCENARIO);
+    });
+
+    const sc1 = store.getState().scenarioState!;
+    assert.equal(sc1.phase, "initiative");
+    assert.equal(sc1.startingMoraleCount.south, 3, "Not of this Earth must count as 2 for startingMoraleCount");
+    assert.equal(sc1.initiative?.standingCounts.south, 1, "Not of this Earth must count as 0 for Initiative");
+    assert.equal(sc1.initiative?.standingCounts.north, 2);
+    assert.equal(sc1.initiative?.rawWinnerSide, "south");
+    assert.equal(sc1.initiative?.morpheanMindAvailable, true);
+
+    // Refinement #4: Sloth transfers Initiative via Morphean Mind and locks n_ft1!
+    store.applyMatchStateMutation((draft) => {
+      const r = applyMorpheanMindDecision(draft, v1_0Ruleset, {
+        giveInitiative: true,
+        lockedEnemyUnitId: "n_ft1",
+      });
+      assert.equal(r.ok, true);
+      // North is now the Initiative holder and chooses to make Sloth ("south") activate 1st overall!
+      chooseFirstActivationSide(draft, "south");
+    });
+
+    assert.equal(store.getState().scenarioState?.initiative?.winnerSide, "north");
+    assert.equal(store.getState().activeSide, "south");
+
+    // Sloth activates s_sorc and ends activation -> Turn passes to North (North's 1st activation of the Turn)
+    store.startUnitActivation({
+      unitId: "s_sorc",
+      moveAllowanceInches: 6,
+      dashAllowanceInches: 6,
+      isStartingDown: false,
+    });
+    store.endUnitActivation({ unitId: "s_sorc" });
+    assert.equal(store.getState().activeSide, "north");
+
+    // Even though Sloth activated 1st overall, n_ft1 is STILL locked out of being North's 1st activation!
+    assert.equal(
+      isUnitLockedByMorpheanMind(store.getState(), v1_0Ruleset, "n_ft1").locked,
+      true
+    );
+    assert.equal(
+      isUnitLockedByMorpheanMind(store.getState(), v1_0Ruleset, "n_ft2").locked,
+      false
+    );
+
+    // North activates n_ft2 -> once North's 1st activation finishes, n_ft1 is unlocked!
+    store.startUnitActivation({
+      unitId: "n_ft2",
+      moveAllowanceInches: 6,
+      dashAllowanceInches: 6,
+      isStartingDown: false,
+    });
+    store.endUnitActivation({ unitId: "n_ft2" });
+    assert.equal(store.getState().activeSide, "south");
+    store.startUnitActivation({
+      unitId: "s_note",
+      moveAllowanceInches: 6,
+      dashAllowanceInches: 6,
+      isStartingDown: false,
+    });
+    store.endUnitActivation({ unitId: "s_note" });
+    assert.equal(store.getState().activeSide, "north");
+    assert.equal(
+      isUnitLockedByMorpheanMind(store.getState(), v1_0Ruleset, "n_ft1").locked,
+      false
+    );
+
+    // Advance to Turn 2 and test FIRETEAM simultaneous activation + member switching + mutual Risky-fail termination!
+    store.applyMatchStateMutation((draft) => {
+      draft.turn = 2;
+      for (const u of Object.values(draft.units)) u.flags = [];
+      beginTurnInitiativePhase(draft, v1_0Ruleset, CLAIM_NO_MANS_LAND_SCENARIO);
+      applyMorpheanMindDecision(draft, v1_0Ruleset, { giveInitiative: false });
+      chooseFirstActivationSide(draft, "north");
+    });
+
+    store.startUnitActivation({
+      unitId: "n_ft1",
+      fireteamPartnerId: "n_ft2",
+      moveAllowanceInches: 6,
+      dashAllowanceInches: 6,
+      isStartingDown: false,
+      partnerMoveAllowanceInches: 6,
+      partnerDashAllowanceInches: 6,
+      partnerIsStartingDown: false,
+    });
+    assert.equal(store.getState().activeActivation?.unitId, "n_ft1");
+    assert.equal(store.getState().activeActivation?.fireteamPartnerId, "n_ft2");
+
+    // Switch freely to partner n_ft2
+    assert.equal(store.switchFireteamActiveMember(), true);
+    assert.equal(store.getState().activeActivation?.unitId, "n_ft2");
+    assert.equal(store.getState().activeActivation?.fireteamPartnerId, "n_ft1");
+
+    // Partner n_ft2 is knocked Down mid-activation via Free Strike -> BOTH n_ft1 and n_ft2 immediately end their activation!
+    store.commitCombatSubAttack({
+      attackerId: "s_sorc",
+      actionMode: "free_strike",
+      isMeleeAttack: true,
+      isTrueAttack: true,
+      unitDeltas: [
+        {
+          unitId: "n_ft2",
+          markerDeltas: { blood: 1 },
+          addFlags: ["down"],
+          removeFlags: [],
+        },
+      ],
+    });
+    assert.equal(store.getState().activeActivation, null);
+    assert.ok(store.getState().units.n_ft1.flags.includes("activated"));
+    assert.ok(store.getState().units.n_ft2.flags.includes("activated"));
+    assert.equal(store.getState().activeSide, "south");
+  });
+
+  it("5. evaluates Union >50% compound Objective control across floors, scores 4 Turns, triggers all 5 Glorious Deeds + Envy Petty Noble RAW, and supports Ctrl+Z Undo", () => {
+    // Refinement #3: Union-based >50% compound overlap (35% part A + 35% part B = 70% > 50%!)
+    const splitCompound: TerrainPiece[] = [
+      {
+        id: "cmp_left",
+        compoundId: "cmp_obj_test",
+        objectiveId: "obj_test",
+        label: "Courtyard West",
+        presetId: "ruin",
+        partRole: "footprint",
+        floorZ: 0,
+        blockingZ: 0,
+        tags: ["cover"],
+        locked: true,
+        points: [
+          { x: 6, y: 8 },
+          { x: 10, y: 8 },
+          { x: 10, y: 12 },
+          { x: 6, y: 12 },
+        ],
+      },
+      {
+        id: "cmp_right",
+        compoundId: "cmp_obj_test",
+        objectiveId: "obj_test",
+        label: "Rubble East",
+        presetId: "difficult",
+        partRole: "difficult",
+        floorZ: 0,
+        blockingZ: 0.5,
+        tags: ["difficult", "cover"],
+        locked: true,
+        points: [
+          { x: 10, y: 8 },
+          { x: 14, y: 8 },
+          { x: 14, y: 12 },
+          { x: 10, y: 12 },
+        ],
+      },
+    ];
+    // Base centered at (10.1, 10) straddles ~45% West + ~55% East = 100% union (neither single part alone if shifted, or 35%+35% near top seam)
+    // Place 50mm base (r = 0.984") centered at (10.0, 8.28): ~36% in West + ~36% in East = ~72% union (>50%), while each individual part is <37%!
+    const straddleCenter = { x: 10.0, y: 8.28 };
+    const singleLeftOnly = isBaseOnOrInUnifiedTerrain(
+      { center: straddleCenter, rot: 0, base: { kind: "round", mm: 50 } },
+      0,
+      "cmp_left",
+      [splitCompound[0]],
+      0.5
+    );
+    const unionBoth = isBaseOnOrInUnifiedTerrain(
+      { center: straddleCenter, rot: 0, base: { kind: "round", mm: 50 } },
+      0,
+      "cmp_left",
+      splitCompound,
+      0.5
+    );
+    assert.equal(singleLeftOnly, false, "Single part alone is ~36% (<50%)");
+    assert.equal(unionBoth, true, "Union across compound parts is ~72% (>50%)!");
+
+    // Exact 50.0% on outer edge x=6.0 must return false (strictly > 0.50!)
+    const exactHalfEdge = isBaseOnOrInUnifiedTerrain(
+      { center: { x: 6.0, y: 10.0 }, rot: 0, base: { kind: "round", mm: 32 } },
+      0,
+      "cmp_left",
+      splitCompound,
+      0.5
+    );
+    assert.equal(exactHalfEdge, false, "Exact 50% overlap must NOT count as >50%");
+
+    // Full Scenario 1 match with Envy (2 Hell Knights -> auto-adds Petty Noble!) vs Heretic Legion
+    const store = new EngineStore(v1_0Ruleset);
+    store.registerScenarioHooks(CLAIM_NO_MANS_LAND_SCENARIO.buildLifecycleHooks());
+
+    const gen = generateVerifiedBattlefield({
+      board: { width: 36, height: 36 },
+      archetype: "no_mans_land",
+      symmetry: "rotational_180",
+      seed: 202,
+      ruleset: v1_0Ruleset,
+    });
+
+    const envyHk1 = makeTestProfile({
+      id: "s_hk1",
+      code: "HK1",
+      side: "south",
+      modelId: "md_hellknight",
+      factionId: "fc_courtofthesevenheadedserpent_fv_theblackklismosofenvy",
+      base: { kind: "round", mm: 40 },
+      keywords: ["ELITE", "DEMONIC"],
+      loadout: {
+        equipment: [{ id: "eq_hellblade", name: "Hellblade", count: 1 }],
+        abilities: [],
+        upgrades: [{ id: "up_rainingblood", name: "Raining Blood" }],
+        advancements: [],
+        injuries: [],
+        keywords: [],
+      },
+    });
+    const envyHk2 = makeTestProfile({
+      id: "s_hk2",
+      code: "HK2",
+      side: "south",
+      modelId: "md_hellknight",
+      factionId: "fc_courtofthesevenheadedserpent_fv_theblackklismosofenvy",
+      base: { kind: "round", mm: 40 },
+      keywords: ["ELITE", "DEMONIC"],
+      loadout: {
+        equipment: [{ id: "eq_hellblade", name: "Hellblade", count: 1 }],
+        abilities: [],
+        upgrades: [],
+        advancements: [],
+        injuries: [],
+        keywords: [],
+      },
+    });
+
+    const n1 = makeTestProfile({ id: "n_1", code: "N1", side: "north", modelId: "md_heretictrooper" });
+    const n2 = makeTestProfile({ id: "n_2", code: "N2", side: "north", modelId: "md_heretictrooper" });
+    const n3 = makeTestProfile({ id: "n_3", code: "N3", side: "north", modelId: "md_heretictrooper" });
+    const n4 = makeTestProfile({ id: "n_4", code: "N4", side: "north", modelId: "md_heretictrooper" });
+
+    store.applyMatchStateMutation((draft) => {
+      initializeScenarioMatch(draft, v1_0Ruleset, CLAIM_NO_MANS_LAND_SCENARIO, {
+        board: { width: 36, height: 36 },
+        matchConfig: {
+          scenarioId: CLAIM_NO_MANS_LAND_SCENARIO.id,
+          scenarioName: CLAIM_NO_MANS_LAND_SCENARIO.name,
+          seed: 202,
+          archetype: "no_mans_land",
+          symmetry: "rotational_180",
+        },
+        terrain: gen.terrain,
+        deploymentZones: gen.deploymentZones,
+        scenarioMarkers: gen.scenarioMarkers,
+        southRoster: {
+          name: "Envy Cabal",
+          faction: "fc_courtofthesevenheadedserpent_fv_theblackklismosofenvy",
+          profiles: [envyHk1, envyHk2],
+        },
+        northRoster: {
+          name: "Heretic Legion",
+          faction: "fc_hereticlegion",
+          profiles: [n1, n2, n3, n4],
+        },
+      });
+      resolveDzChoiceAndStartDeployment(draft, v1_0Ruleset, CLAIM_NO_MANS_LAND_SCENARIO);
+      autoDeployRemainingUnits(draft, v1_0Ruleset, CLAIM_NO_MANS_LAND_SCENARIO);
+      chooseFirstActivationSide(draft, "south");
+    });
+
+    // Envy w/ >=2 Hell Knights automatically injects Petty Noble (6 deeds total!)
+    const activeDeeds = CLAIM_NO_MANS_LAND_SCENARIO.resolveActiveGloriousDeeds(
+      store.getState(),
+      v1_0Ruleset
+    );
+    assert.equal(activeDeeds.length, 6);
+    assert.ok(activeDeeds.some((d) => d.id === "gd_pettynoble"));
+
+    // Petty Noble: 6th Sin Marker placed on friendly Hell Knight -> +1 Deeds VP!
+    store.setUnitMarker("s_hk1", "sin", 6);
+    assert.equal(store.getState().scenarioState?.claimedDeeds.gd_pettynoble?.side, "south");
+
+    // Bloodletting: Non-attack spell (`isTrueAttack: false`, e.g. Raining Blood) placing 6th Blood MUST NOT claim Bloodletting!
+    store.setUnitMarker("n_1", "blood", 5);
+    store.commitCombatSubAttack({
+      attackerId: "s_hk1",
+      actionMode: "spell",
+      spellId: "up_rainingblood",
+      isMeleeAttack: false,
+      isTrueAttack: false,
+      subAttackIndex: 1,
+      unitDeltas: [
+        {
+          unitId: "n_1",
+          markerDeltas: { blood: 1 },
+          addFlags: [],
+          removeFlags: [],
+        },
+      ],
+    });
+    assert.equal(
+      store.getState().scenarioState?.claimedDeeds.gd_bloodletting,
+      undefined,
+      "Non-attack spell Raining Blood must NOT claim Bloodletting"
+    );
+
+    // True Attack transitioning <6 -> 6 Blood without OoA DOES claim Bloodletting!
+    store.setUnitMarker("n_1", "blood", 5);
+    store.commitCombatSubAttack({
+      attackerId: "s_hk1",
+      actionMode: "fight",
+      weaponSlotKey: "eq_hellblade",
+      isMeleeAttack: true,
+      isTrueAttack: true,
+      subAttackIndex: 1,
+      unitDeltas: [
+        {
+          unitId: "n_1",
+          markerDeltas: { blood: 1 },
+          addFlags: [],
+          removeFlags: [],
+        },
+      ],
+    });
+    assert.equal(
+      store.getState().scenarioState?.claimedDeeds.gd_bloodletting?.side,
+      "south"
+    );
+
+    // Suicidal Bravery: Position n_1 & n_2 in an open street lane at (2.8, 17.5) & (4.0, 17.5) and n_3 far away at (30, 12).
+    // If s_hk1 declares Charge ONLY at n_3 (primary target not reached) and lands <=1" of n_1 & n_2, Suicidal Bravery MUST NOT trigger!
+    store.applyMatchStateMutation((draft) => {
+      draft.units.s_hk1.x = 3.4;
+      draft.units.s_hk1.y = 13.5;
+      draft.units.s_hk1.z = 0;
+      draft.units.n_1.x = 2.8;
+      draft.units.n_1.y = 17.5;
+      draft.units.n_1.z = 0;
+      draft.units.n_2.x = 4.0;
+      draft.units.n_2.y = 17.5;
+      draft.units.n_2.z = 0;
+      draft.units.n_3.x = 30;
+      draft.units.n_3.y = 12;
+      draft.units.n_3.z = 0;
+    });
+    store.startUnitActivation({
+      unitId: "s_hk1",
+      moveAllowanceInches: 6,
+      dashAllowanceInches: 6,
+      isStartingDown: false,
+    });
+    store.updateActiveActivation({
+      movementSlot: "charge",
+      activeDragMode: "charge",
+      chargeTargetIds: ["n_3"],
+      moveAllowanceInches: 10,
+    });
+    store.commitActivatedUnitMove({
+      unitId: "s_hk1",
+      x: 3.4,
+      y: 16.0,
+      z: 0,
+      spentInches: 2.5,
+      usedAtDragStart: 0,
+      mode: "charge",
+    });
+    assert.equal(
+      store.getState().scenarioState?.claimedDeeds.gd_suicidalbravery,
+      undefined,
+      "Charge missing declared target must NOT claim Suicidal Bravery"
+    );
+
+    // Now declare n_1 as Charge target and land <=1.0" of both n_1 and n_2 -> claims Suicidal Bravery!
+    store.updateActiveActivation({
+      chargeTargetIds: ["n_1", "n_2"],
+    });
+    store.commitActivatedUnitMove({
+      unitId: "s_hk1",
+      x: 3.4,
+      y: 16.1,
+      z: 0,
+      spentInches: 2.6,
+      usedAtDragStart: 2.5,
+      mode: "charge",
+    });
+    assert.equal(
+      store.getState().scenarioState?.claimedDeeds.gd_suicidalbravery?.side,
+      "south"
+    );
+
+    // Lord of War & Resist and Bite:
+    // Start s_hk2 Down -> activates -> takes n_1 OoA via Ledge Fall -> claims Resist and Bite, NOT Lord of War!
+    store.endUnitActivation({ unitId: "s_hk1" });
+    store.applyMatchStateMutation((draft) => {
+      draft.activeSide = "south";
+      draft.units.s_hk2.flags = ["down"];
+    });
+    store.startUnitActivation({
+      unitId: "s_hk2",
+      moveAllowanceInches: 3,
+      dashAllowanceInches: 3,
+      isStartingDown: true,
+    });
+    store.commitCombatSubAttack({
+      attackerId: "s_hk2",
+      actionMode: "fight",
+      weaponSlotKey: "eq_hellblade",
+      isMeleeAttack: true,
+      isTrueAttack: true,
+      subAttackIndex: 1,
+      unitDeltas: [
+        Object.assign(
+          {
+            unitId: "n_1",
+            markerDeltas: {},
+            addFlags: ["ooa"],
+            removeFlags: [],
+          },
+          { causedByLedgeFallOnly: true }
+        ),
+      ],
+    });
+    assert.equal(
+      store.getState().scenarioState?.claimedDeeds.gd_resistandbite?.side,
+      "south",
+      "Ledge-fall OoA while starting activation Down must claim Resist and Bite"
+    );
+
+    // Direct Melee OoA #1 on n_2 + out-of-activation Free Strike Melee OoA #2 on n_3 in same Turn -> claims Lord of War!
+    store.commitCombatSubAttack({
+      attackerId: "s_hk2",
+      actionMode: "fight",
+      weaponSlotKey: "eq_hellblade",
+      isMeleeAttack: true,
+      isTrueAttack: true,
+      subAttackIndex: 1,
+      unitDeltas: [
+        {
+          unitId: "n_2",
+          markerDeltas: {},
+          addFlags: ["ooa"],
+          removeFlags: [],
+        },
+      ],
+    });
+    assert.equal(store.getState().scenarioState?.claimedDeeds.gd_lordofwar, undefined);
+
+    store.endUnitActivation({ unitId: "s_hk2" });
+    // Out-of-activation Free Strike by s_hk2 taking n_3 OoA
+    store.commitCombatSubAttack({
+      attackerId: "s_hk2",
+      actionMode: "free_strike",
+      weaponSlotKey: "eq_hellblade",
+      isMeleeAttack: true,
+      isTrueAttack: true,
+      subAttackIndex: 1,
+      unitDeltas: [
+        {
+          unitId: "n_3",
+          markerDeltas: {},
+          addFlags: ["ooa"],
+          removeFlags: [],
+        },
+      ],
+    });
+    assert.equal(
+      store.getState().scenarioState?.claimedDeeds.gd_lordofwar?.side,
+      "south",
+      "2 direct Melee Attack OoAs in 1 Turn (incl. Free Strike) must claim Lord of War"
+    );
+
+    // Objective control across 4 Turns (+2 VP/turn, Down counts, +3" upper floor counts, OoA excluded) + Undo!
+    // Place s_hk2 on Midpoint Objective +3" walkway (-2.6 from center 18 => x = 15.4, y = 18, z = 3)
+    store.applyMatchStateMutation((draft) => {
+      draft.units.s_hk1.x = 6;
+      draft.units.s_hk1.y = 12;
+      draft.units.s_hk1.z = 0;
+      draft.units.s_hk1.flags = ["down"];
+      draft.units.s_hk2.x = 15.4;
+      draft.units.s_hk2.y = 18;
+      draft.units.s_hk2.z = 3;
+      // Surviving n_4 sits off objectives; OoA n_1 sits on (6,12) and must be ignored!
+      draft.units.n_1.x = 6;
+      draft.units.n_1.y = 12;
+      draft.units.n_4.x = 30;
+      draft.units.n_4.y = 24; // NE Objective for North (+2 VP)
+      draft.units.n_4.z = 0;
+      draft.turn = 4;
+      beginMoralePhase(draft, v1_0Ruleset, CLAIM_NO_MANS_LAND_SCENARIO);
+    });
+
+    // North has 3/4 OoA and South has 1/2 Down -> both resolve Morale first (North rolls 1st & passes -> claims Hold Your Ground!)
+    store.applyMatchStateMutation((draft) => {
+      chooseSimultaneousMoraleOrder(draft, "north");
+      const mrN = resolveSideMoraleCheck(draft, v1_0Ruleset, CLAIM_NO_MANS_LAND_SCENARIO, {
+        side: "north",
+        mode: "manual_dice",
+        manualDice: [4, 5],
+      });
+      assert.equal(mrN.ok, true);
+      const mrS = resolveSideMoraleCheck(draft, v1_0Ruleset, CLAIM_NO_MANS_LAND_SCENARIO, {
+        side: "south",
+        mode: "manual_dice",
+        manualDice: [4, 5],
+      });
+      assert.equal(mrS.ok, true);
+    });
+    assert.equal(
+      store.getState().scenarioState?.claimedDeeds.gd_holdyourground?.side,
+      "north"
+    );
+
+    // Score Turn 4 Objectives & finish game -> South gets +4 Obj VP (+5 Deeds), North gets +2 Obj VP (+1 Deed)
+    store.applyMatchStateMutation((draft) => {
+      const sr = scoreTurnObjectivesAndAdvance(
+        draft,
+        v1_0Ruleset,
+        CLAIM_NO_MANS_LAND_SCENARIO
+      );
+      assert.equal(sr.ok, true);
+      if (sr.ok) {
+        assert.equal(sr.gameEnded, true);
+        assert.deepEqual(sr.awardedVp, { south: 4, north: 2 });
+      }
+    });
+    assert.equal(store.getState().scenarioState?.phase, "game_over");
+    assert.equal(store.getState().scenarioState?.winner?.side, "south");
+    assert.equal(store.getState().deedsVp.south, 5);
+    assert.equal(store.getState().deedsVp.north, 1);
+
+    // Ctrl+Z Undo cleanly reverts from game_over back to Turn 4 Morale Phase!
+    store.undo();
+    assert.equal(store.getState().scenarioState?.phase, "morale");
+    assert.equal(store.getState().vp.south, 0);
+  });
+
+  it("6. enforces Morale math (post-sacrifice startingMoraleCount, Law of Hell Wretched freedom, Field Shrine +3 standing & non-self-blocking LoS, simultaneous order, LEADER +1D, Shaken/Flee, and 0-model Table-Wipe ignoring surviving Field Shrines)", () => {
+    const store = new EngineStore(v1_0Ruleset);
+    store.registerScenarioHooks(CLAIM_NO_MANS_LAND_SCENARIO.buildLifecycleHooks());
+
+    const gen = generateVerifiedBattlefield({
+      board: { width: 36, height: 36 },
+      archetype: "no_mans_land",
+      symmetry: "rotational_180",
+      seed: 88,
+      ruleset: v1_0Ruleset,
+    });
+
+    // South (Heretic Legion): 1 Priest (ELITE, LEADER, Altar of Torment) + 2 Wretched + 2 Troopers = 5 models.
+    // Pre-deploy sacrifice 1 Wretched to Altar -> 4 deployed models.
+    // Then Priest goes OoA mid-game -> Law of Hell frees remaining Wretched -> startingMoraleCount drops from 4 to 3!
+    const priest = makeTestProfile({
+      id: "s_priest",
+      code: "HP",
+      side: "south",
+      modelId: "md_hereticpriest",
+      factionId: "fc_hereticlegion",
+      keywords: ["ELITE", "LEADER"],
+      loadout: {
+        equipment: [{ id: "eq_altaroftorment", name: "Altar of Torment", count: 1 }],
+        abilities: [],
+        upgrades: [],
+        advancements: [],
+        injuries: [],
+        keywords: [],
+      },
+    });
+    const wSac = makeTestProfile({
+      id: "s_w_sac",
+      code: "WS",
+      side: "south",
+      modelId: "md_wretchedheretic",
+      factionId: "fc_hereticlegion",
+    });
+    const wFree = makeTestProfile({
+      id: "s_w_free",
+      code: "WF",
+      side: "south",
+      modelId: "md_wretchedheretic",
+      factionId: "fc_hereticlegion",
+    });
+    const ht1 = makeTestProfile({
+      id: "s_ht1",
+      code: "HT1",
+      side: "south",
+      modelId: "md_heretictrooper",
+      factionId: "fc_hereticlegion",
+      loadout: {
+        equipment: [{ id: "eq_troopflag", name: "Troop Flag", count: 1 }],
+        abilities: [],
+        upgrades: [],
+        advancements: [],
+        injuries: [],
+        keywords: [],
+      },
+    });
+    const ht2 = makeTestProfile({
+      id: "s_ht2",
+      code: "HT2",
+      side: "south",
+      modelId: "md_heretictrooper",
+      factionId: "fc_hereticlegion",
+      loadout: {
+        equipment: [
+          { id: "eq_boltactionrifle", name: "Bolt Action Rifle", count: 1 },
+          { id: "eq_fraggrenades", name: "Frag Grenades", count: 1 },
+        ],
+        abilities: [],
+        upgrades: [],
+        advancements: [],
+        injuries: [],
+        keywords: [],
+      },
+    });
+
+    // North (New Antioch): 3 models (2 ELITEs + 1 Yeoman w/ Troop Flag) + 1 Field Shrine (+3 standing count -> effectiveTotal = 3 + 3 = 6, threshold = ceil(6/2) = 3!)
+    const na1 = makeTestProfile({
+      id: "n_na1",
+      code: "NA1",
+      side: "north",
+      modelId: "md_lieutenant",
+      factionId: "fc_principalityofnewantioch",
+      keywords: ["ELITE", "LEADER"],
+      loadout: {
+        equipment: [{ id: "eq_fieldshrine", name: "Field Shrine", count: 1 }],
+        abilities: [],
+        upgrades: [],
+        advancements: [],
+        injuries: [],
+        keywords: [],
+      },
+    });
+    const na2 = makeTestProfile({
+      id: "n_na2",
+      code: "NA2",
+      side: "north",
+      modelId: "md_sniperpriest",
+      factionId: "fc_principalityofnewantioch",
+      keywords: ["ELITE"],
+    });
+    const na3 = makeTestProfile({
+      id: "n_na3",
+      code: "NA3",
+      side: "north",
+      modelId: "md_yeoman",
+      factionId: "fc_principalityofnewantioch",
+      loadout: {
+        equipment: [{ id: "eq_troopflag", name: "Troop Flag", count: 1 }],
+        abilities: [],
+        upgrades: [],
+        advancements: [],
+        injuries: [],
+        keywords: [],
+      },
+    });
+
+    store.applyMatchStateMutation((draft) => {
+      initializeScenarioMatch(draft, v1_0Ruleset, CLAIM_NO_MANS_LAND_SCENARIO, {
+        board: { width: 36, height: 36 },
+        matchConfig: {
+          scenarioId: CLAIM_NO_MANS_LAND_SCENARIO.id,
+          scenarioName: CLAIM_NO_MANS_LAND_SCENARIO.name,
+          seed: 88,
+          archetype: "no_mans_land",
+          symmetry: "rotational_180",
+        },
+        terrain: [],
+        deploymentZones: gen.deploymentZones,
+        scenarioMarkers: [],
+        southRoster: {
+          name: "Heretics",
+          faction: "fc_hereticlegion",
+          profiles: [priest, wSac, wFree, ht1, ht2],
+        },
+        northRoster: {
+          name: "New Antioch",
+          faction: "fc_principalityofnewantioch",
+          profiles: [na1, na2, na3],
+        },
+      });
+      // Sacrifice s_w_sac pre-deployment!
+      resolveDzChoiceAndStartDeployment(draft, v1_0Ruleset, CLAIM_NO_MANS_LAND_SCENARIO, {
+        sacrificedUnitIds: ["s_w_sac"],
+      });
+      autoDeployRemainingUnits(draft, v1_0Ruleset, CLAIM_NO_MANS_LAND_SCENARIO);
+      chooseFirstActivationSide(draft, "south");
+    });
+
+    assert.equal(store.getState().scenarioState?.startingMoraleCount.south, 4);
+    assert.equal(store.getState().scenarioState?.startingMoraleCount.north, 3);
+
+    // North has 1 Field Shrine on board -> 2 Down models (2 casualties) out of effectiveTotal 6 (threshold 3) does NOT trigger Morale!
+    store.toggleUnitFlag("n_na2", "down");
+    store.toggleUnitFlag("n_na1", "down");
+    const northMoraleWithShrine = CLAIM_NO_MANS_LAND_SCENARIO.evaluateMorale(
+      store.getState(),
+      v1_0Ruleset,
+      "north"
+    );
+    assert.equal(northMoraleWithShrine.shrineStandingBonus, 3);
+    assert.equal(northMoraleWithShrine.threshold, 3);
+    assert.equal(northMoraleWithShrine.requiresMoraleCheck, false);
+    store.toggleUnitFlag("n_na1", "down"); // stand na1 back up so 1 casualty remains
+
+    // Field Shrine Tear It Down! (Refinement #5): Shrine never blocks LoS to itself and is destroyed on hit!
+    const shrinePiece = store
+      .getState()
+      .terrain.find((t) => t.tags.includes("field_shrine"))!;
+    assert.ok(shrinePiece);
+    const shrineCx =
+      shrinePiece.points.reduce((s, p) => s + p.x, 0) / shrinePiece.points.length;
+    const shrineCy =
+      shrinePiece.points.reduce((s, p) => s + p.y, 0) / shrinePiece.points.length;
+    store.applyMatchStateMutation((draft) => {
+      draft.units.s_ht2.x = shrineCx;
+      draft.units.s_ht2.y = shrineCy - 8;
+      draft.units.s_ht2.z = 0;
+    });
+    const ht2Rifle = extractUnitCombatActions(
+      store.getState(),
+      v1_0Ruleset,
+      "s_ht2",
+      { ignoreActivationLocks: true }
+    ).find((a) => a.sourceId === "eq_boltactionrifle")!;
+    const shrineAttack = executeDirectAttackAgainstFieldShrine({
+      state: store.getState(),
+      ruleset: v1_0Ruleset,
+      attackerId: "s_ht2",
+      action: ht2Rifle,
+      shrineTerrainId: shrinePiece.id,
+      manualActionDice: [4, 5],
+    });
+    assert.equal(shrineAttack.legal, true, shrineAttack.illegalReason ?? "");
+    assert.equal(shrineAttack.hit, true);
+    assert.deepEqual(shrineAttack.removedTerrainIds, [shrinePiece.id]);
+
+    // Remove the destroyed Field Shrine via commitCombatSubAttack, and Wretched s_w_free takes enemy ELITE n_na1 OoA!
+    // -> North now has 2 casualties (n_na1 OoA + n_na2 Down) >= ceil(3/2)=2 (requires Morale, with n_na3 Troop Flag granting +1D!)
+    // -> Law of Hell (Compendium p. 14): Wretched s_w_free immediately buys its freedom & leaves the table, decrementing South startingMoraleCount 4 -> 3!
+    store.commitCombatSubAttack({
+      attackerId: "s_w_free",
+      actionMode: "shoot",
+      isMeleeAttack: false,
+      isTrueAttack: true,
+      subAttackIndex: 1,
+      unitDeltas: [
+        {
+          unitId: "n_na1",
+          markerDeltas: {},
+          addFlags: ["ooa"],
+          removeFlags: [],
+        },
+      ],
+      removedTerrainIds: shrineAttack.removedTerrainIds,
+    });
+    assert.equal(
+      CLAIM_NO_MANS_LAND_SCENARIO.evaluateMorale(store.getState(), v1_0Ruleset, "north")
+        .requiresMoraleCheck,
+      true
+    );
+    assert.equal(
+      store.getState().units.s_w_free,
+      undefined,
+      "Law of Hell must remove freed Wretched when it takes an enemy ELITE OoA"
+    );
+    assert.equal(
+      store.getState().scenarioState?.startingMoraleCount.south,
+      3,
+      "Law of Hell must decrement startingMoraleCount by 1 (not count as casualty)"
+    );
+    // Put s_priest OoA + s_ht2 Down = 2 casualties >= ceil(3/2)=2 -> BOTH sides must test Morale!
+    // And s_ht1 carries Troop Flag (LEADER +1D -> 3D6 keep 2 highest)!
+    store.toggleUnitFlag("s_priest", "ooa");
+    store.toggleUnitFlag("s_ht2", "down");
+    const southMoraleInfo = CLAIM_NO_MANS_LAND_SCENARIO.evaluateMorale(
+      store.getState(),
+      v1_0Ruleset,
+      "south"
+    );
+    assert.equal(southMoraleInfo.requiresMoraleCheck, true);
+    assert.equal(southMoraleInfo.diceMod, 1, "Troop Flag bearer must grant LEADER +1D to Morale");
+
+    store.applyMatchStateMutation((draft) => {
+      beginMoralePhase(draft, v1_0Ruleset, CLAIM_NO_MANS_LAND_SCENARIO);
+    });
+    // Cannot score objectives before Morale resolves!
+    store.applyMatchStateMutation((draft) => {
+      const premature = scoreTurnObjectivesAndAdvance(
+        draft,
+        v1_0Ruleset,
+        CLAIM_NO_MANS_LAND_SCENARIO
+      );
+      assert.equal(premature.ok, false);
+    });
+
+    // Simultaneous Morale ordering: Initiative holder orders North to roll 1st -> South trying to roll 1st is blocked!
+    store.applyMatchStateMutation((draft) => {
+      chooseSimultaneousMoraleOrder(draft, "north");
+      const wrongOrder = resolveSideMoraleCheck(
+        draft,
+        v1_0Ruleset,
+        CLAIM_NO_MANS_LAND_SCENARIO,
+        { side: "south", mode: "manual_dice", manualDice: [1, 2, 6] }
+      );
+      assert.equal(wrongOrder.ok, false);
+    });
+
+    // North (Troop Flag on na3 -> LEADER +1D -> 3d6) fails with [1, 2, 2] -> becomes SHAKEN; South (Troop Flag +1D -> 3d6) passes with [1, 3, 5] -> 8!
+    store.applyMatchStateMutation((draft) => {
+      const nr = resolveSideMoraleCheck(draft, v1_0Ruleset, CLAIM_NO_MANS_LAND_SCENARIO, {
+        side: "north",
+        mode: "manual_dice",
+        manualDice: [1, 2, 2],
+      });
+      assert.equal(nr.ok && !nr.passed && nr.shaken && !nr.fled, true);
+
+      const sr = resolveSideMoraleCheck(draft, v1_0Ruleset, CLAIM_NO_MANS_LAND_SCENARIO, {
+        side: "south",
+        mode: "manual_dice",
+        manualDice: [1, 3, 5],
+      });
+      assert.equal(sr.ok && sr.passed && !sr.shaken, true);
+      scoreTurnObjectivesAndAdvance(draft, v1_0Ruleset, CLAIM_NO_MANS_LAND_SCENARIO);
+    });
+
+    // Consecutive Turn while Shaken: North fails again (3d6 w/ na3 Troop Flag) -> Flees (Immediate Loss)!
+    store.applyMatchStateMutation((draft) => {
+      chooseFirstActivationSide(draft, "south");
+      beginMoralePhase(draft, v1_0Ruleset, CLAIM_NO_MANS_LAND_SCENARIO);
+      const nr2 = resolveSideMoraleCheck(draft, v1_0Ruleset, CLAIM_NO_MANS_LAND_SCENARIO, {
+        side: "north",
+        mode: "manual_dice",
+        manualDice: [1, 2, 3],
+      });
+      assert.equal(nr2.ok && nr2.fled, true);
+    });
+    assert.equal(store.getState().scenarioState?.phase, "game_over");
+    assert.equal(store.getState().scenarioState?.winner?.reason, "opponent_fled");
+    assert.equal(store.getState().scenarioState?.winner?.side, "south");
+
+    // Undo Flee, re-spawn a surviving Field Shrine on North, and wipe North's remaining unit models ->
+    // Surviving Field Shrine terrain must NEVER block an immediate Table-Wipe win!
+    store.undo();
+    store.applyMatchStateMutation((draft) => {
+      draft.terrain.push({
+        id: "surviving_shrine",
+        label: "North Field Shrine",
+        presetId: "landmark",
+        floorZ: 1,
+        blockingZ: 1,
+        tags: ["impassable", "blocking", "cover", "field_shrine", "owner_north"],
+        locked: true,
+        points: [
+          { x: 18, y: 33 },
+          { x: 19, y: 33 },
+          { x: 19, y: 34 },
+          { x: 18, y: 34 },
+        ],
+      });
+    });
+    store.commitCombatSubAttack({
+      attackerId: "s_ht1",
+      actionMode: "shoot",
+      isMeleeAttack: false,
+      isTrueAttack: true,
+      subAttackIndex: 1,
+      unitDeltas: [
+        { unitId: "n_na2", markerDeltas: {}, addFlags: ["ooa"], removeFlags: [] },
+        { unitId: "n_na3", markerDeltas: {}, addFlags: ["ooa"], removeFlags: [] },
+      ],
+    });
+    assert.equal(store.getState().scenarioState?.phase, "game_over");
+    assert.equal(store.getState().scenarioState?.winner?.reason, "table_wipe");
+    assert.equal(store.getState().scenarioState?.winner?.side, "south");
+
+    // Also verify computeLoS25D ignoreTerrainIds directly
+    const losBlocked = computeLoS25D({
+      observerProfile: ht1,
+      observerState: { x: 18.5, y: 28, z: 0, rot: 0, markers: {}, flags: [] },
+      targetProfile: na1,
+      targetState: { x: 18.5, y: 35, z: 2.0, rot: 180, markers: {}, flags: [] },
+      terrain: store.getState().terrain,
+      statusFlags: v1_0Ruleset.statusFlags,
+      ignoreTerrainIds: new Set(["surviving_shrine"]),
+    });
+    assert.equal(losBlocked.status, "CLEAR");
+  });
+
+  it("7. Pass 6A Overhaul: enforces 0 non-bridge polygon overlaps across 15 seeds x 3 archetypes, NML-only smoke, clean bridge snapping, and <35% consecutive-seed centroid similarity", () => {
+    const archetypes: BattlefieldArchetypeId[] = [
+      "no_mans_land",
+      "decimated_ruins",
+      "trench_lines",
+    ];
+    const seeds = Array.from({ length: 15 }, (_, idx) => 1001 + idx);
+    const board = { width: 36, height: 36 };
+    const dzDepth = 6;
+
+    const extractLogicalCentroids = (terrain: readonly TerrainPiece[]) => {
+      const grouped = new Map<string, TerrainPiece[]>();
+      for (const piece of terrain) {
+        const key = piece.compoundId ?? piece.id;
+        const arr = grouped.get(key) ?? [];
+        arr.push(piece);
+        grouped.set(key, arr);
+      }
+      return [...grouped.values()].map((parts) => computeTerrainPiecesCentroid(parts));
+    };
+
+    assert.equal(CENTRAL_OBJECTIVE_TEMPLATES_180.length, 4);
+    const seenCentralSummaries = new Set<string>();
+
+    for (const arch of archetypes) {
+      let prevCentroids: { x: number; y: number }[] | null = null;
+      let totalPairSimilarity1In = 0;
+      let pairCount = 0;
+
+      for (const seed of seeds) {
+        const gen = generateVerifiedBattlefield({
+          board,
+          archetype: arch,
+          symmetry: "rotational_180",
+          seed,
+          ruleset: v1_0Ruleset,
+        });
+
+        assert.equal(
+          gen.audit.passed,
+          true,
+          `${arch} seed=${seed} failed Golden Rules: ${gen.audit.failures.join("; ")}`
+        );
+
+        // (a1) Strict zero non-bridge polygon overlaps between distinct terrain pieces/compounds
+        const overlaps = findNonBridgeDistinctPieceOverlaps(gen.terrain);
+        assert.equal(
+          overlaps.length,
+          0,
+          `${arch} seed=${seed} had ${overlaps.length} non-bridge polygon overlap(s)`
+        );
+
+        // (a2) Thick Smoke Banks strictly inside No Man's Land sightlines (y in [dzDepth + 2", H - dzDepth - 2"]), never in DZ back corners
+        const smokePieces = gen.terrain.filter((t) => t.tags.includes("smoke"));
+        for (const sp of smokePieces) {
+          for (const pt of sp.points) {
+            assert.ok(
+              pt.y >= dzDepth + 2.0 - 1e-2 && pt.y <= board.height - dzDepth - 2.0 + 1e-2,
+              `${arch} seed=${seed} placed smoke vertex at y=${pt.y} outside No Man's Land [${dzDepth + 2}, ${board.height - dzDepth - 2}]`
+            );
+          }
+        }
+
+        // (a3) In decimated_ruins, snapped Ramshackle Bridges never stab into solid walls/impassables/windows/doorways
+        if (arch === "decimated_ruins") {
+          const bridges = gen.terrain.filter((t) => t.tags.includes("bridge"));
+          assert.ok(bridges.length >= 2, `decimated_ruins seed=${seed} expected >=2 snapped bridges`);
+          const solidWalls = gen.terrain.filter(
+            (t) =>
+              !t.tags.includes("bridge") &&
+              !t.tags.includes("smoke") &&
+              (t.tags.includes("impassable") ||
+                t.partRole === "wall" ||
+                t.partRole === "window" ||
+                t.partRole === "doorway" ||
+                t.blockingZ > 3.15)
+          );
+          for (const br of bridges) {
+            for (const wall of solidWalls) {
+              assert.equal(
+                polygonsInteriorOverlap(br.points, wall.points),
+                false,
+                `Bridge ${br.label} stabbed into wall/impassable ${wall.label} on seed=${seed}`
+              );
+            }
+          }
+        }
+
+        // Track central Objective floorplan diversity
+        const centerObjLabels = gen.terrain
+          .filter((t) => t.objectiveId === "obj_3")
+          .map((t) => t.label)
+          .join("|");
+        seenCentralSummaries.add(centerObjLabels);
+
+        // (c) Consecutive-seed layout divergence (< 35% piece-centroid similarity)
+        const curCentroids = extractLogicalCentroids(gen.terrain);
+        if (prevCentroids) {
+          const denom = Math.max(1, Math.max(prevCentroids.length, curCentroids.length));
+          const exactSlotMatches = curCentroids.filter((p) =>
+            prevCentroids!.some((q) => Math.hypot(p.x - q.x, p.y - q.y) <= 0.6)
+          ).length;
+          const slotSim = exactSlotMatches / denom;
+          assert.ok(
+            slotSim < 0.35,
+            `${arch} consecutive seeds ${seed - 1}->${seed} exceeded 35% slot similarity (${(slotSim * 100).toFixed(1)}%)`
+          );
+
+          const within1InMatches = curCentroids.filter((p) =>
+            prevCentroids!.some((q) => Math.hypot(p.x - q.x, p.y - q.y) <= 1.0)
+          ).length;
+          totalPairSimilarity1In += within1InMatches / denom;
+          pairCount += 1;
+        }
+        prevCentroids = curCentroids;
+      }
+
+      const avgSim1In = totalPairSimilarity1In / Math.max(1, pairCount);
+      assert.ok(
+        avgSim1In < 0.35,
+        `${arch} average 1.0" centroid similarity across 15 seeds must be <35%, got ${(avgSim1In * 100).toFixed(1)}%`
+      );
+    }
+
+    assert.ok(
+      seenCentralSummaries.size >= 3,
+      `Expected >=3 distinct central Objective templates across 15 seeds, saw ${seenCentralSummaries.size}`
+    );
+  });
+
+  it("8. Pass 6A Overhaul: validates v1.1 Smoke passability & +6.0\" LoS occlusion, strict wholly-within base-disc rim check & Field Shrine non-overlap, enterable compound Armoured Bunker, Clean label mode, and 0 floating ghost pills", () => {
+    // 1. Enterable Compound Armoured Bunker & 20-prefab invariant
+    assert.equal(v1_0Ruleset.terrainPrefabs?.length, 20);
+    const bunkerPrefab = v1_0Ruleset.terrainPrefabs?.find(
+      (p) => p.id === "bunker_armoured"
+    );
+    assert.ok(bunkerPrefab);
+    assert.equal(bunkerPrefab.isCompound, true);
+    assert.ok(
+      bunkerPrefab.parts.some(
+        (pt) => pt.partKey === "interior_floor" && pt.floorZ === 0
+      ),
+      "Armoured Bunker must include walkable 0\" interior floor"
+    );
+    assert.ok(
+      bunkerPrefab.parts.some(
+        (pt) =>
+          pt.partKey === "roof_slab" &&
+          pt.floorZ === 3.0 &&
+          pt.undersideZ === 2.5
+      ),
+      "Armoured Bunker must include walkable +3.0\" roof slab with undersideZ=2.5\""
+    );
+    assert.ok(
+      bunkerPrefab.parts.some((pt) => pt.partRole === "doorway"),
+      "Armoured Bunker must include rear DOOR @0\" entrance"
+    );
+    assert.ok(
+      bunkerPrefab.parts.some((pt) => pt.tags.includes("ladder")),
+      "Armoured Bunker must include exterior assault ladder to +3.0\" roof"
+    );
+    assert.equal(
+      bunkerPrefab.parts.filter((pt) => pt.partRole === "window").length,
+      3,
+      "Armoured Bunker must include 3 firing-slit WIN @0\" embrasures"
+    );
+
+    const sandboxStore = new EngineStore(v1_0Ruleset);
+    // Label mode defaults to "clean" and cycles clean -> tactical -> full -> clean
+    assert.equal(sandboxStore.getLabelMode(), "clean");
+    assert.equal(sandboxStore.cycleLabelMode(), "tactical");
+    assert.equal(sandboxStore.cycleLabelMode(), "full");
+    assert.equal(sandboxStore.cycleLabelMode(), "clean");
+    sandboxStore.setLabelMode("tactical");
+    assert.equal(sandboxStore.getLabelMode(), "tactical");
+    sandboxStore.setLabelMode("clean");
+
+    // Verify entering Armoured Bunker 0" interior room through rear DOOR @0" AND climbing exterior ladder to +3.0" roof
+    const bunkerIds = sandboxStore.spawnTerrainPrefab("bunker_armoured", {
+      center: { x: 18, y: 18 },
+      rotDeg: 0,
+    });
+    assert.ok(bunkerIds.length >= 10);
+    const enterInteriorPath = evaluateMovePath3D({
+      rawPoints: [
+        { x: 17.6, y: 13.8 },
+        { x: 17.6, y: 18.0 },
+      ],
+      startZ: 0,
+      rot: 0,
+      base: { kind: "round", mm: 32 },
+      effHeight: 1.5,
+      maxMove: 8,
+      fly: false,
+      autoSnapZ: true,
+      clampToMove: false,
+      terrain: sandboxStore.getState().terrain,
+      movementRules: v1_0Ruleset.movement!,
+    });
+    assert.equal(enterInteriorPath.landingZ, 0, "Unit enters 0\" interior room beneath +3.0\" roof slab");
+    assert.ok(Math.abs(enterInteriorPath.landingPos.y - 18.0) < 0.05);
+    assert.equal(
+      isBaseOnOrInUnifiedTerrain(
+        { center: enterInteriorPath.landingPos, rot: 0, base: { kind: "round", mm: 32 } },
+        0,
+        bunkerIds[0],
+        sandboxStore.getState().terrain,
+        0.5
+      ),
+      true
+    );
+
+    const climbRoofPath = evaluateMovePath3D({
+      rawPoints: [
+        { x: 19.8, y: 14.2 },
+        { x: 19.8, y: 16.0 },
+        { x: 18.0, y: 18.0 },
+      ],
+      startZ: 0,
+      rot: 0,
+      base: { kind: "round", mm: 32 },
+      effHeight: 1.5,
+      maxMove: 12,
+      preferredTargetZ: 3.0,
+      fly: false,
+      autoSnapZ: true,
+      clampToMove: false,
+      terrain: sandboxStore.getState().terrain,
+      movementRules: v1_0Ruleset.movement!,
+    });
+    assert.equal(climbRoofPath.landingZ, 3.0, "Unit climbs exterior ladder onto +3.0\" bunker roof");
+    assert.equal(climbRoofPath.climbEvents.length, 0, "Exterior ladder climb must be Open (0 Risky climbs)");
+
+    // 2. v1.1 Smoke Passability (Open 1.0x move, 0 hard Cover, legal deployment) + Infinite-Height (+6.0" tower) LoS blocking
+    const smokeStore = new EngineStore(v1_0Ruleset);
+    smokeStore.spawnTerrainPrefab("thick_smoke_bank", {
+      center: { x: 18, y: 18 },
+      rotDeg: 0,
+    });
+    const smokeTerrain = smokeStore.getState().terrain;
+    const walkThroughSmoke = evaluateMovePath3D({
+      rawPoints: [
+        { x: 18, y: 14 },
+        { x: 18, y: 22 },
+      ],
+      startZ: 0,
+      rot: 0,
+      base: { kind: "round", mm: 32 },
+      effHeight: 1.5,
+      maxMove: 10,
+      fly: false,
+      autoSnapZ: true,
+      clampToMove: false,
+      terrain: smokeTerrain,
+      movementRules: v1_0Ruleset.movement!,
+    });
+    assert.ok(
+      Math.abs(walkThroughSmoke.effectiveMoveDist - 8.0) <= 0.02,
+      `Smoke must cost 1.0x Open ground (expected 8.0", got ${walkThroughSmoke.effectiveMoveDist}")`
+    );
+    assert.equal(walkThroughSmoke.climbEvents.length, 0);
+    assert.equal(walkThroughSmoke.dangerousTerrainEvents.length, 0);
+
+    const sniperS = makeTestProfile({ id: "snp_s", code: "SS", side: "south" });
+    const sniperN = makeTestProfile({ id: "snp_n", code: "SN", side: "north" });
+    const coverFromSmoke = evaluateTargetCover25D({
+      observerProfile: sniperN,
+      observerState: { x: 18, y: 26, z: 0, rot: 180, markers: {}, flags: [] },
+      targetProfile: sniperS,
+      targetState: { x: 18, y: 16.0, z: 0, rot: 0, markers: {}, flags: [] },
+      terrain: smokeTerrain,
+      statusFlags: v1_0Ruleset.statusFlags,
+    });
+    assert.equal(coverFromSmoke.hasCover, false, "Smoke must never grant physical hard-contact Cover");
+
+    const highTowerLoS = computeLoS25D({
+      observerProfile: sniperS,
+      observerState: { x: 18, y: 12, z: 6.0, rot: 0, markers: {}, flags: [] },
+      targetProfile: sniperN,
+      targetState: { x: 18, y: 24, z: 6.0, rot: 180, markers: {}, flags: [] },
+      terrain: smokeTerrain,
+      statusFlags: v1_0Ruleset.statusFlags,
+      infiniteHeightTags: v1_0Ruleset.los?.infiniteHeightTags,
+    });
+    assert.equal(
+      highTowerLoS.status,
+      "BLOCKED",
+      "+6.0\" Sniper Tower to +6.0\" Sniper Tower LoS across Thick Smoke Bank must be BLOCKED (infinite height)"
+    );
+    assert.ok(
+      highTowerLoS.intervals.some((iv) => !Number.isFinite(iv.obstacleTop)),
+      "Smoke LoS interval must report infinite obstacleTop"
+    );
+
+    // 3. Strict Wholly-Within Base-Disc Rim Check (Standard DZ + DZ+6" Infiltrator + Smoke Deployment + Outer Objective Courtyard) & Field Shrine Non-Overlap (ST2)
+    const depStore = new EngineStore(v1_0Ruleset);
+    const gen = generateVerifiedBattlefield({
+      board: { width: 36, height: 36 },
+      archetype: "no_mans_land",
+      symmetry: "rotational_180",
+      seed: 777,
+      ruleset: v1_0Ruleset,
+    });
+    // Also place a smoke bank inside South DZ (14, 3.2) to verify deployment right inside smoke!
+    const dzSmoke: TerrainPiece = {
+      id: "test_dz_smoke",
+      label: "DZ Smoke Test",
+      presetId: "low_wall",
+      partRole: "smoke",
+      floorZ: 0,
+      blockingZ: 99,
+      tags: ["smoke"],
+      locked: false,
+      points: [
+        { x: 12, y: 2 },
+        { x: 16, y: 2 },
+        { x: 16, y: 4.5 },
+        { x: 12, y: 4.5 },
+      ],
+    };
+    const naPreset = instantiateStarterWarbandPreset(
+      v1_0Ruleset,
+      "new_antioch_800",
+      "south"
+    );
+    const pridePreset = instantiateStarterWarbandPreset(
+      v1_0Ruleset,
+      "court_pride_800",
+      "north"
+    );
+
+    // Keep only Objective Ruins + dzSmoke so DZ coordinates are deterministic
+    const objPlusSmokeTerrain = [
+      ...gen.terrain.filter((t) => Boolean(t.objectiveId)),
+      dzSmoke,
+    ];
+    depStore.applyMatchStateMutation((draft) => {
+      initializeScenarioMatch(draft, v1_0Ruleset, CLAIM_NO_MANS_LAND_SCENARIO, {
+        board: { width: 36, height: 36 },
+        matchConfig: {
+          scenarioId: CLAIM_NO_MANS_LAND_SCENARIO.id,
+          scenarioName: CLAIM_NO_MANS_LAND_SCENARIO.name,
+          seed: 777,
+          archetype: "no_mans_land",
+          symmetry: "rotational_180",
+        },
+        terrain: objPlusSmokeTerrain,
+        deploymentZones: gen.deploymentZones,
+        scenarioMarkers: gen.scenarioMarkers,
+        southRoster: {
+          name: naPreset.name,
+          faction: naPreset.faction,
+          profiles: naPreset.profiles,
+        },
+        northRoster: {
+          name: pridePreset.name,
+          faction: pridePreset.faction,
+          profiles: pridePreset.profiles,
+        },
+      });
+      resolveDzChoiceAndStartDeployment(
+        draft,
+        v1_0Ruleset,
+        CLAIM_NO_MANS_LAND_SCENARIO
+      );
+    });
+
+    const firstSouthUnit = naPreset.profiles.find(
+      (p) => !p.keywords.includes("INFILTRATOR")
+    )!;
+    assert.equal(depStore.getState().scenarioState?.deployment?.nextSide, "south");
+
+    // Center inside DZ (y=5.55 <= 6.0), but 25mm/32mm base rim overhangs North of y=6.0 -> MUST reject!
+    const rimOverhangStd = validateDeploymentPlacement(
+      depStore.getState(),
+      v1_0Ruleset,
+      CLAIM_NO_MANS_LAND_SCENARIO,
+      { unitId: firstSouthUnit.id, x: 14, y: 5.7 }
+    );
+    assert.equal(
+      rimOverhangStd.ok,
+      false,
+      "Standard DZ must reject base whose center is <=6.0\" but rim overhangs >6.0\""
+    );
+
+    // Deploying directly inside dzSmoke at (14, 3.2) -> MUST accept!
+    const deployInSmoke = validateDeploymentPlacement(
+      depStore.getState(),
+      v1_0Ruleset,
+      CLAIM_NO_MANS_LAND_SCENARIO,
+      { unitId: firstSouthUnit.id, x: 14, y: 3.2 }
+    );
+    assert.equal(
+      deployInSmoke.ok,
+      true,
+      `Deploying inside Smoke must succeed as Open ground, got: ${!deployInSmoke.ok ? deployInSmoke.reason : ""}`
+    );
+
+    // Auto-deploy remaining New Antioch (spawns 40mm Field Shrine!) & Pride units -> verify 0 unit-to-Shrine and 0 unit-to-unit overlaps!
+    depStore.applyMatchStateMutation((draft) => {
+      autoDeployRemainingUnits(draft, v1_0Ruleset, CLAIM_NO_MANS_LAND_SCENARIO);
+    });
+    const postDepState = depStore.getState();
+    const spawnedShrine = postDepState.terrain.find((t) =>
+      t.tags.includes("field_shrine")
+    );
+    assert.ok(spawnedShrine, "New Antioch preset must spawn its 40mm Field Shrine");
+
+    const allProfiles = [
+      ...postDepState.rosters.south.profiles,
+      ...postDepState.rosters.north.profiles,
+    ];
+    for (let i = 0; i < allProfiles.length; i++) {
+      const pA = allProfiles[i];
+      const uA = postDepState.units[pA.id];
+      assert.ok(uA, `Unit ${pA.code} (${pA.id}) must be deployed`);
+      assert.equal(
+        areBaseAndPolygonOverlapping2D(
+          { center: { x: uA.x, y: uA.y }, rot: uA.rot, base: pA.base },
+          spawnedShrine.points
+        ),
+        false,
+        `Deployed unit ${pA.code} overlapped 40mm Field Shrine!`
+      );
+      for (let j = i + 1; j < allProfiles.length; j++) {
+        const pB = allProfiles[j];
+        const uB = postDepState.units[pB.id];
+        assert.equal(
+          areBasesOverlapping2D(
+            { center: { x: uA.x, y: uA.y }, rot: uA.rot, base: pA.base },
+            { center: { x: uB.x, y: uB.y }, rot: uB.rot, base: pB.base }
+          ),
+          false,
+          `Deployed units ${pA.code} and ${pB.code} overlapped!`
+        );
+      }
+    }
+
+    // Verify Infiltrator strict DZ+6.0" rim check AND legal deployment into nearer half of outer Objective Ruin 0" courtyard!
+    const infCheckStore = new EngineStore(v1_0Ruleset);
+    const southInfilOnly = makeTestProfile({
+      id: "s_inf_rim",
+      code: "SIR",
+      side: "south",
+      base: { kind: "round", mm: 32 }, // r = 0.6299"
+      keywords: ["INFILTRATOR"],
+    });
+    infCheckStore.applyMatchStateMutation((draft) => {
+      initializeScenarioMatch(draft, v1_0Ruleset, CLAIM_NO_MANS_LAND_SCENARIO, {
+        board: { width: 36, height: 36 },
+        matchConfig: {
+          scenarioId: CLAIM_NO_MANS_LAND_SCENARIO.id,
+          scenarioName: CLAIM_NO_MANS_LAND_SCENARIO.name,
+          seed: 777,
+          archetype: "no_mans_land",
+          symmetry: "rotational_180",
+        },
+        terrain: gen.terrain.filter((t) => Boolean(t.objectiveId)),
+        deploymentZones: gen.deploymentZones,
+        scenarioMarkers: gen.scenarioMarkers,
+        southRoster: { name: "S", profiles: [southInfilOnly] },
+        northRoster: { name: "N", profiles: [] },
+      });
+      resolveDzChoiceAndStartDeployment(
+        draft,
+        v1_0Ruleset,
+        CLAIM_NO_MANS_LAND_SCENARIO
+      );
+    });
+    assert.equal(
+      infCheckStore.getState().scenarioState?.deployment?.wave,
+      "infiltrator"
+    );
+    // y = 11.50" has center <= 12.0", but North rim 11.50 + 0.63 = 12.13" > 12.0" -> MUST reject!
+    const infilRimOverhang = validateDeploymentPlacement(
+      infCheckStore.getState(),
+      v1_0Ruleset,
+      CLAIM_NO_MANS_LAND_SCENARIO,
+      { unitId: "s_inf_rim", x: 18, y: 11.5 }
+    );
+    assert.equal(
+      infilRimOverhang.ok,
+      false,
+      "Normal +6\" Infiltrator band must reject base whose rim overhangs >12.0\""
+    );
+
+    // Find an open 0" courtyard spot inside Objective 1 Ruin (SW) with entire 32mm disc <= 12.0" -> MUST accept!
+    const obj1Parts = gen.terrain.filter((t) => t.objectiveId === "obj_1");
+    let foundLegalObj1InfilSpot = false;
+    for (let tx = 4.5; tx <= 9.5 && !foundLegalObj1InfilSpot; tx += 0.4) {
+      for (let ty = 9.5; ty <= 11.35 && !foundLegalObj1InfilSpot; ty += 0.35) {
+        const onObj1 = isBaseOnOrInUnifiedTerrain(
+          { center: { x: tx, y: ty }, rot: 0, base: { kind: "round", mm: 32 } },
+          0,
+          obj1Parts[0].id,
+          obj1Parts,
+          0.5
+        );
+        if (!onObj1) continue;
+        const res = validateDeploymentPlacement(
+          infCheckStore.getState(),
+          v1_0Ruleset,
+          CLAIM_NO_MANS_LAND_SCENARIO,
+          { unitId: "s_inf_rim", x: tx, y: ty }
+        );
+        if (res.ok) {
+          foundLegalObj1InfilSpot = true;
+        }
+      }
+    }
+    assert.equal(
+      foundLegalObj1InfilSpot,
+      true,
+      "Infiltrator must be allowed to deploy into nearer 0\" half of outer Objective Ruin within DZ + 6.0\""
+    );
+
+    // 4. Unified Objective Medallion text, Objective LOCKED outside Edit Terrain, and 0 Floating Ghost Micro-Pills across zooms & rotations
+    assert.equal(
+      formatObjectiveMedallionText({ idOrLabel: "obj_1", controlledBy: "neutral" }),
+      "⊕ OBJ 1"
+    );
+    assert.equal(
+      formatObjectiveMedallionText({
+        idOrLabel: "Objective 1 (SW)",
+        controlledBy: "south",
+        southCount: 1,
+        northCount: 0,
+      }),
+      "⊕ OBJ 1 • SOUTH 1:0"
+    );
+    assert.equal(
+      formatObjectiveMedallionText({
+        idOrLabel: "obj_3",
+        controlledBy: "contested",
+        southCount: 2,
+        northCount: 2,
+      }),
+      "⊕ OBJ 3 • CONTESTED 2:2"
+    );
+
+    const objPieceSample: TerrainPiece = {
+      ...obj1Parts[0],
+      locked: false, // Even if unlocked in terrain_review, active play must treat Objective Ruin as LOCKED!
+    };
+    assert.equal(isTerrainEditModeActive(sandboxStore.getState()), true);
+    assert.equal(isTerrainEditModeActive(postDepState), false);
+    assert.equal(
+      isPieceEffectivelyLocked(objPieceSample, postDepState),
+      true,
+      "Objective Ruins must always report LOCKED outside Edit Terrain / Sandbox"
+    );
+
+    // Audit compound micro-pill world anchors across full-board & tactical zoom levels and all 3 archetypes
+    for (const arch of [
+      "no_mans_land",
+      "decimated_ruins",
+      "trench_lines",
+    ] as const) {
+      const mapSample = generateVerifiedBattlefield({
+        board: { width: 36, height: 36 },
+        archetype: arch,
+        symmetry: "rotational_180",
+        seed: 1005,
+        ruleset: v1_0Ruleset,
+      });
+      for (const pxPerInch of [14, 20, 32]) {
+        const pillAudit = auditCompoundMicroPillWorldAnchors(
+          mapSample.terrain,
+          pxPerInch
+        );
+        assert.ok(pillAudit.totalPlaced > 0);
+        assert.equal(
+          pillAudit.detachedPills.length,
+          0,
+          `Found floating ghost micro-pills on ${arch} @${pxPerInch}px/in: ${JSON.stringify(
+            pillAudit.detachedPills
+          )}`
+        );
+        assert.ok(pillAudit.maxDetachInches <= 0.45 + 1e-4);
+      }
+    }
+  });
+});

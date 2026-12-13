@@ -67,6 +67,8 @@
     { "id": "tough_spent", "label": "Tough Spent", "halvesHeight": false },
     { "id": "shaken", "label": "Shaken", "halvesHeight": false },
     { "id": "dug_in", "label": "Dug In", "halvesHeight": false },
+    { "id": "martyrdom_pills", "label": "Martyrdom Pills", "halvesHeight": false },
+    { "id": "shell_shocked", "label": "Shell-shocked (-1D)", "halvesHeight": false },
     { "id": "deferred", "label": "Deferred", "halvesHeight": false },
     { "id": "ooa", "label": "Out of Action", "halvesHeight": false, "nonBlocking": true }
   ],

@@ -24,6 +24,7 @@ import {
 export interface ActivationRibbonCallbacks {
   onPanToUnit: (unitId: string) => void;
   onToast: (message: string, tone?: ToastTone) => void;
+  onScenarioEndTurn?: () => void;
 }
 
 function escapeHtml(raw: string): string {
@@ -158,7 +159,11 @@ export class ActivationRibbon {
     }
 
     if (!chosen) {
-      this.openMoralePopover();
+      if (state.scenarioState?.phase === "activation" && this.callbacks.onScenarioEndTurn) {
+        this.callbacks.onScenarioEndTurn();
+      } else {
+        this.openMoralePopover();
+      }
       return;
     }
 
@@ -456,6 +461,15 @@ export class ActivationRibbon {
   private render(): void {
     const state = this.store.getState();
     const ruleset = this.store.getRuleset();
+    const isScenarioMatch = Boolean(state.matchConfig && state.scenarioState);
+    if (isScenarioMatch && state.scenarioState?.phase !== "activation") {
+      this.moraleOpen = false;
+      this.rootEl.classList.add("hidden");
+      this.rootEl.innerHTML = "";
+      return;
+    }
+    this.rootEl.classList.remove("hidden");
+
     const totalUnits = Object.keys(state.units).length;
 
     if (totalUnits === 0) {
@@ -486,8 +500,9 @@ export class ActivationRibbon {
       totalUnactivated === 0 &&
       !state.activeActivation;
 
-    // Auto-open Morale & Turn Transition popover once when the last unit finishes activating
+    // Auto-open Morale & Turn Transition popover once when the last unit finishes activating (Sandbox mode only; Scenario matches use TurnHud Morale phase)
     if (
+      !isScenarioMatch &&
       allActivated &&
       !this.moraleOpen &&
       this.autoPromptDismissedTurn !== state.turn
@@ -635,6 +650,11 @@ export class ActivationRibbon {
     this.rootEl
       .querySelector<HTMLButtonElement>("#rib-end-turn")
       ?.addEventListener("click", () => {
+        const st = this.store.getState();
+        if (st.matchConfig && st.scenarioState?.phase === "activation" && this.callbacks.onScenarioEndTurn) {
+          this.callbacks.onScenarioEndTurn();
+          return;
+        }
         if (this.moraleOpen) {
           this.closeMoralePopover();
         } else {

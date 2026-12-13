@@ -60,6 +60,7 @@ export interface TerrainPiece {
   compoundId?: string;
   compoundLabel?: string;
   partRole?: TerrainPartRole;
+  objectiveId?: string;
 }
 
 export type BaseShape =
@@ -139,6 +140,7 @@ export interface UnitState {
   flags: string[];
   notes?: string;
   oracleCloakUsedTurn?: number;
+  boundAmmunition?: Record<string, string>;
 }
 
 export type DiceRollMode = "action" | "injury" | "bloodbath";
@@ -270,9 +272,43 @@ export type DownStandDecision =
   | "stood_free"
   | "stay_down";
 
+export interface FireteamMemberEconomySnapshot {
+  unitId: string;
+  beganActivationDown?: boolean;
+  downDecision: DownStandDecision;
+  stoodUpFromDown: boolean;
+  movementSlot: ActiveMovementSlot | null;
+  moveAllowanceInches: number;
+  moveUsedInches: number;
+  moveStartPose?: { x: number; y: number; rot: number } | null;
+  chargeTargetIds: string[];
+  chargeBonusRoll: number | null;
+  dashAttempted: boolean;
+  dashPassed: boolean;
+  dashFailedEndPending: boolean;
+  dashAllowanceInches: number;
+  dashUsedInches: number;
+  dashStartPose?: { x: number; y: number; rot: number } | null;
+  activeDragMode: ActiveDragAllowanceMode;
+  shootUsed: boolean;
+  shootWasAssault: boolean;
+  shootWasHeavy: boolean;
+  fightUsed: boolean;
+  fightWeaponsUsed?: string[];
+  spellsCastIds: string[];
+  taediumRiskyPending: boolean;
+  charmOfAcediaPending?: boolean;
+  reloadEndPending?: boolean;
+  divingChargeBonusPending?: boolean;
+  appliedTriggers: string[];
+}
+
 export interface ActiveActivationState {
   unitId: string;
   fireteamPartnerId?: string | null;
+  fireteamPartnerSnapshot?: FireteamMemberEconomySnapshot | null;
+  jointHitTargetIds?: string[];
+  beganActivationDown?: boolean;
   refereeOverride: boolean;
   downDecision: DownStandDecision;
   stoodUpFromDown: boolean;
@@ -302,6 +338,122 @@ export interface ActiveActivationState {
   appliedTriggers: string[];
 }
 
+export type BattlefieldArchetypeId =
+  | "no_mans_land"
+  | "decimated_ruins"
+  | "trench_lines";
+
+export type MatchSymmetryMode =
+  | "rotational_180"
+  | "quasi_symmetric"
+  | "asymmetric";
+
+export type InfiltratorDeploymentMode = "normal" | "special";
+
+export type MatchPhase =
+  | "terrain_review"
+  | "deployment_rolloff"
+  | "deployment"
+  | "initiative"
+  | "activation"
+  | "morale"
+  | "game_over";
+
+export interface MatchConfig {
+  scenarioId: string;
+  scenarioName: string;
+  seed: number;
+  archetype: BattlefieldArchetypeId;
+  symmetry: MatchSymmetryMode;
+  terrainBuilderSide?: Side;
+  terrainEditedManually?: boolean;
+}
+
+export interface GloriousDeedDef {
+  id: string;
+  name: string;
+  vp: number;
+  summary: string;
+  factionSpecificSide?: Side | null;
+}
+
+export interface GloriousDeedClaimRecord {
+  deedId: string;
+  deedName: string;
+  side: Side;
+  turn: number;
+  unitId?: string;
+  unitLabel?: string;
+}
+
+export interface StartOfTurnTaskRecord {
+  id: string;
+  side: Side;
+  unitId?: string;
+  label: string;
+  detail: string;
+  resolved: boolean;
+}
+
+export interface ScenarioTurnHistoryEntry {
+  turn: number;
+  objectiveVpAwarded: { south: number; north: number };
+  controlledObjectiveIds: { south: string[]; north: string[] };
+}
+
+export interface ScenarioRuntimeState {
+  phase: MatchPhase;
+  dzRollOff?: {
+    southRoll: number;
+    northRoll: number;
+    chooserSide: Side;
+    reason: "rolloff" | "asymmetric_non_builder";
+    resolved: boolean;
+  };
+  deployment?: {
+    wave: "standard" | "infiltrator" | "complete";
+    nextSide: Side;
+    firstStandardSide: Side;
+    lastStandardPlacerSide?: Side | null;
+    infiltratorMode: InfiltratorDeploymentMode;
+    infiltratorBandInches: number;
+    placedOrderUnitIds: string[];
+  };
+  startingMoraleCount: { south: number; north: number };
+  initiative?: {
+    turn: number;
+    standingCounts: { south: number; north: number };
+    tieBreakRoll?: { south: number; north: number } | null;
+    rawWinnerSide: Side;
+    winnerSide: Side;
+    morpheanMindAvailable?: boolean;
+    morpheanMindDecided?: boolean;
+    morpheanMindGivenBySide?: Side | null;
+    morpheanMindLockedUnitId?: string | null;
+    pendingStartOfTurnTasks: StartOfTurnTaskRecord[];
+    decisionMade: boolean;
+    firstActivationSide?: Side | null;
+  };
+  sideFirstActivationTaken?: { south: boolean; north: boolean };
+  moralePhase?: {
+    turn: number;
+    orderFirstSide?: Side | null;
+    orderDecided?: boolean;
+    checkedSides: { south: boolean; north: boolean };
+    passedSides: { south: boolean; north: boolean };
+    turnScored: boolean;
+  };
+  activeDeedIds?: string[];
+  claimedDeeds: Record<string, GloriousDeedClaimRecord>;
+  turnMeleeKillsByUnit: Record<string, string[]>;
+  turnHistory: ScenarioTurnHistoryEntry[];
+  winner?: {
+    side: Side | "draw";
+    reason: "vp" | "table_wipe" | "opponent_fled" | "opponent_retreated";
+    summary: string;
+  } | null;
+}
+
 export interface MatchState {
   schemaVersion: 1;
   rulesetId: string;
@@ -314,6 +466,8 @@ export interface MatchState {
     north: SideWarbandState;
   };
   activeActivation?: ActiveActivationState | null;
+  matchConfig?: MatchConfig | null;
+  scenarioState?: ScenarioRuntimeState | null;
   vp: { south: number; north: number };
   deedsVp: { south: number; north: number };
   sidePools: { south: Record<string, number>; north: Record<string, number> };
@@ -774,7 +928,46 @@ export interface CombatTargetingState {
 export type CanvasPickMode =
   | { kind: "los_target"; observerId: string }
   | { kind: "charge_target"; chargerId: string }
+  | {
+      kind: "deploy_unit";
+      unitId: string;
+      side: Side;
+      allowInfiltrateBand: boolean;
+    }
   | null;
+
+export interface ScenarioCanvasGuideLine {
+  p1: Point2D;
+  p2: Point2D;
+  side: Side;
+  label: string;
+}
+
+export interface ScenarioCanvasDeployGhost {
+  center: Point2D;
+  rot: number;
+  base: BaseShape;
+  side: Side;
+  code: string;
+  valid: boolean;
+  reason?: string | null;
+}
+
+export interface ScenarioCanvasObjectiveOverlay {
+  objectiveId: string;
+  center: Point2D;
+  radiusInches: number;
+  controlledBy: "neutral" | "contested" | Side;
+  southCount: number;
+  northCount: number;
+  label: string;
+}
+
+export interface ScenarioCanvasOverlaySpec {
+  guideLines: ScenarioCanvasGuideLine[];
+  deployGhost?: ScenarioCanvasDeployGhost | null;
+  objectives: ScenarioCanvasObjectiveOverlay[];
+}
 
 export interface UnitSpatialOverlaySpec {
   /** Remaining Move / Charge / Retreat contour radius outward from base edge (null to hide). */
@@ -812,6 +1005,8 @@ export interface LoSPair {
   observerId: string;
   targetId: string;
 }
+
+export type CanvasLabelMode = "clean" | "tactical" | "full";
 
 export type LoSStatus = "CLEAR" | "PARTIAL" | "BLOCKED";
 
