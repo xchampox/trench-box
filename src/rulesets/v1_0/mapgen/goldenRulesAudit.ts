@@ -1,5 +1,6 @@
 import {
   computeLoS25D,
+  computeTerrainPiecesCentroid,
   distance2D,
   distanceToPolygonEdges,
   evaluateTargetCover25D,
@@ -8,6 +9,7 @@ import {
   isNonStandableBarrierPiece,
   mmToInches,
   pointInPolygon,
+  polygonCentroid,
 } from "../../../engine/geometry";
 import type {
   BaseShape,
@@ -25,10 +27,14 @@ import type {
 } from "../../../engine/types";
 import {
   bboxesOverlap,
+  computeMinPolygonInteriorCornerDeg,
   computePointsBBox,
-  isPolygonGapBelow,
-  minPolygonGap,
   findNonBridgeDistinctPieceOverlaps,
+  getEnemyDzDirectionForY,
+  isDeepCentralNmlY,
+  isPolygonGapBelow,
+  isRuinPolygonAntiWedgeValid,
+  minPolygonGap,
   polygonSignedArea,
   polygonsInteriorOverlap,
 } from "./organicVariation";
@@ -246,6 +252,401 @@ export function computeArchetypeQuotaSummary(
   }
 
   return out;
+}
+
+/* ============================================================================
+ * Directional Threat-Facing Alignment & 12" Per-DZ Staging Evaluators
+ * ========================================================================== */
+
+export interface DirectionalAlignmentEntry {
+  groupId: string;
+  label: string;
+  prefabKind: string;
+  centroid: Point2D;
+  worldForward: Point2D;
+  toEnemyDzDir: Point2D;
+  dot: number;
+  minRequiredDot: number;
+  inCentralNml: boolean;
+  passed: boolean;
+}
+
+function normalizeVec(x: number, y: number): Point2D | null {
+  const len = Math.hypot(x, y);
+  if (len < 1e-5) return null;
+  return { x: x / len, y: y / len };
+}
+
+function computeSharedSeamForwardNormal(
+  rearPts: readonly Point2D[],
+  frontPts: readonly Point2D[]
+): Point2D | null {
+  const cRear = polygonCentroid(rearPts as Point2D[]);
+  const cFront = polygonCentroid(frontPts as Point2D[]);
+  const fallback = normalizeVec(cFront.x - cRear.x, cFront.y - cRear.y);
+
+  let bestEdgeVec: Point2D | null = null;
+  let bestLen = 0;
+  for (let i = 0; i < frontPts.length; i++) {
+    const a = frontPts[i];
+    const b = frontPts[(i + 1) % frontPts.length];
+    const mid = { x: (a.x + b.x) * 0.5, y: (a.y + b.y) * 0.5 };
+    if (distanceToPolygonEdges(mid, rearPts as Point2D[]) <= 0.06) {
+      const len = distance2D(a, b);
+      if (len > bestLen) {
+        bestLen = len;
+        bestEdgeVec = { x: (b.x - a.x) / len, y: (b.y - a.y) / len };
+      }
+    }
+  }
+  if (!bestEdgeVec) return fallback;
+  const n1 = { x: -bestEdgeVec.y, y: bestEdgeVec.x };
+  const n2 = { x: bestEdgeVec.y, y: -bestEdgeVec.x };
+  if (!fallback) return n1;
+  return n1.x * fallback.x + n1.y * fallback.y >= 0 ? n1 : n2;
+}
+
+function computeLongestEdgeOutwardNormal(pts: readonly Point2D[]): Point2D | null {
+  if (pts.length < 3) return null;
+  const isCCW = polygonSignedArea(pts) >= 0;
+  let bestLen = 0;
+  let bestNormal: Point2D | null = null;
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i];
+    const b = pts[(i + 1) % pts.length];
+    const len = distance2D(a, b);
+    if (len > bestLen) {
+      bestLen = len;
+      const ux = (b.x - a.x) / len;
+      const uy = (b.y - a.y) / len;
+      bestNormal = isCCW ? { x: uy, y: -ux } : { x: -uy, y: ux };
+    }
+  }
+  return bestNormal;
+}
+
+function computePrincipalSpanAxis(pts: readonly Point2D[]): Point2D | null {
+  if (pts.length < 3) return null;
+  let sumLen = 0;
+  let cx = 0;
+  let cy = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i];
+    const b = pts[(i + 1) % pts.length];
+    const len = distance2D(a, b);
+    cx += (a.x + b.x) * 0.5 * len;
+    cy += (a.y + b.y) * 0.5 * len;
+    sumLen += len;
+  }
+  if (sumLen < 1e-5) return null;
+  cx /= sumLen;
+  cy /= sumLen;
+
+  let covXX = 0;
+  let covXY = 0;
+  let covYY = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i];
+    const b = pts[(i + 1) % pts.length];
+    const len = distance2D(a, b);
+    const ax = a.x - cx;
+    const ay = a.y - cy;
+    const bx = b.x - cx;
+    const by = b.y - cy;
+    covXX += (len / 3) * (ax * ax + ax * bx + bx * bx);
+    covYY += (len / 3) * (ay * ay + ay * by + by * by);
+    covXY += (len / 6) * (2 * ax * ay + ax * by + bx * ay + 2 * bx * by);
+  }
+  const theta = 0.5 * Math.atan2(2 * covXY, covXX - covYY);
+  return { x: Math.cos(theta), y: Math.sin(theta) };
+}
+
+/**
+ * Geometrically evaluates two-zone threat-facing alignment across all directional prefabs
+ * (`artillery_berm`, `rocky_plateau`, `supply_strongpoint`, `crescent_sandbags`, `bunker_armoured`,
+ * linear sandbags/walls/tank traps/barbed wire, hilltop parapets/L-walls) and `trench_parapet`s.
+ */
+export function evaluateDirectionalTerrainAlignment(
+  terrain: readonly TerrainPiece[],
+  board: BoardConfig,
+  dzDepth: number
+): DirectionalAlignmentEntry[] {
+  const entries: DirectionalAlignmentEntry[] = [];
+  const trenchPolys = terrain.filter((p) => p.tags.includes("trench"));
+
+  const groups = new Map<string, TerrainPiece[]>();
+  for (const p of terrain) {
+    if (p.tags.includes("trench_parapet")) {
+      groups.set(p.id, [p]);
+      continue;
+    }
+    const key = p.compoundId ?? p.id;
+    const arr = groups.get(key) ?? [];
+    arr.push(p);
+    groups.set(key, arr);
+  }
+
+  for (const [groupId, parts] of groups.entries()) {
+    const allTags = new Set(parts.flatMap((p) => p.tags));
+    const label = parts[0].compoundLabel ?? parts[0].label;
+    const centroid = computeTerrainPiecesCentroid(parts);
+    const toEnemyDzDir = getEnemyDzDirectionForY(centroid.y, board.height);
+    const within5OfDz =
+      centroid.y <= dzDepth + 5.0 ||
+      centroid.y >= board.height - dzDepth - 5.0;
+    const inCentralNml = !within5OfDz && isDeepCentralNmlY(centroid.y, board.height);
+    const minRequiredDot = inCentralNml ? 0.55 : 0.82;
+
+    let worldForward: Point2D | null = null;
+    let prefabKind = "";
+
+    if (allTags.has("trench_parapet")) {
+      prefabKind = "trench_parapet";
+      const pts = parts[0].points;
+      const axis = computePrincipalSpanAxis(pts);
+      if (axis) {
+        const n1 = { x: -axis.y, y: axis.x };
+        const n2 = { x: axis.y, y: -axis.x };
+        let adjTrench: TerrainPiece | null = null;
+        let bestGap = Number.POSITIVE_INFINITY;
+        for (const tp of trenchPolys) {
+          const g = minPolygonGap(pts, tp.points);
+          if (g < bestGap) {
+            bestGap = g;
+            adjTrench = tp;
+          }
+        }
+        if (adjTrench && bestGap <= 0.25) {
+          const probe1 = {
+            x: centroid.x - n1.x * 0.45,
+            y: centroid.y - n1.y * 0.45,
+          };
+          const probe2 = {
+            x: centroid.x - n2.x * 0.45,
+            y: centroid.y - n2.y * 0.45,
+          };
+          const d1 = pointInPolygon(probe1, adjTrench.points)
+            ? 0
+            : distanceToPolygonEdges(probe1, adjTrench.points);
+          const d2 = pointInPolygon(probe2, adjTrench.points)
+            ? 0
+            : distanceToPolygonEdges(probe2, adjTrench.points);
+          worldForward = d1 <= d2 ? n1 : n2;
+        }
+      }
+    } else if (
+      allTags.has("prefab_earthwork_artillery_berm") ||
+      label.toLowerCase().includes("artillery earthwork berm") ||
+      label.toLowerCase().includes("artillery berm")
+    ) {
+      prefabKind = "earthwork_artillery_berm";
+      const ramp = parts.find(
+        (p) =>
+          p.tags.includes("ramp") ||
+          p.tags.includes("slope") ||
+          p.floorZ < 2.2
+      );
+      const crest = parts.find((p) => p.floorZ >= 2.5);
+      if (ramp && crest) {
+        worldForward = computeSharedSeamForwardNormal(ramp.points, crest.points);
+      }
+    } else if (
+      allTags.has("prefab_rocky_plateau") ||
+      label.toLowerCase().includes("rocky plateau")
+    ) {
+      const rear = parts.find(
+        (p) => p.tags.includes("rear_approach") || p.floorZ < 2.5
+      );
+      const crest = parts.find((p) => p.floorZ >= 3.0);
+      if (rear && crest) {
+        prefabKind = "rocky_plateau";
+        worldForward = computeSharedSeamForwardNormal(rear.points, crest.points);
+      }
+    } else if (
+      allTags.has("prefab_cover_supply_strongpoint") ||
+      label.toLowerCase().includes("supply strongpoint")
+    ) {
+      prefabKind = "cover_supply_strongpoint";
+      const wall =
+        parts.find((p) => p.partRole === "wall" || p.floorZ >= 1.4) ?? parts[0];
+      worldForward = computeLongestEdgeOutwardNormal(wall.points);
+    } else if (
+      allTags.has("prefab_cover_crescent_sandbags") ||
+      label.toLowerCase().includes("crescent sandbag")
+    ) {
+      prefabKind = "cover_crescent_sandbags";
+      const pts = parts[0].points;
+      let bestDist = 0;
+      let wingMid: Point2D | null = null;
+      for (let i = 0; i < pts.length; i++) {
+        for (let j = i + 1; j < pts.length; j++) {
+          const d = distance2D(pts[i], pts[j]);
+          if (d > bestDist) {
+            bestDist = d;
+            wingMid = {
+              x: (pts[i].x + pts[j].x) * 0.5,
+              y: (pts[i].y + pts[j].y) * 0.5,
+            };
+          }
+        }
+      }
+      if (wingMid) {
+        worldForward = normalizeVec(
+          centroid.x - wingMid.x,
+          centroid.y - wingMid.y
+        );
+      }
+    } else if (
+      allTags.has("prefab_bunker_armoured") &&
+      !parts[0].objectiveId
+    ) {
+      prefabKind = "bunker_armoured";
+      const door = parts.find((p) => p.partRole === "doorway");
+      const fp = parts.find((p) => p.partRole === "footprint") ?? parts[0];
+      if (door) {
+        const dc = polygonCentroid(door.points);
+        const fc = polygonCentroid(fp.points);
+        worldForward = normalizeVec(fc.x - dc.x, fc.y - dc.y);
+      }
+    } else if (
+      allTags.has("prefab_sandbag_barricade") ||
+      allTags.has("prefab_ruined_stone_wall") ||
+      allTags.has("prefab_high_curtain_wall") ||
+      allTags.has("prefab_cover_tank_traps") ||
+      allTags.has("prefab_barbed_wire_roll") ||
+      (allTags.has("hilltop_child") && label.toLowerCase().includes("parapet"))
+    ) {
+      prefabKind = allTags.has("prefab_cover_tank_traps")
+        ? "cover_tank_traps"
+        : allTags.has("prefab_barbed_wire_roll")
+        ? "barbed_wire_roll"
+        : "linear_barricade";
+      const axis = computePrincipalSpanAxis(parts[0].points);
+      if (axis) {
+        const n1 = { x: -axis.y, y: axis.x };
+        const n2 = { x: axis.y, y: -axis.x };
+        worldForward =
+          n1.x * toEnemyDzDir.x + n1.y * toEnemyDzDir.y >= 0 ? n1 : n2;
+      }
+    } else if (
+      allTags.has("hilltop_child") &&
+      label.toLowerCase().includes("l-wall")
+    ) {
+      prefabKind = "hilltop_l_wall";
+      worldForward = computeLongestEdgeOutwardNormal(parts[0].points);
+    }
+
+    if (!worldForward || !prefabKind) continue;
+    const dot = Number(
+      (
+        worldForward.x * toEnemyDzDir.x +
+        worldForward.y * toEnemyDzDir.y
+      ).toFixed(4)
+    );
+    entries.push({
+      groupId,
+      label,
+      prefabKind,
+      centroid,
+      worldForward,
+      toEnemyDzDir,
+      dot,
+      minRequiredDot,
+      inCentralNml,
+      passed: dot >= minRequiredDot - 1e-3,
+    });
+  }
+
+  return entries;
+}
+
+export interface DzStagingSummary {
+  southStagingCount: number;
+  northStagingCount: number;
+  southDeployableRatio: number;
+  northDeployableRatio: number;
+}
+
+/**
+ * Counts independent non-hazardous, non-trench staging pieces inside South and North DZs
+ * alongside each DZ's deployable area ratio (`>= 0.75` required).
+ */
+export function evaluatePerDzStagingAndDeployability(
+  terrain: readonly TerrainPiece[],
+  board: BoardConfig,
+  dzDepth: number
+): DzStagingSummary {
+  const dzArea = Math.max(1, board.width * dzDepth);
+  let southBlockedArea = 0;
+  let northBlockedArea = 0;
+
+  const groups = new Map<string, TerrainPiece[]>();
+  for (const p of terrain) {
+    if (p.tags.includes("smoke")) continue;
+    const isSolidNonDeployable =
+      p.tags.includes("impassable") ||
+      isNonStandableBarrierPiece(p) ||
+      (p.floorZ > 1.05 &&
+        !p.tags.includes("slope") &&
+        !p.tags.includes("ramp") &&
+        !p.tags.includes("rear_approach") &&
+        !p.tags.includes("ladder"));
+    if (isSolidNonDeployable) {
+      const c = polygonCentroid(p.points);
+      const area = Math.abs(polygonSignedArea(p.points));
+      if (c.y < dzDepth) southBlockedArea += area;
+      else if (c.y > board.height - dzDepth) northBlockedArea += area;
+    }
+
+    if (
+      p.tags.includes("trench") ||
+      p.tags.includes("trench_parapet") ||
+      p.tags.includes("hilltop_child") ||
+      p.tags.includes("watercourse") ||
+      p.tags.includes("watercourse_crossing") ||
+      p.tags.includes("bridge")
+    ) {
+      continue;
+    }
+    const key = p.compoundId ?? p.id;
+    const arr = groups.get(key) ?? [];
+    arr.push(p);
+    groups.set(key, arr);
+  }
+
+  let southStagingCount = 0;
+  let northStagingCount = 0;
+
+  for (const parts of groups.values()) {
+    if (parts.some((p) => p.tags.includes("dangerous") || Boolean(p.objectiveId))) {
+      continue;
+    }
+    const hasStagingCoverOrBlock = parts.some(
+      (p) =>
+        p.tags.includes("cover") ||
+        p.blockingZ >= 0.8 ||
+        p.floorZ >= 1.0
+    );
+    if (!hasStagingCoverOrBlock) continue;
+
+    const bb = computePointsBBox(parts.flatMap((p) => p.points));
+    const c = computeTerrainPiecesCentroid(parts);
+    if (c.y <= dzDepth - 0.35 && bb.maxY <= dzDepth + 0.35) {
+      southStagingCount += 1;
+    } else if (
+      c.y >= board.height - dzDepth + 0.35 &&
+      bb.minY >= board.height - dzDepth - 0.35
+    ) {
+      northStagingCount += 1;
+    }
+  }
+
+  return {
+    southStagingCount,
+    northStagingCount,
+    southDeployableRatio: Math.max(0, 1 - southBlockedArea / dzArea),
+    northDeployableRatio: Math.max(0, 1 - northBlockedArea / dzArea),
+  };
 }
 
 /* ============================================================================
@@ -1101,9 +1502,172 @@ export function auditBattlefieldGoldenRules(input: {
     );
   }
 
-  // 5. Archetype Quotas (Rulebook p. 32)
+  // 5. Archetype Quotas & Pass-A Playability Guardrails (Rulebook pp. 19, 29-32)
   const quotas = computeArchetypeQuotaSummary(terrain);
   let quotasMet = true;
+
+  // 5A. 36x36 Smoke Cap (<= 3 on 36x36, <= 5 on 48x48)
+  const smokePiecesCount = terrain.filter((p) => p.tags.includes("smoke")).length;
+  const maxAllowedSmoke = board.width < 44 ? 3 : 5;
+  if (smokePiecesCount > maxAllowedSmoke) {
+    failures.push(
+      `Smoke cloud count (${smokePiecesCount}) exceeds board cap (${maxAllowedSmoke}).`
+    );
+  }
+
+  // 5B. DZ Cleanliness (0 dangerous terrain, 0 ruined buildings/legacy giant dugouts in DZs; sunken Open trenches allowed)
+  const dangerousEntries = terrain
+    .filter((p) => p.tags.includes("dangerous"))
+    .map((piece) => ({ piece, bb: computePointsBBox(piece.points) }));
+  for (const { piece, bb } of dangerousEntries) {
+    if (bb.minY < dzDepth + 0.5 - 1e-2 || bb.maxY > board.height - dzDepth - 0.5 + 1e-2) {
+      failures.push(`Dangerous terrain "${piece.label}" encroached into Deployment Zone.`);
+      break;
+    }
+  }
+
+  // 5C. >= 1.8" Objective Ground Entrance Hazard Buffer
+  const objectiveGroundEntrances = terrain
+    .filter(
+      (p) =>
+        Boolean(p.objectiveId) &&
+        (p.partRole === "breach" ||
+          p.partRole === "doorway" ||
+          p.tags.includes("aperture_breach_both") ||
+          p.tags.includes("aperture_door_ground") ||
+          ((p.partRole === "ladder" || p.tags.includes("ladder")) &&
+            p.floorZ <= 0.55))
+    )
+    .map((piece) => ({ piece, bb: computePointsBBox(piece.points) }));
+  for (const dEnt of dangerousEntries) {
+    let entranceViolated = false;
+    for (const oEnt of objectiveGroundEntrances) {
+      if (!bboxesOverlap(dEnt.bb, oEnt.bb, 1.82)) continue;
+      if (isPolygonGapBelow(dEnt.piece.points, oEnt.piece.points, 1.8 - 1e-3, dEnt.bb, oEnt.bb)) {
+        failures.push(
+          `Dangerous terrain "${dEnt.piece.label}" sits within < 1.8" of Objective entrance "${oEnt.piece.label}".`
+        );
+        entranceViolated = true;
+        break;
+      }
+    }
+    if (entranceViolated) break;
+  }
+
+  // 5D. Two-Zone Threat-Facing Directional Alignment
+  const dirReport = evaluateDirectionalTerrainAlignment(terrain, board, dzDepth);
+  const badDirectional = dirReport.filter((e) => !e.passed);
+  if (badDirectional.length > 0) {
+    failures.push(
+      `Directional terrain misaligned (${badDirectional[0].label}: dot=${badDirectional[0].dot} < ${badDirectional[0].minRequiredDot}).`
+    );
+  }
+
+  // 5E. Anti-Wedge Ruin Guard (>= 75° interior corners & >= 2.4" footprint width; 0 buildings in DZs)
+  for (const p of terrain) {
+    const isRuinSurface =
+      (p.partRole === "footprint" || p.partRole === "floor") &&
+      !p.tags.includes("bridge") &&
+      !p.tags.includes("watercourse_crossing") &&
+      !p.tags.includes("ford") &&
+      !p.tags.includes("footbridge") &&
+      !p.tags.includes("raised_ground") &&
+      !p.tags.includes("landmark") &&
+      Boolean(p.compoundId || p.objectiveId);
+    if (!isRuinSurface) continue;
+    const bb = computePointsBBox(p.points);
+    if (bb.minY < dzDepth - 1e-2 || bb.maxY > board.height - dzDepth + 1e-2) {
+      failures.push(`Ruin building part "${p.label}" encroached into Deployment Zone.`);
+      break;
+    }
+    const minCorner = computeMinPolygonInteriorCornerDeg(p.points);
+    if (minCorner < 75 - 0.15) {
+      failures.push(
+        `Ruin polygon "${p.label}" has acute wedge corner (${minCorner.toFixed(1)}° < 75°).`
+      );
+      break;
+    }
+    if (
+      p.partRole === "footprint" &&
+      !isRuinPolygonAntiWedgeValid(p.points, {
+        minCornerDeg: 74.85,
+        minWidthInches: 2.4,
+      })
+    ) {
+      failures.push(`Ruin footprint "${p.label}" violates >= 2.4" minimum interior width.`);
+      break;
+    }
+  }
+
+  // 5F. 12" Per-DZ Staging Minimums (>= 2 non-hazardous staging pieces in BOTH North & South 12" DZs, >= 75% deployable)
+  if (dzDepth >= 10) {
+    const dzStaging = evaluatePerDzStagingAndDeployability(terrain, board, dzDepth);
+    if (dzStaging.southStagingCount < 2 || dzStaging.northStagingCount < 2) {
+      failures.push(
+        `Insufficient 12" DZ staging pieces (South=${dzStaging.southStagingCount}, North=${dzStaging.northStagingCount}, need >= 2 each).`
+      );
+    }
+    if (
+      dzStaging.southDeployableRatio < 0.75 ||
+      dzStaging.northDeployableRatio < 0.75
+    ) {
+      failures.push(
+        `12" DZ deployable ratio below 75% (South=${(dzStaging.southDeployableRatio * 100).toFixed(1)}%, North=${(dzStaging.northDeployableRatio * 100).toFixed(1)}%).`
+      );
+    }
+  }
+
+  // 5G. Anti-Clumped NML Trenches on no_mans_land & decimated_ruins
+  if (
+    (archetype === "no_mans_land" || archetype === "decimated_ruins") &&
+    expectedObjectives >= 5
+  ) {
+    const nmlTrenchNets = new Map<string, TerrainPiece[]>();
+    for (const p of terrain) {
+      if (!p.tags.includes("trench")) continue;
+      const netTag = p.tags.find((t) => t.startsWith("trench_net_")) ?? p.id;
+      const arr = nmlTrenchNets.get(netTag) ?? [];
+      arr.push(p);
+      nmlTrenchNets.set(netTag, arr);
+    }
+    const nmlCentroids = [...nmlTrenchNets.values()].map((pts) =>
+      computeTerrainPiecesCentroid(pts)
+    );
+    const minNmlTrenches =
+      archetype === "no_mans_land"
+        ? board.width >= 44
+          ? 3
+          : 2
+        : board.width >= 44
+        ? 2
+        : 1;
+    if (nmlCentroids.length < minNmlTrenches) {
+      quotasMet = false;
+      failures.push(
+        `Expected >= ${minNmlTrenches} standalone NML trenches on ${archetype}, got ${nmlCentroids.length}.`
+      );
+    }
+    if (nmlCentroids.length >= 2) {
+      const hasSouth = nmlCentroids.some((c) => c.y < board.height * 0.5);
+      const hasNorth = nmlCentroids.some((c) => c.y > board.height * 0.5);
+      if (!hasSouth || !hasNorth) {
+        failures.push(
+          `Standalone NML trenches failed North/South NML split (centroids=${JSON.stringify(nmlCentroids)}).`
+        );
+      }
+      for (let i = 0; i < nmlCentroids.length; i++) {
+        for (let j = i + 1; j < nmlCentroids.length; j++) {
+          const sep = distance2D(nmlCentroids[i], nmlCentroids[j]);
+          if (sep < 8.0 - 1e-2) {
+            failures.push(
+              `Standalone NML trenches clumped within ${sep.toFixed(2)}" (< 8.0").`
+            );
+          }
+        }
+      }
+    }
+  }
+
   if (archetype === "no_mans_land") {
     const reqRuins = expectedObjectives >= 5 ? 5 : 2;
     if (
@@ -1119,11 +1683,13 @@ export function auditBattlefieldGoldenRules(input: {
       failures.push(`No Man's Land quotas unmet: ${JSON.stringify(quotas)}`);
     }
   } else if (archetype === "decimated_ruins") {
+    const reqUrbanTrenchEquiv = board.width >= 44 ? 2 : 1;
     if (
       quotas.ruinedBuildingsCount < 6 ||
       quotas.bridgesCount < 2 ||
       quotas.difficultEquiv < 2 ||
-      quotas.linearCoverEquiv < 2
+      quotas.linearCoverEquiv < 2 ||
+      quotas.trenchesEquiv < reqUrbanTrenchEquiv
     ) {
       quotasMet = false;
       failures.push(`Decimated Ruins quotas unmet: ${JSON.stringify(quotas)}`);
@@ -1143,11 +1709,25 @@ export function auditBattlefieldGoldenRules(input: {
     const hasCrossNmlSap = sunkenTrenches.some((t) =>
       t.tags.includes("communication_sap")
     );
+    const distinctNmlBranches = new Set(
+      sunkenTrenches.flatMap((t) =>
+        t.tags.filter((tag) => tag.startsWith("nml_branch_"))
+      )
+    );
+    const hasSouthDzFrontline = sunkenTrenches.some(
+      (t) => polygonCentroid(t.points).y < dzDepth - 0.5
+    );
+    const hasNorthDzFrontline = sunkenTrenches.some(
+      (t) => polygonCentroid(t.points).y > board.height - dzDepth + 0.5
+    );
     if (
       quotas.trenchesEquiv < 4 ||
       minTx > 0.05 ||
       maxTx < board.width - 0.05 ||
       !hasCrossNmlSap ||
+      distinctNmlBranches.size < 2 ||
+      !hasSouthDzFrontline ||
+      !hasNorthDzFrontline ||
       quotas.dangerousEquiv < 2 ||
       quotas.difficultEquiv < 2 ||
       quotas.smokeEquiv < 2 ||

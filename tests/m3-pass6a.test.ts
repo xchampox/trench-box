@@ -55,7 +55,12 @@ import {
   CLAIM_NO_MANS_LAND_SCENARIO,
   computeArchetypeQuotaSummary,
   computeDashRollModifiers,
+  computeMaxUnbrokenStraightRunInches,
+  computeMinPolygonInteriorCornerDeg,
+  computePolygonMinOrientedWidth,
   createClaimNoMansLandScenario,
+  evaluateDirectionalTerrainAlignment,
+  evaluatePerDzStagingAndDeployability,
   executeDirectAttackAgainstFieldShrine,
   extractUnitCombatActions,
   findNonBridgeDistinctPieceOverlaps,
@@ -2425,6 +2430,13 @@ describe("Milestone 3 Pass 6A — Engine-Verified v1.1 Map Generator & Scenario 
             );
           }
         }
+        assert.equal(
+          piece.tags.includes("prefab_trench_revetment_block") ||
+            piece.tags.includes("prefab_emplacement_mortar_pit") ||
+            piece.tags.includes("prefab_trench_dugout_corridor"),
+          false,
+          `Legacy plain-brown rectangular dugout/revetment "${piece.label}" must be retired from random map pools`
+        );
       }
     }
 
@@ -3144,7 +3156,7 @@ describe("Milestone 3 Pass 6A — Engine-Verified v1.1 Map Generator & Scenario 
     assert.ok(cwQuotas.raisedGroundEquiv >= 1);
   });
 
-  it("11. Bridges & Mitered Trenches: enforces exterior blocker-clean inter-structure bridges (0 courtyard-void crossings), exact 0.00\" shared-vertex trench seams (0 overlaps + connected edge-to-edge frontline/sap network outside DZs), and 100% Golden Rules <=60ms avg / <=200ms max", () => {
+  it("11. Bridges & Mitered Trenches: enforces exterior blocker-clean inter-structure bridges (0 courtyard-void crossings), exact 0.00\" shared-vertex trench seams (0 overlaps + connected edge-to-edge forward-DZ frontline/NML sap network), and 100% Golden Rules <=60ms avg / <=200ms max", () => {
     const archetypes: BattlefieldArchetypeId[] = [
       "no_mans_land",
       "decimated_ruins",
@@ -3537,17 +3549,35 @@ describe("Milestone 3 Pass 6A — Engine-Verified v1.1 Map Generator & Scenario 
               );
               assert.equal(hasSWEdge && hasSEEdge && hasNWEdge && hasNEEdge, true, `${ctxLabel}: Frontlines must span x=0..${board.width} on both South & North halves`);
 
-              // Strictly outside both Deployment Zones
-              const trenchAndParapets = gen.terrain.filter(
-                (p) => p.tags.includes("trench") || p.tags.includes("trench_parapet")
+              // Frontline trenches sit cleanly inside forward Deployment Zone bands (v1.1 Rulebook pp. 19, 31-32),
+              // while keeping 0 dangerous terrain and 0 blocking buildings inside DZs
+              const southFrontBays = mainNet.filter(
+                (p) =>
+                  p.tags.includes("frontline_dz_trench") &&
+                  polygonCentroid(p.points).y < board.height * 0.5
               );
-              for (const tp of trenchAndParapets) {
-                for (const pt of tp.points) {
-                  assert.ok(
-                    pt.y >= dzDepth + 0.5 - 1e-3 && pt.y <= board.height - dzDepth - 0.5 + 1e-3,
-                    `${ctxLabel}: Trench/parapet "${tp.label}" encroached into DZ at y=${pt.y}`
-                  );
-                }
+              const northFrontBays = mainNet.filter(
+                (p) =>
+                  p.tags.includes("frontline_dz_trench") &&
+                  polygonCentroid(p.points).y > board.height * 0.5
+              );
+              assert.ok(
+                southFrontBays.length >= 4 && northFrontBays.length >= 4,
+                `${ctxLabel}: Expected forward-DZ frontline bays in both South and North DZs`
+              );
+              for (const sb of southFrontBays) {
+                const c = polygonCentroid(sb.points);
+                assert.ok(
+                  c.y > 1.5 && c.y < dzDepth,
+                  `${ctxLabel}: South frontline bay "${sb.label}" centroid y=${c.y} must sit inside South DZ (0..${dzDepth}")`
+                );
+              }
+              for (const nb of northFrontBays) {
+                const c = polygonCentroid(nb.points);
+                assert.ok(
+                  c.y > board.height - dzDepth && c.y < board.height - 1.5,
+                  `${ctxLabel}: North frontline bay "${nb.label}" centroid y=${c.y} must sit inside North DZ (${board.height - dzDepth}..${board.height}")`
+                );
               }
               frontlineNetworksVerified += 1;
             }
@@ -3565,5 +3595,638 @@ describe("Milestone 3 Pass 6A — Engine-Verified v1.1 Map Generator & Scenario 
     assert.ok(bridgesVerified >= 25);
     assert.ok(trenchNetworksVerified >= 45);
     assert.ok(frontlineNetworksVerified >= 15);
+  });
+
+  it("12. Polish Pass A: Asymmetric-First Balance, forward-DZ frontline trenches & anti-clumped N/S NML trenches, two-zone threat-facing yaw clamping, 36x36 breathability, >=1.8\" entrance hazard buffer, independent 12\" per-DZ staging, walkable plateau rear ramp, and >=75° anti-wedge ruins", () => {
+    // (A) Direct prefab movement check on `rocky_plateau`: walkable Open rear approach (-Y at rot=0) vs sheer +3.5" forward cliff (+Y at rot=0)
+    const plateauStore = new EngineStore(v1_0Ruleset);
+    plateauStore.spawnTerrainPrefab("rocky_plateau", {
+      center: { x: 18, y: 18 },
+      rotDeg: 0,
+    });
+    const plateauParts = plateauStore.getState().terrain;
+    const rearStepPart = plateauParts.find((p) =>
+      p.tags.includes("rear_approach")
+    );
+    const mainDeckPart = plateauParts.find(
+      (p) => p.floorZ >= 3.4 && !p.tags.includes("rear_approach")
+    );
+    assert.ok(
+      rearStepPart && mainDeckPart,
+      "rocky_plateau must include both a walkable rear_approach step and +3.5\" plateau deck"
+    );
+
+    const rearWalkUp = evaluateMovePath3D({
+      rawPoints: [
+        { x: 18, y: 14.0 },
+        { x: 18, y: 16.0 },
+        { x: 18, y: 18.2 },
+      ],
+      startZ: 0,
+      rot: 0,
+      base: { kind: "round", mm: 32 },
+      effHeight: 1.5,
+      maxMove: 8,
+      fly: false,
+      autoSnapZ: true,
+      clampToMove: false,
+      terrain: plateauParts,
+      movementRules: v1_0Ruleset.movement!,
+    });
+    assert.equal(rearWalkUp.landingZ, 3.5);
+    assert.equal(
+      rearWalkUp.climbEvents.length,
+      0,
+      "Walking up rocky_plateau from its friendly rear approach must trigger 0 Risky Sheer Climbs"
+    );
+    assert.ok(
+      rearWalkUp.openClimbEvents.length >= 1,
+      "Rear approach onto rocky_plateau should register open step climb events"
+    );
+
+    const frontSheerClimb = evaluateMovePath3D({
+      rawPoints: [
+        { x: 18, y: 22.8 },
+        { x: 18, y: 18.8 },
+      ],
+      startZ: 0,
+      rot: 180,
+      base: { kind: "round", mm: 32 },
+      effHeight: 1.5,
+      maxMove: 8,
+      fly: false,
+      autoSnapZ: true,
+      clampToMove: false,
+      terrain: plateauParts,
+      movementRules: v1_0Ruleset.movement!,
+    });
+    assert.equal(frontSheerClimb.landingZ, 3.5);
+    assert.equal(
+      frontSheerClimb.climbEvents.length,
+      1,
+      "Scaling rocky_plateau's forward threat-facing cliff must remain a sheer climb"
+    );
+
+    // (B) Full matrix sweep across 36x36 & 48x48, all 3 archetypes, and all 3 fairness modes (heavily stressing `asymmetric`!)
+    const archetypes: BattlefieldArchetypeId[] = [
+      "no_mans_land",
+      "decimated_ruins",
+      "trench_lines",
+    ];
+    const symmetries: MatchSymmetryMode[] = [
+      "asymmetric",
+      "quasi_symmetric",
+      "rotational_180",
+    ];
+
+    // 1 untimed warm-up call before timed sweep
+    generateVerifiedBattlefield({
+      board: { width: 36, height: 36 },
+      archetype: "no_mans_land",
+      symmetry: "asymmetric",
+      seed: 17,
+      ruleset: v1_0Ruleset,
+    });
+
+    let mapsSwept = 0;
+    let totalMs = 0;
+    let directionalCheckedTotal = 0;
+    let asymmetric48StagingChecked = 0;
+    let offAxisObjectivesCount = 0;
+
+    for (const boardDim of [36, 48] as const) {
+      const board = { width: boardDim, height: boardDim };
+      const dzDepth = (boardDim - 24) / 2;
+
+      for (const arch of archetypes) {
+        for (const sym of symmetries) {
+          // Stress `asymmetric` with 4 distinct seeds per (board, archetype), plus 2 seeds each for quasi_symmetric & rotational_180
+          const seeds =
+            sym === "asymmetric"
+              ? [107, 409, 823, 1301]
+              : [211, 907];
+
+          for (const seed of seeds) {
+            const gen = generateVerifiedBattlefield({
+              board,
+              archetype: arch,
+              symmetry: sym,
+              seed,
+              ruleset: v1_0Ruleset,
+            });
+            mapsSwept += 1;
+            totalMs += gen.audit.elapsedMs;
+            const ctxLabel = `${arch} ${boardDim}x${boardDim} ${sym} seed=${seed}`;
+
+            assert.equal(
+              gen.audit.passed,
+              true,
+              `${ctxLabel} failed Golden Rules: ${gen.audit.failures.join(" | ")}`
+            );
+            assert.ok(
+              gen.audit.elapsedMs <= 200,
+              `${ctxLabel} exceeded 200ms max budget (${gen.audit.elapsedMs}ms)`
+            );
+
+            // 1. Breathability smoke cap (<= 3 on 36x36, <= 5 on 48x48) & 0 retired plain-brown rectangular dugouts
+            const smokeCount = gen.terrain.filter((p) =>
+              p.tags.includes("smoke")
+            ).length;
+            if (boardDim === 36) {
+              assert.ok(
+                smokeCount <= 3,
+                `${ctxLabel}: Expected <=3 smoke clouds on 36x36, got ${smokeCount}`
+              );
+            } else {
+              assert.ok(
+                smokeCount <= 5,
+                `${ctxLabel}: Expected <=5 smoke clouds on 48x48, got ${smokeCount}`
+              );
+            }
+
+            for (const p of gen.terrain) {
+              assert.equal(
+                p.tags.includes("prefab_trench_revetment_block") ||
+                  p.tags.includes("prefab_emplacement_mortar_pit") ||
+                  p.tags.includes("prefab_trench_dugout_corridor"),
+                false,
+                `${ctxLabel}: Legacy plain-brown dugout/revetment "${p.label}" must not spawn`
+              );
+            }
+
+            // 2. >= 1.8" Objective ground entrance hazard buffer & 0 dangerous/blocking-buildings in DZs
+            const objGroundEntrances = gen.terrain.filter(
+              (p) =>
+                Boolean(p.objectiveId) &&
+                (p.partRole === "doorway" ||
+                  p.partRole === "breach" ||
+                  (p.partRole === "ladder" && p.floorZ <= 0.1))
+            );
+            assert.ok(
+              objGroundEntrances.length >= 5,
+              `${ctxLabel}: Expected >=5 Objective ground entrances`
+            );
+            for (const hz of gen.terrain.filter((p) =>
+              p.tags.includes("dangerous")
+            )) {
+              for (const pt of hz.points) {
+                assert.ok(
+                  pt.y >= dzDepth + 0.5 && pt.y <= boardDim - dzDepth - 0.5,
+                  `${ctxLabel}: Dangerous terrain "${hz.label}" inside DZ at y=${pt.y}`
+                );
+              }
+              for (const ent of objGroundEntrances) {
+                const gap = minPolygonGap(hz.points, ent.points);
+                assert.ok(
+                  gap >= 1.8 - 1e-2,
+                  `${ctxLabel}: Hazard "${hz.label}" within ${gap.toFixed(2)}" (<1.8") of Objective entrance "${ent.label}"`
+                );
+              }
+            }
+
+            // 3. Anti-Wedge Ruin Guard (>= 75° interior corners on all ruin floors/footprints, >= 2.4" footprint width)
+            for (const p of gen.terrain) {
+              const isRuinFloorOrFootprint =
+                (p.partRole === "footprint" || p.partRole === "floor") &&
+                !p.tags.includes("bridge") &&
+                !p.tags.includes("watercourse_crossing") &&
+                !p.tags.includes("ford") &&
+                !p.tags.includes("footbridge") &&
+                !p.tags.includes("raised_ground") &&
+                (p.presetId === "ruin" || Boolean(p.objectiveId));
+              if (!isRuinFloorOrFootprint) continue;
+
+              const minCorner = computeMinPolygonInteriorCornerDeg(p.points);
+              assert.ok(
+                minCorner >= 74.85,
+                `${ctxLabel}: Ruin "${p.label}" has acute wedge corner ${minCorner.toFixed(1)}° (<75°)`
+              );
+              if (p.partRole === "footprint") {
+                const minW = computePolygonMinOrientedWidth(p.points);
+                assert.ok(
+                  minW >= 2.38,
+                  `${ctxLabel}: Ruin footprint "${p.label}" width ${minW.toFixed(2)}" (<2.4")`
+                );
+              }
+            }
+
+            // Check off-axis Objective yaw (multi-wing kitbashed ruins with non-0°/90° edges)
+            for (const objId of ["obj_1", "obj_2", "obj_3", "obj_4", "obj_5"]) {
+              const fp = gen.terrain.find(
+                (p) => p.objectiveId === objId && p.partRole === "footprint"
+              );
+              assert.ok(fp, `${ctxLabel}: Missing footprint for ${objId}`);
+              const hasOffAxisEdge = fp.points.some((a, idx) => {
+                const b = fp.points[(idx + 1) % fp.points.length];
+                const ang = Math.abs(
+                  (Math.atan2(b.y - a.y, b.x - a.x) * 180) / Math.PI
+                );
+                const mod90 = ang % 90;
+                return mod90 >= 6 && mod90 <= 84;
+              });
+              if (hasOffAxisEdge) {
+                offAxisObjectivesCount += 1;
+              }
+            }
+
+            // 4. Two-Zone Threat-Facing Yaw Clamping on Directional Terrain & Trench Parapets
+            const dirReport = evaluateDirectionalTerrainAlignment(
+              gen.terrain,
+              board,
+              dzDepth
+            );
+            assert.ok(
+              dirReport.length >= 2,
+              `${ctxLabel}: Expected directional terrain pieces to evaluate`
+            );
+            for (const entry of dirReport) {
+              directionalCheckedTotal += 1;
+              const reqDot = entry.inCentralNml ? 0.55 : 0.82;
+              assert.equal(
+                entry.passed && entry.dot >= reqDot - 1e-3,
+                true,
+                `${ctxLabel}: Directional piece "${entry.label}" (${entry.prefabKind}) at (${entry.centroid.x.toFixed(1)}, ${entry.centroid.y.toFixed(1)}) failed threat-facing alignment: dot=${entry.dot.toFixed(3)} < ${reqDot}`
+              );
+            }
+
+            // 5. Independent 12" Per-DZ Staging on 48x48 (>= 2 staging pieces in BOTH North & South DZs, >= 75% deployable)
+            if (boardDim === 48) {
+              const dzStaging = evaluatePerDzStagingAndDeployability(
+                gen.terrain,
+                board,
+                dzDepth
+              );
+              assert.ok(
+                dzStaging.southStagingCount >= 2 &&
+                  dzStaging.northStagingCount >= 2,
+                `${ctxLabel}: Expected >=2 non-hazardous staging pieces in BOTH South (${dzStaging.southStagingCount}) & North (${dzStaging.northStagingCount}) 12" DZs`
+              );
+              assert.ok(
+                dzStaging.southDeployableRatio >= 0.75 &&
+                  dzStaging.northDeployableRatio >= 0.75,
+                `${ctxLabel}: Expected >=75% deployable area in 12" DZs (South=${(dzStaging.southDeployableRatio * 100).toFixed(1)}%, North=${(dzStaging.northDeployableRatio * 100).toFixed(1)}%)`
+              );
+              if (sym === "asymmetric") {
+                asymmetric48StagingChecked += 1;
+              }
+            }
+
+            // 6. Archetype Trench Structure & Anti-Clumping Verification
+            if (arch === "trench_lines") {
+              const mainTrenches = gen.terrain.filter(
+                (p) =>
+                  p.tags.includes("trench") &&
+                  p.tags.includes("trench_net_1")
+              );
+              const southDzFront = mainTrenches.filter(
+                (p) =>
+                  p.tags.includes("frontline_dz_trench") &&
+                  polygonCentroid(p.points).y < boardDim * 0.5
+              );
+              const northDzFront = mainTrenches.filter(
+                (p) =>
+                  p.tags.includes("frontline_dz_trench") &&
+                  polygonCentroid(p.points).y > boardDim * 0.5
+              );
+              const avgSouthY =
+                southDzFront.reduce(
+                  (acc, p) => acc + polygonCentroid(p.points).y,
+                  0
+                ) / southDzFront.length;
+              const avgNorthY =
+                northDzFront.reduce(
+                  (acc, p) => acc + polygonCentroid(p.points).y,
+                  0
+                ) / northDzFront.length;
+
+              if (boardDim === 48) {
+                // 12" DZs: spine centered ~2.0"-4.8" inside DZ front line (y ~ 7.2"-10.0")
+                assert.ok(
+                  avgSouthY >= dzDepth - 4.8 && avgSouthY <= dzDepth - 1.8,
+                  `${ctxLabel}: South 12" DZ frontline avgY=${avgSouthY.toFixed(2)}" outside forward band`
+                );
+                assert.ok(
+                  avgNorthY >= boardDim - dzDepth + 1.8 &&
+                    avgNorthY <= boardDim - dzDepth + 4.8,
+                  `${ctxLabel}: North 12" DZ frontline avgY=${avgNorthY.toFixed(2)}" outside forward band`
+                );
+              } else {
+                // 6" DZs: spine centered ~1.6"-3.3" inside DZ front line (y ~ 2.7"-4.4")
+                assert.ok(
+                  avgSouthY >= dzDepth - 3.3 && avgSouthY <= dzDepth - 1.5,
+                  `${ctxLabel}: South 6" DZ frontline avgY=${avgSouthY.toFixed(2)}" outside forward band`
+                );
+                assert.ok(
+                  avgNorthY >= boardDim - dzDepth + 1.5 &&
+                    avgNorthY <= boardDim - dzDepth + 3.3,
+                  `${ctxLabel}: North 6" DZ frontline avgY=${avgNorthY.toFixed(2)}" outside forward band`
+                );
+              }
+
+              // Channel width >= 2.5" on frontline bays (firebays >= 3.0") & max straight sightline <= 14"
+              for (const bay of [...southDzFront, ...northDzFront]) {
+                const w = computePolygonMinOrientedWidth(bay.points);
+                if (bay.tags.includes("firebay_hub")) {
+                  assert.ok(
+                    w >= 2.95,
+                    `${ctxLabel}: Firebay "${bay.label}" width ${w.toFixed(2)}" (<3.0")`
+                  );
+                } else {
+                  assert.ok(
+                    w >= 2.48,
+                    `${ctxLabel}: Frontline bay "${bay.label}" width ${w.toFixed(2)}" (<2.5")`
+                  );
+                }
+              }
+
+              // Extract ordered spine midpoints along South & North frontlines to verify <= 14" max unbroken straight sightline
+              for (const sideFront of [southDzFront, northDzFront]) {
+                const baysOnly = sideFront
+                  .filter((p) => !p.tags.includes("firebay_hub"))
+                  .sort(
+                    (a, b) =>
+                      polygonCentroid(a.points).x - polygonCentroid(b.points).x
+                  );
+                const approxCenters = baysOnly.map((p) =>
+                  polygonCentroid(p.points)
+                );
+                const maxStraight =
+                  computeMaxUnbrokenStraightRunInches(approxCenters);
+                assert.ok(
+                  maxStraight <= 14.0,
+                  `${ctxLabel}: Frontline unbroken straight run ${maxStraight.toFixed(2)}" exceeded 14.0"`
+                );
+              }
+
+              const nmlBranchTags = new Set(
+                mainTrenches.flatMap((p) =>
+                  p.tags.filter((t) => t.startsWith("nml_branch_"))
+                )
+              );
+              assert.ok(
+                nmlBranchTags.size >= 2,
+                `${ctxLabel}: Expected >=2 NML communication/spur branches on trench_lines, got ${nmlBranchTags.size}`
+              );
+              const crossSapBranchTags = new Set(
+                mainTrenches
+                  .filter((p) => p.tags.includes("communication_sap"))
+                  .flatMap((p) =>
+                    p.tags.filter((t) => t.startsWith("nml_branch_"))
+                  )
+              );
+              const spurBranchTags = new Set(
+                mainTrenches
+                  .filter((p) => p.tags.includes("midfield_spur"))
+                  .flatMap((p) =>
+                    p.tags.filter((t) => t.startsWith("nml_branch_"))
+                  )
+              );
+              if (boardDim === 48) {
+                assert.ok(
+                  crossSapBranchTags.size >= 2,
+                  `${ctxLabel}: Expected >=2 cross-NML communication saps on 48x48 trench_lines, got ${crossSapBranchTags.size}`
+                );
+              } else {
+                assert.ok(
+                  crossSapBranchTags.size >= 1,
+                  `${ctxLabel}: Expected >=1 cross-NML communication sap on 36x36 trench_lines, got ${crossSapBranchTags.size}`
+                );
+                if (sym !== "rotational_180") {
+                  assert.equal(
+                    crossSapBranchTags.size,
+                    1,
+                    `${ctxLabel}: Expected 1 cross-NML communication sap on 36x36 ${sym} trench_lines`
+                  );
+                  assert.ok(
+                    spurBranchTags.size >= 1,
+                    `${ctxLabel}: Expected >=1 midfield lateral/spur NML branch on 36x36 ${sym} trench_lines`
+                  );
+                }
+                // Verify mandatory >=3.8" horizontal dogleg & that no vertical X=const ray stays inside any 36x36 cross-NML sap across NML
+                for (const sapTag of crossSapBranchTags) {
+                  const sapBays = mainTrenches.filter((p) =>
+                    p.tags.includes(sapTag)
+                  );
+                  const allXs = sapBays.flatMap((b) => b.points.map((pt) => pt.x));
+                  const minPolyX = Math.min(...allXs);
+                  const maxPolyX = Math.max(...allXs);
+                  // Total outer X envelope minus ~2.6" channel width equals centerline |Δx| (>= 3.8" -> outer span >= 6.3")
+                  assert.ok(
+                    maxPolyX - minPolyX >= 6.2,
+                    `${ctxLabel}: 36x36 sap ${sapTag} expected |Δx| >= 3.8" horizontal dogleg, outer X span was ${(maxPolyX - minPolyX).toFixed(2)}"`
+                  );
+                  const nmlYs = [7.5, 10.5, 13.5, 16.5, 18.0, 19.5, 22.5, 25.5, 28.5];
+                  for (let x = Math.ceil(minPolyX * 2) * 0.5; x <= maxPolyX; x += 0.5) {
+                    const staysInsideAllNml = nmlYs.every((y) =>
+                      sapBays.some((b) => pointInPolygon({ x, y }, b.points))
+                    );
+                    assert.equal(
+                      staysInsideAllNml,
+                      false,
+                      `${ctxLabel}: Vertical ray x=${x} stayed inside 36x36 sap ${sapTag} across all of NML`
+                    );
+                  }
+                }
+              }
+            } else {
+              // `no_mans_land` & `decimated_ruins`: standalone NML duckboard trenches split across North & South NML with >= 8" separation
+              const trenchNets = new Map<string, TerrainPiece[]>();
+              for (const p of gen.terrain) {
+                if (!p.tags.includes("trench")) continue;
+                const net =
+                  p.tags.find((t) => t.startsWith("trench_net_")) ?? p.id;
+                const list = trenchNets.get(net) ?? [];
+                list.push(p);
+                trenchNets.set(net, list);
+              }
+              const minExpected =
+                arch === "no_mans_land"
+                  ? boardDim === 48
+                    ? 3
+                    : 2
+                  : boardDim === 48
+                  ? 2
+                  : 1;
+              const maxExpected =
+                arch === "no_mans_land"
+                  ? boardDim === 48
+                    ? 4
+                    : 3
+                  : boardDim === 48
+                  ? 3
+                  : 2;
+              assert.ok(
+                trenchNets.size >= minExpected &&
+                  trenchNets.size <= maxExpected,
+                `${ctxLabel}: Expected ${minExpected}-${maxExpected} standalone NML trenches, got ${trenchNets.size}`
+              );
+              for (const [netId, parts] of trenchNets.entries()) {
+                assert.ok(
+                  parts.length >= 3,
+                  `${ctxLabel}: Standalone NML trench ${netId} must be multi-segment (>=3 segments), got ${parts.length}`
+                );
+              }
+              const centroids = [...trenchNets.values()].map((pts) =>
+                computeTerrainPiecesCentroid(pts)
+              );
+              if (centroids.length >= 2) {
+                assert.equal(
+                  centroids.some((c) => c.y < boardDim * 0.5) &&
+                    centroids.some((c) => c.y > boardDim * 0.5),
+                  true,
+                  `${ctxLabel}: Standalone NML trenches must split across both South NML and North NML (${JSON.stringify(centroids)})`
+                );
+                for (let i = 0; i < centroids.length; i++) {
+                  for (let j = i + 1; j < centroids.length; j++) {
+                    const sep = distance2D(centroids[i], centroids[j]);
+                    assert.ok(
+                      sep >= 8.0 - 1e-2,
+                      `${ctxLabel}: Standalone NML trenches clumped at ${sep.toFixed(2)}" (<8.0")`
+                    );
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // (C) Auto-Deploy Non-Rim-Straddling Verification on `trench_lines` (36x36 & 48x48, including 60mm bases!)
+    const southRosterPreset = instantiateStarterWarbandPreset(
+      v1_0Ruleset,
+      STARTER_WARBAND_PRESETS_V1_1[0].id,
+      "south"
+    );
+    const northRosterPreset = instantiateStarterWarbandPreset(
+      v1_0Ruleset,
+      STARTER_WARBAND_PRESETS_V1_1[2].id,
+      "north"
+    );
+    for (const boardDim of [36, 48] as const) {
+      for (const sym of ["asymmetric", "rotational_180"] as const) {
+        const deployStore = new EngineStore(v1_0Ruleset);
+        deployStore.applyMatchStateMutation((draft) => {
+          const gen = generateVerifiedBattlefield({
+            board: { width: boardDim, height: boardDim },
+            archetype: "trench_lines",
+            symmetry: sym,
+            seed: 509,
+            ruleset: v1_0Ruleset,
+          });
+          initializeScenarioMatch(
+            draft,
+            v1_0Ruleset,
+            CLAIM_NO_MANS_LAND_SCENARIO,
+            {
+              board: { width: boardDim, height: boardDim },
+              matchConfig: {
+                scenarioId: CLAIM_NO_MANS_LAND_SCENARIO.id,
+                scenarioName: CLAIM_NO_MANS_LAND_SCENARIO.name,
+                archetype: "trench_lines",
+                symmetry: sym,
+                seed: 509,
+              },
+              terrain: gen.terrain,
+              deploymentZones: gen.deploymentZones,
+              scenarioMarkers: gen.scenarioMarkers,
+              southRoster: {
+                name: southRosterPreset.name,
+                faction: southRosterPreset.faction,
+                profiles: southRosterPreset.profiles,
+              },
+              northRoster: {
+                name: northRosterPreset.name,
+                faction: northRosterPreset.faction,
+                profiles: northRosterPreset.profiles,
+              },
+              startInTerrainReview: false,
+            }
+          );
+          draft.scenarioState!.phase = "deployment_rolloff";
+          draft.scenarioState!.dzRollOff = {
+            southRoll: 6,
+            northRoll: 1,
+            chooserSide: "south",
+            reason: "rolloff",
+            decided: false,
+            swappedSides: false,
+          };
+          resolveDzChoiceAndStartDeployment(
+            draft,
+            v1_0Ruleset,
+            CLAIM_NO_MANS_LAND_SCENARIO,
+            { swapSides: false }
+          );
+          autoDeployRemainingUnits(
+            draft,
+            v1_0Ruleset,
+            CLAIM_NO_MANS_LAND_SCENARIO
+          );
+        });
+
+        const st = deployStore.getState();
+        const trenches = st.terrain.filter((p) => p.tags.includes("trench"));
+        const allProfiles = [
+          ...st.rosters.south.profiles,
+          ...st.rosters.north.profiles,
+        ];
+        assert.equal(
+          Object.keys(st.units).length,
+          allProfiles.length,
+          `All starter units must auto-deploy cleanly on trench_lines ${boardDim}x${boardDim} ${sym}`
+        );
+        for (const prof of allProfiles) {
+          const us = st.units[prof.id];
+          assert.ok(us, `Missing deployed state for ${prof.id}`);
+          if (Math.abs(us.z) < 0.1) {
+            // Standing on z=0 ground: base must NOT straddle/overlap into the sunken -2.0" trench floor
+            const overlapsSunkenChannel = trenches.some((tp) =>
+              areBaseAndPolygonOverlapping2D(
+                { center: { x: us.x, y: us.y }, rot: us.rot, base: prof.base },
+                tp.points
+              )
+            );
+            assert.equal(
+              overlapsSunkenChannel,
+              false,
+              `Ground unit ${prof.code} (z=0) at (${us.x}, ${us.y}) straddled trench bank rim on ${boardDim}x${boardDim} ${sym}`
+            );
+          } else {
+            // Deployed inside sunken z=-2.0" trench: must sit wholly (>= 90%) supported inside unified trench floor
+            assert.ok(Math.abs(us.z + 2.0) < 0.1);
+            const unifiedTrenches = trenches.map((tp) => ({
+              ...tp,
+              compoundId: "trench_net_union",
+            }));
+            const whollyInTrench = isBaseOnOrInUnifiedTerrain(
+              { center: { x: us.x, y: us.y }, rot: us.rot, base: prof.base },
+              -2.0,
+              "trench_net_union",
+              unifiedTrenches,
+              0.92
+            );
+            assert.equal(
+              whollyInTrench,
+              true,
+              `Trench-deployed unit ${prof.code} (z=-2) at (${us.x}, ${us.y}) straddled trench rim on ${boardDim}x${boardDim} ${sym}`
+            );
+          }
+        }
+      }
+    }
+
+    const avgMs = totalMs / Math.max(1, mapsSwept);
+    assert.ok(
+      avgMs <= 60,
+      `Expected <=60ms sweep average across ${mapsSwept} maps in Test 12, got ${avgMs.toFixed(2)}ms`
+    );
+    assert.ok(mapsSwept >= 48);
+    assert.ok(directionalCheckedTotal >= 150);
+    assert.equal(asymmetric48StagingChecked, 12);
+    assert.ok(
+      offAxisObjectivesCount >= Math.floor(mapsSwept * 5 * 0.75),
+      `Expected >=75% of Objectives across matrix to have off-axis rotated footprints, got ${offAxisObjectivesCount}/${mapsSwept * 5}`
+    );
   });
 });

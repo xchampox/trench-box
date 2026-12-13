@@ -24,8 +24,10 @@ import {
   buildEnvelopeForGroup,
   buildOrientedQuad,
   buildPrefabPieces,
+  clampDirectionalPrefabWorldYaw,
   computePointsBBox,
   findPrefabDef,
+  isDirectionalPrefabId,
   isPolygonGapBelow,
   isPolygonWhollyInsidePolygon,
   isSimpleNonSelfIntersectingPolygon,
@@ -708,7 +710,7 @@ export function snapBridgesBetweenElevatedStructures(
   const diverseCandidates: BridgeCandidate[] = [];
   for (const c of candidates) {
     const used = perPairCounts.get(c.pairKey) ?? 0;
-    if (used >= 4) continue;
+    if (used >= 8) continue;
     perPairCounts.set(c.pairKey, used + 1);
     diverseCandidates.push(c);
   }
@@ -728,7 +730,7 @@ export function snapBridgesBetweenElevatedStructures(
     if (addedCount >= maxBridgesToAdd) break;
     let evalTries = 0;
     for (const cand of diverseCandidates) {
-      if (addedCount >= maxBridgesToAdd || evalTries >= 48) break;
+      if (addedCount >= maxBridgesToAdd || evalTries >= 72) break;
       if (enforceDistinctStructurePairs && linkedPairs.has(cand.pairKey)) {
         continue;
       }
@@ -932,11 +934,18 @@ export function placeBridgePartnerUrbanStructure(
   const halfFilter = (s: ElevatedRimSample): boolean =>
     symmetry === "rotational_180" ? s.pt.y <= board.height * 0.5 + 5.8 : true;
 
-  // Prefer open rim samples whose outward normal projects into open street space (not back into an envelope)
+  // Prefer open rim samples whose outward normal projects into open NML street space (never into DZs or back into an envelope)
+  const minNmlProbeY = Math.max(3.0, dzDepth + 1.9);
+  const maxNmlProbeY = Math.min(board.height - 3.0, board.height - dzDepth - 1.9);
   const isOutwardRimClear = (s: ElevatedRimSample): boolean => {
     const px = s.pt.x + s.outNormal.x * 2.3;
     const py = s.pt.y + s.outNormal.y * 2.3;
-    if (px < 3.2 || px > board.width - 3.2 || py < 3.0 || py > board.height - 3.0) {
+    if (
+      px < 3.2 ||
+      px > board.width - 3.2 ||
+      py < minNmlProbeY ||
+      py > maxNmlProbeY
+    ) {
       return false;
     }
     for (const env of ctx.envelopes) {
@@ -983,17 +992,28 @@ export function placeBridgePartnerUrbanStructure(
 
   // Prioritize compact elevated structures with wide wall-free +3.0" balcony/catwalk edges!
   // Exclude `bunker_armoured` from bridge-partner priority because its 2.95" perimeter walls ring its roof rim.
-  const openRimPriorityOrder = [
-    "ruin_boiler_corridor",
-    "ruin_corner_storefront",
-    "ruin_flatiron_wedge",
-    "ruin_shattered_bastion",
-    "earthwork_artillery_berm",
-    "trench_revetment_block",
-    "rocky_plateau",
-    "ruin_sniper_tower",
-    "ruin_l_corner",
-  ];
+  const openRimPriorityOrder =
+    board.width < 44
+      ? [
+          "ruin_sniper_tower",
+          "ruin_l_corner",
+          "ruin_boiler_corridor",
+          "ruin_corner_storefront",
+          "ruin_shattered_bastion",
+          "ruin_flatiron_wedge",
+          "earthwork_artillery_berm",
+          "rocky_plateau",
+        ]
+      : [
+          "ruin_boiler_corridor",
+          "ruin_corner_storefront",
+          "ruin_flatiron_wedge",
+          "ruin_shattered_bastion",
+          "earthwork_artillery_berm",
+          "rocky_plateau",
+          "ruin_sniper_tower",
+          "ruin_l_corner",
+        ];
   const poolSet = new Set(prefabPool);
   const topCompact = openRimPriorityOrder.filter((id) => poolSet.has(id));
   const restPool = prefabPool.filter(
@@ -1017,7 +1037,11 @@ export function placeBridgePartnerUrbanStructure(
     )
     .map((piece) => ({ piece, bb: computePointsBBox(piece.points) }));
 
-  // Verifies that `candPieces` actually yields >= 1 collision-clean exterior elevated bridge to an existing distinct structure!
+  const existingBridgeMidpoints = ctx.terrain
+    .filter((p) => p.tags.includes("bridge") && p.partRole === "floor")
+    .map((p) => polygonCentroid(p.points));
+
+  // Verifies that `candPieces` actually yields >= 1 collision-clean exterior elevated bridge to an existing distinct structure (>=2.8" clear of existing bridge midpoints)!
   const canSnapCleanBridgeToExisting = (
     candPieces: readonly TerrainPiece[]
   ): boolean => {
@@ -1041,6 +1065,15 @@ export function placeBridgePartnerUrbanStructure(
       for (const er of allRimSamples) {
         if (er.structureKey === nr.structureKey) continue;
         if (Math.abs(er.floorZ - nr.floorZ) > 0.65) continue;
+        const newMid = {
+          x: (er.pt.x + nr.pt.x) * 0.5,
+          y: (er.pt.y + nr.pt.y) * 0.5,
+        };
+        if (
+          existingBridgeMidpoints.some((bm) => distance2D(bm, newMid) < 2.82)
+        ) {
+          continue;
+        }
         const dx = nr.pt.x - er.pt.x;
         const dy = nr.pt.y - er.pt.y;
         if (Math.abs(dx) > 7.5 || Math.abs(dy) > 7.5) continue;
@@ -1109,6 +1142,12 @@ export function placeBridgePartnerUrbanStructure(
     const isCompound = damagedDef.isCompound || damagedDef.parts.length > 1;
     const compoundId = isCompound ? `cmp_gen_${instanceIdx}` : undefined;
     const baseName = `${damagedDef.shortLabel} ${instanceIdx}`;
+    const effRot = clampDirectionalPrefabWorldYaw(
+      damagedDef.id,
+      center,
+      rotDeg,
+      board
+    );
     return damagedDef.parts.map((part, pIdx) => ({
       id: `ter_gen_${instanceIdx}_${pIdx + 1}`,
       label: isCompound ? `${baseName} • ${part.label}` : baseName,
@@ -1118,10 +1157,14 @@ export function placeBridgePartnerUrbanStructure(
       ...(part.undersideZ !== undefined
         ? { undersideZ: roundCoord(part.undersideZ) }
         : {}),
-      tags: [...part.tags],
+      tags: [
+        ...part.tags,
+        `prefab_${damagedDef.id}`,
+        ...(isDirectionalPrefabId(damagedDef.id) ? ["directional_terrain"] : []),
+      ],
       locked: false,
       points: part.localPoints.map((lp) => {
-        const wp = localToWorld(lp, center, rotDeg);
+        const wp = localToWorld(lp, center, effRot);
         return { x: roundCoord(wp.x), y: roundCoord(wp.y) };
       }),
       ...(compoundId ? { compoundId, compoundLabel: baseName } : {}),
@@ -1130,7 +1173,7 @@ export function placeBridgePartnerUrbanStructure(
   };
 
   const buildingOpts = {
-    buildingBufferInches: board.width < 44 ? 1.55 : 2.15,
+    buildingBufferInches: board.width < 44 ? 0.92 : 2.15,
     allowTightBuildingSatellite: true,
   };
   const breachesClearForCand = (pieces: readonly TerrainPiece[]): boolean => {
@@ -1281,23 +1324,32 @@ export function placeBridgePartnerUrbanStructure(
 
   const isFastBBoxCandidatePlausible = (
     center: Point2D,
-    lbb: BBox2D
+    lbb: BBox2D,
+    isRuinBuilding = true
   ): boolean => {
     const minX = center.x + lbb.minX;
     const maxX = center.x + lbb.maxX;
     const minY = center.y + lbb.minY;
     const maxY = center.y + lbb.maxY;
+    const minAllowedY = isRuinBuilding ? Math.max(1.55, dzDepth + 0.38) : 1.55;
+    const maxAllowedY = isRuinBuilding
+      ? Math.min(board.height - 1.55, board.height - dzDepth - 0.38)
+      : board.height - 1.55;
     if (
       minX < 1.55 ||
       maxX > board.width - 1.55 ||
-      minY < 1.55 ||
-      maxY > board.height - 1.55
+      minY < minAllowedY ||
+      maxY > maxAllowedY
     ) {
       return false;
     }
     const candBB: BBox2D = { minX, minY, maxX, maxY };
     for (const ex of ctx.envelopes) {
-      const minPad = ex.isBuildingOrObjective ? 1.15 : 0.08;
+      const minPad = ex.isBuildingOrObjective
+        ? board.width < 44
+          ? 0.85
+          : 1.15
+        : 0.08;
       if (bboxesOverlap(candBB, ex.bbox, -0.2)) return false;
       if (ex.isBuildingOrObjective && bboxGap(candBB, ex.bbox) < minPad) {
         return false;
@@ -1306,10 +1358,10 @@ export function placeBridgePartnerUrbanStructure(
     return true;
   };
 
-  const gapTries = [2.9, 4.2, 5.5];
-  const latShifts = [0, -2.15, 2.15];
+  const gapTries = board.width < 44 ? [2.15, 2.85, 3.95] : [2.9, 4.2, 5.5];
+  const latShifts = [0, -2.05, 2.05];
 
-  for (const sample of rimSamples.slice(0, 6)) {
+  for (const sample of rimSamples.slice(0, 8)) {
     const targetWorldAngle =
       (Math.atan2(-sample.outNormal.x, -sample.outNormal.y) * 180) / Math.PI;
     const snapOrtho = Math.round(targetWorldAngle / 90) * 90;
@@ -1369,7 +1421,15 @@ export function placeBridgePartnerUrbanStructure(
             ) {
               continue;
             }
-            if (!isFastBBoxCandidatePlausible(center, lbb)) continue;
+            if (
+              !isFastBBoxCandidatePlausible(
+                center,
+                lbb,
+                damagedDef.category === "ruined_buildings"
+              )
+            ) {
+              continue;
+            }
             const savedSeq = ctx.seq;
             const southPieces = instantiateDamagedAt(damagedDef, center, rotDeg);
             if (
@@ -1421,7 +1481,15 @@ export function placeBridgePartnerUrbanStructure(
   for (const pt of pocketPts.slice(0, 5)) {
     for (const { damagedDef, rots } of preRotatedLBB) {
       for (const { rotDeg, lbb } of rots) {
-        if (!isFastBBoxCandidatePlausible(pt, lbb)) continue;
+        if (
+          !isFastBBoxCandidatePlausible(
+            pt,
+            lbb,
+            damagedDef.category === "ruined_buildings"
+          )
+        ) {
+          continue;
+        }
         const savedSeq = ctx.seq;
         const southPieces = instantiateDamagedAt(damagedDef, pt, rotDeg);
         if (tryCommitPlacement(damagedDef, southPieces, pt, rotDeg, savedSeq)) {
@@ -1469,10 +1537,10 @@ function buildHilltopChildLocalPoints(kind: HilltopChildKind): {
     return {
       localPoints: [
         { x: -0.9, y: -0.8 },
-        { x: 0.9, y: -0.8 },
-        { x: 0.9, y: -0.2 },
-        { x: -0.3, y: -0.2 },
-        { x: -0.3, y: 0.8 },
+        { x: -0.3, y: -0.8 },
+        { x: -0.3, y: 0.2 },
+        { x: 0.9, y: 0.2 },
+        { x: 0.9, y: 0.8 },
         { x: -0.9, y: 0.8 },
       ],
       relFloorZ: 1.5,
@@ -1544,15 +1612,26 @@ export function populateStackedHilltopFeatures(
         p.tags.includes("ladder") ||
         p.tags.includes("ramp") ||
         p.tags.includes("slope") ||
+        p.tags.includes("rear_approach") ||
         p.tags.includes("bridge")
     )
     .map((piece) => ({ piece, bb: computePointsBBox(piece.points) }));
+
+  const existingHilltopCentroids = ctx.terrain
+    .filter((p) => p.tags.includes("hilltop_child"))
+    .map((p) => polygonCentroid(p.points));
 
   const processedIds = new Set<string>();
   let totalChildrenPlaced = 0;
 
   for (const plateau of plateaus) {
     if (processedIds.has(plateau.id)) continue;
+    if (
+      existingHilltopCentroids.some((hc) => pointInPolygon(hc, plateau.points))
+    ) {
+      processedIds.add(plateau.id);
+      continue;
+    }
 
     // In rotational_180, pair South plateau with its exact 180°-mirrored North twin
     let mirrorTwin: TerrainPiece | undefined;
@@ -1620,7 +1699,12 @@ export function populateStackedHilltopFeatures(
           x: roundCoord(pCenter.x + off.x),
           y: roundCoord(pCenter.y + off.y),
         };
-        for (const rotDeg of rotTriesForHilltop(rotChoices, pCenter, board)) {
+        for (const rotDeg of rotTriesForHilltop(
+          kind,
+          rotChoices,
+          worldCenter,
+          board
+        )) {
           const worldPts = spec.localPoints.map((lp) => {
             const wp = localToWorld(lp, worldCenter, rotDeg);
             return { x: roundCoord(wp.x), y: roundCoord(wp.y) };
@@ -1729,13 +1813,26 @@ export function populateStackedHilltopFeatures(
 }
 
 function rotTriesForHilltop(
+  kind: HilltopChildKind,
   rotChoices: readonly number[],
-  pCenter: Point2D,
+  worldCenter: Point2D,
   board: BoardConfig
 ): number[] {
-  // Face linear parapet toward board center first for natural hilltop firing positions
-  const faceNorth = pCenter.y < board.height * 0.5 ? 0 : 180;
-  return [faceNorth, ...rotChoices.filter((r) => r !== faceNorth)];
+  if (kind === "shrine_landmark") {
+    const faceNorth = worldCenter.y < board.height * 0.5 ? 0 : 180;
+    return [faceNorth, ...rotChoices.filter((r) => r !== faceNorth)];
+  }
+  const refPrefab =
+    kind === "parapet" ? "sandbag_barricade" : "cover_supply_strongpoint";
+  const clampedSet: number[] = [];
+  const baseFace = worldCenter.y <= board.height * 0.5 ? 0 : 180;
+  for (const raw of [baseFace, ...rotChoices]) {
+    const c = clampDirectionalPrefabWorldYaw(refPrefab, worldCenter, raw, board);
+    if (!clampedSet.some((prev) => Math.abs(prev - c) < 4)) {
+      clampedSet.push(c);
+    }
+  }
+  return clampedSet;
 }
 
 /* ============================================================================
@@ -2017,8 +2114,23 @@ export function tryBuildMeanderingWatercourse(
         }
       }
     }
-    // Check against existing Objective envelopes
+    // Check against existing Objective envelopes (including >= 1.85" Objective ground entrance buffer for dangerous Poisoned Rivers!)
     for (const ex of ctx.envelopes) {
+      if (isPoisonedRiver && ex.objectiveGroundEntranceIndices.length > 0) {
+        for (const eIdx of ex.objectiveGroundEntranceIndices) {
+          const entPart = ex.parts[eIdx];
+          const entBB = ex.partBBoxes[eIdx];
+          for (let i = 0; i < flat.length; i++) {
+            const p = flat[i];
+            if (!p.tags.includes("dangerous")) continue;
+            const bb = flatBBoxes[i];
+            if (!bboxesOverlap(bb, entBB, 1.9)) continue;
+            if (isPolygonGapBelow(p.points, entPart.points, 1.85, bb, entBB)) {
+              return false;
+            }
+          }
+        }
+      }
       for (let i = 0; i < flat.length; i++) {
         const p = flat[i];
         const bb = flatBBoxes[i];
@@ -2692,15 +2804,23 @@ export function placeTacticalSatelliteClusters(
         candCenter.y >
           (symmetry === "asymmetric"
             ? board.height - 2.4
-            : board.height * 0.5 - 0.5)
+            : board.height * 0.5 - 1.05) ||
+        (isDirectionalPrefabId(prefabId) &&
+          Math.abs(candCenter.y - board.height * 0.5) < 1.0)
       ) {
         continue;
       }
 
+      const southRot = clampDirectionalPrefabWorldYaw(
+        prefabId,
+        candCenter,
+        rotDeg,
+        board
+      );
       const savedSeq = ctx.seq;
       const southPieces = buildPrefabPieces(ctx, prefabId, {
         center: candCenter,
-        rotDeg,
+        rotDeg: southRot,
         extraTags: ["tactical_satellite"],
         rng,
       });
@@ -2774,12 +2894,19 @@ export function placeTacticalSatelliteClusters(
       if (symmetry === "rotational_180") {
         northPieces = mirror180Pieces(ctx, southPieces, board, "B");
       } else {
+        const northCenter = {
+          x: roundCoord(board.width - candCenter.x),
+          y: roundCoord(board.height - candCenter.y),
+        };
+        const northRot = clampDirectionalPrefabWorldYaw(
+          northPrefabId,
+          northCenter,
+          normalizeDegrees(southRot + 180),
+          board
+        );
         northPieces = buildPrefabPieces(ctx, northPrefabId, {
-          center: {
-            x: roundCoord(board.width - candCenter.x),
-            y: roundCoord(board.height - candCenter.y),
-          },
-          rotDeg: normalizeDegrees(rotDeg + 180),
+          center: northCenter,
+          rotDeg: northRot,
           extraTags: ["tactical_satellite"],
           rng,
         });
@@ -2875,16 +3002,24 @@ export function placeInfantrySqueezeShortcuts(
         candCenter.y >
           (symmetry === "asymmetric"
             ? board.height - 3.0
-            : board.height * 0.5 - 0.8)
+            : board.height * 0.5 - 1.05) ||
+        (isDirectionalPrefabId(pid) &&
+          Math.abs(candCenter.y - board.height * 0.5) < 1.0)
       ) {
         continue;
       }
 
-      for (const rotDeg of rotChoices) {
+      for (const rawRotDeg of rotChoices) {
+        const southRot = clampDirectionalPrefabWorldYaw(
+          pid,
+          candCenter,
+          rawRotDeg,
+          board
+        );
         const savedSeq = ctx.seq;
         const southPieces = buildPrefabPieces(ctx, pid, {
           center: candCenter,
-          rotDeg,
+          rotDeg: southRot,
           extraTags: ["infantry_squeeze_pillar", "tactical_satellite"],
           rng,
         });
@@ -2959,15 +3094,21 @@ export function placeInfantrySqueezeShortcuts(
           break;
         }
 
+        const northCenter = {
+          x: roundCoord(board.width - candCenter.x),
+          y: roundCoord(board.height - candCenter.y),
+        };
         const northPieces =
           symmetry === "rotational_180"
             ? mirror180Pieces(ctx, southPieces, board, "B")
             : buildPrefabPieces(ctx, pid, {
-                center: {
-                  x: roundCoord(board.width - candCenter.x),
-                  y: roundCoord(board.height - candCenter.y),
-                },
-                rotDeg: normalizeDegrees(rotDeg + 180),
+                center: northCenter,
+                rotDeg: clampDirectionalPrefabWorldYaw(
+                  pid,
+                  northCenter,
+                  normalizeDegrees(southRot + 180),
+                  board
+                ),
                 extraTags: ["infantry_squeeze_pillar", "tactical_satellite"],
                 rng,
               });

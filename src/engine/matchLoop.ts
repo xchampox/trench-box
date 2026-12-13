@@ -13,6 +13,7 @@ import {
   doesPieceSolidMassOverlapUnitZ,
   getBaseRadiiInches,
   getTerrainFloorAtPoint,
+  isBaseOnOrInUnifiedTerrain,
   isNonStandableBarrierPiece,
   isUnitNonBlocking,
   measureBaseEdgeGap2D,
@@ -1186,6 +1187,281 @@ export function doesFootprintTouchDangerousTerrain(
   return false;
 }
 
+interface UnifiedSunkenTrenchGroup {
+  compoundId: string;
+  floorZ: number;
+  pieces: TerrainPiece[];
+}
+
+function buildUnifiedSunkenTrenchGroups(
+  terrain: readonly TerrainPiece[],
+  trenchTag = "trench"
+): {
+  sunkenPieces: TerrainPiece[];
+  groups: UnifiedSunkenTrenchGroup[];
+} {
+  const sunkenPieces = terrain.filter(
+    (p) =>
+      p.points.length >= 3 &&
+      !isNonStandableBarrierPiece(p) &&
+      (p.floorZ < -0.05 || (p.tags.includes(trenchTag) && p.floorZ < -1e-3))
+  );
+  if (sunkenPieces.length === 0) {
+    return { sunkenPieces: [], groups: [] };
+  }
+
+  const bboxes = sunkenPieces.map((p) => {
+    let minX = Number.POSITIVE_INFINITY;
+    let minY = Number.POSITIVE_INFINITY;
+    let maxX = Number.NEGATIVE_INFINITY;
+    let maxY = Number.NEGATIVE_INFINITY;
+    for (const pt of p.points) {
+      if (pt.x < minX) minX = pt.x;
+      if (pt.y < minY) minY = pt.y;
+      if (pt.x > maxX) maxX = pt.x;
+      if (pt.y > maxY) maxY = pt.y;
+    }
+    return { minX, minY, maxX, maxY };
+  });
+
+  const n = sunkenPieces.length;
+  const parent = Array.from({ length: n }, (_, i) => i);
+  const find = (x: number): number => {
+    let cur = x;
+    while (parent[cur] !== cur) {
+      parent[cur] = parent[parent[cur]];
+      cur = parent[cur];
+    }
+    return cur;
+  };
+  const unite = (a: number, b: number): void => {
+    const ra = find(a);
+    const rb = find(b);
+    if (ra !== rb) parent[rb] = ra;
+  };
+
+  for (let i = 0; i < n; i++) {
+    const pi = sunkenPieces[i];
+    const bi = bboxes[i];
+    const netTagsI = pi.tags.filter((t) => t.startsWith("trench_net_"));
+    for (let j = i + 1; j < n; j++) {
+      const pj = sunkenPieces[j];
+      if (Math.abs(pi.floorZ - pj.floorZ) > 0.15) continue;
+
+      const sameCompound = Boolean(
+        pi.compoundId && pi.compoundId === pj.compoundId
+      );
+      const sameNetTag =
+        netTagsI.length > 0 && netTagsI.some((t) => pj.tags.includes(t));
+      if (sameCompound || sameNetTag) {
+        unite(i, j);
+        continue;
+      }
+
+      const bj = bboxes[j];
+      if (
+        bi.maxX + 0.06 < bj.minX ||
+        bj.maxX + 0.06 < bi.minX ||
+        bi.maxY + 0.06 < bj.minY ||
+        bj.maxY + 0.06 < bi.minY
+      ) {
+        continue;
+      }
+      const touchesSeam =
+        pi.points.some(
+          (pt) =>
+            pointInPolygon(pt, pj.points) ||
+            distanceToPolygonEdges(pt, pj.points) <= 0.05
+        ) ||
+        pj.points.some(
+          (pt) =>
+            pointInPolygon(pt, pi.points) ||
+            distanceToPolygonEdges(pt, pi.points) <= 0.05
+        );
+      if (touchesSeam) {
+        unite(i, j);
+      }
+    }
+  }
+
+  const byRoot = new Map<number, TerrainPiece[]>();
+  for (let i = 0; i < n; i++) {
+    const r = find(i);
+    const arr = byRoot.get(r) ?? [];
+    arr.push(sunkenPieces[i]);
+    byRoot.set(r, arr);
+  }
+
+  const groups: UnifiedSunkenTrenchGroup[] = [];
+  let gIdx = 0;
+  for (const comp of byRoot.values()) {
+    const compoundId = `__unified_trench_floor_${++gIdx}__`;
+    const floorZ = comp[0].floorZ;
+    groups.push({
+      compoundId,
+      floorZ,
+      pieces: comp.map((p) => ({ ...p, compoundId })),
+    });
+  }
+  return { sunkenPieces, groups };
+}
+
+function isDeploymentFootprintCleanAgainstSunkenTrenches(
+  footprint: { center: Point2D; rot: number; base: BaseShape },
+  z: number,
+  sunkenPieces: readonly TerrainPiece[],
+  unifiedGroups: readonly UnifiedSunkenTrenchGroup[]
+): boolean {
+  if (sunkenPieces.length === 0) return true;
+
+  if (z < -0.05) {
+    const group = unifiedGroups.find(
+      (g) =>
+        Math.abs(g.floorZ - z) <= 0.15 &&
+        g.pieces.some((p) => pointInPolygon(footprint.center, p.points))
+    );
+    if (!group) return false;
+    if (
+      !isBaseOnOrInUnifiedTerrain(
+        footprint,
+        z,
+        group.compoundId,
+        group.pieces,
+        0.95
+      )
+    ) {
+      return false;
+    }
+    const groupPieceIds = new Set(group.pieces.map((p) => p.id));
+    for (const tp of sunkenPieces) {
+      if (groupPieceIds.has(tp.id)) continue;
+      if (
+        pointInPolygon(footprint.center, tp.points) ||
+        areBaseAndPolygonOverlapping2D(footprint, tp.points, -0.005)
+      ) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  // Ground (z = 0) or non-sunken elevation: full base footprint must have zero overlap with any sunken trench polygon
+  for (const tp of sunkenPieces) {
+    if (
+      pointInPolygon(footprint.center, tp.points) ||
+      areBaseAndPolygonOverlapping2D(footprint, tp.points, -0.005)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+interface TrenchSpineDeployCandidate {
+  x: number;
+  y: number;
+  tangentRotDeg?: number;
+}
+
+function collectDzTrenchSpineCandidates(
+  sunkenPieces: readonly TerrainPiece[],
+  dzMinY: number,
+  dzMaxY: number,
+  boardWidth: number,
+  side: Side,
+  preferFlanksFirst: boolean
+): TrenchSpineDeployCandidate[] {
+  const raw: TrenchSpineDeployCandidate[] = [];
+  const yLo = dzMinY + 0.55;
+  const yHi = dzMaxY - 0.55;
+  const xLo = 0.85;
+  const xHi = boardWidth - 0.85;
+
+  const pushIfInBand = (x: number, y: number, tangentRotDeg?: number): void => {
+    const rx = roundCoord(x);
+    const ry = roundCoord(y);
+    if (rx < xLo || rx > xHi || ry < yLo || ry > yHi) return;
+    raw.push({ x: rx, y: ry, tangentRotDeg });
+  };
+
+  for (const tp of sunkenPieces) {
+    const pts = tp.points;
+    if (pts.length < 3) continue;
+    const minY = Math.min(...pts.map((p) => p.y));
+    const maxY = Math.max(...pts.map((p) => p.y));
+    if (maxY < dzMinY - 0.25 || minY > dzMaxY + 0.25) continue;
+
+    const c = polygonCentroid(pts);
+    if (pts.length === 4) {
+      const m01 = {
+        x: (pts[0].x + pts[1].x) * 0.5,
+        y: (pts[0].y + pts[1].y) * 0.5,
+      };
+      const m23 = {
+        x: (pts[2].x + pts[3].x) * 0.5,
+        y: (pts[2].y + pts[3].y) * 0.5,
+      };
+      const m12 = {
+        x: (pts[1].x + pts[2].x) * 0.5,
+        y: (pts[1].y + pts[2].y) * 0.5,
+      };
+      const m30 = {
+        x: (pts[3].x + pts[0].x) * 0.5,
+        y: (pts[3].y + pts[0].y) * 0.5,
+      };
+      const dA = Math.hypot(m23.x - m01.x, m23.y - m01.y);
+      const dB = Math.hypot(m30.x - m12.x, m30.y - m12.y);
+      const [spineA, spineB] = dA >= dB ? [m01, m23] : [m12, m30];
+      const tangentRotDeg = normalizeDegrees(
+        (Math.atan2(spineB.x - spineA.x, spineB.y - spineA.y) * 180) / Math.PI
+      );
+      for (const t of [0.5, 0.32, 0.68, 0.16, 0.84, 0.0, 1.0]) {
+        pushIfInBand(
+          spineA.x + (spineB.x - spineA.x) * t,
+          spineA.y + (spineB.y - spineA.y) * t,
+          tangentRotDeg
+        );
+      }
+    } else {
+      pushIfInBand(c.x, c.y);
+      for (let i = 0; i < pts.length; i++) {
+        const a = pts[i];
+        const b = pts[(i + 1) % pts.length];
+        const mx = (a.x + b.x) * 0.5;
+        const my = (a.y + b.y) * 0.5;
+        pushIfInBand(c.x * 0.55 + mx * 0.45, c.y * 0.55 + my * 0.45);
+      }
+    }
+  }
+
+  const deduped: TrenchSpineDeployCandidate[] = [];
+  for (const cand of raw) {
+    if (
+      !deduped.some(
+        (ex) => Math.hypot(ex.x - cand.x, ex.y - cand.y) < 0.22
+      )
+    ) {
+      deduped.push(cand);
+    }
+  }
+
+  const midX = boardWidth * 0.5;
+  deduped.sort((a, b) => {
+    if (preferFlanksFirst) {
+      const fa = Math.min(a.x, boardWidth - a.x);
+      const fb = Math.min(b.x, boardWidth - b.x);
+      if (Math.abs(fa - fb) > 0.25) return fa - fb;
+    } else {
+      const ca = Math.abs(a.x - midX);
+      const cb = Math.abs(b.x - midX);
+      if (Math.abs(ca - cb) > 2.5) return ca - cb;
+    }
+    return side === "south" ? b.y - a.y : a.y - b.y;
+  });
+
+  return deduped;
+}
+
 function findLegalNearbyDzSpotForDeployable(
   draft: MatchState,
   ruleset: RulesetConstants,
@@ -1195,14 +1471,17 @@ function findLegalNearbyDzSpotForDeployable(
 ): Point2D {
   const ownDz = draft.deploymentZones.find((d) => d.side === side);
   const impassableTag = ruleset.movement.impassableTag || "impassable";
+  const trenchTag = ruleset.movement.trenchTag || "trench";
   const infTags = new Set(ruleset.los?.infiniteHeightTags ?? ["smoke"]);
   const freeStep = ruleset.movement.freeStepUpMaxInches ?? 1.0;
+  const { sunkenPieces, groups: unifiedSunkenGroups } =
+    buildUnifiedSunkenTrenchGroups(draft.terrain, trenchTag);
 
   const candidateOffsets: Point2D[] = [];
-  for (let ring = 1; ring <= 10; ring++) {
-    const dist = 1.6 + ring * 0.85;
-    for (let k = 0; k < 16; k++) {
-      const ang = (k / 16) * Math.PI * 2;
+  for (let ring = 1; ring <= 12; ring++) {
+    const dist = 1.35 + ring * 0.65;
+    for (let k = 0; k < 20; k++) {
+      const ang = (k / 20) * Math.PI * 2;
       candidateOffsets.push({
         x: roundCoord(anchor.x + Math.cos(ang) * dist),
         y: roundCoord(anchor.y + Math.sin(ang) * dist),
@@ -1210,77 +1489,109 @@ function findLegalNearbyDzSpotForDeployable(
     }
   }
 
-  // Broad fallback sweep across own DZ so deployables never collide even in crowded DZs
+  // Include unified frontline trench bay centerlines + fine 0.45" fallback sweep across own DZ
   if (ownDz) {
     const minY = Math.min(...ownDz.points.map((p) => p.y));
     const maxY = Math.max(...ownDz.points.map((p) => p.y));
-    for (let gy = minY + 1.2; gy <= maxY - 1.2 + 1e-4; gy += 1.2) {
-      for (let gx = 1.5; gx <= draft.board.width - 1.5 + 1e-4; gx += 1.5) {
-        candidateOffsets.push({ x: roundCoord(gx), y: roundCoord(gy) });
+    for (const sp of collectDzTrenchSpineCandidates(
+      sunkenPieces,
+      minY,
+      maxY,
+      draft.board.width,
+      side,
+      false
+    )) {
+      candidateOffsets.push({ x: sp.x, y: sp.y });
+    }
+    const { rx, ry } = getBaseRadiiInches(base);
+    const pad = Math.max(0.6, Math.min(rx, ry) + 0.05);
+    const yVals: number[] = [];
+    for (let gy = minY + pad; gy <= maxY - pad + 1e-4; gy += 0.45) {
+      yVals.push(roundCoord(gy));
+    }
+    if (side === "south") yVals.reverse();
+    for (const gy of yVals) {
+      for (let gx = pad; gx <= draft.board.width - pad + 1e-4; gx += 0.45) {
+        candidateOffsets.push({ x: roundCoord(gx), y: gy });
       }
     }
   }
 
-  for (const avoidDangerous of [true, false]) {
-    for (const cand of candidateOffsets) {
-      const candFootprint = { center: cand, rot: 0, base };
-      if (
-        ownDz &&
-        !isBaseWhollyWithinZone(candFootprint, ownDz, draft.board)
-      ) {
-        continue;
-      }
-      if (
-        avoidDangerous &&
-        doesFootprintTouchDangerousTerrain(
-          candFootprint,
-          draft.terrain,
-          ruleset.movement.dangerousTag ?? "dangerous"
-        )
-      ) {
-        continue;
-      }
-      const candZ = roundCoord(
-        getTerrainFloorAtPoint(cand, draft.terrain, impassableTag)
-      );
-      const hitsImpassable = draft.terrain.some((t) => {
-        if (t.points.length < 3) return false;
-        if (t.tags.some((tag) => infTags.has(tag))) return false;
-        if (t.undersideZ !== undefined && candZ + 2.0 <= t.undersideZ + 1e-4) {
-          return false;
-        }
-        const blocksSpot =
-          (t.tags.includes(impassableTag) &&
-            doesImpassableOrBarrierBlockAtZ(t, candZ, 2.0, impassableTag)) ||
-          (isNonStandableBarrierPiece(t) &&
-            doesPieceSolidMassOverlapUnitZ(t, candZ, 2.0)) ||
-          (t.floorZ > candZ + freeStep + 1e-4 &&
-            !t.tags.includes("slope") &&
-            !t.tags.includes("ramp") &&
-            !t.tags.includes("ladder"));
-        if (!blocksSpot) return false;
-        return areBaseAndPolygonOverlapping2D(candFootprint, t.points, 1e-3);
-      });
-      if (hitsImpassable) continue;
-
-      let hitsUnit = false;
-      for (const p of [
-        ...draft.rosters.south.profiles,
-        ...draft.rosters.north.profiles,
-      ]) {
-        const u = draft.units[p.id];
-        if (!u) continue;
+  const defaultRot = side === "south" ? 0 : 180;
+  for (const allowElevatedFallback of [false, true]) {
+    for (const avoidDangerous of [true, false]) {
+      for (const cand of candidateOffsets) {
+        const candFootprint = { center: cand, rot: defaultRot, base };
         if (
-          areBasesOverlapping2D(
+          ownDz &&
+          !isBaseWhollyWithinZone(candFootprint, ownDz, draft.board)
+        ) {
+          continue;
+        }
+        if (
+          avoidDangerous &&
+          doesFootprintTouchDangerousTerrain(
             candFootprint,
-            { center: { x: u.x, y: u.y }, rot: u.rot, base: p.base }
+            draft.terrain,
+            ruleset.movement.dangerousTag ?? "dangerous"
           )
         ) {
-          hitsUnit = true;
-          break;
+          continue;
         }
+        const candZ = roundCoord(
+          getTerrainFloorAtPoint(cand, draft.terrain, impassableTag)
+        );
+        if (!allowElevatedFallback && candZ > 0.05) continue;
+        if (
+          !isDeploymentFootprintCleanAgainstSunkenTrenches(
+            candFootprint,
+            candZ,
+            sunkenPieces,
+            unifiedSunkenGroups
+          )
+        ) {
+          continue;
+        }
+        const hitsImpassable = draft.terrain.some((t) => {
+          if (t.points.length < 3) return false;
+          if (t.tags.some((tag) => infTags.has(tag))) return false;
+          if (t.undersideZ !== undefined && candZ + 2.0 <= t.undersideZ + 1e-4) {
+            return false;
+          }
+          const blocksSpot =
+            (t.tags.includes(impassableTag) &&
+              doesImpassableOrBarrierBlockAtZ(t, candZ, 2.0, impassableTag)) ||
+            (isNonStandableBarrierPiece(t) &&
+              doesPieceSolidMassOverlapUnitZ(t, candZ, 2.0)) ||
+            (t.floorZ > candZ + freeStep + 1e-4 &&
+              !t.tags.includes("slope") &&
+              !t.tags.includes("ramp") &&
+              !t.tags.includes("ladder"));
+          if (!blocksSpot) return false;
+          return areBaseAndPolygonOverlapping2D(candFootprint, t.points, 1e-3);
+        });
+        if (hitsImpassable) continue;
+
+        let hitsUnit = false;
+        for (const p of [
+          ...draft.rosters.south.profiles,
+          ...draft.rosters.north.profiles,
+        ]) {
+          const u = draft.units[p.id];
+          if (!u) continue;
+          if (
+            Math.abs(candZ - u.z) < 2.0 &&
+            areBasesOverlapping2D(
+              candFootprint,
+              { center: { x: u.x, y: u.y }, rot: u.rot, base: p.base }
+            )
+          ) {
+            hitsUnit = true;
+            break;
+          }
+        }
+        if (!hitsUnit) return cand;
       }
-      if (!hitsUnit) return cand;
     }
   }
 
@@ -1466,6 +1777,8 @@ export function autoDeployRemainingUnits(
 ): string[] {
   const placed: string[] = [];
   let safety = 0;
+  const trenchTag = ruleset.movement.trenchTag || "trench";
+  const dangerousTag = ruleset.movement.dangerousTag ?? "dangerous";
 
   while (
     draft.scenarioState?.phase === "deployment" &&
@@ -1477,11 +1790,20 @@ export function autoDeployRemainingUnits(
     const step = getEligibleBenchUnitsForCurrentStep(draft, ruleset, descriptor);
     if (!step || step.units.length === 0) break;
 
-    // Deploy Paranoid units first if available on this step so >8" spacing is effortless
+    const { sunkenPieces, groups: unifiedSunkenGroups } =
+      buildUnifiedSunkenTrenchGroups(draft.terrain, trenchTag);
+
+    // Deploy Paranoid units first if available on this step so >8" spacing is effortless,
+    // and larger bases before smaller bases so 50mm/60mm/oval footprints claim spacious trench bays first
     const sorted = [...step.units].sort((a, b) => {
       const ca = descriptor.classifyDeploymentUnit(draft, ruleset, a);
       const cb = descriptor.classifyDeploymentUnit(draft, ruleset, b);
       if (ca.isParanoid !== cb.isParanoid) return ca.isParanoid ? -1 : 1;
+      const ra = getBaseRadiiInches(a.base);
+      const rb = getBaseRadiiInches(b.base);
+      const maxA = Math.max(ra.rx, ra.ry);
+      const maxB = Math.max(rb.rx, rb.ry);
+      if (Math.abs(maxB - maxA) > 1e-3) return maxB - maxA;
       return 0;
     });
     const unit = sorted[0];
@@ -1500,51 +1822,140 @@ export function autoDeployRemainingUnits(
       ? 6
       : bh;
 
-    const band = step.wave === "infiltrator"
-      ? draft.scenarioState.deployment.infiltratorBandInches
-      : 0;
+    const defaultRot = unit.side === "south" ? 0 : 180;
+    const band =
+      step.wave === "infiltrator"
+        ? draft.scenarioState.deployment.infiltratorBandInches
+        : 0;
     const yCandidates: number[] = [];
     if (unit.side === "south") {
       if (step.wave === "infiltrator") {
-        yCandidates.push(dzMaxY + Math.max(1.5, band - 1.6), dzMaxY + 2.2, dzMaxY - 1.8);
+        yCandidates.push(
+          dzMaxY + Math.max(1.5, band - 1.6),
+          dzMaxY + 2.2,
+          dzMaxY - 1.8,
+          (dzMinY + dzMaxY) * 0.5,
+          dzMinY + 1.4
+        );
       } else {
-        yCandidates.push(dzMaxY - 1.8, (dzMinY + dzMaxY) * 0.5, dzMinY + 1.8);
+        yCandidates.push(
+          dzMaxY - 1.4,
+          dzMaxY - 2.1,
+          (dzMinY + dzMaxY) * 0.5,
+          dzMinY + 2.1,
+          dzMinY + 1.4,
+          dzMinY + 1.05
+        );
       }
     } else {
       if (step.wave === "infiltrator") {
-        yCandidates.push(dzMinY - Math.max(1.5, band - 1.6), dzMinY - 2.2, dzMinY + 1.8);
+        yCandidates.push(
+          dzMinY - Math.max(1.5, band - 1.6),
+          dzMinY - 2.2,
+          dzMinY + 1.8,
+          (dzMinY + dzMaxY) * 0.5,
+          dzMaxY - 1.4
+        );
       } else {
-        yCandidates.push(dzMinY + 1.8, (dzMinY + dzMaxY) * 0.5, dzMaxY - 1.8);
+        yCandidates.push(
+          dzMinY + 1.4,
+          dzMinY + 2.1,
+          (dzMinY + dzMaxY) * 0.5,
+          dzMaxY - 2.1,
+          dzMaxY - 1.4,
+          dzMaxY - 1.05
+        );
       }
     }
 
     const xCandidates: number[] = cls.isParanoid
       ? [2.5, bw - 2.5, bw * 0.5, 9.0, bw - 9.0]
       : [];
-    for (let k = 0; k <= 14; k++) {
-      const frac = k % 2 === 0 ? 0.5 + (k / 28) * 0.85 : 0.5 - ((k + 1) / 28) * 0.85;
-      const x = roundCoord(Math.max(2.0, Math.min(bw - 2.0, frac * bw)));
+    for (let k = 0; k <= 18; k++) {
+      const frac =
+        k % 2 === 0 ? 0.5 + (k / 36) * 0.88 : 0.5 - ((k + 1) / 36) * 0.88;
+      const x = roundCoord(Math.max(1.4, Math.min(bw - 1.4, frac * bw)));
       if (!xCandidates.includes(x)) xCandidates.push(x);
     }
 
-    let bestSpot: Point2D | null = null;
-    let bestScore = Number.NEGATIVE_INFINITY;
-    const dangerousTag = ruleset.movement.dangerousTag ?? "dangerous";
-
+    const primaryCandidates: TrenchSpineDeployCandidate[] = [];
+    const dzTrenchSpines = collectDzTrenchSpineCandidates(
+      sunkenPieces,
+      dzMinY,
+      dzMaxY,
+      bw,
+      unit.side,
+      cls.isParanoid
+    );
+    if (step.wave === "standard") {
+      primaryCandidates.push(...dzTrenchSpines);
+    }
     for (const cy of yCandidates) {
       for (const cx of xCandidates) {
+        primaryCandidates.push({ x: roundCoord(cx), y: roundCoord(cy) });
+      }
+    }
+    if (step.wave === "infiltrator") {
+      primaryCandidates.push(...dzTrenchSpines);
+    }
+
+    const buildRotTries = (tangentRotDeg?: number): number[] => {
+      if (unit.base.kind === "round") return [defaultRot];
+      const out: number[] = [];
+      const addRot = (deg: number): void => {
+        const nDeg = normalizeDegrees(deg);
+        if (!out.some((r) => Math.abs(r - nDeg) < 1)) out.push(nDeg);
+      };
+      if (tangentRotDeg !== undefined) {
+        addRot(tangentRotDeg);
+        addRot(tangentRotDeg + 180);
+      }
+      addRot(defaultRot);
+      addRot(defaultRot + 90);
+      return out;
+    };
+
+    const defaultUseNormalFallback =
+      step.wave === "infiltrator" &&
+      draft.scenarioState.deployment.infiltratorMode === "normal";
+
+    let bestSpot: {
+      x: number;
+      y: number;
+      rot: number;
+      useNormalFallback: boolean;
+    } | null = null;
+    let bestScore = Number.NEGATIVE_INFINITY;
+
+    for (const cand of primaryCandidates) {
+      for (const tryRot of buildRotTries(cand.tangentRotDeg)) {
         const res = validateDeploymentPlacement(draft, ruleset, descriptor, {
           unitId: unit.id,
-          x: cx,
-          y: cy,
-          useNormalFallback:
-            step.wave === "infiltrator" &&
-            draft.scenarioState.deployment.infiltratorMode === "normal",
+          x: cand.x,
+          y: cand.y,
+          rot: tryRot,
+          useNormalFallback: defaultUseNormalFallback,
         });
         if (!res.ok) continue;
+
+        const footprint = {
+          center: { x: cand.x, y: cand.y },
+          rot: res.rot,
+          base: unit.base,
+        };
+        if (
+          !isDeploymentFootprintCleanAgainstSunkenTrenches(
+            footprint,
+            res.z,
+            sunkenPieces,
+            unifiedSunkenGroups
+          )
+        ) {
+          continue;
+        }
         if (
           doesFootprintTouchDangerousTerrain(
-            { center: { x: cx, y: cy }, rot: res.rot, base: unit.base },
+            footprint,
             draft.terrain,
             dangerousTag
           )
@@ -1559,47 +1970,134 @@ export function autoDeployRemainingUnits(
             draft,
             ruleset,
             unit,
-            { x: cx, y: cy },
+            footprint.center,
             res.rot,
             res.z
           )
         ) {
-          score += 10;
+          score += 12;
         }
-        if (res.z === 0) score += 2;
+        if (res.z < -0.1) {
+          score += 6;
+        } else if (Math.abs(res.z) < 0.05) {
+          score += 4;
+        } else {
+          score -= 20;
+        }
         if (score > bestScore) {
           bestScore = score;
-          bestSpot = { x: cx, y: cy };
-          if (score >= 10) break;
+          bestSpot = {
+            x: cand.x,
+            y: cand.y,
+            rot: res.rot,
+            useNormalFallback: defaultUseNormalFallback,
+          };
+          if (score >= 12 || (!cls.seedDugInOnOpen && score >= 6)) break;
         }
       }
-      if (bestSpot && bestScore >= 10) break;
+      if (
+        bestSpot &&
+        (bestScore >= 12 || (!cls.seedDugInOnOpen && bestScore >= 6))
+      ) {
+        break;
+      }
     }
 
     if (!bestSpot) {
-      // Fallback denser grid scan inside own DZ (strictly skipping dangerous terrain first)
-      for (const avoidDangerous of [true, false]) {
-        for (let gy = dzMinY + 1.4; gy <= dzMaxY - 1.4; gy += 1.2) {
-          for (let gx = 1.8; gx <= bw - 1.8; gx += 1.4) {
-            const res = validateDeploymentPlacement(draft, ruleset, descriptor, {
-              unitId: unit.id,
-              x: gx,
-              y: gy,
-              useNormalFallback: true,
-            });
-            if (!res.ok) continue;
-            if (
-              avoidDangerous &&
-              doesFootprintTouchDangerousTerrain(
-                { center: { x: gx, y: gy }, rot: res.rot, base: unit.base },
-                draft.terrain,
-                dangerousTag
-              )
-            ) {
-              continue;
+      // Fine (0.42" x 0.45") DZ + trench-spine scan (strictly enforcing zero trench-rim straddle on EVERY pass)
+      const { rx, ry } = getBaseRadiiInches(unit.base);
+      const minPad = Math.max(0.55, Math.min(rx, ry) + 0.04);
+      const yGrid: number[] = [];
+      for (let gy = dzMinY + minPad; gy <= dzMaxY - minPad + 1e-4; gy += 0.42) {
+        yGrid.push(roundCoord(gy));
+      }
+      if (unit.side === "south") yGrid.reverse();
+
+      const xRaw: number[] = [];
+      for (let gx = minPad; gx <= bw - minPad + 1e-4; gx += 0.45) {
+        xRaw.push(roundCoord(gx));
+      }
+      const midX = bw * 0.5;
+      xRaw.sort((a, b) =>
+        cls.isParanoid
+          ? Math.min(a, bw - a) - Math.min(b, bw - b)
+          : Math.abs(a - midX) - Math.abs(b - midX)
+      );
+
+      const fineCandidates: TrenchSpineDeployCandidate[] = [...dzTrenchSpines];
+      for (const gy of yGrid) {
+        for (const gx of xRaw) {
+          fineCandidates.push({ x: gx, y: gy });
+        }
+      }
+
+      const fallbackRotTries =
+        unit.base.kind === "round"
+          ? [defaultRot]
+          : [
+              defaultRot,
+              normalizeDegrees(defaultRot + 90),
+              normalizeDegrees(defaultRot + 45),
+              normalizeDegrees(defaultRot + 135),
+            ];
+
+      for (const allowElevatedZ of [false, true]) {
+        for (const avoidDangerous of [true, false]) {
+          for (const cand of fineCandidates) {
+            const rots =
+              cand.tangentRotDeg !== undefined && unit.base.kind === "oval"
+                ? [cand.tangentRotDeg, ...fallbackRotTries]
+                : fallbackRotTries;
+            for (const tryRot of rots) {
+              const res = validateDeploymentPlacement(
+                draft,
+                ruleset,
+                descriptor,
+                {
+                  unitId: unit.id,
+                  x: cand.x,
+                  y: cand.y,
+                  rot: tryRot,
+                  useNormalFallback: true,
+                }
+              );
+              if (!res.ok) continue;
+              if (!allowElevatedZ && res.z > 0.05) continue;
+
+              const footprint = {
+                center: { x: cand.x, y: cand.y },
+                rot: res.rot,
+                base: unit.base,
+              };
+              if (
+                !isDeploymentFootprintCleanAgainstSunkenTrenches(
+                  footprint,
+                  res.z,
+                  sunkenPieces,
+                  unifiedSunkenGroups
+                )
+              ) {
+                continue;
+              }
+              if (
+                avoidDangerous &&
+                doesFootprintTouchDangerousTerrain(
+                  footprint,
+                  draft.terrain,
+                  dangerousTag
+                )
+              ) {
+                continue;
+              }
+              bestSpot = {
+                x: cand.x,
+                y: cand.y,
+                rot: res.rot,
+                useNormalFallback: true,
+              };
+              break;
             }
-            bestSpot = { x: gx, y: gy };
-            break;
+            if (bestSpot) break;
           }
           if (bestSpot) break;
         }
@@ -1612,9 +2110,8 @@ export function autoDeployRemainingUnits(
       unitId: unit.id,
       x: bestSpot.x,
       y: bestSpot.y,
-      useNormalFallback:
-        step.wave === "infiltrator" &&
-        draft.scenarioState.deployment.infiltratorMode === "normal",
+      rot: bestSpot.rot,
+      useNormalFallback: bestSpot.useNormalFallback,
     });
     if (!depRes.ok) break;
     placed.push(unit.id, ...depRes.coDeployedUnitIds);

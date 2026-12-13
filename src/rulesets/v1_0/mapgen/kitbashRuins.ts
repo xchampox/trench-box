@@ -18,6 +18,7 @@ import {
 import {
   type BBox2D,
   computePointsBBox,
+  isRuinPolygonAntiWedgeValid,
   isSimpleNonSelfIntersectingPolygon,
   polygonSignedArea,
   polygonsInteriorOverlap,
@@ -317,11 +318,11 @@ export function buildKitbashedMultiWingRuinPrefab(
           { x: -2.9, y: -2.4 },
           { x: 2.7, y: -2.4 },
           { x: 2.7, y: 2.1 },
-          { x: -1.1, y: 2.1 },
-          { x: -1.1, y: 2.85 },
+          { x: -1.0, y: 2.1 },
+          { x: -1.0, y: 2.85 },
           { x: -3.45, y: 2.85 },
-          { x: -3.45, y: 0.45 },
-          { x: -2.9, y: 0.45 },
+          { x: -3.45, y: 0.4 },
+          { x: -2.9, y: 0.4 },
         ],
       },
       {
@@ -344,11 +345,11 @@ export function buildKitbashedMultiWingRuinPrefab(
         undersideZ: 2.75,
         tags: ["elevated", "climbable", "cover"],
         localPoints: [
-          { x: -3.0, y: 0.45 },
-          { x: 2.65, y: 0.45 },
+          { x: -3.0, y: 0.4 },
+          { x: 2.65, y: 0.4 },
           { x: 2.65, y: 1.65 },
-          { x: -1.1, y: 1.65 },
-          { x: -1.1, y: 2.4 },
+          { x: -1.0, y: 1.65 },
+          { x: -1.0, y: 2.4 },
           { x: -3.0, y: 2.4 },
         ],
       },
@@ -360,7 +361,7 @@ export function buildKitbashedMultiWingRuinPrefab(
         floorZ: 6.0,
         blockingZ: 6.0,
         tags: ["impassable", "blocking", "cover", "wall"],
-        localPoints: rectPts(-3.45, 0.45, -3.0, 2.85),
+        localPoints: rectPts(-3.45, 0.4, -3.0, 2.85),
       },
       {
         partKey: "nw_buttress_north",
@@ -370,7 +371,7 @@ export function buildKitbashedMultiWingRuinPrefab(
         floorZ: 0,
         blockingZ: 4.0,
         tags: ["elevated", "cover", "blocking", "climbable", "non_standable"],
-        localPoints: rectPts(-3.0, 2.4, -1.1, 2.85),
+        localPoints: rectPts(-3.0, 2.4, -1.0, 2.85),
       },
       {
         partKey: "north_hall_wall",
@@ -380,7 +381,7 @@ export function buildKitbashedMultiWingRuinPrefab(
         floorZ: 5.6,
         blockingZ: 5.6,
         tags: ["impassable", "blocking", "cover", "wall"],
-        localPoints: rectPts(-1.1, 1.65, 2.25, 2.1),
+        localPoints: rectPts(-1.0, 1.65, 2.25, 2.1),
       },
       {
         partKey: "west_door",
@@ -397,7 +398,7 @@ export function buildKitbashedMultiWingRuinPrefab(
           "wall",
           "aperture_door_ground",
         ],
-        localPoints: rectPts(-2.9, -0.85, -2.45, 0.45),
+        localPoints: rectPts(-2.9, -0.85, -2.45, 0.4),
       },
       {
         partKey: "sw_corner_pier",
@@ -1656,6 +1657,10 @@ export function applyCompoundRuinBattleDamage(
       }
     }
 
+    if (!isRuinPolygonAntiWedgeValid(notchedPts, { minCornerDeg: 75 })) {
+      return false;
+    }
+
     return hasValidInteriorPillSpot(notchedPts, upperOverlays);
   };
 
@@ -1961,7 +1966,10 @@ function computeExteriorBayForPart(
       thick + 0.16,
       chosenOutExtend
     );
-    if (!isSimpleNonSelfIntersectingPolygon(bayTerracePts, 0.24)) {
+    if (
+      !isSimpleNonSelfIntersectingPolygon(bayTerracePts, 0.24) ||
+      !isRuinPolygonAntiWedgeValid(bayTerracePts, { minCornerDeg: 75 })
+    ) {
       continue;
     }
 
@@ -2161,23 +2169,23 @@ function exposeExteriorBridgeheadTerraceBays(
 }
 
 /**
- * Generates candidate subtle off-axis battle-skewed rotations (`±8°..16°`) ahead of the
+ * Generates candidate subtle off-axis battle-skewed rotations (`±8°..22°`) ahead of the
  * orthogonal base rotation so compound ruins sit at organic street angles wherever clearance allows.
  */
 export function buildSubtleOffAxisRotationTries(
   baseRotDeg: number,
   rng: () => number,
-  preferSkewProb = 0.72
+  preferSkewProb = 0.85
 ): number[] {
   const cleanBase = normalizeDegrees(baseRotDeg);
   if (rng() > preferSkewProb) {
     return [cleanBase];
   }
-  const skewMag = 8 + Math.floor(rng() * 9); // 8° .. 16°
+  const skewMag = 8 + Math.floor(rng() * 15); // 8° .. 22°
   const sign = rng() < 0.5 ? -1 : 1;
   return [
     normalizeDegrees(cleanBase + sign * skewMag),
-    normalizeDegrees(cleanBase - sign * Math.max(8, skewMag - 3)),
+    normalizeDegrees(cleanBase - sign * Math.max(8, skewMag - 4)),
     cleanBase,
   ];
 }

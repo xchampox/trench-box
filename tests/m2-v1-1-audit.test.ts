@@ -1924,6 +1924,9 @@ describe("Milestone 2 Pre-Commit Audit — Multi-Floor Apertures, X-Ray Focus & 
     const plateauIds = store.spawnTerrainPrefab("rocky_plateau", {
       center: { x: 38, y: 24 },
     });
+    const rubbleIds = store.spawnTerrainPrefab("rubble_field", {
+      center: { x: 38, y: 38 },
+    });
     const craterIds = store.spawnTerrainPrefab("shell_crater", {
       center: { x: 10, y: 10 },
     });
@@ -1944,7 +1947,7 @@ describe("Milestone 2 Pre-Commit Audit — Multi-Floor Apertures, X-Ray Focus & 
     for (const id of [
       bridgeIds[0],
       trenchBlockIds[0],
-      plateauIds[0],
+      rubbleIds[0],
       craterIds[0],
       bogIds[0],
     ]) {
@@ -1956,6 +1959,11 @@ describe("Milestone 2 Pre-Commit Audit — Multi-Floor Apertures, X-Ray Focus & 
     }
     assert.equal(shouldUseOuterMarginNameplate(byId.get(wallIds[0])!), false);
     assert.equal(shouldUseOuterMarginNameplate(byId.get(shrineIds[0])!), false);
+    assert.equal(
+      shouldUseOuterMarginNameplate(byId.get(plateauIds[0])!),
+      false,
+      "Multi-part rocky_plateau uses unified compound outer-margin nameplate"
+    );
     assert.equal(
       shouldUseOuterMarginNameplate(byId.get(compoundIds[0])!),
       false,

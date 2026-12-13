@@ -22,12 +22,15 @@ import type {
   RulesetConstants,
   ScenarioMarker,
   TerrainPiece,
+  TerrainPrefabDef,
 } from "../../engine/types";
 import {
   rectPts,
 } from "./terrainPrefabs";
 import {
-  CENTRAL_SANCTUM_180_PREFAB,
+  FORTIFICATION_PREFABS,
+} from "./prefabs/fortificationPrefabs";
+import {
   CENTRAL_OBJECTIVE_TEMPLATES_180,
   OUTER_OBJECTIVE_CANDIDATE_PREFABS_36,
   OUTER_OBJECTIVE_CANDIDATE_PREFABS_48,
@@ -35,6 +38,7 @@ import {
 import {
   normalizeSymmetryMode,
   type BBox2D,
+  bboxesOverlap,
   computePointsBBox,
   computeConvexHull2D,
   segmentsIntersectInclusive,
@@ -59,6 +63,8 @@ import {
   makeAuditDummyProfile,
   makeAuditDummyState,
   countDzStagingSlotsForSide,
+  evaluateDirectionalTerrainAlignment,
+  evaluatePerDzStagingAndDeployability,
   auditBattlefieldGoldenRules,
 } from "./mapgen/goldenRulesAudit";
 import {
@@ -82,7 +88,57 @@ import {
   placeBentChevronEntrenchments,
 } from "./mapgen/trenchNetwork";
 
-registerCustomPrefabResolver(resolveKitbashPrefabById);
+const COMPACT_RAISED_PREFAB_SPECS: Record<
+  string,
+  { baseId: "earthwork_artillery_berm" | "rocky_plateau"; scale: number }
+> = {
+  compact_artillery_berm_76: {
+    baseId: "earthwork_artillery_berm",
+    scale: 0.76,
+  },
+  compact_rocky_plateau_74: {
+    baseId: "rocky_plateau",
+    scale: 0.74,
+  },
+  compact_artillery_berm_60: {
+    baseId: "earthwork_artillery_berm",
+    scale: 0.56,
+  },
+};
+
+const compactRaisedPrefabCache = new Map<string, TerrainPrefabDef>();
+
+function resolveCompactRaisedPrefabById(
+  id: string
+): TerrainPrefabDef | undefined {
+  const spec = COMPACT_RAISED_PREFAB_SPECS[id];
+  if (!spec) return undefined;
+  const cached = compactRaisedPrefabCache.get(id);
+  if (cached) return cached;
+  const base = FORTIFICATION_PREFABS.find((p) => p.id === spec.baseId);
+  if (!base) return undefined;
+  const canonicalTag = `prefab_${spec.baseId}`;
+  const scaled: TerrainPrefabDef = {
+    ...base,
+    id,
+    parts: base.parts.map((part) => ({
+      ...part,
+      tags: part.tags.includes(canonicalTag)
+        ? [...part.tags]
+        : [...part.tags, canonicalTag],
+      localPoints: part.localPoints.map((pt) => ({
+        x: roundCoord(pt.x * spec.scale),
+        y: roundCoord(pt.y * spec.scale),
+      })),
+    })),
+  };
+  compactRaisedPrefabCache.set(id, scaled);
+  return scaled;
+}
+
+registerCustomPrefabResolver(
+  (id) => resolveCompactRaisedPrefabById(id) ?? resolveKitbashPrefabById(id)
+);
 
 export * from "./mapgen/objectiveFloorplans";
 export * from "./mapgen/organicVariation";
@@ -102,14 +158,23 @@ function isOuterObjectiveCandidateValid(input: {
   isSouthHalf: boolean;
   board: BoardConfig;
   dzDepth: number;
+  archetype?: BattlefieldArchetypeId;
   existingEnvelopes: readonly PlacedFootprintEnvelope[];
 }): boolean {
-  const { pieces, markerPos, isWestFlank, isSouthHalf, board, existingEnvelopes } =
-    input;
+  const {
+    pieces,
+    markerPos,
+    isWestFlank,
+    isSouthHalf,
+    board,
+    dzDepth,
+    archetype,
+    existingEnvelopes,
+  } = input;
   const allPts = pieces.flatMap((p) => p.points);
   const bb = computePointsBBox(allPts);
 
-  // 1. Preserve >= 2.72" outer 60mm flank corridor & >= 1.25" inner clearance toward center
+  // 1. Preserve >= 2.72" outer 60mm flank corridor, strict NML exclusion out of DZs, & >= 1.15" inner clearance toward center
   if (isWestFlank) {
     if (bb.minX < 2.72 || bb.maxX > board.width * 0.5 - 1.15) return false;
   } else {
@@ -117,14 +182,21 @@ function isOuterObjectiveCandidateValid(input: {
       return false;
     }
   }
-  if (bb.minY < 2.2 || bb.maxY > board.height - 2.2) return false;
-  if (isSouthHalf && bb.maxY > board.height * 0.5 - 2.2) return false;
-  if (!isSouthHalf && bb.minY < board.height * 0.5 + 2.2) return false;
+  const minNmlY = Math.max(2.2, dzDepth + 0.38);
+  if (bb.minY < minNmlY || bb.maxY > board.height - minNmlY) return false;
+  if (isSouthHalf && bb.maxY > board.height * 0.5 - 2.15) return false;
+  if (!isSouthHalf && bb.minY < board.height * 0.5 + 2.15) return false;
 
-  // 2. Fast O(1) envelope separation check BEFORE base-disc sampling (>=2.5" between Objective Ruins so 60mm Saints pass freely between them!)
+  // 2. Fast O(1) envelope separation check BEFORE base-disc sampling (extra corridor room on trench_lines for cross-NML communication saps!)
+  const minObjGap =
+    archetype === "trench_lines"
+      ? board.width >= 44
+        ? 3.85
+        : 3.18
+      : 2.45;
   const candHull = computeConvexHull2D(allPts);
   for (const ex of existingEnvelopes) {
-    if (isPolygonGapBelow(candHull, ex.hull, 2.45, bb, ex.bbox)) {
+    if (isPolygonGapBelow(candHull, ex.hull, minObjGap, bb, ex.bbox)) {
       return false;
     }
   }
@@ -395,12 +467,19 @@ function selectOuterObjectivePlacement(
           validSouthRots: [0, 90, 180, 270] as const,
         }))
       : [];
-  const pool = shuffleInPlace(
-    [...belfryExtras, ...baseOuterPool].filter(
-      (c) => !spec.excludePrefabId || c.prefabId !== spec.excludePrefabId
-    ),
+  const rawCandidates = [...belfryExtras, ...baseOuterPool].filter(
+    (c) => !spec.excludePrefabId || c.prefabId !== spec.excludePrefabId
+  );
+  // Prioritize multi-wing kitbash Objective floorplans first so flank Objectives (OBJ 1,2,4,5) spawn as rotated multi-wing ruins
+  const kitbashFirst = shuffleInPlace(
+    rawCandidates.filter((c) => c.prefabId.startsWith("kitbash_")),
     rng
   );
+  const standardFallback = shuffleInPlace(
+    rawCandidates.filter((c) => !c.prefabId.startsWith("kitbash_")),
+    rng
+  );
+  const pool = [...kitbashFirst, ...standardFallback];
 
   const savedSeq = ctx.seq;
   for (const entry of pool) {
@@ -416,8 +495,8 @@ function selectOuterObjectivePlacement(
       const rotCandidates = buildSubtleOffAxisRotationTries(
         orthoRot,
         rng,
-        0.74
-      ).slice(0, 2);
+        0.96
+      ).slice(0, 3);
 
       for (const rotDeg of rotCandidates) {
         // Compute exact rotated local bounding box once so we only test centers inside valid flank & equator bounds!
@@ -428,14 +507,18 @@ function selectOuterObjectivePlacement(
         const innerXMargin =
           archetype === "trench_lines"
             ? board.width >= 44
-              ? 5.4
-              : 7.25
+              ? 5.8
+              : 7.05
             : 1.25;
-        const dzFrontYMargin =
-          archetype === "trench_lines"
-            ? dzDepth + (board.width >= 44 ? 4.35 + (preferHighSalient ? 0.9 : 0) : 4.25 + (preferHighSalient ? 0.35 : 0))
-            : 2.25;
-        const equatorYMargin = 2.22;
+        const dzFrontYMargin = Math.max(
+          2.25,
+          dzDepth +
+            (archetype === "trench_lines"
+              ? 0.65 + (preferHighSalient ? 0.2 : 0)
+              : 0.45)
+        );
+        const equatorYMargin =
+          archetype === "trench_lines" && board.width < 44 ? 2.42 : 2.18;
         const markerInsetY = 0.55;
         const minCenterX = Math.max(
           spec.markerPos.x - lbb.maxX + 0.55,
@@ -492,6 +575,7 @@ function selectOuterObjectivePlacement(
               isSouthHalf: spec.isSouthHalf,
               board,
               dzDepth,
+              archetype,
               existingEnvelopes: ctx.envelopes,
             })
           ) {
@@ -502,37 +586,18 @@ function selectOuterObjectivePlacement(
     }
   }
 
-  // Guaranteed safe inward-offset fallback
+  // Guaranteed safe off-axis multi-wing kitbash fallback strictly inside No Man's Land
   ctx.seq = savedSeq;
-  const isCompactTrenchLines =
-    archetype === "trench_lines" && board.width < 44;
-  const fallbackPrefabId = isCompactTrenchLines
-    ? "ruin_chapel_apse"
-    : CENTRAL_SANCTUM_180_PREFAB.id;
-  const fallbackYShift =
-    archetype === "trench_lines"
-      ? preferHighSalient
-        ? spec.isSouthHalf
-          ? 1.15
-          : -1.15
-        : spec.isSouthHalf
-        ? 0.35
-        : -0.35
-      : 0;
-  const fallbackXEdge = isCompactTrenchLines
-    ? roundCoord((preferHighSalient ? 6.05 : 5.55) + rng() * 0.45)
-    : 7.4;
+  const fallbackPrefabId = "kitbash_ruin_l_wing_v0";
+  const fallbackXEdge = board.width < 44 ? 6.15 : 6.85;
   const fallbackCenter = {
     x: spec.isWestFlank ? fallbackXEdge : board.width - fallbackXEdge,
-    y: roundCoord(spec.markerPos.y + fallbackYShift),
+    y: roundCoord(spec.markerPos.y),
   };
-  const fallbackRot = isCompactTrenchLines
-    ? spec.isWestFlank
-      ? 0
-      : 180
-    : spec.isSouthHalf
-    ? 0
-    : 180;
+  const fallbackSkew = spec.isWestFlank ? 11 : -11;
+  const fallbackRot = normalizeDegrees(
+    (spec.isSouthHalf ? 0 : 180) + fallbackSkew
+  );
   const pieces = buildPrefabPieces(ctx, fallbackPrefabId, {
     center: fallbackCenter,
     rotDeg: fallbackRot,
@@ -655,40 +720,45 @@ function closeOpenSightCorridorsAndStagingGaps(
       });
       if (los.status !== "CLEAR") return true;
     }
-    const nearProbeCover: TerrainPiece[] = [];
+    const localSouthCov: TerrainPiece[] = [];
+    const localNorthCov: TerrainPiece[] = [];
     for (let i = 0; i < entries.length; i++) {
       const { piece: p, bb } = entries[i];
-      if (p.tags.includes("smoke") || !p.tags.includes("cover") || p.blockingZ < 0.8) {
+      if (p.tags.includes("smoke") || !p.tags.includes("cover")) {
         continue;
       }
-      if (colX + 3.0 < bb.minX || colX - 3.0 > bb.maxX) continue;
-      const nearSouth = ySouthProbe + 2.2 >= bb.minY && ySouthProbe - 2.2 <= bb.maxY;
-      const nearNorth = yNorthProbe + 2.2 >= bb.minY && yNorthProbe - 2.2 <= bb.maxY;
-      if (nearSouth || nearNorth) {
-        nearProbeCover.push(p);
+      if (colX + 1.1 < bb.minX || colX - 1.1 > bb.maxX) continue;
+      if (ySouthProbe + 1.1 >= bb.minY && ySouthProbe - 1.1 <= bb.maxY) {
+        localSouthCov.push(p);
+      }
+      if (yNorthProbe + 1.1 >= bb.minY && yNorthProbe - 1.1 <= bb.maxY) {
+        localNorthCov.push(p);
       }
     }
-    if (nearProbeCover.length === 0) return false;
     if (
+      localNorthCov.length > 0 &&
       evaluateTargetCover25D({
-        observerProfile: obsNorth32,
-        observerState: nPos,
-        targetProfile: obsSouth32,
-        targetState: sPos,
-        terrain: nearProbeCover,
+        observerProfile: obsSouth32,
+        observerState: sPos,
+        targetProfile: obsNorth32,
+        targetState: nPos,
+        terrain: localNorthCov,
         statusFlags: ruleset.statusFlags,
       }).hasCover
     ) {
       return true;
     }
-    return evaluateTargetCover25D({
-      observerProfile: obsSouth32,
-      observerState: sPos,
-      targetProfile: obsNorth32,
-      targetState: nPos,
-      terrain: nearProbeCover,
-      statusFlags: ruleset.statusFlags,
-    }).hasCover;
+    return (
+      localSouthCov.length > 0 &&
+      evaluateTargetCover25D({
+        observerProfile: obsNorth32,
+        observerState: nPos,
+        targetProfile: obsSouth32,
+        targetState: sPos,
+        terrain: localSouthCov,
+        statusFlags: ruleset.statusFlags,
+      }).hasCover
+    );
   };
 
   let losSnap = getLosEntries();
@@ -700,10 +770,15 @@ function closeOpenSightCorridorsAndStagingGaps(
   }
 
   shuffleInPlace(openColumns, rng);
+  // Process interior NML corridors BEFORE outer flank columns so outer flanks never consume the 36x36 <=3 smoke cap
+  // when an interior sap corridor (e.g. trench_lines x=10..12 / 24..26) needs a smoke plume!
+  const interiorCols = openColumns.filter((x) => x > 4.6 && x < W - 4.6);
+  const outerFlankCols = openColumns.filter((x) => x <= 4.6 || x >= W - 4.6);
+  const orderedOpenColumns = [...interiorCols, ...outerFlankCols];
 
   // Close open sightline columns with NML Smoke Banks (strictly inside y in [dzDepth+2", H-dzDepth-2"]),
   // 3.5" High Curtain Walls, 4.5" Shrines, or flush DZ-apron Sandbag Cover!
-  for (const colX of openColumns) {
+  for (const colX of orderedOpenColumns) {
     losSnap = getLosEntries();
     if (isColumnProtectedFast(colX, losSnap)) continue;
 
@@ -754,25 +829,46 @@ function closeOpenSightCorridorsAndStagingGaps(
         });
       }
       shuffleInPlace(candidateTries, rng);
-      // 1.0" Open-cross DZ-apron linear cover (jittered in X/Y/rot so consecutive seeds never share exact centroids!)
-      for (const apronDy of [1.02, 0.72, -0.88]) {
-        const ay = roundCoord(ySouthProbe + apronDy + (rng() - 0.5) * 0.16);
+      // Mid-NML solid flank blockers (between SW & NW / SE & NE Objectives) so outer flank columns close cleanly even when 36x36 <=3 smoke cap is full!
+      for (const midYOff of [-2.35, -1.45, 1.45, 2.35]) {
+        const my = roundCoord(H * 0.5 + midYOff + (rng() - 0.5) * 0.25);
+        for (const [pid, fx] of [
+          ["desecrated_shrine", 3.1],
+          ["landmark_felled_statue", 3.35],
+          ["landmark_wrecked_tank", 3.55],
+        ] as const) {
+          const sx = roundCoord(
+            colX < W * 0.5
+              ? fx + (rng() - 0.5) * 0.2
+              : W - fx + (rng() - 0.5) * 0.2
+          );
+          candidateTries.push({
+            prefabId: pid,
+            x: sx,
+            y: my,
+            rot: [-12, 0, 12][Math.floor(rng() * 3)],
+          });
+        }
+      }
+      // 1.0" Open-cross DZ-apron linear cover (`sandbag_barricade` at x=4.65 spans x=1.65..7.65, covering colX=2.0 & 4.0 simultaneously!)
+      for (const apronDy of [1.22, 1.02, 0.72, 1.42, -0.88]) {
+        const ay = roundCoord(ySouthProbe + apronDy + (rng() - 0.5) * 0.12);
         if (ay < 2.2) continue;
         for (const [pid, fx] of [
-          ["cover_crescent_sandbags", 4.1],
           ["sandbag_barricade", 4.65],
+          ["cover_crescent_sandbags", 4.1],
           ["sandbag_barricade", 5.15],
         ] as const) {
           const baseSx = colX < W * 0.5 ? fx : W - fx;
           const sx = roundCoord(
-            Math.max(3.95, Math.min(W - 3.95, baseSx + (rng() - 0.5) * 0.45))
+            Math.max(3.98, Math.min(W - 3.98, baseSx + (rng() - 0.5) * 0.25))
           );
           if (Math.abs(sx - colX) > 3.2) continue;
           candidateTries.push({
             prefabId: pid,
             x: sx,
             y: ay,
-            rot: [-8, 0, 8][Math.floor(rng() * 3)],
+            rot: [-6, 0, 6][Math.floor(rng() * 3)],
           });
         }
       }
@@ -809,16 +905,19 @@ function closeOpenSightCorridorsAndStagingGaps(
         "earthwork_artillery_berm",
         "landmark_felled_statue",
       ];
-      for (let t = 0; t < 3; t++) {
+      for (let t = 0; t < 5; t++) {
         const basePocketY =
-          ySouthProbe +
-          1.85 +
-          (t / 2) * Math.max(1.8, H * 0.5 - 1.4 - (ySouthProbe + 1.85)) +
-          (rng() - 0.5) * 0.6;
+          t >= 3
+            ? H * 0.5 - (t === 3 ? 1.45 : 2.55) + (rng() - 0.5) * 0.35
+            : ySouthProbe +
+              1.85 +
+              (t / 2) * Math.max(1.8, H * 0.5 - 1.4 - (ySouthProbe + 1.85)) +
+              (rng() - 0.5) * 0.6;
         const pocketY = roundCoord(t === 2 ? H - basePocketY : basePocketY);
         const pid = solidBlockerPool[(t + Math.floor(rng() * 2)) % solidBlockerPool.length];
+        const dxSlide = t === 4 ? (rng() < 0.5 ? -1.15 : 1.15) : (rng() - 0.5) * 0.65;
         const cx = roundCoord(
-          Math.max(4.5, Math.min(W - 4.5, colX + (rng() - 0.5) * 0.65))
+          Math.max(4.2, Math.min(W - 4.2, colX + dxSlide))
         );
         candidateTries.push({
           prefabId: pid,
@@ -868,6 +967,10 @@ function closeOpenSightCorridorsAndStagingGaps(
       }
     }
 
+    const maxSmokeClouds = W < 44 ? 3 : 5;
+    const countSmokeClouds = (): number =>
+      ctx.terrain.filter((p) => p.tags.includes("smoke")).length;
+
     const isLowBufferSightPrefab = (pid: string): boolean =>
       pid === "thick_smoke_bank" ||
       pid === "sandbag_barricade" ||
@@ -878,6 +981,15 @@ function closeOpenSightCorridorsAndStagingGaps(
       flipToNorth = false
     ): boolean => {
       for (const tr of candidateTries) {
+        if (tr.prefabId === "thick_smoke_bank") {
+          const isCenterSmoke =
+            Math.abs(tr.x - W * 0.5) < 0.15 && Math.abs(tr.y - H * 0.5) < 0.15;
+          const smokeAdd =
+            symMode === "asymmetric" || isCenterSmoke ? 1 : 2;
+          if (countSmokeClouds() + smokeAdd > maxSmokeClouds) {
+            continue;
+          }
+        }
         const savedTerrainLen = ctx.terrain.length;
         const savedEnvLen = ctx.envelopes.length;
         const savedSeq = ctx.seq;
@@ -917,39 +1029,120 @@ function closeOpenSightCorridorsAndStagingGaps(
     }
     if (!placed) {
       // Compact South & North DZ-apron micro-pocket fallback (0.03" buffer, 0 overlap)
-      const fallbackRots = isOuterFlankCol ? [0] : [0, 30, -30, 55, -55];
-      const baseFx = isOuterFlankCol
-        ? colX < W * 0.5
-          ? 4.02
-          : W - 4.02
-        : Math.max(4.02, Math.min(W - 4.02, colX));
-      for (const flipNorth of [false, true]) {
+      const fallbackPrefabs = isOuterFlankCol
+        ? (["sandbag_barricade", "cover_crescent_sandbags"] as const)
+        : (["cover_crescent_sandbags", "sandbag_barricade"] as const);
+      const fallbackRots = isOuterFlankCol ? [0] : [0, 24, -24];
+      for (const fbPid of fallbackPrefabs) {
         if (placed) break;
-        if (flipNorth && symmetry === "rotational_180") continue;
-        for (const rot of fallbackRots) {
+        const minFlankX = fbPid === "sandbag_barricade" ? 4.62 : 4.02;
+        const baseFx = isOuterFlankCol
+          ? colX < W * 0.5
+            ? minFlankX
+            : W - minFlankX
+          : Math.max(minFlankX, Math.min(W - minFlankX, colX));
+        for (const flipNorth of [false, true]) {
           if (placed) break;
-          for (const dxOff of isOuterFlankCol ? [0, 0.7] : [0, -0.85, 0.85]) {
+          if (flipNorth && symmetry === "rotational_180") continue;
+          for (const rot of fallbackRots) {
             if (placed) break;
-            const fx = roundCoord(
-              Math.max(3.95, Math.min(W - 3.95, baseFx + dxOff))
-            );
-            for (const dy of [0.98, 0.7, 1.18, -0.88, -1.55, 2.35]) {
-              const cy = roundCoord(
-                flipNorth ? yNorthProbe - dy : ySouthProbe + dy
+            for (const dxOff of isOuterFlankCol ? [0, 0.55] : [0, -0.85, 0.85]) {
+              if (placed) break;
+              const fx = roundCoord(
+                Math.max(minFlankX - 0.05, Math.min(W - (minFlankX - 0.05), baseFx + dxOff))
               );
-              if (cy < 2.2 || cy > H - 2.2) continue;
+              for (const dy of [1.22, 1.02, 1.38, 0.72, -0.88, -1.55]) {
+                const cy = roundCoord(
+                  flipNorth ? yNorthProbe - dy : ySouthProbe + dy
+                );
+                if (cy < 2.2 || cy > H - 2.2) continue;
+                const savedTerrainLen = ctx.terrain.length;
+                const savedEnvLen = ctx.envelopes.length;
+                const savedSeq = ctx.seq;
+                const mode: MatchSymmetryMode =
+                  symmetry === "rotational_180" ? "rotational_180" : "asymmetric";
+                if (
+                  tryPlaceSymmetryAwarePrefab(ctx, board, dzDepth, mode, rng, {
+                    southPrefabId: fbPid,
+                    center: { x: fx, y: cy },
+                    rotDeg: flipNorth ? normalizeDegrees(rot + 180) : rot,
+                    buildingBufferInches: 0.03,
+                    scatterBufferInches: 0.03,
+                  })
+                ) {
+                  if (isColumnProtectedFast(colX, getLosEntries())) {
+                    placed = true;
+                    break;
+                  }
+                  ctx.terrain.length = savedTerrainLen;
+                  ctx.envelopes.length = savedEnvLen;
+                  ctx.seq = savedSeq;
+                }
+              }
+            }
+          }
+        }
+      }
+      // Final mid-NML shrine/statue/wall fallback if DZ apron is occupied (e.g. firebay hub / sap mouth)
+      if (!placed) {
+        const mode: MatchSymmetryMode =
+          symmetry === "rotational_180" ? "rotational_180" : "asymmetric";
+        const xTries = isOuterFlankCol
+          ? [roundCoord(colX < W * 0.5 ? 3.05 : W - 3.05)]
+          : [
+              roundCoord(colX),
+              roundCoord(Math.max(3.5, colX - 0.55)),
+              roundCoord(Math.min(W - 3.5, colX + 0.55)),
+              roundCoord(Math.max(3.5, colX - 1.15)),
+              roundCoord(Math.min(W - 3.5, colX + 1.15)),
+              roundCoord(Math.max(4.2, colX - 1.75)),
+              roundCoord(Math.min(W - 4.2, colX + 1.75)),
+              roundCoord(Math.max(4.8, colX - 2.25)),
+              roundCoord(Math.min(W - 4.8, colX + 2.25)),
+            ];
+        const yTries = [
+          roundCoord(H * 0.5),
+          roundCoord(H * 0.5 - 0.85),
+          roundCoord(H * 0.5 - 1.55),
+          roundCoord(H * 0.5 - 2.45),
+          roundCoord(dzDepth + 2.15),
+          roundCoord(dzDepth + 3.65),
+          roundCoord(H * 0.5 + 0.85),
+        ];
+        const nmlBlockerIds = isOuterFlankCol
+          ? (["desecrated_shrine"] as const)
+          : ([
+              "landmark_wrecked_tank",
+              "landmark_felled_statue",
+              "desecrated_shrine",
+              "high_curtain_wall",
+            ] as const);
+        for (const blkId of nmlBlockerIds) {
+          if (placed) break;
+          for (const fx of xTries) {
+            if (placed) break;
+            if (
+              Math.abs(fx - colX) > 1.85 &&
+              blkId !== "high_curtain_wall" &&
+              blkId !== "landmark_wrecked_tank" &&
+              blkId !== "landmark_felled_statue"
+            ) {
+              continue;
+            }
+            for (const my of yTries) {
+              if (blkId === "high_curtain_wall" && Math.abs(my - H * 0.5) < 0.95) {
+                continue;
+              }
               const savedTerrainLen = ctx.terrain.length;
               const savedEnvLen = ctx.envelopes.length;
               const savedSeq = ctx.seq;
-              const mode: MatchSymmetryMode =
-                symmetry === "rotational_180" ? "rotational_180" : "asymmetric";
               if (
                 tryPlaceSymmetryAwarePrefab(ctx, board, dzDepth, mode, rng, {
-                  southPrefabId: "cover_crescent_sandbags",
-                  center: { x: fx, y: cy },
-                  rotDeg: flipNorth ? normalizeDegrees(rot + 180) : rot,
-                  buildingBufferInches: 0.03,
-                  scatterBufferInches: 0.03,
+                  southPrefabId: blkId,
+                  center: { x: fx, y: my },
+                  rotDeg: 0,
+                  buildingBufferInches: 0.05,
+                  scatterBufferInches: 0.05,
                 })
               ) {
                 if (isColumnProtectedFast(colX, getLosEntries())) {
@@ -1077,6 +1270,500 @@ function closeOpenSightCorridorsAndStagingGaps(
   }
 }
 
+/**
+ * Guarantees `2–3` non-hazardous, non-trench staging pieces inside EACH `12"` Deployment Zone
+ * (both South DZ and North DZ independently, even in `asymmetric` mode using distinct prefabs
+ * and staggered flank bands so neither DZ ever rolls empty), while preserving `>= 78%` (`>= 75%`)
+ * deployable DZ area.
+ */
+function ensureTwelveInchPerDzStaging(
+  ctx: PrefabSpawnContext,
+  board: BoardConfig,
+  dzDepth: number,
+  archetype: BattlefieldArchetypeId,
+  symmetry: MatchSymmetryMode,
+  rng: () => number
+): void {
+  if (dzDepth < 10) return;
+  const W = board.width;
+  const H = board.height;
+
+  const baseStagingPool =
+    archetype === "trench_lines"
+      ? [
+          "cover_supply_strongpoint",
+          "cover_crescent_sandbags",
+          "sandbag_barricade",
+          "ruined_stone_wall",
+          "desecrated_shrine",
+          "landmark_wrecked_tank",
+          "earthwork_artillery_berm",
+        ]
+      : [
+          "earthwork_artillery_berm",
+          "cover_supply_strongpoint",
+          "cover_crescent_sandbags",
+          "sandbag_barricade",
+          "ruined_stone_wall",
+          "high_curtain_wall",
+          "desecrated_shrine",
+          "landmark_wrecked_tank",
+        ];
+
+  const southYMin = archetype === "trench_lines" ? 2.85 : 3.6;
+  const southYMax = archetype === "trench_lines" ? 5.15 : dzDepth - 2.35;
+  const flankBands: Array<[number, number]> = [
+    [5.8, W * 0.31],
+    [W * 0.38, W * 0.62],
+    [W * 0.69, W - 5.8],
+  ];
+
+  const targetSouth = rng() < 0.52 ? 2 : 3;
+  const targetNorth =
+    symmetry === "asymmetric" ? (rng() < 0.52 ? 2 : 3) : targetSouth;
+
+  const buildSideCandidates = (isNorth: boolean): Point2D[] => {
+    const bands = shuffleInPlace([...flankBands], rng);
+    const pts: Point2D[] = [];
+    for (let pass = 0; pass < 4; pass++) {
+      for (const [bxMin, bxMax] of bands) {
+        const cx = roundCoord(bxMin + rng() * Math.max(0.5, bxMax - bxMin));
+        const rawSouthY =
+          southYMin + rng() * Math.max(0.4, southYMax - southYMin);
+        const cy = roundCoord(isNorth ? H - rawSouthY : rawSouthY);
+        pts.push({ x: cx, y: cy });
+      }
+    }
+    return pts;
+  };
+
+  if (symmetry !== "asymmetric") {
+    const pairedPool = shuffleInPlace([...baseStagingPool], rng);
+    const northAltPool = shuffleInPlace([...baseStagingPool], rng);
+    const candPts = buildSideCandidates(false);
+    let pickIdx = 0;
+    for (const buf of [0.22, 0.08] as const) {
+      let snap = evaluatePerDzStagingAndDeployability(ctx.terrain, board, dzDepth);
+      if (
+        snap.southStagingCount >= targetSouth &&
+        snap.northStagingCount >= targetNorth
+      ) {
+        break;
+      }
+      for (const pt of candPts) {
+        snap = evaluatePerDzStagingAndDeployability(ctx.terrain, board, dzDepth);
+        if (
+          snap.southStagingCount >= targetSouth &&
+          snap.northStagingCount >= targetNorth
+        ) {
+          break;
+        }
+        for (let k = 0; k < pairedPool.length; k++) {
+          const sPid = pairedPool[(pickIdx + k) % pairedPool.length];
+          const nPid =
+            symmetry === "quasi_symmetric"
+              ? northAltPool[(pickIdx + k + 1) % northAltPool.length]
+              : sPid;
+          const savedLen = ctx.terrain.length;
+          const savedEnv = ctx.envelopes.length;
+          const savedSeq = ctx.seq;
+          const rot = [-20, -10, 0, 10, 20][Math.floor(rng() * 5)];
+          if (
+            tryPlaceSymmetryAwarePrefab(ctx, board, dzDepth, symmetry, rng, {
+              southPrefabId: sPid,
+              northPrefabId: nPid,
+              center: pt,
+              rotDeg: rot,
+              buildingBufferInches: buf,
+              scatterBufferInches: buf,
+            })
+          ) {
+            const after = evaluatePerDzStagingAndDeployability(
+              ctx.terrain,
+              board,
+              dzDepth
+            );
+            if (
+              after.southDeployableRatio >= 0.78 &&
+              after.northDeployableRatio >= 0.78 &&
+              after.southStagingCount > snap.southStagingCount &&
+              after.northStagingCount > snap.northStagingCount
+            ) {
+              pickIdx += 1;
+              break;
+            }
+            ctx.terrain.length = savedLen;
+            ctx.envelopes.length = savedEnv;
+            ctx.seq = savedSeq;
+          }
+        }
+      }
+    }
+  }
+
+  // Independent per-DZ pass for `asymmetric` (and safety top-up for `quasi_symmetric` if one side fell short of 2)
+  if (symmetry !== "rotational_180") {
+    const southPool = shuffleInPlace([...baseStagingPool], rng);
+    const usedSouthPrefabs = new Set<string>();
+
+    const topUpSingleDz = (isNorth: boolean, minWanted: number): void => {
+      const sidePool = isNorth
+        ? [
+            ...shuffleInPlace(
+              baseStagingPool.filter((id) => !usedSouthPrefabs.has(id)),
+              rng
+            ),
+            ...shuffleInPlace(
+              baseStagingPool.filter((id) => usedSouthPrefabs.has(id)),
+              rng
+            ),
+          ]
+        : southPool;
+      const candPts = buildSideCandidates(isNorth);
+      let pickIdx = 0;
+
+      for (const buf of [0.22, 0.08, 0.04] as const) {
+        let snap = evaluatePerDzStagingAndDeployability(
+          ctx.terrain,
+          board,
+          dzDepth
+        );
+        const curCount = isNorth
+          ? snap.northStagingCount
+          : snap.southStagingCount;
+        if (curCount >= minWanted) break;
+
+        for (const pt of candPts) {
+          snap = evaluatePerDzStagingAndDeployability(
+            ctx.terrain,
+            board,
+            dzDepth
+          );
+          const countNow = isNorth
+            ? snap.northStagingCount
+            : snap.southStagingCount;
+          if (countNow >= minWanted) break;
+
+          for (let k = 0; k < sidePool.length; k++) {
+            const pid = sidePool[(pickIdx + k) % sidePool.length];
+            const savedLen = ctx.terrain.length;
+            const savedEnv = ctx.envelopes.length;
+            const savedSeq = ctx.seq;
+            const baseRot = isNorth ? 180 : 0;
+            const rot = normalizeDegrees(
+              baseRot + [-22, -10, 0, 10, 22][Math.floor(rng() * 5)]
+            );
+            if (
+              tryPlaceSymmetryAwarePrefab(
+                ctx,
+                board,
+                dzDepth,
+                "asymmetric",
+                rng,
+                {
+                  southPrefabId: pid,
+                  center: pt,
+                  rotDeg: rot,
+                  buildingBufferInches: buf,
+                  scatterBufferInches: buf,
+                }
+              )
+            ) {
+              const after = evaluatePerDzStagingAndDeployability(
+                ctx.terrain,
+                board,
+                dzDepth
+              );
+              const afterCount = isNorth
+                ? after.northStagingCount
+                : after.southStagingCount;
+              const afterRatio = isNorth
+                ? after.northDeployableRatio
+                : after.southDeployableRatio;
+              if (afterRatio >= 0.78 && afterCount > countNow) {
+                if (!isNorth) usedSouthPrefabs.add(pid);
+                pickIdx += 1;
+                break;
+              }
+              ctx.terrain.length = savedLen;
+              ctx.envelopes.length = savedEnv;
+              ctx.seq = savedSeq;
+            }
+          }
+        }
+      }
+    };
+
+    topUpSingleDz(false, symmetry === "asymmetric" ? targetSouth : 2);
+    topUpSingleDz(true, symmetry === "asymmetric" ? targetNorth : 2);
+  }
+}
+
+/* ============================================================================
+ * Quota-First Raised Ground Fallback for Tight 36x36 `trench_lines` NML Pockets
+ * ========================================================================== */
+
+function ensureTrenchLinesRaisedGroundQuota(
+  ctx: PrefabSpawnContext,
+  board: BoardConfig,
+  dzDepth: number,
+  symmetry: MatchSymmetryMode,
+  deploymentZones: DeploymentZone[],
+  ruleset: RulesetConstants,
+  expectedObjectives: number,
+  rng: () => number
+): boolean {
+  if (computeArchetypeQuotaSummary(ctx.terrain).raisedGroundEquiv >= 1) {
+    return true;
+  }
+  const W = board.width;
+  const H = board.height;
+  const halfH = H * 0.5;
+  const yLow = dzDepth + 1.85;
+  const ySouthHigh = halfH - 1.45;
+  const yNorthLow = halfH + 1.45;
+  const yHigh = H - dzDepth - 1.85;
+
+  const isPocketSeedFree = (gx: number, gy: number): boolean =>
+    !ctx.envelopes.some(
+      (env) =>
+        !env.isBridge &&
+        gx > env.bbox.minX - 0.35 &&
+        gx < env.bbox.maxX + 0.35 &&
+        gy > env.bbox.minY - 0.35 &&
+        gy < env.bbox.maxY + 0.35
+    );
+
+  const apronCandidates: Point2D[] = [];
+  // 1. Offset central-South (and central-North in asymmetric) NML aprons so adjacent space stays open for landmarks & hazards
+  for (const cy of [
+    dzDepth + 2.55,
+    dzDepth + 3.1,
+    dzDepth + 3.65,
+    dzDepth + 4.15,
+  ]) {
+    if (cy > ySouthHigh) continue;
+    for (const cx of [
+      W * 0.5 - 2.35,
+      W * 0.5 + 2.35,
+      W * 0.5 - 1.35,
+      W * 0.5 + 1.35,
+      W * 0.5,
+    ]) {
+      const jx = roundCoord(cx + (rng() - 0.5) * 0.45);
+      const jy = roundCoord(cy + (rng() - 0.5) * 0.3);
+      if (isPocketSeedFree(jx, jy)) {
+        apronCandidates.push({ x: jx, y: jy });
+      }
+      if (symmetry === "asymmetric") {
+        const ny = roundCoord(H - jy);
+        if (ny >= yNorthLow && ny <= yHigh && isPocketSeedFree(jx, ny)) {
+          apronCandidates.push({ x: jx, y: ny });
+        }
+      }
+    }
+  }
+  const flankCandidates: Point2D[] = [];
+  // 2. Open outer flank NML pockets (between Objectives 1/4 or 2/5)
+  for (const cy of [
+    halfH - 2.4,
+    halfH - 1.55,
+    ...(symmetry === "asymmetric" ? [halfH + 1.55, halfH + 2.4] : []),
+  ]) {
+    if (cy < yLow || cy > yHigh) continue;
+    for (const cx of [4.2, 5.8, 7.5, W - 7.5, W - 5.8, W - 4.2]) {
+      const jx = roundCoord(cx + (rng() - 0.5) * 0.4);
+      const jy = roundCoord(cy + (rng() - 0.5) * 0.3);
+      if (isPocketSeedFree(jx, jy)) {
+        flankCandidates.push({ x: jx, y: jy });
+      }
+    }
+  }
+  shuffleInPlace(apronCandidates, rng);
+  shuffleInPlace(flankCandidates, rng);
+  const priorityCandidates: Point2D[] =
+    symmetry === "rotational_180" && W < 44
+      ? [...flankCandidates, ...apronCandidates]
+      : [...apronCandidates, ...flankCandidates];
+
+  const gridCandidates: Point2D[] = [];
+  const yScanMax = symmetry === "asymmetric" ? yHigh : ySouthHigh;
+  for (let gy = yLow; gy <= yScanMax + 1e-3; gy += 1.55) {
+    if (Math.abs(gy - halfH) < 1.35) continue;
+    for (let gx = 3.8; gx <= W - 3.8 + 1e-3; gx += 1.9) {
+      if (isPocketSeedFree(gx, gy)) {
+        gridCandidates.push({
+          x: roundCoord(
+            Math.max(3.6, Math.min(W - 3.6, gx + (rng() - 0.5) * 0.45))
+          ),
+          y: roundCoord(gy),
+        });
+      }
+    }
+  }
+  if (symmetry === "quasi_symmetric") {
+    for (let gy = yNorthLow; gy <= yHigh + 1e-3; gy += 1.75) {
+      for (let gx = 3.8; gx <= W - 3.8 + 1e-3; gx += 2.1) {
+        if (isPocketSeedFree(gx, gy)) {
+          gridCandidates.push({ x: roundCoord(gx), y: roundCoord(gy) });
+        }
+      }
+    }
+  }
+
+  shuffleInPlace(gridCandidates, rng);
+  const allPts = [...priorityCandidates, ...gridCandidates].slice(0, 14);
+
+  const tiers: Array<{
+    prefabIds: readonly string[];
+    bldgBuf: number | undefined;
+    scatBuf: number;
+    preferSingleOnQuasi: boolean;
+    allowQuasiSingle: boolean;
+    needsLaneAudit: boolean;
+  }> =
+    W < 44
+      ? [
+          {
+            prefabIds: [
+              "compact_artillery_berm_60",
+              "compact_artillery_berm_76",
+              "compact_rocky_plateau_74",
+            ],
+            bldgBuf: 2.42,
+            scatBuf: 0.36,
+            preferSingleOnQuasi: true,
+            allowQuasiSingle: true,
+            needsLaneAudit: false,
+          },
+          {
+            prefabIds: [
+              "compact_artillery_berm_60",
+              "compact_artillery_berm_76",
+              "compact_rocky_plateau_74",
+            ],
+            bldgBuf: 1.45,
+            scatBuf: 0.3,
+            preferSingleOnQuasi: true,
+            allowQuasiSingle: true,
+            needsLaneAudit: false,
+          },
+        ]
+      : [
+          {
+            prefabIds:
+              rng() < 0.5
+                ? ["earthwork_artillery_berm", "rocky_plateau"]
+                : ["rocky_plateau", "earthwork_artillery_berm"],
+            bldgBuf: 1.75,
+            scatBuf: 0.38,
+            preferSingleOnQuasi: true,
+            allowQuasiSingle: true,
+            needsLaneAudit: false,
+          },
+          {
+            prefabIds: [
+              "compact_artillery_berm_76",
+              "compact_artillery_berm_60",
+            ],
+            bldgBuf: 1.45,
+            scatBuf: 0.32,
+            preferSingleOnQuasi: true,
+            allowQuasiSingle: true,
+            needsLaneAudit: false,
+          },
+        ];
+
+  const yawOffsets = [0, -15, 15];
+  let laneAuditsUsed = 0;
+
+  const verifyRaisedPlacementClean = (
+    addedPieces: TerrainPiece[],
+    needsLaneAudit: boolean
+  ): boolean => {
+    const dirEntries = evaluateDirectionalTerrainAlignment(
+      addedPieces,
+      board,
+      dzDepth
+    );
+    if (!dirEntries.every((e) => e.passed)) {
+      return false;
+    }
+    if (!needsLaneAudit) {
+      return true;
+    }
+    laneAuditsUsed += 1;
+    const qa = auditBattlefieldGoldenRules({
+      board,
+      archetype: "trench_lines",
+      terrain: ctx.terrain,
+      deploymentZones,
+      ruleset,
+      expectedObjectives,
+    });
+    return (
+      qa.solidOverlapClean &&
+      qa.outerEdgeMarginClean &&
+      qa.trenchStepClean &&
+      qa.saint60mmReachableObjectives >= expectedObjectives &&
+      qa.saint60mmDistinctCrossingRoutes >= 2 &&
+      qa.southProtectedDzSlots >= 8 &&
+      qa.northProtectedDzSlots >= 8
+    );
+  };
+
+  for (const tier of tiers) {
+    for (const pt of allPts) {
+      for (const pid of tier.prefabIds) {
+        for (const yaw of yawOffsets) {
+          const rotForPt =
+            pt.y > halfH ? normalizeDegrees(180 + yaw) : normalizeDegrees(yaw);
+          const modesToTry: MatchSymmetryMode[] =
+            pt.y <= ySouthHigh + 0.05
+              ? tier.preferSingleOnQuasi && symmetry === "quasi_symmetric"
+                ? ["asymmetric"]
+                : tier.allowQuasiSingle && symmetry === "quasi_symmetric"
+                ? ["quasi_symmetric", "asymmetric"]
+                : [symmetry]
+              : symmetry === "asymmetric" ||
+                (tier.allowQuasiSingle && symmetry === "quasi_symmetric")
+              ? ["asymmetric"]
+              : [];
+
+          for (const mode of modesToTry) {
+            const prevTerrainLen = ctx.terrain.length;
+            const prevEnvLen = ctx.envelopes.length;
+            const prevSeq = ctx.seq;
+
+            if (
+              tryPlaceSymmetryAwarePrefab(ctx, board, dzDepth, mode, rng, {
+                southPrefabId: pid,
+                center: pt,
+                rotDeg: mode === "asymmetric" ? rotForPt : normalizeDegrees(yaw),
+                buildingBufferInches: tier.bldgBuf,
+                scatterBufferInches: tier.scatBuf,
+              })
+            ) {
+              const added = ctx.terrain.slice(prevTerrainLen);
+              if (verifyRaisedPlacementClean(added, tier.needsLaneAudit)) {
+                return true;
+              }
+              ctx.terrain.length = prevTerrainLen;
+              ctx.envelopes.length = prevEnvLen;
+              ctx.seq = prevSeq;
+              if (laneAuditsUsed >= 1) break;
+            }
+          }
+          if (laneAuditsUsed >= 1) break;
+        }
+        if (laneAuditsUsed >= 1) break;
+      }
+      if (laneAuditsUsed >= 1) break;
+    }
+  }
+  return computeArchetypeQuotaSummary(ctx.terrain).raisedGroundEquiv >= 1;
+}
+
 /* ============================================================================
  * Procedural Battlefield Candidate Builder
  * ========================================================================== */
@@ -1089,7 +1776,8 @@ function buildSingleCandidateBattlefield(
   anchorObjectives: boolean,
   ruleset: RulesetConstants,
   trenchTopologyVariant = 0,
-  allowEarlyQuotaAbort = false
+  allowEarlyQuotaAbort = false,
+  attemptNumber = 1
 ): {
   deploymentZones: DeploymentZone[];
   terrain: TerrainPiece[];
@@ -1099,6 +1787,7 @@ function buildSingleCandidateBattlefield(
   const W = board.width;
   const H = board.height;
   const dzDepth = (H - 24) / 2;
+  const relaxOptional = attemptNumber >= 4;
 
   const deploymentZones: DeploymentZone[] = [
     {
@@ -1140,21 +1829,29 @@ function buildSingleCandidateBattlefield(
   const centralRot = buildSubtleOffAxisRotationTries(
     baseCentralRot,
     rng,
-    archetype === "trench_lines" && W < 44 ? 0.18 : 0.68
+    0.92
   )[0];
 
   const preferHighTrenchSalient =
     archetype === "trench_lines" && trenchTopologyVariant % 2 === 1;
 
-  // 1. Anchor Scenario 1 (*Claim No Man's Land*, p. 79) 5 Objective Ruined Buildings
-  //    with kitbashed multi-wing floorplans, battle-damage mutations, subtle ±8°-16° skew, and ±1.5"-2.2" centroid jitter!
+  // 1. Anchor Scenario 1 (*Claim No Man's Land*, p. 79) 5 Objective Ruined Buildings FIRST
+  //    with kitbashed multi-wing floorplans, battle-damage mutations, ±8°-22° off-axis skew, and centroid jitter!
   if (anchorObjectives) {
     const jitterSpanX =
-      archetype === "trench_lines" && W < 44 ? 0 : 2.4;
+      archetype === "trench_lines"
+        ? W < 44
+          ? 0.75
+          : 2.2
+        : archetype === "decimated_ruins" && W < 44
+        ? 1.4
+        : 2.4;
     const midJitterX =
       symmetry === "rotational_180" ? 0 : roundCoord((rng() - 0.5) * jitterSpanX);
     const jitterSpanY =
-      archetype === "trench_lines" && W < 44 ? 0.5 : 2.0;
+      archetype === "trench_lines" || (archetype === "decimated_ruins" && W < 44)
+        ? 0.9
+        : 2.0;
     const midJitterY =
       symmetry === "rotational_180" ? 0 : roundCoord((rng() - 0.5) * jitterSpanY);
     const midPieces = instantiatePrefabDefPieces(ctx, centralTemplate, {
@@ -1333,7 +2030,14 @@ function buildSingleCandidateBattlefield(
   }
 
   // 2A. Archetype Mandatory Structural & Area Quotas FIRST (BEFORE sightline fillers or optional decorative satellites!)
-  const pairTarget = symmetry === "asymmetric" ? 2 : 1;
+  const pairTarget =
+    W >= 44
+      ? symmetry === "asymmetric"
+        ? 3
+        : 2
+      : symmetry === "asymmetric"
+      ? 2
+      : 1;
   const compactUrbanRuinPool = [
     ...KITBASH_MULTI_WING_PREFAB_IDS_BELFRY,
     ...KITBASH_MULTI_WING_PREFAB_IDS_STANDARD,
@@ -1358,7 +2062,6 @@ function buildSingleCandidateBattlefield(
   const compactBridgePartnerPool = [
     ...compactBridgeRuinOnlyPool,
     "earthwork_artillery_berm",
-    "trench_revetment_block",
     "rocky_plateau",
   ];
   const landmarkPool = [
@@ -1366,12 +2069,12 @@ function buildSingleCandidateBattlefield(
     "landmark_wrecked_tank",
     "landmark_felled_statue",
   ];
-  const difficultPool = [
-    "shell_crater",
-    "rubble_field",
-    "difficult_mud_shellscrape",
-    "shallow_stream_ford",
-  ];
+  const difficultPool =
+    W < 44
+      ? archetype === "trench_lines"
+        ? ["shell_crater", "difficult_mud_shellscrape", "rubble_field"]
+        : ["shell_crater", "rubble_field"]
+      : ["shell_crater", "rubble_field", "difficult_mud_shellscrape"];
   const linearCoverPool = [
     "cover_crescent_sandbags",
     "cover_supply_strongpoint",
@@ -1379,17 +2082,28 @@ function buildSingleCandidateBattlefield(
     "sandbag_barricade",
     "ruined_stone_wall",
   ];
-  const satelliteCoverAndRubblePool = [
-    "cover_crescent_sandbags",
-    "cover_supply_strongpoint",
-    "cover_tank_traps",
-    "sandbag_barricade",
-    "rubble_field",
-    "shell_crater",
-  ];
+  const satelliteCoverAndRubblePool =
+    W < 44
+      ? [
+          "cover_crescent_sandbags",
+          "cover_supply_strongpoint",
+          "cover_tank_traps",
+          "sandbag_barricade",
+        ]
+      : [
+          "cover_crescent_sandbags",
+          "cover_supply_strongpoint",
+          "cover_tank_traps",
+          "sandbag_barricade",
+          "rubble_field",
+          "shell_crater",
+        ];
   const nmlHazardYMin = dzDepth + 2.4;
   const nmlHazardYMax =
     symmetry === "asymmetric" ? H - dzDepth - 2.4 : H * 0.5 - 0.2;
+  const nmlRuinYMin = dzDepth + 3.45;
+  const nmlRuinYMax =
+    symmetry === "asymmetric" ? H - dzDepth - 3.45 : H * 0.5 - 1.1;
 
   if (archetype === "trench_lines") {
     const trenchBuilt = buildConnectedFrontlineTrenchNetwork(
@@ -1398,46 +2112,98 @@ function buildSingleCandidateBattlefield(
       dzDepth,
       symmetry,
       rng,
-      preferHighTrenchSalient
+      preferHighTrenchSalient,
+      trenchTopologyVariant
     );
     if (!trenchBuilt && allowEarlyQuotaAbort) {
       return { deploymentZones, terrain: ctx.terrain, scenarioMarkers };
     }
-    scatterViaPoissonFreeSpace(ctx, board, dzDepth, symmetry, rng, {
-      prefabPool: ["earthwork_artillery_berm", "rocky_plateau"],
-      targetPairsOrCount: 1,
-      xMin: 4.2,
-      xMax: W - 4.2,
-      yMin: 3.4,
-      yMax: symmetry === "asymmetric" ? H - 3.4 : H * 0.5 - 0.8,
-      minPoissonDist: 5.2,
-      rotChoicesDeg: [-30, -15, 0, 15, 30],
-    });
+    // 1) Quota-First Raised Ground (>= 1) BEFORE landmarks, optional scatter, and smoke
+    if (W >= 44) {
+      scatterViaPoissonFreeSpace(ctx, board, dzDepth, symmetry, rng, {
+        prefabPool: ["earthwork_artillery_berm", "rocky_plateau"],
+        targetPairsOrCount: symmetry === "asymmetric" ? 2 : 1,
+        xMin: 4.2,
+        xMax: W - 4.2,
+        yMin: dzDepth + 2.2,
+        yMax: symmetry === "asymmetric" ? H - dzDepth - 2.2 : H * 0.5 - 1.1,
+        minPoissonDist: 5.2,
+        rotChoicesDeg: [-28, -15, 0, 15, 28],
+      });
+    }
+    if (computeArchetypeQuotaSummary(ctx.terrain).raisedGroundEquiv < 1) {
+      ensureTrenchLinesRaisedGroundQuota(
+        ctx,
+        board,
+        dzDepth,
+        symmetry,
+        deploymentZones,
+        ruleset,
+        anchorObjectives ? 5 : 0,
+        createMulberry32((subSeed ^ 0x2f91b4c7) >>> 0)
+      );
+    }
+    const postTrenchRaisedQ = computeArchetypeQuotaSummary(ctx.terrain);
+    if (
+      allowEarlyQuotaAbort &&
+      (postTrenchRaisedQ.trenchesEquiv < 4 ||
+        postTrenchRaisedQ.raisedGroundEquiv < 1)
+    ) {
+      return { deploymentZones, terrain: ctx.terrain, scenarioMarkers };
+    }
+    // 2) Quota-First Linear Cover on 36x36 `trench_lines` BEFORE landmarks, optional scatter, and smoke
+    if (W < 44 && postTrenchRaisedQ.linearCoverEquiv < 2) {
+      scatterViaPoissonFreeSpace(
+        ctx,
+        board,
+        dzDepth,
+        symmetry,
+        createMulberry32((subSeed ^ 0x41c9e2b3) >>> 0),
+        {
+          prefabPool: ["cover_crescent_sandbags", "sandbag_barricade"],
+          targetPairsOrCount: 1,
+          xMin: 3.6,
+          xMax: W - 3.6,
+          yMin: dzDepth + 1.8,
+          yMax: symmetry === "asymmetric" ? H - dzDepth - 1.8 : H * 0.5 - 1.1,
+          minPoissonDist: 4.2,
+          rotChoicesDeg: [-28, -14, 0, 14, 28],
+        }
+      );
+    }
+    // 3) Mandatory Landmarks (>= 2 equiv)
     scatterViaPoissonFreeSpace(ctx, board, dzDepth, symmetry, rng, {
       prefabPool: landmarkPool,
-      targetPairsOrCount: symmetry === "asymmetric" ? 2 : 1,
+      targetPairsOrCount: pairTarget,
       xMin: 3.4,
       xMax: W - 3.4,
-      yMin: 3.2,
-      yMax: symmetry === "asymmetric" ? H - 3.2 : H * 0.5 - 0.5,
+      yMin: W >= 44 ? dzDepth + 1.5 : 3.2,
+      yMax:
+        symmetry === "asymmetric"
+          ? W >= 44
+            ? H - dzDepth - 1.5
+            : H - 3.2
+          : H * 0.5 - 0.5,
       minPoissonDist: 3.8,
     });
   } else if (archetype === "decimated_ruins") {
     // Place bridge-partner urban ruins 2.0"-7.5" across from open +3.0" rims FIRST while street space is 100% open!
-    let urbanAdded = placeBridgePartnerUrbanStructure(
-      ctx,
-      board,
-      dzDepth,
-      symmetry,
-      archetype,
-      rng,
-      compactBridgeRuinOnlyPool
-    )
-      ? 1
-      : 0;
+    // In asymmetric mode, place 2 independent bridge partners (1 pair in symmetric modes) so >=2 bridges snap immediately!
+    const initialPartnersTarget = symmetry === "asymmetric" ? 2 : 1;
+    for (let pIdx = 0; pIdx < initialPartnersTarget; pIdx++) {
+      placeBridgePartnerUrbanStructure(
+        ctx,
+        board,
+        dzDepth,
+        symmetry,
+        archetype,
+        rng,
+        compactBridgeRuinOnlyPool
+      );
+    }
 
     if (computeArchetypeQuotaSummary(ctx.terrain).ruinedBuildingsCount < 6) {
-      urbanAdded += scatterViaPoissonFreeSpace(
+      scatterViaPoissonFreeSpace(
         ctx,
         board,
         dzDepth,
@@ -1448,8 +2214,8 @@ function buildSingleCandidateBattlefield(
           targetPairsOrCount: 1,
           xMin: 4.0,
           xMax: W - 4.0,
-          yMin: 3.55,
-          yMax: symmetry === "asymmetric" ? H - 3.55 : H * 0.5 - 1.1,
+          yMin: nmlRuinYMin,
+          yMax: Math.max(nmlRuinYMin + 0.8, nmlRuinYMax),
           minPoissonDist: 4.8,
           rotChoicesDeg: [0, 90, 180, 270],
         }
@@ -1475,7 +2241,6 @@ function buildSingleCandidateBattlefield(
           compactBridgeRuinOnlyPool
         )
       ) {
-        urbanAdded += 1;
         if (earlyQuotas.bridgesCount < 2) {
           snapBridgesBetweenElevatedStructures(
             ctx,
@@ -1489,7 +2254,7 @@ function buildSingleCandidateBattlefield(
       }
     }
 
-    // Guarantee >= 2 inter-building bridges right now BEFORE optional rivers, smoke, or satellites consume pockets!
+    // Guarantee >= 2 inter-building bridges right now BEFORE trenches, rivers, smoke, or satellites consume pockets!
     for (
       let bridgeGuard = 0;
       bridgeGuard < 2 && earlyQuotas.bridgesCount < 2;
@@ -1530,17 +2295,27 @@ function buildSingleCandidateBattlefield(
       earlyQuotas = computeArchetypeQuotaSummary(ctx.terrain);
     }
 
-    // Optional urban canal / meandering stream (~25% of decimated_ruins seeds) AFTER elevated bridge partners are secured
-    tryBuildMeanderingWatercourse(
-      ctx,
-      board,
-      dzDepth,
-      archetype,
-      symmetry,
-      rng
-    );
+    // Fail-fast early abort in <4ms if mandatory urban ruin/bridge topology failed before running trenches, rivers, LoS, or scatter!
+    if (
+      allowEarlyQuotaAbort &&
+      (earlyQuotas.ruinedBuildingsCount < 6 || earlyQuotas.bridgesCount < 2)
+    ) {
+      return { deploymentZones, terrain: ctx.terrain, scenarioMarkers };
+    }
 
-    // Urban 3-4-segment bent chevron / sap entrenchment (>= 0.8" clear of DZs, Objectives & watercourses)
+    // Extra anti-clumped NML duckboard trenches (1-2 on 36x36, 2-3 on 48x48; whenever >=2, split across South & North NML with >=8" separation)
+    const urbanTrenchTarget =
+      W >= 44
+        ? symmetry === "asymmetric"
+          ? rng() < 0.5
+            ? 2
+            : 3
+          : 1
+        : symmetry === "asymmetric"
+        ? attemptNumber >= 3
+          ? 1
+          : 2
+        : 1;
     placeBentChevronEntrenchments(
       ctx,
       board,
@@ -1548,11 +2323,35 @@ function buildSingleCandidateBattlefield(
       archetype,
       symmetry,
       rng,
-      1
+      urbanTrenchTarget,
+      { relaxParapets: relaxOptional }
     );
+
+    // Optional urban canal / meandering stream (~25% of decimated_ruins seeds) AFTER bridges & NML trenches are secured
+    if (!relaxOptional) {
+      tryBuildMeanderingWatercourse(
+        ctx,
+        board,
+        dzDepth,
+        archetype,
+        symmetry,
+        rng
+      );
+    }
   } else {
-    // `no_mans_land` — Continuous Mitered Chevron/Sap Entrenchments, Raised Ground & Landmarks FIRST!
-    // 1) Continuous 3-4-segment bent chevron / sap entrenchments (7"-11" total run, chamfered terminal ends, >= 0.8" clear of DZs, Objectives & watercourses)
+    // `no_mans_land` — Anti-clumped 3-4-segment duckboard NML trenches (2-3 on 36x36, 3-4 on 48x48), Raised Ground & Landmarks FIRST!
+    const nmlTrenchTarget =
+      W >= 44
+        ? symmetry === "asymmetric"
+          ? rng() < 0.5
+            ? 3
+            : 4
+          : 2
+        : symmetry === "asymmetric"
+        ? rng() < 0.5
+          ? 2
+          : 3
+        : 1;
     placeBentChevronEntrenchments(
       ctx,
       board,
@@ -1560,12 +2359,13 @@ function buildSingleCandidateBattlefield(
       archetype,
       symmetry,
       rng,
-      pairTarget
+      nmlTrenchTarget,
+      { relaxParapets: relaxOptional }
     );
 
-    // 2) Raised ground (`rocky_plateau` + berms/revetments)
+    // 2) Raised ground (`rocky_plateau` with rear approach + `earthwork_artillery_berm`)
     let raisedPlaced = 0;
-    if (rng() < 0.78) {
+    if (rng() < 0.84) {
       raisedPlaced += scatterViaPoissonFreeSpace(
         ctx,
         board,
@@ -1578,9 +2378,9 @@ function buildSingleCandidateBattlefield(
           xMin: 4.5,
           xMax: W - 4.5,
           yMin: 3.7,
-          yMax: symmetry === "asymmetric" ? H - 3.7 : H * 0.5 - 1.0,
+          yMax: symmetry === "asymmetric" ? H - 3.7 : H * 0.5 - 1.1,
           minPoissonDist: 5.2,
-          rotChoicesDeg: [-30, -15, 0, 15, 30, 45],
+          rotChoicesDeg: [-28, -15, 0, 15, 28, 42],
         }
       );
     }
@@ -1592,18 +2392,14 @@ function buildSingleCandidateBattlefield(
         symmetry,
         rng,
         {
-          prefabPool: [
-            "rocky_plateau",
-            "earthwork_artillery_berm",
-            "trench_revetment_block",
-          ],
+          prefabPool: ["rocky_plateau", "earthwork_artillery_berm"],
           targetPairsOrCount: pairTarget - raisedPlaced,
           xMin: 4.4,
           xMax: W - 4.4,
           yMin: 3.6,
-          yMax: symmetry === "asymmetric" ? H - 3.6 : H * 0.5 - 0.9,
+          yMax: symmetry === "asymmetric" ? H - 3.6 : H * 0.5 - 1.1,
           minPoissonDist: 4.8,
-          rotChoicesDeg: [-30, -15, 0, 15, 30],
+          rotChoicesDeg: [-28, -15, 0, 15, 28],
         }
       );
     }
@@ -1611,13 +2407,14 @@ function buildSingleCandidateBattlefield(
     // 3) Stack 1-2 hilltop cover/landmark child pieces wholly inside placed `rocky_plateau`s
     populateStackedHilltopFeatures(ctx, board, symmetry, rng);
 
-    // 4) Mandatory Landmarks (>= 2 equiv)
+    // 4) Mandatory Landmarks (>= 2 equiv on 36x36, >= 3 equiv scaled on 48x48)
+    const landmarkMin = W >= 44 ? 3 : 2;
     const preLandmarkQuotas = computeArchetypeQuotaSummary(ctx.terrain);
-    if (preLandmarkQuotas.landmarksEquiv < 2) {
+    if (preLandmarkQuotas.landmarksEquiv < landmarkMin) {
       const needLmGroups =
         symmetry === "asymmetric"
-          ? 2 - preLandmarkQuotas.landmarksEquiv
-          : 1;
+          ? landmarkMin - preLandmarkQuotas.landmarksEquiv
+          : Math.ceil((landmarkMin - preLandmarkQuotas.landmarksEquiv) * 0.5);
       scatterViaPoissonFreeSpace(ctx, board, dzDepth, symmetry, rng, {
         prefabPool: landmarkPool,
         targetPairsOrCount: needLmGroups,
@@ -1674,45 +2471,58 @@ function buildSingleCandidateBattlefield(
           symmetry === "asymmetric" ? 2 - curQ.difficultEquiv : 1,
         xMin: 3.2,
         xMax: W - 3.2,
-        yMin: 2.8,
-        yMax: symmetry === "asymmetric" ? H - 2.8 : H * 0.5 + 0.5,
+        yMin: dzDepth + 0.8,
+        yMax: symmetry === "asymmetric" ? H - dzDepth - 0.8 : H * 0.5 + 0.5,
         minPoissonDist: 3.5,
       });
     }
-    scatterViaPoissonFreeSpace(ctx, board, dzDepth, symmetry, rng, {
-      prefabPool: linearCoverPool,
-      targetPairsOrCount: 1,
-      xMin: 3.6,
-      xMax: W - 3.6,
-      yMin: 3.0,
-      yMax: symmetry === "asymmetric" ? H - 3.0 : H * 0.5 - 0.5,
-      minPoissonDist: 4.2,
-    });
+    if (!(archetype === "trench_lines" && W < 44 && curQ.linearCoverEquiv >= 2)) {
+      scatterViaPoissonFreeSpace(ctx, board, dzDepth, symmetry, rng, {
+        prefabPool: linearCoverPool,
+        targetPairsOrCount: W >= 44 ? (symmetry === "asymmetric" ? 3 : 2) : 1,
+        xMin: 3.6,
+        xMax: W - 3.6,
+        yMin: dzDepth + 1.8,
+        yMax: symmetry === "asymmetric" ? H - dzDepth - 1.8 : H * 0.5 - 1.1,
+        minPoissonDist: 4.2,
+        rotChoicesDeg: [-45, -25, 0, 25, 45],
+      });
+    }
   } else {
-    scatterViaPoissonFreeSpace(ctx, board, dzDepth, symmetry, rng, {
-      prefabPool: [
-        "rubble_field",
-        "shell_crater",
-        "difficult_mud_shellscrape",
-      ],
-      targetPairsOrCount: pairTarget,
-      xMin: 3.4,
-      xMax: W - 3.4,
-      yMin: 2.8,
-      yMax: symmetry === "asymmetric" ? H - 2.8 : H * 0.5 + 0.5,
-      minPoissonDist: 3.6,
-    });
+    const preDiffQ = computeArchetypeQuotaSummary(ctx.terrain);
+    const diffNeeded =
+      W < 44
+        ? Math.max(0, 2 - preDiffQ.difficultEquiv)
+        : symmetry === "asymmetric"
+        ? 3
+        : 2;
+    if (diffNeeded > 0) {
+      scatterViaPoissonFreeSpace(ctx, board, dzDepth, symmetry, rng, {
+        prefabPool: difficultPool,
+        targetPairsOrCount:
+          symmetry === "asymmetric" ? diffNeeded : Math.ceil(diffNeeded * 0.5),
+        xMin: 3.4,
+        xMax: W - 3.4,
+        yMin: dzDepth + 0.8,
+        yMax: symmetry === "asymmetric" ? H - dzDepth - 0.8 : H * 0.5 + 0.5,
+        minPoissonDist: 3.8,
+      });
+    }
     const curQ = computeArchetypeQuotaSummary(ctx.terrain);
-    if (curQ.linearCoverEquiv < 2) {
+    const minLinCover = W >= 44 ? 3 : 2;
+    if (curQ.linearCoverEquiv < minLinCover) {
       scatterViaPoissonFreeSpace(ctx, board, dzDepth, symmetry, rng, {
         prefabPool: linearCoverPool,
         targetPairsOrCount:
-          symmetry === "asymmetric" ? 2 - curQ.linearCoverEquiv : 1,
+          symmetry === "asymmetric"
+            ? minLinCover - curQ.linearCoverEquiv
+            : Math.ceil((minLinCover - curQ.linearCoverEquiv) * 0.5),
         xMin: 3.6,
         xMax: W - 3.6,
-        yMin: 2.6,
-        yMax: symmetry === "asymmetric" ? H - 2.6 : H * 0.5 - 0.5,
+        yMin: dzDepth + 1.6,
+        yMax: symmetry === "asymmetric" ? H - dzDepth - 1.6 : H * 0.5 - 1.1,
         minPoissonDist: 3.8,
+        rotChoicesDeg: [-42, -22, 0, 22, 42],
       });
     }
   }
@@ -1785,55 +2595,95 @@ function buildSingleCandidateBattlefield(
     let addedEquiv = 0;
     let pickStep = 0;
 
-    for (const scatterBuf of [0.24, 0.12]) {
+    const maxSmokeClouds = W < 44 ? 3 : 5;
+    for (const scatterBuf of [0.24, 0.12, 0.06]) {
       if (addedEquiv >= neededEquivCount) break;
       for (const pt of rawGridPts) {
         if (addedEquiv >= neededEquivCount) break;
-        const pid = prefabIds[pickStep % prefabIds.length];
-        const isSoft = SOFT_AREA_OR_LOW_COVER_IDS.has(pid);
-        const bldgBuf = isSoft
-          ? scatterBuf
-          : scatterBuf < 0.2
-          ? 0.55
-          : undefined;
-        for (const rot of rotSlice) {
-          if (
-            pt.y <= yHigh + 0.05 &&
-            tryPlaceSymmetryAwarePrefab(ctx, board, dzDepth, symmetry, rng, {
-              southPrefabId: pid,
-              center: pt,
-              rotDeg: rot,
-              buildingBufferInches: bldgBuf,
-              scatterBufferInches: scatterBuf,
-            })
-          ) {
-            const isCenterSingle =
-              Math.abs(pt.x - W * 0.5) < 0.15 && Math.abs(pt.y - H * 0.5) < 0.15;
-            addedEquiv +=
-              symmetry === "asymmetric" || isCenterSingle ? 1 : 2;
-            pickStep += 1;
-            break;
+        const isCenterCandidate =
+          Math.abs(pt.x - W * 0.5) < 0.15 && Math.abs(pt.y - H * 0.5) < 0.15;
+        let placedAtPt = false;
+        for (let k = 0; k < prefabIds.length && !placedAtPt; k++) {
+          const pid = prefabIds[(pickStep + k) % prefabIds.length];
+          if (pid === "thick_smoke_bank") {
+            const curSmoke = ctx.terrain.filter((p) =>
+              p.tags.includes("smoke")
+            ).length;
+            const smokeAdd =
+              symmetry === "asymmetric" || isCenterCandidate ? 1 : 2;
+            if (curSmoke + smokeAdd > maxSmokeClouds) {
+              if (
+                symmetry !== "rotational_180" &&
+                curSmoke + 1 <= maxSmokeClouds &&
+                isCenterCandidate
+              ) {
+                // allow center single
+              } else if (
+                symmetry === "quasi_symmetric" &&
+                curSmoke + 1 <= maxSmokeClouds
+              ) {
+                // fall through to asymmetric single below
+              } else {
+                continue;
+              }
+            }
           }
-          if (
-            symmetry === "quasi_symmetric" &&
-            tryPlaceSymmetryAwarePrefab(
-              ctx,
-              board,
-              dzDepth,
-              "asymmetric",
-              rng,
-              {
+          const isSoft = SOFT_AREA_OR_LOW_COVER_IDS.has(pid);
+          const bldgBuf = isSoft
+            ? scatterBuf
+            : scatterBuf < 0.2
+            ? 0.55
+            : undefined;
+          for (const rot of rotSlice) {
+            const canTryPrimary =
+              pid !== "thick_smoke_bank" ||
+              ctx.terrain.filter((p) => p.tags.includes("smoke")).length +
+                (symmetry === "asymmetric" || isCenterCandidate ? 1 : 2) <=
+                maxSmokeClouds;
+            if (
+              canTryPrimary &&
+              pt.y <= yHigh + 0.05 &&
+              tryPlaceSymmetryAwarePrefab(ctx, board, dzDepth, symmetry, rng, {
                 southPrefabId: pid,
                 center: pt,
                 rotDeg: rot,
                 buildingBufferInches: bldgBuf,
                 scatterBufferInches: scatterBuf,
-              }
-            )
-          ) {
-            addedEquiv += 1;
-            pickStep += 1;
-            break;
+              })
+            ) {
+              addedEquiv +=
+                symmetry === "asymmetric" || isCenterCandidate ? 1 : 2;
+              pickStep += 1;
+              placedAtPt = true;
+              break;
+            }
+            const canTryAsymSingle =
+              pid !== "thick_smoke_bank" ||
+              ctx.terrain.filter((p) => p.tags.includes("smoke")).length + 1 <=
+                maxSmokeClouds;
+            if (
+              canTryAsymSingle &&
+              symmetry === "quasi_symmetric" &&
+              tryPlaceSymmetryAwarePrefab(
+                ctx,
+                board,
+                dzDepth,
+                "asymmetric",
+                rng,
+                {
+                  southPrefabId: pid,
+                  center: pt,
+                  rotDeg: rot,
+                  buildingBufferInches: bldgBuf,
+                  scatterBufferInches: scatterBuf,
+                }
+              )
+            ) {
+              addedEquiv += 1;
+              pickStep += 1;
+              placedAtPt = true;
+              break;
+            }
           }
         }
       }
@@ -1841,19 +2691,52 @@ function buildSingleCandidateBattlefield(
   };
 
   let quotasNow = computeArchetypeQuotaSummary(ctx.terrain);
-  const yTopSearchMax = symmetry === "asymmetric" ? H - 2.6 : H * 0.5 - 0.4;
+  const yTopSearchMax =
+    symmetry === "asymmetric" ? H - dzDepth - 1.2 : H * 0.5 - 1.1;
 
-  if (archetype === "no_mans_land" && quotasNow.trenchesEquiv < 2) {
-    placeBentChevronEntrenchments(
-      ctx,
-      board,
-      dzDepth,
-      archetype,
-      symmetry,
-      rng,
-      1
-    );
-    quotasNow = computeArchetypeQuotaSummary(ctx.terrain);
+  const countStandaloneNmlTrenches = (): number => {
+    const nets = new Set<string>();
+    for (const p of ctx.terrain) {
+      if (!p.tags.includes("trench") || p.tags.includes("frontline_dz_trench")) {
+        continue;
+      }
+      const net = p.tags.find((t) => t.startsWith("trench_net_")) ?? p.id;
+      if (net === "trench_net_1" && p.tags.includes("communication_sap")) {
+        continue;
+      }
+      nets.add(net);
+    }
+    return nets.size;
+  };
+
+  const minNmlTrenchCount =
+    archetype === "no_mans_land"
+      ? W >= 44
+        ? 3
+        : 2
+      : archetype === "decimated_ruins"
+      ? W >= 44
+        ? 2
+        : attemptNumber >= 3
+        ? 1
+        : 2
+      : 0;
+  if (minNmlTrenchCount > 0) {
+    const curTrenches = countStandaloneNmlTrenches();
+    if (curTrenches < minNmlTrenchCount) {
+      const rem = minNmlTrenchCount - curTrenches;
+      placeBentChevronEntrenchments(
+        ctx,
+        board,
+        dzDepth,
+        archetype,
+        symmetry,
+        rng,
+        symmetry === "asymmetric" ? rem : Math.ceil(rem * 0.5),
+        { relaxParapets: true }
+      );
+      quotasNow = computeArchetypeQuotaSummary(ctx.terrain);
+    }
   }
 
   if (archetype === "no_mans_land" || archetype === "trench_lines") {
@@ -1865,7 +2748,7 @@ function buildSingleCandidateBattlefield(
       topUpInFreeGridPocket(
         ["ruin_corner_storefront", "ruin_boiler_corridor", "ruin_flatiron_wedge"],
         2 - quotasNow.ruinedBuildingsCount,
-        3.6,
+        nmlRuinYMin,
         yTopSearchMax,
         [0, 90, 180]
       );
@@ -1879,23 +2762,38 @@ function buildSingleCandidateBattlefield(
         archetype,
         symmetry,
         rng,
-        2 - quotasNow.trenchesEquiv
+        2 - quotasNow.trenchesEquiv,
+        { relaxParapets: true }
       );
       quotasNow = computeArchetypeQuotaSummary(ctx.terrain);
-      if (quotasNow.trenchesEquiv < 2) {
-        topUpInFreeGridPocket(
-          ["emplacement_mortar_pit"],
-          2 - quotasNow.trenchesEquiv,
-          dzDepth + 1.2,
-          yTopSearchMax,
-          [-15, 0, 15]
-        );
-        quotasNow = computeArchetypeQuotaSummary(ctx.terrain);
-      }
+    }
+    if (archetype === "trench_lines" && quotasNow.raisedGroundEquiv < 1) {
+      ensureTrenchLinesRaisedGroundQuota(
+        ctx,
+        board,
+        dzDepth,
+        symmetry,
+        deploymentZones,
+        ruleset,
+        anchorObjectives ? 5 : 0,
+        createMulberry32((subSeed ^ 0x7a3d51e9) >>> 0)
+      );
+      populateStackedHilltopFeatures(ctx, board, symmetry, rng);
+      quotasNow = computeArchetypeQuotaSummary(ctx.terrain);
+    }
+    if (archetype === "trench_lines" && quotasNow.linearCoverEquiv < 2) {
+      topUpInFreeGridPocket(
+        linearCoverPool,
+        2 - quotasNow.linearCoverEquiv,
+        dzDepth + 1.6,
+        yTopSearchMax,
+        [-15, 0, 15]
+      );
+      quotasNow = computeArchetypeQuotaSummary(ctx.terrain);
     }
     if (archetype === "no_mans_land" && quotasNow.raisedGroundEquiv < 2) {
       topUpInFreeGridPocket(
-        ["earthwork_artillery_berm", "trench_revetment_block", "rocky_plateau"],
+        ["earthwork_artillery_berm", "rocky_plateau"],
         2 - quotasNow.raisedGroundEquiv,
         3.4,
         yTopSearchMax,
@@ -1908,7 +2806,7 @@ function buildSingleCandidateBattlefield(
       topUpInFreeGridPocket(
         ["desecrated_shrine", "landmark_felled_statue", "landmark_wrecked_tank"],
         2 - quotasNow.landmarksEquiv,
-        2.6,
+        2.8,
         yTopSearchMax,
         [0, 15, -15]
       );
@@ -1918,30 +2816,26 @@ function buildSingleCandidateBattlefield(
       topUpInFreeGridPocket(
         ["barbed_wire_roll", "burning_hellfire_crater", "mustard_gas_bog"],
         2 - quotasNow.dangerousEquiv,
-        dzDepth + 1.5,
-        symmetry === "asymmetric" ? H - dzDepth - 1.5 : H * 0.5 - 0.3,
-        [0, 90, 30]
+        dzDepth + 1.45,
+        symmetry === "asymmetric" ? H - dzDepth - 1.45 : H * 0.5,
+        [0, -18, 18]
       );
       quotasNow = computeArchetypeQuotaSummary(ctx.terrain);
     }
     if (quotasNow.difficultEquiv < 2) {
       topUpInFreeGridPocket(
-        [
-          "shell_crater",
-          "difficult_mud_shellscrape",
-          "rubble_field",
-          "shallow_stream_ford",
-        ],
+        difficultPool,
         2 - quotasNow.difficultEquiv,
-        2.5,
+        dzDepth + 0.8,
         yTopSearchMax
       );
       quotasNow = computeArchetypeQuotaSummary(ctx.terrain);
     }
-    if (quotasNow.smokeEquiv < 2) {
+    const minSmokeTarget = W < 44 ? 2 : 3;
+    if (quotasNow.smokeEquiv < minSmokeTarget) {
       topUpInFreeGridPocket(
         ["thick_smoke_bank"],
-        2 - quotasNow.smokeEquiv,
+        minSmokeTarget - quotasNow.smokeEquiv,
         dzDepth + 3.25,
         symmetry === "asymmetric" ? H - dzDepth - 3.25 : H * 0.5,
         [90, 0, -25]
@@ -1958,7 +2852,8 @@ function buildSingleCandidateBattlefield(
       archetype,
       symmetry,
       rng,
-      1
+      1,
+      { relaxParapets: relaxOptional }
     );
     quotasNow = computeArchetypeQuotaSummary(ctx.terrain);
   }
@@ -1989,7 +2884,7 @@ function buildSingleCandidateBattlefield(
               "ruin_shattered_bastion",
             ],
             6 - computeArchetypeQuotaSummary(ctx.terrain).ruinedBuildingsCount,
-            3.65,
+            nmlRuinYMin,
             yTopSearchMax,
             [0, 90, 180]
           );
@@ -2035,11 +2930,11 @@ function buildSingleCandidateBattlefield(
           ));
       if (!addedPartner) {
         topUpInFreeGridPocket(
-          ["earthwork_artillery_berm", "trench_revetment_block", "rocky_plateau"],
+          ["earthwork_artillery_berm", "rocky_plateau"],
           2,
-          3.65,
+          dzDepth + 1.5,
           yTopSearchMax,
-          [0, 90, 180]
+          [-15, 0, 15]
         );
       }
       snapBridgesBetweenElevatedStructures(
@@ -2053,9 +2948,9 @@ function buildSingleCandidateBattlefield(
     }
     if (quotasNow.difficultEquiv < 2) {
       topUpInFreeGridPocket(
-        ["shell_crater", "difficult_mud_shellscrape", "rubble_field"],
+        difficultPool,
         2 - quotasNow.difficultEquiv,
-        2.6,
+        dzDepth + 0.8,
         yTopSearchMax
       );
       quotasNow = computeArchetypeQuotaSummary(ctx.terrain);
@@ -2076,18 +2971,44 @@ function buildSingleCandidateBattlefield(
     }
   }
 
-  // 4. Optional Decorative Tactical Satellites & 0.85"-1.10" Infantry Squeeze Shortcuts LAST
-  //    (Consumes remaining free street/flank pockets without ever starving mandatory archetype quotas!)
-  placeInfantrySqueezeShortcuts(
-    ctx,
-    board,
-    dzDepth,
-    symmetry,
-    rng,
-    symmetry === "asymmetric" ? 2 : 1
-  );
+  if (
+    allowEarlyQuotaAbort &&
+    archetype === "trench_lines" &&
+    (quotasNow.trenchesEquiv < 4 ||
+      quotasNow.raisedGroundEquiv < 1 ||
+      quotasNow.landmarksEquiv < 2 ||
+      quotasNow.linearCoverEquiv < 2)
+  ) {
+    return { deploymentZones, terrain: ctx.terrain, scenarioMarkers };
+  }
 
-  const satTarget =
+  // 3B. Independent Per-DZ Staging Guarantee on 12" Deployment Zones (`48"×48"`)
+  //     (2-3 non-hazardous staging pieces in BOTH South DZ and North DZ even in `asymmetric` mode, >= 75% deployable)
+  if (dzDepth >= 10) {
+    ensureTwelveInchPerDzStaging(
+      ctx,
+      board,
+      dzDepth,
+      archetype,
+      symmetry,
+      rng
+    );
+  }
+
+  // 4. Optional Decorative Tactical Satellites & 0.85"-1.10" Infantry Squeeze Shortcuts LAST
+  //    (Relaxed automatically on attempt >= 4 per Stop-Loss Rule so crowded seeds converge fast!)
+  if (!relaxOptional) {
+    placeInfantrySqueezeShortcuts(
+      ctx,
+      board,
+      dzDepth,
+      symmetry,
+      rng,
+      symmetry === "asymmetric" ? 2 : 1
+    );
+  }
+
+  const baseSatTarget =
     archetype === "decimated_ruins"
       ? symmetry === "asymmetric"
         ? 3
@@ -2095,16 +3016,990 @@ function buildSingleCandidateBattlefield(
       : symmetry === "asymmetric"
       ? 2
       : 1;
-  placeTacticalSatelliteClusters(ctx, board, dzDepth, symmetry, rng, {
-    prefabPool: satelliteCoverAndRubblePool,
-    targetGroups: satTarget,
-  });
+  const satTarget = relaxOptional
+    ? Math.max(0, Math.floor(baseSatTarget * 0.5))
+    : W >= 44
+    ? baseSatTarget + 1
+    : baseSatTarget;
+  if (satTarget > 0) {
+    placeTacticalSatelliteClusters(ctx, board, dzDepth, symmetry, rng, {
+      prefabPool: satelliteCoverAndRubblePool,
+      targetGroups: satTarget,
+    });
+  }
+
+  // 5. Final Deterministic Non-Overlapping Bowling-Alley Closer (post-trenches, scatter, smoke & satellites)
+  //    Uses an isolated deterministic sub-PRNG so zero-open-column maps retain 100% identical RNG streams.
+  closeRemainingBowlingAlleyColumns(
+    ctx,
+    board,
+    dzDepth,
+    archetype,
+    symmetry,
+    ruleset,
+    anchorObjectives ? 5 : 0,
+    createMulberry32((subSeed ^ 0x5bf03635) >>> 0)
+  );
 
   return {
     deploymentZones,
     terrain: ctx.terrain,
     scenarioMarkers,
   };
+}
+
+/**
+ * Post-scatter deterministic non-overlapping bowling-alley closer:
+ * Scans the exact `X = 2, 4, ..., W - 2` columns evaluated by `auditBattlefieldGoldenRules`:
+ *  1. First tries compact, threat-facing (`dot >= 0.82` / `>= 0.55`) solid LoS/cover breakers
+ *     (compact sap-elbow sandbag parapet, crescent sandbags, sandbag barricade, shrine monument,
+ *     supply strongpoint, stone wall) in the largest open `Y` pockets along `colX`, verifying
+ *     `0` polygon overlaps and `>= 2` `60mm` BFS lanes + all Objectives reachable.
+ *  2. Falls back to a compact non-overlapping `thick_smoke_bank` (`100%` Open for `60mm` BFS +
+ *     `100%` `0"` LoS blocker) — or relocates an existing redundant smoke cloud/pair whose `X`
+ *     column is already blocked by an Objective ruin so `36"×36"` stays strictly `<= 3` smoke clouds.
+ */
+function closeRemainingBowlingAlleyColumns(
+  ctx: PrefabSpawnContext,
+  board: BoardConfig,
+  dzDepth: number,
+  archetype: BattlefieldArchetypeId,
+  symmetry: MatchSymmetryMode,
+  ruleset: RulesetConstants,
+  expectedObjectives: number,
+  rng: () => number
+): void {
+  const W = board.width;
+  const H = board.height;
+  const ySouthProbe = Math.max(1.2, dzDepth - 1.0);
+  const yNorthProbe = Math.min(H - 1.2, H - dzDepth + 1.0);
+  const obsSouth32 = makeAuditDummyProfile("obs_s", "south", 32, 1.5);
+  const obsNorth32 = makeAuditDummyProfile("obs_n", "north", 32, 1.5);
+  const maxSmokeCap = W < 44 ? 3 : 5;
+
+  const isAuditColumnProtected = (
+    colX: number,
+    terrainList: readonly TerrainPiece[] = ctx.terrain
+  ): boolean => {
+    const sPos = makeAuditDummyState(colX, ySouthProbe, 0, "south");
+    const nPos = makeAuditDummyState(colX, yNorthProbe, 0, "north");
+    const colTerrain: TerrainPiece[] = [];
+    const localNorthCov: TerrainPiece[] = [];
+    const localSouthCov: TerrainPiece[] = [];
+
+    for (let i = 0; i < terrainList.length; i++) {
+      const p = terrainList[i];
+      if (
+        !p.tags.includes("smoke") &&
+        p.blockingZ <= 0.05 &&
+        Math.abs(p.floorZ) <= 0.05 &&
+        p.undersideZ === undefined
+      ) {
+        continue;
+      }
+      const bb = computePointsBBox(p.points);
+      if (colX + 0.75 >= bb.minX && colX - 0.75 <= bb.maxX) {
+        colTerrain.push(p);
+      }
+      if (!p.tags.includes("smoke") && p.tags.includes("cover")) {
+        if (colX + 1.1 >= bb.minX && colX - 1.1 <= bb.maxX) {
+          if (yNorthProbe + 1.1 >= bb.minY && yNorthProbe - 1.1 <= bb.maxY) {
+            localNorthCov.push(p);
+          }
+          if (ySouthProbe + 1.1 >= bb.minY && ySouthProbe - 1.1 <= bb.maxY) {
+            localSouthCov.push(p);
+          }
+        }
+      }
+    }
+
+    const los = computeLoS25D({
+      observerProfile: obsSouth32,
+      observerState: sPos,
+      targetProfile: obsNorth32,
+      targetState: nPos,
+      terrain: colTerrain,
+      statusFlags: ruleset.statusFlags,
+      infiniteHeightTags: ruleset.los?.infiniteHeightTags,
+    });
+    if (los.status !== "CLEAR") return true;
+
+    if (
+      localNorthCov.length > 0 &&
+      evaluateTargetCover25D({
+        observerProfile: obsSouth32,
+        observerState: sPos,
+        targetProfile: obsNorth32,
+        targetState: nPos,
+        terrain: localNorthCov,
+        statusFlags: ruleset.statusFlags,
+      }).hasCover
+    ) {
+      return true;
+    }
+    if (
+      localSouthCov.length > 0 &&
+      evaluateTargetCover25D({
+        observerProfile: obsNorth32,
+        observerState: nPos,
+        targetProfile: obsSouth32,
+        targetState: sPos,
+        terrain: localSouthCov,
+        statusFlags: ruleset.statusFlags,
+      }).hasCover
+    ) {
+      return true;
+    }
+    return false;
+  };
+
+  const listOpenColumns = (
+    terrainList: readonly TerrainPiece[] = ctx.terrain
+  ): number[] => {
+    const out: number[] = [];
+    for (let x = 2.0; x <= W - 2.0 + 1e-4; x += 2.0) {
+      if (!isAuditColumnProtected(x, terrainList)) {
+        out.push(roundCoord(x));
+      }
+    }
+    return out;
+  };
+
+  const initialOpen = listOpenColumns();
+  const minSmokeNeeded =
+    archetype === "trench_lines" || archetype === "no_mans_land" ? 2 : 0;
+  const minDangerousNeeded =
+    archetype === "trench_lines" || archetype === "no_mans_land" ? 2 : 0;
+  const minDifficultNeeded = 2;
+  const preQuotas = computeArchetypeQuotaSummary(ctx.terrain);
+  const curSmokeStart = ctx.terrain.filter((p) => p.tags.includes("smoke")).length;
+  if (
+    initialOpen.length === 0 &&
+    curSmokeStart >= minSmokeNeeded &&
+    preQuotas.dangerousEquiv >= minDangerousNeeded &&
+    preQuotas.difficultEquiv >= minDifficultNeeded
+  ) {
+    return;
+  }
+
+  const interiorOpen = initialOpen.filter((x) => x > 4.6 && x < W - 4.6);
+  const outerOpen = initialOpen.filter((x) => x <= 4.6 || x >= W - 4.6);
+  const orderedOpen = [...interiorOpen, ...outerOpen];
+  const dummyDz: DeploymentZone[] = [
+    {
+      id: "dz_south",
+      side: "south",
+      label: "South",
+      points: rectPts(0, 0, W, dzDepth),
+    },
+    {
+      id: "dz_north",
+      side: "north",
+      label: "North",
+      points: rectPts(0, H - dzDepth, W, H),
+    },
+  ];
+
+  const isPieceListCleanNonOverlapping = (
+    pieces: readonly TerrainPiece[],
+    minEdgeGap = 0.04
+  ): boolean => {
+    for (const cand of pieces) {
+      const cBB = computePointsBBox(cand.points);
+      const isSmoke = cand.tags.includes("smoke");
+      for (const pt of cand.points) {
+        if (
+          pt.x < 1.56 ||
+          pt.x > W - 1.56 ||
+          pt.y < (isSmoke ? dzDepth + 2.05 : 1.56) ||
+          pt.y > (isSmoke ? H - dzDepth - 2.05 : H - 1.56)
+        ) {
+          return false;
+        }
+      }
+      for (const ex of ctx.terrain) {
+        if (ex.tags.includes("bridge")) continue;
+        const exBB = computePointsBBox(ex.points);
+        if (!bboxesOverlap(cBB, exBB, minEdgeGap + 0.02)) continue;
+        if (isPolygonGapBelow(cand.points, ex.points, minEdgeGap, cBB, exBB)) {
+          return false;
+        }
+      }
+    }
+    if (pieces.length === 2) {
+      const bb0 = computePointsBBox(pieces[0].points);
+      const bb1 = computePointsBBox(pieces[1].points);
+      if (isPolygonGapBelow(pieces[0].points, pieces[1].points, minEdgeGap, bb0, bb1)) {
+        return false;
+      }
+    }
+    if (pieces.some((p) => p.tags.includes("smoke"))) {
+      // Enforce <= 2 smoke banks within |avgY - H/2| < 2.15" (anti-row constraint)
+      const allSmokes = [
+        ...ctx.terrain.filter((p) => p.tags.includes("smoke")),
+        ...pieces.filter((p) => p.tags.includes("smoke")),
+      ];
+      let eqCount = 0;
+      for (const sm of allSmokes) {
+        const avgY =
+          sm.points.reduce((acc, p) => acc + p.y, 0) / sm.points.length;
+        if (Math.abs(avgY - H * 0.5) < 2.2) eqCount += 1;
+      }
+      if (eqCount > 2) return false;
+    }
+    return true;
+  };
+
+  const findOpenYPocketsAtX = (probeX: number): Array<{ yMid: number; span: number }> => {
+    const stepY = 0.45;
+    const freeYs: number[] = [];
+    for (let y = 2.4; y <= H - 2.4 + 1e-3; y += stepY) {
+      const pt = { x: probeX, y };
+      const hitS = ctx.envelopes.some(
+        (env) =>
+          !env.isBridge &&
+          probeX >= env.bbox.minX - 0.25 &&
+          probeX <= env.bbox.maxX + 0.25 &&
+          y >= env.bbox.minY - 0.25 &&
+          y <= env.bbox.maxY + 0.25 &&
+          env.parts.some(
+            (ep) =>
+              pointInPolygon(pt, ep.points) ||
+              distanceToPolygonEdges(pt, ep.points) < 0.25
+          )
+      );
+      if (hitS) continue;
+      if (symmetry === "rotational_180") {
+        const mPt = { x: W - probeX, y: H - y };
+        const hitN = ctx.envelopes.some(
+          (env) =>
+            !env.isBridge &&
+            mPt.x >= env.bbox.minX - 0.25 &&
+            mPt.x <= env.bbox.maxX + 0.25 &&
+            mPt.y >= env.bbox.minY - 0.25 &&
+            mPt.y <= env.bbox.maxY + 0.25 &&
+            env.parts.some(
+              (ep) =>
+                pointInPolygon(mPt, ep.points) ||
+                distanceToPolygonEdges(mPt, ep.points) < 0.25
+            )
+        );
+        if (hitN) continue;
+      }
+      freeYs.push(y);
+    }
+
+    const pockets: Array<{ yMid: number; span: number }> = [];
+    let i = 0;
+    while (i < freeYs.length) {
+      let j = i;
+      while (j + 1 < freeYs.length && freeYs[j + 1] - freeYs[j] <= stepY + 0.05) {
+        j += 1;
+      }
+      const yA = freeYs[i];
+      const yB = freeYs[j];
+      const span = yB - yA + stepY;
+      if (span >= 0.85) {
+        pockets.push({ yMid: roundCoord((yA + yB) * 0.5), span });
+        if (span >= 3.2) {
+          pockets.push({
+            yMid: roundCoord(yA + (yB - yA) * 0.3),
+            span: span * 0.85,
+          });
+          pockets.push({
+            yMid: roundCoord(yA + (yB - yA) * 0.7),
+            span: span * 0.85,
+          });
+        }
+      }
+      i = j + 1;
+    }
+    // Prefer NML pockets first (sorted by largest open Y span descending), then DZ-apron cover pockets
+    pockets.sort((a, b) => {
+      const aInNml = a.yMid > dzDepth + 0.6 && a.yMid < H - dzDepth - 0.6 ? 1 : 0;
+      const bInNml = b.yMid > dzDepth + 0.6 && b.yMid < H - dzDepth - 0.6 ? 1 : 0;
+      if (aInNml !== bInNml) return bInNml - aInNml;
+      return b.span - a.span;
+    });
+    return pockets;
+  };
+
+  const makeCompactSandbagParapetPair = (
+    center: Point2D,
+    halfSpanX: number,
+    yawOffsetDeg: number,
+    include180Mirror: boolean
+  ): TerrainPiece[] => {
+    const isNorth = center.y > H * 0.5;
+    const rot = normalizeDegrees((isNorth ? 180 : 0) + yawOffsetDeg);
+    const localRect = rectPts(-halfSpanX, -0.32, halfSpanX, 0.32);
+    const ptsA = localRect.map((lp) => {
+      const wp = localToWorld(lp, center, rot);
+      return { x: roundCoord(wp.x), y: roundCoord(wp.y) };
+    });
+    const idxA = ++ctx.seq;
+    const pieceA: TerrainPiece = {
+      id: `ter_gen_${idxA}_1`,
+      label: include180Mirror
+        ? `Sap-Elbow Sandbag Parapet ${idxA} A`
+        : `Sap-Elbow Sandbag Parapet ${idxA}`,
+      presetId: "low_wall",
+      partRole: "cover",
+      floorZ: 1.0,
+      blockingZ: 1.0,
+      tags: [
+        "cover",
+        "blocking",
+        "non_standable",
+        "prefab_sandbag_barricade",
+        "directional_terrain",
+      ],
+      locked: false,
+      points: ptsA,
+    };
+    if (!include180Mirror) return [pieceA];
+    const idxB = ++ctx.seq;
+    const pieceB: TerrainPiece = {
+      ...pieceA,
+      id: `ter_gen_${idxB}_1`,
+      label: `Sap-Elbow Sandbag Parapet ${idxA} B`,
+      points: ptsA.map((pt) => ({
+        x: roundCoord(W - pt.x),
+        y: roundCoord(H - pt.y),
+      })),
+    };
+    return [pieceA, pieceB];
+  };
+
+  const makeCompactOrganicSmokePair = (
+    center: Point2D,
+    rx: number,
+    ry: number,
+    rotDeg: number,
+    include180Mirror: boolean
+  ): TerrainPiece[] => {
+    const verts = 14;
+    const ph0 = rng() * Math.PI * 2;
+    const ph1 = rng() * Math.PI * 2;
+    const localPts: Point2D[] = [];
+    for (let k = 0; k < verts; k++) {
+      const theta = (k / verts) * Math.PI * 2;
+      const harm =
+        1.0 + 0.1 * Math.cos(theta + ph0) + 0.12 * Math.sin(3 * theta + ph1);
+      localPts.push({
+        x: roundCoord(rx * harm * Math.cos(theta)),
+        y: roundCoord(ry * harm * Math.sin(theta)),
+      });
+    }
+    const ptsA = localPts.map((lp) => {
+      const wp = localToWorld(lp, center, rotDeg);
+      return { x: roundCoord(wp.x), y: roundCoord(wp.y) };
+    });
+    const idxA = ++ctx.seq;
+    const pieceA: TerrainPiece = {
+      id: `ter_gen_${idxA}_1`,
+      label: include180Mirror
+        ? `Thick Smoke Bank ${idxA} A`
+        : `Thick Smoke Bank ${idxA}`,
+      presetId: "low_wall",
+      partRole: "smoke",
+      floorZ: 0,
+      blockingZ: 99,
+      tags: ["smoke", "prefab_thick_smoke_bank"],
+      locked: false,
+      points: ptsA,
+    };
+    if (!include180Mirror) return [pieceA];
+    const idxB = ++ctx.seq;
+    const pieceB: TerrainPiece = {
+      ...pieceA,
+      id: `ter_gen_${idxB}_1`,
+      label: `Thick Smoke Bank ${idxA} B`,
+      points: ptsA.map((pt) => ({
+        x: roundCoord(W - pt.x),
+        y: roundCoord(H - pt.y),
+      })),
+    };
+    return [pieceA, pieceB];
+  };
+
+  const verifyPlacementPreservesLanesAndCloses = (
+    targetCols: readonly number[],
+    check60mmLanes: boolean
+  ): boolean => {
+    for (const c of targetCols) {
+      if (!isAuditColumnProtected(c)) return false;
+    }
+    if (!check60mmLanes) return true;
+    const quickAudit = auditBattlefieldGoldenRules({
+      board,
+      archetype,
+      terrain: ctx.terrain,
+      deploymentZones: dummyDz,
+      ruleset,
+      expectedObjectives,
+    });
+    return (
+      quickAudit.solidOverlapClean &&
+      quickAudit.outerEdgeMarginClean &&
+      quickAudit.saint60mmReachableObjectives >= expectedObjectives &&
+      quickAudit.saint60mmDistinctCrossingRoutes >= 2 &&
+      quickAudit.southProtectedDzSlots >= 8 &&
+      quickAudit.northProtectedDzSlots >= 8
+    );
+  };
+
+  const handledCols = new Set<number>();
+
+  for (const colX of orderedOpen) {
+    if (handledCols.has(colX)) continue;
+    if (isAuditColumnProtected(colX)) {
+      handledCols.add(colX);
+      continue;
+    }
+    const mirrorColX = roundCoord(W - colX);
+    const targetCols =
+      symmetry === "rotational_180" && Math.abs(mirrorColX - colX) > 0.1
+        ? [colX, mirrorColX]
+        : [colX];
+    for (const tc of targetCols) handledCols.add(tc);
+
+    const isOuterFlank = colX <= 4.6 || colX >= W - 4.6;
+    const xProbeList = isOuterFlank
+      ? [
+          roundCoord(colX < W * 0.5 ? 3.25 : W - 3.25),
+          roundCoord(colX < W * 0.5 ? 4.05 : W - 4.05),
+          roundCoord(colX < W * 0.5 ? 4.65 : W - 4.65),
+        ]
+      : [
+          colX,
+          roundCoord(Math.max(2.6, colX - 0.35)),
+          roundCoord(Math.min(W - 2.6, colX + 0.35)),
+          roundCoord(Math.max(2.6, colX - 0.75)),
+          roundCoord(Math.min(W - 2.6, colX + 0.75)),
+        ];
+
+    const densePocketCenters: Point2D[] = [];
+    const seenDenseKeys = new Set<string>();
+    const pushDenseCenter = (x: number, y: number): void => {
+      const key = `${Math.round(x * 4)}_${Math.round(y * 2)}`;
+      if (seenDenseKeys.has(key)) return;
+      seenDenseKeys.add(key);
+      densePocketCenters.push({ x, y });
+    };
+    for (const px of xProbeList) {
+      for (const pk of findOpenYPocketsAtX(px)) {
+        pushDenseCenter(px, pk.yMid);
+      }
+      for (const extraY of [
+        roundCoord(H * 0.5 - 1.15),
+        roundCoord(H * 0.5 + 1.15),
+        roundCoord(H * 0.5),
+        roundCoord(dzDepth + 1.1),
+        roundCoord(H - dzDepth - 1.1),
+        roundCoord(ySouthProbe + 0.88),
+        roundCoord(ySouthProbe - 0.88),
+        roundCoord(yNorthProbe - 0.88),
+      ]) {
+        pushDenseCenter(px, extraY);
+      }
+    }
+    const candidateCenters = densePocketCenters.slice(0, 14);
+
+    let closed = false;
+    const symModesToTry: MatchSymmetryMode[] =
+      symmetry === "rotational_180"
+        ? ["rotational_180"]
+        : symmetry === "quasi_symmetric"
+        ? ["quasi_symmetric", "asymmetric"]
+        : ["asymmetric"];
+
+    // 2.1A: Try 100% 60mm-BFS-passable 1.0" threat-facing cover/LoS breakers FIRST
+    //       (standard crescent/sandbag prefabs + compact sap-elbow sandbag parapets in tight pockets)
+    for (const mode of symModesToTry) {
+      if (closed) break;
+      for (const pid of ["cover_crescent_sandbags", "sandbag_barricade"] as const) {
+        if (closed) break;
+        for (const pt of candidateCenters) {
+          // A 1.0" breaker closes the column either in central NML [dzDepth+8.0, H-dzDepth-8.0],
+          // on the center column when mirrored across H/2, or on the DZ apron within 1.2" of sPos/nPos!
+          const closesAt1In =
+            Math.abs(colX - W * 0.5) <= 0.5 ||
+            (pt.y >= dzDepth + 8.0 && pt.y <= H - dzDepth - 8.0) ||
+            Math.abs(pt.y - ySouthProbe) <= 1.2 ||
+            Math.abs(pt.y - yNorthProbe) <= 1.2;
+          if (!closesAt1In) continue;
+
+          const savedLen = ctx.terrain.length;
+          const savedEnv = ctx.envelopes.length;
+          const savedSeq = ctx.seq;
+          if (
+            tryPlaceSymmetryAwarePrefab(ctx, board, dzDepth, mode, rng, {
+              southPrefabId: pid,
+              center: pt,
+              rotDeg: [-10, 0, 10][Math.floor(rng() * 3)],
+              buildingBufferInches: 0.04,
+              scatterBufferInches: 0.04,
+            })
+          ) {
+            if (verifyPlacementPreservesLanesAndCloses(targetCols, false)) {
+              closed = true;
+              break;
+            }
+            ctx.terrain.length = savedLen;
+            ctx.envelopes.length = savedEnv;
+            ctx.seq = savedSeq;
+          }
+        }
+      }
+    }
+
+    // Compact sap-elbow sandbag parapet (1.16"-3.1" x 0.56", 1.0" Z -> 100% 60mm passable, dot >= 0.96 >= 0.82)
+    if (!closed) {
+      const include180 = symmetry === "rotational_180";
+      for (const halfSpan of [1.55, 1.18, 0.86, 0.58]) {
+        if (closed) break;
+        for (const pt of densePocketCenters) {
+          if (Math.abs(pt.y - H * 0.5) < 0.65) continue;
+          if (Math.abs(pt.x - colX) > halfSpan - 0.08) continue;
+          const closesAt1In =
+            Math.abs(colX - W * 0.5) <= 0.5 ||
+            (pt.y >= dzDepth + 8.0 && pt.y <= H - dzDepth - 8.0) ||
+            Math.abs(pt.y - ySouthProbe) <= 1.15 ||
+            Math.abs(pt.y - yNorthProbe) <= 1.15;
+          if (!closesAt1In) continue;
+
+          const savedLen = ctx.terrain.length;
+          const savedEnv = ctx.envelopes.length;
+          const savedSeq = ctx.seq;
+          const yaw = halfSpan <= 0.7 ? 0 : [-8, 0, 8][Math.floor(rng() * 3)];
+          const pieces = makeCompactSandbagParapetPair(
+            pt,
+            halfSpan,
+            yaw,
+            include180
+          );
+          if (isPieceListCleanNonOverlapping(pieces, 0.03)) {
+            for (const p of pieces) registerPlacedGroup(ctx, [p]);
+            if (verifyPlacementPreservesLanesAndCloses(targetCols, false)) {
+              closed = true;
+              break;
+            }
+            ctx.terrain.length = savedLen;
+            ctx.envelopes.length = savedEnv;
+          }
+          ctx.seq = savedSeq;
+        }
+      }
+    }
+
+    // 2.1B: Try tall >= 1.5" solid monuments / walls (blocks LoS at ANY NML Y!), strictly verifying >= 2 60mm BFS lanes!
+    if (!closed) {
+      const solidPrefabs = [
+        "desecrated_shrine",
+        "cover_supply_strongpoint",
+        "ruined_stone_wall",
+      ] as const;
+      const nmlCenters = candidateCenters
+        .filter((pt) => pt.y >= dzDepth + 0.6 && pt.y <= H - dzDepth - 0.6)
+        .slice(0, 5);
+      for (const mode of symModesToTry) {
+        if (closed) break;
+        for (const pid of solidPrefabs) {
+          if (closed) break;
+          for (const pt of nmlCenters) {
+            const savedLen = ctx.terrain.length;
+            const savedEnv = ctx.envelopes.length;
+            const savedSeq = ctx.seq;
+            if (
+              tryPlaceSymmetryAwarePrefab(ctx, board, dzDepth, mode, rng, {
+                southPrefabId: pid,
+                center: pt,
+                rotDeg: [-12, 0, 12][Math.floor(rng() * 3)],
+                buildingBufferInches: 0.05,
+                scatterBufferInches: 0.05,
+              })
+            ) {
+              if (verifyPlacementPreservesLanesAndCloses(targetCols, true)) {
+                closed = true;
+                break;
+              }
+              ctx.terrain.length = savedLen;
+              ctx.envelopes.length = savedEnv;
+              ctx.seq = savedSeq;
+            }
+          }
+        }
+      }
+    }
+
+    // 2.2: Non-overlapping `thick_smoke_bank` (100% 60mm passable + infinite-Z 0" LoS blocker),
+    //      relocating a redundant Objective-shadowed smoke cloud/pair if the board smoke cap is full!
+    if (!closed) {
+      const include180 = symmetry === "rotational_180";
+      const smokeAddCount = include180 ? 2 : 1;
+      const smokeCenters = densePocketCenters.filter(
+        (pt) => pt.y >= dzDepth + 3.15 && pt.y <= H - dzDepth - 3.15
+      );
+
+      const tryInsertSmokeAtOpenPocket = (): boolean => {
+        // First try standard prefab, then compact organic multi-lobe smoke plumes for tight trench-to-ruin gaps
+        const smokeSizes: ReadonlyArray<readonly [number, number, number]> = [
+          [2.15, 1.15, 90],
+          [1.85, 1.05, 90],
+          [1.55, 0.95, 90],
+          [1.65, 0.95, 0],
+          [1.25, 0.78, 90],
+          [1.05, 0.68, 90],
+        ];
+        for (const [rx, ry, baseRot] of smokeSizes) {
+          for (const pt of smokeCenters) {
+            if (Math.abs(pt.x - colX) > (baseRot === 90 ? ry + 0.35 : rx + 0.35)) {
+              continue;
+            }
+            const savedLen = ctx.terrain.length;
+            const savedEnv = ctx.envelopes.length;
+            const savedSeq = ctx.seq;
+            const rot = baseRot + [-12, 0, 12][Math.floor(rng() * 3)];
+            const pieces = makeCompactOrganicSmokePair(
+              pt,
+              rx,
+              ry,
+              rot,
+              include180
+            );
+            if (isPieceListCleanNonOverlapping(pieces, 0.04)) {
+              for (const p of pieces) registerPlacedGroup(ctx, [p]);
+              if (verifyPlacementPreservesLanesAndCloses(targetCols, false)) {
+                return true;
+              }
+              ctx.terrain.length = savedLen;
+              ctx.envelopes.length = savedEnv;
+            }
+            ctx.seq = savedSeq;
+          }
+        }
+        return false;
+      };
+
+      const curSmokePieces = ctx.terrain.filter((p) => p.tags.includes("smoke"));
+      if (curSmokePieces.length + smokeAddCount <= maxSmokeCap) {
+        closed = tryInsertSmokeAtOpenPocket();
+      } else {
+        // Relocate an existing redundant smoke cloud (or 180°-mirrored pair) whose X column is already blocked!
+        const beforeOpenCount = listOpenColumns().length;
+        const candidateRemovals: TerrainPiece[][] = [];
+        if (include180) {
+          const usedIds = new Set<string>();
+          for (const sm of curSmokePieces) {
+            if (usedIds.has(sm.id)) continue;
+            const cA = polygonCentroid(sm.points);
+            const partner = curSmokePieces.find((o) => {
+              if (o.id === sm.id || usedIds.has(o.id)) return false;
+              const cB = polygonCentroid(o.points);
+              return Math.hypot(cB.x - (W - cA.x), cB.y - (H - cA.y)) < 0.25;
+            });
+            if (partner) {
+              usedIds.add(sm.id);
+              usedIds.add(partner.id);
+              candidateRemovals.push([sm, partner]);
+            }
+          }
+        } else {
+          for (const sm of curSmokePieces) {
+            candidateRemovals.push([sm]);
+          }
+        }
+
+        for (const remGroup of candidateRemovals) {
+          const remIds = new Set(remGroup.map((p) => p.id));
+          const withoutTerrain = ctx.terrain.filter((p) => !remIds.has(p.id));
+          const newlyOpenedCols = listOpenColumns(withoutTerrain).filter(
+            (oc) => !targetCols.includes(oc)
+          );
+          const snapTerrain = [...ctx.terrain];
+          const snapEnvs = [...ctx.envelopes];
+          const snapSeq = ctx.seq;
+
+          ctx.terrain = withoutTerrain;
+          ctx.envelopes = ctx.envelopes.filter(
+            (env) => !env.parts.some((p) => remIds.has(p.id))
+          );
+
+          // If removing an outer-flank smoke cloud/pair opened its column, cover that outer flank with a 1.0" sandbag barricade first!
+          let outerReplacementOk = true;
+          if (newlyOpenedCols.length > 0) {
+            const remCenter = polygonCentroid(remGroup[0].points);
+            const repMode: MatchSymmetryMode = include180
+              ? "rotational_180"
+              : "asymmetric";
+            let replaced = false;
+            for (const repY of [
+              roundCoord(H * 0.5 - 1.1),
+              roundCoord(ySouthProbe + 0.92),
+              roundCoord(remCenter.y),
+            ]) {
+              if (Math.abs(repY - H * 0.5) < 0.75) continue;
+              const repX = roundCoord(
+                Math.max(4.05, Math.min(W - 4.05, remCenter.x))
+              );
+              if (
+                tryPlaceSymmetryAwarePrefab(ctx, board, dzDepth, repMode, rng, {
+                  southPrefabId: "cover_crescent_sandbags",
+                  center: { x: repX, y: repY },
+                  rotDeg: 0,
+                  buildingBufferInches: 0.04,
+                  scatterBufferInches: 0.04,
+                }) ||
+                tryPlaceSymmetryAwarePrefab(ctx, board, dzDepth, repMode, rng, {
+                  southPrefabId: "sandbag_barricade",
+                  center: {
+                    x: roundCoord(Math.max(4.62, Math.min(W - 4.62, remCenter.x))),
+                    y: repY,
+                  },
+                  rotDeg: 0,
+                  buildingBufferInches: 0.04,
+                  scatterBufferInches: 0.04,
+                })
+              ) {
+                if (newlyOpenedCols.every((oc) => isAuditColumnProtected(oc))) {
+                  replaced = true;
+                  break;
+                }
+              }
+            }
+            if (!replaced) {
+              outerReplacementOk = false;
+            }
+          }
+
+          if (
+            outerReplacementOk &&
+            tryInsertSmokeAtOpenPocket() &&
+            listOpenColumns().length < beforeOpenCount
+          ) {
+            closed = true;
+            break;
+          }
+
+          ctx.terrain = snapTerrain;
+          ctx.envelopes = snapEnvs;
+          ctx.seq = snapSeq;
+        }
+      }
+    }
+  }
+
+  // Compact NML smoke quota top-up safety net if standard 5.0"x2.8" smoke was too wide for crowded 36x36 trench pockets
+  if (minSmokeNeeded > 0) {
+    let curSmokes = ctx.terrain.filter((p) => p.tags.includes("smoke")).length;
+    if (curSmokes < minSmokeNeeded && curSmokes < maxSmokeCap) {
+      const include180 = symmetry === "rotational_180";
+      const addStep = include180 ? 2 : 1;
+      const pocketProbes: Point2D[] = [];
+      for (const px of [3.2, 4.1, 8.2, 12.0, 15.5, W * 0.5, W - 15.5, W - 12.0, W - 8.2, W - 4.1, W - 3.2]) {
+        for (const pk of findOpenYPocketsAtX(roundCoord(px))) {
+          if (pk.yMid >= dzDepth + 3.2 && pk.yMid <= H - dzDepth - 3.2) {
+            pocketProbes.push({ x: roundCoord(px), y: pk.yMid });
+          }
+        }
+      }
+      shuffleInPlace(pocketProbes, rng);
+      for (const [rx, ry, baseRot] of [
+        [1.85, 1.05, 90],
+        [1.55, 0.95, 90],
+        [1.55, 0.92, 0],
+        [1.35, 0.86, 90],
+      ] as const) {
+        if (curSmokes >= minSmokeNeeded || curSmokes + addStep > maxSmokeCap) {
+          break;
+        }
+        for (const pt of pocketProbes) {
+          if (curSmokes >= minSmokeNeeded || curSmokes + addStep > maxSmokeCap) {
+            break;
+          }
+          const savedSeq = ctx.seq;
+          const pieces = makeCompactOrganicSmokePair(
+            pt,
+            rx,
+            ry,
+            baseRot + [-10, 0, 10][Math.floor(rng() * 3)],
+            include180
+          );
+          if (isPieceListCleanNonOverlapping(pieces, 0.05)) {
+            for (const p of pieces) registerPlacedGroup(ctx, [p]);
+            curSmokes += pieces.length;
+          } else {
+            ctx.seq = savedSeq;
+          }
+        }
+      }
+    }
+  }
+
+  // Compact Difficult Shellscrape Crater safety net if 4.0"-6.0" difficult prefabs couldn't squeeze into crowded 36x36 pockets
+  let postDiffEquiv = computeArchetypeQuotaSummary(ctx.terrain).difficultEquiv;
+  if (postDiffEquiv < minDifficultNeeded) {
+    const include180 = symmetry === "rotational_180";
+    const diffProbes: Point2D[] = [];
+    for (const px of [3.3, 4.4, 8.0, 12.2, 15.5, W * 0.5, W - 15.5, W - 12.2, W - 8.0, W - 4.4]) {
+      for (const pk of findOpenYPocketsAtX(roundCoord(px))) {
+        if (pk.yMid >= dzDepth + 1.2 && pk.yMid <= H - dzDepth - 1.2) {
+          diffProbes.push({ x: roundCoord(px), y: pk.yMid });
+        }
+      }
+    }
+    shuffleInPlace(diffProbes, rng);
+    for (const rad of [1.35, 1.12] as const) {
+      if (postDiffEquiv >= minDifficultNeeded) break;
+      for (const pt of diffProbes) {
+        if (postDiffEquiv >= minDifficultNeeded) break;
+        if (include180 && Math.hypot(pt.x - W * 0.5, pt.y - H * 0.5) < rad + 0.4) {
+          continue;
+        }
+        const savedSeq = ctx.seq;
+        const verts = 10;
+        const ptsA: Point2D[] = [];
+        for (let k = 0; k < verts; k++) {
+          const th = (k / verts) * Math.PI * 2;
+          const r = rad * (0.92 + (k % 2 === 0 ? 0.12 : 0.02));
+          ptsA.push({
+            x: roundCoord(pt.x + r * Math.cos(th)),
+            y: roundCoord(pt.y + r * Math.sin(th)),
+          });
+        }
+        const idxA = ++ctx.seq;
+        const craterA: TerrainPiece = {
+          id: `ter_gen_${idxA}_1`,
+          label: include180 ? `Shell Crater ${idxA} A` : `Shell Crater ${idxA}`,
+          presetId: "difficult",
+          partRole: "difficult",
+          floorZ: 0,
+          blockingZ: 0.5,
+          tags: ["difficult", "cover", "prefab_shell_crater"],
+          locked: false,
+          points: ptsA,
+        };
+        const pieces: TerrainPiece[] = [craterA];
+        if (include180) {
+          const idxB = ++ctx.seq;
+          pieces.push({
+            ...craterA,
+            id: `ter_gen_${idxB}_1`,
+            label: `Shell Crater ${idxA} B`,
+            points: ptsA.map((p) => ({
+              x: roundCoord(W - p.x),
+              y: roundCoord(H - p.y),
+            })),
+          });
+        }
+        if (isPieceListCleanNonOverlapping(pieces, 0.05)) {
+          for (const p of pieces) registerPlacedGroup(ctx, [p]);
+          postDiffEquiv += pieces.length;
+        } else {
+          ctx.seq = savedSeq;
+        }
+      }
+    }
+  }
+
+  // Compact Burning Hellfire Crater safety net if 4.5"-6.0" dangerous hazards couldn't fit into crowded 36x36 NML pockets
+  let postDangEquiv = computeArchetypeQuotaSummary(ctx.terrain).dangerousEquiv;
+  if (minDangerousNeeded > 0 && postDangEquiv < minDangerousNeeded) {
+    const include180 = symmetry === "rotational_180";
+    const objEntrances = ctx.terrain.filter(
+      (p) =>
+        Boolean(p.objectiveId) &&
+        (p.partRole === "breach" ||
+          p.partRole === "doorway" ||
+          p.tags.includes("aperture_breach_both") ||
+          p.tags.includes("aperture_door_ground") ||
+          ((p.partRole === "ladder" || p.tags.includes("ladder")) &&
+            p.floorZ <= 0.55))
+    );
+    const hazProbes: Point2D[] = [];
+    for (const px of [3.3, 4.3, 8.2, 12.2, 15.6, W * 0.5, W - 15.6, W - 12.2, W - 8.2, W - 4.3]) {
+      for (const pk of findOpenYPocketsAtX(roundCoord(px))) {
+        if (pk.yMid >= dzDepth + 2.6 && pk.yMid <= H - dzDepth - 2.6) {
+          hazProbes.push({ x: roundCoord(px), y: pk.yMid });
+        }
+      }
+    }
+    shuffleInPlace(hazProbes, rng);
+    for (const rad of [1.35, 1.1] as const) {
+      if (postDangEquiv >= minDangerousNeeded) break;
+      for (const pt of hazProbes) {
+        if (postDangEquiv >= minDangerousNeeded) break;
+        if (include180 && Math.hypot(pt.x - W * 0.5, pt.y - H * 0.5) < rad + 0.4) {
+          continue;
+        }
+        const savedSeq = ctx.seq;
+        const verts = 10;
+        const ptsA: Point2D[] = [];
+        for (let k = 0; k < verts; k++) {
+          const th = (k / verts) * Math.PI * 2;
+          const r = rad * (0.92 + (k % 2 === 0 ? 0.12 : 0.02));
+          ptsA.push({
+            x: roundCoord(pt.x + r * Math.cos(th)),
+            y: roundCoord(pt.y + r * Math.sin(th)),
+          });
+        }
+        if (
+          ptsA.some(
+            (p) => p.y < dzDepth + 1.05 || p.y > H - dzDepth - 1.05
+          )
+        ) {
+          continue;
+        }
+        const idxA = ++ctx.seq;
+        const hazA: TerrainPiece = {
+          id: `ter_gen_${idxA}_1`,
+          label: include180
+            ? `Burning Hellfire Crater ${idxA} A`
+            : `Burning Hellfire Crater ${idxA}`,
+          presetId: "dangerous",
+          partRole: "hazard",
+          floorZ: 0,
+          blockingZ: 0.5,
+          tags: [
+            "dangerous",
+            "dangerous_fire",
+            "fire",
+            "cover",
+            "prefab_burning_hellfire_crater",
+          ],
+          locked: false,
+          points: ptsA,
+        };
+        const pieces: TerrainPiece[] = [hazA];
+        if (include180) {
+          const idxB = ++ctx.seq;
+          pieces.push({
+            ...hazA,
+            id: `ter_gen_${idxB}_1`,
+            label: `Burning Hellfire Crater ${idxA} B`,
+            points: ptsA.map((p) => ({
+              x: roundCoord(W - p.x),
+              y: roundCoord(H - p.y),
+            })),
+          });
+        }
+        const clearsEntrances = pieces.every((cand) => {
+          const cBB = computePointsBBox(cand.points);
+          return objEntrances.every((ent) => {
+            const eBB = computePointsBBox(ent.points);
+            return !isPolygonGapBelow(cand.points, ent.points, 1.86, cBB, eBB);
+          });
+        });
+        if (clearsEntrances && isPieceListCleanNonOverlapping(pieces, 0.05)) {
+          for (const p of pieces) registerPlacedGroup(ctx, [p]);
+          postDangEquiv += pieces.length;
+        } else {
+          ctx.seq = savedSeq;
+        }
+      }
+    }
+  }
 }
 
 /* ============================================================================
@@ -2150,16 +4045,74 @@ export function generateVerifiedBattlefield(
       subSeed,
       anchorObjectives,
       opts.ruleset,
-      seedParityBase % 2,
-      attempt < maxAttempts
+      seedParityBase % 4,
+      attempt < maxAttempts,
+      attempt
     );
     if (attempt < maxAttempts) {
       const quickQ = computeArchetypeQuotaSummary(built.terrain);
+      let standaloneNmlTrenches = 0;
+      if (archetype === "no_mans_land" || archetype === "decimated_ruins") {
+        const nets = new Set<string>();
+        for (const p of built.terrain) {
+          if (p.tags.includes("trench")) {
+            nets.add(p.tags.find((t) => t.startsWith("trench_net_")) ?? p.id);
+          }
+        }
+        standaloneNmlTrenches = nets.size;
+      }
+      const reqNmlTrenches =
+        !anchorObjectives
+          ? 0
+          : archetype === "no_mans_land"
+          ? board.width >= 44
+            ? 3
+            : 2
+          : archetype === "decimated_ruins"
+          ? board.width >= 44
+            ? 2
+            : 1
+          : 0;
+      const dzDepth = (board.height - 24) / 2;
+      const dzStagingFail =
+        dzDepth >= 10 &&
+        (() => {
+          const s = evaluatePerDzStagingAndDeployability(
+            built.terrain,
+            board,
+            dzDepth
+          );
+          return (
+            s.southStagingCount < 2 ||
+            s.northStagingCount < 2 ||
+            s.southDeployableRatio < 0.75 ||
+            s.northDeployableRatio < 0.75
+          );
+        })();
       const quickQuotaFail =
-        (archetype === "trench_lines" && quickQ.trenchesEquiv < 4) ||
+        dzStagingFail ||
+        (reqNmlTrenches > 0 && standaloneNmlTrenches < reqNmlTrenches) ||
+        (archetype === "trench_lines" &&
+          (quickQ.trenchesEquiv < 4 ||
+            quickQ.raisedGroundEquiv < 1 ||
+            quickQ.linearCoverEquiv < 2 ||
+            quickQ.dangerousEquiv < 2 ||
+            quickQ.difficultEquiv < 2 ||
+            quickQ.smokeEquiv < 2 ||
+            quickQ.landmarksEquiv < 2)) ||
         (archetype === "decimated_ruins" &&
-          (quickQ.ruinedBuildingsCount < 6 || quickQ.bridgesCount < 2)) ||
-        (archetype === "no_mans_land" && quickQ.trenchesEquiv < 2);
+          (quickQ.ruinedBuildingsCount < 6 ||
+            quickQ.bridgesCount < 2 ||
+            quickQ.difficultEquiv < 2 ||
+            quickQ.linearCoverEquiv < 2 ||
+            quickQ.trenchesEquiv < (board.width >= 44 ? 2 : 1))) ||
+        (archetype === "no_mans_land" &&
+          (quickQ.trenchesEquiv < 2 ||
+            quickQ.dangerousEquiv < 2 ||
+            quickQ.difficultEquiv < 2 ||
+            quickQ.landmarksEquiv < 2 ||
+            quickQ.raisedGroundEquiv < 2 ||
+            quickQ.smokeEquiv < 2));
       if (quickQuotaFail) {
         continue;
       }

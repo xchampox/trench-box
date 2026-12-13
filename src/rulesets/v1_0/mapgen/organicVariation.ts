@@ -256,6 +256,190 @@ export function polygonSignedArea(pts: readonly Point2D[]): number {
   return sum * 0.5;
 }
 
+/**
+ * Computes the minimum interior corner angle (in degrees) across all vertices of a simple polygon.
+ * Convex corners lie in `(0°, 180°)` and reflex (concave L-notch) corners lie in `(180°, 360°)`;
+ * also rejects sharp `< minDeg` reflex spikes so neither acute pizza-slice tips nor acute inward spikes pass.
+ */
+export function computeMinPolygonInteriorCornerDeg(
+  pts: readonly Point2D[]
+): number {
+  const n = pts.length;
+  if (n < 3) return 0;
+  const area = polygonSignedArea(pts);
+  if (Math.abs(area) < 1e-5) return 0;
+  const isCCW = area >= 0;
+
+  let minDeg = 360;
+  for (let i = 0; i < n; i++) {
+    const prev = pts[(i - 1 + n) % n];
+    const cur = pts[i];
+    const next = pts[(i + 1) % n];
+    const ux = prev.x - cur.x;
+    const uy = prev.y - cur.y;
+    const vx = next.x - cur.x;
+    const vy = next.y - cur.y;
+    const uLen = Math.hypot(ux, uy);
+    const vLen = Math.hypot(vx, vy);
+    if (uLen < 1e-5 || vLen < 1e-5) return 0;
+
+    // Skip nearly-collinear subdivided straight-edge vertices (~180° interior angle)
+    const cosTheta = Math.max(-1, Math.min(1, (ux * vx + uy * vy) / (uLen * vLen)));
+    const unsignedDeg = (Math.acos(cosTheta) * 180) / Math.PI;
+    // Outgoing edge eOut = next - cur, incoming edge eIn = cur - prev = -u
+    const turnCross = -ux * vy - -uy * vx; // eIn.x * eOut.y - eIn.y * eOut.x
+    const isConvexTurn = isCCW ? turnCross >= -1e-5 : turnCross <= 1e-5;
+    const interiorDeg = isConvexTurn ? unsignedDeg : 360 - unsignedDeg;
+    const effectiveCornerDeg = Math.min(interiorDeg, unsignedDeg);
+    if (effectiveCornerDeg < minDeg) {
+      minDeg = effectiveCornerDeg;
+    }
+  }
+  return minDeg;
+}
+
+/**
+ * Computes the minimum oriented bounding-box width across polygon edge orientations.
+ */
+export function computePolygonMinOrientedWidth(pts: readonly Point2D[]): number {
+  const hull = computeConvexHull2D(pts);
+  if (hull.length < 3) return 0;
+  let minSpan = Number.POSITIVE_INFINITY;
+  for (let i = 0; i < hull.length; i++) {
+    const a = hull[i];
+    const b = hull[(i + 1) % hull.length];
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const len = Math.hypot(dx, dy);
+    if (len < 1e-5) continue;
+    const nx = -dy / len;
+    const ny = dx / len;
+    let lo = Number.POSITIVE_INFINITY;
+    let hi = Number.NEGATIVE_INFINITY;
+    for (const p of hull) {
+      const proj = p.x * nx + p.y * ny;
+      if (proj < lo) lo = proj;
+      if (proj > hi) hi = proj;
+    }
+    const span = hi - lo;
+    if (span < minSpan) minSpan = span;
+  }
+  return Number.isFinite(minSpan) ? minSpan : 0;
+}
+
+/**
+ * Anti-Wedge Ruin Guard: enforces `>= 75°` interior corner angles on ruin `footprint` and `floor`
+ * polygons and `>= 2.4"` minimum interior room width on ruin `footprint` polygons.
+ */
+export function isRuinPolygonAntiWedgeValid(
+  pts: readonly Point2D[],
+  opts?: {
+    minCornerDeg?: number;
+    minWidthInches?: number;
+  }
+): boolean {
+  const minCornerDeg = opts?.minCornerDeg ?? 75;
+  if (computeMinPolygonInteriorCornerDeg(pts) < minCornerDeg - 1e-3) {
+    return false;
+  }
+  if (opts?.minWidthInches !== undefined && opts.minWidthInches > 0) {
+    if (computePolygonMinOrientedWidth(pts) < opts.minWidthInches - 1e-3) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/* ============================================================================
+ * Two-Zone Threat-Facing Directional Terrain Yaw Clamping
+ * ========================================================================== */
+
+export interface DirectionalPrefabSpec {
+  /** Local threat-facing forward normal (all standard directional prefabs face `+Y`: `{ x: 0, y: 1 }`). */
+  localForward: Point2D;
+  /** True for symmetric linear walls/barricades/traps where `rot` and `rot + 180°` present the same broadside. */
+  bilateral: boolean;
+}
+
+export const DIRECTIONAL_PREFAB_SPECS: Readonly<Record<string, DirectionalPrefabSpec>> = {
+  earthwork_artillery_berm: { localForward: { x: 0, y: 1 }, bilateral: false },
+  rocky_plateau: { localForward: { x: 0, y: 1 }, bilateral: false },
+  cover_supply_strongpoint: { localForward: { x: 0, y: 1 }, bilateral: false },
+  cover_crescent_sandbags: { localForward: { x: 0, y: 1 }, bilateral: false },
+  bunker_armoured: { localForward: { x: 0, y: 1 }, bilateral: false },
+  trench_zigzag_firebay: { localForward: { x: 0, y: 1 }, bilateral: false },
+  emplacement_mortar_pit: { localForward: { x: 0, y: 1 }, bilateral: false },
+  sandbag_barricade: { localForward: { x: 0, y: 1 }, bilateral: true },
+  ruined_stone_wall: { localForward: { x: 0, y: 1 }, bilateral: true },
+  high_curtain_wall: { localForward: { x: 0, y: 1 }, bilateral: true },
+  cover_tank_traps: { localForward: { x: 0, y: 1 }, bilateral: true },
+  barbed_wire_roll: { localForward: { x: 0, y: 1 }, bilateral: true },
+};
+
+export function isDirectionalPrefabId(prefabId: string): boolean {
+  return Boolean(DIRECTIONAL_PREFAB_SPECS[prefabId]);
+}
+
+export function getEnemyDzDirectionForY(
+  y: number,
+  boardHeight: number
+): Point2D {
+  return y <= boardHeight * 0.5 ? { x: 0, y: 1 } : { x: 0, y: -1 };
+}
+
+export function isDeepCentralNmlY(y: number, boardHeight: number): boolean {
+  return Math.abs(y - boardHeight * 0.5) <= 4.5;
+}
+
+function signedAngleDeltaDeg(angleDeg: number, refDeg: number): number {
+  let d = ((angleDeg - refDeg) % 360 + 540) % 360 - 180;
+  if (d === -180) d = 180;
+  return d;
+}
+
+/**
+ * Clamps world rotation of directional terrain prefabs using the two-zone threat-facing rules:
+ *  - Inside DZs & Outer NML Approach Bands (`|y - H/2| > 4.5"`, covering all DZs and `<= 5.0"` off DZ lines):
+ *    clamp within `±28°` (`<= ±30°`, `dot >= 0.88 >= 0.82`) of facing the opposing DZ.
+ *  - Deep Central NML (`|y - H/2| <= 4.5"`):
+ *    allow oblique flank angles up to `±52°` (`<= ±55°`, `dot >= 0.61 >= 0.55`) while forbidding `75°–90°` vertical planks.
+ */
+export function clampDirectionalPrefabWorldYaw(
+  prefabId: string,
+  center: Point2D,
+  rawRotDeg: number,
+  board: BoardConfig
+): number {
+  const spec = DIRECTIONAL_PREFAB_SPECS[prefabId];
+  if (!spec) return normalizeDegrees(rawRotDeg);
+
+  const isNorthHalf = center.y > board.height * 0.5;
+  const baseFacingDeg = isNorthHalf ? 180 : 0;
+  const maxOffsetDeg = isDeepCentralNmlY(center.y, board.height) ? 48 : 26;
+
+  let candidateRot = normalizeDegrees(rawRotDeg);
+  let delta = signedAngleDeltaDeg(candidateRot, baseFacingDeg);
+
+  // If a caller generated South-oriented angles (e.g. [-30..+30]) for a North-half point in asymmetric mode,
+  // or passed the back side of a bilateral wall, flip by 180° first to preserve organic signed variety!
+  if (Math.abs(delta) > 95) {
+    candidateRot = normalizeDegrees(candidateRot + 180);
+    delta = signedAngleDeltaDeg(candidateRot, baseFacingDeg);
+  }
+
+  if (Math.abs(delta) > maxOffsetDeg) {
+    // Map steep 75°-90° angles in central NML into crisp oblique flank angles (32°-50°) rather than 0°
+    if (isDeepCentralNmlY(center.y, board.height) && Math.abs(delta) >= 70) {
+      const sign = delta >= 0 ? 1 : center.x < board.width * 0.5 ? 1 : -1;
+      delta = sign * 42;
+    } else {
+      delta = Math.max(-maxOffsetDeg, Math.min(maxOffsetDeg, delta));
+    }
+  }
+
+  return normalizeDegrees(baseFacingDeg + delta);
+}
+
 export function isSimpleNonSelfIntersectingPolygon(
   pts: readonly Point2D[],
   minEdgeLen = 0.22
@@ -400,6 +584,7 @@ export interface PlacedFootprintEnvelope {
   isBridge: boolean;
   isSolid60mmBlocker: boolean;
   isSmoke: boolean;
+  objectiveGroundEntranceIndices: number[];
   hull: Point2D[];
   bbox: BBox2D;
   parts: TerrainPiece[];
@@ -644,6 +829,8 @@ export function buildPrefabPieces(
     });
     const tagSet = new Set<string>([
       ...part.tags,
+      `prefab_${prefabId}`,
+      ...(isDirectionalPrefabId(prefabId) ? ["directional_terrain"] : []),
       ...(opts.extraTags ?? []),
       ...(opts.objectiveId ? ["objective", "indestructible"] : []),
     ]);
@@ -717,6 +904,21 @@ export function buildEnvelopeForGroup(pieces: readonly TerrainPiece[]): PlacedFo
           !c.tags.includes("slope") &&
           !c.tags.includes("ladder")))
   );
+  const objectiveGroundEntranceIndices: number[] = [];
+  for (let i = 0; i < pieces.length; i++) {
+    const p = pieces[i];
+    if (!p.objectiveId) continue;
+    const isGroundEntrance =
+      p.partRole === "breach" ||
+      p.partRole === "doorway" ||
+      p.tags.includes("aperture_breach_both") ||
+      p.tags.includes("aperture_door_ground") ||
+      ((p.partRole === "ladder" || p.tags.includes("ladder")) &&
+        p.floorZ <= 0.55);
+    if (isGroundEntrance) {
+      objectiveGroundEntranceIndices.push(i);
+    }
+  }
   return {
     groupId: pieces[0].compoundId ?? pieces[0].id,
     isBuildingOrObjective,
@@ -724,6 +926,7 @@ export function buildEnvelopeForGroup(pieces: readonly TerrainPiece[]): PlacedFo
     isBridge,
     isSolid60mmBlocker,
     isSmoke,
+    objectiveGroundEntranceIndices,
     hull,
     bbox,
     parts: [...pieces],
@@ -836,11 +1039,20 @@ export function areCandidatePiecesValidAgainstEnvelopes(
           return false;
         }
       }
-      // Keep Dangerous hazards (fire craters, gas bogs, barbed wire) & giant 8"x7" dugouts strictly outside North/South DZs (>= 1.0" NML buffer)
+      // Keep Dangerous hazards & giant 8"x7" dugouts strictly outside North/South DZs (>= 1.0" NML buffer)
       if (candIsDangerous || candIsGiantDugout) {
         if (
           pt.y < dzDepth + 1.0 - 1e-3 ||
           pt.y > board.height - dzDepth - 1.0 + 1e-3
+        ) {
+          return false;
+        }
+      }
+      // Keep Ruined Buildings strictly outside North/South DZs (0 blocking buildings in DZs)
+      if (candEnv.isBuildingOrObjective) {
+        if (
+          pt.y < dzDepth + 0.35 - 1e-3 ||
+          pt.y > board.height - dzDepth - 0.35 + 1e-3
         ) {
           return false;
         }
@@ -892,6 +1104,33 @@ export function areCandidatePiecesValidAgainstEnvelopes(
         equatorSmokeCount += 1;
         if (equatorSmokeCount >= 2) {
           return false;
+        }
+      }
+    }
+  }
+
+  // >= 1.8" Objective Ground Entrance Hazard Buffer: dangerous terrain must stay >= 1.85" clear of Objective doors, breaches, and ground ladders
+  if (candIsDangerous) {
+    for (const ex of envelopes) {
+      if (ex.objectiveGroundEntranceIndices.length === 0) continue;
+      if (!bboxesOverlap(candEnv.bbox, ex.bbox, 1.9)) continue;
+      for (const eIdx of ex.objectiveGroundEntranceIndices) {
+        const entPart = ex.parts[eIdx];
+        const entBB = ex.partBBoxes[eIdx];
+        if (!bboxesOverlap(candEnv.bbox, entBB, 1.9)) continue;
+        for (let ci = 0; ci < candidates.length; ci++) {
+          if (!candidates[ci].tags.includes("dangerous")) continue;
+          if (
+            isPolygonGapBelow(
+              candidates[ci].points,
+              entPart.points,
+              1.85,
+              candEnv.partBBoxes[ci],
+              entBB
+            )
+          ) {
+            return false;
+          }
         }
       }
     }
@@ -1017,9 +1256,30 @@ export function tryPlaceSymmetryAwarePrefab(
     Math.abs(spec.center.x - W * 0.5) < 0.15 &&
     Math.abs(spec.center.y - H * 0.5) < 0.15;
 
+  const isDirectionalSouth = isDirectionalPrefabId(spec.southPrefabId);
+  if (isDeadCenter && isDirectionalSouth) {
+    return false;
+  }
+
+  let effectiveSouthY = spec.center.y;
+  if (isDirectionalSouth && Math.abs(effectiveSouthY - H * 0.5) < 0.95) {
+    effectiveSouthY =
+      effectiveSouthY <= H * 0.5 ? H * 0.5 - 1.05 : H * 0.5 + 1.05;
+  }
+  const southCenter = {
+    x: roundCoord(spec.center.x),
+    y: roundCoord(effectiveSouthY),
+  };
+  const southRotDeg = clampDirectionalPrefabWorldYaw(
+    spec.southPrefabId,
+    southCenter,
+    spec.rotDeg,
+    board
+  );
+
   const southPieces = buildPrefabPieces(ctx, spec.southPrefabId, {
-    center: { x: roundCoord(spec.center.x), y: roundCoord(spec.center.y) },
-    rotDeg: spec.rotDeg,
+    center: southCenter,
+    rotDeg: southRotDeg,
     label: spec.labelPrefix ? `${spec.labelPrefix} A` : undefined,
     rng: symmetry === "rotational_180" && isDeadCenter ? undefined : rng,
   });
@@ -1054,18 +1314,28 @@ export function tryPlaceSymmetryAwarePrefab(
     const jy = (rng() - 0.5) * 0.9;
     const clampedNx = Math.max(
       3.15,
-      Math.min(W - 3.15, W - spec.center.x + jx)
+      Math.min(W - 3.15, W - southCenter.x + jx)
     );
-    const clampedNy = Math.max(
+    let clampedNy = Math.max(
       2.6,
-      Math.min(H - 2.6, H - spec.center.y + jy)
+      Math.min(H - 2.6, H - southCenter.y + jy)
+    );
+    if (isDirectionalPrefabId(northId) && Math.abs(clampedNy - H * 0.5) < 0.95) {
+      clampedNy = southCenter.y <= H * 0.5 ? H * 0.5 + 1.05 : H * 0.5 - 1.05;
+    }
+    const northCenter = {
+      x: roundCoord(clampedNx),
+      y: roundCoord(clampedNy),
+    };
+    const northRotDeg = clampDirectionalPrefabWorldYaw(
+      northId,
+      northCenter,
+      normalizeDegrees(southRotDeg + 180),
+      board
     );
     northPieces = buildPrefabPieces(ctx, northId, {
-      center: {
-        x: roundCoord(clampedNx),
-        y: roundCoord(clampedNy),
-      },
-      rotDeg: normalizeDegrees(spec.rotDeg + 180),
+      center: northCenter,
+      rotDeg: northRotDeg,
       label: spec.labelPrefix ? `${spec.labelPrefix} B` : undefined,
       rng,
     });
