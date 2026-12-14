@@ -398,7 +398,8 @@ export const STARTER_WARBAND_PRESETS_V1_1: readonly StarterWarbandPresetDef[] = 
 export function instantiateStarterWarbandPreset(
   ruleset: RulesetConstants,
   presetId: string,
-  side: Side
+  side: Side,
+  opts?: { deterministicIds?: boolean }
 ): {
   name: string;
   faction: string;
@@ -484,9 +485,11 @@ export function instantiateStarterWarbandPreset(
       spec.name.charAt(0).toUpperCase() + spec.name.slice(1);
 
     const draftProfile: UnitProfile = {
-      id: `preset_${side}_${preset.id}_${i + 1}_${Math.random()
-        .toString(36)
-        .slice(2, 6)}`,
+      id: opts?.deterministicIds
+        ? `preset_${side}_${preset.id}_${i + 1}`
+        : `preset_${side}_${preset.id}_${i + 1}_${Math.random()
+            .toString(36)
+            .slice(2, 6)}`,
       code: spec.code,
       name: cleanName,
       unitType: model.name,

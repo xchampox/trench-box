@@ -1167,6 +1167,30 @@ export function validateAndNormalizeMatchState(
       ? structuredClone(s.scenarioState as ScenarioRuntimeState)
       : undefined;
 
+  const parsedPendingReaction =
+    s.pendingReaction &&
+    typeof s.pendingReaction === "object" &&
+    !Array.isArray(s.pendingReaction) &&
+    typeof (s.pendingReaction as { id?: unknown }).id === "string" &&
+    typeof (s.pendingReaction as { kind?: unknown }).kind === "string" &&
+    ((s.pendingReaction as { awaitingSide?: unknown }).awaitingSide === "south" ||
+      (s.pendingReaction as { awaitingSide?: unknown }).awaitingSide === "north") &&
+    typeof (s.pendingReaction as { actorUnitId?: unknown }).actorUnitId === "string"
+      ? structuredClone(s.pendingReaction as NonNullable<MatchState["pendingReaction"]>)
+      : undefined;
+
+  const parsedActionLog = Array.isArray(s.actionLog)
+    ? (s.actionLog.filter(
+        (a) =>
+          Boolean(a) &&
+          typeof a === "object" &&
+          !Array.isArray(a) &&
+          typeof (a as { type?: unknown }).type === "string" &&
+          ((a as { side?: unknown }).side === "south" ||
+            (a as { side?: unknown }).side === "north")
+      ) as NonNullable<MatchState["actionLog"]>)
+    : undefined;
+
   const normalized: MatchState = {
     schemaVersion: 1,
     rulesetId: s.rulesetId,
@@ -1184,8 +1208,12 @@ export function validateAndNormalizeMatchState(
       north: parseSideWarbandState(rawSideState.north),
     },
     activeActivation: parseActiveActivation(s.activeActivation),
+    ...(parsedPendingReaction ? { pendingReaction: parsedPendingReaction } : {}),
     ...(parsedMatchConfig ? { matchConfig: parsedMatchConfig } : {}),
     ...(parsedScenarioState ? { scenarioState: parsedScenarioState } : {}),
+    ...(isFiniteNumber(s.rngCursor)
+      ? { rngCursor: Math.max(0, Math.trunc(s.rngCursor)) }
+      : {}),
     vp: {
       south: isFiniteNumber(vpRaw.south)
         ? Math.max(0, Math.round(vpRaw.south))
@@ -1247,6 +1275,7 @@ export function validateAndNormalizeMatchState(
           )
           .slice(0, MAX_COMBAT_LOG_ENTRIES) as CombatLogEntry[])
       : [],
+    ...(parsedActionLog ? { actionLog: parsedActionLog } : {}),
     note: typeof s.note === "string" ? s.note : "",
   };
 

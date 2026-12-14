@@ -210,8 +210,127 @@ export function unitCarriesHeavyBattlekit(
   catalog?: RulesetCatalog
 ): boolean {
   const t = collectUnitTraitTokens(profile, catalog);
+  const hasAssaultDrill = hasAnyIdOrName(
+    t,
+    ["ab_assaultdrill"],
+    ["assault drill"]
+  );
+  if (hasAssaultDrill && catalog) {
+    // Shock Trooper Assault Drill: ignores HEAVY on up to 1 Melee Weapon
+    let ignoredOneMelee = false;
+    for (const ref of profile.loadout?.equipment ?? []) {
+      const catEq =
+        catalog.equipment[ref.id] ?? catalog.equipment[ref.id.toLowerCase()];
+      const mods = [
+        ...(catEq?.modifiers ?? []),
+        ...(catEq?.keywords ?? []),
+      ].map((m) => m.toUpperCase());
+      const isHeavy = mods.some((m) => m === "HEAVY" || m.includes("HEAVY"));
+      if (!isHeavy) continue;
+      const isMelee =
+        catEq?.rangeInches === "melee" ||
+        (catEq?.category ?? "").toLowerCase().includes("melee");
+      if (isMelee && !ignoredOneMelee) {
+        ignoredOneMelee = true;
+        continue;
+      }
+      return true;
+    }
+    return false;
+  }
   if (t.equipmentModifiers.has("heavy")) return true;
   return hasAnyIdOrName(t, ["kw_heavy"], ["heavy"]);
+}
+
+export function unitHasShockCharge(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  const t = collectUnitTraitTokens(profile, catalog);
+  return hasAnyIdOrName(t, ["ab_shockcharge"], ["shock charge"]);
+}
+
+export function unitHasUnholyTrinket(
+  profile: UnitProfile,
+  uState: UnitState | undefined,
+  catalog?: RulesetCatalog
+): boolean {
+  if (!uState || uState.flags.includes("unholy_trinket_spent")) return false;
+  const t = collectUnitTraitTokens(profile, catalog);
+  return hasAnyIdOrName(t, ["eq_unholytrinket"], ["unholy trinket"]);
+}
+
+export function unitHasChthonicVessel(
+  profile: UnitProfile,
+  uState: UnitState | undefined,
+  catalog?: RulesetCatalog
+): boolean {
+  if (!uState || uState.flags.includes("chthonic_vessel_spent")) return false;
+  const t = collectUnitTraitTokens(profile, catalog);
+  return hasAnyIdOrName(t, ["eq_chthonicvessel"], ["chthonic vessel"]);
+}
+
+export function unitHasTooProudToFall(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  const t = collectUnitTraitTokens(profile, catalog);
+  return hasAnyIdOrName(
+    t,
+    ["up_goetic_pride_tooproudtofall"],
+    ["too proud to fall"]
+  );
+}
+
+export function unitHasShadowWalker(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  const t = collectUnitTraitTokens(profile, catalog);
+  return hasAnyIdOrName(t, ["up_shadowwalker"], ["shadow-walker", "shadow walker"]);
+}
+
+export function unitHasSlavemaster(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  const t = collectUnitTraitTokens(profile, catalog);
+  return hasAnyIdOrName(t, ["up_slavemaster"], ["slavemaster"]);
+}
+
+export function unitHasEntropysArrow(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  const t = collectUnitTraitTokens(profile, catalog);
+  return hasAnyIdOrName(t, ["up_entropysarrow"], ["entropy's arrow", "entropys arrow"]);
+}
+
+export function isWithinOpposingChoristerAura(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  unitId: string
+): boolean {
+  const profile =
+    state.rosters.south.profiles.find((p) => p.id === unitId) ??
+    state.rosters.north.profiles.find((p) => p.id === unitId);
+  const u = state.units[unitId];
+  if (!profile || !u || isUnitNonBlocking(u, ruleset.statusFlags)) return false;
+  const oppSide: Side = profile.side === "south" ? "north" : "south";
+  for (const opp of state.rosters[oppSide].profiles) {
+    const ou = state.units[opp.id];
+    if (!ou || isUnitNonBlocking(ou, ruleset.statusFlags)) continue;
+    const t = collectUnitTraitTokens(opp, ruleset.catalog, state.rosters[oppSide].faction);
+    if (!hasAnyIdOrName(t, ["ab_unholyhymns"], ["unholy hymns"])) continue;
+    const g2 = measureBaseEdgeGap2D(
+      { center: { x: u.x, y: u.y }, rot: u.rot, base: profile.base },
+      { center: { x: ou.x, y: ou.y }, rot: ou.rot, base: opp.base }
+    ).gap2D;
+    if (measureBaseEdgeGap3D(g2, u.z, ou.z) <= 8.0 + 1e-4) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function unitHasBulkyD3Charge(
@@ -999,6 +1118,37 @@ export function computeDashRollModifiers(
   if (hasAnyIdOrName(t, ["ab_fourpaws"], ["four paws"])) {
     diceMod += 1;
     badges.push("🐾 Four Paws +1D");
+  }
+  // Goaded Forth: Wretched of the Court gets +1D to Dash if friendly Yoke Fiend within 8" & LoS
+  if (hasAnyIdOrName(t, ["ab_goadedforth"], ["goaded forth"])) {
+    for (const friend of state.rosters[profile.side].profiles) {
+      if (friend.id === unitId) continue;
+      const fu = state.units[friend.id];
+      if (!fu || isUnitNonBlocking(fu, ruleset.statusFlags)) continue;
+      if (
+        (friend.modelId ?? "").toLowerCase() !== "md_yokefiend" &&
+        !/yoke\s*fiend/i.test(friend.unitType)
+      ) {
+        continue;
+      }
+      const los = computeLoS25D({
+        observerProfile: profile,
+        observerState: u,
+        targetProfile: friend,
+        targetState: fu,
+        terrain: state.terrain,
+        statusFlags: ruleset.statusFlags,
+      });
+      if (los.gap3D <= 8.0 + 1e-4 && los.status !== "BLOCKED") {
+        diceMod += 1;
+        badges.push(`⛓ Goaded Forth ([${friend.code}] ≤8") +1D`);
+        break;
+      }
+    }
+  }
+  if (isWithinOpposingChoristerAura(state, ruleset, unitId)) {
+    diceMod -= 1;
+    badges.push('🎵 Unholy Hymns (Enemy Chorister ≤8") −1D');
   }
 
   if (u.flags.includes("down")) {

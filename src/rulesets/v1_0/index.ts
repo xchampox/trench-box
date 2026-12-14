@@ -1544,3 +1544,6 @@ export * from "./stuntRules";
 export * from "./mapGen";
 export * from "./starterPresets";
 export * from "./scenarios/claimNoMansLand";
+export * from "./matchActions";
+export * from "./tacticalAi";
+export * from "./matchFuzzer";

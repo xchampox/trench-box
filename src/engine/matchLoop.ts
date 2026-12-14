@@ -80,6 +80,103 @@ export function oppositeSide(side: Side): Side {
   return side === "south" ? "north" : "south";
 }
 
+export function nextDeterministicMatchRng(
+  draft: MatchState,
+  salt = ""
+): () => number {
+  const nextCursor = Math.max(0, Math.trunc(draft.rngCursor ?? 0)) + 1;
+  draft.rngCursor = nextCursor;
+  const baseSeed = hashSeedInput(draft.matchConfig?.seed ?? 1);
+  const saltHash = salt ? hashSeedInput(salt) : 0;
+  const mixed =
+    (baseSeed ^ Math.imul(nextCursor, 0x9e3779b1) ^ saltHash) >>> 0;
+  return createMulberry32(mixed || 1);
+}
+
+export function hasUnactivatedUnitsForSide(
+  state: MatchState,
+  ruleset: RulesetConstants | undefined,
+  side: Side
+): boolean {
+  const statusFlags = ruleset?.statusFlags ?? [{ id: "ooa", label: "OoA", nonBlocking: true }];
+  for (const p of state.rosters[side].profiles) {
+    const u = state.units[p.id];
+    if (!u) continue;
+    if (isUnitNonBlocking(u, statusFlags)) continue;
+    if (!u.flags.includes("activated")) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Returns the explicit side (`"south" | "north"`) currently awaited for the next
+ * legal action or mid-action reaction interrupt, or `null` when in Blank Sandbox
+ * (`scenarioState == null`) or once the match has reached `"game_over"`.
+ */
+export function getAwaitingSide(
+  state: MatchState,
+  ruleset?: RulesetConstants
+): Side | null {
+  if (state.pendingReaction) {
+    return state.pendingReaction.awaitingSide;
+  }
+  const sc = state.scenarioState;
+  if (!sc) return null;
+
+  switch (sc.phase) {
+    case "game_over":
+      return null;
+    case "terrain_review":
+      return state.matchConfig?.terrainBuilderSide ?? "south";
+    case "deployment_rolloff":
+      return sc.dzRollOff?.chooserSide ?? "south";
+    case "deployment":
+      return sc.deployment?.nextSide ?? "south";
+    case "initiative": {
+      const init = sc.initiative;
+      if (!init) return "south";
+      if (init.morpheanMindAvailable && !init.morpheanMindDecided) {
+        return init.rawWinnerSide;
+      }
+      return init.winnerSide;
+    }
+    case "activation": {
+      if (state.activeActivation) {
+        const uid = state.activeActivation.unitId;
+        if (state.rosters.south.profiles.some((p) => p.id === uid)) {
+          return "south";
+        }
+        if (state.rosters.north.profiles.some((p) => p.id === uid)) {
+          return "north";
+        }
+      }
+      const pref: Side = state.activeSide ?? "south";
+      if (hasUnactivatedUnitsForSide(state, ruleset, pref)) return pref;
+      const opp = oppositeSide(pref);
+      if (hasUnactivatedUnitsForSide(state, ruleset, opp)) return opp;
+      return sc.initiative?.winnerSide ?? pref;
+    }
+    case "morale": {
+      const mp = sc.moralePhase;
+      const initWinner: Side = sc.initiative?.winnerSide ?? "south";
+      if (!mp) return initWinner;
+      if (!mp.orderDecided && !mp.checkedSides.south && !mp.checkedSides.north) {
+        return initWinner;
+      }
+      if (mp.orderFirstSide && !mp.checkedSides[mp.orderFirstSide]) {
+        return mp.orderFirstSide;
+      }
+      if (!mp.checkedSides.south) return "south";
+      if (!mp.checkedSides.north) return "north";
+      return initWinner;
+    }
+    default:
+      return null;
+  }
+}
+
 /* ============================================================================
  * Rules-Agnostic Scenario Descriptor Contract
  * ========================================================================== */
@@ -228,7 +325,7 @@ export interface ScenarioDescriptor {
  * ========================================================================== */
 
 function makeDeterministicId(prefix: string, turn: number, seq: number): string {
-  return `${prefix}_t${turn}_${seq}_${Math.random().toString(36).slice(2, 7)}`;
+  return `${prefix}_t${turn}_s${seq}`;
 }
 
 export function isPointInsidePolygonOrOnEdge(
@@ -354,6 +451,8 @@ export function checkImmediateTableWipe(
 
   if (southAlive === 0 && northAlive === 0) {
     sc.phase = "game_over";
+    draft.activeActivation = null;
+    draft.pendingReaction = null;
     sc.winner = {
       side: "draw",
       reason: "table_wipe",
@@ -365,6 +464,8 @@ export function checkImmediateTableWipe(
   const winningSide: Side = southAlive > 0 ? "south" : "north";
   const losingSide: Side = oppositeSide(winningSide);
   sc.phase = "game_over";
+  draft.activeActivation = null;
+  draft.pendingReaction = null;
   sc.winner = {
     side: winningSide,
     reason: "table_wipe",
@@ -415,6 +516,9 @@ export function initializeScenarioMatch(
   draft.turn = 1;
   draft.maxTurns = descriptor.maxTurns;
   draft.activeActivation = null;
+  draft.pendingReaction = null;
+  draft.actionLog = [];
+  draft.rngCursor = 0;
   draft.vp = { south: 0, north: 0 };
   draft.deedsVp = { south: 0, north: 0 };
   draft.sideState = {
@@ -1193,6 +1297,15 @@ interface UnifiedSunkenTrenchGroup {
   pieces: TerrainPiece[];
 }
 
+const SUNKEN_TRENCH_GROUP_CACHE = new WeakMap<
+  readonly TerrainPiece[],
+  {
+    trenchTag: string;
+    length: number;
+    result: { sunkenPieces: TerrainPiece[]; groups: UnifiedSunkenTrenchGroup[] };
+  }
+>();
+
 function buildUnifiedSunkenTrenchGroups(
   terrain: readonly TerrainPiece[],
   trenchTag = "trench"
@@ -1200,6 +1313,10 @@ function buildUnifiedSunkenTrenchGroups(
   sunkenPieces: TerrainPiece[];
   groups: UnifiedSunkenTrenchGroup[];
 } {
+  const cached = SUNKEN_TRENCH_GROUP_CACHE.get(terrain);
+  if (cached && cached.trenchTag === trenchTag && cached.length === terrain.length) {
+    return cached.result;
+  }
   const sunkenPieces = terrain.filter(
     (p) =>
       p.points.length >= 3 &&
@@ -1303,7 +1420,31 @@ function buildUnifiedSunkenTrenchGroups(
       pieces: comp.map((p) => ({ ...p, compoundId })),
     });
   }
-  return { sunkenPieces, groups };
+  const result = { sunkenPieces, groups };
+  SUNKEN_TRENCH_GROUP_CACHE.set(terrain, {
+    trenchTag,
+    length: terrain.length,
+    result,
+  });
+  return result;
+}
+
+export function isFootprintCleanAgainstSunkenTrenches(
+  footprint: { center: Point2D; rot: number; base: BaseShape },
+  z: number,
+  terrain: readonly TerrainPiece[],
+  trenchTag = "trench"
+): boolean {
+  const { sunkenPieces, groups } = buildUnifiedSunkenTrenchGroups(
+    terrain,
+    trenchTag
+  );
+  return isDeploymentFootprintCleanAgainstSunkenTrenches(
+    footprint,
+    z,
+    sunkenPieces,
+    groups
+  );
 }
 
 function isDeploymentFootprintCleanAgainstSunkenTrenches(

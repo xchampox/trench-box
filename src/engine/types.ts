@@ -454,6 +454,21 @@ export interface ScenarioRuntimeState {
   } | null;
 }
 
+export interface SerializedMatchAction {
+  type: string;
+  side: Side;
+  [key: string]: unknown;
+}
+
+export interface PendingMatchReaction {
+  id: string;
+  kind: string;
+  awaitingSide: Side;
+  actorUnitId: string;
+  targetUnitId?: string | null;
+  payload: Record<string, unknown>;
+}
+
 export interface MatchState {
   schemaVersion: 1;
   rulesetId: string;
@@ -466,8 +481,10 @@ export interface MatchState {
     north: SideWarbandState;
   };
   activeActivation?: ActiveActivationState | null;
+  pendingReaction?: PendingMatchReaction | null;
   matchConfig?: MatchConfig | null;
   scenarioState?: ScenarioRuntimeState | null;
+  rngCursor?: number;
   vp: { south: number; north: number };
   deedsVp: { south: number; north: number };
   sidePools: { south: Record<string, number>; north: Record<string, number> };
@@ -481,6 +498,7 @@ export interface MatchState {
   units: Record<string, UnitState>;
   rollLog: RollLogEntry[];
   combatLog?: CombatLogEntry[];
+  actionLog?: SerializedMatchAction[];
   note: string;
 }
 

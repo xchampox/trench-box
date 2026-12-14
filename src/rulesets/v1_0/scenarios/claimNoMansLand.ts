@@ -439,6 +439,7 @@ function evaluateClaimNoMansLandObjectives(
         : { x: state.board.width * 0.5, y: state.board.height * 0.5 };
 
     let radiusInches = 3.2;
+    let maxVertexDist = 3.2;
     if (pieces.length > 0) {
       let maxD = 2.5;
       for (const p of pieces) {
@@ -447,6 +448,7 @@ function evaluateClaimNoMansLandObjectives(
           if (d > maxD) maxD = d;
         }
       }
+      maxVertexDist = maxD;
       radiusInches = Number((maxD * 0.85).toFixed(2));
     }
 
@@ -454,11 +456,13 @@ function evaluateClaimNoMansLandObjectives(
     const northUnitIds: string[] = [];
 
     if (pieces.length > 0) {
+      const cullRadius = maxVertexDist + 2.0;
       for (const side of ["south", "north"] as const) {
         for (const prof of state.rosters[side].profiles) {
           const u = state.units[prof.id];
           // Down models count toward Objective control; OoA models do NOT!
           if (!u || isUnitNonBlocking(u, ruleset.statusFlags)) continue;
+          if (distance2D({ x: u.x, y: u.y }, center) > cullRadius) continue;
           const onBuilding = isBaseOnOrInUnifiedTerrain(
             { center: { x: u.x, y: u.y }, rot: u.rot, base: prof.base },
             u.z,

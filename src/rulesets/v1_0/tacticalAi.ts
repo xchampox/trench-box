@@ -1,0 +1,663 @@
+import { computeInjuryOdds, type KeepDiceCount } from "../../engine/diceOdds";
+import {
+  areBasesOverlapping2D, baseSupportRadiusInWorldDir, computeLoS25D, computePointToPointLoS25D,
+  distance2D, evaluateMovePath3D, evaluateTargetCover25D, getEffectiveSilhouetteHeight,
+  isBaseOnOrInUnifiedTerrain, isUnitNonBlocking, measureBaseEdgeGap2D, measureBaseEdgeGap3D,
+  polygonCentroid, roundCoord, type UnitFootprint3D,
+} from "../../engine/geometry";
+import {
+  createMulberry32, doesFootprintTouchDangerousTerrain, getAwaitingSide, getEligibleBenchUnitsForCurrentStep,
+  hashSeedInput, hasUnactivatedUnitsForSide, isFootprintCleanAgainstSunkenTrenches, isUnitLockedByMorpheanMind,
+  oppositeSide, validateDeploymentPlacement, type EvaluatedObjectiveStatus, type ScenarioDescriptor,
+} from "../../engine/matchLoop";
+import type { GapJumpEvent, MatchState, Point2D, RulesetConstants, Side, UnitProfile, UnitState } from "../../engine/types";
+import {
+  computeDashRollModifiers, detectSideDeadlySin, evaluateActivationEconomy, evaluateChargeTargetCandidates,
+  getEligibleSinBatteries, getEngagedOpposingUnits, unitCanUseTaediumOperandi, unitHasChthonicVessel,
+  unitHasShadowWalker, unitHasSlavemaster, unitHasUnholyTrinket, unitIgnoresDifficultTerrain,
+  unitIsElite, unitIsWretched, unitStandsUpWithoutPenalty,
+} from "./activationRules";
+import { buildCombatPreviewContext, extractUnitCombatActions, type CombatAttackToggles } from "./combatRules";
+import { v1_0Ruleset } from "./index";
+import type { MatchActionPacket } from "./matchActions";
+import { getScenarioDescriptor } from "./scenarios/claimNoMansLand";
+
+export interface TacticalAiOptions { ruleset?: RulesetConstants; descriptor?: ScenarioDescriptor; }
+export interface TacticalAiDecision { packet: MatchActionPacket; reason: string; }
+export interface BloodSpendChoice {
+  useBloodbath: boolean; extraBloodDiceSpent: number; totalBloodSpent: number;
+  outOfActionProb: number; downProb: number;
+}
+
+/**
+ * Closed-form 2D6 Blood Marker vs. Bloodbath selector.
+ * Respects the v1.1 breakpoint: vs 0 effective Armour & non-TOUGH,
+ * exact 3 Blood is stronger as +3 INJURY DICE (80.6% OoA) than 3-Blood Bloodbath (74.1% OoA).
+ */
+export function chooseOptimalBloodSpend(input: {
+  ruleset: RulesetConstants; targetCurrentBlood: number; baseInjuryDiceMod: number; netFlatMod: number;
+  bloodbathAvailable: boolean; bloodbathCost: number; isDeadly: boolean; targetIsGolem: boolean;
+  targetHasUnspentTough: boolean; targetHasStandfast?: boolean; targetInSoporificSmog?: boolean;
+}): BloodSpendChoice {
+  const avail = Math.max(0, Math.round(input.targetCurrentBlood));
+  let best: BloodSpendChoice = { useBloodbath: false, extraBloodDiceSpent: 0, totalBloodSpent: 0, outOfActionProb: 0, downProb: 0 };
+  let bestScore = Number.NEGATIVE_INFINITY;
+  const evalOpt = (useBloodbath: boolean, extraDice: number): void => {
+    const spent = (useBloodbath ? input.bloodbathCost : 0) + extraDice;
+    if (spent > avail) return;
+    const keepCount = Math.min(4, Math.max(1, 2 + (useBloodbath ? 1 : 0) + (input.isDeadly ? 1 : 0))) as KeepDiceCount;
+    const odds = computeInjuryOdds({
+      rulesetDice: input.ruleset.dice, keepCount, injuryDiceMod: input.baseInjuryDiceMod + extraDice,
+      netFlatMod: input.netFlatMod, isBloodbath: useBloodbath, isGolem: input.targetIsGolem,
+      hasUnspentTough: input.targetHasUnspentTough, standfastDownToMinor: input.targetHasStandfast,
+      soporificSmogMinorToDown: input.targetInSoporificSmog,
+    });
+    const score = odds.outOfActionProb * 10.0 + odds.downProb * 2.5 - spent * 0.04;
+    if (score > bestScore + 1e-6) {
+      bestScore = score;
+      best = { useBloodbath, extraBloodDiceSpent: extraDice, totalBloodSpent: spent, outOfActionProb: odds.outOfActionProb, downProb: odds.downProb };
+    }
+  };
+  for (let k = 0; k <= Math.min(avail, 6); k++) evalOpt(false, k);
+  if (input.bloodbathAvailable && avail >= input.bloodbathCost) {
+    for (let extra = 0; extra <= Math.min(avail - input.bloodbathCost, 4); extra++) evalOpt(true, extra);
+  }
+  return best;
+}
+
+function findUnit(state: MatchState, unitId: string): { profile: UnitProfile; uState: UnitState } | null {
+  const profile = state.rosters.south.profiles.find((p) => p.id === unitId) ?? state.rosters.north.profiles.find((p) => p.id === unitId);
+  const uState = profile ? state.units[profile.id] : undefined;
+  return profile && uState ? { profile, uState } : null;
+}
+
+function listAliveUnits(state: MatchState, ruleset: RulesetConstants, side: Side): Array<{ profile: UnitProfile; uState: UnitState }> {
+  const out: Array<{ profile: UnitProfile; uState: UnitState }> = [];
+  for (const profile of state.rosters[side].profiles) {
+    const uState = state.units[profile.id];
+    if (uState && !isUnitNonBlocking(uState, ruleset.statusFlags)) out.push({ profile, uState });
+  }
+  return out;
+}
+
+function unitThreatValue(profile: UnitProfile, uState: UnitState): number {
+  let val = 0.8 + (profile.ducats ?? profile.stats?.costDucats ?? 60) / 90;
+  if (profile.keywords.includes("ELITE")) val += 0.45;
+  if (profile.keywords.includes("LEADER")) val += 0.25;
+  return uState.flags.includes("down") ? val * 0.8 : val;
+}
+
+/**
+ * Frontline-first Sin deduction planner (prevents enemy Perversion of God's Laws Sin-stripping),
+ * strictly obeying `getEligibleSinBatteries` (including Pride's Goetic-holder ban).
+ */
+export function planFrontlineFirstSinDeductions(
+  state: MatchState, ruleset: RulesetConstants, side: Side, casterId: string, sinNeeded: number
+): { canAfford: boolean; deductions: { unitId: string; amount: number }[] } {
+  if (sinNeeded <= 0) return { canAfford: true, deductions: [] };
+  const batteries = getEligibleSinBatteries(state, ruleset, side, casterId);
+  if (batteries.reduce((s, b) => s + b.sinCount, 0) < sinNeeded) return { canAfford: false, deductions: [] };
+  const enemies = listAliveUnits(state, ruleset, oppositeSide(side));
+  const distToEnemy = (uid: string): number => {
+    const u = state.units[uid];
+    if (!u || enemies.length === 0) return 99;
+    let best = 99;
+    for (const e of enemies) { const d = distance2D({ x: u.x, y: u.y }, { x: e.uState.x, y: e.uState.y }); if (d < best) best = d; }
+    return best;
+  };
+  const ordered = [...batteries].sort((a, b) => distToEnemy(a.unitId) - distToEnemy(b.unitId) || b.sinCount - a.sinCount || a.unitId.localeCompare(b.unitId));
+  let rem = sinNeeded;
+  const deductions: { unitId: string; amount: number }[] = [];
+  for (const b of ordered) {
+    if (rem <= 0) break;
+    const take = Math.min(rem, b.sinCount);
+    if (take > 0) { deductions.push({ unitId: b.unitId, amount: take }); rem -= take; }
+  }
+  return { canAfford: rem === 0, deductions };
+}
+
+function getSideTotalSin(state: MatchState, ruleset: RulesetConstants, side: Side): number {
+  return listAliveUnits(state, ruleset, side).reduce((acc, x) => acc + (x.uState.markers.sin ?? 0), 0);
+}
+
+function buildBlockersExcluding(state: MatchState, ruleset: RulesetConstants, excludeId: string): UnitFootprint3D[] {
+  const out: UnitFootprint3D[] = [];
+  for (const s of ["south", "north"] as const) {
+    for (const { profile, uState } of listAliveUnits(state, ruleset, s)) {
+      if (profile.id === excludeId) continue;
+      out.push({
+        id: profile.id, side: profile.side, center: { x: uState.x, y: uState.y }, rot: uState.rot, base: profile.base,
+        z: uState.z, effHeight: getEffectiveSilhouetteHeight(profile, uState, ruleset.statusFlags),
+      });
+    }
+  }
+  return out;
+}
+
+function isUnitControllingObjective(
+  state: MatchState, profile: UnitProfile, pos: Point2D, rot: number, z: number, obj: EvaluatedObjectiveStatus
+): boolean {
+  const pieces = state.terrain.filter((t) => t.objectiveId === obj.objectiveId);
+  if (pieces.length === 0) return distance2D(pos, obj.center) <= obj.radiusInches;
+  const groupKey = pieces[0].objectiveId ?? pieces[0].compoundId ?? pieces[0].id;
+  return isBaseOnOrInUnifiedTerrain({ center: pos, rot, base: profile.base }, z, groupKey, state.terrain, 0.5);
+}
+
+function decidePendingReaction(state: MatchState, side: Side, ruleset: RulesetConstants, rng: () => number): TacticalAiDecision {
+  const rx = state.pendingReaction!;
+  const payload = rx.payload as Record<string, unknown>;
+  const target = rx.targetUnitId ? findUnit(state, rx.targetUnitId) : null;
+
+  if (rx.kind === "perversion_sin_strip") {
+    const maxRem = Math.max(0, Number(payload.maxRemovable ?? 0));
+    const curBlood = target?.uState.markers.blood ?? 0;
+    const enemyHasCasters = listAliveUnits(state, ruleset, target?.profile.side ?? oppositeSide(side)).some(
+      (e) => (e.profile.loadout?.upgrades ?? []).length > 0 || e.profile.keywords.includes("ELITE")
+    );
+    const strip = enemyHasCasters && curBlood < 4 ? maxRem : curBlood < 2 ? maxRem : 0;
+    return {
+      packet: { type: "resolve_reaction", side, reactionId: rx.id, kind: "perversion_sin_strip", sinToStrip: strip },
+      reason: strip > 0 ? `Perversion of God's Laws: strip ${strip} enemy Sin` : "Perversion: keep Blood on high-Blood target",
+    };
+  }
+  if (rx.kind === "gap_jump_landing") {
+    const gj = payload.gapJumpEvent as GapJumpEvent;
+    const landingSide: "takeoff" | "landing" = gj.landingFallLanding.dropInches > gj.takeoffFallLanding.dropInches ? "landing" : "takeoff";
+    return { packet: { type: "resolve_reaction", side, reactionId: rx.id, kind: "gap_jump_landing", landingSide }, reason: `Failed Gap Jump: drop enemy on ${landingSide} side` };
+  }
+  if (rx.kind === "oracle_beast_cloak") {
+    const held = payload.heldDelta as { addFlags?: string[] } | undefined;
+    const useCloak = Boolean((held?.addFlags?.includes("ooa") || held?.addFlags?.includes("down")) && target && unitIsElite(target.profile, ruleset.catalog));
+    return { packet: { type: "resolve_reaction", side, reactionId: rx.id, kind: "oracle_beast_cloak", useOracleBeastCloak: useCloak }, reason: useCloak ? "Oracle Beast Cloak (3 Sin): negate Down/OoA" : "Decline Oracle Beast Cloak" };
+  }
+  if (rx.kind === "too_proud_to_fall") {
+    const use = Boolean(target && (!target.uState.flags.includes("activated") || getSideTotalSin(state, ruleset, side) >= 4));
+    return { packet: { type: "resolve_reaction", side, reactionId: rx.id, kind: "too_proud_to_fall", useTooProudToFall: use }, reason: use ? "Too Proud to Fall (2 Sin): stay standing" : "Conserve Sin (stay Down)" };
+  }
+  if (rx.kind === "serpent_moon_defense") {
+    const spend: 0 | 2 | 4 | 6 = Number(payload.maxSinAvailable ?? 0) >= 4 ? 2 : 0;
+    return { packet: { type: "resolve_reaction", side, reactionId: rx.id, kind: "serpent_moon_defense", serpentMoonSinSpent: spend }, reason: spend > 0 ? `Serpent Moon (${spend} Sin): -${spend / 2} Injury Dice` : "Conserve Sin" };
+  }
+  if (rx.kind === "bow_of_lethe_mode") {
+    const armour = target ? Math.abs(target.profile.armour ?? target.profile.stats?.armour ?? 0) : 0;
+    const mode: "injury_dice" | "ignore_armour" = armour >= 2 ? "ignore_armour" : "injury_dice";
+    return { packet: { type: "resolve_reaction", side, reactionId: rx.id, kind: "bow_of_lethe_mode", bowOfLetheMode: mode }, reason: mode === "ignore_armour" ? `Fell Arrows: IGNORE ARMOUR vs -${armour}` : "Fell Arrows: +2 INJURY DICE" };
+  }
+  return { packet: { type: "resolve_reaction", side, reactionId: rx.id, kind: "scatter_direction", scatterAngleDeg: Math.floor(rng() * 360) }, reason: "Resolved deterministic scatter direction" };
+}
+
+interface ScoredAttack { packet: Extract<MatchActionPacket, { type: "declare_attack" }>; utility: number; reason: string; }
+
+function evaluateBestAttackForActiveUnit(
+  state: MatchState, side: Side, unitId: string, ruleset: RulesetConstants,
+  descriptor: ScenarioDescriptor, objectives: EvaluatedObjectiveStatus[], rng: () => number
+): ScoredAttack | null {
+  const found = findUnit(state, unitId);
+  const act = state.activeActivation;
+  if (!found || !act) return null;
+  const { profile, uState } = found;
+  const actions = extractUnitCombatActions(state, ruleset, unitId).filter((a) => a.enabled);
+  if (actions.length === 0) return null;
+
+  const oppSide = oppositeSide(side);
+  const enemies = listAliveUnits(state, ruleset, oppSide);
+  // Pre-cache LoS visibility per enemy once across all weapon/spell options
+  const enemyLosBlocked = new Map<string, boolean>();
+  for (const e of enemies) {
+    const los = computeLoS25D({
+      observerProfile: profile, observerState: uState, targetProfile: e.profile, targetState: e.uState,
+      terrain: state.terrain, statusFlags: ruleset.statusFlags, infiniteHeightTags: ruleset.los?.infiniteHeightTags,
+    });
+    enemyLosBlocked.set(e.profile.id, los.status === "BLOCKED");
+  }
+  const objEnemyIds = new Set(objectives.flatMap((o) => [...o.southUnitIds, ...o.northUnitIds]));
+  const canTaedium =
+    detectSideDeadlySin(state, ruleset, side) === "sloth" && unitCanUseTaediumOperandi(state, ruleset, unitId) &&
+    !state.sideState?.[side]?.shaken && !act.charmOfAcediaPending && !act.taediumRiskyPending && !act.appliedTriggers.includes("taedium_operandi");
+  const sideSin = getSideTotalSin(state, ruleset, side);
+  const hasTrinket = unitHasUnholyTrinket(profile, uState, ruleset.catalog);
+  let best: ScoredAttack | null = null;
+
+  for (const action of actions) {
+    if (action.isCharmOfAcedia) {
+      if (act.charmOfAcediaPending || sideSin < 2 || !actions.some((a) => a.isBurningInferno || a.actionMode === "shoot")) continue;
+      const sp = planFrontlineFirstSinDeductions(state, ruleset, side, unitId, 1);
+      if (sp.canAfford && (!best || 2.6 > best.utility)) {
+        best = { packet: { type: "declare_attack", side, unitId, actionKey: action.actionKey, sinDeductionsOverride: sp.deductions }, utility: 2.6, reason: "Cast Charm of Acedia (1 Sin -> auto-Success)" };
+      }
+      continue;
+    }
+    if (action.actionMode === "torture") {
+      if (enemies.some((e) => distance2D({ x: uState.x, y: uState.y }, { x: e.uState.x, y: e.uState.y }) <= 2.2)) continue;
+      for (const fr of listAliveUnits(state, ruleset, side)) {
+        if (fr.profile.id === unitId || !unitIsWretched(fr.profile, ruleset.catalog) || distance2D({ x: uState.x, y: uState.y }, { x: fr.uState.x, y: fr.uState.y }) > 2.5) continue;
+        if (!buildCombatPreviewContext({ state, ruleset, attackerId: unitId, action, targetUnitId: fr.profile.id })?.legality.legal) continue;
+        const useT = canTaedium && sideSin < 5;
+        const util = 2.4 + (sideSin < 3 ? 1.0 : 0);
+        if (!best || util > best.utility) {
+          best = { packet: { type: "declare_attack", side, unitId, actionKey: action.actionKey, targetUnitId: fr.profile.id, toggles: useT ? { useTaediumRisky: true } : undefined }, utility: util, reason: `Torture [${fr.profile.code}] for safe Sin` };
+        }
+      }
+      continue;
+    }
+
+    let sinOverride: { unitId: string; amount: number }[] | undefined;
+    if ((action.sinCostFixed ?? 0) > 0) {
+      const sp = planFrontlineFirstSinDeductions(state, ruleset, side, unitId, action.sinCostFixed!);
+      if (!sp.canAfford) continue;
+      sinOverride = sp.deductions;
+    }
+
+    const maxRange = typeof action.rangeInches === "number" ? action.rangeInches + 2.5 : 3.2;
+    for (const enemy of enemies) {
+      if (action.requiresLoS && enemyLosBlocked.get(enemy.profile.id)) continue;
+      if (distance2D({ x: uState.x, y: uState.y }, { x: enemy.uState.x, y: enemy.uState.y }) > maxRange) continue;
+      const bowMode: "injury_dice" | "ignore_armour" | undefined = action.isBowOfLethe
+        ? Math.abs(enemy.profile.armour ?? enemy.profile.stats?.armour ?? 0) >= 2 ? "ignore_armour" : "injury_dice" : undefined;
+      const pv = buildCombatPreviewContext({ state, ruleset, attackerId: unitId, action, targetUnitId: enemy.profile.id, toggles: bowMode ? { bowOfLetheMode: bowMode } : undefined });
+      if (!pv?.legality.legal) continue;
+
+      let friendlySplashPenalty = 0;
+      if (pv.blastPreview) for (const h of pv.blastPreview.hits) if (h.isFriendlyToAttacker) friendlySplashPenalty += 3.5;
+
+      const td = pv.targetDefense;
+      const bloodChoice = td && (enemy.uState.markers.blood ?? 0) > 0
+        ? chooseOptimalBloodSpend({
+            ruleset, targetCurrentBlood: enemy.uState.markers.blood ?? 0, baseInjuryDiceMod: td.baseInjuryDiceMod,
+            netFlatMod: td.netInjuryOnNormal.netFlatMod, bloodbathAvailable: td.bloodbathAvailable, bloodbathCost: td.bloodbathCost,
+            isDeadly: action.parsed.hasDeadly, targetIsGolem: td.isGolem, targetHasUnspentTough: td.hasUnspentTough,
+            targetHasStandfast: td.hasStandfast, targetInSoporificSmog: td.inSoporificSmog,
+          }) : null;
+
+      const wantBM = Boolean(pv.bloodMagicAvailable && sideSin >= 2 && !sinOverride && unitThreatValue(enemy.profile, enemy.uState) >= 1.7);
+      const hitProb = pv.odds?.action.hitProb ?? (action.rollKind === "no_roll" ? 1 : 0.58);
+      const wantT = Boolean(
+        canTaedium && pv.taediumEligible && action.rollKind === "2d6" && !pv.isRisky && sideSin < 5 &&
+        (hitProb >= 0.55 || hasTrinket) && (act.movementSlot !== null || action.isRangedAttack)
+      );
+
+      const finalToggles: Extract<MatchActionPacket, { type: "declare_attack" }>["toggles"] = {
+        ...(bowMode ? { bowOfLetheMode: bowMode } : {}),
+        ...(bloodChoice?.useBloodbath ? { useBloodbath: true } : {}),
+        ...(bloodChoice && bloodChoice.extraBloodDiceSpent > 0 ? { extraBloodDiceSpent: bloodChoice.extraBloodDiceSpent } : {}),
+        ...(wantBM ? { useBloodMagic: true } : {}), ...(wantT ? { useTaediumRisky: true } : {}),
+        ...(hasTrinket ? { useUnholyTrinketOnFail: true } : {}),
+      };
+      const finalPv = (bloodChoice?.useBloodbath || (bloodChoice?.extraBloodDiceSpent ?? 0) > 0 || wantBM || wantT)
+        ? buildCombatPreviewContext({ state, ruleset, attackerId: unitId, action, targetUnitId: enemy.profile.id, toggles: finalToggles as CombatAttackToggles })
+        : pv;
+      if (!finalPv) continue;
+
+      const val = unitThreatValue(enemy.profile, enemy.uState);
+      let util = action.isDispassionateGaze || action.isRainingBlood
+        ? (action.isDispassionateGaze && enemy.uState.flags.includes("activated") ? 2 : 1) * 1.45 * val - (action.sinCostFixed ?? 1) * 0.45
+        : finalPv.odds
+        ? Math.max(1, action.subAttackCount) * val * (finalPv.odds.outOfActionProb * 5.2 + finalPv.odds.downProb * 2.4 + finalPv.odds.minorHitProb * 0.9) - friendlySplashPenalty - (action.sinCostFixed ?? 0) * 0.45
+        : val * 1.2 - friendlySplashPenalty;
+      if (wantT) util += 0.45;
+      if (action.parsed.hasReload) util -= 0.35;
+      if (act.fireteamPartnerId && (act.jointHitTargetIds ?? []).some((k) => k.startsWith(`${act.fireteamPartnerId}:`) && k.endsWith(`:${enemy.profile.id}`))) util += 1.4;
+      if (objEnemyIds.has(enemy.profile.id)) util += 0.9;
+
+      if (util > 0.35 && (!best || util > best.utility + 1e-4)) {
+        best = {
+          packet: {
+            type: "declare_attack", side, unitId, actionKey: action.actionKey, targetUnitId: enemy.profile.id,
+            toggles: finalToggles, ...(sinOverride ? { sinDeductionsOverride: sinOverride } : {}),
+            ...(action.parsed.hasScatter ? { scatterAngleDeg: Math.floor(rng() * 360) } : {}),
+            ...(action.isTormentorChain ? { tormentorPullInches: 12 } : {}),
+          },
+          utility: util,
+          reason: `${action.actionMode === "fight" ? "Fight" : action.actionMode === "spell" ? "Cast" : "Shoot"} [${enemy.profile.code}] w/ ${action.shortLabel} (${Math.round((finalPv.odds?.action.hitProb ?? 1) * 100)}% hit, ${Math.round((finalPv.odds?.outOfActionProb ?? 0) * 100)}% OoA)`,
+        };
+      }
+    }
+  }
+
+  // Low-priority Field Shrine fallback (with strict 2.5D LoS check!)
+  if (!best || best.utility < 1.2) {
+    const shrine = state.terrain.find((t) => t.tags.includes("field_shrine") && t.tags.includes(`owner_${oppSide}`));
+    const usable = actions.find((a) => a.isRangedAttack || a.isMeleeAttack);
+    if (shrine && usable) {
+      const sc = polygonCentroid(shrine.points);
+      const maxR = typeof usable.rangeInches === "number" ? usable.rangeInches : 1.0;
+      const eyeZ = uState.z + getEffectiveSilhouetteHeight(profile, uState, ruleset.statusFlags);
+      if (distance2D({ x: uState.x, y: uState.y }, sc) <= maxR && computePointToPointLoS25D({
+        pointA: { x: uState.x, y: uState.y, z: eyeZ }, pointB: { x: sc.x, y: sc.y, z: Math.max(0, shrine.floorZ - 0.5) },
+        terrain: state.terrain, infiniteHeightTags: ruleset.los?.infiniteHeightTags, ignoreTerrainIds: new Set([shrine.id]),
+      }) !== "BLOCKED") {
+        const oppMorale = descriptor.evaluateMorale(state, ruleset, oppSide);
+        const shrineUtil = oppMorale.casualtiesWeight + 2 >= oppMorale.threshold ? 1.5 : 0.45;
+        if (!best || shrineUtil > best.utility) {
+          best = { packet: { type: "declare_attack", side, unitId, actionKey: usable.actionKey, shrineTerrainId: shrine.id }, utility: shrineUtil, reason: "Target enemy Field Shrine (no priority live enemy)" };
+        }
+      }
+    }
+  }
+  return best;
+}
+
+function findBestMoveDestination(input: {
+  state: MatchState; side: Side; unitId: string; mode: "move" | "charge" | "retreat" | "dash";
+  maxMove: number; chargeTargetId?: string | null; ruleset: RulesetConstants; objectives: EvaluatedObjectiveStatus[];
+}): { x: number; y: number; z: number; utilGain: number; reason: string } | null {
+  const { state, side, unitId, mode, maxMove, chargeTargetId, ruleset, objectives } = input;
+  const found = findUnit(state, unitId);
+  if (!found || maxMove < 0.5) return null;
+  const { profile, uState } = found;
+  const oppSide = oppositeSide(side);
+  const enemies = listAliveUnits(state, ruleset, oppSide);
+  const blockers = buildBlockersExcluding(state, ruleset, unitId);
+  const isPrideElite = detectSideDeadlySin(state, ruleset, side) === "pride" && unitIsElite(profile, ruleset.catalog);
+  const preferRanged = (profile.rangedDice ?? -9) > (profile.meleeDice ?? -9);
+
+  // Local-horizon ray clamping (`<= maxMove + 1.5"`) prevents costly cross-board obstacle detours!
+  const rawTargets: Array<{ pt: Point2D; tag: string }> = [];
+  const pushTarget = (tx: number, ty: number, tag: string): void => {
+    const dx = tx - uState.x;
+    const dy = ty - uState.y;
+    const len = Math.hypot(dx, dy);
+    const maxRay = mode === "charge" ? maxMove + 2.0 : maxMove + 1.5;
+    const scale = len > maxRay && len > 1e-4 ? maxRay / len : 1;
+    const pt = {
+      x: roundCoord(Math.max(1.0, Math.min(state.board.width - 1.0, uState.x + dx * scale))),
+      y: roundCoord(Math.max(1.0, Math.min(state.board.height - 1.0, uState.y + dy * scale))),
+    };
+    if (!rawTargets.some((t) => distance2D(t.pt, pt) < 1.3)) rawTargets.push({ pt, tag });
+  };
+
+  if (mode === "charge" && chargeTargetId) {
+    const tgt = findUnit(state, chargeTargetId);
+    if (tgt) {
+      const ang = Math.atan2(uState.y - tgt.uState.y, uState.x - tgt.uState.x);
+      for (const off of [0, 0.55, -0.55]) pushTarget(tgt.uState.x + Math.cos(ang + off) * 1.15, tgt.uState.y + Math.sin(ang + off) * 1.15, `Charge [${tgt.profile.code}]`);
+    }
+  } else {
+    const unowned = objectives.filter((o) => o.controlledBy !== side);
+    const objPool = (unowned.length > 0 ? unowned : objectives).sort(
+      (a, b) => distance2D({ x: uState.x, y: uState.y }, a.center) - distance2D({ x: uState.x, y: uState.y }, b.center)
+    );
+    if (objPool[0]) {
+      pushTarget(objPool[0].center.x, objPool[0].center.y, objPool[0].label);
+      const ang = Math.atan2(objPool[0].center.y - uState.y, objPool[0].center.x - uState.x);
+      pushTarget(uState.x + Math.cos(ang + 0.5) * maxMove, uState.y + Math.sin(ang + 0.5) * maxMove, `Flank ${objPool[0].label}`);
+    }
+    const baseDir = mode === "retreat" ? (side === "south" ? -Math.PI / 2 : Math.PI / 2) : side === "south" ? Math.PI / 2 : -Math.PI / 2;
+    pushTarget(uState.x + Math.cos(baseDir) * maxMove, uState.y + Math.sin(baseDir) * maxMove, mode === "retreat" ? "Safe Retreat" : "Advance");
+    for (const tp of state.terrain) {
+      if (rawTargets.length >= 4) break;
+      if (!tp.tags.includes("cover") || tp.tags.includes("impassable") || tp.points.length < 3) continue;
+      const c = polygonCentroid(tp.points);
+      if (distance2D({ x: uState.x, y: uState.y }, c) <= maxMove + 1.5) pushTarget(c.x, c.y, `Cover (${tp.label})`);
+    }
+  }
+
+  const nearestEnemy = [...enemies].sort(
+    (a, b) => distance2D({ x: uState.x, y: uState.y }, { x: a.uState.x, y: a.uState.y }) - distance2D({ x: uState.x, y: uState.y }, { x: b.uState.x, y: b.uState.y })
+  )[0];
+
+  const scorePos = (pos: Point2D, z: number): { score: number; note: string } => {
+    let score = 0;
+    let note = "Reposition";
+    let minUnowned = 99;
+    for (const obj of objectives) {
+      const own = obj.controlledBy === side;
+      const dist = distance2D(pos, obj.center);
+      if (isUnitControllingObjective(state, profile, pos, uState.rot, z, obj)) { score += own ? 2.8 : 6.2; note = `Hold ${obj.label}`; }
+      if (!own && dist < minUnowned) minUnowned = dist;
+    }
+    if (minUnowned < 99) score += Math.max(0, 3.6 - minUnowned * 0.14);
+
+    if (mode === "charge" && chargeTargetId) {
+      const tgt = findUnit(state, chargeTargetId);
+      if (tgt) {
+        const g2 = measureBaseEdgeGap2D({ center: pos, rot: uState.rot, base: profile.base }, { center: { x: tgt.uState.x, y: tgt.uState.y }, rot: tgt.uState.rot, base: tgt.profile.base }).gap2D;
+        const g3 = measureBaseEdgeGap3D(g2, z, tgt.uState.z);
+        score += g3 <= 1.0 + 1e-3 ? 8.5 : Math.max(0, 4.0 - g3 * 0.45);
+        note = `Charge [${tgt.profile.code}]`;
+      }
+    }
+    if (nearestEnemy) {
+      const d = distance2D(pos, { x: nearestEnemy.uState.x, y: nearestEnemy.uState.y });
+      if (!preferRanged) score += Math.max(0, 2.2 - d * 0.08);
+      if (d <= 24) {
+        const candState: UnitState = { ...uState, x: pos.x, y: pos.y, z };
+        if (computeLoS25D({ observerProfile: profile, observerState: candState, targetProfile: nearestEnemy.profile, targetState: nearestEnemy.uState, terrain: state.terrain, statusFlags: ruleset.statusFlags }).status !== "BLOCKED") {
+          if (preferRanged) score += 1.4;
+          if (evaluateTargetCover25D({
+            observerProfile: nearestEnemy.profile, observerState: nearestEnemy.uState, targetProfile: profile, targetState: candState,
+            terrain: state.terrain, statusFlags: ruleset.statusFlags, allowDugIn: false,
+            contactToleranceInches: ruleset.los?.coverContactToleranceInches ?? 0.5, minHeightInches: ruleset.los?.coverMinHeightInches ?? 0.5,
+          }).hasCover) {
+            if (isPrideElite && getSideTotalSin(state, ruleset, side) < 3) score -= 0.4;
+            else { score += 1.15; if (note === "Reposition") note = "Take Cover"; }
+          }
+        }
+      }
+    }
+    if (z >= 2.5 && preferRanged) score += 0.9;
+    if (doesFootprintTouchDangerousTerrain({ center: pos, rot: uState.rot, base: profile.base }, state.terrain, ruleset.movement.dangerousTag)) score -= 4.5;
+    return { score, note };
+  };
+
+  const curScore = scorePos({ x: uState.x, y: uState.y }, uState.z).score;
+  let bestCand: { x: number; y: number; z: number; utilGain: number; reason: string } | null = null;
+  const supX = baseSupportRadiusInWorldDir(uState.rot, profile.base, { x: 1, y: 0 });
+  const supY = baseSupportRadiusInWorldDir(uState.rot, profile.base, { x: 0, y: 1 });
+
+  for (const { pt, tag } of rawTargets) {
+    const ev = evaluateMovePath3D({
+      rawPoints: [{ x: uState.x, y: uState.y }, pt], startZ: uState.z, rot: uState.rot, base: profile.base,
+      effHeight: getEffectiveSilhouetteHeight(profile, uState, ruleset.statusFlags), maxMove, effectiveMoveCharacteristic: maxMove,
+      fly: profile.fly, ignoreDifficultTerrain: unitIgnoresDifficultTerrain(profile, ruleset.catalog), autoSnapZ: true, clampToMove: true,
+      terrain: state.terrain, movementRules: ruleset.movement, blockers, board: state.board,
+      enemyEngagementBuffer: mode === "retreat" ? undefined : {
+        opposingSide: oppSide, bufferInches: ruleset.movement.meleeRangeInches,
+        exemptUnitIds: mode === "charge" && chargeTargetId ? [chargeTargetId] : undefined,
+      },
+    });
+    const lx = roundCoord(ev.landingPos.x);
+    const ly = roundCoord(ev.landingPos.y);
+    const lz = roundCoord(ev.landingZ);
+    if (Math.hypot(lx - uState.x, ly - uState.y, lz - uState.z) < 0.45) continue;
+    if (lx < supX - 1e-3 || lx > state.board.width - supX + 1e-3 || ly < supY - 1e-3 || ly > state.board.height - supY + 1e-3) continue;
+    if (!isFootprintCleanAgainstSunkenTrenches({ center: { x: lx, y: ly }, rot: uState.rot, base: profile.base }, lz, state.terrain, ruleset.movement.trenchTag)) continue;
+    if (blockers.some((b) => Math.abs(b.z - lz) < 2.0 && areBasesOverlapping2D({ center: { x: lx, y: ly }, rot: uState.rot, base: profile.base }, { center: b.center, rot: b.rot, base: b.base }))) continue;
+
+    const risk = (ev.climbEvents.length > 0 && !profile.fly ? 2.2 : 0) + (ev.fallEvents.length > 0 && !profile.fly ? 2.5 : 0) + (ev.dangerousTerrainEvents.length > 0 ? 3.0 : 0);
+    const sc = scorePos({ x: lx, y: ly }, lz);
+    const gain = sc.score - risk - curScore;
+    if (gain > (mode === "charge" ? -0.5 : 0.25) && (!bestCand || gain > bestCand.utilGain + 1e-4)) {
+      bestCand = { x: pt.x, y: pt.y, z: lz, utilGain: gain, reason: `${mode === "dash" ? "Dash" : mode === "charge" ? "Charge" : "Move"} [${profile.code}] -> ${sc.note || tag} (+${gain.toFixed(1)} util)` };
+      if (gain >= 2.8) break;
+    }
+  }
+  return bestCand;
+}
+
+export function chooseNextMatchAction(state: MatchState, side: Side, options?: TacticalAiOptions): TacticalAiDecision {
+  const ruleset = options?.ruleset ?? v1_0Ruleset;
+  const descriptor = options?.descriptor ?? getScenarioDescriptor(state.matchConfig?.scenarioId ?? "claim_no_mans_land");
+  const rng = createMulberry32((state.matchConfig?.seed ?? 1) ^ Math.imul((state.actionLog?.length ?? 0) + 1, 0x9e3779b1) ^ hashSeedInput(side));
+
+  const awaiting = getAwaitingSide(state, ruleset);
+  if (awaiting && awaiting !== side) throw new Error(`chooseNextMatchAction called for "${side}", but match is awaiting "${awaiting}".`);
+  if (state.pendingReaction) return decidePendingReaction(state, side, ruleset, rng);
+
+  const sc = state.scenarioState;
+  if (!sc || sc.phase === "game_over") throw new Error("Match is over or not initialized.");
+  if (sc.phase === "terrain_review") return { packet: { type: "lock_terrain", side }, reason: "Lock battlefield and start DZ roll-off" };
+  if (sc.phase === "deployment_rolloff") return { packet: { type: "resolve_dz_choice", side, swapSides: false }, reason: "Confirm Deployment Zones" };
+
+  if (sc.phase === "deployment") {
+    const step = getEligibleBenchUnitsForCurrentStep(state, ruleset, descriptor);
+    if (!step || step.units.length === 0) return { packet: { type: "auto_deploy_remaining", side }, reason: "Auto-deploy remaining" };
+    const unit = [...step.units].sort((a, b) => a.id.localeCompare(b.id))[0];
+    const ownDz = state.deploymentZones.find((d) => d.side === side);
+    const bw = state.board.width;
+    const bh = state.board.height;
+    const dzMinY = ownDz ? Math.min(...ownDz.points.map((p) => p.y)) : side === "south" ? 0 : bh - 6;
+    const dzMaxY = ownDz ? Math.max(...ownDz.points.map((p) => p.y)) : side === "south" ? 6 : bh;
+    const isInfil = step.wave === "infiltrator";
+    const band = isInfil ? sc.deployment?.infiltratorBandInches ?? 6 : 0;
+    const defaultRot = side === "south" ? 0 : 180;
+    const yList = side === "south"
+      ? isInfil ? [dzMaxY + band - 1.4, dzMaxY + 2.5, dzMaxY - 1.5, dzMinY + 2.0] : [dzMaxY - 1.4, (dzMinY + dzMaxY) * 0.5, dzMinY + 1.5]
+      : isInfil ? [dzMinY - band + 1.4, dzMinY - 2.5, dzMinY + 1.5, dzMaxY - 2.0] : [dzMinY + 1.4, (dzMinY + dzMaxY) * 0.5, dzMaxY - 1.5];
+    for (const cy of yList) {
+      for (let k = 0; k <= 14; k++) {
+        const frac = k % 2 === 0 ? 0.5 + (k / 28) * 0.86 : 0.5 - ((k + 1) / 28) * 0.86;
+        const cx = roundCoord(Math.max(1.5, Math.min(bw - 1.5, frac * bw)));
+        const res = validateDeploymentPlacement(state, ruleset, descriptor, { unitId: unit.id, x: cx, y: cy, rot: defaultRot, useNormalFallback: isInfil });
+        if (!res.ok) continue;
+        const fp = { center: { x: cx, y: cy }, rot: res.rot, base: unit.base };
+        if (!isFootprintCleanAgainstSunkenTrenches(fp, res.z, state.terrain, ruleset.movement.trenchTag) || doesFootprintTouchDangerousTerrain(fp, state.terrain, ruleset.movement.dangerousTag)) continue;
+        return {
+          packet: { type: "deploy_unit", side, unitId: unit.id, x: cx, y: cy, z: res.z, rot: res.rot, useNormalFallback: isInfil, useMartyrdomPills: true },
+          reason: `Deploy [${unit.code}] ${isInfil ? "forward in Infiltrator band" : "on frontline"}`,
+        };
+      }
+    }
+    return { packet: { type: "auto_deploy_remaining", side }, reason: `Auto-deploy [${unit.code}]` };
+  }
+
+  if (sc.phase === "initiative") {
+    const init = sc.initiative!;
+    if (init.morpheanMindAvailable && !init.morpheanMindDecided) {
+      const enemies = listAliveUnits(state, ruleset, oppositeSide(side));
+      const top = [...enemies].sort((a, b) => unitThreatValue(b.profile, b.uState) - unitThreatValue(a.profile, a.uState) || a.profile.id.localeCompare(b.profile.id))[0];
+      if (top && enemies.length >= 2) {
+        return { packet: { type: "morphean_mind_decision", side, giveInitiative: true, lockedEnemyUnitId: top.profile.id }, reason: `Morphean Mind: lock enemy [${top.profile.code}]` };
+      }
+      return { packet: { type: "morphean_mind_decision", side, giveInitiative: false }, reason: "Keep Initiative" };
+    }
+    return { packet: { type: "choose_first_activation", side, firstSide: side }, reason: `Take first activation on Turn ${state.turn}` };
+  }
+
+  if (sc.phase === "morale") {
+    const mp = sc.moralePhase!;
+    if (!mp.orderDecided && !mp.checkedSides.south && !mp.checkedSides.north) {
+      return { packet: { type: "choose_morale_order", side, firstSide: oppositeSide(side) }, reason: "Order opponent to roll Morale first" };
+    }
+    if (!mp.checkedSides[side]) return { packet: { type: "resolve_morale_check", side, targetSide: side, mode: "roll" }, reason: `Roll Turn ${state.turn} Morale Check` };
+    return { packet: { type: "score_turn_objectives", side }, reason: `Score Turn ${state.turn} Objectives` };
+  }
+
+  if (!state.activeActivation) {
+    const alive = listAliveUnits(state, ruleset, side).filter(
+      (x) => !x.uState.flags.includes("activated") && !isUnitLockedByMorpheanMind(state, ruleset, x.profile.id).locked
+    );
+    const nonDef = alive.filter((x) => !x.uState.flags.includes("deferred"));
+    const pool = nonDef.length > 0 ? nonDef : alive;
+    if (pool.length === 0) {
+      if (!hasUnactivatedUnitsForSide(state, ruleset, "south") && !hasUnactivatedUnitsForSide(state, ruleset, "north")) {
+        return { packet: { type: "begin_morale_phase", side }, reason: "Advance to Morale Phase" };
+      }
+      throw new Error(`No ready units for ${side}.`);
+    }
+    const chosen = [...pool].sort((a, b) => unitThreatValue(b.profile, b.uState) - unitThreatValue(a.profile, a.uState) || a.profile.id.localeCompare(b.profile.id))[0];
+    const partner = chosen.profile.keywords.includes("FIRETEAM")
+      ? pool.find((x) => x.profile.id !== chosen.profile.id && x.profile.keywords.includes("FIRETEAM")) : undefined;
+    return {
+      packet: { type: "start_activation", side, unitId: chosen.profile.id, ...(partner ? { fireteamPartnerId: partner.profile.id } : {}) },
+      reason: `Activate [${chosen.profile.code}]${partner ? " + Fireteam partner" : ""}`,
+    };
+  }
+
+  const act = state.activeActivation;
+  const activeUnit = findUnit(state, act.unitId);
+  const econ = activeUnit ? evaluateActivationEconomy(state, ruleset, activeUnit.profile.id) : null;
+  if (!activeUnit || !econ) return { packet: { type: "end_activation", side, unitId: act.unitId }, reason: "End activation" };
+  const { profile, uState } = activeUnit;
+
+  if (act.downDecision === "pending") {
+    return {
+      packet: { type: "stand_up_decision", side, unitId: profile.id, decision: unitStandsUpWithoutPenalty(profile, ruleset.catalog) ? "stood_free" : "stood_half" },
+      reason: `[${profile.code}] stands up from Down`,
+    };
+  }
+  if (unitHasChthonicVessel(profile, uState, ruleset.catalog) && getSideTotalSin(state, ruleset, side) < 4) {
+    return { packet: { type: "break_vessel", side, unitId: profile.id }, reason: `[${profile.code}] breaks Chthonic Vessel (+2 Sin)` };
+  }
+  if (unitHasSlavemaster(profile, ruleset.catalog) && !act.spellsCastIds.includes("up_slavemaster") && getSideTotalSin(state, ruleset, side) >= 2) {
+    const yf = listAliveUnits(state, ruleset, side).find(
+      (x) => (x.profile.modelId ?? "").toLowerCase() === "md_yokefiend" && distance2D({ x: uState.x, y: uState.y }, { x: x.uState.x, y: x.uState.y }) <= 18.0
+    );
+    const engagedToYf = yf ? getEngagedOpposingUnits(state, ruleset, yf.profile.id) : [];
+    if (yf && engagedToYf.length > 0) {
+      const sp = planFrontlineFirstSinDeductions(state, ruleset, side, profile.id, 2);
+      if (sp.canAfford) {
+        return {
+          packet: { type: "cast_slavemaster", side, unitId: profile.id, yokeFiendId: yf.profile.id, command: "fight", targetUnitId: engagedToYf[0].unitId, sinDeductions: sp.deductions },
+          reason: `Cast Slavemaster: [${yf.profile.code}] fights [${engagedToYf[0].code}]`,
+        };
+      }
+    }
+  }
+
+  const canStillAct =
+    !act.shootUsed || econ.isEngaged || act.movementSlot === null ||
+    (act.movementSlot === "charge" && act.moveUsedInches < 0.05) || !act.dashAttempted ||
+    (act.dashPassed && act.dashUsedInches < 0.05) || econ.knownSpells.some((s) => !s.locked);
+  const trySwitchFireteam = (): TacticalAiDecision | null => {
+    if (!act.fireteamPartnerId || !act.fireteamPartnerSnapshot) return null;
+    const ps = act.fireteamPartnerSnapshot;
+    const pu = state.units[act.fireteamPartnerId];
+    if (pu && !isUnitNonBlocking(pu, ruleset.statusFlags) && !ps.appliedTriggers.includes("ft_visited")) {
+      return { packet: { type: "switch_fireteam_member", side, fromUnitId: profile.id, toUnitId: act.fireteamPartnerId }, reason: "Switch Fireteam partner" };
+    }
+    return null;
+  };
+  if (!canStillAct) return trySwitchFireteam() ?? { packet: { type: "end_activation", side, unitId: profile.id }, reason: `End activation for [${profile.code}]` };
+
+  const objectives = descriptor.evaluateObjectives(state, ruleset);
+  const onControlledObj = objectives.some((o) => o.controlledBy === side && isUnitControllingObjective(state, profile, { x: uState.x, y: uState.y }, uState.rot, uState.z, o));
+  const bestAttack = evaluateBestAttackForActiveUnit(state, side, profile.id, ruleset, descriptor, objectives, rng);
+
+  if (econ.isEngaged) {
+    if (act.movementSlot === null && econ.retreatStatus.enabled && (profile.rangedDice ?? -9) > (profile.meleeDice ?? -9) && unitHasShadowWalker(profile, ruleset.catalog) && getSideTotalSin(state, ruleset, side) >= 1) {
+      const ret = findBestMoveDestination({ state, side, unitId: profile.id, mode: "retreat", maxMove: act.moveAllowanceInches, ruleset, objectives });
+      if (ret) return { packet: { type: "move_unit", side, unitId: profile.id, mode: "retreat", x: ret.x, y: ret.y, z: ret.z, useShadowWalker: true }, reason: `Shadow-Walker Retreat [${profile.code}]` };
+    }
+    if (bestAttack) return { packet: bestAttack.packet, reason: bestAttack.reason };
+  }
+  if (bestAttack && (act.movementSlot !== null || bestAttack.utility >= 2.2 || (econ.carriesHeavy && !econ.hasStrong))) {
+    return { packet: bestAttack.packet, reason: bestAttack.reason };
+  }
+
+  if (act.movementSlot === null && act.moveAllowanceInches >= 0.5 && !onControlledObj) {
+    if ((profile.meleeDice ?? -9) >= (profile.rangedDice ?? -9) && econ.chargeStatus.enabled) {
+      const cands = evaluateChargeTargetCandidates(state, ruleset, profile.id).filter(
+        (c) => c.isVisible && c.within12Inches && c.gap3D <= Math.min(12, act.moveAllowanceInches + 3.5) && c.interposingScreens.length === 0
+      );
+      if (cands.length > 0) {
+        return { packet: { type: "declare_charge", side, unitId: profile.id, targetUnitIds: [cands[0].targetId] }, reason: `Declare Charge [${profile.code}] -> [${cands[0].code}] (${cands[0].gap3D.toFixed(1)}")` };
+      }
+    }
+    if (econ.moveStatus.enabled) {
+      const moveDest = findBestMoveDestination({ state, side, unitId: profile.id, mode: "move", maxMove: act.moveAllowanceInches, ruleset, objectives });
+      if (moveDest) return { packet: { type: "move_unit", side, unitId: profile.id, mode: "move", x: moveDest.x, y: moveDest.y, z: moveDest.z }, reason: moveDest.reason };
+    }
+  } else if (act.movementSlot === "charge" && act.moveUsedInches < 0.05 && act.chargeTargetIds.length > 0) {
+    const chDest = findBestMoveDestination({ state, side, unitId: profile.id, mode: "charge", maxMove: act.moveAllowanceInches, chargeTargetId: act.chargeTargetIds[0], ruleset, objectives });
+    if (chDest) return { packet: { type: "move_unit", side, unitId: profile.id, mode: "charge", x: chDest.x, y: chDest.y, z: chDest.z }, reason: chDest.reason };
+  }
+
+  if (bestAttack) return { packet: bestAttack.packet, reason: bestAttack.reason };
+
+  if (!act.dashAttempted && econ.dashStatus.enabled && act.dashAllowanceInches >= 1.5 && !onControlledObj) {
+    const nearUnownedObj = objectives.some((o) => o.controlledBy !== side && distance2D({ x: uState.x, y: uState.y }, o.center) <= act.dashAllowanceInches + 4.5);
+    const dashMods = computeDashRollModifiers(state, ruleset, profile.id);
+    if (nearUnownedObj && (dashMods.diceMod >= 0 || act.charmOfAcediaPending)) {
+      return {
+        packet: { type: "attempt_dash", side, unitId: profile.id, ...(unitHasUnholyTrinket(profile, uState, ruleset.catalog) ? { useUnholyTrinketOnFail: true } : {}) },
+        reason: `Attempt Risky Dash [${profile.code}] toward Objective`,
+      };
+    }
+  } else if (act.dashPassed && act.dashUsedInches < 0.05) {
+    const dashDest = findBestMoveDestination({ state, side, unitId: profile.id, mode: "dash", maxMove: act.dashAllowanceInches, ruleset, objectives });
+    if (dashDest) return { packet: { type: "move_unit", side, unitId: profile.id, mode: "dash", x: dashDest.x, y: dashDest.y, z: dashDest.z }, reason: dashDest.reason };
+  }
+
+  return trySwitchFireteam() ?? { packet: { type: "end_activation", side, unitId: profile.id }, reason: `End activation for [${profile.code}]` };
+}

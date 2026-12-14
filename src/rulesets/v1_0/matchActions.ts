@@ -1,0 +1,1432 @@
+import { rollDicePool } from "../../engine/dice";
+import {
+  areBasesOverlapping2D,
+  baseSupportRadiusInWorldDir,
+  evaluateMovePath3D,
+  getEffectiveSilhouetteHeight,
+  isUnitNonBlocking,
+  measureBaseEdgeGap2D,
+  measureBaseEdgeGap3D,
+  normalizeDegrees,
+  resolveNonOverlappingPosition,
+  roundCoord,
+  type UnitFootprint3D,
+} from "../../engine/geometry";
+import {
+  applyMorpheanMindDecision,
+  autoDeployRemainingUnits,
+  beginMoralePhase,
+  checkImmediateTableWipe,
+  chooseFirstActivationSide,
+  chooseSimultaneousMoraleOrder,
+  deployUnitFromBench,
+  getAwaitingSide,
+  hasUnactivatedUnitsForSide,
+  isFootprintCleanAgainstSunkenTrenches,
+  isUnitLockedByMorpheanMind,
+  lockTerrainAndBeginDzRollOff,
+  nextDeterministicMatchRng,
+  oppositeSide,
+  resolveDzChoiceAndStartDeployment,
+  resolveSideMoraleCheck,
+  rollD6WithRng,
+  scoreTurnObjectivesAndAdvance,
+  type ScenarioDescriptor,
+} from "../../engine/matchLoop";
+import type {
+  ActiveActivationState,
+  FireteamMemberEconomySnapshot,
+  GapJumpEvent,
+  MatchState,
+  Point2D,
+  RulesetConstants,
+  SerializedMatchAction,
+  Side,
+  UnitProfile,
+} from "../../engine/types";
+import {
+  computeChargeMoveAllowance,
+  computeDashMoveAllowance,
+  computeDashRollModifiers,
+  computeStandardMoveAllowance,
+  evaluateActivationEconomy,
+  evaluateEndOfActivationSearingFlames,
+  evaluatePerversionOfGodsLawsOption,
+  evaluateStartOfActivationHooks,
+  getEngagedOpposingUnits,
+  resolveOpponentPerversionChoice,
+  resolveUnitChargeBonusSpec,
+  unitHasChthonicVessel,
+  unitHasEntropysArrow,
+  unitHasShadowWalker,
+  unitHasShockCharge,
+  unitHasSlavemaster,
+  unitHasTooProudToFall,
+  unitHasUnholyTrinket,
+  unitIgnoresDifficultTerrain,
+  unitIsDemonic,
+  unitStandsUpWithoutPenalty,
+} from "./activationRules";
+import {
+  buildCombatPreviewContext,
+  executeCombatSubAttack,
+  executeDirectAttackAgainstFieldShrine,
+  extractUnitCombatActions,
+  planDefaultSinDeductions,
+  type CombatAttackToggles,
+  type ExecutedCombatSubAttackPlan,
+  type PerTargetInjuryDecision,
+  type UnitCombatStateDelta,
+} from "./combatRules";
+import { v1_0Ruleset } from "./index";
+import { getScenarioDescriptor } from "./scenarios/claimNoMansLand";
+import {
+  executeV1DangerousTerrain,
+  executeV1DivingCharge,
+  executeV1FallingInjury,
+  executeV1GapJump,
+  executeV1SheerClimb,
+} from "./stuntRules";
+
+export type MatchReactionKind =
+  | "perversion_sin_strip"
+  | "gap_jump_landing"
+  | "serpent_moon_defense"
+  | "oracle_beast_cloak"
+  | "too_proud_to_fall"
+  | "bow_of_lethe_mode"
+  | "scatter_direction";
+
+export interface MatchAttackPacketToggles {
+  attackerBlessingSpent?: number;
+  attackerBloodSpentByOpponent?: number;
+  useBlackHeart?: boolean;
+  useCharmOfAcedia?: boolean;
+  useTaediumRisky?: boolean;
+  useBloodMagic?: boolean;
+  useExcruciate?: boolean;
+  bowOfLetheMode?: "injury_dice" | "ignore_armour";
+  useBloodbath?: boolean;
+  extraBloodDiceSpent?: number;
+  targetBlessingSpent?: number;
+  useUnholyTrinketOnFail?: boolean;
+}
+
+export type MatchActionPacket =
+  | { type: "lock_terrain"; side: Side; editedManually?: boolean; builderSide?: Side }
+  | { type: "resolve_dz_choice"; side: Side; swapSides?: boolean; sacrificedUnitIds?: string[] }
+  | {
+      type: "deploy_unit";
+      side: Side;
+      unitId: string;
+      x: number;
+      y: number;
+      z?: number;
+      rot?: number;
+      useNormalFallback?: boolean;
+      useMartyrdomPills?: boolean;
+    }
+  | { type: "auto_deploy_remaining"; side: Side }
+  | { type: "morphean_mind_decision"; side: Side; giveInitiative: boolean; lockedEnemyUnitId?: string | null }
+  | { type: "choose_first_activation"; side: Side; firstSide: Side }
+  | { type: "begin_morale_phase"; side: Side }
+  | { type: "choose_morale_order"; side: Side; firstSide: Side }
+  | { type: "resolve_morale_check"; side: Side; targetSide: Side; mode: "roll" | "sound_retreat" | "great_banner_pass" | "great_banner_flee" }
+  | { type: "score_turn_objectives"; side: Side }
+  | { type: "start_activation"; side: Side; unitId: string; fireteamPartnerId?: string | null }
+  | { type: "stand_up_decision"; side: Side; unitId: string; decision: "stood_half" | "stood_free" | "stay_down" }
+  | { type: "switch_fireteam_member"; side: Side; fromUnitId: string; toUnitId: string }
+  | { type: "arm_taedium_operandi"; side: Side; unitId: string }
+  | { type: "break_vessel"; side: Side; unitId: string }
+  | { type: "defer_activation"; side: Side; unitId: string; sinDeductions?: { unitId: string; amount: number }[] }
+  | { type: "attempt_dash"; side: Side; unitId: string; attackerBlessingSpent?: number; useUnholyTrinketOnFail?: boolean }
+  | { type: "declare_charge"; side: Side; unitId: string; targetUnitIds: string[] }
+  | {
+      type: "move_unit";
+      side: Side;
+      unitId: string;
+      mode: "move" | "charge" | "retreat" | "dash";
+      x: number;
+      y: number;
+      z?: number;
+      rot?: number;
+      preferClimbDown?: boolean;
+      useShadowWalker?: boolean;
+      useUnholyTrinketOnFail?: boolean;
+    }
+  | {
+      type: "cast_slavemaster";
+      side: Side;
+      unitId: string;
+      yokeFiendId: string;
+      command: "move" | "fight" | "shoot" | "sacrifice";
+      moveTo?: { x: number; y: number; z?: number };
+      targetUnitId?: string;
+      sinDeductions?: { unitId: string; amount: number }[];
+    }
+  | {
+      type: "declare_attack";
+      side: Side;
+      unitId: string;
+      actionKey: string;
+      targetUnitId?: string | null;
+      extraTargetUnitIds?: string[];
+      targetPoint?: { x: number; y: number; z: number } | null;
+      shrineTerrainId?: string | null;
+      toggles?: MatchAttackPacketToggles;
+      sinDeductionsOverride?: { unitId: string; amount: number }[];
+      scatterAngleDeg?: number;
+      tormentorPullInches?: number;
+      interactiveScatter?: boolean;
+    }
+  | {
+      type: "resolve_reaction";
+      side: Side;
+      reactionId: string;
+      kind: MatchReactionKind;
+      sinToStrip?: number;
+      landingSide?: "takeoff" | "landing";
+      serpentMoonSinSpent?: 0 | 2 | 4 | 6;
+      useOracleBeastCloak?: boolean;
+      useTooProudToFall?: boolean;
+      bowOfLetheMode?: "injury_dice" | "ignore_armour";
+      scatterAngleDeg?: number;
+    }
+  | { type: "end_activation"; side: Side; unitId: string };
+
+export type ApplyMatchActionResult =
+  | { ok: true; state: MatchState; awaitingSide: Side | null; summary: string }
+  | { ok: false; state: MatchState; awaitingSide: Side | null; reason: string };
+
+function isPlainJsonValue(val: unknown): boolean {
+  if (val === null || val === undefined || typeof val === "string" || typeof val === "boolean") return true;
+  if (typeof val === "number") return Number.isFinite(val);
+  if (Array.isArray(val)) return val.every(isPlainJsonValue);
+  if (typeof val === "object") {
+    const proto = Object.getPrototypeOf(val);
+    if (proto !== Object.prototype && proto !== null) return false;
+    return Object.values(val as Record<string, unknown>).every(isPlainJsonValue);
+  }
+  return false;
+}
+
+export function validateMatchActionPacketJson(
+  packet: MatchActionPacket
+): { ok: true; cloned: MatchActionPacket } | { ok: false; reason: string } {
+  if (!isPlainJsonValue(packet)) {
+    return { ok: false, reason: "MatchActionPacket contains non-JSON value." };
+  }
+  const serialized = JSON.stringify(packet);
+  const parsed = JSON.parse(serialized) as MatchActionPacket;
+  if (JSON.stringify(parsed) !== serialized) {
+    return { ok: false, reason: "MatchActionPacket failed lossless JSON round-trip." };
+  }
+  return { ok: true, cloned: parsed };
+}
+
+function findProfile(state: MatchState, unitId: string): UnitProfile | undefined {
+  return (
+    state.rosters.south.profiles.find((p) => p.id === unitId) ??
+    state.rosters.north.profiles.find((p) => p.id === unitId)
+  );
+}
+
+function makeReactionId(draft: MatchState, kind: string): string {
+  return `rx_${kind}_t${draft.turn}_s${(draft.actionLog?.length ?? 0) + (draft.rngCursor ?? 0) + 1}`;
+}
+
+function adjustMarker(draft: MatchState, ruleset: RulesetConstants, unitId: string, markerId: string, delta: number): void {
+  const u = draft.units[unitId];
+  if (!delta || !u) return;
+  const max = ruleset.markerTypes.find((m) => m.id === markerId)?.max ?? 6;
+  const next = Math.max(0, Math.min(max, Math.round((u.markers[markerId] ?? 0) + delta)));
+  if (next <= 0) delete u.markers[markerId];
+  else u.markers[markerId] = next;
+}
+
+function buildActiveBlockers(state: MatchState, ruleset: RulesetConstants, excludeUnitId: string): UnitFootprint3D[] {
+  const out: UnitFootprint3D[] = [];
+  for (const s of ["south", "north"] as const) {
+    for (const p of state.rosters[s].profiles) {
+      if (p.id === excludeUnitId) continue;
+      const u = state.units[p.id];
+      if (!u || isUnitNonBlocking(u, ruleset.statusFlags)) continue;
+      out.push({
+        id: p.id, side: p.side, center: { x: u.x, y: u.y }, rot: u.rot, base: p.base, z: u.z,
+        effHeight: getEffectiveSilhouetteHeight(p, u, ruleset.statusFlags),
+      });
+    }
+  }
+  return out;
+}
+
+function snapNonOverlappingSafe(draft: MatchState, ruleset: RulesetConstants, unitId: string, approachFrom?: Point2D): void {
+  const p = findProfile(draft, unitId);
+  const u = draft.units[unitId];
+  if (!p || !u || isUnitNonBlocking(u, ruleset.statusFlags)) return;
+  const blockers = buildActiveBlockers(draft, ruleset, unitId);
+  const curFootprint = { center: { x: u.x, y: u.y }, rot: u.rot, base: p.base };
+  const curOverlaps = blockers.some(
+    (b) => Math.abs(b.z - u.z) < 2.0 && areBasesOverlapping2D(curFootprint, { center: b.center, rot: b.rot, base: b.base })
+  );
+  const curClean = isFootprintCleanAgainstSunkenTrenches(curFootprint, u.z, draft.terrain, ruleset.movement.trenchTag);
+  if (!curOverlaps && curClean) return;
+
+  const snapped = resolveNonOverlappingPosition({
+    candidate: { x: u.x, y: u.y }, base: p.base, rot: u.rot, zEnd: u.z,
+    effHeight: getEffectiveSilhouetteHeight(p, u, ruleset.statusFlags),
+    blockers, board: draft.board, approachFrom, terrain: draft.terrain, movementRules: ruleset.movement,
+  });
+  const snapClean = isFootprintCleanAgainstSunkenTrenches(
+    { center: snapped, rot: u.rot, base: p.base }, u.z, draft.terrain, ruleset.movement.trenchTag
+  );
+  if (curOverlaps || snapClean) {
+    u.x = roundCoord(snapped.x);
+    u.y = roundCoord(snapped.y);
+  }
+}
+
+function finishActiveActivation(draft: MatchState, ruleset: RulesetConstants, descriptor: ScenarioDescriptor, actorSide: Side): void {
+  const act = draft.activeActivation;
+  if (act) {
+    for (const id of [act.unitId, ...(act.fireteamPartnerId ? [act.fireteamPartnerId] : [])]) {
+      const u = draft.units[id];
+      if (!u) continue;
+      u.flags = u.flags.filter((f) => f !== "deferred");
+      if (!u.flags.includes("activated")) u.flags.push("activated");
+    }
+    draft.activeActivation = null;
+  }
+  if (draft.scenarioState?.sideFirstActivationTaken) draft.scenarioState.sideFirstActivationTaken[actorSide] = true;
+  const opp = oppositeSide(actorSide);
+  draft.activeSide = hasUnactivatedUnitsForSide(draft, ruleset, opp)
+    ? opp
+    : hasUnactivatedUnitsForSide(draft, ruleset, actorSide)
+    ? actorSide
+    : draft.activeSide;
+  if (checkImmediateTableWipe(draft, ruleset)) {
+    draft.pendingReaction = null;
+    return;
+  }
+  if (
+    draft.scenarioState?.phase === "activation" &&
+    !draft.activeActivation &&
+    !draft.pendingReaction &&
+    !hasUnactivatedUnitsForSide(draft, ruleset, "south") &&
+    !hasUnactivatedUnitsForSide(draft, ruleset, "north")
+  ) {
+    beginMoralePhase(draft, ruleset, descriptor);
+  }
+}
+
+function applySingleUnitDelta(draft: MatchState, ruleset: RulesetConstants, delta: UnitCombatStateDelta): void {
+  const u = draft.units[delta.unitId];
+  if (!u) return;
+  for (const [mk, mv] of Object.entries(delta.markerDeltas)) adjustMarker(draft, ruleset, delta.unitId, mk, mv);
+  if (delta.removeFlags.length > 0) {
+    const rem = new Set(delta.removeFlags);
+    u.flags = u.flags.filter((f) => !rem.has(f));
+  }
+  for (const addF of delta.addFlags) if (addF && !u.flags.includes(addF)) u.flags.push(addF);
+  if (typeof delta.setOracleCloakUsedTurn === "number") u.oracleCloakUsedTurn = Math.max(1, Math.round(delta.setOracleCloakUsedTurn));
+  if (delta.movedTo) {
+    const p = findProfile(draft, delta.unitId);
+    const prev = { x: u.x, y: u.y, z: u.z };
+    let targetX = roundCoord(delta.movedTo.x);
+    let targetY = roundCoord(delta.movedTo.y);
+    let targetZ = roundCoord(delta.movedTo.z);
+    if (
+      p &&
+      !isFootprintCleanAgainstSunkenTrenches(
+        { center: { x: targetX, y: targetY }, rot: u.rot, base: p.base },
+        targetZ,
+        draft.terrain,
+        ruleset.movement.trenchTag
+      )
+    ) {
+      // Back off along the forced push/pull segment until wholly clean against sunken trench rims
+      let foundClean = false;
+      for (let step = 11; step >= 1; step--) {
+        const t = step / 12;
+        const cx = roundCoord(prev.x + (targetX - prev.x) * t);
+        const cy = roundCoord(prev.y + (targetY - prev.y) * t);
+        if (
+          isFootprintCleanAgainstSunkenTrenches(
+            { center: { x: cx, y: cy }, rot: u.rot, base: p.base },
+            targetZ,
+            draft.terrain,
+            ruleset.movement.trenchTag
+          )
+        ) {
+          targetX = cx;
+          targetY = cy;
+          foundClean = true;
+          break;
+        }
+      }
+      if (!foundClean) {
+        targetX = prev.x;
+        targetY = prev.y;
+        targetZ = prev.z;
+      }
+    }
+    u.x = targetX;
+    u.y = targetY;
+    u.z = targetZ;
+    snapNonOverlappingSafe(draft, ruleset, delta.unitId, prev);
+  }
+}
+
+function buildFireteamSnapshot(act: ActiveActivationState): FireteamMemberEconomySnapshot {
+  return {
+    unitId: act.unitId, beganActivationDown: act.beganActivationDown, downDecision: act.downDecision,
+    stoodUpFromDown: act.stoodUpFromDown, movementSlot: act.movementSlot,
+    moveAllowanceInches: act.moveAllowanceInches, moveUsedInches: act.moveUsedInches,
+    moveStartPose: act.moveStartPose ? { ...act.moveStartPose } : null,
+    chargeTargetIds: [...act.chargeTargetIds], chargeBonusRoll: act.chargeBonusRoll,
+    dashAttempted: act.dashAttempted, dashPassed: act.dashPassed, dashFailedEndPending: act.dashFailedEndPending,
+    dashAllowanceInches: act.dashAllowanceInches, dashUsedInches: act.dashUsedInches,
+    dashStartPose: act.dashStartPose ? { ...act.dashStartPose } : null, activeDragMode: "idle",
+    shootUsed: act.shootUsed, shootWasAssault: act.shootWasAssault, shootWasHeavy: act.shootWasHeavy,
+    fightUsed: act.fightUsed, ...(act.fightWeaponsUsed ? { fightWeaponsUsed: [...act.fightWeaponsUsed] } : {}),
+    spellsCastIds: [...act.spellsCastIds], taediumRiskyPending: act.taediumRiskyPending,
+    ...(act.charmOfAcediaPending ? { charmOfAcediaPending: true } : {}),
+    ...(act.reloadEndPending ? { reloadEndPending: true } : {}),
+    ...(act.divingChargeBonusPending ? { divingChargeBonusPending: true } : {}),
+    appliedTriggers: [...act.appliedTriggers],
+  };
+}
+
+function applyStartOfActivationHooksToUnit(draft: MatchState, ruleset: RulesetConstants, descriptor: ScenarioDescriptor, unitId: string): boolean {
+  const act = draft.activeActivation;
+  for (const h of evaluateStartOfActivationHooks(draft, ruleset, unitId)) {
+    if (h.applied) continue;
+    if (h.kind === "apply_marker" && h.markerDelta) {
+      adjustMarker(draft, ruleset, h.markerDelta.unitId, h.markerDelta.markerId, h.markerDelta.delta);
+      if (h.markerDelta.alsoBlessing) adjustMarker(draft, ruleset, h.markerDelta.unitId, "blessing", h.markerDelta.alsoBlessing);
+      if (act && act.unitId === unitId && !act.appliedTriggers.includes(h.key)) act.appliedTriggers.push(h.key);
+    } else if (h.key === "start_dangerous_terrain" && h.dangerousTerrain) {
+      const res = executeV1DangerousTerrain(draft, ruleset, unitId, h.dangerousTerrain, "activation_start", {
+        rng: nextDeterministicMatchRng(draft, `start_danger_${unitId}`),
+      });
+      if (res) {
+        applySingleUnitDelta(draft, ruleset, { unitId, markerDeltas: res.markerDeltas, addFlags: res.addFlags, removeFlags: res.removeFlags });
+        if (res.rollLogEntries.length > 0) draft.rollLog = [...res.rollLogEntries, ...draft.rollLog].slice(0, 30);
+        if (act && act.unitId === unitId && !act.appliedTriggers.includes(h.key)) act.appliedTriggers.push(h.key);
+        if (res.endsActivation) {
+          const p = findProfile(draft, unitId);
+          if (p) finishActiveActivation(draft, ruleset, descriptor, p.side);
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+interface QueuedPostReaction {
+  kind: "perversion_sin_strip" | "oracle_beast_cloak" | "too_proud_to_fall";
+  awaitingSide: Side;
+  actorUnitId: string;
+  targetUnitId: string;
+  payload: Record<string, unknown>;
+}
+
+function enqueueOrActivateReaction(draft: MatchState, reactions: QueuedPostReaction[], endAfterAll?: { actorSide: Side } | null): void {
+  if (reactions.length === 0) return;
+  const [first, ...rest] = reactions;
+  draft.pendingReaction = {
+    id: makeReactionId(draft, first.kind),
+    kind: first.kind,
+    awaitingSide: first.awaitingSide,
+    actorUnitId: first.actorUnitId,
+    targetUnitId: first.targetUnitId,
+    payload: {
+      ...first.payload,
+      ...(rest.length > 0 ? { nextQueue: rest } : {}),
+      ...(endAfterAll ? { endActivationForSide: endAfterAll.actorSide } : {}),
+    },
+  };
+}
+
+function commitCombatPlanWithInterrupts(input: {
+  draft: MatchState;
+  before: MatchState;
+  ruleset: RulesetConstants;
+  descriptor: ScenarioDescriptor;
+  attackerId: string;
+  action: ReturnType<typeof extractUnitCombatActions>[number];
+  plan: ExecutedCombatSubAttackPlan;
+  useUnholyTrinketOnFail?: boolean;
+}): void {
+  const { draft, before, ruleset, descriptor, attackerId, action, plan } = input;
+  const attackerProf = findProfile(draft, attackerId);
+  if (!attackerProf) return;
+
+  if (plan.removedTerrainIds?.length) {
+    const rem = new Set(plan.removedTerrainIds);
+    draft.terrain = draft.terrain.filter((t) => !rem.has(t.id));
+  }
+
+  const queuedReactions: QueuedPostReaction[] = [];
+  const injuryByTarget = new Map(plan.targetInjuries.map((ti) => [ti.targetProfile.id, ti]));
+
+  for (const delta of plan.unitDeltas) {
+    const targetProf = findProfile(draft, delta.unitId);
+    const targetUnit = draft.units[delta.unitId];
+    const ti = injuryByTarget.get(delta.unitId);
+
+    // 1. Oracle Beast Cloak (defender post-injury 3 Sin reaction)
+    if (ti && targetProf && targetUnit && targetProf.side !== attackerProf.side && (ti.injury.appliesDownFlag || ti.injury.appliesOoaFlag)) {
+      const hasCloak =
+        (targetProf.loadout?.upgrades ?? []).some((u) => u.id.toLowerCase() === "up_oraclebeastcloak") ||
+        (targetProf.loadout?.abilities ?? []).some((a) => a.id.toLowerCase() === "up_oraclebeastcloak");
+      if (hasCloak && targetUnit.oracleCloakUsedTurn !== draft.turn && planDefaultSinDeductions(draft, ruleset, targetProf.side, targetProf.id, 3).canAfford) {
+        queuedReactions.push({
+          kind: "oracle_beast_cloak",
+          awaitingSide: targetProf.side,
+          actorUnitId: attackerId,
+          targetUnitId: targetProf.id,
+          payload: {
+            heldDelta: structuredClone(delta),
+            incomingBlood: Math.max(0, ti.injury.finalBloodPlacedOnTarget),
+            targetIsDemonic: unitIsDemonic(targetProf, ruleset.catalog),
+          },
+        });
+        continue;
+      }
+    }
+
+    // 2. Perversion of God's Laws (OPPONENT of DEMONIC target chooses Sin strip vs Blood)
+    const adjustedDelta: UnitCombatStateDelta = {
+      ...delta, markerDeltas: { ...delta.markerDeltas }, addFlags: [...delta.addFlags], removeFlags: [...delta.removeFlags],
+    };
+    if (ti && targetProf && targetUnit && !delta.addFlags.includes("ooa") && ti.injury.finalBloodPlacedOnTarget > 0) {
+      const perv = evaluatePerversionOfGodsLawsOption(draft, ruleset, targetProf.id, ti.injury.finalBloodPlacedOnTarget);
+      if (perv.eligible && perv.maxSinRemovableByOpponent > 0) {
+        adjustedDelta.markerDeltas.blood = (adjustedDelta.markerDeltas.blood ?? 0) - ti.injury.finalBloodPlacedOnTarget;
+        queuedReactions.push({
+          kind: "perversion_sin_strip",
+          awaitingSide: oppositeSide(targetProf.side),
+          actorUnitId: attackerId,
+          targetUnitId: targetProf.id,
+          payload: { incomingBlood: ti.injury.finalBloodPlacedOnTarget, currentSin: perv.currentSinMarkers, maxRemovable: perv.maxSinRemovableByOpponent },
+        });
+      }
+    }
+
+    applySingleUnitDelta(draft, ruleset, adjustedDelta);
+
+    // 3. Too Proud to Fall (defender 2 Sin post-Down reaction)
+    if (
+      ti && targetProf && targetUnit && !delta.addFlags.includes("ooa") && delta.addFlags.includes("down") &&
+      unitHasTooProudToFall(targetProf, ruleset.catalog) &&
+      planDefaultSinDeductions(draft, ruleset, targetProf.side, targetProf.id, 2).canAfford
+    ) {
+      queuedReactions.push({
+        kind: "too_proud_to_fall",
+        awaitingSide: targetProf.side,
+        actorUnitId: attackerId,
+        targetUnitId: targetProf.id,
+        payload: { sinCost: 2 },
+      });
+    }
+  }
+
+  const act = draft.activeActivation;
+  let shouldEndActivation = false;
+  if (act && act.unitId === attackerId) {
+    if (
+      act.fireteamPartnerId &&
+      plan.actionRoll &&
+      (plan.actionRoll.outcome === "SUCCESS" || plan.actionRoll.outcome === "CRITICAL" || plan.actionRoll.outcome === "AUTO_SUCCESS")
+    ) {
+      const joint = act.jointHitTargetIds ?? [];
+      for (const t of plan.combatLogEntry.targets) {
+        const k = `${attackerId}:${t.unitId}`;
+        if (!joint.includes(k)) joint.push(k);
+      }
+      act.jointHitTargetIds = joint;
+    }
+
+    if (action.actionMode === "shoot") {
+      if (!act.shootUsed && action.isSubmachineGun) {
+        if (!act.appliedTriggers.includes("smg_first_burst_used")) act.appliedTriggers.push("smg_first_burst_used");
+      } else if (act.shootUsed && action.isSubmachineGun) {
+        if (!act.appliedTriggers.includes("smg_second_burst_used")) act.appliedTriggers.push("smg_second_burst_used");
+      }
+      act.shootUsed = true;
+      act.shootWasAssault = action.parsed.hasAssault;
+      act.shootWasHeavy = action.parsed.hasHeavy;
+    } else if (action.actionMode === "fight") {
+      act.fightUsed = true;
+      const used = act.fightWeaponsUsed ?? [];
+      if (!used.includes(action.slotKey)) act.fightWeaponsUsed = [...used, action.slotKey];
+    } else if (action.actionMode === "torture") {
+      act.fightUsed = true;
+    } else if (action.actionMode === "spell") {
+      act.spellsCastIds.push(action.sourceId);
+    }
+
+    if (plan.setsCharmOfAcediaPending) act.charmOfAcediaPending = true;
+    else if (plan.consumesCharmOfAcedia) act.charmOfAcediaPending = false;
+    if (plan.consumesTaediumRisky) {
+      act.taediumRiskyPending = false;
+      if (!act.appliedTriggers.includes("taedium_operandi")) act.appliedTriggers.push("taedium_operandi");
+    }
+    if (plan.consumesDivingChargeBonus || action.actionMode === "fight") act.divingChargeBonusPending = false;
+    if (plan.marksReloadEndAfterSequence) act.reloadEndPending = true;
+
+    if (plan.endsAttackerActivationReason) {
+      const attackerU = draft.units[attackerId];
+      if (
+        plan.endsAttackerActivationReason === "RISKY Success Roll failed" &&
+        input.useUnholyTrinketOnFail &&
+        unitHasUnholyTrinket(attackerProf, attackerU, ruleset.catalog)
+      ) {
+        attackerU.flags.push("unholy_trinket_spent");
+      } else {
+        shouldEndActivation = true;
+      }
+    }
+    const selfU = draft.units[attackerId];
+    if (selfU && (selfU.flags.includes("ooa") || (selfU.flags.includes("down") && !act.beganActivationDown))) {
+      shouldEndActivation = true;
+    }
+  }
+
+  if (plan.combatLogEntry) draft.combatLog = [plan.combatLogEntry, ...(draft.combatLog ?? [])].slice(0, 40);
+  if (plan.rollLogEntries.length > 0) draft.rollLog = [...plan.rollLogEntries, ...draft.rollLog].slice(0, 30);
+
+  descriptor.buildLifecycleHooks().onCombatSubAttackCommitted?.({
+    draft, before, ruleset, attackerId, actionMode: action.actionMode, isMeleeAttack: action.isMeleeAttack,
+    isTrueAttack:
+      action.actionMode === "shoot" || action.actionMode === "fight" || action.actionMode === "free_strike" ||
+      (action.actionMode === "spell" && !action.isRainingBlood && !action.isDispassionateGaze && !action.isCharmOfAcedia),
+    unitDeltas: plan.unitDeltas, combatLogEntry: plan.combatLogEntry,
+  });
+
+  if (checkImmediateTableWipe(draft, ruleset)) {
+    draft.pendingReaction = null;
+    draft.activeActivation = null;
+    return;
+  }
+  if (queuedReactions.length > 0) enqueueOrActivateReaction(draft, queuedReactions, shouldEndActivation ? { actorSide: attackerProf.side } : null);
+  else if (shouldEndActivation) finishActiveActivation(draft, ruleset, descriptor, attackerProf.side);
+}
+
+function runAttackSequence(input: {
+  draft: MatchState;
+  before: MatchState;
+  ruleset: RulesetConstants;
+  descriptor: ScenarioDescriptor;
+  attackerProf: UnitProfile;
+  action: ReturnType<typeof extractUnitCombatActions>[number];
+  packet: Extract<MatchActionPacket, { type: "declare_attack" }>;
+  serpentMoonSinSpent?: 0 | 2 | 4 | 6;
+}): { ok: true; summary: string } | { ok: false; reason: string } {
+  const { draft, before, ruleset, descriptor, attackerProf, action, packet } = input;
+  const subTotal = action.canExcruciate && packet.toggles?.useExcruciate ? 2 : action.subAttackCount;
+  const perTargetDecisions: Record<string, PerTargetInjuryDecision> = {};
+  if (packet.targetUnitId) {
+    perTargetDecisions[packet.targetUnitId] = {
+      useBloodbath: packet.toggles?.useBloodbath,
+      extraBloodDiceSpent: packet.toggles?.extraBloodDiceSpent,
+      targetBlessingSpent: packet.toggles?.targetBlessingSpent,
+      serpentMoonSinSpent: input.serpentMoonSinSpent,
+      tormentorPullInches: packet.tormentorPullInches,
+    };
+  }
+
+  let lastSummary = `[${attackerProf.code}] used ${action.shortLabel}`;
+  for (let subIdx = 1; subIdx <= subTotal; subIdx++) {
+    if (subIdx > 1 && packet.targetUnitId) {
+      const tu = draft.units[packet.targetUnitId];
+      if (!tu || isUnitNonBlocking(tu, ruleset.statusFlags)) break;
+    }
+    const rng = nextDeterministicMatchRng(draft, `atk_${attackerProf.id}_s${subIdx}`);
+    const scatterDeg = typeof packet.scatterAngleDeg === "number" ? packet.scatterAngleDeg : Math.floor(rng() * 360);
+    const plan = executeCombatSubAttack({
+      state: draft, ruleset, attackerId: attackerProf.id, action,
+      targetUnitId: packet.targetUnitId, extraTargetUnitIds: packet.extraTargetUnitIds,
+      targetPoint: packet.targetPoint, toggles: packet.toggles as CombatAttackToggles | undefined,
+      perTargetDecisions, sinDeductionsOverride: packet.sinDeductionsOverride,
+      scatterAngleDeg: scatterDeg, subAttackIndex: subIdx, subAttackTotal: subTotal, rng,
+    });
+    if (!plan.legal) return subIdx === 1 ? { ok: false, reason: plan.illegalReason ?? "Illegal attack." } : { ok: true, summary: lastSummary };
+    commitCombatPlanWithInterrupts({
+      draft, before, ruleset, descriptor, attackerId: attackerProf.id, action, plan,
+      useUnholyTrinketOnFail: packet.toggles?.useUnholyTrinketOnFail,
+    });
+    lastSummary = `[${attackerProf.code}] ${action.shortLabel} (${plan.combatLogEntry.actionOutcome ?? "OK"})`;
+    if (draft.pendingReaction || !draft.activeActivation || draft.scenarioState?.phase === "game_over") break;
+  }
+  return { ok: true, summary: lastSummary };
+}
+
+function cloneMatchStateForAction(
+  state: MatchState,
+  needsMutableTerrain: boolean,
+  needsMutableRosters: boolean
+): MatchState {
+  return {
+    ...state,
+    board: { ...state.board },
+    sideState: state.sideState
+      ? { south: { ...state.sideState.south }, north: { ...state.sideState.north } }
+      : undefined,
+    activeActivation: state.activeActivation ? structuredClone(state.activeActivation) : null,
+    pendingReaction: state.pendingReaction ? structuredClone(state.pendingReaction) : null,
+    matchConfig: state.matchConfig ? { ...state.matchConfig } : state.matchConfig,
+    scenarioState: state.scenarioState ? structuredClone(state.scenarioState) : state.scenarioState,
+    vp: { ...state.vp },
+    deedsVp: { ...state.deedsVp },
+    sidePools: { south: { ...state.sidePools.south }, north: { ...state.sidePools.north } },
+    deploymentZones: state.deploymentZones,
+    terrain: needsMutableTerrain ? structuredClone(state.terrain) : state.terrain,
+    scenarioMarkers: state.scenarioMarkers.map((m) => ({ ...m })),
+    rosters: needsMutableRosters ? structuredClone(state.rosters) : state.rosters,
+    units: structuredClone(state.units),
+    rollLog: [...state.rollLog],
+    combatLog: state.combatLog ? [...state.combatLog] : [],
+    actionLog: state.actionLog ? [...state.actionLog] : [],
+  };
+}
+
+export function applyMatchAction(
+  state: MatchState,
+  packet: MatchActionPacket,
+  ruleset: RulesetConstants = v1_0Ruleset,
+  descriptorOverride?: ScenarioDescriptor
+): ApplyMatchActionResult {
+  const jsonCheck = validateMatchActionPacketJson(packet);
+  if (!jsonCheck.ok) return { ok: false, state, awaitingSide: getAwaitingSide(state, ruleset), reason: jsonCheck.reason };
+  const cleanPacket = jsonCheck.cloned;
+
+  const expectedSide = getAwaitingSide(state, ruleset);
+  if (!expectedSide) return { ok: false, state, awaitingSide: null, reason: "Match is complete or in Blank Sandbox." };
+  if (cleanPacket.side !== expectedSide) {
+    return { ok: false, state, awaitingSide: expectedSide, reason: `Wrong side for "${cleanPacket.type}": awaiting "${expectedSide}", got "${cleanPacket.side}".` };
+  }
+  if (state.pendingReaction && cleanPacket.type !== "resolve_reaction") {
+    return { ok: false, state, awaitingSide: expectedSide, reason: `Pending reaction "${state.pendingReaction.kind}" must be resolved first.` };
+  }
+
+  const descriptor = descriptorOverride ?? getScenarioDescriptor(state.matchConfig?.scenarioId ?? "claim_no_mans_land");
+  const mutatesTerrain =
+    cleanPacket.type === "lock_terrain" ||
+    cleanPacket.type === "resolve_dz_choice" ||
+    cleanPacket.type === "deploy_unit" ||
+    cleanPacket.type === "auto_deploy_remaining";
+  const mutatesRosters =
+    cleanPacket.type === "resolve_dz_choice" ||
+    cleanPacket.type === "declare_attack" ||
+    cleanPacket.type === "resolve_reaction";
+  const draft = cloneMatchStateForAction(state, mutatesTerrain, mutatesRosters);
+  const hooks = descriptor.buildLifecycleHooks();
+  const fail = (reason: string): ApplyMatchActionResult => ({ ok: false, state, awaitingSide: expectedSide, reason });
+  const succeed = (summary: string): ApplyMatchActionResult => {
+    draft.actionLog = [...(draft.actionLog ?? []), cleanPacket as SerializedMatchAction];
+    return { ok: true, state: draft, awaitingSide: getAwaitingSide(draft, ruleset), summary };
+  };
+
+  switch (cleanPacket.type) {
+    case "lock_terrain":
+      if (draft.scenarioState?.phase !== "terrain_review") return fail("Not in terrain_review phase.");
+      lockTerrainAndBeginDzRollOff(draft, { editedManually: cleanPacket.editedManually, builderSide: cleanPacket.builderSide });
+      return succeed("Locked terrain and started DZ roll-off.");
+
+    case "resolve_dz_choice":
+      if (draft.scenarioState?.phase !== "deployment_rolloff") return fail("Not in deployment_rolloff phase.");
+      resolveDzChoiceAndStartDeployment(draft, ruleset, descriptor, { swapSides: cleanPacket.swapSides, sacrificedUnitIds: cleanPacket.sacrificedUnitIds });
+      return succeed(cleanPacket.swapSides ? "Swapped sides and began Deployment." : "Kept sides and began Deployment.");
+
+    case "deploy_unit": {
+      const res = deployUnitFromBench(draft, ruleset, descriptor, cleanPacket);
+      return res.ok ? succeed(`Deployed ${cleanPacket.unitId}.`) : fail(res.reason);
+    }
+
+    case "auto_deploy_remaining": {
+      if (draft.scenarioState?.phase !== "deployment") return fail("Not in deployment phase.");
+      const placed = autoDeployRemainingUnits(draft, ruleset, descriptor);
+      return placed.length > 0 ? succeed(`Auto-deployed ${placed.length} model(s).`) : fail("No remaining units could be auto-deployed.");
+    }
+
+    case "morphean_mind_decision": {
+      const res = applyMorpheanMindDecision(draft, ruleset, cleanPacket);
+      return res.ok ? succeed(cleanPacket.giveInitiative ? `Morphean Mind locked ${cleanPacket.lockedEnemyUnitId}.` : "Kept Initiative.") : fail(res.reason);
+    }
+
+    case "choose_first_activation": {
+      const res = chooseFirstActivationSide(draft, cleanPacket.firstSide);
+      return res.ok ? succeed(`Chose ${cleanPacket.firstSide} to activate first.`) : fail(res.reason);
+    }
+
+    case "begin_morale_phase":
+      if (draft.scenarioState?.phase !== "activation" || draft.activeActivation) return fail("Cannot enter Morale phase right now.");
+      if (hasUnactivatedUnitsForSide(draft, ruleset, "south") || hasUnactivatedUnitsForSide(draft, ruleset, "north")) return fail("Unactivated models still remain.");
+      beginMoralePhase(draft, ruleset, descriptor);
+      return succeed("Entered Morale Phase.");
+
+    case "choose_morale_order": {
+      const res = chooseSimultaneousMoraleOrder(draft, cleanPacket.firstSide);
+      return res.ok ? succeed(`Ordered ${cleanPacket.firstSide} to roll Morale first.`) : fail(res.reason);
+    }
+
+    case "resolve_morale_check": {
+      const res = resolveSideMoraleCheck(draft, ruleset, descriptor, { side: cleanPacket.targetSide, mode: cleanPacket.mode });
+      return res.ok ? succeed(`Morale (${cleanPacket.targetSide}): ${res.fled ? "FLED" : res.passed ? "PASSED" : "SHAKEN"}.`) : fail(res.reason);
+    }
+
+    case "score_turn_objectives": {
+      const res = scoreTurnObjectivesAndAdvance(draft, ruleset, descriptor);
+      return res.ok ? succeed(`Scored Turn objectives (+${res.awardedVp.south}S / +${res.awardedVp.north}N).`) : fail(res.reason);
+    }
+
+    case "start_activation": {
+      if (draft.scenarioState?.phase !== "activation" || draft.activeActivation) return fail("Cannot start activation.");
+      const p = findProfile(draft, cleanPacket.unitId);
+      const u = draft.units[cleanPacket.unitId];
+      if (!p || !u || p.side !== cleanPacket.side || isUnitNonBlocking(u, ruleset.statusFlags) || u.flags.includes("activated")) {
+        return fail("Unit is unavailable for activation.");
+      }
+      const lock = isUnitLockedByMorpheanMind(draft, ruleset, p.id);
+      if (lock.locked) return fail(lock.reason ?? "Unit locked by Morphean Mind.");
+      if (u.flags.includes("deferred")) {
+        const hasNonDef = draft.rosters[p.side].profiles.some((o) => {
+          const ou = draft.units[o.id];
+          return ou && !isUnitNonBlocking(ou, ruleset.statusFlags) && !ou.flags.includes("activated") && !ou.flags.includes("deferred");
+        });
+        if (hasNonDef) return fail("Deferred unit must wait until non-deferred allies activate.");
+      }
+
+      const startingDown = u.flags.includes("down");
+      let validPartnerId: string | null = null;
+      let partnerSnap: FireteamMemberEconomySnapshot | null = null;
+      if (cleanPacket.fireteamPartnerId && cleanPacket.fireteamPartnerId !== p.id && p.keywords.includes("FIRETEAM")) {
+        const pp = findProfile(draft, cleanPacket.fireteamPartnerId);
+        const pu = draft.units[cleanPacket.fireteamPartnerId];
+        if (pp && pu && pp.side === p.side && pp.keywords.includes("FIRETEAM") && !isUnitNonBlocking(pu, ruleset.statusFlags) && !pu.flags.includes("activated") && !isUnitLockedByMorpheanMind(draft, ruleset, pp.id).locked) {
+          validPartnerId = pp.id;
+          const pDown = pu.flags.includes("down");
+          partnerSnap = {
+            unitId: pp.id, beganActivationDown: pDown, downDecision: pDown ? "pending" : "stood_free", stoodUpFromDown: false,
+            movementSlot: null, moveAllowanceInches: computeStandardMoveAllowance(pp, false, pDown, ruleset.catalog), moveUsedInches: 0,
+            moveStartPose: { x: roundCoord(pu.x), y: roundCoord(pu.y), rot: roundCoord(normalizeDegrees(pu.rot)) },
+            chargeTargetIds: [], chargeBonusRoll: null, dashAttempted: false, dashPassed: false, dashFailedEndPending: false,
+            dashAllowanceInches: computeDashMoveAllowance(pp, ruleset, false, draft.rosters[pp.side].faction, pDown), dashUsedInches: 0,
+            dashStartPose: null, activeDragMode: "idle", shootUsed: false, shootWasAssault: false, shootWasHeavy: false,
+            fightUsed: false, spellsCastIds: [], taediumRiskyPending: false, appliedTriggers: [],
+          };
+        }
+      }
+
+      draft.activeSide = p.side;
+      if (draft.scenarioState?.sideFirstActivationTaken) draft.scenarioState.sideFirstActivationTaken[p.side] = true;
+      draft.activeActivation = {
+        unitId: p.id, fireteamPartnerId: validPartnerId,
+        ...(partnerSnap ? { fireteamPartnerSnapshot: partnerSnap } : {}),
+        ...(validPartnerId ? { jointHitTargetIds: [] } : {}),
+        beganActivationDown: startingDown, refereeOverride: false, downDecision: startingDown ? "pending" : "stood_free",
+        stoodUpFromDown: false, movementSlot: null,
+        moveAllowanceInches: computeStandardMoveAllowance(p, false, startingDown, ruleset.catalog), moveUsedInches: 0,
+        moveStartPose: { x: roundCoord(u.x), y: roundCoord(u.y), rot: roundCoord(normalizeDegrees(u.rot)) },
+        chargeTargetIds: [], chargeBonusRoll: null, dashAttempted: false, dashPassed: false, dashFailedEndPending: false,
+        dashAllowanceInches: computeDashMoveAllowance(p, ruleset, false, draft.rosters[p.side].faction, startingDown),
+        dashUsedInches: 0, dashStartPose: null, activeDragMode: "idle", shootUsed: false, shootWasAssault: false,
+        shootWasHeavy: false, fightUsed: false, spellsCastIds: [], taediumRiskyPending: false, appliedTriggers: [],
+      };
+      applyStartOfActivationHooksToUnit(draft, ruleset, descriptor, p.id);
+      hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
+      return succeed(`Started activation for [${p.code}].`);
+    }
+
+    case "stand_up_decision": {
+      const act = draft.activeActivation;
+      if (!act || act.unitId !== cleanPacket.unitId) return fail("Unit is not active.");
+      const p = findProfile(draft, act.unitId);
+      const u = draft.units[act.unitId];
+      if (!p || !u) return fail("Active unit missing.");
+      const eff = cleanPacket.decision === "stay_down" ? "stay_down" : unitStandsUpWithoutPenalty(p, ruleset.catalog) ? "stood_free" : "stood_half";
+      act.downDecision = eff;
+      if (eff === "stay_down") {
+        if (!u.flags.includes("down")) u.flags.push("down");
+        act.stoodUpFromDown = false;
+        act.moveAllowanceInches = 0;
+        act.dashAllowanceInches = 0;
+      } else {
+        u.flags = u.flags.filter((f) => f !== "down");
+        act.stoodUpFromDown = eff === "stood_half";
+        act.moveAllowanceInches = computeStandardMoveAllowance(p, act.stoodUpFromDown, false, ruleset.catalog);
+        act.dashAllowanceInches = computeDashMoveAllowance(p, ruleset, act.stoodUpFromDown, draft.rosters[p.side].faction, false);
+      }
+      return succeed(`[${p.code}] Down decision: ${eff}.`);
+    }
+
+    case "switch_fireteam_member": {
+      const act = draft.activeActivation;
+      if (!act || act.unitId !== cleanPacket.fromUnitId || act.fireteamPartnerId !== cleanPacket.toUnitId || !act.fireteamPartnerSnapshot) {
+        return fail("Invalid Fireteam partner switch.");
+      }
+      const partnerU = draft.units[cleanPacket.toUnitId];
+      const partnerP = findProfile(draft, cleanPacket.toUnitId);
+      if (!partnerU || !partnerP || isUnitNonBlocking(partnerU, ruleset.statusFlags)) return fail("Fireteam partner unavailable.");
+      const oldSnap = buildFireteamSnapshot(act);
+      if (!oldSnap.appliedTriggers.includes("ft_visited")) {
+        oldSnap.appliedTriggers.push("ft_visited");
+      }
+      draft.activeActivation = {
+        ...structuredClone(act.fireteamPartnerSnapshot),
+        fireteamPartnerId: cleanPacket.fromUnitId, fireteamPartnerSnapshot: oldSnap,
+        jointHitTargetIds: [...(act.jointHitTargetIds ?? [])], refereeOverride: act.refereeOverride, activeDragMode: "idle",
+      };
+      if (!draft.activeActivation.appliedTriggers.includes("ft_visited")) {
+        draft.activeActivation.appliedTriggers.push("ft_visited");
+      }
+      if (!draft.activeActivation.appliedTriggers.includes("ft_partner_hooks_run")) {
+        draft.activeActivation.appliedTriggers.push("ft_partner_hooks_run");
+        applyStartOfActivationHooksToUnit(draft, ruleset, descriptor, partnerP.id);
+      }
+      return succeed(`Switched Fireteam control to [${partnerP.code}].`);
+    }
+
+    case "arm_taedium_operandi": {
+      const act = draft.activeActivation;
+      if (!act || act.unitId !== cleanPacket.unitId) return fail("Unit is not active.");
+      const econ = evaluateActivationEconomy(draft, ruleset, cleanPacket.unitId);
+      if (!econ?.taediumStatus.visible || !econ.taediumStatus.enabled || act.taediumRiskyPending) return fail("Taedium Operandi not eligible.");
+      adjustMarker(draft, ruleset, cleanPacket.unitId, "sin", econ.taediumSinGain);
+      act.taediumRiskyPending = true;
+      act.appliedTriggers.push("taedium_operandi");
+      hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
+      return succeed(`Armed Taedium Operandi (+${econ.taediumSinGain} Sin).`);
+    }
+
+    case "break_vessel": {
+      const act = draft.activeActivation;
+      if (!act || act.unitId !== cleanPacket.unitId) return fail("Unit is not active.");
+      const p = findProfile(draft, cleanPacket.unitId);
+      const u = draft.units[cleanPacket.unitId];
+      if (!p || !u || !unitHasChthonicVessel(p, u, ruleset.catalog)) return fail("No unspent Chthonic Vessel.");
+      u.flags.push("chthonic_vessel_spent");
+      adjustMarker(draft, ruleset, p.id, "sin", 2);
+      hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
+      return succeed(`[${p.code}] broke Chthonic Vessel (+2 Sin).`);
+    }
+
+    case "defer_activation": {
+      const act = draft.activeActivation;
+      if (!act || act.unitId !== cleanPacket.unitId) return fail("Unit is not active.");
+      const p = findProfile(draft, cleanPacket.unitId);
+      const u = draft.units[cleanPacket.unitId];
+      const econ = evaluateActivationEconomy(draft, ruleset, cleanPacket.unitId);
+      if (!p || !u || !econ?.deferStatus.enabled || !unitHasEntropysArrow(p, ruleset.catalog)) return fail("Cannot defer activation.");
+      const deds = cleanPacket.sinDeductions ?? planDefaultSinDeductions(draft, ruleset, p.side, p.id, 1).deductions;
+      if (deds.reduce((s, d) => s + d.amount, 0) < 1) return fail("Insufficient Sin for Entropy's Arrow.");
+      for (const d of deds) adjustMarker(draft, ruleset, d.unitId, "sin", -d.amount);
+      if (!u.flags.includes("deferred")) u.flags.push("deferred");
+      draft.activeActivation = null;
+      const opp = oppositeSide(p.side);
+      if (hasUnactivatedUnitsForSide(draft, ruleset, opp)) draft.activeSide = opp;
+      return succeed(`[${p.code}] deferred activation via Entropy's Arrow.`);
+    }
+
+    case "attempt_dash": {
+      const act = draft.activeActivation;
+      if (!act || act.unitId !== cleanPacket.unitId) return fail("Unit is not active.");
+      const p = findProfile(draft, act.unitId);
+      const u = draft.units[act.unitId];
+      const econ = evaluateActivationEconomy(draft, ruleset, act.unitId);
+      if (!p || !u || !econ?.dashStatus.enabled || act.dashAttempted) return fail("Dash not available.");
+      const dashMods = computeDashRollModifiers(draft, ruleset, p.id);
+      const bless = Math.max(0, Math.min(u.markers.blessing ?? 0, Math.round(cleanPacket.attackerBlessingSpent ?? 0)));
+      if (bless > 0) adjustMarker(draft, ruleset, p.id, "blessing", -bless);
+      act.dashAttempted = true;
+      let passed = false;
+      if (act.charmOfAcediaPending) {
+        act.charmOfAcediaPending = false;
+        passed = true;
+      } else {
+        const entry = rollDicePool({
+          rulesetDice: ruleset.dice, mode: "action", diceMod: dashMods.diceMod + bless, turn: draft.turn,
+          actorLabel: `[${p.code}] Dash`, rng: nextDeterministicMatchRng(draft, `dash_${p.id}`),
+        });
+        draft.rollLog = [entry, ...draft.rollLog].slice(0, 30);
+        passed = entry.outcome !== "FAIL";
+      }
+      if (passed) {
+        act.dashPassed = true;
+        act.activeDragMode = "dash";
+        act.dashStartPose = { x: roundCoord(u.x), y: roundCoord(u.y), rot: roundCoord(normalizeDegrees(u.rot)) };
+        return succeed(`[${p.code}] passed Dash (${act.dashAllowanceInches}").`);
+      }
+      if (cleanPacket.useUnholyTrinketOnFail && unitHasUnholyTrinket(p, u, ruleset.catalog)) {
+        u.flags.push("unholy_trinket_spent");
+        return succeed(`[${p.code}] failed Dash but spent Unholy Trinket.`);
+      }
+      act.dashFailedEndPending = true;
+      finishActiveActivation(draft, ruleset, descriptor, p.side);
+      return succeed(`[${p.code}] failed Risky Dash — Activation ended.`);
+    }
+
+    case "declare_charge": {
+      const act = draft.activeActivation;
+      if (!act || act.unitId !== cleanPacket.unitId) return fail("Unit is not active.");
+      const p = findProfile(draft, act.unitId);
+      const econ = evaluateActivationEconomy(draft, ruleset, act.unitId);
+      if (!p || !econ?.chargeStatus.enabled || cleanPacket.targetUnitIds.length === 0) return fail("Charge not available.");
+      const spec = resolveUnitChargeBonusSpec(p, ruleset.catalog, ruleset);
+      const rng = nextDeterministicMatchRng(draft, `charge_${p.id}`);
+      const bonusRoll =
+        spec.kind === "d6"
+          ? unitHasShockCharge(p, ruleset.catalog) ? Math.max(rollD6WithRng(rng), rollD6WithRng(rng)) : rollD6WithRng(rng)
+          : spec.kind === "d3" ? Math.ceil(rollD6WithRng(rng) / 2)
+          : spec.kind === "heavy_zero" ? 0 : spec.maxBonusInches;
+      act.movementSlot = "charge";
+      act.activeDragMode = "charge";
+      act.chargeTargetIds = [...cleanPacket.targetUnitIds];
+      act.chargeBonusRoll = bonusRoll;
+      act.moveAllowanceInches = computeChargeMoveAllowance(p, ruleset, act.stoodUpFromDown, bonusRoll, false);
+      return succeed(`[${p.code}] declared Charge (${act.moveAllowanceInches}").`);
+    }
+
+    case "move_unit": {
+      const act = draft.activeActivation;
+      if (!act || act.unitId !== cleanPacket.unitId) return fail("Unit is not active.");
+      const p = findProfile(draft, act.unitId);
+      const u = draft.units[act.unitId];
+      const econ = evaluateActivationEconomy(draft, ruleset, act.unitId);
+      if (!p || !u || !econ) return fail("Active unit state missing.");
+      const mode = cleanPacket.mode;
+      if ((mode === "move" && !econ.moveStatus.enabled) || (mode === "charge" && !econ.chargeStatus.enabled) || (mode === "retreat" && !econ.retreatStatus.enabled) || (mode === "dash" && (!act.dashPassed || act.dashAllowanceInches <= 0))) {
+        return fail(`${mode} is locked.`);
+      }
+
+      if (mode === "retreat" && act.movementSlot !== "retreat") {
+        let suppress = false;
+        if (cleanPacket.useShadowWalker && unitHasShadowWalker(p, ruleset.catalog)) {
+          const sw = planDefaultSinDeductions(draft, ruleset, p.side, p.id, 1);
+          if (sw.canAfford) {
+            for (const d of sw.deductions) adjustMarker(draft, ruleset, d.unitId, "sin", -d.amount);
+            suppress = true;
+          }
+        }
+        if (!suppress) {
+          for (const enemy of getEngagedOpposingUnits(draft, ruleset, p.id)) {
+            const eu = draft.units[enemy.unitId];
+            if (!eu || eu.flags.includes("down") || isUnitNonBlocking(eu, ruleset.statusFlags)) continue;
+            const fsOpt = extractUnitCombatActions(draft, ruleset, enemy.unitId, { freeStrikeOnly: true }).find((a) => a.enabled);
+            if (!fsOpt) continue;
+            const fsPlan = executeCombatSubAttack({
+              state: draft, ruleset, attackerId: enemy.unitId, action: fsOpt, targetUnitId: p.id,
+              rng: nextDeterministicMatchRng(draft, `freestrike_${enemy.unitId}`),
+            });
+            if (fsPlan.legal) {
+              for (const d of fsPlan.unitDeltas) applySingleUnitDelta(draft, ruleset, d);
+              if (fsPlan.combatLogEntry) draft.combatLog = [fsPlan.combatLogEntry, ...(draft.combatLog ?? [])].slice(0, 40);
+            }
+            if (u.flags.includes("down") || isUnitNonBlocking(u, ruleset.statusFlags)) {
+              finishActiveActivation(draft, ruleset, descriptor, p.side);
+              return succeed(`[${p.code}] felled by Free Strikes during Retreat.`);
+            }
+          }
+        }
+      }
+
+      const maxRemain = mode === "dash" ? Math.max(0, act.dashAllowanceInches - act.dashUsedInches) : Math.max(0, act.moveAllowanceInches - act.moveUsedInches);
+      if (maxRemain < 0.05) return fail(`No remaining ${mode} allowance.`);
+
+      const rot = normalizeDegrees(cleanPacket.rot ?? u.rot);
+      const blockers = buildActiveBlockers(draft, ruleset, p.id);
+      const evalPath = evaluateMovePath3D({
+        rawPoints: [{ x: u.x, y: u.y }, { x: roundCoord(cleanPacket.x), y: roundCoord(cleanPacket.y) }],
+        startZ: u.z, rot, base: p.base, effHeight: getEffectiveSilhouetteHeight(p, u, ruleset.statusFlags),
+        maxMove: maxRemain, effectiveMoveCharacteristic: mode === "dash" ? act.dashAllowanceInches : act.moveAllowanceInches,
+        preferClimbDown: cleanPacket.preferClimbDown, fly: p.fly,
+        ignoreDifficultTerrain: unitIgnoresDifficultTerrain(p, ruleset.catalog), autoSnapZ: true, clampToMove: true,
+        terrain: draft.terrain, movementRules: ruleset.movement, blockers, board: draft.board,
+        enemyEngagementBuffer: mode === "retreat" ? undefined : {
+          opposingSide: oppositeSide(p.side), bufferInches: ruleset.movement.meleeRangeInches,
+          exemptUnitIds: mode === "charge" ? act.chargeTargetIds : undefined,
+        },
+      });
+
+      const usedBefore = mode === "dash" ? act.dashUsedInches : act.moveUsedInches;
+      const prevPos = { x: u.x, y: u.y, z: u.z };
+
+      if (evalPath.gapJumpEvents.length > 0 && !p.fly) {
+        const gj = evalPath.gapJumpEvents[0];
+        const gjRoll = executeV1GapJump(draft, ruleset, p.id, gj, { failedFallSide: "takeoff", rng: nextDeterministicMatchRng(draft, `gapjump_${p.id}`) });
+        if (gjRoll && !gjRoll.passed) {
+          if (gjRoll.rollLogEntries.length > 0) draft.rollLog = [gjRoll.rollLogEntries[0], ...draft.rollLog].slice(0, 30);
+          draft.pendingReaction = {
+            id: makeReactionId(draft, "gap_jump_landing"), kind: "gap_jump_landing", awaitingSide: oppositeSide(p.side),
+            actorUnitId: p.id, targetUnitId: p.id, payload: { gapJumpEvent: structuredClone(gj), usedBefore, mode },
+          };
+          return succeed(`[${p.code}] failed Gap Jump — awaiting opponent landing pick.`);
+        }
+      }
+
+      if (evalPath.climbEvents.length > 0 && !p.fly && evalPath.climbEvents[0].requiresRiskyRoll !== false) {
+        const clRes = executeV1SheerClimb(draft, ruleset, p.id, evalPath.climbEvents[0], { rng: nextDeterministicMatchRng(draft, `climb_${p.id}`) });
+        if (clRes && !clRes.passed) {
+          if (clRes.relocateTo) {
+            u.x = roundCoord(clRes.relocateTo.x);
+            u.y = roundCoord(clRes.relocateTo.y);
+            u.z = roundCoord(clRes.relocateTo.z);
+            snapNonOverlappingSafe(draft, ruleset, p.id, prevPos);
+          }
+          if (cleanPacket.useUnholyTrinketOnFail && unitHasUnholyTrinket(p, u, ruleset.catalog)) {
+            u.flags.push("unholy_trinket_spent");
+            return succeed(`[${p.code}] failed Climb but spent Unholy Trinket.`);
+          }
+          finishActiveActivation(draft, ruleset, descriptor, p.side);
+          return succeed(`[${p.code}] failed Risky Climb — Activation ended.`);
+        }
+      }
+
+      u.x = roundCoord(evalPath.landingPos.x);
+      u.y = roundCoord(evalPath.landingPos.y);
+      u.z = roundCoord(evalPath.landingZ);
+      u.rot = rot;
+      snapNonOverlappingSafe(draft, ruleset, p.id, prevPos);
+
+      const supX = baseSupportRadiusInWorldDir(u.rot, p.base, { x: 1, y: 0 });
+      const supY = baseSupportRadiusInWorldDir(u.rot, p.base, { x: 0, y: 1 });
+      const outOfBounds = u.x < supX - 1e-3 || u.x > draft.board.width - supX + 1e-3 || u.y < supY - 1e-3 || u.y > draft.board.height - supY + 1e-3;
+      const trenchClean = isFootprintCleanAgainstSunkenTrenches({ center: { x: u.x, y: u.y }, rot: u.rot, base: p.base }, u.z, draft.terrain, ruleset.movement.trenchTag);
+      const overlapsUnit = blockers.some(
+        (b) => Math.abs(b.z - u.z) < 2.0 && areBasesOverlapping2D({ center: { x: u.x, y: u.y }, rot: u.rot, base: p.base }, { center: b.center, rot: b.rot, base: b.base })
+      );
+      if (outOfBounds || !trenchClean || overlapsUnit) {
+        return fail(`Move destination invalid (${outOfBounds ? "OOB" : !trenchClean ? "trench rim straddle" : "unit overlap"}).`);
+      }
+
+      const disp3D = Math.hypot(u.x - prevPos.x, u.y - prevPos.y, u.z - prevPos.z);
+      if (disp3D < 0.02) return fail('Move produced <0.02" displacement.');
+
+      u.flags = u.flags.filter((f) => f !== "dug_in");
+      const spent = roundCoord(Math.max(0.01, evalPath.clampedEffectiveDist));
+      if (mode === "dash") {
+        act.dashUsedInches = roundCoord(usedBefore + spent);
+        act.activeDragMode = "dash";
+      } else {
+        act.movementSlot = mode;
+        act.activeDragMode = mode;
+        act.moveUsedInches = roundCoord(usedBefore + spent);
+      }
+
+      if (evalPath.fallEvents.length > 0 && !p.fly) {
+        const fe = evalPath.fallEvents[0];
+        const stRes = mode === "charge" && act.chargeTargetIds.length > 0
+          ? executeV1DivingCharge(draft, ruleset, p.id, { dropInches: fe.dropInches, landingPos: fe.fallLandingPos ?? { x: u.x, y: u.y }, landingZ: fe.fallLandingZ ?? u.z, spentInchesAtLanding: fe.spentInchesAtDrop }, { rng: nextDeterministicMatchRng(draft, `dive_${p.id}`) })
+          : executeV1FallingInjury(draft, ruleset, p.id, fe, { rng: nextDeterministicMatchRng(draft, `fall_${p.id}`) });
+        if (stRes) {
+          applySingleUnitDelta(draft, ruleset, { unitId: p.id, markerDeltas: stRes.markerDeltas, addFlags: stRes.addFlags, removeFlags: stRes.removeFlags });
+          if (stRes.setsDivingChargeBonusPending) act.divingChargeBonusPending = true;
+          if (stRes.endsActivation) finishActiveActivation(draft, ruleset, descriptor, p.side);
+        }
+      }
+
+      if (evalPath.dangerousTerrainEvents.length > 0 && draft.activeActivation) {
+        const dtRes = executeV1DangerousTerrain(draft, ruleset, p.id, evalPath.dangerousTerrainEvents[0], "move_entry", { rng: nextDeterministicMatchRng(draft, `danger_${p.id}`) });
+        if (dtRes) {
+          applySingleUnitDelta(draft, ruleset, { unitId: p.id, markerDeltas: dtRes.markerDeltas, addFlags: dtRes.addFlags, removeFlags: dtRes.removeFlags });
+          if (dtRes.endsActivation) finishActiveActivation(draft, ruleset, descriptor, p.side);
+        }
+      }
+
+      hooks.onUnitMoveCommitted?.({ draft, before: state, ruleset, unitId: p.id, mode, spentInches: spent });
+      checkImmediateTableWipe(draft, ruleset);
+      return succeed(`[${p.code}] ${mode} ${spent.toFixed(1)}" to (${u.x.toFixed(1)}, ${u.y.toFixed(1)}, z=${u.z.toFixed(1)}).`);
+    }
+
+    case "cast_slavemaster": {
+      const act = draft.activeActivation;
+      if (!act || act.unitId !== cleanPacket.unitId || act.spellsCastIds.includes("up_slavemaster")) return fail("Slavemaster unavailable.");
+      const caster = findProfile(draft, cleanPacket.unitId);
+      const casterU = draft.units[cleanPacket.unitId];
+      const yf = findProfile(draft, cleanPacket.yokeFiendId);
+      const yfU = draft.units[cleanPacket.yokeFiendId];
+      if (!caster || !casterU || !unitHasSlavemaster(caster, ruleset.catalog) || !yf || !yfU || yf.side !== caster.side || isUnitNonBlocking(yfU, ruleset.statusFlags)) {
+        return fail("Invalid Slavemaster caster or Yoke Fiend.");
+      }
+      const g2 = measureBaseEdgeGap2D({ center: { x: casterU.x, y: casterU.y }, rot: casterU.rot, base: caster.base }, { center: { x: yfU.x, y: yfU.y }, rot: yfU.rot, base: yf.base }).gap2D;
+      if (measureBaseEdgeGap3D(g2, casterU.z, yfU.z) > 18.0 + 1e-4) return fail('Yoke Fiend beyond 18".');
+      const deds = cleanPacket.sinDeductions ?? planDefaultSinDeductions(draft, ruleset, caster.side, caster.id, 2).deductions;
+      if (deds.reduce((s, d) => s + d.amount, 0) < 2) return fail("Insufficient Sin for Slavemaster.");
+      for (const d of deds) adjustMarker(draft, ruleset, d.unitId, "sin", -d.amount);
+      act.spellsCastIds.push("up_slavemaster");
+
+      if (cleanPacket.command === "sacrifice") {
+        if (!yfU.flags.includes("ooa")) yfU.flags.push("ooa");
+        checkImmediateTableWipe(draft, ruleset);
+        return succeed(`[${caster.code}] cast Slavemaster (Sacrifice [${yf.code}]).`);
+      }
+      if (cleanPacket.command === "fight" && cleanPacket.targetUnitId) {
+        const yfOpt = extractUnitCombatActions(draft, ruleset, yf.id).find((a) => a.actionMode === "fight" && a.enabled);
+        if (!yfOpt) return fail("Yoke Fiend has no melee attack.");
+        const plan = executeCombatSubAttack({
+          state: draft, ruleset, attackerId: yf.id, action: yfOpt, targetUnitId: cleanPacket.targetUnitId,
+          rng: nextDeterministicMatchRng(draft, `slave_fight_${yf.id}`),
+        });
+        if (!plan.legal) return fail(plan.illegalReason ?? "Illegal Slavemaster Fight.");
+        commitCombatPlanWithInterrupts({ draft, before: state, ruleset, descriptor, attackerId: yf.id, action: yfOpt, plan });
+        return succeed(`[${caster.code}] cast Slavemaster (Fight [${yf.code}]).`);
+      }
+      if (cleanPacket.command === "move" && cleanPacket.moveTo) {
+        const ev = evaluateMovePath3D({
+          rawPoints: [{ x: yfU.x, y: yfU.y }, { x: cleanPacket.moveTo.x, y: cleanPacket.moveTo.y }],
+          startZ: yfU.z, rot: yfU.rot, base: yf.base, effHeight: getEffectiveSilhouetteHeight(yf, yfU, ruleset.statusFlags),
+          maxMove: yf.move, fly: yf.fly, autoSnapZ: true, clampToMove: true, terrain: draft.terrain,
+          movementRules: ruleset.movement, blockers: buildActiveBlockers(draft, ruleset, yf.id), board: draft.board,
+          enemyEngagementBuffer: { opposingSide: oppositeSide(yf.side), bufferInches: ruleset.movement.meleeRangeInches },
+        });
+        yfU.x = roundCoord(ev.landingPos.x);
+        yfU.y = roundCoord(ev.landingPos.y);
+        yfU.z = roundCoord(ev.landingZ);
+        snapNonOverlappingSafe(draft, ruleset, yf.id);
+        return succeed(`[${caster.code}] cast Slavemaster (Move [${yf.code}]).`);
+      }
+      return fail("Unsupported Slavemaster command.");
+    }
+
+    case "declare_attack": {
+      const act = draft.activeActivation;
+      if (!act || act.unitId !== cleanPacket.unitId) return fail("Attacker is not active.");
+      const attackerProf = findProfile(draft, cleanPacket.unitId);
+      if (!attackerProf) return fail("Attacker profile missing.");
+      const action = extractUnitCombatActions(draft, ruleset, cleanPacket.unitId).find((a) => a.actionKey === cleanPacket.actionKey);
+      if (!action || !action.enabled) return fail(action?.disabledReason ?? "Combat action unavailable.");
+
+      if (cleanPacket.shrineTerrainId) {
+        const shRes = executeDirectAttackAgainstFieldShrine({
+          state: draft, ruleset, attackerId: cleanPacket.unitId, action, shrineTerrainId: cleanPacket.shrineTerrainId,
+          rng: nextDeterministicMatchRng(draft, `shrine_${cleanPacket.unitId}`),
+        });
+        if (!shRes.legal) return fail(shRes.illegalReason ?? "Illegal Field Shrine attack.");
+        if (shRes.removedTerrainIds.length > 0) {
+          const rem = new Set(shRes.removedTerrainIds);
+          draft.terrain = draft.terrain.filter((t) => !rem.has(t.id));
+        }
+        if (action.actionMode === "shoot") {
+          act.shootUsed = true;
+          act.shootWasAssault = action.parsed.hasAssault;
+          act.shootWasHeavy = action.parsed.hasHeavy;
+        } else if (action.actionMode === "fight") {
+          act.fightUsed = true;
+          act.fightWeaponsUsed = [...(act.fightWeaponsUsed ?? []), action.slotKey];
+        }
+        if (shRes.combatLogEntry) draft.combatLog = [shRes.combatLogEntry, ...(draft.combatLog ?? [])].slice(0, 40);
+        if (shRes.rollLogEntries.length > 0) draft.rollLog = [...shRes.rollLogEntries, ...draft.rollLog].slice(0, 30);
+        return succeed(`[${attackerProf.code}] attacked Field Shrine (${shRes.hit ? "DESTROYED" : "MISS"}).`);
+      }
+
+      if (action.isBowOfLethe && !cleanPacket.toggles?.bowOfLetheMode) {
+        draft.pendingReaction = {
+          id: makeReactionId(draft, "bow_of_lethe_mode"), kind: "bow_of_lethe_mode", awaitingSide: attackerProf.side,
+          actorUnitId: attackerProf.id, targetUnitId: cleanPacket.targetUnitId ?? null, payload: { deferredPacket: cleanPacket },
+        };
+        return succeed(`[${attackerProf.code}] Bow of Lethe — awaiting Fell Arrows choice.`);
+      }
+
+      if (cleanPacket.targetUnitId && !action.isCharmOfAcedia && !action.isRainingBlood && !action.isDispassionateGaze && action.actionMode !== "torture") {
+        const tp = findProfile(draft, cleanPacket.targetUnitId);
+        if (tp && tp.side !== attackerProf.side) {
+          const hasSm = (tp.loadout?.upgrades ?? []).some((u) => u.id.toLowerCase() === "up_blessingoftheserpentmoon") ||
+            (tp.loadout?.abilities ?? []).some((a) => a.id.toLowerCase() === "up_blessingoftheserpentmoon");
+          const smPlan = hasSm ? planDefaultSinDeductions(draft, ruleset, tp.side, tp.id, 2) : null;
+          if (smPlan?.canAfford) {
+            const prev = buildCombatPreviewContext({
+              state: draft, ruleset, attackerId: attackerProf.id, action, targetUnitId: cleanPacket.targetUnitId,
+              targetPoint: cleanPacket.targetPoint, toggles: cleanPacket.toggles as CombatAttackToggles | undefined,
+            });
+            if (!prev?.legality.legal) return fail(prev?.legality.reason ?? "Illegal attack target.");
+            draft.pendingReaction = {
+              id: makeReactionId(draft, "serpent_moon_defense"), kind: "serpent_moon_defense", awaitingSide: tp.side,
+              actorUnitId: attackerProf.id, targetUnitId: tp.id,
+              payload: { deferredPacket: cleanPacket, maxSinAvailable: Math.min(6, Math.floor(smPlan.totalAvailable / 2) * 2) },
+            };
+            return succeed(`[${attackerProf.code}] declared ${action.shortLabel} — awaiting Serpent Moon.`);
+          }
+        }
+      }
+
+      const seq = runAttackSequence({ draft, before: state, ruleset, descriptor, attackerProf, action, packet: cleanPacket });
+      return seq.ok ? succeed(seq.summary) : fail(seq.reason);
+    }
+
+    case "resolve_reaction": {
+      const rx = draft.pendingReaction;
+      if (!rx || rx.id !== cleanPacket.reactionId || rx.kind !== cleanPacket.kind) return fail("Pending reaction mismatch.");
+      const payload = rx.payload as Record<string, unknown>;
+      const nextQueue = Array.isArray(payload.nextQueue) ? (payload.nextQueue as QueuedPostReaction[]) : [];
+      const endSide = payload.endActivationForSide === "south" || payload.endActivationForSide === "north" ? (payload.endActivationForSide as Side) : null;
+      draft.pendingReaction = null;
+
+      const advanceQueueOrFinish = (): void => {
+        if (checkImmediateTableWipe(draft, ruleset)) {
+          draft.pendingReaction = null;
+          draft.activeActivation = null;
+          return;
+        }
+        if (nextQueue.length > 0) enqueueOrActivateReaction(draft, nextQueue, endSide ? { actorSide: endSide } : null);
+        else if (endSide) finishActiveActivation(draft, ruleset, descriptor, endSide);
+      };
+
+      if (rx.kind === "perversion_sin_strip") {
+        const tid = rx.targetUnitId ?? "";
+        const resolved = resolveOpponentPerversionChoice({
+          incomingBloodMarkers: Number(payload.incomingBlood ?? 0),
+          currentSinMarkers: draft.units[tid]?.markers.sin ?? 0,
+          opponentChosenSinToRemove: cleanPacket.sinToStrip ?? 0,
+        });
+        if (resolved.sinMarkersToRemove > 0) adjustMarker(draft, ruleset, tid, "sin", -resolved.sinMarkersToRemove);
+        if (resolved.bloodMarkersToPlace > 0) adjustMarker(draft, ruleset, tid, "blood", resolved.bloodMarkersToPlace);
+        hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
+        advanceQueueOrFinish();
+        return succeed(`Perversion (${cleanPacket.side}): stripped ${resolved.sinMarkersToRemove} Sin, placed ${resolved.bloodMarkersToPlace} Blood.`);
+      }
+
+      if (rx.kind === "gap_jump_landing") {
+        const jumperId = rx.actorUnitId;
+        const jumperProf = findProfile(draft, jumperId);
+        const gj = payload.gapJumpEvent as GapJumpEvent;
+        const sidePick = cleanPacket.landingSide === "landing" ? "landing" : "takeoff";
+        const fallSpec = sidePick === "landing" ? gj.landingFallLanding : gj.takeoffFallLanding;
+        const fallRes = executeV1FallingInjury(draft, ruleset, jumperId, { dropInches: fallSpec.dropInches, fallLandingPos: fallSpec.pos, fallLandingZ: fallSpec.z }, { rng: nextDeterministicMatchRng(draft, `gapjump_fall_${jumperId}`) });
+        const u = draft.units[jumperId];
+        if (u) {
+          const prev = { x: u.x, y: u.y };
+          u.x = roundCoord(fallSpec.pos.x);
+          u.y = roundCoord(fallSpec.pos.y);
+          u.z = roundCoord(fallSpec.z);
+          snapNonOverlappingSafe(draft, ruleset, jumperId, prev);
+          u.flags = u.flags.filter((f) => f !== "dug_in");
+        }
+        if (fallRes) applySingleUnitDelta(draft, ruleset, { unitId: jumperId, markerDeltas: fallRes.markerDeltas, addFlags: fallRes.addFlags, removeFlags: fallRes.removeFlags });
+        if (jumperProf) finishActiveActivation(draft, ruleset, descriptor, jumperProf.side);
+        return succeed(`Failed Gap Jump landing (${sidePick}) resolved.`);
+      }
+
+      if (rx.kind === "oracle_beast_cloak") {
+        const tid = rx.targetUnitId ?? "";
+        const tp = findProfile(draft, tid);
+        if (cleanPacket.useOracleBeastCloak && tp) {
+          const sp = planDefaultSinDeductions(draft, ruleset, tp.side, tp.id, 3);
+          if (sp.canAfford) {
+            for (const d of sp.deductions) adjustMarker(draft, ruleset, d.unitId, "sin", -d.amount);
+            if (draft.units[tid]) draft.units[tid].oracleCloakUsedTurn = draft.turn;
+            hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
+            advanceQueueOrFinish();
+            return succeed(`[${tp.code}] invoked Oracle Beast Cloak (No Effect).`);
+          }
+        }
+        const heldDelta = structuredClone(payload.heldDelta as UnitCombatStateDelta);
+        const incomingBlood = Number(payload.incomingBlood ?? 0);
+        if (tp && Boolean(payload.targetIsDemonic) && !heldDelta.addFlags.includes("ooa") && incomingBlood > 0 && (draft.units[tid]?.markers.sin ?? 0) > 0) {
+          heldDelta.markerDeltas.blood = (heldDelta.markerDeltas.blood ?? 0) - incomingBlood;
+          nextQueue.unshift({
+            kind: "perversion_sin_strip", awaitingSide: oppositeSide(tp.side), actorUnitId: rx.actorUnitId, targetUnitId: tid,
+            payload: { incomingBlood, currentSin: draft.units[tid].markers.sin ?? 0, maxRemovable: Math.min(incomingBlood, draft.units[tid].markers.sin ?? 0) },
+          });
+        }
+        applySingleUnitDelta(draft, ruleset, heldDelta);
+        hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
+        advanceQueueOrFinish();
+        return succeed("Declined Oracle Beast Cloak; injury applied.");
+      }
+
+      if (rx.kind === "too_proud_to_fall") {
+        const tid = rx.targetUnitId ?? "";
+        const tp = findProfile(draft, tid);
+        if (cleanPacket.useTooProudToFall && tp && draft.units[tid]) {
+          const sp = planDefaultSinDeductions(draft, ruleset, tp.side, tp.id, 2);
+          if (sp.canAfford) {
+            for (const d of sp.deductions) adjustMarker(draft, ruleset, d.unitId, "sin", -d.amount);
+            draft.units[tid].flags = draft.units[tid].flags.filter((f) => f !== "down");
+            hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
+            advanceQueueOrFinish();
+            return succeed(`[${tp.code}] cast Too Proud to Fall.`);
+          }
+        }
+        advanceQueueOrFinish();
+        return succeed("Declined Too Proud to Fall.");
+      }
+
+      if (rx.kind === "serpent_moon_defense") {
+        const deferred = payload.deferredPacket as Extract<MatchActionPacket, { type: "declare_attack" }>;
+        const smSin = cleanPacket.serpentMoonSinSpent;
+        const validSmSin: 0 | 2 | 4 | 6 = smSin === 2 || smSin === 4 || smSin === 6 ? smSin : 0;
+        const action = extractUnitCombatActions(draft, ruleset, deferred.unitId).find((a) => a.actionKey === deferred.actionKey);
+        const attackerProf = findProfile(draft, deferred.unitId);
+        if (!action || !attackerProf) {
+          advanceQueueOrFinish();
+          return fail("Deferred Serpent Moon attack no longer valid.");
+        }
+        runAttackSequence({ draft, before: state, ruleset, descriptor, attackerProf, action, packet: deferred, serpentMoonSinSpent: validSmSin });
+        return succeed(`Serpent Moon (${validSmSin} Sin) resolved.`);
+      }
+
+      if (rx.kind === "bow_of_lethe_mode" || rx.kind === "scatter_direction") {
+        const deferred = payload.deferredPacket as Extract<MatchActionPacket, { type: "declare_attack" }>;
+        const merged: MatchActionPacket =
+          rx.kind === "bow_of_lethe_mode"
+            ? { ...deferred, toggles: { ...(deferred.toggles ?? {}), bowOfLetheMode: cleanPacket.bowOfLetheMode === "ignore_armour" ? "ignore_armour" : "injury_dice" } }
+            : { ...deferred, scatterAngleDeg: normalizeDegrees(cleanPacket.scatterAngleDeg ?? 0), interactiveScatter: false };
+        const res = applyMatchAction(draft, merged, ruleset, descriptor);
+        if (!res.ok) return fail(res.reason);
+        res.state.actionLog = [...(state.actionLog ?? []), cleanPacket as SerializedMatchAction];
+        return { ok: true, state: res.state, awaitingSide: res.awaitingSide, summary: `${rx.kind} resolved.` };
+      }
+
+      return fail(`Unhandled reaction kind "${rx.kind}".`);
+    }
+
+    case "end_activation": {
+      const act = draft.activeActivation;
+      if (!act || act.unitId !== cleanPacket.unitId) return fail("Unit is not active.");
+      const p = findProfile(draft, act.unitId);
+      if (!p) return fail("Active unit profile missing.");
+      const pervQueue: QueuedPostReaction[] = [];
+      for (const st of evaluateEndOfActivationSearingFlames(draft, ruleset, p.id)) {
+        if (st.negatesFire) continue;
+        const perv = evaluatePerversionOfGodsLawsOption(draft, ruleset, st.unitId, 1);
+        const tp = findProfile(draft, st.unitId);
+        if (perv.eligible && perv.maxSinRemovableByOpponent > 0 && tp) {
+          pervQueue.push({
+            kind: "perversion_sin_strip", awaitingSide: oppositeSide(tp.side), actorUnitId: p.id, targetUnitId: st.unitId,
+            payload: { incomingBlood: 1, currentSin: perv.currentSinMarkers, maxRemovable: 1 },
+          });
+        } else {
+          adjustMarker(draft, ruleset, st.unitId, "blood", 1);
+        }
+      }
+      if (pervQueue.length > 0) {
+        enqueueOrActivateReaction(draft, pervQueue, { actorSide: p.side });
+        return succeed(`[${p.code}] ended activation (Crown of Hellfire awaiting Perversion).`);
+      }
+      finishActiveActivation(draft, ruleset, descriptor, p.side);
+      hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
+      return succeed(`Ended activation for [${p.code}].`);
+    }
+  }
+}
+
+export function replayMatchActionLog(
+  initialState: MatchState,
+  actionLog: readonly MatchActionPacket[],
+  ruleset: RulesetConstants = v1_0Ruleset,
+  descriptorOverride?: ScenarioDescriptor
+): MatchState {
+  let cur = structuredClone(initialState);
+  for (let i = 0; i < actionLog.length; i++) {
+    const parsed = JSON.parse(JSON.stringify(actionLog[i])) as MatchActionPacket;
+    const res = applyMatchAction(cur, parsed, ruleset, descriptorOverride);
+    if (!res.ok) throw new Error(`Replay failed at packet #${i} (${parsed.type}, side=${parsed.side}): ${res.reason}`);
+    cur = res.state;
+  }
+  return cur;
+}
+
+export { getAwaitingSide };

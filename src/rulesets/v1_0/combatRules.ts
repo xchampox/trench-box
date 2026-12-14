@@ -56,7 +56,9 @@ import {
   getEligibleSinBatteries,
   getEngagedOpposingUnits,
   getSideCritThreshold,
+  isWithinOpposingChoristerAura,
   unitHasShroudOfBalak,
+  unitNegatesFire,
 } from "./activationRules";
 import { factionInheritsFrom, resolveCatalogModel } from "./index";
 import {
@@ -381,6 +383,8 @@ export interface UnitCombatActionOption {
   isRainingBlood?: boolean;
   isDispassionateGaze?: boolean;
   isCharmOfAcedia?: boolean;
+  isLightOfSamael?: boolean;
+  isSatchelCharge?: boolean;
   /** Availability within current activation */
   enabled: boolean;
   disabledReason: string | null;
@@ -645,9 +649,13 @@ export function extractUnitCombatActions(
 
       let enabled = true;
       let disabledReason: string | null = null;
+      const isSatchelCharge = lowId === "eq_satchelcharge";
 
       if (!refereeOverride) {
-        if (isEngaged) {
+        if (isSatchelCharge && uState.flags.includes("satchel_charge_spent")) {
+          enabled = false;
+          disabledReason = "Satchel Charge has already been expended this match.";
+        } else if (isEngaged) {
           enabled = false;
           disabledReason = 'Cannot Shoot while engaged within 1" of an enemy.';
         } else if (act) {
@@ -719,6 +727,7 @@ export function extractUnitCombatActions(
         isSilencedPistol: lowId === "eq_silencedpistol",
         isSubmachineGun: lowId === "eq_submachinegun",
         isLanceOfAsmoday: lowId === "eq_lanceofasmoday",
+        isSatchelCharge,
         enabled,
         disabledReason,
       });
@@ -1305,6 +1314,42 @@ export function extractUnitCombatActions(
         maxTargetsCount: 0,
         sinCostFixed: 1,
         isCharmOfAcedia: true,
+        enabled: avail.enabled,
+        disabledReason: avail.reason,
+      });
+    }
+
+    // Light of Samael (2 Sin, 24" LoS, No Roll -> direct Injury Roll + D6" straight-line push if <=40mm)
+    if (hasPower("up_goetic_pride_lightofsamael", "light of samael")) {
+      const avail = checkSpellEnabled("up_goetic_pride_lightofsamael", 2, false);
+      actions.push({
+        actionKey: "spell:up_goetic_pride_lightofsamael:2",
+        actionMode: "spell",
+        sourceId: "up_goetic_pride_lightofsamael",
+        slotKey: "up_goetic_pride_lightofsamael:2",
+        label: 'Light of Samael (2 Sin — 24" LoS Injury + D6" Push)',
+        shortLabel: "Light of Samael",
+        category: "spell",
+        isRangedAttack: false,
+        isMeleeAttack: false,
+        isPistolInMelee: false,
+        isGrenade: false,
+        isOffHand: false,
+        rangeInches: 24,
+        rangeDisplay: '24" LoS',
+        requiresLoS: true,
+        allowGroundPointTarget: false,
+        rollKind: "no_roll",
+        keywords: [],
+        parsed: parseWeaponKeywords([]),
+        rulesText:
+          'Pick an enemy within 24" in LoS: roll an Injury Roll; if not OoA and <=40mm base, push D6" directly away.',
+        subAttackCount: 1,
+        focusedFireSameTargetOnly: false,
+        automaticSpreadInches: null,
+        maxTargetsCount: 1,
+        sinCostFixed: 2,
+        isLightOfSamael: true,
         enabled: avail.enabled,
         disabledReason: avail.reason,
       });
@@ -2173,7 +2218,40 @@ export function buildCombatPreviewContext(input: {
         !attackerKws.has("FEAR") &&
         !attackerKws.has("NEGATE FEAR")
       ) {
-        actionModifiers.push({ label: "FEAR", value: -1 });
+        // Onward Christian Soldiers!: friendly Trench Cleric <=8" grants NEGATE FEAR to NEW ANTIOCH
+        let grantedNegateFear = false;
+        if (attackerKws.has("NEW ANTIOCH")) {
+          for (const fr of state.rosters[attackerProfile.side].profiles) {
+            const fu = state.units[fr.id];
+            if (!fu || isUnitNonBlocking(fu, ruleset.statusFlags)) continue;
+            const ft = collectUnitTraitTokens(
+              fr,
+              catalog,
+              state.rosters[attackerProfile.side].faction
+            );
+            if (
+              !ft.ids.has("ab_onwardchristiansoldiers") &&
+              !ft.names.has("onward christian soldiers!")
+            ) {
+              continue;
+            }
+            const g2 = measureBaseEdgeGap2D(
+              {
+                center: { x: attackerState.x, y: attackerState.y },
+                rot: attackerState.rot,
+                base: attackerProfile.base,
+              },
+              { center: { x: fu.x, y: fu.y }, rot: fu.rot, base: fr.base }
+            ).gap2D;
+            if (measureBaseEdgeGap3D(g2, attackerState.z, fu.z) <= 8.0 + 1e-4) {
+              grantedNegateFear = true;
+              break;
+            }
+          }
+        }
+        if (!grantedNegateFear) {
+          actionModifiers.push({ label: "FEAR", value: -1 });
+        }
       }
 
       const attackerChargedThisTurn =
@@ -2267,18 +2345,45 @@ export function buildCombatPreviewContext(input: {
       });
     }
 
+    // Death Commando Stealth Generator: -1D to Ranged Attacks targeting this model
+    if (
+      action.isRangedAttack &&
+      (targetTokens?.ids.has("ab_stealthgenerator") ||
+        targetTokens?.names.has("stealth generator"))
+    ) {
+      actionModifiers.push({
+        label: "Stealth Generator",
+        value: -1,
+      });
+    }
+
+    // Heretic Chorister Unholy Hymns: -1D to Success Rolls for enemy models within 8"
+    if (isWithinOpposingChoristerAura(state, ruleset, attackerId)) {
+      actionModifiers.push({
+        label: 'Unholy Hymns (≤8")',
+        value: -1,
+      });
+    }
+
     // Attacker Down, Markers & Reactions
     if (attackerState.flags.includes("down")) {
       actionModifiers.push({ label: "Attacker Down", value: -1 });
     }
 
-    const atkBloodSpent = Math.max(
-      0,
-      Math.min(
-        attackerState.markers.blood ?? 0,
-        Math.round(toggles.attackerBloodSpentByOpponent ?? 0)
-      )
-    );
+    // Sniper Priest Absolute Faith: opponent cannot spend Blood Markers on Ranged Attacks
+    const immuneToBloodPenalty =
+      action.isRangedAttack &&
+      (attackerTokens.ids.has("ab_absolutefaith") ||
+        attackerTokens.names.has("absolute faith"));
+    const atkBloodSpent = immuneToBloodPenalty
+      ? 0
+      : Math.max(
+          0,
+          Math.min(
+            attackerState.markers.blood ?? 0,
+            Math.round(toggles.attackerBloodSpentByOpponent ?? 0)
+          )
+        );
     if (atkBloodSpent > 0) {
       actionModifiers.push({
         label: `Blood Spent on Attacker (${atkBloodSpent})`,
@@ -2986,13 +3091,19 @@ export function executeCombatSubAttack(
       -atkBlessSpent
     );
   }
-  const atkBloodSpent = Math.max(
-    0,
-    Math.min(
-      attackerState.markers.blood ?? 0,
-      Math.round(toggles.attackerBloodSpentByOpponent ?? 0)
-    )
-  );
+  const immuneToBloodPenalty =
+    action.isRangedAttack &&
+    (attackerTokens.ids.has("ab_absolutefaith") ||
+      attackerTokens.names.has("absolute faith"));
+  const atkBloodSpent = immuneToBloodPenalty
+    ? 0
+    : Math.max(
+        0,
+        Math.min(
+          attackerState.markers.blood ?? 0,
+          Math.round(toggles.attackerBloodSpentByOpponent ?? 0)
+        )
+      );
   if (atkBloodSpent > 0) {
     addMarkerDelta(
       getOrCreateDelta(deltaMap, attackerId),
@@ -3021,6 +3132,14 @@ export function executeCombatSubAttack(
       ).deductions;
     for (const sd of sinDeductions) {
       addMarkerDelta(getOrCreateDelta(deltaMap, sd.unitId), "sin", -sd.amount);
+    }
+  }
+
+  // Satchel Charge `Heavy Explosive`: once used, expended for rest of match
+  if (action.isSatchelCharge) {
+    const aDelta = getOrCreateDelta(deltaMap, attackerId);
+    if (!aDelta.addFlags.includes("satchel_charge_spent")) {
+      aDelta.addFlags.push("satchel_charge_spent");
     }
   }
 
@@ -3789,6 +3908,121 @@ export function executeCombatSubAttack(
     }
     if (injury.spendsToughFlag) {
       tDelta.addFlags.push("tough_spent");
+    }
+
+    // Wounded Pride: after an attack by a non-ELITE model places >=1 Blood on a Wounded Pride model, place same Blood on attacker
+    const slotTokens = collectUnitTraitTokens(
+      slot.profile,
+      ruleset.catalog,
+      state.rosters[slot.profile.side].faction
+    );
+    if (
+      injury.finalBloodPlacedOnTarget > 0 &&
+      slot.profile.side !== attackerProfile.side &&
+      !attackerKws.has("ELITE") &&
+      (slotTokens.ids.has("up_woundedpride") ||
+        slotTokens.names.has("wounded pride"))
+    ) {
+      addMarkerDelta(
+        getOrCreateDelta(deltaMap, attackerId),
+        "blood",
+        injury.finalBloodPlacedOnTarget
+      );
+      injury.notes.push(
+        `Wounded Pride: reflected +${injury.finalBloodPlacedOnTarget} Blood onto non-ELITE attacker`
+      );
+    }
+
+    // Hellbound Soul Contract `Fiery Exodus`: when taken OoA, +1 Blood to each enemy within 1" (unless NEGATE FIRE)
+    if (
+      injury.appliesOoaFlag &&
+      (slotTokens.ids.has("eq_hellboundsoulcontract") ||
+        slotTokens.names.has("hellbound soul contract"))
+    ) {
+      for (const cand of allUnits) {
+        if (cand.profile.side === slot.profile.side) continue;
+        if (isUnitNonBlocking(cand.state, ruleset.statusFlags)) continue;
+        if (unitNegatesFire(cand.profile, ruleset.catalog).negates) continue;
+        const g2 = measureBaseEdgeGap2D(
+          {
+            center: { x: slot.state.x, y: slot.state.y },
+            rot: slot.state.rot,
+            base: slot.profile.base,
+          },
+          {
+            center: { x: cand.state.x, y: cand.state.y },
+            rot: cand.state.rot,
+            base: cand.profile.base,
+          }
+        ).gap2D;
+        if (measureBaseEdgeGap3D(g2, slot.state.z, cand.state.z) <= 1.0 + 1e-4) {
+          addMarkerDelta(getOrCreateDelta(deltaMap, cand.profile.id), "blood", 1);
+        }
+      }
+      injury.notes.push('Fiery Exodus: +1 Blood to adjacent enemies (≤1")');
+    }
+
+    // Dark Blessing (Heretic Wretched): when taken OoA, +1 Blessing to nearest friendly ELITE HERETIC
+    if (
+      injury.appliesOoaFlag &&
+      (slotTokens.ids.has("ab_darkblessing") ||
+        slotTokens.names.has("dark blessing"))
+    ) {
+      let bestRec: { id: string; dist: number } | null = null;
+      for (const fr of allUnits) {
+        if (fr.profile.side !== slot.profile.side || fr.profile.id === slot.profile.id) {
+          continue;
+        }
+        if (isUnitNonBlocking(fr.state, ruleset.statusFlags)) continue;
+        const fFid = resolveUnitEffectiveFactionId(state, ruleset.catalog, fr.profile);
+        const fKws = resolveEffectiveUnitKeywords(state, ruleset.catalog, fFid, fr.profile);
+        if (!fKws.has("ELITE") || !fKws.has("HERETIC")) continue;
+        const d = Math.hypot(fr.state.x - slot.state.x, fr.state.y - slot.state.y);
+        if (!bestRec || d < bestRec.dist) {
+          bestRec = { id: fr.profile.id, dist: d };
+        }
+      }
+      if (bestRec) {
+        addMarkerDelta(getOrCreateDelta(deltaMap, bestRec.id), "blessing", 1);
+        injury.notes.push("Dark Blessing: +1 Blessing to nearest friendly ELITE HERETIC");
+      }
+    }
+
+    // Light of Samael push: if not OoA and <=40mm and not immovable, push D6" straight away from caster
+    if (
+      action.isLightOfSamael &&
+      !injury.appliesOoaFlag &&
+      !def.cannotBeForcedMoved &&
+      isBaseEligibleForMaxDiameterMm(slot.profile, 40)
+    ) {
+      const pushDist = Math.floor(rng() * 6) + 1;
+      const dx = slot.state.x - attackerState.x;
+      const dy = slot.state.y - attackerState.y;
+      const len = Math.hypot(dx, dy);
+      if (len > 1e-4) {
+        const farAnchor = {
+          ...attackerState,
+          x: slot.state.x + (dx / len) * (pushDist + 10),
+          y: slot.state.y + (dy / len) * (pushDist + 10),
+        };
+        const pushed = computeStraightLinePullDestination({
+          board: state.board,
+          terrain: state.terrain,
+          statusFlags: ruleset.statusFlags,
+          losRules: ruleset.los,
+          attackerProfile,
+          attackerState: farAnchor,
+          targetProfile: slot.profile,
+          targetState: slot.state,
+          allUnits,
+          pullDistanceInches: pushDist,
+        });
+        if (pushed.movedInches > 1e-3) {
+          tDelta.movedTo = { x: pushed.x, y: pushed.y, z: pushed.z };
+          tDelta.removeFlags.push("dug_in");
+          injury.notes.push(`Light of Samael: pushed ${pushed.movedInches.toFixed(1)}" away`);
+        }
+      }
     }
 
     // Apply Mortal Suffering +Sin to chosen friendly DEMONIC recipient (defaults to attacker if DEMONIC, else first eligible)
