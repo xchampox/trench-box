@@ -48,6 +48,96 @@ function escapeHtml(raw: string): string {
     .replaceAll('"', "&quot;");
 }
 
+export interface DarkStepperBoundsState {
+  clampedValue: number;
+  min: number;
+  max: number;
+  decDisabled: boolean;
+  incDisabled: boolean;
+  locked: boolean;
+}
+
+export function computeDarkStepperBoundsState(
+  value: number,
+  min: number,
+  max: number
+): DarkStepperBoundsState {
+  const safeMin = Number.isFinite(min) ? min : 0;
+  const safeMax = Number.isFinite(max) ? Math.max(safeMin, max) : safeMin;
+  const raw = Number.isFinite(value) ? value : safeMin;
+  const clampedValue = Math.max(safeMin, Math.min(safeMax, raw));
+  const locked = safeMin >= safeMax;
+  return {
+    clampedValue,
+    min: safeMin,
+    max: safeMax,
+    decDisabled: locked || clampedValue <= safeMin,
+    incDisabled: locked || clampedValue >= safeMax,
+    locked,
+  };
+}
+
+export function stepDarkStepperValue(
+  currentValue: number,
+  deltaDir: 1 | -1,
+  min: number,
+  max: number,
+  step = 1
+): number {
+  const safeStep = Number.isFinite(step) && step > 0 ? step : 1;
+  const base = Number.isFinite(currentValue) ? currentValue : min;
+  return computeDarkStepperBoundsState(base + deltaDir * safeStep, min, max)
+    .clampedValue;
+}
+
+function renderDarkStepperHtml(opts: {
+  id: string;
+  min: number;
+  max: number;
+  value: number;
+  step?: number;
+  title?: string;
+  disabled?: boolean;
+}): string {
+  const step = opts.step ?? 1;
+  const bounds = computeDarkStepperBoundsState(opts.value, opts.min, opts.max);
+  const inputDisabled = Boolean(opts.disabled || bounds.locked);
+  const titleAttr = opts.title ? ` title="${escapeHtml(opts.title)}"` : "";
+  return `
+    <div class="cbt-stepper${inputDisabled ? " is-locked" : ""}" data-stepper-wrap="${escapeHtml(opts.id)}">
+      <input
+        type="number"
+        id="${escapeHtml(opts.id)}"
+        class="field-input compact-input cbt-num cbt-stepper-input"
+        min="${bounds.min}"
+        max="${bounds.max}"
+        step="${step}"
+        value="${bounds.clampedValue}"${titleAttr}${inputDisabled ? " disabled" : ""}
+      />
+      <div class="cbt-stepper-arrows">
+        <button
+          type="button"
+          class="cbt-step-arrow cbt-step-up"
+          data-stepper-target="${escapeHtml(opts.id)}"
+          data-stepper-dir="1"
+          aria-label="Increment"
+          tabindex="-1"
+          ${bounds.incDisabled || inputDisabled ? "disabled" : ""}
+        >▲</button>
+        <button
+          type="button"
+          class="cbt-step-arrow cbt-step-down"
+          data-stepper-target="${escapeHtml(opts.id)}"
+          data-stepper-dir="-1"
+          aria-label="Decrement"
+          tabindex="-1"
+          ${bounds.decDisabled || inputDisabled ? "disabled" : ""}
+        >▼</button>
+      </div>
+    </div>
+  `;
+}
+
 function parseManualDiceCsv(raw: string): number[] | null {
   const cleaned = raw.trim();
   if (!cleaned) return null;
@@ -1371,15 +1461,21 @@ export class CombatPanel {
               ? `
                 <div class="cbt-ctrl-item">
                   <span>Atk Blessing (+1D/${atkBlessMax})</span>
-                  <input type="number" id="cbt-atk-bless" class="field-input compact-input cbt-num" min="0" max="${atkBlessMax}" value="${
-                  this.toggles.attackerBlessingSpent ?? 0
-                }" ${atkBlessMax === 0 ? "disabled" : ""} />
+                  ${renderDarkStepperHtml({
+                    id: "cbt-atk-bless",
+                    min: 0,
+                    max: atkBlessMax,
+                    value: this.toggles.attackerBlessingSpent ?? 0,
+                  })}
                 </div>
                 <div class="cbt-ctrl-item">
                   <span>Atk Blood (−1D/${atkBloodMax})</span>
-                  <input type="number" id="cbt-atk-blood" class="field-input compact-input cbt-num" min="0" max="${atkBloodMax}" value="${
-                  this.toggles.attackerBloodSpentByOpponent ?? 0
-                }" ${atkBloodMax === 0 ? "disabled" : ""} />
+                  ${renderDarkStepperHtml({
+                    id: "cbt-atk-blood",
+                    min: 0,
+                    max: atkBloodMax,
+                    value: this.toggles.attackerBloodSpentByOpponent ?? 0,
+                  })}
                 </div>
               `
               : ""
@@ -1389,34 +1485,52 @@ export class CombatPanel {
               ? `
                 <div class="cbt-ctrl-item">
                   <span>Tgt Blood (+1 InjD/${def.maxExtraBloodDice})</span>
-                  <input type="number" id="cbt-tgt-blood" class="field-input compact-input cbt-num" min="0" max="${
-                    def.maxExtraBloodDice
-                  }" value="${Math.min(
-                  def.maxExtraBloodDice,
-                  this.toggles.extraBloodDiceSpent ?? 0
-                )}" ${def.maxExtraBloodDice === 0 ? "disabled" : ""} />
+                  ${renderDarkStepperHtml({
+                    id: "cbt-tgt-blood",
+                    min: 0,
+                    max: def.maxExtraBloodDice,
+                    value: Math.min(
+                      def.maxExtraBloodDice,
+                      this.toggles.extraBloodDiceSpent ?? 0
+                    ),
+                  })}
                 </div>
                 <div class="cbt-ctrl-item">
                   <span>Tgt Blessing (−1 InjD/${tgtBlessMax})</span>
-                  <input type="number" id="cbt-tgt-bless" class="field-input compact-input cbt-num" min="0" max="${tgtBlessMax}" value="${
-                  this.toggles.targetBlessingSpent ?? 0
-                }" ${tgtBlessMax === 0 ? "disabled" : ""} />
+                  ${renderDarkStepperHtml({
+                    id: "cbt-tgt-bless",
+                    min: 0,
+                    max: tgtBlessMax,
+                    value: this.toggles.targetBlessingSpent ?? 0,
+                  })}
                 </div>
               `
               : ""
           }
-          <div class="cbt-ctrl-item">
+          <div class="cbt-ctrl-item cbt-ctrl-item-wide">
             <span>Manual ±ActD / ±InjD / ±Flat</span>
             <div class="cbt-triple-num">
-              <input type="number" id="cbt-man-actd" class="field-input compact-input cbt-num" min="-6" max="6" value="${
-                this.toggles.manualActionDiceMod ?? 0
-              }" title="Manual Action ±DICE" />
-              <input type="number" id="cbt-man-injd" class="field-input compact-input cbt-num" min="-6" max="6" value="${
-                this.toggles.manualInjuryDiceMod ?? 0
-              }" title="Manual Injury ±DICE" />
-              <input type="number" id="cbt-man-flat" class="field-input compact-input cbt-num" min="-6" max="6" value="${
-                this.toggles.manualInjuryFlatMod ?? 0
-              }" title="Manual Flat Injury Modifier" />
+              ${renderDarkStepperHtml({
+                id: "cbt-man-actd",
+                min: -6,
+                max: 6,
+                value: this.toggles.manualActionDiceMod ?? 0,
+                title: "Manual Action ±DICE",
+              })}
+              ${renderDarkStepperHtml({
+                id: "cbt-man-injd",
+                min: -6,
+                max: 6,
+                value: this.toggles.manualInjuryDiceMod ?? 0,
+                title: "Manual Injury ±DICE",
+              })}
+              ${renderDarkStepperHtml({
+                id: "cbt-man-flat",
+                min: -6,
+                max: 6,
+                value: this.toggles.manualInjuryFlatMod ?? 0,
+                title: "Manual Flat Injury Modifier",
+              })}
             </div>
           </div>
         </div>
@@ -1533,9 +1647,12 @@ export class CombatPanel {
                       <div class="cbt-ctrl-item">
                         <span>Mortal Suffering (Blood→Sin)</span>
                         <div class="btn-row">
-                          <input type="number" id="cbt-mortal-cnt" class="field-input compact-input cbt-num" min="0" max="6" value="${
-                            this.mortalSufferingCount
-                          }" />
+                          ${renderDarkStepperHtml({
+                            id: "cbt-mortal-cnt",
+                            min: 0,
+                            max: 6,
+                            value: this.mortalSufferingCount,
+                          })}
                           <select id="cbt-mortal-rec" class="field-input compact-select">
                             ${preview.mortalSufferingRecipients
                               .map(
@@ -1558,9 +1675,12 @@ export class CombatPanel {
                     ? `
                       <div class="cbt-ctrl-item">
                         <span>Opponent Perversion (Strip Sin)</span>
-                        <input type="number" id="cbt-perv-cnt" class="field-input compact-input cbt-num" min="0" max="${
-                          tgtState?.markers.sin ?? 0
-                        }" value="${this.perversionStripCount}" />
+                        ${renderDarkStepperHtml({
+                          id: "cbt-perv-cnt",
+                          min: 0,
+                          max: tgtState?.markers.sin ?? 0,
+                          value: this.perversionStripCount,
+                        })}
                       </div>
                     `
                     : ""
@@ -1570,9 +1690,13 @@ export class CombatPanel {
                     ? `
                       <div class="cbt-ctrl-item">
                         <span>Tormentor Pull (0–12")</span>
-                        <input type="number" id="cbt-pull-dist" class="field-input compact-input cbt-num" min="0" max="12" step="1" value="${
-                          this.tormentorPullInches
-                        }" />
+                        ${renderDarkStepperHtml({
+                          id: "cbt-pull-dist",
+                          min: 0,
+                          max: 12,
+                          step: 1,
+                          value: this.tormentorPullInches,
+                        })}
                       </div>
                     `
                     : ""
@@ -1582,9 +1706,14 @@ export class CombatPanel {
                     ? `
                       <div class="cbt-ctrl-item">
                         <span>Opponent Scatter Bearing (°)</span>
-                        <input type="number" id="cbt-scatter-deg" class="field-input compact-input cbt-num" min="0" max="359" step="45" value="${
-                          this.scatterAngleDeg
-                        }" title="0°=N, 90°=E, 180°=S, 270°=W" />
+                        ${renderDarkStepperHtml({
+                          id: "cbt-scatter-deg",
+                          min: 0,
+                          max: 359,
+                          step: 45,
+                          value: this.scatterAngleDeg,
+                          title: "0°=N, 90°=E, 180°=S, 270°=W",
+                        })}
                       </div>
                     `
                     : ""
@@ -1739,6 +1868,27 @@ export class CombatPanel {
     this.callbacks.onTogglesChanged?.();
   }
 
+  private syncStepperArrowStates(input: HTMLInputElement): void {
+    const wrap = input.closest<HTMLElement>("[data-stepper-wrap]");
+    if (!wrap) return;
+    const min = Number.parseFloat(input.min);
+    const max = Number.parseFloat(input.max);
+    const val = Number.parseFloat(input.value);
+    const bounds = computeDarkStepperBoundsState(
+      Number.isFinite(val) ? val : 0,
+      Number.isFinite(min) ? min : -Infinity,
+      Number.isFinite(max) ? max : Infinity
+    );
+    const upBtn = wrap.querySelector<HTMLButtonElement>('[data-stepper-dir="1"]');
+    const downBtn = wrap.querySelector<HTMLButtonElement>(
+      '[data-stepper-dir="-1"]'
+    );
+    const locked = input.disabled || bounds.locked;
+    wrap.classList.toggle("is-locked", locked);
+    if (upBtn) upBtn.disabled = locked || bounds.incDisabled;
+    if (downBtn) downBtn.disabled = locked || bounds.decDisabled;
+  }
+
   private bindPanelEvents(
     ct: CombatTargetingState,
     action: UnitCombatActionOption,
@@ -1882,12 +2032,53 @@ export class CombatPanel {
       apply: (val: number) => void
     ): void => {
       const el = this.panelEl.querySelector<HTMLInputElement>(sel);
-      el?.addEventListener("change", () => {
-        const v = Number.parseInt(el.value, 10);
-        apply(Number.isFinite(v) ? v : 0);
+      if (!el) return;
+      this.syncStepperArrowStates(el);
+      el.addEventListener("input", () => {
+        this.syncStepperArrowStates(el);
+      });
+      el.addEventListener("change", () => {
+        const min = Number.parseFloat(el.min);
+        const max = Number.parseFloat(el.max);
+        const parsed = Number.parseInt(el.value, 10);
+        const clamped = computeDarkStepperBoundsState(
+          Number.isFinite(parsed) ? parsed : 0,
+          Number.isFinite(min) ? min : -999,
+          Number.isFinite(max) ? max : 999
+        ).clampedValue;
+        apply(clamped);
         this.render();
       });
     };
+
+    this.panelEl
+      .querySelectorAll<HTMLButtonElement>(".cbt-step-arrow[data-stepper-target]")
+      .forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const targetId = btn.dataset.stepperTarget;
+          const dir = btn.dataset.stepperDir === "-1" ? -1 : 1;
+          if (!targetId) return;
+          const input = this.panelEl.querySelector<HTMLInputElement>(
+            `#${targetId}`
+          );
+          if (!input || input.disabled) return;
+          const min = Number.parseFloat(input.min);
+          const max = Number.parseFloat(input.max);
+          const step = Number.parseFloat(input.step);
+          const cur = Number.parseFloat(input.value);
+          const next = stepDarkStepperValue(
+            Number.isFinite(cur) ? cur : 0,
+            dir,
+            Number.isFinite(min) ? min : -999,
+            Number.isFinite(max) ? max : 999,
+            Number.isFinite(step) && step > 0 ? step : 1
+          );
+          input.value = String(next);
+          this.syncStepperArrowStates(input);
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+          input.dispatchEvent(new Event("change", { bubbles: true }));
+        });
+      });
 
     bindNum("#cbt-atk-bless", (v) => {
       this.toggles.attackerBlessingSpent = Math.max(0, v);

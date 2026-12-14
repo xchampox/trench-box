@@ -29,6 +29,11 @@ import {
   serializeBugReportBundle,
   v1_0Ruleset,
 } from "../src/rulesets/v1_0";
+import {
+  computeDarkStepperBoundsState,
+  stepDarkStepperValue,
+} from "../src/ui/combatPanel";
+import { computeClampedBugPopoverPosition } from "../src/ui/topBar";
 
 interface RecordedStrokePath {
   points: Point2D[];
@@ -432,5 +437,72 @@ describe("M3 Pass 6B-2 — Interactive Sparring Bot Preview, Bug Replay Exporter
         );
       }
     }
+  });
+
+  it("4. clamps Report Bug popover inside viewport for left-edge and right-edge triggers and disables dark stepper arrows at min/max bounds", () => {
+    // Left-edge trigger (x = 10) -> must clamp left >= 12 instead of clipping off left edge
+    const leftEdgePos = computeClampedBugPopoverPosition({
+      anchorRect: { top: 6, bottom: 32, left: 10, right: 110 },
+      popoverWidth: 320,
+      popoverHeight: 220,
+      viewportWidth: 1920,
+      viewportHeight: 1080,
+    });
+    assert.equal(leftEdgePos.left, 12);
+    assert.equal(leftEdgePos.top, 38);
+
+    // Right-edge trigger (x = 1900) -> must clamp left <= viewportWidth - popoverWidth - 12
+    const rightEdgePos = computeClampedBugPopoverPosition({
+      anchorRect: { top: 6, bottom: 32, left: 1800, right: 1900 },
+      popoverWidth: 320,
+      popoverHeight: 220,
+      viewportWidth: 1920,
+      viewportHeight: 1080,
+    });
+    assert.equal(rightEdgePos.left, 1580);
+    assert.ok(rightEdgePos.left + 320 <= 1920 - 12);
+
+    // Extreme right-edge trigger (right = 1916) -> clamps strictly to 1920 - 320 - 12 = 1588
+    const extremeRightPos = computeClampedBugPopoverPosition({
+      anchorRect: { top: 6, bottom: 32, left: 1820, right: 1916 },
+      popoverWidth: 320,
+      popoverHeight: 220,
+      viewportWidth: 1920,
+      viewportHeight: 1080,
+    });
+    assert.equal(extremeRightPos.left, 1588);
+
+    // Bottom-edge trigger -> clamps vertically inside viewportHeight - 12
+    const bottomEdgePos = computeClampedBugPopoverPosition({
+      anchorRect: { top: 1030, bottom: 1060, left: 1600, right: 1700 },
+      popoverWidth: 320,
+      popoverHeight: 220,
+      viewportWidth: 1920,
+      viewportHeight: 1080,
+    });
+    assert.equal(bottomEdgePos.top, 1080 - 220 - 12);
+
+    // Dark stepper boundary dimming states: 0/0, 0/2, 2/2
+    const emptyPool = computeDarkStepperBoundsState(0, 0, 0);
+    assert.equal(emptyPool.locked, true);
+    assert.equal(emptyPool.decDisabled, true);
+    assert.equal(emptyPool.incDisabled, true);
+
+    const atMin = computeDarkStepperBoundsState(0, 0, 2);
+    assert.equal(atMin.locked, false);
+    assert.equal(atMin.decDisabled, true);
+    assert.equal(atMin.incDisabled, false);
+
+    const atMax = computeDarkStepperBoundsState(2, 0, 2);
+    assert.equal(atMax.locked, false);
+    assert.equal(atMax.decDisabled, false);
+    assert.equal(atMax.incDisabled, true);
+
+    // Stepper increments/decrements clamp strictly within [min, max]
+    assert.equal(stepDarkStepperValue(0, -1, 0, 2, 1), 0);
+    assert.equal(stepDarkStepperValue(0, 1, 0, 2, 1), 1);
+    assert.equal(stepDarkStepperValue(2, 1, 0, 2, 1), 2);
+    assert.equal(stepDarkStepperValue(-6, -1, -6, 6, 1), -6);
+    assert.equal(stepDarkStepperValue(6, 1, -6, 6, 1), 6);
   });
 });

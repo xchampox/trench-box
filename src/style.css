@@ -51,15 +51,41 @@ body,
 
 .top-bar {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 5px;
   min-height: 44px;
-  padding: 5px 8px;
+  padding: 5px 10px;
   background: linear-gradient(180deg, #181c22 0%, #111419 100%);
   border-bottom: 1px solid var(--border-subtle);
   z-index: 20;
+}
+
+.topbar-row {
+  display: flex;
   flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px 12px;
+  width: 100%;
+}
+
+.topbar-row-2 {
+  padding-top: 4px;
+  border-top: 1px solid rgba(255, 255, 255, 0.05);
+}
+
+.topbar-cluster {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.topbar-cluster-right {
+  margin-left: auto;
+  justify-content: flex-end;
 }
 
 .topbar-group {
@@ -365,6 +391,21 @@ body,
 .field-input:focus {
   outline: none;
   border-color: var(--accent-gold);
+}
+
+/* Strip native white-hover browser number spinbuttons across dark HUD inputs */
+input[type="number"].field-input::-webkit-outer-spin-button,
+input[type="number"].field-input::-webkit-inner-spin-button,
+input[type="number"].cbt-num::-webkit-outer-spin-button,
+input[type="number"].cbt-num::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+input[type="number"].field-input,
+input[type="number"].cbt-num {
+  -moz-appearance: textfield;
+  appearance: textfield;
 }
 
 .field-input optgroup {
@@ -4638,15 +4679,90 @@ kbd {
   color: var(--text-muted);
 }
 
+.cbt-ctrl-item-wide {
+  grid-column: 1 / -1;
+}
+
 .cbt-triple-num {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 4px;
+  gap: 5px;
 }
 
 .cbt-num {
   text-align: center;
   font-variant-numeric: tabular-nums;
+}
+
+/* Always-visible custom dark numeric stepper inside Tactical Combat */
+.cbt-stepper {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  width: 100%;
+  min-width: 0;
+}
+
+.cbt-stepper-input {
+  width: 100%;
+  padding-right: 22px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.cbt-stepper-arrows {
+  position: absolute;
+  top: 1px;
+  right: 1px;
+  bottom: 1px;
+  width: 18px;
+  display: flex;
+  flex-direction: column;
+  background: #141920;
+  border-left: 1px solid var(--border-subtle);
+  border-radius: 0 4px 4px 0;
+  overflow: hidden;
+}
+
+.cbt-step-arrow {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  margin: 0;
+  border: none;
+  background: transparent;
+  color: #d6d0c4;
+  font-size: 7.5px;
+  line-height: 1;
+  cursor: pointer;
+  transition: background 0.12s, color 0.12s, opacity 0.12s;
+}
+
+.cbt-step-up {
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.cbt-step-arrow:hover:not(:disabled) {
+  background: rgba(212, 168, 67, 0.22);
+  color: var(--accent-gold-bright);
+}
+
+.cbt-step-arrow:active:not(:disabled) {
+  background: rgba(212, 168, 67, 0.36);
+}
+
+.cbt-step-arrow:disabled {
+  opacity: 0.28;
+  color: var(--text-muted);
+  cursor: default;
+}
+
+.cbt-stepper.is-locked .cbt-stepper-input {
+  opacity: 0.58;
+  color: var(--text-muted);
+  cursor: default;
 }
 
 .bloodbath-chip.active {
@@ -5783,12 +5899,14 @@ button.clickable-unit-badge.is-inspected {
   color: #fff6dc;
 }
 
-.tb-bug-popover {
-  position: absolute;
-  top: calc(100% + 8px);
-  right: 0;
-  z-index: 90;
+.tb-bug-popover,
+.bug-report-popover {
+  position: fixed;
+  top: 48px;
+  left: 12px;
+  z-index: 220;
   width: 320px;
+  max-width: calc(100vw - 24px);
   background: rgba(13, 16, 22, 0.98);
   border: 1.5px solid rgba(212, 168, 67, 0.6);
   border-radius: 9px;

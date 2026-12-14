@@ -729,6 +729,8 @@ export function evaluateStipulationEligibility(input: {
   stipulations: readonly string[];
   unitKeywords: ReadonlySet<string>;
   isGoetic?: boolean;
+  itemCost?: number | null;
+  itemCurrency?: RulesCurrency | null;
 }): { eligible: boolean; reason: string | null } {
   const {
     state,
@@ -740,6 +742,8 @@ export function evaluateStipulationEligibility(input: {
     stipulations,
     unitKeywords,
     isGoetic = false,
+    itemCost = null,
+    itemCurrency = null,
   } = input;
 
   const baseId = resolveBaseArchetypeModelId(catalog, profile);
@@ -811,6 +815,20 @@ export function evaluateStipulationEligibility(input: {
         eligible: false,
         reason:
           "Lustful Yoke Fiend (without Restraining Muzzle) cannot wear Armour or Shields.",
+      };
+    }
+
+    // Court Yoke Fiend Battlekit cap (Compendium p. 9): Ranged Weapons <= 30 Ducats (permits Sloth Acedian Ophidian Rifle 25D)
+    if (
+      baseId === "md_yokefiend" &&
+      itemCategory === "ranged" &&
+      (itemCurrency === "glory" ||
+        (typeof itemCost === "number" && itemCost > 30))
+    ) {
+      return {
+        eligible: false,
+        reason:
+          "Yoke Fiends can only equip a Ranged Weapon costing 30 Ducats or less.",
       };
     }
 
@@ -1144,6 +1162,7 @@ export function validateUnitLoadout(input: {
   let heldItemCount = 0;
   let heldWeaponCount = 0;
   let totalWeaponCount = 0;
+  let rangedWeaponCount = 0;
   let has2HWeapon = false;
   let hasMachineArmour = false;
 
@@ -1184,6 +1203,8 @@ export function validateUnitLoadout(input: {
       itemId: eq.id,
       stipulations,
       unitKeywords: unitKws,
+      itemCost: item.resolved.cost,
+      itemCurrency: item.resolved.currency,
     });
     if (!stipCheck.eligible && !item.resolved.isStarterInnate) {
       violations.push(`${eq.name}: ${stipCheck.reason}`);
@@ -1204,6 +1225,7 @@ export function validateUnitLoadout(input: {
         if (c === 0) grenadeTypeCount += 1;
       } else if (cat === "ranged") {
         totalWeaponCount += 1;
+        rangedWeaponCount += 1;
         const h = eq.hands ?? 1;
         if (h >= 2) has2HWeapon = true;
         if (isHeld) {
@@ -1282,6 +1304,14 @@ export function validateUnitLoadout(input: {
   }
   if (heavyCount > 1 && !hasStrong) {
     violations.push(`Max 1 HEAVY Battlekit item (${heavyCount} equipped).`);
+  }
+  if (
+    resolveBaseArchetypeModelId(catalog, profile) === "md_yokefiend" &&
+    rangedWeaponCount > 1
+  ) {
+    violations.push(
+      `Yoke Fiends may carry at most 1 Ranged Weapon (${rangedWeaponCount} equipped).`
+    );
   }
 
   let rangedHandsUsed = 0;
@@ -1510,6 +1540,8 @@ export function resolveUnitArmouryChoices(input: {
       itemId: eq.id,
       stipulations: resolved.stipulations,
       unitKeywords: unitKws,
+      itemCost: resolved.cost,
+      itemCurrency: resolved.currency,
     });
 
     // Simulate adding +1 copy of this item to check hand/slot legality

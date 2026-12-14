@@ -150,8 +150,17 @@ describe("M3 Pass 6C-1 — UX Polish, Upgrade Isolation, Unified Infiltrators & 
       );
       assert.equal(
         isUnitUpgradePurchased(sorcerer, "ab_auxiliasorcerer", v1_0Ruleset.catalog),
+        false,
+        "Unpurchased Sloth Sorcerer must not auto-check Auxilia Sorcerer"
+      );
+      assert.equal(
+        isUnitUpgradePurchased(
+          { ...sorcerer, purchasedUpgrades: ["ab_auxiliasorcerer"] },
+          "ab_auxiliasorcerer",
+          v1_0Ruleset.catalog
+        ),
         true,
-        "Sloth Sorcerer explicitly purchased Auxilia Sorcerer in starter preset"
+        "Explicitly purchasing Auxilia Sorcerer on Sorcerer must register as purchased"
       );
       assert.equal(
         isUnitUpgradePurchased(prideSorcerer, "ab_auxiliasorcerer", v1_0Ruleset.catalog),

@@ -10,6 +10,7 @@ import {
   applyMatchAction,
   chooseNextMatchAction,
   chooseOptimalBloodSpend,
+  COURT_SIN_FACTION_IDS,
   extractReplayParitySnapshot,
   getScenarioDescriptor,
   instantiateStarterWarbandPreset,
@@ -19,6 +20,7 @@ import {
   STARTER_WARBAND_PRESETS_V1_1,
   v1_0Ruleset,
   validateMatchActionPacketJson,
+  validateUnitLoadout,
   validateWarbandRoster,
   type MatchActionPacket,
 } from "../src/rulesets/v1_0";
@@ -489,6 +491,113 @@ describe("M3 Pass 6B-1 — Action Seam, Deterministic Tactical AI & 20-Match Hea
     assert.ok(
       report.totalDurationMs <= 90000,
       `20-match headless fuzzer exceeded 90000ms ceiling (took ${report.totalDurationMs.toFixed(1)}ms)`
+    );
+  });
+
+  it("8. enforces exact 800D / 6G authentic v1.1 Starter Warbands and Sloth/Pride loadout stipulations", () => {
+    for (const preset of STARTER_WARBAND_PRESETS_V1_1) {
+      const built = instantiateStarterWarbandPreset(v1_0Ruleset, preset.id, "south", { deterministicIds: true });
+      const rep = validateWarbandRoster({
+        ruleset: v1_0Ruleset,
+        factionId: built.faction,
+        profiles: built.profiles,
+      });
+      assert.equal(rep.valid, true, `${preset.id} violations: ${rep.rosterViolations.join("; ")}`);
+      assert.equal(built.totalDucats, 800, `${preset.id} must spend exact 800D (got ${built.totalDucats}D)`);
+      assert.equal(built.totalGlory, 6, `${preset.id} must spend exact 6G (got ${built.totalGlory}G)`);
+
+      // Zero Wretched carrying Shovels across all presets
+      for (const p of built.profiles) {
+        if (p.modelId === "md_wretched" || p.modelId === "md_wretchedheretic") {
+          assert.equal(
+            (p.loadout?.equipment ?? []).some((e) => e.id === "eq_shovel"),
+            false,
+            `${preset.id} Wretched [${p.code}] must not carry a Shovel`
+          );
+        }
+      }
+    }
+
+    // Sloth specifics: 8 models (6 DEMONIC + 2 Wretched), Reinforced Armour Hunter (5G / 60D), unarmoured Ophidian + Muzzle Sniper Yoke Fiend
+    const sloth = instantiateStarterWarbandPreset(v1_0Ruleset, "court_sloth_800", "south", { deterministicIds: true });
+    assert.equal(sloth.profiles.length, 8);
+    const slothDemonic = sloth.profiles.filter((p) => p.keywords.includes("DEMONIC"));
+    const slothWretched = sloth.profiles.filter((p) => p.modelId === "md_wretched");
+    assert.equal(slothDemonic.length, 6);
+    assert.equal(slothWretched.length, 2);
+
+    const hunter = sloth.profiles.find((p) => p.modelId === "md_hunterofthelefthandpath")!;
+    assert.equal(hunter.glory, 5);
+    assert.equal(hunter.ducats, 60);
+    assert.ok(hunter.loadout?.equipment.some((e) => e.id === "eq_reinforcedarmour"));
+
+    const sniperFiend = sloth.profiles.find(
+      (p) =>
+        p.modelId === "md_yokefiend" &&
+        p.loadout?.equipment.some((e) => e.id === "eq_ophidianrifle")
+    )!;
+    assert.ok(sniperFiend, "Sloth must field an Ophidian Rifle Yoke Fiend");
+    assert.ok(sniperFiend.loadout?.equipment.some((e) => e.id === "eq_restrainingmuzzle"));
+    assert.equal(sniperFiend.armour, 0, "Sloth Sniper Yoke Fiend must be unarmoured");
+
+    // Validator stipulations: Sloth permits Ophidian on Yoke Fiend (<=30D), rejects >30D & >1 ranged; Pride rejects Ophidian on Yoke Fiend (ELITE only)
+    const slothYokeHighCost = validateUnitLoadout({
+      state: null,
+      catalog: v1_0Ruleset.catalog,
+      factionId: COURT_SIN_FACTION_IDS.sloth,
+      profile: sniperFiend,
+      equipmentList: [{ id: "eq_serpentassaultgun", name: "Serpent Assault Gun", count: 1 }],
+    });
+    assert.equal(slothYokeHighCost.valid, false, "Yoke Fiend cannot equip >30D Ranged Weapon");
+
+    const slothYokeTwoRanged = validateUnitLoadout({
+      state: null,
+      catalog: v1_0Ruleset.catalog,
+      factionId: COURT_SIN_FACTION_IDS.sloth,
+      profile: sniperFiend,
+      equipmentList: [{ id: "eq_pistol", name: "Pistol", count: 2 }],
+    });
+    assert.equal(slothYokeTwoRanged.valid, false, "Yoke Fiend cannot equip >1 Ranged Weapon");
+
+    const prideYokeOphidian = validateUnitLoadout({
+      state: null,
+      catalog: v1_0Ruleset.catalog,
+      factionId: COURT_SIN_FACTION_IDS.pride,
+      profile: { ...sniperFiend, factionId: COURT_SIN_FACTION_IDS.pride },
+      equipmentList: [{ id: "eq_ophidianrifle", name: "Ophidian Rifle", count: 1 }],
+    });
+    assert.equal(prideYokeOphidian.valid, false, "Non-Sloth Yoke Fiend cannot equip ELITE-only Ophidian Rifle");
+
+    // Sloth HEAVY -> CUMBERSOME blocks Malebranche + Knife on STRONG Praetor, while non-HEAVY Hellblade + Knife is legal on STRONG Hell Knight
+    const slothPraetor = sloth.profiles.find((p) => p.modelId === "md_praetor")!;
+    const slothMalebrancheOffhand = validateUnitLoadout({
+      state: null,
+      catalog: v1_0Ruleset.catalog,
+      factionId: COURT_SIN_FACTION_IDS.sloth,
+      profile: slothPraetor,
+      equipmentList: [
+        { id: "eq_malebranchesword", name: "Malebranche Sword", count: 1 },
+        { id: "eq_trenchknife", name: "Trench Knife", count: 1 },
+      ],
+    });
+    assert.equal(slothMalebrancheOffhand.valid, false, "Sloth Malebranche Sword gains CUMBERSOME (2H even with STRONG)");
+
+    // Pride specifics: mandatory 10D HELD Troop Flag + non-Goetic DEMONIC Sin batteries + DEMONIC > Wretched
+    const pride = instantiateStarterWarbandPreset(v1_0Ruleset, "court_pride_800", "south", { deterministicIds: true });
+    const prideDemonic = pride.profiles.filter((p) => p.keywords.includes("DEMONIC"));
+    const prideWretched = pride.profiles.filter((p) => p.modelId === "md_wretched");
+    assert.ok(prideDemonic.length > prideWretched.length, "Pride must have DEMONIC > Wretched");
+    const prideNonGoeticDemonic = prideDemonic.filter((p) => (p.loadout?.upgrades ?? []).length === 0);
+    assert.ok(prideNonGoeticDemonic.length >= 2, "Pride must field non-Goetic DEMONIC Sin batteries for Non Pavebo");
+
+    // New Antioch specifics: explicit FIRETEAM pair & zero unscripted Binoculars
+    const na = instantiateStarterWarbandPreset(v1_0Ruleset, "new_antioch_800", "south", { deterministicIds: true });
+    const fireteamMembers = na.profiles.filter((p) => p.keywords.includes("FIRETEAM"));
+    assert.equal(fireteamMembers.length, 2, "New Antioch must field an explicit 2-model FIRETEAM pair");
+    assert.equal(
+      na.profiles.some((p) => (p.loadout?.equipment ?? []).some((e) => e.id === "eq_binoculars")),
+      false,
+      "New Antioch must not equip unscripted Binoculars"
     );
   });
 });

@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build:catalog": "python -B scripts/build_catalog.py",
-    "test": "node --import ./scripts/test-loader.mjs --test \"tests/**/*.test.ts\"",
+    "test": "node --import ./scripts/test-loader.mjs --test --test-concurrency=4 \"tests/**/*.test.ts\"",
     "build": "tsc && vite build",
     "preview": "vite preview"
   },

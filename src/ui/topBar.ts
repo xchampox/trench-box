@@ -14,6 +14,51 @@ import {
 } from "../rulesets/v1_0";
 import type { ToastTone } from "./rightSidebar";
 
+export interface BugPopoverPositionInput {
+  anchorRect: {
+    top: number;
+    bottom: number;
+    left: number;
+    right: number;
+  };
+  popoverWidth: number;
+  popoverHeight: number;
+  viewportWidth: number;
+  viewportHeight: number;
+  gapPx?: number;
+  marginPx?: number;
+}
+
+export interface BugPopoverPosition {
+  left: number;
+  top: number;
+}
+
+export function computeClampedBugPopoverPosition(
+  input: BugPopoverPositionInput
+): BugPopoverPosition {
+  const gap = input.gapPx ?? 6;
+  const margin = input.marginPx ?? 12;
+  const maxLeft = Math.max(
+    margin,
+    input.viewportWidth - input.popoverWidth - margin
+  );
+  const preferredLeft = input.anchorRect.right - input.popoverWidth;
+  const left = Math.max(margin, Math.min(maxLeft, preferredLeft));
+
+  const maxTop = Math.max(
+    margin,
+    input.viewportHeight - input.popoverHeight - margin
+  );
+  const preferredTop = input.anchorRect.bottom + gap;
+  const top = Math.max(margin, Math.min(maxTop, preferredTop));
+
+  return {
+    left: Math.round(left),
+    top: Math.round(top),
+  };
+}
+
 export interface TopBarCallbacks {
   onFitBoard: () => void;
   onToggleLeftDrawer: () => void;
@@ -84,142 +129,152 @@ export class TopBar {
     const ruleset = this.store.getRuleset();
 
     this.root.innerHTML = `
-      <div class="topbar-group topbar-brand-group">
-        <button type="button" class="tb-btn tb-icon-btn" id="tb-toggle-left" title="Toggle Sandbox Spawner Drawer">
-          ☰ Spawner
-        </button>
-        <div class="brand-title">
-          <span class="brand-mark">☩</span>
-          <span class="brand-name">TRENCH BOX</span>
-          <span class="ruleset-badge" title="Trench Box ${APP_VERSION_BADGE_TEXT}">${APP_VERSION_BADGE_TEXT}</span>
-        </div>
-        <div class="tb-divider"></div>
-        <button type="button" class="tb-btn tb-match-btn" id="tb-open-match-setup" title="Launch Scenario 1 (Claim No Man's Land) Match or Generate Seeded v1.1 Battlefield Terrain">
-          ⚔ Match / Map Gen
-        </button>
-        <button type="button" class="tb-btn tb-import-btn" id="tb-import-warband" title="Import Trench Companion Warband (Clipboard Paste, Raw JSON, or .json File)">
-          📥 Import Warband
-        </button>
-      </div>
-
-      <div class="topbar-group">
-        <button type="button" class="tb-btn" id="tb-undo" title="Undo (Ctrl+Z)">
-          ↶ Undo (0)
-        </button>
-        <button type="button" class="tb-btn" id="tb-redo" title="Redo (Ctrl+Y / Ctrl+Shift+Z)">
-          ↷ Redo (0)
-        </button>
-        <div class="tb-divider"></div>
-        <button type="button" class="tb-btn" id="tb-fit" title="Fit Battlefield to Viewport">
-          ⊡ Fit
-        </button>
-        <span class="tb-readout" id="tb-zoom" title="Viewport Zoom">100%</span>
-        <span class="tb-coords" id="tb-coords" title="Live Cursor World Coordinates (Inches)">
-          X: --" &nbsp;Y: --"
-        </span>
-      </div>
-
-      <div class="topbar-group topbar-move-group">
-        <span class="tb-section-label">Move:</span>
-        <div class="segmented-group" role="group" aria-label="Movement Cap Mode">
-          <button type="button" class="seg-btn" data-move-cap="clamp" title="Clamp dragged tokens to Move stat (Hold Shift mid-drag to bypass)">Clamp</button>
-          <button type="button" class="seg-btn" data-move-cap="free" title="Free sandbox movement without Move stat clamping">Free</button>
-        </div>
-        <button type="button" class="tb-btn tb-toggle-pill active" id="tb-auto-z" data-hud-tip="Auto-Z: Snap dragged unit elevation (Z) to topmost terrain floor on drop">
-          Auto-Z: ON
-        </button>
-        <button type="button" class="tb-btn tb-toggle-pill active" id="tb-assist" data-hud-tip="Smart Assist: Non-blocking Climb & 3&quot;+ Fall prompts on drop (Suppressed when Shift is held or Auto-Z is OFF)">
-          Assist: ON
-        </button>
-        <button type="button" class="tb-btn tb-toggle-pill" id="tb-melee-range" title="Show 3D ${ruleset.movement.meleeRangeInches}&quot; Melee engagement rings &amp; opposing tethers">
-          ⚔ Melee ${ruleset.movement.meleeRangeInches}"
-        </button>
-        <button type="button" class="tb-btn tb-toggle-pill" id="tb-threat-rings" title="Project enemy Melee Threat contours &amp; 1&quot; friendly screen bubbles (Shortcut: T)">
-          🎯 Threat (T)
-        </button>
-        <button type="button" class="tb-btn tb-toggle-pill active" id="tb-move-los" title="Live Two-Stage Ranged Sightlines while dragging or staging movement: solid = Short Range / Ignore Long Range, dashed = Long Range (-1D), amber = Dash Scout (Shortcut: L)">
-          👁 Move LoS (L)
-        </button>
-        <button type="button" class="tb-btn tb-toggle-pill" id="tb-xray" title="Tactical X-Ray &amp; Elevation View: Wireframe tall walls/roofs, elevation tier colors, 1&quot; ledge rims &amp; Open/Sheer climb edges (Shortcut: Tab toggle / Hold V)">
-          👁 X-Ray (Tab)
-        </button>
-        <div class="tb-divider"></div>
-        <span class="tb-section-label" title="Canvas Terrain &amp; Objective Labels (Shortcut: C)">🏷 Labels:</span>
-        <div class="segmented-group" role="group" aria-label="Canvas Label Density Mode (Shortcut: C)">
-          <button type="button" class="seg-btn" data-label-mode="clean" title="Clean (Default — Shortcut: C): Hide terrain nameplates &amp; micro-pills until hovered, zoomed in, or within 6.5&quot; spotlight; show compact ⊕ OBJ medallions">Clean</button>
-          <button type="button" class="seg-btn" data-label-mode="tactical" title="Tactical (Shortcut: C): Show ⊕ OBJ 1..5 &amp; Z +X&quot; elevation badges board-wide; keep nameplates &amp; aperture pills spotlight/zoom-gated">Tactical</button>
-          <button type="button" class="seg-btn" data-label-mode="full" title="Full (Shortcut: C): Show all terrain nameplates, Floor • Block subtitles, and aperture pills">Full</button>
-        </div>
-        <button type="button" class="tb-btn tb-toggle-pill" id="tb-legend" title="Visual Terrain &amp; Symbol Legend (Shortcut: ?)">
-          🗺 Legend (?)
-        </button>
-        <div class="tb-los-quick hidden" id="tb-los-quick">
-          <button type="button" class="tb-btn tb-toggle-pill" id="tb-los-pin" title="Pin active 2.5D Sightline across clicks &amp; drags">
-            📌 Pin LoS
+      <div class="topbar-row topbar-row-1">
+        <div class="topbar-cluster topbar-cluster-left">
+          <button type="button" class="tb-btn tb-icon-btn" id="tb-toggle-left" title="Toggle Sandbox Spawner Drawer">
+            ☰ Spawner
           </button>
-          <button type="button" class="tb-btn" id="tb-los-clear" title="Clear active 2.5D Sightline (Esc)">
-            ✕ LoS
+          <div class="brand-title">
+            <span class="brand-mark">☩</span>
+            <span class="brand-name">TRENCH BOX</span>
+            <span class="ruleset-badge" title="Trench Box ${APP_VERSION_BADGE_TEXT}">${APP_VERSION_BADGE_TEXT}</span>
+          </div>
+          <div class="tb-divider"></div>
+          <button type="button" class="tb-btn tb-match-btn" id="tb-open-match-setup" title="Launch Scenario 1 (Claim No Man's Land) Match or Generate Seeded v1.1 Battlefield Terrain">
+            ⚔ Match / Map Gen
+          </button>
+          <button type="button" class="tb-btn tb-import-btn" id="tb-import-warband" title="Import Trench Companion Warband (Clipboard Paste, Raw JSON, or .json File)">
+            📥 Import Warband
+          </button>
+        </div>
+
+        <div class="topbar-cluster topbar-cluster-right">
+          <button type="button" class="tb-btn" id="tb-undo" title="Undo (Ctrl+Z)">
+            ↶ Undo (0)
+          </button>
+          <button type="button" class="tb-btn" id="tb-redo" title="Redo (Ctrl+Y / Ctrl+Shift+Z)">
+            ↷ Redo (0)
+          </button>
+          <div class="tb-divider"></div>
+          <button type="button" class="tb-btn" id="tb-fit" title="Fit Battlefield to Viewport">
+            ⊡ Fit
+          </button>
+          <span class="tb-readout" id="tb-zoom" title="Viewport Zoom">100%</span>
+          <span class="tb-coords" id="tb-coords" title="Live Cursor World Coordinates (Inches)">
+            X: --" &nbsp;Y: --"
+          </span>
+          <div class="tb-divider"></div>
+          <button type="button" class="tb-btn tb-danger-subtle" id="tb-delete" title="Delete Selected Entity (Delete)">
+            ✕ Delete
+          </button>
+          <button type="button" class="tb-btn tb-danger" id="tb-clear" title="Clear / Reset Table to Blank Board">
+            Clear Table
+          </button>
+          <div class="tb-bug-anchor">
+            <button type="button" class="tb-btn tb-bug-btn" id="tb-report-bug" title="Export compact replay JSON for Discord or GitHub bug reports">
+              🐛 Report Bug
+            </button>
+          </div>
+          <button type="button" class="tb-btn tb-icon-btn" id="tb-toggle-right" title="Toggle Right Inspector Sidebar">
+            Inspector ☷
           </button>
         </div>
       </div>
 
-      <div class="topbar-group topbar-aura-group">
-        <span class="tb-section-label">Auras:</span>
-        <div class="segmented-group" role="group" aria-label="Aura Display Mode (Auto-defaults to Selected when >8 units on board)">
-          <button type="button" class="seg-btn" data-aura-mode="selected" title="Decluttered: Show auras only for Selected &amp; Hovered units">Selected</button>
-          <button type="button" class="seg-btn" data-aura-mode="all" title="Show all active unit auras on board">All</button>
-          <button type="button" class="seg-btn" data-aura-mode="off" title="Hide all aura rings">Off</button>
-        </div>
-        <div class="aura-pills" id="tb-aura-pills"></div>
-      </div>
-
-      <div class="topbar-group topbar-right-group">
-        <div class="tb-bug-anchor">
-          <button type="button" class="tb-btn tb-bug-btn" id="tb-report-bug" title="Export compact replay JSON for Discord or GitHub bug reports">
-            🐛 Report Bug
+      <div class="topbar-row topbar-row-2">
+        <div class="topbar-cluster topbar-cluster-left">
+          <span class="tb-section-label">Move:</span>
+          <div class="segmented-group" role="group" aria-label="Movement Cap Mode">
+            <button type="button" class="seg-btn" data-move-cap="clamp" title="Clamp dragged tokens to Move stat (Hold Shift mid-drag to bypass)">Clamp</button>
+            <button type="button" class="seg-btn" data-move-cap="free" title="Free sandbox movement without Move stat clamping">Free</button>
+          </div>
+          <button type="button" class="tb-btn tb-toggle-pill active" id="tb-auto-z" data-hud-tip="Auto-Z: Snap dragged unit elevation (Z) to topmost terrain floor on drop">
+            Auto-Z: ON
           </button>
-          <div id="tb-bug-popover" class="tb-bug-popover hidden" role="dialog" aria-label="Report Bug &amp; Export Replay">
-            <div class="tb-bug-head">
-              <strong>🐛 Report Bug (${APP_VERSION_BADGE_TEXT})</strong>
-              <button type="button" id="tb-bug-close" class="mini-btn" title="Close (Esc)">✕</button>
-            </div>
-            <div class="tb-bug-meta" id="tb-bug-meta"></div>
-            <label class="tb-bug-note-wrap">
-              <span class="rs-micro-hint">Optional 1-line note:</span>
-              <input
-                type="text"
-                id="tb-bug-note"
-                class="field-input tb-bug-note-input"
-                maxlength="160"
-                placeholder="e.g. Bot skipped shot on Turn 2..."
-              />
-            </label>
-            <div class="tb-bug-actions">
-              <button type="button" id="tb-bug-copy" class="action-btn primary-btn compact-btn">
-                📋 Copy Bug Replay
-              </button>
-              <div class="tb-bug-secondary-row">
-                <button type="button" id="tb-bug-download" class="action-btn secondary-btn compact-btn">
-                  💾 Download .json
-                </button>
-                <button type="button" id="tb-bug-github" class="action-btn ghost-btn compact-btn">
-                  ↗ Open GitHub Issue
-                </button>
-              </div>
-            </div>
+          <button type="button" class="tb-btn tb-toggle-pill active" id="tb-assist" data-hud-tip="Smart Assist: Non-blocking Climb & 3&quot;+ Fall prompts on drop (Suppressed when Shift is held or Auto-Z is OFF)">
+            Assist: ON
+          </button>
+          <div class="tb-divider"></div>
+          <button type="button" class="tb-btn tb-toggle-pill" id="tb-melee-range" title="Show 3D ${ruleset.movement.meleeRangeInches}&quot; Melee engagement rings &amp; opposing tethers">
+            ⚔ Melee ${ruleset.movement.meleeRangeInches}"
+          </button>
+          <button type="button" class="tb-btn tb-toggle-pill" id="tb-threat-rings" title="Project enemy Melee Threat contours &amp; 1&quot; friendly screen bubbles (Shortcut: T)">
+            🎯 Threat (T)
+          </button>
+          <button type="button" class="tb-btn tb-toggle-pill active" id="tb-move-los" title="Live Two-Stage Ranged Sightlines while dragging or staging movement: solid = Short Range / Ignore Long Range, dashed = Long Range (-1D), amber = Dash Scout (Shortcut: L)">
+            👁 Move LoS (L)
+          </button>
+          <button type="button" class="tb-btn tb-toggle-pill" id="tb-xray" title="Tactical X-Ray &amp; Elevation View: Wireframe tall walls/roofs, elevation tier colors, 1&quot; ledge rims &amp; Open/Sheer climb edges (Shortcut: Tab toggle / Hold V)">
+            👁 X-Ray (Tab)
+          </button>
+          <div class="tb-los-quick hidden" id="tb-los-quick">
+            <button type="button" class="tb-btn tb-toggle-pill" id="tb-los-pin" title="Pin active 2.5D Sightline across clicks &amp; drags">
+              📌 Pin LoS
+            </button>
+            <button type="button" class="tb-btn" id="tb-los-clear" title="Clear active 2.5D Sightline (Esc)">
+              ✕ LoS
+            </button>
           </div>
         </div>
-        <button type="button" class="tb-btn tb-danger-subtle" id="tb-delete" title="Delete Selected Entity (Delete)">
-          ✕ Delete
-        </button>
-        <button type="button" class="tb-btn tb-danger" id="tb-clear" title="Clear / Reset Table to Blank Board">
-          Clear Table
-        </button>
-        <button type="button" class="tb-btn tb-icon-btn" id="tb-toggle-right" title="Toggle Right Inspector Sidebar">
-          Inspector ☷
-        </button>
+
+        <div class="topbar-cluster topbar-cluster-right">
+          <span class="tb-section-label" title="Canvas Terrain &amp; Objective Labels (Shortcut: C)">🏷 Labels:</span>
+          <div class="segmented-group" role="group" aria-label="Canvas Label Density Mode (Shortcut: C)">
+            <button type="button" class="seg-btn" data-label-mode="clean" title="Clean (Default — Shortcut: C): Hide terrain nameplates &amp; micro-pills until hovered, zoomed in, or within 6.5&quot; spotlight; show compact ⊕ OBJ medallions">Clean</button>
+            <button type="button" class="seg-btn" data-label-mode="tactical" title="Tactical (Shortcut: C): Show ⊕ OBJ 1..5 &amp; Z +X&quot; elevation badges board-wide; keep nameplates &amp; aperture pills spotlight/zoom-gated">Tactical</button>
+            <button type="button" class="seg-btn" data-label-mode="full" title="Full (Shortcut: C): Show all terrain nameplates, Floor • Block subtitles, and aperture pills">Full</button>
+          </div>
+          <button type="button" class="tb-btn tb-toggle-pill" id="tb-legend" title="Visual Terrain &amp; Symbol Legend (Shortcut: ?)">
+            🗺 Legend (?)
+          </button>
+          <div class="tb-divider"></div>
+          <span class="tb-section-label">Auras:</span>
+          <div class="segmented-group" role="group" aria-label="Aura Display Mode (Auto-defaults to Selected when >8 units on board)">
+            <button type="button" class="seg-btn" data-aura-mode="selected" title="Decluttered: Show auras only for Selected &amp; Hovered units">Selected</button>
+            <button type="button" class="seg-btn" data-aura-mode="all" title="Show all active unit auras on board">All</button>
+            <button type="button" class="seg-btn" data-aura-mode="off" title="Hide all aura rings">Off</button>
+          </div>
+          <div class="aura-pills" id="tb-aura-pills"></div>
+        </div>
       </div>
     `;
+
+    this.bugPopoverEl = document.createElement("div");
+    this.bugPopoverEl.id = "tb-bug-popover";
+    this.bugPopoverEl.className = "tb-bug-popover bug-report-popover hidden";
+    this.bugPopoverEl.setAttribute("role", "dialog");
+    this.bugPopoverEl.setAttribute("aria-label", "Report Bug & Export Replay");
+    this.bugPopoverEl.innerHTML = `
+      <div class="tb-bug-head">
+        <strong>🐛 Report Bug (${APP_VERSION_BADGE_TEXT})</strong>
+        <button type="button" id="tb-bug-close" class="mini-btn" title="Close (Esc)">✕</button>
+      </div>
+      <div class="tb-bug-meta" id="tb-bug-meta"></div>
+      <label class="tb-bug-note-wrap">
+        <span class="rs-micro-hint">Optional 1-line note:</span>
+        <input
+          type="text"
+          id="tb-bug-note"
+          class="field-input tb-bug-note-input"
+          maxlength="160"
+          placeholder="e.g. Bot skipped shot on Turn 2..."
+        />
+      </label>
+      <div class="tb-bug-actions">
+        <button type="button" id="tb-bug-copy" class="action-btn primary-btn compact-btn">
+          📋 Copy Bug Replay
+        </button>
+        <div class="tb-bug-secondary-row">
+          <button type="button" id="tb-bug-download" class="action-btn secondary-btn compact-btn">
+            💾 Download .json
+          </button>
+          <button type="button" id="tb-bug-github" class="action-btn ghost-btn compact-btn">
+            ↗ Open GitHub Issue
+          </button>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(this.bugPopoverEl);
 
     this.undoBtn = this.root.querySelector<HTMLButtonElement>("#tb-undo")!;
     this.redoBtn = this.root.querySelector<HTMLButtonElement>("#tb-redo")!;
@@ -246,12 +301,10 @@ export class TopBar {
       this.root.querySelector<HTMLButtonElement>("#tb-los-clear")!;
     this.reportBugBtn =
       this.root.querySelector<HTMLButtonElement>("#tb-report-bug")!;
-    this.bugPopoverEl =
-      this.root.querySelector<HTMLDivElement>("#tb-bug-popover")!;
     this.bugNoteInputEl =
-      this.root.querySelector<HTMLInputElement>("#tb-bug-note")!;
+      this.bugPopoverEl.querySelector<HTMLInputElement>("#tb-bug-note")!;
     this.bugMetaEl =
-      this.root.querySelector<HTMLDivElement>("#tb-bug-meta")!;
+      this.bugPopoverEl.querySelector<HTMLDivElement>("#tb-bug-meta")!;
 
     this.reportBugBtn.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -260,6 +313,7 @@ export class TopBar {
       this.reportBugBtn.classList.toggle("active", this.bugPopoverOpen);
       if (this.bugPopoverOpen) {
         this.refreshBugPopoverMeta();
+        this.positionBugPopover();
         this.bugNoteInputEl.focus();
       }
     });
@@ -267,7 +321,7 @@ export class TopBar {
     this.bugPopoverEl.addEventListener("pointerdown", (e) => e.stopPropagation());
     this.bugPopoverEl.addEventListener("click", (e) => e.stopPropagation());
 
-    this.root
+    this.bugPopoverEl
       .querySelector<HTMLButtonElement>("#tb-bug-close")!
       .addEventListener("click", () => this.closeBugReportPopover());
 
@@ -275,7 +329,7 @@ export class TopBar {
       if (this.bugPopoverOpen) this.refreshBugPopoverMeta();
     });
 
-    this.root
+    this.bugPopoverEl
       .querySelector<HTMLButtonElement>("#tb-bug-copy")!
       .addEventListener("click", async () => {
         const bundle = buildBugReportBundle(
@@ -303,7 +357,7 @@ export class TopBar {
         this.closeBugReportPopover();
       });
 
-    this.root
+    this.bugPopoverEl
       .querySelector<HTMLButtonElement>("#tb-bug-download")!
       .addEventListener("click", () => {
         const bundle = buildBugReportBundle(
@@ -326,7 +380,7 @@ export class TopBar {
         this.closeBugReportPopover();
       });
 
-    this.root
+    this.bugPopoverEl
       .querySelector<HTMLButtonElement>("#tb-bug-github")!
       .addEventListener("click", () => {
         const bundle = buildBugReportBundle(
@@ -341,6 +395,12 @@ export class TopBar {
           "info"
         );
       });
+
+    window.addEventListener("resize", () => {
+      if (this.bugPopoverOpen) {
+        this.positionBugPopover();
+      }
+    });
 
     document.addEventListener("click", (e) => {
       if (!this.bugPopoverOpen) return;
@@ -447,6 +507,22 @@ export class TopBar {
     const yStr = telemetry.cursorWorld.y.toFixed(2);
     this.coordsEl.textContent = `X: ${xStr}"  Y: ${yStr}"`;
     this.coordsEl.classList.toggle("out-of-bounds", !telemetry.inBounds);
+  }
+
+  private positionBugPopover(): void {
+    const anchorRect = this.reportBugBtn.getBoundingClientRect();
+    const popRect = this.bugPopoverEl.getBoundingClientRect();
+    const popW = popRect.width > 0 ? popRect.width : 320;
+    const popH = popRect.height > 0 ? popRect.height : 220;
+    const pos = computeClampedBugPopoverPosition({
+      anchorRect,
+      popoverWidth: popW,
+      popoverHeight: popH,
+      viewportWidth: window.innerWidth,
+      viewportHeight: window.innerHeight,
+    });
+    this.bugPopoverEl.style.left = `${pos.left}px`;
+    this.bugPopoverEl.style.top = `${pos.top}px`;
   }
 
   private refreshBugPopoverMeta(): void {
