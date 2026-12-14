@@ -699,6 +699,10 @@ export function executeV1DivingCharge(
     "diving_charge",
     opts
   );
+  const autoSuccessByCharm = Boolean(
+    state.activeActivation?.unitId === unitId &&
+      state.activeActivation.charmOfAcediaPending
+  );
   return resolveDivingChargeStunt({
     rulesetDice: ruleset.dice,
     movementRules: ruleset.movement,
@@ -709,6 +713,7 @@ export function executeV1DivingCharge(
     landingZ: diveSpec.landingZ,
     spentInchesAtLanding: diveSpec.spentInchesAtLanding,
     actionDiceMod: mods.diceMod,
+    autoSuccessByCharm,
     immuneToFallInjury: mods.immuneToFallInjury,
     traitFallInjuryDiceMod: mods.fallInjuryDiceMod,
     manualInjuryDiceMod: opts?.manualInjuryDiceMod,

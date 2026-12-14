@@ -3,6 +3,7 @@ import {
   computeUnitCoverHugContacts,
   distance2D,
   distanceToPolygonEdges,
+  extractUnifiedTerrainOutlinePolygons,
   getBaseRadiiInches,
   isUnitNonBlocking,
   isUnitUnderOverhangingDeck,
@@ -16,7 +17,9 @@ import type {
   BotActionPreviewOverlaySpec,
   CanvasLabelMode,
   MatchState,
+  MoveLoSSightlineResult,
   Point2D,
+  RedeployOverlaySpec,
   ScenarioCanvasOverlaySpec,
   ScenarioMarker,
   Side,
@@ -946,6 +949,159 @@ export function drawLoSOverlay(rc: CanvasRenderContext,
   );
 }
 
+/**
+ * Renders live Two-Stage Ranged Sightlines (`Move LoS (L)`) from the active legal Move Stop
+ * or free-roam Scout Ghost to live, visible, in-range enemy targets with zero clutter:
+ * - Solid line for Short Range / `IGNORE LONG RANGE`; dashed line for Long Range (`-1D`)
+ * - Crisp emerald within safe legal Move budget, softer amber within `Move+Dash`, dimmed slate beyond
+ * - Compact shield / `+3"` elevation modifier pips at the target end
+ */
+export function drawMoveLoSSightlines(
+  rc: CanvasRenderContext,
+  ctx: CanvasRenderingContext2D,
+  sightlines: MoveLoSSightlineResult
+): void {
+  if (!sightlines || sightlines.targets.length === 0) return;
+
+  const isMoveStage = sightlines.originStage === "move";
+  const isDashStage = sightlines.originStage === "dash";
+  const baseAlpha = isMoveStage ? 0.94 : isDashStage ? 0.80 : 0.62;
+  const casingColor = isMoveStage
+    ? "rgba(8, 12, 16, 0.72)"
+    : isDashStage
+    ? "rgba(22, 14, 4, 0.62)"
+    : "rgba(10, 12, 16, 0.48)";
+
+  ctx.save();
+  ctx.globalAlpha = baseAlpha;
+
+  for (const t of sightlines.targets) {
+    const p1 = rc.worldToScreen(t.fromPoint.x, t.fromPoint.y);
+    const p2 = rc.worldToScreen(t.toPoint.x, t.toPoint.y);
+
+    const stroke = isMoveStage
+      ? t.isSolidLine
+        ? "#34d399"
+        : "#2dd4bf"
+      : isDashStage
+      ? "#fbbf24"
+      : "#94a3b8";
+
+    // Dark contrast casing behind ray
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(p1.x, p1.y);
+    ctx.lineTo(p2.x, p2.y);
+    if (!t.isSolidLine) {
+      ctx.setLineDash([6, 4]);
+    }
+    ctx.lineWidth = t.isSolidLine ? 3.8 : 3.2;
+    ctx.strokeStyle = casingColor;
+    ctx.stroke();
+
+    // Primary sightline (solid = Short Range / Ignore Long Range; dashed = Long Range -1D)
+    ctx.beginPath();
+    ctx.moveTo(p1.x, p1.y);
+    ctx.lineTo(p2.x, p2.y);
+    ctx.lineWidth = t.isSolidLine ? 2.0 : 1.7;
+    ctx.strokeStyle = stroke;
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Origin & target base-edge dots
+    ctx.beginPath();
+    ctx.arc(p1.x, p1.y, 2.8, 0, Math.PI * 2);
+    ctx.fillStyle = stroke;
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.arc(p2.x, p2.y, 3.8, 0, Math.PI * 2);
+    ctx.fillStyle = stroke;
+    ctx.fill();
+    ctx.lineWidth = 1.25;
+    ctx.strokeStyle = "#0b0d10";
+    ctx.stroke();
+    ctx.restore();
+
+    // Target-end modifier pips (Cover -1D / Inverted +1D / Ignored, and +3" Elevated +1D)
+    const showCoverPip = t.hasCover && t.coverEffect !== "none";
+    const showElevPip = t.hasElevatedBonus;
+    if (showCoverPip || showElevPip) {
+      const dx = p1.x - p2.x;
+      const dy = p1.y - p2.y;
+      const rayLen = Math.hypot(dx, dy);
+      const ux = rayLen > 1e-3 ? dx / rayLen : 0;
+      const uy = rayLen > 1e-3 ? dy / rayLen : -1;
+      const pullBack = Math.min(18, Math.max(10, rayLen * 0.22));
+      const anchorX = p2.x + ux * pullBack;
+      const anchorY = p2.y + uy * pullBack;
+
+      let offsetY = 0;
+      if (showCoverPip) {
+        const isInverted = t.coverEffect === "inverted";
+        const isIgnored = t.coverEffect === "ignored";
+        const pipStroke = isInverted
+          ? "#34d399"
+          : isIgnored
+          ? "#38bdf8"
+          : "#fbbf24";
+        const pipBg = isInverted
+          ? "rgba(6, 36, 28, 0.94)"
+          : isIgnored
+          ? "rgba(8, 28, 42, 0.94)"
+          : "rgba(42, 26, 6, 0.94)";
+        const pipFg = isInverted
+          ? "#a7f3d0"
+          : isIgnored
+          ? "#bae6fd"
+          : "#fef3c7";
+        const tag = isInverted ? "+1D" : isIgnored ? "0D" : "-1D";
+
+        drawMiniShieldPip(ctx, anchorX - 11, anchorY, pipStroke, pipBg);
+        ctx.save();
+        ctx.font = "800 8.5px 'Segoe UI', system-ui, sans-serif";
+        const tw = ctx.measureText(tag).width + 7;
+        const th = 12;
+        roundRectPath(ctx, anchorX - 4, anchorY - th * 0.5, tw, th, 4);
+        ctx.fillStyle = pipBg;
+        ctx.fill();
+        ctx.strokeStyle = pipStroke;
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        ctx.fillStyle = pipFg;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(tag, anchorX - 4 + tw * 0.5, anchorY + 0.5);
+        ctx.restore();
+        offsetY = -14;
+      }
+
+      if (showElevPip) {
+        const elevTag = "▲+1D";
+        const ex = anchorX;
+        const ey = anchorY + offsetY;
+        ctx.save();
+        ctx.font = "800 8.5px 'Segoe UI', system-ui, sans-serif";
+        const tw = ctx.measureText(elevTag).width + 8;
+        const th = 12;
+        roundRectPath(ctx, ex - tw * 0.5, ey - th * 0.5, tw, th, 4);
+        ctx.fillStyle = "rgba(8, 30, 44, 0.94)";
+        ctx.fill();
+        ctx.strokeStyle = "#38bdf8";
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        ctx.fillStyle = "#e0f2fe";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(elevTag, ex, ey + 0.5);
+        ctx.restore();
+      }
+    }
+  }
+
+  ctx.restore();
+}
+
 export function drawGhostBaseOutline(rc: CanvasRenderContext, 
   ctx: CanvasRenderingContext2D,
   profile: UnitProfile,
@@ -1033,40 +1189,66 @@ export function drawUnitDragUnderlay(rc: CanvasRenderContext,
   );
 
   const startScreen = rc.worldToScreen(v.startPos.x, v.startPos.y);
+  const scoutTargetPos = v.scoutPos ?? v.desiredPos;
+  const scoutZ = v.scoutZ ?? v.eval3D.desiredEndZ;
+  const withinDashBubble =
+    v.combinedMoveDashInches !== null &&
+    v.combinedMoveDashInches !== undefined &&
+    v.eval3D.effectiveMoveDist <= v.combinedMoveDashInches + 1e-4;
+  const scoutStroke = withinDashBubble
+    ? "rgba(251, 191, 36, 0.90)"
+    : "rgba(148, 163, 184, 0.85)";
+  const scoutFill = withinDashBubble
+    ? "rgba(251, 191, 36, 0.14)"
+    : "rgba(148, 163, 184, 0.12)";
+  const overshootLineColor = v.isStagedPreview
+    ? withinDashBubble
+      ? "#fbbf24"
+      : "#94a3b8"
+    : "#f07850";
 
-  // 2. Movement polyline(s), Move-Cap marker, and Forward Overshoot Ghost
-  if (v.isActivelyClamped) {
-    // 0..cap valid segment
-    drawPolylineWorld(rc, 
+  // 2. Movement polyline(s), Move-Cap marker, and Forward Overshoot / Scout Ghost
+  if (v.isActivelyClamped || v.awaitingDashUnlock) {
+    // 0..cap valid segment (skip when awaiting Dash unlock since Move stop is already at startPos)
+    if (!v.awaitingDashUnlock) {
+      drawPolylineWorld(
+        rc,
+        ctx,
+        v.eval3D.clampedPath,
+        "#7ee0a8",
+        2.3,
+        [7, 5]
+      );
+    }
+
+    // cap..cursor overshoot / Dash tail segment
+    const tailPolyline =
+      v.eval3D.overshootPath.length >= 2
+        ? v.eval3D.overshootPath
+        : [v.eval3D.landingPos, scoutTargetPos];
+    drawPolylineWorld(
+      rc,
       ctx,
-      v.eval3D.clampedPath,
-      "#7ee0a8",
-      2.2,
-      [7, 5]
+      tailPolyline,
+      overshootLineColor,
+      2.0,
+      [5, 4]
     );
 
-    // cap..cursor overshoot segment
-    drawPolylineWorld(rc, 
-      ctx,
-      v.eval3D.overshootPath,
-      "#f07850",
-      1.9,
-      [4, 4]
-    );
-
-    // Translucent Forward Overshoot Ghost at cursor desiredPos (preserving live oval rotation)
-    drawGhostBaseOutline(rc, 
+    // Translucent Forward Overshoot / Scout / Dash Ghost at scoutTargetPos (preserving live oval rotation)
+    drawGhostBaseOutline(
+      rc,
       ctx,
       v.profile,
-      v.desiredPos,
+      scoutTargetPos,
       v.currentState.rot,
-      "rgba(240, 120, 80, 0.13)",
-      "rgba(245, 138, 98, 0.85)",
+      v.isStagedPreview ? scoutFill : "rgba(240, 120, 80, 0.13)",
+      v.isStagedPreview ? scoutStroke : "rgba(245, 138, 98, 0.85)",
       true
     );
 
-    // Center dot inside forward ghost + Cap marker ring at exact clamped landing point
-    const ghostScreen = rc.worldToScreen(v.desiredPos.x, v.desiredPos.y);
+    // Center dot + optional elevation pill on Scout Ghost
+    const ghostScreen = rc.worldToScreen(scoutTargetPos.x, scoutTargetPos.y);
     const capScreen = rc.worldToScreen(
       v.eval3D.landingPos.x,
       v.eval3D.landingPos.y
@@ -1074,14 +1256,30 @@ export function drawUnitDragUnderlay(rc: CanvasRenderContext,
     ctx.save();
     ctx.beginPath();
     ctx.arc(ghostScreen.x, ghostScreen.y, 3.2, 0, Math.PI * 2);
-    ctx.fillStyle = "#f58a62";
+    ctx.fillStyle = overshootLineColor;
     ctx.fill();
 
-    ctx.beginPath();
-    ctx.arc(capScreen.x, capScreen.y, 6, 0, Math.PI * 2);
-    ctx.strokeStyle = v.eval3D.clampedAtWallBase ? "#fbbf24" : "#7ee0a8";
-    ctx.lineWidth = 2;
-    ctx.stroke();
+    if (v.isStagedPreview && Math.abs(scoutZ - v.startZ) > 0.05) {
+      const { ry } = getBaseRadiiInches(v.profile.base);
+      const ryPx = Math.max(8, ry * rc.pxPerInch);
+      drawPillLabel(
+        ctx,
+        ghostScreen.x,
+        ghostScreen.y + ryPx + 12,
+        `Scout Z ${formatSignedInches(scoutZ)}`,
+        "rgba(12, 15, 20, 0.92)",
+        overshootLineColor,
+        withinDashBubble ? "#fef3c7" : "#e2e8f0"
+      );
+    }
+
+    if (!v.awaitingDashUnlock) {
+      ctx.beginPath();
+      ctx.arc(capScreen.x, capScreen.y, 6, 0, Math.PI * 2);
+      ctx.strokeStyle = v.eval3D.clampedAtWallBase ? "#fbbf24" : "#7ee0a8";
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    }
     ctx.restore();
   } else {
     const overMove = v.eval3D.effectiveMoveDist > v.maxMove + 1e-4;
@@ -1115,6 +1313,79 @@ export function drawUnitDragUnderlay(rc: CanvasRenderContext,
         true
       );
     }
+  }
+
+  // 2.2. Solid Legal Move / Dash Stop Ghost Disc (rendered in Staged Ghost Mode since real unit stays at startPos)
+  if (
+    v.isStagedPreview &&
+    !v.awaitingDashUnlock &&
+    distance2D(v.startPos, v.eval3D.landingPos) >= 0.01
+  ) {
+    const landSc = rc.worldToScreen(v.eval3D.landingPos.x, v.eval3D.landingPos.y);
+    const { rx, ry, isRound } = getBaseRadiiInches(v.profile.base);
+    const rxPx = Math.max(5, rx * rc.pxPerInch);
+    const ryPx = Math.max(5, ry * rc.pxPerInch);
+    const isSouth = v.profile.side === "south";
+    const stopFill = isSouth
+      ? "rgba(38, 134, 156, 0.62)"
+      : "rgba(176, 46, 62, 0.62)";
+    const stopRim = v.isParked ? "#34d399" : "#7ee0a8";
+
+    ctx.save();
+    ctx.translate(landSc.x, landSc.y);
+    ctx.rotate((v.currentState.rot * Math.PI) / 180);
+
+    // Outer confirm halo when parked and ready for 1-click / Space commit
+    if (v.isParked) {
+      ctx.beginPath();
+      if (isRound) ctx.arc(0, 0, rxPx + 5, 0, Math.PI * 2);
+      else ctx.ellipse(0, 0, rxPx + 5, ryPx + 5, 0, 0, Math.PI * 2);
+      ctx.strokeStyle = "rgba(52, 211, 153, 0.36)";
+      ctx.lineWidth = 4;
+      ctx.stroke();
+    }
+
+    ctx.beginPath();
+    if (isRound) ctx.arc(0, 0, rxPx, 0, Math.PI * 2);
+    else ctx.ellipse(0, 0, rxPx, ryPx, 0, 0, Math.PI * 2);
+    ctx.fillStyle = stopFill;
+    ctx.fill();
+    ctx.lineWidth = 2.4;
+    ctx.strokeStyle = stopRim;
+    ctx.stroke();
+
+    // Forward facing notch
+    const notchHalfW = Math.max(3, Math.min(7, rxPx * 0.32));
+    const notchTipY = -(ryPx + Math.max(3, ryPx * 0.2));
+    const notchBaseY = -(ryPx - Math.max(1.5, ryPx * 0.12));
+    ctx.beginPath();
+    ctx.moveTo(0, notchTipY);
+    ctx.lineTo(notchHalfW, notchBaseY);
+    ctx.lineTo(-notchHalfW, notchBaseY);
+    ctx.closePath();
+    ctx.fillStyle = stopRim;
+    ctx.fill();
+    ctx.restore();
+
+    // Crisp unit code & optional Z tag on solid legal stop ghost
+    ctx.save();
+    ctx.font = "800 10px 'Segoe UI', system-ui, sans-serif";
+    ctx.fillStyle = "#f8fafc";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(v.profile.code, landSc.x, landSc.y + 0.5);
+    if (Math.abs(v.eval3D.landingZ - v.startZ) > 0.05) {
+      drawPillLabel(
+        ctx,
+        landSc.x,
+        landSc.y + ryPx + 12,
+        `Z ${formatSignedInches(v.eval3D.landingZ)}`,
+        "rgba(9, 28, 22, 0.94)",
+        stopRim,
+        "#d1fae5"
+      );
+    }
+    ctx.restore();
   }
 
   // Start anchor dot
@@ -1399,6 +1670,14 @@ export function drawUnitDragDistanceBadge(rc: CanvasRenderContext,
     distText = `⇄ ${ev.effectiveMoveDist.toFixed(2)}" [${v.modeLabel}]`;
     border = v.modeLabel === "TELEPORT" ? "#c084fc" : "#38bdf8";
     fg = v.modeLabel === "TELEPORT" ? "#f3e8ff" : "#e0f2fe";
+  } else if (v.awaitingDashUnlock) {
+    const dashBudgetText =
+      v.combinedMoveDashInches && v.combinedMoveDashInches > 0
+        ? ` / Dash ${v.combinedMoveDashInches.toFixed(1)}"`
+        : "";
+    distText = `Dash Tail ${ev.effectiveMoveDist.toFixed(2)}"${dashBudgetText} • Roll Dash (Risky)`;
+    border = "#fbbf24";
+    fg = "#fef3c7";
   } else if (v.isActivelyClamped) {
     if (ev.clampedAtWallBase && ev.shortClimbHeight !== null) {
       distText = `${ev.clampedEffectiveDist.toFixed(
@@ -1406,6 +1685,15 @@ export function drawUnitDragDistanceBadge(rc: CanvasRenderContext,
       )}" (Wall Base — Short of +${ev.shortClimbHeight}" Climb) • Ghost ${ev.effectiveMoveDist.toFixed(
         2
       )}"`;
+      border = "#fbbf24";
+      fg = "#fef3c7";
+    } else if (v.isStagedPreview) {
+      const confirmHint = v.isParked ? " • ✓ Click / Space" : "";
+      distText = `${v.modeLabel} Stop ${ev.clampedEffectiveDist.toFixed(
+        2
+      )}" • Scout ${ev.effectiveMoveDist.toFixed(2)}" (+${ev.overshoot.toFixed(
+        2
+      )}")${flySuffix}${confirmHint}`;
       border = "#fbbf24";
       fg = "#fef3c7";
     } else {
@@ -1441,7 +1729,8 @@ export function drawUnitDragDistanceBadge(rc: CanvasRenderContext,
       v.profile.move,
       v.currentState.flags.includes("down")
     );
-    distText = `${ev.effectiveMoveDist.toFixed(2)}" / ${v.modeLabel} ${capText}"${flySuffix}`;
+    const confirmHint = v.isParked ? " • ✓ Click / Space" : "";
+    distText = `${ev.effectiveMoveDist.toFixed(2)}" / ${v.modeLabel} ${capText}"${flySuffix}${confirmHint}`;
     border = "#7ee0a8";
     fg = "#d8ffea";
   }
@@ -1935,32 +2224,69 @@ export function drawScenarioOverlayUnderlay(rc: CanvasRenderContext,
     ctx.restore();
   }
 
-  // 2. Objective Control Rings around the 5 Objective Ruins
+  // 2. Polygon-True Objective Footprint Outlines around the Objective Buildings
+  const terrainForOutlines = rc.store.getState().terrain;
   for (const obj of overlay.objectives) {
-    const sp = rc.worldToScreen(obj.center.x, obj.center.y);
-    const rPx = Math.max(18, obj.radiusInches * rc.pxPerInch);
-    let ringStroke = "rgba(212, 168, 67, 0.52)";
-    let ringFill = "rgba(212, 168, 67, 0.04)";
+    let ringStroke = "rgba(212, 168, 67, 0.72)";
+    let ringFill = "rgba(212, 168, 67, 0.045)";
     if (obj.controlledBy === "south") {
-      ringStroke = "rgba(92, 190, 209, 0.78)";
-      ringFill = "rgba(38, 118, 135, 0.09)";
+      ringStroke = "rgba(56, 189, 248, 0.88)";
+      ringFill = "rgba(38, 118, 135, 0.10)";
     } else if (obj.controlledBy === "north") {
-      ringStroke = "rgba(214, 92, 102, 0.78)";
-      ringFill = "rgba(156, 40, 52, 0.09)";
+      ringStroke = "rgba(244, 63, 94, 0.88)";
+      ringFill = "rgba(156, 40, 52, 0.10)";
     } else if (obj.controlledBy === "contested") {
-      ringStroke = "rgba(250, 204, 21, 0.82)";
-      ringFill = "rgba(250, 204, 21, 0.08)";
+      ringStroke = "rgba(245, 158, 11, 0.90)";
+      ringFill = "rgba(245, 158, 11, 0.09)";
     }
 
+    const contours =
+      obj.footprintPolygons && obj.footprintPolygons.length > 0
+        ? obj.footprintPolygons
+        : extractUnifiedTerrainOutlinePolygons(
+            obj.objectiveId,
+            terrainForOutlines
+          );
+
     ctx.save();
-    ctx.beginPath();
-    ctx.arc(sp.x, sp.y, rPx, 0, Math.PI * 2);
-    ctx.fillStyle = ringFill;
-    ctx.fill();
-    ctx.setLineDash([6, 4]);
-    ctx.lineWidth = obj.controlledBy === "neutral" ? 1.4 : 2.1;
-    ctx.strokeStyle = ringStroke;
-    ctx.stroke();
+    if (contours.length > 0) {
+      for (const poly of contours) {
+        if (poly.length < 3) continue;
+        ctx.beginPath();
+        for (let i = 0; i < poly.length; i++) {
+          const sp = rc.worldToScreen(poly[i].x, poly[i].y);
+          if (i === 0) ctx.moveTo(sp.x, sp.y);
+          else ctx.lineTo(sp.x, sp.y);
+        }
+        ctx.closePath();
+        ctx.fillStyle = ringFill;
+        ctx.fill();
+
+        // Dark outer contrast casing so dashed perimeter stays razor-crisp on stone & dirt
+        ctx.setLineDash([]);
+        ctx.lineJoin = "round";
+        ctx.lineWidth = obj.controlledBy === "neutral" ? 3.2 : 4.2;
+        ctx.strokeStyle = "rgba(10, 12, 16, 0.55)";
+        ctx.stroke();
+
+        ctx.setLineDash([7, 4]);
+        ctx.lineWidth = obj.controlledBy === "neutral" ? 1.8 : 2.5;
+        ctx.strokeStyle = ringStroke;
+        ctx.stroke();
+      }
+    } else {
+      // Fallback only when an Objective marker sits on bare ground with zero Objective terrain polygons
+      const sp = rc.worldToScreen(obj.center.x, obj.center.y);
+      const rPx = Math.max(18, obj.radiusInches * rc.pxPerInch);
+      ctx.beginPath();
+      ctx.arc(sp.x, sp.y, rPx, 0, Math.PI * 2);
+      ctx.fillStyle = ringFill;
+      ctx.fill();
+      ctx.setLineDash([6, 4]);
+      ctx.lineWidth = obj.controlledBy === "neutral" ? 1.4 : 2.1;
+      ctx.strokeStyle = ringStroke;
+      ctx.stroke();
+    }
     ctx.restore();
   }
 
@@ -2809,4 +3135,135 @@ export function auditStackedBadgeCollisionLayout(input: {
   }
 
   return { placedBoxes, overlappingPairs };
+}
+
+/**
+ * Rules-agnostic generic redeploy targeting overlay (e.g. 24.0" teleport circle,
+ * subtle terrain-piece highlight, live terrain-snapped placement ghost, and green/red legality pill).
+ */
+export function drawRedeployOverlay(
+  rc: CanvasRenderContext,
+  ctx: CanvasRenderingContext2D,
+  spec: RedeployOverlaySpec
+): void {
+  const state = rc.store.getState();
+  const originSc = rc.worldToScreen(spec.originCenter.x, spec.originCenter.y);
+  const rangePx = Math.max(8, spec.rangeRadiusFromOriginCenterInches * rc.pxPerInch);
+
+  ctx.save();
+
+  // 1. Subtle highlight on eligible terrain pieces inside range
+  if (spec.highlightTerrainIds.length > 0) {
+    const idSet = new Set(spec.highlightTerrainIds);
+    for (const piece of state.terrain) {
+      if (!idSet.has(piece.id) || piece.points.length < 3) continue;
+      ctx.save();
+      ctx.beginPath();
+      for (let i = 0; i < piece.points.length; i++) {
+        const sp = rc.worldToScreen(piece.points[i].x, piece.points[i].y);
+        if (i === 0) ctx.moveTo(sp.x, sp.y);
+        else ctx.lineTo(sp.x, sp.y);
+      }
+      ctx.closePath();
+      ctx.fillStyle = "rgba(168, 85, 247, 0.08)";
+      ctx.fill();
+      ctx.setLineDash([4, 3]);
+      ctx.lineWidth = 1.4;
+      ctx.strokeStyle = "rgba(192, 132, 252, 0.45)";
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  // 2. Crisp range circle around redeploy origin
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(originSc.x, originSc.y, rangePx, 0, Math.PI * 2);
+  ctx.fillStyle = "rgba(147, 51, 234, 0.04)";
+  ctx.fill();
+  ctx.setLineDash([9, 5]);
+  ctx.lineWidth = 2.2;
+  ctx.strokeStyle = "rgba(192, 132, 252, 0.88)";
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  // Range label anchored near top of circle (clamped inside viewport)
+  const labelY = Math.max(24, Math.min(rc.cssHeight - 24, originSc.y - rangePx - 12));
+  const labelX = Math.max(70, Math.min(rc.cssWidth - 70, originSc.x));
+  drawPillLabel(
+    ctx,
+    labelX,
+    labelY,
+    spec.rangeLabel,
+    "rgba(18, 12, 28, 0.92)",
+    "rgba(192, 132, 252, 0.85)",
+    "#e9d5ff"
+  );
+  ctx.restore();
+
+  // 3. Live placement ghost + tether + green/red legality pill
+  if (spec.ghost) {
+    const g = spec.ghost;
+    const gSc = rc.worldToScreen(g.center.x, g.center.y);
+    const { rx, ry, isRound } = getBaseRadiiInches(g.base);
+    const rxPx = Math.max(4, rx * rc.pxPerInch);
+    const ryPx = Math.max(4, ry * rc.pxPerInch);
+    const stroke = g.valid ? "#34d399" : "#f87171";
+    const fill = g.valid
+      ? "rgba(52, 211, 153, 0.22)"
+      : "rgba(248, 113, 113, 0.24)";
+
+    // Dashed tether from origin to ghost
+    ctx.save();
+    ctx.setLineDash([5, 4]);
+    ctx.lineWidth = 1.6;
+    ctx.strokeStyle = g.valid
+      ? "rgba(192, 132, 252, 0.78)"
+      : "rgba(248, 113, 113, 0.65)";
+    ctx.beginPath();
+    ctx.moveTo(originSc.x, originSc.y);
+    ctx.lineTo(gSc.x, gSc.y);
+    ctx.stroke();
+    ctx.restore();
+
+    // Base ghost footprint
+    ctx.save();
+    ctx.translate(gSc.x, gSc.y);
+    ctx.rotate((g.rot * Math.PI) / 180);
+    ctx.beginPath();
+    if (isRound) {
+      ctx.arc(0, 0, rxPx, 0, Math.PI * 2);
+    } else {
+      ctx.ellipse(0, 0, rxPx, ryPx, 0, 0, Math.PI * 2);
+    }
+    ctx.fillStyle = fill;
+    ctx.fill();
+    ctx.lineWidth = 2.2;
+    ctx.strokeStyle = stroke;
+    ctx.stroke();
+    ctx.restore();
+
+    // Ghost unit code inside base
+    ctx.save();
+    ctx.font = "800 10px 'Segoe UI', system-ui, sans-serif";
+    ctx.fillStyle = g.valid ? "#ecfdf5" : "#fef2f2";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(g.code, gSc.x, gSc.y);
+    ctx.restore();
+
+    // Legality pill above ghost
+    const pillY = Math.max(22, gSc.y - Math.max(rxPx, ryPx) - 18);
+    drawPillLabel(
+      ctx,
+      gSc.x,
+      pillY,
+      g.badgeText,
+      g.valid ? "rgba(6, 40, 32, 0.94)" : "rgba(48, 12, 16, 0.94)",
+      stroke,
+      g.valid ? "#6ee7b7" : "#fca5a5"
+    );
+  }
+
+  ctx.restore();
 }

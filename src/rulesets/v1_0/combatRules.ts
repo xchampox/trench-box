@@ -38,6 +38,7 @@ import {
   type UnitFootprint3D,
 } from "../../engine/geometry";
 import type {
+  CombatActionMenuGroup,
   CombatActionMode,
   CombatLogEntry,
   CombatLogTargetSummary,
@@ -53,12 +54,14 @@ import type {
 import {
   canCastDistinctSpell,
   collectUnitTraitTokens,
-  getEligibleSinBatteries,
   getEngagedOpposingUnits,
+  getFriendlyTortureTargets,
   getSideCritThreshold,
   isWithinOpposingChoristerAura,
+  planFrontlineFirstSinDeductions,
   unitHasShroudOfBalak,
   unitNegatesFire,
+  validateSinDeductions,
 } from "./activationRules";
 import { factionInheritsFrom, resolveCatalogModel } from "./index";
 import {
@@ -401,25 +404,47 @@ export function planDefaultSinDeductions(
   canAfford: boolean;
   deductions: { unitId: string; amount: number }[];
 } {
-  const batteries = getEligibleSinBatteries(state, ruleset, side, casterId);
-  const totalAvailable = batteries.reduce((acc, b) => acc + b.sinCount, 0);
-  if (sinNeeded <= 0) {
-    return { totalAvailable, canAfford: true, deductions: [] };
+  const plan = planFrontlineFirstSinDeductions(
+    state,
+    ruleset,
+    side,
+    casterId,
+    sinNeeded
+  );
+  return {
+    totalAvailable: plan.totalAvailable,
+    canAfford: plan.canAfford,
+    deductions: plan.deductions,
+  };
+}
+
+/**
+ * Filters a unit's extracted combat actions strictly for the active menu group:
+ * - `"shoot"`: Ranged Shoot actions ONLY (never `torture`, `fight`, or `spell`)
+ * - `"fight"`: Melee Fight actions AND `Torture ACTION` (`Torture Instrument`, v1.1 Court p. 9)
+ * - `"free_strike"`: Free Strike actions ONLY
+ * - `"spell"`: Cast Spell actions ONLY
+ * - `"all"`: All actions (Sandbox / generic Attack)
+ */
+export function filterCombatActionsForMenuGroup(
+  actions: readonly UnitCombatActionOption[],
+  menuGroup: CombatActionMenuGroup
+): UnitCombatActionOption[] {
+  switch (menuGroup) {
+    case "shoot":
+      return actions.filter((a) => a.actionMode === "shoot");
+    case "fight":
+      return actions.filter(
+        (a) => a.actionMode === "fight" || a.actionMode === "torture"
+      );
+    case "free_strike":
+      return actions.filter((a) => a.actionMode === "free_strike");
+    case "spell":
+      return actions.filter((a) => a.actionMode === "spell");
+    case "all":
+    default:
+      return [...actions];
   }
-  if (totalAvailable < sinNeeded) {
-    return { totalAvailable, canAfford: false, deductions: [] };
-  }
-  let rem = sinNeeded;
-  const deductions: { unitId: string; amount: number }[] = [];
-  for (const b of batteries) {
-    if (rem <= 0) break;
-    const take = Math.min(rem, b.sinCount);
-    if (take > 0) {
-      deductions.push({ unitId: b.unitId, amount: take });
-      rem -= take;
-    }
-  }
-  return { totalAvailable, canAfford: true, deductions };
 }
 
 function isUnitTouchingFriendlyModel(
@@ -873,6 +898,13 @@ export function extractUnitCombatActions(
         isOffHand: false,
       };
     }
+    if (usedSlots.has("torture")) {
+      return {
+        enabled: false,
+        reason: "Torture ACTION already taken this Activation (replaces Fight).",
+        isOffHand: false,
+      };
+    }
     if (usedSlots.has("eq_shovel_used") || (isShovel && usedSlots.size > 0)) {
       return {
         enabled: false,
@@ -1050,22 +1082,45 @@ export function extractUnitCombatActions(
     }
   }
 
-  // Torture ACTION (friendly non-DEMONIC within 1" instead of Fight)
+  // Torture ACTION (friendly non-DEMONIC within 1" instead of Fight — surfaced under Fight menu)
   if (
     !freeStrikeOnly &&
     equipped.some((e) => e.eqId.toLowerCase() === "eq_tortureinstrument") &&
     metrics.meleeDice !== null
   ) {
-    const tortureBlocked =
-      !refereeOverride &&
-      Boolean(act && (act.fightUsed || (usedSlots.size ?? 0) > 0));
+    const friendlyTortureTargets = getFriendlyTortureTargets(
+      state,
+      ruleset,
+      unitId
+    );
+    let tortureEnabled = true;
+    let tortureReason: string | null = null;
+
+    if (!refereeOverride) {
+      if (act && (act.reloadEndPending || act.dashFailedEndPending)) {
+        tortureEnabled = false;
+        tortureReason = "Activation has ended.";
+      } else if (act && act.shootUsed && !act.shootWasAssault) {
+        tortureEnabled = false;
+        tortureReason =
+          "Cannot take Torture ACTION after a non-ASSAULT Shoot ACTION.";
+      } else if (act && (act.fightUsed || usedSlots.size > 0)) {
+        tortureEnabled = false;
+        tortureReason =
+          "Cannot take Torture ACTION in the same Activation as Fight.";
+      } else if (friendlyTortureTargets.length === 0) {
+        tortureEnabled = false;
+        tortureReason = 'No live friendly non-DEMONIC model within ≤1".';
+      }
+    }
+
     actions.push({
       actionKey: "torture:eq_tortureinstrument",
       actionMode: "torture",
       sourceId: "eq_tortureinstrument",
       slotKey: "torture",
-      label: 'Torture ACTION (Friendly ≤1" → +1 Sin & Down)',
-      shortLabel: "Torture",
+      label: 'Torture Instrument (Friendly non-DEMONIC ≤1" → +1 Sin & Down)',
+      shortLabel: "Torture Instrument",
       category: "torture",
       isRangedAttack: false,
       isMeleeAttack: true,
@@ -1086,10 +1141,8 @@ export function extractUnitCombatActions(
       automaticSpreadInches: null,
       maxTargetsCount: 1,
       isTortureInstrument: true,
-      enabled: !tortureBlocked,
-      disabledReason: tortureBlocked
-        ? "Cannot take Torture ACTION in the same Activation as Fight."
-        : null,
+      enabled: tortureEnabled,
+      disabledReason: tortureReason,
     });
   }
 
@@ -2823,7 +2876,9 @@ export interface PerTargetInjuryDecision {
   extraBloodDiceSpent?: number;
   targetBlessingSpent?: number;
   serpentMoonSinSpent?: 0 | 2 | 4 | 6;
+  serpentMoonSinDeductions?: readonly { unitId: string; amount: number }[];
   oracleBeastCloakUsed?: boolean;
+  oracleCloakSinDeductions?: readonly { unitId: string; amount: number }[];
   mortalSufferingSinConverted?: number;
   mortalSufferingRecipientId?: string;
   perversionSinStripped?: number;
@@ -2859,6 +2914,7 @@ export interface ExecuteCombatSubAttackInput {
   scatterAngleDeg?: number;
   perTargetDecisions?: Readonly<Record<string, PerTargetInjuryDecision>>;
   sinDeductionsOverride?: readonly { unitId: string; amount: number }[];
+  bloodMagicSinDeductions?: readonly { unitId: string; amount: number }[];
   manualRedirectDie?: number | null;
   preferredRedirectFriendlyId?: string | null;
   manualActionDice?: readonly number[] | null;
@@ -2905,6 +2961,7 @@ export interface ExecutedCombatSubAttackPlan {
   consumesCharmOfAcedia: boolean;
   consumesTaediumRisky: boolean;
   consumesDivingChargeBonus?: boolean;
+  bloodMagicCastSpent?: boolean;
   pendingManualLedgeChecks?: PendingManualLedgeCheck[];
   subAttackIndex: number;
   subAttackTotal: number;
@@ -3120,16 +3177,101 @@ export function executeCombatSubAttack(
   ) {
     preRollSinCostToPay += 1;
   }
-  if (preRollSinCostToPay > 0) {
-    const sinDeductions =
-      input.sinDeductionsOverride ??
-      planDefaultSinDeductions(
+
+  // Carry any unused portion of `sinDeductionsOverride` forward to Blood Magic (e.g. normal weapon + Blood Magic)
+  let remainingOverrideForBloodMagic: { unitId: string; amount: number }[] = [];
+  if (input.sinDeductionsOverride && input.sinDeductionsOverride.length > 0) {
+    const cleanOverride = input.sinDeductionsOverride
+      .filter((d) => d.amount > 0)
+      .map((d) => ({ unitId: d.unitId, amount: Math.round(d.amount) }));
+    const overrideTotal = cleanOverride.reduce((s, d) => s + d.amount, 0);
+    if (preRollSinCostToPay > 0) {
+      const checkPre = validateSinDeductions(
         state,
         ruleset,
         attackerProfile.side,
         attackerId,
-        preRollSinCostToPay
-      ).deductions;
+        Math.min(preRollSinCostToPay, overrideTotal),
+        cleanOverride
+      );
+      if (!checkPre.ok) {
+        return {
+          legal: false,
+          illegalReason: checkPre.reason ?? "Invalid Sin donor allocation.",
+          actionRoll: null,
+          meleeRedirect: null,
+          blastOutcome: null,
+          targetInjuries: [],
+          unitDeltas: [],
+          endsAttackerActivationReason: null,
+          marksReloadEndAfterSequence: false,
+          setsCharmOfAcediaPending: false,
+          consumesCharmOfAcedia: false,
+          consumesTaediumRisky: false,
+          subAttackIndex: subIdx,
+          subAttackTotal: subTotal,
+          nextSubAttackRecommended: false,
+          combatLogEntry: {
+            id: makeCombatId("cbt"),
+            timestamp: Date.now(),
+            turn: state.turn,
+            kind: action.actionMode,
+            attackerId,
+            attackerLabel: `[${attackerProfile.code}] ${attackerProfile.name}`,
+            weaponOrSpellLabel: action.shortLabel,
+            targetLabel: "Illegal Sin Donor",
+            targets: [],
+          },
+          rollLogEntries: [],
+        };
+      }
+      let remPre = preRollSinCostToPay;
+      for (const sd of checkPre.deductions) {
+        const take = Math.min(remPre, sd.amount);
+        if (take > 0) {
+          addMarkerDelta(getOrCreateDelta(deltaMap, sd.unitId), "sin", -take);
+          remPre -= take;
+        }
+        const leftover = sd.amount - take;
+        if (leftover > 0) {
+          remainingOverrideForBloodMagic.push({
+            unitId: sd.unitId,
+            amount: leftover,
+          });
+        }
+      }
+      if (remPre > 0) {
+        const stateAfterPartial = buildStateWithPendingSinDeltas(
+          state,
+          ruleset,
+          deltaMap
+        );
+        const topUp = planDefaultSinDeductions(
+          stateAfterPartial,
+          ruleset,
+          attackerProfile.side,
+          attackerId,
+          remPre
+        );
+        for (const sd of topUp.deductions) {
+          addMarkerDelta(
+            getOrCreateDelta(deltaMap, sd.unitId),
+            "sin",
+            -sd.amount
+          );
+        }
+      }
+    } else {
+      remainingOverrideForBloodMagic = cleanOverride;
+    }
+  } else if (preRollSinCostToPay > 0) {
+    const sinDeductions = planDefaultSinDeductions(
+      state,
+      ruleset,
+      attackerProfile.side,
+      attackerId,
+      preRollSinCostToPay
+    ).deductions;
     for (const sd of sinDeductions) {
       addMarkerDelta(getOrCreateDelta(deltaMap, sd.unitId), "sin", -sd.amount);
     }
@@ -3485,24 +3627,89 @@ export function executeCombatSubAttack(
       hitSlots.length > 0
   );
   let bloodMagicCastSpent = false;
-  if (effectiveBloodMagicActive && subIdx === 1 && !input.sinDeductionsOverride) {
+  if (effectiveBloodMagicActive && subIdx === 1) {
     const stateAfterRoll = buildStateWithPendingSinDeltas(
       state,
       ruleset,
       deltaMap
     );
-    const bmPlan = planDefaultSinDeductions(
-      stateAfterRoll,
-      ruleset,
-      attackerProfile.side,
-      attackerId,
-      1
-    );
-    if (bmPlan.canAfford) {
-      for (const sd of bmPlan.deductions) {
-        addMarkerDelta(getOrCreateDelta(deltaMap, sd.unitId), "sin", -sd.amount);
+    const preferredBmDeductions =
+      input.bloodMagicSinDeductions && input.bloodMagicSinDeductions.length > 0
+        ? input.bloodMagicSinDeductions
+        : remainingOverrideForBloodMagic.length > 0
+        ? remainingOverrideForBloodMagic
+        : null;
+
+    if (preferredBmDeductions) {
+      const checkBm = validateSinDeductions(
+        stateAfterRoll,
+        ruleset,
+        attackerProfile.side,
+        attackerId,
+        1,
+        preferredBmDeductions
+      );
+      if (checkBm.ok) {
+        let remBm = 1;
+        for (const sd of checkBm.deductions) {
+          if (remBm <= 0) break;
+          const take = Math.min(remBm, sd.amount);
+          if (take > 0) {
+            addMarkerDelta(getOrCreateDelta(deltaMap, sd.unitId), "sin", -take);
+            remBm -= take;
+          }
+        }
+        bloodMagicCastSpent = remBm === 0;
+      } else {
+        // Explicit custom donor invalid (e.g. Pride Non Pavebo Goetic ally) — do NOT silently bypass!
+        return {
+          legal: false,
+          illegalReason: checkBm.reason ?? "Invalid Blood Magic Sin donor.",
+          actionRoll: null,
+          meleeRedirect: null,
+          blastOutcome: null,
+          targetInjuries: [],
+          unitDeltas: [],
+          endsAttackerActivationReason: null,
+          marksReloadEndAfterSequence: false,
+          setsCharmOfAcediaPending: false,
+          consumesCharmOfAcedia: false,
+          consumesTaediumRisky: false,
+          subAttackIndex: subIdx,
+          subAttackTotal: subTotal,
+          nextSubAttackRecommended: false,
+          combatLogEntry: {
+            id: makeCombatId("cbt"),
+            timestamp: Date.now(),
+            turn: state.turn,
+            kind: action.actionMode,
+            attackerId,
+            attackerLabel: `[${attackerProfile.code}] ${attackerProfile.name}`,
+            weaponOrSpellLabel: action.shortLabel,
+            targetLabel: "Illegal Sin Donor",
+            targets: [],
+          },
+          rollLogEntries: [],
+        };
       }
-      bloodMagicCastSpent = true;
+    } else {
+      const bmPlan = planDefaultSinDeductions(
+        stateAfterRoll,
+        ruleset,
+        attackerProfile.side,
+        attackerId,
+        1
+      );
+      if (bmPlan.canAfford) {
+        for (const sd of bmPlan.deductions) {
+          addMarkerDelta(
+            getOrCreateDelta(deltaMap, sd.unitId),
+            "sin",
+            -sd.amount
+          );
+        }
+        bloodMagicCastSpent = true;
+      }
     }
   }
 
@@ -3725,8 +3932,7 @@ export function executeCombatSubAttack(
       toggles: {
         ...toggles,
         useBloodMagic:
-          effectiveBloodMagicActive &&
-          (subIdx > 1 || bloodMagicCastSpent || Boolean(input.sinDeductionsOverride)),
+          effectiveBloodMagicActive && (subIdx > 1 || bloodMagicCastSpent),
         useBloodbath: tDecision.useBloodbath,
         extraBloodDiceSpent: tDecision.extraBloodDiceSpent,
         targetBlessingSpent: tDecision.targetBlessingSpent,
@@ -3750,20 +3956,34 @@ export function executeCombatSubAttack(
       tDecision.serpentMoonSinSpent ?? 0
     );
     if (serpentSin > 0) {
-      const sPlan = planDefaultSinDeductions(
-        state,
-        ruleset,
-        slot.profile.side,
-        slot.profile.id,
-        serpentSin
-      );
-      if (sPlan.canAfford) {
-        for (const sd of sPlan.deductions) {
-          addMarkerDelta(
-            getOrCreateDelta(deltaMap, sd.unitId),
-            "sin",
-            -sd.amount
-          );
+      const sValid =
+        tDecision.serpentMoonSinDeductions &&
+        tDecision.serpentMoonSinDeductions.length > 0
+          ? validateSinDeductions(
+              state,
+              ruleset,
+              slot.profile.side,
+              slot.profile.id,
+              serpentSin,
+              tDecision.serpentMoonSinDeductions
+            )
+          : null;
+      const sDeds = sValid?.ok
+        ? sValid.deductions
+        : planDefaultSinDeductions(
+            state,
+            ruleset,
+            slot.profile.side,
+            slot.profile.id,
+            serpentSin
+          ).deductions;
+      let remS = serpentSin;
+      for (const sd of sDeds) {
+        if (remS <= 0) break;
+        const take = Math.min(remS, sd.amount);
+        if (take > 0) {
+          addMarkerDelta(getOrCreateDelta(deltaMap, sd.unitId), "sin", -take);
+          remS -= take;
         }
       }
     }
@@ -3773,21 +3993,37 @@ export function executeCombatSubAttack(
       tDecision.oracleBeastCloakUsed && def.oracleBeastCloakAvailable
     );
     if (useOracle) {
-      const oPlan = planDefaultSinDeductions(
-        state,
-        ruleset,
-        slot.profile.side,
-        slot.profile.id,
-        3
-      );
-      if (oPlan.canAfford) {
-        for (const sd of oPlan.deductions) {
-          addMarkerDelta(
-            getOrCreateDelta(deltaMap, sd.unitId),
-            "sin",
-            -sd.amount
-          );
+      const oValid =
+        tDecision.oracleCloakSinDeductions &&
+        tDecision.oracleCloakSinDeductions.length > 0
+          ? validateSinDeductions(
+              state,
+              ruleset,
+              slot.profile.side,
+              slot.profile.id,
+              3,
+              tDecision.oracleCloakSinDeductions
+            )
+          : null;
+      const oDeds = oValid?.ok
+        ? oValid.deductions
+        : planDefaultSinDeductions(
+            state,
+            ruleset,
+            slot.profile.side,
+            slot.profile.id,
+            3
+          ).deductions;
+      let remO = 3;
+      for (const sd of oDeds) {
+        if (remO <= 0) break;
+        const take = Math.min(remO, sd.amount);
+        if (take > 0) {
+          addMarkerDelta(getOrCreateDelta(deltaMap, sd.unitId), "sin", -take);
+          remO -= take;
         }
+      }
+      if (remO === 0) {
         getOrCreateDelta(deltaMap, slot.profile.id).setOracleCloakUsedTurn =
           state.turn;
       }
@@ -4437,6 +4673,7 @@ export function executeCombatSubAttack(
     consumesCharmOfAcedia: consumesCharm,
     consumesTaediumRisky: consumesTaedium,
     consumesDivingChargeBonus: preview.divingChargeBonusActive,
+    ...(bloodMagicCastSpent ? { bloodMagicCastSpent: true } : {}),
     ...(pendingManualLedgeChecks.length > 0
       ? { pendingManualLedgeChecks }
       : {}),

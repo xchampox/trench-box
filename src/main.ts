@@ -8,6 +8,7 @@ import type { Point2D } from "./engine/types";
 import {
   buildUnitSpatialOverlaySpec,
   CLAIM_NO_MANS_LAND_SCENARIO,
+  computeMoveLoSSightlines,
   getScenarioDescriptor,
   MemoizedAiPreviewCache,
   v1_0Ruleset,
@@ -474,6 +475,14 @@ function bootstrap(): void {
         unitId,
         store.getForcedMoveConfig()
       ),
+    getMoveLoSSightlines: (input) =>
+      computeMoveLoSSightlines({
+        state: store.getState(),
+        ruleset: store.getRuleset(),
+        unitId: input.unitId,
+        originPos: input.originPos,
+        originStage: input.originStage,
+      }),
     onPickChargeTarget: (chargerId, targetId) => {
       activationBar?.handleBoardPickedChargeTarget(chargerId, targetId);
     },
@@ -505,6 +514,10 @@ function bootstrap(): void {
       );
     },
     getBotPreviewOverlay: () => aiPreviewCache.getPreview(store)?.overlay ?? null,
+    getRedeployOverlay: (cursorWorld) =>
+      activationBar?.buildLeftHandPathOverlay(cursorWorld) ?? null,
+    onPickRedeployPoint: (unitId, worldPoint) =>
+      activationBar?.handleCanvasRedeployPick(unitId, worldPoint) ?? false,
     onPickDeployPoint: (unitId, worldPoint) =>
       turnHud ? turnHud.handleCanvasDeployPick(unitId, worldPoint) : false,
     validateUnitDrop: (input) => {
@@ -586,6 +599,8 @@ function bootstrap(): void {
       confirmBotAction();
     },
     onAutoDeployBot: () => triggerAutoDeployBot(),
+    onConfirmStagedMove: () => canvas.confirmStagedMove(),
+    onCancelStagedMove: () => canvas.cancelStagedMove(),
     onApplyReactionPacket: (packet) => {
       applyReactionPacket(packet);
     },
@@ -851,6 +866,15 @@ function bootstrap(): void {
         e.preventDefault();
         return;
       }
+      if (store.getCanvasPickMode()?.kind === "redeploy_point") {
+        e.preventDefault();
+        store.clearCanvasPickMode();
+        return;
+      }
+      if (canvas.cancelStagedMove()) {
+        e.preventDefault();
+        return;
+      }
       if (combatPanel.close()) {
         e.preventDefault();
         xcomHoverCard.resetAndHide();
@@ -898,8 +922,8 @@ function bootstrap(): void {
       return;
     }
 
-    // Mid-unit-drag keyboard controls: Backspace pops waypoint, Alt toggles stacked target floor
-    if (canvas.isDraggingUnit()) {
+    // Mid-unit-drag or parked staged ghost keyboard controls: Backspace pops waypoint, Alt toggles stacked target floor
+    if (canvas.isDraggingUnit() || canvas.hasStagedMove()) {
       if (e.key === "Alt") {
         e.preventDefault();
         if (!e.repeat) {
@@ -907,12 +931,13 @@ function bootstrap(): void {
         }
         return;
       }
-      if (e.key === "Backspace") {
-        e.preventDefault();
-        canvas.popDragWaypoint();
-        return;
+      if (e.key === "Backspace" && (canvas.isDraggingUnit() || !isEditableElement(e.target))) {
+        if (canvas.popDragWaypoint()) {
+          e.preventDefault();
+          return;
+        }
       }
-      if (e.key === "Delete") {
+      if (canvas.isDraggingUnit() && e.key === "Delete") {
         e.preventDefault();
         return;
       }
@@ -947,15 +972,25 @@ function bootstrap(): void {
 
     if (e.code === "Space") {
       e.preventDefault();
-      if (
-        !topBar?.isBugReportOpen() &&
-        !canvas.isDraggingUnit() &&
-        aiPreviewCache.getPreview(store)
-      ) {
-        if (!e.repeat) {
-          confirmBotAction();
+      if (!topBar?.isBugReportOpen() && !canvas.isDraggingUnit()) {
+        if (aiPreviewCache.getPreview(store)) {
+          if (!e.repeat) {
+            confirmBotAction();
+          }
+          return;
         }
-        return;
+        if (
+          !store.getState().pendingReaction &&
+          !assistToast.isOpen() &&
+          !combatPanel.isOpen() &&
+          !activationBar?.hasOpenPopover() &&
+          canvas.canConfirmStagedMove()
+        ) {
+          if (!e.repeat) {
+            canvas.confirmStagedMove();
+          }
+          return;
+        }
       }
       canvas.setSpacePressed(true);
       return;
@@ -979,13 +1014,21 @@ function bootstrap(): void {
       return;
     }
 
-    if (
-      !ctrlOrMeta &&
-      !e.altKey &&
-      (e.key === "?" || e.key.toLowerCase() === "l")
-    ) {
+    if (!ctrlOrMeta && !e.altKey && e.key === "?") {
       e.preventDefault();
       store.toggleLegend();
+      return;
+    }
+
+    if (!ctrlOrMeta && !e.altKey && e.key.toLowerCase() === "l") {
+      e.preventDefault();
+      const enabled = store.toggleShowMoveLoS();
+      showToast(
+        enabled
+          ? "👁 Move LoS: ON (live 2.5D sightlines during movement)"
+          : "👁 Move LoS: OFF",
+        "info"
+      );
       return;
     }
 

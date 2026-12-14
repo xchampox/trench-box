@@ -933,10 +933,18 @@ export type CombatActionMode =
   | "torture"
   | "spell";
 
+export type CombatActionMenuGroup =
+  | "shoot"
+  | "fight"
+  | "free_strike"
+  | "spell"
+  | "all";
+
 export interface CombatTargetingState {
   attackerId: string;
   actionMode: CombatActionMode;
   actionKey: string;
+  menuGroup?: CombatActionMenuGroup;
   isOffHand?: boolean;
   sinCost?: number;
   sinDeductions?: { unitId: string; amount: number }[];
@@ -960,7 +968,34 @@ export type CanvasPickMode =
       side: Side;
       allowInfiltrateBand: boolean;
     }
+  | {
+      kind: "redeploy_point";
+      unitId: string;
+      maxRangeInches: number;
+      label: string;
+    }
   | null;
+
+export interface RedeployOverlaySpec {
+  unitId: string;
+  originCenter: Point2D;
+  originZ: number;
+  /** Center-to-center circle radius corresponding to base-to-base max range (`originRadius + maxRange + unitRadius`). */
+  rangeRadiusFromOriginCenterInches: number;
+  rangeLabel: string;
+  highlightTerrainIds: string[];
+  ghost: {
+    center: Point2D;
+    z: number;
+    rot: number;
+    base: BaseShape;
+    side: Side;
+    code: string;
+    valid: boolean;
+    badgeText: string;
+    contactTerrainLabel?: string | null;
+  } | null;
+}
 
 export interface ScenarioCanvasGuideLine {
   p1: Point2D;
@@ -992,6 +1027,8 @@ export interface ScenarioCanvasObjectiveOverlay {
   objectiveId: string;
   center: Point2D;
   radiusInches: number;
+  /** Exact union boundary polygon(s) of the Objective terrain footprint evaluated for >50% control. */
+  footprintPolygons?: Point2D[][];
   controlledBy: "neutral" | "contested" | Side;
   southCount: number;
   northCount: number;
@@ -1113,6 +1150,64 @@ export interface LoSResult25D {
   topRay: LoSRaySample25D;
   midRay: LoSRaySample25D;
   baseRay: LoSRaySample25D;
+}
+
+export type MoveLoSOriginStage = "move" | "dash" | "beyond_dash";
+
+export interface MoveLoSSightlineTarget {
+  targetUnitId: string;
+  targetCode: string;
+  fromPoint: Point2D;
+  toPoint: Point2D;
+  horizGap: number;
+  gap3D: number;
+  losStatus: "CLEAR" | "PARTIAL";
+  bestActionLabel: string;
+  maxRangeInches: number;
+  /** Solid line when Short Range (<= range/2) OR weapon/spell ignores Long Range; dashed when Long Range (-1D). */
+  isSolidLine: boolean;
+  isLongRange: boolean;
+  ignoresLongRange: boolean;
+  hasCover: boolean;
+  coverEffect: "none" | "penalty" | "inverted" | "ignored";
+  hasElevatedBonus: boolean;
+}
+
+export interface MoveLoSSightlineResult {
+  unitId: string;
+  originStage: MoveLoSOriginStage;
+  originPos: { x: number; y: number; z: number; rot: number };
+  maxWeaponRangeInches: number;
+  targets: MoveLoSSightlineTarget[];
+}
+
+export interface StagedMoveGhost {
+  unitId: string;
+  startPos: Point2D;
+  startZ: number;
+  startRot: number;
+  desiredRot: number;
+  waypoints: Point2D[];
+  desiredPos: Point2D;
+  preferredTargetZ: number | null;
+  startedEngaged: boolean;
+  initialEngagedEnemyIds: string[];
+  dragMode: ActiveDragAllowanceMode;
+  modeLabel: string;
+  usedAtStageStart: number;
+  maxMoveInches: number;
+  combinedMoveDashInches: number | null;
+  effectiveMoveCharacteristicInches: number;
+  ignoreDifficultTerrain: boolean;
+  ignoreClimbAndFall: boolean;
+  suppressFreeStrikes: boolean;
+  enforceEnemyEngagementBuffer: boolean;
+  exemptEnemyTargetIds?: readonly string[];
+  requireEndDisengaged: boolean;
+  /** True when the clamped Move leg was committed and the remaining tail is pre-staged awaiting Dash (Risky) pass. */
+  awaitingDashUnlock?: boolean;
+  /** Optional player preference for Diving Charge when staging a >=3.0" charge drop into melee (defaults true). */
+  preferDivingCharge?: boolean;
 }
 
 export interface SavedCheckpoint {

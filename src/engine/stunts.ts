@@ -71,6 +71,7 @@ export interface ResolvedStuntOutcome {
   removeFlags: string[];
   setOracleCloakUsedTurn?: number;
   setsDivingChargeBonusPending: boolean;
+  consumesCharmOfAcedia?: boolean;
   endsActivation: boolean;
   /** On Ledge Knockdown failure where the Fall itself knocked the standing unit Down before the triggering Down applied (+1 extra Blood for already-Down). */
   extraAlreadyDownBloodFromTrigger?: number;
@@ -414,6 +415,7 @@ export interface ResolveSheerClimbStuntInput {
   turn: number;
   climbEvent: ClimbEvent;
   actionDiceMod: number;
+  autoSuccessByCharm?: boolean;
   autoPassClimbAndJump?: boolean;
   bloodSpentForAction?: number;
   blessingSpentForAction?: number;
@@ -455,10 +457,10 @@ export function resolveSheerClimbStunt(
 
   const actionRoll = resolveCombatActionRoll({
     rulesetDice,
-    rollKind: "2d6",
+    rollKind: input.autoSuccessByCharm ? "auto_success" : "2d6",
     diceMod: input.actionDiceMod,
-    isRisky: true,
-    canCrit: true,
+    isRisky: !input.autoSuccessByCharm,
+    canCrit: !input.autoSuccessByCharm,
     manualActionDice: input.manualActionDice,
     rng: input.rng,
   });
@@ -535,6 +537,7 @@ export interface ResolveGapJumpStuntInput {
   turn: number;
   gapEvent: GapJumpEvent;
   actionDiceMod: number;
+  autoSuccessByCharm?: boolean;
   autoPassClimbAndJump?: boolean;
   immuneToFallInjury: boolean;
   traitFallInjuryDiceMod?: number;
@@ -583,10 +586,10 @@ export function resolveGapJumpStunt(
 
   const actionRoll = resolveCombatActionRoll({
     rulesetDice,
-    rollKind: "2d6",
+    rollKind: input.autoSuccessByCharm ? "auto_success" : "2d6",
     diceMod: input.actionDiceMod,
-    isRisky: true,
-    canCrit: true,
+    isRisky: !input.autoSuccessByCharm,
+    canCrit: !input.autoSuccessByCharm,
     manualActionDice: input.manualActionDice,
     rng: input.rng,
   });
@@ -763,6 +766,8 @@ export interface ResolveDivingChargeStuntInput {
   landingZ: number;
   spentInchesAtLanding?: number;
   actionDiceMod: number;
+  /** Optional auto-success hook (e.g. Charm of Acedia active on the unit's next Success/Risky Roll). */
+  autoSuccessByCharm?: boolean;
   /** Perched FLYING chargers may opt into Diving Charge; on Failure they suffer Down + End Activation while skipping the Falling Injury Roll (Fix #5). */
   immuneToFallInjury: boolean;
   traitFallInjuryDiceMod?: number;
@@ -790,10 +795,10 @@ export function resolveDivingChargeStunt(
 
   const actionRoll = resolveCombatActionRoll({
     rulesetDice,
-    rollKind: "2d6",
+    rollKind: input.autoSuccessByCharm ? "auto_success" : "2d6",
     diceMod: input.actionDiceMod,
-    isRisky: true,
-    canCrit: true,
+    isRisky: !input.autoSuccessByCharm,
+    canCrit: !input.autoSuccessByCharm,
     manualActionDice: input.manualActionDice,
     rng: input.rng,
   });
@@ -828,8 +833,11 @@ export function resolveDivingChargeStunt(
       addFlags: [],
       removeFlags: [],
       setsDivingChargeBonusPending: true,
+      ...(input.autoSuccessByCharm ? { consumesCharmOfAcedia: true } : {}),
       endsActivation: false,
-      summary: `Diving Charge (-${dropInches.toFixed(1)}") PASSED (${actionRoll.keptSum}) → Skips Fall Injury & grants +1 DICE to next Melee Attack!`,
+      summary: input.autoSuccessByCharm
+        ? `Diving Charge (-${dropInches.toFixed(1)}") AUTO-PASSED (Charm of Acedia) → Skips Fall Injury & grants +1 DICE to next Melee Attack!`
+        : `Diving Charge (-${dropInches.toFixed(1)}") PASSED (${actionRoll.keptSum}) → Skips Fall Injury & grants +1 DICE to next Melee Attack!`,
       notes: [
         `Diving Charge (-${dropInches.toFixed(1)}"): rolled ${actionRoll.keptSum} → Success! Falling Injury skipped; +1 DICE armed for next Melee Attack this Activation.`,
       ],
@@ -1158,6 +1166,7 @@ export interface ResolveDangerousTerrainStuntInput {
   manualInjuryDiceMod?: number;
   bloodSpentForAction?: number;
   blessingSpentForAction?: number;
+  autoSuccessByCharm?: boolean;
   defense: EnvironmentalTargetDefenseSpec;
   manualActionDice?: readonly number[] | null;
   manualInjuryDice?: readonly number[] | null;
@@ -1205,10 +1214,10 @@ export function resolveDangerousTerrainStunt(
 
   const actionRoll = resolveCombatActionRoll({
     rulesetDice,
-    rollKind: "2d6",
+    rollKind: input.autoSuccessByCharm ? "auto_success" : "2d6",
     diceMod: input.actionDiceMod,
-    isRisky: true,
-    canCrit: true,
+    isRisky: !input.autoSuccessByCharm,
+    canCrit: !input.autoSuccessByCharm,
     manualActionDice: input.manualActionDice,
     rng: input.rng,
   });

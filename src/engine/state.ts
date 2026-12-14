@@ -58,6 +58,7 @@ import type {
   Side,
   SideControllerKind,
   SideWarbandState,
+  StagedMoveGhost,
   TerrainFootprintShape,
   TerrainPartRole,
   TerrainPiece,
@@ -1331,6 +1332,7 @@ export class EngineStore {
   private autoSnapZ = true;
   private showMeleeRange = false;
   private showThreatRings = false;
+  private showMoveLoS = true;
   private assistEnabled = true;
   private xrayToggled = false;
   private xrayMomentaryHeld = false;
@@ -1345,6 +1347,7 @@ export class EngineStore {
   };
   private canvasPickMode: CanvasPickMode = null;
   private combatTargeting: CombatTargetingState | null = null;
+  private stagedMove: StagedMoveGhost | null = null;
   private hoveredDeployUnitId: string | null = null;
   private refereeOverride = false;
   private checkpoints: SavedCheckpoint[] = [];
@@ -1416,6 +1419,14 @@ export class EngineStore {
 
   getShowThreatRings(): boolean {
     return this.showThreatRings;
+  }
+
+  getShowMoveLoS(): boolean {
+    return this.showMoveLoS;
+  }
+
+  getStagedMove(): StagedMoveGhost | null {
+    return this.stagedMove;
   }
 
   getAssistEnabled(): boolean {
@@ -1787,6 +1798,7 @@ export class EngineStore {
       nextActiveSide !== prevActiveSide
     ) {
       this.combatTargeting = null;
+      this.stagedMove = null;
       if (nextPhase !== "deployment") {
         this.hoveredDeployUnitId = null;
       }
@@ -1869,6 +1881,7 @@ export class EngineStore {
       nextActiveSide !== prevActiveSide
     ) {
       this.combatTargeting = null;
+      this.stagedMove = null;
       if (nextPhase !== "deployment") {
         this.hoveredDeployUnitId = null;
       }
@@ -2030,6 +2043,13 @@ export class EngineStore {
         if (!this.findUnitProfile(this.canvasPickMode.unitId)) {
           this.canvasPickMode = null;
         }
+      } else if (this.canvasPickMode.kind === "redeploy_point") {
+        if (
+          !this.state.units[this.canvasPickMode.unitId] ||
+          !this.findUnitProfile(this.canvasPickMode.unitId)
+        ) {
+          this.canvasPickMode = null;
+        }
       } else {
         const actorId =
           this.canvasPickMode.kind === "los_target"
@@ -2049,6 +2069,43 @@ export class EngineStore {
         isUnitNonBlocking(atkUnit, this.ruleset.statusFlags)
       ) {
         this.combatTargeting = null;
+      }
+    }
+
+    if (this.stagedMove) {
+      const st = this.stagedMove;
+      const act = this.state.activeActivation;
+      const u = this.state.units[st.unitId];
+      const prof = this.findUnitProfile(st.unitId);
+      const validPhase =
+        Boolean(this.state.matchConfig) &&
+        this.state.scenarioState?.phase === "activation";
+      const overrideOn = Boolean(this.refereeOverride || act?.refereeOverride);
+      const matchesActor =
+        Boolean(act) &&
+        (act!.unitId === st.unitId || act!.fireteamPartnerId === st.unitId);
+      const isHumanSide = Boolean(
+        prof && this.state.matchConfig?.controllers?.[prof.side] !== "ai"
+      );
+      const unitMovedExternally =
+        !u ||
+        Math.hypot(u.x - st.startPos.x, u.y - st.startPos.y) > 0.05 ||
+        Math.abs(u.z - st.startZ) > 0.1;
+      if (
+        !validPhase ||
+        !act ||
+        overrideOn ||
+        this.forcedMoveConfig.active ||
+        !matchesActor ||
+        !isHumanSide ||
+        act.dashFailedEndPending ||
+        act.reloadEndPending ||
+        !u ||
+        !prof ||
+        isUnitNonBlocking(u, this.ruleset.statusFlags) ||
+        unitMovedExternally
+      ) {
+        this.stagedMove = null;
       }
     }
   }
@@ -2140,6 +2197,32 @@ export class EngineStore {
     this.emit();
   }
 
+  setShowMoveLoS(enabled: boolean): void {
+    const next = Boolean(enabled);
+    if (this.showMoveLoS === next) return;
+    this.showMoveLoS = next;
+    this.emit();
+  }
+
+  toggleShowMoveLoS(): boolean {
+    this.showMoveLoS = !this.showMoveLoS;
+    this.emit();
+    return this.showMoveLoS;
+  }
+
+  setStagedMove(staged: StagedMoveGhost | null): void {
+    this.stagedMove = staged ? structuredClone(staged) : null;
+    this.validateSelectionExists();
+    this.emit();
+  }
+
+  clearStagedMove(): boolean {
+    if (!this.stagedMove) return false;
+    this.stagedMove = null;
+    this.emit();
+    return true;
+  }
+
   setForcedMoveConfig(patch: Partial<ForcedMoveConfig>): void {
     const next: ForcedMoveConfig = {
       active: patch.active ?? this.forcedMoveConfig.active,
@@ -2152,6 +2235,9 @@ export class EngineStore {
       return;
     }
     this.forcedMoveConfig = next;
+    if (next.active) {
+      this.stagedMove = null;
+    }
     this.emit();
   }
 
@@ -2170,6 +2256,7 @@ export class EngineStore {
     this.combatTargeting = targeting ? structuredClone(targeting) : null;
     if (targeting) {
       this.canvasPickMode = null;
+      this.stagedMove = null;
     }
     this.validateSelectionExists();
     this.emit();
@@ -2204,6 +2291,9 @@ export class EngineStore {
       Boolean(this.state.activeActivation?.refereeOverride) !== next;
     if (this.refereeOverride === next && !activeChanged) return;
     this.refereeOverride = next;
+    if (next) {
+      this.stagedMove = null;
+    }
     if (this.state.activeActivation) {
       this.mutate((draft) => {
         if (draft.activeActivation) {
@@ -4488,6 +4578,7 @@ export class EngineStore {
     x: number;
     y: number;
     z?: number;
+    rot?: number;
     spentInches: number;
     usedAtDragStart?: number;
     mode?: ActiveDragAllowanceMode;
@@ -4514,6 +4605,9 @@ export class EngineStore {
       u.y = roundCoord(input.y);
       if (typeof input.z === "number" && Number.isFinite(input.z)) {
         u.z = roundCoord(input.z);
+      }
+      if (typeof input.rot === "number" && Number.isFinite(input.rot)) {
+        u.rot = roundCoord(normalizeDegrees(input.rot));
       }
       this.resolveDraftUnitNonOverlap(this.state, input.unitId, prevPos);
       for (const marker of this.state.scenarioMarkers) {
@@ -4753,6 +4847,96 @@ export class EngineStore {
         Object.assign(a, input.activationPatch);
       }
     });
+  }
+
+  /**
+   * Rules-agnostic atomic mid-Move/Dash redeploy (e.g. teleport spell during a Move or Dash ACTION):
+   * - Single Ctrl+Z Undo snapshot covering marker deductions, spell cast log, relocation `{ x, y, z }`,
+   *   and preserving remaining Move/Dash movement allowance (`budget - preRedeploySpentInches`).
+   */
+  redeployActivatedUnit(input: {
+    unitId: string;
+    x: number;
+    y: number;
+    z: number;
+    rot?: number;
+    spellId: string;
+    actionKind: "move" | "dash";
+    preRedeploySpentInches?: number;
+    deductions?: { unitId: string; markerId: string; amount: number }[];
+  }): void {
+    const act = this.state.activeActivation;
+    const uCur = this.state.units[input.unitId];
+    if (!act || act.unitId !== input.unitId || !uCur) return;
+
+    this.canvasPickMode = null;
+    this.stagedMove = null;
+
+    this.mutate((draft) => {
+      const a = draft.activeActivation;
+      const u = draft.units[input.unitId];
+      if (!a || a.unitId !== input.unitId || !u) return;
+
+      for (const ded of input.deductions ?? []) {
+        if (!isFiniteNumber(ded.amount) || ded.amount <= 0) continue;
+        const du = draft.units[ded.unitId];
+        if (!du) continue;
+        const cur = du.markers[ded.markerId] ?? 0;
+        const next = Math.max(0, cur - Math.round(ded.amount));
+        if (next <= 0) delete du.markers[ded.markerId];
+        else du.markers[ded.markerId] = next;
+      }
+
+      const nextX = roundCoord(input.x);
+      const nextY = roundCoord(input.y);
+      const nextZ = roundCoord(input.z);
+      const nextRot = roundCoord(normalizeDegrees(input.rot ?? u.rot));
+      const moved =
+        Math.hypot(nextX - u.x, nextY - u.y, nextZ - u.z) >= 0.01;
+
+      u.x = nextX;
+      u.y = nextY;
+      u.z = nextZ;
+      u.rot = nextRot;
+      if (moved && u.flags.includes("dug_in")) {
+        u.flags = u.flags.filter((f) => f !== "dug_in");
+      }
+      for (const marker of draft.scenarioMarkers) {
+        if (marker.carriedByUnitId === input.unitId) {
+          marker.x = u.x;
+          marker.y = u.y;
+          marker.z = u.z;
+        }
+      }
+
+      const cleanSpell = input.spellId.trim();
+      if (cleanSpell) {
+        a.spellsCastIds.push(cleanSpell);
+      }
+
+      const preSpent = Math.max(0, roundCoord(input.preRedeploySpentInches ?? 0));
+      if (input.actionKind === "dash") {
+        a.activeDragMode = "dash";
+        a.dashUsedInches = roundCoord(
+          Math.min(a.dashAllowanceInches, a.dashUsedInches + preSpent)
+        );
+        a.dashStartPose = { x: nextX, y: nextY, rot: nextRot };
+      } else {
+        a.movementSlot = "move";
+        a.activeDragMode = "move";
+        a.moveUsedInches = roundCoord(
+          Math.min(a.moveAllowanceInches, a.moveUsedInches + preSpent)
+        );
+        a.moveStartPose = { x: nextX, y: nextY, rot: nextRot };
+      }
+    });
+  }
+
+  setStagedMovePreferDivingCharge(prefer: boolean): void {
+    if (!this.stagedMove) return;
+    if (this.stagedMove.preferDivingCharge === prefer) return;
+    this.stagedMove = { ...this.stagedMove, preferDivingCharge: prefer };
+    this.emit();
   }
 
   deferActiveUnit(input?: {
@@ -5029,6 +5213,9 @@ export class EngineStore {
         if (outcome.setsDivingChargeBonusPending) {
           act.divingChargeBonusPending = true;
         }
+        if (outcome.consumesCharmOfAcedia) {
+          act.charmOfAcediaPending = false;
+        }
         if (
           opts?.triggerKey &&
           !act.appliedTriggers.includes(opts.triggerKey)
@@ -5251,6 +5438,10 @@ export class EngineStore {
           }
         } else if (input.actionMode === "torture") {
           act.fightUsed = true;
+          const prevUsed = act.fightWeaponsUsed ?? [];
+          if (!prevUsed.includes("torture")) {
+            act.fightWeaponsUsed = [...prevUsed, "torture"];
+          }
         } else if (input.actionMode === "spell" && input.spellId) {
           if (isFirstSubAttack) {
             act.spellsCastIds.push(input.spellId);
@@ -5277,7 +5468,9 @@ export class EngineStore {
 
         if (
           input.consumesDivingChargeBonus ||
-          (input.actionMode === "fight" && act.divingChargeBonusPending)
+          (input.actionMode === "fight" &&
+            input.isMeleeAttack !== false &&
+            act.divingChargeBonusPending)
         ) {
           act.divingChargeBonusPending = false;
         }

@@ -1,0 +1,405 @@
+import {
+  computeLoS25D,
+  distance2D,
+  evaluateTargetCover25D,
+  getBaseRadiiInches,
+  isUnitNonBlocking,
+  roundCoord,
+} from "../../engine/geometry";
+import type {
+  MatchState,
+  MoveLoSOriginStage,
+  MoveLoSSightlineResult,
+  MoveLoSSightlineTarget,
+  Point2D,
+  RulesetConstants,
+  Side,
+  UnitState,
+} from "../../engine/types";
+import {
+  extractUnitCombatActions,
+  type UnitCombatActionOption,
+} from "./combatRules";
+
+function isEligibleMoveLoSRangedAction(
+  action: UnitCombatActionOption
+): action is UnitCombatActionOption & { rangeInches: number } {
+  if (action.actionMode === "fight" || action.isPistolInMelee) return false;
+  if (typeof action.rangeInches !== "number" || action.rangeInches <= 0) {
+    return false;
+  }
+  if (!action.requiresLoS) return false;
+  return Boolean(
+    action.isRangedAttack ||
+      action.isGrenade ||
+      action.isBurningInferno ||
+      action.isLightOfSamael ||
+      action.isDispassionateGaze
+  );
+}
+
+function actionIgnoresLongRange(action: UnitCombatActionOption): boolean {
+  return Boolean(
+    action.parsed.hasIgnoreLongRange ||
+      action.isOphidianRifle ||
+      action.isGrenade ||
+      action.isTormentorChain ||
+      action.parsed.hasShotgun ||
+      action.rollKind === "no_roll"
+  );
+}
+
+function evaluateActionCoverEffect(
+  action: UnitCombatActionOption,
+  targetHasCover: boolean
+): "none" | "penalty" | "inverted" | "ignored" {
+  if (!targetHasCover) return "none";
+  if (action.isOphidianRifle) return "inverted";
+  if (action.parsed.hasIgnoreCover || action.rollKind === "no_roll") {
+    return "ignored";
+  }
+  return "penalty";
+}
+
+function coverEffectRank(
+  effect: "none" | "penalty" | "inverted" | "ignored"
+): number {
+  if (effect === "inverted") return 3;
+  if (effect === "none" || effect === "ignored") return 2;
+  return 1;
+}
+
+export interface ComputeMoveLoSSightlinesInput {
+  state: MatchState;
+  ruleset: RulesetConstants;
+  unitId: string;
+  originPos: { x: number; y: number; z: number; rot: number };
+  originStage: MoveLoSOriginStage;
+}
+
+/**
+ * Computes zero-clutter live 2.5D ranged sightlines from a dragged or parked ghost pose
+ * (`originPos`) to all live (non-OoA) enemy units that are BOTH in 2.5D LoS (`computeLoS25D`)
+ * AND within max ranged weapon / grenade / ranged Goetic attack spell range.
+ *
+ * Returns `null` when the unit carries no eligible ranged weapon, grenade, or ranged Goetic spell.
+ */
+export function computeMoveLoSSightlines(
+  input: ComputeMoveLoSSightlinesInput
+): MoveLoSSightlineResult | null {
+  const { state, ruleset, unitId, originPos, originStage } = input;
+  const profile =
+    state.rosters.south.profiles.find((p) => p.id === unitId) ??
+    state.rosters.north.profiles.find((p) => p.id === unitId);
+  const currentState = state.units[unitId];
+  if (!profile || !currentState) return null;
+
+  const actions = extractUnitCombatActions(state, ruleset, unitId, {
+    ignoreActivationLocks: true,
+  });
+  const rangedActions = actions.filter(isEligibleMoveLoSRangedAction);
+  if (rangedActions.length === 0) return null;
+
+  let maxWeaponRangeInches = 0;
+  for (const a of rangedActions) {
+    if (a.rangeInches > maxWeaponRangeInches) {
+      maxWeaponRangeInches = a.rangeInches;
+    }
+  }
+  if (maxWeaponRangeInches <= 0) return null;
+
+  const virtualObserverState: UnitState = {
+    ...currentState,
+    x: roundCoord(originPos.x),
+    y: roundCoord(originPos.y),
+    z: roundCoord(originPos.z),
+    rot: roundCoord(originPos.rot),
+  };
+
+  const obsRadii = getBaseRadiiInches(profile.base);
+  const obsMaxR = Math.max(obsRadii.rx, obsRadii.ry);
+  const oppSide: Side = profile.side === "south" ? "north" : "south";
+  const contactTol =
+    ruleset.los?.coverContactToleranceInches ??
+    ruleset.los?.coverContactEpsilonInches ??
+    0.5;
+  const coverMinH = ruleset.los?.coverMinHeightInches ?? 0.5;
+  const elevThreshold = ruleset.los?.elevatedAdvantageInches ?? 3.0;
+  const infiniteHeightTags = ruleset.los?.infiniteHeightTags;
+
+  const targets: MoveLoSSightlineTarget[] = [];
+
+  for (const targetProfile of state.rosters[oppSide].profiles) {
+    const targetState = state.units[targetProfile.id];
+    if (!targetState || isUnitNonBlocking(targetState, ruleset.statusFlags)) {
+      continue;
+    }
+
+    // Fast center-to-center cull before running 2.5D LoS raycast
+    const tgtRadii = getBaseRadiiInches(targetProfile.base);
+    const tgtMaxR = Math.max(tgtRadii.rx, tgtRadii.ry);
+    const centerDist2D = distance2D(virtualObserverState, targetState);
+    if (centerDist2D - obsMaxR - tgtMaxR > maxWeaponRangeInches + 0.5) {
+      continue;
+    }
+
+    const los = computeLoS25D({
+      observerProfile: profile,
+      observerState: virtualObserverState,
+      targetProfile,
+      targetState,
+      terrain: state.terrain,
+      statusFlags: ruleset.statusFlags,
+      infiniteHeightTags,
+    });
+
+    if (los.status === "BLOCKED") continue;
+    if (los.gap3D > maxWeaponRangeInches + 1e-4) continue;
+
+    const inRangeActions = rangedActions.filter(
+      (a) => a.rangeInches >= los.gap3D - 1e-4
+    );
+    if (inRangeActions.length === 0) continue;
+
+    const coverEval = evaluateTargetCover25D({
+      observerProfile: profile,
+      observerState: virtualObserverState,
+      targetProfile,
+      targetState,
+      terrain: state.terrain,
+      statusFlags: ruleset.statusFlags,
+      contactToleranceInches: contactTol,
+      minHeightInches: coverMinH,
+      infiniteHeightTags,
+    });
+
+    const isElevated =
+      virtualObserverState.z - targetState.z >= elevThreshold - 1e-4;
+
+    // Pick best in-range weapon/spell: prefer Short Range / IGNORE LONG RANGE solid lines,
+    // then Cover inversion/ignore, then primary ranged attacks, then longest range.
+    interface CandidateScore {
+      action: UnitCombatActionOption & { rangeInches: number };
+      isLongRange: boolean;
+      ignoresLongRange: boolean;
+      isSolidLine: boolean;
+      coverEffect: "none" | "penalty" | "inverted" | "ignored";
+      hasElevatedBonus: boolean;
+    }
+
+    let best: CandidateScore | null = null;
+    for (const action of inRangeActions) {
+      const isLongRange = los.gap3D > action.rangeInches * 0.5 + 1e-4;
+      const ignoresLR = actionIgnoresLongRange(action);
+      const isSolidLine = !isLongRange || ignoresLR;
+      const coverEffect = evaluateActionCoverEffect(action, coverEval.hasCover);
+      const hasElevatedBonus = Boolean(
+        isElevated && action.isRangedAttack && action.rollKind !== "no_roll"
+      );
+
+      if (!best) {
+        best = {
+          action,
+          isLongRange,
+          ignoresLongRange: ignoresLR,
+          isSolidLine,
+          coverEffect,
+          hasElevatedBonus,
+        };
+        continue;
+      }
+
+      const betterSolid = Number(isSolidLine) - Number(best.isSolidLine);
+      if (betterSolid !== 0) {
+        if (betterSolid > 0) {
+          best = {
+            action,
+            isLongRange,
+            ignoresLongRange: ignoresLR,
+            isSolidLine,
+            coverEffect,
+            hasElevatedBonus,
+          };
+        }
+        continue;
+      }
+
+      const betterCover =
+        coverEffectRank(coverEffect) - coverEffectRank(best.coverEffect);
+      if (betterCover !== 0) {
+        if (betterCover > 0) {
+          best = {
+            action,
+            isLongRange,
+            ignoresLongRange: ignoresLR,
+            isSolidLine,
+            coverEffect,
+            hasElevatedBonus,
+          };
+        }
+        continue;
+      }
+
+      const betterRanged =
+        Number(action.isRangedAttack) - Number(best.action.isRangedAttack);
+      if (betterRanged !== 0) {
+        if (betterRanged > 0) {
+          best = {
+            action,
+            isLongRange,
+            ignoresLongRange: ignoresLR,
+            isSolidLine,
+            coverEffect,
+            hasElevatedBonus,
+          };
+        }
+        continue;
+      }
+
+      if (action.rangeInches > best.action.rangeInches) {
+        best = {
+          action,
+          isLongRange,
+          ignoresLongRange: ignoresLR,
+          isSolidLine,
+          coverEffect,
+          hasElevatedBonus,
+        };
+      }
+    }
+
+    if (!best) continue;
+
+    targets.push({
+      targetUnitId: targetProfile.id,
+      targetCode: targetProfile.code,
+      fromPoint: los.p1,
+      toPoint: los.p2,
+      horizGap: roundCoord(los.horizGap),
+      gap3D: roundCoord(los.gap3D),
+      losStatus: los.status,
+      bestActionLabel: best.action.shortLabel,
+      maxRangeInches: best.action.rangeInches,
+      isSolidLine: best.isSolidLine,
+      isLongRange: best.isLongRange,
+      ignoresLongRange: best.ignoresLongRange,
+      hasCover: coverEval.hasCover,
+      coverEffect: best.coverEffect,
+      hasElevatedBonus: best.hasElevatedBonus,
+    });
+  }
+
+  return {
+    unitId,
+    originStage,
+    originPos: {
+      x: virtualObserverState.x,
+      y: virtualObserverState.y,
+      z: virtualObserverState.z,
+      rot: virtualObserverState.rot,
+    },
+    maxWeaponRangeInches,
+    targets,
+  };
+}
+
+/**
+ * Resolves the active Two-Stage Move LoS origin handoff:
+ * - Stage 1 (`effectiveMoveDist <= currentLegalMoveBudget` and not awaiting Dash unlock):
+ *   casts sightlines from the legal Move Stop Ghost (`landingPos`, `landingZ`).
+ * - Stage 2 (`effectiveMoveDist > currentLegalMoveBudget` or awaiting Dash unlock):
+ *   seamlessly hands off sightline origin to the free-roam Scout Ghost (`scoutPos`, `scoutZ`),
+ *   classifying `"dash"` when within `combinedMoveDashBudget` and `"beyond_dash"` beyond it.
+ */
+export function resolveTwoStageMoveLoSOrigin(input: {
+  landingPos: Point2D;
+  landingZ: number;
+  scoutPos: Point2D;
+  scoutZ: number;
+  rot: number;
+  effectiveMoveDist: number;
+  currentLegalMoveBudget: number;
+  combinedMoveDashBudget: number | null;
+  awaitingDashUnlock?: boolean;
+}): {
+  originStage: MoveLoSOriginStage;
+  originPos: { x: number; y: number; z: number; rot: number };
+} {
+  const {
+    landingPos,
+    landingZ,
+    scoutPos,
+    scoutZ,
+    rot,
+    effectiveMoveDist,
+    currentLegalMoveBudget,
+    combinedMoveDashBudget,
+    awaitingDashUnlock,
+  } = input;
+
+  if (awaitingDashUnlock) {
+    const withinDash =
+      combinedMoveDashBudget !== null &&
+      effectiveMoveDist <= combinedMoveDashBudget + 1e-4;
+    return {
+      originStage: withinDash ? "dash" : "beyond_dash",
+      originPos: {
+        x: roundCoord(scoutPos.x),
+        y: roundCoord(scoutPos.y),
+        z: roundCoord(scoutZ),
+        rot: roundCoord(rot),
+      },
+    };
+  }
+
+  if (effectiveMoveDist <= currentLegalMoveBudget + 1e-4) {
+    return {
+      originStage: "move",
+      originPos: {
+        x: roundCoord(landingPos.x),
+        y: roundCoord(landingPos.y),
+        z: roundCoord(landingZ),
+        rot: roundCoord(rot),
+      },
+    };
+  }
+
+  const withinDashBubble =
+    combinedMoveDashBudget !== null &&
+    combinedMoveDashBudget > currentLegalMoveBudget + 1e-4 &&
+    effectiveMoveDist <= combinedMoveDashBudget + 1e-4;
+
+  return {
+    originStage: withinDashBubble ? "dash" : "beyond_dash",
+    originPos: {
+      x: roundCoord(scoutPos.x),
+      y: roundCoord(scoutPos.y),
+      z: roundCoord(scoutZ),
+      rot: roundCoord(rot),
+    },
+  };
+}
+
+export function computeTwoStageMoveLoSSightlines(input: {
+  state: MatchState;
+  ruleset: RulesetConstants;
+  unitId: string;
+  landingPos: Point2D;
+  landingZ: number;
+  scoutPos: Point2D;
+  scoutZ: number;
+  rot: number;
+  effectiveMoveDist: number;
+  currentLegalMoveBudget: number;
+  combinedMoveDashBudget: number | null;
+  awaitingDashUnlock?: boolean;
+}): MoveLoSSightlineResult | null {
+  const resolved = resolveTwoStageMoveLoSOrigin(input);
+  return computeMoveLoSSightlines({
+    state: input.state,
+    ruleset: input.ruleset,
+    unitId: input.unitId,
+    originPos: resolved.originPos,
+    originStage: resolved.originStage,
+  });
+}

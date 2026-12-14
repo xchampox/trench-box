@@ -14,6 +14,7 @@ import {
 } from "../engine/geometry";
 import type { EngineStore } from "../engine/state";
 import type {
+  CombatActionMenuGroup,
   CombatActionMode,
   CombatTargetingState,
   Point2D,
@@ -22,6 +23,10 @@ import {
   buildCombatPreviewContext,
   executeCombatSubAttack,
   extractUnitCombatActions,
+  filterCombatActionsForMenuGroup,
+  getEligibleSinDonors,
+  reconcileSinDonorAllocation,
+  sinAllocationMapToDeductions,
   type CombatAttackToggles,
   type CombatPreviewContext,
   type PendingManualLedgeCheck,
@@ -30,6 +35,10 @@ import {
 } from "../rulesets/v1_0";
 import type { ToastTone } from "./rightSidebar";
 import { makeDraggable, type DraggableController } from "./draggable";
+import {
+  bindSinDonorChipEvents,
+  renderSinDonorChipsHtml,
+} from "./sinDonorChips";
 
 function escapeHtml(raw: string): string {
   return raw
@@ -67,6 +76,9 @@ export class CombatPanel {
 
   // Transient UI state while targeting/resolving an attack
   private toggles: CombatAttackToggles = {};
+  private attackerSinAlloc: Record<string, number> = {};
+  private defenderSerpentSinAlloc: Record<string, number> = {};
+  private defenderOracleSinAlloc: Record<string, number> = {};
   private scatterAngleDeg = 0;
   private mortalSufferingCount = 0;
   private mortalSufferingRecipientId = "";
@@ -141,17 +153,32 @@ export class CombatPanel {
       actionKey?: string;
       freeStrikeOnly?: boolean;
       ignoreActivationLocks?: boolean;
+      sinDeductions?: { unitId: string; amount: number }[];
     }
   ): boolean {
     const state = this.store.getState();
     const ruleset = this.store.getRuleset();
-    const actions = extractUnitCombatActions(state, ruleset, attackerId, {
+    const allActions = extractUnitCombatActions(state, ruleset, attackerId, {
       freeStrikeOnly: opts?.freeStrikeOnly,
       ignoreActivationLocks: opts?.ignoreActivationLocks,
     });
+    const menuGroup: CombatActionMenuGroup = opts?.freeStrikeOnly
+      ? "free_strike"
+      : opts?.preferredMode === "shoot"
+      ? "shoot"
+      : opts?.preferredMode === "fight" || opts?.preferredMode === "torture"
+      ? "fight"
+      : opts?.preferredMode === "spell"
+      ? "spell"
+      : "all";
+    const actions = filterCombatActionsForMenuGroup(allActions, menuGroup);
     if (actions.length === 0) {
       this.callbacks.onToast(
-        "No combat actions available on this unit.",
+        menuGroup === "shoot"
+          ? "No ranged Shoot weapons available on this unit."
+          : menuGroup === "fight"
+          ? "No Fight or Torture actions available on this unit."
+          : "No combat actions available on this unit.",
         "error"
       );
       return false;
@@ -162,23 +189,44 @@ export class CombatPanel {
       chosen = actions.find((a) => a.actionKey === opts.actionKey);
     }
     if (!chosen && opts?.preferredMode) {
-      chosen =
-        actions.find(
-          (a) => a.actionMode === opts.preferredMode && a.enabled
-        ) ?? actions.find((a) => a.actionMode === opts.preferredMode);
+      if (menuGroup === "fight") {
+        chosen =
+          actions.find(
+            (a) =>
+              (a.actionMode === "fight" || a.actionMode === "torture") &&
+              a.enabled
+          ) ??
+          actions.find((a) => a.actionMode === opts.preferredMode) ??
+          actions[0];
+      } else {
+        chosen =
+          actions.find(
+            (a) => a.actionMode === opts.preferredMode && a.enabled
+          ) ?? actions.find((a) => a.actionMode === opts.preferredMode);
+      }
     }
     if (!chosen) {
       chosen = actions.find((a) => a.enabled) ?? actions[0];
     }
 
     this.resetTogglesForNewAction();
+    if (opts?.sinDeductions && opts.sinDeductions.length > 0) {
+      for (const d of opts.sinDeductions) {
+        if (d.amount > 0) {
+          this.attackerSinAlloc[d.unitId] =
+            (this.attackerSinAlloc[d.unitId] ?? 0) + Math.round(d.amount);
+        }
+      }
+    }
     this.store.dismissUnpinnedLoS();
     this.store.setCombatTargeting({
       attackerId,
       actionMode: chosen.actionMode,
       actionKey: chosen.actionKey,
+      menuGroup,
       isOffHand: chosen.isOffHand,
       sinCost: chosen.sinCostFixed,
+      sinDeductions: opts?.sinDeductions,
       groundTargetMode: false,
       lockedTargetUnitId: null,
       lockedTargetPoint: null,
@@ -191,6 +239,9 @@ export class CombatPanel {
 
   private resetTogglesForNewAction(): void {
     this.toggles = {};
+    this.attackerSinAlloc = {};
+    this.defenderSerpentSinAlloc = {};
+    this.defenderOracleSinAlloc = {};
     this.scatterAngleDeg = 0;
     this.mortalSufferingCount = 0;
     this.mortalSufferingRecipientId = "";
@@ -213,11 +264,15 @@ export class CombatPanel {
     const ignoreLocks = state.activeActivation?.unitId !== ct.attackerId;
     const activeSeqKey =
       (ct.subAttackIndex ?? 1) > 1 ? ct.actionKey : undefined;
-    const actions = extractUnitCombatActions(state, ruleset, ct.attackerId, {
+    const allActions = extractUnitCombatActions(state, ruleset, ct.attackerId, {
       freeStrikeOnly: ct.actionMode === "free_strike",
       ignoreActivationLocks: ignoreLocks,
       activeSequenceActionKey: activeSeqKey,
     });
+    const actions = filterCombatActionsForMenuGroup(
+      allActions,
+      ct.menuGroup ?? "all"
+    );
     return (
       actions.find((a) => a.actionKey === ct.actionKey) ??
       actions.find((a) => a.actionMode === ct.actionMode && a.enabled) ??
@@ -628,14 +683,65 @@ export class CombatPanel {
       ? parseManualDiceCsv(this.manualInjuryDiceText)
       : null;
 
+    const attackerProf = this.store.findUnitProfile(ct.attackerId);
+    const attackerDonors = attackerProf
+      ? getEligibleSinDonors(state, ruleset, attackerProf.side, ct.attackerId)
+      : [];
+    const baseSinCost = subIdx === 1 ? action.sinCostFixed ?? 0 : 0;
+    const blackHeartCost = this.toggles.useBlackHeart ? 1 : 0;
+    const bloodMagicCost =
+      subIdx === 1 && this.toggles.useBloodMagic ? 1 : 0;
+    const totalAttackerSinCost = baseSinCost + blackHeartCost + bloodMagicCost;
+    let sinDeductionsOverride: { unitId: string; amount: number }[] | undefined;
+    if (totalAttackerSinCost > 0 && attackerDonors.length > 0) {
+      const reconciled = reconcileSinDonorAllocation(
+        attackerDonors,
+        totalAttackerSinCost,
+        this.attackerSinAlloc
+      );
+      const deds = sinAllocationMapToDeductions(attackerDonors, reconciled);
+      if (deds.length > 0) {
+        sinDeductionsOverride = deds;
+      }
+    }
+
     const perTargetDecisions: Record<string, PerTargetInjuryDecision> = {};
     if (ct.lockedTargetUnitId) {
+      const tgtProf = this.store.findUnitProfile(ct.lockedTargetUnitId);
+      const defDonors = tgtProf
+        ? getEligibleSinDonors(state, ruleset, tgtProf.side, tgtProf.id)
+        : [];
+      const serpentCost = this.toggles.serpentMoonSinSpent ?? 0;
+      const serpentDeds =
+        serpentCost > 0 && defDonors.length > 0
+          ? sinAllocationMapToDeductions(
+              defDonors,
+              reconcileSinDonorAllocation(
+                defDonors,
+                serpentCost,
+                this.defenderSerpentSinAlloc
+              )
+            )
+          : undefined;
+      const oracleDeds =
+        this.oracleBeastCloakUsed && defDonors.length > 0
+          ? sinAllocationMapToDeductions(
+              defDonors,
+              reconcileSinDonorAllocation(
+                defDonors,
+                3,
+                this.defenderOracleSinAlloc
+              )
+            )
+          : undefined;
       perTargetDecisions[ct.lockedTargetUnitId] = {
         useBloodbath: this.toggles.useBloodbath,
         extraBloodDiceSpent: this.toggles.extraBloodDiceSpent,
         targetBlessingSpent: this.toggles.targetBlessingSpent,
         serpentMoonSinSpent: this.toggles.serpentMoonSinSpent,
+        serpentMoonSinDeductions: serpentDeds,
         oracleBeastCloakUsed: this.oracleBeastCloakUsed,
+        oracleCloakSinDeductions: oracleDeds,
         mortalSufferingSinConverted: this.mortalSufferingCount,
         mortalSufferingRecipientId:
           this.mortalSufferingRecipientId || undefined,
@@ -690,6 +796,7 @@ export class CombatPanel {
       },
       scatterAngleDeg: this.scatterAngleDeg,
       perTargetDecisions,
+      sinDeductionsOverride,
       manualRedirectDie,
       manualActionDice,
       pauseBeforeUnfilledManualLedgeChecks: pauseForLedge,
@@ -734,6 +841,9 @@ export class CombatPanel {
       isHeavyWeapon: action.parsed.hasHeavy,
       isSubmachineGun: Boolean(action.isSubmachineGun),
       isSubmachineGunSecondBurst: isSmgSecond,
+      alsoSpellsCastIds: plan.bloodMagicCastSpent
+        ? ["up_bloodmagic"]
+        : undefined,
       isMeleeAttack: action.isMeleeAttack,
       isTrueAttack: Boolean(
         (action.isRangedAttack || action.isMeleeAttack) &&
@@ -745,6 +855,7 @@ export class CombatPanel {
       setsCharmOfAcediaPending: plan.setsCharmOfAcediaPending,
       consumesCharmOfAcedia: plan.consumesCharmOfAcedia,
       consumesTaediumRisky: plan.consumesTaediumRisky,
+      consumesDivingChargeBonus: plan.consumesDivingChargeBonus,
       marksReloadEndAfterSequence: plan.marksReloadEndAfterSequence,
       endsAttackerActivation: Boolean(plan.endsAttackerActivationReason),
       combatLogEntry: plan.combatLogEntry,
@@ -764,7 +875,10 @@ export class CombatPanel {
     this.toggles.useTaediumRisky = false;
     if (!plan.nextSubAttackRecommended) {
       this.toggles.useBloodMagic = false;
+      this.attackerSinAlloc = {};
     }
+    this.defenderSerpentSinAlloc = {};
+    this.defenderOracleSinAlloc = {};
     this.toggles.useBloodbath = false;
     this.toggles.extraBloodDiceSpent = 0;
     this.toggles.targetBlessingSpent = 0;
@@ -848,6 +962,7 @@ export class CombatPanel {
           attackerId: ct.attackerId,
           actionMode: "fight",
           actionKey: nextMelee.actionKey,
+          menuGroup: ct.menuGroup ?? "fight",
           isOffHand: nextMelee.isOffHand,
           lockedTargetUnitId: keepTgt,
           subAttackIndex: 1,
@@ -976,11 +1091,15 @@ export class CombatPanel {
     const ignoreLocks = state.activeActivation?.unitId !== ct.attackerId;
     const activeSeqKey =
       (ct.subAttackIndex ?? 1) > 1 ? ct.actionKey : undefined;
-    const allActions = extractUnitCombatActions(state, ruleset, ct.attackerId, {
+    const rawActions = extractUnitCombatActions(state, ruleset, ct.attackerId, {
       freeStrikeOnly: ct.actionMode === "free_strike",
       ignoreActivationLocks: ignoreLocks,
       activeSequenceActionKey: activeSeqKey,
     });
+    const allActions = filterCombatActionsForMenuGroup(
+      rawActions,
+      ct.menuGroup ?? "all"
+    );
     const action = this.getActiveActionOption(ct);
     if (!action) {
       this.panelEl.classList.add("hidden");
@@ -1148,10 +1267,104 @@ export class CombatPanel {
     const tgtBloodMax = tgtState?.markers.blood ?? 0;
     const tgtBlessMax = tgtState?.markers.blessing ?? 0;
 
+    // Compute attacker & defender Sin Donor Chips (for Spells, Black Heart, Blood Magic, Serpent Moon, Oracle Cloak)
+    const attackerSinDonors = getEligibleSinDonors(
+      state,
+      ruleset,
+      attacker.side,
+      attacker.id
+    );
+    const spellBaseSinCost = subIdx === 1 ? action.sinCostFixed ?? 0 : 0;
+    const activeBlackHeartSin =
+      this.toggles.useBlackHeart && preview?.blackHeartAvailable ? 1 : 0;
+    const activeBloodMagicSin =
+      subIdx === 1 && this.toggles.useBloodMagic && preview?.bloodMagicAvailable
+        ? 1
+        : 0;
+    const totalAttackerSinCost =
+      spellBaseSinCost + activeBlackHeartSin + activeBloodMagicSin;
+    if (totalAttackerSinCost > 0) {
+      this.attackerSinAlloc = reconcileSinDonorAllocation(
+        attackerSinDonors,
+        totalAttackerSinCost,
+        this.attackerSinAlloc
+      );
+    }
+    const attackerSinLabels: string[] = [];
+    if (spellBaseSinCost > 0) attackerSinLabels.push(`${action.shortLabel}`);
+    if (activeBlackHeartSin > 0) attackerSinLabels.push("Black Heart");
+    if (activeBloodMagicSin > 0) attackerSinLabels.push("Blood Magic");
+    const attackerSinChipsHtml =
+      totalAttackerSinCost > 0
+        ? renderSinDonorChipsHtml({
+            groupKey: "cbt-atk-sin",
+            donors: attackerSinDonors,
+            cost: totalAttackerSinCost,
+            allocation: this.attackerSinAlloc,
+            label: `${attackerSinLabels.join(" + ")} (${totalAttackerSinCost} Sin)`,
+            compact: true,
+          })
+        : "";
+
+    const lockedTargetProf = ct.lockedTargetUnitId
+      ? this.store.findUnitProfile(ct.lockedTargetUnitId)
+      : undefined;
+    const defenderSinDonors = lockedTargetProf
+      ? getEligibleSinDonors(
+          state,
+          ruleset,
+          lockedTargetProf.side,
+          lockedTargetProf.id
+        )
+      : [];
+    const activeSerpentSin = this.toggles.serpentMoonSinSpent ?? 0;
+    if (activeSerpentSin > 0) {
+      this.defenderSerpentSinAlloc = reconcileSinDonorAllocation(
+        defenderSinDonors,
+        activeSerpentSin,
+        this.defenderSerpentSinAlloc
+      );
+    }
+    const defenderSerpentChipsHtml =
+      activeSerpentSin > 0
+        ? renderSinDonorChipsHtml({
+            groupKey: "cbt-def-serpent",
+            donors: defenderSinDonors,
+            cost: activeSerpentSin,
+            allocation: this.defenderSerpentSinAlloc,
+            label: `Serpent Moon (${activeSerpentSin} Sin)`,
+            compact: true,
+          })
+        : "";
+
+    if (this.oracleBeastCloakUsed && def?.oracleBeastCloakAvailable) {
+      this.defenderOracleSinAlloc = reconcileSinDonorAllocation(
+        defenderSinDonors,
+        3,
+        this.defenderOracleSinAlloc
+      );
+    }
+    const defenderOracleChipsHtml =
+      this.oracleBeastCloakUsed && def?.oracleBeastCloakAvailable
+        ? renderSinDonorChipsHtml({
+            groupKey: "cbt-def-oracle",
+            donors: defenderSinDonors,
+            cost: 3,
+            allocation: this.defenderOracleSinAlloc,
+            label: "Oracle Cloak (3 Sin)",
+            compact: true,
+          })
+        : "";
+
+    const divingBonusPillHtml = preview?.divingChargeBonusActive
+      ? `<div class="cbt-diving-pill">🦅 +1D Diving Charge Armed (Next Melee Attack Only)</div>`
+      : "";
+
     // Marker & Court Reaction Controls
     const controlsHtml = action.isCharmOfAcedia
-      ? ""
+      ? attackerSinChipsHtml
       : `
+        ${divingBonusPillHtml}
         <div class="cbt-controls-grid">
           ${
             action.rollKind === "2d6"
@@ -1303,6 +1516,9 @@ export class CombatPanel {
               : ""
           }
         </div>
+        ${attackerSinChipsHtml}
+        ${defenderSerpentChipsHtml}
+        ${defenderOracleChipsHtml}
 
         ${
           preview?.mortalSufferingAvailable ||
@@ -1511,15 +1727,66 @@ export class CombatPanel {
 
     this.panelEl.classList.remove("hidden");
     this.panelDrag.clampIntoBounds();
-    this.bindPanelEvents(ct, action, def?.serpentMoonMaxSin ?? 0);
+    this.bindPanelEvents(ct, action, def?.serpentMoonMaxSin ?? 0, {
+      attackerSinDonors,
+      totalAttackerSinCost,
+      defenderSinDonors,
+      activeSerpentSin,
+      oracleCloakActive: Boolean(
+        this.oracleBeastCloakUsed && def?.oracleBeastCloakAvailable
+      ),
+    });
     this.callbacks.onTogglesChanged?.();
   }
 
   private bindPanelEvents(
     ct: CombatTargetingState,
     action: UnitCombatActionOption,
-    serpentMoonMaxSin: 0 | 2 | 4 | 6
+    serpentMoonMaxSin: 0 | 2 | 4 | 6,
+    sinCtx: {
+      attackerSinDonors: ReturnType<typeof getEligibleSinDonors>;
+      totalAttackerSinCost: number;
+      defenderSinDonors: ReturnType<typeof getEligibleSinDonors>;
+      activeSerpentSin: number;
+      oracleCloakActive: boolean;
+    }
   ): void {
+    if (sinCtx.totalAttackerSinCost > 0) {
+      bindSinDonorChipEvents(this.panelEl, {
+        groupKey: "cbt-atk-sin",
+        donors: sinCtx.attackerSinDonors,
+        cost: sinCtx.totalAttackerSinCost,
+        currentAllocation: this.attackerSinAlloc,
+        onChange: (next) => {
+          this.attackerSinAlloc = next;
+          this.render();
+        },
+      });
+    }
+    if (sinCtx.activeSerpentSin > 0) {
+      bindSinDonorChipEvents(this.panelEl, {
+        groupKey: "cbt-def-serpent",
+        donors: sinCtx.defenderSinDonors,
+        cost: sinCtx.activeSerpentSin,
+        currentAllocation: this.defenderSerpentSinAlloc,
+        onChange: (next) => {
+          this.defenderSerpentSinAlloc = next;
+          this.render();
+        },
+      });
+    }
+    if (sinCtx.oracleCloakActive) {
+      bindSinDonorChipEvents(this.panelEl, {
+        groupKey: "cbt-def-oracle",
+        donors: sinCtx.defenderSinDonors,
+        cost: 3,
+        currentAllocation: this.defenderOracleSinAlloc,
+        onChange: (next) => {
+          this.defenderOracleSinAlloc = next;
+          this.render();
+        },
+      });
+    }
     this.panelEl
       .querySelector<HTMLButtonElement>("#cbt-close-btn")
       ?.addEventListener("click", () => this.close());
@@ -1540,14 +1807,12 @@ export class CombatPanel {
         const state = this.store.getState();
         const ruleset = this.store.getRuleset();
         const ignoreLocks = state.activeActivation?.unitId !== ct.attackerId;
-        const nextAct = extractUnitCombatActions(
-          state,
-          ruleset,
-          ct.attackerId,
-          {
+        const nextAct = filterCombatActionsForMenuGroup(
+          extractUnitCombatActions(state, ruleset, ct.attackerId, {
             freeStrikeOnly: ct.actionMode === "free_strike",
             ignoreActivationLocks: ignoreLocks,
-          }
+          }),
+          ct.menuGroup ?? "all"
         ).find((a) => a.actionKey === nextKey);
         if (!nextAct) return;
         this.resetTogglesForNewAction();
@@ -1555,6 +1820,7 @@ export class CombatPanel {
           attackerId: ct.attackerId,
           actionMode: nextAct.actionMode,
           actionKey: nextAct.actionKey,
+          menuGroup: ct.menuGroup,
           isOffHand: nextAct.isOffHand,
           sinCost: nextAct.sinCostFixed,
           groundTargetMode: false,

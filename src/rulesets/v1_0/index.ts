@@ -1537,8 +1537,10 @@ export function extractInitialKeywordMarkers(
 }
 
 export * from "./activationRules";
+export * from "./leftHandPathRules";
 export * from "./loadoutRules";
 export * from "./combatRules";
+export * from "./moveLosRules";
 export * from "./terrainPrefabs";
 export * from "./stuntRules";
 export * from "./mapGen";

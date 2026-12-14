@@ -2,6 +2,7 @@ import { isBaseEligibleForMaxDiameterMm } from "../../../engine/combat";
 import {
   computeTerrainPiecesCentroid,
   distance2D,
+  extractUnifiedTerrainOutlinePolygons,
   isBaseInAreaTerrain,
   isBaseOnOrInUnifiedTerrain,
   isUnitNonBlocking,
@@ -487,11 +488,17 @@ function evaluateClaimNoMansLandObjectives(
       controlledBy = "contested";
     }
 
+    const footprintPolygons =
+      pieces.length > 0
+        ? extractUnifiedTerrainOutlinePolygons(groupKey, state.terrain)
+        : [];
+
     out.push({
       objectiveId: objId,
       label: marker?.label ?? pieces[0]?.compoundLabel ?? objId.toUpperCase(),
       center,
       radiusInches,
+      footprintPolygons,
       southUnitIds,
       northUnitIds,
       controlledBy,

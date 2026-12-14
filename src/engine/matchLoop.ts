@@ -221,6 +221,7 @@ export interface EvaluatedObjectiveStatus {
   label: string;
   center: Point2D;
   radiusInches: number;
+  footprintPolygons?: Point2D[][];
   southUnitIds: string[];
   northUnitIds: string[];
   controlledBy: "neutral" | "contested" | Side;
@@ -3062,6 +3063,7 @@ export function buildScenarioCanvasOverlaySpec(
       objectiveId: obj.objectiveId,
       center: obj.center,
       radiusInches: obj.radiusInches,
+      ...(obj.footprintPolygons ? { footprintPolygons: obj.footprintPolygons } : {}),
       controlledBy: obj.controlledBy,
       southCount: obj.southUnitIds.length,
       northCount: obj.northUnitIds.length,

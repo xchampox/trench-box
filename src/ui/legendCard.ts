@@ -89,7 +89,7 @@ export class LegendCard {
             👁 X-Ray (Tab)
           </button>
           <button type="button" class="mini-btn drag-reset-btn" data-drag-reset title="Reset legend position">↺</button>
-          <button type="button" class="mini-btn" id="legend-close-btn" title="Close Legend (? / L / Esc)">✕</button>
+          <button type="button" class="mini-btn" id="legend-close-btn" title="Close Legend (? / Esc)">✕</button>
         </div>
       </div>
 

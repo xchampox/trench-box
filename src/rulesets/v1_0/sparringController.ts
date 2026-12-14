@@ -171,6 +171,8 @@ export function formatBotPacketHeadline(
     }
     case "cast_slavemaster":
       return `Slavemaster (${packet.command}) ${unitTag(state, packet.yokeFiendId)}`;
+    case "cast_left_hand_path":
+      return `Left-Hand Path (${packet.actionKind}) ${unitTag(state, packet.unitId)}`;
     case "declare_attack": {
       const act = extractUnitCombatActions(state, ruleset, packet.unitId).find(
         (a) => a.actionKey === packet.actionKey
@@ -363,6 +365,30 @@ export function buildBotActionOverlaySpec(
               targetUnitId: pkt.targetUnitId ?? null,
               tone: isSpell ? "spell" : "attack",
               blastRadiusInches,
+            },
+          }
+        : {}),
+    };
+  }
+
+  if (pkt.type === "cast_left_hand_path") {
+    const u = state.units[pkt.unitId];
+    return {
+      ...baseSpec,
+      actorUnitId: pkt.unitId,
+      ghostPose: {
+        unitId: pkt.unitId,
+        x: pkt.x,
+        y: pkt.y,
+        z: pkt.z ?? u?.z ?? 0,
+        rot: pkt.rot ?? u?.rot ?? 0,
+      },
+      ...(u
+        ? {
+            attackLine: {
+              from: { x: u.x, y: u.y },
+              to: { x: pkt.x, y: pkt.y },
+              tone: "spell",
             },
           }
         : {}),

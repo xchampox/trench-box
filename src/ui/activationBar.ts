@@ -8,15 +8,20 @@ import {
 } from "../engine/dice";
 import { isUnitNonBlocking } from "../engine/geometry";
 import { isUnitLockedByMorpheanMind } from "../engine/matchLoop";
+import { evaluateStagedMoveGhost } from "../engine/stagedMove";
 import type { EngineStore } from "../engine/state";
 import type {
   CombatActionMode,
   ForcedMoveKind,
+  Point2D,
+  RedeployOverlaySpec,
   RollLogEntry,
   UnitProfile,
 } from "../engine/types";
 import {
+  buildLeftHandPathOverlaySpec,
   canCastDistinctSpell,
+  checkDivingChargeEligibility,
   computeChargeMoveAllowance,
   computeDashMoveAllowance,
   computeDashRollModifiers,
@@ -27,16 +32,25 @@ import {
   evaluateActivationEconomy,
   evaluateChargeTargetCandidates,
   evaluateEndOfActivationSearingFlames,
+  evaluateLeftHandPathAvailability,
   evaluateStartOfActivationHooks,
-  getEligibleSinBatteries,
+  getEligibleSinDonors,
   getEngagedOpposingUnits,
   getUnitTaediumSinGain,
   isSideAiControlled,
+  LEFT_HAND_PATH_RANGE_INCHES,
+  LEFT_HAND_PATH_SIN_COST,
+  LEFT_HAND_PATH_SPELL_ID,
+  reconcileSinDonorAllocation,
   resolveBaseArchetypeModelId,
   resolveEffectiveUnitKeywords,
   resolveUnitEffectiveFactionId,
+  sinAllocationMapToDeductions,
+  snapLeftHandPathCursor,
+  unitHasShadowWalker,
   unitHasShroudOfBalak,
   unitStandsUpWithoutPenalty,
+  validateLeftHandPathDestination,
   warbandHasCharmOfAcedia,
   type CachedAiPreview,
   type MatchActionPacket,
@@ -49,6 +63,10 @@ import {
   makeDraggable,
   type DraggableController,
 } from "./draggable";
+import {
+  bindSinDonorChipEvents,
+  renderSinDonorChipsHtml,
+} from "./sinDonorChips";
 
 export interface ActivationBarCallbacks {
   onToast: (message: string, tone?: ToastTone) => void;
@@ -58,6 +76,8 @@ export interface ActivationBarCallbacks {
   aiPreviewCache?: MemoizedAiPreviewCache;
   onConfirmBotAction?: () => void;
   onAutoDeployBot?: () => void;
+  onConfirmStagedMove?: () => boolean;
+  onCancelStagedMove?: () => boolean;
   onApplyReactionPacket?: (packet: MatchActionPacket) => void;
   onOpenCombatPanel?: (
     unitId: string,
@@ -66,6 +86,7 @@ export interface ActivationBarCallbacks {
       actionKey?: string;
       freeStrikeOnly?: boolean;
       ignoreActivationLocks?: boolean;
+      sinDeductions?: { unitId: string; amount: number }[];
     }
   ) => void;
   onOpenDangerousTerrainPrompt?: (
@@ -120,17 +141,29 @@ export class ActivationBar {
   // Dash popover transient state
   private dashDiceMod = 0;
   private dashLastRoll: RollLogEntry | null = null;
-  private dashAcediaCarrierId = "";
+  private dashAcediaSinAlloc: Record<string, number> = {};
 
   // Cast Spell popover transient state
   private selectedSpellId = "up_goetic_burninginferno";
   private customSpellName = "";
   private spellSinCost = 1;
-  private spellSinCarrierId = "";
+  private spellSinAlloc: Record<string, number> = {};
 
   // Defer popover transient state
   private deferSpendSin = false;
-  private deferSinCarrierId = "";
+  private deferSinAlloc: Record<string, number> = {};
+
+  // Shadow-Walker Retreat transient state
+  private shadowWalkerSinAlloc: Record<string, number> = {};
+
+  // Left-Hand Path (Hunter 24" teleport) transient state
+  private lhpActionKind: "move" | "dash" = "move";
+  private lhpSinAlloc: Record<string, number> = {};
+
+  // Pending reaction Sin donor chip state
+  private lastReactionIdForSin: string | null = null;
+  private reactionSinAlloc: Record<string, number> = {};
+  private reactionSerpentTier: 2 | 4 | 6 = 2;
 
   // End Activation Searing Flames transient state
   private searingCheckedEnemyIds = new Set<string>();
@@ -162,6 +195,10 @@ export class ActivationBar {
     return !this.rootEl.classList.contains("hidden");
   }
 
+  hasOpenPopover(): boolean {
+    return this.openPopover !== null;
+  }
+
   closeSubPopover(): boolean {
     if (!this.openPopover) return false;
     this.openPopover = null;
@@ -189,7 +226,190 @@ export class ActivationBar {
     this.subPopoverDragState = createDraggablePersistedState();
     this.selectedChargeTargetIds.clear();
     this.dashLastRoll = null;
+    this.dashAcediaSinAlloc = {};
+    this.spellSinAlloc = {};
+    this.deferSinAlloc = {};
+    this.shadowWalkerSinAlloc = {};
+    this.lhpSinAlloc = {};
+    this.lhpActionKind = "move";
     this.customSpellName = "";
+  }
+
+  /**
+   * Builds the generic `RedeployOverlaySpec` when `Left-Hand Path` placement mode is armed.
+   */
+  buildLeftHandPathOverlay(cursorWorld: Point2D | null): RedeployOverlaySpec | null {
+    const pick = this.store.getCanvasPickMode();
+    if (!pick || pick.kind !== "redeploy_point") return null;
+    const state = this.store.getState();
+    const ruleset = this.store.getRuleset();
+    const act = state.activeActivation;
+    if (!act || act.unitId !== pick.unitId) return null;
+
+    const staged = this.store.getStagedMove();
+    const stagedEval =
+      staged && staged.unitId === pick.unitId
+        ? evaluateStagedMoveGhost({
+            store: this.store,
+            staged,
+            shiftBypass: false,
+          })
+        : null;
+    const avail = evaluateLeftHandPathAvailability(state, ruleset, pick.unitId, {
+      stagedMove: staged,
+      stagedEval,
+    });
+    const useKind: "move" | "dash" =
+      this.lhpActionKind === "dash" && avail.canUseDash
+        ? "dash"
+        : avail.canUseMove
+        ? "move"
+        : "dash";
+    const u = state.units[pick.unitId];
+    if (!u) return null;
+    const originPos =
+      (useKind === "dash" ? avail.dashOriginPos : avail.moveOriginPos) ?? {
+        x: u.x,
+        y: u.y,
+        z: u.z,
+      };
+
+    return buildLeftHandPathOverlaySpec({
+      state,
+      ruleset,
+      unitId: pick.unitId,
+      originPos,
+      cursorWorld,
+    });
+  }
+
+  /**
+   * Handles left-clicking a battlefield point while `Left-Hand Path` targeting is armed.
+   */
+  handleCanvasRedeployPick(unitId: string, worldPoint: Point2D): boolean {
+    const pick = this.store.getCanvasPickMode();
+    if (!pick || pick.kind !== "redeploy_point" || pick.unitId !== unitId) {
+      return false;
+    }
+    const state = this.store.getState();
+    const ruleset = this.store.getRuleset();
+    const profile = this.store.findUnitProfile(unitId);
+    const u = state.units[unitId];
+    const act = state.activeActivation;
+    if (!profile || !u || !act || act.unitId !== unitId) {
+      this.store.clearCanvasPickMode();
+      return false;
+    }
+
+    const staged = this.store.getStagedMove();
+    const stagedEval =
+      staged && staged.unitId === unitId
+        ? evaluateStagedMoveGhost({
+            store: this.store,
+            staged,
+            shiftBypass: false,
+          })
+        : null;
+    const avail = evaluateLeftHandPathAvailability(state, ruleset, unitId, {
+      stagedMove: staged,
+      stagedEval,
+    });
+    const actionKind: "move" | "dash" =
+      this.lhpActionKind === "dash" && avail.canUseDash
+        ? "dash"
+        : avail.canUseMove
+        ? "move"
+        : "dash";
+    if (
+      (actionKind === "move" && !avail.canUseMove) ||
+      (actionKind === "dash" && !avail.canUseDash)
+    ) {
+      this.callbacks.onToast(
+        avail.blockedReason ?? "Left-Hand Path requires an active Move or Dash ACTION.",
+        "error"
+      );
+      this.store.clearCanvasPickMode();
+      return true;
+    }
+
+    const donors = getEligibleSinDonors(state, ruleset, profile.side, unitId);
+    const reconciled = reconcileSinDonorAllocation(
+      donors,
+      LEFT_HAND_PATH_SIN_COST,
+      this.lhpSinAlloc
+    );
+    const deds = sinAllocationMapToDeductions(donors, reconciled);
+    if (deds.reduce((s, d) => s + d.amount, 0) < LEFT_HAND_PATH_SIN_COST) {
+      this.callbacks.onToast(
+        `Requires ${LEFT_HAND_PATH_SIN_COST} Sin to cast Left-Hand Path.`,
+        "error"
+      );
+      return true;
+    }
+
+    const originPos =
+      (actionKind === "dash" ? avail.dashOriginPos : avail.moveOriginPos) ?? {
+        x: u.x,
+        y: u.y,
+        z: u.z,
+      };
+    const preSpent =
+      actionKind === "dash"
+        ? avail.preTeleportDashSpent
+        : avail.preTeleportMoveSpent;
+
+    const snapped = snapLeftHandPathCursor({
+      state,
+      ruleset,
+      unitId,
+      cursorWorld: worldPoint,
+    });
+    const check = validateLeftHandPathDestination({
+      state,
+      ruleset,
+      unitId,
+      candidatePos: snapped,
+      originPos,
+    });
+    if (!check.valid) {
+      this.callbacks.onToast(
+        `⛔ ${check.reason ?? "Illegal Left-Hand Path destination."}`,
+        "error"
+      );
+      return true;
+    }
+
+    this.store.redeployActivatedUnit({
+      unitId,
+      x: check.destPos.x,
+      y: check.destPos.y,
+      z: check.destPos.z,
+      rot: u.rot,
+      spellId: LEFT_HAND_PATH_SPELL_ID,
+      actionKind,
+      preRedeploySpentInches: preSpent,
+      deductions: deds.map((d) => ({
+        unitId: d.unitId,
+        markerId: "sin",
+        amount: d.amount,
+      })),
+    });
+
+    const actAfter = this.store.getState().activeActivation;
+    const remAfter = actAfter
+      ? actionKind === "dash"
+        ? Math.max(0, actAfter.dashAllowanceInches - actAfter.dashUsedInches)
+        : Math.max(0, actAfter.moveAllowanceInches - actAfter.moveUsedInches)
+      : 0;
+    this.callbacks.onToast(
+      `🌀 [${profile.code}] Left-Hand Path (−${LEFT_HAND_PATH_SIN_COST} Sin, ${check.gap3DFromOrigin.toFixed(
+        1
+      )}" onto ${check.contactTerrainLabel ?? "terrain"}) — ${remAfter.toFixed(
+        1
+      )}" ${actionKind === "dash" ? "Dash" : "Move"} remaining (Ctrl+Z to undo).`,
+      "success"
+    );
+    return true;
   }
 
   private handleStartActivation(profile: UnitProfile): void {
@@ -308,13 +528,8 @@ export class ActivationBar {
     this.dashDiceMod = clampInt(mods.diceMod, MIN_DICE_MOD, MAX_DICE_MOD);
     this.dashLastRoll = null;
     if (profile) {
-      const batteries = getEligibleSinBatteries(
-        state,
-        ruleset,
-        profile.side,
-        unitId
-      );
-      this.dashAcediaCarrierId = batteries[0]?.unitId ?? "";
+      const donors = getEligibleSinDonors(state, ruleset, profile.side, unitId);
+      this.dashAcediaSinAlloc = reconcileSinDonorAllocation(donors, 1);
     }
     this.openPopover = "dash";
     this.render();
@@ -353,13 +568,11 @@ export class ActivationBar {
       this.spellSinCost = 1;
     }
     if (profile) {
-      const batteries = getEligibleSinBatteries(
-        state,
-        ruleset,
-        profile.side,
-        unitId
+      const donors = getEligibleSinDonors(state, ruleset, profile.side, unitId);
+      this.spellSinAlloc = reconcileSinDonorAllocation(
+        donors,
+        this.spellSinCost
       );
-      this.spellSinCarrierId = batteries[0]?.unitId ?? "";
     }
     this.openPopover = "spell";
     this.render();
@@ -370,14 +583,9 @@ export class ActivationBar {
     const ruleset = this.store.getRuleset();
     const profile = this.store.findUnitProfile(unitId);
     if (profile) {
-      const batteries = getEligibleSinBatteries(
-        state,
-        ruleset,
-        profile.side,
-        unitId
-      );
-      this.deferSinCarrierId = batteries[0]?.unitId ?? "";
-      this.deferSpendSin = batteries.length > 0;
+      const donors = getEligibleSinDonors(state, ruleset, profile.side, unitId);
+      this.deferSinAlloc = reconcileSinDonorAllocation(donors, 1);
+      this.deferSpendSin = donors.length > 0;
     }
     this.openPopover = "defer";
     this.render();
@@ -863,18 +1071,17 @@ export class ActivationBar {
       );
 
       const hasAcedia = warbandHasCharmOfAcedia(state, ruleset, profile.side);
-      const sinBatteries = getEligibleSinBatteries(
+      const sinDonors = getEligibleSinDonors(
         state,
         ruleset,
         profile.side,
         profile.id
       );
-      if (
-        this.dashAcediaCarrierId &&
-        !sinBatteries.some((b) => b.unitId === this.dashAcediaCarrierId)
-      ) {
-        this.dashAcediaCarrierId = sinBatteries[0]?.unitId ?? "";
-      }
+      this.dashAcediaSinAlloc = reconcileSinDonorAllocation(
+        sinDonors,
+        1,
+        this.dashAcediaSinAlloc
+      );
 
       const acediaAlreadyCast = !canCastDistinctSpell(
         act.spellsCastIds,
@@ -884,21 +1091,17 @@ export class ActivationBar {
       ).allowed;
 
       const acediaHtml =
-        hasAcedia && sinBatteries.length > 0 && !acediaAlreadyCast
+        hasAcedia && sinDonors.length > 0 && !acediaAlreadyCast
           ? `
-            <div class="act-acedia-row">
-              <select id="act-acedia-carrier" class="field-input compact-select">
-                ${sinBatteries
-                  .map(
-                    (b) =>
-                      `<option value="${escapeHtml(b.unitId)}" ${
-                        b.unitId === this.dashAcediaCarrierId ? "selected" : ""
-                      }>[${escapeHtml(b.code)}] ${escapeHtml(b.name)} (${
-                        b.sinCount
-                      } Sin)</option>`
-                  )
-                  .join("")}
-              </select>
+            <div class="act-acedia-col">
+              ${renderSinDonorChipsHtml({
+                groupKey: "act-dash-acedia",
+                donors: sinDonors,
+                cost: 1,
+                allocation: this.dashAcediaSinAlloc,
+                label: "Charm of Acedia (1 Sin)",
+                compact: true,
+              })}
               <button type="button" id="act-dash-acedia" class="action-btn brass-btn compact-btn">
                 ✦ Charm of Acedia (1 Sin → Auto-Pass)
               </button>
@@ -1093,19 +1296,18 @@ export class ActivationBar {
           }),
       ];
 
-      const sinBatteries = getEligibleSinBatteries(
+      const sinDonors = getEligibleSinDonors(
         state,
         ruleset,
         profile.side,
         profile.id
       );
-      if (
-        this.spellSinCarrierId &&
-        this.spellSinCarrierId !== "__none__" &&
-        !sinBatteries.some((b) => b.unitId === this.spellSinCarrierId)
-      ) {
-        this.spellSinCarrierId = sinBatteries[0]?.unitId ?? "__none__";
-      }
+      const totalSinPool = sinDonors.reduce((s, d) => s + d.sinCount, 0);
+      this.spellSinAlloc = reconcileSinDonorAllocation(
+        sinDonors,
+        this.spellSinCost,
+        this.spellSinAlloc
+      );
 
       const activeSpellKey =
         this.selectedSpellId === "__custom__"
@@ -1117,13 +1319,10 @@ export class ActivationBar {
         econ.hasShroudOfBalak,
         act.refereeOverride
       );
-      const selectedCarrier = sinBatteries.find(
-        (b) => b.unitId === this.spellSinCarrierId
-      );
       const insufficientSin =
-        this.spellSinCost > 0 &&
-        this.spellSinCarrierId !== "__none__" &&
-        (!selectedCarrier || selectedCarrier.sinCount < this.spellSinCost);
+        this.spellSinCost > 0 && totalSinPool < this.spellSinCost;
+      const isLeftHandPathSpell =
+        this.selectedSpellId === LEFT_HAND_PATH_SPELL_ID;
 
       const isCombatPanelSpell =
         Boolean(this.callbacks.onOpenCombatPanel) &&
@@ -1132,7 +1331,18 @@ export class ActivationBar {
           "up_rainingblood",
           "up_dispassionategaze",
           "up_goetic_sloth_charmofacedia",
+          "up_goetic_pride_lightofsamael",
         ].includes(this.selectedSpellId);
+
+      const donorChipsHtml =
+        this.spellSinCost > 0
+          ? renderSinDonorChipsHtml({
+              groupKey: "act-spell-sin",
+              donors: sinDonors,
+              cost: this.spellSinCost,
+              allocation: this.spellSinAlloc,
+            })
+          : "";
 
       return `
         <div class="act-sub-popover">
@@ -1149,44 +1359,25 @@ export class ActivationBar {
             </div>
           </div>
 
-          <div class="grid-2col">
-            <div>
-              <label class="field-label" for="act-spell-select">Spell</label>
-              <select id="act-spell-select" class="field-input compact-select">
-                ${presetSpells
-                  .map(
-                    (sp) =>
-                      `<option value="${escapeHtml(sp.id)}" ${
-                        sp.id === this.selectedSpellId ? "selected" : ""
-                      }>${escapeHtml(sp.name)} [${sp.castsThisActivation}/${
-                        sp.maxCastsPerActivation
-                      }]</option>`
-                  )
-                  .join("")}
-                <option value="__custom__" ${
-                  this.selectedSpellId === "__custom__" ? "selected" : ""
-                }>Custom Spell...</option>
-              </select>
-            </div>
-            <div>
-              <label class="field-label" for="act-spell-carrier">Sin Battery (DEMONIC / Lust)</label>
-              <select id="act-spell-carrier" class="field-input compact-select">
-                ${sinBatteries
-                  .map(
-                    (b) =>
-                      `<option value="${escapeHtml(b.unitId)}" ${
-                        b.unitId === this.spellSinCarrierId ? "selected" : ""
-                      }>[${escapeHtml(b.code)}] (${b.sinCount} Sin)</option>`
-                  )
-                  .join("")}
-                <option value="__none__" ${
-                  this.spellSinCarrierId === "__none__" ||
-                  sinBatteries.length === 0
-                    ? "selected"
-                    : ""
-                }>0 Sin / Manual</option>
-              </select>
-            </div>
+          <div>
+            <label class="field-label" for="act-spell-select">Spell</label>
+            <select id="act-spell-select" class="field-input compact-select">
+              ${presetSpells
+                .map(
+                  (sp) =>
+                    `<option value="${escapeHtml(sp.id)}" ${
+                      sp.id === this.selectedSpellId ? "selected" : ""
+                    }>${escapeHtml(sp.name)} [${sp.castsThisActivation}/${
+                      sp.maxCastsPerActivation >= 99
+                        ? "∞"
+                        : sp.maxCastsPerActivation
+                    }]</option>`
+                )
+                .join("")}
+              <option value="__custom__" ${
+                this.selectedSpellId === "__custom__" ? "selected" : ""
+              }>Custom Spell...</option>
+            </select>
           </div>
 
           ${
@@ -1196,6 +1387,8 @@ export class ActivationBar {
                 )}" />`
               : ""
           }
+
+          ${donorChipsHtml}
 
           <div class="assist-mod-row">
             <span class="assist-mod-lbl">Sin Cost</span>
@@ -1209,17 +1402,23 @@ export class ActivationBar {
               }>+</button>
             </div>
             ${
-              isCombatPanelSpell
+              isLeftHandPathSpell
+                ? `<button type="button" id="act-spell-arm-lhp" class="action-btn primary-btn compact-btn" ${
+                    insufficientSin ? "disabled" : ""
+                  }>🌀 Arm 24" Teleport Ring →</button>`
+                : isCombatPanelSpell
                 ? `<button type="button" id="act-spell-open-combat" class="action-btn primary-btn compact-btn" ${
-                    !castCheck.allowed ? "disabled" : ""
-                  } title="Arms targeting in Tactical Combat without marking cast until Resolve commits">🎯 Aim &amp; Cast in Combat →</button>`
+                    !castCheck.allowed || insufficientSin ? "disabled" : ""
+                  } title="Arms targeting in Tactical Combat with selected Sin donors">🎯 Aim &amp; Cast in Combat →</button>`
                 : `<button
                     type="button"
                     id="act-spell-commit"
                     class="action-btn primary-btn compact-btn"
                     ${!castCheck.allowed || insufficientSin ? "disabled" : ""}
                   >
-                    ✦ Cast (${castCheck.currentCount}/${castCheck.maxAllowed})
+                    ✦ Cast (${castCheck.currentCount}/${
+                    castCheck.maxAllowed >= 99 ? "∞" : castCheck.maxAllowed
+                  })
                   </button>`
             }
           </div>
@@ -1237,18 +1436,17 @@ export class ActivationBar {
 
     // 5. DEFER (ENTROPY'S ARROW) POPOVER
     if (this.openPopover === "defer") {
-      const sinBatteries = getEligibleSinBatteries(
+      const sinDonors = getEligibleSinDonors(
         state,
         ruleset,
         profile.side,
         profile.id
       );
-      if (
-        this.deferSinCarrierId &&
-        !sinBatteries.some((b) => b.unitId === this.deferSinCarrierId)
-      ) {
-        this.deferSinCarrierId = sinBatteries[0]?.unitId ?? "";
-      }
+      this.deferSinAlloc = reconcileSinDonorAllocation(
+        sinDonors,
+        1,
+        this.deferSinAlloc
+      );
 
       return `
         <div class="act-sub-popover">
@@ -1264,26 +1462,19 @@ export class ActivationBar {
           </div>
           <label class="checkbox-row">
             <input type="checkbox" id="act-defer-spend" ${
-              this.deferSpendSin && sinBatteries.length > 0 ? "checked" : ""
-            } ${sinBatteries.length === 0 ? "disabled" : ""} />
+              this.deferSpendSin && sinDonors.length > 0 ? "checked" : ""
+            } ${sinDonors.length === 0 ? "disabled" : ""} />
             <span>Spend 1 Sin Marker (Entropy's Arrow)</span>
           </label>
           ${
-            this.deferSpendSin && sinBatteries.length > 0
-              ? `
-                <select id="act-defer-carrier" class="field-input compact-select">
-                  ${sinBatteries
-                    .map(
-                      (b) =>
-                        `<option value="${escapeHtml(b.unitId)}" ${
-                          b.unitId === this.deferSinCarrierId ? "selected" : ""
-                        }>[${escapeHtml(b.code)}] ${escapeHtml(b.name)} (${
-                          b.sinCount
-                        } Sin)</option>`
-                    )
-                    .join("")}
-                </select>
-              `
+            this.deferSpendSin && sinDonors.length > 0
+              ? renderSinDonorChipsHtml({
+                  groupKey: "act-defer-sin",
+                  donors: sinDonors,
+                  cost: 1,
+                  allocation: this.deferSinAlloc,
+                  compact: true,
+                })
               : ""
           }
           <div class="act-pop-foot">
@@ -1446,6 +1637,213 @@ export class ActivationBar {
       );
     }
 
+    const stagedMove = this.store.getStagedMove();
+    const stagedEval =
+      stagedMove &&
+      (stagedMove.unitId === profile.id ||
+        stagedMove.unitId === act.fireteamPartnerId)
+        ? evaluateStagedMoveGhost({
+            store: this.store,
+            staged: stagedMove,
+            shiftBypass: false,
+          })
+        : null;
+
+    if (
+      stagedMove &&
+      (stagedMove.unitId === profile.id ||
+        stagedMove.unitId === act.fireteamPartnerId)
+    ) {
+      if (stagedMove.awaitingDashUnlock) {
+        const tailDist = stagedEval
+          ? stagedEval.effectiveMoveDist.toFixed(1)
+          : "—";
+        stripParts.push(`
+          <div class="act-staged-move-bar awaiting-dash">
+            <span>📍 <strong>Dash Tail (${tailDist}")</strong> — Roll Dash to unlock 1-click confirm</span>
+            <button type="button" id="act-staged-roll-dash" class="mini-btn primary-mini" title="Open Risky Dash roll at current safe position">💨 Roll Dash (Risky)</button>
+            <button type="button" id="act-staged-cancel" class="mini-btn" title="Clear parked Dash tail (Esc)">✕ Cancel Move</button>
+          </div>
+        `);
+      } else {
+        const actionWord =
+          stagedMove.dragMode === "dash"
+            ? "Dash"
+            : stagedMove.dragMode === "charge"
+            ? "Charge"
+            : stagedMove.dragMode === "retreat"
+            ? "Retreat"
+            : "Move";
+        const stopDist = stagedEval
+          ? stagedEval.clampedEffectiveDist.toFixed(1)
+          : stagedMove.maxMoveInches.toFixed(1);
+        const scoutSuffix =
+          stagedEval && stagedEval.isClamped
+            ? ` • Scout ${stagedEval.effectiveMoveDist.toFixed(1)}"`
+            : "";
+
+        // Deliverable 4: Detect >= 3.0" Diving Charge eligibility on staged Charge move
+        let divingChargeToggleHtml = "";
+        if (
+          stagedEval &&
+          (stagedMove.dragMode === "charge" || act.movementSlot === "charge")
+        ) {
+          const minDiveDrop =
+            ruleset.movement.divingChargeMinDropInches ??
+            ruleset.movement.fallMinDropInches ??
+            3.0;
+          const fe = stagedEval.fallEvents[0] ?? null;
+          const dropInches = fe
+            ? fe.dropInches
+            : stagedMove.startZ - stagedEval.landingZ;
+          if (dropInches >= minDiveDrop - 1e-4) {
+            const diveElig = checkDivingChargeEligibility(
+              state,
+              ruleset,
+              stagedMove.unitId,
+              {
+                dropInches,
+                fallLandingPos: fe?.fallLandingPos ?? stagedEval.landingPos,
+                fallLandingZ: fe?.fallLandingZ ?? stagedEval.landingZ,
+                chargerRot: stagedMove.desiredRot,
+                forceChargeContext: true,
+              }
+            );
+            if (diveElig.eligible) {
+              const diveOn = stagedMove.preferDivingCharge !== false;
+              divingChargeToggleHtml = `
+                <button
+                  type="button"
+                  id="act-staged-diving-toggle"
+                  class="mini-chip act-diving-toggle ${diveOn ? "active" : ""}"
+                  title="Toggle Diving Charge (v1.1 Rulebook p. 22): Risky Roll → +1D Next Melee & Skip Fall Injury on Pass; Taken Down + Fall Injury on Fail. Turn OFF for normal non-Risky Jump-Down Charge."
+                >
+                  🦅 Diving Charge (${dropInches.toFixed(1)}" Drop • ${
+                diveOn
+                  ? "ON: Risky → +1D Melee, Skip Fall"
+                  : "OFF: Standard Jump-Down"
+              })
+                </button>
+              `;
+            }
+          }
+        }
+
+        stripParts.push(`
+          <div class="act-staged-move-bar">
+            <span>📍 <strong>Staged ${actionWord} (${stopDist}"${scoutSuffix})</strong></span>
+            ${divingChargeToggleHtml}
+            <button type="button" id="act-staged-confirm" class="mini-btn primary-mini" title="Commit ${actionWord} to ${stopDist}&quot; stop (Space • Ctrl+Z undoable)">✓ Confirm ${actionWord}</button>
+            <button type="button" id="act-staged-cancel" class="mini-btn" title="Clear parked ghost cleanly with zero state mutation (Esc)">✕ Cancel Move</button>
+          </div>
+        `);
+      }
+    }
+
+    // Deliverable 3: Hunter Left-Hand Path (2 Sin • 24" Ring) Armed Strip
+    const lhpAvail = evaluateLeftHandPathAvailability(state, ruleset, profile.id, {
+      stagedMove,
+      stagedEval,
+    });
+    const pickModeNow = this.store.getCanvasPickMode();
+    const lhpArmed =
+      pickModeNow?.kind === "redeploy_point" &&
+      pickModeNow.unitId === profile.id;
+    const lhpSinDonors =
+      lhpAvail.hasSpell && lhpArmed
+        ? getEligibleSinDonors(state, ruleset, profile.side, profile.id)
+        : [];
+    if (lhpArmed && lhpAvail.hasSpell) {
+      if (this.lhpActionKind === "dash" && !lhpAvail.canUseDash && lhpAvail.canUseMove) {
+        this.lhpActionKind = "move";
+      } else if (
+        this.lhpActionKind === "move" &&
+        !lhpAvail.canUseMove &&
+        lhpAvail.canUseDash
+      ) {
+        this.lhpActionKind = "dash";
+      }
+      this.lhpSinAlloc = reconcileSinDonorAllocation(
+        lhpSinDonors,
+        LEFT_HAND_PATH_SIN_COST,
+        this.lhpSinAlloc
+      );
+      const useDash = this.lhpActionKind === "dash";
+      const preSpent = useDash
+        ? lhpAvail.preTeleportDashSpent
+        : lhpAvail.preTeleportMoveSpent;
+      const curRem = useDash
+        ? lhpAvail.remainingDashInches
+        : lhpAvail.remainingMoveInches;
+      const postRem = Math.max(0, Number((curRem - preSpent).toFixed(1)));
+
+      const modeToggleHtml = `
+        <div class="segmented-group act-lhp-mode-seg">
+          <button
+            type="button"
+            class="seg-btn ${!useDash ? "active" : ""}"
+            data-lhp-kind="move"
+            ${!lhpAvail.canUseMove ? "disabled" : ""}
+            title="Cast Left-Hand Path during Move ACTION (${lhpAvail.remainingMoveInches.toFixed(
+              1
+            )}&quot; remaining)"
+          >Using: Move (${lhpAvail.remainingMoveInches.toFixed(1)}")</button>
+          <button
+            type="button"
+            class="seg-btn ${useDash ? "active" : ""}"
+            data-lhp-kind="dash"
+            ${!lhpAvail.canUseDash ? "disabled" : ""}
+            title="${
+              lhpAvail.canUseDash
+                ? `Cast Left-Hand Path during Dash ACTION (${lhpAvail.remainingDashInches.toFixed(
+                    1
+                  )}" remaining)`
+                : "Roll & pass Dash (Risky) first to unlock Dash teleporting"
+            }"
+          >Using: Dash${
+            lhpAvail.canUseDash
+              ? ` (${lhpAvail.remainingDashInches.toFixed(1)}")`
+              : " (Locked)"
+          }</button>
+        </div>
+      `;
+
+      const preSpentHint =
+        preSpent > 0.01
+          ? `<span class="rs-micro-hint">Mid-${useDash ? "Dash" : "Move"} (${preSpent.toFixed(
+              1
+            )}" spent → ${postRem.toFixed(1)}" left after teleport)</span>`
+          : `<span class="rs-micro-hint">Click terrain within 24" (&gt;1" from enemies) • ${postRem.toFixed(
+              1
+            )}" ${useDash ? "Dash" : "Move"} left after teleport</span>`;
+
+      stripParts.push(`
+        <div class="act-lhp-strip">
+          <div class="act-lhp-top">
+            <span>🌀 <strong>Left-Hand Path (2 Sin • 24")</strong></span>
+            ${modeToggleHtml}
+            ${preSpentHint}
+            <button type="button" id="act-lhp-cancel" class="mini-btn" title="Cancel Left-Hand Path targeting without spending Sin (Esc)">✕ Cancel (Esc)</button>
+          </div>
+          ${renderSinDonorChipsHtml({
+            groupKey: "act-lhp-sin",
+            donors: lhpSinDonors,
+            cost: LEFT_HAND_PATH_SIN_COST,
+            allocation: this.lhpSinAlloc,
+            label: "Pay 2 Sin",
+            compact: true,
+          })}
+        </div>
+      `);
+    } else if (lhpAvail.hasSpell && lhpAvail.needsDashRollHint && lhpAvail.canAffordSin) {
+      stripParts.push(`
+        <div class="act-lhp-hint-row">
+          <span>🌀 Left-Hand Path: Move spent — roll <strong>Dash (Risky)</strong> to unlock Dash teleporting</span>
+          <button type="button" id="act-lhp-roll-dash" class="mini-btn primary-mini">💨 Roll Dash (Risky)</button>
+        </div>
+      `);
+    }
+
     for (const hook of hooks) {
       if (hook.dangerousTerrain) {
         stripParts.push(
@@ -1506,15 +1904,50 @@ export class ActivationBar {
       }
     }
 
+    const hasShadowWalker = unitHasShadowWalker(profile, ruleset.catalog);
+    const shadowWalkerCast = act.spellsCastIds.includes("up_shadowwalker");
+    const shadowWalkerDonors =
+      act.movementSlot === "retreat" &&
+      econ.engagedEnemies.length > 0 &&
+      hasShadowWalker &&
+      !shadowWalkerCast
+        ? getEligibleSinDonors(state, ruleset, profile.side, profile.id)
+        : [];
     if (
       act.movementSlot === "retreat" &&
       econ.engagedEnemies.length > 0
     ) {
-      stripParts.push(
-        `<span class="act-hook-warn">⚔ Free Strike (1 Melee Weapon each from ${econ.engagedEnemies
-          .map((e) => `[${escapeHtml(e.code)}]`)
-          .join(", ")}) before moving — end &gt;1.0"!</span>`
-      );
+      if (shadowWalkerCast) {
+        stripParts.push(
+          `<span class="act-hook-done">🌑 Shadow-Walker Active — Free Strikes Negated! End &gt;1.0" away.</span>`
+        );
+      } else {
+        stripParts.push(
+          `<span class="act-hook-warn">⚔ Free Strike (1 Melee Weapon each from ${econ.engagedEnemies
+            .map((e) => `[${escapeHtml(e.code)}]`)
+            .join(", ")}) before moving — end &gt;1.0"!</span>`
+        );
+        if (hasShadowWalker && shadowWalkerDonors.length > 0) {
+          this.shadowWalkerSinAlloc = reconcileSinDonorAllocation(
+            shadowWalkerDonors,
+            1,
+            this.shadowWalkerSinAlloc
+          );
+          stripParts.push(`
+            <div class="act-shadow-walker-row">
+              ${renderSinDonorChipsHtml({
+                groupKey: "act-sw-sin",
+                donors: shadowWalkerDonors,
+                cost: 1,
+                allocation: this.shadowWalkerSinAlloc,
+                label: "Shadow-Walker (1 Sin)",
+                compact: true,
+              })}
+              <button type="button" id="act-cast-shadow-walker" class="mini-btn primary-mini" title="Spend 1 Sin to cast Shadow-Walker and retreat without Free Strikes">🌑 Cast Shadow-Walker (1 Sin)</button>
+            </div>
+          `);
+        }
+      }
     }
 
     const sel = this.store.getSelection();
@@ -1562,6 +1995,29 @@ export class ActivationBar {
     );
 
     const subPopoverHtml = this.renderSubPopoverHtml(profile);
+
+    const lhpBtnHtml = lhpAvail.hasSpell
+      ? `
+        <button
+          type="button"
+          id="act-btn-lhp"
+          class="act-btn act-lhp-btn ${lhpArmed ? "active" : ""}"
+          ${!lhpAvail.canCastNow && !lhpArmed ? "disabled" : ""}
+          title="${escapeHtml(
+            lhpAvail.canCastNow
+              ? `Left-Hand Path (2 Sin • 24" Ring): Teleport to terrain >1" from enemies during Move or Dash (repeatable)`
+              : lhpAvail.blockedReason ??
+                  "Left-Hand Path unavailable right now."
+          )}"
+        >
+          🌀 Left-Hand Path (2 Sin • 24")${
+            lhpAvail.castsSoFarThisActivation > 0
+              ? ` ×${lhpAvail.castsSoFarThisActivation}`
+              : ""
+          }
+        </button>
+      `
+      : "";
 
     const taediumBtnHtml = econ.taediumStatus.visible
       ? `
@@ -1717,7 +2173,12 @@ export class ActivationBar {
             class="act-btn ${act.fightUsed ? "passed" : ""}"
             ${!econ.fightStatus.enabled ? "disabled" : ""}
             title="${escapeHtml(
-              econ.fightStatus.reason ?? 'Log Melee Fight Action (≤1" enemy)'
+              econ.fightStatus.reason ??
+                (econ.canTortureFriendly && !econ.isEngaged
+                  ? 'Torture ACTION (Friendly non-DEMONIC ≤1" via Torture Instrument)'
+                  : econ.canTortureFriendly
+                  ? 'Fight (Enemy ≤1") or Torture ACTION (Friendly non-DEMONIC ≤1")'
+                  : 'Log Melee Fight Action (≤1" enemy)')
             )}"
           >
             🗡 Fight${act.fightUsed ? " ✓" : ""}
@@ -1746,6 +2207,7 @@ export class ActivationBar {
             }
           </button>
 
+          ${lhpBtnHtml}
           ${taediumBtnHtml}
 
           <button
@@ -1991,6 +2453,167 @@ export class ActivationBar {
           );
           this.callbacks.onPanToUnit(act.fireteamPartnerId);
         }
+      });
+
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#act-staged-confirm")
+      ?.addEventListener("click", () => {
+        this.callbacks.onConfirmStagedMove?.();
+      });
+
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#act-staged-cancel")
+      ?.addEventListener("click", () => {
+        this.callbacks.onCancelStagedMove?.();
+      });
+
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#act-staged-roll-dash")
+      ?.addEventListener("click", () => {
+        this.openDashPopover(profile.id);
+      });
+
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#act-staged-diving-toggle")
+      ?.addEventListener("click", () => {
+        const curStaged = this.store.getStagedMove();
+        if (!curStaged) return;
+        const nextVal = curStaged.preferDivingCharge === false;
+        this.store.setStagedMovePreferDivingCharge(nextVal);
+      });
+
+    // Left-Hand Path button, mode toggle, cancel, and 2-Sin donor chips
+    const stagedNow = this.store.getStagedMove();
+    const stagedEvalNow =
+      stagedNow && stagedNow.unitId === profile.id
+        ? evaluateStagedMoveGhost({
+            store: this.store,
+            staged: stagedNow,
+            shiftBypass: false,
+          })
+        : null;
+    const lhpAvailBind = evaluateLeftHandPathAvailability(
+      state,
+      ruleset,
+      profile.id,
+      { stagedMove: stagedNow, stagedEval: stagedEvalNow }
+    );
+    const pickNow = this.store.getCanvasPickMode();
+    const lhpPickActive =
+      pickNow?.kind === "redeploy_point" && pickNow.unitId === profile.id;
+
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#act-btn-lhp")
+      ?.addEventListener("click", () => {
+        this.store.dismissUnpinnedLoS();
+        this.openPopover = null;
+        if (lhpPickActive) {
+          this.store.clearCanvasPickMode();
+          return;
+        }
+        if (!lhpAvailBind.canCastNow) return;
+        this.lhpActionKind = lhpAvailBind.defaultActionKind ?? "move";
+        const donors = getEligibleSinDonors(
+          state,
+          ruleset,
+          profile.side,
+          profile.id
+        );
+        this.lhpSinAlloc = reconcileSinDonorAllocation(
+          donors,
+          LEFT_HAND_PATH_SIN_COST,
+          this.lhpSinAlloc
+        );
+        this.store.setCanvasPickMode({
+          kind: "redeploy_point",
+          unitId: profile.id,
+          maxRangeInches: LEFT_HAND_PATH_RANGE_INCHES,
+          label: "Left-Hand Path",
+        });
+      });
+
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#act-lhp-cancel")
+      ?.addEventListener("click", () => {
+        this.store.clearCanvasPickMode();
+      });
+
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#act-lhp-roll-dash")
+      ?.addEventListener("click", () => {
+        this.openDashPopover(profile.id);
+      });
+
+    this.rootEl
+      .querySelectorAll<HTMLButtonElement>("[data-lhp-kind]")
+      .forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const kind = btn.dataset.lhpKind;
+          if (kind === "move" || kind === "dash") {
+            this.lhpActionKind = kind;
+            this.render();
+          }
+        });
+      });
+
+    if (lhpPickActive) {
+      const lhpDonors = getEligibleSinDonors(
+        state,
+        ruleset,
+        profile.side,
+        profile.id
+      );
+      bindSinDonorChipEvents(this.rootEl, {
+        groupKey: "act-lhp-sin",
+        donors: lhpDonors,
+        cost: LEFT_HAND_PATH_SIN_COST,
+        currentAllocation: this.lhpSinAlloc,
+        onChange: (next) => {
+          this.lhpSinAlloc = next;
+          this.render();
+        },
+      });
+    }
+
+    // Shadow-Walker Retreat 1-Sin chip events
+    const swDonorsBind = getEligibleSinDonors(
+      state,
+      ruleset,
+      profile.side,
+      profile.id
+    );
+    if (swDonorsBind.length > 0) {
+      bindSinDonorChipEvents(this.rootEl, {
+        groupKey: "act-sw-sin",
+        donors: swDonorsBind,
+        cost: 1,
+        currentAllocation: this.shadowWalkerSinAlloc,
+        onChange: (next) => {
+          this.shadowWalkerSinAlloc = next;
+          this.render();
+        },
+      });
+    }
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#act-cast-shadow-walker")
+      ?.addEventListener("click", () => {
+        const deds = sinAllocationMapToDeductions(
+          swDonorsBind,
+          reconcileSinDonorAllocation(swDonorsBind, 1, this.shadowWalkerSinAlloc)
+        );
+        if (deds.reduce((s, d) => s + d.amount, 0) < 1) return;
+        this.store.castActivationSpell({
+          spellId: "up_shadowwalker",
+          deductions: deds.map((d) => ({
+            unitId: d.unitId,
+            markerId: "sin",
+            amount: d.amount,
+          })),
+        });
+        this.callbacks.onToast(
+          `🌑 [${profile.code}] cast Shadow-Walker (−1 Sin) — Retreat without Free Strikes!`,
+          "success"
+        );
       });
 
     // Main Action Buttons
@@ -2299,16 +2922,35 @@ export class ActivationBar {
           this.render();
         });
 
-      this.rootEl
-        .querySelector<HTMLSelectElement>("#act-acedia-carrier")
-        ?.addEventListener("change", (e) => {
-          this.dashAcediaCarrierId = (e.target as HTMLSelectElement).value;
-        });
+      const dashSinDonors = getEligibleSinDonors(
+        state,
+        ruleset,
+        profile.side,
+        profile.id
+      );
+      bindSinDonorChipEvents(this.rootEl, {
+        groupKey: "act-dash-acedia",
+        donors: dashSinDonors,
+        cost: 1,
+        currentAllocation: this.dashAcediaSinAlloc,
+        onChange: (next) => {
+          this.dashAcediaSinAlloc = next;
+          this.render();
+        },
+      });
 
       this.rootEl
         .querySelector<HTMLButtonElement>("#act-dash-acedia")
         ?.addEventListener("click", () => {
-          if (!this.dashAcediaCarrierId) return;
+          const deds = sinAllocationMapToDeductions(
+            dashSinDonors,
+            reconcileSinDonorAllocation(
+              dashSinDonors,
+              1,
+              this.dashAcediaSinAlloc
+            )
+          );
+          if (deds.length === 0) return;
           const rosterFaction = state.rosters[profile.side].faction;
           const dashAllow = computeDashMoveAllowance(
             profile,
@@ -2320,13 +2962,11 @@ export class ActivationBar {
           this.openPopover = null;
           this.store.castActivationSpell({
             spellId: "up_goetic_sloth_charmofacedia",
-            deductions: [
-              {
-                unitId: this.dashAcediaCarrierId,
-                markerId: "sin",
-                amount: 1,
-              },
-            ],
+            deductions: deds.map((d) => ({
+              unitId: d.unitId,
+              markerId: "sin",
+              amount: d.amount,
+            })),
             activationPatch: {
               dashAttempted: true,
               dashPassed: true,
@@ -2433,6 +3073,24 @@ export class ActivationBar {
 
     // CAST SPELL POPOVER EVENTS
     if (this.openPopover === "spell") {
+      const spellSinDonors = getEligibleSinDonors(
+        state,
+        ruleset,
+        profile.side,
+        profile.id
+      );
+
+      bindSinDonorChipEvents(this.rootEl, {
+        groupKey: "act-spell-sin",
+        donors: spellSinDonors,
+        cost: this.spellSinCost,
+        currentAllocation: this.spellSinAlloc,
+        onChange: (next) => {
+          this.spellSinAlloc = next;
+          this.render();
+        },
+      });
+
       this.rootEl
         .querySelector<HTMLSelectElement>("#act-spell-select")
         ?.addEventListener("change", (e) => {
@@ -2441,13 +3099,11 @@ export class ActivationBar {
             (s) => s.id === this.selectedSpellId
           );
           if (match) this.spellSinCost = match.costHint;
-          this.render();
-        });
-
-      this.rootEl
-        .querySelector<HTMLSelectElement>("#act-spell-carrier")
-        ?.addEventListener("change", (e) => {
-          this.spellSinCarrierId = (e.target as HTMLSelectElement).value;
+          this.spellSinAlloc = reconcileSinDonorAllocation(
+            spellSinDonors,
+            this.spellSinCost,
+            this.spellSinAlloc
+          );
           this.render();
         });
 
@@ -2461,6 +3117,11 @@ export class ActivationBar {
         .querySelector<HTMLButtonElement>("#act-spell-cost-dec")
         ?.addEventListener("click", () => {
           this.spellSinCost = Math.max(0, this.spellSinCost - 1);
+          this.spellSinAlloc = reconcileSinDonorAllocation(
+            spellSinDonors,
+            this.spellSinCost,
+            this.spellSinAlloc
+          );
           this.render();
         });
 
@@ -2468,7 +3129,42 @@ export class ActivationBar {
         .querySelector<HTMLButtonElement>("#act-spell-cost-inc")
         ?.addEventListener("click", () => {
           this.spellSinCost = Math.min(6, this.spellSinCost + 1);
+          this.spellSinAlloc = reconcileSinDonorAllocation(
+            spellSinDonors,
+            this.spellSinCost,
+            this.spellSinAlloc
+          );
           this.render();
+        });
+
+      this.rootEl
+        .querySelector<HTMLButtonElement>("#act-spell-arm-lhp")
+        ?.addEventListener("click", () => {
+          const avail = evaluateLeftHandPathAvailability(
+            state,
+            ruleset,
+            profile.id
+          );
+          if (!avail.canCastNow) {
+            this.callbacks.onToast(
+              avail.blockedReason ?? "Left-Hand Path unavailable right now.",
+              "error"
+            );
+            return;
+          }
+          this.lhpActionKind = avail.defaultActionKind ?? "move";
+          this.lhpSinAlloc = reconcileSinDonorAllocation(
+            spellSinDonors,
+            LEFT_HAND_PATH_SIN_COST,
+            this.spellSinAlloc
+          );
+          this.openPopover = null;
+          this.store.setCanvasPickMode({
+            kind: "redeploy_point",
+            unitId: profile.id,
+            maxRangeInches: LEFT_HAND_PATH_RANGE_INCHES,
+            label: "Left-Hand Path",
+          });
         });
 
       this.rootEl
@@ -2479,11 +3175,29 @@ export class ActivationBar {
             this.selectedSpellId === "up_dispassionategaze" ||
             this.selectedSpellId === "up_goetic_sloth_charmofacedia"
               ? `spell:${this.selectedSpellId}:1`
+              : this.selectedSpellId === "up_goetic_pride_lightofsamael"
+              ? `spell:${this.selectedSpellId}:2`
               : `spell:${this.selectedSpellId}:${tier}`;
+          const chosenCost =
+            this.selectedSpellId === "up_dispassionategaze" ||
+            this.selectedSpellId === "up_goetic_sloth_charmofacedia"
+              ? 1
+              : this.selectedSpellId === "up_goetic_pride_lightofsamael"
+              ? 2
+              : tier;
+          const sinDeductions = sinAllocationMapToDeductions(
+            spellSinDonors,
+            reconcileSinDonorAllocation(
+              spellSinDonors,
+              chosenCost,
+              this.spellSinAlloc
+            )
+          );
           this.openPopover = null;
           this.callbacks.onOpenCombatPanel?.(profile.id, {
             preferredMode: "spell",
             actionKey: key,
+            sinDeductions,
           });
         });
 
@@ -2495,16 +3209,19 @@ export class ActivationBar {
               ? this.customSpellName.trim() || "custom_spell"
               : this.selectedSpellId;
           const deductions =
-            this.spellSinCost > 0 &&
-            this.spellSinCarrierId &&
-            this.spellSinCarrierId !== "__none__"
-              ? [
-                  {
-                    unitId: this.spellSinCarrierId,
-                    markerId: "sin",
-                    amount: this.spellSinCost,
-                  },
-                ]
+            this.spellSinCost > 0
+              ? sinAllocationMapToDeductions(
+                  spellSinDonors,
+                  reconcileSinDonorAllocation(
+                    spellSinDonors,
+                    this.spellSinCost,
+                    this.spellSinAlloc
+                  )
+                ).map((d) => ({
+                  unitId: d.unitId,
+                  markerId: "sin",
+                  amount: d.amount,
+                }))
               : [];
           this.openPopover = null;
           this.store.castActivationSpell({
@@ -2522,6 +3239,24 @@ export class ActivationBar {
 
     // DEFER POPOVER EVENTS
     if (this.openPopover === "defer") {
+      const deferDonors = getEligibleSinDonors(
+        state,
+        ruleset,
+        profile.side,
+        profile.id
+      );
+
+      bindSinDonorChipEvents(this.rootEl, {
+        groupKey: "act-defer-sin",
+        donors: deferDonors,
+        cost: 1,
+        currentAllocation: this.deferSinAlloc,
+        onChange: (next) => {
+          this.deferSinAlloc = next;
+          this.render();
+        },
+      });
+
       this.rootEl
         .querySelector<HTMLInputElement>("#act-defer-spend")
         ?.addEventListener("change", (e) => {
@@ -2530,21 +3265,21 @@ export class ActivationBar {
         });
 
       this.rootEl
-        .querySelector<HTMLSelectElement>("#act-defer-carrier")
-        ?.addEventListener("change", (e) => {
-          this.deferSinCarrierId = (e.target as HTMLSelectElement).value;
-        });
-
-      this.rootEl
         .querySelector<HTMLButtonElement>("#act-defer-commit")
         ?.addEventListener("click", () => {
           this.openPopover = null;
+          const deds = this.deferSpendSin
+            ? sinAllocationMapToDeductions(
+                deferDonors,
+                reconcileSinDonorAllocation(deferDonors, 1, this.deferSinAlloc)
+              )
+            : [];
           const deduction =
-            this.deferSpendSin && this.deferSinCarrierId
+            deds.length > 0
               ? {
-                  unitId: this.deferSinCarrierId,
+                  unitId: deds[0].unitId,
                   markerId: "sin",
-                  amount: 1,
+                  amount: deds[0].amount,
                 }
               : undefined;
           this.store.deferActiveUnit({ deduction });
@@ -2601,8 +3336,61 @@ export class ActivationBar {
     aiPreview: CachedAiPreview | null
   ): void {
     const state = this.store.getState();
+    const ruleset = this.store.getRuleset();
     const sideName = state.rosters[prompt.awaitingSide].name;
     const isAi = isSideAiControlled(state, prompt.awaitingSide) && Boolean(aiPreview);
+
+    // Deliverable 2: Sin Donor Chip row for Sin-cost reaction prompts
+    const sinReactionCost =
+      prompt.kind === "too_proud_to_fall"
+        ? 2
+        : prompt.kind === "oracle_beast_cloak"
+        ? 3
+        : prompt.kind === "serpent_moon_defense"
+        ? this.reactionSerpentTier
+        : 0;
+    const rxCasterId = prompt.targetUnitId ?? prompt.actorUnitId;
+    const rxDonors =
+      sinReactionCost > 0
+        ? getEligibleSinDonors(state, ruleset, prompt.awaitingSide, rxCasterId)
+        : [];
+    if (this.lastReactionIdForSin !== prompt.reactionId) {
+      this.lastReactionIdForSin = prompt.reactionId;
+      this.reactionSerpentTier = 2;
+      this.reactionSinAlloc = reconcileSinDonorAllocation(
+        rxDonors,
+        prompt.kind === "too_proud_to_fall"
+          ? 2
+          : prompt.kind === "oracle_beast_cloak"
+          ? 3
+          : 2
+      );
+    }
+    const effectiveRxSinCost =
+      prompt.kind === "serpent_moon_defense"
+        ? Math.min(
+            this.reactionSerpentTier,
+            rxDonors.reduce((s, d) => s + d.sinCount, 0)
+          )
+        : sinReactionCost;
+    if (effectiveRxSinCost > 0) {
+      this.reactionSinAlloc = reconcileSinDonorAllocation(
+        rxDonors,
+        effectiveRxSinCost,
+        this.reactionSinAlloc
+      );
+    }
+    const rxSinChipsHtml =
+      effectiveRxSinCost > 0 && rxDonors.length > 0
+        ? renderSinDonorChipsHtml({
+            groupKey: "act-rx-sin",
+            donors: rxDonors,
+            cost: effectiveRxSinCost,
+            allocation: this.reactionSinAlloc,
+            label: `Sin Donors (${effectiveRxSinCost} Sin)`,
+            compact: true,
+          })
+        : "";
 
     const choiceBtnsHtml = prompt.choices
       .map(
@@ -2650,6 +3438,7 @@ export class ActivationBar {
               </button>
             </div>
           </div>
+          ${rxSinChipsHtml}
           <div class="reaction-override-row">
             <span class="rs-micro-hint">Manual Override:</span>
             <div class="reaction-choices-inline">${choiceBtnsHtml}</div>
@@ -2672,11 +3461,25 @@ export class ActivationBar {
               )}</span>
             </div>
           </div>
+          ${rxSinChipsHtml}
           <div class="reaction-override-row">
             <div class="reaction-choices-inline">${choiceBtnsHtml}</div>
           </div>
         </div>
       `;
+    }
+
+    if (effectiveRxSinCost > 0 && rxDonors.length > 0) {
+      bindSinDonorChipEvents(this.rootEl, {
+        groupKey: "act-rx-sin",
+        donors: rxDonors,
+        cost: effectiveRxSinCost,
+        currentAllocation: this.reactionSinAlloc,
+        onChange: (next) => {
+          this.reactionSinAlloc = next;
+          this.render();
+        },
+      });
     }
 
     this.rootEl
@@ -2702,7 +3505,30 @@ export class ActivationBar {
           const idx = Number.parseInt(btn.dataset.rxChoiceIdx ?? "-1", 10);
           const opt = prompt.choices[idx];
           if (!opt) return;
-          this.callbacks.onApplyReactionPacket?.(opt.packet);
+          let pkt = opt.packet;
+          if (pkt.type === "resolve_reaction") {
+            const neededSin =
+              pkt.kind === "too_proud_to_fall" && pkt.useTooProudToFall
+                ? 2
+                : pkt.kind === "oracle_beast_cloak" && pkt.useOracleBeastCloak
+                ? 3
+                : pkt.kind === "serpent_moon_defense" &&
+                  (pkt.serpentMoonSinSpent ?? 0) > 0
+                ? pkt.serpentMoonSinSpent ?? 0
+                : 0;
+            if (neededSin > 0 && rxDonors.length > 0) {
+              const deds = sinAllocationMapToDeductions(
+                rxDonors,
+                reconcileSinDonorAllocation(
+                  rxDonors,
+                  neededSin,
+                  this.reactionSinAlloc
+                )
+              );
+              pkt = { ...pkt, sinDeductions: deds };
+            }
+          }
+          this.callbacks.onApplyReactionPacket?.(pkt);
         });
       });
   }

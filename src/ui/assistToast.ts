@@ -73,6 +73,7 @@ type AssistPromptItem =
       } | null;
       canClimbDown: boolean;
       canDivingCharge: boolean;
+      preferDivingCharge?: boolean;
       divingTargetId: string | null;
       usedAtDragStart: number;
       dragMode: ActiveDragAllowanceMode;
@@ -325,6 +326,7 @@ export class AssistToast {
         perchedFlyDrop: null,
         canClimbDown,
         canDivingCharge: diveCheck.eligible,
+        preferDivingCharge: input.preferDivingCharge,
         divingTargetId: diveCheck.targetIdsWithinMelee[0] ?? null,
         usedAtDragStart,
         dragMode,
@@ -352,6 +354,7 @@ export class AssistToast {
           perchedFlyDrop: pDrop,
           canClimbDown: false,
           canDivingCharge: true,
+          preferDivingCharge: input.preferDivingCharge,
           divingTargetId: diveCheck.targetIdsWithinMelee[0] ?? null,
           usedAtDragStart,
           dragMode,
@@ -394,7 +397,10 @@ export class AssistToast {
     if (!item) return;
 
     if (item.kind === "descent") {
-      this.descentMode = item.canDivingCharge ? "diving_charge" : "jump_down";
+      this.descentMode =
+        item.canDivingCharge && item.preferDivingCharge !== false
+          ? "diving_charge"
+          : "jump_down";
     }
   }
 
@@ -666,6 +672,13 @@ export class AssistToast {
         );
         baseDiceMod = mods.diceMod;
         traitBadges = mods.badges;
+        if (
+          state.activeActivation?.unitId === item.unitId &&
+          state.activeActivation.charmOfAcediaPending
+        ) {
+          autoPassReason =
+            "Charm of Acedia active — Risky Diving Charge auto-passes!";
+        }
       } else if (this.descentMode === "climb_down") {
         kickerHtml = `<span class="assist-kicker">🧗 Climb Down (−${dropInches.toFixed(
           1

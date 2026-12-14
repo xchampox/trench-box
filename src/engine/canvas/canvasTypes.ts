@@ -21,7 +21,10 @@ import type {
   FallEvent,
   GapJumpEvent,
   MatchState,
+  MoveLoSOriginStage,
+  MoveLoSSightlineResult,
   Point2D,
+  RedeployOverlaySpec,
   ScenarioCanvasOverlaySpec,
   Side,
   TerrainPiece,
@@ -53,6 +56,7 @@ export interface CompletedUnitDragEvent {
   effectiveMoveCharacteristicAtStart: number;
   shiftBypass: boolean;
   autoSnapZ: boolean;
+  preferDivingCharge?: boolean;
 }
 
 export interface CombatCanvasBadge {
@@ -83,6 +87,11 @@ export interface BattlefieldCanvasCallbacks {
   onCompleteUnitDrag?: (event: CompletedUnitDragEvent) => void;
   onBlockedUnitDrag?: (unitId: string, reason: string) => void;
   getUnitOverlaySpec?: (unitId: string) => UnitSpatialOverlaySpec | null;
+  getMoveLoSSightlines?: (input: {
+    unitId: string;
+    originPos: { x: number; y: number; z: number; rot: number };
+    originStage: MoveLoSOriginStage;
+  }) => MoveLoSSightlineResult | null;
   onPickChargeTarget?: (chargerId: string, targetId: string) => void;
   getCombatTargetingOverlay?: (
     hoveredUnitId: string | null,
@@ -102,6 +111,8 @@ export interface BattlefieldCanvasCallbacks {
   ) => ScenarioCanvasOverlaySpec | null;
   getBotPreviewOverlay?: () => BotActionPreviewOverlaySpec | null;
   onPickDeployPoint?: (unitId: string, worldPoint: Point2D) => boolean;
+  getRedeployOverlay?: (cursorWorld: Point2D | null) => RedeployOverlaySpec | null;
+  onPickRedeployPoint?: (unitId: string, worldPoint: Point2D) => boolean;
   /** Live rendered height in CSS px of any top-center HUD (`TurnHud` / phase drawers / ribbon) so camera framing keeps North DZ visible below open drawers. */
   getTopHudInsetPx?: () => number;
   validateUnitDrop?: (input: {
@@ -142,6 +153,13 @@ export type DragState =
       startUnitPos: Point2D;
       startZ: number;
       startRot: number;
+      desiredRot: number;
+      startScreenX: number;
+      startScreenY: number;
+      movedPx: number;
+      isStagedDrag: boolean;
+      startedFromParkedGhost?: "landing" | "scout" | null;
+      combinedMoveDashInches: number | null;
       startedEngaged: boolean;
       initialEngagedEnemyIds: string[];
       isActivatedUnitDrag: boolean;
@@ -214,6 +232,12 @@ export interface ActiveUnitDragVisuals {
   requireEndDisengaged: boolean;
   isActivelyClamped: boolean;
   shiftBypass: boolean;
+  isStagedPreview?: boolean;
+  isParked?: boolean;
+  awaitingDashUnlock?: boolean;
+  combinedMoveDashInches?: number | null;
+  scoutPos?: Point2D;
+  scoutZ?: number;
 }
 
 export const BASE_PX_PER_INCH = 18;

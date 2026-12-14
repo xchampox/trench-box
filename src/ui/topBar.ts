@@ -39,6 +39,7 @@ export class TopBar {
   private assistBtn!: HTMLButtonElement;
   private meleeRangeBtn!: HTMLButtonElement;
   private threatRingsBtn!: HTMLButtonElement;
+  private moveLosBtn!: HTMLButtonElement;
   private xrayBtn!: HTMLButtonElement;
   private legendBtn!: HTMLButtonElement;
   private losQuickGroupEl!: HTMLDivElement;
@@ -136,6 +137,9 @@ export class TopBar {
         <button type="button" class="tb-btn tb-toggle-pill" id="tb-threat-rings" title="Project enemy Melee Threat contours &amp; 1&quot; friendly screen bubbles (Shortcut: T)">
           🎯 Threat (T)
         </button>
+        <button type="button" class="tb-btn tb-toggle-pill active" id="tb-move-los" title="Live Two-Stage Ranged Sightlines while dragging or staging movement: solid = Short Range / Ignore Long Range, dashed = Long Range (-1D), amber = Dash Scout (Shortcut: L)">
+          👁 Move LoS (L)
+        </button>
         <button type="button" class="tb-btn tb-toggle-pill" id="tb-xray" title="Tactical X-Ray &amp; Elevation View: Wireframe tall walls/roofs, elevation tier colors, 1&quot; ledge rims &amp; Open/Sheer climb edges (Shortcut: Tab toggle / Hold V)">
           👁 X-Ray (Tab)
         </button>
@@ -146,7 +150,7 @@ export class TopBar {
           <button type="button" class="seg-btn" data-label-mode="tactical" title="Tactical (Shortcut: C): Show ⊕ OBJ 1..5 &amp; Z +X&quot; elevation badges board-wide; keep nameplates &amp; aperture pills spotlight/zoom-gated">Tactical</button>
           <button type="button" class="seg-btn" data-label-mode="full" title="Full (Shortcut: C): Show all terrain nameplates, Floor • Block subtitles, and aperture pills">Full</button>
         </div>
-        <button type="button" class="tb-btn tb-toggle-pill" id="tb-legend" title="Visual Terrain &amp; Symbol Legend (Shortcut: ? or L)">
+        <button type="button" class="tb-btn tb-toggle-pill" id="tb-legend" title="Visual Terrain &amp; Symbol Legend (Shortcut: ?)">
           🗺 Legend (?)
         </button>
         <div class="tb-los-quick hidden" id="tb-los-quick">
@@ -230,6 +234,8 @@ export class TopBar {
       this.root.querySelector<HTMLButtonElement>("#tb-melee-range")!;
     this.threatRingsBtn =
       this.root.querySelector<HTMLButtonElement>("#tb-threat-rings")!;
+    this.moveLosBtn =
+      this.root.querySelector<HTMLButtonElement>("#tb-move-los")!;
     this.xrayBtn = this.root.querySelector<HTMLButtonElement>("#tb-xray")!;
     this.legendBtn = this.root.querySelector<HTMLButtonElement>("#tb-legend")!;
     this.losQuickGroupEl =
@@ -359,6 +365,9 @@ export class TopBar {
     );
     this.threatRingsBtn.addEventListener("click", () =>
       this.store.toggleShowThreatRings()
+    );
+    this.moveLosBtn.addEventListener("click", () =>
+      this.store.toggleShowMoveLoS()
     );
     this.xrayBtn.addEventListener("click", () => this.store.toggleXRay());
     this.legendBtn.addEventListener("click", () => this.store.toggleLegend());
@@ -494,6 +503,9 @@ export class TopBar {
 
     const threatOn = this.store.getShowThreatRings();
     this.threatRingsBtn.classList.toggle("active", threatOn);
+
+    const moveLosOn = this.store.getShowMoveLoS();
+    this.moveLosBtn.classList.toggle("active", moveLosOn);
 
     const xrayOn = this.store.isXRayActive();
     this.xrayBtn.classList.toggle("active", xrayOn);

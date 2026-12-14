@@ -9,18 +9,30 @@ import {
   isUnitNonBlocking,
   measureBaseEdgeGap2D,
   measureBaseEdgeGap3D,
+  normalizeDegrees,
   pointInBase,
   pointInPolygon,
   roundCoord,
 } from "./geometry";
+import {
+  canConfirmStagedMove,
+  commitStagedMoveAction,
+  createStagedMoveGhost,
+  evaluateStagedMoveGhost,
+  shouldUseStagedGhostMovement,
+  syncStagedMoveWithActivation,
+} from "./stagedMove";
 import type {
   EngineStore,
 } from "./state";
 import type {
   ActiveDragAllowanceMode,
   EntitySelection,
+  MoveLoSOriginStage,
+  MoveLoSSightlineResult,
   Point2D,
   Side,
+  StagedMoveGhost,
   UnitProfile,
 } from "./types";
 import {
@@ -71,10 +83,12 @@ import {
   drawNormalTerrainMicroBadges,
   drawScenarioMarker,
   drawLoSOverlay,
+  drawMoveLoSSightlines,
   drawUnitDragUnderlay,
   drawActiveDragTacticalCues,
   drawUnitDragDistanceBadge,
   drawPolygonVertexHandles,
+  drawRedeployOverlay,
   drawCombatTargetingOverlay,
   drawBotPreviewOverlay,
   drawScenarioOverlayUnderlay,
@@ -114,11 +128,18 @@ export class BattlefieldCanvas {
   private isSpacePressed = false;
   private isShiftPressed = false;
   private isSyncingUnitDrag = false;
+  private isSyncingStagedMove = false;
   private xrayCycledElevatedUnitId: string | null = null;
   private lastResolvedDzPillScreens = new Map<string, Point2D>();
   private lastWaypointTimestamp = 0;
   private rafPending = false;
   private resizeObserver: ResizeObserver;
+
+  // 60fps Memoization Caches (recomputed strictly when ghost pose/waypoints or stateRevision changes)
+  private cachedDragEvalKey = "";
+  private cachedDragEval: EvaluatedMovePath3D | null = null;
+  private cachedMoveLoSKey = "";
+  private cachedMoveLoS: MoveLoSSightlineResult | null = null;
 
   constructor(
     container: HTMLElement,
@@ -167,8 +188,17 @@ export class BattlefieldCanvas {
     this.fitBoard();
 
     this.store.subscribe(() => {
-      if (this.dragState?.kind === "unit" && !this.isSyncingUnitDrag) {
+      if (
+        this.dragState?.kind === "unit" &&
+        !this.dragState.isStagedDrag &&
+        !this.isSyncingUnitDrag
+      ) {
         this.syncDraggedUnitPosition();
+      } else if (
+        this.dragState?.kind !== "unit" &&
+        !this.isSyncingStagedMove
+      ) {
+        this.syncParkedStagedMoveFromStore();
       }
       const b = this.store.getState().board;
       const key = `${b.width}x${b.height}`;
@@ -275,11 +305,102 @@ export class BattlefieldCanvas {
     return this.getUnitDragPermission(unitId).allowed;
   }
 
+  private syncParkedStagedMoveFromStore(): void {
+    const staged = this.store.getStagedMove();
+    if (!staged) return;
+    const synced = syncStagedMoveWithActivation({
+      store: this.store,
+      staged,
+      overlaySpec: this.callbacks.getUnitOverlaySpec?.(staged.unitId) ?? null,
+    });
+    if (!synced) {
+      this.isSyncingStagedMove = true;
+      try {
+        this.store.clearStagedMove();
+      } finally {
+        this.isSyncingStagedMove = false;
+      }
+      return;
+    }
+    const changed =
+      synced.dragMode !== staged.dragMode ||
+      synced.modeLabel !== staged.modeLabel ||
+      Math.abs(synced.maxMoveInches - staged.maxMoveInches) > 1e-4 ||
+      synced.combinedMoveDashInches !== staged.combinedMoveDashInches ||
+      Boolean(synced.awaitingDashUnlock) !== Boolean(staged.awaitingDashUnlock) ||
+      synced.usedAtStageStart !== staged.usedAtStageStart ||
+      synced.enforceEnemyEngagementBuffer !== staged.enforceEnemyEngagementBuffer ||
+      synced.requireEndDisengaged !== staged.requireEndDisengaged;
+    if (changed) {
+      this.isSyncingStagedMove = true;
+      try {
+        this.store.setStagedMove(synced);
+      } finally {
+        this.isSyncingStagedMove = false;
+      }
+    }
+  }
+
+  hasStagedMove(): boolean {
+    return this.store.getStagedMove() !== null;
+  }
+
+  canConfirmStagedMove(): boolean {
+    return canConfirmStagedMove(this.store);
+  }
+
+  confirmStagedMove(): boolean {
+    const res = commitStagedMoveAction({
+      store: this.store,
+      getOverlaySpec: this.callbacks.getUnitOverlaySpec,
+    });
+    this.updateCursorStyle();
+    this.updateTooltip();
+    this.requestRender();
+    if (res.completedUnitDrag) {
+      this.callbacks.onCompleteUnitDrag?.(res.completedUnitDrag);
+    }
+    return res.committed;
+  }
+
+  cancelStagedMove(): boolean {
+    const cleared = this.store.clearStagedMove();
+    if (cleared) {
+      this.updateCursorStyle();
+      this.updateTooltip();
+      this.requestRender();
+    }
+    return cleared;
+  }
+
   /**
    * Rotates the currently selected entity (or hovered entity if nothing is selected)
-   * by `deltaDeg` clockwise.
+   * by `deltaDeg` clockwise. During staged ghost dragging/parking, rotates the ghost
+   * without mutating committed MatchState until confirmed.
    */
   rotateActiveOrHovered(deltaDeg: number): boolean {
+    if (this.dragState?.kind === "unit" && this.dragState.isStagedDrag) {
+      this.dragState.desiredRot = roundCoord(
+        normalizeDegrees(this.dragState.desiredRot + deltaDeg)
+      );
+      this.requestRender();
+      return true;
+    }
+
+    const parked = this.store.getStagedMove();
+    const curSel = this.store.getSelection();
+    if (
+      parked &&
+      (!curSel || (curSel.kind === "unit" && curSel.id === parked.unitId))
+    ) {
+      this.store.setStagedMove({
+        ...parked,
+        desiredRot: roundCoord(normalizeDegrees(parked.desiredRot + deltaDeg)),
+      });
+      this.requestRender();
+      return true;
+    }
+
     const midGesture =
       this.dragState !== null && this.dragState.kind !== "pan";
     const target: EntitySelection =
@@ -319,7 +440,9 @@ export class BattlefieldCanvas {
     if (this.isShiftPressed === pressed) return;
     this.isShiftPressed = pressed;
     if (this.dragState?.kind === "unit") {
-      this.syncDraggedUnitPosition();
+      if (!this.dragState.isStagedDrag) {
+        this.syncDraggedUnitPosition();
+      }
       this.requestRender();
     }
   }
@@ -329,22 +452,37 @@ export class BattlefieldCanvas {
   }
 
   popDragWaypoint(): boolean {
-    if (this.dragState?.kind !== "unit") return false;
-    if (this.dragState.waypoints.length === 0) return false;
-    this.dragState.waypoints.pop();
-    this.syncDraggedUnitPosition();
-    this.requestRender();
-    return true;
+    if (this.dragState?.kind === "unit") {
+      if (this.dragState.waypoints.length === 0) return false;
+      this.dragState.waypoints.pop();
+      if (!this.dragState.isStagedDrag) {
+        this.syncDraggedUnitPosition();
+      }
+      this.requestRender();
+      return true;
+    }
+    const parked = this.store.getStagedMove();
+    if (parked && parked.waypoints.length > 0) {
+      this.store.setStagedMove({
+        ...parked,
+        waypoints: parked.waypoints.slice(0, -1),
+      });
+      this.requestRender();
+      return true;
+    }
+    return false;
   }
 
   cancelActiveDrag(): boolean {
     if (!this.dragState) return false;
     const { pointerId, kind } = this.dragState;
+    const wasStagedUnit =
+      this.dragState.kind === "unit" && this.dragState.isStagedDrag;
     if (this.canvas.hasPointerCapture(pointerId)) {
       this.canvas.releasePointerCapture(pointerId);
     }
     this.dragState = null;
-    if (kind !== "pan") {
+    if (kind !== "pan" && kind !== "blocked_unit" && !wasStagedUnit) {
       this.store.cancelGesture();
     }
     this.updateCursorStyle();
@@ -473,28 +611,202 @@ export class BattlefieldCanvas {
     this.dragState.waypoints.push(wp);
     this.dragState.desiredPos = { x: wp.x, y: wp.y };
     this.dragState.moved = true;
-    this.syncDraggedUnitPosition();
+    if (!this.dragState.isStagedDrag) {
+      this.syncDraggedUnitPosition();
+    }
     this.requestRender();
   }
 
   /**
-   * Cycles the desired target elevation (`[Alt]` mid-drag floor switcher) whenever
-   * the active drag destination hovers 2+ valid stacked walkable floors (e.g. `0"`
-   * under a bridge vs `+3"` on top, or `+3"` vs `+6"` under the Sniper Tower overhang).
+   * Cycles the desired target elevation (`[Alt]` mid-drag or parked-ghost floor switcher) whenever
+   * the destination hovers 2+ valid stacked walkable floors (e.g. `0"` under a bridge vs `+3"` on top,
+   * or `+3"` vs `+6"` under the Sniper Tower overhang).
    */
   cycleActiveDragTargetFloor(): number | null {
-    if (this.dragState?.kind !== "unit") return null;
-    const eval3D = this.computeActiveDragEvaluation();
-    if (!eval3D || eval3D.availableTargetFloors.length < 2) return null;
-    const floors = eval3D.availableTargetFloors;
-    const curZ = eval3D.landingZ;
-    let curIdx = floors.findIndex((f) => Math.abs(f - curZ) <= 0.2);
-    if (curIdx < 0) curIdx = 0;
-    const nextZ = floors[(curIdx + 1) % floors.length];
-    this.dragState.preferredTargetZ = nextZ;
-    this.syncDraggedUnitPosition();
-    this.requestRender();
-    return nextZ;
+    if (this.dragState?.kind === "unit") {
+      const eval3D = this.computeActiveDragEvaluation();
+      if (!eval3D || eval3D.availableTargetFloors.length < 2) return null;
+      const floors = eval3D.availableTargetFloors;
+      const curZ = eval3D.landingZ;
+      let curIdx = floors.findIndex((f) => Math.abs(f - curZ) <= 0.2);
+      if (curIdx < 0) curIdx = 0;
+      const nextZ = floors[(curIdx + 1) % floors.length];
+      this.dragState.preferredTargetZ = nextZ;
+      if (!this.dragState.isStagedDrag) {
+        this.syncDraggedUnitPosition();
+      }
+      this.requestRender();
+      return nextZ;
+    }
+
+    const parked = this.store.getStagedMove();
+    if (parked) {
+      const eval3D = this.getMemoizedStagedEvaluation(parked);
+      if (!eval3D || eval3D.availableTargetFloors.length < 2) return null;
+      const floors = eval3D.availableTargetFloors;
+      const curZ = eval3D.landingZ;
+      let curIdx = floors.findIndex((f) => Math.abs(f - curZ) <= 0.2);
+      if (curIdx < 0) curIdx = 0;
+      const nextZ = floors[(curIdx + 1) % floors.length];
+      this.store.setStagedMove({
+        ...parked,
+        preferredTargetZ: nextZ,
+      });
+      this.requestRender();
+      return nextZ;
+    }
+    return null;
+  }
+
+  private buildWaypointKey(points: readonly Point2D[]): string {
+    if (points.length === 0) return "";
+    return points.map((p) => `${roundCoord(p.x)},${roundCoord(p.y)}`).join(";");
+  }
+
+  private getMemoizedStagedEvaluation(
+    staged: StagedMoveGhost
+  ): EvaluatedMovePath3D | null {
+    const rev = this.store.getStateRevision();
+    const key = [
+      "staged",
+      rev,
+      staged.unitId,
+      roundCoord(staged.startPos.x),
+      roundCoord(staged.startPos.y),
+      roundCoord(staged.startZ),
+      roundCoord(staged.desiredRot),
+      this.buildWaypointKey(staged.waypoints),
+      roundCoord(staged.desiredPos.x),
+      roundCoord(staged.desiredPos.y),
+      staged.preferredTargetZ ?? "auto",
+      roundCoord(staged.maxMoveInches),
+      staged.dragMode,
+      staged.awaitingDashUnlock ? 1 : 0,
+      this.store.getAutoSnapZ() ? 1 : 0,
+    ].join("|");
+    if (key === this.cachedDragEvalKey) {
+      return this.cachedDragEval;
+    }
+    const evaluated = evaluateStagedMoveGhost({
+      store: this.store,
+      staged,
+      shiftBypass: false,
+    });
+    this.cachedDragEvalKey = key;
+    this.cachedDragEval = evaluated;
+    return evaluated;
+  }
+
+  private getMemoizedMoveLoS(
+    v: ActiveUnitDragVisuals
+  ): MoveLoSSightlineResult | null {
+    if (
+      !this.store.getShowMoveLoS() ||
+      !this.callbacks.getMoveLoSSightlines
+    ) {
+      return null;
+    }
+
+    const scoutPos =
+      v.scoutPos ??
+      (v.eval3D.overshootPath.length >= 2
+        ? v.eval3D.overshootPath[v.eval3D.overshootPath.length - 1]
+        : v.desiredPos);
+    const scoutZ = v.scoutZ ?? v.eval3D.desiredEndZ;
+    const rot = roundCoord(v.currentState.rot);
+
+    let originStage: MoveLoSOriginStage;
+    let originPos: { x: number; y: number; z: number; rot: number };
+
+    if (v.awaitingDashUnlock) {
+      const withinDash =
+        v.combinedMoveDashInches !== null &&
+        v.combinedMoveDashInches !== undefined &&
+        v.eval3D.effectiveMoveDist <= v.combinedMoveDashInches + 1e-4;
+      originStage = withinDash ? "dash" : "beyond_dash";
+      originPos = {
+        x: roundCoord(scoutPos.x),
+        y: roundCoord(scoutPos.y),
+        z: roundCoord(scoutZ),
+        rot,
+      };
+    } else if (v.eval3D.effectiveMoveDist <= v.maxMove + 1e-4) {
+      originStage = "move";
+      originPos = {
+        x: roundCoord(v.eval3D.landingPos.x),
+        y: roundCoord(v.eval3D.landingPos.y),
+        z: roundCoord(v.eval3D.landingZ),
+        rot,
+      };
+    } else {
+      const withinDashBubble =
+        v.combinedMoveDashInches !== null &&
+        v.combinedMoveDashInches !== undefined &&
+        v.combinedMoveDashInches > v.maxMove + 1e-4 &&
+        v.eval3D.effectiveMoveDist <= v.combinedMoveDashInches + 1e-4;
+      originStage = withinDashBubble ? "dash" : "beyond_dash";
+      originPos = {
+        x: roundCoord(scoutPos.x),
+        y: roundCoord(scoutPos.y),
+        z: roundCoord(scoutZ),
+        rot,
+      };
+    }
+
+    const rev = this.store.getStateRevision();
+    const key = [
+      rev,
+      v.profile.id,
+      originStage,
+      originPos.x,
+      originPos.y,
+      originPos.z,
+      originPos.rot,
+    ].join("|");
+    if (key === this.cachedMoveLoSKey) {
+      return this.cachedMoveLoS;
+    }
+
+    const result = this.callbacks.getMoveLoSSightlines({
+      unitId: v.profile.id,
+      originPos,
+      originStage,
+    });
+    this.cachedMoveLoSKey = key;
+    this.cachedMoveLoS = result;
+    return result;
+  }
+
+  private hitTestParkedStagedGhost(
+    world: Point2D
+  ): { kind: "landing" | "scout"; staged: StagedMoveGhost; eval3D: EvaluatedMovePath3D } | null {
+    const staged = this.store.getStagedMove();
+    if (!staged) return null;
+    const profile = this.store.findUnitProfile(staged.unitId);
+    if (!profile) return null;
+    const eval3D = this.getMemoizedStagedEvaluation(staged);
+    if (!eval3D) return null;
+
+    if (
+      !staged.awaitingDashUnlock &&
+      distance2D(staged.startPos, eval3D.landingPos) >= 0.01 &&
+      pointInBase(world, eval3D.landingPos, staged.desiredRot, profile.base)
+    ) {
+      return { kind: "landing", staged, eval3D };
+    }
+
+    const scoutPos =
+      eval3D.overshootPath.length >= 2
+        ? eval3D.overshootPath[eval3D.overshootPath.length - 1]
+        : staged.desiredPos;
+    if (
+      (eval3D.isClamped || staged.awaitingDashUnlock) &&
+      pointInBase(world, scoutPos, staged.desiredRot, profile.base)
+    ) {
+      return { kind: "scout", staged, eval3D };
+    }
+
+    return null;
   }
 
   private computeActiveDragEvaluation(): EvaluatedMovePath3D | null {
@@ -505,19 +817,49 @@ export class BattlefieldCanvas {
 
     const state = this.store.getState();
     const ruleset = this.store.getRuleset();
-    const rawPoints: Point2D[] = [
-      this.dragState.startUnitPos,
-      ...this.dragState.waypoints,
-      this.dragState.desiredPos,
-    ];
     const isActiveUnit = this.dragState.isActivatedUnitDrag;
     const refereeOverride = this.dragState.refereeOverrideAtStart;
     const maxMove = this.dragState.remainingAtDragStart;
     const clampToMove =
       !this.dragState.forcedMoveAtStart &&
       !refereeOverride &&
-      (isActiveUnit || this.store.getMoveCapMode() === "clamp") &&
-      !this.isShiftPressed;
+      (isActiveUnit ||
+        this.dragState.isStagedDrag ||
+        this.store.getMoveCapMode() === "clamp") &&
+      (!this.isShiftPressed || this.dragState.isStagedDrag);
+    const effectiveRot = this.dragState.isStagedDrag
+      ? this.dragState.desiredRot
+      : uState.rot;
+
+    const rev = this.store.getStateRevision();
+    const key = [
+      "drag",
+      rev,
+      this.dragState.unitId,
+      roundCoord(this.dragState.startUnitPos.x),
+      roundCoord(this.dragState.startUnitPos.y),
+      roundCoord(this.dragState.startZ),
+      roundCoord(effectiveRot),
+      this.buildWaypointKey(this.dragState.waypoints),
+      roundCoord(this.dragState.desiredPos.x),
+      roundCoord(this.dragState.desiredPos.y),
+      this.dragState.preferredTargetZ ?? "auto",
+      roundCoord(maxMove),
+      this.dragState.dragModeAtStart,
+      clampToMove ? 1 : 0,
+      this.isShiftPressed ? 1 : 0,
+      this.store.getAutoSnapZ() ? 1 : 0,
+      this.dragState.isStagedDrag ? 1 : 0,
+    ].join("|");
+    if (key === this.cachedDragEvalKey) {
+      return this.cachedDragEval;
+    }
+
+    const rawPoints: Point2D[] = [
+      this.dragState.startUnitPos,
+      ...this.dragState.waypoints,
+      this.dragState.desiredPos,
+    ];
 
     const effHeight = getEffectiveSilhouetteHeight(
       profile,
@@ -529,7 +871,8 @@ export class BattlefieldCanvas {
       : this.store.getActiveUnitFootprints(this.dragState.unitId);
 
     const oppSide: Side = profile.side === "south" ? "north" : "south";
-    const bypassEscapeHatch = this.isShiftPressed || refereeOverride;
+    const bypassEscapeHatch =
+      (!this.dragState.isStagedDrag && this.isShiftPressed) || refereeOverride;
     const enemyEngagementBuffer =
       this.dragState.enforceEnemyEngagementBufferAtStart && !bypassEscapeHatch
         ? {
@@ -552,7 +895,7 @@ export class BattlefieldCanvas {
         const pose = act.dashStartPose ?? {
           x: this.dragState.startUnitPos.x,
           y: this.dragState.startUnitPos.y,
-          rot: uState.rot,
+          rot: effectiveRot,
         };
         footprintReachCap = {
           startCenter: { x: pose.x, y: pose.y },
@@ -568,7 +911,7 @@ export class BattlefieldCanvas {
         const pose = act.moveStartPose ?? {
           x: this.dragState.startUnitPos.x,
           y: this.dragState.startUnitPos.y,
-          rot: uState.rot,
+          rot: effectiveRot,
         };
         footprintReachCap = {
           startCenter: { x: pose.x, y: pose.y },
@@ -578,10 +921,10 @@ export class BattlefieldCanvas {
       }
     }
 
-    return evaluateMovePath3D({
+    const evaluated = evaluateMovePath3D({
       rawPoints,
       startZ: this.dragState.startZ,
-      rot: uState.rot,
+      rot: effectiveRot,
       base: profile.base,
       effHeight,
       maxMove,
@@ -602,6 +945,9 @@ export class BattlefieldCanvas {
       enemyEngagementBuffer,
       footprintReachCap,
     });
+    this.cachedDragEvalKey = key;
+    this.cachedDragEval = evaluated;
+    return evaluated;
   }
 
   private syncDraggedUnitPosition(): void {
@@ -713,6 +1059,12 @@ export class BattlefieldCanvas {
         this.requestRender();
         return;
       }
+      if (pickMode.kind === "redeploy_point") {
+        this.callbacks.onPickRedeployPoint?.(pickMode.unitId, world);
+        this.updateCursorStyle();
+        this.requestRender();
+        return;
+      }
       const pickedHit = this.hitTestEntity(world, sx, sy);
       if (pickedHit?.kind === "unit") {
         this.store.selectEntity(pickedHit, {
@@ -793,13 +1145,86 @@ export class BattlefieldCanvas {
       return;
     }
 
+    // 1.5. Hit-test parked Staged Move Ghost discs (click landing ghost = 1-click confirm; drag either ghost = re-stage)
+    const parkedHit = this.hitTestParkedStagedGhost(world);
+    if (parkedHit) {
+      const { kind: ghostKind, staged, eval3D } = parkedHit;
+      const anchorPos =
+        ghostKind === "landing"
+          ? eval3D.landingPos
+          : eval3D.overshootPath.length >= 2
+          ? eval3D.overshootPath[eval3D.overshootPath.length - 1]
+          : staged.desiredPos;
+      this.callbacks.onStartDrag?.();
+      this.canvas.setPointerCapture(e.pointerId);
+      this.dragState = {
+        kind: "unit",
+        pointerId: e.pointerId,
+        unitId: staged.unitId,
+        grabOffsetWorld: {
+          x: anchorPos.x - world.x,
+          y: anchorPos.y - world.y,
+        },
+        startUnitPos: { x: staged.startPos.x, y: staged.startPos.y },
+        startZ: staged.startZ,
+        startRot: staged.startRot,
+        desiredRot: staged.desiredRot,
+        startScreenX: sx,
+        startScreenY: sy,
+        movedPx: 0,
+        isStagedDrag: true,
+        startedFromParkedGhost: ghostKind,
+        combinedMoveDashInches: staged.combinedMoveDashInches,
+        startedEngaged: staged.startedEngaged,
+        initialEngagedEnemyIds: [...staged.initialEngagedEnemyIds],
+        isActivatedUnitDrag: true,
+        forcedMoveAtStart: false,
+        refereeOverrideAtStart: false,
+        dragModeAtStart: staged.dragMode,
+        usedAtDragStart: staged.usedAtStageStart,
+        remainingAtDragStart: staged.awaitingDashUnlock
+          ? 0
+          : staged.maxMoveInches,
+        effectiveMoveCharacteristicAtStart:
+          staged.effectiveMoveCharacteristicInches,
+        modeLabelAtStart: staged.modeLabel,
+        ignoreDifficultTerrainAtStart: staged.ignoreDifficultTerrain,
+        ignoreClimbAndFallAtStart: staged.ignoreClimbAndFall,
+        suppressFreeStrikesAtStart: staged.suppressFreeStrikes,
+        enforceEnemyEngagementBufferAtStart:
+          staged.enforceEnemyEngagementBuffer,
+        exemptEnemyTargetIdsAtStart: staged.exemptEnemyTargetIds,
+        requireEndDisengagedAtStart: staged.requireEndDisengaged,
+        preferredTargetZ: staged.preferredTargetZ,
+        cycleStackedUnitOnClickId: null,
+        waypoints: staged.waypoints.map((p) => ({ x: p.x, y: p.y })),
+        desiredPos: { x: staged.desiredPos.x, y: staged.desiredPos.y },
+        moved: true,
+      };
+      this.hideTooltip();
+      this.updateCursorStyle();
+      this.requestRender();
+      return;
+    }
+
     // 2. Hit-test entities in priority order: Unit -> Marker -> Terrain -> DZ border
     const prevSelection = this.store.getSelection();
     const hit = this.hitTestEntity(world, sx, sy);
     if (!hit) {
-      this.store.selectEntity(null);
+      // Left-dragging empty map ground pans camera cleanly; plain click deselects without breaking parked ghost
+      this.canvas.setPointerCapture(e.pointerId);
+      this.dragState = {
+        kind: "pan",
+        pointerId: e.pointerId,
+        panButton: 0,
+        startScreenX: sx,
+        startScreenY: sy,
+        startOffsetX: this.offsetX,
+        startOffsetY: this.offsetY,
+        movedPx: 0,
+      };
+      this.hideTooltip();
       this.updateCursorStyle();
-      this.requestRender();
       return;
     }
 
@@ -869,18 +1294,28 @@ export class BattlefieldCanvas {
         }
         const startedEngaged = initialEngagedEnemyIds.length > 0;
 
-        this.canvas.setPointerCapture(e.pointerId);
-        this.store.beginGesture();
-
-        // Smooth ergonomics: if actively activating, not Down, not engaged (>1"),
-        // and no movement slot is chosen yet, auto-arm "move" mode on drag start.
         const forcedAtStart = this.store.getForcedMoveConfig();
+        const useStagedMode = shouldUseStagedGhostMovement({
+          unitId: hit.id,
+          state: this.store.getState(),
+          refereeOverride: this.store.getRefereeOverride(),
+          forcedMoveActive: forcedAtStart.active,
+        });
+
+        this.canvas.setPointerCapture(e.pointerId);
+        if (!useStagedMode) {
+          this.store.beginGesture();
+        }
+
+        // Smooth ergonomics: in instant-drop mode, auto-arm "move" mode on drag start.
+        // In Staged Ghost Mode, NEVER mutate MatchState or movementSlot until confirmed!
         const preAct = this.store.getState().activeActivation;
         const isDownLocked =
           u.flags.includes("down") ||
           preAct?.downDecision === "pending" ||
           preAct?.downDecision === "stay_down";
         if (
+          !useStagedMode &&
           !forcedAtStart.active &&
           preAct &&
           preAct.unitId === hit.id &&
@@ -907,12 +1342,20 @@ export class BattlefieldCanvas {
           this.callbacks.getUnitOverlaySpec?.(hit.id) ?? null;
         const dragAllowAtStart = overlayAtStart?.activeDragAllowance;
         const isActivatedUnitDrag = Boolean(
-          !forcedAtStart.active && actNow && actNow.unitId === hit.id
+          !forcedAtStart.active &&
+            actNow &&
+            (actNow.unitId === hit.id || actNow.fireteamPartnerId === hit.id)
         );
         const dragModeAtStart: ActiveDragAllowanceMode =
-          isActivatedUnitDrag && actNow ? actNow.activeDragMode : "move";
+          isActivatedUnitDrag && actNow && actNow.unitId === hit.id
+            ? actNow.activeDragMode === "idle" &&
+              actNow.movementSlot === null &&
+              !startedEngaged
+              ? "move"
+              : actNow.activeDragMode
+            : "move";
         const usedAtDragStart =
-          isActivatedUnitDrag && actNow
+          isActivatedUnitDrag && actNow && actNow.unitId === hit.id
             ? actNow.activeDragMode === "dash"
               ? actNow.dashUsedInches
               : actNow.moveUsedInches
@@ -934,6 +1377,13 @@ export class BattlefieldCanvas {
           startUnitPos: { x: u.x, y: u.y },
           startZ: u.z,
           startRot: u.rot,
+          desiredRot: u.rot,
+          startScreenX: sx,
+          startScreenY: sy,
+          movedPx: 0,
+          isStagedDrag: useStagedMode,
+          startedFromParkedGhost: null,
+          combinedMoveDashInches: overlayAtStart?.outerDashRadiusInches ?? null,
           startedEngaged,
           initialEngagedEnemyIds,
           isActivatedUnitDrag,
@@ -1086,18 +1536,31 @@ export class BattlefieldCanvas {
       }
 
       if (this.dragState.kind === "unit") {
-        const nextX = world.x + this.dragState.grabOffsetWorld.x;
-        const nextY = world.y + this.dragState.grabOffsetWorld.y;
-        this.dragState.desiredPos = { x: nextX, y: nextY };
-        if (
-          !this.dragState.moved &&
-          distance2D(this.dragState.startUnitPos, { x: nextX, y: nextY }) >=
-            0.02
-        ) {
-          this.dragState.moved = true;
+        const distPx = Math.hypot(
+          sx - this.dragState.startScreenX,
+          sy - this.dragState.startScreenY
+        );
+        if (distPx > this.dragState.movedPx) {
+          this.dragState.movedPx = distPx;
         }
-        if (this.dragState.moved) {
-          this.syncDraggedUnitPosition();
+        // Only update desiredPos once pointer genuinely moves when grabbing a parked ghost (so a <5px click confirms exact parked point!)
+        if (
+          !this.dragState.startedFromParkedGhost ||
+          this.dragState.movedPx >= 5
+        ) {
+          const nextX = world.x + this.dragState.grabOffsetWorld.x;
+          const nextY = world.y + this.dragState.grabOffsetWorld.y;
+          this.dragState.desiredPos = { x: nextX, y: nextY };
+          if (
+            !this.dragState.moved &&
+            distance2D(this.dragState.startUnitPos, { x: nextX, y: nextY }) >=
+              0.02
+          ) {
+            this.dragState.moved = true;
+          }
+          if (this.dragState.moved && !this.dragState.isStagedDrag) {
+            this.syncDraggedUnitPosition();
+          }
         }
         this.requestRender();
         return;
@@ -1180,7 +1643,8 @@ export class BattlefieldCanvas {
       return;
     }
 
-    if (this.store.getCanvasPickMode()?.kind === "deploy_unit") {
+    const curPickKind = this.store.getCanvasPickMode()?.kind;
+    if (curPickKind === "deploy_unit" || curPickKind === "redeploy_point") {
       this.requestRender();
       return;
     }
@@ -1220,124 +1684,190 @@ export class BattlefieldCanvas {
     let completedUnitDrag: CompletedUnitDragEvent | null = null;
 
     if (kind === "unit") {
-      const eval3D = activeDrag.moved
-        ? this.computeActiveDragEvaluation()
-        : null;
-      // Clear dragState BEFORE committing to store so store subscribers never re-enter syncDraggedUnitPosition()
-      this.dragState = null;
+      if (activeDrag.isStagedDrag) {
+        this.dragState = null;
 
-      if (!activeDrag.moved || !eval3D) {
-        this.store.cancelGesture();
-        if (!activeDrag.moved && activeDrag.cycleStackedUnitOnClickId) {
-          const nextId = activeDrag.cycleStackedUnitOnClickId;
-          const nextZ = this.store.getState().units[nextId]?.z ?? 0;
-          this.xrayCycledElevatedUnitId =
-            this.store.isXRayActive() && nextZ > 0.5 + 1e-4 ? nextId : null;
-          this.store.selectEntity(
-            { kind: "unit", id: nextId },
-            { forceFocus: true }
+        // Direct click (< 5px) on parked legal landing ghost disc -> 1-click Confirm!
+        if (
+          activeDrag.startedFromParkedGhost === "landing" &&
+          activeDrag.movedPx < 5
+        ) {
+          this.confirmStagedMove();
+          return;
+        }
+
+        // Direct click (< 5px) on parked Scout/Dash ghost disc -> keep parked (never auto-roll Dash!)
+        if (
+          activeDrag.startedFromParkedGhost === "scout" &&
+          activeDrag.movedPx < 5
+        ) {
+          this.updateCursorStyle();
+          this.updateTooltip();
+          this.requestRender();
+          return;
+        }
+
+        if (!activeDrag.moved) {
+          if (activeDrag.cycleStackedUnitOnClickId) {
+            const nextId = activeDrag.cycleStackedUnitOnClickId;
+            const nextZ = this.store.getState().units[nextId]?.z ?? 0;
+            this.xrayCycledElevatedUnitId =
+              this.store.isXRayActive() && nextZ > 0.5 + 1e-4 ? nextId : null;
+            this.store.selectEntity(
+              { kind: "unit", id: nextId },
+              { forceFocus: true }
+            );
+          }
+        } else if (
+          activeDrag.waypoints.length === 0 &&
+          distance2D(activeDrag.startUnitPos, activeDrag.desiredPos) < 0.02
+        ) {
+          this.store.clearStagedMove();
+        } else {
+          // Park the Staged Move Ghost cleanly with ZERO MatchState mutation!
+          const curParked = this.store.getStagedMove();
+          const keepAwaitingDash = Boolean(
+            activeDrag.startedFromParkedGhost && curParked?.awaitingDashUnlock
           );
+          const staged = createStagedMoveGhost({
+            store: this.store,
+            unitId: activeDrag.unitId,
+            desiredPos: activeDrag.desiredPos,
+            waypoints: activeDrag.waypoints,
+            desiredRot: activeDrag.desiredRot,
+            preferredTargetZ: activeDrag.preferredTargetZ,
+            overlaySpec:
+              this.callbacks.getUnitOverlaySpec?.(activeDrag.unitId) ?? null,
+            awaitingDashUnlock: keepAwaitingDash,
+          });
+          if (staged) {
+            this.store.setStagedMove(staged);
+          }
         }
       } else {
-        const nextX = roundCoord(eval3D.landingPos.x);
-        const nextY = roundCoord(eval3D.landingPos.y);
-        const nextZ = roundCoord(eval3D.landingZ);
-        const disp3D = Math.hypot(
-          nextX - activeDrag.startUnitPos.x,
-          nextY - activeDrag.startUnitPos.y,
-          nextZ - activeDrag.startZ
-        );
-        const spentInches =
-          disp3D < 0.01 || eval3D.clampedEffectiveDist < 0.01
-            ? 0
-            : roundCoord(eval3D.clampedEffectiveDist);
+        const eval3D = activeDrag.moved
+          ? this.computeActiveDragEvaluation()
+          : null;
+        // Clear dragState BEFORE committing to store so store subscribers never re-enter syncDraggedUnitPosition()
+        this.dragState = null;
 
-        if (disp3D < 0.01) {
+        if (!activeDrag.moved || !eval3D) {
           this.store.cancelGesture();
-        } else if (
-          !activeDrag.isActivatedUnitDrag &&
-          this.callbacks.validateUnitDrop &&
-          !this.callbacks.validateUnitDrop({
-            unitId: activeDrag.unitId,
-            x: nextX,
-            y: nextY,
-            z: nextZ,
-            rot: this.store.getState().units[activeDrag.unitId]?.rot ?? activeDrag.startRot,
-            shiftBypass: this.isShiftPressed,
-          }).ok
-        ) {
-          this.store.cancelGesture();
+          if (!activeDrag.moved && activeDrag.cycleStackedUnitOnClickId) {
+            const nextId = activeDrag.cycleStackedUnitOnClickId;
+            const nextZ = this.store.getState().units[nextId]?.z ?? 0;
+            this.xrayCycledElevatedUnitId =
+              this.store.isXRayActive() && nextZ > 0.5 + 1e-4 ? nextId : null;
+            this.store.selectEntity(
+              { kind: "unit", id: nextId },
+              { forceFocus: true }
+            );
+          }
         } else {
-          if (activeDrag.isActivatedUnitDrag) {
-            this.store.commitActivatedUnitMove({
+          const nextX = roundCoord(eval3D.landingPos.x);
+          const nextY = roundCoord(eval3D.landingPos.y);
+          const nextZ = roundCoord(eval3D.landingZ);
+          const disp3D = Math.hypot(
+            nextX - activeDrag.startUnitPos.x,
+            nextY - activeDrag.startUnitPos.y,
+            nextZ - activeDrag.startZ
+          );
+          const spentInches =
+            disp3D < 0.01 || eval3D.clampedEffectiveDist < 0.01
+              ? 0
+              : roundCoord(eval3D.clampedEffectiveDist);
+
+          if (disp3D < 0.01) {
+            this.store.cancelGesture();
+          } else if (
+            !activeDrag.isActivatedUnitDrag &&
+            this.callbacks.validateUnitDrop &&
+            !this.callbacks.validateUnitDrop({
               unitId: activeDrag.unitId,
               x: nextX,
               y: nextY,
               z: nextZ,
-              spentInches,
-              usedAtDragStart: activeDrag.usedAtDragStart,
-              mode: activeDrag.dragModeAtStart,
-              approachFrom: activeDrag.startUnitPos,
-            });
-          } else {
-            this.store.moveUnit(activeDrag.unitId, nextX, nextY, {
-              commit: false,
-              z: nextZ,
-              approachFrom: activeDrag.startUnitPos,
-            });
-            this.store.commitGesture();
-          }
-
-          let perchedFlyDrop: CompletedUnitDragEvent["perchedFlyDrop"] = null;
-          const draggedProfile = this.store.findUnitProfile(activeDrag.unitId);
-          const minDiveDrop =
-            this.store.getRuleset().movement.divingChargeMinDropInches ?? 3.0;
-          if (
-            draggedProfile?.fly &&
-            eval3D.fallEvents.length === 0 &&
-            activeDrag.startZ - nextZ >= minDiveDrop - 1e-4 &&
-            (activeDrag.dragModeAtStart === "charge" ||
-              this.store.getState().activeActivation?.movementSlot === "charge")
-          ) {
-            perchedFlyDrop = {
-              dropInches: roundCoord(activeDrag.startZ - nextZ),
-              landingPos: { x: nextX, y: nextY },
-              landingZ: nextZ,
-            };
-          }
-
-          if (
-            eval3D.climbEvents.length > 0 ||
-            eval3D.fallEvents.length > 0 ||
-            eval3D.gapJumpEvents.length > 0 ||
-            eval3D.dangerousTerrainEvents.length > 0 ||
-            Boolean(perchedFlyDrop)
-          ) {
-            completedUnitDrag = {
-              unitId: activeDrag.unitId,
-              climbEvents: eval3D.climbEvents,
-              openClimbEvents: eval3D.openClimbEvents,
-              fallEvents: eval3D.fallEvents,
-              gapJumpEvents: eval3D.gapJumpEvents,
-              dangerousTerrainEvents: eval3D.dangerousTerrainEvents,
-              perchedFlyDrop,
-              dragModeAtStart: activeDrag.dragModeAtStart,
-              usedAtDragStart: activeDrag.usedAtDragStart,
-              effectiveMoveCharacteristicAtStart:
-                activeDrag.effectiveMoveCharacteristicAtStart,
+              rot: this.store.getState().units[activeDrag.unitId]?.rot ?? activeDrag.startRot,
               shiftBypass: this.isShiftPressed,
-              autoSnapZ: this.store.getAutoSnapZ(),
-            };
+            }).ok
+          ) {
+            this.store.cancelGesture();
+          } else {
+            if (activeDrag.isActivatedUnitDrag) {
+              this.store.commitActivatedUnitMove({
+                unitId: activeDrag.unitId,
+                x: nextX,
+                y: nextY,
+                z: nextZ,
+                spentInches,
+                usedAtDragStart: activeDrag.usedAtDragStart,
+                mode: activeDrag.dragModeAtStart,
+                approachFrom: activeDrag.startUnitPos,
+              });
+            } else {
+              this.store.moveUnit(activeDrag.unitId, nextX, nextY, {
+                commit: false,
+                z: nextZ,
+                approachFrom: activeDrag.startUnitPos,
+              });
+              this.store.commitGesture();
+            }
+
+            let perchedFlyDrop: CompletedUnitDragEvent["perchedFlyDrop"] = null;
+            const draggedProfile = this.store.findUnitProfile(activeDrag.unitId);
+            const minDiveDrop =
+              this.store.getRuleset().movement.divingChargeMinDropInches ?? 3.0;
+            if (
+              draggedProfile?.fly &&
+              eval3D.fallEvents.length === 0 &&
+              activeDrag.startZ - nextZ >= minDiveDrop - 1e-4 &&
+              (activeDrag.dragModeAtStart === "charge" ||
+                this.store.getState().activeActivation?.movementSlot === "charge")
+            ) {
+              perchedFlyDrop = {
+                dropInches: roundCoord(activeDrag.startZ - nextZ),
+                landingPos: { x: nextX, y: nextY },
+                landingZ: nextZ,
+              };
+            }
+
+            if (
+              eval3D.climbEvents.length > 0 ||
+              eval3D.fallEvents.length > 0 ||
+              eval3D.gapJumpEvents.length > 0 ||
+              eval3D.dangerousTerrainEvents.length > 0 ||
+              Boolean(perchedFlyDrop)
+            ) {
+              completedUnitDrag = {
+                unitId: activeDrag.unitId,
+                climbEvents: eval3D.climbEvents,
+                openClimbEvents: eval3D.openClimbEvents,
+                fallEvents: eval3D.fallEvents,
+                gapJumpEvents: eval3D.gapJumpEvents,
+                dangerousTerrainEvents: eval3D.dangerousTerrainEvents,
+                perchedFlyDrop,
+                dragModeAtStart: activeDrag.dragModeAtStart,
+                usedAtDragStart: activeDrag.usedAtDragStart,
+                effectiveMoveCharacteristicAtStart:
+                  activeDrag.effectiveMoveCharacteristicAtStart,
+                shiftBypass: this.isShiftPressed,
+                autoSnapZ: this.store.getAutoSnapZ(),
+              };
+            }
           }
         }
       }
     } else if (kind === "blocked_unit") {
       this.dragState = null;
     } else if (kind === "pan") {
+      const wasShortLeftClick =
+        activeDrag.panButton === 0 && (activeDrag.movedPx ?? 0) < 5;
       const wasShortRightClick =
         activeDrag.panButton === 2 && (activeDrag.movedPx ?? 0) < 5;
       this.dragState = null;
-      if (wasShortRightClick) {
+      if (wasShortLeftClick) {
+        this.store.selectEntity(null);
+      } else if (wasShortRightClick) {
         if (this.store.getCombatTargeting()) {
           this.store.clearCombatTargeting();
         } else if (this.store.getCanvasPickMode()) {
@@ -1532,6 +2062,14 @@ export class BattlefieldCanvas {
     if (this.hoveredVertex) {
       this.canvas.style.cursor = "crosshair";
       return;
+    }
+    if (this.lastCursorWorld) {
+      const ghostHover = this.hitTestParkedStagedGhost(this.lastCursorWorld);
+      if (ghostHover) {
+        this.canvas.style.cursor =
+          ghostHover.kind === "landing" ? "pointer" : "grab";
+        return;
+      }
     }
     if (this.hovered) {
       if (this.hovered.kind === "terrain") {
@@ -1898,6 +2436,15 @@ export class BattlefieldCanvas {
         x: this.dragState.desiredPos.x,
         y: this.dragState.desiredPos.y,
       });
+    } else {
+      const parkedSpot = this.store.getStagedMove();
+      if (parkedSpot) {
+        pushUnitSpotlight(parkedSpot.unitId);
+        spotlightWorldCenters.push({
+          x: parkedSpot.desiredPos.x,
+          y: parkedSpot.desiredPos.y,
+        });
+      }
     }
     if (state.activeActivation) {
       pushUnitSpotlight(state.activeActivation.unitId);
@@ -2020,7 +2567,7 @@ export class BattlefieldCanvas {
     // 5. Dynamic Base-Edge Aura Rings (beneath tokens for clean readability)
     drawDynamicAuras(rc, ctx);
 
-    // 5.5. Prepare Active Unit Drag 3D Evaluation (only while actively previewing a non-zero drag)
+    // 5.5. Prepare Active Unit Drag or Parked Staged Ghost 3D Evaluation (memoized at 60fps!)
     let activeDragVisuals: ActiveUnitDragVisuals | null = null;
 
     if (
@@ -2042,11 +2589,26 @@ export class BattlefieldCanvas {
         const moveCapMode = this.store.getMoveCapMode();
         const isActiveUnit = this.dragState.isActivatedUnitDrag;
         const shiftBypass =
-          (isActiveUnit || moveCapMode === "clamp") && this.isShiftPressed;
+          !this.dragState.isStagedDrag &&
+          (isActiveUnit || moveCapMode === "clamp") &&
+          this.isShiftPressed;
+        const virtualCurrentState = this.dragState.isStagedDrag
+          ? {
+              ...uState,
+              x: roundCoord(eval3D.landingPos.x),
+              y: roundCoord(eval3D.landingPos.y),
+              z: roundCoord(eval3D.landingZ),
+              rot: this.dragState.desiredRot,
+            }
+          : uState;
+        const scoutPos =
+          eval3D.overshootPath.length >= 2
+            ? eval3D.overshootPath[eval3D.overshootPath.length - 1]
+            : this.dragState.desiredPos;
 
         activeDragVisuals = {
           profile,
-          currentState: uState,
+          currentState: virtualCurrentState,
           startPos: this.dragState.startUnitPos,
           startZ: this.dragState.startZ,
           startRot: this.dragState.startRot,
@@ -2064,7 +2626,68 @@ export class BattlefieldCanvas {
           requireEndDisengaged: this.dragState.requireEndDisengagedAtStart,
           isActivelyClamped: eval3D.isClamped,
           shiftBypass,
+          isStagedPreview: this.dragState.isStagedDrag,
+          isParked: false,
+          awaitingDashUnlock: Boolean(
+            this.dragState.startedFromParkedGhost &&
+              this.store.getStagedMove()?.awaitingDashUnlock
+          ),
+          combinedMoveDashInches: this.dragState.combinedMoveDashInches,
+          scoutPos,
+          scoutZ: eval3D.desiredEndZ,
         };
+      }
+    } else if (this.dragState?.kind !== "unit") {
+      const parked = this.store.getStagedMove();
+      if (parked) {
+        const profile = this.store.findUnitProfile(parked.unitId);
+        const uState = state.units[parked.unitId];
+        const eval3D = this.getMemoizedStagedEvaluation(parked);
+        if (profile && uState && eval3D) {
+          const rawPoints: Point2D[] = [
+            parked.startPos,
+            ...parked.waypoints,
+            parked.desiredPos,
+          ];
+          const scoutPos =
+            eval3D.overshootPath.length >= 2
+              ? eval3D.overshootPath[eval3D.overshootPath.length - 1]
+              : parked.desiredPos;
+          const virtualCurrentState = {
+            ...uState,
+            x: roundCoord(eval3D.landingPos.x),
+            y: roundCoord(eval3D.landingPos.y),
+            z: roundCoord(eval3D.landingZ),
+            rot: parked.desiredRot,
+          };
+          activeDragVisuals = {
+            profile,
+            currentState: virtualCurrentState,
+            startPos: parked.startPos,
+            startZ: parked.startZ,
+            startRot: parked.startRot,
+            startedEngaged: parked.startedEngaged,
+            initialEngagedEnemyIds: parked.initialEngagedEnemyIds,
+            waypoints: parked.waypoints,
+            desiredPos: parked.desiredPos,
+            rawPoints,
+            eval3D,
+            maxMove: parked.awaitingDashUnlock ? 0 : parked.maxMoveInches,
+            modeLabel: parked.modeLabel,
+            dragModeAtStart: parked.dragMode,
+            exemptEnemyTargetIds: parked.exemptEnemyTargetIds,
+            suppressFreeStrikes: parked.suppressFreeStrikes,
+            requireEndDisengaged: parked.requireEndDisengaged,
+            isActivelyClamped: eval3D.isClamped,
+            shiftBypass: false,
+            isStagedPreview: true,
+            isParked: true,
+            awaitingDashUnlock: Boolean(parked.awaitingDashUnlock),
+            combinedMoveDashInches: parked.combinedMoveDashInches,
+            scoutPos,
+            scoutZ: eval3D.desiredEndZ,
+          };
+        }
       }
     }
 
@@ -2131,6 +2754,14 @@ export class BattlefieldCanvas {
     // 8.5. Live Two-Token 2D/3D Range & 2.5D Vertical LoS Ray Overlay
     drawLoSOverlay(rc, ctx, Boolean(activeDragVisuals));
 
+    // 8.55. Live Two-Stage Ranged Sightlines (`Move LoS (L)`, memoized at 60fps)
+    if (activeDragVisuals) {
+      const moveLoS = this.getMemoizedMoveLoS(activeDragVisuals);
+      if (moveLoS) {
+        drawMoveLoSSightlines(rc, ctx, moveLoS);
+      }
+    }
+
     // 8.6. Active XCOM Combat Targeting Ray & BLAST Splash Overlay
     if (!activeDragVisuals && this.store.getCombatTargeting()) {
       drawCombatTargetingOverlay(rc, ctx);
@@ -2156,6 +2787,15 @@ export class BattlefieldCanvas {
         scenarioOverlay,
         resolvedObjectiveMedallions
       );
+    }
+
+    // 9.6. Active Redeploy Range Ring & Placement Ghost (e.g. Left-Hand Path)
+    const redeployOverlay =
+      this.store.getCanvasPickMode()?.kind === "redeploy_point"
+        ? this.callbacks.getRedeployOverlay?.(this.lastCursorWorld) ?? null
+        : null;
+    if (redeployOverlay) {
+      drawRedeployOverlay(rc, ctx, redeployOverlay);
     }
 
     // 10. Polygon Vertex Handles for Selected Editable Polygon

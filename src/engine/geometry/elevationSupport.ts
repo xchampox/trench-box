@@ -1060,6 +1060,353 @@ export function isBaseOnOrInUnifiedTerrain(
   );
 }
 
+function normalizePolygonCCW(raw: readonly Point2D[]): Point2D[] {
+  const cleaned: Point2D[] = [];
+  for (const pt of raw) {
+    if (
+      cleaned.length === 0 ||
+      distance2D(cleaned[cleaned.length - 1], pt) > 1e-5
+    ) {
+      cleaned.push({ x: pt.x, y: pt.y });
+    }
+  }
+  if (
+    cleaned.length >= 2 &&
+    distance2D(cleaned[0], cleaned[cleaned.length - 1]) <= 1e-5
+  ) {
+    cleaned.pop();
+  }
+  if (cleaned.length < 3) return [];
+  const area2 = signedPolygonArea2(cleaned);
+  if (Math.abs(area2) <= 1e-7) return [];
+  if (area2 < 0) cleaned.reverse();
+  return cleaned;
+}
+
+function simplifyCollinearClosedLoop(loop: readonly Point2D[]): Point2D[] {
+  if (loop.length <= 3) return loop.map((p) => ({ x: roundCoord(p.x), y: roundCoord(p.y) }));
+  const pts = loop.map((p) => ({ x: p.x, y: p.y }));
+  let changed = true;
+  while (changed && pts.length > 3) {
+    changed = false;
+    for (let i = 0; i < pts.length; i++) {
+      const prev = pts[(i - 1 + pts.length) % pts.length];
+      const cur = pts[i];
+      const next = pts[(i + 1) % pts.length];
+      const dx1 = cur.x - prev.x;
+      const dy1 = cur.y - prev.y;
+      const dx2 = next.x - cur.x;
+      const dy2 = next.y - cur.y;
+      const len1 = Math.hypot(dx1, dy1);
+      const len2 = Math.hypot(dx2, dy2);
+      if (len1 <= 1e-5 || len2 <= 1e-5) {
+        pts.splice(i, 1);
+        changed = true;
+        break;
+      }
+      const cross = Math.abs(dx1 * dy2 - dy1 * dx2) / (len1 * len2);
+      const dot = (dx1 * dx2 + dy1 * dy2) / (len1 * len2);
+      if (cross <= 1e-4 && dot > 0) {
+        pts.splice(i, 1);
+        changed = true;
+        break;
+      }
+    }
+  }
+  return pts.map((p) => ({ x: roundCoord(p.x), y: roundCoord(p.y) }));
+}
+
+function segmentsProperlyIntersect2D(
+  a: Point2D,
+  b: Point2D,
+  c: Point2D,
+  d: Point2D
+): boolean {
+  const rx = b.x - a.x;
+  const ry = b.y - a.y;
+  const sx = d.x - c.x;
+  const sy = d.y - c.y;
+  const denom = rx * sy - ry * sx;
+  if (Math.abs(denom) <= 1e-9) return false;
+  const qpx = c.x - a.x;
+  const qpy = c.y - a.y;
+  const t = (qpx * sy - qpy * sx) / denom;
+  const u = (qpx * ry - qpy * rx) / denom;
+  return t > 1e-4 && t < 1 - 1e-4 && u > 1e-4 && u < 1 - 1e-4;
+}
+
+function isPolygonContainedInOther(
+  inner: readonly Point2D[],
+  outer: readonly Point2D[]
+): boolean {
+  const n = inner.length;
+  for (let i = 0; i < n; i++) {
+    const a = inner[i];
+    const b = inner[(i + 1) % n];
+    if (
+      !pointInPolygon(a, outer as Point2D[]) &&
+      distanceToPolygonEdges(a, outer as Point2D[]) > 1e-3
+    ) {
+      return false;
+    }
+    const mid: Point2D = { x: (a.x + b.x) * 0.5, y: (a.y + b.y) * 0.5 };
+    if (
+      !pointInPolygon(mid, outer as Point2D[]) &&
+      distanceToPolygonEdges(mid, outer as Point2D[]) > 1e-3
+    ) {
+      return false;
+    }
+    // Check slightly inward point (CCW inward normal is (-dy, dx))
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const len = Math.hypot(dx, dy);
+    if (len > 1e-4) {
+      const probeIn: Point2D = {
+        x: mid.x + (-dy / len) * 2e-3,
+        y: mid.y + (dx / len) * 2e-3,
+      };
+      if (
+        !pointInPolygon(probeIn, outer as Point2D[]) &&
+        distanceToPolygonEdges(probeIn, outer as Point2D[]) > 1e-3
+      ) {
+        return false;
+      }
+    }
+    for (let j = 0; j < outer.length; j++) {
+      if (
+        segmentsProperlyIntersect2D(
+          a,
+          b,
+          outer[j],
+          outer[(j + 1) % outer.length]
+        )
+      ) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+/**
+ * Computes exact outer boundary polygon contour(s) of the 2D union of one or more
+ * simple polygons (e.g. an L-shaped compound ruin footprint + overhanging slabs).
+ * Strips internal seams and fully-contained interior slabs so perimeter rendering
+ * matches the exact union footprint without bounding-circle over-approximation.
+ */
+export function computePolygonUnionBoundaries(
+  polygons: ReadonlyArray<readonly Point2D[]>
+): Point2D[][] {
+  const normalized: Point2D[][] = [];
+  for (const poly of polygons) {
+    const ccw = normalizePolygonCCW(poly);
+    if (ccw.length >= 3) normalized.push(ccw);
+  }
+  if (normalized.length === 0) return [];
+  if (normalized.length === 1) {
+    return [simplifyCollinearClosedLoop(normalized[0])];
+  }
+
+  // Drop polygons completely contained inside another polygon (keeps larger outer footprints cleanly)
+  const areas = normalized.map((p) => Math.abs(signedPolygonArea2(p)) * 0.5);
+  const kept: Point2D[][] = [];
+  for (let i = 0; i < normalized.length; i++) {
+    let contained = false;
+    for (let j = 0; j < normalized.length; j++) {
+      if (i === j) continue;
+      if (areas[j] + 1e-4 < areas[i]) continue;
+      if (Math.abs(areas[j] - areas[i]) <= 1e-4 && j > i) continue;
+      if (isPolygonContainedInOther(normalized[i], normalized[j])) {
+        contained = true;
+        break;
+      }
+    }
+    if (!contained) kept.push(normalized[i]);
+  }
+
+  if (kept.length === 0) {
+    return [simplifyCollinearClosedLoop(normalized[0])];
+  }
+  if (kept.length === 1) {
+    return [simplifyCollinearClosedLoop(kept[0])];
+  }
+
+  // Split every edge against all other polygons and retain only true exterior boundary sub-segments
+  interface DirectedSeg {
+    from: Point2D;
+    to: Point2D;
+    used: boolean;
+  }
+  const outerSegs: DirectedSeg[] = [];
+
+  for (let i = 0; i < kept.length; i++) {
+    const poly = kept[i];
+    for (let eIdx = 0; eIdx < poly.length; eIdx++) {
+      const a = poly[eIdx];
+      const b = poly[(eIdx + 1) % poly.length];
+      const segDx = b.x - a.x;
+      const segDy = b.y - a.y;
+      const segLen = Math.hypot(segDx, segDy);
+      if (segLen <= 1e-5) continue;
+
+      const ts: number[] = [0, 1];
+      for (let j = 0; j < kept.length; j++) {
+        if (j === i) continue;
+        const other = kept[j];
+        for (let oe = 0; oe < other.length; oe++) {
+          collectSegmentEdgeParamTs(
+            a,
+            b,
+            other[oe],
+            other[(oe + 1) % other.length],
+            ts
+          );
+        }
+        // Also project collinear vertices of `other` lying on segment AB
+        for (const v of other) {
+          const vx = v.x - a.x;
+          const vy = v.y - a.y;
+          const proj = (vx * segDx + vy * segDy) / (segLen * segLen);
+          if (proj > 1e-5 && proj < 1 - 1e-5) {
+            const perp = Math.abs(vx * segDy - vy * segDx) / segLen;
+            if (perp <= 1e-3) {
+              ts.push(proj);
+            }
+          }
+        }
+      }
+
+      ts.sort((u, v) => u - v);
+      const uniqueTs: number[] = [ts[0]];
+      for (let k = 1; k < ts.length; k++) {
+        if (ts[k] - uniqueTs[uniqueTs.length - 1] > 1e-5) {
+          uniqueTs.push(ts[k]);
+        }
+      }
+
+      for (let k = 0; k + 1 < uniqueTs.length; k++) {
+        const t0 = uniqueTs[k];
+        const t1 = uniqueTs[k + 1];
+        const p: Point2D = {
+          x: a.x + segDx * t0,
+          y: a.y + segDy * t0,
+        };
+        const q: Point2D = {
+          x: a.x + segDx * t1,
+          y: a.y + segDy * t1,
+        };
+        const subLen = distance2D(p, q);
+        if (subLen <= 1e-4) continue;
+
+        const mid: Point2D = { x: (p.x + q.x) * 0.5, y: (p.y + q.y) * 0.5 };
+        // CCW outward normal is to the right of directed edge (p -> q)
+        const nx = (q.y - p.y) / subLen;
+        const ny = -(q.x - p.x) / subLen;
+        const probeOut: Point2D = {
+          x: mid.x + nx * 2e-3,
+          y: mid.y + ny * 2e-3,
+        };
+
+        let outsideAll = true;
+        for (let m = 0; m < kept.length; m++) {
+          if (pointInPolygon(probeOut, kept[m])) {
+            outsideAll = false;
+            break;
+          }
+        }
+        if (!outsideAll) continue;
+
+        // Deduplicate identical directed outer sub-segments
+        const isDup = outerSegs.some(
+          (s) =>
+            distance2D(s.from, p) <= 1.5e-3 && distance2D(s.to, q) <= 1.5e-3
+        );
+        if (!isDup) {
+          outerSegs.push({ from: p, to: q, used: false });
+        }
+      }
+    }
+  }
+
+  // Chain directed outer segments into closed loops
+  const loops: Point2D[][] = [];
+  const SNAP_TOL = 2.5e-3;
+
+  for (let startIdx = 0; startIdx < outerSegs.length; startIdx++) {
+    if (outerSegs[startIdx].used) continue;
+    outerSegs[startIdx].used = true;
+    const chain: Point2D[] = [outerSegs[startIdx].from];
+    let cur = outerSegs[startIdx].to;
+    let prev = outerSegs[startIdx].from;
+
+    let guard = 0;
+    while (guard < outerSegs.length + 4) {
+      guard += 1;
+      if (distance2D(cur, chain[0]) <= SNAP_TOL && chain.length >= 3) {
+        break;
+      }
+      chain.push(cur);
+
+      const inAngle = Math.atan2(cur.y - prev.y, cur.x - prev.x);
+      let bestIdx = -1;
+      let bestTurn = Number.POSITIVE_INFINITY;
+      let bestSnapDist = Number.POSITIVE_INFINITY;
+
+      for (let j = 0; j < outerSegs.length; j++) {
+        if (outerSegs[j].used) continue;
+        const sd = distance2D(outerSegs[j].from, cur);
+        if (sd > SNAP_TOL) continue;
+        const outAngle = Math.atan2(
+          outerSegs[j].to.y - outerSegs[j].from.y,
+          outerSegs[j].to.x - outerSegs[j].from.x
+        );
+        // Prefer rightmost (most exterior) continuation at pinch vertices
+        let turn = outAngle - inAngle;
+        while (turn <= -Math.PI) turn += Math.PI * 2;
+        while (turn > Math.PI) turn -= Math.PI * 2;
+        if (
+          bestIdx < 0 ||
+          turn < bestTurn - 1e-4 ||
+          (Math.abs(turn - bestTurn) <= 1e-4 && sd < bestSnapDist)
+        ) {
+          bestIdx = j;
+          bestTurn = turn;
+          bestSnapDist = sd;
+        }
+      }
+
+      if (bestIdx < 0) break;
+      outerSegs[bestIdx].used = true;
+      prev = cur;
+      cur = outerSegs[bestIdx].to;
+    }
+
+    if (chain.length >= 3 && Math.abs(signedPolygonArea2(chain)) > 1e-4) {
+      loops.push(simplifyCollinearClosedLoop(chain));
+    }
+  }
+
+  return loops.length > 0
+    ? loops
+    : kept.map((p) => simplifyCollinearClosedLoop(p));
+}
+
+/**
+ * Extracts polygon-true outer perimeter contour(s) for a standalone or compound
+ * terrain group (`compoundId` / `objectiveId`) using the exact same walkable/footprint
+ * polygons evaluated by `isBaseOnOrInUnifiedTerrain` for `> 50%` Objective control.
+ */
+export function extractUnifiedTerrainOutlinePolygons(
+  terrainIdOrCompoundId: string,
+  terrain: readonly TerrainPiece[]
+): Point2D[][] {
+  const group = getCompoundGroupPieces(terrainIdOrCompoundId, terrain);
+  if (group.length === 0) return [];
+  const walkableParts = group.filter((p) => !isNonStandableBarrierPiece(p));
+  const sourceParts = walkableParts.length > 0 ? walkableParts : group;
+  return computePolygonUnionBoundaries(sourceParts.map((p) => p.points));
+}
+
 /**
  * Exact 2D Euclidean distance from a world point `pt` to a round or rotated oval base footprint
  * (`0` if `pt` lies inside or on the base boundary).

@@ -13,7 +13,7 @@ import {
 import type { GapJumpEvent, MatchState, Point2D, RulesetConstants, Side, UnitProfile, UnitState } from "../../engine/types";
 import {
   computeDashRollModifiers, detectSideDeadlySin, evaluateActivationEconomy, evaluateChargeTargetCandidates,
-  getEligibleSinBatteries, getEngagedOpposingUnits, unitCanUseTaediumOperandi, unitHasChthonicVessel,
+  getEngagedOpposingUnits, planFrontlineFirstSinDeductions, unitCanUseTaediumOperandi, unitHasChthonicVessel,
   unitHasShadowWalker, unitHasSlavemaster, unitHasUnholyTrinket, unitIgnoresDifficultTerrain,
   unitIsElite, unitIsWretched, unitStandsUpWithoutPenalty,
 } from "./activationRules";
@@ -87,34 +87,7 @@ function unitThreatValue(profile: UnitProfile, uState: UnitState): number {
   return uState.flags.includes("down") ? val * 0.8 : val;
 }
 
-/**
- * Frontline-first Sin deduction planner (prevents enemy Perversion of God's Laws Sin-stripping),
- * strictly obeying `getEligibleSinBatteries` (including Pride's Goetic-holder ban).
- */
-export function planFrontlineFirstSinDeductions(
-  state: MatchState, ruleset: RulesetConstants, side: Side, casterId: string, sinNeeded: number
-): { canAfford: boolean; deductions: { unitId: string; amount: number }[] } {
-  if (sinNeeded <= 0) return { canAfford: true, deductions: [] };
-  const batteries = getEligibleSinBatteries(state, ruleset, side, casterId);
-  if (batteries.reduce((s, b) => s + b.sinCount, 0) < sinNeeded) return { canAfford: false, deductions: [] };
-  const enemies = listAliveUnits(state, ruleset, oppositeSide(side));
-  const distToEnemy = (uid: string): number => {
-    const u = state.units[uid];
-    if (!u || enemies.length === 0) return 99;
-    let best = 99;
-    for (const e of enemies) { const d = distance2D({ x: u.x, y: u.y }, { x: e.uState.x, y: e.uState.y }); if (d < best) best = d; }
-    return best;
-  };
-  const ordered = [...batteries].sort((a, b) => distToEnemy(a.unitId) - distToEnemy(b.unitId) || b.sinCount - a.sinCount || a.unitId.localeCompare(b.unitId));
-  let rem = sinNeeded;
-  const deductions: { unitId: string; amount: number }[] = [];
-  for (const b of ordered) {
-    if (rem <= 0) break;
-    const take = Math.min(rem, b.sinCount);
-    if (take > 0) { deductions.push({ unitId: b.unitId, amount: take }); rem -= take; }
-  }
-  return { canAfford: rem === 0, deductions };
-}
+export { planFrontlineFirstSinDeductions };
 
 function getSideTotalSin(state: MatchState, ruleset: RulesetConstants, side: Side): number {
   return listAliveUnits(state, ruleset, side).reduce((acc, x) => acc + (x.uState.markers.sin ?? 0), 0);

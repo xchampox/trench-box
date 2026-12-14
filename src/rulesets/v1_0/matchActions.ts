@@ -54,10 +54,12 @@ import {
   evaluatePerversionOfGodsLawsOption,
   evaluateStartOfActivationHooks,
   getEngagedOpposingUnits,
+  planFrontlineFirstSinDeductions,
   resolveOpponentPerversionChoice,
   resolveUnitChargeBonusSpec,
   unitHasChthonicVessel,
   unitHasEntropysArrow,
+  unitHasLeftHandPath,
   unitHasShadowWalker,
   unitHasShockCharge,
   unitHasSlavemaster,
@@ -66,6 +68,7 @@ import {
   unitIgnoresDifficultTerrain,
   unitIsDemonic,
   unitStandsUpWithoutPenalty,
+  validateSinDeductions,
 } from "./activationRules";
 import {
   buildCombatPreviewContext,
@@ -79,8 +82,15 @@ import {
   type UnitCombatStateDelta,
 } from "./combatRules";
 import { v1_0Ruleset } from "./index";
+import {
+  evaluateLeftHandPathAvailability,
+  LEFT_HAND_PATH_SIN_COST,
+  LEFT_HAND_PATH_SPELL_ID,
+  validateLeftHandPathDestination,
+} from "./leftHandPathRules";
 import { getScenarioDescriptor } from "./scenarios/claimNoMansLand";
 import {
+  checkDivingChargeEligibility,
   executeV1DangerousTerrain,
   executeV1DivingCharge,
   executeV1FallingInjury,
@@ -151,8 +161,27 @@ export type MatchActionPacket =
       z?: number;
       rot?: number;
       preferClimbDown?: boolean;
+      useDivingCharge?: boolean;
       useShadowWalker?: boolean;
+      shadowWalkerSinDeductions?: { unitId: string; amount: number }[];
       useUnholyTrinketOnFail?: boolean;
+    }
+  | {
+      type: "cast_left_hand_path";
+      side: Side;
+      unitId: string;
+      actionKind: "move" | "dash";
+      x: number;
+      y: number;
+      z?: number;
+      rot?: number;
+      preTeleportMoveTo?: {
+        x: number;
+        y: number;
+        z?: number;
+        spentInches?: number;
+      } | null;
+      sinDeductions?: { unitId: string; amount: number }[];
     }
   | {
       type: "cast_slavemaster";
@@ -175,6 +204,7 @@ export type MatchActionPacket =
       shrineTerrainId?: string | null;
       toggles?: MatchAttackPacketToggles;
       sinDeductionsOverride?: { unitId: string; amount: number }[];
+      bloodMagicSinDeductions?: { unitId: string; amount: number }[];
       scatterAngleDeg?: number;
       tormentorPullInches?: number;
       interactiveScatter?: boolean;
@@ -189,6 +219,7 @@ export type MatchActionPacket =
       serpentMoonSinSpent?: 0 | 2 | 4 | 6;
       useOracleBeastCloak?: boolean;
       useTooProudToFall?: boolean;
+      sinDeductions?: { unitId: string; amount: number }[];
       bowOfLetheMode?: "injury_dice" | "ignore_armour";
       scatterAngleDeg?: number;
     }
@@ -564,8 +595,13 @@ function commitCombatPlanWithInterrupts(input: {
       if (!used.includes(action.slotKey)) act.fightWeaponsUsed = [...used, action.slotKey];
     } else if (action.actionMode === "torture") {
       act.fightUsed = true;
+      const used = act.fightWeaponsUsed ?? [];
+      if (!used.includes("torture")) act.fightWeaponsUsed = [...used, "torture"];
     } else if (action.actionMode === "spell") {
       act.spellsCastIds.push(action.sourceId);
+    }
+    if (plan.bloodMagicCastSpent) {
+      act.spellsCastIds.push("up_bloodmagic");
     }
 
     if (plan.setsCharmOfAcediaPending) act.charmOfAcediaPending = true;
@@ -574,7 +610,12 @@ function commitCombatPlanWithInterrupts(input: {
       act.taediumRiskyPending = false;
       if (!act.appliedTriggers.includes("taedium_operandi")) act.appliedTriggers.push("taedium_operandi");
     }
-    if (plan.consumesDivingChargeBonus || action.actionMode === "fight") act.divingChargeBonusPending = false;
+    if (
+      plan.consumesDivingChargeBonus ||
+      (action.actionMode === "fight" && action.isMeleeAttack)
+    ) {
+      act.divingChargeBonusPending = false;
+    }
     if (plan.marksReloadEndAfterSequence) act.reloadEndPending = true;
 
     if (plan.endsAttackerActivationReason) {
@@ -624,6 +665,7 @@ function runAttackSequence(input: {
   action: ReturnType<typeof extractUnitCombatActions>[number];
   packet: Extract<MatchActionPacket, { type: "declare_attack" }>;
   serpentMoonSinSpent?: 0 | 2 | 4 | 6;
+  serpentMoonSinDeductions?: { unitId: string; amount: number }[];
 }): { ok: true; summary: string } | { ok: false; reason: string } {
   const { draft, before, ruleset, descriptor, attackerProf, action, packet } = input;
   const subTotal = action.canExcruciate && packet.toggles?.useExcruciate ? 2 : action.subAttackCount;
@@ -634,6 +676,7 @@ function runAttackSequence(input: {
       extraBloodDiceSpent: packet.toggles?.extraBloodDiceSpent,
       targetBlessingSpent: packet.toggles?.targetBlessingSpent,
       serpentMoonSinSpent: input.serpentMoonSinSpent,
+      serpentMoonSinDeductions: input.serpentMoonSinDeductions,
       tormentorPullInches: packet.tormentorPullInches,
     };
   }
@@ -651,6 +694,7 @@ function runAttackSequence(input: {
       targetUnitId: packet.targetUnitId, extraTargetUnitIds: packet.extraTargetUnitIds,
       targetPoint: packet.targetPoint, toggles: packet.toggles as CombatAttackToggles | undefined,
       perTargetDecisions, sinDeductionsOverride: packet.sinDeductionsOverride,
+      bloodMagicSinDeductions: packet.bloodMagicSinDeductions,
       scatterAngleDeg: scatterDeg, subAttackIndex: subIdx, subAttackTotal: subTotal, rng,
     });
     if (!plan.legal) return subIdx === 1 ? { ok: false, reason: plan.illegalReason ?? "Illegal attack." } : { ok: true, summary: lastSummary };
@@ -1005,9 +1049,34 @@ export function applyMatchAction(
       if (mode === "retreat" && act.movementSlot !== "retreat") {
         let suppress = false;
         if (cleanPacket.useShadowWalker && unitHasShadowWalker(p, ruleset.catalog)) {
-          const sw = planDefaultSinDeductions(draft, ruleset, p.side, p.id, 1);
-          if (sw.canAfford) {
-            for (const d of sw.deductions) adjustMarker(draft, ruleset, d.unitId, "sin", -d.amount);
+          const swCheck =
+            cleanPacket.shadowWalkerSinDeductions &&
+            cleanPacket.shadowWalkerSinDeductions.length > 0
+              ? validateSinDeductions(
+                  draft,
+                  ruleset,
+                  p.side,
+                  p.id,
+                  1,
+                  cleanPacket.shadowWalkerSinDeductions
+                )
+              : null;
+          if (swCheck && !swCheck.ok) {
+            return fail(swCheck.reason ?? "Invalid Shadow-Walker Sin donor.");
+          }
+          const swDeds = swCheck?.ok
+            ? swCheck.deductions
+            : planFrontlineFirstSinDeductions(draft, ruleset, p.side, p.id, 1)
+                .deductions;
+          if (swDeds.reduce((s, d) => s + d.amount, 0) >= 1) {
+            let remSw = 1;
+            for (const d of swDeds) {
+              if (remSw <= 0) break;
+              const take = Math.min(remSw, d.amount);
+              adjustMarker(draft, ruleset, d.unitId, "sin", -take);
+              remSw -= take;
+            }
+            act.spellsCastIds.push("up_shadowwalker");
             suppress = true;
           }
         }
@@ -1116,15 +1185,95 @@ export function applyMatchAction(
         act.moveUsedInches = roundCoord(usedBefore + spent);
       }
 
+      const minDiveDrop =
+        ruleset.movement.divingChargeMinDropInches ??
+        ruleset.movement.fallMinDropInches ??
+        3.0;
+      const flyChargeDrop =
+        p.fly &&
+        mode === "charge" &&
+        prevPos.z - u.z >= minDiveDrop - 1e-4
+          ? {
+              dropInches: roundCoord(prevPos.z - u.z),
+              landingPos: { x: u.x, y: u.y },
+              landingZ: u.z,
+            }
+          : null;
+
       if (evalPath.fallEvents.length > 0 && !p.fly) {
         const fe = evalPath.fallEvents[0];
-        const stRes = mode === "charge" && act.chargeTargetIds.length > 0
-          ? executeV1DivingCharge(draft, ruleset, p.id, { dropInches: fe.dropInches, landingPos: fe.fallLandingPos ?? { x: u.x, y: u.y }, landingZ: fe.fallLandingZ ?? u.z, spentInchesAtLanding: fe.spentInchesAtDrop }, { rng: nextDeterministicMatchRng(draft, `dive_${p.id}`) })
-          : executeV1FallingInjury(draft, ruleset, p.id, fe, { rng: nextDeterministicMatchRng(draft, `fall_${p.id}`) });
+        const diveLandPos = fe.fallLandingPos ?? { x: u.x, y: u.y };
+        const diveLandZ = fe.fallLandingZ ?? u.z;
+        const diveElig =
+          mode === "charge"
+            ? checkDivingChargeEligibility(draft, ruleset, p.id, {
+                dropInches: fe.dropInches,
+                fallLandingPos: diveLandPos,
+                fallLandingZ: diveLandZ,
+                forceChargeContext: true,
+              })
+            : null;
+        const chooseDive =
+          Boolean(diveElig?.eligible) && cleanPacket.useDivingCharge !== false;
+        const stRes = chooseDive
+          ? executeV1DivingCharge(
+              draft,
+              ruleset,
+              p.id,
+              {
+                dropInches: fe.dropInches,
+                landingPos: diveLandPos,
+                landingZ: diveLandZ,
+                spentInchesAtLanding: fe.spentInchesAtDrop,
+              },
+              { rng: nextDeterministicMatchRng(draft, `dive_${p.id}`) }
+            )
+          : executeV1FallingInjury(draft, ruleset, p.id, fe, {
+              rng: nextDeterministicMatchRng(draft, `fall_${p.id}`),
+            });
         if (stRes) {
-          applySingleUnitDelta(draft, ruleset, { unitId: p.id, markerDeltas: stRes.markerDeltas, addFlags: stRes.addFlags, removeFlags: stRes.removeFlags });
+          applySingleUnitDelta(draft, ruleset, {
+            unitId: p.id,
+            markerDeltas: stRes.markerDeltas,
+            addFlags: stRes.addFlags,
+            removeFlags: stRes.removeFlags,
+          });
           if (stRes.setsDivingChargeBonusPending) act.divingChargeBonusPending = true;
+          if (stRes.consumesCharmOfAcedia) act.charmOfAcediaPending = false;
+          if (stRes.rollLogEntries.length > 0) {
+            draft.rollLog = [...stRes.rollLogEntries, ...draft.rollLog].slice(0, 30);
+          }
           if (stRes.endsActivation) finishActiveActivation(draft, ruleset, descriptor, p.side);
+        }
+      } else if (flyChargeDrop && cleanPacket.useDivingCharge !== false) {
+        const flyDiveElig = checkDivingChargeEligibility(draft, ruleset, p.id, {
+          dropInches: flyChargeDrop.dropInches,
+          fallLandingPos: flyChargeDrop.landingPos,
+          fallLandingZ: flyChargeDrop.landingZ,
+          forceChargeContext: true,
+        });
+        if (flyDiveElig.eligible) {
+          const stRes = executeV1DivingCharge(
+            draft,
+            ruleset,
+            p.id,
+            flyChargeDrop,
+            { rng: nextDeterministicMatchRng(draft, `dive_${p.id}`) }
+          );
+          if (stRes) {
+            applySingleUnitDelta(draft, ruleset, {
+              unitId: p.id,
+              markerDeltas: stRes.markerDeltas,
+              addFlags: stRes.addFlags,
+              removeFlags: stRes.removeFlags,
+            });
+            if (stRes.setsDivingChargeBonusPending) act.divingChargeBonusPending = true;
+            if (stRes.consumesCharmOfAcedia) act.charmOfAcediaPending = false;
+            if (stRes.rollLogEntries.length > 0) {
+              draft.rollLog = [...stRes.rollLogEntries, ...draft.rollLog].slice(0, 30);
+            }
+            if (stRes.endsActivation) finishActiveActivation(draft, ruleset, descriptor, p.side);
+          }
         }
       }
 
@@ -1139,6 +1288,162 @@ export function applyMatchAction(
       hooks.onUnitMoveCommitted?.({ draft, before: state, ruleset, unitId: p.id, mode, spentInches: spent });
       checkImmediateTableWipe(draft, ruleset);
       return succeed(`[${p.code}] ${mode} ${spent.toFixed(1)}" to (${u.x.toFixed(1)}, ${u.y.toFixed(1)}, z=${u.z.toFixed(1)}).`);
+    }
+
+    case "cast_left_hand_path": {
+      const act = draft.activeActivation;
+      if (!act || act.unitId !== cleanPacket.unitId) return fail("Unit is not active.");
+      const p = findProfile(draft, cleanPacket.unitId);
+      const u = draft.units[cleanPacket.unitId];
+      if (!p || !u || !unitHasLeftHandPath(p, ruleset.catalog)) {
+        return fail("Unit does not have the Left-Hand Path Goetic Spell.");
+      }
+      const actionKind = cleanPacket.actionKind;
+      if (actionKind !== "move" && actionKind !== "dash") {
+        return fail("Left-Hand Path can only be cast during a Move or Dash ACTION.");
+      }
+
+      const avail = evaluateLeftHandPathAvailability(draft, ruleset, p.id);
+      if (actionKind === "move" && !avail.canUseMove) {
+        return fail(
+          avail.blockedReason ??
+            "Left-Hand Path cannot be cast during Move right now (never during Charge or Retreat)."
+        );
+      }
+      if (actionKind === "dash" && !avail.canUseDash) {
+        return fail(
+          avail.blockedReason ??
+            "Left-Hand Path during Dash requires a passed Dash ACTION with remaining budget."
+        );
+      }
+
+      // Optional mid-Move/Dash pre-teleport step (e.g. interrupting after d_used inches)
+      let originPos = { x: u.x, y: u.y, z: u.z };
+      let preSpent = 0;
+      if (cleanPacket.preTeleportMoveTo) {
+        const pre = cleanPacket.preTeleportMoveTo;
+        const maxRem =
+          actionKind === "dash"
+            ? Math.max(0, act.dashAllowanceInches - act.dashUsedInches)
+            : Math.max(0, act.moveAllowanceInches - act.moveUsedInches);
+        const computedPre =
+          typeof pre.spentInches === "number" && Number.isFinite(pre.spentInches)
+            ? roundCoord(Math.max(0, pre.spentInches))
+            : roundCoord(
+                Math.hypot(
+                  pre.x - u.x,
+                  pre.y - u.y,
+                  (pre.z ?? u.z) - u.z
+                )
+              );
+        if (computedPre > maxRem + 1e-4) {
+          return fail(
+            `Pre-teleport movement (${computedPre.toFixed(1)}") exceeds remaining ${actionKind} budget (${maxRem.toFixed(1)}").`
+          );
+        }
+        preSpent = computedPre;
+        originPos = {
+          x: roundCoord(pre.x),
+          y: roundCoord(pre.y),
+          z: roundCoord(pre.z ?? u.z),
+        };
+      }
+
+      // Validate destination (<= 24.0" base-to-base, terrain contact, > 1.0" from enemies, no overlap/trench-rim straddle)
+      const destCheck = validateLeftHandPathDestination({
+        state: draft,
+        ruleset,
+        unitId: p.id,
+        candidatePos: { x: cleanPacket.x, y: cleanPacket.y },
+        explicitZ: cleanPacket.z,
+        rot: cleanPacket.rot,
+        originPos,
+      });
+      if (!destCheck.valid) {
+        return fail(destCheck.reason ?? "Illegal Left-Hand Path destination.");
+      }
+
+      // Validate & deduct 2 Sin
+      const sinDeds =
+        cleanPacket.sinDeductions && cleanPacket.sinDeductions.length > 0
+          ? validateSinDeductions(
+              draft,
+              ruleset,
+              p.side,
+              p.id,
+              LEFT_HAND_PATH_SIN_COST,
+              cleanPacket.sinDeductions
+            )
+          : (() => {
+              const plan = planFrontlineFirstSinDeductions(
+                draft,
+                ruleset,
+                p.side,
+                p.id,
+                LEFT_HAND_PATH_SIN_COST
+              );
+              return plan.canAfford
+                ? { ok: true as const, deductions: plan.deductions }
+                : {
+                    ok: false as const,
+                    reason: `Insufficient Sin for Left-Hand Path (requires ${LEFT_HAND_PATH_SIN_COST}, ${plan.totalAvailable} available).`,
+                    deductions: [],
+                  };
+            })();
+      if (!sinDeds.ok) {
+        return fail(sinDeds.reason ?? "Insufficient Sin for Left-Hand Path.");
+      }
+
+      let remSin = LEFT_HAND_PATH_SIN_COST;
+      for (const d of sinDeds.deductions) {
+        if (remSin <= 0) break;
+        const take = Math.min(remSin, d.amount);
+        adjustMarker(draft, ruleset, d.unitId, "sin", -take);
+        remSin -= take;
+      }
+
+      const nextRot = roundCoord(normalizeDegrees(cleanPacket.rot ?? u.rot));
+      u.x = destCheck.destPos.x;
+      u.y = destCheck.destPos.y;
+      u.z = destCheck.destPos.z;
+      u.rot = nextRot;
+      u.flags = u.flags.filter((f) => f !== "dug_in");
+      for (const marker of draft.scenarioMarkers) {
+        if (marker.carriedByUnitId === p.id) {
+          marker.x = u.x;
+          marker.y = u.y;
+          marker.z = u.z;
+        }
+      }
+
+      act.spellsCastIds.push(LEFT_HAND_PATH_SPELL_ID);
+      if (actionKind === "dash") {
+        act.activeDragMode = "dash";
+        act.dashUsedInches = roundCoord(
+          Math.min(act.dashAllowanceInches, act.dashUsedInches + preSpent)
+        );
+        act.dashStartPose = { x: u.x, y: u.y, rot: nextRot };
+      } else {
+        act.movementSlot = "move";
+        act.activeDragMode = "move";
+        act.moveUsedInches = roundCoord(
+          Math.min(act.moveAllowanceInches, act.moveUsedInches + preSpent)
+        );
+        act.moveStartPose = { x: u.x, y: u.y, rot: nextRot };
+      }
+
+      hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
+      const remAfter =
+        actionKind === "dash"
+          ? Math.max(0, roundCoord(act.dashAllowanceInches - act.dashUsedInches))
+          : Math.max(0, roundCoord(act.moveAllowanceInches - act.moveUsedInches));
+      return succeed(
+        `[${p.code}] cast Left-Hand Path (−2 Sin, ${destCheck.gap3DFromOrigin.toFixed(
+          1
+        )}" onto ${destCheck.contactTerrainLabel ?? "terrain"}, ${remAfter.toFixed(
+          1
+        )}" ${actionKind} left).`
+      );
     }
 
     case "cast_slavemaster": {
@@ -1313,9 +1618,32 @@ export function applyMatchAction(
         const tid = rx.targetUnitId ?? "";
         const tp = findProfile(draft, tid);
         if (cleanPacket.useOracleBeastCloak && tp) {
-          const sp = planDefaultSinDeductions(draft, ruleset, tp.side, tp.id, 3);
-          if (sp.canAfford) {
-            for (const d of sp.deductions) adjustMarker(draft, ruleset, d.unitId, "sin", -d.amount);
+          const checkO =
+            cleanPacket.sinDeductions && cleanPacket.sinDeductions.length > 0
+              ? validateSinDeductions(
+                  draft,
+                  ruleset,
+                  tp.side,
+                  tp.id,
+                  3,
+                  cleanPacket.sinDeductions
+                )
+              : null;
+          if (checkO && !checkO.ok) {
+            return fail(checkO.reason ?? "Invalid Oracle Beast Cloak Sin donor.");
+          }
+          const deds = checkO?.ok
+            ? checkO.deductions
+            : planFrontlineFirstSinDeductions(draft, ruleset, tp.side, tp.id, 3)
+                .deductions;
+          if (deds.reduce((s, d) => s + d.amount, 0) >= 3) {
+            let rem = 3;
+            for (const d of deds) {
+              if (rem <= 0) break;
+              const take = Math.min(rem, d.amount);
+              adjustMarker(draft, ruleset, d.unitId, "sin", -take);
+              rem -= take;
+            }
             if (draft.units[tid]) draft.units[tid].oracleCloakUsedTurn = draft.turn;
             hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
             advanceQueueOrFinish();
@@ -1341,9 +1669,32 @@ export function applyMatchAction(
         const tid = rx.targetUnitId ?? "";
         const tp = findProfile(draft, tid);
         if (cleanPacket.useTooProudToFall && tp && draft.units[tid]) {
-          const sp = planDefaultSinDeductions(draft, ruleset, tp.side, tp.id, 2);
-          if (sp.canAfford) {
-            for (const d of sp.deductions) adjustMarker(draft, ruleset, d.unitId, "sin", -d.amount);
+          const checkP =
+            cleanPacket.sinDeductions && cleanPacket.sinDeductions.length > 0
+              ? validateSinDeductions(
+                  draft,
+                  ruleset,
+                  tp.side,
+                  tp.id,
+                  2,
+                  cleanPacket.sinDeductions
+                )
+              : null;
+          if (checkP && !checkP.ok) {
+            return fail(checkP.reason ?? "Invalid Too Proud to Fall Sin donor.");
+          }
+          const deds = checkP?.ok
+            ? checkP.deductions
+            : planFrontlineFirstSinDeductions(draft, ruleset, tp.side, tp.id, 2)
+                .deductions;
+          if (deds.reduce((s, d) => s + d.amount, 0) >= 2) {
+            let rem = 2;
+            for (const d of deds) {
+              if (rem <= 0) break;
+              const take = Math.min(rem, d.amount);
+              adjustMarker(draft, ruleset, d.unitId, "sin", -take);
+              rem -= take;
+            }
             draft.units[tid].flags = draft.units[tid].flags.filter((f) => f !== "down");
             hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
             advanceQueueOrFinish();
@@ -1364,7 +1715,38 @@ export function applyMatchAction(
           advanceQueueOrFinish();
           return fail("Deferred Serpent Moon attack no longer valid.");
         }
-        runAttackSequence({ draft, before: state, ruleset, descriptor, attackerProf, action, packet: deferred, serpentMoonSinSpent: validSmSin });
+        if (
+          validSmSin > 0 &&
+          cleanPacket.sinDeductions &&
+          cleanPacket.sinDeductions.length > 0 &&
+          rx.targetUnitId
+        ) {
+          const tp = findProfile(draft, rx.targetUnitId);
+          if (tp) {
+            const checkSm = validateSinDeductions(
+              draft,
+              ruleset,
+              tp.side,
+              tp.id,
+              validSmSin,
+              cleanPacket.sinDeductions
+            );
+            if (!checkSm.ok) {
+              return fail(checkSm.reason ?? "Invalid Serpent Moon Sin donor.");
+            }
+          }
+        }
+        runAttackSequence({
+          draft,
+          before: state,
+          ruleset,
+          descriptor,
+          attackerProf,
+          action,
+          packet: deferred,
+          serpentMoonSinSpent: validSmSin,
+          serpentMoonSinDeductions: cleanPacket.sinDeductions,
+        });
         return succeed(`Serpent Moon (${validSmSin} Sin) resolved.`);
       }
 

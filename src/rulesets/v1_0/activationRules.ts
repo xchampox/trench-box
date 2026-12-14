@@ -306,6 +306,22 @@ export function unitHasEntropysArrow(
   return hasAnyIdOrName(t, ["up_entropysarrow"], ["entropy's arrow", "entropys arrow"]);
 }
 
+export function unitHasTortureInstrument(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  const t = collectUnitTraitTokens(profile, catalog);
+  return hasAnyIdOrName(t, ["eq_tortureinstrument"], ["torture instrument"]);
+}
+
+export function unitHasLeftHandPath(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  const t = collectUnitTraitTokens(profile, catalog);
+  return hasAnyIdOrName(t, ["up_lefthandpath"], ["left hand path", "left-hand path"]);
+}
+
 export function isWithinOpposingChoristerAura(
   state: MatchState,
   ruleset: RulesetConstants,
@@ -1024,6 +1040,56 @@ export function getEngagedOpposingUnits(
   return out.sort((a, b) => a.gap3D - b.gap3D);
 }
 
+/**
+ * Returns all live (non-OoA) friendly non-`DEMONIC` units within 1" (3D base-to-base)
+ * eligible to be targeted by `Torture ACTION` (`Torture Instrument`, v1.1 Court p. 9).
+ */
+export function getFriendlyTortureTargets(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  unitId: string
+): NearbyUnitDistance[] {
+  const profile =
+    state.rosters.south.profiles.find((p) => p.id === unitId) ??
+    state.rosters.north.profiles.find((p) => p.id === unitId);
+  const u = state.units[unitId];
+  if (!profile || !u || isUnitNonBlocking(u, ruleset.statusFlags)) return [];
+
+  const meleeRange = ruleset.movement.meleeRangeInches;
+  const out: NearbyUnitDistance[] = [];
+
+  for (const friend of state.rosters[profile.side].profiles) {
+    if (friend.id === unitId) continue;
+    const fState = state.units[friend.id];
+    if (!fState || isUnitNonBlocking(fState, ruleset.statusFlags)) continue;
+    const fFid = resolveUnitEffectiveFactionId(state, ruleset.catalog, friend);
+    const fKws = resolveEffectiveUnitKeywords(
+      state,
+      ruleset.catalog,
+      fFid,
+      friend
+    );
+    if (fKws.has("DEMONIC") || unitIsDemonic(friend, ruleset.catalog)) continue;
+
+    const gap2D = measureBaseEdgeGap2D(
+      { center: { x: u.x, y: u.y }, rot: u.rot, base: profile.base },
+      { center: { x: fState.x, y: fState.y }, rot: fState.rot, base: friend.base }
+    ).gap2D;
+    const gap3D = measureBaseEdgeGap3D(gap2D, u.z, fState.z);
+    if (gap3D <= meleeRange + 1e-4) {
+      out.push({
+        unitId: friend.id,
+        code: friend.code,
+        name: friend.name,
+        side: friend.side,
+        gap2D,
+        gap3D,
+      });
+    }
+  }
+  return out.sort((a, b) => a.gap3D - b.gap3D);
+}
+
 export function findNearbyMusicalInstrument(
   state: MatchState,
   ruleset: RulesetConstants,
@@ -1171,6 +1237,16 @@ export interface SinBatteryCandidate {
   isSelf: boolean;
 }
 
+export interface SinDonorCandidate extends SinBatteryCandidate {
+  nearestEnemyDist: number;
+  hasGoeticPowers: boolean;
+}
+
+export interface SinDeductionEntry {
+  unitId: string;
+  amount: number;
+}
+
 export function getEligibleSinBatteries(
   state: MatchState,
   ruleset: RulesetConstants,
@@ -1224,6 +1300,270 @@ export function getEligibleSinBatteries(
   return out.sort(
     (a, b) => Number(b.isSelf) - Number(a.isSelf) || b.sinCount - a.sinCount
   );
+}
+
+/**
+ * Centralized v1.1 Court Sin donor resolver (Court Compendium p. 6 & p. 17):
+ * - Any live deployed friendly `DEMONIC` model with `sin > 0` anywhere on the battlefield (no LoS required)
+ * - Enforces High Cathedra of Pride's `Non Pavebo` restriction (caster cannot spend Sin from OTHER
+ *   friendly models with Goetic Powers, while keeping own Sin + non-Goetic `DEMONIC` units eligible)
+ * - Supports Lust's `Vetiti Voluptas` (non-`DEMONIC` friendly Sin) when the warband/caster is Lust
+ * - Ordered **frontline-first** (closest to nearest live enemy first, preventing opponent Perversion stripping)
+ */
+export function getEligibleSinDonors(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  side: Side,
+  casterId?: string
+): SinDonorCandidate[] {
+  const base = getEligibleSinBatteries(state, ruleset, side, casterId);
+  const oppSide: Side = side === "south" ? "north" : "south";
+  const liveEnemies: { x: number; y: number; z: number }[] = [];
+  for (const ep of state.rosters[oppSide].profiles) {
+    const eu = state.units[ep.id];
+    if (!eu || isUnitNonBlocking(eu, ruleset.statusFlags)) continue;
+    liveEnemies.push({ x: eu.x, y: eu.y, z: eu.z });
+  }
+
+  const out: SinDonorCandidate[] = base.map((b) => {
+    const u = state.units[b.unitId];
+    const p = state.rosters[side].profiles.find((pr) => pr.id === b.unitId);
+    let bestDist = 999;
+    if (u && liveEnemies.length > 0) {
+      for (const e of liveEnemies) {
+        const d = Math.hypot(u.x - e.x, u.y - e.y, u.z - e.z);
+        if (d < bestDist) bestDist = d;
+      }
+    }
+    return {
+      ...b,
+      nearestEnemyDist: roundCoord(bestDist),
+      hasGoeticPowers: p ? unitHasAnyGoeticPower(p, ruleset.catalog) : false,
+    };
+  });
+
+  return out.sort(
+    (a, b) =>
+      a.nearestEnemyDist - b.nearestEnemyDist ||
+      b.sinCount - a.sinCount ||
+      Number(b.isSelf) - Number(a.isSelf) ||
+      a.unitId.localeCompare(b.unitId)
+  );
+}
+
+/**
+ * Smart frontline-first Sin deduction planner shared by Human UI (Spell / Combat / Reaction chips),
+ * rules execution, and Tactical AI.
+ */
+export function planFrontlineFirstSinDeductions(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  side: Side,
+  casterId: string,
+  sinNeeded: number
+): {
+  totalAvailable: number;
+  canAfford: boolean;
+  donors: SinDonorCandidate[];
+  deductions: SinDeductionEntry[];
+} {
+  const donors = getEligibleSinDonors(state, ruleset, side, casterId);
+  const totalAvailable = donors.reduce((acc, d) => acc + d.sinCount, 0);
+  const needed = Math.max(0, Math.round(sinNeeded));
+  if (needed <= 0) {
+    return { totalAvailable, canAfford: true, donors, deductions: [] };
+  }
+  if (totalAvailable < needed) {
+    return { totalAvailable, canAfford: false, donors, deductions: [] };
+  }
+  let rem = needed;
+  const deductions: SinDeductionEntry[] = [];
+  for (const d of donors) {
+    if (rem <= 0) break;
+    const take = Math.min(rem, d.sinCount);
+    if (take > 0) {
+      deductions.push({ unitId: d.unitId, amount: take });
+      rem -= take;
+    }
+  }
+  return { totalAvailable, canAfford: rem === 0, donors, deductions };
+}
+
+/**
+ * Reconciles a `unitId -> spend` Sin allocation map against live eligible donors and a target spell cost,
+ * clamping per-donor spends and topping up / trimming via frontline-first priority so total === `min(targetCost, pool)`.
+ */
+export function reconcileSinDonorAllocation(
+  donors: readonly SinDonorCandidate[],
+  targetCost: number,
+  current?: Readonly<Record<string, number>>
+): Record<string, number> {
+  const alloc: Record<string, number> = {};
+  const needed = Math.max(0, Math.round(targetCost));
+  const totalPool = donors.reduce((s, d) => s + Math.max(0, d.sinCount), 0);
+  const goal = Math.min(needed, totalPool);
+
+  let sum = 0;
+  for (const d of donors) {
+    const raw = Math.max(0, Math.round(current?.[d.unitId] ?? 0));
+    const clamped = Math.min(d.sinCount, raw);
+    alloc[d.unitId] = clamped;
+    sum += clamped;
+  }
+
+  // Top up missing Sin in frontline-first order
+  if (sum < goal) {
+    for (const d of donors) {
+      if (sum >= goal) break;
+      const room = d.sinCount - (alloc[d.unitId] ?? 0);
+      if (room <= 0) continue;
+      const add = Math.min(room, goal - sum);
+      alloc[d.unitId] = (alloc[d.unitId] ?? 0) + add;
+      sum += add;
+    }
+  }
+
+  // Trim excess Sin from backline-first order (preserving frontline drains)
+  if (sum > goal) {
+    for (let i = donors.length - 1; i >= 0 && sum > goal; i--) {
+      const d = donors[i];
+      const cur = alloc[d.unitId] ?? 0;
+      if (cur <= 0) continue;
+      const drop = Math.min(cur, sum - goal);
+      alloc[d.unitId] = cur - drop;
+      sum -= drop;
+    }
+  }
+
+  return alloc;
+}
+
+/**
+ * Shifts 1 Sin of payment onto or off `clickedUnitId` while keeping the total allocation
+ * equal to `targetCost` (when `pool >= targetCost`).
+ */
+export function shiftSinDonorSpend(
+  donors: readonly SinDonorCandidate[],
+  targetCost: number,
+  current: Readonly<Record<string, number>>,
+  clickedUnitId: string,
+  delta?: 1 | -1
+): Record<string, number> {
+  const next = reconcileSinDonorAllocation(donors, targetCost, current);
+  const target = donors.find((d) => d.unitId === clickedUnitId);
+  if (!target || targetCost <= 0) return next;
+
+  const curVal = next[clickedUnitId] ?? 0;
+  const maxOnTarget = Math.min(target.sinCount, Math.round(targetCost));
+
+  let dir: 1 | -1;
+  if (delta === 1 || delta === -1) {
+    dir = delta;
+  } else {
+    // Clicking the chip itself: shift +1 onto this donor if possible, else shift -1 off it to another donor
+    dir = curVal < maxOnTarget ? 1 : -1;
+  }
+
+  if (dir === 1) {
+    if (curVal >= maxOnTarget) return next;
+    // Find another donor currently paying > 0 (prefer backline-most donor first)
+    let sourceDonor: SinDonorCandidate | null = null;
+    for (let i = donors.length - 1; i >= 0; i--) {
+      const d = donors[i];
+      if (d.unitId === clickedUnitId) continue;
+      if ((next[d.unitId] ?? 0) > 0) {
+        sourceDonor = d;
+        break;
+      }
+    }
+    if (!sourceDonor) return next;
+    next[clickedUnitId] = curVal + 1;
+    next[sourceDonor.unitId] = (next[sourceDonor.unitId] ?? 0) - 1;
+    return next;
+  }
+
+  // dir === -1: remove 1 from clickedUnitId and move it to the highest-priority other donor with spare capacity
+  if (curVal <= 0) return next;
+  let sinkDonor: SinDonorCandidate | null = null;
+  for (let i = 0; i < donors.length; i++) {
+    const d = donors[i];
+    if (d.unitId === clickedUnitId) continue;
+    if ((next[d.unitId] ?? 0) < d.sinCount) {
+      sinkDonor = d;
+      break;
+    }
+  }
+  if (!sinkDonor) return next;
+  next[clickedUnitId] = curVal - 1;
+  next[sinkDonor.unitId] = (next[sinkDonor.unitId] ?? 0) + 1;
+  return next;
+}
+
+export function sinAllocationMapToDeductions(
+  donors: readonly SinDonorCandidate[],
+  alloc: Readonly<Record<string, number>>
+): SinDeductionEntry[] {
+  const out: SinDeductionEntry[] = [];
+  for (const d of donors) {
+    const amt = Math.max(0, Math.min(d.sinCount, Math.round(alloc[d.unitId] ?? 0)));
+    if (amt > 0) {
+      out.push({ unitId: d.unitId, amount: amt });
+    }
+  }
+  return out;
+}
+
+export function validateSinDeductions(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  side: Side,
+  casterId: string,
+  requiredCost: number,
+  deductions: readonly SinDeductionEntry[]
+): { ok: boolean; reason?: string; deductions: SinDeductionEntry[] } {
+  const needed = Math.max(0, Math.round(requiredCost));
+  if (needed <= 0) return { ok: true, deductions: [] };
+
+  const donors = getEligibleSinDonors(state, ruleset, side, casterId);
+  const byId = new Map(donors.map((d) => [d.unitId, d]));
+  const totalsByUnit = new Map<string, number>();
+
+  for (const entry of deductions) {
+    const amt = Math.round(entry.amount);
+    if (amt <= 0) continue;
+    const donor = byId.get(entry.unitId);
+    if (!donor) {
+      return {
+        ok: false,
+        reason: `Unit "${entry.unitId}" is not an eligible Sin donor for this caster (check DEMONIC / Pride Non Pavebo restriction).`,
+        deductions: [],
+      };
+    }
+    const nextAmt = (totalsByUnit.get(entry.unitId) ?? 0) + amt;
+    if (nextAmt > donor.sinCount) {
+      return {
+        ok: false,
+        reason: `[${donor.code}] only has ${donor.sinCount} Sin (requested ${nextAmt}).`,
+        deductions: [],
+      };
+    }
+    totalsByUnit.set(entry.unitId, nextAmt);
+  }
+
+  let total = 0;
+  const clean: SinDeductionEntry[] = [];
+  for (const [unitId, amount] of totalsByUnit.entries()) {
+    total += amount;
+    clean.push({ unitId, amount });
+  }
+  if (total < needed) {
+    return {
+      ok: false,
+      reason: `Selected Sin donors provide ${total} Sin, but ${needed} Sin is required.`,
+      deductions: [],
+    };
+  }
+  return { ok: true, deductions: clean };
 }
 
 /* ============================================================================
@@ -1900,6 +2240,9 @@ export interface EvaluatedActivationEconomy {
   chargeSpec: ChargeBonusSpec;
   isEngaged: boolean;
   engagedEnemies: NearbyUnitDistance[];
+  hasTortureInstrument: boolean;
+  friendlyTortureTargets: NearbyUnitDistance[];
+  canTortureFriendly: boolean;
   isRollForcedRisky: boolean;
   riskyReason: string | null;
   moveStatus: ActionButtonStatus;
@@ -2070,6 +2413,15 @@ export function evaluateActivationEconomy(
 
   const engagedEnemies = getEngagedOpposingUnits(state, ruleset, unitId);
   const isEngaged = engagedEnemies.length > 0;
+  const hasTortureInstrument = unitHasTortureInstrument(
+    profile,
+    ruleset.catalog
+  );
+  const friendlyTortureTargets = hasTortureInstrument
+    ? getFriendlyTortureTargets(state, ruleset, unitId)
+    : [];
+  const canTortureFriendly =
+    hasTortureInstrument && friendlyTortureTargets.length > 0;
   const isDownLocked =
     act.downDecision === "pending" ||
     act.downDecision === "stay_down" ||
@@ -2274,12 +2626,26 @@ export function evaluateActivationEconomy(
     );
   }
 
-  // 6. Fight
+  // 6. Fight (enemy melee <= 1" OR Torture Instrument with friendly non-DEMONIC <= 1")
+  const tortureAlreadyUsed =
+    act.fightUsed && (act.fightWeaponsUsed ?? []).includes("torture");
   let fightStatus: ActionButtonStatus = { enabled: true, reason: null };
   if (activationEndedByRollOrReload) {
     fightStatus = gate(true, endReason);
-  } else if (!isEngaged) {
-    fightStatus = gate(true, 'No enemy within ≤1" Melee range.');
+  } else if (tortureAlreadyUsed) {
+    fightStatus = gate(
+      true,
+      "Torture ACTION already taken this Activation (replaces Fight)."
+    );
+  } else if (!isEngaged && !canTortureFriendly) {
+    fightStatus = gate(
+      true,
+      hasTortureInstrument
+        ? 'No enemy or friendly non-DEMONIC model within ≤1" Melee range.'
+        : 'No enemy within ≤1" Melee range.'
+    );
+  } else if (act.fightUsed && !isEngaged && canTortureFriendly) {
+    fightStatus = gate(true, "Fight / Torture ACTION already taken this Activation.");
   } else if (act.shootUsed && !act.shootWasAssault) {
     fightStatus = gate(
       true,
@@ -2386,6 +2752,9 @@ export function evaluateActivationEconomy(
     chargeSpec,
     isEngaged,
     engagedEnemies,
+    hasTortureInstrument,
+    friendlyTortureTargets,
+    canTortureFriendly,
     isRollForcedRisky,
     riskyReason,
     moveStatus,
@@ -2418,12 +2787,30 @@ export function canCastDistinctSpell(
   lockReason: string | null;
 } {
   const key = normalizeId(spellIdOrName);
+  // v1.1 Court p. 13: Left-Hand Path can be cast multiple times during a single Move/Dash ACTION
+  if (
+    key === "up_lefthandpath" ||
+    key === "left-hand path" ||
+    key === "left hand path"
+  ) {
+    const lhpCount = spellsCastIds.filter(
+      (s) => normalizeId(s) === "up_lefthandpath"
+    ).length;
+    return {
+      allowed: true,
+      currentCount: lhpCount,
+      maxAllowed: 99,
+      lockReason: null,
+    };
+  }
+
   const counts = new Map<string, number>();
   for (const s of spellsCastIds) {
     const k = normalizeId(s);
+    if (k === "up_lefthandpath") continue;
     counts.set(k, (counts.get(k) ?? 0) + 1);
   }
-  const totalCasts = spellsCastIds.length;
+  const totalCasts = Array.from(counts.values()).reduce((a, b) => a + b, 0);
   const currentCount = counts.get(key) ?? 0;
 
   if (!hasShroudOfBalak) {
