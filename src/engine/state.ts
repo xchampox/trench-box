@@ -58,6 +58,7 @@ import type {
   Side,
   SideControllerKind,
   SideWarbandState,
+  ThreatDisplayMode,
   StagedMoveGhost,
   TerrainFootprintShape,
   TerrainPartRole,
@@ -1331,7 +1332,7 @@ export class EngineStore {
   private moveCapMode: MoveCapMode = "clamp";
   private autoSnapZ = true;
   private showMeleeRange = false;
-  private showThreatRings = false;
+  private threatMode: ThreatDisplayMode = "off";
   private showMoveLoS = true;
   private assistEnabled = true;
   private xrayToggled = false;
@@ -1417,8 +1418,12 @@ export class EngineStore {
     return this.showMeleeRange;
   }
 
+  getThreatMode(): ThreatDisplayMode {
+    return this.threatMode;
+  }
+
   getShowThreatRings(): boolean {
-    return this.showThreatRings;
+    return this.threatMode !== "off";
   }
 
   getShowMoveLoS(): boolean {
@@ -2186,15 +2191,26 @@ export class EngineStore {
     this.emit();
   }
 
-  setShowThreatRings(enabled: boolean): void {
-    if (this.showThreatRings === enabled) return;
-    this.showThreatRings = enabled;
+  setThreatMode(mode: ThreatDisplayMode): void {
+    if (this.threatMode === mode) return;
+    this.threatMode = mode;
     this.emit();
   }
 
-  toggleShowThreatRings(): void {
-    this.showThreatRings = !this.showThreatRings;
+  cycleThreatMode(): ThreatDisplayMode {
+    const order: readonly ThreatDisplayMode[] = ["off", "selected", "all"];
+    const next = order[(order.indexOf(this.threatMode) + 1) % order.length];
+    this.threatMode = next;
     this.emit();
+    return next;
+  }
+
+  setShowThreatRings(enabled: boolean): void {
+    this.setThreatMode(enabled ? "all" : "off");
+  }
+
+  toggleShowThreatRings(): void {
+    this.cycleThreatMode();
   }
 
   setShowMoveLoS(enabled: boolean): void {
@@ -5138,7 +5154,11 @@ export class EngineStore {
       const u = draft.units[unitId];
       if (!u) return;
 
-      for (const ded of opts?.extraMarkerDeductions ?? []) {
+      const allExtraDeductions = [
+        ...(outcome.extraMarkerDeductions ?? []),
+        ...(opts?.extraMarkerDeductions ?? []),
+      ];
+      for (const ded of allExtraDeductions) {
         if (!isFiniteNumber(ded.amount) || ded.amount <= 0) continue;
         const du = draft.units[ded.unitId];
         if (!du) continue;

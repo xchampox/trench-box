@@ -4,11 +4,11 @@ import {
   validateDeploymentPlacement,
 } from "./engine/matchLoop";
 import { EngineStore } from "./engine/state";
-import type { Point2D } from "./engine/types";
 import {
   buildUnitSpatialOverlaySpec,
   CLAIM_NO_MANS_LAND_SCENARIO,
   computeMoveLoSSightlines,
+  computeUnitThreatProfileSpec,
   getProvingGroundBench,
   getScenarioDescriptor,
   MemoizedAiPreviewCache,
@@ -21,6 +21,7 @@ import { ActivationRibbon } from "./ui/activationRibbon";
 import { AssistToast } from "./ui/assistToast";
 import { CombatPanel } from "./ui/combatPanel";
 import { makeDraggable } from "./ui/draggable";
+import { LeftTacticalDock } from "./ui/leftTacticalDock";
 import { LegendCard } from "./ui/legendCard";
 import { LoSHudCard } from "./ui/losHudCard";
 import { MatchSetupModal } from "./ui/matchSetupModal";
@@ -157,6 +158,10 @@ function bootstrap(): void {
   const bottomHudEl = document.createElement("div");
   bottomHudEl.id = "bottom-center-hud";
   bottomHudEl.className = "bottom-center-hud";
+  const bottomCombatSlotEl = document.createElement("div");
+  bottomCombatSlotEl.id = "bottom-combat-slot";
+  bottomCombatSlotEl.className = "bottom-combat-slot";
+  bottomHudEl.appendChild(bottomCombatSlotEl);
   const toastContainerEl = document.createElement("div");
   toastContainerEl.id = "toast-container";
   toastContainerEl.className = "toast-container";
@@ -238,94 +243,51 @@ function bootstrap(): void {
   });
 
   let activationBar: ActivationBar | null = null;
+  let activationRibbon: ActivationRibbon | null = null;
   let canvasRef: BattlefieldCanvas | null = null;
-  let lastCombatHover: {
-    screenPos: Point2D | null;
-    worldPos: Point2D | null;
-    hoveredUnitId: string | null;
-  } = {
-    screenPos: null,
-    worldPos: null,
-    hoveredUnitId: null,
-  };
 
   const xcomHoverCard = new XcomHoverCard(canvasStageEl);
+  let combatPanel!: CombatPanel;
 
-  const refreshXcomHoverCard = (): void => {
-    const ct = store.getCombatTargeting();
-    if (!ct || !canvasRef) {
-      xcomHoverCard.resetAndHide();
-      return;
-    }
-    const state = store.getState();
-    const atkState = state.units[ct.attackerId];
-    const attackerScreen = atkState
-      ? canvasRef.worldToScreen(atkState.x, atkState.y)
-      : null;
+  const leftTacticalDock = new LeftTacticalDock(leftDrawerEl, store, {
+    onLayoutResize: () => {
+      canvasRef?.resize();
+    },
+    onModeChanged: () => {
+      syncDockMountsAndSightline();
+    },
+  });
 
-    const isLocked = Boolean(ct.lockedTargetUnitId || ct.lockedTargetPoint);
-    if (isLocked) {
-      let targetScreen: Point2D | null = null;
-      if (ct.lockedTargetUnitId && state.units[ct.lockedTargetUnitId]) {
-        const tu = state.units[ct.lockedTargetUnitId]!;
-        targetScreen = canvasRef.worldToScreen(tu.x, tu.y);
-      } else if (ct.lockedTargetPoint) {
-        targetScreen = canvasRef.worldToScreen(
-          ct.lockedTargetPoint.x,
-          ct.lockedTargetPoint.y
-        );
-      }
-      const preview = combatPanel.buildPreviewForCandidate(null, null);
-      xcomHoverCard.update(
-        {
-          cursorScreen: lastCombatHover.screenPos ?? targetScreen,
-          attackerScreen,
-          targetScreen,
-          targetLocked: true,
-        },
-        preview
+  const syncDockMountsAndSightline = (): void => {
+    const hasMatch = Boolean(store.getState().matchConfig);
+    if (activationRibbon) {
+      activationRibbon.setDockMount(
+        hasMatch ? leftTacticalDock.getTurnSlotEl() : null
       );
-      return;
     }
-
-    if (!lastCombatHover.screenPos) {
-      if (!xcomHoverCard.isPinned()) {
-        xcomHoverCard.hide();
-      }
-      return;
+    if (combatPanel) {
+      leftTacticalDock.refreshSightlineAndOdds(
+        combatPanel,
+        xcomHoverCard,
+        canvasRef
+          ? (wx, wy) => canvasRef!.worldToScreen(wx, wy)
+          : undefined
+      );
     }
-
-    const preview = combatPanel.buildPreviewForCandidate(
-      lastCombatHover.hoveredUnitId,
-      lastCombatHover.worldPos
-    );
-    const targetScreen = preview?.targetUnit
-      ? canvasRef.worldToScreen(
-          preview.targetUnit.state.x,
-          preview.targetUnit.state.y
-        )
-      : preview?.targetPoint
-      ? canvasRef.worldToScreen(
-          preview.targetPoint.x,
-          preview.targetPoint.y
-        )
-      : lastCombatHover.screenPos;
-
-    xcomHoverCard.update(
-      {
-        cursorScreen: lastCombatHover.screenPos,
-        attackerScreen,
-        targetScreen,
-        targetLocked: false,
-      },
-      preview
-    );
   };
 
-  const combatPanel = new CombatPanel(canvasStageEl, store, {
+  combatPanel = new CombatPanel(canvasStageEl, store, {
     onToast: (msg, tone) => showToast(msg, tone),
-    onTogglesChanged: () => refreshXcomHoverCard(),
+    onTogglesChanged: () => {
+      syncDockMountsAndSightline();
+      activationBar?.refresh();
+    },
+    onFocusRequested: () => {
+      leftTacticalDock.ensureTacticalHudAndScrollToCombat();
+      syncDockMountsAndSightline();
+    },
   });
+  combatPanel.setBottomBarMount(bottomCombatSlotEl);
 
   const hudTooltipDockEl = document.createElement("div");
   hudTooltipDockEl.id = "hud-tooltip-dock";
@@ -379,7 +341,8 @@ function bootstrap(): void {
   let aiAutoSelectScheduled = false;
 
   store.subscribe(() => {
-    refreshXcomHoverCard();
+    leftTacticalDock.syncModeFromStore();
+    syncDockMountsAndSightline();
     if (store.getCombatTargeting()) {
       hideHudTooltip();
     }
@@ -476,6 +439,8 @@ function bootstrap(): void {
         unitId,
         store.getForcedMoveConfig()
       ),
+    getUnitThreatProfile: (unitId) =>
+      computeUnitThreatProfileSpec(store.getState(), store.getRuleset(), unitId),
     getMoveLoSSightlines: (input) =>
       computeMoveLoSSightlines({
         state: store.getState(),
@@ -490,12 +455,21 @@ function bootstrap(): void {
     getCombatTargetingOverlay: (hoveredUnitId, cursorWorld) =>
       combatPanel.buildCanvasOverlaySpec(hoveredUnitId, cursorWorld),
     onCombatHoverUpdate: ({ screenPos, worldPos, hoveredUnitId }) => {
-      lastCombatHover = { screenPos, worldPos, hoveredUnitId };
-      refreshXcomHoverCard();
+      leftTacticalDock.updateLiveHover({
+        screenPos,
+        worldPos,
+        hoveredUnitId,
+        activeDragGhost: leftTacticalDock.getLastHover().activeDragGhost,
+      });
+      syncDockMountsAndSightline();
+    },
+    onCanvasHoverUpdate: (info) => {
+      leftTacticalDock.updateLiveHover(info);
+      syncDockMountsAndSightline();
     },
     onPickCombatTarget: (picked) => {
       const handled = combatPanel.handleCanvasPick(picked);
-      refreshXcomHoverCard();
+      syncDockMountsAndSightline();
       return handled;
     },
     getScenarioOverlay: (cursorWorld) => {
@@ -562,12 +536,17 @@ function bootstrap(): void {
   const matchSetupModal = new MatchSetupModal(matchSetupModalMountEl, store, {
     onToast: (msg, tone) => showToast(msg, tone),
     onFitBoard: () => {
+      canvas.resize();
       canvas.fitBoard();
-      window.requestAnimationFrame(() => canvas.ensureTopHudClearance());
+      window.requestAnimationFrame(() => {
+        canvas.resize();
+        canvas.ensureTopHudClearance();
+      });
     },
   });
 
-  turnHud = new TurnHud(topCenterHudEl, store, {
+  turnHud = new TurnHud(leftTacticalDock.getTurnSlotEl(), store, {
+    docked: true,
     onToast: (msg, tone) => showToast(msg, tone),
     onOpenMatchSetup: () => matchSetupModal.open(),
     onPanToUnit: (unitId) => panToUnit(unitId),
@@ -578,11 +557,12 @@ function bootstrap(): void {
     onAutoDeployBot: () => triggerAutoDeployBot(),
   });
 
-  const activationRibbon = new ActivationRibbon(topCenterHudEl, store, {
+  activationRibbon = new ActivationRibbon(topCenterHudEl, store, {
     onPanToUnit: (unitId) => panToUnit(unitId),
     onToast: (msg, tone) => showToast(msg, tone),
     onScenarioEndTurn: () => turnHud?.triggerEndTurnToMorale(),
   });
+  syncDockMountsAndSightline();
 
   new LoSHudCard(canvasStageEl, store);
   new LegendCard(canvasStageEl, store);
@@ -595,6 +575,8 @@ function bootstrap(): void {
     onToast: (msg, tone) => showToast(msg, tone),
     onPanToUnit: (unitId) => panToUnit(unitId),
     isClimbPromptOpen: () => assistToast.isOpen(),
+    isCombatPanelShowingTaedium: (unitId) =>
+      combatPanel.isShowingTaediumForUnit(unitId),
     aiPreviewCache,
     onConfirmBotAction: () => {
       confirmBotAction();
@@ -691,8 +673,12 @@ function bootstrap(): void {
       syncBenchQueryParam(bench.id);
     }
 
+    canvas.resize();
     canvas.fitBoard();
-    window.requestAnimationFrame(() => canvas.ensureTopHudClearance());
+    window.requestAnimationFrame(() => {
+      canvas.resize();
+      canvas.ensureTopHudClearance();
+    });
 
     showToast(
       opts?.isReset
@@ -706,10 +692,12 @@ function bootstrap(): void {
   topBar = new TopBar(topBarEl, store, {
     onFitBoard: () => canvas.fitBoard(),
     onToggleLeftDrawer: () => {
-      leftDrawerEl.classList.toggle("collapsed");
+      leftTacticalDock.handleTopBarToggle();
     },
     onToggleRightSidebar: () => {
       rightSidebarEl.classList.toggle("collapsed");
+      canvas.resize();
+      window.requestAnimationFrame(() => canvas.resize());
     },
     onRequestClearTable: () => openClearModal(),
     onOpenWarbandImport: () => warbandModal.open(),
@@ -723,7 +711,7 @@ function bootstrap(): void {
     onToast: (msg, tone) => showToast(msg, tone),
   });
 
-  new SpawnerDrawer(leftDrawerEl, store, {
+  new SpawnerDrawer(leftTacticalDock.getSpawnerPaneEl(), store, {
     onOpenWarbandImport: (preferredSide) => warbandModal.open(preferredSide),
     onToast: (msg, tone) => showToast(msg, tone),
   });
@@ -957,7 +945,7 @@ function bootstrap(): void {
         e.preventDefault();
         return;
       }
-      if (activationRibbon.isMoraleOpen()) {
+      if (activationRibbon?.isMoraleOpen()) {
         e.preventDefault();
         activationRibbon.closeMoralePopover();
         return;
@@ -1122,14 +1110,22 @@ function bootstrap(): void {
 
     if (!ctrlOrMeta && e.key.toLowerCase() === "t") {
       e.preventDefault();
-      store.toggleShowThreatRings();
+      const mode = store.cycleThreatMode();
+      const modeLabel =
+        mode === "selected"
+          ? "Selected (Single-Model 2.5D LoS & Range)"
+          : mode === "all"
+          ? "All (Enemy 2.5D LoS Killzone + Overwatch)"
+          : "Off";
+      showToast(`🎯 Threat: ${modeLabel}`, "info");
       return;
     }
 
     if (
       !ctrlOrMeta &&
       e.key.toLowerCase() === "p" &&
-      store.getCombatTargeting()
+      store.getCombatTargeting() &&
+      !xcomHoverCard.isDocked()
     ) {
       e.preventDefault();
       const pinned = xcomHoverCard.togglePin();

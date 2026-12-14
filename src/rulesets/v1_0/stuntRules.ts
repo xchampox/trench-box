@@ -26,7 +26,13 @@ import type {
   Side,
   UnitProfile,
 } from "../../engine/types";
-import { collectUnitTraitTokens } from "./activationRules";
+import {
+  collectUnitTraitTokens,
+  getEligibleSinDonors,
+  isWithinOpposingChoristerAura,
+  reconcileSinDonorAllocation,
+  sinAllocationMapToDeductions,
+} from "./activationRules";
 import {
   isTargetInOpposingSlothSoporificSmog,
   planDefaultSinDeductions,
@@ -119,6 +125,18 @@ export function unitHasLevitate(
   return t.ids.has("ab_levitate") || t.names.has("levitate");
 }
 
+export function unitHasBlackHeart(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog,
+  factionId?: string | null
+): boolean {
+  const t = collectUnitTraitTokens(profile, catalog, factionId ?? undefined);
+  return (
+    t.ids.has("up_goetic_greed_blackheart") ||
+    t.names.has("black heart")
+  );
+}
+
 export function unitIsImmuneToFallInjury(
   state: MatchState,
   ruleset: RulesetConstants,
@@ -169,6 +187,8 @@ export interface StuntRollOptions {
   manualActionDiceMod?: number;
   manualInjuryDiceMod?: number;
   manualInjuryFlatMod?: number;
+  useBlackHeart?: boolean;
+  sinDeductionsOverride?: ReadonlyArray<{ unitId: string; amount: number }>;
   targetBlessingSpentForInjury?: number;
   useBloodbathOnInjury?: boolean;
   extraBloodDiceSpentForInjury?: number;
@@ -267,6 +287,11 @@ export interface EvaluatedUnitStuntModifiers {
   negatesDangerousTerrain: boolean;
   actualBlessingSpent: number;
   actualBloodSpent: number;
+  unholyHymnsApplied: boolean;
+  charmOfAcediaActive: boolean;
+  blackHeartAvailable: boolean;
+  blackHeartApplied: boolean;
+  sinDeductions: Array<{ unitId: string; amount: number }>;
 }
 
 export function evaluateUnitStuntModifiers(
@@ -278,6 +303,8 @@ export function evaluateUnitStuntModifiers(
     blessingSpent?: number;
     bloodSpentByOpponent?: number;
     manualActionDiceMod?: number;
+    useBlackHeart?: boolean;
+    sinDeductionsOverride?: ReadonlyArray<{ unitId: string; amount: number }>;
     /** For Ledge Knockdown: evaluated BEFORE triggering Down applies, so false for standing models! */
     overrideIsDown?: boolean;
   }
@@ -294,11 +321,17 @@ export function evaluateUnitStuntModifiers(
       negatesDangerousTerrain: false,
       actualBlessingSpent: 0,
       actualBloodSpent: 0,
+      unholyHymnsApplied: false,
+      charmOfAcediaActive: false,
+      blackHeartAvailable: false,
+      blackHeartApplied: false,
+      sinDeductions: [],
     };
   }
 
   const { profile, state: uState } = found;
   const { catalog } = ruleset;
+  const fid = resolveUnitEffectiveFactionId(state, catalog, profile);
 
   let diceMod = 0;
   const badges: string[] = [];
@@ -308,6 +341,7 @@ export function evaluateUnitStuntModifiers(
   const hasAgile = unitHasAgile(profile, catalog);
   const hasFourPaws = unitHasFourPaws(profile, catalog);
   const hasLevitate = unitHasLevitate(profile, catalog);
+  const hasBlackHeart = unitHasBlackHeart(profile, catalog, fid);
 
   if (stuntKind === "sheer_climb") {
     if (hasMountaineer) {
@@ -340,6 +374,7 @@ export function evaluateUnitStuntModifiers(
       badges.push("🐾 Four Paws +1D");
     }
   } else if (stuntKind === "diving_charge") {
+    // Base Diving Charge Risky Success Roll is 2D6 (0D base; Melee stat applies to next Melee Attack, NOT here!)
     if (hasAthletic) {
       diceMod += 1;
       badges.push("🏃 Athletic +1D");
@@ -350,6 +385,20 @@ export function evaluateUnitStuntModifiers(
     }
   }
 
+  const isSuccessRollStunt = stuntKind !== "falling_injury";
+  const unholyHymnsApplied =
+    isSuccessRollStunt && isWithinOpposingChoristerAura(state, ruleset, unitId);
+  if (unholyHymnsApplied) {
+    diceMod -= 1;
+    badges.push('🎵 Unholy Hymns (≤8") −1D');
+  }
+
+  const charmOfAcediaActive = Boolean(
+    isSuccessRollStunt &&
+      state.activeActivation?.unitId === unitId &&
+      state.activeActivation.charmOfAcediaPending
+  );
+
   const isDown = opts?.overrideIsDown ?? uState.flags.includes("down");
   if (isDown) {
     diceMod -= 1;
@@ -358,6 +407,38 @@ export function evaluateUnitStuntModifiers(
   if (uState.flags.includes("shell_shocked")) {
     diceMod -= 1;
     badges.push("💥 Shell-shocked −1D");
+  }
+
+  const sinDonors =
+    isSuccessRollStunt && hasBlackHeart
+      ? getEligibleSinDonors(state, ruleset, profile.side, unitId)
+      : [];
+  const totalWarbandSin = sinDonors.reduce((s, d) => s + d.sinCount, 0);
+  const blackHeartAvailable = Boolean(
+    isSuccessRollStunt &&
+      !charmOfAcediaActive &&
+      hasBlackHeart &&
+      totalWarbandSin >= 1
+  );
+  let blackHeartApplied = false;
+  let sinDeductions: Array<{ unitId: string; amount: number }> = [];
+  if (opts?.useBlackHeart && blackHeartAvailable) {
+    blackHeartApplied = true;
+    diceMod += 1;
+    badges.push("🖤 Black Heart (1 Sin) +1D");
+    const preferredAlloc: Record<string, number> = {};
+    for (const d of opts.sinDeductionsOverride ?? []) {
+      if (d.amount > 0) {
+        preferredAlloc[d.unitId] =
+          (preferredAlloc[d.unitId] ?? 0) + Math.round(d.amount);
+      }
+    }
+    const reconciled = reconcileSinDonorAllocation(
+      sinDonors,
+      1,
+      Object.keys(preferredAlloc).length > 0 ? preferredAlloc : undefined
+    );
+    sinDeductions = sinAllocationMapToDeductions(sinDonors, reconciled);
   }
 
   const actualBlessingSpent = Math.max(
@@ -421,6 +502,11 @@ export function evaluateUnitStuntModifiers(
     negatesDangerousTerrain,
     actualBlessingSpent,
     actualBloodSpent,
+    unholyHymnsApplied,
+    charmOfAcediaActive,
+    blackHeartAvailable,
+    blackHeartApplied,
+    sinDeductions,
   };
 }
 
@@ -699,10 +785,15 @@ export function executeV1DivingCharge(
     "diving_charge",
     opts
   );
-  const autoSuccessByCharm = Boolean(
-    state.activeActivation?.unitId === unitId &&
-      state.activeActivation.charmOfAcediaPending
-  );
+  const autoSuccessByCharm = mods.charmOfAcediaActive;
+  const extraMarkerDeductions =
+    !autoSuccessByCharm && mods.blackHeartApplied && mods.sinDeductions.length > 0
+      ? mods.sinDeductions.map((d) => ({
+          unitId: d.unitId,
+          markerId: "sin",
+          amount: d.amount,
+        }))
+      : undefined;
   return resolveDivingChargeStunt({
     rulesetDice: ruleset.dice,
     movementRules: ruleset.movement,
@@ -719,6 +810,7 @@ export function executeV1DivingCharge(
     manualInjuryDiceMod: opts?.manualInjuryDiceMod,
     bloodSpentForAction: mods.actualBloodSpent,
     blessingSpentForAction: mods.actualBlessingSpent,
+    extraMarkerDeductions,
     defense,
     manualActionDice: opts?.manualActionDice,
     manualFallInjuryDice: opts?.manualInjuryDice,

@@ -13,6 +13,15 @@ import {
   polygonCentroid,
   roundCoord,
 } from "../geometry";
+import {
+  computeIncomingOverwatchLines,
+  computeSelectedThreatSightlines,
+  resolveSelectedThreatSubjectId,
+  resolveThreatViewerSide,
+  ThreatLoSCache,
+  type ThreatSightline,
+  type ThreatVisibilityGrid,
+} from "../threatLoS";
 import type {
   BotActionPreviewOverlaySpec,
   CanvasLabelMode,
@@ -3266,4 +3275,428 @@ export function drawRedeployOverlay(
   }
 
   ctx.restore();
+}
+
+/* ============================================================================
+ * 2.5D LoS-True `🎯 Threat (T)` Offscreen Visibility Wash & Overwatch Sightlines
+ * ========================================================================== */
+
+/**
+ * Wraps `ThreatLoSCache` with an offscreen `<canvas>` bitmap cache so pan/zoom/60fps
+ * redraws blit the 2.5D LoS visibility wash via a single `ctx.drawImage(...)` (`< 0.2ms`).
+ */
+export class ThreatOffscreenWashCache {
+  readonly losCache = new ThreatLoSCache();
+  private offscreenCanvas: HTMLCanvasElement | null = null;
+  private offscreenKey = "";
+
+  getBitmapForGrid(grid: ThreatVisibilityGrid): HTMLCanvasElement | null {
+    if (typeof document === "undefined") return null;
+    if (this.offscreenCanvas && this.offscreenKey === grid.key) {
+      return this.offscreenCanvas;
+    }
+
+    const canvas = this.offscreenCanvas ?? document.createElement("canvas");
+    if (canvas.width !== grid.cols) canvas.width = grid.cols;
+    if (canvas.height !== grid.rows) canvas.height = grid.rows;
+    const octx = canvas.getContext("2d");
+    if (!octx) return null;
+
+    const img = octx.createImageData(grid.cols, grid.rows);
+    const data = img.data;
+    const isFriendly = grid.sourceSide === grid.viewerSide;
+
+    // Distinct subtle cyan/amber for friendly vs red/amber for enemy (dimming Cover vs Clear)
+    const clearR = isFriendly ? 56 : 239;
+    const clearG = isFriendly ? 189 : 68;
+    const clearB = isFriendly ? 248 : 68;
+    const clearA = isFriendly ? 56 : 58;
+
+    const coverR = isFriendly ? 245 : 251;
+    const coverG = isFriendly ? 158 : 146;
+    const coverB = isFriendly ? 11 : 60;
+    const coverA = isFriendly ? 32 : 34;
+
+    const { cols, rows, cells } = grid;
+    for (let row = 0; row < rows; row++) {
+      // Y-flip: world row 0 is South (bottom of offscreen canvas), row = rows-1 is North (top)
+      const imgY = rows - 1 - row;
+      const srcRowOff = row * cols;
+      const dstRowOff = imgY * cols * 4;
+      for (let col = 0; col < cols; col++) {
+        const val = cells[srcRowOff + col];
+        if (val === 0) continue;
+        const idx = dstRowOff + col * 4;
+        if (val === 2) {
+          data[idx] = clearR;
+          data[idx + 1] = clearG;
+          data[idx + 2] = clearB;
+          data[idx + 3] = clearA;
+        } else {
+          data[idx] = coverR;
+          data[idx + 1] = coverG;
+          data[idx + 2] = coverB;
+          data[idx + 3] = coverA;
+        }
+      }
+    }
+
+    octx.putImageData(img, 0, 0);
+    this.offscreenCanvas = canvas;
+    this.offscreenKey = grid.key;
+    return canvas;
+  }
+
+  clear(): void {
+    this.losCache.clear();
+    this.offscreenKey = "";
+  }
+}
+
+function resolveGhostPoseForThreat(
+  activeDrag: ActiveUnitDragVisuals | null
+): { unitId: string; pose: { x: number; y: number; z: number; rot: number } } | null {
+  if (!activeDrag) return null;
+  const useScout =
+    Boolean(activeDrag.awaitingDashUnlock) ||
+    activeDrag.eval3D.effectiveMoveDist > activeDrag.maxMove + 1e-4;
+  if (useScout && activeDrag.scoutPos) {
+    return {
+      unitId: activeDrag.profile.id,
+      pose: {
+        x: roundCoord(activeDrag.scoutPos.x),
+        y: roundCoord(activeDrag.scoutPos.y),
+        z: roundCoord(activeDrag.scoutZ ?? activeDrag.eval3D.desiredEndZ),
+        rot: roundCoord(activeDrag.currentState.rot),
+      },
+    };
+  }
+  return {
+    unitId: activeDrag.profile.id,
+    pose: {
+      x: roundCoord(activeDrag.eval3D.landingPos.x),
+      y: roundCoord(activeDrag.eval3D.landingPos.y),
+      z: roundCoord(activeDrag.eval3D.landingZ),
+      rot: roundCoord(activeDrag.currentState.rot),
+    },
+  };
+}
+
+function blitThreatVisibilityGrid(
+  rc: CanvasRenderContext,
+  ctx: CanvasRenderingContext2D,
+  washCache: ThreatOffscreenWashCache,
+  grid: ThreatVisibilityGrid
+): void {
+  const bitmap = washCache.getBitmapForGrid(grid);
+  if (!bitmap) return;
+
+  const topLeft = rc.worldToScreen(0, grid.boardHeight);
+  const drawW = grid.cols * grid.cellSizeInches * rc.pxPerInch;
+  const drawH = grid.rows * grid.cellSizeInches * rc.pxPerInch;
+  // Align top-left when `rows * cellSize > boardHeight` (partial top row overflow)
+  const overflowNorthPx =
+    (grid.rows * grid.cellSizeInches - grid.boardHeight) * rc.pxPerInch;
+
+  ctx.save();
+  // Clip strictly to playable board bounds so overhang cells never bleed outside table border
+  const boardWpx = grid.boardWidth * rc.pxPerInch;
+  const boardHpx = grid.boardHeight * rc.pxPerInch;
+  ctx.beginPath();
+  ctx.rect(topLeft.x, topLeft.y, boardWpx, boardHpx);
+  ctx.clip();
+
+  ctx.imageSmoothingEnabled = true;
+  ctx.drawImage(bitmap, topLeft.x, topLeft.y - overflowNorthPx, drawW, drawH);
+  ctx.restore();
+}
+
+/**
+ * Draws the memoized 2.5D LoS-true Threat Visibility Wash beneath tokens:
+ * - `Selected`: Single-model 2.5D LoS wash (friendly OR enemy!) + single clean outer max-range arc.
+ * - `All`: Unified All-Enemy 2.5D LoS Killzone wash (ZERO per-enemy Euclidean circles).
+ */
+export function drawThreatVisibilityUnderlay(
+  rc: CanvasRenderContext,
+  ctx: CanvasRenderingContext2D,
+  washCache: ThreatOffscreenWashCache,
+  activeDrag: ActiveUnitDragVisuals | null
+): void {
+  const threatMode = rc.store.getThreatMode();
+  if (threatMode === "off") return;
+  const getThreatProfile = rc.callbacks.getUnitThreatProfile;
+  if (!getThreatProfile) return;
+
+  const state = rc.store.getState();
+  const ruleset = rc.store.getRuleset();
+  const selection = rc.store.getSelection();
+  const rev = rc.store.getStateRevision();
+  const viewerSide = resolveThreatViewerSide(state, selection);
+
+  if (threatMode === "selected") {
+    const subjectId = resolveSelectedThreatSubjectId(state, selection);
+    if (!subjectId) return;
+    const profile = rc.store.findUnitProfile(subjectId);
+    const uState = state.units[subjectId];
+    if (!profile || !uState || isUnitNonBlocking(uState, ruleset.statusFlags)) {
+      return;
+    }
+    const threatProfile = getThreatProfile(subjectId);
+    if (!threatProfile || !(threatProfile.maxThreatRangeInches > 0)) return;
+
+    const ghost = resolveGhostPoseForThreat(activeDrag);
+    const poseOverride =
+      ghost && ghost.unitId === subjectId ? ghost.pose : null;
+
+    const { grid } = washCache.losCache.getSelectedGrid({
+      stateRevision: rev,
+      state,
+      ruleset,
+      unitId: subjectId,
+      poseOverride,
+      threatProfile,
+      viewerSide,
+    });
+    if (!grid) return;
+
+    blitThreatVisibilityGrid(rc, ctx, washCache, grid);
+
+    // Draw ONE clean outer max-range boundary arc for ONLY this selected unit
+    const cx = poseOverride?.x ?? uState.x;
+    const cy = poseOverride?.y ?? uState.y;
+    const rotDeg = poseOverride?.rot ?? uState.rot;
+    const sp = rc.worldToScreen(cx, cy);
+    const { rx, ry, isRound } = getBaseRadiiInches(profile.base);
+    const ringRxPx = (rx + threatProfile.maxThreatRangeInches) * rc.pxPerInch;
+    const ringRyPx = (ry + threatProfile.maxThreatRangeInches) * rc.pxPerInch;
+    const isFriendly = profile.side === viewerSide;
+    const arcStroke = isFriendly
+      ? "rgba(56, 189, 248, 0.78)"
+      : "rgba(248, 113, 113, 0.82)";
+    const pillFg = isFriendly ? "#bae6fd" : "#fecaca";
+
+    ctx.save();
+    ctx.translate(sp.x, sp.y);
+    if (!isRound) {
+      ctx.rotate((rotDeg * Math.PI) / 180);
+    }
+    ctx.beginPath();
+    if (isRound) {
+      ctx.arc(0, 0, ringRxPx, 0, Math.PI * 2);
+    } else {
+      ctx.ellipse(0, 0, ringRxPx, ringRyPx, 0, 0, Math.PI * 2);
+    }
+    ctx.setLineDash([8, 5]);
+    ctx.lineWidth = 1.65;
+    ctx.strokeStyle = arcStroke;
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.restore();
+
+    const pillText = `[${profile.code}] ${threatProfile.rangeLabel}`;
+    const pillY = Math.max(20, Math.min(rc.cssHeight - 20, sp.y - ringRyPx));
+    const pillX = Math.max(70, Math.min(rc.cssWidth - 70, sp.x));
+    drawPillLabel(
+      ctx,
+      pillX,
+      pillY,
+      pillText,
+      "rgba(11, 14, 18, 0.90)",
+      arcStroke,
+      pillFg
+    );
+    return;
+  }
+
+  // `All` mode: Unified All-Enemy 2.5D LoS Killzone Wash (zero per-enemy circles!)
+  const { grid } = washCache.losCache.getAllEnemyKillzoneGrid({
+    stateRevision: rev,
+    state,
+    ruleset,
+    viewerSide,
+    getThreatProfile,
+  });
+  blitThreatVisibilityGrid(rc, ctx, washCache, grid);
+}
+
+function drawThreatSightlineBatch(
+  rc: CanvasRenderContext,
+  ctx: CanvasRenderingContext2D,
+  lines: readonly ThreatSightline[],
+  opts: { isIncomingOverwatch: boolean; viewerSide: Side }
+): void {
+  if (lines.length === 0) return;
+
+  ctx.save();
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+
+  for (const line of lines) {
+    const fromSc = rc.worldToScreen(line.fromPoint.x, line.fromPoint.y);
+    const toSc = rc.worldToScreen(line.toPoint.x, line.toPoint.y);
+    const isCover = line.losStatus === "PARTIAL";
+    const isFriendlySource = line.fromSide === opts.viewerSide;
+
+    const stroke = opts.isIncomingOverwatch
+      ? isCover
+        ? "rgba(251, 191, 36, 0.92)"
+        : "rgba(248, 113, 113, 0.95)"
+      : isFriendlySource
+      ? isCover
+        ? "rgba(251, 191, 36, 0.9)"
+        : "rgba(56, 189, 248, 0.92)"
+      : isCover
+      ? "rgba(251, 146, 60, 0.9)"
+      : "rgba(248, 113, 113, 0.92)";
+
+    // Subtle dark contrast casing
+    ctx.beginPath();
+    ctx.setLineDash([]);
+    ctx.moveTo(fromSc.x, fromSc.y);
+    ctx.lineTo(toSc.x, toSc.y);
+    ctx.strokeStyle = "rgba(9, 12, 16, 0.72)";
+    ctx.lineWidth = 3.8;
+    ctx.stroke();
+
+    // Primary sightline (CLEAR = solid, COVER/PARTIAL = dashed)
+    ctx.beginPath();
+    ctx.setLineDash(isCover ? [6, 4] : []);
+    ctx.moveTo(fromSc.x, fromSc.y);
+    ctx.lineTo(toSc.x, toSc.y);
+    ctx.strokeStyle = stroke;
+    ctx.lineWidth = 2.0;
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Directional chevron near target endpoint
+    const dx = toSc.x - fromSc.x;
+    const dy = toSc.y - fromSc.y;
+    const len = Math.hypot(dx, dy);
+    if (len >= 18) {
+      const ux = dx / len;
+      const uy = dy / len;
+      const nx = -uy;
+      const ny = ux;
+      const tipX = toSc.x - ux * 6;
+      const tipY = toSc.y - uy * 6;
+      ctx.beginPath();
+      ctx.moveTo(tipX - ux * 8 + nx * 4.5, tipY - uy * 8 + ny * 4.5);
+      ctx.lineTo(tipX, tipY);
+      ctx.lineTo(tipX - ux * 8 - nx * 4.5, tipY - uy * 8 - ny * 4.5);
+      ctx.strokeStyle = stroke;
+      ctx.lineWidth = 2.0;
+      ctx.stroke();
+
+      // Compact midpoint badge
+      const mx = fromSc.x + dx * 0.5;
+      const my = fromSc.y + dy * 0.5;
+      const tag = opts.isIncomingOverwatch
+        ? `⚠ [${line.fromCode}] ${line.gap3D.toFixed(1)}"${isCover ? " COV" : ""}`
+        : `${line.gap3D.toFixed(1)}"${isCover ? " COV" : ""}`;
+      ctx.save();
+      ctx.font = "700 9.5px 'Segoe UI', system-ui, sans-serif";
+      const tw = ctx.measureText(tag).width + 10;
+      ctx.fillStyle = "rgba(11, 14, 18, 0.90)";
+      ctx.strokeStyle = stroke;
+      ctx.lineWidth = 1.1;
+      roundRectPath(ctx, mx - tw / 2, my - 7.5, tw, 15, 7);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = isCover
+        ? "#fde68a"
+        : opts.isIncomingOverwatch || !isFriendlySource
+        ? "#fecaca"
+        : "#e0f2fe";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(tag, mx, my + 0.5);
+      ctx.restore();
+    }
+  }
+
+  ctx.restore();
+}
+
+/**
+ * Draws crisp 2.5D LoS sightlines above unit tokens:
+ * - `Selected` mode: outgoing sightlines (`CLEAR` solid / `COVER` dashed) from inspected unit to visible enemies in range.
+ * - `All` mode: incoming red/amber overwatch lines from enemies with real 2.5D LoS + range to the selected/active friendly unit or active staged ghost.
+ */
+export function drawThreatSightlinesOverlay(
+  rc: CanvasRenderContext,
+  ctx: CanvasRenderingContext2D,
+  activeDrag: ActiveUnitDragVisuals | null
+): void {
+  const threatMode = rc.store.getThreatMode();
+  if (threatMode === "off") return;
+  const getThreatProfile = rc.callbacks.getUnitThreatProfile;
+  if (!getThreatProfile) return;
+
+  const state = rc.store.getState();
+  const ruleset = rc.store.getRuleset();
+  const selection = rc.store.getSelection();
+  const viewerSide = resolveThreatViewerSide(state, selection);
+
+  if (threatMode === "selected") {
+    const subjectId = resolveSelectedThreatSubjectId(state, selection);
+    if (!subjectId) return;
+    const threatProfile = getThreatProfile(subjectId);
+    if (!threatProfile || !(threatProfile.maxThreatRangeInches > 0)) return;
+    const ghost = resolveGhostPoseForThreat(activeDrag);
+    const poseOverride =
+      ghost && ghost.unitId === subjectId ? ghost.pose : null;
+    const lines = computeSelectedThreatSightlines({
+      state,
+      ruleset,
+      unitId: subjectId,
+      poseOverride,
+      threatProfile,
+    });
+    drawThreatSightlineBatch(rc, ctx, lines, {
+      isIncomingOverwatch: false,
+      viewerSide,
+    });
+    return;
+  }
+
+  // `All` mode: live incoming overwatch lines to friendly unit or active staged ghost
+  const ghost = resolveGhostPoseForThreat(activeDrag);
+  let targetUnitId: string | null = null;
+  let targetPoseOverride: { x: number; y: number; z: number; rot: number } | null =
+    null;
+
+  if (ghost) {
+    const gProf = rc.store.findUnitProfile(ghost.unitId);
+    if (gProf && gProf.side === viewerSide) {
+      targetUnitId = ghost.unitId;
+      targetPoseOverride = ghost.pose;
+    }
+  }
+
+  if (!targetUnitId && selection?.kind === "unit") {
+    const selProf = rc.store.findUnitProfile(selection.id);
+    if (selProf && selProf.side === viewerSide) {
+      targetUnitId = selection.id;
+    }
+  }
+  if (!targetUnitId && state.activeActivation) {
+    const actProf = rc.store.findUnitProfile(state.activeActivation.unitId);
+    if (actProf && actProf.side === viewerSide) {
+      targetUnitId = actProf.id;
+    }
+  }
+
+  if (!targetUnitId) return;
+
+  const incoming = computeIncomingOverwatchLines({
+    state,
+    ruleset,
+    targetUnitId,
+    targetPoseOverride,
+    getThreatProfile,
+  });
+  drawThreatSightlineBatch(rc, ctx, incoming, {
+    isIncomingOverwatch: true,
+    viewerSide,
+  });
 }

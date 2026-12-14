@@ -2,6 +2,11 @@ import type { LoSRaySample25D, LoSResult25D, UnitProfile } from "./types";
 
 const SLICE_HEIGHT_CSS_PX = 164;
 
+export interface LoSSliceRendererOptions {
+  idleLines?: readonly string[];
+  idleGrid?: boolean;
+}
+
 export class LoSSliceRenderer {
   private container: HTMLElement;
   private canvas: HTMLCanvasElement;
@@ -12,15 +17,26 @@ export class LoSSliceRenderer {
   private cssHeight = SLICE_HEIGHT_CSS_PX;
   private targetHeightPx: number;
   private dpr = 1;
+  private idleLines: readonly string[];
+  private idleGrid: boolean;
 
   private lastResult: LoSResult25D | null = null;
   private lastObserver?: UnitProfile;
   private lastTarget?: UnitProfile;
 
-  constructor(container: HTMLElement, heightPx = SLICE_HEIGHT_CSS_PX) {
+  constructor(
+    container: HTMLElement,
+    heightPx = SLICE_HEIGHT_CSS_PX,
+    options?: LoSSliceRendererOptions
+  ) {
     this.container = container;
     this.targetHeightPx = heightPx;
     this.cssHeight = heightPx;
+    this.idleLines = options?.idleLines ?? [
+      "Select an Observer token, then",
+      "Alt + Click a Target (or pick above)",
+    ];
+    this.idleGrid = Boolean(options?.idleGrid);
     this.canvas = document.createElement("canvas");
     this.canvas.className = "los-slice-canvas";
     this.container.appendChild(this.canvas);
@@ -553,23 +569,77 @@ export class LoSSliceRenderer {
     w: number,
     h: number
   ): void {
-    const midY = Math.round(h * 0.65) + 0.5;
-    ctx.strokeStyle = "rgba(212, 168, 67, 0.25)";
-    ctx.setLineDash([4, 4]);
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(16, midY);
-    ctx.lineTo(w - 16, midY);
-    ctx.stroke();
-    ctx.setLineDash([]);
+    const midY = Math.round(h * 0.72) + 0.5;
 
-    ctx.fillStyle = "#98948a";
-    ctx.font = "600 11px 'Segoe UI', system-ui, sans-serif";
+    if (this.idleGrid) {
+      const padL = 30;
+      const padR = 12;
+      const padT = 14;
+      const padB = 16;
+      const plotW = Math.max(40, w - padL - padR);
+      const plotH = Math.max(40, h - padT - padB);
+      const zLevels: Array<{ z: number; frac: number }> = [
+        { z: 4, frac: 0.1 },
+        { z: 2, frac: 0.42 },
+        { z: 0, frac: 0.74 },
+      ];
+
+      ctx.font = "600 9px Consolas, monospace";
+      ctx.textAlign = "right";
+      ctx.textBaseline = "middle";
+      for (const lvl of zLevels) {
+        const py = Math.round(padT + plotH * lvl.frac) + 0.5;
+        ctx.beginPath();
+        ctx.moveTo(padL, py);
+        ctx.lineTo(padL + plotW, py);
+        if (lvl.z === 0) {
+          ctx.strokeStyle = "rgba(212, 168, 67, 0.28)";
+          ctx.setLineDash([4, 3]);
+        } else {
+          ctx.strokeStyle = "rgba(255, 255, 255, 0.055)";
+          ctx.setLineDash([]);
+        }
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        ctx.fillStyle = lvl.z === 0 ? "rgba(212, 168, 67, 0.65)" : "rgba(127, 134, 145, 0.6)";
+        ctx.fillText(lvl.z > 0 ? `+${lvl.z}"` : `0"`, padL - 5, py);
+      }
+
+      // Subtle vertical elevation grid columns
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.035)";
+      ctx.lineWidth = 1;
+      for (let i = 1; i <= 4; i++) {
+        const px = Math.round(padL + (plotW * i) / 5) + 0.5;
+        ctx.beginPath();
+        ctx.moveTo(px, padT);
+        ctx.lineTo(px, padT + plotH);
+        ctx.stroke();
+      }
+    } else {
+      ctx.strokeStyle = "rgba(212, 168, 67, 0.25)";
+      ctx.setLineDash([4, 4]);
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(16, midY);
+      ctx.lineTo(w - 16, midY);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    ctx.font = "600 10.5px 'Segoe UI', system-ui, sans-serif";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.fillText("Select an Observer token, then", w * 0.5, h * 0.38);
-    ctx.fillStyle = "#d4a843";
-    ctx.fillText("Alt + Click a Target (or pick above)", w * 0.5, h * 0.52);
+    if (this.idleLines.length <= 1) {
+      ctx.fillStyle = "#98948a";
+      ctx.fillText(this.idleLines[0] ?? "", w * 0.5, h * 0.48);
+    } else {
+      ctx.fillStyle = "#98948a";
+      ctx.fillText(this.idleLines[0] ?? "", w * 0.5, h * 0.38);
+      ctx.fillStyle = "#d4a843";
+      ctx.fillText(this.idleLines[1] ?? "", w * 0.5, h * 0.54);
+    }
   }
 }
 

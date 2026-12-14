@@ -1,0 +1,1051 @@
+import { formatSignedInches, type LiveCanvasDragGhost } from "../engine/canvas/canvasTypes";
+import { computeLoS25D, isUnitNonBlocking, roundCoord } from "../engine/geometry";
+import { LoSSliceRenderer } from "../engine/losSlice";
+import { evaluateStagedMoveGhost } from "../engine/stagedMove";
+import type { EngineStore } from "../engine/state";
+import type {
+  CombatTargetingState,
+  LoSResult25D,
+  MatchPhase,
+  MatchState,
+  Point2D,
+  RulesetConstants,
+  StagedMoveGhost,
+  UnitProfile,
+  UnitState,
+} from "../engine/types";
+import {
+  buildCombatPreviewContext,
+  extractUnitCombatActions,
+  type CombatPreviewContext,
+  type UnitCombatActionOption,
+} from "../rulesets/v1_0";
+import type { CombatPanel } from "./combatPanel";
+import { formatLoSVerdictLabel } from "./losHudCard";
+import type { XcomHoverCard } from "./xcomHoverCard";
+
+export type LeftDockMode = "tactical" | "spawner";
+
+export interface LeftSidebarModeState {
+  activeMode: LeftDockMode;
+  manualOverride: LeftDockMode | null;
+  lastPhaseKey: string;
+}
+
+export interface ResolveLeftSidebarModeInput {
+  hasMatchConfig: boolean;
+  phase: MatchPhase | null;
+  prevState: LeftSidebarModeState;
+}
+
+export interface ResolveLeftSidebarModeResult {
+  nextState: LeftSidebarModeState;
+  showTabs: boolean;
+  shouldAutoExpand: boolean;
+}
+
+export function createInitialLeftSidebarModeState(): LeftSidebarModeState {
+  return {
+    activeMode: "spawner",
+    manualOverride: null,
+    lastPhaseKey: "sandbox",
+  };
+}
+
+/**
+ * Pure state machine governing Left Sidebar auto-switching between `⚔ Tactical HUD`
+ * and `🧱 Spawner`:
+ * - `matchConfig == null` or `phase === "terrain_review"` defaults to `"spawner"`.
+ * - Active match phases (`deployment`, `deployment_rolloff`, `initiative`, `activation`,
+ *   `morale`, `game_over`) default to `"tactical"` and auto-expand on phase entry.
+ * - Manual tab switches within the same phase are respected until the next phase transition.
+ */
+export function resolveLeftSidebarMode(
+  input: ResolveLeftSidebarModeInput
+): ResolveLeftSidebarModeResult {
+  const { hasMatchConfig, phase, prevState } = input;
+  if (!hasMatchConfig) {
+    return {
+      nextState: {
+        activeMode: "spawner",
+        manualOverride: null,
+        lastPhaseKey: "sandbox",
+      },
+      showTabs: false,
+      shouldAutoExpand: false,
+    };
+  }
+
+  const phaseKey = phase ?? "match";
+  const autoDefault: LeftDockMode =
+    phase === "terrain_review" ? "spawner" : "tactical";
+  const phaseChanged = phaseKey !== prevState.lastPhaseKey;
+
+  if (phaseChanged) {
+    return {
+      nextState: {
+        activeMode: autoDefault,
+        manualOverride: null,
+        lastPhaseKey: phaseKey,
+      },
+      showTabs: true,
+      shouldAutoExpand: autoDefault === "tactical",
+    };
+  }
+
+  const activeMode = prevState.manualOverride ?? autoDefault;
+  return {
+    nextState: {
+      activeMode,
+      manualOverride: prevState.manualOverride,
+      lastPhaseKey: phaseKey,
+    },
+    showTabs: true,
+    shouldAutoExpand: false,
+  };
+}
+
+export function applyManualLeftSidebarTab(
+  prevState: LeftSidebarModeState,
+  tab: LeftDockMode
+): LeftSidebarModeState {
+  return {
+    ...prevState,
+    activeMode: tab,
+    manualOverride: tab,
+  };
+}
+
+export interface LiveSightlineOriginPose {
+  x: number;
+  y: number;
+  z: number;
+  rot: number;
+}
+
+export interface StagedGhostOriginInput {
+  unitId: string;
+  effectiveMoveDist: number;
+  maxMove: number;
+  awaitingDashUnlock?: boolean;
+  moveStop: LiveSightlineOriginPose;
+  scoutStop: LiveSightlineOriginPose;
+}
+
+export interface ResolveLiveSightlinePairInput {
+  state: MatchState;
+  ruleset: RulesetConstants;
+  selectedUnitId: string | null;
+  hoveredUnitId: string | null;
+  combatTargeting: CombatTargetingState | null;
+  stagedGhost?: StagedGhostOriginInput | null;
+}
+
+export interface ResolvedLiveSightlinePair {
+  observerId: string;
+  observerPose: LiveSightlineOriginPose;
+  originKind: "ghost" | "unit";
+  originStage: "move" | "scout" | "unit";
+  targetUnitId: string | null;
+  targetPoint: { x: number; y: number; z: number } | null;
+  isPinnedCombatTarget: boolean;
+}
+
+function findProfileInState(
+  state: MatchState,
+  unitId: string
+): UnitProfile | undefined {
+  return (
+    state.rosters.south.profiles.find((p) => p.id === unitId) ??
+    state.rosters.north.profiles.find((p) => p.id === unitId)
+  );
+}
+
+/**
+ * Pure resolver for the always-live Left Dock 2.5D Sightline pair:
+ * 1. When `CombatPanel` has a locked target (`lockedTargetUnitId` or `lockedTargetPoint`),
+ *    pin the slice to `(attacker, combatTarget)` even when `hoveredUnitId === null`
+ *    (e.g., cursor moves off the canvas into the Left Dock to adjust steppers / click Roll).
+ * 2. When `CombatPanel` is open without a locked target, slice `(attacker, hoveredTarget)`.
+ * 3. Otherwise, determine the shooter origin from `stagedGhost` (handing off from `moveStop`
+ *    within `maxMove` to `scoutStop` beyond `maxMove` or awaiting Dash unlock) if active for
+ *    the acting/selected unit, falling back to `activeActivation.unitId` or `selectedUnitId`,
+ *    and slice live to `hoveredEnemy`.
+ */
+export function resolveLiveSightlinePair(
+  input: ResolveLiveSightlinePairInput
+): ResolvedLiveSightlinePair | null {
+  const {
+    state,
+    ruleset,
+    selectedUnitId,
+    hoveredUnitId,
+    combatTargeting,
+    stagedGhost,
+  } = input;
+
+  // Priority 1 & 2: CombatPanel is open
+  if (combatTargeting) {
+    const atkProfile = findProfileInState(state, combatTargeting.attackerId);
+    const atkState = state.units[combatTargeting.attackerId];
+    if (
+      !atkProfile ||
+      !atkState ||
+      isUnitNonBlocking(atkState, ruleset.statusFlags)
+    ) {
+      return null;
+    }
+
+    const attackerPose: LiveSightlineOriginPose = {
+      x: atkState.x,
+      y: atkState.y,
+      z: atkState.z,
+      rot: atkState.rot,
+    };
+
+    // Priority 1: Locked CombatPanel target stays pinned regardless of canvas hover
+    if (combatTargeting.lockedTargetUnitId) {
+      const lockedState = state.units[combatTargeting.lockedTargetUnitId];
+      const lockedProfile = findProfileInState(
+        state,
+        combatTargeting.lockedTargetUnitId
+      );
+      if (
+        lockedProfile &&
+        lockedState &&
+        !isUnitNonBlocking(lockedState, ruleset.statusFlags)
+      ) {
+        return {
+          observerId: atkProfile.id,
+          observerPose: attackerPose,
+          originKind: "unit",
+          originStage: "unit",
+          targetUnitId: lockedProfile.id,
+          targetPoint: null,
+          isPinnedCombatTarget: true,
+        };
+      }
+    }
+
+    if (combatTargeting.lockedTargetPoint) {
+      return {
+        observerId: atkProfile.id,
+        observerPose: attackerPose,
+        originKind: "unit",
+        originStage: "unit",
+        targetUnitId: null,
+        targetPoint: { ...combatTargeting.lockedTargetPoint },
+        isPinnedCombatTarget: true,
+      };
+    }
+
+    // Priority 2: CombatPanel open without a locked target -> slice to hovered candidate
+    if (hoveredUnitId && hoveredUnitId !== atkProfile.id) {
+      const tgtProfile = findProfileInState(state, hoveredUnitId);
+      const tgtState = state.units[hoveredUnitId];
+      if (
+        tgtProfile &&
+        tgtState &&
+        !isUnitNonBlocking(tgtState, ruleset.statusFlags)
+      ) {
+        const allowFriendly = combatTargeting.actionMode === "torture";
+        const validSide = allowFriendly
+          ? tgtProfile.side === atkProfile.side
+          : tgtProfile.side !== atkProfile.side;
+        if (validSide) {
+          return {
+            observerId: atkProfile.id,
+            observerPose: attackerPose,
+            originKind: "unit",
+            originStage: "unit",
+            targetUnitId: tgtProfile.id,
+            targetPoint: null,
+            isPinnedCombatTarget: false,
+          };
+        }
+      }
+    }
+
+    return null;
+  }
+
+  // Priority 3: Standard selection / active unit / Move LoS staged ghost origin -> hovered enemy
+  const actingUnitId = state.activeActivation?.unitId ?? null;
+  const fireteamPartnerId = state.activeActivation?.fireteamPartnerId ?? null;
+  const stagedMatchesActorOrSelected = Boolean(
+    stagedGhost &&
+      (stagedGhost.unitId === actingUnitId ||
+        stagedGhost.unitId === fireteamPartnerId ||
+        stagedGhost.unitId === selectedUnitId)
+  );
+
+  const observerId = stagedMatchesActorOrSelected
+    ? stagedGhost!.unitId
+    : actingUnitId ?? selectedUnitId;
+
+  if (!observerId) return null;
+  const obsProfile = findProfileInState(state, observerId);
+  const obsState = state.units[observerId];
+  if (
+    !obsProfile ||
+    !obsState ||
+    isUnitNonBlocking(obsState, ruleset.statusFlags)
+  ) {
+    return null;
+  }
+
+  if (!hoveredUnitId || hoveredUnitId === observerId) return null;
+  const tgtProfile = findProfileInState(state, hoveredUnitId);
+  const tgtState = state.units[hoveredUnitId];
+  if (
+    !tgtProfile ||
+    !tgtState ||
+    isUnitNonBlocking(tgtState, ruleset.statusFlags) ||
+    tgtProfile.side === obsProfile.side
+  ) {
+    return null;
+  }
+
+  if (stagedGhost && stagedGhost.unitId === observerId) {
+    const useScout =
+      Boolean(stagedGhost.awaitingDashUnlock) ||
+      stagedGhost.effectiveMoveDist > stagedGhost.maxMove + 1e-4;
+    return {
+      observerId,
+      observerPose: useScout ? stagedGhost.scoutStop : stagedGhost.moveStop,
+      originKind: "ghost",
+      originStage: useScout ? "scout" : "move",
+      targetUnitId: tgtProfile.id,
+      targetPoint: null,
+      isPinnedCombatTarget: false,
+    };
+  }
+
+  return {
+    observerId,
+    observerPose: {
+      x: obsState.x,
+      y: obsState.y,
+      z: obsState.z,
+      rot: obsState.rot,
+    },
+    originKind: "unit",
+    originStage: "unit",
+    targetUnitId: tgtProfile.id,
+    targetPoint: null,
+    isPinnedCombatTarget: false,
+  };
+}
+
+export function extractStagedGhostOriginFromStore(
+  store: EngineStore,
+  staged: StagedMoveGhost | null
+): StagedGhostOriginInput | null {
+  if (!staged) return null;
+  const eval3D = evaluateStagedMoveGhost({
+    store,
+    staged,
+    shiftBypass: false,
+  });
+  if (!eval3D) return null;
+  const scoutPos =
+    eval3D.overshootPath.length >= 2
+      ? eval3D.overshootPath[eval3D.overshootPath.length - 1]
+      : staged.desiredPos;
+  const rot = roundCoord(staged.desiredRot);
+  return {
+    unitId: staged.unitId,
+    effectiveMoveDist: eval3D.effectiveMoveDist,
+    maxMove: staged.awaitingDashUnlock ? 0 : staged.maxMoveInches,
+    awaitingDashUnlock: Boolean(staged.awaitingDashUnlock),
+    moveStop: {
+      x: roundCoord(eval3D.landingPos.x),
+      y: roundCoord(eval3D.landingPos.y),
+      z: roundCoord(eval3D.landingZ),
+      rot,
+    },
+    scoutStop: {
+      x: roundCoord(scoutPos.x),
+      y: roundCoord(scoutPos.y),
+      z: roundCoord(eval3D.desiredEndZ),
+      rot,
+    },
+  };
+}
+
+function escapeHtml(raw: string): string {
+  return raw
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
+function pickBestHoverCombatAction(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  attackerId: string,
+  gap3D: number
+): UnitCombatActionOption | null {
+  const actions = extractUnitCombatActions(state, ruleset, attackerId, {
+    ignoreActivationLocks: true,
+  }).filter((a) => !a.isCharmOfAcedia && a.actionMode !== "torture");
+  if (actions.length === 0) return null;
+
+  const inMelee = gap3D <= ruleset.movement.meleeRangeInches + 1e-4;
+  if (inMelee) {
+    const melee =
+      actions.find((a) => a.isMeleeAttack && !a.isOffHand && a.enabled) ??
+      actions.find((a) => a.isMeleeAttack) ??
+      actions.find((a) => a.isPistolInMelee) ??
+      actions[0];
+    return melee ?? null;
+  }
+
+  const ranged = actions.filter(
+    (a): a is UnitCombatActionOption & { rangeInches: number } =>
+      !a.isMeleeAttack &&
+      !a.isPistolInMelee &&
+      typeof a.rangeInches === "number" &&
+      a.rangeInches > 0
+  );
+  if (ranged.length > 0) {
+    const inRange = ranged.filter((a) => a.rangeInches >= gap3D - 1e-4);
+    if (inRange.length > 0) {
+      // Prefer primary non-grenade ranged weapon when in range
+      return (
+        inRange.find((a) => a.isRangedAttack && !a.isGrenade && !a.isOffHand) ??
+        inRange[0]
+      );
+    }
+    // Otherwise return longest-range weapon so out-of-range reason is visible
+    return [...ranged].sort((a, b) => b.rangeInches - a.rangeInches)[0];
+  }
+
+  return actions[0] ?? null;
+}
+
+export interface LeftTacticalDockCallbacks {
+  onLayoutResize: () => void;
+  onModeChanged?: (isTacticalVisible: boolean) => void;
+}
+
+export interface LeftDockHoverSnapshot {
+  screenPos: Point2D | null;
+  worldPos: Point2D | null;
+  hoveredUnitId: string | null;
+  activeDragGhost: LiveCanvasDragGhost | null;
+}
+
+/**
+ * Host controller for the auto-switching Left Sidebar (`⚔ Tactical HUD` | `🧱 Spawner`),
+ * owning the 3 stacked Tactical Dock slots (`#left-dock-turn-slot`, `#left-dock-los-slot`,
+ * `#left-dock-combat-slot`) and the embedded always-live 2.5D Sightline cross-section.
+ */
+export class LeftTacticalDock {
+  private hostEl: HTMLElement;
+  private store: EngineStore;
+  private callbacks: LeftTacticalDockCallbacks;
+
+  private tabsEl!: HTMLDivElement;
+  private tabTacticalBtn!: HTMLButtonElement;
+  private tabSpawnerBtn!: HTMLButtonElement;
+  private tacticalPaneEl!: HTMLDivElement;
+  private spawnerPaneEl!: HTMLDivElement;
+
+  private turnSlotEl!: HTMLDivElement;
+  private losSlotEl!: HTMLDivElement;
+  private combatSlotEl!: HTMLDivElement;
+
+  // Embedded Live 2.5D Sightline & Target Odds panel elements
+  private losPairEl!: HTMLDivElement;
+  private losOriginBadgeEl!: HTMLSpanElement;
+  private losVerdictBadgeEl!: HTMLSpanElement;
+  private losMetricsEl!: HTMLDivElement;
+  private losSliceRenderer!: LoSSliceRenderer;
+  private oddsSlotEl!: HTMLDivElement;
+
+  private modeState: LeftSidebarModeState = createInitialLeftSidebarModeState();
+  private lastHover: LeftDockHoverSnapshot = {
+    screenPos: null,
+    worldPos: null,
+    hoveredUnitId: null,
+    activeDragGhost: null,
+  };
+  private lastTacticalVisible = false;
+
+  constructor(
+    hostEl: HTMLElement,
+    store: EngineStore,
+    callbacks: LeftTacticalDockCallbacks
+  ) {
+    this.hostEl = hostEl;
+    this.store = store;
+    this.callbacks = callbacks;
+
+    this.buildDOM();
+    this.syncModeFromStore();
+  }
+
+  private buildDOM(): void {
+    this.hostEl.innerHTML = `
+      <div id="left-dock-tabs" class="left-dock-tabs hidden" role="tablist" aria-label="Left Sidebar Mode">
+        <button
+          type="button"
+          id="left-tab-tactical"
+          class="left-dock-tab"
+          role="tab"
+          data-left-tab="tactical"
+          aria-selected="false"
+        >
+          ⚔ Tactical HUD
+        </button>
+        <button
+          type="button"
+          id="left-tab-spawner"
+          class="left-dock-tab active"
+          role="tab"
+          data-left-tab="spawner"
+          aria-selected="true"
+        >
+          🧱 Spawner
+        </button>
+      </div>
+
+      <div id="left-dock-tactical-pane" class="left-dock-pane left-dock-tactical-pane hidden">
+        <div id="left-dock-turn-slot" class="left-dock-slot left-dock-turn-slot"></div>
+
+        <div id="left-dock-los-slot" class="left-dock-slot left-dock-los-slot">
+          <section class="left-los-panel" aria-label="2.5D Sightline and Target Odds">
+            <div class="left-los-head">
+              <div class="left-los-title-row">
+                <span class="left-los-heading">📐 2.5D Sightline &amp; Odds</span>
+                <span id="left-los-origin-badge" class="left-los-origin-badge origin-idle">IDLE</span>
+              </div>
+              <div class="left-los-sub-row">
+                <div id="left-los-pair" class="left-los-pair"></div>
+                <span id="left-los-verdict" class="los-badge los-idle">IDLE</span>
+              </div>
+            </div>
+            <div id="left-los-slice-mount" class="los-slice-frame left-los-slice-frame"></div>
+            <div id="left-los-metrics" class="los-metrics-bar left-los-metrics hidden"></div>
+            <div id="left-dock-odds-slot" class="left-dock-odds-slot"></div>
+          </section>
+        </div>
+
+        <div id="left-dock-combat-slot" class="left-dock-slot left-dock-combat-slot"></div>
+      </div>
+
+      <div id="left-dock-spawner-pane" class="left-dock-pane left-dock-spawner-pane"></div>
+    `;
+
+    this.tabsEl = this.hostEl.querySelector<HTMLDivElement>("#left-dock-tabs")!;
+    this.tabTacticalBtn =
+      this.hostEl.querySelector<HTMLButtonElement>("#left-tab-tactical")!;
+    this.tabSpawnerBtn =
+      this.hostEl.querySelector<HTMLButtonElement>("#left-tab-spawner")!;
+    this.tacticalPaneEl = this.hostEl.querySelector<HTMLDivElement>(
+      "#left-dock-tactical-pane"
+    )!;
+    this.spawnerPaneEl = this.hostEl.querySelector<HTMLDivElement>(
+      "#left-dock-spawner-pane"
+    )!;
+
+    this.turnSlotEl = this.hostEl.querySelector<HTMLDivElement>(
+      "#left-dock-turn-slot"
+    )!;
+    this.losSlotEl = this.hostEl.querySelector<HTMLDivElement>(
+      "#left-dock-los-slot"
+    )!;
+    this.combatSlotEl = this.hostEl.querySelector<HTMLDivElement>(
+      "#left-dock-combat-slot"
+    )!;
+
+    this.losPairEl =
+      this.hostEl.querySelector<HTMLDivElement>("#left-los-pair")!;
+    this.losOriginBadgeEl = this.hostEl.querySelector<HTMLSpanElement>(
+      "#left-los-origin-badge"
+    )!;
+    this.losVerdictBadgeEl =
+      this.hostEl.querySelector<HTMLSpanElement>("#left-los-verdict")!;
+    this.losMetricsEl =
+      this.hostEl.querySelector<HTMLDivElement>("#left-los-metrics")!;
+    this.oddsSlotEl = this.hostEl.querySelector<HTMLDivElement>(
+      "#left-dock-odds-slot"
+    )!;
+
+    const sliceMount = this.hostEl.querySelector<HTMLDivElement>(
+      "#left-los-slice-mount"
+    )!;
+    this.losSliceRenderer = new LoSSliceRenderer(sliceMount, 130, {
+      idleGrid: true,
+      idleLines: [
+        "Hover or target an enemy to view",
+        "2.5D vertical sightline",
+      ],
+    });
+
+    this.tabTacticalBtn.addEventListener("click", () => {
+      this.setManualTab("tactical");
+    });
+    this.tabSpawnerBtn.addEventListener("click", () => {
+      this.setManualTab("spawner");
+    });
+  }
+
+  getTurnSlotEl(): HTMLDivElement {
+    return this.turnSlotEl;
+  }
+
+  getLosSlotEl(): HTMLDivElement {
+    return this.losSlotEl;
+  }
+
+  getOddsSlotEl(): HTMLDivElement {
+    return this.oddsSlotEl;
+  }
+
+  getCombatSlotEl(): HTMLDivElement {
+    return this.combatSlotEl;
+  }
+
+  getSpawnerPaneEl(): HTMLDivElement {
+    return this.spawnerPaneEl;
+  }
+
+  isCollapsed(): boolean {
+    return this.hostEl.classList.contains("collapsed");
+  }
+
+  getActiveMode(): LeftDockMode {
+    return this.modeState.activeMode;
+  }
+
+  isTacticalHudVisible(): boolean {
+    const hasMatch = Boolean(this.store.getState().matchConfig);
+    return (
+      hasMatch &&
+      this.modeState.activeMode === "tactical" &&
+      !this.isCollapsed()
+    );
+  }
+
+  private notifyLayoutResize(): void {
+    this.callbacks.onLayoutResize();
+    window.requestAnimationFrame(() => {
+      this.callbacks.onLayoutResize();
+    });
+  }
+
+  private applyVisualMode(showTabs: boolean): void {
+    const isTactical = showTabs && this.modeState.activeMode === "tactical";
+    const wasTacticalClass = this.hostEl.classList.contains("is-tactical-mode");
+
+    this.tabsEl.classList.toggle("hidden", !showTabs);
+    this.hostEl.classList.toggle("is-tactical-mode", isTactical);
+    this.tacticalPaneEl.classList.toggle("hidden", !isTactical);
+    this.spawnerPaneEl.classList.toggle("hidden", isTactical);
+
+    this.tabTacticalBtn.classList.toggle("active", isTactical);
+    this.tabTacticalBtn.setAttribute("aria-selected", isTactical ? "true" : "false");
+    this.tabSpawnerBtn.classList.toggle("active", !isTactical);
+    this.tabSpawnerBtn.setAttribute("aria-selected", !isTactical ? "true" : "false");
+
+    const phase = this.store.getState().scenarioState?.phase ?? null;
+    this.tabTacticalBtn.classList.toggle(
+      "has-phase-alert",
+      showTabs && !isTactical && phase === "terrain_review"
+    );
+
+    if (wasTacticalClass !== isTactical) {
+      this.notifyLayoutResize();
+    }
+
+    const tacticalVisibleNow = this.isTacticalHudVisible();
+    if (tacticalVisibleNow !== this.lastTacticalVisible) {
+      this.lastTacticalVisible = tacticalVisibleNow;
+      this.callbacks.onModeChanged?.(tacticalVisibleNow);
+    }
+  }
+
+  syncModeFromStore(): void {
+    const state = this.store.getState();
+    const res = resolveLeftSidebarMode({
+      hasMatchConfig: Boolean(state.matchConfig),
+      phase: state.scenarioState?.phase ?? null,
+      prevState: this.modeState,
+    });
+    this.modeState = res.nextState;
+
+    const wasCollapsed = this.isCollapsed();
+    if (res.shouldAutoExpand && wasCollapsed) {
+      this.hostEl.classList.remove("collapsed");
+    }
+    this.applyVisualMode(res.showTabs);
+    if (res.shouldAutoExpand && wasCollapsed) {
+      this.notifyLayoutResize();
+    }
+  }
+
+  setManualTab(tab: LeftDockMode): void {
+    const hasMatch = Boolean(this.store.getState().matchConfig);
+    if (!hasMatch && tab === "tactical") return;
+    this.modeState = applyManualLeftSidebarTab(this.modeState, tab);
+    if (this.isCollapsed()) {
+      this.hostEl.classList.remove("collapsed");
+    }
+    this.applyVisualMode(hasMatch);
+    this.notifyLayoutResize();
+  }
+
+  /**
+   * Handles TopBar `☰ Spawner` button click:
+   * - In Blank Sandbox: toggles Left Sidebar collapse.
+   * - During a match: if collapsed, expands; if open on Tactical HUD, switches to Spawner;
+   *   if open on Spawner, collapses.
+   */
+  handleTopBarToggle(): void {
+    const hasMatch = Boolean(this.store.getState().matchConfig);
+    if (!hasMatch) {
+      this.hostEl.classList.toggle("collapsed");
+      this.applyVisualMode(false);
+      this.notifyLayoutResize();
+      return;
+    }
+
+    if (this.isCollapsed()) {
+      this.hostEl.classList.remove("collapsed");
+      this.applyVisualMode(true);
+      this.notifyLayoutResize();
+      return;
+    }
+
+    if (this.modeState.activeMode === "tactical") {
+      this.setManualTab("spawner");
+      return;
+    }
+
+    this.hostEl.classList.add("collapsed");
+    this.applyVisualMode(true);
+    this.notifyLayoutResize();
+  }
+
+  /**
+   * Ensures `⚔ Tactical HUD` is visible so the embedded `2.5D Sightline & Target Odds`
+   * stays live while `CombatPanel` is open in the bottom strip (zero vertical scroll jump).
+   */
+  ensureTacticalHudAndScrollToCombat(): void {
+    if (!this.store.getState().matchConfig) return;
+    let layoutChanged = false;
+    if (this.isCollapsed()) {
+      this.hostEl.classList.remove("collapsed");
+      layoutChanged = true;
+    }
+    if (this.modeState.activeMode !== "tactical") {
+      this.modeState = applyManualLeftSidebarTab(this.modeState, "tactical");
+      layoutChanged = true;
+    }
+    this.applyVisualMode(true);
+    if (layoutChanged) {
+      this.notifyLayoutResize();
+    }
+  }
+
+  updateLiveHover(info: LeftDockHoverSnapshot): void {
+    this.lastHover = info;
+  }
+
+  getLastHover(): LeftDockHoverSnapshot {
+    return this.lastHover;
+  }
+
+  /**
+   * Updates the embedded 2.5D Sightline cross-section canvas AND the docked `XcomHoverCard`
+   * odds readout in `#left-dock-los-slot` whenever store state, hover, or staged drag changes.
+   */
+  refreshSightlineAndOdds(
+    combatPanel: CombatPanel,
+    xcomHoverCard: XcomHoverCard,
+    worldToScreen?: (wx: number, wy: number) => Point2D
+  ): void {
+    const state = this.store.getState();
+    const ruleset = this.store.getRuleset();
+    const ct = this.store.getCombatTargeting();
+    const tacticalVisible = this.isTacticalHudVisible();
+
+    // Re-parent XcomHoverCard into Left Dock when Tactical HUD is active, or float in Sandbox/Spawner
+    xcomHoverCard.setDockMount(tacticalVisible ? this.oddsSlotEl : null);
+
+    const sel = this.store.getSelection();
+    const selectedUnitId = sel?.kind === "unit" ? sel.id : null;
+
+    // Resolve staged Move LoS ghost (live active drag ghost takes precedence over parked stagedMove)
+    const stagedGhost: StagedGhostOriginInput | null =
+      this.lastHover.activeDragGhost ??
+      extractStagedGhostOriginFromStore(this.store, this.store.getStagedMove());
+
+    const resolved = resolveLiveSightlinePair({
+      state,
+      ruleset,
+      selectedUnitId,
+      hoveredUnitId: this.lastHover.hoveredUnitId,
+      combatTargeting: ct,
+      stagedGhost,
+    });
+
+    if (!tacticalVisible) {
+      // Tactical HUD is hidden (Sandbox or Spawner tab) — drive floating XcomHoverCard strictly for CombatPanel
+      this.renderIdleSliceUi();
+      if (!ct) {
+        xcomHoverCard.resetAndHide();
+        return;
+      }
+      this.updateCombatPanelOddsCard(ct, combatPanel, xcomHoverCard, worldToScreen);
+      return;
+    }
+
+    if (!resolved) {
+      this.renderIdleSliceUi();
+      if (ct) {
+        this.updateCombatPanelOddsCard(ct, combatPanel, xcomHoverCard, worldToScreen);
+      } else {
+        xcomHoverCard.hide();
+      }
+      return;
+    }
+
+    const obsProfile = this.store.findUnitProfile(resolved.observerId);
+    const obsBaseState = state.units[resolved.observerId];
+    if (!obsProfile || !obsBaseState) {
+      this.renderIdleSliceUi();
+      xcomHoverCard.hide();
+      return;
+    }
+
+    const virtualObsState: UnitState = {
+      ...obsBaseState,
+      x: resolved.observerPose.x,
+      y: resolved.observerPose.y,
+      z: resolved.observerPose.z,
+      rot: resolved.observerPose.rot,
+    };
+
+    let tgtProfile: UnitProfile | undefined;
+    let tgtState: UnitState | undefined;
+    if (resolved.targetUnitId) {
+      tgtProfile = this.store.findUnitProfile(resolved.targetUnitId);
+      tgtState = state.units[resolved.targetUnitId];
+    } else if (resolved.targetPoint) {
+      tgtProfile = {
+        id: "__ground_pt__",
+        side: obsProfile.side === "south" ? "north" : "south",
+        code: "PT",
+        name: `Ground (${resolved.targetPoint.x.toFixed(1)}", ${resolved.targetPoint.y.toFixed(1)}")`,
+        unitType: "custom",
+        base: { kind: "round", mm: 1 },
+        silhouetteHeight: 0.04,
+        move: 0,
+        fly: false,
+        keywords: [],
+        auras: [],
+      };
+      tgtState = {
+        x: resolved.targetPoint.x,
+        y: resolved.targetPoint.y,
+        z: resolved.targetPoint.z,
+        rot: 0,
+        markers: {},
+        flags: [],
+      };
+    }
+
+    if (!tgtProfile || !tgtState) {
+      this.renderIdleSliceUi();
+      xcomHoverCard.hide();
+      return;
+    }
+
+    const los: LoSResult25D = computeLoS25D({
+      observerProfile: obsProfile,
+      observerState: virtualObsState,
+      targetProfile: tgtProfile,
+      targetState: tgtState,
+      terrain: state.terrain,
+      statusFlags: ruleset.statusFlags,
+      infiniteHeightTags: ruleset.los?.infiniteHeightTags,
+    });
+
+    // Update header badges & metrics
+    if (resolved.originKind === "ghost") {
+      this.losOriginBadgeEl.className = `left-los-origin-badge origin-ghost stage-${resolved.originStage}`;
+      this.losOriginBadgeEl.textContent =
+        resolved.originStage === "scout"
+          ? "GHOST ORIGIN • SCOUT"
+          : "GHOST ORIGIN";
+    } else if (resolved.isPinnedCombatTarget) {
+      this.losOriginBadgeEl.className = "left-los-origin-badge origin-pinned";
+      this.losOriginBadgeEl.textContent = "PINNED TARGET";
+    } else {
+      this.losOriginBadgeEl.className = "left-los-origin-badge origin-unit";
+      this.losOriginBadgeEl.textContent = "UNIT ORIGIN";
+    }
+
+    const statusClass =
+      los.status === "CLEAR"
+        ? "los-clear"
+        : los.status === "PARTIAL"
+        ? "los-partial"
+        : "los-blocked";
+    this.losVerdictBadgeEl.className = `los-badge ${statusClass}`;
+    this.losVerdictBadgeEl.textContent = formatLoSVerdictLabel(los.status);
+
+    this.losPairEl.innerHTML = `
+      <span class="los-hud-unit side-${obsProfile.side}">[${escapeHtml(
+      obsProfile.code
+    )}]</span>
+      <span class="los-hud-arrow">→</span>
+      <span class="los-hud-unit side-${tgtProfile.side}">[${escapeHtml(
+      tgtProfile.code
+    )}]</span>
+    `;
+
+    this.losMetricsEl.classList.remove("hidden");
+    this.losMetricsEl.innerHTML = `
+      <div><span>2D Gap</span><strong>${los.horizGap.toFixed(2)}"</strong></div>
+      <div><span>3D Gap</span><strong>${los.gap3D.toFixed(2)}"</strong></div>
+      <div class="los-span-col">
+        <span>Eye → Target Z</span>
+        <strong>${formatSignedInches(los.eyeZ)} → [${formatSignedInches(
+      los.z2
+    )}..${formatSignedInches(los.z2 + los.h2)}]</strong>
+      </div>
+    `;
+
+    this.losSliceRenderer.render(los, obsProfile, tgtProfile);
+
+    // Drive docked XcomHoverCard Target Odds
+    if (ct) {
+      this.updateCombatPanelOddsCard(ct, combatPanel, xcomHoverCard, worldToScreen);
+      return;
+    }
+
+    // Outside CombatPanel: synthesize live Target Odds from the active (or ghost) origin!
+    if (resolved.targetUnitId) {
+      const evalState: MatchState =
+        resolved.originKind === "ghost"
+          ? {
+              ...state,
+              units: {
+                ...state.units,
+                [resolved.observerId]: virtualObsState,
+              },
+            }
+          : state;
+      const bestAction = pickBestHoverCombatAction(
+        evalState,
+        ruleset,
+        resolved.observerId,
+        los.gap3D
+      );
+      const preview: CombatPreviewContext | null = bestAction
+        ? buildCombatPreviewContext({
+            state: evalState,
+            ruleset,
+            attackerId: resolved.observerId,
+            action: bestAction,
+            targetUnitId: resolved.targetUnitId,
+          })
+        : null;
+      xcomHoverCard.update(
+        {
+          cursorScreen: null,
+          targetLocked: false,
+        },
+        preview
+      );
+    } else {
+      xcomHoverCard.hide();
+    }
+  }
+
+  private renderIdleSliceUi(): void {
+    this.losOriginBadgeEl.className = "left-los-origin-badge origin-idle";
+    this.losOriginBadgeEl.textContent = "IDLE";
+    this.losVerdictBadgeEl.className = "los-badge los-idle";
+    this.losVerdictBadgeEl.textContent = "READY";
+    this.losPairEl.innerHTML = `<span class="left-los-idle-pair">No active target</span>`;
+    this.losMetricsEl.classList.add("hidden");
+    this.losMetricsEl.innerHTML = "";
+    this.losSliceRenderer.render(null);
+  }
+
+  private updateCombatPanelOddsCard(
+    ct: CombatTargetingState,
+    combatPanel: CombatPanel,
+    xcomHoverCard: XcomHoverCard,
+    worldToScreen?: (wx: number, wy: number) => Point2D
+  ): void {
+    const state = this.store.getState();
+    const atkState = state.units[ct.attackerId];
+    const attackerScreen =
+      atkState && worldToScreen ? worldToScreen(atkState.x, atkState.y) : null;
+
+    const isLocked = Boolean(ct.lockedTargetUnitId || ct.lockedTargetPoint);
+    if (isLocked) {
+      let targetScreen: Point2D | null = null;
+      if (worldToScreen) {
+        if (ct.lockedTargetUnitId && state.units[ct.lockedTargetUnitId]) {
+          const tu = state.units[ct.lockedTargetUnitId]!;
+          targetScreen = worldToScreen(tu.x, tu.y);
+        } else if (ct.lockedTargetPoint) {
+          targetScreen = worldToScreen(
+            ct.lockedTargetPoint.x,
+            ct.lockedTargetPoint.y
+          );
+        }
+      }
+      const preview = combatPanel.buildPreviewForCandidate(null, null);
+      xcomHoverCard.update(
+        {
+          cursorScreen: this.lastHover.screenPos ?? targetScreen,
+          attackerScreen,
+          targetScreen,
+          targetLocked: true,
+        },
+        preview
+      );
+      return;
+    }
+
+    if (!this.lastHover.screenPos && !xcomHoverCard.isDocked()) {
+      if (!xcomHoverCard.isPinned()) {
+        xcomHoverCard.hide();
+      }
+      return;
+    }
+
+    const preview = combatPanel.buildPreviewForCandidate(
+      this.lastHover.hoveredUnitId,
+      this.lastHover.worldPos
+    );
+    const targetScreen =
+      worldToScreen && preview?.targetUnit
+        ? worldToScreen(
+            preview.targetUnit.state.x,
+            preview.targetUnit.state.y
+          )
+        : worldToScreen && preview?.targetPoint
+        ? worldToScreen(preview.targetPoint.x, preview.targetPoint.y)
+        : this.lastHover.screenPos;
+
+    xcomHoverCard.update(
+      {
+        cursorScreen: this.lastHover.screenPos,
+        attackerScreen,
+        targetScreen,
+        targetLocked: false,
+      },
+      preview
+    );
+  }
+}

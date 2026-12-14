@@ -17,8 +17,10 @@ import type {
   DangerousTerrainEvent,
   FallEvent,
   GapJumpEvent,
+  MatchState,
   Point2D,
   RollLogEntry,
+  RulesetConstants,
 } from "../engine/types";
 import {
   checkDivingChargeEligibility,
@@ -28,16 +30,125 @@ import {
   executeV1FallingInjury,
   executeV1GapJump,
   executeV1SheerClimb,
+  getEligibleSinDonors,
+  reconcileSinDonorAllocation,
+  sinAllocationMapToDeductions,
   unitHasMountaineerKit,
+  type EvaluatedUnitStuntModifiers,
 } from "../rulesets/v1_0";
+import {
+  computeDarkStepperBoundsState,
+  stepDarkStepperValue,
+} from "./combatPanel";
 import { makeDraggable, type DraggableController } from "./draggable";
 import type { ToastTone } from "./rightSidebar";
+import {
+  bindSinDonorChipEvents,
+  renderSinDonorChipsHtml,
+} from "./sinDonorChips";
 
 export { unitHasMountaineerKit };
 
 export type CompletedUnitDragAssistInput = CompletedUnitDragEvent;
 
-type DescentSubMode = "jump_down" | "climb_down" | "diving_charge";
+export type DescentSubMode = "jump_down" | "climb_down" | "diving_charge";
+
+export interface DivingChargePromptViewModel {
+  descentMode: DescentSubMode;
+  isNormalFlyLand: boolean;
+  baseRollLabel: string;
+  subLine: string;
+  failConsequenceText: string;
+  charmIndicatorText: string | null;
+  primaryCtaLabel: string;
+  hideRiskyControlsAndSkip: boolean;
+  mods: EvaluatedUnitStuntModifiers;
+}
+
+/**
+ * Pure view-model builder for the `Diving Charge` / `Normal Fly` descent modal flow.
+ * Ensures base `2D6 (7+)` excludes Melee stat, wires v1.1 modifiers (`Athletic`/`Agile`,
+ * `Unholy Hymns`, `Charm of Acedia`, `Black Heart`, Blessing/Blood markers), updates
+ * `FLYING` fail copy, and cleanly hides Risky controls + `Skip` on `🪽 Normal Fly`.
+ */
+export function buildDivingChargePromptViewModel(input: {
+  state: MatchState;
+  ruleset: RulesetConstants;
+  unitId: string;
+  descentMode: DescentSubMode;
+  dropInches: number;
+  targetCode?: string | null;
+  isPerchedFlyDrop?: boolean;
+  blessingSpent?: number;
+  bloodSpentByOpponent?: number;
+  manualActionDiceMod?: number;
+  useBlackHeart?: boolean;
+  sinDeductionsOverride?: ReadonlyArray<{ unitId: string; amount: number }>;
+}): DivingChargePromptViewModel {
+  const {
+    state,
+    ruleset,
+    unitId,
+    descentMode,
+    targetCode,
+    isPerchedFlyDrop,
+  } = input;
+  const mods = evaluateUnitStuntModifiers(
+    state,
+    ruleset,
+    unitId,
+    descentMode === "diving_charge" ? "diving_charge" : "falling_injury",
+    {
+      blessingSpent: input.blessingSpent,
+      bloodSpentByOpponent: input.bloodSpentByOpponent,
+      manualActionDiceMod: input.manualActionDiceMod,
+      useBlackHeart: input.useBlackHeart,
+      sinDeductionsOverride: input.sinDeductionsOverride,
+    }
+  );
+
+  const isFlying = Boolean(mods.immuneToFallInjury || isPerchedFlyDrop);
+  const isNormalFlyLand = descentMode === "jump_down" && isFlying;
+  const failConsequenceText = isFlying
+    ? "Fail: Taken Down (FLYING skips Fall Injury)"
+    : "Fail: Down + Fall";
+  const baseRollLabel = `Risky 2D6 (${ruleset.dice.successTarget}+) • Base 0D (Melee stat applies to next attack)`;
+  const charmIndicatorText =
+    descentMode === "diving_charge" && mods.charmOfAcediaActive
+      ? "✦ Charm of Acedia: Auto-Success (No Roll)"
+      : null;
+
+  if (isNormalFlyLand) {
+    return {
+      descentMode,
+      isNormalFlyLand: true,
+      baseRollLabel,
+      subLine: "Normal Fly landing — FLYING ignores Falling Injury (no Risky roll required)",
+      failConsequenceText,
+      charmIndicatorText: null,
+      primaryCtaLabel: "✓ Land Normally (No Roll)",
+      hideRiskyControlsAndSkip: true,
+      mods,
+    };
+  }
+
+  const poolDesc = describeDicePool("action", mods.diceMod);
+  return {
+    descentMode,
+    isNormalFlyLand: false,
+    baseRollLabel,
+    subLine: `${
+      targetCode ? `Onto [${targetCode}] • ` : ""
+    }Pass: Skip Fall & +1D Next Melee • ${failConsequenceText}`,
+    failConsequenceText,
+    charmIndicatorText,
+    primaryCtaLabel: charmIndicatorText
+      ? "✦ Auto-Pass Diving Charge"
+      : `🎲 Roll & Resolve (${poolDesc.poolSize}D6)`,
+    hideRiskyControlsAndSkip: false,
+    mods,
+  };
+}
 
 type AssistPromptItem =
   | {
@@ -137,6 +248,8 @@ export class AssistToast {
   private manualInjuryModDelta = 0;
   private blessingSpent = 0;
   private bloodSpentByOpponent = 0;
+  private useBlackHeart = false;
+  private blackHeartSinAlloc: Record<string, number> = {};
   private showPhysicalDice = false;
   private physicalActionCsv = "";
   private physicalInjuryCsv = "";
@@ -389,6 +502,8 @@ export class AssistToast {
     this.manualInjuryModDelta = 0;
     this.blessingSpent = 0;
     this.bloodSpentByOpponent = 0;
+    this.useBlackHeart = false;
+    this.blackHeartSinAlloc = {};
     this.physicalActionCsv = "";
     this.physicalInjuryCsv = "";
     this.opponentFallEdge = "takeoff";
@@ -505,12 +620,66 @@ export class AssistToast {
 
     let kickerHtml = "";
     let subLine = "";
+    let baseNoteHtml = "";
     let modeSwitcherHtml = "";
     let extraControlsHtml = "";
+    let blackHeartHtml = "";
     let isInjuryOnly = false;
+    let isNormalFlyLand = false;
     let baseDiceMod = 0;
     let traitBadges: string[] = [];
     let autoPassReason: string | null = null;
+    let activeSinDonors: ReturnType<typeof getEligibleSinDonors> = [];
+    let blackHeartSinChipsActive = false;
+
+    const renderAssistDarkStepper = (opts: {
+      id: string;
+      min: number;
+      max: number;
+      value: number;
+      title?: string;
+    }): string => {
+      const bounds = computeDarkStepperBoundsState(
+        opts.value,
+        opts.min,
+        opts.max
+      );
+      const locked = bounds.locked;
+      const titleAttr = opts.title ? ` title="${escapeHtml(opts.title)}"` : "";
+      return `
+        <div class="cbt-stepper${locked ? " is-locked" : ""}" data-stepper-wrap="${escapeHtml(opts.id)}">
+          <input
+            type="number"
+            id="${escapeHtml(opts.id)}"
+            class="field-input compact-input cbt-num cbt-stepper-input"
+            min="${bounds.min}"
+            max="${bounds.max}"
+            step="1"
+            value="${bounds.clampedValue}"${titleAttr}${locked ? " disabled" : ""}
+          />
+          <div class="cbt-stepper-arrows">
+            <button
+              type="button"
+              class="cbt-step-arrow cbt-step-up"
+              data-stepper-target="${escapeHtml(opts.id)}"
+              data-stepper-dir="1"
+              aria-label="Increment"
+              tabindex="-1"
+              ${bounds.incDisabled || locked ? "disabled" : ""}
+            >▲</button>
+            <button
+              type="button"
+              class="cbt-step-arrow cbt-step-down"
+              data-stepper-target="${escapeHtml(opts.id)}"
+              data-stepper-dir="-1"
+              aria-label="Decrement"
+              tabindex="-1"
+              ${bounds.decDisabled || locked ? "disabled" : ""}
+            >▼</button>
+          </div>
+        </div>
+      `;
+    };
 
     if (item.kind === "dangerous") {
       const ev = item.event;
@@ -653,31 +822,79 @@ export class AssistToast {
         const tgtProf = item.divingTargetId
           ? this.store.findUnitProfile(item.divingTargetId)
           : undefined;
+        activeSinDonors = getEligibleSinDonors(
+          state,
+          ruleset,
+          profile.side,
+          item.unitId
+        );
+        const reconciledBh =
+          this.useBlackHeart && activeSinDonors.length > 0
+            ? reconcileSinDonorAllocation(
+                activeSinDonors,
+                1,
+                this.blackHeartSinAlloc
+              )
+            : {};
+        if (this.useBlackHeart && activeSinDonors.length > 0) {
+          this.blackHeartSinAlloc = reconciledBh;
+        }
+        const sinDedsOverride =
+          this.useBlackHeart && activeSinDonors.length > 0
+            ? sinAllocationMapToDeductions(activeSinDonors, reconciledBh)
+            : undefined;
+
+        const vm = buildDivingChargePromptViewModel({
+          state,
+          ruleset,
+          unitId: item.unitId,
+          descentMode: "diving_charge",
+          dropInches,
+          targetCode: tgtProf?.code ?? null,
+          isPerchedFlyDrop: Boolean(item.perchedFlyDrop),
+          blessingSpent: this.blessingSpent,
+          bloodSpentByOpponent: this.bloodSpentByOpponent,
+          manualActionDiceMod: this.manualActionModDelta,
+          useBlackHeart: this.useBlackHeart,
+          sinDeductionsOverride: sinDedsOverride,
+        });
+        const mods = vm.mods;
+        if (!mods.blackHeartAvailable && this.useBlackHeart) {
+          this.useBlackHeart = false;
+        }
         kickerHtml = `<span class="assist-kicker">🦅 Diving Charge (−${dropInches.toFixed(
           1
         )}")</span>`;
-        subLine = `${
-          tgtProf ? `Onto [${tgtProf.code}] • ` : ""
-        }Pass: Skip Fall & +1D Next Melee • Fail: Down + Fall`;
-        const mods = evaluateUnitStuntModifiers(
-          state,
-          ruleset,
-          item.unitId,
-          "diving_charge",
-          {
-            blessingSpent: this.blessingSpent,
-            bloodSpentByOpponent: this.bloodSpentByOpponent,
-            manualActionDiceMod: this.manualActionModDelta,
-          }
-        );
+        subLine = vm.subLine;
+        baseNoteHtml = `<div class="assist-base-note">${escapeHtml(
+          vm.baseRollLabel
+        )}</div>`;
         baseDiceMod = mods.diceMod;
         traitBadges = mods.badges;
-        if (
-          state.activeActivation?.unitId === item.unitId &&
-          state.activeActivation.charmOfAcediaPending
-        ) {
-          autoPassReason =
-            "Charm of Acedia active — Risky Diving Charge auto-passes!";
+        if (vm.charmIndicatorText) {
+          autoPassReason = vm.charmIndicatorText;
+        }
+        if (mods.blackHeartAvailable && !this.resolvedOutcome) {
+          const sinChipsRow =
+            this.useBlackHeart && activeSinDonors.length > 0
+              ? renderSinDonorChipsHtml({
+                  groupKey: "ast-bh-sin",
+                  donors: activeSinDonors,
+                  cost: 1,
+                  allocation: this.blackHeartSinAlloc,
+                  label: "Black Heart (1 Sin)",
+                  compact: true,
+                })
+              : "";
+          blackHeartSinChipsActive = Boolean(sinChipsRow);
+          blackHeartHtml = `
+            <div class="assist-mod-row">
+              <button type="button" id="ast-tog-blackheart" class="mini-chip ${
+                this.useBlackHeart ? "active" : ""
+              }" title="Court Compendium v1.1 p. 9: Cast before a Success Roll or Risky Success Roll (1 Sin → +1 DICE)">🖤 Black Heart (1 Sin → +1D)</button>
+            </div>
+            ${sinChipsRow}
+          `;
         }
       } else if (this.descentMode === "climb_down") {
         kickerHtml = `<span class="assist-kicker">🧗 Climb Down (−${dropInches.toFixed(
@@ -706,27 +923,38 @@ export class AssistToast {
         }
       } else {
         isInjuryOnly = true;
-        kickerHtml = `<span class="assist-kicker fall-kicker">⬇ Jump Down (−${dropInches.toFixed(
-          1
-        )}")</span>`;
-        subLine = `${formatSignedInches(fromZ)} → ${formatSignedInches(
-          toZ
-        )} (0" Move Cost • +${Math.floor(dropInches / 3)}D Fall Injury)`;
-        const mods = evaluateUnitStuntModifiers(
+        const vm = buildDivingChargePromptViewModel({
           state,
           ruleset,
-          item.unitId,
-          "falling_injury"
-        );
-        const dropBonus = Math.floor(dropInches / 3);
-        baseDiceMod = clampInt(
-          dropBonus + mods.fallInjuryDiceMod + this.manualInjuryModDelta,
-          MIN_DICE_MOD,
-          MAX_DICE_MOD
-        );
-        traitBadges = [`Fall +${dropBonus} InjD`, ...mods.fallInjuryBadges];
-        if (mods.immuneToFallInjury || item.perchedFlyDrop) {
+          unitId: item.unitId,
+          descentMode: "jump_down",
+          dropInches,
+          isPerchedFlyDrop: Boolean(item.perchedFlyDrop),
+        });
+        const mods = vm.mods;
+        isNormalFlyLand = vm.isNormalFlyLand;
+        if (isNormalFlyLand) {
+          kickerHtml = `<span class="assist-kicker">🪽 Normal Fly (−${dropInches.toFixed(
+            1
+          )}")</span>`;
+          subLine = vm.subLine;
+          baseDiceMod = 0;
+          traitBadges = mods.fallInjuryBadges;
           autoPassReason = "FLYING — immune to Falling Injury (Rulebook p. 25)!";
+        } else {
+          kickerHtml = `<span class="assist-kicker fall-kicker">⬇ Jump Down (−${dropInches.toFixed(
+            1
+          )}")</span>`;
+          subLine = `${formatSignedInches(fromZ)} → ${formatSignedInches(
+            toZ
+          )} (0" Move Cost • +${Math.floor(dropInches / 3)}D Fall Injury)`;
+          const dropBonus = Math.floor(dropInches / 3);
+          baseDiceMod = clampInt(
+            dropBonus + mods.fallInjuryDiceMod + this.manualInjuryModDelta,
+            MIN_DICE_MOD,
+            MAX_DICE_MOD
+          );
+          traitBadges = [`Fall +${dropBonus} InjD`, ...mods.fallInjuryBadges];
         }
       }
     }
@@ -743,33 +971,47 @@ export class AssistToast {
             .join("")}</div>`
         : "";
 
-    const markerSpendHtml =
-      !isInjuryOnly && !this.resolvedOutcome && (maxBless > 0 || maxBlood > 0)
-        ? `
+    const isDivingChargeMode =
+      item.kind === "descent" && this.descentMode === "diving_charge";
+    const showMarkerSteppers =
+      !isInjuryOnly &&
+      !isNormalFlyLand &&
+      !this.resolvedOutcome &&
+      !autoPassReason &&
+      (isDivingChargeMode || maxBless > 0 || maxBlood > 0);
+
+    const markerSpendHtml = showMarkerSteppers
+      ? `
           <div class="assist-mod-row">
-            <span class="assist-mod-lbl">Markers</span>
-            <div class="btn-row">
-              ${
-                maxBless > 0
-                  ? `<button type="button" id="ast-cycle-bless" class="mini-chip ${
-                      this.blessingSpent > 0 ? "active" : ""
-                    }">✦ Bless +${this.blessingSpent}D (${maxBless})</button>`
-                  : ""
-              }
-              ${
-                maxBlood > 0
-                  ? `<button type="button" id="ast-cycle-blood" class="mini-chip ${
-                      this.bloodSpentByOpponent > 0 ? "active" : ""
-                    }">🩸 Opp Blood −${this.bloodSpentByOpponent}D (${maxBlood})</button>`
-                  : ""
-              }
+            <div class="assist-marker-steppers">
+              <div class="assist-stepper-cell" title="Spend Attacker Blessing Markers (+1D each, max ${maxBless})">
+                <span>✦ Bless (+1D/${maxBless})</span>
+                ${renderAssistDarkStepper({
+                  id: "ast-step-bless",
+                  min: 0,
+                  max: maxBless,
+                  value: this.blessingSpent,
+                  title: "Attacker Blessing Markers (+1D)",
+                })}
+              </div>
+              <div class="assist-stepper-cell" title="Opponent spends Blood Markers (−1D each, max ${maxBlood})">
+                <span>🩸 Blood (−1D/${maxBlood})</span>
+                ${renderAssistDarkStepper({
+                  id: "ast-step-blood",
+                  min: 0,
+                  max: maxBlood,
+                  value: this.bloodSpentByOpponent,
+                  title: "Opponent Blood Markers (−1D)",
+                })}
+              </div>
             </div>
           </div>
         `
-        : "";
+      : "";
 
-    const physicalDiceHtml = !this.resolvedOutcome
-      ? `
+    const physicalDiceHtml =
+      !this.resolvedOutcome && !isNormalFlyLand && !autoPassReason
+        ? `
         <div class="assist-mod-row" style="flex-wrap:wrap">
           <button type="button" id="ast-tog-phys" class="mini-btn ${
             this.showPhysicalDice ? "primary-mini" : ""
@@ -792,7 +1034,7 @@ export class AssistToast {
           }
         </div>
       `
-      : "";
+        : "";
 
     const resolvedHtml = this.resolvedOutcome
       ? `
@@ -804,7 +1046,15 @@ export class AssistToast {
         )}</div>
       `
       : autoPassReason
-      ? `<div class="assist-hint-badge">✓ ${escapeHtml(autoPassReason)}</div>`
+      ? `<div class="${
+          autoPassReason.startsWith("✦ Charm")
+            ? "assist-charm-banner"
+            : "assist-hint-badge"
+        }">${
+          autoPassReason.startsWith("✦")
+            ? escapeHtml(autoPassReason)
+            : `✓ ${escapeHtml(autoPassReason)}`
+        }</div>`
       : "";
 
     const nextLabel =
@@ -815,6 +1065,14 @@ export class AssistToast {
         <div class="assist-actions">
           <button type="button" id="ast-next-btn" class="action-btn primary-btn compact-btn">
             ${nextLabel}
+          </button>
+        </div>
+      `
+      : isNormalFlyLand
+      ? `
+        <div class="assist-actions">
+          <button type="button" id="ast-next-btn" class="action-btn primary-btn compact-btn">
+            ✓ Land Normally (No Roll)
           </button>
         </div>
       `
@@ -829,12 +1087,12 @@ export class AssistToast {
       : `
         <div class="assist-actions">
           <button type="button" id="ast-execute-stunt" class="action-btn dice-roll-btn compact-btn">
-            🎲 ${
+            ${
               autoPassReason
-                ? "Auto-Pass & Apply"
+                ? "✦ Auto-Pass & Apply"
                 : isInjuryOnly
-                ? `Roll Fall Injury (${poolDesc.poolSize}D6)`
-                : `Roll & Resolve (${poolDesc.poolSize}D6)`
+                ? `🎲 Roll Fall Injury (${poolDesc.poolSize}D6)`
+                : `🎲 Roll & Resolve (${poolDesc.poolSize}D6)`
             }
           </button>
           <button type="button" id="ast-skip-btn" class="action-btn ghost-btn compact-btn" title="Keep current board state without rolling">
@@ -845,7 +1103,7 @@ export class AssistToast {
 
     this.rootEl.innerHTML = `
       <div class="assist-head ${
-        isInjuryOnly ? "assist-head-fall" : ""
+        isInjuryOnly && !isNormalFlyLand ? "assist-head-fall" : ""
       } draggable-handle">
         <div class="assist-title-wrap">
           <span class="drag-grip" aria-hidden="true">⠿</span>
@@ -864,11 +1122,12 @@ export class AssistToast {
       </div>
 
       ${modeSwitcherHtml}
+      ${baseNoteHtml}
       ${badgesHtml}
       ${extraControlsHtml}
 
       ${
-        !this.resolvedOutcome && !autoPassReason
+        !this.resolvedOutcome && !autoPassReason && !isNormalFlyLand
           ? `
             <div class="assist-mod-row">
               <span class="assist-mod-lbl" title="${escapeHtml(
@@ -899,18 +1158,26 @@ export class AssistToast {
       }
 
       ${markerSpendHtml}
+      ${blackHeartHtml}
       ${physicalDiceHtml}
       ${resolvedHtml}
       ${actionButtonsHtml}
     `;
 
     this.dragCtrl.clampIntoBounds();
-    this.bindRenderedControls(item, isInjuryOnly);
+    this.bindRenderedControls(item, isInjuryOnly, {
+      sinDonors: activeSinDonors,
+      blackHeartSinChipsActive,
+    });
   }
 
   private bindRenderedControls(
     item: AssistPromptItem,
-    isInjuryOnly: boolean
+    isInjuryOnly: boolean,
+    sinCtx?: {
+      sinDonors: ReturnType<typeof getEligibleSinDonors>;
+      blackHeartSinChipsActive: boolean;
+    }
   ): void {
     this.rootEl
       .querySelector<HTMLButtonElement>("#ast-close")
@@ -938,6 +1205,8 @@ export class AssistToast {
             this.descentMode = mode;
             this.manualActionModDelta = 0;
             this.manualInjuryModDelta = 0;
+            this.useBlackHeart = false;
+            this.blackHeartSinAlloc = {};
             this.render();
           }
         });
@@ -971,27 +1240,78 @@ export class AssistToast {
         this.render();
       });
 
+    const bindAssistStepper = (
+      selector: string,
+      apply: (val: number) => void
+    ): void => {
+      const inp = this.rootEl.querySelector<HTMLInputElement>(selector);
+      if (!inp) return;
+      inp.addEventListener("change", () => {
+        const min = Number.parseFloat(inp.min);
+        const max = Number.parseFloat(inp.max);
+        const parsed = Number.parseInt(inp.value, 10);
+        const clamped = computeDarkStepperBoundsState(
+          Number.isFinite(parsed) ? parsed : 0,
+          Number.isFinite(min) ? min : 0,
+          Number.isFinite(max) ? max : 0
+        ).clampedValue;
+        apply(clamped);
+        this.render();
+      });
+    };
+
     this.rootEl
-      .querySelector<HTMLButtonElement>("#ast-cycle-bless")
+      .querySelectorAll<HTMLButtonElement>(".cbt-step-arrow[data-stepper-target]")
+      .forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const targetId = btn.dataset.stepperTarget;
+          const dir = btn.dataset.stepperDir === "-1" ? -1 : 1;
+          if (!targetId) return;
+          const input = this.rootEl.querySelector<HTMLInputElement>(
+            `#${targetId}`
+          );
+          if (!input || input.disabled) return;
+          const min = Number.parseFloat(input.min);
+          const max = Number.parseFloat(input.max);
+          const cur = Number.parseFloat(input.value);
+          const next = stepDarkStepperValue(
+            Number.isFinite(cur) ? cur : 0,
+            dir,
+            Number.isFinite(min) ? min : 0,
+            Number.isFinite(max) ? max : 0,
+            1
+          );
+          input.value = String(next);
+          input.dispatchEvent(new Event("change", { bubbles: true }));
+        });
+      });
+
+    bindAssistStepper("#ast-step-bless", (v) => {
+      this.blessingSpent = Math.max(0, v);
+    });
+    bindAssistStepper("#ast-step-blood", (v) => {
+      this.bloodSpentByOpponent = Math.max(0, v);
+    });
+
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#ast-tog-blackheart")
       ?.addEventListener("click", () => {
-        const max =
-          this.store.getState().units[item.unitId]?.markers.blessing ?? 0;
-        this.blessingSpent =
-          this.blessingSpent + 1 > max ? 0 : this.blessingSpent + 1;
+        this.useBlackHeart = !this.useBlackHeart;
         this.render();
       });
 
-    this.rootEl
-      .querySelector<HTMLButtonElement>("#ast-cycle-blood")
-      ?.addEventListener("click", () => {
-        const max =
-          this.store.getState().units[item.unitId]?.markers.blood ?? 0;
-        this.bloodSpentByOpponent =
-          this.bloodSpentByOpponent + 1 > max
-            ? 0
-            : this.bloodSpentByOpponent + 1;
-        this.render();
+    if (sinCtx?.blackHeartSinChipsActive && sinCtx.sinDonors.length > 0) {
+      bindSinDonorChipEvents(this.rootEl, {
+        groupKey: "ast-bh-sin",
+        donors: sinCtx.sinDonors,
+        cost: 1,
+        currentAllocation: this.blackHeartSinAlloc,
+        onChange: (next) => {
+          this.blackHeartSinAlloc = next;
+          this.render();
+        },
       });
+    }
 
     this.rootEl
       .querySelector<HTMLButtonElement>("#ast-tog-phys")
@@ -1104,6 +1424,29 @@ export class AssistToast {
         uNow.z;
 
       if (this.descentMode === "diving_charge") {
+        const profile = this.store.findUnitProfile(item.unitId);
+        let sinDeductionsOverride:
+          | { unitId: string; amount: number }[]
+          | undefined;
+        if (this.useBlackHeart && profile) {
+          const donors = getEligibleSinDonors(
+            state,
+            ruleset,
+            profile.side,
+            item.unitId
+          );
+          if (donors.length > 0) {
+            const reconciled = reconcileSinDonorAllocation(
+              donors,
+              1,
+              this.blackHeartSinAlloc
+            );
+            const deds = sinAllocationMapToDeductions(donors, reconciled);
+            if (deds.length > 0) {
+              sinDeductionsOverride = deds;
+            }
+          }
+        }
         const outcome = executeV1DivingCharge(
           state,
           ruleset,
@@ -1114,7 +1457,11 @@ export class AssistToast {
             landingZ,
             spentInchesAtLanding: item.fallEvent?.spentInchesAtDrop,
           },
-          rollOpts
+          {
+            ...rollOpts,
+            useBlackHeart: this.useBlackHeart,
+            sinDeductionsOverride,
+          }
         );
         if (outcome) {
           this.commitStuntOutcome(outcome);

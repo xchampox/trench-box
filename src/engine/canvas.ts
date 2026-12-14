@@ -39,6 +39,7 @@ import {
   type ViewportTelemetry,
   type CompletedUnitDragEvent,
   type BattlefieldCanvasCallbacks,
+  type LiveCanvasDragGhost,
   type DragState,
   type ActiveUnitDragVisuals,
   BASE_PX_PER_INCH,
@@ -93,6 +94,9 @@ import {
   drawBotPreviewOverlay,
   drawScenarioOverlayUnderlay,
   drawScenarioOverlayTop,
+  ThreatOffscreenWashCache,
+  drawThreatVisibilityUnderlay,
+  drawThreatSightlinesOverlay,
 } from "./canvas/drawOverlays";
 
 export class BattlefieldCanvas {
@@ -140,6 +144,7 @@ export class BattlefieldCanvas {
   private cachedDragEval: EvaluatedMovePath3D | null = null;
   private cachedMoveLoSKey = "";
   private cachedMoveLoS: MoveLoSSightlineResult | null = null;
+  private threatWashCache = new ThreatOffscreenWashCache();
 
   constructor(
     container: HTMLElement,
@@ -485,6 +490,12 @@ export class BattlefieldCanvas {
     if (kind !== "pan" && kind !== "blocked_unit" && !wasStagedUnit) {
       this.store.cancelGesture();
     }
+    this.callbacks.onCanvasHoverUpdate?.({
+      screenPos: this.lastCursorScreen,
+      worldPos: this.lastCursorWorld,
+      hoveredUnitId: this.hovered?.kind === "unit" ? this.hovered.id : null,
+      activeDragGhost: null,
+    });
     this.updateCursorStyle();
     this.updateTooltip();
     this.requestRender();
@@ -494,6 +505,15 @@ export class BattlefieldCanvas {
   /* ==========================================================================
    * Sizing & Event Wiring
    * ======================================================================== */
+
+  /**
+   * Synchronizes canvas backing resolution & viewport bounds with `#canvas-stage`
+   * (e.g., immediately after left/right sidebar toggles or width transitions).
+   */
+  resize(): void {
+    this.syncCanvasSize();
+    this.requestRender();
+  }
 
   private syncCanvasSize(): void {
     const rect = this.container.getBoundingClientRect();
@@ -563,10 +583,55 @@ export class BattlefieldCanvas {
           worldPos: null,
           hoveredUnitId: null,
         });
+        this.callbacks.onCanvasHoverUpdate?.({
+          screenPos: null,
+          worldPos: null,
+          hoveredUnitId: null,
+          activeDragGhost: null,
+        });
         this.emitTelemetry();
         this.requestRender();
       }
     });
+  }
+
+  private buildLiveDragGhostSnapshot(): LiveCanvasDragGhost | null {
+    if (
+      this.dragState?.kind !== "unit" ||
+      !this.dragState.isStagedDrag ||
+      !this.dragState.moved
+    ) {
+      return null;
+    }
+    const eval3D = this.computeActiveDragEvaluation();
+    if (!eval3D) return null;
+    const scoutPos =
+      eval3D.overshootPath.length >= 2
+        ? eval3D.overshootPath[eval3D.overshootPath.length - 1]
+        : this.dragState.desiredPos;
+    const awaitingDashUnlock = Boolean(
+      this.dragState.startedFromParkedGhost &&
+        this.store.getStagedMove()?.awaitingDashUnlock
+    );
+    const rot = roundCoord(this.dragState.desiredRot);
+    return {
+      unitId: this.dragState.unitId,
+      effectiveMoveDist: eval3D.effectiveMoveDist,
+      maxMove: awaitingDashUnlock ? 0 : this.dragState.remainingAtDragStart,
+      awaitingDashUnlock,
+      moveStop: {
+        x: roundCoord(eval3D.landingPos.x),
+        y: roundCoord(eval3D.landingPos.y),
+        z: roundCoord(eval3D.landingZ),
+        rot,
+      },
+      scoutStop: {
+        x: roundCoord(scoutPos.x),
+        y: roundCoord(scoutPos.y),
+        z: roundCoord(eval3D.desiredEndZ),
+        rot,
+      },
+    };
   }
 
   private onMouseDown(e: MouseEvent): void {
@@ -1562,6 +1627,17 @@ export class BattlefieldCanvas {
             this.syncDraggedUnitPosition();
           }
         }
+        if (this.callbacks.onCanvasHoverUpdate) {
+          const draggedUnitId = this.dragState.unitId;
+          const hits = this.getUnitsAtWorldPoint(world);
+          const otherUnit = hits.find((h) => h.id !== draggedUnitId);
+          this.callbacks.onCanvasHoverUpdate({
+            screenPos: this.lastCursorScreen,
+            worldPos: world,
+            hoveredUnitId: otherUnit?.id ?? null,
+            activeDragGhost: this.buildLiveDragGhostSnapshot(),
+          });
+        }
         this.requestRender();
         return;
       }
@@ -1633,14 +1709,33 @@ export class BattlefieldCanvas {
     this.updateCursorStyle();
     this.updateTooltip();
 
+    const hoveredUnitId = this.hovered?.kind === "unit" ? this.hovered.id : null;
+    const prevHoveredUnitId =
+      prevHovered?.kind === "unit" ? prevHovered.id : null;
+
     if (this.store.getCombatTargeting()) {
       this.callbacks.onCombatHoverUpdate?.({
         screenPos: this.lastCursorScreen,
         worldPos: this.lastCursorWorld,
-        hoveredUnitId: this.hovered?.kind === "unit" ? this.hovered.id : null,
+        hoveredUnitId,
+      });
+      this.callbacks.onCanvasHoverUpdate?.({
+        screenPos: this.lastCursorScreen,
+        worldPos: this.lastCursorWorld,
+        hoveredUnitId,
+        activeDragGhost: null,
       });
       this.requestRender();
       return;
+    }
+
+    if (hoveredUnitId !== prevHoveredUnitId) {
+      this.callbacks.onCanvasHoverUpdate?.({
+        screenPos: this.lastCursorScreen,
+        worldPos: this.lastCursorWorld,
+        hoveredUnitId,
+        activeDragGhost: null,
+      });
     }
 
     const curPickKind = this.store.getCanvasPickMode()?.kind;
@@ -1692,6 +1787,12 @@ export class BattlefieldCanvas {
           activeDrag.startedFromParkedGhost === "landing" &&
           activeDrag.movedPx < 5
         ) {
+          this.callbacks.onCanvasHoverUpdate?.({
+            screenPos: this.lastCursorScreen,
+            worldPos: this.lastCursorWorld,
+            hoveredUnitId: this.hovered?.kind === "unit" ? this.hovered.id : null,
+            activeDragGhost: null,
+          });
           this.confirmStagedMove();
           return;
         }
@@ -1701,6 +1802,12 @@ export class BattlefieldCanvas {
           activeDrag.startedFromParkedGhost === "scout" &&
           activeDrag.movedPx < 5
         ) {
+          this.callbacks.onCanvasHoverUpdate?.({
+            screenPos: this.lastCursorScreen,
+            worldPos: this.lastCursorWorld,
+            hoveredUnitId: this.hovered?.kind === "unit" ? this.hovered.id : null,
+            activeDragGhost: null,
+          });
           this.updateCursorStyle();
           this.updateTooltip();
           this.requestRender();
@@ -1879,6 +1986,14 @@ export class BattlefieldCanvas {
       this.store.commitGesture();
     }
 
+    if (kind === "unit") {
+      this.callbacks.onCanvasHoverUpdate?.({
+        screenPos: this.lastCursorScreen,
+        worldPos: this.lastCursorWorld,
+        hoveredUnitId: this.hovered?.kind === "unit" ? this.hovered.id : null,
+        activeDragGhost: null,
+      });
+    }
     this.updateCursorStyle();
     this.updateTooltip();
     this.requestRender();
@@ -2691,7 +2806,10 @@ export class BattlefieldCanvas {
       }
     }
 
-    // 5.55. Two-Tone Move / Dash Contours & Threat (T) Rings (beneath tokens)
+    // 5.54. 2.5D LoS-True Threat Visibility Wash (`Selected` or `All`, memoized offscreen bitmap)
+    drawThreatVisibilityUnderlay(rc, ctx, this.threatWashCache, activeDragVisuals);
+
+    // 5.55. Two-Tone Move / Dash Contours (beneath tokens)
     drawMovementAndThreatContours(rc, ctx, activeDragVisuals);
 
     // 5.6. 1" Melee Engagement Rings (beneath tokens)
@@ -2761,6 +2879,9 @@ export class BattlefieldCanvas {
         drawMoveLoSSightlines(rc, ctx, moveLoS);
       }
     }
+
+    // 8.56. 2.5D LoS Threat Sightlines (`Selected` outgoing / `All` live incoming overwatch)
+    drawThreatSightlinesOverlay(rc, ctx, activeDragVisuals);
 
     // 8.6. Active XCOM Combat Targeting Ray & BLAST Splash Overlay
     if (!activeDragVisuals && this.store.getCombatTargeting()) {

@@ -450,7 +450,7 @@ export class SpawnerDrawer {
             <li><kbd>?</kbd> / <kbd>L</kbd> Visual Terrain &amp; Board Legend</li>
             <li><kbd>Drag</kbd> Move token (<kbd>Alt</kbd> = Under/Top floor • <kbd>Shift</kbd> = Free)</li>
             <li><kbd>Alt+Click</kbd> Set 2.5D LoS Target (<kbd>📌</kbd> to pin)</li>
-            <li><kbd>T</kbd> Toggle Enemy Melee Threat &amp; 1" Screens</li>
+            <li><kbd>T</kbd> Cycle 2.5D LoS Threat (Off / Selected / All)</li>
             <li><kbd>Right-Click</kbd> (mid-drag) Add corner waypoint</li>
             <li><kbd>Backspace</kbd> Undo WP • <kbd>Esc</kbd> Cancel drag</li>
             <li><kbd>Q</kbd> / <kbd>E</kbd> Rotate 15° (<kbd>Shift</kbd> = 45°)</li>

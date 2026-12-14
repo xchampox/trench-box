@@ -67,6 +67,12 @@ export interface ResolvedStuntOutcome {
   relocateTo: { x: number; y: number; z: number } | null;
   clampedMoveSpentInches?: number;
   markerDeltas: Record<string, number>;
+  /** Optional cross-unit marker deductions (e.g. warband Sin donor spending for pre-roll boost). */
+  extraMarkerDeductions?: Array<{
+    unitId: string;
+    markerId: string;
+    amount: number;
+  }>;
   addFlags: string[];
   removeFlags: string[];
   setOracleCloakUsedTurn?: number;
@@ -546,6 +552,11 @@ export interface ResolveGapJumpStuntInput {
   failedFallSide?: "takeoff" | "landing";
   bloodSpentForAction?: number;
   blessingSpentForAction?: number;
+  extraMarkerDeductions?: ReadonlyArray<{
+    unitId: string;
+    markerId: string;
+    amount: number;
+  }>;
   defense: EnvironmentalTargetDefenseSpec;
   manualActionDice?: readonly number[] | null;
   manualFallInjuryDice?: readonly number[] | null;
@@ -774,6 +785,11 @@ export interface ResolveDivingChargeStuntInput {
   manualInjuryDiceMod?: number;
   bloodSpentForAction?: number;
   blessingSpentForAction?: number;
+  extraMarkerDeductions?: ReadonlyArray<{
+    unitId: string;
+    markerId: string;
+    amount: number;
+  }>;
   defense: EnvironmentalTargetDefenseSpec;
   manualActionDice?: readonly number[] | null;
   manualFallInjuryDice?: readonly number[] | null;
@@ -818,6 +834,17 @@ export function resolveDivingChargeStunt(
     z: input.landingZ,
   };
 
+  const extraMarkerDeductions =
+    input.extraMarkerDeductions && input.extraMarkerDeductions.length > 0
+      ? input.extraMarkerDeductions
+          .filter((d) => Number.isFinite(d.amount) && d.amount > 0)
+          .map((d) => ({
+            unitId: d.unitId,
+            markerId: d.markerId,
+            amount: Math.round(d.amount),
+          }))
+      : undefined;
+
   if (actionRoll.isHit) {
     return {
       kind: "diving_charge",
@@ -830,6 +857,7 @@ export function resolveDivingChargeStunt(
         ? { clampedMoveSpentInches: input.spentInchesAtLanding }
         : {}),
       markerDeltas,
+      ...(extraMarkerDeductions ? { extraMarkerDeductions } : {}),
       addFlags: [],
       removeFlags: [],
       setsDivingChargeBonusPending: true,
@@ -926,6 +954,7 @@ export function resolveDivingChargeStunt(
       ? { clampedMoveSpentInches: input.spentInchesAtLanding }
       : {}),
     markerDeltas,
+    ...(extraMarkerDeductions ? { extraMarkerDeductions } : {}),
     addFlags,
     removeFlags: [],
     ...(fallOutcome.setOracleCloakUsedTurn
@@ -933,7 +962,9 @@ export function resolveDivingChargeStunt(
       : {}),
     setsDivingChargeBonusPending: false,
     endsActivation: true,
-    summary: `Diving Charge (-${dropInches.toFixed(1)}") FAILED (${actionRoll.keptSum}) → Taken Down + ${fallOutcome.summary}`,
+    summary: input.immuneToFallInjury
+      ? `Diving Charge (-${dropInches.toFixed(1)}") FAILED (${actionRoll.keptSum}) → Taken Down (FLYING skips Fall Injury)`
+      : `Diving Charge (-${dropInches.toFixed(1)}") FAILED (${actionRoll.keptSum}) → Taken Down + ${fallOutcome.summary}`,
     notes,
     rollLogEntries: [...rollLogEntries, ...fallOutcome.rollLogEntries],
   };

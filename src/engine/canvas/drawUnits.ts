@@ -11,7 +11,6 @@ import type {
   EntitySelection,
   MatchState,
   Point2D,
-  Side,
   UnitProfile,
   UnitState,
 } from "../types";
@@ -1026,8 +1025,6 @@ export function drawMovementAndThreatContours(rc: CanvasRenderContext,
   const state = rc.store.getState();
   const ruleset = rc.store.getRuleset();
   const selection = rc.store.getSelection();
-  const showThreat = rc.store.getShowThreatRings();
-  const meleeRange = ruleset.movement.meleeRangeInches;
 
   const drawBaseRing = (
     profile: UnitProfile,
@@ -1163,79 +1160,6 @@ export function drawMovementAndThreatContours(rc: CanvasRenderContext,
           );
         }
       }
-    }
-  }
-
-  // 2. Threat (T) Melee Reach Contours & Friendly 1" Interposing Screen Bubbles
-  if (!showThreat) return;
-
-  const selectedUnitProfile =
-    selection?.kind === "unit"
-      ? rc.store.findUnitProfile(selection.id)
-      : undefined;
-  const hoveredUnitProfile =
-    rc.hovered?.kind === "unit"
-      ? rc.store.findUnitProfile(rc.hovered.id)
-      : undefined;
-
-  const friendlyRefSide: Side =
-    (focalUnitId ? rc.store.findUnitProfile(focalUnitId)?.side : undefined) ??
-    state.activeSide ??
-    "south";
-  const enemySide: Side = friendlyRefSide === "south" ? "north" : "south";
-
-  // Highlight 1" friendly screen bubbles so Wretched / chaff charge-blocking lanes stand out
-  for (const fProfile of state.rosters[friendlyRefSide].profiles) {
-    const fState = state.units[fProfile.id];
-    if (!fState || isUnitNonBlocking(fState, ruleset.statusFlags)) continue;
-    drawBaseRing(
-      fProfile,
-      { x: fState.x, y: fState.y },
-      fState.rot,
-      meleeRange,
-      "rgba(56, 189, 248, 0.055)",
-      "rgba(56, 189, 248, 0.52)",
-      1.3,
-      [3, 3],
-      undefined,
-      "top",
-      "#bae6fd"
-    );
-  }
-
-  // Project melee threat contours on hovered/selected enemy (or all Ready enemies if none hovered/selected)
-  const specificEnemyIds = new Set<string>();
-  if (selectedUnitProfile && selectedUnitProfile.side === enemySide) {
-    specificEnemyIds.add(selectedUnitProfile.id);
-  }
-  if (hoveredUnitProfile && hoveredUnitProfile.side === enemySide) {
-    specificEnemyIds.add(hoveredUnitProfile.id);
-  }
-
-  for (const eProfile of state.rosters[enemySide].profiles) {
-    const eState = state.units[eProfile.id];
-    if (!eState || isUnitNonBlocking(eState, ruleset.statusFlags)) continue;
-    if (specificEnemyIds.size > 0) {
-      if (!specificEnemyIds.has(eProfile.id)) continue;
-    } else if (eState.flags.includes("activated")) {
-      continue;
-    }
-
-    const eSpec = getSpec(eProfile.id);
-    if (eSpec?.threatRadiusInches && eSpec.threatRadiusInches > 0) {
-      drawBaseRing(
-        eProfile,
-        { x: eState.x, y: eState.y },
-        eState.rot,
-        eSpec.threatRadiusInches,
-        "rgba(239, 68, 68, 0.045)",
-        "rgba(248, 113, 113, 0.75)",
-        1.7,
-        [8, 5],
-        `[${eProfile.code}] ${eSpec.threatLabel ?? `Threat ${eSpec.threatRadiusInches}"`}`,
-        "top",
-        "#fecaca"
-      );
     }
   }
 }

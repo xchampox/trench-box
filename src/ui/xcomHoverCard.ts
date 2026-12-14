@@ -25,6 +25,8 @@ export class XcomHoverCard {
   private dragCtrl: DraggableController;
 
   private pinned = false;
+  private docked = false;
+  private dockMountEl: HTMLElement | null = null;
   private targetLocked = false;
   private lastPreview: CombatPreviewContext | null = null;
 
@@ -56,21 +58,63 @@ export class XcomHoverCard {
       boundsEl: this.container,
       paddingPx: 10,
       onDragStart: () => {
+        if (this.docked) {
+          this.dragCtrl.resetPosition();
+          return;
+        }
         this.pinned = true;
         this.syncInteractiveState();
       },
       onReset: () => {
         this.pinned = false;
         this.syncInteractiveState();
-        if (this.lastPreview && !this.cardEl.classList.contains("hidden")) {
+        if (
+          !this.docked &&
+          this.lastPreview &&
+          !this.cardEl.classList.contains("hidden")
+        ) {
           this.applyDockedViewportPosition();
         }
       },
     });
   }
 
+  getRootEl(): HTMLDivElement {
+    return this.cardEl;
+  }
+
+  isDocked(): boolean {
+    return this.docked;
+  }
+
+  /**
+   * Re-parents the single XcomHoverCard DOM element into a docked container (Left Tactical Dock)
+   * or restores it to the floating canvas stage container, guaranteeing zero duplicate cards.
+   */
+  setDockMount(dockSlotEl: HTMLElement | null): void {
+    if (this.dockMountEl === dockSlotEl) return;
+    this.dockMountEl = dockSlotEl;
+    this.docked = Boolean(dockSlotEl);
+
+    if (dockSlotEl) {
+      this.pinned = false;
+      this.dragCtrl.resetPosition();
+      this.cardEl.style.left = "";
+      this.cardEl.style.top = "";
+      this.cardEl.classList.add("is-docked");
+      dockSlotEl.appendChild(this.cardEl);
+    } else {
+      this.cardEl.classList.remove("is-docked");
+      this.container.appendChild(this.cardEl);
+      if (this.lastPreview && !this.cardEl.classList.contains("hidden")) {
+        this.applyDockedViewportPosition();
+      }
+    }
+    this.syncInteractiveState();
+  }
+
   isPinned(): boolean {
-    return this.pinned;
+    return !this.docked && this.pinned;
   }
 
   isInteractive(): boolean {
@@ -78,6 +122,7 @@ export class XcomHoverCard {
   }
 
   togglePin(): boolean {
+    if (this.docked) return false;
     if (this.pinned || this.dragCtrl.isCustomPositioned()) {
       this.pinned = false;
       this.dragCtrl.resetPosition();
@@ -230,6 +275,21 @@ export class XcomHoverCard {
         }</span>`
       : `<span class="xcom-tag good">${legality.losStatus}</span>`;
 
+    const targetZ = preview.targetUnit
+      ? preview.targetUnit.state.z
+      : preview.targetPoint?.z ?? 0;
+    const elevDelta = preview.attackerState.z - targetZ;
+    const hasElevAdvantage = preview.actionModifiers.some(
+      (m) => /elevat/i.test(m.label) && m.value > 0
+    );
+    const elevLabel =
+      Math.abs(elevDelta) < 0.05
+        ? `ELEV 0"`
+        : `ELEV ${elevDelta > 0 ? "+" : ""}${elevDelta.toFixed(1)}"`;
+    const elevTag = `<span class="xcom-tag ${
+      hasElevAdvantage ? "good" : "neutral"
+    }">${escapeHtml(elevLabel)}</span>`;
+
     const hitPct = odds ? formatOddsPercent(odds.action.hitProb) : "100%";
     const critPct = odds ? formatOddsPercent(odds.action.critProb) : "0%";
     const downPct = odds ? formatOddsPercent(odds.downProb) : "0%";
@@ -351,7 +411,11 @@ export class XcomHoverCard {
       );
     }
 
-    const footerHint = isPinnedNow
+    const footerHint = this.docked
+      ? this.targetLocked
+        ? "🎯 Target Locked — adjust modifiers below & Roll"
+        : "Live sightline odds — click target to lock"
+      : isPinnedNow
       ? "📌 Fixed position — drag header to move • ↺ to re-dock"
       : this.targetLocked
       ? "🎯 Target Locked — drag header to move • Esc/Right-Click to exit"
@@ -391,6 +455,7 @@ export class XcomHoverCard {
         <div class="xcom-head-tags">
           <span class="xcom-tag neutral">${escapeHtml(rangeBadge)}</span>
           ${coverTag}
+          ${elevTag}
           ${headerControlsHtml}
         </div>
       </div>
@@ -435,6 +500,11 @@ export class XcomHoverCard {
    * dragging, panning, or zooming the battlefield map NEVER moves the card.
    */
   private applyDockedViewportPosition(): void {
+    if (this.docked) {
+      this.cardEl.style.left = "";
+      this.cardEl.style.top = "";
+      return;
+    }
     if (this.dragCtrl.isCustomPositioned()) {
       this.dragCtrl.clampIntoBounds();
       return;

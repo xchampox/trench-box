@@ -4,6 +4,7 @@ import type {
   AuraDisplayMode,
   CanvasLabelMode,
   MoveCapMode,
+  ThreatDisplayMode,
 } from "../engine/types";
 import {
   APP_VERSION_BADGE_TEXT,
@@ -96,10 +97,10 @@ export class TopBar {
   private auraModeBtns = new Map<AuraDisplayMode, HTMLButtonElement>();
   private moveCapBtns = new Map<MoveCapMode, HTMLButtonElement>();
   private labelModeBtns = new Map<CanvasLabelMode, HTMLButtonElement>();
+  private threatModeBtns = new Map<ThreatDisplayMode, HTMLButtonElement>();
   private autoZBtn!: HTMLButtonElement;
   private assistBtn!: HTMLButtonElement;
   private meleeRangeBtn!: HTMLButtonElement;
-  private threatRingsBtn!: HTMLButtonElement;
   private moveLosBtn!: HTMLButtonElement;
   private xrayBtn!: HTMLButtonElement;
   private legendBtn!: HTMLButtonElement;
@@ -243,9 +244,12 @@ export class TopBar {
           <button type="button" class="tb-btn tb-toggle-pill" id="tb-melee-range" title="Show 3D ${ruleset.movement.meleeRangeInches}&quot; Melee engagement rings &amp; opposing tethers">
             ⚔ Melee ${ruleset.movement.meleeRangeInches}"
           </button>
-          <button type="button" class="tb-btn tb-toggle-pill" id="tb-threat-rings" title="Project enemy Melee Threat contours &amp; 1&quot; friendly screen bubbles (Shortcut: T)">
-            🎯 Threat (T)
-          </button>
+          <span class="tb-section-label" title="2.5D LoS-True Threat Visibility &amp; Incoming Overwatch (Shortcut: T)">🎯 Threat (T):</span>
+          <div class="segmented-group" id="tb-threat-mode-group" role="group" aria-label="2.5D LoS Threat Display Mode (Shortcut: T)">
+            <button type="button" class="seg-btn" data-threat-mode="off" title="Hide 2.5D Threat overlay (Shortcut: T)">Off</button>
+            <button type="button" class="seg-btn" data-threat-mode="selected" title="Selected: Single-Model 2.5D LoS visibility wash &amp; max range (click friendly OR enemy to inspect — Shortcut: T)">Selected</button>
+            <button type="button" class="seg-btn" data-threat-mode="all" title="All: Unified Enemy 2.5D LoS Killzone wash + live incoming overwatch lines (Shortcut: T)">All</button>
+          </div>
           <button type="button" class="tb-btn tb-toggle-pill active" id="tb-move-los" title="Live Two-Stage Ranged Sightlines while dragging or staging movement: solid = Short Range / Ignore Long Range, dashed = Long Range (-1D), amber = Dash Scout (Shortcut: L)">
             👁 Move LoS (L)
           </button>
@@ -346,8 +350,6 @@ export class TopBar {
     this.assistBtn = this.root.querySelector<HTMLButtonElement>("#tb-assist")!;
     this.meleeRangeBtn =
       this.root.querySelector<HTMLButtonElement>("#tb-melee-range")!;
-    this.threatRingsBtn =
-      this.root.querySelector<HTMLButtonElement>("#tb-threat-rings")!;
     this.moveLosBtn =
       this.root.querySelector<HTMLButtonElement>("#tb-move-los")!;
     this.xrayBtn = this.root.querySelector<HTMLButtonElement>("#tb-xray")!;
@@ -517,9 +519,6 @@ export class TopBar {
     this.meleeRangeBtn.addEventListener("click", () =>
       this.store.toggleShowMeleeRange()
     );
-    this.threatRingsBtn.addEventListener("click", () =>
-      this.store.toggleShowThreatRings()
-    );
     this.moveLosBtn.addEventListener("click", () =>
       this.store.toggleShowMoveLoS()
     );
@@ -587,6 +586,14 @@ export class TopBar {
         const mode = btn.dataset.labelMode as CanvasLabelMode;
         this.labelModeBtns.set(mode, btn);
         btn.addEventListener("click", () => this.store.setLabelMode(mode));
+      });
+
+    this.root
+      .querySelectorAll<HTMLButtonElement>("[data-threat-mode]")
+      .forEach((btn) => {
+        const mode = btn.dataset.threatMode as ThreatDisplayMode;
+        this.threatModeBtns.set(mode, btn);
+        btn.addEventListener("click", () => this.store.setThreatMode(mode));
       });
   }
 
@@ -771,8 +778,10 @@ export class TopBar {
     const meleeOn = this.store.getShowMeleeRange();
     this.meleeRangeBtn.classList.toggle("active", meleeOn);
 
-    const threatOn = this.store.getShowThreatRings();
-    this.threatRingsBtn.classList.toggle("active", threatOn);
+    const activeThreatMode = this.store.getThreatMode();
+    for (const [mode, btn] of this.threatModeBtns.entries()) {
+      btn.classList.toggle("active", mode === activeThreatMode);
+    }
 
     const moveLosOn = this.store.getShowMoveLoS();
     this.moveLosBtn.classList.toggle("active", moveLosOn);

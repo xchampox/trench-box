@@ -15,7 +15,9 @@ import type {
   RulesetConstants,
   Side,
   UnitState,
+  UnitThreatProfileSpec,
 } from "../../engine/types";
+import { computeUnitMaxThreatReachInches } from "./activationRules";
 import {
   extractUnitCombatActions,
   type UnitCombatActionOption,
@@ -402,4 +404,58 @@ export function computeTwoStageMoveLoSSightlines(input: {
     originPos: resolved.originPos,
     originStage: resolved.originStage,
   });
+}
+
+/**
+ * Resolves a unit's effective 2.5D Threat range & kind for `Threat: Selected | All (T)`:
+ * - Uses max LoS-requiring Ranged weapon / Grenade / Goetic attack spell range when available.
+ * - Falls back to melee-only reach (`Move + maxCharge + meleeRange`) when the unit carries no ranged attacks.
+ */
+export function computeUnitThreatProfileSpec(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  unitId: string
+): UnitThreatProfileSpec | null {
+  const profile =
+    state.rosters.south.profiles.find((p) => p.id === unitId) ??
+    state.rosters.north.profiles.find((p) => p.id === unitId);
+  const uState = state.units[unitId];
+  if (!profile || !uState || isUnitNonBlocking(uState, ruleset.statusFlags)) {
+    return null;
+  }
+
+  const actions = extractUnitCombatActions(state, ruleset, unitId, {
+    ignoreActivationLocks: true,
+  });
+  const rangedActions = actions.filter(isEligibleMoveLoSRangedAction);
+
+  let maxRanged = 0;
+  let longestLabel = "";
+  for (const a of rangedActions) {
+    if (a.rangeInches > maxRanged) {
+      maxRanged = a.rangeInches;
+      longestLabel = a.shortLabel;
+    }
+  }
+
+  if (maxRanged > 0) {
+    return {
+      unitId,
+      maxThreatRangeInches: roundCoord(maxRanged),
+      threatKind: "ranged",
+      rangeLabel: longestLabel ? `${maxRanged}" ${longestLabel}` : `${maxRanged}" Ranged`,
+    };
+  }
+
+  const meleeThreat = computeUnitMaxThreatReachInches(profile, uState, ruleset);
+  if (meleeThreat > 0) {
+    return {
+      unitId,
+      maxThreatRangeInches: meleeThreat,
+      threatKind: "melee",
+      rangeLabel: `${meleeThreat}" Melee Threat`,
+    };
+  }
+
+  return null;
 }

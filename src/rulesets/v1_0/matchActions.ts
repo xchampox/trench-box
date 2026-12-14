@@ -162,6 +162,10 @@ export type MatchActionPacket =
       rot?: number;
       preferClimbDown?: boolean;
       useDivingCharge?: boolean;
+      divingChargeUseBlackHeart?: boolean;
+      divingChargeSinDeductions?: { unitId: string; amount: number }[];
+      divingChargeBlessingSpent?: number;
+      divingChargeBloodSpent?: number;
       useShadowWalker?: boolean;
       shadowWalkerSinDeductions?: { unitId: string; amount: number }[];
       useUnholyTrinketOnFail?: boolean;
@@ -1226,12 +1230,28 @@ export function applyMatchAction(
                 landingZ: diveLandZ,
                 spentInchesAtLanding: fe.spentInchesAtDrop,
               },
-              { rng: nextDeterministicMatchRng(draft, `dive_${p.id}`) }
+              {
+                useBlackHeart: cleanPacket.divingChargeUseBlackHeart,
+                sinDeductionsOverride: cleanPacket.divingChargeSinDeductions,
+                blessingSpent: cleanPacket.divingChargeBlessingSpent,
+                bloodSpentByOpponent: cleanPacket.divingChargeBloodSpent,
+                rng: nextDeterministicMatchRng(draft, `dive_${p.id}`),
+              }
             )
           : executeV1FallingInjury(draft, ruleset, p.id, fe, {
               rng: nextDeterministicMatchRng(draft, `fall_${p.id}`),
             });
         if (stRes) {
+          for (const ded of stRes.extraMarkerDeductions ?? []) {
+            if (ded.amount > 0) {
+              applySingleUnitDelta(draft, ruleset, {
+                unitId: ded.unitId,
+                markerDeltas: { [ded.markerId]: -ded.amount },
+                addFlags: [],
+                removeFlags: [],
+              });
+            }
+          }
           applySingleUnitDelta(draft, ruleset, {
             unitId: p.id,
             markerDeltas: stRes.markerDeltas,
@@ -1258,9 +1278,25 @@ export function applyMatchAction(
             ruleset,
             p.id,
             flyChargeDrop,
-            { rng: nextDeterministicMatchRng(draft, `dive_${p.id}`) }
+            {
+              useBlackHeart: cleanPacket.divingChargeUseBlackHeart,
+              sinDeductionsOverride: cleanPacket.divingChargeSinDeductions,
+              blessingSpent: cleanPacket.divingChargeBlessingSpent,
+              bloodSpentByOpponent: cleanPacket.divingChargeBloodSpent,
+              rng: nextDeterministicMatchRng(draft, `dive_${p.id}`),
+            }
           );
           if (stRes) {
+            for (const ded of stRes.extraMarkerDeductions ?? []) {
+              if (ded.amount > 0) {
+                applySingleUnitDelta(draft, ruleset, {
+                  unitId: ded.unitId,
+                  markerDeltas: { [ded.markerId]: -ded.amount },
+                  addFlags: [],
+                  removeFlags: [],
+                });
+              }
+            }
             applySingleUnitDelta(draft, ruleset, {
               unitId: p.id,
               markerDeltas: stRes.markerDeltas,

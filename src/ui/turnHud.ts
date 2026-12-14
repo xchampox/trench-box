@@ -37,6 +37,7 @@ export interface TurnHudCallbacks {
   onFitBoard: () => void;
   onLayoutChanged?: () => void;
   onAutoDeployBot?: () => void;
+  docked?: boolean;
 }
 
 function escapeHtml(raw: string): string {
@@ -85,7 +86,9 @@ export class TurnHud {
 
     this.rootEl = document.createElement("div");
     this.rootEl.id = "turn-hud";
-    this.rootEl.className = "turn-hud-wrap hidden";
+    this.rootEl.className = callbacks.docked
+      ? "turn-hud-wrap turn-hud is-docked hidden"
+      : "turn-hud-wrap turn-hud hidden";
     this.rootEl.setAttribute("role", "region");
     this.rootEl.setAttribute("aria-label", "Scenario Match Turn & Phase HUD");
     this.container.appendChild(this.rootEl);
@@ -99,6 +102,14 @@ export class TurnHud {
       this.syncClaimedDeedTracker(false);
       this.render();
     });
+  }
+
+  getRootEl(): HTMLDivElement {
+    return this.rootEl;
+  }
+
+  setDocked(docked: boolean): void {
+    this.rootEl.classList.toggle("is-docked", docked);
   }
 
   closePopovers(): boolean {

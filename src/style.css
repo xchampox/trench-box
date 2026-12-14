@@ -1809,7 +1809,7 @@ kbd {
   gap: 8px;
 }
 
-/* Bottom-Center HUD Stack (Full Activation Bar + Popovers) */
+/* Bottom-Center HUD Stack (Slim Combat Strip + Full Activation Bar + Popovers) */
 .bottom-center-hud {
   position: absolute;
   bottom: 10px;
@@ -1819,8 +1819,24 @@ kbd {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 11px;
+  gap: 7px;
   pointer-events: none;
+}
+
+.bottom-combat-slot {
+  width: 100%;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+  z-index: 38;
+}
+
+.bottom-combat-slot:empty {
+  display: none;
+}
+
+.left-dock-combat-slot:empty {
+  display: none;
 }
 
 /* Toast Notifications (Docked Bottom-Left clear of South Deployment & ActivationBar) */
@@ -6629,4 +6645,727 @@ button.clickable-unit-badge.is-inspected {
 
 .tb-bench-checklist li {
   margin: 0;
+}
+
+/* ============================================================================
+ * Auto-Switching Left Tactical Dock (`⚔ Tactical HUD` | `🧱 Spawner`)
+ * ========================================================================== */
+
+.side-drawer.is-tactical-mode {
+  width: 350px;
+}
+
+.left-dock-tabs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  padding: 6px 8px;
+  background: rgba(9, 12, 17, 0.92);
+  border-bottom: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+}
+
+.left-dock-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  background: rgba(20, 25, 34, 0.8);
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.left-dock-tab:hover {
+  border-color: rgba(212, 168, 67, 0.55);
+  color: #f3eee3;
+}
+
+.left-dock-tab.active {
+  background: rgba(212, 168, 67, 0.2);
+  border-color: var(--border-brass);
+  color: #fff6dc;
+  box-shadow: inset 0 0 0 1px rgba(212, 168, 67, 0.24);
+}
+
+.left-dock-tab.has-phase-alert {
+  border-color: rgba(245, 158, 11, 0.72);
+  color: #fde68a;
+}
+
+.left-dock-pane {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.left-dock-pane.hidden {
+  display: none;
+}
+
+.left-dock-tactical-pane {
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 8px;
+  gap: 8px;
+  scrollbar-gutter: stable;
+}
+
+.left-dock-slot {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  width: 100%;
+}
+
+.left-dock-slot:empty {
+  display: none;
+}
+
+/* Slot 1: Docked TurnHud & ActivationRibbon inside `#left-dock-turn-slot` */
+.turn-hud.is-docked {
+  position: static;
+  width: 100%;
+  max-width: none;
+  align-items: stretch;
+  pointer-events: auto;
+  gap: 6px;
+}
+
+.turn-hud.is-docked .turn-hud-bar {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  padding: 8px;
+  box-shadow: none;
+  border-radius: 7px;
+  background: rgba(15, 19, 26, 0.96);
+}
+
+.turn-hud.is-docked .thud-left {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+
+.turn-hud.is-docked .thud-score-cluster {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 5px;
+  width: 100%;
+}
+
+.turn-hud.is-docked .thud-side-score {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 7px;
+  font-size: 11px;
+  line-height: 1.3;
+  min-width: 0;
+}
+
+.turn-hud.is-docked .thud-obj-pips {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px;
+  padding: 2px 0;
+}
+
+.turn-hud.is-docked .thud-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px;
+  padding-top: 4px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.turn-hud.is-docked .thud-phase-drawer {
+  max-width: none;
+  width: 100%;
+  padding: 8px;
+  box-shadow: none;
+  border-radius: 7px;
+  font-size: 11px;
+}
+
+.turn-hud.is-docked .thud-drawer-row {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+}
+
+.turn-hud.is-docked .thud-actions-inline {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  width: 100%;
+}
+
+.turn-hud.is-docked .thud-actions-inline .action-btn {
+  flex: 1 1 auto;
+  justify-content: center;
+  text-align: center;
+  white-space: normal;
+  line-height: 1.2;
+}
+
+.turn-hud.is-docked .thud-inline-sel {
+  width: 100%;
+  min-width: 0;
+}
+
+.turn-hud.is-docked .thud-bench-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  width: 100%;
+}
+
+.turn-hud.is-docked .thud-bench-chip {
+  max-width: 100%;
+  flex-wrap: wrap;
+  white-space: normal;
+  text-align: left;
+  font-size: 10.5px;
+  padding: 3px 6px;
+}
+
+.turn-hud.is-docked .thud-wave-pill {
+  white-space: normal;
+  line-height: 1.3;
+  font-size: 10px;
+}
+
+.turn-hud.is-docked .thud-morale-grid {
+  grid-template-columns: 1fr;
+  gap: 6px;
+}
+
+.turn-hud.is-docked .thud-deeds-popover {
+  position: static;
+  max-width: none;
+  width: 100%;
+  box-shadow: none;
+  padding: 7px 8px;
+}
+
+.turn-hud.is-docked .thud-deeds-list {
+  max-height: 240px;
+}
+
+.turn-hud.is-docked .thud-deed-override {
+  flex-wrap: wrap;
+}
+
+.activation-ribbon-wrap.is-docked {
+  position: static;
+  top: auto;
+  left: auto;
+  right: auto;
+  width: 100%;
+  pointer-events: auto;
+}
+
+.activation-ribbon-wrap.is-docked .activation-ribbon-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: none;
+  width: 100%;
+  padding: 7px;
+  box-shadow: none;
+  border-radius: 7px;
+}
+
+.activation-ribbon-wrap.is-docked .rib-center-controls {
+  order: -1;
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px;
+  padding: 0 2px 4px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.activation-ribbon-wrap.is-docked .rib-side {
+  width: 100%;
+  padding: 4px 6px;
+}
+
+.activation-ribbon-wrap.is-docked .rib-side-title {
+  max-width: 155px;
+}
+
+.activation-ribbon-wrap.is-docked .rib-chips-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+/* Slot 2: Embedded Always-Live 2.5D Sightline & Target Odds Panel */
+.left-los-panel {
+  background: rgba(14, 18, 24, 0.96);
+  border: 1px solid rgba(212, 168, 67, 0.42);
+  border-radius: 7px;
+  padding: 7px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+}
+
+.left-los-head {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.left-los-title-row,
+.left-los-sub-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.left-los-heading {
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: #f3e5b5;
+}
+
+.left-los-origin-badge {
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  padding: 1px 6px;
+  border-radius: 9px;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  background: rgba(30, 41, 59, 0.72);
+  color: #cbd5e1;
+  white-space: nowrap;
+}
+
+.left-los-origin-badge.origin-ghost {
+  border-color: rgba(56, 189, 248, 0.65);
+  background: rgba(14, 116, 144, 0.35);
+  color: #bae6fd;
+}
+
+.left-los-origin-badge.origin-ghost.stage-scout {
+  border-color: rgba(251, 191, 36, 0.72);
+  background: rgba(146, 64, 14, 0.38);
+  color: #fde68a;
+}
+
+.left-los-origin-badge.origin-pinned {
+  border-color: rgba(212, 168, 67, 0.72);
+  background: rgba(120, 84, 16, 0.42);
+  color: #fef08a;
+}
+
+.left-los-origin-badge.origin-unit {
+  border-color: rgba(52, 211, 153, 0.55);
+  background: rgba(6, 95, 70, 0.34);
+  color: #a7f3d0;
+}
+
+.left-los-pair {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 700;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.left-los-idle-pair {
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--text-muted);
+}
+
+.left-los-slice-frame {
+  width: 100%;
+  min-height: 130px;
+  border-radius: 5px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: #0c1015;
+}
+
+.left-los-metrics {
+  margin: 0;
+  padding: 4px 6px;
+  font-size: 10px;
+}
+
+.left-los-metrics.hidden {
+  display: none;
+}
+
+.left-dock-odds-slot {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+}
+
+.left-dock-odds-slot:empty {
+  display: none;
+}
+
+/* Docked XcomHoverCard inside `#left-dock-los-slot` */
+.xcom-hover-card.is-docked {
+  position: static;
+  left: auto;
+  top: auto;
+  width: 100%;
+  max-width: none;
+  z-index: auto;
+  pointer-events: auto;
+  box-shadow: none;
+  backdrop-filter: none;
+  border: 1px solid rgba(212, 168, 67, 0.55);
+  background: rgba(10, 13, 18, 0.95);
+  padding: 7px 8px;
+}
+
+.xcom-hover-card.is-docked .drag-grip,
+.xcom-hover-card.is-docked .xcom-pin-controls {
+  display: none !important;
+}
+
+.xcom-hover-card.is-docked .xcom-head {
+  cursor: default;
+}
+
+/* Slot 3: Docked CombatPanel inside `#left-dock-combat-slot` */
+.combat-panel.is-docked {
+  position: static;
+  left: auto;
+  top: auto;
+  bottom: auto;
+  z-index: auto;
+  width: 100%;
+  max-width: none;
+  max-height: none;
+  overflow: visible;
+  box-shadow: none;
+  backdrop-filter: none;
+  padding: 8px 9px;
+  border-radius: 7px;
+}
+
+.combat-panel.is-docked .cbt-head {
+  cursor: default;
+}
+
+.combat-panel.is-docked .cbt-head .drag-grip,
+.combat-panel.is-docked .cbt-head .drag-reset-btn {
+  display: none !important;
+}
+
+.combat-panel.is-docked .cbt-controls-grid,
+.combat-panel.is-docked .cbt-special-row {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.combat-panel.is-docked .cbt-manual-toggle-row {
+  flex-wrap: wrap;
+}
+
+/* Deployment Phase Action Guard Hint in Bottom ActivationBar */
+.act-deploy-guard-hint {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: 5px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: rgba(15, 23, 42, 0.55);
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 600;
+  font-style: italic;
+}
+
+/* ============================================================================
+ * Slim Horizontal 2-Row Bottom Tactical Combat Strip (`.combat-panel.is-bottom-bar`)
+ * Mounted directly above & spanning bottom `ActivationBar` (`~88-104px` base height)
+ * ========================================================================== */
+.combat-panel.is-bottom-bar {
+  position: relative;
+  left: auto;
+  top: auto;
+  bottom: auto;
+  z-index: 38;
+  width: min(1160px, 100%);
+  max-width: 100%;
+  max-height: none;
+  overflow: visible;
+  pointer-events: auto;
+  padding: 6px 10px;
+  gap: 5px;
+  border-radius: 9px;
+  border: 1.5px solid var(--accent-gold);
+  background: rgba(14, 18, 24, 0.97);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.82);
+}
+
+.combat-panel.is-bottom-bar .cbt-bar-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.combat-panel.is-bottom-bar .cbt-bar-row-1 {
+  flex-wrap: wrap;
+  row-gap: 5px;
+  min-height: 30px;
+}
+
+.combat-panel.is-bottom-bar .cbt-bar-row-2 {
+  flex-wrap: wrap;
+  row-gap: 4px;
+  min-height: 32px;
+  padding-top: 4px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.combat-panel.is-bottom-bar .cbt-bar-weapon-select {
+  width: 195px;
+  min-width: 130px;
+  max-width: 240px;
+  flex: 0 1 195px;
+  padding-top: 3px;
+  padding-bottom: 3px;
+  font-size: 11.5px;
+}
+
+.combat-panel.is-bottom-bar .cbt-bar-target-select {
+  width: 175px;
+  min-width: 120px;
+  max-width: 220px;
+  flex: 0 1 175px;
+  padding-top: 3px;
+  padding-bottom: 3px;
+  font-size: 11.5px;
+}
+
+.combat-panel.is-bottom-bar .cbt-bar-arrow {
+  color: var(--accent-gold);
+  font-weight: 800;
+  font-size: 12px;
+  flex-shrink: 0;
+}
+
+.combat-panel.is-bottom-bar .cbt-bar-status-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  font-weight: 700;
+  max-width: 240px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.combat-panel.is-bottom-bar .cbt-bar-status-pill.is-warn {
+  background: rgba(127, 29, 29, 0.42);
+  border: 1px solid rgba(248, 113, 113, 0.72);
+  color: #fecaca;
+}
+
+.combat-panel.is-bottom-bar .cbt-bar-status-pill.is-caution {
+  background: rgba(120, 53, 15, 0.42);
+  border: 1px solid rgba(251, 191, 36, 0.65);
+  color: #fde68a;
+}
+
+.combat-panel.is-bottom-bar .cbt-bar-status-pill.is-good {
+  background: rgba(6, 78, 59, 0.42);
+  border: 1px solid rgba(52, 211, 153, 0.72);
+  color: #a7f3d0;
+}
+
+.combat-panel.is-bottom-bar .cbt-bar-status-pill.is-info {
+  background: rgba(30, 41, 59, 0.65);
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  color: #e2e8f0;
+}
+
+.combat-panel.is-bottom-bar .cbt-inline-chips {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.combat-panel.is-bottom-bar .cbt-bar-phys-btn {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.combat-panel.is-bottom-bar .cbt-bar-row1-right {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.combat-panel.is-bottom-bar .cbt-bar-cta {
+  white-space: nowrap;
+  padding: 4px 12px;
+  font-size: 12px;
+  line-height: 1.25;
+}
+
+.combat-panel.is-bottom-bar .cbt-bar-close-btn {
+  flex-shrink: 0;
+}
+
+.combat-panel.is-bottom-bar .cbt-bar-step-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.combat-panel.is-bottom-bar .cbt-bar-stepper-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.combat-panel.is-bottom-bar .cbt-bar-lbl {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.combat-panel.is-bottom-bar .cbt-bar-lbl em {
+  font-style: normal;
+  opacity: 0.72;
+}
+
+.combat-panel.is-bottom-bar .cbt-stepper {
+  width: 58px;
+  flex-shrink: 0;
+}
+
+.combat-panel.is-bottom-bar .cbt-stepper-input {
+  height: 24px;
+  padding: 2px 20px 2px 4px;
+  font-size: 11px;
+}
+
+.combat-panel.is-bottom-bar .cbt-bar-vsep {
+  width: 1px;
+  height: 18px;
+  background: rgba(255, 255, 255, 0.14);
+  flex-shrink: 0;
+}
+
+.combat-panel.is-bottom-bar .cbt-bar-mini-select {
+  width: 72px;
+  height: 24px;
+  padding: 1px 4px;
+  font-size: 10.5px;
+}
+
+.combat-panel.is-bottom-bar .cbt-bar-substrip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-top: 4px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.combat-panel.is-bottom-bar .cbt-bar-csv-input {
+  width: 150px;
+  height: 24px;
+  font-size: 11px;
+}
+
+.combat-panel.is-bottom-bar .cbt-bar-red-input {
+  width: 56px;
+  height: 24px;
+  font-size: 11px;
+}
+
+/* Diving Charge / AssistToast compact dark steppers & Black Heart Sin row */
+.assist-marker-steppers {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.assist-stepper-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.assist-stepper-cell .cbt-stepper {
+  width: 58px;
+}
+
+.assist-stepper-cell .cbt-stepper-input {
+  height: 24px;
+  padding: 2px 20px 2px 4px;
+  font-size: 11px;
+}
+
+.assist-base-note {
+  font-size: 10.5px;
+  color: #cbd5e1;
+  background: rgba(15, 23, 42, 0.55);
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  border-radius: 5px;
+  padding: 3px 7px;
+}
+
+.assist-charm-banner {
+  font-size: 11px;
+  font-weight: 700;
+  color: #fde68a;
+  background: rgba(120, 53, 15, 0.35);
+  border: 1px solid rgba(251, 191, 36, 0.65);
+  border-radius: 5px;
+  padding: 4px 8px;
 }

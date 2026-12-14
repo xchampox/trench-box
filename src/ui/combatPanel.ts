@@ -151,6 +151,7 @@ function parseManualDiceCsv(raw: string): number[] | null {
 export interface CombatPanelCallbacks {
   onToast: (message: string, tone?: ToastTone) => void;
   onTogglesChanged?: () => void;
+  onFocusRequested?: () => void;
 }
 
 export class CombatPanel {
@@ -161,6 +162,10 @@ export class CombatPanel {
   private panelEl: HTMLDivElement;
   private hudLogEl: HTMLDivElement;
   private hudLogExpanded = false;
+  private docked = false;
+  private bottomBarMounted = false;
+  private dockMountEl: HTMLElement | null = null;
+  private showingTaediumUnitId: string | null = null;
   private panelDrag: DraggableController;
   private hudLogDrag: DraggableController;
 
@@ -212,6 +217,11 @@ export class CombatPanel {
     this.panelDrag = makeDraggable(this.panelEl, ".cbt-head", {
       boundsEl: this.container,
       paddingPx: 10,
+      onDragStart: () => {
+        if (this.docked) {
+          this.panelDrag.resetPosition();
+        }
+      },
     });
     this.hudLogDrag = makeDraggable(this.hudLogEl, ".cbt-hud-drag-bar", {
       boundsEl: this.container,
@@ -220,6 +230,71 @@ export class CombatPanel {
 
     this.render();
     this.store.subscribe(() => this.render());
+  }
+
+  getRootEl(): HTMLDivElement {
+    return this.panelEl;
+  }
+
+  isDocked(): boolean {
+    return this.docked;
+  }
+
+  isBottomBar(): boolean {
+    return this.bottomBarMounted;
+  }
+
+  isShowingTaediumForUnit(unitId: string): boolean {
+    return this.isOpen() && this.showingTaediumUnitId === unitId;
+  }
+
+  /**
+   * Re-parents the Tactical Combat panel inside `#left-dock-combat-slot` (`.is-docked`)
+   * or restores it to the floating canvas stage container without duplicating listeners.
+   */
+  setDockMount(dockSlotEl: HTMLElement | null): void {
+    if (this.dockMountEl === dockSlotEl && !this.bottomBarMounted) return;
+    this.dockMountEl = dockSlotEl;
+    this.bottomBarMounted = false;
+    this.docked = Boolean(dockSlotEl);
+    this.panelEl.classList.remove("is-bottom-bar");
+    if (dockSlotEl) {
+      this.panelDrag.resetPosition();
+      this.panelEl.style.left = "";
+      this.panelEl.style.top = "";
+      this.panelEl.style.bottom = "";
+      this.panelEl.classList.add("is-docked");
+      dockSlotEl.appendChild(this.panelEl);
+    } else {
+      this.panelEl.classList.remove("is-docked");
+      this.container.appendChild(this.panelEl);
+    }
+  }
+
+  /**
+   * Mounts the Tactical Combat panel as a slim 2-row horizontal strip (`.is-bottom-bar`)
+   * directly above and spanning the bottom `ActivationBar` container.
+   */
+  setBottomBarMount(bottomSlotEl: HTMLElement | null): void {
+    if (this.dockMountEl === bottomSlotEl && this.bottomBarMounted === Boolean(bottomSlotEl)) {
+      return;
+    }
+    this.dockMountEl = bottomSlotEl;
+    this.bottomBarMounted = Boolean(bottomSlotEl);
+    this.docked = Boolean(bottomSlotEl);
+    this.panelEl.classList.remove("is-docked");
+    if (bottomSlotEl) {
+      this.panelDrag.resetPosition();
+      this.panelEl.style.left = "";
+      this.panelEl.style.top = "";
+      this.panelEl.style.bottom = "";
+      this.panelEl.classList.add("is-bottom-bar");
+      bottomSlotEl.appendChild(this.panelEl);
+    } else {
+      this.panelEl.classList.remove("is-bottom-bar");
+      this.container.appendChild(this.panelEl);
+    }
+    this.render();
   }
 
   isOpen(): boolean {
@@ -324,6 +399,7 @@ export class CombatPanel {
       subAttackIndex: 1,
       subAttackTotal: chosen.subAttackCount,
     });
+    this.callbacks.onFocusRequested?.();
     return true;
   }
 
@@ -715,6 +791,7 @@ export class CombatPanel {
         lockedTargetPoint: null,
         lockedExtraTargetIds: [],
       });
+      this.callbacks.onFocusRequested?.();
       return true;
     }
 
@@ -736,6 +813,7 @@ export class CombatPanel {
         },
         lockedExtraTargetIds: [],
       });
+      this.callbacks.onFocusRequested?.();
       return true;
     }
 
@@ -1159,6 +1237,7 @@ export class CombatPanel {
 
     const ct = this.store.getCombatTargeting();
     if (!ct) {
+      this.showingTaediumUnitId = null;
       this.panelEl.classList.add("hidden");
       this.lastAttackSignature = "";
       return;
@@ -1169,6 +1248,7 @@ export class CombatPanel {
     const attacker = this.store.findUnitProfile(ct.attackerId);
     const atkState = state.units[ct.attackerId];
     if (!attacker || !atkState) {
+      this.showingTaediumUnitId = null;
       this.panelEl.classList.add("hidden");
       return;
     }
@@ -1788,13 +1868,408 @@ export class CombatPanel {
       ${pendingLedgeHtml}
     `;
 
+    this.showingTaediumUnitId =
+      !action.isCharmOfAcedia && preview?.taediumEligible ? attacker.id : null;
+
     const canExecute =
       action.isCharmOfAcedia || Boolean(preview?.legality.legal);
     const sel = this.store.getSelection();
     const isAttackerInspected =
       sel?.kind === "unit" && sel.id === attacker.id;
 
-    this.panelEl.innerHTML = `
+    const executeCtaText =
+      this.pendingManualLedgeChecks.length > 0
+        ? `🎲 Commit + Ledge`
+        : action.isCharmOfAcedia
+        ? "✦ Cast Charm of Acedia"
+        : action.rollKind === "no_roll"
+        ? `✦ Apply ${escapeHtml(action.shortLabel)}`
+        : `🎲 Resolve ${escapeHtml(action.shortLabel)}${
+            subTotal > 1 ? ` (${subIdx}/${subTotal})` : ""
+          }`;
+
+    if (this.bottomBarMounted) {
+      const targetBarHtml = action.isCharmOfAcedia
+        ? `<span class="cbt-bar-status-pill is-info">✦ Next Success Roll Auto-Passes</span>`
+        : `
+          <select id="cbt-target-select" class="field-input compact-select cbt-bar-target-select" title="Select target (or click directly on the battlefield)">
+            <option value="">Click Target on Board…</option>
+            ${allBoardUnits
+              .map(
+                (u) =>
+                  `<option value="${escapeHtml(u.id)}" ${
+                    u.id === ct.lockedTargetUnitId ? "selected" : ""
+                  }>[${escapeHtml(u.code)}] ${escapeHtml(u.name)}</option>`
+              )
+              .join("")}
+          </select>
+          ${
+            action.allowGroundPointTarget
+              ? `<button type="button" id="cbt-ground-mode-btn" class="mini-btn ${
+                  ct.groundTargetMode || ct.lockedTargetPoint
+                    ? "primary-mini"
+                    : ""
+                }" title="Target a 1mm visible battlefield ground point">⊕ Ground</button>`
+              : ""
+          }
+        `;
+
+      const inlineStatusPillHtml =
+        preview && !preview.legality.legal
+          ? `<span class="cbt-bar-status-pill is-warn" title="${escapeHtml(
+              preview.legality.reason ?? "Select a legal target in range & LoS."
+            )}">⛔ ${escapeHtml(
+              preview.legality.reason ?? "Select legal target"
+            )}</span>`
+          : action.parsed.hasReload ||
+            (action.canExcruciate && this.toggles.useExcruciate)
+          ? `<span class="cbt-bar-status-pill is-caution" title="RELOAD: Ends Activation after attack completes">⚠ RELOAD</span>`
+          : "";
+
+      const divingChipHtml = preview?.divingChargeBonusActive
+        ? `<span class="cbt-bar-status-pill is-good" title="Diving Charge Passed — +1 DICE armed for next Melee Attack">🦅 +1D</span>`
+        : "";
+
+      const inlineBoostChipsHtml = action.isCharmOfAcedia
+        ? ""
+        : [
+            preview?.taediumEligible
+              ? `<button type="button" class="mini-chip ${
+                  preview.taediumIsOn ? "active" : ""
+                }" id="cbt-tog-taedium" ${
+                  preview.taediumArmedFromBar ? "disabled" : ""
+                } title="${
+                  preview.taediumArmedFromBar
+                    ? "Taedium Operandi already triggered via Activation Bar for this roll (+0 DICE, RISKY)"
+                    : `Taedium Operandi (Silk Bed of Sloth): +0 DICE, places +${preview.taediumSinGain} Sin at Success Roll step and makes this roll RISKY`
+                }">⚡ Taedium${
+                  preview.taediumArmedFromBar ? " Armed" : ""
+                } (+${preview.taediumSinGain})</button>`
+              : "",
+            preview?.blackHeartAvailable
+              ? `<button type="button" class="mini-chip ${
+                  this.toggles.useBlackHeart ? "active" : ""
+                }" id="cbt-tog-blackheart" title="Black Heart (1 Sin → +1 DICE)">🖤 Black Heart</button>`
+              : "",
+            preview?.bloodMagicAvailable
+              ? `<button type="button" class="mini-chip ${
+                  this.toggles.useBloodMagic ? "active" : ""
+                }" id="cbt-tog-bloodmagic" title="Blood Magic (1 Sin → +1 Injury Dice to all targets)">🩸 Blood Magic</button>`
+              : "",
+            action.isBowOfLethe
+              ? `<button type="button" class="mini-chip active" id="cbt-tog-bow" title="Bow of Lethe — Fell Arrows mode toggle">🏹 Fell Arrows: ${
+                  (this.toggles.bowOfLetheMode ?? "injury_dice") ===
+                  "injury_dice"
+                    ? "+2 InjD"
+                    : "Ign Arm"
+                }</button>`
+              : "",
+            def?.bloodbathAvailable
+              ? `<button type="button" class="mini-chip bloodbath-chip ${
+                  this.toggles.useBloodbath ? "active" : ""
+                }" id="cbt-tog-bloodbath" title="Spend ${def.bloodbathCost}/${tgtBloodMax} Blood on target for Bloodbath">🩸 Bloodbath (${
+                  def.bloodbathCost
+                }/${tgtBloodMax}→${
+                  action.parsed.hasDeadly
+                    ? "4D6"
+                    : action.isTortureInstrument
+                    ? "2D6"
+                    : "3D6"
+                })</button>`
+              : "",
+            action.canExcruciate
+              ? `<button type="button" class="mini-chip ${
+                  this.toggles.useExcruciate ? "active" : ""
+                }" id="cbt-tog-excruciate" title="Excruciate: AUTOMATIC 2, RELOAD">⚙ Excruciate</button>`
+              : "",
+            def && def.serpentMoonMaxSin >= 2
+              ? `<button type="button" class="mini-chip ${
+                  (this.toggles.serpentMoonSinSpent ?? 0) > 0 ? "active" : ""
+                }" id="cbt-tog-serpent" title="Blessing of the Serpent Moon">🌙 Serpent (${
+                  this.toggles.serpentMoonSinSpent ?? 0
+                }S→-${Math.floor(
+                  (this.toggles.serpentMoonSinSpent ?? 0) / 2
+                )})</button>`
+              : "",
+            def?.oracleBeastCloakAvailable
+              ? `<button type="button" class="mini-chip ${
+                  this.oracleBeastCloakUsed ? "active" : ""
+                }" id="cbt-tog-oracle" title="Oracle Beast Cloak (3 Sin → No Effect)">🧥 Oracle (3S)</button>`
+              : "",
+            action.isIronMaidenFlail
+              ? `<button type="button" class="mini-chip ${
+                  this.toggles.ironMaidenCrushedInside ? "active" : ""
+                }" id="cbt-tog-ironmaiden" title="Crushed Inside: IGNORE ARMOUR, +1 Sin">⛓ Crushed Inside</button>`
+              : "",
+            action.isNaamahriteScourge
+              ? `<button type="button" class="mini-chip ${
+                  this.toggles.naamahriteOpponentIgnoreArmour ? "active" : ""
+                }" id="cbt-tog-naamahrite" title="Naamahrite Scourge opponent choice">⚔ Opp: ${
+                  this.toggles.naamahriteOpponentIgnoreArmour
+                    ? "Ign Arm"
+                    : "+1 Sin"
+                }</button>`
+              : "",
+          ]
+            .filter(Boolean)
+            .join("");
+
+      const atkStepperGroupHtml =
+        action.rollKind === "2d6"
+          ? `
+            <div class="cbt-bar-step-group">
+              <div class="cbt-bar-stepper-cell" title="Spend Attacker Blessing Markers (+1D each, max ${atkBlessMax})">
+                <span class="cbt-bar-lbl">Atk Bless <em>/${atkBlessMax}</em></span>
+                ${renderDarkStepperHtml({
+                  id: "cbt-atk-bless",
+                  min: 0,
+                  max: atkBlessMax,
+                  value: this.toggles.attackerBlessingSpent ?? 0,
+                })}
+              </div>
+              <div class="cbt-bar-stepper-cell" title="Opponent spends Attacker Blood Markers (−1D each, max ${atkBloodMax})">
+                <span class="cbt-bar-lbl">Atk Blood <em>/${atkBloodMax}</em></span>
+                ${renderDarkStepperHtml({
+                  id: "cbt-atk-blood",
+                  min: 0,
+                  max: atkBloodMax,
+                  value: this.toggles.attackerBloodSpentByOpponent ?? 0,
+                })}
+              </div>
+            </div>
+          `
+          : "";
+
+      const tgtStepperGroupHtml =
+        def && action.actionMode !== "torture" && action.rollKind !== "no_roll"
+          ? `
+            ${atkStepperGroupHtml ? `<span class="cbt-bar-vsep" aria-hidden="true"></span>` : ""}
+            <div class="cbt-bar-step-group">
+              <div class="cbt-bar-stepper-cell" title="Spend Target Blood Markers (+1 Injury Dice each, max ${def.maxExtraBloodDice})">
+                <span class="cbt-bar-lbl">Tgt Blood <em>/${def.maxExtraBloodDice}</em></span>
+                ${renderDarkStepperHtml({
+                  id: "cbt-tgt-blood",
+                  min: 0,
+                  max: def.maxExtraBloodDice,
+                  value: Math.min(
+                    def.maxExtraBloodDice,
+                    this.toggles.extraBloodDiceSpent ?? 0
+                  ),
+                })}
+              </div>
+              <div class="cbt-bar-stepper-cell" title="Target spends Blessing Markers (−1 Injury Dice each, max ${tgtBlessMax})">
+                <span class="cbt-bar-lbl">Tgt Bless <em>/${tgtBlessMax}</em></span>
+                ${renderDarkStepperHtml({
+                  id: "cbt-tgt-bless",
+                  min: 0,
+                  max: tgtBlessMax,
+                  value: this.toggles.targetBlessingSpent ?? 0,
+                })}
+              </div>
+            </div>
+          `
+          : "";
+
+      const specialInlineSteppersHtml = [
+        preview?.mortalSufferingAvailable
+          ? `
+            <div class="cbt-bar-stepper-cell" title="Mortal Suffering (Blood → Sin)">
+              <span class="cbt-bar-lbl">Mortal Suf</span>
+              ${renderDarkStepperHtml({
+                id: "cbt-mortal-cnt",
+                min: 0,
+                max: 6,
+                value: this.mortalSufferingCount,
+              })}
+              <select id="cbt-mortal-rec" class="field-input compact-select cbt-bar-mini-select">
+                ${preview.mortalSufferingRecipients
+                  .map(
+                    (r) =>
+                      `<option value="${escapeHtml(r.unitId)}" ${
+                        r.unitId === this.mortalSufferingRecipientId
+                          ? "selected"
+                          : ""
+                      }>[${escapeHtml(r.code)}]</option>`
+                  )
+                  .join("")}
+              </select>
+            </div>
+          `
+          : "",
+        def?.perversionAvailable
+          ? `
+            <div class="cbt-bar-stepper-cell" title="Opponent Perversion (Strip Sin)">
+              <span class="cbt-bar-lbl">Perv <em>/${tgtState?.markers.sin ?? 0}</em></span>
+              ${renderDarkStepperHtml({
+                id: "cbt-perv-cnt",
+                min: 0,
+                max: tgtState?.markers.sin ?? 0,
+                value: this.perversionStripCount,
+              })}
+            </div>
+          `
+          : "",
+        action.isTormentorChain
+          ? `
+            <div class="cbt-bar-stepper-cell" title="Tormentor Chain Pull (0–12&quot;)">
+              <span class="cbt-bar-lbl">Pull"</span>
+              ${renderDarkStepperHtml({
+                id: "cbt-pull-dist",
+                min: 0,
+                max: 12,
+                step: 1,
+                value: this.tormentorPullInches,
+              })}
+            </div>
+          `
+          : "",
+        action.parsed.hasScatter
+          ? `
+            <div class="cbt-bar-stepper-cell" title="Opponent Scatter Bearing (0°=N, 90°=E, 180°=S, 270°=W)">
+              <span class="cbt-bar-lbl">Scatter°</span>
+              ${renderDarkStepperHtml({
+                id: "cbt-scatter-deg",
+                min: 0,
+                max: 359,
+                step: 45,
+                value: this.scatterAngleDeg,
+                title: "0°=N, 90°=E, 180°=S, 270°=W",
+              })}
+            </div>
+          `
+          : "",
+      ]
+        .filter(Boolean)
+        .join("");
+
+      const row2Html = action.isCharmOfAcedia
+        ? ""
+        : `
+          <div class="cbt-bar-row cbt-bar-row-2">
+            ${atkStepperGroupHtml}
+            ${tgtStepperGroupHtml}
+            ${
+              atkStepperGroupHtml || tgtStepperGroupHtml
+                ? `<span class="cbt-bar-vsep" aria-hidden="true"></span>`
+                : ""
+            }
+            <div class="cbt-bar-step-group cbt-bar-manual-group">
+              <div class="cbt-bar-stepper-cell" title="Manual Action ±DICE">
+                <span class="cbt-bar-lbl">±ActD</span>
+                ${renderDarkStepperHtml({
+                  id: "cbt-man-actd",
+                  min: -6,
+                  max: 6,
+                  value: this.toggles.manualActionDiceMod ?? 0,
+                  title: "Manual Action ±DICE",
+                })}
+              </div>
+              <div class="cbt-bar-stepper-cell" title="Manual Injury ±DICE">
+                <span class="cbt-bar-lbl">±InjD</span>
+                ${renderDarkStepperHtml({
+                  id: "cbt-man-injd",
+                  min: -6,
+                  max: 6,
+                  value: this.toggles.manualInjuryDiceMod ?? 0,
+                  title: "Manual Injury ±DICE",
+                })}
+              </div>
+              <div class="cbt-bar-stepper-cell" title="Manual Flat Injury Modifier">
+                <span class="cbt-bar-lbl">±Flat</span>
+                ${renderDarkStepperHtml({
+                  id: "cbt-man-flat",
+                  min: -6,
+                  max: 6,
+                  value: this.toggles.manualInjuryFlatMod ?? 0,
+                  title: "Manual Flat Injury Modifier",
+                })}
+              </div>
+            </div>
+            ${
+              specialInlineSteppersHtml
+                ? `<span class="cbt-bar-vsep" aria-hidden="true"></span><div class="cbt-bar-step-group">${specialInlineSteppersHtml}</div>`
+                : ""
+            }
+          </div>
+        `;
+
+      const sinSubStripContent = [
+        attackerSinChipsHtml,
+        defenderSerpentChipsHtml,
+        defenderOracleChipsHtml,
+      ]
+        .filter(Boolean)
+        .join("");
+      const sinSubStripHtml = sinSubStripContent
+        ? `<div class="cbt-bar-substrip cbt-bar-sin-strip">${sinSubStripContent}</div>`
+        : "";
+
+      const physSubStripHtml = this.showManualDiceInputs
+        ? `
+          <div class="cbt-bar-substrip cbt-bar-phys-strip">
+            <span class="cbt-bar-lbl">🎲 Physical D6s</span>
+            <input type="text" id="cbt-man-act-csv" class="field-input compact-input cbt-bar-csv-input" placeholder="Action D6s (e.g. 5,4)" value="${escapeHtml(
+              this.manualActionDiceText
+            )}" />
+            <input type="text" id="cbt-man-inj-csv" class="field-input compact-input cbt-bar-csv-input" placeholder="Injury D6s (e.g. 6,3)" value="${escapeHtml(
+              this.manualInjuryDiceText
+            )}" />
+            ${
+              preview?.legality.shootingIntoMelee.applies
+                ? `<input type="text" id="cbt-man-red-csv" class="field-input compact-input cbt-num cbt-bar-red-input" placeholder="1D6" value="${escapeHtml(
+                    this.manualRedirectDieText
+                  )}" title="Shooting into Melee 1D6 (1-3 Friendly, 4-6 Target)" />`
+                : ""
+            }
+          </div>
+          ${pendingLedgeHtml}
+        `
+        : "";
+
+      this.panelEl.innerHTML = `
+        <div class="cbt-bar-row cbt-bar-row-1">
+          <button
+            type="button"
+            id="cbt-focus-attacker-btn"
+            class="act-code-badge clickable-unit-badge side-${attacker.side} ${
+        isAttackerInspected ? "is-inspected" : ""
+      }"
+            data-no-drag
+            title="Click to inspect attacker [${escapeHtml(
+              attacker.code
+            )}] ${escapeHtml(attacker.name)} in Right Sidebar"
+          >⚔ ${escapeHtml(attacker.code)}${
+        subTotal > 1 ? ` ${subIdx}/${subTotal}` : ""
+      }</button>
+          <select id="cbt-action-select" class="field-input compact-select cbt-bar-weapon-select" title="Choose Combat Action / Weapon">
+            ${actionOptionsHtml}
+          </select>
+          <span class="cbt-bar-arrow" aria-hidden="true">→</span>
+          ${targetBarHtml}
+          ${inlineStatusPillHtml}
+          ${divingChipHtml}
+          ${
+            inlineBoostChipsHtml
+              ? `<div class="cbt-inline-chips">${inlineBoostChipsHtml}</div>`
+              : ""
+          }
+          <button type="button" id="cbt-toggle-manual" class="mini-btn cbt-bar-phys-btn ${
+            this.showManualDiceInputs ? "primary-mini" : ""
+          }" title="Enter physical tabletop D6 rolls manually">🎲 Physical Dice</button>
+          <div class="cbt-bar-row1-right">
+            <button type="button" id="cbt-execute-btn" class="action-btn dice-roll-btn compact-btn cbt-bar-cta" ${
+              !canExecute ? "disabled" : ""
+            }>${executeCtaText}</button>
+            <button type="button" id="cbt-close-btn" class="mini-btn cbt-bar-close-btn" title="Close Combat Panel (Esc)">✕</button>
+          </div>
+        </div>
+        ${extraRainingTargetsHtml}
+        ${row2Html}
+        ${sinSubStripHtml}
+        ${physSubStripHtml}
+      `;
+    } else {
+      this.panelEl.innerHTML = `
       <div class="cbt-head draggable-handle">
         <div class="cbt-head-title">
           <span class="drag-grip" aria-hidden="true">⠿</span>
@@ -1839,23 +2314,16 @@ export class CombatPanel {
         <button type="button" id="cbt-execute-btn" class="action-btn dice-roll-btn compact-btn" ${
           !canExecute ? "disabled" : ""
         }>
-          ${
-            this.pendingManualLedgeChecks.length > 0
-              ? `🎲 Commit Attack + Ledge Roll`
-              : action.isCharmOfAcedia
-              ? "✦ Cast Charm of Acedia"
-              : action.rollKind === "no_roll"
-              ? `✦ Apply ${escapeHtml(action.shortLabel)}`
-              : `🎲 Resolve ${escapeHtml(action.shortLabel)}${
-                  subTotal > 1 ? ` (${subIdx}/${subTotal})` : ""
-                }`
-          }
+          ${executeCtaText}
         </button>
       </div>
     `;
+    }
 
     this.panelEl.classList.remove("hidden");
-    this.panelDrag.clampIntoBounds();
+    if (!this.docked) {
+      this.panelDrag.clampIntoBounds();
+    }
     this.bindPanelEvents(ct, action, def?.serpentMoonMaxSin ?? 0, {
       attackerSinDonors,
       totalAttackerSinCost,
@@ -1999,6 +2467,9 @@ export class CombatPanel {
           groundTargetMode: false,
           lockedExtraTargetIds: [],
         });
+        if (val) {
+          this.callbacks.onFocusRequested?.();
+        }
       });
 
     this.panelEl

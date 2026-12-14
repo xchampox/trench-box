@@ -13,6 +13,7 @@ import type { EngineStore } from "../engine/state";
 import type {
   CombatActionMode,
   ForcedMoveKind,
+  MatchPhase,
   Point2D,
   RedeployOverlaySpec,
   RollLogEntry,
@@ -68,10 +69,53 @@ import {
   renderSinDonorChipsHtml,
 } from "./sinDonorChips";
 
+export interface ActivationBarActionGuard {
+  suppressCombatAndActivation: boolean;
+  statusHint: string | null;
+}
+
+/**
+ * Pure guard suppressing `⚔ Attack` and `▶ Start Activation` on the bottom `ActivationBar`
+ * during the scenario `deployment` phase unless `refereeOverride` is explicitly enabled.
+ */
+export function computeActivationBarActionGuard(input: {
+  hasMatchConfig: boolean;
+  phase: MatchPhase | null;
+  refereeOverride: boolean;
+}): ActivationBarActionGuard {
+  if (
+    input.hasMatchConfig &&
+    input.phase === "deployment" &&
+    !input.refereeOverride
+  ) {
+    return {
+      suppressCombatAndActivation: true,
+      statusHint:
+        "Deployment Phase — pick a unit chip in the Left HUD to deploy",
+    };
+  }
+  return {
+    suppressCombatAndActivation: false,
+    statusHint: null,
+  };
+}
+
+export function shouldSuppressDuplicateActivationBarTaedium(input: {
+  unitId: string;
+  combatTargetingAttackerId: string | null;
+  combatPanelShowingTaedium: boolean;
+}): boolean {
+  return Boolean(
+    input.combatPanelShowingTaedium &&
+      input.combatTargetingAttackerId === input.unitId
+  );
+}
+
 export interface ActivationBarCallbacks {
   onToast: (message: string, tone?: ToastTone) => void;
   onPanToUnit: (unitId: string) => void;
   isClimbPromptOpen: () => boolean;
+  isCombatPanelShowingTaedium?: (unitId: string) => boolean;
   mountEl?: HTMLElement;
   aiPreviewCache?: MemoizedAiPreviewCache;
   onConfirmBotAction?: () => void;
@@ -193,6 +237,10 @@ export class ActivationBar {
 
   isVisible(): boolean {
     return !this.rootEl.classList.contains("hidden");
+  }
+
+  refresh(): void {
+    this.render();
   }
 
   hasOpenPopover(): boolean {
@@ -626,6 +674,11 @@ export class ActivationBar {
 
     const forced = this.store.getForcedMoveConfig();
     const overrideOn = this.store.getRefereeOverride();
+    const actionGuard = computeActivationBarActionGuard({
+      hasMatchConfig: Boolean(state.matchConfig),
+      phase: state.scenarioState?.phase ?? null,
+      refereeOverride: overrideOn,
+    });
     const isActivated = u.flags.includes("activated");
     const isDeferred = u.flags.includes("deferred");
     const isDown = u.flags.includes("down");
@@ -798,67 +851,86 @@ export class ActivationBar {
         </div>
 
         <div class="act-idle-controls">
-          ${jumpActiveHtml}
-
-          <select id="act-fireteam-select" class="field-input compact-select act-ft-select" title="Optional Fireteam Partner (Simultaneous Activation)">
-            ${partnerOptsHtml}
-          </select>
-
-          <button
-            type="button"
-            id="act-forced-toggle"
-            class="act-btn ${forced.active ? "act-forced-active" : ""}"
-            title="Forced Move (Left-Hand Path, Tormentor Chain, Puppet Master): Drag without spending Move/Retreat and suppress Free-Strike skulls"
-          >
-            ⇄ Forced Move${forced.active ? ": ON" : ""}
-          </button>
-          ${forcedModeGroup}
-
           ${
-            isEngaged
+            actionGuard.suppressCombatAndActivation
               ? `
+                <span class="act-deploy-guard-hint">${escapeHtml(
+                  actionGuard.statusHint ??
+                    "Deployment Phase — pick a unit chip in the Left HUD to deploy"
+                )}</span>
                 <button
                   type="button"
-                  id="act-idle-free-strike"
-                  class="act-btn act-amber-btn"
-                  title="Resolve out-of-activation Free Strike (1 Melee Weapon or PISTOL; Taedium disabled)"
+                  id="act-idle-override"
+                  class="act-btn act-override-btn ${overrideOn ? "active" : ""}"
+                  title="Referee Override: Allow dragging unactivated models and unlock movement/action caps"
                 >
-                  💀 Free Strike
+                  ${overrideOn ? "🔓 Override: ON" : "🔒 Override"}
                 </button>
               `
-              : ""
+              : `
+                ${jumpActiveHtml}
+
+                <select id="act-fireteam-select" class="field-input compact-select act-ft-select" title="Optional Fireteam Partner (Simultaneous Activation)">
+                  ${partnerOptsHtml}
+                </select>
+
+                <button
+                  type="button"
+                  id="act-forced-toggle"
+                  class="act-btn ${forced.active ? "act-forced-active" : ""}"
+                  title="Forced Move (Left-Hand Path, Tormentor Chain, Puppet Master): Drag without spending Move/Retreat and suppress Free-Strike skulls"
+                >
+                  ⇄ Forced Move${forced.active ? ": ON" : ""}
+                </button>
+                ${forcedModeGroup}
+
+                ${
+                  isEngaged
+                    ? `
+                      <button
+                        type="button"
+                        id="act-idle-free-strike"
+                        class="act-btn act-amber-btn"
+                        title="Resolve out-of-activation Free Strike (1 Melee Weapon or PISTOL; Taedium disabled)"
+                      >
+                        💀 Free Strike
+                      </button>
+                    `
+                    : ""
+                }
+
+                <button
+                  type="button"
+                  id="act-idle-override"
+                  class="act-btn act-override-btn ${overrideOn ? "active" : ""}"
+                  title="Referee Override: Allow dragging unactivated models and unlock movement/action caps"
+                >
+                  ${overrideOn ? "🔓 Override: ON" : "🔒 Override"}
+                </button>
+
+                <button
+                  type="button"
+                  id="act-idle-attack"
+                  class="act-btn"
+                  title="Open XCOM Combat Targeting &amp; Attack Resolution for this unit"
+                >
+                  ⚔ Attack
+                </button>
+
+                <button
+                  type="button"
+                  id="act-start-btn"
+                  class="act-btn ${isActivated ? "act-secondary-cta" : "act-primary-cta"}"
+                  title="${
+                    isActivated
+                      ? "Unit already marked Activated this Turn — click to re-open activation"
+                      : "Begin this unit's Activation (Ctrl+Z undoable)"
+                  }"
+                >
+                  ${isActivated ? "↺ Re-Activate" : "▶ Start Activation"}
+                </button>
+              `
           }
-
-          <button
-            type="button"
-            id="act-idle-override"
-            class="act-btn act-override-btn ${overrideOn ? "active" : ""}"
-            title="Referee Override: Allow dragging unactivated models and unlock movement/action caps"
-          >
-            ${overrideOn ? "🔓 Override: ON" : "🔒 Override"}
-          </button>
-
-          <button
-            type="button"
-            id="act-idle-attack"
-            class="act-btn"
-            title="Open XCOM Combat Targeting &amp; Attack Resolution for this unit"
-          >
-            ⚔ Attack
-          </button>
-
-          <button
-            type="button"
-            id="act-start-btn"
-            class="act-btn ${isActivated ? "act-secondary-cta" : "act-primary-cta"}"
-            title="${
-              isActivated
-                ? "Unit already marked Activated this Turn — click to re-open activation"
-                : "Begin this unit's Activation (Ctrl+Z undoable)"
-            }"
-          >
-            ${isActivated ? "↺ Re-Activate" : "▶ Start Activation"}
-          </button>
         </div>
       </div>
     `;
@@ -1711,16 +1783,21 @@ export class ActivationBar {
             );
             if (diveElig.eligible) {
               const diveOn = stagedMove.preferDivingCharge !== false;
+              const failDesc = diveElig.isPerchedFlyer
+                ? "Taken Down (FLYING skips Fall Injury) on Fail. Turn OFF for Normal Fly (No Roll)."
+                : "Taken Down + Fall Injury on Fail. Turn OFF for normal non-Risky Jump-Down Charge.";
               divingChargeToggleHtml = `
                 <button
                   type="button"
                   id="act-staged-diving-toggle"
                   class="mini-chip act-diving-toggle ${diveOn ? "active" : ""}"
-                  title="Toggle Diving Charge (v1.1 Rulebook p. 22): Risky Roll → +1D Next Melee & Skip Fall Injury on Pass; Taken Down + Fall Injury on Fail. Turn OFF for normal non-Risky Jump-Down Charge."
+                  title="Toggle Diving Charge (v1.1 Rulebook p. 22): Risky Roll → +1D Next Melee &amp; Skip Fall Injury on Pass; ${failDesc}"
                 >
                   🦅 Diving Charge (${dropInches.toFixed(1)}" Drop • ${
                 diveOn
-                  ? "ON: Risky → +1D Melee, Skip Fall"
+                  ? "ON: Risky → +1D Melee"
+                  : diveElig.isPerchedFlyer
+                  ? "OFF: Normal Fly (No Roll)"
                   : "OFF: Standard Jump-Down"
               })
                 </button>
@@ -2019,8 +2096,18 @@ export class ActivationBar {
       `
       : "";
 
-    const taediumBtnHtml = econ.taediumStatus.visible
-      ? `
+    const activeCombatTargeting = this.store.getCombatTargeting();
+    const suppressDuplicateTaedium = shouldSuppressDuplicateActivationBarTaedium({
+      unitId: profile.id,
+      combatTargetingAttackerId: activeCombatTargeting?.attackerId ?? null,
+      combatPanelShowingTaedium: Boolean(
+        this.callbacks.isCombatPanelShowingTaedium?.(profile.id)
+      ),
+    });
+
+    const taediumBtnHtml =
+      econ.taediumStatus.visible && !suppressDuplicateTaedium
+        ? `
         <button
           type="button"
           id="act-btn-taedium"
@@ -2036,7 +2123,7 @@ export class ActivationBar {
           ⚡ Taedium (+${econ.taediumSinGain} Sin, RISKY)
         </button>
       `
-      : "";
+        : "";
 
     this.rootEl.innerHTML = `
       ${subPopoverHtml}

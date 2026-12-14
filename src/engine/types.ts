@@ -1105,6 +1105,15 @@ export interface LoSPair {
 
 export type CanvasLabelMode = "clean" | "tactical" | "full";
 
+export type ThreatDisplayMode = "off" | "selected" | "all";
+
+export interface UnitThreatProfileSpec {
+  unitId: string;
+  maxThreatRangeInches: number;
+  threatKind: "ranged" | "melee";
+  rangeLabel: string;
+}
+
 export type LoSStatus = "CLEAR" | "PARTIAL" | "BLOCKED";
 
 export interface LoSSuspendedSlab25D {

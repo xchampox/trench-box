@@ -75,6 +75,18 @@ export class ActivationRibbon {
     this.store.subscribe(() => this.render());
   }
 
+  getRootEl(): HTMLDivElement {
+    return this.rootEl;
+  }
+
+  setDockMount(mountEl: HTMLElement | null): void {
+    const targetParent = mountEl ?? this.container;
+    this.rootEl.classList.toggle("is-docked", Boolean(mountEl));
+    if (this.rootEl.parentElement !== targetParent) {
+      targetParent.appendChild(this.rootEl);
+    }
+  }
+
   isMoraleOpen(): boolean {
     return this.moraleOpen;
   }

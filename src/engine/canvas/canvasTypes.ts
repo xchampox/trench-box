@@ -31,6 +31,7 @@ import type {
   UnitProfile,
   UnitSpatialOverlaySpec,
   UnitState,
+  UnitThreatProfileSpec,
 } from "../types";
 
 export interface ViewportTelemetry {
@@ -81,12 +82,22 @@ export interface CombatCanvasOverlaySpec {
   } | null;
 }
 
+export interface LiveCanvasDragGhost {
+  unitId: string;
+  effectiveMoveDist: number;
+  maxMove: number;
+  awaitingDashUnlock: boolean;
+  moveStop: { x: number; y: number; z: number; rot: number };
+  scoutStop: { x: number; y: number; z: number; rot: number };
+}
+
 export interface BattlefieldCanvasCallbacks {
   onTelemetry?: (telemetry: ViewportTelemetry) => void;
   onStartDrag?: () => void;
   onCompleteUnitDrag?: (event: CompletedUnitDragEvent) => void;
   onBlockedUnitDrag?: (unitId: string, reason: string) => void;
   getUnitOverlaySpec?: (unitId: string) => UnitSpatialOverlaySpec | null;
+  getUnitThreatProfile?: (unitId: string) => UnitThreatProfileSpec | null;
   getMoveLoSSightlines?: (input: {
     unitId: string;
     originPos: { x: number; y: number; z: number; rot: number };
@@ -101,6 +112,12 @@ export interface BattlefieldCanvasCallbacks {
     screenPos: Point2D | null;
     worldPos: Point2D | null;
     hoveredUnitId: string | null;
+  }) => void;
+  onCanvasHoverUpdate?: (info: {
+    screenPos: Point2D | null;
+    worldPos: Point2D | null;
+    hoveredUnitId: string | null;
+    activeDragGhost: LiveCanvasDragGhost | null;
   }) => void;
   onPickCombatTarget?: (picked: {
     unitId: string | null;
