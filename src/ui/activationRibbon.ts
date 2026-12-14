@@ -170,6 +170,7 @@ export class ActivationRibbon {
     if (state.activeSide !== chosenSide) {
       this.store.setActiveSide(chosenSide);
     }
+    this.store.clearCombatTargeting();
     this.store.dismissUnpinnedLoS();
     this.store.selectEntity({ kind: "unit", id: chosen.id });
     this.callbacks.onPanToUnit(chosen.id);
@@ -605,6 +606,7 @@ export class ActivationRibbon {
         btn.addEventListener("click", () => {
           const uid = btn.dataset.ribUnit;
           if (!uid) return;
+          this.store.clearCombatTargeting();
           this.store.dismissUnpinnedLoS();
           this.store.selectEntity(
             { kind: "unit", id: uid },

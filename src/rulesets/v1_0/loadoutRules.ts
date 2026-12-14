@@ -68,6 +68,16 @@ export const PAID_UNIT_ENTRY_UPGRADES: readonly UnitEntryUpgradeDef[] = [
     forBaseModelIds: ["md_pitlocust"],
     requiredFactionId: "fc_courtofthesevenheadedserpent_fv_theironcuruleofwrath",
   },
+  {
+    id: "ab_lightskirmishers",
+    name: "Light Skirmishers",
+    cost: 5,
+    currency: "ducats",
+    addedKeywords: ["SKIRMISHER"],
+    rulesText:
+      "Any number of Azebs can have the SKIRMISHER Keyword at a cost of +5 Ducats each.",
+    forBaseModelIds: ["md_azeb"],
+  },
 ];
 
 export const PAID_UNIT_UPGRADE_ID_SET: ReadonlySet<string> = new Set(
@@ -311,12 +321,35 @@ export function isDesecratedSaintProfile(
 
 export function isUnitUpgradePurchased(
   profile: UnitProfile,
-  upgradeId: string
+  upgradeId: string,
+  catalog?: RulesetCatalog
 ): boolean {
   const target = upgradeId.trim().toLowerCase();
   const def = PAID_UNIT_ENTRY_UPGRADES.find((u) => u.id === target);
   const normDefName = def ? normText(def.name) : "";
 
+  // Strictly isolate every Unit-Entry Upgrade to its legal base Warband Entry ID
+  // (e.g., Corpse Candles -> Hell Knight only; Auxilia Sorcerer -> Sorcerer only;
+  // Light Skirmishers -> Azeb only; Hellfire Spit -> Pit Locust only).
+  if (def) {
+    const baseId = catalog
+      ? resolveBaseArchetypeModelId(catalog, profile)
+      : profile.modelId?.trim().toLowerCase() ?? null;
+    if (baseId && !def.forBaseModelIds.includes(baseId)) {
+      return false;
+    }
+  }
+
+  // 1. Explicit purchasedUpgrades list on UnitProfile (authoritative)
+  if (Array.isArray(profile.purchasedUpgrades)) {
+    for (const pid of profile.purchasedUpgrades) {
+      if (pid.trim().toLowerCase() === target) {
+        return true;
+      }
+    }
+  }
+
+  // 2. Explicit upgrade entry inside `loadout.upgrades` (presets / saved state / TC exports)
   for (const up of profile.loadout?.upgrades ?? []) {
     if (
       up.id.trim().toLowerCase() === target ||
@@ -325,16 +358,8 @@ export function isUnitUpgradePurchased(
       return true;
     }
   }
-  // Note: SpawnerDrawer historically copied `model.abilityIds` into `loadout.abilities`.
-  // To avoid false positives on `ab_corpsecandles` / `ab_auxiliasorcerer`, an entry in
-  // `loadout.abilities` only counts as purchased if the granted keyword is also on `profile.keywords`
-  // (as happens in Trench Companion warband exports) OR if `ab_hellfirespit` was explicitly added.
-  if (def && def.addedKeywords.length > 0) {
-    const upperKws = new Set(profile.keywords.map((k) => k.trim().toUpperCase()));
-    if (def.addedKeywords.every((kw) => upperKws.has(kw))) {
-      return true;
-    }
-  }
+
+  // 3. Explicit Wrath Pit Locust `ab_hellfirespit` ability entry (never inferred from keywords)
   if (target === "ab_hellfirespit") {
     for (const ab of profile.loadout?.abilities ?? []) {
       if (
@@ -413,10 +438,9 @@ export function resolveEffectiveUnitKeywords(
     out.add("LIMITED POTENTIAL");
   }
 
-  // Paid Unit-Entry Upgrades (Corpse Candles -> FEAR, Auxilia Sorcerer -> LEADER)
-  // If NOT purchased, strip unpurchased optional keyword if it wasn't innate on the model
+  // Paid Unit-Entry Upgrades (Corpse Candles -> FEAR, Auxilia Sorcerer -> LEADER, Light Skirmishers -> SKIRMISHER)
   for (const upg of PAID_UNIT_ENTRY_UPGRADES) {
-    if (isUnitUpgradePurchased(profile, upg.id)) {
+    if (isUnitUpgradePurchased(profile, upg.id, catalog)) {
       for (const kw of upg.addedKeywords) out.add(kw);
     }
   }
@@ -1791,14 +1815,15 @@ export function resolveAvailableUnitEntryUpgrades(
   const out: ResolvedUnitEntryUpgradeOption[] = [];
 
   for (const def of PAID_UNIT_ENTRY_UPGRADES) {
-    const equipped = isUnitUpgradePurchased(profile, def.id);
     const modelMatches = Boolean(
       baseId && def.forBaseModelIds.includes(baseId)
     );
+    if (!modelMatches) continue;
+    const equipped = isUnitUpgradePurchased(profile, def.id, catalog);
     const factionMatches =
       !def.requiredFactionId || def.requiredFactionId === factionId;
 
-    if (equipped || sandboxOverride || (modelMatches && factionMatches)) {
+    if (equipped || sandboxOverride || factionMatches) {
       out.push({ def, isEquipped: equipped });
     }
   }
@@ -1944,7 +1969,7 @@ export function computeUnitWeregildAndStats(input: {
     }
   }
   for (const paidDef of PAID_UNIT_ENTRY_UPGRADES) {
-    if (isUnitUpgradePurchased(profile, paidDef.id)) {
+    if (isUnitUpgradePurchased(profile, paidDef.id, catalog)) {
       addCost(paidDef.cost, paidDef.currency);
     }
   }
@@ -1974,15 +1999,24 @@ export function computeUnitWeregildAndStats(input: {
   // 5. Effective Keywords, Fly & Persistent Board Auras
   const kwSet = resolveEffectiveUnitKeywords(state, catalog, factionId, profile);
   // Strip optional paid upgrade keywords if the paid upgrade is NOT purchased
-  if (baseId === "md_hellknight" && !isUnitUpgradePurchased(profile, "ab_corpsecandles")) {
+  if (
+    baseId === "md_hellknight" &&
+    !isUnitUpgradePurchased(profile, "ab_corpsecandles", catalog)
+  ) {
     kwSet.delete("FEAR");
   }
   if (
     baseId === "md_sorcerer" &&
-    !isUnitUpgradePurchased(profile, "ab_auxiliasorcerer") &&
+    !isUnitUpgradePurchased(profile, "ab_auxiliasorcerer", catalog) &&
     !activeEquipIds.has("eq_troopflag")
   ) {
     kwSet.delete("LEADER");
+  }
+  if (
+    baseId === "md_azeb" &&
+    !isUnitUpgradePurchased(profile, "ab_lightskirmishers", catalog)
+  ) {
+    kwSet.delete("SKIRMISHER");
   }
 
   const keywords = [...kwSet];
@@ -1994,7 +2028,10 @@ export function computeUnitWeregildAndStats(input: {
   const auraTokens: string[] = [];
   if (profile.modelId) auraTokens.push(profile.modelId);
   for (const aid of catModel?.abilityIds ?? []) {
-    if (!PAID_UNIT_UPGRADE_ID_SET.has(aid) || isUnitUpgradePurchased(profile, aid)) {
+    if (
+      !PAID_UNIT_UPGRADE_ID_SET.has(aid) ||
+      isUnitUpgradePurchased(profile, aid, catalog)
+    ) {
       auraTokens.push(aid);
     }
   }
@@ -2002,7 +2039,7 @@ export function computeUnitWeregildAndStats(input: {
   for (const ab of profile.loadout?.abilities ?? []) {
     if (
       !PAID_UNIT_UPGRADE_ID_SET.has(ab.id.toLowerCase()) ||
-      isUnitUpgradePurchased(profile, ab.id)
+      isUnitUpgradePurchased(profile, ab.id, catalog)
     ) {
       auraTokens.push(ab.id, ab.name);
     }

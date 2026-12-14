@@ -1096,6 +1096,7 @@ export class RightSidebar {
         fid: profile.factionId ?? state.rosters[profile.side].faction ?? "",
         sb: Boolean(profile.sandboxLoadoutOverride),
         ld: profile.loadout ?? null,
+        pu: profile.purchasedUpgrades ?? [],
         st: profile.stats ?? null,
         kw: profile.keywords,
       });

@@ -104,7 +104,7 @@ export function collectUnitTraitTokens(
       for (const aid of catModel.abilityIds ?? []) {
         if (
           PAID_UNIT_UPGRADE_ID_SET.has(aid.toLowerCase()) &&
-          !isUnitUpgradePurchased(profile, aid)
+          !isUnitUpgradePurchased(profile, aid, catalog)
         ) {
           continue;
         }

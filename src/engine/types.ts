@@ -122,6 +122,8 @@ export interface UnitProfile {
   auras: UnitAura[];
   stats?: UnitCombatStats;
   loadout?: UnitLoadout;
+  /** Explicitly purchased unit-entry upgrade IDs (e.g. Corpse Candles, Auxilia Sorcerer, Light Skirmishers, Hellfire Spit). */
+  purchasedUpgrades?: string[];
   rangedDice?: number | null;
   meleeDice?: number | null;
   armour?: number;
@@ -968,13 +970,22 @@ export interface ScenarioCanvasGuideLine {
 }
 
 export interface ScenarioCanvasDeployGhost {
+  unitId?: string;
   center: Point2D;
+  z?: number;
   rot: number;
   base: BaseShape;
   side: Side;
   code: string;
   valid: boolean;
   reason?: string | null;
+  isInfiltrator?: boolean;
+  willBeDugIn?: boolean;
+  dzRimContact?: {
+    boundaryPoint: Point2D;
+    gapInches: number;
+    bandLabel: string;
+  } | null;
 }
 
 export interface ScenarioCanvasObjectiveOverlay {

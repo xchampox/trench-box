@@ -81,6 +81,7 @@ export interface BattlefieldCanvasCallbacks {
   onTelemetry?: (telemetry: ViewportTelemetry) => void;
   onStartDrag?: () => void;
   onCompleteUnitDrag?: (event: CompletedUnitDragEvent) => void;
+  onBlockedUnitDrag?: (unitId: string, reason: string) => void;
   getUnitOverlaySpec?: (unitId: string) => UnitSpatialOverlaySpec | null;
   onPickChargeTarget?: (chargerId: string, targetId: string) => void;
   getCombatTargetingOverlay?: (
@@ -122,6 +123,16 @@ export type DragState =
       startScreenY: number;
       startOffsetX: number;
       startOffsetY: number;
+      movedPx?: number;
+    }
+  | {
+      kind: "blocked_unit";
+      pointerId: number;
+      unitId: string;
+      reason: string;
+      startScreenX: number;
+      startScreenY: number;
+      notified: boolean;
     }
   | {
       kind: "unit";
@@ -1012,4 +1023,63 @@ export function formatObjectiveMedallionText(input: {
     return hasCounts ? `⊕ ${tag} • CONTESTED ${s}:${n}` : `⊕ ${tag} • CONTESTED`;
   }
   return `⊕ ${tag}`;
+}
+
+export interface UnitDragPermissionInput {
+  unitId: string;
+  state: MatchState;
+  refereeOverride: boolean;
+  forcedMoveActive: boolean;
+  moveCapMode: "clamp" | "free";
+}
+
+export interface UnitDragPermissionResult {
+  allowed: boolean;
+  reason?: string;
+}
+
+/**
+ * Pure movement drag-lock guardrail:
+ * - During active structured match play (`matchConfig != null` and `phase === "activation"`),
+ *   strictly blocks canvas drag-moving any model that is NOT the currently activated unit
+ *   (or active simultaneous `FIRETEAM` partner) unless `Override` (or Forced Move) is ON.
+ *   Never bypassed by `Shift` or `moveCapMode === "free"`.
+ * - Outside match activation (Blank Sandbox / Deployment repositioning), preserves free dragging
+ *   unless another unit is mid-activation in Clamp mode.
+ */
+export function evaluateUnitDragPermission(
+  input: UnitDragPermissionInput
+): UnitDragPermissionResult {
+  const { unitId, state, refereeOverride, forcedMoveActive, moveCapMode } =
+    input;
+  const act = state.activeActivation;
+  const effectiveOverride = Boolean(refereeOverride || act?.refereeOverride);
+
+  const isMatchActivationPhase = Boolean(
+    state.matchConfig && state.scenarioState?.phase === "activation"
+  );
+  if (isMatchActivationPhase) {
+    if (effectiveOverride || forcedMoveActive) {
+      return { allowed: true };
+    }
+    if (act && (act.unitId === unitId || act.fireteamPartnerId === unitId)) {
+      return { allowed: true };
+    }
+    return {
+      allowed: false,
+      reason: "Activate this model first (or toggle Override to reposition)",
+    };
+  }
+
+  if (!act) return { allowed: true };
+  if (act.unitId === unitId || act.fireteamPartnerId === unitId) {
+    return { allowed: true };
+  }
+  if (effectiveOverride || forcedMoveActive || moveCapMode === "free") {
+    return { allowed: true };
+  }
+  return {
+    allowed: false,
+    reason: "Activate this model first (or toggle Override to reposition)",
+  };
 }

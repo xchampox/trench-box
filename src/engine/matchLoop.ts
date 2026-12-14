@@ -775,16 +775,35 @@ export function listUndeployedWaveUnitsForSide(
   if (undeployed.length === 0) return [];
 
   if (wave === "standard") {
+    const infilMode =
+      state.scenarioState?.deployment?.infiltratorMode ??
+      descriptor.infiltratorMode;
+
     // Exclude companion sub-units while an undeployed handler remains on the bench (they co-deploy with handler)
-    const hasNonCompanionStandard = undeployed.some((p) => {
+    const hasNonCompanionNonInfil = undeployed.some((p) => {
       const cls = descriptor.classifyDeploymentUnit(state, ruleset, p);
       return !cls.isInfiltrator && !cls.isCompanionSubUnit;
     });
+    const hasNonCompanionAny = undeployed.some(
+      (p) => !descriptor.classifyDeploymentUnit(state, ruleset, p).isCompanionSubUnit
+    );
+
+    // In "special" infiltration scenarios, once a side has finished all non-Infiltrators,
+    // its remaining Infiltrators wait for Wave 2 ("infiltrator") to infiltrate >=8" out of LoS.
+    // While non-Infiltrators remain (or in "normal" scenarios like Scenario 1), Infiltrators
+    // appear right alongside regular units on the unified deployment strip!
+    if (infilMode === "special" && !hasNonCompanionNonInfil) {
+      const hasOnlyInfiltrators = undeployed.every(
+        (p) => descriptor.classifyDeploymentUnit(state, ruleset, p).isInfiltrator
+      );
+      if (hasOnlyInfiltrators) {
+        return [];
+      }
+    }
 
     const standardPool = undeployed.filter((p) => {
       const cls = descriptor.classifyDeploymentUnit(state, ruleset, p);
-      if (cls.isInfiltrator) return false;
-      if (cls.isCompanionSubUnit && hasNonCompanionStandard) return false;
+      if (cls.isCompanionSubUnit && hasNonCompanionAny) return false;
       return true;
     });
 
@@ -823,35 +842,48 @@ function advanceDeploymentPointerOrComplete(
     if (justPlacedBySide) {
       dep.lastStandardPlacerSide = justPlacedBySide;
     }
-    const candidateNext = justPlacedBySide
-      ? oppositeSide(justPlacedBySide)
-      : dep.nextSide;
-    const otherSide = oppositeSide(candidateNext);
 
-    const candUnits = listUndeployedWaveUnitsForSide(
-      draft,
-      ruleset,
-      descriptor,
-      candidateNext,
-      "standard"
+    // If neither side has any undeployed non-Infiltrators remaining (0-standard edge case
+    // or all standard models deployed), transition immediately to the Infiltrator wave!
+    const hasAnyNonInfilLeft = (["south", "north"] as const).some((s) =>
+      draft.rosters[s].profiles.some((p) => {
+        if (draft.units[p.id]) return false;
+        const cls = descriptor.classifyDeploymentUnit(draft, ruleset, p);
+        return !cls.isInfiltrator && !cls.isCompanionSubUnit;
+      })
     );
-    if (candUnits.length > 0) {
-      dep.nextSide = candidateNext;
-      draft.activeSide = candidateNext;
-      return;
-    }
 
-    const otherUnits = listUndeployedWaveUnitsForSide(
-      draft,
-      ruleset,
-      descriptor,
-      otherSide,
-      "standard"
-    );
-    if (otherUnits.length > 0) {
-      dep.nextSide = otherSide;
-      draft.activeSide = otherSide;
-      return;
+    if (hasAnyNonInfilLeft) {
+      const candidateNext = justPlacedBySide
+        ? oppositeSide(justPlacedBySide)
+        : dep.nextSide;
+      const otherSide = oppositeSide(candidateNext);
+
+      const candUnits = listUndeployedWaveUnitsForSide(
+        draft,
+        ruleset,
+        descriptor,
+        candidateNext,
+        "standard"
+      );
+      if (candUnits.length > 0) {
+        dep.nextSide = candidateNext;
+        draft.activeSide = candidateNext;
+        return;
+      }
+
+      const otherUnits = listUndeployedWaveUnitsForSide(
+        draft,
+        ruleset,
+        descriptor,
+        otherSide,
+        "standard"
+      );
+      if (otherUnits.length > 0) {
+        dep.nextSide = otherSide;
+        draft.activeSide = otherSide;
+        return;
+      }
     }
 
     // Standard wave finished (or 0 standard models on both sides!) -> transition to Infiltrator wave
@@ -1147,7 +1179,11 @@ export function validateDeploymentPlacement(
     state.board,
     enemyDz
   );
-  if (dep.infiltratorMode === "normal" || input.useNormalFallback) {
+  if (
+    dep.infiltratorMode === "normal" ||
+    input.useNormalFallback ||
+    dep.wave === "standard"
+  ) {
     if (!inNormalBand) {
       return {
         ok: false,
@@ -1935,10 +1971,17 @@ export function autoDeployRemainingUnits(
       buildUnifiedSunkenTrenchGroups(draft.terrain, trenchTag);
 
     // Deploy Paranoid units first if available on this step so >8" spacing is effortless,
-    // and larger bases before smaller bases so 50mm/60mm/oval footprints claim spacious trench bays first
+    // hold Infiltrators for Wave 2 in "special" scenarios when non-Infiltrators remain,
+    // and deploy larger bases before smaller bases so 50mm/60mm/oval footprints claim spacious trench bays first
+    const holdInfilForSpecial =
+      draft.scenarioState.deployment.infiltratorMode === "special" &&
+      step.wave === "standard";
     const sorted = [...step.units].sort((a, b) => {
       const ca = descriptor.classifyDeploymentUnit(draft, ruleset, a);
       const cb = descriptor.classifyDeploymentUnit(draft, ruleset, b);
+      if (holdInfilForSpecial && ca.isInfiltrator !== cb.isInfiltrator) {
+        return ca.isInfiltrator ? 1 : -1;
+      }
       if (ca.isParanoid !== cb.isParanoid) return ca.isParanoid ? -1 : 1;
       const ra = getBaseRadiiInches(a.base);
       const rb = getBaseRadiiInches(b.base);
@@ -1949,6 +1992,7 @@ export function autoDeployRemainingUnits(
     });
     const unit = sorted[0];
     const cls = descriptor.classifyDeploymentUnit(draft, ruleset, unit);
+    const isInfilUnit = cls.isInfiltrator;
     const ownDz = draft.deploymentZones.find((d) => d.side === unit.side);
     const bw = draft.board.width;
     const bh = draft.board.height;
@@ -1964,13 +2008,12 @@ export function autoDeployRemainingUnits(
       : bh;
 
     const defaultRot = unit.side === "south" ? 0 : 180;
-    const band =
-      step.wave === "infiltrator"
-        ? draft.scenarioState.deployment.infiltratorBandInches
-        : 0;
+    const band = isInfilUnit
+      ? draft.scenarioState.deployment.infiltratorBandInches
+      : 0;
     const yCandidates: number[] = [];
     if (unit.side === "south") {
-      if (step.wave === "infiltrator") {
+      if (isInfilUnit) {
         yCandidates.push(
           dzMaxY + Math.max(1.5, band - 1.6),
           dzMaxY + 2.2,
@@ -1989,7 +2032,7 @@ export function autoDeployRemainingUnits(
         );
       }
     } else {
-      if (step.wave === "infiltrator") {
+      if (isInfilUnit) {
         yCandidates.push(
           dzMinY - Math.max(1.5, band - 1.6),
           dzMinY - 2.2,
@@ -2028,7 +2071,7 @@ export function autoDeployRemainingUnits(
       unit.side,
       cls.isParanoid
     );
-    if (step.wave === "standard") {
+    if (!isInfilUnit) {
       primaryCandidates.push(...dzTrenchSpines);
     }
     for (const cy of yCandidates) {
@@ -2036,7 +2079,7 @@ export function autoDeployRemainingUnits(
         primaryCandidates.push({ x: roundCoord(cx), y: roundCoord(cy) });
       }
     }
-    if (step.wave === "infiltrator") {
+    if (isInfilUnit) {
       primaryCandidates.push(...dzTrenchSpines);
     }
 
@@ -2863,16 +2906,52 @@ export function buildScenarioCanvasOverlaySpec(
   ruleset: RulesetConstants,
   descriptor: ScenarioDescriptor | null,
   pickMode: MatchState extends never ? never : import("./types").CanvasPickMode,
-  cursorWorld: Point2D | null
+  cursorWorld: Point2D | null,
+  opts?: {
+    hoveredDeployUnitId?: string | null;
+    selectedUnitId?: string | null;
+  }
 ): ScenarioCanvasOverlaySpec | null {
   const sc = state.scenarioState;
   if (!sc || !descriptor) return null;
+
+  const findProfile = (uid: string | null | undefined): UnitProfile | undefined => {
+    if (!uid) return undefined;
+    return (
+      state.rosters.south.profiles.find((p) => p.id === uid) ??
+      state.rosters.north.profiles.find((p) => p.id === uid)
+    );
+  };
 
   const guideLines: ScenarioCanvasOverlaySpec["guideLines"] = [];
   if (sc.phase === "deployment" && sc.deployment) {
     const band = sc.deployment.infiltratorBandInches;
     if (band > 0) {
+      const showBandForSide = new Set<Side>();
+      if (sc.deployment.wave === "infiltrator") {
+        showBandForSide.add(sc.deployment.nextSide);
+      }
+      const focusUnitIds = [
+        pickMode?.kind === "deploy_unit" ? pickMode.unitId : null,
+        opts?.hoveredDeployUnitId ?? null,
+        opts?.selectedUnitId ?? null,
+      ];
+      for (const uid of focusUnitIds) {
+        const prof = findProfile(uid);
+        if (!prof) continue;
+        // Show +6" Infiltrator boundary line whenever an Infiltrator is armed, hovered, or selected for placement
+        const isArmedOrHovered =
+          uid === (pickMode?.kind === "deploy_unit" ? pickMode.unitId : null) ||
+          uid === opts?.hoveredDeployUnitId;
+        if (!isArmedOrHovered && state.units[prof.id]) continue;
+        const cls = descriptor.classifyDeploymentUnit(state, ruleset, prof);
+        if (cls.isInfiltrator) {
+          showBandForSide.add(prof.side);
+        }
+      }
+
       for (const dz of state.deploymentZones) {
+        if (!showBandForSide.has(dz.side)) continue;
         const minY = Math.min(...dz.points.map((p) => p.y));
         const maxY = Math.max(...dz.points.map((p) => p.y));
         const guideY = dz.side === "south" ? maxY + band : minY - band;
@@ -2882,8 +2961,8 @@ export function buildScenarioCanvasOverlaySpec(
             p2: { x: state.board.width, y: roundCoord(guideY) },
             side: dz.side,
             label: `${
-              dz.side === "south" ? "SOUTH" : "NORTH"
-            } +${band.toFixed(0)}" INFILTRATOR BAND`,
+              dz.side === "south" ? "▼ SOUTH" : "▲ NORTH"
+            } +${band.toFixed(0)}" INFILTRATOR DZ`,
           });
         }
       }
@@ -2896,24 +2975,83 @@ export function buildScenarioCanvasOverlaySpec(
     pickMode?.kind === "deploy_unit" &&
     cursorWorld
   ) {
-    const profile =
-      state.rosters.south.profiles.find((p) => p.id === pickMode.unitId) ??
-      state.rosters.north.profiles.find((p) => p.id === pickMode.unitId);
+    const profile = findProfile(pickMode.unitId);
     if (profile) {
+      const cls = descriptor.classifyDeploymentUnit(state, ruleset, profile);
+      const useNormalFallback =
+        sc.deployment?.infiltratorMode === "normal" ||
+        sc.deployment?.wave === "standard";
       const check = validateDeploymentPlacement(state, ruleset, descriptor, {
         unitId: profile.id,
         x: cursorWorld.x,
         y: cursorWorld.y,
-        useNormalFallback: sc.deployment?.infiltratorMode === "normal",
+        useNormalFallback,
       });
+      const rot = profile.side === "south" ? 0 : 180;
+      const impassableTag = ruleset.movement.impassableTag || "impassable";
+      const candZ = check.ok
+        ? check.z
+        : roundCoord(
+            getTerrainFloorAtPoint(cursorWorld, state.terrain, impassableTag)
+          );
+      const willBeDugIn =
+        cls.seedDugInOnOpen &&
+        descriptor.isPointOnOpenTerrainForDugIn(
+          state,
+          ruleset,
+          profile,
+          cursorWorld,
+          rot,
+          candZ
+        );
+
+      let dzRimContact: NonNullable<
+        ScenarioCanvasOverlaySpec["deployGhost"]
+      >["dzRimContact"] = null;
+      const ownDz = state.deploymentZones.find((d) => d.side === profile.side);
+      if (ownDz && ownDz.points.length >= 3) {
+        const minDzY = Math.min(...ownDz.points.map((p) => p.y));
+        const maxDzY = Math.max(...ownDz.points.map((p) => p.y));
+        const band =
+          cls.isInfiltrator && useNormalFallback
+            ? sc.deployment?.infiltratorBandInches ?? 6
+            : 0;
+        const boundaryY =
+          profile.side === "south" ? maxDzY + band : minDzY - band;
+        const supY = baseSupportRadiusInWorldDir(rot, profile.base, {
+          x: 0,
+          y: 1,
+        });
+        const rimGap =
+          profile.side === "south"
+            ? boundaryY - (cursorWorld.y + supY)
+            : cursorWorld.y - supY - boundaryY;
+        dzRimContact = {
+          boundaryPoint: {
+            x: roundCoord(
+              Math.max(0, Math.min(state.board.width, cursorWorld.x))
+            ),
+            y: roundCoord(boundaryY),
+          },
+          gapInches: roundCoord(rimGap),
+          bandLabel:
+            band > 0 ? `+${band.toFixed(0)}" INFIL LINE` : "DZ LINE",
+        };
+      }
+
       deployGhost = {
+        unitId: profile.id,
         center: { x: cursorWorld.x, y: cursorWorld.y },
-        rot: profile.side === "south" ? 0 : 180,
+        z: candZ,
+        rot,
         base: profile.base,
         side: profile.side,
         code: profile.code,
         valid: check.ok,
         reason: check.ok ? null : check.reason,
+        isInfiltrator: cls.isInfiltrator,
+        willBeDugIn,
+        dzRimContact,
       };
     }
   }

@@ -124,10 +124,10 @@ export class TopBar {
           <button type="button" class="seg-btn" data-move-cap="clamp" title="Clamp dragged tokens to Move stat (Hold Shift mid-drag to bypass)">Clamp</button>
           <button type="button" class="seg-btn" data-move-cap="free" title="Free sandbox movement without Move stat clamping">Free</button>
         </div>
-        <button type="button" class="tb-btn tb-toggle-pill active" id="tb-auto-z" title="Auto-Z: Snap dragged unit elevation (Z) to topmost terrain floor on drop">
+        <button type="button" class="tb-btn tb-toggle-pill active" id="tb-auto-z" data-hud-tip="Auto-Z: Snap dragged unit elevation (Z) to topmost terrain floor on drop">
           Auto-Z: ON
         </button>
-        <button type="button" class="tb-btn tb-toggle-pill active" id="tb-assist" title="Smart Assist: Non-blocking Climb &amp; 3&quot;+ Fall prompts on drop (Suppressed when Shift is held or Auto-Z is OFF)">
+        <button type="button" class="tb-btn tb-toggle-pill active" id="tb-assist" data-hud-tip="Smart Assist: Non-blocking Climb & 3&quot;+ Fall prompts on drop (Suppressed when Shift is held or Auto-Z is OFF)">
           Assist: ON
         </button>
         <button type="button" class="tb-btn tb-toggle-pill" id="tb-melee-range" title="Show 3D ${ruleset.movement.meleeRangeInches}&quot; Melee engagement rings &amp; opposing tethers">

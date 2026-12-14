@@ -515,6 +515,10 @@ export class CombatPanel {
 
     const state = this.store.getState();
     const ruleset = this.store.getRuleset();
+    const attackerProfile = this.store.findUnitProfile(ct.attackerId);
+    const pickedProfile = picked.unitId
+      ? this.store.findUnitProfile(picked.unitId)
+      : undefined;
 
     if (picked.unitId) {
       this.store.selectEntity(
@@ -531,6 +535,17 @@ export class CombatPanel {
       picked.unitId !== ct.attackerId &&
       !ct.groundTargetMode
     ) {
+      // Clicking a non-target-side unit exits Targeting Mode cleanly instead of locking selection
+      if (attackerProfile && pickedProfile) {
+        const isSameSide = pickedProfile.side === attackerProfile.side;
+        const targetsFriendlyOnly = action.actionMode === "torture";
+        const isWrongSideTarget = targetsFriendlyOnly ? !isSameSide : isSameSide;
+        if (isWrongSideTarget) {
+          this.store.clearCombatTargeting();
+          return true;
+        }
+      }
+
       // Multi-target Raining Blood (2-3 Sin): clicking additional enemies adds/toggles them!
       if (
         action.isRainingBlood &&
@@ -560,7 +575,7 @@ export class CombatPanel {
 
     if (
       action.allowGroundPointTarget &&
-      (ct.groundTargetMode || !picked.unitId)
+      ct.groundTargetMode
     ) {
       const z = resolveGroundPointElevationZ(
         picked.worldPoint,
@@ -576,6 +591,12 @@ export class CombatPanel {
         },
         lockedExtraTargetIds: [],
       });
+      return true;
+    }
+
+    // Clicking empty ground outside explicit ground-target mode cancels Targeting Mode immediately
+    if (!picked.unitId) {
+      this.store.clearCombatTargeting();
       return true;
     }
 
@@ -1080,6 +1101,25 @@ export class CombatPanel {
         )}</div>`;
       } else if (preview.odds) {
         const o = preview.odds;
+        const hasUnspentTough = Boolean(preview.targetDefense?.hasUnspentTough);
+        const downSubHtml = hasUnspentTough
+          ? `<small>7–8: ${formatOddsPercent(o.regularDownProb)}</small>`
+          : "";
+        const killBlockHtml = hasUnspentTough
+          ? `
+              <div class="kill tough-strip-cell">
+                <span>KILL (OoA)</span>
+                <strong>${formatOddsPercent(o.outOfActionProb)}</strong>
+                <small class="strip-tough-readout">🛡 STRIP TOUGH: ${formatOddsPercent(
+                  o.stripToughProb
+                )}</small>
+              </div>
+            `
+          : `
+              <div class="kill"><span>KILL (OoA)</span><strong>${formatOddsPercent(
+                o.outOfActionProb
+              )}</strong></div>
+            `;
         oddsStripHtml = `
           <div class="cbt-odds-bar">
             <div><span>HIT</span><strong>${formatOddsPercent(
@@ -1092,10 +1132,8 @@ export class CombatPanel {
             )}</strong></div>
             <div><span>DOWN</span><strong>${formatOddsPercent(
               o.downProb
-            )}</strong></div>
-            <div class="kill"><span>KILL (OoA)</span><strong>${formatOddsPercent(
-              o.outOfActionProb
-            )}</strong></div>
+            )}</strong>${downSubHtml}</div>
+            ${killBlockHtml}
           </div>
         `;
       }

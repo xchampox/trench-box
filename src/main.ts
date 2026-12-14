@@ -325,15 +325,101 @@ function bootstrap(): void {
     onTogglesChanged: () => refreshXcomHoverCard(),
   });
 
+  const hudTooltipDockEl = document.createElement("div");
+  hudTooltipDockEl.id = "hud-tooltip-dock";
+  hudTooltipDockEl.className = "hud-tooltip-dock hidden";
+  hudTooltipDockEl.setAttribute("role", "status");
+  canvasStageEl.appendChild(hudTooltipDockEl);
+
+  let activeHudTipTarget: HTMLElement | null = null;
+  const hideHudTooltip = (): void => {
+    activeHudTipTarget = null;
+    hudTooltipDockEl.textContent = "";
+    hudTooltipDockEl.classList.add("hidden");
+  };
+  const showHudTooltip = (el: HTMLElement, text: string): void => {
+    if (!text.trim()) {
+      hideHudTooltip();
+      return;
+    }
+    activeHudTipTarget = el;
+    hudTooltipDockEl.textContent = text;
+    hudTooltipDockEl.classList.remove("hidden");
+  };
+
+  document.addEventListener("pointerover", (e) => {
+    const target =
+      e.target instanceof Element
+        ? e.target.closest<HTMLElement>("[data-hud-tip]")
+        : null;
+    if (!target) {
+      if (activeHudTipTarget) hideHudTooltip();
+      return;
+    }
+    if (target !== activeHudTipTarget) {
+      showHudTooltip(target, target.dataset.hudTip ?? "");
+    }
+  });
+  document.addEventListener("pointerout", (e) => {
+    if (!activeHudTipTarget) return;
+    const related =
+      e.relatedTarget instanceof Element
+        ? e.relatedTarget.closest<HTMLElement>("[data-hud-tip]")
+        : null;
+    if (!related || related !== activeHudTipTarget) {
+      hideHudTooltip();
+    }
+  });
+  document.addEventListener("pointerdown", () => hideHudTooltip());
+  window.addEventListener("blur", () => hideHudTooltip());
+
+  let lastAutoSelectedAiUnitId: string | null = null;
+  let aiAutoSelectScheduled = false;
+
   store.subscribe(() => {
     refreshXcomHoverCard();
+    if (store.getCombatTargeting()) {
+      hideHudTooltip();
+    }
+
+    // Auto-select AI previewed acting unit so its datasheet opens in RightSidebar immediately
+    const aiPreviewNow = aiPreviewCache.getPreview(store);
+    const aiUnitId =
+      aiPreviewNow?.overlay.actorUnitId ??
+      aiPreviewNow?.overlay.ghostPose?.unitId ??
+      null;
+    if (!aiUnitId) {
+      lastAutoSelectedAiUnitId = null;
+    } else if (
+      aiUnitId !== lastAutoSelectedAiUnitId &&
+      !aiAutoSelectScheduled &&
+      store.findUnitProfile(aiUnitId)
+    ) {
+      lastAutoSelectedAiUnitId = aiUnitId;
+      aiAutoSelectScheduled = true;
+      window.setTimeout(() => {
+        aiAutoSelectScheduled = false;
+        const curSel = store.getSelection();
+        if (
+          lastAutoSelectedAiUnitId &&
+          store.findUnitProfile(lastAutoSelectedAiUnitId) &&
+          (curSel?.kind !== "unit" || curSel.id !== lastAutoSelectedAiUnitId)
+        ) {
+          store.selectUnit(lastAutoSelectedAiUnitId, {
+            forceFocus: true,
+            preservePickMode: true,
+          });
+        }
+      }, 0);
+    }
+
     const ph = store.getState().scenarioState?.phase;
     if (ph !== "deployment" && ph !== "deployment_rolloff") {
       autoDeployBotActive = false;
     } else if (
       autoDeployBotActive &&
       !autoDeployBotScheduled &&
-      aiPreviewCache.getPreview(store)
+      aiPreviewNow
     ) {
       autoDeployBotScheduled = true;
       window.setTimeout(() => {
@@ -378,6 +464,9 @@ function bootstrap(): void {
     onCompleteUnitDrag: (ev) => {
       assistToast.presentFromDrag(ev);
     },
+    onBlockedUnitDrag: (_unitId, reason) => {
+      showToast(reason, "info");
+    },
     getUnitOverlaySpec: (unitId) =>
       buildUnitSpatialOverlaySpec(
         store.getState(),
@@ -402,12 +491,17 @@ function bootstrap(): void {
     getScenarioOverlay: (cursorWorld) => {
       const st = store.getState();
       if (!st.matchConfig || !st.scenarioState) return null;
+      const sel = store.getSelection();
       return buildScenarioCanvasOverlaySpec(
         st,
         store.getRuleset(),
         getScenarioDescriptor(st.matchConfig.scenarioId),
         store.getCanvasPickMode(),
-        cursorWorld
+        cursorWorld,
+        {
+          hoveredDeployUnitId: store.getHoveredDeployUnitId(),
+          selectedUnitId: sel?.kind === "unit" ? sel.id : null,
+        }
       );
     },
     getBotPreviewOverlay: () => aiPreviewCache.getPreview(store)?.overlay ?? null,

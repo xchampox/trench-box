@@ -498,7 +498,12 @@ export function chooseNextMatchAction(state: MatchState, side: Side, options?: T
     const bh = state.board.height;
     const dzMinY = ownDz ? Math.min(...ownDz.points.map((p) => p.y)) : side === "south" ? 0 : bh - 6;
     const dzMaxY = ownDz ? Math.max(...ownDz.points.map((p) => p.y)) : side === "south" ? 6 : bh;
-    const isInfil = step.wave === "infiltrator";
+    const cls = descriptor.classifyDeploymentUnit(state, ruleset, unit);
+    const isInfil = cls.isInfiltrator;
+    const useNormalFallback =
+      isInfil &&
+      (sc.deployment?.infiltratorMode === "normal" ||
+        sc.deployment?.wave === "standard");
     const band = isInfil ? sc.deployment?.infiltratorBandInches ?? 6 : 0;
     const defaultRot = side === "south" ? 0 : 180;
     const yList = side === "south"
@@ -508,12 +513,12 @@ export function chooseNextMatchAction(state: MatchState, side: Side, options?: T
       for (let k = 0; k <= 14; k++) {
         const frac = k % 2 === 0 ? 0.5 + (k / 28) * 0.86 : 0.5 - ((k + 1) / 28) * 0.86;
         const cx = roundCoord(Math.max(1.5, Math.min(bw - 1.5, frac * bw)));
-        const res = validateDeploymentPlacement(state, ruleset, descriptor, { unitId: unit.id, x: cx, y: cy, rot: defaultRot, useNormalFallback: isInfil });
+        const res = validateDeploymentPlacement(state, ruleset, descriptor, { unitId: unit.id, x: cx, y: cy, rot: defaultRot, useNormalFallback });
         if (!res.ok) continue;
         const fp = { center: { x: cx, y: cy }, rot: res.rot, base: unit.base };
         if (!isFootprintCleanAgainstSunkenTrenches(fp, res.z, state.terrain, ruleset.movement.trenchTag) || doesFootprintTouchDangerousTerrain(fp, state.terrain, ruleset.movement.dangerousTag)) continue;
         return {
-          packet: { type: "deploy_unit", side, unitId: unit.id, x: cx, y: cy, z: res.z, rot: res.rot, useNormalFallback: isInfil, useMartyrdomPills: true },
+          packet: { type: "deploy_unit", side, unitId: unit.id, x: cx, y: cy, z: res.z, rot: res.rot, useNormalFallback, useMartyrdomPills: true },
           reason: `Deploy [${unit.code}] ${isInfil ? "forward in Infiltrator band" : "on frontline"}`,
         };
       }

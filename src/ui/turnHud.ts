@@ -119,7 +119,9 @@ export class TurnHud {
     if (!sc || !cfg || sc.phase !== "deployment") return false;
 
     const descriptor = getScenarioDescriptor(cfg.scenarioId);
-    const useNormalFallback = sc.deployment?.infiltratorMode === "normal";
+    const useNormalFallback =
+      sc.deployment?.infiltratorMode === "normal" ||
+      sc.deployment?.wave === "standard";
     const check = validateDeploymentPlacement(state, ruleset, descriptor, {
       unitId,
       x: worldPoint.x,
@@ -132,6 +134,7 @@ export class TurnHud {
     }
 
     const prof = this.store.findUnitProfile(unitId);
+    this.store.setHoveredDeployUnitId(null);
     this.store.applyMatchStateMutation((draft) => {
       const res = deployUnitFromBench(draft, ruleset, descriptor, {
         unitId,
@@ -163,13 +166,19 @@ export class TurnHud {
         descriptor
       );
       if (nextStep && nextStep.units.length > 0) {
+        const nextUnit = nextStep.units[0];
+        const nextCls = descriptor.classifyDeploymentUnit(
+          after,
+          ruleset,
+          nextUnit
+        );
         this.store.setCanvasPickMode({
           kind: "deploy_unit",
-          unitId: nextStep.units[0].id,
+          unitId: nextUnit.id,
           side: nextStep.side,
-          allowInfiltrateBand: nextStep.wave === "infiltrator",
+          allowInfiltrateBand: nextCls.isInfiltrator,
         });
-        this.store.selectUnit(nextStep.units[0].id, {
+        this.store.selectUnit(nextUnit.id, {
           preservePickMode: true,
         });
       } else {
@@ -323,18 +332,21 @@ export class TurnHud {
       : unit.side === "south"
       ? 6
       : bh;
-    const band =
-      step.wave === "infiltrator"
-        ? sc.deployment?.infiltratorBandInches ?? 6
-        : 0;
-    const useNormalFallback = sc.deployment?.infiltratorMode === "normal";
+    const cls = descriptor.classifyDeploymentUnit(state, ruleset, unit);
+    const isInfilUnit = cls.isInfiltrator;
+    const band = isInfilUnit
+      ? sc.deployment?.infiltratorBandInches ?? 6
+      : 0;
+    const useNormalFallback =
+      sc.deployment?.infiltratorMode === "normal" ||
+      sc.deployment?.wave === "standard";
 
     const yList =
       unit.side === "south"
-        ? step.wave === "infiltrator"
+        ? isInfilUnit
           ? [dzMaxY + Math.max(1.5, band - 1.6), dzMaxY + 2.0, dzMaxY - 1.8]
           : [dzMaxY - 1.8, (dzMinY + dzMaxY) * 0.5, dzMinY + 1.8]
-        : step.wave === "infiltrator"
+        : isInfilUnit
         ? [dzMinY - Math.max(1.5, band - 1.6), dzMinY - 2.0, dzMinY + 1.8]
         : [dzMinY + 1.8, (dzMinY + dzMaxY) * 0.5, dzMaxY - 1.8];
 
@@ -550,10 +562,26 @@ export class TurnHud {
               chooserName
             )}</strong> chooses Deployment Zone!`;
 
+      const southCtrlLabel =
+        getSideController(state, "south") === "ai" ? "🤖 AI" : "👤 Human";
+      const northCtrlLabel =
+        getSideController(state, "north") === "ai" ? "🤖 AI" : "👤 Human";
+
       return `
         <div class="thud-phase-drawer">
           <div class="thud-drawer-row">
-            <span>🎲 ${headline}</span>
+            <span>
+              🎲 ${headline}
+              <span class="thud-dz-ownership-line">
+                <span class="dz-owner-badge side-south">▼ SOUTH DZ</span> ${escapeHtml(
+                  southName
+                )} (${southCtrlLabel})
+                <span class="rs-micro-hint">vs</span>
+                <span class="dz-owner-badge side-north">▲ NORTH DZ</span> ${escapeHtml(
+                  northName
+                )} (${northCtrlLabel})
+              </span>
+            </span>
             <div class="thud-actions-inline">
               <button type="button" id="thud-dz-keep" class="action-btn primary-btn compact-btn">
                 ✓ Keep Current DZs &amp; Deploy
@@ -592,14 +620,22 @@ export class TurnHud {
       const activePickUnitId =
         pickMode?.kind === "deploy_unit" ? pickMode.unitId : null;
 
+      const activeDzBadge =
+        dep.nextSide === "south" ? "▼ SOUTH DZ" : "▲ NORTH DZ";
+      const activeCtrlLabel =
+        getSideController(state, dep.nextSide) === "ai" ? "🤖 AI" : "👤 Human";
+      const bandLabel = `+${dep.infiltratorBandInches.toFixed(0)}" DZ`;
+
       const waveBadge =
         dep.wave === "infiltrator"
-          ? `<span class="thud-wave-pill wave-infil">Wave 2: INFILTRATORS (${
+          ? `<span class="thud-wave-pill wave-infil">🥷 Special Infiltration (${
               dep.infiltratorMode === "normal"
-                ? `Own DZ + ${dep.infiltratorBandInches}"`
-                : 'Special ≥8" Out of LoS'
+                ? `Own DZ ${bandLabel}`
+                : `≥8" Out of LoS or ${bandLabel}`
             })</span>`
-          : `<span class="thud-wave-pill">Wave 1: Standard Models (Wholly in Own DZ)</span>`;
+          : dep.infiltratorMode === "special"
+          ? `<span class="thud-wave-pill">Unified Strip (Own DZ • 🥷 INFILTRATOR ${bandLabel} early or hold for ≥8" Out of LoS)</span>`
+          : `<span class="thud-wave-pill">Unified Strip (Own DZ • 🥷 INFILTRATOR ${bandLabel})</span>`;
 
       const curSel = this.store.getSelection();
       const selectedUnitId = curSel?.kind === "unit" ? curSel.id : null;
@@ -609,7 +645,6 @@ export class TurnHud {
           const cls = descriptor.classifyDeploymentUnit(state, ruleset, u);
           const tags: string[] = [];
           if (cls.isInsomniac) tags.push("INSOMNIAC 1ST");
-          if (cls.isInfiltrator) tags.push("INFIL");
           if (cls.seedDugInOnOpen) tags.push("Shovel");
           if (cls.activatesMartyrdomPills) tags.push("Pills");
           if (Object.keys(cls.boundAmmunitionMap).length > 0) tags.push("Ammo");
@@ -618,6 +653,13 @@ export class TurnHud {
           if (descriptor.findPairedCompanionToCoDeploy?.(state, ruleset, u)) {
             tags.push("+Dog");
           }
+          const infilTagHtml = cls.isInfiltrator
+            ? `<span class="thud-infil-badge">🥷 INFILTRATOR (${
+                dep.infiltratorMode === "special" && dep.wave === "infiltrator"
+                  ? '≥8" / ' + bandLabel
+                  : bandLabel
+              })</span>`
+            : "";
           const isArmed = activePickUnitId === u.id;
           const isSelected = selectedUnitId === u.id;
           return `
@@ -625,15 +667,20 @@ export class TurnHud {
               type="button"
               class="thud-bench-chip side-${u.side} ${isArmed ? "armed" : ""} ${
             isSelected ? "is-selected" : ""
-          }"
+          } ${cls.isInfiltrator ? "is-infiltrator" : ""}"
               data-thud-arm-deploy="${escapeHtml(u.id)}"
-              title="Click to inspect &amp; arm [${escapeHtml(
+              data-hud-tip="Click to inspect & arm [${escapeHtml(
                 u.code
               )}] ${escapeHtml(
             u.name
-          )}, then click on the battlefield to deploy"
+          )}${
+            cls.isInfiltrator
+              ? ` — INFILTRATOR (${bandLabel} boundary shown on map)`
+              : ""
+          }, then click on the battlefield to deploy"
             >
               <strong>[${escapeHtml(u.code)}]</strong> ${escapeHtml(u.name)}
+              ${infilTagHtml}
               ${
                 tags.length > 0
                   ? `<span class="thud-chip-meta">${escapeHtml(
@@ -650,9 +697,10 @@ export class TurnHud {
         <div class="thud-phase-drawer">
           <div class="thud-drawer-row">
             <span>
+              <span class="dz-owner-badge side-${dep.nextSide}">${activeDzBadge}</span>
               <strong>${escapeHtml(
                 state.rosters[dep.nextSide].name
-              )}</strong> to deploy 1 model
+              )}</strong> <span class="rs-micro-hint">(${activeCtrlLabel})</span> to deploy 1 model
               <span class="rs-micro-hint">(Force count S:${sForceCount} vs N:${nForceCount})</span>
             </span>
             ${waveBadge}
@@ -661,18 +709,18 @@ export class TurnHud {
                 isSideAiControlled(state, "south") ||
                 isSideAiControlled(state, "north")
                   ? `
-                    <button type="button" id="thud-autodeploy-bot" class="action-btn primary-btn compact-btn" title="Automatically step through AI Bot deployment placements so Turn 1 starts without manual taps">
+                    <button type="button" id="thud-autodeploy-bot" class="action-btn primary-btn compact-btn" data-hud-tip="Automatically step through AI Bot deployment placements so Turn 1 starts without manual taps">
                       🤖 Auto-Deploy Bot
                     </button>
                   `
                   : ""
               }
-              <button type="button" id="thud-place-one" class="action-btn secondary-btn compact-btn" title="Automatically place the next 1 eligible model for ${escapeHtml(
+              <button type="button" id="thud-place-one" class="action-btn secondary-btn compact-btn" data-hud-tip="Automatically place the next 1 eligible model for ${escapeHtml(
                 state.rosters[dep.nextSide].name
               )}">
                 📍 Place Next 1
               </button>
-              <button type="button" id="thud-autodeploy-all" class="action-btn brass-btn compact-btn" title="Instantly deploy all remaining models on both sides into legal DZ / Infiltrator positions">
+              <button type="button" id="thud-autodeploy-all" class="action-btn brass-btn compact-btn" data-hud-tip="Instantly deploy all remaining models on both sides into legal DZ / Infiltrator positions">
                 ⚡ Auto-Deploy Remaining
               </button>
             </div>
@@ -680,7 +728,7 @@ export class TurnHud {
           <div class="thud-bench-strip">
             ${
               chipsHtml ||
-              `<span class="rs-micro-hint">No remaining models in this wave.</span>`
+              `<span class="rs-micro-hint">No remaining models to deploy.</span>`
             }
           </div>
         </div>
@@ -1141,32 +1189,38 @@ export class TurnHud {
         </div>
 
         <div class="thud-score-cluster">
-          <span class="thud-side-score side-south" title="South Force: ${
-            state.vp.south
-          } Objective VP + ${state.deedsVp.south} Glorious Deeds VP">
+          <span class="thud-side-score side-south" data-hud-tip="▼ SOUTH DZ (${
+            southCtrl === "ai" ? "AI Bot" : "Human"
+          }): ${state.vp.south} Objective VP + ${
+      state.deedsVp.south
+    } Glorious Deeds VP">
+            <span class="dz-owner-badge side-south">▼ SOUTH DZ</span>
             <button
               type="button"
               class="thud-ctrl-pill ${southCtrl === "ai" ? "is-ai" : ""}"
               data-thud-toggle-ctrl="south"
-              title="South Controller: ${
+              data-hud-tip="South DZ Controller: ${
                 southCtrl === "ai" ? "AI Bot" : "Human"
               } (click to switch mid-match)"
-            >${southCtrl === "ai" ? "🤖 AI" : "👤"}</button>
+            >${southCtrl === "ai" ? "🤖 AI" : "👤 Human"}</button>
             ${escapeHtml(state.rosters.south.name)}: <strong>${southTotalVp} VP</strong>
             ${southShaken ? `<em class="thud-shaken-tag">SHAKEN</em>` : ""}
           </span>
           <div class="thud-obj-pips" aria-label="5 Scenario Objectives">${objPipsHtml}</div>
-          <span class="thud-side-score side-north" title="North Force: ${
-            state.vp.north
-          } Objective VP + ${state.deedsVp.north} Glorious Deeds VP">
+          <span class="thud-side-score side-north" data-hud-tip="▲ NORTH DZ (${
+            northCtrl === "ai" ? "AI Bot" : "Human"
+          }): ${state.vp.north} Objective VP + ${
+      state.deedsVp.north
+    } Glorious Deeds VP">
+            <span class="dz-owner-badge side-north">▲ NORTH DZ</span>
             <button
               type="button"
               class="thud-ctrl-pill ${northCtrl === "ai" ? "is-ai" : ""}"
               data-thud-toggle-ctrl="north"
-              title="North Controller: ${
+              data-hud-tip="North DZ Controller: ${
                 northCtrl === "ai" ? "AI Bot" : "Human"
               } (click to switch mid-match)"
-            >${northCtrl === "ai" ? "🤖 AI" : "👤"}</button>
+            >${northCtrl === "ai" ? "🤖 AI" : "👤 Human"}</button>
             ${escapeHtml(state.rosters.north.name)}: <strong>${northTotalVp} VP</strong>
             ${northShaken ? `<em class="thud-shaken-tag">SHAKEN</em>` : ""}
           </span>
@@ -1180,7 +1234,7 @@ export class TurnHud {
             class="tb-btn tb-toggle-pill ${
               this.deedsPopoverOpen ? "active" : ""
             }"
-            title="Glorious Deeds Tracker (+1 VP each)"
+            data-hud-tip="Glorious Deeds Tracker (+1 VP each)"
           >
             🏆 Deeds (${claimedCount}/${activeDeeds.length})
           </button>
@@ -1188,7 +1242,7 @@ export class TurnHud {
             type="button"
             id="thud-open-setup"
             class="mini-btn"
-            title="Open Match Setup &amp; Map Generator"
+            data-hud-tip="Open Match Setup & Map Generator"
           >
             ⚙
           </button>
@@ -1196,7 +1250,7 @@ export class TurnHud {
             type="button"
             id="thud-exit-sandbox"
             class="mini-btn"
-            title="Exit structured Match Mode and continue on this board in free Sandbox (Ctrl+Z undoable)"
+            data-hud-tip="Exit structured Match Mode and continue on this board in free Sandbox (Ctrl+Z undoable)"
           >
             ✕
           </button>
@@ -1425,9 +1479,18 @@ export class TurnHud {
     this.rootEl
       .querySelectorAll<HTMLButtonElement>("[data-thud-arm-deploy]")
       .forEach((btn) => {
+        const uid = btn.dataset.thudArmDeploy;
+        if (!uid) return;
+        btn.addEventListener("pointerenter", () => {
+          this.store.setHoveredDeployUnitId(uid);
+        });
+        btn.addEventListener("pointerleave", () => {
+          if (this.store.getHoveredDeployUnitId() === uid) {
+            this.store.setHoveredDeployUnitId(null);
+          }
+        });
         btn.addEventListener("click", () => {
-          const uid = btn.dataset.thudArmDeploy;
-          if (!uid || !sc.deployment) return;
+          if (!sc.deployment) return;
           const prof = this.store.findUnitProfile(uid);
           if (!prof) return;
           this.store.selectUnit(uid, {
@@ -1439,11 +1502,12 @@ export class TurnHud {
             this.store.clearCanvasPickMode();
             return;
           }
+          const cls = descriptor.classifyDeploymentUnit(state, ruleset, prof);
           this.store.setCanvasPickMode({
             kind: "deploy_unit",
             unitId: uid,
             side: prof.side,
-            allowInfiltrateBand: sc.deployment.wave === "infiltrator",
+            allowInfiltrateBand: cls.isInfiltrator,
           });
         });
       });

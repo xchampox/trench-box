@@ -75,6 +75,7 @@ function applyLoadoutMutationToStore(
   opts?: {
     factionId?: string | null;
     sandboxLoadoutOverride?: boolean;
+    purchasedUpgrades?: string[];
   }
 ): void {
   const state = store.getState();
@@ -106,11 +107,21 @@ function applyLoadoutMutationToStore(
     }
   }
 
+  const nextPurchasedUpgrades =
+    opts?.purchasedUpgrades !== undefined
+      ? [...opts.purchasedUpgrades]
+      : profile.purchasedUpgrades
+      ? [...profile.purchasedUpgrades]
+      : undefined;
+
   const simulatedProfile: UnitProfile = {
     ...profile,
     ...(nextFactionId ? { factionId: nextFactionId } : {}),
     sandboxLoadoutOverride: nextSandbox,
     loadout: nextLoadout,
+    ...(nextPurchasedUpgrades !== undefined
+      ? { purchasedUpgrades: nextPurchasedUpgrades }
+      : {}),
   };
 
   const metrics = computeUnitWeregildAndStats({
@@ -139,6 +150,9 @@ function applyLoadoutMutationToStore(
     ...(opts?.factionId !== undefined ? { factionId: opts.factionId } : {}),
     ...(opts?.sandboxLoadoutOverride !== undefined
       ? { sandboxLoadoutOverride: opts.sandboxLoadoutOverride }
+      : {}),
+    ...(opts?.purchasedUpgrades !== undefined
+      ? { purchasedUpgrades: opts.purchasedUpgrades }
       : {}),
     loadout: nextLoadout,
     stats: {
@@ -786,22 +800,26 @@ export function mountUnitLoadoutEditor(
             (a) => a.id.trim().toLowerCase() !== upgId
           );
 
-          // Temporarily adjust profile.keywords when toggling off a paid keyword upgrade so `isUnitUpgradePurchased` reflects false
-          const cleanKeywords = curProf.keywords.filter(
-            (kw) => !def.addedKeywords.includes(kw.trim().toUpperCase())
+          const nextPurchased = new Set<string>(
+            (curProf.purchasedUpgrades ?? []).map((id) => id.trim().toLowerCase())
           );
-          const tempProf: UnitProfile = {
-            ...curProf,
-            keywords: chk.checked
-              ? [...cleanKeywords, ...def.addedKeywords]
-              : cleanKeywords,
-          };
-
-          if (chk.checked) {
-            nextLoadout.upgrades.push({ id: def.id, name: def.name });
+          for (const up of nextLoadout.upgrades) {
+            const low = up.id.trim().toLowerCase();
+            if (PAID_UNIT_UPGRADE_ID_SET.has(low)) {
+              nextPurchased.add(low);
+            }
           }
 
-          applyLoadoutMutationToStore(store, tempProf, nextLoadout);
+          if (chk.checked) {
+            nextPurchased.add(def.id);
+            nextLoadout.upgrades.push({ id: def.id, name: def.name });
+          } else {
+            nextPurchased.delete(def.id);
+          }
+
+          applyLoadoutMutationToStore(store, curProf, nextLoadout, {
+            purchasedUpgrades: [...nextPurchased],
+          });
           onToast?.(
             `${chk.checked ? "Added" : "Removed"} ${def.name} (${
               chk.checked ? `+${def.cost}` : `-${def.cost}`

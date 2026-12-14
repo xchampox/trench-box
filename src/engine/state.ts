@@ -102,6 +102,7 @@ export interface SpawnUnitInput {
   keywords?: string[];
   stats?: UnitCombatStats;
   loadout?: UnitLoadout;
+  purchasedUpgrades?: string[];
   initialMarkers?: Record<string, number>;
   x?: number;
   y?: number;
@@ -127,6 +128,7 @@ export interface DeployWarbandUnitInput {
   auras?: UnitAura[];
   stats?: UnitCombatStats;
   loadout?: UnitLoadout;
+  purchasedUpgrades?: string[];
   initialMarkers?: Record<string, number>;
 }
 
@@ -789,6 +791,18 @@ export function validateAndNormalizeMatchState(
       if (normLoadout) {
         profile.loadout = normLoadout;
       }
+      if (Array.isArray(p.purchasedUpgrades)) {
+        const cleanPurchased = Array.from(
+          new Set(
+            p.purchasedUpgrades
+              .filter((x): x is string => typeof x === "string" && x.trim().length > 0)
+              .map((x) => x.trim().toLowerCase())
+          )
+        );
+        if (cleanPurchased.length > 0) {
+          profile.purchasedUpgrades = cleanPurchased;
+        }
+      }
       if (p.rangedDice !== undefined) profile.rangedDice = p.rangedDice;
       if (p.meleeDice !== undefined) profile.meleeDice = p.meleeDice;
       if (isFiniteNumber(p.armour)) profile.armour = p.armour;
@@ -1331,6 +1345,8 @@ export class EngineStore {
   };
   private canvasPickMode: CanvasPickMode = null;
   private combatTargeting: CombatTargetingState | null = null;
+  private hoveredDeployUnitId: string | null = null;
+  private refereeOverride = false;
   private checkpoints: SavedCheckpoint[] = [];
   private scenarioHooks: ScenarioEngineLifecycleHooks | null = null;
   private stateRevision = 0;
@@ -1444,6 +1460,16 @@ export class EngineStore {
 
   getCombatTargeting(): CombatTargetingState | null {
     return this.combatTargeting;
+  }
+
+  getHoveredDeployUnitId(): string | null {
+    return this.hoveredDeployUnitId;
+  }
+
+  getRefereeOverride(): boolean {
+    return Boolean(
+      this.refereeOverride || this.state.activeActivation?.refereeOverride
+    );
   }
 
   getCheckpoints(): SavedCheckpoint[] {
@@ -1748,7 +1774,27 @@ export class EngineStore {
     if (statesEqual(before, cleanNext)) {
       return false;
     }
+    const prevPhase = before.scenarioState?.phase ?? null;
+    const prevActiveUnitId = before.activeActivation?.unitId ?? null;
+    const prevActiveSide = before.activeSide ?? null;
     this.state = cleanNext;
+    const nextPhase = this.state.scenarioState?.phase ?? null;
+    const nextActiveUnitId = this.state.activeActivation?.unitId ?? null;
+    const nextActiveSide = this.state.activeSide ?? null;
+    if (
+      nextPhase !== prevPhase ||
+      nextActiveUnitId !== prevActiveUnitId ||
+      nextActiveSide !== prevActiveSide
+    ) {
+      this.combatTargeting = null;
+      if (nextPhase !== "deployment") {
+        this.hoveredDeployUnitId = null;
+      }
+    }
+    if (nextActiveUnitId && nextActiveUnitId !== prevActiveUnitId) {
+      this.selection = { kind: "unit", id: nextActiveUnitId };
+      this.selectionFocusSeq += 1;
+    }
     this.pushUndoSnapshot(before);
     this.syncAutoAuraDeclutter();
     this.validateSelectionExists();
@@ -1800,6 +1846,9 @@ export class EngineStore {
   ): void {
     const shouldCommit = opts?.commit ?? true;
     const before = shouldCommit ? cloneMatchState(this.state) : null;
+    const prevPhase = this.state.scenarioState?.phase ?? null;
+    const prevActiveUnitId = this.state.activeActivation?.unitId ?? null;
+    const prevActiveSide = this.state.activeSide ?? null;
 
     mutator(this.state);
 
@@ -1809,6 +1858,24 @@ export class EngineStore {
         before: before ?? this.state,
         ruleset: this.ruleset,
       });
+    }
+
+    const nextPhase = this.state.scenarioState?.phase ?? null;
+    const nextActiveUnitId = this.state.activeActivation?.unitId ?? null;
+    const nextActiveSide = this.state.activeSide ?? null;
+    if (
+      nextPhase !== prevPhase ||
+      nextActiveUnitId !== prevActiveUnitId ||
+      nextActiveSide !== prevActiveSide
+    ) {
+      this.combatTargeting = null;
+      if (nextPhase !== "deployment") {
+        this.hoveredDeployUnitId = null;
+      }
+    }
+    if (nextActiveUnitId && nextActiveUnitId !== prevActiveUnitId) {
+      this.selection = { kind: "unit", id: nextActiveUnitId };
+      this.selectionFocusSeq += 1;
     }
 
     if (shouldCommit && before) {
@@ -2123,6 +2190,37 @@ export class EngineStore {
     this.emit();
   }
 
+  setHoveredDeployUnitId(unitId: string | null): void {
+    const next = unitId || null;
+    if (this.hoveredDeployUnitId === next) return;
+    this.hoveredDeployUnitId = next;
+    this.emit();
+  }
+
+  setRefereeOverride(enabled: boolean): void {
+    const next = Boolean(enabled);
+    const activeChanged =
+      Boolean(this.state.activeActivation) &&
+      Boolean(this.state.activeActivation?.refereeOverride) !== next;
+    if (this.refereeOverride === next && !activeChanged) return;
+    this.refereeOverride = next;
+    if (this.state.activeActivation) {
+      this.mutate((draft) => {
+        if (draft.activeActivation) {
+          draft.activeActivation.refereeOverride = next;
+        }
+      });
+    } else {
+      this.emit();
+    }
+  }
+
+  toggleRefereeOverride(): boolean {
+    const next = !this.getRefereeOverride();
+    this.setRefereeOverride(next);
+    return next;
+  }
+
   setXRayToggled(enabled: boolean): void {
     if (this.xrayToggled === enabled) return;
     this.xrayToggled = enabled;
@@ -2360,6 +2458,9 @@ export class EngineStore {
           }
         : {}),
       ...(input.loadout ? { loadout: structuredClone(input.loadout) } : {}),
+      ...(input.purchasedUpgrades && input.purchasedUpgrades.length > 0
+        ? { purchasedUpgrades: [...input.purchasedUpgrades] }
+        : {}),
     };
 
     const spawnX = input.x ?? defaultX;
@@ -2735,6 +2836,9 @@ export class EngineStore {
             : [],
           ...(u.stats ? { stats: structuredClone(u.stats) } : {}),
           ...(u.loadout ? { loadout: structuredClone(u.loadout) } : {}),
+          ...(u.purchasedUpgrades && u.purchasedUpgrades.length > 0
+            ? { purchasedUpgrades: [...u.purchasedUpgrades] }
+            : {}),
         };
 
         draft.rosters[side].profiles.push(profile);
@@ -2886,6 +2990,7 @@ export class EngineStore {
       factionId?: string | null;
       sandboxLoadoutOverride?: boolean;
       loadout?: UnitLoadout;
+      purchasedUpgrades?: string[];
       stats?: UnitCombatStats;
       keywords?: string[];
       auras?: UnitAura[];
@@ -2911,6 +3016,20 @@ export class EngineStore {
       }
       if (patch.loadout !== undefined) {
         p.loadout = structuredClone(patch.loadout);
+      }
+      if (patch.purchasedUpgrades !== undefined) {
+        const cleanPurchased = Array.from(
+          new Set(
+            patch.purchasedUpgrades
+              .map((x) => x.trim().toLowerCase())
+              .filter(Boolean)
+          )
+        );
+        if (cleanPurchased.length > 0) {
+          p.purchasedUpgrades = cleanPurchased;
+        } else {
+          delete p.purchasedUpgrades;
+        }
       }
       if (patch.stats !== undefined) {
         p.stats = structuredClone(patch.stats);
@@ -4097,7 +4216,7 @@ export class EngineStore {
         ...(partnerSnapshot ? { fireteamPartnerSnapshot: partnerSnapshot } : {}),
         ...(validPartner ? { jointHitTargetIds: [] } : {}),
         beganActivationDown: startingDown,
-        refereeOverride: false,
+        refereeOverride: this.refereeOverride,
         downDecision: startingDown ? "pending" : "stood_free",
         stoodUpFromDown: false,
         movementSlot: null,

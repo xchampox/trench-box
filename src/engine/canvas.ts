@@ -45,6 +45,8 @@ import {
   isDzReshapeAllowed,
   shouldShowDzReshapeTooltip,
   isPieceEffectivelyLocked,
+  evaluateUnitDragPermission,
+  type UnitDragPermissionResult,
 } from "./canvas/canvasTypes";
 import {
   drawBoardAndGrid,
@@ -259,14 +261,18 @@ export class BattlefieldCanvas {
     return Math.round((this.pxPerInch / BASE_PX_PER_INCH) * 100);
   }
 
+  private getUnitDragPermission(unitId: string): UnitDragPermissionResult {
+    return evaluateUnitDragPermission({
+      unitId,
+      state: this.store.getState(),
+      refereeOverride: this.store.getRefereeOverride(),
+      forcedMoveActive: this.store.getForcedMoveConfig().active,
+      moveCapMode: this.store.getMoveCapMode(),
+    });
+  }
+
   private canDragUnit(unitId: string): boolean {
-    const act = this.store.getState().activeActivation;
-    if (!act) return true;
-    if (act.unitId === unitId) return true;
-    if (act.refereeOverride) return true;
-    if (this.store.getForcedMoveConfig().active) return true;
-    if (this.store.getMoveCapMode() === "free") return true;
-    return false;
+    return this.getUnitDragPermission(unitId).allowed;
   }
 
   /**
@@ -663,6 +669,7 @@ export class BattlefieldCanvas {
         startScreenY: sy,
         startOffsetX: this.offsetX,
         startOffsetY: this.offsetY,
+        movedPx: 0,
       };
       this.hideTooltip();
       this.updateCursorStyle();
@@ -810,15 +817,30 @@ export class BattlefieldCanvas {
       }
     }
 
-    if (hit.kind === "unit" && !this.canDragUnit(hit.id)) {
-      const targetSelectId = cycleStackedUnitOnClickId ?? hit.id;
-      this.store.selectEntity(
-        { kind: "unit", id: targetSelectId },
-        { forceFocus: true }
-      );
-      this.updateCursorStyle();
-      this.requestRender();
-      return;
+    if (hit.kind === "unit") {
+      const dragPerm = this.getUnitDragPermission(hit.id);
+      if (!dragPerm.allowed) {
+        const targetSelectId = cycleStackedUnitOnClickId ?? hit.id;
+        this.store.selectEntity(
+          { kind: "unit", id: targetSelectId },
+          { forceFocus: true }
+        );
+        this.canvas.setPointerCapture(e.pointerId);
+        this.dragState = {
+          kind: "blocked_unit",
+          pointerId: e.pointerId,
+          unitId: hit.id,
+          reason:
+            dragPerm.reason ??
+            "Activate this model first (or toggle Override to reposition)",
+          startScreenX: sx,
+          startScreenY: sy,
+          notified: false,
+        };
+        this.updateCursorStyle();
+        this.requestRender();
+        return;
+      }
     }
 
     this.store.selectEntity(hit, { forceFocus: true });
@@ -1031,6 +1053,13 @@ export class BattlefieldCanvas {
       }
 
       if (this.dragState.kind === "pan") {
+        const distPx = Math.hypot(
+          sx - this.dragState.startScreenX,
+          sy - this.dragState.startScreenY
+        );
+        if (distPx > (this.dragState.movedPx ?? 0)) {
+          this.dragState.movedPx = distPx;
+        }
         this.offsetX =
           this.dragState.startOffsetX + (sx - this.dragState.startScreenX);
         this.offsetY =
@@ -1038,6 +1067,21 @@ export class BattlefieldCanvas {
         this.lastCursorWorld = this.screenToWorld(sx, sy);
         this.emitTelemetry();
         this.requestRender();
+        return;
+      }
+
+      if (this.dragState.kind === "blocked_unit") {
+        const distPx = Math.hypot(
+          sx - this.dragState.startScreenX,
+          sy - this.dragState.startScreenY
+        );
+        if (!this.dragState.notified && distPx >= 5) {
+          this.dragState.notified = true;
+          this.callbacks.onBlockedUnitDrag?.(
+            this.dragState.unitId,
+            this.dragState.reason
+          );
+        }
         return;
       }
 
@@ -1287,11 +1331,22 @@ export class BattlefieldCanvas {
           }
         }
       }
+    } else if (kind === "blocked_unit") {
+      this.dragState = null;
+    } else if (kind === "pan") {
+      const wasShortRightClick =
+        activeDrag.panButton === 2 && (activeDrag.movedPx ?? 0) < 5;
+      this.dragState = null;
+      if (wasShortRightClick) {
+        if (this.store.getCombatTargeting()) {
+          this.store.clearCombatTargeting();
+        } else if (this.store.getCanvasPickMode()) {
+          this.store.clearCanvasPickMode();
+        }
+      }
     } else {
       this.dragState = null;
-      if (kind !== "pan") {
-        this.store.commitGesture();
-      }
+      this.store.commitGesture();
     }
 
     this.updateCursorStyle();

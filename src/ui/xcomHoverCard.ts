@@ -19,29 +19,6 @@ export interface XcomHoverPositionInput {
   targetLocked?: boolean;
 }
 
-function pointToSegmentDist2D(p: Point2D, a: Point2D, b: Point2D): number {
-  const vx = b.x - a.x;
-  const vy = b.y - a.y;
-  const lenSq = vx * vx + vy * vy;
-  if (lenSq <= 1e-6) {
-    return Math.hypot(p.x - a.x, p.y - a.y);
-  }
-  const t = Math.max(
-    0,
-    Math.min(1, ((p.x - a.x) * vx + (p.y - a.y) * vy) / lenSq)
-  );
-  return Math.hypot(p.x - (a.x + t * vx), p.y - (a.y + t * vy));
-}
-
-function rectIntersectionArea(
-  a: { left: number; top: number; right: number; bottom: number },
-  b: { left: number; top: number; right: number; bottom: number }
-): number {
-  const w = Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left));
-  const h = Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
-  return w * h;
-}
-
 export class XcomHoverCard {
   private container: HTMLElement;
   private cardEl: HTMLDivElement;
@@ -49,26 +26,21 @@ export class XcomHoverCard {
 
   private pinned = false;
   private targetLocked = false;
-  private lastPos: XcomHoverPositionInput | null = null;
   private lastPreview: CombatPreviewContext | null = null;
 
   constructor(canvasStageContainer: HTMLElement) {
     this.container = canvasStageContainer;
     this.cardEl = document.createElement("div");
-    this.cardEl.className = "xcom-hover-card hidden";
+    this.cardEl.className = "xcom-hover-card is-interactive hidden";
     this.cardEl.setAttribute("aria-hidden", "true");
     this.container.appendChild(this.cardEl);
 
-    // Stop canvas clicks/drags when interacting with a pinned or target-locked card
+    // Stop canvas clicks/drags when interacting with the viewport-fixed preview card
     this.cardEl.addEventListener("pointerdown", (e) => {
-      if (this.isInteractive()) {
-        e.stopPropagation();
-      }
+      e.stopPropagation();
     });
     this.cardEl.addEventListener("wheel", (e) => {
-      if (this.isInteractive()) {
-        e.stopPropagation();
-      }
+      e.stopPropagation();
     });
     this.cardEl.addEventListener("click", (e) => {
       const target = e.target instanceof HTMLElement ? e.target : null;
@@ -90,8 +62,8 @@ export class XcomHoverCard {
       onReset: () => {
         this.pinned = false;
         this.syncInteractiveState();
-        if (this.lastPos && this.lastPreview && !this.cardEl.classList.contains("hidden")) {
-          this.update(this.lastPos, this.lastPreview);
+        if (this.lastPreview && !this.cardEl.classList.contains("hidden")) {
+          this.applyDockedViewportPosition();
         }
       },
     });
@@ -102,7 +74,7 @@ export class XcomHoverCard {
   }
 
   isInteractive(): boolean {
-    return this.pinned || this.targetLocked || this.dragCtrl.isCustomPositioned();
+    return !this.cardEl.classList.contains("hidden");
   }
 
   togglePin(): boolean {
@@ -110,8 +82,8 @@ export class XcomHoverCard {
       this.pinned = false;
       this.dragCtrl.resetPosition();
       this.syncInteractiveState();
-      if (this.lastPos && this.lastPreview && !this.cardEl.classList.contains("hidden")) {
-        this.update(this.lastPos, this.lastPreview);
+      if (this.lastPreview && !this.cardEl.classList.contains("hidden")) {
+        this.applyDockedViewportPosition();
       }
       return false;
     }
@@ -128,20 +100,17 @@ export class XcomHoverCard {
       }
     }
     this.syncInteractiveState();
-    if (this.lastPos && this.lastPreview && !this.cardEl.classList.contains("hidden")) {
-      this.update(this.lastPos, this.lastPreview);
-    }
     return true;
   }
 
   hide(): void {
     this.cardEl.classList.add("hidden");
+    this.cardEl.setAttribute("aria-hidden", "true");
   }
 
   resetAndHide(): void {
     this.pinned = false;
     this.targetLocked = false;
-    this.lastPos = null;
     this.lastPreview = null;
     this.dragCtrl.resetPosition();
     this.syncInteractiveState();
@@ -149,21 +118,21 @@ export class XcomHoverCard {
   }
 
   private syncInteractiveState(): void {
-    const interactive = this.isInteractive();
-    this.cardEl.classList.toggle("is-interactive", interactive);
+    const visible = !this.cardEl.classList.contains("hidden");
+    this.cardEl.classList.toggle("is-interactive", visible);
     this.cardEl.classList.toggle(
       "is-pinned",
       this.pinned || this.dragCtrl.isCustomPositioned()
     );
-    this.cardEl.setAttribute("aria-hidden", interactive ? "false" : "true");
+    this.cardEl.setAttribute("aria-hidden", visible ? "false" : "true");
 
     const pinBtn = this.cardEl.querySelector<HTMLButtonElement>("[data-xcom-pin]");
     if (pinBtn) {
       const active = this.pinned || this.dragCtrl.isCustomPositioned();
       pinBtn.classList.toggle("active", active);
       pinBtn.title = active
-        ? "Unpin odds card (P) — resume auto-offset"
-        : "Pin odds card in place (P) — drag header to move";
+        ? "Reset card to docked top-right margin (P)"
+        : "Keep card visible across mouse-out (P)";
     }
   }
 
@@ -177,22 +146,15 @@ export class XcomHoverCard {
       ? posInput
       : { cursorScreen: posInput };
 
-    const anchorScreen = pos?.targetScreen ?? pos?.cursorScreen ?? null;
-    if (
-      !pos ||
-      !anchorScreen ||
-      !preview ||
-      (!preview.targetUnit && !preview.targetPoint)
-    ) {
+    if (!preview || (!preview.targetUnit && !preview.targetPoint)) {
       this.targetLocked = false;
       this.syncInteractiveState();
       this.hide();
       return;
     }
 
-    this.lastPos = pos;
     this.lastPreview = preview;
-    this.targetLocked = Boolean(pos.targetLocked);
+    this.targetLocked = Boolean(pos?.targetLocked);
 
     const { action, legality, cover, odds, targetDefense, blastPreview } =
       preview;
@@ -244,13 +206,13 @@ export class XcomHoverCard {
         )}</div>
         <div class="xcom-click-hint">${
           isPinnedNow
-            ? "📌 Pinned — drag header to move • [P] to unpin"
-            : "Press [P] to pin &amp; drag preview card"
+            ? "📌 Pinned — drag header to move • [P] or ↺ to re-dock"
+            : "Docked top-right — drag header to move • Esc/Right-Click to cancel"
         }</div>
       `;
       this.cardEl.classList.remove("hidden");
       this.syncInteractiveState();
-      this.applyPosition(anchorScreen, pos.attackerScreen ?? null);
+      this.applyDockedViewportPosition();
       return;
     }
 
@@ -271,8 +233,11 @@ export class XcomHoverCard {
     const hitPct = odds ? formatOddsPercent(odds.action.hitProb) : "100%";
     const critPct = odds ? formatOddsPercent(odds.action.critProb) : "0%";
     const downPct = odds ? formatOddsPercent(odds.downProb) : "0%";
+    const regDownPct = odds ? formatOddsPercent(odds.regularDownProb) : "0%";
+    const stripToughPct = odds ? formatOddsPercent(odds.stripToughProb) : "0%";
     const killPct = odds ? formatOddsPercent(odds.outOfActionProb) : "0%";
     const minorPct = odds ? formatOddsPercent(odds.minorHitProb) : "0%";
+    const hasUnspentTough = Boolean(targetDefense?.hasUnspentTough);
 
     const pills: string[] = [];
     for (const m of preview.actionModifiers) {
@@ -374,17 +339,45 @@ export class XcomHoverCard {
     }
     if (odds?.bloodbathComparison) {
       alerts.push(
-        `<span class="xcom-alert bloodbath">🩸 Bloodbath Available → Kill ${formatOddsPercent(
-          odds.bloodbathComparison.outOfActionProb
-        )} / Down ${formatOddsPercent(odds.bloodbathComparison.downProb)}</span>`
+        `<span class="xcom-alert bloodbath">🩸 Bloodbath Available → ${
+          hasUnspentTough
+            ? `Strip Tough ${formatOddsPercent(
+                odds.bloodbathComparison.stripToughProb
+              )} / Down ${formatOddsPercent(odds.bloodbathComparison.downProb)}`
+            : `Kill ${formatOddsPercent(
+                odds.bloodbathComparison.outOfActionProb
+              )} / Down ${formatOddsPercent(odds.bloodbathComparison.downProb)}`
+        }</span>`
       );
     }
 
     const footerHint = isPinnedNow
-      ? "📌 Pinned — drag header to move • [P] or ↺ to unpin"
+      ? "📌 Fixed position — drag header to move • ↺ to re-dock"
       : this.targetLocked
-      ? "🎯 Target Locked — drag header to reposition • [P] to pin"
-      : "Click target to lock • Press [P] to pin &amp; drag card";
+      ? "🎯 Target Locked — drag header to move • Esc/Right-Click to exit"
+      : "Click target to lock • Drag header to move • Esc/Right-Click to exit";
+
+    const downSubHtml = hasUnspentTough
+      ? `<span class="xcom-odd-sub">7–8: ${regDownPct} • Minor ${minorPct}</span>`
+      : `<span class="xcom-odd-sub">Minor ${minorPct}</span>`;
+
+    const killBoxHtml = hasUnspentTough
+      ? `
+        <div class="xcom-odd-box kill tough-active">
+          <span class="xcom-odd-lbl">KILL (OoA)</span>
+          <strong class="xcom-odd-val">${killPct}</strong>
+          <span class="xcom-strip-tough-pill">🛡 STRIP TOUGH: ${stripToughPct}</span>
+        </div>
+      `
+      : `
+        <div class="xcom-odd-box kill">
+          <span class="xcom-odd-lbl">KILL (OoA)</span>
+          <strong class="xcom-odd-val">${killPct}</strong>
+          <span class="xcom-odd-sub">${
+            targetDefense?.isGolem ? "🗿 GOLEM" : "Lethal"
+          }</span>
+        </div>
+      `;
 
     this.cardEl.innerHTML = `
       <div class="xcom-head draggable-handle">
@@ -413,19 +406,9 @@ export class XcomHoverCard {
         <div class="xcom-odd-box down">
           <span class="xcom-odd-lbl">DOWN</span>
           <strong class="xcom-odd-val">${downPct}</strong>
-          <span class="xcom-odd-sub">Minor ${minorPct}</span>
+          ${downSubHtml}
         </div>
-        <div class="xcom-odd-box kill">
-          <span class="xcom-odd-lbl">KILL (OoA)</span>
-          <strong class="xcom-odd-val">${killPct}</strong>
-          <span class="xcom-odd-sub">${
-            targetDefense?.hasUnspentTough
-              ? "🛡 TOUGH"
-              : targetDefense?.isGolem
-              ? "🗿 GOLEM"
-              : "Lethal"
-          }</span>
-        </div>
+        ${killBoxHtml}
       </div>
 
       ${
@@ -443,159 +426,52 @@ export class XcomHoverCard {
 
     this.cardEl.classList.remove("hidden");
     this.syncInteractiveState();
-    this.applyPosition(anchorScreen, pos.attackerScreen ?? null);
+    this.applyDockedViewportPosition();
   }
 
-  private applyPosition(
-    anchorScreen: Point2D,
-    attackerScreen: Point2D | null
-  ): void {
-    if (this.pinned || this.dragCtrl.isCustomPositioned()) {
+  /**
+   * Anchors the sightline / odds preview card strictly in fixed viewport coordinates
+   * (top-right canvas margin, below TurnHud/ActivationRibbon & LoS slice if open) so
+   * dragging, panning, or zooming the battlefield map NEVER moves the card.
+   */
+  private applyDockedViewportPosition(): void {
+    if (this.dragCtrl.isCustomPositioned()) {
       this.dragCtrl.clampIntoBounds();
       return;
     }
 
     const stageRect = this.container.getBoundingClientRect();
     const cardRect = this.cardEl.getBoundingClientRect();
-    const cardW = cardRect.width || 292;
-    const cardH = cardRect.height || 184;
+    const cardW = cardRect.width || 300;
+    const cardH = cardRect.height || 190;
+
+    let minTop = 14;
+    const topHudEl = this.container.querySelector<HTMLElement>("#top-center-hud");
+    if (topHudEl) {
+      const r = topHudEl.getBoundingClientRect();
+      if (r.height > 4) {
+        minTop = Math.max(minTop, r.bottom - stageRect.top + 10);
+      }
+    }
+
+    const losHudEl = this.container.querySelector<HTMLElement>(
+      ".los-hud-card:not(.hidden)"
+    );
+    if (losHudEl) {
+      const r = losHudEl.getBoundingClientRect();
+      if (r.height > 4 && r.right > stageRect.right - cardW - 32) {
+        minTop = Math.max(minTop, r.bottom - stageRect.top + 10);
+      }
+    }
 
     const minLeft = 14;
     const maxLeft = Math.max(minLeft, stageRect.width - cardW - 14);
-    const minTop = 52;
-    const maxTop = Math.max(minTop, stageRect.height - cardH - 82);
+    const maxTop = Math.max(minTop, stageRect.height - cardH - 84);
 
-    // Compute active sightline unit vector u (attacker -> target)
-    let ux = 1;
-    let uy = 0;
-    if (attackerScreen) {
-      const dx = anchorScreen.x - attackerScreen.x;
-      const dy = anchorScreen.y - attackerScreen.y;
-      const len = Math.hypot(dx, dy);
-      if (len > 4) {
-        ux = dx / len;
-        uy = dy / len;
-      }
-    }
+    const dockedLeft = maxLeft;
+    const dockedTop = Math.max(minTop, Math.min(maxTop, minTop));
 
-    // Two unit normals perpendicular to the sightline ray
-    const n1 = { x: -uy, y: ux };
-    const n2 = { x: uy, y: -ux };
-
-    // Clearance distance from target center to card center along any unit dir d
-    const clearanceAlong = (d: Point2D, extraPx: number): number =>
-      extraPx + 0.5 * (Math.abs(d.x) * cardW + Math.abs(d.y) * cardH);
-
-    // Optional obstacle check against open Combat Resolution Panel
-    const combatPanelEl = this.container.querySelector<HTMLElement>(
-      "#combat-resolution-panel:not(.hidden)"
-    );
-    const combatRectLocal = combatPanelEl
-      ? (() => {
-          const r = combatPanelEl.getBoundingClientRect();
-          return {
-            left: r.left - stageRect.left,
-            top: r.top - stageRect.top,
-            right: r.right - stageRect.left,
-            bottom: r.bottom - stageRect.top,
-          };
-        })()
-      : null;
-
-    const dPerp1 = clearanceAlong(n1, 58);
-    const dPerp2 = clearanceAlong(n2, 58);
-    const dForward = clearanceAlong({ x: ux, y: uy }, 66);
-
-    const candidateCenters: Point2D[] = [
-      // 1 & 2: Perpendicular to sightline + stepped slightly forward past the target cluster
-      {
-        x: anchorScreen.x + n1.x * dPerp1 + ux * 28,
-        y: anchorScreen.y + n1.y * dPerp1 + uy * 28,
-      },
-      {
-        x: anchorScreen.x + n2.x * dPerp2 + ux * 28,
-        y: anchorScreen.y + n2.y * dPerp2 + uy * 28,
-      },
-      // 3: Directly beyond target along sightline extension (away from ray segment)
-      {
-        x: anchorScreen.x + ux * dForward,
-        y: anchorScreen.y + uy * dForward,
-      },
-      // 4 & 5: Perpendicular slightly behind target
-      {
-        x: anchorScreen.x + n1.x * dPerp1 - ux * 28,
-        y: anchorScreen.y + n1.y * dPerp1 - uy * 28,
-      },
-      {
-        x: anchorScreen.x + n2.x * dPerp2 - ux * 28,
-        y: anchorScreen.y + n2.y * dPerp2 - uy * 28,
-      },
-    ];
-
-    let bestLeft = Math.max(minLeft, Math.min(maxLeft, anchorScreen.x + 48));
-    let bestTop = Math.max(minTop, Math.min(maxTop, anchorScreen.y - cardH * 0.5));
-    let bestPenalty = Number.POSITIVE_INFINITY;
-
-    const segStart = attackerScreen ?? anchorScreen;
-
-    for (let idx = 0; idx < candidateCenters.length; idx++) {
-      const c = candidateCenters[idx];
-      const rawLeft = c.x - cardW * 0.5;
-      const rawTop = c.y - cardH * 0.5;
-      const clampedLeft = Math.max(minLeft, Math.min(maxLeft, rawLeft));
-      const clampedTop = Math.max(minTop, Math.min(maxTop, rawTop));
-
-      const clampShift = Math.hypot(clampedLeft - rawLeft, clampedTop - rawTop);
-      const clampedCenter: Point2D = {
-        x: clampedLeft + cardW * 0.5,
-        y: clampedTop + cardH * 0.5,
-      };
-
-      // Penalize sitting over the target cluster (within 54px + half-extent)
-      const targetRect = {
-        left: anchorScreen.x - 46,
-        top: anchorScreen.y - 46,
-        right: anchorScreen.x + 46,
-        bottom: anchorScreen.y + 46,
-      };
-      const cardBox = {
-        left: clampedLeft,
-        top: clampedTop,
-        right: clampedLeft + cardW,
-        bottom: clampedTop + cardH,
-      };
-      const targetOverlap = rectIntersectionArea(cardBox, targetRect);
-
-      // Penalize crossing the active sightline ray
-      const rayDist = pointToSegmentDist2D(
-        clampedCenter,
-        segStart,
-        anchorScreen
-      );
-      const minRayClearance = 0.42 * Math.min(cardW, cardH) + 18;
-      const rayPenalty =
-        rayDist < minRayClearance ? (minRayClearance - rayDist) * 28 : 0;
-
-      // Penalize overlapping the Combat Resolution Panel
-      const panelOverlap = combatRectLocal
-        ? rectIntersectionArea(cardBox, combatRectLocal)
-        : 0;
-
-      const penalty =
-        clampShift * 4 +
-        targetOverlap * 0.8 +
-        rayPenalty +
-        panelOverlap * 0.25 +
-        idx * 3;
-
-      if (penalty < bestPenalty) {
-        bestPenalty = penalty;
-        bestLeft = clampedLeft;
-        bestTop = clampedTop;
-      }
-    }
-
-    this.cardEl.style.left = `${Math.round(bestLeft)}px`;
-    this.cardEl.style.top = `${Math.round(bestTop)}px`;
+    this.cardEl.style.left = `${Math.round(dockedLeft)}px`;
+    this.cardEl.style.top = `${Math.round(dockedTop)}px`;
   }
 }

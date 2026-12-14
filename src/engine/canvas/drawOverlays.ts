@@ -1,5 +1,6 @@
 import {
   computeLoS25D,
+  computeUnitCoverHugContacts,
   distance2D,
   distanceToPolygonEdges,
   getBaseRadiiInches,
@@ -19,6 +20,7 @@ import type {
   ScenarioCanvasOverlaySpec,
   ScenarioMarker,
   Side,
+  StatusFlagDef,
   TerrainPiece,
   UnitProfile,
 } from "../types";
@@ -48,6 +50,150 @@ import {
   isWalkableRampPiece,
   classifyMultiFloorAperturePiece,
 } from "./drawTerrain";
+import { drawMiniShieldPip } from "./drawUnits";
+
+function formatShortWarbandOwnerLabel(rawName: string): string {
+  return rawName
+    .replace(/\s*\(\s*\d+\s*D[^)]*\)\s*$/i, "")
+    .trim();
+}
+
+export function formatDeploymentZonePillLabel(
+  dz: { side: Side; label: string },
+  state: MatchState
+): string {
+  const phase = state.scenarioState?.phase;
+  if (
+    !state.matchConfig ||
+    (phase !== "terrain_review" &&
+      phase !== "deployment_rolloff" &&
+      phase !== "deployment")
+  ) {
+    return dz.label;
+  }
+  const dirIcon = dz.side === "south" ? "▼" : "▲";
+  const owner = formatShortWarbandOwnerLabel(state.rosters[dz.side].name);
+  const ctrl =
+    state.matchConfig.controllers?.[dz.side] === "ai" ? "AI" : "Human";
+  if (!owner) return `${dirIcon} ${dz.label} (${ctrl})`;
+  return `${dirIcon} ${dz.label} • ${owner} (${ctrl})`;
+}
+
+/**
+ * In `Clean` label mode, caps compound-ruin aperture micro-pills (`DOOR`, `WIN`, `BREACH`)
+ * to at most `maxPerUnit` (`3`) when dense aperture badges cluster within `radiusInches` (`2.5"`)
+ * of an occupied Objective unit so unit tokens and status pills remain cleanly readable.
+ * Returns a Set of suppressed TerrainPiece IDs.
+ */
+export function collectCleanModeSuppressedObjectiveApertureIds(
+  terrain: readonly TerrainPiece[],
+  state: MatchState,
+  labelMode: CanvasLabelMode,
+  opts?: {
+    maxPerUnit?: number;
+    radiusInches?: number;
+    statusFlags?: readonly StatusFlagDef[];
+  }
+): Set<string> {
+  const suppressed = new Set<string>();
+  if (labelMode !== "clean" || terrain.length === 0) return suppressed;
+
+  const maxPerUnit = opts?.maxPerUnit ?? 3;
+  const radiusInches = opts?.radiusInches ?? 2.5;
+  const statusFlags: readonly StatusFlagDef[] = opts?.statusFlags ?? [
+    { id: "ooa", label: "OoA", nonBlocking: true },
+  ];
+
+  // 1. Identify Objective anchor points & objective terrain polygons
+  const objectiveMarkers = state.scenarioMarkers.filter(
+    (m) => m.kind === "objective"
+  );
+  const objectiveTerrain = terrain.filter(
+    (t) => Boolean(t.objectiveId) && t.points.length >= 3
+  );
+  if (objectiveMarkers.length === 0 && objectiveTerrain.length === 0) {
+    return suppressed;
+  }
+
+  // 2. Collect alive units occupying an Objective
+  const occupiedObjectiveUnitPos: Point2D[] = [];
+  for (const sideKey of ["south", "north"] as const) {
+    for (const prof of state.rosters[sideKey].profiles) {
+      const u = state.units[prof.id];
+      if (!u || isUnitNonBlocking(u, statusFlags)) continue;
+      const uPt: Point2D = { x: u.x, y: u.y };
+      const nearObjMarker = objectiveMarkers.some(
+        (m) => distance2D(uPt, { x: m.x, y: m.y }) <= 3.5
+      );
+      const nearObjTerrain =
+        !nearObjMarker &&
+        objectiveTerrain.some(
+          (t) =>
+            pointInPolygon(uPt, t.points) ||
+            distanceToPolygonEdges(uPt, t.points) <= 1.0
+        );
+      if (nearObjMarker || nearObjTerrain) {
+        occupiedObjectiveUnitPos.push(uPt);
+      }
+    }
+  }
+  if (occupiedObjectiveUnitPos.length === 0) return suppressed;
+
+  // 3. Identify visible compound aperture pieces (`DOOR`, `WIN`, `BREACH`)
+  const aperturePieces: Array<{
+    piece: TerrainPiece;
+    centroid: Point2D;
+    priority: number;
+  }> = [];
+  for (const piece of terrain) {
+    if (piece.points.length < 3 || !piece.compoundId) continue;
+    const ap = classifyMultiFloorAperturePiece(piece, terrain);
+    if (!ap || ap.isSecondaryHiddenPart) continue;
+    const priority =
+      ap.kind === "breach_both" ? 0 : ap.kind === "door_ground" ? 1 : 2;
+    aperturePieces.push({
+      piece,
+      centroid: polygonCentroid(piece.points),
+      priority,
+    });
+  }
+  if (aperturePieces.length <= maxPerUnit) return suppressed;
+
+  // 4. For each occupied Objective unit, cap nearby aperture badges to `maxPerUnit`
+  for (const uPt of occupiedObjectiveUnitPos) {
+    const nearby: Array<{
+      pieceId: string;
+      dist: number;
+      priority: number;
+    }> = [];
+    for (const entry of aperturePieces) {
+      const d = Math.min(
+        distance2D(uPt, entry.centroid),
+        distanceToPolygonEdges(uPt, entry.piece.points)
+      );
+      if (d <= radiusInches + 1e-4) {
+        nearby.push({
+          pieceId: entry.piece.id,
+          dist: d,
+          priority: entry.priority,
+        });
+      }
+    }
+    if (nearby.length <= maxPerUnit) continue;
+    // Keep up to `maxPerUnit` badges: prioritize BREACH/DOOR over WIN and keep pills slightly further from token center so the token itself stays unobstructed
+    nearby.sort(
+      (a, b) =>
+        a.priority - b.priority ||
+        b.dist - a.dist ||
+        a.pieceId.localeCompare(b.pieceId)
+    );
+    for (let i = maxPerUnit; i < nearby.length; i++) {
+      suppressed.add(nearby[i].pieceId);
+    }
+  }
+
+  return suppressed;
+}
 
 export function resolveFrameObjectiveMedallions(
   rc: CanvasRenderContext,
@@ -170,8 +316,9 @@ export function drawDeploymentZonePills(
           }
         : rawWorldAnchor;
 
+    const pillLabelText = formatDeploymentZonePillLabel(dz, state);
     const rawSc = rc.worldToScreen(worldAnchor.x, worldAnchor.y);
-    const pw = ctx.measureText(dz.label).width + 20;
+    const pw = ctx.measureText(pillLabelText).width + 20;
     const ph = 22;
     const minScreenY = ph * 0.5 + 10;
     const maxScreenY = Math.max(minScreenY, rc.cssHeight - (ph * 0.5 + 10));
@@ -190,7 +337,7 @@ export function drawDeploymentZonePills(
         cy: sc.y,
         width: pw,
         height: ph,
-        text: dz.label,
+        text: pillLabelText,
         placedBoxes: frameBadgeBoxes,
         tangentDir: { x: 1, y: 0 },
         normalDir: { x: 0, y: isSouth ? -1 : 1 },
@@ -228,7 +375,7 @@ export function drawDeploymentZonePills(
       ctx,
       placed.x,
       placed.y,
-      dz.label,
+      pillLabelText,
       isSouth ? "rgba(15, 42, 50, 0.93)" : "rgba(54, 16, 22, 0.93)",
       isSelected
         ? "#f0c75e"
@@ -287,6 +434,15 @@ export function drawNormalTerrainMicroBadges(rc: CanvasRenderContext,
   };
 
   const placedBoxes: ScreenBadgeBox[] = sharedPlacedBoxes ?? [];
+  const suppressedObjectiveApertureIds =
+    labelMode === "clean"
+      ? collectCleanModeSuppressedObjectiveApertureIds(
+          terrain,
+          rc.store.getState(),
+          labelMode,
+          { statusFlags: rc.store.getRuleset().statusFlags }
+        )
+      : new Set<string>();
 
   // Sub-Pass 1: Aperture Pills (`BREACH`, `DOOR`, `WIN`) & `⇈ LADDER` Pills
   // Rendered AFTER all terrain polygons so upper lintels/walls never dim `@0"` pill text (`>= 0.95` contrast).
@@ -307,6 +463,10 @@ export function drawNormalTerrainMicroBadges(rc: CanvasRenderContext,
           Boolean(
             selectedCompoundId && piece.compoundId === selectedCompoundId
           )));
+
+    if (!highlighted && suppressedObjectiveApertureIds.has(piece.id)) {
+      continue;
+    }
 
     const isWalkableRamp = isWalkableRampPiece(piece);
     const isLadder =
@@ -1858,33 +2018,209 @@ export function drawScenarioOverlayTop(rc: CanvasRenderContext,
     ctx.fillText(badgeText, px, py + 0.5);
   }
 
-  // 2. Interactive Deployment Placement Ghost
+  // 2. Interactive Deployment Placement Ghost (Exact Base Hitbox + Live Cover/Dug-In + DZ Rim Feedback)
   const ghost = overlay.deployGhost;
   if (ghost) {
+    const state = rc.store.getState();
+    const ruleset = rc.store.getRuleset();
     const sp = rc.worldToScreen(ghost.center.x, ghost.center.y);
-    const { rx, ry } = getBaseRadiiInches(ghost.base);
-    const rxPx = rx * rc.pxPerInch;
-    const ryPx = ry * rc.pxPerInch;
+    const { rx, ry, isRound } = getBaseRadiiInches(ghost.base);
+    const rxPx = Math.max(4, rx * rc.pxPerInch);
+    const ryPx = Math.max(4, ry * rc.pxPerInch);
+    const isSouth = ghost.side === "south";
     const stroke = ghost.valid ? "#34d399" : "#f87171";
     const fill = ghost.valid
-      ? "rgba(16, 185, 129, 0.25)"
-      : "rgba(239, 68, 68, 0.25)";
+      ? isSouth
+        ? "rgba(56, 189, 248, 0.24)"
+        : "rgba(251, 113, 133, 0.24)"
+      : "rgba(239, 68, 68, 0.26)";
 
+    // 2a. DZ / +6" Infiltrator Rim-Contact Feedback Line & Clearance Pill
+    if (ghost.dzRimContact && ghost.dzRimContact.gapInches <= 1.5) {
+      const rim = ghost.dzRimContact;
+      const bSc = rc.worldToScreen(rim.boundaryPoint.x, rim.boundaryPoint.y);
+      const isFlushOrTouch = rim.gapInches >= -1e-3 && rim.gapInches <= 0.22;
+      const isOutside = rim.gapInches < -1e-3;
+      const rimColor = isOutside
+        ? "#f87171"
+        : isFlushOrTouch
+        ? "#fbbf24"
+        : "#34d399";
+      const segHalfPx = Math.max(24, Math.max(rxPx, ryPx) * 1.9);
+
+      ctx.save();
+      // Glowing boundary segment directly in front of the candidate base rim
+      ctx.beginPath();
+      ctx.moveTo(bSc.x - segHalfPx, bSc.y);
+      ctx.lineTo(bSc.x + segHalfPx, bSc.y);
+      ctx.strokeStyle = isOutside
+        ? "rgba(248, 113, 113, 0.35)"
+        : "rgba(251, 191, 36, 0.32)";
+      ctx.lineWidth = 6;
+      ctx.lineCap = "round";
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(bSc.x - segHalfPx, bSc.y);
+      ctx.lineTo(bSc.x + segHalfPx, bSc.y);
+      ctx.strokeStyle = rimColor;
+      ctx.lineWidth = 2.4;
+      ctx.stroke();
+
+      // Short rim-to-line indicator tick
+      const rimEdgeY = isSouth ? sp.y - ryPx : sp.y + ryPx;
+      ctx.beginPath();
+      ctx.moveTo(sp.x, rimEdgeY);
+      ctx.lineTo(bSc.x, bSc.y);
+      ctx.setLineDash([3, 3]);
+      ctx.strokeStyle = rimColor;
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      const rimText = isOutside
+        ? `${rim.bandLabel}: OVER +${Math.abs(rim.gapInches).toFixed(2)}"`
+        : isFlushOrTouch
+        ? `${rim.bandLabel}: FLUSH (${rim.gapInches.toFixed(2)}")`
+        : `${rim.bandLabel}: ${rim.gapInches.toFixed(2)}" IN`;
+      drawPillLabel(
+        ctx,
+        bSc.x + segHalfPx + 48,
+        bSc.y,
+        rimText,
+        "rgba(11, 14, 19, 0.94)",
+        rimColor,
+        isOutside ? "#fecaca" : isFlushOrTouch ? "#fef3c7" : "#a7f3d0"
+      );
+      ctx.restore();
+    }
+
+    // 2b. Live Directional Cover Arcs & Shield Pips at Candidate Position
+    const ghostProfile = ghost.unitId
+      ? rc.store.findUnitProfile(ghost.unitId)
+      : undefined;
+    let coverContactsCount = 0;
+    if (ghostProfile && state.terrain.length > 0) {
+      const tol =
+        ruleset.los?.coverContactToleranceInches ??
+        ruleset.los?.coverContactEpsilonInches ??
+        0.5;
+      const minH = ruleset.los?.coverMinHeightInches ?? 0.5;
+      const infTags = ruleset.los?.infiniteHeightTags;
+      const contacts = computeUnitCoverHugContacts({
+        unitProfile: ghostProfile,
+        unitPos: {
+          x: ghost.center.x,
+          y: ghost.center.y,
+          z: ghost.z ?? 0,
+          rot: ghost.rot,
+        },
+        terrain: state.terrain,
+        contactToleranceInches: tol,
+        minHeightInches: minH,
+        infiniteHeightTags: infTags,
+      });
+      coverContactsCount = contacts.length;
+      const avgRadPx = (rxPx + ryPx) * 0.5 + 4.5;
+      for (const c of contacts) {
+        const terrSc = rc.worldToScreen(
+          c.terrainEdgePoint.x,
+          c.terrainEdgePoint.y
+        );
+        const screenAngle = Math.atan2(terrSc.y - sp.y, terrSc.x - sp.x);
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(sp.x, sp.y, avgRadPx, screenAngle - 0.52, screenAngle + 0.52);
+        ctx.lineWidth = 4.2;
+        ctx.lineCap = "round";
+        ctx.strokeStyle = "rgba(52, 211, 153, 0.3)";
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.arc(sp.x, sp.y, avgRadPx, screenAngle - 0.48, screenAngle + 0.48);
+        ctx.lineWidth = 2.2;
+        ctx.lineCap = "round";
+        ctx.strokeStyle = "#34d399";
+        ctx.stroke();
+
+        const halfTickPx = Math.min(18, Math.max(8, 0.45 * rc.pxPerInch));
+        const tx = c.edgeTangent.x;
+        const ty = -c.edgeTangent.y;
+        ctx.beginPath();
+        ctx.moveTo(terrSc.x - tx * halfTickPx, terrSc.y - ty * halfTickPx);
+        ctx.lineTo(terrSc.x + tx * halfTickPx, terrSc.y + ty * halfTickPx);
+        ctx.lineWidth = 3;
+        ctx.lineCap = "round";
+        ctx.strokeStyle = "#34d399";
+        ctx.stroke();
+
+        drawMiniShieldPip(
+          ctx,
+          terrSc.x,
+          terrSc.y,
+          "#34d399",
+          "rgba(6, 36, 28, 0.95)"
+        );
+        ctx.restore();
+      }
+    }
+
+    // 2c. Exact Base-Rim Hitbox + Facing Chevron + Code Center
     ctx.save();
     ctx.translate(sp.x, sp.y);
     ctx.rotate((ghost.rot * Math.PI) / 180);
+
+    // Outer subtle legality halo
     ctx.beginPath();
-    ctx.ellipse(0, 0, rxPx, ryPx, 0, 0, Math.PI * 2);
+    if (isRound) {
+      ctx.arc(0, 0, rxPx + 2.5, 0, Math.PI * 2);
+    } else {
+      ctx.ellipse(0, 0, rxPx + 2.5, ryPx + 2.5, 0, 0, Math.PI * 2);
+    }
+    ctx.strokeStyle = ghost.valid
+      ? "rgba(52, 211, 153, 0.42)"
+      : "rgba(248, 113, 113, 0.48)";
+    ctx.lineWidth = 3;
+    ctx.stroke();
+
+    // Exact metric base disc & rim
+    ctx.beginPath();
+    if (isRound) {
+      ctx.arc(0, 0, rxPx, 0, Math.PI * 2);
+    } else {
+      ctx.ellipse(0, 0, rxPx, ryPx, 0, 0, Math.PI * 2);
+    }
     ctx.fillStyle = fill;
     ctx.fill();
     ctx.setLineDash(ghost.valid ? [] : [5, 3]);
     ctx.lineWidth = 2.2;
     ctx.strokeStyle = stroke;
     ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Forward facing notch
+    const tipY = -ryPx + 1;
+    ctx.beginPath();
+    ctx.moveTo(0, tipY - 5);
+    ctx.lineTo(-4, tipY + 2);
+    ctx.lineTo(4, tipY + 2);
+    ctx.closePath();
+    ctx.fillStyle = stroke;
+    ctx.fill();
     ctx.restore();
 
+    // Unit code centered inside ghost base
+    ctx.save();
+    ctx.font = "800 10px 'Segoe UI', system-ui, sans-serif";
+    ctx.fillStyle = "#f8fafc";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(ghost.code, sp.x, sp.y + 0.5);
+    ctx.restore();
+
+    // Top legality / deploy pill
     const pillText = ghost.valid
-      ? `DEPLOY [${ghost.code}]`
+      ? `DEPLOY [${ghost.code}]${ghost.isInfiltrator ? " • 🥷 INFIL" : ""}`
       : `${ghost.code}: ${ghost.reason ?? "Illegal placement"}`;
     ctx.font = "700 11px 'Segoe UI', system-ui, sans-serif";
     const tw = ctx.measureText(pillText).width;
@@ -1901,6 +2237,25 @@ export function drawScenarioOverlayTop(rc: CanvasRenderContext,
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.fillText(pillText, sp.x, py);
+
+    // Bottom live Cover / Dug-In / Elevation status pill
+    const statusParts: string[] = [];
+    if (coverContactsCount > 0) statusParts.push("🛡 COVER");
+    if (ghost.willBeDugIn) statusParts.push("⛏ DUG IN");
+    if (ghost.z !== undefined && Math.abs(ghost.z) > 0.05) {
+      statusParts.push(`Z ${formatSignedInches(ghost.z)}`);
+    }
+    if (statusParts.length > 0) {
+      drawPillLabel(
+        ctx,
+        sp.x,
+        sp.y + Math.max(rxPx, ryPx) + 14,
+        statusParts.join(" • "),
+        "rgba(9, 28, 22, 0.93)",
+        coverContactsCount > 0 || ghost.willBeDugIn ? "#34d399" : "#94a3b8",
+        "#d1fae5"
+      );
+    }
   }
 
   ctx.restore();

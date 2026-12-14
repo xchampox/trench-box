@@ -417,6 +417,7 @@ export class ActivationBar {
     if (!u) return;
 
     const forced = this.store.getForcedMoveConfig();
+    const overrideOn = this.store.getRefereeOverride();
     const isActivated = u.flags.includes("activated");
     const isDeferred = u.flags.includes("deferred");
     const isDown = u.flags.includes("down");
@@ -622,6 +623,15 @@ export class ActivationBar {
 
           <button
             type="button"
+            id="act-idle-override"
+            class="act-btn act-override-btn ${overrideOn ? "active" : ""}"
+            title="Referee Override: Allow dragging unactivated models and unlock movement/action caps"
+          >
+            ${overrideOn ? "🔓 Override: ON" : "🔒 Override"}
+          </button>
+
+          <button
+            type="button"
             id="act-idle-attack"
             class="act-btn"
             title="Open XCOM Combat Targeting &amp; Attack Resolution for this unit"
@@ -657,6 +667,12 @@ export class ActivationBar {
       ?.addEventListener("click", () => {
         this.store.dismissUnpinnedLoS();
         this.store.setForcedMoveConfig({ active: !forced.active });
+      });
+
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#act-idle-override")
+      ?.addEventListener("click", () => {
+        this.store.toggleRefereeOverride();
       });
 
     this.rootEl
@@ -1760,11 +1776,15 @@ export class ActivationBar {
             type="button"
             id="act-btn-override"
             class="act-btn act-override-btn ${
-              act.refereeOverride ? "active" : ""
+              this.store.getRefereeOverride() ? "active" : ""
             }"
-            title="Referee Override: Unlock all action lockouts &amp; movement caps for niche relics/scenarios"
+            title="Referee Override: Unlock all action lockouts, unactivated drag locks &amp; movement caps for niche relics/scenarios"
           >
-            ${act.refereeOverride ? "🔓 Override: ON" : "🔒 Override"}
+            ${
+              this.store.getRefereeOverride()
+                ? "🔓 Override: ON"
+                : "🔒 Override"
+            }
           </button>
 
           <button
@@ -2145,9 +2165,7 @@ export class ActivationBar {
     this.rootEl
       .querySelector<HTMLButtonElement>("#act-btn-override")
       ?.addEventListener("click", () => {
-        this.store.updateActiveActivation({
-          refereeOverride: !act.refereeOverride,
-        });
+        this.store.toggleRefereeOverride();
       });
 
     this.rootEl

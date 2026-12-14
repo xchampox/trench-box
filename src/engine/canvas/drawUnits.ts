@@ -1277,6 +1277,18 @@ export function drawCoverHugFeedback(rc: CanvasRenderContext,
       profile: activeDragVisuals.profile,
       pos: activeDragVisuals.currentState,
     });
+  } else if (state.scenarioState?.phase === "deployment") {
+    // During Deployment, show live directional Cover indicators on all already-deployed units
+    for (const sideKey of ["south", "north"] as const) {
+      for (const prof of state.rosters[sideKey].profiles) {
+        const u = state.units[prof.id];
+        if (!u || isUnitNonBlocking(u, ruleset.statusFlags)) continue;
+        subjects.push({
+          profile: prof,
+          pos: u,
+        });
+      }
+    }
   } else {
     const ct = rc.store.getCombatTargeting();
     if (ct) {

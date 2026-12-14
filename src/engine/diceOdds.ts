@@ -275,6 +275,10 @@ export interface InjuryOddsResult {
   noEffectProb: number;
   minorHitProb: number;
   downProb: number;
+  /** Natural Down probability (7-8 Down or Smog Minor->Down), excluding 9+ Tough-strip conversions. */
+  regularDownProb: number;
+  /** Probability of rolling 9+ (OoA bracket) against an unspent TOUGH target, stripping TOUGH and taking it Down. */
+  stripToughProb: number;
   outOfActionProb: number;
   pmf: ReadonlyMap<number, number>;
 }
@@ -293,6 +297,8 @@ export function computeInjuryOdds(input: InjuryOddsInput): InjuryOddsResult {
       noEffectProb: 1,
       minorHitProb: 0,
       downProb: 0,
+      regularDownProb: 0,
+      stripToughProb: 0,
       outOfActionProb: 0,
       pmf: new Map([[0, 1]]),
     };
@@ -307,6 +313,8 @@ export function computeInjuryOdds(input: InjuryOddsInput): InjuryOddsResult {
       noEffectProb: 0,
       minorHitProb: 0,
       downProb: 1,
+      regularDownProb: 1,
+      stripToughProb: 0,
       outOfActionProb: 0,
       pmf: new Map([[input.rulesetDice.injuryBrackets.downMax, 1]]),
     };
@@ -322,6 +330,8 @@ export function computeInjuryOdds(input: InjuryOddsInput): InjuryOddsResult {
       noEffectProb: 0,
       minorHitProb: minorBecomesDown ? 0 : 1,
       downProb: minorBecomesDown ? 1 : 0,
+      regularDownProb: minorBecomesDown ? 1 : 0,
+      stripToughProb: 0,
       outOfActionProb: 0,
       pmf: new Map([[input.rulesetDice.injuryBrackets.minorMax, 1]]),
     };
@@ -334,6 +344,8 @@ export function computeInjuryOdds(input: InjuryOddsInput): InjuryOddsResult {
   let noEffectProb = 0;
   let minorHitProb = 0;
   let downProb = 0;
+  let regularDownProb = 0;
+  let stripToughProb = 0;
   let outOfActionProb = 0;
 
   for (const [keptSum, prob] of rawPmf.entries()) {
@@ -352,9 +364,13 @@ export function computeInjuryOdds(input: InjuryOddsInput): InjuryOddsResult {
     }
 
     // 1. Out of Action defenses: GOLEM (unless Bloodbath), then TOUGH
+    let triggeredToughStrip = false;
     if (outcome === "OUT_OF_ACTION") {
-      if ((input.isGolem && !input.isBloodbath) || input.hasUnspentTough) {
+      if (input.isGolem && !input.isBloodbath) {
         outcome = "DOWN";
+      } else if (input.hasUnspentTough) {
+        outcome = "DOWN";
+        triggeredToughStrip = true;
       }
     }
 
@@ -371,10 +387,18 @@ export function computeInjuryOdds(input: InjuryOddsInput): InjuryOddsResult {
       outcome = "MINOR_HIT";
     }
 
+    if (triggeredToughStrip) {
+      stripToughProb += prob;
+    }
+
     if (outcome === "NO_EFFECT") noEffectProb += prob;
     else if (outcome === "MINOR_HIT") minorHitProb += prob;
-    else if (outcome === "DOWN") downProb += prob;
-    else outOfActionProb += prob;
+    else if (outcome === "DOWN") {
+      downProb += prob;
+      if (!triggeredToughStrip) {
+        regularDownProb += prob;
+      }
+    } else outOfActionProb += prob;
   }
 
   return {
@@ -385,6 +409,8 @@ export function computeInjuryOdds(input: InjuryOddsInput): InjuryOddsResult {
     noEffectProb,
     minorHitProb,
     downProb,
+    regularDownProb,
+    stripToughProb,
     outOfActionProb,
     pmf: shiftedPmf,
   };
@@ -412,8 +438,12 @@ export interface CombinedAttackOddsResult {
   hitNoEffectProb: number;
   /** Overall probability of hitting target AND causing Minor Hit. */
   minorHitProb: number;
-  /** Overall probability of hitting target AND taking target Down. */
+  /** Overall probability of hitting target AND taking target Down (including Tough-strip conversions). */
   downProb: number;
+  /** Overall probability of hitting target AND causing non-Tough Down (7-8 Down / Smog). */
+  regularDownProb: number;
+  /** Overall probability of hitting target AND rolling 9+ to strip unspent TOUGH (taking target Down). */
+  stripToughProb: number;
   /** Overall probability of hitting target AND taking target Out of Action (Kill). */
   outOfActionProb: number;
   /** Combined Down + Out of Action probability. */
@@ -421,6 +451,8 @@ export interface CombinedAttackOddsResult {
   /** Optional Bloodbath Kill/Down comparison if Bloodbath is available on target. */
   bloodbathComparison?: {
     downProb: number;
+    regularDownProb: number;
+    stripToughProb: number;
     outOfActionProb: number;
     incapacitateProb: number;
   } | null;
@@ -452,6 +484,12 @@ export function computeCombinedAttackOdds(
     pCrit * injuryOnCritHit.minorHitProb;
   const downProb =
     pNorm * injuryOnNormalHit.downProb + pCrit * injuryOnCritHit.downProb;
+  const regularDownProb =
+    pNorm * injuryOnNormalHit.regularDownProb +
+    pCrit * injuryOnCritHit.regularDownProb;
+  const stripToughProb =
+    pNorm * injuryOnNormalHit.stripToughProb +
+    pCrit * injuryOnCritHit.stripToughProb;
   const outOfActionProb =
     pNorm * injuryOnNormalHit.outOfActionProb +
     pCrit * injuryOnCritHit.outOfActionProb;
@@ -468,10 +506,16 @@ export function computeCombinedAttackOdds(
         input.bloodbathInjuryOnNormalHit.netFlatMod,
     });
     const bbDown = pNorm * bbNorm.downProb + pCrit * bbCrit.downProb;
+    const bbRegDown =
+      pNorm * bbNorm.regularDownProb + pCrit * bbCrit.regularDownProb;
+    const bbStripTough =
+      pNorm * bbNorm.stripToughProb + pCrit * bbCrit.stripToughProb;
     const bbOoa =
       pNorm * bbNorm.outOfActionProb + pCrit * bbCrit.outOfActionProb;
     bloodbathComparison = {
       downProb: bbDown,
+      regularDownProb: bbRegDown,
+      stripToughProb: bbStripTough,
       outOfActionProb: bbOoa,
       incapacitateProb: bbDown + bbOoa,
     };
@@ -485,6 +529,8 @@ export function computeCombinedAttackOdds(
     hitNoEffectProb,
     minorHitProb,
     downProb,
+    regularDownProb,
+    stripToughProb,
     outOfActionProb,
     incapacitateProb: downProb + outOfActionProb,
     bloodbathComparison,

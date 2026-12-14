@@ -93,6 +93,8 @@ export const STARTER_WARBAND_PRESETS_V1_1: readonly StarterWarbandPresetDef[] = 
           "eq_greatsword",
           "eq_sword",
           "eq_combathelmet",
+          "eq_gasmask",
+          "eq_unholytrinket",
         ],
         upgradeIds: ["up_infernalchallenge"],
       },
@@ -171,6 +173,7 @@ export const STARTER_WARBAND_PRESETS_V1_1: readonly StarterWarbandPresetDef[] = 
           "eq_malebranchesword",
           "eq_reinforcedarmour",
           "eq_combathelmet",
+          "eq_unholytrinket",
         ],
         upgradeIds: ["up_slavemaster", "up_entropysarrow"],
       },
@@ -227,6 +230,7 @@ export const STARTER_WARBAND_PRESETS_V1_1: readonly StarterWarbandPresetDef[] = 
           "eq_sniperrifle",
           "eq_sword",
           "eq_standardarmour",
+          "eq_combathelmet",
           "eq_martyrdompills",
         ],
       },
@@ -250,6 +254,7 @@ export const STARTER_WARBAND_PRESETS_V1_1: readonly StarterWarbandPresetDef[] = 
           "eq_heavyshotgun",
           "eq_greathammer",
           "eq_reinforcedarmour",
+          "eq_combathelmet",
           "eq_satchelcharge",
         ],
       },
@@ -326,6 +331,8 @@ export const STARTER_WARBAND_PRESETS_V1_1: readonly StarterWarbandPresetDef[] = 
           "eq_silencedpistol",
           "eq_tartarusclaws",
           "eq_reinforcedarmour",
+          "eq_combathelmet",
+          "eq_gasmask",
           "eq_gasgrenades",
         ],
       },
@@ -360,6 +367,7 @@ export const STARTER_WARBAND_PRESETS_V1_1: readonly StarterWarbandPresetDef[] = 
           "eq_incendiaryammunition",
           "eq_trenchclub",
           "eq_standardarmour",
+          "eq_combathelmet",
         ],
       },
       {
@@ -454,6 +462,7 @@ export function instantiateStarterWarbandPreset(
       }
     }
 
+    const purchasedUpgrades: string[] = [];
     for (const upId of spec.upgradeIds ?? []) {
       const paidDef = PAID_UNIT_ENTRY_UPGRADES.find((d) => d.id === upId);
       const entry =
@@ -467,6 +476,9 @@ export function instantiateStarterWarbandPreset(
       }
       if (!loadout.upgrades.some((u) => u.id === entry.id)) {
         loadout.upgrades.push({ id: entry.id, name: entry.name });
+      }
+      if (paidDef && !purchasedUpgrades.includes(paidDef.id)) {
+        purchasedUpgrades.push(paidDef.id);
       }
     }
 
@@ -504,6 +516,7 @@ export function instantiateStarterWarbandPreset(
       keywords: baseKeywords,
       auras: [],
       loadout,
+      ...(purchasedUpgrades.length > 0 ? { purchasedUpgrades } : {}),
     };
 
     const metrics = computeUnitWeregildAndStats({

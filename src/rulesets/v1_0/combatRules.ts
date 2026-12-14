@@ -736,7 +736,7 @@ export function extractUnitCombatActions(
     // Fix #3: Wrath Pit Locust purchased `Hellfire Spit` (`4"`, ASSAULT, FIRE, FLAMETHROWER at 2+ Sin)
     if (
       baseModelId === "md_pitlocust" &&
-      isUnitUpgradePurchased(profile, "ab_hellfirespit")
+      isUnitUpgradePurchased(profile, "ab_hellfirespit", catalog)
     ) {
       const kws = ["ASSAULT", "FIRE", "FLAMETHROWER"];
       const parsed = parseWeaponKeywords(kws);

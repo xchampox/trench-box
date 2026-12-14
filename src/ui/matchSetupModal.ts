@@ -470,7 +470,9 @@ export class MatchSetupModal {
   }
 
   private renderForceCard(side: Side): string {
-    const title = side === "south" ? "▼ South Force (Teal)" : "▲ North Force (Crimson)";
+    const dzBadge = side === "south" ? "▼ SOUTH DZ" : "▲ NORTH DZ";
+    const dzEdgeHint = side === "south" ? "Bottom Edge" : "Top Edge";
+    const title = side === "south" ? "South Force (Teal)" : "North Force (Crimson)";
     const selectedKey = side === "south" ? this.southForceKey : this.northForceKey;
     const opts = this.buildForceOptions(side);
     const resolved = this.resolveForceSelection(side);
@@ -507,14 +509,17 @@ export class MatchSetupModal {
     return `
       <div class="msm-force-card msm-force-${side}">
         <div class="msm-force-head">
-          <label class="field-label no-margin" for="msm-force-sel-${side}">${title}</label>
+          <div class="msm-force-title-wrap">
+            <span class="dz-owner-badge side-${side}" title="${dzEdgeHint} Deployment Zone">${dzBadge}</span>
+            <label class="field-label no-margin" for="msm-force-sel-${side}">${title}</label>
+          </div>
           <div class="segmented-group msm-ctrl-seg" role="group" aria-label="${side} controller">
             <button type="button" class="seg-btn ${
               ctrl === "human" ? "active" : ""
-            }" data-msm-ctrl="${side}:human" title="Human player controls ${side}">👤 Human</button>
+            }" data-msm-ctrl="${side}:human" title="Human player controls ${dzBadge}">👤 Human</button>
             <button type="button" class="seg-btn ${
               ctrl === "ai" ? "active" : ""
-            }" data-msm-ctrl="${side}:ai" title="Sparring AI Bot controls ${side}">🤖 AI Bot</button>
+            }" data-msm-ctrl="${side}:ai" title="Sparring AI Bot controls ${dzBadge}">🤖 AI Bot</button>
           </div>
         </div>
         <select id="msm-force-sel-${side}" class="field-input compact-select" data-msm-force-sel="${side}">

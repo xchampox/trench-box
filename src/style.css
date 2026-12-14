@@ -2808,14 +2808,15 @@ kbd {
   color: var(--accent-gold-bright);
 }
 
-/* Bottom-Right Non-Blocking Smart Assist Toast Card */
+/* Bottom-Left Non-Blocking Smart Assist Toast Card (Docked cleanly clear of TurnHud & Toasts) */
 .assist-toast-card {
   position: absolute;
-  right: 14px;
-  bottom: 14px;
+  left: 16px;
+  right: auto;
+  bottom: 58px;
   z-index: 36;
   width: 312px;
-  max-width: calc(100% - 28px);
+  max-width: calc(100% - 32px);
   background: rgba(18, 22, 29, 0.96);
   border: 1.5px solid var(--accent-gold);
   border-radius: 8px;
@@ -3032,7 +3033,7 @@ kbd {
 
 /* Lift Smart Assist card cleanly above Bottom Activation Bar when active */
 .canvas-stage.has-activation-bar .assist-toast-card {
-  bottom: 92px;
+  bottom: 96px;
 }
 
 /* Tabbed Right Sidebar Header & Tab Panes */
@@ -5981,4 +5982,121 @@ button.clickable-unit-badge.is-inspected {
   align-items: center;
   gap: 5px;
   flex-wrap: wrap;
+}
+
+/* ============================================================================
+ * M3 Pass 6C-1: DZ Ownership Badges, Unified Infiltrator Strip, Bottom-Left
+ * HUD Tooltip Dock & Strip Tough Probability Styling
+ * ========================================================================== */
+
+.dz-owner-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.dz-owner-badge.side-south {
+  background: rgba(15, 58, 72, 0.9);
+  border: 1px solid rgba(84, 188, 209, 0.78);
+  color: #a5f3fc;
+}
+
+.dz-owner-badge.side-north {
+  background: rgba(68, 18, 28, 0.9);
+  border: 1px solid rgba(226, 95, 108, 0.78);
+  color: #fecdd3;
+}
+
+.msm-force-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.thud-dz-ownership-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: 8px;
+  flex-wrap: wrap;
+}
+
+.thud-infil-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-left: 5px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  background: rgba(124, 58, 237, 0.28);
+  border: 1px solid rgba(192, 132, 252, 0.75);
+  color: #e9d5ff;
+}
+
+.thud-bench-chip.is-infiltrator {
+  border-style: dashed;
+}
+
+.hud-tooltip-dock {
+  position: absolute;
+  left: 16px;
+  bottom: 16px;
+  z-index: 118;
+  max-width: min(460px, calc(100% - 32px));
+  padding: 6px 12px;
+  border-radius: 6px;
+  background: rgba(12, 16, 22, 0.95);
+  border: 1px solid rgba(212, 168, 67, 0.62);
+  color: #f3ecd9;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.78);
+  pointer-events: none;
+  user-select: none;
+}
+
+.canvas-stage.has-activation-bar .hud-tooltip-dock {
+  bottom: 94px;
+}
+
+.xcom-hover-card {
+  z-index: 48;
+  width: 300px;
+}
+
+.xcom-odd-box.kill.tough-active {
+  border-color: rgba(251, 191, 36, 0.68);
+  background: rgba(44, 30, 12, 0.74);
+}
+
+.xcom-strip-tough-pill {
+  display: inline-block;
+  margin-top: 2px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(245, 158, 11, 0.24);
+  border: 1px solid rgba(251, 191, 36, 0.75);
+  color: #fde68a;
+  font-size: 8.8px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.cbt-odds-bar .tough-strip-cell .strip-tough-readout {
+  color: #fde68a;
+  font-weight: 800;
+  font-size: 8.5px;
 }
