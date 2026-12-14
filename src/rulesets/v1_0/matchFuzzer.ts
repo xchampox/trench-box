@@ -233,14 +233,21 @@ export function buildFuzzInitialMatch(config: FuzzMatchConfig): FuzzMatchInitial
   };
 }
 
+export function computeDefaultMaxMatchPackets(totalUnits: number): number {
+  return Math.max(600, Math.ceil(Math.max(0, totalUnits) * 45));
+}
+
 export function runHeadlessFuzzMatch(config: FuzzMatchConfig): FuzzMatchResult {
   const t0 = performance.now();
   const ruleset = config.ruleset ?? v1_0Ruleset;
   const descriptor = config.descriptor ?? getScenarioDescriptor("claim_no_mans_land");
-  const maxPackets = config.maxPacketsPerMatch ?? 600;
   const maxPerActivation = config.maxPacketsPerActivation ?? 16;
 
   const bundle = buildFuzzInitialMatch(config);
+  const totalRosterUnits =
+    bundle.southRoster.profiles.length + bundle.northRoster.profiles.length;
+  const maxPackets =
+    config.maxPacketsPerMatch ?? computeDefaultMaxMatchPackets(totalRosterUnits);
   let state = structuredClone(bundle.initialState);
   const actionLog: MatchActionPacket[] = [];
   let currentActPackets = 0;

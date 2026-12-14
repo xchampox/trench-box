@@ -1547,3 +1547,5 @@ export * from "./scenarios/claimNoMansLand";
 export * from "./matchActions";
 export * from "./tacticalAi";
 export * from "./matchFuzzer";
+export * from "./bugReport";
+export * from "./sparringController";

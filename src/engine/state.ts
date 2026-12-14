@@ -56,6 +56,7 @@ import type {
   ScenarioMarkerKind,
   ScenarioRuntimeState,
   Side,
+  SideControllerKind,
   SideWarbandState,
   TerrainFootprintShape,
   TerrainPartRole,
@@ -1332,6 +1333,7 @@ export class EngineStore {
   private combatTargeting: CombatTargetingState | null = null;
   private checkpoints: SavedCheckpoint[] = [];
   private scenarioHooks: ScenarioEngineLifecycleHooks | null = null;
+  private stateRevision = 0;
 
   private listeners = new Set<() => void>();
 
@@ -1361,6 +1363,11 @@ export class EngineStore {
 
   getRuleset(): RulesetConstants {
     return this.ruleset;
+  }
+
+  /** Monotonic revision incremented strictly on committed MatchState transitions (undo/redo/mutations). */
+  getStateRevision(): number {
+    return this.stateRevision;
   }
 
   getState(): MatchState {
@@ -1726,6 +1733,46 @@ export class EngineStore {
       this.undoStack.shift();
     }
     this.redoStack = [];
+    this.stateRevision += 1;
+  }
+
+  /**
+   * Replaces the entire MatchState atomically (e.g. from pure `applyMatchAction` packets),
+   * recording a single Undo snapshot (`Ctrl+Z` compatible), incrementing `stateRevision`,
+   * and auto-saving to localStorage.
+   */
+  replaceMatchState(nextState: MatchState): boolean {
+    this.gestureSnapshot = null;
+    const before = cloneMatchState(this.state);
+    const cleanNext = cloneMatchState(nextState);
+    if (statesEqual(before, cleanNext)) {
+      return false;
+    }
+    this.state = cleanNext;
+    this.pushUndoSnapshot(before);
+    this.syncAutoAuraDeclutter();
+    this.validateSelectionExists();
+    this.saveToLocalStorage();
+    this.emit();
+    return true;
+  }
+
+  /**
+   * Switches a match side between `"human"` and `"ai"` controller mid-match (Undoable).
+   */
+  setSideController(side: Side, controller: SideControllerKind): void {
+    this.mutate((draft) => {
+      if (!draft.matchConfig) return;
+      const cur = draft.matchConfig.controllers ?? {
+        south: "human",
+        north: "human",
+      };
+      draft.matchConfig.controllers = {
+        south: cur.south,
+        north: cur.north,
+        [side]: controller,
+      };
+    });
   }
 
   registerScenarioHooks(hooks: ScenarioEngineLifecycleHooks | null): void {
@@ -1802,6 +1849,7 @@ export class EngineStore {
     if (!this.gestureSnapshot) return;
     this.state = this.gestureSnapshot;
     this.gestureSnapshot = null;
+    this.stateRevision += 1;
     this.validateSelectionExists();
     this.emit();
   }
@@ -1831,6 +1879,7 @@ export class EngineStore {
       this.redoStack.shift();
     }
     this.state = prev;
+    this.stateRevision += 1;
     this.syncAutoAuraDeclutter();
     this.validateSelectionExists();
     this.saveToLocalStorage();
@@ -1846,6 +1895,7 @@ export class EngineStore {
       this.undoStack.shift();
     }
     this.state = next;
+    this.stateRevision += 1;
     this.syncAutoAuraDeclutter();
     this.validateSelectionExists();
     this.saveToLocalStorage();
@@ -4030,6 +4080,17 @@ export class EngineStore {
       if (draft.scenarioState?.sideFirstActivationTaken) {
         draft.scenarioState.sideFirstActivationTaken[profile.side] = true;
       }
+      if (draft.matchConfig) {
+        draft.actionLog = [
+          ...(draft.actionLog ?? []),
+          {
+            type: "start_activation",
+            side: profile.side,
+            unitId: input.unitId,
+            ...(validPartner ? { fireteamPartnerId: validPartner } : {}),
+          },
+        ];
+      }
       draft.activeActivation = {
         unitId: input.unitId,
         fireteamPartnerId: validPartner,
@@ -4658,6 +4719,16 @@ export class EngineStore {
 
       if (actorProfile && draft.scenarioState?.sideFirstActivationTaken) {
         draft.scenarioState.sideFirstActivationTaken[actorProfile.side] = true;
+      }
+      if (draft.matchConfig && actorProfile) {
+        draft.actionLog = [
+          ...(draft.actionLog ?? []),
+          {
+            type: "end_activation",
+            side: actorProfile.side,
+            unitId: targetId,
+          },
+        ];
       }
 
       if (input?.nextSide) {

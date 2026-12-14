@@ -19,11 +19,13 @@ import {
   validateDeploymentPlacement,
 } from "../engine/matchLoop";
 import type { EngineStore } from "../engine/state";
-import type { Point2D, Side, UnitProfile } from "../engine/types";
+import type { Point2D, SerializedMatchAction, Side, UnitProfile } from "../engine/types";
 import {
   collectUnitTraitTokens,
   generateVerifiedBattlefield,
   getScenarioDescriptor,
+  getSideController,
+  isSideAiControlled,
   resolveBaseArchetypeModelId,
 } from "../rulesets/v1_0";
 import type { ToastTone } from "./rightSidebar";
@@ -34,6 +36,7 @@ export interface TurnHudCallbacks {
   onPanToUnit: (unitId: string) => void;
   onFitBoard: () => void;
   onLayoutChanged?: () => void;
+  onAutoDeployBot?: () => void;
 }
 
 function escapeHtml(raw: string): string {
@@ -130,12 +133,25 @@ export class TurnHud {
 
     const prof = this.store.findUnitProfile(unitId);
     this.store.applyMatchStateMutation((draft) => {
-      deployUnitFromBench(draft, ruleset, descriptor, {
+      const res = deployUnitFromBench(draft, ruleset, descriptor, {
         unitId,
         x: worldPoint.x,
         y: worldPoint.y,
         useNormalFallback,
       });
+      if (res.ok && prof) {
+        draft.actionLog = [
+          ...(draft.actionLog ?? []),
+          {
+            type: "deploy_unit",
+            side: prof.side,
+            unitId,
+            x: Number(worldPoint.x.toFixed(2)),
+            y: Number(worldPoint.y.toFixed(2)),
+            ...(useNormalFallback ? { useNormalFallback: true } : {}),
+          } as SerializedMatchAction,
+        ];
+      }
     });
 
     // Auto-arm next eligible bench unit if still in deployment!
@@ -190,6 +206,13 @@ export class TurnHud {
     this.store.clearCombatTargeting();
     this.store.applyMatchStateMutation((draft) => {
       beginMoralePhase(draft, ruleset, descriptor);
+      draft.actionLog = [
+        ...(draft.actionLog ?? []),
+        {
+          type: "begin_morale_phase",
+          side: draft.activeSide ?? "south",
+        },
+      ];
     });
     this.callbacks.onToast(
       `Turn ${state.turn} Activations ended — entering Morale & Objective Scoring Phase.`,
@@ -355,12 +378,25 @@ export class TurnHud {
 
     this.store.clearCanvasPickMode();
     this.store.applyMatchStateMutation((draft) => {
-      deployUnitFromBench(draft, ruleset, descriptor, {
+      const res = deployUnitFromBench(draft, ruleset, descriptor, {
         unitId: unit.id,
         x: chosenSpot!.x,
         y: chosenSpot!.y,
         useNormalFallback,
       });
+      if (res.ok) {
+        draft.actionLog = [
+          ...(draft.actionLog ?? []),
+          {
+            type: "deploy_unit",
+            side: unit.side,
+            unitId: unit.id,
+            x: Number(chosenSpot!.x.toFixed(2)),
+            y: Number(chosenSpot!.y.toFixed(2)),
+            ...(useNormalFallback ? { useNormalFallback: true } : {}),
+          } as SerializedMatchAction,
+        ];
+      }
     });
     this.store.selectUnit(unit.id, { preservePickMode: true });
   }
@@ -621,6 +657,16 @@ export class TurnHud {
             </span>
             ${waveBadge}
             <div class="thud-actions-inline">
+              ${
+                isSideAiControlled(state, "south") ||
+                isSideAiControlled(state, "north")
+                  ? `
+                    <button type="button" id="thud-autodeploy-bot" class="action-btn primary-btn compact-btn" title="Automatically step through AI Bot deployment placements so Turn 1 starts without manual taps">
+                      🤖 Auto-Deploy Bot
+                    </button>
+                  `
+                  : ""
+              }
               <button type="button" id="thud-place-one" class="action-btn secondary-btn compact-btn" title="Automatically place the next 1 eligible model for ${escapeHtml(
                 state.rosters[dep.nextSide].name
               )}">
@@ -1042,6 +1088,8 @@ export class TurnHud {
     const northTotalVp = state.vp.north + state.deedsVp.north;
     const southShaken = Boolean(state.sideState?.south?.shaken);
     const northShaken = Boolean(state.sideState?.north?.shaken);
+    const southCtrl = getSideController(state, "south");
+    const northCtrl = getSideController(state, "north");
 
     const phaseLabelMap: Record<string, string> = {
       terrain_review: "Terrain Review",
@@ -1096,6 +1144,14 @@ export class TurnHud {
           <span class="thud-side-score side-south" title="South Force: ${
             state.vp.south
           } Objective VP + ${state.deedsVp.south} Glorious Deeds VP">
+            <button
+              type="button"
+              class="thud-ctrl-pill ${southCtrl === "ai" ? "is-ai" : ""}"
+              data-thud-toggle-ctrl="south"
+              title="South Controller: ${
+                southCtrl === "ai" ? "AI Bot" : "Human"
+              } (click to switch mid-match)"
+            >${southCtrl === "ai" ? "🤖 AI" : "👤"}</button>
             ${escapeHtml(state.rosters.south.name)}: <strong>${southTotalVp} VP</strong>
             ${southShaken ? `<em class="thud-shaken-tag">SHAKEN</em>` : ""}
           </span>
@@ -1103,6 +1159,14 @@ export class TurnHud {
           <span class="thud-side-score side-north" title="North Force: ${
             state.vp.north
           } Objective VP + ${state.deedsVp.north} Glorious Deeds VP">
+            <button
+              type="button"
+              class="thud-ctrl-pill ${northCtrl === "ai" ? "is-ai" : ""}"
+              data-thud-toggle-ctrl="north"
+              title="North Controller: ${
+                northCtrl === "ai" ? "AI Bot" : "Human"
+              } (click to switch mid-match)"
+            >${northCtrl === "ai" ? "🤖 AI" : "👤"}</button>
             ${escapeHtml(state.rosters.north.name)}: <strong>${northTotalVp} VP</strong>
             ${northShaken ? `<em class="thud-shaken-tag">SHAKEN</em>` : ""}
           </span>
@@ -1204,6 +1268,25 @@ export class TurnHud {
       .querySelector<HTMLButtonElement>("#thud-end-turn")
       ?.addEventListener("click", () => this.triggerEndTurnToMorale());
 
+    // Quick mid-match Human <-> AI Bot controller toggles
+    this.rootEl
+      .querySelectorAll<HTMLButtonElement>("[data-thud-toggle-ctrl]")
+      .forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const side = btn.dataset.thudToggleCtrl as Side;
+          if (side !== "south" && side !== "north") return;
+          const cur = getSideController(this.store.getState(), side);
+          const next = cur === "ai" ? "human" : "ai";
+          this.store.setSideController(side, next);
+          this.callbacks.onToast(
+            `${state.rosters[side].name} switched to ${
+              next === "ai" ? "🤖 AI Sparring Bot" : "👤 Human Control"
+            }.`,
+            "info"
+          );
+        });
+      });
+
     //Referee Glorious Deeds overrides
     this.rootEl
       .querySelectorAll<HTMLButtonElement>("[data-thud-deed-set]")
@@ -1280,6 +1363,14 @@ export class TurnHud {
             editedManually: this.terrainEditedFlag,
             builderSide: this.terrainBuilderSide,
           });
+          draft.actionLog = [
+            ...(draft.actionLog ?? []),
+            {
+              type: "lock_terrain",
+              side: this.terrainBuilderSide,
+              editedManually: this.terrainEditedFlag,
+            },
+          ];
         });
       });
 
@@ -1306,10 +1397,20 @@ export class TurnHud {
       const sacrifices = [...this.stagedSacrificeIds];
       this.stagedSacrificeIds.clear();
       this.store.applyMatchStateMutation((draft) => {
+        const chooser = draft.scenarioState?.dzRollOff?.chooserSide ?? "south";
         resolveDzChoiceAndStartDeployment(draft, ruleset, descriptor, {
           swapSides,
           sacrificedUnitIds: sacrifices,
         });
+        draft.actionLog = [
+          ...(draft.actionLog ?? []),
+          {
+            type: "resolve_dz_choice",
+            side: chooser,
+            swapSides,
+            ...(sacrifices.length > 0 ? { sacrificedUnitIds: sacrifices } : {}),
+          },
+        ];
       });
     };
 
@@ -1348,6 +1449,12 @@ export class TurnHud {
       });
 
     this.rootEl
+      .querySelector<HTMLButtonElement>("#thud-autodeploy-bot")
+      ?.addEventListener("click", () => {
+        this.callbacks.onAutoDeployBot?.();
+      });
+
+    this.rootEl
       .querySelector<HTMLButtonElement>("#thud-place-one")
       ?.addEventListener("click", () => {
         const cur = this.store.getCanvasPickMode();
@@ -1366,6 +1473,13 @@ export class TurnHud {
             ruleset,
             descriptor
           ).length;
+          draft.actionLog = [
+            ...(draft.actionLog ?? []),
+            {
+              type: "auto_deploy_remaining",
+              side: draft.scenarioState?.deployment?.nextSide ?? "south",
+            },
+          ];
         });
         this.callbacks.onToast(
           `Auto-deployed ${placedCount} remaining models — Turn 1 Initiative Phase!`,
@@ -1473,7 +1587,16 @@ export class TurnHud {
           const firstSide = btn.dataset.thudFirstSide as Side;
           if (firstSide !== "south" && firstSide !== "north") return;
           this.store.applyMatchStateMutation((draft) => {
+            const holder = draft.scenarioState?.initiative?.winnerSide ?? firstSide;
             chooseFirstActivationSide(draft, firstSide);
+            draft.actionLog = [
+              ...(draft.actionLog ?? []),
+              {
+                type: "choose_first_activation",
+                side: holder,
+                firstSide,
+              },
+            ];
           });
           this.callbacks.onToast(
             `Turn ${state.turn} Activations started — ${state.rosters[firstSide].name} activates first!`,
@@ -1561,17 +1684,24 @@ export class TurnHud {
       ?.addEventListener("click", () => {
         let err: string | null = null;
         let msg = "";
-        this.store.applyMatchStateMutation((draft) => {
-          const prevTurn = draft.turn;
-          const res = scoreTurnObjectivesAndAdvance(draft, ruleset, descriptor);
-          if (!res.ok) {
-            err = res.reason;
-            return;
-          }
-          msg = res.gameEnded
-            ? `Scored Turn ${prevTurn} Objectives (+${res.awardedVp.south}S / +${res.awardedVp.north}N VP) — Match Complete!`
-            : `Scored Turn ${prevTurn} Objectives (+${res.awardedVp.south}S / +${res.awardedVp.north}N VP) — Turn ${draft.turn} Initiative!`;
-        });
+          this.store.applyMatchStateMutation((draft) => {
+            const prevTurn = draft.turn;
+            const res = scoreTurnObjectivesAndAdvance(draft, ruleset, descriptor);
+            if (!res.ok) {
+              err = res.reason;
+              return;
+            }
+            draft.actionLog = [
+              ...(draft.actionLog ?? []),
+              {
+                type: "score_turn_objectives",
+                side: draft.scenarioState?.initiative?.winnerSide ?? "south",
+              },
+            ];
+            msg = res.gameEnded
+              ? `Scored Turn ${prevTurn} Objectives (+${res.awardedVp.south}S / +${res.awardedVp.north}N VP) — Match Complete!`
+              : `Scored Turn ${prevTurn} Objectives (+${res.awardedVp.south}S / +${res.awardedVp.north}N VP) — Turn ${draft.turn} Initiative!`;
+          });
         if (err) this.callbacks.onToast(err, "error");
         else if (msg) this.callbacks.onToast(msg, "success");
       });

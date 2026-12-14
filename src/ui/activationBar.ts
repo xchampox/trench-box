@@ -23,6 +23,7 @@ import {
   computeStandardMoveAllowance,
   computeUnitWeregildAndStats,
   COURT_SIN_FACTION_IDS,
+  describeReactionChoices,
   evaluateActivationEconomy,
   evaluateChargeTargetCandidates,
   evaluateEndOfActivationSearingFlames,
@@ -30,12 +31,17 @@ import {
   getEligibleSinBatteries,
   getEngagedOpposingUnits,
   getUnitTaediumSinGain,
+  isSideAiControlled,
   resolveBaseArchetypeModelId,
   resolveEffectiveUnitKeywords,
   resolveUnitEffectiveFactionId,
   unitHasShroudOfBalak,
   unitStandsUpWithoutPenalty,
   warbandHasCharmOfAcedia,
+  type CachedAiPreview,
+  type MatchActionPacket,
+  type MemoizedAiPreviewCache,
+  type PendingReactionPromptSpec,
 } from "../rulesets/v1_0";
 import type { ToastTone } from "./rightSidebar";
 import {
@@ -49,6 +55,10 @@ export interface ActivationBarCallbacks {
   onPanToUnit: (unitId: string) => void;
   isClimbPromptOpen: () => boolean;
   mountEl?: HTMLElement;
+  aiPreviewCache?: MemoizedAiPreviewCache;
+  onConfirmBotAction?: () => void;
+  onAutoDeployBot?: () => void;
+  onApplyReactionPacket?: (packet: MatchActionPacket) => void;
   onOpenCombatPanel?: (
     unitId: string,
     opts?: {
@@ -2568,9 +2578,225 @@ export class ActivationBar {
     }
   }
 
+  private renderPendingReactionBanner(
+    prompt: PendingReactionPromptSpec,
+    aiPreview: CachedAiPreview | null
+  ): void {
+    const state = this.store.getState();
+    const sideName = state.rosters[prompt.awaitingSide].name;
+    const isAi = isSideAiControlled(state, prompt.awaitingSide) && Boolean(aiPreview);
+
+    const choiceBtnsHtml = prompt.choices
+      .map(
+        (c, idx) => `
+          <button
+            type="button"
+            class="action-btn ${
+              isAi
+                ? "secondary-btn"
+                : c.tone === "primary"
+                ? "primary-btn"
+                : c.tone === "danger"
+                ? "danger-btn"
+                : "secondary-btn"
+            } compact-btn"
+            data-rx-choice-idx="${idx}"
+          >${escapeHtml(c.label)}</button>
+        `
+      )
+      .join("");
+
+    if (isAi && aiPreview) {
+      this.rootEl.innerHTML = `
+        <div class="activation-bar bot-preview-banner reaction-banner side-${prompt.awaitingSide}">
+          <div class="bot-preview-top">
+            <div class="bot-preview-meta">
+              <span class="bot-side-pill side-${prompt.awaitingSide}">🤖 ${escapeHtml(
+        sideName
+      )} AI Reaction</span>
+              <strong class="bot-preview-headline">${escapeHtml(
+                prompt.title
+              )}</strong>
+              <span class="bot-preview-reason">${escapeHtml(
+                aiPreview.decision.reason
+              )}</span>
+            </div>
+            <div class="bot-preview-actions">
+              <button type="button" id="bot-confirm-action" class="action-btn primary-btn compact-btn">
+                ✓ Confirm Bot Action (Space)
+              </button>
+              <button type="button" id="bot-take-control" class="action-btn ghost-btn compact-btn" title="Switch ${escapeHtml(
+                sideName
+              )} to manual Human control">
+                👤 Take Control
+              </button>
+            </div>
+          </div>
+          <div class="reaction-override-row">
+            <span class="rs-micro-hint">Manual Override:</span>
+            <div class="reaction-choices-inline">${choiceBtnsHtml}</div>
+          </div>
+        </div>
+      `;
+    } else {
+      this.rootEl.innerHTML = `
+        <div class="activation-bar bot-preview-banner reaction-banner human-reaction side-${prompt.awaitingSide}">
+          <div class="bot-preview-top">
+            <div class="bot-preview-meta">
+              <span class="bot-side-pill side-${prompt.awaitingSide}">⚡ ${escapeHtml(
+        sideName
+      )} Reaction</span>
+              <strong class="bot-preview-headline">${escapeHtml(
+                prompt.title
+              )}</strong>
+              <span class="bot-preview-reason">${escapeHtml(
+                prompt.detail
+              )}</span>
+            </div>
+          </div>
+          <div class="reaction-override-row">
+            <div class="reaction-choices-inline">${choiceBtnsHtml}</div>
+          </div>
+        </div>
+      `;
+    }
+
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#bot-confirm-action")
+      ?.addEventListener("click", () => {
+        this.callbacks.onConfirmBotAction?.();
+      });
+
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#bot-take-control")
+      ?.addEventListener("click", () => {
+        this.store.setSideController(prompt.awaitingSide, "human");
+        this.callbacks.onToast(
+          `${sideName} switched to Human control.`,
+          "info"
+        );
+      });
+
+    this.rootEl
+      .querySelectorAll<HTMLButtonElement>("[data-rx-choice-idx]")
+      .forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const idx = Number.parseInt(btn.dataset.rxChoiceIdx ?? "-1", 10);
+          const opt = prompt.choices[idx];
+          if (!opt) return;
+          this.callbacks.onApplyReactionPacket?.(opt.packet);
+        });
+      });
+  }
+
+  private renderBotPreviewBanner(preview: CachedAiPreview): void {
+    const state = this.store.getState();
+    const sideName = state.rosters[preview.awaitingSide].name;
+    const phase = state.scenarioState?.phase ?? "sandbox";
+    const isDeployPhase =
+      phase === "deployment" || phase === "deployment_rolloff";
+
+    this.rootEl.innerHTML = `
+      <div class="activation-bar bot-preview-banner side-${preview.awaitingSide}">
+        <div class="bot-preview-top">
+          <div class="bot-preview-meta">
+            <span class="bot-side-pill side-${preview.awaitingSide}">🤖 ${escapeHtml(
+      sideName
+    )} AI</span>
+            <strong class="bot-preview-headline">${escapeHtml(
+              preview.headline
+            )}</strong>
+            <span class="bot-preview-reason" title="${escapeHtml(
+              preview.decision.reason
+            )}">${escapeHtml(preview.decision.reason)}</span>
+          </div>
+          <div class="bot-preview-actions">
+            <button type="button" id="bot-confirm-action" class="action-btn primary-btn compact-btn" title="Commit this previewed AI action (Shortcut: Space, Undoable with Ctrl+Z)">
+              ✓ Confirm Bot Action (Space)
+            </button>
+            ${
+              isDeployPhase
+                ? `
+                  <button type="button" id="bot-autodeploy-btn" class="action-btn brass-btn compact-btn" title="Auto-step remaining AI deployment placements into Turn 1">
+                    ⚡ Auto-Deploy Bot
+                  </button>
+                `
+                : ""
+            }
+            ${
+              preview.overlay.actorUnitId
+                ? `
+                  <button type="button" id="bot-focus-unit" class="action-btn secondary-btn compact-btn" title="Center camera on acting AI model">
+                    🎯 Focus
+                  </button>
+                `
+                : ""
+            }
+            <button type="button" id="bot-take-control" class="action-btn ghost-btn compact-btn" title="Switch ${escapeHtml(
+              sideName
+            )} to manual Human control">
+              👤 Take Control
+            </button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#bot-confirm-action")
+      ?.addEventListener("click", () => {
+        this.callbacks.onConfirmBotAction?.();
+      });
+
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#bot-autodeploy-btn")
+      ?.addEventListener("click", () => {
+        this.callbacks.onAutoDeployBot?.();
+      });
+
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#bot-focus-unit")
+      ?.addEventListener("click", () => {
+        if (preview.overlay.actorUnitId) {
+          this.callbacks.onPanToUnit(preview.overlay.actorUnitId);
+        }
+      });
+
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#bot-take-control")
+      ?.addEventListener("click", () => {
+        this.store.setSideController(preview.awaitingSide, "human");
+        this.callbacks.onToast(
+          `${sideName} switched to Human control.`,
+          "info"
+        );
+      });
+  }
+
   private render(): void {
     const state = this.store.getState();
     const ruleset = this.store.getRuleset();
+    const aiPreview = this.callbacks.aiPreviewCache?.getPreview(this.store) ?? null;
+
+    // Priority 1: Pending reaction prompt (Human explicit choice OR AI preview + manual override)
+    if (state.pendingReaction) {
+      const rxPrompt = describeReactionChoices(state, ruleset);
+      if (rxPrompt) {
+        this.rootEl.classList.remove("hidden");
+        this.container.classList.add("has-activation-bar");
+        this.renderPendingReactionBanner(rxPrompt, aiPreview);
+        return;
+      }
+    }
+
+    // Priority 2: Active match waiting on an AI-controlled side (preview-first with Confirm (Space))
+    if (aiPreview) {
+      this.rootEl.classList.remove("hidden");
+      this.container.classList.add("has-activation-bar");
+      this.renderBotPreviewBanner(aiPreview);
+      return;
+    }
+
     const act = state.activeActivation;
 
     // When an Activation is active, lock the Activation Bar strictly to the acting unit

@@ -12,6 +12,7 @@ import {
   roundCoord,
 } from "../geometry";
 import type {
+  BotActionPreviewOverlaySpec,
   CanvasLabelMode,
   MatchState,
   Point2D,
@@ -1900,6 +1901,279 @@ export function drawScenarioOverlayTop(rc: CanvasRenderContext,
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.fillText(pillText, sp.x, py);
+  }
+
+  ctx.restore();
+}
+
+/**
+ * Renders a non-cluttered tactical canvas preview for the memoized pending AI Bot action:
+ * - Pulse/ring on the acting AI unit (or deploying ghost disc at target `{ x, y, z }`)
+ * - Dashed preview path + ghost destination base disc for Move / Dash / Charge / Retreat / push
+ * - Target sightline, reticle ring, and optional BLAST radius preview circle for attacks/spells
+ */
+export function drawBotPreviewOverlay(
+  rc: CanvasRenderContext,
+  ctx: CanvasRenderingContext2D,
+  preview: BotActionPreviewOverlaySpec
+): void {
+  const state = rc.store.getState();
+  const sideStroke = preview.side === "south" ? "#38bdf8" : "#fb7185";
+  const sideFill =
+    preview.side === "south"
+      ? "rgba(56, 189, 248, 0.24)"
+      : "rgba(251, 113, 133, 0.24)";
+  const accentGold = "#fbbf24";
+
+  ctx.save();
+
+  // 1. Highlighted target unit rings (charge targets, reaction targets, etc.)
+  if (preview.highlightUnitIds && preview.highlightUnitIds.length > 0) {
+    for (const uid of preview.highlightUnitIds) {
+      if (uid === preview.actorUnitId) continue;
+      const prof = rc.store.findUnitProfile(uid);
+      const u = state.units[uid];
+      if (!prof || !u) continue;
+      const sp = rc.worldToScreen(u.x, u.y);
+      const { rx, ry, isRound } = getBaseRadiiInches(prof.base);
+      const rxPx = Math.max(5, rx * rc.pxPerInch) + 6;
+      const ryPx = Math.max(5, ry * rc.pxPerInch) + 6;
+
+      ctx.save();
+      ctx.translate(sp.x, sp.y);
+      ctx.rotate((u.rot * Math.PI) / 180);
+      ctx.setLineDash([5, 3]);
+      ctx.beginPath();
+      if (isRound) ctx.arc(0, 0, rxPx, 0, Math.PI * 2);
+      else ctx.ellipse(0, 0, rxPx, ryPx, 0, 0, Math.PI * 2);
+      ctx.strokeStyle = "#f97316";
+      ctx.lineWidth = 2.2;
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  // 2. Acting AI unit halo ring (when on board)
+  let pillAnchorWorld: Point2D | null = null;
+  if (preview.actorUnitId) {
+    const actorProf = rc.store.findUnitProfile(preview.actorUnitId);
+    const actorUnit = state.units[preview.actorUnitId];
+    if (actorProf && actorUnit) {
+      pillAnchorWorld = { x: actorUnit.x, y: actorUnit.y };
+      const sp = rc.worldToScreen(actorUnit.x, actorUnit.y);
+      const { rx, ry, isRound } = getBaseRadiiInches(actorProf.base);
+      const rxPx = Math.max(5, rx * rc.pxPerInch) + 8;
+      const ryPx = Math.max(5, ry * rc.pxPerInch) + 8;
+
+      ctx.save();
+      ctx.translate(sp.x, sp.y);
+      ctx.rotate((actorUnit.rot * Math.PI) / 180);
+      ctx.beginPath();
+      if (isRound) ctx.arc(0, 0, rxPx + 3, 0, Math.PI * 2);
+      else ctx.ellipse(0, 0, rxPx + 3, ryPx + 3, 0, 0, Math.PI * 2);
+      ctx.strokeStyle = "rgba(251, 191, 36, 0.32)";
+      ctx.lineWidth = 4.5;
+      ctx.stroke();
+
+      ctx.setLineDash([6, 4]);
+      ctx.beginPath();
+      if (isRound) ctx.arc(0, 0, rxPx, 0, Math.PI * 2);
+      else ctx.ellipse(0, 0, rxPx, ryPx, 0, 0, Math.PI * 2);
+      ctx.strokeStyle = accentGold;
+      ctx.lineWidth = 2.2;
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  // 3. Dashed preview movement / charge / retreat path
+  if (preview.pathPoints && preview.pathPoints.length >= 2) {
+    const pts = preview.pathPoints;
+    ctx.save();
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+
+    // Dark contrast casing
+    ctx.beginPath();
+    pts.forEach((pt, idx) => {
+      const sp = rc.worldToScreen(pt.x, pt.y);
+      if (idx === 0) ctx.moveTo(sp.x, sp.y);
+      else ctx.lineTo(sp.x, sp.y);
+    });
+    ctx.strokeStyle = "rgba(10, 12, 16, 0.78)";
+    ctx.lineWidth = 5;
+    ctx.stroke();
+
+    // Dashed bright path
+    ctx.setLineDash([7, 5]);
+    ctx.beginPath();
+    pts.forEach((pt, idx) => {
+      const sp = rc.worldToScreen(pt.x, pt.y);
+      if (idx === 0) ctx.moveTo(sp.x, sp.y);
+      else ctx.lineTo(sp.x, sp.y);
+    });
+    ctx.strokeStyle = accentGold;
+    ctx.lineWidth = 2.6;
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Directional chevron tip near destination
+    const pPrev = rc.worldToScreen(
+      pts[pts.length - 2].x,
+      pts[pts.length - 2].y
+    );
+    const pEnd = rc.worldToScreen(
+      pts[pts.length - 1].x,
+      pts[pts.length - 1].y
+    );
+    const dx = pEnd.x - pPrev.x;
+    const dy = pEnd.y - pPrev.y;
+    const len = Math.hypot(dx, dy);
+    if (len >= 8) {
+      const ux = dx / len;
+      const uy = dy / len;
+      const nx = -uy;
+      const ny = ux;
+      const tipX = pEnd.x - ux * 4;
+      const tipY = pEnd.y - uy * 4;
+      ctx.beginPath();
+      ctx.moveTo(tipX - ux * 9 + nx * 5.5, tipY - uy * 9 + ny * 5.5);
+      ctx.lineTo(tipX, tipY);
+      ctx.lineTo(tipX - ux * 9 - nx * 5.5, tipY - uy * 9 - ny * 5.5);
+      ctx.strokeStyle = accentGold;
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // 4. Ghost destination / deployment base disc
+  if (preview.ghostPose) {
+    const g = preview.ghostPose;
+    const gProf = rc.store.findUnitProfile(g.unitId);
+    if (gProf) {
+      pillAnchorWorld = { x: g.x, y: g.y };
+      drawGhostBaseOutline(
+        rc,
+        ctx,
+        gProf,
+        { x: g.x, y: g.y },
+        g.rot,
+        sideFill,
+        accentGold,
+        true
+      );
+      const sp = rc.worldToScreen(g.x, g.y);
+      ctx.save();
+      ctx.fillStyle = "#fef3c7";
+      ctx.font = "800 10px 'Segoe UI', system-ui, sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      if (g.isDeploy) {
+        ctx.fillText(gProf.code, sp.x, sp.y + 0.5);
+      }
+      if (Math.abs(g.z) > 0.05) {
+        const zText = `Z ${formatSignedInches(g.z)}`;
+        drawPillLabel(
+          ctx,
+          sp.x,
+          sp.y + Math.max(14, getBaseRadiiInches(gProf.base).ry * rc.pxPerInch + 12),
+          zText,
+          "rgba(15, 20, 28, 0.92)",
+          accentGold,
+          "#fde68a"
+        );
+      }
+      ctx.restore();
+    }
+  }
+
+  // 5. Attack / Spell / Charge / Reaction sightline + optional BLAST preview circle
+  if (preview.attackLine) {
+    const atk = preview.attackLine;
+    const fromSc = rc.worldToScreen(atk.from.x, atk.from.y);
+    const toSc = rc.worldToScreen(atk.to.x, atk.to.y);
+    pillAnchorWorld = {
+      x: (atk.from.x + atk.to.x) * 0.5,
+      y: (atk.from.y + atk.to.y) * 0.5,
+    };
+
+    const lineColor =
+      atk.tone === "spell"
+        ? "#c084fc"
+        : atk.tone === "charge"
+        ? "#f59e0b"
+        : atk.tone === "reaction"
+        ? "#22d3ee"
+        : "#fb7185";
+
+    ctx.save();
+    if (atk.blastRadiusInches && atk.blastRadiusInches > 0) {
+      const blastPx = Math.max(10, atk.blastRadiusInches * rc.pxPerInch);
+      ctx.beginPath();
+      ctx.arc(toSc.x, toSc.y, blastPx, 0, Math.PI * 2);
+      ctx.fillStyle =
+        atk.tone === "spell"
+          ? "rgba(192, 132, 252, 0.16)"
+          : "rgba(251, 113, 133, 0.16)";
+      ctx.fill();
+      ctx.setLineDash([6, 4]);
+      ctx.strokeStyle = lineColor;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    // Contrast casing
+    ctx.beginPath();
+    ctx.moveTo(fromSc.x, fromSc.y);
+    ctx.lineTo(toSc.x, toSc.y);
+    ctx.strokeStyle = "rgba(10, 12, 16, 0.78)";
+    ctx.lineWidth = 4.5;
+    ctx.stroke();
+
+    // Dashed tactical sightline
+    ctx.setLineDash([7, 4]);
+    ctx.beginPath();
+    ctx.moveTo(fromSc.x, fromSc.y);
+    ctx.lineTo(toSc.x, toSc.y);
+    ctx.strokeStyle = lineColor;
+    ctx.lineWidth = 2.4;
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Target crosshair reticle
+    const r = 9;
+    ctx.beginPath();
+    ctx.arc(toSc.x, toSc.y, r, 0, Math.PI * 2);
+    ctx.moveTo(toSc.x - r - 4, toSc.y);
+    ctx.lineTo(toSc.x - r + 3, toSc.y);
+    ctx.moveTo(toSc.x + r - 3, toSc.y);
+    ctx.lineTo(toSc.x + r + 4, toSc.y);
+    ctx.moveTo(toSc.x, toSc.y - r - 4);
+    ctx.lineTo(toSc.x, toSc.y - r + 3);
+    ctx.moveTo(toSc.x, toSc.y + r - 3);
+    ctx.lineTo(toSc.x, toSc.y + r + 4);
+    ctx.strokeStyle = lineColor;
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // 6. Compact tactical action label pill on canvas
+  if (pillAnchorWorld && preview.label) {
+    const sp = rc.worldToScreen(pillAnchorWorld.x, pillAnchorWorld.y);
+    const px = Math.max(120, Math.min(rc.cssWidth - 120, sp.x));
+    const py = Math.max(36, Math.min(rc.cssHeight - 36, sp.y - 24));
+    drawPillLabel(
+      ctx,
+      px,
+      py,
+      `🤖 ${preview.label}`,
+      "rgba(15, 19, 27, 0.94)",
+      sideStroke,
+      "#fef3c7"
+    );
   }
 
   ctx.restore();

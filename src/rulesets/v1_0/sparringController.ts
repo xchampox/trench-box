@@ -1,0 +1,917 @@
+import {
+  evaluateMovePath3D,
+  getEffectiveSilhouetteHeight,
+  isUnitNonBlocking,
+  polygonCentroid,
+  type UnitFootprint3D,
+} from "../../engine/geometry";
+import { getAwaitingSide, oppositeSide } from "../../engine/matchLoop";
+import type { EngineStore } from "../../engine/state";
+import type {
+  BotActionPreviewOverlaySpec,
+  GapJumpEvent,
+  MatchState,
+  Point2D,
+  RulesetConstants,
+  Side,
+  SideControllerKind,
+  UnitProfile,
+} from "../../engine/types";
+import { extractUnitCombatActions } from "./combatRules";
+import { v1_0Ruleset } from "./index";
+import {
+  applyMatchAction,
+  type MatchActionPacket,
+  type MatchReactionKind,
+} from "./matchActions";
+import { getScenarioDescriptor } from "./scenarios/claimNoMansLand";
+import { chooseNextMatchAction, type TacticalAiDecision } from "./tacticalAi";
+
+export interface CachedAiPreview {
+  stateRevision: number;
+  awaitingSide: Side;
+  decision: TacticalAiDecision;
+  overlay: BotActionPreviewOverlaySpec;
+  headline: string;
+}
+
+export interface ReactionChoiceOption {
+  id: string;
+  label: string;
+  tone: "primary" | "secondary" | "danger";
+  packet: Extract<MatchActionPacket, { type: "resolve_reaction" }>;
+}
+
+export interface PendingReactionPromptSpec {
+  reactionId: string;
+  kind: MatchReactionKind;
+  awaitingSide: Side;
+  title: string;
+  detail: string;
+  actorUnitId: string;
+  targetUnitId: string | null;
+  choices: ReactionChoiceOption[];
+}
+
+export function getSideController(
+  state: MatchState,
+  side: Side
+): SideControllerKind {
+  const ctrl = state.matchConfig?.controllers?.[side];
+  return ctrl === "ai" ? "ai" : "human";
+}
+
+export function isSideAiControlled(
+  state: MatchState,
+  side: Side | null
+): boolean {
+  if (!side || !state.matchConfig) return false;
+  return getSideController(state, side) === "ai";
+}
+
+function findUnitProfile(
+  state: MatchState,
+  unitId: string | null | undefined
+): UnitProfile | undefined {
+  if (!unitId) return undefined;
+  return (
+    state.rosters.south.profiles.find((p) => p.id === unitId) ??
+    state.rosters.north.profiles.find((p) => p.id === unitId)
+  );
+}
+
+function unitTag(state: MatchState, unitId: string | null | undefined): string {
+  const p = findUnitProfile(state, unitId);
+  return p ? `[${p.code}] ${p.name}` : unitId ?? "Unit";
+}
+
+function buildActiveBlockersForPreview(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  excludeUnitId: string
+): UnitFootprint3D[] {
+  const out: UnitFootprint3D[] = [];
+  for (const s of ["south", "north"] as const) {
+    for (const p of state.rosters[s].profiles) {
+      if (p.id === excludeUnitId) continue;
+      const u = state.units[p.id];
+      if (!u || isUnitNonBlocking(u, ruleset.statusFlags)) continue;
+      out.push({
+        id: p.id,
+        side: p.side,
+        center: { x: u.x, y: u.y },
+        rot: u.rot,
+        base: p.base,
+        z: u.z,
+        effHeight: getEffectiveSilhouetteHeight(p, u, ruleset.statusFlags),
+      });
+    }
+  }
+  return out;
+}
+
+export function formatBotPacketHeadline(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  packet: MatchActionPacket
+): string {
+  switch (packet.type) {
+    case "lock_terrain":
+      return "Lock Terrain & Roll Off DZs";
+    case "resolve_dz_choice":
+      return packet.swapSides ? "Swap Deployment Zones" : "Keep Deployment Zones";
+    case "deploy_unit":
+      return `Deploy ${unitTag(state, packet.unitId)}`;
+    case "auto_deploy_remaining":
+      return "Auto-Deploy Remaining Models";
+    case "morphean_mind_decision":
+      return packet.giveInitiative
+        ? `Morphean Mind → Lock ${unitTag(state, packet.lockedEnemyUnitId)}`
+        : "Morphean Mind: Keep Initiative";
+    case "choose_first_activation":
+      return `First Activation: ${state.rosters[packet.firstSide].name}`;
+    case "begin_morale_phase":
+      return "Enter Morale & Scoring";
+    case "choose_morale_order":
+      return `Morale Order: ${state.rosters[packet.firstSide].name} 1st`;
+    case "resolve_morale_check":
+      return `Morale Check (${state.rosters[packet.targetSide].name})`;
+    case "score_turn_objectives":
+      return `Score Turn ${state.turn} Objectives`;
+    case "start_activation":
+      return `Activate ${unitTag(state, packet.unitId)}`;
+    case "stand_up_decision":
+      return packet.decision === "stay_down"
+        ? `Stay Down (${unitTag(state, packet.unitId)})`
+        : `Stand Up (${unitTag(state, packet.unitId)})`;
+    case "switch_fireteam_member":
+      return `Switch Fireteam → ${unitTag(state, packet.toUnitId)}`;
+    case "arm_taedium_operandi":
+      return `Arm Taedium Operandi (${unitTag(state, packet.unitId)})`;
+    case "break_vessel":
+      return `Break Chthonic Vessel (${unitTag(state, packet.unitId)})`;
+    case "defer_activation":
+      return `Defer ${unitTag(state, packet.unitId)}`;
+    case "attempt_dash":
+      return `Risky Dash (${unitTag(state, packet.unitId)})`;
+    case "declare_charge": {
+      const tgts = packet.targetUnitIds.map((id) => unitTag(state, id)).join(", ");
+      return `Charge ${unitTag(state, packet.unitId)} → ${tgts}`;
+    }
+    case "move_unit": {
+      const verb =
+        packet.mode === "charge"
+          ? "Charge Move"
+          : packet.mode === "retreat"
+          ? "Retreat"
+          : packet.mode === "dash"
+          ? "Dash Move"
+          : "Move";
+      return `${verb} ${unitTag(state, packet.unitId)}`;
+    }
+    case "cast_slavemaster":
+      return `Slavemaster (${packet.command}) ${unitTag(state, packet.yokeFiendId)}`;
+    case "declare_attack": {
+      const act = extractUnitCombatActions(state, ruleset, packet.unitId).find(
+        (a) => a.actionKey === packet.actionKey
+      );
+      const weaponName = act?.shortLabel ?? packet.actionKey;
+      const tgtLabel = packet.targetUnitId
+        ? unitTag(state, packet.targetUnitId)
+        : packet.shrineTerrainId
+        ? "Field Shrine"
+        : packet.targetPoint
+        ? `(${packet.targetPoint.x.toFixed(1)}", ${packet.targetPoint.y.toFixed(1)}")`
+        : "Target";
+      return `${unitTag(state, packet.unitId)}: ${weaponName} → ${tgtLabel}`;
+    }
+    case "resolve_reaction": {
+      const rxName = formatReactionKindTitle(packet.kind);
+      return `Reaction: ${rxName}`;
+    }
+    case "end_activation":
+      return `End Activation (${unitTag(state, packet.unitId)})`;
+  }
+}
+
+function formatReactionKindTitle(kind: string): string {
+  switch (kind) {
+    case "perversion_sin_strip":
+      return "Perversion of God's Laws";
+    case "gap_jump_landing":
+      return "Failed Gap Jump Landing";
+    case "serpent_moon_defense":
+      return "Blessing of the Serpent Moon";
+    case "oracle_beast_cloak":
+      return "Oracle Beast Cloak";
+    case "too_proud_to_fall":
+      return "Too Proud to Fall";
+    case "bow_of_lethe_mode":
+      return "Fell Arrows (Bow of Lethe)";
+    case "scatter_direction":
+      return "Scatter Direction";
+    default:
+      return kind.replaceAll("_", " ");
+  }
+}
+
+export function buildBotActionOverlaySpec(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  decision: TacticalAiDecision
+): BotActionPreviewOverlaySpec {
+  const pkt = decision.packet;
+  const label = formatBotPacketHeadline(state, ruleset, pkt);
+
+  const baseSpec: BotActionPreviewOverlaySpec = {
+    side: pkt.side,
+    actionType: pkt.type,
+    label,
+    reason: decision.reason,
+  };
+
+  if (pkt.type === "deploy_unit") {
+    return {
+      ...baseSpec,
+      ghostPose: {
+        unitId: pkt.unitId,
+        x: pkt.x,
+        y: pkt.y,
+        z: pkt.z ?? 0,
+        rot: pkt.rot ?? (pkt.side === "south" ? 0 : 180),
+        isDeploy: true,
+      },
+    };
+  }
+
+  if (pkt.type === "move_unit") {
+    const p = findUnitProfile(state, pkt.unitId);
+    const u = state.units[pkt.unitId];
+    if (p && u) {
+      const act = state.activeActivation;
+      const rem =
+        pkt.mode === "dash"
+          ? Math.max(0.5, (act?.dashAllowanceInches ?? p.move) - (act?.dashUsedInches ?? 0))
+          : Math.max(0.5, (act?.moveAllowanceInches ?? p.move) - (act?.moveUsedInches ?? 0));
+      const evalPath = evaluateMovePath3D({
+        rawPoints: [
+          { x: u.x, y: u.y },
+          { x: pkt.x, y: pkt.y },
+        ],
+        startZ: u.z,
+        rot: pkt.rot ?? u.rot,
+        base: p.base,
+        effHeight: getEffectiveSilhouetteHeight(p, u, ruleset.statusFlags),
+        maxMove: rem,
+        fly: p.fly,
+        autoSnapZ: true,
+        clampToMove: true,
+        terrain: state.terrain,
+        movementRules: ruleset.movement,
+        blockers: buildActiveBlockersForPreview(state, ruleset, p.id),
+        board: state.board,
+        enemyEngagementBuffer: {
+          opposingSide: oppositeSide(p.side),
+          bufferInches: ruleset.movement.meleeRangeInches,
+          exemptUnitIds: pkt.mode === "charge" ? act?.chargeTargetIds : undefined,
+        },
+      });
+      const pathPoints: Point2D[] =
+        evalPath.clampedPath.length >= 2
+          ? evalPath.clampedPath
+          : [
+              { x: u.x, y: u.y },
+              { x: pkt.x, y: pkt.y },
+            ];
+      return {
+        ...baseSpec,
+        actorUnitId: pkt.unitId,
+        pathPoints,
+        ghostPose: {
+          unitId: pkt.unitId,
+          x: evalPath.landingPos.x,
+          y: evalPath.landingPos.y,
+          z: pkt.z ?? evalPath.landingZ,
+          rot: pkt.rot ?? u.rot,
+        },
+        ...(pkt.mode === "charge" && act?.chargeTargetIds?.length
+          ? { highlightUnitIds: [...act.chargeTargetIds] }
+          : {}),
+      };
+    }
+    return { ...baseSpec, actorUnitId: pkt.unitId };
+  }
+
+  if (pkt.type === "declare_charge") {
+    const u = state.units[pkt.unitId];
+    const primaryTgt = pkt.targetUnitIds[0]
+      ? state.units[pkt.targetUnitIds[0]]
+      : undefined;
+    return {
+      ...baseSpec,
+      actorUnitId: pkt.unitId,
+      highlightUnitIds: [...pkt.targetUnitIds],
+      ...(u && primaryTgt
+        ? {
+            attackLine: {
+              from: { x: u.x, y: u.y },
+              to: { x: primaryTgt.x, y: primaryTgt.y },
+              targetUnitId: pkt.targetUnitIds[0],
+              tone: "charge",
+            },
+          }
+        : {}),
+    };
+  }
+
+  if (pkt.type === "declare_attack") {
+    const atkU = state.units[pkt.unitId];
+    const action = extractUnitCombatActions(state, ruleset, pkt.unitId).find(
+      (a) => a.actionKey === pkt.actionKey
+    );
+    const isSpell = action?.actionMode === "spell";
+    const blastRadiusInches =
+      action && action.parsed.blastRadiusInches > 0
+        ? action.parsed.blastRadiusInches
+        : null;
+
+    let toPt: Point2D | null = null;
+    if (pkt.targetUnitId && state.units[pkt.targetUnitId]) {
+      const tu = state.units[pkt.targetUnitId];
+      toPt = { x: tu.x, y: tu.y };
+    } else if (pkt.targetPoint) {
+      toPt = { x: pkt.targetPoint.x, y: pkt.targetPoint.y };
+    } else if (pkt.shrineTerrainId) {
+      const shrine = state.terrain.find((t) => t.id === pkt.shrineTerrainId);
+      if (shrine && shrine.points.length >= 3) {
+        toPt = polygonCentroid(shrine.points);
+      }
+    }
+
+    return {
+      ...baseSpec,
+      actorUnitId: pkt.unitId,
+      highlightUnitIds: [
+        ...(pkt.targetUnitId ? [pkt.targetUnitId] : []),
+        ...(pkt.extraTargetUnitIds ?? []),
+      ],
+      ...(atkU && toPt
+        ? {
+            attackLine: {
+              from: { x: atkU.x, y: atkU.y },
+              to: toPt,
+              targetUnitId: pkt.targetUnitId ?? null,
+              tone: isSpell ? "spell" : "attack",
+              blastRadiusInches,
+            },
+          }
+        : {}),
+    };
+  }
+
+  if (pkt.type === "cast_slavemaster") {
+    const yfU = state.units[pkt.yokeFiendId];
+    const tgtU = pkt.targetUnitId ? state.units[pkt.targetUnitId] : undefined;
+    return {
+      ...baseSpec,
+      actorUnitId: pkt.unitId,
+      highlightUnitIds: [
+        pkt.yokeFiendId,
+        ...(pkt.targetUnitId ? [pkt.targetUnitId] : []),
+      ],
+      ...(pkt.command === "move" && pkt.moveTo && yfU
+        ? {
+            pathPoints: [
+              { x: yfU.x, y: yfU.y },
+              { x: pkt.moveTo.x, y: pkt.moveTo.y },
+            ],
+            ghostPose: {
+              unitId: pkt.yokeFiendId,
+              x: pkt.moveTo.x,
+              y: pkt.moveTo.y,
+              z: pkt.moveTo.z ?? yfU.z,
+              rot: yfU.rot,
+            },
+          }
+        : {}),
+      ...(yfU && tgtU
+        ? {
+            attackLine: {
+              from: { x: yfU.x, y: yfU.y },
+              to: { x: tgtU.x, y: tgtU.y },
+              targetUnitId: pkt.targetUnitId ?? null,
+              tone: "spell",
+            },
+          }
+        : {}),
+    };
+  }
+
+  if (pkt.type === "resolve_reaction" && state.pendingReaction) {
+    const rx = state.pendingReaction;
+    const actorU = state.units[rx.actorUnitId];
+    const tgtU = rx.targetUnitId ? state.units[rx.targetUnitId] : undefined;
+    let attackLine: BotActionPreviewOverlaySpec["attackLine"] = null;
+    if (rx.kind === "gap_jump_landing" && actorU) {
+      const gj = (rx.payload as { gapJumpEvent?: GapJumpEvent }).gapJumpEvent;
+      const spec =
+        pkt.landingSide === "landing"
+          ? gj?.landingFallLanding
+          : gj?.takeoffFallLanding;
+      if (spec) {
+        attackLine = {
+          from: { x: actorU.x, y: actorU.y },
+          to: { x: spec.pos.x, y: spec.pos.y },
+          tone: "reaction",
+        };
+      }
+    } else if (actorU && tgtU && rx.actorUnitId !== rx.targetUnitId) {
+      attackLine = {
+        from: { x: actorU.x, y: actorU.y },
+        to: { x: tgtU.x, y: tgtU.y },
+        targetUnitId: rx.targetUnitId ?? null,
+        tone: "reaction",
+      };
+    }
+    return {
+      ...baseSpec,
+      actorUnitId: rx.actorUnitId,
+      highlightUnitIds: rx.targetUnitId ? [rx.targetUnitId] : [],
+      attackLine,
+    };
+  }
+
+  if (
+    pkt.type === "start_activation" ||
+    pkt.type === "stand_up_decision" ||
+    pkt.type === "arm_taedium_operandi" ||
+    pkt.type === "break_vessel" ||
+    pkt.type === "defer_activation" ||
+    pkt.type === "attempt_dash" ||
+    pkt.type === "end_activation"
+  ) {
+    return {
+      ...baseSpec,
+      actorUnitId: pkt.unitId,
+    };
+  }
+
+  if (pkt.type === "switch_fireteam_member") {
+    return {
+      ...baseSpec,
+      actorUnitId: pkt.toUnitId,
+      highlightUnitIds: [pkt.fromUnitId],
+    };
+  }
+
+  if (pkt.type === "morphean_mind_decision" && pkt.lockedEnemyUnitId) {
+    return {
+      ...baseSpec,
+      highlightUnitIds: [pkt.lockedEnemyUnitId],
+    };
+  }
+
+  return baseSpec;
+}
+
+/**
+ * Produces explicit UI choice buttons for any active `state.pendingReaction`
+ * so Human players can cleanly resolve reactions AND playtesters can override AI reaction picks.
+ */
+export function describeReactionChoices(
+  state: MatchState,
+  _ruleset: RulesetConstants = v1_0Ruleset
+): PendingReactionPromptSpec | null {
+  const rx = state.pendingReaction;
+  if (!rx) return null;
+
+  const kind = rx.kind as MatchReactionKind;
+  const payload = rx.payload as Record<string, unknown>;
+  const actorLabel = unitTag(state, rx.actorUnitId);
+  const targetLabel = rx.targetUnitId ? unitTag(state, rx.targetUnitId) : "";
+  const side = rx.awaitingSide;
+
+  if (kind === "perversion_sin_strip") {
+    const incomingBlood = Math.max(0, Number(payload.incomingBlood ?? 0));
+    const currentSin =
+      (rx.targetUnitId ? state.units[rx.targetUnitId]?.markers.sin : undefined) ??
+      Number(payload.currentSin ?? 0);
+    const maxRem = Math.max(0, Math.min(incomingBlood, currentSin));
+    const choices: ReactionChoiceOption[] = [];
+    for (let strip = maxRem; strip >= 0; strip--) {
+      const bloodLeft = incomingBlood - strip;
+      choices.push({
+        id: `strip_${strip}`,
+        label:
+          strip === 0
+            ? `Keep +${incomingBlood} Blood (0 Sin stripped)`
+            : `Strip ${strip} Sin (${bloodLeft > 0 ? `+${bloodLeft} Blood` : "0 Blood"})`,
+        tone: strip === maxRem && strip > 0 ? "primary" : "secondary",
+        packet: {
+          type: "resolve_reaction",
+          side,
+          reactionId: rx.id,
+          kind: "perversion_sin_strip",
+          sinToStrip: strip,
+        },
+      });
+    }
+    return {
+      reactionId: rx.id,
+      kind,
+      awaitingSide: side,
+      title: "Perversion of God's Laws",
+      detail: `${state.rosters[side].name} chooses how many Sin markers to strip from ${targetLabel} (max ${maxRem}) instead of placing incoming Blood (${incomingBlood}).`,
+      actorUnitId: rx.actorUnitId,
+      targetUnitId: rx.targetUnitId ?? null,
+      choices,
+    };
+  }
+
+  if (kind === "gap_jump_landing") {
+    const gj = payload.gapJumpEvent as GapJumpEvent | undefined;
+    const tDrop = gj?.takeoffFallLanding?.dropInches ?? 0;
+    const lDrop = gj?.landingFallLanding?.dropInches ?? 0;
+    return {
+      reactionId: rx.id,
+      kind,
+      awaitingSide: side,
+      title: "Failed Gap Jump — Choose Fall Side",
+      detail: `${actorLabel} failed a Gap Jump. ${state.rosters[side].name} picks which side of the gap they fall down.`,
+      actorUnitId: rx.actorUnitId,
+      targetUnitId: rx.targetUnitId ?? null,
+      choices: [
+        {
+          id: "takeoff",
+          label: `Takeoff Side (${tDrop.toFixed(1)}" drop)`,
+          tone: tDrop >= lDrop ? "primary" : "secondary",
+          packet: {
+            type: "resolve_reaction",
+            side,
+            reactionId: rx.id,
+            kind: "gap_jump_landing",
+            landingSide: "takeoff",
+          },
+        },
+        {
+          id: "landing",
+          label: `Landing Side (${lDrop.toFixed(1)}" drop)`,
+          tone: lDrop > tDrop ? "primary" : "secondary",
+          packet: {
+            type: "resolve_reaction",
+            side,
+            reactionId: rx.id,
+            kind: "gap_jump_landing",
+            landingSide: "landing",
+          },
+        },
+      ],
+    };
+  }
+
+  if (kind === "oracle_beast_cloak") {
+    return {
+      reactionId: rx.id,
+      kind,
+      awaitingSide: side,
+      title: "Oracle Beast Cloak",
+      detail: `${targetLabel} was hit by ${actorLabel}. Spend 3 Sin (once per turn) to negate the attack (No Effect)?`,
+      actorUnitId: rx.actorUnitId,
+      targetUnitId: rx.targetUnitId ?? null,
+      choices: [
+        {
+          id: "use",
+          label: "Spend 3 Sin — Negate Attack",
+          tone: "primary",
+          packet: {
+            type: "resolve_reaction",
+            side,
+            reactionId: rx.id,
+            kind: "oracle_beast_cloak",
+            useOracleBeastCloak: true,
+          },
+        },
+        {
+          id: "decline",
+          label: "Decline (Take Injury)",
+          tone: "secondary",
+          packet: {
+            type: "resolve_reaction",
+            side,
+            reactionId: rx.id,
+            kind: "oracle_beast_cloak",
+            useOracleBeastCloak: false,
+          },
+        },
+      ],
+    };
+  }
+
+  if (kind === "too_proud_to_fall") {
+    return {
+      reactionId: rx.id,
+      kind,
+      awaitingSide: side,
+      title: "Too Proud to Fall",
+      detail: `${targetLabel} suffered a DOWN result. Spend 2 Sin to immediately stay standing?`,
+      actorUnitId: rx.actorUnitId,
+      targetUnitId: rx.targetUnitId ?? null,
+      choices: [
+        {
+          id: "use",
+          label: "Spend 2 Sin — Ignore DOWN",
+          tone: "primary",
+          packet: {
+            type: "resolve_reaction",
+            side,
+            reactionId: rx.id,
+            kind: "too_proud_to_fall",
+            useTooProudToFall: true,
+          },
+        },
+        {
+          id: "decline",
+          label: "Decline (Go DOWN)",
+          tone: "secondary",
+          packet: {
+            type: "resolve_reaction",
+            side,
+            reactionId: rx.id,
+            kind: "too_proud_to_fall",
+            useTooProudToFall: false,
+          },
+        },
+      ],
+    };
+  }
+
+  if (kind === "serpent_moon_defense") {
+    const maxSin = Math.max(0, Math.min(6, Number(payload.maxSinAvailable ?? 0)));
+    const tiers: Array<0 | 2 | 4 | 6> = [0, 2, 4, 6].filter(
+      (v): v is 0 | 2 | 4 | 6 => v <= maxSin
+    );
+    return {
+      reactionId: rx.id,
+      kind,
+      awaitingSide: side,
+      title: "Blessing of the Serpent Moon",
+      detail: `${actorLabel} targets ${targetLabel}. Spend 2/4/6 Sin for −1D/−2D/−3D to hit?`,
+      actorUnitId: rx.actorUnitId,
+      targetUnitId: rx.targetUnitId ?? null,
+      choices: tiers.map((sin) => ({
+        id: `sm_${sin}`,
+        label:
+          sin === 0
+            ? "0 Sin (Decline)"
+            : `Spend ${sin} Sin (−${sin / 2}D to hit)`,
+        tone: sin === 2 ? "primary" : "secondary",
+        packet: {
+          type: "resolve_reaction",
+          side,
+          reactionId: rx.id,
+          kind: "serpent_moon_defense",
+          serpentMoonSinSpent: sin,
+        },
+      })),
+    };
+  }
+
+  if (kind === "bow_of_lethe_mode") {
+    return {
+      reactionId: rx.id,
+      kind,
+      awaitingSide: side,
+      title: "Fell Arrows (Bow of Lethe)",
+      detail: `${actorLabel} fires Bow of Lethe at ${targetLabel || "target"}. Choose Fell Arrows mode:`,
+      actorUnitId: rx.actorUnitId,
+      targetUnitId: rx.targetUnitId ?? null,
+      choices: [
+        {
+          id: "injury_dice",
+          label: "+1 INJURY DICE",
+          tone: "primary",
+          packet: {
+            type: "resolve_reaction",
+            side,
+            reactionId: rx.id,
+            kind: "bow_of_lethe_mode",
+            bowOfLetheMode: "injury_dice",
+          },
+        },
+        {
+          id: "ignore_armour",
+          label: "IGNORE ARMOUR",
+          tone: "secondary",
+          packet: {
+            type: "resolve_reaction",
+            side,
+            reactionId: rx.id,
+            kind: "bow_of_lethe_mode",
+            bowOfLetheMode: "ignore_armour",
+          },
+        },
+      ],
+    };
+  }
+
+  if (kind === "scatter_direction") {
+    const dirs: Array<[number, string]> = [
+      [0, "N (0°)"],
+      [45, "NE (45°)"],
+      [90, "E (90°)"],
+      [135, "SE (135°)"],
+      [180, "S (180°)"],
+      [225, "SW (225°)"],
+      [270, "W (270°)"],
+      [315, "NW (315°)"],
+    ];
+    return {
+      reactionId: rx.id,
+      kind,
+      awaitingSide: side,
+      title: "Scatter Direction",
+      detail: `Choose scatter direction for ${actorLabel}'s missed BLAST attack:`,
+      actorUnitId: rx.actorUnitId,
+      targetUnitId: rx.targetUnitId ?? null,
+      choices: dirs.map(([deg, lbl]) => ({
+        id: `deg_${deg}`,
+        label: lbl,
+        tone: "secondary",
+        packet: {
+          type: "resolve_reaction",
+          side,
+          reactionId: rx.id,
+          kind: "scatter_direction",
+          scatterAngleDeg: deg,
+        },
+      })),
+    };
+  }
+
+  return null;
+}
+
+/**
+ * Memoized AI Preview Cache (60fps Canvas Safety):
+ * Strictly computes `chooseNextMatchAction` AT MOST ONCE per committed `EngineStore` state revision.
+ * Repeated reads from Canvas `render()` or mousemove loops return the exact cached object in O(1)
+ * without mutating `MatchState`.
+ */
+export class MemoizedAiPreviewCache {
+  private cachedRevision = -1;
+  private cachedPreview: CachedAiPreview | null = null;
+  private computeCount = 0;
+
+  getComputeCount(): number {
+    return this.computeCount;
+  }
+
+  invalidate(): void {
+    this.cachedRevision = -1;
+    this.cachedPreview = null;
+  }
+
+  getPreview(store: EngineStore): CachedAiPreview | null {
+    const rev = store.getStateRevision();
+    if (rev === this.cachedRevision) {
+      return this.cachedPreview;
+    }
+
+    this.cachedRevision = rev;
+    const state = store.getState();
+    const cfg = state.matchConfig;
+    const sc = state.scenarioState;
+    if (!cfg || !sc || sc.phase === "game_over") {
+      this.cachedPreview = null;
+      return null;
+    }
+
+    const ruleset = store.getRuleset();
+    const awaitingSide = getAwaitingSide(state, ruleset);
+    if (!awaitingSide || !isSideAiControlled(state, awaitingSide)) {
+      this.cachedPreview = null;
+      return null;
+    }
+
+    const descriptor = getScenarioDescriptor(cfg.scenarioId);
+    const decision = chooseNextMatchAction(state, awaitingSide, {
+      ruleset,
+      descriptor,
+    });
+    const overlay = buildBotActionOverlaySpec(state, ruleset, decision);
+    this.computeCount += 1;
+
+    this.cachedPreview = {
+      stateRevision: rev,
+      awaitingSide,
+      decision,
+      overlay,
+      headline: overlay.label,
+    };
+    return this.cachedPreview;
+  }
+
+  confirmCurrentPreview(
+    store: EngineStore
+  ):
+    | { ok: true; summary: string; packet: MatchActionPacket }
+    | { ok: false; reason: string } {
+    const preview = this.getPreview(store);
+    if (!preview) {
+      return { ok: false, reason: "No pending AI bot action to confirm." };
+    }
+    return this.applyPacket(store, preview.decision.packet);
+  }
+
+  applyPacket(
+    store: EngineStore,
+    packet: MatchActionPacket
+  ):
+    | { ok: true; summary: string; packet: MatchActionPacket }
+    | { ok: false; reason: string } {
+    const state = store.getState();
+    const cfg = state.matchConfig;
+    if (!cfg) {
+      return { ok: false, reason: "No active scenario match." };
+    }
+    const ruleset = store.getRuleset();
+    const descriptor = getScenarioDescriptor(cfg.scenarioId);
+    const res = applyMatchAction(state, packet, ruleset, descriptor);
+    if (!res.ok) {
+      return { ok: false, reason: res.reason };
+    }
+    store.replaceMatchState(res.state);
+    return { ok: true, summary: res.summary, packet };
+  }
+
+  /**
+   * Steps through remaining consecutive AI deployment placements (including AI DZ roll-off if active)
+   * and commits the entire wave in a single Undo-compatible `replaceMatchState` snapshot.
+   */
+  autoDeployBotSteps(
+    store: EngineStore,
+    maxSteps = 48
+  ): {
+    ok: boolean;
+    stepsApplied: number;
+    summaries: string[];
+    finalPhase: string;
+    reason?: string;
+  } {
+    const initialState = store.getState();
+    const cfg = initialState.matchConfig;
+    const sc = initialState.scenarioState;
+    if (!cfg || !sc) {
+      return {
+        ok: false,
+        stepsApplied: 0,
+        summaries: [],
+        finalPhase: "sandbox",
+        reason: "No active scenario match.",
+      };
+    }
+
+    const ruleset = store.getRuleset();
+    const descriptor = getScenarioDescriptor(cfg.scenarioId);
+    let working = structuredClone(initialState);
+    const summaries: string[] = [];
+
+    for (let i = 0; i < maxSteps; i++) {
+      const phase = working.scenarioState?.phase;
+      if (phase !== "deployment" && phase !== "deployment_rolloff") {
+        break;
+      }
+      const awaiting = getAwaitingSide(working, ruleset);
+      if (!awaiting || !isSideAiControlled(working, awaiting)) {
+        break;
+      }
+      const decision = chooseNextMatchAction(working, awaiting, {
+        ruleset,
+        descriptor,
+      });
+      const res = applyMatchAction(working, decision.packet, ruleset, descriptor);
+      if (!res.ok) {
+        return {
+          ok: false,
+          stepsApplied: summaries.length,
+          summaries,
+          finalPhase: working.scenarioState?.phase ?? "sandbox",
+          reason: res.reason,
+        };
+      }
+      working = res.state;
+      summaries.push(res.summary);
+    }
+
+    if (summaries.length > 0) {
+      store.replaceMatchState(working);
+    }
+
+    return {
+      ok: true,
+      stepsApplied: summaries.length,
+      summaries,
+      finalPhase: store.getState().scenarioState?.phase ?? "sandbox",
+    };
+  }
+}

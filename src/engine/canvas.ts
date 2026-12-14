@@ -74,6 +74,7 @@ import {
   drawUnitDragDistanceBadge,
   drawPolygonVertexHandles,
   drawCombatTargetingOverlay,
+  drawBotPreviewOverlay,
   drawScenarioOverlayUnderlay,
   drawScenarioOverlayTop,
 } from "./canvas/drawOverlays";
@@ -2078,6 +2079,14 @@ export class BattlefieldCanvas {
     // 8.6. Active XCOM Combat Targeting Ray & BLAST Splash Overlay
     if (!activeDragVisuals && this.store.getCombatTargeting()) {
       drawCombatTargetingOverlay(rc, ctx);
+    }
+
+    // 8.65. Memoized Pending AI Bot Preview Overlay (read-only O(1) cache, never runs AI search per frame)
+    if (!activeDragVisuals) {
+      const botPreview = this.callbacks.getBotPreviewOverlay?.() ?? null;
+      if (botPreview) {
+        drawBotPreviewOverlay(rc, ctx, botPreview);
+      }
     }
 
     // 9. Live Drag Ruler Distance Pill (on top of tokens so never obscured)

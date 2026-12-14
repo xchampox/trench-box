@@ -4,10 +4,12 @@ import type {
   BattlefieldArchetypeId,
   MatchSymmetryMode,
   Side,
+  SideControllerKind,
   UnitProfile,
 } from "../engine/types";
 import { parseTrenchCompanionWarband } from "../importers/trenchCompanion";
 import {
+  APP_VERSION_BADGE_TEXT,
   extractInitialKeywordMarkers,
   generateVerifiedBattlefield,
   getScenarioDescriptor,
@@ -74,6 +76,8 @@ export class MatchSetupModal {
 
   private southForceKey = "preset:new_antioch_800";
   private northForceKey = "preset:court_pride_800";
+  private controllers: { south: SideControllerKind; north: SideControllerKind } =
+    { south: "human", north: "ai" };
   private customJsonBySide: Record<Side, string> = { south: "", north: "" };
   private customEditorOpenSide: Side | null = null;
 
@@ -116,6 +120,12 @@ export class MatchSetupModal {
       this.archetype = curCfg.archetype;
       this.symmetry = curCfg.symmetry;
       this.seedInput = String(curCfg.seed);
+      if (curCfg.controllers) {
+        this.controllers = {
+          south: curCfg.controllers.south,
+          north: curCfg.controllers.north,
+        };
+      }
       const bw = this.store.getState().board.width;
       this.boardSize = bw >= 44 ? 48 : 36;
     }
@@ -429,6 +439,10 @@ export class MatchSetupModal {
           seed: gen.seed,
           archetype: gen.archetype,
           symmetry: gen.symmetry,
+          controllers: {
+            south: this.controllers.south,
+            north: this.controllers.north,
+          },
         },
         terrain: gen.terrain,
         deploymentZones: gen.deploymentZones,
@@ -488,9 +502,21 @@ export class MatchSetupModal {
       `;
     }
 
+    const ctrl = this.controllers[side];
+
     return `
       <div class="msm-force-card msm-force-${side}">
-        <label class="field-label" for="msm-force-sel-${side}">${title}</label>
+        <div class="msm-force-head">
+          <label class="field-label no-margin" for="msm-force-sel-${side}">${title}</label>
+          <div class="segmented-group msm-ctrl-seg" role="group" aria-label="${side} controller">
+            <button type="button" class="seg-btn ${
+              ctrl === "human" ? "active" : ""
+            }" data-msm-ctrl="${side}:human" title="Human player controls ${side}">👤 Human</button>
+            <button type="button" class="seg-btn ${
+              ctrl === "ai" ? "active" : ""
+            }" data-msm-ctrl="${side}:ai" title="Sparring AI Bot controls ${side}">🤖 AI Bot</button>
+          </div>
+        </div>
         <select id="msm-force-sel-${side}" class="field-input compact-select" data-msm-force-sel="${side}">
           ${opts
             .map(
@@ -540,7 +566,7 @@ export class MatchSetupModal {
           <div class="pop-head-title-row">
             <span class="drag-grip" aria-hidden="true">⠿</span>
             <div>
-              <h3 id="msm-title">⚔ Match Setup &amp; Engine-Verified v1.1 Map Generator</h3>
+              <h3 id="msm-title">⚔ Match Setup &amp; Map Generator <span class="ruleset-badge msm-ver-badge">${APP_VERSION_BADGE_TEXT}</span></h3>
               <span class="rs-micro-hint">Rulebook v1.1 Golden Rules of Terrain (pp. 29–32) &amp; Scenario 1 Loop (pp. 77–79)</span>
             </div>
           </div>
@@ -696,6 +722,29 @@ export class MatchSetupModal {
         ${
           this.launchMode === "scenario_match"
             ? `
+              <div class="msm-ctrl-bar">
+                <span class="rs-micro-hint">Match Mode:</span>
+                <div class="segmented-group" role="group" aria-label="Quick Controller Presets">
+                  <button type="button" class="seg-btn ${
+                    this.controllers.south === "human" &&
+                    this.controllers.north === "ai"
+                      ? "active"
+                      : ""
+                  }" data-msm-ctrl-preset="human_ai">👤 vs 🤖 Sparring Bot</button>
+                  <button type="button" class="seg-btn ${
+                    this.controllers.south === "human" &&
+                    this.controllers.north === "human"
+                      ? "active"
+                      : ""
+                  }" data-msm-ctrl-preset="human_human">👤 vs 👤 Hotseat</button>
+                  <button type="button" class="seg-btn ${
+                    this.controllers.south === "ai" &&
+                    this.controllers.north === "ai"
+                      ? "active"
+                      : ""
+                  }" data-msm-ctrl-preset="ai_ai">🤖 vs 🤖 Bot Duel</button>
+                </div>
+              </div>
               <div class="msm-forces-grid">
                 ${this.renderForceCard("south")}
                 ${this.renderForceCard("north")}
@@ -856,6 +905,37 @@ export class MatchSetupModal {
           this.customJsonBySide[side] = text;
           if (side === "south") this.southForceKey = "custom_json";
           else this.northForceKey = "custom_json";
+          this.render();
+        });
+      });
+
+    this.backdropEl
+      .querySelectorAll<HTMLButtonElement>("[data-msm-ctrl]")
+      .forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const [sideStr, kindStr] = (btn.dataset.msmCtrl ?? "").split(":");
+          if (
+            (sideStr === "south" || sideStr === "north") &&
+            (kindStr === "human" || kindStr === "ai")
+          ) {
+            this.controllers[sideStr] = kindStr;
+            this.render();
+          }
+        });
+      });
+
+    this.backdropEl
+      .querySelectorAll<HTMLButtonElement>("[data-msm-ctrl-preset]")
+      .forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const preset = btn.dataset.msmCtrlPreset;
+          if (preset === "human_ai") {
+            this.controllers = { south: "human", north: "ai" };
+          } else if (preset === "human_human") {
+            this.controllers = { south: "human", north: "human" };
+          } else if (preset === "ai_ai") {
+            this.controllers = { south: "ai", north: "ai" };
+          }
           this.render();
         });
       });

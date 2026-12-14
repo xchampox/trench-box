@@ -12,6 +12,7 @@ import type {
 import type {
   ActiveDragAllowanceMode,
   BoardConfig,
+  BotActionPreviewOverlaySpec,
   CanvasLabelMode,
   ClimbEvent,
   DangerousTerrainEvent,
@@ -98,6 +99,7 @@ export interface BattlefieldCanvasCallbacks {
   getScenarioOverlay?: (
     cursorWorld: Point2D | null
   ) => ScenarioCanvasOverlaySpec | null;
+  getBotPreviewOverlay?: () => BotActionPreviewOverlaySpec | null;
   onPickDeployPoint?: (unitId: string, worldPoint: Point2D) => boolean;
   /** Live rendered height in CSS px of any top-center HUD (`TurnHud` / phase drawers / ribbon) so camera framing keeps North DZ visible below open drawers. */
   getTopHudInsetPx?: () => number;

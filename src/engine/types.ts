@@ -359,12 +359,18 @@ export type MatchPhase =
   | "morale"
   | "game_over";
 
+export type SideControllerKind = "human" | "ai";
+
 export interface MatchConfig {
   scenarioId: string;
   scenarioName: string;
   seed: number;
   archetype: BattlefieldArchetypeId;
   symmetry: MatchSymmetryMode;
+  controllers?: {
+    south: SideControllerKind;
+    north: SideControllerKind;
+  };
   terrainBuilderSide?: Side;
   terrainEditedManually?: boolean;
 }
@@ -985,6 +991,31 @@ export interface ScenarioCanvasOverlaySpec {
   guideLines: ScenarioCanvasGuideLine[];
   deployGhost?: ScenarioCanvasDeployGhost | null;
   objectives: ScenarioCanvasObjectiveOverlay[];
+}
+
+export interface BotActionPreviewOverlaySpec {
+  side: Side;
+  actionType: string;
+  label: string;
+  reason: string;
+  actorUnitId?: string | null;
+  ghostPose?: {
+    unitId: string;
+    x: number;
+    y: number;
+    z: number;
+    rot: number;
+    isDeploy?: boolean;
+  } | null;
+  pathPoints?: Point2D[];
+  attackLine?: {
+    from: Point2D;
+    to: Point2D;
+    targetUnitId?: string | null;
+    tone: "attack" | "spell" | "charge" | "reaction";
+    blastRadiusInches?: number | null;
+  } | null;
+  highlightUnitIds?: string[];
 }
 
 export interface UnitSpatialOverlaySpec {

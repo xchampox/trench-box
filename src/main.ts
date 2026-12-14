@@ -9,7 +9,9 @@ import {
   buildUnitSpatialOverlaySpec,
   CLAIM_NO_MANS_LAND_SCENARIO,
   getScenarioDescriptor,
+  MemoizedAiPreviewCache,
   v1_0Ruleset,
+  type MatchActionPacket,
 } from "./rulesets/v1_0";
 import "./style.css";
 import { ActivationBar } from "./ui/activationBar";
@@ -173,6 +175,59 @@ function bootstrap(): void {
   const store = new EngineStore(v1_0Ruleset);
   store.registerScenarioHooks(CLAIM_NO_MANS_LAND_SCENARIO.buildLifecycleHooks());
 
+  const aiPreviewCache = new MemoizedAiPreviewCache();
+  let autoDeployBotActive = false;
+  let autoDeployBotScheduled = false;
+
+  const confirmBotAction = (): boolean => {
+    const res = aiPreviewCache.confirmCurrentPreview(store);
+    if (!res.ok) {
+      showToast(res.reason, "error");
+      return false;
+    }
+    showToast(`🤖 ${res.summary}`, "info");
+    return true;
+  };
+
+  const applyReactionPacket = (packet: MatchActionPacket): boolean => {
+    const res = aiPreviewCache.applyPacket(store, packet);
+    if (!res.ok) {
+      showToast(res.reason, "error");
+      return false;
+    }
+    showToast(`⚡ ${res.summary}`, "success");
+    return true;
+  };
+
+  const triggerAutoDeployBot = (): void => {
+    autoDeployBotActive = true;
+    const res = aiPreviewCache.autoDeployBotSteps(store);
+    if (!res.ok) {
+      showToast(res.reason ?? "Auto-Deploy Bot failed.", "error");
+      return;
+    }
+    if (res.finalPhase !== "deployment" && res.finalPhase !== "deployment_rolloff") {
+      autoDeployBotActive = false;
+    }
+    if (res.stepsApplied > 0) {
+      const tail =
+        res.finalPhase === "initiative"
+          ? " — Turn 1 Initiative started!"
+          : " (Bot will auto-deploy after each of your remaining drops).";
+      showToast(
+        `🤖 Auto-deployed ${res.stepsApplied} Bot placement${
+          res.stepsApplied === 1 ? "" : "s"
+        }${tail}`,
+        "success"
+      );
+    } else {
+      showToast(
+        "🤖 Auto-Deploy Bot armed — Bot will automatically place its models after your drops.",
+        "info"
+      );
+    }
+  };
+
   let topBar: TopBar | null = null;
   let turnHud: TurnHud | null = null;
 
@@ -272,6 +327,33 @@ function bootstrap(): void {
 
   store.subscribe(() => {
     refreshXcomHoverCard();
+    const ph = store.getState().scenarioState?.phase;
+    if (ph !== "deployment" && ph !== "deployment_rolloff") {
+      autoDeployBotActive = false;
+    } else if (
+      autoDeployBotActive &&
+      !autoDeployBotScheduled &&
+      aiPreviewCache.getPreview(store)
+    ) {
+      autoDeployBotScheduled = true;
+      window.setTimeout(() => {
+        autoDeployBotScheduled = false;
+        if (!autoDeployBotActive) return;
+        const stepRes = aiPreviewCache.autoDeployBotSteps(store);
+        if (
+          stepRes.finalPhase !== "deployment" &&
+          stepRes.finalPhase !== "deployment_rolloff"
+        ) {
+          autoDeployBotActive = false;
+          if (stepRes.stepsApplied > 0 && stepRes.finalPhase === "initiative") {
+            showToast(
+              "🤖 Bot finished deployment — Turn 1 Initiative started!",
+              "success"
+            );
+          }
+        }
+      }, 0);
+    }
   });
 
   const topCenterHudEl = document.createElement("div");
@@ -328,6 +410,7 @@ function bootstrap(): void {
         cursorWorld
       );
     },
+    getBotPreviewOverlay: () => aiPreviewCache.getPreview(store)?.overlay ?? null,
     onPickDeployPoint: (unitId, worldPoint) =>
       turnHud ? turnHud.handleCanvasDeployPick(unitId, worldPoint) : false,
     validateUnitDrop: (input) => {
@@ -384,6 +467,7 @@ function bootstrap(): void {
     onLayoutChanged: () => {
       window.requestAnimationFrame(() => canvas.ensureTopHudClearance());
     },
+    onAutoDeployBot: () => triggerAutoDeployBot(),
   });
 
   const activationRibbon = new ActivationRibbon(topCenterHudEl, store, {
@@ -403,6 +487,14 @@ function bootstrap(): void {
     onToast: (msg, tone) => showToast(msg, tone),
     onPanToUnit: (unitId) => panToUnit(unitId),
     isClimbPromptOpen: () => assistToast.isOpen(),
+    aiPreviewCache,
+    onConfirmBotAction: () => {
+      confirmBotAction();
+    },
+    onAutoDeployBot: () => triggerAutoDeployBot(),
+    onApplyReactionPacket: (packet) => {
+      applyReactionPacket(packet);
+    },
     onOpenCombatPanel: (unitId, opts) => {
       combatPanel.openForUnit(unitId, opts);
     },
@@ -462,6 +554,7 @@ function bootstrap(): void {
     onRequestClearTable: () => openClearModal(),
     onOpenWarbandImport: () => warbandModal.open(),
     onOpenMatchSetup: () => matchSetupModal.open(),
+    onToast: (msg, tone) => showToast(msg, tone),
   });
 
   new SpawnerDrawer(leftDrawerEl, store, {
@@ -656,6 +749,10 @@ function bootstrap(): void {
 
     // Escape mid-drag cancels active drag cleanly with zero Undo entry; next dismisses popovers, Assist toast, and unpinned LoS
     if (e.key === "Escape") {
+      if (topBar?.closeBugReportPopover()) {
+        e.preventDefault();
+        return;
+      }
       if (canvas.cancelActiveDrag()) {
         e.preventDefault();
         return;
@@ -756,6 +853,16 @@ function bootstrap(): void {
 
     if (e.code === "Space") {
       e.preventDefault();
+      if (
+        !topBar?.isBugReportOpen() &&
+        !canvas.isDraggingUnit() &&
+        aiPreviewCache.getPreview(store)
+      ) {
+        if (!e.repeat) {
+          confirmBotAction();
+        }
+        return;
+      }
       canvas.setSpacePressed(true);
       return;
     }

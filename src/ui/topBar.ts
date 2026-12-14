@@ -5,6 +5,14 @@ import type {
   CanvasLabelMode,
   MoveCapMode,
 } from "../engine/types";
+import {
+  APP_VERSION_BADGE_TEXT,
+  buildBugReportBundle,
+  buildBugReportFilename,
+  buildGitHubIssueUrl,
+  serializeBugReportBundle,
+} from "../rulesets/v1_0";
+import type { ToastTone } from "./rightSidebar";
 
 export interface TopBarCallbacks {
   onFitBoard: () => void;
@@ -13,6 +21,7 @@ export interface TopBarCallbacks {
   onRequestClearTable: () => void;
   onOpenWarbandImport: () => void;
   onOpenMatchSetup: () => void;
+  onToast?: (message: string, tone?: ToastTone) => void;
 }
 
 export class TopBar {
@@ -37,6 +46,12 @@ export class TopBar {
   private losClearBtn!: HTMLButtonElement;
   private auraPillsContainer!: HTMLDivElement;
   private deleteBtn!: HTMLButtonElement;
+  private reportBugBtn!: HTMLButtonElement;
+  private bugPopoverEl!: HTMLDivElement;
+  private bugNoteInputEl!: HTMLInputElement;
+  private bugMetaEl!: HTMLDivElement;
+  private bugPopoverOpen = false;
+  private callbacks: TopBarCallbacks;
 
   constructor(
     container: HTMLElement,
@@ -45,10 +60,23 @@ export class TopBar {
   ) {
     this.root = container;
     this.store = store;
+    this.callbacks = callbacks;
 
     this.buildDOM(callbacks);
     this.syncFromStore();
     this.store.subscribe(() => this.syncFromStore());
+  }
+
+  isBugReportOpen(): boolean {
+    return this.bugPopoverOpen;
+  }
+
+  closeBugReportPopover(): boolean {
+    if (!this.bugPopoverOpen) return false;
+    this.bugPopoverOpen = false;
+    this.bugPopoverEl.classList.add("hidden");
+    this.reportBugBtn.classList.remove("active");
+    return true;
   }
 
   private buildDOM(callbacks: TopBarCallbacks): void {
@@ -62,7 +90,7 @@ export class TopBar {
         <div class="brand-title">
           <span class="brand-mark">☩</span>
           <span class="brand-name">TRENCH BOX</span>
-          <span class="ruleset-badge" title="${ruleset.label}">${ruleset.id.replace("_", ".")}</span>
+          <span class="ruleset-badge" title="Trench Box ${APP_VERSION_BADGE_TEXT}">${APP_VERSION_BADGE_TEXT}</span>
         </div>
         <div class="tb-divider"></div>
         <button type="button" class="tb-btn tb-match-btn" id="tb-open-match-setup" title="Launch Scenario 1 (Claim No Man's Land) Match or Generate Seeded v1.1 Battlefield Terrain">
@@ -142,6 +170,41 @@ export class TopBar {
       </div>
 
       <div class="topbar-group topbar-right-group">
+        <div class="tb-bug-anchor">
+          <button type="button" class="tb-btn tb-bug-btn" id="tb-report-bug" title="Export compact replay JSON for Discord or GitHub bug reports">
+            🐛 Report Bug
+          </button>
+          <div id="tb-bug-popover" class="tb-bug-popover hidden" role="dialog" aria-label="Report Bug &amp; Export Replay">
+            <div class="tb-bug-head">
+              <strong>🐛 Report Bug (${APP_VERSION_BADGE_TEXT})</strong>
+              <button type="button" id="tb-bug-close" class="mini-btn" title="Close (Esc)">✕</button>
+            </div>
+            <div class="tb-bug-meta" id="tb-bug-meta"></div>
+            <label class="tb-bug-note-wrap">
+              <span class="rs-micro-hint">Optional 1-line note:</span>
+              <input
+                type="text"
+                id="tb-bug-note"
+                class="field-input tb-bug-note-input"
+                maxlength="160"
+                placeholder="e.g. Bot skipped shot on Turn 2..."
+              />
+            </label>
+            <div class="tb-bug-actions">
+              <button type="button" id="tb-bug-copy" class="action-btn primary-btn compact-btn">
+                📋 Copy Bug Replay
+              </button>
+              <div class="tb-bug-secondary-row">
+                <button type="button" id="tb-bug-download" class="action-btn secondary-btn compact-btn">
+                  💾 Download .json
+                </button>
+                <button type="button" id="tb-bug-github" class="action-btn ghost-btn compact-btn">
+                  ↗ Open GitHub Issue
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
         <button type="button" class="tb-btn tb-danger-subtle" id="tb-delete" title="Delete Selected Entity (Delete)">
           ✕ Delete
         </button>
@@ -175,6 +238,115 @@ export class TopBar {
       this.root.querySelector<HTMLButtonElement>("#tb-los-pin")!;
     this.losClearBtn =
       this.root.querySelector<HTMLButtonElement>("#tb-los-clear")!;
+    this.reportBugBtn =
+      this.root.querySelector<HTMLButtonElement>("#tb-report-bug")!;
+    this.bugPopoverEl =
+      this.root.querySelector<HTMLDivElement>("#tb-bug-popover")!;
+    this.bugNoteInputEl =
+      this.root.querySelector<HTMLInputElement>("#tb-bug-note")!;
+    this.bugMetaEl =
+      this.root.querySelector<HTMLDivElement>("#tb-bug-meta")!;
+
+    this.reportBugBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.bugPopoverOpen = !this.bugPopoverOpen;
+      this.bugPopoverEl.classList.toggle("hidden", !this.bugPopoverOpen);
+      this.reportBugBtn.classList.toggle("active", this.bugPopoverOpen);
+      if (this.bugPopoverOpen) {
+        this.refreshBugPopoverMeta();
+        this.bugNoteInputEl.focus();
+      }
+    });
+
+    this.bugPopoverEl.addEventListener("pointerdown", (e) => e.stopPropagation());
+    this.bugPopoverEl.addEventListener("click", (e) => e.stopPropagation());
+
+    this.root
+      .querySelector<HTMLButtonElement>("#tb-bug-close")!
+      .addEventListener("click", () => this.closeBugReportPopover());
+
+    this.bugNoteInputEl.addEventListener("input", () => {
+      if (this.bugPopoverOpen) this.refreshBugPopoverMeta();
+    });
+
+    this.root
+      .querySelector<HTMLButtonElement>("#tb-bug-copy")!
+      .addEventListener("click", async () => {
+        const bundle = buildBugReportBundle(
+          this.store.getState(),
+          this.bugNoteInputEl.value,
+          this.store.getRuleset()
+        );
+        const payload = serializeBugReportBundle(bundle);
+        try {
+          await navigator.clipboard.writeText(payload);
+        } catch {
+          const ta = document.createElement("textarea");
+          ta.value = payload;
+          ta.style.position = "fixed";
+          ta.style.opacity = "0";
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand("copy");
+          ta.remove();
+        }
+        this.callbacks.onToast?.(
+          "Bug replay copied — hit Ctrl+V in Discord (auto-attaches as message.txt) or GitHub.",
+          "success"
+        );
+        this.closeBugReportPopover();
+      });
+
+    this.root
+      .querySelector<HTMLButtonElement>("#tb-bug-download")!
+      .addEventListener("click", () => {
+        const bundle = buildBugReportBundle(
+          this.store.getState(),
+          this.bugNoteInputEl.value,
+          this.store.getRuleset()
+        );
+        const payload = serializeBugReportBundle(bundle);
+        const filename = buildBugReportFilename(bundle);
+        const blob = new Blob([payload], { type: "application/json" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+        this.callbacks.onToast?.(`Downloaded ${filename}`, "info");
+        this.closeBugReportPopover();
+      });
+
+    this.root
+      .querySelector<HTMLButtonElement>("#tb-bug-github")!
+      .addEventListener("click", () => {
+        const bundle = buildBugReportBundle(
+          this.store.getState(),
+          this.bugNoteInputEl.value,
+          this.store.getRuleset()
+        );
+        const url = buildGitHubIssueUrl(bundle);
+        window.open(url, "_blank", "noopener,noreferrer");
+        this.callbacks.onToast?.(
+          "Opened GitHub Issue template — paste (Ctrl+V) or attach your copied replay JSON.",
+          "info"
+        );
+      });
+
+    document.addEventListener("click", (e) => {
+      if (!this.bugPopoverOpen) return;
+      const target = e.target as Node | null;
+      if (
+        target &&
+        !this.bugPopoverEl.contains(target) &&
+        !this.reportBugBtn.contains(target)
+      ) {
+        this.closeBugReportPopover();
+      }
+    });
 
     this.autoZBtn.addEventListener("click", () =>
       this.store.toggleAutoSnapZ()
@@ -268,7 +440,23 @@ export class TopBar {
     this.coordsEl.classList.toggle("out-of-bounds", !telemetry.inBounds);
   }
 
+  private refreshBugPopoverMeta(): void {
+    const bundle = buildBugReportBundle(
+      this.store.getState(),
+      this.bugNoteInputEl.value,
+      this.store.getRuleset()
+    );
+    const bytes = serializeBugReportBundle(bundle).length;
+    const kb = (bytes / 1024).toFixed(1);
+    const seedLabel =
+      bundle.seed !== null ? `Seed ${bundle.seed}` : "Sandbox (custom)";
+    this.bugMetaEl.textContent = `${seedLabel} • T${bundle.turn} ${bundle.phase} • ${bundle.actionLog.length} actions • ${bundle.unitsSnapshot.length} units • ${kb} KB`;
+  }
+
   private syncFromStore(): void {
+    if (this.bugPopoverOpen) {
+      this.refreshBugPopoverMeta();
+    }
     const undoCount = this.store.getUndoCount();
     const redoCount = this.store.getRedoCount();
     this.undoBtn.textContent = `↶ Undo (${undoCount})`;
