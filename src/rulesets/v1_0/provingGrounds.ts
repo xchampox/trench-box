@@ -1,0 +1,567 @@
+import {
+  localToWorld,
+  normalizeDegrees,
+  roundCoord,
+} from "../../engine/geometry";
+import { createBlankMatchState } from "../../engine/state";
+import type {
+  CombatLogEntry,
+  DeploymentZone,
+  MatchState,
+  Point2D,
+  RulesetConstants,
+  ScenarioMarker,
+  Side,
+  TerrainPartRole,
+  TerrainPiece,
+  UnitState,
+} from "../../engine/types";
+import { v1_0Ruleset } from "./index";
+import {
+  CLAIM_NO_MANS_LAND_BASE_DEEDS,
+  CLAIM_NO_MANS_LAND_SCENARIO,
+} from "./scenarios/claimNoMansLand";
+import { instantiateStarterWarbandPreset } from "./starterPresets";
+import { TERRAIN_PREFABS_V1_1 } from "./terrainPrefabs";
+
+export interface ProvingGroundBenchSpec {
+  id: string;
+  title: string;
+  subtitle: string;
+  checklist: string[];
+  buildState: () => MatchState;
+}
+
+export interface ProvingGroundUnitPlacement {
+  x: number;
+  y: number;
+  z?: number;
+  rot?: number;
+  markers?: Record<string, number>;
+  flags?: string[];
+  notes?: string;
+}
+
+export interface ProvingGroundPrefabPlacementOptions {
+  idPrefix: string;
+  center: Point2D;
+  rotDeg?: number;
+  label?: string;
+  compoundId?: string;
+  objectiveId?: string;
+  locked?: boolean;
+}
+
+/**
+ * Instantiates a registered v1.1 terrain prefab (`TERRAIN_PREFABS_V1_1`) at `(center, rotDeg)`
+ * with deterministic IDs and optional `compoundId` / `objectiveId` wiring.
+ */
+export function instantiateProvingGroundPrefab(
+  prefabId: string,
+  opts: ProvingGroundPrefabPlacementOptions
+): TerrainPiece[] {
+  const prefab = TERRAIN_PREFABS_V1_1.find((p) => p.id === prefabId);
+  if (!prefab) {
+    throw new Error(`Proving Ground references missing terrain prefab "${prefabId}".`);
+  }
+
+  const rotDeg = normalizeDegrees(opts.rotDeg ?? 0);
+  const baseName = opts.label?.trim() || prefab.shortLabel;
+  const isCompound =
+    prefab.isCompound || prefab.parts.length > 1 || Boolean(opts.compoundId);
+  const compoundId = isCompound
+    ? opts.compoundId ?? `cmp_${opts.idPrefix}`
+    : undefined;
+
+  return prefab.parts.map((part, idx) => {
+    const worldPts = part.localPoints.map((lp) => {
+      const wp = localToWorld(lp, opts.center, rotDeg);
+      return { x: roundCoord(wp.x), y: roundCoord(wp.y) };
+    });
+    return {
+      id: `${opts.idPrefix}_${part.partKey || idx + 1}`,
+      label: isCompound ? `${baseName} • ${part.label}` : baseName,
+      presetId: part.presetId,
+      floorZ: roundCoord(part.floorZ),
+      blockingZ: roundCoord(part.blockingZ),
+      ...(part.undersideZ !== undefined
+        ? { undersideZ: roundCoord(part.undersideZ) }
+        : {}),
+      tags: [...part.tags],
+      locked: Boolean(opts.locked),
+      points: worldPts,
+      ...(compoundId ? { compoundId, compoundLabel: baseName } : {}),
+      partRole: part.partRole,
+      ...(opts.objectiveId ? { objectiveId: opts.objectiveId } : {}),
+    };
+  });
+}
+
+export function makeProvingGroundRectPoints(
+  minX: number,
+  minY: number,
+  maxX: number,
+  maxY: number
+): Point2D[] {
+  return [
+    { x: roundCoord(minX), y: roundCoord(minY) },
+    { x: roundCoord(maxX), y: roundCoord(minY) },
+    { x: roundCoord(maxX), y: roundCoord(maxY) },
+    { x: roundCoord(minX), y: roundCoord(maxY) },
+  ];
+}
+
+export function makeProvingGroundCustomPiece(input: {
+  id: string;
+  label: string;
+  presetId: string;
+  floorZ: number;
+  blockingZ: number;
+  undersideZ?: number;
+  tags: string[];
+  points: Point2D[];
+  partRole?: TerrainPartRole;
+  compoundId?: string;
+  compoundLabel?: string;
+  objectiveId?: string;
+  locked?: boolean;
+}): TerrainPiece {
+  return {
+    id: input.id,
+    label: input.label,
+    presetId: input.presetId,
+    floorZ: roundCoord(input.floorZ),
+    blockingZ: roundCoord(input.blockingZ),
+    ...(input.undersideZ !== undefined
+      ? { undersideZ: roundCoord(input.undersideZ) }
+      : {}),
+    tags: [...input.tags],
+    locked: Boolean(input.locked),
+    points: input.points.map((pt) => ({
+      x: roundCoord(pt.x),
+      y: roundCoord(pt.y),
+    })),
+    ...(input.partRole ? { partRole: input.partRole } : {}),
+    ...(input.compoundId
+      ? {
+          compoundId: input.compoundId,
+          compoundLabel: input.compoundLabel ?? input.label,
+        }
+      : {}),
+    ...(input.objectiveId ? { objectiveId: input.objectiveId } : {}),
+  };
+}
+
+function buildProvingGroundGuideLog(
+  benchId: string,
+  checklist: readonly string[]
+): CombatLogEntry[] {
+  const baseTimestamp = 1700000000000;
+  return checklist.map((line, idx) => {
+    const colonIdx = line.indexOf(":");
+    const heading =
+      colonIdx > 0 ? line.slice(0, colonIdx).trim() : `Station ${idx + 1}`;
+    const detail = colonIdx > 0 ? line.slice(colonIdx + 1).trim() : line;
+    return {
+      id: `pg_${benchId}_guide_${idx + 1}`,
+      timestamp: baseTimestamp + idx,
+      turn: 1,
+      kind: "spell",
+      attackerId: "proving_ground",
+      attackerLabel: "[PROVING GROUND]",
+      weaponOrSpellLabel: heading,
+      targetLabel: detail,
+      actionOutcome: "NO_ROLL",
+      targets: [],
+    };
+  });
+}
+
+export interface BuildProvingGroundMatchInput {
+  benchId: string;
+  seed: number;
+  board?: { width: number; height: number };
+  southPresetId: string;
+  northPresetId: string;
+  southPlacements: Record<string, ProvingGroundUnitPlacement>;
+  northPlacements: Record<string, ProvingGroundUnitPlacement>;
+  terrain: TerrainPiece[];
+  scenarioMarkers: ScenarioMarker[];
+  checklist: readonly string[];
+  note?: string;
+  ruleset?: RulesetConstants;
+}
+
+/**
+ * Reusable Scenario 1 (`Claim No Man's Land`) Turn 1 Activation 1 state builder for
+ * Proving Ground test benches (`south: "human"`, `north: "ai"`).
+ */
+export function buildProvingGroundMatchState(
+  input: BuildProvingGroundMatchInput
+): MatchState {
+  const ruleset = input.ruleset ?? v1_0Ruleset;
+  const board = input.board ?? { width: 36, height: 36 };
+  const state = createBlankMatchState(ruleset, board);
+
+  const southBuilt = instantiateStarterWarbandPreset(
+    ruleset,
+    input.southPresetId,
+    "south",
+    { deterministicIds: true }
+  );
+  const northBuilt = instantiateStarterWarbandPreset(
+    ruleset,
+    input.northPresetId,
+    "north",
+    { deterministicIds: true }
+  );
+
+  state.turn = 1;
+  state.maxTurns = CLAIM_NO_MANS_LAND_SCENARIO.maxTurns;
+  state.activeSide = "south";
+  state.activeActivation = null;
+  state.pendingReaction = null;
+  state.rosters = {
+    south: {
+      name: southBuilt.name,
+      faction: southBuilt.faction,
+      profiles: southBuilt.profiles,
+    },
+    north: {
+      name: northBuilt.name,
+      faction: northBuilt.faction,
+      profiles: northBuilt.profiles,
+    },
+  };
+
+  const dzDepth = 6;
+  const deploymentZones: DeploymentZone[] = [
+    {
+      id: `pg_${input.benchId}_dz_south`,
+      side: "south",
+      label: "South Deployment Zone",
+      points: makeProvingGroundRectPoints(0, 0, board.width, dzDepth),
+    },
+    {
+      id: `pg_${input.benchId}_dz_north`,
+      side: "north",
+      label: "North Deployment Zone",
+      points: makeProvingGroundRectPoints(
+        0,
+        board.height - dzDepth,
+        board.width,
+        board.height
+      ),
+    },
+  ];
+  state.deploymentZones = deploymentZones;
+  state.terrain = input.terrain;
+  state.scenarioMarkers = input.scenarioMarkers;
+
+  const placedOrderUnitIds: string[] = [];
+  const placeSide = (
+    side: Side,
+    placements: Record<string, ProvingGroundUnitPlacement>
+  ): void => {
+    for (const profile of state.rosters[side].profiles) {
+      const spec = placements[profile.code];
+      if (!spec) {
+        throw new Error(
+          `Proving Ground "${input.benchId}" missing placement for ${side} unit code "${profile.code}" (${profile.name}).`
+        );
+      }
+      const cls = CLAIM_NO_MANS_LAND_SCENARIO.classifyDeploymentUnit(
+        state,
+        ruleset,
+        profile
+      );
+      const mergedMarkers: Record<string, number> = {
+        ...(cls.initialMarkers ?? {}),
+        ...(spec.markers ?? {}),
+      };
+      const cleanMarkers: Record<string, number> = {};
+      for (const [k, v] of Object.entries(mergedMarkers)) {
+        if (typeof v === "number" && v > 0) {
+          cleanMarkers[k] = Math.round(v);
+        }
+      }
+      const unitState: UnitState = {
+        x: roundCoord(spec.x),
+        y: roundCoord(spec.y),
+        z: roundCoord(spec.z ?? 0),
+        rot: normalizeDegrees(spec.rot ?? (side === "south" ? 0 : 180)),
+        markers: cleanMarkers,
+        flags: [...(spec.flags ?? [])],
+        ...(spec.notes ? { notes: spec.notes } : {}),
+        ...(Object.keys(cls.boundAmmunitionMap).length > 0
+          ? { boundAmmunition: { ...cls.boundAmmunitionMap } }
+          : {}),
+      };
+      state.units[profile.id] = unitState;
+      placedOrderUnitIds.push(profile.id);
+    }
+  };
+
+  placeSide("south", input.southPlacements);
+  placeSide("north", input.northPlacements);
+
+  const southCount = state.rosters.south.profiles.length;
+  const northCount = state.rosters.north.profiles.length;
+
+  state.matchConfig = {
+    scenarioId: CLAIM_NO_MANS_LAND_SCENARIO.id,
+    scenarioName: CLAIM_NO_MANS_LAND_SCENARIO.name,
+    seed: input.seed,
+    archetype: "no_mans_land",
+    symmetry: "asymmetric",
+    controllers: {
+      south: "human",
+      north: "ai",
+    },
+    terrainBuilderSide: "south",
+    terrainEditedManually: true,
+  };
+
+  state.scenarioState = {
+    phase: "activation",
+    dzRollOff: {
+      southRoll: 6,
+      northRoll: 2,
+      chooserSide: "south",
+      reason: "rolloff",
+      resolved: true,
+    },
+    deployment: {
+      wave: "complete",
+      nextSide: "south",
+      firstStandardSide: "south",
+      lastStandardPlacerSide: "north",
+      infiltratorMode: "special",
+      infiltratorBandInches: 8,
+      placedOrderUnitIds,
+    },
+    startingMoraleCount: {
+      south: southCount,
+      north: northCount,
+    },
+    initiative: {
+      turn: 1,
+      standingCounts: {
+        south: southCount,
+        north: northCount,
+      },
+      tieBreakRoll: {
+        south: 6,
+        north: 2,
+      },
+      rawWinnerSide: "south",
+      winnerSide: "south",
+      morpheanMindAvailable: true,
+      morpheanMindDecided: true,
+      morpheanMindGivenBySide: null,
+      morpheanMindLockedUnitId: null,
+      pendingStartOfTurnTasks: [],
+      decisionMade: true,
+      firstActivationSide: "south",
+    },
+    sideFirstActivationTaken: {
+      south: false,
+      north: false,
+    },
+    activeDeedIds: CLAIM_NO_MANS_LAND_BASE_DEEDS.map((d) => d.id),
+    claimedDeeds: {},
+    turnMeleeKillsByUnit: {},
+    turnHistory: [],
+    winner: null,
+  };
+
+  state.combatLog = buildProvingGroundGuideLog(input.benchId, input.checklist);
+  state.note = input.note ?? "";
+
+  return state;
+}
+
+/* ============================================================================
+ * Bench #1: Sloth & 6C Firing Range (`sloth_6c`)
+ * ========================================================================== */
+
+const SLOTH_6C_CHECKLIST: string[] = [
+  'Station 1 (SW • x~5", y~5"): Activate [YF] Torpor Lash-Fiend behind the L-Ruin → 🗡️ Fight → [TORTURE] Torture Instrument on [WR1] at 0.5" + Sloth Taedium Operandi.',
+  'Station 2 (W • x~10", y~10"): Activate [HL] Stalker of Lethe (2 Sin) → Left-Hand Path 10"–20" upfield onto -2" Sunken Trench floor (test rim rejection) or Stone Wall (>1" from [HT1]).',
+  'Station 3 (Center • x~18", y~18"): Activate [PR] Lord of Acedia on +3.0" OBJ 1 roof → stage Charge down onto 2-Blood TOUGH [HP] for 🦅 Diving Charge & 🛡 STRIP TOUGH % + steppers.',
+  'Station 4A (E • x~27", y~10"): Activate 0-Sin [HK] Sloth Witch-Knight behind partial wall → drag 0"–6"/6"–12" ghost for Move LoS (L) onto Cover [CH] & [DC] + Blood Magic Sin donor chips.',
+  'Station 4B (SE • 8 Sin Pool): Activate [SR] Somnolent Weaver (4 Sin + 2 [HL] + 2 [YF2] = 8 Sin) to test Shroud of Balak double-Burning Inferno & frontline-first Sin donor allocation.',
+];
+
+function buildSloth6cBenchState(): MatchState {
+  const terrain: TerrainPiece[] = [
+    // Station 1 — Solid 4.5" L-Ruin shield wall (blocks all North LoS onto Backline Torture)
+    makeProvingGroundCustomPiece({
+      id: "pg_sloth_st1_courtyard",
+      label: 'Station 1 L-Ruin • Courtyard (0")',
+      presetId: "ruin",
+      floorZ: 0,
+      blockingZ: 0,
+      tags: ["cover"],
+      partRole: "footprint",
+      compoundId: "pg_sloth_st1_lruin",
+      compoundLabel: "Station 1 Backline L-Ruin",
+      points: makeProvingGroundRectPoints(1.5, 2.2, 7.2, 7.2),
+    }),
+    makeProvingGroundCustomPiece({
+      id: "pg_sloth_st1_north_wall",
+      label: 'Station 1 L-Ruin • North Shield Wall (4.5" Solid)',
+      presetId: "landmark",
+      floorZ: 4.5,
+      blockingZ: 4.5,
+      tags: ["impassable", "blocking", "cover", "wall"],
+      partRole: "wall",
+      compoundId: "pg_sloth_st1_lruin",
+      compoundLabel: "Station 1 Backline L-Ruin",
+      points: makeProvingGroundRectPoints(1.5, 7.2, 8.0, 8.0),
+    }),
+    makeProvingGroundCustomPiece({
+      id: "pg_sloth_st1_east_wall",
+      label: 'Station 1 L-Ruin • East Shield Wall (4.5" Solid)',
+      presetId: "landmark",
+      floorZ: 4.5,
+      blockingZ: 4.5,
+      tags: ["impassable", "blocking", "cover", "wall"],
+      partRole: "wall",
+      compoundId: "pg_sloth_st1_lruin",
+      compoundLabel: "Station 1 Backline L-Ruin",
+      points: makeProvingGroundRectPoints(7.2, 2.2, 8.0, 7.2),
+    }),
+
+    // Station 2 — Hunter Start Barricade (x~10", y~11"), -2" Sunken Trench (y~21.5"), Upfield Ruin Wall (y~25.8")
+    ...instantiateProvingGroundPrefab("sandbag_barricade", {
+      idPrefix: "pg_sloth_st2_start_barricade",
+      center: { x: 10.0, y: 11.0 },
+      rotDeg: 0,
+      label: "Hunter Staging Barricade",
+    }),
+    makeProvingGroundCustomPiece({
+      id: "pg_sloth_st2_sunken_trench",
+      label: 'Station 2 Sunken Trench (-2.0" Floor)',
+      presetId: "trench",
+      floorZ: -2.0,
+      blockingZ: 0,
+      tags: ["trench", "cover"],
+      partRole: "trench_lane",
+      points: makeProvingGroundRectPoints(7.0, 20.0, 13.0, 23.0),
+    }),
+    ...instantiateProvingGroundPrefab("ruined_stone_wall", {
+      idPrefix: "pg_sloth_st2_upfield_wall",
+      center: { x: 10.0, y: 25.8 },
+      rotDeg: 0,
+      label: "Upfield Ruin Wall",
+    }),
+
+    // Station 3 — Multi-piece Compound Objective Ruin (`ruin_l_corner`) with +3.0" mezzanine & polygon Objective outline
+    ...instantiateProvingGroundPrefab("ruin_l_corner", {
+      idPrefix: "pg_sloth_st3_obj1",
+      center: { x: 18.0, y: 17.5 },
+      rotDeg: 0,
+      label: "OBJ 1 — Central Sanctum",
+      compoundId: "pg_sloth_obj_1",
+      objectiveId: "obj_1",
+      locked: true,
+    }),
+
+    // Station 4 — Partial LoS wall in front of Witch Knight (x∈[23.8, 28.0], y∈[12.0, 13.0]) + North Chorister Cover Barricade
+    makeProvingGroundCustomPiece({
+      id: "pg_sloth_st4_peek_wall",
+      label: 'East Sightline Peek Wall (3.5")',
+      presetId: "blocker",
+      floorZ: 3.5,
+      blockingZ: 3.5,
+      tags: ["cover", "blocking", "climbable", "wall", "non_standable"],
+      partRole: "wall",
+      points: makeProvingGroundRectPoints(23.8, 12.0, 28.0, 13.0),
+    }),
+    ...instantiateProvingGroundPrefab("sandbag_barricade", {
+      idPrefix: "pg_sloth_st4_north_cover",
+      center: { x: 27.0, y: 25.5 },
+      rotDeg: 0,
+      label: "Chorister Cover Barricade",
+    }),
+  ];
+
+  const scenarioMarkers: ScenarioMarker[] = [
+    {
+      id: "obj_1",
+      label: "OBJ 1 — Central Sanctum",
+      kind: "objective",
+      x: 18.0,
+      y: 17.5,
+      z: 0,
+      controlledBy: "south",
+    },
+  ];
+
+  return buildProvingGroundMatchState({
+    benchId: "sloth_6c",
+    seed: 6001,
+    board: { width: 36, height: 36 },
+    southPresetId: "court_sloth_800",
+    northPresetId: "heretic_legion_800",
+    terrain,
+    scenarioMarkers,
+    checklist: SLOTH_6C_CHECKLIST,
+    note: "Proving Ground: Sloth & 6C Firing Range (4 non-overlapping tactical stations • 8 South Sin pool).",
+    southPlacements: {
+      // Station 1: Torturer Yoke (0 Sin) at 0.5" base-to-base from Wretched #1 behind L-Ruin wall
+      YF: { x: 4.5, y: 5.0, z: 0, rot: 90 },
+      WR1: { x: 6.12, y: 5.0, z: 0, rot: 270 },
+      WR2: { x: 3.0, y: 3.3, z: 0, rot: 0 },
+
+      // Station 2: Hunter (2 Sin) in contact (0.02") with South face of Staging Barricade (y=10.5)
+      HL: { x: 10.0, y: 9.85, z: 0, rot: 0, markers: { sin: 2 } },
+
+      // Station 3: Praetor perched on +3.0" mezzanine ledge (clear of walls, straight jump-down lane North)
+      PR: { x: 18.9, y: 16.5, z: 3.0, rot: 0 },
+
+      // Station 4: 0-Sin Witch Knight behind partial peek wall; 4-Sin Sorcerer & 2-Sin Sniper Yoke nearby (Pool = 8 Sin)
+      HK: { x: 26.5, y: 10.0, z: 0, rot: 0 },
+      SR: { x: 29.8, y: 8.5, z: 0, rot: 0, markers: { sin: 4 } },
+      YF2: { x: 24.2, y: 8.2, z: 0, rot: 0, markers: { sin: 2 } },
+    },
+    northPlacements: {
+      // Station 3 target: TOUGH Heretic Priest with 2 Blood Markers on z=0 ground below Praetor's +3.0" ledge
+      HP: { x: 18.9, y: 20.6, z: 0, rot: 180, markers: { blood: 2 } },
+
+      // Station 4 targets: Chorister in Cover behind low wall (y=25.5) + Death Commando on East flank
+      CH: { x: 27.0, y: 27.0, z: 0, rot: 180 },
+      DC: { x: 31.5, y: 25.5, z: 0, rot: 180 },
+
+      // Station 2 target: Heretic Trooper upfield beyond Ruin Wall (>1" clearance from wall contact spots)
+      HT1: { x: 10.0, y: 29.6, z: 0, rot: 180 },
+
+      // Remaining North Heretic Legion roster cleanly spaced in North backline
+      AHI: { x: 18.0, y: 31.5, z: 0, rot: 180 },
+      HT2: { x: 5.5, y: 31.0, z: 0, rot: 180 },
+      HT3: { x: 14.5, y: 33.0, z: 0, rot: 180 },
+      HT4: { x: 32.0, y: 32.5, z: 0, rot: 180 },
+    },
+  });
+}
+
+export const PROVING_GROUND_BENCHES: readonly ProvingGroundBenchSpec[] = [
+  {
+    id: "sloth_6c",
+    title: "Sloth & 6C Firing Range",
+    subtitle:
+      'Turn 1 Act 1 • Silk Bed of Sloth (8 Sin) vs Heretic Legion • 4 Tactical Stations (Torture, Left-Hand Path, +3" Diving Charge/TOUGH, Move LoS & Sin Donors)',
+    checklist: [...SLOTH_6C_CHECKLIST],
+    buildState: buildSloth6cBenchState,
+  },
+];
+
+export function getProvingGroundBench(
+  id: string | null | undefined
+): ProvingGroundBenchSpec | undefined {
+  if (!id) return undefined;
+  const norm = id.trim().toLowerCase();
+  if (!norm) return undefined;
+  return PROVING_GROUND_BENCHES.find((b) => b.id.toLowerCase() === norm);
+}

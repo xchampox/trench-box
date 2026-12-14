@@ -2485,6 +2485,11 @@ export class EngineStore {
     this.canvasPickMode = null;
     this.disabledAuraRadii.clear();
     this.mutate((draft) => {
+      delete draft.matchConfig;
+      delete draft.scenarioState;
+      delete draft.pendingReaction;
+      delete draft.rngCursor;
+      delete draft.actionLog;
       Object.assign(draft, blank);
     });
   }

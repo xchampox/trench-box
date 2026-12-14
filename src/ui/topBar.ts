@@ -10,9 +10,20 @@ import {
   buildBugReportBundle,
   buildBugReportFilename,
   buildGitHubIssueUrl,
+  getProvingGroundBench,
+  PROVING_GROUND_BENCHES,
   serializeBugReportBundle,
 } from "../rulesets/v1_0";
 import type { ToastTone } from "./rightSidebar";
+
+function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
 
 export interface BugPopoverPositionInput {
   anchorRect: {
@@ -27,6 +38,7 @@ export interface BugPopoverPositionInput {
   viewportHeight: number;
   gapPx?: number;
   marginPx?: number;
+  align?: "left" | "right";
 }
 
 export interface BugPopoverPosition {
@@ -43,7 +55,10 @@ export function computeClampedBugPopoverPosition(
     margin,
     input.viewportWidth - input.popoverWidth - margin
   );
-  const preferredLeft = input.anchorRect.right - input.popoverWidth;
+  const preferredLeft =
+    input.align === "left"
+      ? input.anchorRect.left
+      : input.anchorRect.right - input.popoverWidth;
   const left = Math.max(margin, Math.min(maxLeft, preferredLeft));
 
   const maxTop = Math.max(
@@ -66,6 +81,7 @@ export interface TopBarCallbacks {
   onRequestClearTable: () => void;
   onOpenWarbandImport: () => void;
   onOpenMatchSetup: () => void;
+  onLoadProvingGroundBench?: (benchId: string, opts?: { isReset?: boolean }) => void;
   onToast?: (message: string, tone?: ToastTone) => void;
 }
 
@@ -97,6 +113,11 @@ export class TopBar {
   private bugNoteInputEl!: HTMLInputElement;
   private bugMetaEl!: HTMLDivElement;
   private bugPopoverOpen = false;
+  private testBenchBtn!: HTMLButtonElement;
+  private benchPopoverEl!: HTMLDivElement;
+  private benchBodyEl!: HTMLDivElement;
+  private benchPopoverOpen = false;
+  private activeBenchId: string | null = null;
   private callbacks: TopBarCallbacks;
 
   constructor(
@@ -125,6 +146,27 @@ export class TopBar {
     return true;
   }
 
+  isTestBenchOpen(): boolean {
+    return this.benchPopoverOpen;
+  }
+
+  closeTestBenchPopover(): boolean {
+    if (!this.benchPopoverOpen) return false;
+    this.benchPopoverOpen = false;
+    this.benchPopoverEl.classList.add("hidden");
+    this.testBenchBtn.classList.remove("active");
+    return true;
+  }
+
+  setActiveBenchId(benchId: string | null): void {
+    this.activeBenchId = benchId;
+    this.testBenchBtn.classList.toggle("bench-loaded", Boolean(benchId));
+    if (this.benchPopoverOpen) {
+      this.renderBenchPopoverBody();
+      this.positionBenchPopover();
+    }
+  }
+
   private buildDOM(callbacks: TopBarCallbacks): void {
     const ruleset = this.store.getRuleset();
 
@@ -145,6 +187,9 @@ export class TopBar {
           </button>
           <button type="button" class="tb-btn tb-import-btn" id="tb-import-warband" title="Import Trench Companion Warband (Clipboard Paste, Raw JSON, or .json File)">
             📥 Import Warband
+          </button>
+          <button type="button" class="tb-btn tb-bench-btn" id="tb-test-bench" title="Launch a pre-staged Proving Ground Test Bench (?bench=...)">
+            🧪 Test Bench
           </button>
         </div>
 
@@ -276,6 +321,20 @@ export class TopBar {
     `;
     document.body.appendChild(this.bugPopoverEl);
 
+    this.benchPopoverEl = document.createElement("div");
+    this.benchPopoverEl.id = "tb-bench-popover";
+    this.benchPopoverEl.className = "tb-bench-popover hidden";
+    this.benchPopoverEl.setAttribute("role", "dialog");
+    this.benchPopoverEl.setAttribute("aria-label", "Proving Grounds Test Benches");
+    this.benchPopoverEl.innerHTML = `
+      <div class="tb-bug-head tb-bench-head">
+        <strong>🧪 Proving Grounds — Test Benches</strong>
+        <button type="button" id="tb-bench-close" class="mini-btn" title="Close (Esc)">✕</button>
+      </div>
+      <div class="tb-bench-body" id="tb-bench-body"></div>
+    `;
+    document.body.appendChild(this.benchPopoverEl);
+
     this.undoBtn = this.root.querySelector<HTMLButtonElement>("#tb-undo")!;
     this.redoBtn = this.root.querySelector<HTMLButtonElement>("#tb-redo")!;
     this.zoomEl = this.root.querySelector<HTMLSpanElement>("#tb-zoom")!;
@@ -305,9 +364,33 @@ export class TopBar {
       this.bugPopoverEl.querySelector<HTMLInputElement>("#tb-bug-note")!;
     this.bugMetaEl =
       this.bugPopoverEl.querySelector<HTMLDivElement>("#tb-bug-meta")!;
+    this.testBenchBtn =
+      this.root.querySelector<HTMLButtonElement>("#tb-test-bench")!;
+    this.benchBodyEl =
+      this.benchPopoverEl.querySelector<HTMLDivElement>("#tb-bench-body")!;
+
+    this.testBenchBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.closeBugReportPopover();
+      this.benchPopoverOpen = !this.benchPopoverOpen;
+      this.benchPopoverEl.classList.toggle("hidden", !this.benchPopoverOpen);
+      this.testBenchBtn.classList.toggle("active", this.benchPopoverOpen);
+      if (this.benchPopoverOpen) {
+        this.renderBenchPopoverBody();
+        this.positionBenchPopover();
+      }
+    });
+
+    this.benchPopoverEl.addEventListener("pointerdown", (e) => e.stopPropagation());
+    this.benchPopoverEl.addEventListener("click", (e) => e.stopPropagation());
+
+    this.benchPopoverEl
+      .querySelector<HTMLButtonElement>("#tb-bench-close")!
+      .addEventListener("click", () => this.closeTestBenchPopover());
 
     this.reportBugBtn.addEventListener("click", (e) => {
       e.stopPropagation();
+      this.closeTestBenchPopover();
       this.bugPopoverOpen = !this.bugPopoverOpen;
       this.bugPopoverEl.classList.toggle("hidden", !this.bugPopoverOpen);
       this.reportBugBtn.classList.toggle("active", this.bugPopoverOpen);
@@ -400,17 +483,28 @@ export class TopBar {
       if (this.bugPopoverOpen) {
         this.positionBugPopover();
       }
+      if (this.benchPopoverOpen) {
+        this.positionBenchPopover();
+      }
     });
 
     document.addEventListener("click", (e) => {
-      if (!this.bugPopoverOpen) return;
       const target = e.target as Node | null;
       if (
+        this.bugPopoverOpen &&
         target &&
         !this.bugPopoverEl.contains(target) &&
         !this.reportBugBtn.contains(target)
       ) {
         this.closeBugReportPopover();
+      }
+      if (
+        this.benchPopoverOpen &&
+        target &&
+        !this.benchPopoverEl.contains(target) &&
+        !this.testBenchBtn.contains(target)
+      ) {
+        this.closeTestBenchPopover();
       }
     });
 
@@ -520,9 +614,109 @@ export class TopBar {
       popoverHeight: popH,
       viewportWidth: window.innerWidth,
       viewportHeight: window.innerHeight,
+      align: "right",
     });
     this.bugPopoverEl.style.left = `${pos.left}px`;
     this.bugPopoverEl.style.top = `${pos.top}px`;
+  }
+
+  private positionBenchPopover(): void {
+    const anchorRect = this.testBenchBtn.getBoundingClientRect();
+    const popRect = this.benchPopoverEl.getBoundingClientRect();
+    const popW = popRect.width > 0 ? popRect.width : 420;
+    const popH = popRect.height > 0 ? popRect.height : 340;
+    const pos = computeClampedBugPopoverPosition({
+      anchorRect,
+      popoverWidth: popW,
+      popoverHeight: popH,
+      viewportWidth: window.innerWidth,
+      viewportHeight: window.innerHeight,
+      align: "left",
+    });
+    this.benchPopoverEl.style.left = `${pos.left}px`;
+    this.benchPopoverEl.style.top = `${pos.top}px`;
+  }
+
+  private renderBenchPopoverBody(): void {
+    const activeBench = this.activeBenchId
+      ? getProvingGroundBench(this.activeBenchId)
+      : undefined;
+
+    const resetHtml = activeBench
+      ? `
+        <div class="tb-bench-reset-row">
+          <div class="tb-bench-reset-meta">
+            <span class="tb-bench-active-pill">ACTIVE</span>
+            <span>${escapeHtml(activeBench.title)} (<code>?bench=${escapeHtml(
+          activeBench.id
+        )}</code>)</span>
+          </div>
+          <button
+            type="button"
+            id="tb-bench-reset-current"
+            class="action-btn secondary-btn compact-btn"
+            title="Restore ${escapeHtml(activeBench.title)} back to clean Turn 1 Activation 1 (Ctrl+Z undoable)"
+          >
+            ↺ Reset Current Bench
+          </button>
+        </div>
+      `
+      : "";
+
+    const cardsHtml = PROVING_GROUND_BENCHES.map((bench) => {
+      const isActive = bench.id === this.activeBenchId;
+      const itemsHtml = bench.checklist
+        .map((item) => `<li>${escapeHtml(item)}</li>`)
+        .join("");
+      return `
+        <div class="tb-bench-card ${isActive ? "is-active" : ""}">
+          <div class="tb-bench-card-head">
+            <div class="tb-bench-card-titles">
+              <div class="tb-bench-card-title">
+                ${escapeHtml(bench.title)}
+                <code class="tb-bench-id-tag">?bench=${escapeHtml(bench.id)}</code>
+              </div>
+              <div class="tb-bench-card-sub">${escapeHtml(bench.subtitle)}</div>
+            </div>
+            <button
+              type="button"
+              class="action-btn primary-btn compact-btn tb-bench-load-btn"
+              data-bench-load="${escapeHtml(bench.id)}"
+            >
+              ${isActive ? "↺ Reload" : "▶ Load Bench"}
+            </button>
+          </div>
+          <ul class="tb-bench-checklist">${itemsHtml}</ul>
+        </div>
+      `;
+    }).join("");
+
+    this.benchBodyEl.innerHTML = `${resetHtml}<div class="tb-bench-list">${cardsHtml}</div>`;
+
+    const resetBtn = this.benchBodyEl.querySelector<HTMLButtonElement>(
+      "#tb-bench-reset-current"
+    );
+    if (resetBtn && activeBench) {
+      resetBtn.addEventListener("click", () => {
+        this.callbacks.onLoadProvingGroundBench?.(activeBench.id, {
+          isReset: true,
+        });
+        this.closeTestBenchPopover();
+      });
+    }
+
+    this.benchBodyEl
+      .querySelectorAll<HTMLButtonElement>("[data-bench-load]")
+      .forEach((btn) => {
+        const id = btn.dataset.benchLoad;
+        if (!id) return;
+        btn.addEventListener("click", () => {
+          this.callbacks.onLoadProvingGroundBench?.(id, {
+            isReset: id === this.activeBenchId,
+          });
+          this.closeTestBenchPopover();
+        });
+      });
   }
 
   private refreshBugPopoverMeta(): void {

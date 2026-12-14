@@ -9,6 +9,7 @@ import {
   buildUnitSpatialOverlaySpec,
   CLAIM_NO_MANS_LAND_SCENARIO,
   computeMoveLoSSightlines,
+  getProvingGroundBench,
   getScenarioDescriptor,
   MemoizedAiPreviewCache,
   v1_0Ruleset,
@@ -652,6 +653,56 @@ function bootstrap(): void {
     onToast: (msg, tone) => showToast(msg, tone),
   });
 
+  let activeBenchId: string | null = null;
+
+  const syncBenchQueryParam = (benchId: string | null): void => {
+    try {
+      const url = new URL(window.location.href);
+      if (benchId) {
+        url.searchParams.set("bench", benchId);
+      } else {
+        url.searchParams.delete("bench");
+      }
+      const nextSearch = url.searchParams.toString();
+      const nextUrl = `${url.pathname}${nextSearch ? `?${nextSearch}` : ""}${url.hash}`;
+      window.history.replaceState(null, "", nextUrl);
+    } catch {
+      // Ignore history errors in restricted browser contexts
+    }
+  };
+
+  const loadProvingGroundBench = (
+    benchId: string,
+    opts?: { updateUrl?: boolean; isReset?: boolean }
+  ): boolean => {
+    const bench = getProvingGroundBench(benchId);
+    if (!bench) {
+      showToast(`Unknown Proving Ground bench "${benchId}".`, "error");
+      return false;
+    }
+
+    store.replaceMatchState(bench.buildState());
+    store.setSideController("south", "human");
+    store.setSideController("north", "ai");
+    activeBenchId = bench.id;
+    topBar?.setActiveBenchId(bench.id);
+
+    if (opts?.updateUrl !== false) {
+      syncBenchQueryParam(bench.id);
+    }
+
+    canvas.fitBoard();
+    window.requestAnimationFrame(() => canvas.ensureTopHudClearance());
+
+    showToast(
+      opts?.isReset
+        ? `↺ Reset Proving Ground: ${bench.title} (Turn 1 • Activation 1)`
+        : `🧪 Loaded Proving Ground: ${bench.title} (Turn 1 • Activation 1 — Ctrl+Z to undo)`,
+      "success"
+    );
+    return true;
+  };
+
   topBar = new TopBar(topBarEl, store, {
     onFitBoard: () => canvas.fitBoard(),
     onToggleLeftDrawer: () => {
@@ -663,6 +714,12 @@ function bootstrap(): void {
     onRequestClearTable: () => openClearModal(),
     onOpenWarbandImport: () => warbandModal.open(),
     onOpenMatchSetup: () => matchSetupModal.open(),
+    onLoadProvingGroundBench: (benchId, opts) => {
+      loadProvingGroundBench(benchId, {
+        updateUrl: true,
+        isReset: opts?.isReset,
+      });
+    },
     onToast: (msg, tone) => showToast(msg, tone),
   });
 
@@ -695,6 +752,9 @@ function bootstrap(): void {
     .querySelector<HTMLButtonElement>("#modal-confirm-clear")!
     .addEventListener("click", () => {
       store.clearTable();
+      activeBenchId = null;
+      topBar?.setActiveBenchId(null);
+      syncBenchQueryParam(null);
       closeClearModal();
       showToast("Cleared table to blank board (Ctrl+Z to undo).", "info");
     });
@@ -858,6 +918,10 @@ function bootstrap(): void {
 
     // Escape mid-drag cancels active drag cleanly with zero Undo entry; next dismisses popovers, Assist toast, and unpinned LoS
     if (e.key === "Escape") {
+      if (topBar?.closeTestBenchPopover()) {
+        e.preventDefault();
+        return;
+      }
       if (topBar?.closeBugReportPopover()) {
         e.preventDefault();
         return;
@@ -972,7 +1036,11 @@ function bootstrap(): void {
 
     if (e.code === "Space") {
       e.preventDefault();
-      if (!topBar?.isBugReportOpen() && !canvas.isDraggingUnit()) {
+      if (
+        !topBar?.isBugReportOpen() &&
+        !topBar?.isTestBenchOpen() &&
+        !canvas.isDraggingUnit()
+      ) {
         if (aiPreviewCache.getPreview(store)) {
           if (!e.repeat) {
             confirmBotAction();
@@ -1097,6 +1165,23 @@ function bootstrap(): void {
     canvas.setShiftPressed(false);
     store.setXRayMomentary(false);
   });
+
+  // Optional `?bench=<id>` Proving Ground auto-loader (runs strictly AFTER default blank boot)
+  const initialBenchParam = new URLSearchParams(window.location.search).get(
+    "bench"
+  );
+  if (initialBenchParam) {
+    const matchedBench = getProvingGroundBench(initialBenchParam);
+    if (matchedBench) {
+      loadProvingGroundBench(matchedBench.id, { updateUrl: false });
+    } else {
+      showToast(
+        `Unknown ?bench="${initialBenchParam}" — booted clean blank sandbox.`,
+        "info"
+      );
+    }
+  }
+  void activeBenchId;
 }
 
 bootstrap();

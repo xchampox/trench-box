@@ -9,6 +9,7 @@ import {
   getBaseRadiiInches,
   getEffectiveSilhouetteHeight,
   getStackedWalkableFloorsAtPoint,
+  isNonStandableBarrierPiece,
   isUnitNonBlocking,
   measureBaseEdgeGap2D,
   measureBaseEdgeGap3D,
@@ -467,9 +468,24 @@ export function validateLeftHandPathDestination(input: {
 
   // 3. Impassable / wall / non-standable barrier interior overlap check
   const impassableTag = ruleset.movement.impassableTag || "impassable";
+  const freeStep = ruleset.movement.freeStepUpMaxInches ?? 1.0;
+  const slopeTags = ruleset.movement.slopeTags ?? [];
   for (const piece of state.terrain) {
+    const isImpassable =
+      piece.tags.includes(impassableTag) &&
+      doesImpassableOrBarrierBlockAtZ(piece, destZ, effHeight, impassableTag);
+    const isBarrier =
+      isNonStandableBarrierPiece(piece) &&
+      doesImpassableOrBarrierBlockAtZ(piece, destZ, effHeight, impassableTag);
+    const isSolidAbove =
+      piece.floorZ > destZ + freeStep + 1e-4 &&
+      (piece.undersideZ === undefined ||
+        destZ + effHeight > piece.undersideZ + 1e-4) &&
+      !piece.tags.includes("ladder") &&
+      !piece.tags.some((t) => slopeTags.includes(t));
+
     if (
-      doesImpassableOrBarrierBlockAtZ(piece, destZ, effHeight, impassableTag) &&
+      (isImpassable || isBarrier || isSolidAbove) &&
       areBaseAndPolygonOverlapping2D(footprint, piece.points)
     ) {
       return failWith(`Overlaps impassable terrain / wall (${piece.label}).`);
@@ -638,7 +654,12 @@ export function snapLeftHandPathCursor(input: {
   // If cursor slightly clips a blocking wall/landmark, push out via MTV to flush contact!
   const fp = { center: cursorWorld, rot, base: profile.base };
   for (const piece of state.terrain) {
-    if (!doesImpassableOrBarrierBlockAtZ(piece, candidateZ, effHeight, impassableTag)) {
+    if (
+      !(
+        piece.tags.includes(impassableTag) || isNonStandableBarrierPiece(piece)
+      ) ||
+      !doesImpassableOrBarrierBlockAtZ(piece, candidateZ, effHeight, impassableTag)
+    ) {
       continue;
     }
     if (areBaseAndPolygonOverlapping2D(fp, piece.points)) {
