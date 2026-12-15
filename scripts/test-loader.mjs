@@ -41,6 +41,13 @@ registerHooks({
   },
 
   load(url, context, nextLoad) {
+    if (url.startsWith("file:") && url.endsWith(".css")) {
+      return {
+        format: "module",
+        source: "export default {};",
+        shortCircuit: true,
+      };
+    }
     if (url.startsWith("file:") && url.endsWith(".json")) {
       const jsonPath = fileURLToPath(url);
       const raw = fs.readFileSync(jsonPath, "utf8").replace(/^\uFEFF/, "");
@@ -50,6 +57,24 @@ registerHooks({
         shortCircuit: true,
       };
     }
-    return nextLoad(url, context);
+    const loaded = nextLoad(url, context);
+    if (
+      url.startsWith("file:") &&
+      url.endsWith(".ts") &&
+      loaded &&
+      loaded.source !== undefined
+    ) {
+      const text =
+        typeof loaded.source === "string"
+          ? loaded.source
+          : Buffer.from(loaded.source).toString("utf8");
+      if (text.includes("import.meta.glob")) {
+        return {
+          ...loaded,
+          source: text.replaceAll("import.meta.glob", "(() => ({}))"),
+        };
+      }
+    }
+    return loaded;
   },
 });

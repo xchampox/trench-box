@@ -31,7 +31,6 @@ import {
   executeV1GapJump,
   executeV1SheerClimb,
   getEligibleSinDonors,
-  reconcileSinDonorAllocation,
   sinAllocationMapToDeductions,
   unitHasMountaineerKit,
   type EvaluatedUnitStuntModifiers,
@@ -44,7 +43,10 @@ import { makeDraggable, type DraggableController } from "./draggable";
 import type { ToastTone } from "./rightSidebar";
 import {
   bindSinDonorChipEvents,
+  clampManualSinAllocation,
+  isSinAllocationComplete,
   renderSinDonorChipsHtml,
+  seedFrontlineSinAllocation,
 } from "./sinDonorChips";
 
 export { unitHasMountaineerKit };
@@ -250,6 +252,7 @@ export class AssistToast {
   private bloodSpentByOpponent = 0;
   private useBlackHeart = false;
   private blackHeartSinAlloc: Record<string, number> = {};
+  private blackHeartSinSeeded = false;
   private showPhysicalDice = false;
   private physicalActionCsv = "";
   private physicalInjuryCsv = "";
@@ -504,6 +507,7 @@ export class AssistToast {
     this.bloodSpentByOpponent = 0;
     this.useBlackHeart = false;
     this.blackHeartSinAlloc = {};
+    this.blackHeartSinSeeded = false;
     this.physicalActionCsv = "";
     this.physicalInjuryCsv = "";
     this.opponentFallEdge = "takeoff";
@@ -631,6 +635,7 @@ export class AssistToast {
     let autoPassReason: string | null = null;
     let activeSinDonors: ReturnType<typeof getEligibleSinDonors> = [];
     let blackHeartSinChipsActive = false;
+    let blackHeartSinReady = true;
 
     const renderAssistDarkStepper = (opts: {
       id: string;
@@ -828,20 +833,33 @@ export class AssistToast {
           profile.side,
           item.unitId
         );
-        const reconciledBh =
-          this.useBlackHeart && activeSinDonors.length > 0
-            ? reconcileSinDonorAllocation(
+        if (this.useBlackHeart && activeSinDonors.length > 0) {
+          if (!this.blackHeartSinSeeded) {
+            this.blackHeartSinAlloc = seedFrontlineSinAllocation(
+              activeSinDonors,
+              1
+            );
+            this.blackHeartSinSeeded = true;
+          } else {
+            this.blackHeartSinAlloc = clampManualSinAllocation(
+              activeSinDonors,
+              1,
+              this.blackHeartSinAlloc
+            );
+          }
+        } else {
+          this.blackHeartSinAlloc = {};
+          this.blackHeartSinSeeded = false;
+        }
+        blackHeartSinReady =
+          !this.useBlackHeart ||
+          isSinAllocationComplete(activeSinDonors, 1, this.blackHeartSinAlloc);
+        const sinDedsOverride =
+          this.useBlackHeart && activeSinDonors.length > 0 && blackHeartSinReady
+            ? sinAllocationMapToDeductions(
                 activeSinDonors,
-                1,
                 this.blackHeartSinAlloc
               )
-            : {};
-        if (this.useBlackHeart && activeSinDonors.length > 0) {
-          this.blackHeartSinAlloc = reconciledBh;
-        }
-        const sinDedsOverride =
-          this.useBlackHeart && activeSinDonors.length > 0
-            ? sinAllocationMapToDeductions(activeSinDonors, reconciledBh)
             : undefined;
 
         const vm = buildDivingChargePromptViewModel({
@@ -861,6 +879,9 @@ export class AssistToast {
         const mods = vm.mods;
         if (!mods.blackHeartAvailable && this.useBlackHeart) {
           this.useBlackHeart = false;
+          this.blackHeartSinAlloc = {};
+          this.blackHeartSinSeeded = false;
+          blackHeartSinReady = true;
         }
         kickerHtml = `<span class="assist-kicker">🦅 Diving Charge (−${dropInches.toFixed(
           1
@@ -870,7 +891,10 @@ export class AssistToast {
           vm.baseRollLabel
         )}</div>`;
         baseDiceMod = mods.diceMod;
-        traitBadges = mods.badges;
+        // Remove duplicate static Black Heart pill when interactive Black Heart toggle button is shown below
+        traitBadges = mods.blackHeartAvailable
+          ? mods.badges.filter((b) => !/black heart/i.test(b))
+          : mods.badges;
         if (vm.charmIndicatorText) {
           autoPassReason = vm.charmIndicatorText;
         }
@@ -882,7 +906,8 @@ export class AssistToast {
                   donors: activeSinDonors,
                   cost: 1,
                   allocation: this.blackHeartSinAlloc,
-                  label: "Black Heart (1 Sin)",
+                  label: "Black Heart",
+                  shortfallPrompt: "Select 1 Sin donor or turn off Black Heart",
                   compact: true,
                 })
               : "";
@@ -1086,7 +1111,9 @@ export class AssistToast {
       `
       : `
         <div class="assist-actions">
-          <button type="button" id="ast-execute-stunt" class="action-btn dice-roll-btn compact-btn">
+          <button type="button" id="ast-execute-stunt" class="action-btn dice-roll-btn compact-btn" ${
+            !blackHeartSinReady ? "disabled" : ""
+          }>
             ${
               autoPassReason
                 ? "✦ Auto-Pass & Apply"
@@ -1207,6 +1234,7 @@ export class AssistToast {
             this.manualInjuryModDelta = 0;
             this.useBlackHeart = false;
             this.blackHeartSinAlloc = {};
+            this.blackHeartSinSeeded = false;
             this.render();
           }
         });
@@ -1296,7 +1324,18 @@ export class AssistToast {
     this.rootEl
       .querySelector<HTMLButtonElement>("#ast-tog-blackheart")
       ?.addEventListener("click", () => {
-        this.useBlackHeart = !this.useBlackHeart;
+        const nextOn = !this.useBlackHeart;
+        this.useBlackHeart = nextOn;
+        if (nextOn) {
+          this.blackHeartSinAlloc = seedFrontlineSinAllocation(
+            sinCtx?.sinDonors ?? [],
+            1
+          );
+          this.blackHeartSinSeeded = true;
+        } else {
+          this.blackHeartSinAlloc = {};
+          this.blackHeartSinSeeded = false;
+        }
         this.render();
       });
 
@@ -1435,16 +1474,21 @@ export class AssistToast {
             profile.side,
             item.unitId
           );
-          if (donors.length > 0) {
-            const reconciled = reconcileSinDonorAllocation(
-              donors,
-              1,
-              this.blackHeartSinAlloc
+          const clamped = clampManualSinAllocation(
+            donors,
+            1,
+            this.blackHeartSinAlloc
+          );
+          if (!isSinAllocationComplete(donors, 1, clamped)) {
+            this.callbacks.onToast(
+              "Select 1 Sin donor or turn off Black Heart.",
+              "error"
             );
-            const deds = sinAllocationMapToDeductions(donors, reconciled);
-            if (deds.length > 0) {
-              sinDeductionsOverride = deds;
-            }
+            return;
+          }
+          const deds = sinAllocationMapToDeductions(donors, clamped);
+          if (deds.length > 0) {
+            sinDeductionsOverride = deds;
           }
         }
         const outcome = executeV1DivingCharge(

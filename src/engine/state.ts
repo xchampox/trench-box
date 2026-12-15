@@ -3324,11 +3324,7 @@ export class EngineStore {
           if (draft.scenarioState?.sideFirstActivationTaken) {
             draft.scenarioState.sideFirstActivationTaken[actorProfile.side] = true;
           }
-          const oppSide: Side =
-            actorProfile.side === "south" ? "north" : "south";
-          if (this.sideHasUnactivatedUnits(draft, oppSide)) {
-            draft.activeSide = oppSide;
-          }
+          this.syncActiveSideAfterActivationEnd(draft, actorProfile.side);
         }
       }
       this.resolveDraftUnitNonOverlap(draft, unitId, prev);
@@ -4170,11 +4166,30 @@ export class EngineStore {
     this.forcedMoveConfig = { active: false, mode: this.forcedMoveConfig.mode };
     this.canvasPickMode = null;
     this.combatTargeting = null;
+    this.stagedMove = null;
     this.mutate((draft) => {
       draft.turn = Math.max(1, draft.turn + 1);
       draft.activeActivation = null;
       for (const u of Object.values(draft.units)) {
         u.flags = u.flags.filter((f) => f !== "activated" && f !== "deferred");
+      }
+      if (draft.matchConfig?.provingGround && draft.scenarioState) {
+        draft.pendingReaction = null;
+        draft.scenarioState.phase = "activation";
+        if (draft.scenarioState.sideFirstActivationTaken) {
+          draft.scenarioState.sideFirstActivationTaken = {
+            south: false,
+            north: false,
+          };
+        }
+        draft.scenarioState.turnMeleeKillsByUnit = {};
+        draft.actionLog = [
+          ...(draft.actionLog ?? []),
+          {
+            type: "end_turn",
+            side: draft.activeSide ?? "south",
+          },
+        ];
       }
     });
   }
@@ -4182,6 +4197,27 @@ export class EngineStore {
   /* ==========================================================================
    * Turn Economy, Morale & Unit Activation Actions (Rules-Agnostic Store)
    * ======================================================================== */
+
+  private syncActiveSideAfterActivationEnd(
+    draft: MatchState,
+    actorSide: Side,
+    explicitNextSide?: Side
+  ): void {
+    if (explicitNextSide) {
+      draft.activeSide = explicitNextSide;
+      return;
+    }
+    if (draft.matchConfig?.provingGround) {
+      draft.activeSide = actorSide;
+      return;
+    }
+    const oppSide: Side = actorSide === "south" ? "north" : "south";
+    if (this.sideHasUnactivatedUnits(draft, oppSide)) {
+      draft.activeSide = oppSide;
+    } else {
+      draft.activeSide = actorSide;
+    }
+  }
 
   setActiveSide(side: Side): void {
     if (this.state.activeSide === side) return;
@@ -4989,14 +5025,12 @@ export class EngineStore {
       }
       draft.activeActivation = null;
 
-      if (input?.nextSide) {
-        draft.activeSide = input.nextSide;
-      } else if (actorProfile) {
-        const oppSide: Side =
-          actorProfile.side === "south" ? "north" : "south";
-        if (this.sideHasUnactivatedUnits(draft, oppSide)) {
-          draft.activeSide = oppSide;
-        }
+      if (input?.nextSide || actorProfile) {
+        this.syncActiveSideAfterActivationEnd(
+          draft,
+          actorProfile?.side ?? draft.activeSide ?? "south",
+          input?.nextSide
+        );
       }
     });
   }
@@ -5055,16 +5089,12 @@ export class EngineStore {
         ];
       }
 
-      if (input?.nextSide) {
-        draft.activeSide = input.nextSide;
-      } else if (actorProfile) {
-        const oppSide: Side =
-          actorProfile.side === "south" ? "north" : "south";
-        if (this.sideHasUnactivatedUnits(draft, oppSide)) {
-          draft.activeSide = oppSide;
-        } else {
-          draft.activeSide = actorProfile.side;
-        }
+      if (input?.nextSide || actorProfile) {
+        this.syncActiveSideAfterActivationEnd(
+          draft,
+          actorProfile?.side ?? draft.activeSide ?? "south",
+          input?.nextSide
+        );
       }
     });
   }
@@ -5258,13 +5288,7 @@ export class EngineStore {
             }
           }
           draft.activeActivation = null;
-          const oppSide: Side =
-            actorProfile.side === "south" ? "north" : "south";
-          if (this.sideHasUnactivatedUnits(draft, oppSide)) {
-            draft.activeSide = oppSide;
-          } else {
-            draft.activeSide = actorProfile.side;
-          }
+          this.syncActiveSideAfterActivationEnd(draft, actorProfile.side);
         }
       }
 
@@ -5408,10 +5432,7 @@ export class EngineStore {
             if (draft.scenarioState?.sideFirstActivationTaken) {
               draft.scenarioState.sideFirstActivationTaken[actSideProf.side] = true;
             }
-            const opp: Side = actSideProf.side === "south" ? "north" : "south";
-            if (this.sideHasUnactivatedUnits(draft, opp)) {
-              draft.activeSide = opp;
-            }
+            this.syncActiveSideAfterActivationEnd(draft, actSideProf.side);
           }
         }
       }
@@ -5518,13 +5539,7 @@ export class EngineStore {
             }
           }
           draft.activeActivation = null;
-          const oppSide: Side =
-            attackerProfile.side === "south" ? "north" : "south";
-          if (this.sideHasUnactivatedUnits(draft, oppSide)) {
-            draft.activeSide = oppSide;
-          } else {
-            draft.activeSide = attackerProfile.side;
-          }
+          this.syncActiveSideAfterActivationEnd(draft, attackerProfile.side);
         }
       }
 

@@ -13,6 +13,7 @@ import {
   type UnitFootprint3D,
 } from "../../engine/geometry";
 import {
+  advanceProvingGroundTurn,
   applyMorpheanMindDecision,
   autoDeployRemainingUnits,
   beginMoralePhase,
@@ -227,7 +228,8 @@ export type MatchActionPacket =
       bowOfLetheMode?: "injury_dice" | "ignore_armour";
       scatterAngleDeg?: number;
     }
-  | { type: "end_activation"; side: Side; unitId: string };
+  | { type: "end_activation"; side: Side; unitId: string }
+  | { type: "end_turn"; side: Side };
 
 export type ApplyMatchActionResult =
   | { ok: true; state: MatchState; awaitingSide: Side | null; summary: string }
@@ -333,6 +335,10 @@ function finishActiveActivation(draft: MatchState, ruleset: RulesetConstants, de
     draft.activeActivation = null;
   }
   if (draft.scenarioState?.sideFirstActivationTaken) draft.scenarioState.sideFirstActivationTaken[actorSide] = true;
+  if (draft.matchConfig?.provingGround) {
+    draft.activeSide = actorSide;
+    return;
+  }
   const opp = oppositeSide(actorSide);
   draft.activeSide = hasUnactivatedUnitsForSide(draft, ruleset, opp)
     ? opp
@@ -753,7 +759,13 @@ export function applyMatchAction(
 
   const expectedSide = getAwaitingSide(state, ruleset);
   if (!expectedSide) return { ok: false, state, awaitingSide: null, reason: "Match is complete or in Blank Sandbox." };
-  if (cleanPacket.side !== expectedSide) {
+  const isProvingGroundFreeStart =
+    Boolean(state.matchConfig?.provingGround) &&
+    state.scenarioState?.phase === "activation" &&
+    !state.activeActivation &&
+    !state.pendingReaction &&
+    (cleanPacket.type === "start_activation" || cleanPacket.type === "end_turn");
+  if (!isProvingGroundFreeStart && cleanPacket.side !== expectedSide) {
     return { ok: false, state, awaitingSide: expectedSide, reason: `Wrong side for "${cleanPacket.type}": awaiting "${expectedSide}", got "${cleanPacket.side}".` };
   }
   if (state.pendingReaction && cleanPacket.type !== "resolve_reaction") {
@@ -974,8 +986,10 @@ export function applyMatchAction(
       for (const d of deds) adjustMarker(draft, ruleset, d.unitId, "sin", -d.amount);
       if (!u.flags.includes("deferred")) u.flags.push("deferred");
       draft.activeActivation = null;
-      const opp = oppositeSide(p.side);
-      if (hasUnactivatedUnitsForSide(draft, ruleset, opp)) draft.activeSide = opp;
+      if (!draft.matchConfig?.provingGround) {
+        const opp = oppositeSide(p.side);
+        if (hasUnactivatedUnitsForSide(draft, ruleset, opp)) draft.activeSide = opp;
+      }
       return succeed(`[${p.code}] deferred activation via Entropy's Arrow.`);
     }
 
@@ -1827,6 +1841,19 @@ export function applyMatchAction(
       finishActiveActivation(draft, ruleset, descriptor, p.side);
       hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
       return succeed(`Ended activation for [${p.code}].`);
+    }
+
+    case "end_turn": {
+      if (!draft.matchConfig?.provingGround) {
+        return fail('Manual "end_turn" without Morale is only available in Proving Grounds.');
+      }
+      if (draft.scenarioState?.phase !== "activation" || draft.activeActivation) {
+        return fail("Cannot end turn while an activation is still open.");
+      }
+      const prevTurn = draft.turn;
+      const adv = advanceProvingGroundTurn(draft);
+      if (!adv.ok) return fail(adv.reason);
+      return succeed(`Ended Turn ${prevTurn} — started Turn ${adv.turn} (Activation).`);
     }
   }
 }

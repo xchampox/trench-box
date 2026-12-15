@@ -2,7 +2,6 @@ import { formatSignedInt } from "../engine/dice";
 import { formatOddsPercent } from "../engine/diceOdds";
 import type { Point2D } from "../engine/types";
 import type { CombatPreviewContext } from "../rulesets/v1_0";
-import { makeDraggable, type DraggableController } from "./draggable";
 
 function escapeHtml(raw: string): string {
   return raw
@@ -12,71 +11,421 @@ function escapeHtml(raw: string): string {
     .replaceAll('"', "&quot;");
 }
 
+export interface ScreenRect {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+export interface ScreenAvoidCircle {
+  x: number;
+  y: number;
+  radius: number;
+}
+
+export type XcomAnchorSlot =
+  | "right"
+  | "left"
+  | "top-right"
+  | "top-left"
+  | "bottom-right"
+  | "bottom-left";
+
+export interface XcomHoverPlacementInput {
+  cardWidth: number;
+  cardHeight: number;
+  stageBounds: ScreenRect;
+  target: ScreenAvoidCircle;
+  attacker?: ScreenAvoidCircle | null;
+  hudObstacles?: readonly ScreenRect[];
+  edgePaddingPx?: number;
+  gapPx?: number;
+}
+
+export interface XcomHoverPlacementResult {
+  left: number;
+  top: number;
+  rect: ScreenRect;
+  slot: XcomAnchorSlot | "fallback";
+  overlapsTarget: boolean;
+  overlapsAttacker: boolean;
+  overlapsHud: boolean;
+}
+
+export function rectsOverlap(a: ScreenRect, b: ScreenRect): boolean {
+  return (
+    a.left < b.right - 0.5 &&
+    a.right > b.left + 0.5 &&
+    a.top < b.bottom - 0.5 &&
+    a.bottom > b.top + 0.5
+  );
+}
+
+function rectOverlapArea(a: ScreenRect, b: ScreenRect): number {
+  const ox = Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left));
+  const oy = Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
+  return ox * oy;
+}
+
+export function rectIntersectsCircle(
+  rect: ScreenRect,
+  circle: ScreenAvoidCircle
+): boolean {
+  if (!(circle.radius > 0)) return false;
+  const closestX = Math.max(rect.left, Math.min(circle.x, rect.right));
+  const closestY = Math.max(rect.top, Math.min(circle.y, rect.bottom));
+  const dx = circle.x - closestX;
+  const dy = circle.y - closestY;
+  return dx * dx + dy * dy < circle.radius * circle.radius - 1e-3;
+}
+
+function circleRectPenetration(
+  rect: ScreenRect,
+  circle: ScreenAvoidCircle
+): number {
+  if (!(circle.radius > 0)) return 0;
+  const closestX = Math.max(rect.left, Math.min(circle.x, rect.right));
+  const closestY = Math.max(rect.top, Math.min(circle.y, rect.bottom));
+  const dist = Math.hypot(circle.x - closestX, circle.y - closestY);
+  return Math.max(0, circle.radius - dist);
+}
+
+/**
+ * Pure non-occlusion placement solver for the floating `XcomHoverCard`.
+ * Tests candidate anchors around the target (`right`, `left`, `top-right`, `top-left`,
+ * `bottom-right`, `bottom-left` plus HUD/attacker-cleared fallbacks), clamps strictly
+ * inside the visible canvas viewport clear of HUD obstacles, and picks the closest
+ * candidate whose card rect overlaps NEITHER the target avoidance disc NOR the
+ * attacker/origin avoidance disc NOR any HUD bar.
+ */
+export function solveXcomHoverCardPosition(
+  input: XcomHoverPlacementInput
+): XcomHoverPlacementResult {
+  const {
+    cardWidth,
+    cardHeight,
+    stageBounds,
+    target,
+    attacker = null,
+    hudObstacles = [],
+    edgePaddingPx = 10,
+    gapPx = 10,
+  } = input;
+
+  const stageW = Math.max(1, stageBounds.right - stageBounds.left);
+  const stageH = Math.max(1, stageBounds.bottom - stageBounds.top);
+  const pad = Math.max(0, edgePaddingPx);
+
+  const obstacles = hudObstacles.filter(
+    (o) =>
+      o.right > o.left + 1 &&
+      o.bottom > o.top + 1 &&
+      rectsOverlap(o, stageBounds)
+  );
+
+  // Compute safe inner clamping frame clear of full-edge chrome bars (top-bar, left-dock, right-sidebar)
+  let frameMinX = stageBounds.left + pad;
+  let frameMaxX = stageBounds.right - pad;
+  let frameMinY = stageBounds.top + pad;
+  let frameMaxY = stageBounds.bottom - pad;
+
+  for (const obs of obstacles) {
+    const obsW = obs.right - obs.left;
+    const obsH = obs.bottom - obs.top;
+    if (obs.top <= stageBounds.top + 4 && obsW >= stageW * 0.65 && obsH < stageH * 0.5) {
+      frameMinY = Math.max(frameMinY, obs.bottom + pad);
+    }
+    if (obs.left <= stageBounds.left + 4 && obsH >= stageH * 0.55 && obsW < stageW * 0.5) {
+      frameMinX = Math.max(frameMinX, obs.right + pad);
+    }
+    if (obs.right >= stageBounds.right - 4 && obsH >= stageH * 0.55 && obsW < stageW * 0.5) {
+      frameMaxX = Math.min(frameMaxX, obs.left - pad);
+    }
+  }
+
+  const maxAllowedLeft = Math.max(frameMinX, frameMaxX - cardWidth);
+  const maxAllowedTop = Math.max(frameMinY, frameMaxY - cardHeight);
+
+  const clampPos = (left: number, top: number): { left: number; top: number } => ({
+    left: Math.max(frameMinX, Math.min(maxAllowedLeft, left)),
+    top: Math.max(frameMinY, Math.min(maxAllowedTop, top)),
+  });
+
+  const R = Math.max(8, target.radius);
+  const diag = R * 0.74;
+
+  const baseCandidates: Array<{
+    slot: XcomAnchorSlot | "fallback";
+    left: number;
+    top: number;
+    tier: number;
+  }> = [
+    {
+      slot: "right",
+      left: target.x + R + gapPx,
+      top: target.y - cardHeight * 0.5,
+      tier: 0,
+    },
+    {
+      slot: "left",
+      left: target.x - R - gapPx - cardWidth,
+      top: target.y - cardHeight * 0.5,
+      tier: 0,
+    },
+    {
+      slot: "top-right",
+      left: target.x + diag + gapPx,
+      top: target.y - diag - gapPx - cardHeight,
+      tier: 0,
+    },
+    {
+      slot: "top-left",
+      left: target.x - diag - gapPx - cardWidth,
+      top: target.y - diag - gapPx - cardHeight,
+      tier: 0,
+    },
+    {
+      slot: "bottom-right",
+      left: target.x + diag + gapPx,
+      top: target.y + diag + gapPx,
+      tier: 0,
+    },
+    {
+      slot: "bottom-left",
+      left: target.x - diag - gapPx - cardWidth,
+      top: target.y + diag + gapPx,
+      tier: 0,
+    },
+  ];
+
+  // Add secondary cardinal top/bottom and wider-ring offsets for crowded corners / large BLAST discs
+  const extraRadius = R + gapPx + 36;
+  const secondaryCandidates: typeof baseCandidates = [
+    {
+      slot: "fallback",
+      left: target.x - cardWidth * 0.5,
+      top: target.y - R - gapPx - cardHeight,
+      tier: 1,
+    },
+    {
+      slot: "fallback",
+      left: target.x - cardWidth * 0.5,
+      top: target.y + R + gapPx,
+      tier: 1,
+    },
+    {
+      slot: "right",
+      left: target.x + extraRadius,
+      top: target.y - cardHeight * 0.5,
+      tier: 2,
+    },
+    {
+      slot: "left",
+      left: target.x - extraRadius - cardWidth,
+      top: target.y - cardHeight * 0.5,
+      tier: 2,
+    },
+    {
+      slot: "top-right",
+      left: target.x + extraRadius * 0.72,
+      top: target.y - extraRadius * 0.72 - cardHeight,
+      tier: 2,
+    },
+    {
+      slot: "top-left",
+      left: target.x - extraRadius * 0.72 - cardWidth,
+      top: target.y - extraRadius * 0.72 - cardHeight,
+      tier: 2,
+    },
+    {
+      slot: "bottom-right",
+      left: target.x + extraRadius * 0.72,
+      top: target.y + extraRadius * 0.72,
+      tier: 2,
+    },
+    {
+      slot: "bottom-left",
+      left: target.x - extraRadius * 0.72 - cardWidth,
+      top: target.y + extraRadius * 0.72,
+      tier: 2,
+    },
+  ];
+
+  const allCandidates: typeof baseCandidates = [];
+  const pushCandidate = (
+    slot: XcomAnchorSlot | "fallback",
+    rawL: number,
+    rawT: number,
+    tier: number
+  ): void => {
+    const clamped = clampPos(rawL, rawT);
+    allCandidates.push({ slot, left: clamped.left, top: clamped.top, tier });
+  };
+
+  for (const c of [...baseCandidates, ...secondaryCandidates]) {
+    const clamped = clampPos(c.left, c.top);
+    allCandidates.push({ slot: c.slot, left: clamped.left, top: clamped.top, tier: c.tier });
+
+    const rect: ScreenRect = {
+      left: clamped.left,
+      top: clamped.top,
+      right: clamped.left + cardWidth,
+      bottom: clamped.top + cardHeight,
+    };
+
+    // If a candidate clips a HUD obstacle (e.g. #bottom-center-hud), also test shifted variants clear of that obstacle
+    for (const obs of obstacles) {
+      if (!rectsOverlap(rect, obs)) continue;
+      pushCandidate(c.slot, clamped.left, obs.top - 8 - cardHeight, c.tier + 1);
+      pushCandidate(c.slot, clamped.left, obs.bottom + 8, c.tier + 1);
+      pushCandidate(c.slot, obs.left - 8 - cardWidth, clamped.top, c.tier + 1);
+      pushCandidate(c.slot, obs.right + 8, clamped.top, c.tier + 1);
+    }
+
+    // If a candidate clips the attacker circle (e.g. tight melee), also test shifted variants clear of attacker
+    if (attacker && rectIntersectsCircle(rect, attacker)) {
+      const aR = attacker.radius + 8;
+      pushCandidate(c.slot, attacker.x + aR, clamped.top, c.tier + 1);
+      pushCandidate(c.slot, attacker.x - aR - cardWidth, clamped.top, c.tier + 1);
+      pushCandidate(c.slot, clamped.left, attacker.y - aR - cardHeight, c.tier + 1);
+      pushCandidate(c.slot, clamped.left, attacker.y + aR, c.tier + 1);
+    }
+  }
+
+  // Also add viewport-corner escape fallbacks (guaranteeing a clean spot even when target + attacker fill the center)
+  const cornerYs = [frameMinY];
+  const bottomHudTop = obstacles.reduce((minT, o) => {
+    if (o.bottom >= stageBounds.bottom - 24 && o.top > stageBounds.top + stageH * 0.4) {
+      return Math.min(minT, o.top - 8 - cardHeight);
+    }
+    return minT;
+  }, maxAllowedTop);
+  if (bottomHudTop >= frameMinY) {
+    cornerYs.push(bottomHudTop);
+  }
+  for (const cy of cornerYs) {
+    pushCandidate("fallback", maxAllowedLeft, cy, 3);
+    pushCandidate("fallback", frameMinX, cy, 3);
+  }
+
+  let best: XcomHoverPlacementResult | null = null;
+  let bestClean = false;
+  let bestPenalty = Number.POSITIVE_INFINITY;
+  let bestDist = Number.POSITIVE_INFINITY;
+  let bestTier = Number.POSITIVE_INFINITY;
+
+  for (const cand of allCandidates) {
+    const rect: ScreenRect = {
+      left: cand.left,
+      top: cand.top,
+      right: cand.left + cardWidth,
+      bottom: cand.top + cardHeight,
+    };
+
+    let hudArea = 0;
+    let overlapsHud = false;
+    for (const obs of obstacles) {
+      if (rectsOverlap(rect, obs)) {
+        overlapsHud = true;
+        hudArea += rectOverlapArea(rect, obs);
+      }
+    }
+    const targetPen = circleRectPenetration(rect, target);
+    const overlapsTarget = targetPen > 0.01;
+    const attackerPen = attacker ? circleRectPenetration(rect, attacker) : 0;
+    const overlapsAttacker = attackerPen > 0.01;
+
+    const clean = !overlapsHud && !overlapsTarget && !overlapsAttacker;
+    const cx = rect.left + cardWidth * 0.5;
+    const cy = rect.top + cardHeight * 0.5;
+    const centerDist = Math.hypot(cx - target.x, cy - target.y);
+
+    if (clean) {
+      if (
+        !bestClean ||
+        centerDist < bestDist - 0.5 ||
+        (Math.abs(centerDist - bestDist) <= 0.5 && cand.tier < bestTier)
+      ) {
+        bestClean = true;
+        bestDist = centerDist;
+        bestTier = cand.tier;
+        bestPenalty = 0;
+        best = {
+          left: Math.round(cand.left),
+          top: Math.round(cand.top),
+          rect,
+          slot: cand.slot,
+          overlapsTarget: false,
+          overlapsAttacker: false,
+          overlapsHud: false,
+        };
+      }
+    } else if (!bestClean) {
+      const penalty =
+        hudArea * 1000 +
+        targetPen * 240 +
+        attackerPen * 140 +
+        centerDist * 0.05;
+      if (penalty < bestPenalty) {
+        bestPenalty = penalty;
+        bestDist = centerDist;
+        bestTier = cand.tier;
+        best = {
+          left: Math.round(cand.left),
+          top: Math.round(cand.top),
+          rect,
+          slot: cand.slot,
+          overlapsTarget,
+          overlapsAttacker,
+          overlapsHud,
+        };
+      }
+    }
+  }
+
+  if (best) return best;
+
+  const fallbackLeft = Math.round(maxAllowedLeft);
+  const fallbackTop = Math.round(frameMinY);
+  return {
+    left: fallbackLeft,
+    top: fallbackTop,
+    rect: {
+      left: fallbackLeft,
+      top: fallbackTop,
+      right: fallbackLeft + cardWidth,
+      bottom: fallbackTop + cardHeight,
+    },
+    slot: "fallback",
+    overlapsTarget: false,
+    overlapsAttacker: false,
+    overlapsHud: false,
+  };
+}
+
 export interface XcomHoverPositionInput {
   cursorScreen: Point2D | null;
   attackerScreen?: Point2D | null;
   targetScreen?: Point2D | null;
+  targetBaseRadiusPx?: number;
+  blastRadiusPx?: number;
+  attackerBaseRadiusPx?: number;
   targetLocked?: boolean;
 }
 
 export class XcomHoverCard {
   private container: HTMLElement;
   private cardEl: HTMLDivElement;
-  private dragCtrl: DraggableController;
 
-  private pinned = false;
-  private docked = false;
-  private dockMountEl: HTMLElement | null = null;
   private targetLocked = false;
-  private lastPreview: CombatPreviewContext | null = null;
 
   constructor(canvasStageContainer: HTMLElement) {
     this.container = canvasStageContainer;
     this.cardEl = document.createElement("div");
-    this.cardEl.className = "xcom-hover-card is-interactive hidden";
+    this.cardEl.className = "xcom-hover-card hidden";
     this.cardEl.setAttribute("aria-hidden", "true");
     this.container.appendChild(this.cardEl);
-
-    // Stop canvas clicks/drags when interacting with the viewport-fixed preview card
-    this.cardEl.addEventListener("pointerdown", (e) => {
-      e.stopPropagation();
-    });
-    this.cardEl.addEventListener("wheel", (e) => {
-      e.stopPropagation();
-    });
-    this.cardEl.addEventListener("click", (e) => {
-      const target = e.target instanceof HTMLElement ? e.target : null;
-      if (!target) return;
-      if (target.closest("[data-xcom-pin]")) {
-        e.preventDefault();
-        e.stopPropagation();
-        this.togglePin();
-      }
-    });
-
-    this.dragCtrl = makeDraggable(this.cardEl, ".xcom-head", {
-      boundsEl: this.container,
-      paddingPx: 10,
-      onDragStart: () => {
-        if (this.docked) {
-          this.dragCtrl.resetPosition();
-          return;
-        }
-        this.pinned = true;
-        this.syncInteractiveState();
-      },
-      onReset: () => {
-        this.pinned = false;
-        this.syncInteractiveState();
-        if (
-          !this.docked &&
-          this.lastPreview &&
-          !this.cardEl.classList.contains("hidden")
-        ) {
-          this.applyDockedViewportPosition();
-        }
-      },
-    });
   }
 
   getRootEl(): HTMLDivElement {
@@ -84,68 +433,11 @@ export class XcomHoverCard {
   }
 
   isDocked(): boolean {
-    return this.docked;
-  }
-
-  /**
-   * Re-parents the single XcomHoverCard DOM element into a docked container (Left Tactical Dock)
-   * or restores it to the floating canvas stage container, guaranteeing zero duplicate cards.
-   */
-  setDockMount(dockSlotEl: HTMLElement | null): void {
-    if (this.dockMountEl === dockSlotEl) return;
-    this.dockMountEl = dockSlotEl;
-    this.docked = Boolean(dockSlotEl);
-
-    if (dockSlotEl) {
-      this.pinned = false;
-      this.dragCtrl.resetPosition();
-      this.cardEl.style.left = "";
-      this.cardEl.style.top = "";
-      this.cardEl.classList.add("is-docked");
-      dockSlotEl.appendChild(this.cardEl);
-    } else {
-      this.cardEl.classList.remove("is-docked");
-      this.container.appendChild(this.cardEl);
-      if (this.lastPreview && !this.cardEl.classList.contains("hidden")) {
-        this.applyDockedViewportPosition();
-      }
-    }
-    this.syncInteractiveState();
+    return false;
   }
 
   isPinned(): boolean {
-    return !this.docked && this.pinned;
-  }
-
-  isInteractive(): boolean {
-    return !this.cardEl.classList.contains("hidden");
-  }
-
-  togglePin(): boolean {
-    if (this.docked) return false;
-    if (this.pinned || this.dragCtrl.isCustomPositioned()) {
-      this.pinned = false;
-      this.dragCtrl.resetPosition();
-      this.syncInteractiveState();
-      if (this.lastPreview && !this.cardEl.classList.contains("hidden")) {
-        this.applyDockedViewportPosition();
-      }
-      return false;
-    }
-
-    this.pinned = true;
-    if (!this.cardEl.classList.contains("hidden")) {
-      const stageRect = this.container.getBoundingClientRect();
-      const cardRect = this.cardEl.getBoundingClientRect();
-      if (cardRect.width > 0 && stageRect.width > 0) {
-        this.dragCtrl.setAbsolutePosition(
-          cardRect.left - stageRect.left,
-          cardRect.top - stageRect.top
-        );
-      }
-    }
-    this.syncInteractiveState();
-    return true;
+    return false;
   }
 
   hide(): void {
@@ -154,31 +446,8 @@ export class XcomHoverCard {
   }
 
   resetAndHide(): void {
-    this.pinned = false;
     this.targetLocked = false;
-    this.lastPreview = null;
-    this.dragCtrl.resetPosition();
-    this.syncInteractiveState();
     this.hide();
-  }
-
-  private syncInteractiveState(): void {
-    const visible = !this.cardEl.classList.contains("hidden");
-    this.cardEl.classList.toggle("is-interactive", visible);
-    this.cardEl.classList.toggle(
-      "is-pinned",
-      this.pinned || this.dragCtrl.isCustomPositioned()
-    );
-    this.cardEl.setAttribute("aria-hidden", visible ? "false" : "true");
-
-    const pinBtn = this.cardEl.querySelector<HTMLButtonElement>("[data-xcom-pin]");
-    if (pinBtn) {
-      const active = this.pinned || this.dragCtrl.isCustomPositioned();
-      pinBtn.classList.toggle("active", active);
-      pinBtn.title = active
-        ? "Reset card to docked top-right margin (P)"
-        : "Keep card visible across mouse-out (P)";
-    }
   }
 
   update(
@@ -193,12 +462,10 @@ export class XcomHoverCard {
 
     if (!preview || (!preview.targetUnit && !preview.targetPoint)) {
       this.targetLocked = false;
-      this.syncInteractiveState();
       this.hide();
       return;
     }
 
-    this.lastPreview = preview;
     this.targetLocked = Boolean(pos?.targetLocked);
 
     const { action, legality, cover, odds, targetDefense, blastPreview } =
@@ -210,54 +477,29 @@ export class XcomHoverCard {
       ? `Ground Point (${preview.targetPoint.x.toFixed(1)}", ${preview.targetPoint.y.toFixed(1)}")`
       : "Target";
 
-    const isPinnedNow = this.pinned || this.dragCtrl.isCustomPositioned();
-    const headerControlsHtml = `
-      <div class="xcom-pin-controls">
-        <button
-          type="button"
-          class="mini-btn xcom-pin-btn ${isPinnedNow ? "active" : ""}"
-          data-xcom-pin
-          title="${
-            isPinnedNow
-              ? "Unpin odds card (P) — resume auto-offset"
-              : "Pin odds card in place (P) — drag header to move"
-          }"
-        >📌</button>
-        <button
-          type="button"
-          class="mini-btn drag-reset-btn"
-          data-drag-reset
-          title="Reset position &amp; unpin (or double-click header)"
-        >↺</button>
-      </div>
-    `;
-
     if (!legality.legal) {
       this.cardEl.innerHTML = `
-        <div class="xcom-head illegal draggable-handle">
-          <div class="xcom-title-with-grip">
-            <span class="drag-grip" aria-hidden="true">⠿</span>
-            <div class="xcom-wpn">${escapeHtml(action.shortLabel)} → ${escapeHtml(
-        targetTitle
-      )}</div>
+        <div class="xcom-head illegal">
+          <div class="xcom-title-col">
+            <div class="xcom-wpn">${escapeHtml(action.shortLabel)}</div>
+            <div class="xcom-tgt">→ ${escapeHtml(targetTitle)}</div>
           </div>
           <div class="xcom-head-tags">
             <span class="xcom-tag bad">ILLEGAL</span>
-            ${headerControlsHtml}
           </div>
         </div>
         <div class="xcom-illegal-reason">⛔ ${escapeHtml(
           legality.reason ?? "Invalid target"
         )}</div>
         <div class="xcom-click-hint">${
-          isPinnedNow
-            ? "📌 Pinned — drag header to move • [P] or ↺ to re-dock"
-            : "Docked top-right — drag header to move • Esc/Right-Click to cancel"
+          this.targetLocked
+            ? "Target locked • Pick another target or press Esc"
+            : "Move to clear LoS / range • Esc or Right-Click to exit"
         }</div>
       `;
       this.cardEl.classList.remove("hidden");
-      this.syncInteractiveState();
-      this.applyDockedViewportPosition();
+      this.cardEl.setAttribute("aria-hidden", "false");
+      this.applyFloatingPosition(pos);
       return;
     }
 
@@ -312,6 +554,29 @@ export class XcomHoverCard {
       pills.push(
         `<span class="xcom-mod-pill warn">⚡ Taedium +${preview.taediumSinGain} Sin (RISKY)</span>`
       );
+    }
+    if (action.parsed.blastRadiusInches > 0) {
+      pills.push(
+        `<span class="xcom-mod-pill warn">BLAST ${action.parsed.blastRadiusInches}"</span>`
+      );
+    }
+    if (action.parsed.armourPiercingCount > 0) {
+      pills.push(`<span class="xcom-mod-pill pos">ARMOUR PIERCING</span>`);
+    }
+    if (
+      action.parsed.hasIgnoreArmour ||
+      (action.isBurningInferno && (action.sinCostFixed ?? 0) >= 3)
+    ) {
+      pills.push(
+        `<span class="xcom-mod-pill pos">${
+          action.isBurningInferno && (action.sinCostFixed ?? 0) >= 3
+            ? "IGNORE ARMOUR (Direct)"
+            : "IGNORE ARMOUR"
+        }</span>`
+      );
+    }
+    if (action.parsed.hasScatter) {
+      pills.push(`<span class="xcom-mod-pill neutral">SCATTER</span>`);
     }
     if (targetDefense) {
       for (const im of targetDefense.injuryModifiers) {
@@ -388,7 +653,7 @@ export class XcomHoverCard {
       alerts.push(
         `<span class="xcom-alert ${
           friendlyCnt > 0 ? "bad" : "good"
-        }">💥 Blast: ${enemyCnt} Enemy${
+        }">💥 Blast ${action.parsed.blastRadiusInches}": ${enemyCnt} Enemy${
           friendlyCnt > 0
             ? ` + ${friendlyCnt} Friendly${
                 chainCnt > 0 ? ` (${chainCnt} via 1" Melee)` : ""
@@ -411,15 +676,9 @@ export class XcomHoverCard {
       );
     }
 
-    const footerHint = this.docked
-      ? this.targetLocked
-        ? "🎯 Target Locked — adjust modifiers below & Roll"
-        : "Live sightline odds — click target to lock"
-      : isPinnedNow
-      ? "📌 Fixed position — drag header to move • ↺ to re-dock"
-      : this.targetLocked
-      ? "🎯 Target Locked — drag header to move • Esc/Right-Click to exit"
-      : "Click target to lock • Drag header to move • Esc/Right-Click to exit";
+    const footerHint = this.targetLocked
+      ? "🎯 Target Locked — adjust modifiers in Combat Bar & Roll"
+      : "Click target to lock • Esc / Right-Click to exit";
 
     const downSubHtml = hasUnspentTough
       ? `<span class="xcom-odd-sub">7–8: ${regDownPct} • Minor ${minorPct}</span>`
@@ -444,19 +703,15 @@ export class XcomHoverCard {
       `;
 
     this.cardEl.innerHTML = `
-      <div class="xcom-head draggable-handle">
-        <div class="xcom-title-with-grip">
-          <span class="drag-grip" aria-hidden="true">⠿</span>
-          <div class="xcom-title-col">
-            <div class="xcom-wpn">${escapeHtml(action.shortLabel)}</div>
-            <div class="xcom-tgt">→ ${escapeHtml(targetTitle)}</div>
-          </div>
+      <div class="xcom-head">
+        <div class="xcom-title-col">
+          <div class="xcom-wpn">${escapeHtml(action.shortLabel)}</div>
+          <div class="xcom-tgt">→ ${escapeHtml(targetTitle)}</div>
         </div>
         <div class="xcom-head-tags">
           <span class="xcom-tag neutral">${escapeHtml(rangeBadge)}</span>
           ${coverTag}
           ${elevTag}
-          ${headerControlsHtml}
         </div>
       </div>
 
@@ -490,58 +745,113 @@ export class XcomHoverCard {
     `;
 
     this.cardEl.classList.remove("hidden");
-    this.syncInteractiveState();
-    this.applyDockedViewportPosition();
+    this.cardEl.setAttribute("aria-hidden", "false");
+    this.applyFloatingPosition(pos);
   }
 
-  /**
-   * Anchors the sightline / odds preview card strictly in fixed viewport coordinates
-   * (top-right canvas margin, below TurnHud/ActivationRibbon & LoS slice if open) so
-   * dragging, panning, or zooming the battlefield map NEVER moves the card.
-   */
-  private applyDockedViewportPosition(): void {
-    if (this.docked) {
-      this.cardEl.style.left = "";
-      this.cardEl.style.top = "";
-      return;
+  private collectHudObstacles(stageRect: DOMRect): ScreenRect[] {
+    const obstacles: ScreenRect[] = [];
+    const selectors = [
+      "#top-bar",
+      "#left-tactical-dock",
+      "#spawner-drawer",
+      "#right-sidebar",
+      "#inspector-sidebar",
+      "#bottom-center-hud",
+      "#top-center-hud",
+    ];
+    for (const sel of selectors) {
+      const el = document.querySelector<HTMLElement>(sel);
+      if (
+        !el ||
+        el.classList.contains("hidden") ||
+        el.classList.contains("collapsed")
+      ) {
+        continue;
+      }
+      const r = el.getBoundingClientRect();
+      if (!(r.width > 2 && r.height > 2)) continue;
+      // Guard against headless test DOM stubs that return identical full-viewport rects for every node
+      if (
+        r.width >= stageRect.width - 1 &&
+        r.height >= stageRect.height - 1
+      ) {
+        continue;
+      }
+      const localRect: ScreenRect = {
+        left: r.left - stageRect.left,
+        top: r.top - stageRect.top,
+        right: r.right - stageRect.left,
+        bottom: r.bottom - stageRect.top,
+      };
+      if (
+        localRect.right > 0 &&
+        localRect.left < stageRect.width &&
+        localRect.bottom > 0 &&
+        localRect.top < stageRect.height
+      ) {
+        obstacles.push(localRect);
+      }
     }
-    if (this.dragCtrl.isCustomPositioned()) {
-      this.dragCtrl.clampIntoBounds();
-      return;
-    }
+    return obstacles;
+  }
 
+  private applyFloatingPosition(pos: XcomHoverPositionInput | null): void {
     const stageRect = this.container.getBoundingClientRect();
+    const stageW = stageRect.width || 1000;
+    const stageH = stageRect.height || 700;
     const cardRect = this.cardEl.getBoundingClientRect();
-    const cardW = cardRect.width || 300;
-    const cardH = cardRect.height || 190;
+    const cardW =
+      cardRect.width > 10 && cardRect.width < stageW - 1
+        ? cardRect.width
+        : 296;
+    const cardH =
+      cardRect.height > 10 && cardRect.height < stageH - 1
+        ? cardRect.height
+        : 196;
 
-    let minTop = 14;
-    const topHudEl = this.container.querySelector<HTMLElement>("#top-center-hud");
-    if (topHudEl) {
-      const r = topHudEl.getBoundingClientRect();
-      if (r.height > 4) {
-        minTop = Math.max(minTop, r.bottom - stageRect.top + 10);
-      }
-    }
-
-    const losHudEl = this.container.querySelector<HTMLElement>(
-      ".los-hud-card:not(.hidden)"
+    const targetCenter = pos?.targetScreen ?? pos?.cursorScreen ?? {
+      x: stageW * 0.5,
+      y: stageH * 0.42,
+    };
+    const targetBaseR = Math.max(8, pos?.targetBaseRadiusPx ?? 14);
+    const blastR = Math.max(0, pos?.blastRadiusPx ?? 0);
+    const targetAvoidRadius = Math.max(
+      targetBaseR + 24,
+      blastR > 0 ? blastR + 16 : 0
     );
-    if (losHudEl) {
-      const r = losHudEl.getBoundingClientRect();
-      if (r.height > 4 && r.right > stageRect.right - cardW - 32) {
-        minTop = Math.max(minTop, r.bottom - stageRect.top + 10);
-      }
-    }
 
-    const minLeft = 14;
-    const maxLeft = Math.max(minLeft, stageRect.width - cardW - 14);
-    const maxTop = Math.max(minTop, stageRect.height - cardH - 84);
+    const attackerCircle: ScreenAvoidCircle | null = pos?.attackerScreen
+      ? {
+          x: pos.attackerScreen.x,
+          y: pos.attackerScreen.y,
+          radius: Math.max(8, pos.attackerBaseRadiusPx ?? 14) + 24,
+        }
+      : null;
 
-    const dockedLeft = maxLeft;
-    const dockedTop = Math.max(minTop, Math.min(maxTop, minTop));
+    const hudObstacles = this.collectHudObstacles(stageRect);
 
-    this.cardEl.style.left = `${Math.round(dockedLeft)}px`;
-    this.cardEl.style.top = `${Math.round(dockedTop)}px`;
+    const solved = solveXcomHoverCardPosition({
+      cardWidth: cardW,
+      cardHeight: cardH,
+      stageBounds: {
+        left: 0,
+        top: 0,
+        right: stageW,
+        bottom: stageH,
+      },
+      target: {
+        x: targetCenter.x,
+        y: targetCenter.y,
+        radius: targetAvoidRadius,
+      },
+      attacker: attackerCircle,
+      hudObstacles,
+      edgePaddingPx: 10,
+      gapPx: 10,
+    });
+
+    this.cardEl.style.left = `${solved.left}px`;
+    this.cardEl.style.top = `${solved.top}px`;
   }
 }

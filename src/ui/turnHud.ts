@@ -219,6 +219,17 @@ export class TurnHud {
     const state = this.store.getState();
     const cfg = state.matchConfig;
     if (!cfg || !state.scenarioState) return;
+    if (cfg.provingGround) {
+      this.store.clearCanvasPickMode();
+      this.store.clearCombatTargeting();
+      this.store.advanceTurnAndClearActivated();
+      const nextTurn = this.store.getState().turn;
+      this.callbacks.onToast(
+        `Ended Turn ${state.turn} — started Turn ${nextTurn} (Proving Ground free-order activations, Ctrl+Z to undo).`,
+        "info"
+      );
+      return;
+    }
     const descriptor = getScenarioDescriptor(cfg.scenarioId);
     const ruleset = this.store.getRuleset();
 
@@ -1063,7 +1074,7 @@ export class TurnHud {
               ${!bothChecked ? "disabled" : ""}
             >
               🏆 Score Objectives &amp; ${
-                state.turn >= state.maxTurns
+                state.turn >= state.maxTurns && !cfg.provingGround
                   ? "Finish Match"
                   : `Start Turn ${state.turn + 1}`
               }
@@ -1181,8 +1192,12 @@ export class TurnHud {
     const endTurnBtnHtml =
       sc.phase === "activation"
         ? `
-          <button type="button" id="thud-end-turn" class="action-btn brass-btn compact-btn" title="Finish Turn ${state.turn} Activations and enter Morale &amp; Objective Scoring">
-            End Turn ${state.turn} → Morale
+          <button type="button" id="thud-end-turn" class="action-btn brass-btn compact-btn" title="${
+            cfg.provingGround
+              ? `Finish Turn ${state.turn} and reset activations for Turn ${state.turn + 1} (free-order Proving Ground)`
+              : `Finish Turn ${state.turn} Activations and enter Morale &amp; Objective Scoring`
+          }">
+            ${cfg.provingGround ? `End Turn ${state.turn}` : `End Turn ${state.turn} → Morale`}
           </button>
         `
         : "";
@@ -1191,9 +1206,11 @@ export class TurnHud {
       <div class="turn-hud-bar">
         <div class="thud-left">
           <span class="thud-scen-badge">☩ ${escapeHtml(cfg.scenarioName)}</span>
-          <span class="thud-turn-pill">Turn ${state.turn}/${
-      state.maxTurns
-    }</span>
+          <span class="thud-turn-pill">${
+            cfg.provingGround
+              ? `Turn ${state.turn}`
+              : `Turn ${state.turn}/${state.maxTurns}`
+          }</span>
           <span class="thud-phase-pill phase-${sc.phase}">${escapeHtml(
       phaseLabelMap[sc.phase] ?? sc.phase
     )}</span>

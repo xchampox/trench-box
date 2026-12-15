@@ -4923,47 +4923,8 @@ kbd {
   color: var(--accent-gold-bright);
 }
 
-.is-custom-positioned .drag-reset-btn,
-.xcom-hover-card.is-pinned .drag-reset-btn {
+.is-custom-positioned .drag-reset-btn {
   display: inline-flex;
-}
-
-.xcom-hover-card.is-interactive {
-  pointer-events: auto;
-}
-
-.xcom-hover-card.is-pinned {
-  border-color: #38bdf8;
-  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.92),
-    0 0 0 1px rgba(56, 189, 248, 0.35);
-}
-
-.xcom-title-with-grip {
-  display: flex;
-  align-items: flex-start;
-  gap: 6px;
-  min-width: 0;
-}
-
-.xcom-pin-controls {
-  display: none;
-  align-items: center;
-  gap: 3px;
-}
-
-.xcom-hover-card.is-interactive .xcom-pin-controls {
-  display: inline-flex;
-}
-
-.xcom-pin-btn {
-  padding: 1px 5px;
-  font-size: 10px;
-}
-
-.xcom-pin-btn.active {
-  background: rgba(14, 165, 233, 0.28);
-  border-color: #38bdf8;
-  color: #e0f2fe;
 }
 
 .cbt-hud-pill-row {
@@ -6226,7 +6187,8 @@ button.clickable-unit-badge.is-inspected {
 
 .xcom-hover-card {
   z-index: 48;
-  width: 300px;
+  width: 296px;
+  pointer-events: none;
 }
 
 .xcom-odd-box.kill.tough-active {
@@ -6376,6 +6338,36 @@ button.clickable-unit-badge.is-inspected {
   color: #fda4af;
   font-style: italic;
   font-size: 10px;
+}
+
+.sin-donor-gate-prompt {
+  font-size: 10px;
+  font-weight: 800;
+  color: #fecaca;
+  background: rgba(127, 29, 29, 0.45);
+  border: 1px solid rgba(248, 113, 113, 0.65);
+  border-radius: 4px;
+  padding: 1px 6px;
+  white-space: nowrap;
+}
+
+.cbt-bi-tier-group {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.cbt-bi-tier-btn {
+  padding: 2px 7px;
+  font-size: 10.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.cbt-bi-tier-btn.active {
+  background: rgba(234, 88, 12, 0.32);
+  border-color: rgba(251, 146, 60, 0.88);
+  color: #ffedd5;
 }
 
 .act-lhp-btn {
@@ -6718,6 +6710,30 @@ button.clickable-unit-badge.is-inspected {
   padding: 8px;
   gap: 8px;
   scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.36) rgba(10, 14, 20, 0.65);
+}
+
+.left-dock-tactical-pane::-webkit-scrollbar,
+.left-dock-spawner-pane::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.left-dock-tactical-pane::-webkit-scrollbar-track,
+.left-dock-spawner-pane::-webkit-scrollbar-track {
+  background: rgba(10, 14, 20, 0.65);
+}
+
+.left-dock-tactical-pane::-webkit-scrollbar-thumb,
+.left-dock-spawner-pane::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.34);
+  border-radius: 3px;
+}
+
+.left-dock-tactical-pane::-webkit-scrollbar-thumb:hover,
+.left-dock-spawner-pane::-webkit-scrollbar-thumb:hover {
+  background: rgba(212, 168, 67, 0.58);
 }
 
 .left-dock-slot {
@@ -7028,77 +7044,6 @@ button.clickable-unit-badge.is-inspected {
 
 .left-los-metrics.hidden {
   display: none;
-}
-
-.left-dock-odds-slot {
-  display: flex;
-  flex-direction: column;
-  width: 100%;
-  min-width: 0;
-}
-
-.left-dock-odds-slot:empty {
-  display: none;
-}
-
-/* Docked XcomHoverCard inside `#left-dock-los-slot` */
-.xcom-hover-card.is-docked {
-  position: static;
-  left: auto;
-  top: auto;
-  width: 100%;
-  max-width: none;
-  z-index: auto;
-  pointer-events: auto;
-  box-shadow: none;
-  backdrop-filter: none;
-  border: 1px solid rgba(212, 168, 67, 0.55);
-  background: rgba(10, 13, 18, 0.95);
-  padding: 7px 8px;
-}
-
-.xcom-hover-card.is-docked .drag-grip,
-.xcom-hover-card.is-docked .xcom-pin-controls {
-  display: none !important;
-}
-
-.xcom-hover-card.is-docked .xcom-head {
-  cursor: default;
-}
-
-/* Slot 3: Docked CombatPanel inside `#left-dock-combat-slot` */
-.combat-panel.is-docked {
-  position: static;
-  left: auto;
-  top: auto;
-  bottom: auto;
-  z-index: auto;
-  width: 100%;
-  max-width: none;
-  max-height: none;
-  overflow: visible;
-  box-shadow: none;
-  backdrop-filter: none;
-  padding: 8px 9px;
-  border-radius: 7px;
-}
-
-.combat-panel.is-docked .cbt-head {
-  cursor: default;
-}
-
-.combat-panel.is-docked .cbt-head .drag-grip,
-.combat-panel.is-docked .cbt-head .drag-reset-btn {
-  display: none !important;
-}
-
-.combat-panel.is-docked .cbt-controls-grid,
-.combat-panel.is-docked .cbt-special-row {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-}
-
-.combat-panel.is-docked .cbt-manual-toggle-row {
-  flex-wrap: wrap;
 }
 
 /* Deployment Phase Action Guard Hint in Bottom ActivationBar */

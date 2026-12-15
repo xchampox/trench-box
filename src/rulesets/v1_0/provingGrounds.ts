@@ -12,6 +12,7 @@ import type {
   RulesetConstants,
   ScenarioMarker,
   Side,
+  SideControllerKind,
   TerrainPartRole,
   TerrainPiece,
   UnitState,
@@ -189,12 +190,16 @@ export interface BuildProvingGroundMatchInput {
   scenarioMarkers: ScenarioMarker[];
   checklist: readonly string[];
   note?: string;
+  controllers?: {
+    south: SideControllerKind;
+    north: SideControllerKind;
+  };
   ruleset?: RulesetConstants;
 }
 
 /**
  * Reusable Scenario 1 (`Claim No Man's Land`) Turn 1 Activation 1 state builder for
- * Proving Ground test benches (`south: "human"`, `north: "ai"`).
+ * Proving Ground test benches (`south: "human"`, `north: "human"` by default, `provingGround: true`).
  */
 export function buildProvingGroundMatchState(
   input: BuildProvingGroundMatchInput
@@ -314,12 +319,18 @@ export function buildProvingGroundMatchState(
     seed: input.seed,
     archetype: "no_mans_land",
     symmetry: "asymmetric",
-    controllers: {
-      south: "human",
-      north: "ai",
-    },
+    controllers: input.controllers
+      ? {
+          south: input.controllers.south,
+          north: input.controllers.north,
+        }
+      : {
+          south: "human",
+          north: "human",
+        },
     terrainBuilderSide: "south",
     terrainEditedManually: true,
+    provingGround: true,
   };
 
   state.scenarioState = {

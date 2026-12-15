@@ -17,6 +17,7 @@ import type {
   Point2D,
   RedeployOverlaySpec,
   RollLogEntry,
+  Side,
   UnitProfile,
 } from "../engine/types";
 import {
@@ -66,7 +67,10 @@ import {
 } from "./draggable";
 import {
   bindSinDonorChipEvents,
+  clampManualSinAllocation,
+  isSinAllocationComplete,
   renderSinDonorChipsHtml,
+  seedFrontlineSinAllocation,
 } from "./sinDonorChips";
 
 export interface ActivationBarActionGuard {
@@ -98,6 +102,44 @@ export function computeActivationBarActionGuard(input: {
     suppressCombatAndActivation: false,
     statusHint: null,
   };
+}
+
+/**
+ * Pure guard deciding whether `Start Activation` on a unit is allowed from the bottom
+ * `ActivationBar`. Proving Ground benches (`provingGround === true`) allow free-order
+ * activations on either side whenever no unit is mid-activation and no reaction is pending.
+ */
+export function canStartActivationForSide(input: {
+  hasMatchConfig: boolean;
+  provingGround?: boolean;
+  phase: MatchPhase | null;
+  activeSide: Side | null;
+  unitSide: Side;
+  activeUnitId?: string | null;
+  hasPendingReaction?: boolean;
+}): { allowed: boolean; reason: string | null } {
+  if (input.hasPendingReaction) {
+    return { allowed: false, reason: "Resolve the pending reaction first." };
+  }
+  if (input.activeUnitId) {
+    return {
+      allowed: false,
+      reason: "Finish the current unit activation first.",
+    };
+  }
+  if (
+    input.hasMatchConfig &&
+    !input.provingGround &&
+    input.phase === "activation" &&
+    input.activeSide &&
+    input.unitSide !== input.activeSide
+  ) {
+    return {
+      allowed: false,
+      reason: `Wrong side: awaiting ${input.activeSide}.`,
+    };
+  }
+  return { allowed: true, reason: null };
 }
 
 export function shouldSuppressDuplicateActivationBarTaedium(input: {
@@ -475,15 +517,25 @@ export class ActivationBar {
       return;
     }
 
-    if (
-      state.scenarioState?.phase === "activation" &&
-      state.activeSide &&
-      profile.side !== state.activeSide
-    ) {
-      this.callbacks.onToast(
-        `It is ${state.rosters[state.activeSide].name}'s turn to activate.`,
-        "error"
-      );
+    const startGuard = canStartActivationForSide({
+      hasMatchConfig: Boolean(state.matchConfig),
+      provingGround: Boolean(state.matchConfig?.provingGround),
+      phase: state.scenarioState?.phase ?? null,
+      activeSide: state.activeSide ?? null,
+      unitSide: profile.side,
+      activeUnitId: state.activeActivation?.unitId ?? null,
+      hasPendingReaction: Boolean(state.pendingReaction),
+    });
+    if (!startGuard.allowed) {
+      const msg =
+        state.activeSide &&
+        !state.matchConfig?.provingGround &&
+        profile.side !== state.activeSide &&
+        !state.activeActivation &&
+        !state.pendingReaction
+          ? `It is ${state.rosters[state.activeSide].name}'s turn to activate.`
+          : startGuard.reason ?? "Cannot start activation right now.";
+      this.callbacks.onToast(msg, "error");
       return;
     }
 
@@ -1149,7 +1201,12 @@ export class ActivationBar {
         profile.side,
         profile.id
       );
-      this.dashAcediaSinAlloc = reconcileSinDonorAllocation(
+      this.dashAcediaSinAlloc = clampManualSinAllocation(
+        sinDonors,
+        1,
+        this.dashAcediaSinAlloc
+      );
+      const dashAcediaReady = isSinAllocationComplete(
         sinDonors,
         1,
         this.dashAcediaSinAlloc
@@ -1171,10 +1228,12 @@ export class ActivationBar {
                 donors: sinDonors,
                 cost: 1,
                 allocation: this.dashAcediaSinAlloc,
-                label: "Charm of Acedia (1 Sin)",
+                label: "Charm of Acedia",
                 compact: true,
               })}
-              <button type="button" id="act-dash-acedia" class="action-btn brass-btn compact-btn">
+              <button type="button" id="act-dash-acedia" class="action-btn brass-btn compact-btn" ${
+                !dashAcediaReady ? "disabled" : ""
+              }>
                 ✦ Charm of Acedia (1 Sin → Auto-Pass)
               </button>
             </div>
@@ -1375,7 +1434,12 @@ export class ActivationBar {
         profile.id
       );
       const totalSinPool = sinDonors.reduce((s, d) => s + d.sinCount, 0);
-      this.spellSinAlloc = reconcileSinDonorAllocation(
+      this.spellSinAlloc = clampManualSinAllocation(
+        sinDonors,
+        this.spellSinCost,
+        this.spellSinAlloc
+      );
+      const spellSinReady = isSinAllocationComplete(
         sinDonors,
         this.spellSinCost,
         this.spellSinAlloc
@@ -1392,7 +1456,8 @@ export class ActivationBar {
         act.refereeOverride
       );
       const insufficientSin =
-        this.spellSinCost > 0 && totalSinPool < this.spellSinCost;
+        this.spellSinCost > 0 &&
+        (totalSinPool < this.spellSinCost || !spellSinReady);
       const isLeftHandPathSpell =
         this.selectedSpellId === LEFT_HAND_PATH_SPELL_ID;
 
@@ -1514,11 +1579,15 @@ export class ActivationBar {
         profile.side,
         profile.id
       );
-      this.deferSinAlloc = reconcileSinDonorAllocation(
+      this.deferSinAlloc = clampManualSinAllocation(
         sinDonors,
         1,
         this.deferSinAlloc
       );
+      const deferSinReady =
+        !this.deferSpendSin ||
+        sinDonors.length === 0 ||
+        isSinAllocationComplete(sinDonors, 1, this.deferSinAlloc);
 
       return `
         <div class="act-sub-popover">
@@ -1553,7 +1622,9 @@ export class ActivationBar {
             <span class="rs-micro-hint">Slides [${escapeHtml(
               profile.code
             )}] to ⏳ Deferred slot without marking Activated.</span>
-            <button type="button" id="act-defer-commit" class="action-btn brass-btn compact-btn">
+            <button type="button" id="act-defer-commit" class="action-btn brass-btn compact-btn" ${
+              !deferSinReady ? "disabled" : ""
+            }>
               ⏳ Confirm Defer
             </button>
           </div>
@@ -1840,7 +1911,7 @@ export class ActivationBar {
       ) {
         this.lhpActionKind = "dash";
       }
-      this.lhpSinAlloc = reconcileSinDonorAllocation(
+      this.lhpSinAlloc = clampManualSinAllocation(
         lhpSinDonors,
         LEFT_HAND_PATH_SIN_COST,
         this.lhpSinAlloc
@@ -2005,7 +2076,19 @@ export class ActivationBar {
             .join(", ")}) before moving — end &gt;1.0"!</span>`
         );
         if (hasShadowWalker && shadowWalkerDonors.length > 0) {
-          this.shadowWalkerSinAlloc = reconcileSinDonorAllocation(
+          if (Object.keys(this.shadowWalkerSinAlloc).length === 0) {
+            this.shadowWalkerSinAlloc = seedFrontlineSinAllocation(
+              shadowWalkerDonors,
+              1
+            );
+          } else {
+            this.shadowWalkerSinAlloc = clampManualSinAllocation(
+              shadowWalkerDonors,
+              1,
+              this.shadowWalkerSinAlloc
+            );
+          }
+          const swReady = isSinAllocationComplete(
             shadowWalkerDonors,
             1,
             this.shadowWalkerSinAlloc
@@ -2017,10 +2100,12 @@ export class ActivationBar {
                 donors: shadowWalkerDonors,
                 cost: 1,
                 allocation: this.shadowWalkerSinAlloc,
-                label: "Shadow-Walker (1 Sin)",
+                label: "Shadow-Walker",
                 compact: true,
               })}
-              <button type="button" id="act-cast-shadow-walker" class="mini-btn primary-mini" title="Spend 1 Sin to cast Shadow-Walker and retreat without Free Strikes">🌑 Cast Shadow-Walker (1 Sin)</button>
+              <button type="button" id="act-cast-shadow-walker" class="mini-btn primary-mini" ${
+                !swReady ? "disabled" : ""
+              } title="Spend 1 Sin to cast Shadow-Walker and retreat without Free Strikes">🌑 Cast Shadow-Walker (1 Sin)</button>
             </div>
           `);
         }
@@ -3461,7 +3546,7 @@ export class ActivationBar {
           )
         : sinReactionCost;
     if (effectiveRxSinCost > 0) {
-      this.reactionSinAlloc = reconcileSinDonorAllocation(
+      this.reactionSinAlloc = clampManualSinAllocation(
         rxDonors,
         effectiveRxSinCost,
         this.reactionSinAlloc
@@ -3474,7 +3559,7 @@ export class ActivationBar {
             donors: rxDonors,
             cost: effectiveRxSinCost,
             allocation: this.reactionSinAlloc,
-            label: `Sin Donors (${effectiveRxSinCost} Sin)`,
+            label: "Sin Donors",
             compact: true,
           })
         : "";

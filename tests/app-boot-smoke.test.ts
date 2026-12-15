@@ -1,0 +1,1179 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { describe, it } from "node:test";
+import { bootstrap } from "../src/main";
+import { getProvingGroundBench } from "../src/rulesets/v1_0";
+import { AssistToast } from "../src/ui/assistToast";
+
+const REPO_ROOT = path.resolve(import.meta.dirname, "..");
+const INDEX_HTML_PATH = path.join(REPO_ROOT, "index.html");
+const MAIN_TS_PATH = path.join(REPO_ROOT, "src", "main.ts");
+const LEFT_DOCK_TS_PATH = path.join(
+  REPO_ROOT,
+  "src",
+  "ui",
+  "leftTacticalDock.ts"
+);
+const AUTOSAVE_STORAGE_KEY = "trench_box.autosave.v1";
+
+/* ============================================================================
+ * Minimal Lightweight DOM Harness (zero external deps, parses real index.html)
+ * ========================================================================== */
+
+class StubClassList {
+  private el: StubElement;
+  private set = new Set<string>();
+
+  constructor(el: StubElement) {
+    this.el = el;
+  }
+
+  _syncFromClassName(raw: string): void {
+    this.set = new Set(
+      String(raw || "")
+        .trim()
+        .split(/\s+/)
+        .filter(Boolean)
+    );
+  }
+
+  private _syncToClassName(): void {
+    this.el._className = [...this.set].join(" ");
+  }
+
+  add(...tokens: string[]): void {
+    for (const t of tokens) {
+      if (t) this.set.add(t);
+    }
+    this._syncToClassName();
+  }
+
+  remove(...tokens: string[]): void {
+    for (const t of tokens) {
+      this.set.delete(t);
+    }
+    this._syncToClassName();
+  }
+
+  toggle(token: string, force?: boolean): boolean {
+    if (force === undefined) {
+      if (this.set.has(token)) {
+        this.set.delete(token);
+        this._syncToClassName();
+        return false;
+      }
+      this.set.add(token);
+      this._syncToClassName();
+      return true;
+    }
+    if (force) {
+      this.set.add(token);
+    } else {
+      this.set.delete(token);
+    }
+    this._syncToClassName();
+    return Boolean(force);
+  }
+
+  contains(token: string): boolean {
+    return this.set.has(token);
+  }
+}
+
+const VOID_TAGS = new Set([
+  "area",
+  "base",
+  "br",
+  "col",
+  "embed",
+  "hr",
+  "img",
+  "input",
+  "link",
+  "meta",
+  "param",
+  "source",
+  "track",
+  "wbr",
+]);
+
+function parseAttributes(attrStr: string): Record<string, string> {
+  const attrs: Record<string, string> = {};
+  const re =
+    /([a-zA-Z0-9_:-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(attrStr)) !== null) {
+    attrs[m[1]] = m[2] ?? m[3] ?? m[4] ?? "";
+  }
+  return attrs;
+}
+
+function parseHtmlInto(parent: StubElement, html: string): void {
+  parent.children = [];
+  const stack: StubElement[] = [parent];
+  const tokenRe =
+    /<!--[\s\S]*?-->|<\/([a-zA-Z0-9-]+)\s*>|<([a-zA-Z0-9-]+)([^>]*?)(\/?)>|([^<]+)/g;
+  let m: RegExpExecArray | null;
+  while ((m = tokenRe.exec(html)) !== null) {
+    if (m[0].startsWith("<!--")) continue;
+    if (m[1]) {
+      const closeTag = m[1].toUpperCase();
+      for (let i = stack.length - 1; i >= 1; i--) {
+        if (stack[i].tagName === closeTag) {
+          stack.length = i;
+          break;
+        }
+      }
+    } else if (m[2]) {
+      const tag = m[2].toLowerCase();
+      const attrs = parseAttributes(m[3] || "");
+      const selfClosing = Boolean(m[4]) || VOID_TAGS.has(tag);
+      const el = new StubElement(tag);
+      for (const [k, v] of Object.entries(attrs)) {
+        if (k === "id") el.id = v;
+        else if (k === "class") el.className = v;
+        else if (k === "value") el.value = v;
+        else if (k === "checked") el.checked = true;
+        else if (k === "disabled") {
+          el.disabled = true;
+          el.setAttribute(k, v);
+        } else el.setAttribute(k, v);
+      }
+      stack[stack.length - 1].appendChild(el);
+      if (!selfClosing) {
+        stack.push(el);
+      }
+    } else if (m[5]) {
+      stack[stack.length - 1]._text += m[5];
+    }
+  }
+}
+
+function matchesSelector(el: StubElement, selector: string): boolean {
+  const sel = selector.trim();
+  if (!sel) return false;
+  if (sel.includes(",")) {
+    return sel.split(",").some((part) => matchesSelector(el, part));
+  }
+  if (/\s+/.test(sel)) {
+    const parts = sel.split(/\s+/);
+    if (!matchesSelector(el, parts[parts.length - 1])) return false;
+    let cur = el.parentElement;
+    for (let i = parts.length - 2; i >= 0; i--) {
+      let matched = false;
+      while (cur) {
+        if (matchesSelector(cur, parts[i])) {
+          matched = true;
+          cur = cur.parentElement;
+          break;
+        }
+        cur = cur.parentElement;
+      }
+      if (!matched) return false;
+    }
+    return true;
+  }
+
+  let rest = sel;
+  const tagMatch = rest.match(/^([a-zA-Z0-9-]+)/);
+  if (tagMatch) {
+    if (el.tagName !== tagMatch[1].toUpperCase()) return false;
+    rest = rest.slice(tagMatch[0].length);
+  }
+  const partRe =
+    /#([a-zA-Z0-9_-]+)|\.([a-zA-Z0-9_-]+)|\[([a-zA-Z0-9_-]+)(?:=(?:"([^"]*)"|'([^']*)'|([^\]]*)))?\]/g;
+  let pm: RegExpExecArray | null;
+  while ((pm = partRe.exec(rest)) !== null) {
+    if (pm[1]) {
+      if (el.id !== pm[1]) return false;
+    } else if (pm[2]) {
+      if (!el.classList.contains(pm[2])) return false;
+    } else if (pm[3]) {
+      const attrName = pm[3];
+      const attrVal = pm[4] ?? pm[5] ?? pm[6];
+      if (!(attrName in el._attrs)) return false;
+      if (attrVal !== undefined && el._attrs[attrName] !== attrVal) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+class StubElement {
+  tagName: string;
+  nodeName: string;
+  id = "";
+  _className = "";
+  classList: StubClassList;
+  _attrs: Record<string, string> = {};
+  dataset: Record<string, string> = {};
+  style: Record<string, string> = {};
+  children: StubElement[] = [];
+  parentElement: StubElement | null = null;
+  parentNode: StubElement | null = null;
+  _text = "";
+  _innerHTML = "";
+  value = "";
+  checked = false;
+  disabled = false;
+  width = 300;
+  height = 150;
+  offsetWidth = 300;
+  offsetHeight = 40;
+  scrollTop = 0;
+  scrollHeight = 100;
+  clientWidth = 300;
+  clientHeight = 150;
+  isConnected = true;
+  private listeners = new Map<string, Array<(ev: unknown) => void>>();
+
+  constructor(tagName: string) {
+    this.tagName = tagName.toUpperCase();
+    this.nodeName = this.tagName;
+    this.classList = new StubClassList(this);
+  }
+
+  get className(): string {
+    return this._className;
+  }
+
+  set className(val: string) {
+    this._className = String(val || "");
+    this.classList._syncFromClassName(this._className);
+  }
+
+  get innerHTML(): string {
+    return this._innerHTML;
+  }
+
+  set innerHTML(val: string) {
+    this._innerHTML = String(val || "");
+    this._text = "";
+    parseHtmlInto(this, this._innerHTML);
+  }
+
+  get textContent(): string {
+    if (this.children.length === 0) return this._text;
+    return this._text + this.children.map((c) => c.textContent).join("");
+  }
+
+  set textContent(val: string | null) {
+    this._text = String(val ?? "");
+    this.children = [];
+  }
+
+  get options(): StubElement[] {
+    return this.children.filter((c) => c.tagName === "OPTION");
+  }
+
+  appendChild(child: StubElement): StubElement {
+    if (child.parentElement) {
+      const idx = child.parentElement.children.indexOf(child);
+      if (idx >= 0) child.parentElement.children.splice(idx, 1);
+    }
+    child.parentElement = this;
+    child.parentNode = this;
+    this.children.push(child);
+    return child;
+  }
+
+  removeChild(child: StubElement): StubElement {
+    const idx = this.children.indexOf(child);
+    if (idx >= 0) this.children.splice(idx, 1);
+    child.parentElement = null;
+    child.parentNode = null;
+    return child;
+  }
+
+  remove(): void {
+    if (this.parentElement) {
+      this.parentElement.removeChild(this);
+    }
+  }
+
+  setAttribute(k: string, v: string): void {
+    this._attrs[k] = String(v);
+    if (k === "id") this.id = String(v);
+    if (k === "class") this.className = String(v);
+    if (k.startsWith("data-")) {
+      const camel = k
+        .slice(5)
+        .replace(/-([a-z])/g, (_, ch: string) => ch.toUpperCase());
+      this.dataset[camel] = String(v);
+    }
+  }
+
+  getAttribute(k: string): string | null {
+    return k in this._attrs ? this._attrs[k] : null;
+  }
+
+  removeAttribute(k: string): void {
+    delete this._attrs[k];
+  }
+
+  hasAttribute(k: string): boolean {
+    return k in this._attrs;
+  }
+
+  addEventListener(type: string, fn: (ev: unknown) => void): void {
+    const arr = this.listeners.get(type) ?? [];
+    arr.push(fn);
+    this.listeners.set(type, arr);
+  }
+
+  removeEventListener(type: string, fn: (ev: unknown) => void): void {
+    const arr = this.listeners.get(type);
+    if (!arr) return;
+    const idx = arr.indexOf(fn);
+    if (idx >= 0) arr.splice(idx, 1);
+  }
+
+  dispatchEvent(ev: { type: string; stopPropagation?: () => void; preventDefault?: () => void }): boolean {
+    const arr = this.listeners.get(ev.type) ?? [];
+    for (const fn of arr) fn(ev);
+    return true;
+  }
+
+  click(): void {
+    if (this.disabled) return;
+    this.dispatchEvent({
+      type: "click",
+      stopPropagation: () => {},
+      preventDefault: () => {},
+    });
+  }
+
+  focus(): void {}
+  select(): void {}
+  scrollIntoView(): void {}
+
+  contains(node: StubElement | null): boolean {
+    let cur = node;
+    while (cur) {
+      if (cur === this) return true;
+      cur = cur.parentElement;
+    }
+    return false;
+  }
+
+  closest(selector: string): StubElement | null {
+    let cur: StubElement | null = this;
+    while (cur) {
+      if (matchesSelector(cur, selector)) return cur;
+      cur = cur.parentElement;
+    }
+    return null;
+  }
+
+  getBoundingClientRect(): {
+    left: number;
+    top: number;
+    right: number;
+    bottom: number;
+    width: number;
+    height: number;
+    x: number;
+    y: number;
+  } {
+    return {
+      left: 0,
+      top: 0,
+      right: 1280,
+      bottom: 720,
+      width: 1280,
+      height: 720,
+      x: 0,
+      y: 0,
+    };
+  }
+
+  querySelectorAll(selector: string): StubElement[] {
+    const out: StubElement[] = [];
+    const walk = (node: StubElement): void => {
+      for (const ch of node.children) {
+        if (matchesSelector(ch, selector)) out.push(ch);
+        walk(ch);
+      }
+    };
+    walk(this);
+    return out;
+  }
+
+  querySelector(selector: string): StubElement | null {
+    return this.querySelectorAll(selector)[0] ?? null;
+  }
+
+  getContext(type: string): Record<string, unknown> | null {
+    if (type !== "2d") return null;
+    return new Proxy(
+      {},
+      {
+        get(target: Record<string, unknown>, prop: string | symbol) {
+          if (prop === "measureText") {
+            return (t: string) => ({ width: String(t).length * 6 });
+          }
+          if (
+            prop === "createLinearGradient" ||
+            prop === "createRadialGradient"
+          ) {
+            return () => ({ addColorStop() {} });
+          }
+          if (prop in target) return target[prop as string];
+          return () => {};
+        },
+        set(target: Record<string, unknown>, prop: string | symbol, val: unknown) {
+          target[prop as string] = val;
+          return true;
+        },
+      }
+    );
+  }
+}
+
+interface DomHarness {
+  body: StubElement;
+  storage: Map<string, string>;
+  flushFramesAndObservers: () => void;
+  cleanup: () => void;
+}
+
+function installDomHarnessFromIndexHtml(opts?: {
+  search?: string;
+  autosaveJson?: string | null;
+}): DomHarness {
+  const indexHtml = fs
+    .readFileSync(INDEX_HTML_PATH, "utf8")
+    .replace(/^\uFEFF/, "");
+  const bodyMatch = indexHtml.match(/<body[^>]*>([\s\S]*?)<\/body>/i);
+  assert.ok(bodyMatch, "index.html must contain a <body> section");
+
+  const body = new StubElement("body");
+  body.innerHTML = bodyMatch[1];
+
+  const storage = new Map<string, string>();
+  if (opts?.autosaveJson) {
+    storage.set(AUTOSAVE_STORAGE_KEY, opts.autosaveJson);
+  }
+
+  const rafQueue: Array<() => void> = [];
+  const resizeCallbacks: Array<() => void> = [];
+
+  const prevLocalStorageDesc = Object.getOwnPropertyDescriptor(
+    globalThis,
+    "localStorage"
+  );
+  const prevGlobals: Record<string, unknown> = {
+    Element: (globalThis as Record<string, unknown>).Element,
+    HTMLElement: (globalThis as Record<string, unknown>).HTMLElement,
+    HTMLCanvasElement: (globalThis as Record<string, unknown>).HTMLCanvasElement,
+    HTMLButtonElement: (globalThis as Record<string, unknown>).HTMLButtonElement,
+    HTMLInputElement: (globalThis as Record<string, unknown>).HTMLInputElement,
+    HTMLSelectElement: (globalThis as Record<string, unknown>).HTMLSelectElement,
+    HTMLTextAreaElement: (globalThis as Record<string, unknown>)
+      .HTMLTextAreaElement,
+    HTMLDivElement: (globalThis as Record<string, unknown>).HTMLDivElement,
+    ResizeObserver: (globalThis as Record<string, unknown>).ResizeObserver,
+    document: (globalThis as Record<string, unknown>).document,
+    window: (globalThis as Record<string, unknown>).window,
+    requestAnimationFrame: (globalThis as Record<string, unknown>)
+      .requestAnimationFrame,
+    cancelAnimationFrame: (globalThis as Record<string, unknown>)
+      .cancelAnimationFrame,
+  };
+
+  const search = opts?.search ?? "";
+  const localStorageStub = {
+    getItem: (k: string) => (storage.has(k) ? storage.get(k)! : null),
+    setItem: (k: string, v: string) => {
+      storage.set(k, String(v));
+    },
+    removeItem: (k: string) => {
+      storage.delete(k);
+    },
+  };
+
+  const docStub = {
+    body,
+    documentElement: body,
+    activeElement: null,
+    createElement: (tag: string) => new StubElement(tag),
+    querySelector: (sel: string) => body.querySelector(sel),
+    querySelectorAll: (sel: string) => body.querySelectorAll(sel),
+    getElementById: (id: string) => body.querySelector(`#${id}`),
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+
+  const rafStub = (cb: () => void): number => {
+    rafQueue.push(cb);
+    return rafQueue.length;
+  };
+
+  const winStub = {
+    location: {
+      href: `http://localhost:5173/${search}`,
+      search,
+      pathname: "/",
+      hash: "",
+    },
+    history: {
+      replaceState: (_state: unknown, _title: string, nextUrl?: string) => {
+        if (typeof nextUrl === "string") {
+          const parsed = new URL(nextUrl, "http://localhost:5173/");
+          winStub.location.href = parsed.href;
+          winStub.location.search = parsed.search;
+          winStub.location.pathname = parsed.pathname;
+          winStub.location.hash = parsed.hash;
+        }
+      },
+    },
+    innerWidth: 1440,
+    innerHeight: 900,
+    devicePixelRatio: 1,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+    requestAnimationFrame: rafStub,
+    cancelAnimationFrame: () => {},
+    getComputedStyle: () => ({ position: "static" }),
+    navigator: {
+      clipboard: {
+        readText: async () => "",
+        writeText: async () => {},
+      },
+    },
+    localStorage: localStorageStub,
+  };
+
+  class StubResizeObserver {
+    private cb: () => void;
+    constructor(cb: () => void) {
+      this.cb = cb;
+      resizeCallbacks.push(cb);
+    }
+    observe(): void {}
+    unobserve(): void {}
+    disconnect(): void {}
+  }
+
+  Object.assign(globalThis, {
+    Element: StubElement,
+    HTMLElement: StubElement,
+    HTMLCanvasElement: StubElement,
+    HTMLButtonElement: StubElement,
+    HTMLInputElement: StubElement,
+    HTMLSelectElement: StubElement,
+    HTMLTextAreaElement: StubElement,
+    HTMLDivElement: StubElement,
+    ResizeObserver: StubResizeObserver,
+    document: docStub,
+    window: winStub,
+    requestAnimationFrame: rafStub,
+    cancelAnimationFrame: () => {},
+  });
+  Object.defineProperty(globalThis, "localStorage", {
+    value: localStorageStub,
+    configurable: true,
+    writable: true,
+  });
+
+  return {
+    body,
+    storage,
+    flushFramesAndObservers: () => {
+      for (const cb of [...resizeCallbacks]) cb();
+      while (rafQueue.length > 0) {
+        const next = rafQueue.shift()!;
+        next();
+      }
+    },
+    cleanup: () => {
+      for (const [k, v] of Object.entries(prevGlobals)) {
+        if (v === undefined) {
+          delete (globalThis as Record<string, unknown>)[k];
+        } else {
+          (globalThis as Record<string, unknown>)[k] = v;
+        }
+      }
+      if (prevLocalStorageDesc) {
+        Object.defineProperty(globalThis, "localStorage", prevLocalStorageDesc);
+      } else {
+        delete (globalThis as Record<string, unknown>).localStorage;
+      }
+    },
+  };
+}
+
+describe("App Boot Smoke — index.html Mount Parity, Synchronous Boot & Single IDLE Badge", () => {
+  it("1. verifies real index.html contains #app mount and src/main.ts module entry with zero stale #left-dock-combat-slot lookups", () => {
+    const indexHtml = fs
+      .readFileSync(INDEX_HTML_PATH, "utf8")
+      .replace(/^\uFEFF/, "");
+    const mainTs = fs
+      .readFileSync(MAIN_TS_PATH, "utf8")
+      .replace(/^\uFEFF/, "");
+    const leftDockTs = fs
+      .readFileSync(LEFT_DOCK_TS_PATH, "utf8")
+      .replace(/^\uFEFF/, "");
+
+    assert.match(
+      indexHtml,
+      /<script[^>]+src=["']\/src\/main\.ts["'][^>]*>/i,
+      "index.html must load /src/main.ts"
+    );
+
+    // Extract every #id queried directly on document during boot in src/main.ts
+    const docIdQueries = [
+      ...mainTs.matchAll(/document\.querySelector(?:<[^>]+>)?\(\s*["']#([a-zA-Z0-9_-]+)["']\s*\)/g),
+    ].map((m) => m[1]);
+    assert.ok(docIdQueries.length > 0, "Expected at least one document #id mount query in src/main.ts");
+    for (const id of docIdQueries) {
+      const idRe = new RegExp(`\\bid=["']${id}["']`);
+      assert.match(
+        indexHtml,
+        idRe,
+        `index.html is missing required boot mount element #${id}`
+      );
+    }
+
+    // Extract every #id queried on appRoot in src/main.ts and confirm it exists in appRoot.innerHTML
+    const appRootIdQueries = [
+      ...mainTs.matchAll(/appRoot\.querySelector(?:<[^>]+>)?\(\s*["']#([a-zA-Z0-9_-]+)["']\s*\)/g),
+    ].map((m) => m[1]);
+    assert.ok(appRootIdQueries.length > 0);
+    for (const id of appRootIdQueries) {
+      const idRe = new RegExp(`\\bid=["']${id}["']`);
+      assert.match(
+        mainTs,
+        idRe,
+        `src/main.ts queries #${id} on appRoot but never renders id="${id}" in app shell markup`
+      );
+    }
+
+    assert.equal(
+      leftDockTs.includes("#left-dock-combat-slot"),
+      false,
+      "Stale #left-dock-combat-slot lookup must be removed from src/ui/leftTacticalDock.ts"
+    );
+  });
+
+  it("2. boots Blank Sandbox (/) cleanly from index.html with 0 units/terrain, Spawner active, and every core container mounted", () => {
+    const harness = installDomHarnessFromIndexHtml({ search: "" });
+    try {
+      const app = bootstrap();
+      harness.flushFramesAndObservers();
+
+      // 100% Blank Sandbox boot invariant
+      const st = app.store.getState();
+      assert.equal(Object.keys(st.units).length, 0);
+      assert.equal(st.terrain.length, 0);
+      assert.equal(st.matchConfig ?? null, null);
+
+      // LeftTacticalDock defaults to Spawner with tabs hidden
+      assert.equal(app.leftTacticalDock.getActiveMode(), "spawner");
+      const tabsEl = harness.body.querySelector("#left-dock-tabs");
+      assert.ok(tabsEl && tabsEl.classList.contains("hidden"));
+
+      // Core mounted containers
+      const topBarEl = harness.body.querySelector("#top-bar");
+      const spawnerPaneEl = harness.body.querySelector("#left-dock-spawner-pane");
+      const canvasEl = harness.body.querySelector(".battlefield-canvas");
+      const bottomHudEl = harness.body.querySelector("#bottom-center-hud");
+      const bottomCombatSlotEl = harness.body.querySelector("#bottom-combat-slot");
+      const combatPanelEl = harness.body.querySelector("#combat-resolution-panel");
+      const activationBarEl = harness.body.querySelector("#activation-bar");
+      const rightSidebarEl = harness.body.querySelector("#inspector-sidebar");
+
+      assert.ok(topBarEl && topBarEl.children.length > 0, "#top-bar must mount");
+      assert.ok(
+        spawnerPaneEl && spawnerPaneEl.children.length > 0,
+        "SpawnerDrawer must mount inside #left-dock-spawner-pane"
+      );
+      assert.ok(canvasEl, "BattlefieldCanvas must mount");
+      assert.ok(bottomHudEl, "#bottom-center-hud must mount");
+      assert.ok(bottomCombatSlotEl, "#bottom-combat-slot must mount");
+      assert.equal(
+        combatPanelEl?.parentElement,
+        bottomCombatSlotEl,
+        "CombatPanel must be mounted in #bottom-combat-slot"
+      );
+      assert.equal(
+        activationBarEl?.parentElement,
+        bottomHudEl,
+        "#activation-bar must be mounted in #bottom-center-hud"
+      );
+      assert.ok(
+        rightSidebarEl && rightSidebarEl.children.length > 0,
+        "RightSidebar must mount inside #inspector-sidebar"
+      );
+      assert.equal(
+        harness.body.querySelector("#left-dock-combat-slot"),
+        null,
+        "Removed #left-dock-combat-slot must not exist in DOM"
+      );
+    } finally {
+      harness.cleanup();
+    }
+  });
+
+  it("3. boots ?bench=sloth_6c into Tactical HUD with full UI mounted and a single non-duplicate IDLE / Origin badge in #left-dock-los-slot", () => {
+    const harness = installDomHarnessFromIndexHtml({
+      search: "?bench=sloth_6c",
+    });
+    try {
+      const app = bootstrap();
+      harness.flushFramesAndObservers();
+
+      const st = app.store.getState();
+      assert.ok(st.matchConfig?.provingGround, "sloth_6c proving ground must load");
+      assert.ok(Object.keys(st.units).length > 0);
+      assert.ok(st.terrain.length > 0);
+
+      // LeftTacticalDock auto-switches to Tactical HUD with tabs visible
+      assert.equal(app.leftTacticalDock.getActiveMode(), "tactical");
+      assert.equal(app.leftTacticalDock.isTacticalHudVisible(), true);
+      const drawerEl = harness.body.querySelector("#spawner-drawer");
+      assert.ok(drawerEl?.classList.contains("is-tactical-mode"));
+
+      // TurnHud & ActivationRibbon docked in #left-dock-turn-slot
+      const turnSlotEl = harness.body.querySelector("#left-dock-turn-slot");
+      const turnHudEl = harness.body.querySelector("#turn-hud");
+      const ribbonEl = harness.body.querySelector("#activation-ribbon");
+      assert.equal(turnHudEl?.parentElement, turnSlotEl);
+      assert.equal(ribbonEl?.parentElement, turnSlotEl);
+
+      // Core UI mounted
+      assert.ok(harness.body.querySelector("#top-bar")!.children.length > 0);
+      assert.ok(harness.body.querySelector(".battlefield-canvas"));
+      assert.ok(harness.body.querySelector("#bottom-combat-slot"));
+      assert.ok(harness.body.querySelector("#activation-bar"));
+      assert.ok(
+        harness.body.querySelector("#inspector-sidebar")!.children.length > 0
+      );
+
+      // Single clean IDLE badge in #left-dock-los-slot (zero duplicate stacked pill underneath)
+      const originBadge = harness.body.querySelector("#left-los-origin-badge");
+      const verdictBadge = harness.body.querySelector("#left-los-verdict");
+      assert.ok(originBadge && verdictBadge);
+      assert.equal(originBadge.textContent.trim(), "IDLE");
+      assert.equal(originBadge.classList.contains("hidden"), false);
+      assert.equal(
+        verdictBadge.classList.contains("hidden"),
+        true,
+        "#left-los-verdict must be hidden when idle so there is no stacked duplicate IDLE/READY badge"
+      );
+      assert.equal(verdictBadge.textContent.trim(), "");
+
+      // Live hover onto an enemy updates origin badge + reveals verdict badge, then collapses back cleanly
+      const southUnit = st.rosters.south.profiles[0]!;
+      const northUnit = st.rosters.north.profiles[0]!;
+      app.store.selectUnit(southUnit.id);
+      app.leftTacticalDock.updateLiveHover({
+        screenPos: { x: 400, y: 300 },
+        worldPos: {
+          x: st.units[northUnit.id]!.x,
+          y: st.units[northUnit.id]!.y,
+        },
+        hoveredUnitId: northUnit.id,
+        activeDragGhost: null,
+      });
+      app.leftTacticalDock.refreshSightlineAndOdds(
+        app.combatPanel,
+        app.xcomHoverCard,
+        (wx, wy) => app.canvas.worldToScreen(wx, wy)
+      );
+
+      assert.equal(originBadge.textContent.trim(), "UNIT ORIGIN");
+      assert.equal(verdictBadge.classList.contains("hidden"), false);
+      assert.ok(
+        ["TRUE LOS", "COVER", "BLOCKED"].includes(
+          verdictBadge.textContent.trim()
+        )
+      );
+
+      // Ghost origin (within maxMove -> GHOST ORIGIN, beyond maxMove -> GHOST ORIGIN • SCOUT)
+      const southState = st.units[southUnit.id]!;
+      app.leftTacticalDock.updateLiveHover({
+        screenPos: { x: 400, y: 300 },
+        worldPos: {
+          x: st.units[northUnit.id]!.x,
+          y: st.units[northUnit.id]!.y,
+        },
+        hoveredUnitId: northUnit.id,
+        activeDragGhost: {
+          unitId: southUnit.id,
+          effectiveMoveDist: 3.0,
+          maxMove: 6.0,
+          moveStop: {
+            x: southState.x,
+            y: southState.y + 3.0,
+            z: southState.z,
+            rot: southState.rot,
+          },
+          scoutStop: {
+            x: southState.x,
+            y: southState.y + 3.0,
+            z: southState.z,
+            rot: southState.rot,
+          },
+        },
+      });
+      app.leftTacticalDock.refreshSightlineAndOdds(
+        app.combatPanel,
+        app.xcomHoverCard,
+        (wx, wy) => app.canvas.worldToScreen(wx, wy)
+      );
+      assert.equal(originBadge.textContent.trim(), "GHOST ORIGIN");
+
+      app.leftTacticalDock.updateLiveHover({
+        screenPos: { x: 400, y: 300 },
+        worldPos: {
+          x: st.units[northUnit.id]!.x,
+          y: st.units[northUnit.id]!.y,
+        },
+        hoveredUnitId: northUnit.id,
+        activeDragGhost: {
+          unitId: southUnit.id,
+          effectiveMoveDist: 9.0,
+          maxMove: 6.0,
+          moveStop: {
+            x: southState.x,
+            y: southState.y + 6.0,
+            z: southState.z,
+            rot: southState.rot,
+          },
+          scoutStop: {
+            x: southState.x,
+            y: southState.y + 9.0,
+            z: southState.z,
+            rot: southState.rot,
+          },
+        },
+      });
+      app.leftTacticalDock.refreshSightlineAndOdds(
+        app.combatPanel,
+        app.xcomHoverCard,
+        (wx, wy) => app.canvas.worldToScreen(wx, wy)
+      );
+      assert.equal(originBadge.textContent.trim(), "GHOST ORIGIN • SCOUT");
+
+      // Pinned CombatPanel target -> PINNED TARGET
+      app.store.setCombatTargeting({
+        attackerId: southUnit.id,
+        actionMode: "shoot",
+        actionKey: "primary",
+        menuGroup: "shoot",
+        isOffHand: false,
+        groundTargetMode: false,
+        lockedTargetUnitId: northUnit.id,
+        lockedTargetPoint: null,
+      });
+      app.leftTacticalDock.updateLiveHover({
+        screenPos: null,
+        worldPos: null,
+        hoveredUnitId: null,
+        activeDragGhost: null,
+      });
+      app.leftTacticalDock.refreshSightlineAndOdds(
+        app.combatPanel,
+        app.xcomHoverCard,
+        (wx, wy) => app.canvas.worldToScreen(wx, wy)
+      );
+      assert.equal(originBadge.textContent.trim(), "PINNED TARGET");
+      assert.equal(verdictBadge.classList.contains("hidden"), false);
+
+      // Clear targeting & hover -> returns to single IDLE pill with verdict hidden
+      app.store.clearCombatTargeting();
+      app.leftTacticalDock.refreshSightlineAndOdds(
+        app.combatPanel,
+        app.xcomHoverCard
+      );
+      assert.equal(originBadge.textContent.trim(), "IDLE");
+      assert.equal(verdictBadge.classList.contains("hidden"), true);
+      assert.equal(verdictBadge.textContent.trim(), "");
+    } finally {
+      harness.cleanup();
+    }
+  });
+
+  it("4. survives reload with an autosaved active match in localStorage on both bare / and ?bench=sloth_6c with zero TDZ ReferenceError", () => {
+    const bench = getProvingGroundBench("sloth_6c");
+    assert.ok(bench);
+    const savedActiveMatchJson = JSON.stringify(bench.buildState());
+
+    for (const search of ["", "?bench=sloth_6c"]) {
+      const harness = installDomHarnessFromIndexHtml({
+        search,
+        autosaveJson: savedActiveMatchJson,
+      });
+      try {
+        const app = bootstrap();
+        harness.flushFramesAndObservers();
+
+        assert.equal(app.leftTacticalDock.getActiveMode(), "tactical");
+        assert.ok(
+          harness.body.querySelector("#top-bar")!.children.length > 0,
+          `#top-bar must mount on reload with autosave (search="${search}")`
+        );
+        assert.ok(
+          harness.body.querySelector(".battlefield-canvas"),
+          `BattlefieldCanvas must mount on reload with autosave (search="${search}")`
+        );
+        assert.ok(
+          harness.body.querySelector("#activation-bar"),
+          `#activation-bar must mount on reload with autosave (search="${search}")`
+        );
+        assert.ok(
+          harness.body.querySelector("#inspector-sidebar")!.children.length > 0,
+          `RightSidebar must mount on reload with autosave (search="${search}")`
+        );
+
+        const originBadge = harness.body.querySelector("#left-los-origin-badge");
+        const verdictBadge = harness.body.querySelector("#left-los-verdict");
+        assert.equal(originBadge?.textContent.trim(), "IDLE");
+        assert.equal(verdictBadge?.classList.contains("hidden"), true);
+      } finally {
+        harness.cleanup();
+      }
+    }
+  });
+
+  it("5. Pass C-1 UI smoke: floats XcomHoverCard outside LeftTacticalDock, switches Burning Inferno 1->2->3 Sin inline, and enforces manual Sin unspend + Resolve proceed gate", () => {
+    const harness = installDomHarnessFromIndexHtml({
+      search: "?bench=sloth_6c",
+    });
+    try {
+      const app = bootstrap();
+      harness.flushFramesAndObservers();
+
+      // 1. LeftTacticalDock title is `2.5D Sightline`, no `#left-dock-odds-slot`, XcomHoverCard floats in `#canvas-stage`
+      const heading = harness.body.querySelector(".left-los-heading");
+      assert.ok(heading);
+      assert.equal(heading.textContent.trim(), "📐 2.5D Sightline");
+      assert.equal(harness.body.querySelector("#left-dock-odds-slot"), null);
+
+      const canvasStage = harness.body.querySelector("#canvas-stage");
+      const losSlot = harness.body.querySelector("#left-dock-los-slot");
+      const xcomCardEl = app.xcomHoverCard.getRootEl() as unknown as StubElement;
+      assert.equal(xcomCardEl.parentElement, canvasStage);
+      assert.equal(losSlot?.contains(xcomCardEl), false);
+      assert.equal(app.xcomHoverCard.isDocked(), false);
+
+      // 2. Activate Sorcerer [SR] and open CombatPanel on Burning Inferno (1 Sin) targeting a legal North enemy
+      const st = app.store.getState();
+      const sorcerer = st.rosters.south.profiles.find((p) => p.code === "SR");
+      assert.ok(sorcerer, "Expected Sorcerer [SR] in sloth_6c bench");
+
+      app.store.startUnitActivation({
+        unitId: sorcerer.id,
+        moveAllowanceInches: sorcerer.move,
+        dashAllowanceInches: sorcerer.move,
+      });
+
+      const opened = app.combatPanel.openForUnit(sorcerer.id, {
+        preferredMode: "spell",
+        actionKey: "spell:up_goetic_burninginferno:1",
+      });
+      assert.equal(opened, true);
+
+      const enemy = st.rosters.north.profiles.find((p) => {
+        const u = st.units[p.id];
+        if (!u || u.flags.includes("ooa")) return false;
+        const prev = app.combatPanel.buildPreviewForCandidate(p.id, null);
+        return Boolean(prev?.legality.legal);
+      });
+      assert.ok(enemy, "Expected a legal North target in LoS for Sorcerer [SR]");
+
+      app.store.patchCombatTargeting({
+        lockedTargetUnitId: enemy.id,
+        lockedTargetPoint: null,
+      });
+
+      const combatEl = app.combatPanel.getRootEl() as unknown as StubElement;
+
+      // Dropdown collapses Burning Inferno into a SINGLE option & inline 1/2/3 Sin tier switcher renders
+      const biOptions = combatEl
+        .querySelectorAll("#cbt-action-select option")
+        .filter((o) => /burning inferno/i.test(o.textContent));
+      assert.equal(biOptions.length, 1, "Burning Inferno must collapse to 1 synced <option>");
+
+      const tier1Btn = combatEl.querySelector('[data-cbt-bi-tier="1"]');
+      const tier2Btn = combatEl.querySelector('[data-cbt-bi-tier="2"]');
+      const tier3Btn = combatEl.querySelector('[data-cbt-bi-tier="3"]');
+      assert.ok(tier1Btn && tier2Btn && tier3Btn, "Expected inline 1/2/3 Sin tier buttons");
+
+      // Verify positive chip format, clean header (no duplicate `(1 Sin) (1 Sin)`), and BLAST 1" overlay
+      const sinPoolBefore = combatEl.querySelector(".sin-donor-pool")?.textContent ?? "";
+      assert.ok(
+        sinPoolBefore.includes("Allocated: 1 / 1 Sin • Pool:"),
+        `Unexpected Sin header: ${sinPoolBefore}`
+      );
+      assert.equal(sinPoolBefore.includes("(1 Sin) (1 Sin)"), false);
+      const chipSpends1 = combatEl
+        .querySelectorAll(".sin-donor-spend")
+        .map((s) => s.textContent.trim());
+      assert.ok(chipSpends1.some((t) => /^1\/\d+$/.test(t)), `Expected positive 1/N chip: ${chipSpends1}`);
+      assert.equal(chipSpends1.some((t) => /[-−]/.test(t)), false, "Must NEVER render negative spend");
+
+      const spec1 = app.combatPanel.buildCanvasOverlaySpec(null, null);
+      assert.equal(spec1?.blastCircle?.radiusInches, 1);
+
+      // 3. Switch inline Burning Inferno tier 1 -> 2 -> 3 and verify live BLAST radius & floating XcomHoverCard update
+      tier2Btn.click();
+      const spec2 = app.combatPanel.buildCanvasOverlaySpec(null, null);
+      assert.equal(spec2?.blastCircle?.radiusInches, 2);
+      assert.ok(xcomCardEl.textContent.includes('BLAST 2"'));
+      assert.ok(xcomCardEl.textContent.includes("ARMOUR PIERCING"));
+      assert.ok(
+        (combatEl.querySelector(".sin-donor-pool")?.textContent ?? "").includes(
+          "Allocated: 2 / 2 Sin"
+        )
+      );
+
+      combatEl.querySelector('[data-cbt-bi-tier="3"]')!.click();
+      const spec3 = app.combatPanel.buildCanvasOverlaySpec(null, null);
+      assert.equal(spec3?.blastCircle?.radiusInches, 3);
+      assert.ok(xcomCardEl.textContent.includes('BLAST 3"'));
+      assert.ok(xcomCardEl.textContent.includes("IGNORE ARMOUR"));
+      assert.ok(
+        (combatEl.querySelector(".sin-donor-pool")?.textContent ?? "").includes(
+          "Allocated: 3 / 3 Sin"
+        )
+      );
+
+      // Lower back to 1 Sin -> trims excess to 1 / 1 Sin
+      combatEl.querySelector('[data-cbt-bi-tier="1"]')!.click();
+      assert.equal(app.combatPanel.buildCanvasOverlaySpec(null, null)?.blastCircle?.radiusInches, 1);
+      assert.ok(
+        (combatEl.querySelector(".sin-donor-pool")?.textContent ?? "").includes(
+          "Allocated: 1 / 1 Sin"
+        )
+      );
+
+      // 4. Manual unspend on active donor -> 0 / 1 Sin with ZERO auto-reassignment & Resolve CTA disabled
+      const activeChip = combatEl.querySelector(".sin-donor-chip.active");
+      assert.ok(activeChip, "Expected an active allocated donor chip");
+      activeChip.click();
+
+      assert.ok(
+        (combatEl.querySelector(".sin-donor-pool")?.textContent ?? "").includes(
+          "Allocated: 0 / 1 Sin"
+        ),
+        "Unspending must leave 0 / 1 Sin with ZERO auto-reassignment to other donors"
+      );
+      const executeBtnDisabled = combatEl.querySelector("#cbt-execute-btn");
+      assert.ok(executeBtnDisabled);
+      assert.equal(
+        executeBtnDisabled.disabled,
+        true,
+        "Resolve CTA must be disabled when allocated Sin !== requiredSinCost"
+      );
+      const gatePrompt = combatEl.querySelector(".sin-donor-gate-prompt");
+      assert.ok(
+        gatePrompt && gatePrompt.textContent.includes("Allocate 0/1 Sin or Cancel"),
+        `Expected inline shortfall prompt, got: ${gatePrompt?.textContent}`
+      );
+
+      // Re-allocate onto a donor -> Resolve CTA re-enables
+      const firstDonorChip = combatEl.querySelector(".sin-donor-chip");
+      assert.ok(firstDonorChip);
+      firstDonorChip.click();
+      assert.ok(
+        (combatEl.querySelector(".sin-donor-pool")?.textContent ?? "").includes(
+          "Allocated: 1 / 1 Sin"
+        )
+      );
+      assert.equal(combatEl.querySelector(".sin-donor-gate-prompt"), null);
+      assert.equal(
+        combatEl.querySelector("#cbt-execute-btn")?.disabled,
+        false,
+        "Resolve CTA must re-enable once allocated Sin === requiredSinCost"
+      );
+
+      // 5. Verify Diving Charge AssistToast: Black Heart toggle removes duplicate static badge and gates Roll & Resolve
+      app.combatPanel.close();
+      const praetor = st.rosters.south.profiles.find((p) => p.code === "PR");
+      assert.ok(praetor, "Expected Praetor [PR] in sloth_6c bench");
+      const northTarget = st.rosters.north.profiles.find((p) => {
+        const u = st.units[p.id];
+        return u && !u.flags.includes("ooa");
+      });
+      assert.ok(northTarget);
+      const ntState = st.units[northTarget.id]!;
+      app.store.startUnitActivation({
+        unitId: praetor.id,
+        moveAllowanceInches: praetor.move,
+        dashAllowanceInches: praetor.move,
+      });
+      app.store.moveUnit(praetor.id, ntState.x - 1.5, ntState.y, 0);
+
+      const toastMount = new StubElement("div");
+      harness.body.appendChild(toastMount);
+      const assist = new AssistToast(toastMount as unknown as HTMLElement, app.store, {
+        onToast: () => {},
+      });
+      assist.presentFromDrag({
+        unitId: praetor.id,
+        climbEvents: [],
+        openClimbEvents: [],
+        fallEvents: [],
+        gapJumpEvents: [],
+        dangerousTerrainEvents: [],
+        perchedFlyDrop: {
+          dropInches: 3.0,
+          landingPos: { x: ntState.x - 1.5, y: ntState.y },
+          landingZ: 0,
+        },
+        dragModeAtStart: "charge",
+        usedAtDragStart: 0,
+        effectiveMoveCharacteristicAtStart: praetor.move,
+        shiftBypass: false,
+        autoSnapZ: true,
+        preferDivingCharge: true,
+      });
+      assert.equal(assist.isOpen(), true, "Expected Diving Charge AssistToast to open");
+
+      const bhToggle = toastMount.querySelector("#ast-tog-blackheart");
+      assert.ok(bhToggle, "Expected Black Heart toggle button on Praetor Diving Charge");
+      bhToggle.click();
+
+      // Must NOT render duplicate static Black Heart pill above interactive toggle button
+      const hintBadges = toastMount
+        .querySelectorAll(".assist-hint-badge")
+        .map((b) => b.textContent);
+      assert.equal(
+        hintBadges.some((t) => /black heart/i.test(t)),
+        false,
+        `Duplicate static Black Heart badge must not render above toggle: ${hintBadges.join(" | ")}`
+      );
+
+      // Unspend the 1 allocated Sin -> Roll & Resolve disabled with inline prompt
+      const bhActiveChip = toastMount.querySelector(".sin-donor-chip.active");
+      assert.ok(bhActiveChip);
+      bhActiveChip.click();
+      assert.equal(
+        toastMount.querySelector("#ast-execute-stunt")?.disabled,
+        true,
+        "Roll & Resolve must be disabled when Black Heart is ON with 0/1 Sin allocated"
+      );
+      assert.ok(
+        (toastMount.querySelector(".sin-donor-gate-prompt")?.textContent ?? "").includes(
+          "Select 1 Sin donor or turn off Black Heart"
+        )
+      );
+
+      // Toggle Black Heart OFF -> Roll & Resolve re-enables immediately
+      toastMount.querySelector("#ast-tog-blackheart")!.click();
+      assert.equal(
+        toastMount.querySelector("#ast-execute-stunt")?.disabled,
+        false,
+        "Roll & Resolve must re-enable after turning off Black Heart"
+      );
+    } finally {
+      harness.cleanup();
+    }
+  });
+});

@@ -25,7 +25,6 @@ import {
   extractUnitCombatActions,
   filterCombatActionsForMenuGroup,
   getEligibleSinDonors,
-  reconcileSinDonorAllocation,
   sinAllocationMapToDeductions,
   type CombatAttackToggles,
   type CombatPreviewContext,
@@ -37,7 +36,13 @@ import type { ToastTone } from "./rightSidebar";
 import { makeDraggable, type DraggableController } from "./draggable";
 import {
   bindSinDonorChipEvents,
+  clampManualSinAllocation,
+  getTotalSinAllocated,
+  isSinAllocationComplete,
   renderSinDonorChipsHtml,
+  seedFrontlineSinAllocation,
+  stripTrailingSinCostSuffix,
+  topUpDeltaSinAllocation,
 } from "./sinDonorChips";
 
 function escapeHtml(raw: string): string {
@@ -172,8 +177,11 @@ export class CombatPanel {
   // Transient UI state while targeting/resolving an attack
   private toggles: CombatAttackToggles = {};
   private attackerSinAlloc: Record<string, number> = {};
+  private attackerSinSeeded = false;
   private defenderSerpentSinAlloc: Record<string, number> = {};
+  private defenderSerpentSinSeeded = false;
   private defenderOracleSinAlloc: Record<string, number> = {};
+  private defenderOracleSinSeeded = false;
   private scatterAngleDeg = 0;
   private mortalSufferingCount = 0;
   private mortalSufferingRecipientId = "";
@@ -249,7 +257,7 @@ export class CombatPanel {
   }
 
   /**
-   * Re-parents the Tactical Combat panel inside `#left-dock-combat-slot` (`.is-docked`)
+   * Re-parents the Tactical Combat panel inside an explicit dock container (`.is-docked`)
    * or restores it to the floating canvas stage container without duplicating listeners.
    */
   setDockMount(dockSlotEl: HTMLElement | null): void {
@@ -382,6 +390,7 @@ export class CombatPanel {
             (this.attackerSinAlloc[d.unitId] ?? 0) + Math.round(d.amount);
         }
       }
+      this.attackerSinSeeded = true;
     }
     this.store.dismissUnpinnedLoS();
     this.store.setCombatTargeting({
@@ -406,8 +415,11 @@ export class CombatPanel {
   private resetTogglesForNewAction(): void {
     this.toggles = {};
     this.attackerSinAlloc = {};
+    this.attackerSinSeeded = false;
     this.defenderSerpentSinAlloc = {};
+    this.defenderSerpentSinSeeded = false;
     this.defenderOracleSinAlloc = {};
+    this.defenderOracleSinSeeded = false;
     this.scatterAngleDeg = 0;
     this.mortalSufferingCount = 0;
     this.mortalSufferingRecipientId = "";
@@ -861,13 +873,29 @@ export class CombatPanel {
       subIdx === 1 && this.toggles.useBloodMagic ? 1 : 0;
     const totalAttackerSinCost = baseSinCost + blackHeartCost + bloodMagicCost;
     let sinDeductionsOverride: { unitId: string; amount: number }[] | undefined;
-    if (totalAttackerSinCost > 0 && attackerDonors.length > 0) {
-      const reconciled = reconcileSinDonorAllocation(
+    if (totalAttackerSinCost > 0) {
+      const clampedAtk = clampManualSinAllocation(
         attackerDonors,
         totalAttackerSinCost,
         this.attackerSinAlloc
       );
-      const deds = sinAllocationMapToDeductions(attackerDonors, reconciled);
+      if (
+        !isSinAllocationComplete(
+          attackerDonors,
+          totalAttackerSinCost,
+          clampedAtk
+        )
+      ) {
+        const allocated = getTotalSinAllocated(attackerDonors, clampedAtk);
+        this.callbacks.onToast(
+          baseSinCost === 0 && blackHeartCost === 1 && bloodMagicCost === 0
+            ? "Select 1 Sin donor or turn off Black Heart."
+            : `Allocate ${allocated}/${totalAttackerSinCost} Sin or Cancel.`,
+          "error"
+        );
+        return;
+      }
+      const deds = sinAllocationMapToDeductions(attackerDonors, clampedAtk);
       if (deds.length > 0) {
         sinDeductionsOverride = deds;
       }
@@ -880,28 +908,40 @@ export class CombatPanel {
         ? getEligibleSinDonors(state, ruleset, tgtProf.side, tgtProf.id)
         : [];
       const serpentCost = this.toggles.serpentMoonSinSpent ?? 0;
-      const serpentDeds =
-        serpentCost > 0 && defDonors.length > 0
-          ? sinAllocationMapToDeductions(
-              defDonors,
-              reconcileSinDonorAllocation(
-                defDonors,
-                serpentCost,
-                this.defenderSerpentSinAlloc
-              )
-            )
-          : undefined;
-      const oracleDeds =
-        this.oracleBeastCloakUsed && defDonors.length > 0
-          ? sinAllocationMapToDeductions(
-              defDonors,
-              reconcileSinDonorAllocation(
-                defDonors,
-                3,
-                this.defenderOracleSinAlloc
-              )
-            )
-          : undefined;
+      let serpentDeds: { unitId: string; amount: number }[] | undefined;
+      if (serpentCost > 0) {
+        const clampedSerp = clampManualSinAllocation(
+          defDonors,
+          serpentCost,
+          this.defenderSerpentSinAlloc
+        );
+        if (!isSinAllocationComplete(defDonors, serpentCost, clampedSerp)) {
+          const allocated = getTotalSinAllocated(defDonors, clampedSerp);
+          this.callbacks.onToast(
+            `Allocate ${allocated}/${serpentCost} Sin for Serpent Moon or toggle it off.`,
+            "error"
+          );
+          return;
+        }
+        serpentDeds = sinAllocationMapToDeductions(defDonors, clampedSerp);
+      }
+      let oracleDeds: { unitId: string; amount: number }[] | undefined;
+      if (this.oracleBeastCloakUsed) {
+        const clampedOrc = clampManualSinAllocation(
+          defDonors,
+          3,
+          this.defenderOracleSinAlloc
+        );
+        if (!isSinAllocationComplete(defDonors, 3, clampedOrc)) {
+          const allocated = getTotalSinAllocated(defDonors, clampedOrc);
+          this.callbacks.onToast(
+            `Allocate ${allocated}/3 Sin for Oracle Cloak or toggle it off.`,
+            "error"
+          );
+          return;
+        }
+        oracleDeds = sinAllocationMapToDeductions(defDonors, clampedOrc);
+      }
       perTargetDecisions[ct.lockedTargetUnitId] = {
         useBloodbath: this.toggles.useBloodbath,
         extraBloodDiceSpent: this.toggles.extraBloodDiceSpent,
@@ -1044,9 +1084,12 @@ export class CombatPanel {
     if (!plan.nextSubAttackRecommended) {
       this.toggles.useBloodMagic = false;
       this.attackerSinAlloc = {};
+      this.attackerSinSeeded = false;
     }
     this.defenderSerpentSinAlloc = {};
+    this.defenderSerpentSinSeeded = false;
     this.defenderOracleSinAlloc = {};
+    this.defenderOracleSinSeeded = false;
     this.toggles.useBloodbath = false;
     this.toggles.extraBloodDiceSpent = 0;
     this.toggles.targetBlessingSpent = 0;
@@ -1240,6 +1283,9 @@ export class CombatPanel {
       this.showingTaediumUnitId = null;
       this.panelEl.classList.add("hidden");
       this.lastAttackSignature = "";
+      this.attackerSinSeeded = false;
+      this.defenderSerpentSinSeeded = false;
+      this.defenderOracleSinSeeded = false;
       return;
     }
 
@@ -1315,20 +1361,69 @@ export class CombatPanel {
         : ct.subAttackTotal ?? action.subAttackCount;
     const subIdx = ct.subAttackIndex ?? 1;
 
+    // Collapse separate Burning Inferno (1/2/3 Sin) entries into one clean synced dropdown option
+    const burningInfernoActions = allActions.filter((a) => a.isBurningInferno);
+    let emittedBurningInfernoOption = false;
     const actionOptionsHtml = allActions
-      .map(
-        (a) =>
-          `<option value="${escapeHtml(a.actionKey)}" ${
-            a.actionKey === action.actionKey ? "selected" : ""
-          } ${!a.enabled ? "disabled" : ""}>[${a.actionMode
-            .toUpperCase()
-            .replace("_", " ")}] ${escapeHtml(a.label)}${
-            !a.enabled && a.disabledReason
-              ? ` — ${escapeHtml(a.disabledReason)}`
-              : ""
-          }</option>`
-      )
+      .map((a) => {
+        if (a.isBurningInferno) {
+          if (emittedBurningInfernoOption) return "";
+          emittedBurningInfernoOption = true;
+          const selectedBi = action.isBurningInferno
+            ? action
+            : burningInfernoActions.find((b) => b.enabled) ??
+              burningInfernoActions[0] ??
+              a;
+          const anyEnabled = burningInfernoActions.some((b) => b.enabled);
+          const lockReason =
+            !anyEnabled && selectedBi.disabledReason
+              ? ` — ${escapeHtml(selectedBi.disabledReason)}`
+              : "";
+          return `<option value="${escapeHtml(selectedBi.actionKey)}" ${
+            action.isBurningInferno ? "selected" : ""
+          } ${!anyEnabled ? "disabled" : ""}>[SPELL] Burning Inferno (1–3 Sin — BLAST 1"–3")${lockReason}</option>`;
+        }
+        return `<option value="${escapeHtml(a.actionKey)}" ${
+          a.actionKey === action.actionKey ? "selected" : ""
+        } ${!a.enabled ? "disabled" : ""}>[${a.actionMode
+          .toUpperCase()
+          .replace("_", " ")}] ${escapeHtml(a.label)}${
+          !a.enabled && a.disabledReason
+            ? ` — ${escapeHtml(a.disabledReason)}`
+            : ""
+        }</option>`;
+      })
       .join("");
+
+    const activeBiTier: 1 | 2 | 3 =
+      action.sinCostFixed === 2 ? 2 : action.sinCostFixed === 3 ? 3 : 1;
+    const biCastLocked =
+      action.isBurningInferno &&
+      burningInfernoActions.length > 0 &&
+      burningInfernoActions.every(
+        (b) => !b.enabled && Boolean(b.disabledReason) && !/Requires \d+ SIN/i.test(b.disabledReason!)
+      );
+    const burningInfernoTierHtml = action.isBurningInferno
+      ? `
+        <div class="segmented-group cbt-bi-tier-group" role="group" aria-label="Burning Inferno Sin Tier">
+          <button type="button" class="seg-btn cbt-bi-tier-btn ${
+            activeBiTier === 1 ? "active" : ""
+          }" data-cbt-bi-tier="1" ${
+            biCastLocked ? "disabled" : ""
+          } title='1 Sin: BLAST 1", FIRE, SCATTER'>1 Sin (1")</button>
+          <button type="button" class="seg-btn cbt-bi-tier-btn ${
+            activeBiTier === 2 ? "active" : ""
+          }" data-cbt-bi-tier="2" ${
+            biCastLocked ? "disabled" : ""
+          } title='2 Sin: ARMOUR PIERCING, BLAST 2", FIRE, SCATTER'>2 Sin (2" AP)</button>
+          <button type="button" class="seg-btn cbt-bi-tier-btn ${
+            activeBiTier === 3 ? "active" : ""
+          }" data-cbt-bi-tier="3" ${
+            biCastLocked ? "disabled" : ""
+          } title='3 Sin: ARMOUR PIERCING, BLAST 3", FIRE, SCATTER + IGNORE ARMOUR on direct hit or scatter onto base'>3 Sin (3" AP+IgArm)</button>
+        </div>
+      `
+      : "";
 
     const targetSelectHtml = action.isCharmOfAcedia
       ? `<div class="rs-micro-hint">Self-buff: makes next Success Roll this Activation an automatic Success.</div>`
@@ -1454,14 +1549,53 @@ export class CombatPanel {
     const totalAttackerSinCost =
       spellBaseSinCost + activeBlackHeartSin + activeBloodMagicSin;
     if (totalAttackerSinCost > 0) {
-      this.attackerSinAlloc = reconcileSinDonorAllocation(
-        attackerSinDonors,
-        totalAttackerSinCost,
-        this.attackerSinAlloc
-      );
+      if (!this.attackerSinSeeded) {
+        this.attackerSinAlloc = seedFrontlineSinAllocation(
+          attackerSinDonors,
+          totalAttackerSinCost
+        );
+        this.attackerSinSeeded = true;
+      } else {
+        this.attackerSinAlloc = clampManualSinAllocation(
+          attackerSinDonors,
+          totalAttackerSinCost,
+          this.attackerSinAlloc
+        );
+      }
+    } else {
+      this.attackerSinAlloc = {};
+      this.attackerSinSeeded = false;
     }
+
+    const attackerSinAllocated = getTotalSinAllocated(
+      attackerSinDonors,
+      this.attackerSinAlloc
+    );
+    const attackerSinPool = attackerSinDonors.reduce(
+      (s, d) => s + Math.max(0, Math.round(d.sinCount)),
+      0
+    );
+    const attackerSinReady =
+      totalAttackerSinCost === 0 ||
+      attackerSinAllocated === totalAttackerSinCost;
+    const attackerSinShortfallPrompt = !attackerSinReady
+      ? attackerSinPool < totalAttackerSinCost
+        ? `Need ${totalAttackerSinCost} Sin (${attackerSinPool} in pool)`
+        : spellBaseSinCost === 0 &&
+          activeBlackHeartSin === 1 &&
+          activeBloodMagicSin === 0
+        ? "Select 1 Sin donor or turn off Black Heart"
+        : spellBaseSinCost === 0 &&
+          activeBloodMagicSin === 1 &&
+          activeBlackHeartSin === 0
+        ? "Select 1 Sin donor or turn off Blood Magic"
+        : `Allocate ${attackerSinAllocated}/${totalAttackerSinCost} Sin or Cancel`
+      : null;
+
     const attackerSinLabels: string[] = [];
-    if (spellBaseSinCost > 0) attackerSinLabels.push(`${action.shortLabel}`);
+    if (spellBaseSinCost > 0) {
+      attackerSinLabels.push(stripTrailingSinCostSuffix(action.shortLabel));
+    }
     if (activeBlackHeartSin > 0) attackerSinLabels.push("Black Heart");
     if (activeBloodMagicSin > 0) attackerSinLabels.push("Blood Magic");
     const attackerSinChipsHtml =
@@ -1471,7 +1605,8 @@ export class CombatPanel {
             donors: attackerSinDonors,
             cost: totalAttackerSinCost,
             allocation: this.attackerSinAlloc,
-            label: `${attackerSinLabels.join(" + ")} (${totalAttackerSinCost} Sin)`,
+            label: attackerSinLabels.join(" + "),
+            shortfallPrompt: attackerSinShortfallPrompt,
             compact: true,
           })
         : "";
@@ -1489,12 +1624,30 @@ export class CombatPanel {
       : [];
     const activeSerpentSin = this.toggles.serpentMoonSinSpent ?? 0;
     if (activeSerpentSin > 0) {
-      this.defenderSerpentSinAlloc = reconcileSinDonorAllocation(
+      if (!this.defenderSerpentSinSeeded) {
+        this.defenderSerpentSinAlloc = seedFrontlineSinAllocation(
+          defenderSinDonors,
+          activeSerpentSin
+        );
+        this.defenderSerpentSinSeeded = true;
+      } else {
+        this.defenderSerpentSinAlloc = clampManualSinAllocation(
+          defenderSinDonors,
+          activeSerpentSin,
+          this.defenderSerpentSinAlloc
+        );
+      }
+    } else {
+      this.defenderSerpentSinAlloc = {};
+      this.defenderSerpentSinSeeded = false;
+    }
+    const serpentSinReady =
+      activeSerpentSin === 0 ||
+      isSinAllocationComplete(
         defenderSinDonors,
         activeSerpentSin,
         this.defenderSerpentSinAlloc
       );
-    }
     const defenderSerpentChipsHtml =
       activeSerpentSin > 0
         ? renderSinDonorChipsHtml({
@@ -1502,29 +1655,49 @@ export class CombatPanel {
             donors: defenderSinDonors,
             cost: activeSerpentSin,
             allocation: this.defenderSerpentSinAlloc,
-            label: `Serpent Moon (${activeSerpentSin} Sin)`,
+            label: "Serpent Moon",
             compact: true,
           })
         : "";
 
-    if (this.oracleBeastCloakUsed && def?.oracleBeastCloakAvailable) {
-      this.defenderOracleSinAlloc = reconcileSinDonorAllocation(
+    const oracleCloakActiveNow = Boolean(
+      this.oracleBeastCloakUsed && def?.oracleBeastCloakAvailable
+    );
+    if (oracleCloakActiveNow) {
+      if (!this.defenderOracleSinSeeded) {
+        this.defenderOracleSinAlloc = seedFrontlineSinAllocation(
+          defenderSinDonors,
+          3
+        );
+        this.defenderOracleSinSeeded = true;
+      } else {
+        this.defenderOracleSinAlloc = clampManualSinAllocation(
+          defenderSinDonors,
+          3,
+          this.defenderOracleSinAlloc
+        );
+      }
+    } else {
+      this.defenderOracleSinAlloc = {};
+      this.defenderOracleSinSeeded = false;
+    }
+    const oracleSinReady =
+      !oracleCloakActiveNow ||
+      isSinAllocationComplete(
         defenderSinDonors,
         3,
         this.defenderOracleSinAlloc
       );
-    }
-    const defenderOracleChipsHtml =
-      this.oracleBeastCloakUsed && def?.oracleBeastCloakAvailable
-        ? renderSinDonorChipsHtml({
-            groupKey: "cbt-def-oracle",
-            donors: defenderSinDonors,
-            cost: 3,
-            allocation: this.defenderOracleSinAlloc,
-            label: "Oracle Cloak (3 Sin)",
-            compact: true,
-          })
-        : "";
+    const defenderOracleChipsHtml = oracleCloakActiveNow
+      ? renderSinDonorChipsHtml({
+          groupKey: "cbt-def-oracle",
+          donors: defenderSinDonors,
+          cost: 3,
+          allocation: this.defenderOracleSinAlloc,
+          label: "Oracle Cloak",
+          compact: true,
+        })
+      : "";
 
     const divingBonusPillHtml = preview?.divingChargeBonusActive
       ? `<div class="cbt-diving-pill">🦅 +1D Diving Charge Armed (Next Melee Attack Only)</div>`
@@ -1871,8 +2044,12 @@ export class CombatPanel {
     this.showingTaediumUnitId =
       !action.isCharmOfAcedia && preview?.taediumEligible ? attacker.id : null;
 
+    const allSinReady =
+      attackerSinReady && serpentSinReady && oracleSinReady;
     const canExecute =
-      action.isCharmOfAcedia || Boolean(preview?.legality.legal);
+      (action.isCharmOfAcedia || Boolean(preview?.legality.legal)) &&
+      allSinReady &&
+      !biCastLocked;
     const sel = this.store.getSelection();
     const isAttackerInspected =
       sel?.kind === "unit" && sel.id === attacker.id;
@@ -2244,6 +2421,7 @@ export class CombatPanel {
           <select id="cbt-action-select" class="field-input compact-select cbt-bar-weapon-select" title="Choose Combat Action / Weapon">
             ${actionOptionsHtml}
           </select>
+          ${burningInfernoTierHtml}
           <span class="cbt-bar-arrow" aria-hidden="true">→</span>
           ${targetBarHtml}
           ${inlineStatusPillHtml}
@@ -2297,6 +2475,7 @@ export class CombatPanel {
       <select id="cbt-action-select" class="field-input compact-select">
         ${actionOptionsHtml}
       </select>
+      ${burningInfernoTierHtml}
 
       ${targetSelectHtml}
       ${extraRainingTargetsHtml}
@@ -2326,12 +2505,13 @@ export class CombatPanel {
     }
     this.bindPanelEvents(ct, action, def?.serpentMoonMaxSin ?? 0, {
       attackerSinDonors,
+      spellBaseSinCost,
+      activeBlackHeartSin,
+      activeBloodMagicSin,
       totalAttackerSinCost,
       defenderSinDonors,
       activeSerpentSin,
-      oracleCloakActive: Boolean(
-        this.oracleBeastCloakUsed && def?.oracleBeastCloakAvailable
-      ),
+      oracleCloakActive: oracleCloakActiveNow,
     });
     this.callbacks.onTogglesChanged?.();
   }
@@ -2363,12 +2543,46 @@ export class CombatPanel {
     serpentMoonMaxSin: 0 | 2 | 4 | 6,
     sinCtx: {
       attackerSinDonors: ReturnType<typeof getEligibleSinDonors>;
+      spellBaseSinCost: number;
+      activeBlackHeartSin: number;
+      activeBloodMagicSin: number;
       totalAttackerSinCost: number;
       defenderSinDonors: ReturnType<typeof getEligibleSinDonors>;
       activeSerpentSin: number;
       oracleCloakActive: boolean;
     }
   ): void {
+    this.panelEl
+      .querySelectorAll<HTMLButtonElement>("[data-cbt-bi-tier]")
+      .forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const nextTier = Number(btn.dataset.cbtBiTier);
+          if (nextTier !== 1 && nextTier !== 2 && nextTier !== 3) return;
+          const prevTier = (action.sinCostFixed ?? 1) as 1 | 2 | 3;
+          if (nextTier === prevTier) return;
+          const nextRequired =
+            nextTier + sinCtx.activeBlackHeartSin + sinCtx.activeBloodMagicSin;
+          if (nextTier < prevTier) {
+            this.attackerSinAlloc = clampManualSinAllocation(
+              sinCtx.attackerSinDonors,
+              nextRequired,
+              this.attackerSinAlloc
+            );
+          } else {
+            this.attackerSinAlloc = topUpDeltaSinAllocation(
+              sinCtx.attackerSinDonors,
+              this.attackerSinAlloc,
+              nextTier - prevTier,
+              nextRequired
+            );
+          }
+          this.attackerSinSeeded = true;
+          this.store.patchCombatTargeting({
+            actionKey: `spell:up_goetic_burninginferno:${nextTier}`,
+            sinCost: nextTier,
+          });
+        });
+      });
     if (sinCtx.totalAttackerSinCost > 0) {
       bindSinDonorChipEvents(this.panelEl, {
         groupKey: "cbt-atk-sin",
@@ -2618,14 +2832,70 @@ export class CombatPanel {
     this.panelEl
       .querySelector<HTMLButtonElement>("#cbt-tog-blackheart")
       ?.addEventListener("click", () => {
-        this.toggles.useBlackHeart = !this.toggles.useBlackHeart;
+        const nextOn = !this.toggles.useBlackHeart;
+        this.toggles.useBlackHeart = nextOn;
+        const nextTotal =
+          sinCtx.spellBaseSinCost +
+          (nextOn ? 1 : 0) +
+          sinCtx.activeBloodMagicSin;
+        if (nextOn) {
+          if (!this.attackerSinSeeded) {
+            this.attackerSinAlloc = seedFrontlineSinAllocation(
+              sinCtx.attackerSinDonors,
+              nextTotal
+            );
+            this.attackerSinSeeded = true;
+          } else {
+            this.attackerSinAlloc = topUpDeltaSinAllocation(
+              sinCtx.attackerSinDonors,
+              this.attackerSinAlloc,
+              1,
+              nextTotal
+            );
+          }
+        } else {
+          this.attackerSinAlloc = clampManualSinAllocation(
+            sinCtx.attackerSinDonors,
+            nextTotal,
+            this.attackerSinAlloc
+          );
+          if (nextTotal === 0) this.attackerSinSeeded = false;
+        }
         this.render();
       });
 
     this.panelEl
       .querySelector<HTMLButtonElement>("#cbt-tog-bloodmagic")
       ?.addEventListener("click", () => {
-        this.toggles.useBloodMagic = !this.toggles.useBloodMagic;
+        const nextOn = !this.toggles.useBloodMagic;
+        this.toggles.useBloodMagic = nextOn;
+        const nextTotal =
+          sinCtx.spellBaseSinCost +
+          sinCtx.activeBlackHeartSin +
+          (nextOn ? 1 : 0);
+        if (nextOn) {
+          if (!this.attackerSinSeeded) {
+            this.attackerSinAlloc = seedFrontlineSinAllocation(
+              sinCtx.attackerSinDonors,
+              nextTotal
+            );
+            this.attackerSinSeeded = true;
+          } else {
+            this.attackerSinAlloc = topUpDeltaSinAllocation(
+              sinCtx.attackerSinDonors,
+              this.attackerSinAlloc,
+              1,
+              nextTotal
+            );
+          }
+        } else {
+          this.attackerSinAlloc = clampManualSinAllocation(
+            sinCtx.attackerSinDonors,
+            nextTotal,
+            this.attackerSinAlloc
+          );
+          if (nextTotal === 0) this.attackerSinSeeded = false;
+        }
         this.render();
       });
 
@@ -2646,13 +2916,41 @@ export class CombatPanel {
           | 4
           | 6;
         this.toggles.serpentMoonSinSpent = next;
+        if (next === 0) {
+          this.defenderSerpentSinAlloc = {};
+          this.defenderSerpentSinSeeded = false;
+        } else if (!this.defenderSerpentSinSeeded) {
+          this.defenderSerpentSinAlloc = seedFrontlineSinAllocation(
+            sinCtx.defenderSinDonors,
+            next
+          );
+          this.defenderSerpentSinSeeded = true;
+        } else {
+          this.defenderSerpentSinAlloc = topUpDeltaSinAllocation(
+            sinCtx.defenderSinDonors,
+            this.defenderSerpentSinAlloc,
+            Math.max(0, next - cur),
+            next
+          );
+        }
         this.render();
       });
 
     this.panelEl
       .querySelector<HTMLButtonElement>("#cbt-tog-oracle")
       ?.addEventListener("click", () => {
-        this.oracleBeastCloakUsed = !this.oracleBeastCloakUsed;
+        const nextOn = !this.oracleBeastCloakUsed;
+        this.oracleBeastCloakUsed = nextOn;
+        if (nextOn) {
+          this.defenderOracleSinAlloc = seedFrontlineSinAllocation(
+            sinCtx.defenderSinDonors,
+            3
+          );
+          this.defenderOracleSinSeeded = true;
+        } else {
+          this.defenderOracleSinAlloc = {};
+          this.defenderOracleSinSeeded = false;
+        }
         this.render();
       });
 

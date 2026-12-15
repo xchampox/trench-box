@@ -13,7 +13,13 @@ import {
   measureBaseEdgeGap2D,
   measureBaseEdgeGap3D,
 } from "../src/engine/geometry";
-import { isFootprintCleanAgainstSunkenTrenches } from "../src/engine/matchLoop";
+import {
+  getAwaitingSide,
+  initializeScenarioMatch,
+  isFootprintCleanAgainstSunkenTrenches,
+  scoreTurnObjectivesAndAdvance,
+} from "../src/engine/matchLoop";
+import { shouldUseStagedGhostMovement } from "../src/engine/stagedMove";
 import {
   createBlankMatchState,
   EngineStore,
@@ -21,6 +27,7 @@ import {
 } from "../src/engine/state";
 import type { MatchState, UnitProfile } from "../src/engine/types";
 import {
+  applyMatchAction,
   checkDivingChargeEligibility,
   CLAIM_NO_MANS_LAND_SCENARIO,
   computeMoveLoSSightlines,
@@ -32,6 +39,7 @@ import {
   v1_0Ruleset,
   validateLeftHandPathDestination,
 } from "../src/rulesets/v1_0";
+import { canStartActivationForSide } from "../src/ui/activationBar";
 
 function findProfileByCode(
   state: MatchState,
@@ -76,8 +84,11 @@ test("Proving Grounds registry exposes sloth_6c in valid Turn 1 Activation 1 sta
   assert.equal(state.activeSide, "south");
   assert.equal(state.scenarioState?.phase, "activation");
   assert.equal(state.matchConfig?.scenarioId, CLAIM_NO_MANS_LAND_SCENARIO.id);
-  assert.equal(state.matchConfig?.controllers?.south, "human");
-  assert.equal(state.matchConfig?.controllers?.north, "ai");
+  assert.equal(state.matchConfig?.provingGround, true);
+  assert.deepEqual(state.matchConfig?.controllers, {
+    south: "human",
+    north: "human",
+  });
 
   // Initial 5-line [PROVING GROUND] combat log matches checklist
   assert.equal(state.combatLog?.length, 5);
@@ -448,12 +459,14 @@ test("EngineStore replaceMatchState + clearTable round-trip preserves 1-step Und
   const bench = getProvingGroundBench("sloth_6c")!;
   const replaced = store.replaceMatchState(bench.buildState());
   assert.equal(replaced, true);
-  store.setSideController("south", "human");
-  store.setSideController("north", "ai");
 
   assert.equal(Object.keys(store.getState().units).length, 16);
-  assert.equal(store.getState().matchConfig?.controllers?.south, "human");
-  assert.equal(store.getState().matchConfig?.controllers?.north, "ai");
+  assert.equal(store.getState().matchConfig?.provingGround, true);
+  assert.equal(store.getRefereeOverride(), false);
+  assert.deepEqual(store.getState().matchConfig?.controllers, {
+    south: "human",
+    north: "human",
+  });
   assert.equal(store.getUndoCount(), 1, "Loading a bench records 1 atomic Undo snapshot");
 
   // Clear table returns to 100% blank board (stripping matchConfig & scenarioState)
@@ -468,4 +481,263 @@ test("EngineStore replaceMatchState + clearTable round-trip preserves 1-step Und
   store.undo();
   assert.equal(Object.keys(store.getState().units).length, 16);
   assert.equal(store.getState().scenarioState?.phase, "activation");
+});
+
+test("Proving Grounds free-order human activations: consecutive South activations, direct North dummy activation, and Turn-4+ persistence", () => {
+  const bench = getProvingGroundBench("sloth_6c")!;
+  const store = new EngineStore(v1_0Ruleset);
+  store.replaceMatchState(bench.buildState());
+
+  // 1. Verify boot defaults: provingGround === true, refereeOverride === false, human/human
+  const boot = store.getState();
+  assert.equal(boot.matchConfig?.provingGround, true);
+  assert.equal(store.getRefereeOverride(), false);
+  assert.deepEqual(boot.matchConfig?.controllers, {
+    south: "human",
+    north: "human",
+  });
+
+  const southYf = findProfileByCode(boot, "south", "YF");
+  const southHl = findProfileByCode(boot, "south", "HL");
+  const northHp = findProfileByCode(boot, "north", "HP");
+
+  // 2. Two South units activate consecutively via EngineStore without North in between, keeping refereeOverride === false & staged ghosts active
+  store.startUnitActivation({
+    unitId: southYf.id,
+    moveAllowanceInches: southYf.move,
+    dashAllowanceInches: southYf.move,
+  });
+  assert.equal(store.getState().activeSide, "south");
+  assert.equal(store.getState().activeActivation?.unitId, southYf.id);
+  assert.equal(store.getState().activeActivation?.refereeOverride, false);
+  assert.equal(
+    shouldUseStagedGhostMovement({
+      unitId: southYf.id,
+      state: store.getState(),
+      refereeOverride: store.getRefereeOverride(),
+      forcedMoveActive: false,
+    }),
+    true
+  );
+
+  store.endUnitActivation({ unitId: southYf.id });
+  assert.equal(store.getState().activeActivation ?? null, null);
+  assert.equal(store.getState().activeSide, "south");
+  assert.ok(store.getState().units[southYf.id]!.flags.includes("activated"));
+
+  // Second consecutive South activation allowed without flipping to North
+  assert.equal(
+    canStartActivationForSide({
+      hasMatchConfig: true,
+      provingGround: true,
+      phase: store.getState().scenarioState?.phase ?? null,
+      activeSide: store.getState().activeSide ?? null,
+      unitSide: "south",
+    }).allowed,
+    true
+  );
+  store.startUnitActivation({
+    unitId: southHl.id,
+    moveAllowanceInches: southHl.move,
+    dashAllowanceInches: southHl.move,
+  });
+  assert.equal(store.getState().activeSide, "south");
+  assert.equal(store.getState().activeActivation?.unitId, southHl.id);
+  store.endUnitActivation({ unitId: southHl.id });
+  assert.equal(store.getState().activeSide, "south");
+  assert.ok(store.getState().units[southHl.id]!.flags.includes("activated"));
+
+  // 3. Unactivated North dummy can Start Activation directly (syncing activeSide === "north" & getAwaitingSide === "north")
+  assert.equal(
+    canStartActivationForSide({
+      hasMatchConfig: true,
+      provingGround: true,
+      phase: store.getState().scenarioState?.phase ?? null,
+      activeSide: store.getState().activeSide ?? null,
+      unitSide: "north",
+    }).allowed,
+    true
+  );
+  store.startUnitActivation({
+    unitId: northHp.id,
+    moveAllowanceInches: northHp.move,
+    dashAllowanceInches: northHp.move,
+  });
+  assert.equal(store.getState().activeSide, "north");
+  assert.equal(getAwaitingSide(store.getState(), v1_0Ruleset), "north");
+  assert.equal(store.getState().activeActivation?.refereeOverride, false);
+  assert.equal(
+    shouldUseStagedGhostMovement({
+      unitId: northHp.id,
+      state: store.getState(),
+      refereeOverride: store.getRefereeOverride(),
+      forcedMoveActive: false,
+    }),
+    true
+  );
+  store.endUnitActivation({ unitId: northHp.id });
+  assert.equal(store.getState().activeSide, "north");
+  assert.ok(store.getState().units[northHp.id]!.flags.includes("activated"));
+
+  // 4. Exhaust all remaining units via applyMatchAction: turnNumber must NOT auto-increment and phase stays "activation"
+  let actionState = structuredClone(store.getState());
+  for (const side of ["south", "north"] as const) {
+    for (const p of actionState.rosters[side].profiles) {
+      const u = actionState.units[p.id];
+      if (!u || u.flags.includes("activated")) continue;
+      const startRes = applyMatchAction(actionState, {
+        type: "start_activation",
+        side,
+        unitId: p.id,
+      });
+      assert.equal(startRes.ok, true, `Expected free-order start for [${p.code}] (${side}): ${startRes.ok ? "" : startRes.reason}`);
+      assert.equal(startRes.state.activeSide, side);
+      assert.equal(getAwaitingSide(startRes.state, v1_0Ruleset), side);
+      assert.equal(startRes.state.activeActivation?.refereeOverride, false);
+
+      const endRes = applyMatchAction(startRes.state, {
+        type: "end_activation",
+        side,
+        unitId: p.id,
+      });
+      assert.equal(endRes.ok, true);
+      actionState = endRes.state;
+      assert.equal(actionState.activeSide, side);
+    }
+  }
+
+  assert.equal(actionState.turn, 1, "Exhausting all units on Proving Ground must not auto-advance turnNumber");
+  assert.equal(actionState.scenarioState?.phase, "activation", "Exhausting all units on Proving Ground must keep phase === 'activation'");
+
+  // 5. Manual End Turn on Turn 4 advances to Turn 5 with phase === "activation" (no game_over lock)
+  // Test via EngineStore (Turn 1 -> 2 -> 3 -> 4 -> 5) AND via applyMatchAction("end_turn") + scoreTurnObjectivesAndAdvance
+  store.replaceMatchState(actionState);
+  store.advanceTurnAndClearActivated(); // T1 -> T2
+  store.advanceTurnAndClearActivated(); // T2 -> T3
+  store.advanceTurnAndClearActivated(); // T3 -> T4
+  assert.equal(store.getState().turn, 4);
+  assert.equal(store.getState().scenarioState?.phase, "activation");
+
+  store.advanceTurnAndClearActivated(); // T4 -> T5
+  assert.equal(store.getState().turn, 5);
+  assert.equal(store.getState().scenarioState?.phase, "activation");
+  assert.equal(store.getState().scenarioState?.winner ?? null, null);
+  for (const u of Object.values(store.getState().units)) {
+    assert.equal(u.flags.includes("activated"), false);
+    assert.equal(u.flags.includes("deferred"), false);
+  }
+
+  // Also verify pure applyMatchAction("end_turn") on Turn 4 -> Turn 5
+  const t4ActionState = structuredClone(actionState);
+  t4ActionState.turn = 4;
+  const endTurnRes = applyMatchAction(t4ActionState, {
+    type: "end_turn",
+    side: "south",
+  });
+  assert.equal(endTurnRes.ok, true);
+  assert.equal(endTurnRes.state.turn, 5);
+  assert.equal(endTurnRes.state.scenarioState?.phase, "activation");
+  assert.equal(endTurnRes.state.scenarioState?.winner ?? null, null);
+  for (const u of Object.values(endTurnRes.state.units)) {
+    assert.equal(u.flags.includes("activated"), false);
+    assert.equal(u.flags.includes("deferred"), false);
+  }
+
+  // And verify scoreTurnObjectivesAndAdvance does not game_over when provingGround === true
+  const moraleCheckState = structuredClone(t4ActionState);
+  moraleCheckState.scenarioState!.phase = "morale";
+  moraleCheckState.scenarioState!.moralePhase = {
+    turn: 4,
+    orderFirstSide: "south",
+    orderDecided: true,
+    checkedSides: { south: true, north: true },
+    passedSides: { south: true, north: true },
+    turnScored: false,
+  };
+  const scoreRes = scoreTurnObjectivesAndAdvance(
+    moraleCheckState,
+    v1_0Ruleset,
+    CLAIM_NO_MANS_LAND_SCENARIO
+  );
+  assert.equal(scoreRes.ok, true);
+  if (scoreRes.ok) {
+    assert.equal(scoreRes.gameEnded, false);
+  }
+  assert.equal(moraleCheckState.turn, 5);
+  assert.equal(moraleCheckState.scenarioState?.phase, "activation");
+});
+
+test("Standard match zero-regression guard: non-provingGround keeps side alternation, morale flip, and Turn-4 game_over", () => {
+  const benchState = getProvingGroundBench("sloth_6c")!.buildState();
+  const stdState = structuredClone(benchState);
+  stdState.matchConfig!.provingGround = false;
+
+  const southYf = findProfileByCode(stdState, "south", "YF");
+  const southHl = findProfileByCode(stdState, "south", "HL");
+  const northHp = findProfileByCode(stdState, "north", "HP");
+
+  // Starting North when activeSide is south must be blocked in standard match
+  assert.equal(
+    canStartActivationForSide({
+      hasMatchConfig: true,
+      provingGround: false,
+      phase: "activation",
+      activeSide: "south",
+      unitSide: "north",
+    }).allowed,
+    false
+  );
+  const wrongSideStart = applyMatchAction(stdState, {
+    type: "start_activation",
+    side: "north",
+    unitId: northHp.id,
+  });
+  assert.equal(wrongSideStart.ok, false);
+
+  // South activation -> End activation MUST flip activeSide to "north"
+  const s1 = applyMatchAction(stdState, {
+    type: "start_activation",
+    side: "south",
+    unitId: southYf.id,
+  });
+  assert.equal(s1.ok, true);
+  const e1 = applyMatchAction(s1.state, {
+    type: "end_activation",
+    side: "south",
+    unitId: southYf.id,
+  });
+  assert.equal(e1.ok, true);
+  assert.equal(e1.state.activeSide, "north");
+  assert.equal(getAwaitingSide(e1.state, v1_0Ruleset), "north");
+
+  // Consecutive South activation while North has unactivated units must fail
+  const s2Bad = applyMatchAction(e1.state, {
+    type: "start_activation",
+    side: "south",
+    unitId: southHl.id,
+  });
+  assert.equal(s2Bad.ok, false);
+
+  // Turn 4 scoreTurnObjectivesAndAdvance MUST transition to game_over
+  const t4Morale = structuredClone(stdState);
+  t4Morale.turn = 4;
+  t4Morale.scenarioState!.phase = "morale";
+  t4Morale.scenarioState!.moralePhase = {
+    turn: 4,
+    orderFirstSide: "south",
+    orderDecided: true,
+    checkedSides: { south: true, north: true },
+    passedSides: { south: true, north: true },
+    turnScored: false,
+  };
+  const endScore = scoreTurnObjectivesAndAdvance(
+    t4Morale,
+    v1_0Ruleset,
+    CLAIM_NO_MANS_LAND_SCENARIO
+  );
+  assert.equal(endScore.ok, true);
+  if (endScore.ok) {
+    assert.equal(endScore.gameEnded, true);
+  }
+  assert.equal(t4Morale.scenarioState?.phase, "game_over");
 });

@@ -375,6 +375,7 @@ export interface MatchConfig {
   };
   terrainBuilderSide?: Side;
   terrainEditedManually?: boolean;
+  provingGround?: boolean;
 }
 
 export interface GloriousDeedDef {

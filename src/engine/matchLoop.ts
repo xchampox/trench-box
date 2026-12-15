@@ -152,6 +152,9 @@ export function getAwaitingSide(
           return "north";
         }
       }
+      if (state.matchConfig?.provingGround) {
+        return state.activeSide ?? "south";
+      }
       const pref: Side = state.activeSide ?? "south";
       if (hasUnactivatedUnitsForSide(state, ruleset, pref)) return pref;
       const opp = oppositeSide(pref);
@@ -433,6 +436,7 @@ export function checkImmediateTableWipe(
   draft: MatchState,
   ruleset: RulesetConstants
 ): boolean {
+  if (draft.matchConfig?.provingGround) return false;
   const sc = draft.scenarioState;
   if (!sc) return false;
   if (
@@ -2797,6 +2801,31 @@ export function resolveSideMoraleCheck(
   };
 }
 
+/**
+ * Advances a Proving Ground bench to the next Turn, resetting per-turn activation flags/counters
+ * and keeping `phase === "activation"` indefinitely (no Turn-4 `game_over` lock).
+ */
+export function advanceProvingGroundTurn(
+  draft: MatchState
+): { ok: true; turn: number } | { ok: false; reason: string } {
+  const sc = draft.scenarioState;
+  if (!draft.matchConfig?.provingGround || !sc) {
+    return { ok: false, reason: "Not in a Proving Ground match." };
+  }
+  draft.turn = Math.max(1, draft.turn + 1);
+  draft.activeActivation = null;
+  draft.pendingReaction = null;
+  for (const u of Object.values(draft.units)) {
+    u.flags = u.flags.filter((f) => f !== "activated" && f !== "deferred");
+  }
+  sc.phase = "activation";
+  if (sc.sideFirstActivationTaken) {
+    sc.sideFirstActivationTaken = { south: false, north: false };
+  }
+  sc.turnMeleeKillsByUnit = {};
+  return { ok: true, turn: draft.turn };
+}
+
 export function scoreTurnObjectivesAndAdvance(
   draft: MatchState,
   ruleset: RulesetConstants,
@@ -2853,6 +2882,15 @@ export function scoreTurnObjectivesAndAdvance(
   });
 
   syncDeedsVp(draft, ruleset);
+
+  if (draft.matchConfig?.provingGround) {
+    advanceProvingGroundTurn(draft);
+    return {
+      ok: true,
+      awardedVp: { south: southAward, north: northAward },
+      gameEnded: false,
+    };
+  }
 
   if (draft.turn >= draft.maxTurns) {
     const southTotal = draft.vp.south + draft.deedsVp.south;

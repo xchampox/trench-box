@@ -193,6 +193,8 @@ export function formatBotPacketHeadline(
     }
     case "end_activation":
       return `End Activation (${unitTag(state, packet.unitId)})`;
+    case "end_turn":
+      return `End Turn ${state.turn}`;
   }
 }
 

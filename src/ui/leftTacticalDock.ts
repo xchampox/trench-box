@@ -1,5 +1,10 @@
 import { formatSignedInches, type LiveCanvasDragGhost } from "../engine/canvas/canvasTypes";
-import { computeLoS25D, isUnitNonBlocking, roundCoord } from "../engine/geometry";
+import {
+  computeLoS25D,
+  getBaseRadiiInches,
+  isUnitNonBlocking,
+  roundCoord,
+} from "../engine/geometry";
 import { LoSSliceRenderer } from "../engine/losSlice";
 import { evaluateStagedMoveGhost } from "../engine/stagedMove";
 import type { EngineStore } from "../engine/state";
@@ -439,8 +444,8 @@ export interface LeftDockHoverSnapshot {
 
 /**
  * Host controller for the auto-switching Left Sidebar (`⚔ Tactical HUD` | `🧱 Spawner`),
- * owning the 3 stacked Tactical Dock slots (`#left-dock-turn-slot`, `#left-dock-los-slot`,
- * `#left-dock-combat-slot`) and the embedded always-live 2.5D Sightline cross-section.
+ * owning the stacked Tactical Dock slots (`#left-dock-turn-slot`, `#left-dock-los-slot`)
+ * and the embedded always-live 2.5D Sightline cross-section.
  */
 export class LeftTacticalDock {
   private hostEl: HTMLElement;
@@ -455,15 +460,13 @@ export class LeftTacticalDock {
 
   private turnSlotEl!: HTMLDivElement;
   private losSlotEl!: HTMLDivElement;
-  private combatSlotEl!: HTMLDivElement;
 
-  // Embedded Live 2.5D Sightline & Target Odds panel elements
+  // Embedded Live 2.5D Sightline panel elements
   private losPairEl!: HTMLDivElement;
   private losOriginBadgeEl!: HTMLSpanElement;
   private losVerdictBadgeEl!: HTMLSpanElement;
   private losMetricsEl!: HTMLDivElement;
   private losSliceRenderer!: LoSSliceRenderer;
-  private oddsSlotEl!: HTMLDivElement;
 
   private modeState: LeftSidebarModeState = createInitialLeftSidebarModeState();
   private lastHover: LeftDockHoverSnapshot = {
@@ -484,7 +487,9 @@ export class LeftTacticalDock {
     this.callbacks = callbacks;
 
     this.buildDOM();
-    this.syncModeFromStore();
+    // Apply initial mode silently during construction so parent callbacks
+    // never fire synchronously before sibling UI widgets & canvas are mounted.
+    this.syncModeFromStore({ suppressCallbacks: true });
   }
 
   private buildDOM(): void {
@@ -516,24 +521,21 @@ export class LeftTacticalDock {
         <div id="left-dock-turn-slot" class="left-dock-slot left-dock-turn-slot"></div>
 
         <div id="left-dock-los-slot" class="left-dock-slot left-dock-los-slot">
-          <section class="left-los-panel" aria-label="2.5D Sightline and Target Odds">
+          <section class="left-los-panel" aria-label="2.5D Sightline">
             <div class="left-los-head">
               <div class="left-los-title-row">
-                <span class="left-los-heading">📐 2.5D Sightline &amp; Odds</span>
+                <span class="left-los-heading">📐 2.5D Sightline</span>
                 <span id="left-los-origin-badge" class="left-los-origin-badge origin-idle">IDLE</span>
               </div>
               <div class="left-los-sub-row">
-                <div id="left-los-pair" class="left-los-pair"></div>
-                <span id="left-los-verdict" class="los-badge los-idle">IDLE</span>
+                <div id="left-los-pair" class="left-los-pair"><span class="left-los-idle-pair">No active target</span></div>
+                <span id="left-los-verdict" class="los-badge los-idle hidden" aria-hidden="true"></span>
               </div>
             </div>
             <div id="left-los-slice-mount" class="los-slice-frame left-los-slice-frame"></div>
             <div id="left-los-metrics" class="los-metrics-bar left-los-metrics hidden"></div>
-            <div id="left-dock-odds-slot" class="left-dock-odds-slot"></div>
           </section>
         </div>
-
-        <div id="left-dock-combat-slot" class="left-dock-slot left-dock-combat-slot"></div>
       </div>
 
       <div id="left-dock-spawner-pane" class="left-dock-pane left-dock-spawner-pane"></div>
@@ -557,9 +559,6 @@ export class LeftTacticalDock {
     this.losSlotEl = this.hostEl.querySelector<HTMLDivElement>(
       "#left-dock-los-slot"
     )!;
-    this.combatSlotEl = this.hostEl.querySelector<HTMLDivElement>(
-      "#left-dock-combat-slot"
-    )!;
 
     this.losPairEl =
       this.hostEl.querySelector<HTMLDivElement>("#left-los-pair")!;
@@ -570,9 +569,6 @@ export class LeftTacticalDock {
       this.hostEl.querySelector<HTMLSpanElement>("#left-los-verdict")!;
     this.losMetricsEl =
       this.hostEl.querySelector<HTMLDivElement>("#left-los-metrics")!;
-    this.oddsSlotEl = this.hostEl.querySelector<HTMLDivElement>(
-      "#left-dock-odds-slot"
-    )!;
 
     const sliceMount = this.hostEl.querySelector<HTMLDivElement>(
       "#left-los-slice-mount"
@@ -599,14 +595,6 @@ export class LeftTacticalDock {
 
   getLosSlotEl(): HTMLDivElement {
     return this.losSlotEl;
-  }
-
-  getOddsSlotEl(): HTMLDivElement {
-    return this.oddsSlotEl;
-  }
-
-  getCombatSlotEl(): HTMLDivElement {
-    return this.combatSlotEl;
   }
 
   getSpawnerPaneEl(): HTMLDivElement {
@@ -637,7 +625,7 @@ export class LeftTacticalDock {
     });
   }
 
-  private applyVisualMode(showTabs: boolean): void {
+  private applyVisualMode(showTabs: boolean, suppressCallbacks = false): void {
     const isTactical = showTabs && this.modeState.activeMode === "tactical";
     const wasTacticalClass = this.hostEl.classList.contains("is-tactical-mode");
 
@@ -657,18 +645,21 @@ export class LeftTacticalDock {
       showTabs && !isTactical && phase === "terrain_review"
     );
 
-    if (wasTacticalClass !== isTactical) {
+    if (!suppressCallbacks && wasTacticalClass !== isTactical) {
       this.notifyLayoutResize();
     }
 
     const tacticalVisibleNow = this.isTacticalHudVisible();
     if (tacticalVisibleNow !== this.lastTacticalVisible) {
       this.lastTacticalVisible = tacticalVisibleNow;
-      this.callbacks.onModeChanged?.(tacticalVisibleNow);
+      if (!suppressCallbacks) {
+        this.callbacks.onModeChanged?.(tacticalVisibleNow);
+      }
     }
   }
 
-  syncModeFromStore(): void {
+  syncModeFromStore(opts?: { suppressCallbacks?: boolean }): void {
+    const suppressCallbacks = Boolean(opts?.suppressCallbacks);
     const state = this.store.getState();
     const res = resolveLeftSidebarMode({
       hasMatchConfig: Boolean(state.matchConfig),
@@ -681,8 +672,8 @@ export class LeftTacticalDock {
     if (res.shouldAutoExpand && wasCollapsed) {
       this.hostEl.classList.remove("collapsed");
     }
-    this.applyVisualMode(res.showTabs);
-    if (res.shouldAutoExpand && wasCollapsed) {
+    this.applyVisualMode(res.showTabs, suppressCallbacks);
+    if (!suppressCallbacks && res.shouldAutoExpand && wasCollapsed) {
       this.notifyLayoutResize();
     }
   }
@@ -760,21 +751,30 @@ export class LeftTacticalDock {
   }
 
   /**
-   * Updates the embedded 2.5D Sightline cross-section canvas AND the docked `XcomHoverCard`
-   * odds readout in `#left-dock-los-slot` whenever store state, hover, or staged drag changes.
+   * Updates the permanently docked 2.5D Sightline cross-section canvas in `#left-dock-los-slot`
+   * AND positions the floating `XcomHoverCard` next to the hovered or CombatPanel-locked target.
    */
   refreshSightlineAndOdds(
     combatPanel: CombatPanel,
     xcomHoverCard: XcomHoverCard,
-    worldToScreen?: (wx: number, wy: number) => Point2D
+    projection?:
+      | ((wx: number, wy: number) => Point2D)
+      | {
+          worldToScreen: (wx: number, wy: number) => Point2D;
+          getPxPerInch?: () => number;
+        }
   ): void {
+    const worldToScreen =
+      typeof projection === "function" ? projection : projection?.worldToScreen;
+    const pxPerInch =
+      typeof projection === "object" && projection?.getPxPerInch
+        ? projection.getPxPerInch()
+        : 18;
+
     const state = this.store.getState();
     const ruleset = this.store.getRuleset();
     const ct = this.store.getCombatTargeting();
     const tacticalVisible = this.isTacticalHudVisible();
-
-    // Re-parent XcomHoverCard into Left Dock when Tactical HUD is active, or float in Sandbox/Spawner
-    xcomHoverCard.setDockMount(tacticalVisible ? this.oddsSlotEl : null);
 
     const sel = this.store.getSelection();
     const selectedUnitId = sel?.kind === "unit" ? sel.id : null;
@@ -793,6 +793,12 @@ export class LeftTacticalDock {
       stagedGhost,
     });
 
+    const getUnitScreenRadiusPx = (prof: UnitProfile | undefined): number => {
+      if (!prof) return 14;
+      const radii = getBaseRadiiInches(prof.base);
+      return Math.max(8, Math.max(radii.rx, radii.ry) * pxPerInch);
+    };
+
     if (!tacticalVisible) {
       // Tactical HUD is hidden (Sandbox or Spawner tab) — drive floating XcomHoverCard strictly for CombatPanel
       this.renderIdleSliceUi();
@@ -800,14 +806,26 @@ export class LeftTacticalDock {
         xcomHoverCard.resetAndHide();
         return;
       }
-      this.updateCombatPanelOddsCard(ct, combatPanel, xcomHoverCard, worldToScreen);
+      this.updateCombatPanelOddsCard(
+        ct,
+        combatPanel,
+        xcomHoverCard,
+        worldToScreen,
+        pxPerInch
+      );
       return;
     }
 
     if (!resolved) {
       this.renderIdleSliceUi();
       if (ct) {
-        this.updateCombatPanelOddsCard(ct, combatPanel, xcomHoverCard, worldToScreen);
+        this.updateCombatPanelOddsCard(
+          ct,
+          combatPanel,
+          xcomHoverCard,
+          worldToScreen,
+          pxPerInch
+        );
       } else {
         xcomHoverCard.hide();
       }
@@ -898,6 +916,7 @@ export class LeftTacticalDock {
         : "los-blocked";
     this.losVerdictBadgeEl.className = `los-badge ${statusClass}`;
     this.losVerdictBadgeEl.textContent = formatLoSVerdictLabel(los.status);
+    this.losVerdictBadgeEl.removeAttribute("aria-hidden");
 
     this.losPairEl.innerHTML = `
       <span class="los-hud-unit side-${obsProfile.side}">[${escapeHtml(
@@ -923,13 +942,19 @@ export class LeftTacticalDock {
 
     this.losSliceRenderer.render(los, obsProfile, tgtProfile);
 
-    // Drive docked XcomHoverCard Target Odds
+    // Drive floating XcomHoverCard Target Odds
     if (ct) {
-      this.updateCombatPanelOddsCard(ct, combatPanel, xcomHoverCard, worldToScreen);
+      this.updateCombatPanelOddsCard(
+        ct,
+        combatPanel,
+        xcomHoverCard,
+        worldToScreen,
+        pxPerInch
+      );
       return;
     }
 
-    // Outside CombatPanel: synthesize live Target Odds from the active (or ghost) origin!
+    // Outside CombatPanel: synthesize live floating Target Odds next to hovered enemy from active or staged ghost origin
     if (resolved.targetUnitId) {
       const evalState: MatchState =
         resolved.originKind === "ghost"
@@ -956,9 +981,22 @@ export class LeftTacticalDock {
             targetUnitId: resolved.targetUnitId,
           })
         : null;
+      const attackerScreen = worldToScreen
+        ? worldToScreen(resolved.observerPose.x, resolved.observerPose.y)
+        : null;
+      const targetScreen = worldToScreen
+        ? worldToScreen(tgtState.x, tgtState.y)
+        : this.lastHover.screenPos;
+      const blastRadiusPx =
+        (preview?.action.parsed.blastRadiusInches ?? 0) * pxPerInch;
       xcomHoverCard.update(
         {
-          cursorScreen: null,
+          cursorScreen: this.lastHover.screenPos ?? targetScreen,
+          attackerScreen,
+          targetScreen,
+          targetBaseRadiusPx: getUnitScreenRadiusPx(tgtProfile),
+          blastRadiusPx,
+          attackerBaseRadiusPx: getUnitScreenRadiusPx(obsProfile),
           targetLocked: false,
         },
         preview
@@ -971,8 +1009,9 @@ export class LeftTacticalDock {
   private renderIdleSliceUi(): void {
     this.losOriginBadgeEl.className = "left-los-origin-badge origin-idle";
     this.losOriginBadgeEl.textContent = "IDLE";
-    this.losVerdictBadgeEl.className = "los-badge los-idle";
-    this.losVerdictBadgeEl.textContent = "READY";
+    this.losVerdictBadgeEl.className = "los-badge los-idle hidden";
+    this.losVerdictBadgeEl.textContent = "";
+    this.losVerdictBadgeEl.setAttribute("aria-hidden", "true");
     this.losPairEl.innerHTML = `<span class="left-los-idle-pair">No active target</span>`;
     this.losMetricsEl.classList.add("hidden");
     this.losMetricsEl.innerHTML = "";
@@ -983,12 +1022,33 @@ export class LeftTacticalDock {
     ct: CombatTargetingState,
     combatPanel: CombatPanel,
     xcomHoverCard: XcomHoverCard,
-    worldToScreen?: (wx: number, wy: number) => Point2D
+    worldToScreen?: (wx: number, wy: number) => Point2D,
+    pxPerInch = 18
   ): void {
     const state = this.store.getState();
+    const atkProfile = this.store.findUnitProfile(ct.attackerId);
     const atkState = state.units[ct.attackerId];
     const attackerScreen =
       atkState && worldToScreen ? worldToScreen(atkState.x, atkState.y) : null;
+    const attackerBaseRadiusPx = atkProfile
+      ? Math.max(
+          8,
+          Math.max(
+            getBaseRadiiInches(atkProfile.base).rx,
+            getBaseRadiiInches(atkProfile.base).ry
+          ) * pxPerInch
+        )
+      : 14;
+
+    const resolveTargetBaseRadiusPx = (
+      unitId: string | null | undefined
+    ): number => {
+      if (!unitId) return 10;
+      const prof = this.store.findUnitProfile(unitId);
+      if (!prof) return 14;
+      const radii = getBaseRadiiInches(prof.base);
+      return Math.max(8, Math.max(radii.rx, radii.ry) * pxPerInch);
+    };
 
     const isLocked = Boolean(ct.lockedTargetUnitId || ct.lockedTargetPoint);
     if (isLocked) {
@@ -1005,11 +1065,16 @@ export class LeftTacticalDock {
         }
       }
       const preview = combatPanel.buildPreviewForCandidate(null, null);
+      const blastRadiusPx =
+        (preview?.action.parsed.blastRadiusInches ?? 0) * pxPerInch;
       xcomHoverCard.update(
         {
           cursorScreen: this.lastHover.screenPos ?? targetScreen,
           attackerScreen,
           targetScreen,
+          targetBaseRadiusPx: resolveTargetBaseRadiusPx(ct.lockedTargetUnitId),
+          blastRadiusPx,
+          attackerBaseRadiusPx,
           targetLocked: true,
         },
         preview
@@ -1017,10 +1082,8 @@ export class LeftTacticalDock {
       return;
     }
 
-    if (!this.lastHover.screenPos && !xcomHoverCard.isDocked()) {
-      if (!xcomHoverCard.isPinned()) {
-        xcomHoverCard.hide();
-      }
+    if (!this.lastHover.screenPos) {
+      xcomHoverCard.hide();
       return;
     }
 
@@ -1037,12 +1100,19 @@ export class LeftTacticalDock {
         : worldToScreen && preview?.targetPoint
         ? worldToScreen(preview.targetPoint.x, preview.targetPoint.y)
         : this.lastHover.screenPos;
+    const blastRadiusPx =
+      (preview?.action.parsed.blastRadiusInches ?? 0) * pxPerInch;
 
     xcomHoverCard.update(
       {
         cursorScreen: this.lastHover.screenPos,
         attackerScreen,
         targetScreen,
+        targetBaseRadiusPx: resolveTargetBaseRadiusPx(
+          preview?.targetUnit?.profile.id ?? null
+        ),
+        blastRadiusPx,
+        attackerBaseRadiusPx,
         targetLocked: false,
       },
       preview

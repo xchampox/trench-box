@@ -568,9 +568,11 @@ export class ActivationRibbon {
         ${this.renderSideColumn("south", southEval, activeSide === "south")}
 
         <div class="rib-center-controls">
-          <span class="rib-turn-pill" title="Current Game Turn">T${state.turn}/${
-      state.maxTurns
-    }</span>
+          <span class="rib-turn-pill" title="Current Game Turn">${
+            state.matchConfig?.provingGround
+              ? `T${state.turn}`
+              : `T${state.turn}/${state.maxTurns}`
+          }</span>
           <button
             type="button"
             id="rib-next-ready"
@@ -586,7 +588,11 @@ export class ActivationRibbon {
             class="rib-action-btn ${
               allActivated ? "rib-end-pulse" : "rib-end-subtle"
             }"
-            title="Open Morale Phase &amp; Advance to Turn ${state.turn + 1}"
+            title="${
+              state.matchConfig?.provingGround
+                ? `Reset activation flags &amp; advance to Turn ${state.turn + 1}`
+                : `Open Morale Phase &amp; Advance to Turn ${state.turn + 1}`
+            }"
           >
             End Turn ${state.turn}
           </button>

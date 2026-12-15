@@ -296,6 +296,10 @@ export class BattlefieldCanvas {
     return Math.round((this.pxPerInch / BASE_PX_PER_INCH) * 100);
   }
 
+  getPxPerInch(): number {
+    return this.pxPerInch;
+  }
+
   private getUnitDragPermission(unitId: string): UnitDragPermissionResult {
     return evaluateUnitDragPermission({
       unitId,

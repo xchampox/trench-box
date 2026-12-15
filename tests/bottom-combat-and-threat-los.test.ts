@@ -15,9 +15,26 @@ import {
   executeV1DivingCharge,
   getProvingGroundBench,
   v1_0Ruleset,
+  type SinDonorCandidate,
 } from "../src/rulesets/v1_0";
 import { shouldSuppressDuplicateActivationBarTaedium } from "../src/ui/activationBar";
 import { buildDivingChargePromptViewModel } from "../src/ui/assistToast";
+import {
+  adjustManualSinDonorAllocation,
+  clampManualSinAllocation,
+  getTotalSinAllocated,
+  isSinAllocationComplete,
+  renderSinDonorChipsHtml,
+  seedFrontlineSinAllocation,
+  topUpDeltaSinAllocation,
+} from "../src/ui/sinDonorChips";
+import {
+  rectIntersectsCircle,
+  rectsOverlap,
+  solveXcomHoverCardPosition,
+  type ScreenAvoidCircle,
+  type ScreenRect,
+} from "../src/ui/xcomHoverCard";
 
 function makeBoxPolygon(
   minX: number,
@@ -619,5 +636,283 @@ describe("Bottom Combat Strip, 2.5D LoS-True Threat (T) & Diving Charge v1.1 Mod
       store.getState().activeActivation?.divingChargeBonusPending,
       true
     );
+  });
+
+  it("5. XcomHoverCard non-occlusion solver avoids target disc (including BLAST radius), attacker disc, and HUD rects across tight board layouts", () => {
+    const stageBounds: ScreenRect = { left: 0, top: 0, right: 1440, bottom: 900 };
+    const topBar: ScreenRect = { left: 0, top: 0, right: 1440, bottom: 44 };
+    const leftDock: ScreenRect = { left: 0, top: 44, right: 290, bottom: 900 };
+    const rightSidebar: ScreenRect = { left: 1140, top: 44, right: 1440, bottom: 900 };
+    const bottomHud: ScreenRect = { left: 310, top: 760, right: 1120, bottom: 892 };
+    const hudObstacles = [topBar, leftDock, rightSidebar, bottomHud];
+
+    // Case A: Standard target with attacker directly to its right -> must not overlap target, attacker, or any HUD rect
+    const targetA: ScreenAvoidCircle = { x: 640, y: 420, radius: 16 + 24 };
+    const attackerA: ScreenAvoidCircle = { x: 760, y: 420, radius: 18 + 24 };
+    const resA = solveXcomHoverCardPosition({
+      cardWidth: 296,
+      cardHeight: 196,
+      stageBounds,
+      target: targetA,
+      attacker: attackerA,
+      hudObstacles,
+    });
+    assert.equal(resA.overlapsTarget, false);
+    assert.equal(resA.overlapsAttacker, false);
+    assert.equal(resA.overlapsHud, false);
+    assert.equal(rectIntersectsCircle(resA.rect, targetA), false);
+    assert.equal(rectIntersectsCircle(resA.rect, attackerA), false);
+    for (const obs of hudObstacles) {
+      assert.equal(rectsOverlap(resA.rect, obs), false);
+    }
+    assert.ok(resA.rect.left >= leftDock.right);
+    assert.ok(resA.rect.right <= rightSidebar.left);
+    assert.ok(resA.rect.top >= topBar.bottom);
+
+    // Case B: Large 3" BLAST disc (radius = 54 + 16 = 70px) near #bottom-center-hud with attacker to the left
+    const targetB: ScreenAvoidCircle = { x: 700, y: 690, radius: 70 };
+    const attackerB: ScreenAvoidCircle = { x: 520, y: 640, radius: 42 };
+    const resB = solveXcomHoverCardPosition({
+      cardWidth: 296,
+      cardHeight: 196,
+      stageBounds,
+      target: targetB,
+      attacker: attackerB,
+      hudObstacles,
+    });
+    assert.equal(resB.overlapsTarget, false);
+    assert.equal(resB.overlapsAttacker, false);
+    assert.equal(resB.overlapsHud, false);
+    assert.equal(rectIntersectsCircle(resB.rect, targetB), false);
+    assert.equal(rectIntersectsCircle(resB.rect, attackerB), false);
+    assert.equal(rectsOverlap(resB.rect, bottomHud), false);
+
+    // Case C: Corner target near right sidebar & bottom HUD -> still avoids target, attacker, rightSidebar, bottomHud
+    const targetC: ScreenAvoidCircle = { x: 1050, y: 710, radius: 40 };
+    const attackerC: ScreenAvoidCircle = { x: 960, y: 660, radius: 40 };
+    const resC = solveXcomHoverCardPosition({
+      cardWidth: 296,
+      cardHeight: 196,
+      stageBounds,
+      target: targetC,
+      attacker: attackerC,
+      hudObstacles,
+    });
+    assert.equal(resC.overlapsTarget, false);
+    assert.equal(resC.overlapsAttacker, false);
+    assert.equal(resC.overlapsHud, false);
+    assert.equal(rectIntersectsCircle(resC.rect, targetC), false);
+    assert.equal(rectIntersectsCircle(resC.rect, attackerC), false);
+    assert.equal(rectsOverlap(resC.rect, bottomHud), false);
+    assert.equal(rectsOverlap(resC.rect, rightSidebar), false);
+  });
+
+  it("6. sinDonorChips renders positive spent/available (1/3), strips duplicate cost labels, and unspends manually with ZERO auto-reassignment", () => {
+    const donors: SinDonorCandidate[] = [
+      {
+        unitId: "u_pr",
+        code: "PR",
+        name: "Praetor",
+        sinCount: 3,
+        isSelf: false,
+        nearestEnemyDist: 4.0,
+      },
+      {
+        unitId: "u_sr",
+        code: "SR",
+        name: "Sorcerer",
+        sinCount: 4,
+        isSelf: true,
+        nearestEnemyDist: 8.5,
+      },
+      {
+        unitId: "u_yf2",
+        code: "YF2",
+        name: "Yoke Fiend",
+        sinCount: 2,
+        isSelf: false,
+        nearestEnemyDist: 12.0,
+      },
+    ];
+
+    // 1. Seed frontline-first for 2 Sin (PR takes 2/3)
+    let alloc = seedFrontlineSinAllocation(donors, 2);
+    assert.deepEqual(alloc, { u_pr: 2, u_sr: 0, u_yf2: 0 });
+    assert.equal(isSinAllocationComplete(donors, 2, alloc), true);
+
+    // 2. Render HTML: positive "2/3", "0/4", "0/2" (NEVER "-2/3" or "−2/3") and clean non-duplicate header
+    const htmlFull = renderSinDonorChipsHtml({
+      groupKey: "test-sin",
+      donors,
+      cost: 2,
+      allocation: alloc,
+      label: "Burning Inferno (2 Sin)",
+    });
+    assert.ok(htmlFull.includes("2/3"));
+    assert.ok(htmlFull.includes("0/4"));
+    assert.ok(htmlFull.includes("0/2"));
+    assert.equal(htmlFull.includes("−2/3"), false);
+    assert.equal(htmlFull.includes("-2/3"), false);
+    assert.ok(
+      htmlFull.includes("Burning Inferno • Allocated: 2 / 2 Sin • Pool: 9 Sin"),
+      `Unexpected header HTML: ${htmlFull}`
+    );
+    assert.equal(htmlFull.includes("(2 Sin) (2 Sin)"), false);
+
+    // 3. Manual unspend on PR (1-Sin cost): 1/3 -> 0/3 leaves 0/1 with ZERO auto-reassignment to SR or YF2!
+    let singleAlloc = seedFrontlineSinAllocation(donors, 1);
+    assert.deepEqual(singleAlloc, { u_pr: 1, u_sr: 0, u_yf2: 0 });
+    singleAlloc = adjustManualSinDonorAllocation(donors, 1, singleAlloc, "u_pr");
+    assert.deepEqual(singleAlloc, { u_pr: 0, u_sr: 0, u_yf2: 0 });
+    assert.equal(getTotalSinAllocated(donors, singleAlloc), 0);
+    assert.equal(isSinAllocationComplete(donors, 1, singleAlloc), false);
+
+    const htmlShort = renderSinDonorChipsHtml({
+      groupKey: "test-sin",
+      donors,
+      cost: 1,
+      allocation: singleAlloc,
+      label: "Black Heart",
+      shortfallPrompt: "Select 1 Sin donor or turn off Black Heart",
+    });
+    assert.ok(htmlShort.includes("is-short"));
+    assert.ok(htmlShort.includes("Allocated: 0 / 1 Sin • Pool: 9 Sin"));
+    assert.ok(htmlShort.includes("Select 1 Sin donor or turn off Black Heart"));
+
+    // 4. Click unallocated SR -> increments ONLY SR to 1/4, PR remains 0/3; further click on YF2 is capped at 0
+    singleAlloc = adjustManualSinDonorAllocation(donors, 1, singleAlloc, "u_sr");
+    assert.deepEqual(singleAlloc, { u_pr: 0, u_sr: 1, u_yf2: 0 });
+    assert.equal(isSinAllocationComplete(donors, 1, singleAlloc), true);
+    singleAlloc = adjustManualSinDonorAllocation(donors, 1, singleAlloc, "u_yf2", 1);
+    assert.deepEqual(singleAlloc, { u_pr: 0, u_sr: 1, u_yf2: 0 });
+
+    // 5. Tier raise (1 -> 3) tops up ONLY the +2 delta from frontline donor PR while preserving SR=1;
+    //    tier lower (3 -> 1) trims excess cleanly backline-first (retaining frontline PR=1)
+    const raised = topUpDeltaSinAllocation(donors, singleAlloc, 2, 3);
+    assert.deepEqual(raised, { u_pr: 2, u_sr: 1, u_yf2: 0 });
+    assert.equal(getTotalSinAllocated(donors, raised), 3);
+    const lowered = clampManualSinAllocation(donors, 1, raised);
+    assert.deepEqual(lowered, { u_pr: 1, u_sr: 0, u_yf2: 0 });
+  });
+
+  it("7. threatLoS pose-keyed cache has 0 misses across stagedMove ghost updates and non-pose stateRevision bumps while generating non-empty vector contours", () => {
+    const store = new EngineStore(v1_0Ruleset);
+    const bench = getProvingGroundBench("sloth_6c");
+    assert.ok(bench);
+    store.replaceMatchState(bench.buildState());
+
+    const getProfile = (uid: string) =>
+      computeUnitThreatProfileSpec(store.getState(), v1_0Ruleset, uid);
+
+    const cache = new ThreatLoSCache();
+
+    // 1. Initial All-Enemy vector contour build produces non-empty closed loops & perimeter label anchors
+    const firstAll = cache.getAllEnemyThreatContours({
+      state: store.getState(),
+      ruleset: v1_0Ruleset,
+      viewerSide: "south",
+      getThreatProfile: getProfile,
+    });
+    assert.equal(firstAll.fromCache, false);
+    assert.ok(firstAll.contours.length > 0, "Expected at least one enemy threat contour");
+    for (const c of firstAll.contours) {
+      assert.ok(
+        c.loops.length > 0 && c.loops[0].length >= 3,
+        `Expected non-empty closed vector contour loop for [${c.unitCode}]`
+      );
+      assert.ok(c.labelAnchor, `Expected perimeter labelAnchor for [${c.unitCode}]`);
+    }
+
+    const southUnit = store.getState().rosters.south.profiles[0]!;
+    const southSpec = getProfile(southUnit.id);
+    assert.ok(southSpec);
+    const firstSel = cache.getUnitThreatContour({
+      state: store.getState(),
+      ruleset: v1_0Ruleset,
+      unitId: southUnit.id,
+      threatProfile: southSpec,
+    });
+    assert.equal(firstSel.fromCache, false);
+    assert.ok(firstSel.contour && firstSel.contour.loops.length > 0);
+
+    const buildsBefore = cache.unitContourBuilds;
+    const revBefore = store.getStateRevision();
+
+    // 2. Mutate store state heavily without moving any enemy poses or terrain:
+    //    start activation, stage & move stagedMove ghosts, adjust markers, open/close combat targeting
+    store.startUnitActivation({
+      unitId: southUnit.id,
+      moveAllowanceInches: southUnit.move,
+      dashAllowanceInches: southUnit.move,
+    });
+    const suPos = store.getState().units[southUnit.id]!;
+    const ghost1 = createStagedMoveGhost({
+      store,
+      unitId: southUnit.id,
+      desiredPos: { x: suPos.x + 1.5, y: suPos.y + 1.0 },
+    });
+    assert.ok(ghost1);
+    store.setStagedMove(ghost1);
+    const ghost2 = createStagedMoveGhost({
+      store,
+      unitId: southUnit.id,
+      desiredPos: { x: suPos.x + 2.5, y: suPos.y + 2.0 },
+    });
+    assert.ok(ghost2);
+    store.setStagedMove(ghost2);
+    store.adjustUnitMarker(southUnit.id, "sin", 1);
+    store.setCombatTargeting({
+      attackerId: southUnit.id,
+      actionMode: "shoot",
+      actionKey: "primary",
+      menuGroup: "shoot",
+      isOffHand: false,
+      groundTargetMode: false,
+      lockedTargetUnitId: null,
+      lockedTargetPoint: null,
+    });
+    store.clearCombatTargeting();
+    store.clearStagedMove();
+
+    assert.ok(
+      store.getStateRevision() > revBefore,
+      "Expected non-pose store mutations to bump stateRevision"
+    );
+
+    // 3. Re-querying Threat contours & grids after stateRevision bumps must incur ZERO cache misses!
+    const secondAll = cache.getAllEnemyThreatContours({
+      state: store.getState(),
+      ruleset: v1_0Ruleset,
+      viewerSide: "south",
+      getThreatProfile: getProfile,
+    });
+    assert.equal(secondAll.fromCache, true);
+    assert.equal(secondAll.builds, 0);
+    assert.equal(secondAll.cacheHits, firstAll.contours.length);
+    assert.equal(cache.unitContourBuilds, buildsBefore);
+
+    const secondSel = cache.getUnitThreatContour({
+      state: store.getState(),
+      ruleset: v1_0Ruleset,
+      unitId: southUnit.id,
+      threatProfile: southSpec,
+    });
+    assert.equal(secondSel.fromCache, true);
+    assert.equal(cache.unitContourBuilds, buildsBefore);
+
+    // 4. Moving ONE enemy's pose invalidates ONLY that single enemy's cached contour!
+    const movedEnemyId = firstAll.contours[0].unitId;
+    const movedEnemyState = store.getState().units[movedEnemyId]!;
+    store.moveUnit(movedEnemyId, movedEnemyState.x + 1.0, movedEnemyState.y);
+
+    const thirdAll = cache.getAllEnemyThreatContours({
+      state: store.getState(),
+      ruleset: v1_0Ruleset,
+      viewerSide: "south",
+      getThreatProfile: getProfile,
+    });
+    assert.equal(thirdAll.fromCache, false);
+    assert.equal(thirdAll.builds, 1);
+    assert.equal(thirdAll.cacheHits, firstAll.contours.length - 1);
   });
 });

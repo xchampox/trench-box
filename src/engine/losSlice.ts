@@ -11,7 +11,7 @@ export class LoSSliceRenderer {
   private container: HTMLElement;
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
-  private resizeObserver: ResizeObserver;
+  private resizeObserver: ResizeObserver | null = null;
 
   private cssWidth = 280;
   private cssHeight = SLICE_HEIGHT_CSS_PX;
@@ -47,11 +47,13 @@ export class LoSSliceRenderer {
     }
     this.ctx = ctx;
 
-    this.resizeObserver = new ResizeObserver(() => {
-      this.syncSize();
-      this.redraw();
-    });
-    this.resizeObserver.observe(this.container);
+    if (typeof ResizeObserver !== "undefined") {
+      this.resizeObserver = new ResizeObserver(() => {
+        this.syncSize();
+        this.redraw();
+      });
+      this.resizeObserver.observe(this.container);
+    }
 
     this.syncSize();
     this.redraw();

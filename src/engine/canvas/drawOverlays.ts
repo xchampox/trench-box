@@ -20,7 +20,7 @@ import {
   resolveThreatViewerSide,
   ThreatLoSCache,
   type ThreatSightline,
-  type ThreatVisibilityGrid,
+  type ThreatUnitContour,
 } from "../threatLoS";
 import type {
   BotActionPreviewOverlaySpec,
@@ -3278,78 +3278,18 @@ export function drawRedeployOverlay(
 }
 
 /* ============================================================================
- * 2.5D LoS-True `🎯 Threat (T)` Offscreen Visibility Wash & Overwatch Sightlines
+ * 2.5D LoS-True `🎯 Threat (T)` Pose-Keyed Crisp Vector Contours & Overwatch Sightlines
  * ========================================================================== */
 
 /**
- * Wraps `ThreatLoSCache` with an offscreen `<canvas>` bitmap cache so pan/zoom/60fps
- * redraws blit the 2.5D LoS visibility wash via a single `ctx.drawImage(...)` (`< 0.2ms`).
+ * Wraps the pose-keyed `ThreatLoSCache` for crisp world-space vector contour rendering
+ * (zero blurry stretched offscreen bitmaps; zero recomputation on non-pose store mutations).
  */
 export class ThreatOffscreenWashCache {
   readonly losCache = new ThreatLoSCache();
-  private offscreenCanvas: HTMLCanvasElement | null = null;
-  private offscreenKey = "";
-
-  getBitmapForGrid(grid: ThreatVisibilityGrid): HTMLCanvasElement | null {
-    if (typeof document === "undefined") return null;
-    if (this.offscreenCanvas && this.offscreenKey === grid.key) {
-      return this.offscreenCanvas;
-    }
-
-    const canvas = this.offscreenCanvas ?? document.createElement("canvas");
-    if (canvas.width !== grid.cols) canvas.width = grid.cols;
-    if (canvas.height !== grid.rows) canvas.height = grid.rows;
-    const octx = canvas.getContext("2d");
-    if (!octx) return null;
-
-    const img = octx.createImageData(grid.cols, grid.rows);
-    const data = img.data;
-    const isFriendly = grid.sourceSide === grid.viewerSide;
-
-    // Distinct subtle cyan/amber for friendly vs red/amber for enemy (dimming Cover vs Clear)
-    const clearR = isFriendly ? 56 : 239;
-    const clearG = isFriendly ? 189 : 68;
-    const clearB = isFriendly ? 248 : 68;
-    const clearA = isFriendly ? 56 : 58;
-
-    const coverR = isFriendly ? 245 : 251;
-    const coverG = isFriendly ? 158 : 146;
-    const coverB = isFriendly ? 11 : 60;
-    const coverA = isFriendly ? 32 : 34;
-
-    const { cols, rows, cells } = grid;
-    for (let row = 0; row < rows; row++) {
-      // Y-flip: world row 0 is South (bottom of offscreen canvas), row = rows-1 is North (top)
-      const imgY = rows - 1 - row;
-      const srcRowOff = row * cols;
-      const dstRowOff = imgY * cols * 4;
-      for (let col = 0; col < cols; col++) {
-        const val = cells[srcRowOff + col];
-        if (val === 0) continue;
-        const idx = dstRowOff + col * 4;
-        if (val === 2) {
-          data[idx] = clearR;
-          data[idx + 1] = clearG;
-          data[idx + 2] = clearB;
-          data[idx + 3] = clearA;
-        } else {
-          data[idx] = coverR;
-          data[idx + 1] = coverG;
-          data[idx + 2] = coverB;
-          data[idx + 3] = coverA;
-        }
-      }
-    }
-
-    octx.putImageData(img, 0, 0);
-    this.offscreenCanvas = canvas;
-    this.offscreenKey = grid.key;
-    return canvas;
-  }
 
   clear(): void {
     this.losCache.clear();
-    this.offscreenKey = "";
   }
 }
 
@@ -3382,39 +3322,147 @@ function resolveGhostPoseForThreat(
   };
 }
 
-function blitThreatVisibilityGrid(
+const ENEMY_CONTOUR_PALETTE: ReadonlyArray<{
+  rgb: string;
+  text: string;
+  dash: number[];
+}> = [
+  { rgb: "248, 113, 113", text: "#fecaca", dash: [] },
+  { rgb: "251, 146, 60", text: "#fed7aa", dash: [10, 4] },
+  { rgb: "244, 114, 182", text: "#fbcfe8", dash: [] },
+  { rgb: "250, 204, 21", text: "#fef08a", dash: [7, 4] },
+  { rgb: "251, 113, 133", text: "#fecdd3", dash: [12, 4, 3, 4] },
+  { rgb: "192, 132, 252", text: "#e9d5ff", dash: [] },
+];
+
+function traceContourLoopsPath(
   rc: CanvasRenderContext,
   ctx: CanvasRenderingContext2D,
-  washCache: ThreatOffscreenWashCache,
-  grid: ThreatVisibilityGrid
+  loops: readonly Point2D[][]
 ): void {
-  const bitmap = washCache.getBitmapForGrid(grid);
-  if (!bitmap) return;
+  ctx.beginPath();
+  for (let i = 0; i < loops.length; i++) {
+    const loop = loops[i];
+    if (loop.length < 3) continue;
+    const p0 = rc.worldToScreen(loop[0].x, loop[0].y);
+    ctx.moveTo(p0.x, p0.y);
+    for (let j = 1; j < loop.length; j++) {
+      const pj = rc.worldToScreen(loop[j].x, loop[j].y);
+      ctx.lineTo(pj.x, pj.y);
+    }
+    ctx.closePath();
+  }
+}
 
-  const topLeft = rc.worldToScreen(0, grid.boardHeight);
-  const drawW = grid.cols * grid.cellSizeInches * rc.pxPerInch;
-  const drawH = grid.rows * grid.cellSizeInches * rc.pxPerInch;
-  // Align top-left when `rows * cellSize > boardHeight` (partial top row overflow)
-  const overflowNorthPx =
-    (grid.rows * grid.cellSizeInches - grid.boardHeight) * rc.pxPerInch;
+function drawClippedUnitThreatContour(
+  rc: CanvasRenderContext,
+  ctx: CanvasRenderingContext2D,
+  contour: ThreatUnitContour,
+  profile: UnitProfile,
+  style: {
+    fillStyle: string;
+    strokeStyle: string;
+    lineWidth: number;
+    dash?: readonly number[];
+    casingStyle?: string;
+    casingWidth?: number;
+  }
+): void {
+  if (contour.loops.length === 0) return;
+
+  const boardTopLeft = rc.worldToScreen(0, contour.boardHeight);
+  const boardWpx = contour.boardWidth * rc.pxPerInch;
+  const boardHpx = contour.boardHeight * rc.pxPerInch;
+
+  const sp = rc.worldToScreen(contour.pose.x, contour.pose.y);
+  const { rx, ry, isRound } = getBaseRadiiInches(profile.base);
+  // Match sample infantry base radius (~0.492") so range clip aligns seamlessly with sampled 3D gap
+  const samplePad = 0.5;
+  const clipRxPx = (rx + contour.maxThreatRangeInches + samplePad) * rc.pxPerInch;
+  const clipRyPx = (ry + contour.maxThreatRangeInches + samplePad) * rc.pxPerInch;
 
   ctx.save();
-  // Clip strictly to playable board bounds so overhang cells never bleed outside table border
-  const boardWpx = grid.boardWidth * rc.pxPerInch;
-  const boardHpx = grid.boardHeight * rc.pxPerInch;
+  // Clip 1: Strict playable board bounds
   ctx.beginPath();
-  ctx.rect(topLeft.x, topLeft.y, boardWpx, boardHpx);
+  ctx.rect(boardTopLeft.x, boardTopLeft.y, boardWpx, boardHpx);
   ctx.clip();
 
-  ctx.imageSmoothingEnabled = true;
-  ctx.drawImage(bitmap, topLeft.x, topLeft.y - overflowNorthPx, drawW, drawH);
+  // Clip 2: Exact smooth mathematical max-range boundary
+  ctx.save();
+  ctx.translate(sp.x, sp.y);
+  if (!isRound) {
+    ctx.rotate((contour.pose.rot * Math.PI) / 180);
+  }
+  ctx.beginPath();
+  if (isRound) {
+    ctx.arc(0, 0, clipRxPx, 0, Math.PI * 2);
+  } else {
+    ctx.ellipse(0, 0, clipRxPx, clipRyPx, 0, 0, Math.PI * 2);
+  }
+  ctx.restore();
+  ctx.clip();
+
+  traceContourLoopsPath(rc, ctx, contour.loops);
+  ctx.fillStyle = style.fillStyle;
+  ctx.fill("evenodd");
+
+  ctx.lineJoin = "round";
+  ctx.lineCap = "round";
+  if (style.casingStyle && style.casingWidth) {
+    ctx.setLineDash([]);
+    ctx.strokeStyle = style.casingStyle;
+    ctx.lineWidth = style.casingWidth;
+    ctx.stroke();
+  }
+
+  ctx.setLineDash(style.dash ? [...style.dash] : []);
+  ctx.strokeStyle = style.strokeStyle;
+  ctx.lineWidth = style.lineWidth;
+  ctx.stroke();
+  ctx.setLineDash([]);
   ctx.restore();
 }
 
+function resolveFriendlyTargetForOverwatch(
+  rc: CanvasRenderContext,
+  state: MatchState,
+  viewerSide: Side,
+  activeDrag: ActiveUnitDragVisuals | null
+): {
+  targetUnitId: string;
+  targetPoseOverride: { x: number; y: number; z: number; rot: number } | null;
+} | null {
+  const selection = rc.store.getSelection();
+  const ghost = resolveGhostPoseForThreat(activeDrag);
+
+  if (ghost) {
+    const gProf = rc.store.findUnitProfile(ghost.unitId);
+    if (gProf && gProf.side === viewerSide) {
+      return { targetUnitId: ghost.unitId, targetPoseOverride: ghost.pose };
+    }
+  }
+  if (selection?.kind === "unit") {
+    const selProf = rc.store.findUnitProfile(selection.id);
+    if (selProf && selProf.side === viewerSide) {
+      return { targetUnitId: selection.id, targetPoseOverride: null };
+    }
+  }
+  if (state.activeActivation) {
+    const actProf = rc.store.findUnitProfile(state.activeActivation.unitId);
+    if (actProf && actProf.side === viewerSide) {
+      return { targetUnitId: actProf.id, targetPoseOverride: null };
+    }
+  }
+  return null;
+}
+
 /**
- * Draws the memoized 2.5D LoS-true Threat Visibility Wash beneath tokens:
- * - `Selected`: Single-model 2.5D LoS wash (friendly OR enemy!) + single clean outer max-range arc.
- * - `All`: Unified All-Enemy 2.5D LoS Killzone wash (ZERO per-enemy Euclidean circles).
+ * Draws pose-keyed crisp 2.5D LoS vector contour borders beneath tokens:
+ * - `Selected`: Crisp `2px` vector contour border + light `~7%` vector fill tracing the
+ *   selected unit's exact 2.5D LoS shadow & max weapon range.
+ * - `All`: Crisp per-enemy individual vector contour borders with compact `[CODE]` perimeter
+ *   labels, brightening any hovered enemy or enemy with live LoS to the active unit/staged ghost
+ *   while keeping interior fill ultra-subtle (`<= 4%`).
  */
 export function drawThreatVisibilityUnderlay(
   rc: CanvasRenderContext,
@@ -3430,7 +3478,6 @@ export function drawThreatVisibilityUnderlay(
   const state = rc.store.getState();
   const ruleset = rc.store.getRuleset();
   const selection = rc.store.getSelection();
-  const rev = rc.store.getStateRevision();
   const viewerSide = resolveThreatViewerSide(state, selection);
 
   if (threatMode === "selected") {
@@ -3448,20 +3495,30 @@ export function drawThreatVisibilityUnderlay(
     const poseOverride =
       ghost && ghost.unitId === subjectId ? ghost.pose : null;
 
-    const { grid } = washCache.losCache.getSelectedGrid({
-      stateRevision: rev,
+    const { contour } = washCache.losCache.getUnitThreatContour({
       state,
       ruleset,
       unitId: subjectId,
       poseOverride,
       threatProfile,
-      viewerSide,
     });
-    if (!grid) return;
+    if (!contour) return;
 
-    blitThreatVisibilityGrid(rc, ctx, washCache, grid);
+    const isFriendly = profile.side === viewerSide;
+    const rgb = isFriendly ? "56, 189, 248" : "248, 113, 113";
+    const stroke = `rgba(${rgb}, 0.90)`;
+    const fill = `rgba(${rgb}, 0.07)`;
+    const pillFg = isFriendly ? "#bae6fd" : "#fecaca";
 
-    // Draw ONE clean outer max-range boundary arc for ONLY this selected unit
+    drawClippedUnitThreatContour(rc, ctx, contour, profile, {
+      fillStyle: fill,
+      strokeStyle: stroke,
+      lineWidth: 2.0,
+      casingStyle: "rgba(9, 12, 16, 0.55)",
+      casingWidth: 3.4,
+    });
+
+    // Subtle outer max-range reference ring + compact range pill
     const cx = poseOverride?.x ?? uState.x;
     const cy = poseOverride?.y ?? uState.y;
     const rotDeg = poseOverride?.rot ?? uState.rot;
@@ -3469,11 +3526,6 @@ export function drawThreatVisibilityUnderlay(
     const { rx, ry, isRound } = getBaseRadiiInches(profile.base);
     const ringRxPx = (rx + threatProfile.maxThreatRangeInches) * rc.pxPerInch;
     const ringRyPx = (ry + threatProfile.maxThreatRangeInches) * rc.pxPerInch;
-    const isFriendly = profile.side === viewerSide;
-    const arcStroke = isFriendly
-      ? "rgba(56, 189, 248, 0.78)"
-      : "rgba(248, 113, 113, 0.82)";
-    const pillFg = isFriendly ? "#bae6fd" : "#fecaca";
 
     ctx.save();
     ctx.translate(sp.x, sp.y);
@@ -3486,9 +3538,9 @@ export function drawThreatVisibilityUnderlay(
     } else {
       ctx.ellipse(0, 0, ringRxPx, ringRyPx, 0, 0, Math.PI * 2);
     }
-    ctx.setLineDash([8, 5]);
-    ctx.lineWidth = 1.65;
-    ctx.strokeStyle = arcStroke;
+    ctx.setLineDash([7, 6]);
+    ctx.lineWidth = 1.25;
+    ctx.strokeStyle = `rgba(${rgb}, 0.42)`;
     ctx.stroke();
     ctx.setLineDash([]);
     ctx.restore();
@@ -3502,21 +3554,117 @@ export function drawThreatVisibilityUnderlay(
       pillY,
       pillText,
       "rgba(11, 14, 18, 0.90)",
-      arcStroke,
+      stroke,
       pillFg
     );
     return;
   }
 
-  // `All` mode: Unified All-Enemy 2.5D LoS Killzone Wash (zero per-enemy circles!)
-  const { grid } = washCache.losCache.getAllEnemyKillzoneGrid({
-    stateRevision: rev,
+  // `All` mode: Crisp per-enemy individual 2.5D vector contour borders with `[CODE]` perimeter labels
+  const { contours } = washCache.losCache.getAllEnemyThreatContours({
     state,
     ruleset,
     viewerSide,
     getThreatProfile,
   });
-  blitThreatVisibilityGrid(rc, ctx, washCache, grid);
+  if (contours.length === 0) return;
+
+  const hoveredUnitId =
+    rc.hovered?.kind === "unit" ? rc.hovered.id : null;
+  const liveOverwatchEnemyIds = new Set<string>();
+  const friendlyTgt = resolveFriendlyTargetForOverwatch(
+    rc,
+    state,
+    viewerSide,
+    activeDrag
+  );
+  if (friendlyTgt) {
+    const incoming = computeIncomingOverwatchLines({
+      state,
+      ruleset,
+      targetUnitId: friendlyTgt.targetUnitId,
+      targetPoseOverride: friendlyTgt.targetPoseOverride,
+      getThreatProfile,
+    });
+    for (const line of incoming) {
+      liveOverwatchEnemyIds.add(line.fromUnitId);
+    }
+  }
+
+  const ordered = contours
+    .map((contour, idx) => ({
+      contour,
+      palette: ENEMY_CONTOUR_PALETTE[idx % ENEMY_CONTOUR_PALETTE.length],
+      highlighted:
+        contour.unitId === hoveredUnitId ||
+        liveOverwatchEnemyIds.has(contour.unitId),
+    }))
+    .sort((a, b) => Number(a.highlighted) - Number(b.highlighted));
+
+  const placedLabels: ScreenBadgeBox[] = [];
+
+  for (const item of ordered) {
+    const profile = rc.store.findUnitProfile(item.contour.unitId);
+    if (!profile) continue;
+
+    const { rgb, text, dash } = item.palette;
+    const isHi = item.highlighted;
+
+    drawClippedUnitThreatContour(rc, ctx, item.contour, profile, {
+      fillStyle: `rgba(${rgb}, ${isHi ? 0.04 : 0.022})`,
+      strokeStyle: `rgba(${rgb}, ${isHi ? 0.96 : 0.72})`,
+      lineWidth: isHi ? 2.3 : 1.6,
+      dash: isHi ? [] : dash,
+      casingStyle: isHi ? "rgba(9, 12, 16, 0.72)" : undefined,
+      casingWidth: isHi ? 3.8 : undefined,
+    });
+
+    // Compact `[CODE]` perimeter label along this enemy's contour border
+    if (item.contour.labelAnchor) {
+      const rawSc = rc.worldToScreen(
+        item.contour.labelAnchor.x,
+        item.contour.labelAnchor.y
+      );
+      if (
+        rawSc.x >= 16 &&
+        rawSc.x <= rc.cssWidth - 16 &&
+        rawSc.y >= 16 &&
+        rawSc.y <= rc.cssHeight - 16
+      ) {
+        const tag = `[${item.contour.unitCode}]`;
+        ctx.save();
+        ctx.font = isHi
+          ? "800 9.5px 'Segoe UI', system-ui, sans-serif"
+          : "700 9px 'Segoe UI', system-ui, sans-serif";
+        const tw = ctx.measureText(tag).width + 8;
+        const th = 14;
+        const placed =
+          placeNonOverlappingXRayBadge({
+            cx: rawSc.x,
+            cy: rawSc.y,
+            width: tw,
+            height: th,
+            text: tag,
+            placedBoxes: placedLabels,
+            normalDir: { x: 0, y: -1 },
+            tangentDir: { x: 1, y: 0 },
+          }) ?? rawSc;
+        ctx.fillStyle = isHi
+          ? "rgba(11, 14, 19, 0.96)"
+          : "rgba(11, 14, 19, 0.86)";
+        ctx.strokeStyle = `rgba(${rgb}, ${isHi ? 0.96 : 0.78})`;
+        ctx.lineWidth = isHi ? 1.4 : 1.05;
+        roundRectPath(ctx, placed.x - tw * 0.5, placed.y - th * 0.5, tw, th, 4);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = isHi ? "#ffffff" : text;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(tag, placed.x, placed.y + 0.5);
+        ctx.restore();
+      }
+    }
+  }
 }
 
 function drawThreatSightlineBatch(

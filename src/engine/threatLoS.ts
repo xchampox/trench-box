@@ -755,6 +755,583 @@ export function computeIncomingOverwatchLines(input: {
   return out;
 }
 
+export interface ThreatUnitContour {
+  key: string;
+  unitId: string;
+  unitCode: string;
+  unitSide: Side;
+  pose: { x: number; y: number; z: number; rot: number };
+  maxThreatRangeInches: number;
+  threatKind: "ranged" | "melee";
+  rangeLabel: string;
+  boardWidth: number;
+  boardHeight: number;
+  /** Closed world-space contour polygon loops (outer boundaries + interior shadow cutouts). */
+  loops: Point2D[][];
+  /** Representative world-space perimeter point for compact `[CODE]` badge placement. */
+  labelAnchor: Point2D | null;
+}
+
+function fnv1aFeed(hash: number, text: string): number {
+  let h = hash >>> 0;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h;
+}
+
+/**
+ * Computes a deterministic signature over board dimensions and blocking/elevated/smoke
+ * terrain geometry so pose-keyed threat caches invalidate ONLY when terrain geometry
+ * actually changes (and NEVER on unrelated `stateRevision` mutations).
+ */
+export function computeBlockingTerrainSignature(
+  state: MatchState,
+  ruleset: RulesetConstants
+): string {
+  const infTags = ruleset.los?.infiniteHeightTags ?? ["smoke"];
+  const impassableTag = ruleset.movement?.impassableTag ?? "impassable";
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  const header = `${roundCoord(state.board.width)}x${roundCoord(
+    state.board.height
+  )}|${impassableTag}|${infTags.join(",")}|${state.terrain.length}`;
+  h1 = fnv1aFeed(h1, header);
+  h2 = fnv1aFeed(h2, header);
+
+  for (let i = 0; i < state.terrain.length; i++) {
+    const piece = state.terrain[i];
+    if (piece.points.length < 3) continue;
+    const part = `|${piece.id}:${roundCoord(piece.floorZ)}:${roundCoord(
+      piece.blockingZ
+    )}:${piece.undersideZ === undefined ? "n" : roundCoord(piece.undersideZ)}:${
+      piece.tags.join(",")
+    }:`;
+    h1 = fnv1aFeed(h1, part);
+    h2 = fnv1aFeed(h2, part);
+    for (let j = 0; j < piece.points.length; j++) {
+      const pt = piece.points[j];
+      const coord = `${Math.round(pt.x * 100)},${Math.round(pt.y * 100)};`;
+      h1 = fnv1aFeed(h1, coord);
+      h2 = fnv1aFeed(h2, coord);
+    }
+  }
+  return `${roundCoord(state.board.width)}x${roundCoord(state.board.height)}_${
+    state.terrain.length
+  }_${h1.toString(16)}_${h2.toString(16)}`;
+}
+
+function formatBaseKey(base: UnitProfile["base"]): string {
+  return base.kind === "round"
+    ? `r${base.mm}`
+    : `o${base.widthMm}x${base.lengthMm}`;
+}
+
+export function computeUnitThreatPoseKey(input: {
+  terrainSig: string;
+  profile: UnitProfile;
+  pose: { x: number; y: number; z: number; rot: number };
+  threatProfile: UnitThreatProfileSpec;
+  cellSizeTag: string;
+}): string {
+  const { terrainSig, profile, pose, threatProfile, cellSizeTag } = input;
+  const px = roundCoord(pose.x).toFixed(2);
+  const py = roundCoord(pose.y).toFixed(2);
+  const pz = roundCoord(pose.z).toFixed(2);
+  const elevated = pose.z > 0.1 ? 1 : 0;
+  const rotKey =
+    profile.base.kind === "round" ? "0" : Math.round(pose.rot).toString();
+  const maxR = roundCoord(threatProfile.maxThreatRangeInches).toFixed(2);
+  return `${terrainSig}|${profile.id}|${px}|${py}|${pz}|e${elevated}|r${rotKey}|${maxR}|${threatProfile.threatKind}|${formatBaseKey(
+    profile.base
+  )}|h${roundCoord(profile.silhouetteHeight).toFixed(2)}|${cellSizeTag}`;
+}
+
+function polygonSignedArea(loop: readonly Point2D[]): number {
+  let a = 0;
+  for (let i = 0; i < loop.length; i++) {
+    const p = loop[i];
+    const q = loop[(i + 1) % loop.length];
+    a += p.x * q.y - q.x * p.y;
+  }
+  return a * 0.5;
+}
+
+function simplifyClosedLoop(loop: readonly Point2D[]): Point2D[] {
+  if (loop.length < 3) return [];
+  // Deduplicate consecutive near-identical points
+  const dedup: Point2D[] = [];
+  for (let i = 0; i < loop.length; i++) {
+    const pt = loop[i];
+    const prev = dedup.length > 0 ? dedup[dedup.length - 1] : null;
+    if (
+      !prev ||
+      Math.abs(pt.x - prev.x) > 1e-4 ||
+      Math.abs(pt.y - prev.y) > 1e-4
+    ) {
+      dedup.push(pt);
+    }
+  }
+  if (
+    dedup.length >= 2 &&
+    Math.abs(dedup[0].x - dedup[dedup.length - 1].x) <= 1e-4 &&
+    Math.abs(dedup[0].y - dedup[dedup.length - 1].y) <= 1e-4
+  ) {
+    dedup.pop();
+  }
+  if (dedup.length < 3) return [];
+
+  // Drop strictly collinear intermediate vertices along straight wall/board edges
+  const out: Point2D[] = [];
+  const n = dedup.length;
+  for (let i = 0; i < n; i++) {
+    const prev = dedup[(i - 1 + n) % n];
+    const cur = dedup[i];
+    const next = dedup[(i + 1) % n];
+    const ux = cur.x - prev.x;
+    const uy = cur.y - prev.y;
+    const vx = next.x - cur.x;
+    const vy = next.y - cur.y;
+    const cross = Math.abs(ux * vy - uy * vx);
+    const lenProd = Math.hypot(ux, uy) * Math.hypot(vx, vy);
+    if (lenProd > 1e-6 && cross / lenProd < 1e-3) {
+      continue;
+    }
+    out.push(cur);
+  }
+  return out.length >= 3 ? out : dedup;
+}
+
+/**
+ * Extracts closed world-space vector contour loops (`iso = 0`) from a padded 2D scalar
+ * field using 16-case Marching Squares with saddle disambiguation and collinear simplification.
+ */
+export function extractMarchingSquaresLoops(input: {
+  xs: readonly number[];
+  ys: readonly number[];
+  field: Float32Array;
+  cols: number;
+  rows: number;
+  boardWidth: number;
+  boardHeight: number;
+}): Point2D[][] {
+  const { xs, ys, field, cols, rows, boardWidth, boardHeight } = input;
+  const segments: Array<[Point2D, Point2D]> = [];
+
+  const interp = (a: number, b: number, va: number, vb: number): number => {
+    const denom = va - vb;
+    if (Math.abs(denom) < 1e-9) return (a + b) * 0.5;
+    const t = Math.max(0.001, Math.min(0.999, va / denom));
+    return a + t * (b - a);
+  };
+
+  for (let row = 0; row < rows - 1; row++) {
+    const y0 = ys[row];
+    const y1 = ys[row + 1];
+    const r0 = row * cols;
+    const r1 = (row + 1) * cols;
+
+    for (let col = 0; col < cols - 1; col++) {
+      const vBL = field[r0 + col];
+      const vBR = field[r0 + col + 1];
+      const vTR = field[r1 + col + 1];
+      const vTL = field[r1 + col];
+
+      const mask =
+        (vBL > 0 ? 1 : 0) |
+        (vBR > 0 ? 2 : 0) |
+        (vTR > 0 ? 4 : 0) |
+        (vTL > 0 ? 8 : 0);
+      if (mask === 0 || mask === 15) continue;
+
+      const x0 = xs[col];
+      const x1 = xs[col + 1];
+
+      const e0 = (): Point2D => ({ x: interp(x0, x1, vBL, vBR), y: y0 });
+      const e1 = (): Point2D => ({ x: x1, y: interp(y0, y1, vBR, vTR) });
+      const e2 = (): Point2D => ({ x: interp(x0, x1, vTL, vTR), y: y1 });
+      const e3 = (): Point2D => ({ x: x0, y: interp(y0, y1, vBL, vTL) });
+
+      switch (mask) {
+        case 1:
+          segments.push([e0(), e3()]);
+          break;
+        case 2:
+          segments.push([e1(), e0()]);
+          break;
+        case 3:
+          segments.push([e1(), e3()]);
+          break;
+        case 4:
+          segments.push([e2(), e1()]);
+          break;
+        case 5: {
+          const vC = (vBL + vBR + vTR + vTL) * 0.25;
+          if (vC > 0) {
+            segments.push([e2(), e3()]);
+            segments.push([e0(), e1()]);
+          } else {
+            segments.push([e0(), e3()]);
+            segments.push([e2(), e1()]);
+          }
+          break;
+        }
+        case 6:
+          segments.push([e2(), e0()]);
+          break;
+        case 7:
+          segments.push([e2(), e3()]);
+          break;
+        case 8:
+          segments.push([e3(), e2()]);
+          break;
+        case 9:
+          segments.push([e0(), e2()]);
+          break;
+        case 10: {
+          const vC = (vBL + vBR + vTR + vTL) * 0.25;
+          if (vC > 0) {
+            segments.push([e3(), e0()]);
+            segments.push([e1(), e2()]);
+          } else {
+            segments.push([e1(), e0()]);
+            segments.push([e3(), e2()]);
+          }
+          break;
+        }
+        case 11:
+          segments.push([e1(), e2()]);
+          break;
+        case 12:
+          segments.push([e3(), e1()]);
+          break;
+        case 13:
+          segments.push([e0(), e1()]);
+          break;
+        case 14:
+          segments.push([e3(), e0()]);
+          break;
+      }
+    }
+  }
+
+  if (segments.length === 0) return [];
+
+  const keyOf = (pt: Point2D): string =>
+    `${Math.round(pt.x * 1000)},${Math.round(pt.y * 1000)}`;
+
+  const outgoing = new Map<string, number[]>();
+  for (let i = 0; i < segments.length; i++) {
+    const k = keyOf(segments[i][0]);
+    const list = outgoing.get(k);
+    if (list) list.push(i);
+    else outgoing.set(k, [i]);
+  }
+
+  const used = new Uint8Array(segments.length);
+  const loops: Point2D[][] = [];
+
+  for (let startIdx = 0; startIdx < segments.length; startIdx++) {
+    if (used[startIdx]) continue;
+    used[startIdx] = 1;
+    const rawLoop: Point2D[] = [segments[startIdx][0], segments[startIdx][1]];
+    const startKey = keyOf(segments[startIdx][0]);
+    let curKey = keyOf(segments[startIdx][1]);
+
+    let guard = 0;
+    while (curKey !== startKey && guard <= segments.length) {
+      guard += 1;
+      const candidates = outgoing.get(curKey);
+      if (!candidates) break;
+      let nextIdx = -1;
+      for (let i = 0; i < candidates.length; i++) {
+        if (!used[candidates[i]]) {
+          nextIdx = candidates[i];
+          break;
+        }
+      }
+      if (nextIdx < 0) break;
+      used[nextIdx] = 1;
+      const nextPt = segments[nextIdx][1];
+      rawLoop.push(nextPt);
+      curKey = keyOf(nextPt);
+    }
+
+    const clamped = rawLoop.map((pt) => ({
+      x: Math.max(0, Math.min(boardWidth, pt.x)),
+      y: Math.max(0, Math.min(boardHeight, pt.y)),
+    }));
+    const simplified = simplifyClosedLoop(clamped);
+    if (simplified.length >= 3 && Math.abs(polygonSignedArea(simplified)) >= 0.12) {
+      loops.push(simplified);
+    }
+  }
+
+  return loops;
+}
+
+function selectContourLabelAnchor(
+  loops: readonly Point2D[][],
+  obsX: number,
+  obsY: number,
+  boardW: number,
+  boardH: number
+): Point2D | null {
+  if (loops.length === 0) return null;
+  let bestLoop = loops[0];
+  let bestAbsArea = Math.abs(polygonSignedArea(bestLoop));
+  for (let i = 1; i < loops.length; i++) {
+    const a = Math.abs(polygonSignedArea(loops[i]));
+    if (a > bestAbsArea) {
+      bestAbsArea = a;
+      bestLoop = loops[i];
+    }
+  }
+
+  // Pick a perimeter point on the main loop facing toward the board center, inset safely from board rim
+  const targetX = boardW * 0.5;
+  const targetY = boardH * 0.5;
+  const dirX = targetX - obsX;
+  const dirY = targetY - obsY;
+  const dirLen = Math.hypot(dirX, dirY);
+  const ux = dirLen > 1e-4 ? dirX / dirLen : 0;
+  const uy = dirLen > 1e-4 ? dirY / dirLen : -1;
+
+  let bestPt: Point2D | null = null;
+  let bestScore = Number.NEGATIVE_INFINITY;
+  for (const pt of bestLoop) {
+    const edgeMargin = Math.min(pt.x, boardW - pt.x, pt.y, boardH - pt.y);
+    const dx = pt.x - obsX;
+    const dy = pt.y - obsY;
+    const distFromObs = Math.hypot(dx, dy);
+    if (distFromObs < 1.2) continue;
+    const forwardProj = dx * ux + dy * uy;
+    const score =
+      forwardProj * 1.4 -
+      Math.hypot(pt.x - targetX, pt.y - targetY) * 0.45 +
+      Math.min(2.0, edgeMargin) * 2.5;
+    if (score > bestScore) {
+      bestScore = score;
+      bestPt = pt;
+    }
+  }
+  return bestPt ?? bestLoop[0] ?? null;
+}
+
+/**
+ * Builds crisp world-space 2.5D LoS vector contour loops for a single unit using
+ * sub-inch marching-squares interpolation clipped cleanly to board bounds and max weapon range.
+ */
+export function buildUnitThreatContour(input: {
+  key: string;
+  state: MatchState;
+  ruleset: RulesetConstants;
+  unitId: string;
+  poseOverride?: { x: number; y: number; z: number; rot: number } | null;
+  threatProfile: UnitThreatProfileSpec;
+  cellSizeOverride?: number;
+}): ThreatUnitContour | null {
+  const {
+    key,
+    state,
+    ruleset,
+    unitId,
+    poseOverride,
+    threatProfile,
+    cellSizeOverride,
+  } = input;
+  const profile = findUnitProfile(state, unitId);
+  const rawState = state.units[unitId];
+  if (!profile || !rawState || isUnitNonBlocking(rawState, ruleset.statusFlags)) {
+    return null;
+  }
+
+  const maxRange = threatProfile.maxThreatRangeInches;
+  if (!(maxRange > 0)) return null;
+
+  const obsState: UnitState = poseOverride
+    ? {
+        ...rawState,
+        x: roundCoord(poseOverride.x),
+        y: roundCoord(poseOverride.y),
+        z: roundCoord(poseOverride.z),
+        rot: roundCoord(poseOverride.rot),
+      }
+    : rawState;
+
+  const boardW = state.board.width;
+  const boardH = state.board.height;
+  const step =
+    cellSizeOverride ??
+    (maxRange <= 12 ? 0.5 : maxRange <= 28 ? 0.75 : 1.0);
+
+  const infTags = ruleset.los?.infiniteHeightTags ?? ["smoke"];
+  const impassableTag = ruleset.movement?.impassableTag ?? "impassable";
+  const indexedTerrain = buildTerrainAabbIndex(
+    state.terrain,
+    impassableTag,
+    infTags
+  );
+
+  const obsRadii = getBaseRadiiInches(profile.base);
+  const obsMaxR = Math.max(obsRadii.rx, obsRadii.ry);
+  const rayPad = obsMaxR + SAMPLE_INFANTRY_RADIUS_IN + 0.15;
+  const maxCenterDist = maxRange + obsMaxR + SAMPLE_INFANTRY_RADIUS_IN + step;
+  const maxCenterDistSq = maxCenterDist * maxCenterDist;
+
+  const minX = Math.max(0, Math.floor((obsState.x - maxCenterDist) / step) * step);
+  const maxX = Math.min(boardW, Math.ceil((obsState.x + maxCenterDist) / step) * step);
+  const minY = Math.max(0, Math.floor((obsState.y - maxCenterDist) / step) * step);
+  const maxY = Math.min(boardH, Math.ceil((obsState.y + maxCenterDist) / step) * step);
+
+  const innerXs: number[] = [];
+  for (let x = minX; x < maxX - 1e-4; x += step) {
+    innerXs.push(Number(x.toFixed(4)));
+  }
+  innerXs.push(Number(maxX.toFixed(4)));
+
+  const innerYs: number[] = [];
+  for (let y = minY; y < maxY - 1e-4; y += step) {
+    innerYs.push(Number(y.toFixed(4)));
+  }
+  innerYs.push(Number(maxY.toFixed(4)));
+
+  // Pad by 1 outside ring (-1.0) so all visible contours close cleanly on the exact board edges
+  const xs = [
+    innerXs[0] - 0.002,
+    ...innerXs,
+    innerXs[innerXs.length - 1] + 0.002,
+  ];
+  const ys = [
+    innerYs[0] - 0.002,
+    ...innerYs,
+    innerYs[innerYs.length - 1] + 0.002,
+  ];
+  const cols = xs.length;
+  const rows = ys.length;
+  const field = new Float32Array(cols * rows);
+  field.fill(-1.0);
+
+  const scratchTerrain: TerrainPiece[] = [];
+  const sampleTarget: UnitState = { ...VIRTUAL_SAMPLE_BASE_STATE };
+
+  for (let iy = 0; iy < innerYs.length; iy++) {
+    const rawY = innerYs[iy];
+    const py = Math.max(0.02, Math.min(boardH - 0.02, rawY));
+    const dy = py - obsState.y;
+    const dySq = dy * dy;
+    const rowOff = (iy + 1) * cols;
+
+    for (let ix = 0; ix < innerXs.length; ix++) {
+      const rawX = innerXs[ix];
+      const px = Math.max(0.02, Math.min(boardW - 0.02, rawX));
+      const dx = px - obsState.x;
+      const dist2DSq = dx * dx + dySq;
+      if (dist2DSq > maxCenterDistSq) continue;
+
+      const surf = sampleWalkableSurfaceAtPoint(px, py, indexedTerrain);
+      if (!surf.walkable) {
+        field[rowOff + ix + 1] = -0.5;
+        continue;
+      }
+
+      const centerDist2D = Math.sqrt(dist2DSq);
+      const approxGap2D = Math.max(
+        0,
+        centerDist2D - obsMaxR - SAMPLE_INFANTRY_RADIUS_IN
+      );
+      const dz = surf.floorZ - obsState.z;
+      const approxGap3D = Math.hypot(approxGap2D, dz);
+      if (approxGap3D > maxRange + step * 1.35) continue;
+
+      const candTerrain = collectRayCandidateTerrain(
+        obsState.x,
+        obsState.y,
+        px,
+        py,
+        rayPad,
+        indexedTerrain,
+        scratchTerrain
+      );
+
+      if (
+        candTerrain.length === 0 &&
+        Math.abs(surf.floorZ) < 1e-4 &&
+        Math.abs(obsState.z) < 1e-4
+      ) {
+        const margin = maxRange - approxGap2D;
+        field[rowOff + ix + 1] =
+          margin >= 0
+            ? Math.max(0.05, Math.min(1.0, margin / step))
+            : Math.max(-1.0, Math.min(-0.05, margin / step));
+        continue;
+      }
+
+      sampleTarget.x = px;
+      sampleTarget.y = py;
+      sampleTarget.z = surf.floorZ;
+
+      const los = computeLoS25D({
+        observerProfile: profile,
+        observerState: obsState,
+        targetProfile: VIRTUAL_SAMPLE_PROFILE,
+        targetState: sampleTarget,
+        terrain: candTerrain,
+        statusFlags: ruleset.statusFlags,
+        infiniteHeightTags: infTags,
+      });
+
+      if (los.status === "BLOCKED") {
+        field[rowOff + ix + 1] = -0.5;
+        continue;
+      }
+
+      const margin = maxRange - los.gap3D;
+      field[rowOff + ix + 1] =
+        margin >= 0
+          ? Math.max(0.05, Math.min(1.0, margin / step))
+          : Math.max(-1.0, Math.min(-0.05, margin / step));
+    }
+  }
+
+  const loops = extractMarchingSquaresLoops({
+    xs,
+    ys,
+    field,
+    cols,
+    rows,
+    boardWidth: boardW,
+    boardHeight: boardH,
+  });
+
+  return {
+    key,
+    unitId: profile.id,
+    unitCode: profile.code,
+    unitSide: profile.side,
+    pose: {
+      x: obsState.x,
+      y: obsState.y,
+      z: obsState.z,
+      rot: obsState.rot,
+    },
+    maxThreatRangeInches: maxRange,
+    threatKind: threatProfile.threatKind,
+    rangeLabel: threatProfile.rangeLabel,
+    boardWidth: boardW,
+    boardHeight: boardH,
+    loops,
+    labelAnchor: selectContourLabelAnchor(
+      loops,
+      obsState.x,
+      obsState.y,
+      boardW,
+      boardH
+    ),
+  };
+}
+
 /**
  * Queries a sampled grid's visibility value at world coordinates `(wx, wy)`.
  * Useful for both inspection and deterministic headless tests.
@@ -775,24 +1352,136 @@ export function sampleThreatGridAtWorld(
   return (grid.cells[row * grid.cols + col] ?? 0) as ThreatCellVisibility;
 }
 
+const MAX_UNIT_CONTOUR_CACHE_ENTRIES = 96;
+
 /**
- * Memoized cache for `Threat: Selected` and `Threat: All` 2.5D LoS grids,
- * keyed strictly on `(stateRevision, unit.id, round(x,2), round(y,2), round(z,2), maxThreatRange)`
- * and `(stateRevision, viewerSide)` so pan/zoom redraws do zero raycasting.
+ * Pose-keyed memoized cache for `Threat: Selected` and `Threat: All` 2.5D LoS visibility grids
+ * and crisp world-space vector contour borders.
+ * Keyed strictly on rounded unit pose + threat spec `(x, y, z, maxRange, elevated)` and blocking
+ * terrain geometry signature (NEVER `stateRevision`), so `stagedMove` ghost drags, `Taedium`
+ * toggles, Sin chip clicks, and pan/zoom redraws incur ZERO raycast recomputations.
  */
 export class ThreatLoSCache {
   private selectedKey = "";
   private selectedGrid: ThreatVisibilityGrid | null = null;
   private allKey = "";
   private allGrid: ThreatVisibilityGrid | null = null;
+  private unitContours = new Map<string, ThreatUnitContour>();
 
   public selectedBuilds = 0;
   public selectedCacheHits = 0;
   public allBuilds = 0;
   public allCacheHits = 0;
+  public unitContourBuilds = 0;
+  public unitContourCacheHits = 0;
+
+  getUnitThreatContour(input: {
+    state: MatchState;
+    ruleset: RulesetConstants;
+    unitId: string;
+    poseOverride?: { x: number; y: number; z: number; rot: number } | null;
+    threatProfile: UnitThreatProfileSpec;
+    cellSizeOverride?: number;
+    terrainSig?: string;
+  }): { contour: ThreatUnitContour | null; fromCache: boolean } {
+    const profile = findUnitProfile(input.state, input.unitId);
+    const rawU = input.state.units[input.unitId];
+    if (!profile || !rawU || isUnitNonBlocking(rawU, input.ruleset.statusFlags)) {
+      return { contour: null, fromCache: false };
+    }
+    const pose = {
+      x: roundCoord(input.poseOverride?.x ?? rawU.x),
+      y: roundCoord(input.poseOverride?.y ?? rawU.y),
+      z: roundCoord(input.poseOverride?.z ?? rawU.z),
+      rot: roundCoord(input.poseOverride?.rot ?? rawU.rot),
+    };
+    const terrainSig =
+      input.terrainSig ??
+      computeBlockingTerrainSignature(input.state, input.ruleset);
+    const key = computeUnitThreatPoseKey({
+      terrainSig,
+      profile,
+      pose,
+      threatProfile: input.threatProfile,
+      cellSizeTag: String(input.cellSizeOverride ?? "auto"),
+    });
+
+    const cached = this.unitContours.get(key);
+    if (cached) {
+      this.unitContourCacheHits += 1;
+      return { contour: cached, fromCache: true };
+    }
+
+    const built = buildUnitThreatContour({
+      key,
+      state: input.state,
+      ruleset: input.ruleset,
+      unitId: input.unitId,
+      poseOverride: input.poseOverride,
+      threatProfile: input.threatProfile,
+      cellSizeOverride: input.cellSizeOverride,
+    });
+    if (!built) return { contour: null, fromCache: false };
+
+    if (this.unitContours.size >= MAX_UNIT_CONTOUR_CACHE_ENTRIES) {
+      const oldestKey = this.unitContours.keys().next().value;
+      if (oldestKey !== undefined) {
+        this.unitContours.delete(oldestKey);
+      }
+    }
+    this.unitContours.set(key, built);
+    this.unitContourBuilds += 1;
+    return { contour: built, fromCache: false };
+  }
+
+  getAllEnemyThreatContours(input: {
+    state: MatchState;
+    ruleset: RulesetConstants;
+    viewerSide: Side;
+    getThreatProfile: (unitId: string) => UnitThreatProfileSpec | null;
+    cellSizeOverride?: number;
+  }): {
+    contours: ThreatUnitContour[];
+    builds: number;
+    cacheHits: number;
+    fromCache: boolean;
+  } {
+    const { state, ruleset, viewerSide, getThreatProfile, cellSizeOverride } =
+      input;
+    const enemySide: Side = viewerSide === "south" ? "north" : "south";
+    const terrainSig = computeBlockingTerrainSignature(state, ruleset);
+    const contours: ThreatUnitContour[] = [];
+    let builds = 0;
+    let cacheHits = 0;
+
+    for (const prof of state.rosters[enemySide].profiles) {
+      const u = state.units[prof.id];
+      if (!u || isUnitNonBlocking(u, ruleset.statusFlags)) continue;
+      const spec = getThreatProfile(prof.id);
+      if (!spec || !(spec.maxThreatRangeInches > 0)) continue;
+      const res = this.getUnitThreatContour({
+        state,
+        ruleset,
+        unitId: prof.id,
+        threatProfile: spec,
+        cellSizeOverride,
+        terrainSig,
+      });
+      if (res.contour) {
+        contours.push(res.contour);
+      }
+      if (res.fromCache) cacheHits += 1;
+      else builds += 1;
+    }
+
+    const fromCache = builds === 0;
+    if (fromCache) this.allCacheHits += 1;
+    else this.allBuilds += 1;
+    return { contours, builds, cacheHits, fromCache };
+  }
 
   getSelectedGrid(input: {
-    stateRevision: number;
+    stateRevision?: number;
     state: MatchState;
     ruleset: RulesetConstants;
     unitId: string;
@@ -801,17 +1490,26 @@ export class ThreatLoSCache {
     viewerSide: Side;
     cellSizeOverride?: number;
   }): { grid: ThreatVisibilityGrid | null; fromCache: boolean } {
+    const profile = findUnitProfile(input.state, input.unitId);
     const rawU = input.state.units[input.unitId];
-    if (!rawU) return { grid: null, fromCache: false };
-    const px = roundCoord(input.poseOverride?.x ?? rawU.x);
-    const py = roundCoord(input.poseOverride?.y ?? rawU.y);
-    const pz = roundCoord(input.poseOverride?.z ?? rawU.z);
-    const maxR = roundCoord(input.threatProfile.maxThreatRangeInches);
-    const key = `sel|${input.stateRevision}|${input.unitId}|${px.toFixed(
-      2
-    )}|${py.toFixed(2)}|${pz.toFixed(2)}|${maxR.toFixed(2)}|${
-      input.viewerSide
-    }|${input.cellSizeOverride ?? "auto"}`;
+    if (!profile || !rawU) return { grid: null, fromCache: false };
+    const terrainSig = computeBlockingTerrainSignature(
+      input.state,
+      input.ruleset
+    );
+    const poseKey = computeUnitThreatPoseKey({
+      terrainSig,
+      profile,
+      pose: {
+        x: roundCoord(input.poseOverride?.x ?? rawU.x),
+        y: roundCoord(input.poseOverride?.y ?? rawU.y),
+        z: roundCoord(input.poseOverride?.z ?? rawU.z),
+        rot: roundCoord(input.poseOverride?.rot ?? rawU.rot),
+      },
+      threatProfile: input.threatProfile,
+      cellSizeTag: String(input.cellSizeOverride ?? "auto"),
+    });
+    const key = `sel|${poseKey}|${input.viewerSide}`;
 
     if (this.selectedGrid && this.selectedKey === key) {
       this.selectedCacheHits += 1;
@@ -829,16 +1527,35 @@ export class ThreatLoSCache {
   }
 
   getAllEnemyKillzoneGrid(input: {
-    stateRevision: number;
+    stateRevision?: number;
     state: MatchState;
     ruleset: RulesetConstants;
     viewerSide: Side;
     getThreatProfile: (unitId: string) => UnitThreatProfileSpec | null;
     cellSizeOverride?: number;
   }): { grid: ThreatVisibilityGrid; fromCache: boolean } {
-    const key = `all|${input.stateRevision}|${input.viewerSide}|${
+    const enemySide: Side = input.viewerSide === "south" ? "north" : "south";
+    const terrainSig = computeBlockingTerrainSignature(
+      input.state,
+      input.ruleset
+    );
+    const enemyPoseParts: string[] = [];
+    for (const prof of input.state.rosters[enemySide].profiles) {
+      const u = input.state.units[prof.id];
+      if (!u || isUnitNonBlocking(u, input.ruleset.statusFlags)) continue;
+      const spec = input.getThreatProfile(prof.id);
+      if (!spec || !(spec.maxThreatRangeInches > 0)) continue;
+      enemyPoseParts.push(
+        `${prof.id}@${roundCoord(u.x).toFixed(2)},${roundCoord(u.y).toFixed(
+          2
+        )},${roundCoord(u.z).toFixed(2)}:${roundCoord(
+          spec.maxThreatRangeInches
+        ).toFixed(2)}:${u.z > 0.1 ? 1 : 0}`
+      );
+    }
+    const key = `all|${terrainSig}|${input.viewerSide}|${
       input.cellSizeOverride ?? "auto"
-    }`;
+    }|${enemyPoseParts.join(";")}`;
     if (this.allGrid && this.allKey === key) {
       this.allCacheHits += 1;
       return { grid: this.allGrid, fromCache: true };
@@ -859,5 +1576,6 @@ export class ThreatLoSCache {
     this.selectedGrid = null;
     this.allKey = "";
     this.allGrid = null;
+    this.unitContours.clear();
   }
 }
