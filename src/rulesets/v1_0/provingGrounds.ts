@@ -17,7 +17,18 @@ import type {
   TerrainPiece,
   UnitState,
 } from "../../engine/types";
-import { v1_0Ruleset } from "./index";
+import {
+  resolveCatalogModel,
+  resolveKeywordRefFromLabel,
+  v1_0Ruleset,
+} from "./index";
+import {
+  computeUnitWeregildAndStats,
+  resolveCatalogEquipmentByIdOrName,
+  resolveMergedFactionArmouryEntries,
+  resolveUnitEffectiveFactionId,
+  validateUnitLoadout,
+} from "./loadoutRules";
 import {
   CLAIM_NO_MANS_LAND_BASE_DEEDS,
   CLAIM_NO_MANS_LAND_SCENARIO,
@@ -41,6 +52,21 @@ export interface ProvingGroundUnitPlacement {
   markers?: Record<string, number>;
   flags?: string[];
   notes?: string;
+  /**
+   * Optional extra equipment IDs to attach to this bench unit (for targeted test rigs).
+   * Validated via `validateUnitLoadout` + faction Armoury unless `allowIllegalTestRig: true`.
+   */
+  extraEquipmentIds?: string[];
+  /**
+   * Optional replacement equipment IDs for this bench unit (starter innate items remain kept).
+   * Validated via `validateUnitLoadout` + faction Armoury unless `allowIllegalTestRig: true`.
+   */
+  overrideEquipmentIds?: string[];
+  /**
+   * Explicit opt-out allowing an intentionally illegal loadout / test rig on this bench unit.
+   * Defaults to `false` (strict `validateUnitLoadout` + faction Armoury enforcement).
+   */
+  allowIllegalTestRig?: boolean;
 }
 
 export interface ProvingGroundPrefabPlacementOptions {
@@ -275,6 +301,139 @@ export function buildProvingGroundMatchState(
           `Proving Ground "${input.benchId}" missing placement for ${side} unit code "${profile.code}" (${profile.name}).`
         );
       }
+
+      const effectiveFactionId =
+        resolveUnitEffectiveFactionId(state, ruleset.catalog, profile) ??
+        state.rosters[side].faction ??
+        null;
+      const catModel = resolveCatalogModel(ruleset.catalog, profile.modelId);
+
+      // Apply optional per-unit bench equipment overrides / additions before loadout validation
+      if (spec.overrideEquipmentIds || spec.extraEquipmentIds) {
+        if (!profile.loadout) {
+          profile.loadout = {
+            equipment: [],
+            abilities: [],
+            upgrades: [],
+            advancements: [],
+            injuries: [],
+            keywords: [],
+          };
+        }
+        const pushEq = (eqId: string) => {
+          const eq = resolveCatalogEquipmentByIdOrName(ruleset.catalog, eqId);
+          if (!eq) {
+            throw new Error(
+              `Proving Ground "${input.benchId}" references missing equipment "${eqId}" on ${side} [${profile.code}].`
+            );
+          }
+          const existing = profile.loadout!.equipment.find(
+            (e) => e.id.toLowerCase() === eq.id.toLowerCase()
+          );
+          if (existing) {
+            existing.count = (existing.count ?? 1) + 1;
+          } else {
+            profile.loadout!.equipment.push({
+              id: eq.id,
+              name: eq.name,
+              count: 1,
+              ...(eq.abilityIds ? { abilityIds: [...eq.abilityIds] } : {}),
+            });
+          }
+        };
+
+        if (spec.overrideEquipmentIds) {
+          profile.loadout.equipment = [];
+          for (const innateId of catModel?.innateEquipment ?? []) {
+            const innEq = ruleset.catalog.equipment[innateId];
+            if (innEq) {
+              profile.loadout.equipment.push({
+                id: innEq.id,
+                name: innEq.name,
+                count: 1,
+              });
+            }
+          }
+          for (const eqId of spec.overrideEquipmentIds) {
+            pushEq(eqId);
+          }
+        }
+        for (const eqId of spec.extraEquipmentIds ?? []) {
+          pushEq(eqId);
+        }
+
+        const metrics = computeUnitWeregildAndStats({
+          state,
+          ruleset,
+          factionId: effectiveFactionId,
+          profile,
+        });
+        profile.keywords = [...metrics.keywords];
+        profile.loadout.keywords = metrics.keywords
+          .map((kw) => resolveKeywordRefFromLabel(ruleset.catalog, kw))
+          .filter((k) => Boolean(k.name));
+        profile.fly = metrics.fly;
+        profile.auras = metrics.auras;
+        profile.stats = {
+          meleeDice: metrics.meleeDice,
+          rangedDice: metrics.rangedDice,
+          armour: metrics.armour,
+          costDucats: metrics.costDucats,
+          costGlory: metrics.costGlory,
+        };
+        profile.rangedDice = metrics.rangedDice;
+        profile.meleeDice = metrics.meleeDice;
+        profile.armour = metrics.armour;
+        profile.ducats = metrics.costDucats;
+        profile.glory = metrics.costGlory;
+      }
+
+      // Enforce v1.1 unit loadout & faction Armoury legality unless explicitly opted out
+      if (spec.allowIllegalTestRig) {
+        profile.sandboxLoadoutOverride = true;
+      } else {
+        const loadoutReport = validateUnitLoadout({
+          state,
+          catalog: ruleset.catalog,
+          factionId: effectiveFactionId,
+          profile,
+          sandboxOverride: false,
+        });
+        const violations = [...loadoutReport.violations];
+
+        if (effectiveFactionId) {
+          const armById = new Map(
+            resolveMergedFactionArmouryEntries(
+              ruleset.catalog,
+              effectiveFactionId
+            ).map((a) => [a.itemId.toLowerCase(), a])
+          );
+          const innateEqSet = new Set(
+            (catModel?.innateEquipment ?? []).map((id) => id.toLowerCase())
+          );
+          for (const eqRef of profile.loadout?.equipment ?? []) {
+            const resolvedEq = resolveCatalogEquipmentByIdOrName(
+              ruleset.catalog,
+              eqRef.id,
+              eqRef.name
+            );
+            const lowId = (resolvedEq?.id ?? eqRef.id.trim()).toLowerCase();
+            if (innateEqSet.has(lowId)) continue;
+            if (!armById.has(lowId)) {
+              violations.push(
+                `"${resolvedEq?.name ?? eqRef.name}" (${lowId}) is not in faction "${effectiveFactionId}" Armoury.`
+              );
+            }
+          }
+        }
+
+        if (violations.length > 0) {
+          throw new Error(
+            `Proving Ground "${input.benchId}" rejected illegal loadout on ${side} [${profile.code}] ${profile.name} (${effectiveFactionId ?? "no-faction"}): ${violations.join("; ")} (set allowIllegalTestRig: true to opt out explicitly).`
+          );
+        }
+      }
+
       const cls = CLAIM_NO_MANS_LAND_SCENARIO.classifyDeploymentUnit(
         state,
         ruleset,

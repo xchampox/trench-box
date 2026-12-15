@@ -28,16 +28,22 @@ import {
 import type { MatchState, UnitProfile } from "../src/engine/types";
 import {
   applyMatchAction,
+  buildProvingGroundMatchState,
   checkDivingChargeEligibility,
   CLAIM_NO_MANS_LAND_SCENARIO,
+  computeDefaultMaxMatchPackets,
   computeMoveLoSSightlines,
   extractUnitCombatActions,
   filterCombatActionsForMenuGroup,
   getEligibleSinDonors,
   getProvingGroundBench,
+  instantiateStarterWarbandPreset,
   PROVING_GROUND_BENCHES,
+  STARTER_WARBAND_PRESETS_V1_1,
   v1_0Ruleset,
   validateLeftHandPathDestination,
+  validateUnitLoadout,
+  validateWarbandRoster,
 } from "../src/rulesets/v1_0";
 import { canStartActivationForSide } from "../src/ui/activationBar";
 
@@ -740,4 +746,306 @@ test("Standard match zero-regression guard: non-provingGround keeps side alterna
     assert.equal(endScore.gameEnded, true);
   }
   assert.equal(t4Morale.scenarioState?.phase, "game_over");
+});
+
+test("Pass C-2: all 4 v1.1 800D / 6G starter presets pass validateWarbandRoster + per-unit validateUnitLoadout with 0 errors", () => {
+  assert.equal(STARTER_WARBAND_PRESETS_V1_1.length, 4);
+
+  for (const preset of STARTER_WARBAND_PRESETS_V1_1) {
+    const built = instantiateStarterWarbandPreset(
+      v1_0Ruleset,
+      preset.id,
+      "south",
+      { deterministicIds: true }
+    );
+    assert.ok(
+      built.totalDucats <= 800,
+      `${preset.id} exceeds 800D (${built.totalDucats}D)`
+    );
+    assert.ok(
+      built.totalGlory <= 6,
+      `${preset.id} exceeds 6G (${built.totalGlory}G)`
+    );
+    assert.equal(built.totalDucats, 800, `${preset.id} expected exact 800D`);
+    assert.equal(built.totalGlory, 6, `${preset.id} expected exact 6G`);
+
+    const rosterReport = validateWarbandRoster({
+      ruleset: v1_0Ruleset,
+      factionId: built.faction,
+      profiles: built.profiles,
+      maxDucats: 800,
+      maxGlory: 6,
+      maxFieldStrength: 12,
+    });
+    assert.equal(
+      rosterReport.valid,
+      true,
+      `${preset.id} roster validation errors: ${[
+        ...rosterReport.rosterViolations,
+        ...rosterReport.unitReports.flatMap((u) =>
+          u.violations.map((v) => `[${u.code}] ${v}`)
+        ),
+      ].join(" | ")}`
+    );
+    assert.equal(rosterReport.rosterViolations.length, 0);
+
+    for (const profile of built.profiles) {
+      const unitReport = validateUnitLoadout({
+        state: null,
+        catalog: v1_0Ruleset.catalog,
+        factionId: built.faction,
+        profile,
+        sandboxOverride: false,
+      });
+      assert.equal(
+        unitReport.valid,
+        true,
+        `${preset.id} [${profile.code}] ${profile.name} loadout errors: ${unitReport.violations.join(" | ")}`
+      );
+      assert.equal(unitReport.violations.length, 0);
+    }
+
+    const eliteCount = built.profiles.filter((p) =>
+      p.keywords.includes("ELITE")
+    ).length;
+    assert.ok(
+      eliteCount <= 6,
+      `${preset.id} exceeds 6 ELITE cap (has ${eliteCount})`
+    );
+  }
+
+  // Sloth 8-model roster specifics
+  const sloth = instantiateStarterWarbandPreset(
+    v1_0Ruleset,
+    "court_sloth_800",
+    "south",
+    { deterministicIds: true }
+  );
+  assert.equal(sloth.profiles.length, 8, "court_sloth_800 must field 8 units");
+  assert.equal(
+    sloth.profiles.filter((p) => p.keywords.includes("DEMONIC")).length,
+    6
+  );
+  assert.equal(
+    sloth.profiles.filter((p) => p.modelId === "md_wretched").length,
+    2
+  );
+  assert.ok(
+    sloth.profiles
+      .filter((p) => p.modelId === "md_wretched")
+      .every(
+        (w) =>
+          w.ducats === 21 &&
+          !(w.loadout?.equipment ?? []).some((e) => e.id === "eq_shovel")
+      ),
+    "Sloth Wretched must be 21D Knife/Dagger with zero Shovel filler"
+  );
+
+  // New Antioch LT normalized TOUGH + FIRETEAM pair
+  const na = instantiateStarterWarbandPreset(
+    v1_0Ruleset,
+    "new_antioch_800",
+    "south",
+    { deterministicIds: true }
+  );
+  assert.equal(na.profiles.length, 9);
+  const lt = na.profiles.find((p) => p.code === "LT")!;
+  assert.ok(
+    lt.keywords.includes("TOUGH"),
+    "New Antioch Lieutenant must carry clean TOUGH keyword"
+  );
+  assert.equal(
+    na.profiles.filter((p) => p.keywords.includes("FIRETEAM")).length,
+    2
+  );
+
+  // Heretic Legion INFILTRATOR Death Commando
+  const hl = instantiateStarterWarbandPreset(
+    v1_0Ruleset,
+    "heretic_legion_800",
+    "south",
+    { deterministicIds: true }
+  );
+  assert.equal(hl.profiles.length, 8);
+  assert.ok(
+    hl.profiles.some(
+      (p) =>
+        p.modelId === "md_hereticdeathcommando" &&
+        p.keywords.includes("INFILTRATOR")
+    )
+  );
+
+  // Roster validator negative guards: DEMONIC <= Wretched & ELITE > 6
+  const badRatioSloth = structuredClone(sloth.profiles);
+  const wretchedTemplate = badRatioSloth.find(
+    (p) => p.modelId === "md_wretched"
+  )!;
+  for (let i = 0; i < 4; i++) {
+    badRatioSloth.push({
+      ...structuredClone(wretchedTemplate),
+      id: `extra_wr_${i}`,
+      code: `W${i + 3}`,
+    });
+  }
+  const badRatioReport = validateWarbandRoster({
+    ruleset: v1_0Ruleset,
+    factionId: sloth.faction,
+    profiles: badRatioSloth,
+    maxDucats: 2000,
+    maxGlory: 20,
+    maxFieldStrength: 20,
+  });
+  assert.equal(badRatioReport.valid, false);
+  assert.ok(
+    badRatioReport.rosterViolations.some((v) => /outnumbered by DEMONIC/i.test(v)),
+    "Court roster validator must reject Wretched >= DEMONIC"
+  );
+
+  const tooManyElites = Array.from({ length: 7 }, (_, i) => ({
+    ...structuredClone(hl.profiles[0]),
+    id: `elite_${i}`,
+    code: `E${i + 1}`,
+  }));
+  const eliteCapReport = validateWarbandRoster({
+    ruleset: v1_0Ruleset,
+    factionId: hl.faction,
+    profiles: tooManyElites,
+    maxDucats: 5000,
+    maxGlory: 50,
+    maxFieldStrength: 20,
+  });
+  assert.equal(eliteCapReport.valid, false);
+  assert.ok(
+    eliteCapReport.rosterViolations.some((v) => /Maximum Elites limit of 6/i.test(v)),
+    "Warband validator must reject > 6 ELITE models"
+  );
+
+  // Packet cap scaling for 16-unit (8v8) Sloth match
+  assert.equal(computeDefaultMaxMatchPackets(16), 720);
+  assert.ok(computeDefaultMaxMatchPackets(16) > 600);
+});
+
+test("Pass C-2: provingGrounds.ts enforces validateUnitLoadout + faction Armoury on every bench unit unless allowIllegalTestRig: true is set", () => {
+  // 1. sloth_6c passes strictly with allowIllegalTestRig unset (false) on all 16 units
+  const slothState = getProvingGroundBench("sloth_6c")!.buildState();
+  const allProfiles = [
+    ...slothState.rosters.south.profiles,
+    ...slothState.rosters.north.profiles,
+  ];
+  assert.equal(allProfiles.length, 16);
+  for (const p of allProfiles) {
+    assert.notEqual(
+      p.sandboxLoadoutOverride,
+      true,
+      `sloth_6c unit [${p.code}] must not require allowIllegalTestRig`
+    );
+  }
+
+  const baseSouthPlacements = {
+    PR: { x: 4, y: 4 },
+    SR: { x: 8, y: 4 },
+    HK: { x: 12, y: 4 },
+    HL: { x: 16, y: 4 },
+    YF: { x: 20, y: 4 },
+    YF2: { x: 24, y: 4 },
+    WR1: { x: 28, y: 4 },
+    WR2: { x: 32, y: 4 },
+  };
+  const baseNorthPlacements = {
+    HP: { x: 4, y: 32 },
+    DC: { x: 8, y: 32 },
+    CH: { x: 12, y: 32 },
+    AHI: { x: 16, y: 32 },
+    HT1: { x: 20, y: 32 },
+    HT2: { x: 24, y: 32 },
+    HT3: { x: 28, y: 32 },
+    HT4: { x: 32, y: 32 },
+  };
+
+  // 2. Illegal Sloth HEAVY -> CUMBERSOME off-hand melee weapon on Praetor is rejected by default
+  assert.throws(
+    () =>
+      buildProvingGroundMatchState({
+        benchId: "test_illegal_cumbersome",
+        seed: 9001,
+        southPresetId: "court_sloth_800",
+        northPresetId: "heretic_legion_800",
+        southPlacements: {
+          ...baseSouthPlacements,
+          PR: { x: 4, y: 4, extraEquipmentIds: ["eq_trenchknife"] },
+        },
+        northPlacements: baseNorthPlacements,
+        terrain: [],
+        scenarioMarkers: [],
+        checklist: ["Illegal cumbersome rig check"],
+      }),
+    /rejected illegal loadout.*\[PR\].*allowIllegalTestRig: true/i
+  );
+
+  // 3. Illegal Armoury / cross-faction item (Cruel Helmet on Hunter) is rejected by default
+  assert.throws(
+    () =>
+      buildProvingGroundMatchState({
+        benchId: "test_illegal_armoury",
+        seed: 9002,
+        southPresetId: "court_sloth_800",
+        northPresetId: "heretic_legion_800",
+        southPlacements: {
+          ...baseSouthPlacements,
+          HL: { x: 16, y: 4, extraEquipmentIds: ["eq_cruelhelmet"] },
+        },
+        northPlacements: baseNorthPlacements,
+        terrain: [],
+        scenarioMarkers: [],
+        checklist: ["Illegal Armoury rig check"],
+      }),
+    /rejected illegal loadout.*\[HL\].*Armoury/i
+  );
+
+  // 4. Illegal stipulation (Shroud of Balak on Hell Knight) is rejected by default
+  assert.throws(
+    () =>
+      buildProvingGroundMatchState({
+        benchId: "test_illegal_stipulation",
+        seed: 9003,
+        southPresetId: "court_sloth_800",
+        northPresetId: "heretic_legion_800",
+        southPlacements: {
+          ...baseSouthPlacements,
+          HK: { x: 12, y: 4, extraEquipmentIds: ["eq_shroudofbalak"] },
+        },
+        northPlacements: baseNorthPlacements,
+        terrain: [],
+        scenarioMarkers: [],
+        checklist: ["Illegal stipulation rig check"],
+      }),
+    /rejected illegal loadout.*\[HK\].*Shroud of Balak/i
+  );
+
+  // 5. Explicit allowIllegalTestRig: true opt-out permits the intentional test rig and marks sandboxLoadoutOverride
+  const optedOut = buildProvingGroundMatchState({
+    benchId: "test_allowed_illegal_rig",
+    seed: 9004,
+    southPresetId: "court_sloth_800",
+    northPresetId: "heretic_legion_800",
+    southPlacements: {
+      ...baseSouthPlacements,
+      PR: {
+        x: 4,
+        y: 4,
+        extraEquipmentIds: ["eq_trenchknife"],
+        allowIllegalTestRig: true,
+      },
+    },
+    northPlacements: baseNorthPlacements,
+    terrain: [],
+    scenarioMarkers: [],
+    checklist: ["Opt-out illegal rig check"],
+  });
+  const prOptOut = findProfileByCode(optedOut, "south", "PR");
+  assert.equal(prOptOut.sandboxLoadoutOverride, true);
+  assert.ok(
+    prOptOut.loadout?.equipment.some((e) => e.id === "eq_trenchknife"),
+    "Opt-out test rig must retain the requested extra equipment"
+  );
 });

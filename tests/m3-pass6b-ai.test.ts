@@ -10,6 +10,7 @@ import {
   applyMatchAction,
   chooseNextMatchAction,
   chooseOptimalBloodSpend,
+  computeDefaultMaxMatchPackets,
   COURT_SIN_FACTION_IDS,
   extractReplayParitySnapshot,
   getScenarioDescriptor,
@@ -467,7 +468,14 @@ describe("M3 Pass 6B-1 — Action Seam, Deterministic Tactical AI & 20-Match Hea
       seenPresets.add(r.config.northPresetId);
       seenArchetypes.add(r.config.archetype);
       assert.ok(r.maxPacketsInSingleActivation <= 16);
-      assert.ok(r.totalPackets <= 600);
+      const matchTotalUnits =
+        r.initialBundle.southRoster.profiles.length +
+        r.initialBundle.northRoster.profiles.length;
+      const matchPacketCap = computeDefaultMaxMatchPackets(matchTotalUnits);
+      assert.ok(
+        r.totalPackets <= matchPacketCap,
+        `Match exceeded dynamic packet cap ${matchPacketCap} for ${matchTotalUnits} units (took ${r.totalPackets})`
+      );
       assert.equal(r.finalPhase, "game_over");
       assert.ok(r.winnerSide === "south" || r.winnerSide === "north" || r.winnerSide === "draw");
       if (r.replayParityVerified) {

@@ -417,14 +417,20 @@ export function resolveEffectiveUnitKeywords(
   const out = new Set<string>();
   const catModel = resolveCatalogModel(catalog, profile.modelId);
 
+  const addKw = (raw: string | undefined) => {
+    if (!raw) return;
+    const norm = raw.trim().toUpperCase().replace(/^TOUGH\s+VP$/, "TOUGH");
+    if (norm) out.add(norm);
+  };
+
   for (const kw of catModel?.keywords ?? []) {
-    out.add(kw.trim().toUpperCase());
+    addKw(kw);
   }
   for (const kw of profile.keywords ?? []) {
-    out.add(kw.trim().toUpperCase());
+    addKw(kw);
   }
   for (const kwRef of profile.loadout?.keywords ?? []) {
-    if (kwRef.name) out.add(kwRef.name.trim().toUpperCase());
+    addKw(kwRef.name);
   }
 
   // Promoted Court Mercenary keyword replacements
@@ -587,10 +593,10 @@ export function resolveMergedFactionArmouryEntries(
             itemId: "eq_automaticshotgun",
             name: "Automatic Shotgun",
             category: "ranged",
-            cost: 20,
+            cost: 15,
             currency: "ducats",
-            limit: null,
-            stipulations: ["Bayonet Lug", "Shield Combo"],
+            limit: 2,
+            stipulations: ["Bayonet Lug", "Shield Combo", "Limit: 2"],
           },
         ];
       case "eq_semiautomaticrifleshotgun":
@@ -2253,10 +2259,14 @@ export function validateWarbandRoster(input: {
   let fieldStrength = 0;
   const modelCounts = new Map<string, number>();
   const itemCounts = new Map<string, number>();
+  const upgradeCounts = new Map<string, number>();
   const unitReports: WarbandRosterValidationReport["unitReports"] = [];
   const rosterViolations: string[] = [];
 
-  let hasAnyElite = false;
+  let eliteCount = 0;
+  let demonicCount = 0;
+  let wretchedCount = 0;
+  let fireteamCount = 0;
   let prideTroopFlagOnEligibleCarrier = false;
 
   for (const profile of profiles) {
@@ -2296,7 +2306,16 @@ export function validateWarbandRoster(input: {
 
     const unitKws = new Set(metrics.keywords);
     if (unitKws.has("ELITE")) {
-      hasAnyElite = true;
+      eliteCount += 1;
+    }
+    if (unitKws.has("DEMONIC")) {
+      demonicCount += 1;
+    }
+    if (baseArchetype === "md_wretched") {
+      wretchedCount += 1;
+    }
+    if (unitKws.has("FIRETEAM")) {
+      fireteamCount += 1;
     }
 
     const loadoutRep = validateUnitLoadout({
@@ -2351,6 +2370,8 @@ export function validateWarbandRoster(input: {
             gOpt?.lockReason ?? "Not available to faction/model."
           }`
         );
+      } else {
+        upgradeCounts.set(lowUp, (upgradeCounts.get(lowUp) ?? 0) + 1);
       }
     }
 
@@ -2495,6 +2516,13 @@ export function validateWarbandRoster(input: {
     }
   }
 
+  // Maximum Elites cap (Rulebook p. 42: max 6 ELITE models in any Warband)
+  if (eliteCount > 6) {
+    rosterViolations.push(
+      `Exceeds Maximum Elites limit of 6 (${eliteCount} ELITE models).`
+    );
+  }
+
   // Per-item Armoury limits
   for (const [lowId, cnt] of itemCounts.entries()) {
     const arm = armById.get(lowId);
@@ -2505,13 +2533,49 @@ export function validateWarbandRoster(input: {
     }
   }
 
+  // Per-upgrade Goetic Power limits (e.g. Black Heart Limit: 2, Raining Blood Limit: 3)
+  for (const [lowUp, cnt] of upgradeCounts.entries()) {
+    const upEntry = catalog.upgrades[lowUp];
+    if (!upEntry) continue;
+    for (const stip of upEntry.stipulations ?? []) {
+      const m = stip.match(/limit\s*:\s*(\d+)/i);
+      if (m) {
+        const lim = Number(m[1]);
+        if (cnt > lim) {
+          rosterViolations.push(
+            `Goetic Power "${upEntry.name}" exceeds Limit: ${lim} (has ${cnt}).`
+          );
+        }
+      }
+    }
+  }
+
+  // New Antioch Fireteam pairing cap (Compendium p. 6: up to 2 Fireteams of 2 models each)
+  if (factionId === "fc_newantioch" && fireteamCount > 0) {
+    if (fireteamCount > 4) {
+      rosterViolations.push(
+        `New Antioch Warband exceeds max 2 Fireteams / 4 FIRETEAM models (has ${fireteamCount}).`
+      );
+    }
+    if (fireteamCount % 2 !== 0) {
+      rosterViolations.push(
+        `New Antioch FIRETEAM models must be paired in teams of 2 (has ${fireteamCount}).`
+      );
+    }
+  }
+
   // Court & Deadly Sin subfaction mandatory roster stipulations
   if (
     factionInheritsFrom(catalog, factionId, "fc_courtofthesevenheadedserpent")
   ) {
-    if (!hasAnyElite) {
+    if (eliteCount < 1) {
       rosterViolations.push(
         "Court of the Seven-Headed Serpent Warband must include at least 1 ELITE model."
+      );
+    }
+    if (wretchedCount > 0 && demonicCount <= wretchedCount) {
+      rosterViolations.push(
+        `Wretched of the Court (${wretchedCount}) must be outnumbered by DEMONIC models (${demonicCount}) (Compendium p. 14).`
       );
     }
     if (factionId === "fc_courtofthesevenheadedserpent_fv_thesilkbedofsloth") {
