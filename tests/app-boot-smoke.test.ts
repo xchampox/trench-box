@@ -330,7 +330,17 @@ class StubElement {
     if (idx >= 0) arr.splice(idx, 1);
   }
 
-  dispatchEvent(ev: { type: string; stopPropagation?: () => void; preventDefault?: () => void }): boolean {
+  dispatchEvent(ev: { type: string; target?: unknown; stopPropagation?: () => void; preventDefault?: () => void }): boolean {
+    if (ev && typeof ev === "object" && !ev.target) {
+      try {
+        Object.defineProperty(ev, "target", {
+          value: this,
+          configurable: true,
+        });
+      } catch {
+        // ignore non-configurable native Event target if already defined
+      }
+    }
     const arr = this.listeners.get(ev.type) ?? [];
     for (const fn of arr) fn(ev);
     return true;
@@ -1171,6 +1181,297 @@ describe("App Boot Smoke — index.html Mount Parity, Synchronous Boot & Single 
         toastMount.querySelector("#ast-execute-stunt")?.disabled,
         false,
         "Roll & Resolve must re-enable after turning off Black Heart"
+      );
+    } finally {
+      harness.cleanup();
+    }
+  });
+
+  it("6. Pass C-3 UI smoke: donor '+' auto-bumps Burning Inferno 1->2->3 in Cast Spell & CombatPanel while Black Heart stays capped at 1, and CombatPanel renders [🎯 HT4] + [🎯 DC] per-target BLAST rows & 0-target placeholder", () => {
+    const harness = installDomHarnessFromIndexHtml({
+      search: "?bench=sloth_6c",
+    });
+    try {
+      const app = bootstrap();
+      harness.flushFramesAndObservers();
+
+      const st = app.store.getState();
+      const sorcerer = st.rosters.south.profiles.find((p) => p.code === "SR");
+      const ht4 = st.rosters.north.profiles.find((p) => p.code === "HT4");
+      const dc = st.rosters.north.profiles.find((p) => p.code === "DC");
+      const friendly = st.rosters.south.profiles.find((p) => p.code === "YF2");
+      assert.ok(sorcerer && ht4 && dc && friendly, "Expected SR, HT4, DC, and YF2 in sloth_6c");
+
+      // A. ActivationBar `Cast Spell` popover: donor '+' auto-bumps Burning Inferno 1 -> 2 -> 3 Sin
+      app.store.startUnitActivation({
+        unitId: sorcerer.id,
+        moveAllowanceInches: sorcerer.move,
+        dashAllowanceInches: sorcerer.move,
+      });
+
+      const actBarEl = harness.body.querySelector("#activation-bar");
+      assert.ok(actBarEl, "Expected #activation-bar");
+      const spellBtn = actBarEl.querySelector("#act-btn-spell");
+      assert.ok(spellBtn, "Expected #act-btn-spell button on Sorcerer [SR]");
+      spellBtn.click();
+
+      const spellSelect = actBarEl.querySelector("#act-spell-select");
+      assert.ok(spellSelect, "Expected #act-spell-select in Cast Spell popover");
+      spellSelect.value = "up_goetic_burninginferno";
+      spellSelect.dispatchEvent({ type: "change", target: spellSelect });
+
+      assert.ok(
+        actBarEl.textContent.includes("1 Sin"),
+        "Burning Inferno must start at 1 Sin in Cast Spell popover"
+      );
+      assert.ok(
+        actBarEl.textContent.includes("Allocated: 1 / 1 Sin"),
+        `Expected 1 / 1 Sin initially, got: ${actBarEl.textContent}`
+      );
+
+      // Click '+' on SR donor inside Cast Spell popover -> auto-bumps 1 -> 2 Sin
+      const spellPlus1 = actBarEl.querySelector(
+        `[data-sin-nudge-group="act-spell-sin"][data-sin-nudge-uid="${sorcerer.id}"][data-sin-nudge-dir="1"]`
+      );
+      assert.ok(spellPlus1 && !spellPlus1.disabled, "Cast Spell donor '+' must be enabled at 1/1 for Burning Inferno");
+      spellPlus1.click();
+      assert.ok(
+        actBarEl.textContent.includes("Allocated: 2 / 2 Sin") &&
+          actBarEl.textContent.includes("2 Sin"),
+        "Clicking '+' in Cast Spell must auto-bump Burning Inferno to 2 / 2 Sin"
+      );
+
+      // Click '+' again -> auto-bumps 2 -> 3 Sin
+      const spellPlus2 = actBarEl.querySelector(
+        `[data-sin-nudge-group="act-spell-sin"][data-sin-nudge-uid="${sorcerer.id}"][data-sin-nudge-dir="1"]`
+      );
+      assert.ok(spellPlus2 && !spellPlus2.disabled, "Cast Spell donor '+' must be enabled at 2/2 for Burning Inferno");
+      spellPlus2.click();
+      assert.ok(
+        actBarEl.textContent.includes("Allocated: 3 / 3 Sin") &&
+          actBarEl.textContent.includes("3 Sin"),
+        "Clicking '+' again in Cast Spell must auto-bump Burning Inferno to 3 / 3 Sin"
+      );
+
+      // At 3/3 Sin, all '+' buttons must be disabled
+      const spellPlusAt3 = actBarEl.querySelectorAll(
+        '[data-sin-nudge-group="act-spell-sin"][data-sin-nudge-dir="1"]'
+      );
+      assert.ok(
+        spellPlusAt3.length > 0 && spellPlusAt3.every((b) => b.disabled),
+        "All Cast Spell '+' buttons must disable at maxSinCost = 3"
+      );
+
+      // Switch to fixed-cost Charm of Acedia (1 Sin) -> '+' stays disabled at 1/1
+      const spellSelect2 = actBarEl.querySelector("#act-spell-select")!;
+      spellSelect2.value = "up_goetic_sloth_charmofacedia";
+      spellSelect2.dispatchEvent({ type: "change", target: spellSelect2 });
+      const fixedSpellPlus = actBarEl.querySelectorAll(
+        '[data-sin-nudge-group="act-spell-sin"][data-sin-nudge-dir="1"]'
+      );
+      assert.ok(
+        fixedSpellPlus.length > 0 && fixedSpellPlus.every((b) => b.disabled),
+        "Fixed 1-Sin spell '+' must remain disabled at 1/1"
+      );
+
+      // B. CombatPanel: Position HT4 and DC ~2.2" apart on clear open lane in front of SR
+      //    (so BLAST 1" hits only HT4, while BLAST 3" catches both HT4 + DC!)
+      const liveState = app.store.getState();
+      liveState.terrain = [];
+      for (const side of ["south", "north"] as const) {
+        for (const p of liveState.rosters[side].profiles) {
+          if ([sorcerer.id, ht4.id, dc.id, friendly.id].includes(p.id)) continue;
+          if (liveState.units[p.id]) {
+            liveState.units[p.id]!.x = side === "south" ? 2 : 34;
+            liveState.units[p.id]!.y = side === "south" ? 2 : 34;
+          }
+        }
+      }
+      app.store.moveUnit(sorcerer.id, 18, 10, 0);
+      app.store.moveUnit(ht4.id, 18, 20, 0);
+      app.store.moveUnit(dc.id, 20.4, 20, 0);
+      app.store.moveUnit(friendly.id, 10, 10, 0);
+      // Give HT4 3 Blood + Down (Bloodbath threshold met!) and DC 2 Blood + 1 Blessing (Bloodbath threshold NOT met)
+      liveState.units[ht4.id]!.markers = { blood: 3, blessing: 1 };
+      liveState.units[ht4.id]!.flags = ["down"];
+      liveState.units[dc.id]!.markers = { blood: 2, blessing: 1 };
+      liveState.units[dc.id]!.flags = [];
+
+      const opened = app.combatPanel.openForUnit(sorcerer.id, {
+        preferredMode: "spell",
+        actionKey: "spell:up_goetic_burninginferno:1",
+      });
+      assert.equal(opened, true);
+      app.store.patchCombatTargeting({
+        lockedTargetUnitId: ht4.id,
+        lockedTargetPoint: null,
+      });
+
+      const combatEl = app.combatPanel.getRootEl() as unknown as StubElement;
+
+      // Must NOT render legacy anonymous Tgt Blood / Tgt Bless labels
+      assert.equal(combatEl.textContent.includes("Tgt Blood"), false);
+      assert.equal(combatEl.textContent.includes("Tgt Bless"), false);
+
+      // At 1 Sin (BLAST 1"): single compact target row with explicit [🎯 HT4 ↓] badge
+      const singleRows = combatEl.querySelectorAll("[data-cbt-target-row]");
+      assert.equal(singleRows.length, 1, "At BLAST 1\", only HT4 should be in blast radius");
+      assert.ok(
+        singleRows[0].textContent.includes("[🎯 HT4 ↓]"),
+        `Expected explicit [🎯 HT4 ↓] badge, got: ${singleRows[0].textContent}`
+      );
+      assert.equal(app.combatPanel.buildCanvasOverlaySpec(null, null)?.blastCircle?.radiusInches, 1);
+
+      // Click donor '+' on SR while 1/1 is allocated -> auto-bumps tier 1 -> 2, updates BLAST radius to 2", allocates from SR
+      const cbtPlus1 = combatEl.querySelector(
+        `[data-sin-nudge-group="cbt-atk-sin"][data-sin-nudge-uid="${sorcerer.id}"][data-sin-nudge-dir="1"]`
+      );
+      assert.ok(cbtPlus1 && !cbtPlus1.disabled, "CombatPanel donor '+' must be enabled at 1/1 for Burning Inferno");
+      cbtPlus1.click();
+      assert.ok(
+        combatEl.querySelector('[data-cbt-bi-tier="2"]')?.classList.contains("active"),
+        "Donor '+' must sync Burning Inferno tier switcher to 2 Sin"
+      );
+      assert.equal(app.combatPanel.buildCanvasOverlaySpec(null, null)?.blastCircle?.radiusInches, 2);
+      assert.ok(
+        (combatEl.querySelector(".sin-donor-pool")?.textContent ?? "").includes("Allocated: 2 / 2 Sin")
+      );
+
+      // Click donor '+' on SR again -> auto-bumps tier 2 -> 3, updates BLAST radius to 3"
+      const cbtPlus2 = combatEl.querySelector(
+        `[data-sin-nudge-group="cbt-atk-sin"][data-sin-nudge-uid="${sorcerer.id}"][data-sin-nudge-dir="1"]`
+      );
+      assert.ok(cbtPlus2 && !cbtPlus2.disabled, "CombatPanel donor '+' must be enabled at 2/2 for Burning Inferno");
+      cbtPlus2.click();
+      assert.ok(
+        combatEl.querySelector('[data-cbt-bi-tier="3"]')?.classList.contains("active"),
+        "Donor '+' must sync Burning Inferno tier switcher to 3 Sin"
+      );
+      assert.equal(app.combatPanel.buildCanvasOverlaySpec(null, null)?.blastCircle?.radiusInches, 3);
+      assert.ok(
+        (combatEl.querySelector(".sin-donor-pool")?.textContent ?? "").includes("Allocated: 3 / 3 Sin")
+      );
+
+      // At 3/3 Sin, '+' is disabled and manual '-' decrements ONLY that donor without lowering 3 Sin tier
+      const cbtPlusAtMax = combatEl.querySelectorAll(
+        '[data-sin-nudge-group="cbt-atk-sin"][data-sin-nudge-dir="1"]'
+      );
+      assert.ok(cbtPlusAtMax.every((b) => b.disabled), "All CombatPanel '+' buttons must disable at 3/3");
+      const cbtMinus = combatEl.querySelector(
+        `[data-sin-nudge-group="cbt-atk-sin"][data-sin-nudge-uid="${sorcerer.id}"][data-sin-nudge-dir="-1"]`
+      );
+      assert.ok(cbtMinus && !cbtMinus.disabled);
+      cbtMinus.click();
+      assert.ok(
+        combatEl.querySelector('[data-cbt-bi-tier="3"]')?.classList.contains("active"),
+        "Manual '-' must NEVER lower Burning Inferno tier"
+      );
+      assert.ok(
+        (combatEl.querySelector(".sin-donor-pool")?.textContent ?? "").includes("Allocated: 2 / 3 Sin"),
+        "Manual '-' must leave 2 / 3 Sin with zero auto-reassignment"
+      );
+      // Re-allocate back to 3 / 3
+      combatEl.querySelector(
+        `[data-sin-nudge-group="cbt-atk-sin"][data-sin-nudge-uid="${sorcerer.id}"][data-sin-nudge-dir="1"]`
+      )!.click();
+      assert.ok(
+        (combatEl.querySelector(".sin-donor-pool")?.textContent ?? "").includes("Allocated: 3 / 3 Sin")
+      );
+
+      // C. Multi-target BLAST 3" renders TWO distinct tagged rows: [🎯 HT4 ↓] and [🎯 DC]
+      assert.ok(combatEl.querySelector(".cbt-targets-section.is-multi"), "Expected multi-target container");
+      assert.ok(combatEl.querySelector(".cbt-targets-scroll"), "Expected thin-scrollbar multi-target container");
+      const multiRows = combatEl.querySelectorAll("[data-cbt-target-row]");
+      assert.equal(multiRows.length, 2, "Expected 2 distinct victim rows inside BLAST 3\"");
+
+      const rowHt4 = combatEl.querySelector(`[data-cbt-target-row="${ht4.id}"]`);
+      const rowDc = combatEl.querySelector(`[data-cbt-target-row="${dc.id}"]`);
+      assert.ok(rowHt4 && rowDc, "Expected both HT4 and DC rows");
+      assert.ok(rowHt4.textContent.includes("[🎯 HT4 ↓]"));
+      assert.ok(rowDc.textContent.includes("[🎯 DC]"));
+      assert.ok(
+        /Down \d+% • Kill \d+%/.test(rowHt4.querySelector("[data-pt-odds]")?.textContent ?? ""),
+        "HT4 row must render live conditional Down X% • Kill Y% pill"
+      );
+      assert.ok(
+        /Down \d+% • Kill \d+%/.test(rowDc.querySelector("[data-pt-odds]")?.textContent ?? ""),
+        "DC row must render live conditional Down X% • Kill Y% pill"
+      );
+
+      // Bloodbath enabled on Down 3-Blood HT4, disabled on standing 2-Blood DC
+      assert.equal(rowHt4.querySelector(`[data-pt-bloodbath="${ht4.id}"]`)?.disabled, false);
+      assert.equal(rowDc.querySelector(`[data-pt-bloodbath="${dc.id}"]`)?.disabled, true);
+
+      // Configure independent Blood spending via steppers: 2 Blood on HT4, 1 Blood on DC
+      const clickBloodUpFor = (uid: string): void => {
+        const inp = combatEl.querySelector(`input[data-pt-uid="${uid}"][data-pt-field="spendTargetBlood"]`);
+        assert.ok(inp, `Expected Blood stepper input for ${uid}`);
+        const upBtn = combatEl.querySelector(`.cbt-step-up[data-stepper-target="${inp.id}"]`);
+        assert.ok(upBtn && !upBtn.disabled, `Expected enabled Blood up-arrow for ${uid}`);
+        upBtn.click();
+      };
+      clickBloodUpFor(ht4.id);
+      clickBloodUpFor(ht4.id);
+      clickBloodUpFor(dc.id);
+
+      const perMods = app.combatPanel.getPerTargetModifiers();
+      assert.equal(perMods[ht4.id]?.spendTargetBlood, 2, "HT4 must have 2 Blood configured independently");
+      assert.equal(perMods[dc.id]?.spendTargetBlood, 1, "DC must have 1 Blood configured independently");
+
+      // D. Ground BLAST over empty dirt (0 affected units) renders compact muted placeholder
+      app.store.patchCombatTargeting({
+        groundTargetMode: true,
+        lockedTargetUnitId: null,
+        lockedTargetPoint: { x: 4, y: 32, z: 0 },
+      });
+      assert.ok(
+        combatEl.textContent.includes("No models inside blast radius"),
+        "0-target ground BLAST must render 'No models inside blast radius' placeholder"
+      );
+      assert.equal(combatEl.querySelectorAll("[data-cbt-target-row]").length, 0);
+      assert.equal(combatEl.textContent.includes("Tgt Blood"), false);
+
+      // E. Fixed 1-Sin Black Heart in AssistToast stays strictly capped at 1 (all '+' disabled at 1/1)
+      app.combatPanel.close();
+      const praetor = st.rosters.south.profiles.find((p) => p.code === "PR")!;
+      const ntState = app.store.getState().units[ht4.id]!;
+      app.store.startUnitActivation({
+        unitId: praetor.id,
+        moveAllowanceInches: praetor.move,
+        dashAllowanceInches: praetor.move,
+      });
+      app.store.moveUnit(praetor.id, ntState.x - 1.5, ntState.y, 0);
+      const toastMount = new StubElement("div");
+      harness.body.appendChild(toastMount);
+      const assist = new AssistToast(toastMount as unknown as HTMLElement, app.store, {
+        onToast: () => {},
+      });
+      assist.presentFromDrag({
+        unitId: praetor.id,
+        climbEvents: [],
+        openClimbEvents: [],
+        fallEvents: [],
+        gapJumpEvents: [],
+        dangerousTerrainEvents: [],
+        perchedFlyDrop: {
+          dropInches: 3.0,
+          landingPos: { x: ntState.x - 1.5, y: ntState.y },
+          landingZ: 0,
+        },
+        dragModeAtStart: "charge",
+        usedAtDragStart: 0,
+        effectiveMoveCharacteristicAtStart: praetor.move,
+        shiftBypass: false,
+        autoSnapZ: true,
+        preferDivingCharge: true,
+      });
+      toastMount.querySelector("#ast-tog-blackheart")!.click();
+      const bhPlusButtons = toastMount.querySelectorAll(
+        '[data-sin-nudge-group="ast-bh-sin"][data-sin-nudge-dir="1"]'
+      );
+      assert.ok(
+        bhPlusButtons.length > 0 && bhPlusButtons.every((b) => b.disabled),
+        "Fixed 1-Sin Black Heart '+' buttons must stay strictly disabled at 1/1"
       );
     } finally {
       harness.cleanup();

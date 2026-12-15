@@ -10,17 +10,25 @@ import {
 } from "../src/engine/threatLoS";
 import type { TerrainPiece, UnitProfile } from "../src/engine/types";
 import {
+  applyMatchAction,
+  buildAffectedTargetInjuryPreviews,
+  buildCombatPreviewContext,
   computeUnitThreatProfileSpec,
   evaluateUnitStuntModifiers,
   executeV1DivingCharge,
+  extractUnitCombatActions,
   getProvingGroundBench,
+  replayMatchActionLog,
   v1_0Ruleset,
+  type MatchActionPacket,
   type SinDonorCandidate,
 } from "../src/rulesets/v1_0";
 import { shouldSuppressDuplicateActivationBarTaedium } from "../src/ui/activationBar";
 import { buildDivingChargePromptViewModel } from "../src/ui/assistToast";
 import {
   adjustManualSinDonorAllocation,
+  adjustSinDonorWithAutoBump,
+  canAutoBumpSinCost,
   clampManualSinAllocation,
   getTotalSinAllocated,
   isSinAllocationComplete,
@@ -914,5 +922,237 @@ describe("Bottom Combat Strip, 2.5D LoS-True Threat (T) & Diving Charge v1.1 Mod
     assert.equal(thirdAll.fromCache, false);
     assert.equal(thirdAll.builds, 1);
     assert.equal(thirdAll.cacheHits, firstAll.contours.length - 1);
+  });
+
+  it("8. Pass C-3: donor '+' auto-bumps variable Sin Cost (1 -> 2 -> 3) while fixed costs stay capped, and perTargetModifiers resolves independent multi-target BLAST marker deductions + deterministic replay", () => {
+    const donors: SinDonorCandidate[] = [
+      { unitId: "u_pr", code: "PR", name: "Praetor", sinCount: 3, isSelf: false, nearestEnemyDist: 4.0 },
+      { unitId: "u_sr", code: "SR", name: "Sorcerer", sinCount: 4, isSelf: true, nearestEnemyDist: 8.5 },
+      { unitId: "u_yf2", code: "YF2", name: "Yoke Fiend", sinCount: 2, isSelf: false, nearestEnemyDist: 12.0 },
+    ];
+
+    // A. Variable-cost Burning Inferno (1..3 Sin): '+' enabled at 1/1 and auto-bumps 1 -> 2 -> 3 allocating directly from clicked donor
+    let alloc = seedFrontlineSinAllocation(donors, 1);
+    assert.deepEqual(alloc, { u_pr: 1, u_sr: 0, u_yf2: 0 });
+    assert.equal(canAutoBumpSinCost(donors, 1, alloc, { maxSinCost: 3, sinCostStep: 1 }), true);
+
+    const varHtml1 = renderSinDonorChipsHtml({
+      groupKey: "bi-var",
+      donors,
+      cost: 1,
+      maxSinCost: 3,
+      sinCostStep: 1,
+      allocation: alloc,
+      label: "Burning Inferno (1 Sin)",
+    });
+    assert.ok(varHtml1.includes('data-sin-nudge-uid="u_sr" data-sin-nudge-dir="1"  title='), "SR '+' must be enabled for variable cost auto-bump");
+
+    // Click '+' on SR when 1/1 is already allocated -> bumps 1 -> 2 and allocates new Sin from SR
+    const step1 = adjustSinDonorWithAutoBump(donors, 1, alloc, "u_sr", 1, {
+      maxSinCost: 3,
+      sinCostStep: 1,
+    });
+    assert.equal(step1.bumped, true);
+    assert.equal(step1.requiredCost, 2);
+    assert.deepEqual(step1.allocation, { u_pr: 1, u_sr: 1, u_yf2: 0 });
+
+    // Click '+' on YF2 when 2/2 is allocated -> bumps 2 -> 3 and allocates new Sin from YF2
+    const step2 = adjustSinDonorWithAutoBump(donors, step1.requiredCost, step1.allocation, "u_yf2", 1, {
+      maxSinCost: 3,
+      sinCostStep: 1,
+    });
+    assert.equal(step2.bumped, true);
+    assert.equal(step2.requiredCost, 3);
+    assert.deepEqual(step2.allocation, { u_pr: 1, u_sr: 1, u_yf2: 1 });
+
+    // At maxSinCost (3/3), further '+' is a no-op
+    assert.equal(canAutoBumpSinCost(donors, 3, step2.allocation, { maxSinCost: 3, sinCostStep: 1 }), false);
+    const stepAtMax = adjustSinDonorWithAutoBump(donors, 3, step2.allocation, "u_pr", 1, {
+      maxSinCost: 3,
+      sinCostStep: 1,
+    });
+    assert.equal(stepAtMax.bumped, false);
+    assert.equal(stepAtMax.requiredCost, 3);
+    assert.deepEqual(stepAtMax.allocation, { u_pr: 1, u_sr: 1, u_yf2: 1 });
+
+    // Manual '-' at 3/3 decrements ONLY clicked donor without lowering requiredCost or auto-reassigning
+    const unspent = adjustSinDonorWithAutoBump(donors, 3, step2.allocation, "u_sr", -1, {
+      maxSinCost: 3,
+      sinCostStep: 1,
+    });
+    assert.equal(unspent.bumped, false);
+    assert.equal(unspent.requiredCost, 3);
+    assert.deepEqual(unspent.allocation, { u_pr: 1, u_sr: 0, u_yf2: 1 });
+
+    // Fixed 1-Sin Black Heart stays strictly capped at 1 (no auto-bump)
+    const fixedRes = adjustSinDonorWithAutoBump(donors, 1, alloc, "u_sr", 1);
+    assert.equal(fixedRes.bumped, false);
+    assert.equal(fixedRes.requiredCost, 1);
+    assert.deepEqual(fixedRes.allocation, { u_pr: 1, u_sr: 0, u_yf2: 0 });
+    const fixedHtml = renderSinDonorChipsHtml({
+      groupKey: "bh-fixed",
+      donors,
+      cost: 1,
+      allocation: alloc,
+      label: "Black Heart",
+    });
+    assert.ok(fixedHtml.includes('data-sin-nudge-uid="u_sr" data-sin-nudge-dir="1" disabled'), "Fixed 1-Sin Black Heart '+' must be disabled at 1/1");
+
+    // Pool ceiling guard: 2 total Sin in pool cannot auto-bump from 2 -> 3
+    const smallPool: SinDonorCandidate[] = [
+      { unitId: "u_pr", code: "PR", name: "Praetor", sinCount: 2, isSelf: false, nearestEnemyDist: 4.0 },
+    ];
+    assert.equal(canAutoBumpSinCost(smallPool, 1, { u_pr: 1 }, { maxSinCost: 3, sinCostStep: 1 }), true);
+    assert.equal(canAutoBumpSinCost(smallPool, 2, { u_pr: 2 }, { maxSinCost: 3, sinCostStep: 1 }), false);
+
+    // B. Multi-target BLAST 3" (`Burning Inferno`) per-victim preview ordering + independent `applyMatchAction` deductions + deterministic replay
+    const bench = getProvingGroundBench("sloth_6c");
+    assert.ok(bench);
+    const baseState = bench.buildState();
+    // Clear terrain so line-of-sight and blast footprint are unobstructed
+    baseState.terrain = [];
+    const sr = baseState.rosters.south.profiles.find((p) => p.code === "SR")!;
+    const friendly = baseState.rosters.south.profiles.find((p) => p.code === "YF2") ??
+      baseState.rosters.south.profiles.find((p) => p.id !== sr.id)!;
+    const victimA = baseState.rosters.north.profiles.find((p) => p.code === "HT4")!;
+    const victimB = baseState.rosters.north.profiles.find((p) => p.code === "DC")!;
+    assert.ok(sr && friendly && victimA && victimB, "Expected SR, YF2, HT4, and DC in sloth_6c");
+
+    // Park SR with plenty of Sin, place victimA (primary), victimB (1.8" away), and friendly (2.2" away) inside BLAST 3"
+    baseState.units[sr.id] = { x: 18, y: 10, z: 0, rot: 0, markers: { sin: 6 }, flags: [] };
+    baseState.units[victimA.id] = { x: 18, y: 20, z: 0, rot: 180, markers: { blood: 3, blessing: 1 }, flags: [] };
+    baseState.units[victimB.id] = { x: 19.8, y: 20, z: 0, rot: 180, markers: { blood: 2, blessing: 1 }, flags: [] };
+    baseState.units[friendly.id] = { x: 15.8, y: 20, z: 0, rot: 0, markers: { blood: 1 }, flags: [] };
+    // Move all other units far away so only victimA, victimB, and friendly are inside BLAST 3"
+    for (const side of ["south", "north"] as const) {
+      for (const p of baseState.rosters[side].profiles) {
+        if ([sr.id, victimA.id, victimB.id, friendly.id].includes(p.id)) continue;
+        if (baseState.units[p.id]) {
+          baseState.units[p.id].x = side === "south" ? 2 : 34;
+          baseState.units[p.id].y = side === "south" ? 2 : 34;
+        }
+      }
+    }
+    // Give SR high ranged skill via manualActionDiceMod in test so Burning Inferno hits cleanly (no scatter)
+    const actions = extractUnitCombatActions(baseState, v1_0Ruleset, sr.id, { ignoreActivationLocks: true });
+    const bi3 = actions.find((a) => a.actionKey === "spell:up_goetic_burninginferno:3");
+    assert.ok(bi3, "Expected Burning Inferno 3-Sin action on Sorcerer [SR]");
+
+    const preview = buildCombatPreviewContext({
+      state: baseState,
+      ruleset: v1_0Ruleset,
+      attackerId: sr.id,
+      action: bi3,
+      targetUnitId: victimA.id,
+    });
+    assert.ok(preview && preview.legality.legal);
+
+    const rowsBase = buildAffectedTargetInjuryPreviews({
+      state: baseState,
+      ruleset: v1_0Ruleset,
+      preview,
+    });
+    assert.equal(rowsBase.length, 3, "Expected 2 enemies + 1 friendly inside BLAST 3\"");
+    assert.equal(rowsBase[0].unitId, victimA.id, "Primary enemy must be ordered first");
+    assert.equal(rowsBase[1].unitId, victimB.id, "Secondary enemy must be ordered second");
+    assert.equal(rowsBase[2].unitId, friendly.id, "Caught friendly must be ordered last");
+    assert.equal(rowsBase[2].isFriendlyToAttacker, true);
+
+    // Spending 2 Blood on Victim A raises Victim A's kill/down odds while leaving Victim B's odds unchanged
+    const rowsBoostedA = buildAffectedTargetInjuryPreviews({
+      state: baseState,
+      ruleset: v1_0Ruleset,
+      preview,
+      perTargetModifiers: {
+        [victimA.id]: { spendTargetBlood: 2 },
+        [victimB.id]: { spendTargetBlood: 0, spendTargetBlessings: 1 },
+      },
+    });
+    assert.ok(
+      rowsBoostedA[0].conditionalInjuryOdds.outOfActionProb >
+        rowsBase[0].conditionalInjuryOdds.outOfActionProb,
+      "Spending 2 Blood on Victim A must increase Victim A conditional Kill %"
+    );
+    assert.ok(
+      rowsBoostedA[1].conditionalInjuryOdds.outOfActionProb <
+        rowsBase[1].conditionalInjuryOdds.outOfActionProb,
+      "Spending 1 Blessing on Victim B must decrease Victim B conditional Kill %"
+    );
+
+    // Now resolve via applyMatchAction with JSON-serializable perTargetModifiers (2 Blood on A, 1 Blood + 1 Bless on B, 0 on friendly)
+    const startPkt: MatchActionPacket = { type: "start_activation", side: "south", unitId: sr.id };
+    const started = applyMatchAction(baseState, startPkt, v1_0Ruleset);
+    assert.equal(started.ok, true);
+
+    const atkPkt: MatchActionPacket = {
+      type: "declare_attack",
+      side: "south",
+      unitId: sr.id,
+      actionKey: "spell:up_goetic_burninginferno:3",
+      targetUnitId: victimA.id,
+      toggles: {
+        manualActionDiceMod: 6, // ensures direct hit so both A and B are inside BLAST 3"
+      },
+      perTargetModifiers: {
+        [victimA.id]: { spendTargetBlood: 2, manualFlatInjuryMod: 1 },
+        [victimB.id]: { spendTargetBlood: 1, spendTargetBlessings: 1, manualInjuryDiceMod: -1 },
+      },
+    };
+    const resolved = applyMatchAction(started.state, atkPkt, v1_0Ruleset);
+    assert.equal(resolved.ok, true, resolved.ok ? "" : resolved.reason);
+
+    const log = resolved.state.combatLog?.[0];
+    assert.ok(log, "Expected combatLog entry");
+    const logA = log.targets.find((t) => t.unitId === victimA.id);
+    const logB = log.targets.find((t) => t.unitId === victimB.id);
+    const logF = log.targets.find((t) => t.unitId === friendly.id);
+    assert.ok(logA && logB && logF, "Expected all 3 blast targets in combat log");
+    assert.equal(logA.bloodSpent, 2, "Victim A must spend exactly 2 Blood");
+    assert.equal(logA.blessingSpent ?? 0, 0, "Victim A must spend 0 Blessing");
+    assert.equal(logB.bloodSpent, 1, "Victim B must spend exactly 1 Blood");
+    assert.equal(logB.blessingSpent, 1, "Victim B must spend exactly 1 Blessing");
+    assert.equal(logF.bloodSpent ?? 0, 0, "Friendly splash target without perTargetModifiers must spend 0 Blood");
+    assert.equal(
+      resolved.state.units[victimA.id]!.markers.blessing ?? 0,
+      1,
+      "Victim A blessing untouched"
+    );
+    assert.equal(
+      resolved.state.units[victimB.id]!.markers.blessing ?? 0,
+      0,
+      "Victim B blessing deducted (1 -> 0)"
+    );
+
+    // Deterministic replay via replayMatchActionLog produces identical post-combat unit markers/flags
+    const replayed = replayMatchActionLog(
+      baseState,
+      resolved.state.actionLog as MatchActionPacket[],
+      v1_0Ruleset
+    );
+    assert.deepEqual(replayed.units, resolved.state.units, "replayMatchActionLog must reproduce exact per-target marker deductions");
+    assert.equal(replayed.rngCursor, resolved.state.rngCursor);
+
+    // C. Legacy single-target packet WITHOUT perTargetModifiers still resolves identically!
+    const legacyStarted = applyMatchAction(baseState, startPkt, v1_0Ruleset);
+    assert.equal(legacyStarted.ok, true);
+    const legacyPkt: MatchActionPacket = {
+      type: "declare_attack",
+      side: "south",
+      unitId: sr.id,
+      actionKey: "spell:up_goetic_burninginferno:1",
+      targetUnitId: victimA.id,
+      toggles: {
+        manualActionDiceMod: 6,
+        extraBloodDiceSpent: 2,
+        targetBlessingSpent: 1,
+      },
+    };
+    const legacyRes = applyMatchAction(legacyStarted.state, legacyPkt, v1_0Ruleset);
+    assert.equal(legacyRes.ok, true, legacyRes.ok ? "" : legacyRes.reason);
+    const legacyLogA = legacyRes.state.combatLog?.[0]?.targets.find((t) => t.unitId === victimA.id);
+    assert.ok(legacyLogA);
+    assert.equal(legacyLogA.bloodSpent, 2, "Legacy single-target extraBloodDiceSpent must still spend 2 Blood");
+    assert.equal(legacyLogA.blessingSpent, 1, "Legacy single-target targetBlessingSpent must still spend 1 Blessing");
+    assert.equal(legacyRes.state.units[victimA.id]!.markers.blessing ?? 0, 0);
   });
 });

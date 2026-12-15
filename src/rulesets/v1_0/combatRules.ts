@@ -19,8 +19,10 @@ import {
 } from "../../engine/combat";
 import {
   computeCombinedAttackOdds,
+  computeInjuryOdds,
   type CombinedAttackOddsResult,
   type InjuryOddsInput,
+  type InjuryOddsResult,
 } from "../../engine/diceOdds";
 import {
   computeLoS25D,
@@ -1252,6 +1254,8 @@ export function extractUnitCombatActions(
           automaticSpreadInches: null,
           maxTargetsCount: 1,
           sinCostFixed: tier,
+          sinCostMin: 1,
+          sinCostMax: 3,
           isBurningInferno: true,
           enabled: avail.enabled,
           disabledReason: avail.reason,
@@ -1289,6 +1293,8 @@ export function extractUnitCombatActions(
           automaticSpreadInches: null,
           maxTargetsCount: tier,
           sinCostFixed: tier,
+          sinCostMin: 1,
+          sinCostMax: 3,
           isRainingBlood: true,
           enabled: avail.enabled,
           disabledReason: avail.reason,
@@ -1537,6 +1543,14 @@ export function resolveDefenderArmourSplit(
  * Tactical Combat Preview & Exact Closed-Form Odds Builder
  * ========================================================================== */
 
+export interface PerTargetInjuryModifiers {
+  spendTargetBlood?: number;
+  spendTargetBlessings?: number;
+  useBloodbath?: boolean;
+  manualInjuryDiceMod?: number;
+  manualFlatInjuryMod?: number;
+}
+
 export interface CombatAttackToggles {
   /** Attacker markers & spells */
   attackerBlessingSpent?: number;
@@ -1549,12 +1563,17 @@ export interface CombatAttackToggles {
   useExcruciate?: boolean; // Fiendbound Gatling Gun -> AUTOMATIC 2, RELOAD
   bowOfLetheMode?: "injury_dice" | "ignore_armour";
   ironMaidenCrushedInside?: boolean;
-  /** Target markers, reactions & manual overrides */
+  /** Target markers, reactions & manual overrides (legacy single-target fields) */
   useBloodbath?: boolean;
   extraBloodDiceSpent?: number; // Spent ON TOP OF Bloodbath cost (Fix #9)
+  spendTargetBlood?: number; // Alias for extraBloodDiceSpent
   targetBlessingSpent?: number;
+  spendTargetBlessings?: number; // Alias for targetBlessingSpent
   manualInjuryDiceMod?: number;
   manualInjuryFlatMod?: number;
+  manualFlatInjuryMod?: number; // Alias for manualInjuryFlatMod
+  /** Per-target injury modifiers keyed by target `unitId` (supports multi-target BLAST / splash). */
+  perTargetModifiers?: Readonly<Record<string, PerTargetInjuryModifiers>>;
   serpentMoonSinSpent?: 0 | 2 | 4 | 6;
   oracleBeastCloakPreview?: boolean;
   naamahriteOpponentIgnoreArmour?: boolean;
@@ -1926,7 +1945,7 @@ export function buildTargetDefenseProfile(input: {
     armourPiercingCount: apCount,
     weaponFlatMod,
     defenderReactionFlatMod,
-    manualFlatMod: toggles.manualInjuryFlatMod ?? 0,
+    manualFlatMod: toggles.manualInjuryFlatMod ?? toggles.manualFlatInjuryMod ?? 0,
   });
 
   const netInjuryOnCrit = computeNetInjuryModifier({
@@ -1937,7 +1956,7 @@ export function buildTargetDefenseProfile(input: {
     armourPiercingCount: apCount,
     weaponFlatMod,
     defenderReactionFlatMod,
-    manualFlatMod: toggles.manualInjuryFlatMod ?? 0,
+    manualFlatMod: toggles.manualInjuryFlatMod ?? toggles.manualFlatInjuryMod ?? 0,
   });
 
   const curBlood = targetState.markers.blood ?? 0;
@@ -2674,6 +2693,42 @@ export function buildCombatPreviewContext(input: {
   let odds: CombinedAttackOddsResult | null = null;
 
   if (oddsTargetUnit) {
+    const ptMod = toggles.perTargetModifiers?.[oddsTargetUnit.profile.id];
+    const hasPtMap = Boolean(
+      toggles.perTargetModifiers &&
+        Object.keys(toggles.perTargetModifiers).length > 0
+    );
+    const effUseBbToggle =
+      ptMod?.useBloodbath !== undefined
+        ? ptMod.useBloodbath
+        : !hasPtMap
+        ? Boolean(toggles.useBloodbath)
+        : false;
+    const effExtraBloodReq =
+      ptMod?.spendTargetBlood !== undefined
+        ? ptMod.spendTargetBlood
+        : !hasPtMap
+        ? toggles.extraBloodDiceSpent ?? toggles.spendTargetBlood ?? 0
+        : 0;
+    const effTargetBlessReq =
+      ptMod?.spendTargetBlessings !== undefined
+        ? ptMod.spendTargetBlessings
+        : !hasPtMap
+        ? toggles.targetBlessingSpent ?? toggles.spendTargetBlessings ?? 0
+        : 0;
+    const effManualInjDice =
+      ptMod?.manualInjuryDiceMod !== undefined
+        ? ptMod.manualInjuryDiceMod
+        : !hasPtMap
+        ? toggles.manualInjuryDiceMod ?? 0
+        : 0;
+    const effManualFlatMod =
+      ptMod?.manualFlatInjuryMod !== undefined
+        ? ptMod.manualFlatInjuryMod
+        : !hasPtMap
+        ? toggles.manualInjuryFlatMod ?? toggles.manualFlatInjuryMod ?? 0
+        : 0;
+
     targetDefense = buildTargetDefenseProfile({
       state,
       ruleset,
@@ -2690,24 +2745,29 @@ export function buildCombatPreviewContext(input: {
       toggles: {
         ...toggles,
         useBloodMagic: Boolean(toggles.useBloodMagic && bloodMagicAvailable),
+        useBloodbath: effUseBbToggle,
+        extraBloodDiceSpent: effExtraBloodReq,
+        targetBlessingSpent: effTargetBlessReq,
+        manualInjuryDiceMod: effManualInjDice,
+        manualInjuryFlatMod: effManualFlatMod,
       },
     });
 
     const curBlood = oddsTargetUnit.state.markers.blood ?? 0;
     const curBless = oddsTargetUnit.state.markers.blessing ?? 0;
     const useBb = Boolean(
-      toggles.useBloodbath && targetDefense.bloodbathAvailable
+      effUseBbToggle && targetDefense.bloodbathAvailable
     );
     const remBlood = useBb
       ? Math.max(0, curBlood - targetDefense.bloodbathCost)
       : curBlood;
     const extraBlood = Math.max(
       0,
-      Math.min(remBlood, Math.round(toggles.extraBloodDiceSpent ?? 0))
+      Math.min(remBlood, Math.round(effExtraBloodReq))
     );
     const blessSpent = Math.max(
       0,
-      Math.min(curBless, Math.round(toggles.targetBlessingSpent ?? 0))
+      Math.min(curBless, Math.round(effTargetBlessReq))
     );
 
     const keepCount = getInjuryKeepCount({
@@ -2867,6 +2927,252 @@ export function buildCombatPreviewContext(input: {
   };
 }
 
+export interface AffectedTargetInjuryPreview {
+  unitId: string;
+  profile: UnitProfile;
+  state: UnitState;
+  isPrimaryTarget: boolean;
+  isFriendlyToAttacker: boolean;
+  isMeleeChainSplash: boolean;
+  getsDirectOrScatterBaseHitBonus: boolean;
+  distanceFromCenter3D: number;
+  isDown: boolean;
+  hasUnspentTough: boolean;
+  bloodMarkers: number;
+  blessingMarkers: number;
+  defense: TargetDefenseProfile;
+  clampedModifiers: Required<PerTargetInjuryModifiers>;
+  conditionalInjuryOdds: InjuryOddsResult;
+}
+
+/**
+ * Computes the ordered list of currently affected target units for a locked combat preview:
+ * - Primary / closest enemy first, then remaining enemies, then any caught friendly units.
+ * - Evaluates each victim's independent `TargetDefenseProfile`, clamped `PerTargetInjuryModifiers`,
+ *   and conditional-on-hit `InjuryOddsResult` via `computeInjuryOdds`.
+ */
+export function buildAffectedTargetInjuryPreviews(input: {
+  state: MatchState;
+  ruleset: RulesetConstants;
+  preview: CombatPreviewContext;
+  perTargetModifiers?: Readonly<Record<string, PerTargetInjuryModifiers>>;
+  toggles?: CombatAttackToggles;
+  oracleBeastCloakUsed?: boolean;
+}): AffectedTargetInjuryPreview[] {
+  const { state, ruleset, preview } = input;
+  const { attackerProfile, action } = preview;
+  const toggles = input.toggles ?? {};
+  const perMap = input.perTargetModifiers ?? toggles.perTargetModifiers ?? {};
+
+  if (
+    action.isCharmOfAcedia ||
+    action.actionMode === "torture" ||
+    action.isRainingBlood ||
+    action.isDispassionateGaze
+  ) {
+    return [];
+  }
+
+  interface RawSlot {
+    profile: UnitProfile;
+    state: UnitState;
+    isPrimaryTarget: boolean;
+    isFriendlyToAttacker: boolean;
+    isMeleeChainSplash: boolean;
+    getsDirectOrScatterBaseHitBonus: boolean;
+    distanceFromCenter3D: number;
+  }
+
+  const rawSlots: RawSlot[] = [];
+
+  if (action.parsed.blastRadiusInches > 0 && preview.blastPreview) {
+    for (const h of preview.blastPreview.hits) {
+      const prof = findUnitProfile(state, h.unitId);
+      const uState = prof ? state.units[prof.id] : undefined;
+      if (!prof || !uState || isUnitNonBlocking(uState, ruleset.statusFlags)) {
+        continue;
+      }
+      rawSlots.push({
+        profile: prof,
+        state: uState,
+        isPrimaryTarget: h.isPrimaryTarget,
+        isFriendlyToAttacker: h.isFriendlyToAttacker,
+        isMeleeChainSplash: h.isMeleeChainSplash,
+        getsDirectOrScatterBaseHitBonus: h.getsDirectOrScatterBaseHitBonus,
+        distanceFromCenter3D: h.distanceFromCenter3D,
+      });
+    }
+  } else if (preview.targetUnit) {
+    const uState = preview.targetUnit.state;
+    if (!isUnitNonBlocking(uState, ruleset.statusFlags)) {
+      rawSlots.push({
+        profile: preview.targetUnit.profile,
+        state: uState,
+        isPrimaryTarget: true,
+        isFriendlyToAttacker:
+          preview.targetUnit.profile.side === attackerProfile.side,
+        isMeleeChainSplash: false,
+        getsDirectOrScatterBaseHitBonus: true,
+        distanceFromCenter3D: 0,
+      });
+    }
+  }
+
+  rawSlots.sort((a, b) => {
+    // 1. Enemies before caught friendlies
+    if (a.isFriendlyToAttacker !== b.isFriendlyToAttacker) {
+      return a.isFriendlyToAttacker ? 1 : -1;
+    }
+    // 2. Primary targeted unit first
+    if (a.isPrimaryTarget !== b.isPrimaryTarget) {
+      return a.isPrimaryTarget ? -1 : 1;
+    }
+    // 3. Direct / scatter-base hit bonus next
+    if (a.getsDirectOrScatterBaseHitBonus !== b.getsDirectOrScatterBaseHitBonus) {
+      return a.getsDirectOrScatterBaseHitBonus ? -1 : 1;
+    }
+    // 4. Closest to blast center first
+    if (Math.abs(a.distanceFromCenter3D - b.distanceFromCenter3D) > 1e-4) {
+      return a.distanceFromCenter3D - b.distanceFromCenter3D;
+    }
+    // 5. Deterministic code tie-break
+    return a.profile.code.localeCompare(b.profile.code);
+  });
+
+  const { catalog } = ruleset;
+  const attackerFactionId = resolveUnitEffectiveFactionId(
+    state,
+    catalog,
+    attackerProfile
+  );
+  const attackerMetrics = computeUnitWeregildAndStats({
+    state,
+    ruleset,
+    factionId: attackerFactionId,
+    profile: attackerProfile,
+  });
+  const attackerKws = new Set(attackerMetrics.keywords);
+  const attackerTokens = collectUnitTraitTokens(
+    attackerProfile,
+    catalog,
+    attackerFactionId ?? undefined
+  );
+
+  const clampModInt = (val: number | undefined, min: number, max: number): number => {
+    const n = typeof val === "number" && Number.isFinite(val) ? Math.round(val) : 0;
+    return Math.max(min, Math.min(max, n));
+  };
+
+  return rawSlots.map((slot) => {
+    const rawMod = perMap[slot.profile.id] ?? {};
+    const curBlood = Math.max(0, Math.round(slot.state.markers.blood ?? 0));
+    const curBless = Math.max(0, Math.round(slot.state.markers.blessing ?? 0));
+    const manualInjDice = clampModInt(rawMod.manualInjuryDiceMod, -6, 6);
+    const manualFlatMod = clampModInt(rawMod.manualFlatInjuryMod, -6, 6);
+    const serpentSin = slot.isPrimaryTarget
+      ? toggles.serpentMoonSinSpent ?? 0
+      : 0;
+
+    // First compute defense with requested Bloodbath flag so `bloodbathAvailable` & `bloodbathCost` are exact
+    const defense = buildTargetDefenseProfile({
+      state,
+      ruleset,
+      attackerProfile,
+      attackerFactionId,
+      attackerKws,
+      attackerTokens,
+      attackerDucatWeregild: attackerMetrics.costDucats,
+      action,
+      targetProfile: slot.profile,
+      targetState: slot.state,
+      isLongRange: preview.legality.isLongRange,
+      isPrimaryDirectOrScatterBaseTarget: slot.getsDirectOrScatterBaseHitBonus,
+      toggles: {
+        ...toggles,
+        useBloodMagic: Boolean(toggles.useBloodMagic && preview.bloodMagicAvailable),
+        useBloodbath: Boolean(rawMod.useBloodbath),
+        extraBloodDiceSpent: rawMod.spendTargetBlood ?? 0,
+        targetBlessingSpent: rawMod.spendTargetBlessings ?? 0,
+        manualInjuryDiceMod: manualInjDice,
+        manualInjuryFlatMod: manualFlatMod,
+        serpentMoonSinSpent: serpentSin,
+      },
+    });
+
+    const useBloodbath = Boolean(
+      rawMod.useBloodbath && defense.bloodbathAvailable
+    );
+    const maxExtraBlood = useBloodbath
+      ? Math.max(0, curBlood - defense.bloodbathCost)
+      : curBlood;
+    const spendTargetBlood = clampModInt(
+      rawMod.spendTargetBlood,
+      0,
+      maxExtraBlood
+    );
+    const spendTargetBlessings = clampModInt(
+      rawMod.spendTargetBlessings,
+      0,
+      curBless
+    );
+
+    const keepCount = getInjuryKeepCount({
+      isBloodbath: useBloodbath,
+      isDeadly: action.parsed.hasDeadly,
+      isTortureInstrument: Boolean(action.isTortureInstrument),
+    });
+
+    const conditionalInjuryOdds = computeInjuryOdds({
+      rulesetDice: ruleset.dice,
+      keepCount,
+      injuryDiceMod:
+        defense.baseInjuryDiceMod + spendTargetBlood - spendTargetBlessings,
+      netFlatMod: defense.netInjuryOnNormal.netFlatMod,
+      isBloodbath: useBloodbath,
+      forceMinorHit: Boolean(action.isTormentorChain),
+      forceTakenDown: false,
+      forceBloodOnly: false,
+      soporificSmogMinorToDown: defense.inSoporificSmog,
+      standfastDownToMinor: defense.hasStandfast,
+      minorCountsAsNoEffect: Boolean(
+        action.isNaamahriteScourge && toggles.naamahriteOpponentIgnoreArmour
+      ),
+      isGolem: defense.isGolem,
+      hasUnspentTough: defense.hasUnspentTough,
+      oracleBeastCloakActive: Boolean(
+        slot.isPrimaryTarget && input.oracleBeastCloakUsed
+      ),
+    });
+
+    return {
+      unitId: slot.profile.id,
+      profile: slot.profile,
+      state: slot.state,
+      isPrimaryTarget: slot.isPrimaryTarget,
+      isFriendlyToAttacker: slot.isFriendlyToAttacker,
+      isMeleeChainSplash: slot.isMeleeChainSplash,
+      getsDirectOrScatterBaseHitBonus: slot.getsDirectOrScatterBaseHitBonus,
+      distanceFromCenter3D: slot.distanceFromCenter3D,
+      isDown: slot.state.flags.includes("down"),
+      hasUnspentTough: defense.hasUnspentTough,
+      bloodMarkers: curBlood,
+      blessingMarkers: curBless,
+      defense: {
+        ...defense,
+        maxExtraBloodDice: maxExtraBlood,
+      },
+      clampedModifiers: {
+        spendTargetBlood,
+        spendTargetBlessings,
+        useBloodbath,
+        manualInjuryDiceMod: manualInjDice,
+        manualFlatInjuryMod: manualFlatMod,
+      },
+      conditionalInjuryOdds,
+    };
+  });
+}
+
 /* ============================================================================
  * Deterministic Combat Sub-Attack Executor (Produces Atomic State Commit Plan)
  * ========================================================================== */
@@ -2875,6 +3181,8 @@ export interface PerTargetInjuryDecision {
   useBloodbath?: boolean;
   extraBloodDiceSpent?: number;
   targetBlessingSpent?: number;
+  manualInjuryDiceMod?: number;
+  manualFlatInjuryMod?: number;
   serpentMoonSinSpent?: 0 | 2 | 4 | 6;
   serpentMoonSinDeductions?: readonly { unitId: string; amount: number }[];
   oracleBeastCloakUsed?: boolean;
@@ -2912,6 +3220,8 @@ export interface ExecuteCombatSubAttackInput {
   targetPoint?: { x: number; y: number; z: number } | null;
   toggles?: CombatAttackToggles;
   scatterAngleDeg?: number;
+  /** JSON-serializable per-target injury modifiers keyed by target `unitId`. */
+  perTargetModifiers?: Readonly<Record<string, PerTargetInjuryModifiers>>;
   perTargetDecisions?: Readonly<Record<string, PerTargetInjuryDecision>>;
   sinDeductionsOverride?: readonly { unitId: string; amount: number }[];
   bloodMagicSinDeductions?: readonly { unitId: string; amount: number }[];
@@ -3894,27 +4204,105 @@ export function executeCombatSubAttack(
     };
   };
 
+  const hasPerTargetModifiersMap = Boolean(
+    (input.perTargetModifiers &&
+      Object.keys(input.perTargetModifiers).length > 0) ||
+      (toggles.perTargetModifiers &&
+        Object.keys(toggles.perTargetModifiers).length > 0)
+  );
+
   for (const slot of hitSlots) {
-    const tDecision = input.perTargetDecisions?.[slot.profile.id] ?? {
-      useBloodbath:
-        slot.profile.id === effectiveTargetUnit?.profile.id
-          ? toggles.useBloodbath
-          : false,
-      extraBloodDiceSpent:
-        slot.profile.id === effectiveTargetUnit?.profile.id
-          ? toggles.extraBloodDiceSpent
-          : 0,
-      targetBlessingSpent:
-        slot.profile.id === effectiveTargetUnit?.profile.id
-          ? toggles.targetBlessingSpent
-          : 0,
+    const isPrimarySlot = slot.profile.id === effectiveTargetUnit?.profile.id;
+    const perMod =
+      input.perTargetModifiers?.[slot.profile.id] ??
+      toggles.perTargetModifiers?.[slot.profile.id];
+    const explicitDec = input.perTargetDecisions?.[slot.profile.id];
+
+    const resolvedUseBloodbath =
+      explicitDec?.useBloodbath !== undefined
+        ? explicitDec.useBloodbath
+        : perMod?.useBloodbath !== undefined
+        ? perMod.useBloodbath
+        : !hasPerTargetModifiersMap && isPrimarySlot
+        ? Boolean(toggles.useBloodbath)
+        : false;
+    const resolvedExtraBlood =
+      explicitDec?.extraBloodDiceSpent !== undefined
+        ? explicitDec.extraBloodDiceSpent
+        : perMod?.spendTargetBlood !== undefined
+        ? perMod.spendTargetBlood
+        : !hasPerTargetModifiersMap && isPrimarySlot
+        ? toggles.extraBloodDiceSpent ?? toggles.spendTargetBlood ?? 0
+        : 0;
+    const resolvedTargetBlessing =
+      explicitDec?.targetBlessingSpent !== undefined
+        ? explicitDec.targetBlessingSpent
+        : perMod?.spendTargetBlessings !== undefined
+        ? perMod.spendTargetBlessings
+        : !hasPerTargetModifiersMap && isPrimarySlot
+        ? toggles.targetBlessingSpent ?? toggles.spendTargetBlessings ?? 0
+        : 0;
+    const resolvedManualInjDice =
+      explicitDec?.manualInjuryDiceMod !== undefined
+        ? explicitDec.manualInjuryDiceMod
+        : perMod?.manualInjuryDiceMod !== undefined
+        ? perMod.manualInjuryDiceMod
+        : !hasPerTargetModifiersMap
+        ? toggles.manualInjuryDiceMod ?? 0
+        : 0;
+    const resolvedManualFlatMod =
+      explicitDec?.manualFlatInjuryMod !== undefined
+        ? explicitDec.manualFlatInjuryMod
+        : perMod?.manualFlatInjuryMod !== undefined
+        ? perMod.manualFlatInjuryMod
+        : !hasPerTargetModifiersMap
+        ? toggles.manualInjuryFlatMod ?? toggles.manualFlatInjuryMod ?? 0
+        : 0;
+
+    const tDecision: PerTargetInjuryDecision = {
+      ...(explicitDec ?? {}),
+      useBloodbath: resolvedUseBloodbath,
+      extraBloodDiceSpent: resolvedExtraBlood,
+      targetBlessingSpent: resolvedTargetBlessing,
+      manualInjuryDiceMod: resolvedManualInjDice,
+      manualFlatInjuryMod: resolvedManualFlatMod,
       serpentMoonSinSpent:
-        slot.profile.id === effectiveTargetUnit?.profile.id
-          ? toggles.serpentMoonSinSpent
-          : 0,
-      oracleBeastCloakUsed: false,
-      naamahriteOpponentIgnoreArmour: toggles.naamahriteOpponentIgnoreArmour,
+        explicitDec?.serpentMoonSinSpent ??
+        (isPrimarySlot ? toggles.serpentMoonSinSpent : 0),
+      oracleBeastCloakUsed: explicitDec?.oracleBeastCloakUsed ?? false,
+      naamahriteOpponentIgnoreArmour:
+        explicitDec?.naamahriteOpponentIgnoreArmour ??
+        toggles.naamahriteOpponentIgnoreArmour,
     };
+
+    // Account for live markers on this victim at the moment of its Injury Roll
+    // (including any pre-roll attacker spending if the attacker splashed themselves).
+    const priorDelta = deltaMap.get(slot.profile.id);
+    const liveVictimBlood = Math.max(
+      0,
+      Math.round(
+        (slot.state.markers.blood ?? 0) + (priorDelta?.markerDeltas.blood ?? 0)
+      )
+    );
+    const liveVictimBlessing = Math.max(
+      0,
+      Math.round(
+        (slot.state.markers.blessing ?? 0) +
+          (priorDelta?.markerDeltas.blessing ?? 0)
+      )
+    );
+    const liveSlotState: UnitState =
+      liveVictimBlood !== (slot.state.markers.blood ?? 0) ||
+      liveVictimBlessing !== (slot.state.markers.blessing ?? 0)
+        ? {
+            ...slot.state,
+            markers: {
+              ...slot.state.markers,
+              blood: liveVictimBlood,
+              blessing: liveVictimBlessing,
+            },
+          }
+        : slot.state;
 
     const def = buildTargetDefenseProfile({
       state,
@@ -3926,7 +4314,7 @@ export function executeCombatSubAttack(
       attackerDucatWeregild: attackerMetrics.costDucats,
       action,
       targetProfile: slot.profile,
-      targetState: slot.state,
+      targetState: liveSlotState,
       isLongRange: preview.legality.isLongRange,
       isPrimaryDirectOrScatterBaseTarget: slot.getsDirectOrScatterBaseBonus,
       toggles: {
@@ -3936,6 +4324,8 @@ export function executeCombatSubAttack(
         useBloodbath: tDecision.useBloodbath,
         extraBloodDiceSpent: tDecision.extraBloodDiceSpent,
         targetBlessingSpent: tDecision.targetBlessingSpent,
+        manualInjuryDiceMod: tDecision.manualInjuryDiceMod,
+        manualInjuryFlatMod: tDecision.manualFlatInjuryMod,
         serpentMoonSinSpent: tDecision.serpentMoonSinSpent,
         naamahriteOpponentIgnoreArmour:
           tDecision.naamahriteOpponentIgnoreArmour,
@@ -4053,8 +4443,8 @@ export function executeCombatSubAttack(
 
     const injury = resolveTargetInjury({
       rulesetDice: ruleset.dice,
-      targetCurrentBlood: slot.state.markers.blood ?? 0,
-      targetCurrentBlessing: slot.state.markers.blessing ?? 0,
+      targetCurrentBlood: liveVictimBlood,
+      targetCurrentBlessing: liveVictimBlessing,
       targetIsAlreadyDown: slot.state.flags.includes("down"),
       targetIsActiveInActivation:
         state.activeActivation?.unitId === slot.profile.id,

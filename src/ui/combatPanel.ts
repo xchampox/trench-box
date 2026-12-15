@@ -20,16 +20,19 @@ import type {
   Point2D,
 } from "../engine/types";
 import {
+  buildAffectedTargetInjuryPreviews,
   buildCombatPreviewContext,
   executeCombatSubAttack,
   extractUnitCombatActions,
   filterCombatActionsForMenuGroup,
   getEligibleSinDonors,
   sinAllocationMapToDeductions,
+  type AffectedTargetInjuryPreview,
   type CombatAttackToggles,
   type CombatPreviewContext,
   type PendingManualLedgeCheck,
   type PerTargetInjuryDecision,
+  type PerTargetInjuryModifiers,
   type UnitCombatActionOption,
 } from "../rulesets/v1_0";
 import type { ToastTone } from "./rightSidebar";
@@ -103,11 +106,17 @@ function renderDarkStepperHtml(opts: {
   step?: number;
   title?: string;
   disabled?: boolean;
+  dataAttrs?: Record<string, string>;
 }): string {
   const step = opts.step ?? 1;
   const bounds = computeDarkStepperBoundsState(opts.value, opts.min, opts.max);
   const inputDisabled = Boolean(opts.disabled || bounds.locked);
   const titleAttr = opts.title ? ` title="${escapeHtml(opts.title)}"` : "";
+  const extraData = opts.dataAttrs
+    ? Object.entries(opts.dataAttrs)
+        .map(([k, v]) => ` data-${escapeHtml(k)}="${escapeHtml(v)}"`)
+        .join("")
+    : "";
   return `
     <div class="cbt-stepper${inputDisabled ? " is-locked" : ""}" data-stepper-wrap="${escapeHtml(opts.id)}">
       <input
@@ -117,7 +126,7 @@ function renderDarkStepperHtml(opts: {
         min="${bounds.min}"
         max="${bounds.max}"
         step="${step}"
-        value="${bounds.clampedValue}"${titleAttr}${inputDisabled ? " disabled" : ""}
+        value="${bounds.clampedValue}"${titleAttr}${extraData}${inputDisabled ? " disabled" : ""}
       />
       <div class="cbt-stepper-arrows">
         <button
@@ -141,6 +150,18 @@ function renderDarkStepperHtml(opts: {
       </div>
     </div>
   `;
+}
+
+function readInputBoundAttr(
+  el: HTMLInputElement,
+  attr: "min" | "max" | "step"
+): number {
+  const rawProp = el[attr];
+  const raw =
+    typeof rawProp === "string" && rawProp.length > 0
+      ? rawProp
+      : el.getAttribute(attr) ?? "";
+  return Number.parseFloat(raw);
 }
 
 function parseManualDiceCsv(raw: string): number[] | null {
@@ -176,6 +197,7 @@ export class CombatPanel {
 
   // Transient UI state while targeting/resolving an attack
   private toggles: CombatAttackToggles = {};
+  private perTargetModifiers: Record<string, PerTargetInjuryModifiers> = {};
   private attackerSinAlloc: Record<string, number> = {};
   private attackerSinSeeded = false;
   private defenderSerpentSinAlloc: Record<string, number> = {};
@@ -412,8 +434,13 @@ export class CombatPanel {
     return true;
   }
 
+  getPerTargetModifiers(): Record<string, PerTargetInjuryModifiers> {
+    return structuredClone(this.perTargetModifiers);
+  }
+
   private resetTogglesForNewAction(): void {
     this.toggles = {};
+    this.perTargetModifiers = {};
     this.attackerSinAlloc = {};
     this.attackerSinSeeded = false;
     this.defenderSerpentSinAlloc = {};
@@ -562,6 +589,7 @@ export class CombatPanel {
       targetPoint,
       toggles: {
         ...this.toggles,
+        perTargetModifiers: this.perTargetModifiers,
         oracleBeastCloakPreview: this.oracleBeastCloakUsed,
         previousTargetId: ct.previousTargetId ?? null,
         lockedSameTargetId: ct.lockedSameTargetId ?? null,
@@ -901,6 +929,32 @@ export class CombatPanel {
       }
     }
 
+    const perTargetModifiersPayload: Record<string, PerTargetInjuryModifiers> =
+      {};
+    for (const [uid, mod] of Object.entries(this.perTargetModifiers)) {
+      if (
+        (mod.spendTargetBlood ?? 0) > 0 ||
+        (mod.spendTargetBlessings ?? 0) > 0 ||
+        Boolean(mod.useBloodbath) ||
+        (mod.manualInjuryDiceMod ?? 0) !== 0 ||
+        (mod.manualFlatInjuryMod ?? 0) !== 0
+      ) {
+        perTargetModifiersPayload[uid] = {
+          ...(mod.spendTargetBlood ? { spendTargetBlood: mod.spendTargetBlood } : {}),
+          ...(mod.spendTargetBlessings
+            ? { spendTargetBlessings: mod.spendTargetBlessings }
+            : {}),
+          ...(mod.useBloodbath ? { useBloodbath: true } : {}),
+          ...(mod.manualInjuryDiceMod
+            ? { manualInjuryDiceMod: mod.manualInjuryDiceMod }
+            : {}),
+          ...(mod.manualFlatInjuryMod
+            ? { manualFlatInjuryMod: mod.manualFlatInjuryMod }
+            : {}),
+        };
+      }
+    }
+
     const perTargetDecisions: Record<string, PerTargetInjuryDecision> = {};
     if (ct.lockedTargetUnitId) {
       const tgtProf = this.store.findUnitProfile(ct.lockedTargetUnitId);
@@ -943,9 +997,6 @@ export class CombatPanel {
         oracleDeds = sinAllocationMapToDeductions(defDonors, clampedOrc);
       }
       perTargetDecisions[ct.lockedTargetUnitId] = {
-        useBloodbath: this.toggles.useBloodbath,
-        extraBloodDiceSpent: this.toggles.extraBloodDiceSpent,
-        targetBlessingSpent: this.toggles.targetBlessingSpent,
         serpentMoonSinSpent: this.toggles.serpentMoonSinSpent,
         serpentMoonSinDeductions: serpentDeds,
         oracleBeastCloakUsed: this.oracleBeastCloakUsed,
@@ -1003,6 +1054,7 @@ export class CombatPanel {
         lockedSameTargetId: ct.lockedSameTargetId ?? null,
       },
       scatterAngleDeg: this.scatterAngleDeg,
+      perTargetModifiers: perTargetModifiersPayload,
       perTargetDecisions,
       sinDeductionsOverride,
       manualRedirectDie,
@@ -1093,6 +1145,7 @@ export class CombatPanel {
     this.toggles.useBloodbath = false;
     this.toggles.extraBloodDiceSpent = 0;
     this.toggles.targetBlessingSpent = 0;
+    this.perTargetModifiers = {};
     this.oracleBeastCloakUsed = false;
 
     // Build crisp toast summary
@@ -1349,11 +1402,197 @@ export class CombatPanel {
           targetPoint: ct.lockedTargetPoint,
           toggles: {
             ...this.toggles,
+            perTargetModifiers: this.perTargetModifiers,
             oracleBeastCloakPreview: this.oracleBeastCloakUsed,
             previousTargetId: ct.previousTargetId ?? null,
             lockedSameTargetId: ct.lockedSameTargetId ?? null,
           },
         });
+
+    const affectedTargetRows: AffectedTargetInjuryPreview[] = preview
+      ? buildAffectedTargetInjuryPreviews({
+          state,
+          ruleset,
+          preview,
+          perTargetModifiers: this.perTargetModifiers,
+          toggles: this.toggles,
+          oracleBeastCloakUsed: this.oracleBeastCloakUsed,
+        })
+      : [];
+
+    // Keep stored per-target modifiers clamped to live capacities for currently affected targets
+    for (const row of affectedTargetRows) {
+      if (this.perTargetModifiers[row.unitId]) {
+        this.perTargetModifiers[row.unitId] = { ...row.clampedModifiers };
+      }
+    }
+
+    const renderPerTargetRowHtml = (
+      row: AffectedTargetInjuryPreview,
+      idx: number
+    ): string => {
+      const uid = row.unitId;
+      const statusSuffix = `${row.isDown ? " ↓" : ""}${
+        row.hasUnspentTough ? " 🛡" : ""
+      }`;
+      const badgeHtml = row.isFriendlyToAttacker
+        ? `<span class="cbt-target-badge is-friendly" data-cbt-target-badge="${escapeHtml(
+            uid
+          )}" title="Friendly unit caught in blast/splash: [${escapeHtml(
+            row.profile.code
+          )}] ${escapeHtml(row.profile.name)}">⚠ [${escapeHtml(
+            row.profile.code
+          )} • FRIENDLY${statusSuffix}]</span>`
+        : `<span class="cbt-target-badge side-${
+            row.profile.side
+          }" data-cbt-target-badge="${escapeHtml(uid)}" title="[${escapeHtml(
+            row.profile.code
+          )}] ${escapeHtml(row.profile.name)}${
+            row.isDown ? " (Down)" : ""
+          }${row.hasUnspentTough ? " (TOUGH unspent)" : ""}">[🎯 ${escapeHtml(
+            row.profile.code
+          )}${statusSuffix}]</span>`;
+
+      const bbDiceLabel = action.parsed.hasDeadly
+        ? "4D6"
+        : action.isTortureInstrument
+        ? "2D6"
+        : "3D6";
+      const bbTitle = row.defense.bloodbathAvailable
+        ? `Bloodbath: spend ${row.defense.bloodbathCost}/${row.bloodMarkers} Blood on [${row.profile.code}] → ${bbDiceLabel}`
+        : `Bloodbath unavailable on [${row.profile.code}]: needs ${row.defense.bloodbathCost} Blood (has ${row.bloodMarkers})`;
+      const odds = row.conditionalInjuryOdds;
+      const downPct = formatOddsPercent(odds.downProb);
+      const killPct = formatOddsPercent(odds.outOfActionProb);
+      const minorPct = formatOddsPercent(odds.minorHitProb);
+      const oddsTitle = `Conditional-on-Hit Injury Odds for [${
+        row.profile.code
+      }]: Minor ${minorPct} • Down ${downPct}${
+        row.hasUnspentTough
+          ? ` (incl. Strip Tough ${formatOddsPercent(odds.stripToughProb)})`
+          : ""
+      } • Kill ${killPct} (${odds.poolSize}D6 keep ${odds.keepCount}, net flat ${
+        odds.netFlatMod >= 0 ? `+${odds.netFlatMod}` : `${odds.netFlatMod}`
+      })`;
+
+      return `
+        <div class="cbt-target-row${
+          row.isFriendlyToAttacker ? " is-friendly" : ""
+        }" data-cbt-target-row="${escapeHtml(
+        uid
+      )}" data-cbt-target-code="${escapeHtml(row.profile.code)}">
+          ${badgeHtml}
+          <div class="cbt-target-controls">
+            <div class="cbt-bar-stepper-cell" title="Spend [${escapeHtml(
+              row.profile.code
+            )}] Blood Markers (+1 Injury Dice each, max ${
+        row.defense.maxExtraBloodDice
+      })">
+              <span class="cbt-bar-lbl">Blood <em>/${
+                row.defense.maxExtraBloodDice
+              }</em></span>
+              ${renderDarkStepperHtml({
+                id: `cbt-pt-blood-${idx}`,
+                min: 0,
+                max: row.defense.maxExtraBloodDice,
+                value: row.clampedModifiers.spendTargetBlood,
+                dataAttrs: {
+                  "pt-uid": uid,
+                  "pt-field": "spendTargetBlood",
+                },
+              })}
+            </div>
+            <div class="cbt-bar-stepper-cell" title="[${escapeHtml(
+              row.profile.code
+            )}] spends Blessing Markers (−1 Injury Dice each, max ${
+        row.blessingMarkers
+      })">
+              <span class="cbt-bar-lbl">Bless <em>/${
+                row.blessingMarkers
+              }</em></span>
+              ${renderDarkStepperHtml({
+                id: `cbt-pt-bless-${idx}`,
+                min: 0,
+                max: row.blessingMarkers,
+                value: row.clampedModifiers.spendTargetBlessings,
+                dataAttrs: {
+                  "pt-uid": uid,
+                  "pt-field": "spendTargetBlessings",
+                },
+              })}
+            </div>
+            <button
+              type="button"
+              class="mini-chip bloodbath-chip cbt-pt-bb-btn${
+                row.clampedModifiers.useBloodbath ? " active" : ""
+              }"
+              data-pt-bloodbath="${escapeHtml(uid)}"
+              ${!row.defense.bloodbathAvailable ? "disabled" : ""}
+              title="${escapeHtml(bbTitle)}"
+            >🩸 Bloodbath (${row.defense.bloodbathCost}/${
+        row.bloodMarkers
+      }→${bbDiceLabel})</button>
+            <div class="cbt-bar-stepper-cell" title="Manual Injury ±DICE for [${escapeHtml(
+              row.profile.code
+            )}]">
+              <span class="cbt-bar-lbl">±InjD</span>
+              ${renderDarkStepperHtml({
+                id: `cbt-pt-injd-${idx}`,
+                min: -6,
+                max: 6,
+                value: row.clampedModifiers.manualInjuryDiceMod,
+                dataAttrs: {
+                  "pt-uid": uid,
+                  "pt-field": "manualInjuryDiceMod",
+                },
+              })}
+            </div>
+            <div class="cbt-bar-stepper-cell" title="Manual Flat Injury Modifier for [${escapeHtml(
+              row.profile.code
+            )}]">
+              <span class="cbt-bar-lbl">±Flat</span>
+              ${renderDarkStepperHtml({
+                id: `cbt-pt-flat-${idx}`,
+                min: -6,
+                max: 6,
+                value: row.clampedModifiers.manualFlatInjuryMod,
+                dataAttrs: {
+                  "pt-uid": uid,
+                  "pt-field": "manualFlatInjuryMod",
+                },
+              })}
+            </div>
+          </div>
+          <span class="cbt-target-odds-pill" data-pt-odds="${escapeHtml(
+            uid
+          )}" title="${escapeHtml(
+        oddsTitle
+      )}">Down ${downPct} • Kill ${killPct}</span>
+        </div>
+      `;
+    };
+
+    const actionHasInjuryRoll =
+      !action.isCharmOfAcedia &&
+      action.actionMode !== "torture" &&
+      !action.isRainingBlood &&
+      !action.isDispassionateGaze;
+
+    const perTargetSectionHtml = !actionHasInjuryRoll
+      ? ""
+      : affectedTargetRows.length === 0
+      ? ct.lockedTargetPoint ||
+        (action.parsed.blastRadiusInches > 0 && Boolean(preview?.blastPreview))
+        ? `<div class="cbt-targets-section is-empty"><span class="cbt-target-empty">No models inside blast radius</span></div>`
+        : ""
+      : affectedTargetRows.length === 1
+      ? `<div class="cbt-targets-section is-single">${renderPerTargetRowHtml(
+          affectedTargetRows[0],
+          0
+        )}</div>`
+      : `<div class="cbt-targets-section is-multi"><div class="cbt-targets-scroll">${affectedTargetRows
+          .map((r, i) => renderPerTargetRowHtml(r, i))
+          .join("")}</div></div>`;
 
     const subTotal =
       action.canExcruciate && this.toggles.useExcruciate
@@ -1529,8 +1768,6 @@ export class CombatPanel {
     const tgtState = ct.lockedTargetUnitId
       ? state.units[ct.lockedTargetUnitId]
       : undefined;
-    const tgtBloodMax = tgtState?.markers.blood ?? 0;
-    const tgtBlessMax = tgtState?.markers.blessing ?? 0;
 
     // Compute attacker & defender Sin Donor Chips (for Spells, Black Heart, Blood Magic, Serpent Moon, Oracle Cloak)
     const attackerSinDonors = getEligibleSinDonors(
@@ -1540,6 +1777,12 @@ export class CombatPanel {
       attacker.id
     );
     const spellBaseSinCost = subIdx === 1 ? action.sinCostFixed ?? 0 : 0;
+    const spellMaxSinCost =
+      subIdx === 1 &&
+      (action.isBurningInferno || action.isRainingBlood) &&
+      !biCastLocked
+        ? Math.max(spellBaseSinCost, action.sinCostMax ?? spellBaseSinCost)
+        : spellBaseSinCost;
     const activeBlackHeartSin =
       this.toggles.useBlackHeart && preview?.blackHeartAvailable ? 1 : 0;
     const activeBloodMagicSin =
@@ -1548,6 +1791,8 @@ export class CombatPanel {
         : 0;
     const totalAttackerSinCost =
       spellBaseSinCost + activeBlackHeartSin + activeBloodMagicSin;
+    const maxAttackerSinCost =
+      spellMaxSinCost + activeBlackHeartSin + activeBloodMagicSin;
     if (totalAttackerSinCost > 0) {
       if (!this.attackerSinSeeded) {
         this.attackerSinAlloc = seedFrontlineSinAllocation(
@@ -1604,6 +1849,8 @@ export class CombatPanel {
             groupKey: "cbt-atk-sin",
             donors: attackerSinDonors,
             cost: totalAttackerSinCost,
+            maxSinCost: maxAttackerSinCost,
+            sinCostStep: 1,
             allocation: this.attackerSinAlloc,
             label: attackerSinLabels.join(" + "),
             shortfallPrompt: attackerSinShortfallPrompt,
@@ -1703,7 +1950,7 @@ export class CombatPanel {
       ? `<div class="cbt-diving-pill">🦅 +1D Diving Charge Armed (Next Melee Attack Only)</div>`
       : "";
 
-    // Marker & Court Reaction Controls
+    // Marker & Court Reaction Controls (Attacker / Success Roll modifiers separated from Per-Target Injury rows)
     const controlsHtml = action.isCharmOfAcedia
       ? attackerSinChipsHtml
       : `
@@ -1730,76 +1977,23 @@ export class CombatPanel {
                     value: this.toggles.attackerBloodSpentByOpponent ?? 0,
                   })}
                 </div>
-              `
-              : ""
-          }
-          ${
-            def && action.actionMode !== "torture" && action.rollKind !== "no_roll"
-              ? `
                 <div class="cbt-ctrl-item">
-                  <span>Tgt Blood (+1 InjD/${def.maxExtraBloodDice})</span>
+                  <span>Manual ±ActD</span>
                   ${renderDarkStepperHtml({
-                    id: "cbt-tgt-blood",
-                    min: 0,
-                    max: def.maxExtraBloodDice,
-                    value: Math.min(
-                      def.maxExtraBloodDice,
-                      this.toggles.extraBloodDiceSpent ?? 0
-                    ),
-                  })}
-                </div>
-                <div class="cbt-ctrl-item">
-                  <span>Tgt Blessing (−1 InjD/${tgtBlessMax})</span>
-                  ${renderDarkStepperHtml({
-                    id: "cbt-tgt-bless",
-                    min: 0,
-                    max: tgtBlessMax,
-                    value: this.toggles.targetBlessingSpent ?? 0,
+                    id: "cbt-man-actd",
+                    min: -6,
+                    max: 6,
+                    value: this.toggles.manualActionDiceMod ?? 0,
+                    title: "Manual Action ±DICE",
                   })}
                 </div>
               `
               : ""
           }
-          <div class="cbt-ctrl-item cbt-ctrl-item-wide">
-            <span>Manual ±ActD / ±InjD / ±Flat</span>
-            <div class="cbt-triple-num">
-              ${renderDarkStepperHtml({
-                id: "cbt-man-actd",
-                min: -6,
-                max: 6,
-                value: this.toggles.manualActionDiceMod ?? 0,
-                title: "Manual Action ±DICE",
-              })}
-              ${renderDarkStepperHtml({
-                id: "cbt-man-injd",
-                min: -6,
-                max: 6,
-                value: this.toggles.manualInjuryDiceMod ?? 0,
-                title: "Manual Injury ±DICE",
-              })}
-              ${renderDarkStepperHtml({
-                id: "cbt-man-flat",
-                min: -6,
-                max: 6,
-                value: this.toggles.manualInjuryFlatMod ?? 0,
-                title: "Manual Flat Injury Modifier",
-              })}
-            </div>
-          </div>
         </div>
+        ${perTargetSectionHtml}
 
         <div class="chip-wrap cbt-reaction-chips">
-          ${
-            def?.bloodbathAvailable
-              ? `<button type="button" class="mini-chip bloodbath-chip ${
-                  this.toggles.useBloodbath ? "active" : ""
-                }" id="cbt-tog-bloodbath">🩸 Bloodbath (${
-                  def.bloodbathCost
-                }/${tgtBloodMax} Blood → ${
-                  action.parsed.hasDeadly ? "4D6!" : action.isTortureInstrument ? "2D6" : "3D6"
-                })</button>`
-              : ""
-          }
           ${
             action.isBowOfLethe
               ? `<button type="button" class="mini-chip active" id="cbt-tog-bow">🏹 Bow of Lethe: ${
@@ -2141,19 +2335,6 @@ export class CombatPanel {
                     : "Ign Arm"
                 }</button>`
               : "",
-            def?.bloodbathAvailable
-              ? `<button type="button" class="mini-chip bloodbath-chip ${
-                  this.toggles.useBloodbath ? "active" : ""
-                }" id="cbt-tog-bloodbath" title="Spend ${def.bloodbathCost}/${tgtBloodMax} Blood on target for Bloodbath">🩸 Bloodbath (${
-                  def.bloodbathCost
-                }/${tgtBloodMax}→${
-                  action.parsed.hasDeadly
-                    ? "4D6"
-                    : action.isTortureInstrument
-                    ? "2D6"
-                    : "3D6"
-                })</button>`
-              : "",
             action.canExcruciate
               ? `<button type="button" class="mini-chip ${
                   this.toggles.useExcruciate ? "active" : ""
@@ -2213,34 +2394,14 @@ export class CombatPanel {
                   value: this.toggles.attackerBloodSpentByOpponent ?? 0,
                 })}
               </div>
-            </div>
-          `
-          : "";
-
-      const tgtStepperGroupHtml =
-        def && action.actionMode !== "torture" && action.rollKind !== "no_roll"
-          ? `
-            ${atkStepperGroupHtml ? `<span class="cbt-bar-vsep" aria-hidden="true"></span>` : ""}
-            <div class="cbt-bar-step-group">
-              <div class="cbt-bar-stepper-cell" title="Spend Target Blood Markers (+1 Injury Dice each, max ${def.maxExtraBloodDice})">
-                <span class="cbt-bar-lbl">Tgt Blood <em>/${def.maxExtraBloodDice}</em></span>
+              <div class="cbt-bar-stepper-cell" title="Manual Action ±DICE">
+                <span class="cbt-bar-lbl">±ActD</span>
                 ${renderDarkStepperHtml({
-                  id: "cbt-tgt-blood",
-                  min: 0,
-                  max: def.maxExtraBloodDice,
-                  value: Math.min(
-                    def.maxExtraBloodDice,
-                    this.toggles.extraBloodDiceSpent ?? 0
-                  ),
-                })}
-              </div>
-              <div class="cbt-bar-stepper-cell" title="Target spends Blessing Markers (−1 Injury Dice each, max ${tgtBlessMax})">
-                <span class="cbt-bar-lbl">Tgt Bless <em>/${tgtBlessMax}</em></span>
-                ${renderDarkStepperHtml({
-                  id: "cbt-tgt-bless",
-                  min: 0,
-                  max: tgtBlessMax,
-                  value: this.toggles.targetBlessingSpent ?? 0,
+                  id: "cbt-man-actd",
+                  min: -6,
+                  max: 6,
+                  value: this.toggles.manualActionDiceMod ?? 0,
+                  title: "Manual Action ±DICE",
                 })}
               </div>
             </div>
@@ -2319,56 +2480,31 @@ export class CombatPanel {
         .filter(Boolean)
         .join("");
 
-      const row2Html = action.isCharmOfAcedia
-        ? ""
-        : `
-          <div class="cbt-bar-row cbt-bar-row-2">
-            ${atkStepperGroupHtml}
-            ${tgtStepperGroupHtml}
-            ${
-              atkStepperGroupHtml || tgtStepperGroupHtml
-                ? `<span class="cbt-bar-vsep" aria-hidden="true"></span>`
-                : ""
-            }
-            <div class="cbt-bar-step-group cbt-bar-manual-group">
-              <div class="cbt-bar-stepper-cell" title="Manual Action ±DICE">
-                <span class="cbt-bar-lbl">±ActD</span>
-                ${renderDarkStepperHtml({
-                  id: "cbt-man-actd",
-                  min: -6,
-                  max: 6,
-                  value: this.toggles.manualActionDiceMod ?? 0,
-                  title: "Manual Action ±DICE",
-                })}
-              </div>
-              <div class="cbt-bar-stepper-cell" title="Manual Injury ±DICE">
-                <span class="cbt-bar-lbl">±InjD</span>
-                ${renderDarkStepperHtml({
-                  id: "cbt-man-injd",
-                  min: -6,
-                  max: 6,
-                  value: this.toggles.manualInjuryDiceMod ?? 0,
-                  title: "Manual Injury ±DICE",
-                })}
-              </div>
-              <div class="cbt-bar-stepper-cell" title="Manual Flat Injury Modifier">
-                <span class="cbt-bar-lbl">±Flat</span>
-                ${renderDarkStepperHtml({
-                  id: "cbt-man-flat",
-                  min: -6,
-                  max: 6,
-                  value: this.toggles.manualInjuryFlatMod ?? 0,
-                  title: "Manual Flat Injury Modifier",
-                })}
-              </div>
+      const row2HasAttackerCtrls = Boolean(
+        atkStepperGroupHtml || specialInlineSteppersHtml
+      );
+      const row2Html =
+        action.isCharmOfAcedia || !row2HasAttackerCtrls
+          ? ""
+          : `
+            <div class="cbt-bar-row cbt-bar-row-2">
+              ${atkStepperGroupHtml}
+              ${
+                atkStepperGroupHtml && specialInlineSteppersHtml
+                  ? `<span class="cbt-bar-vsep" aria-hidden="true"></span>`
+                  : ""
+              }
+              ${
+                specialInlineSteppersHtml
+                  ? `<div class="cbt-bar-step-group">${specialInlineSteppersHtml}</div>`
+                  : ""
+              }
             </div>
-            ${
-              specialInlineSteppersHtml
-                ? `<span class="cbt-bar-vsep" aria-hidden="true"></span><div class="cbt-bar-step-group">${specialInlineSteppersHtml}</div>`
-                : ""
-            }
-          </div>
-        `;
+          `;
+
+      const perTargetSubStripHtml = perTargetSectionHtml
+        ? `<div class="cbt-bar-substrip cbt-bar-targets-strip">${perTargetSectionHtml}</div>`
+        : "";
 
       const sinSubStripContent = [
         attackerSinChipsHtml,
@@ -2443,6 +2579,7 @@ export class CombatPanel {
         </div>
         ${extraRainingTargetsHtml}
         ${row2Html}
+        ${perTargetSubStripHtml}
         ${sinSubStripHtml}
         ${physSubStripHtml}
       `;
@@ -2509,6 +2646,7 @@ export class CombatPanel {
       activeBlackHeartSin,
       activeBloodMagicSin,
       totalAttackerSinCost,
+      maxAttackerSinCost,
       defenderSinDonors,
       activeSerpentSin,
       oracleCloakActive: oracleCloakActiveNow,
@@ -2519,8 +2657,8 @@ export class CombatPanel {
   private syncStepperArrowStates(input: HTMLInputElement): void {
     const wrap = input.closest<HTMLElement>("[data-stepper-wrap]");
     if (!wrap) return;
-    const min = Number.parseFloat(input.min);
-    const max = Number.parseFloat(input.max);
+    const min = readInputBoundAttr(input, "min");
+    const max = readInputBoundAttr(input, "max");
     const val = Number.parseFloat(input.value);
     const bounds = computeDarkStepperBoundsState(
       Number.isFinite(val) ? val : 0,
@@ -2547,6 +2685,7 @@ export class CombatPanel {
       activeBlackHeartSin: number;
       activeBloodMagicSin: number;
       totalAttackerSinCost: number;
+      maxAttackerSinCost: number;
       defenderSinDonors: ReturnType<typeof getEligibleSinDonors>;
       activeSerpentSin: number;
       oracleCloakActive: boolean;
@@ -2588,10 +2727,33 @@ export class CombatPanel {
         groupKey: "cbt-atk-sin",
         donors: sinCtx.attackerSinDonors,
         cost: sinCtx.totalAttackerSinCost,
+        maxSinCost: sinCtx.maxAttackerSinCost,
+        sinCostStep: 1,
         currentAllocation: this.attackerSinAlloc,
-        onChange: (next) => {
+        onAutoBumpRequiredCost: (newTotalCost, nextAlloc) => {
+          const nextSpellTier = Math.max(
+            1,
+            Math.min(
+              action.sinCostMax ?? 3,
+              newTotalCost - sinCtx.activeBlackHeartSin - sinCtx.activeBloodMagicSin
+            )
+          );
+          this.attackerSinAlloc = nextAlloc;
+          this.attackerSinSeeded = true;
+          if (action.isBurningInferno || action.isRainingBlood) {
+            this.store.patchCombatTargeting({
+              actionKey: `spell:${action.sourceId}:${nextSpellTier}`,
+              sinCost: nextSpellTier,
+            });
+          } else {
+            this.render();
+          }
+        },
+        onChange: (next, newCost) => {
           this.attackerSinAlloc = next;
-          this.render();
+          if (newCost === undefined || newCost === sinCtx.totalAttackerSinCost) {
+            this.render();
+          }
         },
       });
     }
@@ -2723,8 +2885,8 @@ export class CombatPanel {
         this.syncStepperArrowStates(el);
       });
       el.addEventListener("change", () => {
-        const min = Number.parseFloat(el.min);
-        const max = Number.parseFloat(el.max);
+        const min = readInputBoundAttr(el, "min");
+        const max = readInputBoundAttr(el, "max");
         const parsed = Number.parseInt(el.value, 10);
         const clamped = computeDarkStepperBoundsState(
           Number.isFinite(parsed) ? parsed : 0,
@@ -2747,9 +2909,9 @@ export class CombatPanel {
             `#${targetId}`
           );
           if (!input || input.disabled) return;
-          const min = Number.parseFloat(input.min);
-          const max = Number.parseFloat(input.max);
-          const step = Number.parseFloat(input.step);
+          const min = readInputBoundAttr(input, "min");
+          const max = readInputBoundAttr(input, "max");
+          const step = readInputBoundAttr(input, "step");
           const cur = Number.parseFloat(input.value);
           const next = stepDarkStepperValue(
             Number.isFinite(cur) ? cur : 0,
@@ -2771,20 +2933,8 @@ export class CombatPanel {
     bindNum("#cbt-atk-blood", (v) => {
       this.toggles.attackerBloodSpentByOpponent = Math.max(0, v);
     });
-    bindNum("#cbt-tgt-blood", (v) => {
-      this.toggles.extraBloodDiceSpent = Math.max(0, v);
-    });
-    bindNum("#cbt-tgt-bless", (v) => {
-      this.toggles.targetBlessingSpent = Math.max(0, v);
-    });
     bindNum("#cbt-man-actd", (v) => {
       this.toggles.manualActionDiceMod = v;
-    });
-    bindNum("#cbt-man-injd", (v) => {
-      this.toggles.manualInjuryDiceMod = v;
-    });
-    bindNum("#cbt-man-flat", (v) => {
-      this.toggles.manualInjuryFlatMod = v;
     });
     bindNum("#cbt-mortal-cnt", (v) => {
       this.mortalSufferingCount = Math.max(0, v);
@@ -2799,17 +2949,60 @@ export class CombatPanel {
       this.scatterAngleDeg = ((v % 360) + 360) % 360;
     });
 
+    // Bind per-target injury steppers (`Blood /N`, `Bless /N`, `±InjD`, `±Flat`)
+    this.panelEl
+      .querySelectorAll<HTMLInputElement>("input[data-pt-uid][data-pt-field]")
+      .forEach((el) => {
+        const uid = el.dataset.ptUid;
+        const field = el.dataset.ptField as
+          | "spendTargetBlood"
+          | "spendTargetBlessings"
+          | "manualInjuryDiceMod"
+          | "manualFlatInjuryMod"
+          | undefined;
+        if (!uid || !field) return;
+        this.syncStepperArrowStates(el);
+        el.addEventListener("input", () => {
+          this.syncStepperArrowStates(el);
+        });
+        el.addEventListener("change", () => {
+          const min = readInputBoundAttr(el, "min");
+          const max = readInputBoundAttr(el, "max");
+          const parsed = Number.parseInt(el.value, 10);
+          const clamped = computeDarkStepperBoundsState(
+            Number.isFinite(parsed) ? parsed : 0,
+            Number.isFinite(min) ? min : -999,
+            Number.isFinite(max) ? max : 999
+          ).clampedValue;
+          const prev = this.perTargetModifiers[uid] ?? {};
+          this.perTargetModifiers[uid] = {
+            ...prev,
+            [field]: clamped,
+          };
+          this.render();
+        });
+      });
+
+    // Bind per-target Bloodbath toggles
+    this.panelEl
+      .querySelectorAll<HTMLButtonElement>("[data-pt-bloodbath]")
+      .forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const uid = btn.dataset.ptBloodbath;
+          if (!uid || btn.disabled) return;
+          const prev = this.perTargetModifiers[uid] ?? {};
+          this.perTargetModifiers[uid] = {
+            ...prev,
+            useBloodbath: !prev.useBloodbath,
+          };
+          this.render();
+        });
+      });
+
     this.panelEl
       .querySelector<HTMLSelectElement>("#cbt-mortal-rec")
       ?.addEventListener("change", (e) => {
         this.mortalSufferingRecipientId = (e.target as HTMLSelectElement).value;
-      });
-
-    this.panelEl
-      .querySelector<HTMLButtonElement>("#cbt-tog-bloodbath")
-      ?.addEventListener("click", () => {
-        this.toggles.useBloodbath = !this.toggles.useBloodbath;
-        this.render();
       });
 
     this.panelEl

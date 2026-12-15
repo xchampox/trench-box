@@ -71,7 +71,45 @@ import {
   isSinAllocationComplete,
   renderSinDonorChipsHtml,
   seedFrontlineSinAllocation,
+  topUpDeltaSinAllocation,
 } from "./sinDonorChips";
+
+export function resolveSpellSinCostBounds(
+  spellId: string,
+  knownSpells: ReadonlyArray<{
+    id: string;
+    costHint: number;
+    maxCostHint?: number;
+    costStep?: number;
+  }>,
+  currentCost: number
+): { maxSinCost: number; sinCostStep: number } {
+  const cur = Math.max(0, Math.round(currentCost));
+  if (spellId === "__custom__") {
+    return { maxSinCost: Math.max(6, cur), sinCostStep: 1 };
+  }
+  const matched = knownSpells.find((s) => s.id === spellId);
+  if (matched) {
+    const maxHint = Math.max(
+      matched.costHint,
+      matched.maxCostHint ?? matched.costHint
+    );
+    return {
+      maxSinCost: Math.max(cur, maxHint),
+      sinCostStep: Math.max(1, matched.costStep ?? 1),
+    };
+  }
+  if (
+    spellId === "up_goetic_burninginferno" ||
+    spellId === "up_rainingblood"
+  ) {
+    return { maxSinCost: Math.max(cur, 3), sinCostStep: 1 };
+  }
+  if (spellId === "up_blessingoftheserpentmoon") {
+    return { maxSinCost: Math.max(cur, 6), sinCostStep: 2 };
+  }
+  return { maxSinCost: cur, sinCostStep: 1 };
+}
 
 export interface ActivationBarActionGuard {
   suppressCombatAndActivation: boolean;
@@ -1394,16 +1432,22 @@ export class ActivationBar {
             id: "entropys_arrow",
             name: "Entropy's Arrow",
             costHint: 1,
+            maxCostHint: 1,
+            costStep: 1,
           },
           {
             id: "up_goetic_sloth_charmofacedia",
             name: "Charm of Acedia",
             costHint: 1,
+            maxCostHint: 1,
+            costStep: 1,
           },
           {
             id: "up_goetic_burninginferno",
             name: "Burning Inferno",
             costHint: 1,
+            maxCostHint: 3,
+            costStep: 1,
           },
         ]
           .filter((p) => !econ.knownSpells.some((k) => k.id === p.id))
@@ -1471,12 +1515,20 @@ export class ActivationBar {
           "up_goetic_pride_lightofsamael",
         ].includes(this.selectedSpellId);
 
+      const spellSinBounds = resolveSpellSinCostBounds(
+        this.selectedSpellId,
+        presetSpells,
+        this.spellSinCost
+      );
+
       const donorChipsHtml =
         this.spellSinCost > 0
           ? renderSinDonorChipsHtml({
               groupKey: "act-spell-sin",
               donors: sinDonors,
               cost: this.spellSinCost,
+              maxSinCost: spellSinBounds.maxSinCost,
+              sinCostStep: spellSinBounds.sinCostStep,
               allocation: this.spellSinAlloc,
             })
           : "";
@@ -3252,11 +3304,22 @@ export class ActivationBar {
         profile.id
       );
 
+      const spellSinBounds = resolveSpellSinCostBounds(
+        this.selectedSpellId,
+        econ.knownSpells,
+        this.spellSinCost
+      );
+
       bindSinDonorChipEvents(this.rootEl, {
         groupKey: "act-spell-sin",
         donors: spellSinDonors,
         cost: this.spellSinCost,
+        maxSinCost: spellSinBounds.maxSinCost,
+        sinCostStep: spellSinBounds.sinCostStep,
         currentAllocation: this.spellSinAlloc,
+        onAutoBumpRequiredCost: (newCost) => {
+          this.spellSinCost = Math.min(6, Math.max(0, newCost));
+        },
         onChange: (next) => {
           this.spellSinAlloc = next;
           this.render();
@@ -3270,11 +3333,18 @@ export class ActivationBar {
           const match = econ.knownSpells.find(
             (s) => s.id === this.selectedSpellId
           );
-          if (match) this.spellSinCost = match.costHint;
-          this.spellSinAlloc = reconcileSinDonorAllocation(
+          if (match) {
+            this.spellSinCost = match.costHint;
+          } else if (
+            this.selectedSpellId === "up_goetic_burninginferno" ||
+            this.selectedSpellId === "entropys_arrow" ||
+            this.selectedSpellId === "up_goetic_sloth_charmofacedia"
+          ) {
+            this.spellSinCost = 1;
+          }
+          this.spellSinAlloc = seedFrontlineSinAllocation(
             spellSinDonors,
-            this.spellSinCost,
-            this.spellSinAlloc
+            this.spellSinCost
           );
           this.render();
         });
@@ -3289,7 +3359,7 @@ export class ActivationBar {
         .querySelector<HTMLButtonElement>("#act-spell-cost-dec")
         ?.addEventListener("click", () => {
           this.spellSinCost = Math.max(0, this.spellSinCost - 1);
-          this.spellSinAlloc = reconcileSinDonorAllocation(
+          this.spellSinAlloc = clampManualSinAllocation(
             spellSinDonors,
             this.spellSinCost,
             this.spellSinAlloc
@@ -3300,11 +3370,14 @@ export class ActivationBar {
       this.rootEl
         .querySelector<HTMLButtonElement>("#act-spell-cost-inc")
         ?.addEventListener("click", () => {
+          const prev = this.spellSinCost;
           this.spellSinCost = Math.min(6, this.spellSinCost + 1);
-          this.spellSinAlloc = reconcileSinDonorAllocation(
+          const delta = Math.max(0, this.spellSinCost - prev);
+          this.spellSinAlloc = topUpDeltaSinAllocation(
             spellSinDonors,
-            this.spellSinCost,
-            this.spellSinAlloc
+            this.spellSinAlloc,
+            delta,
+            this.spellSinCost
           );
           this.render();
         });

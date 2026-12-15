@@ -2218,6 +2218,8 @@ export interface UnitSpellOption {
   id: string;
   name: string;
   costHint: number;
+  maxCostHint?: number;
+  costStep?: number;
   castsThisActivation: number;
   maxCastsPerActivation: number;
   locked: boolean;
@@ -2293,9 +2295,50 @@ export function extractUnitRangedWeapons(
 export function extractUnitKnownSpells(
   profile: UnitProfile,
   catalog: RulesetCatalog
-): { id: string; name: string; costHint: number }[] {
-  const out: { id: string; name: string; costHint: number }[] = [];
+): { id: string; name: string; costHint: number; maxCostHint?: number; costStep?: number }[] {
+  const out: {
+    id: string;
+    name: string;
+    costHint: number;
+    maxCostHint?: number;
+    costStep?: number;
+  }[] = [];
   const seen = new Set<string>();
+
+  const parseSinCostSpec = (
+    sinCost: number | string | null | undefined,
+    fallbackCost: number
+  ): { min: number; max: number; step: number } => {
+    if (typeof sinCost === "number" && Number.isFinite(sinCost) && sinCost > 0) {
+      const c = Math.round(sinCost);
+      return { min: c, max: c, step: 1 };
+    }
+    if (typeof sinCost === "string") {
+      const trimmed = sinCost.trim();
+      const rangeMatch = trimmed.match(/^(\d+)\s*[-–]\s*(\d+)$/);
+      if (rangeMatch) {
+        const min = Math.max(1, Number.parseInt(rangeMatch[1], 10));
+        const max = Math.max(min, Number.parseInt(rangeMatch[2], 10));
+        return { min, max, step: 1 };
+      }
+      const slashParts = trimmed
+        .split("/")
+        .map((s) => Number.parseInt(s.trim(), 10))
+        .filter((n) => Number.isFinite(n) && n > 0);
+      if (slashParts.length >= 2) {
+        const min = slashParts[0];
+        const max = slashParts[slashParts.length - 1];
+        const step = Math.max(1, slashParts[1] - slashParts[0]);
+        return { min, max, step };
+      }
+      const single = Number.parseInt(trimmed, 10);
+      if (Number.isFinite(single) && single > 0) {
+        return { min: single, max: single, step: 1 };
+      }
+    }
+    const c = Math.max(1, Math.round(fallbackCost));
+    return { min: c, max: c, step: 1 };
+  };
 
   const inspectEntry = (
     id: string,
@@ -2318,17 +2361,14 @@ export function extractUnitKnownSpells(
     const parsedCost = costMatch
       ? Number.parseInt(costMatch[1] ?? costMatch[2], 10)
       : 1;
-    const explicitSinNum =
-      typeof sinCost === "number"
-        ? sinCost
-        : typeof sinCost === "string"
-        ? Number.parseInt(sinCost, 10)
-        : Number.NaN;
-    const costHint =
-      Number.isFinite(explicitSinNum) && explicitSinNum > 0
-        ? explicitSinNum
-        : parsedCost;
-    out.push({ id: normId, name, costHint });
+    const spec = parseSinCostSpec(sinCost, parsedCost);
+    out.push({
+      id: normId,
+      name,
+      costHint: spec.min,
+      maxCostHint: spec.max,
+      costStep: spec.step,
+    });
   };
 
   if (profile.modelId) {

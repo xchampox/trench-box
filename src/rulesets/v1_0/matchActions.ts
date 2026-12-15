@@ -80,6 +80,7 @@ import {
   type CombatAttackToggles,
   type ExecutedCombatSubAttackPlan,
   type PerTargetInjuryDecision,
+  type PerTargetInjuryModifiers,
   type UnitCombatStateDelta,
 } from "./combatRules";
 import { v1_0Ruleset } from "./index";
@@ -111,6 +112,7 @@ export type MatchReactionKind =
 export interface MatchAttackPacketToggles {
   attackerBlessingSpent?: number;
   attackerBloodSpentByOpponent?: number;
+  manualActionDiceMod?: number;
   useBlackHeart?: boolean;
   useCharmOfAcedia?: boolean;
   useTaediumRisky?: boolean;
@@ -119,7 +121,13 @@ export interface MatchAttackPacketToggles {
   bowOfLetheMode?: "injury_dice" | "ignore_armour";
   useBloodbath?: boolean;
   extraBloodDiceSpent?: number;
+  spendTargetBlood?: number;
   targetBlessingSpent?: number;
+  spendTargetBlessings?: number;
+  manualInjuryDiceMod?: number;
+  manualInjuryFlatMod?: number;
+  manualFlatInjuryMod?: number;
+  perTargetModifiers?: Record<string, PerTargetInjuryModifiers>;
   useUnholyTrinketOnFail?: boolean;
 }
 
@@ -208,6 +216,7 @@ export type MatchActionPacket =
       targetPoint?: { x: number; y: number; z: number } | null;
       shrineTerrainId?: string | null;
       toggles?: MatchAttackPacketToggles;
+      perTargetModifiers?: Record<string, PerTargetInjuryModifiers>;
       sinDeductionsOverride?: { unitId: string; amount: number }[];
       bloodMagicSinDeductions?: { unitId: string; amount: number }[];
       scatterAngleDeg?: number;
@@ -679,12 +688,29 @@ function runAttackSequence(input: {
 }): { ok: true; summary: string } | { ok: false; reason: string } {
   const { draft, before, ruleset, descriptor, attackerProf, action, packet } = input;
   const subTotal = action.canExcruciate && packet.toggles?.useExcruciate ? 2 : action.subAttackCount;
+  const perTargetModifiers =
+    packet.perTargetModifiers ?? packet.toggles?.perTargetModifiers;
   const perTargetDecisions: Record<string, PerTargetInjuryDecision> = {};
   if (packet.targetUnitId) {
+    const hasExplicitPerTargetForPrimary = Boolean(
+      perTargetModifiers?.[packet.targetUnitId]
+    );
     perTargetDecisions[packet.targetUnitId] = {
-      useBloodbath: packet.toggles?.useBloodbath,
-      extraBloodDiceSpent: packet.toggles?.extraBloodDiceSpent,
-      targetBlessingSpent: packet.toggles?.targetBlessingSpent,
+      ...(!hasExplicitPerTargetForPrimary
+        ? {
+            useBloodbath: packet.toggles?.useBloodbath,
+            extraBloodDiceSpent:
+              packet.toggles?.extraBloodDiceSpent ??
+              packet.toggles?.spendTargetBlood,
+            targetBlessingSpent:
+              packet.toggles?.targetBlessingSpent ??
+              packet.toggles?.spendTargetBlessings,
+            manualInjuryDiceMod: packet.toggles?.manualInjuryDiceMod,
+            manualFlatInjuryMod:
+              packet.toggles?.manualFlatInjuryMod ??
+              packet.toggles?.manualInjuryFlatMod,
+          }
+        : {}),
       serpentMoonSinSpent: input.serpentMoonSinSpent,
       serpentMoonSinDeductions: input.serpentMoonSinDeductions,
       tormentorPullInches: packet.tormentorPullInches,
@@ -703,6 +729,7 @@ function runAttackSequence(input: {
       state: draft, ruleset, attackerId: attackerProf.id, action,
       targetUnitId: packet.targetUnitId, extraTargetUnitIds: packet.extraTargetUnitIds,
       targetPoint: packet.targetPoint, toggles: packet.toggles as CombatAttackToggles | undefined,
+      perTargetModifiers,
       perTargetDecisions, sinDeductionsOverride: packet.sinDeductionsOverride,
       bloodMagicSinDeductions: packet.bloodMagicSinDeductions,
       scatterAngleDeg: scatterDeg, subAttackIndex: subIdx, subAttackTotal: subTotal, rng,
