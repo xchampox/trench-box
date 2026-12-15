@@ -12,8 +12,6 @@ import {
   rollDicePool,
 } from "../engine/dice";
 import {
-  collectMatchStateUnitLoSOccluders,
-  computeLoS25D,
   formatAuraRadiiInput,
   formatBaseLabel,
   getCompoundGroupPieces,
@@ -25,15 +23,16 @@ import {
   parseAuraRadiiInput,
   polygonCentroid,
 } from "../engine/geometry";
-import { LoSSliceRenderer } from "../engine/losSlice";
 import {
   MAX_COMBAT_LOG_ENTRIES,
   MAX_ROLL_LOG_ENTRIES,
   type EngineStore,
 } from "../engine/state";
 import type {
+  BaseShape,
   CombatLogEntry,
   DiceRollMode,
+  MatchState,
   RollLogEntry,
   ScenarioMarkerKind,
   Side,
@@ -60,10 +59,9 @@ import {
   mountUnitLoadoutEditor,
   type LoadoutEditorUIState,
 } from "./loadoutEditor";
-import { formatLoSVerdictLabel } from "./losHudCard";
 
 export type ToastTone = "info" | "success" | "error";
-export type RightSidebarTab = "inspector" | "match" | "dice_los";
+export type RightSidebarTab = "inspector" | "match" | "dice_log";
 
 export interface RightSidebarCallbacks {
   onToast: (message: string, tone?: ToastTone) => void;
@@ -95,6 +93,34 @@ const STANDARD_TERRAIN_TAGS = [
 const QUICK_Z_PILLS = [-1, 0, 3, 4] as const;
 const QUICK_DICE_MOD_PILLS = [-2, -1, 0, 1, 2] as const;
 
+const STATUS_FLAG_ICONS: Readonly<Record<string, string>> = {
+  down: "↓",
+  activated: "✓",
+  tough_spent: "🛡",
+  shaken: "⚠",
+  dug_in: "⛏",
+  martyrdom_pills: "💊",
+  shell_shocked: "💥",
+  deferred: "⏳",
+  ooa: "💀",
+};
+
+const INLINE_MARKER_SHORT_LABELS: Readonly<Record<string, string>> = {
+  blood: "Blood",
+  blessing: "Bless",
+  sin: "Sin",
+  infection: "Infection",
+};
+
+const UNSCRIPTED_CATEGORY_LABELS: Readonly<Record<string, string>> = {
+  campaign_skill: "Skill",
+  battle_scar: "Battle Scar",
+  exploration_loot: "Exploration",
+  court_sin_spell: "Goetic",
+  golem_formula: "Formula",
+  faction_mechanic: "Faction Rule",
+};
+
 export class RightSidebar {
   private root: HTMLElement;
   private store: EngineStore;
@@ -106,29 +132,19 @@ export class RightSidebar {
   private drawerScrollEl!: HTMLDivElement;
 
   // 1. Entity Inspector state
+  private inspectorCardHeadEl!: HTMLDivElement;
   private inspectorBodyEl!: HTMLDivElement;
   private inspectorBadgeEl!: HTMLSpanElement;
   private renderedEntityKey = "";
   private renderedUnitLoadoutKey = "";
   private loadoutUiState: LoadoutEditorUIState =
     createDefaultLoadoutEditorUIState();
+  private lastSandboxModeIsMatch: boolean | null = null;
+  private sandboxDrawerOpen = true;
+  private flagsDrawerOpen = false;
+  private lastFlagsUnitId: string | null = null;
   private renderedCarrierUnitIdsKey = "";
   private renderedTerrainTagsKey = "";
-
-  // 2. Range & 2.5D LoS Slice elements
-  private losStatusBadgeEl!: HTMLSpanElement;
-  private losObserverSelect!: HTMLSelectElement;
-  private losTargetSelect!: HTMLSelectElement;
-  private losPickBoardBtn!: HTMLButtonElement;
-  private losSwapBtn!: HTMLButtonElement;
-  private losPinBtn!: HTMLButtonElement;
-  private losClearBtn!: HTMLButtonElement;
-  private losSliceWrapEl!: HTMLDivElement;
-  private losSliceHeaderPinBtn!: HTMLButtonElement;
-  private losSliceCloseBtn!: HTMLButtonElement;
-  private losMetricsEl!: HTMLDivElement;
-  private losSliceRenderer!: LoSSliceRenderer;
-  private pendingObserverId: string | null = null;
 
   // 3. Match Tracker elements
   private turnLabelEl!: HTMLSpanElement;
@@ -237,8 +253,8 @@ export class RightSidebar {
           <button type="button" class="rs-tab-btn" role="tab" aria-selected="false" data-rs-tab="match">
             Match &amp; Saves
           </button>
-          <button type="button" class="rs-tab-btn" role="tab" aria-selected="false" data-rs-tab="dice_los">
-            Dice &amp; LoS
+          <button type="button" class="rs-tab-btn" role="tab" aria-selected="false" data-rs-tab="dice_log">
+            Dice &amp; Log
           </button>
         </div>
       </div>
@@ -246,8 +262,8 @@ export class RightSidebar {
       <div class="drawer-scroll">
         <!-- TAB 1: INSPECTOR -->
         <div id="rs-tab-inspector" class="rs-tab-pane">
-          <section class="panel-card">
-            <div class="card-head-row">
+          <section class="panel-card rs-inspector-card">
+            <div id="rs-inspector-card-head" class="card-head-row">
               <h3 class="card-title">Entity Inspector</h3>
               <span id="rs-inspector-kind-badge" class="rs-kind-badge">BOARD</span>
             </div>
@@ -378,12 +394,12 @@ export class RightSidebar {
           </section>
         </div>
 
-        <!-- TAB 3: DICE & LOS -->
-        <div id="rs-tab-dice-los" class="rs-tab-pane hidden">
-          <!-- RULESET-DRIVEN DICE & BLOODBATH TRAY -->
+        <!-- TAB 3: DICE & LOG -->
+        <div id="rs-tab-dice-log" class="rs-tab-pane hidden">
+          <!-- RULESET-DRIVEN 2D6 QUICK DICE & BLOODBATH TRAY -->
           <section class="panel-card dice-tray-card">
             <div class="card-head-row">
-              <h3 class="card-title">Dice &amp; Bloodbath Tray</h3>
+              <h3 class="card-title">2D6 Quick Dice Tray</h3>
               <span id="rs-dice-actor-badge" class="rs-kind-badge dice-actor-badge" title="Active roll actor / pair">Table</span>
             </div>
 
@@ -438,6 +454,21 @@ export class RightSidebar {
             </div>
 
             <div id="rs-dice-latest" class="dice-latest-banner"></div>
+          </section>
+
+          <!-- RECENT ROLL & COMBAT LOG -->
+          <section class="panel-card dice-log-card">
+            <div class="card-head-row">
+              <h3 class="card-title">Roll &amp; Combat Log</h3>
+            </div>
+
+            <div class="dice-history-head">
+              <span id="rs-combat-log-count" class="field-label no-margin">Combat Log (0/${MAX_COMBAT_LOG_ENTRIES})</span>
+              <button type="button" id="rs-combat-clear-log" class="mini-btn danger-mini" title="Clear combat log (Undoable via Ctrl+Z)">
+                Clear
+              </button>
+            </div>
+            <div id="rs-combat-log-list" class="roll-history-list"></div>
 
             <div class="card-sep"></div>
 
@@ -448,67 +479,6 @@ export class RightSidebar {
               </button>
             </div>
             <div id="rs-dice-history-list" class="roll-history-list"></div>
-
-            <div class="card-sep"></div>
-
-            <div class="dice-history-head">
-              <span id="rs-combat-log-count" class="field-label no-margin">Combat Log (0/${MAX_COMBAT_LOG_ENTRIES})</span>
-              <button type="button" id="rs-combat-clear-log" class="mini-btn danger-mini" title="Clear combat log (Undoable via Ctrl+Z)">
-                Clear
-              </button>
-            </div>
-            <div id="rs-combat-log-list" class="roll-history-list"></div>
-          </section>
-
-          <!-- TWO-TOKEN RANGE & 2.5D LOS PICKER -->
-          <section class="panel-card">
-            <div class="card-head-row">
-              <h3 class="card-title">Range &amp; 2.5D LoS</h3>
-              <span id="rs-los-status-badge" class="los-badge los-idle">IDLE</span>
-            </div>
-
-            <div class="grid-2col">
-              <div>
-                <label class="field-label" for="rs-los-observer">Observer (A)</label>
-                <select id="rs-los-observer" class="field-input compact-select"></select>
-              </div>
-              <div>
-                <label class="field-label" for="rs-los-target">Measure / LoS Target (B)</label>
-                <select id="rs-los-target" class="field-input compact-select"></select>
-              </div>
-            </div>
-
-            <div class="btn-row">
-              <button type="button" id="rs-los-pick-board" class="action-btn secondary-btn compact-btn" title="Click a target unit directly on the battlefield">
-                🎯 Pick
-              </button>
-              <button type="button" id="rs-los-swap" class="action-btn secondary-btn compact-btn">
-                ⇄ Swap
-              </button>
-              <button type="button" id="rs-los-pin" class="action-btn ghost-btn compact-btn los-pin-btn" title="Pin sightline so clicking/dragging does not auto-dismiss">
-                📌 Pin
-              </button>
-              <button type="button" id="rs-los-clear" class="action-btn ghost-btn compact-btn">
-                Clear
-              </button>
-            </div>
-
-            <div id="rs-los-slice-wrap" class="los-slice-wrap hidden">
-              <div class="los-slice-header">
-                <span class="los-slice-title">2.5D Side-Profile Slice</span>
-                <div class="los-slice-head-actions">
-                  <button type="button" id="rs-los-slice-pin" class="mini-btn los-pin-btn" title="Keep sightline live across board clicks &amp; drags">
-                    📌 Pin
-                  </button>
-                  <button type="button" id="rs-los-slice-close" class="mini-btn" title="Close Sightline (Esc)">
-                    ✕
-                  </button>
-                </div>
-              </div>
-              <div id="rs-los-metrics" class="los-metrics-bar"></div>
-              <div id="rs-los-slice-mount" class="los-slice-frame"></div>
-            </div>
-            <div class="rs-micro-hint">Tip: <kbd>Alt+Click</kbd> any unit on the board to pop up the floating 2.5D LoS HUD directly over the canvas.</div>
           </section>
         </div>
       </div>
@@ -518,41 +488,14 @@ export class RightSidebar {
       this.root.querySelector<HTMLDivElement>(".drawer-scroll")!;
 
     // Query references
+    this.inspectorCardHeadEl = this.root.querySelector<HTMLDivElement>(
+      "#rs-inspector-card-head"
+    )!;
     this.inspectorBodyEl =
       this.root.querySelector<HTMLDivElement>("#rs-inspector-body")!;
     this.inspectorBadgeEl = this.root.querySelector<HTMLSpanElement>(
       "#rs-inspector-kind-badge"
     )!;
-
-    this.losStatusBadgeEl = this.root.querySelector<HTMLSpanElement>(
-      "#rs-los-status-badge"
-    )!;
-    this.losObserverSelect =
-      this.root.querySelector<HTMLSelectElement>("#rs-los-observer")!;
-    this.losTargetSelect =
-      this.root.querySelector<HTMLSelectElement>("#rs-los-target")!;
-    this.losPickBoardBtn =
-      this.root.querySelector<HTMLButtonElement>("#rs-los-pick-board")!;
-    this.losSwapBtn =
-      this.root.querySelector<HTMLButtonElement>("#rs-los-swap")!;
-    this.losPinBtn =
-      this.root.querySelector<HTMLButtonElement>("#rs-los-pin")!;
-    this.losClearBtn =
-      this.root.querySelector<HTMLButtonElement>("#rs-los-clear")!;
-    this.losSliceWrapEl =
-      this.root.querySelector<HTMLDivElement>("#rs-los-slice-wrap")!;
-    this.losSliceHeaderPinBtn = this.root.querySelector<HTMLButtonElement>(
-      "#rs-los-slice-pin"
-    )!;
-    this.losSliceCloseBtn = this.root.querySelector<HTMLButtonElement>(
-      "#rs-los-slice-close"
-    )!;
-    this.losMetricsEl =
-      this.root.querySelector<HTMLDivElement>("#rs-los-metrics")!;
-    const sliceMount = this.root.querySelector<HTMLDivElement>(
-      "#rs-los-slice-mount"
-    )!;
-    this.losSliceRenderer = new LoSSliceRenderer(sliceMount);
 
     this.turnLabelEl =
       this.root.querySelector<HTMLSpanElement>("#rs-turn-label")!;
@@ -678,15 +621,11 @@ export class RightSidebar {
       .querySelector<HTMLDivElement>("#rs-tab-match")
       ?.classList.toggle("hidden", tab !== "match");
     this.root
-      .querySelector<HTMLDivElement>("#rs-tab-dice-los")
-      ?.classList.toggle("hidden", tab !== "dice_los");
+      .querySelector<HTMLDivElement>("#rs-tab-dice-log")
+      ?.classList.toggle("hidden", tab !== "dice_log");
 
     if (this.drawerScrollEl) {
       this.drawerScrollEl.scrollTop = 0;
-    }
-
-    if (tab === "dice_los") {
-      this.syncLoSCard();
     }
   }
 
@@ -700,84 +639,12 @@ export class RightSidebar {
           if (
             nextTab === "inspector" ||
             nextTab === "match" ||
-            nextTab === "dice_los"
+            nextTab === "dice_log"
           ) {
             this.setActiveTab(nextTab);
           }
         });
       });
-
-    // LoS Pair controls
-    this.losObserverSelect.addEventListener("change", () => {
-      const obsId = this.losObserverSelect.value || null;
-      this.pendingObserverId = obsId;
-      const currentPair = this.store.getLoSPair();
-      const tgtId = this.losTargetSelect.value || currentPair?.targetId || null;
-      if (!obsId) {
-        this.store.clearLoSPair();
-        return;
-      }
-      if (tgtId && tgtId !== obsId) {
-        this.store.setLoSPair({ observerId: obsId, targetId: tgtId });
-      } else if (currentPair && tgtId === obsId) {
-        this.store.clearLoSPair();
-      } else {
-        this.syncLoSCard();
-      }
-    });
-
-    this.losTargetSelect.addEventListener("change", () => {
-      const tgtId = this.losTargetSelect.value || null;
-      const obsId =
-        this.losObserverSelect.value ||
-        this.pendingObserverId ||
-        (this.store.getSelection()?.kind === "unit"
-          ? this.store.getSelection()!.id
-          : null);
-      if (!tgtId || !obsId || obsId === tgtId) {
-        this.store.clearLoSPair();
-        return;
-      }
-      this.store.setLoSPair({ observerId: obsId, targetId: tgtId });
-    });
-
-    this.losPickBoardBtn.addEventListener("click", () => {
-      const obsId =
-        this.losObserverSelect.value ||
-        this.pendingObserverId ||
-        (this.store.getSelection()?.kind === "unit"
-          ? this.store.getSelection()!.id
-          : null);
-      if (!obsId) return;
-      const curMode = this.store.getCanvasPickMode();
-      if (curMode?.kind === "los_target") {
-        this.store.clearCanvasPickMode();
-      } else {
-        this.store.setCanvasPickMode({ kind: "los_target", observerId: obsId });
-      }
-    });
-
-    this.losSwapBtn.addEventListener("click", () => {
-      this.store.swapLoSPair();
-    });
-
-    this.losPinBtn.addEventListener("click", () => {
-      this.store.toggleLoSPinned();
-    });
-
-    this.losSliceHeaderPinBtn.addEventListener("click", () => {
-      this.store.toggleLoSPinned();
-    });
-
-    this.losClearBtn.addEventListener("click", () => {
-      this.pendingObserverId = null;
-      this.store.clearLoSPair();
-    });
-
-    this.losSliceCloseBtn.addEventListener("click", () => {
-      this.pendingObserverId = null;
-      this.store.clearLoSPair();
-    });
 
     // Match Tracker controls
     this.turnPrevBtn.addEventListener("click", () => {
@@ -1021,7 +888,6 @@ export class RightSidebar {
     }
 
     this.syncEntityInspector();
-    this.syncLoSCard();
     this.syncMatchTracker();
     this.syncCheckpoints();
     this.syncDiceTray();
@@ -1039,9 +905,85 @@ export class RightSidebar {
    * 1. Entity Inspector Card (Focus-Safe Incremental DOM Updates)
    * ======================================================================== */
 
+  private syncSandboxModeDefault(): boolean {
+    const isActiveMatch = this.store.getState().matchConfig != null;
+    if (this.lastSandboxModeIsMatch !== isActiveMatch) {
+      this.lastSandboxModeIsMatch = isActiveMatch;
+      this.sandboxDrawerOpen = !isActiveMatch;
+      return true;
+    }
+    return false;
+  }
+
+  private applySandboxDrawerOpenState(
+    unitId: string,
+    open: boolean,
+    opts?: { scrollToLoadout?: boolean }
+  ): void {
+    this.sandboxDrawerOpen = open;
+    const drawerEl = this.inspectorBodyEl.querySelector<HTMLElement>(
+      "#ui-sandbox-drawer"
+    );
+    const toggleBtn = this.inspectorBodyEl.querySelector<HTMLButtonElement>(
+      "#ui-sandbox-drawer-toggle"
+    );
+    const chevEl = this.inspectorBodyEl.querySelector<HTMLSpanElement>(
+      ".rs-sandbox-drawer-chev"
+    );
+    const bodyEl = this.inspectorBodyEl.querySelector<HTMLDivElement>(
+      "#ui-sandbox-drawer-body"
+    );
+    const loadoutMountEl = this.inspectorBodyEl.querySelector<HTMLDivElement>(
+      "#ui-unit-loadout-editor-mount"
+    );
+
+    if (drawerEl) {
+      drawerEl.setAttribute("data-open", open ? "true" : "false");
+      drawerEl.classList.toggle("is-open", open);
+    }
+    if (toggleBtn) {
+      toggleBtn.setAttribute("aria-expanded", open ? "true" : "false");
+    }
+    if (chevEl) {
+      chevEl.textContent = open ? "▾" : "▸";
+    }
+    if (bodyEl) {
+      bodyEl.classList.toggle("hidden", !open);
+    }
+
+    if (loadoutMountEl) {
+      if (open) {
+        if (loadoutMountEl.children.length === 0) {
+          mountUnitLoadoutEditor(
+            loadoutMountEl,
+            this.store,
+            unitId,
+            this.loadoutUiState,
+            (msg, tone) => this.callbacks.onToast(msg, tone)
+          );
+        }
+      } else {
+        loadoutMountEl.innerHTML = "";
+      }
+    }
+
+    if (open && opts?.scrollToLoadout) {
+      (loadoutMountEl ?? drawerEl)?.scrollIntoView({
+        behavior: "smooth",
+        block: "nearest",
+      });
+    }
+  }
+
   private syncEntityInspector(): void {
     const state = this.store.getState();
     const sel = this.store.getSelection();
+    const sandboxModeChanged = this.syncSandboxModeDefault();
+
+    this.inspectorCardHeadEl.classList.toggle(
+      "hidden",
+      sel?.kind === "unit"
+    );
 
     if (!sel) {
       this.inspectorBadgeEl.textContent = "BOARD";
@@ -1095,6 +1037,11 @@ export class RightSidebar {
       const isDeployed = Boolean(u);
       const unitDomKey = `${nextKey}:${isDeployed ? "board" : "bench"}`;
 
+      if (this.lastFlagsUnitId !== profile.id) {
+        this.lastFlagsUnitId = profile.id;
+        this.flagsDrawerOpen = false;
+      }
+
       this.inspectorBadgeEl.textContent = isDeployed
         ? `${profile.side.toUpperCase()} UNIT`
         : `${profile.side.toUpperCase()} • BENCH`;
@@ -1113,6 +1060,8 @@ export class RightSidebar {
         this.renderedEntityKey = unitDomKey;
         this.renderedUnitLoadoutKey = loadoutKey;
         this.buildUnitInspectorDOM(profile.id, isDeployed);
+      } else if (sandboxModeChanged) {
+        this.applySandboxDrawerOpenState(profile.id, this.sandboxDrawerOpen);
       }
       this.updateUnitInspectorValues(profile, u);
       return;
@@ -1241,7 +1190,7 @@ export class RightSidebar {
   }
 
   private flashAndRevealDiceTray(): void {
-    this.setActiveTab("dice_los");
+    this.setActiveTab("dice_log");
     this.diceTrayCardEl.classList.remove("prefill-flash");
     void this.diceTrayCardEl.offsetWidth;
     this.diceTrayCardEl.classList.add("prefill-flash");
@@ -1251,20 +1200,23 @@ export class RightSidebar {
     });
   }
 
-  private buildUnitDatasheetHtml(profile: UnitProfile): {
-    html: string;
-    hasDatasheet: boolean;
+  private buildUnitDatasheetParts(profile: UnitProfile): {
+    combatProfileHtml: string;
+    battlekitHtml: string;
+    abilitiesHtml: string;
+    keywordsHtml: string;
     keywordRules: { name: string; rulesText: string }[];
+    unscriptedDetails: {
+      notice: UnscriptedNotice;
+      rulesText: string;
+    }[];
   } {
+    const state = this.store.getState();
     const ruleset = this.store.getRuleset();
     const { catalog } = ruleset;
     const stats = this.extractEffectiveStats(profile);
     const loadout = profile.loadout;
-    const effectiveFid = resolveUnitEffectiveFactionId(
-      this.store.getState(),
-      catalog,
-      profile
-    );
+    const effectiveFid = resolveUnitEffectiveFactionId(state, catalog, profile);
     const unscriptedNotices = classifyUnitUnscriptedNotices({
       loadout,
       factionId: effectiveFid,
@@ -1280,12 +1232,7 @@ export class RightSidebar {
     ): UnscriptedNotice | undefined =>
       unscriptedByKey.get(id.trim().toLowerCase()) ??
       unscriptedByKey.get(name.trim().toLowerCase());
-    const renderUnscriptedPill = (notice?: UnscriptedNotice): string =>
-      notice
-        ? `<span class="unscripted-pill" title="${escapeHtml(
-            `${notice.banner} — ${notice.quip}`
-          )}">⚠ Unscripted in v0.1</span>`
-        : "";
+
     const renderUnscriptedNoteHtml = (notice?: UnscriptedNotice): string =>
       notice
         ? `<div class="ds-unscripted-callout"><div class="unscripted-base-banner">${escapeHtml(
@@ -1308,134 +1255,322 @@ export class RightSidebar {
         .filter((k) => Boolean(k.name));
     }
 
-    const hasAnyLoadout =
-      equipment.length > 0 ||
-      abilities.length > 0 ||
-      upgrades.length > 0 ||
-      advancements.length > 0 ||
-      injuries.length > 0 ||
-      keywordRefs.length > 0;
+    // 1. 4-Tile Clickable Combat Profile Grid (MOVE | RANGED | MELEE | ARMOUR)
+    const rangedVal = stats?.rangedDice ?? null;
+    const meleeVal = stats?.meleeDice ?? null;
+    const armourVal = stats?.armour ?? 0;
 
-    if (!stats && !hasAnyLoadout) {
-      return { html: "", hasDatasheet: false, keywordRules: [] };
-    }
-
-    const sections: string[] = [];
-
-    // 1. Combat Stats Bar with 1-click -> Dice Tray pre-fill buttons
-    if (stats) {
-      const costParts: string[] = [];
-      if ((stats.costDucats ?? 0) > 0) {
-        costParts.push(`${stats.costDucats} Ducats`);
-      }
-      if ((stats.costGlory ?? 0) > 0) {
-        costParts.push(`${stats.costGlory} Glory`);
-      }
-      const costBadgeHtml =
-        costParts.length > 0
-          ? `<span class="ds-cost-badge">${escapeHtml(
-              costParts.join(" • ")
-            )}</span>`
-          : "";
-
-      const rangedHtml =
-        stats.rangedDice !== null
-          ? `
-            <button
-              type="button"
-              class="ds-stat-tile ds-stat-btn"
-              data-prefill-action="ranged:${stats.rangedDice}"
-              title="Pre-fill Action 2D6 (${formatSignedInt(
-                stats.rangedDice
-              )} DICE) in Card 5 without rolling"
-            >
-              <span class="ds-stat-lbl">Ranged</span>
-              <strong>${formatSignedInt(stats.rangedDice)}D</strong>
-              <span class="ds-to-dice">→ Dice Tray</span>
-            </button>
-          `
-          : `
-            <div class="ds-stat-tile ds-stat-na" title="No Ranged Attack characteristic">
-              <span class="ds-stat-lbl">Ranged</span>
-              <strong>—</strong>
-              <span class="ds-to-dice muted">N/A</span>
-            </div>
-          `;
-
-      const meleeHtml =
-        stats.meleeDice !== null
-          ? `
-            <button
-              type="button"
-              class="ds-stat-tile ds-stat-btn"
-              data-prefill-action="melee:${stats.meleeDice}"
-              title="Pre-fill Action 2D6 (${formatSignedInt(
-                stats.meleeDice
-              )} DICE) in Card 5 without rolling"
-            >
-              <span class="ds-stat-lbl">Melee</span>
-              <strong>${formatSignedInt(stats.meleeDice)}D</strong>
-              <span class="ds-to-dice">→ Dice Tray</span>
-            </button>
-          `
-          : `
-            <div class="ds-stat-tile ds-stat-na" title="No Melee Attack characteristic">
-              <span class="ds-stat-lbl">Melee</span>
-              <strong>—</strong>
-              <span class="ds-to-dice muted">N/A</span>
-            </div>
-          `;
-
-      const armourHtml = `
-        <button
-          type="button"
-          class="ds-stat-tile ds-stat-btn ds-armour-btn"
-          data-prefill-armour="${stats.armour}"
-          title="Pre-fill Injury / Bloodbath Target Armour (${stats.armour}) in Card 5 without rolling"
-        >
-          <span class="ds-stat-lbl">Armour</span>
-          <strong>${stats.armour}</strong>
-          <span class="ds-to-dice">→ Dice Tray</span>
-        </button>
-      `;
-
-      sections.push(`
-        <div class="ds-combat-block">
-          <div class="ds-combat-head">
-            <span class="field-label no-margin">Combat Profile</span>
-            ${costBadgeHtml}
+    const rangedHtml =
+      rangedVal !== null
+        ? `
+          <button
+            type="button"
+            class="ds-stat-tile ds-stat-btn"
+            data-prefill-action="ranged:${rangedVal}"
+            title="Send to Dice & Log — Pre-fill Action 2D6 (${formatSignedInt(
+              rangedVal
+            )} DICE)"
+          >
+            <span class="ds-stat-lbl">Ranged</span>
+            <strong>${formatSignedInt(rangedVal)}D</strong>
+          </button>
+        `
+        : `
+          <div class="ds-stat-tile ds-stat-na" title="No Ranged Attack characteristic">
+            <span class="ds-stat-lbl">Ranged</span>
+            <strong>—</strong>
           </div>
-          <div class="ds-stats-grid">
-            <div class="ds-stat-tile">
-              <span class="ds-stat-lbl">Move</span>
-              <strong id="ui-ds-move-val">${profile.move}"${
-        profile.fly ? " FLY" : ""
-      }</strong>
-              <span class="ds-to-dice muted">${
-                profile.fly ? "Flying" : "Infantry"
-              }</span>
-            </div>
-            ${rangedHtml}
-            ${meleeHtml}
-            ${armourHtml}
+        `;
+
+    const meleeHtml =
+      meleeVal !== null
+        ? `
+          <button
+            type="button"
+            class="ds-stat-tile ds-stat-btn"
+            data-prefill-action="melee:${meleeVal}"
+            title="Send to Dice & Log — Pre-fill Action 2D6 (${formatSignedInt(
+              meleeVal
+            )} DICE)"
+          >
+            <span class="ds-stat-lbl">Melee</span>
+            <strong>${formatSignedInt(meleeVal)}D</strong>
+          </button>
+        `
+        : `
+          <div class="ds-stat-tile ds-stat-na" title="No Melee Attack characteristic">
+            <span class="ds-stat-lbl">Melee</span>
+            <strong>—</strong>
           </div>
+        `;
+
+    const armourHtml = `
+      <button
+        type="button"
+        class="ds-stat-tile ds-stat-btn ds-armour-btn"
+        data-prefill-armour="${armourVal}"
+        title="Send to Dice & Log — Pre-fill Injury / Bloodbath Target Armour (${armourVal})"
+      >
+        <span class="ds-stat-lbl">Armour</span>
+        <strong>${armourVal}</strong>
+      </button>
+    `;
+
+    const combatProfileHtml = `
+      <div class="ds-combat-block" data-ds-section="combat-profile">
+        <div class="ds-combat-head">
+          <span class="field-label no-margin">Combat Profile</span>
+          <span class="ds-combat-hint">Click stat → Dice</span>
+        </div>
+        <div class="ds-stats-grid">
+          <div class="ds-stat-tile" title="${
+            profile.fly ? "Flying Movement" : "Infantry Movement"
+          }">
+            <span class="ds-stat-lbl">Move</span>
+            <strong id="ui-ds-move-val">${profile.move}"${
+      profile.fly ? " FLY" : ""
+    }</strong>
+          </div>
+          ${rangedHtml}
+          ${meleeHtml}
+          ${armourHtml}
+        </div>
+      </div>
+    `;
+
+    // 2. Single Unified Compact Battlekit (N) Section
+    const eqRowsHtml =
+      equipment.length === 0
+        ? `<div class="rs-micro-hint ds-empty-inline">No Battlekit equipped.</div>`
+        : equipment
+            .map((ref) => {
+              const det = resolveEquipmentDetails(catalog, ref);
+              const unscripted = findUnscriptedNotice(ref.id, ref.name);
+              const countBadge =
+                (ref.count ?? 1) > 1
+                  ? `<span class="ds-count-badge" title="Carrying ${ref.count} copies">×${ref.count}</span>`
+                  : "";
+              let slotBadgeHtml = "";
+              if (det.rangeLabel) {
+                slotBadgeHtml = `<span class="ds-range-pill">${escapeHtml(
+                  det.rangeLabel
+                )}</span>`;
+              } else if (
+                det.category === "armour" ||
+                det.category === "shield" ||
+                /\b(armour|armor|shield)\b/i.test(det.name)
+              ) {
+                const lbl =
+                  det.category === "shield" || /\bshield\b/i.test(det.name)
+                    ? "Shield"
+                    : "Armour";
+                slotBadgeHtml = `<span class="ds-slot-pill ds-slot-armour">${lbl}</span>`;
+              } else {
+                slotBadgeHtml = `<span class="ds-slot-pill ds-slot-gear">Gear</span>`;
+              }
+              const auraBadge = det.aura
+                ? `<span class="ds-aura-badge">◎ ${det.aura.radiusInches}"</span>`
+                : "";
+              const modPills = det.modifiers
+                .slice(0, 3)
+                .map((m) => `<span class="ds-mod-pill">${escapeHtml(m)}</span>`)
+                .join("");
+              const unscriptedMini = unscripted
+                ? `<span class="unscripted-pill ds-mini-unscripted" title="${escapeHtml(
+                    `${unscripted.banner} — ${unscripted.quip}`
+                  )}">⚠ v0.1</span>`
+                : "";
+              const rulesBody =
+                det.rulesText ||
+                "Standard battlekit equipment (no additional special rules text).";
+
+              return `
+                <div class="ds-item-card ds-kit-row" data-ds-expandable>
+                  <button type="button" class="ds-item-toggle ds-kit-toggle" aria-expanded="false">
+                    <span class="ds-chevron">▸</span>
+                    <strong class="ds-item-name" title="${escapeHtml(
+                      det.name
+                    )}">${escapeHtml(det.name)}</strong>
+                    ${countBadge}
+                    ${slotBadgeHtml}
+                    ${auraBadge}
+                    ${modPills}
+                    ${unscriptedMini}
+                  </button>
+                  <div class="ds-item-rules hidden">${renderUnscriptedNoteHtml(
+                    unscripted
+                  )}${escapeHtml(rulesBody)}</div>
+                </div>
+              `;
+            })
+            .join("");
+
+    const battlekitHtml = `
+      <div class="ds-section-block ds-battlekit-block" data-ds-section="battlekit">
+        <div class="ds-section-bar">
+          <span class="field-label no-margin">Battlekit (${equipment.length})</span>
+          <button
+            type="button"
+            id="ui-ds-edit-kit-btn"
+            class="mini-btn ds-edit-kit-btn"
+            data-ds-edit-kit
+            title="Expand Sandbox & Armoury Editor to edit weapons, armour, and upgrades"
+          >
+            ✎ Edit Kit
+          </button>
+        </div>
+        <div class="ds-items-stack ds-battlekit-list">${eqRowsHtml}</div>
+      </div>
+    `;
+
+    // 3. Compact Abilities & Campaign (v0.1) Section
+    const scriptedRows: string[] = [];
+
+    for (const ref of abilities) {
+      if (findUnscriptedNotice(ref.id, ref.name)) continue;
+      const det = resolveRuleEntryDetails(catalog, "abilities", ref);
+      const auraBadge = det.aura
+        ? `<span class="ds-aura-badge">◎ ${det.aura.radiusInches}" ${escapeHtml(
+            det.aura.label
+          )}</span>`
+        : "";
+      scriptedRows.push(`
+        <div class="ds-item-card ds-slim-row" data-ds-expandable>
+          <button type="button" class="ds-item-toggle ds-kit-toggle" aria-expanded="false">
+            <span class="ds-chevron">▸</span>
+            <strong class="ds-item-name" title="${escapeHtml(
+              det.name
+            )}">${escapeHtml(det.name)}</strong>
+            ${auraBadge}
+          </button>
+          <div class="ds-item-rules hidden">${escapeHtml(
+            det.rulesText || "No additional rules text in catalog."
+          )}</div>
         </div>
       `);
     }
 
-    if (unscriptedNotices.length > 0) {
-      const uniqueQuips = [...new Set(unscriptedNotices.map((n) => n.quip))];
-      sections.push(`
-        <details class="collapsible-sub ds-section ds-unscripted-summary-box">
-          <summary title="${escapeHtml(
-            `${UNSCRIPTED_BASE_BANNER} — ${uniqueQuips[0]}`
-          )}">
-            <span class="unscripted-pill">⚠ Unscripted in v0.1</span>
-            <span>${unscriptedNotices.length} trait${
-        unscriptedNotices.length === 1 ? "" : "s"
-      } skipped</span>
-          </summary>
-          <div class="ds-unscripted-callout">
+    for (const ref of upgrades) {
+      if (findUnscriptedNotice(ref.id, ref.name)) continue;
+      const det = resolveRuleEntryDetails(catalog, "upgrades", ref);
+      const isGoetic = ref.id.toLowerCase().includes("goetic");
+      const tagLabel = isGoetic ? "GOETIC" : "UPGRADE";
+      const auraBadge = det.aura
+        ? `<span class="ds-aura-badge">◎ ${det.aura.radiusInches}" ${escapeHtml(
+            det.aura.label
+          )}</span>`
+        : "";
+      scriptedRows.push(`
+        <div class="ds-item-card ds-item-upgrade ds-slim-row" data-ds-expandable>
+          <button type="button" class="ds-item-toggle ds-kit-toggle" aria-expanded="false">
+            <span class="ds-chevron">▸</span>
+            <strong class="ds-item-name" title="${escapeHtml(
+              det.name
+            )}">${escapeHtml(det.name)}</strong>
+            <span class="ds-upgrade-tag">${tagLabel}</span>
+            ${auraBadge}
+          </button>
+          <div class="ds-item-rules hidden">${escapeHtml(
+            det.rulesText || "No additional rules text in catalog."
+          )}</div>
+        </div>
+      `);
+    }
+
+    // Any non-unscripted advancements / injuries (e.g. Full Recovery)
+    for (const ref of advancements) {
+      if (findUnscriptedNotice(ref.id, ref.name)) continue;
+      const det = resolveRuleEntryDetails(catalog, "advancements", ref);
+      scriptedRows.push(`
+        <div class="ds-item-card ds-slim-row" data-ds-expandable>
+          <button type="button" class="ds-item-toggle ds-kit-toggle" aria-expanded="false">
+            <span class="ds-chevron">▸</span>
+            <strong class="ds-item-name">${escapeHtml(det.name)}</strong>
+            <span class="ds-adv-tag">SKILL</span>
+          </button>
+          <div class="ds-item-rules hidden">${escapeHtml(
+            det.rulesText || "Campaign advancement skill."
+          )}</div>
+        </div>
+      `);
+    }
+
+    for (const ref of injuries) {
+      if (findUnscriptedNotice(ref.id, ref.name)) continue;
+      const det = resolveRuleEntryDetails(catalog, "injuries", ref);
+      scriptedRows.push(`
+        <div class="ds-item-card ds-item-injury ds-slim-row" data-ds-expandable>
+          <button type="button" class="ds-item-toggle ds-kit-toggle" aria-expanded="false">
+            <span class="ds-chevron">▸</span>
+            <strong class="ds-item-name">${escapeHtml(det.name)}</strong>
+            <span class="ds-injury-tag">INJURY</span>
+          </button>
+          <div class="ds-item-rules hidden">${escapeHtml(
+            det.rulesText || "Campaign trauma / permanent injury."
+          )}</div>
+        </div>
+      `);
+    }
+
+    // Resolve catalog rules text for each unscripted notice for inline click-to-expand
+    const unscriptedDetails = unscriptedNotices.map((notice) => {
+      const ref: UnitLoadoutEntryRef = { id: notice.id, name: notice.label };
+      let rulesText = "";
+      if (notice.category === "campaign_skill") {
+        rulesText = resolveRuleEntryDetails(catalog, "advancements", ref).rulesText;
+      } else if (notice.category === "battle_scar") {
+        rulesText = resolveRuleEntryDetails(catalog, "injuries", ref).rulesText;
+      } else if (notice.category === "exploration_loot") {
+        rulesText = resolveEquipmentDetails(catalog, ref).rulesText;
+      } else {
+        const upDet = resolveRuleEntryDetails(catalog, "upgrades", ref);
+        const abDet = resolveRuleEntryDetails(catalog, "abilities", ref);
+        rulesText = upDet.rulesText || abDet.rulesText || "";
+      }
+      return { notice, rulesText };
+    });
+
+    let unscriptedHtml = "";
+    if (unscriptedDetails.length > 0 && unscriptedDetails.length <= 3) {
+      const pillButtons = unscriptedDetails
+        .map(({ notice }, idx) => {
+          const tip = `${notice.banner} — ${notice.quip}`;
+          return `<button type="button" class="unscripted-pill ds-unscripted-pill-btn" data-ds-unscripted-pill="${idx}" aria-expanded="false" title="${escapeHtml(
+            tip
+          )}">⚠ Unscripted in v0.1 · ${escapeHtml(notice.label)}</button>`;
+        })
+        .join("");
+      unscriptedHtml = `
+        <div class="ds-unscripted-strip" data-ds-unscripted-group="inline">
+          <div class="chip-wrap ds-unscripted-chip-wrap">${pillButtons}</div>
+          <div id="ui-ds-unscripted-drawer" class="ds-unscripted-callout hidden"></div>
+        </div>
+      `;
+    } else if (unscriptedDetails.length > 3) {
+      const uniqueQuips = [
+        ...new Set(unscriptedDetails.map((d) => d.notice.quip)),
+      ];
+      const summaryTip = `${UNSCRIPTED_BASE_BANNER} — ${uniqueQuips[0]}`;
+      const overflowChips = unscriptedDetails
+        .map(({ notice }, idx) => {
+          const tip = `${notice.banner} — ${notice.quip}`;
+          return `<button type="button" class="ds-unscripted-trait-chip" data-ds-unscripted-pill="${idx}" title="${escapeHtml(
+            tip
+          )}">${escapeHtml(notice.label)}</button>`;
+        })
+        .join("");
+      unscriptedHtml = `
+        <div class="ds-unscripted-strip ds-unscripted-overflow" data-ds-unscripted-group="overflow">
+          <button
+            type="button"
+            class="unscripted-pill ds-unscripted-overflow-btn"
+            data-ds-unscripted-overflow-toggle
+            aria-expanded="false"
+            title="${escapeHtml(summaryTip)}"
+          >
+            ⚠ Unscripted in v0.1 (${unscriptedDetails.length}) ▾
+          </button>
+          <div id="ui-ds-unscripted-overflow-body" class="ds-unscripted-callout hidden">
             <div class="unscripted-base-banner">${escapeHtml(
               UNSCRIPTED_BASE_BANNER
             )}</div>
@@ -1444,197 +1579,35 @@ export class RightSidebar {
                 (q) => `<div class="unscripted-quip">“${escapeHtml(q)}”</div>`
               )
               .join("")}
-            <div class="ds-unscripted-trait-list">${unscriptedNotices
-              .map((n) => `<span class="ds-unscripted-trait-chip">${escapeHtml(n.label)}</span>`)
-              .join("")}</div>
+            <div class="ds-unscripted-trait-list">${overflowChips}</div>
+            <div id="ui-ds-unscripted-drawer" class="ds-unscripted-detail-inline hidden"></div>
           </div>
-        </details>
-      `);
+        </div>
+      `;
     }
 
-    // 2. Weapons & Equipment
-    if (equipment.length > 0) {
-      const eqCardsHtml = equipment
-        .map((ref) => {
-          const det = resolveEquipmentDetails(catalog, ref);
-          const unscripted = findUnscriptedNotice(ref.id, ref.name);
-          const countBadge =
-            (ref.count ?? 1) > 1
-              ? `<span class="ds-count-badge" title="Carrying ${ref.count} copies">×${ref.count}</span>`
-              : "";
-          const rangePill = det.rangeLabel
-            ? `<span class="ds-range-pill">${escapeHtml(det.rangeLabel)}</span>`
-            : "";
-          const modPills = det.modifiers
-            .map((m) => `<span class="ds-mod-pill">${escapeHtml(m)}</span>`)
-            .join("");
-          const auraBadge = det.aura
-            ? `<span class="ds-aura-badge">◎ ${
-                det.aura.radiusInches
-              }" ${escapeHtml(det.aura.label)}</span>`
-            : "";
-          const metaRow =
-            rangePill || modPills || auraBadge
-              ? `<div class="ds-item-pills">${rangePill}${auraBadge}${modPills}</div>`
-              : "";
-          const rulesBody =
-            det.rulesText ||
-            "Standard battlekit equipment (no additional special rules text).";
-
-          return `
-            <div class="ds-item-card" data-ds-expandable>
-              <button type="button" class="ds-item-toggle" aria-expanded="false">
-                <div class="ds-item-title-row">
-                  <span class="ds-chevron">▸</span>
-                  <strong class="ds-item-name" title="${escapeHtml(
-                    det.name
-                  )}">${escapeHtml(det.name)}</strong>
-                  ${countBadge}
-                  ${renderUnscriptedPill(unscripted)}
-                </div>
-                ${metaRow}
-              </button>
-              <div class="ds-item-rules hidden">${renderUnscriptedNoteHtml(
-                unscripted
-              )}${escapeHtml(rulesBody)}</div>
+    const totalAbilitiesBlockCount =
+      scriptedRows.length + unscriptedDetails.length;
+    const abilitiesHtml =
+      totalAbilitiesBlockCount > 0
+        ? `
+          <div class="ds-section-block ds-abilities-block" data-ds-section="abilities">
+            <div class="ds-section-bar">
+              <span class="field-label no-margin">Abilities &amp; Campaign (v0.1)</span>
             </div>
-          `;
-        })
-        .join("");
-
-      sections.push(`
-        <details class="collapsible-sub ds-section" open>
-          <summary>Weapons &amp; Equipment (${equipment.length})</summary>
-          <div class="ds-items-stack">${eqCardsHtml}</div>
-        </details>
-      `);
-    }
-
-    // 3. Abilities & Goetic Upgrades
-    const totalAbUp = abilities.length + upgrades.length;
-    if (totalAbUp > 0) {
-      const abRows = abilities.map((ref) => {
-        const det = resolveRuleEntryDetails(catalog, "abilities", ref);
-        const unscripted = findUnscriptedNotice(ref.id, ref.name);
-        const auraBadge = det.aura
-          ? `<span class="ds-aura-badge">◎ ${
-              det.aura.radiusInches
-            }" ${escapeHtml(det.aura.label)}</span>`
-          : "";
-        return `
-          <div class="ds-item-card" data-ds-expandable>
-            <button type="button" class="ds-item-toggle" aria-expanded="false">
-              <div class="ds-item-title-row">
-                <span class="ds-chevron">▸</span>
-                <strong class="ds-item-name">${escapeHtml(det.name)}</strong>
-                ${auraBadge}
-                ${renderUnscriptedPill(unscripted)}
-              </div>
-            </button>
-            <div class="ds-item-rules hidden">${renderUnscriptedNoteHtml(
-              unscripted
-            )}${escapeHtml(
-              det.rulesText || "No additional rules text in catalog."
-            )}</div>
+            ${
+              scriptedRows.length > 0
+                ? `<div class="ds-items-stack">${scriptedRows.join("")}</div>`
+                : ""
+            }
+            ${unscriptedHtml}
           </div>
-        `;
-      });
+        `
+        : "";
 
-      const upRows = upgrades.map((ref) => {
-        const det = resolveRuleEntryDetails(catalog, "upgrades", ref);
-        const unscripted = findUnscriptedNotice(ref.id, ref.name);
-        const isGoetic = ref.id.toLowerCase().includes("goetic");
-        const tagLabel = isGoetic ? "GOETIC" : "UPGRADE";
-        const auraBadge = det.aura
-          ? `<span class="ds-aura-badge">◎ ${
-              det.aura.radiusInches
-            }" ${escapeHtml(det.aura.label)}</span>`
-          : "";
-        return `
-          <div class="ds-item-card ds-item-upgrade" data-ds-expandable>
-            <button type="button" class="ds-item-toggle" aria-expanded="false">
-              <div class="ds-item-title-row">
-                <span class="ds-chevron">▸</span>
-                <strong class="ds-item-name">${escapeHtml(det.name)}</strong>
-                <span class="ds-upgrade-tag">${tagLabel}</span>
-                ${auraBadge}
-                ${renderUnscriptedPill(unscripted)}
-              </div>
-            </button>
-            <div class="ds-item-rules hidden">${renderUnscriptedNoteHtml(
-              unscripted
-            )}${escapeHtml(
-              det.rulesText || "No additional rules text in catalog."
-            )}</div>
-          </div>
-        `;
-      });
-
-      sections.push(`
-        <details class="collapsible-sub ds-section" open>
-          <summary>Abilities &amp; Goetic Upgrades (${totalAbUp})</summary>
-          <div class="ds-items-stack">${[...abRows, ...upRows].join("")}</div>
-        </details>
-      `);
-    }
-
-    // 4. Advancements & Injuries
-    const totalAdvInj = advancements.length + injuries.length;
-    if (totalAdvInj > 0) {
-      const advRows = advancements.map((ref) => {
-        const det = resolveRuleEntryDetails(catalog, "advancements", ref);
-        const unscripted = findUnscriptedNotice(ref.id, ref.name);
-        return `
-          <div class="ds-item-card" data-ds-expandable>
-            <button type="button" class="ds-item-toggle" aria-expanded="false">
-              <div class="ds-item-title-row">
-                <span class="ds-chevron">▸</span>
-                <strong class="ds-item-name">${escapeHtml(det.name)}</strong>
-                <span class="ds-adv-tag">ADVANCEMENT</span>
-                ${renderUnscriptedPill(unscripted)}
-              </div>
-            </button>
-            <div class="ds-item-rules hidden">${renderUnscriptedNoteHtml(
-              unscripted
-            )}${escapeHtml(
-              det.rulesText || "Campaign advancement skill."
-            )}</div>
-          </div>
-        `;
-      });
-
-      const injRows = injuries.map((ref) => {
-        const det = resolveRuleEntryDetails(catalog, "injuries", ref);
-        const unscripted = findUnscriptedNotice(ref.id, ref.name);
-        return `
-          <div class="ds-item-card ds-item-injury" data-ds-expandable>
-            <button type="button" class="ds-item-toggle" aria-expanded="false">
-              <div class="ds-item-title-row">
-                <span class="ds-chevron">▸</span>
-                <strong class="ds-item-name">${escapeHtml(det.name)}</strong>
-                <span class="ds-injury-tag">⚠ INJURY</span>
-                ${renderUnscriptedPill(unscripted)}
-              </div>
-            </button>
-            <div class="ds-item-rules hidden">${renderUnscriptedNoteHtml(
-              unscripted
-            )}${escapeHtml(
-              det.rulesText || "Campaign trauma / permanent injury."
-            )}</div>
-          </div>
-        `;
-      });
-
-      sections.push(`
-        <details class="collapsible-sub ds-section" open>
-          <summary>Advancements &amp; Injuries (${totalAdvInj})</summary>
-          <div class="ds-items-stack">${[...injRows, ...advRows].join("")}</div>
-        </details>
-      `);
-    }
-
-    // 5. Keyword Chips with Live Glossary Expansion
+    // 4. Compact Keywords Section directly below Abilities
     const keywordRules: { name: string; rulesText: string }[] = [];
+    let keywordsHtml = "";
     if (keywordRefs.length > 0) {
       const kwChipsHtml = keywordRefs
         .map((ref, idx) => {
@@ -1651,21 +1624,24 @@ export class RightSidebar {
         })
         .join("");
 
-      sections.push(`
-        <details class="collapsible-sub ds-section" open>
-          <summary>Keywords (${keywordRefs.length})</summary>
-          <div class="sub-body">
-            <div class="chip-wrap">${kwChipsHtml}</div>
-            <div id="ui-ds-kw-drawer" class="ds-kw-drawer hidden"></div>
+      keywordsHtml = `
+        <div class="ds-section-block ds-keywords-block" data-ds-section="keywords">
+          <div class="ds-section-bar">
+            <span class="field-label no-margin">Keywords</span>
           </div>
-        </details>
-      `);
+          <div class="chip-wrap ds-kw-wrap">${kwChipsHtml}</div>
+          <div id="ui-ds-kw-drawer" class="ds-kw-drawer hidden"></div>
+        </div>
+      `;
     }
 
     return {
-      html: `<div class="ds-wrapper">${sections.join("")}</div>`,
-      hasDatasheet: true,
+      combatProfileHtml,
+      battlekitHtml,
+      abilitiesHtml,
+      keywordsHtml,
       keywordRules,
+      unscriptedDetails,
     };
   }
 
@@ -1680,10 +1656,43 @@ export class RightSidebar {
         )}</button>`
     ).join("");
 
-    const markerRowsHtml = ruleset.markerTypes
+    // Inline compact marker pills (Blood, Bless, conditional Sin & Infection)
+    const inlineMarkersHtml = ruleset.markerTypes
+      .map((m) => {
+        const shortLbl = INLINE_MARKER_SHORT_LABELS[m.id] ?? m.label;
+        const isFactionConditional = m.id === "sin" || m.id === "infection";
+        return `
+          <div
+            class="ds-inline-marker ${isFactionConditional ? "hidden" : ""}"
+            data-inline-marker="${escapeHtml(m.id)}"
+            title="${escapeHtml(m.label)} Markers"
+          >
+            <span class="marker-dot" style="background:${escapeHtml(m.color)}"></span>
+            <span class="ds-im-name">${escapeHtml(shortLbl)}</span>
+            <div class="stepper-inline">
+              <button type="button" class="step-btn" data-marker-delta="${escapeHtml(
+                m.id
+              )}:-1">−</button>
+              <strong class="marker-val" data-marker-val="${escapeHtml(
+                m.id
+              )}">0</strong>
+              <button type="button" class="step-btn" data-marker-delta="${escapeHtml(
+                m.id
+              )}:1">+</button>
+            </div>
+          </div>
+        `;
+      })
+      .join("");
+
+    // Hidden 0-count faction markers accessible inside `+ Flags ▾` drawer
+    const drawerFactionMarkersHtml = ruleset.markerTypes
+      .filter((m) => m.id === "sin" || m.id === "infection")
       .map(
         (m) => `
-          <div class="marker-stepper-row" data-marker-row="${escapeHtml(m.id)}">
+          <div class="marker-stepper-row" data-drawer-marker="${escapeHtml(
+            m.id
+          )}">
             <span class="marker-dot" style="background:${escapeHtml(m.color)}"></span>
             <span class="marker-name">${escapeHtml(m.label)}</span>
             <div class="stepper-inline">
@@ -1708,15 +1717,71 @@ export class RightSidebar {
           <button type="button" class="flag-chip" data-flag-toggle="${escapeHtml(
             f.id
           )}">
-            ${escapeHtml(f.label)}${f.halvesHeight ? " (½H)" : ""}
+            ${escapeHtml(formatStatusFlagPillLabel(f, true))}
           </button>
         `
       )
       .join("");
 
     const datasheet = profile
-      ? this.buildUnitDatasheetHtml(profile)
-      : { html: "", hasDatasheet: false, keywordRules: [] };
+      ? this.buildUnitDatasheetParts(profile)
+      : {
+          combatProfileHtml: "",
+          battlekitHtml: "",
+          abilitiesHtml: "",
+          keywordsHtml: "",
+          keywordRules: [],
+          unscriptedDetails: [],
+        };
+
+    const markersAndStatusHtml = isDeployed
+      ? `
+        <div class="ds-markers-status-block" data-ds-section="markers-status">
+          <div class="ds-inline-markers" id="ui-unit-inline-markers">${inlineMarkersHtml}</div>
+          <div class="ds-status-strip" id="ui-unit-status-strip">
+            <div class="ds-active-flags-wrap" id="ui-unit-active-flags"></div>
+            <button
+              type="button"
+              id="ui-unit-flags-toggle"
+              class="mini-chip ds-flags-toggle-btn"
+              aria-expanded="${this.flagsDrawerOpen ? "true" : "false"}"
+              title="Toggle full status flags and faction markers"
+            >
+              ${this.flagsDrawerOpen ? "+ Flags ▴" : "+ Flags ▾"}
+            </button>
+          </div>
+          <div
+            id="ui-unit-flags-drawer"
+            class="ds-flags-drawer ${this.flagsDrawerOpen ? "" : "hidden"}"
+          >
+            <div id="ui-unit-drawer-markers-wrap" class="ds-drawer-markers-wrap">
+              <div class="field-label">Faction Markers</div>
+              <div class="markers-grid">${drawerFactionMarkersHtml}</div>
+            </div>
+            <div class="field-label">Status Flags</div>
+            <div class="chip-wrap">${flagChipsHtml}</div>
+          </div>
+          <div id="ui-unit-carried-wrap" class="hidden"></div>
+        </div>
+      `
+      : "";
+
+    const elevationControlsHtml = isDeployed
+      ? `
+        <div class="rs-sandbox-subblock">
+          <div class="field-label">Elevation Z (Unrestricted)</div>
+          <div class="z-control-row">
+            <button type="button" id="ui-unit-z-dec" class="step-btn wide-step">−0.5"</button>
+            <input type="number" id="ui-unit-z" class="field-input compact-input text-center" step="0.25" min="-24" max="36" />
+            <button type="button" id="ui-unit-z-inc" class="step-btn wide-step">+0.5"</button>
+          </div>
+          <div class="chip-wrap">${quickZPillsHtml}</div>
+          <button type="button" id="ui-unit-snap-z" class="action-btn secondary-btn compact-btn full-width">
+            ⬇ Snap z to Terrain
+          </button>
+        </div>
+      `
+      : "";
 
     const sandboxFieldsHtml = `
       <div class="grid-2col align-center-row">
@@ -1754,66 +1819,83 @@ export class RightSidebar {
       }
     `;
 
-    const profileConfigBlock = datasheet.hasDatasheet
-      ? `
-        <details class="collapsible-sub">
-          <summary>Sandbox Profile &amp; Notes</summary>
-          <div class="sub-body">${sandboxFieldsHtml}</div>
-        </details>
-      `
-      : `<div class="card-sep"></div>${sandboxFieldsHtml}`;
-
-    const onBoardControlsHtml = isDeployed
-      ? `
-        <div class="field-label">Melee Proximity (≤${ruleset.movement.meleeRangeInches}")</div>
-        <div id="ui-unit-melee-prox" class="melee-prox-box"></div>
-
-        <div class="field-label">Elevation Z (Unrestricted)</div>
-        <div class="z-control-row">
-          <button type="button" id="ui-unit-z-dec" class="step-btn wide-step">−0.5"</button>
-          <input type="number" id="ui-unit-z" class="field-input compact-input text-center" step="0.25" min="-24" max="36" />
-          <button type="button" id="ui-unit-z-inc" class="step-btn wide-step">+0.5"</button>
-        </div>
-        <div class="chip-wrap">${quickZPillsHtml}</div>
-        <button type="button" id="ui-unit-snap-z" class="action-btn secondary-btn compact-btn full-width">
-          ⤓ Snap z to Terrain
-        </button>
-
-        <div class="card-sep"></div>
-
-        <div class="field-label">Markers</div>
-        <div class="markers-grid">${markerRowsHtml}</div>
-
-        <div class="field-label">Status Flags</div>
-        <div class="chip-wrap">${flagChipsHtml}</div>
-
-        <div id="ui-unit-carried-wrap" class="hidden"></div>
-      `
-      : "";
+    const drawerIsOpen = this.sandboxDrawerOpen;
 
     this.inspectorBodyEl.innerHTML = `
-      <div id="ui-unit-acting-context" class="rs-acting-context hidden"></div>
-      <div class="rs-submeta" id="ui-unit-submeta"></div>
-
-      <div class="grid-code-name">
-        <div>
-          <label class="field-label" for="ui-unit-code">Code</label>
-          <input type="text" id="ui-unit-code" class="field-input compact-input" maxlength="8" />
+      <!-- 1. COMPACT IDENTITY HEADER -->
+      <div class="ds-id-header" data-ds-section="identity">
+        <div class="ds-id-top">
+          <span class="ds-code-pill" id="ui-ds-code">[${escapeHtml(
+            profile?.code ?? ""
+          )}]</span>
+          <strong class="ds-unit-name" id="ui-ds-name" title="${escapeHtml(
+            profile?.name ?? ""
+          )}">${escapeHtml(profile?.name ?? "")}</strong>
+          <div class="ds-id-badges" id="ui-ds-badges"></div>
         </div>
-        <div>
-          <label class="field-label" for="ui-unit-name">Name</label>
-          <input type="text" id="ui-unit-name" class="field-input compact-input" maxlength="180" />
-        </div>
+        <div class="rs-submeta ds-subtitle" id="ui-unit-submeta"></div>
+        <div id="ui-unit-acting-context" class="rs-acting-context hidden"></div>
+        ${
+          isDeployed
+            ? `<div id="ui-unit-melee-prox" class="ds-engaged-strip hidden"></div>`
+            : ""
+        }
       </div>
 
-      ${onBoardControlsHtml}
+      <!-- 2. 4-TILE CLICKABLE COMBAT PROFILE GRID -->
+      ${datasheet.combatProfileHtml}
 
-      <div class="card-sep"></div>
-      <div id="ui-unit-loadout-editor-mount"></div>
+      <!-- 3. INLINE MARKERS + ACTIVE STATUS & + FLAGS STRIP -->
+      ${markersAndStatusHtml}
 
-      ${datasheet.hasDatasheet ? `<div class="card-sep"></div>${datasheet.html}` : ""}
+      <!-- 4. UNIFIED COMPACT BATTLEKIT (N) -->
+      ${datasheet.battlekitHtml}
 
-      ${profileConfigBlock}
+      <!-- 5. COMPACT ABILITIES & CAMPAIGN (v0.1) + KEYWORDS -->
+      ${datasheet.abilitiesHtml}
+      ${datasheet.keywordsHtml}
+
+      <!-- 6. COLLAPSIBLE BOTTOM SANDBOX & ARMOURY EDITOR DRAWER -->
+      <section
+        id="ui-sandbox-drawer"
+        class="rs-sandbox-drawer ${drawerIsOpen ? "is-open" : ""}"
+        data-sandbox-drawer
+        data-open="${drawerIsOpen ? "true" : "false"}"
+      >
+        <button
+          type="button"
+          id="ui-sandbox-drawer-toggle"
+          class="rs-sandbox-drawer-toggle"
+          aria-expanded="${drawerIsOpen ? "true" : "false"}"
+        >
+          <span class="rs-sandbox-drawer-title">🔧 Sandbox &amp; Armoury Editor</span>
+          <span class="rs-sandbox-drawer-chev">${drawerIsOpen ? "▾" : "▸"}</span>
+        </button>
+        <div
+          id="ui-sandbox-drawer-body"
+          class="rs-sandbox-drawer-body ${drawerIsOpen ? "" : "hidden"}"
+        >
+          <div class="grid-code-name">
+            <div>
+              <label class="field-label" for="ui-unit-code">Code</label>
+              <input type="text" id="ui-unit-code" class="field-input compact-input" maxlength="8" />
+            </div>
+            <div>
+              <label class="field-label" for="ui-unit-name">Name</label>
+              <input type="text" id="ui-unit-name" class="field-input compact-input" maxlength="180" />
+            </div>
+          </div>
+
+          ${elevationControlsHtml}
+
+          <div id="ui-unit-loadout-editor-mount"></div>
+
+          <details class="collapsible-sub rs-sandbox-profile-details">
+            <summary>Sandbox Profile &amp; Notes</summary>
+            <div class="sub-body">${sandboxFieldsHtml}</div>
+          </details>
+        </div>
+      </section>
     `;
 
     const codeIn = this.inspectorBodyEl.querySelector<HTMLInputElement>(
@@ -1932,11 +2014,30 @@ export class RightSidebar {
         });
       });
 
+    // `+ Flags ▾` drawer toggle
+    const flagsToggleBtn = this.inspectorBodyEl.querySelector<HTMLButtonElement>(
+      "#ui-unit-flags-toggle"
+    );
+    const flagsDrawerEl = this.inspectorBodyEl.querySelector<HTMLDivElement>(
+      "#ui-unit-flags-drawer"
+    );
+    flagsToggleBtn?.addEventListener("click", () => {
+      this.flagsDrawerOpen = !this.flagsDrawerOpen;
+      flagsDrawerEl?.classList.toggle("hidden", !this.flagsDrawerOpen);
+      flagsToggleBtn.textContent = this.flagsDrawerOpen
+        ? "+ Flags ▴"
+        : "+ Flags ▾";
+      flagsToggleBtn.setAttribute(
+        "aria-expanded",
+        this.flagsDrawerOpen ? "true" : "false"
+      );
+    });
+
     notesIn?.addEventListener("change", () => {
       this.store.updateUnitState(unitId, { notes: notesIn.value });
     });
 
-    // 1-Click Dice Tray Pre-Fill handlers (no auto-roll)
+    // 1-Click Dice & Log Pre-Fill handlers (no auto-roll)
     this.inspectorBodyEl
       .querySelectorAll<HTMLButtonElement>("[data-prefill-action]")
       .forEach((btn) => {
@@ -1986,20 +2087,39 @@ export class RightSidebar {
         });
       });
 
-    const loadoutMountEl = this.inspectorBodyEl.querySelector<HTMLDivElement>(
-      "#ui-unit-loadout-editor-mount"
-    );
-    if (loadoutMountEl) {
-      mountUnitLoadoutEditor(
-        loadoutMountEl,
-        this.store,
-        unitId,
-        this.loadoutUiState,
-        (msg, tone) => this.callbacks.onToast(msg, tone)
+    // Collapsible `🔧 Sandbox & Armoury Editor` toggle + `✎ Edit Kit` jump button
+    this.inspectorBodyEl
+      .querySelector<HTMLButtonElement>("#ui-sandbox-drawer-toggle")
+      ?.addEventListener("click", () => {
+        this.applySandboxDrawerOpenState(unitId, !this.sandboxDrawerOpen);
+      });
+
+    this.inspectorBodyEl
+      .querySelector<HTMLButtonElement>("#ui-ds-edit-kit-btn")
+      ?.addEventListener("click", () => {
+        this.loadoutUiState.isOpen = true;
+        this.applySandboxDrawerOpenState(unitId, true, {
+          scrollToLoadout: true,
+        });
+      });
+
+    // Mount Loadout Editor ONLY when Sandbox drawer is open (zero duplicate weapon list when collapsed!)
+    if (this.sandboxDrawerOpen) {
+      const loadoutMountEl = this.inspectorBodyEl.querySelector<HTMLDivElement>(
+        "#ui-unit-loadout-editor-mount"
       );
+      if (loadoutMountEl) {
+        mountUnitLoadoutEditor(
+          loadoutMountEl,
+          this.store,
+          unitId,
+          this.loadoutUiState,
+          (msg, tone) => this.callbacks.onToast(msg, tone)
+        );
+      }
     }
 
-    // Datasheet expandable item drawers
+    // Datasheet expandable item drawers (Battlekit + scripted Abilities)
     this.inspectorBodyEl
       .querySelectorAll<HTMLDivElement>("[data-ds-expandable]")
       .forEach((card) => {
@@ -2020,6 +2140,89 @@ export class RightSidebar {
           }
         });
       });
+
+    // Unscripted in v0.1 overflow toggle (> 3 notices)
+    const unscriptedOverflowBtn =
+      this.inspectorBodyEl.querySelector<HTMLButtonElement>(
+        "[data-ds-unscripted-overflow-toggle]"
+      );
+    const unscriptedOverflowBody =
+      this.inspectorBodyEl.querySelector<HTMLDivElement>(
+        "#ui-ds-unscripted-overflow-body"
+      );
+    if (unscriptedOverflowBtn && unscriptedOverflowBody) {
+      unscriptedOverflowBtn.addEventListener("click", () => {
+        const willOpen = unscriptedOverflowBody.classList.contains("hidden");
+        unscriptedOverflowBody.classList.toggle("hidden", !willOpen);
+        unscriptedOverflowBtn.setAttribute(
+          "aria-expanded",
+          willOpen ? "true" : "false"
+        );
+        unscriptedOverflowBtn.textContent = `⚠ Unscripted in v0.1 (${
+          datasheet.unscriptedDetails.length
+        }) ${willOpen ? "▴" : "▾"}`;
+      });
+    }
+
+    // Unscripted in v0.1 individual pill inline click-to-expand
+    const unscriptedDrawerEl =
+      this.inspectorBodyEl.querySelector<HTMLDivElement>(
+        "#ui-ds-unscripted-drawer"
+      );
+    const unscriptedPills =
+      this.inspectorBodyEl.querySelectorAll<HTMLButtonElement>(
+        "[data-ds-unscripted-pill]"
+      );
+    if (unscriptedDrawerEl && unscriptedPills.length > 0) {
+      let activeUnscriptedIdx: number | null = null;
+      unscriptedPills.forEach((pill) => {
+        pill.addEventListener("click", () => {
+          const idx = Number(pill.dataset.dsUnscriptedPill);
+          const entry = datasheet.unscriptedDetails[idx];
+          if (!entry) return;
+
+          if (activeUnscriptedIdx === idx) {
+            activeUnscriptedIdx = null;
+            unscriptedPills.forEach((p) => {
+              p.classList.remove("active");
+              p.setAttribute("aria-expanded", "false");
+            });
+            unscriptedDrawerEl.classList.add("hidden");
+            unscriptedDrawerEl.innerHTML = "";
+            return;
+          }
+
+          activeUnscriptedIdx = idx;
+          unscriptedPills.forEach((p) => {
+            const match = Number(p.dataset.dsUnscriptedPill) === idx;
+            p.classList.toggle("active", match);
+            p.setAttribute("aria-expanded", match ? "true" : "false");
+          });
+          const catLbl =
+            UNSCRIPTED_CATEGORY_LABELS[entry.notice.category] ?? "Rule";
+          unscriptedDrawerEl.innerHTML = `
+            <div class="ds-unscripted-drawer-head">
+              <strong>${escapeHtml(entry.notice.label)}</strong>
+              <span class="ds-unscripted-cat-tag">${escapeHtml(catLbl)}</span>
+            </div>
+            <div class="unscripted-base-banner">${escapeHtml(
+              entry.notice.banner
+            )}</div>
+            <div class="unscripted-quip">“${escapeHtml(
+              entry.notice.quip
+            )}”</div>
+            ${
+              entry.rulesText
+                ? `<div class="ds-unscripted-rules-text">${escapeHtml(
+                    entry.rulesText
+                  )}</div>`
+                : ""
+            }
+          `;
+          unscriptedDrawerEl.classList.remove("hidden");
+        });
+      });
+    }
 
     // Keyword chip live glossary drawer
     const kwDrawerEl = this.inspectorBodyEl.querySelector<HTMLDivElement>(
@@ -2064,6 +2267,69 @@ export class RightSidebar {
   ): void {
     const state = this.store.getState();
     const ruleset = this.store.getRuleset();
+    const stats = this.extractEffectiveStats(profile);
+    const effectiveFid = resolveUnitEffectiveFactionId(
+      state,
+      ruleset.catalog,
+      profile
+    );
+
+    // 1. Compact Identity Header
+    const codeDisplayEl =
+      this.inspectorBodyEl.querySelector<HTMLSpanElement>("#ui-ds-code");
+    if (codeDisplayEl) {
+      codeDisplayEl.textContent = `[${profile.code}]`;
+    }
+    const nameDisplayEl =
+      this.inspectorBodyEl.querySelector<HTMLElement>("#ui-ds-name");
+    if (nameDisplayEl) {
+      nameDisplayEl.textContent = profile.name;
+      nameDisplayEl.title = `[${profile.code}] ${profile.name}`;
+    }
+    const badgesEl =
+      this.inspectorBodyEl.querySelector<HTMLDivElement>("#ui-ds-badges");
+    if (badgesEl) {
+      const sideCls =
+        profile.side === "south" ? "side-south" : "side-north";
+      const sideBadge = `<span class="ds-side-badge ${sideCls}">${profile.side.toUpperCase()}</span>`;
+      const benchBadge = !u
+        ? `<span class="rs-bench-pill">BENCH</span>`
+        : "";
+      const campaignBadge = isCampaignUnitOrRoster(state, profile)
+        ? `<span class="ds-campaign-badge" title="Campaign Warband / Veteran Unit">★ Campaign</span>`
+        : "";
+      badgesEl.innerHTML = `${sideBadge}${campaignBadge}${benchBadge}`;
+    }
+
+    const submetaEl = this.inspectorBodyEl.querySelector<HTMLDivElement>(
+      "#ui-unit-submeta"
+    );
+    if (submetaEl) {
+      const arch = (profile.unitTypeLabel ?? profile.unitType ?? "").trim();
+      const baseStr = formatCompactBaseLabel(profile.base);
+      const zStr = u ? `Z ${formatSignedInches(u.z)}` : "Undeployed";
+      const ducats = stats?.costDucats ?? profile.ducats ?? 0;
+      const glory = stats?.costGlory ?? profile.glory ?? 0;
+      const costParts: string[] = [];
+      if (ducats > 0) costParts.push(`${ducats}D`);
+      if (glory > 0) costParts.push(`${glory}G`);
+      const costStr = costParts.join(" / ");
+
+      const parts = [
+        arch || null,
+        baseStr,
+        zStr,
+        costStr || null,
+      ].filter(Boolean) as string[];
+      const compactSub = parts.join(" • ");
+      const fullTooltip = u
+        ? `${compactSub} • Pos (${u.x.toFixed(2)}", ${u.y.toFixed(
+            2
+          )}") • Facing ${Math.round(u.rot)}°`
+        : `${compactSub} • Bench`;
+      submetaEl.textContent = compactSub;
+      submetaEl.title = fullTooltip;
+    }
 
     const actingCtxEl = this.inspectorBodyEl.querySelector<HTMLDivElement>(
       "#ui-unit-acting-context"
@@ -2126,44 +2392,15 @@ export class RightSidebar {
       }
     }
 
-    const submetaEl = this.inspectorBodyEl.querySelector<HTMLDivElement>(
-      "#ui-unit-submeta"
-    );
-    if (submetaEl) {
-      const typeLabel = (profile.unitTypeLabel ?? profile.unitType ?? "").trim();
-      const typePrefix =
-        typeLabel && typeLabel !== "Trooper" ? `${typeLabel} • ` : "";
-      if (u) {
-        const fullSub = `${typePrefix}${formatBaseLabel(
-          profile.base
-        )} • Pos (${u.x.toFixed(2)}", ${u.y.toFixed(2)}") • Facing ${Math.round(
-          u.rot
-        )}°`;
-        submetaEl.textContent = fullSub;
-        submetaEl.title = fullSub;
-      } else {
-        const baseDesc = `${typePrefix}${formatBaseLabel(profile.base)}`;
-        submetaEl.innerHTML = `<span class="rs-bench-pill">UNDEPLOYED • BENCH</span> <span>${escapeHtml(
-          baseDesc
-        )}</span>`;
-        submetaEl.title = `UNDEPLOYED • BENCH • ${baseDesc}`;
-      }
-    }
-
-    const nameInEl =
-      this.inspectorBodyEl.querySelector<HTMLInputElement>("#ui-unit-name");
-    if (nameInEl) {
-      nameInEl.title = profile.name;
-    }
-
-    // Update live 3D Melee Proximity readout (<= meleeRangeInches)
+    // Conditional Engaged <= 1" pill (hidden completely when clear / OoA)
     const meleeBoxEl = this.inspectorBodyEl.querySelector<HTMLDivElement>(
       "#ui-unit-melee-prox"
     );
     if (meleeBoxEl && u) {
       const meleeRange = ruleset.movement.meleeRangeInches;
       if (isUnitNonBlocking(u, ruleset.statusFlags)) {
-        meleeBoxEl.innerHTML = `<span class="rs-micro-hint">Out of Action (Non-blocking)</span>`;
+        meleeBoxEl.classList.add("hidden");
+        meleeBoxEl.innerHTML = "";
       } else {
         const others = this.store.getActiveUnitFootprints(profile.id);
         const nearby: {
@@ -2198,23 +2435,32 @@ export class RightSidebar {
         );
 
         if (nearby.length === 0) {
-          meleeBoxEl.innerHTML = `<span class="rs-micro-hint">Clear — No active units within ≤${meleeRange}"</span>`;
+          meleeBoxEl.classList.add("hidden");
+          meleeBoxEl.innerHTML = "";
         } else {
-          meleeBoxEl.innerHTML = nearby
-            .map((item) => {
-              const distStr =
-                item.gap3D <= 0.02 ? `0.00"` : `${item.gap3D.toFixed(2)}"`;
-              const cls = item.opposing
-                ? "melee-prox-pill opposing"
-                : "melee-prox-pill friendly";
-              const icon = item.opposing ? "⚔ " : "";
-              return `<button type="button" class="${cls}" data-jump-unit="${escapeHtml(
-                item.id
-              )}" title="${escapeHtml(
-                `[${item.code}] ${item.name} (${distStr})`
-              )}">${icon}[${escapeHtml(item.code)}] ${distStr}</button>`;
-            })
-            .join("");
+          const hasOpposing = nearby.some((n) => n.opposing);
+          const prefixLabel = hasOpposing
+            ? `⚔ Engaged ≤${meleeRange}":`
+            : `Adjacent ≤${meleeRange}":`;
+          meleeBoxEl.classList.remove("hidden");
+          meleeBoxEl.classList.toggle("is-engaged", hasOpposing);
+          meleeBoxEl.innerHTML = `
+            <span class="ds-engaged-lbl">${escapeHtml(prefixLabel)}</span>
+            ${nearby
+              .map((item) => {
+                const distStr =
+                  item.gap3D <= 0.02 ? `0.00"` : `${item.gap3D.toFixed(2)}"`;
+                const cls = item.opposing
+                  ? "melee-prox-pill opposing"
+                  : "melee-prox-pill friendly";
+                return `<button type="button" class="${cls}" data-jump-unit="${escapeHtml(
+                  item.id
+                )}" title="${escapeHtml(
+                  `[${item.code}] ${item.name} (${distStr})`
+                )}">[${escapeHtml(item.code)}]</button>`;
+              })
+              .join("")}
+          `;
 
           meleeBoxEl
             .querySelectorAll<HTMLButtonElement>("[data-jump-unit]")
@@ -2228,6 +2474,12 @@ export class RightSidebar {
             });
         }
       }
+    }
+
+    const nameInEl =
+      this.inspectorBodyEl.querySelector<HTMLInputElement>("#ui-unit-name");
+    if (nameInEl) {
+      nameInEl.title = profile.name;
     }
 
     const dsMoveValEl = this.inspectorBodyEl.querySelector<HTMLElement>(
@@ -2312,28 +2564,96 @@ export class RightSidebar {
       this.inspectorBodyEl.querySelector<HTMLButtonElement>("#ui-unit-snap-z");
     if (snapBtn) {
       const where = underPiece ? underPiece.label : "Ground";
-      snapBtn.textContent = `⤓ Snap z to Terrain (${formatSignedInches(
+      snapBtn.textContent = `⬇ Snap z to Terrain (${formatSignedInches(
         snapTargetZ
       )} ${where})`;
     }
 
+    // Inline vs drawer visibility for conditional faction markers (Sin, Infection)
+    const showSinInline =
+      (u.markers.sin ?? 0) > 0 ||
+      isCourtOrGoeticContext(state, profile, effectiveFid);
+    const showInfInline =
+      (u.markers.infection ?? 0) > 0 ||
+      isBlackGrailContext(state, profile, effectiveFid);
+
+    const sinInlineEl = this.inspectorBodyEl.querySelector<HTMLElement>(
+      '[data-inline-marker="sin"]'
+    );
+    const sinDrawerEl = this.inspectorBodyEl.querySelector<HTMLElement>(
+      '[data-drawer-marker="sin"]'
+    );
+    sinInlineEl?.classList.toggle("hidden", !showSinInline);
+    sinDrawerEl?.classList.toggle("hidden", showSinInline);
+
+    const infInlineEl = this.inspectorBodyEl.querySelector<HTMLElement>(
+      '[data-inline-marker="infection"]'
+    );
+    const infDrawerEl = this.inspectorBodyEl.querySelector<HTMLElement>(
+      '[data-drawer-marker="infection"]'
+    );
+    infInlineEl?.classList.toggle("hidden", !showInfInline);
+    infDrawerEl?.classList.toggle("hidden", showInfInline);
+
+    const drawerMarkersWrap =
+      this.inspectorBodyEl.querySelector<HTMLDivElement>(
+        "#ui-unit-drawer-markers-wrap"
+      );
+    if (drawerMarkersWrap) {
+      drawerMarkersWrap.classList.toggle(
+        "hidden",
+        showSinInline && showInfInline
+      );
+    }
+
     for (const m of ruleset.markerTypes) {
       const count = u.markers[m.id] ?? 0;
-      const valEl = this.inspectorBodyEl.querySelector<HTMLElement>(
-        `[data-marker-val="${m.id}"]`
+      this.inspectorBodyEl
+        .querySelectorAll<HTMLElement>(`[data-marker-val="${m.id}"]`)
+        .forEach((valEl) => {
+          valEl.textContent = `${count}`;
+          valEl.classList.toggle("nonzero", count > 0);
+        });
+      this.inspectorBodyEl
+        .querySelectorAll<HTMLButtonElement>(`[data-marker-delta="${m.id}:-1"]`)
+        .forEach((decBtn) => {
+          decBtn.disabled = count <= 0;
+        });
+      this.inspectorBodyEl
+        .querySelectorAll<HTMLButtonElement>(`[data-marker-delta="${m.id}:1"]`)
+        .forEach((incBtn) => {
+          incBtn.disabled = count >= m.max;
+        });
+    }
+
+    // Active-only status pills strip (clickable to toggle off) + full 9-flag grid state
+    const activeFlagsWrap = this.inspectorBodyEl.querySelector<HTMLDivElement>(
+      "#ui-unit-active-flags"
+    );
+    if (activeFlagsWrap) {
+      const activeDefs = ruleset.statusFlags.filter((f) =>
+        u.flags.includes(f.id)
       );
-      if (valEl) {
-        valEl.textContent = `${count}`;
-        valEl.classList.toggle("nonzero", count > 0);
-      }
-      const decBtn = this.inspectorBodyEl.querySelector<HTMLButtonElement>(
-        `[data-marker-delta="${m.id}:-1"]`
-      );
-      const incBtn = this.inspectorBodyEl.querySelector<HTMLButtonElement>(
-        `[data-marker-delta="${m.id}:1"]`
-      );
-      if (decBtn) decBtn.disabled = count <= 0;
-      if (incBtn) incBtn.disabled = count >= m.max;
+      activeFlagsWrap.innerHTML = activeDefs
+        .map(
+          (f) =>
+            `<button type="button" class="ds-active-flag-pill flag-id-${escapeHtml(
+              f.id
+            )}" data-active-flag-off="${escapeHtml(
+              f.id
+            )}" title="Click to clear ${escapeHtml(f.label)}">${escapeHtml(
+              formatStatusFlagPillLabel(f, false)
+            )}</button>`
+        )
+        .join("");
+      activeFlagsWrap
+        .querySelectorAll<HTMLButtonElement>("[data-active-flag-off]")
+        .forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const fId = btn.dataset.activeFlagOff;
+            if (fId) this.store.toggleUnitFlag(profile.id, fId);
+          });
+        });
     }
 
     this.inspectorBodyEl
@@ -2920,141 +3240,7 @@ export class RightSidebar {
   }
 
   /* ==========================================================================
-   * 2. Range & 2.5D LoS Elevation Slice Card
-   * ======================================================================== */
-
-  private syncLoSCard(): void {
-    const state = this.store.getState();
-    const sel = this.store.getSelection();
-    const pair = this.store.getLoSPair();
-    const units = this.getAllBoardUnits();
-
-    if (
-      this.pendingObserverId &&
-      !units.some((u) => u.id === this.pendingObserverId)
-    ) {
-      this.pendingObserverId = null;
-    }
-
-    const activeObsId =
-      pair?.observerId ??
-      (sel?.kind === "unit" ? sel.id : this.pendingObserverId);
-    const activeTgtId = pair?.targetId ?? "";
-
-    this.losObserverSelect.innerHTML = [
-      `<option value="">— Select Observer —</option>`,
-      ...units.map(
-        (u) =>
-          `<option value="${escapeHtml(u.id)}" title="${escapeHtml(
-            `[${u.code}] ${u.name}`
-          )}">[${escapeHtml(u.code)}] ${escapeHtml(u.name)}</option>`
-      ),
-    ].join("");
-    this.losObserverSelect.value = activeObsId ?? "";
-    const selectedObsProfile = activeObsId
-      ? this.store.findUnitProfile(activeObsId)
-      : undefined;
-    this.losObserverSelect.title = selectedObsProfile
-      ? `[${selectedObsProfile.code}] ${selectedObsProfile.name}`
-      : "Select Observer (A)";
-
-    this.losTargetSelect.innerHTML = [
-      `<option value="">— Pick Target —</option>`,
-      ...units
-        .filter((u) => u.id !== activeObsId)
-        .map(
-          (u) =>
-            `<option value="${escapeHtml(u.id)}" title="${escapeHtml(
-              `[${u.code}] ${u.name}`
-            )}">[${escapeHtml(u.code)}] ${escapeHtml(u.name)}</option>`
-        ),
-    ].join("");
-    this.losTargetSelect.value = activeTgtId;
-    const selectedTgtProfile = activeTgtId
-      ? this.store.findUnitProfile(activeTgtId)
-      : undefined;
-    this.losTargetSelect.title = selectedTgtProfile
-      ? `[${selectedTgtProfile.code}] ${selectedTgtProfile.name}`
-      : "Pick Target (B)";
-    this.losTargetSelect.disabled = !activeObsId || units.length < 2;
-
-    const isPickingLoS = this.store.getCanvasPickMode()?.kind === "los_target";
-    this.losPickBoardBtn.disabled = !activeObsId || units.length < 2;
-    this.losPickBoardBtn.textContent = isPickingLoS ? "🎯 Click..." : "🎯 Pick";
-    this.losPickBoardBtn.classList.toggle("brass-btn", isPickingLoS);
-
-    const pinned = this.store.getLoSPinned();
-    this.losSwapBtn.disabled = !pair;
-    this.losPinBtn.disabled = !pair && !pinned;
-    this.losPinBtn.classList.toggle("active", pinned);
-    this.losPinBtn.textContent = pinned ? "📌 Pinned" : "📌 Pin";
-    this.losSliceHeaderPinBtn.classList.toggle("active", pinned);
-    this.losSliceHeaderPinBtn.textContent = pinned ? "📌 Pinned" : "📌 Pin";
-    this.losClearBtn.disabled = !pair;
-
-    if (!pair) {
-      this.losStatusBadgeEl.className = "los-badge los-idle";
-      this.losStatusBadgeEl.textContent = "IDLE";
-      this.losSliceWrapEl.classList.add("hidden");
-      this.losSliceRenderer.render(null);
-      return;
-    }
-
-    const obsProfile = this.store.findUnitProfile(pair.observerId);
-    const obsState = state.units[pair.observerId];
-    const tgtProfile = this.store.findUnitProfile(pair.targetId);
-    const tgtState = state.units[pair.targetId];
-
-    if (!obsProfile || !obsState || !tgtProfile || !tgtState) {
-      this.losStatusBadgeEl.className = "los-badge los-idle";
-      this.losStatusBadgeEl.textContent = "IDLE";
-      this.losSliceWrapEl.classList.add("hidden");
-      this.losSliceRenderer.render(null);
-      return;
-    }
-
-    this.losSliceWrapEl.classList.remove("hidden");
-
-    const los = computeLoS25D({
-      observerProfile: obsProfile,
-      observerState: obsState,
-      targetProfile: tgtProfile,
-      targetState: tgtState,
-      terrain: state.terrain,
-      statusFlags: this.store.getRuleset().statusFlags,
-      unitOccluders: collectMatchStateUnitLoSOccluders(
-        state,
-        this.store.getRuleset().statusFlags,
-        [obsProfile.id, tgtProfile.id]
-      ),
-    });
-
-    const statusClass =
-      los.status === "CLEAR"
-        ? "los-clear"
-        : los.status === "PARTIAL"
-        ? "los-partial"
-        : "los-blocked";
-    this.losStatusBadgeEl.className = `los-badge ${statusClass}`;
-    this.losStatusBadgeEl.textContent = formatLoSVerdictLabel(los.status);
-
-    this.losMetricsEl.classList.remove("hidden");
-    this.losMetricsEl.innerHTML = `
-      <div><span>2D Gap</span><strong>${los.horizGap.toFixed(2)}"</strong></div>
-      <div><span>3D Gap</span><strong>${los.gap3D.toFixed(2)}"</strong></div>
-      <div class="los-span-col">
-        <span>Eye → Target Z</span>
-        <strong>${formatSignedInches(los.eyeZ)} → [${formatSignedInches(
-      los.z2
-    )}..${formatSignedInches(los.z2 + los.h2)}]</strong>
-      </div>
-    `;
-
-    this.losSliceRenderer.render(los, obsProfile, tgtProfile);
-  }
-
-  /* ==========================================================================
-   * 3. Match Tracker Card
+   * 2. Match Tracker Card
    * ======================================================================== */
 
   private syncMatchTracker(): void {
@@ -3809,6 +3995,108 @@ function bindBlurOnEnter(input: HTMLInputElement): void {
       e.preventDefault();
       input.blur();
     }
+  });
+}
+
+function formatCompactBaseLabel(base: BaseShape): string {
+  if (base.kind === "round") {
+    return `${base.mm}mm`;
+  }
+  if (base.kind === "oval") {
+    return `${base.widthMm}×${base.lengthMm}mm`;
+  }
+  return formatBaseLabel(base);
+}
+
+function formatStatusFlagPillLabel(
+  flagDef: { id: string; label: string; halvesHeight?: boolean },
+  includeHalfHeight: boolean
+): string {
+  const icon = STATUS_FLAG_ICONS[flagDef.id] ?? "";
+  const suffix = includeHalfHeight && flagDef.halvesHeight ? " (½H)" : "";
+  return `${icon ? `${icon} ` : ""}${flagDef.label}${suffix}`;
+}
+
+function isCampaignUnitOrRoster(
+  state: MatchState,
+  profile: UnitProfile
+): boolean {
+  if (
+    (profile.loadout?.advancements?.length ?? 0) > 0 ||
+    (profile.loadout?.injuries?.length ?? 0) > 0
+  ) {
+    return true;
+  }
+  if (state.matchConfig?.provingGround) {
+    return false;
+  }
+  const roster = state.rosters[profile.side];
+  if (!roster) return false;
+  if (
+    roster.profiles.some(
+      (p) =>
+        (p.loadout?.advancements?.length ?? 0) > 0 ||
+        (p.loadout?.injuries?.length ?? 0) > 0
+    )
+  ) {
+    return true;
+  }
+  let totalDucats = 0;
+  let totalGlory = 0;
+  for (const p of roster.profiles) {
+    totalDucats += p.stats?.costDucats ?? p.ducats ?? 0;
+    totalGlory += p.stats?.costGlory ?? p.glory ?? 0;
+  }
+  return totalDucats > 800 || totalGlory > 6;
+}
+
+function isCourtOrGoeticContext(
+  state: MatchState,
+  profile: UnitProfile,
+  effectiveFid: string | null
+): boolean {
+  const fids = [
+    effectiveFid ?? "",
+    state.rosters.south.faction ?? "",
+    state.rosters.north.faction ?? "",
+  ];
+  if (fids.some((f) => f.toLowerCase().includes("courtofthesevenheadedserpent"))) {
+    return true;
+  }
+  if (
+    profile.keywords.some((k) => {
+      const up = k.trim().toUpperCase();
+      return up === "DEMONIC" || up === "GOETIC" || up === "COURT";
+    })
+  ) {
+    return true;
+  }
+  if (
+    (profile.loadout?.upgrades ?? []).some((u) =>
+      u.id.toLowerCase().includes("goetic")
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function isBlackGrailContext(
+  state: MatchState,
+  profile: UnitProfile,
+  effectiveFid: string | null
+): boolean {
+  const fids = [
+    effectiveFid ?? "",
+    state.rosters.south.faction ?? "",
+    state.rosters.north.faction ?? "",
+  ];
+  if (fids.some((f) => f.toLowerCase().includes("cultoftheblackgrail"))) {
+    return true;
+  }
+  return profile.keywords.some((k) => {
+    const up = k.trim().toUpperCase();
+    return up === "BLACK GRAIL" || up === "INFECTED";
   });
 }
 

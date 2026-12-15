@@ -145,7 +145,11 @@ function parseHtmlInto(parent: StubElement, html: string): void {
         stack.push(el);
       }
     } else if (m[5]) {
-      stack[stack.length - 1]._text += m[5];
+      stack[stack.length - 1]._text += m[5]
+        .replaceAll("&amp;", "&")
+        .replaceAll("&lt;", "<")
+        .replaceAll("&gt;", ">")
+        .replaceAll("&quot;", '"');
     }
   }
 }
@@ -1747,5 +1751,313 @@ describe("App Boot Smoke — index.html Mount Parity, Synchronous Boot & Single 
     } finally {
       harness.cleanup();
     }
+  });
+
+  it("8. RightSidebar Tabletop Datasheet overhaul: renames Dice & LoS -> Dice & Log, renders Combat Profile above Sandbox drawer, defaults drawer open on Blank Sandbox (/) and collapsed on ?bench=sloth_6c with zero duplicate weapon list until ✎ Edit Kit", () => {
+    // A. Blank Sandbox (/) — 3rd tab is `Dice & Log` (zero `Dice & LoS`), Sandbox drawer defaults OPEN
+    const sandboxHarness = installDomHarnessFromIndexHtml({ search: "" });
+    try {
+      const app = bootstrap();
+      sandboxHarness.flushFramesAndObservers();
+
+      const sidebar = sandboxHarness.body.querySelector("#inspector-sidebar")!;
+      assert.ok(sidebar, "Expected #inspector-sidebar");
+
+      const tabs = sidebar.querySelectorAll(".rs-tab-btn");
+      assert.equal(tabs.length, 3, "Expected 3 sidebar tabs");
+      assert.equal(
+        tabs[2].textContent.trim(),
+        "Dice & Log",
+        `3rd tab must render as 'Dice & Log', got '${tabs[2].textContent.trim()}'`
+      );
+      assert.equal(
+        sidebar.textContent.includes("Dice & LoS"),
+        false,
+        "Zero 'Dice & LoS' text may remain in RightSidebar"
+      );
+      assert.equal(
+        sidebar.querySelector("#rs-los-observer"),
+        null,
+        "Dead 2.5D LoS picker stub must be removed from Dice & Log tab"
+      );
+      assert.ok(
+        sidebar.querySelector("#rs-dice-roll-btn") &&
+          sidebar.querySelector("#rs-dice-history-list") &&
+          sidebar.querySelector("#rs-combat-log-list"),
+        "Dice & Log tab must contain Quick Dice Tray, Roll History, and Combat Log"
+      );
+
+      // Spawn and select a unit in Blank Sandbox (matchConfig == null)
+      const unitId = app.store.spawnUnit({
+        side: "south",
+        code: "YT1",
+        name: "Yeoman Trooper",
+        unitType: "Yeoman",
+        modelId: "md_yeoman",
+        factionId: "fc_newantioch",
+        base: { kind: "round", mm: 25 },
+        silhouetteHeight: 1.5,
+        move: 6,
+        fly: false,
+        x: 12,
+        y: 12,
+        keywords: ["NEW ANTIOCH"],
+        stats: { rangedDice: 0, meleeDice: 0, armour: 0, costDucats: 45 },
+        loadout: {
+          equipment: [
+            { id: "eq_boltrifle", name: "Bolt-Action Rifle" },
+            { id: "eq_bayonet", name: "Bayonet" },
+          ],
+          abilities: [],
+          upgrades: [],
+          advancements: [],
+          injuries: [],
+          keywords: [{ id: "kw_newantioch", name: "NEW ANTIOCH" }],
+        },
+      });
+      app.store.selectUnit(unitId);
+
+      // Verify DOM order: Combat Profile precedes 🔧 Sandbox & Armoury Editor
+      const inspectorBody = sidebar.querySelector("#rs-inspector-body")!;
+      const bodyChildren = inspectorBody.children;
+      const combatIdx = bodyChildren.findIndex(
+        (c) => c.getAttribute("data-ds-section") === "combat-profile"
+      );
+      const drawerIdx = bodyChildren.findIndex(
+        (c) => c.id === "ui-sandbox-drawer"
+      );
+      assert.ok(combatIdx >= 0, "Combat Profile section must render");
+      assert.ok(drawerIdx >= 0, "Sandbox & Armoury Editor drawer must render");
+      assert.ok(
+        combatIdx < drawerIdx,
+        `Combat Profile (idx ${combatIdx}) must render above 🔧 Sandbox & Armoury Editor (idx ${drawerIdx}) in DOM order`
+      );
+
+      // Drawer defaults OPEN on Blank Sandbox (matchConfig == null)
+      const sandboxDrawer = sidebar.querySelector("#ui-sandbox-drawer")!;
+      const sandboxBody = sidebar.querySelector("#ui-sandbox-drawer-body")!;
+      assert.equal(
+        sandboxDrawer.getAttribute("data-open"),
+        "true",
+        "🔧 Sandbox & Armoury Editor must default OPEN on Blank Sandbox (/)"
+      );
+      assert.equal(sandboxBody.classList.contains("hidden"), false);
+      assert.ok(
+        sidebar.querySelector("#ui-unit-loadout-editor-mount .loadout-armoury-list"),
+        "Loadout Armoury list (.loadout-armoury-list) must mount when drawer is open"
+      );
+
+      // No empty "Clear — No active units within ≤1\"" box when unengaged
+      assert.equal(
+        inspectorBody.textContent.includes("Clear — No active units"),
+        false,
+        "Empty 'Clear — No active units' melee proximity box must be omitted"
+      );
+      assert.ok(
+        sidebar.querySelector("#ui-unit-melee-prox")?.classList.contains("hidden"),
+        "Engaged strip must be hidden when no active units are within <= 1\""
+      );
+
+      // No extra `→ Dice Tray` 3rd text line inside stat tiles; clickable stat switches to Dice & Log
+      assert.equal(
+        inspectorBody.textContent.includes("→ Dice Tray"),
+        false,
+        "Extra '→ Dice Tray' third text row must be dropped from Combat Profile tiles"
+      );
+      const rangedTile = sidebar.querySelector('[data-prefill-action="ranged:0"]');
+      assert.ok(rangedTile, "Ranged stat tile must be clickable");
+      rangedTile.click();
+      assert.equal(
+        sidebar.querySelector("#rs-tab-dice-log")?.classList.contains("hidden"),
+        false,
+        "Clicking a Combat Profile stat tile must open the Dice & Log tab"
+      );
+    } finally {
+      sandboxHarness.cleanup();
+    }
+
+    // B. Active Match (?bench=sloth_6c) — drawer defaults COLLAPSED, zero duplicate weapon list, opens on `✎ Edit Kit`
+    const benchHarness = installDomHarnessFromIndexHtml({
+      search: "?bench=sloth_6c",
+    });
+    try {
+      const app = bootstrap();
+      benchHarness.flushFramesAndObservers();
+
+      const st = app.store.getState();
+      const sorcerer = st.rosters.south.profiles.find((p) => p.code === "SR")!;
+      assert.ok(sorcerer, "Expected Sorcerer [SR] in sloth_6c");
+      app.store.selectUnit(sorcerer.id);
+
+      const sidebar = benchHarness.body.querySelector("#inspector-sidebar")!;
+      const inspectorBody = sidebar.querySelector("#rs-inspector-body")!;
+
+      // 3rd tab is `Dice & Log` (zero `Dice & LoS`)
+      assert.equal(sidebar.textContent.includes("Dice & LoS"), false);
+      assert.equal(
+        sidebar.querySelectorAll(".rs-tab-btn")[2]?.textContent.trim(),
+        "Dice & Log"
+      );
+
+      // Combat Profile renders above 🔧 Sandbox & Armoury Editor
+      const children = inspectorBody.children;
+      const combatIdx = children.findIndex(
+        (c) => c.getAttribute("data-ds-section") === "combat-profile"
+      );
+      const drawerIdx = children.findIndex((c) => c.id === "ui-sandbox-drawer");
+      assert.ok(combatIdx >= 0 && drawerIdx > combatIdx);
+
+      // Drawer defaults COLLAPSED on ?bench=sloth_6c
+      const drawer = sidebar.querySelector("#ui-sandbox-drawer")!;
+      const drawerBody = sidebar.querySelector("#ui-sandbox-drawer-body")!;
+      assert.equal(
+        drawer.getAttribute("data-open"),
+        "false",
+        "🔧 Sandbox & Armoury Editor must default COLLAPSED on ?bench=sloth_6c"
+      );
+      assert.equal(drawerBody.classList.contains("hidden"), true);
+
+      // Single unified Battlekit above the fold & ZERO duplicate weapon list while drawer is collapsed
+      const kitRows = sidebar.querySelectorAll(".ds-battlekit-list .ds-kit-row");
+      assert.ok(kitRows.length > 0, "Expected equipped Battlekit rows above the fold");
+      assert.equal(
+        sidebar.querySelectorAll(".le-equipped-row").length,
+        0,
+        "Zero duplicate LoadoutEditor .le-equipped-row weapon list may render while Sandbox drawer is collapsed"
+      );
+      assert.equal(
+        inspectorBody.textContent.includes("Equipped Battlekit"),
+        false,
+        "No duplicate 'Equipped Battlekit' section while Sandbox drawer is collapsed"
+      );
+
+      // Court of the Seven-Headed Serpent bench displays Sin inline alongside Blood & Bless, while Infection stays hidden in + Flags
+      assert.equal(
+        sidebar.querySelector('[data-inline-marker="blood"]')?.classList.contains("hidden"),
+        false
+      );
+      assert.equal(
+        sidebar.querySelector('[data-inline-marker="blessing"]')?.classList.contains("hidden"),
+        false
+      );
+      assert.equal(
+        sidebar.querySelector('[data-inline-marker="sin"]')?.classList.contains("hidden"),
+        false,
+        "Sin marker must render inline for Court/Goetic warbands"
+      );
+      assert.equal(
+        sidebar.querySelector('[data-inline-marker="infection"]')?.classList.contains("hidden"),
+        true,
+        "Unused 0-count Infection marker must stay hidden from inline row when Black Grail is absent"
+      );
+
+      // Active-only status strip: toggle Down on -> pill appears, click `+ Flags ▾` -> expands full 9-flag grid
+      app.store.toggleUnitFlag(sorcerer.id, "down");
+      const activePills = sidebar.querySelectorAll("[data-active-flag-off]");
+      assert.equal(activePills.length, 1);
+      assert.ok(activePills[0].textContent.includes("↓ Down"));
+
+      const flagsToggle = sidebar.querySelector("#ui-unit-flags-toggle")!;
+      const flagsDrawer = sidebar.querySelector("#ui-unit-flags-drawer")!;
+      assert.equal(flagsDrawer.classList.contains("hidden"), true);
+      flagsToggle.click();
+      assert.equal(flagsDrawer.classList.contains("hidden"), false);
+      assert.equal(
+        flagsDrawer.querySelectorAll("[data-flag-toggle]").length,
+        9,
+        "+ Flags drawer must expose all 9 status flags"
+      );
+
+      // Clicking `✎ Edit Kit` opens the Sandbox & Armoury Editor drawer and mounts the Armoury editor
+      const editKitBtn = sidebar.querySelector("#ui-ds-edit-kit-btn")!;
+      assert.ok(editKitBtn, "Expected ✎ Edit Kit button in Battlekit header");
+      editKitBtn.click();
+      assert.equal(
+        drawer.getAttribute("data-open"),
+        "true",
+        "Clicking ✎ Edit Kit must open 🔧 Sandbox & Armoury Editor drawer"
+      );
+      assert.equal(drawerBody.classList.contains("hidden"), false);
+      assert.ok(
+        sidebar.querySelector("#ui-unit-loadout-editor-mount .loadout-armoury-list"),
+        "Opening drawer via ✎ Edit Kit must mount Faction Armoury list"
+      );
+
+      // Selecting another unit in the same active match preserves manual open state
+      const praetor = st.rosters.south.profiles.find((p) => p.code === "PR")!;
+      app.store.selectUnit(praetor.id);
+      assert.equal(
+        sidebar.querySelector("#ui-sandbox-drawer")?.getAttribute("data-open"),
+        "true",
+        "Manual drawer expand state must persist across unit selections in the same mode"
+      );
+
+      // Veteran campaign unit with > 3 unscripted notices groups overflow under `⚠ Unscripted in v0.1 (N) ▾` + shows ★ Campaign
+      const vetId = app.store.spawnUnit({
+        side: "south",
+        code: "VT",
+        name: "Veteran Captain",
+        unitType: "Silahdar",
+        modelId: "md_silahdar",
+        factionId: "fc_ironsultanate_fv_assassinsofalamut",
+        base: { kind: "round", mm: 32 },
+        silhouetteHeight: 1.5,
+        move: 6,
+        fly: false,
+        x: 6,
+        y: 6,
+        keywords: ["ELITE", "SULTANATE"],
+        stats: { rangedDice: 2, meleeDice: 2, armour: -2, costDucats: 210, costGlory: 2 },
+        loadout: {
+          equipment: [{ id: "eq_boltrifle", name: "Bolt-Action Rifle" }],
+          abilities: [{ id: "ab_temporalassassin", name: "Temporal Assassin" }],
+          upgrades: [],
+          advancements: [
+            { id: "sk_dodge", name: "Dodge" },
+            { id: "sk_rangedproficiency", name: "Ranged Proficiency" },
+          ],
+          injuries: [
+            { id: "in_chestwound", name: "Chest Wound" },
+            { id: "in_legwound", name: "Leg Wound" },
+          ],
+          keywords: [
+            { id: "kw_elite", name: "ELITE" },
+            { id: "kw_sultanate", name: "SULTANATE" },
+          ],
+        },
+      });
+      app.store.selectUnit(vetId);
+      assert.ok(
+        sidebar.querySelector(".ds-campaign-badge")?.textContent.includes("★ Campaign"),
+        "Veteran campaign unit must display ★ Campaign badge"
+      );
+      const overflowBtn = sidebar.querySelector("[data-ds-unscripted-overflow-toggle]");
+      assert.ok(
+        overflowBtn && overflowBtn.textContent.includes("⚠ Unscripted in v0.1 (5) ▾"),
+        `Expected grouped overflow pill for 5 unscripted notices, got: ${overflowBtn?.textContent}`
+      );
+      const overflowBody = sidebar.querySelector("#ui-ds-unscripted-overflow-body")!;
+      assert.equal(overflowBody.classList.contains("hidden"), true);
+      overflowBtn.click();
+      assert.equal(overflowBody.classList.contains("hidden"), false);
+      assert.ok(
+        overflowBody.textContent.includes(
+          "Base stats & weapons work — special rule skipped in v0.1"
+        )
+      );
+    } finally {
+      benchHarness.cleanup();
+    }
+
+    // C. Verify thin dark scrollbar rules exist in src/style.css for sidebar & .loadout-armoury-list
+    const cssText = fs
+      .readFileSync(path.join(REPO_ROOT, "src", "style.css"), "utf8")
+      .replace(/^\uFEFF/, "");
+    assert.ok(
+      cssText.includes("#inspector-sidebar") &&
+        cssText.includes(".loadout-armoury-list") &&
+        cssText.includes("scrollbar-width: thin"),
+      "src/style.css must define thin dark scrollbars for #inspector-sidebar and .loadout-armoury-list"
+    );
   });
 });

@@ -646,7 +646,7 @@ export function mountUnitLoadoutEditor(
               placeholder="Search weapons, armour, keywords..."
               value="${escapeHtml(uiState.searchQuery)}"
             />
-            <div class="le-armoury-list">${armouryRowsHtml}</div>
+            <div class="le-armoury-list loadout-armoury-list">${armouryRowsHtml}</div>
           </div>
         </div>
       </details>
