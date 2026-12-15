@@ -8173,7 +8173,7 @@
       "defaultMove": 6,
       "movement": 6,
       "movementType": "infantry",
-      "rangedDice": null,
+      "rangedDice": 0,
       "meleeDice": 2,
       "armour": -3,
       "cost": 140,
@@ -8184,10 +8184,8 @@
         "FEAR",
         "NEGATE SHRAPNEL",
         "STRONG",
-        "CHANTS ECHOING ACROSS THE BATTLEFIELD. THIS TOUGH",
-        "UNPROMOTABLE GROTESQUE UNION OF SUFFERING AND DEVOTION INSTILLS FEAR IN THE HEART OF THE HERETIC",
-        "AS THE ANCHORITE",
-        "A MALEVOLENT WEAPON DRAPED IN HOLY ICONOGRAPHY AND WEEPING"
+        "TOUGH",
+        "UNPROMOTABLE"
       ],
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Pilgrims-Compendium.pdf",
@@ -8834,7 +8832,7 @@
       "rulesVersion": "1.1",
       "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf",
       "factionId": "fc_courtofthesevenheadedserpent",
-      "silhouetteHeight": 4.0,
+      "silhouetteHeight": 4,
       "abilityIds": [
         "ab_annihilator",
         "ab_auraofsin",
@@ -8872,7 +8870,7 @@
       "rulesVersion": "1.1",
       "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf",
       "factionId": "fc_courtofthesevenheadedserpent_fv_theblackklismosofenvy",
-      "silhouetteHeight": 4.0,
+      "silhouetteHeight": 4,
       "abilityIds": [
         "ab_totemic",
         "ab_demonicaura_envy",
@@ -8911,7 +8909,7 @@
       "rulesVersion": "1.1",
       "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf",
       "factionId": "fc_courtofthesevenheadedserpent_fv_thehungeringthroneofgluttony",
-      "silhouetteHeight": 4.0,
+      "silhouetteHeight": 4,
       "abilityIds": [
         "ab_totemic",
         "ab_demonicaura_gluttony",
@@ -8950,7 +8948,7 @@
       "rulesVersion": "1.1",
       "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf",
       "factionId": "fc_courtofthesevenheadedserpent_fv_thegoldenseatofgreed",
-      "silhouetteHeight": 4.0,
+      "silhouetteHeight": 4,
       "abilityIds": [
         "ab_totemic",
         "ab_demonicaura_greed",
@@ -8989,7 +8987,7 @@
       "rulesVersion": "1.1",
       "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf",
       "factionId": "fc_courtofthesevenheadedserpent_fv_thefleshdivanoflust",
-      "silhouetteHeight": 4.0,
+      "silhouetteHeight": 4,
       "abilityIds": [
         "ab_totemic",
         "ab_demonicaura_lust",
@@ -9028,7 +9026,7 @@
       "rulesVersion": "1.1",
       "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf",
       "factionId": "fc_courtofthesevenheadedserpent_fv_thehighcathedraofpride",
-      "silhouetteHeight": 4.0,
+      "silhouetteHeight": 4,
       "abilityIds": [
         "ab_totemic",
         "ab_demonicaura_pride",
@@ -9067,7 +9065,7 @@
       "rulesVersion": "1.1",
       "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf",
       "factionId": "fc_courtofthesevenheadedserpent_fv_thesilkbedofsloth",
-      "silhouetteHeight": 4.0,
+      "silhouetteHeight": 4,
       "abilityIds": [
         "ab_totemic",
         "ab_demonicaura_sloth",
@@ -9106,7 +9104,7 @@
       "rulesVersion": "1.1",
       "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf",
       "factionId": "fc_courtofthesevenheadedserpent_fv_theironcuruleofwrath",
-      "silhouetteHeight": 4.0,
+      "silhouetteHeight": 4,
       "abilityIds": [
         "ab_totemic",
         "ab_demonicaura_wrath",
@@ -17804,17 +17802,27 @@
     "eq_spearofthesynod": {
       "id": "eq_spearofthesynod",
       "name": "Spear of the Synod",
-      "category": "equipment",
-      "rangeInches": null,
-      "meleeCapable": false,
-      "modifiers": [],
-      "rulesText": "1-Handed Range Melee BLOCK, CLEAVE 2, CUMBERSOME, INNATE",
-      "equipType": "Equipment",
-      "type": "Equipment",
-      "keywords": [],
-      "specialRules": [
-        "1-Handed Range Melee BLOCK, CLEAVE 2, CUMBERSOME, INNATE"
+      "category": "melee",
+      "equipType": "Melee Weapon",
+      "type": "1-Handed",
+      "hands": 1,
+      "rangeInches": "melee",
+      "range": "Melee",
+      "meleeCapable": true,
+      "modifiers": [
+        "1-Handed",
+        "BLOCK",
+        "CLEAVE 2",
+        "CUMBERSOME",
+        "INNATE"
       ],
+      "keywords": [
+        "BLOCK",
+        "CLEAVE 2",
+        "CUMBERSOME",
+        "INNATE"
+      ],
+      "rulesText": "1-Handed Melee spear (BLOCK, CLEAVE 2, CUMBERSOME, INNATE).",
       "rulesVersion": "1.1",
       "sourcePdf": "Mercenaries-Compendium.pdf"
     },
@@ -18698,19 +18706,25 @@
     "eq_vengefulscripture": {
       "id": "eq_vengefulscripture",
       "name": "Vengeful Scripture",
-      "category": "equipment",
-      "rangeInches": null,
+      "category": "ranged",
+      "equipType": "Ranged Weapon",
+      "type": "Special",
+      "hands": 0,
+      "rangeInches": 18,
+      "range": "18\"",
       "meleeCapable": false,
       "modifiers": [
-        "into No Man's Land have encountered"
+        "Special",
+        "ASSAULT",
+        "IGNORE COVER",
+        "INNATE"
       ],
-      "rulesText": "Special 18\" ASSAULT, IGNORE COVER, INNATE Unmaking: Add +1 INJURY MODIFIER for each BLOOD MARKER the enemy has (in addition to any benefits you receive if you spend them to affect the Injury Roll). If the Success Roll for a Ranged Attack made with Vengeful Scripture is a Critical Success, make an Injury Roll for the enemy model with IGNORE ARMOUR, add +1 INJURY DICE and a +1 INJURY MODIFIER for each BLOOD MARKER the enemy model has, in addition to the +1 INJURY MODIFIER for each BLOOD MARKER the enemy model has. Spoken: A model may make a Ranged Attack with Vengeful Scripture even if it is within 1\" of an enemy model. If it does so, it must target an enemy model within 1\", and do not roll to randomise the target.",
-      "equipType": "into No Man's Land have encountered",
-      "type": "into No Man's Land have encountered",
-      "keywords": [],
-      "specialRules": [
-        "Special 18\" ASSAULT, IGNORE COVER, INNATE Unmaking: Add +1 INJURY MODIFIER for each BLOOD MARKER the enemy has (in addition to any benefits you receive if you spend them to affect the Injury Roll). If the Success Roll for a Ranged Attack made with Vengeful Scripture is a Critical Success, make an Injury Roll for the enemy model with IGNORE ARMOUR, add +1 INJURY DICE and a +1 INJURY MODIFIER for each BLOOD MARKER the enemy model has, in addition to the +1 INJURY MODIFIER for each BLOOD MARKER the enemy model has. Spoken: A model may make a Ranged Attack with Vengeful Scripture even if it is within 1\" of an enemy model. If it does so, it must target an enemy model within 1\", and do not roll to randomise the target."
+      "keywords": [
+        "ASSAULT",
+        "IGNORE COVER",
+        "INNATE"
       ],
+      "rulesText": "18\" Special ranged attack (ASSAULT, IGNORE COVER, INNATE). May fire while engaged against a target within 1\" without randomisation; gains +1 Injury Modifier per Blood Marker on target (Critical gains IGNORE ARMOUR and +1 Injury Dice).",
       "rulesVersion": "1.1",
       "sourcePdf": "Mercenaries-Compendium.pdf"
     },
@@ -18750,17 +18764,25 @@
     "eq_vivisector": {
       "id": "eq_vivisector",
       "name": "Vivisector",
-      "category": "equipment",
-      "rangeInches": null,
-      "meleeCapable": false,
-      "modifiers": [],
-      "rulesText": "2-Handed Melee BLOCK, CUMBERSOME Inflict Pain: If an attack made by this weapon is a Critical Success and the target is not taken Out of Action, is mounted on a base of 40mm or less and does not have the ARTIFICIAL Keyword, you must make a forced move of D3\" with the target. The move must be in a straight line directly away from the attacking model, counts as a retreat move, and triggers free strikes. If a free strike made with this weapon causes the target to make another forced move a second time, add D3\" to the distance of the forced move but do not attack it again. During a forced move caused by this rule, the model cannot move within 1\" of an enemy, make a Climb, Jump, Jump Down, make a Diving Charge and does not count as charging if it finishes the move within 1\" of an enemy model. Pain Amplifier: Lower the roll needed to achieve a Critical Success for a Melee Attack made by this weapon by 1 for each BLOOD MARKER next to the target. For example, an enemy with 1 BLOOD MARKER will suffer a Critical Success on a roll of 11+.",
-      "equipType": "Equipment",
-      "type": "Equipment",
-      "keywords": [],
-      "specialRules": [
-        "2-Handed Melee BLOCK, CUMBERSOME Inflict Pain: If an attack made by this weapon is a Critical Success and the target is not taken Out of Action, is mounted on a base of 40mm or less and does not have the ARTIFICIAL Keyword, you must make a forced move of D3\" with the target. The move must be in a straight line directly away from the attacking model, counts as a retreat move, and triggers free strikes. If a free strike made with this weapon causes the target to make another forced move a second time, add D3\" to the distance of the forced move but do not attack it again. During a forced move caused by this rule, the model cannot move within 1\" of an enemy, make a Climb, Jump, Jump Down, make a Diving Charge and does not count as charging if it finishes the move within 1\" of an enemy model. Pain Amplifier: Lower the roll needed to achieve a Critical Success for a Melee Attack made by this weapon by 1 for each BLOOD MARKER next to the target. For example, an enemy with 1 BLOOD MARKER will suffer a Critical Success on a roll of 11+."
+      "category": "melee",
+      "equipType": "Melee Weapon",
+      "type": "2-Handed",
+      "hands": 2,
+      "rangeInches": "melee",
+      "range": "Melee",
+      "meleeCapable": true,
+      "modifiers": [
+        "2-Handed",
+        "BLOCK",
+        "CUMBERSOME",
+        "INNATE"
       ],
+      "keywords": [
+        "BLOCK",
+        "CUMBERSOME",
+        "INNATE"
+      ],
+      "rulesText": "2-Handed Melee polearm (BLOCK, CUMBERSOME, INNATE). Lowers Critical threshold by 1 per Blood Marker on target; Critical inflicts a D3\" forced retreat on targets on <=40mm non-ARTIFICIAL bases.",
       "rulesVersion": "1.1",
       "sourcePdf": "Mercenaries-Compendium.pdf"
     },
@@ -18923,6 +18945,74 @@
         "Limit: 1"
       ],
       "limit": 1
+    },
+    "eq_mamlukgreatsword": {
+      "id": "eq_mamlukgreatsword",
+      "name": "Mamluk Greatsword",
+      "category": "melee",
+      "equipType": "Melee Weapon",
+      "type": "2-Handed",
+      "hands": 2,
+      "rangeInches": "melee",
+      "range": "Melee",
+      "meleeCapable": true,
+      "modifiers": [
+        "2-Handed",
+        "+1 INJURY DICE",
+        "CRITICAL",
+        "INNATE"
+      ],
+      "keywords": [
+        "+1 INJURY DICE",
+        "CRITICAL",
+        "INNATE"
+      ],
+      "rulesText": "2-Handed Melee greatsword wielded via Martial Prowess (+1 INJURY DICE, CRITICAL, INNATE; does not have HEAVY).",
+      "rulesVersion": "1.1",
+      "sourcePdf": "Mercenaries-Compendium.pdf"
+    },
+    "eq_unarmed_nopenalty": {
+      "id": "eq_unarmed_nopenalty",
+      "name": "Unarmed",
+      "category": "melee",
+      "equipType": "Melee Weapon",
+      "type": "1-Handed",
+      "hands": 0,
+      "rangeInches": "melee",
+      "range": "Melee",
+      "meleeCapable": true,
+      "modifiers": [
+        "INNATE"
+      ],
+      "keywords": [
+        "INNATE"
+      ],
+      "rulesText": "Penalty-free unarmed melee strike (0D action and injury modifier).",
+      "rulesVersion": "1.1",
+      "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
+    },
+    "eq_saintsreliquary": {
+      "id": "eq_saintsreliquary",
+      "name": "Saint's Reliquary",
+      "category": "equipment",
+      "equipType": "Equipment",
+      "type": "Equipment",
+      "hands": null,
+      "rangeInches": null,
+      "range": null,
+      "meleeCapable": false,
+      "stipulations": [
+        "ELITE only"
+      ],
+      "modifiers": [
+        "TOUGH"
+      ],
+      "keywords": [
+        "TOUGH"
+      ],
+      "rulesText": "Campaign Exploration relic (ELITE only). Bearer gains TOUGH, loses INFILTRATOR, and enemy attacks against the bearer gain IGNORE COVER.",
+      "rulesVersion": "1.1",
+      "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     }
   },
   "abilities": {
@@ -21406,6 +21496,13 @@
       "id": "in_shellshocked",
       "name": "Shell-shocked",
       "rulesText": "Roll a D6 the first time this model is deployed during a game. On a 1-2, add -1 DICE to rolls for this model for the rest of the game.",
+      "rulesVersion": "1.1",
+      "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
+    },
+    "in_fullrecovery": {
+      "id": "in_fullrecovery",
+      "name": "Full Recovery",
+      "rulesText": "Campaign trauma outcome: model recovers cleanly with no permanent battle scar.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     }

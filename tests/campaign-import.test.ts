@@ -1,0 +1,955 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { describe, it } from "node:test";
+import { getAwaitingSide, initializeScenarioMatch } from "../src/engine/matchLoop";
+import { createBlankMatchState, EngineStore } from "../src/engine/state";
+import type { UnitProfile } from "../src/engine/types";
+import {
+  classifyUnitUnscriptedNotices,
+  parseTrenchCompanionWarband,
+  stagedModelToDeployUnit,
+  UNSCRIPTED_BASE_BANNER,
+  UNSCRIPTED_LORE_QUIPS,
+} from "../src/importers/trenchCompanion";
+import {
+  applyMatchAction,
+  buildBugReportBundle,
+  buildCombatPreviewContext,
+  chooseNextMatchAction,
+  computeUnitWeregildAndStats,
+  extractUnitCombatActions,
+  getScenarioDescriptor,
+  instantiateStarterWarbandPreset,
+  resolveCatalogEquipment,
+  resolveCatalogInjury,
+  resolveCatalogModel,
+  resolveCatalogUpgrade,
+  resolveDefenderArmourSplit,
+  resolveEffectiveUnitKeywords,
+  resolveRuleEntryDetails,
+  v1_0Ruleset,
+} from "../src/rulesets/v1_0";
+import { attemptClipboardWarbandImport } from "../src/ui/clipboardImport";
+
+const EXPECTED_CAMPAIGN_SUBFACTIONS: Readonly<Record<string, string>> = {
+  "warband_01.json": "fc_hereticlegion",
+  "warband_02.json": "fc_ironsultanate_fv_assassinsofalamut",
+  "warband_03.json": "fc_trenchpilgrim_fv_warpilgrimageofsaintmethodius",
+  "warband_04.json": "fc_newantioch",
+  "warband_05.json": "fc_ironsultanate_fv_defendersoftheironwall",
+  "warband_06.json": "fc_hereticlegion_fv_hereticnavalraiders",
+  "warband_07.json": "fc_courtofthesevenheadedserpent_fv_theironcuruleofwrath",
+  "warband_08.json": "fc_cultoftheblackgrail_fv_thegreathunger",
+  "warband_09.json": "fc_newantioch_fv_papalstatesinterventionforce",
+  "warband_10.json": "fc_courtofthesevenheadedserpent_fv_thesilkbedofsloth",
+  "warband_11.json": "fc_courtofthesevenheadedserpent_fv_thesilkbedofsloth",
+  "warband_12.json": "fc_courtofthesevenheadedserpent_fv_theironcuruleofwrath",
+};
+
+describe("Milestone 4B: Campaign JSON Importer, Stat Preservation, Aliases & Unscripted v0.1", () => {
+  it("1. parses numeric warband-id, preserves campaign stats/armour overrides, and infers Iron Wall vs Golem & Naval Raiders cleanly", () => {
+    // A) Defenders of the Iron Wall with hired cross-faction Salvage Golem (`md_takwincreation_golem`)
+    const ironWallJson = JSON.stringify({
+      "warband-id": 201887,
+      "warband-name": "Thunder Battery",
+      "ducat-bank": 45,
+      "glory-bank": 2,
+      "ducat-rating": 1274,
+      "glory-rating": 5,
+      models: [
+        {
+          "model-id": "md_yuzbasicaptain_mv_silahdar",
+          "model-name": "Silahdar",
+          name: "Captain Tariq",
+          "stat-move": '8"/Flying',
+          "stat-melee": "+3",
+          "stat-ranged": "+3",
+          "stat-armour": "-3",
+          cost: { ducats: 215, glory: 2 },
+          equipment: [
+            { "equipment-id": "eq_standardarmour", "equipment-name": "Standard Armour" },
+            { "equipment-id": "eq_masterworksjezzail", "equipment-name": "Masterworks Jezzail" },
+          ],
+          abilities: [
+            { "ability-id": "rl_marksmanshipoftheironwall", "ability-name": "Marksmanship of the Iron Wall" },
+            { "ability-id": "rl_siegejezzailteams", "ability-name": "Siege Jezzail Teams" },
+          ],
+          advancements: [{ "advancement-id": "sk_rangedproficiency", "advancement-name": "Ranged Proficiency" }],
+          injuries: [{ "injury-id": "in_chestwound", "injury-name": "Chest Wound" }],
+          keywords: [{ "keyword-id": "kw_elite", "keyword-name": "ELITE" }],
+        },
+        {
+          "model-id": "md_janissaries_mv_officer",
+          "model-name": "Janissary Officer",
+          name: "Aga Kemal",
+          "stat-move": '6"/Infantry',
+          "stat-melee": "+1",
+          "stat-ranged": "+1",
+          "stat-armour": "-1",
+          cost: { ducats: 90, glory: 0 },
+          equipment: [{ "equipment-id": "eq_reinforcedarmour", "equipment-name": "Reinforced Armour" }],
+          injuries: [{ "injury-id": "in_muscledamage", "injury-name": "Muscle Damage" }],
+          keywords: [{ "keyword-id": "kw_sultanate", "keyword-name": "SULTANATE" }],
+        },
+        {
+          "model-id": "md_mamlukfaris_mv_sipahi",
+          "model-name": "Sipahi Automaton Cavalry",
+          name: "Iron Lancer",
+          "stat-move": '6"/Infantry',
+          "stat-melee": "+1",
+          "stat-ranged": "+1",
+          "stat-armour": "-2",
+          cost: { ducats: 85, glory: 0 },
+          equipment: [{ "equipment-id": "eq_mamlukgreatsword", "equipment-name": "Mamluk Greatsword" }],
+          keywords: [
+            { "keyword-id": "kw_ignoremodifieroff-hand_weapon", "keyword-name": "IGNORE OFF-HAND WEAPON" },
+          ],
+        },
+        {
+          "model-id": "md_takwincreation_golem",
+          "model-name": "Takwin Homunculus",
+          name: "Salvage Golem",
+          "stat-move": '6"/Infantry',
+          "stat-melee": "0",
+          "stat-ranged": "0",
+          "stat-armour": "-1",
+          cost: { ducats: 0, glory: 4 },
+          equipment: [{ "equipment-id": "eq_unarmed_nopenalty", "equipment-name": "Unarmed" }],
+          upgrades: [{ "upgrade-id": "up_alchemicalformulae_humanhands", "upgrade-name": "Human Hands" }],
+          keywords: [{ "keyword-id": "kw_artificial", "keyword-name": "ARTIFICIAL" }],
+        },
+      ],
+    });
+
+    const parsedIw = parseTrenchCompanionWarband(ironWallJson, v1_0Ruleset);
+    assert.equal(parsedIw.ok, true, "Iron Wall campaign JSON must parse");
+    if (!parsedIw.ok) return;
+
+    assert.equal(parsedIw.warband.warbandId, "201887", "Numeric warband-id must be coerced to string");
+    assert.equal(parsedIw.warband.ducatRating, 1274);
+    assert.equal(parsedIw.warband.gloryRating, 5);
+    assert.equal(parsedIw.warband.isCampaignRoster, true, "Campaign roster flag must be true");
+    assert.equal(
+      parsedIw.warband.inferredFactionId,
+      "fc_ironsultanate_fv_defendersoftheironwall",
+      "Cross-faction Salvage Golem must NOT override Defenders of the Iron Wall to House of Wisdom"
+    );
+
+    // Deploy and verify campaign stat overrides & armour split reconciliation
+    const store = new EngineStore(v1_0Ruleset);
+    const deployedIds = store.deployImportedWarband({
+      side: "south",
+      warbandName: parsedIw.warband.warbandName,
+      faction: parsedIw.warband.inferredFactionId,
+      mode: "replace_side",
+      units: parsedIw.warband.models.map((m) => ({
+        ...stagedModelToDeployUnit(m),
+        factionId: parsedIw.warband.inferredFactionId,
+      })),
+    });
+    assert.equal(deployedIds.length, 4);
+
+    // Silahdar: 8"/Flying + campaign +3/+3 + campaign armour bonus (-3 over Standard Armour -1)
+    const silahdar = store.findUnitProfile(deployedIds[0])!;
+    assert.equal(silahdar.move, 8);
+    assert.equal(silahdar.fly, true);
+    assert.equal(silahdar.keywords.includes("FLYING"), true);
+    assert.equal(silahdar.stats?.costDucats, 215);
+    assert.equal(silahdar.stats?.costGlory, 2);
+
+    const silahdarMetrics = computeUnitWeregildAndStats({
+      state: store.getState(),
+      ruleset: v1_0Ruleset,
+      factionId: parsedIw.warband.inferredFactionId!,
+      profile: silahdar,
+    });
+    assert.equal(silahdarMetrics.rangedDice, 3, "Preserves campaign +3 Ranged stat");
+    assert.equal(silahdarMetrics.meleeDice, 3, "Preserves campaign +3 Melee stat");
+    assert.equal(silahdarMetrics.armour, -3, "Preserves campaign -3 Armour override");
+
+    const silahdarSplit = resolveDefenderArmourSplit(store.getState(), v1_0Ruleset, silahdar);
+    assert.equal(
+      silahdarSplit.totalArmourBeforeIgnore,
+      -3,
+      "resolveDefenderArmourSplit reconciles campaign armour upgrade (-1 Standard -> -3 exported)"
+    );
+
+    // Janissary Officer: Reinforced Armour (-2) reduced to -1 by campaign injury override
+    const officer = store.findUnitProfile(deployedIds[1])!;
+    const officerSplit = resolveDefenderArmourSplit(store.getState(), v1_0Ruleset, officer);
+    assert.equal(
+      officerSplit.totalArmourBeforeIgnore,
+      -1,
+      "resolveDefenderArmourSplit reconciles campaign armour penalty (-2 Reinforced -> -1 exported)"
+    );
+
+    // B) Heretic Naval Raiders inferred via `rl_fastaslightning`
+    const navalJson = JSON.stringify({
+      "warband-id": 164767,
+      "warband-name": "Heredicks",
+      "ducat-rating": 1199,
+      "glory-rating": 9,
+      models: [
+        {
+          "model-id": "md_heretictrooper",
+          "model-name": "Heretic Trooper",
+          name: "Raider 1",
+          "stat-move": '6"/Infantry',
+          "stat-melee": "0",
+          "stat-ranged": "0",
+          "stat-armour": "0",
+          abilities: [
+            { "ability-id": "rl_fastaslightning", "ability-name": "Fast as Lightning" },
+          ],
+          equipment: [{ "equipment-id": "eq_boltrifle", "equipment-name": "Bolt-Action Rifle" }],
+        },
+      ],
+    });
+    const parsedNaval = parseTrenchCompanionWarband(navalJson, v1_0Ruleset);
+    assert.equal(parsedNaval.ok, true);
+    if (!parsedNaval.ok) return;
+    assert.equal(
+      parsedNaval.warband.inferredFactionId,
+      "fc_hereticlegion_fv_hereticnavalraiders",
+      "rl_fastaslightning must infer Heretic Naval Raiders"
+    );
+  });
+
+  it("2. resolves all aliases, 6 repaired weapons, Methodius Shrine 0D Autocannon, Saint's Reliquary & 14 injuries", () => {
+    const cat = v1_0Ruleset.catalog;
+
+    // Model aliases
+    assert.equal(resolveCatalogModel(cat, "md_yuzbasicaptain_mv_silahdar")?.id, "md_silahdar");
+    assert.equal(resolveCatalogModel(cat, "md_mamlukfaris_mv_sipahi")?.id, "md_sipahi");
+    assert.equal(resolveCatalogModel(cat, "md_wretched_court")?.id, "md_wretched");
+
+    // Equipment aliases
+    assert.equal(resolveCatalogEquipment(cat, "eq_warwolfchainmaw")?.id, "eq_chainsawmouth");
+    assert.equal(resolveCatalogEquipment(cat, "eq_masterworksjezzail")?.id, "eq_masterworkjezzail");
+    assert.equal(
+      resolveCatalogEquipment(cat, "eq_supremepontiffcrucifix")?.id,
+      "eq_supremepontiffscrucifix"
+    );
+
+    // Goetic upgrade prefix stripping
+    assert.equal(resolveCatalogUpgrade(cat, "up_goetic_rainingblood")?.id, "up_rainingblood");
+    assert.equal(
+      resolveCatalogUpgrade(cat, "up_goetic_sloth_dispassionategaze")?.id,
+      "up_dispassionategaze"
+    );
+    assert.equal(
+      resolveCatalogUpgrade(cat, "up_goetic_wrath_undocreation")?.id,
+      "up_undocreation"
+    );
+
+    // All 14 truncated injury mappings
+    const expectedInjuries: Record<string, string> = {
+      in_chestwound: "in_chest",
+      in_muscledamage: "in_muscle",
+      in_handwound: "in_hand",
+      in_headwound: "in_head",
+      in_legwound: "in_leg",
+      in_minorwound: "in_minor",
+      in_darkmemory: "in_dark",
+      in_bitterlessons: "in_bitter",
+      in_expensivetreatment: "in_expensive",
+      in_severenervedamage: "in_severe",
+      in_lostarm: "in_lost",
+      in_lostaneye: "in_lostan",
+      in_facialscar: "in_prominent",
+      in_fullrecovery: "in_fullrecovery",
+    };
+    for (const [tcId, catId] of Object.entries(expectedInjuries)) {
+      assert.equal(
+        resolveCatalogInjury(cat, tcId)?.id,
+        catId,
+        `Injury alias ${tcId} -> ${catId} must resolve`
+      );
+      const det = resolveRuleEntryDetails(cat, "injuries", { id: tcId, name: tcId });
+      assert.equal(det.id, catId);
+    }
+
+    // Build combat arena verifying all 6 repaired weapons + Unarmed No-Penalty + Methodius Shrine 0D Autocannon + Saint's Reliquary
+    const store = new EngineStore(v1_0Ruleset);
+    const spawnWithEq = (
+      idLabel: string,
+      modelId: string,
+      eqIds: Array<{ id: string; name: string }>,
+      stats = { meleeDice: 1, rangedDice: 1, armour: 0 },
+      extraKeywords: string[] = []
+    ) =>
+      store.spawnUnit({
+        side: "south",
+        code: idLabel,
+        name: idLabel,
+        modelId,
+        base: { kind: "round", mm: 32 },
+        silhouetteHeight: 1.5,
+        move: 6,
+        fly: false,
+        x: 10,
+        y: 10,
+        keywords: extraKeywords,
+        stats,
+        loadout: {
+          equipment: eqIds,
+          abilities: [],
+          upgrades: [],
+          advancements: [],
+          injuries: [],
+          keywords: extraKeywords.map((k) => ({ id: k, name: k })),
+        },
+      });
+
+    const wolfId = spawnWithEq("WW", "md_warwolfassaultbeast", [
+      { id: "eq_warwolfchainmaw", name: "Chain Maw" },
+    ]);
+    const jezzailId = spawnWithEq("MJ", "md_silahdar", [
+      { id: "eq_masterworksjezzail", name: "Masterworks Jezzail" },
+    ]);
+    const mamlukId = spawnWithEq("MG", "md_mamlukfaris", [
+      { id: "eq_mamlukgreatsword", name: "Mamluk Greatsword" },
+    ]);
+    const guardianId = spawnWithEq("SG", "md_scriptureguardian", [
+      { id: "eq_vengefulscripture", name: "Vengeful Scripture" },
+    ]);
+    const bioId = spawnWithEq("CB", "md_combatbiologist", [
+      { id: "eq_vivisector", name: "Vivisector" },
+    ]);
+    const obsId = spawnWithEq("OB", "md_observer", [
+      { id: "eq_spearofthesynod", name: "Spear of the Synod" },
+    ]);
+    const golemId = spawnWithEq("GL", "md_homunculus", [
+      { id: "eq_unarmed_nopenalty", name: "Unarmed" },
+    ]);
+    const shrineId = spawnWithEq(
+      "MS",
+      "md_anchoriteshrine_saintmethodius",
+      [{ id: "eq_autocannon", name: "Autocannon" }],
+      { meleeDice: 2, rangedDice: 0, armour: -3 },
+      ["CHANTS ECHOING ACROSS THE BATTLEFIELD. THIS TOUGH"]
+    );
+
+    const state = store.getState();
+
+    // Verify all 6 weapons + penalty-free unarmed + Methodius Shrine Autocannon generate working combat actions
+    const wolfActions = extractUnitCombatActions(state, v1_0Ruleset, wolfId, { ignoreActivationLocks: true });
+    assert.ok(wolfActions.some((a) => a.isMeleeAttack && a.sourceId === "eq_chainsawmouth"), "Chain Maw must resolve to melee attack");
+
+    const jezzailActions = extractUnitCombatActions(state, v1_0Ruleset, jezzailId, { ignoreActivationLocks: true });
+    assert.ok(jezzailActions.some((a) => a.isRangedAttack && a.sourceId === "eq_masterworkjezzail" && a.rangeInches === 36), "Masterwork Jezzail must resolve to 36\" ranged attack");
+
+    const mamlukActions = extractUnitCombatActions(state, v1_0Ruleset, mamlukId, { ignoreActivationLocks: true });
+    const mgAct = mamlukActions.find((a) => a.isMeleeAttack && a.sourceId === "eq_mamlukgreatsword");
+    assert.ok(mgAct, "Mamluk Greatsword must resolve to melee attack");
+    assert.equal(mgAct!.parsed.hasHeavy, false, "Mamluk Greatsword must NOT have HEAVY");
+    assert.equal(mgAct!.parsed.injuryDiceMod, 1, "Mamluk Greatsword must grant +1 INJURY DICE");
+
+    const guardianActions = extractUnitCombatActions(state, v1_0Ruleset, guardianId, { ignoreActivationLocks: true });
+    const vsAct = guardianActions.find((a) => a.isRangedAttack && a.sourceId === "eq_vengefulscripture");
+    assert.ok(vsAct && vsAct.rangeInches === 18 && vsAct.parsed.hasAssault && vsAct.parsed.hasIgnoreCover, "Vengeful Scripture must resolve to 18\" ASSAULT + IGNORE COVER ranged attack");
+
+    const bioActions = extractUnitCombatActions(state, v1_0Ruleset, bioId, { ignoreActivationLocks: true });
+    const vivAct = bioActions.find((a) => a.isMeleeAttack && a.sourceId === "eq_vivisector");
+    assert.ok(vivAct && vivAct.parsed.hasBlock && vivAct.parsed.hasCumbersome, "Vivisector must resolve to BLOCK + CUMBERSOME melee attack");
+
+    const obsActions = extractUnitCombatActions(state, v1_0Ruleset, obsId, { ignoreActivationLocks: true });
+    const sosAct = obsActions.find((a) => a.isMeleeAttack && a.sourceId === "eq_spearofthesynod");
+    assert.ok(sosAct && sosAct.parsed.hasBlock && sosAct.parsed.cleaveCount === 2, "Spear of the Synod must resolve to BLOCK + CLEAVE 2 melee attack");
+
+    const golemActions = extractUnitCombatActions(state, v1_0Ruleset, golemId, { ignoreActivationLocks: true });
+    const unAct = golemActions.find((a) => a.isMeleeAttack && a.sourceId === "eq_unarmed_nopenalty");
+    assert.ok(unAct && unAct.parsed.actionDiceMod === 0 && unAct.parsed.injuryDiceMod === 0, "eq_unarmed_nopenalty must produce 0D penalty-free unarmed melee");
+
+    // Methodius Shrine: 0D ranged generates Autocannon Shoot action AND corrupted THIS TOUGH -> TOUGH
+    const shrineProfile = store.findUnitProfile(shrineId)!;
+    const shrineKws = resolveEffectiveUnitKeywords(state, v1_0Ruleset.catalog, "fc_trenchpilgrim_fv_warpilgrimageofsaintmethodius", shrineProfile);
+    assert.equal(shrineKws.has("TOUGH"), true, "Corrupted THIS TOUGH must normalize to TOUGH");
+    const shrineActions = extractUnitCombatActions(state, v1_0Ruleset, shrineId, { ignoreActivationLocks: true });
+    assert.ok(shrineActions.some((a) => a.isRangedAttack && a.sourceId === "eq_autocannon"), "Saint Methodius Shrine with 0D ranged must generate Autocannon ranged attack");
+
+    // Saint's Reliquary: grants TOUGH, removes INFILTRATOR, and enemy attacks targeting bearer ignore Cover
+    const reliquaryStore = new EngineStore(v1_0Ruleset);
+    reliquaryStore.spawnTerrain({
+      presetId: "low_wall",
+      points: [
+        { x: 14, y: 12 },
+        { x: 16, y: 12 },
+        { x: 16, y: 12.6 },
+        { x: 14, y: 12.6 },
+      ],
+    });
+    const shooterId = reliquaryStore.spawnUnit({
+      side: "south",
+      code: "SH",
+      name: "Shooter",
+      modelId: "md_yeoman",
+      base: { kind: "round", mm: 25 },
+      silhouetteHeight: 1.5,
+      move: 6,
+      fly: false,
+      x: 15,
+      y: 6,
+      stats: { meleeDice: 0, rangedDice: 0, armour: 0 },
+      loadout: {
+        equipment: [{ id: "eq_boltrifle", name: "Bolt-Action Rifle" }],
+        abilities: [],
+        upgrades: [],
+        advancements: [],
+        injuries: [],
+        keywords: [],
+      },
+    });
+    const bearerId = reliquaryStore.spawnUnit({
+      side: "north",
+      code: "RB",
+      name: "Relic Bearer",
+      modelId: "md_lieutenant",
+      base: { kind: "round", mm: 32 },
+      silhouetteHeight: 1.5,
+      move: 6,
+      fly: false,
+      x: 15,
+      y: 13.4,
+      keywords: ["ELITE", "INFILTRATOR"],
+      stats: { meleeDice: 2, rangedDice: 2, armour: -1 },
+      loadout: {
+        equipment: [{ id: "eq_saintsreliquary", name: "Saint's Reliquary" }],
+        abilities: [],
+        upgrades: [],
+        advancements: [],
+        injuries: [],
+        keywords: [
+          { id: "kw_elite", name: "ELITE" },
+          { id: "kw_infiltrator", name: "INFILTRATOR" },
+        ],
+      },
+    });
+    const relState = reliquaryStore.getState();
+    const bearerKws = resolveEffectiveUnitKeywords(relState, v1_0Ruleset.catalog, "fc_newantioch", reliquaryStore.findUnitProfile(bearerId)!);
+    assert.equal(bearerKws.has("TOUGH"), true, "Saint's Reliquary must grant TOUGH");
+    assert.equal(bearerKws.has("INFILTRATOR"), false, "Saint's Reliquary must remove INFILTRATOR");
+
+    const shootAct = extractUnitCombatActions(relState, v1_0Ruleset, shooterId, { ignoreActivationLocks: true }).find((a) => a.isRangedAttack)!;
+    const prevVsBearer = buildCombatPreviewContext({
+      state: relState,
+      ruleset: v1_0Ruleset,
+      attackerId: shooterId,
+      action: shootAct,
+      targetUnitId: bearerId,
+    })!;
+    assert.ok(prevVsBearer, "Combat preview vs reliquary bearer must resolve");
+    assert.equal(
+      prevVsBearer.actionModifiers.some((m) => m.label === "Cover"),
+      false,
+      "Enemy attack targeting Saint's Reliquary bearer must ignore Cover (-1D suppressed)"
+    );
+  });
+
+  it("3. honors IGNORE OFF-HAND WEAPON (0D off-hand penalty on bearer vs -1D on standard model)", () => {
+    const store = new EngineStore(v1_0Ruleset);
+
+    const dualBearerId = store.spawnUnit({
+      side: "south",
+      code: "DV",
+      name: "Dervish",
+      modelId: "md_dervish",
+      base: { kind: "round", mm: 32 },
+      silhouetteHeight: 1.5,
+      move: 6,
+      fly: false,
+      x: 10,
+      y: 10,
+      stats: { meleeDice: 1, rangedDice: 1, armour: 0 },
+      keywords: ["IGNORE OFF-HAND WEAPON"],
+      loadout: {
+        equipment: [
+          { id: "eq_sword", name: "Sword", count: 2 },
+        ],
+        abilities: [],
+        upgrades: [],
+        advancements: [],
+        injuries: [],
+        keywords: [
+          { id: "kw_ignoremodifieroff-hand_weapon", name: "IGNORE OFF-HAND WEAPON" },
+        ],
+      },
+    });
+
+    const stdUnitId = store.spawnUnit({
+      side: "south",
+      code: "ST",
+      name: "Standard Duelist",
+      modelId: "md_yeoman",
+      base: { kind: "round", mm: 25 },
+      silhouetteHeight: 1.5,
+      move: 6,
+      fly: false,
+      x: 10,
+      y: 12,
+      stats: { meleeDice: 0, rangedDice: 0, armour: 0 },
+      loadout: {
+        equipment: [{ id: "eq_sword", name: "Sword", count: 2 }],
+        abilities: [],
+        upgrades: [],
+        advancements: [],
+        injuries: [],
+        keywords: [],
+      },
+    });
+
+    const enemyId = store.spawnUnit({
+      side: "north",
+      code: "EN",
+      name: "Target",
+      modelId: "md_heretictrooper",
+      base: { kind: "round", mm: 25 },
+      silhouetteHeight: 1.5,
+      move: 6,
+      fly: false,
+      x: 11.4,
+      y: 10.8,
+      stats: { meleeDice: 0, rangedDice: 0, armour: 0 },
+      loadout: {
+        equipment: [],
+        abilities: [],
+        upgrades: [],
+        advancements: [],
+        injuries: [],
+        keywords: [],
+      },
+    });
+
+    const baseState = store.getState();
+
+    // Simulate active activation with 1 primary melee swing already taken so 2nd sword is Off-Hand
+    const bearerActions = extractUnitCombatActions(
+      {
+        ...baseState,
+        activeActivation: {
+          unitId: dualBearerId,
+          refereeOverride: false,
+          downDecision: "stay_down",
+          stoodUpFromDown: false,
+          movementSlot: null,
+          moveAllowanceInches: 6,
+          moveUsedInches: 0,
+          chargeTargetIds: [],
+          chargeBonusRoll: null,
+          dashAttempted: false,
+          dashPassed: false,
+          dashFailedEndPending: false,
+          dashAllowanceInches: 6,
+          dashUsedInches: 0,
+          activeDragMode: "idle",
+          shootUsed: false,
+          shootWasAssault: false,
+          shootWasHeavy: false,
+          fightUsed: true,
+          fightWeaponsUsed: ["eq_sword#0_0"],
+          spellsCastIds: [],
+          taediumRiskyPending: false,
+          appliedTriggers: [],
+        },
+      },
+      v1_0Ruleset,
+      dualBearerId
+    );
+    const bearerOffHand = bearerActions.find((a) => a.isMeleeAttack && a.isOffHand);
+    assert.ok(bearerOffHand, "Bearer must have an off-hand melee action");
+
+    const bearerPreview = buildCombatPreviewContext({
+      state: baseState,
+      ruleset: v1_0Ruleset,
+      attackerId: dualBearerId,
+      action: bearerOffHand!,
+      targetUnitId: enemyId,
+    })!;
+    assert.ok(bearerPreview);
+    assert.equal(
+      bearerPreview.actionModifiers.some((m) => m.label === "Off-Hand Weapon"),
+      false,
+      "IGNORE OFF-HAND WEAPON must suppress Off-Hand -1D penalty"
+    );
+
+    const stdActions = extractUnitCombatActions(
+      {
+        ...baseState,
+        activeActivation: {
+          unitId: stdUnitId,
+          refereeOverride: false,
+          downDecision: "stay_down",
+          stoodUpFromDown: false,
+          movementSlot: null,
+          moveAllowanceInches: 6,
+          moveUsedInches: 0,
+          chargeTargetIds: [],
+          chargeBonusRoll: null,
+          dashAttempted: false,
+          dashPassed: false,
+          dashFailedEndPending: false,
+          dashAllowanceInches: 6,
+          dashUsedInches: 0,
+          activeDragMode: "idle",
+          shootUsed: false,
+          shootWasAssault: false,
+          shootWasHeavy: false,
+          fightUsed: true,
+          fightWeaponsUsed: ["eq_sword#0_0"],
+          spellsCastIds: [],
+          taediumRiskyPending: false,
+          appliedTriggers: [],
+        },
+      },
+      v1_0Ruleset,
+      stdUnitId
+    );
+    const stdOffHand = stdActions.find((a) => a.isMeleeAttack && a.isOffHand);
+    assert.ok(stdOffHand, "Standard dual-wielder must have an off-hand melee action");
+    const stdPreview = buildCombatPreviewContext({
+      state: baseState,
+      ruleset: v1_0Ruleset,
+      attackerId: stdUnitId,
+      action: stdOffHand!,
+      targetUnitId: enemyId,
+    })!;
+    assert.ok(stdPreview);
+    assert.equal(
+      stdPreview.actionModifiers.some((m) => m.label === "Off-Hand Weapon" && m.value === -1),
+      true,
+      "Standard model without IGNORE OFF-HAND WEAPON must still receive -1D Off-Hand penalty"
+    );
+  });
+
+  it("4. generates amber Unscripted in v0.1 notices & exact approved faction lore quips across all 7 buckets", () => {
+    const emptyLoadout = {
+      equipment: [],
+      abilities: [],
+      upgrades: [],
+      advancements: [],
+      injuries: [],
+      keywords: [],
+    };
+
+    const cases: Array<{
+      label: string;
+      factionId: string;
+      loadout: typeof emptyLoadout;
+      expectedQuip: string;
+    }> = [
+      {
+        label: "Alamut Temporal Assassin",
+        factionId: "fc_ironsultanate_fv_assassinsofalamut",
+        loadout: {
+          ...emptyLoadout,
+          abilities: [{ id: "ab_temporalassassin", name: "Temporal Assassin" }],
+        },
+        expectedQuip: UNSCRIPTED_LORE_QUIPS.sultanate_assassins,
+      },
+      {
+        label: "Court Undo Creation",
+        factionId: "fc_courtofthesevenheadedserpent_fv_theironcuruleofwrath",
+        loadout: {
+          ...emptyLoadout,
+          upgrades: [{ id: "up_goetic_wrath_undocreation", name: "Undo Creation" }],
+        },
+        expectedQuip: UNSCRIPTED_LORE_QUIPS.court,
+      },
+      {
+        label: "Great Hunger Strain",
+        factionId: "fc_cultoftheblackgrail_fv_thegreathunger",
+        loadout: {
+          ...emptyLoadout,
+          upgrades: [{ id: "up_strain_rottencutters", name: "Rotten Cutters" }],
+        },
+        expectedQuip: UNSCRIPTED_LORE_QUIPS.black_grail,
+      },
+      {
+        label: "Trench Pilgrims Martyrdom",
+        factionId: "fc_trenchpilgrim",
+        loadout: {
+          ...emptyLoadout,
+          abilities: [{ id: "ab_blessedstigmata", name: "Blessed Stigmata" }],
+        },
+        expectedQuip: UNSCRIPTED_LORE_QUIPS.trench_pilgrims,
+      },
+      {
+        label: "Heretic Puppet Master",
+        factionId: "fc_hereticlegion",
+        loadout: {
+          ...emptyLoadout,
+          abilities: [{ id: "ab_puppetmaster", name: "Puppet Master" }],
+        },
+        expectedQuip: UNSCRIPTED_LORE_QUIPS.heretic_legion,
+      },
+      {
+        label: "Papal States Sacrament",
+        factionId: "fc_newantioch_fv_papalstatesinterventionforce",
+        loadout: {
+          ...emptyLoadout,
+          abilities: [{ id: "ab_theammunitionsacrement", name: "The Ammunition Sacrement" }],
+        },
+        expectedQuip: UNSCRIPTED_LORE_QUIPS.new_antioch,
+      },
+      {
+        label: "Campaign Skills / Scars / Exploration",
+        factionId: "fc_newantioch",
+        loadout: {
+          ...emptyLoadout,
+          equipment: [{ id: "eq_knighthood", name: "Knighthood" }],
+          advancements: [{ id: "sk_dodge", name: "Dodge" }],
+          injuries: [{ id: "in_chestwound", name: "Chest Wound" }],
+        },
+        expectedQuip: UNSCRIPTED_LORE_QUIPS.campaign_catchall,
+      },
+    ];
+
+    for (const c of cases) {
+      const notices = classifyUnitUnscriptedNotices({
+        loadout: c.loadout,
+        factionId: c.factionId,
+      });
+      assert.ok(notices.length >= 1, `${c.label} must produce at least 1 unscripted notice`);
+      assert.equal(notices[0].banner, UNSCRIPTED_BASE_BANNER);
+      assert.equal(notices[0].quip, c.expectedQuip, `${c.label} must match exact approved quip`);
+    }
+  });
+
+  it("5. supports 1-click Clipboard Paste import with graceful textarea fallback and stamps schemaVersion: 1 on bugReport JSON", async () => {
+    const sampleWarbandJson = JSON.stringify({
+      schemaVersion: 1,
+      "warband-id": 229857,
+      "warband-name": "Nedasemi",
+      "ducat-rating": 1400,
+      "glory-rating": 5,
+      models: Array.from({ length: 13 }, (_, i) => ({
+        "model-id": "md_wretched_court",
+        "model-name": "Wretched",
+        name: `Wretched ${i + 1}`,
+        "stat-move": '6"/Infantry',
+        "stat-melee": "-1",
+        "stat-ranged": "-1",
+        "stat-armour": "0",
+      })),
+    });
+
+    // Happy path: clipboard readText succeeds with valid JSON
+    const okRes = await attemptClipboardWarbandImport(v1_0Ruleset, {
+      readClipboardText: async () => sampleWarbandJson,
+    });
+    assert.equal(okRes.ok, true);
+    assert.equal(okRes.fallbackToTextarea, false);
+    assert.equal(okRes.statusText, 'Loaded "Nedasemi" • 13 models');
+    assert.equal(okRes.warband?.models.length, 13);
+
+    // Permission blocked path -> triggers inline textarea fallback
+    const blockedRes = await attemptClipboardWarbandImport(v1_0Ruleset, {
+      readClipboardText: async () => {
+        throw new Error("NotAllowedError");
+      },
+    });
+    assert.equal(blockedRes.ok, false);
+    assert.equal(blockedRes.fallbackToTextarea, true);
+
+    // Non-JSON clipboard path -> triggers inline textarea fallback
+    const badTextRes = await attemptClipboardWarbandImport(v1_0Ruleset, {
+      readClipboardText: async () => "not json at all",
+    });
+    assert.equal(badTextRes.ok, false);
+    assert.equal(badTextRes.fallbackToTextarea, true);
+
+    // BugReport JSON export stamps `"schemaVersion": 1`
+    const blankState = createBlankMatchState(v1_0Ruleset);
+    const bundle = buildBugReportBundle(blankState, "Campaign check", v1_0Ruleset);
+    assert.equal(bundle.schemaVersion, 1, "BugReportBundle must stamp schemaVersion: 1");
+    assert.equal(blankState.schemaVersion, 1, "MatchState export must stamp schemaVersion: 1");
+  });
+
+  it("6. conditional local 12-warband campaign sweep: parses, deploys all 150 models, verifies sub-factions & steps 1 deterministic activation per warband", () => {
+    const campaignDir = path.resolve("tests/fixtures/campaign");
+    if (!fs.existsSync(campaignDir)) {
+      return;
+    }
+
+    const files = fs
+      .readdirSync(campaignDir)
+      .filter((f) => /^warband_\d+\.json$/i.test(f))
+      .sort();
+
+    assert.equal(files.length, 12, "Expected 12 local campaign warband_*.json fixtures");
+
+    const descriptor = getScenarioDescriptor("claim_no_mans_land");
+    const opponentPreset = instantiateStarterWarbandPreset(
+      v1_0Ruleset,
+      "new_antioch_800",
+      "north"
+    );
+
+    let totalModels = 0;
+    let totalActivationsStepped = 0;
+
+    for (let idx = 0; idx < files.length; idx++) {
+      const file = files[idx];
+      const raw = fs
+        .readFileSync(path.join(campaignDir, file), "utf8")
+        .replace(/^\uFEFF/, "");
+      const parsed = parseTrenchCompanionWarband(raw, v1_0Ruleset, []);
+      assert.equal(parsed.ok, true, `${file} failed to parse: ${parsed.ok ? "" : parsed.error}`);
+      if (!parsed.ok) continue;
+
+      const wb = parsed.warband;
+      totalModels += wb.models.length;
+
+      // Exact sub-faction assertion
+      if (EXPECTED_CAMPAIGN_SUBFACTIONS[file]) {
+        assert.equal(
+          wb.inferredFactionId,
+          EXPECTED_CAMPAIGN_SUBFACTIONS[file],
+          `${file} ("${wb.warbandName}") expected sub-faction ${EXPECTED_CAMPAIGN_SUBFACTIONS[file]}, got ${wb.inferredFactionId}`
+        );
+      }
+
+      // Deploy all models into a live EngineStore and check combat action extraction
+      const store = new EngineStore(v1_0Ruleset);
+      const deployedIds = store.deployImportedWarband({
+        side: "south",
+        warbandName: wb.warbandName,
+        faction: wb.inferredFactionId,
+        mode: "replace_side",
+        units: wb.models.map((m) => ({
+          ...stagedModelToDeployUnit(m),
+          factionId: wb.inferredFactionId,
+        })),
+      });
+      assert.equal(deployedIds.length, wb.models.length, `${file} must deploy all models`);
+
+      const deployState = store.getState();
+      for (const uid of deployedIds) {
+        const actions = extractUnitCombatActions(deployState, v1_0Ruleset, uid, {
+          ignoreActivationLocks: true,
+        });
+        assert.ok(Array.isArray(actions), `${file} unit ${uid} combat action extraction must succeed`);
+      }
+
+      // Build a deterministic match state and step through deployment + 1 full activation without throwing
+      const southProfiles: UnitProfile[] = wb.models.map((m, mIdx) => ({
+        id: `c_${idx}_${mIdx}`,
+        code: m.code,
+        name: m.customName,
+        unitType: m.modelName,
+        unitTypeLabel: m.modelName,
+        ...(m.modelId ? { modelId: m.modelId } : {}),
+        ...(wb.inferredFactionId ? { factionId: wb.inferredFactionId } : {}),
+        side: "south",
+        base: structuredClone(m.base),
+        silhouetteHeight: m.silhouetteHeight,
+        move: m.move,
+        fly: m.fly,
+        keywords: [...m.keywords],
+        auras: m.auras.map((a) => ({ ...a })),
+        stats: structuredClone(m.stats),
+        rangedDice: m.stats.rangedDice,
+        meleeDice: m.stats.meleeDice,
+        armour: m.stats.armour,
+        ducats: m.stats.costDucats,
+        glory: m.stats.costGlory,
+        loadout: structuredClone(m.loadout),
+      }));
+
+      let matchState = createBlankMatchState(v1_0Ruleset, { width: 36, height: 36 });
+      initializeScenarioMatch(matchState, v1_0Ruleset, descriptor, {
+        board: { width: 36, height: 36 },
+        matchConfig: {
+          scenarioId: descriptor.id,
+          scenarioName: descriptor.name,
+          seed: 4200 + idx,
+          archetype: "no_mans_land",
+          symmetry: "rotational_180",
+          controllers: { south: "ai", north: "ai" },
+        },
+        terrain: [],
+        deploymentZones: [
+          {
+            id: "dz_south",
+            side: "south",
+            label: "South DZ",
+            points: [
+              { x: 0, y: 0 },
+              { x: 36, y: 0 },
+              { x: 36, y: 8 },
+              { x: 0, y: 8 },
+            ],
+          },
+          {
+            id: "dz_north",
+            side: "north",
+            label: "North DZ",
+            points: [
+              { x: 0, y: 28 },
+              { x: 36, y: 28 },
+              { x: 36, y: 36 },
+              { x: 0, y: 36 },
+            ],
+          },
+        ],
+        scenarioMarkers: [
+          {
+            id: "obj_center",
+            label: "Center Objective",
+            kind: "objective",
+            x: 18,
+            y: 18,
+            z: 0,
+            controlledBy: "neutral",
+          },
+        ],
+        southRoster: {
+          name: wb.warbandName,
+          faction: wb.inferredFactionId,
+          profiles: southProfiles,
+        },
+        northRoster: {
+          name: opponentPreset.name,
+          faction: opponentPreset.faction,
+          profiles: structuredClone(opponentPreset.profiles),
+        },
+      });
+
+      let completedActivation = false;
+      let guard = 0;
+      while (guard < 160 && !completedActivation) {
+        guard += 1;
+        const awaiting = getAwaitingSide(matchState, v1_0Ruleset);
+        if (!awaiting) break;
+        const decision = chooseNextMatchAction(matchState, awaiting, {
+          ruleset: v1_0Ruleset,
+        });
+        assert.ok(decision?.packet, `${file}: AI must propose a valid next action in phase ${matchState.scenarioState?.phase}`);
+        const prevPhase = matchState.scenarioState?.phase;
+        const applied = applyMatchAction(matchState, decision.packet, v1_0Ruleset, descriptor);
+        assert.equal(
+          applied.ok,
+          true,
+          `${file}: action ${decision.packet.type} failed in phase ${prevPhase}: ${applied.reason ?? ""}`
+        );
+        matchState = applied.state;
+        if (
+          decision.packet.type === "end_activation" ||
+          decision.packet.type === "pass_activation"
+        ) {
+          completedActivation = true;
+          totalActivationsStepped += 1;
+        }
+      }
+      assert.equal(
+        completedActivation,
+        true,
+        `${file}: must complete at least 1 full activation within ${guard} steps (phase=${matchState.scenarioState?.phase})`
+      );
+    }
+
+    assert.equal(totalModels, 150, "12 local campaign warbands should total 150 models");
+    assert.equal(totalActivationsStepped, 12, "All 12 warbands must complete 1 deterministic activation");
+  });
+});

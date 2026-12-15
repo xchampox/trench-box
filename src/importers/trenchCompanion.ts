@@ -11,14 +11,272 @@ import type {
 import {
   COURT_SIN_FACTION_IDS,
   extractInitialKeywordMarkers,
+  isMercenaryCatalogModel,
   lookupBaseCatalogSilhouetteHeight,
   resolveCatalogFaction,
   resolveCatalogModel,
+  resolveCatalogUpgrade,
   resolveFactionFromNameHint,
   resolveModelBase,
   resolveUnitAuras,
   type CourtDeadlySin,
 } from "../rulesets/v1_0";
+
+export type UnscriptedNoticeCategory =
+  | "campaign_skill"
+  | "battle_scar"
+  | "exploration_loot"
+  | "court_sin_spell"
+  | "faction_mechanic"
+  | "golem_formula";
+
+export type UnscriptedQuipBucket =
+  | "sultanate_assassins"
+  | "court"
+  | "black_grail"
+  | "trench_pilgrims"
+  | "heretic_legion"
+  | "new_antioch"
+  | "campaign_catchall";
+
+export interface UnscriptedNotice {
+  id: string;
+  label: string;
+  category: UnscriptedNoticeCategory;
+  bucket: UnscriptedQuipBucket;
+  banner: string;
+  quip: string;
+}
+
+export const UNSCRIPTED_BASE_BANNER =
+  "Base stats & weapons work — special rule skipped in v0.1";
+
+export const UNSCRIPTED_LORE_QUIPS: Readonly<Record<UnscriptedQuipBucket, string>> = {
+  sultanate_assassins:
+    "Quarantined for timeline stability until v0.2 — Ctrl+Z refuses to negotiate with the Old Man of the Mountain.",
+  court:
+    "Infernal bureaucracy deadlock — the other five chairs are still arguing over turn priority (v0.2).",
+  black_grail:
+    "Sealed under browser biohazard protocols — Beelzebub's soup needs extra state hooks in v0.2.",
+  trench_pilgrims:
+    "Explosive martyrdom and friendly-fire morale beatings temporarily suspended by Synod HR until v0.2.",
+  heretic_legion:
+    "Hijacking the opponent's pathfinding nodes violates browser Geneva Conventions — exorcism scheduled for v0.2.",
+  new_antioch:
+    "Paperwork stalled in the Duke's War Office — standard-issue rifle still shoots fine (v0.2).",
+  campaign_catchall:
+    "Mid-campaign trauma exceeds v0.1 referee pay grade — base profile active.",
+};
+
+const EXPLORATION_META_EQUIPMENT_IDS = new Set([
+  "eq_knighthood",
+  "eq_battlefieldtitle",
+  "eq_trenchdog",
+]);
+
+const UNSCRIPTED_COURT_IDS = new Set([
+  "up_goetic_sloth_daemoniummeridianum",
+  "up_daemoniummeridianum",
+  "up_goetic_wrath_undocreation",
+  "up_undocreation",
+  "up_goetic_wrath_blindrage",
+  "up_goetic_wrath_chargeofhatred",
+  "up_goetic_greed_blackheart",
+  "up_goetic_slavemaster",
+  "up_slavemaster",
+  "up_goetic_sloth_entropysarrow",
+  "up_entropysarrow",
+  "ab_wrathful",
+]);
+
+const UNSCRIPTED_SULTANATE_IDS = new Set([
+  "ab_temporalassassin",
+  "ab_timeslip",
+  "up_mirageoftime",
+  "up_thunderboltofalamut",
+  "up_secretpaths",
+  "ab_minesetting",
+  "ab_demine",
+  "ab_fortify",
+  "ab_detonatingmines",
+  "ab_forwardpositions",
+  "rl_marksmanshipoftheironwall",
+  "rl_siegejezzailteams",
+]);
+
+const UNSCRIPTED_HERETIC_IDS = new Set([
+  "ab_puppetmaster",
+  "rl_fastaslightning",
+]);
+
+const UNSCRIPTED_GRAIL_IDS = new Set([
+  "up_unendingstarvation",
+  "ab_cadreofflesh",
+  "ab_motherscall",
+  "ab_parasitictick",
+  "ab_ravenousinfection",
+  "ab_gluttonoushorde",
+]);
+
+const UNSCRIPTED_ANTIOCH_IDS = new Set([
+  "up_swissguard",
+  "ab_theammunitionsacrement",
+  "ab_ariseandbehealed",
+  "ab_godiswithus",
+  "ab_voiceofgod",
+  "ab_temporalfuge",
+  "ab_eyeofgod",
+  "ab_divinejudgement",
+]);
+
+const UNSCRIPTED_PILGRIM_IDS = new Set([
+  "ab_blessedstigmata",
+  "ab_layingonhands",
+  "ab_mementomori",
+  "ab_loudspeakers",
+  "eq_catherinewheel",
+  "eq_hallowedanchorite",
+]);
+
+export function getFactionUnscriptedQuipBucket(
+  factionId?: string | null
+): UnscriptedQuipBucket {
+  const low = (factionId ?? "").trim().toLowerCase();
+  if (!low) return "campaign_catchall";
+  if (low.includes("ironsultanate") || low.includes("alamut")) {
+    return "sultanate_assassins";
+  }
+  if (low.includes("courtofthesevenheadedserpent")) {
+    return "court";
+  }
+  if (low.includes("blackgrail") || low.includes("greathunger")) {
+    return "black_grail";
+  }
+  if (low.includes("trenchpilgrim") || low.includes("sacredaffliction")) {
+    return "trench_pilgrims";
+  }
+  if (low.includes("heretic")) {
+    return "heretic_legion";
+  }
+  if (low.includes("newantioch") || low.includes("papal") || low.includes("prussia")) {
+    return "new_antioch";
+  }
+  return "campaign_catchall";
+}
+
+export function classifyUnitUnscriptedNotices(input: {
+  loadout?: UnitLoadout | null;
+  factionId?: string | null;
+}): UnscriptedNotice[] {
+  const loadout = input.loadout;
+  if (!loadout) return [];
+
+  const factionBucket = getFactionUnscriptedQuipBucket(input.factionId);
+  const seen = new Set<string>();
+  const out: UnscriptedNotice[] = [];
+
+  const push = (
+    id: string,
+    label: string,
+    category: UnscriptedNoticeCategory,
+    bucket: UnscriptedQuipBucket
+  ) => {
+    const key = `${category}::${id.trim().toLowerCase() || label.trim().toLowerCase()}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push({
+      id: id.trim() || label.trim(),
+      label: label.trim() || id.trim(),
+      category,
+      bucket,
+      banner: UNSCRIPTED_BASE_BANNER,
+      quip: UNSCRIPTED_LORE_QUIPS[bucket],
+    });
+  };
+
+  // 1. Campaign Advancements (Skills)
+  for (const adv of loadout.advancements ?? []) {
+    push(adv.id, adv.name, "campaign_skill", "campaign_catchall");
+  }
+
+  // 2. Campaign Injuries (Battle Scars)
+  for (const inj of loadout.injuries ?? []) {
+    const low = inj.id.trim().toLowerCase();
+    if (low === "in_fullrecovery" || /^full recovery$/i.test(inj.name.trim())) {
+      continue;
+    }
+    push(inj.id, inj.name, "battle_scar", "campaign_catchall");
+  }
+
+  // 3. Exploration Meta-Entries & Unscripted Pilgrim Relic Gear
+  for (const eq of loadout.equipment ?? []) {
+    const low = eq.id.trim().toLowerCase();
+    const nmLow = eq.name.trim().toLowerCase();
+    if (
+      EXPLORATION_META_EQUIPMENT_IDS.has(low) ||
+      nmLow === "knighthood" ||
+      nmLow === "battlefield title" ||
+      nmLow === "trench companion ownership"
+    ) {
+      push(eq.id, eq.name, "exploration_loot", "campaign_catchall");
+    } else if (UNSCRIPTED_PILGRIM_IDS.has(low)) {
+      push(eq.id, eq.name, "faction_mechanic", "trench_pilgrims");
+    }
+  }
+
+  // 4. Upgrades (Court Sins/Spells, Great Hunger Strains, Alamut/Papal, Golem Formulae)
+  for (const up of loadout.upgrades ?? []) {
+    const low = up.id.trim().toLowerCase();
+    const nmLow = up.name.trim().toLowerCase();
+    if (
+      UNSCRIPTED_COURT_IDS.has(low) ||
+      nmLow === "daemonium meridianum" ||
+      nmLow === "undo creation"
+    ) {
+      push(up.id, up.name, "court_sin_spell", "court");
+    } else if (UNSCRIPTED_SULTANATE_IDS.has(low)) {
+      push(up.id, up.name, "faction_mechanic", "sultanate_assassins");
+    } else if (
+      UNSCRIPTED_GRAIL_IDS.has(low) ||
+      low.startsWith("up_strain_") ||
+      low.startsWith("up_plagueknightrank")
+    ) {
+      push(up.id, up.name, "faction_mechanic", "black_grail");
+    } else if (UNSCRIPTED_ANTIOCH_IDS.has(low)) {
+      push(up.id, up.name, "faction_mechanic", "new_antioch");
+    } else if (low.startsWith("up_alchemicalformulae_")) {
+      push(
+        up.id,
+        up.name,
+        "golem_formula",
+        factionBucket === "sultanate_assassins"
+          ? "sultanate_assassins"
+          : "campaign_catchall"
+      );
+    }
+  }
+
+  // 5. Abilities (Timeline tricks, Puppet Master, Sapper mine/fortify, Papal sacraments, Pilgrims, etc.)
+  for (const ab of loadout.abilities ?? []) {
+    const low = ab.id.trim().toLowerCase();
+    const nmLow = ab.name.trim().toLowerCase();
+    if (UNSCRIPTED_SULTANATE_IDS.has(low) || nmLow === "temporal assassin") {
+      push(ab.id, ab.name, "faction_mechanic", "sultanate_assassins");
+    } else if (UNSCRIPTED_HERETIC_IDS.has(low) || nmLow === "puppet master") {
+      push(ab.id, ab.name, "faction_mechanic", "heretic_legion");
+    } else if (UNSCRIPTED_COURT_IDS.has(low)) {
+      push(ab.id, ab.name, "court_sin_spell", "court");
+    } else if (UNSCRIPTED_GRAIL_IDS.has(low)) {
+      push(ab.id, ab.name, "faction_mechanic", "black_grail");
+    } else if (UNSCRIPTED_ANTIOCH_IDS.has(low)) {
+      push(ab.id, ab.name, "faction_mechanic", "new_antioch");
+    } else if (UNSCRIPTED_PILGRIM_IDS.has(low)) {
+      push(ab.id, ab.name, "faction_mechanic", "trench_pilgrims");
+    }
+  }
+
+  return out;
+}
 
 export interface StagedWarbandModel {
   stagingIndex: number;
@@ -38,6 +296,7 @@ export interface StagedWarbandModel {
   initialMarkers: Record<string, number>;
   stats: UnitCombatStats;
   loadout: UnitLoadout;
+  unscriptedNotices: UnscriptedNotice[];
 }
 
 export interface ParsedTrenchCompanionWarband {
@@ -46,10 +305,12 @@ export interface ParsedTrenchCompanionWarband {
   warbandName: string;
   inferredFactionId?: string;
   inferredFactionName?: string;
+  isCampaignRoster: boolean;
   ducatBank: number;
   gloryBank: number;
   ducatRating: number;
   gloryRating: number;
+  unscriptedNoticeCount: number;
   models: StagedWarbandModel[];
 }
 
@@ -576,8 +837,8 @@ export function parseTrenchCompanionWarband(
 
   // Guard against accidentally pasting a Trench Box MatchState / STATE JSON payload
   if (
-    root.schemaVersion === 1 ||
-    ("rosters" in root && "units" in root && "board" in root)
+    ("rosters" in root && "units" in root && "board" in root) ||
+    (root.schemaVersion === 1 && !Array.isArray(root.models))
   ) {
     return {
       ok: false,
@@ -605,7 +866,10 @@ export function parseTrenchCompanionWarband(
   const warbandId =
     typeof root["warband-id"] === "string" && root["warband-id"].trim()
       ? (root["warband-id"] as string).trim()
-      : "tc_warband";
+      : typeof root["warband-id"] === "number" &&
+          Number.isFinite(root["warband-id"])
+        ? String(root["warband-id"])
+        : "tc_warband";
   const warbandUrl =
     typeof root["warband-url"] === "string" && root["warband-url"].trim()
       ? (root["warband-url"] as string).trim()
@@ -621,8 +885,9 @@ export function parseTrenchCompanionWarband(
   const gloryRating = parseNonNegInt(root["glory-rating"], 0);
 
   const factionTally = new Map<string, number>();
+  const fallbackFactionTally = new Map<string, number>();
   const subfactionTally = new Map<string, number>();
-  const draftModels: Omit<StagedWarbandModel, "code">[] = [];
+  const draftModels: Omit<StagedWarbandModel, "code" | "unscriptedNotices">[] = [];
 
   const bumpSubfactionIfVariant = (fid: string | undefined | null) => {
     if (!fid) return;
@@ -637,10 +902,25 @@ export function parseTrenchCompanionWarband(
     const low = rawId.trim().toLowerCase();
     if (!low) return;
     if (
+      low === "rl_marksmanshipoftheironwall" ||
+      low === "rl_siegejezzailteams" ||
+      low === "md_yuzbasicaptain_mv_silahdar" ||
+      low === "md_janissaries_mv_officer" ||
+      low === "md_mamlukfaris_mv_sipahi"
+    ) {
+      bumpSubfactionIfVariant("fc_ironsultanate_fv_defendersoftheironwall");
+      return;
+    }
+    if (low === "rl_fastaslightning") {
+      bumpSubfactionIfVariant("fc_hereticlegion_fv_hereticnavalraiders");
+      return;
+    }
+    if (
       low === "eq_shroudofbalak" ||
       low === "up_shroudofbalak" ||
       low === "ab_witchknight" ||
       low === "up_dispassionategaze" ||
+      low === "up_goetic_sloth_dispassionategaze" ||
       low === "ab_taediumoperandi"
     ) {
       bumpSubfactionIfVariant(COURT_SIN_FACTION_IDS.sloth);
@@ -658,7 +938,7 @@ export function parseTrenchCompanionWarband(
       bumpSubfactionIfVariant(COURT_SIN_FACTION_IDS.gluttony);
       return;
     }
-    if (low === "ab_hellfirespit") {
+    if (low === "ab_hellfirespit" || low === "up_hellfirespit") {
       bumpSubfactionIfVariant(COURT_SIN_FACTION_IDS.wrath);
       return;
     }
@@ -674,7 +954,7 @@ export function parseTrenchCompanionWarband(
         return;
       }
     }
-    const catUp = ruleset.catalog.upgrades[low];
+    const catUp = resolveCatalogUpgrade(ruleset.catalog, low);
     if (catUp?.factionId) {
       bumpSubfactionIfVariant(catUp.factionId);
     }
@@ -715,10 +995,22 @@ export function parseTrenchCompanionWarband(
         ? ruleset.catalog.models[resolvedBase.matchedModelId]
         : undefined);
 
+    const rawModelLower = rawModelId.toLowerCase();
+    const isCrossFactionAlly =
+      rawModelLower === "md_takwincreation_golem" ||
+      Boolean(matchedCatalogModel && isMercenaryCatalogModel(matchedCatalogModel));
+
     if (matchedCatalogModel?.factionId) {
       const fid = matchedCatalogModel.factionId;
-      factionTally.set(fid, (factionTally.get(fid) ?? 0) + 1);
-      bumpSubfactionIfVariant(fid);
+      if (isCrossFactionAlly) {
+        fallbackFactionTally.set(fid, (fallbackFactionTally.get(fid) ?? 0) + 1);
+      } else {
+        factionTally.set(fid, (factionTally.get(fid) ?? 0) + 1);
+        bumpSubfactionIfVariant(fid);
+      }
+    }
+    if (!isCrossFactionAlly) {
+      inspectTokenForSubfaction(rawModelId);
     }
 
     // Parse equipment, abilities, upgrades, advancements, injuries, keywords
@@ -754,9 +1046,11 @@ export function parseTrenchCompanionWarband(
       { normalizePrefix: "keyword" }
     );
 
-    for (const eq of equipment) inspectTokenForSubfaction(eq.id);
-    for (const ab of abilities) inspectTokenForSubfaction(ab.id);
-    for (const up of upgrades) inspectTokenForSubfaction(up.id);
+    if (!isCrossFactionAlly) {
+      for (const eq of equipment) inspectTokenForSubfaction(eq.id);
+      for (const ab of abilities) inspectTokenForSubfaction(ab.id);
+      for (const up of upgrades) inspectTokenForSubfaction(up.id);
+    }
 
     // Edge-case check: Machine Armour upgrades <40mm round bases to 40mm round
     let base: BaseShape = resolvedBase.base;
@@ -821,10 +1115,25 @@ export function parseTrenchCompanionWarband(
     }
     const auras = resolveUnitAuras(auraLookupTokens, ruleset.id);
 
-    const keywordLabels = keywordRefs.map((k) => k.name.toUpperCase());
-    if (fly && !keywordLabels.includes("FLYING")) {
-      keywordLabels.push("FLYING");
+    const keywordLabelSet = new Set<string>();
+    for (const k of keywordRefs) {
+      const idLow = k.id.trim().toLowerCase();
+      if (idLow === "kw_ignoremodifieroff-hand_weapon") {
+        keywordLabelSet.add("IGNORE OFF-HAND WEAPON");
+        continue;
+      }
+      const upper = k.name.trim().toUpperCase();
+      if (!upper) continue;
+      if (/\bTHIS\s+TOUGH\b/.test(upper) || /^TOUGH\s+VP$/.test(upper)) {
+        keywordLabelSet.add("TOUGH");
+      } else {
+        keywordLabelSet.add(upper);
+      }
     }
+    if (fly) {
+      keywordLabelSet.add("FLYING");
+    }
+    const keywordLabels = [...keywordLabelSet];
 
     draftModels.push({
       stagingIndex: idx,
@@ -866,11 +1175,6 @@ export function parseTrenchCompanionWarband(
     existingBoardCodes
   );
 
-  const stagedModels: StagedWarbandModel[] = draftModels.map((m, idx) => ({
-    ...m,
-    code: codes[idx],
-  }));
-
   let inferredFactionId: string | undefined;
 
   // 1. Check explicit root faction / subfaction / variant fields first
@@ -894,13 +1198,19 @@ export function parseTrenchCompanionWarband(
     }
   }
 
-  // 2. Tally base faction across models
+  // 2. Tally base faction across models (preferring non-mercenary/non-golem parent models)
+  const effectiveFactionTally =
+    factionTally.size > 0 ? factionTally : fallbackFactionTally;
   let bestBaseFid: string | undefined;
   let bestTally = 0;
-  for (const [fid, count] of factionTally.entries()) {
-    if (count > bestTally) {
-      bestTally = count;
-      bestBaseFid = fid;
+  for (const [fid, count] of effectiveFactionTally.entries()) {
+    const fDef = ruleset.catalog.factions[fid];
+    const rootFid = fDef?.extends ?? fDef?.parentId ?? fid;
+    const rootCount =
+      (effectiveFactionTally.get(rootFid) ?? 0) + (rootFid !== fid ? count : 0);
+    if (count > bestTally || (rootFid === fid && rootCount > bestTally)) {
+      bestTally = Math.max(count, rootFid === fid ? rootCount : count);
+      bestBaseFid = rootFid;
     }
   }
 
@@ -923,7 +1233,7 @@ export function parseTrenchCompanionWarband(
     }
   }
 
-  // 4. Prefer a detected subfaction variant (e.g. Silk Bed of Sloth) over its parent base faction
+  // 4. Prefer a detected subfaction variant (e.g. Defenders of the Iron Wall, Naval Raiders, Silk Bed of Sloth) over its parent base faction
   if (!inferredFactionId || !ruleset.catalog.factions[inferredFactionId]?.extends) {
     const parentTarget = inferredFactionId ?? bestBaseFid;
     let bestSubFid: string | undefined;
@@ -932,6 +1242,7 @@ export function parseTrenchCompanionWarband(
       const sfDef = ruleset.catalog.factions[sfid];
       if (
         !parentTarget ||
+        sfid === parentTarget ||
         sfDef?.extends === parentTarget ||
         sfDef?.parentId === parentTarget
       ) {
@@ -950,17 +1261,44 @@ export function parseTrenchCompanionWarband(
     inferredFactionId = bestBaseFid;
   }
 
-  // 5. Apply Sloth `Witch Knight` (+1 DICE Ranged) to staged Sloth Hell Knights if exported with 0D
+  const stagedModels: StagedWarbandModel[] = draftModels.map((m, idx) => ({
+    ...m,
+    code: codes[idx],
+    unscriptedNotices: classifyUnitUnscriptedNotices({
+      loadout: m.loadout,
+      factionId: inferredFactionId,
+    }),
+  }));
+
+  // 5. Apply Sloth `Witch Knight` (+1 DICE Ranged) to staged Sloth Hell Knights if exported with 0D and no ranged-reducing injury
   if (inferredFactionId === COURT_SIN_FACTION_IDS.sloth) {
     for (const sm of stagedModels) {
+      const hasRangedInjury = sm.loadout.injuries.some((inj) => {
+        const low = inj.id.trim().toLowerCase();
+        return low === "in_lostaneye" || low === "in_lostan";
+      });
       if (
         sm.modelId.toLowerCase() === "md_hellknight" &&
+        !hasRangedInjury &&
         (sm.stats.rangedDice === null || sm.stats.rangedDice < 1)
       ) {
         sm.stats.rangedDice = 1;
       }
     }
   }
+
+  const isCampaignRoster =
+    ducatRating > 800 ||
+    gloryRating > 6 ||
+    stagedModels.some(
+      (m) =>
+        m.loadout.advancements.length > 0 || m.loadout.injuries.length > 0
+    );
+
+  const unscriptedNoticeCount = stagedModels.reduce(
+    (sum, m) => sum + m.unscriptedNotices.length,
+    0
+  );
 
   const inferredFactionName = inferredFactionId
     ? resolveCatalogFaction(ruleset.catalog, inferredFactionId)?.name
@@ -974,10 +1312,12 @@ export function parseTrenchCompanionWarband(
       warbandName,
       ...(inferredFactionId ? { inferredFactionId } : {}),
       ...(inferredFactionName ? { inferredFactionName } : {}),
+      isCampaignRoster,
       ducatBank,
       gloryBank,
       ducatRating,
       gloryRating,
+      unscriptedNoticeCount,
       models: stagedModels,
     },
   };

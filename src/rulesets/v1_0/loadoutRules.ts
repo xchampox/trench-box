@@ -16,8 +16,10 @@ import type {
 import {
   factionInheritsFrom,
   getFactionAncestryChain,
+  resolveCatalogEquipment,
   resolveCatalogFaction,
   resolveCatalogModel,
+  resolveCatalogUpgrade,
   resolveFactionRosterModels,
   resolveKeywordRefFromLabel,
   resolveUnitAuras,
@@ -159,8 +161,22 @@ function inferUnitOwnSubfactionId(
   catalog: RulesetCatalog,
   profile: UnitProfile
 ): string | null {
+  const rawModelLower = profile.modelId?.trim().toLowerCase() ?? "";
+  if (
+    rawModelLower === "md_yuzbasicaptain_mv_silahdar" ||
+    rawModelLower === "md_janissaries_mv_officer" ||
+    rawModelLower === "md_mamlukfaris_mv_sipahi"
+  ) {
+    return "fc_ironsultanate_fv_defendersoftheironwall";
+  }
+
+  // Never let a cross-faction Salvage Golem or Mercenary override parent sub-faction
   const catModel = resolveCatalogModel(catalog, profile.modelId);
-  if (catModel?.factionId) {
+  if (
+    catModel?.factionId &&
+    rawModelLower !== "md_takwincreation_golem" &&
+    !catModel.isMercenary
+  ) {
     const mFac = catalog.factions[catModel.factionId];
     if (mFac && (mFac.extends || mFac.parentId)) {
       return mFac.id;
@@ -173,10 +189,24 @@ function inferUnitOwnSubfactionId(
     if (!low) return null;
 
     if (
+      low === "rl_marksmanshipoftheironwall" ||
+      low === "rl_siegejezzailteams" ||
+      low === "md_yuzbasicaptain_mv_silahdar" ||
+      low === "md_janissaries_mv_officer" ||
+      low === "md_mamlukfaris_mv_sipahi"
+    ) {
+      return "fc_ironsultanate_fv_defendersoftheironwall";
+    }
+    if (low === "rl_fastaslightning") {
+      return "fc_hereticlegion_fv_hereticnavalraiders";
+    }
+
+    if (
       low === "eq_shroudofbalak" ||
       low === "up_shroudofbalak" ||
       low === "ab_witchknight" ||
       low === "up_dispassionategaze" ||
+      low === "up_goetic_sloth_dispassionategaze" ||
       low === "ab_taediumoperandi"
     ) {
       return COURT_SIN_FACTION_IDS.sloth;
@@ -190,7 +220,7 @@ function inferUnitOwnSubfactionId(
     if (low === "eq_ironmaidenflail" || low === "up_eateroftheflesh") {
       return COURT_SIN_FACTION_IDS.gluttony;
     }
-    if (low === "ab_hellfirespit") {
+    if (low === "ab_hellfirespit" || low === "up_hellfirespit") {
       return COURT_SIN_FACTION_IDS.wrath;
     }
 
@@ -206,7 +236,7 @@ function inferUnitOwnSubfactionId(
       }
     }
 
-    const catUp = catalog.upgrades[low];
+    const catUp = resolveCatalogUpgrade(catalog, low);
     if (catUp?.factionId) {
       const uFac = catalog.factions[catUp.factionId];
       if (uFac && (uFac.extends || uFac.parentId)) {
@@ -350,9 +380,12 @@ export function isUnitUpgradePurchased(
   }
 
   // 2. Explicit upgrade entry inside `loadout.upgrades` (presets / saved state / TC exports)
+  const upAlias = target.startsWith("ab_") ? `up_${target.slice(3)}` : target;
   for (const up of profile.loadout?.upgrades ?? []) {
+    const upLow = up.id.trim().toLowerCase();
     if (
-      up.id.trim().toLowerCase() === target ||
+      upLow === target ||
+      upLow === upAlias ||
       (normDefName && normText(up.name) === normDefName)
     ) {
       return true;
@@ -419,8 +452,18 @@ export function resolveEffectiveUnitKeywords(
 
   const addKw = (raw: string | undefined) => {
     if (!raw) return;
-    const norm = raw.trim().toUpperCase().replace(/^TOUGH\s+VP$/, "TOUGH");
-    if (norm) out.add(norm);
+    const upper = raw.trim().toUpperCase();
+    if (!upper) return;
+    if (/\bTHIS\s+TOUGH\b/.test(upper) || /^TOUGH\s+VP$/.test(upper)) {
+      out.add("TOUGH");
+      return;
+    }
+    if (upper.length > 48 && /\bUNPROMOTABLE\b/.test(upper)) {
+      out.add("UNPROMOTABLE");
+      return;
+    }
+    if (upper.length > 48) return;
+    out.add(upper);
   };
 
   for (const kw of catModel?.keywords ?? []) {
@@ -430,6 +473,9 @@ export function resolveEffectiveUnitKeywords(
     addKw(kw);
   }
   for (const kwRef of profile.loadout?.keywords ?? []) {
+    if (kwRef.id.trim().toLowerCase() === "kw_ignoremodifieroff-hand_weapon") {
+      out.add("IGNORE OFF-HAND WEAPON");
+    }
     addKw(kwRef.name);
   }
 
@@ -452,9 +498,17 @@ export function resolveEffectiveUnitKeywords(
   }
 
   // Non-weapon equipment keywords (Rulebook p. 33: Other Battlekit Keywords apply to the model profile)
+  let hasSaintsReliquary = false;
   for (const eqRef of profile.loadout?.equipment ?? []) {
-    const catEq =
-      catalog.equipment[eqRef.id] ?? catalog.equipment[eqRef.id.toLowerCase()];
+    const eqLow = eqRef.id.trim().toLowerCase();
+    if (
+      eqLow === "eq_saintsreliquary" ||
+      normText(eqRef.name) === "saint s reliquary" ||
+      normText(eqRef.name) === "saints reliquary"
+    ) {
+      hasSaintsReliquary = true;
+    }
+    const catEq = resolveCatalogEquipment(catalog, eqRef.id);
     if (!catEq) continue;
     if (
       catEq.category === "equipment" ||
@@ -468,6 +522,12 @@ export function resolveEffectiveUnitKeywords(
         }
       }
     }
+  }
+
+  // Saint's Reliquary (Rulebook p. 61/66): grants TOUGH and strips INFILTRATOR
+  if (hasSaintsReliquary) {
+    out.add("TOUGH");
+    out.delete("INFILTRATOR");
   }
 
   // Body of Gold -> adds GOLEM and removes TOUGH
@@ -896,31 +956,12 @@ export function evaluateStipulationEligibility(input: {
   return { eligible: true, reason: null };
 }
 
-const LEGACY_EQUIPMENT_ID_ALIASES: Readonly<Record<string, string>> = {
-  eq_swordaxe: "eq_sword",
-  eq_sword_axe: "eq_sword",
-  eq_greatswordaxe: "eq_greatsword",
-  eq_greatsword_axe: "eq_greatsword",
-  eq_greathammermaul: "eq_greathammer",
-  eq_greathammer_maul: "eq_greathammer",
-  eq_flailscourge: "eq_flail",
-  eq_flail_scourge: "eq_flail",
-  eq_fraggrenades: "eq_grenades",
-  eq_fraggrenade: "eq_grenades",
-};
-
 export function resolveCatalogEquipmentByIdOrName(
   catalog: RulesetCatalog,
   itemId: string,
   fallbackName?: string
 ): CatalogEquipmentDef | undefined {
-  const trimmed = itemId.trim();
-  const low = trimmed.toLowerCase();
-  const aliased = LEGACY_EQUIPMENT_ID_ALIASES[low];
-  const direct =
-    catalog.equipment[trimmed] ??
-    catalog.equipment[low] ??
-    (aliased ? catalog.equipment[aliased] : undefined);
+  const direct = resolveCatalogEquipment(catalog, itemId);
   if (direct) return direct;
 
   if (fallbackName) {
@@ -1713,7 +1754,8 @@ export function resolveUnitGoeticSlotsAndChoices(input: {
 
   const equippedSet = new Set<string>(innateSet);
   for (const up of profile.loadout?.upgrades ?? []) {
-    const low = up.id.trim().toLowerCase();
+    const resolvedUp = resolveCatalogUpgrade(catalog, up.id);
+    const low = (resolvedUp?.id ?? up.id.trim()).toLowerCase();
     if (!PAID_UNIT_UPGRADE_ID_SET.has(low)) {
       equippedSet.add(low);
     }
@@ -1889,8 +1931,12 @@ export function computeUnitWeregildAndStats(input: {
   ruleset: RulesetConstants;
   factionId: string | null;
   profile: UnitProfile;
+  recomputeFromCatalog?: boolean;
 }): RecomputedUnitLoadoutMetrics {
   const { state, ruleset, factionId, profile } = input;
+  const preserveExportedStats = Boolean(
+    !input.recomputeFromCatalog && profile.stats !== undefined
+  );
   const { catalog } = ruleset;
   const catModel = resolveCatalogModel(catalog, profile.modelId);
   const baseId = resolveBaseArchetypeModelId(catalog, profile);
@@ -1991,7 +2037,11 @@ export function computeUnitWeregildAndStats(input: {
   }
 
   const rawArmour = intrinsicArmour + gearArmourMod;
-  const cappedDisplayArmour = Math.max(ruleset.dice.armourCap, rawArmour);
+  const catalogCappedArmour = Math.max(ruleset.dice.armourCap, rawArmour);
+  const cappedDisplayArmour =
+    preserveExportedStats && typeof profile.stats?.armour === "number"
+      ? Math.max(ruleset.dice.armourCap, profile.stats.armour)
+      : catalogCappedArmour;
 
   // 3. Goetic Power & Paid Unit-Entry Upgrade Costs
   const innatePowers = new Set(
@@ -2000,8 +2050,9 @@ export function computeUnitWeregildAndStats(input: {
   for (const upRef of profile.loadout?.upgrades ?? []) {
     const lowId = upRef.id.trim().toLowerCase();
     if (PAID_UNIT_UPGRADE_ID_SET.has(lowId)) continue;
-    if (innatePowers.has(lowId)) continue;
-    const upEntry = catalog.upgrades[upRef.id] ?? catalog.upgrades[lowId];
+    const upEntry = resolveCatalogUpgrade(catalog, upRef.id);
+    const canonLow = (upEntry?.id ?? lowId).toLowerCase();
+    if (innatePowers.has(canonLow)) continue;
     if (upEntry) {
       addCost(upEntry.cost, upEntry.currency);
     }
@@ -2012,7 +2063,7 @@ export function computeUnitWeregildAndStats(input: {
     }
   }
 
-  // 4. Effective Ranged / Melee Stats (Fix #4: Sloth Witch Knight -> +1 DICE Ranged)
+  // 4. Effective Ranged / Melee Stats (Preserve exported campaign stats; apply Sloth Witch Knight when recomputing)
   let rangedDice =
     catModel !== undefined
       ? catModel.rangedDice ?? null
@@ -2032,6 +2083,15 @@ export function computeUnitWeregildAndStats(input: {
     factionId === "fc_courtofthesevenheadedserpent_fv_thesilkbedofsloth"
   ) {
     rangedDice = 1;
+  }
+
+  if (preserveExportedStats && profile.stats) {
+    if (profile.stats.rangedDice !== undefined) {
+      rangedDice = profile.stats.rangedDice;
+    }
+    if (profile.stats.meleeDice !== undefined) {
+      meleeDice = profile.stats.meleeDice;
+    }
   }
 
   // 5. Effective Keywords, Fly & Persistent Board Auras

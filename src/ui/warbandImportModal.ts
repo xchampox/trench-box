@@ -4,8 +4,10 @@ import {
   parseTrenchCompanionWarband,
   refreshAutoStagedCodes,
   stagedModelToDeployUnit,
+  UNSCRIPTED_BASE_BANNER,
   type ParsedTrenchCompanionWarband,
 } from "../importers/trenchCompanion";
+import { attemptClipboardWarbandImport } from "./clipboardImport";
 import type { ToastTone } from "./rightSidebar";
 import { makeDraggable, type DraggableController } from "./draggable";
 
@@ -111,6 +113,7 @@ export class WarbandImportModal {
   private deployMode: WarbandDeployMode = "replace_side";
   private stagedWarband: ParsedTrenchCompanionWarband | null = null;
   private rawJsonCache = "";
+  private lastLoadStatusText: string | null = null;
   private fixtures: WarbandFixtureItem[] = [];
   private dragCtrl!: DraggableController;
 
@@ -286,9 +289,12 @@ export class WarbandImportModal {
 
           <div class="wbi-primary-paste-bar">
             <button type="button" id="wbi-paste-clipboard" class="action-btn brass-btn wbi-clipboard-btn">
-              📋 Paste from Clipboard
+              📋 Paste Clipboard JSON
             </button>
-            <span class="wbi-paste-or">or press <kbd>Ctrl+V</kbd> in the JSON box below</span>
+            <button type="button" id="wbi-choose-file" class="action-btn secondary-btn compact-btn">
+              📁 Choose .json File
+            </button>
+            <span class="wbi-paste-or">or press <kbd>Ctrl+V</kbd> in the box below</span>
           </div>
 
           <textarea
@@ -302,10 +308,6 @@ export class WarbandImportModal {
           <div id="wbi-dropzone" class="wbi-dropzone">
             <div class="wbi-dropzone-text">
               <strong>Drop a Trench Companion <code>.json</code> file here</strong>
-              <span>or</span>
-              <button type="button" id="wbi-choose-file" class="action-btn secondary-btn compact-btn">
-                📁 Choose .json File
-              </button>
             </div>
             <input type="file" id="wbi-file-input" class="hidden" accept=".json,application/json" />
           </div>
@@ -467,27 +469,39 @@ export class WarbandImportModal {
     });
     void this.fixtureBarEl;
 
-    // 1. Direct Clipboard Paste button
+    // 1. Direct 1-click Clipboard Paste button (falls back cleanly to inline paste textarea)
     this.pasteClipboardBtn.addEventListener("click", async () => {
       this.clearError();
-      try {
-        const clipText = await navigator.clipboard.readText();
-        if (!clipText.trim()) {
-          this.showError(
-            "Clipboard is empty — export your warband JSON from Trench Companion first, or press Ctrl+V in the box above."
-          );
-          this.jsonTextareaEl.focus();
-          return;
+      const existingCodes = this.getRemainingBoardCodes(
+        this.targetSide,
+        this.deployMode
+      );
+      const res = await attemptClipboardWarbandImport(
+        this.store.getRuleset(),
+        { existingBoardCodes: existingCodes }
+      );
+      if (res.ok && res.warband) {
+        this.rawJsonCache = res.rawJson ?? "";
+        this.jsonTextareaEl.value = this.rawJsonCache;
+        this.lastLoadStatusText = res.statusText ?? null;
+        this.stagedWarband = res.warband;
+        this.setViewMode("staging");
+        this.renderStagingChecklist();
+        if (res.statusText) {
+          this.callbacks.onToast(res.statusText, "success");
         }
-        this.rawJsonCache = clipText;
-        this.jsonTextareaEl.value = clipText;
-        this.tryStageRawJson(clipText);
-      } catch {
-        this.showError(
-          "Browser blocked direct clipboard read — click inside the JSON box and press Ctrl+V."
-        );
-        this.jsonTextareaEl.focus();
+        return;
       }
+      if (res.rawJson) {
+        this.rawJsonCache = res.rawJson;
+        this.jsonTextareaEl.value = res.rawJson;
+      }
+      this.showError(
+        res.fallbackReason ??
+          "Browser blocked direct clipboard read — click inside the JSON box and press Ctrl+V."
+      );
+      this.jsonTextareaEl.classList.remove("hidden");
+      this.jsonTextareaEl.focus();
     });
 
     // 2. Auto-parse when user pastes (Ctrl+V) directly into raw JSON textarea
@@ -636,6 +650,8 @@ export class WarbandImportModal {
 
     this.clearError();
     this.stagedWarband = result.warband;
+    const modelWord = result.warband.models.length === 1 ? "model" : "models";
+    this.lastLoadStatusText = `Loaded "${result.warband.warbandName}" • ${result.warband.models.length} ${modelWord}`;
     this.setViewMode("staging");
     this.renderStagingChecklist();
     return true;
@@ -684,8 +700,25 @@ export class WarbandImportModal {
           wb.inferredFactionName
         )}</span>${wbVersionBadge}`
       : wbVersionBadge;
+    const campaignBadge = wb.isCampaignRoster
+      ? `<span class="msm-legal-pill campaign" title="Campaign Warband Roster (bypasses 800D / 6G one-off limits)">★ Campaign Roster • ${wb.ducatRating}D / ${wb.gloryRating}G</span>`
+      : "";
+    const statusPill = this.lastLoadStatusText
+      ? `<span class="clip-status-pill ok">✓ ${escapeHtml(
+          this.lastLoadStatusText
+        )}</span>`
+      : "";
+    const unscriptedSummary =
+      wb.unscriptedNoticeCount > 0
+        ? `<span class="unscripted-pill" title="${escapeHtml(
+            UNSCRIPTED_BASE_BANNER
+          )}">⚠ ${wb.unscriptedNoticeCount} Unscripted in v0.1</span>`
+        : "";
     this.warbandMetaEl.innerHTML = `
+      ${statusPill}
       ${factionPart}
+      ${campaignBadge}
+      ${unscriptedSummary}
       <span>Rating: <strong>${wb.ducatRating}D</strong> / <strong>${wb.gloryRating}G</strong></span>
       <span>•</span>
       <span>Bank: <strong>${wb.ducatBank}D</strong> / <strong>${wb.gloryBank}G</strong></span>
@@ -774,6 +807,13 @@ export class WarbandImportModal {
             ? `<span class="rules-version-badge" title="Crossover supplement rules version 1.0.2">[1.0.2]</span>`
             : "";
 
+        const unscriptedPill =
+          m.unscriptedNotices.length > 0
+            ? `<span class="unscripted-pill" title="${escapeHtml(
+                `${UNSCRIPTED_BASE_BANNER} — ${m.unscriptedNotices[0].quip}`
+              )}">⚠ Unscripted in v0.1 (${m.unscriptedNotices.length})</span>`
+            : "";
+
         return `
           <div class="wbi-model-row ${m.checked ? "" : "unchecked"}" data-wbi-row="${idx}">
             <input
@@ -801,6 +841,7 @@ export class WarbandImportModal {
                 ${blessedBadge}
                 ${costBadge}
                 ${injuryBadge}
+                ${unscriptedPill}
               </div>
               <div class="wbi-model-badges-line">
                 <select
@@ -930,9 +971,12 @@ export class WarbandImportModal {
     const deployedIds = this.store.deployImportedWarband({
       side: this.targetSide,
       warbandName: wb.warbandName,
-      faction: wb.inferredFactionName,
+      faction: wb.inferredFactionId ?? wb.inferredFactionName,
       mode: this.deployMode,
-      units: checkedModels.map(stagedModelToDeployUnit),
+      units: checkedModels.map((m) => ({
+        ...stagedModelToDeployUnit(m),
+        ...(wb.inferredFactionId ? { factionId: wb.inferredFactionId } : {}),
+      })),
     });
 
     const sideLabel = this.targetSide === "south" ? "South" : "North";

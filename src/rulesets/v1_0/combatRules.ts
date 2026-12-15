@@ -683,7 +683,7 @@ export function extractUnitCombatActions(
         if (isSatchelCharge && uState.flags.includes("satchel_charge_spent")) {
           enabled = false;
           disabledReason = "Satchel Charge has already been expended this match.";
-        } else if (isEngaged) {
+        } else if (isEngaged && lowId !== "eq_vengefulscripture") {
           enabled = false;
           disabledReason = 'Cannot Shoot while engaged within 1" of an enemy.';
         } else if (act) {
@@ -1532,12 +1532,83 @@ export function resolveDefenderArmourSplit(
     }
   }
 
+  // Reconcile exported campaign armour overrides/injuries cleanly with non-IMPERVIOUS / IMPERVIOUS split
+  if (
+    targetProfile.stats &&
+    typeof targetProfile.stats.armour === "number" &&
+    Number.isFinite(targetProfile.stats.armour)
+  ) {
+    const exportedArmour = Math.max(
+      ruleset.dice.armourCap,
+      Math.round(targetProfile.stats.armour)
+    );
+    const computedRaw = nonImperviousArmourMod + imperviousArmourMod;
+    const computedCapped = Math.max(ruleset.dice.armourCap, computedRaw);
+    const delta = exportedArmour - computedCapped;
+    if (delta < 0) {
+      nonImperviousArmourMod += delta;
+      labels.push(`Campaign Armour Bonus (${delta})`);
+    } else if (delta > 0) {
+      let remaining = delta;
+      if (nonImperviousArmourMod < 0) {
+        const reduceNonImp = Math.min(remaining, -nonImperviousArmourMod);
+        nonImperviousArmourMod += reduceNonImp;
+        remaining -= reduceNonImp;
+      }
+      if (remaining > 0 && imperviousArmourMod < 0) {
+        const reduceImp = Math.min(remaining, -imperviousArmourMod);
+        imperviousArmourMod += reduceImp;
+        remaining -= reduceImp;
+      }
+      labels.push(`Campaign Armour Penalty (+${delta})`);
+    }
+  }
+
   return {
     nonImperviousArmourMod,
     imperviousArmourMod,
     totalArmourBeforeIgnore: nonImperviousArmourMod + imperviousArmourMod,
     labels,
   };
+}
+
+function unitHasSaintsReliquary(profile: UnitProfile | undefined | null): boolean {
+  if (!profile) return false;
+  return (profile.loadout?.equipment ?? []).some(
+    (e) =>
+      e.id.trim().toLowerCase() === "eq_saintsreliquary" ||
+      /^saint'?s\s+reliquary$/i.test(e.name.trim())
+  );
+}
+
+function unitIgnoresOffHandPenalty(
+  attackerKws: ReadonlySet<string>,
+  attackerProfile: UnitProfile
+): boolean {
+  if (
+    attackerKws.has("IGNORE OFF-HAND") ||
+    attackerKws.has("IGNORE OFF-HAND WEAPON") ||
+    attackerKws.has("IGNORES OFF-HAND") ||
+    attackerKws.has("IGNORES OFF-HAND WEAPON")
+  ) {
+    return true;
+  }
+  for (const kwRef of attackerProfile.loadout?.keywords ?? []) {
+    const idLow = kwRef.id.trim().toLowerCase();
+    const nmUp = kwRef.name.trim().toUpperCase();
+    if (
+      idLow === "kw_ignoremodifieroff-hand_weapon" ||
+      /^IGNORES?\s+OFF-?HAND(\s+WEAPON)?$/.test(nmUp)
+    ) {
+      return true;
+    }
+  }
+  for (const abRef of attackerProfile.loadout?.abilities ?? []) {
+    if (/^IGNORES?\s+OFF-?HAND(\s+WEAPON)?$/.test(abRef.name.trim().toUpperCase())) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /* ============================================================================
@@ -2223,12 +2294,18 @@ export function buildCombatPreviewContext(input: {
       }
 
       if (cover.hasCover) {
+        const targetReliquaryIgnoresCover = unitHasSaintsReliquary(
+          targetUnit?.profile
+        );
         if (action.isOphidianRifle) {
           actionModifiers.push({
             label: "Ophidian Inversion (Cover)",
             value: 1,
           });
-        } else if (!action.parsed.hasIgnoreCover) {
+        } else if (
+          !action.parsed.hasIgnoreCover &&
+          !targetReliquaryIgnoresCover
+        ) {
           actionModifiers.push({ label: "Cover", value: -1 });
         }
       }
@@ -2275,15 +2352,18 @@ export function buildCombatPreviewContext(input: {
       if (divingChargeBonusActive) {
         actionModifiers.push({ label: "Diving Charge", value: 1 });
       }
-      if (cover.hasCover && !action.parsed.hasIgnoreCover) {
+      if (
+        cover.hasCover &&
+        !action.parsed.hasIgnoreCover &&
+        !unitHasSaintsReliquary(targetUnit?.profile)
+      ) {
         actionModifiers.push({ label: "Defended Obstacle", value: -1 });
       }
 
       if (
         action.isOffHand &&
         !action.parsed.hasIgnoreOffHand &&
-        !attackerKws.has("IGNORE OFF-HAND") &&
-        !attackerKws.has("IGNORES OFF-HAND WEAPON")
+        !unitIgnoresOffHandPenalty(attackerKws, attackerProfile)
       ) {
         actionModifiers.push({ label: "Off-Hand Weapon", value: -1 });
       }
@@ -2348,7 +2428,8 @@ export function buildCombatPreviewContext(input: {
     } else if (
       action.isPistolInMelee &&
       action.isOffHand &&
-      !action.parsed.hasIgnoreOffHand
+      !action.parsed.hasIgnoreOffHand &&
+      !unitIgnoresOffHandPenalty(attackerKws, attackerProfile)
     ) {
       actionModifiers.push({ label: "Off-Hand Weapon", value: -1 });
     }
@@ -3811,7 +3892,10 @@ export function executeCombatSubAttack(
         }
         if (redCover.hasCover !== preview.cover.hasCover) {
           if (action.isOphidianRifle) diff += redCover.hasCover ? 1 : -1;
-          else if (!action.parsed.hasIgnoreCover)
+          else if (
+            !action.parsed.hasIgnoreCover &&
+            !unitHasSaintsReliquary(redProf)
+          )
             diff += redCover.hasCover ? -1 : 1;
         }
         if (redLong !== preview.legality.isLongRange) {

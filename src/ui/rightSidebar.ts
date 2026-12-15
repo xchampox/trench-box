@@ -42,6 +42,11 @@ import type {
   UnitProfile,
 } from "../engine/types";
 import {
+  classifyUnitUnscriptedNotices,
+  UNSCRIPTED_BASE_BANNER,
+  type UnscriptedNotice,
+} from "../importers/trenchCompanion";
+import {
   computeUnitWeregildAndStats,
   COURT_SIN_FACTION_IDS,
   resolveBaseArchetypeModelId,
@@ -1255,6 +1260,40 @@ export class RightSidebar {
     const { catalog } = ruleset;
     const stats = this.extractEffectiveStats(profile);
     const loadout = profile.loadout;
+    const effectiveFid = resolveUnitEffectiveFactionId(
+      this.store.getState(),
+      catalog,
+      profile
+    );
+    const unscriptedNotices = classifyUnitUnscriptedNotices({
+      loadout,
+      factionId: effectiveFid,
+    });
+    const unscriptedByKey = new Map<string, UnscriptedNotice>();
+    for (const notice of unscriptedNotices) {
+      unscriptedByKey.set(notice.id.toLowerCase(), notice);
+      unscriptedByKey.set(notice.label.toLowerCase(), notice);
+    }
+    const findUnscriptedNotice = (
+      id: string,
+      name: string
+    ): UnscriptedNotice | undefined =>
+      unscriptedByKey.get(id.trim().toLowerCase()) ??
+      unscriptedByKey.get(name.trim().toLowerCase());
+    const renderUnscriptedPill = (notice?: UnscriptedNotice): string =>
+      notice
+        ? `<span class="unscripted-pill" title="${escapeHtml(
+            `${notice.banner} — ${notice.quip}`
+          )}">⚠ Unscripted in v0.1</span>`
+        : "";
+    const renderUnscriptedNoteHtml = (notice?: UnscriptedNotice): string =>
+      notice
+        ? `<div class="ds-unscripted-callout"><div class="unscripted-base-banner">${escapeHtml(
+            notice.banner
+          )}</div><div class="unscripted-quip">“${escapeHtml(
+            notice.quip
+          )}”</div></div>`
+        : "";
 
     const equipment = loadout?.equipment ?? [];
     const abilities = loadout?.abilities ?? [];
@@ -1384,11 +1423,41 @@ export class RightSidebar {
       `);
     }
 
+    if (unscriptedNotices.length > 0) {
+      const uniqueQuips = [...new Set(unscriptedNotices.map((n) => n.quip))];
+      sections.push(`
+        <details class="collapsible-sub ds-section ds-unscripted-summary-box">
+          <summary title="${escapeHtml(
+            `${UNSCRIPTED_BASE_BANNER} — ${uniqueQuips[0]}`
+          )}">
+            <span class="unscripted-pill">⚠ Unscripted in v0.1</span>
+            <span>${unscriptedNotices.length} trait${
+        unscriptedNotices.length === 1 ? "" : "s"
+      } skipped</span>
+          </summary>
+          <div class="ds-unscripted-callout">
+            <div class="unscripted-base-banner">${escapeHtml(
+              UNSCRIPTED_BASE_BANNER
+            )}</div>
+            ${uniqueQuips
+              .map(
+                (q) => `<div class="unscripted-quip">“${escapeHtml(q)}”</div>`
+              )
+              .join("")}
+            <div class="ds-unscripted-trait-list">${unscriptedNotices
+              .map((n) => `<span class="ds-unscripted-trait-chip">${escapeHtml(n.label)}</span>`)
+              .join("")}</div>
+          </div>
+        </details>
+      `);
+    }
+
     // 2. Weapons & Equipment
     if (equipment.length > 0) {
       const eqCardsHtml = equipment
         .map((ref) => {
           const det = resolveEquipmentDetails(catalog, ref);
+          const unscripted = findUnscriptedNotice(ref.id, ref.name);
           const countBadge =
             (ref.count ?? 1) > 1
               ? `<span class="ds-count-badge" title="Carrying ${ref.count} copies">×${ref.count}</span>`
@@ -1421,10 +1490,13 @@ export class RightSidebar {
                     det.name
                   )}">${escapeHtml(det.name)}</strong>
                   ${countBadge}
+                  ${renderUnscriptedPill(unscripted)}
                 </div>
                 ${metaRow}
               </button>
-              <div class="ds-item-rules hidden">${escapeHtml(rulesBody)}</div>
+              <div class="ds-item-rules hidden">${renderUnscriptedNoteHtml(
+                unscripted
+              )}${escapeHtml(rulesBody)}</div>
             </div>
           `;
         })
@@ -1443,6 +1515,7 @@ export class RightSidebar {
     if (totalAbUp > 0) {
       const abRows = abilities.map((ref) => {
         const det = resolveRuleEntryDetails(catalog, "abilities", ref);
+        const unscripted = findUnscriptedNotice(ref.id, ref.name);
         const auraBadge = det.aura
           ? `<span class="ds-aura-badge">◎ ${
               det.aura.radiusInches
@@ -1455,9 +1528,12 @@ export class RightSidebar {
                 <span class="ds-chevron">▸</span>
                 <strong class="ds-item-name">${escapeHtml(det.name)}</strong>
                 ${auraBadge}
+                ${renderUnscriptedPill(unscripted)}
               </div>
             </button>
-            <div class="ds-item-rules hidden">${escapeHtml(
+            <div class="ds-item-rules hidden">${renderUnscriptedNoteHtml(
+              unscripted
+            )}${escapeHtml(
               det.rulesText || "No additional rules text in catalog."
             )}</div>
           </div>
@@ -1466,6 +1542,7 @@ export class RightSidebar {
 
       const upRows = upgrades.map((ref) => {
         const det = resolveRuleEntryDetails(catalog, "upgrades", ref);
+        const unscripted = findUnscriptedNotice(ref.id, ref.name);
         const isGoetic = ref.id.toLowerCase().includes("goetic");
         const tagLabel = isGoetic ? "GOETIC" : "UPGRADE";
         const auraBadge = det.aura
@@ -1481,9 +1558,12 @@ export class RightSidebar {
                 <strong class="ds-item-name">${escapeHtml(det.name)}</strong>
                 <span class="ds-upgrade-tag">${tagLabel}</span>
                 ${auraBadge}
+                ${renderUnscriptedPill(unscripted)}
               </div>
             </button>
-            <div class="ds-item-rules hidden">${escapeHtml(
+            <div class="ds-item-rules hidden">${renderUnscriptedNoteHtml(
+              unscripted
+            )}${escapeHtml(
               det.rulesText || "No additional rules text in catalog."
             )}</div>
           </div>
@@ -1503,6 +1583,7 @@ export class RightSidebar {
     if (totalAdvInj > 0) {
       const advRows = advancements.map((ref) => {
         const det = resolveRuleEntryDetails(catalog, "advancements", ref);
+        const unscripted = findUnscriptedNotice(ref.id, ref.name);
         return `
           <div class="ds-item-card" data-ds-expandable>
             <button type="button" class="ds-item-toggle" aria-expanded="false">
@@ -1510,9 +1591,12 @@ export class RightSidebar {
                 <span class="ds-chevron">▸</span>
                 <strong class="ds-item-name">${escapeHtml(det.name)}</strong>
                 <span class="ds-adv-tag">ADVANCEMENT</span>
+                ${renderUnscriptedPill(unscripted)}
               </div>
             </button>
-            <div class="ds-item-rules hidden">${escapeHtml(
+            <div class="ds-item-rules hidden">${renderUnscriptedNoteHtml(
+              unscripted
+            )}${escapeHtml(
               det.rulesText || "Campaign advancement skill."
             )}</div>
           </div>
@@ -1521,6 +1605,7 @@ export class RightSidebar {
 
       const injRows = injuries.map((ref) => {
         const det = resolveRuleEntryDetails(catalog, "injuries", ref);
+        const unscripted = findUnscriptedNotice(ref.id, ref.name);
         return `
           <div class="ds-item-card ds-item-injury" data-ds-expandable>
             <button type="button" class="ds-item-toggle" aria-expanded="false">
@@ -1528,9 +1613,12 @@ export class RightSidebar {
                 <span class="ds-chevron">▸</span>
                 <strong class="ds-item-name">${escapeHtml(det.name)}</strong>
                 <span class="ds-injury-tag">⚠ INJURY</span>
+                ${renderUnscriptedPill(unscripted)}
               </div>
             </button>
-            <div class="ds-item-rules hidden">${escapeHtml(
+            <div class="ds-item-rules hidden">${renderUnscriptedNoteHtml(
+              unscripted
+            )}${escapeHtml(
               det.rulesText || "Campaign trauma / permanent injury."
             )}</div>
           </div>

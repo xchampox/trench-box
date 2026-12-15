@@ -7,7 +7,13 @@ import type {
   SideControllerKind,
   UnitProfile,
 } from "../engine/types";
-import { parseTrenchCompanionWarband } from "../importers/trenchCompanion";
+import {
+  classifyUnitUnscriptedNotices,
+  parseTrenchCompanionWarband,
+  UNSCRIPTED_BASE_BANNER,
+  type UnscriptedNotice,
+} from "../importers/trenchCompanion";
+import { attemptClipboardWarbandImport } from "./clipboardImport";
 import {
   APP_VERSION_BADGE_TEXT,
   extractInitialKeywordMarkers,
@@ -43,7 +49,16 @@ interface ResolvedForceRoster {
   profiles: UnitProfile[];
   summaryText: string;
   isLegalV11: boolean;
+  isCampaignRoster?: boolean;
+  campaignDucatRating?: number;
+  campaignGloryRating?: number;
   violations: string[];
+  unscriptedNoticeCount: number;
+  unscriptedUnitSummaries: Array<{
+    code: string;
+    name: string;
+    notices: UnscriptedNotice[];
+  }>;
 }
 
 const WARBAND_FIXTURE_RAW_MAP = import.meta.glob<string>(
@@ -80,6 +95,10 @@ export class MatchSetupModal {
     { south: "human", north: "ai" };
   private customJsonBySide: Record<Side, string> = { south: "", north: "" };
   private customEditorOpenSide: Side | null = null;
+  private clipboardStatusBySide: Record<
+    Side,
+    { tone: "ok" | "warn"; text: string } | null
+  > = { south: null, north: null };
 
   private lastGeneratedPreview: GeneratedBattlefieldResult | null = null;
 
@@ -210,41 +229,76 @@ export class MatchSetupModal {
     }
 
     const wb = parsed.warband;
-    const profiles: UnitProfile[] = wb.models
-      .filter((m) => m.checked)
-      .map((m, idx) => {
-        const initialMarkers = extractInitialKeywordMarkers(
-          m.loadout.keywords,
-          ruleset
-        );
-        void initialMarkers;
-        return {
-          id: `imp_${side}_${idx + 1}_${Math.random().toString(36).slice(2, 6)}`,
-          code: m.code,
-          name: m.customName,
-          unitType: m.modelName,
-          unitTypeLabel: m.modelName,
-          ...(m.modelId ? { modelId: m.modelId } : {}),
-          ...(wb.inferredFactionId ? { factionId: wb.inferredFactionId } : {}),
-          side,
-          base: structuredClone(m.base),
-          silhouetteHeight: m.silhouetteHeight,
-          move: m.move,
-          fly: m.fly,
-          keywords: [...m.keywords],
-          auras: m.auras.map((a) => ({ ...a })),
-          stats: structuredClone(m.stats),
-          rangedDice: m.stats.rangedDice,
-          meleeDice: m.stats.meleeDice,
-          armour: m.stats.armour,
-          ducats: m.stats.costDucats,
-          glory: m.stats.costGlory,
-          loadout: structuredClone(m.loadout),
-        };
-      });
+    const checkedModels = wb.models.filter((m) => m.checked);
+    const profiles: UnitProfile[] = checkedModels.map((m, idx) => {
+      const initialMarkers = extractInitialKeywordMarkers(
+        m.loadout.keywords,
+        ruleset
+      );
+      void initialMarkers;
+      return {
+        id: `imp_${side}_${idx + 1}_${Math.random().toString(36).slice(2, 6)}`,
+        code: m.code,
+        name: m.customName,
+        unitType: m.modelName,
+        unitTypeLabel: m.modelName,
+        ...(m.modelId ? { modelId: m.modelId } : {}),
+        ...(wb.inferredFactionId ? { factionId: wb.inferredFactionId } : {}),
+        side,
+        base: structuredClone(m.base),
+        silhouetteHeight: m.silhouetteHeight,
+        move: m.move,
+        fly: m.fly,
+        keywords: [...m.keywords],
+        auras: m.auras.map((a) => ({ ...a })),
+        stats: structuredClone(m.stats),
+        rangedDice: m.stats.rangedDice,
+        meleeDice: m.stats.meleeDice,
+        armour: m.stats.armour,
+        ducats: m.stats.costDucats,
+        glory: m.stats.costGlory,
+        loadout: structuredClone(m.loadout),
+      };
+    });
 
     if (profiles.length === 0) {
       return { error: "Imported warband contains 0 active models." };
+    }
+
+    const unscriptedUnitSummaries = checkedModels
+      .filter((m) => m.unscriptedNotices.length > 0)
+      .map((m) => ({
+        code: m.code,
+        name: m.customName,
+        notices: m.unscriptedNotices,
+      }));
+    const unscriptedNoticeCount = unscriptedUnitSummaries.reduce(
+      (sum, u) => sum + u.notices.length,
+      0
+    );
+
+    if (wb.isCampaignRoster) {
+      const displayDucats =
+        wb.ducatRating > 0
+          ? wb.ducatRating
+          : checkedModels.reduce((sum, m) => sum + (m.stats.costDucats ?? 0), 0);
+      const displayGlory =
+        wb.gloryRating > 0
+          ? wb.gloryRating
+          : checkedModels.reduce((sum, m) => sum + (m.stats.costGlory ?? 0), 0);
+      return {
+        name: wb.warbandName,
+        faction: wb.inferredFactionId,
+        profiles,
+        summaryText: `${displayDucats}D • ${displayGlory}☼ • ${profiles.length} models`,
+        isLegalV11: true,
+        isCampaignRoster: true,
+        campaignDucatRating: displayDucats,
+        campaignGloryRating: displayGlory,
+        violations: [],
+        unscriptedNoticeCount,
+        unscriptedUnitSummaries,
+      };
     }
 
     const rep = wb.inferredFactionId
@@ -272,6 +326,8 @@ export class MatchSetupModal {
         : `${profiles.length} models`,
       isLegalV11: rep ? rep.valid : true,
       violations,
+      unscriptedNoticeCount,
+      unscriptedUnitSummaries,
     };
   }
 
@@ -300,6 +356,8 @@ export class MatchSetupModal {
         summaryText: `${rep.totalDucats}D • ${rep.totalGlory}☼ • ${built.profiles.length} models (FS ${rep.fieldStrength}/12)`,
         isLegalV11: rep.valid,
         violations,
+        unscriptedNoticeCount: 0,
+        unscriptedUnitSummaries: [],
       };
     }
 
@@ -312,6 +370,51 @@ export class MatchSetupModal {
         ...structuredClone(p),
         side,
       }));
+      const unscriptedUnitSummaries = profiles
+        .map((p) => ({
+          code: p.code,
+          name: p.name,
+          notices: classifyUnitUnscriptedNotices({
+            loadout: p.loadout,
+            factionId: p.factionId ?? cur.faction,
+          }),
+        }))
+        .filter((u) => u.notices.length > 0);
+      const unscriptedNoticeCount = unscriptedUnitSummaries.reduce(
+        (sum, u) => sum + u.notices.length,
+        0
+      );
+      const totalExportedDucats = profiles.reduce(
+        (sum, p) => sum + (p.stats?.costDucats ?? p.ducats ?? 0),
+        0
+      );
+      const totalExportedGlory = profiles.reduce(
+        (sum, p) => sum + (p.stats?.costGlory ?? p.glory ?? 0),
+        0
+      );
+      const isBoardCampaign =
+        totalExportedDucats > 800 ||
+        totalExportedGlory > 6 ||
+        profiles.some(
+          (p) =>
+            (p.loadout?.advancements?.length ?? 0) > 0 ||
+            (p.loadout?.injuries?.length ?? 0) > 0
+        );
+      if (isBoardCampaign) {
+        return {
+          name: cur.name,
+          faction: cur.faction,
+          profiles,
+          summaryText: `${totalExportedDucats}D • ${totalExportedGlory}☼ • ${profiles.length} models`,
+          isLegalV11: true,
+          isCampaignRoster: true,
+          campaignDucatRating: totalExportedDucats,
+          campaignGloryRating: totalExportedGlory,
+          violations: [],
+          unscriptedNoticeCount,
+          unscriptedUnitSummaries,
+        };
+      }
       const rep = cur.faction
         ? validateWarbandRoster({
             ruleset,
@@ -336,6 +439,8 @@ export class MatchSetupModal {
           : `${profiles.length} board models`,
         isLegalV11: rep ? rep.valid : true,
         violations,
+        unscriptedNoticeCount,
+        unscriptedUnitSummaries,
       };
     }
 
@@ -476,8 +581,10 @@ export class MatchSetupModal {
     const selectedKey = side === "south" ? this.southForceKey : this.northForceKey;
     const opts = this.buildForceOptions(side);
     const resolved = this.resolveForceSelection(side);
+    const clipStatus = this.clipboardStatusBySide[side];
     const showCustom =
-      selectedKey === "custom_json" || this.customEditorOpenSide === side;
+      this.customEditorOpenSide === side ||
+      (selectedKey === "custom_json" && !this.customJsonBySide[side].trim());
 
     let statusHtml = "";
     if ("error" in resolved) {
@@ -485,7 +592,11 @@ export class MatchSetupModal {
         resolved.error
       )}</div>`;
     } else {
-      const legalBadge = resolved.isLegalV11
+      const legalBadge = resolved.isCampaignRoster
+        ? `<span class="msm-legal-pill campaign" title="Campaign Warband Roster (preserves exported campaign stats &amp; bypasses 800D/6G one-off caps)">★ Campaign Roster • ${
+            resolved.campaignDucatRating ?? 0
+          }D / ${resolved.campaignGloryRating ?? 0}G</span>`
+        : resolved.isLegalV11
         ? `<span class="msm-legal-pill ok">✓ v1.1 One-Off Legal</span>`
         : `<span class="msm-legal-pill warn" title="${escapeHtml(
             resolved.violations.join(" | ")
@@ -493,6 +604,48 @@ export class MatchSetupModal {
       const unitPreview = resolved.profiles
         .map((p) => `[${escapeHtml(p.code)}] ${escapeHtml(p.unitTypeLabel ?? p.name)}`)
         .join(" • ");
+
+      let unscriptedHtml = "";
+      if (resolved.unscriptedNoticeCount > 0) {
+        const uniqueQuips = [
+          ...new Set(
+            resolved.unscriptedUnitSummaries.flatMap((u) =>
+              u.notices.map((n) => n.quip)
+            )
+          ),
+        ];
+        const unitRows = resolved.unscriptedUnitSummaries
+          .map(
+            (u) =>
+              `<div class="msm-unscripted-unit"><strong>[${escapeHtml(
+                u.code
+              )}] ${escapeHtml(u.name)}:</strong> ${u.notices
+                .map((n) => escapeHtml(n.label))
+                .join(", ")}</div>`
+          )
+          .join("");
+        const quipRows = uniqueQuips
+          .map((q) => `<div class="unscripted-quip">“${escapeHtml(q)}”</div>`)
+          .join("");
+        unscriptedHtml = `
+          <details class="msm-unscripted-details">
+            <summary class="msm-unscripted-summary">
+              <span class="unscripted-pill">⚠ Unscripted in v0.1</span>
+              <span>${resolved.unscriptedNoticeCount} campaign skill${
+          resolved.unscriptedNoticeCount === 1 ? "/rule" : "s/rules"
+        } skipped in v0.1 — base stats &amp; weapons active</span>
+            </summary>
+            <div class="msm-unscripted-body">
+              <div class="unscripted-base-banner">${escapeHtml(
+                UNSCRIPTED_BASE_BANNER
+              )}</div>
+              ${quipRows}
+              <div class="msm-unscripted-list">${unitRows}</div>
+            </div>
+          </details>
+        `;
+      }
+
       statusHtml = `
         <div class="msm-force-status">
           <div class="msm-force-meta-row">
@@ -500,9 +653,18 @@ export class MatchSetupModal {
             ${legalBadge}
           </div>
           <div class="msm-force-units-preview">${unitPreview}</div>
+          ${unscriptedHtml}
         </div>
       `;
     }
+
+    const clipStatusHtml = clipStatus
+      ? `<div class="clip-status-pill ${
+          clipStatus.tone === "ok" ? "ok" : "warn"
+        }">${clipStatus.tone === "ok" ? "✓" : "⚠"} ${escapeHtml(
+          clipStatus.text
+        )}</div>`
+      : "";
 
     const ctrl = this.controllers[side];
 
@@ -532,6 +694,28 @@ export class MatchSetupModal {
             )
             .join("")}
         </select>
+        <div class="msm-custom-actions">
+          <button
+            type="button"
+            class="action-btn brass-btn compact-btn"
+            data-msm-paste-clip="${side}"
+            title="Read Trench Companion JSON directly from clipboard"
+          >
+            📋 Paste Clipboard JSON
+          </button>
+          <label class="action-btn secondary-btn compact-btn msm-file-lbl">
+            📂 Load .json File
+            <input type="file" class="hidden" accept=".json,application/json" data-msm-file="${side}" />
+          </label>
+          ${
+            selectedKey === "custom_json" || showCustom
+              ? `<button type="button" class="action-btn ghost-btn compact-btn" data-msm-toggle-ta="${side}">${
+                  showCustom ? "Hide Box" : "Paste Box"
+                }</button>`
+              : ""
+          }
+        </div>
+        ${clipStatusHtml}
         ${
           showCustom
             ? `
@@ -541,15 +725,15 @@ export class MatchSetupModal {
                   rows="4"
                   data-msm-custom-ta="${side}"
                   spellcheck="false"
-                  placeholder='Paste Trench Companion warband JSON for ${
+                  placeholder='Paste Trench Companion warband JSON (Ctrl+V) for ${
                     side === "south" ? "South" : "North"
                   } Force...'
                 >${escapeHtml(this.customJsonBySide[side])}</textarea>
                 <div class="msm-custom-actions">
-                  <label class="action-btn secondary-btn compact-btn msm-file-lbl">
-                    📂 Load .json File
-                    <input type="file" class="hidden" accept=".json,application/json" data-msm-file="${side}" />
-                  </label>
+                  <button type="button" class="action-btn primary-btn compact-btn" data-msm-load-ta="${side}">
+                    Load JSON
+                  </button>
+                  <span class="rs-micro-hint">Press <kbd>Ctrl+V</kbd> above to auto-load</span>
                 </div>
               </div>
             `
@@ -880,10 +1064,108 @@ export class MatchSetupModal {
           const side = sel.dataset.msmForceSel as Side;
           if (side === "south") this.southForceKey = sel.value;
           else this.northForceKey = sel.value;
+          this.clipboardStatusBySide[side] = null;
           if (sel.value === "custom_json") {
             this.customEditorOpenSide = side;
           } else if (this.customEditorOpenSide === side) {
             this.customEditorOpenSide = null;
+          }
+          this.render();
+        });
+      });
+
+    this.backdropEl
+      .querySelectorAll<HTMLButtonElement>("[data-msm-paste-clip]")
+      .forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const side = btn.dataset.msmPasteClip as Side;
+          const res = await attemptClipboardWarbandImport(
+            this.store.getRuleset()
+          );
+          if (res.ok && res.rawJson && res.warband) {
+            this.customJsonBySide[side] = res.rawJson;
+            if (side === "south") this.southForceKey = "custom_json";
+            else this.northForceKey = "custom_json";
+            if (this.customEditorOpenSide === side) {
+              this.customEditorOpenSide = null;
+            }
+            this.clipboardStatusBySide[side] = {
+              tone: "ok",
+              text:
+                res.statusText ??
+                `Loaded "${res.warband.warbandName}" • ${res.warband.models.length} models`,
+            };
+            this.render();
+            this.callbacks.onToast(
+              `${side === "south" ? "South" : "North"}: ${
+                this.clipboardStatusBySide[side]!.text
+              }`,
+              "success"
+            );
+            return;
+          }
+
+          if (res.rawJson) {
+            this.customJsonBySide[side] = res.rawJson;
+          }
+          if (side === "south") this.southForceKey = "custom_json";
+          else this.northForceKey = "custom_json";
+          this.customEditorOpenSide = side;
+          this.clipboardStatusBySide[side] = {
+            tone: "warn",
+            text:
+              res.fallbackReason ??
+              "Clipboard unavailable — paste JSON with Ctrl+V below and click Load JSON.",
+          };
+          this.render();
+          this.backdropEl
+            .querySelector<HTMLTextAreaElement>(`[data-msm-custom-ta="${side}"]`)
+            ?.focus();
+        });
+      });
+
+    this.backdropEl
+      .querySelectorAll<HTMLButtonElement>("[data-msm-toggle-ta]")
+      .forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const side = btn.dataset.msmToggleTa as Side;
+          this.customEditorOpenSide =
+            this.customEditorOpenSide === side ? null : side;
+          this.render();
+        });
+      });
+
+    this.backdropEl
+      .querySelectorAll<HTMLButtonElement>("[data-msm-load-ta]")
+      .forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const side = btn.dataset.msmLoadTa as Side;
+          const ta = this.backdropEl.querySelector<HTMLTextAreaElement>(
+            `[data-msm-custom-ta="${side}"]`
+          );
+          if (ta) {
+            this.customJsonBySide[side] = ta.value;
+          }
+          if (side === "south") this.southForceKey = "custom_json";
+          else this.northForceKey = "custom_json";
+          const parsed = parseTrenchCompanionWarband(
+            this.customJsonBySide[side],
+            this.store.getRuleset(),
+            []
+          );
+          if (parsed.ok) {
+            const wb = parsed.warband;
+            const mw = wb.models.length === 1 ? "model" : "models";
+            this.clipboardStatusBySide[side] = {
+              tone: "ok",
+              text: `Loaded "${wb.warbandName}" • ${wb.models.length} ${mw}`,
+            };
+            this.customEditorOpenSide = null;
+          } else {
+            this.clipboardStatusBySide[side] = {
+              tone: "warn",
+              text: parsed.error,
+            };
           }
           this.render();
         });
@@ -895,6 +1177,28 @@ export class MatchSetupModal {
         ta.addEventListener("input", () => {
           const side = ta.dataset.msmCustomTa as Side;
           this.customJsonBySide[side] = ta.value;
+        });
+        ta.addEventListener("paste", () => {
+          const side = ta.dataset.msmCustomTa as Side;
+          window.setTimeout(() => {
+            this.customJsonBySide[side] = ta.value;
+            if (!ta.value.trim()) return;
+            const parsed = parseTrenchCompanionWarband(
+              ta.value,
+              this.store.getRuleset(),
+              []
+            );
+            if (parsed.ok) {
+              const wb = parsed.warband;
+              const mw = wb.models.length === 1 ? "model" : "models";
+              this.clipboardStatusBySide[side] = {
+                tone: "ok",
+                text: `Loaded "${wb.warbandName}" • ${wb.models.length} ${mw}`,
+              };
+              this.customEditorOpenSide = null;
+              this.render();
+            }
+          }, 0);
         });
         ta.addEventListener("change", () => this.render());
       });
@@ -910,6 +1214,26 @@ export class MatchSetupModal {
           this.customJsonBySide[side] = text;
           if (side === "south") this.southForceKey = "custom_json";
           else this.northForceKey = "custom_json";
+          const parsed = parseTrenchCompanionWarband(
+            text,
+            this.store.getRuleset(),
+            []
+          );
+          if (parsed.ok) {
+            const wb = parsed.warband;
+            const mw = wb.models.length === 1 ? "model" : "models";
+            this.clipboardStatusBySide[side] = {
+              tone: "ok",
+              text: `Loaded "${wb.warbandName}" • ${wb.models.length} ${mw}`,
+            };
+            this.customEditorOpenSide = null;
+          } else {
+            this.clipboardStatusBySide[side] = {
+              tone: "warn",
+              text: parsed.error,
+            };
+            this.customEditorOpenSide = side;
+          }
           this.render();
         });
       });

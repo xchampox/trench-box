@@ -129,6 +129,7 @@ function applyLoadoutMutationToStore(
     ruleset,
     factionId: nextFactionId,
     profile: simulatedProfile,
+    recomputeFromCatalog: true,
   });
 
   nextLoadout.keywords = metrics.keywordRefs;

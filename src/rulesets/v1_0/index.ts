@@ -608,10 +608,14 @@ const LEGACY_MODEL_ID_ALIASES: Readonly<Record<string, string>> = {
   md_trenchdog: "md_trenchcompanion",
   md_gergorigula: "md_gregorigula",
   md_grailthrall_hunger: "md_ravenous",
+  md_houndsoftheblackgrail_prowler: "md_houndsoftheblackgrail",
   md_takwincreation_golem: "md_homunculus",
   md_takwincreation: "md_homunculus",
   md_alchemist: "md_jabireanalchemist",
   md_yuzbasi: "md_yuzbasicaptain",
+  md_yuzbasicaptain_mv_silahdar: "md_silahdar",
+  md_mamlukfaris_mv_sipahi: "md_sipahi",
+  md_janissaries_mv_officer: "md_janissaries",
   md_lionofjabir: "md_lionsofjabir",
   md_azebs: "md_azeb",
   md_azeb_mv_acolyte: "md_azeb",
@@ -624,6 +628,96 @@ const LEGACY_MODEL_ID_ALIASES: Readonly<Record<string, string>> = {
   md_deathcommando: "md_hereticdeathcommando",
   md_wretched_hereticnavalraiders: "md_wretchedheretic_hereticnavalraiders",
 };
+
+export const LEGACY_EQUIPMENT_ID_ALIASES: Readonly<Record<string, string>> = {
+  eq_swordaxe: "eq_sword",
+  eq_sword_axe: "eq_sword",
+  eq_greatswordaxe: "eq_greatsword",
+  eq_greatsword_axe: "eq_greatsword",
+  eq_greathammermaul: "eq_greathammer",
+  eq_greathammer_maul: "eq_greathammer",
+  eq_flailscourge: "eq_flail",
+  eq_flail_scourge: "eq_flail",
+  eq_fraggrenades: "eq_grenades",
+  eq_fraggrenade: "eq_grenades",
+  eq_warwolfchainmaw: "eq_chainsawmouth",
+  eq_masterworksjezzail: "eq_masterworkjezzail",
+  eq_supremepontiffcrucifix: "eq_supremepontiffscrucifix",
+};
+
+export const LEGACY_INJURY_ID_ALIASES: Readonly<Record<string, string>> = {
+  in_chestwound: "in_chest",
+  in_muscledamage: "in_muscle",
+  in_handwound: "in_hand",
+  in_headwound: "in_head",
+  in_legwound: "in_leg",
+  in_minorwound: "in_minor",
+  in_darkmemory: "in_dark",
+  in_bitterlessons: "in_bitter",
+  in_expensivetreatment: "in_expensive",
+  in_severenervedamage: "in_severe",
+  in_lostarm: "in_lost",
+  in_lostaneye: "in_lostan",
+  in_facialscar: "in_prominent",
+  in_fullrecovery: "in_fullrecovery",
+};
+
+export function resolveCatalogEquipment(
+  catalog: RulesetCatalog,
+  itemId: string | undefined | null
+): CatalogEquipmentDef | undefined {
+  if (!itemId) return undefined;
+  const trimmed = itemId.trim();
+  if (!trimmed) return undefined;
+  const lower = trimmed.toLowerCase();
+  const aliased = LEGACY_EQUIPMENT_ID_ALIASES[lower];
+  return (
+    catalog.equipment[trimmed] ??
+    catalog.equipment[lower] ??
+    (aliased ? catalog.equipment[aliased] : undefined)
+  );
+}
+
+export function resolveCatalogUpgrade(
+  catalog: RulesetCatalog,
+  upgradeId: string | undefined | null
+): CatalogRuleEntry | undefined {
+  if (!upgradeId) return undefined;
+  const trimmed = upgradeId.trim();
+  if (!trimmed) return undefined;
+  const lower = trimmed.toLowerCase();
+  const direct = catalog.upgrades[trimmed] ?? catalog.upgrades[lower];
+  if (direct) return direct;
+  if (lower.startsWith("up_goetic_")) {
+    const strippedSin = lower.replace(
+      /^up_goetic_(?:(?:sloth|pride|lust|wrath|envy|gluttony|greed)_)?/,
+      "up_"
+    );
+    if (catalog.upgrades[strippedSin]) return catalog.upgrades[strippedSin];
+    const strippedGoetic = lower.replace(/^up_goetic_/, "up_");
+    if (catalog.upgrades[strippedGoetic]) return catalog.upgrades[strippedGoetic];
+  }
+  return undefined;
+}
+
+export function resolveCatalogInjury(
+  catalog: RulesetCatalog,
+  injuryId: string | undefined | null
+): CatalogRuleEntry | undefined {
+  if (!injuryId) return undefined;
+  const trimmed = injuryId.trim();
+  if (!trimmed) return undefined;
+  let lower = trimmed.toLowerCase();
+  if (lower.startsWith("ij_")) {
+    lower = `in_${lower.slice(3)}`;
+  }
+  const aliased = LEGACY_INJURY_ID_ALIASES[lower];
+  return (
+    catalog.injuries[trimmed] ??
+    catalog.injuries[lower] ??
+    (aliased ? catalog.injuries[aliased] : undefined)
+  );
+}
 
 export function resolveCatalogFaction(
   catalog: RulesetCatalog,
@@ -1176,7 +1270,7 @@ export function resolveUnitAuras(
       continue;
     }
 
-    const eq = catalog.equipment[token] ?? catalog.equipment[lower];
+    const eq = resolveCatalogEquipment(catalog, token);
     if (eq) {
       collectByEquipment(eq);
       continue;
@@ -1189,7 +1283,7 @@ export function resolveUnitAuras(
       continue;
     }
 
-    const up = catalog.upgrades[token] ?? catalog.upgrades[lower];
+    const up = resolveCatalogUpgrade(catalog, token);
     if (up) {
       if (up.aura) pushAura(up.aura);
       else pushByNormalizedName(up.name);
@@ -1314,11 +1408,9 @@ export function resolveEquipmentDetails(
   const auraIndex = getCatalogAuraIndex(catalog);
 
   const rawId = ref.id.trim();
-  const lowerId = rawId.toLowerCase();
   const cleanRefName = stripCountSuffix(ref.name.trim());
   const matched =
-    catalog.equipment[rawId] ??
-    catalog.equipment[lowerId] ??
+    resolveCatalogEquipment(catalog, rawId) ??
     nameIndex.equipmentByNormName.get(normalizeLookupKey(cleanRefName));
 
   let rangeLabel: string | null = null;
@@ -1403,8 +1495,11 @@ export function resolveRuleEntryDetails(
   const rawId = ref.id.trim();
   const lowerId = rawId.toLowerCase();
   let aliasId = lowerId;
-  if (kind === "injuries" && lowerId.startsWith("ij_")) {
-    aliasId = `in_${lowerId.slice(3)}`;
+  if (kind === "injuries") {
+    if (lowerId.startsWith("ij_")) {
+      aliasId = `in_${lowerId.slice(3)}`;
+    }
+    aliasId = LEGACY_INJURY_ID_ALIASES[aliasId] ?? aliasId;
   } else if (kind === "keywords" && lowerId.startsWith("gl_")) {
     aliasId = `kw_${lowerId.slice(3)}`;
   }
@@ -1417,6 +1512,8 @@ export function resolveRuleEntryDetails(
   );
 
   let matched: CatalogRuleEntry | undefined =
+    (kind === "upgrades" ? resolveCatalogUpgrade(catalog, rawId) : undefined) ??
+    (kind === "injuries" ? resolveCatalogInjury(catalog, rawId) : undefined) ??
     dict[rawId] ??
     dict[lowerId] ??
     dict[aliasId] ??

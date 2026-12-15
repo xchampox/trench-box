@@ -46,6 +46,7 @@ export interface BugReportCombatLogEntry {
 }
 
 export interface BugReportBundle {
+  schemaVersion: 1;
   appVersion: string;
   rulesVersion: string;
   exportedAt: string;
@@ -148,6 +149,7 @@ export function buildBugReportBundle(
   }));
 
   const bundle: BugReportBundle = {
+    schemaVersion: 1,
     appVersion: APP_VERSION,
     rulesVersion: RULES_VERSION,
     exportedAt: new Date().toISOString(),

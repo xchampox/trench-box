@@ -79,6 +79,13 @@ export function collectUnitTraitTokens(
           ids.add(`kw_${cleanId.slice(3)}`);
         } else if (cleanId.startsWith("ij_")) {
           ids.add(`in_${cleanId.slice(3)}`);
+        } else if (cleanId.startsWith("up_goetic_")) {
+          const strippedSin = cleanId.replace(
+            /^up_goetic_(?:(?:sloth|pride|lust|wrath|envy|gluttony|greed)_)?/,
+            "up_"
+          );
+          ids.add(strippedSin);
+          ids.add(cleanId.replace(/^up_goetic_/, "up_"));
         }
         names.add(normalizeToken(id));
       }
