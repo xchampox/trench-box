@@ -1,4 +1,5 @@
 import {
+  collectMatchStateUnitLoSOccluders,
   computeLoS25D,
   computeUnitCoverHugContacts,
   distance2D,
@@ -806,6 +807,11 @@ export function drawLoSOverlay(rc: CanvasRenderContext,
     targetState: tgtState,
     terrain: state.terrain,
     statusFlags: rc.store.getRuleset().statusFlags,
+    unitOccluders: collectMatchStateUnitLoSOccluders(
+      state,
+      rc.store.getRuleset().statusFlags,
+      [obsProfile.id, tgtProfile.id]
+    ),
   });
 
   const palette =
@@ -3561,11 +3567,13 @@ export function drawThreatVisibilityUnderlay(
   }
 
   // `All` mode: Crisp per-enemy individual 2.5D vector contour borders with `[CODE]` perimeter labels
+  const ghost = resolveGhostPoseForThreat(activeDrag);
   const { contours } = washCache.losCache.getAllEnemyThreatContours({
     state,
     ruleset,
     viewerSide,
     getThreatProfile,
+    excludeUnitId: ghost?.unitId ?? null,
   });
   if (contours.length === 0) return;
 

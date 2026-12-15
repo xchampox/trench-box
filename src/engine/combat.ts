@@ -1,6 +1,7 @@
 import { clampInt, formatSignedInt } from "./dice";
 import type { KeepDiceCount } from "./diceOdds";
 import {
+  buildUnitLoSOccluders,
   computeBaseOverlapMTV,
   computeLoS25D,
   computePointToPointLoS25D,
@@ -266,6 +267,11 @@ export function evaluateAttackTargetLegality(
       statusFlags,
       infiniteHeightTags: infTags,
       ignoreTerrainIds: effectiveIgnore.size > 0 ? effectiveIgnore : undefined,
+      unitOccluders: buildUnitLoSOccluders({
+        units: allUnits,
+        statusFlags,
+        excludeUnitIds: [attackerProfile.id],
+      }),
     });
 
     const maxRange =
@@ -458,6 +464,12 @@ export function evaluateAttackTargetLegality(
     }
   }
 
+  const sightlineOccluders = buildUnitLoSOccluders({
+    units: allUnits,
+    statusFlags,
+    excludeUnitIds: [attackerProfile.id],
+  });
+
   const los = computeLoS25D({
     observerProfile: attackerProfile,
     observerState: attackerState,
@@ -466,6 +478,7 @@ export function evaluateAttackTargetLegality(
     terrain: terrain as TerrainPiece[],
     statusFlags: statusFlags as StatusFlagDef[],
     infiniteHeightTags: infTags,
+    unitOccluders: sightlineOccluders,
   });
 
   const effectiveMaxRange =
@@ -545,6 +558,7 @@ export function evaluateAttackTargetLegality(
           terrain: terrain as TerrainPiece[],
           statusFlags: statusFlags as StatusFlagDef[],
           infiniteHeightTags: infTags,
+          unitOccluders: sightlineOccluders,
         });
         if (
           fLos.gap3D <= effectiveMaxRange + 1e-4 &&
@@ -1154,25 +1168,16 @@ export function resolveBlastAndScatterTargets(
       ) &&
       Math.abs(u.state.z - blastCenter.z) <= 0.5;
 
-    const isGroundTargetDirectBase =
-      !scatterApplied &&
-      actionOutcome !== "FUMBLE" &&
-      !input.primaryTargetUnit &&
-      pointInBase(
-        { x: blastCenter.x, y: blastCenter.y },
-        { x: u.state.x, y: u.state.y },
-        u.state.rot,
-        u.profile.base
-      ) &&
-      Math.abs(u.state.z - blastCenter.z) <= 0.5;
-
     const isPrimaryTarget = Boolean(
       isDirectSuccessOnTargetModel &&
         u.profile.id === input.primaryTargetUnit?.profile.id
     );
 
+    // v1.1 RAW (e.g. 3-Sin Burning Inferno): direct-target / scatter-onto-base bonus
+    // applies ONLY when targeting an enemy model directly or when SCATTER lands onto a model's base —
+    // NEVER when deliberately targeting a Ground Point.
     const getsDirectOrScatterBaseHitBonus =
-      isPrimaryTarget || isScatterPointOnBase || isGroundTargetDirectBase;
+      isPrimaryTarget || isScatterPointOnBase;
 
     hitMap.set(u.profile.id, {
       unitId: u.profile.id,

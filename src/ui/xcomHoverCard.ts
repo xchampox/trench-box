@@ -412,6 +412,13 @@ export interface XcomHoverPositionInput {
   blastRadiusPx?: number;
   attackerBaseRadiusPx?: number;
   targetLocked?: boolean;
+  /** Preferred front card unit ID when rendering a 2+ target stacked deck. */
+  activeDeckUnitId?: string | null;
+}
+
+export interface XcomDeckCallbacks {
+  onSelectUnit?: (unitId: string) => void;
+  onCycle?: (delta: -1 | 1) => void;
 }
 
 export class XcomHoverCard {
@@ -419,13 +426,37 @@ export class XcomHoverCard {
   private cardEl: HTMLDivElement;
 
   private targetLocked = false;
+  private activeDeckUnitId: string | null = null;
+  private deckUnitIds: string[] = [];
+  private deckCallbacks: XcomDeckCallbacks | null = null;
 
-  constructor(canvasStageContainer: HTMLElement) {
+  constructor(
+    canvasStageContainer: HTMLElement,
+    deckCallbacks?: XcomDeckCallbacks | null
+  ) {
     this.container = canvasStageContainer;
+    this.deckCallbacks = deckCallbacks ?? null;
     this.cardEl = document.createElement("div");
     this.cardEl.className = "xcom-hover-card hidden";
     this.cardEl.setAttribute("aria-hidden", "true");
+    this.cardEl.addEventListener("pointerdown", (e) => {
+      if (this.targetLocked && this.deckUnitIds.length >= 2) {
+        e.stopPropagation();
+      }
+    });
     this.container.appendChild(this.cardEl);
+  }
+
+  setDeckCallbacks(callbacks: XcomDeckCallbacks | null): void {
+    this.deckCallbacks = callbacks;
+  }
+
+  getActiveDeckUnitId(): string | null {
+    return this.activeDeckUnitId;
+  }
+
+  getDeckUnitIds(): string[] {
+    return [...this.deckUnitIds];
   }
 
   getRootEl(): HTMLDivElement {
@@ -442,11 +473,19 @@ export class XcomHoverCard {
 
   hide(): void {
     this.cardEl.classList.add("hidden");
+    this.cardEl.classList.remove(
+      "is-stacked",
+      "stack-depth-2",
+      "stack-depth-3",
+      "is-deck-interactive"
+    );
     this.cardEl.setAttribute("aria-hidden", "true");
   }
 
   resetAndHide(): void {
     this.targetLocked = false;
+    this.activeDeckUnitId = null;
+    this.deckUnitIds = [];
     this.hide();
   }
 
@@ -470,6 +509,22 @@ export class XcomHoverCard {
 
     const { action, legality, cover, odds, targetDefense, blastPreview } =
       preview;
+    const affectedTargets = preview.affectedTargets ?? [];
+    this.deckUnitIds = affectedTargets.map((t) => t.unitId);
+
+    let activeIdx = 0;
+    if (affectedTargets.length > 0) {
+      const preferredId = pos?.activeDeckUnitId ?? this.activeDeckUnitId;
+      const foundIdx = preferredId
+        ? affectedTargets.findIndex((t) => t.unitId === preferredId)
+        : -1;
+      activeIdx = foundIdx >= 0 ? foundIdx : 0;
+      this.activeDeckUnitId = affectedTargets[activeIdx].unitId;
+    } else {
+      this.activeDeckUnitId = null;
+    }
+    const activeTarget =
+      affectedTargets.length > 0 ? affectedTargets[activeIdx] : null;
 
     const targetTitle = preview.targetUnit
       ? `[${preview.targetUnit.profile.code}] ${preview.targetUnit.profile.name}`
@@ -478,6 +533,14 @@ export class XcomHoverCard {
       : "Target";
 
     if (!legality.legal) {
+      this.cardEl.classList.remove(
+        "is-stacked",
+        "stack-depth-2",
+        "stack-depth-3",
+        "is-deck-interactive"
+      );
+      this.cardEl.setAttribute("data-xcom-active-uid", "");
+      this.cardEl.setAttribute("data-xcom-deck-count", "0");
       this.cardEl.innerHTML = `
         <div class="xcom-head illegal">
           <div class="xcom-title-col">
@@ -503,6 +566,29 @@ export class XcomHoverCard {
       return;
     }
 
+    const isStacked = affectedTargets.length >= 2;
+    this.cardEl.classList.toggle("is-stacked", isStacked);
+    this.cardEl.classList.toggle(
+      "stack-depth-2",
+      isStacked && affectedTargets.length === 2
+    );
+    this.cardEl.classList.toggle(
+      "stack-depth-3",
+      isStacked && affectedTargets.length >= 3
+    );
+    this.cardEl.classList.toggle(
+      "is-deck-interactive",
+      isStacked && this.targetLocked
+    );
+    this.cardEl.setAttribute(
+      "data-xcom-active-uid",
+      activeTarget?.unitId ?? ""
+    );
+    this.cardEl.setAttribute(
+      "data-xcom-deck-count",
+      String(affectedTargets.length)
+    );
+
     const rangeBadge = action.isMeleeAttack
       ? `MELEE ${legality.gap3D.toFixed(2)}"`
       : action.isPistolInMelee
@@ -517,7 +603,9 @@ export class XcomHoverCard {
         }</span>`
       : `<span class="xcom-tag good">${legality.losStatus}</span>`;
 
-    const targetZ = preview.targetUnit
+    const targetZ = activeTarget
+      ? activeTarget.state.z
+      : preview.targetUnit
       ? preview.targetUnit.state.z
       : preview.targetPoint?.z ?? 0;
     const elevDelta = preview.attackerState.z - targetZ;
@@ -532,14 +620,35 @@ export class XcomHoverCard {
       hasElevAdvantage ? "good" : "neutral"
     }">${escapeHtml(elevLabel)}</span>`;
 
-    const hitPct = odds ? formatOddsPercent(odds.action.hitProb) : "100%";
-    const critPct = odds ? formatOddsPercent(odds.action.critProb) : "0%";
-    const downPct = odds ? formatOddsPercent(odds.downProb) : "0%";
-    const regDownPct = odds ? formatOddsPercent(odds.regularDownProb) : "0%";
-    const stripToughPct = odds ? formatOddsPercent(odds.stripToughProb) : "0%";
-    const killPct = odds ? formatOddsPercent(odds.outOfActionProb) : "0%";
-    const minorPct = odds ? formatOddsPercent(odds.minorHitProb) : "0%";
-    const hasUnspentTough = Boolean(targetDefense?.hasUnspentTough);
+    const effectiveOdds = activeTarget ? activeTarget.combinedOdds : odds;
+    const effectiveDefense = activeTarget ? activeTarget.defense : targetDefense;
+
+    const hitPct = effectiveOdds
+      ? formatOddsPercent(effectiveOdds.action.hitProb)
+      : "100%";
+    const critPct = effectiveOdds
+      ? formatOddsPercent(effectiveOdds.action.critProb)
+      : "0%";
+    const downPct = effectiveOdds
+      ? formatOddsPercent(effectiveOdds.downProb)
+      : "0%";
+    const regDownPct = effectiveOdds
+      ? formatOddsPercent(effectiveOdds.regularDownProb)
+      : "0%";
+    const stripToughPct = effectiveOdds
+      ? formatOddsPercent(effectiveOdds.stripToughProb)
+      : "0%";
+    const killPct = effectiveOdds
+      ? formatOddsPercent(effectiveOdds.outOfActionProb)
+      : "0%";
+    const minorPct = effectiveOdds
+      ? formatOddsPercent(effectiveOdds.minorHitProb)
+      : "0%";
+    const hasUnspentTough = Boolean(
+      activeTarget
+        ? activeTarget.hasUnspentTough
+        : effectiveDefense?.hasUnspentTough
+    );
 
     const pills: string[] = [];
     for (const m of preview.actionModifiers) {
@@ -563,23 +672,60 @@ export class XcomHoverCard {
     if (action.parsed.armourPiercingCount > 0) {
       pills.push(`<span class="xcom-mod-pill pos">ARMOUR PIERCING</span>`);
     }
-    if (
-      action.parsed.hasIgnoreArmour ||
-      (action.isBurningInferno && (action.sinCostFixed ?? 0) >= 3)
-    ) {
+    // 3-Sin Burning Inferno IGNORE ARMOUR applies ONLY on a direct enemy model target (or scatter onto base),
+    // never on a Ground Point aim or secondary splash victim card.
+    const showBi3DirectIgnore = Boolean(
+      action.isBurningInferno &&
+        (action.sinCostFixed ?? 0) >= 3 &&
+        Boolean(preview.targetUnit) &&
+        (activeTarget ? activeTarget.getsDirectOrScatterBaseHitBonus : true)
+    );
+    if (action.parsed.hasIgnoreArmour || showBi3DirectIgnore) {
       pills.push(
         `<span class="xcom-mod-pill pos">${
-          action.isBurningInferno && (action.sinCostFixed ?? 0) >= 3
-            ? "IGNORE ARMOUR (Direct)"
-            : "IGNORE ARMOUR"
+          showBi3DirectIgnore ? "IGNORE ARMOUR (Direct)" : "IGNORE ARMOUR"
         }</span>`
       );
     }
     if (action.parsed.hasScatter) {
       pills.push(`<span class="xcom-mod-pill neutral">SCATTER</span>`);
     }
-    if (targetDefense) {
-      for (const im of targetDefense.injuryModifiers) {
+
+    // Active per-target modifier pills synced live from the CombatPanel `[🎯 CODE]` row
+    if (activeTarget) {
+      const mods = activeTarget.clampedModifiers;
+      if (mods.spendTargetBlood > 0) {
+        pills.push(
+          `<span class="xcom-mod-pill pos">+${mods.spendTargetBlood} Blood</span>`
+        );
+      }
+      if (mods.useBloodbath) {
+        pills.push(`<span class="xcom-mod-pill bloodbath">🩸 Bloodbath</span>`);
+      }
+      if (mods.spendTargetBlessings > 0) {
+        pills.push(
+          `<span class="xcom-mod-pill neg">-${mods.spendTargetBlessings} Bless</span>`
+        );
+      }
+      if (mods.manualInjuryDiceMod !== 0) {
+        pills.push(
+          `<span class="xcom-mod-pill ${
+            mods.manualInjuryDiceMod > 0 ? "pos" : "neg"
+          }">${formatSignedInt(mods.manualInjuryDiceMod)} InjD</span>`
+        );
+      }
+      if (mods.manualFlatInjuryMod !== 0) {
+        pills.push(
+          `<span class="xcom-mod-pill ${
+            mods.manualFlatInjuryMod > 0 ? "pos" : "neg"
+          }">${formatSignedInt(mods.manualFlatInjuryMod)} Flat</span>`
+        );
+      }
+    }
+
+    if (effectiveDefense) {
+      for (const im of effectiveDefense.injuryModifiers) {
+        if (activeTarget && im.label === "Manual Injury Dice") continue;
         const cls = im.value > 0 ? "pos" : "neg";
         pills.push(
           `<span class="xcom-mod-pill ${cls}">${escapeHtml(
@@ -587,24 +733,26 @@ export class XcomHoverCard {
           )} ${formatSignedInt(im.value)} InjD</span>`
         );
       }
-      const flat = targetDefense.netInjuryOnNormal.netFlatMod;
+      const flat = effectiveDefense.netInjuryOnNormal.netFlatMod;
       if (flat !== 0) {
         pills.push(
-          `<span class="xcom-mod-pill ${flat > 0 ? "pos" : "neg"}">Net Flat ${formatSignedInt(
-            flat
-          )}${
-            targetDefense.netInjuryOnNormal.wasCappedAtArmourCap ? " (Cap)" : ""
+          `<span class="xcom-mod-pill ${
+            flat > 0 ? "pos" : "neg"
+          }">Net Flat ${formatSignedInt(flat)}${
+            effectiveDefense.netInjuryOnNormal.wasCappedAtArmourCap
+              ? " (Cap)"
+              : ""
           }</span>`
         );
       }
     }
-    if (action.parsed.hasFire && !targetDefense?.negatesFire) {
+    if (action.parsed.hasFire && !effectiveDefense?.negatesFire) {
       pills.push(`<span class="xcom-mod-pill warn">FIRE +1 Blood</span>`);
     }
-    if (action.parsed.hasGas && !targetDefense?.negatesGas) {
+    if (action.parsed.hasGas && !effectiveDefense?.negatesGas) {
       pills.push(`<span class="xcom-mod-pill warn">GAS +1 Blood</span>`);
     }
-    if (action.parsed.hasShrapnel && !targetDefense?.negatesShrapnel) {
+    if (action.parsed.hasShrapnel && !effectiveDefense?.negatesShrapnel) {
       pills.push(`<span class="xcom-mod-pill warn">SHRAPNEL +1 Blood</span>`);
     }
 
@@ -614,7 +762,7 @@ export class XcomHoverCard {
         `<span class="xcom-alert good">🦅 Diving Charge Armed (+1D Melee)</span>`
       );
     }
-    if (preview.targetLedgeDrop) {
+    if (preview.targetLedgeDrop && (!activeTarget || activeTarget.isPrimaryTarget)) {
       alerts.push(
         `<span class="xcom-alert warn">⚠ Ledge ≤1.0" (−${preview.targetLedgeDrop.dropInches.toFixed(
           1
@@ -626,17 +774,17 @@ export class XcomHoverCard {
         `<span class="xcom-alert warn">⚠ Into Melee: 50% Friendly Redirect</span>`
       );
     }
-    if (odds && odds.action.fumbleProb > 0) {
+    if (effectiveOdds && effectiveOdds.action.fumbleProb > 0) {
       alerts.push(
         `<span class="xcom-alert bad">💥 Fumble ${formatOddsPercent(
-          odds.action.fumbleProb
+          effectiveOdds.action.fumbleProb
         )}</span>`
       );
     }
-    if (odds && odds.action.riskyEndActivationProb > 0) {
+    if (effectiveOdds && effectiveOdds.action.riskyEndActivationProb > 0) {
       alerts.push(
         `<span class="xcom-alert warn">⚡ Risky End ${formatOddsPercent(
-          odds.action.riskyEndActivationProb
+          effectiveOdds.action.riskyEndActivationProb
         )}</span>`
       );
     }
@@ -662,21 +810,86 @@ export class XcomHoverCard {
         }</span>`
       );
     }
-    if (odds?.bloodbathComparison) {
+    if (effectiveOdds?.bloodbathComparison) {
       alerts.push(
         `<span class="xcom-alert bloodbath">🩸 Bloodbath Available → ${
           hasUnspentTough
             ? `Strip Tough ${formatOddsPercent(
-                odds.bloodbathComparison.stripToughProb
-              )} / Down ${formatOddsPercent(odds.bloodbathComparison.downProb)}`
+                effectiveOdds.bloodbathComparison.stripToughProb
+              )} / Down ${formatOddsPercent(
+                effectiveOdds.bloodbathComparison.downProb
+              )}`
             : `Kill ${formatOddsPercent(
-                odds.bloodbathComparison.outOfActionProb
-              )} / Down ${formatOddsPercent(odds.bloodbathComparison.downProb)}`
+                effectiveOdds.bloodbathComparison.outOfActionProb
+              )} / Down ${formatOddsPercent(
+                effectiveOdds.bloodbathComparison.downProb
+              )}`
         }</span>`
       );
     }
 
-    const footerHint = this.targetLocked
+    const deckStripHtml = isStacked
+      ? `
+        <div class="xcom-deck-bar" data-xcom-deck-bar>
+          <div class="xcom-deck-tabs">
+            ${affectedTargets
+              .map((t, idx) => {
+                const isAct = idx === activeIdx;
+                const sfx = `${t.isDown ? " ↓" : ""}${
+                  t.hasUnspentTough ? " 🛡" : ""
+                }`;
+                const lbl = t.isFriendlyToAttacker
+                  ? `⚠ [${t.profile.code}${sfx}]`
+                  : isAct
+                  ? `[🎯 ${t.profile.code}${sfx}]`
+                  : `[${t.profile.code}${sfx}]`;
+                return `<button type="button" class="xcom-deck-tab side-${
+                  t.profile.side
+                }${t.isFriendlyToAttacker ? " is-friendly" : ""}${
+                  isAct ? " active" : ""
+                }" data-xcom-deck-uid="${escapeHtml(t.unitId)}" ${
+                  !this.targetLocked ? 'tabindex="-1"' : ""
+                }>${escapeHtml(lbl)}</button>`;
+              })
+              .join("")}
+          </div>
+          <div class="xcom-deck-nav">
+            <span class="xcom-deck-counter" data-xcom-deck-counter>${
+              activeIdx + 1
+            }/${affectedTargets.length}</span>
+            <button type="button" class="xcom-deck-nav-btn" data-xcom-deck-nav="-1" title="Previous target card ([)" ${
+              !this.targetLocked ? 'tabindex="-1"' : ""
+            }>◄</button>
+            <button type="button" class="xcom-deck-nav-btn" data-xcom-deck-nav="1" title="Next target card (])" ${
+              !this.targetLocked ? 'tabindex="-1"' : ""
+            }>►</button>
+          </div>
+        </div>
+      `
+      : "";
+
+    let headerTargetHtml = `→ ${escapeHtml(targetTitle)}`;
+    if (activeTarget) {
+      const sfx = `${activeTarget.isDown ? " ↓" : ""}${
+        activeTarget.hasUnspentTough ? " 🛡" : ""
+      }`;
+      const badgeHtml = activeTarget.isFriendlyToAttacker
+        ? `<span class="xcom-target-badge is-friendly">⚠ [${escapeHtml(
+            activeTarget.profile.code
+          )} • FRIENDLY${sfx}]</span>`
+        : `<span class="xcom-target-badge side-${
+            activeTarget.profile.side
+          }">🎯 [${escapeHtml(activeTarget.profile.code)}${sfx}]</span>`;
+      headerTargetHtml = `${badgeHtml} <span class="xcom-tgt-name">${escapeHtml(
+        activeTarget.profile.name
+      )}</span>`;
+    }
+
+    const footerHint = isStacked
+      ? this.targetLocked
+        ? "🎯 Locked • Click card tabs or press [ / ] to cycle targets"
+        : "Click target to lock • [ / ] cycles stacked cards once locked"
+      : this.targetLocked
       ? "🎯 Target Locked — adjust modifiers in Combat Bar & Roll"
       : "Click target to lock • Esc / Right-Click to exit";
 
@@ -697,16 +910,17 @@ export class XcomHoverCard {
           <span class="xcom-odd-lbl">KILL (OoA)</span>
           <strong class="xcom-odd-val">${killPct}</strong>
           <span class="xcom-odd-sub">${
-            targetDefense?.isGolem ? "🗿 GOLEM" : "Lethal"
+            effectiveDefense?.isGolem ? "🗿 GOLEM" : "Lethal"
           }</span>
         </div>
       `;
 
     this.cardEl.innerHTML = `
+      ${deckStripHtml}
       <div class="xcom-head">
         <div class="xcom-title-col">
           <div class="xcom-wpn">${escapeHtml(action.shortLabel)}</div>
-          <div class="xcom-tgt">→ ${escapeHtml(targetTitle)}</div>
+          <div class="xcom-tgt">${headerTargetHtml}</div>
         </div>
         <div class="xcom-head-tags">
           <span class="xcom-tag neutral">${escapeHtml(rangeBadge)}</span>
@@ -743,6 +957,29 @@ export class XcomHoverCard {
       }
       <div class="xcom-click-hint">${footerHint}</div>
     `;
+
+    if (isStacked && this.targetLocked) {
+      this.cardEl
+        .querySelectorAll<HTMLButtonElement>("[data-xcom-deck-uid]")
+        .forEach((btn) => {
+          btn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            const uid = btn.dataset.xcomDeckUid;
+            if (uid) {
+              this.deckCallbacks?.onSelectUnit?.(uid);
+            }
+          });
+        });
+      this.cardEl
+        .querySelectorAll<HTMLButtonElement>("[data-xcom-deck-nav]")
+        .forEach((btn) => {
+          btn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            const dir = btn.dataset.xcomDeckNav === "-1" ? -1 : 1;
+            this.deckCallbacks?.onCycle?.(dir);
+          });
+        });
+    }
 
     this.cardEl.classList.remove("hidden");
     this.cardEl.setAttribute("aria-hidden", "false");

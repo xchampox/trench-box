@@ -11,3 +11,5 @@ docs/ref-data/
 references/
 
 references/*.pdf
+
+tests/fixtures/campaign/

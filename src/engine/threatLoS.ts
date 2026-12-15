@@ -1,4 +1,5 @@
 import {
+  collectMatchStateUnitLoSOccluders,
   computeLoS25D,
   getBaseRadiiInches,
   isNonStandableBarrierPiece,
@@ -9,6 +10,7 @@ import {
 import type {
   EntitySelection,
   LoSStatus,
+  LoSUnitOccluder25D,
   MatchState,
   Point2D,
   RulesetConstants,
@@ -279,6 +281,40 @@ function collectRayCandidateTerrain(
   return scratch;
 }
 
+function collectRayCandidateUnitOccluders(
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  padInches: number,
+  occluders: readonly LoSUnitOccluder25D[],
+  excludeIdA: string | null | undefined,
+  excludeIdB: string | null | undefined,
+  scratch: LoSUnitOccluder25D[]
+): LoSUnitOccluder25D[] {
+  scratch.length = 0;
+  if (occluders.length === 0) return scratch;
+  const minX = (ax < bx ? ax : bx) - padInches;
+  const maxX = (ax > bx ? ax : bx) + padInches;
+  const minY = (ay < by ? ay : by) - padInches;
+  const maxY = (ay > by ? ay : by) + padInches;
+
+  for (let i = 0; i < occluders.length; i++) {
+    const u = occluders[i];
+    if (u.id === excludeIdA || u.id === excludeIdB) continue;
+    if (
+      u.x + u.coreRadius < minX ||
+      u.x - u.coreRadius > maxX ||
+      u.y + u.coreRadius < minY ||
+      u.y - u.coreRadius > maxY
+    ) {
+      continue;
+    }
+    scratch.push(u);
+  }
+  return scratch;
+}
+
 /**
  * Evaluates a single-model 2.5D LoS visibility grid over walkable surface points `(px, py, floorZ)`
  * within `maxThreatRangeInches` (`~1.0"` on 36x36, `~1.25"` on 48x48).
@@ -289,6 +325,7 @@ export function buildSelectedThreatVisibilityGrid(input: {
   ruleset: RulesetConstants;
   unitId: string;
   poseOverride?: { x: number; y: number; z: number; rot: number } | null;
+  excludeUnitId?: string | null;
   threatProfile: UnitThreatProfileSpec;
   viewerSide: Side;
   cellSizeOverride?: number;
@@ -299,6 +336,7 @@ export function buildSelectedThreatVisibilityGrid(input: {
     ruleset,
     unitId,
     poseOverride,
+    excludeUnitId,
     threatProfile,
     viewerSide,
     cellSizeOverride,
@@ -351,6 +389,12 @@ export function buildSelectedThreatVisibilityGrid(input: {
   const maxRow = Math.min(rows - 1, Math.ceil((obsState.y + maxCenterDist) / cellSize));
 
   const scratchTerrain: TerrainPiece[] = [];
+  const scratchUnits: LoSUnitOccluder25D[] = [];
+  const unitOccluders = collectMatchStateUnitLoSOccluders(
+    state,
+    ruleset.statusFlags,
+    excludeUnitId ? [unitId, excludeUnitId] : [unitId]
+  );
   const sampleTarget: UnitState = { ...VIRTUAL_SAMPLE_BASE_STATE };
 
   for (let row = minRow; row <= maxRow; row++) {
@@ -388,9 +432,25 @@ export function buildSelectedThreatVisibilityGrid(input: {
         indexedTerrain,
         scratchTerrain
       );
+      const candUnits = collectRayCandidateUnitOccluders(
+        obsState.x,
+        obsState.y,
+        px,
+        py,
+        rayPad,
+        unitOccluders,
+        unitId,
+        excludeUnitId,
+        scratchUnits
+      );
 
-      // Fast path: open ground with zero intervening terrain in ray AABB
-      if (candTerrain.length === 0 && Math.abs(surf.floorZ) < 1e-4 && Math.abs(obsState.z) < 1e-4) {
+      // Fast path: open ground with zero intervening terrain or unit body-cores in ray AABB
+      if (
+        candTerrain.length === 0 &&
+        candUnits.length === 0 &&
+        Math.abs(surf.floorZ) < 1e-4 &&
+        Math.abs(obsState.z) < 1e-4
+      ) {
         if (approxGap2D <= maxRange + 1e-4) {
           cells[rowOffset + col] = 2;
         }
@@ -409,6 +469,7 @@ export function buildSelectedThreatVisibilityGrid(input: {
         terrain: candTerrain,
         statusFlags: ruleset.statusFlags,
         infiniteHeightTags: infTags,
+        unitOccluders: candUnits,
       });
 
       if (los.status === "BLOCKED") continue;
@@ -452,6 +513,7 @@ export function buildAllEnemyKillzoneGrid(input: {
   ruleset: RulesetConstants;
   viewerSide: Side;
   getThreatProfile: (unitId: string) => UnitThreatProfileSpec | null;
+  excludeUnitId?: string | null;
   cellSizeOverride?: number;
 }): ThreatVisibilityGrid {
   const {
@@ -460,6 +522,7 @@ export function buildAllEnemyKillzoneGrid(input: {
     ruleset,
     viewerSide,
     getThreatProfile,
+    excludeUnitId,
     cellSizeOverride,
   } = input;
   const enemySide: Side = viewerSide === "south" ? "north" : "south";
@@ -523,6 +586,12 @@ export function buildAllEnemyKillzoneGrid(input: {
   );
 
   const scratchTerrain: TerrainPiece[] = [];
+  const scratchUnits: LoSUnitOccluder25D[] = [];
+  const unitOccluders = collectMatchStateUnitLoSOccluders(
+    state,
+    ruleset.statusFlags,
+    excludeUnitId ? [excludeUnitId] : undefined
+  );
   const sampleTarget: UnitState = { ...VIRTUAL_SAMPLE_BASE_STATE };
   const candidates: Array<{ enemy: EnemyThreatEntry; dist3DSq: number; approxGap2D: number }> = [];
 
@@ -571,9 +640,21 @@ export function buildAllEnemyKillzoneGrid(input: {
           indexedTerrain,
           scratchTerrain
         );
+        const candUnits = collectRayCandidateUnitOccluders(
+          e.uState.x,
+          e.uState.y,
+          px,
+          py,
+          e.rayPad,
+          unitOccluders,
+          e.profile.id,
+          excludeUnitId,
+          scratchUnits
+        );
 
         if (
           candTerrain.length === 0 &&
+          candUnits.length === 0 &&
           Math.abs(surf.floorZ) < 1e-4 &&
           Math.abs(e.uState.z) < 1e-4
         ) {
@@ -592,6 +673,7 @@ export function buildAllEnemyKillzoneGrid(input: {
           terrain: candTerrain,
           statusFlags: ruleset.statusFlags,
           infiniteHeightTags: infTags,
+          unitOccluders: candUnits,
         });
 
         if (los.status === "BLOCKED") continue;
@@ -647,6 +729,11 @@ export function computeSelectedThreatSightlines(input: {
   const oppSide: Side = obsProf.side === "south" ? "north" : "south";
   const infTags = ruleset.los?.infiniteHeightTags ?? ["smoke"];
   const maxRange = threatProfile.maxThreatRangeInches;
+  const allOccluders = collectMatchStateUnitLoSOccluders(
+    state,
+    ruleset.statusFlags,
+    [obsProf.id]
+  );
   const out: ThreatSightline[] = [];
 
   for (const tgtProf of state.rosters[oppSide].profiles) {
@@ -661,6 +748,7 @@ export function computeSelectedThreatSightlines(input: {
       terrain: state.terrain,
       statusFlags: ruleset.statusFlags,
       infiniteHeightTags: infTags,
+      unitOccluders: allOccluders,
     });
     if (los.status === "BLOCKED") continue;
     if (los.gap3D > maxRange + 1e-4) continue;
@@ -715,6 +803,11 @@ export function computeIncomingOverwatchLines(input: {
 
   const enemySide: Side = tgtProf.side === "south" ? "north" : "south";
   const infTags = ruleset.los?.infiniteHeightTags ?? ["smoke"];
+  const allOccluders = collectMatchStateUnitLoSOccluders(
+    state,
+    ruleset.statusFlags,
+    [tgtProf.id]
+  );
   const out: ThreatSightline[] = [];
 
   for (const enemyProf of state.rosters[enemySide].profiles) {
@@ -733,6 +826,7 @@ export function computeIncomingOverwatchLines(input: {
       terrain: state.terrain,
       statusFlags: ruleset.statusFlags,
       infiniteHeightTags: infTags,
+      unitOccluders: allOccluders,
     });
     if (los.status === "BLOCKED") continue;
     if (los.gap3D > spec.maxThreatRangeInches + 1e-4) continue;
@@ -828,14 +922,63 @@ function formatBaseKey(base: UnitProfile["base"]): string {
     : `o${base.widthMm}x${base.lengthMm}`;
 }
 
+/**
+ * Computes a deterministic hash over deployed non-OoA unit body-core poses (`x, y, z, coreRadius, bodyHeight`),
+ * excluding `excludeUnitIds` (observer + any actively moving/ghosting unit during `stagedMove` drags),
+ * and optionally scoped to occluders within `rangeScope` of an observer.
+ */
+export function computeBlockingUnitOccludersSignature(input: {
+  state: MatchState;
+  ruleset: RulesetConstants;
+  excludeUnitIds?: ReadonlySet<string> | readonly string[];
+  rangeScope?: { x: number; y: number; maxRadiusInches: number } | null;
+}): string {
+  const occluders = collectMatchStateUnitLoSOccluders(
+    input.state,
+    input.ruleset.statusFlags,
+    input.excludeUnitIds
+  );
+  if (occluders.length === 0) return "u0";
+  const scope = input.rangeScope;
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  let count = 0;
+  for (let i = 0; i < occluders.length; i++) {
+    const u = occluders[i];
+    if (scope) {
+      const dx = u.x - scope.x;
+      const dy = u.y - scope.y;
+      const lim = scope.maxRadiusInches + u.coreRadius + 1.0;
+      if (dx * dx + dy * dy > lim * lim) continue;
+    }
+    count += 1;
+    const part = `|${u.id}:${Math.round(u.x * 100)},${Math.round(
+      u.y * 100
+    )},${Math.round(u.z * 100)}:${Math.round(u.coreRadius * 1000)}:${Math.round(
+      u.bodyHeight * 100
+    )}`;
+    h1 = fnv1aFeed(h1, part);
+    h2 = fnv1aFeed(h2, part);
+  }
+  return `u${count}_${h1.toString(16)}_${h2.toString(16)}`;
+}
+
 export function computeUnitThreatPoseKey(input: {
   terrainSig: string;
+  unitOccludersSig?: string;
   profile: UnitProfile;
   pose: { x: number; y: number; z: number; rot: number };
   threatProfile: UnitThreatProfileSpec;
   cellSizeTag: string;
 }): string {
-  const { terrainSig, profile, pose, threatProfile, cellSizeTag } = input;
+  const {
+    terrainSig,
+    unitOccludersSig = "u0",
+    profile,
+    pose,
+    threatProfile,
+    cellSizeTag,
+  } = input;
   const px = roundCoord(pose.x).toFixed(2);
   const py = roundCoord(pose.y).toFixed(2);
   const pz = roundCoord(pose.z).toFixed(2);
@@ -843,7 +986,7 @@ export function computeUnitThreatPoseKey(input: {
   const rotKey =
     profile.base.kind === "round" ? "0" : Math.round(pose.rot).toString();
   const maxR = roundCoord(threatProfile.maxThreatRangeInches).toFixed(2);
-  return `${terrainSig}|${profile.id}|${px}|${py}|${pz}|e${elevated}|r${rotKey}|${maxR}|${threatProfile.threatKind}|${formatBaseKey(
+  return `${terrainSig}|${unitOccludersSig}|${profile.id}|${px}|${py}|${pz}|e${elevated}|r${rotKey}|${maxR}|${threatProfile.threatKind}|${formatBaseKey(
     profile.base
   )}|h${roundCoord(profile.silhouetteHeight).toFixed(2)}|${cellSizeTag}`;
 }
@@ -1129,6 +1272,7 @@ export function buildUnitThreatContour(input: {
   ruleset: RulesetConstants;
   unitId: string;
   poseOverride?: { x: number; y: number; z: number; rot: number } | null;
+  excludeUnitId?: string | null;
   threatProfile: UnitThreatProfileSpec;
   cellSizeOverride?: number;
 }): ThreatUnitContour | null {
@@ -1138,6 +1282,7 @@ export function buildUnitThreatContour(input: {
     ruleset,
     unitId,
     poseOverride,
+    excludeUnitId,
     threatProfile,
     cellSizeOverride,
   } = input;
@@ -1214,6 +1359,12 @@ export function buildUnitThreatContour(input: {
   field.fill(-1.0);
 
   const scratchTerrain: TerrainPiece[] = [];
+  const scratchUnits: LoSUnitOccluder25D[] = [];
+  const unitOccluders = collectMatchStateUnitLoSOccluders(
+    state,
+    ruleset.statusFlags,
+    excludeUnitId ? [unitId, excludeUnitId] : [unitId]
+  );
   const sampleTarget: UnitState = { ...VIRTUAL_SAMPLE_BASE_STATE };
 
   for (let iy = 0; iy < innerYs.length; iy++) {
@@ -1254,9 +1405,21 @@ export function buildUnitThreatContour(input: {
         indexedTerrain,
         scratchTerrain
       );
+      const candUnits = collectRayCandidateUnitOccluders(
+        obsState.x,
+        obsState.y,
+        px,
+        py,
+        rayPad,
+        unitOccluders,
+        unitId,
+        excludeUnitId,
+        scratchUnits
+      );
 
       if (
         candTerrain.length === 0 &&
+        candUnits.length === 0 &&
         Math.abs(surf.floorZ) < 1e-4 &&
         Math.abs(obsState.z) < 1e-4
       ) {
@@ -1280,6 +1443,7 @@ export function buildUnitThreatContour(input: {
         terrain: candTerrain,
         statusFlags: ruleset.statusFlags,
         infiniteHeightTags: infTags,
+        unitOccluders: candUnits,
       });
 
       if (los.status === "BLOCKED") {
@@ -1380,6 +1544,7 @@ export class ThreatLoSCache {
     ruleset: RulesetConstants;
     unitId: string;
     poseOverride?: { x: number; y: number; z: number; rot: number } | null;
+    excludeUnitId?: string | null;
     threatProfile: UnitThreatProfileSpec;
     cellSizeOverride?: number;
     terrainSig?: string;
@@ -1398,8 +1563,26 @@ export class ThreatLoSCache {
     const terrainSig =
       input.terrainSig ??
       computeBlockingTerrainSignature(input.state, input.ruleset);
+    const obsRadii = getBaseRadiiInches(profile.base);
+    const obsMaxR = Math.max(obsRadii.rx, obsRadii.ry);
+    const unitOccludersSig = computeBlockingUnitOccludersSignature({
+      state: input.state,
+      ruleset: input.ruleset,
+      excludeUnitIds: input.excludeUnitId
+        ? [input.unitId, input.excludeUnitId]
+        : [input.unitId],
+      rangeScope: {
+        x: pose.x,
+        y: pose.y,
+        maxRadiusInches:
+          input.threatProfile.maxThreatRangeInches +
+          obsMaxR +
+          SAMPLE_INFANTRY_RADIUS_IN,
+      },
+    });
     const key = computeUnitThreatPoseKey({
       terrainSig,
+      unitOccludersSig,
       profile,
       pose,
       threatProfile: input.threatProfile,
@@ -1418,6 +1601,7 @@ export class ThreatLoSCache {
       ruleset: input.ruleset,
       unitId: input.unitId,
       poseOverride: input.poseOverride,
+      excludeUnitId: input.excludeUnitId,
       threatProfile: input.threatProfile,
       cellSizeOverride: input.cellSizeOverride,
     });
@@ -1439,6 +1623,7 @@ export class ThreatLoSCache {
     ruleset: RulesetConstants;
     viewerSide: Side;
     getThreatProfile: (unitId: string) => UnitThreatProfileSpec | null;
+    excludeUnitId?: string | null;
     cellSizeOverride?: number;
   }): {
     contours: ThreatUnitContour[];
@@ -1446,8 +1631,14 @@ export class ThreatLoSCache {
     cacheHits: number;
     fromCache: boolean;
   } {
-    const { state, ruleset, viewerSide, getThreatProfile, cellSizeOverride } =
-      input;
+    const {
+      state,
+      ruleset,
+      viewerSide,
+      getThreatProfile,
+      excludeUnitId,
+      cellSizeOverride,
+    } = input;
     const enemySide: Side = viewerSide === "south" ? "north" : "south";
     const terrainSig = computeBlockingTerrainSignature(state, ruleset);
     const contours: ThreatUnitContour[] = [];
@@ -1463,6 +1654,7 @@ export class ThreatLoSCache {
         state,
         ruleset,
         unitId: prof.id,
+        excludeUnitId,
         threatProfile: spec,
         cellSizeOverride,
         terrainSig,
@@ -1486,6 +1678,7 @@ export class ThreatLoSCache {
     ruleset: RulesetConstants;
     unitId: string;
     poseOverride?: { x: number; y: number; z: number; rot: number } | null;
+    excludeUnitId?: string | null;
     threatProfile: UnitThreatProfileSpec;
     viewerSide: Side;
     cellSizeOverride?: number;
@@ -1497,15 +1690,34 @@ export class ThreatLoSCache {
       input.state,
       input.ruleset
     );
+    const pose = {
+      x: roundCoord(input.poseOverride?.x ?? rawU.x),
+      y: roundCoord(input.poseOverride?.y ?? rawU.y),
+      z: roundCoord(input.poseOverride?.z ?? rawU.z),
+      rot: roundCoord(input.poseOverride?.rot ?? rawU.rot),
+    };
+    const obsRadii = getBaseRadiiInches(profile.base);
+    const obsMaxR = Math.max(obsRadii.rx, obsRadii.ry);
+    const unitOccludersSig = computeBlockingUnitOccludersSignature({
+      state: input.state,
+      ruleset: input.ruleset,
+      excludeUnitIds: input.excludeUnitId
+        ? [input.unitId, input.excludeUnitId]
+        : [input.unitId],
+      rangeScope: {
+        x: pose.x,
+        y: pose.y,
+        maxRadiusInches:
+          input.threatProfile.maxThreatRangeInches +
+          obsMaxR +
+          SAMPLE_INFANTRY_RADIUS_IN,
+      },
+    });
     const poseKey = computeUnitThreatPoseKey({
       terrainSig,
+      unitOccludersSig,
       profile,
-      pose: {
-        x: roundCoord(input.poseOverride?.x ?? rawU.x),
-        y: roundCoord(input.poseOverride?.y ?? rawU.y),
-        z: roundCoord(input.poseOverride?.z ?? rawU.z),
-        rot: roundCoord(input.poseOverride?.rot ?? rawU.rot),
-      },
+      pose,
       threatProfile: input.threatProfile,
       cellSizeTag: String(input.cellSizeOverride ?? "auto"),
     });
@@ -1532,6 +1744,7 @@ export class ThreatLoSCache {
     ruleset: RulesetConstants;
     viewerSide: Side;
     getThreatProfile: (unitId: string) => UnitThreatProfileSpec | null;
+    excludeUnitId?: string | null;
     cellSizeOverride?: number;
   }): { grid: ThreatVisibilityGrid; fromCache: boolean } {
     const enemySide: Side = input.viewerSide === "south" ? "north" : "south";
@@ -1539,6 +1752,11 @@ export class ThreatLoSCache {
       input.state,
       input.ruleset
     );
+    const unitOccludersSig = computeBlockingUnitOccludersSignature({
+      state: input.state,
+      ruleset: input.ruleset,
+      excludeUnitIds: input.excludeUnitId ? [input.excludeUnitId] : undefined,
+    });
     const enemyPoseParts: string[] = [];
     for (const prof of input.state.rosters[enemySide].profiles) {
       const u = input.state.units[prof.id];
@@ -1553,7 +1771,7 @@ export class ThreatLoSCache {
         ).toFixed(2)}:${u.z > 0.1 ? 1 : 0}`
       );
     }
-    const key = `all|${terrainSig}|${input.viewerSide}|${
+    const key = `all|${terrainSig}|${unitOccludersSig}|${input.viewerSide}|${
       input.cellSizeOverride ?? "auto"
     }|${enemyPoseParts.join(";")}`;
     if (this.allGrid && this.allKey === key) {

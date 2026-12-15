@@ -25,6 +25,7 @@ import {
   type InjuryOddsResult,
 } from "../../engine/diceOdds";
 import {
+  collectMatchStateUnitLoSOccluders,
   computeLoS25D,
   computePointToPointLoS25D,
   detectLedgeDropOffProximity,
@@ -1636,6 +1637,8 @@ export interface CombatPreviewContext {
   blastPreview: ResolvedBlastOutcome | null;
   targetDefense: TargetDefenseProfile | null;
   odds: CombinedAttackOddsResult | null;
+  /** Ordered per-victim injury & combined odds breakdowns (1+ targets, enemies before caught friendlies). */
+  affectedTargets?: AffectedTargetInjuryPreview[];
 }
 
 export function isTargetInOpposingSlothSoporificSmog(
@@ -2897,7 +2900,7 @@ export function buildCombatPreviewContext(input: {
         })
       : null;
 
-  return {
+  const basePreview: CombatPreviewContext = {
     attackerProfile,
     attackerState,
     action,
@@ -2925,6 +2928,17 @@ export function buildCombatPreviewContext(input: {
     targetDefense,
     odds,
   };
+
+  basePreview.affectedTargets = buildAffectedTargetInjuryPreviews({
+    state,
+    ruleset,
+    preview: basePreview,
+    perTargetModifiers: toggles.perTargetModifiers,
+    toggles,
+    oracleBeastCloakUsed: Boolean(toggles.oracleBeastCloakPreview),
+  });
+
+  return basePreview;
 }
 
 export interface AffectedTargetInjuryPreview {
@@ -2943,6 +2957,7 @@ export interface AffectedTargetInjuryPreview {
   defense: TargetDefenseProfile;
   clampedModifiers: Required<PerTargetInjuryModifiers>;
   conditionalInjuryOdds: InjuryOddsResult;
+  combinedOdds: CombinedAttackOddsResult;
 }
 
 /**
@@ -3063,12 +3078,44 @@ export function buildAffectedTargetInjuryPreviews(input: {
     return Math.max(min, Math.min(max, n));
   };
 
+  const hasAnyPerMapEntries = Object.keys(perMap).length > 0;
   return rawSlots.map((slot) => {
     const rawMod = perMap[slot.profile.id] ?? {};
+    const useLegacyFallback = !hasAnyPerMapEntries && rawSlots.length === 1;
+    const reqUseBloodbath =
+      rawMod.useBloodbath !== undefined
+        ? Boolean(rawMod.useBloodbath)
+        : useLegacyFallback
+        ? Boolean(toggles.useBloodbath)
+        : false;
+    const reqSpendBlood =
+      rawMod.spendTargetBlood !== undefined
+        ? rawMod.spendTargetBlood
+        : useLegacyFallback
+        ? toggles.extraBloodDiceSpent ?? toggles.spendTargetBlood ?? 0
+        : 0;
+    const reqSpendBless =
+      rawMod.spendTargetBlessings !== undefined
+        ? rawMod.spendTargetBlessings
+        : useLegacyFallback
+        ? toggles.targetBlessingSpent ?? toggles.spendTargetBlessings ?? 0
+        : 0;
+    const reqManualInjDice =
+      rawMod.manualInjuryDiceMod !== undefined
+        ? rawMod.manualInjuryDiceMod
+        : useLegacyFallback
+        ? toggles.manualInjuryDiceMod ?? 0
+        : 0;
+    const reqManualFlatMod =
+      rawMod.manualFlatInjuryMod !== undefined
+        ? rawMod.manualFlatInjuryMod
+        : useLegacyFallback
+        ? toggles.manualInjuryFlatMod ?? toggles.manualFlatInjuryMod ?? 0
+        : 0;
     const curBlood = Math.max(0, Math.round(slot.state.markers.blood ?? 0));
     const curBless = Math.max(0, Math.round(slot.state.markers.blessing ?? 0));
-    const manualInjDice = clampModInt(rawMod.manualInjuryDiceMod, -6, 6);
-    const manualFlatMod = clampModInt(rawMod.manualFlatInjuryMod, -6, 6);
+    const manualInjDice = clampModInt(reqManualInjDice, -6, 6);
+    const manualFlatMod = clampModInt(reqManualFlatMod, -6, 6);
     const serpentSin = slot.isPrimaryTarget
       ? toggles.serpentMoonSinSpent ?? 0
       : 0;
@@ -3090,9 +3137,9 @@ export function buildAffectedTargetInjuryPreviews(input: {
       toggles: {
         ...toggles,
         useBloodMagic: Boolean(toggles.useBloodMagic && preview.bloodMagicAvailable),
-        useBloodbath: Boolean(rawMod.useBloodbath),
-        extraBloodDiceSpent: rawMod.spendTargetBlood ?? 0,
-        targetBlessingSpent: rawMod.spendTargetBlessings ?? 0,
+        useBloodbath: reqUseBloodbath,
+        extraBloodDiceSpent: reqSpendBlood,
+        targetBlessingSpent: reqSpendBless,
         manualInjuryDiceMod: manualInjDice,
         manualInjuryFlatMod: manualFlatMod,
         serpentMoonSinSpent: serpentSin,
@@ -3100,18 +3147,18 @@ export function buildAffectedTargetInjuryPreviews(input: {
     });
 
     const useBloodbath = Boolean(
-      rawMod.useBloodbath && defense.bloodbathAvailable
+      reqUseBloodbath && defense.bloodbathAvailable
     );
     const maxExtraBlood = useBloodbath
       ? Math.max(0, curBlood - defense.bloodbathCost)
       : curBlood;
     const spendTargetBlood = clampModInt(
-      rawMod.spendTargetBlood,
+      reqSpendBlood,
       0,
       maxExtraBlood
     );
     const spendTargetBlessings = clampModInt(
-      rawMod.spendTargetBlessings,
+      reqSpendBless,
       0,
       curBless
     );
@@ -3122,7 +3169,7 @@ export function buildAffectedTargetInjuryPreviews(input: {
       isTortureInstrument: Boolean(action.isTortureInstrument),
     });
 
-    const conditionalInjuryOdds = computeInjuryOdds({
+    const baseInjOddsInput: InjuryOddsInput = {
       rulesetDice: ruleset.dice,
       keepCount,
       injuryDiceMod:
@@ -3142,6 +3189,46 @@ export function buildAffectedTargetInjuryPreviews(input: {
       oracleBeastCloakActive: Boolean(
         slot.isPrimaryTarget && input.oracleBeastCloakUsed
       ),
+    };
+
+    const conditionalInjuryOdds = computeInjuryOdds(baseInjOddsInput);
+
+    let bbComparisonSpec: InjuryOddsInput | null = null;
+    if (
+      !useBloodbath &&
+      defense.bloodbathAvailable &&
+      !action.isTormentorChain &&
+      action.rollKind !== "no_roll"
+    ) {
+      const bbExtra = Math.max(0, curBlood - defense.bloodbathCost);
+      bbComparisonSpec = {
+        ...baseInjOddsInput,
+        keepCount: getInjuryKeepCount({
+          isBloodbath: true,
+          isDeadly: action.parsed.hasDeadly,
+          isTortureInstrument: Boolean(action.isTortureInstrument),
+        }),
+        injuryDiceMod:
+          defense.baseInjuryDiceMod + bbExtra - spendTargetBlessings,
+        isBloodbath: true,
+      };
+    }
+
+    const combinedOdds = computeCombinedAttackOdds({
+      action: {
+        rulesetDice: ruleset.dice,
+        diceMod: preview.totalActionDiceMod,
+        critTargetOverride: preview.critThreshold,
+        autoSuccess: preview.effectiveRollKind !== "2d6",
+        canCrit: preview.effectiveRollKind === "2d6",
+        hasFumble: action.parsed.hasFumble,
+        isRisky: preview.isRisky,
+        shootingIntoMelee: preview.legality.shootingIntoMelee.applies,
+      },
+      injuryOnNormalHit: baseInjOddsInput,
+      critBonusInjuryDice: defense.critBonusInjuryDice,
+      critNetFlatModOverride: defense.netInjuryOnCrit.netFlatMod,
+      bloodbathInjuryOnNormalHit: bbComparisonSpec,
     });
 
     return {
@@ -3169,6 +3256,7 @@ export function buildAffectedTargetInjuryPreviews(input: {
         manualFlatInjuryMod: manualFlatMod,
       },
       conditionalInjuryOdds,
+      combinedOdds,
     };
   });
 }
@@ -3687,6 +3775,11 @@ export function executeCombatSubAttack(
           terrain: state.terrain,
           statusFlags: ruleset.statusFlags,
           infiniteHeightTags: ruleset.los?.infiniteHeightTags,
+          unitOccluders: collectMatchStateUnitLoSOccluders(
+            state,
+            ruleset.statusFlags,
+            [attackerProfile.id, redProf.id]
+          ),
         });
         const redCover = evaluateTargetCover25D({
           observerProfile: attackerProfile,

@@ -148,6 +148,12 @@ export class LoSSliceRenderer {
           maxZ = Math.max(maxZ, slab.topZ);
         }
       }
+      if (iv.unitBodies) {
+        for (const ub of iv.unitBodies) {
+          minZ = Math.min(minZ, ub.bottomZ);
+          maxZ = Math.max(maxZ, ub.topZ);
+        }
+      }
     }
     minZ -= 0.6;
     maxZ += 0.85;
@@ -304,6 +310,110 @@ export class LoSSliceRenderer {
           }
           ctx.restore();
         }
+      }
+
+      // 2b. Interposing 2.5D unit body-core cross-sections (merged per unitId, labeled `[CODE]`)
+      const mergedUnitBodies = new Map<
+        string,
+        {
+          unitId: string;
+          code: string;
+          side?: "south" | "north";
+          dStart: number;
+          dEnd: number;
+          bottomZ: number;
+          topZ: number;
+        }
+      >();
+      for (const iv of res.intervals) {
+        if (!iv.unitBodies || iv.unitBodies.length === 0) continue;
+        for (const ub of iv.unitBodies) {
+          const prev = mergedUnitBodies.get(ub.unitId);
+          if (prev) {
+            prev.dStart = Math.min(prev.dStart, iv.dStart);
+            prev.dEnd = Math.max(prev.dEnd, iv.dEnd);
+            prev.bottomZ = Math.min(prev.bottomZ, ub.bottomZ);
+            prev.topZ = Math.max(prev.topZ, ub.topZ);
+          } else {
+            mergedUnitBodies.set(ub.unitId, {
+              unitId: ub.unitId,
+              code: ub.code,
+              side: ub.side,
+              dStart: iv.dStart,
+              dEnd: iv.dEnd,
+              bottomZ: ub.bottomZ,
+              topZ: ub.topZ,
+            });
+          }
+        }
+      }
+
+      for (const ub of mergedUnitBodies.values()) {
+        const rawX0 = dToX(ub.dStart);
+        const rawX1 = dToX(ub.dEnd);
+        const midX = (rawX0 + rawX1) * 0.5;
+        const drawW = Math.max(9, rawX1 - rawX0);
+        const drawX = Math.max(x0 + 1, Math.min(x1 - drawW - 1, midX - drawW * 0.5));
+        const yBodyTop = zToY(ub.topZ);
+        const yBodyBot = zToY(ub.bottomZ);
+        const bodyH = Math.max(4, yBodyBot - yBodyTop);
+
+        const isSouth = ub.side === "south";
+        const isNorth = ub.side === "north";
+        const fillStyle = isSouth
+          ? "rgba(56, 189, 248, 0.34)"
+          : isNorth
+          ? "rgba(248, 113, 113, 0.36)"
+          : "rgba(203, 213, 225, 0.32)";
+        const strokeStyle = isSouth
+          ? "#7dd3fc"
+          : isNorth
+          ? "#fca5a5"
+          : "#e2e8f0";
+        const labelStyle = isSouth
+          ? "#bae6fd"
+          : isNorth
+          ? "#fecaca"
+          : "#f1f5f9";
+
+        ctx.save();
+        ctx.fillStyle = fillStyle;
+        ctx.fillRect(drawX, yBodyTop, drawW, bodyH);
+
+        // Subtle diagonal hatch inside body-core to distinguish physical models from stone walls
+        ctx.beginPath();
+        ctx.rect(drawX, yBodyTop, drawW, bodyH);
+        ctx.clip();
+        ctx.strokeStyle = isSouth
+          ? "rgba(125, 211, 252, 0.32)"
+          : isNorth
+          ? "rgba(252, 165, 165, 0.34)"
+          : "rgba(226, 232, 240, 0.30)";
+        ctx.lineWidth = 1;
+        for (let hy = yBodyTop - drawW; hy < yBodyBot + drawW; hy += 5) {
+          ctx.beginPath();
+          ctx.moveTo(drawX, hy);
+          ctx.lineTo(drawX + drawW, hy + drawW);
+          ctx.stroke();
+        }
+        ctx.restore();
+
+        ctx.save();
+        ctx.strokeStyle = strokeStyle;
+        ctx.lineWidth = 1.4;
+        ctx.strokeRect(drawX, yBodyTop, drawW, bodyH);
+
+        // Crisp `[CODE]` label above interposing body-core
+        ctx.font = "700 9px 'Segoe UI', system-ui, sans-serif";
+        ctx.fillStyle = labelStyle;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "bottom";
+        ctx.fillText(
+          `[${ub.code}]`,
+          drawX + drawW * 0.5,
+          Math.max(yTop + 10, yBodyTop - 3)
+        );
+        ctx.restore();
       }
     }
 

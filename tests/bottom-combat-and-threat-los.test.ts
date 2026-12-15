@@ -1,5 +1,12 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import {
+  buildUnitLoSOccluders,
+  collectMatchStateUnitLoSOccluders,
+  computeLoS25D,
+  computeUnitToPointLoS25D,
+  evaluateTargetCover25D,
+} from "../src/engine/geometry";
 import { createStagedMoveGhost, evaluateStagedMoveGhost } from "../src/engine/stagedMove";
 import { EngineStore } from "../src/engine/state";
 import {
@@ -13,6 +20,7 @@ import {
   applyMatchAction,
   buildAffectedTargetInjuryPreviews,
   buildCombatPreviewContext,
+  computeMoveLoSSightlines,
   computeUnitThreatProfileSpec,
   evaluateUnitStuntModifiers,
   executeV1DivingCharge,
@@ -25,6 +33,7 @@ import {
 } from "../src/rulesets/v1_0";
 import { shouldSuppressDuplicateActivationBarTaedium } from "../src/ui/activationBar";
 import { buildDivingChargePromptViewModel } from "../src/ui/assistToast";
+import { shouldDefaultGroundTargetMode } from "../src/ui/combatPanel";
 import {
   adjustManualSinDonorAllocation,
   adjustSinDonorWithAutoBump,
@@ -908,7 +917,8 @@ describe("Bottom Combat Strip, 2.5D LoS-True Threat (T) & Diving Charge v1.1 Mod
     assert.equal(secondSel.fromCache, true);
     assert.equal(cache.unitContourBuilds, buildsBefore);
 
-    // 4. Moving ONE enemy's pose invalidates ONLY that single enemy's cached contour!
+    // 4. Moving ONE deployed enemy invalidates its own contour and any enemy contours whose threat radius
+    //    covers its body-core occluder, while distant out-of-range contours stay cached and re-querying has 0 misses.
     const movedEnemyId = firstAll.contours[0].unitId;
     const movedEnemyState = store.getState().units[movedEnemyId]!;
     store.moveUnit(movedEnemyId, movedEnemyState.x + 1.0, movedEnemyState.y);
@@ -920,8 +930,40 @@ describe("Bottom Combat Strip, 2.5D LoS-True Threat (T) & Diving Charge v1.1 Mod
       getThreatProfile: getProfile,
     });
     assert.equal(thirdAll.fromCache, false);
-    assert.equal(thirdAll.builds, 1);
-    assert.equal(thirdAll.cacheHits, firstAll.contours.length - 1);
+    assert.ok(thirdAll.builds >= 1, "Moved enemy must trigger at least 1 contour rebuild");
+    assert.equal(
+      thirdAll.builds + thirdAll.cacheHits,
+      firstAll.contours.length
+    );
+
+    const fourthAll = cache.getAllEnemyThreatContours({
+      state: store.getState(),
+      ruleset: v1_0Ruleset,
+      viewerSide: "south",
+      getThreatProfile: getProfile,
+    });
+    assert.equal(fourthAll.fromCache, true);
+    assert.equal(fourthAll.builds, 0);
+    assert.equal(fourthAll.cacheHits, firstAll.contours.length);
+
+    // 5. Dragging a stagedMove ghost with excludeUnitId set triggers 0 misses across consecutive drag frames
+    const dragFrame1 = cache.getAllEnemyThreatContours({
+      state: store.getState(),
+      ruleset: v1_0Ruleset,
+      viewerSide: "south",
+      getThreatProfile: getProfile,
+      excludeUnitId: southUnit.id,
+    });
+    const dragFrame2 = cache.getAllEnemyThreatContours({
+      state: store.getState(),
+      ruleset: v1_0Ruleset,
+      viewerSide: "south",
+      getThreatProfile: getProfile,
+      excludeUnitId: southUnit.id,
+    });
+    assert.equal(dragFrame2.fromCache, true);
+    assert.equal(dragFrame2.builds, 0);
+    assert.equal(dragFrame2.cacheHits, dragFrame1.contours.length);
   });
 
   it("8. Pass C-3: donor '+' auto-bumps variable Sin Cost (1 -> 2 -> 3) while fixed costs stay capped, and perTargetModifiers resolves independent multi-target BLAST marker deductions + deterministic replay", () => {
@@ -1154,5 +1196,301 @@ describe("Bottom Combat Strip, 2.5D LoS-True Threat (T) & Diving Charge v1.1 Mod
     assert.equal(legacyLogA.bloodSpent, 2, "Legacy single-target extraBloodDiceSpent must still spend 2 Blood");
     assert.equal(legacyLogA.blessingSpent, 1, "Legacy single-target targetBlessingSpent must still spend 1 Blessing");
     assert.equal(legacyRes.state.units[victimA.id]!.markers.blessing ?? 0, 0);
+  });
+
+  it("9. Pass C-4: 2.5D unit body-core True LoS blocks ground points & tucked 25mm models behind standing bodies without granting Cover, clears over Down / +3\" elevation, never self-blocks ghosts, and never blocks radial BLAST splash", () => {
+    const bench = getProvingGroundBench("sloth_6c");
+    assert.ok(bench);
+    const state = bench.buildState();
+    state.terrain = [];
+
+    const sr = state.rosters.south.profiles.find((p) => p.code === "SR")!;
+    const pr = state.rosters.south.profiles.find((p) => p.code === "PR")!;
+    const dc = state.rosters.north.profiles.find((p) => p.code === "DC")!;
+    const ht4 = state.rosters.north.profiles.find((p) => p.code === "HT4")!;
+    assert.ok(sr && pr && dc && ht4, "Expected SR, PR, DC, and HT4 in sloth_6c");
+
+    // Move all other units out of the test lane
+    for (const side of ["south", "north"] as const) {
+      for (const p of state.rosters[side].profiles) {
+        if ([sr.id, pr.id, dc.id, ht4.id].includes(p.id)) continue;
+        if (state.units[p.id]) {
+          state.units[p.id]!.x = side === "south" ? 2 : 34;
+          state.units[p.id]!.y = side === "south" ? 2 : 34;
+          state.units[p.id]!.z = 0;
+        }
+      }
+    }
+
+    // A. SR at z=0 aiming at a 1mm x 1mm ground point ~3.5" directly behind standing DC's body core -> BLOCKED!
+    state.units[sr.id] = { x: 18, y: 10, z: 0, rot: 0, markers: { sin: 6 }, flags: [] };
+    state.units[dc.id] = { x: 18, y: 16, z: 0, rot: 180, markers: {}, flags: [] };
+    state.units[pr.id] = { x: 2, y: 8, z: 0, rot: 0, markers: {}, flags: [] };
+    state.units[ht4.id] = { x: 32, y: 32, z: 0, rot: 180, markers: {}, flags: [] };
+
+    const groundPtBehindDc = { x: 18, y: 19.5, z: 0 };
+    const occluders = collectMatchStateUnitLoSOccluders(state, v1_0Ruleset.statusFlags, [sr.id]);
+    const ptLosBlocked = computeUnitToPointLoS25D({
+      observerProfile: sr,
+      observerState: state.units[sr.id]!,
+      targetPoint: groundPtBehindDc,
+      terrain: state.terrain,
+      statusFlags: v1_0Ruleset.statusFlags,
+      unitOccluders: occluders,
+    });
+    assert.equal(
+      ptLosBlocked.status,
+      "BLOCKED",
+      "Ground point ~3.5\" behind standing DC's shins must be BLOCKED by DC's 2.5D body core"
+    );
+
+    // Virtual 1mm ground point through computeLoS25D must also record DC's body-core interval for LoSSliceRenderer
+    const virtualPtProfile: UnitProfile = {
+      id: "__ground_pt__",
+      side: "north",
+      code: "PT",
+      name: "Ground Point",
+      unitType: "custom",
+      base: { kind: "round", mm: 1 },
+      silhouetteHeight: 0.04,
+      move: 0,
+      fly: false,
+      keywords: [],
+      auras: [],
+    };
+    const sliceLoS = computeLoS25D({
+      observerProfile: sr,
+      observerState: state.units[sr.id]!,
+      targetProfile: virtualPtProfile,
+      targetState: { x: 18, y: 19.5, z: 0, rot: 0, markers: {}, flags: [] },
+      terrain: state.terrain,
+      statusFlags: v1_0Ruleset.statusFlags,
+      unitOccluders: occluders,
+    });
+    assert.equal(sliceLoS.status, "BLOCKED");
+    assert.ok(
+      sliceLoS.intervals.some((iv) => iv.unitBodies?.some((ub) => ub.code === "DC")),
+      "LoSResult25D intervals must carry DC's unitBody cross-section for LoSSliceRenderer"
+    );
+
+    // Combat legality preview targeting that obscured ground point with Burning Inferno must be ILLEGAL
+    const biActions = extractUnitCombatActions(state, v1_0Ruleset, sr.id, { ignoreActivationLocks: true });
+    const bi3 = biActions.find((a) => a.actionKey === "spell:up_goetic_burninginferno:3")!;
+    assert.ok(bi3);
+    const blockedPreview = buildCombatPreviewContext({
+      state,
+      ruleset: v1_0Ruleset,
+      attackerId: sr.id,
+      action: bi3,
+      targetPoint: groundPtBehindDc,
+    });
+    assert.equal(blockedPreview?.legality.legal, false);
+    assert.equal(blockedPreview?.legality.losStatus, "BLOCKED");
+
+    // B. Down prone clearance: when DC is Down (halved height), aiming far enough behind DC clears above prone height
+    state.units[dc.id] = { x: 18, y: 16, z: 0, rot: 180, markers: {}, flags: ["down"] };
+    const downOccluders = collectMatchStateUnitLoSOccluders(state, v1_0Ruleset.statusFlags, [sr.id]);
+    const farGroundBehindDownDc = { x: 18, y: 23.0, z: 0 };
+    const ptLosOverDown = computeUnitToPointLoS25D({
+      observerProfile: sr,
+      observerState: state.units[sr.id]!,
+      targetPoint: farGroundBehindDownDc,
+      terrain: state.terrain,
+      statusFlags: v1_0Ruleset.statusFlags,
+      unitOccluders: downOccluders,
+    });
+    assert.equal(
+      ptLosOverDown.status,
+      "CLEAR",
+      "Sightline far enough behind a Down model must clear over its halved prone height"
+    );
+
+    // C. High +3" elevation clearance: SR at z=+3.0" sees ground point 3.5" behind standing DC
+    state.units[dc.id] = { x: 18, y: 16, z: 0, rot: 180, markers: {}, flags: [] };
+    state.units[sr.id] = { x: 18, y: 10, z: 3.0, rot: 0, markers: { sin: 6 }, flags: [] };
+    const ptLosFromHigh = computeUnitToPointLoS25D({
+      observerProfile: sr,
+      observerState: state.units[sr.id]!,
+      targetPoint: groundPtBehindDc,
+      terrain: state.terrain,
+      statusFlags: v1_0Ruleset.statusFlags,
+      unitOccluders: collectMatchStateUnitLoSOccluders(state, v1_0Ruleset.statusFlags, [sr.id]),
+    });
+    assert.equal(
+      ptLosFromHigh.status,
+      "CLEAR",
+      "High +3\" observer must see ground point behind standing DC"
+    );
+
+    // D. 50mm+ model (PR) body-blocks a 25mm model (HT4) tucked directly behind it,
+    //    while tangent unit-to-unit rays past DC NEVER grant Cover!
+    const rifleman = makeRifleUnit("u_test_rifle", "south", "RF");
+    state.rosters.south.profiles.push(rifleman);
+    state.units[rifleman.id] = { x: 18, y: 10, z: 0, rot: 0, markers: {}, flags: [] };
+    state.units[sr.id] = { x: 2, y: 10, z: 0, rot: 0, markers: { sin: 6 }, flags: [] };
+    state.units[pr.id] = { x: 18, y: 15, z: 0, rot: 0, markers: {}, flags: [] }; // 50mm standing blocker
+    state.units[ht4.id] = { x: 18, y: 17.0, z: 0, rot: 180, markers: {}, flags: [] }; // 25mm tucked directly behind PR
+    const tuckedLoS = computeLoS25D({
+      observerProfile: rifleman,
+      observerState: state.units[rifleman.id]!,
+      targetProfile: ht4,
+      targetState: state.units[ht4.id]!,
+      terrain: state.terrain,
+      statusFlags: v1_0Ruleset.statusFlags,
+      unitOccluders: collectMatchStateUnitLoSOccluders(state, v1_0Ruleset.statusFlags, [rifleman.id, ht4.id]),
+    });
+    assert.equal(
+      tuckedLoS.status,
+      "BLOCKED",
+      "50mm+ model must body-block a 25mm model tucked directly behind it"
+    );
+
+    // Tangent ray past DC to HT4: CLEAR (NOT PARTIAL) and NEVER grants Cover!
+    state.units[pr.id] = { x: 2, y: 8, z: 0, rot: 0, markers: {}, flags: [] };
+    state.units[dc.id] = { x: 18, y: 15, z: 0, rot: 180, markers: {}, flags: [] };
+    state.units[ht4.id] = { x: 18.6, y: 19, z: 0, rot: 180, markers: {}, flags: [] };
+    const tangentLoS = computeLoS25D({
+      observerProfile: rifleman,
+      observerState: state.units[rifleman.id]!,
+      targetProfile: ht4,
+      targetState: state.units[ht4.id]!,
+      terrain: state.terrain,
+      statusFlags: v1_0Ruleset.statusFlags,
+      unitOccluders: collectMatchStateUnitLoSOccluders(state, v1_0Ruleset.statusFlags, [rifleman.id, ht4.id]),
+    });
+    assert.equal(tangentLoS.status, "CLEAR", "Tangent unit-to-unit ray must be CLEAR (never PARTIAL/Cover)");
+    const tangentCover = evaluateTargetCover25D({
+      observerProfile: rifleman,
+      observerState: state.units[rifleman.id]!,
+      targetProfile: ht4,
+      targetState: state.units[ht4.id]!,
+      terrain: state.terrain,
+      statusFlags: v1_0Ruleset.statusFlags,
+      los: tangentLoS,
+    });
+    assert.equal(tangentCover.hasCover, false, "Interposing unit body-cores must NEVER grant Cover");
+
+    // E. Move LoS ghost never self-blocks against its own pre-move body!
+    state.units[dc.id] = { x: 34, y: 34, z: 0, rot: 180, markers: {}, flags: [] };
+    state.units[rifleman.id] = { x: 18, y: 12, z: 0, rot: 0, markers: {}, flags: [] };
+    state.units[ht4.id] = { x: 18, y: 20, z: 0, rot: 180, markers: {}, flags: [] };
+    const ghostMoveLoS = computeMoveLoSSightlines({
+      state,
+      ruleset: v1_0Ruleset,
+      unitId: rifleman.id,
+      // Ghost parked directly behind rifleman's own pre-move (18, 12) position along the ray to HT4 (18, 20)
+      originPos: { x: 18, y: 7, z: 0, rot: 0 },
+      originStage: "move",
+    });
+    assert.ok(ghostMoveLoS);
+    assert.ok(
+      ghostMoveLoS.targets.some((t) => t.targetUnitId === ht4.id),
+      "stagedMove / Move LoS ghost must exclude activeUnitId's pre-move body so it never self-blocks"
+    );
+
+    // F. Radial BLAST splash is NOT blocked by interposing unit body-cores!
+    state.units[rifleman.id] = { x: 2, y: 12, z: 0, rot: 0, markers: {}, flags: [] };
+    state.units[sr.id] = { x: 18, y: 8, z: 0, rot: 0, markers: { sin: 6 }, flags: [] };
+    state.units[dc.id] = { x: 18, y: 16.0, z: 0, rot: 180, markers: {}, flags: [] };
+    state.units[ht4.id] = { x: 18, y: 17.4, z: 0, rot: 180, markers: {}, flags: [] }; // directly behind DC, inside BLAST 3" of (18, 15.0)
+    const blastLegalPreview = buildCombatPreviewContext({
+      state,
+      ruleset: v1_0Ruleset,
+      attackerId: sr.id,
+      action: bi3,
+      targetPoint: { x: 18, y: 15.0, z: 0 },
+    });
+    assert.equal(blastLegalPreview?.legality.legal, true);
+    const blastHitIds = new Set((blastLegalPreview?.blastPreview?.hits ?? []).map((h) => h.unitId));
+    assert.equal(blastHitIds.has(dc.id), true, "DC inside BLAST 3\" must be hit");
+    assert.equal(
+      blastHitIds.has(ht4.id),
+      true,
+      "HT4 directly behind DC inside BLAST 3\" must still be hit (unit bodies do NOT block radial BLAST splash)"
+    );
+    // Sanity check buildUnitLoSOccluders helper directly excludes OoA units
+    const ooaCheck = buildUnitLoSOccluders({
+      units: [
+        { profile: dc, state: { ...state.units[dc.id]!, flags: ["ooa"] } },
+        { profile: ht4, state: state.units[ht4.id]! },
+      ],
+      statusFlags: v1_0Ruleset.statusFlags,
+    });
+    assert.equal(ooaCheck.length, 1);
+    assert.equal(ooaCheck[0].id, ht4.id);
+  });
+
+  it("10. Pass C-4: Ground mode defaults ON for non-Grenade BLAST (Burning Inferno), OFF for Gas Grenades, and 3-Sin Burning Inferno omits IGNORE ARMOUR on Ground Point previews while applying it on direct enemy model targets", () => {
+    const bench = getProvingGroundBench("sloth_6c");
+    assert.ok(bench);
+    const state = bench.buildState();
+    state.terrain = [];
+
+    const sr = state.rosters.south.profiles.find((p) => p.code === "SR")!;
+    const pr = state.rosters.south.profiles.find((p) => p.code === "PR")!;
+    const ahi = state.rosters.north.profiles.find((p) => p.code === "AHI")!; // Armored Heavy Infantry (-2 non-IMPERVIOUS armour)
+    assert.ok(sr && pr && ahi, "Expected SR, PR, and AHI in sloth_6c");
+
+    state.units[sr.id] = { x: 18, y: 10, z: 0, rot: 0, markers: { sin: 6 }, flags: [] };
+    state.units[ahi.id] = { x: 18, y: 20, z: 0, rot: 180, markers: {}, flags: [] };
+
+    const srActions = extractUnitCombatActions(state, v1_0Ruleset, sr.id, { ignoreActivationLocks: true });
+    const bi3 = srActions.find((a) => a.actionKey === "spell:up_goetic_burninginferno:3")!;
+    assert.ok(bi3);
+    assert.equal(
+      shouldDefaultGroundTargetMode(bi3),
+      true,
+      "Non-Grenade BLAST (Burning Inferno) must default groundTargetMode = true"
+    );
+
+    const prActions = extractUnitCombatActions(state, v1_0Ruleset, pr.id, { ignoreActivationLocks: true });
+    const gasGrenade = prActions.find((a) => /gas grenade/i.test(a.shortLabel));
+    assert.ok(gasGrenade, "Expected Gas Grenades on Praetor [PR]");
+    assert.equal(gasGrenade.isGrenade, true);
+    assert.equal(gasGrenade.allowGroundPointTarget, false);
+    assert.equal(
+      shouldDefaultGroundTargetMode(gasGrenade),
+      false,
+      "BLAST Grenades must force groundTargetMode = false"
+    );
+
+    // Direct enemy model target with 3-Sin Burning Inferno -> applies IGNORE ARMOUR (netFlatMod === 0 vs -2 armour)
+    const directPreview = buildCombatPreviewContext({
+      state,
+      ruleset: v1_0Ruleset,
+      attackerId: sr.id,
+      action: bi3,
+      targetUnitId: ahi.id,
+    });
+    assert.ok(directPreview?.legality.legal);
+    assert.equal(
+      directPreview.targetDefense?.netInjuryOnNormal.netFlatMod,
+      0,
+      "Direct 3-Sin Burning Inferno target must apply IGNORE ARMOUR (armour -2 -> 0)"
+    );
+    assert.equal(directPreview.affectedTargets?.[0]?.getsDirectOrScatterBaseHitBonus, true);
+
+    // Ground Point target (even on AHI's visible front base rim at y=19.4, outside AHI's 0.394" body core!) -> omits IGNORE ARMOUR (AP only: -2 -> -1)
+    const groundPreview = buildCombatPreviewContext({
+      state,
+      ruleset: v1_0Ruleset,
+      attackerId: sr.id,
+      action: bi3,
+      targetPoint: { x: 18, y: 19.4, z: 0 },
+    });
+    assert.ok(groundPreview?.legality.legal);
+    assert.equal(
+      groundPreview.targetDefense?.netInjuryOnNormal.netFlatMod,
+      -1,
+      "Ground Point 3-Sin Burning Inferno must NOT apply IGNORE ARMOUR (only ARMOUR PIERCING: -2 -> -1)"
+    );
+    const ahiAffected = groundPreview.affectedTargets?.find((t) => t.unitId === ahi.id);
+    assert.ok(ahiAffected);
+    assert.equal(ahiAffected.getsDirectOrScatterBaseHitBonus, false);
+    assert.equal(ahiAffected.defense.netInjuryOnNormal.netFlatMod, -1);
+    assert.ok(
+      directPreview.odds!.outOfActionProb > groundPreview.odds!.outOfActionProb,
+      "Direct-hit IGNORE ARMOUR must have strictly higher Kill % than Ground-Point AP-only splash"
+    );
   });
 });

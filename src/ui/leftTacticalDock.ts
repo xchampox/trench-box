@@ -1,5 +1,6 @@
 import { formatSignedInches, type LiveCanvasDragGhost } from "../engine/canvas/canvasTypes";
 import {
+  collectMatchStateUnitLoSOccluders,
   computeLoS25D,
   getBaseRadiiInches,
   isUnitNonBlocking,
@@ -891,6 +892,11 @@ export class LeftTacticalDock {
       terrain: state.terrain,
       statusFlags: ruleset.statusFlags,
       infiniteHeightTags: ruleset.los?.infiniteHeightTags,
+      unitOccluders: collectMatchStateUnitLoSOccluders(
+        state,
+        ruleset.statusFlags,
+        [obsProfile.id, tgtProfile.id]
+      ),
     });
 
     // Update header badges & metrics
@@ -1076,6 +1082,7 @@ export class LeftTacticalDock {
           blastRadiusPx,
           attackerBaseRadiusPx,
           targetLocked: true,
+          activeDeckUnitId: combatPanel.getActiveDeckUnitId(),
         },
         preview
       );
@@ -1114,6 +1121,7 @@ export class LeftTacticalDock {
         blastRadiusPx,
         attackerBaseRadiusPx,
         targetLocked: false,
+        activeDeckUnitId: combatPanel.getActiveDeckUnitId(),
       },
       preview
     );

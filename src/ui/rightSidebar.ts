@@ -12,6 +12,7 @@ import {
   rollDicePool,
 } from "../engine/dice";
 import {
+  collectMatchStateUnitLoSOccluders,
   computeLoS25D,
   formatAuraRadiiInput,
   formatBaseLabel,
@@ -2933,6 +2934,11 @@ export class RightSidebar {
       targetState: tgtState,
       terrain: state.terrain,
       statusFlags: this.store.getRuleset().statusFlags,
+      unitOccluders: collectMatchStateUnitLoSOccluders(
+        state,
+        this.store.getRuleset().statusFlags,
+        [obsProfile.id, tgtProfile.id]
+      ),
     });
 
     const statusClass =

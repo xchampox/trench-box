@@ -1,6 +1,6 @@
 import { computeInjuryOdds, type KeepDiceCount } from "../../engine/diceOdds";
 import {
-  areBasesOverlapping2D, baseSupportRadiusInWorldDir, computeLoS25D, computePointToPointLoS25D,
+  areBasesOverlapping2D, baseSupportRadiusInWorldDir, collectMatchStateUnitLoSOccluders, computeLoS25D, computePointToPointLoS25D,
   distance2D, evaluateMovePath3D, evaluateTargetCover25D, getEffectiveSilhouetteHeight,
   isBaseOnOrInUnifiedTerrain, isUnitNonBlocking, measureBaseEdgeGap2D, measureBaseEdgeGap3D,
   polygonCentroid, roundCoord, type UnitFootprint3D,
@@ -176,10 +176,16 @@ function evaluateBestAttackForActiveUnit(
   const enemies = listAliveUnits(state, ruleset, oppSide);
   // Pre-cache LoS visibility per enemy once across all weapon/spell options
   const enemyLosBlocked = new Map<string, boolean>();
+  const aiUnitOccluders = collectMatchStateUnitLoSOccluders(
+    state,
+    ruleset.statusFlags,
+    [profile.id]
+  );
   for (const e of enemies) {
     const los = computeLoS25D({
       observerProfile: profile, observerState: uState, targetProfile: e.profile, targetState: e.uState,
       terrain: state.terrain, statusFlags: ruleset.statusFlags, infiniteHeightTags: ruleset.los?.infiniteHeightTags,
+      unitOccluders: aiUnitOccluders,
     });
     enemyLosBlocked.set(e.profile.id, los.status === "BLOCKED");
   }
@@ -395,7 +401,11 @@ function findBestMoveDestination(input: {
       if (!preferRanged) score += Math.max(0, 2.2 - d * 0.08);
       if (d <= 24) {
         const candState: UnitState = { ...uState, x: pos.x, y: pos.y, z };
-        if (computeLoS25D({ observerProfile: profile, observerState: candState, targetProfile: nearestEnemy.profile, targetState: nearestEnemy.uState, terrain: state.terrain, statusFlags: ruleset.statusFlags }).status !== "BLOCKED") {
+        if (computeLoS25D({
+          observerProfile: profile, observerState: candState, targetProfile: nearestEnemy.profile, targetState: nearestEnemy.uState,
+          terrain: state.terrain, statusFlags: ruleset.statusFlags,
+          unitOccluders: collectMatchStateUnitLoSOccluders(state, ruleset.statusFlags, [profile.id, nearestEnemy.profile.id]),
+        }).status !== "BLOCKED") {
           if (preferRanged) score += 1.4;
           if (evaluateTargetCover25D({
             observerProfile: nearestEnemy.profile, observerState: nearestEnemy.uState, targetProfile: profile, targetState: candState,

@@ -7,6 +7,7 @@ import {
   areBaseAndPolygonOverlapping2D,
   areBasesOverlapping2D,
   baseSupportRadiusInWorldDir,
+  collectMatchStateUnitLoSOccluders,
   computeLoS25D,
   distanceToPolygonEdges,
   doesImpassableOrBarrierBlockAtZ,
@@ -1257,6 +1258,11 @@ export function validateDeploymentPlacement(
         targetState: candState,
         terrain: state.terrain,
         statusFlags: ruleset.statusFlags,
+        unitOccluders: collectMatchStateUnitLoSOccluders(
+          state,
+          ruleset.statusFlags,
+          [enemyProf.id, profile.id]
+        ),
       });
       if (los.status !== "BLOCKED") {
         if (inNormalBand) {

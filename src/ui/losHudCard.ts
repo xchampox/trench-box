@@ -1,5 +1,8 @@
 import { formatSignedInches } from "../engine/canvas";
-import { computeLoS25D } from "../engine/geometry";
+import {
+  collectMatchStateUnitLoSOccluders,
+  computeLoS25D,
+} from "../engine/geometry";
 import { LoSSliceRenderer } from "../engine/losSlice";
 import type { EngineStore } from "../engine/state";
 import type { LoSStatus } from "../engine/types";
@@ -208,6 +211,11 @@ export class LoSHudCard {
       targetState: tgtState,
       terrain: state.terrain,
       statusFlags: this.store.getRuleset().statusFlags,
+      unitOccluders: collectMatchStateUnitLoSOccluders(
+        state,
+        this.store.getRuleset().statusFlags,
+        [obsProfile.id, tgtProfile.id]
+      ),
     });
 
     const statusClass =

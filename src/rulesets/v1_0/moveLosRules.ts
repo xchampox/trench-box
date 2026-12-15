@@ -1,4 +1,5 @@
 import {
+  collectMatchStateUnitLoSOccluders,
   computeLoS25D,
   distance2D,
   evaluateTargetCover25D,
@@ -130,6 +131,12 @@ export function computeMoveLoSSightlines(
   const infiniteHeightTags = ruleset.los?.infiniteHeightTags;
 
   const targets: MoveLoSSightlineTarget[] = [];
+  // Exclude active moving unit's pre-move body so a unit never blocks its own stagedMove / Move LoS ghost!
+  const unitOccluders = collectMatchStateUnitLoSOccluders(
+    state,
+    ruleset.statusFlags,
+    [unitId]
+  );
 
   for (const targetProfile of state.rosters[oppSide].profiles) {
     const targetState = state.units[targetProfile.id];
@@ -153,6 +160,7 @@ export function computeMoveLoSSightlines(
       terrain: state.terrain,
       statusFlags: ruleset.statusFlags,
       infiniteHeightTags,
+      unitOccluders,
     });
 
     if (los.status === "BLOCKED") continue;

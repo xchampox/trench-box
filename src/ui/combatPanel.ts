@@ -8,6 +8,7 @@ import {
 } from "../engine/combat";
 import { formatOddsPercent } from "../engine/diceOdds";
 import {
+  collectMatchStateUnitLoSOccluders,
   computeLoS25D,
   computeUnitToPointLoS25D,
   isUnitNonBlocking,
@@ -174,6 +175,19 @@ function parseManualDiceCsv(raw: string): number[] | null {
   return nums.length > 0 ? nums : null;
 }
 
+export function shouldDefaultGroundTargetMode(
+  action: Pick<
+    UnitCombatActionOption,
+    "allowGroundPointTarget" | "isGrenade" | "parsed"
+  >
+): boolean {
+  return Boolean(
+    action.allowGroundPointTarget &&
+      !action.isGrenade &&
+      action.parsed.blastRadiusInches > 0
+  );
+}
+
 export interface CombatPanelCallbacks {
   onToast: (message: string, tone?: ToastTone) => void;
   onTogglesChanged?: () => void;
@@ -220,6 +234,8 @@ export class CombatPanel {
   private manualLedgeFallInjByUnit: Record<string, string> = {};
 
   private lastAttackSignature = "";
+  private activeDeckUnitId: string | null = null;
+  private lastAffectedTargetIds: string[] = [];
 
   constructor(
     canvasStageContainer: HTMLElement,
@@ -423,7 +439,7 @@ export class CombatPanel {
       isOffHand: chosen.isOffHand,
       sinCost: chosen.sinCostFixed,
       sinDeductions: opts?.sinDeductions,
-      groundTargetMode: false,
+      groundTargetMode: shouldDefaultGroundTargetMode(chosen),
       lockedTargetUnitId: null,
       lockedTargetPoint: null,
       lockedExtraTargetIds: [],
@@ -438,9 +454,42 @@ export class CombatPanel {
     return structuredClone(this.perTargetModifiers);
   }
 
+  getActiveDeckUnitId(): string | null {
+    return this.activeDeckUnitId;
+  }
+
+  setActiveDeckUnitId(unitId: string | null): void {
+    const next = unitId || null;
+    if (this.activeDeckUnitId === next) return;
+    this.activeDeckUnitId = next;
+    this.panelEl
+      .querySelectorAll<HTMLElement>("[data-cbt-target-row]")
+      .forEach((row) => {
+        row.classList.toggle(
+          "is-deck-active",
+          Boolean(next && row.dataset.cbtTargetRow === next)
+        );
+      });
+    this.callbacks.onTogglesChanged?.();
+  }
+
+  cycleDeckCard(delta: -1 | 1): boolean {
+    if (!this.isOpen() || this.lastAffectedTargetIds.length < 2) return false;
+    const len = this.lastAffectedTargetIds.length;
+    const curIdx = this.activeDeckUnitId
+      ? this.lastAffectedTargetIds.indexOf(this.activeDeckUnitId)
+      : 0;
+    const baseIdx = curIdx >= 0 ? curIdx : 0;
+    const nextIdx = (baseIdx + delta + len) % len;
+    this.setActiveDeckUnitId(this.lastAffectedTargetIds[nextIdx]);
+    return true;
+  }
+
   private resetTogglesForNewAction(): void {
     this.toggles = {};
     this.perTargetModifiers = {};
+    this.activeDeckUnitId = null;
+    this.lastAffectedTargetIds = [];
     this.attackerSinAlloc = {};
     this.attackerSinSeeded = false;
     this.defenderSerpentSinAlloc = {};
@@ -547,7 +596,12 @@ export class CombatPanel {
       ct.lockedTargetPoint ?? null;
 
     if (!targetUnitId && !targetPoint) {
-      if (ct.groundTargetMode && action.allowGroundPointTarget && cursorWorld) {
+      if (
+        ct.groundTargetMode &&
+        action.allowGroundPointTarget &&
+        !action.isGrenade &&
+        cursorWorld
+      ) {
         targetPoint = {
           x: cursorWorld.x,
           y: cursorWorld.y,
@@ -561,6 +615,7 @@ export class CombatPanel {
         targetUnitId = hoveredUnitId;
       } else if (
         action.allowGroundPointTarget &&
+        !action.isGrenade &&
         !hoveredUnitId &&
         cursorWorld
       ) {
@@ -648,6 +703,11 @@ export class CombatPanel {
         terrain: state.terrain,
         statusFlags: ruleset.statusFlags,
         infiniteHeightTags: ruleset.los?.infiniteHeightTags,
+        unitOccluders: collectMatchStateUnitLoSOccluders(
+          state,
+          ruleset.statusFlags,
+          [atkProfile.id, preview.targetUnit.profile.id]
+        ),
       });
       fromWorld = los.p1;
       toWorld = los.p2;
@@ -659,6 +719,11 @@ export class CombatPanel {
         terrain: state.terrain,
         statusFlags: ruleset.statusFlags,
         infiniteHeightTags: ruleset.los?.infiniteHeightTags,
+        unitOccluders: collectMatchStateUnitLoSOccluders(
+          state,
+          ruleset.statusFlags,
+          [atkProfile.id]
+        ),
       });
       fromWorld = ptLos.p1;
       toWorld = ptLos.p2;
@@ -781,6 +846,32 @@ export class CombatPanel {
       ? this.store.findUnitProfile(picked.unitId)
       : undefined;
 
+    // Ground-target mode (non-Grenade BLAST): board clicks immediately place/update ground AoEs
+    // without magnetically snapping to unit bases.
+    if (
+      action.allowGroundPointTarget &&
+      !action.isGrenade &&
+      ct.groundTargetMode
+    ) {
+      const z = resolveGroundPointElevationZ(
+        picked.worldPoint,
+        state.terrain,
+        ruleset.los
+      );
+      this.activeDeckUnitId = null;
+      this.store.patchCombatTargeting({
+        lockedTargetUnitId: null,
+        lockedTargetPoint: {
+          x: Number(picked.worldPoint.x.toFixed(2)),
+          y: Number(picked.worldPoint.y.toFixed(2)),
+          z,
+        },
+        lockedExtraTargetIds: [],
+      });
+      this.callbacks.onFocusRequested?.();
+      return true;
+    }
+
     if (picked.unitId) {
       this.store.selectEntity(
         { kind: "unit", id: picked.unitId },
@@ -793,8 +884,7 @@ export class CombatPanel {
 
     if (
       picked.unitId &&
-      picked.unitId !== ct.attackerId &&
-      !ct.groundTargetMode
+      picked.unitId !== ct.attackerId
     ) {
       // Clicking a non-target-side unit exits Targeting Mode cleanly instead of locking selection
       if (attackerProfile && pickedProfile) {
@@ -826,31 +916,10 @@ export class CombatPanel {
         return true;
       }
 
+      this.activeDeckUnitId = picked.unitId;
       this.store.patchCombatTargeting({
         lockedTargetUnitId: picked.unitId,
         lockedTargetPoint: null,
-        lockedExtraTargetIds: [],
-      });
-      this.callbacks.onFocusRequested?.();
-      return true;
-    }
-
-    if (
-      action.allowGroundPointTarget &&
-      ct.groundTargetMode
-    ) {
-      const z = resolveGroundPointElevationZ(
-        picked.worldPoint,
-        state.terrain,
-        ruleset.los
-      );
-      this.store.patchCombatTargeting({
-        lockedTargetUnitId: null,
-        lockedTargetPoint: {
-          x: Number(picked.worldPoint.x.toFixed(2)),
-          y: Number(picked.worldPoint.y.toFixed(2)),
-          z,
-        },
         lockedExtraTargetIds: [],
       });
       this.callbacks.onFocusRequested?.();
@@ -1336,6 +1405,8 @@ export class CombatPanel {
       this.showingTaediumUnitId = null;
       this.panelEl.classList.add("hidden");
       this.lastAttackSignature = "";
+      this.activeDeckUnitId = null;
+      this.lastAffectedTargetIds = [];
       this.attackerSinSeeded = false;
       this.defenderSerpentSinSeeded = false;
       this.defenderOracleSinSeeded = false;
@@ -1410,7 +1481,8 @@ export class CombatPanel {
         });
 
     const affectedTargetRows: AffectedTargetInjuryPreview[] = preview
-      ? buildAffectedTargetInjuryPreviews({
+      ? preview.affectedTargets ??
+        buildAffectedTargetInjuryPreviews({
           state,
           ruleset,
           preview,
@@ -1419,6 +1491,16 @@ export class CombatPanel {
           oracleBeastCloakUsed: this.oracleBeastCloakUsed,
         })
       : [];
+
+    this.lastAffectedTargetIds = affectedTargetRows.map((r) => r.unitId);
+    if (this.lastAffectedTargetIds.length === 0) {
+      this.activeDeckUnitId = null;
+    } else if (
+      !this.activeDeckUnitId ||
+      !this.lastAffectedTargetIds.includes(this.activeDeckUnitId)
+    ) {
+      this.activeDeckUnitId = this.lastAffectedTargetIds[0];
+    }
 
     // Keep stored per-target modifiers clamped to live capacities for currently affected targets
     for (const row of affectedTargetRows) {
@@ -1475,10 +1557,11 @@ export class CombatPanel {
         odds.netFlatMod >= 0 ? `+${odds.netFlatMod}` : `${odds.netFlatMod}`
       })`;
 
+      const isDeckActive = uid === this.activeDeckUnitId;
       return `
         <div class="cbt-target-row${
           row.isFriendlyToAttacker ? " is-friendly" : ""
-        }" data-cbt-target-row="${escapeHtml(
+        }${isDeckActive ? " is-deck-active" : ""}" data-cbt-target-row="${escapeHtml(
         uid
       )}" data-cbt-target-code="${escapeHtml(row.profile.code)}">
           ${badgeHtml}
@@ -1680,11 +1763,9 @@ export class CombatPanel {
               .join("")}
           </select>
           ${
-            action.allowGroundPointTarget
+            action.allowGroundPointTarget && !action.isGrenade
               ? `<button type="button" id="cbt-ground-mode-btn" class="mini-btn ${
-                  ct.groundTargetMode || ct.lockedTargetPoint
-                    ? "primary-mini"
-                    : ""
+                  ct.groundTargetMode ? "primary-mini" : ""
                 }" title="Target a 1mm visible battlefield ground point">⊕ Ground Pt</button>`
               : ""
           }
@@ -2275,11 +2356,9 @@ export class CombatPanel {
               .join("")}
           </select>
           ${
-            action.allowGroundPointTarget
+            action.allowGroundPointTarget && !action.isGrenade
               ? `<button type="button" id="cbt-ground-mode-btn" class="mini-btn ${
-                  ct.groundTargetMode || ct.lockedTargetPoint
-                    ? "primary-mini"
-                    : ""
+                  ct.groundTargetMode ? "primary-mini" : ""
                 }" title="Target a 1mm visible battlefield ground point">⊕ Ground</button>`
               : ""
           }
@@ -2810,6 +2889,7 @@ export class CombatPanel {
         ).find((a) => a.actionKey === nextKey);
         if (!nextAct) return;
         this.resetTogglesForNewAction();
+        const defaultGround = shouldDefaultGroundTargetMode(nextAct);
         this.store.setCombatTargeting({
           attackerId: ct.attackerId,
           actionMode: nextAct.actionMode,
@@ -2817,8 +2897,8 @@ export class CombatPanel {
           menuGroup: ct.menuGroup,
           isOffHand: nextAct.isOffHand,
           sinCost: nextAct.sinCostFixed,
-          groundTargetMode: false,
-          lockedTargetUnitId: ct.lockedTargetUnitId,
+          groundTargetMode: defaultGround,
+          lockedTargetUnitId: defaultGround ? null : ct.lockedTargetUnitId,
           lockedTargetPoint: null,
           lockedExtraTargetIds: [],
           subAttackIndex: 1,
@@ -2831,6 +2911,7 @@ export class CombatPanel {
       ?.addEventListener("change", (e) => {
         this.pendingManualLedgeChecks = [];
         const val = (e.target as HTMLSelectElement).value || null;
+        this.activeDeckUnitId = val;
         if (val) {
           this.store.selectEntity(
             { kind: "unit", id: val },
@@ -2851,9 +2932,12 @@ export class CombatPanel {
     this.panelEl
       .querySelector<HTMLButtonElement>("#cbt-ground-mode-btn")
       ?.addEventListener("click", () => {
+        if (!action.allowGroundPointTarget || action.isGrenade) return;
+        const nextGround = !ct.groundTargetMode;
         this.store.patchCombatTargeting({
-          groundTargetMode: !ct.groundTargetMode,
-          lockedTargetUnitId: null,
+          groundTargetMode: nextGround,
+          lockedTargetUnitId: nextGround ? null : ct.lockedTargetUnitId,
+          lockedTargetPoint: nextGround ? ct.lockedTargetPoint : null,
         });
       });
 
@@ -2909,6 +2993,9 @@ export class CombatPanel {
             `#${targetId}`
           );
           if (!input || input.disabled) return;
+          if (input.dataset.ptUid) {
+            this.activeDeckUnitId = input.dataset.ptUid;
+          }
           const min = readInputBoundAttr(input, "min");
           const max = readInputBoundAttr(input, "max");
           const step = readInputBoundAttr(input, "step");
@@ -2949,6 +3036,23 @@ export class CombatPanel {
       this.scatterAngleDeg = ((v % 360) + 360) % 360;
     });
 
+    // Bind per-target row hover/click so ANY interaction syncs the stacked XcomHoverCard front card live
+    this.panelEl
+      .querySelectorAll<HTMLElement>("[data-cbt-target-row]")
+      .forEach((row) => {
+        const uid = row.dataset.cbtTargetRow;
+        if (!uid) return;
+        row.addEventListener("pointerenter", () => {
+          this.setActiveDeckUnitId(uid);
+        });
+        row.addEventListener("mouseenter", () => {
+          this.setActiveDeckUnitId(uid);
+        });
+        row.addEventListener("click", () => {
+          this.setActiveDeckUnitId(uid);
+        });
+      });
+
     // Bind per-target injury steppers (`Blood /N`, `Bless /N`, `±InjD`, `±Flat`)
     this.panelEl
       .querySelectorAll<HTMLInputElement>("input[data-pt-uid][data-pt-field]")
@@ -2962,8 +3066,12 @@ export class CombatPanel {
           | undefined;
         if (!uid || !field) return;
         this.syncStepperArrowStates(el);
+        el.addEventListener("focus", () => {
+          this.setActiveDeckUnitId(uid);
+        });
         el.addEventListener("input", () => {
           this.syncStepperArrowStates(el);
+          this.setActiveDeckUnitId(uid);
         });
         el.addEventListener("change", () => {
           const min = readInputBoundAttr(el, "min");
@@ -2979,6 +3087,7 @@ export class CombatPanel {
             ...prev,
             [field]: clamped,
           };
+          this.activeDeckUnitId = uid;
           this.render();
         });
       });
@@ -2995,6 +3104,7 @@ export class CombatPanel {
             ...prev,
             useBloodbath: !prev.useBloodbath,
           };
+          this.activeDeckUnitId = uid;
           this.render();
         });
       });

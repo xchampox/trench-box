@@ -5,6 +5,9 @@ import type {
   LoSResult25D,
   LoSStatus,
   LoSSuspendedSlab25D,
+  LoSUnitBodySpan25D,
+  LoSUnitOccluder25D,
+  MatchState,
   Point2D,
   StatusFlagDef,
   TerrainPiece,
@@ -14,11 +17,13 @@ import type {
 import {
   mmToInches,
   distance2D,
+  getBaseRadiiInches,
   baseSupportRadiusInWorldDir,
   sampleBasePerimeter,
   measureBaseEdgeGap2D,
   measureBaseEdgeGap3D,
   getEffectiveSilhouetteHeight,
+  isUnitNonBlocking,
   measureBaseToPolygonGap2D,
   pointInPolygon,
   collectSegmentEdgeParamTs,
@@ -39,6 +44,176 @@ export interface ComputeLoS25DInput {
   statusFlags: StatusFlagDef[];
   infiniteHeightTags?: readonly string[];
   ignoreTerrainIds?: ReadonlySet<string>;
+  /** Optional deployed, non-OoA interposing unit body-core occluders (observer & target always excluded). */
+  unitOccluders?: readonly LoSUnitOccluder25D[];
+}
+
+/**
+ * Computes a model's opaque 2.5D body-core radius (`baseRadius * 0.5`), representing torso mass
+ * while excluding base rims, arms, and overhanging weapons.
+ */
+export function getUnitBodyCoreRadiusInches(base: BaseShape): number {
+  const { rx, ry } = getBaseRadiiInches(base);
+  return Math.min(rx, ry) * 0.5;
+}
+
+function toExcludeIdSet(
+  excludeUnitIds?: ReadonlySet<string> | readonly string[]
+): ReadonlySet<string> | null {
+  if (!excludeUnitIds) return null;
+  if (Array.isArray(excludeUnitIds)) {
+    return excludeUnitIds.length > 0 ? new Set(excludeUnitIds) : null;
+  }
+  const set = excludeUnitIds as ReadonlySet<string>;
+  return set.size > 0 ? set : null;
+}
+
+/**
+ * Rules-agnostic builder converting deployed, non-OoA units into 2.5D vertical body-core cylinders.
+ */
+export function buildUnitLoSOccluders(input: {
+  units: ReadonlyArray<{ profile: UnitProfile; state: UnitState }>;
+  statusFlags: readonly StatusFlagDef[];
+  excludeUnitIds?: ReadonlySet<string> | readonly string[];
+}): LoSUnitOccluder25D[] {
+  const excl = toExcludeIdSet(input.excludeUnitIds);
+  const out: LoSUnitOccluder25D[] = [];
+  for (let i = 0; i < input.units.length; i++) {
+    const { profile, state } = input.units[i];
+    if (excl?.has(profile.id)) continue;
+    if (isUnitNonBlocking(state, input.statusFlags)) continue;
+    const coreRadius = getUnitBodyCoreRadiusInches(profile.base);
+    const bodyHeight = getEffectiveSilhouetteHeight(
+      profile,
+      state,
+      input.statusFlags as StatusFlagDef[]
+    );
+    if (coreRadius <= 1e-4 || bodyHeight <= 2 * LOS_EPSILON) continue;
+    out.push({
+      id: profile.id,
+      code: profile.code,
+      side: profile.side,
+      x: state.x,
+      y: state.y,
+      z: state.z,
+      coreRadius,
+      bodyHeight,
+    });
+  }
+  return out;
+}
+
+/**
+ * Rules-agnostic convenience helper collecting 2.5D body-core occluders from a `MatchState`.
+ */
+export function collectMatchStateUnitLoSOccluders(
+  state: MatchState,
+  statusFlags: readonly StatusFlagDef[],
+  excludeUnitIds?: ReadonlySet<string> | readonly string[]
+): LoSUnitOccluder25D[] {
+  const excl = toExcludeIdSet(excludeUnitIds);
+  const out: LoSUnitOccluder25D[] = [];
+  const rosters = [state.rosters.south.profiles, state.rosters.north.profiles];
+  for (let s = 0; s < rosters.length; s++) {
+    const list = rosters[s];
+    for (let i = 0; i < list.length; i++) {
+      const profile = list[i];
+      if (excl?.has(profile.id)) continue;
+      const uState = state.units[profile.id];
+      if (!uState || isUnitNonBlocking(uState, statusFlags)) continue;
+      const coreRadius = getUnitBodyCoreRadiusInches(profile.base);
+      const bodyHeight = getEffectiveSilhouetteHeight(
+        profile,
+        uState,
+        statusFlags as StatusFlagDef[]
+      );
+      if (coreRadius <= 1e-4 || bodyHeight <= 2 * LOS_EPSILON) continue;
+      out.push({
+        id: profile.id,
+        code: profile.code,
+        side: profile.side,
+        x: uState.x,
+        y: uState.y,
+        z: uState.z,
+        coreRadius,
+        bodyHeight,
+      });
+    }
+  }
+  return out;
+}
+
+function collectSegmentCircleParamTs(
+  p1: Point2D,
+  p2: Point2D,
+  cx: number,
+  cy: number,
+  radius: number,
+  outTs: number[]
+): boolean {
+  const dx = p2.x - p1.x;
+  const dy = p2.y - p1.y;
+  const a = dx * dx + dy * dy;
+  if (a <= 1e-10 || radius <= 1e-5) return false;
+  const fx = p1.x - cx;
+  const fy = p1.y - cy;
+  const b = 2 * (fx * dx + fy * dy);
+  const c = fx * fx + fy * fy - radius * radius;
+  const disc = b * b - 4 * a * c;
+  if (disc <= 1e-9) return false;
+  const sqrtDisc = Math.sqrt(disc);
+  const inv2a = 0.5 / a;
+  const t0 = (-b - sqrtDisc) * inv2a;
+  const t1 = (-b + sqrtDisc) * inv2a;
+  const tEnter = Math.max(0, t0);
+  const tExit = Math.min(1, t1);
+  if (tExit - tEnter <= 1e-6) return false;
+  outTs.push(tEnter, tExit);
+  return true;
+}
+
+function collectUnitBodiesAtPoint(
+  pt: Point2D,
+  unitOccluders: readonly LoSUnitOccluder25D[]
+): LoSUnitBodySpan25D[] {
+  if (unitOccluders.length === 0) return [];
+  const out: LoSUnitBodySpan25D[] = [];
+  for (let i = 0; i < unitOccluders.length; i++) {
+    const u = unitOccluders[i];
+    const dx = pt.x - u.x;
+    const dy = pt.y - u.y;
+    if (dx * dx + dy * dy < u.coreRadius * u.coreRadius - 1e-9) {
+      out.push({
+        bottomZ: u.z,
+        topZ: u.z + u.bodyHeight,
+        unitId: u.id,
+        code: u.code,
+        side: u.side,
+      });
+    }
+  }
+  return out;
+}
+
+function areUnitBodyListsEqual(
+  a: readonly LoSUnitBodySpan25D[] | undefined,
+  b: readonly LoSUnitBodySpan25D[] | undefined
+): boolean {
+  const la = a?.length ?? 0;
+  const lb = b?.length ?? 0;
+  if (la !== lb) return false;
+  for (let i = 0; i < la; i++) {
+    const ua = a![i];
+    const ub = b![i];
+    if (
+      ua.unitId !== ub.unitId ||
+      Math.abs(ua.bottomZ - ub.bottomZ) > 1e-6 ||
+      Math.abs(ua.topZ - ub.topZ) > 1e-6
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function filterIgnoredTerrainPieces(
@@ -191,7 +366,8 @@ function evaluateTargetVerticalVisibilityWindow(
   z2: number,
   h2: number,
   segLen: number,
-  intervals: readonly LoSInterval25D[]
+  intervals: readonly LoSInterval25D[],
+  includeUnitBodies = true
 ): {
   fullVisible: boolean;
   anyVisible: boolean;
@@ -283,6 +459,17 @@ function evaluateTargetVerticalVisibilityWindow(
     if (iv.slabs) {
       for (const slab of iv.slabs) {
         if (addShadowForRect(iv.dStart, iv.dEnd, slab.bottomZ, slab.topZ)) {
+          return {
+            fullVisible: false,
+            anyVisible: false,
+            minVisibleTargetZ: Number.POSITIVE_INFINITY,
+          };
+        }
+      }
+    }
+    if (includeUnitBodies && iv.unitBodies) {
+      for (const ub of iv.unitBodies) {
+        if (addShadowForRect(iv.dStart, iv.dEnd, ub.bottomZ, ub.topZ)) {
           return {
             fullVisible: false,
             anyVisible: false,
@@ -387,9 +574,16 @@ export function computeLoS25D(input: ComputeLoS25DInput): LoSResult25D {
     statusFlags,
     infiniteHeightTags = DEFAULT_INFINITE_HEIGHT_TAGS,
     ignoreTerrainIds,
+    unitOccluders: rawUnitOccluders,
   } = input;
   const terrain = filterIgnoredTerrainPieces(rawTerrain, ignoreTerrainIds);
   const infSet = new Set(infiniteHeightTags);
+  const unitOccluders: LoSUnitOccluder25D[] =
+    rawUnitOccluders && rawUnitOccluders.length > 0
+      ? rawUnitOccluders.filter(
+          (u) => u.id !== observerProfile.id && u.id !== targetProfile.id
+        )
+      : [];
 
   const gapInfo = measureBaseEdgeGap2D(
     {
@@ -574,7 +768,7 @@ export function computeLoS25D(input: ComputeLoS25DInput): LoSResult25D {
   const p2 = gapInfo.pointB;
   const segLen = Math.max(1e-5, distance2D(p1, p2));
 
-  // 1. Collect all intersection breakpoints t in [0, 1] across all terrain edges
+  // 1. Collect all intersection breakpoints t in [0, 1] across all terrain edges & interposing unit body-cores
   const rawTs: number[] = [0, 1];
   for (const piece of terrain) {
     const pts = piece.points;
@@ -583,6 +777,13 @@ export function computeLoS25D(input: ComputeLoS25DInput): LoSResult25D {
       const v0 = pts[i];
       const v1 = pts[(i + 1) % pts.length];
       collectSegmentEdgeParamTs(p1, p2, v0, v1, rawTs);
+    }
+  }
+  const intersectingUnits: LoSUnitOccluder25D[] = [];
+  for (let i = 0; i < unitOccluders.length; i++) {
+    const u = unitOccluders[i];
+    if (collectSegmentCircleParamTs(p1, p2, u.x, u.y, u.coreRadius, rawTs)) {
+      intersectingUnits.push(u);
     }
   }
 
@@ -618,6 +819,7 @@ export function computeLoS25D(input: ComputeLoS25DInput): LoSResult25D {
     };
 
     const elev = evaluateTerrainPointElevation(midPt, terrain, infSet);
+    const unitBodies = collectUnitBodiesAtPoint(midPt, intersectingUnits);
     const prev = intervals[intervals.length - 1];
     if (
       prev &&
@@ -625,7 +827,8 @@ export function computeLoS25D(input: ComputeLoS25DInput): LoSResult25D {
       Math.abs(prev.floorZ - elev.floorZ) < 1e-6 &&
       (prev.obstacleTop === elev.obstacleTop ||
         Math.abs(prev.obstacleTop - elev.obstacleTop) < 1e-6) &&
-      areSlabListsEqual(prev.slabs, elev.slabs)
+      areSlabListsEqual(prev.slabs, elev.slabs) &&
+      areUnitBodyListsEqual(prev.unitBodies, unitBodies)
     ) {
       prev.dEnd = dEnd;
     } else {
@@ -637,6 +840,7 @@ export function computeLoS25D(input: ComputeLoS25DInput): LoSResult25D {
         terrainId: elev.terrainId,
         label: elev.label,
         ...(elev.slabs.length > 0 ? { slabs: elev.slabs } : {}),
+        ...(unitBodies.length > 0 ? { unitBodies } : {}),
       });
     }
   }
@@ -696,6 +900,24 @@ export function computeLoS25D(input: ComputeLoS25DInput): LoSResult25D {
           }
         }
       }
+      if (iv.unitBodies) {
+        for (const ub of iv.unitBodies) {
+          const unitHit = clipRayAgainstRect(
+            iv.dStart,
+            iv.dEnd,
+            zStart,
+            zEnd,
+            ub.bottomZ,
+            ub.topZ
+          );
+          if (
+            unitHit &&
+            (!bestHit || unitHit.clipDist < bestHit.clipDist - 1e-6)
+          ) {
+            bestHit = unitHit;
+          }
+        }
+      }
       if (bestHit) {
         return {
           targetZ,
@@ -723,22 +945,89 @@ export function computeLoS25D(input: ComputeLoS25DInput): LoSResult25D {
     z2,
     h2,
     segLen,
-    intervals
+    intervals,
+    true
   );
+  const terrainVisWindow =
+    intersectingUnits.length > 0
+      ? evaluateTargetVerticalVisibilityWindow(
+          eyeZ,
+          z2,
+          h2,
+          segLen,
+          intervals,
+          false
+        )
+      : visWindow;
   const minVisibleTargetZ = visWindow.minVisibleTargetZ;
 
   let status: LoSStatus;
-  if (visWindow.fullVisible && topRay.clear && baseRay.clear) {
-    status = "CLEAR";
-  } else if (
+  if (
     visWindow.anyVisible ||
     topRay.clear ||
     midRay.clear ||
     baseRay.clear
   ) {
-    status = "PARTIAL";
+    // Interposing unit body-cores NEVER grant Cover / PARTIAL on their own;
+    // PARTIAL is reserved strictly for terrain obstruction.
+    if (terrainVisWindow.fullVisible) {
+      status = "CLEAR";
+    } else {
+      status = "PARTIAL";
+    }
   } else {
     status = "BLOCKED";
+    // For non-point target models blocked ONLY by interposing unit body-cores along p1->p2,
+    // verify whether either side of the target's body-core peeks past the interposing model
+    // (so a 25mm model cannot body-block a wider 50mm+ model behind it, while a 50mm+ model
+    // completely body-blocks a 25mm model tucked directly behind it).
+    if (intersectingUnits.length > 0 && terrainVisWindow.anyVisible) {
+      const targetCoreR = getUnitBodyCoreRadiusInches(targetProfile.base);
+      if (targetCoreR > 0.05) {
+        const dx = p2.x - p1.x;
+        const dy = p2.y - p1.y;
+        const len = Math.hypot(dx, dy);
+        if (len > 1e-5) {
+          const perpX = -dy / len;
+          const perpY = dx / len;
+          const off = targetCoreR * 0.9;
+          const leftPt: Point2D = {
+            x: targetState.x + perpX * off,
+            y: targetState.y + perpY * off,
+          };
+          const rightPt: Point2D = {
+            x: targetState.x - perpX * off,
+            y: targetState.y - perpY * off,
+          };
+          const leftStatus = evaluateSegmentSpanLoS25D(
+            p1,
+            eyeZ,
+            leftPt,
+            z2,
+            h2,
+            terrain,
+            infSet,
+            unitOccluders
+          );
+          const rightStatus =
+            leftStatus === "BLOCKED"
+              ? evaluateSegmentSpanLoS25D(
+                  p1,
+                  eyeZ,
+                  rightPt,
+                  z2,
+                  h2,
+                  terrain,
+                  infSet,
+                  unitOccluders
+                )
+              : leftStatus;
+          if (leftStatus !== "BLOCKED" || rightStatus !== "BLOCKED") {
+            status = terrainVisWindow.fullVisible ? "CLEAR" : "PARTIAL";
+          }
+        }
+      }
+    }
   }
 
   return {
@@ -816,7 +1105,8 @@ function evaluateSegmentSpanLoS25D(
   z2: number,
   h2: number,
   terrain: readonly TerrainPiece[],
-  infSet: ReadonlySet<string>
+  infSet: ReadonlySet<string>,
+  unitOccluders: readonly LoSUnitOccluder25D[] = []
 ): LoSStatus {
   const segLen = distance2D(p1, p2);
   if (segLen <= 1e-5) {
@@ -829,6 +1119,16 @@ function evaluateSegmentSpanLoS25D(
         (eyeZ > s.bottomZ + LOS_EPSILON && eyeZ < s.topZ - LOS_EPSILON) ||
         (Math.max(eyeZ, z2 + h2) > s.bottomZ + LOS_EPSILON &&
           Math.min(eyeZ, z2) < s.topZ - LOS_EPSILON)
+      ) {
+        return "BLOCKED";
+      }
+    }
+    const uBodies = collectUnitBodiesAtPoint(p1, unitOccluders);
+    for (const ub of uBodies) {
+      if (
+        (eyeZ > ub.bottomZ + LOS_EPSILON && eyeZ < ub.topZ - LOS_EPSILON) ||
+        (Math.max(eyeZ, z2 + h2) > ub.bottomZ + LOS_EPSILON &&
+          Math.min(eyeZ, z2) < ub.topZ - LOS_EPSILON)
       ) {
         return "BLOCKED";
       }
@@ -848,6 +1148,13 @@ function evaluateSegmentSpanLoS25D(
         pts[(i + 1) % pts.length],
         rawTs
       );
+    }
+  }
+  const intersectingUnits: LoSUnitOccluder25D[] = [];
+  for (let i = 0; i < unitOccluders.length; i++) {
+    const u = unitOccluders[i];
+    if (collectSegmentCircleParamTs(p1, p2, u.x, u.y, u.coreRadius, rawTs)) {
+      intersectingUnits.push(u);
     }
   }
   rawTs.sort((a, b) => a - b);
@@ -876,6 +1183,7 @@ function evaluateSegmentSpanLoS25D(
     if (!Number.isFinite(elev.obstacleTop)) {
       return "BLOCKED";
     }
+    const unitBodies = collectUnitBodiesAtPoint(midPt, intersectingUnits);
     intervals.push({
       dStart,
       dEnd,
@@ -884,6 +1192,7 @@ function evaluateSegmentSpanLoS25D(
       terrainId: elev.terrainId,
       label: elev.label,
       ...(elev.slabs.length > 0 ? { slabs: elev.slabs } : {}),
+      ...(unitBodies.length > 0 ? { unitBodies } : {}),
     });
   }
 
@@ -892,11 +1201,22 @@ function evaluateSegmentSpanLoS25D(
     z2,
     h2,
     segLen,
-    intervals
+    intervals,
+    true
   );
-  if (visWindow.fullVisible) return "CLEAR";
-  if (visWindow.anyVisible) return "PARTIAL";
-  return "BLOCKED";
+  if (!visWindow.anyVisible) return "BLOCKED";
+  if (intersectingUnits.length === 0) {
+    return visWindow.fullVisible ? "CLEAR" : "PARTIAL";
+  }
+  const terrainVis = evaluateTargetVerticalVisibilityWindow(
+    eyeZ,
+    z2,
+    h2,
+    segLen,
+    intervals,
+    false
+  );
+  return terrainVis.fullVisible ? "CLEAR" : "PARTIAL";
 }
 
 /**
@@ -911,6 +1231,7 @@ export function computeUnitToPointLoS25D(input: {
   statusFlags: readonly StatusFlagDef[];
   infiniteHeightTags?: readonly string[];
   ignoreTerrainIds?: ReadonlySet<string>;
+  unitOccluders?: readonly LoSUnitOccluder25D[];
 }): { p1: Point2D; p2: Point2D; horizGap: number; gap3D: number; status: LoSStatus } {
   const {
     observerProfile,
@@ -920,8 +1241,13 @@ export function computeUnitToPointLoS25D(input: {
     statusFlags,
     infiniteHeightTags = DEFAULT_INFINITE_HEIGHT_TAGS,
     ignoreTerrainIds,
+    unitOccluders: rawUnitOccluders,
   } = input;
   const terrain = filterIgnoredTerrainPieces(rawTerrain, ignoreTerrainIds);
+  const unitOccluders =
+    rawUnitOccluders && rawUnitOccluders.length > 0
+      ? rawUnitOccluders.filter((u) => u.id !== observerProfile.id)
+      : [];
   const closest = findClosestPointOnBasePerimeter2D(
     { x: targetPoint.x, y: targetPoint.y },
     {
@@ -945,7 +1271,8 @@ export function computeUnitToPointLoS25D(input: {
     targetPoint.z,
     0.04, // 1mm target spot (~0.0394")
     terrain,
-    new Set(infiniteHeightTags)
+    new Set(infiniteHeightTags),
+    unitOccluders
   );
   return {
     p1: closest.point,

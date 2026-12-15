@@ -263,7 +263,14 @@ export function bootstrap(): BootstrappedApp {
     onToast: (msg, tone) => showToast(msg, tone),
   });
 
-  const xcomHoverCard = new XcomHoverCard(canvasStageEl);
+  const xcomHoverCard = new XcomHoverCard(canvasStageEl, {
+    onSelectUnit: (uid) => {
+      combatPanel?.setActiveDeckUnitId(uid);
+    },
+    onCycle: (delta) => {
+      combatPanel?.cycleDeckCard(delta);
+    },
+  });
 
   const syncDockMountsAndSightline = (): void => {
     if (!leftTacticalDock) return;
@@ -1089,6 +1096,13 @@ export function bootstrap(): BootstrappedApp {
       e.preventDefault();
       store.toggleXRay();
       return;
+    }
+
+    if (!ctrlOrMeta && !e.altKey && (e.key === "[" || e.key === "]")) {
+      if (combatPanel?.cycleDeckCard(e.key === "]" ? 1 : -1)) {
+        e.preventDefault();
+        return;
+      }
     }
 
     if (!ctrlOrMeta && !e.altKey && e.key === "?") {

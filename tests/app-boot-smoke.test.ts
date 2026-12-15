@@ -521,6 +521,7 @@ function installDomHarnessFromIndexHtml(opts?: {
     return rafQueue.length;
   };
 
+  const winListeners = new Map<string, Array<(ev: unknown) => void>>();
   const winStub = {
     location: {
       href: `http://localhost:5173/${search}`,
@@ -542,8 +543,22 @@ function installDomHarnessFromIndexHtml(opts?: {
     innerWidth: 1440,
     innerHeight: 900,
     devicePixelRatio: 1,
-    addEventListener: () => {},
-    removeEventListener: () => {},
+    addEventListener: (type: string, fn: (ev: unknown) => void) => {
+      const arr = winListeners.get(type) ?? [];
+      arr.push(fn);
+      winListeners.set(type, arr);
+    },
+    removeEventListener: (type: string, fn: (ev: unknown) => void) => {
+      const arr = winListeners.get(type);
+      if (!arr) return;
+      const idx = arr.indexOf(fn);
+      if (idx >= 0) arr.splice(idx, 1);
+    },
+    dispatchEvent: (ev: { type: string; [k: string]: unknown }) => {
+      const arr = winListeners.get(ev.type) ?? [];
+      for (const fn of [...arr]) fn(ev);
+      return true;
+    },
     setTimeout: () => 0,
     clearTimeout: () => {},
     requestAnimationFrame: rafStub,
@@ -1472,6 +1487,262 @@ describe("App Boot Smoke — index.html Mount Parity, Synchronous Boot & Single 
       assert.ok(
         bhPlusButtons.length > 0 && bhPlusButtons.every((b) => b.disabled),
         "Fixed 1-Sin Black Heart '+' buttons must stay strictly disabled at 1/1"
+      );
+    } finally {
+      harness.cleanup();
+    }
+  });
+
+  it("7. Pass C-4 UI smoke: defaults Ground ON for Burning Inferno & hides it on Gas Grenades, omits IGNORE ARMOUR pill on Ground Points, renders stacked multi-target XcomHoverCard deck synced live to CombatPanel row edits, and cycles with [ / ] without affecting Tab", () => {
+    const harness = installDomHarnessFromIndexHtml({
+      search: "?bench=sloth_6c",
+    });
+    try {
+      const app = bootstrap();
+      harness.flushFramesAndObservers();
+
+      const st = app.store.getState();
+      st.terrain = [];
+      const sr = st.rosters.south.profiles.find((p) => p.code === "SR")!;
+      const pr = st.rosters.south.profiles.find((p) => p.code === "PR")!;
+      const ht4 = st.rosters.north.profiles.find((p) => p.code === "HT4")!;
+      const dc = st.rosters.north.profiles.find((p) => p.code === "DC")!;
+      const ahi = st.rosters.north.profiles.find((p) => p.code === "AHI")!;
+      assert.ok(sr && pr && ht4 && dc && ahi);
+
+      // Clear unrelated units away from lane
+      for (const side of ["south", "north"] as const) {
+        for (const p of st.rosters[side].profiles) {
+          if ([sr.id, pr.id, ht4.id, dc.id, ahi.id].includes(p.id)) continue;
+          if (st.units[p.id]) {
+            st.units[p.id]!.x = side === "south" ? 2 : 34;
+            st.units[p.id]!.y = side === "south" ? 2 : 34;
+          }
+        }
+      }
+
+      app.store.moveUnit(sr.id, 18, 10, 0);
+      app.store.moveUnit(pr.id, 6, 10, 0);
+      app.store.moveUnit(ht4.id, 18, 20, 0);
+      app.store.moveUnit(dc.id, 20.1, 20, 0);
+      app.store.moveUnit(ahi.id, 30, 20, 0);
+      st.units[sr.id]!.markers = { sin: 6 };
+      st.units[ht4.id]!.markers = { blood: 3, blessing: 1 };
+      st.units[ht4.id]!.flags = ["down"];
+      st.units[dc.id]!.markers = { blood: 3, blessing: 1 };
+      st.units[dc.id]!.flags = [];
+
+      // A. Opening Burning Inferno defaults groundTargetMode = true with ⊕ Ground toggled ON
+      app.store.startUnitActivation({
+        unitId: sr.id,
+        moveAllowanceInches: sr.move,
+        dashAllowanceInches: sr.move,
+      });
+      const openedBi = app.combatPanel.openForUnit(sr.id, {
+        preferredMode: "spell",
+        actionKey: "spell:up_goetic_burninginferno:3",
+      });
+      assert.equal(openedBi, true);
+      assert.equal(
+        app.store.getCombatTargeting()?.groundTargetMode,
+        true,
+        "Burning Inferno must default groundTargetMode = true"
+      );
+
+      const combatEl = app.combatPanel.getRootEl() as unknown as StubElement;
+      const xcomEl = app.xcomHoverCard.getRootEl() as unknown as StubElement;
+      const groundBtn = combatEl.querySelector("#cbt-ground-mode-btn");
+      assert.ok(groundBtn, "Expected ⊕ Ground button on Burning Inferno");
+      assert.ok(
+        groundBtn.classList.contains("primary-mini"),
+        "⊕ Ground button must render toggled ON by default for Burning Inferno"
+      );
+
+      // B. Unlocked hover on Ground Point over [HT4] + [DC]: pointer-events stay non-interactive & NO IGNORE ARMOUR pill!
+      app.leftTacticalDock.updateLiveHover({
+        screenPos: { x: 500, y: 360 },
+        worldPos: { x: 19.0, y: 20.0 },
+        hoveredUnitId: null,
+        activeDragGhost: null,
+      });
+      app.leftTacticalDock.refreshSightlineAndOdds(
+        app.combatPanel,
+        app.xcomHoverCard,
+        (wx, wy) => app.canvas.worldToScreen(wx, wy)
+      );
+      assert.equal(
+        xcomEl.classList.contains("is-deck-interactive"),
+        false,
+        "Unlocked XcomHoverCard must stay pointer-events: none (not interactive)"
+      );
+      assert.equal(
+        xcomEl.textContent.includes("IGNORE ARMOUR"),
+        false,
+        "Ground-point 3-Sin Burning Inferno preview must NOT show IGNORE ARMOUR pill"
+      );
+
+      // C. Clicking board while ⊕ Ground is ON places locked Ground Point without snapping to unit base
+      app.combatPanel.handleCanvasPick({
+        unitId: ht4.id,
+        worldPoint: { x: 19.0, y: 20.0 },
+      });
+      assert.equal(app.store.getCombatTargeting()?.lockedTargetUnitId, null);
+      assert.ok(app.store.getCombatTargeting()?.lockedTargetPoint);
+      assert.equal(
+        xcomEl.textContent.includes("IGNORE ARMOUR"),
+        false,
+        "Locked ground-point 3-Sin Burning Inferno must NOT show IGNORE ARMOUR pill"
+      );
+
+      // D. Selecting a specific enemy ([HT4]) in target dropdown switches to direct unit targeting & shows IGNORE ARMOUR (Direct)
+      const targetSelect = combatEl.querySelector("#cbt-target-select")!;
+      targetSelect.value = ht4.id;
+      targetSelect.dispatchEvent({ type: "change", target: targetSelect });
+      assert.equal(app.store.getCombatTargeting()?.groundTargetMode, false);
+      assert.equal(app.store.getCombatTargeting()?.lockedTargetUnitId, ht4.id);
+
+      // Stacked deck assertions (2 victims: HT4 + DC)
+      assert.ok(xcomEl.classList.contains("is-stacked"), "2+ targets must render stacked XcomHoverCard deck");
+      assert.ok(xcomEl.classList.contains("is-deck-interactive"), "Locked stacked deck must enable interactive tabs");
+      assert.equal(xcomEl.getAttribute("data-xcom-deck-count"), "2");
+      assert.equal(xcomEl.getAttribute("data-xcom-active-uid"), ht4.id);
+      assert.equal(xcomEl.querySelector("[data-xcom-deck-counter]")?.textContent.trim(), "1/2");
+      assert.ok(
+        xcomEl.textContent.includes("IGNORE ARMOUR (Direct)"),
+        "Primary direct 3-Sin Burning Inferno card must display IGNORE ARMOUR (Direct)"
+      );
+      assert.ok(
+        combatEl.querySelector(`[data-cbt-target-row="${ht4.id}"]`)?.classList.contains("is-deck-active"),
+        "Active front card must highlight matching [🎯 HT4] row"
+      );
+
+      // E. Keyboard `[` and `]` cycle cards cleanly WITHOUT touching Tab (X-Ray)!
+      const dispatchWinKey = (key: string, target?: unknown): void => {
+        (globalThis.window as unknown as { dispatchEvent: (e: unknown) => void }).dispatchEvent({
+          type: "keydown",
+          key,
+          code: key === "Tab" ? "Tab" : key,
+          ctrlKey: false,
+          metaKey: false,
+          altKey: false,
+          shiftKey: false,
+          repeat: false,
+          target: target ?? harness.body,
+          preventDefault: () => {},
+        });
+      };
+
+      const xrayBefore = app.store.getXRayToggled();
+      dispatchWinKey("]");
+      assert.equal(xcomEl.getAttribute("data-xcom-active-uid"), dc.id, "']' must advance stacked deck to victim #2 (DC)");
+      assert.equal(xcomEl.querySelector("[data-xcom-deck-counter]")?.textContent.trim(), "2/2");
+      assert.equal(
+        xcomEl.textContent.includes("IGNORE ARMOUR"),
+        false,
+        "Secondary splash victim [DC] card must NOT show IGNORE ARMOUR (Direct)"
+      );
+      assert.equal(app.store.getXRayToggled(), xrayBefore, "']' must not affect X-Ray state");
+
+      // Record DC's baseline Kill % before spending Blood
+      const extractKillPct = (): number => {
+        const m = xcomEl.textContent.match(/KILL \(OoA\)\s*(\d+(?:\.\d+)?)%/);
+        assert.ok(m, `Expected KILL (OoA) % in XcomHoverCard: ${xcomEl.textContent}`);
+        return Number.parseFloat(m[1]);
+      };
+      const dcKillBase = extractKillPct();
+
+      // Press `[` to flip back to HT4 (1/2)
+      dispatchWinKey("[");
+      assert.equal(xcomEl.getAttribute("data-xcom-active-uid"), ht4.id, "'[' must cycle stacked deck back to victim #1 (HT4)");
+      assert.equal(xcomEl.querySelector("[data-xcom-deck-counter]")?.textContent.trim(), "1/2");
+
+      // Clicking deck tab [DC] directly inside locked XcomHoverCard flips to [DC] & highlights [DC] row in CombatPanel
+      const dcTab = xcomEl.querySelector(`[data-xcom-deck-uid="${dc.id}"]`);
+      assert.ok(dcTab, "Expected clickable [DC] tab inside stacked XcomHoverCard deck");
+      dcTab.click();
+      assert.equal(xcomEl.getAttribute("data-xcom-active-uid"), dc.id);
+      assert.ok(
+        combatEl.querySelector(`[data-cbt-target-row="${dc.id}"]`)?.classList.contains("is-deck-active"),
+        "Clicking [DC] tab inside XcomHoverCard must highlight [DC] row in CombatPanel"
+      );
+
+      // Clicking ◄ nav button flips back to [HT4]
+      const prevNavBtn = xcomEl.querySelector('[data-xcom-deck-nav="-1"]');
+      assert.ok(prevNavBtn);
+      prevNavBtn.click();
+      assert.equal(xcomEl.getAttribute("data-xcom-active-uid"), ht4.id);
+
+      // Pressing `]` while focused inside an <input> must be ignored!
+      const fakeInput = new StubElement("input");
+      dispatchWinKey("]", fakeInput);
+      assert.equal(
+        xcomEl.getAttribute("data-xcom-active-uid"),
+        ht4.id,
+        "']' inside <input> must be ignored"
+      );
+
+      // Pressing Tab must still toggle X-Ray without changing the active deck card!
+      dispatchWinKey("Tab");
+      assert.equal(app.store.getXRayToggled(), !xrayBefore, "Tab must remain bound to X-Ray toggle");
+      assert.equal(xcomEl.getAttribute("data-xcom-active-uid"), ht4.id, "Tab must not cycle deck card");
+      dispatchWinKey("Tab");
+      assert.equal(app.store.getXRayToggled(), xrayBefore);
+
+      // F. Clicking Blood ▲ on victim #2 ([DC])'s row while [HT4] is active MUST immediately:
+      //    (1) flip XcomHoverCard front card to [DC], AND
+      //    (2) recompute & update [DC]'s live KILL % and +1 Blood pill!
+      const dcBloodInput = combatEl.querySelector(`input[data-pt-uid="${dc.id}"][data-pt-field="spendTargetBlood"]`);
+      assert.ok(dcBloodInput);
+      const dcBloodUpBtn = combatEl.querySelector(`.cbt-step-up[data-stepper-target="${dcBloodInput.id}"]`);
+      assert.ok(dcBloodUpBtn && !dcBloodUpBtn.disabled);
+      dcBloodUpBtn.click();
+
+      assert.equal(
+        xcomEl.getAttribute("data-xcom-active-uid"),
+        dc.id,
+        "Adjusting Blood ▲ on victim #2's row must flip XcomHoverCard to victim #2 ([DC])"
+      );
+      assert.equal(xcomEl.querySelector("[data-xcom-deck-counter]")?.textContent.trim(), "2/2");
+      assert.ok(
+        xcomEl.textContent.includes("+1 Blood"),
+        `Expected live '+1 Blood' pill on [DC] card, got: ${xcomEl.textContent}`
+      );
+      const dcKillBoosted = extractKillPct();
+      assert.ok(
+        dcKillBoosted > dcKillBase,
+        `Spending +1 Blood on [DC] must increase live KILL % (${dcKillBoosted}% > ${dcKillBase}%)`
+      );
+
+      // Toggling Bloodbath on victim #1 ([HT4], Down with 3 Blood) flips card back to [HT4] & shows Bloodbath pill!
+      const ht4BbBtn = combatEl.querySelector(`[data-pt-bloodbath="${ht4.id}"]`);
+      assert.ok(ht4BbBtn && !ht4BbBtn.disabled);
+      ht4BbBtn.click();
+      assert.equal(xcomEl.getAttribute("data-xcom-active-uid"), ht4.id);
+      assert.ok(
+        xcomEl.textContent.includes("Bloodbath"),
+        `Expected live Bloodbath pill on [HT4] card, got: ${xcomEl.textContent}`
+      );
+
+      // G. Opening Gas Grenades on Praetor [PR] hides ⊕ Ground completely and forces groundTargetMode = false
+      app.combatPanel.close();
+      app.store.startUnitActivation({
+        unitId: pr.id,
+        moveAllowanceInches: pr.move,
+        dashAllowanceInches: pr.move,
+      });
+      const openedGrenade = app.combatPanel.openForUnit(pr.id, {
+        preferredMode: "shoot",
+      });
+      assert.equal(openedGrenade, true);
+      assert.equal(
+        app.store.getCombatTargeting()?.groundTargetMode,
+        false,
+        "Gas Grenades must force groundTargetMode = false"
+      );
+      assert.equal(
+        combatEl.querySelector("#cbt-ground-mode-btn"),
+        null,
+        "⊕ Ground button must be completely hidden on BLAST Grenades"
       );
     } finally {
       harness.cleanup();

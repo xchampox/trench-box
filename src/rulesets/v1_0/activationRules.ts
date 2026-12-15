@@ -1,4 +1,5 @@
 import {
+  collectMatchStateUnitLoSOccluders,
   computeLoS25D,
   computeUnitCoverHugContacts,
   detectDangerousTerrainAtPosition,
@@ -1204,6 +1205,11 @@ export function computeDashRollModifiers(
         targetState: fu,
         terrain: state.terrain,
         statusFlags: ruleset.statusFlags,
+        unitOccluders: collectMatchStateUnitLoSOccluders(
+          state,
+          ruleset.statusFlags,
+          [profile.id, friend.id]
+        ),
       });
       if (los.gap3D <= 8.0 + 1e-4 && los.status !== "BLOCKED") {
         diceMod += 1;
@@ -1765,6 +1771,12 @@ export function evaluateChargeTargetCandidates(
 
   const out: ChargeTargetCandidate[] = [];
 
+  const chargeLoSOccluders = collectMatchStateUnitLoSOccluders(
+    state,
+    ruleset.statusFlags,
+    [charger.id]
+  );
+
   for (const enemy of activeEnemies) {
     const los = computeLoS25D({
       observerProfile: charger,
@@ -1773,6 +1785,7 @@ export function evaluateChargeTargetCandidates(
       targetState: enemy.state,
       terrain: state.terrain,
       statusFlags: ruleset.statusFlags,
+      unitOccluders: chargeLoSOccluders,
     });
 
     const isVisible = los.status !== "BLOCKED";
@@ -2101,6 +2114,11 @@ export function evaluateStartOfActivationHooks(
           targetState: otherState,
           terrain: state.terrain,
           statusFlags: ruleset.statusFlags,
+          unitOccluders: collectMatchStateUnitLoSOccluders(
+            state,
+            ruleset.statusFlags,
+            [profile.id, other.id]
+          ),
         });
         if (los.gap3D <= 18.0 + 1e-4 && los.status !== "BLOCKED") {
           if (!bestWretched || los.gap3D < bestWretched.gap3D) {

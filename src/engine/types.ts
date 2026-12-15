@@ -1124,6 +1124,27 @@ export interface LoSSuspendedSlab25D {
   label: string;
 }
 
+export interface LoSUnitOccluder25D {
+  id: string;
+  code: string;
+  side?: Side;
+  x: number;
+  y: number;
+  z: number;
+  /** Opaque body-core radius in inches (`baseRadius * 0.5`, torso mass excluding base rim/weapons). */
+  coreRadius: number;
+  /** Effective vertical body height in inches (standing `silhouetteHeight` or halved when `down`). */
+  bodyHeight: number;
+}
+
+export interface LoSUnitBodySpan25D {
+  bottomZ: number;
+  topZ: number;
+  unitId: string;
+  code: string;
+  side?: Side;
+}
+
 export interface LoSInterval25D {
   dStart: number;
   dEnd: number;
@@ -1133,6 +1154,8 @@ export interface LoSInterval25D {
   label: string;
   /** Optional suspended hollow decks/bridges `[bottomZ, topZ]` overhead on this interval. */
   slabs?: LoSSuspendedSlab25D[];
+  /** Optional interposing deployed unit body-core vertical spans `[z, z + bodyHeight]` on this interval. */
+  unitBodies?: LoSUnitBodySpan25D[];
 }
 
 export interface LoSRaySample25D {
