@@ -573,6 +573,10 @@ export function extractUnitCombatActions(
   for (let idx = 0; idx < (profile.loadout?.equipment ?? []).length; idx++) {
     const ref = profile.loadout!.equipment[idx];
     const lowId = ref.id.trim().toLowerCase();
+    // Ignore synthetic Trench Companion unarmed stub on Pit Locust (uses Insectile Stingers)
+    if (baseModelId === "md_pitlocust" && lowId === "eq_unarmed_nopenalty") {
+      continue;
+    }
     const res = resolveEffectiveEquipmentProfile(
       catalog,
       factionId,
@@ -672,7 +676,6 @@ export function extractUnitCombatActions(
       const isGrenade = item.category === "grenade";
       const isFocusedFire =
         lowId === "eq_automaticrifle" ||
-        lowId === "eq_heavyflamethrower" ||
         /focused fire/i.test(item.rulesText);
       const canExcruciate =
         lowId === "eq_fiendboundgatlinggun" &&
@@ -1571,6 +1574,7 @@ export function resolveDefenderArmourSplit(
   }
 
   // Reconcile exported campaign armour overrides/injuries cleanly with non-IMPERVIOUS / IMPERVIOUS split
+  // Compare against raw (uncapped) computed armour so excess/double-counted innate armour never stays inflated at -3
   if (
     targetProfile.stats &&
     typeof targetProfile.stats.armour === "number" &&
@@ -1581,8 +1585,7 @@ export function resolveDefenderArmourSplit(
       Math.round(targetProfile.stats.armour)
     );
     const computedRaw = nonImperviousArmourMod + imperviousArmourMod;
-    const computedCapped = Math.max(ruleset.dice.armourCap, computedRaw);
-    const delta = exportedArmour - computedCapped;
+    const delta = exportedArmour - computedRaw;
     if (delta < 0) {
       nonImperviousArmourMod += delta;
       labels.push(`Campaign Armour Bonus (${delta})`);
@@ -1610,13 +1613,37 @@ export function resolveDefenderArmourSplit(
   };
 }
 
-function unitHasSaintsReliquary(profile: UnitProfile | undefined | null): boolean {
-  if (!profile) return false;
-  return (profile.loadout?.equipment ?? []).some(
-    (e) =>
-      e.id.trim().toLowerCase() === "eq_saintsreliquary" ||
-      /^saint'?s\s+reliquary$/i.test(e.name.trim())
+export function unitHasStandfastArmour(tokens: {
+  ids: ReadonlySet<string>;
+  names: ReadonlySet<string>;
+}): boolean {
+  return (
+    tokens.ids.has("eq_machinearmour") ||
+    tokens.ids.has("eq_highlandmachinearmour") ||
+    tokens.ids.has("eq_ducalwingedarmour") ||
+    tokens.ids.has("eq_tankpalanquin") ||
+    tokens.names.has("machine armour") ||
+    tokens.names.has("machine armor") ||
+    tokens.names.has("ducal winged armour") ||
+    tokens.names.has("ducal winged armor") ||
+    tokens.names.has("tank palanquin")
   );
+}
+
+export function unitHasSaintsReliquary(
+  profile: UnitProfile | undefined | null
+): boolean {
+  if (!profile) return false;
+  return (profile.loadout?.equipment ?? []).some((e) => {
+    const low = e.id.trim().toLowerCase();
+    const nm = e.name.trim();
+    return (
+      low === "eq_saintsreliquary" ||
+      low === "eq_saintlyrelic" ||
+      /^saint'?s\s+reliquary$/i.test(nm) ||
+      /^saintly\s+relic$/i.test(nm)
+    );
+  });
 }
 
 function unitIgnoresOffHandPenalty(
@@ -1878,7 +1905,7 @@ export function buildTargetDefenseProfile(input: {
   const hasToughKeyword = targetKws.has("TOUGH");
   const hasUnspentTough =
     hasToughKeyword && !targetState.flags.includes("tough_spent");
-  const hasStandfast = targetTokens.ids.has("eq_machinearmour");
+  const hasStandfast = unitHasStandfastArmour(targetTokens);
   const inSoporificSmog = isTargetInOpposingSlothSoporificSmog(
     state,
     ruleset,
@@ -2275,8 +2302,8 @@ export function buildCombatPreviewContext(input: {
     lockedSameTargetId: toggles.lockedSameTargetId ?? null,
   });
 
-  // Strict Cover / Defended Obstacle AND-logic (Fix #1) + 360° Shovel `Dug In` COVER Keyword (Rulebook pp. 25, 41)
-  const cover: TargetCoverEvaluation25D = targetUnit
+  // Strict Cover / Defended Obstacle AND-logic (Fix #1) + 360° Shovel `Dug In` & unit/equipment `COVER` Keyword (Rulebook pp. 25, 41)
+  const baseCover: TargetCoverEvaluation25D = targetUnit
     ? evaluateTargetCover25D({
         observerProfile: attackerProfile,
         observerState: attackerState,
@@ -2298,6 +2325,15 @@ export function buildCombatPreviewContext(input: {
         terrainId: null,
         terrainLabel: null,
       };
+  const cover: TargetCoverEvaluation25D =
+    !baseCover.hasCover && targetUnit && targetKws.has("COVER")
+      ? {
+          hasCover: true,
+          reason: "dug_in",
+          terrainId: null,
+          terrainLabel: "COVER Keyword",
+        }
+      : baseCover;
 
   // Action Dice Modifier Breakdown
   const actionModifiers: CombatModifierTerm[] = [];
@@ -3939,7 +3975,7 @@ export function executeCombatSubAttack(
             [attackerProfile.id, redProf.id]
           ),
         });
-        const redCover = evaluateTargetCover25D({
+        const redBaseCover = evaluateTargetCover25D({
           observerProfile: attackerProfile,
           observerState: attackerState,
           targetProfile: redProf,
@@ -3955,6 +3991,18 @@ export function executeCombatSubAttack(
           minHeightInches: ruleset.los?.coverMinHeightInches ?? 0.5,
           infiniteHeightTags: ruleset.los?.infiniteHeightTags,
         });
+        const redFid = resolveUnitEffectiveFactionId(
+          state,
+          ruleset.catalog,
+          redProf
+        );
+        const redKws = resolveEffectiveUnitKeywords(
+          state,
+          ruleset.catalog,
+          redFid,
+          redProf
+        );
+        const redCoverHasCover = redBaseCover.hasCover || redKws.has("COVER");
         const redLong =
           typeof action.rangeInches === "number" &&
           redLos.gap3D > action.rangeInches * 0.5 + 1e-4;
@@ -3967,13 +4015,13 @@ export function executeCombatSubAttack(
         if (redElev !== preview.legality.isElevatedPosition) {
           diff += redElev ? 1 : -1;
         }
-        if (redCover.hasCover !== preview.cover.hasCover) {
-          if (action.isOphidianRifle) diff += redCover.hasCover ? 1 : -1;
+        if (redCoverHasCover !== preview.cover.hasCover) {
+          if (action.isOphidianRifle) diff += redCoverHasCover ? 1 : -1;
           else if (
             !action.parsed.hasIgnoreCover &&
             !unitHasSaintsReliquary(redProf)
           )
-            diff += redCover.hasCover ? -1 : 1;
+            diff += redCoverHasCover ? -1 : 1;
         }
         if (redLong !== preview.legality.isLongRange) {
           if (action.isOphidianRifle) diff += redLong ? 1 : -1;

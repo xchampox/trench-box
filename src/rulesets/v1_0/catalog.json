@@ -5018,6 +5018,17 @@
           "currency": "ducats",
           "limit": null,
           "stipulations": []
+        },
+        {
+          "itemId": "eq_tormentorchain",
+          "name": "Tormentor Chain",
+          "category": "ranged",
+          "cost": 3,
+          "currency": "glory",
+          "limit": 2,
+          "stipulations": [
+            "Limit: 2"
+          ]
         }
       ],
       "providesFullRoster": true,
@@ -6188,6 +6199,30 @@
           "currency": "glory",
           "limit": null,
           "stipulations": []
+        },
+        {
+          "itemId": "eq_machinearmour",
+          "name": "Machine Armour",
+          "category": "armour",
+          "cost": 50,
+          "currency": "ducats",
+          "limit": 1,
+          "stipulations": [
+            "ELITE & Mechanized Heavy Infantry only",
+            "Limit: 1 excluding Mechanized Heavy Infantry"
+          ]
+        },
+        {
+          "itemId": "eq_heavyballisticshield",
+          "name": "Heavy Ballistic Shield",
+          "category": "shield",
+          "cost": 15,
+          "currency": "ducats",
+          "limit": null,
+          "stipulations": [
+            "Models wearing Machine Armour only",
+            "Shield Combo"
+          ]
         }
       ],
       "specialRules": [
@@ -8221,7 +8256,8 @@
       "factionId": "fc_hereticlegion",
       "silhouetteHeight": 1.65,
       "innateEquipment": [
-        "eq_reinforcedarmourandaninfernalbrand"
+        "eq_reinforcedarmour",
+        "eq_infernalbrand"
       ]
     },
     "md_anointedhereticraiders": {
@@ -10484,6 +10520,9 @@
       "fly": true,
       "abilityIds": [
         "ab_insectilestingers"
+      ],
+      "innateEquipment": [
+        "eq_reinforcedarmour"
       ]
     },
     "md_plagueknight": {
@@ -11473,7 +11512,8 @@
         "ab_lopingdash"
       ],
       "innateEquipment": [
-        "eq_chainsawmouthandshreddingclaws"
+        "eq_chainsawmouth",
+        "eq_shreddingclaws"
       ]
     },
     "md_witchburner": {
@@ -16023,7 +16063,7 @@
       "cost": 50,
       "currency": "ducats",
       "stipulations": [
-        "Hauptmann & Mechanized Heavy Infantry only"
+        "ELITE & Mechanized Heavy Infantry only"
       ],
       "limit": 1
     },

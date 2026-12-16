@@ -1221,6 +1221,7 @@ export class RightSidebar {
     const unscriptedNotices = classifyUnitUnscriptedNotices({
       loadout,
       factionId: effectiveFid,
+      catalog,
     });
     const unscriptedByKey = new Map<string, UnscriptedNotice>();
     for (const notice of unscriptedNotices) {
@@ -1236,11 +1237,15 @@ export class RightSidebar {
 
     const renderUnscriptedNoteHtml = (notice?: UnscriptedNotice): string =>
       notice
-        ? `<div class="ds-unscripted-callout"><div class="unscripted-base-banner">${escapeHtml(
-            notice.descriptor || notice.banner
-          )}</div><div class="unscripted-quip">“${escapeHtml(
-            notice.quip
-          )}”</div></div>`
+        ? notice.isBookkeepingOnly
+          ? `<div class="ds-unscripted-callout"><div class="unscripted-base-banner">${escapeHtml(
+              notice.descriptor
+            )}</div></div>`
+          : `<div class="ds-unscripted-callout"><div class="unscripted-base-banner">${escapeHtml(
+              notice.descriptor || notice.banner
+            )}</div><div class="unscripted-quip">“${escapeHtml(
+              notice.quip
+            )}”</div></div>`
         : "";
 
     const equipment = loadout?.equipment ?? [];
@@ -1409,9 +1414,13 @@ export class RightSidebar {
                 .map((m) => `<span class="ds-mod-pill">${escapeHtml(m)}</span>`)
                 .join("");
               const unscriptedMini = unscripted
-                ? `<span class="unscripted-pill ds-mini-unscripted ds-row-v01-badge" title="${escapeHtml(
-                    `${unscripted.descriptor} — ${unscripted.quip}`
-                  )}">⚠ v0.1</span>`
+                ? unscripted.isBookkeepingOnly
+                  ? `<span class="ds-mod-pill ds-bookkeeping-badge" title="${escapeHtml(
+                      unscripted.descriptor
+                    )}">📋 Campaign</span>`
+                  : `<span class="unscripted-pill ds-mini-unscripted ds-row-v01-badge" title="${escapeHtml(
+                      `${unscripted.descriptor} — ${unscripted.quip}`
+                    )}">⚠ v0.1</span>`
                 : "";
               const rulesBody =
                 det.rulesText ||
@@ -1462,9 +1471,13 @@ export class RightSidebar {
 
     const renderV01Badge = (notice?: UnscriptedNotice): string =>
       notice
-        ? `<span class="unscripted-pill ds-mini-unscripted ds-row-v01-badge" title="${escapeHtml(
-            `${notice.descriptor} — ${notice.quip}`
-          )}">⚠ v0.1</span>`
+        ? notice.isBookkeepingOnly
+          ? `<span class="ds-mod-pill ds-bookkeeping-badge" title="${escapeHtml(
+              notice.descriptor
+            )}">📋 Campaign</span>`
+          : `<span class="unscripted-pill ds-mini-unscripted ds-row-v01-badge" title="${escapeHtml(
+              `${notice.descriptor} — ${notice.quip}`
+            )}">⚠ v0.1</span>`
         : "";
 
     for (const ref of abilities) {
@@ -1479,7 +1492,7 @@ export class RightSidebar {
       const summaryText = det.rulesText || "Special unit ability.";
       abilityRows.push(`
         <div class="ds-item-card ds-slim-row ${
-          unscripted ? "ds-item-unscripted" : ""
+          unscripted && !unscripted.isBookkeepingOnly ? "ds-item-unscripted" : ""
         }" data-ds-expandable data-ds-row-id="${escapeHtml(ref.id)}">
           <button type="button" class="ds-item-toggle ds-kit-toggle" aria-expanded="false">
             <span class="ds-chevron">▸</span>
@@ -1514,7 +1527,7 @@ export class RightSidebar {
         (isGoetic ? "Goetic power / spell." : "Unit upgrade.");
       abilityRows.push(`
         <div class="ds-item-card ds-item-upgrade ds-slim-row ${
-          unscripted ? "ds-item-unscripted" : ""
+          unscripted && !unscripted.isBookkeepingOnly ? "ds-item-unscripted" : ""
         }" data-ds-expandable data-ds-row-id="${escapeHtml(ref.id)}">
           <button type="button" class="ds-item-toggle ds-kit-toggle" aria-expanded="false">
             <span class="ds-chevron">▸</span>
@@ -1538,7 +1551,7 @@ export class RightSidebar {
       const summaryText = det.rulesText || "Campaign advancement skill.";
       abilityRows.push(`
         <div class="ds-item-card ds-slim-row ${
-          unscripted ? "ds-item-unscripted" : ""
+          unscripted && !unscripted.isBookkeepingOnly ? "ds-item-unscripted" : ""
         }" data-ds-expandable data-ds-row-id="${escapeHtml(ref.id)}">
           <button type="button" class="ds-item-toggle ds-kit-toggle" aria-expanded="false">
             <span class="ds-chevron">▸</span>
@@ -1562,7 +1575,7 @@ export class RightSidebar {
         det.rulesText || "Campaign trauma / permanent battle scar.";
       abilityRows.push(`
         <div class="ds-item-card ds-item-injury ds-slim-row ${
-          unscripted ? "ds-item-unscripted" : ""
+          unscripted && !unscripted.isBookkeepingOnly ? "ds-item-unscripted" : ""
         }" data-ds-expandable data-ds-row-id="${escapeHtml(ref.id)}">
           <button type="button" class="ds-item-toggle ds-kit-toggle" aria-expanded="false">
             <span class="ds-chevron">▸</span>

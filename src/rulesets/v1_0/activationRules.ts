@@ -22,7 +22,11 @@ import type {
   UnitSpatialOverlaySpec,
   UnitState,
 } from "../../engine/types";
-import { resolveCatalogModel, resolveEquipmentDetails } from "./index";
+import {
+  resolveCatalogModel,
+  resolveCatalogUpgrade,
+  resolveEquipmentDetails,
+} from "./index";
 import {
   COURT_SIN_FACTION_IDS,
   detectFactionDeadlySin,
@@ -1229,8 +1233,8 @@ export function computeDashRollModifiers(
     badges.push("🔥 Blind Rage +1D");
   }
   if (hasAnyIdOrName(t, ["ab_lopingdash"], ["loping dash"])) {
-    diceMod += 2;
-    badges.push("🐺 Loping Dash +2D");
+    diceMod += 1;
+    badges.push("🐺 Loping Dash +1D");
   }
   if (hasAnyIdOrName(t, ["ab_agile"], ["agile"])) {
     diceMod += 1;
@@ -2292,6 +2296,7 @@ export interface UnitSpellOption {
   costHint: number;
   maxCostHint?: number;
   costStep?: number;
+  usageHint?: string;
   castsThisActivation: number;
   maxCastsPerActivation: number;
   locked: boolean;
@@ -2369,15 +2374,52 @@ export function extractUnitRangedWeapons(
 export function extractUnitKnownSpells(
   profile: UnitProfile,
   catalog: RulesetCatalog
-): { id: string; name: string; costHint: number; maxCostHint?: number; costStep?: number }[] {
+): {
+  id: string;
+  name: string;
+  costHint: number;
+  maxCostHint?: number;
+  costStep?: number;
+  usageHint?: string;
+}[] {
   const out: {
     id: string;
     name: string;
     costHint: number;
     maxCostHint?: number;
     costStep?: number;
+    usageHint?: string;
   }[] = [];
   const seen = new Set<string>();
+
+  const resolveSpellUsageHint = (normId: string): string | undefined => {
+    if (
+      normId === "up_rainingblood" ||
+      normId === "up_dispassionategaze" ||
+      normId === "up_goetic_burninginferno" ||
+      normId === "up_goetic_pride_lightofsamael" ||
+      normId === "up_goetic_sloth_charmofacedia"
+    ) {
+      return "Use in Shoot / Fight panel";
+    }
+    if (normId === "up_entropysarrow" || normId === "entropys_arrow") {
+      return "Use via ⏳ Defer (2 Sin)";
+    }
+    if (normId === "up_goetic_greed_blackheart" || normId === "up_bloodmagic") {
+      return "Toggle inside Shoot / Fight / Roll panel";
+    }
+    if (normId === "up_lefthandpath") {
+      return "Use during Move / Dash (24\" Teleport)";
+    }
+    if (
+      normId === "up_blessingoftheserpentmoon" ||
+      normId === "up_oraclebeastcloak" ||
+      normId === "up_shadowwalker"
+    ) {
+      return "Reactive spell (Injury / Retreat)";
+    }
+    return undefined;
+  };
 
   const parseSinCostSpec = (
     sinCost: number | string | null | undefined,
@@ -2436,22 +2478,25 @@ export function extractUnitKnownSpells(
       ? Number.parseInt(costMatch[1] ?? costMatch[2], 10)
       : 1;
     const spec = parseSinCostSpec(sinCost, parsedCost);
+    const usageHint = resolveSpellUsageHint(normId);
     out.push({
       id: normId,
       name,
       costHint: spec.min,
       maxCostHint: spec.max,
       costStep: spec.step,
+      ...(usageHint ? { usageHint } : {}),
     });
   };
 
   if (profile.modelId) {
     const catModel = resolveCatalogModel(catalog, profile.modelId);
     for (const pid of catModel?.innatePowers ?? []) {
-      const catEntry = catalog.upgrades[pid] ?? catalog.abilities[pid];
+      const catEntry =
+        resolveCatalogUpgrade(catalog, pid) ?? catalog.abilities[pid];
       if (catEntry) {
         inspectEntry(
-          pid,
+          catEntry.id,
           catEntry.name,
           catEntry.rulesText ?? "",
           catEntry.powerKind,
@@ -2462,10 +2507,9 @@ export function extractUnitKnownSpells(
   }
 
   for (const up of profile.loadout?.upgrades ?? []) {
-    const catUp =
-      catalog.upgrades[up.id] ?? catalog.upgrades[up.id.toLowerCase()];
+    const catUp = resolveCatalogUpgrade(catalog, up.id);
     inspectEntry(
-      up.id,
+      catUp?.id ?? up.id,
       catUp?.name ?? up.name,
       catUp?.rulesText ?? "",
       catUp?.powerKind,
@@ -2474,9 +2518,11 @@ export function extractUnitKnownSpells(
   }
   for (const ab of profile.loadout?.abilities ?? []) {
     const catAb =
-      catalog.abilities[ab.id] ?? catalog.abilities[ab.id.toLowerCase()];
+      catalog.abilities[ab.id] ??
+      catalog.abilities[ab.id.toLowerCase()] ??
+      resolveCatalogUpgrade(catalog, ab.id);
     inspectEntry(
-      ab.id,
+      catAb?.id ?? ab.id,
       catAb?.name ?? ab.name,
       catAb?.rulesText ?? "",
       catAb?.powerKind,

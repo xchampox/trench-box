@@ -1008,8 +1008,8 @@ export function applyMatchAction(
       const u = draft.units[cleanPacket.unitId];
       const econ = evaluateActivationEconomy(draft, ruleset, cleanPacket.unitId);
       if (!p || !u || !econ?.deferStatus.enabled || !unitHasEntropysArrow(p, ruleset.catalog)) return fail("Cannot defer activation.");
-      const deds = cleanPacket.sinDeductions ?? planDefaultSinDeductions(draft, ruleset, p.side, p.id, 1).deductions;
-      if (deds.reduce((s, d) => s + d.amount, 0) < 1) return fail("Insufficient Sin for Entropy's Arrow.");
+      const deds = cleanPacket.sinDeductions ?? planDefaultSinDeductions(draft, ruleset, p.side, p.id, 2).deductions;
+      if (deds.reduce((s, d) => s + d.amount, 0) < 2) return fail("Insufficient Sin for Entropy's Arrow (requires 2 Sin).");
       for (const d of deds) adjustMarker(draft, ruleset, d.unitId, "sin", -d.amount);
       if (!u.flags.includes("deferred")) u.flags.push("deferred");
       draft.activeActivation = null;
@@ -1535,8 +1535,8 @@ export function applyMatchAction(
       }
       const g2 = measureBaseEdgeGap2D({ center: { x: casterU.x, y: casterU.y }, rot: casterU.rot, base: caster.base }, { center: { x: yfU.x, y: yfU.y }, rot: yfU.rot, base: yf.base }).gap2D;
       if (measureBaseEdgeGap3D(g2, casterU.z, yfU.z) > 18.0 + 1e-4) return fail('Yoke Fiend beyond 18".');
-      const deds = cleanPacket.sinDeductions ?? planDefaultSinDeductions(draft, ruleset, caster.side, caster.id, 2).deductions;
-      if (deds.reduce((s, d) => s + d.amount, 0) < 2) return fail("Insufficient Sin for Slavemaster.");
+      const deds = cleanPacket.sinDeductions ?? planDefaultSinDeductions(draft, ruleset, caster.side, caster.id, 1).deductions;
+      if (deds.reduce((s, d) => s + d.amount, 0) < 1) return fail("Insufficient Sin for Slavemaster (requires 1 Sin).");
       for (const d of deds) adjustMarker(draft, ruleset, d.unitId, "sin", -d.amount);
       act.spellsCastIds.push("up_slavemaster");
 
@@ -1546,7 +1546,7 @@ export function applyMatchAction(
         return succeed(`[${caster.code}] cast Slavemaster (Sacrifice [${yf.code}]).`);
       }
       if (cleanPacket.command === "fight" && cleanPacket.targetUnitId) {
-        const yfOpt = extractUnitCombatActions(draft, ruleset, yf.id).find((a) => a.actionMode === "fight" && a.enabled);
+        const yfOpt = extractUnitCombatActions(draft, ruleset, yf.id, { ignoreActivationLocks: true }).find((a) => a.actionMode === "fight" && a.enabled);
         if (!yfOpt) return fail("Yoke Fiend has no melee attack.");
         const plan = executeCombatSubAttack({
           state: draft, ruleset, attackerId: yf.id, action: yfOpt, targetUnitId: cleanPacket.targetUnitId,
@@ -1555,6 +1555,17 @@ export function applyMatchAction(
         if (!plan.legal) return fail(plan.illegalReason ?? "Illegal Slavemaster Fight.");
         commitCombatPlanWithInterrupts({ draft, before: state, ruleset, descriptor, attackerId: yf.id, action: yfOpt, plan });
         return succeed(`[${caster.code}] cast Slavemaster (Fight [${yf.code}]).`);
+      }
+      if (cleanPacket.command === "shoot" && cleanPacket.targetUnitId) {
+        const yfOpt = extractUnitCombatActions(draft, ruleset, yf.id, { ignoreActivationLocks: true }).find((a) => a.actionMode === "shoot" && a.enabled);
+        if (!yfOpt) return fail("Yoke Fiend has no ranged attack.");
+        const plan = executeCombatSubAttack({
+          state: draft, ruleset, attackerId: yf.id, action: yfOpt, targetUnitId: cleanPacket.targetUnitId,
+          rng: nextDeterministicMatchRng(draft, `slave_shoot_${yf.id}`),
+        });
+        if (!plan.legal) return fail(plan.illegalReason ?? "Illegal Slavemaster Shoot.");
+        commitCombatPlanWithInterrupts({ draft, before: state, ruleset, descriptor, attackerId: yf.id, action: yfOpt, plan });
+        return succeed(`[${caster.code}] cast Slavemaster (Shoot [${yf.code}]).`);
       }
       if (cleanPacket.command === "move" && cleanPacket.moveTo) {
         const ev = evaluateMovePath3D({

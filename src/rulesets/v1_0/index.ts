@@ -636,11 +636,23 @@ export const LEGACY_EQUIPMENT_ID_ALIASES: Readonly<Record<string, string>> = {
   eq_greatsword_axe: "eq_greatsword",
   eq_greathammermaul: "eq_greathammer",
   eq_greathammer_maul: "eq_greathammer",
+  eq_doublehandedbluntweapon: "eq_greathammer",
   eq_flailscourge: "eq_flail",
   eq_flail_scourge: "eq_flail",
+  eq_scourgewhipflail: "eq_flail",
   eq_fraggrenades: "eq_grenades",
   eq_fraggrenade: "eq_grenades",
+  eq_sacrificialknife: "eq_sacrificialblade",
+  eq_knifedagger: "eq_trenchknife",
+  eq_trenchpolearm: "eq_polearm",
+  eq_antimaterialrifle: "eq_antimaterielrifle",
+  eq_pistolrevolver: "eq_pistol",
+  eq_boltrifle: "eq_boltactionrifle",
+  eq_infernalbrandmark: "eq_infernalbrand",
+  eq_artillerywitchinfernalbomb: "eq_infernalbomb",
   eq_warwolfchainmaw: "eq_chainsawmouth",
+  eq_warwolfshreddingclaws: "eq_shreddingclaws",
+  eq_trenchdog: "eq_trenchcompanion",
   eq_masterworksjezzail: "eq_masterworkjezzail",
   eq_supremepontiffcrucifix: "eq_supremepontiffscrucifix",
   eq_serpent_assault_gun: "eq_serpentassaultgun",
@@ -662,6 +674,22 @@ export const LEGACY_INJURY_ID_ALIASES: Readonly<Record<string, string>> = {
   in_facialscar: "in_prominent",
   in_fullrecovery: "in_fullrecovery",
 };
+
+export function resolveCanonicalEquipmentId(
+  catalog: RulesetCatalog,
+  itemId: string | undefined | null
+): string | undefined {
+  if (!itemId) return undefined;
+  const trimmed = itemId.trim();
+  if (!trimmed) return undefined;
+  const lower = trimmed.toLowerCase();
+  const aliased = LEGACY_EQUIPMENT_ID_ALIASES[lower];
+  if (aliased && catalog.equipment[aliased]) {
+    return catalog.equipment[aliased].id;
+  }
+  const direct = catalog.equipment[trimmed] ?? catalog.equipment[lower];
+  return direct?.id ?? aliased ?? trimmed;
+}
 
 export function resolveCatalogEquipment(
   catalog: RulesetCatalog,
@@ -689,6 +717,11 @@ export function resolveCatalogUpgrade(
   const lower = trimmed.toLowerCase();
   const direct = catalog.upgrades[trimmed] ?? catalog.upgrades[lower];
   if (direct) return direct;
+  if (lower === "up_goetic_blackheart" || lower === "up_blackheart") {
+    if (catalog.upgrades.up_goetic_greed_blackheart) {
+      return catalog.upgrades.up_goetic_greed_blackheart;
+    }
+  }
   if (lower.startsWith("up_goetic_")) {
     const strippedSin = lower.replace(
       /^up_goetic_(?:(?:sloth|pride|lust|wrath|envy|gluttony|greed)_)?/,

@@ -513,13 +513,27 @@ export function resolveEffectiveUnitKeywords(
     if (
       catEq.category === "equipment" ||
       catEq.category === "glory" ||
+      catEq.category === "shield" ||
       catEq.equipType === "Equipment" ||
-      catEq.equipType === "Special"
+      catEq.equipType === "Special" ||
+      catEq.equipType === "Shield"
     ) {
+      const isShield =
+        catEq.category === "shield" || catEq.equipType === "Shield";
       for (const kw of catEq.keywords ?? []) {
-        if (kw !== "HELD" && kw !== "INNATE" && kw !== "CONSUMABLE") {
-          out.add(kw.trim().toUpperCase());
+        const up = kw.trim().toUpperCase();
+        if (
+          !up ||
+          up === "HELD" ||
+          up === "INNATE" ||
+          up === "CONSUMABLE" ||
+          (isShield &&
+            (up === "IMPERVIOUS" ||
+              /^[+-]?\d+\s+INJURY\s+MODIFIER$/.test(up)))
+        ) {
+          continue;
         }
+        out.add(up);
       }
     }
   }
@@ -776,6 +790,14 @@ function matchesUnitNameTarget(
   if (isDesecratedSaintProfile(catalog, profile)) {
     addVariants("Desecrated Saint");
   }
+  if (
+    baseId === "md_masterassassin" ||
+    catModel?.id === "md_masterassassin" ||
+    profile.modelId?.trim().toLowerCase() ===
+      "md_sultanateassassin_mv_masterassassin"
+  ) {
+    addVariants("Sultanate Assassin");
+  }
 
   for (const un of unitNames) {
     if (un.length >= 4 && clause.includes(un)) {
@@ -918,6 +940,22 @@ export function evaluateStipulationEligibility(input: {
   for (const rawStip of stipulations) {
     const s = rawStip.trim();
     if (!/\bonly\b/i.test(s)) continue;
+
+    // Heretic Legions & Naval Raiders Tormentor Chain (Campaign Glory Item) is not restricted to Court Hell Knights/Saints
+    if (
+      lowerItemId === "eq_tormentorchain" &&
+      factionInheritsFrom(catalog, factionId, "fc_hereticlegion")
+    ) {
+      continue;
+    }
+
+    // New Antioch Machine Armour allows ELITE (including Lieutenant) & Mechanized Heavy Infantry
+    if (
+      lowerItemId === "eq_machinearmour" &&
+      (baseId === "md_lieutenant" || baseId === "md_mechanisedheavyinfantry")
+    ) {
+      continue;
+    }
 
     if (/models wearing machine armour only/i.test(s)) {
       const hasMachineArmour = (profile.loadout?.equipment ?? []).some((e) =>
@@ -1154,6 +1192,8 @@ export function validateUnitLoadout(input: {
   const catModel = resolveCatalogModel(catalog, profile.modelId);
   const seenInnate = new Set<string>();
 
+  const baseModelId = resolveBaseArchetypeModelId(catalog, profile);
+
   for (const ref of equipmentRefs) {
     const resolvedEq = resolveCatalogEquipmentByIdOrName(
       catalog,
@@ -1161,6 +1201,10 @@ export function validateUnitLoadout(input: {
       ref.name
     );
     const lowId = (resolvedEq?.id ?? ref.id.trim()).toLowerCase();
+    // Ignore synthetic Trench Companion unarmed stub on Pit Locust (uses Insectile Stingers)
+    if (baseModelId === "md_pitlocust" && lowId === "eq_unarmed_nopenalty") {
+      continue;
+    }
     const res = resolveEffectiveEquipmentProfile(
       catalog,
       factionId,
@@ -1212,8 +1256,10 @@ export function validateUnitLoadout(input: {
   let rangedWeaponCount = 0;
   let has2HWeapon = false;
   let hasMachineArmour = false;
+  let hasTankPalanquin = false;
+  let hasTrenchShield = false;
 
-  const nonWeaponSeen = new Set<string>();
+  const nonWeaponCounts = new Map<string, number>();
 
   // Weapon hand accumulators (for non-Saint standard 2H Ranged + 2H Melee models)
   let rangedWeaponHands = 0;
@@ -1261,6 +1307,8 @@ export function validateUnitLoadout(input: {
       if (isHeavy) heavyCount += 1;
       if (isHeadgearItem(eq, stipulations)) headgearCount += 1;
       if (/machinearmour/i.test(lowId)) hasMachineArmour = true;
+      if (lowId === "eq_tankpalanquin") hasTankPalanquin = true;
+      if (lowId === "eq_trenchshield") hasTrenchShield = true;
       if (isHeld) heldItemCount += 1;
 
       if (cat === "armour") {
@@ -1321,10 +1369,16 @@ export function validateUnitLoadout(input: {
         }
       } else {
         // Equipment / Glory / Special
-        if (c > 0 || nonWeaponSeen.has(lowId)) {
-          violations.push(`Duplicate Equipment not allowed: ${eq.name}.`);
+        const maxPerModel = lowId === "eq_graildevotee" ? 2 : 1;
+        const nextCount = (nonWeaponCounts.get(lowId) ?? 0) + 1;
+        nonWeaponCounts.set(lowId, nextCount);
+        if (nextCount > maxPerModel) {
+          violations.push(
+            maxPerModel > 1
+              ? `Max ${maxPerModel} copies of ${eq.name} per model.`
+              : `Duplicate Equipment not allowed: ${eq.name}.`
+          );
         }
-        nonWeaponSeen.add(lowId);
         if (isSaint && isHeld) {
           // Fix #5: Pride Desecrated Saint carrying Troop Flag (HELD) uses 1 of its 3 arm slots
           saintArmsUsed += 1;
@@ -1340,8 +1394,13 @@ export function validateUnitLoadout(input: {
   if (shieldCount > 1) {
     violations.push(`Max 1 Shield (${shieldCount} equipped).`);
   }
-  if (hasMachineArmour && shieldCount > 0) {
-    violations.push("Machine Armour (Bulky) cannot be combined with a Shield.");
+  if (hasMachineArmour && hasTrenchShield) {
+    violations.push(
+      "Machine Armour (Bulky) cannot be combined with a Trench Shield."
+    );
+  }
+  if (hasTankPalanquin && shieldCount > 0) {
+    violations.push("Tank Palanquin (Bulky) cannot be combined with a Shield.");
   }
   if (grenadeTypeCount > 1) {
     violations.push(`Max 1 type of Grenade (${grenadeTypeCount} equipped).`);
@@ -1363,6 +1422,21 @@ export function validateUnitLoadout(input: {
 
   let rangedHandsUsed = 0;
   let meleeHandsUsed = 0;
+
+  // Homunculus Human Hands + Additional Arm: +1 Ranged & +1 Melee hand capacity (Sultanate Compendium p. 25)
+  const upgradeList = profile.loadout?.upgrades ?? [];
+  const hasHumanHandsFormula = upgradeList.some(
+    (u) =>
+      u.id.trim().toLowerCase() === "up_alchemicalformulae_humanhands" ||
+      normText(u.name) === "human hands"
+  );
+  const hasAdditionalArmFormula = upgradeList.some(
+    (u) =>
+      u.id.trim().toLowerCase() === "up_alchemicalformulae_additionalarm" ||
+      normText(u.name) === "additional arm"
+  );
+  const standardHandsMax =
+    hasHumanHandsFormula && hasAdditionalArmFormula ? 3 : 2;
 
   if (isSaint) {
     if (saint2HMeleeCount > 1) {
@@ -1471,14 +1545,14 @@ export function validateUnitLoadout(input: {
     meleeHandsUsed =
       heldItemCount + effMeleeShieldHand + melee1HHands + melee2HHandsTotal;
 
-    if (rangedHandsUsed > 2) {
+    if (rangedHandsUsed > standardHandsMax) {
       violations.push(
-        `Exceeds 2 Ranged hands (${rangedHandsUsed}/2 hands used).`
+        `Exceeds ${standardHandsMax} Ranged hands (${rangedHandsUsed}/${standardHandsMax} hands used).`
       );
     }
-    if (meleeHandsUsed > 2) {
+    if (meleeHandsUsed > standardHandsMax) {
       violations.push(
-        `Exceeds 2 Melee hands (${meleeHandsUsed}/2 hands used).`
+        `Exceeds ${standardHandsMax} Melee hands (${meleeHandsUsed}/${standardHandsMax} hands used).`
       );
     }
   }
@@ -1488,9 +1562,9 @@ export function validateUnitLoadout(input: {
     sandboxOverride,
     isDesecratedSaint: isSaint,
     rangedHandsUsed,
-    rangedHandsMax: isSaint ? 1 : 2,
+    rangedHandsMax: isSaint ? 1 : standardHandsMax,
     meleeHandsUsed,
-    meleeHandsMax: isSaint ? 3 : 2,
+    meleeHandsMax: isSaint ? 3 : standardHandsMax,
     saintArmsUsed,
     saintArmsMax: 3,
     armourCount,
@@ -1745,6 +1819,18 @@ export function resolveUnitGoeticSlotsAndChoices(input: {
     maxSlots = Math.max(maxSlots, 1);
   }
 
+  // Koraktor, the Great Tome of Hell (Rulebook p. 71): +1 Goetic slot & cross-Sin / stipulation bypass on Sorcerer
+  const hasKoraktor =
+    baseId === "md_sorcerer" &&
+    (profile.loadout?.equipment ?? []).some(
+      (e) =>
+        e.id.trim().toLowerCase() === "eq_koraktorthegreattomeofhell" ||
+        normText(e.name).startsWith("koraktor")
+    );
+  if (hasKoraktor) {
+    maxSlots += 1;
+  }
+
   const innateSet = new Set<string>(
     (catModel?.innatePowers ?? []).map((p) => p.toLowerCase())
   );
@@ -1792,6 +1878,32 @@ export function resolveUnitGoeticSlotsAndChoices(input: {
     ancestrySet.add("fc_courtofthesevenheadedserpent");
   }
 
+  // Pre-count how many currently equipped non-innate Court powers rely on Koraktor's cross-Sin / stipulation bypass
+  let koraktorExceptionsUsed = 0;
+  if (hasKoraktor) {
+    for (const eqId of equippedSet) {
+      if (innateSet.has(eqId)) continue;
+      const entry = catalog.upgrades[eqId];
+      if (!entry || entry.id === "up_shroudofbalak") continue;
+      const inNormalFaction =
+        !entry.factionId || ancestrySet.has(entry.factionId);
+      const normalStip = evaluateStipulationEligibility({
+        state,
+        catalog,
+        factionId,
+        profile,
+        itemCategory: "upgrade",
+        itemId: entry.id,
+        stipulations: entry.stipulations ?? [],
+        unitKeywords: unitKws,
+        isGoetic: true,
+      });
+      if (!inNormalFaction || !normalStip.eligible) {
+        koraktorExceptionsUsed += 1;
+      }
+    }
+  }
+
   const options: ResolvedGoeticOption[] = [];
   for (const entry of Object.values(catalog.upgrades)) {
     // Skip duplicate non-power equipment shadow entry `up_shroudofbalak` (Shroud of Balak is Battlekit Equipment)
@@ -1801,14 +1913,19 @@ export function resolveUnitGoeticSlotsAndChoices(input: {
     const isInnate = innateSet.has(lowId);
     const isEquipped = equippedSet.has(lowId);
 
-    // Faction scoping: Base Court powers + active Deadly Sin powers (unless Sandbox Override)
+    // Faction scoping: Base Court powers + active Deadly Sin powers (or any Court Sin with Koraktor / Sandbox Override)
     const powerFid = entry.factionId;
+    const isAnyCourtPower =
+      !powerFid ||
+      powerFid === COURT_BASE_FACTION_ID ||
+      factionInheritsFrom(catalog, powerFid, COURT_BASE_FACTION_ID);
+    const inNormalFaction = !powerFid || ancestrySet.has(powerFid);
     const inFaction =
       isInnate ||
       isEquipped ||
       sandboxOverride ||
-      !powerFid ||
-      ancestrySet.has(powerFid) ||
+      inNormalFaction ||
+      (hasKoraktor && isAnyCourtPower && entry.cost !== null) ||
       (baseId === "md_goeticwarlock" &&
         (entry.stipulations ?? []).some((s) => /goetic warlock/i.test(s)));
 
@@ -1826,11 +1943,21 @@ export function resolveUnitGoeticSlotsAndChoices(input: {
       isGoetic: true,
     });
 
+    const needsKoraktorBypass =
+      !isInnate && (!inNormalFaction || !stipEval.eligible);
+    const koraktorAllows =
+      hasKoraktor &&
+      isAnyCourtPower &&
+      entry.cost !== null &&
+      needsKoraktorBypass &&
+      (isEquipped ? koraktorExceptionsUsed <= 1 : koraktorExceptionsUsed < 1);
+
     const gluttonyLocustBlocked =
       isGluttonyLocust && lowId !== "up_eateroftheflesh";
     const slotsFull = !isEquipped && usedPurchasable >= maxSlots;
     const zeroCostInnateOtherUnit =
       !isInnate && entry.cost === null && !sandboxOverride;
+    const effectiveStipEligible = stipEval.eligible || koraktorAllows;
 
     let lockReason: string | null = null;
     if (isInnate) lockReason = "Innate Goetic Power";
@@ -1838,7 +1965,11 @@ export function resolveUnitGoeticSlotsAndChoices(input: {
       lockReason = "Innate-only power for specific unit";
     else if (gluttonyLocustBlocked)
       lockReason = "Gluttony Pit Locusts can only take Eater of the Flesh.";
-    else if (!stipEval.eligible) lockReason = stipEval.reason;
+    else if (!effectiveStipEligible)
+      lockReason =
+        hasKoraktor && needsKoraktorBypass && koraktorExceptionsUsed >= 1
+          ? "Koraktor allows at most 1 cross-Sin / bypassed-stipulation Goetic Power."
+          : stipEval.reason;
     else if (slotsFull)
       lockReason = `Goetic slots full (${usedPurchasable}/${maxSlots}).`;
 
@@ -1847,7 +1978,7 @@ export function resolveUnitGoeticSlotsAndChoices(input: {
       : !isInnate &&
         !zeroCostInnateOtherUnit &&
         !gluttonyLocustBlocked &&
-        stipEval.eligible &&
+        effectiveStipEligible &&
         (isEquipped || !slotsFull);
 
     options.push({
@@ -2421,8 +2552,11 @@ export function validateWarbandRoster(input: {
         }
         continue;
       }
+      const resolvedUp = resolveCatalogUpgrade(catalog, up.id);
+      const canonLowUp = (resolvedUp?.id ?? lowUp).toLowerCase();
+      if (innatePowers.has(canonLowUp)) continue;
       const gOpt = goeticRep.options.find(
-        (o) => o.id.toLowerCase() === lowUp
+        (o) => o.id.toLowerCase() === canonLowUp
       );
       if (!gOpt || !gOpt.canEquipNow) {
         uViolations.push(
@@ -2431,7 +2565,7 @@ export function validateWarbandRoster(input: {
           }`
         );
       } else {
-        upgradeCounts.set(lowUp, (upgradeCounts.get(lowUp) ?? 0) + 1);
+        upgradeCounts.set(canonLowUp, (upgradeCounts.get(canonLowUp) ?? 0) + 1);
       }
     }
 

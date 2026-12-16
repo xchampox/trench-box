@@ -2047,8 +2047,25 @@ describe("App Boot Smoke — index.html Mount Parity, Synchronous Boot & Single 
         "All 5 abilities/skills/scars must render as individual expandable rows"
       );
       for (const row of individualRows) {
-        const badge = row.querySelector(".ds-row-v01-badge");
-        assert.ok(badge && badge.textContent.includes("⚠ v0.1"), "Each unscripted row must show compact ⚠ v0.1 badge");
+        const rowId = row.getAttribute("data-ds-row-id");
+        if (rowId === "sk_scavenger" || rowId === "in_minorwound") {
+          const bkBadge = row.querySelector(".ds-bookkeeping-badge");
+          assert.ok(
+            bkBadge && bkBadge.textContent.includes("Campaign"),
+            `Bookkeeping row ${rowId} must show Campaign bookkeeping badge (not broken in-match ⚠ v0.1)`
+          );
+          assert.equal(
+            row.querySelector(".ds-row-v01-badge"),
+            null,
+            `Bookkeeping row ${rowId} must not show amber ⚠ v0.1 badge`
+          );
+        } else {
+          const badge = row.querySelector(".ds-row-v01-badge");
+          assert.ok(
+            badge && badge.textContent.includes("⚠ v0.1"),
+            `Each unscripted in-match row (${rowId}) must show compact ⚠ v0.1 badge`
+          );
+        }
       }
       // Expanding Scavenger shows Campaign/Exploration bookkeeping descriptor; expanding Temporal Assassin shows in-match aura/trigger descriptor
       const scavRow = abilitySection.querySelector('[data-ds-row-id="sk_scavenger"]')!;

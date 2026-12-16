@@ -37,6 +37,7 @@ import {
   isTargetInOpposingSlothSoporificSmog,
   planDefaultSinDeductions,
   resolveDefenderArmourSplit,
+  unitHasStandfastArmour,
 } from "./combatRules";
 import {
   resolveEffectiveUnitKeywords,
@@ -225,7 +226,7 @@ export function buildEnvironmentalTargetDefenseSpec(
   const isGolem = kws.has("GOLEM");
   const hasUnspentTough =
     kws.has("TOUGH") && !uState.flags.includes("tough_spent");
-  const hasStandfast = tokens.ids.has("eq_machinearmour");
+  const hasStandfast = unitHasStandfastArmour(tokens);
   const inSoporificSmog = isTargetInOpposingSlothSoporificSmog(
     state,
     ruleset,

@@ -1,6 +1,7 @@
 import type { DeployWarbandUnitInput } from "../engine/state";
 import type {
   BaseShape,
+  RulesetCatalog,
   RulesetConstants,
   UnitAura,
   UnitCombatStats,
@@ -13,12 +14,15 @@ import {
   extractInitialKeywordMarkers,
   isMercenaryCatalogModel,
   lookupBaseCatalogSilhouetteHeight,
+  resolveCanonicalEquipmentId,
+  resolveCatalogEquipment,
   resolveCatalogFaction,
   resolveCatalogModel,
   resolveCatalogUpgrade,
   resolveFactionFromNameHint,
   resolveModelBase,
   resolveUnitAuras,
+  v1_0Catalog,
   type CourtDeadlySin,
 } from "../rulesets/v1_0";
 
@@ -48,6 +52,8 @@ export interface UnscriptedNotice {
   /** Specific missing-automation descriptor shown when expanding this item's row in RightSidebar. */
   descriptor: string;
   quip: string;
+  /** True for post-battle / Exploration / roster-only rules requiring no in-match combat trigger. */
+  isBookkeepingOnly?: boolean;
 }
 
 export const UNSCRIPTED_BASE_BANNER =
@@ -65,10 +71,211 @@ export const UNSCRIPTED_DESCRIPTOR_GOETIC =
 export const UNSCRIPTED_DESCRIPTOR_IN_MATCH =
   "In-match aura/trigger not automated in v0.1 — base stats & weapons work";
 
-const BOOKKEEPING_UNSCRIPTED_IDS = new Set([
+/**
+ * Set 1 (Explicit Allowlist): ONLY rules whose full v1.1 in-match behavior is 100% automated.
+ * Explicitly excludes partial/unscripted items (`eq_vengefulscripture`, `eq_plagueblade`,
+ * `eq_blackspotrifle`, `eq_sniperscope`, `up_goetic_slavemaster`, `up_goetic_wrath_chargeofhatred`, etc.).
+ */
+export const FULLY_SCRIPTED_IN_MATCH_IDS: ReadonlySet<string> = new Set([
+  // Fully automated abilities
+  "ab_absolutefaith",
+  "ab_agile",
+  "ab_angelicfanfare",
+  "ab_assaultdrill",
+  "ab_auxiliasorcerer",
+  "ab_beaconofcorruption",
+  "ab_bulky",
+  "ab_bulkytank",
+  "ab_celticbulk",
+  "ab_corpsecandles",
+  "ab_darkblessing",
+  "ab_fanfare",
+  "ab_fourpaws",
+  "ab_goadedforth",
+  "ab_hellfirespit",
+  "ab_insectilestingers",
+  "ab_levitate",
+  "ab_lightskirmishers",
+  "ab_lopingdash",
+  "ab_mountaineer",
+  "ab_notofthisearth",
+  "ab_onwardchristiansoldiers",
+  "ab_relentless",
+  "ab_scriptureguardian_slow",
+  "ab_searingflames",
+  "ab_shockcharge",
+  "ab_slothful",
+  "ab_slow",
+  "ab_slowandcreeping",
+  "ab_soporificsmog",
+  "ab_stealthgenerator",
+  "ab_superior",
+  "ab_taediumoperandi",
+  "ab_totemic",
+  "ab_undeadhorror",
+  "ab_unholyhymns",
+  "ab_witchknight",
+
+  // Fully automated Goetic powers, spells & upgrades
+  "up_goetic_burninginferno",
+  "up_burninginferno",
+  "up_rainingblood",
+  "up_goetic_rainingblood",
+  "up_dispassionategaze",
+  "up_goetic_sloth_dispassionategaze",
+  "up_goetic_sloth_charmofacedia",
+  "up_charmofacedia",
+  "up_goetic_charmofacedia",
+  "up_goetic_sloth_entropysarrow",
+  "up_entropysarrow",
+  "up_goetic_greed_blackheart",
+  "up_goetic_blackheart",
+  "up_blackheart",
+  "up_goetic_greed_bodyofgold",
+  "up_goetic_bodyofgold",
+  "up_bodyofgold",
+  "up_goetic_wrath_blindrage",
+  "up_goetic_blindrage",
+  "up_blindrage",
+  "up_goetic_pride_lightofsamael",
+  "up_lightofsamael",
+  "up_goetic_pride_prouddefiance",
+  "up_goetic_prouddefiance",
+  "up_prouddefiance",
+  "up_goetic_pride_tooproudtofall",
+  "up_tooproudtofall",
+  "up_bloodmagic",
+  "up_goetic_bloodmagic",
+  "up_blessingoftheserpentmoon",
+  "up_goetic_blessingoftheserpentmoon",
+  "up_infernalchallenge",
+  "up_goetic_infernalchallenge",
+  "up_lefthandpath",
+  "up_goetic_lefthandpath",
+  "up_oraclebeastcloak",
+  "up_goetic_oraclebeastcloak",
+  "up_shadowwalker",
+  "up_goetic_shadowwalker",
+  "up_alchemicalformulae_regenerativetissue",
+  "up_machinearmour",
+  "up_highlandmachinearmour",
+  "up_tankpalanquin",
+  "up_shroudofbalak",
+  "up_troopflag",
+  "up_hellfirespit",
+  "up_corpsecandles",
+  "up_auxiliasorcerer",
+  "up_lightskirmishers",
+
+  // Fully automated campaign advancement skills
+  "sk_athletic",
+  "sk_nimble",
+  "sk_notofthisearth",
+
+  // Fully automated special-rule Battlekit / Glory items
+  "eq_automaticrifle",
+  "eq_submachinegun",
+  "eq_heavyshotgun",
+  "eq_sniperrifle",
+  "eq_silencedpistol",
+  "eq_flail",
+  "eq_ophidianrifle",
+  "eq_desidianmatchlock",
+  "eq_tormentorchain",
+  "eq_tortureinstrument",
+  "eq_headtaker",
+  "eq_ironmaidenflail",
+  "eq_naamahritescourge",
+  "eq_lanceofasmoday",
+  "eq_bowoflethe",
+  "eq_fiendboundgatlinggun",
+  "eq_demonicauragrenade",
+  "eq_incendiarygrenades",
+  "eq_satchelcharge",
+  "eq_misericordia",
+  "eq_antitankhammer",
+  "eq_machinearmour",
+  "eq_highlandmachinearmour",
+  "eq_ducalwingedarmour",
+  "eq_tankpalanquin",
+  "eq_heavyballisticshield",
+  "eq_ironwallkalkan",
+  "eq_cloakofthemorningstar",
+  "eq_crownofhellfire",
+  "eq_shroudofbalak",
+  "eq_musicalinstrument",
+  "eq_mountaineerkit",
+  "eq_shovel",
+  "eq_unholytrinket",
+  "eq_chthonicvessel",
+  "eq_restrainingmuzzle",
+  "eq_saintsreliquary",
+  "eq_martyrdompills",
+  "eq_troopflag",
+  "eq_fieldshrine",
+  "eq_catherinewheel",
+  "eq_damascusarmour",
+  "eq_koraktorthegreattomeofhell",
+  "eq_bayonet",
+  "eq_alchemicalammunition",
+  "eq_corrosiveammunition",
+  "eq_incendiaryammunition",
+  "eq_contractincendiaryammunition",
+  "eq_mamlukgreatsword",
+  "eq_spearofthesynod",
+  "eq_unarmed_nopenalty",
+]);
+
+/**
+ * Set 2 (Explicit Allowlist): Rules whose entire v1.1 effect is already baked into exported
+ * `stat-*` or `keywords[]` — emit NO `⚠ v0.1` badge.
+ * Intentionally excludes injuries/skills with unscripted in-match triggers
+ * (`in_severenervedamage`, `in_chestwound`, `in_handwound`, `in_legwound`, `sk_sprinter`, `sk_strengthofsamson`).
+ */
+export const PURE_STAT_OR_KEYWORD_BAKED_IDS: ReadonlySet<string> = new Set([
+  "sk_meleeproficiency",
+  "sk_rangedproficiency",
+  "in_lostaneye",
+  "in_lostan",
+  "in_muscledamage",
+  "in_muscle",
+  "in_lostarm",
+  "in_lost",
+  "in_headwound",
+  "in_head",
+  "in_hardened",
+  "in_fullrecovery",
+  "up_swissguard",
+  "up_alchemicalformulae_hawkeyes",
+  "up_alchemicalformulae_inhumanstrength",
+  "up_alchemicalformulae_terrifyingappearance",
+  "up_alchemicalformulae_sealofsolomon",
+  "up_alchemicalformulae_enslavedmind",
+  "up_alchemicalformulae_humanhands",
+  "up_alchemicalformulae_massivesize",
+  "up_alchemicalformulae_wings",
+  "up_alchemicalformulae_twoheads",
+  // Pure keyword/meta carriers
+  "ab_goeticpower",
+  "ab_strong",
+  "ab_amalgamstrong",
+  "ab_tough",
+  "ab_assaultbeast",
+  "ab_troopflag",
+  "rl_slow",
+  "rl_undeadhorror",
+  "rl_silkbedofsloth",
+]);
+
+/**
+ * Set 3 (Explicit Allowlist): Post-battle / Exploration / roster-only bookkeeping rules
+ * with no in-match combat trigger needed (labeled as Campaign bookkeeping, NOT broken automation).
+ */
+export const CAMPAIGN_BOOKKEEPING_ONLY_IDS: ReadonlySet<string> = new Set([
   "sk_scavenger",
-  "sk_friendsinhighplaces",
   "sk_badcompany",
+  "sk_friendsinhighplaces",
+  "sk_champion",
   "sk_seek",
   "sk_quartermaster",
   "sk_veteran",
@@ -78,6 +285,18 @@ const BOOKKEEPING_UNSCRIPTED_IDS = new Set([
   "sk_relicseeker",
   "sk_explorer",
   "sk_scout",
+  "eq_hallowedanchorite",
+  "eq_knighthood",
+  "eq_battlefieldtitle",
+  "eq_trenchdog",
+  "eq_trenchcompanion",
+  "eq_fieldhospital",
+  "eq_resurrectionengine",
+  "eq_salvagegolem",
+  "eq_hellboundsoulcontract",
+  "up_plagueknightrankbutcherking",
+  "in_captured",
+  "in_robbed",
   "in_minor",
   "in_minorwound",
   "in_expensive",
@@ -88,67 +307,51 @@ const BOOKKEEPING_UNSCRIPTED_IDS = new Set([
   "in_bitterlessons",
   "in_prominent",
   "in_facialscar",
-  "eq_knighthood",
-  "eq_battlefieldtitle",
-  "eq_trenchdog",
+  "ab_chattel",
+  "ab_artillerywitchbattery",
+  "ab_hereticlegionnaires",
 ]);
 
-const BOOKKEEPING_UNSCRIPTED_NAMES = new Set([
+const CAMPAIGN_BOOKKEEPING_ONLY_NAMES = new Set([
   "scavenger",
   "friends in high places",
   "bad company",
+  "champion",
   "minor wound",
   "expensive treatment",
   "dark memory",
   "bitter lessons",
   "prominent scar",
   "facial scar",
+  "captured",
+  "robbed",
   "knighthood",
   "battlefield title",
   "trench companion ownership",
+  "hallowed anchorite",
   "seek",
   "relic seeker",
   "quartermaster",
 ]);
 
-const STAT_BAKED_UNSCRIPTED_IDS = new Set([
-  "sk_rangedproficiency",
-  "sk_meleeproficiency",
-  "sk_marksman",
-  "sk_strong",
-  "sk_sprinter",
-  "sk_tough",
-  "in_chest",
-  "in_chestwound",
-  "in_muscle",
-  "in_muscledamage",
-  "in_hand",
-  "in_handwound",
-  "in_head",
-  "in_headwound",
-  "in_leg",
-  "in_legwound",
-  "in_lost",
-  "in_lostarm",
-  "in_lostan",
-  "in_lostaneye",
-  "in_severe",
-  "in_severenervedamage",
-]);
-
-const STAT_BAKED_UNSCRIPTED_NAMES = new Set([
-  "ranged proficiency",
-  "melee proficiency",
-  "marksman",
-  "sprinter",
-  "chest wound",
-  "muscle damage",
-  "hand wound",
-  "head wound",
-  "leg wound",
-  "lost arm",
-  "lost an eye",
-  "severe nerve damage",
+/**
+ * Special-rule Battlekit items whose catalog `rulesText` may currently be empty from PDF extraction,
+ * ensuring they still wear `⚠ v0.1` instead of being mistaken for plain keyword-only gear.
+ */
+const SPECIAL_RULE_EQUIPMENT_WITHOUT_RULES_TEXT = new Set([
+  "eq_boardingaxe",
+  "eq_sharktoothtalisman",
+  "eq_bellsofwarding",
+  "eq_blessedmillstone",
+  "eq_bloodcloak",
+  "eq_communicantcross",
+  "eq_holyrelic",
+  "eq_holysmoke",
+  "eq_ironcapirote",
+  "eq_penitentsphylactery",
+  "eq_raggedvestments",
+  "eq_unholyrelic",
+  "eq_wreckerstorch",
 ]);
 
 export function resolveUnscriptedDescriptor(
@@ -163,16 +366,10 @@ export function resolveUnscriptedDescriptor(
     .toLowerCase();
   if (
     category === "exploration_loot" ||
-    BOOKKEEPING_UNSCRIPTED_IDS.has(lowId) ||
-    BOOKKEEPING_UNSCRIPTED_NAMES.has(cleanName)
+    CAMPAIGN_BOOKKEEPING_ONLY_IDS.has(lowId) ||
+    CAMPAIGN_BOOKKEEPING_ONLY_NAMES.has(cleanName)
   ) {
     return UNSCRIPTED_DESCRIPTOR_BOOKKEEPING;
-  }
-  if (
-    STAT_BAKED_UNSCRIPTED_IDS.has(lowId) ||
-    STAT_BAKED_UNSCRIPTED_NAMES.has(cleanName)
-  ) {
-    return UNSCRIPTED_DESCRIPTOR_STAT_BAKED;
   }
   if (category === "court_sin_spell") {
     return UNSCRIPTED_DESCRIPTOR_GOETIC;
@@ -196,76 +393,6 @@ export const UNSCRIPTED_LORE_QUIPS: Readonly<Record<UnscriptedQuipBucket, string
   campaign_catchall:
     "Mid-campaign trauma exceeds v0.1 referee pay grade — base profile active.",
 };
-
-const EXPLORATION_META_EQUIPMENT_IDS = new Set([
-  "eq_knighthood",
-  "eq_battlefieldtitle",
-  "eq_trenchdog",
-]);
-
-const UNSCRIPTED_COURT_IDS = new Set([
-  "up_goetic_sloth_daemoniummeridianum",
-  "up_daemoniummeridianum",
-  "up_goetic_wrath_undocreation",
-  "up_undocreation",
-  "up_goetic_wrath_blindrage",
-  "up_goetic_wrath_chargeofhatred",
-  "up_goetic_greed_blackheart",
-  "up_goetic_slavemaster",
-  "up_slavemaster",
-  "up_goetic_sloth_entropysarrow",
-  "up_entropysarrow",
-  "ab_wrathful",
-]);
-
-const UNSCRIPTED_SULTANATE_IDS = new Set([
-  "ab_temporalassassin",
-  "ab_timeslip",
-  "up_mirageoftime",
-  "up_thunderboltofalamut",
-  "up_secretpaths",
-  "ab_minesetting",
-  "ab_demine",
-  "ab_fortify",
-  "ab_detonatingmines",
-  "ab_forwardpositions",
-  "rl_marksmanshipoftheironwall",
-  "rl_siegejezzailteams",
-]);
-
-const UNSCRIPTED_HERETIC_IDS = new Set([
-  "ab_puppetmaster",
-  "rl_fastaslightning",
-]);
-
-const UNSCRIPTED_GRAIL_IDS = new Set([
-  "up_unendingstarvation",
-  "ab_cadreofflesh",
-  "ab_motherscall",
-  "ab_parasitictick",
-  "ab_ravenousinfection",
-  "ab_gluttonoushorde",
-]);
-
-const UNSCRIPTED_ANTIOCH_IDS = new Set([
-  "up_swissguard",
-  "ab_theammunitionsacrement",
-  "ab_ariseandbehealed",
-  "ab_godiswithus",
-  "ab_voiceofgod",
-  "ab_temporalfuge",
-  "ab_eyeofgod",
-  "ab_divinejudgement",
-]);
-
-const UNSCRIPTED_PILGRIM_IDS = new Set([
-  "ab_blessedstigmata",
-  "ab_layingonhands",
-  "ab_mementomori",
-  "ab_loudspeakers",
-  "eq_catherinewheel",
-  "eq_hallowedanchorite",
-]);
 
 export function getFactionUnscriptedQuipBucket(
   factionId?: string | null
@@ -293,13 +420,41 @@ export function getFactionUnscriptedQuipBucket(
   return "campaign_catchall";
 }
 
+function isSpecialRuleEquipment(
+  canonId: string,
+  catalog: RulesetCatalog
+): boolean {
+  if (SPECIAL_RULE_EQUIPMENT_WITHOUT_RULES_TEXT.has(canonId)) return true;
+  const catEq = resolveCatalogEquipment(catalog, canonId);
+  if (!catEq) {
+    // Unknown / custom / uncatalogued equipment defaults to special-rule so nothing slips silently
+    return true;
+  }
+  const allKws = [...(catEq.keywords ?? []), ...(catEq.modifiers ?? [])].map((k) =>
+    k.trim().toUpperCase()
+  );
+  if (allKws.some((k) => k.includes("INFECTION"))) {
+    return true;
+  }
+  const rt = (catEq.rulesText ?? "").trim();
+  if (rt.length > 3) {
+    return true;
+  }
+  if ((catEq.specialRules ?? []).some((sr) => sr.trim().length > 3)) {
+    return true;
+  }
+  return false;
+}
+
 export function classifyUnitUnscriptedNotices(input: {
   loadout?: UnitLoadout | null;
   factionId?: string | null;
+  catalog?: RulesetCatalog;
 }): UnscriptedNotice[] {
   const loadout = input.loadout;
   if (!loadout) return [];
 
+  const catalog = input.catalog ?? v1_0Catalog;
   const factionBucket = getFactionUnscriptedQuipBucket(input.factionId);
   const seen = new Set<string>();
   const out: UnscriptedNotice[] = [];
@@ -308,7 +463,8 @@ export function classifyUnitUnscriptedNotices(input: {
     id: string,
     label: string,
     category: UnscriptedNoticeCategory,
-    bucket: UnscriptedQuipBucket
+    bucket: UnscriptedQuipBucket,
+    isBookkeepingOnly = false
   ) => {
     const key = `${category}::${id.trim().toLowerCase() || label.trim().toLowerCase()}`;
     if (seen.has(key)) return;
@@ -321,90 +477,159 @@ export function classifyUnitUnscriptedNotices(input: {
       category,
       bucket,
       banner: UNSCRIPTED_BASE_BANNER,
-      descriptor: resolveUnscriptedDescriptor(resolvedId, resolvedLabel, category),
+      descriptor: isBookkeepingOnly
+        ? UNSCRIPTED_DESCRIPTOR_BOOKKEEPING
+        : resolveUnscriptedDescriptor(resolvedId, resolvedLabel, category),
       quip: UNSCRIPTED_LORE_QUIPS[bucket],
+      ...(isBookkeepingOnly ? { isBookkeepingOnly: true } : {}),
     });
   };
 
-  // 1. Campaign Advancements (Skills)
+  const resolveAllowlistState = (
+    rawId: string,
+    rawName: string
+  ): "allow" | "bookkeeping" | "unscripted" => {
+    const low = rawId.trim().toLowerCase();
+    const cleanName = rawName
+      .trim()
+      .replace(/\s*\((?:x|×)\d+\)\s*$/i, "")
+      .toLowerCase();
+    if (
+      FULLY_SCRIPTED_IN_MATCH_IDS.has(low) ||
+      PURE_STAT_OR_KEYWORD_BAKED_IDS.has(low) ||
+      cleanName === "full recovery" ||
+      cleanName === "goetic power"
+    ) {
+      return "allow";
+    }
+    if (
+      CAMPAIGN_BOOKKEEPING_ONLY_IDS.has(low) ||
+      CAMPAIGN_BOOKKEEPING_ONLY_NAMES.has(cleanName)
+    ) {
+      return "bookkeeping";
+    }
+    return "unscripted";
+  };
+
+  // 1. Campaign Advancements (Skills) — default to ⚠ v0.1 unless allowlisted
   for (const adv of loadout.advancements ?? []) {
-    push(adv.id, adv.name, "campaign_skill", "campaign_catchall");
+    const st = resolveAllowlistState(adv.id, adv.name);
+    if (st === "allow") continue;
+    push(
+      adv.id,
+      adv.name,
+      "campaign_skill",
+      "campaign_catchall",
+      st === "bookkeeping"
+    );
   }
 
-  // 2. Campaign Injuries (Battle Scars)
+  // 2. Campaign Injuries (Battle Scars) — default to ⚠ v0.1 unless allowlisted
   for (const inj of loadout.injuries ?? []) {
     const low = inj.id.trim().toLowerCase();
-    if (low === "in_fullrecovery" || /^full recovery$/i.test(inj.name.trim())) {
+    const normLow = low.startsWith("ij_") ? `in_${low.slice(3)}` : low;
+    const st = resolveAllowlistState(normLow, inj.name);
+    if (st === "allow") continue;
+    push(
+      inj.id,
+      inj.name,
+      "battle_scar",
+      "campaign_catchall",
+      st === "bookkeeping"
+    );
+  }
+
+  // 3. Equipment (Special-Rule Items & Exploration Bookkeeping) — default special-rule items to ⚠ v0.1 unless allowlisted
+  for (const eq of loadout.equipment ?? []) {
+    const rawLow = eq.id.trim().toLowerCase();
+    const canonLow = (
+      resolveCanonicalEquipmentId(catalog, eq.id) ?? eq.id
+    )
+      .trim()
+      .toLowerCase();
+    const st =
+      resolveAllowlistState(canonLow, eq.name) !== "unscripted"
+        ? resolveAllowlistState(canonLow, eq.name)
+        : resolveAllowlistState(rawLow, eq.name);
+    if (st === "allow") continue;
+    if (st === "bookkeeping") {
+      push(eq.id, eq.name, "exploration_loot", "campaign_catchall", true);
       continue;
     }
-    push(inj.id, inj.name, "battle_scar", "campaign_catchall");
+    if (!isSpecialRuleEquipment(canonLow, catalog)) continue;
+    const catEq = resolveCatalogEquipment(catalog, canonLow);
+    const hasInfection = [
+      ...(catEq?.keywords ?? []),
+      ...(catEq?.modifiers ?? []),
+    ].some((k) => k.toUpperCase().includes("INFECTION"));
+    const eqBucket: UnscriptedQuipBucket = hasInfection
+      ? "black_grail"
+      : factionBucket;
+    push(eq.id, eq.name, "faction_mechanic", eqBucket, false);
   }
 
-  // 3. Exploration Meta-Entries & Unscripted Pilgrim Relic Gear
-  for (const eq of loadout.equipment ?? []) {
-    const low = eq.id.trim().toLowerCase();
-    const nmLow = eq.name.trim().toLowerCase();
-    if (
-      EXPLORATION_META_EQUIPMENT_IDS.has(low) ||
-      nmLow === "knighthood" ||
-      nmLow === "battlefield title" ||
-      nmLow === "trench companion ownership"
-    ) {
-      push(eq.id, eq.name, "exploration_loot", "campaign_catchall");
-    } else if (UNSCRIPTED_PILGRIM_IDS.has(low)) {
-      push(eq.id, eq.name, "faction_mechanic", "trench_pilgrims");
-    }
-  }
-
-  // 4. Upgrades (Court Sins/Spells, Great Hunger Strains, Alamut/Papal, Golem Formulae)
+  // 4. Upgrades (Goetic Powers, Strains, Alchemical Formulae, Faction Upgrades) — default to ⚠ v0.1 unless allowlisted
   for (const up of loadout.upgrades ?? []) {
-    const low = up.id.trim().toLowerCase();
-    const nmLow = up.name.trim().toLowerCase();
+    const rawLow = up.id.trim().toLowerCase();
+    const resolvedUp = resolveCatalogUpgrade(catalog, up.id);
+    const canonLow = (resolvedUp?.id ?? up.id).trim().toLowerCase();
+    const st =
+      resolveAllowlistState(rawLow, up.name) !== "unscripted"
+        ? resolveAllowlistState(rawLow, up.name)
+        : resolveAllowlistState(canonLow, up.name);
+    if (st === "allow") continue;
+    if (st === "bookkeeping") {
+      push(up.id, up.name, "exploration_loot", "campaign_catchall", true);
+      continue;
+    }
     if (
-      UNSCRIPTED_COURT_IDS.has(low) ||
-      nmLow === "daemonium meridianum" ||
-      nmLow === "undo creation"
+      rawLow.startsWith("up_goetic_") ||
+      rawLow.startsWith("go_") ||
+      resolvedUp?.powerKind === "spell" ||
+      (resolvedUp?.factionId ?? "").startsWith("fc_courtofthesevenheadedserpent")
     ) {
-      push(up.id, up.name, "court_sin_spell", "court");
-    } else if (UNSCRIPTED_SULTANATE_IDS.has(low)) {
-      push(up.id, up.name, "faction_mechanic", "sultanate_assassins");
-    } else if (
-      UNSCRIPTED_GRAIL_IDS.has(low) ||
-      low.startsWith("up_strain_") ||
-      low.startsWith("up_plagueknightrank")
-    ) {
-      push(up.id, up.name, "faction_mechanic", "black_grail");
-    } else if (UNSCRIPTED_ANTIOCH_IDS.has(low)) {
-      push(up.id, up.name, "faction_mechanic", "new_antioch");
-    } else if (low.startsWith("up_alchemicalformulae_")) {
+      push(up.id, up.name, "court_sin_spell", "court", false);
+    } else if (rawLow.startsWith("up_alchemicalformulae_")) {
       push(
         up.id,
         up.name,
         "golem_formula",
         factionBucket === "sultanate_assassins"
           ? "sultanate_assassins"
-          : "campaign_catchall"
+          : "campaign_catchall",
+        false
       );
+    } else if (
+      rawLow.startsWith("up_strain_") ||
+      rawLow.startsWith("up_plagueknightrank")
+    ) {
+      push(up.id, up.name, "faction_mechanic", "black_grail", false);
+    } else {
+      push(up.id, up.name, "faction_mechanic", factionBucket, false);
     }
   }
 
-  // 5. Abilities (Timeline tricks, Puppet Master, Sapper mine/fortify, Papal sacraments, Pilgrims, etc.)
+  // 5. Abilities — default EVERY unallowlisted ability to ⚠ v0.1 so none fail silently
   for (const ab of loadout.abilities ?? []) {
-    const low = ab.id.trim().toLowerCase();
-    const nmLow = ab.name.trim().toLowerCase();
-    if (UNSCRIPTED_SULTANATE_IDS.has(low) || nmLow === "temporal assassin") {
-      push(ab.id, ab.name, "faction_mechanic", "sultanate_assassins");
-    } else if (UNSCRIPTED_HERETIC_IDS.has(low) || nmLow === "puppet master") {
-      push(ab.id, ab.name, "faction_mechanic", "heretic_legion");
-    } else if (UNSCRIPTED_COURT_IDS.has(low)) {
-      push(ab.id, ab.name, "court_sin_spell", "court");
-    } else if (UNSCRIPTED_GRAIL_IDS.has(low)) {
-      push(ab.id, ab.name, "faction_mechanic", "black_grail");
-    } else if (UNSCRIPTED_ANTIOCH_IDS.has(low)) {
-      push(ab.id, ab.name, "faction_mechanic", "new_antioch");
-    } else if (UNSCRIPTED_PILGRIM_IDS.has(low)) {
-      push(ab.id, ab.name, "faction_mechanic", "trench_pilgrims");
+    const st = resolveAllowlistState(ab.id, ab.name);
+    if (st === "allow") continue;
+    if (st === "bookkeeping") {
+      push(ab.id, ab.name, "exploration_loot", "campaign_catchall", true);
+      continue;
     }
+    const low = ab.id.trim().toLowerCase();
+    const isCourtAb =
+      low === "ab_wrathful" ||
+      low === "ab_chargeofhatred" ||
+      low === "ab_auraofsin" ||
+      factionBucket === "court";
+    push(
+      ab.id,
+      ab.name,
+      isCourtAb ? "court_sin_spell" : "faction_mechanic",
+      isCourtAb ? "court" : factionBucket,
+      false
+    );
   }
 
   return out;
@@ -800,7 +1025,10 @@ function parseEntryRefArray(
   return out;
 }
 
-function parseEquipmentArray(rawArr: unknown): {
+function parseEquipmentArray(
+  rawArr: unknown,
+  catalog: RulesetCatalog
+): {
   equipment: UnitLoadoutEquipmentRef[];
   auraTokens: string[];
 } {
@@ -839,7 +1067,12 @@ function parseEquipmentArray(rawArr: unknown): {
 
     if (!rawId && !rawName) continue;
 
+    const canonicalId = rawId
+      ? resolveCanonicalEquipmentId(catalog, rawId) ?? rawId
+      : "";
+
     if (rawId) auraTokens.push(rawId);
+    if (canonicalId && canonicalId !== rawId) auraTokens.push(canonicalId);
     if (rawName) auraTokens.push(rawName);
 
     const abilityIds = new Set<string>();
@@ -866,9 +1099,9 @@ function parseEquipmentArray(rawArr: unknown): {
       }
     }
 
-    const id = rawId || rawName;
-    const name = rawName || rawId;
-    const groupKey = (rawId || rawName).toLowerCase();
+    const id = canonicalId || rawName;
+    const name = rawName || id;
+    const groupKey = (canonicalId || rawName).toLowerCase();
 
     const existing = grouped.get(groupKey);
     if (existing) {
@@ -1179,7 +1412,8 @@ export function parseTrenchCompanionWarband(
 
     // Parse equipment, abilities, upgrades, advancements, injuries, keywords
     const { equipment, auraTokens: eqAuraTokens } = parseEquipmentArray(
-      m.equipment
+      m.equipment,
+      ruleset.catalog
     );
     const abilities = parseEntryRefArray(
       m.abilities,
@@ -1476,6 +1710,7 @@ export function parseTrenchCompanionWarband(
     unscriptedNotices: classifyUnitUnscriptedNotices({
       loadout: m.loadout,
       factionId: inferredFactionId,
+      catalog: ruleset.catalog,
     }),
   }));
 
@@ -1511,7 +1746,8 @@ export function parseTrenchCompanionWarband(
   });
 
   const unscriptedNoticeCount = stagedModels.reduce(
-    (sum, m) => sum + m.unscriptedNotices.length,
+    (sum, m) =>
+      sum + m.unscriptedNotices.filter((n) => !n.isBookkeepingOnly).length,
     0
   );
 

@@ -21,8 +21,13 @@ import type {
 import { computeUnitMaxThreatReachInches } from "./activationRules";
 import {
   extractUnitCombatActions,
+  unitHasSaintsReliquary,
   type UnitCombatActionOption,
 } from "./combatRules";
+import {
+  resolveEffectiveUnitKeywords,
+  resolveUnitEffectiveFactionId,
+} from "./loadoutRules";
 
 function isEligibleMoveLoSRangedAction(
   action: UnitCombatActionOption
@@ -54,11 +59,16 @@ function actionIgnoresLongRange(action: UnitCombatActionOption): boolean {
 
 function evaluateActionCoverEffect(
   action: UnitCombatActionOption,
-  targetHasCover: boolean
+  targetHasCover: boolean,
+  targetHasSaintsReliquary = false
 ): "none" | "penalty" | "inverted" | "ignored" {
   if (!targetHasCover) return "none";
   if (action.isOphidianRifle) return "inverted";
-  if (action.parsed.hasIgnoreCover || action.rollKind === "no_roll") {
+  if (
+    action.parsed.hasIgnoreCover ||
+    action.rollKind === "no_roll" ||
+    targetHasSaintsReliquary
+  ) {
     return "ignored";
   }
   return "penalty";
@@ -182,6 +192,19 @@ export function computeMoveLoSSightlines(
       minHeightInches: coverMinH,
       infiniteHeightTags,
     });
+    const targetFactionId = resolveUnitEffectiveFactionId(
+      state,
+      ruleset.catalog,
+      targetProfile
+    );
+    const targetKws = resolveEffectiveUnitKeywords(
+      state,
+      ruleset.catalog,
+      targetFactionId,
+      targetProfile
+    );
+    const targetHasCover = coverEval.hasCover || targetKws.has("COVER");
+    const targetHasSaintsReliquary = unitHasSaintsReliquary(targetProfile);
 
     const isElevated =
       virtualObserverState.z - targetState.z >= elevThreshold - 1e-4;
@@ -202,7 +225,11 @@ export function computeMoveLoSSightlines(
       const isLongRange = los.gap3D > action.rangeInches * 0.5 + 1e-4;
       const ignoresLR = actionIgnoresLongRange(action);
       const isSolidLine = !isLongRange || ignoresLR;
-      const coverEffect = evaluateActionCoverEffect(action, coverEval.hasCover);
+      const coverEffect = evaluateActionCoverEffect(
+        action,
+        targetHasCover,
+        targetHasSaintsReliquary
+      );
       const hasElevatedBonus = Boolean(
         isElevated && action.isRangedAttack && action.rollKind !== "no_roll"
       );
@@ -293,7 +320,7 @@ export function computeMoveLoSSightlines(
       isSolidLine: best.isSolidLine,
       isLongRange: best.isLongRange,
       ignoresLongRange: best.ignoresLongRange,
-      hasCover: coverEval.hasCover,
+      hasCover: targetHasCover,
       coverEffect: best.coverEffect,
       hasElevatedBonus: best.hasElevatedBonus,
     });

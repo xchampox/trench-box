@@ -722,8 +722,9 @@ export class ActivationBar {
     const profile = this.store.findUnitProfile(unitId);
     if (profile) {
       const donors = getEligibleSinDonors(state, ruleset, profile.side, unitId);
-      this.deferSinAlloc = reconcileSinDonorAllocation(donors, 1);
-      this.deferSpendSin = donors.length > 0;
+      const totalSin = donors.reduce((s, d) => s + d.sinCount, 0);
+      this.deferSinAlloc = reconcileSinDonorAllocation(donors, 2);
+      this.deferSpendSin = totalSin >= 2;
     }
     this.openPopover = "defer";
     this.render();
@@ -1429,11 +1430,12 @@ export class ActivationBar {
         ...econ.knownSpells,
         ...[
           {
-            id: "entropys_arrow",
+            id: "up_entropysarrow",
             name: "Entropy's Arrow",
-            costHint: 1,
-            maxCostHint: 1,
+            costHint: 2,
+            maxCostHint: 2,
             costStep: 1,
+            usageHint: "Use via ⏳ Defer (2 Sin)",
           },
           {
             id: "up_goetic_sloth_charmofacedia",
@@ -1441,6 +1443,7 @@ export class ActivationBar {
             costHint: 1,
             maxCostHint: 1,
             costStep: 1,
+            usageHint: "Use in Shoot / Fight panel",
           },
           {
             id: "up_goetic_burninginferno",
@@ -1448,9 +1451,17 @@ export class ActivationBar {
             costHint: 1,
             maxCostHint: 3,
             costStep: 1,
+            usageHint: "Use in Shoot / Fight panel",
           },
         ]
-          .filter((p) => !econ.knownSpells.some((k) => k.id === p.id))
+          .filter(
+            (p) =>
+              !econ.knownSpells.some(
+                (k) =>
+                  k.id === p.id ||
+                  (p.id === "up_entropysarrow" && k.id === "entropys_arrow")
+              )
+          )
           .map((p) => {
             const check = canCastDistinctSpell(
               act.spellsCastIds,
@@ -1470,6 +1481,10 @@ export class ActivationBar {
             };
           }),
       ];
+
+      const selectedSpellMeta = presetSpells.find(
+        (sp) => sp.id === this.selectedSpellId
+      );
 
       const sinDonors = getEligibleSinDonors(
         state,
@@ -1552,21 +1567,36 @@ export class ActivationBar {
             <label class="field-label" for="act-spell-select">Spell</label>
             <select id="act-spell-select" class="field-input compact-select">
               ${presetSpells
-                .map(
-                  (sp) =>
-                    `<option value="${escapeHtml(sp.id)}" ${
-                      sp.id === this.selectedSpellId ? "selected" : ""
-                    }>${escapeHtml(sp.name)} [${sp.castsThisActivation}/${
-                      sp.maxCastsPerActivation >= 99
-                        ? "∞"
-                        : sp.maxCastsPerActivation
-                    }]</option>`
-                )
+                .map((sp) => {
+                  const costLabel =
+                    sp.maxCostHint && sp.maxCostHint > sp.costHint
+                      ? `${sp.costHint}-${sp.maxCostHint} Sin`
+                      : `${sp.costHint} Sin`;
+                  const hintSuffix = sp.usageHint
+                    ? ` • ${sp.usageHint}`
+                    : "";
+                  return `<option value="${escapeHtml(sp.id)}" ${
+                    sp.id === this.selectedSpellId ? "selected" : ""
+                  }>${escapeHtml(sp.name)} (${escapeHtml(costLabel)}${escapeHtml(
+                    hintSuffix
+                  )}) [${sp.castsThisActivation}/${
+                    sp.maxCastsPerActivation >= 99
+                      ? "∞"
+                      : sp.maxCastsPerActivation
+                  }]</option>`;
+                })
                 .join("")}
               <option value="__custom__" ${
                 this.selectedSpellId === "__custom__" ? "selected" : ""
               }>Custom Spell...</option>
             </select>
+            ${
+              selectedSpellMeta?.usageHint
+                ? `<div class="rs-micro-hint">${escapeHtml(
+                    selectedSpellMeta.usageHint
+                  )}</div>`
+                : ""
+            }
           </div>
 
           ${
@@ -1631,15 +1661,16 @@ export class ActivationBar {
         profile.side,
         profile.id
       );
+      const totalDeferSin = sinDonors.reduce((s, d) => s + d.sinCount, 0);
       this.deferSinAlloc = clampManualSinAllocation(
         sinDonors,
-        1,
+        2,
         this.deferSinAlloc
       );
       const deferSinReady =
         !this.deferSpendSin ||
-        sinDonors.length === 0 ||
-        isSinAllocationComplete(sinDonors, 1, this.deferSinAlloc);
+        (totalDeferSin >= 2 &&
+          isSinAllocationComplete(sinDonors, 2, this.deferSinAlloc));
 
       return `
         <div class="act-sub-popover">
@@ -1655,16 +1686,16 @@ export class ActivationBar {
           </div>
           <label class="checkbox-row">
             <input type="checkbox" id="act-defer-spend" ${
-              this.deferSpendSin && sinDonors.length > 0 ? "checked" : ""
-            } ${sinDonors.length === 0 ? "disabled" : ""} />
-            <span>Spend 1 Sin Marker (Entropy's Arrow)</span>
+              this.deferSpendSin && totalDeferSin >= 2 ? "checked" : ""
+            } ${totalDeferSin < 2 ? "disabled" : ""} />
+            <span>Spend 2 Sin Markers (Entropy's Arrow)</span>
           </label>
           ${
-            this.deferSpendSin && sinDonors.length > 0
+            this.deferSpendSin && totalDeferSin >= 2
               ? renderSinDonorChipsHtml({
                   groupKey: "act-defer-sin",
                   donors: sinDonors,
-                  cost: 1,
+                  cost: 2,
                   allocation: this.deferSinAlloc,
                   compact: true,
                 })
@@ -3336,8 +3367,12 @@ export class ActivationBar {
           if (match) {
             this.spellSinCost = match.costHint;
           } else if (
+            this.selectedSpellId === "up_entropysarrow" ||
+            this.selectedSpellId === "entropys_arrow"
+          ) {
+            this.spellSinCost = 2;
+          } else if (
             this.selectedSpellId === "up_goetic_burninginferno" ||
-            this.selectedSpellId === "entropys_arrow" ||
             this.selectedSpellId === "up_goetic_sloth_charmofacedia"
           ) {
             this.spellSinCost = 1;
@@ -3494,7 +3529,7 @@ export class ActivationBar {
       bindSinDonorChipEvents(this.rootEl, {
         groupKey: "act-defer-sin",
         donors: deferDonors,
-        cost: 1,
+        cost: 2,
         currentAllocation: this.deferSinAlloc,
         onChange: (next) => {
           this.deferSinAlloc = next;
@@ -3516,9 +3551,13 @@ export class ActivationBar {
           const deds = this.deferSpendSin
             ? sinAllocationMapToDeductions(
                 deferDonors,
-                reconcileSinDonorAllocation(deferDonors, 1, this.deferSinAlloc)
+                reconcileSinDonorAllocation(deferDonors, 2, this.deferSinAlloc)
               )
             : [];
+          // Deduct any secondary donor chips first so multi-donor 2-Sin splits work without mutating engine/state.ts
+          for (let i = 1; i < deds.length; i++) {
+            this.store.adjustUnitMarker(deds[i].unitId, "sin", -deds[i].amount);
+          }
           const deduction =
             deds.length > 0
               ? {

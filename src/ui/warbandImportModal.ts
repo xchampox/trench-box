@@ -833,11 +833,14 @@ export class WarbandImportModal {
             ? `<span class="rules-version-badge" title="Crossover supplement rules version 1.0.2">[1.0.2]</span>`
             : "";
 
+        const inMatchUnscripted = m.unscriptedNotices.filter(
+          (n) => !n.isBookkeepingOnly
+        );
         const unscriptedPill =
-          m.unscriptedNotices.length > 0
+          inMatchUnscripted.length > 0
             ? `<span class="unscripted-pill" title="${escapeHtml(
-                `${UNSCRIPTED_BASE_BANNER} — ${m.unscriptedNotices[0].quip}`
-              )}">⚠ Unscripted in v0.1 (${m.unscriptedNotices.length})</span>`
+                `${UNSCRIPTED_BASE_BANNER} — ${inMatchUnscripted[0].quip}`
+              )}">⚠ Unscripted in v0.1 (${inMatchUnscripted.length})</span>`
             : "";
 
         const benchStatePill = `<span class="wbi-bench-state-pill ${
