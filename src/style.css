@@ -8370,3 +8370,222 @@ button.clickable-unit-badge.is-inspected {
 .dice-log-card .roll-history-list {
   max-height: 220px;
 }
+
+/* ============================================================================
+ * Milestone 4E: Campaign Reserve Reconciliation & Active ↔ Bench Roster Strip
+ * ========================================================================== */
+
+.msm-roster-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 2px;
+  padding: 6px 7px;
+  border-radius: 6px;
+  background: rgba(9, 13, 19, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.18);
+}
+
+.msm-roster-summary-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 10.5px;
+  color: #cbd5e1;
+  font-variant-numeric: tabular-nums;
+}
+
+.msm-roster-summary-bar strong {
+  color: #f8fafc;
+}
+
+.msm-rating-compare {
+  color: #d6c38d;
+}
+
+.msm-reserve-status {
+  font-size: 10.5px;
+  line-height: 1.35;
+  padding: 4px 7px;
+  border-radius: 5px;
+  border: 1px solid transparent;
+}
+
+.msm-reserve-status.tone-ok {
+  background: rgba(16, 185, 129, 0.14);
+  border-color: rgba(52, 211, 153, 0.36);
+  color: #a7f3d0;
+}
+
+.msm-reserve-status.tone-warn {
+  background: rgba(245, 158, 11, 0.16);
+  border-color: rgba(251, 191, 36, 0.44);
+  color: #fde68a;
+}
+
+.msm-reserve-status.tone-err {
+  background: rgba(239, 68, 68, 0.16);
+  border-color: rgba(248, 113, 113, 0.45);
+  color: #fecaca;
+}
+
+.msm-reserve-status.tone-info {
+  background: rgba(56, 189, 248, 0.12);
+  border-color: rgba(56, 189, 248, 0.32);
+  color: #bae6fd;
+}
+
+.msm-bench-quick-links {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.msm-bench-link {
+  appearance: none;
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--accent-gold-bright, #e6c26c);
+  font-family: inherit;
+  font-size: 10.5px;
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+  transition: opacity 0.12s, color 0.12s;
+}
+
+.msm-bench-link:hover:not(:disabled) {
+  color: #fff3c4;
+}
+
+.msm-bench-link:disabled {
+  opacity: 0.38;
+  cursor: default;
+  text-decoration: none;
+}
+
+.msm-roster-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  max-height: 112px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.wbi-reserve-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.wbi-roster-chips {
+  max-height: 82px;
+  padding: 5px 6px;
+  border-radius: 6px;
+  background: rgba(9, 13, 19, 0.65);
+  border: 1px solid rgba(148, 163, 184, 0.18);
+}
+
+.roster-unit-chip {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 3px 7px;
+  border-radius: 5px;
+  font-family: inherit;
+  font-size: 10px;
+  line-height: 1.25;
+  cursor: pointer;
+  transition: border-color 0.12s, background 0.12s, opacity 0.12s;
+}
+
+.roster-unit-chip.is-active {
+  background: rgba(24, 32, 44, 0.94);
+  border: 1px solid rgba(212, 168, 67, 0.48);
+  color: #f1f5f9;
+}
+
+.msm-force-south .roster-unit-chip.is-active {
+  border-color: rgba(56, 189, 248, 0.5);
+}
+
+.msm-force-north .roster-unit-chip.is-active {
+  border-color: rgba(244, 63, 94, 0.5);
+}
+
+.roster-unit-chip.is-active:hover {
+  background: rgba(36, 46, 62, 0.98);
+  border-color: var(--accent-gold-bright, #f3d27a);
+}
+
+.roster-unit-chip.is-bench {
+  background: rgba(15, 20, 28, 0.48);
+  border: 1px dashed rgba(148, 163, 184, 0.36);
+  color: #94a3b8;
+  opacity: 0.68;
+}
+
+.roster-unit-chip.is-bench:hover {
+  opacity: 0.95;
+  border-color: rgba(212, 168, 67, 0.6);
+  color: #e2e8f0;
+}
+
+.ruc-label {
+  max-width: 155px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.ruc-cost {
+  color: #d6c38d;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.roster-unit-chip.is-bench .ruc-cost {
+  color: #94a3b8;
+}
+
+.ruc-bench-tag {
+  font-size: 8.5px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: rgba(148, 163, 184, 0.16);
+  border: 1px solid rgba(148, 163, 184, 0.32);
+  color: #cbd5e1;
+  flex-shrink: 0;
+}
+
+.wbi-bench-state-pill {
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  padding: 1px 5px;
+  border-radius: 4px;
+  flex-shrink: 0;
+}
+
+.wbi-bench-state-pill.is-active {
+  background: rgba(16, 185, 129, 0.18);
+  border: 1px solid rgba(52, 211, 153, 0.4);
+  color: #a7f3d0;
+}
+
+.wbi-bench-state-pill.is-bench {
+  background: rgba(148, 163, 184, 0.14);
+  border: 1px dashed rgba(148, 163, 184, 0.42);
+  color: #94a3b8;
+}

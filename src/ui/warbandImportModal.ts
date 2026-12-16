@@ -1,6 +1,7 @@
 import type { EngineStore, WarbandDeployMode } from "../engine/state";
 import type { BaseCatalogEntry, BaseShape, Side } from "../engine/types";
 import {
+  computeReserveStatusSummary,
   parseTrenchCompanionWarband,
   refreshAutoStagedCodes,
   stagedModelToDeployUnit,
@@ -134,6 +135,9 @@ export class WarbandImportModal {
   private warbandTitleEl!: HTMLElement;
   private warbandMetaEl!: HTMLDivElement;
   private checkedSummaryEl!: HTMLDivElement;
+  private reserveStatusEl!: HTMLDivElement;
+  private rosterChipsEl!: HTMLDivElement;
+  private resetAutoBenchBtn!: HTMLButtonElement;
   private sideBtns = new Map<Side, HTMLButtonElement>();
   private modeBtns = new Map<WarbandDeployMode, HTMLButtonElement>();
   private modelsListEl!: HTMLDivElement;
@@ -342,7 +346,11 @@ export class WarbandImportModal {
             </div>
           </div>
 
-          <div id="wbi-checked-summary" class="wbi-checked-banner"></div>
+          <div class="wbi-reserve-panel">
+            <div id="wbi-checked-summary" class="wbi-checked-banner"></div>
+            <div id="wbi-reserve-status" class="msm-reserve-status hidden"></div>
+            <div id="wbi-roster-chips" class="msm-roster-chips wbi-roster-chips"></div>
+          </div>
 
           <div class="wbi-deploy-options-grid">
             <div>
@@ -370,10 +378,11 @@ export class WarbandImportModal {
           </div>
 
           <div class="wbi-checklist-toolbar">
-            <span class="field-label no-margin">Pre-Deploy Model Checklist (uncheck campaign benchwarmers)</span>
+            <span class="field-label no-margin">Active ↔ Bench Model Roster (only Active models deploy)</span>
             <div class="wbi-select-helpers">
-              <button type="button" id="wbi-select-all" class="mini-chip">Select All</button>
-              <button type="button" id="wbi-select-none" class="mini-chip">Select None</button>
+              <button type="button" id="wbi-select-all" class="mini-chip">All Active</button>
+              <button type="button" id="wbi-reset-autobench" class="mini-chip hidden">Reset Auto-Bench</button>
+              <button type="button" id="wbi-select-none" class="mini-chip">Bench All</button>
             </div>
           </div>
 
@@ -424,6 +433,15 @@ export class WarbandImportModal {
       this.backdropEl.querySelector<HTMLDivElement>("#wbi-staging-meta")!;
     this.checkedSummaryEl = this.backdropEl.querySelector<HTMLDivElement>(
       "#wbi-checked-summary"
+    )!;
+    this.reserveStatusEl = this.backdropEl.querySelector<HTMLDivElement>(
+      "#wbi-reserve-status"
+    )!;
+    this.rosterChipsEl = this.backdropEl.querySelector<HTMLDivElement>(
+      "#wbi-roster-chips"
+    )!;
+    this.resetAutoBenchBtn = this.backdropEl.querySelector<HTMLButtonElement>(
+      "#wbi-reset-autobench"
     )!;
     this.modelsListEl =
       this.backdropEl.querySelector<HTMLDivElement>("#wbi-models-list")!;
@@ -594,7 +612,7 @@ export class WarbandImportModal {
         });
       });
 
-    // 7. Select All / Select None
+    // 7. All Active / Reset Auto-Bench / Bench All
     this.backdropEl
       .querySelector<HTMLButtonElement>("#wbi-select-all")!
       .addEventListener("click", () => {
@@ -604,6 +622,14 @@ export class WarbandImportModal {
         }
         this.renderStagingChecklist();
       });
+
+    this.resetAutoBenchBtn.addEventListener("click", () => {
+      if (!this.stagedWarband) return;
+      for (const m of this.stagedWarband.models) {
+        m.checked = !m.autoBenched;
+      }
+      this.renderStagingChecklist();
+    });
 
     this.backdropEl
       .querySelector<HTMLButtonElement>("#wbi-select-none")!
@@ -814,6 +840,10 @@ export class WarbandImportModal {
               )}">⚠ Unscripted in v0.1 (${m.unscriptedNotices.length})</span>`
             : "";
 
+        const benchStatePill = `<span class="wbi-bench-state-pill ${
+          m.checked ? "is-active" : "is-bench"
+        }" data-wbi-state-pill="${idx}">${m.checked ? "ACTIVE" : "BENCH"}</span>`;
+
         return `
           <div class="wbi-model-row ${m.checked ? "" : "unchecked"}" data-wbi-row="${idx}">
             <input
@@ -837,6 +867,7 @@ export class WarbandImportModal {
                   m.customName
                 )}">${escapeHtml(m.customName)}</strong>
                 ${typeHtml}
+                ${benchStatePill}
                 ${modelVersionBadge}
                 ${blessedBadge}
                 ${costBadge}
@@ -878,14 +909,7 @@ export class WarbandImportModal {
       .forEach((chk) => {
         chk.addEventListener("change", () => {
           const idx = Number(chk.dataset.wbiCheck);
-          const model = wb.models[idx];
-          if (!model) return;
-          model.checked = chk.checked;
-          const row = this.modelsListEl.querySelector<HTMLDivElement>(
-            `[data-wbi-row="${idx}"]`
-          );
-          row?.classList.toggle("unchecked", !model.checked);
-          this.syncCheckedTotalsBanner();
+          this.setStagedModelActive(idx, chk.checked);
         });
       });
 
@@ -932,33 +956,125 @@ export class WarbandImportModal {
     this.syncCheckedTotalsBanner();
   }
 
+  private setStagedModelActive(idx: number, active: boolean): void {
+    const wb = this.stagedWarband;
+    if (!wb) return;
+    const model = wb.models[idx];
+    if (!model) return;
+    model.checked = active;
+    const row = this.modelsListEl.querySelector<HTMLDivElement>(
+      `[data-wbi-row="${idx}"]`
+    );
+    row?.classList.toggle("unchecked", !model.checked);
+    const chk = this.modelsListEl.querySelector<HTMLInputElement>(
+      `[data-wbi-check="${idx}"]`
+    );
+    if (chk) chk.checked = model.checked;
+    const pill = this.modelsListEl.querySelector<HTMLSpanElement>(
+      `[data-wbi-state-pill="${idx}"]`
+    );
+    if (pill) {
+      pill.textContent = model.checked ? "ACTIVE" : "BENCH";
+      pill.classList.toggle("is-active", model.checked);
+      pill.classList.toggle("is-bench", !model.checked);
+    }
+    this.syncCheckedTotalsBanner();
+  }
+
+  private renderRosterChips(): void {
+    const wb = this.stagedWarband;
+    if (!wb) return;
+    this.rosterChipsEl.innerHTML = wb.models
+      .map((m, idx) => {
+        const benched = !m.checked;
+        const sameName =
+          m.customName.trim().toLowerCase() ===
+          m.modelName.trim().toLowerCase();
+        const labelText = sameName
+          ? m.modelName
+          : `${m.customName} / ${m.modelName}`;
+        const d = m.stats.costDucats ?? 0;
+        const g = m.stats.costGlory ?? 0;
+        const costText =
+          d > 0 && g > 0 ? `${d}D +${g}G` : g > 0 ? `${g}G` : `${d}D`;
+        const tip = `[${m.code}] ${labelText} • ${costText} — ${
+          benched ? "BENCH (click to field)" : "ACTIVE (click to bench)"
+        }`;
+        return `
+          <button
+            type="button"
+            class="roster-unit-chip ${benched ? "is-bench" : "is-active"}"
+            data-wbi-unit-chip="${idx}"
+            aria-pressed="${benched ? "false" : "true"}"
+            title="${escapeHtml(tip)}"
+          >
+            <span class="ruc-label">${escapeHtml(labelText)}</span>
+            <span class="ruc-cost">• ${escapeHtml(costText)}</span>
+            ${benched ? `<span class="ruc-bench-tag">BENCH</span>` : ""}
+          </button>
+        `;
+      })
+      .join("");
+
+    this.rosterChipsEl
+      .querySelectorAll<HTMLButtonElement>("[data-wbi-unit-chip]")
+      .forEach((chip) => {
+        chip.addEventListener("click", () => {
+          const idx = Number(chip.dataset.wbiUnitChip);
+          const model = wb.models[idx];
+          if (!model) return;
+          this.setStagedModelActive(idx, !model.checked);
+        });
+      });
+  }
+
   private syncCheckedTotalsBanner(): void {
     const wb = this.stagedWarband;
     if (!wb) return;
 
-    const totalCount = wb.models.length;
-    const checkedModels = wb.models.filter((m) => m.checked);
-    const checkedCount = checkedModels.length;
-    const checkedDucats = checkedModels.reduce(
-      (sum, m) => sum + (m.stats.costDucats ?? 0),
-      0
-    );
-    const checkedGlory = checkedModels.reduce(
-      (sum, m) => sum + (m.stats.costGlory ?? 0),
-      0
-    );
+    const rs = computeReserveStatusSummary({
+      models: wb.models.map((m) => ({
+        ducats: m.stats.costDucats ?? 0,
+        glory: m.stats.costGlory ?? 0,
+        benched: !m.checked,
+        autoBenched: m.autoBenched,
+      })),
+      exportedDucatRating: wb.ducatRating,
+      exportedGloryRating: wb.gloryRating,
+      reserveResolution: wb.reserveResolution,
+    });
+
+    const ratingHtml =
+      rs.exportedDucatRating !== undefined
+        ? `<span>Rating: <strong>${rs.exportedDucatRating}D / ${
+            rs.exportedGloryRating ?? 0
+          }G</strong></span>`
+        : "";
 
     this.checkedSummaryEl.innerHTML = `
-      <span>Selected to Deploy: <strong>${checkedCount} / ${totalCount} Models</strong></span>
-      <span>Checked Total: <strong>${checkedDucats} Ducats</strong> • <strong>${checkedGlory} Glory</strong></span>
+      <span>Fielded: <strong>${rs.fieldedDucats}D / ${rs.fieldedGlory}G</strong> (${rs.activeCount} Active • ${rs.benchedCount} Bench)</span>
+      ${ratingHtml}
     `;
 
+    if (rs.statusText) {
+      this.reserveStatusEl.textContent = rs.statusText;
+      this.reserveStatusEl.className = `msm-reserve-status tone-${rs.tone}`;
+    } else {
+      this.reserveStatusEl.textContent = "";
+      this.reserveStatusEl.className = "msm-reserve-status hidden";
+    }
+
+    this.resetAutoBenchBtn.classList.toggle("hidden", !rs.hasAutoBench);
+    this.resetAutoBenchBtn.disabled = rs.matchesAutoBench;
+
+    this.renderRosterChips();
+
     const sideLabel = this.targetSide === "south" ? "South" : "North";
-    this.deployBtn.disabled = checkedCount === 0;
+    this.deployBtn.disabled = rs.activeCount === 0;
     this.deployBtn.textContent =
-      checkedCount > 0
-        ? `⚔ Deploy Warband (${checkedCount} to ${sideLabel})`
-        : "Select ≥1 Model to Deploy";
+      rs.activeCount > 0
+        ? `⚔ Deploy Warband (${rs.activeCount} Active to ${sideLabel})`
+        : "Select ≥1 Active Model to Deploy";
   }
 
   private handleDeployWarband(): void {

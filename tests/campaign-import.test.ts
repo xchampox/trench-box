@@ -7,11 +7,14 @@ import { createBlankMatchState, EngineStore } from "../src/engine/state";
 import type { UnitProfile } from "../src/engine/types";
 import {
   classifyUnitUnscriptedNotices,
+  computeReserveStatusSummary,
   parseTrenchCompanionWarband,
   stagedModelToDeployUnit,
   UNSCRIPTED_BASE_BANNER,
   UNSCRIPTED_LORE_QUIPS,
 } from "../src/importers/trenchCompanion";
+import { MatchSetupModal } from "../src/ui/matchSetupModal";
+import { WarbandImportModal } from "../src/ui/warbandImportModal";
 import {
   applyMatchAction,
   buildBugReportBundle,
@@ -1289,5 +1292,943 @@ describe("Milestone 4B: Campaign JSON Importer, Stat Preservation, Aliases & Uns
     const lockedCombatActions = extractUnitCombatActions(twoActState, v1_0Ruleset, torturerId);
     const lockedTorture = lockedCombatActions.find((a) => a.actionMode === "torture")!;
     assert.equal(lockedTorture.enabled, false, "extractUnitCombatActions must also disable 3rd ACTION for Slothful Yoke Fiend");
+  });
+});
+
+/* ============================================================================
+ * Minimal DOM Harness for MatchSetupModal & WarbandImportModal Unit Tests
+ * ========================================================================== */
+
+class MiniClassList {
+  private set = new Set<string>();
+  private el: MiniElement;
+
+  constructor(el: MiniElement) {
+    this.el = el;
+  }
+
+  _sync(raw: string): void {
+    this.set = new Set(raw.trim().split(/\s+/).filter(Boolean));
+  }
+
+  private _flush(): void {
+    this.el._className = [...this.set].join(" ");
+  }
+
+  add(...tokens: string[]): void {
+    for (const t of tokens) if (t) this.set.add(t);
+    this._flush();
+  }
+
+  remove(...tokens: string[]): void {
+    for (const t of tokens) this.set.delete(t);
+    this._flush();
+  }
+
+  toggle(token: string, force?: boolean): boolean {
+    const next = force === undefined ? !this.set.has(token) : Boolean(force);
+    if (next) this.set.add(token);
+    else this.set.delete(token);
+    this._flush();
+    return next;
+  }
+
+  contains(token: string): boolean {
+    return this.set.has(token);
+  }
+}
+
+function decodeHtmlEntities(raw: string): string {
+  return raw
+    .replaceAll("&quot;", '"')
+    .replaceAll("&amp;", "&")
+    .replaceAll("&lt;", "<")
+    .replaceAll("&gt;", ">");
+}
+
+function toCamelCase(attr: string): string {
+  return attr.replace(/-([a-z0-9])/gi, (_, ch: string) => ch.toUpperCase());
+}
+
+class MiniElement {
+  tagName: string;
+  id = "";
+  _className = "";
+  classList: MiniClassList;
+  attributes = new Map<string, string>();
+  dataset: Record<string, string> = {};
+  children: MiniElement[] = [];
+  private childNodes: Array<string | MiniElement> = [];
+  parentNode: MiniElement | null = null;
+  style: Record<string, string> = {
+    left: "",
+    top: "",
+    right: "",
+    bottom: "",
+    transform: "",
+  };
+  disabled = false;
+  checked = false;
+  value = "";
+  title = "";
+  private listeners = new Map<string, Array<(ev: unknown) => void>>();
+
+  constructor(tagName: string) {
+    this.tagName = tagName.toUpperCase();
+    this.classList = new MiniClassList(this);
+  }
+
+  get className(): string {
+    return this._className;
+  }
+
+  set className(val: string) {
+    this._className = String(val ?? "");
+    this.classList._sync(this._className);
+  }
+
+  get textContent(): string {
+    return this.childNodes
+      .map((n) => (typeof n === "string" ? n : n.textContent))
+      .join(" ")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
+  set textContent(val: string) {
+    this.children = [];
+    this.childNodes = [String(val ?? "")];
+  }
+
+  setAttribute(name: string, val: string): void {
+    const key = name.toLowerCase();
+    this.attributes.set(key, val);
+    if (key === "id") this.id = val;
+    else if (key === "class") this.className = val;
+    else if (key === "disabled") this.disabled = true;
+    else if (key === "checked") this.checked = true;
+    else if (key === "value") this.value = val;
+    else if (key === "title") this.title = val;
+    else if (key.startsWith("data-")) {
+      this.dataset[toCamelCase(key.slice(5))] = val;
+    }
+  }
+
+  getAttribute(name: string): string | null {
+    return this.attributes.get(name.toLowerCase()) ?? null;
+  }
+
+  appendChild(child: MiniElement): MiniElement {
+    child.parentNode = this;
+    this.children.push(child);
+    this.childNodes.push(child);
+    return child;
+  }
+
+  addEventListener(type: string, fn: (ev: unknown) => void): void {
+    const list = this.listeners.get(type) ?? [];
+    list.push(fn);
+    this.listeners.set(type, list);
+  }
+
+  removeEventListener(type: string, fn: (ev: unknown) => void): void {
+    const list = this.listeners.get(type);
+    if (!list) return;
+    this.listeners.set(
+      type,
+      list.filter((f) => f !== fn)
+    );
+  }
+
+  dispatchEvent(ev: { type: string; target?: unknown }): void {
+    const list = this.listeners.get(ev.type) ?? [];
+    for (const fn of list) {
+      fn({ ...ev, target: ev.target ?? this, currentTarget: this });
+    }
+  }
+
+  click(): void {
+    if (this.disabled) return;
+    this.dispatchEvent({ type: "click", target: this });
+  }
+
+  focus(): void {}
+  select(): void {}
+
+  contains(other: MiniElement | null): boolean {
+    let cur = other;
+    while (cur) {
+      if (cur === this) return true;
+      cur = cur.parentNode;
+    }
+    return false;
+  }
+
+  getBoundingClientRect(): { left: number; top: number; width: number; height: number } {
+    return { left: 0, top: 0, width: 640, height: 480 };
+  }
+
+  set innerHTML(html: string) {
+    this.children = [];
+    this.childNodes = [];
+    const voidTags = new Set(["input", "br", "hr", "img", "meta", "link"]);
+    const stack: MiniElement[] = [this];
+    const tokenRe = /<!--[\s\S]*?-->|<\/?([a-zA-Z][a-zA-Z0-9-]*)([^>]*)>|([^<]+)/g;
+    let match: RegExpExecArray | null;
+    while ((match = tokenRe.exec(html)) !== null) {
+      const full = match[0];
+      if (full.startsWith("<!--")) continue;
+      if (match[3] !== undefined) {
+        const txt = decodeHtmlEntities(match[3]).replace(/\s+/g, " ").trim();
+        if (txt) {
+          stack[stack.length - 1].childNodes.push(txt);
+        }
+        continue;
+      }
+      const tag = match[1].toLowerCase();
+      const rawAttrs = match[2] ?? "";
+      if (full.startsWith("</")) {
+        for (let i = stack.length - 1; i >= 1; i--) {
+          if (stack[i].tagName.toLowerCase() === tag) {
+            stack.length = i;
+            break;
+          }
+        }
+        continue;
+      }
+      const selfClosing = rawAttrs.trim().endsWith("/") || voidTags.has(tag);
+      const el = new MiniElement(tag);
+      const attrRe = /([a-zA-Z0-9_:-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+      let am: RegExpExecArray | null;
+      while ((am = attrRe.exec(rawAttrs)) !== null) {
+        const aName = am[1];
+        if (!aName || aName === "/") continue;
+        const aVal = decodeHtmlEntities(am[2] ?? am[3] ?? am[4] ?? "");
+        el.setAttribute(aName, aVal);
+      }
+      stack[stack.length - 1].appendChild(el);
+      if (!selfClosing) {
+        stack.push(el);
+      }
+    }
+  }
+
+  private matchesSimpleSelector(selector: string): boolean {
+    const sel = selector.trim();
+    if (!sel) return false;
+    if (sel.startsWith("#")) return this.id === sel.slice(1);
+    if (sel.startsWith(".")) return this.classList.contains(sel.slice(1));
+    const attrEq = sel.match(/^\[([a-zA-Z0-9_-]+)="([^"]*)"\]$/);
+    if (attrEq) return this.getAttribute(attrEq[1]) === attrEq[2];
+    const attrHas = sel.match(/^\[([a-zA-Z0-9_-]+)\]$/);
+    if (attrHas) return this.attributes.has(attrHas[1].toLowerCase());
+    return this.tagName.toLowerCase() === sel.toLowerCase();
+  }
+
+  querySelectorAll<T = MiniElement>(selector: string): T[] {
+    const results: MiniElement[] = [];
+    const walk = (node: MiniElement) => {
+      for (const child of node.children) {
+        if (child.matchesSimpleSelector(selector)) {
+          results.push(child);
+        }
+        walk(child);
+      }
+    };
+    walk(this);
+    return results as unknown as T[];
+  }
+
+  querySelector<T = MiniElement>(selector: string): T | null {
+    return this.querySelectorAll<T>(selector)[0] ?? null;
+  }
+}
+
+function withMiniDom<T>(fn: (mount: HTMLElement) => T): T {
+  const prevDoc = (globalThis as Record<string, unknown>).document;
+  const prevWin = (globalThis as Record<string, unknown>).window;
+  const prevHTMLEl = (globalThis as Record<string, unknown>).HTMLElement;
+
+  const mockWin = {
+    innerWidth: 1280,
+    innerHeight: 800,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    getComputedStyle: () => ({ position: "static" }),
+    setTimeout: globalThis.setTimeout.bind(globalThis),
+  };
+  const mockDoc = {
+    createElement: (tag: string) => new MiniElement(tag),
+  };
+
+  (globalThis as Record<string, unknown>).document = mockDoc;
+  (globalThis as Record<string, unknown>).window = mockWin;
+  (globalThis as Record<string, unknown>).HTMLElement = MiniElement;
+
+  try {
+    const mount = new MiniElement("div") as unknown as HTMLElement;
+    return fn(mount);
+  } finally {
+    (globalThis as Record<string, unknown>).document = prevDoc;
+    (globalThis as Record<string, unknown>).window = prevWin;
+    (globalThis as Record<string, unknown>).HTMLElement = prevHTMLEl;
+  }
+}
+
+function buildSyntheticNedasemiJson(): string {
+  // Exact Nedasemi campaign structure:
+  // Exported Rating: 1400D / 5G
+  // Total across 13 models: 1481D / 5G (Spillover: +81D / 0G)
+  // #0..#6 + #10..#11 = 9 Active models totaling 1379D / 5G
+  // #7 "Batt" (Wretched, 21D, Trench Knife) — custom nickname, kept Active (1379 + 21 = 1400D)
+  // #8 "Wretched" (Wretched, 21D, Trench Knife) — generic duplicate, auto-benched
+  // #9 "Wretched" (Wretched, 21D, Trench Knife) — generic duplicate, auto-benched
+  // #12 "''Sniper''" (Yoke Fiend, 39D, Bolt-Action Rifle) — auto-benched (21 + 21 + 39 = 81D)
+  return JSON.stringify({
+    "warband-id": 229857,
+    "warband-name": "Nedasemi",
+    "ducat-bank": 18,
+    "glory-bank": 1,
+    "ducat-rating": 1400,
+    "glory-rating": 5,
+    models: [
+      {
+        "model-id": "md_praetor",
+        "model-name": "Praetor",
+        name: "Lord Belphagor",
+        "stat-move": '8"/Flying',
+        "stat-melee": "+3",
+        "stat-ranged": "+3",
+        "stat-armour": "-2",
+        cost: { ducats: 265, glory: 0 },
+        equipment: [{ "equipment-id": "eq_serpentassaultgun", "equipment-name": "Serpent Assault Gun" }],
+        upgrades: [{ "upgrade-id": "up_goetic_sloth_entropysarrow", "upgrade-name": "Entropy's Arrow" }],
+        keywords: [
+          { "keyword-id": "kw_leader", "keyword-name": "LEADER" },
+          { "keyword-id": "kw_elite", "keyword-name": "ELITE" },
+        ],
+      },
+      {
+        "model-id": "md_sorcerer",
+        "model-name": "Sorcerer",
+        name: "Malphas",
+        "stat-move": '6"/Infantry',
+        "stat-melee": "+1",
+        "stat-ranged": "+1",
+        "stat-armour": "-1",
+        cost: { ducats: 155, glory: 0 },
+        equipment: [{ "equipment-id": "eq_standardarmour", "equipment-name": "Standard Armour" }],
+        keywords: [{ "keyword-id": "kw_elite", "keyword-name": "ELITE" }],
+      },
+      {
+        "model-id": "md_hellknight",
+        "model-name": "Hell Knight",
+        name: "Buer",
+        "stat-move": '6"/Infantry',
+        "stat-melee": "+2",
+        "stat-ranged": "+1",
+        "stat-armour": "-2",
+        cost: { ducats: 170, glory: 0 },
+        equipment: [{ "equipment-id": "eq_ophidianrifle", "equipment-name": "Ophidian Rifle" }],
+        keywords: [{ "keyword-id": "kw_elite", "keyword-name": "ELITE" }],
+      },
+      {
+        "model-id": "md_hellknight",
+        "model-name": "Hell Knight",
+        name: "Gusion",
+        "stat-move": '6"/Infantry',
+        "stat-melee": "+2",
+        "stat-ranged": "+1",
+        "stat-armour": "-2",
+        cost: { ducats: 165, glory: 0 },
+        equipment: [{ "equipment-id": "eq_hellblade", "equipment-name": "Hellblade" }],
+        keywords: [{ "keyword-id": "kw_elite", "keyword-name": "ELITE" }],
+      },
+      {
+        "model-id": "md_desecratedsaint_sloth",
+        "model-name": "Desecrated Saint",
+        name: "Saint of Sloth",
+        "stat-move": '6"/Infantry',
+        "stat-melee": "+3",
+        "stat-ranged": "-",
+        "stat-armour": "-3",
+        cost: { ducats: 230, glory: 0 },
+        equipment: [{ "equipment-id": "eq_greatsword", "equipment-name": "Great Sword" }],
+        keywords: [{ "keyword-id": "kw_tough", "keyword-name": "TOUGH" }],
+      },
+      {
+        "model-id": "md_hunterofthelefthandpath",
+        "model-name": "Hunter of the Left-Hand Path",
+        name: "Stalker",
+        "stat-move": '6"/Infantry',
+        "stat-melee": "+1",
+        "stat-ranged": "+2",
+        "stat-armour": "-1",
+        cost: { ducats: 145, glory: 0 },
+        equipment: [{ "equipment-id": "eq_bowoflethe", "equipment-name": "Bow of Lethe" }],
+        keywords: [{ "keyword-id": "kw_infiltrator", "keyword-name": "INFILTRATOR" }],
+      },
+      {
+        "model-id": "md_yokefiend",
+        "model-name": "Yoke Fiend",
+        name: "Languid Guard",
+        "stat-move": '6"/Infantry',
+        "stat-melee": "+1",
+        "stat-ranged": "0",
+        "stat-armour": "0",
+        cost: { ducats: 92, glory: 0 },
+        equipment: [{ "equipment-id": "eq_tortureinstrument", "equipment-name": "Torture Instrument" }],
+        keywords: [{ "keyword-id": "kw_demonic", "keyword-name": "DEMONIC" }],
+      },
+      {
+        // #7: Custom nickname "Batt" — identical datasheet to #8 and #9, MUST stay Active!
+        "model-id": "md_wretched_court",
+        "model-name": "Wretched",
+        name: "Batt",
+        "stat-move": '6"/Infantry',
+        "stat-melee": "-1",
+        "stat-ranged": "-1",
+        "stat-armour": "0",
+        cost: { ducats: 21, glory: 0 },
+        equipment: [{ "equipment-id": "eq_trenchknife", "equipment-name": "Trench Knife" }],
+        keywords: [{ "keyword-id": "kw_unpromotable", "keyword-name": "UNPROMOTABLE" }],
+      },
+      {
+        // #8: Generic "Wretched" — MUST be auto-benched
+        "model-id": "md_wretched_court",
+        "model-name": "Wretched",
+        name: "Wretched",
+        "stat-move": '6"/Infantry',
+        "stat-melee": "-1",
+        "stat-ranged": "-1",
+        "stat-armour": "0",
+        cost: { ducats: 21, glory: 0 },
+        equipment: [{ "equipment-id": "eq_trenchknife", "equipment-name": "Trench Knife" }],
+        keywords: [{ "keyword-id": "kw_unpromotable", "keyword-name": "UNPROMOTABLE" }],
+      },
+      {
+        // #9: Generic "Wretched" — MUST be auto-benched
+        "model-id": "md_wretched_court",
+        "model-name": "Wretched",
+        name: "Wretched",
+        "stat-move": '6"/Infantry',
+        "stat-melee": "-1",
+        "stat-ranged": "-1",
+        "stat-armour": "0",
+        cost: { ducats: 21, glory: 0 },
+        equipment: [{ "equipment-id": "eq_trenchknife", "equipment-name": "Trench Knife" }],
+        keywords: [{ "keyword-id": "kw_unpromotable", "keyword-name": "UNPROMOTABLE" }],
+      },
+      {
+        "model-id": "md_yokefiend",
+        "model-name": "Yoke Fiend",
+        name: "Muzzled Marksman",
+        "stat-move": '6"/Infantry',
+        "stat-melee": "+1",
+        "stat-ranged": "1",
+        "stat-armour": "0",
+        cost: { ducats: 87, glory: 0 },
+        equipment: [
+          { "equipment-id": "eq_ophidianrifle", "equipment-name": "Ophidian Rifle" },
+          { "equipment-id": "eq_restrainingmuzzle", "equipment-name": "Restraining Muzzle" },
+        ],
+        keywords: [{ "keyword-id": "kw_demonic", "keyword-name": "DEMONIC" }],
+      },
+      {
+        "model-id": "md_goeticwarlock",
+        "model-name": "Goetic Warlock",
+        name: "Warlock Ally",
+        "stat-move": '6"/Infantry',
+        "stat-melee": "+1",
+        "stat-ranged": "+1",
+        "stat-armour": "-2",
+        cost: { ducats: 70, glory: 5 },
+        equipment: [{ "equipment-id": "eq_reapingscythe", "equipment-name": "Reaping Scythe" }],
+        keywords: [{ "keyword-id": "kw_demonic", "keyword-name": "DEMONIC" }],
+      },
+      {
+        // #12: 39D "''Sniper''" — MUST be auto-benched (21 + 21 + 39 = 81D spillover)
+        "model-id": "md_yokefiend",
+        "model-name": "Yoke Fiend",
+        name: "''Sniper''",
+        "stat-move": '6"/Infantry',
+        "stat-melee": "+1",
+        "stat-ranged": "0",
+        "stat-armour": "0",
+        cost: { ducats: 39, glory: 0 },
+        equipment: [{ "equipment-id": "eq_boltrifle", "equipment-name": "Bolt-Action Rifle" }],
+        keywords: [{ "keyword-id": "kw_demonic", "keyword-name": "DEMONIC" }],
+      },
+    ],
+  });
+}
+
+describe("Milestone 4E: Campaign Reserve Spillover Reconciliation & Active ↔ Bench Roster Picker", () => {
+  it("1. unambiguously auto-benches datasheet-grouped reserves matching Nedasemi structure (keeps #7 Batt Active, benches #8, #9, #12)", () => {
+    const parsed = parseTrenchCompanionWarband(
+      buildSyntheticNedasemiJson(),
+      v1_0Ruleset
+    );
+    assert.equal(parsed.ok, true);
+    if (!parsed.ok) return;
+
+    const wb = parsed.warband;
+    assert.equal(wb.ducatRating, 1400);
+    assert.equal(wb.gloryRating, 5);
+    assert.equal(wb.totalModelDucats, 1481);
+    assert.equal(wb.totalModelGlory, 5);
+    assert.equal(wb.spilloverDucats, 81);
+    assert.equal(wb.spilloverGlory, 0);
+    assert.equal(wb.reserveResolution, "auto_matched");
+    assert.equal(wb.autoBenchedCount, 3);
+
+    const benchedIndices = wb.models
+      .filter((m) => m.autoBenched)
+      .map((m) => m.stagingIndex);
+    assert.deepEqual(
+      benchedIndices,
+      [8, 9, 12],
+      'Must auto-bench generic #8, #9 Wretched and #12 Sniper while keeping #7 "Batt" Active'
+    );
+    assert.equal(wb.models[7].customName, "Batt");
+    assert.equal(wb.models[7].autoBenched, false);
+    assert.equal(wb.models[7].checked, true);
+    assert.equal(wb.models[8].checked, false);
+    assert.equal(wb.models[9].checked, false);
+    assert.equal(wb.models[12].checked, false);
+
+    const activeModels = wb.models.filter((m) => !m.autoBenched);
+    const benchModels = wb.models.filter((m) => m.autoBenched);
+    assert.equal(activeModels.length, 10);
+    assert.equal(benchModels.length, 3);
+    assert.equal(
+      activeModels.reduce((s, m) => s + (m.stats.costDucats ?? 0), 0),
+      1400
+    );
+    assert.equal(
+      activeModels.reduce((s, m) => s + (m.stats.costGlory ?? 0), 0),
+      5
+    );
+    assert.equal(
+      benchModels.reduce((s, m) => s + (m.stats.costDucats ?? 0), 0),
+      81
+    );
+    assert.equal(
+      benchModels.reduce((s, m) => s + (m.stats.costGlory ?? 0), 0),
+      0
+    );
+  });
+
+  it("2. refuses to guess on ambiguous spillover (60D Elite vs 2x 30D distinct Troops -> 0 auto-benched)", () => {
+    const ambiguousJson = JSON.stringify({
+      "warband-id": 5001,
+      "warband-name": "Ambiguous Reserve Test",
+      "ducat-rating": 200,
+      "glory-rating": 0,
+      models: [
+        {
+          "model-id": "md_lieutenant",
+          "model-name": "Lieutenant",
+          name: "Commander",
+          "stat-move": '6"/Infantry',
+          "stat-melee": "+2",
+          "stat-ranged": "+2",
+          "stat-armour": "-1",
+          cost: { ducats: 140, glory: 0 },
+          keywords: [{ "keyword-id": "kw_leader", "keyword-name": "LEADER" }],
+        },
+        {
+          "model-id": "md_shocktrooper",
+          "model-name": "Shocktrooper",
+          name: "Heavy Guard",
+          "stat-move": '6"/Infantry',
+          "stat-melee": "+1",
+          "stat-ranged": "0",
+          "stat-armour": "-1",
+          cost: { ducats: 60, glory: 0 },
+          equipment: [{ "equipment-id": "eq_greatsword", "equipment-name": "Great Sword" }],
+        },
+        {
+          "model-id": "md_yeoman",
+          "model-name": "Yeoman",
+          name: "Rifleman A",
+          "stat-move": '6"/Infantry',
+          "stat-melee": "0",
+          "stat-ranged": "0",
+          "stat-armour": "0",
+          cost: { ducats: 30, glory: 0 },
+          equipment: [{ "equipment-id": "eq_boltrifle", "equipment-name": "Bolt-Action Rifle" }],
+        },
+        {
+          "model-id": "md_combatengineer",
+          "model-name": "Combat Engineer",
+          name: "Sapper B",
+          "stat-move": '6"/Infantry',
+          "stat-melee": "0",
+          "stat-ranged": "+1",
+          "stat-armour": "0",
+          cost: { ducats: 30, glory: 0 },
+          equipment: [{ "equipment-id": "eq_shovel", "equipment-name": "Trench Shovel" }],
+        },
+      ],
+    });
+
+    const parsed = parseTrenchCompanionWarband(ambiguousJson, v1_0Ruleset);
+    assert.equal(parsed.ok, true);
+    if (!parsed.ok) return;
+
+    assert.equal(parsed.warband.spilloverDucats, 60);
+    assert.equal(parsed.warband.reserveResolution, "ambiguous_spillover");
+    assert.equal(parsed.warband.autoBenchedCount, 0);
+    assert.equal(
+      parsed.warband.models.every((m) => !m.autoBenched && m.checked),
+      true,
+      "Ambiguous spillover must leave all models Active without guessing"
+    );
+
+    const summary = computeReserveStatusSummary({
+      models: parsed.warband.models.map((m) => ({
+        ducats: m.stats.costDucats ?? 0,
+        glory: m.stats.costGlory ?? 0,
+        benched: !m.checked,
+        autoBenched: m.autoBenched,
+      })),
+      exportedDucatRating: parsed.warband.ducatRating,
+      exportedGloryRating: parsed.warband.gloryRating,
+      reserveResolution: parsed.warband.reserveResolution,
+    });
+    assert.equal(summary.tone, "warn");
+    assert.match(summary.statusText, /\+60D over exported rating/i);
+  });
+
+  it("3. never auto-benches LEADER models even when their cost matches spillover", () => {
+    // Case A: Only the LEADER matches the +100D spillover -> unmatched, 0 auto-benched
+    const leaderOnlyMatchJson = JSON.stringify({
+      "warband-id": 5002,
+      "warband-name": "Leader Shield Test",
+      "ducat-rating": 80,
+      "glory-rating": 0,
+      models: [
+        {
+          "model-id": "md_lieutenant",
+          "model-name": "Lieutenant",
+          name: "Boss",
+          "stat-move": '6"/Infantry',
+          "stat-melee": "+2",
+          "stat-ranged": "+2",
+          "stat-armour": "-1",
+          cost: { ducats: 100, glory: 0 },
+          keywords: [{ "keyword-id": "kw_leader", "keyword-name": "LEADER" }],
+        },
+        {
+          "model-id": "md_yeoman",
+          "model-name": "Yeoman",
+          name: "Trooper 1",
+          "stat-move": '6"/Infantry',
+          "stat-melee": "0",
+          "stat-ranged": "0",
+          "stat-armour": "0",
+          cost: { ducats: 40, glory: 0 },
+        },
+        {
+          "model-id": "md_yeoman",
+          "model-name": "Yeoman",
+          name: "Trooper 2",
+          "stat-move": '6"/Infantry',
+          "stat-melee": "0",
+          "stat-ranged": "0",
+          "stat-armour": "0",
+          cost: { ducats: 40, glory: 0 },
+        },
+      ],
+    });
+
+    const resA = parseTrenchCompanionWarband(leaderOnlyMatchJson, v1_0Ruleset);
+    assert.equal(resA.ok, true);
+    if (!resA.ok) return;
+    assert.equal(resA.warband.spilloverDucats, 100);
+    assert.equal(resA.warband.reserveResolution, "unmatched_spillover");
+    assert.equal(resA.warband.autoBenchedCount, 0);
+    assert.equal(resA.warband.models[0].autoBenched, false);
+
+    // Case B: Both LEADER (60D) and non-Leader Trooper (60D) match +60D spillover ->
+    // LEADER is excluded, so non-Leader Trooper is unambiguously auto-benched!
+    const leaderExcludedMakesUniqueJson = JSON.stringify({
+      "warband-id": 5003,
+      "warband-name": "Leader Exclusion Disambiguation",
+      "ducat-rating": 60,
+      "glory-rating": 0,
+      models: [
+        {
+          "model-id": "md_lieutenant",
+          "model-name": "Lieutenant",
+          name: "Captain",
+          "stat-move": '6"/Infantry',
+          "stat-melee": "+2",
+          "stat-ranged": "+2",
+          "stat-armour": "0",
+          cost: { ducats: 60, glory: 0 },
+          keywords: [{ "keyword-id": "kw_leader", "keyword-name": "LEADER" }],
+        },
+        {
+          "model-id": "md_yeoman",
+          "model-name": "Yeoman",
+          name: "Reserve Scout",
+          "stat-move": '6"/Infantry',
+          "stat-melee": "0",
+          "stat-ranged": "0",
+          "stat-armour": "0",
+          cost: { ducats: 60, glory: 0 },
+        },
+      ],
+    });
+
+    const resB = parseTrenchCompanionWarband(
+      leaderExcludedMakesUniqueJson,
+      v1_0Ruleset
+    );
+    assert.equal(resB.ok, true);
+    if (!resB.ok) return;
+    assert.equal(resB.warband.reserveResolution, "auto_matched");
+    assert.equal(resB.warband.autoBenchedCount, 1);
+    assert.equal(resB.warband.models[0].autoBenched, false, "LEADER stays Active");
+    assert.equal(resB.warband.models[1].autoBenched, true, "Non-Leader reserve auto-benched");
+  });
+
+  it("4. toggling Active ↔ Bench chips in MatchSetupModal & WarbandImportModal updates live Fielded totals and spawns strictly Active models into MatchState", () => {
+    withMiniDom((mount) => {
+      const store = new EngineStore(v1_0Ruleset);
+      const toasts: string[] = [];
+      const modal = new MatchSetupModal(mount, store, {
+        onToast: (msg) => toasts.push(msg),
+        onFitBoard: () => {},
+      });
+
+      modal.open("scenario_match");
+      const loaded = modal.loadCustomWarbandJson(
+        "south",
+        buildSyntheticNedasemiJson()
+      );
+      assert.equal(loaded, true);
+
+      const root = mount as unknown as MiniElement;
+      const summaryBefore = root.querySelector<MiniElement>(
+        '[data-msm-fielded-summary="south"]'
+      )!;
+      assert.ok(summaryBefore);
+      assert.match(summaryBefore.textContent, /Fielded:\s*1400D \/ 5G \(10 Active • 3 Bench\)/);
+      assert.match(summaryBefore.textContent, /Rating:\s*1400D \/ 5G/);
+
+      const statusBefore = root.querySelector<MiniElement>(
+        '[data-msm-reserve-status="south"]'
+      )!;
+      assert.ok(statusBefore);
+      assert.match(statusBefore.textContent, /Auto-benched 3 reserves \(\+81D\)/);
+
+      // Click chip #8 (benched generic Wretched 21D) -> toggles to Active (1421D / 5G, 11 Active • 2 Bench)
+      const chip8 = root.querySelector<MiniElement>(
+        '[data-msm-unit-chip="south:8"]'
+      )!;
+      assert.ok(chip8);
+      assert.equal(chip8.classList.contains("is-bench"), true);
+      chip8.click();
+
+      const summaryAfterToggle = root.querySelector<MiniElement>(
+        '[data-msm-fielded-summary="south"]'
+      )!;
+      assert.match(
+        summaryAfterToggle.textContent,
+        /Fielded:\s*1421D \/ 5G \(11 Active • 2 Bench\)/
+      );
+      const statusOver = root.querySelector<MiniElement>(
+        '[data-msm-reserve-status="south"]'
+      )!;
+      assert.match(statusOver.textContent, /\+21D over exported rating/);
+
+      // Click chip #7 ("Batt", 21D) -> benches Batt so #8 is Active instead (1400D / 5G, 10 Active • 3 Bench)
+      const chip7 = root.querySelector<MiniElement>(
+        '[data-msm-unit-chip="south:7"]'
+      )!;
+      chip7.click();
+      const summarySwapped = root.querySelector<MiniElement>(
+        '[data-msm-fielded-summary="south"]'
+      )!;
+      assert.match(
+        summarySwapped.textContent,
+        /Fielded:\s*1400D \/ 5G \(10 Active • 3 Bench\)/
+      );
+
+      // Click Reset Auto-Bench -> restores #7 "Batt" Active and #8/#9/#12 Benched
+      const resetBtn = root.querySelector<MiniElement>(
+        '[data-msm-bench-action="south:reset_auto"]'
+      )!;
+      assert.ok(resetBtn);
+      resetBtn.click();
+      assert.equal(modal.getForceReserveSummary("south")?.activeCount, 10);
+      assert.equal(modal.getForceReserveSummary("south")?.benchedCount, 3);
+
+      // Click chip #12 ("''Sniper''", 39D) to test manual 11-model custom pick, then bench #7 ("Batt", 21D)
+      // Final active set: 10 models (with #12 Sniper Active and #7 Batt, #8 Wretched, #9 Wretched Benched)
+      root.querySelector<MiniElement>('[data-msm-unit-chip="south:12"]')!.click();
+      root.querySelector<MiniElement>('[data-msm-unit-chip="south:7"]')!.click();
+      const finalSummary = modal.getForceReserveSummary("south")!;
+      assert.equal(finalSummary.activeCount, 10);
+      assert.equal(finalSummary.benchedCount, 3);
+      assert.equal(finalSummary.fieldedDucats, 1418);
+
+      // Launch Scenario Match -> MatchState roster & deployed units must contain ONLY the 10 Active models!
+      const launchBtn = root.querySelector<MiniElement>("#msm-launch")!;
+      assert.equal(launchBtn.disabled, false);
+      launchBtn.click();
+
+      const launchedState = store.getState();
+      assert.equal(
+        launchedState.rosters.south.profiles.length,
+        10,
+        "MatchSetupModal must only place Active (!benched) models into MatchState roster"
+      );
+      const southNames = launchedState.rosters.south.profiles.map((p) => p.name);
+      assert.equal(southNames.includes("''Sniper''"), true, "Manually activated #12 Sniper must be spawned");
+      assert.equal(southNames.includes("Batt"), false, "Manually benched #7 Batt must NOT enter MatchState");
+      assert.equal(southNames.includes("Wretched"), false, "Auto-benched Wretched must NOT enter MatchState");
+
+      // Step through deployment via AI packets to confirm store.getState().units spawns strictly those 10 South models
+      const descriptor = getScenarioDescriptor(launchedState.matchConfig!.scenarioId);
+      let simState = structuredClone(launchedState);
+      let guard = 0;
+      while (
+        guard < 80 &&
+        simState.scenarioState &&
+        simState.scenarioState.phase !== "activation" &&
+        simState.scenarioState.phase !== "game_over"
+      ) {
+        guard += 1;
+        const awaiting = getAwaitingSide(simState, v1_0Ruleset);
+        if (!awaiting) break;
+        const decision = chooseNextMatchAction(simState, awaiting, {
+          ruleset: v1_0Ruleset,
+        });
+        assert.ok(decision?.packet);
+        const applied = applyMatchAction(simState, decision.packet, v1_0Ruleset, descriptor);
+        assert.equal(applied.ok, true, applied.reason ?? "");
+        simState = applied.state;
+      }
+      const southProfileIds = new Set(
+        simState.rosters.south.profiles.map((p) => p.id)
+      );
+      const deployedSouthUnits = Object.keys(simState.units).filter((id) =>
+        southProfileIds.has(id)
+      );
+      assert.equal(
+        deployedSouthUnits.length,
+        10,
+        "Strictly the 10 Active South models must spawn into MatchState.units after deployment"
+      );
+      assert.equal(
+        Object.keys(simState.units).length,
+        simState.rosters.south.profiles.length +
+          simState.rosters.north.profiles.length,
+        "Total spawned units in MatchState.units must equal South Active + North Active"
+      );
+
+      // Also verify 0-Active guard disables launch in MatchSetupModal
+      modal.open("scenario_match");
+      for (let i = 0; i < 13; i++) {
+        const chip = root.querySelector<MiniElement>(
+          `[data-msm-unit-chip="south:${i}"]`
+        );
+        if (chip && chip.classList.contains("is-active")) {
+          chip.click();
+        }
+      }
+      assert.equal(modal.getForceReserveSummary("south")?.activeCount, 0);
+      assert.equal(
+        root.querySelector<MiniElement>("#msm-launch")!.disabled,
+        true,
+        "Launch button must be disabled when a force has 0 Active models"
+      );
+
+      // Also verify WarbandImportModal stages auto-benched reserves and deploys strictly Active models into store.getState().units
+      const wbiStore = new EngineStore(v1_0Ruleset);
+      const wbiMount = new MiniElement("div") as unknown as HTMLElement;
+      const wbiModal = new WarbandImportModal(wbiMount, wbiStore, {
+        onToast: () => {},
+      });
+      wbiModal.openWithJsonText(buildSyntheticNedasemiJson());
+      const wbiRoot = wbiMount as unknown as MiniElement;
+      assert.match(
+        wbiRoot.querySelector<MiniElement>("#wbi-checked-summary")!.textContent,
+        /Fielded:\s*1400D \/ 5G \(10 Active • 3 Bench\)/
+      );
+      // Deploy immediately -> strictly 10 Active models spawn into wbiStore.getState().units
+      wbiRoot.querySelector<MiniElement>("#wbi-deploy-btn")!.click();
+      assert.equal(
+        Object.keys(wbiStore.getState().units).length,
+        10,
+        "WarbandImportModal must spawn strictly the 10 Active models into store.getState().units"
+      );
+      assert.equal(
+        wbiStore.getState().rosters.south.profiles.some((p) => p.name === "Batt"),
+        true,
+        'WarbandImportModal must deploy #7 "Batt"'
+      );
+      assert.equal(
+        wbiStore.getState().rosters.south.profiles.some((p) => p.name === "''Sniper''"),
+        false,
+        "WarbandImportModal must NOT deploy auto-benched #12 Sniper"
+      );
+      void toasts;
+    });
+  });
+
+  it("5. conditional local 12-warband reserve resolution sweep: logs summary table and verifies warband_11.json (Nedasemi) auto-matches 10 Active (1400D / 5G) + 3 Bench", () => {
+    const campaignDir = path.resolve("tests/fixtures/campaign");
+    if (!fs.existsSync(campaignDir)) {
+      return;
+    }
+
+    const files = fs
+      .readdirSync(campaignDir)
+      .filter((f) => /^warband_\d+\.json$/i.test(f))
+      .sort();
+
+    assert.equal(files.length, 12, "Expected 12 local campaign warband_*.json fixtures");
+
+    const rows: string[] = [];
+    for (const file of files) {
+      const raw = fs
+        .readFileSync(path.join(campaignDir, file), "utf8")
+        .replace(/^\uFEFF/, "");
+      const parsed = parseTrenchCompanionWarband(raw, v1_0Ruleset, []);
+      assert.equal(parsed.ok, true, `${file} must parse`);
+      if (!parsed.ok) continue;
+
+      const wb = parsed.warband;
+      const active = wb.models.filter((m) => !m.autoBenched);
+      const bench = wb.models.filter((m) => m.autoBenched);
+      const activeD = active.reduce((s, m) => s + (m.stats.costDucats ?? 0), 0);
+      const activeG = active.reduce((s, m) => s + (m.stats.costGlory ?? 0), 0);
+      const benchD = bench.reduce((s, m) => s + (m.stats.costDucats ?? 0), 0);
+      const benchG = bench.reduce((s, m) => s + (m.stats.costGlory ?? 0), 0);
+
+      rows.push(
+        `${file} | ${wb.warbandName} | Rating ${wb.ducatRating}D/${wb.gloryRating}G | Total ${wb.totalModelDucats}D/${wb.totalModelGlory}G | Spill ${wb.spilloverDucats >= 0 ? "+" : ""}${wb.spilloverDucats}D/${wb.spilloverGlory >= 0 ? "+" : ""}${wb.spilloverGlory}G | ${wb.reserveResolution} | ${active.length} Active (${activeD}D/${activeG}G) • ${bench.length} Bench (${benchD}D/${benchG}G)`
+      );
+
+      if (file === "warband_11.json") {
+        assert.equal(wb.warbandName, "Nedasemi");
+        assert.equal(wb.reserveResolution, "auto_matched");
+        assert.equal(active.length, 10, "Nedasemi must auto-match to 10 Active models");
+        assert.equal(bench.length, 3, "Nedasemi must auto-bench 3 Reserve models");
+        assert.equal(activeD, 1400, "Nedasemi Active ducats must equal 1400D");
+        assert.equal(activeG, 5, "Nedasemi Active glory must equal 5G");
+      }
+    }
+
+    console.log("\n=== 12-Warband Campaign Reserve Resolution Summary ===");
+    for (const r of rows) {
+      console.log(r);
+    }
+    console.log("======================================================\n");
   });
 });

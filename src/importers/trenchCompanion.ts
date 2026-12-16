@@ -410,9 +410,35 @@ export function classifyUnitUnscriptedNotices(input: {
   return out;
 }
 
+export type ReserveResolutionStatus =
+  | "exact"
+  | "auto_matched"
+  | "ambiguous_spillover"
+  | "unmatched_spillover";
+
+export interface ReserveStatusSummary {
+  activeCount: number;
+  benchedCount: number;
+  totalCount: number;
+  fieldedDucats: number;
+  fieldedGlory: number;
+  benchedDucats: number;
+  benchedGlory: number;
+  exportedDucatRating?: number;
+  exportedGloryRating?: number;
+  overageDucats: number;
+  overageGlory: number;
+  matchesAutoBench: boolean;
+  hasAutoBench: boolean;
+  tone: "ok" | "warn" | "err" | "info" | "none";
+  statusText: string;
+}
+
 export interface StagedWarbandModel {
   stagingIndex: number;
   checked: boolean;
+  autoBenched: boolean;
+  rawCustomName: string;
   code: string;
   codeManuallyEdited: boolean;
   customName: string;
@@ -442,6 +468,12 @@ export interface ParsedTrenchCompanionWarband {
   gloryBank: number;
   ducatRating: number;
   gloryRating: number;
+  totalModelDucats: number;
+  totalModelGlory: number;
+  spilloverDucats: number;
+  spilloverGlory: number;
+  reserveResolution: ReserveResolutionStatus;
+  autoBenchedCount: number;
   unscriptedNoticeCount: number;
   models: StagedWarbandModel[];
 }
@@ -1313,6 +1345,8 @@ export function parseTrenchCompanionWarband(
     draftModels.push({
       stagingIndex: idx,
       checked: true,
+      autoBenched: false,
+      rawCustomName,
       codeManuallyEdited: false,
       customName,
       modelId: rawModelId || resolvedBase.matchedModelId || "",
@@ -1470,6 +1504,12 @@ export function parseTrenchCompanionWarband(
         m.loadout.advancements.length > 0 || m.loadout.injuries.length > 0
     );
 
+  const reserveResult = reconcileCampaignReserves(stagedModels, {
+    exportedDucatRating: ducatRating,
+    exportedGloryRating: gloryRating,
+    isCampaignRoster,
+  });
+
   const unscriptedNoticeCount = stagedModels.reduce(
     (sum, m) => sum + m.unscriptedNotices.length,
     0
@@ -1492,9 +1532,396 @@ export function parseTrenchCompanionWarband(
       gloryBank,
       ducatRating,
       gloryRating,
+      totalModelDucats: reserveResult.totalModelDucats,
+      totalModelGlory: reserveResult.totalModelGlory,
+      spilloverDucats: reserveResult.spilloverDucats,
+      spilloverGlory: reserveResult.spilloverGlory,
+      reserveResolution: reserveResult.reserveResolution,
+      autoBenchedCount: reserveResult.autoBenchedCount,
       unscriptedNoticeCount,
       models: stagedModels,
     },
+  };
+}
+
+export function isLeaderModel(model: {
+  keywords?: readonly string[];
+  loadout?: UnitLoadout;
+}): boolean {
+  if (model.keywords?.some((k) => k.trim().toUpperCase() === "LEADER")) {
+    return true;
+  }
+  if (
+    model.loadout?.keywords?.some((k) => {
+      const idLow = k.id.trim().toLowerCase();
+      const nameUp = k.name.trim().toUpperCase();
+      return (
+        idLow === "kw_leader" || idLow === "gl_leader" || nameUp === "LEADER"
+      );
+    })
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function isGenericModelName(rawCustomName: string, modelName: string): boolean {
+  const trimmed = rawCustomName.trim();
+  if (!trimmed) return true;
+  return trimmed.toLowerCase() === modelName.trim().toLowerCase();
+}
+
+export function buildModelDatasheetSignature(model: {
+  modelId: string;
+  modelName: string;
+  stats: UnitCombatStats;
+  loadout: UnitLoadout;
+}): string {
+  const modelKey = (model.modelId || model.modelName).trim().toLowerCase();
+  const ducats = model.stats.costDucats ?? 0;
+  const glory = model.stats.costGlory ?? 0;
+  const eqKey = model.loadout.equipment
+    .map((e) => `${(e.id || e.name).trim().toLowerCase()}#${e.count ?? 1}`)
+    .sort()
+    .join(",");
+  const upKey = model.loadout.upgrades
+    .map((u) => (u.id || u.name).trim().toLowerCase())
+    .sort()
+    .join(",");
+  const advKey = model.loadout.advancements
+    .map((a) => {
+      const mult = a.name.match(/\((?:x|×)(\d+)\)\s*$/i);
+      return `${(a.id || a.name).trim().toLowerCase()}#${mult ? mult[1] : "1"}`;
+    })
+    .sort()
+    .join(",");
+  const injKey = model.loadout.injuries
+    .map((i) => {
+      const mult = i.name.match(/\((?:x|×)(\d+)\)\s*$/i);
+      return `${(i.id || i.name).trim().toLowerCase()}#${mult ? mult[1] : "1"}`;
+    })
+    .sort()
+    .join(",");
+  return `${modelKey}|${ducats}D|${glory}G|eq:${eqKey}|up:${upKey}|adv:${advKey}|inj:${injKey}`;
+}
+
+export interface ReserveReconciliationResult {
+  totalModelDucats: number;
+  totalModelGlory: number;
+  spilloverDucats: number;
+  spilloverGlory: number;
+  reserveResolution: ReserveResolutionStatus;
+  autoBenchedCount: number;
+}
+
+/**
+ * Unambiguous datasheet-grouped reserve spillover solver:
+ * Trench Companion exports Active + Reserves flat in `models[]` while setting
+ * `ducat-rating` / `glory-rating` to the exact sum of Active models.
+ * Auto-benches ONLY when exactly 1 distinct datasheet-signature multiset matches
+ * `(spilloverDucats, spilloverGlory)` among non-LEADER candidates (<= 20).
+ */
+export function reconcileCampaignReserves(
+  models: StagedWarbandModel[],
+  options: {
+    exportedDucatRating: number;
+    exportedGloryRating: number;
+    isCampaignRoster: boolean;
+  }
+): ReserveReconciliationResult {
+  let totalModelDucats = 0;
+  let totalModelGlory = 0;
+  for (const m of models) {
+    m.autoBenched = false;
+    m.checked = true;
+    totalModelDucats += m.stats.costDucats ?? 0;
+    totalModelGlory += m.stats.costGlory ?? 0;
+  }
+
+  const hasExportedRating =
+    options.exportedDucatRating > 0 || options.exportedGloryRating > 0;
+  if (!hasExportedRating) {
+    return {
+      totalModelDucats,
+      totalModelGlory,
+      spilloverDucats: 0,
+      spilloverGlory: 0,
+      reserveResolution: "exact",
+      autoBenchedCount: 0,
+    };
+  }
+
+  const spilloverDucats = totalModelDucats - options.exportedDucatRating;
+  const spilloverGlory = totalModelGlory - options.exportedGloryRating;
+
+  if (spilloverDucats <= 0 && spilloverGlory <= 0) {
+    return {
+      totalModelDucats,
+      totalModelGlory,
+      spilloverDucats,
+      spilloverGlory,
+      reserveResolution: "exact",
+      autoBenchedCount: 0,
+    };
+  }
+
+  if (spilloverDucats < 0 || spilloverGlory < 0) {
+    return {
+      totalModelDucats,
+      totalModelGlory,
+      spilloverDucats,
+      spilloverGlory,
+      reserveResolution: "unmatched_spillover",
+      autoBenchedCount: 0,
+    };
+  }
+
+  const candidates = models.filter((m) => !isLeaderModel(m));
+  if (candidates.length === 0) {
+    return {
+      totalModelDucats,
+      totalModelGlory,
+      spilloverDucats,
+      spilloverGlory,
+      reserveResolution: "unmatched_spillover",
+      autoBenchedCount: 0,
+    };
+  }
+  if (candidates.length > 20) {
+    return {
+      totalModelDucats,
+      totalModelGlory,
+      spilloverDucats,
+      spilloverGlory,
+      reserveResolution: "ambiguous_spillover",
+      autoBenchedCount: 0,
+    };
+  }
+
+  // Group non-LEADER candidates by datasheet signature
+  interface DatasheetGroup {
+    signature: string;
+    ducats: number;
+    glory: number;
+    models: StagedWarbandModel[];
+  }
+  const groupMap = new Map<string, DatasheetGroup>();
+  for (const m of candidates) {
+    const sig = buildModelDatasheetSignature(m);
+    const existing = groupMap.get(sig);
+    if (existing) {
+      existing.models.push(m);
+    } else {
+      groupMap.set(sig, {
+        signature: sig,
+        ducats: m.stats.costDucats ?? 0,
+        glory: m.stats.costGlory ?? 0,
+        models: [m],
+      });
+    }
+  }
+
+  // Sort groups by descending cost for fast branch-and-bound pruning
+  const groups = [...groupMap.values()].sort(
+    (a, b) => b.ducats + b.glory * 1000 - (a.ducats + a.glory * 1000)
+  );
+
+  // Precompute suffix upper bounds for pruning
+  const suffixMaxD = new Array<number>(groups.length + 1).fill(0);
+  const suffixMaxG = new Array<number>(groups.length + 1).fill(0);
+  for (let i = groups.length - 1; i >= 0; i--) {
+    suffixMaxD[i] = suffixMaxD[i + 1] + groups[i].ducats * groups[i].models.length;
+    suffixMaxG[i] = suffixMaxG[i + 1] + groups[i].glory * groups[i].models.length;
+  }
+
+  const solutions: number[][] = [];
+  const currentCounts = new Array<number>(groups.length).fill(0);
+
+  const dfs = (idx: number, runD: number, runG: number): void => {
+    if (solutions.length >= 2) return;
+    if (runD > spilloverDucats || runG > spilloverGlory) return;
+    if (
+      runD + suffixMaxD[idx] < spilloverDucats ||
+      runG + suffixMaxG[idx] < spilloverGlory
+    ) {
+      return;
+    }
+    if (idx === groups.length) {
+      if (runD === spilloverDucats && runG === spilloverGlory) {
+        solutions.push([...currentCounts]);
+      }
+      return;
+    }
+
+    const g = groups[idx];
+    const maxKByD =
+      g.ducats > 0
+        ? Math.floor((spilloverDucats - runD) / g.ducats)
+        : g.models.length;
+    const maxKByG =
+      g.glory > 0
+        ? Math.floor((spilloverGlory - runG) / g.glory)
+        : g.models.length;
+    const maxK = Math.min(g.models.length, maxKByD, maxKByG);
+
+    for (let k = 0; k <= maxK; k++) {
+      currentCounts[idx] = k;
+      dfs(idx + 1, runD + k * g.ducats, runG + k * g.glory);
+      if (solutions.length >= 2) return;
+    }
+    currentCounts[idx] = 0;
+  };
+
+  dfs(0, 0, 0);
+
+  if (solutions.length === 1) {
+    const chosenCounts = solutions[0];
+    const totalChosen = chosenCounts.reduce((sum, k) => sum + k, 0);
+    // Safety guard: never auto-bench 100% of models
+    if (totalChosen > 0 && totalChosen < models.length) {
+      let autoBenchedCount = 0;
+      for (let i = 0; i < groups.length; i++) {
+        const k = chosenCounts[i];
+        if (k <= 0) continue;
+        // Prefer generic/default names first, then higher original models[] index (later hires)
+        const ranked = [...groups[i].models].sort((a, b) => {
+          const aGen = isGenericModelName(a.rawCustomName, a.modelName) ? 1 : 0;
+          const bGen = isGenericModelName(b.rawCustomName, b.modelName) ? 1 : 0;
+          if (aGen !== bGen) return bGen - aGen;
+          return b.stagingIndex - a.stagingIndex;
+        });
+        for (let j = 0; j < k; j++) {
+          ranked[j].autoBenched = true;
+          ranked[j].checked = false;
+          autoBenchedCount += 1;
+        }
+      }
+      return {
+        totalModelDucats,
+        totalModelGlory,
+        spilloverDucats,
+        spilloverGlory,
+        reserveResolution: "auto_matched",
+        autoBenchedCount,
+      };
+    }
+  }
+
+  return {
+    totalModelDucats,
+    totalModelGlory,
+    spilloverDucats,
+    spilloverGlory,
+    reserveResolution:
+      solutions.length >= 2 ? "ambiguous_spillover" : "unmatched_spillover",
+    autoBenchedCount: 0,
+  };
+}
+
+function formatReserveCostDelta(ducats: number, glory: number): string {
+  const parts: string[] = [];
+  if (ducats > 0) parts.push(`+${ducats}D`);
+  if (glory > 0) parts.push(`+${glory}G`);
+  return parts.length > 0 ? parts.join(" / ") : "0D";
+}
+
+export function computeReserveStatusSummary(input: {
+  models: readonly {
+    ducats: number;
+    glory: number;
+    benched: boolean;
+    autoBenched: boolean;
+  }[];
+  exportedDucatRating?: number;
+  exportedGloryRating?: number;
+  reserveResolution?: ReserveResolutionStatus;
+}): ReserveStatusSummary {
+  const totalCount = input.models.length;
+  let activeCount = 0;
+  let benchedCount = 0;
+  let fieldedDucats = 0;
+  let fieldedGlory = 0;
+  let benchedDucats = 0;
+  let benchedGlory = 0;
+  let hasAutoBench = false;
+  let matchesAutoBench = true;
+
+  for (const m of input.models) {
+    if (m.autoBenched) hasAutoBench = true;
+    if (m.benched !== m.autoBenched) matchesAutoBench = false;
+    if (m.benched) {
+      benchedCount += 1;
+      benchedDucats += m.ducats;
+      benchedGlory += m.glory;
+    } else {
+      activeCount += 1;
+      fieldedDucats += m.ducats;
+      fieldedGlory += m.glory;
+    }
+  }
+
+  const hasExportedRating =
+    (input.exportedDucatRating ?? 0) > 0 || (input.exportedGloryRating ?? 0) > 0;
+  const expD = hasExportedRating ? (input.exportedDucatRating ?? 0) : undefined;
+  const expG = hasExportedRating ? (input.exportedGloryRating ?? 0) : undefined;
+  const overageDucats = expD !== undefined ? fieldedDucats - expD : 0;
+  const overageGlory = expG !== undefined ? fieldedGlory - expG : 0;
+
+  let tone: ReserveStatusSummary["tone"] = "none";
+  let statusText = "";
+
+  if (activeCount === 0) {
+    tone = "err";
+    statusText = "⚠ 0 Active models — click at least 1 unit to field";
+  } else if (hasExportedRating && (overageDucats > 0 || overageGlory > 0)) {
+    tone = "warn";
+    statusText = `⚠ ${formatReserveCostDelta(
+      overageDucats,
+      overageGlory
+    )} over exported rating — click reserve units to bench`;
+  } else if (
+    hasExportedRating &&
+    input.reserveResolution === "auto_matched" &&
+    matchesAutoBench &&
+    benchedCount > 0
+  ) {
+    tone = "ok";
+    const resWord = benchedCount === 1 ? "reserve" : "reserves";
+    statusText = `✓ Auto-benched ${benchedCount} ${resWord} (${formatReserveCostDelta(
+      benchedDucats,
+      benchedGlory
+    )}) to match rating — click any unit to swap`;
+  } else if (
+    hasExportedRating &&
+    overageDucats === 0 &&
+    overageGlory === 0 &&
+    benchedCount > 0
+  ) {
+    tone = "ok";
+    const resWord = benchedCount === 1 ? "reserve" : "reserves";
+    statusText = `✓ Matches exported rating (${benchedCount} ${resWord} benched) — click any unit to swap`;
+  } else if (benchedCount > 0) {
+    tone = "info";
+    const unitWord = benchedCount === 1 ? "unit" : "units";
+    statusText = `${benchedCount} ${unitWord} benched — click any unit to swap`;
+  }
+
+  return {
+    activeCount,
+    benchedCount,
+    totalCount,
+    fieldedDucats,
+    fieldedGlory,
+    benchedDucats,
+    benchedGlory,
+    ...(expD !== undefined ? { exportedDucatRating: expD } : {}),
+    ...(expG !== undefined ? { exportedGloryRating: expG } : {}),
+    overageDucats,
+    overageGlory,
+    matchesAutoBench,
+    hasAutoBench,
+    tone,
+    statusText,
   };
 }
 

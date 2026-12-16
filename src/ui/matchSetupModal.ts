@@ -9,8 +9,11 @@ import type {
 } from "../engine/types";
 import {
   classifyUnitUnscriptedNotices,
+  computeReserveStatusSummary,
   parseTrenchCompanionWarband,
   UNSCRIPTED_BASE_BANNER,
+  type ReserveResolutionStatus,
+  type ReserveStatusSummary,
   type UnscriptedNotice,
 } from "../importers/trenchCompanion";
 import { attemptClipboardWarbandImport } from "./clipboardImport";
@@ -43,10 +46,40 @@ interface ForceChoiceOption {
   rawJson?: string;
 }
 
+interface ForceSlotModelEntry {
+  index: number;
+  profile: UnitProfile;
+  code: string;
+  customName: string;
+  archetype: string;
+  ducats: number;
+  glory: number;
+  autoBenched: boolean;
+  benched: boolean;
+  unscriptedNotices: UnscriptedNotice[];
+}
+
+interface CachedSidePool {
+  sourceSignature: string;
+  name: string;
+  faction?: string;
+  isCampaignRoster: boolean;
+  exportedDucatRating?: number;
+  exportedGloryRating?: number;
+  reserveResolution?: ReserveResolutionStatus;
+  autoBenchedCount: number;
+  models: ForceSlotModelEntry[];
+}
+
 interface ResolvedForceRoster {
   name: string;
   faction?: string;
+  /** Strictly Active (`!benched`) profiles ready for match spawning. */
   profiles: UnitProfile[];
+  /** Full imported/selected unit pool (Active + Bench) for pre-match picking. */
+  allModels: ForceSlotModelEntry[];
+  reserveSummary: ReserveStatusSummary;
+  reserveResolution?: ReserveResolutionStatus;
   summaryText: string;
   isLegalV11: boolean;
   isCampaignRoster?: boolean;
@@ -99,6 +132,10 @@ export class MatchSetupModal {
     Side,
     { tone: "ok" | "warn"; text: string } | null
   > = { south: null, north: null };
+  private poolCacheBySide: Record<Side, CachedSidePool | null> = {
+    south: null,
+    north: null,
+  };
 
   private lastGeneratedPreview: GeneratedBattlefieldResult | null = null;
 
@@ -159,6 +196,67 @@ export class MatchSetupModal {
     this.dragCtrl?.resetPosition();
   }
 
+  /**
+   * Programmatically loads custom Trench Companion JSON into a force slot,
+   * initializing per-unit `benched` state from `autoBenched`.
+   */
+  loadCustomWarbandJson(side: Side, rawJson: string): boolean {
+    const cleaned = rawJson.replace(/^\uFEFF/, "");
+    this.customJsonBySide[side] = cleaned;
+    if (side === "south") this.southForceKey = "custom_json";
+    else this.northForceKey = "custom_json";
+    this.poolCacheBySide[side] = null;
+    const res = this.resolveForceSelection(side);
+    if ("error" in res) {
+      this.clipboardStatusBySide[side] = { tone: "warn", text: res.error };
+      if (this.isOpen()) this.render();
+      return false;
+    }
+    const mw = res.allModels.length === 1 ? "model" : "models";
+    this.clipboardStatusBySide[side] = {
+      tone: "ok",
+      text: `Loaded "${res.name}" • ${res.allModels.length} ${mw}`,
+    };
+    if (this.customEditorOpenSide === side) {
+      this.customEditorOpenSide = null;
+    }
+    if (this.isOpen()) this.render();
+    return true;
+  }
+
+  toggleUnitBench(side: Side, index: number): void {
+    const pool = this.ensureSidePool(side);
+    if ("error" in pool) return;
+    const entry = pool.models[index];
+    if (!entry) return;
+    entry.benched = !entry.benched;
+    if (this.isOpen()) this.render();
+  }
+
+  setAllUnitsActive(side: Side): void {
+    const pool = this.ensureSidePool(side);
+    if ("error" in pool) return;
+    for (const entry of pool.models) {
+      entry.benched = false;
+    }
+    if (this.isOpen()) this.render();
+  }
+
+  resetAutoBench(side: Side): void {
+    const pool = this.ensureSidePool(side);
+    if ("error" in pool) return;
+    for (const entry of pool.models) {
+      entry.benched = entry.autoBenched;
+    }
+    if (this.isOpen()) this.render();
+  }
+
+  getForceReserveSummary(side: Side): ReserveStatusSummary | null {
+    const resolved = this.resolveForceSelection(side);
+    if ("error" in resolved) return null;
+    return resolved.reserveSummary;
+  }
+
   private buildForceOptions(side: Side): ForceChoiceOption[] {
     const opts: ForceChoiceOption[] = [];
 
@@ -214,10 +312,11 @@ export class MatchSetupModal {
     return opts;
   }
 
-  private parseJsonIntoRoster(
+  private buildJsonSidePool(
     rawJsonText: string,
-    side: Side
-  ): ResolvedForceRoster | { error: string } {
+    side: Side,
+    sourceSignature: string
+  ): CachedSidePool | { error: string } {
     const ruleset = this.store.getRuleset();
     const cleaned = rawJsonText.replace(/^\uFEFF/, "").trim();
     if (!cleaned) {
@@ -229,14 +328,17 @@ export class MatchSetupModal {
     }
 
     const wb = parsed.warband;
-    const checkedModels = wb.models.filter((m) => m.checked);
-    const profiles: UnitProfile[] = checkedModels.map((m, idx) => {
+    if (wb.models.length === 0) {
+      return { error: "Imported warband contains 0 models." };
+    }
+
+    const models: ForceSlotModelEntry[] = wb.models.map((m, idx) => {
       const initialMarkers = extractInitialKeywordMarkers(
         m.loadout.keywords,
         ruleset
       );
       void initialMarkers;
-      return {
+      const profile: UnitProfile = {
         id: `imp_${side}_${idx + 1}_${Math.random().toString(36).slice(2, 6)}`,
         code: m.code,
         name: m.customName,
@@ -259,131 +361,90 @@ export class MatchSetupModal {
         glory: m.stats.costGlory,
         loadout: structuredClone(m.loadout),
       };
+      return {
+        index: idx,
+        profile,
+        code: m.code,
+        customName: m.customName,
+        archetype: m.modelName,
+        ducats: m.stats.costDucats ?? 0,
+        glory: m.stats.costGlory ?? 0,
+        autoBenched: m.autoBenched,
+        benched: m.autoBenched,
+        unscriptedNotices: m.unscriptedNotices,
+      };
     });
 
-    if (profiles.length === 0) {
-      return { error: "Imported warband contains 0 active models." };
-    }
-
-    const unscriptedUnitSummaries = checkedModels
-      .filter((m) => m.unscriptedNotices.length > 0)
-      .map((m) => ({
-        code: m.code,
-        name: m.customName,
-        notices: m.unscriptedNotices,
-      }));
-    const unscriptedNoticeCount = unscriptedUnitSummaries.reduce(
-      (sum, u) => sum + u.notices.length,
-      0
-    );
-
-    if (wb.isCampaignRoster) {
-      const displayDucats =
-        wb.ducatRating > 0
-          ? wb.ducatRating
-          : checkedModels.reduce((sum, m) => sum + (m.stats.costDucats ?? 0), 0);
-      const displayGlory =
-        wb.gloryRating > 0
-          ? wb.gloryRating
-          : checkedModels.reduce((sum, m) => sum + (m.stats.costGlory ?? 0), 0);
-      return {
-        name: wb.warbandName,
-        faction: wb.inferredFactionId,
-        profiles,
-        summaryText: `${displayDucats}D • ${displayGlory}☼ • ${profiles.length} models`,
-        isLegalV11: true,
-        isCampaignRoster: true,
-        campaignDucatRating: displayDucats,
-        campaignGloryRating: displayGlory,
-        violations: [],
-        unscriptedNoticeCount,
-        unscriptedUnitSummaries,
-      };
-    }
-
-    const rep = wb.inferredFactionId
-      ? validateWarbandRoster({
-          ruleset,
-          factionId: wb.inferredFactionId,
-          profiles,
-        })
-      : null;
-    const violations = rep
-      ? [
-          ...rep.rosterViolations,
-          ...rep.unitReports.flatMap((u) =>
-            u.violations.map((v) => `[${u.code}] ${v}`)
-          ),
-        ]
-      : [];
-
+    const hasExportedRating = wb.ducatRating > 0 || wb.gloryRating > 0;
     return {
+      sourceSignature,
       name: wb.warbandName,
       faction: wb.inferredFactionId,
-      profiles,
-      summaryText: rep
-        ? `${rep.totalDucats}D • ${rep.totalGlory}☼ • ${profiles.length} models`
-        : `${profiles.length} models`,
-      isLegalV11: rep ? rep.valid : true,
-      violations,
-      unscriptedNoticeCount,
-      unscriptedUnitSummaries,
+      isCampaignRoster: wb.isCampaignRoster,
+      ...(hasExportedRating
+        ? {
+            exportedDucatRating: wb.ducatRating,
+            exportedGloryRating: wb.gloryRating,
+          }
+        : {}),
+      reserveResolution: wb.reserveResolution,
+      autoBenchedCount: wb.autoBenchedCount,
+      models,
     };
   }
 
-  private resolveForceSelection(side: Side): ResolvedForceRoster | { error: string } {
+  private ensureSidePool(side: Side): CachedSidePool | { error: string } {
     const ruleset = this.store.getRuleset();
     const key = side === "south" ? this.southForceKey : this.northForceKey;
+    const cached = this.poolCacheBySide[side];
 
     if (key.startsWith("preset:")) {
       const presetId = key.slice("preset:".length);
+      const sig = `preset:${side}:${presetId}`;
+      if (cached && cached.sourceSignature === sig) {
+        return cached;
+      }
       const built = instantiateStarterWarbandPreset(ruleset, presetId, side);
-      const rep = validateWarbandRoster({
-        ruleset,
-        factionId: built.faction,
-        profiles: built.profiles,
-      });
-      const violations = [
-        ...rep.rosterViolations,
-        ...rep.unitReports.flatMap((u) =>
-          u.violations.map((v) => `[${u.code}] ${v}`)
-        ),
-      ];
-      return {
+      const models: ForceSlotModelEntry[] = built.profiles.map((p, idx) => ({
+        index: idx,
+        profile: p,
+        code: p.code,
+        customName: p.name,
+        archetype: p.unitTypeLabel ?? p.unitType ?? p.name,
+        ducats: p.stats?.costDucats ?? p.ducats ?? 0,
+        glory: p.stats?.costGlory ?? p.glory ?? 0,
+        autoBenched: false,
+        benched: false,
+        unscriptedNotices: [],
+      }));
+      const next: CachedSidePool = {
+        sourceSignature: sig,
         name: built.name,
         faction: built.faction,
-        profiles: built.profiles,
-        summaryText: `${rep.totalDucats}D • ${rep.totalGlory}☼ • ${built.profiles.length} models (FS ${rep.fieldStrength}/12)`,
-        isLegalV11: rep.valid,
-        violations,
-        unscriptedNoticeCount: 0,
-        unscriptedUnitSummaries: [],
+        isCampaignRoster: false,
+        autoBenchedCount: 0,
+        models,
       };
+      this.poolCacheBySide[side] = next;
+      return next;
     }
 
     if (key === "board") {
       const cur = this.store.getState().rosters[side];
       if (cur.profiles.length === 0) {
+        this.poolCacheBySide[side] = null;
         return { error: `No units currently in ${side} roster.` };
+      }
+      const sig = `board:${side}:${cur.name}:${cur.profiles
+        .map((p) => p.id)
+        .join(",")}`;
+      if (cached && cached.sourceSignature === sig) {
+        return cached;
       }
       const profiles = cur.profiles.map((p) => ({
         ...structuredClone(p),
         side,
       }));
-      const unscriptedUnitSummaries = profiles
-        .map((p) => ({
-          code: p.code,
-          name: p.name,
-          notices: classifyUnitUnscriptedNotices({
-            loadout: p.loadout,
-            factionId: p.factionId ?? cur.faction,
-          }),
-        }))
-        .filter((u) => u.notices.length > 0);
-      const unscriptedNoticeCount = unscriptedUnitSummaries.reduce(
-        (sum, u) => sum + u.notices.length,
-        0
-      );
       const totalExportedDucats = profiles.reduce(
         (sum, p) => sum + (p.stats?.costDucats ?? p.ducats ?? 0),
         0
@@ -400,29 +461,135 @@ export class MatchSetupModal {
             (p.loadout?.advancements?.length ?? 0) > 0 ||
             (p.loadout?.injuries?.length ?? 0) > 0
         );
-      if (isBoardCampaign) {
-        return {
-          name: cur.name,
-          faction: cur.faction,
-          profiles,
-          summaryText: `${totalExportedDucats}D • ${totalExportedGlory}☼ • ${profiles.length} models`,
-          isLegalV11: true,
-          isCampaignRoster: true,
-          campaignDucatRating: totalExportedDucats,
-          campaignGloryRating: totalExportedGlory,
-          violations: [],
-          unscriptedNoticeCount,
-          unscriptedUnitSummaries,
-        };
+      const models: ForceSlotModelEntry[] = profiles.map((p, idx) => ({
+        index: idx,
+        profile: p,
+        code: p.code,
+        customName: p.name,
+        archetype: p.unitTypeLabel ?? p.unitType ?? p.name,
+        ducats: p.stats?.costDucats ?? p.ducats ?? 0,
+        glory: p.stats?.costGlory ?? p.glory ?? 0,
+        autoBenched: false,
+        benched: false,
+        unscriptedNotices: classifyUnitUnscriptedNotices({
+          loadout: p.loadout,
+          factionId: p.factionId ?? cur.faction,
+        }),
+      }));
+      const next: CachedSidePool = {
+        sourceSignature: sig,
+        name: cur.name,
+        faction: cur.faction,
+        isCampaignRoster: isBoardCampaign,
+        autoBenchedCount: 0,
+        models,
+      };
+      this.poolCacheBySide[side] = next;
+      return next;
+    }
+
+    if (key.startsWith("fixture:")) {
+      const sig = `fixture:${side}:${key}`;
+      if (cached && cached.sourceSignature === sig) {
+        return cached;
       }
-      const rep = cur.faction
+      const opts = this.buildForceOptions(side);
+      const match = opts.find((o) => o.key === key);
+      if (!match?.rawJson) {
+        this.poolCacheBySide[side] = null;
+        return { error: "Fixture file not found." };
+      }
+      const built = this.buildJsonSidePool(match.rawJson, side, sig);
+      if ("error" in built) {
+        this.poolCacheBySide[side] = null;
+        return built;
+      }
+      this.poolCacheBySide[side] = built;
+      return built;
+    }
+
+    const rawJson = this.customJsonBySide[side];
+    const sig = `custom_json:${side}:${rawJson}`;
+    if (cached && cached.sourceSignature === sig) {
+      return cached;
+    }
+    const built = this.buildJsonSidePool(rawJson, side, sig);
+    if ("error" in built) {
+      this.poolCacheBySide[side] = null;
+      return built;
+    }
+    this.poolCacheBySide[side] = built;
+    return built;
+  }
+
+  private resolveForceSelection(side: Side): ResolvedForceRoster | { error: string } {
+    const ruleset = this.store.getRuleset();
+    const pool = this.ensureSidePool(side);
+    if ("error" in pool) {
+      return pool;
+    }
+
+    const activeEntries = pool.models.filter((m) => !m.benched);
+    const profiles = activeEntries.map((m) => m.profile);
+    const reserveSummary = computeReserveStatusSummary({
+      models: pool.models,
+      exportedDucatRating: pool.exportedDucatRating,
+      exportedGloryRating: pool.exportedGloryRating,
+      reserveResolution: pool.reserveResolution,
+    });
+
+    const unscriptedUnitSummaries = activeEntries
+      .filter((m) => m.unscriptedNotices.length > 0)
+      .map((m) => ({
+        code: m.code,
+        name: m.customName,
+        notices: m.unscriptedNotices,
+      }));
+    const unscriptedNoticeCount = unscriptedUnitSummaries.reduce(
+      (sum, u) => sum + u.notices.length,
+      0
+    );
+
+    if (pool.isCampaignRoster) {
+      const ratingD = pool.exportedDucatRating ?? reserveSummary.fieldedDucats;
+      const ratingG = pool.exportedGloryRating ?? reserveSummary.fieldedGlory;
+      return {
+        name: pool.name,
+        faction: pool.faction,
+        profiles,
+        allModels: pool.models,
+        reserveSummary,
+        reserveResolution: pool.reserveResolution,
+        summaryText: `${reserveSummary.fieldedDucats}D • ${reserveSummary.fieldedGlory}☼ • ${reserveSummary.activeCount} Active${
+          reserveSummary.benchedCount > 0
+            ? ` • ${reserveSummary.benchedCount} Bench`
+            : ""
+        }`,
+        isLegalV11: reserveSummary.activeCount > 0,
+        isCampaignRoster: true,
+        campaignDucatRating: ratingD,
+        campaignGloryRating: ratingG,
+        violations:
+          reserveSummary.activeCount === 0
+            ? ["Select at least 1 Active model."]
+            : [],
+        unscriptedNoticeCount,
+        unscriptedUnitSummaries,
+      };
+    }
+
+    const rep =
+      pool.faction && profiles.length > 0
         ? validateWarbandRoster({
             ruleset,
-            factionId: cur.faction,
+            factionId: pool.faction,
             profiles,
           })
         : null;
-      const violations = rep
+    const violations =
+      profiles.length === 0
+        ? ["Select at least 1 Active model."]
+        : rep
         ? [
             ...rep.rosterViolations,
             ...rep.unitReports.flatMap((u) =>
@@ -430,30 +597,29 @@ export class MatchSetupModal {
             ),
           ]
         : [];
-      return {
-        name: cur.name,
-        faction: cur.faction,
-        profiles,
-        summaryText: rep
-          ? `${rep.totalDucats}D • ${rep.totalGlory}☼ • ${profiles.length} models`
-          : `${profiles.length} board models`,
-        isLegalV11: rep ? rep.valid : true,
-        violations,
-        unscriptedNoticeCount,
-        unscriptedUnitSummaries,
-      };
-    }
+    const key = side === "south" ? this.southForceKey : this.northForceKey;
+    const fsSuffix =
+      key.startsWith("preset:") && rep ? ` (FS ${rep.fieldStrength}/12)` : "";
+    const benchSuffix =
+      reserveSummary.benchedCount > 0
+        ? ` • ${reserveSummary.benchedCount} Bench`
+        : "";
 
-    if (key.startsWith("fixture:")) {
-      const opts = this.buildForceOptions(side);
-      const match = opts.find((o) => o.key === key);
-      if (!match?.rawJson) {
-        return { error: "Fixture file not found." };
-      }
-      return this.parseJsonIntoRoster(match.rawJson, side);
-    }
-
-    return this.parseJsonIntoRoster(this.customJsonBySide[side], side);
+    return {
+      name: pool.name,
+      faction: pool.faction,
+      profiles,
+      allModels: pool.models,
+      reserveSummary,
+      reserveResolution: pool.reserveResolution,
+      summaryText: rep
+        ? `${rep.totalDucats}D • ${rep.totalGlory}☼ • ${profiles.length} models${benchSuffix}${fsSuffix}`
+        : `${reserveSummary.fieldedDucats}D • ${reserveSummary.fieldedGlory}☼ • ${profiles.length} models${benchSuffix}`,
+      isLegalV11: profiles.length > 0 && (rep ? rep.valid : true),
+      violations,
+      unscriptedNoticeCount,
+      unscriptedUnitSummaries,
+    };
   }
 
   private recomputePreview(): GeneratedBattlefieldResult {
@@ -526,9 +692,23 @@ export class MatchSetupModal {
       this.callbacks.onToast(`South Force: ${southRes.error}`, "error");
       return;
     }
+    if (southRes.profiles.length === 0) {
+      this.callbacks.onToast(
+        "South Force must have at least 1 Active model to launch.",
+        "error"
+      );
+      return;
+    }
     const northRes = this.resolveForceSelection("north");
     if ("error" in northRes) {
       this.callbacks.onToast(`North Force: ${northRes.error}`, "error");
+      return;
+    }
+    if (northRes.profiles.length === 0) {
+      this.callbacks.onToast(
+        "North Force must have at least 1 Active model to launch.",
+        "error"
+      );
       return;
     }
 
@@ -592,6 +772,7 @@ export class MatchSetupModal {
         resolved.error
       )}</div>`;
     } else {
+      const rs = resolved.reserveSummary;
       const legalBadge = resolved.isCampaignRoster
         ? `<span class="msm-legal-pill campaign" title="Campaign Warband Roster (preserves exported campaign stats &amp; bypasses 800D/6G one-off caps)">★ Campaign Roster • ${
             resolved.campaignDucatRating ?? 0
@@ -601,9 +782,87 @@ export class MatchSetupModal {
         : `<span class="msm-legal-pill warn" title="${escapeHtml(
             resolved.violations.join(" | ")
           )}">⚠ ${resolved.violations.length} Loadout Note(s)</span>`;
-      const unitPreview = resolved.profiles
-        .map((p) => `[${escapeHtml(p.code)}] ${escapeHtml(p.unitTypeLabel ?? p.name)}`)
-        .join(" • ");
+
+      const ratingCompareHtml =
+        rs.exportedDucatRating !== undefined
+          ? `<span class="msm-rating-compare">Rating: <strong>${rs.exportedDucatRating}D / ${
+              rs.exportedGloryRating ?? 0
+            }G</strong></span>`
+          : "";
+
+      const reserveStatusHtml = rs.statusText
+        ? `<div class="msm-reserve-status tone-${rs.tone}" data-msm-reserve-status="${side}">${escapeHtml(
+            rs.statusText
+          )}</div>`
+        : "";
+
+      const quickLinksHtml =
+        rs.benchedCount > 0 || rs.hasAutoBench
+          ? `
+            <div class="msm-bench-quick-links">
+              <button
+                type="button"
+                class="msm-bench-link"
+                data-msm-bench-action="${side}:all_active"
+                ${rs.benchedCount === 0 ? "disabled" : ""}
+              >All Active</button>
+              ${
+                rs.hasAutoBench
+                  ? `<button
+                      type="button"
+                      class="msm-bench-link"
+                      data-msm-bench-action="${side}:reset_auto"
+                      ${rs.matchesAutoBench ? "disabled" : ""}
+                    >Reset Auto-Bench</button>`
+                  : ""
+              }
+            </div>
+          `
+          : "";
+
+      const unitChipsHtml = resolved.allModels
+        .map((m) => {
+          const sameName =
+            m.customName.trim().toLowerCase() ===
+            m.archetype.trim().toLowerCase();
+          const labelText = sameName
+            ? m.archetype
+            : `${m.customName} / ${m.archetype}`;
+          const costText =
+            m.ducats > 0 && m.glory > 0
+              ? `${m.ducats}D +${m.glory}G`
+              : m.glory > 0
+              ? `${m.glory}G`
+              : `${m.ducats}D`;
+          const stateLabel = m.benched ? "BENCH (click to field)" : "ACTIVE (click to bench)";
+          const tip = `[${m.code}] ${labelText} • ${costText} — ${stateLabel}`;
+          return `
+            <button
+              type="button"
+              class="roster-unit-chip ${m.benched ? "is-bench" : "is-active"}"
+              data-msm-unit-chip="${side}:${m.index}"
+              aria-pressed="${m.benched ? "false" : "true"}"
+              title="${escapeHtml(tip)}"
+            >
+              <span class="ruc-label">${escapeHtml(labelText)}</span>
+              <span class="ruc-cost">• ${escapeHtml(costText)}</span>
+              ${m.benched ? `<span class="ruc-bench-tag">BENCH</span>` : ""}
+            </button>
+          `;
+        })
+        .join("");
+
+      const rosterStripHtml = `
+        <div class="msm-roster-strip" data-msm-roster-strip="${side}">
+          <div class="msm-roster-summary-bar" data-msm-fielded-summary="${side}">
+            <span>Fielded: <strong>${rs.fieldedDucats}D / ${rs.fieldedGlory}G</strong> (${rs.activeCount} Active • ${rs.benchedCount} Bench)</span>
+            ${ratingCompareHtml}
+          </div>
+          ${reserveStatusHtml}
+          ${quickLinksHtml}
+          <div class="msm-roster-chips">${unitChipsHtml}</div>
+        </div>
+      `;
 
       let unscriptedHtml = "";
       if (resolved.unscriptedNoticeCount > 0) {
@@ -652,7 +911,7 @@ export class MatchSetupModal {
             <strong>${escapeHtml(resolved.summaryText)}</strong>
             ${legalBadge}
           </div>
-          <div class="msm-force-units-preview">${unitPreview}</div>
+          ${rosterStripHtml}
           ${unscriptedHtml}
         </div>
       `;
@@ -748,6 +1007,22 @@ export class MatchSetupModal {
     const gen = this.lastGeneratedPreview ?? this.recomputePreview();
     const audit = gen.audit;
     const scenarios = Object.values(SCENARIO_REGISTRY_V1_1);
+    const southResolved =
+      this.launchMode === "scenario_match"
+        ? this.resolveForceSelection("south")
+        : null;
+    const northResolved =
+      this.launchMode === "scenario_match"
+        ? this.resolveForceSelection("north")
+        : null;
+    const launchBlockedZeroActive =
+      this.launchMode === "scenario_match" &&
+      ((southResolved &&
+        !("error" in southResolved) &&
+        southResolved.profiles.length === 0) ||
+        (northResolved &&
+          !("error" in northResolved) &&
+          northResolved.profiles.length === 0));
 
     this.backdropEl.innerHTML = `
       <div class="modal-dialog msm-dialog">
@@ -952,10 +1227,18 @@ export class MatchSetupModal {
           <span class="rs-micro-hint">Undoable with <kbd>Ctrl+Z</kbd>. Blank Sandbox startup remains untouched.</span>
           <div class="modal-actions-right">
             <button type="button" id="msm-cancel" class="action-btn ghost-btn">Cancel</button>
-            <button type="button" id="msm-launch" class="action-btn primary-btn">
+            <button type="button" id="msm-launch" class="action-btn primary-btn" ${
+              launchBlockedZeroActive ? "disabled" : ""
+            } title="${
+              launchBlockedZeroActive
+                ? "Each force must have at least 1 Active model"
+                : ""
+            }">
               ${
                 this.launchMode === "scenario_match"
-                  ? "⚔ Launch Scenario Match"
+                  ? launchBlockedZeroActive
+                    ? "Select ≥1 Active Model per Force"
+                    : "⚔ Launch Scenario Match"
                   : "🗺 Generate into Sandbox"
               }
             </button>
@@ -1084,6 +1367,7 @@ export class MatchSetupModal {
           );
           if (res.ok && res.rawJson && res.warband) {
             this.customJsonBySide[side] = res.rawJson;
+            this.poolCacheBySide[side] = null;
             if (side === "south") this.southForceKey = "custom_json";
             else this.northForceKey = "custom_json";
             if (this.customEditorOpenSide === side) {
@@ -1146,6 +1430,7 @@ export class MatchSetupModal {
           if (ta) {
             this.customJsonBySide[side] = ta.value;
           }
+          this.poolCacheBySide[side] = null;
           if (side === "south") this.southForceKey = "custom_json";
           else this.northForceKey = "custom_json";
           const parsed = parseTrenchCompanionWarband(
@@ -1212,6 +1497,7 @@ export class MatchSetupModal {
           if (!file) return;
           const text = (await file.text()).replace(/^\uFEFF/, "");
           this.customJsonBySide[side] = text;
+          this.poolCacheBySide[side] = null;
           if (side === "south") this.southForceKey = "custom_json";
           else this.northForceKey = "custom_json";
           const parsed = parseTrenchCompanionWarband(
@@ -1273,6 +1559,35 @@ export class MatchSetupModal {
       .querySelector<HTMLInputElement>("#msm-terrain-review")
       ?.addEventListener("change", (e) => {
         this.startInTerrainReview = (e.target as HTMLInputElement).checked;
+      });
+
+    this.backdropEl
+      .querySelectorAll<HTMLButtonElement>("[data-msm-unit-chip]")
+      .forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const [sideStr, idxStr] = (btn.dataset.msmUnitChip ?? "").split(":");
+          const idx = Number.parseInt(idxStr ?? "", 10);
+          if (
+            (sideStr === "south" || sideStr === "north") &&
+            Number.isFinite(idx)
+          ) {
+            this.toggleUnitBench(sideStr, idx);
+          }
+        });
+      });
+
+    this.backdropEl
+      .querySelectorAll<HTMLButtonElement>("[data-msm-bench-action]")
+      .forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const [sideStr, action] = (btn.dataset.msmBenchAction ?? "").split(":");
+          if (sideStr !== "south" && sideStr !== "north") return;
+          if (action === "all_active") {
+            this.setAllUnitsActive(sideStr);
+          } else if (action === "reset_auto") {
+            this.resetAutoBench(sideStr);
+          }
+        });
       });
 
     this.backdropEl
