@@ -42,17 +42,20 @@ import type {
 } from "../engine/types";
 import {
   classifyUnitUnscriptedNotices,
-  UNSCRIPTED_BASE_BANNER,
   type UnscriptedNotice,
 } from "../importers/trenchCompanion";
 import {
   computeUnitWeregildAndStats,
   COURT_SIN_FACTION_IDS,
   resolveBaseArchetypeModelId,
+  resolveCatalogModel,
+  resolveEffectiveEquipmentProfile,
   resolveEquipmentDetails,
   resolveKeywordRefFromLabel,
+  resolveMergedFactionArmouryEntries,
   resolveRuleEntryDetails,
   resolveUnitEffectiveFactionId,
+  unitHasAnyGoeticPower,
 } from "../rulesets/v1_0";
 import {
   createDefaultLoadoutEditorUIState,
@@ -112,14 +115,16 @@ const INLINE_MARKER_SHORT_LABELS: Readonly<Record<string, string>> = {
   infection: "Infection",
 };
 
-const UNSCRIPTED_CATEGORY_LABELS: Readonly<Record<string, string>> = {
-  campaign_skill: "Skill",
-  battle_scar: "Battle Scar",
-  exploration_loot: "Exploration",
-  court_sin_spell: "Goetic",
-  golem_formula: "Formula",
-  faction_mechanic: "Faction Rule",
-};
+function isDummyGoeticPowerPlaceholder(ref: UnitLoadoutEntryRef): boolean {
+  const lowId = ref.id.trim().toLowerCase();
+  if (lowId === "ab_goeticpower" || lowId === "ab_goeticpowers") return true;
+  const normName = ref.name
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+  return normName === "goetic power" || normName === "goetic powers";
+}
 
 export class RightSidebar {
   private root: HTMLElement;
@@ -1206,10 +1211,6 @@ export class RightSidebar {
     abilitiesHtml: string;
     keywordsHtml: string;
     keywordRules: { name: string; rulesText: string }[];
-    unscriptedDetails: {
-      notice: UnscriptedNotice;
-      rulesText: string;
-    }[];
   } {
     const state = this.store.getState();
     const ruleset = this.store.getRuleset();
@@ -1236,7 +1237,7 @@ export class RightSidebar {
     const renderUnscriptedNoteHtml = (notice?: UnscriptedNotice): string =>
       notice
         ? `<div class="ds-unscripted-callout"><div class="unscripted-base-banner">${escapeHtml(
-            notice.banner
+            notice.descriptor || notice.banner
           )}</div><div class="unscripted-quip">“${escapeHtml(
             notice.quip
           )}”</div></div>`
@@ -1339,19 +1340,31 @@ export class RightSidebar {
     `;
 
     // 2. Single Unified Compact Battlekit (N) Section
+    const mergedArm = resolveMergedFactionArmouryEntries(catalog, effectiveFid);
+    const armById = new Map(mergedArm.map((a) => [a.itemId.toLowerCase(), a]));
     const eqRowsHtml =
       equipment.length === 0
         ? `<div class="rs-micro-hint ds-empty-inline">No Battlekit equipped.</div>`
         : equipment
             .map((ref) => {
               const det = resolveEquipmentDetails(catalog, ref);
+              const effEq = resolveEffectiveEquipmentProfile(
+                catalog,
+                effectiveFid,
+                profile,
+                ref.id,
+                armById.get(ref.id.trim().toLowerCase()),
+                ref.name
+              );
               const unscripted = findUnscriptedNotice(ref.id, ref.name);
               const countBadge =
                 (ref.count ?? 1) > 1
                   ? `<span class="ds-count-badge" title="Carrying ${ref.count} copies">×${ref.count}</span>`
                   : "";
               let slotBadgeHtml = "";
+              let slotBadgeLabel = "";
               if (det.rangeLabel) {
+                slotBadgeLabel = det.rangeLabel;
                 slotBadgeHtml = `<span class="ds-range-pill">${escapeHtml(
                   det.rangeLabel
                 )}</span>`;
@@ -1360,24 +1373,44 @@ export class RightSidebar {
                 det.category === "shield" ||
                 /\b(armour|armor|shield)\b/i.test(det.name)
               ) {
-                const lbl =
+                slotBadgeLabel =
                   det.category === "shield" || /\bshield\b/i.test(det.name)
                     ? "Shield"
                     : "Armour";
-                slotBadgeHtml = `<span class="ds-slot-pill ds-slot-armour">${lbl}</span>`;
+                slotBadgeHtml = `<span class="ds-slot-pill ds-slot-armour">${slotBadgeLabel}</span>`;
               } else {
+                slotBadgeLabel = "Gear";
                 slotBadgeHtml = `<span class="ds-slot-pill ds-slot-gear">Gear</span>`;
               }
               const auraBadge = det.aura
                 ? `<span class="ds-aura-badge">◎ ${det.aura.radiusInches}"</span>`
                 : "";
-              const modPills = det.modifiers
-                .slice(0, 3)
+              // Merge faction-effective keywords (e.g. Sloth Acedian Armoury CUMBERSOME on HEAVY),
+              // render ALL modifiers (never slice off GAS/HEAVY), and deduplicate against slot badge.
+              const rawModifiers = effEq?.modifiers?.length
+                ? effEq.modifiers
+                : det.modifiers;
+              const slotUpper = slotBadgeLabel.toUpperCase();
+              const seenMods = new Set<string>();
+              const dedupedMods: string[] = [];
+              for (const m of rawModifiers) {
+                const trimmed = m.trim();
+                if (!trimmed) continue;
+                const up = trimmed.toUpperCase();
+                if (up === slotUpper) continue;
+                if (slotUpper === "ARMOUR" && (up === "ARMOUR" || up === "ARMOR")) continue;
+                if (slotUpper === "SHIELD" && up === "SHIELD") continue;
+                if (slotUpper === "GEAR" && (up === "GEAR" || up === "EQUIPMENT")) continue;
+                if (seenMods.has(up)) continue;
+                seenMods.add(up);
+                dedupedMods.push(trimmed);
+              }
+              const modPills = dedupedMods
                 .map((m) => `<span class="ds-mod-pill">${escapeHtml(m)}</span>`)
                 .join("");
               const unscriptedMini = unscripted
-                ? `<span class="unscripted-pill ds-mini-unscripted" title="${escapeHtml(
-                    `${unscripted.banner} — ${unscripted.quip}`
+                ? `<span class="unscripted-pill ds-mini-unscripted ds-row-v01-badge" title="${escapeHtml(
+                    `${unscripted.descriptor} — ${unscripted.quip}`
                   )}">⚠ v0.1</span>`
                 : "";
               const rulesBody =
@@ -1397,9 +1430,9 @@ export class RightSidebar {
                     ${modPills}
                     ${unscriptedMini}
                   </button>
-                  <div class="ds-item-rules hidden">${renderUnscriptedNoteHtml(
-                    unscripted
-                  )}${escapeHtml(rulesBody)}</div>
+                  <div class="ds-item-rules hidden">${escapeHtml(
+                    rulesBody
+                  )}${renderUnscriptedNoteHtml(unscripted)}</div>
                 </div>
               `;
             })
@@ -1423,45 +1456,66 @@ export class RightSidebar {
       </div>
     `;
 
-    // 3. Compact Abilities & Campaign (v0.1) Section
-    const scriptedRows: string[] = [];
+    // 3. Individual Expandable Rows for Abilities, Goetic Powers, Skills & Battle Scars
+    //    (Drops dummy `Goetic Power` meta placeholder; replaces grouped `Unscripted in v0.1 (N)` box with per-row `⚠ v0.1` badges)
+    const abilityRows: string[] = [];
+
+    const renderV01Badge = (notice?: UnscriptedNotice): string =>
+      notice
+        ? `<span class="unscripted-pill ds-mini-unscripted ds-row-v01-badge" title="${escapeHtml(
+            `${notice.descriptor} — ${notice.quip}`
+          )}">⚠ v0.1</span>`
+        : "";
 
     for (const ref of abilities) {
-      if (findUnscriptedNotice(ref.id, ref.name)) continue;
+      if (isDummyGoeticPowerPlaceholder(ref)) continue;
+      const unscripted = findUnscriptedNotice(ref.id, ref.name);
       const det = resolveRuleEntryDetails(catalog, "abilities", ref);
       const auraBadge = det.aura
         ? `<span class="ds-aura-badge">◎ ${det.aura.radiusInches}" ${escapeHtml(
             det.aura.label
           )}</span>`
         : "";
-      scriptedRows.push(`
-        <div class="ds-item-card ds-slim-row" data-ds-expandable>
+      const summaryText = det.rulesText || "Special unit ability.";
+      abilityRows.push(`
+        <div class="ds-item-card ds-slim-row ${
+          unscripted ? "ds-item-unscripted" : ""
+        }" data-ds-expandable data-ds-row-id="${escapeHtml(ref.id)}">
           <button type="button" class="ds-item-toggle ds-kit-toggle" aria-expanded="false">
             <span class="ds-chevron">▸</span>
             <strong class="ds-item-name" title="${escapeHtml(
               det.name
             )}">${escapeHtml(det.name)}</strong>
             ${auraBadge}
+            ${renderV01Badge(unscripted)}
           </button>
-          <div class="ds-item-rules hidden">${escapeHtml(
-            det.rulesText || "No additional rules text in catalog."
-          )}</div>
+          <div class="ds-item-rules hidden"><div class="ds-rule-summary">${escapeHtml(
+            summaryText
+          )}</div>${renderUnscriptedNoteHtml(unscripted)}</div>
         </div>
       `);
     }
 
     for (const ref of upgrades) {
-      if (findUnscriptedNotice(ref.id, ref.name)) continue;
+      if (isDummyGoeticPowerPlaceholder(ref)) continue;
+      const unscripted = findUnscriptedNotice(ref.id, ref.name);
       const det = resolveRuleEntryDetails(catalog, "upgrades", ref);
-      const isGoetic = ref.id.toLowerCase().includes("goetic");
+      const isGoetic =
+        ref.id.toLowerCase().includes("goetic") ||
+        unscripted?.category === "court_sin_spell";
       const tagLabel = isGoetic ? "GOETIC" : "UPGRADE";
       const auraBadge = det.aura
         ? `<span class="ds-aura-badge">◎ ${det.aura.radiusInches}" ${escapeHtml(
             det.aura.label
           )}</span>`
         : "";
-      scriptedRows.push(`
-        <div class="ds-item-card ds-item-upgrade ds-slim-row" data-ds-expandable>
+      const summaryText =
+        det.rulesText ||
+        (isGoetic ? "Goetic power / spell." : "Unit upgrade.");
+      abilityRows.push(`
+        <div class="ds-item-card ds-item-upgrade ds-slim-row ${
+          unscripted ? "ds-item-unscripted" : ""
+        }" data-ds-expandable data-ds-row-id="${escapeHtml(ref.id)}">
           <button type="button" class="ds-item-toggle ds-kit-toggle" aria-expanded="false">
             <span class="ds-chevron">▸</span>
             <strong class="ds-item-name" title="${escapeHtml(
@@ -1469,167 +1523,121 @@ export class RightSidebar {
             )}">${escapeHtml(det.name)}</strong>
             <span class="ds-upgrade-tag">${tagLabel}</span>
             ${auraBadge}
+            ${renderV01Badge(unscripted)}
           </button>
-          <div class="ds-item-rules hidden">${escapeHtml(
-            det.rulesText || "No additional rules text in catalog."
-          )}</div>
+          <div class="ds-item-rules hidden"><div class="ds-rule-summary">${escapeHtml(
+            summaryText
+          )}</div>${renderUnscriptedNoteHtml(unscripted)}</div>
         </div>
       `);
     }
 
-    // Any non-unscripted advancements / injuries (e.g. Full Recovery)
     for (const ref of advancements) {
-      if (findUnscriptedNotice(ref.id, ref.name)) continue;
+      const unscripted = findUnscriptedNotice(ref.id, ref.name);
       const det = resolveRuleEntryDetails(catalog, "advancements", ref);
-      scriptedRows.push(`
-        <div class="ds-item-card ds-slim-row" data-ds-expandable>
+      const summaryText = det.rulesText || "Campaign advancement skill.";
+      abilityRows.push(`
+        <div class="ds-item-card ds-slim-row ${
+          unscripted ? "ds-item-unscripted" : ""
+        }" data-ds-expandable data-ds-row-id="${escapeHtml(ref.id)}">
           <button type="button" class="ds-item-toggle ds-kit-toggle" aria-expanded="false">
             <span class="ds-chevron">▸</span>
-            <strong class="ds-item-name">${escapeHtml(det.name)}</strong>
+            <strong class="ds-item-name" title="${escapeHtml(
+              det.name
+            )}">${escapeHtml(det.name)}</strong>
             <span class="ds-adv-tag">SKILL</span>
+            ${renderV01Badge(unscripted)}
           </button>
-          <div class="ds-item-rules hidden">${escapeHtml(
-            det.rulesText || "Campaign advancement skill."
-          )}</div>
+          <div class="ds-item-rules hidden"><div class="ds-rule-summary">${escapeHtml(
+            summaryText
+          )}</div>${renderUnscriptedNoteHtml(unscripted)}</div>
         </div>
       `);
     }
 
     for (const ref of injuries) {
-      if (findUnscriptedNotice(ref.id, ref.name)) continue;
+      const unscripted = findUnscriptedNotice(ref.id, ref.name);
       const det = resolveRuleEntryDetails(catalog, "injuries", ref);
-      scriptedRows.push(`
-        <div class="ds-item-card ds-item-injury ds-slim-row" data-ds-expandable>
+      const summaryText =
+        det.rulesText || "Campaign trauma / permanent battle scar.";
+      abilityRows.push(`
+        <div class="ds-item-card ds-item-injury ds-slim-row ${
+          unscripted ? "ds-item-unscripted" : ""
+        }" data-ds-expandable data-ds-row-id="${escapeHtml(ref.id)}">
           <button type="button" class="ds-item-toggle ds-kit-toggle" aria-expanded="false">
             <span class="ds-chevron">▸</span>
-            <strong class="ds-item-name">${escapeHtml(det.name)}</strong>
-            <span class="ds-injury-tag">INJURY</span>
+            <strong class="ds-item-name" title="${escapeHtml(
+              det.name
+            )}">${escapeHtml(det.name)}</strong>
+            <span class="ds-injury-tag">SCAR</span>
+            ${renderV01Badge(unscripted)}
           </button>
-          <div class="ds-item-rules hidden">${escapeHtml(
-            det.rulesText || "Campaign trauma / permanent injury."
-          )}</div>
+          <div class="ds-item-rules hidden"><div class="ds-rule-summary">${escapeHtml(
+            summaryText
+          )}</div>${renderUnscriptedNoteHtml(unscripted)}</div>
         </div>
       `);
     }
 
-    // Resolve catalog rules text for each unscripted notice for inline click-to-expand
-    const unscriptedDetails = unscriptedNotices.map((notice) => {
-      const ref: UnitLoadoutEntryRef = { id: notice.id, name: notice.label };
-      let rulesText = "";
-      if (notice.category === "campaign_skill") {
-        rulesText = resolveRuleEntryDetails(catalog, "advancements", ref).rulesText;
-      } else if (notice.category === "battle_scar") {
-        rulesText = resolveRuleEntryDetails(catalog, "injuries", ref).rulesText;
-      } else if (notice.category === "exploration_loot") {
-        rulesText = resolveEquipmentDetails(catalog, ref).rulesText;
-      } else {
-        const upDet = resolveRuleEntryDetails(catalog, "upgrades", ref);
-        const abDet = resolveRuleEntryDetails(catalog, "abilities", ref);
-        rulesText = upDet.rulesText || abDet.rulesText || "";
-      }
-      return { notice, rulesText };
-    });
-
-    let unscriptedHtml = "";
-    if (unscriptedDetails.length > 0 && unscriptedDetails.length <= 3) {
-      const pillButtons = unscriptedDetails
-        .map(({ notice }, idx) => {
-          const tip = `${notice.banner} — ${notice.quip}`;
-          return `<button type="button" class="unscripted-pill ds-unscripted-pill-btn" data-ds-unscripted-pill="${idx}" aria-expanded="false" title="${escapeHtml(
-            tip
-          )}">⚠ Unscripted in v0.1 · ${escapeHtml(notice.label)}</button>`;
-        })
-        .join("");
-      unscriptedHtml = `
-        <div class="ds-unscripted-strip" data-ds-unscripted-group="inline">
-          <div class="chip-wrap ds-unscripted-chip-wrap">${pillButtons}</div>
-          <div id="ui-ds-unscripted-drawer" class="ds-unscripted-callout hidden"></div>
-        </div>
-      `;
-    } else if (unscriptedDetails.length > 3) {
-      const uniqueQuips = [
-        ...new Set(unscriptedDetails.map((d) => d.notice.quip)),
-      ];
-      const summaryTip = `${UNSCRIPTED_BASE_BANNER} — ${uniqueQuips[0]}`;
-      const overflowChips = unscriptedDetails
-        .map(({ notice }, idx) => {
-          const tip = `${notice.banner} — ${notice.quip}`;
-          return `<button type="button" class="ds-unscripted-trait-chip" data-ds-unscripted-pill="${idx}" title="${escapeHtml(
-            tip
-          )}">${escapeHtml(notice.label)}</button>`;
-        })
-        .join("");
-      unscriptedHtml = `
-        <div class="ds-unscripted-strip ds-unscripted-overflow" data-ds-unscripted-group="overflow">
-          <button
-            type="button"
-            class="unscripted-pill ds-unscripted-overflow-btn"
-            data-ds-unscripted-overflow-toggle
-            aria-expanded="false"
-            title="${escapeHtml(summaryTip)}"
-          >
-            ⚠ Unscripted in v0.1 (${unscriptedDetails.length}) ▾
-          </button>
-          <div id="ui-ds-unscripted-overflow-body" class="ds-unscripted-callout hidden">
-            <div class="unscripted-base-banner">${escapeHtml(
-              UNSCRIPTED_BASE_BANNER
-            )}</div>
-            ${uniqueQuips
-              .map(
-                (q) => `<div class="unscripted-quip">“${escapeHtml(q)}”</div>`
-              )
-              .join("")}
-            <div class="ds-unscripted-trait-list">${overflowChips}</div>
-            <div id="ui-ds-unscripted-drawer" class="ds-unscripted-detail-inline hidden"></div>
-          </div>
-        </div>
-      `;
-    }
-
-    const totalAbilitiesBlockCount =
-      scriptedRows.length + unscriptedDetails.length;
     const abilitiesHtml =
-      totalAbilitiesBlockCount > 0
+      abilityRows.length > 0
         ? `
           <div class="ds-section-block ds-abilities-block" data-ds-section="abilities">
             <div class="ds-section-bar">
-              <span class="field-label no-margin">Abilities &amp; Campaign (v0.1)</span>
+              <span class="field-label no-margin">Abilities &amp; Campaign</span>
             </div>
-            ${
-              scriptedRows.length > 0
-                ? `<div class="ds-items-stack">${scriptedRows.join("")}</div>`
-                : ""
-            }
-            ${unscriptedHtml}
+            <div class="ds-items-stack">${abilityRows.join("")}</div>
           </div>
         `
         : "";
 
-    // 4. Compact Keywords Section directly below Abilities
+    // 4. Compact Keywords Section directly below Abilities (with purple unit-level `✦ GOETIC` tag when applicable)
     const keywordRules: { name: string; rulesText: string }[] = [];
-    let keywordsHtml = "";
-    if (keywordRefs.length > 0) {
-      const kwChipsHtml = keywordRefs
-        .map((ref, idx) => {
-          const det = resolveRuleEntryDetails(catalog, "keywords", ref);
-          keywordRules.push({
-            name: det.name,
-            rulesText:
-              det.rulesText ||
-              "Faction / unit classification keyword (referenced by abilities, equipment, or scenario rules).",
-          });
-          return `<button type="button" class="ds-kw-chip" data-ds-kw="${idx}" title="Click to view ${escapeHtml(
-            det.name
-          )} keyword rule">${escapeHtml(det.name)}</button>`;
-        })
-        .join("");
+    const catModelForGoetic = resolveCatalogModel(catalog, profile.modelId);
+    const hasGoeticUnitTag =
+      unitHasAnyGoeticPower(profile, catalog) ||
+      (catModelForGoetic?.goeticSlots ?? 0) > 0;
+    const kwChipsArr: string[] = [];
 
+    for (const ref of keywordRefs) {
+      const det = resolveRuleEntryDetails(catalog, "keywords", ref);
+      const idx = keywordRules.length;
+      keywordRules.push({
+        name: det.name,
+        rulesText:
+          det.rulesText ||
+          "Faction / unit classification keyword (referenced by abilities, equipment, or scenario rules).",
+      });
+      kwChipsArr.push(
+        `<button type="button" class="ds-kw-chip" data-ds-kw="${idx}" title="Click to view ${escapeHtml(
+          det.name
+        )} keyword rule">${escapeHtml(det.name)}</button>`
+      );
+    }
+
+    if (hasGoeticUnitTag) {
+      const goeticIdx = keywordRules.length;
+      const slotNote =
+        (catModelForGoetic?.goeticSlots ?? 0) > 0
+          ? ` (up to ${catModelForGoetic!.goeticSlots} purchasable Goetic Power slots)`
+          : "";
+      keywordRules.push({
+        name: "✦ GOETIC",
+        rulesText: `This model wields Goetic Powers / Spells${slotNote}, spending SIN MARKERS from eligible friendly DEMONIC models to cast spells.`,
+      });
+      kwChipsArr.push(
+        `<button type="button" class="ds-kw-chip ds-kw-goetic" data-ds-kw="${goeticIdx}" data-ds-goetic-tag="true" title="Unit wields Goetic Powers / Spells">✦ GOETIC</button>`
+      );
+    }
+
+    let keywordsHtml = "";
+    if (kwChipsArr.length > 0) {
       keywordsHtml = `
         <div class="ds-section-block ds-keywords-block" data-ds-section="keywords">
           <div class="ds-section-bar">
             <span class="field-label no-margin">Keywords</span>
           </div>
-          <div class="chip-wrap ds-kw-wrap">${kwChipsHtml}</div>
+          <div class="chip-wrap ds-kw-wrap">${kwChipsArr.join("")}</div>
           <div id="ui-ds-kw-drawer" class="ds-kw-drawer hidden"></div>
         </div>
       `;
@@ -1641,7 +1649,6 @@ export class RightSidebar {
       abilitiesHtml,
       keywordsHtml,
       keywordRules,
-      unscriptedDetails,
     };
   }
 
@@ -1731,7 +1738,6 @@ export class RightSidebar {
           abilitiesHtml: "",
           keywordsHtml: "",
           keywordRules: [],
-          unscriptedDetails: [],
         };
 
     const markersAndStatusHtml = isDeployed
@@ -2119,7 +2125,7 @@ export class RightSidebar {
       }
     }
 
-    // Datasheet expandable item drawers (Battlekit + scripted Abilities)
+    // Datasheet expandable item drawers (Battlekit + all Abilities / Powers / Skills / Scars)
     this.inspectorBodyEl
       .querySelectorAll<HTMLDivElement>("[data-ds-expandable]")
       .forEach((card) => {
@@ -2140,89 +2146,6 @@ export class RightSidebar {
           }
         });
       });
-
-    // Unscripted in v0.1 overflow toggle (> 3 notices)
-    const unscriptedOverflowBtn =
-      this.inspectorBodyEl.querySelector<HTMLButtonElement>(
-        "[data-ds-unscripted-overflow-toggle]"
-      );
-    const unscriptedOverflowBody =
-      this.inspectorBodyEl.querySelector<HTMLDivElement>(
-        "#ui-ds-unscripted-overflow-body"
-      );
-    if (unscriptedOverflowBtn && unscriptedOverflowBody) {
-      unscriptedOverflowBtn.addEventListener("click", () => {
-        const willOpen = unscriptedOverflowBody.classList.contains("hidden");
-        unscriptedOverflowBody.classList.toggle("hidden", !willOpen);
-        unscriptedOverflowBtn.setAttribute(
-          "aria-expanded",
-          willOpen ? "true" : "false"
-        );
-        unscriptedOverflowBtn.textContent = `⚠ Unscripted in v0.1 (${
-          datasheet.unscriptedDetails.length
-        }) ${willOpen ? "▴" : "▾"}`;
-      });
-    }
-
-    // Unscripted in v0.1 individual pill inline click-to-expand
-    const unscriptedDrawerEl =
-      this.inspectorBodyEl.querySelector<HTMLDivElement>(
-        "#ui-ds-unscripted-drawer"
-      );
-    const unscriptedPills =
-      this.inspectorBodyEl.querySelectorAll<HTMLButtonElement>(
-        "[data-ds-unscripted-pill]"
-      );
-    if (unscriptedDrawerEl && unscriptedPills.length > 0) {
-      let activeUnscriptedIdx: number | null = null;
-      unscriptedPills.forEach((pill) => {
-        pill.addEventListener("click", () => {
-          const idx = Number(pill.dataset.dsUnscriptedPill);
-          const entry = datasheet.unscriptedDetails[idx];
-          if (!entry) return;
-
-          if (activeUnscriptedIdx === idx) {
-            activeUnscriptedIdx = null;
-            unscriptedPills.forEach((p) => {
-              p.classList.remove("active");
-              p.setAttribute("aria-expanded", "false");
-            });
-            unscriptedDrawerEl.classList.add("hidden");
-            unscriptedDrawerEl.innerHTML = "";
-            return;
-          }
-
-          activeUnscriptedIdx = idx;
-          unscriptedPills.forEach((p) => {
-            const match = Number(p.dataset.dsUnscriptedPill) === idx;
-            p.classList.toggle("active", match);
-            p.setAttribute("aria-expanded", match ? "true" : "false");
-          });
-          const catLbl =
-            UNSCRIPTED_CATEGORY_LABELS[entry.notice.category] ?? "Rule";
-          unscriptedDrawerEl.innerHTML = `
-            <div class="ds-unscripted-drawer-head">
-              <strong>${escapeHtml(entry.notice.label)}</strong>
-              <span class="ds-unscripted-cat-tag">${escapeHtml(catLbl)}</span>
-            </div>
-            <div class="unscripted-base-banner">${escapeHtml(
-              entry.notice.banner
-            )}</div>
-            <div class="unscripted-quip">“${escapeHtml(
-              entry.notice.quip
-            )}”</div>
-            ${
-              entry.rulesText
-                ? `<div class="ds-unscripted-rules-text">${escapeHtml(
-                    entry.rulesText
-                  )}</div>`
-                : ""
-            }
-          `;
-          unscriptedDrawerEl.classList.remove("hidden");
-        });
-      });
-    }
 
     // Keyword chip live glossary drawer
     const kwDrawerEl = this.inspectorBodyEl.querySelector<HTMLDivElement>(

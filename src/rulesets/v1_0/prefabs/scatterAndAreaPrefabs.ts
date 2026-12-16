@@ -201,7 +201,7 @@ export const SCATTER_AND_AREA_PREFABS: TerrainPrefabDef[] = [
     category: "difficult_terrain",
     categoryLabel: "Difficult Terrain",
     summary:
-      '4.0" artillery crater: Difficult Terrain (2" per 1" moved when >50% base inside) with 0.5" rim Cover.',
+      '4.0" artillery crater: Difficult Terrain (2" per 1" moved when >50% base inside); grants Cover only to models hunkered inside the crater (>50% base inside), never from outside rim contact.',
     isCompound: false,
     parts: [
       {
@@ -211,7 +211,7 @@ export const SCATTER_AND_AREA_PREFABS: TerrainPrefabDef[] = [
         partRole: "difficult",
         floorZ: 0,
         blockingZ: 0.5,
-        tags: ["difficult", "cover"],
+        tags: ["difficult", "cover", "interior_cover_only"],
         localPoints: ringPts([2.05, 1.88, 2.1, 1.84, 2.02, 1.9, 2.08, 1.85, 2.0, 1.92]),
       },
     ],
@@ -294,7 +294,7 @@ export const SCATTER_AND_AREA_PREFABS: TerrainPrefabDef[] = [
         partRole: "difficult",
         floorZ: 0,
         blockingZ: 0.5,
-        tags: ["difficult", "cover"],
+        tags: ["difficult", "cover", "interior_cover_only"],
         localPoints: [
           { x: -3.0, y: -0.45 },
           { x: -2.15, y: -1.3 },
@@ -354,7 +354,7 @@ export const SCATTER_AND_AREA_PREFABS: TerrainPrefabDef[] = [
         partRole: "hazard",
         floorZ: 0,
         blockingZ: 0.5,
-        tags: ["dangerous", "dangerous_fire", "fire", "cover"],
+        tags: ["dangerous", "dangerous_fire", "fire", "cover", "interior_cover_only"],
         localPoints: ringPts([2.35, 2.05, 2.3, 2.1, 2.38, 2.02, 2.28, 2.12, 2.34, 2.06]),
       },
     ],

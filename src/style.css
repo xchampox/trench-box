@@ -6162,6 +6162,13 @@ button.clickable-unit-badge.is-inspected {
   border-style: dashed;
 }
 
+.thud-bench-chip.is-locked-infil {
+  opacity: 0.48;
+  cursor: not-allowed;
+  border-style: dotted;
+  filter: saturate(0.55);
+}
+
 .hud-tooltip-dock {
   position: absolute;
   left: 16px;
@@ -8190,6 +8197,28 @@ button.clickable-unit-badge.is-inspected {
 .ds-mini-unscripted {
   font-size: 8.5px;
   padding: 0 4px;
+}
+
+.ds-row-v01-badge {
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+.ds-rule-summary {
+  margin-bottom: 4px;
+}
+
+.ds-kw-chip.ds-kw-goetic {
+  background: rgba(139, 92, 246, 0.22);
+  border-color: rgba(167, 139, 250, 0.65);
+  color: #e9d5ff;
+}
+
+.ds-kw-chip.ds-kw-goetic:hover,
+.ds-kw-chip.ds-kw-goetic.active {
+  background: rgba(139, 92, 246, 0.36);
+  border-color: #c4b5fd;
+  color: #f5f3ff;
 }
 
 /* 5. Compact Unscripted in v0.1 Pills & Overflow Drawer */

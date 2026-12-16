@@ -781,35 +781,17 @@ export function listUndeployedWaveUnitsForSide(
   if (undeployed.length === 0) return [];
 
   if (wave === "standard") {
-    const infilMode =
-      state.scenarioState?.deployment?.infiltratorMode ??
-      descriptor.infiltratorMode;
-
-    // Exclude companion sub-units while an undeployed handler remains on the bench (they co-deploy with handler)
+    // v1.1 Rulebook pp. 26 & 77: INFILTRATOR (and deploy-after) models ALWAYS deploy last,
+    // after ALL non-Infiltrator models from BOTH sides have been set up (both normal & special modes).
     const hasNonCompanionNonInfil = undeployed.some((p) => {
       const cls = descriptor.classifyDeploymentUnit(state, ruleset, p);
       return !cls.isInfiltrator && !cls.isCompanionSubUnit;
     });
-    const hasNonCompanionAny = undeployed.some(
-      (p) => !descriptor.classifyDeploymentUnit(state, ruleset, p).isCompanionSubUnit
-    );
-
-    // In "special" infiltration scenarios, once a side has finished all non-Infiltrators,
-    // its remaining Infiltrators wait for Wave 2 ("infiltrator") to infiltrate >=8" out of LoS.
-    // While non-Infiltrators remain (or in "normal" scenarios like Scenario 1), Infiltrators
-    // appear right alongside regular units on the unified deployment strip!
-    if (infilMode === "special" && !hasNonCompanionNonInfil) {
-      const hasOnlyInfiltrators = undeployed.every(
-        (p) => descriptor.classifyDeploymentUnit(state, ruleset, p).isInfiltrator
-      );
-      if (hasOnlyInfiltrators) {
-        return [];
-      }
-    }
 
     const standardPool = undeployed.filter((p) => {
       const cls = descriptor.classifyDeploymentUnit(state, ruleset, p);
-      if (cls.isCompanionSubUnit && hasNonCompanionAny) return false;
+      if (cls.isInfiltrator) return false;
+      if (cls.isCompanionSubUnit && hasNonCompanionNonInfil) return false;
       return true;
     });
 
@@ -828,9 +810,13 @@ export function listUndeployedWaveUnitsForSide(
     return standardPool;
   }
 
-  // Infiltrator wave
-  return undeployed.filter(
+  // Stage 2: Infiltrator wave (plus any orphaned companion sub-units if no infiltrators remain)
+  const infils = undeployed.filter(
     (p) => descriptor.classifyDeploymentUnit(state, ruleset, p).isInfiltrator
+  );
+  if (infils.length > 0) return infils;
+  return undeployed.filter(
+    (p) => descriptor.classifyDeploymentUnit(state, ruleset, p).isCompanionSubUnit
   );
 }
 
@@ -978,6 +964,90 @@ export function getEligibleBenchUnitsForCurrentStep(
       dep.wave
     ),
   };
+}
+
+export interface ClampDeploymentBoundsOptions {
+  rot?: number;
+  /** True when the unit is an Infiltrator using the normal +band" extension outside its own DZ. */
+  allowInfiltratorBand?: boolean;
+  infiltratorBandInches?: number;
+  /** True when the unit is an Infiltrator in "special" infiltration mode (free board placement). */
+  allowAnywhereOnBoard?: boolean;
+  /** When true (Referee Override / Shift bypass), skips DZ clamping and returns candidate untouched. */
+  refereeOverride?: boolean;
+}
+
+/**
+ * Rules-agnostic solid Deployment Zone collision clamp:
+ * Hard-clamps a candidate `(x, y)` world position so the unit's full circular/oval base rim
+ * collides with and slides flush along its legal deployment rectangle (inward-rounded to `roundCoord`
+ * precision so `rimGap >= 0.00"` and the rim never crosses into No Man's Land).
+ */
+export function clampPointToDeploymentBounds(
+  state: MatchState,
+  profile: UnitProfile,
+  candidate: Point2D,
+  opts?: ClampDeploymentBoundsOptions
+): Point2D {
+  if (opts?.refereeOverride) {
+    return { x: candidate.x, y: candidate.y };
+  }
+
+  const rot = normalizeDegrees(
+    opts?.rot ?? (profile.side === "south" ? 0 : 180)
+  );
+  const supX = baseSupportRadiusInWorldDir(rot, profile.base, { x: 1, y: 0 });
+  const supY = baseSupportRadiusInWorldDir(rot, profile.base, { x: 0, y: 1 });
+
+  let minX = 0;
+  let maxX = state.board.width;
+  let minY = 0;
+  let maxY = state.board.height;
+
+  const ownDz = state.deploymentZones.find((d) => d.side === profile.side);
+  if (!opts?.allowAnywhereOnBoard && ownDz && ownDz.points.length >= 3) {
+    const dzMinX = Math.min(...ownDz.points.map((p) => p.x));
+    const dzMaxX = Math.max(...ownDz.points.map((p) => p.x));
+    const dzMinY = Math.min(...ownDz.points.map((p) => p.y));
+    const dzMaxY = Math.max(...ownDz.points.map((p) => p.y));
+
+    const band =
+      opts?.allowInfiltratorBand
+        ? Math.max(
+            0,
+            opts.infiltratorBandInches ??
+              state.scenarioState?.deployment?.infiltratorBandInches ??
+              6
+          )
+        : 0;
+
+    minX = Math.max(0, dzMinX);
+    maxX = Math.min(state.board.width, dzMaxX);
+    if (profile.side === "south") {
+      minY = Math.max(0, dzMinY);
+      maxY = Math.min(state.board.height, dzMaxY + band);
+    } else {
+      minY = Math.max(0, dzMinY - band);
+      maxY = Math.min(state.board.height, dzMaxY);
+    }
+  }
+
+  // Round bounds strictly inward to 0.001" (`roundCoord` grid) so the clamped base rim is guaranteed wholly inside
+  const legalMinX = Math.ceil((minX + supX) * 1000) / 1000;
+  const legalMaxX = Math.floor((maxX - supX) * 1000) / 1000;
+  const legalMinY = Math.ceil((minY + supY) * 1000) / 1000;
+  const legalMaxY = Math.floor((maxY - supY) * 1000) / 1000;
+
+  const cx =
+    legalMinX <= legalMaxX
+      ? Math.max(legalMinX, Math.min(legalMaxX, candidate.x))
+      : roundCoord((minX + maxX) * 0.5);
+  const cy =
+    legalMinY <= legalMaxY
+      ? Math.max(legalMinY, Math.min(legalMaxY, candidate.y))
+      : roundCoord((minY + maxY) * 0.5);
+
+  return { x: roundCoord(cx), y: roundCoord(cy) };
 }
 
 export interface ValidateDeploymentPlacementInput {
@@ -3026,18 +3096,35 @@ export function buildScenarioCanvasOverlaySpec(
       const useNormalFallback =
         sc.deployment?.infiltratorMode === "normal" ||
         sc.deployment?.wave === "standard";
+      const rot = profile.side === "south" ? 0 : 180;
+      const allowAnywhereOnBoard =
+        cls.isInfiltrator &&
+        sc.deployment?.infiltratorMode === "special" &&
+        sc.deployment?.wave === "infiltrator";
+      const clampedWorld = clampPointToDeploymentBounds(
+        state,
+        profile,
+        cursorWorld,
+        {
+          rot,
+          allowInfiltratorBand: cls.isInfiltrator && useNormalFallback,
+          infiltratorBandInches: sc.deployment?.infiltratorBandInches ?? 6,
+          allowAnywhereOnBoard,
+          refereeOverride: Boolean(state.activeActivation?.refereeOverride),
+        }
+      );
       const check = validateDeploymentPlacement(state, ruleset, descriptor, {
         unitId: profile.id,
-        x: cursorWorld.x,
-        y: cursorWorld.y,
+        x: clampedWorld.x,
+        y: clampedWorld.y,
+        rot,
         useNormalFallback,
       });
-      const rot = profile.side === "south" ? 0 : 180;
       const impassableTag = ruleset.movement.impassableTag || "impassable";
       const candZ = check.ok
         ? check.z
         : roundCoord(
-            getTerrainFloorAtPoint(cursorWorld, state.terrain, impassableTag)
+            getTerrainFloorAtPoint(clampedWorld, state.terrain, impassableTag)
           );
       const willBeDugIn =
         cls.seedDugInOnOpen &&
@@ -3045,7 +3132,7 @@ export function buildScenarioCanvasOverlaySpec(
           state,
           ruleset,
           profile,
-          cursorWorld,
+          clampedWorld,
           rot,
           candZ
         );
@@ -3069,16 +3156,16 @@ export function buildScenarioCanvasOverlaySpec(
         });
         const rimGap =
           profile.side === "south"
-            ? boundaryY - (cursorWorld.y + supY)
-            : cursorWorld.y - supY - boundaryY;
+            ? boundaryY - (clampedWorld.y + supY)
+            : clampedWorld.y - supY - boundaryY;
         dzRimContact = {
           boundaryPoint: {
             x: roundCoord(
-              Math.max(0, Math.min(state.board.width, cursorWorld.x))
+              Math.max(0, Math.min(state.board.width, clampedWorld.x))
             ),
             y: roundCoord(boundaryY),
           },
-          gapInches: roundCoord(rimGap),
+          gapInches: roundCoord(Math.max(0, rimGap)),
           bandLabel:
             band > 0 ? `+${band.toFixed(0)}" INFIL LINE` : "DZ LINE",
         };
@@ -3086,7 +3173,7 @@ export function buildScenarioCanvasOverlaySpec(
 
       deployGhost = {
         unitId: profile.id,
-        center: { x: cursorWorld.x, y: cursorWorld.y },
+        center: { x: clampedWorld.x, y: clampedWorld.y },
         z: candZ,
         rot,
         base: profile.base,

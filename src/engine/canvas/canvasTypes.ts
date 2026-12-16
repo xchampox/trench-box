@@ -140,6 +140,14 @@ export interface BattlefieldCanvasCallbacks {
     rot: number;
     shiftBypass: boolean;
   }) => { ok: boolean; reason?: string | null };
+  /** Optional generic world-bounds clamp applied while dragging a unit (e.g. solid DZ line collision during deployment). */
+  clampUnitDragPosition?: (input: {
+    unitId: string;
+    x: number;
+    y: number;
+    rot: number;
+    shiftBypass: boolean;
+  }) => Point2D;
 }
 
 export type DragState =

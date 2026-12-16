@@ -12992,6 +12992,7 @@
       "modifiers": [
         "1-Handed",
         "ASSAULT",
+        "HELD",
         "INNATE"
       ],
       "rulesText": "Fell Arrows: Before making an Injury Roll for an attack made with a Bow of Lethe, you must choose if the roll will have the +2 INJURY DICE Keyword or the IGNORE ARMOUR Keyword.",
@@ -15715,7 +15716,10 @@
       "meleeCapable": true,
       "modifiers": [
         "2-Handed",
-        "+1 DICE AND"
+        "+1 DICE",
+        "ASSAULT",
+        "CUMBERSOME",
+        "IGNORE LONG RANGE"
       ],
       "rulesText": "CUMBERSOME: ASSAULT, CUMBERSOME, IGNORE LONG RANGE Yours to Take: If a Ranged Attack made with a Lance of Asmoday is a Success, before making the Injury Roll, you can make a forced move with the target model of up to D6\" in a straight line, but you must move it so that it finishes the move as close as possible to the attacking model. If the model must move within 1\" of an enemy, make a retreat move, move through Dangerous terrain, or Climb, Jump, or Jump Down, to get as close to the attacking model as possible, then it must do so. The model cannot make a Diving Charge. New Sensations: If a Ranged Attack made with a Lance of Asmoday is a Critical Success, enemy models within 2\" of the target enemy model (including the target) are taken Down.",
       "cost": 30,
@@ -15728,7 +15732,10 @@
       "hands": 2,
       "range": "18\"/Melee",
       "keywords": [
-        "+1 DICE AND"
+        "+1 DICE",
+        "ASSAULT",
+        "CUMBERSOME",
+        "IGNORE LONG RANGE"
       ],
       "specialRules": [
         "CUMBERSOME: ASSAULT, CUMBERSOME, IGNORE LONG RANGE Yours to Take: If a Ranged Attack made with a Lance of Asmoday is a Success, before making the Injury Roll, you can make a forced move with the target model of up to D6\" in a straight line, but you must move it so that it finishes the move as close as possible to the attacking model. If the model must move within 1\" of an enemy, make a retreat move, move through Dangerous terrain, or Climb, Jump, or Jump Down, to get as close to the attacking model as possible, then it must do so. The model cannot make a Diving Charge. New Sensations: If a Ranged Attack made with a Lance of Asmoday is a Critical Success, enemy models within 2\" of the target enemy model (including the target) are taken Down."
@@ -19392,6 +19399,13 @@
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Pilgrims-Compendium.pdf"
     },
+    "ab_envious": {
+      "id": "ab_envious",
+      "name": "Envious",
+      "rulesText": "Unmuzzled Envy Yoke Fiend: when Dashing while an enemy is visible, must finish as close as possible to a visible enemy by the shortest route; Blood Markers cannot penalize its Melee Attacks while another friendly Yoke Fiend is within 1\".",
+      "rulesVersion": "1.1",
+      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf"
+    },
     "ab_expertmedic": {
       "id": "ab_expertmedic",
       "name": "Expert Medic",
@@ -19508,6 +19522,13 @@
       "rulesVersion": "1.1",
       "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf"
     },
+    "ab_gluttonous": {
+      "id": "ab_gluttonous",
+      "name": "Gluttonous",
+      "rulesText": "Unmuzzled Gluttony Yoke Fiend: cannot Retreat while an enemy within 1\" has any Blood Markers; adds +1 INJURY DICE to Melee Attacks against Down targets or targets on a smaller base.",
+      "rulesVersion": "1.1",
+      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf"
+    },
     "ab_gluttonoushorde": {
       "id": "ab_gluttonoushorde",
       "name": "Gluttonous Horde",
@@ -19542,6 +19563,13 @@
       "rulesText": "A Goetic Warlock uses Goetic Spells and can take Cast Spell ACTIONS (▶ see Goetic Spells in the Court's Goetic Warlocks are nightmarish creations Special Rules, page 227). The way it pays the cost for its spells is forged in the death factories of the Third determined by Warband as follows: Circle of Hell. Captured priests, prophets, When taken in a Heretic Legions Warband, Goetic Warlocks vicars, rectors, and monks are tortured in use BLOOD MARKERS next to enemy models or friendly fiendish machines that burn away their Wretched models in place of SIN MARKERS when paying flesh with hellfire, encasing their still-living their Spell's cost. skeletons in infernal suits of armour, and When taken in a Court of the Seven-Headed Serpent stamping them with Goetic runes. The Warband, Goetic Warlocks have the Mortal Suffering and process is so agonising that the victims, Perversion of God's Law special rules (see SIN MARKERS in driven by desperation, willingly enter into the Court's Special Rules). demonic pacts, seeking an end to their When taken in a Warband Variant of the Court, Goetic unbearable suffering. Thus, a new Goetic Warlocks have that Variant's replacement rule for Warlock is born, now a ruthless predator, Mortal Suffering. driven to hunt the very mortals they once",
       "rulesVersion": "1.1",
       "sourcePdf": "Mercenaries-Compendium.pdf"
+    },
+    "ab_greedy": {
+      "id": "ab_greedy",
+      "name": "Greedy",
+      "rulesText": "Unmuzzled Greed Yoke Fiend: suffers -1 DICE to Attacks while within 3\" of another friendly model; Melee Attacks gain ARMOUR PIERCING against enemies worth at least the current Weregild Threshold in Ducats.",
+      "rulesVersion": "1.1",
+      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf"
     },
     "ab_grenadeharness": {
       "id": "ab_grenadeharness",
@@ -19669,6 +19697,13 @@
       "rulesVersion": "1.0.2",
       "sourcePdf": "The-Red-Brigade-1.0.2.pdf"
     },
+    "ab_lustful": {
+      "id": "ab_lustful",
+      "name": "Lustful",
+      "rulesText": "Unmuzzled Lust Yoke Fiend: cannot equip Armour or Shields; enemies suffer -1 DICE to Success Rolls when outnumbered within 1\" by friendly Yoke Fiends.",
+      "rulesVersion": "1.1",
+      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf"
+    },
     "ab_maddash": {
       "id": "ab_maddash",
       "name": "Mad Dash",
@@ -19789,6 +19824,13 @@
       "rulesVersion": "1.0.2",
       "sourcePdf": "The-Great-Hunger-1.0.2.pdf"
     },
+    "ab_prideful": {
+      "id": "ab_prideful",
+      "name": "Prideful",
+      "rulesText": "Unmuzzled Pride Yoke Fiend: gains NEGATE FEAR and cannot voluntarily take a Retreat ACTION.",
+      "rulesVersion": "1.1",
+      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf"
+    },
     "ab_prizespecimens": {
       "id": "ab_prizespecimens",
       "name": "Prize Specimens",
@@ -19851,6 +19893,13 @@
       "rulesText": "When you roll the Charge Bonus for a Shock Trooper, roll 1 extra D6 and use the single highest dice to determine the bonus.",
       "rulesVersion": "1.1",
       "sourcePdf": "The-Principality-of-New-Antioch-Compendium.pdf"
+    },
+    "ab_slothful": {
+      "id": "ab_slothful",
+      "name": "Slothful",
+      "rulesText": "Unmuzzled Sloth Yoke Fiend: limited to at most 2 ACTIONS per Activation; adds +1 DICE to Melee and Ranged Attacks if the target has already Activated this Turn.",
+      "rulesVersion": "1.1",
+      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf"
     },
     "ab_slow": {
       "id": "ab_slow",
@@ -20004,6 +20053,13 @@
       "id": "ab_witchknight",
       "name": "Witch Knight",
       "rulesText": "This Hell Knight can have an additional Goetic Power, and has a Ranged Characteristic of +1 DICE.",
+      "rulesVersion": "1.1",
+      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf"
+    },
+    "ab_wrathful": {
+      "id": "ab_wrathful",
+      "name": "Wrathful",
+      "rulesText": "Unmuzzled Wrath Yoke Fiend: gains NEGATE DIFFICULT TERRAIN; if unengaged when Activated with a visible enemy within 12\", its first ACTION must be a Charge targeting the closest visible enemy.",
       "rulesVersion": "1.1",
       "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf"
     },

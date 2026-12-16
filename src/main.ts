@@ -1,6 +1,7 @@
 import { BattlefieldCanvas } from "./engine/canvas";
 import {
   buildScenarioCanvasOverlaySpec,
+  clampPointToDeploymentBounds,
   validateDeploymentPlacement,
 } from "./engine/matchLoop";
 import { EngineStore } from "./engine/state";
@@ -524,6 +525,38 @@ export function bootstrap(): BootstrappedApp {
       activationBar?.handleCanvasRedeployPick(unitId, worldPoint) ?? false,
     onPickDeployPoint: (unitId, worldPoint) =>
       turnHud ? turnHud.handleCanvasDeployPick(unitId, worldPoint) : false,
+    clampUnitDragPosition: (input) => {
+      const st = store.getState();
+      if (
+        !st.matchConfig ||
+        st.scenarioState?.phase !== "deployment" ||
+        input.shiftBypass ||
+        st.activeActivation?.refereeOverride
+      ) {
+        return { x: input.x, y: input.y };
+      }
+      const prof = store.findUnitProfile(input.unitId);
+      if (!prof) return { x: input.x, y: input.y };
+      const desc = getScenarioDescriptor(st.matchConfig.scenarioId);
+      const cls = desc.classifyDeploymentUnit(st, store.getRuleset(), prof);
+      const dep = st.scenarioState.deployment;
+      const allowAnywhereOnBoard =
+        cls.isInfiltrator &&
+        dep?.infiltratorMode === "special" &&
+        dep?.wave === "infiltrator";
+      return clampPointToDeploymentBounds(
+        st,
+        prof,
+        { x: input.x, y: input.y },
+        {
+          rot: input.rot,
+          allowInfiltratorBand:
+            cls.isInfiltrator && dep?.infiltratorMode !== "special",
+          infiltratorBandInches: dep?.infiltratorBandInches ?? 6,
+          allowAnywhereOnBoard,
+        }
+      );
+    },
     validateUnitDrop: (input) => {
       const st = store.getState();
       if (

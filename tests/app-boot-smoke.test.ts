@@ -1992,7 +1992,7 @@ describe("App Boot Smoke — index.html Mount Parity, Synchronous Boot & Single 
         "Manual drawer expand state must persist across unit selections in the same mode"
       );
 
-      // Veteran campaign unit with > 3 unscripted notices groups overflow under `⚠ Unscripted in v0.1 (N) ▾` + shows ★ Campaign
+      // Veteran campaign unit renders EVERY ability/skill/scar individually with per-row `⚠ v0.1` badges (NO lumped overflow box) + ★ Campaign
       const vetId = app.store.spawnUnit({
         side: "south",
         code: "VT",
@@ -2009,16 +2009,19 @@ describe("App Boot Smoke — index.html Mount Parity, Synchronous Boot & Single 
         keywords: ["ELITE", "SULTANATE"],
         stats: { rangedDice: 2, meleeDice: 2, armour: -2, costDucats: 210, costGlory: 2 },
         loadout: {
-          equipment: [{ id: "eq_boltrifle", name: "Bolt-Action Rifle" }],
+          equipment: [
+            { id: "eq_boltrifle", name: "Bolt-Action Rifle" },
+            { id: "eq_reinforcedarmour", name: "Reinforced Armour" },
+          ],
           abilities: [{ id: "ab_temporalassassin", name: "Temporal Assassin" }],
           upgrades: [],
           advancements: [
             { id: "sk_dodge", name: "Dodge" },
-            { id: "sk_rangedproficiency", name: "Ranged Proficiency" },
+            { id: "sk_scavenger", name: "Scavenger" },
           ],
           injuries: [
             { id: "in_chestwound", name: "Chest Wound" },
-            { id: "in_legwound", name: "Leg Wound" },
+            { id: "in_minorwound", name: "Minor Wound" },
           ],
           keywords: [
             { id: "kw_elite", name: "ELITE" },
@@ -2031,19 +2034,161 @@ describe("App Boot Smoke — index.html Mount Parity, Synchronous Boot & Single 
         sidebar.querySelector(".ds-campaign-badge")?.textContent.includes("★ Campaign"),
         "Veteran campaign unit must display ★ Campaign badge"
       );
-      const overflowBtn = sidebar.querySelector("[data-ds-unscripted-overflow-toggle]");
-      assert.ok(
-        overflowBtn && overflowBtn.textContent.includes("⚠ Unscripted in v0.1 (5) ▾"),
-        `Expected grouped overflow pill for 5 unscripted notices, got: ${overflowBtn?.textContent}`
+      assert.equal(
+        sidebar.querySelector("[data-ds-unscripted-overflow-toggle]"),
+        null,
+        "Grouped `Unscripted in v0.1 (N)` box must be removed in favor of individual rows"
       );
-      const overflowBody = sidebar.querySelector("#ui-ds-unscripted-overflow-body")!;
-      assert.equal(overflowBody.classList.contains("hidden"), true);
-      overflowBtn.click();
-      assert.equal(overflowBody.classList.contains("hidden"), false);
+      const abilitySection = sidebar.querySelector('[data-ds-section="abilities"]')!;
+      const individualRows = abilitySection.querySelectorAll("[data-ds-expandable]");
+      assert.equal(
+        individualRows.length,
+        5,
+        "All 5 abilities/skills/scars must render as individual expandable rows"
+      );
+      for (const row of individualRows) {
+        const badge = row.querySelector(".ds-row-v01-badge");
+        assert.ok(badge && badge.textContent.includes("⚠ v0.1"), "Each unscripted row must show compact ⚠ v0.1 badge");
+      }
+      // Expanding Scavenger shows Campaign/Exploration bookkeeping descriptor; expanding Temporal Assassin shows in-match aura/trigger descriptor
+      const scavRow = abilitySection.querySelector('[data-ds-row-id="sk_scavenger"]')!;
+      const scavBtn = scavRow.querySelector(".ds-item-toggle")!;
+      const scavRules = scavRow.querySelector(".ds-item-rules")!;
+      assert.equal(scavRules.classList.contains("hidden"), true);
+      scavBtn.click();
+      assert.equal(scavRules.classList.contains("hidden"), false);
       assert.ok(
-        overflowBody.textContent.includes(
-          "Base stats & weapons work — special rule skipped in v0.1"
-        )
+        scavRules.textContent.includes("Campaign/Exploration bookkeeping rule"),
+        `Expected bookkeeping descriptor on Scavenger, got: ${scavRules.textContent}`
+      );
+      const tempRow = abilitySection.querySelector('[data-ds-row-id="ab_temporalassassin"]')!;
+      tempRow.querySelector(".ds-item-toggle")!.click();
+      assert.ok(
+        tempRow.querySelector(".ds-item-rules")!.textContent.includes(
+          "In-match aura/trigger not automated in v0.1"
+        ),
+        "Expected specific in-match descriptor on Temporal Assassin"
+      );
+
+      // Deduplicated Battlekit slot chips: Reinforced Armour shows `[Armour]` ONCE + `[-2 INJURY MODIFIER]`
+      const armRow = sidebar
+        .querySelectorAll(".ds-battlekit-list .ds-kit-row")
+        .find((r) => r.textContent.includes("Reinforced Armour"))!;
+      assert.ok(armRow, "Reinforced Armour row must render in Battlekit");
+      const armToggle = armRow.querySelector(".ds-item-toggle")!;
+      const armPills = [
+        ...armToggle.querySelectorAll(".ds-slot-pill"),
+        ...armToggle.querySelectorAll(".ds-mod-pill"),
+      ].map((el) => el.textContent.trim());
+      assert.equal(
+        armPills.filter((p) => p.toLowerCase() === "armour").length,
+        1,
+        `Reinforced Armour must render [Armour] ONCE (never [Armour] [Armour]), got pills: ${JSON.stringify(
+          armPills
+        )}`
+      );
+      assert.ok(
+        armPills.includes("-2 INJURY MODIFIER"),
+        `Reinforced Armour must display -2 INJURY MODIFIER pill, got: ${JSON.stringify(armPills)}`
+      );
+
+      // Court Sloth Praetor with Serpent Assault Gun + dummy `Goetic Power` row + Slothful Yoke Fiend check
+      const slothPraetorId = app.store.spawnUnit({
+        side: "south",
+        code: "SP",
+        name: "Sloth Praetor",
+        unitType: "Praetor",
+        modelId: "md_praetor",
+        factionId: "fc_courtofthesevenheadedserpent_fv_thesilkbedofsloth",
+        base: { kind: "round", mm: 50 },
+        silhouetteHeight: 2.3,
+        move: 8,
+        fly: true,
+        x: 10,
+        y: 5,
+        keywords: ["THE COURT", "DEMONIC", "ELITE", "FLYING", "LEADER", "STRONG", "TOUGH"],
+        stats: { rangedDice: 3, meleeDice: 3, armour: -2, costDucats: 220, costGlory: 0 },
+        loadout: {
+          equipment: [
+            { id: "eq_serpentassaultgun", name: "Serpent Assault Gun" },
+            { id: "eq_reinforcedarmour", name: "Reinforced Armour" },
+          ],
+          abilities: [
+            { id: "ab_beaconofcorruption", name: "Beacon of Corruption" },
+            { id: "ab_goeticpower", name: "Goetic Power" },
+          ],
+          upgrades: [
+            { id: "up_goetic_sloth_entropysarrow", name: "Entropy's Arrow" },
+          ],
+          advancements: [],
+          injuries: [],
+          keywords: [
+            { id: "kw_demonic", name: "DEMONIC" },
+            { id: "kw_elite", name: "ELITE" },
+          ],
+        },
+      });
+      app.store.selectUnit(slothPraetorId);
+      const sagRow = sidebar
+        .querySelectorAll(".ds-battlekit-list .ds-kit-row")
+        .find((r) => r.textContent.includes("Serpent Assault Gun"))!;
+      assert.ok(sagRow, "Serpent Assault Gun row must render");
+      const sagText = sagRow.querySelector(".ds-item-toggle")!.textContent;
+      assert.ok(sagText.includes("ASSAULT"), "Serpent Assault Gun must display ASSAULT");
+      assert.ok(sagText.includes("AUTOMATIC 2"), "Serpent Assault Gun must display AUTOMATIC 2");
+      assert.ok(sagText.includes("GAS"), "Serpent Assault Gun must display GAS (not sliced off)");
+      assert.ok(sagText.includes("HEAVY"), "Serpent Assault Gun must display HEAVY (not sliced off)");
+      assert.ok(sagText.includes("CUMBERSOME"), "Serpent Assault Gun in Sloth must display CUMBERSOME");
+
+      const prAbSection = sidebar.querySelector('[data-ds-section="abilities"]')!;
+      assert.equal(
+        prAbSection.querySelector('[data-ds-row-id="ab_goeticpower"]'),
+        null,
+        "Dummy `Goetic Power` meta row must be filtered out of Abilities list"
+      );
+      const goeticKwChip = sidebar.querySelector('[data-ds-goetic-tag="true"]');
+      assert.ok(
+        goeticKwChip && goeticKwChip.textContent.includes("✦ GOETIC"),
+        "Unit with Goetic powers/slots must show purple `✦ GOETIC` pill in Keywords"
+      );
+
+      // Unmuzzled Sloth Yoke Fiend shows Slothful rules text (not "No additional rules text in catalog.")
+      const slothYokeId = app.store.spawnUnit({
+        side: "south",
+        code: "SY",
+        name: "Sloth Yoke",
+        unitType: "Yoke Fiend",
+        modelId: "md_yokefiend",
+        factionId: "fc_courtofthesevenheadedserpent_fv_thesilkbedofsloth",
+        base: { kind: "round", mm: 32 },
+        silhouetteHeight: 1.8,
+        move: 6,
+        fly: false,
+        x: 14,
+        y: 5,
+        keywords: ["THE COURT", "DEMONIC", "UNPROMOTABLE"],
+        stats: { rangedDice: 0, meleeDice: 1, armour: 0, costDucats: 45, costGlory: 0 },
+        loadout: {
+          equipment: [{ id: "eq_tortureinstrument", name: "Torture Instrument" }],
+          abilities: [{ id: "ab_slothful", name: "Slothful" }],
+          upgrades: [],
+          advancements: [],
+          injuries: [],
+          keywords: [{ id: "kw_demonic", name: "DEMONIC" }],
+        },
+      });
+      app.store.selectUnit(slothYokeId);
+      const slothfulRow = sidebar.querySelector('[data-ds-row-id="ab_slothful"]')!;
+      assert.ok(slothfulRow, "Slothful ability row must render");
+      const slothfulRulesText = slothfulRow.querySelector(".ds-item-rules")!.textContent;
+      assert.equal(
+        slothfulRulesText.includes("No additional rules text in catalog"),
+        false,
+        "Slothful must not show missing catalog placeholder text"
+      );
+      assert.ok(
+        slothfulRulesText.includes("2 ACTIONS") && slothfulRulesText.includes("+1 DICE"),
+        `Slothful must explain 2 ACTIONS cap and +1 DICE vs Activated targets, got: ${slothfulRulesText}`
       );
     } finally {
       benchHarness.cleanup();

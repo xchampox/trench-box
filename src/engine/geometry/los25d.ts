@@ -29,6 +29,7 @@ import {
   collectSegmentEdgeParamTs,
 } from "./primitives";
 import {
+  computeBasePolygonOverlapRatio,
   getTerrainFloorAtPoint,
   measurePointToBaseFootprintDistance2D,
 } from "./elevationSupport";
@@ -1398,6 +1399,35 @@ export interface CoverHugContact {
   angleFromCenterRad: number;
 }
 
+/**
+ * Returns true if a flat/recessed area piece (e.g. a crater dug into the ground, tagged
+ * `"interior_cover_only"` / `"crater"`) only grants Cover to models standing *inside* its
+ * boundary (`>50%` base area / center inside), never to models outside touching its outer rim.
+ */
+function isInteriorOnlyCoverPiece(piece: TerrainPiece): boolean {
+  if (
+    piece.tags.includes("interior_cover_only") ||
+    piece.tags.includes("crater")
+  ) {
+    return true;
+  }
+  return (
+    piece.floorZ <= 1e-5 &&
+    piece.blockingZ <= 0.55 &&
+    /\b(crater|shellscrape)\b/i.test(piece.label)
+  );
+}
+
+function isBaseInsideInteriorCoverPiece(
+  footprint: { center: Point2D; rot: number; base: BaseShape },
+  polygon: Point2D[]
+): boolean {
+  return (
+    pointInPolygon(footprint.center, polygon) ||
+    computeBasePolygonOverlapRatio(footprint, polygon) > 0.5 + 1e-6
+  );
+}
+
 function isTerrainPieceCoverWallAtElevation(
   piece: TerrainPiece,
   unitZ: number,
@@ -1522,12 +1552,20 @@ export function computeUnitCoverHugContacts(input: {
     }
 
     const isSunken = piece.floorZ < -1e-5;
+    const isInteriorOnly = isInteriorOnlyCoverPiece(piece);
     const pieceTopZ = isSunken
       ? Math.max(0, piece.blockingZ)
       : piece.blockingZ;
 
+    if (isInteriorOnly) {
+      if (!isBaseInsideInteriorCoverPiece(footprint, piece.points)) {
+        continue;
+      }
+    } else {
+      const gap2D = measureBaseToPolygonGap2D(footprint, piece.points);
+      if (gap2D > contactToleranceInches + 1e-4) continue;
+    }
     const gap2D = measureBaseToPolygonGap2D(footprint, piece.points);
-    if (gap2D > contactToleranceInches + 1e-4) continue;
 
     // Locate closest boundary contact between base perimeter and polygon edges
     let bestBasePt = center;
@@ -1551,7 +1589,8 @@ export function computeUnitCoverHugContacts(input: {
         dirToEdge
       );
       // Only show edge cover-hug pip when hugging within `contactToleranceInches` of the roof/trench rim
-      if (fromCenter.dist - supR > contactToleranceInches + 1e-4) {
+      // (interior-only cover areas such as craters grant Cover anywhere inside their depression)
+      if (!isInteriorOnly && fromCenter.dist - supR > contactToleranceInches + 1e-4) {
         continue;
       }
       bestTerrPt = fromCenter.point;
@@ -1750,6 +1789,7 @@ export function evaluateTargetCover25D(
     }
 
     const isSunken = piece.floorZ < -1e-5;
+    const isInteriorOnly = isInteriorOnlyCoverPiece(piece);
     const pieceTopZ = isSunken
       ? Math.max(0, piece.blockingZ)
       : piece.blockingZ;
@@ -1763,14 +1803,20 @@ export function evaluateTargetCover25D(
         )
       : [piece];
 
-    // (a) Target is on or within `<= contactTolerance` (0.5") of this terrain piece (or qualifying cover part of the same compound piece)
-    const minCompoundGap = Math.min(
-      ...compoundQualifyingParts.map((part) =>
-        measureBaseToPolygonGap2D(targetFootprint, part.points)
-      )
-    );
-    if (minCompoundGap > contactTolerance + 1e-4) {
-      continue;
+    // (a) Target is inside an interior-only depression (crater) OR on/within `<= contactTolerance` (0.5") of a raised cover wall
+    if (isInteriorOnly) {
+      if (!isBaseInsideInteriorCoverPiece(targetFootprint, piece.points)) {
+        continue;
+      }
+    } else {
+      const minCompoundGap = Math.min(
+        ...compoundQualifyingParts.map((part) =>
+          measureBaseToPolygonGap2D(targetFootprint, part.points)
+        )
+      );
+      if (minCompoundGap > contactTolerance + 1e-4) {
+        continue;
+      }
     }
 
     // (b.2) `piece` (or its connected compound cover structure) is at least as wide as target's base across the attack line

@@ -57,12 +57,14 @@ import type {
 import {
   canCastDistinctSpell,
   collectUnitTraitTokens,
+  countActivationActionsTaken,
   getEngagedOpposingUnits,
   getFriendlyTortureTargets,
   getSideCritThreshold,
   isWithinOpposingChoristerAura,
   planFrontlineFirstSinDeductions,
   unitHasShroudOfBalak,
+  unitHasSlothful,
   unitNegatesFire,
   validateSinDeductions,
 } from "./activationRules";
@@ -535,6 +537,15 @@ export function extractUnitCombatActions(
     opts?.ignoreActivationLocks || act?.refereeOverride
   );
   const freeStrikeOnly = Boolean(opts?.freeStrikeOnly);
+  const isSlothful = unitHasSlothful(state, catalog, profile);
+  const slothfulCapReached = Boolean(
+    !refereeOverride &&
+      act &&
+      isSlothful &&
+      countActivationActionsTaken(act) >= 2
+  );
+  const slothfulCapReason =
+    "Slothful: Yoke Fiend cannot take more than 2 ACTIONS per Activation.";
 
   const engagedEnemies = getEngagedOpposingUnits(state, ruleset, unitId);
   const isEngaged = engagedEnemies.length > 0;
@@ -697,6 +708,13 @@ export function extractUnitCombatActions(
           ) {
             enabled = false;
             disabledReason = "Shoot ACTION already taken this Activation.";
+          } else if (
+            slothfulCapReached &&
+            !isOngoingSequence &&
+            !smgSecondAvailable
+          ) {
+            enabled = false;
+            disabledReason = slothfulCapReason;
           } else if (
             (act.movementSlot === "charge" || act.fightUsed) &&
             !parsed.hasAssault
@@ -876,6 +894,17 @@ export function extractUnitCombatActions(
       return {
         enabled: false,
         reason: "Activation has ended.",
+        isOffHand: false,
+      };
+    }
+    if (
+      slothfulCapReached &&
+      !act.fightUsed &&
+      opts?.activeSequenceActionKey !== candidateActionKey
+    ) {
+      return {
+        enabled: false,
+        reason: slothfulCapReason,
         isOffHand: false,
       };
     }
@@ -1103,6 +1132,9 @@ export function extractUnitCombatActions(
       if (act && (act.reloadEndPending || act.dashFailedEndPending)) {
         tortureEnabled = false;
         tortureReason = "Activation has ended.";
+      } else if (slothfulCapReached) {
+        tortureEnabled = false;
+        tortureReason = slothfulCapReason;
       } else if (act && act.shootUsed && !act.shootWasAssault) {
         tortureEnabled = false;
         tortureReason =
@@ -1185,6 +1217,12 @@ export function extractUnitCombatActions(
         act &&
         (!candidateActionKey || opts?.activeSequenceActionKey !== candidateActionKey)
       ) {
+        if (slothfulCapReached) {
+          return {
+            enabled: false,
+            reason: slothfulCapReason,
+          };
+        }
         const castCheck = canCastDistinctSpell(
           act.spellsCastIds,
           spellId,
@@ -2447,6 +2485,47 @@ export function buildCombatPreviewContext(input: {
 
     if (attackerBaseId === "md_yokefiend") {
       if (action.isRangedAttack && hasMuzzle) {
+        // Guard against double-dipping if an exported/saved Yoke Fiend profile already has +1D baked into rangedDice
+        const yokeCatModel = resolveCatalogModel(catalog, attackerProfile.modelId);
+        let rangedInjuryPenalty = 0;
+        for (const inj of attackerProfile.loadout?.injuries ?? []) {
+          const low = inj.id.trim().toLowerCase();
+          const nm = inj.name.trim().toLowerCase();
+          if (low === "in_lostaneye" || low === "in_lostan" || /^lost an eye\b/.test(nm)) {
+            const mult = inj.name.match(/\((?:x|×)(\d+)\)/i);
+            rangedInjuryPenalty += mult ? Math.max(1, Number.parseInt(mult[1], 10)) : 1;
+          }
+        }
+        let rangedAdvBonus = 0;
+        for (const adv of attackerProfile.loadout?.advancements ?? []) {
+          const low = adv.id.trim().toLowerCase();
+          const nm = adv.name.trim().toLowerCase();
+          if (
+            low === "sk_rangedproficiency" ||
+            low === "sk_marksman" ||
+            /^ranged proficiency\b/.test(nm)
+          ) {
+            const mult = adv.name.match(/\((?:x|×)(\d+)\)/i);
+            rangedAdvBonus += mult ? Math.max(1, Number.parseInt(mult[1], 10)) : 1;
+          }
+        }
+        const expectedUnmuzzledBase =
+          (yokeCatModel?.rangedDice ?? 0) - rangedInjuryPenalty + rangedAdvBonus;
+        if (baseStat > expectedUnmuzzledBase) {
+          // Strip the already-baked +1 from Ranged Stat so Brought to Heel appears cleanly once (+1D total, never +2D)
+          const rIdx = actionModifiers.findIndex((m) => m.label === "Ranged Stat");
+          if (rIdx >= 0) {
+            const adjusted = actionModifiers[rIdx].value - 1;
+            if (adjusted === 0) {
+              actionModifiers.splice(rIdx, 1);
+            } else {
+              actionModifiers[rIdx] = {
+                ...actionModifiers[rIdx],
+                value: adjusted,
+              };
+            }
+          }
+        }
         actionModifiers.push({
           label: "Brought to Heel (Muzzle)",
           value: 1,
@@ -2459,9 +2538,7 @@ export function buildCombatPreviewContext(input: {
         actionModifiers.push({ label: "Glory Lost (3+ Yoke Sin)", value: 1 });
       }
       if (
-        !hasMuzzle &&
-        attackerFactionId ===
-          "fc_courtofthesevenheadedserpent_fv_thesilkbedofsloth" &&
+        unitHasSlothful(state, catalog, attackerProfile) &&
         targetUnit?.state.flags.includes("activated")
       ) {
         actionModifiers.push({

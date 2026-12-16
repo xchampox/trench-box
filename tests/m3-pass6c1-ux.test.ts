@@ -261,8 +261,8 @@ describe("M3 Pass 6C-1 — UX Polish, Upgrade Isolation, Unified Infiltrators & 
     });
   });
 
-  describe("Deliverable 2: Unified INFILTRATOR Strip, DZ Ownership Labels & Guide Lines", () => {
-    it("allows INFILTRATOR units in Scenario 1 to deploy during early alternating turns up to +6\" outside own DZ without waiting for non-Infiltrators", () => {
+  describe("Deliverable 2: Two-Stage INFILTRATOR Deploy-Last Queue, DZ Ownership Labels & Guide Lines", () => {
+    it("holds INFILTRATOR units until all non-Infiltrators on both sides deploy (Rulebook pp. 26 & 77), then deploys them up to +6\" outside own DZ", () => {
       const descriptor = getScenarioDescriptor("claim_no_mans_land");
       const draft = createBlankMatchState(v1_0Ruleset);
       const sReg = makeSimpleProfile({
@@ -322,7 +322,7 @@ describe("M3 Pass 6C-1 — UX Polish, Upgrade Isolation, Unified Infiltrators & 
       });
       resolveDzChoiceAndStartDeployment(draft, v1_0Ruleset, descriptor);
 
-      // South has 2 models > North 1 model, so South deploys first
+      // South has 2 models > North 1 model, so South deploys first (Stage 1: non-Infiltrators only!)
       const step1 = getEligibleBenchUnitsForCurrentStep(
         draft,
         v1_0Ruleset,
@@ -333,14 +333,28 @@ describe("M3 Pass 6C-1 — UX Polish, Upgrade Isolation, Unified Infiltrators & 
       assert.equal(step1.wave, "standard");
       assert.equal(
         step1.units.some((u) => u.id === "s_infil"),
-        true,
-        "INFILTRATOR must appear immediately in unified strip alongside standard models"
+        false,
+        "INFILTRATOR must be held back until all non-Infiltrators on both sides deploy"
       );
       assert.equal(
         step1.units.some((u) => u.id === "s_reg"),
         true,
-        "Standard model must also appear in unified strip"
+        "Standard model must be eligible in Stage 1"
       );
+
+      // Attempting to deploy INFILTRATOR during Stage 1 must be rejected
+      const earlyInfilCheck = validateDeploymentPlacement(
+        draft,
+        v1_0Ruleset,
+        descriptor,
+        {
+          unitId: "s_infil",
+          x: 18,
+          y: 11.0,
+          useNormalFallback: true,
+        }
+      );
+      assert.equal(earlyInfilCheck.ok, false);
 
       // +6" guide line shows ONLY when Infiltrator is armed/hovered/selected, not for regular unit
       const overlayReg = buildScenarioCanvasOverlaySpec(
@@ -380,7 +394,36 @@ describe("M3 Pass 6C-1 — UX Polish, Upgrade Isolation, Unified Infiltrators & 
       );
       assert.equal(overlayInfilHover?.guideLines[0].side, "south");
 
-      // Deploy INFILTRATOR on Turn 1 of alternating deployment at y = 11.0" (5" past 6" DZ edge, within +6" band)
+      // Deploy all non-Infiltrators first (s_reg, then n_reg)
+      assert.equal(
+        deployUnitFromBench(draft, v1_0Ruleset, descriptor, {
+          unitId: "s_reg",
+          x: 12,
+          y: 3.0,
+        }).ok,
+        true
+      );
+      assert.equal(
+        deployUnitFromBench(draft, v1_0Ruleset, descriptor, {
+          unitId: "n_reg",
+          x: 12,
+          y: 33.0,
+        }).ok,
+        true
+      );
+
+      // Now Stage 2 (infiltrator wave) activates for South (opponent of North who placed the final non-Infiltrator)
+      const stepInfil = getEligibleBenchUnitsForCurrentStep(
+        draft,
+        v1_0Ruleset,
+        descriptor
+      );
+      assert.ok(stepInfil);
+      assert.equal(stepInfil.wave, "infiltrator");
+      assert.equal(stepInfil.side, "south");
+      assert.equal(stepInfil.units[0]?.id, "s_infil");
+
+      // Deploy INFILTRATOR in Stage 2 at y = 11.0" (5" past 6" DZ edge, within +6" band)
       const legalCheck = validateDeploymentPlacement(
         draft,
         v1_0Ruleset,
@@ -395,7 +438,7 @@ describe("M3 Pass 6C-1 — UX Polish, Upgrade Isolation, Unified Infiltrators & 
       assert.equal(
         legalCheck.ok,
         true,
-        legalCheck.ok ? "" : `Expected legal +6" early deploy, got: ${legalCheck.reason}`
+        legalCheck.ok ? "" : `Expected legal +6" Stage 2 deploy, got: ${legalCheck.reason}`
       );
 
       // Past +6" band (y = 13.0") must still be rejected
@@ -412,16 +455,6 @@ describe("M3 Pass 6C-1 — UX Polish, Upgrade Isolation, Unified Infiltrators & 
       );
       assert.equal(tooFarCheck.ok, false);
 
-      const placed = deployUnitFromBench(draft, v1_0Ruleset, descriptor, {
-        unitId: "s_infil",
-        x: 18,
-        y: 11.0,
-        useNormalFallback: true,
-      });
-      assert.equal(placed.ok, true);
-      assert.ok(draft.units["s_infil"], "Infiltrator must now be placed on board");
-      assert.equal(draft.units["s_reg"], undefined, "Standard model still on bench");
-
       // DZ ownership pill label includes warband name + controller during deployment
       const southDzPill = formatDeploymentZonePillLabel(
         draft.deploymentZones[0],
@@ -436,6 +469,16 @@ describe("M3 Pass 6C-1 — UX Polish, Upgrade Isolation, Unified Infiltrators & 
       );
       assert.match(northDzPill, /New Antioch — Alba/i);
       assert.match(northDzPill, /AI/i);
+
+      const placed = deployUnitFromBench(draft, v1_0Ruleset, descriptor, {
+        unitId: "s_infil",
+        x: 18,
+        y: 11.0,
+        useNormalFallback: true,
+      });
+      assert.equal(placed.ok, true);
+      assert.ok(draft.units["s_infil"], "Infiltrator must now be placed on board");
+      assert.ok(draft.units["s_reg"], "Standard model was placed before Infiltrator");
     });
   });
 

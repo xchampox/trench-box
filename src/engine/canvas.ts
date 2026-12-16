@@ -1617,8 +1617,19 @@ export class BattlefieldCanvas {
           !this.dragState.startedFromParkedGhost ||
           this.dragState.movedPx >= 5
         ) {
-          const nextX = world.x + this.dragState.grabOffsetWorld.x;
-          const nextY = world.y + this.dragState.grabOffsetWorld.y;
+          let nextX = world.x + this.dragState.grabOffsetWorld.x;
+          let nextY = world.y + this.dragState.grabOffsetWorld.y;
+          if (!this.dragState.isStagedDrag && this.callbacks.clampUnitDragPosition) {
+            const clamped = this.callbacks.clampUnitDragPosition({
+              unitId: this.dragState.unitId,
+              x: nextX,
+              y: nextY,
+              rot: this.dragState.desiredRot,
+              shiftBypass: this.isShiftPressed,
+            });
+            nextX = clamped.x;
+            nextY = clamped.y;
+          }
           this.dragState.desiredPos = { x: nextX, y: nextY };
           if (
             !this.dragState.moved &&

@@ -18,6 +18,8 @@ import {
   buildCombatPreviewContext,
   chooseNextMatchAction,
   computeUnitWeregildAndStats,
+  evaluateActivationEconomy,
+  executeCombatSubAttack,
   extractUnitCombatActions,
   getScenarioDescriptor,
   instantiateStarterWarbandPreset,
@@ -26,8 +28,10 @@ import {
   resolveCatalogModel,
   resolveCatalogUpgrade,
   resolveDefenderArmourSplit,
+  resolveEffectiveEquipmentProfile,
   resolveEffectiveUnitKeywords,
   resolveRuleEntryDetails,
+  unitHasAnyGoeticPower,
   v1_0Ruleset,
 } from "../src/rulesets/v1_0";
 import { attemptClipboardWarbandImport } from "../src/ui/clipboardImport";
@@ -951,5 +955,339 @@ describe("Milestone 4B: Campaign JSON Importer, Stat Preservation, Aliases & Uns
 
     assert.equal(totalModels, 150, "12 local campaign warbands should total 150 models");
     assert.equal(totalActivationsStepped, 12, "All 12 warbands must complete 1 deterministic activation");
+  });
+
+  it("7. Milestone 4D: Serpent Assault Gun GAS+HEAVY(+CUMBERSOME in Sloth), Restraining Muzzle zero double-dip, & Slothful 2-ACTION cap + +1D vs Activated", () => {
+    const cat = v1_0Ruleset.catalog;
+
+    // A) Serpent Assault Gun v1.1 profile + GAS extra Blood Marker + Sloth Acedian CUMBERSOME
+    const sagDef = resolveCatalogEquipment(cat, "eq_serpentassaultgun");
+    assert.ok(sagDef);
+    assert.equal(sagDef.rangeInches, 36);
+    assert.deepEqual(sagDef.keywords, ["ASSAULT", "AUTOMATIC 2", "GAS", "HEAVY"]);
+
+    // All 7 Sin Yoke abilities have clean v1.1 rules text in catalog
+    for (const abId of [
+      "ab_slothful",
+      "ab_prideful",
+      "ab_greedy",
+      "ab_lustful",
+      "ab_envious",
+      "ab_gluttonous",
+      "ab_wrathful",
+    ]) {
+      const det = resolveRuleEntryDetails(cat, "abilities", { id: abId, name: abId });
+      assert.ok(det.rulesText.length > 20, `${abId} must have concise v1.1 rulesText`);
+    }
+
+    // B) Trench Companion import of Sloth warband with:
+    //    - Praetor carrying Serpent Assault Gun + dummy `ab_goeticpower` (Non Pavebo Goetic detection preserved)
+    //    - Muzzled Yoke Fiend "Sniper" with TC-baked `"stat-ranged": 1` (MUST shoot at +1D total, NOT +2D!)
+    //    - Unmuzzled Slothful Yoke Fiend with Torture Instrument + Arquebus
+    //    - Wretched target
+    const slothCampaignJson = JSON.stringify({
+      "warband-id": 229857,
+      "warband-name": "Nedasemi",
+      "ducat-rating": 1400,
+      "glory-rating": 5,
+      models: [
+        {
+          "model-id": "md_praetor",
+          "model-name": "Praetor",
+          name: "Lord Belphagor",
+          "stat-move": '8"/Flying',
+          "stat-melee": "+3",
+          "stat-ranged": "+3",
+          "stat-armour": "-2",
+          cost: { ducats: 220, glory: 0 },
+          equipment: [
+            { "equipment-id": "eq_serpentassaultgun", "equipment-name": "Serpent Assault Gun" },
+            { "equipment-id": "eq_reinforcedarmour", "equipment-name": "Reinforced Armour" },
+          ],
+          abilities: [
+            { "ability-id": "ab_beaconofcorruption", "ability-name": "Beacon of Corruption" },
+            { "ability-id": "ab_goeticpower", "ability-name": "Goetic Power" },
+          ],
+          upgrades: [{ "upgrade-id": "up_goetic_sloth_entropysarrow", "upgrade-name": "Entropy's Arrow" }],
+          keywords: [
+            { "keyword-id": "kw_court", "keyword-name": "THE COURT" },
+            { "keyword-id": "kw_demonic", "keyword-name": "DEMONIC" },
+            { "keyword-id": "kw_elite", "keyword-name": "ELITE" },
+            { "keyword-id": "kw_strong", "keyword-name": "STRONG" },
+          ],
+        },
+        {
+          "model-id": "md_yokefiend",
+          "model-name": "Yoke Fiend",
+          name: "Sniper",
+          "stat-move": '6"/Infantry',
+          "stat-melee": "+1",
+          "stat-ranged": "1", // Trench Companion bakes Brought to Heel (+1D) into stat-ranged!
+          "stat-armour": "0",
+          cost: { ducats: 70, glory: 0 },
+          equipment: [
+            { "equipment-id": "eq_ophidianrifle", "equipment-name": "Ophidian Rifle" },
+            { "equipment-id": "eq_restrainingmuzzle", "equipment-name": "Restraining Muzzle" },
+          ],
+          keywords: [
+            { "keyword-id": "kw_demonic", "keyword-name": "DEMONIC" },
+            { "keyword-id": "kw_unpromotable", "keyword-name": "UNPROMOTABLE" },
+          ],
+        },
+        {
+          "model-id": "md_yokefiend",
+          "model-name": "Yoke Fiend",
+          name: "Languid Torturer",
+          "stat-move": '6"/Infantry',
+          "stat-melee": "+1",
+          "stat-ranged": "0",
+          "stat-armour": "0",
+          cost: { ducats: 53, glory: 0 },
+          equipment: [
+            { "equipment-id": "eq_tortureinstrument", "equipment-name": "Torture Instrument" },
+            { "equipment-id": "eq_arquebus", "equipment-name": "Arquebus" },
+          ],
+          abilities: [{ "ability-id": "ab_slothful", "ability-name": "Slothful" }],
+          keywords: [
+            { "keyword-id": "kw_demonic", "keyword-name": "DEMONIC" },
+            { "keyword-id": "kw_unpromotable", "keyword-name": "UNPROMOTABLE" },
+          ],
+        },
+        {
+          "model-id": "md_wretched_court",
+          "model-name": "Wretched",
+          name: "Thrall",
+          "stat-move": '6"/Infantry',
+          "stat-melee": "-1",
+          "stat-ranged": "-1",
+          "stat-armour": "0",
+          cost: { ducats: 21, glory: 0 },
+          equipment: [{ "equipment-id": "eq_trenchknife", "equipment-name": "Trench Knife" }],
+          keywords: [{ "keyword-id": "kw_unpromotable", "keyword-name": "UNPROMOTABLE" }],
+        },
+      ],
+    });
+
+    const parsed = parseTrenchCompanionWarband(slothCampaignJson, v1_0Ruleset);
+    assert.equal(parsed.ok, true);
+    if (!parsed.ok) return;
+    assert.equal(
+      parsed.warband.inferredFactionId,
+      "fc_courtofthesevenheadedserpent_fv_thesilkbedofsloth"
+    );
+
+    // Imported Muzzled Yoke Fiend "Sniper" must normalize baked stat-ranged 1 -> 0 base
+    const sniperStaged = parsed.warband.models.find((m) => m.customName === "Sniper")!;
+    assert.equal(
+      sniperStaged.stats.rangedDice,
+      0,
+      "Imported Muzzled Yoke Fiend must normalize TC-baked +1D back to base 0D"
+    );
+
+    const store = new EngineStore(v1_0Ruleset);
+    const [praetorId, sniperId, torturerId, wretchedId] = store.deployImportedWarband({
+      side: "south",
+      warbandName: parsed.warband.warbandName,
+      faction: parsed.warband.inferredFactionId,
+      mode: "replace_side",
+      units: parsed.warband.models.map((m) => ({
+        ...stagedModelToDeployUnit(m),
+        factionId: parsed.warband.inferredFactionId,
+      })),
+    });
+
+    const enemyId = store.spawnUnit({
+      side: "north",
+      code: "EN",
+      name: "Enemy Trooper",
+      modelId: "md_yeoman",
+      base: { kind: "round", mm: 25 },
+      silhouetteHeight: 1.5,
+      move: 6,
+      fly: false,
+      x: 10,
+      y: 18,
+      keywords: ["NEW ANTIOCH"],
+      stats: { rangedDice: 0, meleeDice: 0, armour: 0 },
+      loadout: {
+        equipment: [{ id: "eq_boltrifle", name: "Bolt-Action Rifle" }],
+        abilities: [],
+        upgrades: [],
+        advancements: [],
+        injuries: [],
+        keywords: [{ id: "kw_newantioch", name: "NEW ANTIOCH" }],
+      },
+    });
+
+    // Position units cleanly: Praetor & Sniper at short range (10" away), Torturer within 1" of Wretched
+    store.moveUnit(praetorId, 10, 8, { commit: true });
+    store.moveUnit(sniperId, 14, 10, { commit: true });
+    store.moveUnit(torturerId, 20, 8, { commit: true });
+    store.moveUnit(wretchedId, 21.5, 8, { commit: true });
+
+    const st = store.getState();
+
+    // 1. Praetor Goetic detection (for Non Pavebo) stays true & Serpent Assault Gun carries GAS + HEAVY + Sloth CUMBERSOME
+    const praetorProf = store.findUnitProfile(praetorId)!;
+    assert.equal(unitHasAnyGoeticPower(praetorProf, cat), true);
+    const effSag = resolveEffectiveEquipmentProfile(
+      cat,
+      "fc_courtofthesevenheadedserpent_fv_thesilkbedofsloth",
+      praetorProf,
+      "eq_serpentassaultgun"
+    )!;
+    assert.ok(effSag.keywords.includes("GAS"));
+    assert.ok(effSag.keywords.includes("HEAVY"));
+    assert.ok(effSag.keywords.includes("CUMBERSOME"));
+
+    const praetorActions = extractUnitCombatActions(st, v1_0Ruleset, praetorId, {
+      ignoreActivationLocks: true,
+    });
+    const sagAction = praetorActions.find((a) => a.sourceId === "eq_serpentassaultgun")!;
+    assert.ok(sagAction);
+    assert.equal(sagAction.parsed.hasGas, true, "Serpent Assault Gun combat action must have GAS");
+    assert.equal(sagAction.parsed.hasHeavy, true, "Serpent Assault Gun combat action must have HEAVY");
+    assert.equal(sagAction.parsed.hasAssault, true);
+    assert.equal(sagAction.parsed.automaticCount, 2);
+
+    // Resolve a hit that rolls Minor Hit (1+1 = 2 on 0 Armour) -> 1 Minor Hit Blood + 1 GAS rider Blood = 2 total!
+    const sagOutcome = executeCombatSubAttack({
+      state: st,
+      ruleset: v1_0Ruleset,
+      attackerId: praetorId,
+      action: sagAction,
+      targetUnitId: enemyId,
+      manualActionDice: [5, 4, 3, 2, 1],
+      perTargetDecisions: {
+        [enemyId]: { manualInjuryDice: [1, 1] },
+      },
+    });
+    assert.equal(sagOutcome.legal, true, sagOutcome.illegalReason ?? "");
+    assert.equal(sagOutcome.targetInjuries.length, 1);
+    assert.equal(sagOutcome.targetInjuries[0].injury.rollBloodGenerated, 1);
+    assert.equal(
+      sagOutcome.targetInjuries[0].injury.riderBloodGenerated,
+      1,
+      "GAS rider must generate +1 extra Blood Marker against non-NEGATE GAS target"
+    );
+    assert.equal(
+      sagOutcome.targetInjuries[0].injury.finalBloodPlacedOnTarget,
+      2,
+      "Minor Hit (1 Blood) + GAS (+1 extra Blood) must place 2 Blood Markers total"
+    );
+
+    // 2. Imported Muzzled Yoke Fiend "Sniper" rolls +1D total (NOT +2D!)
+    const sniperActions = extractUnitCombatActions(st, v1_0Ruleset, sniperId, {
+      ignoreActivationLocks: true,
+    });
+    const ophidianAction = sniperActions.find((a) => a.sourceId === "eq_ophidianrifle")!;
+    assert.ok(ophidianAction);
+    const sniperPreview = buildCombatPreviewContext({
+      state: st,
+      ruleset: v1_0Ruleset,
+      attackerId: sniperId,
+      action: ophidianAction,
+      targetUnitId: enemyId,
+    })!;
+    assert.equal(
+      sniperPreview.totalActionDiceMod,
+      1,
+      `Imported Muzzled Yoke Fiend "Sniper" must shoot at +1D total (zero +2D double-dip), got modifiers: ${JSON.stringify(
+        sniperPreview.actionModifiers
+      )}`
+    );
+
+    // Even if a legacy saved Muzzled Yoke Fiend still has stats.rangedDice = 1, combat math defends against +2D double-dip!
+    const legacyState = structuredClone(st);
+    const legacySniper = legacyState.rosters.south.profiles.find((p) => p.id === sniperId)!;
+    legacySniper.stats!.rangedDice = 1;
+    const legacyPreview = buildCombatPreviewContext({
+      state: legacyState,
+      ruleset: v1_0Ruleset,
+      attackerId: sniperId,
+      action: ophidianAction,
+      targetUnitId: enemyId,
+    })!;
+    assert.equal(
+      legacyPreview.totalActionDiceMod,
+      1,
+      "Legacy saved Muzzled Yoke Fiend with baked rangedDice=1 must STILL roll +1D total"
+    );
+
+    // 3. Unmuzzled Slothful Yoke Fiend: +1D vs Activated targets (Ranged AND Torture vs Activated Wretched) + max 2 ACTIONS cap
+    store.toggleUnitFlag(enemyId, "activated");
+    store.toggleUnitFlag(wretchedId, "activated");
+    const stAct = store.getState();
+
+    const tortActions = extractUnitCombatActions(stAct, v1_0Ruleset, torturerId, {
+      ignoreActivationLocks: true,
+    });
+    const arqAction = tortActions.find((a) => a.sourceId === "eq_arquebus" && a.isRangedAttack)!;
+    const tortureAction = tortActions.find((a) => a.actionMode === "torture")!;
+    assert.ok(arqAction && tortureAction);
+
+    const slothRangedPreview = buildCombatPreviewContext({
+      state: stAct,
+      ruleset: v1_0Ruleset,
+      attackerId: torturerId,
+      action: arqAction,
+      targetUnitId: enemyId,
+    })!;
+    assert.equal(
+      slothRangedPreview.actionModifiers.some((m) => m.label === "Slothful (Target Activated)" && m.value === 1),
+      true,
+      "Slothful Yoke Fiend must get +1D Ranged vs an Activated enemy"
+    );
+
+    const slothTorturePreview = buildCombatPreviewContext({
+      state: stAct,
+      ruleset: v1_0Ruleset,
+      attackerId: torturerId,
+      action: tortureAction,
+      targetUnitId: wretchedId,
+    })!;
+    assert.equal(
+      slothTorturePreview.actionModifiers.some((m) => m.label === "Slothful (Target Activated)" && m.value === 1),
+      true,
+      "Slothful Yoke Fiend must get +1D on Torture ACTION vs an Activated Wretched"
+    );
+
+    // Enforce Slothful max 2 ACTIONS per Activation: Move (1) + Dash (2) -> Shoot & Fight/Torture LOCKED!
+    const twoActState = structuredClone(stAct);
+    twoActState.activeActivation = {
+      unitId: torturerId,
+      side: "south",
+      startedDown: false,
+      downDecision: "none",
+      movementSlot: "move",
+      activeDragMode: "move",
+      moveAllowanceInches: 6,
+      moveUsedInches: 3,
+      chargeBonusRolled: null,
+      chargeTargetIds: [],
+      dashAttempted: true,
+      dashPassed: true,
+      dashAllowanceInches: 6,
+      dashUsedInches: 2,
+      shootUsed: false,
+      shootWasAssault: false,
+      shootWasHeavy: false,
+      fightUsed: false,
+      fightWeaponsUsed: [],
+      spellsCastIds: [],
+      taediumRiskyPending: false,
+      appliedTriggers: [],
+      refereeOverride: false,
+    };
+    const econ = evaluateActivationEconomy(twoActState, v1_0Ruleset, torturerId)!;
+    assert.equal(econ.isSlothful, true);
+    assert.equal(econ.actionsTaken, 2);
+    assert.equal(econ.shootStatus.enabled, false, "Slothful must lock 3rd ACTION (Shoot) after Move + Dash");
+    assert.match(econ.shootStatus.reason ?? "", /Slothful.*2 ACTIONS/i);
+    assert.equal(econ.fightStatus.enabled, false, "Slothful must lock 3rd ACTION (Fight/Torture) after Move + Dash");
+
+    const lockedCombatActions = extractUnitCombatActions(twoActState, v1_0Ruleset, torturerId);
+    const lockedTorture = lockedCombatActions.find((a) => a.actionMode === "torture")!;
+    assert.equal(lockedTorture.enabled, false, "extractUnitCombatActions must also disable 3rd ACTION for Slothful Yoke Fiend");
   });
 });

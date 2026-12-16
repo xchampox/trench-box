@@ -6,6 +6,7 @@ import {
   beginMoralePhase,
   chooseFirstActivationSide,
   chooseSimultaneousMoraleOrder,
+  clampPointToDeploymentBounds,
   countDeploymentForceModels,
   deployUnitFromBench,
   doesFootprintTouchDangerousTerrain,
@@ -130,13 +131,33 @@ export class TurnHud {
     if (!sc || !cfg || sc.phase !== "deployment") return false;
 
     const descriptor = getScenarioDescriptor(cfg.scenarioId);
+    const prof = this.store.findUnitProfile(unitId);
+    const cls = prof
+      ? descriptor.classifyDeploymentUnit(state, ruleset, prof)
+      : null;
     const useNormalFallback =
       sc.deployment?.infiltratorMode === "normal" ||
       sc.deployment?.wave === "standard";
+    const rot = prof?.side === "north" ? 180 : 0;
+    const allowAnywhereOnBoard = Boolean(
+      cls?.isInfiltrator &&
+        sc.deployment?.infiltratorMode === "special" &&
+        sc.deployment?.wave === "infiltrator"
+    );
+    const targetPoint = prof
+      ? clampPointToDeploymentBounds(state, prof, worldPoint, {
+          rot,
+          allowInfiltratorBand: Boolean(cls?.isInfiltrator && useNormalFallback),
+          infiltratorBandInches: sc.deployment?.infiltratorBandInches ?? 6,
+          allowAnywhereOnBoard,
+          refereeOverride: Boolean(state.activeActivation?.refereeOverride),
+        })
+      : worldPoint;
     const check = validateDeploymentPlacement(state, ruleset, descriptor, {
       unitId,
-      x: worldPoint.x,
-      y: worldPoint.y,
+      x: targetPoint.x,
+      y: targetPoint.y,
+      rot,
       useNormalFallback,
     });
     if (!check.ok) {
@@ -144,13 +165,13 @@ export class TurnHud {
       return true;
     }
 
-    const prof = this.store.findUnitProfile(unitId);
     this.store.setHoveredDeployUnitId(null);
     this.store.applyMatchStateMutation((draft) => {
       const res = deployUnitFromBench(draft, ruleset, descriptor, {
         unitId,
-        x: worldPoint.x,
-        y: worldPoint.y,
+        x: targetPoint.x,
+        y: targetPoint.y,
+        rot,
         useNormalFallback,
       });
       if (res.ok && prof) {
@@ -160,8 +181,8 @@ export class TurnHud {
             type: "deploy_unit",
             side: prof.side,
             unitId,
-            x: Number(worldPoint.x.toFixed(2)),
-            y: Number(worldPoint.y.toFixed(2)),
+            x: Number(targetPoint.x.toFixed(2)),
+            y: Number(targetPoint.y.toFixed(2)),
             ...(useNormalFallback ? { useNormalFallback: true } : {}),
           } as SerializedMatchAction,
         ];
@@ -207,9 +228,9 @@ export class TurnHud {
     }
 
     this.callbacks.onToast(
-      `Deployed [${prof?.code ?? unitId}] at (${worldPoint.x.toFixed(
+      `Deployed [${prof?.code ?? unitId}] at (${targetPoint.x.toFixed(
         1
-      )}", ${worldPoint.y.toFixed(1)}").`,
+      )}", ${targetPoint.y.toFixed(1)}").`,
       "info"
     );
     return true;
@@ -650,21 +671,33 @@ export class TurnHud {
 
       const waveBadge =
         dep.wave === "infiltrator"
-          ? `<span class="thud-wave-pill wave-infil">🥷 Special Infiltration (${
+          ? `<span class="thud-wave-pill wave-infil">Stage 2 · 🥷 INFILTRATORS (${
               dep.infiltratorMode === "normal"
                 ? `Own DZ ${bandLabel}`
                 : `≥8" Out of LoS or ${bandLabel}`
             })</span>`
-          : dep.infiltratorMode === "special"
-          ? `<span class="thud-wave-pill">Unified Strip (Own DZ • 🥷 INFILTRATOR ${bandLabel} early or hold for ≥8" Out of LoS)</span>`
-          : `<span class="thud-wave-pill">Unified Strip (Own DZ • 🥷 INFILTRATOR ${bandLabel})</span>`;
+          : `<span class="thud-wave-pill">Stage 1 · Standard Models (Own DZ · 🥷 INFILTRATORS deploy last)</span>`;
 
       const curSel = this.store.getSelection();
       const selectedUnitId = curSel?.kind === "unit" ? curSel.id : null;
 
-      const chipsHtml = (step?.units ?? [])
-        .map((u) => {
-          const cls = descriptor.classifyDeploymentUnit(state, ruleset, u);
+      // Sort all undeployed models for this side: Insomniac first, standard models next, INFILTRATOR / deploy-after LAST
+      const eligibleIds = new Set((step?.units ?? []).map((u) => u.id));
+      const allUndeployedForSide = state.rosters[dep.nextSide].profiles
+        .filter((u) => !state.units[u.id])
+        .map((u) => ({
+          unit: u,
+          cls: descriptor.classifyDeploymentUnit(state, ruleset, u),
+        }))
+        .filter(({ unit, cls }) => !cls.isCompanionSubUnit || eligibleIds.has(unit.id))
+        .sort((a, b) => {
+          const rank = (c: typeof a.cls): number =>
+            c.isInsomniac ? 0 : c.isInfiltrator ? 2 : 1;
+          return rank(a.cls) - rank(b.cls);
+        });
+
+      const chipsHtml = allUndeployedForSide
+        .map(({ unit: u, cls }) => {
           const tags: string[] = [];
           if (cls.isInsomniac) tags.push("INSOMNIAC 1ST");
           if (cls.seedDugInOnOpen) tags.push("Shovel");
@@ -675,31 +708,40 @@ export class TurnHud {
           if (descriptor.findPairedCompanionToCoDeploy?.(state, ruleset, u)) {
             tags.push("+Dog");
           }
+          const isLockedInfil = dep.wave === "standard" && cls.isInfiltrator;
+          const isLockedOther = !isLockedInfil && !eligibleIds.has(u.id);
+          const isLocked = isLockedInfil || isLockedOther;
           const infilTagHtml = cls.isInfiltrator
-            ? `<span class="thud-infil-badge">🥷 INFILTRATOR (${
+            ? `<span class="thud-infil-badge">${
+                isLockedInfil ? "🔒 " : "🥷 "
+              }INFILTRATOR (${
                 dep.infiltratorMode === "special" && dep.wave === "infiltrator"
                   ? '≥8" / ' + bandLabel
                   : bandLabel
               })</span>`
             : "";
-          const isArmed = activePickUnitId === u.id;
+          const isArmed = !isLocked && activePickUnitId === u.id;
           const isSelected = selectedUnitId === u.id;
+          const tipText = isLockedInfil
+            ? "Deploys after all non-Infiltrator models"
+            : isLockedOther
+            ? "Insomniac model must deploy first"
+            : `Click to inspect & arm [${u.code}] ${u.name}${
+                cls.isInfiltrator
+                  ? ` — INFILTRATOR (${bandLabel} boundary shown on map)`
+                  : ""
+              }, then click on the battlefield to deploy`;
           return `
             <button
               type="button"
               class="thud-bench-chip side-${u.side} ${isArmed ? "armed" : ""} ${
             isSelected ? "is-selected" : ""
-          } ${cls.isInfiltrator ? "is-infiltrator" : ""}"
-              data-thud-arm-deploy="${escapeHtml(u.id)}"
-              data-hud-tip="Click to inspect & arm [${escapeHtml(
-                u.code
-              )}] ${escapeHtml(
-            u.name
-          )}${
-            cls.isInfiltrator
-              ? ` — INFILTRATOR (${bandLabel} boundary shown on map)`
-              : ""
-          }, then click on the battlefield to deploy"
+          } ${cls.isInfiltrator ? "is-infiltrator" : ""} ${
+            isLocked ? "is-locked-infil" : ""
+          }"
+              ${isLocked ? "disabled" : `data-thud-arm-deploy="${escapeHtml(u.id)}"`}
+              title="${escapeHtml(tipText)}"
+              data-hud-tip="${escapeHtml(tipText)}"
             >
               <strong>[${escapeHtml(u.code)}]</strong> ${escapeHtml(u.name)}
               ${infilTagHtml}

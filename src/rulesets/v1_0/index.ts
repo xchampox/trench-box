@@ -643,6 +643,7 @@ export const LEGACY_EQUIPMENT_ID_ALIASES: Readonly<Record<string, string>> = {
   eq_warwolfchainmaw: "eq_chainsawmouth",
   eq_masterworksjezzail: "eq_masterworkjezzail",
   eq_supremepontiffcrucifix: "eq_supremepontiffscrucifix",
+  eq_serpent_assault_gun: "eq_serpentassaultgun",
 };
 
 export const LEGACY_INJURY_ID_ALIASES: Readonly<Record<string, string>> = {

@@ -322,6 +322,53 @@ export function unitHasTortureInstrument(
   return hasAnyIdOrName(t, ["eq_tortureinstrument"], ["torture instrument"]);
 }
 
+export function unitHasRestrainingMuzzle(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  const t = collectUnitTraitTokens(profile, catalog);
+  return hasAnyIdOrName(t, ["eq_restrainingmuzzle"], ["restraining muzzle"]);
+}
+
+/**
+ * Returns true if `profile` is an unmuzzled Silk Bed of Sloth Yoke Fiend (`Slothful`):
+ * max 2 ACTIONS per Activation, and +1 DICE to Melee & Ranged Attacks against Activated targets.
+ */
+export function unitHasSlothful(
+  state: MatchState | null | undefined,
+  catalog: RulesetCatalog,
+  profile: UnitProfile
+): boolean {
+  if (resolveBaseArchetypeModelId(catalog, profile) !== "md_yokefiend") {
+    return false;
+  }
+  if (unitHasRestrainingMuzzle(profile, catalog)) {
+    return false;
+  }
+  const effFid = resolveUnitEffectiveFactionId(state, catalog, profile);
+  if (effFid === COURT_SIN_FACTION_IDS.sloth) {
+    return true;
+  }
+  const t = collectUnitTraitTokens(profile, catalog, effFid ?? undefined);
+  return hasAnyIdOrName(t, ["ab_slothful"], ["slothful"]);
+}
+
+/**
+ * Counts distinct ACTIONS taken so far in an active `ActivationState`
+ * (Move/Charge/Retreat = 1, Dash = 1, Shoot = 1, Fight/Torture = 1, plus each Cast Spell).
+ */
+export function countActivationActionsTaken(
+  act: NonNullable<MatchState["activeActivation"]>
+): number {
+  let count = 0;
+  if (act.movementSlot !== null) count += 1;
+  if (act.dashAttempted) count += 1;
+  if (act.shootUsed) count += 1;
+  if (act.fightUsed) count += 1;
+  count += act.spellsCastIds.length;
+  return count;
+}
+
 export function unitHasLeftHandPath(
   profile: UnitProfile,
   catalog?: RulesetCatalog
@@ -2261,6 +2308,8 @@ export interface EvaluatedActivationEconomy {
   hasSlow: boolean;
   hasTough: boolean;
   hasShroudOfBalak: boolean;
+  isSlothful: boolean;
+  actionsTaken: number;
   carriesHeavy: boolean;
   taediumSinGain: 1 | 2;
   critThreshold: number;
@@ -2462,6 +2511,11 @@ export function evaluateActivationEconomy(
   const hasSlow = unitHasSlow(profile, ruleset.catalog, rosterFaction);
   const hasTough = unitHasTough(profile, ruleset.catalog);
   const hasShroudOfBalak = unitHasShroudOfBalak(profile, ruleset.catalog);
+  const isSlothful = unitHasSlothful(state, ruleset.catalog, profile);
+  const actionsTaken = countActivationActionsTaken(act);
+  const slothfulCapReached = isSlothful && actionsTaken >= 2;
+  const slothfulCapReason =
+    "Slothful: Yoke Fiend cannot take more than 2 ACTIONS per Activation.";
   const carriesHeavy = unitCarriesHeavyBattlekit(profile, ruleset.catalog);
   const taediumSinGain = getUnitTaediumSinGain(profile, ruleset.catalog);
   const critThreshold = getSideCritThreshold(
@@ -2529,6 +2583,8 @@ export function evaluateActivationEconomy(
       true,
       `Already chose ${act.movementSlot.toUpperCase()} in movement slot.`
     );
+  } else if (slothfulCapReached && act.movementSlot !== "move") {
+    moveStatus = gate(true, slothfulCapReason);
   } else if (isEngaged && act.movementSlot !== "move") {
     moveStatus = gate(
       true,
@@ -2552,6 +2608,8 @@ export function evaluateActivationEconomy(
       true,
       `Already chose ${act.movementSlot.toUpperCase()} in movement slot.`
     );
+  } else if (slothfulCapReached && act.movementSlot !== "charge") {
+    chargeStatus = gate(true, slothfulCapReason);
   } else if (isEngaged && act.movementSlot !== "charge") {
     chargeStatus = gate(true, 'Already engaged ≤1" with an enemy.');
   } else if (act.shootUsed && !act.shootWasAssault) {
@@ -2587,6 +2645,8 @@ export function evaluateActivationEconomy(
       true,
       `Already chose ${act.movementSlot.toUpperCase()} in movement slot.`
     );
+  } else if (slothfulCapReached && act.movementSlot !== "retreat") {
+    retreatStatus = gate(true, slothfulCapReason);
   } else if (!isEngaged && act.movementSlot !== "retreat") {
     retreatStatus = gate(true, 'Not engaged ≤1" with any enemy.');
   } else if (engagedTormentorEnemy) {
@@ -2609,6 +2669,8 @@ export function evaluateActivationEconomy(
     dashStatus = gate(true, "Unit is Down — choose Stand Up first.");
   } else if (hasShroudOfBalak) {
     dashStatus = gate(true, "Shroud of Balak disables Dash.");
+  } else if (slothfulCapReached && !act.dashPassed) {
+    dashStatus = gate(true, slothfulCapReason);
   } else if (act.shootUsed && act.shootWasHeavy && !hasStrong) {
     dashStatus = gate(
       true,
@@ -2681,6 +2743,8 @@ export function evaluateActivationEconomy(
     shootStatus = gate(true, 'Engaged ≤1" in Melee — cannot Shoot.');
   } else if (act.shootUsed && !smgSecondBurstAvailable) {
     shootStatus = gate(true, "Shoot ACTION already taken this Activation.");
+  } else if (slothfulCapReached && !smgSecondBurstAvailable) {
+    shootStatus = gate(true, slothfulCapReason);
   } else if (
     rawWeapons.length > 0 &&
     rangedWeapons.every((w) => w.locked)
@@ -2702,6 +2766,8 @@ export function evaluateActivationEconomy(
       true,
       "Torture ACTION already taken this Activation (replaces Fight)."
     );
+  } else if (slothfulCapReached && !(act.fightUsed && isEngaged)) {
+    fightStatus = gate(true, slothfulCapReason);
   } else if (!isEngaged && !canTortureFriendly) {
     fightStatus = gate(
       true,
@@ -2748,6 +2814,8 @@ export function evaluateActivationEconomy(
 
   const castSpellStatus = activationEndedByRollOrReload
     ? gate(true, endReason)
+    : slothfulCapReached
+    ? gate(true, slothfulCapReason)
     : hasShroudOfBalak && hasDoubleCastSameSpell
     ? gate(
         true,
@@ -2811,6 +2879,8 @@ export function evaluateActivationEconomy(
     hasSlow,
     hasTough,
     hasShroudOfBalak,
+    isSlothful,
+    actionsTaken,
     carriesHeavy,
     taediumSinGain,
     critThreshold,

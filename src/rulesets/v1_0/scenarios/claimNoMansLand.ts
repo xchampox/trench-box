@@ -277,8 +277,12 @@ function classifyUnitForDeployment(
 
   const isInsomniac =
     tokens.ids.has("in_insomniac") || tokens.names.has("insomniac");
-  // Rulebook p. 54: Insomniac loses INFILTRATOR if it has it
-  const isInfiltrator = !isInsomniac && effKws.has("INFILTRATOR");
+  // Rulebook pp. 26, 54, 77: Insomniac loses INFILTRATOR if it has it; Forward Positions / deploy-after traits share Stage 2 ordering
+  const isInfiltrator =
+    !isInsomniac &&
+    (effKws.has("INFILTRATOR") ||
+      tokens.ids.has("ab_forwardpositions") ||
+      tokens.names.has("forward positions"));
   const isParanoid =
     tokens.ids.has("in_paranoid") || tokens.names.has("paranoid");
   const isShellShocked =

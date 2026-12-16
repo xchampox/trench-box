@@ -45,11 +45,140 @@ export interface UnscriptedNotice {
   category: UnscriptedNoticeCategory;
   bucket: UnscriptedQuipBucket;
   banner: string;
+  /** Specific missing-automation descriptor shown when expanding this item's row in RightSidebar. */
+  descriptor: string;
   quip: string;
 }
 
 export const UNSCRIPTED_BASE_BANNER =
   "Base stats & weapons work — special rule skipped in v0.1";
+
+export const UNSCRIPTED_DESCRIPTOR_BOOKKEEPING =
+  "Campaign/Exploration bookkeeping rule — no in-match combat trigger needed";
+
+export const UNSCRIPTED_DESCRIPTOR_STAT_BAKED =
+  "Stat/keyword change baked into imported profile — verify situational triggers manually in v0.1";
+
+export const UNSCRIPTED_DESCRIPTOR_GOETIC =
+  "In-match Goetic power/trigger not automated in v0.1 — base stats & weapons work";
+
+export const UNSCRIPTED_DESCRIPTOR_IN_MATCH =
+  "In-match aura/trigger not automated in v0.1 — base stats & weapons work";
+
+const BOOKKEEPING_UNSCRIPTED_IDS = new Set([
+  "sk_scavenger",
+  "sk_friendsinhighplaces",
+  "sk_badcompany",
+  "sk_seek",
+  "sk_quartermaster",
+  "sk_veteran",
+  "sk_mentor",
+  "sk_patron",
+  "sk_merchant",
+  "sk_relicseeker",
+  "sk_explorer",
+  "sk_scout",
+  "in_minor",
+  "in_minorwound",
+  "in_expensive",
+  "in_expensivetreatment",
+  "in_dark",
+  "in_darkmemory",
+  "in_bitter",
+  "in_bitterlessons",
+  "in_prominent",
+  "in_facialscar",
+  "eq_knighthood",
+  "eq_battlefieldtitle",
+  "eq_trenchdog",
+]);
+
+const BOOKKEEPING_UNSCRIPTED_NAMES = new Set([
+  "scavenger",
+  "friends in high places",
+  "bad company",
+  "minor wound",
+  "expensive treatment",
+  "dark memory",
+  "bitter lessons",
+  "prominent scar",
+  "facial scar",
+  "knighthood",
+  "battlefield title",
+  "trench companion ownership",
+  "seek",
+  "relic seeker",
+  "quartermaster",
+]);
+
+const STAT_BAKED_UNSCRIPTED_IDS = new Set([
+  "sk_rangedproficiency",
+  "sk_meleeproficiency",
+  "sk_marksman",
+  "sk_strong",
+  "sk_sprinter",
+  "sk_tough",
+  "in_chest",
+  "in_chestwound",
+  "in_muscle",
+  "in_muscledamage",
+  "in_hand",
+  "in_handwound",
+  "in_head",
+  "in_headwound",
+  "in_leg",
+  "in_legwound",
+  "in_lost",
+  "in_lostarm",
+  "in_lostan",
+  "in_lostaneye",
+  "in_severe",
+  "in_severenervedamage",
+]);
+
+const STAT_BAKED_UNSCRIPTED_NAMES = new Set([
+  "ranged proficiency",
+  "melee proficiency",
+  "marksman",
+  "sprinter",
+  "chest wound",
+  "muscle damage",
+  "hand wound",
+  "head wound",
+  "leg wound",
+  "lost arm",
+  "lost an eye",
+  "severe nerve damage",
+]);
+
+export function resolveUnscriptedDescriptor(
+  id: string,
+  label: string,
+  category: UnscriptedNoticeCategory
+): string {
+  const lowId = id.trim().toLowerCase();
+  const cleanName = label
+    .trim()
+    .replace(/\s*\((?:x|×)\d+\)\s*$/i, "")
+    .toLowerCase();
+  if (
+    category === "exploration_loot" ||
+    BOOKKEEPING_UNSCRIPTED_IDS.has(lowId) ||
+    BOOKKEEPING_UNSCRIPTED_NAMES.has(cleanName)
+  ) {
+    return UNSCRIPTED_DESCRIPTOR_BOOKKEEPING;
+  }
+  if (
+    STAT_BAKED_UNSCRIPTED_IDS.has(lowId) ||
+    STAT_BAKED_UNSCRIPTED_NAMES.has(cleanName)
+  ) {
+    return UNSCRIPTED_DESCRIPTOR_STAT_BAKED;
+  }
+  if (category === "court_sin_spell") {
+    return UNSCRIPTED_DESCRIPTOR_GOETIC;
+  }
+  return UNSCRIPTED_DESCRIPTOR_IN_MATCH;
+}
 
 export const UNSCRIPTED_LORE_QUIPS: Readonly<Record<UnscriptedQuipBucket, string>> = {
   sultanate_assassins:
@@ -184,12 +313,15 @@ export function classifyUnitUnscriptedNotices(input: {
     const key = `${category}::${id.trim().toLowerCase() || label.trim().toLowerCase()}`;
     if (seen.has(key)) return;
     seen.add(key);
+    const resolvedId = id.trim() || label.trim();
+    const resolvedLabel = label.trim() || id.trim();
     out.push({
-      id: id.trim() || label.trim(),
-      label: label.trim() || id.trim(),
+      id: resolvedId,
+      label: resolvedLabel,
       category,
       bucket,
       banner: UNSCRIPTED_BASE_BANNER,
+      descriptor: resolveUnscriptedDescriptor(resolvedId, resolvedLabel, category),
       quip: UNSCRIPTED_LORE_QUIPS[bucket],
     });
   };
@@ -1084,8 +1216,51 @@ export function parseTrenchCompanionWarband(
 
     // Parse Combat Stats & Cost
     const meleeDice = parseNullableStatDice(m["stat-melee"]);
-    const rangedDice = parseNullableStatDice(m["stat-ranged"]);
+    let rangedDice = parseNullableStatDice(m["stat-ranged"]);
     const armour = parseStatArmour(m["stat-armour"]);
+
+    // Prevent Restraining Muzzle (`Brought to Heel` +1D Ranged) double-dip on Trench Companion imports:
+    // Trench Companion exports Muzzled Yoke Fiends (UNPROMOTABLE, base 0D Ranged) with +1D already baked
+    // into `stat-ranged`, while combatRules.ts applies `Brought to Heel (+1D)` dynamically from equipment.
+    const isYokeFiendImport =
+      rawModelLower === "md_yokefiend" ||
+      matchedCatalogModel?.id === "md_yokefiend" ||
+      /^yoke fiends?$/i.test(modelName.trim());
+    const carriesRestrainingMuzzle = equipment.some(
+      (eq) =>
+        eq.id.trim().toLowerCase() === "eq_restrainingmuzzle" ||
+        eq.name.trim().toLowerCase() === "restraining muzzle"
+    );
+    if (isYokeFiendImport && carriesRestrainingMuzzle && rangedDice !== null) {
+      let rangedInjuryPenalty = 0;
+      for (const inj of injuries) {
+        const low = inj.id.trim().toLowerCase();
+        const nm = inj.name.trim().toLowerCase();
+        if (low === "in_lostaneye" || low === "in_lostan" || /^lost an eye\b/.test(nm)) {
+          const mult = inj.name.match(/\((?:x|×)(\d+)\)/i);
+          rangedInjuryPenalty += mult ? Math.max(1, Number.parseInt(mult[1], 10)) : 1;
+        }
+      }
+      let rangedAdvBonus = 0;
+      for (const adv of advancements) {
+        const low = adv.id.trim().toLowerCase();
+        const nm = adv.name.trim().toLowerCase();
+        if (
+          low === "sk_rangedproficiency" ||
+          low === "sk_marksman" ||
+          /^ranged proficiency\b/.test(nm)
+        ) {
+          const mult = adv.name.match(/\((?:x|×)(\d+)\)/i);
+          rangedAdvBonus += mult ? Math.max(1, Number.parseInt(mult[1], 10)) : 1;
+        }
+      }
+      const baseCatalogRanged = matchedCatalogModel?.rangedDice ?? 0;
+      const expectedUnmuzzledRanged =
+        baseCatalogRanged - rangedInjuryPenalty + rangedAdvBonus;
+      if (rangedDice > expectedUnmuzzledRanged) {
+        rangedDice -= 1;
+      }
+    }
 
     const costObj =
       m.cost && typeof m.cost === "object" && !Array.isArray(m.cost)
