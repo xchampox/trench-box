@@ -37,6 +37,11 @@ import {
   resolveUnitEffectiveFactionId,
   type CourtDeadlySin,
 } from "./loadoutRules";
+import {
+  evaluatePassiveDashModifiers,
+  unitGrantsStrongKeyword,
+  unitHasSevereNerveDamage,
+} from "./passiveModifiers";
 
 /* ============================================================================
  * Token / Loadout / Faction Normalization Helpers
@@ -202,6 +207,7 @@ export function unitHasStrong(
   profile: UnitProfile,
   catalog?: RulesetCatalog
 ): boolean {
+  if (unitGrantsStrongKeyword(profile, catalog)) return true;
   const t = collectUnitTraitTokens(profile, catalog);
   if (t.equipmentModifiers.has("strong")) return true;
   return hasAnyIdOrName(
@@ -1289,6 +1295,10 @@ export function computeDashRollModifiers(
     diceMod -= 1;
     badges.push("💥 Shell-shocked −1D");
   }
+
+  const passiveDash = evaluatePassiveDashModifiers(profile, ruleset.catalog);
+  diceMod += passiveDash.diceMod;
+  badges.push(...passiveDash.badges);
 
   return { diceMod, badges };
 }
@@ -2600,11 +2610,18 @@ export function evaluateActivationEconomy(
     act.dashUsedInches > 1e-4;
 
   const sideShaken = Boolean(state.sideState?.[profile.side]?.shaken);
-  const isRollForcedRisky = sideShaken || act.taediumRiskyPending;
+  const hasSevereNerveDamage = unitHasSevereNerveDamage(
+    profile,
+    ruleset.catalog
+  );
+  const isRollForcedRisky =
+    sideShaken || hasSevereNerveDamage || act.taediumRiskyPending;
   const riskyReason = act.taediumRiskyPending
     ? `Taedium Operandi (+${taediumSinGain} Sin)`
     : sideShaken
     ? "Warband SHAKEN"
+    : hasSevereNerveDamage
+    ? "Severe Nerve Damage"
     : null;
 
   const gate = (condLocked: boolean, reason: string): ActionButtonStatus => {
@@ -2900,11 +2917,13 @@ export function evaluateActivationEconomy(
       reason:
         "Taedium Operandi requires a normal Success Roll (cannot be used on roll-less or auto-Success actions).",
     };
-  } else if (opts?.isAlreadyRiskyAction || sideShaken) {
+  } else if (opts?.isAlreadyRiskyAction || sideShaken || hasSevereNerveDamage) {
     taediumInner = {
       enabled: false,
       reason: sideShaken
         ? "Warband is SHAKEN: all Success Rolls are already Risky."
+        : hasSevereNerveDamage
+        ? "Severe Nerve Damage: all Success Rolls are already Risky."
         : "Taedium Operandi cannot be used on an already-Risky roll.",
     };
   } else if (isDashOrClimbActive) {

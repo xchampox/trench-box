@@ -43,6 +43,7 @@ import {
   resolveEffectiveUnitKeywords,
   resolveUnitEffectiveFactionId,
 } from "./loadoutRules";
+import { evaluatePassiveEnvironmentalInjuryModifiers } from "./passiveModifiers";
 
 /* ============================================================================
  * Trench Crusade v1.1 Verticality & Hazard Trait Predicates
@@ -233,9 +234,17 @@ export function buildEnvironmentalTargetDefenseSpec(
     profile,
     uState
   );
-  const negatesFire = isDemonic || kws.has("NEGATE FIRE");
+  const passiveEnvDefense = evaluatePassiveEnvironmentalInjuryModifiers(
+    profile,
+    catalog
+  );
+  const negatesFire =
+    isDemonic || kws.has("NEGATE FIRE") || passiveEnvDefense.negatesFire;
   const negatesGas =
-    isGolem || kws.has("NEGATE GAS") || tokens.ids.has("eq_gasmask");
+    isGolem ||
+    kws.has("NEGATE GAS") ||
+    tokens.ids.has("eq_gasmask") ||
+    passiveEnvDefense.negatesGas;
   const negatesShrapnel =
     kws.has("NEGATE SHRAPNEL") || tokens.ids.has("eq_combathelmet");
   const armourSplit = resolveDefenderArmourSplit(state, ruleset, profile);
@@ -482,6 +491,13 @@ export function evaluateUnitStuntModifiers(
     fallInjuryDiceMod -= 1;
     fallInjuryBadges.push("🐾 Four Paws −1 INJURY DICE");
   }
+  const passiveFall = evaluatePassiveEnvironmentalInjuryModifiers(
+    profile,
+    catalog,
+    { hasFire: false, hasGas: false }
+  );
+  fallInjuryDiceMod += passiveFall.injuryDiceMod;
+  fallInjuryBadges.push(...passiveFall.badges);
 
   const immuneToFallInjury = unitIsImmuneToFallInjury(state, ruleset, profile);
   if (immuneToFallInjury) {
@@ -913,6 +929,11 @@ export function executeV1DangerousTerrain(
     "dangerous_terrain",
     opts
   );
+  const passiveHazard = evaluatePassiveEnvironmentalInjuryModifiers(
+    found.profile,
+    ruleset.catalog,
+    { hasFire: hazard.hasFire, hasGas: hazard.hasGas }
+  );
   return resolveDangerousTerrainStunt({
     rulesetDice: ruleset.dice,
     actorLabel: `[${found.profile.code}] ${found.profile.name}`,
@@ -921,7 +942,8 @@ export function executeV1DangerousTerrain(
     triggerPhase,
     actionDiceMod: mods.diceMod,
     negatesDangerousTerrain: mods.negatesDangerousTerrain,
-    manualInjuryDiceMod: opts?.manualInjuryDiceMod,
+    manualInjuryDiceMod:
+      Math.round(opts?.manualInjuryDiceMod ?? 0) + passiveHazard.injuryDiceMod,
     bloodSpentForAction: mods.actualBloodSpent,
     blessingSpentForAction: mods.actualBlessingSpent,
     defense,

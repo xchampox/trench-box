@@ -86,6 +86,14 @@ import {
   executeV1FallingInjury,
   executeV1LedgeKnockdown,
 } from "./stuntRules";
+import {
+  evaluatePassiveAttackActionModifiers,
+  evaluatePassiveCombatInjuryModifiers,
+  evaluatePassiveRangedKeywords,
+  getElevatedRangedDiceBonus,
+  unitHasApollyonsEmber,
+  unitHasSevereNerveDamage,
+} from "./passiveModifiers";
 
 /* ============================================================================
  * Keyword Parsing & Unit Lookup Helpers
@@ -966,6 +974,7 @@ export function extractUnitCombatActions(
   };
 
   let addedAnyMeleeOption = false;
+  const attackerHasApollyonsEmber = unitHasApollyonsEmber(profile, catalog);
 
   for (const item of meleeCandidates) {
     const lowId = item.eqId.toLowerCase();
@@ -990,6 +999,12 @@ export function extractUnitCombatActions(
         effectiveKws = effectiveKws.filter(
           (k) => k.trim().toUpperCase() !== "+1 DICE"
         );
+      }
+      if (
+        attackerHasApollyonsEmber &&
+        !effectiveKws.some((k) => k.trim().toUpperCase() === "FIRE")
+      ) {
+        effectiveKws.push("FIRE");
       }
       const parsed = parseWeaponKeywords(effectiveKws);
 
@@ -1082,7 +1097,9 @@ export function extractUnitCombatActions(
 
   // Unarmed Fallback when no melee weapons exist
   if (!addedAnyMeleeOption && metrics.meleeDice !== null) {
-    const unarmedKws = ["-1 DICE", "-1 INJURY DICE"];
+    const unarmedKws = attackerHasApollyonsEmber
+      ? ["-1 DICE", "-1 INJURY DICE", "FIRE"]
+      : ["-1 DICE", "-1 INJURY DICE"];
     const unarmedKey = `${mode}:unarmed`;
     const slotAvail = checkMeleeSlotAvailability("unarmed#0", false, unarmedKey);
     if (!slotAvail.isOffHand) {
@@ -1912,11 +1929,43 @@ export function buildTargetDefenseProfile(input: {
     targetProfile,
     targetState
   );
-  const negatesFire = isDemonic || targetKws.has("NEGATE FIRE");
+  const passiveRanged = evaluatePassiveRangedKeywords({
+    attackerProfile,
+    catalog,
+    isRangedAttack: action.isRangedAttack,
+    category: action.category,
+    shortLabel: action.shortLabel,
+    isGrenade: action.isGrenade,
+    isPistolInMelee: action.isPistolInMelee,
+    hasPistol: action.parsed.hasPistol,
+    hasShotgun: action.parsed.hasShotgun,
+  });
+  const passiveInjury = evaluatePassiveCombatInjuryModifiers({
+    catalog,
+    attackerProfile,
+    targetProfile,
+    targetState,
+    targetKws,
+    isRangedAttack: action.isRangedAttack,
+    isMeleeAttack: action.isMeleeAttack,
+    isTorture: action.actionMode === "torture",
+    isWeaponMeleeAttack:
+      action.isMeleeAttack &&
+      action.category === "melee" &&
+      action.actionMode !== "torture" &&
+      !action.sourceId.startsWith("ab_"),
+    isSpellAttack: action.actionMode === "spell",
+    hasFire: action.parsed.hasFire,
+    hasGas: action.parsed.hasGas,
+  });
+
+  const negatesFire =
+    isDemonic || targetKws.has("NEGATE FIRE") || passiveInjury.negatesFire;
   const negatesGas =
     isGolem ||
     targetKws.has("NEGATE GAS") ||
-    targetTokens.ids.has("eq_gasmask");
+    targetTokens.ids.has("eq_gasmask") ||
+    passiveInjury.negatesGas;
   const negatesShrapnel =
     targetKws.has("NEGATE SHRAPNEL") || targetTokens.ids.has("eq_combathelmet");
   const cannotBeForcedMoved = targetTokens.ids.has("eq_cloakofthemorningstar");
@@ -1947,7 +1996,8 @@ export function buildTargetDefenseProfile(input: {
     action.isRangedAttack &&
     action.parsed.hasShotgun &&
     isLongRange &&
-    !action.parsed.hasIgnoreLongRange
+    !action.parsed.hasIgnoreLongRange &&
+    !passiveRanged.ignoreLongRange
   ) {
     injuryModifiers.push({ label: "Shotgun Long Range", value: -1 });
   }
@@ -1996,6 +2046,10 @@ export function buildTargetDefenseProfile(input: {
     });
   }
 
+  for (const term of passiveInjury.injuryDiceTerms) {
+    injuryModifiers.push(term);
+  }
+
   if (toggles.manualInjuryDiceMod) {
     injuryModifiers.push({
       label: "Manual Injury Dice",
@@ -2011,7 +2065,7 @@ export function buildTargetDefenseProfile(input: {
     : 1;
 
   // Flat Injury Modifiers + IGNORE ARMOUR / ARMOUR PIERCING
-  let weaponFlatMod = action.parsed.flatInjuryMod;
+  let weaponFlatMod = action.parsed.flatInjuryMod + passiveInjury.flatInjuryMod;
   if (action.isHeadtaker && !targetIsActivated) {
     weaponFlatMod += 2;
   }
@@ -2050,7 +2104,9 @@ export function buildTargetDefenseProfile(input: {
   const ignoreArmourOnCrit = Boolean(
     ignoreArmourNormal ||
       (isPrimaryDirectOrScatterBaseTarget &&
-        (action.isSniperRifle || action.isIncendiaryGrenade))
+        (action.isSniperRifle ||
+          action.isIncendiaryGrenade ||
+          passiveInjury.critIgnoreArmour))
   );
 
   // Blessing of the Serpent Moon (Sorcerer defender: 2/4/6 Sin -> -1/-2/-3 INJURY MODIFIER)
@@ -2362,9 +2418,32 @@ export function buildCombatPreviewContext(input: {
     }
 
     // Ranged Modifiers
+    const passiveRanged = evaluatePassiveRangedKeywords({
+      attackerProfile,
+      catalog,
+      isRangedAttack: action.isRangedAttack,
+      category: action.category,
+      shortLabel: action.shortLabel,
+      isGrenade: action.isGrenade,
+      isPistolInMelee: action.isPistolInMelee,
+      hasPistol: action.parsed.hasPistol,
+      hasShotgun: action.parsed.hasShotgun,
+    });
+    const effectiveIgnoreCover =
+      action.parsed.hasIgnoreCover || passiveRanged.ignoreCover;
+    const effectiveIgnoreLongRange =
+      action.parsed.hasIgnoreLongRange || passiveRanged.ignoreLongRange;
+
     if (action.isRangedAttack) {
       if (legality.isElevatedPosition) {
-        actionModifiers.push({ label: 'Elevated (+3.0"+)', value: 1 });
+        const elevBonus = getElevatedRangedDiceBonus(attackerProfile, catalog);
+        actionModifiers.push({
+          label:
+            elevBonus > 1
+              ? 'Elevated (+3.0"+, Sniper\'s Nest)'
+              : 'Elevated (+3.0"+)',
+          value: elevBonus,
+        });
       }
 
       if (cover.hasCover) {
@@ -2376,10 +2455,7 @@ export function buildCombatPreviewContext(input: {
             label: "Ophidian Inversion (Cover)",
             value: 1,
           });
-        } else if (
-          !action.parsed.hasIgnoreCover &&
-          !targetReliquaryIgnoresCover
-        ) {
+        } else if (!effectiveIgnoreCover && !targetReliquaryIgnoresCover) {
           actionModifiers.push({ label: "Cover", value: -1 });
         }
       }
@@ -2390,10 +2466,7 @@ export function buildCombatPreviewContext(input: {
             label: "Ophidian Inversion (Long Range)",
             value: 1,
           });
-        } else if (
-          !action.parsed.hasShotgun &&
-          !action.parsed.hasIgnoreLongRange
-        ) {
+        } else if (!action.parsed.hasShotgun && !effectiveIgnoreLongRange) {
           actionModifiers.push({ label: "Long Range", value: -1 });
         }
       }
@@ -2429,6 +2502,7 @@ export function buildCombatPreviewContext(input: {
       if (
         cover.hasCover &&
         !action.parsed.hasIgnoreCover &&
+        !passiveRanged.ignoreCoverMelee &&
         !unitHasSaintsReliquary(targetUnit?.profile)
       ) {
         actionModifiers.push({ label: "Defended Obstacle", value: -1 });
@@ -2510,6 +2584,33 @@ export function buildCombatPreviewContext(input: {
 
     if (attackerState.flags.includes("shell_shocked")) {
       actionModifiers.push({ label: "Shell-shocked", value: -1 });
+    }
+
+    // Milestone 5A: Stateless campaign skill action dice modifiers
+    const hasLongRangeModifier = Boolean(
+      action.isRangedAttack &&
+        legality.isLongRange &&
+        !action.isOphidianRifle &&
+        !action.isGrenade &&
+        !effectiveIgnoreLongRange
+    );
+    const attackerChargedThisActivation = Boolean(
+      state.activeActivation?.unitId === attackerId &&
+        state.activeActivation.movementSlot === "charge"
+    );
+    for (const term of evaluatePassiveAttackActionModifiers({
+      state,
+      catalog,
+      attackerProfile,
+      targetProfile: targetUnit?.profile ?? null,
+      targetState: targetUnit?.state ?? null,
+      isRangedAttack: action.isRangedAttack,
+      isMeleeAttack: action.isMeleeAttack,
+      isTorture: action.actionMode === "torture",
+      hasLongRangeModifier,
+      attackerChargedThisActivation,
+    })) {
+      actionModifiers.push(term);
     }
 
     // Fix #4: Passive Court Combat Dice Modifiers
@@ -2719,6 +2820,10 @@ export function buildCombatPreviewContext(input: {
   );
 
   const sideShaken = Boolean(state.sideState?.[attackerProfile.side]?.shaken);
+  const hasSevereNerveDamage = unitHasSevereNerveDamage(
+    attackerProfile,
+    catalog
+  );
 
   const taediumEligible =
     attackerIsSloth &&
@@ -2727,6 +2832,7 @@ export function buildCombatPreviewContext(input: {
     action.rollKind === "2d6" &&
     !action.parsed.hasRisky &&
     !sideShaken &&
+    !hasSevereNerveDamage &&
     !charmActive &&
     Boolean(activeActForAttacker) &&
     !taediumAlreadyUsed;
@@ -2744,7 +2850,10 @@ export function buildCombatPreviewContext(input: {
 
   const isRisky =
     effectiveRollKind === "2d6" &&
-    (action.parsed.hasRisky || sideShaken || taediumIsOn);
+    (action.parsed.hasRisky ||
+      sideShaken ||
+      hasSevereNerveDamage ||
+      taediumIsOn);
 
   const isAttackAction =
     action.isRangedAttack ||
@@ -4764,7 +4873,11 @@ export function executeCombatSubAttack(
       forceMinorHitNoRoll: Boolean(action.isTormentorChain),
       forceTakenDownNoRoll: action.actionMode === "torture",
       directBloodPlacementNoRoll: directBloodCount,
-      hasFire: action.parsed.hasFire,
+      hasFire:
+        action.parsed.hasFire ||
+        (action.isMeleeAttack &&
+          action.actionMode !== "torture" &&
+          unitHasApollyonsEmber(attackerProfile, ruleset.catalog)),
       hasGas: action.parsed.hasGas,
       hasShrapnel: action.parsed.hasShrapnel,
       targetNegatesFire: def.negatesFire,
@@ -5469,15 +5582,32 @@ export function executeDirectAttackAgainstFieldShrine(input: {
     factionId: attackerFactionId,
     profile: attackerProfile,
   });
+  const shrinePassiveRanged = evaluatePassiveRangedKeywords({
+    attackerProfile,
+    catalog: ruleset.catalog,
+    isRangedAttack: action.isRangedAttack,
+    category: action.category,
+    shortLabel: action.shortLabel,
+    isGrenade: action.isGrenade,
+    isPistolInMelee: action.isPistolInMelee,
+    hasPistol: action.parsed.hasPistol,
+    hasShotgun: action.parsed.hasShotgun,
+  });
   let diceMod =
     (action.isRangedAttack
       ? attackerMetrics.rangedDice ?? 0
       : attackerMetrics.meleeDice ?? 0) + action.parsed.actionDiceMod;
-  if (action.isRangedAttack && legality.isLongRange && !action.parsed.hasShotgun && !action.parsed.hasIgnoreLongRange) {
+  if (
+    action.isRangedAttack &&
+    legality.isLongRange &&
+    !action.parsed.hasShotgun &&
+    !action.parsed.hasIgnoreLongRange &&
+    !shrinePassiveRanged.ignoreLongRange
+  ) {
     diceMod -= 1;
   }
   if (action.isRangedAttack && legality.isElevatedPosition) {
-    diceMod += 1;
+    diceMod += getElevatedRangedDiceBonus(attackerProfile, ruleset.catalog);
   }
   if (attackerState.flags.includes("down")) diceMod -= 1;
   if (attackerState.flags.includes("shell_shocked")) diceMod -= 1;
@@ -5492,7 +5622,10 @@ export function executeDirectAttackAgainstFieldShrine(input: {
     rulesetDice: ruleset.dice,
     rollKind: action.rollKind,
     diceMod,
-    isRisky: Boolean(state.sideState?.[attackerProfile.side]?.shaken),
+    isRisky: Boolean(
+      state.sideState?.[attackerProfile.side]?.shaken ||
+        unitHasSevereNerveDamage(attackerProfile, ruleset.catalog)
+    ),
     critTargetOverride: critThreshold,
     manualActionDice: input.manualActionDice,
     rng: input.rng,

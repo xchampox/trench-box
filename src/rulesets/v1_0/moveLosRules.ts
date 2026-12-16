@@ -28,6 +28,7 @@ import {
   resolveEffectiveUnitKeywords,
   resolveUnitEffectiveFactionId,
 } from "./loadoutRules";
+import { evaluatePassiveRangedKeywords } from "./passiveModifiers";
 
 function isEligibleMoveLoSRangedAction(
   action: UnitCombatActionOption
@@ -46,9 +47,13 @@ function isEligibleMoveLoSRangedAction(
   );
 }
 
-function actionIgnoresLongRange(action: UnitCombatActionOption): boolean {
+function actionIgnoresLongRange(
+  action: UnitCombatActionOption,
+  passiveIgnoreLongRange = false
+): boolean {
   return Boolean(
     action.parsed.hasIgnoreLongRange ||
+      passiveIgnoreLongRange ||
       action.isOphidianRifle ||
       action.isGrenade ||
       action.isTormentorChain ||
@@ -60,12 +65,14 @@ function actionIgnoresLongRange(action: UnitCombatActionOption): boolean {
 function evaluateActionCoverEffect(
   action: UnitCombatActionOption,
   targetHasCover: boolean,
-  targetHasSaintsReliquary = false
+  targetHasSaintsReliquary = false,
+  passiveIgnoreCover = false
 ): "none" | "penalty" | "inverted" | "ignored" {
   if (!targetHasCover) return "none";
   if (action.isOphidianRifle) return "inverted";
   if (
     action.parsed.hasIgnoreCover ||
+    passiveIgnoreCover ||
     action.rollKind === "no_roll" ||
     targetHasSaintsReliquary
   ) {
@@ -222,13 +229,28 @@ export function computeMoveLoSSightlines(
 
     let best: CandidateScore | null = null;
     for (const action of inRangeActions) {
+      const passiveRanged = evaluatePassiveRangedKeywords({
+        attackerProfile: profile,
+        catalog: ruleset.catalog,
+        isRangedAttack: action.isRangedAttack,
+        category: action.category,
+        shortLabel: action.shortLabel,
+        isGrenade: action.isGrenade,
+        isPistolInMelee: action.isPistolInMelee,
+        hasPistol: action.parsed.hasPistol,
+        hasShotgun: action.parsed.hasShotgun,
+      });
       const isLongRange = los.gap3D > action.rangeInches * 0.5 + 1e-4;
-      const ignoresLR = actionIgnoresLongRange(action);
+      const ignoresLR = actionIgnoresLongRange(
+        action,
+        passiveRanged.ignoreLongRange
+      );
       const isSolidLine = !isLongRange || ignoresLR;
       const coverEffect = evaluateActionCoverEffect(
         action,
         targetHasCover,
-        targetHasSaintsReliquary
+        targetHasSaintsReliquary,
+        passiveRanged.ignoreCover
       );
       const hasElevatedBonus = Boolean(
         isElevated && action.isRangedAttack && action.rollKind !== "no_roll"

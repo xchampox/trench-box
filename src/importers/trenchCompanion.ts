@@ -75,13 +75,18 @@ export const UNSCRIPTED_DESCRIPTOR_IN_MATCH =
 /**
  * Set 1 (Explicit Allowlist): ONLY rules whose full v1.1 in-match behavior is 100% automated.
  * Explicitly excludes partial/unscripted items (`eq_vengefulscripture`, `eq_plagueblade`,
- * `eq_blackspotrifle`, `eq_sniperscope`, `up_goetic_slavemaster`, `up_goetic_wrath_chargeofhatred`, etc.).
+ * `eq_blackspotrifle`, `eq_bestialskincloak`, `eq_ruinouspernach`, `in_handwound`,
+ * `sk_standfirm`, `sk_hardasnails`, `sk_sixthsense`, `up_goetic_slavemaster`,
+ * `up_goetic_wrath_chargeofhatred`, etc.).
  */
 export const FULLY_SCRIPTED_IN_MATCH_IDS: ReadonlySet<string> = new Set([
   // Fully automated abilities
+  "ab_abioticlife",
   "ab_absolutefaith",
   "ab_agile",
   "ab_angelicfanfare",
+  "ab_artificialbody",
+  "ab_artificiallife",
   "ab_assaultdrill",
   "ab_auxiliasorcerer",
   "ab_beaconofcorruption",
@@ -101,6 +106,7 @@ export const FULLY_SCRIPTED_IN_MATCH_IDS: ReadonlySet<string> = new Set([
   "ab_mountaineer",
   "ab_notofthisearth",
   "ab_onwardchristiansoldiers",
+  "ab_plagueriddenflesh",
   "ab_relentless",
   "ab_scriptureguardian_slow",
   "ab_searingflames",
@@ -113,6 +119,7 @@ export const FULLY_SCRIPTED_IN_MATCH_IDS: ReadonlySet<string> = new Set([
   "ab_superior",
   "ab_taediumoperandi",
   "ab_totemic",
+  "ab_undeadfortitude",
   "ab_undeadhorror",
   "ab_unholyhymns",
   "ab_witchknight",
@@ -168,16 +175,44 @@ export const FULLY_SCRIPTED_IN_MATCH_IDS: ReadonlySet<string> = new Set([
   "up_auxiliasorcerer",
   "up_lightskirmishers",
 
+  // Fully automated trauma scars (Milestone 5A)
+  "in_chestwound",
+  "in_chest",
+  "in_legwound",
+  "in_leg",
+  "in_severenervedamage",
+  "in_severe",
+
   // Fully automated campaign advancement skills
+  "sk_assassinate",
   "sk_athletic",
+  "sk_davidandgoliath",
+  "sk_dodge",
+  "sk_eyesofthefly",
+  "sk_headshot",
+  "sk_hunter",
+  "sk_knightoftheflies",
   "sk_nimble",
   "sk_notofthisearth",
+  "sk_parry",
+  "sk_regicidal",
+  "sk_relentlesscharge",
+  "sk_sadistic",
+  "sk_shadowstalker",
+  "sk_shadowwalker",
+  "sk_sharpeyes",
+  "sk_snipersnest",
+  "sk_sprinter",
+  "sk_strengthofsamson",
 
   // Fully automated special-rule Battlekit / Glory items
+  "eq_alchemistarmour",
+  "eq_apollyonsember",
   "eq_automaticrifle",
   "eq_submachinegun",
   "eq_heavyshotgun",
   "eq_sniperrifle",
+  "eq_sniperscope",
   "eq_silencedpistol",
   "eq_flail",
   "eq_ophidianrifle",
@@ -188,6 +223,8 @@ export const FULLY_SCRIPTED_IN_MATCH_IDS: ReadonlySet<string> = new Set([
   "eq_ironmaidenflail",
   "eq_naamahritescourge",
   "eq_lanceofasmoday",
+  "eq_lessermarkofcain",
+  "eq_lockofsamsonshair",
   "eq_bowoflethe",
   "eq_fiendboundgatlinggun",
   "eq_demonicauragrenade",
@@ -198,6 +235,7 @@ export const FULLY_SCRIPTED_IN_MATCH_IDS: ReadonlySet<string> = new Set([
   "eq_machinearmour",
   "eq_highlandmachinearmour",
   "eq_ducalwingedarmour",
+  "eq_graildevotee",
   "eq_tankpalanquin",
   "eq_heavyballisticshield",
   "eq_ironwallkalkan",

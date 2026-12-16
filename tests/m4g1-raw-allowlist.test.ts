@@ -1053,9 +1053,15 @@ describe("Milestone 4G-1: v1.1 RAW Math, Campaign Loadout Parity, TC Aliases & 3
     assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("eq_vengefulscripture"), false);
     assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("eq_plagueblade"), false);
     assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("eq_blackspotrifle"), false);
-    assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("eq_sniperscope"), false);
+    assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("eq_bestialskincloak"), false);
+    assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("eq_ruinouspernach"), false);
+    assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("in_handwound"), false);
+    assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("sk_standfirm"), false);
+    assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("sk_hardasnails"), false);
+    assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("sk_sixthsense"), false);
     assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("up_goetic_slavemaster"), false);
     assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("up_goetic_wrath_chargeofhatred"), false);
+    assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("eq_sniperscope"), true);
 
     assert.equal(PURE_STAT_OR_KEYWORD_BAKED_IDS.has("in_severenervedamage"), false);
     assert.equal(PURE_STAT_OR_KEYWORD_BAKED_IDS.has("in_chestwound"), false);
@@ -1113,16 +1119,14 @@ describe("Milestone 4G-1: v1.1 RAW Math, Campaign Loadout Parity, TC Aliases & 3
       factionId: "fc_cultoftheblackgrail",
       loadout: {
         equipment: [
-          { id: "eq_sniperscope", name: "Sniper Scope" },
           { id: "eq_bestialskincloak", name: "Bestial Skin Cloak" },
+          { id: "eq_ruinouspernach", name: "Ruinous Pernach" },
           { id: "eq_plagueblade", name: "Plague Blade" },
           { id: "eq_blackspotrifle", name: "Black Spot Rifle" },
           { id: "eq_vengefulscripture", name: "Vengeful Scripture" },
           { id: "eq_brandnewcustomitem", name: "Brand New Custom Item" },
         ],
         abilities: [
-          { id: "ab_artificialbody", name: "Artificial Body" },
-          { id: "ab_undeadfortitude", name: "Undead Fortitude" },
           { id: "ab_brandnewunknownability", name: "Brand New Unknown Ability" },
         ],
         upgrades: [
@@ -1131,15 +1135,13 @@ describe("Milestone 4G-1: v1.1 RAW Math, Campaign Loadout Parity, TC Aliases & 3
           { id: "up_brandnewunknownupgrade", name: "Brand New Unknown Upgrade" },
         ],
         advancements: [
-          { id: "sk_sprinter", name: "Sprinter" },
-          { id: "sk_strengthofsamson", name: "Strength of Samson" },
+          { id: "sk_standfirm", name: "Stand Firm" },
+          { id: "sk_hardasnails", name: "Hard as Nails" },
+          { id: "sk_sixthsense", name: "Sixth Sense" },
           { id: "sk_brandnewskill", name: "Brand New Skill" },
         ],
         injuries: [
-          { id: "in_severenervedamage", name: "Severe Nerve Damage" },
-          { id: "in_chestwound", name: "Chest Wound" },
           { id: "in_handwound", name: "Hand Wound" },
-          { id: "in_legwound", name: "Leg Wound" },
           { id: "in_brandnewinjury", name: "Brand New Injury" },
         ],
         keywords: [],
@@ -1147,25 +1149,21 @@ describe("Milestone 4G-1: v1.1 RAW Math, Campaign Loadout Parity, TC Aliases & 3
     });
     const flaggedIds = new Set(unscriptedNotices.filter((n) => !n.isBookkeepingOnly).map((n) => n.id));
     for (const mustFlag of [
-      "eq_sniperscope",
       "eq_bestialskincloak",
+      "eq_ruinouspernach",
       "eq_plagueblade",
       "eq_blackspotrifle",
       "eq_vengefulscripture",
       "eq_brandnewcustomitem",
-      "ab_artificialbody",
-      "ab_undeadfortitude",
       "ab_brandnewunknownability",
       "up_goetic_slavemaster",
       "up_goetic_wrath_chargeofhatred",
       "up_brandnewunknownupgrade",
-      "sk_sprinter",
-      "sk_strengthofsamson",
+      "sk_standfirm",
+      "sk_hardasnails",
+      "sk_sixthsense",
       "sk_brandnewskill",
-      "in_severenervedamage",
-      "in_chestwound",
       "in_handwound",
-      "in_legwound",
       "in_brandnewinjury",
     ]) {
       assert.equal(flaggedIds.has(mustFlag), true, `Expected ${mustFlag} to be flagged ⚠ v0.1`);
@@ -1377,7 +1375,7 @@ describe("Milestone 4G-2: Datasheet Summary Hygiene, TC Ability Aliases & Quip S
           { id: "sk_dragonslayer", name: "Dragonslayer" },
         ],
         injuries: [
-          { id: "in_chestwound", name: "Chest Wound" },
+          { id: "in_handwound", name: "Hand Wound" },
         ],
         keywords: [],
       },
@@ -1387,7 +1385,7 @@ describe("Milestone 4G-2: Datasheet Summary Hygiene, TC Ability Aliases & Quip S
     const skillNotice = notices.find((n) => n.id === "sk_dragonslayer");
     const formulaNotice = notices.find((n) => n.id === "up_alchemicalformulae_hypnoticeyes");
     const upgradeNotice = notices.find((n) => n.id === "up_custom_positive_upgrade");
-    const injuryNotice = notices.find((n) => n.id === "in_chestwound");
+    const injuryNotice = notices.find((n) => n.id === "in_handwound");
 
     assert.ok(skillNotice && formulaNotice && upgradeNotice && injuryNotice);
     assert.equal(skillNotice.quip, UNSCRIPTED_LORE_QUIPS.campaign_training);

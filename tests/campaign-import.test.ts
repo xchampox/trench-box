@@ -705,7 +705,7 @@ describe("Milestone 4B: Campaign JSON Importer, Stat Preservation, Aliases & Uns
         loadout: {
           ...emptyLoadout,
           equipment: [{ id: "eq_knighthood", name: "Knighthood" }],
-          advancements: [{ id: "sk_dodge", name: "Dodge" }],
+          advancements: [{ id: "sk_standfirm", name: "Stand Firm" }],
         },
         expectedQuip: UNSCRIPTED_LORE_QUIPS.campaign_training,
       },
@@ -714,7 +714,7 @@ describe("Milestone 4B: Campaign JSON Importer, Stat Preservation, Aliases & Uns
         factionId: "fc_newantioch",
         loadout: {
           ...emptyLoadout,
-          injuries: [{ id: "in_chestwound", name: "Chest Wound" }],
+          injuries: [{ id: "in_handwound", name: "Hand Wound" }],
         },
         expectedQuip: UNSCRIPTED_LORE_QUIPS.campaign_catchall,
       },

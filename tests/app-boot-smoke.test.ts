@@ -2016,11 +2016,11 @@ describe("App Boot Smoke — index.html Mount Parity, Synchronous Boot & Single 
           abilities: [{ id: "ab_temporalassassin", name: "Temporal Assassin" }],
           upgrades: [],
           advancements: [
-            { id: "sk_dodge", name: "Dodge" },
+            { id: "sk_standfirm", name: "Stand Firm" },
             { id: "sk_scavenger", name: "Scavenger" },
           ],
           injuries: [
-            { id: "in_chestwound", name: "Chest Wound" },
+            { id: "in_handwound", name: "Hand Wound" },
             { id: "in_minorwound", name: "Minor Wound" },
           ],
           keywords: [

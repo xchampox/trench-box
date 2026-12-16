@@ -498,18 +498,48 @@ export function resolveEffectiveUnitKeywords(
   }
 
   // Non-weapon equipment keywords (Rulebook p. 33: Other Battlekit Keywords apply to the model profile)
+  const ARMOUR_PROFILE_PASSIVE_KWS = new Set([
+    "NEGATE FIRE",
+    "NEGATE GAS",
+    "NEGATE SHRAPNEL",
+    "NEGATE FEAR",
+    "NEGATE DIFFICULT TERRAIN",
+    "NEGATE DANGEROUS TERRAIN",
+    "STRONG",
+    "FLYING",
+    "COVER",
+    "TOUGH",
+  ]);
   let hasSaintsReliquary = false;
+  let hasLockOfSamsonsHair = false;
   for (const eqRef of profile.loadout?.equipment ?? []) {
     const eqLow = eqRef.id.trim().toLowerCase();
+    const eqNorm = normText(eqRef.name);
     if (
       eqLow === "eq_saintsreliquary" ||
-      normText(eqRef.name) === "saint s reliquary" ||
-      normText(eqRef.name) === "saints reliquary"
+      eqNorm === "saint s reliquary" ||
+      eqNorm === "saints reliquary"
     ) {
       hasSaintsReliquary = true;
     }
+    if (
+      eqLow === "eq_lockofsamsonshair" ||
+      eqNorm === "lock of samson s hair" ||
+      eqNorm === "lock of samsons hair"
+    ) {
+      hasLockOfSamsonsHair = true;
+    }
     const catEq = resolveCatalogEquipment(catalog, eqRef.id);
     if (!catEq) continue;
+    const isArmour =
+      catEq.category === "armour" || catEq.equipType === "Armour";
+    if (isArmour) {
+      for (const kw of catEq.keywords ?? []) {
+        const up = kw.trim().toUpperCase();
+        if (ARMOUR_PROFILE_PASSIVE_KWS.has(up)) out.add(up);
+      }
+      continue;
+    }
     if (
       catEq.category === "equipment" ||
       catEq.category === "glory" ||
@@ -536,6 +566,46 @@ export function resolveEffectiveUnitKeywords(
         out.add(up);
       }
     }
+  }
+  for (const eqStr of profile.equipment ?? []) {
+    const eqNorm = normText(eqStr);
+    if (
+      eqStr.trim().toLowerCase() === "eq_lockofsamsonshair" ||
+      eqNorm === "lock of samson s hair" ||
+      eqNorm === "lock of samsons hair"
+    ) {
+      hasLockOfSamsonsHair = true;
+    }
+  }
+
+  // Strength of Samson (p. 56), Lock of Samson's Hair (p. 63) -> STRONG; Eyes of the Fly (p. 48) -> IGNORE COVER & IGNORE LONG RANGE
+  let hasStrengthOfSamson = false;
+  let hasEyesOfTheFly = false;
+  for (const adv of profile.loadout?.advancements ?? []) {
+    const advLow = adv.id.trim().toLowerCase();
+    const advNorm = normText(adv.name);
+    if (advLow === "sk_strengthofsamson" || advNorm === "strength of samson") {
+      hasStrengthOfSamson = true;
+    }
+    if (advLow === "sk_eyesofthefly" || advNorm === "eyes of the fly") {
+      hasEyesOfTheFly = true;
+    }
+  }
+  for (const abStr of profile.abilities ?? []) {
+    const abNorm = normText(abStr);
+    if (abStr.trim().toLowerCase() === "sk_strengthofsamson" || abNorm === "strength of samson") {
+      hasStrengthOfSamson = true;
+    }
+    if (abStr.trim().toLowerCase() === "sk_eyesofthefly" || abNorm === "eyes of the fly") {
+      hasEyesOfTheFly = true;
+    }
+  }
+  if (hasStrengthOfSamson || hasLockOfSamsonsHair) {
+    out.add("STRONG");
+  }
+  if (hasEyesOfTheFly) {
+    out.add("IGNORE COVER");
+    out.add("IGNORE LONG RANGE");
   }
 
   // Saint's Reliquary (Rulebook p. 61/66): grants TOUGH and strips INFILTRATOR
