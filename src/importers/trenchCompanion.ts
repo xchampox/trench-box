@@ -41,6 +41,7 @@ export type UnscriptedQuipBucket =
   | "trench_pilgrims"
   | "heretic_legion"
   | "new_antioch"
+  | "campaign_training"
   | "campaign_catchall";
 
 export interface UnscriptedNotice {
@@ -390,6 +391,8 @@ export const UNSCRIPTED_LORE_QUIPS: Readonly<Record<UnscriptedQuipBucket, string
     "Hijacking the opponent's pathfinding nodes violates browser Geneva Conventions — exorcism scheduled for v0.2.",
   new_antioch:
     "Paperwork stalled in the Duke's War Office — standard-issue rifle still shoots fine (v0.2).",
+  campaign_training:
+    "Veteran campaign training exceeds v0.1 referee pay grade — base profile active.",
   campaign_catchall:
     "Mid-campaign trauma exceeds v0.1 referee pay grade — base profile active.",
 };
@@ -511,7 +514,10 @@ export function classifyUnitUnscriptedNotices(input: {
     return "unscripted";
   };
 
-  // 1. Campaign Advancements (Skills) — default to ⚠ v0.1 unless allowlisted
+  const nonTraumaFactionBucket: UnscriptedQuipBucket =
+    factionBucket === "campaign_catchall" ? "campaign_training" : factionBucket;
+
+  // 1. Campaign Advancements (Skills) — default to ⚠ v0.1 unless allowlisted (positive training quip, never trauma)
   for (const adv of loadout.advancements ?? []) {
     const st = resolveAllowlistState(adv.id, adv.name);
     if (st === "allow") continue;
@@ -519,12 +525,12 @@ export function classifyUnitUnscriptedNotices(input: {
       adv.id,
       adv.name,
       "campaign_skill",
-      "campaign_catchall",
+      "campaign_training",
       st === "bookkeeping"
     );
   }
 
-  // 2. Campaign Injuries (Battle Scars) — default to ⚠ v0.1 unless allowlisted
+  // 2. Campaign Injuries (Battle Scars) — default to ⚠ v0.1 unless allowlisted (trauma quip)
   for (const inj of loadout.injuries ?? []) {
     const low = inj.id.trim().toLowerCase();
     const normLow = low.startsWith("ij_") ? `in_${low.slice(3)}` : low;
@@ -553,7 +559,7 @@ export function classifyUnitUnscriptedNotices(input: {
         : resolveAllowlistState(rawLow, eq.name);
     if (st === "allow") continue;
     if (st === "bookkeeping") {
-      push(eq.id, eq.name, "exploration_loot", "campaign_catchall", true);
+      push(eq.id, eq.name, "exploration_loot", "campaign_training", true);
       continue;
     }
     if (!isSpecialRuleEquipment(canonLow, catalog)) continue;
@@ -564,7 +570,7 @@ export function classifyUnitUnscriptedNotices(input: {
     ].some((k) => k.toUpperCase().includes("INFECTION"));
     const eqBucket: UnscriptedQuipBucket = hasInfection
       ? "black_grail"
-      : factionBucket;
+      : nonTraumaFactionBucket;
     push(eq.id, eq.name, "faction_mechanic", eqBucket, false);
   }
 
@@ -579,7 +585,7 @@ export function classifyUnitUnscriptedNotices(input: {
         : resolveAllowlistState(canonLow, up.name);
     if (st === "allow") continue;
     if (st === "bookkeeping") {
-      push(up.id, up.name, "exploration_loot", "campaign_catchall", true);
+      push(up.id, up.name, "exploration_loot", "campaign_training", true);
       continue;
     }
     if (
@@ -596,7 +602,7 @@ export function classifyUnitUnscriptedNotices(input: {
         "golem_formula",
         factionBucket === "sultanate_assassins"
           ? "sultanate_assassins"
-          : "campaign_catchall",
+          : "campaign_training",
         false
       );
     } else if (
@@ -605,7 +611,7 @@ export function classifyUnitUnscriptedNotices(input: {
     ) {
       push(up.id, up.name, "faction_mechanic", "black_grail", false);
     } else {
-      push(up.id, up.name, "faction_mechanic", factionBucket, false);
+      push(up.id, up.name, "faction_mechanic", nonTraumaFactionBucket, false);
     }
   }
 
@@ -614,7 +620,7 @@ export function classifyUnitUnscriptedNotices(input: {
     const st = resolveAllowlistState(ab.id, ab.name);
     if (st === "allow") continue;
     if (st === "bookkeeping") {
-      push(ab.id, ab.name, "exploration_loot", "campaign_catchall", true);
+      push(ab.id, ab.name, "exploration_loot", "campaign_training", true);
       continue;
     }
     const low = ab.id.trim().toLowerCase();
@@ -627,7 +633,7 @@ export function classifyUnitUnscriptedNotices(input: {
       ab.id,
       ab.name,
       isCourtAb ? "court_sin_spell" : "faction_mechanic",
-      isCourtAb ? "court" : factionBucket,
+      isCourtAb ? "court" : nonTraumaFactionBucket,
       false
     );
   }
@@ -1419,7 +1425,15 @@ export function parseTrenchCompanionWarband(
       m.abilities,
       "ability-id",
       "ability-name"
-    );
+    ).map((ab) => {
+      if (
+        ab.id.trim().toLowerCase() === "ab_rapidredeployment" &&
+        /^martyr?dom\s+dog$/i.test(ab.name.trim())
+      ) {
+        return { ...ab, name: "Rapid Redeployment" };
+      }
+      return ab;
+    });
     const upgrades = parseEntryRefArray(
       m.upgrades,
       "upgrade-id",

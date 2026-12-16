@@ -700,12 +700,20 @@ describe("Milestone 4B: Campaign JSON Importer, Stat Preservation, Aliases & Uns
         expectedQuip: UNSCRIPTED_LORE_QUIPS.new_antioch,
       },
       {
-        label: "Campaign Skills / Scars / Exploration",
+        label: "Campaign Skills & Exploration (non-trauma training quip)",
         factionId: "fc_newantioch",
         loadout: {
           ...emptyLoadout,
           equipment: [{ id: "eq_knighthood", name: "Knighthood" }],
           advancements: [{ id: "sk_dodge", name: "Dodge" }],
+        },
+        expectedQuip: UNSCRIPTED_LORE_QUIPS.campaign_training,
+      },
+      {
+        label: "Campaign Battle Scars / Injuries (trauma quip)",
+        factionId: "fc_newantioch",
+        loadout: {
+          ...emptyLoadout,
           injuries: [{ id: "in_chestwound", name: "Chest Wound" }],
         },
         expectedQuip: UNSCRIPTED_LORE_QUIPS.campaign_catchall,

@@ -12281,7 +12281,7 @@
       "modifiers": [
         "1-Handed"
       ],
-      "rulesText": "1-Handed Melee HELD Channelled Sorrow: An Atonement Bell can only be used to make an off-hand attack, and moves the target model D3\" instead of making an Injury Roll. The move must be in a straight line, but can be in any direction, and can be used to make the model Retreat, Climb, Jump across a gap, or Jump Down. An Atonement Bell cannot be used to attack a Retreating Model. A Crimson Communicant can channel the sorrow of the Second Meta-Christ through the sound of the bell,",
+      "rulesText": "Channelled Sorrow: off-hand melee attack only; on hit, moves the target D3\" in a straight line (any direction, may force Retreat/Climb/Jump/Jump Down) instead of rolling Injury. Cannot target a Retreating model.",
       "equipType": "1-Handed",
       "type": "1-Handed",
       "hands": 1,
@@ -12536,7 +12536,7 @@
         "HEAVY",
         "INFECTION MARKERS"
       ],
-      "rulesText": "",
+      "rulesText": "Melee attacks with this heavy axe inflict INFECTION MARKERS instead of BLOOD MARKERS.",
       "cost": 30,
       "currency": "ducats",
       "limit": 1,
@@ -12594,7 +12594,7 @@
       "modifiers": [
         "LEADER"
       ],
-      "rulesText": "",
+      "rulesText": "Gathering Call: +1 DICE to Dash Risky Rolls for friendly models within 4\" (non-cumulative with Musical Instrument).",
       "cost": 2,
       "currency": "glory",
       "limit": 1,
@@ -12707,7 +12707,7 @@
         "ASSAULT",
         "INFECTION MARKERS"
       ],
-      "rulesText": "",
+      "rulesText": "Inflicts INFECTION MARKERS instead of BLOOD MARKERS. Fresh Meat: if an enemy hit is not taken Out of Action, 1 friendly Ravenous or Grail Hound within 12\" of the shooter may immediately make a Charge move without losing its normal Activation.",
       "equipType": "2-Handed",
       "type": "2-Handed",
       "hands": 2,
@@ -12789,7 +12789,7 @@
       "rangeInches": null,
       "meleeCapable": false,
       "modifiers": [],
-      "rulesText": "-",
+      "rulesText": "Weighted with Sin: -1\" Movement, but Crushing Millstones grants +2 INJURY DICE (instead of +1). After taking an enemy Out of Action in melee, may discard the weight to regain full Movement +1\" and use Punishing Millstones normally.",
       "cost": 5,
       "currency": "ducats",
       "limit": 2,
@@ -12839,7 +12839,7 @@
       "modifiers": [
         "SKIRMISHER"
       ],
-      "rulesText": "E",
+      "rulesText": "",
       "equipType": "Equipment",
       "type": "Equipment",
       "keywords": [
@@ -12896,7 +12896,7 @@
         "CRITICAL",
         "RISKY"
       ],
-      "rulesText": "",
+      "rulesText": "Boarding: +1 DICE to Risky Success Rolls when attempting to Climb a sheer surface.",
       "cost": 10,
       "currency": "ducats",
       "equipType": "1-Handed",
@@ -12948,7 +12948,7 @@
         "INNATE",
         "RISKY"
       ],
-      "rulesText": "1-Handed Melee +1 INJURY DICE, INNATE, RISKY",
+      "rulesText": "",
       "equipType": "1-Handed",
       "type": "1-Handed",
       "keywords": [
@@ -13112,7 +13112,7 @@
         "+1 INJURY DICE",
         "CUMBERSOME"
       ],
-      "rulesText": "",
+      "rulesText": "Twisted Addition: requires a Ranged Weapon with Bayonet Lug. Hack and Hew: friendly models within 3\" score Melee Critical Successes on 11+.",
       "equipType": "2-Handed",
       "type": "2-Handed",
       "hands": 2,
@@ -13345,7 +13345,7 @@
         "NEGATE GAS",
         "NEGATE SHRAPNEL"
       ],
-      "rulesText": "MM",
+      "rulesText": "",
       "equipType": "Equipment",
       "type": "Equipment",
       "keywords": [
@@ -13620,7 +13620,7 @@
         "IGNORE COVER",
         "SCATTER"
       ],
-      "rulesText": "Deadly Light: Double the number of BLOOD MARKERS placed next to a model by an Injury Roll for an attack made with a Demonic Aura Grenade. In addition, an Injury Roll is made for all models that are within 3\" of the target point when the Demonic Aura Grenade explodes, even if interposing terrain blocks the Line of Sight. LM",
+      "rulesText": "Deadly Light: doubles BLOOD MARKERS caused by its Injury Roll, and hits all models within 3\" of the blast point even if terrain blocks Line of Sight.",
       "equipType": "Grenade",
       "type": "Grenade",
       "range": "8\"",
@@ -14130,7 +14130,7 @@
         "Armour",
         "-1 INJURY MODIFIER"
       ],
-      "rulesText": "Bile Clot ACTION: Once per Turn, a Matagot Hag with a Foetid Palanquin can take a Bile Clot ACTION immediately before an Injury Roll is made for it. If it does so, you can remove any",
+      "rulesText": "Bile Clot ACTION: once per Turn before an Injury Roll against this Matagot Hag, remove any number of INFECTION MARKERS from models within 18\" to add -1 INJURY MODIFIER per 2 markers removed (up to -3 total).",
       "equipType": "Armour",
       "type": "Armour",
       "keywords": [
@@ -14383,7 +14383,7 @@
       "rangeInches": null,
       "meleeCapable": false,
       "modifiers": [],
-      "rulesText": "purchased when recruiting the model or during the Quartermaster Step. Once an Amalgam has a Vile Corpus, it Special Melee/16\" ASSAULT, cannot be removed or lost for any reason. AUTOMATIC 3, CLEAVE 3, INNATE Bombardment Horde (20 Ducats ): An Amalgam with this Vile Putrid Spray: Melee Attacks made with a Gluttonous Corpus has a Ranged Characteristic of +1 DICE and a Arsenal have the INFECTION MARKERS Keyword. Melee Characteristic of +0 DICE. In addition, when this model takes a Shoot ACTION with its Gluttonous Arsenal, you can replace the AUTOMATIC 3 Keyword with the BLAST 3\" and SCATTER Keywords.",
+      "rulesText": "Putrid Spray: Melee Attacks gain INFECTION MARKERS. Bombardment Horde Vile Corpus (+20 Ducats): sets +1D Ranged / 0D Melee and lets Shoot swap AUTOMATIC 3 for BLAST 3\" and SCATTER.",
       "equipType": "Equipment",
       "type": "Equipment",
       "keywords": [],
@@ -14464,7 +14464,7 @@
       "rangeInches": null,
       "meleeCapable": false,
       "modifiers": [],
-      "rulesText": "Grovelling Followers: Up to 2 models can have up to 2 Grail Devotees each. Add +1 INJURY MODIFIER to Injury Rolls for Melee attacks made by the model for each Grail Devotee that it has. Each Grail Devotee can be represented by a model if you wish. Place them adjacent to the model that they are following but note that Grail Devotees are not treated as models for any rules purposes, just move them out of the way if they get in the way of a \"proper\" model. Jealous Obsession: The Limit of 2 is the number of models that can have Grail Devotees; each model can have up to 2 Grail Devotees. The cost of the second Grail Devotee taken for a model is paid in Ducats instead of Ducats . Grail Devotees cannot be reallocated unless the model that had them is removed from the Warband Roster.",
+      "rulesText": "Grovelling Followers: up to 2 ELITE models may take up to 2 Grail Devotees each (each adds +1 INJURY MODIFIER to Melee Attacks; second Devotee on the same model costs 2 Glory; cannot be reallocated while bearer lives).",
       "cost": 15,
       "currency": "ducats",
       "limit": 2,
@@ -14817,7 +14817,7 @@
         "Shield",
         "COVER"
       ],
-      "rulesText": "",
+      "rulesText": "Models wearing Machine Armour only (Shield Combo). Grants the COVER keyword against Ranged Attacks.",
       "equipType": "Shield",
       "type": "Shield",
       "keywords": [
@@ -15144,7 +15144,7 @@
       "modifiers": [
         "CONSUMABLE"
       ],
-      "rulesText": "",
+      "rulesText": "Chemical Incense (Consumable): when deployed, may consume to gain NEGATE FEAR and -1 INJURY DICE against incoming Injury Rolls for the rest of the game.",
       "cost": 15,
       "currency": "ducats",
       "stipulations": [
@@ -15473,7 +15473,7 @@
         "NEGATE FEAR",
         "NEGATE SHRAPNEL"
       ],
-      "rulesText": "MM",
+      "rulesText": "",
       "cost": 7,
       "currency": "ducats",
       "stipulations": [
@@ -15761,7 +15761,7 @@
         "CUMBERSOME",
         "IGNORE LONG RANGE"
       ],
-      "rulesText": "CUMBERSOME: ASSAULT, CUMBERSOME, IGNORE LONG RANGE Yours to Take: If a Ranged Attack made with a Lance of Asmoday is a Success, before making the Injury Roll, you can make a forced move with the target model of up to D6\" in a straight line, but you must move it so that it finishes the move as close as possible to the attacking model. If the model must move within 1\" of an enemy, make a retreat move, move through Dangerous terrain, or Climb, Jump, or Jump Down, to get as close to the attacking model as possible, then it must do so. The model cannot make a Diving Charge. New Sensations: If a Ranged Attack made with a Lance of Asmoday is a Critical Success, enemy models within 2\" of the target enemy model (including the target) are taken Down.",
+      "rulesText": "Yours to Take: on Success, forces target D6\" directly toward the shooter before Injury. New Sensations: on Critical Success, enemies within 2\" of target (including target) are taken Down.",
       "cost": 30,
       "currency": "ducats",
       "stipulations": [
@@ -16471,7 +16471,7 @@
       "rangeInches": null,
       "meleeCapable": false,
       "modifiers": [],
-      "rulesText": "",
+      "rulesText": "Fanfare: +1 DICE to Dash Risky Rolls for friendly models within 4\" (non-cumulative).",
       "equipType": "Equipment",
       "type": "Equipment",
       "keywords": [
@@ -16651,7 +16651,7 @@
       "rangeInches": null,
       "meleeCapable": false,
       "modifiers": [],
-      "rulesText": "",
+      "rulesText": "Repudiation of Sin: after resolving a Melee Attack Injury Roll against a HERETIC, THE COURT, or BLACK GRAIL target, place 1 extra BLOOD MARKER on it (even on No Effect).",
       "cost": 12,
       "currency": "ducats",
       "limit": 2,
@@ -16816,7 +16816,7 @@
         "1-Handed",
         "INFECTION MARKERS"
       ],
-      "rulesText": "",
+      "rulesText": "Melee attacks with this blade inflict INFECTION MARKERS instead of BLOOD MARKERS.",
       "cost": 7,
       "currency": "ducats",
       "limit": 3,
@@ -16913,7 +16913,7 @@
         "INFECTION MARKERS",
         "SHOTGUN"
       ],
-      "rulesText": "",
+      "rulesText": "Ranged attacks with this shotgun inflict INFECTION MARKERS instead of BLOOD MARKERS.",
       "cost": 20,
       "currency": "ducats",
       "limit": 2,
@@ -16996,7 +16996,7 @@
       "modifiers": [
         "Armour"
       ],
-      "rulesText": "",
+      "rulesText": "Leap of Faith: +1 DICE to Risky Rolls for Climbing, Jumping, Diving Charges, and Dashing while carrying no Shield or HEAVY weapons.",
       "cost": 10,
       "currency": "ducats",
       "equipType": "Armour",
@@ -17016,7 +17016,7 @@
         "1-Handed",
         "BLOCK"
       ],
-      "rulesText": "Blood of Blood of Martyrs: Add +2 DICE to Morale checks for your Warband as long the model carrying the Red Banner is not Down or Out of Action.",
+      "rulesText": "Blood of Martyrs: +2 DICE to Warband Morale Checks while the bearer is neither Down nor Out of Action.",
       "equipType": "1-Handed",
       "type": "1-Handed",
       "hands": 1,
@@ -17284,7 +17284,7 @@
       "modifiers": [
         "CONSUMABLE"
       ],
-      "rulesText": "Warded by Blood: When you deploy a model that has a Sacrificial Lamb, you can say that they will use it to sacrifice it and anoint themselves with its blood. If you do so, the first BLOOD MARKER placed on the model is ignored. MK",
+      "rulesText": "Warded by Blood (Consumable): when deployed, may sacrifice to ignore the first BLOOD MARKER placed on the bearer during the game.",
       "equipType": "Equipment",
       "type": "Equipment",
       "keywords": [
@@ -17490,7 +17490,7 @@
         "CONSUMABLE",
         "NEGATE FEAR"
       ],
-      "rulesText": "",
+      "rulesText": "Blood Frenzy (Consumable): once per game, if any model (friend or foe) within 1\" has 1+ BLOOD MARKERS, gain +1 DICE to Melee Attack Success Rolls for the rest of the Activation.",
       "cost": 10,
       "currency": "ducats",
       "equipType": "Equipment",
@@ -17595,7 +17595,7 @@
         "INNATE",
         "RISKY"
       ],
-      "rulesText": "JR",
+      "rulesText": "",
       "equipType": "Special",
       "type": "Special",
       "range": "Melee",
@@ -18018,7 +18018,7 @@
         "HEAVY",
         "IGNORE ARMOUR"
       ],
-      "rulesText": "When a Grand Cannon is added to a Defender of the Iron Wall Warband it must either be given to a Brazen Bull that is already part of the Warband, or added to the Armoury on the Warband's roster sheet as a Grand Cannon gun battery. A Grand Cannon that is included in the Armoury on a Warband's roster as a gun battery is represented by a terrain piece that is at least ½\" high and which is mounted on a 50mm base. It is Impassable terrain. Mobile Grand Cannon: A Grand Cannon carried by a Brazen Bull is treated as a 1-Handed Ranged Weapon that uses the profile above for all rules purposes. If it is removed from the Brazen Bull for any reason, or if the Brazen Bull is removed from the Warband for any reason, then the Grand Cannon is lost (it cannot be fielded as a stationary gun battery). Deploying a Gun Battery: A Grand Cannon that is included in the Armoury on a Warband's roster as a gun battery is deployed in the same way as a unit when the Warband is deployed. Firing a Gun Battery: Each Grand Cannon gun battery can be used once per Turn by a friendly model that is within 1\" of it, as long as both the friendly model and the Grand Cannon are not within 1\" of an enemy model, and as long as the friendly model does not move as part of the same Activation. The friendly model must take a Shoot ACTION, and can then use the Grand Cannon as the Ranged Weapon for the attack using the profile above (if the model is an Alchemist, then its Mastery of the Elements ability will apply to the attack). Measure the range and check the Line of Sight using the Grand Cannon instead of the attacking model. In a campaign the Grand Cannon gun battery is assumed to have been returned to the Warband's Armoury at the end of the game, and will be available to be deployed in the Warband's next game. Reposition! ACTION: A friendly Brazen Bull that is in contact with a Grand Cannon Gun Battery 1 can take a Reposition! ACTION instead of a Move, Dash or Charge ACTION during its Activation. If it does so, move the Brazen Bull in a straight line up to its Movement Characteristic, directly towards the Grand Cannon Gun Battery it is in contact with. The Grand Cannon Gun Battery is pushed in front of the Brazen Bull as it moves along. If this move pushes the Grand Cannon Gun Battery within 2\" of another model or a terrain piece more than ½\" high, both the Grand Cannon Gun Battery and the Brazen Bull must stop moving. Unstoppable Object: If a model that has been hit by a Sultanate Grand Cannon is not taken Out of Action by the Injury Roll, it makes a forced move D6\" in a straight line directly away from the attacking model. MG",
+      "rulesText": "Fielded by a Brazen Bull (1-Handed) or deployed as an Impassable 50mm Gun Battery fired once per Turn by a stationary unengaged ally within 1\" (Brazen Bull may push via Reposition! ACTION). Unstoppable Object: surviving targets make a D6\" forced move directly away.",
       "equipType": "1-Handed",
       "type": "1-Handed",
       "hands": 1,
@@ -18043,12 +18043,12 @@
     },
     "eq_supremepontiffscrucifix": {
       "id": "eq_supremepontiffscrucifix",
-      "name": "Supreme Pontiff 's Crucifix",
+      "name": "Supreme Pontiff's Crucifix",
       "category": "equipment",
       "rangeInches": null,
       "meleeCapable": false,
       "modifiers": [],
-      "rulesText": "Inspiring Relic: The bearer of this relic does not end their activation after a failed Risky Success Roll. VP",
+      "rulesText": "Inspiring Relic: the bearer's Activation does not end after a failed Risky Success Roll.",
       "equipType": "Equipment",
       "type": "Equipment",
       "keywords": [],
@@ -18177,7 +18177,7 @@
         "CRITICAL",
         "CUMBERSOME"
       ],
-      "rulesText": "",
+      "rulesText": "Melt Armour: against targets with Armour (-1 or better), Armour, or a Shield, set one Injury Roll die to 6 before rolling the remaining dice (cannot combine with Dragonslayer).",
       "cost": 15,
       "currency": "ducats",
       "limit": 2,
@@ -18285,14 +18285,21 @@
     "eq_tenderisermaul": {
       "id": "eq_tenderisermaul",
       "name": "Tenderiser Maul",
-      "category": "equipment",
-      "rangeInches": null,
-      "meleeCapable": false,
-      "modifiers": [],
-      "rulesText": "If a devoured model is still inside a Sin Eater when the game 2-Handed Melee +1 INJURY ends, it is considered to have been taken Out of Action. MODIFIER, Each time the Sin Eater is Activated, place 1 BLOOD HEAVY MARKER next to the devoured model. As soon as a devoured model has 6 BLOOD MARKERS, it is immediately taken Out Mulch: When a model armed of Action (even if the model has TOUGH or another rule that with a Tenderiser Maul takes a Fight would prevent the model from being taken Out of Action) and ACTION, you must choose if the is no longer considered to be inside the Sin Eater. model takes a Crushing Blow or a A Sin Eater that has a devoured model inside it can take a Purge Swinging Blow. ACTION. If it does so, deploy the devoured model within 1\" Crushing Blow: Injury Rolls of the Sin Eater and place it Down. If you cannot deploy the for an attack made with a devoured model within 1\" of the Sin Eater due to terrain or Crushing Blow have the +2 other models, then it remains inside the Sin Eater. Note that INJURY MODIFIER Keyword unlike the normal rules for model placement, you can deploy instead of the +1 INJURY the enemy model within 1\" of the Sin Eater in such a manner MODIFIER Keyword. that it would fall. Once released, the model can be Activated Swinging Blow: Make 1 Melee normally. A Sin Eater may not target a model with the Devour Attack against each enemy model the Guilty ACTION that it has purged in the same Activation. within 1\" of the attacking model. Hunger for Sin: If a Sin Eater is taken in a Court of the Seven- Resolve each Melee Attack one at a Headed Serpent Warband, place 2 SIN MARKERS next to it at time in the order of your choice. the start of each Activation when it has a devoured model. Keywords MERCENARY, DEMONIC, FEAR, STRONG, TOUGH",
+      "category": "melee",
+      "rangeInches": "melee",
+      "meleeCapable": true,
+      "modifiers": [
+        "2-Handed",
+        "+1 INJURY MODIFIER",
+        "HEAVY"
+      ],
+      "rulesText": "Mulch: when taking a Fight ACTION, choose Crushing Blow (+2 INJURY MODIFIER instead of +1) or Swinging Blow (1 Melee Attack against each enemy within 1\", resolved one at a time).",
       "equipType": "Equipment",
       "type": "Equipment",
-      "keywords": [],
+      "keywords": [
+        "+1 INJURY MODIFIER",
+        "HEAVY"
+      ],
       "specialRules": [
         "If a devoured model is still inside a Sin Eater when the game 2-Handed Melee +1 INJURY ends, it is considered to have been taken Out of Action. MODIFIER, Each time the Sin Eater is Activated, place 1 BLOOD HEAVY MARKER next to the devoured model. As soon as a devoured model has 6 BLOOD MARKERS, it is immediately taken Out Mulch: When a model armed of Action (even if the model has TOUGH or another rule that with a Tenderiser Maul takes a Fight would prevent the model from being taken Out of Action) and ACTION, you must choose if the is no longer considered to be inside the Sin Eater. model takes a Crushing Blow or a A Sin Eater that has a devoured model inside it can take a Purge Swinging Blow. ACTION. If it does so, deploy the devoured model within 1\" Crushing Blow: Injury Rolls of the Sin Eater and place it Down. If you cannot deploy the for an attack made with a devoured model within 1\" of the Sin Eater due to terrain or Crushing Blow have the +2 other models, then it remains inside the Sin Eater. Note that INJURY MODIFIER Keyword unlike the normal rules for model placement, you can deploy instead of the +1 INJURY the enemy model within 1\" of the Sin Eater in such a manner MODIFIER Keyword. that it would fall. Once released, the model can be Activated Swinging Blow: Make 1 Melee normally. A Sin Eater may not target a model with the Devour Attack against each enemy model the Guilty ACTION that it has purged in the same Activation. within 1\" of the attacking model. Hunger for Sin: If a Sin Eater is taken in a Court of the Seven- Resolve each Melee Attack one at a Headed Serpent Warband, place 2 SIN MARKERS next to it at time in the order of your choice. the start of each Activation when it has a devoured model. Keywords MERCENARY, DEMONIC, FEAR, STRONG, TOUGH"
       ],
@@ -18576,7 +18583,7 @@
         "SCATTER",
         "INNATE"
       ],
-      "rulesText": "Type Range Keywords High Trajectory: When a Trench Mortar is used to make a Ranged Attack, the target model (or target point, if targeting a point on the ground) cannot be within 6\" of the attacking model. Note that if the attack Scatters it may end up landing within 6\" of the attacking model.",
+      "rulesText": "High Trajectory: cannot choose a target model or point within 6\" of the shooter (though a scattered shot may still land within 6\").",
       "equipType": "2-Handed",
       "type": "2-Handed",
       "hands": 2,
@@ -18786,7 +18793,7 @@
         "+2 DICE",
         "HEAVY"
       ],
-      "rulesText": "Self Sacrifice: If a Viscera Cannon hits a target, after resolving the Injury Roll, you can place up to 3 BLOOD MARKERS next to the model that made the Attack (until it has a maximum of 6 markers). Then place 1 INFECTION MARKER next to the target for each BLOOD MARKER that you placed next to the attacking model. MH",
+      "rulesText": "Self Sacrifice: after resolving an Injury Roll on a hit, place up to 3 BLOOD MARKERS on the shooter (max 6) to place 1 INFECTION MARKER on the target per BLOOD MARKER taken.",
       "cost": 50,
       "currency": "ducats",
       "limit": 2,
@@ -18844,7 +18851,7 @@
         "ASSAULT",
         "INFECTION MARKERS"
       ],
-      "rulesText": "Torrent of Bile: When Vomitus is used to make a Ranged Attack, do not make a Success Roll for the attack. Instead, measure a straight line 1mm wide and up to 8\" long from the attacking model to a point on the ground or a model's base. The line stops if it reaches a terrain piece that is taller than the model making the Attack. Make an Injury Roll for every model (friend or foe) that is touched by the line, apart from the attacking model itself. Vile Ferment: Before you make any Injury Rolls for models hit by a Ranged Attack made with Vomitus, you may remove 2 INFECTION MARKERS from the Gregori Gula that took the Shoot ACTION. If you do so, add +1 INJURY MODIFIER to the Injury Rolls for each model hit by this Vomitus attack. Keywords BLACK GRAIL, FEAR, INFILTRATOR, NEGATE GAS",
+      "rulesText": "Torrent of Bile: auto-hits every other model touched by an 8\" x 1mm line (stopped by terrain taller than the shooter). Vile Ferment: may remove 2 INFECTION MARKERS from the Gregori Gula to add +1 INJURY MODIFIER to all resulting Injury Rolls.",
       "equipType": "Special",
       "type": "Special",
       "range": "8\"",
@@ -18875,7 +18882,7 @@
         "ASSAULT",
         "IGNORE LONG RANGE"
       ],
-      "rulesText": "MM MM",
+      "rulesText": "",
       "cost": 5,
       "currency": "ducats",
       "equipType": "Grenade",
@@ -18921,7 +18928,7 @@
       "modifiers": [
         "INNATE"
       ],
-      "rulesText": "Cower Before The Lord: An enemy model that does not have the FEAR keyword and that starts an Activation within 1\" of this Anchorite Shrine must take a Retreat ACTION as part of the Activation. It cannot take any ACTIONS that require a Risky Success Roll while it is within 1\" of this Anchorite Shrine. JB",
+      "rulesText": "Cower Before The Lord: enemy models without FEAR starting an Activation within 1\" must Retreat during that Activation and cannot take ACTIONS requiring a Risky Success Roll while within 1\".",
       "cost": 20,
       "currency": "ducats",
       "equipType": "Special",
@@ -18976,7 +18983,7 @@
       "rangeInches": null,
       "meleeCapable": false,
       "modifiers": [],
-      "rulesText": "Words of Absolution ACTION: A model with a Writ of Absolution can use the Words of Absolution ACTION. If they do so, take a Success Roll. If the roll is a Success or a Critical Success, choose 1 model with a Martyrdom Device within 8\" and take a Detonate ACTION with that model. In addition, when a friendly model with an unused Martyrdom Device is taken Out of Action during a game, replace the model with a Martyrdom Device Marker (you can use the model itself to represent this). A Martyrdom Device Marker may be detonated using Words of Absolution as if it were a model with a Martyrdom Device. The marker is removed from the battlefield, and the model that had the Martyrdom Device is removed from your Warband Roster. Rhadamanthine Presence: Add +1 DICE to the Risky Success Roll for any Ecclesiastic Prisoner that is taking a Dash ACTION if it is equipped with a Martyrdom Device and within 8\" of a model with a Writ of Absolution. TE",
+      "rulesText": "Words of Absolution ACTION: on Success, detonate 1 Martyrdom Device (or fallen Martyrdom Device Marker) within 8\". Rhadamanthine Presence: +1 DICE to Dash Risky Rolls for Ecclesiastic Prisoners with Martyrdom Devices within 8\".",
       "equipType": "Equipment",
       "type": "Equipment",
       "keywords": [],
@@ -19073,7 +19080,7 @@
     "ab_absorb": {
       "id": "ab_absorb",
       "name": "Absorb",
-      "rulesText": "When a model within 1\" of an Amalgam is taken Out of Action, you may remove a BLOOD MARKER from the Amalgam's model. In addition, if the model that is taken An Amalgam is a huge, shambling mass Out of Action is mounted on a base of 40mm or larger and of dozens of bodies of infected enemy the Amalgam's TOUGH Keyword was used this game, the warriors, insects, mammals and any other Amalgam may use the TOUGH Keyword the next time they living creatures that had the misfortune suffer an Out of Action result on the Injury Table as if they had of succumbing to the agonising blessings of never been taken Out of Action. the Cult of the Black Grail together. These",
+      "rulesText": "When a model within 1\" of this Amalgam is taken Out of Action, remove 1 BLOOD MARKER from the Amalgam. If that model was on a 40mm+ base and the Amalgam already used TOUGH this game, it regains TOUGH for the next Out of Action result.",
       "rulesVersion": "1.1",
       "sourcePdf": "The-Cult-of-the-Black-Grail-Compendium.pdf"
     },
@@ -19094,7 +19101,7 @@
     "ab_ammunitionsacramentaction": {
       "id": "ab_ammunitionsacramentaction",
       "name": "Ammunition Sacrament ACTION",
-      "rulesText": "A Mendelist Ammo Monk The Order of Mendelist Monks is entrusted can take an Ammunition Sacrament ACTION. If they do so, take a Risky Success Roll for the Mendelist Ammo Monk. If the roll is a with the design of divinely enhanced items Success or a Critical Success, pick 1 friendly model within 1\" of the and the creation of the Communicants, Mendelist Ammo Monk and in their Line of Sight, and then pick devotees who have undergone chemical one of the following Ammunition Sacraments. The Sacrament you communion. pick applies to the model until the end of its next Activation. A model cannot have more than one Sacrament at any given time. The Brotherhood of Blessed Munitions is a",
+      "rulesText": "Risky ACTION: on Success, choose 1 friendly model within 1\" and Line of Sight to gain one Ammunition Sacrament (Bullet of the Guided Path, Cartridge of his Wrath, or Echo of his Word) until the end of its next Activation (max 1 active Sacrament).",
       "rulesVersion": "1.1",
       "sourcePdf": "Mercenaries-Compendium.pdf"
     },
@@ -19129,7 +19136,7 @@
     "ab_attackdog": {
       "id": "ab_attackdog",
       "name": "Attack Dog",
-      "rulesText": "Add +1 DICE to an Attack Dog's Melee Characteristic. Guard Dog (Limit: 1): These dogs warn their masters of impending danger and fight fiercely for their company. Models cannot use the INFILTRATOR Keyword to deploy within 16\" of an enemy Guard Dog. In addition, a Red Brigade Guard Dog is able to charge an enemy model it cannot see. Mercy Dog (Limit: 2): Mercy Dogs have and can use a Medi-kit ( see the Standard Battlekit section of the Trench Crusade rulebook). In addition, when you move a Mercy Dog that starts the move in contact with a friendly model that is Down that is more than 1\" from any enemy models, it can drag the friendly model along with itself. If it does so, halve the Mercy Dog's Movement Characteristic. A Mercy Dog cannot drag a friendly model when it retreats or charges.",
+      "rulesText": "+1 DICE to this Attack Dog's Melee Characteristic.",
       "rulesVersion": "1.0.2",
       "sourcePdf": "The-Red-Brigade-1.0.2.pdf"
     },
@@ -19147,7 +19154,7 @@
     "ab_automatondestrier": {
       "id": "ab_automatondestrier",
       "name": "Automaton Destrier",
-      "rulesText": "If the scenario you are playing allows Zalambuer emerged from the Hellgate. Infiltrators to use their special deployment rules, after any Infiltrators have deployed, you can deploy the Mamluk Faris The Fatimids led their Mamluk forces in a within 1\" of any edge of the battlefield and more than 8\" away desperate campaign to reclaim the Levant, from any enemy models. but of their fate there is no tale. They did",
+      "rulesText": "In scenarios allowing Infiltrator deployment, after all Infiltrators deploy, this Mamluk Faris may deploy within 1\" of any battlefield edge and more than 8\" from all enemy models.",
       "rulesVersion": "1.1",
       "sourcePdf": "Mercenaries-Compendium.pdf"
     },
@@ -19175,7 +19182,7 @@
     "ab_battlefieldvivisection": {
       "id": "ab_battlefieldvivisection",
       "name": "Battlefield Vivisection",
-      "rulesText": "Whenever a Combat Biologist is part of your Warband, add the Gather Knowledge Glorious Deed to those normally available in each scenario you play. Faith is not a passive instrument in the",
+      "rulesText": "Adds the Gather Knowledge Glorious Deed to the scenario's available deeds while a Combat Biologist is in your Warband.",
       "rulesVersion": "1.1",
       "sourcePdf": "Mercenaries-Compendium.pdf"
     },
@@ -19210,14 +19217,14 @@
     "ab_brokenonthewheel": {
       "id": "ab_brokenonthewheel",
       "name": "Broken on the Wheel",
-      "rulesText": "At the start of each game, before deployment, you can say that one Trench Pilgrim or Ecclesiastic Prisoner will be broken on the wheel to show their piety and devotion. The model you choose is permanently removed from your Warband, but in a campaign you can add their Battlekit to your Warband's Arsenal. Injuries that would be inflicted on the Anchorite Shrine are instead inflicted on its unfortunate victim, until the victim finally passes away. This is represented by the following special rules, which apply to the Anchorite Shrine until it suffers an Out of Action result on the Injury Table: It has an Armour Characteristic of 0 and does not have the NEGATE SHRAPNEL and TOUGH Keywords. It treats Down results as Minor Hit results. The first time the Anchorite Shrine suffers an Out of Action result on the Injury Table, it is treated as a No Effect result. When this happens, any BLOOD MARKERS on the Anchorite Shrine are removed, and from then on, these special rules no longer apply to the model, it has an Armour A colossal suit of machine armour fuelled Characteristic of -3, and gains the NEGATE SHRAPNEL by diesel and faith, the Anchorite Shrine and TOUGH Keywords (the TOUGH Keyword will apply stands as a grim symbol of humanity's the next time the Anchorite Shrine suffers an Out of Action despair. Within its spiked, blood-stained result on the Injury Table). interior, the pilot-monk endures a terrible form of penance, his anguished prayers and",
+      "rulesText": "Before deployment, you may permanently sacrifice 1 Trench Pilgrim or Ecclesiastic Prisoner onto the Wheel (keeping their Battlekit in your Arsenal). Until the Shrine first suffers Out of Action (which becomes No Effect and clears all BLOOD MARKERS), it has 0 Armour, lacks NEGATE SHRAPNEL and TOUGH, and treats Down as Minor Hit; afterward it reverts to -3 Armour, NEGATE SHRAPNEL, and TOUGH.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Pilgrims-Compendium.pdf"
     },
     "ab_bulletoftheguidedpathsacrament": {
       "id": "ab_bulletoftheguidedpathsacrament",
       "name": "Bullet of the Guided Path Sacrament",
-      "rulesText": "Add the IGNORE COVER subsect of the Order whose duty is to supply and IGNORE LONG RANGE Keywords to Ranged Attacks the Faithful with ammunition infused made by Ranged Weapons used by the model. with the chemically altered blood of a Meta-Christ. These concoctions are highly",
+      "rulesText": "Grants IGNORE COVER and IGNORE LONG RANGE to Ranged Attacks made by the recipient's Ranged Weapons until the end of its next Activation.",
       "rulesVersion": "1.1",
       "sourcePdf": "Mercenaries-Compendium.pdf"
     },
@@ -19235,7 +19242,7 @@
     "ab_cartridgeofhiswrathsacrament": {
       "id": "ab_cartridgeofhiswrathsacrament",
       "name": "Cartridge of his Wrath Sacrament",
-      "rulesText": "Add the BLAST 2\" and SHRAPNEL Keywords to Ranged Weapons used by the model unstable, dangerous to handle, and the that do not have the AUTOMATIC, BLAST, HEAVY, or secrets behind their formulas are fiercely FLAMETHROWER Keywords. guarded.",
+      "rulesText": "Grants BLAST 2\" and SHRAPNEL to the recipient's Ranged Weapons that lack AUTOMATIC, BLAST, HEAVY, or FLAMETHROWER until the end of its next Activation.",
       "rulesVersion": "1.1",
       "sourcePdf": "Mercenaries-Compendium.pdf"
     },
@@ -19256,7 +19263,7 @@
     "ab_corpulent": {
       "id": "ab_corpulent",
       "name": "Corpulent",
-      "rulesText": "Add -2 DICE to Injury Rolls for an Amalgam. aberrations shamble across the battlefield",
+      "rulesText": "Incoming Injury Rolls targeting this Amalgam suffer -2 INJURY DICE.",
       "rulesVersion": "1.1",
       "sourcePdf": "The-Cult-of-the-Black-Grail-Compendium.pdf"
     },
@@ -19270,7 +19277,7 @@
     "ab_curseoncreation": {
       "id": "ab_curseoncreation",
       "name": "Curse on Creation",
-      "rulesText": "If the Threshold Value of your game is like walking mountains of corpulent, 1,000 Ducats or more, in any Promotion Step after making all diseased flesh, their flailing arms still Advancement Rolls, you can remove 6 Grail Thralls from your wielding weapons its victims used in life. Warband Roster. If you do so, increase the Limit of Amalgams Anyone or anything unfortunate enough your Warband can have to 0-2, and immediately recruit an to be in its path is crushed into a disgusting Amalgam at no cost in Ducats . pulp beneath its elephantine feet.",
+      "rulesText": "In games of 1,000+ Ducats Threshold Value, after Advancement Rolls in the Promotion Step you may remove 6 Grail Thralls from your Roster to raise your Amalgam Limit to 0-2 and recruit an Amalgam for free.",
       "rulesVersion": "1.1",
       "sourcePdf": "The-Cult-of-the-Black-Grail-Compendium.pdf"
     },
@@ -19368,14 +19375,14 @@
     "ab_devourtheguiltyaction": {
       "id": "ab_devourtheguiltyaction",
       "name": "Devour the Guilty ACTION",
-      "rulesText": "A Sin Eater can take a Devour the Guilty ACTION. If it does so, pick 1 model (friend or foe) that is within 1\" of the Sin Eater and is mounted on a base that is 40mm or smaller. If the model is an enemy, take a Risky Success Roll for the Sin Eater. If the model is friendly, take a Success Roll for the Sin Eater with +1 DICE. If the roll is a Success or a Critical Success, the Sin Eaters were once mortal men and model you picked is devoured, and the following rules apply to it: women, but their overwhelming greed, combined with the corrupting influence Place the model to one side, along with any markers it may have. It is inside the Sin Eater and cannot be affected in any way or of the Hellgate, turned them into an carry out any ACTIONS except as described below. However, abominable form that matches their inner BLOOD MARKERS and SIN MARKERS on the devoured foulness. Sin Eaters are among the few model can be removed to pay the cost of Goetic Spells. While creatures outside Beelzebub's followers that he deems worthy as their boundless the model is in the Sin Eater, it is considered to be Down for the purposes of Initiative and Morale Checks. gluttony mirrors his essence. A Sin Eater can only have 1 devoured model at a time. In addition, the Sin Eater has the REGENERATE 1 Keyword when it has a devoured model. Tenderiser Maul When a Sin Eater suffers an Out of Action result on the Injury Table (even if it becomes a Down result due to the TOUGH The Sin Eater wields an enormous Keyword), deploy the devoured model within 1\" of the Sin maul, a terrifying weapon and a tool Eater and place it Down. Models deployed this way may be for mulching fallen opponents into a placed within 1\" of enemy models. If this is impossible, the disgusting pulp, which it consumes in great gluttonous gulps. model is taken Out of Action. If the Sin Eater was taken Out of Action, remove it from the battlefield after deploying the devoured model. Type Range",
+      "rulesText": "ACTION: target 1 model on a 40mm or smaller base within 1\" (Risky Roll vs enemy; +1 DICE normal Roll vs friendly). On Success, the target is devoured (set aside, counts as Down for Initiative/Morale, grants the Sin Eater REGENERATE 1 and +2 SIN MARKERS per Activation in Court warbands, and takes 1 BLOOD MARKER each Sin Eater Activation, dying at 6); released Down within 1\" on Purge ACTION or when the Sin Eater suffers Out of Action.",
       "rulesVersion": "1.1",
       "sourcePdf": "Mercenaries-Compendium.pdf"
     },
     "ab_dignifiedconduct": {
       "id": "ab_dignifiedconduct",
       "name": "Dignified Conduct",
-      "rulesText": "Witchburners are well aware of the dignity of their status. A Witchburner cannot take a Dash ACTION. In addition, do not halve the Movement Characteristic of a Witchburner when it stands up at the start of an Activation, and a Witchburner can never be made to make a forced move. Witchburners are the field officers of",
+      "rulesText": "Cannot take Dash ACTIONS. Standing up from Down does not halve Movement, and this model can never be forced to move.",
       "rulesVersion": "1.1",
       "sourcePdf": "Mercenaries-Compendium.pdf"
     },
@@ -19393,14 +19400,14 @@
     "ab_disturbingpresence": {
       "id": "ab_disturbingpresence",
       "name": "Disturbing Presence",
-      "rulesText": "Your opponent cannot remove BLOOD swore to protect. MARKERS from models they own whilst they are within 1\" of a Goetic Warlock.",
+      "rulesText": "Opponents cannot remove BLOOD MARKERS from their models while those models are within 1\" of this Goetic Warlock.",
       "rulesVersion": "1.1",
       "sourcePdf": "Mercenaries-Compendium.pdf"
     },
     "ab_divinejudgementaction": {
       "id": "ab_divinejudgementaction",
       "name": "Divine Judgement ACTION",
-      "rulesText": "A Witchburner can take a Divine the Inquisition, charged with hunting Judgement ACTION. If you do so, the Witchburner can make down and punishing witches, warlocks, a Ranged Attack with a Range of 18\". The attack has the FIRE, and Heretics who cannot be brought IGNORE COVER, and IGNORE LONG RANGE Keywords, to face justice by conventional means. and does not require Line of Sight. In addition, when a model Each Witchburner spends seven years in suffers an Out of Action result on the Injury Table from an attack confrontation with stones carved from one made with Divine Judgement, it is treated as a Down result the Hellgates, the ancient, terrifying and instead. blasphemous wounds through which Hell",
+      "rulesText": "ACTION: make an 18\" Ranged Attack with FIRE, IGNORE COVER, and IGNORE LONG RANGE that requires no Line of Sight. Out of Action results inflicted by this attack are treated as Down instead.",
       "rulesVersion": "1.1",
       "sourcePdf": "Mercenaries-Compendium.pdf"
     },
@@ -19414,7 +19421,7 @@
     "ab_echoofhiswordsacrament": {
       "id": "ab_echoofhiswordsacrament",
       "name": "Echo of his Word Sacrament",
-      "rulesText": "Add +1 INJURY DICE to rolls for On the battlefield, the monks brave enemy Ranged Attacks made by the model.",
+      "rulesText": "Grants +1 INJURY DICE to Ranged Attacks made by the recipient until the end of its next Activation.",
       "rulesVersion": "1.1",
       "sourcePdf": "Mercenaries-Compendium.pdf"
     },
@@ -19428,14 +19435,14 @@
     "ab_elitist": {
       "id": "ab_elitist",
       "name": "Elitist",
-      "rulesText": "Enemy models that do not have the ELITE Keyword are first entered Creation, their body inured not allowed to make free strikes when a Witchburner that is within by radiant hellfire and mind fortified by 1\" of them retreats. In addition, a Witchburner can take a Move enduring scrutiny of the enemy's twisted or Charge ACTION if no enemy models within 1\" of it have the ways. Inviolable of purpose, their stride ELITE Keyword. towards judgement is unrelenting even",
+      "rulesText": "Non-ELITE enemy models cannot make free strikes when this Witchburner retreats from within 1\". May take a Move or Charge ACTION while engaged if no enemy model within 1\" has ELITE.",
       "rulesVersion": "1.1",
       "sourcePdf": "Mercenaries-Compendium.pdf"
     },
     "ab_enforcedorthodoxyaction": {
       "id": "ab_enforcedorthodoxyaction",
       "name": "Enforced Orthodoxy ACTION",
-      "rulesText": "A Castigator can take an Enforced Orthodoxy ACTION. If they do so, take a Risky Success Roll for the model and add +1 DICE to the roll. If the roll is a Success or Critical Success, all friendly models that are within8\" of the Castigator that are Down immediately stand back up at no cost to their movement.",
+      "rulesText": "Risky ACTION (+1 DICE): on Success, all Down friendly models within 8\" immediately stand up at no movement cost.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Pilgrims-Compendium.pdf"
     },
@@ -19463,7 +19470,7 @@
     "ab_faithfulfollowers": {
       "id": "ab_faithfulfollowers",
       "name": "Faithful Followers",
-      "rulesText": "When you Activate a model within 1\" of a fire and infernal terrors, unwavering in Mendelist Ammo Monk, you can also Activate the Mendelist their holy duty to deliver ammunition and Monk if they have not yet been Activated during the Turn. If you unleash the wrath of the Lord upon the do so, the two models can take their ACTIONS in any order Heretics. Their patron, Saint Barbara, is believed to raise those who fall in battle to you wish, and you can switch between the two models freely. If the Activation of either model ends (due to a failed Risky everlasting glory. Success Roll, for example), the other model can carry on with its Activation normally.",
+      "rulesText": "When Activating a friendly model within 1\" of an unactivated Mendelist Ammo Monk, you may Activate both together and interleave their ACTIONS freely. If either model's Activation ends early, the other continues normally.",
       "rulesVersion": "1.1",
       "sourcePdf": "Mercenaries-Compendium.pdf"
     },
@@ -19519,7 +19526,7 @@
     "ab_foundguilty": {
       "id": "ab_foundguilty",
       "name": "Found Guilty",
-      "rulesText": "After making an Injury Roll for a Gavel of Justice or on the most perilous fronts, regarding Divine Judgement, place 1 extra BLOOD MARKER next to the concussive artillery and suppressive strikes model (even if the Injury Roll has No Effect) if that model is a part as nothing more than dust meant to be of a Fallen Warband. brushed away. On the battlefield, they wield the power to call down divine",
+      "rulesText": "After resolving an Injury Roll from Gavel of Justice or Divine Judgement against a Fallen Warband model, place 1 extra BLOOD MARKER on the target (even on No Effect).",
       "rulesVersion": "1.1",
       "sourcePdf": "Mercenaries-Compendium.pdf"
     },
@@ -19544,14 +19551,14 @@
     "ab_frighteningspeed": {
       "id": "ab_frighteningspeed",
       "name": "Frightening Speed",
-      "rulesText": "Add +1 DICE to the Risky Success Roll for a Grail Hound that is taking a Dash ACTION. In addition, do These are parasitic carcasses of canines not halve the Movement Characteristic of a Grail Hound when it stands up at the start of an Activation. infested with maggots and flies spawned",
+      "rulesText": "+1 DICE to Dash Risky Rolls, and standing up from Down does not halve Movement.",
       "rulesVersion": "1.1",
       "sourcePdf": "The-Cult-of-the-Black-Grail-Compendium.pdf"
     },
     "ab_gatherknowledge": {
       "id": "ab_gatherknowledge",
       "name": "Gather Knowledge",
-      "rulesText": "You complete this Glorious Deed if 3 or more theatre of the Great War. Rather, it is enemy models are taken Out of Action while they are within 1\" of one that is constantly being strengthened, a friendly Combat Biologist. sharpened by knowledge and experience.",
+      "rulesText": "Glorious Deed: completed when 3 or more enemy models are taken Out of Action while within 1\" of a friendly Combat Biologist.",
       "rulesVersion": "1.1",
       "sourcePdf": "Mercenaries-Compendium.pdf"
     },
@@ -19579,7 +19586,7 @@
     "ab_gnashingandtearing": {
       "id": "ab_gnashingandtearing",
       "name": "Gnashing and Tearing",
-      "rulesText": "A Gregori Gula can make a Melee Attack with the +1 INJURY DICE, INFECTION MARKERS and CLEAVE 2 Keywords even though it does not have a Melee Weapon. In addition, if a Gregori Gula made a charge move earlier in the same Activation, replace the CLEAVE 2 Keyword with the CLEAVE 3 Keyword for any Melee Attacks it makes during that Activation",
+      "rulesText": "May make unarmed Melee Attacks with +1 INJURY DICE, INFECTION MARKERS, and CLEAVE 2 (upgrading to CLEAVE 3 during an Activation in which it charged).",
       "rulesVersion": "1.0.2",
       "sourcePdf": "The-Great-Hunger-1.0.2.pdf"
     },
@@ -19600,7 +19607,7 @@
     "ab_goeticmagick": {
       "id": "ab_goeticmagick",
       "name": "Goetic Magick",
-      "rulesText": "A Goetic Warlock uses Goetic Spells and can take Cast Spell ACTIONS (▶ see Goetic Spells in the Court's Goetic Warlocks are nightmarish creations Special Rules, page 227). The way it pays the cost for its spells is forged in the death factories of the Third determined by Warband as follows: Circle of Hell. Captured priests, prophets, When taken in a Heretic Legions Warband, Goetic Warlocks vicars, rectors, and monks are tortured in use BLOOD MARKERS next to enemy models or friendly fiendish machines that burn away their Wretched models in place of SIN MARKERS when paying flesh with hellfire, encasing their still-living their Spell's cost. skeletons in infernal suits of armour, and When taken in a Court of the Seven-Headed Serpent stamping them with Goetic runes. The Warband, Goetic Warlocks have the Mortal Suffering and process is so agonising that the victims, Perversion of God's Law special rules (see SIN MARKERS in driven by desperation, willingly enter into the Court's Special Rules). demonic pacts, seeking an end to their When taken in a Warband Variant of the Court, Goetic unbearable suffering. Thus, a new Goetic Warlocks have that Variant's replacement rule for Warlock is born, now a ruthless predator, Mortal Suffering. driven to hunt the very mortals they once",
+      "rulesText": "Casts Goetic Spells via Cast Spell ACTIONS. In Heretic Legions, pays spell costs using BLOOD MARKERS on enemies or friendly Wretched; in Court warbands, uses Mortal Suffering (or the Variant's replacement) and Perversion of God's Laws.",
       "rulesVersion": "1.1",
       "sourcePdf": "Mercenaries-Compendium.pdf"
     },
@@ -19649,14 +19656,14 @@
     "ab_infectedproboscis": {
       "id": "ab_infectedproboscis",
       "name": "Infected Proboscis",
-      "rulesText": "A Herald of Beelzebub can make a Melee Attack with the INFECTION MARKERS Keyword even though it does not have a Melee Weapon. If a Melee Attack made by a Herald of Beelzebub causes any INFECTION MARKERS to be placed next to the target model, you can remove up to 1 BLOOD MARKER from the attacking Herald Some victims of the Cult of the Black Grail of Beelzebub. suffer a far worse fate than becoming a",
+      "rulesText": "May make unarmed Melee Attacks with INFECTION MARKERS. Whenever its Melee Attack places any INFECTION MARKERS on the target, remove up to 1 BLOOD MARKER from this Herald.",
       "rulesVersion": "1.1",
       "sourcePdf": "The-Cult-of-the-Black-Grail-Compendium.pdf"
     },
     "ab_infestedcarcasses": {
       "id": "ab_infestedcarcasses",
       "name": "Infested Carcasses",
-      "rulesText": "A Grail Hound can add the INFECTION from the body of Beelzebub himself. Their MARKERS Keyword to its Melee Attacks at a cost of unholy mission is to prowl No Man's Land 5 Ducats each. and spread disease and pestilence in the name of their dark master. Teeth & Claws: A Grail Hound can make a Melee Attack even though it does not have a Melee Weapon.",
+      "rulesText": "Upgrade (+5 Ducats): adds the INFECTION MARKERS keyword to this Grail Hound's Melee Attacks.",
       "rulesVersion": "1.1",
       "sourcePdf": "The-Cult-of-the-Black-Grail-Compendium.pdf"
     },
@@ -19754,7 +19761,7 @@
     "ab_maddeningbuzzing": {
       "id": "ab_maddeningbuzzing",
       "name": "Maddening Buzzing",
-      "rulesText": "Up to 1 Herald of Beelzebub model can Thrall. They are bestowed with the black have the Maddening Buzzing ability at a cost of +10 Ducats . Success honour of being melded with hell-flies, Rolls taken for enemy models within 8\" of a model with this growing into a grotesque winged insect ability become Risky Success Rolls (there is no additional effect made of bloated flesh. After this torturous if they are Risky Success Rolls already). metamorphosis they take to the air as Heralds of Beelzebub, the winged squires",
+      "rulesText": "Upgrade (0-1 Herald, +10 Ducats): all Success Rolls taken by enemy models within 8\" become Risky Success Rolls (no extra effect if already Risky).",
       "rulesVersion": "1.1",
       "sourcePdf": "The-Cult-of-the-Black-Grail-Compendium.pdf",
       "aura": {
@@ -19765,7 +19772,7 @@
     "ab_martialprowess": {
       "id": "ab_martialprowess",
       "name": "Martial Prowess",
-      "rulesText": "Mamluks are disciples of furūsiyya, the knightly not return victorious, and instead the slaves discipline passed on through generations, they practice ceaselessly of Jahannam swept through Sinai like an and thus have few equals. The Mamluk's Greatsword does not have evil wind, razing Alexandria and Cairo to the HEAVY Keyword, and the Jezzail carried by a Mamluk Faris the ground. The surviving Mamluks fought has the ASSAULT Keyword and Shield Combo stipulation. bitterly to protect their homes, but to no avail.",
+      "rulesText": "The Mamluk Faris's Great Sword does not have HEAVY, and its Jezzail gains ASSAULT and the Shield Combo stipulation.",
       "rulesVersion": "1.1",
       "sourcePdf": "Mercenaries-Compendium.pdf"
     },
@@ -19818,7 +19825,7 @@
     "ab_parasitehost": {
       "id": "ab_parasitehost",
       "name": "Parasite Host",
-      "rulesText": "Whenever a Melee Attack made by a Corpse Guards, bodyguards and squires to the Guard causes any BLOOD MARKERS or INFECTION nobility of the Order of the Fly. If they MARKERS to be placed next to the target, you can remove up serve with distinction, they may one day to 1 BLOOD MARKER OR INFECTION MARKER from take the place of those they protect - but the attacking Corpse Guard model. surviving their battlefield role is not their",
+      "rulesText": "Whenever a Melee Attack by this Corpse Guard places any BLOOD or INFECTION MARKERS on the target, remove up to 1 BLOOD or INFECTION MARKER from this Corpse Guard.",
       "rulesVersion": "1.1",
       "sourcePdf": "The-Cult-of-the-Black-Grail-Compendium.pdf"
     },
@@ -19853,7 +19860,7 @@
     "ab_plagueknightranks": {
       "id": "ab_plagueknightranks",
       "name": "Plague Knight Ranks",
-      "rulesText": "Each Plague Knight in a Warband can be given one of the following Plague Knight Ranks at the indicated Ranking lowest in the nobility of the Black cost in Ducats : Grail, these great armoured warriors Knight Companion of the Fly (5 Ducats ): Add +1 DICE to were once truly depraved worshippers of either the Ranged or the Melee Characteristic of this Beelzebub. When the Cult of the Black Grail came for them, they willingly Plague Knight (you can choose which of the Characteristics to increase). submitted to the authority of the Lord of Knight of the Rotten Cross (5 Ducats , Limit: 1): You can Flies. As a result they retain a semblance of purchase 1 Ranged Weapon or 1 Melee Weapon from sentience and the ability to wield weapons the New Antioch or Heretic Legions Armoury Tables for as they did in life. They aspire to win favour in the eyes of Beelzebub and one day this model. Any stipulations that apply to the Weapon must be followed (so there is no point in taking a Weapon be promoted in the hierarchy of the Order that can only be used by a specific model). The Weapon of the Fly. cannot be sold or reallocated in the Quartermaster Step of the Campaign Phase, but can be replaced if it is lost for any reason. Plague Almoner (10 Ducats ): If you convert an Injury Roll into a Bloodbath Roll for an attack made by this Plague Knight, the cost in BLOOD MARKERS and/or INFECTION MARKERS of the Bloodbath Roll is reduced by 1.",
+      "rulesText": "Each Plague Knight may buy 1 Rank: Knight Companion of the Fly (+5D: +1D Ranged or Melee), Knight of the Rotten Cross (+5D, Limit 1: 1 weapon from New Antioch or Heretic Armoury), or Plague Almoner (+10D: Bloodbath costs 1 fewer Blood/Infection Marker).",
       "rulesVersion": "1.1",
       "sourcePdf": "The-Cult-of-the-Black-Grail-Compendium.pdf"
     },
@@ -19874,7 +19881,7 @@
     "ab_prizespecimens": {
       "id": "ab_prizespecimens",
       "name": "Prize Specimens",
-      "rulesText": "When a Combat Biologist takes an enemy model For the Faithful, Combat Biologists are one with the DEMONIC and/or BLACK GRAIL Keyword Out of of the many whetstones upon which this Action with a Melee attack, place 1 BLESSING MARKER beside sharpening occurs, travelling to the miseries the Combat Biologist. of No Man's Land to capture the enemies of the Almighty, or yield as much data as",
+      "rulesText": "When this Combat Biologist takes an enemy DEMONIC or BLACK GRAIL model Out of Action with a Melee Attack, place 1 BLESSING MARKER on this Combat Biologist.",
       "rulesVersion": "1.1",
       "sourcePdf": "Mercenaries-Compendium.pdf"
     },
@@ -19916,7 +19923,7 @@
     "ab_resurrection": {
       "id": "ab_resurrection",
       "name": "Resurrection",
-      "rulesText": "If a Trench Pilgrim is killed after a game (▶ see fight the Heretic Legions. Pilgrims wear the Campaign rules in the Trench Crusade Rulebook), they can the iron capirote to insulate their minds be resurrected in the following Quartermaster Step as a Martyr from the horrors of war. Penitent with the Martyr Penitent Profile at a cost of 45 Ducats . Add -1 INJURY DICE to Injury Rolls for a Martyr Penitent. A Martyr Penitent keeps their Battlekit and Zealot Strength if the ability was purchased, but loses any Scars, Experience, and Advancements. Martyrdom Pills have no effect on a Martyr Penitent model.",
+      "rulesText": "A slain Trench Pilgrim may be resurrected in the Quartermaster Step for 45 Ducats as a Martyr Penitent (+1D Melee, -1 INJURY DICE against incoming Injury Rolls; keeps Battlekit and Zealot Strength, loses Scars/XP/Skills; unaffected by Martyrdom Pills).",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Pilgrims-Compendium.pdf"
     },
@@ -19944,14 +19951,14 @@
     "ab_slow": {
       "id": "ab_slow",
       "name": "Slow",
-      "rulesText": "Treat a Scripture Guardian as having a Movement remain shrouded in mystery, though Characteristic of 3\"/Infantry when it takes a Dash ACTION. rumours suggest they were created by the great masters of Kabbalah. Accounts",
+      "rulesText": "Treats its Movement Characteristic as 3\"/Infantry when taking a Dash ACTION.",
       "rulesVersion": "1.1",
       "sourcePdf": "Mercenaries-Compendium.pdf"
     },
     "ab_specialtraining": {
       "id": "ab_specialtraining",
       "name": "Special Training",
-      "rulesText": "You may give each Trench Dog of the Red Brigade one of the following Abilities at a cost of 5 Ducats:",
+      "rulesText": "Each Red Brigade Trench Dog may buy 1 training upgrade for +5 Ducats: Attack Dog (+1D Melee), Guard Dog (Limit 1: blocks Infiltrators within 16\" and charges unseen targets), or Mercy Dog (Limit 2: carries Medi-kit and drags Down allies at half Movement).",
       "rulesVersion": "1.0.2",
       "sourcePdf": "The-Red-Brigade-1.0.2.pdf"
     },
@@ -19965,7 +19972,7 @@
     "ab_strengththroughpain": {
       "id": "ab_strengththroughpain",
       "name": "Strength through Pain",
-      "rulesText": "Add +1 DICE to the Crimson Communicant's Melee characteristic for each BLOOD MARKER currently placed next to it.In addition, your opponent cannot spend a Crimson Communicant's BLOOD MARKERS to add - DICE to a Success Roll for a Fight ACTION.",
+      "rulesText": "+1 DICE to Melee per BLOOD MARKER on this model. Opponents cannot spend this model's BLOOD MARKERS to penalize its Fight Success Rolls.",
       "rulesVersion": "1.0.2",
       "sourcePdf": "The-Red-Brigade-1.0.2.pdf"
     },
@@ -19979,7 +19986,7 @@
     "ab_swornbrethren": {
       "id": "ab_swornbrethren",
       "name": "Sworn Brethren",
-      "rulesText": "When you recruit a Mamluk Faris to your Too proud to abandon their ancestral soil Warband, before adding it to your roster, you can say it will form to darkness, some among the last Mamluks a FIRETEAM with 1 other model from your Warband that has refused the call to migrate beyond the Iron the ELITE Keyword. Both of the models gain the FIRETEAM Wall. Instead, they dispersed across the Keyword. Note that the Mamluk Faris's FIRETEAM is in lands they once ruled, determined to fight addition to any other FIRETEAMS your Warband can have, and on, waging a hidden war that has raged that if a Mamluk Faris is in a FIRETEAM with a model from ever since. a New Antioch Warband, then only the model from the New Antioch Warband can use the Concentrated Attack special rule. To this day, the Mamluk knights play a deadly game of shadow and steel. They strike",
+      "rulesText": "When recruited, may form an extra FIRETEAM with 1 friendly ELITE model (in New Antioch warbands, only the New Antioch partner may use Concentrated Attack).",
       "rulesVersion": "1.1",
       "sourcePdf": "Mercenaries-Compendium.pdf"
     },
@@ -20000,14 +20007,14 @@
     "ab_temporalfugue": {
       "id": "ab_temporalfugue",
       "name": "Temporal Fugue",
-      "rulesText": "Add -1 DICE to rolls for Ranged Attacks and Melee Attacks that target an Observer. This order of warrior monks lives in",
+      "rulesText": "-1 DICE to Ranged and Melee Attack Success Rolls targeting this Observer.",
       "rulesVersion": "1.1",
       "sourcePdf": "Mercenaries-Compendium.pdf"
     },
     "ab_thedogsofwar": {
       "id": "ab_thedogsofwar",
       "name": "The Dogs of War",
-      "rulesText": "A Trench Dog of the Red Brigade cannot be Promoted. Note that Trench Dogs of the Red Brigade are valued members of the Warbands in which they serve, and are therefore counted as part of the Warband for the purposes of Morale Checks",
+      "rulesText": "Cannot be Promoted to ELITE, but counts as part of the Warband for Morale Checks.",
       "rulesVersion": "1.0.2",
       "sourcePdf": "The-Red-Brigade-1.0.2.pdf"
     },
@@ -20053,7 +20060,7 @@
     "ab_unholygut": {
       "id": "ab_unholygut",
       "name": "Unholy Gut",
-      "rulesText": "A Gregori Gula can have the Vomitus Ranged Weapon at a cost of 40 Ducats . This weapon cannot be lost or removed during the campaign for any reason. Vomitus| 40 Ducats | Gregori Gula only. Type Range",
+      "rulesText": "May purchase the Vomitus innate Ranged Weapon for 40 Ducats (cannot be lost or removed during a campaign).",
       "rulesVersion": "1.0.2",
       "sourcePdf": "The-Great-Hunger-1.0.2.pdf"
     },
@@ -20078,7 +20085,7 @@
     "ab_voiceofgodaction": {
       "id": "ab_voiceofgodaction",
       "name": "Voice of God ACTION",
-      "rulesText": "An Observer can take a Voice of absolute solitude, honing their minds and bodies to become living weapons of God ACTION. If they do so, take a Risky Success Roll for the Observer. If the roll is a Success or Critical Success, pick 1 model the Hand of God. Once a soldier joins the (friend or foe), anywhere on the battlefield, that has not been order, they rarely leave the Temple of the Activated this Turn. The Observer's Activation then ends, and the Word, the sole exception being when they other model's Activation immediately begins. are summoned to the battlefield, where their unique abilities can decisively shift",
+      "rulesText": "Risky ACTION: on Success, choose 1 unactivated model (friend or foe) anywhere on the battlefield; the Observer's Activation ends and the chosen model Activates immediately.",
       "rulesVersion": "1.1",
       "sourcePdf": "Mercenaries-Compendium.pdf"
     },
@@ -20109,6 +20116,118 @@
       "rulesText": "Up to 1 Trench Pilgrim or Martyr Penitent can have the STRONG Keyword at a cost of +5 Ducats . In addition, change the base size of the model to 32mm.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Pilgrims-Compendium.pdf"
+    },
+    "ab_abioticlife": {
+      "id": "ab_abioticlife",
+      "name": "Abiotic Life",
+      "rulesText": "Incoming Injury Rolls with the GAS keyword targeting this Artillery Witch suffer -1 INJURY DICE.",
+      "rulesVersion": "1.1",
+      "sourcePdf": "Heretic-Legions-Compendium.pdf"
+    },
+    "ab_ariseandbehealed": {
+      "id": "ab_ariseandbehealed",
+      "name": "Arise and be Healed! ACTION",
+      "rulesText": "Risky ACTION: on Success, pick this Trench Cleric or 1 friendly model within 3\"; it stands up at no movement cost and removes up to D3 BLOOD and/or INFECTION MARKERS.",
+      "rulesVersion": "1.1",
+      "sourcePdf": "The-Principality-of-New-Antioch-Compendium.pdf"
+    },
+    "ab_countercharge": {
+      "id": "ab_countercharge",
+      "name": "Counter-Charge",
+      "rulesText": "+1 DICE to Melee Attacks made by a Dervish that completed a Charge ACTION earlier in the same Activation.",
+      "rulesVersion": "1.1",
+      "sourcePdf": "The-Sultanate-of-the-Iron-Wall-Compendium.pdf"
+    },
+    "ab_detonatingmines": {
+      "id": "ab_detonatingmines",
+      "name": "Detonating Mines",
+      "rulesText": "When a model without NEGATE MINED contacts a MINED marker or terrain piece, resolve a SHRAPNEL Injury Roll against it and remove MINED (FLYING models trigger it only if ending a move in contact).",
+      "rulesVersion": "1.1",
+      "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
+    },
+    "ab_goetics_knight": {
+      "id": "ab_goetics_knight",
+      "name": "Goetic Power",
+      "rulesText": "Starts with the Blood Magic Goetic Spell and may learn up to 1 additional Goetic Power.",
+      "rulesVersion": "1.1",
+      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf"
+    },
+    "ab_goetics_praetor": {
+      "id": "ab_goetics_praetor",
+      "name": "Goetic Power",
+      "rulesText": "May learn up to 2 Goetic Powers from the Court or Warband Variant Goetic list.",
+      "rulesVersion": "1.1",
+      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf"
+    },
+    "ab_goetics_sorcerer": {
+      "id": "ab_goetics_sorcerer",
+      "name": "Goetic Magic",
+      "rulesText": "Starts with the Burning Inferno Goetic Spell and may learn up to 3 additional Goetic Powers.",
+      "rulesVersion": "1.1",
+      "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf"
+    },
+    "ab_limitedupgrades": {
+      "id": "ab_limitedupgrades",
+      "name": "Golem's Limit",
+      "rulesText": "Book of Golems Homunculus: starts with Human Hands plus up to 50 Ducats of free Alchemical Formulas, gains GOLEM and UNPROMOTABLE, and cannot receive additional Alchemical Formulas later.",
+      "rulesVersion": "1.1",
+      "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
+    },
+    "ab_mehteran": {
+      "id": "ab_mehteran",
+      "name": "Mehterân",
+      "rulesText": "+1 DICE to Dash Risky Rolls while within 4\" of a friendly Musical Instrument or Regimental Kaşık (total +2 DICE including Fanfare).",
+      "rulesVersion": "1.1",
+      "sourcePdf": "The-Sultanate-of-the-Iron-Wall-Compendium.pdf"
+    },
+    "ab_morewormthanman": {
+      "id": "ab_morewormthanman",
+      "name": "More Worm Than Man",
+      "rulesText": "Opponents cannot spend a Desiccated Husk's INFECTION MARKERS except to convert an Injury Roll into a Bloodbath Roll.",
+      "rulesVersion": "1.0.2",
+      "sourcePdf": "The-Great-Hunger-1.0.2.pdf"
+    },
+    "ab_packloyalty": {
+      "id": "ab_packloyalty",
+      "name": "Fierce Loyalty",
+      "rulesText": "This Trench Companion inherits the Faction Keyword of its owning model.",
+      "rulesVersion": "1.1",
+      "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
+    },
+    "ab_rapidredeployment": {
+      "id": "ab_rapidredeployment",
+      "name": "Rapid Redeployment",
+      "rulesText": "After both Warbands finish deploying (before Infiltrators deploy), you may redeploy any friendly model using the scenario's deployment rules.",
+      "rulesVersion": "1.1",
+      "sourcePdf": "The-Sultanate-of-the-Iron-Wall-Compendium.pdf"
+    },
+    "ab_whirlingdervishes": {
+      "id": "ab_whirlingdervishes",
+      "name": "Whirling Dervishes",
+      "rulesText": "-1 DICE to Ranged Attack Success Rolls targeting this Dervish.",
+      "rulesVersion": "1.1",
+      "sourcePdf": "The-Sultanate-of-the-Iron-Wall-Compendium.pdf"
+    },
+    "rl_fastaslightning": {
+      "id": "rl_fastaslightning",
+      "name": "Fast as Lightning",
+      "rulesText": "+1 DICE to Risky Success Rolls when models in a Heretic Naval Raiders Warband take a Dash ACTION.",
+      "rulesVersion": "1.1",
+      "sourcePdf": "Heretic-Naval-Raiders-Compendium.pdf"
+    },
+    "rl_marksmanshipoftheironwall": {
+      "id": "rl_marksmanshipoftheironwall",
+      "name": "Marksmanship of the Iron Wall",
+      "rulesText": "Defenders of the Iron Wall models gain +2 DICE (instead of +1 DICE) on Ranged Attacks benefiting from Elevated Position.",
+      "rulesVersion": "1.1",
+      "sourcePdf": "The-Sultanate-of-the-Iron-Wall-Compendium.pdf"
+    },
+    "rl_siegejezzailteams": {
+      "id": "rl_siegejezzailteams",
+      "name": "Siege Jezzail Teams",
+      "rulesText": "+1 DICE to Ranged Attack Success Rolls made with a Siege Jezzail while a friendly model is within 1\" of the shooter.",
+      "rulesVersion": "1.1",
+      "sourcePdf": "The-Sultanate-of-the-Iron-Wall-Compendium.pdf"
     }
   },
   "upgrades": {
@@ -20191,7 +20310,7 @@
     "up_cravenvassalage": {
       "id": "up_cravenvassalage",
       "name": "Craven Vassalage",
-      "rulesText": "",
+      "rulesText": "Innate upgrade: increases base to 50mm, grants 6\"/Flying, and grants either Beacon of Corruption (Pledged to Leviathan) or bonus Burning Inferno spell (Pledged to Moloch).",
       "powerKind": "ability",
       "cost": 5,
       "currency": "glory",
@@ -20489,7 +20608,7 @@
     "up_goeticportal": {
       "id": "up_goeticportal",
       "name": "Goetic Portal",
-      "rulesText": "ACTION. In addition, place You must take a Cast Spell ACTION with the Goetic Warlock in order for it to cast this 1 BLOOD MARKER next spell. If you do so, pick up the Goetic Warlock and deploy it anywhere on the battlefield to enemy models that Activate within 6\" of the location it originally occupied (measured from the centre of its base to the within 1\" of a Goetic Warlock. centre of its base). This does not count as moving or retreating for the purposes of other rules. In addition, if the Goetic Warlock is within 1\" of any enemy models on a 32mm base or smaller, then the Goetic Warlock can take 1 of the enemy models with them. If you do so, you must deploy the Goetic Warlock first and then deploy the enemy model within 1\" of the Goetic Warlock. If you cannot deploy the enemy model within 1\" of the Goetic Warlock due to terrain or other models, then the enemy model stays in its original location. Note that unlike the normal rules for model placement, you can deploy the enemy model within 1\" of the Goetic Warlock in such a manner that it would fall.",
+      "rulesText": "Cast Spell ACTION (Cost 2): redeploy the Goetic Warlock within 6\" of its starting centre (does not count as moving or retreating). May carry 1 engaged enemy on a 32mm or smaller base and place it within 1\" of the destination (even where it would fall).",
       "powerKind": "spell",
       "cost": null,
       "currency": null,
@@ -20518,7 +20637,7 @@
     "up_hornofluxuria": {
       "id": "up_hornofluxuria",
       "name": "Horn of Luxuria",
-      "rulesText": "",
+      "rulesText": "Lust models may spend 1 SIN MARKER for +1 DICE on Dash Risky Rolls while bearer is on the board. Non-ARTIFICIAL Down enemies within 4\" must pass a Success Roll to stand up.",
       "powerKind": "ability",
       "cost": 30,
       "currency": "ducats",
@@ -20549,7 +20668,7 @@
     "up_lanceofasmoday": {
       "id": "up_lanceofasmoday",
       "name": "Lance of Asmoday",
-      "rulesText": "",
+      "rulesText": "2-Handed ranged weapon (ASSAULT, CUMBERSOME, IGNORE LONG RANGE, +1 DICE). On Success, forces target D6\" directly toward the shooter before Injury; on Critical Success, enemies within 2\" of target (including target) are taken Down.",
       "powerKind": "ability",
       "cost": 30,
       "currency": "ducats",
@@ -20641,7 +20760,7 @@
     "up_shroudofbalak": {
       "id": "up_shroudofbalak",
       "name": "Shroud of Balak",
-      "rulesText": "",
+      "rulesText": "Grants TOUGH; bearer cannot take Dash ACTIONS. Once per Activation after casting a Goetic Spell once, may take a second Cast Spell ACTION to cast that same spell again (paying its Sin cost each time).",
       "powerKind": "ability",
       "cost": 50,
       "currency": "ducats",
@@ -20729,720 +20848,1170 @@
       "rulesVersion": "1.1",
       "sourcePdf": "The-Court-of-the-Seven-Headed-Serpent-Compendium.pdf",
       "factionId": "fc_courtofthesevenheadedserpent_fv_thehighcathedraofpride"
+    },
+    "up_alchemicalformulae_additionalarm": {
+      "id": "up_alchemicalformulae_additionalarm",
+      "name": "Additional Arm",
+      "cost": 15,
+      "currency": "ducats",
+      "powerKind": "upgrade",
+      "rulesText": "Adds CLEAVE 2 to Pummelling Blows. With Human Hands, grants an extra 1-Handed Melee and 1-Handed Ranged hand, lets Fight swing each Melee weapon once (Off-Hand penalty on the last), and lets Shoot fire up to two Ranged weapons.",
+      "rulesVersion": "1.1",
+      "sourcePdf": "The-Sultanate-of-the-Iron-Wall-Compendium.pdf"
+    },
+    "up_alchemicalformulae_elementalresistance": {
+      "id": "up_alchemicalformulae_elementalresistance",
+      "name": "Elemental Resistance",
+      "cost": 40,
+      "currency": "ducats",
+      "powerKind": "upgrade",
+      "rulesText": "Grants NEGATE FIRE and NEGATE GAS, plus -1 INJURY DICE against incoming FIRE or GAS Injury Rolls.",
+      "rulesVersion": "1.1",
+      "sourcePdf": "The-Sultanate-of-the-Iron-Wall-Compendium.pdf"
+    },
+    "up_alchemicalformulae_enslavedmind": {
+      "id": "up_alchemicalformulae_enslavedmind",
+      "name": "Enslaved Mind",
+      "cost": 10,
+      "currency": "ducats",
+      "powerKind": "upgrade",
+      "rulesText": "Grants FIRETEAM to this Homunculus and 1 other friendly model (that partner may only form a Fireteam with this Homunculus).",
+      "rulesVersion": "1.1",
+      "sourcePdf": "The-Sultanate-of-the-Iron-Wall-Compendium.pdf"
+    },
+    "up_alchemicalformulae_gargantuansize": {
+      "id": "up_alchemicalformulae_gargantuansize",
+      "name": "Gargantuan Size",
+      "cost": 20,
+      "currency": "ducats",
+      "powerKind": "upgrade",
+      "rulesText": "Requires Human Hands, Inhuman Strength, and Massive Size. Increases base to 60mm and allows equipping 1 Brazen Bull-only Weapon.",
+      "rulesVersion": "1.1",
+      "sourcePdf": "The-Sultanate-of-the-Iron-Wall-Compendium.pdf"
+    },
+    "up_alchemicalformulae_hawkeyes": {
+      "id": "up_alchemicalformulae_hawkeyes",
+      "name": "Hawk Eyes",
+      "cost": 10,
+      "currency": "ducats",
+      "powerKind": "upgrade",
+      "rulesText": "Sets Ranged Characteristic to +1 DICE. Incompatible with Hypnotic Eyes unless the Homunculus also has Two Heads.",
+      "rulesVersion": "1.1",
+      "sourcePdf": "The-Sultanate-of-the-Iron-Wall-Compendium.pdf"
+    },
+    "up_alchemicalformulae_humanhands": {
+      "id": "up_alchemicalformulae_humanhands",
+      "name": "Human Hands",
+      "cost": 10,
+      "currency": "ducats",
+      "powerKind": "upgrade",
+      "rulesText": "Allows equipping Iron Sultanate Ranged/Melee Weapons and Trench/Fire Shields (cannot combine with Wings; disables Pummelling Blows while carrying Melee Weapons).",
+      "rulesVersion": "1.1",
+      "sourcePdf": "The-Sultanate-of-the-Iron-Wall-Compendium.pdf"
+    },
+    "up_alchemicalformulae_hypnoticeyes": {
+      "id": "up_alchemicalformulae_hypnoticeyes",
+      "name": "Hypnotic Eyes",
+      "cost": 15,
+      "currency": "ducats",
+      "powerKind": "upgrade",
+      "rulesText": "-1 DICE to Melee Attacks targeting this Homunculus (ignored by Sniper Priests and BLACK GRAIL models). Requires Two Heads to combine with Hawk Eyes.",
+      "rulesVersion": "1.1",
+      "sourcePdf": "The-Sultanate-of-the-Iron-Wall-Compendium.pdf"
+    },
+    "up_alchemicalformulae_inhumanstrength": {
+      "id": "up_alchemicalformulae_inhumanstrength",
+      "name": "Inhuman Strength",
+      "cost": 15,
+      "currency": "ducats",
+      "powerKind": "upgrade",
+      "rulesText": "Grants STRONG, sets Melee Characteristic to +1 DICE, and increases base size to 32mm.",
+      "rulesVersion": "1.1",
+      "sourcePdf": "The-Sultanate-of-the-Iron-Wall-Compendium.pdf"
+    },
+    "up_alchemicalformulae_massivesize": {
+      "id": "up_alchemicalformulae_massivesize",
+      "name": "Massive Size",
+      "cost": 30,
+      "currency": "ducats",
+      "powerKind": "upgrade",
+      "rulesText": "Grants TOUGH and increases base size to 50mm (incompatible with Wings).",
+      "rulesVersion": "1.1",
+      "sourcePdf": "The-Sultanate-of-the-Iron-Wall-Compendium.pdf"
+    },
+    "up_alchemicalformulae_regenerativetissue": {
+      "id": "up_alchemicalformulae_regenerativetissue",
+      "name": "Regenerative Tissue",
+      "cost": 25,
+      "currency": "ducats",
+      "powerKind": "upgrade",
+      "rulesText": "Grants the REGENERATE 1 keyword (remove 1 BLOOD MARKER at start of Activation).",
+      "rulesVersion": "1.1",
+      "sourcePdf": "The-Sultanate-of-the-Iron-Wall-Compendium.pdf"
+    },
+    "up_alchemicalformulae_sealofsolomon": {
+      "id": "up_alchemicalformulae_sealofsolomon",
+      "name": "Seal of Solomon",
+      "cost": 10,
+      "currency": "ducats",
+      "powerKind": "upgrade",
+      "rulesText": "Allows this Takwin Homunculus to equip Equipment from the Iron Sultanate Armoury.",
+      "rulesVersion": "1.1",
+      "sourcePdf": "The-Sultanate-of-the-Iron-Wall-Compendium.pdf"
+    },
+    "up_alchemicalformulae_startlingspeed": {
+      "id": "up_alchemicalformulae_startlingspeed",
+      "name": "Startling Speed",
+      "cost": 10,
+      "currency": "ducats",
+      "powerKind": "upgrade",
+      "rulesText": "+1 DICE to Risky Success Rolls when this Homunculus takes a Dash ACTION.",
+      "rulesVersion": "1.1",
+      "sourcePdf": "The-Sultanate-of-the-Iron-Wall-Compendium.pdf"
+    },
+    "up_alchemicalformulae_terrifyingappearance": {
+      "id": "up_alchemicalformulae_terrifyingappearance",
+      "name": "Terrifying Appearance",
+      "cost": 10,
+      "currency": "ducats",
+      "powerKind": "upgrade",
+      "rulesText": "Grants the FEAR keyword (-1 DICE to incoming Melee Attacks and NEGATE FEAR).",
+      "rulesVersion": "1.1",
+      "sourcePdf": "The-Sultanate-of-the-Iron-Wall-Compendium.pdf"
+    },
+    "up_alchemicalformulae_twoheads": {
+      "id": "up_alchemicalformulae_twoheads",
+      "name": "Two Heads",
+      "cost": 5,
+      "currency": "ducats",
+      "powerKind": "upgrade",
+      "rulesText": "Allows this Homunculus to take both Hawk Eyes and Hypnotic Eyes.",
+      "rulesVersion": "1.1",
+      "sourcePdf": "The-Sultanate-of-the-Iron-Wall-Compendium.pdf"
+    },
+    "up_alchemicalformulae_wings": {
+      "id": "up_alchemicalformulae_wings",
+      "name": "Wings",
+      "cost": 30,
+      "currency": "ducats",
+      "powerKind": "upgrade",
+      "rulesText": "Changes Movement to 8\"/Flying and grants FLYING (incompatible with Human Hands and Massive Size).",
+      "rulesVersion": "1.1",
+      "sourcePdf": "The-Sultanate-of-the-Iron-Wall-Compendium.pdf"
+    },
+    "up_strain_graspingmaw": {
+      "id": "up_strain_graspingmaw",
+      "name": "Grasping Maw",
+      "cost": 15,
+      "currency": "ducats",
+      "powerKind": "upgrade",
+      "rulesText": "Grants Grasp Risky ACTION: on Success, pull 1 visible enemy within 12\" directly 3\" toward this model (stopping at models or Difficult/Dangerous/Impassable/climbable terrain; does not trigger free strikes).",
+      "rulesVersion": "1.0.2",
+      "sourcePdf": "The-Great-Hunger-1.0.2.pdf"
+    },
+    "up_strain_rottencutters": {
+      "id": "up_strain_rottencutters",
+      "name": "Rotten Cutters",
+      "cost": 10,
+      "currency": "ducats",
+      "powerKind": "upgrade",
+      "rulesText": "Great Hunger Strain (Matagot Hag & Ravenous): adds CLEAVE 2 to this model's Melee Attacks.",
+      "rulesVersion": "1.0.2",
+      "sourcePdf": "The-Great-Hunger-1.0.2.pdf"
+    },
+    "up_unendingstarvation": {
+      "id": "up_unendingstarvation",
+      "name": "Unending Starvation",
+      "cost": 10,
+      "currency": "ducats",
+      "powerKind": "upgrade",
+      "rulesText": "Great Hunger Strain: adds +1\" to this model's Movement Characteristic.",
+      "rulesVersion": "1.0.2",
+      "sourcePdf": "The-Great-Hunger-1.0.2.pdf"
+    },
+    "up_strain_devouringjaws": {
+      "id": "up_strain_devouringjaws",
+      "name": "Devouring Jaws",
+      "cost": 2,
+      "currency": "glory",
+      "powerKind": "upgrade",
+      "rulesText": "Great Hunger Strain (ELITE, Limit 1): grants Devour ACTION — unarmed Melee Attack with CRITICAL against an enemy within 1\"; if it fails to take the target Out of Action, place 1 BLOOD MARKER on the attacker.",
+      "rulesVersion": "1.0.2",
+      "sourcePdf": "The-Great-Hunger-1.0.2.pdf"
+    },
+    "up_strain_hellflyhost": {
+      "id": "up_strain_hellflyhost",
+      "name": "Hellfly Host",
+      "cost": 0,
+      "currency": "ducats",
+      "powerKind": "upgrade",
+      "rulesText": "Grail/Hunger Strain: replaces Movement with 6\"/Flying, gains FLYING, and loses Undead Fortitude.",
+      "rulesVersion": "1.1",
+      "sourcePdf": "The-Cult-of-the-Black-Grail-Compendium.pdf"
+    },
+    "up_strain_lockjawbite": {
+      "id": "up_strain_lockjawbite",
+      "name": "Lockjaw Bite",
+      "cost": 15,
+      "currency": "ducats",
+      "powerKind": "upgrade",
+      "rulesText": "Great Hunger Strain: when an enemy takes a Retreat ACTION from within 1\", place 1 INFECTION MARKER on it before free strikes.",
+      "rulesVersion": "1.0.2",
+      "sourcePdf": "The-Great-Hunger-1.0.2.pdf"
+    },
+    "up_strain_papillalhide": {
+      "id": "up_strain_papillalhide",
+      "name": "Papillal Hide",
+      "cost": 5,
+      "currency": "ducats",
+      "powerKind": "upgrade",
+      "rulesText": "Great Hunger Strain (Ravenous & Grail Hounds): does not require Line of Sight to declare a Charge ACTION.",
+      "rulesVersion": "1.0.2",
+      "sourcePdf": "The-Great-Hunger-1.0.2.pdf"
+    },
+    "up_strain_bolgiasgut": {
+      "id": "up_strain_bolgiasgut",
+      "name": "Bolgias Gut",
+      "cost": 10,
+      "currency": "ducats",
+      "powerKind": "upgrade",
+      "rulesText": "Grail Strain: grants Burst ACTION (or reaction when an enemy ends a move within 3\") hitting all visible models within 3\" with -1 INJURY DICE, GAS, and INFECTION MARKERS, then takes this model Out of Action.",
+      "rulesVersion": "1.1",
+      "sourcePdf": "The-Cult-of-the-Black-Grail-Compendium.pdf"
+    },
+    "up_strain_leechgrip": {
+      "id": "up_strain_leechgrip",
+      "name": "Leech Grip",
+      "cost": 7,
+      "currency": "ducats",
+      "powerKind": "upgrade",
+      "rulesText": "Grail Strain: sets Melee Characteristic to +0 DICE; enemies retreating from within 1\" suffer 1 BLOOD MARKER.",
+      "rulesVersion": "1.1",
+      "sourcePdf": "The-Cult-of-the-Black-Grail-Compendium.pdf"
+    },
+    "up_strain_tapewormthrong": {
+      "id": "up_strain_tapewormthrong",
+      "name": "Tapeworm Throng",
+      "cost": 10,
+      "currency": "ducats",
+      "powerKind": "upgrade",
+      "rulesText": "Grail Strain: -1 DICE to Short Range Ranged Attacks targeting this model (no effect if attacker has NEGATE FEAR).",
+      "rulesVersion": "1.1",
+      "sourcePdf": "The-Cult-of-the-Black-Grail-Compendium.pdf"
+    },
+    "up_plagueknightrankbutcherking": {
+      "id": "up_plagueknightrankbutcherking",
+      "name": "Butcher King",
+      "cost": 10,
+      "currency": "ducats",
+      "powerKind": "upgrade",
+      "rulesText": "Great Hunger Plague Knight Rank: gain +1 Glory at the end of a battle if this Plague Knight survives and took at least 1 enemy Out of Action with a Melee Attack.",
+      "rulesVersion": "1.0.2",
+      "sourcePdf": "The-Great-Hunger-1.0.2.pdf"
+    },
+    "up_plagueknightrankofferocity": {
+      "id": "up_plagueknightrankofferocity",
+      "name": "Knight of Twin Cleavers",
+      "cost": 5,
+      "currency": "ducats",
+      "powerKind": "upgrade",
+      "rulesText": "Great Hunger Plague Knight Rank: gains IGNORE OFF-HAND WEAPON and adds SHRAPNEL to all Melee Attacks.",
+      "rulesVersion": "1.0.2",
+      "sourcePdf": "The-Great-Hunger-1.0.2.pdf"
+    },
+    "up_plagueknightrankcompanionofthefeast": {
+      "id": "up_plagueknightrankcompanionofthefeast",
+      "name": "Knight Companion of the Feast",
+      "cost": 5,
+      "currency": "ducats",
+      "powerKind": "upgrade",
+      "rulesText": "Great Hunger Plague Knight Rank: friendly models within 3\" gain +1 DICE to Ravenous Infection Risky Rolls.",
+      "rulesVersion": "1.0.2",
+      "sourcePdf": "The-Great-Hunger-1.0.2.pdf"
+    },
+    "up_plagueknightrankcompanionofthefly": {
+      "id": "up_plagueknightrankcompanionofthefly",
+      "name": "Knight Companion of the Fly",
+      "cost": 5,
+      "currency": "ducats",
+      "powerKind": "upgrade",
+      "rulesText": "Plague Knight Rank: permanently adds +1 DICE to either Ranged or Melee Characteristic.",
+      "rulesVersion": "1.1",
+      "sourcePdf": "The-Cult-of-the-Black-Grail-Compendium.pdf"
+    },
+    "up_plagueknightrankrottencross": {
+      "id": "up_plagueknightrankrottencross",
+      "name": "Knight of the Rotten Cross",
+      "cost": 5,
+      "currency": "ducats",
+      "powerKind": "upgrade",
+      "rulesText": "Plague Knight Rank (Limit 1): may buy 1 Ranged or Melee Weapon from the New Antioch or Heretic Legions Armoury (cannot be sold or reallocated).",
+      "rulesVersion": "1.1",
+      "sourcePdf": "The-Cult-of-the-Black-Grail-Compendium.pdf"
+    },
+    "up_plagueknightrankplaguealmoner": {
+      "id": "up_plagueknightrankplaguealmoner",
+      "name": "Plague Almoner",
+      "cost": 10,
+      "currency": "ducats",
+      "powerKind": "upgrade",
+      "rulesText": "Plague Knight Rank: reduces the BLOOD/INFECTION MARKER cost to convert this model's Injury Rolls into Bloodbath Rolls by 1.",
+      "rulesVersion": "1.1",
+      "sourcePdf": "The-Cult-of-the-Black-Grail-Compendium.pdf"
+    },
+    "up_mirageoftime": {
+      "id": "up_mirageoftime",
+      "name": "Mirage of Time",
+      "cost": 15,
+      "currency": "ducats",
+      "powerKind": "upgrade",
+      "factionId": "fc_ironsultanate_fv_assassinsofalamut",
+      "rulesText": "Art of Assassination: -1 DICE to Success Rolls for attacks targeting this Assassin.",
+      "rulesVersion": "1.1",
+      "sourcePdf": "The-Sultanate-of-the-Iron-Wall-Compendium.pdf"
+    },
+    "up_secretpaths": {
+      "id": "up_secretpaths",
+      "name": "Secret Paths",
+      "cost": 10,
+      "currency": "ducats",
+      "powerKind": "upgrade",
+      "factionId": "fc_ironsultanate_fv_assassinsofalamut",
+      "rulesText": "Art of Assassination: may start in reserve (cannot Activate Turn 1) and deploy from Turn 2+ in contact with any battlefield edge >8\" from all enemies, then Activate normally.",
+      "rulesVersion": "1.1",
+      "sourcePdf": "The-Sultanate-of-the-Iron-Wall-Compendium.pdf"
+    },
+    "up_thunderboltofalamut": {
+      "id": "up_thunderboltofalamut",
+      "name": "Thunderbolt of Alamut",
+      "cost": 20,
+      "currency": "ducats",
+      "powerKind": "upgrade",
+      "factionId": "fc_ironsultanate_fv_assassinsofalamut",
+      "rulesText": "Art of Assassination: adds +2\" Movement and +1 DICE to Dash Success Rolls.",
+      "rulesVersion": "1.1",
+      "sourcePdf": "The-Sultanate-of-the-Iron-Wall-Compendium.pdf"
+    },
+    "up_hallucinogendisguise": {
+      "id": "up_hallucinogendisguise",
+      "name": "Hallucinogen Disguise",
+      "cost": 10,
+      "currency": "ducats",
+      "powerKind": "upgrade",
+      "factionId": "fc_ironsultanate_fv_assassinsofalamut",
+      "rulesText": "Art of Assassination: when deploying via INFILTRATOR, must stay >=8\" from enemies but ignores all other deployment restrictions (such as Line of Sight and Guard Dogs).",
+      "rulesVersion": "1.1",
+      "sourcePdf": "The-Sultanate-of-the-Iron-Wall-Compendium.pdf"
+    },
+    "up_heretictrooper_hereticlegionnaire": {
+      "id": "up_heretictrooper_hereticlegionnaire",
+      "name": "Heretic Legionnaire",
+      "cost": 10,
+      "currency": "ducats",
+      "powerKind": "upgrade",
+      "factionId": "fc_hereticlegion",
+      "rulesText": "Upgrades a Heretic Trooper to +1 DICE Ranged or +1 DICE Melee (Legionnaires cannot outnumber standard Heretic Troopers).",
+      "rulesVersion": "1.1",
+      "sourcePdf": "Heretic-Legions-Compendium.pdf"
+    },
+    "up_machinearmour": {
+      "id": "up_machinearmour",
+      "name": "Machine Armour",
+      "cost": 50,
+      "currency": "ducats",
+      "powerKind": "upgrade",
+      "factionId": "fc_newantioch",
+      "rulesText": "-3 Armour; increases base to 40mm minimum, cannot equip Trench Shield, Charge Bonus becomes D3\", and Standfast treats Down results as Minor Hit.",
+      "rulesVersion": "1.1",
+      "sourcePdf": "The-Principality-of-New-Antioch-Compendium.pdf"
+    },
+    "up_swissguard": {
+      "id": "up_swissguard",
+      "name": "Swiss Guard",
+      "cost": 0,
+      "currency": "ducats",
+      "powerKind": "upgrade",
+      "factionId": "fc_newantioch_fv_papalstatesinterventionforce",
+      "rulesText": "Papal States upgrade (Lieutenant and up to 4 models at no cost): grants the NEGATE FEAR keyword.",
+      "rulesVersion": "1.1",
+      "sourcePdf": "The-Principality-of-New-Antioch-Compendium.pdf"
     }
   },
   "advancements": {
     "sk_assassinate": {
       "id": "sk_assassinate",
       "name": "Assassinate",
-      "rulesText": "Add +1 DICE to rolls for attacks made by a model with this Skill if the target has not yet been",
+      "rulesText": "+1 DICE to attacks against enemy targets that have not yet Activated this Turn.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_athletic": {
       "id": "sk_athletic",
       "name": "Athletic",
-      "rulesText": "Add +1 DICE to Risky Success rolls for a model with this Skill when it Climbs, Jumps or makes a",
+      "rulesText": "+1 DICE to Risky Rolls for Climbing, Jumping, and Diving Charges, plus -1 INJURY DICE to Falling Injury Rolls.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_aureateskin": {
       "id": "sk_aureateskin",
       "name": "Aureate Skin",
-      "rulesText": "The model with this Skill is granted the",
+      "rulesText": "Each time a BLOOD MARKER is placed on this model, add +5 Ducats to your treasury.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_badcompany": {
       "id": "sk_badcompany",
       "name": "Bad Company",
-      "rulesText": "A Warband that includes a model with this Skill increases its maximum number of Elites to 7.",
+      "rulesText": "Raises Warband Elite cap from 6 to 7 during Promotions (max 1 model per Warband).",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_beelzebubswisdom": {
       "id": "sk_beelzebubswisdom",
       "name": "Beelzebub's Wisdom",
-      "rulesText": "Infested with the Black Grail, the",
+      "rulesText": "Enemies declaring a Charge against this model receive no Charge Bonus and move using only base Movement.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_blessedmurder": {
       "id": "sk_blessedmurder",
       "name": "Blessed Murder",
-      "rulesText": "If a Melee Attack made by a model with",
+      "rulesText": "Gain 1 BLESSING MARKER whenever this model takes an enemy Out of Action with a Melee Attack.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_blessingsofthewarriorsaint": {
       "id": "sk_blessingsofthewarriorsaint",
       "name": "Blessings of the Warrior Saint",
-      "rulesText": "A model with this Skill",
+      "rulesText": "Grants the BLESSED D3 keyword (deploy with D3 BLESSING MARKERS).",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_bloodsacrifice": {
       "id": "sk_bloodsacrifice",
       "name": "Blood Sacrifice",
-      "rulesText": "A model with this Skill can take a",
+      "rulesText": "Grants Sympathetic Exchange ACTION: on Success, transfer 1 BLOOD MARKER from this model to a visible non-ARTIFICIAL/BLACK GRAIL/DEMONIC model within 6\".",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_champion": {
       "id": "sk_champion",
       "name": "Champion",
-      "rulesText": "Melee Weapons that do not have the CLEAVE Keyword which are used by a model with this Skill",
+      "rulesText": "Melee Weapons without CLEAVE gain CLEAVE 2, with -1 DICE to the Success Roll of the second attack.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_circleback": {
       "id": "sk_circleback",
       "name": "Circle Back",
-      "rulesText": "Subtract 1 from your Exploration Roll.",
+      "rulesText": "Exploration Skill: subtract 1 from your Exploration Roll total.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_closequarterscombat": {
       "id": "sk_closequarterscombat",
       "name": "Close Quarters Combat",
-      "rulesText": "Add +1 DICE and +1 INJURY DICE to rolls for Melee Attacks made by a model",
+      "rulesText": "+1 DICE and +1 INJURY DICE to Melee Attacks while this model is in contact with a terrain piece.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_cockroachvitality": {
       "id": "sk_cockroachvitality",
       "name": "Cockroach Vitality",
-      "rulesText": "The opposing player cannot",
+      "rulesText": "Opponents cannot spend this model's BLOOD MARKERS for +1 INJURY DICE (they may still spend them for Bloodbath).",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_corrupttheearthaction": {
       "id": "sk_corrupttheearthaction",
       "name": "Corrupt the Earth ACTION",
-      "rulesText": "Take a Risky Success",
+      "rulesText": "Risky ACTION: on Success, swap base positions with 1 enemy model within 8\" (no swap if blocked).",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_crookeddice": {
       "id": "sk_crookeddice",
       "name": "Crooked Dice",
-      "rulesText": "Once per game, you can re-roll all of the",
+      "rulesText": "Once per game, re-roll all dice of 1 Success Roll for this model or 1 Injury Roll from its attack.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_davidandgoliath": {
       "id": "sk_davidandgoliath",
       "name": "David and Goliath",
-      "rulesText": "Add +1 DICE for a Melee Attack",
+      "rulesText": "+1 DICE to Melee Attacks against targets mounted on a 40mm or larger base.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_deceitofbeelzebub": {
       "id": "sk_deceitofbeelzebub",
       "name": "Deceit of Beelzebub",
-      "rulesText": "A model with this Skill can take a",
+      "rulesText": "Grants Corrupt the Earth Risky ACTION: on Success, swap positions with an enemy model within 8\" (if both bases fit).",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_disengage": {
       "id": "sk_disengage",
       "name": "Disengage",
-      "rulesText": "Enemy models cannot make free strikes against a model with this Skill.",
+      "rulesText": "Enemy models cannot make free strikes against this model when it retreats.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_divineprotectionaction": {
       "id": "sk_divineprotectionaction",
       "name": "Divine Protection ACTION",
-      "rulesText": "Take a Risky Success",
+      "rulesText": "Risky ACTION: on Success, gain FEAR until end of Turn and remove up to 1 BLOOD MARKER.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_dodge": {
       "id": "sk_dodge",
       "name": "Dodge",
-      "rulesText": "Add -1 DICE to rolls for Ranged Attacks that target a model with this Skill.",
+      "rulesText": "-1 DICE to Ranged Attack Success Rolls targeting this model.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_dragonslayer": {
       "id": "sk_dragonslayer",
       "name": "Dragonslayer",
-      "rulesText": "When you make an Injury Roll for",
+      "rulesText": "When making an Injury Roll for a Melee Attack, you may change one D6 result to a 6.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_duplicate": {
       "id": "sk_duplicate",
       "name": "Duplicate",
-      "rulesText": "After you make an Exploration Roll, select",
+      "rulesText": "Exploration Skill: after rolling, duplicate 1 Exploration Die result as an additional die.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_endurethesuffering": {
       "id": "sk_endurethesuffering",
       "name": "Endure the Suffering",
-      "rulesText": "A model with this Skill can suffer",
+      "rulesText": "May suffer 1 extra Battle Scar (4 total) before becoming Unfit for Duty.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_eternaldebt": {
       "id": "sk_eternaldebt",
       "name": "Eternal Debt",
-      "rulesText": "The Wretched of this Warband are",
+      "rulesText": "Friendly Wretched taken Out of Action automatically survive and make a full recovery after battle.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_extradice": {
       "id": "sk_extradice",
       "name": "Extra dice",
-      "rulesText": "Roll 1 extra Exploration Dice.",
+      "rulesText": "Exploration Skill: roll 1 extra Exploration Die.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_eyeofbeelzebub": {
       "id": "sk_eyeofbeelzebub",
       "name": "Eye of Beelzebub",
-      "rulesText": "The overwhelming mental",
+      "rulesText": "Grants Overwhelming Gaze ACTION: Success Roll forces 1 visible enemy in Cover within 24\" (not engaged) to move 1\" out of Cover while staying in LoS and >1\" from friendly models.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_eyesofthefly": {
       "id": "sk_eyesofthefly",
       "name": "Eyes of the Fly",
-      "rulesText": "A model with this Skill has the",
+      "rulesText": "Grants IGNORE COVER and IGNORE LONG RANGE.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_farshot": {
       "id": "sk_farshot",
       "name": "Far Shot",
-      "rulesText": "Add 6\" to the Range of the following Weapons when they are used by a model that has this Skill:",
+      "rulesText": "Adds +6\" Range to weapons with PISTOL or with \"Rifle\", \"Jezzail\", or \"Arquebus\" in their name.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_favouredbygod": {
       "id": "sk_favouredbygod",
       "name": "Favoured by God",
-      "rulesText": "At the end of each game, your",
+      "rulesText": "Grants +1 extra Glory at the end of each game in which this model is fielded.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_feastondisease": {
       "id": "sk_feastondisease",
       "name": "Feast on Disease",
-      "rulesText": "If the target of a Melee Attack made",
+      "rulesText": "Against melee targets with 1+ INFECTION MARKERS, Bloodbath costs 1 fewer BLOOD or INFECTION MARKER.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_fireandbrimstoneaction": {
       "id": "sk_fireandbrimstoneaction",
       "name": "Fire and Brimstone ACTION",
-      "rulesText": "Take a Success Roll",
+      "rulesText": "Success Roll ACTION: pick a visible ally within 18\" and resolve a FIRE Injury Roll on every model crossed by the 1mm line between both bases.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_friendsinhighplaces": {
       "id": "sk_friendsinhighplaces",
       "name": "Friends In High Places",
-      "rulesText": "A model with this Skill has the Re-roll Dice Exploration Skill (▶ see Exploration).",
+      "rulesText": "Grants the Re-roll Exploration Skill (re-roll up to 1 Exploration Die).",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_giftedfamiliar": {
       "id": "sk_giftedfamiliar",
       "name": "Gifted Familiar",
-      "rulesText": "Increase the limit of Goetic Powers",
+      "rulesText": "Increases this model's Goetic Power limit by +1 (even from 0) and waives the 1 Glory learning fee in the Quartermaster Step.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_gloryhound": {
       "id": "sk_gloryhound",
       "name": "Glory Hound",
-      "rulesText": "At the end of each game, your Warband receives 1 extra Glory for each model with this Skill that is",
+      "rulesText": "Grants +1 extra Glory at the end of each game in which this model was fielded.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_grailplague": {
       "id": "sk_grailplague",
       "name": "Grail Plague",
-      "rulesText": "At the start of each game, after",
+      "rulesText": "After deployment at the start of the game, place 1 INFECTION MARKER on 1 enemy model without BLACK GRAIL.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_gunslinger": {
       "id": "sk_gunslinger",
       "name": "Gunslinger",
-      "rulesText": "The following rules apply to a model with this Skill if it is armed with Ranged Weapons with the",
+      "rulesText": "With 2 PISTOL weapons, may make a Shoot ACTION with one and immediately Shoot with the other; all PISTOL weapons gain ASSAULT and IGNORE OFF-HAND WEAPON.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_hardasnails": {
       "id": "sk_hardasnails",
       "name": "Hard as Nails",
-      "rulesText": "The first time a model with this Skill suffers a Down result on the Injury Table, it is treated as a",
+      "rulesText": "The first time this model suffers a Down result on the Injury Table each game, treat it as No Effect instead.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_headshot": {
       "id": "sk_headshot",
       "name": "Headshot",
-      "rulesText": "Ranged Attacks made by a model with this Skill have the IGNORE ARMOUR Keyword if the",
+      "rulesText": "Ranged Attacks that score a Critical Success gain IGNORE ARMOUR.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_healingarts": {
       "id": "sk_healingarts",
       "name": "Healing Arts",
-      "rulesText": "You can re-roll the result on the Trauma",
+      "rulesText": "May re-roll this model's Trauma Table roll after a battle.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_hellfire": {
       "id": "sk_hellfire",
       "name": "Hellfire",
-      "rulesText": "A model with this Skill can take a Fire and",
+      "rulesText": "Grants Fire and Brimstone ACTION: on Success, pick a visible ally within 18\" and resolve a FIRE Injury Roll on every model crossed by the 1mm line between them.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_hipshot": {
       "id": "sk_hipshot",
       "name": "Hip Shot",
-      "rulesText": "Ranged Weapons used by a model with this Skill count as having the ASSAULT Keyword unless they",
+      "rulesText": "Ranged Weapons used by this model count as having the ASSAULT keyword.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_hunter": {
       "id": "sk_hunter",
       "name": "Hunter",
-      "rulesText": "Ranged Attacks made by a model with this Skill have the IGNORE COVER Keyword.",
+      "rulesText": "Ranged Attacks made by this model gain IGNORE COVER.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_importedwares": {
       "id": "sk_importedwares",
       "name": "Imported Wares",
-      "rulesText": "You can purchase 1 Weapon or 1",
+      "rulesText": "May buy 1 Weapon or Armour from the New Antioch Armoury for this model in the Quartermaster Step (may repurchase if lost).",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_incoming": {
       "id": "sk_incoming",
       "name": "Incoming",
-      "rulesText": "When you roll the Charge Bonus for a model with this Skill, roll 1 extra D6 and use the single",
+      "rulesText": "Roll 1 extra D6 for Charge Bonus and use the single highest die.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_infectthemind": {
       "id": "sk_infectthemind",
       "name": "Infect the Mind",
-      "rulesText": "At the start of each game, after",
+      "rulesText": "After deployment at the start of the game, make a forced move of up to 6\" with 1 enemy model (as a Move ACTION, no Charge).",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_janissarytraining": {
       "id": "sk_janissarytraining",
       "name": "Janissary Training",
-      "rulesText": "If the first ACTION a model",
+      "rulesText": "If this model's first ACTION is a Charge, gain +1 DICE to Melee Attacks for the rest of the Activation. Also grants IGNORE OFF-HAND WEAPON.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_knightoftheflies": {
       "id": "sk_knightoftheflies",
       "name": "Knight of the Flies",
-      "rulesText": "Add -1 DICE to rolls for Ranged",
+      "rulesText": "-1 DICE to Ranged Attack Success Rolls targeting this model.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_knowledgeofsciences": {
       "id": "sk_knowledgeofsciences",
       "name": "Knowledge of Sciences",
-      "rulesText": "The limit of one item of Battlekit",
+      "rulesText": "Increases the Limit of 1 chosen non-Glory Battlekit item by +1 (max 1 per Warband).",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_lashofacheron": {
       "id": "sk_lashofacheron",
       "name": "Lash of Acheron",
-      "rulesText": "A model with this Skill can take a To",
+      "rulesText": "Grants To the River of Woe ACTION: on Success, resolve an IGNORE ARMOUR Injury Roll against 1 visible enemy within 6\".",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_lightoftheworld": {
       "id": "sk_lightoftheworld",
       "name": "Light of the World",
-      "rulesText": "Attacks made against enemy models",
+      "rulesText": "Attacks targeting enemy models within 6\" of this model gain IGNORE COVER.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_logisticalskills": {
       "id": "sk_logisticalskills",
       "name": "Logistical Skills",
-      "rulesText": "A Warband that includes a model",
+      "rulesText": "Increases Warband recruitment Limits by +1 for non-ELITE, non-Mercenary models on bases smaller than 50mm (max 1 per Warband).",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_lucky": {
       "id": "sk_lucky",
       "name": "Lucky",
-      "rulesText": "After you make an Exploration Roll, select one of",
+      "rulesText": "Exploration Skill: after rolling, pick 1 Exploration Die and roll an extra die, keeping either result.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_markoftheundyingworm": {
       "id": "sk_markoftheundyingworm",
       "name": "Mark of the Undying Worm",
-      "rulesText": "When a model gains this",
+      "rulesText": "When gained, immediately remove 1 Injury and 1 Battle Scar from this model.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_meleeproficiency": {
       "id": "sk_meleeproficiency",
       "name": "Melee Proficiency",
-      "rulesText": "Add +1 DICE to the Melee Characteristic of a model with this Skill.",
+      "rulesText": "+1 DICE to this model's Melee Characteristic.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_meleeweaponprocurement": {
       "id": "sk_meleeweaponprocurement",
       "name": "Melee Weapon Procurement",
-      "rulesText": "The cost of any Melee",
+      "rulesText": "Reduces the cost of Melee Weapons worth 10+ Ducats by 5 Ducats when purchased (max 1 per Warband).",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_mendelistchemicals": {
       "id": "sk_mendelistchemicals",
       "name": "Mendelist Chemicals",
-      "rulesText": "The opposing player cannot",
+      "rulesText": "Opponents cannot spend this model's BLOOD MARKERS for +1 INJURY DICE (they may still spend them for Bloodbath).",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_moneycanbuyanything": {
       "id": "sk_moneycanbuyanything",
       "name": "Money Can Buy Anything",
-      "rulesText": "The limit of one item of",
+      "rulesText": "Increases the Limit of 1 chosen non-Glory Battlekit item by +1 (max 1 model per Warband).",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_necromanticward": {
       "id": "sk_necromanticward",
       "name": "Necromantic Ward",
-      "rulesText": "A model with this Skill has the",
+      "rulesText": "Grants the BLOCK and SKIRMISHER keywords.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_nimble": {
       "id": "sk_nimble",
       "name": "Nimble",
-      "rulesText": "Do not halve the Movement Characteristic of a model with this Skill when it stands up.",
+      "rulesText": "Standing up from Down does not halve this model's Movement Characteristic.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_notofthisearth": {
       "id": "sk_notofthisearth",
       "name": "Not of this Earth",
-      "rulesText": "A model with this Skill does not",
+      "rulesText": "Excluded from Initiative model count, but counts as 2 models for Morale Checks (max 1 per Warband).",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_oftheearth": {
       "id": "sk_oftheearth",
       "name": "Of the Earth",
-      "rulesText": "A model with this Skill has the",
+      "rulesText": "Grants NEGATE DIFFICULT TERRAIN and NEGATE DANGEROUS TERRAIN.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_overwhelminggazeaction": {
       "id": "sk_overwhelminggazeaction",
       "name": "Overwhelming Gaze ACTION",
-      "rulesText": "Take a Success Roll for",
+      "rulesText": "Success Roll ACTION: force 1 visible enemy in Cover within 24\" (not engaged) to move 1\" out of Cover while staying in LoS and >1\" from friendly models.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_parry": {
       "id": "sk_parry",
       "name": "Parry",
-      "rulesText": "Add -1 DICE to Success Rolls for Melee Attacks that target a model with this Skill.",
+      "rulesText": "-1 DICE to Melee Attack Success Rolls targeting this model.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_penniesfromheaven": {
       "id": "sk_penniesfromheaven",
       "name": "Pennies from Heaven",
-      "rulesText": "At the end of each game, your",
+      "rulesText": "Grants +D6x5 extra Ducats at the end of each game in which this model is fielded.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_piecesofsilver": {
       "id": "sk_piecesofsilver",
       "name": "Pieces of Silver",
-      "rulesText": "At the start of each game, you can",
+      "rulesText": "Before the game, pay 30 Ducats to your opponent to place D3 BLOOD MARKERS on 1 enemy ELITE model (max 1 per Warband).",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_plutocracy": {
       "id": "sk_plutocracy",
       "name": "Plutocracy",
-      "rulesText": "When you take this Skill for a model,",
+      "rulesText": "Immediately forms a FIRETEAM with 1 non-ELITE friendly model; during simultaneous Activation, their Risky Rolls become normal Success Rolls.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_pointblank": {
       "id": "sk_pointblank",
       "name": "Point Blank",
-      "rulesText": "Ranged Weapons used by a model with this Skill count as having the PISTOL Keyword unless",
+      "rulesText": "Ranged Weapons without BLAST count as having the PISTOL keyword.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_rangedproficiency": {
       "id": "sk_rangedproficiency",
       "name": "Ranged Proficiency",
-      "rulesText": "Add +1 DICE to the Ranged Characteristic of a model with this Skill.",
+      "rulesText": "+1 DICE to this model's Ranged Characteristic.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_rangedweaponprocurement": {
       "id": "sk_rangedweaponprocurement",
       "name": "Ranged Weapon Procurement",
-      "rulesText": "The cost of any Melee",
+      "rulesText": "Reduces the cost of Ranged Weapons or Grenades worth 20+ Ducats by 5 Ducats when purchased (max 1 per Warband).",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_regicidal": {
       "id": "sk_regicidal",
       "name": "Regicidal",
-      "rulesText": "Add +1 INJURY DICE to Injury Rolls for",
+      "rulesText": "+1 INJURY DICE to Melee Attacks against ELITE enemies, plus +1 INJURY MODIFIER against LEADER enemies.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_relentlesscharge": {
       "id": "sk_relentlesscharge",
       "name": "Relentless Charge",
-      "rulesText": "Add +1 DICE to rolls for Melee Attacks made by a model with this Skill if it successfully",
+      "rulesText": "+1 DICE to Melee Attacks if this model completed a Charge earlier in the same Activation.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_reroll": {
       "id": "sk_reroll",
       "name": "Re-roll",
-      "rulesText": "Re-roll up to 1 Exploration Dice.",
+      "rulesText": "Exploration Skill: re-roll up to 1 Exploration Die.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_rightlyguided": {
       "id": "sk_rightlyguided",
       "name": "Rightly Guided",
-      "rulesText": "At the start of the game, after deployment,",
+      "rulesText": "After deployment, name 1 enemy ACTION (other than Charge, Shoot, or Fight); this model cannot be targeted or affected by it for the rest of the game.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_ruinousgospelaction": {
       "id": "sk_ruinousgospelaction",
       "name": "Ruinous Gospel ACTION",
-      "rulesText": "Take a Success Roll for the",
+      "rulesText": "Success Roll ACTION: force 1 enemy within 1\" to make 1 Melee Attack against itself using a Melee Weapon of your choice.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_sadistic": {
       "id": "sk_sadistic",
       "name": "Sadistic",
-      "rulesText": "Add +1 DICE and +1 INJURY DICE to",
+      "rulesText": "+1 DICE and +1 INJURY DICE to Melee Attacks against Down targets.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_scavenger": {
       "id": "sk_scavenger",
       "name": "Scavenger",
-      "rulesText": "A model with this Skill has the Extra Dice Exploration Skill (▶ see Exploration).",
+      "rulesText": "Grants the Extra Dice Exploration Skill (roll 1 extra Exploration Die).",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_seek": {
       "id": "sk_seek",
       "name": "Seek",
-      "rulesText": "Add 1 to your Exploration Roll.",
+      "rulesText": "Exploration Skill: add +1 to your Exploration Roll total.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_setdice": {
       "id": "sk_setdice",
       "name": "Set Dice",
-      "rulesText": "After you make an Exploration Roll, select one",
+      "rulesText": "Exploration Skill: after rolling, change 1 Exploration Die to any result of your choice.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_shadowstalker": {
       "id": "sk_shadowstalker",
       "name": "Shadow Stalker",
-      "rulesText": "Add an additional -1 DICE to Success Rolls for Ranged Attacks targeting a model with this",
+      "rulesText": "Adds an extra -1 DICE penalty to Long Range Ranged Attacks targeting this model.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_sharpeyes": {
       "id": "sk_sharpeyes",
       "name": "Sharp Eyes",
-      "rulesText": "Ranged Attacks made by a model with this Skill have the IGNORE LONG RANGE Keyword.",
+      "rulesText": "Ranged Attacks made by this model gain IGNORE LONG RANGE.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_showoff": {
       "id": "sk_showoff",
       "name": "Show Off",
-      "rulesText": "Add 1 dice to the Promotion Pool in the Promotion step for each model in your Warband with this",
+      "rulesText": "Adds +1 die to your Promotion Dice Pool in the Promotions Step.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_silveredtongue": {
       "id": "sk_silveredtongue",
       "name": "Silvered Tongue",
-      "rulesText": "A model with this Skill can take a",
+      "rulesText": "Grants Ruinous Gospel ACTION: Success Roll forces 1 enemy within 1\" to make a single Melee Attack against itself (you choose its weapon).",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_sixthsense": {
       "id": "sk_sixthsense",
       "name": "Sixth Sense",
-      "rulesText": "If a model with this Skill suffers a Down result on the Injury Table and does not have any BLOOD",
+      "rulesText": "Down results while at 0 BLOOD MARKERS become Minor Hit. If TOUGH, once per game may turn Out of Action into Down via TOUGH and then into No Effect.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_sniperschool": {
       "id": "sk_sniperschool",
       "name": "Sniper School",
-      "rulesText": "Ranged Attacks made by a model with",
+      "rulesText": "Ranged Attacks by this model require 1 fewer BLOOD MARKER to convert an Injury Roll into a Bloodbath Roll.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_snipersnest": {
       "id": "sk_snipersnest",
       "name": "Sniper's Nest",
-      "rulesText": "Add +2 DICE to rolls for Ranged Attacks made with the Elevated Position modifier by a model",
+      "rulesText": "Elevated Position grants +2 DICE (instead of +1 DICE) to this model's Ranged Attacks.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_specialassaulttraining": {
       "id": "sk_specialassaulttraining",
       "name": "Special Assault Training",
-      "rulesText": "Melee Attacks made by a model",
+      "rulesText": "Melee Attacks by this model require 1 fewer BLOOD MARKER to convert an Injury Roll into a Bloodbath Roll.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_sprinter": {
       "id": "sk_sprinter",
       "name": "Sprinter",
-      "rulesText": "Add +1 DICE to the Risky Success Roll for a model with this Skill that is taking a Dash ACTION.",
+      "rulesText": "+1 DICE to Risky Success Rolls when taking a Dash ACTION.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_standfirm": {
       "id": "sk_standfirm",
       "name": "Stand Firm",
-      "rulesText": "The first time a model with this Skill suffers a Down result on the Injury Table, it is treated as a",
+      "rulesText": "The first time this model suffers a Down result on the Injury Table each game, treat it as a Minor Hit instead.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_strengthofsamson": {
       "id": "sk_strengthofsamson",
       "name": "Strength of Samson",
-      "rulesText": "Add +1 INJURY DICE to rolls for Melee Attacks using a Melee Weapon made by a",
+      "rulesText": "+1 INJURY DICE to Melee Attacks using a Melee Weapon, and grants the STRONG keyword.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_sultansfavour": {
       "id": "sk_sultansfavour",
       "name": "Sultan's Favour",
-      "rulesText": "A Warband that includes a model with",
+      "rulesText": "Increases Warband recruitment Limits by +1 for non-ELITE, non-Mercenary models on bases smaller than 50mm (max 1 per Warband).",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_surgicalstrike": {
       "id": "sk_surgicalstrike",
       "name": "Surgical Strike",
-      "rulesText": "Once per Activation, before you make an Injury Roll for a Melee Attack made by a model with",
+      "rulesText": "Once per Activation, grant IGNORE ARMOUR to the Injury Roll of 1 Melee Attack before rolling.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_swinehybrid": {
       "id": "sk_swinehybrid",
       "name": "Swine Hybrid",
-      "rulesText": "Add 2\" to the Movement Characteristic",
+      "rulesText": "Permanently adds +2\" to this model's Movement Characteristic.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_swordofallah": {
       "id": "sk_swordofallah",
       "name": "Sword of Allah",
-      "rulesText": "You can choose 1 Skill from the Melee",
+      "rulesText": "Immediately choose 1 Skill from the Melee & Strength Skills Table for this model.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_tabularasa": {
       "id": "sk_tabularasa",
       "name": "Tabula Rasa",
-      "rulesText": "When a model gains this Skill, it may",
+      "rulesText": "When gained, may freely swap any number of known Goetic Powers for eligible alternatives at 0 Ducats (may be taken multiple times).",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_tendtotheflock": {
       "id": "sk_tendtotheflock",
       "name": "Tend to the Flock",
-      "rulesText": "Add +2 DICE to rolls when a model",
+      "rulesText": "+2 DICE to Success Rolls for ACTIONS that remove BLOOD and/or INFECTION MARKERS from friendly models.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_totheriverofwoeaction": {
       "id": "sk_totheriverofwoeaction",
       "name": "To the River of Woe ACTION",
-      "rulesText": "Take a Success Roll",
+      "rulesText": "Success Roll ACTION: resolve an IGNORE ARMOUR Injury Roll against 1 visible enemy within 6\".",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_unsecuredloan": {
       "id": "sk_unsecuredloan",
       "name": "Unsecured Loan",
-      "rulesText": "You can add 100 Ducats to your Strongbox",
+      "rulesText": "Immediately adds +100 Ducats to your Strongbox once when this Skill is gained.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_walkwithgod": {
       "id": "sk_walkwithgod",
       "name": "Walk with God",
-      "rulesText": "Pick one Skill from any Skill Table",
+      "rulesText": "Immediately choose 1 Skill from any Skill Table available to this model (including Exploration Skills).",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_warluck": {
       "id": "sk_warluck",
       "name": "War-Luck",
-      "rulesText": "A model with this Skill can suffer 1 extra Battle Scar before they are Unfit for Duty.",
+      "rulesText": "May suffer 1 extra Battle Scar (4 total) before becoming Unfit for Duty.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_warriorsprayer": {
       "id": "sk_warriorsprayer",
       "name": "Warrior's Prayer",
-      "rulesText": "A model with this Skill can take a",
+      "rulesText": "Grants Divine Protection Risky ACTION: on Success, gain FEAR until end of Turn and remove up to 1 BLOOD MARKER.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_warstories": {
       "id": "sk_warstories",
       "name": "War Stories",
-      "rulesText": "When you are recording the Experience Points earned by the models in your Warband in the",
+      "rulesText": "In the Experience Step, grant +1 extra XP to up to 2 other friendly ELITE models that lack this Skill.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_whatsmineisyours": {
       "id": "sk_whatsmineisyours",
       "name": "What's Mine Is Yours",
-      "rulesText": "Up to 3 models without the",
+      "rulesText": "Up to 3 non-ELITE models in your Warband may carry Battlekit with the ELITE-only stipulation (max 1 per Warband).",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "sk_wingsofthefly": {
       "id": "sk_wingsofthefly",
       "name": "Wings of the Fly",
-      "rulesText": "A model with this Skill gains the",
+      "rulesText": "Grants the FLYING keyword.",
+      "rulesVersion": "1.1",
+      "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
+    },
+    "sk_tisbutascratch": {
+      "id": "sk_tisbutascratch",
+      "name": "'Tis But a Scratch",
+      "rulesText": "Wildcard Skill: you may re-roll this model's Trauma Table roll after a battle.",
+      "rulesVersion": "1.1",
+      "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
+    },
+    "sk_skillandexpertise": {
+      "id": "sk_skillandexpertise",
+      "name": "Skill & Expertise",
+      "rulesText": "Wildcard Skill: choose 1 Warband Entry ACTION or Common ACTION (other than Fight or Shoot); gain +1 DICE to the first Success Roll for that ACTION each Activation.",
+      "rulesVersion": "1.1",
+      "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
+    },
+    "sk_patronskill": {
+      "id": "sk_patronskill",
+      "name": "Patron Skill",
+      "rulesText": "Campaign advancement slot (rolled 2 or 12): choose 1 Skill from your Warband Patron's Skill Table.",
+      "rulesVersion": "1.1",
+      "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
+    },
+    "sk_nolongercowedsupplicants": {
+      "id": "sk_nolongercowedsupplicants",
+      "name": "No Longer Cowed Supplicants",
+      "rulesText": "Patron Skill: when this model suffers a Down result on the Injury Table, treat it as a Minor Hit result instead.",
+      "rulesVersion": "1.1",
+      "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
+    },
+    "sk_onyourknees": {
+      "id": "sk_onyourknees",
+      "name": "On your Knees!",
+      "rulesText": "Down enemy models within 1\" of this model cannot stand up (even if this model is also Down).",
+      "rulesVersion": "1.1",
+      "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
+    },
+    "sk_trickeryandillusion": {
+      "id": "sk_trickeryandillusion",
+      "name": "Trickery & Illusion",
+      "rulesText": "After all friendly models deploy, you may redeploy D3 friendly models if this model is on the battlefield (max 1 per Warband).",
+      "rulesVersion": "1.1",
+      "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
+    },
+    "sk_listenherechildren": {
+      "id": "sk_listenherechildren",
+      "name": "Listen Here, Children",
+      "rulesText": "Friendly PILGRIM models starting a Dash within 3\" are not forced to end their Dash as close as possible to a visible enemy.",
+      "rulesVersion": "1.1",
+      "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
+    },
+    "sk_gures": {
+      "id": "sk_gures",
+      "name": "Güreş",
+      "rulesText": "+1 DICE and +1 INJURY DICE to Melee Attacks against Down targets, and ignore the -1 DICE Success Roll penalty while Down.",
+      "rulesVersion": "1.1",
+      "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
+    },
+    "sk_armourandequipmentprocurement": {
+      "id": "sk_armourandequipmentprocurement",
+      "name": "Armour & Equipment Procurement",
+      "rulesText": "Reduces the cost of Armour, Shields, or Equipment worth 15+ Ducats by 5 Ducats when purchased (max 1 per Warband).",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     }
@@ -21450,148 +22019,148 @@
   "injuries": {
     "in_bitter": {
       "id": "in_bitter",
-      "name": "Bitter",
-      "rulesText": "Lessons This model gains D3 extra Experience Points. It does not receive an Injury or a Battle Scar.",
+      "name": "Bitter Lessons",
+      "rulesText": "Gains D3 extra Experience Points; does not receive an Injury or Battle Scar.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "in_captured": {
       "id": "in_captured",
       "name": "Captured",
-      "rulesText": "The enemy captures the model. Before continuing the Trauma Step, you and your opponent from the game can negotiate a ransom price in Ducats for the release of the model. If the ransom is not paid, the captured model is executed - remove them from your Warband Roster. If the ransom is paid, transfer the Ducats from your Strongbox to your opponent's, and treat this result as a Full Recovery. Continue with the Trauma Step after resolving the outcome of the ransom.",
+      "rulesText": "Captured by the enemy: negotiate a Ducat ransom in the Trauma Step to treat as Full Recovery, or the model is executed and removed from the Roster.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "in_chest": {
       "id": "in_chest",
-      "name": "Chest",
-      "rulesText": "Wound Add +1 INJURY DICE to Injury Rolls for this model.",
+      "name": "Chest Wound",
+      "rulesText": "Incoming Injury Rolls targeting this model suffer +1 INJURY DICE.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "in_dark": {
       "id": "in_dark",
-      "name": "Dark",
-      "rulesText": "Memory Write down the name of the Warband from the game where this injury was received. Add -1 DICE to rolls for Melee Attacks made by this model if the target is a model from the Warband you have written down.",
+      "name": "Dark Memory",
+      "rulesText": "Record the opposing Warband that inflicted this wound: suffer -1 DICE to Melee Attacks targeting models from that Warband.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "in_dead": {
       "id": "in_dead",
       "name": "Dead",
-      "rulesText": "The wound proved to be fatal. Remove the model and its Battlekit from your Warband Roster.",
+      "rulesText": "Fatal wound: remove this model and all of its Battlekit from your Warband Roster.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "in_expensive": {
       "id": "in_expensive",
-      "name": "Expensive",
-      "rulesText": "The model's wounds require constant treatment. Before you can deploy this model, you must deduct Treatment 10 Ducats from your Warband's Strongbox. This payment does not count towards your Warband's Threshold Value.",
+      "name": "Expensive Treatment",
+      "rulesText": "Must pay 10 Ducats from your Strongbox before deploying this model (does not count toward Threshold Value).",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "in_hand": {
       "id": "in_hand",
-      "name": "Hand",
-      "rulesText": "Wound Randomly determine which hand has been injured. Add -1 DICE to rolls for attacks made for this model with a Melee Weapon that is held (or jointly held) by the injured hand.",
+      "name": "Hand Wound",
+      "rulesText": "Randomly determine the injured hand: suffer -1 DICE to attacks made with any Melee Weapon held (or jointly held) by that hand.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "in_hardened": {
       "id": "in_hardened",
       "name": "Hardened",
-      "rulesText": "This model gains the NEGATE FEAR Keyword. It does not receive an Injury or a Battle Scar.",
+      "rulesText": "Gains the NEGATE FEAR keyword; does not receive an Injury or Battle Scar.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "in_head": {
       "id": "in_head",
-      "name": "Head",
-      "rulesText": "Wound This model can no longer gain Experience Points. You can assign Promotion Dice to this model as if it were a Troop in the Promotions and Experience Step. If one of its assigned Promotion Dice rolls a \"6\", it regains the ability to gain Experience Points, although the Battle Scar remains.",
+      "name": "Head Wound",
+      "rulesText": "Cannot gain Experience Points until healed by rolling a 6 on Promotion Dice assigned as if a Troop (Battle Scar remains).",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "in_insomniac": {
       "id": "in_insomniac",
       "name": "Insomniac",
-      "rulesText": "This model must always be the first model you deploy in any game it takes part in, and loses the INFILTRATOR Keyword if it has it.",
+      "rulesText": "Must always be deployed first in every game and loses the INFILTRATOR keyword.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "in_leg": {
       "id": "in_leg",
-      "name": "Leg",
-      "rulesText": "Wound Subtract 2\" from this model's Movement Characteristic. In addition, add -1 DICE to the Risky Success Roll for this model when it takes a Dash ACTION.",
+      "name": "Leg Wound",
+      "rulesText": "Subtracts 2\" from Movement Characteristic and imposes -1 DICE to Dash Risky Success Rolls.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "in_lost": {
       "id": "in_lost",
-      "name": "Lost",
-      "rulesText": "Arm This model cannot use Battlekit that requires 2 hands, and can only use one piece of Battlekit that requires 1 hand.",
+      "name": "Lost Arm",
+      "rulesText": "Cannot use 2-Handed Battlekit and can only use a single 1-Handed piece of Battlekit.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "in_lostan": {
       "id": "in_lostan",
-      "name": "Lost an",
-      "rulesText": "Eye Add -1 DICE to rolls for Ranged Attacks made for this model. If this model receives this injury for a second time, they are blinded and you must remove them from your Warband Roster instead of re-rolling the result.",
+      "name": "Lost an Eye",
+      "rulesText": "Suffers -1 DICE to Ranged Attacks; receiving this injury a second time permanently removes the model from the Roster.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "in_minor": {
       "id": "in_minor",
-      "name": "Minor",
-      "rulesText": "Wound This model cannot be used in the next game.",
+      "name": "Minor Wound",
+      "rulesText": "Cannot be deployed in the next campaign game.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "in_muscle": {
       "id": "in_muscle",
-      "name": "Muscle",
-      "rulesText": "This model cannot have Battlekit that has the HEAVY Keyword. Any that it has when the Injury is Damage suffered is lost.",
+      "name": "Muscle Damage",
+      "rulesText": "Cannot equip HEAVY Battlekit; any HEAVY Battlekit carried when this injury is suffered is lost.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "in_paranoid": {
       "id": "in_paranoid",
       "name": "Paranoid",
-      "rulesText": "This model cannot be deployed within 8\" of a friendly model. Friendly models can be deployed within 8\" of this model after it has been deployed.",
+      "rulesText": "Cannot deploy within 8\" of a friendly model (allies may deploy within 8\" afterward).",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "in_possessed": {
       "id": "in_possessed",
       "name": "Possessed",
-      "rulesText": "When this model is Activated, if it is more than 1\" from any enemy models the first ACTION that it takes must take a Dash ACTION, even if another rule states that it cannot take a Dash ACTION. In addition, the first 3\" of this move must be in a straight line directly away from its starting position, if it is possible for it to do so. If the model is Down at the start of the Activation, it will stand up if it can do so and must then attempt to move 3\" in a straight line away from its starting position.",
+      "rulesText": "When Activated >1\" from enemies, first ACTION must be a Dash (even if normally forbidden) moving the first 3\" straight away from its starting spot (standing up first if Down).",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "in_prominent": {
       "id": "in_prominent",
-      "name": "Prominent",
-      "rulesText": "Write down the name of the Warband from the game where this injury was received. Add +1 DICE Scar to rolls for Melee Attacks made by this model if the target is a model from the Warband you have written down. It does not receive an Injury or a Battle Scar.",
+      "name": "Prominent Scar",
+      "rulesText": "Record the opposing Warband that inflicted this wound: gain +1 DICE to Melee Attacks targeting that Warband (no Injury or Battle Scar).",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "in_robbed": {
       "id": "in_robbed",
       "name": "Robbed",
-      "rulesText": "Robbed All of the model's Battlekit is lost, unless it is Battlekit that cannot be lost or removed during a campaign. It does not receive an Injury or a Battle Scar. 41-63 The model has survived the battle with no ill effects. It does not receive an Injury or a Battle Scar. Full Recovery",
+      "rulesText": "All of this model's Battlekit is lost (except items that cannot be lost or removed during a campaign). Does not receive an Injury or Battle Scar.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "in_severe": {
       "id": "in_severe",
-      "name": "Severe",
-      "rulesText": "Nerve All Success Rolls you take for this model are treated as being Risky Success Rolls, unless they are Damage Risky Success Rolls already, in which case there is no additional penalty.",
+      "name": "Severe Nerve Damage",
+      "rulesText": "All normal Success Rolls for this model become Risky Success Rolls (no extra penalty if already Risky).",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
     "in_shellshocked": {
       "id": "in_shellshocked",
       "name": "Shell-shocked",
-      "rulesText": "Roll a D6 the first time this model is deployed during a game. On a 1-2, add -1 DICE to rolls for this model for the rest of the game.",
+      "rulesText": "Roll D6 upon first deployment in a game: on 1-2, suffer -1 DICE to all rolls for the rest of the game.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     },
@@ -22041,7 +22610,70 @@
     "kw_unpromotable": {
       "id": "kw_unpromotable",
       "name": "UNPROMOTABLE",
-      "rulesText": "A model with this Keyword cannot be Promoted to ELITE status. TE",
+      "rulesText": "A model with this Keyword cannot be Promoted to ELITE status.",
+      "rulesVersion": "1.1",
+      "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
+    },
+    "kw_ignoremodifieroff-hand_weapon": {
+      "id": "kw_ignoremodifieroff-hand_weapon",
+      "name": "IGNORE OFF-HAND WEAPON",
+      "rulesText": "Ignores the -1 DICE Off-Hand Weapon penalty on secondary melee attacks.",
+      "rulesVersion": "1.1",
+      "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
+    },
+    "kw_negate_kw_cumbersome": {
+      "id": "kw_negate_kw_cumbersome",
+      "name": "NEGATE CUMBERSOME",
+      "rulesText": "Ignores the effect of the CUMBERSOME keyword.",
+      "rulesVersion": "1.1",
+      "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
+    },
+    "kw_negate_kw_difficultterrain": {
+      "id": "kw_negate_kw_difficultterrain",
+      "name": "NEGATE DIFFICULT TERRAIN",
+      "rulesText": "Ignores the double-movement penalty of DIFFICULT TERRAIN.",
+      "rulesVersion": "1.1",
+      "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
+    },
+    "kw_negate_kw_fear": {
+      "id": "kw_negate_kw_fear",
+      "name": "NEGATE FEAR",
+      "rulesText": "Ignores the -1 DICE melee penalty inflicted by models with the FEAR keyword.",
+      "rulesVersion": "1.1",
+      "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
+    },
+    "kw_negate_kw_fire": {
+      "id": "kw_negate_kw_fire",
+      "name": "NEGATE FIRE",
+      "rulesText": "Ignores the extra BLOOD MARKER effect of the FIRE keyword.",
+      "rulesVersion": "1.1",
+      "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
+    },
+    "kw_negate_kw_gas": {
+      "id": "kw_negate_kw_gas",
+      "name": "NEGATE GAS",
+      "rulesText": "Ignores the extra BLOOD MARKER effect of the GAS keyword.",
+      "rulesVersion": "1.1",
+      "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
+    },
+    "kw_negate_kw_heavy": {
+      "id": "kw_negate_kw_heavy",
+      "name": "NEGATE HEAVY",
+      "rulesText": "Ignores the movement/shooting restrictions and Charge Bonus loss of the HEAVY keyword.",
+      "rulesVersion": "1.1",
+      "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
+    },
+    "kw_negate_kw_mined": {
+      "id": "kw_negate_kw_mined",
+      "name": "NEGATE MINED",
+      "rulesText": "Does not detonate MINED markers or terrain pieces when contacting them.",
+      "rulesVersion": "1.1",
+      "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
+    },
+    "kw_negate_kw_shrapnel": {
+      "id": "kw_negate_kw_shrapnel",
+      "name": "NEGATE SHRAPNEL",
+      "rulesText": "Ignores the extra BLOOD MARKER effect of the SHRAPNEL keyword.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     }

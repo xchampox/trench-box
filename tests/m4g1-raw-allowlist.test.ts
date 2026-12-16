@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import { describe, it } from "node:test";
 import { computeNetInjuryModifier } from "../src/engine/combat";
 import { EngineStore } from "../src/engine/state";
@@ -9,6 +11,7 @@ import {
   parseTrenchCompanionWarband,
   PURE_STAT_OR_KEYWORD_BAKED_IDS,
   UNSCRIPTED_DESCRIPTOR_BOOKKEEPING,
+  UNSCRIPTED_LORE_QUIPS,
 } from "../src/importers/trenchCompanion";
 import {
   applyMatchAction,
@@ -19,9 +22,14 @@ import {
   extractUnitCombatActions,
   extractUnitKnownSpells,
   getScenarioDescriptor,
+  resolveCatalogAbility,
+  resolveCatalogAdvancement,
+  resolveCatalogEquipment,
   resolveDefenderArmourSplit,
   resolveEffectiveEquipmentProfile,
   resolveEffectiveUnitKeywords,
+  resolveEquipmentDetails,
+  resolveRuleEntryDetails,
   resolveUnitGoeticSlotsAndChoices,
   v1_0Ruleset,
   validateUnitLoadout,
@@ -1199,5 +1207,276 @@ describe("Milestone 4G-1: v1.1 RAW Math, Campaign Loadout Parity, TC Aliases & 3
       assert.equal(n.isBookkeepingOnly, true, `${n.id} must be marked isBookkeepingOnly`);
       assert.equal(n.descriptor, UNSCRIPTED_DESCRIPTOR_BOOKKEEPING);
     }
+  });
+});
+
+describe("Milestone 4G-2: Datasheet Summary Hygiene, TC Ability Aliases & Quip Separation", () => {
+  it("1. resolves canonical summaries for TC aliases, Takwin/Grail upgrades, equipment, skills & injuries with zero PDF artifacts", () => {
+    const cat = v1_0Ruleset.catalog;
+
+    // Action-stripped & sub-faction ability aliases
+    const puppet = resolveRuleEntryDetails(cat, "abilities", {
+      id: "ab_puppetmaster",
+      name: "Puppet Master",
+    });
+    assert.equal(puppet.id, "ab_puppetmasteraction");
+    assert.ok(puppet.rulesText.length > 25 && puppet.rulesText.includes("forced move"));
+
+    const laying = resolveCatalogAbility(cat, "ab_layingonhands");
+    assert.equal(laying?.id, "ab_layingonofhandsaction");
+    assert.ok((laying?.rulesText ?? "").includes("BLOOD MARKER"));
+
+    // Takwin Homunculus Alchemical Formula
+    const addArm = resolveRuleEntryDetails(cat, "upgrades", {
+      id: "up_alchemicalformulae_additionalarm",
+      name: "Additional Arm",
+    });
+    assert.ok(addArm.rulesText.includes("CLEAVE 2"), "Additional Arm must return concise v1.1 summary");
+
+    // Equipment special rules & artifact cleanup
+    const music = resolveEquipmentDetails(cat, {
+      id: "eq_musicalinstrument",
+      name: "Musical Instrument",
+    });
+    assert.ok(music.rulesText.includes("Dash") && music.rulesText.includes('4"'));
+
+    const blackSpot = resolveEquipmentDetails(cat, {
+      id: "eq_blackspotrifle",
+      name: "Black Spot Rifle",
+    });
+    assert.ok(
+      blackSpot.rulesText.includes("INFECTION MARKERS") &&
+        blackSpot.rulesText.includes("Fresh Meat")
+    );
+
+    const warcross = resolveCatalogEquipment(cat, "eq_warcross");
+    assert.ok(warcross && !warcross.rulesText.includes("MM MM"), "Warcross must not contain MM MM artifact");
+
+    const crucifix = resolveCatalogEquipment(cat, "eq_supremepontiffcrucifix");
+    assert.ok(
+      crucifix &&
+        crucifix.rulesText.length > 20 &&
+        !/\bVP\s*$/.test(crucifix.rulesText),
+      "Supreme Pontiff's Crucifix must strip trailing VP artifact"
+    );
+
+    // Repaired truncated skills & skill aliases
+    const dragon = resolveRuleEntryDetails(cat, "advancements", {
+      id: "sk_dragonslayer",
+      name: "Dragonslayer",
+    });
+    assert.ok(
+      dragon.rulesText.includes("6") && /[.!?]$/.test(dragon.rulesText),
+      `sk_dragonslayer must be a complete sentence, got: ${dragon.rulesText}`
+    );
+    assert.equal(
+      resolveCatalogAdvancement(cat, "sk_closequartercombat")?.id,
+      "sk_closequarterscombat"
+    );
+    assert.equal(
+      resolveCatalogAdvancement(cat, "sk_shadowwalker")?.id,
+      "sk_shadowstalker"
+    );
+
+    // Repaired in_robbed (no 41-63 / Full Recovery table bleed)
+    const robbed = resolveRuleEntryDetails(cat, "injuries", {
+      id: "in_robbed",
+      name: "Robbed",
+    });
+    assert.ok(robbed.rulesText.length > 20);
+    assert.equal(robbed.rulesText.includes("41-63"), false, "in_robbed must not contain 41-63 table bleed");
+    assert.equal(
+      robbed.rulesText.includes("Full Recovery"),
+      false,
+      "in_robbed must not contain Full Recovery bleed"
+    );
+
+    // Repaired Mercenary & Black Grail two-column splices
+    for (const abId of [
+      "ab_slow",
+      "ab_martialprowess",
+      "ab_automatondestrier",
+      "ab_parasitehost",
+      "ab_frighteningspeed",
+      "ab_prizespecimens",
+      "ab_faithfulfollowers",
+      "ab_dignifiedconduct",
+      "ab_elitist",
+      "ab_foundguilty",
+    ]) {
+      const det = resolveRuleEntryDetails(cat, "abilities", { id: abId, name: abId });
+      assert.ok(
+        det.rulesText.length >= 25 && /[.!?]$/.test(det.rulesText),
+        `${abId} must have clean complete summary, got: ${det.rulesText}`
+      );
+    }
+  });
+
+  it("2. normalizes TC's 'Martydom Dog' label on ab_rapidredeployment to 'Rapid Redeployment' and separates training vs trauma quips", () => {
+    const rawJson = JSON.stringify({
+      "warband-id": "m4g2-dogfix",
+      "warband-name": "Iron Wall Test",
+      models: [
+        {
+          "model-id": "md_yuzbasicaptain_mv_silahdar",
+          "model-name": "Silahdar",
+          name: "Captain Hasan",
+          "stat-move": '6"/Infantry',
+          "stat-melee": "+2",
+          "stat-ranged": "+2",
+          "stat-armour": "-2",
+          abilities: [
+            { "ability-id": "ab_rapidredeployment", "ability-name": "Martydom Dog" },
+          ],
+          upgrades: [
+            {
+              "upgrade-id": "up_alchemicalformulae_hypnoticeyes",
+              "upgrade-name": "Hypnotic Eyes",
+            },
+          ],
+          advancements: [
+            { "advancement-id": "sk_dragonslayer", "advancement-name": "Dragonslayer" },
+          ],
+          injuries: [
+            { "injury-id": "in_chestwound", "injury-name": "Chest Wound" },
+          ],
+        },
+      ],
+    });
+
+    const parsed = parseTrenchCompanionWarband(rawJson, v1_0Ruleset);
+    assert.equal(parsed.ok, true);
+    if (!parsed.ok) return;
+
+    const model = parsed.warband.models[0];
+    assert.equal(model.loadout.abilities[0].id, "ab_rapidredeployment");
+    assert.equal(
+      model.loadout.abilities[0].name,
+      "Rapid Redeployment",
+      "Importer must normalize Martydom Dog -> Rapid Redeployment"
+    );
+
+    // Render-time fallback also protects pre-existing MatchState payloads carrying raw Martydom Dog
+    const directDet = resolveRuleEntryDetails(v1_0Ruleset.catalog, "abilities", {
+      id: "ab_rapidredeployment",
+      name: "Martydom Dog",
+    });
+    assert.equal(directDet.name, "Rapid Redeployment");
+    assert.ok(directDet.rulesText.includes("redeploy"));
+
+    // Positive skills/upgrades use non-trauma quip; injuries retain trauma quip
+    const notices = classifyUnitUnscriptedNotices({
+      loadout: {
+        equipment: [],
+        abilities: [],
+        upgrades: [
+          { id: "up_alchemicalformulae_hypnoticeyes", name: "Hypnotic Eyes" },
+          { id: "up_custom_positive_upgrade", name: "Custom Positive Upgrade" },
+        ],
+        advancements: [
+          { id: "sk_dragonslayer", name: "Dragonslayer" },
+        ],
+        injuries: [
+          { id: "in_chestwound", name: "Chest Wound" },
+        ],
+        keywords: [],
+      },
+      factionId: undefined,
+    });
+
+    const skillNotice = notices.find((n) => n.id === "sk_dragonslayer");
+    const formulaNotice = notices.find((n) => n.id === "up_alchemicalformulae_hypnoticeyes");
+    const upgradeNotice = notices.find((n) => n.id === "up_custom_positive_upgrade");
+    const injuryNotice = notices.find((n) => n.id === "in_chestwound");
+
+    assert.ok(skillNotice && formulaNotice && upgradeNotice && injuryNotice);
+    assert.equal(skillNotice.quip, UNSCRIPTED_LORE_QUIPS.campaign_training);
+    assert.equal(formulaNotice.quip, UNSCRIPTED_LORE_QUIPS.campaign_training);
+    assert.equal(upgradeNotice.quip, UNSCRIPTED_LORE_QUIPS.campaign_training);
+    assert.equal(injuryNotice.quip, UNSCRIPTED_LORE_QUIPS.campaign_catchall);
+    assert.notEqual(
+      UNSCRIPTED_LORE_QUIPS.campaign_training,
+      UNSCRIPTED_LORE_QUIPS.campaign_catchall
+    );
+    assert.equal(
+      skillNotice.quip.toLowerCase().includes("trauma"),
+      false,
+      "Positive campaign skill quip must not mention trauma"
+    );
+    assert.equal(
+      injuryNotice.quip.toLowerCase().includes("trauma"),
+      true,
+      "Battle scar injury quip must retain trauma phrasing"
+    );
+  });
+
+  it("3. conditional local 12-warband sweep: 0 expanded datasheet rows across all 150 models fall back to generic placeholders or 'Martydom Dog'", () => {
+    const campaignDir = path.resolve("tests/fixtures/campaign");
+    if (!fs.existsSync(campaignDir)) return;
+
+    const files = fs
+      .readdirSync(campaignDir)
+      .filter((f) => /^warband_\d+\.json$/i.test(f))
+      .sort();
+    if (files.length === 0) return;
+
+    const cat = v1_0Ruleset.catalog;
+    const fallbacks: string[] = [];
+    let totalModels = 0;
+
+    for (const file of files) {
+      const raw = fs
+        .readFileSync(path.join(campaignDir, file), "utf8")
+        .replace(/^\uFEFF/, "");
+      const parsed = parseTrenchCompanionWarband(raw, v1_0Ruleset);
+      assert.equal(parsed.ok, true, `${file} failed to parse`);
+      if (!parsed.ok) continue;
+
+      for (const m of parsed.warband.models) {
+        totalModels += 1;
+        for (const ab of m.loadout.abilities) {
+          assert.equal(
+            /martyr?dom\s+dog/i.test(ab.name),
+            false,
+            `${file} ${m.customName} must not carry Martydom Dog label`
+          );
+          const det = resolveRuleEntryDetails(cat, "abilities", ab);
+          const summary = det.rulesText.trim() || "Special unit ability.";
+          if (summary === "Special unit ability.") {
+            fallbacks.push(`${file}:${m.customName}:ability:${ab.id}`);
+          }
+        }
+        for (const up of m.loadout.upgrades) {
+          const det = resolveRuleEntryDetails(cat, "upgrades", up);
+          const summary = det.rulesText.trim() || "Unit upgrade.";
+          if (summary === "Unit upgrade.") {
+            fallbacks.push(`${file}:${m.customName}:upgrade:${up.id}`);
+          }
+        }
+        for (const adv of m.loadout.advancements) {
+          const det = resolveRuleEntryDetails(cat, "advancements", adv);
+          const summary = det.rulesText.trim() || "Campaign advancement skill.";
+          if (summary === "Campaign advancement skill.") {
+            fallbacks.push(`${file}:${m.customName}:advancement:${adv.id}`);
+          }
+        }
+        for (const inj of m.loadout.injuries) {
+          const det = resolveRuleEntryDetails(cat, "injuries", inj);
+          assert.ok(det.rulesText.trim().length > 0, `${file}:${inj.id} must have injury summary`);
+          assert.equal(
+            det.rulesText.includes("41-63"),
+            false,
+            `${file}:${inj.id} must not have 41-63 table bleed`
+          );
+        }
+      }
+    }
+
+    assert.equal(totalModels, 150, "Expected 150 models across 12 local campaign warbands");
+    assert.deepEqual(
+      fallbacks,
+      [],
+      `Expected 0 generic datasheet fallbacks across all 150 models, found: ${fallbacks.join(", ")}`
+    );
   });
 });

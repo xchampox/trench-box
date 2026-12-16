@@ -675,6 +675,46 @@ export const LEGACY_INJURY_ID_ALIASES: Readonly<Record<string, string>> = {
   in_fullrecovery: "in_fullrecovery",
 };
 
+export const LEGACY_ABILITY_ID_ALIASES: Readonly<Record<string, string>> = {
+  ab_aim: "ab_aimaction",
+  ab_ammunitionsacrament: "ab_ammunitionsacramentaction",
+  ab_theammunitionsacrement: "ab_ammunitionsacramentaction",
+  ab_ariseandbehealedaction: "ab_ariseandbehealed",
+  ab_devourtheguilty: "ab_devourtheguiltyaction",
+  ab_divinejudgement: "ab_divinejudgementaction",
+  ab_elementalchange: "ab_elementalchangeaction",
+  ab_enforcedorthodoxy: "ab_enforcedorthodoxyaction",
+  ab_fortify: "ab_fortifyaction",
+  ab_godiswithus: "ab_godiswithusaction",
+  ab_hereticlegionnaire: "ab_hereticlegionnaires",
+  ab_hide: "ab_hideaction",
+  ab_holdyourfire: "ab_holdyourfireaction",
+  ab_layingonhands: "ab_layingonofhandsaction",
+  ab_layingonofhands: "ab_layingonofhandsaction",
+  ab_livingbatteringram: "ab_livingbatteringramaction",
+  ab_loudspeakers: "ab_loudspeakersaction",
+  ab_minesetting: "ab_setmineaction",
+  ab_setmine: "ab_setmineaction",
+  ab_motherscall: "ab_motherscallaction",
+  ab_puppetmaster: "ab_puppetmasteraction",
+  ab_ravenousinfection: "ab_ravenousinfectionaction",
+  ab_swornbretheren: "ab_swornbrethren",
+  ab_temporalfuge: "ab_temporalfugue",
+  ab_trample: "ab_trampleaction",
+  ab_trenchmole: "ab_trenchmoles",
+  ab_voiceofgod: "ab_voiceofgodaction",
+};
+
+export const LEGACY_UPGRADE_ID_ALIASES: Readonly<Record<string, string>> = {
+  up_strain_unendingstarvation: "up_unendingstarvation",
+};
+
+export const LEGACY_ADVANCEMENT_ID_ALIASES: Readonly<Record<string, string>> = {
+  sk_closequartercombat: "sk_closequarterscombat",
+  sk_shadowwalker: "sk_shadowstalker",
+  sk_patronskill_end: "sk_patronskill",
+};
+
 export function resolveCanonicalEquipmentId(
   catalog: RulesetCatalog,
   itemId: string | undefined | null
@@ -707,6 +747,35 @@ export function resolveCatalogEquipment(
   );
 }
 
+export function resolveCatalogAbility(
+  catalog: RulesetCatalog,
+  abilityId: string | undefined | null
+): CatalogRuleEntry | undefined {
+  if (!abilityId) return undefined;
+  const trimmed = abilityId.trim();
+  if (!trimmed) return undefined;
+  const lower = trimmed.toLowerCase();
+  const direct = catalog.abilities[trimmed] ?? catalog.abilities[lower];
+  if (direct) return direct;
+  const aliased = LEGACY_ABILITY_ID_ALIASES[lower];
+  if (aliased && catalog.abilities[aliased]) {
+    return catalog.abilities[aliased];
+  }
+  if (lower.startsWith("ab_") && !lower.endsWith("action")) {
+    const withAction = `${lower}action`;
+    if (catalog.abilities[withAction]) return catalog.abilities[withAction];
+  }
+  if (lower.startsWith("rl_")) {
+    const asAb = `ab_${lower.slice(3)}`;
+    if (catalog.abilities[asAb]) return catalog.abilities[asAb];
+    const asAbAlias = LEGACY_ABILITY_ID_ALIASES[asAb];
+    if (asAbAlias && catalog.abilities[asAbAlias]) {
+      return catalog.abilities[asAbAlias];
+    }
+  }
+  return undefined;
+}
+
 export function resolveCatalogUpgrade(
   catalog: RulesetCatalog,
   upgradeId: string | undefined | null
@@ -717,6 +786,8 @@ export function resolveCatalogUpgrade(
   const lower = trimmed.toLowerCase();
   const direct = catalog.upgrades[trimmed] ?? catalog.upgrades[lower];
   if (direct) return direct;
+  const aliased = LEGACY_UPGRADE_ID_ALIASES[lower];
+  if (aliased && catalog.upgrades[aliased]) return catalog.upgrades[aliased];
   if (lower === "up_goetic_blackheart" || lower === "up_blackheart") {
     if (catalog.upgrades.up_goetic_greed_blackheart) {
       return catalog.upgrades.up_goetic_greed_blackheart;
@@ -730,6 +801,23 @@ export function resolveCatalogUpgrade(
     if (catalog.upgrades[strippedSin]) return catalog.upgrades[strippedSin];
     const strippedGoetic = lower.replace(/^up_goetic_/, "up_");
     if (catalog.upgrades[strippedGoetic]) return catalog.upgrades[strippedGoetic];
+  }
+  return undefined;
+}
+
+export function resolveCatalogAdvancement(
+  catalog: RulesetCatalog,
+  advancementId: string | undefined | null
+): CatalogRuleEntry | undefined {
+  if (!advancementId) return undefined;
+  const trimmed = advancementId.trim();
+  if (!trimmed) return undefined;
+  const lower = trimmed.toLowerCase();
+  const direct = catalog.advancements[trimmed] ?? catalog.advancements[lower];
+  if (direct) return direct;
+  const aliased = LEGACY_ADVANCEMENT_ID_ALIASES[lower];
+  if (aliased && catalog.advancements[aliased]) {
+    return catalog.advancements[aliased];
   }
   return undefined;
 }
@@ -1265,7 +1353,7 @@ export function resolveUnitAuras(
   };
 
   const collectByAbilityId = (abilityId: string) => {
-    const ab = catalog.abilities[abilityId] ?? catalog.abilities[abilityId.toLowerCase()];
+    const ab = resolveCatalogAbility(catalog, abilityId);
     if (ab?.aura) {
       pushAura(ab.aura);
     } else if (ab?.name) {
@@ -1291,8 +1379,6 @@ export function resolveUnitAuras(
     const token = rawToken.trim();
     if (!token) continue;
 
-    const lower = token.toLowerCase();
-
     // 1. Direct ID lookup across models, equipment, abilities, upgrades, advancements
     const model = resolveCatalogModel(catalog, token);
     if (model) {
@@ -1310,7 +1396,7 @@ export function resolveUnitAuras(
       continue;
     }
 
-    const ab = catalog.abilities[token] ?? catalog.abilities[lower];
+    const ab = resolveCatalogAbility(catalog, token);
     if (ab) {
       if (ab.aura) pushAura(ab.aura);
       else pushByNormalizedName(ab.name);
@@ -1324,7 +1410,7 @@ export function resolveUnitAuras(
       continue;
     }
 
-    const adv = catalog.advancements[token] ?? catalog.advancements[lower];
+    const adv = resolveCatalogAdvancement(catalog, token);
     if (adv) {
       if (adv.aura) pushAura(adv.aura);
       else pushByNormalizedName(adv.name);
@@ -1529,7 +1615,13 @@ export function resolveRuleEntryDetails(
   const rawId = ref.id.trim();
   const lowerId = rawId.toLowerCase();
   let aliasId = lowerId;
-  if (kind === "injuries") {
+  if (kind === "abilities") {
+    aliasId = LEGACY_ABILITY_ID_ALIASES[aliasId] ?? aliasId;
+  } else if (kind === "upgrades") {
+    aliasId = LEGACY_UPGRADE_ID_ALIASES[aliasId] ?? aliasId;
+  } else if (kind === "advancements") {
+    aliasId = LEGACY_ADVANCEMENT_ID_ALIASES[aliasId] ?? aliasId;
+  } else if (kind === "injuries") {
     if (lowerId.startsWith("ij_")) {
       aliasId = `in_${lowerId.slice(3)}`;
     }
@@ -1546,7 +1638,11 @@ export function resolveRuleEntryDetails(
   );
 
   let matched: CatalogRuleEntry | undefined =
+    (kind === "abilities" ? resolveCatalogAbility(catalog, rawId) : undefined) ??
     (kind === "upgrades" ? resolveCatalogUpgrade(catalog, rawId) : undefined) ??
+    (kind === "advancements"
+      ? resolveCatalogAdvancement(catalog, rawId)
+      : undefined) ??
     (kind === "injuries" ? resolveCatalogInjury(catalog, rawId) : undefined) ??
     dict[rawId] ??
     dict[lowerId] ??
@@ -1570,6 +1666,11 @@ export function resolveRuleEntryDetails(
     for (const fbKind of fallbackKinds) {
       const fbDict = catalog[fbKind];
       matched =
+        (fbKind === "abilities"
+          ? resolveCatalogAbility(catalog, rawId)
+          : fbKind === "upgrades"
+          ? resolveCatalogUpgrade(catalog, rawId)
+          : undefined) ??
         fbDict[rawId] ??
         fbDict[lowerId] ??
         nameIndex.rulesByKindAndNormName[fbKind].get(normName);
@@ -1590,10 +1691,29 @@ export function resolveRuleEntryDetails(
     }
   }
 
+  // Override Trench Companion's misnamed export label "Martydom Dog" on ab_rapidredeployment
+  const trimmedRefName = ref.name.trim();
+  const isRapidRedepBugLabel =
+    (lowerId === "ab_rapidredeployment" ||
+      matched?.id === "ab_rapidredeployment") &&
+    /^martyr?dom\s+dog$/i.test(trimmedRefName);
+  const resolvedDisplayName = isRapidRedepBugLabel
+    ? matched?.name || "Rapid Redeployment"
+    : trimmedRefName || matched?.name || rawId;
+
+  let resolvedRulesText = matched?.rulesText ?? "";
+  if (!resolvedRulesText && kind === "keywords") {
+    const negMatch = lowerId.match(/^kw_negate_kw_([a-z0-9_-]+)$/);
+    if (negMatch) {
+      const targetKw = negMatch[1].replace(/[_-]+/g, " ").toUpperCase();
+      resolvedRulesText = `Ignores the effect of the ${targetKw} keyword.`;
+    }
+  }
+
   return {
     id: matched?.id ?? (rawId || cleanName),
-    name: ref.name.trim() || matched?.name || rawId,
-    rulesText: matched?.rulesText ?? "",
+    name: resolvedDisplayName,
+    rulesText: resolvedRulesText,
     ...(aura ? { aura } : {}),
   };
 }
