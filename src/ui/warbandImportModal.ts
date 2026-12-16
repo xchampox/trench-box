@@ -692,6 +692,27 @@ export class WarbandImportModal {
     refreshAutoStagedCodes(this.stagedWarband.models, existingCodes);
   }
 
+  /**
+   * Ensures all unedited preview codes remain unique against each other and
+   * against remaining board codes (e.g. duplicate generic Wretched -> WR1, WR2, WR3).
+   */
+  private ensureUniquePreviewCodes(): void {
+    if (!this.stagedWarband) return;
+    const seen = new Set<string>();
+    let hasDuplicate = false;
+    for (const m of this.stagedWarband.models) {
+      const norm = m.code.trim().toUpperCase();
+      if (!norm || seen.has(norm)) {
+        hasDuplicate = true;
+        break;
+      }
+      seen.add(norm);
+    }
+    if (hasDuplicate) {
+      this.refreshCodesAgainstBoard();
+    }
+  }
+
   private setViewMode(mode: ModalViewMode): void {
     this.inputViewEl.classList.toggle("hidden", mode !== "input");
     this.stagingViewEl.classList.toggle("hidden", mode !== "staging");
@@ -710,6 +731,7 @@ export class WarbandImportModal {
   private renderStagingChecklist(): void {
     const wb = this.stagedWarband;
     if (!wb) return;
+    this.ensureUniquePreviewCodes();
 
     const ruleset = this.store.getRuleset();
     this.warbandTitleEl.textContent = `⚔ ${wb.warbandName}`;
@@ -925,6 +947,7 @@ export class WarbandImportModal {
           if (!model) return;
           model.code = codeIn.value.trim();
           model.codeManuallyEdited = true;
+          this.renderRosterChips();
         });
       });
 
@@ -1011,6 +1034,7 @@ export class WarbandImportModal {
             aria-pressed="${benched ? "false" : "true"}"
             title="${escapeHtml(tip)}"
           >
+            <span class="ruc-code">${escapeHtml(m.code)}</span>
             <span class="ruc-label">${escapeHtml(labelText)}</span>
             <span class="ruc-cost">• ${escapeHtml(costText)}</span>
             ${benched ? `<span class="ruc-bench-tag">BENCH</span>` : ""}

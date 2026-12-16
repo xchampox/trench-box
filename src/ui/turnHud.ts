@@ -16,11 +16,19 @@ import {
   resolveSideMoraleCheck,
   resolveStartOfTurnTask,
   scoreTurnObjectivesAndAdvance,
+  swapDeploymentZoneSides,
   syncDeedsVp,
   validateDeploymentPlacement,
 } from "../engine/matchLoop";
 import type { EngineStore } from "../engine/state";
-import type { Point2D, SerializedMatchAction, Side, UnitProfile } from "../engine/types";
+import type {
+  MatchSymmetryMode,
+  Point2D,
+  SerializedMatchAction,
+  Side,
+  TerrainPiece,
+  UnitProfile,
+} from "../engine/types";
 import {
   collectUnitTraitTokens,
   generateVerifiedBattlefield,
@@ -34,6 +42,7 @@ import type { ToastTone } from "./rightSidebar";
 export interface TurnHudCallbacks {
   onToast: (message: string, tone?: ToastTone) => void;
   onOpenMatchSetup: () => void;
+  onOpenSpawner?: () => void;
   onPanToUnit: (unitId: string) => void;
   onFitBoard: () => void;
   onLayoutChanged?: () => void;
@@ -61,6 +70,19 @@ function parseManualDiceList(raw: string): number[] | null {
   return nums;
 }
 
+function computeTerrainGeometrySignature(
+  terrain: readonly TerrainPiece[]
+): string {
+  return terrain
+    .map((t) => {
+      const pts = t.points
+        .map((p) => `${p.x.toFixed(2)},${p.y.toFixed(2)}`)
+        .join(";");
+      return `${t.id}|${t.floorZ}|${t.blockingZ}|${pts}`;
+    })
+    .join("::");
+}
+
 export class TurnHud {
   private container: HTMLElement;
   private store: EngineStore;
@@ -70,6 +92,12 @@ export class TurnHud {
   private deedsPopoverOpen = false;
   private terrainEditedFlag = false;
   private terrainBuilderSide: Side = "south";
+  private inTerrainReviewSession = false;
+  private lastTerrainReviewConfigKey = "";
+  private lastGeneratedTerrainSig = "";
+  private hasManualTerrainEditSinceGen = false;
+  private isInternalTerrainRegen = false;
+  private isInternalConfigSync = false;
   private stagedSacrificeIds = new Set<string>();
   private selectedMorpheanTargetId = "";
   private manualMoraleText: Record<Side, string> = { south: "", north: "" };
@@ -97,12 +125,68 @@ export class TurnHud {
     this.rootEl.addEventListener("pointerdown", (e) => e.stopPropagation());
     this.rootEl.addEventListener("wheel", (e) => e.stopPropagation());
 
+    this.syncTerrainReviewTracker();
     this.syncClaimedDeedTracker(true);
     this.render();
     this.store.subscribe(() => {
+      this.syncTerrainReviewTracker();
       this.syncClaimedDeedTracker(false);
       this.render();
     });
+  }
+
+  private syncTerrainReviewTracker(): void {
+    const state = this.store.getState();
+    const cfg = state.matchConfig;
+    const sc = state.scenarioState;
+
+    if (!cfg || !sc || sc.phase !== "terrain_review") {
+      this.inTerrainReviewSession = false;
+      this.lastTerrainReviewConfigKey = "";
+      this.lastGeneratedTerrainSig = "";
+      this.hasManualTerrainEditSinceGen = false;
+      return;
+    }
+
+    const configKey = `${cfg.scenarioId}|${cfg.seed}|${cfg.archetype}|${cfg.symmetry}|${state.board.width}x${state.board.height}`;
+    const curTerrainSig = computeTerrainGeometrySignature(state.terrain);
+
+    if (this.isInternalTerrainRegen) {
+      this.inTerrainReviewSession = true;
+      this.lastTerrainReviewConfigKey = configKey;
+      this.lastGeneratedTerrainSig = curTerrainSig;
+      this.hasManualTerrainEditSinceGen = false;
+      return;
+    }
+
+    if (this.isInternalConfigSync) {
+      this.inTerrainReviewSession = true;
+      this.lastTerrainReviewConfigKey = configKey;
+      return;
+    }
+
+    if (
+      !this.inTerrainReviewSession ||
+      configKey !== this.lastTerrainReviewConfigKey
+    ) {
+      this.inTerrainReviewSession = true;
+      this.lastTerrainReviewConfigKey = configKey;
+      this.lastGeneratedTerrainSig = curTerrainSig;
+      this.hasManualTerrainEditSinceGen = Boolean(cfg.terrainEditedManually);
+      this.terrainEditedFlag =
+        cfg.symmetry === "asymmetric" || Boolean(cfg.terrainEditedManually);
+      this.terrainBuilderSide = cfg.terrainBuilderSide ?? "south";
+      return;
+    }
+
+    if (curTerrainSig !== this.lastGeneratedTerrainSig) {
+      this.hasManualTerrainEditSinceGen = true;
+      if (!this.terrainEditedFlag) {
+        this.terrainEditedFlag = true;
+      }
+    } else if (!cfg.terrainEditedManually) {
+      this.hasManualTerrainEditSinceGen = false;
+    }
   }
 
   getRootEl(): HTMLDivElement {
@@ -551,6 +635,9 @@ export class TurnHud {
                 `
                 : ""
             }
+            <button type="button" id="thud-open-spawner" class="action-btn secondary-btn compact-btn">
+              🧱 Open Spawner to Add Prefabs
+            </button>
             <button type="button" id="thud-reroll-map" class="action-btn secondary-btn compact-btn">
               🎲 Reroll Seed
             </button>
@@ -626,11 +713,11 @@ export class TurnHud {
               </span>
             </span>
             <div class="thud-actions-inline">
-              <button type="button" id="thud-dz-keep" class="action-btn primary-btn compact-btn">
-                ✓ Keep Current DZs &amp; Deploy
-              </button>
               <button type="button" id="thud-dz-swap" class="action-btn secondary-btn compact-btn">
-                ⇄ Swap North ⇄ South DZs &amp; Deploy
+                ⇄ Swap North ⇄ South DZs
+              </button>
+              <button type="button" id="thud-dz-confirm" class="action-btn primary-btn compact-btn">
+                ⚔ Confirm DZs &amp; Start Deployment →
               </button>
             </div>
           </div>
@@ -1443,40 +1530,140 @@ export class TurnHud {
 
     // Terrain Review
     this.rootEl
+      .querySelector<HTMLButtonElement>("#thud-open-spawner")
+      ?.addEventListener("click", () => {
+        if (this.callbacks.onOpenSpawner) {
+          this.callbacks.onOpenSpawner();
+          return;
+        }
+        const dockRoot =
+          this.rootEl.closest("#spawner-drawer") ??
+          this.container.parentElement?.parentElement ??
+          null;
+        dockRoot
+          ?.querySelector<HTMLButtonElement>("#left-tab-spawner")
+          ?.click();
+      });
+
+    this.rootEl
       .querySelector<HTMLInputElement>("#thud-ter-edited")
       ?.addEventListener("change", (e) => {
-        this.terrainEditedFlag = (e.target as HTMLInputElement).checked;
-        this.render();
+        const nextChecked = (e.target as HTMLInputElement).checked;
+        this.terrainEditedFlag = nextChecked;
+        const nextSymmetry: MatchSymmetryMode = nextChecked
+          ? "asymmetric"
+          : "rotational_180";
+
+        if (!this.hasManualTerrainEditSinceGen) {
+          const gen = generateVerifiedBattlefield({
+            board: state.board,
+            archetype: cfg.archetype,
+            symmetry: nextSymmetry,
+            seed: cfg.seed,
+            anchorClaimNoMansLandObjectives: true,
+            ruleset,
+          });
+          this.isInternalTerrainRegen = true;
+          try {
+            this.store.applyMatchStateMutation((draft) => {
+              if (draft.matchConfig) {
+                draft.matchConfig.symmetry = gen.symmetry;
+                draft.matchConfig.terrainEditedManually = false;
+                draft.matchConfig.terrainBuilderSide = this.terrainBuilderSide;
+              }
+              draft.terrain = gen.terrain.map((t) => ({
+                ...t,
+                locked: Boolean(
+                  t.objectiveId || t.tags.includes("indestructible")
+                ),
+              }));
+              draft.deploymentZones = gen.deploymentZones;
+              draft.scenarioMarkers = gen.scenarioMarkers;
+            });
+          } finally {
+            this.isInternalTerrainRegen = false;
+          }
+          this.callbacks.onToast(
+            `Switched battlefield to ${
+              nextChecked ? "Asymmetric Organic" : "180° Rotational Symmetry"
+            } (Seed ${gen.seed}).`,
+            "info"
+          );
+          return;
+        }
+
+        this.isInternalConfigSync = true;
+        try {
+          this.store.applyMatchStateMutation((draft) => {
+            if (draft.matchConfig) {
+              draft.matchConfig.symmetry = nextSymmetry;
+              draft.matchConfig.terrainEditedManually = nextChecked;
+              draft.matchConfig.terrainBuilderSide = this.terrainBuilderSide;
+            }
+          });
+        } finally {
+          this.isInternalConfigSync = false;
+        }
       });
 
     this.rootEl
       .querySelector<HTMLSelectElement>("#thud-ter-builder")
       ?.addEventListener("change", (e) => {
         this.terrainBuilderSide = (e.target as HTMLSelectElement).value as Side;
+        this.isInternalConfigSync = true;
+        try {
+          this.store.applyMatchStateMutation((draft) => {
+            if (draft.matchConfig) {
+              draft.matchConfig.terrainBuilderSide = this.terrainBuilderSide;
+            }
+          });
+        } finally {
+          this.isInternalConfigSync = false;
+        }
       });
 
     this.rootEl
       .querySelector<HTMLButtonElement>("#thud-reroll-map")
       ?.addEventListener("click", () => {
         const nextSeed = ((cfg.seed + 137) % 99991) + 1;
+        const targetSymmetry: MatchSymmetryMode = this.terrainEditedFlag
+          ? "asymmetric"
+          : "rotational_180";
         const gen = generateVerifiedBattlefield({
           board: state.board,
           archetype: cfg.archetype,
-          symmetry: cfg.symmetry,
+          symmetry: targetSymmetry,
           seed: nextSeed,
           anchorClaimNoMansLandObjectives: true,
           ruleset,
         });
-        this.store.applyMatchStateMutation((draft) => {
-          if (draft.matchConfig) draft.matchConfig.seed = gen.seed;
-          draft.terrain = gen.terrain.map((t) => ({
-            ...t,
-            locked: Boolean(t.objectiveId || t.tags.includes("indestructible")),
-          }));
-          draft.deploymentZones = gen.deploymentZones;
-          draft.scenarioMarkers = gen.scenarioMarkers;
-        });
-        this.callbacks.onToast(`Rerolled battlefield (Seed ${gen.seed}).`, "info");
+        this.isInternalTerrainRegen = true;
+        try {
+          this.store.applyMatchStateMutation((draft) => {
+            if (draft.matchConfig) {
+              draft.matchConfig.seed = gen.seed;
+              draft.matchConfig.symmetry = gen.symmetry;
+              draft.matchConfig.terrainEditedManually = false;
+              draft.matchConfig.terrainBuilderSide = this.terrainBuilderSide;
+            }
+            draft.terrain = gen.terrain.map((t) => ({
+              ...t,
+              locked: Boolean(
+                t.objectiveId || t.tags.includes("indestructible")
+              ),
+            }));
+            draft.deploymentZones = gen.deploymentZones;
+            draft.scenarioMarkers = gen.scenarioMarkers;
+          });
+        } finally {
+          this.isInternalTerrainRegen = false;
+        }
+        this.callbacks.onToast(
+          `Rerolled ${
+            targetSymmetry === "asymmetric" ? "asymmetric " : ""
+          }battlefield (Seed ${gen.seed}).`,
+          "info"
+        );
       });
 
     this.rootEl
@@ -1517,33 +1704,51 @@ export class TurnHud {
         });
       });
 
-    const startDep = (swapSides: boolean): void => {
-      const sacrifices = [...this.stagedSacrificeIds];
-      this.stagedSacrificeIds.clear();
-      this.store.applyMatchStateMutation((draft) => {
-        const chooser = draft.scenarioState?.dzRollOff?.chooserSide ?? "south";
-        resolveDzChoiceAndStartDeployment(draft, ruleset, descriptor, {
-          swapSides,
-          sacrificedUnitIds: sacrifices,
-        });
-        draft.actionLog = [
-          ...(draft.actionLog ?? []),
-          {
-            type: "resolve_dz_choice",
-            side: chooser,
-            swapSides,
-            ...(sacrifices.length > 0 ? { sacrificedUnitIds: sacrifices } : {}),
-          },
-        ];
-      });
-    };
-
-    this.rootEl
-      .querySelector<HTMLButtonElement>("#thud-dz-keep")
-      ?.addEventListener("click", () => startDep(false));
     this.rootEl
       .querySelector<HTMLButtonElement>("#thud-dz-swap")
-      ?.addEventListener("click", () => startDep(true));
+      ?.addEventListener("click", () => {
+        this.store.applyMatchStateMutation((draft) => {
+          if (draft.scenarioState?.phase !== "deployment_rolloff") return;
+          const chooserBefore =
+            draft.scenarioState.dzRollOff?.chooserSide ?? "south";
+          swapDeploymentZoneSides(draft, ruleset, descriptor);
+          draft.actionLog = [
+            ...(draft.actionLog ?? []),
+            {
+              type: "swap_dz_sides",
+              side: chooserBefore,
+            },
+          ];
+        });
+        const after = this.store.getState();
+        this.callbacks.onToast(
+          `Swapped DZs — ▼ SOUTH: ${after.rosters.south.name} • ▲ NORTH: ${after.rosters.north.name}.`,
+          "info"
+        );
+      });
+
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#thud-dz-confirm")
+      ?.addEventListener("click", () => {
+        const sacrifices = [...this.stagedSacrificeIds];
+        this.stagedSacrificeIds.clear();
+        this.store.applyMatchStateMutation((draft) => {
+          const chooser = draft.scenarioState?.dzRollOff?.chooserSide ?? "south";
+          resolveDzChoiceAndStartDeployment(draft, ruleset, descriptor, {
+            swapSides: false,
+            sacrificedUnitIds: sacrifices,
+          });
+          draft.actionLog = [
+            ...(draft.actionLog ?? []),
+            {
+              type: "resolve_dz_choice",
+              side: chooser,
+              swapSides: false,
+              ...(sacrifices.length > 0 ? { sacrificedUnitIds: sacrifices } : {}),
+            },
+          ];
+        });
+      });
 
     // Deployment Bench
     this.rootEl

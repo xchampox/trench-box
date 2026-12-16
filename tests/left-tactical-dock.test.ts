@@ -13,7 +13,7 @@ import {
 } from "../src/ui/leftTacticalDock";
 
 describe("Left Tactical Dock — Auto-Switching Mode, Live 2.5D Sightline Resolution & Deployment Guard", () => {
-  it("1. auto-switches Left Sidebar between Spawner (blank / terrain_review) and Tactical HUD (deployment / activation) while respecting manual override until phase transition", () => {
+  it("1. auto-switches Left Sidebar between Spawner (blank sandbox) and Tactical HUD (terrain_review / dz_rolloff / deployment / activation) while respecting manual override until phase transition", () => {
     // Blank Sandbox boot invariant: matchConfig == null -> spawner, tabs hidden
     const init = createInitialLeftSidebarModeState();
     const blankRes = resolveLeftSidebarMode({
@@ -25,21 +25,46 @@ describe("Left Tactical Dock — Auto-Switching Mode, Live 2.5D Sightline Resolu
     assert.equal(blankRes.showTabs, false);
     assert.equal(blankRes.shouldAutoExpand, false);
 
-    // Entering terrain_review -> stays on spawner, tabs visible so user can inspect Tactical HUD
+    // Entering terrain_review -> auto-switches to Tactical HUD so TERRAIN REVIEW & Lock CTA are immediately visible
     const terRes = resolveLeftSidebarMode({
       hasMatchConfig: true,
       phase: "terrain_review",
       prevState: blankRes.nextState,
     });
-    assert.equal(terRes.nextState.activeMode, "spawner");
+    assert.equal(terRes.nextState.activeMode, "tactical");
     assert.equal(terRes.showTabs, true);
-    assert.equal(terRes.shouldAutoExpand, false);
+    assert.equal(terRes.shouldAutoExpand, true);
 
-    // Transitioning into deployment -> auto-expands and switches to Tactical HUD
+    // Manual override to Spawner during terrain_review is respected within the same phase
+    const manualSpawnerInReview = applyManualLeftSidebarTab(
+      terRes.nextState,
+      "spawner"
+    );
+    const sameReviewTick = resolveLeftSidebarMode({
+      hasMatchConfig: true,
+      phase: "terrain_review",
+      prevState: manualSpawnerInReview,
+    });
+    assert.equal(sameReviewTick.nextState.activeMode, "spawner");
+    assert.equal(sameReviewTick.nextState.manualOverride, "spawner");
+    assert.equal(sameReviewTick.shouldAutoExpand, false);
+
+    // Transitioning into deployment_rolloff -> clears override and auto-switches back to Tactical HUD
+    const roRes = resolveLeftSidebarMode({
+      hasMatchConfig: true,
+      phase: "deployment_rolloff",
+      prevState: sameReviewTick.nextState,
+    });
+    assert.equal(roRes.nextState.activeMode, "tactical");
+    assert.equal(roRes.nextState.manualOverride, null);
+    assert.equal(roRes.showTabs, true);
+    assert.equal(roRes.shouldAutoExpand, true);
+
+    // Transitioning into deployment -> stays on Tactical HUD and auto-expands on phase entry
     const depRes = resolveLeftSidebarMode({
       hasMatchConfig: true,
       phase: "deployment",
-      prevState: terRes.nextState,
+      prevState: roRes.nextState,
     });
     assert.equal(depRes.nextState.activeMode, "tactical");
     assert.equal(depRes.showTabs, true);

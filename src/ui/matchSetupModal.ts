@@ -119,7 +119,7 @@ export class MatchSetupModal {
   private archetype: BattlefieldArchetypeId = "no_mans_land";
   private symmetry: MatchSymmetryMode = "rotational_180";
   private seedInput = "101";
-  private startInTerrainReview = false;
+  private startInTerrainReview = true;
   private anchorObjectivesInSandbox = true;
 
   private southForceKey = "preset:new_antioch_800";
@@ -844,6 +844,7 @@ export class MatchSetupModal {
               aria-pressed="${m.benched ? "false" : "true"}"
               title="${escapeHtml(tip)}"
             >
+              <span class="ruc-code">${escapeHtml(m.code)}</span>
               <span class="ruc-label">${escapeHtml(labelText)}</span>
               <span class="ruc-cost">• ${escapeHtml(costText)}</span>
               ${m.benched ? `<span class="ruc-bench-tag">BENCH</span>` : ""}

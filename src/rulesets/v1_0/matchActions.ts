@@ -32,6 +32,7 @@ import {
   resolveSideMoraleCheck,
   rollD6WithRng,
   scoreTurnObjectivesAndAdvance,
+  swapDeploymentZoneSides,
   type ScenarioDescriptor,
 } from "../../engine/matchLoop";
 import type {
@@ -133,6 +134,7 @@ export interface MatchAttackPacketToggles {
 
 export type MatchActionPacket =
   | { type: "lock_terrain"; side: Side; editedManually?: boolean; builderSide?: Side }
+  | { type: "swap_dz_sides"; side: Side }
   | { type: "resolve_dz_choice"; side: Side; swapSides?: boolean; sacrificedUnitIds?: string[] }
   | {
       type: "deploy_unit";
@@ -806,6 +808,7 @@ export function applyMatchAction(
     cleanPacket.type === "deploy_unit" ||
     cleanPacket.type === "auto_deploy_remaining";
   const mutatesRosters =
+    cleanPacket.type === "swap_dz_sides" ||
     cleanPacket.type === "resolve_dz_choice" ||
     cleanPacket.type === "declare_attack" ||
     cleanPacket.type === "resolve_reaction";
@@ -822,6 +825,11 @@ export function applyMatchAction(
       if (draft.scenarioState?.phase !== "terrain_review") return fail("Not in terrain_review phase.");
       lockTerrainAndBeginDzRollOff(draft, { editedManually: cleanPacket.editedManually, builderSide: cleanPacket.builderSide });
       return succeed("Locked terrain and started DZ roll-off.");
+
+    case "swap_dz_sides":
+      if (draft.scenarioState?.phase !== "deployment_rolloff") return fail("Not in deployment_rolloff phase.");
+      swapDeploymentZoneSides(draft, ruleset, descriptor);
+      return succeed("Swapped North ⇄ South Deployment Zones.");
 
     case "resolve_dz_choice":
       if (draft.scenarioState?.phase !== "deployment_rolloff") return fail("Not in deployment_rolloff phase.");

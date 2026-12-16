@@ -630,13 +630,61 @@ export function lockTerrainAndBeginDzRollOff(
   opts?: { editedManually?: boolean; builderSide?: Side }
 ): void {
   if (!draft.matchConfig || !draft.scenarioState) return;
-  if (opts?.editedManually) {
-    draft.matchConfig.terrainEditedManually = true;
+  if (opts?.editedManually !== undefined) {
+    draft.matchConfig.terrainEditedManually = Boolean(opts.editedManually);
   }
   if (opts?.builderSide) {
     draft.matchConfig.terrainBuilderSide = opts.builderSide;
   }
   setupDzRollOff(draft);
+}
+
+/**
+ * Swaps which warband and controller occupies South DZ vs North DZ during pre-game
+ * `deployment_rolloff` without advancing phase (also reused by `resolveDzChoiceAndStartDeployment`
+ * when `swapSides: true`). Keeps DZ roll-off chooser identity, rolls, builder side, and active
+ * Glorious Deeds synchronized with the swapped forces.
+ */
+export function swapDeploymentZoneSides(
+  draft: MatchState,
+  ruleset?: RulesetConstants,
+  descriptor?: ScenarioDescriptor
+): void {
+  const prevSouth = structuredClone(draft.rosters.south);
+  const prevNorth = structuredClone(draft.rosters.north);
+  draft.rosters.south = {
+    ...prevNorth,
+    profiles: prevNorth.profiles.map((p) => ({ ...p, side: "south" })),
+  };
+  draft.rosters.north = {
+    ...prevSouth,
+    profiles: prevSouth.profiles.map((p) => ({ ...p, side: "north" })),
+  };
+
+  if (draft.matchConfig?.controllers) {
+    const prevSouthCtrl = draft.matchConfig.controllers.south;
+    draft.matchConfig.controllers = {
+      south: draft.matchConfig.controllers.north,
+      north: prevSouthCtrl,
+    };
+  }
+  if (draft.matchConfig?.terrainBuilderSide) {
+    draft.matchConfig.terrainBuilderSide = oppositeSide(
+      draft.matchConfig.terrainBuilderSide
+    );
+  }
+  if (draft.scenarioState?.dzRollOff) {
+    const ro = draft.scenarioState.dzRollOff;
+    const prevSouthRoll = ro.southRoll;
+    ro.southRoll = ro.northRoll;
+    ro.northRoll = prevSouthRoll;
+    ro.chooserSide = oppositeSide(ro.chooserSide);
+  }
+  if (draft.scenarioState && ruleset && descriptor) {
+    draft.scenarioState.activeDeedIds = descriptor
+      .resolveActiveGloriousDeeds(draft, ruleset)
+      .map((d) => d.id);
+  }
 }
 
 /* ============================================================================
@@ -695,16 +743,7 @@ export function resolveDzChoiceAndStartDeployment(
   }
 
   if (opts?.swapSides) {
-    const prevSouth = structuredClone(draft.rosters.south);
-    const prevNorth = structuredClone(draft.rosters.north);
-    draft.rosters.south = {
-      ...prevNorth,
-      profiles: prevNorth.profiles.map((p) => ({ ...p, side: "south" })),
-    };
-    draft.rosters.north = {
-      ...prevSouth,
-      profiles: prevSouth.profiles.map((p) => ({ ...p, side: "north" })),
-    };
+    swapDeploymentZoneSides(draft, ruleset, descriptor);
   }
 
   if (opts?.sacrificedUnitIds && opts.sacrificedUnitIds.length > 0) {

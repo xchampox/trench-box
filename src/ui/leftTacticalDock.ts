@@ -7,6 +7,7 @@ import {
   roundCoord,
 } from "../engine/geometry";
 import { LoSSliceRenderer } from "../engine/losSlice";
+import { lockTerrainAndBeginDzRollOff } from "../engine/matchLoop";
 import { evaluateStagedMoveGhost } from "../engine/stagedMove";
 import type { EngineStore } from "../engine/state";
 import type {
@@ -61,9 +62,9 @@ export function createInitialLeftSidebarModeState(): LeftSidebarModeState {
 /**
  * Pure state machine governing Left Sidebar auto-switching between `⚔ Tactical HUD`
  * and `🧱 Spawner`:
- * - `matchConfig == null` or `phase === "terrain_review"` defaults to `"spawner"`.
- * - Active match phases (`deployment`, `deployment_rolloff`, `initiative`, `activation`,
- *   `morale`, `game_over`) default to `"tactical"` and auto-expand on phase entry.
+ * - `matchConfig == null` (Blank Sandbox / Clear Table) defaults to `"spawner"` with tabs hidden.
+ * - All active match phases (`terrain_review`, `deployment_rolloff`, `deployment`, `initiative`,
+ *   `activation`, `morale`, `game_over`) default to `"tactical"` and auto-expand on phase entry.
  * - Manual tab switches within the same phase are respected until the next phase transition.
  */
 export function resolveLeftSidebarMode(
@@ -83,8 +84,7 @@ export function resolveLeftSidebarMode(
   }
 
   const phaseKey = phase ?? "match";
-  const autoDefault: LeftDockMode =
-    phase === "terrain_review" ? "spawner" : "tactical";
+  const autoDefault: LeftDockMode = "tactical";
   const phaseChanged = phaseKey !== prevState.lastPhaseKey;
 
   if (phaseChanged) {
@@ -95,7 +95,7 @@ export function resolveLeftSidebarMode(
         lastPhaseKey: phaseKey,
       },
       showTabs: true,
-      shouldAutoExpand: autoDefault === "tactical",
+      shouldAutoExpand: true,
     };
   }
 
@@ -458,6 +458,9 @@ export class LeftTacticalDock {
   private tabSpawnerBtn!: HTMLButtonElement;
   private tacticalPaneEl!: HTMLDivElement;
   private spawnerPaneEl!: HTMLDivElement;
+  private spawnerBannerEl!: HTMLDivElement;
+  private spawnerMountEl!: HTMLDivElement;
+  private lastSpawnerBannerKey = "";
 
   private turnSlotEl!: HTMLDivElement;
   private losSlotEl!: HTMLDivElement;
@@ -539,7 +542,10 @@ export class LeftTacticalDock {
         </div>
       </div>
 
-      <div id="left-dock-spawner-pane" class="left-dock-pane left-dock-spawner-pane"></div>
+      <div id="left-dock-spawner-pane" class="left-dock-pane left-dock-spawner-pane">
+        <div id="left-dock-spawner-banner" class="left-dock-spawner-banner hidden" role="status" aria-live="polite"></div>
+        <div id="left-dock-spawner-mount" class="left-dock-spawner-mount"></div>
+      </div>
     `;
 
     this.tabsEl = this.hostEl.querySelector<HTMLDivElement>("#left-dock-tabs")!;
@@ -552,6 +558,12 @@ export class LeftTacticalDock {
     )!;
     this.spawnerPaneEl = this.hostEl.querySelector<HTMLDivElement>(
       "#left-dock-spawner-pane"
+    )!;
+    this.spawnerBannerEl = this.hostEl.querySelector<HTMLDivElement>(
+      "#left-dock-spawner-banner"
+    )!;
+    this.spawnerMountEl = this.hostEl.querySelector<HTMLDivElement>(
+      "#left-dock-spawner-mount"
     )!;
 
     this.turnSlotEl = this.hostEl.querySelector<HTMLDivElement>(
@@ -599,7 +611,7 @@ export class LeftTacticalDock {
   }
 
   getSpawnerPaneEl(): HTMLDivElement {
-    return this.spawnerPaneEl;
+    return this.spawnerMountEl;
   }
 
   isCollapsed(): boolean {
@@ -641,10 +653,13 @@ export class LeftTacticalDock {
     this.tabSpawnerBtn.setAttribute("aria-selected", !isTactical ? "true" : "false");
 
     const phase = this.store.getState().scenarioState?.phase ?? null;
+    const isPreGameBannerPhase =
+      phase === "terrain_review" || phase === "deployment_rolloff";
     this.tabTacticalBtn.classList.toggle(
       "has-phase-alert",
-      showTabs && !isTactical && phase === "terrain_review"
+      showTabs && !isTactical && isPreGameBannerPhase
     );
+    this.syncSpawnerPhaseBanner(showTabs && !isTactical ? phase : null);
 
     if (!suppressCallbacks && wasTacticalClass !== isTactical) {
       this.notifyLayoutResize();
@@ -657,6 +672,73 @@ export class LeftTacticalDock {
         this.callbacks.onModeChanged?.(tacticalVisibleNow);
       }
     }
+  }
+
+  private syncSpawnerPhaseBanner(phase: MatchPhase | null): void {
+    const showBanner =
+      phase === "terrain_review" || phase === "deployment_rolloff";
+    const key = showBanner ? phase : "";
+    if (key === this.lastSpawnerBannerKey) {
+      return;
+    }
+    this.lastSpawnerBannerKey = key;
+
+    if (!showBanner) {
+      this.spawnerBannerEl.classList.add("hidden");
+      this.spawnerBannerEl.innerHTML = "";
+      return;
+    }
+
+    const isTerrainReview = phase === "terrain_review";
+    this.spawnerBannerEl.classList.remove("hidden");
+    this.spawnerBannerEl.innerHTML = `
+      <div class="left-dock-spawner-banner-head">
+        <span>${
+          isTerrainReview
+            ? "🔧 Match Terrain Review Active"
+            : "🎲 Match DZ Roll-Off Active"
+        }</span>
+      </div>
+      <div class="left-dock-spawner-banner-actions">
+        <button type="button" id="left-spawner-back-hud" class="action-btn ${
+          isTerrainReview ? "secondary-btn" : "primary-btn"
+        } compact-btn">
+          ← Back to Tactical HUD
+        </button>
+        ${
+          isTerrainReview
+            ? `
+              <button type="button" id="left-spawner-lock-terrain" class="action-btn primary-btn compact-btn">
+                🔒 Lock Terrain &amp; Roll Off DZs →
+              </button>
+            `
+            : ""
+        }
+      </div>
+    `;
+
+    this.spawnerBannerEl
+      .querySelector<HTMLButtonElement>("#left-spawner-back-hud")
+      ?.addEventListener("click", () => {
+        this.setManualTab("tactical");
+      });
+
+    this.spawnerBannerEl
+      .querySelector<HTMLButtonElement>("#left-spawner-lock-terrain")
+      ?.addEventListener("click", () => {
+        const hudLockBtn =
+          this.turnSlotEl.querySelector<HTMLButtonElement>("#thud-lock-terrain");
+        if (hudLockBtn) {
+          hudLockBtn.click();
+          return;
+        }
+        this.store.applyMatchStateMutation((draft) => {
+          lockTerrainAndBeginDzRollOff(draft, {
+            editedManually: Boolean(draft.matchConfig?.terrainEditedManually),
+            builderSide: draft.matchConfig?.terrainBuilderSide ?? "south",
+          });
+        });
+      });
   }
 
   syncModeFromStore(opts?: { suppressCallbacks?: boolean }): void {

@@ -1,4 +1,5 @@
 :root {
+  color-scheme: dark;
   --bg-void: #0b0d10;
   --bg-panel: #13171c;
   --bg-card: #191e25;
@@ -36,6 +37,76 @@ body,
   font-family: var(--font-ui);
   font-size: 13px;
   user-select: none;
+}
+
+/* Global thin dark scrollbars across app, modals, and internal scrollboxes */
+#app,
+#app *,
+.modal-backdrop,
+.modal-dialog,
+.msm-dialog,
+.wbi-modal-dialog,
+.wbi-models-list,
+.msm-roster-chips,
+.wbi-roster-chips {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.36) rgba(10, 14, 20, 0.65);
+}
+
+#app::-webkit-scrollbar,
+#app *::-webkit-scrollbar,
+.modal-backdrop::-webkit-scrollbar,
+.modal-dialog::-webkit-scrollbar,
+.msm-dialog::-webkit-scrollbar,
+.wbi-modal-dialog::-webkit-scrollbar,
+.wbi-models-list::-webkit-scrollbar,
+.msm-roster-chips::-webkit-scrollbar,
+.wbi-roster-chips::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+#app::-webkit-scrollbar-track,
+#app *::-webkit-scrollbar-track,
+.modal-backdrop::-webkit-scrollbar-track,
+.modal-dialog::-webkit-scrollbar-track,
+.msm-dialog::-webkit-scrollbar-track,
+.wbi-modal-dialog::-webkit-scrollbar-track,
+.wbi-models-list::-webkit-scrollbar-track,
+.msm-roster-chips::-webkit-scrollbar-track,
+.wbi-roster-chips::-webkit-scrollbar-track {
+  background: rgba(10, 14, 20, 0.65);
+  border-radius: 3px;
+}
+
+#app::-webkit-scrollbar-thumb,
+#app *::-webkit-scrollbar-thumb,
+.modal-backdrop::-webkit-scrollbar-thumb,
+.modal-dialog::-webkit-scrollbar-thumb,
+.msm-dialog::-webkit-scrollbar-thumb,
+.wbi-modal-dialog::-webkit-scrollbar-thumb,
+.wbi-models-list::-webkit-scrollbar-thumb,
+.msm-roster-chips::-webkit-scrollbar-thumb,
+.wbi-roster-chips::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.34);
+  border-radius: 3px;
+}
+
+#app::-webkit-scrollbar-thumb:hover,
+#app *::-webkit-scrollbar-thumb:hover,
+.modal-backdrop::-webkit-scrollbar-thumb:hover,
+.modal-dialog::-webkit-scrollbar-thumb:hover,
+.msm-dialog::-webkit-scrollbar-thumb:hover,
+.wbi-modal-dialog::-webkit-scrollbar-thumb:hover,
+.wbi-models-list::-webkit-scrollbar-thumb:hover,
+.msm-roster-chips::-webkit-scrollbar-thumb:hover,
+.wbi-roster-chips::-webkit-scrollbar-thumb:hover {
+  background: rgba(212, 168, 67, 0.58);
+}
+
+#app::-webkit-scrollbar-corner,
+#app *::-webkit-scrollbar-corner {
+  background: rgba(10, 14, 20, 0.65);
 }
 
 .app-shell {
@@ -2135,7 +2206,20 @@ kbd {
 }
 
 .wbi-model-row.unchecked {
-  opacity: 0.45;
+  opacity: 0.68;
+  background: rgba(42, 26, 12, 0.44);
+  border: 1px dashed rgba(217, 119, 6, 0.56);
+}
+
+.wbi-model-row.unchecked:hover {
+  opacity: 0.92;
+  border-color: rgba(245, 158, 11, 0.8);
+}
+
+.wbi-model-row.unchecked .wbi-model-name {
+  text-decoration: line-through;
+  text-decoration-color: rgba(217, 119, 6, 0.72);
+  color: #c8b69c;
 }
 
 .wbi-model-check {
@@ -6711,6 +6795,53 @@ button.clickable-unit-badge.is-inspected {
   display: none;
 }
 
+.left-dock-spawner-banner {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  background: linear-gradient(180deg, rgba(66, 42, 14, 0.92) 0%, rgba(38, 25, 10, 0.94) 100%);
+  border-bottom: 1px solid rgba(245, 158, 11, 0.52);
+  box-shadow: inset 0 -1px 0 rgba(212, 168, 67, 0.16);
+}
+
+.left-dock-spawner-banner.hidden {
+  display: none;
+}
+
+.left-dock-spawner-banner-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  color: #fde68a;
+}
+
+.left-dock-spawner-banner-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.left-dock-spawner-banner-actions .action-btn {
+  flex: 1 1 auto;
+  font-size: 10.5px;
+  padding: 4px 7px;
+  text-align: center;
+}
+
+.left-dock-spawner-mount {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
 .left-dock-tactical-pane {
   overflow-y: auto;
   overflow-x: hidden;
@@ -8527,16 +8658,29 @@ button.clickable-unit-badge.is-inspected {
 }
 
 .roster-unit-chip.is-bench {
-  background: rgba(15, 20, 28, 0.48);
-  border: 1px dashed rgba(148, 163, 184, 0.36);
-  color: #94a3b8;
-  opacity: 0.68;
+  background: rgba(44, 28, 13, 0.44);
+  border: 1px dashed rgba(217, 119, 6, 0.58);
+  color: #c6b399;
+  opacity: 0.72;
 }
 
 .roster-unit-chip.is-bench:hover {
-  opacity: 0.95;
-  border-color: rgba(212, 168, 67, 0.6);
-  color: #e2e8f0;
+  opacity: 0.96;
+  background: rgba(62, 39, 17, 0.62);
+  border-color: rgba(245, 158, 11, 0.84);
+  color: #fde68a;
+}
+
+.ruc-code {
+  font-family: Consolas, "SFMono-Regular", monospace;
+  font-size: 9.5px;
+  font-weight: 800;
+  color: var(--accent-gold-bright, #f0c75e);
+  flex-shrink: 0;
+}
+
+.roster-unit-chip.is-bench .ruc-code {
+  color: #d4a36a;
 }
 
 .ruc-label {
@@ -8547,6 +8691,12 @@ button.clickable-unit-badge.is-inspected {
   font-weight: 600;
 }
 
+.roster-unit-chip.is-bench .ruc-label {
+  text-decoration: line-through;
+  text-decoration-color: rgba(217, 119, 6, 0.74);
+  text-decoration-thickness: 1px;
+}
+
 .ruc-cost {
   color: #d6c38d;
   font-variant-numeric: tabular-nums;
@@ -8554,7 +8704,7 @@ button.clickable-unit-badge.is-inspected {
 }
 
 .roster-unit-chip.is-bench .ruc-cost {
-  color: #94a3b8;
+  color: #b59a74;
 }
 
 .ruc-bench-tag {
@@ -8563,9 +8713,9 @@ button.clickable-unit-badge.is-inspected {
   letter-spacing: 0.05em;
   padding: 0 4px;
   border-radius: 3px;
-  background: rgba(148, 163, 184, 0.16);
-  border: 1px solid rgba(148, 163, 184, 0.32);
-  color: #cbd5e1;
+  background: rgba(217, 119, 6, 0.24);
+  border: 1px solid rgba(245, 158, 11, 0.58);
+  color: #fcd34d;
   flex-shrink: 0;
 }
 
@@ -8585,7 +8735,7 @@ button.clickable-unit-badge.is-inspected {
 }
 
 .wbi-bench-state-pill.is-bench {
-  background: rgba(148, 163, 184, 0.14);
-  border: 1px dashed rgba(148, 163, 184, 0.42);
-  color: #94a3b8;
+  background: rgba(217, 119, 6, 0.22);
+  border: 1px dashed rgba(245, 158, 11, 0.62);
+  color: #fcd34d;
 }

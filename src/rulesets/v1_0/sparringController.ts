@@ -118,6 +118,8 @@ export function formatBotPacketHeadline(
   switch (packet.type) {
     case "lock_terrain":
       return "Lock Terrain & Roll Off DZs";
+    case "swap_dz_sides":
+      return "Swap North ⇄ South Deployment Zones";
     case "resolve_dz_choice":
       return packet.swapSides ? "Swap Deployment Zones" : "Keep Deployment Zones";
     case "deploy_unit":
@@ -917,6 +919,10 @@ export class MemoizedAiPreviewCache {
         ruleset,
         descriptor,
       });
+      if (decision.packet.type === "swap_dz_sides") {
+        // Defensive guard: never auto-loop on non-advancing DZ swaps during dz_rolloff
+        break;
+      }
       const res = applyMatchAction(working, decision.packet, ruleset, descriptor);
       if (!res.ok) {
         return {
