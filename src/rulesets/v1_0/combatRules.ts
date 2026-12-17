@@ -92,9 +92,12 @@ import {
   getElevatedRangedDiceBonus,
   unitHasApollyonsEmber,
   unitHasSevereNerveDamage,
+  unitHasTrampleAction,
 } from "./passiveModifiers";
 import {
+  clampOverindulgenceEnemyBloodSpend,
   evaluateBellyOfTheBeastBloodRetaliation,
+  evaluateCoinSongBlessingGain,
   evaluateCourtMeleeAttackModifiers,
   evaluateCourtOtherSinsAttackActionModifiers,
   evaluateCourtOtherSinsMeleeInjuryModifiers,
@@ -104,8 +107,14 @@ import {
   evaluateOmniaDevorandaMeleeDownSinGain,
   evaluatePotestasNegataSinRecipients,
   evaluateTargetWeregildStatus,
+  evaluateWoundedPrideBloodReflection,
+  findOpposingDisturbingPresenceWarlock,
   findOpposingPenetratingGazeSaint,
+  is40BoreRingGunWeapon,
   isAvaritianAuditActiveForAttacker,
+  isJawsOfIronWeapon,
+  isRuinousPernachWeapon,
+  sideHasOverindulgence,
   unitHasAnnihilator,
   unitHasExterminansOmnium,
   unitHasGloriousLight,
@@ -116,6 +125,7 @@ import {
 import {
   attackInflictsInfectionMarkers,
   collectBlackGrailExtraMeleeKeywords,
+  evaluateAmalgamAbsorbTriggers,
   evaluateBlackGrailAttackActionModifiers,
   evaluateBlackGrailInjuryModifiers,
   evaluateBlackGrailPostInjuryHooks,
@@ -123,6 +133,7 @@ import {
   getBlackGrailBloodbathDiscount,
   getOpponentSpendableSuccessRollMax,
   getTargetInjuryMarkerPool,
+  isEnemyBlockedFromFreeStrikeByUnstoppable,
   isPestilentFangMeleeAttack,
   resolveBlackGrailInnateMeleeProfile,
   splitOpponentSuccessRollSpend,
@@ -134,11 +145,17 @@ import {
   evaluateIronSultanateAttackActionModifiers,
   evaluateIronSultanateInjuryModifiers,
   evaluateIronSultanateSideMoraleModifiers,
+  evaluatePrizeSpecimensBlessingGain,
+  getHomunculusAdditionalArmShootUsage,
+  isMartialProwessGreatSword,
+  isMartialProwessJezzail,
   resolveIronSultanateInnateMeleeProfile,
   resolveUnboundSultanateJezzailAmmoId,
   unitHasGures,
   unitHasHomunculusAdditionalArmMultiFight,
+  unitHasHomunculusAdditionalArmMultiShoot,
   unitHasMarksmanshipOfIronWall,
+  unitHasMartialProwess,
   unitHasTakwinAnqaBird,
 } from "./factions/ironSultanatePassives";
 
@@ -453,6 +470,7 @@ export interface UnitCombatActionOption {
   isCharmOfAcedia?: boolean;
   isLightOfSamael?: boolean;
   isSatchelCharge?: boolean;
+  isTrampleAction?: boolean;
   /** Availability within current activation */
   enabled: boolean;
   disabledReason: string | null;
@@ -728,6 +746,28 @@ export function extractUnitCombatActions(
   const actions: UnitCombatActionOption[] = [];
   const boundAmmoMap = uState.boundAmmunition ?? {};
 
+  // Martial Prowess (Mamluk Faris / Sipahi, Mercenaries p. 12):
+  // Great Sword loses HEAVY; Jezzail gains ASSAULT and SHIELD COMBO.
+  if (unitHasMartialProwess(profile, catalog)) {
+    for (const item of equipped) {
+      if (isMartialProwessGreatSword(item.eqId, item.name)) {
+        item.keywords = item.keywords.filter(
+          (k) => k.trim().toUpperCase() !== "HEAVY"
+        );
+      }
+      if (isMartialProwessJezzail(item.eqId, item.name)) {
+        if (!item.keywords.some((k) => k.trim().toUpperCase() === "ASSAULT")) {
+          item.keywords = [...item.keywords, "ASSAULT"];
+        }
+        if (
+          !item.keywords.some((k) => k.trim().toUpperCase() === "SHIELD COMBO")
+        ) {
+          item.keywords = [...item.keywords, "SHIELD COMBO"];
+        }
+      }
+    }
+  }
+
   const getWeaponKeywordsWithBoundAmmo = (item: {
     slotKey: string;
     eqId: string;
@@ -761,7 +801,20 @@ export function extractUnitCombatActions(
   // 1. RANGED (`Shoot`) ACTIONS
   // -------------------------------------------------------------------------
   if (!freeStrikeOnly && metrics.rangedDice !== null) {
-    for (const item of equipped) {
+    const rangedItems = equipped.filter(
+      (item) => typeof item.rangeInches === "number"
+    );
+    const hasAdditionalArmMultiShoot =
+      unitHasHomunculusAdditionalArmMultiShoot(profile, catalog);
+    const additionalArmShootUsage = hasAdditionalArmMultiShoot
+      ? getHomunculusAdditionalArmShootUsage(
+          state,
+          unitId,
+          rangedItems.map((it) => ({ slotKey: it.slotKey, name: it.name }))
+        )
+      : null;
+
+    for (const item of rangedItems) {
       if (typeof item.rangeInches !== "number") continue;
       const lowId = item.eqId.toLowerCase();
       const withAmmo = getWeaponKeywordsWithBoundAmmo(item);
@@ -781,6 +834,15 @@ export function extractUnitCombatActions(
         lowId === "eq_submachinegun" &&
         (act?.appliedTriggers ?? []).includes("smg_first_burst_used") &&
         !(act?.appliedTriggers ?? []).includes("smg_second_burst_used");
+      const additionalArmSlotAlreadyUsed = Boolean(
+        additionalArmShootUsage?.usedSlotKeys.has(item.slotKey)
+      );
+      const additionalArmSecondAvailable = Boolean(
+        hasAdditionalArmMultiShoot &&
+          additionalArmShootUsage &&
+          additionalArmShootUsage.usedCount < 2 &&
+          !additionalArmSlotAlreadyUsed
+      );
 
       let enabled = true;
       let disabledReason: string | null = null;
@@ -800,14 +862,22 @@ export function extractUnitCombatActions(
           } else if (
             !isOngoingSequence &&
             act.shootUsed &&
-            !smgSecondAvailable
+            !smgSecondAvailable &&
+            !additionalArmSecondAvailable
           ) {
             enabled = false;
-            disabledReason = "Shoot ACTION already taken this Activation.";
+            disabledReason = additionalArmSlotAlreadyUsed
+              ? "This Ranged Weapon already fired during this Shoot ACTION (Additional Arm)."
+              : hasAdditionalArmMultiShoot &&
+                additionalArmShootUsage &&
+                additionalArmShootUsage.usedCount >= 2
+              ? "Shoot ACTION complete (Additional Arm 2/2 Ranged Weapons used)."
+              : "Shoot ACTION already taken this Activation.";
           } else if (
             slothfulCapReached &&
             !isOngoingSequence &&
-            !smgSecondAvailable
+            !smgSecondAvailable &&
+            !additionalArmSecondAvailable
           ) {
             enabled = false;
             disabledReason = slothfulCapReason;
@@ -1074,6 +1144,10 @@ export function extractUnitCombatActions(
       // Annihilator: 1 separate Fight Action per equipped Melee Weapon, never Off-Hand
       return { enabled: true, reason: null, isOffHand: false };
     }
+    // Exclude Trample ACTION slot from standard Fight weapon slot budget & Off-Hand count
+    const regularFightUsedSlots = [...usedSlots].filter(
+      (s) => s !== "ab_trampleaction#0"
+    );
     const hasAdditionalArmMulti = unitHasHomunculusAdditionalArmMultiFight(
       profile,
       catalog
@@ -1081,7 +1155,7 @@ export function extractUnitCombatActions(
     const maxFightSlots = hasAdditionalArmMulti
       ? Math.max(2, meleeCandidates.length)
       : 2;
-    if (usedSlots.size >= maxFightSlots) {
+    if (regularFightUsedSlots.length >= maxFightSlots) {
       return {
         enabled: false,
         reason: "Fight ACTION complete (Primary + Off-Hand used).",
@@ -1092,8 +1166,8 @@ export function extractUnitCombatActions(
       enabled: true,
       reason: null,
       isOffHand: hasAdditionalArmMulti
-        ? maxFightSlots > 1 && usedSlots.size === maxFightSlots - 1
-        : usedSlots.size === 1,
+        ? maxFightSlots > 1 && regularFightUsedSlots.length === maxFightSlots - 1
+        : regularFightUsedSlots.length === 1,
     };
   };
 
@@ -1286,6 +1360,71 @@ export function extractUnitCombatActions(
         disabledReason: slotAvail.reason,
       });
     }
+  }
+
+  // Trample ACTION (Brazen Bull, Sultanate p. 16 & Amalgam, Black Grail p. 16):
+  // Once per Activation, unarmed Melee Attack with IGNORE ARMOUR targeting a Down enemy within 1".
+  if (
+    !freeStrikeOnly &&
+    unitHasTrampleAction(profile, catalog) &&
+    metrics.meleeDice !== null
+  ) {
+    const trampleSlotKey = "ab_trampleaction#0";
+    const hasDownEngagedEnemy = getEngagedOpposingUnits(
+      state,
+      ruleset,
+      unitId
+    ).some((e) => state.units[e.unitId]?.flags.includes("down"));
+    let trampleEnabled = true;
+    let trampleReason: string | null = null;
+
+    if (!refereeOverride) {
+      if (act && (act.reloadEndPending || act.dashFailedEndPending)) {
+        trampleEnabled = false;
+        trampleReason = "Activation has ended.";
+      } else if (slothfulCapReached) {
+        trampleEnabled = false;
+        trampleReason = slothfulCapReason;
+      } else if (usedSlots.has(trampleSlotKey)) {
+        trampleEnabled = false;
+        trampleReason = "Trample ACTION already taken this Activation.";
+      } else if (!hasDownEngagedEnemy) {
+        trampleEnabled = false;
+        trampleReason = 'Requires a Down enemy within ≤1".';
+      }
+    }
+
+    const trampleKeywords = ["IGNORE ARMOUR"];
+    actions.push({
+      actionKey: "fight:trample:ab_trampleaction#0",
+      actionMode: "fight",
+      sourceId: "ab_trampleaction",
+      slotKey: trampleSlotKey,
+      label: 'Trample ACTION (Down Enemy ≤1", IGNORE ARMOUR)',
+      shortLabel: "Trample",
+      category: "melee",
+      isRangedAttack: false,
+      isMeleeAttack: true,
+      isPistolInMelee: false,
+      isGrenade: false,
+      isOffHand: false,
+      rangeInches: "melee",
+      rangeDisplay: 'Down Enemy ≤1"',
+      requiresLoS: true,
+      allowGroundPointTarget: false,
+      rollKind: "2d6",
+      keywords: trampleKeywords,
+      parsed: parseWeaponKeywords(trampleKeywords),
+      rulesText:
+        'Once per Activation, make an unarmed Melee Attack with IGNORE ARMOUR targeting an enemy model within 1" that is Down.',
+      subAttackCount: 1,
+      focusedFireSameTargetOnly: false,
+      automaticSpreadInches: null,
+      maxTargetsCount: 1,
+      isTrampleAction: true,
+      enabled: trampleEnabled,
+      disabledReason: trampleReason,
+    });
   }
 
   // Torture ACTION (friendly non-DEMONIC within 1" instead of Fight — surfaced under Fight menu)
@@ -2541,6 +2680,33 @@ export function buildCombatPreviewContext(input: {
     lockedSameTargetId: toggles.lockedSameTargetId ?? null,
   });
 
+  if (
+    legality.legal &&
+    action.actionMode === "free_strike" &&
+    targetUnit &&
+    !state.activeActivation?.refereeOverride &&
+    isEnemyBlockedFromFreeStrikeByUnstoppable(
+      attackerProfile,
+      targetUnit.profile,
+      catalog
+    )
+  ) {
+    legality.legal = false;
+    legality.reason =
+      "Unstoppable: models on ≤32mm bases cannot make Free Strikes against an Amalgam.";
+  }
+
+  if (
+    legality.legal &&
+    action.isTrampleAction &&
+    targetUnit &&
+    !state.activeActivation?.refereeOverride &&
+    !targetUnit.state.flags.includes("down")
+  ) {
+    legality.legal = false;
+    legality.reason = "Trample ACTION must target an enemy model that is Down.";
+  }
+
   // Strict Cover / Defended Obstacle AND-logic (Fix #1) + 360° Shovel `Dug In` & unit/equipment `COVER` Keyword (Rulebook pp. 25, 41)
   const baseCover: TargetCoverEvaluation25D = targetUnit
     ? evaluateTargetCover25D({
@@ -3008,14 +3174,19 @@ export function buildCombatPreviewContext(input: {
       attackerState,
       catalog
     );
+    const oppSideForOverindulgence: Side =
+      attackerProfile.side === "south" ? "north" : "south";
+    const oppHasOverindulgence = sideHasOverindulgence(
+      state,
+      catalog,
+      oppSideForOverindulgence
+    );
     const atkBloodSpent = immuneToBloodPenalty
       ? 0
-      : Math.max(
-          0,
-          Math.min(
-            atkSpendableMax,
-            Math.round(toggles.attackerBloodSpentByOpponent ?? 0)
-          )
+      : clampOverindulgenceEnemyBloodSpend(
+          toggles.attackerBloodSpentByOpponent ?? 0,
+          atkSpendableMax,
+          oppHasOverindulgence
         );
     if (atkBloodSpent > 0) {
       actionModifiers.push({
@@ -3399,10 +3570,13 @@ export function buildCombatPreviewContext(input: {
       useBb
     );
     const remBlood = oddsPool.maxExtraDice;
-    const extraBlood = Math.max(
-      0,
-      Math.min(remBlood, Math.round(effExtraBloodReq))
-    );
+    const attackerHasOverindulgenceForOdds =
+      oddsTargetUnit.profile.side !== attackerProfile.side &&
+      sideHasOverindulgence(state, catalog, attackerProfile.side);
+    const extraBlood =
+      attackerHasOverindulgenceForOdds && (useBb || effExtraBloodReq >= 1)
+        ? remBlood
+        : Math.max(0, Math.min(remBlood, Math.round(effExtraBloodReq)));
     const blessSpent = Math.max(
       0,
       Math.min(curBless, Math.round(effTargetBlessReq))
@@ -3794,11 +3968,13 @@ export function buildAffectedTargetInjuryPreviews(input: {
       useBloodbath
     );
     const maxExtraBlood = slotPool.maxExtraDice;
-    const spendTargetBlood = clampModInt(
-      reqSpendBlood,
-      0,
-      maxExtraBlood
-    );
+    const attackerHasOverindulgenceForSlot =
+      slot.profile.side !== attackerProfile.side &&
+      sideHasOverindulgence(state, catalog, attackerProfile.side);
+    const spendTargetBlood =
+      attackerHasOverindulgenceForSlot && (useBloodbath || reqSpendBlood >= 1)
+        ? maxExtraBlood
+        : clampModInt(reqSpendBlood, 0, maxExtraBlood);
     const spendTargetBlessings = clampModInt(
       reqSpendBless,
       0,
@@ -4008,6 +4184,7 @@ export interface ExecutedCombatSubAttackPlan {
   consumesTaediumRisky: boolean;
   consumesDivingChargeBonus?: boolean;
   marksOmniaDevorandaMeleeDown?: boolean;
+  appliedActivationTriggerKeys?: string[];
   bloodMagicCastSpent?: boolean;
   pendingManualLedgeChecks?: PendingManualLedgeCheck[];
   subAttackIndex: number;
@@ -4204,14 +4381,19 @@ export function executeCombatSubAttack(
     attackerState,
     ruleset.catalog
   );
+  const oppSideForResolveOverindulgence: Side =
+    attackerProfile.side === "south" ? "north" : "south";
+  const oppHasResolveOverindulgence = sideHasOverindulgence(
+    state,
+    ruleset.catalog,
+    oppSideForResolveOverindulgence
+  );
   const atkBloodSpent = immuneToBloodPenalty
     ? 0
-    : Math.max(
-        0,
-        Math.min(
-          atkSpendableMax,
-          Math.round(toggles.attackerBloodSpentByOpponent ?? 0)
-        )
+    : clampOverindulgenceEnemyBloodSpend(
+        toggles.attackerBloodSpentByOpponent ?? 0,
+        atkSpendableMax,
+        oppHasResolveOverindulgence
       );
   if (atkBloodSpent > 0) {
     const atkSplit = splitOpponentSuccessRollSpend(
@@ -4619,6 +4801,63 @@ export function executeCombatSubAttack(
       omniaMeleeDownSinGained
     );
     marksOmniaDevorandaMeleeDown = true;
+  }
+
+  // Milestone 5E.2 activation-scoped trigger keys (Additional Arm 2-weapon Shoot,
+  // Ruinous Pernach Crushed Plate, Jaws of Iron Snap Shut, 40-Bore Ring Gun Coin Song)
+  const appliedActivationTriggerKeys: string[] = [];
+  if (action.actionMode === "shoot") {
+    appliedActivationTriggerKeys.push(`additional_arm_shoot:${action.slotKey}`);
+  }
+  if (
+    action.actionMode === "fight" &&
+    action.isMeleeAttack &&
+    !action.isTrampleAction &&
+    state.activeActivation?.unitId === attackerId
+  ) {
+    const priorRealFights = (state.activeActivation.fightWeaponsUsed ?? []).filter(
+      (s) => s !== "torture" && !s.toLowerCase().startsWith("ab_trample")
+    );
+    if (priorRealFights.length === 0) {
+      if (isRuinousPernachWeapon(action.sourceId) && effectiveTargetUnit) {
+        appliedActivationTriggerKeys.push(
+          `ruinous_pernach_target:${effectiveTargetUnit.profile.id}`
+        );
+      } else {
+        appliedActivationTriggerKeys.push("first_melee_not_pernach");
+      }
+    }
+  }
+  if (
+    isJawsOfIronWeapon(action.sourceId) &&
+    actionRoll.isHit &&
+    effectiveTargetUnit
+  ) {
+    appliedActivationTriggerKeys.push(
+      `jaws_of_iron_hit:${effectiveTargetUnit.profile.id}`
+    );
+  }
+  if (is40BoreRingGunWeapon(action.sourceId)) {
+    if (subIdx === 1) {
+      appliedActivationTriggerKeys.push(
+        actionRoll.isHit ? "ringgun_shot1_hit" : "ringgun_shot1_miss"
+      );
+    } else if (subIdx === 2) {
+      const coinSongBlessing = evaluateCoinSongBlessingGain({
+        state,
+        attackerId,
+        sourceId: action.sourceId,
+        subAttackIndex: subIdx,
+        actionOutcome: actionRoll.outcome,
+      });
+      if (coinSongBlessing > 0) {
+        addMarkerDelta(
+          getOrCreateDelta(deltaMap, attackerId),
+          "blessing",
+          coinSongBlessing
+        );
+      }
+    }
   }
 
   // 4. Determine Hit Targets (Single / Multi-Target Spell / FUMBLE Self-Hit / BLAST + SCATTER)
@@ -5277,6 +5516,14 @@ export function executeCombatSubAttack(
     const usedBloodbath = Boolean(
       tDecision.useBloodbath && liveTargetPool.bloodbathAvailable
     );
+    const attackerHasOverindulgenceForTarget =
+      slot.profile.side !== attackerProfile.side &&
+      sideHasOverindulgence(state, ruleset.catalog, attackerProfile.side);
+    const effectiveExtraBloodDiceSpent =
+      attackerHasOverindulgenceForTarget &&
+      (usedBloodbath || (tDecision.extraBloodDiceSpent ?? 0) >= 1)
+        ? liveTargetPool.maxExtraDice
+        : tDecision.extraBloodDiceSpent ?? 0;
 
     const injury = resolveTargetInjury({
       rulesetDice: ruleset.dice,
@@ -5287,7 +5534,7 @@ export function executeCombatSubAttack(
         state.activeActivation?.unitId === slot.profile.id,
       useBloodbath: Boolean(tDecision.useBloodbath),
       bloodbathCostDiscount: def.bloodbathCostDiscount,
-      extraBloodDiceSpent: tDecision.extraBloodDiceSpent ?? 0,
+      extraBloodDiceSpent: effectiveExtraBloodDiceSpent,
       targetBlessingSpent: tDecision.targetBlessingSpent ?? 0,
       baseInjuryDiceMod: def.baseInjuryDiceMod + critBonus,
       netFlatMod: netFlat,
@@ -5401,28 +5648,11 @@ export function executeCombatSubAttack(
       tDelta.addFlags.push("tough_spent");
     }
 
-    // Wounded Pride: after an attack by a non-ELITE model places >=1 Blood on a Wounded Pride model, place same Blood on attacker
     const slotTokens = collectUnitTraitTokens(
       slot.profile,
       ruleset.catalog,
       state.rosters[slot.profile.side].faction
     );
-    if (
-      injury.finalBloodPlacedOnTarget > 0 &&
-      slot.profile.side !== attackerProfile.side &&
-      !attackerKws.has("ELITE") &&
-      (slotTokens.ids.has("up_woundedpride") ||
-        slotTokens.names.has("wounded pride"))
-    ) {
-      addMarkerDelta(
-        getOrCreateDelta(deltaMap, attackerId),
-        "blood",
-        injury.finalBloodPlacedOnTarget
-      );
-      injury.notes.push(
-        `Wounded Pride: reflected +${injury.finalBloodPlacedOnTarget} Blood onto non-ELITE attacker`
-      );
-    }
 
     // Hellbound Soul Contract `Fiery Exodus`: when taken OoA, +1 Blood to each enemy within 1" (unless NEGATE FIRE)
     if (
@@ -5723,18 +5953,46 @@ export function executeCombatSubAttack(
       injury.notes.push("Belly of the Beast: +1 Blood on Melee attacker");
     }
 
+    const isTrueAttackForWoundedPride =
+      (action.isRangedAttack || action.isMeleeAttack) &&
+      action.actionMode !== "torture" &&
+      !action.isRainingBlood &&
+      !action.isDispassionateGaze &&
+      !action.isCharmOfAcedia;
+    const woundedPrideReflected = evaluateWoundedPrideBloodReflection({
+      catalog: ruleset.catalog,
+      attackerId,
+      attackerKws: attackerEffKws,
+      targetProfile: slot.profile,
+      isTrueAttack: isTrueAttackForWoundedPride,
+      bloodPlacedOnTarget: injury.finalBloodPlacedOnTarget,
+    });
+    if (woundedPrideReflected > 0) {
+      addMarkerDelta(
+        getOrCreateDelta(deltaMap, attackerId),
+        "blood",
+        woundedPrideReflected
+      );
+      injury.notes.push(
+        `Wounded Pride: +${woundedPrideReflected} Blood reflected onto non-ELITE attacker`
+      );
+    }
+
     const slotEffKws = resolveEffectiveUnitKeywords(
       state,
       ruleset.catalog,
       resolveUnitEffectiveFactionId(state, ruleset.catalog, slot.profile),
       slot.profile
     );
+    const attackerBlockedFromBloodRemoval = Boolean(
+      findOpposingDisturbingPresenceWarlock(state, ruleset, attackerId)
+    );
     const liveAttackerBlood = Math.max(
       0,
       (attackerState.markers.blood ?? 0) +
         (deltaMap.get(attackerId)?.markerDeltas.blood ?? 0)
     );
-    const eaterHeal = evaluateEaterOfTheFleshBloodHeal({
+    const rawEaterHeal = evaluateEaterOfTheFleshBloodHeal({
       catalog: ruleset.catalog,
       attackerProfile,
       attackerKws: attackerEffKws,
@@ -5746,9 +6004,33 @@ export function executeCombatSubAttack(
       targetTakenOoa,
       attackerCurrentBlood: liveAttackerBlood,
     });
+    const eaterHeal = attackerBlockedFromBloodRemoval ? 0 : rawEaterHeal;
     if (eaterHeal > 0) {
       addMarkerDelta(getOrCreateDelta(deltaMap, attackerId), "blood", -eaterHeal);
       injury.notes.push(`Eater of the Flesh: −${eaterHeal} Blood on attacker`);
+    } else if (rawEaterHeal > 0 && attackerBlockedFromBloodRemoval) {
+      injury.notes.push(
+        'Disturbing Presence (≤1"): blocked Eater of the Flesh Blood removal'
+      );
+    }
+
+    // Milestone 5E.2: Combat Biologist `Prize Specimens` (+1 BLESSING MARKER on Melee OoA vs DEMONIC / BLACK GRAIL)
+    const prizeBlessing = evaluatePrizeSpecimensBlessingGain({
+      catalog: ruleset.catalog,
+      attackerProfile,
+      targetSide: slot.profile.side,
+      targetKws: slotEffKws,
+      isMeleeAttack: action.isMeleeAttack,
+      isTorture: action.actionMode === "torture",
+      targetTakenOoa,
+    });
+    if (prizeBlessing > 0) {
+      addMarkerDelta(
+        getOrCreateDelta(deltaMap, attackerId),
+        "blessing",
+        prizeBlessing
+      );
+      injury.notes.push("Prize Specimens: +1 BLESSING MARKER on Combat Biologist");
     }
 
     // Milestone 5D: Black Grail post-injury melee hooks (`Beelzebub's Touch`, `Pestilent`, `Pestilent Fang`, `Infected Proboscis`, `Parasite Host`)
@@ -5772,12 +6054,17 @@ export function executeCombatSubAttack(
     if (bgPost.extraTargetInfection > 0) {
       addMarkerDelta(tDelta, "infection", bgPost.extraTargetInfection);
     }
-    if (bgPost.attackerBloodHeal > 0) {
+    const effectiveBgBloodHeal = attackerBlockedFromBloodRemoval
+      ? 0
+      : bgPost.attackerBloodHeal;
+    if (effectiveBgBloodHeal > 0) {
       addMarkerDelta(
         getOrCreateDelta(deltaMap, attackerId),
         "blood",
-        -bgPost.attackerBloodHeal
+        -effectiveBgBloodHeal
       );
+    } else if (bgPost.attackerBloodHeal > 0 && attackerBlockedFromBloodRemoval) {
+      injury.notes.push('Disturbing Presence (≤1"): blocked Blood removal on attacker');
     }
     if (bgPost.attackerInfectionHeal > 0) {
       addMarkerDelta(
@@ -5787,7 +6074,49 @@ export function executeCombatSubAttack(
       );
     }
     if (bgPost.notes.length > 0) {
-      injury.notes.push(...bgPost.notes);
+      injury.notes.push(
+        ...bgPost.notes.filter(
+          (note) =>
+            !(attackerBlockedFromBloodRemoval && /−1 Blood\b/.test(note))
+        )
+      );
+    }
+
+    // Milestone 5E.2: Amalgam `Absorb` (Black Grail p. 16) — any model taken OoA within 1" of a live Amalgam
+    if (targetTakenOoa && !slot.state.flags.includes("ooa")) {
+      const pendingBloodByUnit = new Map<string, number>();
+      for (const [uid, d] of deltaMap.entries()) {
+        if (typeof d.markerDeltas.blood === "number") {
+          pendingBloodByUnit.set(uid, d.markerDeltas.blood);
+        }
+      }
+      const absorbHits = evaluateAmalgamAbsorbTriggers({
+        state,
+        ruleset,
+        ooaUnitId: slot.profile.id,
+        ooaProfile: slot.profile,
+        ooaState: slot.state,
+        extraBloodDeltaByUnit: pendingBloodByUnit,
+        isBloodRemovalBlockedForUnit: (uid) =>
+          Boolean(findOpposingDisturbingPresenceWarlock(state, ruleset, uid)),
+      });
+      for (const abs of absorbHits) {
+        const absDelta = getOrCreateDelta(deltaMap, abs.amalgamId);
+        if (abs.bloodHeal > 0) {
+          addMarkerDelta(absDelta, "blood", -abs.bloodHeal);
+          injury.notes.push(`Absorb ([${abs.code}]): −1 Blood`);
+        } else if (abs.bloodBlockedByDisturbingPresence) {
+          injury.notes.push(
+            `Disturbing Presence: blocked Absorb Blood heal on [${abs.code}]`
+          );
+        }
+        if (abs.refreshTough) {
+          if (!absDelta.removeFlags.includes("tough_spent")) {
+            absDelta.removeFlags.push("tough_spent");
+          }
+          injury.notes.push(`Absorb ([${abs.code}]): TOUGH refreshed (≥40mm OoA)`);
+        }
+      }
     }
 
     const netBloodPlacedOnTarget = Math.max(
@@ -6072,6 +6401,9 @@ export function executeCombatSubAttack(
     consumesDivingChargeBonus: preview.divingChargeBonusActive,
     ...(marksOmniaDevorandaMeleeDown
       ? { marksOmniaDevorandaMeleeDown: true }
+      : {}),
+    ...(appliedActivationTriggerKeys.length > 0
+      ? { appliedActivationTriggerKeys }
       : {}),
     ...(bloodMagicCastSpent ? { bloodMagicCastSpent: true } : {}),
     ...(pendingManualLedgeChecks.length > 0

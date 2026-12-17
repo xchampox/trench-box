@@ -45,8 +45,10 @@ import {
 } from "./loadoutRules";
 import { evaluatePassiveEnvironmentalInjuryModifiers } from "./passiveModifiers";
 import {
+  clampOverindulgenceEnemyBloodSpend,
   evaluateCourtOtherSinsSuccessRollPenalty,
   findOpposingPenetratingGazeSaint,
+  sideHasOverindulgence,
 } from "./factions/courtPassives";
 import {
   evaluateBlackGrailInjuryModifiers,
@@ -525,12 +527,11 @@ export function evaluateUnitStuntModifiers(
     uState,
     catalog
   );
-  const actualBloodSpent = Math.max(
-    0,
-    Math.min(
-      maxSpendableBlood,
-      Math.round(opts?.bloodSpentByOpponent ?? 0)
-    )
+  const oppSide: Side = profile.side === "south" ? "north" : "south";
+  const actualBloodSpent = clampOverindulgenceEnemyBloodSpend(
+    opts?.bloodSpentByOpponent ?? 0,
+    maxSpendableBlood,
+    sideHasOverindulgence(state, catalog, oppSide)
   );
   if (actualBloodSpent > 0) {
     diceMod -= actualBloodSpent;

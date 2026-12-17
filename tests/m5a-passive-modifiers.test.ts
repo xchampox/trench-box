@@ -1174,7 +1174,7 @@ describe("Milestone 5A: Stateless Cross-League v1.1 Passive Modifiers & Allowlis
     const excludedIds = [
       "in_handwound",
       "eq_bestialskincloak",
-      "eq_ruinouspernach",
+      "eq_ironwallkalkan",
       "sk_standfirm",
       "sk_hardasnails",
       "sk_sixthsense",
@@ -1190,7 +1190,7 @@ describe("Milestone 5A: Stateless Cross-League v1.1 Passive Modifiers & Allowlis
       loadout: {
         equipment: [
           { id: "eq_bestialskincloak", name: "Bestial Skin Cloak" },
-          { id: "eq_ruinouspernach", name: "Ruinous Pernach" },
+          { id: "eq_ironwallkalkan", name: "Iron Wall Kalkan" },
         ],
         abilities: [],
         upgrades: [],

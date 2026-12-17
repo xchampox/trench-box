@@ -625,6 +625,9 @@ export function resolveEffectiveUnitKeywords(
   for (const upRef of profile.loadout?.upgrades ?? []) {
     const upLow = upRef.id.trim().toLowerCase();
     const upNorm = normText(upRef.name);
+    if (upLow === "up_infiltrator" || upNorm === "infiltrator") {
+      out.add("INFILTRATOR");
+    }
     if (upLow === "up_strain_hellflyhost" || upNorm === "hellfly host") {
       out.add("FLYING");
     }
@@ -701,6 +704,12 @@ export function resolveEffectiveUnitKeywords(
     out.add("IGNORE LONG RANGE");
   }
 
+  for (const pid of profile.purchasedUpgrades ?? []) {
+    if (pid.trim().toLowerCase() === "up_infiltrator") {
+      out.add("INFILTRATOR");
+    }
+  }
+
   // Saint's Reliquary (Rulebook p. 61/66): grants TOUGH and strips INFILTRATOR
   if (hasSaintsReliquary) {
     out.add("TOUGH");
@@ -721,16 +730,35 @@ export function resolveEffectiveUnitKeywords(
     out.delete("TOUGH");
   }
 
-  // Wrath unmuzzled Yoke Fiend -> NEGATE DIFFICULT TERRAIN
+  // Wrath unmuzzled Yoke Fiend -> NEGATE DIFFICULT TERRAIN; Pride unmuzzled Yoke Fiend -> NEGATE FEAR
   const baseId = resolveBaseArchetypeModelId(catalog, profile);
+  const hasRestrainingMuzzleEq =
+    (profile.loadout?.equipment ?? []).some(
+      (e) => e.id.toLowerCase() === "eq_restrainingmuzzle"
+    ) ||
+    (profile.equipment ?? []).some(
+      (e) => e.trim().toLowerCase() === "eq_restrainingmuzzle" || normText(e) === "restraining muzzle"
+    );
   if (
     baseId === "md_yokefiend" &&
     factionId === "fc_courtofthesevenheadedserpent_fv_theironcuruleofwrath" &&
-    !(profile.loadout?.equipment ?? []).some(
-      (e) => e.id.toLowerCase() === "eq_restrainingmuzzle"
-    )
+    !hasRestrainingMuzzleEq
   ) {
     out.add("NEGATE DIFFICULT TERRAIN");
+  }
+  const hasPridefulToken =
+    (profile.loadout?.abilities ?? []).some(
+      (ab) => ab.id.trim().toLowerCase() === "ab_prideful" || normText(ab.name) === "prideful"
+    ) ||
+    (profile.abilities ?? []).some(
+      (ab) => ab.trim().toLowerCase() === "ab_prideful" || normText(ab) === "prideful"
+    );
+  if (
+    !hasRestrainingMuzzleEq &&
+    ((baseId === "md_yokefiend" && factionId === COURT_SIN_FACTION_IDS.pride) ||
+      hasPridefulToken)
+  ) {
+    out.add("NEGATE FEAR");
   }
 
   // Lust Desecrated Saint -> FLYING
@@ -1538,15 +1566,44 @@ export function validateUnitLoadout(input: {
   let saintTormentorCount = 0;
   let saintMatchlockCount = 0;
 
+  // Martial Prowess (Mamluk Faris / Sipahi, Mercenaries p. 12):
+  // Great Sword loses HEAVY; Jezzail gains ASSAULT and Shield Combo stipulation.
+  const hasMartialProwess =
+    baseModelId === "md_mamlukfaris" ||
+    (profile.modelId?.trim().toLowerCase() ?? "") === "md_sipahi" ||
+    (profile.modelId?.trim().toLowerCase() ?? "") === "md_mamlukfaris_mv_sipahi" ||
+    (profile.loadout?.abilities ?? []).some(
+      (ab) =>
+        ab.id.trim().toLowerCase() === "ab_martialprowess" ||
+        normText(ab.name) === "martial prowess"
+    ) ||
+    (profile.abilities ?? []).some(
+      (ab) =>
+        ab.trim().toLowerCase() === "ab_martialprowess" ||
+        normText(ab) === "martial prowess"
+    );
+
   for (const item of expanded) {
     const { eq, stipulations, keywords } = item.resolved;
     const cat = eq.category.toLowerCase();
     const lowId = eq.id.toLowerCase();
     const isHeld = keywords.includes("HELD");
-    const isHeavy = keywords.includes("HEAVY");
+    const isMartialProwessGreatSword =
+      hasMartialProwess &&
+      (lowId === "eq_greatsword" ||
+        lowId === "eq_greatswordaxe" ||
+        lowId === "eq_mamlukgreatsword" ||
+        normText(eq.name) === "great sword" ||
+        normText(eq.name) === "greatsword" ||
+        normText(eq.name) === "great sword axe");
+    const isMartialProwessJezzail =
+      hasMartialProwess &&
+      (lowId === "eq_jezzail" || normText(eq.name) === "jezzail");
+    const isHeavy = keywords.includes("HEAVY") && !isMartialProwessGreatSword;
     const isCumbersome =
       keywords.includes("CUMBERSOME") && !hasNegateCumbersome;
-    const isShieldCombo = hasShieldComboStipulation(stipulations);
+    const isShieldCombo =
+      hasShieldComboStipulation(stipulations) || isMartialProwessJezzail;
     const isBayonet = lowId === "eq_bayonet";
 
     // Stipulation check

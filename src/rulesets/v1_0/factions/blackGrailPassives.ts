@@ -12,9 +12,11 @@ import { resolveCanonicalEquipmentId, resolveCatalogModel } from "../index";
 import {
   isUnitUpgradePurchased,
   PAID_UNIT_UPGRADE_ID_SET,
+  resolveBaseArchetypeModelId,
   resolveEffectiveUnitKeywords,
   resolveUnitEffectiveFactionId,
 } from "../loadoutRules";
+import { unitHasTrampleAction } from "../passiveModifiers";
 
 /* ============================================================================
  * Cult of the Black Grail, Dirge of the Lost Hegemon & The Great Hunger
@@ -60,6 +62,11 @@ export const BLACK_GRAIL_SCRIPTED_IDS: readonly string[] = [
   "ab_gnashingandtearing",
   "ab_gnashingandwailing",
   "ab_plagueriddenflesh",
+  "ab_trample",
+  "ab_trampleaction",
+  "ab_absorb",
+  "ab_unstoppable",
+  "rl_desiccatedhusks",
   "rl_terrifying",
   "ab_terrifying",
   "up_strain_rottencutters",
@@ -83,6 +90,7 @@ export const BLACK_GRAIL_CAMPAIGN_IDS: readonly string[] = [
   "up_plagueknightrankrottencross",
   "up_plagueknightrankbutcherking",
   "ab_curseoncreation",
+  "ab_unholygut",
   "rl_dishonoured",
   "rl_thebereaved",
   "rl_theexecutor",
@@ -131,6 +139,15 @@ export interface MarkerSpendSplit {
   infectionSpent: number;
 }
 
+export interface AmalgamAbsorbTriggerResult {
+  amalgamId: string;
+  code: string;
+  name: string;
+  bloodHeal: number;
+  bloodBlockedByDisturbingPresence: boolean;
+  refreshTough: boolean;
+}
+
 interface NearestMatch {
   unitId: string;
   code: string;
@@ -160,6 +177,13 @@ function normName(raw: string): string {
 
 function oppSideOf(side: Side): Side {
   return side === "south" ? "north" : "south";
+}
+
+function baseMaxMm(base: BaseShape): number {
+  if (base.kind === "round") {
+    return base.mm;
+  }
+  return Math.max(base.widthMm, base.lengthMm);
 }
 
 function findProfile(state: MatchState, unitId: string): UnitProfile | undefined {
@@ -395,6 +419,138 @@ export function unitHasGluttonousHorde(profile: UnitProfile, catalog?: RulesetCa
 
 export function unitHasCorpulent(profile: UnitProfile, catalog?: RulesetCatalog): boolean {
   return hasToken(profile, catalog, ["ab_corpulent"], ["corpulent"]);
+}
+
+export function unitHasBlackGrailTrample(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  return unitHasTrampleAction(profile, catalog);
+}
+
+export function unitHasAbsorb(profile: UnitProfile, catalog?: RulesetCatalog): boolean {
+  if (normId(profile.modelId ?? "") === "md_amalgam") {
+    return true;
+  }
+  if (catalog && resolveBaseArchetypeModelId(catalog, profile) === "md_amalgam") {
+    return true;
+  }
+  return hasToken(profile, catalog, ["ab_absorb"], ["absorb"]);
+}
+
+export function unitHasUnstoppable(profile: UnitProfile, catalog?: RulesetCatalog): boolean {
+  if (normId(profile.modelId ?? "") === "md_amalgam") {
+    return true;
+  }
+  if (catalog && resolveBaseArchetypeModelId(catalog, profile) === "md_amalgam") {
+    return true;
+  }
+  return hasToken(profile, catalog, ["ab_unstoppable"], ["unstoppable"]);
+}
+
+/**
+ * Unstoppable (Amalgam, Black Grail p. 16): Enemy models mounted on a base of
+ * `<= 32mm` cannot make Free Strikes against an Amalgam.
+ */
+export function isEnemyBlockedFromFreeStrikeByUnstoppable(
+  attackerProfile: UnitProfile,
+  targetProfile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  if (!unitHasUnstoppable(targetProfile, catalog)) {
+    return false;
+  }
+  return baseMaxMm(attackerProfile.base) <= 32 + 1e-3;
+}
+
+/**
+ * Unstoppable (Amalgam, Black Grail p. 16): An Amalgam can take a standard
+ * `Move` or `Charge` ACTION while engaged if every enemy model within `1"` is
+ * mounted on a base of `<= 32mm`.
+ */
+export function canUnstoppableUnitIgnoreEngagement(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  unitId: string,
+  engagedEnemyIds: readonly string[]
+): boolean {
+  if (engagedEnemyIds.length === 0) {
+    return false;
+  }
+  const profile = findProfile(state, unitId);
+  if (!profile || !unitHasUnstoppable(profile, ruleset.catalog)) {
+    return false;
+  }
+  for (const enemyId of engagedEnemyIds) {
+    const enemyProf = findProfile(state, enemyId);
+    if (!enemyProf) {
+      return false;
+    }
+    if (baseMaxMm(enemyProf.base) > 32 + 1e-3) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Absorb (Amalgam, Black Grail p. 16): Whenever ANY model (friend or foe) within
+ * `1"` base-edge of a live Amalgam is taken Out of Action, remove `1` Blood Marker
+ * from the Amalgam (unless blocked by opponent Disturbing Presence), and if the
+ * OoA model is on a `>= 40mm` base and the Amalgam's `TOUGH` was spent, refresh `TOUGH`.
+ */
+export function evaluateAmalgamAbsorbTriggers(input: {
+  state: MatchState;
+  ruleset: RulesetConstants;
+  ooaUnitId: string;
+  ooaProfile: UnitProfile;
+  ooaState: UnitState;
+  extraBloodDeltaByUnit?: ReadonlyMap<string, number>;
+  isBloodRemovalBlockedForUnit?: (unitId: string) => boolean;
+}): AmalgamAbsorbTriggerResult[] {
+  const { state, ruleset, ooaUnitId, ooaProfile, ooaState } = input;
+  const ooaIsLarge = baseMaxMm(ooaProfile.base) >= 40 - 1e-3;
+  const results: AmalgamAbsorbTriggerResult[] = [];
+
+  for (const side of ["south", "north"] as const) {
+    for (const candidate of state.rosters[side].profiles) {
+      if (candidate.id === ooaUnitId) {
+        continue;
+      }
+      const candState = state.units[candidate.id];
+      if (!isAlive(candState, ruleset.statusFlags)) {
+        continue;
+      }
+      if (!unitHasAbsorb(candidate, ruleset.catalog)) {
+        continue;
+      }
+      if (measureBaseEdgeInches(ooaProfile, ooaState, candidate, candState) > 1.0 + 1e-6) {
+        continue;
+      }
+
+      const curBlood = Math.max(
+        0,
+        (candState.markers.blood ?? 0) + (input.extraBloodDeltaByUnit?.get(candidate.id) ?? 0)
+      );
+      const blocked = Boolean(input.isBloodRemovalBlockedForUnit?.(candidate.id));
+      const bloodHeal = curBlood >= 1 && !blocked ? 1 : 0;
+      const bloodBlockedByDisturbingPresence = curBlood >= 1 && blocked;
+      const refreshTough = ooaIsLarge && candState.flags.includes("tough_spent");
+
+      if (bloodHeal > 0 || bloodBlockedByDisturbingPresence || refreshTough) {
+        results.push({
+          amalgamId: candidate.id,
+          code: candidate.code,
+          name: candidate.name,
+          bloodHeal,
+          bloodBlockedByDisturbingPresence,
+          refreshTough,
+        });
+      }
+    }
+  }
+
+  return results;
 }
 
 export function unitHasParasiteHost(profile: UnitProfile, catalog?: RulesetCatalog): boolean {

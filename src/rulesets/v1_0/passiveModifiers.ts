@@ -409,6 +409,26 @@ export function unitHasApollyonsEmber(
   );
 }
 
+/**
+ * Shared v1.1 `Trample ACTION` predicate (Iron Sultanate p. 16 Brazen Bull &
+ * Cult of the Black Grail p. 16 Amalgam): once per Activation, make an unarmed
+ * `IGNORE ARMOUR` Melee Attack targeting an enemy model that is `Down`.
+ */
+export function unitHasTrampleAction(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  const modelId = normalizeId(profile.modelId ?? "");
+  if (modelId === "md_brazenbull" || modelId === "md_amalgam") {
+    return true;
+  }
+  return hasAnyToken(
+    collectPassiveTokens(profile, catalog),
+    ["ab_trampleaction", "ab_trample"],
+    ["trample", "trample action"]
+  );
+}
+
 export function getElevatedRangedDiceBonus(
   attackerProfile: UnitProfile,
   catalog?: RulesetCatalog

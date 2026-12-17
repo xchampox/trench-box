@@ -678,7 +678,7 @@ describe("Milestone 5D: Cult of the Black Grail, Dirge & Great Hunger Passives",
     for (const excluded of [
       "ab_bodyguard", "ab_cadreofflesh", "eq_blackgrailshield", "eq_foetidpalanquin",
       "eq_blackspotrifle", "eq_visceracannon", "eq_parasitegrenades", "ab_ravenousinfection",
-      "ab_ravenousinfectionaction", "ab_motherscall", "ab_motherscallaction", "ab_trampleaction",
+      "ab_ravenousinfectionaction", "ab_motherscall", "ab_motherscallaction",
       "up_strain_bolgiasgut", "up_strain_devouringjaws", "up_strain_graspingmaw",
     ]) {
       assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has(excluded), false, `${excluded} must stay badged v0.1`);

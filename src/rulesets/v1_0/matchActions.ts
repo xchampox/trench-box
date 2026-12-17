@@ -92,7 +92,11 @@ import {
   validateLeftHandPathDestination,
 } from "./leftHandPathRules";
 import { evaluateCourtStartOfTurnTicks } from "./factions/courtPassives";
-import { evaluateBlackGrailRetreatMarkers } from "./factions/blackGrailPassives";
+import {
+  evaluateBlackGrailRetreatMarkers,
+  isEnemyBlockedFromFreeStrikeByUnstoppable,
+} from "./factions/blackGrailPassives";
+import { findOpposingBannerOfDesertWindBearer } from "./factions/ironSultanatePassives";
 import {
   findEngagedAnqaBirdBearer,
   findPinningEnemyLionOfJabir,
@@ -536,6 +540,8 @@ function applyStartOfActivationHooksToUnit(draft: MatchState, ruleset: RulesetCo
       adjustMarker(draft, ruleset, h.markerDelta.unitId, h.markerDelta.markerId, h.markerDelta.delta);
       if (h.markerDelta.alsoBlessing) adjustMarker(draft, ruleset, h.markerDelta.unitId, "blessing", h.markerDelta.alsoBlessing);
       if (act && act.unitId === unitId && !act.appliedTriggers.includes(h.key)) act.appliedTriggers.push(h.key);
+    } else if (h.key === "banner_desert_wind_sandstorm") {
+      if (act && act.unitId === unitId && !act.appliedTriggers.includes(h.key)) act.appliedTriggers.push(h.key);
     } else if (h.key === "start_dangerous_terrain" && h.dangerousTerrain) {
       const res = executeV1DangerousTerrain(draft, ruleset, unitId, h.dangerousTerrain, "activation_start", {
         rng: nextDeterministicMatchRng(draft, `start_danger_${unitId}`),
@@ -692,9 +698,11 @@ function commitCombatPlanWithInterrupts(input: {
       } else if (act.shootUsed && action.isSubmachineGun) {
         if (!act.appliedTriggers.includes("smg_second_burst_used")) act.appliedTriggers.push("smg_second_burst_used");
       }
+      act.shootWasAssault = act.shootUsed
+        ? act.shootWasAssault && action.parsed.hasAssault
+        : action.parsed.hasAssault;
       act.shootUsed = true;
-      act.shootWasAssault = action.parsed.hasAssault;
-      act.shootWasHeavy = action.parsed.hasHeavy;
+      act.shootWasHeavy = act.shootWasHeavy || action.parsed.hasHeavy;
     } else if (action.actionMode === "fight") {
       if (
         !act.appliedTriggers.includes("first_action_charge") &&
@@ -737,6 +745,11 @@ function commitCombatPlanWithInterrupts(input: {
     if (plan.marksReloadEndAfterSequence) act.reloadEndPending = true;
     if (plan.marksOmniaDevorandaMeleeDown && !act.appliedTriggers.includes("omnia_devoranda_melee_down")) {
       act.appliedTriggers.push("omnia_devoranda_melee_down");
+    }
+    for (const trigKey of plan.appliedActivationTriggerKeys ?? []) {
+      if (trigKey && !act.appliedTriggers.includes(trigKey)) {
+        act.appliedTriggers.push(trigKey);
+      }
     }
 
     if (plan.endsAttackerActivationReason) {
@@ -1023,18 +1036,24 @@ export function applyMatchAction(
         if (pp && pu && pp.side === p.side && pp.keywords.includes("FIRETEAM") && !isUnitNonBlocking(pu, ruleset.statusFlags) && !pu.flags.includes("activated") && !isUnitLockedByMorpheanMind(draft, ruleset, pp.id).locked) {
           validPartnerId = pp.id;
           const pDown = pu.flags.includes("down");
+          const pBannerTag = findOpposingBannerOfDesertWindBearer(draft, ruleset, pp.id)
+            ? "banner_desert_wind_sandstorm"
+            : "banner_desert_wind_clear";
           partnerSnap = {
             unitId: pp.id, beganActivationDown: pDown, downDecision: pDown ? "pending" : "stood_free", stoodUpFromDown: false,
-            movementSlot: null, moveAllowanceInches: computeStandardMoveAllowance(pp, false, pDown, ruleset.catalog), moveUsedInches: 0,
+            movementSlot: null, moveAllowanceInches: computeStandardMoveAllowance(pp, false, pDown, ruleset.catalog, draft, ruleset), moveUsedInches: 0,
             moveStartPose: { x: roundCoord(pu.x), y: roundCoord(pu.y), rot: roundCoord(normalizeDegrees(pu.rot)) },
             chargeTargetIds: [], chargeBonusRoll: null, dashAttempted: false, dashPassed: false, dashFailedEndPending: false,
-            dashAllowanceInches: computeDashMoveAllowance(pp, ruleset, false, draft.rosters[pp.side].faction, pDown), dashUsedInches: 0,
+            dashAllowanceInches: computeDashMoveAllowance(pp, ruleset, false, draft.rosters[pp.side].faction, pDown, draft), dashUsedInches: 0,
             dashStartPose: null, activeDragMode: "idle", shootUsed: false, shootWasAssault: false, shootWasHeavy: false,
-            fightUsed: false, spellsCastIds: [], taediumRiskyPending: false, appliedTriggers: [],
+            fightUsed: false, spellsCastIds: [], taediumRiskyPending: false, appliedTriggers: [pBannerTag],
           };
         }
       }
 
+      const mainBannerTag = findOpposingBannerOfDesertWindBearer(draft, ruleset, p.id)
+        ? "banner_desert_wind_sandstorm"
+        : "banner_desert_wind_clear";
       draft.activeSide = p.side;
       if (draft.scenarioState?.sideFirstActivationTaken) draft.scenarioState.sideFirstActivationTaken[p.side] = true;
       draft.activeActivation = {
@@ -1043,12 +1062,12 @@ export function applyMatchAction(
         ...(validPartnerId ? { jointHitTargetIds: [] } : {}),
         beganActivationDown: startingDown, refereeOverride: false, downDecision: startingDown ? "pending" : "stood_free",
         stoodUpFromDown: false, movementSlot: null,
-        moveAllowanceInches: computeStandardMoveAllowance(p, false, startingDown, ruleset.catalog), moveUsedInches: 0,
+        moveAllowanceInches: computeStandardMoveAllowance(p, false, startingDown, ruleset.catalog, draft, ruleset), moveUsedInches: 0,
         moveStartPose: { x: roundCoord(u.x), y: roundCoord(u.y), rot: roundCoord(normalizeDegrees(u.rot)) },
         chargeTargetIds: [], chargeBonusRoll: null, dashAttempted: false, dashPassed: false, dashFailedEndPending: false,
-        dashAllowanceInches: computeDashMoveAllowance(p, ruleset, false, draft.rosters[p.side].faction, startingDown),
+        dashAllowanceInches: computeDashMoveAllowance(p, ruleset, false, draft.rosters[p.side].faction, startingDown, draft),
         dashUsedInches: 0, dashStartPose: null, activeDragMode: "idle", shootUsed: false, shootWasAssault: false,
-        shootWasHeavy: false, fightUsed: false, spellsCastIds: [], taediumRiskyPending: false, appliedTriggers: [],
+        shootWasHeavy: false, fightUsed: false, spellsCastIds: [], taediumRiskyPending: false, appliedTriggers: [mainBannerTag],
       };
       applyStartOfActivationHooksToUnit(draft, ruleset, descriptor, p.id);
       hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
@@ -1077,8 +1096,8 @@ export function applyMatchAction(
       } else {
         u.flags = u.flags.filter((f) => f !== "down");
         act.stoodUpFromDown = eff === "stood_half";
-        act.moveAllowanceInches = computeStandardMoveAllowance(p, act.stoodUpFromDown, false, ruleset.catalog);
-        act.dashAllowanceInches = computeDashMoveAllowance(p, ruleset, act.stoodUpFromDown, draft.rosters[p.side].faction, false);
+        act.moveAllowanceInches = computeStandardMoveAllowance(p, act.stoodUpFromDown, false, ruleset.catalog, draft, ruleset);
+        act.dashAllowanceInches = computeDashMoveAllowance(p, ruleset, act.stoodUpFromDown, draft.rosters[p.side].faction, false, draft);
       }
       return succeed(`[${p.code}] Down decision: ${eff}.`);
     }
@@ -1300,6 +1319,8 @@ export function applyMatchAction(
           for (const enemy of getEngagedOpposingUnits(draft, ruleset, p.id)) {
             const eu = draft.units[enemy.unitId];
             if (!eu || eu.flags.includes("down") || isUnitNonBlocking(eu, ruleset.statusFlags)) continue;
+            const ep = findProfile(draft, enemy.unitId);
+            if (ep && isEnemyBlockedFromFreeStrikeByUnstoppable(ep, p, ruleset.catalog)) continue;
             const fsOpt = extractUnitCombatActions(draft, ruleset, enemy.unitId, { freeStrikeOnly: true }).find((a) => a.enabled);
             if (!fsOpt) continue;
             const fsPlan = executeCombatSubAttack({

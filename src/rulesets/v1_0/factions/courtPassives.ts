@@ -55,6 +55,7 @@ export const COURT_OTHER_SINS_SCRIPTED_IDS: readonly string[] = [
   "ab_demonicaura_greed",
   "rl_avaritianaudit",
   "ab_greedy",
+  "eq_40boreringgun",
   "eq_queensbones",
   "ab_lustful",
   "ab_penetratinggaze",
@@ -64,6 +65,7 @@ export const COURT_OTHER_SINS_SCRIPTED_IDS: readonly string[] = [
   "rl_conspicuousconsumption",
   "eq_tawdryfinery",
   "rl_omniadevoranda",
+  "rl_overindulgence",
   "rl_starvingmassesindolentelites",
   "ab_gluttonous",
   "up_bellyofthebeast",
@@ -94,6 +96,7 @@ export const COURT_SCRIPTED_IDS: readonly string[] = [
   "ab_demonicaura_pride",
   "ab_demonicaura_sloth",
   "ab_demonicaura_wrath",
+  "ab_disturbingpresence",
   "ab_exterminansomnium",
   "ab_gloriouslight",
   "ab_glorylost",
@@ -105,6 +108,7 @@ export const COURT_SCRIPTED_IDS: readonly string[] = [
   "ab_oraclebeastcloak",
   "ab_poisonstingers",
   "ab_poisonstingers_wrath",
+  "ab_prideful",
   "ab_relentless",
   "ab_searingflames",
   "ab_seethingheat",
@@ -115,6 +119,13 @@ export const COURT_SCRIPTED_IDS: readonly string[] = [
   "ab_totemic",
   "ab_witchknight",
   "rl_exterminansomnium",
+  "rl_goeticabilities",
+  "rl_goeticspells",
+  "rl_mortalsuffering",
+  "rl_nonpavebo",
+  "rl_perversionofgodslaws",
+  "rl_proudstandard",
+  "rl_sinmarkers",
 
   // Court Goetic powers & upgrades
   "up_goetic_burninginferno",
@@ -144,6 +155,9 @@ export const COURT_SCRIPTED_IDS: readonly string[] = [
   "up_prouddefiance",
   "up_goetic_pride_tooproudtofall",
   "up_tooproudtofall",
+  "up_goetic_pride_woundedpride",
+  "up_goetic_woundedpride",
+  "up_woundedpride",
   "up_bloodmagic",
   "up_goetic_bloodmagic",
   "up_blessingoftheserpentmoon",
@@ -164,6 +178,8 @@ export const COURT_SCRIPTED_IDS: readonly string[] = [
   "eq_tortureinstrument",
   "eq_headtaker",
   "eq_ironmaidenflail",
+  "eq_jawsofiron",
+  "eq_ruinouspernach",
   "eq_naamahritescourge",
   "eq_bowoflethe",
   "eq_fiendboundgatlinggun",
@@ -190,6 +206,7 @@ export const COURT_BAKED_IDS: readonly string[] = [
 /** Court campaign/exploration/roster-only bookkeeping rules requiring no in-match trigger. */
 export const COURT_CAMPAIGN_IDS: readonly string[] = [
   "ab_chattel",
+  "rl_goeticpowers",
   ...COURT_OTHER_SINS_CAMPAIGN_IDS,
 ];
 
@@ -641,6 +658,192 @@ export function unitHasHellfireSpit(
   );
 }
 
+export function unitHasDisturbingPresence(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  if (normId(profile.modelId ?? "") === "md_goeticwarlock") {
+    return true;
+  }
+  if (catalog && resolveBaseArchetypeModelId(catalog, profile) === "md_goeticwarlock") {
+    return true;
+  }
+  return hasUnitToken(profile, catalog, ["ab_disturbingpresence"], ["disturbing presence"]);
+}
+
+/**
+ * Disturbing Presence (Goetic Warlock, Mercenaries p. 13):
+ * Opponents cannot remove BLOOD MARKERS from models they own while those models
+ * are within `1"` base-edge of a live Goetic Warlock.
+ */
+export function findOpposingDisturbingPresenceWarlock(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  unitId: string
+): NearestSideMatch | null {
+  const profile = findUnitProfileById(state, unitId);
+  const unitState = state.units[unitId];
+  if (!profile || !isUnitAliveOnBoard(unitState, ruleset.statusFlags)) {
+    return null;
+  }
+  return findNearestSideMatch(
+    state,
+    ruleset,
+    oppSideOf(profile.side),
+    profile,
+    unitState,
+    1.0,
+    (opponent) => unitHasDisturbingPresence(opponent, ruleset.catalog)
+  );
+}
+
+export function isJawsOfIronWeapon(sourceId: string): boolean {
+  return normId(sourceId) === "eq_jawsofiron";
+}
+
+/**
+ * Jaws of Iron (`Snap Shut`, Court p. 8): If a Ranged Attack made with Jaws of Iron
+ * is a Success or Critical Success, the attacker adds `+1 DICE` to Melee Attacks
+ * targeting that same model during the same Activation.
+ */
+export function unitHasJawsOfIronMeleeBonus(
+  state: MatchState,
+  attackerId: string,
+  targetId: string
+): boolean {
+  const act = state.activeActivation;
+  if (!act || act.unitId !== attackerId || !act.shootUsed) {
+    return false;
+  }
+  if (act.appliedTriggers.includes(`jaws_of_iron_hit:${targetId}`)) {
+    return true;
+  }
+  const log = state.combatLog ?? [];
+  for (const entry of log) {
+    if (entry.turn !== state.turn || entry.attackerId !== attackerId || entry.kind !== "shoot") {
+      continue;
+    }
+    if (
+      (entry.actionOutcome === "SUCCESS" || entry.actionOutcome === "CRITICAL") &&
+      /jaws of iron/i.test(entry.weaponOrSpellLabel) &&
+      entry.targets.some((t) => t.unitId === targetId)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function is40BoreRingGunWeapon(sourceId: string): boolean {
+  return normId(sourceId) === "eq_40boreringgun";
+}
+
+/**
+ * 40-Bore Ring Gun (`Coin Song`, Greed p. 23): When making 2 Ranged Attacks
+ * during a Shoot ACTION, place 1 BLESSING MARKER on the attacker if BOTH
+ * Success Rolls were a Success or Critical Success.
+ */
+export function evaluateCoinSongBlessingGain(input: {
+  state: MatchState;
+  attackerId: string;
+  sourceId: string;
+  subAttackIndex: number;
+  actionOutcome: string | undefined;
+}): number {
+  if (!is40BoreRingGunWeapon(input.sourceId) || input.subAttackIndex !== 2) {
+    return 0;
+  }
+  if (input.actionOutcome !== "SUCCESS" && input.actionOutcome !== "CRITICAL") {
+    return 0;
+  }
+  const act = input.state.activeActivation;
+  if (act && act.unitId === input.attackerId) {
+    if (act.appliedTriggers.includes("ringgun_shot1_hit")) {
+      return 1;
+    }
+    if (act.appliedTriggers.includes("ringgun_shot1_miss")) {
+      return 0;
+    }
+  }
+  const log = input.state.combatLog ?? [];
+  for (const entry of log) {
+    if (
+      entry.turn !== input.state.turn ||
+      entry.attackerId !== input.attackerId ||
+      entry.kind !== "shoot"
+    ) {
+      continue;
+    }
+    if (/40-bore ring/i.test(entry.weaponOrSpellLabel)) {
+      if (
+        (entry.subAttackIndex ?? 1) === 1 &&
+        (entry.actionOutcome === "SUCCESS" || entry.actionOutcome === "CRITICAL")
+      ) {
+        return 1;
+      }
+      return 0;
+    }
+  }
+  return 0;
+}
+
+export function isRuinousPernachWeapon(sourceId: string): boolean {
+  return normId(sourceId) === "eq_ruinouspernach";
+}
+
+/**
+ * Ruinous Pernach (`Crushed Plate`, Wrath p. 38): If the FIRST Melee Attack a
+ * model makes during its Activation uses the Ruinous Pernach, subsequent Melee
+ * Attacks it makes against the same target during that Activation gain ARMOUR PIERCING.
+ */
+export function unitHasRuinousPernachCrushedPlateActive(
+  state: MatchState,
+  attackerId: string,
+  targetId: string,
+  targetCode?: string
+): boolean {
+  const act = state.activeActivation;
+  if (!act || act.unitId !== attackerId || !act.fightUsed) {
+    return false;
+  }
+  if (act.appliedTriggers.includes(`ruinous_pernach_target:${targetId}`)) {
+    return true;
+  }
+  if (act.appliedTriggers.includes("first_melee_not_pernach")) {
+    return false;
+  }
+
+  const realFightSlots = (act.fightWeaponsUsed ?? []).filter(
+    (s) => s !== "torture" && !s.toLowerCase().startsWith("ab_trample")
+  );
+  if (realFightSlots.length === 0 || !realFightSlots[0].toLowerCase().startsWith("eq_ruinouspernach")) {
+    return false;
+  }
+
+  const log = state.combatLog ?? [];
+  for (let i = log.length - 1; i >= 0; i--) {
+    const entry = log[i];
+    if (entry.turn !== state.turn || entry.attackerId !== attackerId || entry.kind !== "fight") {
+      continue;
+    }
+    if (/trample/i.test(entry.weaponOrSpellLabel)) {
+      continue;
+    }
+    if (!/ruinous pernach/i.test(entry.weaponOrSpellLabel)) {
+      return false;
+    }
+    if (entry.targets.some((t) => t.unitId === targetId)) {
+      return true;
+    }
+    if (targetCode && entry.targetLabel.startsWith(`[${targetCode}]`)) {
+      return true;
+    }
+    return false;
+  }
+
+  return false;
+}
+
 /* ============================================================================
  * Silk Bed of Sloth
  * (Soporific Smog, Taedium Operandi, Slothful & Sloth Goetic spells are
@@ -684,6 +887,61 @@ export function unitHasProudDefiance(
     catalog,
     ["up_prouddefiance", "up_goetic_prouddefiance", "up_goetic_pride_prouddefiance"],
     ["proud defiance"]
+  );
+}
+
+export function unitHasWoundedPride(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  return hasUnitToken(
+    profile,
+    catalog,
+    ["up_woundedpride", "up_goetic_woundedpride", "up_goetic_pride_woundedpride"],
+    ["wounded pride"]
+  );
+}
+
+/**
+ * Wounded Pride (Pride p. 17): After an attack made by a model without the ELITE
+ * Keyword causes any number of BLOOD MARKERS to be placed next to a model with
+ * this Goetic Ability, place the same number of BLOOD MARKERS next to the attacker.
+ */
+export function evaluateWoundedPrideBloodReflection(input: {
+  catalog?: RulesetCatalog;
+  attackerId: string;
+  attackerKws: ReadonlySet<string>;
+  targetProfile: UnitProfile;
+  isTrueAttack: boolean;
+  bloodPlacedOnTarget: number;
+}): number {
+  if (!input.isTrueAttack || input.bloodPlacedOnTarget <= 0) {
+    return 0;
+  }
+  if (input.targetProfile.id === input.attackerId) {
+    return 0;
+  }
+  if (input.attackerKws.has("ELITE")) {
+    return 0;
+  }
+  if (!unitHasWoundedPride(input.targetProfile, input.catalog)) {
+    return 0;
+  }
+  return Math.max(0, Math.round(input.bloodPlacedOnTarget));
+}
+
+export function unitHasPrideful(
+  state: MatchState | null,
+  catalog: RulesetCatalog,
+  profile: UnitProfile
+): boolean {
+  return hasSinYokeTrait(
+    state,
+    catalog,
+    profile,
+    COURT_SIN_FACTION_IDS.pride,
+    "ab_prideful",
+    "prideful"
   );
 }
 
@@ -1259,6 +1517,40 @@ export function unitHasJawedBascinet(
   catalog?: RulesetCatalog
 ): boolean {
   return hasUnitToken(profile, catalog, ["eq_jawedbascinet"], ["jawed bascinet"]);
+}
+
+/**
+ * Overindulgence (Gluttony p. 33): When a Hungering Throne of Gluttony player
+ * spends `>= 1` Blood Marker next to an enemy model, they MUST spend the
+ * maximum amount possible.
+ */
+export function sideHasOverindulgence(
+  state: MatchState,
+  catalog: RulesetCatalog,
+  side: Side
+): boolean {
+  if (detectFactionDeadlySin(state.rosters[side].faction) === "gluttony") {
+    return true;
+  }
+  return state.rosters[side].profiles.some(
+    (profile) =>
+      resolveUnitEffectiveFactionId(state, catalog, profile) ===
+        COURT_SIN_FACTION_IDS.gluttony ||
+      hasUnitToken(profile, catalog, ["rl_overindulgence"], ["overindulgence"])
+  );
+}
+
+export function clampOverindulgenceEnemyBloodSpend(
+  requested: number,
+  maxSpendable: number,
+  hasOverindulgence: boolean
+): number {
+  const safeMax = Math.max(0, Math.round(maxSpendable));
+  const clamped = Math.max(0, Math.min(safeMax, Math.round(requested)));
+  if (hasOverindulgence && clamped >= 1) {
+    return safeMax;
+  }
+  return clamped;
 }
 
 export function unitIsGluttonyWarbandMember(
@@ -1845,6 +2137,14 @@ export function evaluateCourtOtherSinsAttackActionModifiers(input: {
     return terms;
   }
 
+  if (
+    isTrueMelee &&
+    targetProfile &&
+    unitHasJawsOfIronMeleeBonus(state, attackerProfile.id, targetProfile.id)
+  ) {
+    terms.push({ label: "Jaws of Iron (Snap Shut)", value: 1 });
+  }
+
   if (unitHasGreedy(state, ruleset.catalog, attackerProfile)) {
     const nearbyFriendly = findNearestSideMatch(
       state,
@@ -1960,6 +2260,17 @@ export function evaluateCourtOtherSinsMeleeInjuryModifiers(input: {
     unitHasGreedy(state, ruleset.catalog, attackerProfile) &&
     targetProfile.side !== attackerProfile.side &&
     evaluateTargetWeregildStatus(state, ruleset, targetProfile, targetState).atOrAboveThreshold
+  ) {
+    extraArmourPiercing += 1;
+  }
+
+  if (
+    unitHasRuinousPernachCrushedPlateActive(
+      state,
+      attackerProfile.id,
+      targetProfile.id,
+      targetProfile.code
+    )
   ) {
     extraArmourPiercing += 1;
   }

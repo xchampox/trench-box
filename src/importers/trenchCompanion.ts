@@ -185,7 +185,6 @@ export const FULLY_SCRIPTED_IN_MATCH_IDS: ReadonlySet<string> = new Set([
   "eq_graildevotee",
   "eq_tankpalanquin",
   "eq_heavyballisticshield",
-  "eq_ironwallkalkan",
   "eq_mountaineerkit",
   "eq_shovel",
   "eq_unholytrinket",
@@ -1652,6 +1651,20 @@ export function parseTrenchCompanionWarband(
     }
     if (fly) {
       keywordLabelSet.add("FLYING");
+    }
+    const hasInfiltratorUpgrade = upgrades.some(
+      (u) =>
+        u.id.trim().toLowerCase() === "up_infiltrator" ||
+        u.name.trim().toLowerCase() === "infiltrator"
+    );
+    const hasSaintsReliquaryEq = equipment.some(
+      (eq) =>
+        eq.id.trim().toLowerCase() === "eq_saintsreliquary" ||
+        eq.name.trim().toLowerCase() === "saint's reliquary" ||
+        eq.name.trim().toLowerCase() === "saints reliquary"
+    );
+    if (hasInfiltratorUpgrade && !hasSaintsReliquaryEq) {
+      keywordLabelSet.add("INFILTRATOR");
     }
     const keywordLabels = [...keywordLabelSet];
 

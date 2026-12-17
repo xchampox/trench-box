@@ -1326,11 +1326,11 @@ describe("Milestone 5B: Playtest UI Fixes, Auto Activation Ticks & Court/Wrath P
   it("5. preserves All-or-Nothing Allowlist exclusions, logs 12-warband unscripted reduction < 405, and runs 1-turn Wrath league bot smoke", () => {
     assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("up_daemoniummeridianum"), false);
     assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("up_goetic_sloth_daemoniummeridianum"), false);
-    assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("eq_ruinouspernach"), false);
+    assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("up_goetic_wrath_chargeofhatred"), false);
 
     const excludedNotices = classifyUnitUnscriptedNotices({
       loadout: {
-        equipment: [{ id: "eq_ruinouspernach", name: "Ruinous Pernach" }],
+        equipment: [{ id: "eq_bestialskincloak", name: "Bestial Skin Cloak" }],
         abilities: [],
         upgrades: [{ id: "up_goetic_sloth_daemoniummeridianum", name: "Daemonium Meridianum" }],
         advancements: [],
@@ -1339,7 +1339,7 @@ describe("Milestone 5B: Playtest UI Fixes, Auto Activation Ticks & Court/Wrath P
       },
       factionId: COURT_SIN_FACTION_IDS.sloth,
     });
-    assert.equal(excludedNotices.length, 2, "Daemonium Meridianum & Ruinous Pernach must stay badged ⚠ v0.1");
+    assert.equal(excludedNotices.length, 2, "Daemonium Meridianum & Bestial Skin Cloak must stay badged ⚠ v0.1");
 
     const campaignDir = path.resolve("tests/fixtures/campaign");
     if (!fs.existsSync(campaignDir)) return;

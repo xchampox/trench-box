@@ -551,9 +551,9 @@ describe("Milestone 5E: Iron Sultanate, Iron Wall, House of Wisdom & Alamut Pass
       "eq_assassinsdagger", "eq_bowofalamut", "ab_minesetting", "ab_setmineaction",
       "ab_demine", "ab_defusemine", "ab_forwardpositions", "ab_fortify", "ab_fortifyaction",
       "eq_anqaguard", "eq_explosivecharges", "eq_sultanategrandcannon", "eq_mobilesultanategrandcannon",
-      "eq_muradbombard", "eq_flamecannon", "eq_bannerofdesertwind", "eq_windamulet",
+      "eq_muradbombard", "eq_flamecannon", "eq_ironwallkalkan", "eq_windamulet",
       "eq_elixirofalkhidr", "eq_hashashinleaf", "ab_masteryoftheelements", "eq_masterworkjezzail",
-      "ab_rapidredeployment", "up_alchemicalformulae_additionalarm",
+      "ab_rapidredeployment",
     ]) {
       assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has(excluded), false, `${excluded} must remain badged ⚠ v0.1`);
     }

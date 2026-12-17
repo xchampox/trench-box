@@ -23,6 +23,7 @@ import type {
 import {
   buildAffectedTargetInjuryPreviews,
   buildCombatPreviewContext,
+  clampOverindulgenceEnemyBloodSpend,
   executeCombatSubAttack,
   extractUnitCombatActions,
   filterCombatActionsForMenuGroup,
@@ -30,6 +31,7 @@ import {
   getEligibleSinDonors,
   getOpponentSpendableSuccessRollMax,
   getTargetInjuryMarkerPool,
+  sideHasOverindulgence,
   sinAllocationMapToDeductions,
   type AffectedTargetInjuryPreview,
   type CombatAttackToggles,
@@ -557,9 +559,16 @@ export class CombatPanel {
       if ((this.toggles.attackerBlessingSpent ?? 0) > maxAtkBless) {
         this.toggles.attackerBlessingSpent = maxAtkBless;
       }
-      if ((this.toggles.attackerBloodSpentByOpponent ?? 0) > maxAtkBlood) {
-        this.toggles.attackerBloodSpentByOpponent = maxAtkBlood;
-      }
+      const oppSide = atkProf && atkProf.side === "south" ? "north" : "south";
+      const oppOverindulgence =
+        Boolean(atkProf) &&
+        sideHasOverindulgence(state, ruleset.catalog, oppSide);
+      this.toggles.attackerBloodSpentByOpponent =
+        clampOverindulgenceEnemyBloodSpend(
+          this.toggles.attackerBloodSpentByOpponent ?? 0,
+          maxAtkBlood,
+          oppOverindulgence
+        );
     }
 
     if (targetUnitId) {
@@ -592,7 +601,16 @@ export class CombatPanel {
           this.toggles.useBloodbath = false;
         }
         const maxExtraBlood = pool.maxExtraDice;
-        if ((this.toggles.extraBloodDiceSpent ?? 0) > maxExtraBlood) {
+        const atkOverindulgence =
+          Boolean(atkProf && tgtProf && tgtProf.side !== atkProf.side) &&
+          sideHasOverindulgence(state, ruleset.catalog, atkProf!.side);
+        if (
+          atkOverindulgence &&
+          (this.toggles.useBloodbath ||
+            (this.toggles.extraBloodDiceSpent ?? 0) >= 1)
+        ) {
+          this.toggles.extraBloodDiceSpent = maxExtraBlood;
+        } else if ((this.toggles.extraBloodDiceSpent ?? 0) > maxExtraBlood) {
           this.toggles.extraBloodDiceSpent = maxExtraBlood;
         }
         if ((this.toggles.targetBlessingSpent ?? 0) > tgtBless) {
@@ -1192,8 +1210,12 @@ export class CombatPanel {
       actionMode: action.actionMode,
       weaponSlotKey: action.slotKey,
       spellId: action.actionMode === "spell" ? action.sourceId : undefined,
-      isAssaultWeapon: action.parsed.hasAssault,
-      isHeavyWeapon: action.parsed.hasHeavy,
+      isAssaultWeapon:
+        action.parsed.hasAssault &&
+        (!state.activeActivation?.shootUsed ||
+          state.activeActivation.shootWasAssault),
+      isHeavyWeapon:
+        action.parsed.hasHeavy || Boolean(state.activeActivation?.shootWasHeavy),
       isSubmachineGun: Boolean(action.isSubmachineGun),
       isSubmachineGunSecondBurst: isSmgSecond,
       alsoSpellsCastIds: plan.bloodMagicCastSpent
@@ -3048,7 +3070,28 @@ export class CombatPanel {
       this.toggles.attackerBlessingSpent = Math.max(0, v);
     });
     bindNum("#cbt-atk-blood", (v) => {
-      this.toggles.attackerBloodSpentByOpponent = Math.max(0, v);
+      const curState = this.store.getState();
+      const curRuleset = this.store.getRuleset();
+      const ctCur = this.store.getCombatTargeting();
+      const atkProf = ctCur ? this.store.findUnitProfile(ctCur.attackerId) : undefined;
+      const atkState = ctCur ? curState.units[ctCur.attackerId] : undefined;
+      const maxAtkBlood =
+        atkProf && atkState
+          ? getOpponentSpendableSuccessRollMax(atkProf, atkState, curRuleset.catalog)
+          : Math.max(0, v);
+      const oppSide = atkProf?.side === "south" ? "north" : "south";
+      const oppOver =
+        Boolean(atkProf) && sideHasOverindulgence(curState, curRuleset.catalog, oppSide);
+      const prevVal = this.toggles.attackerBloodSpentByOpponent ?? 0;
+      if (oppOver && v < prevVal) {
+        this.toggles.attackerBloodSpentByOpponent = 0;
+      } else {
+        this.toggles.attackerBloodSpentByOpponent = clampOverindulgenceEnemyBloodSpend(
+          v,
+          maxAtkBlood,
+          oppOver
+        );
+      }
     });
     bindNum("#cbt-man-actd", (v) => {
       this.toggles.manualActionDiceMod = v;
@@ -3113,9 +3156,28 @@ export class CombatPanel {
             Number.isFinite(max) ? max : 999
           ).clampedValue;
           const prev = this.perTargetModifiers[uid] ?? {};
+          let nextVal = clamped;
+          if (field === "spendTargetBlood") {
+            const curState = this.store.getState();
+            const curRuleset = this.store.getRuleset();
+            const ctCur = this.store.getCombatTargeting();
+            const atkProf = ctCur ? this.store.findUnitProfile(ctCur.attackerId) : undefined;
+            const tgtProf = this.store.findUnitProfile(uid);
+            const atkOver =
+              Boolean(atkProf && tgtProf && tgtProf.side !== atkProf.side) &&
+              sideHasOverindulgence(curState, curRuleset.catalog, atkProf!.side);
+            if (atkOver) {
+              const prevBlood = prev.spendTargetBlood ?? 0;
+              if (nextVal < prevBlood && !prev.useBloodbath) {
+                nextVal = 0;
+              } else if (nextVal >= 1 || prev.useBloodbath) {
+                nextVal = Number.isFinite(max) ? max : nextVal;
+              }
+            }
+          }
           this.perTargetModifiers[uid] = {
             ...prev,
-            [field]: clamped,
+            [field]: nextVal,
           };
           this.activeDeckUnitId = uid;
           this.render();
@@ -3130,10 +3192,38 @@ export class CombatPanel {
           const uid = btn.dataset.ptBloodbath;
           if (!uid || btn.disabled) return;
           const prev = this.perTargetModifiers[uid] ?? {};
-          this.perTargetModifiers[uid] = {
+          const nextBb = !prev.useBloodbath;
+          const nextMod: PerTargetInjuryModifiers = {
             ...prev,
-            useBloodbath: !prev.useBloodbath,
+            useBloodbath: nextBb,
           };
+          if (nextBb) {
+            const curState = this.store.getState();
+            const curRuleset = this.store.getRuleset();
+            const ctCur = this.store.getCombatTargeting();
+            const atkProf = ctCur ? this.store.findUnitProfile(ctCur.attackerId) : undefined;
+            const tgtProf = this.store.findUnitProfile(uid);
+            const tgtState = curState.units[uid];
+            if (
+              atkProf &&
+              tgtProf &&
+              tgtState &&
+              tgtProf.side !== atkProf.side &&
+              sideHasOverindulgence(curState, curRuleset.catalog, atkProf.side)
+            ) {
+              const bgDisc = getBlackGrailBloodbathDiscount(atkProf, curRuleset.catalog);
+              const bbCost = getBloodbathMarkerCost(tgtState.flags.includes("down"), bgDisc);
+              const pool = getTargetInjuryMarkerPool(
+                tgtProf,
+                tgtState,
+                curRuleset.catalog,
+                bbCost,
+                true
+              );
+              nextMod.spendTargetBlood = pool.maxExtraDice;
+            }
+          }
+          this.perTargetModifiers[uid] = nextMod;
           this.activeDeckUnitId = uid;
           this.render();
         });

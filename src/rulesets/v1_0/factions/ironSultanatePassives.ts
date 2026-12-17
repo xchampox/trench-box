@@ -16,7 +16,10 @@ import {
   resolveEffectiveUnitKeywords,
   resolveUnitEffectiveFactionId,
 } from "../loadoutRules";
-import { unitHasMusicalInstrumentPassive } from "../passiveModifiers";
+import {
+  unitHasMusicalInstrumentPassive,
+  unitHasTrampleAction,
+} from "../passiveModifiers";
 
 /* ============================================================================
  * The Iron Sultanate — Unified Book-Matched Leaf Module
@@ -45,22 +48,29 @@ export const IRON_SULTANATE_SCRIPTED_IDS: readonly string[] = [
   "eq_maridshovel",
   "eq_fireshield",
   "eq_regimentalkasik",
+  "eq_takwinanqbird",
   "eq_takwinanqabird",
+  "eq_bannerofdesertwind",
   "eq_goldenkhanjar",
   "eq_kilij",
   "eq_titanzulfiqar",
   "eq_halberdgun",
   "eq_alaybozan",
   "ab_countercharge",
+  "ab_martialprowess",
   "ab_mehteran",
   "ab_janissaryveteran",
   "ab_mubarizun",
   "ab_pin",
+  "ab_prizespecimens",
   "ab_pummellingblows",
+  "ab_trample",
+  "ab_trampleaction",
   "rl_marksmanshipoftheironwall",
   "rl_siegejezzailteams",
   "rl_sappercorps",
   "rl_sapperscorps",
+  "up_alchemicalformulae_additionalarm",
   "up_alchemicalformulae_regenerativetissue",
   "up_alchemicalformulae_startlingspeed",
   "up_alchemicalformulae_hypnoticeyes",
@@ -76,6 +86,7 @@ export const IRON_SULTANATE_SCRIPTED_IDS: readonly string[] = [
 
 export const IRON_SULTANATE_BAKED_IDS: readonly string[] = [
   "ab_limitedupgrades",
+  "up_infiltrator",
   "up_alchemicalformulae_gargantuansize",
   "up_alchemicalformulae_hawkeyes",
   "up_alchemicalformulae_inhumanstrength",
@@ -87,6 +98,8 @@ export const IRON_SULTANATE_BAKED_IDS: readonly string[] = [
   "up_alchemicalformulae_wings",
   "up_alchemicalformulae_twoheads",
   "rl_alchemists",
+  "rl_assassinacolytes",
+  "rl_dervishes",
   "rl_kavasses",
   "rl_nobleguardians",
   "rl_prideofjabir",
@@ -102,6 +115,10 @@ export const IRON_SULTANATE_BAKED_IDS: readonly string[] = [
 
 export const IRON_SULTANATE_CAMPAIGN_IDS: readonly string[] = [
   "ab_recreation",
+  "rl_artofassassination",
+  "rl_secretsofthehouseofwisdom",
+  "rl_silahdar",
+  "rl_takwinhomunculus",
   "rl_weaponcollections",
   "sk_importedwares",
   "sk_sultansfavour",
@@ -414,7 +431,108 @@ export function unitHasRegimentalKasik(profile: UnitProfile, catalog?: RulesetCa
 }
 
 export function unitHasTakwinAnqaBird(profile: UnitProfile, catalog?: RulesetCatalog): boolean {
-  return hasToken(profile, catalog, ["eq_takwinanqabird"], ["takwin anqa bird"]);
+  return hasToken(
+    profile,
+    catalog,
+    ["eq_takwinanqbird", "eq_takwinanqabird"],
+    ["takwin anqa bird"]
+  );
+}
+
+export function unitHasBannerOfDesertWind(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  return hasToken(
+    profile,
+    catalog,
+    ["eq_bannerofdesertwind"],
+    ["banner of desert wind", "banner of the desert wind"]
+  );
+}
+
+export function unitHasMartialProwess(profile: UnitProfile, catalog?: RulesetCatalog): boolean {
+  if (unitIsSipahi(profile)) {
+    return true;
+  }
+  const modelId = normId(profile.modelId ?? "");
+  if (modelId === "md_mamlukfaris") {
+    return true;
+  }
+  if (catalog && resolveBaseArchetypeModelId(catalog, profile) === "md_mamlukfaris") {
+    return true;
+  }
+  return hasToken(profile, catalog, ["ab_martialprowess"], ["martial prowess"]);
+}
+
+export function isMartialProwessGreatSword(itemId: string, itemName?: string): boolean {
+  const lowered = normId(itemId);
+  if (
+    lowered === "eq_greatsword" ||
+    lowered === "eq_greatswordaxe" ||
+    lowered === "eq_greatsword_axe" ||
+    lowered === "eq_mamlukgreatsword"
+  ) {
+    return true;
+  }
+  if (itemName) {
+    const normalized = normName(itemName);
+    return normalized === "great sword" || normalized === "greatsword" || normalized === "great sword axe";
+  }
+  return false;
+}
+
+export function isMartialProwessJezzail(itemId: string, itemName?: string): boolean {
+  const lowered = normId(itemId);
+  if (lowered === "eq_jezzail") {
+    return true;
+  }
+  if (itemName) {
+    return normName(itemName) === "jezzail";
+  }
+  return false;
+}
+
+export function unitHasPrizeSpecimens(profile: UnitProfile, catalog?: RulesetCatalog): boolean {
+  const modelId = normId(profile.modelId ?? "");
+  if (modelId === "md_combatbiologist") {
+    return true;
+  }
+  if (catalog && resolveBaseArchetypeModelId(catalog, profile) === "md_combatbiologist") {
+    return true;
+  }
+  return hasToken(profile, catalog, ["ab_prizespecimens"], ["prize specimens"]);
+}
+
+export function evaluatePrizeSpecimensBlessingGain(input: {
+  catalog?: RulesetCatalog;
+  attackerProfile: UnitProfile;
+  targetSide: Side;
+  targetKws: ReadonlySet<string>;
+  isMeleeAttack: boolean;
+  isTorture: boolean;
+  targetTakenOoa: boolean;
+}): number {
+  if (!input.isMeleeAttack || input.isTorture || !input.targetTakenOoa) {
+    return 0;
+  }
+  if (input.targetSide === input.attackerProfile.side) {
+    return 0;
+  }
+  if (!input.targetKws.has("DEMONIC") && !input.targetKws.has("BLACK GRAIL")) {
+    return 0;
+  }
+  if (!unitHasPrizeSpecimens(input.attackerProfile, input.catalog)) {
+    return 0;
+  }
+  return 1;
+}
+
+export function unitHasSultanateTrample(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  return unitHasTrampleAction(profile, catalog);
 }
 
 export function unitHasCounterCharge(profile: UnitProfile, catalog?: RulesetCatalog): boolean {
@@ -489,6 +607,79 @@ export function unitHasHomunculusAdditionalArmMultiFight(
     unitHasHomunculusHumanHands(profile, catalog) &&
     unitHasHomunculusAdditionalArm(profile, catalog)
   );
+}
+
+export function unitHasHomunculusAdditionalArmMultiShoot(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  return (
+    unitHasHomunculusHumanHands(profile, catalog) &&
+    unitHasHomunculusAdditionalArm(profile, catalog)
+  );
+}
+
+/**
+ * Tracks distinct ranged weapon slots fired during the current Activation by a
+ * Takwin Homunculus with `Human Hands` + `Additional Arm` (up to 2 Ranged Weapons
+ * in a single `Shoot ACTION`, even if `AUTOMATIC`).
+ * Uses both `activeActivation.appliedTriggers` (`additional_arm_shoot:<slotKey>`)
+ * and `state.combatLog` (for single-Undo UI commits without touching `src/engine/`).
+ */
+export function getHomunculusAdditionalArmShootUsage(
+  state: MatchState,
+  unitId: string,
+  equippedRangedSlots: ReadonlyArray<{ slotKey: string; name: string }>
+): { usedSlotKeys: Set<string>; usedCount: number } {
+  const act = state.activeActivation;
+  if (!act || act.unitId !== unitId || !act.shootUsed) {
+    return { usedSlotKeys: new Set<string>(), usedCount: 0 };
+  }
+
+  const usedSlotKeys = new Set<string>();
+  const prefix = "additional_arm_shoot:";
+  for (const trig of act.appliedTriggers) {
+    if (trig.startsWith(prefix)) {
+      const slotKey = trig.slice(prefix.length);
+      if (slotKey) {
+        usedSlotKeys.add(slotKey);
+      }
+    }
+  }
+  if (usedSlotKeys.size > 0) {
+    return { usedSlotKeys, usedCount: usedSlotKeys.size };
+  }
+
+  // Fallback for UI atomic commits: inspect current-turn Shoot sequences in `state.combatLog`
+  const log = state.combatLog ?? [];
+  const usedIndices = new Set<number>();
+  let sequenceCount = 0;
+  for (let i = log.length - 1; i >= 0; i--) {
+    const entry = log[i];
+    if (entry.turn !== state.turn || entry.attackerId !== unitId || entry.kind !== "shoot") {
+      continue;
+    }
+    if ((entry.subAttackIndex ?? 1) !== 1) {
+      continue;
+    }
+    sequenceCount += 1;
+    const entryLabelNorm = normName(entry.weaponOrSpellLabel.split("[")[0].split("(")[0]);
+    const matchIdx = equippedRangedSlots.findIndex(
+      (slot, idx) =>
+        !usedIndices.has(idx) &&
+        (entryLabelNorm === normName(slot.name) ||
+          normName(entry.weaponOrSpellLabel).startsWith(normName(slot.name)))
+    );
+    if (matchIdx >= 0) {
+      usedIndices.add(matchIdx);
+      usedSlotKeys.add(equippedRangedSlots[matchIdx].slotKey);
+    }
+  }
+
+  return {
+    usedSlotKeys,
+    usedCount: Math.max(usedSlotKeys.size, sequenceCount),
+  };
 }
 
 export function unitHasStartlingSpeed(profile: UnitProfile, catalog?: RulesetCatalog): boolean {
@@ -1040,6 +1231,54 @@ export function resolveIronSultanateEffectiveMove(
   const catModel = catalog ? resolveCatalogModel(catalog, profile.modelId) : undefined;
   const baseMove = catModel?.movement ?? catModel?.defaultMove ?? 6;
   return profile.move <= baseMove ? profile.move + 2 : profile.move;
+}
+
+export function findOpposingBannerOfDesertWindBearer(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  unitId: string
+): NearestMatch | null {
+  const profile = findProfile(state, unitId);
+  const unitState = state.units[unitId];
+  if (!profile || !isAlive(unitState, ruleset.statusFlags)) {
+    return null;
+  }
+  return findNearestMatch(
+    state,
+    ruleset,
+    oppSideOf(profile.side),
+    profile,
+    unitState,
+    12.0,
+    (opponent, opponentState) =>
+      !opponentState.flags.includes("down") &&
+      unitHasBannerOfDesertWind(opponent, ruleset.catalog)
+  );
+}
+
+/**
+ * Sandstorm (`Banner of Desert Wind`, Defenders of the Iron Wall p. 20):
+ * Models starting an Activation within 12" of a standing enemy bearer have `-1"`
+ * subtracted from their Movement Characteristic until the end of the Activation.
+ */
+export function getBannerOfDesertWindMovePenalty(
+  state: MatchState | null | undefined,
+  ruleset: RulesetConstants | undefined,
+  unitId: string
+): number {
+  if (!state || !ruleset) {
+    return 0;
+  }
+  const act = state.activeActivation;
+  if (act && act.unitId === unitId) {
+    if (act.appliedTriggers.includes("banner_desert_wind_sandstorm")) {
+      return 1;
+    }
+    if (act.appliedTriggers.includes("banner_desert_wind_clear")) {
+      return 0;
+    }
+  }
+  return findOpposingBannerOfDesertWindBearer(state, ruleset, unitId) ? 1 : 0;
 }
 
 export function findPinningEnemyLionOfJabir(

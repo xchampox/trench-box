@@ -53,6 +53,7 @@ import {
   evaluateJawedBascinetRegenerateAmount,
   findGluttonousRetreatBlocker,
   findNearbySeethingHeatSaint,
+  findOpposingDisturbingPresenceWarlock,
   hasUnitTriggeredStartActivationThisTurn,
   unitEffectiveNegatesFire,
   unitHasBeaconOfCorruptionPassive,
@@ -60,6 +61,7 @@ import {
   unitHasGluttonyIndolentElite,
   unitHasHellfireSpit,
   unitHasLocustGait,
+  unitHasPrideful,
   unitHasProudDefiance,
   unitHasShroudOfBalakPassive,
   unitHasTotemicPassive,
@@ -67,6 +69,7 @@ import {
   type CourtEndTickGroup,
 } from "./factions/courtPassives";
 import {
+  canUnstoppableUnitIgnoreEngagement,
   evaluateBlackGrailActivationStartTicks,
   evaluateBlackGrailDashModifiers,
   findFriendlyButcherBayonetBearer,
@@ -77,8 +80,15 @@ import {
 import {
   evaluateIronSultanateDashModifiers,
   evaluateIronSultanateSideMoraleModifiers,
+  findOpposingBannerOfDesertWindBearer,
+  getBannerOfDesertWindMovePenalty,
+  getHomunculusAdditionalArmShootUsage,
+  isMartialProwessGreatSword,
+  isMartialProwessJezzail,
   resolveIronSultanateEffectiveMove,
   unitHasGures,
+  unitHasHomunculusAdditionalArmMultiShoot,
+  unitHasMartialProwess,
 } from "./factions/ironSultanatePassives";
 
 /* ============================================================================
@@ -271,10 +281,16 @@ export function unitCarriesHeavyBattlekit(
     ["ab_assaultdrill"],
     ["assault drill"]
   );
-  if (hasAssaultDrill && catalog) {
-    // Shock Trooper Assault Drill: ignores HEAVY on up to 1 Melee Weapon
+  const hasMartialProwess = unitHasMartialProwess(profile, catalog);
+  if ((hasAssaultDrill || hasMartialProwess) && catalog) {
+    // Shock Trooper Assault Drill: ignores HEAVY on up to 1 Melee Weapon.
+    // Mamluk Faris / Sipahi Martial Prowess: Great Sword does not have HEAVY.
     let ignoredOneMelee = false;
-    for (const ref of profile.loadout?.equipment ?? []) {
+    const eqList =
+      profile.loadout?.equipment && profile.loadout.equipment.length > 0
+        ? profile.loadout.equipment.map((ref) => ({ id: ref.id, name: ref.name }))
+        : (profile.equipment ?? []).map((raw) => ({ id: raw, name: raw }));
+    for (const ref of eqList) {
       const catEq =
         catalog.equipment[ref.id] ?? catalog.equipment[ref.id.toLowerCase()];
       const mods = [
@@ -283,10 +299,16 @@ export function unitCarriesHeavyBattlekit(
       ].map((m) => m.toUpperCase());
       const isHeavy = mods.some((m) => m === "HEAVY" || m.includes("HEAVY"));
       if (!isHeavy) continue;
+      if (
+        hasMartialProwess &&
+        isMartialProwessGreatSword(catEq?.id ?? ref.id, catEq?.name ?? ref.name)
+      ) {
+        continue;
+      }
       const isMelee =
         catEq?.rangeInches === "melee" ||
         (catEq?.category ?? "").toLowerCase().includes("melee");
-      if (isMelee && !ignoredOneMelee) {
+      if (hasAssaultDrill && isMelee && !ignoredOneMelee) {
         ignoredOneMelee = true;
         continue;
       }
@@ -1775,10 +1797,16 @@ export function computeStandardMoveAllowance(
   profile: UnitProfile,
   stoodUpFromDown: boolean,
   isDownOrStayingDown = false,
-  catalog?: RulesetCatalog
+  catalog?: RulesetCatalog,
+  state?: MatchState | null,
+  ruleset?: RulesetConstants
 ): number {
   if (isDownOrStayingDown) return 0;
-  const effMove = resolveIronSultanateEffectiveMove(profile, catalog);
+  const effMove = Math.max(
+    0,
+    resolveIronSultanateEffectiveMove(profile, catalog) -
+      getBannerOfDesertWindMovePenalty(state, ruleset, profile.id)
+  );
   const halved =
     stoodUpFromDown && !unitStandsUpWithoutPenalty(profile, catalog);
   return roundCoord(effMove * (halved ? 0.5 : 1.0));
@@ -1789,12 +1817,17 @@ export function computeDashMoveAllowance(
   ruleset: RulesetConstants,
   stoodUpFromDown: boolean,
   rosterFaction?: string,
-  isDownOrStayingDown = false
+  isDownOrStayingDown = false,
+  state?: MatchState | null
 ): number {
   if (isDownOrStayingDown) return 0;
-  const baseDash = unitHasSlow(profile, ruleset.catalog, rosterFaction)
-    ? ruleset.movement.slowDashMoveInches
-    : resolveIronSultanateEffectiveMove(profile, ruleset.catalog);
+  const bannerPenalty = getBannerOfDesertWindMovePenalty(state, ruleset, profile.id);
+  const baseDash = Math.max(
+    0,
+    (unitHasSlow(profile, ruleset.catalog, rosterFaction)
+      ? ruleset.movement.slowDashMoveInches
+      : resolveIronSultanateEffectiveMove(profile, ruleset.catalog)) - bannerPenalty
+  );
   const halved =
     stoodUpFromDown && !unitStandsUpWithoutPenalty(profile, ruleset.catalog);
   return roundCoord(baseDash * (halved ? 0.5 : 1.0));
@@ -1817,7 +1850,11 @@ export function computeChargeMoveAllowance(
   );
   const maxCharge = ruleset.movement.maxChargeInches;
 
-  const effMove = resolveIronSultanateEffectiveMove(profile, ruleset.catalog);
+  const effMove = Math.max(
+    0,
+    resolveIronSultanateEffectiveMove(profile, ruleset.catalog) -
+      getBannerOfDesertWindMovePenalty(state, ruleset, profile.id)
+  );
   let rawTotal: number;
   if (spec.kind === "flat_max") {
     rawTotal = maxCharge;
@@ -2320,7 +2357,27 @@ export function evaluateStartOfActivationHooks(
     }
   }
 
+  // 5b. Banner of Desert Wind (`Sandstorm`, Defenders of the Iron Wall p. 20): -1" Move when starting within 12" of standing enemy bearer
+  const sandstormBearer = findOpposingBannerOfDesertWindBearer(
+    state,
+    ruleset,
+    unitId
+  );
+  if (sandstormBearer || appliedSet.has("banner_desert_wind_sandstorm")) {
+    hooks.push({
+      key: "banner_desert_wind_sandstorm",
+      kind: "warning",
+      label: sandstormBearer
+        ? `🌪 Sandstorm (−1" Move · ≤12" [${sandstormBearer.code}])`
+        : '🌪 Sandstorm (−1" Move)',
+      detail:
+        'Started Activation within 12" of standing enemy Banner of Desert Wind: −1" Movement until end of Activation.',
+      applied: appliedSet.has("banner_desert_wind_sandstorm"),
+    });
+  }
+
   // 6. REGENERATE N -> -N Blood (plus Jawed Bascinet REGENERATE 3 <=1" & Blessed Stigmata +1 Blessing if applicable)
+  // Blocked by opposing Goetic Warlock `Disturbing Presence` within 1.0" base-edge (Mercenaries p. 13).
   const regen = unitRegenerateInfo(profile, ruleset.catalog);
   const jawedRegen = evaluateJawedBascinetRegenerateAmount(
     state,
@@ -2335,25 +2392,40 @@ export function evaluateStartOfActivationHooks(
     profile
   );
   const curBlood = u.markers.blood ?? 0;
+  const disturbingWarlock = findOpposingDisturbingPresenceWarlock(
+    state,
+    ruleset,
+    unitId
+  );
   if (effectiveRegenAmount > 0 && curBlood > 0 && !unitEffKws.has("GOLEM")) {
-    const removeCount = Math.min(effectiveRegenAmount, curBlood);
-    hooks.push({
-      key: "regenerate_blood",
-      kind: "apply_marker",
-      label: regen.hasBlessedStigmata
-        ? `−${removeCount} Blood / +${removeCount} Blessing (Regenerate)`
-        : jawedRegen > regen.amount
-        ? `−${removeCount} Blood (Jawed Bascinet Regenerate 3)`
-        : `−${removeCount} Blood (Regenerate ${effectiveRegenAmount})`,
-      detail: `Remove up to ${effectiveRegenAmount} Blood Marker(s) at start of activation.`,
-      markerDelta: {
-        unitId,
-        markerId: "blood",
-        delta: -removeCount,
-        ...(regen.hasBlessedStigmata ? { alsoBlessing: removeCount } : {}),
-      },
-      applied: appliedSet.has("regenerate_blood") || alreadyStartedThisTurn,
-    });
+    if (disturbingWarlock) {
+      hooks.push({
+        key: "disturbing_presence_block",
+        kind: "warning",
+        label: `☠ Disturbing Presence (≤1" [${disturbingWarlock.code}]) blocks Regenerate`,
+        detail: `Enemy Goetic Warlock [${disturbingWarlock.code}] within 1" prevents removing Blood Markers.`,
+        applied: true,
+      });
+    } else {
+      const removeCount = Math.min(effectiveRegenAmount, curBlood);
+      hooks.push({
+        key: "regenerate_blood",
+        kind: "apply_marker",
+        label: regen.hasBlessedStigmata
+          ? `−${removeCount} Blood / +${removeCount} Blessing (Regenerate)`
+          : jawedRegen > regen.amount
+          ? `−${removeCount} Blood (Jawed Bascinet Regenerate 3)`
+          : `−${removeCount} Blood (Regenerate ${effectiveRegenAmount})`,
+        detail: `Remove up to ${effectiveRegenAmount} Blood Marker(s) at start of activation.`,
+        markerDelta: {
+          unitId,
+          markerId: "blood",
+          delta: -removeCount,
+          ...(regen.hasBlessedStigmata ? { alsoBlessing: removeCount } : {}),
+        },
+        applied: appliedSet.has("regenerate_blood") || alreadyStartedThisTurn,
+      });
+    }
   }
 
   return hooks;
@@ -2463,6 +2535,7 @@ export function extractUnitRangedWeapons(
   catalog: RulesetCatalog
 ): Omit<UnitRangedWeaponOption, "locked" | "lockReason">[] {
   const out: Omit<UnitRangedWeaponOption, "locked" | "lockReason">[] = [];
+  const hasMartialProwess = unitHasMartialProwess(profile, catalog);
   for (const ref of profile.loadout?.equipment ?? []) {
     const det = resolveEquipmentDetails(catalog, ref);
     const catEq =
@@ -2476,7 +2549,10 @@ export function extractUnitRangedWeapons(
     if (!isRanged) continue;
 
     const modsUpper = det.modifiers.map((m) => m.toUpperCase());
-    const isAssault = modsUpper.some((m) => m.includes("ASSAULT"));
+    const martialJezzail =
+      hasMartialProwess && isMartialProwessJezzail(det.id, det.name);
+    const isAssault =
+      modsUpper.some((m) => m.includes("ASSAULT")) || martialJezzail;
     const isHeavy = modsUpper.some((m) => m.includes("HEAVY"));
     out.push({
       id: det.id,
@@ -2706,6 +2782,14 @@ export function evaluateActivationEconomy(
 
   const engagedEnemies = getEngagedOpposingUnits(state, ruleset, unitId);
   const isEngaged = engagedEnemies.length > 0;
+  const unstoppableIgnoresEngagement =
+    isEngaged &&
+    canUnstoppableUnitIgnoreEngagement(
+      state,
+      ruleset,
+      unitId,
+      engagedEnemies.map((e) => e.unitId)
+    );
   const hasTortureInstrument = unitHasTortureInstrument(
     profile,
     ruleset.catalog
@@ -2783,7 +2867,7 @@ export function evaluateActivationEconomy(
     );
   } else if (slothfulCapReached && act.movementSlot !== "move") {
     moveStatus = gate(true, slothfulCapReason);
-  } else if (isEngaged && act.movementSlot !== "move") {
+  } else if (isEngaged && !unstoppableIgnoresEngagement && act.movementSlot !== "move") {
     moveStatus = gate(
       true,
       'Engaged ≤1" with enemy — must Retreat or Fight instead of Move.'
@@ -2808,7 +2892,7 @@ export function evaluateActivationEconomy(
     );
   } else if (slothfulCapReached && act.movementSlot !== "charge") {
     chargeStatus = gate(true, slothfulCapReason);
-  } else if (isEngaged && act.movementSlot !== "charge") {
+  } else if (isEngaged && !unstoppableIgnoresEngagement && act.movementSlot !== "charge") {
     chargeStatus = gate(true, 'Already engaged ≤1" with an enemy.');
   } else if (act.shootUsed && !act.shootWasAssault) {
     chargeStatus = gate(
@@ -2862,6 +2946,11 @@ export function evaluateActivationEconomy(
     retreatStatus = gate(
       true,
       `Gluttonous ([${gluttonousRetreatBlocker.code}] ≤1" has Blood) blocks Retreat.`
+    );
+  } else if (unitHasPrideful(state, ruleset.catalog, profile)) {
+    retreatStatus = gate(
+      true,
+      "Prideful: unmuzzled Pride Yoke Fiend cannot voluntarily take a Retreat ACTION."
     );
   } else if (act.shootUsed && act.shootWasHeavy && !hasStrong) {
     retreatStatus = gate(
@@ -2952,14 +3041,38 @@ export function evaluateActivationEconomy(
     act.appliedTriggers.includes("smg_first_burst_used") &&
     !act.appliedTriggers.includes("smg_second_burst_used");
 
+  const hasAdditionalArmMultiShoot =
+    unitHasHomunculusAdditionalArmMultiShoot(profile, ruleset.catalog);
+  const additionalArmShootUsage = hasAdditionalArmMultiShoot
+    ? getHomunculusAdditionalArmShootUsage(
+        state,
+        unitId,
+        rawWeapons.map((w, idx) => ({ slotKey: `${w.id}#${idx}`, name: w.name }))
+      )
+    : null;
+  const additionalArmSecondShootAvailable = Boolean(
+    hasAdditionalArmMultiShoot &&
+      rawWeapons.length >= 2 &&
+      additionalArmShootUsage &&
+      additionalArmShootUsage.usedCount < 2
+  );
+
   let shootStatus: ActionButtonStatus = { enabled: true, reason: null };
   if (activationEndedByRollOrReload) {
     shootStatus = gate(true, endReason);
   } else if (isEngaged) {
     shootStatus = gate(true, 'Engaged ≤1" in Melee — cannot Shoot.');
-  } else if (act.shootUsed && !smgSecondBurstAvailable) {
+  } else if (
+    act.shootUsed &&
+    !smgSecondBurstAvailable &&
+    !additionalArmSecondShootAvailable
+  ) {
     shootStatus = gate(true, "Shoot ACTION already taken this Activation.");
-  } else if (slothfulCapReached && !smgSecondBurstAvailable) {
+  } else if (
+    slothfulCapReached &&
+    !smgSecondBurstAvailable &&
+    !additionalArmSecondShootAvailable
+  ) {
     shootStatus = gate(true, slothfulCapReason);
   } else if (
     rawWeapons.length > 0 &&
@@ -3601,11 +3714,30 @@ export function buildUnitSpatialOverlaySpec(
       enforceBuffer = !override;
     } else {
       // Activated but no movement slot clicked yet: preview effective Move
-      const engaged = getEngagedOpposingUnits(state, ruleset, unitId).length > 0;
-      dragMax = engaged && !override ? 0 : remMove;
-      modeLabel = engaged ? "Engaged (Pick Retreat)" : "Move";
+      const engagedNow = getEngagedOpposingUnits(state, ruleset, unitId);
+      const engaged = engagedNow.length > 0;
+      const canUnstoppableMove =
+        engaged &&
+        canUnstoppableUnitIgnoreEngagement(
+          state,
+          ruleset,
+          unitId,
+          engagedNow.map((e) => e.unitId)
+        );
+      dragMax = engaged && !canUnstoppableMove && !override ? 0 : remMove;
+      modeLabel = engaged && !canUnstoppableMove ? "Engaged (Pick Retreat)" : "Move";
       enforceBuffer = !override;
     }
+
+    const engagedForFreeStrikeCheck = getEngagedOpposingUnits(state, ruleset, unitId);
+    const suppressFreeStrikesByUnstoppable =
+      engagedForFreeStrikeCheck.length > 0 &&
+      canUnstoppableUnitIgnoreEngagement(
+        state,
+        ruleset,
+        unitId,
+        engagedForFreeStrikeCheck.map((e) => e.unitId)
+      );
 
     const effectiveMoveCharacteristicInches =
       act.activeDragMode === "dash"
@@ -3616,7 +3748,9 @@ export function buildUnitSpatialOverlaySpec(
             profile,
             act.stoodUpFromDown,
             isDownLocked,
-            ruleset.catalog
+            ruleset.catalog,
+            state,
+            ruleset
           );
 
     return {
@@ -3639,7 +3773,7 @@ export function buildUnitSpatialOverlaySpec(
         modeLabel,
         ignoreDifficultTerrain: ignoreDifficult,
         ignoreClimbAndFall: false,
-        suppressFreeStrikes: false,
+        suppressFreeStrikes: suppressFreeStrikesByUnstoppable,
         enforceEnemyEngagementBuffer: enforceBuffer,
         exemptEnemyTargetIds: exemptIds,
         requireEndDisengaged: requireDisengaged,
@@ -3653,12 +3787,14 @@ export function buildUnitSpatialOverlaySpec(
     profile,
     isDown,
     false,
-    ruleset.catalog
+    ruleset.catalog,
+    state,
+    ruleset
   );
   const hasShroud = unitHasShroudOfBalak(profile, ruleset.catalog);
   const idleDash = hasShroud
     ? 0
-    : computeDashMoveAllowance(profile, ruleset, isDown, rosterFaction, false);
+    : computeDashMoveAllowance(profile, ruleset, isDown, rosterFaction, false, state);
 
   return {
     innerMoveRadiusInches: idleMove > 0 ? idleMove : null,

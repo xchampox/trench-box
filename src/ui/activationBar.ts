@@ -38,9 +38,11 @@ import {
   evaluateEndOfActivationSearingFlames,
   evaluateLeftHandPathAvailability,
   evaluateStartOfActivationHooks,
+  findOpposingBannerOfDesertWindBearer,
   getEligibleSinDonors,
   getEngagedOpposingUnits,
   getUnitTaediumSinGain,
+  isEnemyBlockedFromFreeStrikeByUnstoppable,
   isSideAiControlled,
   LEFT_HAND_PATH_RANGE_INCHES,
   LEFT_HAND_PATH_SIN_COST,
@@ -610,14 +612,17 @@ export class ActivationBar {
       profile,
       false,
       isStartingDown,
-      ruleset.catalog
+      ruleset.catalog,
+      state,
+      ruleset
     );
     const dashAllowance = computeDashMoveAllowance(
       profile,
       ruleset,
       false,
       rosterFaction,
-      isStartingDown
+      isStartingDown,
+      state
     );
 
     let partnerMoveAllowanceInches: number | undefined;
@@ -632,14 +637,17 @@ export class ActivationBar {
           partnerProf,
           false,
           partnerIsStartingDown,
-          ruleset.catalog
+          ruleset.catalog,
+          state,
+          ruleset
         );
         partnerDashAllowanceInches = computeDashMoveAllowance(
           partnerProf,
           ruleset,
           false,
           rosterFaction,
-          partnerIsStartingDown
+          partnerIsStartingDown,
+          state
         );
       }
     }
@@ -692,39 +700,47 @@ export class ActivationBar {
       partnerIsStartingDown,
     });
 
-    if (sandboxStartHooks.length > 0) {
-      this.store.applyMatchStateMutation(
-        (draft) => {
-          const act = draft.activeActivation;
-          for (const h of sandboxStartHooks) {
-            if (!h.markerDelta) continue;
-            const tu = draft.units[h.markerDelta.unitId];
-            if (!tu) continue;
-            const mDef = ruleset.markerTypes.find(
-              (m) => m.id === h.markerDelta!.markerId
-            );
-            const maxVal = mDef?.max ?? 6;
-            const cur = tu.markers[h.markerDelta.markerId] ?? 0;
-            tu.markers[h.markerDelta.markerId] = Math.max(
+    const mainSandstormKey = findOpposingBannerOfDesertWindBearer(
+      state,
+      ruleset,
+      profile.id
+    )
+      ? "banner_desert_wind_sandstorm"
+      : "banner_desert_wind_clear";
+    this.store.applyMatchStateMutation(
+      (draft) => {
+        const act = draft.activeActivation;
+        if (act && act.unitId === profile.id && !act.appliedTriggers.includes(mainSandstormKey)) {
+          act.appliedTriggers.push(mainSandstormKey);
+        }
+        for (const h of sandboxStartHooks) {
+          if (!h.markerDelta) continue;
+          const tu = draft.units[h.markerDelta.unitId];
+          if (!tu) continue;
+          const mDef = ruleset.markerTypes.find(
+            (m) => m.id === h.markerDelta!.markerId
+          );
+          const maxVal = mDef?.max ?? 6;
+          const cur = tu.markers[h.markerDelta.markerId] ?? 0;
+          tu.markers[h.markerDelta.markerId] = Math.max(
+            0,
+            Math.min(maxVal, cur + h.markerDelta.delta)
+          );
+          if (h.markerDelta.alsoBlessing) {
+            const bDef = ruleset.markerTypes.find((m) => m.id === "blessing");
+            const bMax = bDef?.max ?? 6;
+            tu.markers.blessing = Math.max(
               0,
-              Math.min(maxVal, cur + h.markerDelta.delta)
+              Math.min(bMax, (tu.markers.blessing ?? 0) + h.markerDelta.alsoBlessing)
             );
-            if (h.markerDelta.alsoBlessing) {
-              const bDef = ruleset.markerTypes.find((m) => m.id === "blessing");
-              const bMax = bDef?.max ?? 6;
-              tu.markers.blessing = Math.max(
-                0,
-                Math.min(bMax, (tu.markers.blessing ?? 0) + h.markerDelta.alsoBlessing)
-              );
-            }
-            if (act && act.unitId === profile.id && !act.appliedTriggers.includes(h.key)) {
-              act.appliedTriggers.push(h.key);
-            }
           }
-        },
-        { commit: false }
-      );
-    }
+          if (act && act.unitId === profile.id && !act.appliedTriggers.includes(h.key)) {
+            act.appliedTriggers.push(h.key);
+          }
+        }
+      },
+      { commit: false }
+    );
   }
 
   private openDashPopover(unitId: string): void {
@@ -1324,7 +1340,8 @@ export class ActivationBar {
         ruleset,
         act.stoodUpFromDown,
         rosterFaction,
-        false
+        false,
+        state
       );
 
       const hasAcedia = warbandHasCharmOfAcedia(state, ruleset, profile.side);
@@ -1893,20 +1910,25 @@ export class ActivationBar {
         profile,
         false,
         false,
-        ruleset.catalog
+        ruleset.catalog,
+        state,
+        ruleset
       );
       const halfMove = computeStandardMoveAllowance(
         profile,
         true,
         false,
-        ruleset.catalog
+        ruleset.catalog,
+        state,
+        ruleset
       );
       const halfDash = computeDashMoveAllowance(
         profile,
         ruleset,
         true,
         rosterFaction,
-        false
+        false,
+        state
       );
       stripParts.push(`
         <div class="act-down-prompt">
@@ -2247,11 +2269,21 @@ export class ActivationBar {
           `<span class="act-hook-done">🌑 Shadow-Walker Active — Free Strikes Negated! End &gt;1.0" away.</span>`
         );
       } else {
-        stripParts.push(
-          `<span class="act-hook-warn">⚔ Free Strike (1 Melee Weapon each from ${econ.engagedEnemies
-            .map((e) => `[${escapeHtml(e.code)}]`)
-            .join(", ")}) before moving — end &gt;1.0"!</span>`
-        );
+        const eligibleFreeStrikers = econ.engagedEnemies.filter((e) => {
+          const ep = this.store.findUnitProfile(e.unitId);
+          return !ep || !isEnemyBlockedFromFreeStrikeByUnstoppable(ep, profile, ruleset.catalog);
+        });
+        if (eligibleFreeStrikers.length === 0) {
+          stripParts.push(
+            `<span class="act-hook-done">🛡 Unstoppable — ≤32mm Enemies Cannot Free Strike! End &gt;1.0" away.</span>`
+          );
+        } else {
+          stripParts.push(
+            `<span class="act-hook-warn">⚔ Free Strike (1 Melee Weapon each from ${eligibleFreeStrikers
+              .map((e) => `[${escapeHtml(e.code)}]`)
+              .join(", ")}) before moving — end &gt;1.0"!</span>`
+          );
+        }
         if (hasShadowWalker && shadowWalkerDonors.length > 0) {
           if (Object.keys(this.shadowWalkerSinAlloc).length === 0) {
             this.shadowWalkerSinAlloc = seedFrontlineSinAllocation(
@@ -2653,14 +2685,17 @@ export class ActivationBar {
             profile,
             true,
             false,
-            ruleset.catalog
+            ruleset.catalog,
+            state,
+            ruleset
           ),
           dashAllowanceInches: computeDashMoveAllowance(
             profile,
             ruleset,
             true,
             rosterFaction,
-            false
+            false,
+            state
           ),
         });
       });
@@ -2674,14 +2709,17 @@ export class ActivationBar {
             profile,
             false,
             false,
-            ruleset.catalog
+            ruleset.catalog,
+            state,
+            ruleset
           ),
           dashAllowanceInches: computeDashMoveAllowance(
             profile,
             ruleset,
             false,
             rosterFaction,
-            false
+            false,
+            state
           ),
         });
       });
@@ -2976,7 +3014,9 @@ export class ActivationBar {
           profile,
           act.stoodUpFromDown,
           false,
-          ruleset.catalog
+          ruleset.catalog,
+          state,
+          ruleset
         );
         this.store.updateActiveActivation({
           movementSlot: "move",
@@ -3015,7 +3055,9 @@ export class ActivationBar {
           profile,
           act.stoodUpFromDown,
           false,
-          ruleset.catalog
+          ruleset.catalog,
+          state,
+          ruleset
         );
         this.store.updateActiveActivation({
           movementSlot: "retreat",
@@ -3308,7 +3350,8 @@ export class ActivationBar {
             ruleset,
             act.stoodUpFromDown,
             rosterFaction,
-            false
+            false,
+            state
           );
           this.openPopover = null;
           this.store.castActivationSpell({
@@ -3353,7 +3396,8 @@ export class ActivationBar {
             ruleset,
             act.stoodUpFromDown,
             rosterFaction,
-            false
+            false,
+            state
           );
 
           if (entry.outcome === "FAIL") {

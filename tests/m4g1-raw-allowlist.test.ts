@@ -1055,7 +1055,7 @@ describe("Milestone 4G-1: v1.1 RAW Math, Campaign Loadout Parity, TC Aliases & 3
     assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("eq_visceracannon"), false);
     assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("eq_blackspotrifle"), false);
     assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("eq_bestialskincloak"), false);
-    assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("eq_ruinouspernach"), false);
+    assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("eq_ruinouspernach"), true);
     assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("in_handwound"), false);
     assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("sk_standfirm"), false);
     assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("sk_hardasnails"), false);
@@ -1151,7 +1151,6 @@ describe("Milestone 4G-1: v1.1 RAW Math, Campaign Loadout Parity, TC Aliases & 3
     const flaggedIds = new Set(unscriptedNotices.filter((n) => !n.isBookkeepingOnly).map((n) => n.id));
     for (const mustFlag of [
       "eq_bestialskincloak",
-      "eq_ruinouspernach",
       "eq_visceracannon",
       "eq_blackspotrifle",
       "eq_vengefulscripture",
@@ -1369,7 +1368,7 @@ describe("Milestone 4G-2: Datasheet Summary Hygiene, TC Ability Aliases & Quip S
         equipment: [],
         abilities: [],
         upgrades: [
-          { id: "up_alchemicalformulae_additionalarm", name: "Additional Arm" },
+          { id: "up_alchemicalformulae_secretsoftakwin", name: "Secrets of Takwin" },
           { id: "up_custom_positive_upgrade", name: "Custom Positive Upgrade" },
         ],
         advancements: [
@@ -1384,7 +1383,7 @@ describe("Milestone 4G-2: Datasheet Summary Hygiene, TC Ability Aliases & Quip S
     });
 
     const skillNotice = notices.find((n) => n.id === "sk_dragonslayer");
-    const formulaNotice = notices.find((n) => n.id === "up_alchemicalformulae_additionalarm");
+    const formulaNotice = notices.find((n) => n.id === "up_alchemicalformulae_secretsoftakwin");
     const upgradeNotice = notices.find((n) => n.id === "up_custom_positive_upgrade");
     const injuryNotice = notices.find((n) => n.id === "in_handwound");
 
