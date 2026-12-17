@@ -18,6 +18,7 @@ import {
   unitIsElite, unitIsWretched, unitStandsUpWithoutPenalty,
 } from "./activationRules";
 import { buildCombatPreviewContext, extractUnitCombatActions, type CombatAttackToggles } from "./combatRules";
+import { findPinningEnemyLionOfJabir } from "./factions/ironSultanatePassives";
 import { v1_0Ruleset } from "./index";
 import type { MatchActionPacket } from "./matchActions";
 import { getScenarioDescriptor } from "./scenarios/claimNoMansLand";
@@ -559,6 +560,13 @@ export function chooseNextMatchAction(state: MatchState, side: Side, options?: T
   const { profile, uState } = activeUnit;
 
   if (act.downDecision === "pending") {
+    const pinningLion = findPinningEnemyLionOfJabir(state, ruleset, profile.id);
+    if (pinningLion) {
+      return {
+        packet: { type: "stand_up_decision", side, unitId: profile.id, decision: "stay_down" },
+        reason: `[${profile.code}] stays Down (pinned by Lion of Jabir [${pinningLion.code}])`,
+      };
+    }
     return {
       packet: { type: "stand_up_decision", side, unitId: profile.id, decision: unitStandsUpWithoutPenalty(profile, ruleset.catalog) ? "stood_free" : "stood_half" },
       reason: `[${profile.code}] stands up from Down`,

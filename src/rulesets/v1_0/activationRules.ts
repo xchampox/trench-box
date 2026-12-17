@@ -39,35 +39,33 @@ import {
 } from "./loadoutRules";
 import {
   evaluatePassiveDashModifiers,
+  findNearbyMusicalInstrumentCarrier,
   unitGrantsStrongKeyword,
+  unitHasMusicalInstrumentPassive,
   unitHasSevereNerveDamage,
 } from "./passiveModifiers";
 import {
   evaluateCourtActivationStartTicks,
   evaluateCourtEndActivationTicks,
-  findNearbyMusicalInstrumentCarrier,
-  findNearbySeethingHeatSaint,
-  hasUnitTriggeredStartActivationThisTurn,
-  unitEffectiveNegatesFire,
-  unitHasBeaconOfCorruptionPassive,
-  unitHasCrownOfHellfirePassive,
-  unitHasHellfireSpit,
-  unitHasLocustGait,
-  unitHasMusicalInstrumentPassive,
-  unitHasProudDefiance,
-  unitHasShroudOfBalakPassive,
-  unitHasTotemicPassive,
-  type CourtEndTickGroup,
-} from "./factions/courtPassives";
-import {
   evaluateCourtOtherSinsDashModifiers,
   evaluateCourtOtherSinsPostTotemicStartTicks,
   evaluateCourtOtherSinsPreTotemicStartTicks,
   evaluateJawedBascinetRegenerateAmount,
   findGluttonousRetreatBlocker,
+  findNearbySeethingHeatSaint,
+  hasUnitTriggeredStartActivationThisTurn,
+  unitEffectiveNegatesFire,
+  unitHasBeaconOfCorruptionPassive,
+  unitHasCrownOfHellfirePassive,
   unitHasGluttonyIndolentElite,
+  unitHasHellfireSpit,
+  unitHasLocustGait,
+  unitHasProudDefiance,
+  unitHasShroudOfBalakPassive,
+  unitHasTotemicPassive,
   warbandHasVetitiVoluptas,
-} from "./factions/courtOtherSinsPassives";
+  type CourtEndTickGroup,
+} from "./factions/courtPassives";
 import {
   evaluateBlackGrailActivationStartTicks,
   evaluateBlackGrailDashModifiers,
@@ -76,6 +74,12 @@ import {
   unitHasFrighteningSpeed,
   unitHasPapillalHide,
 } from "./factions/blackGrailPassives";
+import {
+  evaluateIronSultanateDashModifiers,
+  evaluateIronSultanateSideMoraleModifiers,
+  resolveIronSultanateEffectiveMove,
+  unitHasGures,
+} from "./factions/ironSultanatePassives";
 
 /* ============================================================================
  * Token / Loadout / Faction Normalization Helpers
@@ -1299,7 +1303,7 @@ export function computeDashRollModifiers(
     badges.push('🎵 Unholy Hymns (Enemy Chorister ≤8") −1D');
   }
 
-  if (u.flags.includes("down")) {
+  if (u.flags.includes("down") && !unitHasGures(profile, ruleset.catalog)) {
     diceMod -= 1;
     badges.push("⬇ Down −1D");
   }
@@ -1327,6 +1331,14 @@ export function computeDashRollModifiers(
   );
   diceMod += blackGrailDash.diceMod;
   badges.push(...blackGrailDash.badges);
+
+  const sultanDash = evaluateIronSultanateDashModifiers(
+    state,
+    ruleset,
+    unitId
+  );
+  diceMod += sultanDash.diceMod;
+  badges.push(...sultanDash.badges);
 
   return { diceMod, badges };
 }
@@ -1766,9 +1778,10 @@ export function computeStandardMoveAllowance(
   catalog?: RulesetCatalog
 ): number {
   if (isDownOrStayingDown) return 0;
+  const effMove = resolveIronSultanateEffectiveMove(profile, catalog);
   const halved =
     stoodUpFromDown && !unitStandsUpWithoutPenalty(profile, catalog);
-  return roundCoord(profile.move * (halved ? 0.5 : 1.0));
+  return roundCoord(effMove * (halved ? 0.5 : 1.0));
 }
 
 export function computeDashMoveAllowance(
@@ -1781,7 +1794,7 @@ export function computeDashMoveAllowance(
   if (isDownOrStayingDown) return 0;
   const baseDash = unitHasSlow(profile, ruleset.catalog, rosterFaction)
     ? ruleset.movement.slowDashMoveInches
-    : profile.move;
+    : resolveIronSultanateEffectiveMove(profile, ruleset.catalog);
   const halved =
     stoodUpFromDown && !unitStandsUpWithoutPenalty(profile, ruleset.catalog);
   return roundCoord(baseDash * (halved ? 0.5 : 1.0));
@@ -1804,17 +1817,18 @@ export function computeChargeMoveAllowance(
   );
   const maxCharge = ruleset.movement.maxChargeInches;
 
+  const effMove = resolveIronSultanateEffectiveMove(profile, ruleset.catalog);
   let rawTotal: number;
   if (spec.kind === "flat_max") {
     rawTotal = maxCharge;
   } else if (spec.kind === "heavy_zero") {
-    rawTotal = Math.min(maxCharge, profile.move);
+    rawTotal = Math.min(maxCharge, effMove);
   } else {
     const bonus = Math.max(
       1,
       Math.min(spec.dieSides, Math.round(bonusRollD6OrD3 ?? 1))
     );
-    rawTotal = Math.min(maxCharge, profile.move + bonus);
+    rawTotal = Math.min(maxCharge, effMove + bonus);
   }
 
   const halved =
@@ -2713,7 +2727,14 @@ export function evaluateActivationEconomy(
     act.dashPassed ||
     act.dashUsedInches > 1e-4;
 
-  const sideShaken = Boolean(state.sideState?.[profile.side]?.shaken);
+  const sultanSideMorale = evaluateIronSultanateSideMoraleModifiers(
+    state,
+    ruleset,
+    profile.side
+  );
+  const sideShaken =
+    Boolean(state.sideState?.[profile.side]?.shaken) &&
+    !sultanSideMorale.philosophySuppressesShakenRisky;
   const hasSevereNerveDamage = unitHasSevereNerveDamage(
     profile,
     ruleset.catalog
@@ -3277,6 +3298,12 @@ export function evaluateSideMoraleStatus(
   let hasStandingLeader = false;
   let liveWeightSum = 0;
 
+  const sultanMorale = evaluateIronSultanateSideMoraleModifiers(
+    state,
+    ruleset,
+    side
+  );
+
   for (const p of deployedProfiles) {
     const u = state.units[p.id];
     if (!u) continue;
@@ -3285,11 +3312,15 @@ export function evaluateSideMoraleStatus(
 
     const isOoA = isUnitNonBlocking(u, ruleset.statusFlags);
     if (isOoA) {
-      ooaCount += moraleWeight;
+      if (!sultanMorale.isJanissaryMoraleExempt(p)) {
+        ooaCount += moraleWeight;
+      }
     } else {
       const isDown = u.flags.includes("down");
       if (isDown) {
-        downCount += moraleWeight;
+        if (!sultanMorale.isJanissaryMoraleExempt(p)) {
+          downCount += moraleWeight;
+        }
       }
 
       if (unitHasProudDefiance(p, ruleset.catalog)) {
@@ -3360,6 +3391,13 @@ export function evaluateSideMoraleStatus(
   if (hasStandingLeader) {
     suggestedDiceMod += 1;
     modifierBadges.push("👑 Leader / Troop Flag +1D");
+  }
+  if (sultanMorale.philosophyMoraleDiceMod > 0) {
+    suggestedDiceMod += sultanMorale.philosophyMoraleDiceMod;
+    modifierBadges.push("📜 Philosophy, Poetry & Theology +1D");
+  }
+  if (sultanMorale.hasRegimentalKasik) {
+    modifierBadges.push("🥄 Regimental Kaşık (Janissaries Exempt)");
   }
 
   // Check opposing Black Grail terror penalty (-1 DICE unless Court or Black Grail)

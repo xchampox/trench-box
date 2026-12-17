@@ -91,8 +91,12 @@ import {
   LEFT_HAND_PATH_SPELL_ID,
   validateLeftHandPathDestination,
 } from "./leftHandPathRules";
-import { evaluateCourtStartOfTurnTicks } from "./factions/courtOtherSinsPassives";
+import { evaluateCourtStartOfTurnTicks } from "./factions/courtPassives";
 import { evaluateBlackGrailRetreatMarkers } from "./factions/blackGrailPassives";
+import {
+  findEngagedAnqaBirdBearer,
+  findPinningEnemyLionOfJabir,
+} from "./factions/ironSultanatePassives";
 import { getScenarioDescriptor } from "./scenarios/claimNoMansLand";
 import {
   checkDivingChargeEligibility,
@@ -677,6 +681,12 @@ function commitCombatPlanWithInterrupts(input: {
     }
 
     if (action.actionMode === "shoot") {
+      if (
+        !act.appliedTriggers.includes("first_action_charge") &&
+        !act.appliedTriggers.includes("first_action_non_charge")
+      ) {
+        act.appliedTriggers.push("first_action_non_charge");
+      }
       if (!act.shootUsed && action.isSubmachineGun) {
         if (!act.appliedTriggers.includes("smg_first_burst_used")) act.appliedTriggers.push("smg_first_burst_used");
       } else if (act.shootUsed && action.isSubmachineGun) {
@@ -686,6 +696,12 @@ function commitCombatPlanWithInterrupts(input: {
       act.shootWasAssault = action.parsed.hasAssault;
       act.shootWasHeavy = action.parsed.hasHeavy;
     } else if (action.actionMode === "fight") {
+      if (
+        !act.appliedTriggers.includes("first_action_charge") &&
+        !act.appliedTriggers.includes("first_action_non_charge")
+      ) {
+        act.appliedTriggers.push("first_action_non_charge");
+      }
       act.fightUsed = true;
       const used = act.fightWeaponsUsed ?? [];
       if (!used.includes(action.slotKey)) act.fightWeaponsUsed = [...used, action.slotKey];
@@ -694,6 +710,12 @@ function commitCombatPlanWithInterrupts(input: {
       const used = act.fightWeaponsUsed ?? [];
       if (!used.includes("torture")) act.fightWeaponsUsed = [...used, "torture"];
     } else if (action.actionMode === "spell") {
+      if (
+        !act.appliedTriggers.includes("first_action_charge") &&
+        !act.appliedTriggers.includes("first_action_non_charge")
+      ) {
+        act.appliedTriggers.push("first_action_non_charge");
+      }
       act.spellsCastIds.push(action.sourceId);
     }
     if (plan.bloodMagicCastSpent) {
@@ -1040,6 +1062,12 @@ export function applyMatchAction(
       const u = draft.units[act.unitId];
       if (!p || !u) return fail("Active unit missing.");
       const eff = cleanPacket.decision === "stay_down" ? "stay_down" : unitStandsUpWithoutPenalty(p, ruleset.catalog) ? "stood_free" : "stood_half";
+      if (eff !== "stay_down") {
+        const pinningLion = findPinningEnemyLionOfJabir(draft, ruleset, p.id);
+        if (pinningLion) {
+          return fail(`Pinned by enemy Lion of Jabir [${pinningLion.code}] ≤1" — cannot stand up while Down.`);
+        }
+      }
       act.downDecision = eff;
       if (eff === "stay_down") {
         if (!u.flags.includes("down")) u.flags.push("down");
@@ -1135,6 +1163,12 @@ export function applyMatchAction(
       const dashMods = computeDashRollModifiers(draft, ruleset, p.id);
       const bless = Math.max(0, Math.min(u.markers.blessing ?? 0, Math.round(cleanPacket.attackerBlessingSpent ?? 0)));
       if (bless > 0) adjustMarker(draft, ruleset, p.id, "blessing", -bless);
+      if (
+        !act.appliedTriggers.includes("first_action_charge") &&
+        !act.appliedTriggers.includes("first_action_non_charge")
+      ) {
+        act.appliedTriggers.push("first_action_non_charge");
+      }
       act.dashAttempted = true;
       let passed = false;
       if (act.charmOfAcediaPending) {
@@ -1176,6 +1210,17 @@ export function applyMatchAction(
           ? unitHasShockCharge(p, ruleset.catalog) ? Math.max(rollD6WithRng(rng), rollD6WithRng(rng)) : rollD6WithRng(rng)
           : spec.kind === "d3" ? Math.ceil(rollD6WithRng(rng) / 2)
           : spec.kind === "heavy_zero" ? 0 : spec.maxBonusInches;
+      if (
+        !act.dashAttempted &&
+        !act.shootUsed &&
+        !act.fightUsed &&
+        act.spellsCastIds.length === 0 &&
+        act.movementSlot === null &&
+        !act.appliedTriggers.includes("first_action_non_charge") &&
+        !act.appliedTriggers.includes("first_action_charge")
+      ) {
+        act.appliedTriggers.push("first_action_charge");
+      }
       act.movementSlot = "charge";
       act.activeDragMode = "charge";
       act.chargeTargetIds = [...cleanPacket.targetUnitIds];
@@ -1197,6 +1242,23 @@ export function applyMatchAction(
       }
 
       if (mode === "retreat" && act.movementSlot !== "retreat") {
+        // Takwin Anqa Bird (Cause Confusion, Sultanate p. 10): engaged enemy must pass Risky Success Roll before retreating or Activation ends
+        const anqaBearer = findEngagedAnqaBirdBearer(draft, ruleset, p.id);
+        if (anqaBearer) {
+          const anqaRoll = rollDicePool({
+            rulesetDice: ruleset.dice,
+            mode: "action",
+            diceMod: u.flags.includes("shell_shocked") ? -1 : 0,
+            turn: draft.turn,
+            actorLabel: `[${p.code}] Retreat vs Takwin Anqā Bird ([${anqaBearer.code}])`,
+            rng: nextDeterministicMatchRng(draft, `anqa_retreat_${p.id}`),
+          });
+          draft.rollLog = [anqaRoll, ...draft.rollLog].slice(0, 30);
+          if (anqaRoll.outcome === "FAIL") {
+            finishActiveActivation(draft, ruleset, descriptor, p.side);
+            return succeed(`[${p.code}] failed Risky Retreat vs Takwin Anqā Bird ([${anqaBearer.code}]) — Activation ended.`);
+          }
+        }
         let suppress = false;
         if (cleanPacket.useShadowWalker && unitHasShadowWalker(p, ruleset.catalog)) {
           const swCheck =
@@ -1256,6 +1318,13 @@ export function applyMatchAction(
         }
       }
 
+      if (
+        (mode === "move" || mode === "retreat") &&
+        !act.appliedTriggers.includes("first_action_charge") &&
+        !act.appliedTriggers.includes("first_action_non_charge")
+      ) {
+        act.appliedTriggers.push("first_action_non_charge");
+      }
       const maxRemain = mode === "dash" ? Math.max(0, act.dashAllowanceInches - act.dashUsedInches) : Math.max(0, act.moveAllowanceInches - act.moveUsedInches);
       if (maxRemain < 0.05) return fail(`No remaining ${mode} allowance.`);
 

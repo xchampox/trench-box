@@ -1,238 +1,1523 @@
 import type {
-  BaseShape, MatchState, RulesetCatalog, RulesetConstants,
-  Side, StatusFlagDef, UnitProfile, UnitState,
+  MatchState,
+  RulesetCatalog,
+  RulesetConstants,
+  Side,
+  UnitProfile,
+  UnitState,
 } from "../../../engine/types";
-import { resolveCanonicalEquipmentId, resolveCatalogModel } from "../index";
 import {
-  COURT_SIN_FACTION_IDS, isDesecratedSaintProfile, isUnitUpgradePurchased,
-  PAID_UNIT_UPGRADE_ID_SET, resolveBaseArchetypeModelId,
-  resolveEffectiveUnitKeywords, resolveUnitEffectiveFactionId,
+  resolveCanonicalEquipmentId,
+  resolveCatalogEquipment,
+  resolveCatalogModel,
+} from "../index";
+import {
+  computeUnitWeregildAndStats,
+  COURT_SIN_FACTION_IDS,
+  detectFactionDeadlySin,
+  isDesecratedSaintProfile,
+  isUnitUpgradePurchased,
+  PAID_UNIT_UPGRADE_ID_SET,
+  resolveBaseArchetypeModelId,
+  resolveEffectiveUnitKeywords,
+  resolveUnitEffectiveFactionId,
 } from "../loadoutRules";
+import {
+  findNearbyMusicalInstrumentCarrier,
+  isUnitAliveOnBoard,
+  isWithinBaseEdgeInches,
+  measureBaseEdgeDistanceInches,
+  unitHasMusicalInstrumentPassive,
+} from "../passiveModifiers";
 
-/* Milestone 5B: One-way leaf module for Musical Instrument + Court (Base/Sloth/Pride/Wrath) passives & ticks. */
+/* ============================================================================
+ * The Court of the Seven-Headed Serpent — Unified Book-Matched Leaf Module
+ * Covers Base Court + all Seven Deadly Sins (Sloth, Pride, Wrath, Greed,
+ * Lust, Envy, Gluttony). One-way leaf imports ONLY.
+ * ========================================================================== */
 
-const MM_PER_INCH = 25.4;
+// Backward-compatible re-exports for cross-faction helpers relocated to passiveModifiers.ts
+export {
+  findNearbyMusicalInstrumentCarrier,
+  isUnitAliveOnBoard,
+  isWithinBaseEdgeInches,
+  measureBaseEdgeDistanceInches,
+  unitHasMusicalInstrumentPassive,
+};
 
-export interface CourtModifierTerm { label: string; value: number; }
+/* ============================================================================
+ * Shared Court Helpers & Co-Located Allowlists
+ * ========================================================================== */
+
+/** Backward-compatible subset covering Greed, Lust, Envy & Gluttony scripted IDs. */
+export const COURT_OTHER_SINS_SCRIPTED_IDS: readonly string[] = [
+  "ab_amasswealth",
+  "ab_demonicaura_greed",
+  "rl_avaritianaudit",
+  "ab_greedy",
+  "eq_queensbones",
+  "ab_lustful",
+  "ab_penetratinggaze",
+  "ab_demonicaura_lust",
+  "eq_spoilsoflust",
+  "rl_potestasnegata",
+  "rl_conspicuousconsumption",
+  "eq_tawdryfinery",
+  "rl_omniadevoranda",
+  "rl_starvingmassesindolentelites",
+  "ab_gluttonous",
+  "up_bellyofthebeast",
+  "up_goetic_bellyofthebeast",
+  "up_goetic_gluttony_bellyofthebeast",
+  "up_eateroftheflesh",
+  "up_goetic_eateroftheflesh",
+  "up_goetic_gluttony_eateroftheflesh",
+  "eq_jawedbascinet",
+  "eq_meatycleaver",
+];
+
+/** Backward-compatible subset covering Greed, Lust, Envy & Gluttony campaign-only IDs. */
+export const COURT_OTHER_SINS_CAMPAIGN_IDS: readonly string[] = [
+  "eq_esausbargain",
+  "rl_mammonitetradenetwork",
+  "rl_theprinceofgreed",
+  "rl_enviouseyes",
+];
+
+/** Complete Court of the Seven-Headed Serpent fully scripted in-match allowlist. */
+export const COURT_SCRIPTED_IDS: readonly string[] = [
+  // Base Court, Sloth, Pride & Wrath abilities
+  "ab_annihilator",
+  "ab_beaconofcorruption",
+  "ab_bloodmagic",
+  "ab_burninginferno",
+  "ab_demonicaura_pride",
+  "ab_demonicaura_sloth",
+  "ab_demonicaura_wrath",
+  "ab_exterminansomnium",
+  "ab_gloriouslight",
+  "ab_glorylost",
+  "ab_goadedforth",
+  "ab_hellfirespit",
+  "ab_insectilestingers",
+  "ab_lefthandpath",
+  "ab_oppressivebrilliance",
+  "ab_oraclebeastcloak",
+  "ab_poisonstingers",
+  "ab_poisonstingers_wrath",
+  "ab_relentless",
+  "ab_searingflames",
+  "ab_seethingheat",
+  "ab_slothful",
+  "ab_soporificsmog",
+  "ab_superior",
+  "ab_taediumoperandi",
+  "ab_totemic",
+  "ab_witchknight",
+  "rl_exterminansomnium",
+
+  // Court Goetic powers & upgrades
+  "up_goetic_burninginferno",
+  "up_burninginferno",
+  "up_rainingblood",
+  "up_goetic_rainingblood",
+  "up_dispassionategaze",
+  "up_goetic_sloth_dispassionategaze",
+  "up_goetic_sloth_charmofacedia",
+  "up_charmofacedia",
+  "up_goetic_charmofacedia",
+  "up_goetic_sloth_entropysarrow",
+  "up_entropysarrow",
+  "up_goetic_greed_blackheart",
+  "up_goetic_blackheart",
+  "up_blackheart",
+  "up_goetic_greed_bodyofgold",
+  "up_goetic_bodyofgold",
+  "up_bodyofgold",
+  "up_goetic_wrath_blindrage",
+  "up_goetic_blindrage",
+  "up_blindrage",
+  "up_goetic_pride_lightofsamael",
+  "up_lightofsamael",
+  "up_goetic_pride_prouddefiance",
+  "up_goetic_prouddefiance",
+  "up_prouddefiance",
+  "up_goetic_pride_tooproudtofall",
+  "up_tooproudtofall",
+  "up_bloodmagic",
+  "up_goetic_bloodmagic",
+  "up_blessingoftheserpentmoon",
+  "up_goetic_blessingoftheserpentmoon",
+  "up_infernalchallenge",
+  "up_goetic_infernalchallenge",
+  "up_lefthandpath",
+  "up_goetic_lefthandpath",
+  "up_oraclebeastcloak",
+  "up_goetic_oraclebeastcloak",
+  "up_shroudofbalak",
+  "up_hellfirespit",
+
+  // Court Battlekit & Glory items
+  "eq_ophidianrifle",
+  "eq_desidianmatchlock",
+  "eq_tormentorchain",
+  "eq_tortureinstrument",
+  "eq_headtaker",
+  "eq_ironmaidenflail",
+  "eq_naamahritescourge",
+  "eq_bowoflethe",
+  "eq_fiendboundgatlinggun",
+  "eq_demonicauragrenade",
+  "eq_cloakofthemorningstar",
+  "eq_crownofhellfire",
+  "eq_gloriouslight",
+  "eq_locustgait",
+  "eq_shroudofbalak",
+  "eq_restrainingmuzzle",
+  "eq_koraktorthegreattomeofhell",
+
+  // Greed, Lust, Envy & Gluttony
+  ...COURT_OTHER_SINS_SCRIPTED_IDS,
+];
+
+/** Court rules whose entire v1.1 effect is baked into profile stats, keywords, or roster slots. */
+export const COURT_BAKED_IDS: readonly string[] = [
+  "ab_goeticpower",
+  "ab_goetics_sorcerer",
+  "rl_silkbedofsloth",
+];
+
+/** Court campaign/exploration/roster-only bookkeeping rules requiring no in-match trigger. */
+export const COURT_CAMPAIGN_IDS: readonly string[] = [
+  "ab_chattel",
+  ...COURT_OTHER_SINS_CAMPAIGN_IDS,
+];
+
+export interface CourtModifierTerm {
+  label: string;
+  value: number;
+}
+
 export interface CourtStartTick {
   key: "beacon_of_corruption" | "totemic_sin" | "pride_superior";
-  label: string; detail: string; unitId: string; markerId: "sin"; delta: number;
+  label: string;
+  detail: string;
+  unitId: string;
+  markerId: "sin";
+  delta: number;
 }
+
 export interface CourtEndTickTarget {
-  unitId: string; code: string; name: string; gapInches: number;
-  negatesFire: boolean; negateReason: string | null;
+  unitId: string;
+  code: string;
+  name: string;
+  gapInches: number;
+  negatesFire: boolean;
+  negateReason: string | null;
 }
+
 export interface CourtEndTickGroup {
-  key: "searing_flames" | "oppressive_brilliance"; sourceLabel: string; targets: CourtEndTickTarget[];
+  key: "searing_flames" | "oppressive_brilliance";
+  sourceLabel: string;
+  targets: CourtEndTickTarget[];
 }
 
-interface CourtTokenBag { ids: Set<string>; names: Set<string>; }
-
-const normId = (raw: string): string => raw.trim().toLowerCase();
-const normName = (raw: string): string =>
-  raw.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase()
-    .replace(/\s*\((?:x|×)\d+\)\s*$/i, "").replace(/[^a-z0-9]+/g, " ").trim();
-
-function directionalRadiusInches(base: BaseShape, rotDeg: number, dx: number, dy: number): number {
-  if (base.kind === "round") return (base.mm * 0.5) / MM_PER_INCH;
-  const rx = (base.widthMm * 0.5) / MM_PER_INCH;
-  const ry = (base.lengthMm * 0.5) / MM_PER_INCH;
-  if (Math.hypot(dx, dy) < 1e-9) return Math.min(rx, ry);
-  const theta = Math.atan2(dy, dx) - (rotDeg * Math.PI) / 180;
-  const denom = Math.hypot(ry * Math.cos(theta), rx * Math.sin(theta));
-  return denom > 1e-9 ? (rx * ry) / denom : Math.min(rx, ry);
+export interface UnitDucatValuation {
+  totalDucats: number;
+  hasDucatCost: boolean;
 }
 
-/** Base-edge-to-base-edge distance in inches (`Math.max(0, hypot(dx, dy) - rA - rB)` for round bases, 3D if Z differs). */
-export function measureBaseEdgeDistanceInches(
-  profileA: UnitProfile, stateA: UnitState, profileB: UnitProfile, stateB: UnitState
-): number {
-  if (profileA.id === profileB.id) return 0;
-  const dx = stateB.x - stateA.x;
-  const dy = stateB.y - stateA.y;
-  const rA = directionalRadiusInches(profileA.base, stateA.rot, dx, dy);
-  const rB = directionalRadiusInches(profileB.base, stateB.rot, -dx, -dy);
-  const gap2D = Math.max(0, Math.hypot(dx, dy) - rA - rB);
-  const dz = stateB.z - stateA.z;
-  return Math.abs(dz) < 1e-6 ? gap2D : Math.hypot(gap2D, dz);
+export interface TargetWeregildStatus {
+  totalDucats: number;
+  hasDucatCost: boolean;
+  baseThreshold: number;
+  effectiveThreshold: number;
+  halvedBySaint: { unitId: string; code: string; name: string; gapInches: number } | null;
+  atOrAboveThreshold: boolean;
 }
 
-export function isWithinBaseEdgeInches(
-  profileA: UnitProfile, stateA: UnitState, profileB: UnitProfile, stateB: UnitState, rangeInches: number
-): boolean {
-  return measureBaseEdgeDistanceInches(profileA, stateA, profileB, stateB) <= rangeInches + 1e-6;
+export interface CourtOtherSinsStartTick {
+  key: "amass_wealth_blessing" | "spoils_of_lust_blood";
+  label: string;
+  detail: string;
+  unitId: string;
+  markerId: "blessing" | "blood";
+  delta: number;
 }
 
-export function isUnitAliveOnBoard(
-  uState: UnitState | undefined, statusFlags: readonly StatusFlagDef[]
-): uState is UnitState {
-  if (!uState) return false;
-  for (const f of statusFlags) if (f.nonBlocking && uState.flags.includes(f.id)) return false;
-  return !uState.flags.includes("ooa");
+export interface CourtStartOfTurnTick {
+  key: string;
+  side: Side;
+  unitId: string;
+  markerId: "sin";
+  delta: number;
+  label: string;
+  detail: string;
+}
+
+interface CourtTokenBag {
+  ids: Set<string>;
+  names: Set<string>;
+}
+
+interface NearestSideMatch {
+  unitId: string;
+  code: string;
+  name: string;
+  gapInches: number;
+}
+
+interface NearestFriendlyMatch {
+  unitId: string;
+  code: string;
+  name: string;
+  side: Side;
+  gapInches: number;
+}
+
+function normId(raw: string): string {
+  return raw.trim().toLowerCase();
+}
+
+function normName(raw: string): string {
+  return raw
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/\s*\((?:x|×)\d+\)\s*$/i, "")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+function oppSideOf(side: Side): Side {
+  return side === "south" ? "north" : "south";
+}
+
+function findUnitProfileById(state: MatchState, unitId: string): UnitProfile | undefined {
+  const southProfile = state.rosters.south.profiles.find((profile) => profile.id === unitId);
+  if (southProfile) {
+    return southProfile;
+  }
+  return state.rosters.north.profiles.find((profile) => profile.id === unitId);
+}
+
+function baseDiameterMm(profile: UnitProfile): number {
+  if (profile.base.kind === "round") {
+    return profile.base.mm;
+  }
+  return Math.min(profile.base.widthMm, profile.base.lengthMm);
 }
 
 function collectCourtTokens(profile: UnitProfile, catalog?: RulesetCatalog): CourtTokenBag {
   const ids = new Set<string>();
   const names = new Set<string>();
-  const push = (id?: string, name?: string) => {
+
+  const pushToken = (id?: string, name?: string) => {
     if (id) {
-      const low = normId(id);
-      if (low) {
-        ids.add(low);
-        if (low.startsWith("up_goetic_")) {
-          ids.add(low.replace(/^up_goetic_(?:(?:sloth|pride|lust|wrath|envy|gluttony|greed)_)?/, "up_"));
-          ids.add(low.replace(/^up_goetic_/, "up_"));
+      const lowered = normId(id);
+      if (lowered) {
+        ids.add(lowered);
+        if (lowered.startsWith("up_goetic_")) {
+          ids.add(
+            lowered.replace(
+              /^up_goetic_(?:(?:sloth|pride|lust|wrath|envy|gluttony|greed)_)?/,
+              "up_"
+            )
+          );
+          ids.add(lowered.replace(/^up_goetic_/, "up_"));
         }
-        names.add(normName(low));
+        names.add(normName(lowered));
       }
     }
     if (name) {
-      const n = normName(name);
-      if (n) names.add(n);
+      const normalized = normName(name);
+      if (normalized) {
+        names.add(normalized);
+      }
     }
   };
+
   if (profile.modelId && catalog) {
-    const cm = resolveCatalogModel(catalog, profile.modelId);
-    if (cm) {
-      push(cm.id, cm.name);
-      for (const aid of cm.abilityIds ?? []) {
-        if (PAID_UNIT_UPGRADE_ID_SET.has(aid.toLowerCase()) && !isUnitUpgradePurchased(profile, aid, catalog)) continue;
-        push(aid, catalog.abilities[aid]?.name);
+    const catModel = resolveCatalogModel(catalog, profile.modelId);
+    if (catModel) {
+      pushToken(catModel.id, catModel.name);
+      for (const abilityId of catModel.abilityIds ?? []) {
+        const isUnpurchasedPaidUpgrade =
+          PAID_UNIT_UPGRADE_ID_SET.has(abilityId.toLowerCase()) &&
+          !isUnitUpgradePurchased(profile, abilityId, catalog);
+        if (isUnpurchasedPaidUpgrade) {
+          continue;
+        }
+        pushToken(abilityId, catalog.abilities[abilityId]?.name);
       }
-      for (const pid of cm.innatePowers ?? []) push(pid, catalog.upgrades[pid]?.name ?? catalog.abilities[pid]?.name);
-      for (const eid of cm.innateEquipment ?? []) {
-        const canon = resolveCanonicalEquipmentId(catalog, eid) ?? eid;
-        push(eid, catalog.equipment[canon]?.name);
-        push(canon);
+      for (const powerId of catModel.innatePowers ?? []) {
+        const powerName = catalog.upgrades[powerId]?.name ?? catalog.abilities[powerId]?.name;
+        pushToken(powerId, powerName);
+      }
+      for (const equipId of catModel.innateEquipment ?? []) {
+        const canonicalId = resolveCanonicalEquipmentId(catalog, equipId) ?? equipId;
+        pushToken(equipId, catalog.equipment[canonicalId]?.name);
+        pushToken(canonicalId);
       }
     }
   }
-  for (const kw of profile.keywords ?? []) push(kw, kw);
-  for (const ab of profile.abilities ?? []) push(ab, ab);
-  for (const eq of profile.equipment ?? []) {
-    const canon = catalog ? resolveCanonicalEquipmentId(catalog, eq) ?? eq : eq;
-    push(eq, eq);
-    if (canon !== eq) push(canon);
+
+  for (const keyword of profile.keywords ?? []) {
+    pushToken(keyword, keyword);
   }
-  const l = profile.loadout;
-  if (l) {
-    for (const eq of l.equipment ?? []) {
-      const canon = catalog ? resolveCanonicalEquipmentId(catalog, eq.id) ?? eq.id : eq.id;
-      push(eq.id, eq.name);
-      if (canon !== eq.id) push(canon);
-      for (const aid of eq.abilityIds ?? []) push(aid, catalog?.abilities[aid]?.name);
+  for (const ability of profile.abilities ?? []) {
+    pushToken(ability, ability);
+  }
+  for (const equip of profile.equipment ?? []) {
+    const canonicalId = catalog ? resolveCanonicalEquipmentId(catalog, equip) ?? equip : equip;
+    pushToken(equip, equip);
+    if (canonicalId !== equip) {
+      pushToken(canonicalId);
     }
-    for (const ab of l.abilities ?? []) push(ab.id, ab.name);
-    for (const up of l.upgrades ?? []) push(up.id, up.name);
-    for (const kw of l.keywords ?? []) push(kw.id, kw.name);
   }
+
+  const loadout = profile.loadout;
+  if (loadout) {
+    for (const equip of loadout.equipment ?? []) {
+      const canonicalId = catalog
+        ? resolveCanonicalEquipmentId(catalog, equip.id) ?? equip.id
+        : equip.id;
+      pushToken(equip.id, equip.name);
+      if (canonicalId !== equip.id) {
+        pushToken(canonicalId);
+      }
+      for (const abilityId of equip.abilityIds ?? []) {
+        pushToken(abilityId, catalog?.abilities[abilityId]?.name);
+      }
+    }
+    for (const ability of loadout.abilities ?? []) {
+      pushToken(ability.id, ability.name);
+    }
+    for (const upgrade of loadout.upgrades ?? []) {
+      pushToken(upgrade.id, upgrade.name);
+    }
+    for (const keyword of loadout.keywords ?? []) {
+      pushToken(keyword.id, keyword.name);
+    }
+  }
+
   return { ids, names };
 }
 
 export function hasUnitToken(
-  profile: UnitProfile, catalog: RulesetCatalog | undefined, ids: readonly string[], names: readonly string[]
+  profile: UnitProfile,
+  catalog: RulesetCatalog | undefined,
+  ids: readonly string[],
+  names: readonly string[]
 ): boolean {
   const bag = collectCourtTokens(profile, catalog);
-  for (const id of ids) if (bag.ids.has(id)) return true;
-  for (const nm of names) if (bag.names.has(nm)) return true;
-  return false;
-}
-
-const findUnitProfileById = (state: MatchState, unitId: string): UnitProfile | undefined =>
-  state.rosters.south.profiles.find((p) => p.id === unitId) ??
-  state.rosters.north.profiles.find((p) => p.id === unitId);
-
-/* --- Unit Ability / Equipment / Sub-Faction Predicates --- */
-export const unitHasBeaconOfCorruptionPassive = (p: UnitProfile, c?: RulesetCatalog): boolean =>
-  hasUnitToken(p, c, ["ab_beaconofcorruption"], ["beacon of corruption"]);
-export const unitHasTotemicPassive = (p: UnitProfile, c?: RulesetCatalog): boolean =>
-  hasUnitToken(p, c, ["ab_totemic"], ["totemic"]);
-export const unitHasCrownOfHellfirePassive = (p: UnitProfile, c?: RulesetCatalog): boolean =>
-  hasUnitToken(p, c, ["eq_crownofhellfire", "ab_searingflames"], ["crown of hellfire", "searing flames"]);
-export const unitHasMusicalInstrumentPassive = (p: UnitProfile, c?: RulesetCatalog): boolean =>
-  hasUnitToken(p, c, ["eq_musicalinstrument", "ab_fanfare", "ab_angelicfanfare"], ["musical instrument", "fanfare", "angelic fanfare"]);
-export const unitHasAnnihilator = (p: UnitProfile, c?: RulesetCatalog): boolean =>
-  Boolean(c && isDesecratedSaintProfile(c, p)) || hasUnitToken(p, c, ["ab_annihilator"], ["annihilator"]);
-export const unitHasShroudOfBalakPassive = (p: UnitProfile, c?: RulesetCatalog): boolean =>
-  hasUnitToken(p, c, ["eq_shroudofbalak", "up_shroudofbalak"], ["shroud of balak"]);
-export const unitHasGloriousLight = (p: UnitProfile, c?: RulesetCatalog): boolean =>
-  hasUnitToken(p, c, ["eq_gloriouslight", "ab_gloriouslight"], ["glorious light"]);
-export const unitHasInfernalChallenge = (p: UnitProfile, c?: RulesetCatalog): boolean =>
-  hasUnitToken(p, c, ["up_infernalchallenge", "up_goetic_infernalchallenge"], ["infernal challenge"]);
-export const unitHasProudDefiance = (p: UnitProfile, c?: RulesetCatalog): boolean =>
-  hasUnitToken(p, c, ["up_prouddefiance", "up_goetic_prouddefiance", "up_goetic_pride_prouddefiance"], ["proud defiance"]);
-export const unitHasLocustGait = (p: UnitProfile, c?: RulesetCatalog): boolean =>
-  hasUnitToken(p, c, ["eq_locustgait"], ["locust gait"]);
-
-export function unitIsWrathPitLocust(state: MatchState | null, catalog: RulesetCatalog, profile: UnitProfile): boolean {
-  if (resolveBaseArchetypeModelId(catalog, profile) !== "md_pitlocust") return false;
-  return resolveUnitEffectiveFactionId(state, catalog, profile) === COURT_SIN_FACTION_IDS.wrath ||
-    hasUnitToken(profile, catalog, ["ab_poisonstingers_wrath"], []);
-}
-
-export function unitHasHellfireSpit(profile: UnitProfile, catalog: RulesetCatalog): boolean {
-  return resolveBaseArchetypeModelId(catalog, profile) === "md_pitlocust" &&
-    isUnitUpgradePurchased(profile, "ab_hellfirespit", catalog);
-}
-
-export function unitHasSeethingHeat(state: MatchState | null, catalog: RulesetCatalog, profile: UnitProfile): boolean {
-  return hasUnitToken(profile, catalog, ["ab_seethingheat", "ab_demonicaura_wrath"], ["seething heat"]) ||
-    (isDesecratedSaintProfile(catalog, profile) &&
-      resolveUnitEffectiveFactionId(state, catalog, profile) === COURT_SIN_FACTION_IDS.wrath);
-}
-
-export function unitHasOppressiveBrilliance(state: MatchState | null, catalog: RulesetCatalog, profile: UnitProfile): boolean {
-  return hasUnitToken(profile, catalog, ["ab_oppressivebrilliance", "ab_demonicaura_pride"], ["oppressive brilliance"]) ||
-    (isDesecratedSaintProfile(catalog, profile) &&
-      resolveUnitEffectiveFactionId(state, catalog, profile) === COURT_SIN_FACTION_IDS.pride);
-}
-
-export function unitHasExterminansOmnium(state: MatchState | null, catalog: RulesetCatalog, profile: UnitProfile): boolean {
-  return resolveUnitEffectiveFactionId(state, catalog, profile) === COURT_SIN_FACTION_IDS.wrath ||
-    hasUnitToken(profile, catalog, ["rl_exterminansomnium", "ab_exterminansomnium"], ["exterminans omnium"]);
-}
-
-export function unitEffectiveNegatesFire(
-  state: MatchState | null, catalog: RulesetCatalog, profile: UnitProfile
-): { negates: boolean; reason: string | null } {
-  const kws = resolveEffectiveUnitKeywords(state, catalog, resolveUnitEffectiveFactionId(state, catalog, profile), profile);
-  if (kws.has("NEGATE FIRE")) return { negates: true, reason: "NEGATE FIRE" };
-  if (kws.has("DEMONIC")) return { negates: true, reason: "DEMONIC" };
-  return { negates: false, reason: null };
-}
-
-/* --- Per-Turn Activation Guard & Automatic Activation / End-Activation Ticks --- */
-
-/** True if `unitId` already triggered `start_activation` in the current Turn (blocks Proving Ground re-select Sin farming). */
-export function hasUnitTriggeredStartActivationThisTurn(state: MatchState, unitId: string): boolean {
-  const log = state.actionLog ?? [];
-  for (let i = log.length - 1; i >= 0; i--) {
-    const pkt = log[i];
-    if (pkt.type === "end_turn" || pkt.type === "score_turn_objectives") break;
-    if (pkt.type === "start_activation" && pkt.unitId === unitId) return true;
+  for (const id of ids) {
+    if (bag.ids.has(id)) {
+      return true;
+    }
+  }
+  for (const name of names) {
+    if (bag.names.has(name)) {
+      return true;
+    }
   }
   return false;
 }
+
+function hasRestrainingMuzzle(profile: UnitProfile, catalog?: RulesetCatalog): boolean {
+  return hasUnitToken(profile, catalog, ["eq_restrainingmuzzle"], ["restraining muzzle"]);
+}
+
+function hasSinYokeTrait(
+  state: MatchState | null,
+  catalog: RulesetCatalog,
+  profile: UnitProfile,
+  sinFactionId: string,
+  abilityId: string,
+  abilityName: string
+): boolean {
+  if (hasRestrainingMuzzle(profile, catalog)) {
+    return false;
+  }
+  if (hasUnitToken(profile, catalog, [abilityId], [abilityName])) {
+    return true;
+  }
+  return (
+    resolveBaseArchetypeModelId(catalog, profile) === "md_yokefiend" &&
+    resolveUnitEffectiveFactionId(state, catalog, profile) === sinFactionId
+  );
+}
+
+function findNearestSideMatch(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  side: Side,
+  refProfile: UnitProfile,
+  refState: UnitState,
+  maxRangeInches: number,
+  predicate: (candidate: UnitProfile, candidateState: UnitState) => boolean
+): NearestSideMatch | null {
+  let best: NearestSideMatch | null = null;
+
+  for (const candidate of state.rosters[side].profiles) {
+    const candidateState = state.units[candidate.id];
+    if (!isUnitAliveOnBoard(candidateState, ruleset.statusFlags)) {
+      continue;
+    }
+    if (!predicate(candidate, candidateState)) {
+      continue;
+    }
+
+    const gapInches = measureBaseEdgeDistanceInches(
+      refProfile,
+      refState,
+      candidate,
+      candidateState
+    );
+    if (gapInches <= maxRangeInches + 1e-6 && (!best || gapInches < best.gapInches)) {
+      best = {
+        unitId: candidate.id,
+        code: candidate.code,
+        name: candidate.name,
+        gapInches,
+      };
+    }
+  }
+
+  return best;
+}
+
+function findNearestFriendlyMatch(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  unitId: string,
+  maxRadiusInches: number,
+  predicate: (friend: UnitProfile, friendState: UnitState) => boolean
+): NearestFriendlyMatch | null {
+  const profile = findUnitProfileById(state, unitId);
+  const unitState = state.units[unitId];
+  if (!profile || !isUnitAliveOnBoard(unitState, ruleset.statusFlags)) {
+    return null;
+  }
+
+  let best: NearestFriendlyMatch | null = null;
+  for (const friend of state.rosters[profile.side].profiles) {
+    const friendState = state.units[friend.id];
+    if (!isUnitAliveOnBoard(friendState, ruleset.statusFlags)) {
+      continue;
+    }
+    if (!predicate(friend, friendState)) {
+      continue;
+    }
+
+    const gapInches = measureBaseEdgeDistanceInches(profile, unitState, friend, friendState);
+    if (gapInches <= maxRadiusInches + 1e-6 && (!best || gapInches < best.gapInches)) {
+      best = {
+        unitId: friend.id,
+        code: friend.code,
+        name: friend.name,
+        side: friend.side,
+        gapInches,
+      };
+    }
+  }
+
+  return best;
+}
+
+export function unitEffectiveNegatesFire(
+  state: MatchState | null,
+  catalog: RulesetCatalog,
+  profile: UnitProfile
+): { negates: boolean; reason: string | null } {
+  const effectiveFactionId = resolveUnitEffectiveFactionId(state, catalog, profile);
+  const effectiveKeywords = resolveEffectiveUnitKeywords(
+    state,
+    catalog,
+    effectiveFactionId,
+    profile
+  );
+
+  if (effectiveKeywords.has("NEGATE FIRE")) {
+    return { negates: true, reason: "NEGATE FIRE" };
+  }
+  if (effectiveKeywords.has("DEMONIC")) {
+    return { negates: true, reason: "DEMONIC" };
+  }
+  return { negates: false, reason: null };
+}
+
+/**
+ * True if `unitId` already triggered `start_activation` in the current Turn
+ * (prevents Proving Ground re-selection Sin farming).
+ */
+export function hasUnitTriggeredStartActivationThisTurn(
+  state: MatchState,
+  unitId: string
+): boolean {
+  const actionLog = state.actionLog ?? [];
+  for (let i = actionLog.length - 1; i >= 0; i--) {
+    const entry = actionLog[i];
+    if (entry.type === "end_turn" || entry.type === "score_turn_objectives") {
+      break;
+    }
+    if (entry.type === "start_activation" && entry.unitId === unitId) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/* ============================================================================
+ * Base Court
+ * Beacon of Corruption, Totemic, Annihilator, Crown of Hellfire, Headtaker,
+ * Glory Lost, Goaded Forth, Relentless, Infernal Challenge, Locust Gait &
+ * Hellfire Spit. (Headtaker, Glory Lost, Goaded Forth & Relentless IDs live
+ * in COURT_SCRIPTED_IDS and execute in combatRules.ts / activationRules.ts.)
+ * ========================================================================== */
+
+export function unitHasBeaconOfCorruptionPassive(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  return hasUnitToken(profile, catalog, ["ab_beaconofcorruption"], ["beacon of corruption"]);
+}
+
+export function unitHasTotemicPassive(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  return hasUnitToken(profile, catalog, ["ab_totemic"], ["totemic"]);
+}
+
+export function unitHasCrownOfHellfirePassive(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  return hasUnitToken(
+    profile,
+    catalog,
+    ["eq_crownofhellfire", "ab_searingflames"],
+    ["crown of hellfire", "searing flames"]
+  );
+}
+
+export function unitHasAnnihilator(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  if (catalog && isDesecratedSaintProfile(catalog, profile)) {
+    return true;
+  }
+  return hasUnitToken(profile, catalog, ["ab_annihilator"], ["annihilator"]);
+}
+
+export function unitHasInfernalChallenge(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  return hasUnitToken(
+    profile,
+    catalog,
+    ["up_infernalchallenge", "up_goetic_infernalchallenge"],
+    ["infernal challenge"]
+  );
+}
+
+export function unitHasLocustGait(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  return hasUnitToken(profile, catalog, ["eq_locustgait"], ["locust gait"]);
+}
+
+export function unitHasHellfireSpit(
+  profile: UnitProfile,
+  catalog: RulesetCatalog
+): boolean {
+  return (
+    resolveBaseArchetypeModelId(catalog, profile) === "md_pitlocust" &&
+    isUnitUpgradePurchased(profile, "ab_hellfirespit", catalog)
+  );
+}
+
+/* ============================================================================
+ * Silk Bed of Sloth
+ * (Soporific Smog, Taedium Operandi, Slothful & Sloth Goetic spells are
+ * catalogued in COURT_SCRIPTED_IDS and run in combatRules / activationRules.)
+ * ========================================================================== */
+
+export function unitHasShroudOfBalakPassive(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  return hasUnitToken(
+    profile,
+    catalog,
+    ["eq_shroudofbalak", "up_shroudofbalak"],
+    ["shroud of balak"]
+  );
+}
+
+/* ============================================================================
+ * High Cathedra of Pride
+ * ========================================================================== */
+
+export function unitHasGloriousLight(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  return hasUnitToken(
+    profile,
+    catalog,
+    ["eq_gloriouslight", "ab_gloriouslight"],
+    ["glorious light"]
+  );
+}
+
+export function unitHasProudDefiance(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  return hasUnitToken(
+    profile,
+    catalog,
+    ["up_prouddefiance", "up_goetic_prouddefiance", "up_goetic_pride_prouddefiance"],
+    ["proud defiance"]
+  );
+}
+
+export function unitHasOppressiveBrilliance(
+  state: MatchState | null,
+  catalog: RulesetCatalog,
+  profile: UnitProfile
+): boolean {
+  if (
+    hasUnitToken(
+      profile,
+      catalog,
+      ["ab_oppressivebrilliance", "ab_demonicaura_pride"],
+      ["oppressive brilliance"]
+    )
+  ) {
+    return true;
+  }
+  return (
+    isDesecratedSaintProfile(catalog, profile) &&
+    resolveUnitEffectiveFactionId(state, catalog, profile) === COURT_SIN_FACTION_IDS.pride
+  );
+}
+
+/* ============================================================================
+ * Iron Curule of Wrath
+ * ========================================================================== */
+
+export function unitIsWrathPitLocust(
+  state: MatchState | null,
+  catalog: RulesetCatalog,
+  profile: UnitProfile
+): boolean {
+  if (resolveBaseArchetypeModelId(catalog, profile) !== "md_pitlocust") {
+    return false;
+  }
+  if (resolveUnitEffectiveFactionId(state, catalog, profile) === COURT_SIN_FACTION_IDS.wrath) {
+    return true;
+  }
+  return hasUnitToken(profile, catalog, ["ab_poisonstingers_wrath"], []);
+}
+
+export function unitHasSeethingHeat(
+  state: MatchState | null,
+  catalog: RulesetCatalog,
+  profile: UnitProfile
+): boolean {
+  if (
+    hasUnitToken(
+      profile,
+      catalog,
+      ["ab_seethingheat", "ab_demonicaura_wrath"],
+      ["seething heat"]
+    )
+  ) {
+    return true;
+  }
+  return (
+    isDesecratedSaintProfile(catalog, profile) &&
+    resolveUnitEffectiveFactionId(state, catalog, profile) === COURT_SIN_FACTION_IDS.wrath
+  );
+}
+
+export function unitHasExterminansOmnium(
+  state: MatchState | null,
+  catalog: RulesetCatalog,
+  profile: UnitProfile
+): boolean {
+  if (resolveUnitEffectiveFactionId(state, catalog, profile) === COURT_SIN_FACTION_IDS.wrath) {
+    return true;
+  }
+  return hasUnitToken(
+    profile,
+    catalog,
+    ["rl_exterminansomnium", "ab_exterminansomnium"],
+    ["exterminans omnium"]
+  );
+}
+
+export function findNearbySeethingHeatSaint(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  unitId: string,
+  maxRadiusInches = 8.0
+): NearestFriendlyMatch | null {
+  return findNearestFriendlyMatch(
+    state,
+    ruleset,
+    unitId,
+    maxRadiusInches,
+    (friend) => unitHasSeethingHeat(state, ruleset.catalog, friend)
+  );
+}
+
+export function evaluateCourtMeleeAttackModifiers(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  attackerProfile: UnitProfile
+): CourtModifierTerm[] {
+  const seethingSaint = findNearbySeethingHeatSaint(state, ruleset, attackerProfile.id);
+  if (!seethingSaint) {
+    return [];
+  }
+  return [{ label: `Seething Heat (≤8" [${seethingSaint.code}])`, value: 1 }];
+}
+
+/**
+ * Exterminans Omnium (Wrath p. 37): +1 Sin (capped at 6 by caller) on a Wrath
+ * DEMONIC attacker whenever a FIRE attack causes an enemy Injury Roll.
+ */
+export function evaluateExterminansOmniumSinGain(input: {
+  state: MatchState;
+  catalog: RulesetCatalog;
+  attackerProfile: UnitProfile;
+  attackerKws: ReadonlySet<string>;
+  targetSide: Side;
+  attackHasFire: boolean;
+  madeInjuryRoll: boolean;
+}): number {
+  if (!input.madeInjuryRoll || !input.attackHasFire) {
+    return 0;
+  }
+  if (input.targetSide === input.attackerProfile.side) {
+    return 0;
+  }
+  if (!input.attackerKws.has("DEMONIC")) {
+    return 0;
+  }
+  if (!unitHasExterminansOmnium(input.state, input.catalog, input.attackerProfile)) {
+    return 0;
+  }
+  return 1;
+}
+
+/* ============================================================================
+ * Golden Seat of Greed (computeUnitDucatValuation & Weregild)
+ * ========================================================================== */
+
+export function unitHasAmassWealth(
+  state: MatchState | null,
+  catalog: RulesetCatalog,
+  profile: UnitProfile
+): boolean {
+  if (
+    hasUnitToken(
+      profile,
+      catalog,
+      ["ab_amasswealth", "ab_demonicaura_greed"],
+      ["amass wealth"]
+    )
+  ) {
+    return true;
+  }
+  return (
+    isDesecratedSaintProfile(catalog, profile) &&
+    resolveUnitEffectiveFactionId(state, catalog, profile) === COURT_SIN_FACTION_IDS.greed
+  );
+}
+
+export function unitHasAvaritianAudit(
+  state: MatchState | null,
+  catalog: RulesetCatalog,
+  profile: UnitProfile
+): boolean {
+  if (resolveUnitEffectiveFactionId(state, catalog, profile) === COURT_SIN_FACTION_IDS.greed) {
+    return true;
+  }
+  return hasUnitToken(profile, catalog, ["rl_avaritianaudit"], ["avaritian audit"]);
+}
+
+export function unitHasGreedy(
+  state: MatchState | null,
+  catalog: RulesetCatalog,
+  profile: UnitProfile
+): boolean {
+  return hasSinYokeTrait(
+    state,
+    catalog,
+    profile,
+    COURT_SIN_FACTION_IDS.greed,
+    "ab_greedy",
+    "greedy"
+  );
+}
+
+export function unitHasQueensBones(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  return hasUnitToken(profile, catalog, ["eq_queensbones"], ["queen s bones", "queens bones"]);
+}
+
+export function getBaseWeregildThreshold(turn: number): number {
+  const clampedTurn = Math.max(1, Math.floor(turn || 1));
+  if (clampedTurn === 1) {
+    return 100;
+  }
+  if (clampedTurn === 2) {
+    return 80;
+  }
+  if (clampedTurn === 3) {
+    return 60;
+  }
+  return 40;
+}
+
+export function computeUnitDucatValuation(
+  state: MatchState | null | undefined,
+  ruleset: RulesetConstants,
+  profile: UnitProfile
+): UnitDucatValuation {
+  const effectiveFactionId = resolveUnitEffectiveFactionId(state, ruleset.catalog, profile);
+  let catalogDucats = computeUnitWeregildAndStats({
+    state,
+    ruleset,
+    factionId: effectiveFactionId,
+    profile,
+  }).costDucats;
+
+  if (!profile.loadout?.equipment?.length && profile.equipment?.length) {
+    for (const rawEquip of profile.equipment) {
+      const catEquip = resolveCatalogEquipment(ruleset.catalog, rawEquip);
+      if (
+        catEquip &&
+        catEquip.currency !== "glory" &&
+        typeof catEquip.cost === "number" &&
+        catEquip.cost > 0
+      ) {
+        catalogDucats += Math.round(catEquip.cost);
+      }
+    }
+  }
+
+  const explicitRaw = profile.stats?.costDucats ?? profile.ducats;
+  const explicitDucats =
+    typeof explicitRaw === "number" && Number.isFinite(explicitRaw)
+      ? Math.max(0, Math.round(explicitRaw))
+      : 0;
+  const totalDucats = Math.max(catalogDucats, explicitDucats);
+  return { totalDucats, hasDucatCost: totalDucats > 0 };
+}
+
+export function findAmassWealthHalvingSaint(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  targetProfile: UnitProfile,
+  targetState: UnitState
+): NearestSideMatch | null {
+  return findNearestSideMatch(
+    state,
+    ruleset,
+    oppSideOf(targetProfile.side),
+    targetProfile,
+    targetState,
+    8.0,
+    (opponent) => unitHasAmassWealth(state, ruleset.catalog, opponent)
+  );
+}
+
+export function evaluateTargetWeregildStatus(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  targetProfile: UnitProfile,
+  targetState: UnitState
+): TargetWeregildStatus {
+  const valuation = computeUnitDucatValuation(state, ruleset, targetProfile);
+  const baseThreshold = getBaseWeregildThreshold(state.turn);
+  const halvedBySaint = findAmassWealthHalvingSaint(state, ruleset, targetProfile, targetState);
+  const effectiveThreshold = halvedBySaint ? Math.floor(baseThreshold / 2) : baseThreshold;
+
+  return {
+    totalDucats: valuation.totalDucats,
+    hasDucatCost: valuation.hasDucatCost,
+    baseThreshold,
+    effectiveThreshold,
+    halvedBySaint,
+    atOrAboveThreshold: valuation.hasDucatCost && valuation.totalDucats >= effectiveThreshold,
+  };
+}
+
+export function isAvaritianAuditActiveForAttacker(
+  state: MatchState,
+  catalog: RulesetCatalog,
+  attackerProfile: UnitProfile,
+  attackerKws: ReadonlySet<string>,
+  actionMode: string
+): boolean {
+  if (actionMode === "free_strike" || actionMode === "torture") {
+    return false;
+  }
+  if (state.activeActivation && state.activeActivation.unitId !== attackerProfile.id) {
+    return false;
+  }
+  return attackerKws.has("DEMONIC") && unitHasAvaritianAudit(state, catalog, attackerProfile);
+}
+
+/* ============================================================================
+ * Flesh Divan of Lust
+ * ========================================================================== */
+
+export function unitHasLustful(
+  state: MatchState | null,
+  catalog: RulesetCatalog,
+  profile: UnitProfile
+): boolean {
+  return hasSinYokeTrait(
+    state,
+    catalog,
+    profile,
+    COURT_SIN_FACTION_IDS.lust,
+    "ab_lustful",
+    "lustful"
+  );
+}
+
+export function unitHasPenetratingGaze(
+  state: MatchState | null,
+  catalog: RulesetCatalog,
+  profile: UnitProfile
+): boolean {
+  if (
+    hasUnitToken(
+      profile,
+      catalog,
+      ["ab_penetratinggaze", "ab_demonicaura_lust"],
+      ["penetrating gaze"]
+    )
+  ) {
+    return true;
+  }
+  return (
+    isDesecratedSaintProfile(catalog, profile) &&
+    resolveUnitEffectiveFactionId(state, catalog, profile) === COURT_SIN_FACTION_IDS.lust
+  );
+}
+
+export function unitHasSpoilsOfLust(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  return hasUnitToken(profile, catalog, ["eq_spoilsoflust"], ["spoils of lust"]);
+}
+
+export function warbandHasVetitiVoluptas(
+  state: MatchState,
+  catalog: RulesetCatalog,
+  side: Side,
+  caster?: UnitProfile
+): boolean {
+  const isLustUnit = (profile: UnitProfile): boolean =>
+    detectFactionDeadlySin(resolveUnitEffectiveFactionId(state, catalog, profile)) === "lust" ||
+    hasUnitToken(profile, catalog, ["rl_vetitivoluptas"], ["vetiti voluptas"]);
+
+  if (caster && isLustUnit(caster)) {
+    return true;
+  }
+  if (detectFactionDeadlySin(state.rosters[side].faction) === "lust") {
+    return true;
+  }
+  return state.rosters[side].profiles.some(isLustUnit);
+}
+
+export function findOpposingPenetratingGazeSaint(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  targetProfile: UnitProfile,
+  targetState: UnitState
+): NearestSideMatch | null {
+  return findNearestSideMatch(
+    state,
+    ruleset,
+    oppSideOf(targetProfile.side),
+    targetProfile,
+    targetState,
+    4.0,
+    (opponent) => unitHasPenetratingGaze(state, ruleset.catalog, opponent)
+  );
+}
+
+export function isOutnumberedByOpposingLustfulYokeFiends(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  actorProfile: UnitProfile,
+  actorState: UnitState
+): boolean {
+  let opposingYokeFiendCount = 0;
+  let hasLustfulYokeFiend = false;
+
+  for (const opponent of state.rosters[oppSideOf(actorProfile.side)].profiles) {
+    const oppState = state.units[opponent.id];
+    if (!isUnitAliveOnBoard(oppState, ruleset.statusFlags)) {
+      continue;
+    }
+    if (!isWithinBaseEdgeInches(actorProfile, actorState, opponent, oppState, 1.0)) {
+      continue;
+    }
+    if (resolveBaseArchetypeModelId(ruleset.catalog, opponent) === "md_yokefiend") {
+      opposingYokeFiendCount += 1;
+      if (unitHasLustful(state, ruleset.catalog, opponent)) {
+        hasLustfulYokeFiend = true;
+      }
+    }
+  }
+
+  if (!hasLustfulYokeFiend || opposingYokeFiendCount <= 0) {
+    return false;
+  }
+
+  let nearbyOtherAllies = 0;
+  for (const friend of state.rosters[actorProfile.side].profiles) {
+    if (friend.id === actorProfile.id) {
+      continue;
+    }
+    const friendState = state.units[friend.id];
+    if (
+      isUnitAliveOnBoard(friendState, ruleset.statusFlags) &&
+      isWithinBaseEdgeInches(actorProfile, actorState, friend, friendState, 1.0)
+    ) {
+      nearbyOtherAllies += 1;
+    }
+  }
+
+  return opposingYokeFiendCount > nearbyOtherAllies;
+}
+
+export function evaluateCourtOtherSinsSuccessRollPenalty(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  actorProfile: UnitProfile,
+  actorState: UnitState
+): CourtModifierTerm | null {
+  if (!isOutnumberedByOpposingLustfulYokeFiends(state, ruleset, actorProfile, actorState)) {
+    return null;
+  }
+  return { label: 'Lustful (Yoke Fiends ≤1")', value: -1 };
+}
+
+/* ============================================================================
+ * Black Klismos of Envy
+ * ========================================================================== */
+
+export function unitIsEnvyHellKnight(
+  state: MatchState | null,
+  catalog: RulesetCatalog,
+  profile: UnitProfile
+): boolean {
+  return (
+    resolveBaseArchetypeModelId(catalog, profile) === "md_hellknight" &&
+    resolveUnitEffectiveFactionId(state, catalog, profile) === COURT_SIN_FACTION_IDS.envy
+  );
+}
+
+export function unitHasPotestasNegata(
+  state: MatchState | null,
+  catalog: RulesetCatalog,
+  profile: UnitProfile
+): boolean {
+  if (resolveUnitEffectiveFactionId(state, catalog, profile) === COURT_SIN_FACTION_IDS.envy) {
+    return true;
+  }
+  return hasUnitToken(profile, catalog, ["rl_potestasnegata"], ["potestas negata"]);
+}
+
+export function evaluatePotestasNegataSinRecipients(input: {
+  state: MatchState;
+  ruleset: RulesetConstants;
+  attackerProfile: UnitProfile;
+  attackerState: UnitState;
+  targetSide: Side;
+  targetTakenDownOrOoa: boolean;
+}): string[] {
+  const { state, ruleset, attackerProfile, attackerState, targetSide, targetTakenDownOrOoa } =
+    input;
+
+  if (!targetTakenDownOrOoa || targetSide === attackerProfile.side) {
+    return [];
+  }
+  if (!unitHasPotestasNegata(state, ruleset.catalog, attackerProfile)) {
+    return [];
+  }
+
+  const recipientIds: string[] = [];
+  for (const friend of state.rosters[attackerProfile.side].profiles) {
+    if (friend.id === attackerProfile.id) {
+      continue;
+    }
+    const friendState = state.units[friend.id];
+    if (!isUnitAliveOnBoard(friendState, ruleset.statusFlags)) {
+      continue;
+    }
+
+    const friendFactionId = resolveUnitEffectiveFactionId(state, ruleset.catalog, friend);
+    const friendKeywords = resolveEffectiveUnitKeywords(
+      state,
+      ruleset.catalog,
+      friendFactionId,
+      friend
+    );
+    if (
+      friendKeywords.has("DEMONIC") &&
+      isWithinBaseEdgeInches(attackerProfile, attackerState, friend, friendState, 6.0)
+    ) {
+      recipientIds.push(friend.id);
+    }
+  }
+
+  return recipientIds;
+}
+
+/* ============================================================================
+ * Hungering Throne of Gluttony
+ * ========================================================================== */
+
+export function unitHasTawdryFinery(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  return hasUnitToken(profile, catalog, ["eq_tawdryfinery"], ["tawdry finery"]);
+}
+
+export function unitHasOmniaDevoranda(
+  state: MatchState | null,
+  catalog: RulesetCatalog,
+  profile: UnitProfile
+): boolean {
+  if (resolveUnitEffectiveFactionId(state, catalog, profile) === COURT_SIN_FACTION_IDS.gluttony) {
+    return true;
+  }
+  return hasUnitToken(profile, catalog, ["rl_omniadevoranda"], ["omnia devoranda"]);
+}
+
+export function unitHasGluttonous(
+  state: MatchState | null,
+  catalog: RulesetCatalog,
+  profile: UnitProfile
+): boolean {
+  return hasSinYokeTrait(
+    state,
+    catalog,
+    profile,
+    COURT_SIN_FACTION_IDS.gluttony,
+    "ab_gluttonous",
+    "gluttonous"
+  );
+}
+
+export function unitHasBellyOfTheBeast(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  return hasUnitToken(
+    profile,
+    catalog,
+    ["up_bellyofthebeast", "up_goetic_bellyofthebeast", "up_goetic_gluttony_bellyofthebeast"],
+    ["belly of the beast"]
+  );
+}
+
+export function unitHasEaterOfTheFlesh(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  return hasUnitToken(
+    profile,
+    catalog,
+    ["up_eateroftheflesh", "up_goetic_eateroftheflesh", "up_goetic_gluttony_eateroftheflesh"],
+    ["eater of the flesh"]
+  );
+}
+
+export function unitHasJawedBascinet(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  return hasUnitToken(profile, catalog, ["eq_jawedbascinet"], ["jawed bascinet"]);
+}
+
+export function unitIsGluttonyWarbandMember(
+  state: MatchState | null,
+  catalog: RulesetCatalog,
+  profile: UnitProfile
+): boolean {
+  const effectiveFactionId = resolveUnitEffectiveFactionId(state, catalog, profile);
+  const isGluttony =
+    effectiveFactionId === COURT_SIN_FACTION_IDS.gluttony ||
+    hasUnitToken(
+      profile,
+      catalog,
+      ["rl_starvingmassesindolentelites"],
+      ["starving masses indolent elites"]
+    );
+  if (!isGluttony) {
+    return false;
+  }
+  const effectiveKeywords = resolveEffectiveUnitKeywords(
+    state,
+    catalog,
+    effectiveFactionId,
+    profile
+  );
+  return !effectiveKeywords.has("MERCENARY");
+}
+
+export function unitHasGluttonyStarvingDash(
+  state: MatchState | null,
+  catalog: RulesetCatalog,
+  profile: UnitProfile
+): boolean {
+  if (!unitIsGluttonyWarbandMember(state, catalog, profile)) {
+    return false;
+  }
+  const effectiveFactionId = resolveUnitEffectiveFactionId(state, catalog, profile);
+  const effectiveKeywords = resolveEffectiveUnitKeywords(
+    state,
+    catalog,
+    effectiveFactionId,
+    profile
+  );
+  return !effectiveKeywords.has("ELITE");
+}
+
+export function unitHasGluttonyIndolentElite(
+  state: MatchState | null,
+  catalog: RulesetCatalog,
+  profile: UnitProfile
+): boolean {
+  if (!unitIsGluttonyWarbandMember(state, catalog, profile)) {
+    return false;
+  }
+  const effectiveFactionId = resolveUnitEffectiveFactionId(state, catalog, profile);
+  const effectiveKeywords = resolveEffectiveUnitKeywords(
+    state,
+    catalog,
+    effectiveFactionId,
+    profile
+  );
+  return effectiveKeywords.has("ELITE");
+}
+
+export function evaluateJawedBascinetRegenerateAmount(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  unitId: string
+): number {
+  const profile = findUnitProfileById(state, unitId);
+  const unitState = state.units[unitId];
+  if (
+    !profile ||
+    !isUnitAliveOnBoard(unitState, ruleset.statusFlags) ||
+    !unitHasJawedBascinet(profile, ruleset.catalog)
+  ) {
+    return 0;
+  }
+  const engagedEnemy = findNearestSideMatch(
+    state,
+    ruleset,
+    oppSideOf(profile.side),
+    profile,
+    unitState,
+    1.0,
+    () => true
+  );
+  return engagedEnemy ? 3 : 0;
+}
+
+export function findGluttonousRetreatBlocker(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  unitId: string
+): { unitId: string; code: string; name: string } | null {
+  const profile = findUnitProfileById(state, unitId);
+  const unitState = state.units[unitId];
+  if (
+    !profile ||
+    !isUnitAliveOnBoard(unitState, ruleset.statusFlags) ||
+    !unitHasGluttonous(state, ruleset.catalog, profile)
+  ) {
+    return null;
+  }
+
+  const bloodiedEnemy = findNearestSideMatch(
+    state,
+    ruleset,
+    oppSideOf(profile.side),
+    profile,
+    unitState,
+    1.0,
+    (_opp, oppState) => (oppState.markers.blood ?? 0) >= 1
+  );
+  if (!bloodiedEnemy) {
+    return null;
+  }
+  return {
+    unitId: bloodiedEnemy.unitId,
+    code: bloodiedEnemy.code,
+    name: bloodiedEnemy.name,
+  };
+}
+
+export function evaluateOmniaDevorandaMeleeDownSinGain(input: {
+  state: MatchState;
+  catalog: RulesetCatalog;
+  attackerProfile: UnitProfile;
+  attackerKws: ReadonlySet<string>;
+  isMeleeAttack: boolean;
+  isTorture: boolean;
+  targetIsDown: boolean;
+}): number {
+  if (!input.isMeleeAttack || input.isTorture || !input.targetIsDown) {
+    return 0;
+  }
+  if (!input.attackerKws.has("DEMONIC")) {
+    return 0;
+  }
+  if (!unitHasOmniaDevoranda(input.state, input.catalog, input.attackerProfile)) {
+    return 0;
+  }
+  const alreadyTriggeredThisActivation =
+    input.state.activeActivation?.unitId === input.attackerProfile.id &&
+    input.state.activeActivation.appliedTriggers.includes("omnia_devoranda_melee_down");
+  if (alreadyTriggeredThisActivation) {
+    return 0;
+  }
+  return 1;
+}
+
+export function evaluateOmniaDevorandaDownSinGain(input: {
+  state: MatchState;
+  catalog: RulesetCatalog;
+  attackerProfile: UnitProfile;
+  attackerKws: ReadonlySet<string>;
+  targetId: string;
+  wasStandingBefore: boolean;
+  targetTakenDown: boolean;
+}): number {
+  if (!input.wasStandingBefore || !input.targetTakenDown) {
+    return 0;
+  }
+  if (input.targetId === input.attackerProfile.id) {
+    return 0;
+  }
+  if (!input.attackerKws.has("DEMONIC")) {
+    return 0;
+  }
+  if (!unitHasOmniaDevoranda(input.state, input.catalog, input.attackerProfile)) {
+    return 0;
+  }
+  return 1;
+}
+
+export function evaluateBellyOfTheBeastBloodRetaliation(input: {
+  catalog: RulesetCatalog;
+  attackerId: string;
+  targetProfile: UnitProfile;
+  isMeleeAttack: boolean;
+  isTorture: boolean;
+  bloodPlacedOnTarget: number;
+}): number {
+  if (!input.isMeleeAttack || input.isTorture || input.bloodPlacedOnTarget <= 0) {
+    return 0;
+  }
+  if (input.targetProfile.id === input.attackerId) {
+    return 0;
+  }
+  if (!unitHasBellyOfTheBeast(input.targetProfile, input.catalog)) {
+    return 0;
+  }
+  return 1;
+}
+
+export function evaluateEaterOfTheFleshBloodHeal(input: {
+  catalog: RulesetCatalog;
+  attackerProfile: UnitProfile;
+  attackerKws: ReadonlySet<string>;
+  targetId: string;
+  targetKws: ReadonlySet<string>;
+  isMeleeAttack: boolean;
+  isTorture: boolean;
+  bloodPlacedOnTarget: number;
+  targetTakenOoa: boolean;
+  attackerCurrentBlood: number;
+}): number {
+  if (!input.isMeleeAttack || input.isTorture) {
+    return 0;
+  }
+  if (input.targetId === input.attackerProfile.id) {
+    return 0;
+  }
+  if (input.attackerCurrentBlood <= 0 || input.attackerKws.has("GOLEM")) {
+    return 0;
+  }
+  if (!unitHasEaterOfTheFlesh(input.attackerProfile, input.catalog)) {
+    return 0;
+  }
+  if (input.targetKws.has("BLACK GRAIL") || input.targetKws.has("DEMONIC")) {
+    return 0;
+  }
+
+  const healBudget = input.targetTakenOoa
+    ? 3
+    : Math.max(0, Math.round(input.bloodPlacedOnTarget));
+  return Math.min(input.attackerCurrentBlood, healBudget);
+}
+
+/* ============================================================================
+ * Unified Court Activation, Turn & Combat Evaluators
+ * ========================================================================== */
 
 export function evaluateCourtActivationStartTicks(input: {
   state: MatchState;
   ruleset: RulesetConstants;
   unitId: string;
-  isWretched: (p: UnitProfile) => boolean;
-  isPrideSuperiorCarrier: (p: UnitProfile) => boolean;
+  isWretched: (profile: UnitProfile) => boolean;
+  isPrideSuperiorCarrier: (profile: UnitProfile) => boolean;
   hasLoS?: (observerId: string, targetId: string) => boolean;
 }): CourtStartTick[] {
   const { state, ruleset, unitId, isWretched, isPrideSuperiorCarrier, hasLoS } = input;
   const profile = findUnitProfileById(state, unitId);
-  const u = state.units[unitId];
-  if (!profile || !isUnitAliveOnBoard(u, ruleset.statusFlags)) return [];
+  const unitState = state.units[unitId];
+  if (!profile || !isUnitAliveOnBoard(unitState, ruleset.statusFlags)) {
+    return [];
+  }
 
-  const out: CourtStartTick[] = [];
-  const fid = resolveUnitEffectiveFactionId(state, ruleset.catalog, profile);
-  const effKws = resolveEffectiveUnitKeywords(state, ruleset.catalog, fid, profile);
+  const ticks: CourtStartTick[] = [];
+  const effectiveFactionId = resolveUnitEffectiveFactionId(state, ruleset.catalog, profile);
+  const effectiveKeywords = resolveEffectiveUnitKeywords(
+    state,
+    ruleset.catalog,
+    effectiveFactionId,
+    profile
+  );
 
   if (unitHasBeaconOfCorruptionPassive(profile, ruleset.catalog)) {
-    out.push({
+    ticks.push({
       key: "beacon_of_corruption",
       label: "+1 Sin (Beacon of Corruption)",
       detail: "Place 1 Sin Marker on this unit at start of activation.",
@@ -242,16 +1527,18 @@ export function evaluateCourtActivationStartTicks(input: {
     });
   }
 
-  // Totemic (Court p. 15; Core Rulebook pp. 12 & 15 "friendly models" / "within" includes self):
-  if (effKws.has("DEMONIC")) {
-    const saint = state.rosters[profile.side].profiles.find((f) => {
-      const fs = state.units[f.id];
-      return isUnitAliveOnBoard(fs, ruleset.statusFlags) &&
-        unitHasTotemicPassive(f, ruleset.catalog) &&
-        isWithinBaseEdgeInches(profile, u, f, fs, 1.0);
+  // Totemic (Court p. 15; Core Rulebook pp. 12 & 15 "friendly models" / "within" includes self)
+  if (effectiveKeywords.has("DEMONIC")) {
+    const saint = state.rosters[profile.side].profiles.find((friend) => {
+      const friendState = state.units[friend.id];
+      return (
+        isUnitAliveOnBoard(friendState, ruleset.statusFlags) &&
+        unitHasTotemicPassive(friend, ruleset.catalog) &&
+        isWithinBaseEdgeInches(profile, unitState, friend, friendState, 1.0)
+      );
     });
     if (saint) {
-      out.push({
+      ticks.push({
         key: "totemic_sin",
         label: `+1 Sin (Totemic ≤1" [${saint.code}])`,
         detail: `Activated DEMONIC unit within 1" of [${saint.code}] ${saint.name}.`,
@@ -263,120 +1550,429 @@ export function evaluateCourtActivationStartTicks(input: {
   }
 
   if (isPrideSuperiorCarrier(profile)) {
-    let best: { profile: UnitProfile; gap: number } | null = null;
+    let nearestWretched: { profile: UnitProfile; gap: number } | null = null;
     for (const checkSide of ["south", "north"] as const) {
       for (const other of state.rosters[checkSide].profiles) {
-        if (other.id === unitId) continue;
-        const oState = state.units[other.id];
-        if (!isUnitAliveOnBoard(oState, ruleset.statusFlags) || !isWretched(other)) continue;
-        const gap = measureBaseEdgeDistanceInches(profile, u, other, oState);
-        if (gap > 18.0 + 1e-6 || (hasLoS && !hasLoS(unitId, other.id))) continue;
-        if (!best || gap < best.gap) best = { profile: other, gap };
+        if (other.id === unitId) {
+          continue;
+        }
+        const otherState = state.units[other.id];
+        if (!isUnitAliveOnBoard(otherState, ruleset.statusFlags) || !isWretched(other)) {
+          continue;
+        }
+        const gap = measureBaseEdgeDistanceInches(profile, unitState, other, otherState);
+        if (gap > 18.0 + 1e-6) {
+          continue;
+        }
+        if (hasLoS && !hasLoS(unitId, other.id)) {
+          continue;
+        }
+        if (!nearestWretched || gap < nearestWretched.gap) {
+          nearestWretched = { profile: other, gap };
+        }
       }
     }
-    if (best) {
-      out.push({
+    if (nearestWretched) {
+      ticks.push({
         key: "pride_superior",
-        label: `+1 Sin (Superior ≤18" LoS [${best.profile.code}])`,
-        detail: `Pride Praetor/Sorcerer within 18" and in LoS of Wretched [${best.profile.code}] ${best.profile.name} (${best.gap.toFixed(1)}").`,
+        label: `+1 Sin (Superior ≤18" LoS [${nearestWretched.profile.code}])`,
+        detail: `Pride Praetor/Sorcerer within 18" and in LoS of Wretched [${nearestWretched.profile.code}] ${nearestWretched.profile.name} (${nearestWretched.gap.toFixed(1)}").`,
         unitId,
         markerId: "sin",
         delta: 1,
       });
     }
   }
-  return out;
+
+  return ticks;
 }
 
 export function evaluateCourtEndActivationTicks(
-  state: MatchState, ruleset: RulesetConstants, unitId: string
+  state: MatchState,
+  ruleset: RulesetConstants,
+  unitId: string
 ): CourtEndTickGroup[] {
   const profile = findUnitProfileById(state, unitId);
-  const u = state.units[unitId];
-  if (!profile || !isUnitAliveOnBoard(u, ruleset.statusFlags)) return [];
+  const unitState = state.units[unitId];
+  if (!profile || !isUnitAliveOnBoard(unitState, ruleset.statusFlags)) {
+    return [];
+  }
 
-  const oppSide: Side = profile.side === "south" ? "north" : "south";
-  const collectEnemies = (radius: number, checkFire: boolean): CourtEndTickTarget[] => {
+  const enemySide = oppSideOf(profile.side);
+  const collectEnemiesWithin = (radius: number, checkFireNegation: boolean): CourtEndTickTarget[] => {
     const targets: CourtEndTickTarget[] = [];
-    for (const opp of state.rosters[oppSide].profiles) {
-      const ou = state.units[opp.id];
-      if (!isUnitAliveOnBoard(ou, ruleset.statusFlags)) continue;
-      const gap = measureBaseEdgeDistanceInches(profile, u, opp, ou);
-      if (gap > radius + 1e-6) continue;
-      const nf = checkFire ? unitEffectiveNegatesFire(state, ruleset.catalog, opp) : { negates: false, reason: null };
-      targets.push({ unitId: opp.id, code: opp.code, name: opp.name, gapInches: gap, negatesFire: nf.negates, negateReason: nf.reason });
+    for (const opponent of state.rosters[enemySide].profiles) {
+      const oppState = state.units[opponent.id];
+      if (!isUnitAliveOnBoard(oppState, ruleset.statusFlags)) {
+        continue;
+      }
+      const gapInches = measureBaseEdgeDistanceInches(profile, unitState, opponent, oppState);
+      if (gapInches > radius + 1e-6) {
+        continue;
+      }
+      const fireNegation = checkFireNegation
+        ? unitEffectiveNegatesFire(state, ruleset.catalog, opponent)
+        : { negates: false, reason: null };
+      targets.push({
+        unitId: opponent.id,
+        code: opponent.code,
+        name: opponent.name,
+        gapInches,
+        negatesFire: fireNegation.negates,
+        negateReason: fireNegation.reason,
+      });
     }
     return targets;
   };
 
   const groups: CourtEndTickGroup[] = [];
   if (unitHasCrownOfHellfirePassive(profile, ruleset.catalog)) {
-    const targets = collectEnemies(1.0, true);
-    if (targets.length > 0) groups.push({ key: "searing_flames", sourceLabel: "Crown of Hellfire (Searing Flames)", targets });
+    const targets = collectEnemiesWithin(1.0, true);
+    if (targets.length > 0) {
+      groups.push({
+        key: "searing_flames",
+        sourceLabel: "Crown of Hellfire (Searing Flames)",
+        targets,
+      });
+    }
   }
   if (unitHasOppressiveBrilliance(state, ruleset.catalog, profile)) {
-    const targets = collectEnemies(8.0, false);
-    if (targets.length > 0) groups.push({ key: "oppressive_brilliance", sourceLabel: "Oppressive Brilliance", targets });
+    const targets = collectEnemiesWithin(8.0, false);
+    if (targets.length > 0) {
+      groups.push({
+        key: "oppressive_brilliance",
+        sourceLabel: "Oppressive Brilliance",
+        targets,
+      });
+    }
   }
   return groups;
 }
 
-/* --- Musical Instrument, Seething Heat & Exterminans Omnium Hooks --- */
-
-function findNearestFriendlyMatch(
+export function evaluateCourtOtherSinsPreTotemicStartTicks(
   state: MatchState,
   ruleset: RulesetConstants,
-  unitId: string,
-  maxRadiusInches: number,
-  predicate: (friend: UnitProfile, fState: UnitState) => boolean
-): { unitId: string; code: string; name: string; side: Side; gapInches: number } | null {
+  unitId: string
+): CourtOtherSinsStartTick[] {
   const profile = findUnitProfileById(state, unitId);
-  const u = state.units[unitId];
-  if (!profile || !isUnitAliveOnBoard(u, ruleset.statusFlags)) return null;
-  let best: { unitId: string; code: string; name: string; side: Side; gapInches: number } | null = null;
-  for (const friend of state.rosters[profile.side].profiles) {
-    const fState = state.units[friend.id];
-    if (!isUnitAliveOnBoard(fState, ruleset.statusFlags) || !predicate(friend, fState)) continue;
-    const gap = measureBaseEdgeDistanceInches(profile, u, friend, fState);
-    if (gap <= maxRadiusInches + 1e-6 && (!best || gap < best.gapInches)) {
-      best = { unitId: friend.id, code: friend.code, name: friend.name, side: friend.side, gapInches: gap };
+  const unitState = state.units[unitId];
+  if (!profile || !isUnitAliveOnBoard(unitState, ruleset.statusFlags)) {
+    return [];
+  }
+
+  const combinedMarkers =
+    (unitState.markers.blood ?? 0) +
+    (unitState.markers.blessing ?? 0) +
+    (unitState.markers.infection ?? 0) +
+    (unitState.markers.sin ?? 0);
+  if (combinedMarkers < 3) {
+    return [];
+  }
+
+  const greedSaint = findNearestSideMatch(
+    state,
+    ruleset,
+    profile.side,
+    profile,
+    unitState,
+    8.0,
+    (friend) => unitHasAmassWealth(state, ruleset.catalog, friend)
+  );
+  if (!greedSaint) {
+    return [];
+  }
+
+  return [
+    {
+      key: "amass_wealth_blessing",
+      label: `+1 Blessing (Amass Wealth ≤8" [${greedSaint.code}])`,
+      detail: `Activated with ${combinedMarkers} combined markers within 8" of Greed Saint [${greedSaint.code}] (before Totemic).`,
+      unitId,
+      markerId: "blessing",
+      delta: 1,
+    },
+  ];
+}
+
+export function evaluateCourtOtherSinsPostTotemicStartTicks(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  unitId: string
+): CourtOtherSinsStartTick[] {
+  const profile = findUnitProfileById(state, unitId);
+  const unitState = state.units[unitId];
+  if (!profile || !isUnitAliveOnBoard(unitState, ruleset.statusFlags)) {
+    return [];
+  }
+
+  const bearer = findNearestSideMatch(
+    state,
+    ruleset,
+    oppSideOf(profile.side),
+    profile,
+    unitState,
+    1.0,
+    (opponent) => unitHasSpoilsOfLust(opponent, ruleset.catalog)
+  );
+  if (!bearer) {
+    return [];
+  }
+
+  return [
+    {
+      key: "spoils_of_lust_blood",
+      label: `+1 Blood (Spoils of Lust ≤1" [${bearer.code}])`,
+      detail: `Activated within 1" of enemy [${bearer.code}] carrying Spoils of Lust.`,
+      unitId,
+      markerId: "blood",
+      delta: 1,
+    },
+  ];
+}
+
+export function evaluateCourtStartOfTurnTicks(
+  state: MatchState,
+  ruleset: RulesetConstants
+): CourtStartOfTurnTick[] {
+  const ticks: CourtStartOfTurnTick[] = [];
+
+  for (const side of ["south", "north"] as const) {
+    const liveProfiles = state.rosters[side].profiles.filter((profile) =>
+      isUnitAliveOnBoard(state.units[profile.id], ruleset.statusFlags)
+    );
+
+    const envyKnights = liveProfiles.filter((profile) =>
+      unitIsEnvyHellKnight(state, ruleset.catalog, profile)
+    );
+    if (envyKnights.length > 0) {
+      let fewestSinKnight = envyKnights[0];
+      let fewestSinCount = state.units[fewestSinKnight.id]?.markers.sin ?? 0;
+      for (let i = 1; i < envyKnights.length; i++) {
+        const sinCount = state.units[envyKnights[i].id]?.markers.sin ?? 0;
+        if (sinCount < fewestSinCount) {
+          fewestSinKnight = envyKnights[i];
+          fewestSinCount = sinCount;
+        }
+      }
+      ticks.push({
+        key: `court_sot_envy_${side}_t${state.turn}`,
+        side,
+        unitId: fewestSinKnight.id,
+        markerId: "sin",
+        delta: 1,
+        label: `+1 Sin (Envy Hell Knight [${fewestSinKnight.code}])`,
+        detail: `Turn ${state.turn} start: fewest-Sin Envy Hell Knight [${fewestSinKnight.code}] gains +1 Sin.`,
+      });
+    }
+
+    const isGluttonySide =
+      detectFactionDeadlySin(state.rosters[side].faction) === "gluttony" ||
+      liveProfiles.some(
+        (profile) =>
+          resolveUnitEffectiveFactionId(state, ruleset.catalog, profile) ===
+          COURT_SIN_FACTION_IDS.gluttony
+      );
+
+    if (state.turn === 1 && isGluttonySide && liveProfiles.length > 0) {
+      const tawdryBearer = liveProfiles.find((profile) =>
+        unitHasTawdryFinery(profile, ruleset.catalog)
+      );
+      let chosen = tawdryBearer ?? liveProfiles[0];
+      if (!tawdryBearer) {
+        let highestDucats = -1;
+        for (const profile of liveProfiles) {
+          const ducats = computeUnitDucatValuation(state, ruleset, profile).totalDucats;
+          if (ducats > highestDucats) {
+            highestDucats = ducats;
+            chosen = profile;
+          }
+        }
+      }
+      const detail = tawdryBearer
+        ? `Turn 1 Conspicuous Consumption: Tawdry Finery bearer [${chosen.code}] gains +2 Sin.`
+        : `Turn 1 Conspicuous Consumption: highest Ducat model [${chosen.code}] gains +2 Sin.`;
+      ticks.push({
+        key: `court_sot_gluttony_${side}_t1`,
+        side,
+        unitId: chosen.id,
+        markerId: "sin",
+        delta: 2,
+        label: `+2 Sin (Conspicuous Consumption [${chosen.code}])`,
+        detail,
+      });
     }
   }
-  return best;
+
+  return ticks;
 }
 
-export const findNearbyMusicalInstrumentCarrier = (
-  state: MatchState, ruleset: RulesetConstants, unitId: string, maxRadiusInches = 4.0
-) => findNearestFriendlyMatch(
-  state, ruleset, unitId, maxRadiusInches,
-  (f, fs) => !fs.flags.includes("down") && unitHasMusicalInstrumentPassive(f, ruleset.catalog)
-);
-
-export const findNearbySeethingHeatSaint = (
-  state: MatchState, ruleset: RulesetConstants, unitId: string, maxRadiusInches = 8.0
-) => findNearestFriendlyMatch(
-  state, ruleset, unitId, maxRadiusInches,
-  (f) => unitHasSeethingHeat(state, ruleset.catalog, f)
-);
-
-export function evaluateCourtMeleeAttackModifiers(
-  state: MatchState, ruleset: RulesetConstants, attackerProfile: UnitProfile
-): CourtModifierTerm[] {
-  const seething = findNearbySeethingHeatSaint(state, ruleset, attackerProfile.id);
-  return seething ? [{ label: `Seething Heat (≤8" [${seething.code}])`, value: 1 }] : [];
-}
-
-/** Exterminans Omnium (Wrath p. 37): +1 Sin (capped at 6 by caller) on Wrath DEMONIC attacker when FIRE causes an enemy Injury Roll. */
-export function evaluateExterminansOmniumSinGain(input: {
+export function evaluateCourtOtherSinsAttackActionModifiers(input: {
   state: MatchState;
-  catalog: RulesetCatalog;
+  ruleset: RulesetConstants;
   attackerProfile: UnitProfile;
-  attackerKws: ReadonlySet<string>;
-  targetSide: Side;
-  attackHasFire: boolean;
-  madeInjuryRoll: boolean;
-}): number {
-  if (!input.madeInjuryRoll || !input.attackHasFire || input.targetSide === input.attackerProfile.side) return 0;
-  if (!input.attackerKws.has("DEMONIC") || !unitHasExterminansOmnium(input.state, input.catalog, input.attackerProfile)) return 0;
-  return 1;
+  attackerState: UnitState;
+  targetProfile: UnitProfile | null;
+  targetState: UnitState | null;
+  isRangedAttack: boolean;
+  isMeleeAttack: boolean;
+  isTorture: boolean;
+}): CourtModifierTerm[] {
+  const {
+    state,
+    ruleset,
+    attackerProfile,
+    attackerState,
+    targetProfile,
+    targetState,
+    isRangedAttack,
+    isMeleeAttack,
+    isTorture,
+  } = input;
+
+  const terms: CourtModifierTerm[] = [];
+  const lustPenalty = evaluateCourtOtherSinsSuccessRollPenalty(
+    state,
+    ruleset,
+    attackerProfile,
+    attackerState
+  );
+  if (lustPenalty) {
+    terms.push(lustPenalty);
+  }
+
+  const isTrueMelee = isMeleeAttack && !isTorture;
+  if (!isRangedAttack && !isTrueMelee) {
+    return terms;
+  }
+
+  if (unitHasGreedy(state, ruleset.catalog, attackerProfile)) {
+    const nearbyFriendly = findNearestSideMatch(
+      state,
+      ruleset,
+      attackerProfile.side,
+      attackerProfile,
+      attackerState,
+      3.0,
+      (friend) => friend.id !== attackerProfile.id
+    );
+    if (nearbyFriendly) {
+      terms.push({ label: 'Greedy (Friendly ≤3")', value: -1 });
+    }
+  }
+
+  if (targetProfile && targetState && targetProfile.side !== attackerProfile.side) {
+    const queensBonesBearer = findNearestSideMatch(
+      state,
+      ruleset,
+      attackerProfile.side,
+      attackerProfile,
+      attackerState,
+      1.0,
+      (friend) => unitHasQueensBones(friend, ruleset.catalog)
+    );
+    if (
+      queensBonesBearer &&
+      evaluateTargetWeregildStatus(state, ruleset, targetProfile, targetState).atOrAboveThreshold
+    ) {
+      terms.push({ label: `Queen's Bones (≤1" [${queensBonesBearer.code}])`, value: 1 });
+    }
+  }
+
+  if (
+    unitIsEnvyHellKnight(state, ruleset.catalog, attackerProfile) &&
+    (attackerState.markers.sin ?? 0) >= 3
+  ) {
+    terms.push({ label: "Envious Fury (3+ Sin)", value: 1 });
+  }
+
+  if (isRangedAttack && targetProfile && targetState) {
+    const tawdryBearer = findNearestSideMatch(
+      state,
+      ruleset,
+      targetProfile.side,
+      targetProfile,
+      targetState,
+      3.0,
+      (friend) => unitHasTawdryFinery(friend, ruleset.catalog)
+    );
+    if (tawdryBearer) {
+      terms.push({ label: `Tawdry Finery (≤3" [${tawdryBearer.code}])`, value: -1 });
+    }
+  }
+
+  return terms;
+}
+
+export function evaluateCourtOtherSinsDashModifiers(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  unitId: string
+): { diceMod: number; badges: string[] } {
+  const profile = findUnitProfileById(state, unitId);
+  const unitState = state.units[unitId];
+  if (!profile || !unitState) {
+    return { diceMod: 0, badges: [] };
+  }
+
+  let diceMod = 0;
+  const badges: string[] = [];
+
+  if (unitHasGluttonyStarvingDash(state, ruleset.catalog, profile)) {
+    diceMod += 1;
+    badges.push("🍖 Starving Masses +1D");
+  }
+  if (isOutnumberedByOpposingLustfulYokeFiends(state, ruleset, profile, unitState)) {
+    diceMod -= 1;
+    badges.push('💋 Lustful (Yoke Fiends ≤1") −1D');
+  }
+
+  return { diceMod, badges };
+}
+
+export function evaluateCourtOtherSinsMeleeInjuryModifiers(input: {
+  state: MatchState;
+  ruleset: RulesetConstants;
+  attackerProfile: UnitProfile;
+  targetProfile: UnitProfile;
+  targetState: UnitState;
+  isMeleeAttack: boolean;
+  isTorture: boolean;
+  targetIsDown: boolean;
+}): { injuryTerms: CourtModifierTerm[]; extraArmourPiercing: number } {
+  const {
+    state,
+    ruleset,
+    attackerProfile,
+    targetProfile,
+    targetState,
+    isMeleeAttack,
+    isTorture,
+    targetIsDown,
+  } = input;
+
+  const injuryTerms: CourtModifierTerm[] = [];
+  let extraArmourPiercing = 0;
+  if (!isMeleeAttack || isTorture) {
+    return { injuryTerms, extraArmourPiercing };
+  }
+
+  if (
+    unitHasGreedy(state, ruleset.catalog, attackerProfile) &&
+    targetProfile.side !== attackerProfile.side &&
+    evaluateTargetWeregildStatus(state, ruleset, targetProfile, targetState).atOrAboveThreshold
+  ) {
+    extraArmourPiercing += 1;
+  }
+
+  if (unitHasGluttonous(state, ruleset.catalog, attackerProfile)) {
+    const isSmallerBase = baseDiameterMm(targetProfile) < baseDiameterMm(attackerProfile);
+    if (targetIsDown || isSmallerBase) {
+      const label = isSmallerBase
+        ? "Gluttonous (Smaller Base)"
+        : "Gluttonous (Target Down)";
+      injuryTerms.push({ label, value: 1 });
+    }
+  }
+
+  return { injuryTerms, extraArmourPiercing };
 }

@@ -1,16 +1,43 @@
-import type { BaseShape, MatchState, RulesetCatalog, UnitProfile, UnitState } from "../../engine/types";
+import type {
+  BaseShape,
+  MatchState,
+  RulesetCatalog,
+  RulesetConstants,
+  Side,
+  StatusFlagDef,
+  UnitProfile,
+  UnitState,
+} from "../../engine/types";
 import { resolveCanonicalEquipmentId, resolveCatalogModel } from "./index";
 import { isUnitUpgradePurchased, PAID_UNIT_UPGRADE_ID_SET } from "./loadoutRules";
 
-/* Milestone 5A: Stateless v1.1 Passive Combat, Dash, Scar, Skill & Gear Hooks (one-way leaf module). */
+/* ============================================================================
+ * Cross-Faction Stateless v1.1 Passive Modifiers & Shared Armoury Hooks
+ * One-way leaf module: imports ONLY engine/types, ./index, and ./loadoutRules.
+ * ========================================================================== */
 
-export interface PassiveModifierTerm { label: string; value: number; }
+export const MUSICAL_INSTRUMENT_SCRIPTED_IDS: readonly string[] = [
+  "eq_musicalinstrument",
+  "ab_fanfare",
+  "ab_angelicfanfare",
+];
+
+/* ============================================================================
+ * Public & Internal Types
+ * ========================================================================== */
+
+export interface PassiveModifierTerm {
+  label: string;
+  value: number;
+}
+
 export interface PassiveRangedKeywordFlags {
   ignoreCover: boolean;
   ignoreLongRange: boolean;
   ignoreCoverMelee: boolean;
   sniperScopeApplied: boolean;
 }
+
 export interface PassiveCombatInjuryResult {
   injuryDiceTerms: PassiveModifierTerm[];
   flatInjuryMod: number;
@@ -20,12 +47,22 @@ export interface PassiveCombatInjuryResult {
   negatesFire: boolean;
   negatesGas: boolean;
 }
+
 export interface PassiveEnvironmentalInjuryResult {
   injuryDiceMod: number;
   badges: string[];
   negatesFire: boolean;
   negatesGas: boolean;
 }
+
+export interface NearbyFriendlyMatch {
+  unitId: string;
+  code: string;
+  name: string;
+  side: Side;
+  gapInches: number;
+}
+
 interface PassiveUnitTokens {
   ids: Set<string>;
   names: Set<string>;
@@ -35,17 +72,116 @@ interface PassiveUnitTokens {
   hasHellflyHost: boolean;
 }
 
-const normId = (raw: string): string => raw.trim().toLowerCase();
-const normPassiveName = (raw: string): string =>
-  raw
+/* ============================================================================
+ * Shared Geometry, Liveness & Token Normalization Helpers
+ * ========================================================================== */
+
+const MM_PER_INCH = 25.4;
+
+function normalizeId(raw: string): string {
+  return raw.trim().toLowerCase();
+}
+
+function normalizePassiveName(raw: string): string {
+  return raw
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
     .toLowerCase()
     .replace(/\s*\((?:x|×)\d+\)\s*$/i, "")
     .replace(/[^a-z0-9]+/g, " ")
     .trim();
-const getBaseMaxMm = (base: BaseShape): number =>
-  base.kind === "round" ? base.mm : Math.max(base.widthMm, base.lengthMm);
+}
+
+function getBaseMaxMm(base: BaseShape): number {
+  if (base.kind === "round") {
+    return base.mm;
+  }
+  return Math.max(base.widthMm, base.lengthMm);
+}
+
+function directionalRadiusInches(
+  base: BaseShape,
+  rotDeg: number,
+  dx: number,
+  dy: number
+): number {
+  if (base.kind === "round") {
+    return (base.mm * 0.5) / MM_PER_INCH;
+  }
+
+  const rx = (base.widthMm * 0.5) / MM_PER_INCH;
+  const ry = (base.lengthMm * 0.5) / MM_PER_INCH;
+  if (Math.hypot(dx, dy) < 1e-9) {
+    return Math.min(rx, ry);
+  }
+
+  const theta = Math.atan2(dy, dx) - (rotDeg * Math.PI) / 180;
+  const denom = Math.hypot(ry * Math.cos(theta), rx * Math.sin(theta));
+  if (denom > 1e-9) {
+    return (rx * ry) / denom;
+  }
+  return Math.min(rx, ry);
+}
+
+/**
+ * Base-edge-to-base-edge distance in inches (`Math.max(0, hypot(dx, dy) - rA - rB)`
+ * for round bases, extending to 3D distance whenever Z elevations differ).
+ */
+export function measureBaseEdgeDistanceInches(
+  profileA: UnitProfile,
+  stateA: UnitState,
+  profileB: UnitProfile,
+  stateB: UnitState
+): number {
+  if (profileA.id === profileB.id) {
+    return 0;
+  }
+
+  const dx = stateB.x - stateA.x;
+  const dy = stateB.y - stateA.y;
+  const radiusA = directionalRadiusInches(profileA.base, stateA.rot, dx, dy);
+  const radiusB = directionalRadiusInches(profileB.base, stateB.rot, -dx, -dy);
+  const gap2D = Math.max(0, Math.hypot(dx, dy) - radiusA - radiusB);
+  const dz = stateB.z - stateA.z;
+
+  if (Math.abs(dz) < 1e-6) {
+    return gap2D;
+  }
+  return Math.hypot(gap2D, dz);
+}
+
+export function isWithinBaseEdgeInches(
+  profileA: UnitProfile,
+  stateA: UnitState,
+  profileB: UnitProfile,
+  stateB: UnitState,
+  rangeInches: number
+): boolean {
+  return measureBaseEdgeDistanceInches(profileA, stateA, profileB, stateB) <= rangeInches + 1e-6;
+}
+
+export function isUnitAliveOnBoard(
+  uState: UnitState | undefined,
+  statusFlags: readonly StatusFlagDef[]
+): uState is UnitState {
+  if (!uState) {
+    return false;
+  }
+  for (const flag of statusFlags) {
+    if (flag.nonBlocking && uState.flags.includes(flag.id)) {
+      return false;
+    }
+  }
+  return !uState.flags.includes("ooa");
+}
+
+function findUnitProfileById(state: MatchState, unitId: string): UnitProfile | undefined {
+  const southMatch = state.rosters.south.profiles.find((profile) => profile.id === unitId);
+  if (southMatch) {
+    return southMatch;
+  }
+  return state.rosters.north.profiles.find((profile) => profile.id === unitId);
+}
 
 function collectPassiveTokens(profile: UnitProfile, catalog?: RulesetCatalog): PassiveUnitTokens {
   const ids = new Set<string>();
@@ -54,63 +190,96 @@ function collectPassiveTokens(profile: UnitProfile, catalog?: RulesetCatalog): P
   const advancementNames = new Set<string>();
   let grailDevoteeCount = 0;
 
-  const push = (id?: string, name?: string) => {
+  const pushToken = (id?: string, name?: string) => {
     if (id) {
-      const low = normId(id);
-      if (low) {
-        ids.add(low);
-        if (low.startsWith("ij_")) ids.add(`in_${low.slice(3)}`);
-        names.add(normPassiveName(id));
+      const loweredId = normalizeId(id);
+      if (loweredId) {
+        ids.add(loweredId);
+        if (loweredId.startsWith("ij_")) {
+          ids.add(`in_${loweredId.slice(3)}`);
+        }
+        names.add(normalizePassiveName(id));
       }
     }
     if (name) {
-      const n = normPassiveName(name);
-      if (n) names.add(n);
+      const normalizedName = normalizePassiveName(name);
+      if (normalizedName) {
+        names.add(normalizedName);
+      }
     }
   };
 
   if (profile.modelId && catalog) {
     const catModel = resolveCatalogModel(catalog, profile.modelId);
     if (catModel) {
-      for (const aid of catModel.abilityIds ?? []) {
-        if (PAID_UNIT_UPGRADE_ID_SET.has(aid.toLowerCase()) && !isUnitUpgradePurchased(profile, aid, catalog)) continue;
-        push(aid, catalog.abilities[aid]?.name);
+      for (const abilityId of catModel.abilityIds ?? []) {
+        const isUnpurchasedPaidUpgrade =
+          PAID_UNIT_UPGRADE_ID_SET.has(abilityId.toLowerCase()) &&
+          !isUnitUpgradePurchased(profile, abilityId, catalog);
+        if (isUnpurchasedPaidUpgrade) {
+          continue;
+        }
+        pushToken(abilityId, catalog.abilities[abilityId]?.name);
       }
-      for (const eid of catModel.innateEquipment ?? []) {
-        const canon = resolveCanonicalEquipmentId(catalog, eid) ?? eid;
-        push(eid, catalog.equipment[canon]?.name);
-        push(canon);
+      for (const equipId of catModel.innateEquipment ?? []) {
+        const canonicalId = resolveCanonicalEquipmentId(catalog, equipId) ?? equipId;
+        pushToken(equipId, catalog.equipment[canonicalId]?.name);
+        pushToken(canonicalId);
       }
     }
   }
 
-  for (const ab of profile.abilities ?? []) push(ab, ab);
-  for (const eq of profile.equipment ?? []) {
-    const canon = catalog ? resolveCanonicalEquipmentId(catalog, eq) ?? eq : eq;
-    push(eq, eq);
-    if (canon !== eq) push(canon);
-    if (normId(canon) === "eq_graildevotee" || normPassiveName(eq) === "grail devotee") grailDevoteeCount += 1;
+  for (const ability of profile.abilities ?? []) {
+    pushToken(ability, ability);
+  }
+
+  for (const equip of profile.equipment ?? []) {
+    const canonicalId = catalog ? resolveCanonicalEquipmentId(catalog, equip) ?? equip : equip;
+    pushToken(equip, equip);
+    if (canonicalId !== equip) {
+      pushToken(canonicalId);
+    }
+    if (normalizeId(canonicalId) === "eq_graildevotee" || normalizePassiveName(equip) === "grail devotee") {
+      grailDevoteeCount += 1;
+    }
   }
 
   const loadout = profile.loadout;
   if (loadout) {
-    for (const inj of loadout.injuries ?? []) push(inj.id, inj.name);
-    for (const ab of loadout.abilities ?? []) push(ab.id, ab.name);
-    for (const up of loadout.upgrades ?? []) push(up.id, up.name);
-    for (const adv of loadout.advancements ?? []) {
-      push(adv.id, adv.name);
-      const low = normId(adv.id);
-      if (low) advancementIds.add(low);
-      const n = normPassiveName(adv.name);
-      if (n) advancementNames.add(n);
+    for (const injury of loadout.injuries ?? []) {
+      pushToken(injury.id, injury.name);
     }
-    for (const eq of loadout.equipment ?? []) {
-      const canon = catalog ? resolveCanonicalEquipmentId(catalog, eq.id) ?? eq.id : eq.id;
-      push(eq.id, eq.name);
-      if (canon !== eq.id) push(canon);
-      for (const aid of eq.abilityIds ?? []) push(aid, catalog?.abilities[aid]?.name);
-      if (normId(canon) === "eq_graildevotee" || normPassiveName(eq.name) === "grail devotee") {
-        grailDevoteeCount += Math.max(1, Math.round(eq.count ?? 1));
+    for (const ability of loadout.abilities ?? []) {
+      pushToken(ability.id, ability.name);
+    }
+    for (const upgrade of loadout.upgrades ?? []) {
+      pushToken(upgrade.id, upgrade.name);
+    }
+    for (const advancement of loadout.advancements ?? []) {
+      pushToken(advancement.id, advancement.name);
+      const loweredAdvId = normalizeId(advancement.id);
+      if (loweredAdvId) {
+        advancementIds.add(loweredAdvId);
+      }
+      const normalizedAdvName = normalizePassiveName(advancement.name);
+      if (normalizedAdvName) {
+        advancementNames.add(normalizedAdvName);
+      }
+    }
+    for (const equip of loadout.equipment ?? []) {
+      const canonicalId = catalog ? resolveCanonicalEquipmentId(catalog, equip.id) ?? equip.id : equip.id;
+      pushToken(equip.id, equip.name);
+      if (canonicalId !== equip.id) {
+        pushToken(canonicalId);
+      }
+      for (const abilityId of equip.abilityIds ?? []) {
+        pushToken(abilityId, catalog?.abilities[abilityId]?.name);
+      }
+      if (
+        normalizeId(canonicalId) === "eq_graildevotee" ||
+        normalizePassiveName(equip.name) === "grail devotee"
+      ) {
+        grailDevoteeCount += Math.max(1, Math.round(equip.count ?? 1));
       }
     }
   }
@@ -125,71 +294,131 @@ function collectPassiveTokens(profile: UnitProfile, catalog?: RulesetCatalog): P
   };
 }
 
-function hasAny(t: PassiveUnitTokens, targetIds: readonly string[], targetNames: readonly string[]): boolean {
-  for (const id of targetIds) if (t.ids.has(id)) return true;
-  for (const nm of targetNames) if (t.names.has(nm)) return true;
+function hasAnyToken(
+  tokens: PassiveUnitTokens,
+  targetIds: readonly string[],
+  targetNames: readonly string[]
+): boolean {
+  for (const id of targetIds) {
+    if (tokens.ids.has(id)) {
+      return true;
+    }
+  }
+  for (const name of targetNames) {
+    if (tokens.names.has(name)) {
+      return true;
+    }
+  }
   return false;
 }
 
-function collectDefenderBaseInjuryTerms(
-  tgt: PassiveUnitTokens,
-  hazard: { hasFire: boolean; hasGas: boolean }
-): { terms: PassiveModifierTerm[]; hasAlchemistArmour: boolean } {
-  const terms: PassiveModifierTerm[] = [];
-  if (hasAny(tgt, ["in_chestwound", "in_chest"], ["chest wound"])) {
-    terms.push({ label: "Chest Wound", value: 1 });
-  }
-  if (hasAny(tgt, ["ab_artificialbody", "ab_artificiallife"], ["artificial life", "artificial body"])) {
-    terms.push({ label: "Artificial Life", value: -1 });
-  }
-  if (hasAny(tgt, ["eq_lessermarkofcain"], ["lesser mark of cain"])) {
-    terms.push({ label: "Lesser Mark of Cain", value: -1 });
-  }
-  if (!hazard.hasFire && !tgt.hasHellflyHost && hasAny(tgt, ["ab_undeadfortitude"], ["undead fortitude"])) {
-    terms.push({ label: "Undead Fortitude", value: -1 });
-  }
-  if (!hazard.hasFire && hasAny(tgt, ["ab_plagueriddenflesh"], ["plague ridden flesh"])) {
-    terms.push({ label: "Plague-Ridden Flesh", value: -2 });
-  }
-  if (hazard.hasGas && hasAny(tgt, ["ab_abioticlife"], ["abiotic life"])) {
-    terms.push({ label: "Abiotic Life vs GAS", value: -1 });
-  }
-  const hasAlchemistArmour = hasAny(tgt, ["eq_alchemistarmour"], ["alchemist armour", "alchemist armor"]);
-  return { terms, hasAlchemistArmour };
+/* ============================================================================
+ * Cross-Faction Armoury: Musical Instrument (4.0" Non-Cumulative +1D Dash)
+ * ========================================================================== */
+
+export function unitHasMusicalInstrumentPassive(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  const tokens = collectPassiveTokens(profile, catalog);
+  return hasAnyToken(
+    tokens,
+    ["eq_musicalinstrument", "ab_fanfare", "ab_angelicfanfare"],
+    ["musical instrument", "fanfare", "angelic fanfare"]
+  );
 }
 
-export function unitHasSevereNerveDamage(profile: UnitProfile, catalog?: RulesetCatalog): boolean {
-  return hasAny(collectPassiveTokens(profile, catalog), ["in_severenervedamage", "in_severe"], ["severe nerve damage"]);
+/**
+ * Finds the nearest standing friendly carrier of Musical Instrument / Fanfare within
+ * `maxRadiusInches` (default `4.0"` base-edge, including self). Non-cumulative by design.
+ */
+export function findNearbyMusicalInstrumentCarrier(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  unitId: string,
+  maxRadiusInches = 4.0
+): NearbyFriendlyMatch | null {
+  const profile = findUnitProfileById(state, unitId);
+  const unitState = state.units[unitId];
+  if (!profile || !isUnitAliveOnBoard(unitState, ruleset.statusFlags)) {
+    return null;
+  }
+
+  let nearest: NearbyFriendlyMatch | null = null;
+  for (const friend of state.rosters[profile.side].profiles) {
+    const friendState = state.units[friend.id];
+    if (!isUnitAliveOnBoard(friendState, ruleset.statusFlags)) {
+      continue;
+    }
+    if (friendState.flags.includes("down")) {
+      continue;
+    }
+    if (!unitHasMusicalInstrumentPassive(friend, ruleset.catalog)) {
+      continue;
+    }
+
+    const gapInches = measureBaseEdgeDistanceInches(profile, unitState, friend, friendState);
+    if (gapInches <= maxRadiusInches + 1e-6 && (!nearest || gapInches < nearest.gapInches)) {
+      nearest = {
+        unitId: friend.id,
+        code: friend.code,
+        name: friend.name,
+        side: friend.side,
+        gapInches,
+      };
+    }
+  }
+
+  return nearest;
 }
 
-export function unitGrantsStrongKeyword(profile: UnitProfile, catalog?: RulesetCatalog): boolean {
-  return hasAny(
+/* ============================================================================
+ * Standalone Cross-Faction Passive Predicates
+ * ========================================================================== */
+
+export function unitHasSevereNerveDamage(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  return hasAnyToken(
+    collectPassiveTokens(profile, catalog),
+    ["in_severenervedamage", "in_severe"],
+    ["severe nerve damage"]
+  );
+}
+
+export function unitGrantsStrongKeyword(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  return hasAnyToken(
     collectPassiveTokens(profile, catalog),
     ["sk_strengthofsamson", "eq_lockofsamsonshair"],
     ["strength of samson", "lock of samson s hair", "lock of samsons hair"]
   );
 }
 
-export function unitHasApollyonsEmber(profile: UnitProfile, catalog?: RulesetCatalog): boolean {
-  return hasAny(collectPassiveTokens(profile, catalog), ["eq_apollyonsember"], ["apollyon s ember", "apollyons ember"]);
-}
-
-export function evaluatePassiveDashModifiers(
+export function unitHasApollyonsEmber(
   profile: UnitProfile,
   catalog?: RulesetCatalog
-): { diceMod: number; badges: string[] } {
-  const t = collectPassiveTokens(profile, catalog);
-  let diceMod = 0;
-  const badges: string[] = [];
-  if (hasAny(t, ["in_legwound", "in_leg"], ["leg wound"])) {
-    diceMod -= 1;
-    badges.push("🦵 Leg Wound −1D");
-  }
-  if (hasAny(t, ["sk_sprinter"], ["sprinter"])) {
-    diceMod += 1;
-    badges.push("🏃 Sprinter +1D");
-  }
-  return { diceMod, badges };
+): boolean {
+  return hasAnyToken(
+    collectPassiveTokens(profile, catalog),
+    ["eq_apollyonsember"],
+    ["apollyon s ember", "apollyons ember"]
+  );
+}
+
+export function getElevatedRangedDiceBonus(
+  attackerProfile: UnitProfile,
+  catalog?: RulesetCatalog
+): number {
+  const hasSnipersNest = hasAnyToken(
+    collectPassiveTokens(attackerProfile, catalog),
+    ["sk_snipersnest"],
+    ["sniper s nest", "snipers nest"]
+  );
+  return hasSnipersNest ? 2 : 1;
 }
 
 export function isRifleEligibleForSniperScope(input: {
@@ -201,16 +430,40 @@ export function isRifleEligibleForSniperScope(input: {
   hasPistol?: boolean;
   hasShotgun?: boolean;
 }): boolean {
-  return Boolean(
-    input.isRangedAttack &&
-      !input.isGrenade &&
-      !input.isPistolInMelee &&
-      !input.hasPistol &&
-      !input.hasShotgun &&
-      input.category !== "grenade" &&
-      input.category !== "spell" &&
-      input.shortLabel.toLowerCase().includes("rifle")
-  );
+  if (!input.isRangedAttack) {
+    return false;
+  }
+  if (input.isGrenade || input.isPistolInMelee || input.hasPistol || input.hasShotgun) {
+    return false;
+  }
+  if (input.category === "grenade" || input.category === "spell") {
+    return false;
+  }
+  return input.shortLabel.toLowerCase().includes("rifle");
+}
+
+/* ============================================================================
+ * Dash & Ranged Keyword Modifiers
+ * ========================================================================== */
+
+export function evaluatePassiveDashModifiers(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): { diceMod: number; badges: string[] } {
+  const tokens = collectPassiveTokens(profile, catalog);
+  let diceMod = 0;
+  const badges: string[] = [];
+
+  if (hasAnyToken(tokens, ["in_legwound", "in_leg"], ["leg wound"])) {
+    diceMod -= 1;
+    badges.push("🦵 Leg Wound −1D");
+  }
+  if (hasAnyToken(tokens, ["sk_sprinter"], ["sprinter"])) {
+    diceMod += 1;
+    badges.push("🏃 Sprinter +1D");
+  }
+
+  return { diceMod, badges };
 }
 
 export function evaluatePassiveRangedKeywords(input: {
@@ -224,12 +477,14 @@ export function evaluatePassiveRangedKeywords(input: {
   hasPistol?: boolean;
   hasShotgun?: boolean;
 }): PassiveRangedKeywordFlags {
-  const t = collectPassiveTokens(input.attackerProfile, input.catalog);
-  const hasHunter = hasAny(t, ["sk_hunter"], ["hunter"]);
-  const hasSharpEyes = hasAny(t, ["sk_sharpeyes"], ["sharp eyes"]);
-  const hasEyesOfTheFly = hasAny(t, ["sk_eyesofthefly"], ["eyes of the fly"]);
+  const tokens = collectPassiveTokens(input.attackerProfile, input.catalog);
+  const hasHunter = hasAnyToken(tokens, ["sk_hunter"], ["hunter"]);
+  const hasSharpEyes = hasAnyToken(tokens, ["sk_sharpeyes"], ["sharp eyes"]);
+  const hasEyesOfTheFly = hasAnyToken(tokens, ["sk_eyesofthefly"], ["eyes of the fly"]);
   const sniperScopeApplied =
-    hasAny(t, ["eq_sniperscope"], ["sniper scope"]) && isRifleEligibleForSniperScope(input);
+    hasAnyToken(tokens, ["eq_sniperscope"], ["sniper scope"]) &&
+    isRifleEligibleForSniperScope(input);
+
   return {
     ignoreCover: input.isRangedAttack && (hasHunter || hasEyesOfTheFly),
     ignoreLongRange: input.isRangedAttack && (hasSharpEyes || hasEyesOfTheFly || sniperScopeApplied),
@@ -238,9 +493,9 @@ export function evaluatePassiveRangedKeywords(input: {
   };
 }
 
-export function getElevatedRangedDiceBonus(attackerProfile: UnitProfile, catalog?: RulesetCatalog): number {
-  return hasAny(collectPassiveTokens(attackerProfile, catalog), ["sk_snipersnest"], ["sniper s nest", "snipers nest"]) ? 2 : 1;
-}
+/* ============================================================================
+ * Attack Action Modifiers (Scars, Skills & Cross-Faction Gear)
+ * ========================================================================== */
 
 export function evaluatePassiveAttackActionModifiers(input: {
   state: MatchState;
@@ -254,49 +509,118 @@ export function evaluatePassiveAttackActionModifiers(input: {
   hasLongRangeModifier: boolean;
   attackerChargedThisActivation: boolean;
 }): PassiveModifierTerm[] {
-  const out: PassiveModifierTerm[] = [];
-  const atk = collectPassiveTokens(input.attackerProfile, input.catalog);
-  const tgt = input.targetProfile ? collectPassiveTokens(input.targetProfile, input.catalog) : null;
+  const terms: PassiveModifierTerm[] = [];
+  const attackerTokens = collectPassiveTokens(input.attackerProfile, input.catalog);
+  const targetTokens = input.targetProfile
+    ? collectPassiveTokens(input.targetProfile, input.catalog)
+    : null;
   const isTrueMelee = input.isMeleeAttack && !input.isTorture;
 
   if ((input.isRangedAttack || isTrueMelee) && input.targetProfile && input.targetState) {
     const targetActivated =
       input.targetState.flags.includes("activated") ||
       input.state.activeActivation?.unitId === input.targetProfile.id;
-    if (!targetActivated && hasAny(atk, ["sk_assassinate"], ["assassinate"])) {
-      out.push({ label: "Assassinate (Target Unactivated)", value: 1 });
+    if (!targetActivated && hasAnyToken(attackerTokens, ["sk_assassinate"], ["assassinate"])) {
+      terms.push({ label: "Assassinate (Target Unactivated)", value: 1 });
     }
   }
 
   if (isTrueMelee) {
-    if (input.attackerChargedThisActivation && hasAny(atk, ["sk_relentlesscharge"], ["relentless charge"])) {
-      out.push({ label: "Relentless Charge", value: 1 });
+    if (
+      input.attackerChargedThisActivation &&
+      hasAnyToken(attackerTokens, ["sk_relentlesscharge"], ["relentless charge"])
+    ) {
+      terms.push({ label: "Relentless Charge", value: 1 });
     }
-    if (input.targetProfile && getBaseMaxMm(input.targetProfile.base) >= 40 - 1e-3 && hasAny(atk, ["sk_davidandgoliath"], ["david and goliath"])) {
-      out.push({ label: "David and Goliath (≥40mm)", value: 1 });
+
+    if (
+      input.targetProfile &&
+      getBaseMaxMm(input.targetProfile.base) >= 40 - 1e-3 &&
+      hasAnyToken(attackerTokens, ["sk_davidandgoliath"], ["david and goliath"])
+    ) {
+      terms.push({ label: "David and Goliath (≥40mm)", value: 1 });
     }
-    if (input.targetState?.flags.includes("down") && hasAny(atk, ["sk_sadistic"], ["sadistic"])) {
-      out.push({ label: "Sadistic (vs Down)", value: 1 });
+
+    if (
+      input.targetState?.flags.includes("down") &&
+      hasAnyToken(attackerTokens, ["sk_sadistic"], ["sadistic"])
+    ) {
+      terms.push({ label: "Sadistic (vs Down)", value: 1 });
     }
-    if (tgt && hasAny(tgt, ["sk_parry"], ["parry"])) {
-      out.push({ label: "Parry (Target)", value: -1 });
+
+    if (targetTokens && hasAnyToken(targetTokens, ["sk_parry"], ["parry"])) {
+      terms.push({ label: "Parry (Target)", value: -1 });
     }
   }
 
-  if (input.isRangedAttack && tgt) {
-    if (hasAny(tgt, ["sk_dodge"], ["dodge"])) out.push({ label: "Dodge (Target)", value: -1 });
-    if (hasAny(tgt, ["sk_knightoftheflies"], ["knight of the flies"])) {
-      out.push({ label: "Knight of the Flies (Target)", value: -1 });
+  if (input.isRangedAttack && targetTokens) {
+    if (hasAnyToken(targetTokens, ["sk_dodge"], ["dodge"])) {
+      terms.push({ label: "Dodge (Target)", value: -1 });
     }
+    if (hasAnyToken(targetTokens, ["sk_knightoftheflies"], ["knight of the flies"])) {
+      terms.push({ label: "Knight of the Flies (Target)", value: -1 });
+    }
+
     const targetHasShadowStalker =
-      hasAny(tgt, ["sk_shadowstalker"], ["shadow stalker"]) ||
-      tgt.advancementIds.has("sk_shadowwalker") ||
-      tgt.advancementNames.has("shadow walker");
+      hasAnyToken(targetTokens, ["sk_shadowstalker"], ["shadow stalker"]) ||
+      targetTokens.advancementIds.has("sk_shadowwalker") ||
+      targetTokens.advancementNames.has("shadow walker");
     if (input.hasLongRangeModifier && targetHasShadowStalker) {
-      out.push({ label: "Shadow Stalker (Long Range)", value: -1 });
+      terms.push({ label: "Shadow Stalker (Long Range)", value: -1 });
     }
   }
-  return out;
+
+  return terms;
+}
+
+/* ============================================================================
+ * Combat & Environmental Injury Modifiers
+ * ========================================================================== */
+
+function collectDefenderBaseInjuryTerms(
+  targetTokens: PassiveUnitTokens,
+  hazard: { hasFire: boolean; hasGas: boolean }
+): { terms: PassiveModifierTerm[]; hasAlchemistArmour: boolean } {
+  const terms: PassiveModifierTerm[] = [];
+
+  if (hasAnyToken(targetTokens, ["in_chestwound", "in_chest"], ["chest wound"])) {
+    terms.push({ label: "Chest Wound", value: 1 });
+  }
+  if (
+    hasAnyToken(
+      targetTokens,
+      ["ab_artificialbody", "ab_artificiallife"],
+      ["artificial life", "artificial body"]
+    )
+  ) {
+    terms.push({ label: "Artificial Life", value: -1 });
+  }
+  if (hasAnyToken(targetTokens, ["eq_lessermarkofcain"], ["lesser mark of cain"])) {
+    terms.push({ label: "Lesser Mark of Cain", value: -1 });
+  }
+  if (
+    !hazard.hasFire &&
+    !targetTokens.hasHellflyHost &&
+    hasAnyToken(targetTokens, ["ab_undeadfortitude"], ["undead fortitude"])
+  ) {
+    terms.push({ label: "Undead Fortitude", value: -1 });
+  }
+  if (
+    !hazard.hasFire &&
+    hasAnyToken(targetTokens, ["ab_plagueriddenflesh"], ["plague ridden flesh"])
+  ) {
+    terms.push({ label: "Plague-Ridden Flesh", value: -2 });
+  }
+  if (hazard.hasGas && hasAnyToken(targetTokens, ["ab_abioticlife"], ["abiotic life"])) {
+    terms.push({ label: "Abiotic Life vs GAS", value: -1 });
+  }
+
+  const hasAlchemistArmour = hasAnyToken(
+    targetTokens,
+    ["eq_alchemistarmour"],
+    ["alchemist armour", "alchemist armor"]
+  );
+  return { terms, hasAlchemistArmour };
 }
 
 export function evaluatePassiveCombatInjuryModifiers(input: {
@@ -313,45 +637,75 @@ export function evaluatePassiveCombatInjuryModifiers(input: {
   hasFire: boolean;
   hasGas: boolean;
 }): PassiveCombatInjuryResult {
-  const atk = collectPassiveTokens(input.attackerProfile, input.catalog);
-  const tgt = collectPassiveTokens(input.targetProfile, input.catalog);
+  const attackerTokens = collectPassiveTokens(input.attackerProfile, input.catalog);
+  const targetTokens = collectPassiveTokens(input.targetProfile, input.catalog);
   const injuryDiceTerms: PassiveModifierTerm[] = [];
   let flatInjuryMod = 0;
   const flatInjuryLabels: string[] = [];
 
   const isTrueMelee = input.isMeleeAttack && !input.isTorture;
   const addsMeleeFire =
-    isTrueMelee && hasAny(atk, ["eq_apollyonsember"], ["apollyon s ember", "apollyons ember"]);
+    isTrueMelee &&
+    hasAnyToken(attackerTokens, ["eq_apollyonsember"], ["apollyon s ember", "apollyons ember"]);
   const effectiveHasFire = input.hasFire || addsMeleeFire;
 
   if (isTrueMelee) {
-    if (input.isWeaponMeleeAttack && hasAny(atk, ["sk_strengthofsamson"], ["strength of samson"])) {
+    if (
+      input.isWeaponMeleeAttack &&
+      hasAnyToken(attackerTokens, ["sk_strengthofsamson"], ["strength of samson"])
+    ) {
       injuryDiceTerms.push({ label: "Strength of Samson", value: 1 });
     }
-    if (hasAny(atk, ["eq_lockofsamsonshair"], ["lock of samson s hair", "lock of samsons hair"])) {
+    if (
+      hasAnyToken(
+        attackerTokens,
+        ["eq_lockofsamsonshair"],
+        ["lock of samson s hair", "lock of samsons hair"]
+      )
+    ) {
       injuryDiceTerms.push({ label: "Lock of Samson's Hair", value: 1 });
     }
-    if (input.targetState.flags.includes("down") && hasAny(atk, ["sk_sadistic"], ["sadistic"])) {
+    if (
+      input.targetState.flags.includes("down") &&
+      hasAnyToken(attackerTokens, ["sk_sadistic"], ["sadistic"])
+    ) {
       injuryDiceTerms.push({ label: "Sadistic (vs Down)", value: 1 });
     }
-    if (input.targetProfile.side !== input.attackerProfile.side && hasAny(atk, ["sk_regicidal"], ["regicidal"])) {
-      if (input.targetKws.has("ELITE")) injuryDiceTerms.push({ label: "Regicidal (vs ELITE)", value: 1 });
+    if (
+      input.targetProfile.side !== input.attackerProfile.side &&
+      hasAnyToken(attackerTokens, ["sk_regicidal"], ["regicidal"])
+    ) {
+      if (input.targetKws.has("ELITE")) {
+        injuryDiceTerms.push({ label: "Regicidal (vs ELITE)", value: 1 });
+      }
       if (input.targetKws.has("LEADER")) {
         flatInjuryMod += 1;
         flatInjuryLabels.push("Regicidal (vs LEADER, +1)");
       }
     }
-    if (atk.grailDevoteeCount > 0) {
-      flatInjuryMod += atk.grailDevoteeCount;
-      flatInjuryLabels.push(`Grail Devotee x${atk.grailDevoteeCount} (+${atk.grailDevoteeCount})`);
+    if (attackerTokens.grailDevoteeCount > 0) {
+      flatInjuryMod += attackerTokens.grailDevoteeCount;
+      flatInjuryLabels.push(
+        `Grail Devotee x${attackerTokens.grailDevoteeCount} (+${attackerTokens.grailDevoteeCount})`
+      );
     }
   }
 
   const critIgnoreArmour =
-    input.isRangedAttack && hasAny(atk, ["sk_headshot"], ["headshot", "head shot"]);
-  const defBase = collectDefenderBaseInjuryTerms(tgt, { hasFire: effectiveHasFire, hasGas: input.hasGas });
-  injuryDiceTerms.push(...defBase.terms);
-  if (defBase.hasAlchemistArmour && !input.isSpellAttack && (effectiveHasFire || input.hasGas)) {
+    input.isRangedAttack &&
+    hasAnyToken(attackerTokens, ["sk_headshot"], ["headshot", "head shot"]);
+
+  const defenderBase = collectDefenderBaseInjuryTerms(targetTokens, {
+    hasFire: effectiveHasFire,
+    hasGas: input.hasGas,
+  });
+  injuryDiceTerms.push(...defenderBase.terms);
+
+  if (
+    defenderBase.hasAlchemistArmour &&
+    !input.isSpellAttack &&
+    (effectiveHasFire || input.hasGas)
+  ) {
     injuryDiceTerms.push({ label: "Alchemist Armour vs FIRE/GAS", value: -1 });
   }
 
@@ -361,8 +715,8 @@ export function evaluatePassiveCombatInjuryModifiers(input: {
     flatInjuryLabels,
     addsMeleeFire,
     critIgnoreArmour,
-    negatesFire: defBase.hasAlchemistArmour,
-    negatesGas: defBase.hasAlchemistArmour,
+    negatesFire: defenderBase.hasAlchemistArmour,
+    negatesGas: defenderBase.hasAlchemistArmour,
   };
 }
 
@@ -373,11 +727,21 @@ export function evaluatePassiveEnvironmentalInjuryModifiers(
 ): PassiveEnvironmentalInjuryResult {
   const { terms, hasAlchemistArmour } = collectDefenderBaseInjuryTerms(
     collectPassiveTokens(profile, catalog),
-    { hasFire: Boolean(hazard.hasFire), hasGas: Boolean(hazard.hasGas) }
+    {
+      hasFire: Boolean(hazard.hasFire),
+      hasGas: Boolean(hazard.hasGas),
+    }
   );
+
+  const injuryDiceMod = terms.reduce((sum, term) => sum + term.value, 0);
+  const badges = terms.map((term) => {
+    const sign = term.value > 0 ? "+" : "";
+    return `${term.label} ${sign}${term.value} InjD`;
+  });
+
   return {
-    injuryDiceMod: terms.reduce((s, t) => s + t.value, 0),
-    badges: terms.map((t) => `${t.label} ${t.value > 0 ? "+" : ""}${t.value} InjD`),
+    injuryDiceMod,
+    badges,
     negatesFire: hasAlchemistArmour,
     negatesGas: hasAlchemistArmour,
   };

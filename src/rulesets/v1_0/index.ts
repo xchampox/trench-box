@@ -1813,6 +1813,7 @@ export * from "./matchFuzzer";
 export * from "./bugReport";
 export * from "./sparringController";
 export * from "./provingGrounds";
+export * from "./passiveModifiers";
 export * from "./factions/courtPassives";
-export * from "./factions/courtOtherSinsPassives";
 export * from "./factions/blackGrailPassives";
+export * from "./factions/ironSultanatePassives";

@@ -47,7 +47,7 @@ import { evaluatePassiveEnvironmentalInjuryModifiers } from "./passiveModifiers"
 import {
   evaluateCourtOtherSinsSuccessRollPenalty,
   findOpposingPenetratingGazeSaint,
-} from "./factions/courtOtherSinsPassives";
+} from "./factions/courtPassives";
 import {
   evaluateBlackGrailInjuryModifiers,
   findOpposingMaddeningBuzzingBearer,
@@ -55,6 +55,11 @@ import {
   unitHasCompoundEyesHelmet,
   unitHasFrighteningSpeed,
 } from "./factions/blackGrailPassives";
+import {
+  evaluateIronSultanateEnvironmentalInjuryModifiers,
+  unitHasGures,
+  unitHasIronWallSapperCorpsClimbBonus,
+} from "./factions/ironSultanatePassives";
 
 /* ============================================================================
  * Trench Crusade v1.1 Verticality & Hazard Trait Predicates
@@ -250,13 +255,21 @@ export function buildEnvironmentalTargetDefenseSpec(
     profile,
     catalog
   );
+  const sultanEnvDefense = evaluateIronSultanateEnvironmentalInjuryModifiers(
+    profile,
+    catalog
+  );
   const negatesFire =
-    isDemonic || kws.has("NEGATE FIRE") || passiveEnvDefense.negatesFire;
+    isDemonic ||
+    kws.has("NEGATE FIRE") ||
+    passiveEnvDefense.negatesFire ||
+    sultanEnvDefense.negatesFire;
   const negatesGas =
     isGolem ||
     kws.has("NEGATE GAS") ||
     tokens.ids.has("eq_gasmask") ||
-    passiveEnvDefense.negatesGas;
+    passiveEnvDefense.negatesGas ||
+    sultanEnvDefense.negatesGas;
   const negatesShrapnel =
     kws.has("NEGATE SHRAPNEL") ||
     tokens.ids.has("eq_combathelmet") ||
@@ -394,6 +407,10 @@ export function evaluateUnitStuntModifiers(
       diceMod += 1;
       badges.push("🐾 Four Paws +1D");
     }
+    if (unitHasIronWallSapperCorpsClimbBonus(state, catalog, profile)) {
+      diceMod += 1;
+      badges.push("⛏ Sapper Corps +1D");
+    }
   } else if (stuntKind === "gap_jump") {
     if (hasAthletic) {
       diceMod += 1;
@@ -450,7 +467,7 @@ export function evaluateUnitStuntModifiers(
   );
 
   const isDown = opts?.overrideIsDown ?? uState.flags.includes("down");
-  if (isDown) {
+  if (isDown && !unitHasGures(profile, catalog)) {
     diceMod -= 1;
     badges.push("⬇ Down −1D");
   }
@@ -983,6 +1000,11 @@ export function executeV1DangerousTerrain(
     ruleset.catalog,
     { hasFire: hazard.hasFire, hasGas: hazard.hasGas }
   );
+  const sultanHazard = evaluateIronSultanateEnvironmentalInjuryModifiers(
+    found.profile,
+    ruleset.catalog,
+    { hasFire: hazard.hasFire, hasGas: hazard.hasGas }
+  );
   return resolveDangerousTerrainStunt({
     rulesetDice: ruleset.dice,
     actorLabel: `[${found.profile.code}] ${found.profile.name}`,
@@ -992,7 +1014,9 @@ export function executeV1DangerousTerrain(
     actionDiceMod: mods.diceMod,
     negatesDangerousTerrain: mods.negatesDangerousTerrain,
     manualInjuryDiceMod:
-      Math.round(opts?.manualInjuryDiceMod ?? 0) + passiveHazard.injuryDiceMod,
+      Math.round(opts?.manualInjuryDiceMod ?? 0) +
+      passiveHazard.injuryDiceMod +
+      sultanHazard.injuryDiceMod,
     bloodSpentForAction: mods.actualBloodSpent,
     blessingSpentForAction: mods.actualBlessingSpent,
     defense,

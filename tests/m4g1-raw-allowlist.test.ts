@@ -1369,7 +1369,7 @@ describe("Milestone 4G-2: Datasheet Summary Hygiene, TC Ability Aliases & Quip S
         equipment: [],
         abilities: [],
         upgrades: [
-          { id: "up_alchemicalformulae_hypnoticeyes", name: "Hypnotic Eyes" },
+          { id: "up_alchemicalformulae_additionalarm", name: "Additional Arm" },
           { id: "up_custom_positive_upgrade", name: "Custom Positive Upgrade" },
         ],
         advancements: [
@@ -1384,7 +1384,7 @@ describe("Milestone 4G-2: Datasheet Summary Hygiene, TC Ability Aliases & Quip S
     });
 
     const skillNotice = notices.find((n) => n.id === "sk_dragonslayer");
-    const formulaNotice = notices.find((n) => n.id === "up_alchemicalformulae_hypnoticeyes");
+    const formulaNotice = notices.find((n) => n.id === "up_alchemicalformulae_additionalarm");
     const upgradeNotice = notices.find((n) => n.id === "up_custom_positive_upgrade");
     const injuryNotice = notices.find((n) => n.id === "in_handwound");
 

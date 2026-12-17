@@ -100,6 +100,16 @@ export const PAID_UNIT_ENTRY_UPGRADES: readonly UnitEntryUpgradeDef[] = [
       "A Grail Hound can add the INFECTION MARKERS Keyword to its Melee Attacks at a cost of +5 Ducats each.",
     forBaseModelIds: ["md_houndsoftheblackgrail"],
   },
+  {
+    id: "ab_janissaryveteran",
+    name: "Janissary Veteran",
+    cost: 5,
+    currency: "ducats",
+    addedKeywords: [],
+    rulesText:
+      'You can make the Yüzbaşı a Janissary Veteran with the Mehterân ability (+1 DICE to Dash within 4" of a Musical Instrument or Regimental Kaşık) at a cost of +5 Ducats.',
+    forBaseModelIds: ["md_yuzbasicaptain", "md_silahdar"],
+  },
 ];
 
 export const PAID_UNIT_UPGRADE_ID_SET: ReadonlySet<string> = new Set(
@@ -608,6 +618,9 @@ export function resolveEffectiveUnitKeywords(
     if (eqLow === "eq_compoundeyeshelmet" || eqNorm === "compound eyes helmet") {
       out.add("NEGATE SHRAPNEL");
     }
+    if (eqLow === "eq_fireshield" || eqNorm === "fire shield") {
+      out.add("NEGATE FIRE");
+    }
   }
   for (const upRef of profile.loadout?.upgrades ?? []) {
     const upLow = upRef.id.trim().toLowerCase();
@@ -617,6 +630,28 @@ export function resolveEffectiveUnitKeywords(
     }
     if (upLow === "up_plagueknightrankofferocity" || upNorm === "knight of twin cleavers") {
       out.add("IGNORE OFF-HAND WEAPON");
+    }
+    if (upLow === "up_alchemicalformulae_elementalresistance" || upNorm === "elemental resistance") {
+      out.add("NEGATE FIRE");
+      out.add("NEGATE GAS");
+    }
+    if (upLow === "up_alchemicalformulae_regenerativetissue" || upNorm === "regenerative tissue") {
+      out.add("REGENERATE 1");
+    }
+    if (upLow === "up_alchemicalformulae_inhumanstrength" || upNorm === "inhuman strength") {
+      out.add("STRONG");
+    }
+    if (upLow === "up_alchemicalformulae_terrifyingappearance" || upNorm === "terrifying appearance") {
+      out.add("FEAR");
+    }
+    if (upLow === "up_alchemicalformulae_massivesize" || upNorm === "massive size") {
+      out.add("TOUGH");
+    }
+    if (upLow === "up_alchemicalformulae_wings" || upNorm === "wings") {
+      out.add("FLYING");
+    }
+    if (upLow === "up_philosophypoetryandtheology" || upNorm === "philosophy poetry and theology") {
+      out.add("NEGATE FEAR");
     }
   }
 
@@ -632,14 +667,30 @@ export function resolveEffectiveUnitKeywords(
     if (advLow === "sk_eyesofthefly" || advNorm === "eyes of the fly") {
       hasEyesOfTheFly = true;
     }
+    if (advLow === "sk_janissarytraining" || advNorm === "janissary training") {
+      out.add("IGNORE OFF-HAND WEAPON");
+    }
   }
   for (const abStr of profile.abilities ?? []) {
+    const abLow = abStr.trim().toLowerCase();
     const abNorm = normText(abStr);
-    if (abStr.trim().toLowerCase() === "sk_strengthofsamson" || abNorm === "strength of samson") {
+    if (abLow === "sk_strengthofsamson" || abNorm === "strength of samson") {
       hasStrengthOfSamson = true;
     }
-    if (abStr.trim().toLowerCase() === "sk_eyesofthefly" || abNorm === "eyes of the fly") {
+    if (abLow === "sk_eyesofthefly" || abNorm === "eyes of the fly") {
       hasEyesOfTheFly = true;
+    }
+    if (abLow === "sk_janissarytraining" || abNorm === "janissary training") {
+      out.add("IGNORE OFF-HAND WEAPON");
+    }
+    if (abLow === "ab_philosophypoetryandtheology" || abLow === "up_philosophypoetryandtheology" || abNorm === "philosophy poetry and theology") {
+      out.add("NEGATE FEAR");
+    }
+  }
+  for (const abRef of profile.loadout?.abilities ?? []) {
+    const abLow = abRef.id.trim().toLowerCase();
+    if (abLow === "ab_philosophypoetryandtheology" || abLow === "up_philosophypoetryandtheology" || normText(abRef.name) === "philosophy poetry and theology") {
+      out.add("NEGATE FEAR");
     }
   }
   if (hasStrengthOfSamson || hasLockOfSamsonsHair) {
@@ -697,6 +748,21 @@ export function resolveEffectiveUnitKeywords(
     !out.has("MERCENARY")
   ) {
     out.add("BLOCK");
+  }
+
+  // Iron Sultanate sub-faction innate keywords (Janissary Officers ELITE, Fāris ELITE, Sipahi SULTANATE instead of MERCENARY)
+  const rawModelLow = profile.modelId?.trim().toLowerCase() ?? "";
+  if (
+    rawModelLow === "md_janissaries_mv_officer" ||
+    rawModelLow === "md_faris" ||
+    (baseId === "md_janissaries" &&
+      factionId === "fc_ironsultanate_fv_defendersoftheironwall")
+  ) {
+    out.add("ELITE");
+  }
+  if (rawModelLow === "md_sipahi" || rawModelLow === "md_mamlukfaris_mv_sipahi") {
+    out.add("SULTANATE");
+    out.delete("MERCENARY");
   }
 
   // Martyrdom Pills active on board (`<= 32mm` base, Rulebook p. 40) -> NEGATE FEAR
@@ -1044,6 +1110,57 @@ export function evaluateStipulationEligibility(input: {
       };
     }
 
+    // Iron Sultanate Battlekit restrictions (v1.1 Compendium pp. 15-19, 25)
+    const rawMid = profile.modelId?.trim().toLowerCase() ?? "";
+    if (
+      factionId === "fc_ironsultanate_fv_defendersoftheironwall" &&
+      (lowerItemId === "eq_cloakofalamut" || lowerItemId === "eq_windamulet")
+    ) {
+      return {
+        eligible: false,
+        reason: "Far from the Sublime Gate forbids Cloak of Alamut and Wind Amulet.",
+      };
+    }
+    if (
+      (rawMid === "md_dervish" || rawMid === "md_janissaries_mv_dervish") &&
+      lowerItemId === "eq_reinforcedarmour"
+    ) {
+      return {
+        eligible: false,
+        reason: "Dervishes cannot wear Reinforced Armour.",
+      };
+    }
+    if (
+      baseId === "md_lionsofjabir" &&
+      itemCategory !== "armour" &&
+      lowerItemId !== "eq_windamulet"
+    ) {
+      return {
+        eligible: false,
+        reason: "Lions of Jabir can only equip Armour and/or a Wind Amulet.",
+      };
+    }
+    if (baseId === "md_brazenbull") {
+      if (lowerItemId === "eq_shovel") {
+        return {
+          eligible: false,
+          reason: "Brazen Bulls cannot equip a standard Shovel (use Marid Shovel).",
+        };
+      }
+      if (itemCategory === "ranged" || itemCategory === "melee") {
+        const catEq = catalog.equipment[lowerItemId];
+        const eqKws = [...(catEq?.keywords ?? []), ...(catEq?.modifiers ?? [])].map((k) =>
+          k.trim().toUpperCase()
+        );
+        if (!eqKws.includes("HEAVY")) {
+          return {
+            eligible: false,
+            reason: "Brazen Bulls may only equip Weapons with the HEAVY Keyword.",
+          };
+        }
+      }
+    }
+
     // Bayonet requires an equipped Ranged weapon with Bayonet Lug
     if (lowerItemId === "eq_bayonet") {
       const hasLug = (profile.loadout?.equipment ?? []).some((eq) => {
@@ -1088,6 +1205,28 @@ export function evaluateStipulationEligibility(input: {
       if (!hasMachineArmour) {
         return { eligible: false, reason: s };
       }
+      continue;
+    }
+
+    // Defenders of the Iron Wall Silahdar may equip Alaybozan (Compendium p. 19)
+    const rawOnlyMid = profile.modelId?.trim().toLowerCase() ?? "";
+    if (
+      lowerItemId === "eq_alaybozan" &&
+      (rawOnlyMid === "md_silahdar" || rawOnlyMid === "md_yuzbasicaptain_mv_silahdar")
+    ) {
+      continue;
+    }
+
+    // House of Wisdom Gargantuan Size Homunculus may equip 1 Brazen Bull-only Weapon (Compendium p. 25)
+    if (
+      /brazen\s*bull/i.test(s) &&
+      (itemCategory === "ranged" || itemCategory === "melee") &&
+      (profile.loadout?.upgrades ?? []).some(
+        (u) =>
+          u.id.trim().toLowerCase() === "up_alchemicalformulae_gargantuansize" ||
+          normText(u.name) === "gargantuan size"
+      )
+    ) {
       continue;
     }
 
@@ -2833,11 +2972,26 @@ export function validateWarbandRoster(input: {
   }
 
   // Per-model recruitment limits ("1", "0-1", "0-2", etc.)
+  const sultanateLimitOverride = (modelId: string): string | undefined => {
+    const mid = modelId.toLowerCase();
+    if (factionId === "fc_ironsultanate_fv_defendersoftheironwall") {
+      if (mid === "md_sultanatesapper") return "0-4";
+      if (mid === "md_janissaries") return "0-2";
+    }
+    if (factionId === "fc_ironsultanate_fv_houseofwisdom") {
+      if (mid === "md_jabireanalchemist") return "1-2";
+      if (mid === "md_lionsofjabir") return "0-3";
+    }
+    if (factionId === "fc_ironsultanate_fv_assassinsofalamut") {
+      if (mid === "md_sultanateassassin") return "0-2";
+    }
+    return undefined;
+  };
   for (const m of rosterPool.inFactionModels) {
     const effLimit =
       m.variantOverrides?.[factionId]?.limit !== undefined
         ? m.variantOverrides[factionId].limit
-        : m.limit;
+        : sultanateLimitOverride(m.id) ?? m.limit;
     const range = parseModelLimitRange(effLimit);
     if (!range) continue;
     const count = modelCounts.get(m.id.toLowerCase()) ?? 0;
@@ -2873,9 +3027,14 @@ export function validateWarbandRoster(input: {
   // Per-item Armoury limits
   for (const [lowId, cnt] of itemCounts.entries()) {
     const arm = armById.get(lowId);
-    if (arm && typeof arm.limit === "number" && cnt > arm.limit) {
+    const effItemLimit =
+      factionId === "fc_ironsultanate_fv_houseofwisdom" &&
+      lowId === "eq_alchemistarmour"
+        ? 2
+        : arm?.limit;
+    if (arm && typeof effItemLimit === "number" && cnt > effItemLimit) {
       rosterViolations.push(
-        `Armoury item "${arm.name}" exceeds Limit: ${arm.limit} (has ${cnt}).`
+        `Armoury item "${arm.name}" exceeds Limit: ${effItemLimit} (has ${cnt}).`
       );
     }
   }

@@ -29,8 +29,9 @@ import {
   resolveUnitEffectiveFactionId,
 } from "./loadoutRules";
 import { evaluatePassiveRangedKeywords } from "./passiveModifiers";
-import { evaluateCourtOtherSinsAttackActionModifiers } from "./factions/courtOtherSinsPassives";
+import { evaluateCourtOtherSinsAttackActionModifiers } from "./factions/courtPassives";
 import { evaluateBlackGrailAttackActionModifiers } from "./factions/blackGrailPassives";
+import { evaluateIronSultanateAttackActionModifiers } from "./factions/ironSultanatePassives";
 
 export interface MoveLoSSightlineTargetExtended extends MoveLoSSightlineTarget {
   /** Net Ranged ±DICE modifier from Court Greed/Lust/Envy/Gluttony rules evaluated at the ghost pose. */
@@ -342,7 +343,7 @@ export function computeMoveLoSSightlines(
 
     if (!best) continue;
 
-    // Mirror Court Greed/Lust/Envy/Gluttony + Black Grail Ranged ±DICE modifiers at the ghost pose for UI preview parity with combatRules.ts
+    // Mirror Court Greed/Lust/Envy/Gluttony + Black Grail + Iron Sultanate Ranged ±DICE modifiers at the ghost pose for UI preview parity with combatRules.ts
     const courtRangedModifiers =
       best.action.rollKind === "2d6"
         ? [
@@ -369,6 +370,22 @@ export function computeMoveLoSSightlines(
               isTorture: false,
               isLongRange: best.isLongRange,
             }).terms,
+            ...evaluateIronSultanateAttackActionModifiers({
+              state,
+              ruleset,
+              attackerProfile: profile,
+              attackerState: virtualObserverState,
+              targetProfile,
+              targetState,
+              weaponId: best.action.sourceId,
+              weaponSlotKey: best.action.slotKey,
+              isRangedAttack: best.action.isRangedAttack,
+              isMeleeAttack: best.action.isMeleeAttack,
+              isTorture: false,
+              isElevated: best.hasElevatedBonus,
+              targetHasCoverPenalty: best.coverEffect === "penalty",
+              mirrorWeaponAmmoAndElevatedForMoveLoS: true,
+            }),
           ]
         : [];
     const courtRangedDiceMod = courtRangedModifiers.reduce(

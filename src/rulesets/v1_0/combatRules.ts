@@ -94,8 +94,18 @@ import {
   unitHasSevereNerveDamage,
 } from "./passiveModifiers";
 import {
+  evaluateBellyOfTheBeastBloodRetaliation,
   evaluateCourtMeleeAttackModifiers,
+  evaluateCourtOtherSinsAttackActionModifiers,
+  evaluateCourtOtherSinsMeleeInjuryModifiers,
+  evaluateEaterOfTheFleshBloodHeal,
   evaluateExterminansOmniumSinGain,
+  evaluateOmniaDevorandaDownSinGain,
+  evaluateOmniaDevorandaMeleeDownSinGain,
+  evaluatePotestasNegataSinRecipients,
+  evaluateTargetWeregildStatus,
+  findOpposingPenetratingGazeSaint,
+  isAvaritianAuditActiveForAttacker,
   unitHasAnnihilator,
   unitHasExterminansOmnium,
   unitHasGloriousLight,
@@ -103,18 +113,6 @@ import {
   unitHasInfernalChallenge,
   unitIsWrathPitLocust,
 } from "./factions/courtPassives";
-import {
-  evaluateBellyOfTheBeastBloodRetaliation,
-  evaluateCourtOtherSinsAttackActionModifiers,
-  evaluateCourtOtherSinsMeleeInjuryModifiers,
-  evaluateEaterOfTheFleshBloodHeal,
-  evaluateOmniaDevorandaDownSinGain,
-  evaluateOmniaDevorandaMeleeDownSinGain,
-  evaluatePotestasNegataSinRecipients,
-  evaluateTargetWeregildStatus,
-  findOpposingPenetratingGazeSaint,
-  isAvaritianAuditActiveForAttacker,
-} from "./factions/courtOtherSinsPassives";
 import {
   attackInflictsInfectionMarkers,
   collectBlackGrailExtraMeleeKeywords,
@@ -132,6 +130,17 @@ import {
   unitHasCompoundEyesHelmet,
   unitHasCrushingBlows,
 } from "./factions/blackGrailPassives";
+import {
+  evaluateIronSultanateAttackActionModifiers,
+  evaluateIronSultanateInjuryModifiers,
+  evaluateIronSultanateSideMoraleModifiers,
+  resolveIronSultanateInnateMeleeProfile,
+  resolveUnboundSultanateJezzailAmmoId,
+  unitHasGures,
+  unitHasHomunculusAdditionalArmMultiFight,
+  unitHasMarksmanshipOfIronWall,
+  unitHasTakwinAnqaBird,
+} from "./factions/ironSultanatePassives";
 
 /* ============================================================================
  * Keyword Parsing & Unit Lookup Helpers
@@ -629,14 +638,28 @@ export function extractUnitCombatActions(
     catalog,
     chargedThisActivation
   );
+  const sultanInnateMelee = resolveIronSultanateInnateMeleeProfile(
+    profile,
+    catalog
+  );
+
+  const hasRealMeleeWeapon = (profile.loadout?.equipment ?? []).some((ref) => {
+    const lid = ref.id.trim().toLowerCase();
+    if (lid === "eq_unarmed_nopenalty") return false;
+    const eq = catalog.equipment[lid];
+    return Boolean(eq && (eq.category.toLowerCase() === "melee" || eq.meleeCapable));
+  });
 
   for (let idx = 0; idx < (profile.loadout?.equipment ?? []).length; idx++) {
     const ref = profile.loadout!.equipment[idx];
     const lowId = ref.id.trim().toLowerCase();
-    // Ignore synthetic Trench Companion unarmed stub on Pit Locust or units with bespoke Black Grail innate melee profiles
+    // Ignore synthetic Trench Companion unarmed stub on Pit Locust, bespoke Black Grail innate melee profiles,
+    // or a Homunculus carrying real Melee Weapons (Compendium p. 25: cannot use Pummelling Blows if armed with Melee Weapons)
     if (
       lowId === "eq_unarmed_nopenalty" &&
-      (baseModelId === "md_pitlocust" || bgInnateMelee !== null)
+      (baseModelId === "md_pitlocust" ||
+        bgInnateMelee !== null ||
+        (sultanInnateMelee !== null && hasRealMeleeWeapon))
     ) {
       continue;
     }
@@ -714,7 +737,14 @@ export function extractUnitCombatActions(
     const ammoId =
       boundAmmoMap[item.slotKey] ??
       boundAmmoMap[item.eqId] ??
-      boundAmmoMap[item.eqId.toLowerCase()];
+      boundAmmoMap[item.eqId.toLowerCase()] ??
+      resolveUnboundSultanateJezzailAmmoId(
+        profile,
+        uState,
+        item.eqId,
+        item.slotKey,
+        catalog
+      );
     if (!ammoId) return { keywords: item.keywords, ammoBadge: null };
     const conferred = resolveAmmunitionConferredKeyword(catalog, ammoId);
     if (!conferred) return { keywords: item.keywords, ammoBadge: null };
@@ -915,7 +945,8 @@ export function extractUnitCombatActions(
     (e) =>
       e.meleeCapable ||
       parseWeaponKeywords(e.keywords).hasPistol ||
-      e.eqId.toLowerCase() === "eq_shovel"
+      e.eqId.toLowerCase() === "eq_shovel" ||
+      e.eqId.toLowerCase() === "eq_maridshovel"
   );
 
   // Add Pit Locust innate `Insectile Stingers` (Fix #3: Wrath swaps SHRAPNEL -> FIRE)
@@ -938,18 +969,19 @@ export function extractUnitCombatActions(
     });
   }
 
-  // Add Black Grail / Great Hunger innate penalty-free melee profiles when no Melee Weapon is equipped
-  if (bgInnateMelee && !meleeCandidates.some((e) => e.meleeCapable)) {
+  // Add Black Grail / Great Hunger or Takwin Homunculus innate penalty-free melee profiles when no Melee Weapon is equipped
+  const innateUnarmedMelee = bgInnateMelee ?? sultanInnateMelee;
+  if (innateUnarmedMelee && !meleeCandidates.some((e) => e.meleeCapable)) {
     meleeCandidates.push({
-      slotKey: `${bgInnateMelee.id}#innate`,
-      eqId: bgInnateMelee.id,
-      name: bgInnateMelee.name,
+      slotKey: `${innateUnarmedMelee.id}#innate`,
+      eqId: innateUnarmedMelee.id,
+      name: innateUnarmedMelee.name,
       category: "melee",
       rangeInches: "melee",
       rangeLabel: "Melee",
       meleeCapable: true,
-      keywords: [...bgInnateMelee.keywords],
-      rulesText: bgInnateMelee.rulesText,
+      keywords: [...innateUnarmedMelee.keywords],
+      rulesText: innateUnarmedMelee.rulesText,
     });
   }
 
@@ -1042,7 +1074,14 @@ export function extractUnitCombatActions(
       // Annihilator: 1 separate Fight Action per equipped Melee Weapon, never Off-Hand
       return { enabled: true, reason: null, isOffHand: false };
     }
-    if (usedSlots.size >= 2) {
+    const hasAdditionalArmMulti = unitHasHomunculusAdditionalArmMultiFight(
+      profile,
+      catalog
+    );
+    const maxFightSlots = hasAdditionalArmMulti
+      ? Math.max(2, meleeCandidates.length)
+      : 2;
+    if (usedSlots.size >= maxFightSlots) {
       return {
         enabled: false,
         reason: "Fight ACTION complete (Primary + Off-Hand used).",
@@ -1052,7 +1091,9 @@ export function extractUnitCombatActions(
     return {
       enabled: true,
       reason: null,
-      isOffHand: usedSlots.size === 1,
+      isOffHand: hasAdditionalArmMulti
+        ? maxFightSlots > 1 && usedSlots.size === maxFightSlots - 1
+        : usedSlots.size === 1,
     };
   };
 
@@ -1062,6 +1103,7 @@ export function extractUnitCombatActions(
   for (const item of meleeCandidates) {
     const lowId = item.eqId.toLowerCase();
     const isShovel = lowId === "eq_shovel";
+    const isMaridShovel = lowId === "eq_maridshovel";
     const baseParsed = parseWeaponKeywords(item.keywords);
     const meleeActionKey = `${mode}:melee:${item.slotKey}`;
     const slotAvail = checkMeleeSlotAvailability(
@@ -1070,10 +1112,10 @@ export function extractUnitCombatActions(
       meleeActionKey
     );
 
-    // A) Melee Swing (for melee weapons, Shovel, and dual-purpose `12"/Melee` weapons)
-    if ((item.meleeCapable || isShovel) && metrics.meleeDice !== null) {
+    // A) Melee Swing (for melee weapons, Shovel, Marid Shovel [Trench Club], and dual-purpose `12"/Melee` weapons)
+    if ((item.meleeCapable || isShovel || isMaridShovel) && metrics.meleeDice !== null) {
       addedAnyMeleeOption = true;
-      let effectiveKws = [...item.keywords];
+      let effectiveKws = isMaridShovel ? [] : [...item.keywords];
       // Flail/Scourge `Unwieldy`: loses `+1 DICE` when used Off-Hand!
       if (
         slotAvail.isOffHand &&
@@ -1096,6 +1138,17 @@ export function extractUnitCombatActions(
       )) {
         if (!effectiveKws.some((k) => k.trim().toUpperCase() === bgKw.toUpperCase())) {
           effectiveKws.push(bgKw);
+        }
+      }
+      if (
+        lowId === "eq_unarmed_nopenalty" &&
+        sultanInnateMelee &&
+        sultanInnateMelee.keywords.length > 0
+      ) {
+        for (const sKw of sultanInnateMelee.keywords) {
+          if (!effectiveKws.some((k) => k.trim().toUpperCase() === sKw.toUpperCase())) {
+            effectiveKws.push(sKw);
+          }
         }
       }
       const parsed = parseWeaponKeywords(effectiveKws);
@@ -2036,13 +2089,32 @@ export function buildTargetDefenseProfile(input: {
     hasGas: action.parsed.hasGas,
   });
 
-  const negatesFire =
-    isDemonic || targetKws.has("NEGATE FIRE") || passiveInjury.negatesFire;
+  const sultanInjury = evaluateIronSultanateInjuryModifiers({
+    catalog,
+    attackerProfile,
+    targetProfile,
+    targetIsDown: targetState.flags.includes("down"),
+    targetHasTough: hasToughKeyword,
+    isRangedAttack: action.isRangedAttack,
+    isMeleeAttack: action.isMeleeAttack,
+    isTorture: action.actionMode === "torture",
+    isSpellAttack: action.actionMode === "spell",
+    hasFire: action.parsed.hasFire || passiveInjury.addsMeleeFire,
+    hasGas: action.parsed.hasGas,
+  });
+
+  const rawNegatesFire =
+    isDemonic ||
+    targetKws.has("NEGATE FIRE") ||
+    passiveInjury.negatesFire ||
+    sultanInjury.negatesFire;
+  const negatesFire = sultanInjury.unfetteredFlame ? false : rawNegatesFire;
   const negatesGas =
     isGolem ||
     targetKws.has("NEGATE GAS") ||
     targetTokens.ids.has("eq_gasmask") ||
-    passiveInjury.negatesGas;
+    passiveInjury.negatesGas ||
+    sultanInjury.negatesGas;
   const negatesShrapnel =
     targetKws.has("NEGATE SHRAPNEL") ||
     targetTokens.ids.has("eq_combathelmet") ||
@@ -2126,6 +2198,9 @@ export function buildTargetDefenseProfile(input: {
   }
 
   for (const term of passiveInjury.injuryDiceTerms) {
+    injuryModifiers.push(term);
+  }
+  for (const term of sultanInjury.injuryTerms) {
     injuryModifiers.push(term);
   }
   for (const term of evaluateBlackGrailInjuryModifiers(targetProfile, catalog)) {
@@ -2544,11 +2619,21 @@ export function buildCombatPreviewContext(input: {
 
     if (action.isRangedAttack) {
       if (legality.isElevatedPosition) {
-        const elevBonus = getElevatedRangedDiceBonus(attackerProfile, catalog);
+        const snipersElev = getElevatedRangedDiceBonus(attackerProfile, catalog);
+        const ironWallElev = unitHasMarksmanshipOfIronWall(
+          state,
+          catalog,
+          attackerProfile
+        )
+          ? 2
+          : 1;
+        const elevBonus = Math.max(snipersElev, ironWallElev);
         actionModifiers.push({
           label:
-            elevBonus > 1
+            snipersElev > 1
               ? 'Elevated (+3.0"+, Sniper\'s Nest)'
+              : ironWallElev > 1
+              ? 'Elevated (+3.0"+, Marksmanship of the Iron Wall)'
               : 'Elevated (+3.0"+)',
           value: elevBonus,
         });
@@ -2878,8 +2963,38 @@ export function buildCombatPreviewContext(input: {
       });
     }
 
+    // Milestone 5E: Iron Sultanate (Siege Jezzail Teams, Cloak of Alamut, Counter-Charge, Whirling Dervishes, Mirage of Time, Hypnotic Eyes, Güreş)
+    const targetHasCoverPenalty = Boolean(
+      action.isRangedAttack &&
+        cover.hasCover &&
+        !action.isOphidianRifle &&
+        !effectiveIgnoreCover &&
+        !unitHasSaintsReliquary(targetUnit?.profile)
+    );
+    for (const term of evaluateIronSultanateAttackActionModifiers({
+      state,
+      ruleset,
+      attackerProfile,
+      attackerState,
+      targetProfile: targetUnit?.profile ?? null,
+      targetState: targetUnit?.state ?? null,
+      weaponId: action.sourceId,
+      weaponSlotKey: action.slotKey,
+      isRangedAttack: action.isRangedAttack,
+      isMeleeAttack: action.isMeleeAttack,
+      isTorture: action.actionMode === "torture",
+      isElevated: legality.isElevatedPosition,
+      targetHasCoverPenalty,
+      mirrorWeaponAmmoAndElevatedForMoveLoS: false,
+    })) {
+      actionModifiers.push(term);
+    }
+
     // Attacker Down, Markers & Reactions
-    if (attackerState.flags.includes("down")) {
+    if (
+      attackerState.flags.includes("down") &&
+      !unitHasGures(attackerProfile, catalog)
+    ) {
       actionModifiers.push({ label: "Attacker Down", value: -1 });
     }
 
@@ -2967,13 +3082,26 @@ export function buildCombatPreviewContext(input: {
         Boolean(activeActForAttacker?.charmOfAcediaPending))
   );
 
-  const sideShaken = Boolean(state.sideState?.[attackerProfile.side]?.shaken);
+  const sultanSideMorale = evaluateIronSultanateSideMoraleModifiers(
+    state,
+    ruleset,
+    attackerProfile.side
+  );
+  const sideShaken =
+    Boolean(state.sideState?.[attackerProfile.side]?.shaken) &&
+    !sultanSideMorale.philosophySuppressesShakenRisky;
   const hasSevereNerveDamage = unitHasSevereNerveDamage(
     attackerProfile,
     catalog
   );
   const inMaddeningBuzzing = Boolean(
     findOpposingMaddeningBuzzingBearer(state, ruleset, attackerId)
+  );
+  const targetHasAnqaBird = Boolean(
+    action.isMeleeAttack &&
+      action.actionMode !== "torture" &&
+      targetUnit &&
+      unitHasTakwinAnqaBird(targetUnit.profile, catalog)
   );
 
   const taediumEligible =
@@ -3006,6 +3134,7 @@ export function buildCombatPreviewContext(input: {
       sideShaken ||
       hasSevereNerveDamage ||
       inMaddeningBuzzing ||
+      targetHasAnqaBird ||
       taediumIsOn);
 
   const isAttackAction =
@@ -6073,9 +6202,19 @@ export function executeDirectAttackAgainstFieldShrine(input: {
     diceMod -= 1;
   }
   if (action.isRangedAttack && legality.isElevatedPosition) {
-    diceMod += getElevatedRangedDiceBonus(attackerProfile, ruleset.catalog);
+    diceMod += Math.max(
+      getElevatedRangedDiceBonus(attackerProfile, ruleset.catalog),
+      unitHasMarksmanshipOfIronWall(state, ruleset.catalog, attackerProfile)
+        ? 2
+        : 1
+    );
   }
-  if (attackerState.flags.includes("down")) diceMod -= 1;
+  if (
+    attackerState.flags.includes("down") &&
+    !unitHasGures(attackerProfile, ruleset.catalog)
+  ) {
+    diceMod -= 1;
+  }
   if (attackerState.flags.includes("shell_shocked")) diceMod -= 1;
 
   const critThreshold = getSideCritThreshold(
