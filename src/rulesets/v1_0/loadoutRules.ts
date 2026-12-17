@@ -648,6 +648,15 @@ export function resolveEffectiveUnitKeywords(
     out.add("FLYING");
   }
 
+  // Hungering Throne of Gluttony (`Starving Masses, Indolent Elites`, p. 33): ELITE non-MERCENARY models gain BLOCK
+  if (
+    factionId === COURT_SIN_FACTION_IDS.gluttony &&
+    out.has("ELITE") &&
+    !out.has("MERCENARY")
+  ) {
+    out.add("BLOCK");
+  }
+
   // Martyrdom Pills active on board (`<= 32mm` base, Rulebook p. 40) -> NEGATE FEAR
   if (state?.units?.[profile.id]?.flags.includes("martyrdom_pills")) {
     out.add("NEGATE FEAR");
@@ -1490,6 +1499,23 @@ export function validateUnitLoadout(input: {
   ) {
     violations.push(
       `Yoke Fiends may carry at most 1 Ranged Weapon (${rangedWeaponCount} equipped).`
+    );
+  }
+  const hasRestrainingMuzzle = expanded.some(
+    (it) => it.itemId.toLowerCase() === "eq_restrainingmuzzle"
+  );
+  const isUnmuzzledLustYoke =
+    !hasRestrainingMuzzle &&
+    ((baseModelId === "md_yokefiend" && factionId === COURT_SIN_FACTION_IDS.lust) ||
+      (profile.loadout?.abilities ?? []).some(
+        (ab) => ab.id.trim().toLowerCase() === "ab_lustful" || normText(ab.name) === "lustful"
+      ) ||
+      (profile.abilities ?? []).some(
+        (ab) => ab.trim().toLowerCase() === "ab_lustful" || normText(ab) === "lustful"
+      ));
+  if (isUnmuzzledLustYoke && (armourCount > 0 || shieldCount > 0)) {
+    violations.push(
+      "Lustful (unmuzzled Lust Yoke Fiend) cannot equip Armour or Shields."
     );
   }
 

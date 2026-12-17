@@ -1257,7 +1257,8 @@ export class ActivationBar {
         ruleset,
         act.stoodUpFromDown,
         null,
-        false
+        false,
+        state
       );
 
       const actionBtnHtml =
@@ -3196,7 +3197,8 @@ export class ActivationBar {
             ruleset,
             act.stoodUpFromDown,
             null,
-            false
+            false,
+            state
           );
           this.openPopover = null;
           this.store.clearCanvasPickMode();
@@ -3226,7 +3228,8 @@ export class ActivationBar {
             ruleset,
             act.stoodUpFromDown,
             bonus,
-            false
+            false,
+            state
           );
           this.openPopover = null;
           this.store.clearCanvasPickMode();

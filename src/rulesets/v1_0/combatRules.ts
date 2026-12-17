@@ -103,6 +103,18 @@ import {
   unitHasInfernalChallenge,
   unitIsWrathPitLocust,
 } from "./factions/courtPassives";
+import {
+  evaluateBellyOfTheBeastBloodRetaliation,
+  evaluateCourtOtherSinsAttackActionModifiers,
+  evaluateCourtOtherSinsMeleeInjuryModifiers,
+  evaluateEaterOfTheFleshBloodHeal,
+  evaluateOmniaDevorandaDownSinGain,
+  evaluateOmniaDevorandaMeleeDownSinGain,
+  evaluatePotestasNegataSinRecipients,
+  evaluateTargetWeregildStatus,
+  findOpposingPenetratingGazeSaint,
+  isAvaritianAuditActiveForAttacker,
+} from "./factions/courtOtherSinsPassives";
 
 /* ============================================================================
  * Keyword Parsing & Unit Lookup Helpers
@@ -1853,33 +1865,6 @@ function getFriendlyYokeFiendTotalSin(
   return total;
 }
 
-function isWithinDistanceOfFriendly(
-  state: MatchState,
-  ruleset: RulesetConstants,
-  profile: UnitProfile,
-  uState: UnitState,
-  maxInches: number
-): boolean {
-  for (const f of state.rosters[profile.side].profiles) {
-    if (f.id === profile.id) continue;
-    const fs = state.units[f.id];
-    if (!fs || isUnitNonBlocking(fs, ruleset.statusFlags)) continue;
-    const g2 = measureBaseEdgeGap2D(
-      { center: { x: uState.x, y: uState.y }, rot: uState.rot, base: profile.base },
-      { center: { x: fs.x, y: fs.y }, rot: fs.rot, base: f.base }
-    );
-    const g3 = measureBaseEdgeGap3D(g2.gap2D, uState.z, fs.z);
-    if (g3 <= maxInches + 1e-4) return true;
-  }
-  return false;
-}
-
-function getBaseMinMm(profile: UnitProfile): number {
-  return profile.base.kind === "round"
-    ? profile.base.mm
-    : Math.min(profile.base.widthMm, profile.base.lengthMm);
-}
-
 export function buildTargetDefenseProfile(input: {
   state: MatchState;
   ruleset: RulesetConstants;
@@ -1900,8 +1885,6 @@ export function buildTargetDefenseProfile(input: {
     ruleset,
     attackerProfile,
     attackerFactionId,
-    attackerTokens,
-    attackerDucatWeregild,
     action,
     targetProfile,
     targetState,
@@ -2029,19 +2012,19 @@ export function buildTargetDefenseProfile(input: {
     injuryModifiers.push({ label: "Infernal Challenge (vs TOUGH)", value: 1 });
   }
 
-  // Gluttony unmuzzled Yoke Fiend (`Gluttonous`): +1 INJURY DICE in Melee vs smaller base than own
-  const attackerBaseId = resolveBaseArchetypeModelId(catalog, attackerProfile);
-  const attackerUnmuzzledYoke =
-    attackerBaseId === "md_yokefiend" &&
-    !attackerTokens.ids.has("eq_restrainingmuzzle");
-  if (
-    action.isMeleeAttack &&
-    attackerUnmuzzledYoke &&
-    attackerFactionId ===
-      "fc_courtofthesevenheadedserpent_fv_thehungeringthroneofgluttony" &&
-    getBaseMinMm(targetProfile) < getBaseMinMm(attackerProfile)
-  ) {
-    injuryModifiers.push({ label: "Gluttonous (Smaller Base)", value: 1 });
+  // Milestone 5C: Greed (`Greedy` AP vs Weregild) & Gluttony (`Gluttonous` +1 INJURY DICE vs Down or smaller base)
+  const courtOtherMeleeInjury = evaluateCourtOtherSinsMeleeInjuryModifiers({
+    state,
+    ruleset,
+    attackerProfile,
+    targetProfile,
+    targetState,
+    isMeleeAttack: action.isMeleeAttack,
+    isTorture: action.actionMode === "torture",
+    targetIsDown,
+  });
+  for (const term of courtOtherMeleeInjury.injuryTerms) {
+    injuryModifiers.push(term);
   }
 
   if (toggles.useBloodMagic) {
@@ -2084,17 +2067,8 @@ export function buildTargetDefenseProfile(input: {
     weaponFlatMod += 1;
   }
 
-  let apCount = action.parsed.armourPiercingCount;
-  // Greed unmuzzled Yoke Fiend (`Greedy`): ARMOUR PIERCING on Melee Attacks vs enemy with >= Ducat value
-  if (
-    action.isMeleeAttack &&
-    attackerUnmuzzledYoke &&
-    attackerFactionId ===
-      "fc_courtofthesevenheadedserpent_fv_thegoldenseatofgreed" &&
-    targetMetrics.costDucats >= attackerDucatWeregild
-  ) {
-    apCount += 1;
-  }
+  const apCount =
+    action.parsed.armourPiercingCount + courtOtherMeleeInjury.extraArmourPiercing;
 
   // Fix #8: 3-Sin Burning Inferno applies IGNORE ARMOUR ONLY on direct hit target or scatter-base hit!
   const burningInferno3Ignore = Boolean(
@@ -2141,11 +2115,35 @@ export function buildTargetDefenseProfile(input: {
     serpentMoonMaxSin,
     toggles.serpentMoonSinSpent ?? 0
   );
-  const defenderReactionFlatMod = -Math.floor(actualSerpentSin / 2);
+  const rawDefenderReactionFlatMod = -Math.floor(actualSerpentSin / 2);
+
+  // Lust Desecrated Saint `Penetrating Gaze` (<=4.0"): strips enemy negative -INJURY MODIFIERS unless IMPERVIOUS
+  const penetratingSaint = findOpposingPenetratingGazeSaint(
+    state,
+    ruleset,
+    targetProfile,
+    targetState
+  );
+  const targetModelIsImpervious = targetKws.has("IMPERVIOUS");
+  const effectiveNonImperviousArmourMod =
+    penetratingSaint && !targetModelIsImpervious
+      ? 0
+      : armourSplit.nonImperviousArmourMod;
+  const defenderReactionFlatMod =
+    penetratingSaint && !targetModelIsImpervious && rawDefenderReactionFlatMod < 0
+      ? 0
+      : rawDefenderReactionFlatMod;
+  if (penetratingSaint && !targetModelIsImpervious) {
+    armourSplit.nonImperviousArmourMod = 0;
+    armourSplit.totalArmourBeforeIgnore = armourSplit.imperviousArmourMod;
+    armourSplit.labels.push(
+      `Penetrating Gaze (≤4" [${penetratingSaint.code}]: non-IMPERVIOUS negated)`
+    );
+  }
 
   const netInjuryOnNormal = computeNetInjuryModifier({
     rulesetDice: ruleset.dice,
-    nonImperviousArmourMod: armourSplit.nonImperviousArmourMod,
+    nonImperviousArmourMod: effectiveNonImperviousArmourMod,
     imperviousArmourMod: armourSplit.imperviousArmourMod,
     ignoreArmour: ignoreArmourNormal,
     armourPiercingCount: apCount,
@@ -2156,7 +2154,7 @@ export function buildTargetDefenseProfile(input: {
 
   const netInjuryOnCrit = computeNetInjuryModifier({
     rulesetDice: ruleset.dice,
-    nonImperviousArmourMod: armourSplit.nonImperviousArmourMod,
+    nonImperviousArmourMod: effectiveNonImperviousArmourMod,
     imperviousArmourMod: armourSplit.imperviousArmourMod,
     ignoreArmour: ignoreArmourOnCrit,
     armourPiercingCount: apCount,
@@ -2695,29 +2693,21 @@ export function buildCombatPreviewContext(input: {
           value: 1,
         });
       }
-      if (
-        !hasMuzzle &&
-        attackerFactionId ===
-          "fc_courtofthesevenheadedserpent_fv_thegoldenseatofgreed" &&
-        isWithinDistanceOfFriendly(
-          state,
-          ruleset,
-          attackerProfile,
-          attackerState,
-          3.0
-        )
-      ) {
-        actionModifiers.push({ label: 'Greedy (Friendly ≤3")', value: -1 });
-      }
     }
 
-    if (
-      attackerBaseId === "md_hellknight" &&
-      attackerFactionId ===
-        "fc_courtofthesevenheadedserpent_fv_theblackklismosofenvy" &&
-      (attackerState.markers.sin ?? 0) >= 3
-    ) {
-      actionModifiers.push({ label: "Envious Fury (3+ Sin)", value: 1 });
+    // Milestone 5C: Greed (Greedy / Queen's Bones), Lust (Lustful), Envy (Hell Knight 3+ Sin), Gluttony (Tawdry Finery)
+    for (const term of evaluateCourtOtherSinsAttackActionModifiers({
+      state,
+      ruleset,
+      attackerProfile,
+      attackerState,
+      targetProfile: targetUnit?.profile ?? null,
+      targetState: targetUnit?.state ?? null,
+      isRangedAttack: action.isRangedAttack,
+      isMeleeAttack: action.isMeleeAttack,
+      isTorture: action.actionMode === "torture",
+    })) {
+      actionModifiers.push(term);
     }
 
     if (action.isMeleeAttack && action.actionMode !== "torture") {
@@ -2953,10 +2943,19 @@ export function buildCombatPreviewContext(input: {
     bloodMagicCastAllowed &&
     sinAvailBeforeInjury >= 1;
 
-  // Mortal Suffering: Base Court (`fc_courtofthesevenheadedserpent`, NO Deadly Sin variant / Exterminans Omnium) ONLY!
+  // Mortal Suffering (Base Court ONLY) OR Greed `Avaritian Audit` (friendly DEMONIC activation vs Weregild-qualifying enemy)
   const isBaseCourtOnly =
     attackerFactionId === COURT_BASE_FACTION_ID &&
     !unitHasExterminansOmnium(state, catalog, attackerProfile);
+  const isAvaritianAudit =
+    !isBaseCourtOnly &&
+    isAvaritianAuditActiveForAttacker(
+      state,
+      catalog,
+      attackerProfile,
+      attackerKws,
+      action.actionMode
+    );
   const mortalSufferingRecipients: {
     unitId: string;
     code: string;
@@ -2980,11 +2979,13 @@ export function buildCombatPreviewContext(input: {
         });
       }
     }
+  } else if (isAvaritianAudit) {
+    mortalSufferingRecipients.push({
+      unitId: attackerProfile.id,
+      code: attackerProfile.code,
+      name: attackerProfile.name,
+    });
   }
-  const mortalSufferingAvailable =
-    isBaseCourtOnly &&
-    mortalSufferingRecipients.length > 0 &&
-    action.actionMode !== "torture";
 
   // Direct-hit BLAST preview (showing exact splash & 1" friendly melee chain-splash!)
   const blastPreview =
@@ -3010,6 +3011,37 @@ export function buildCombatPreviewContext(input: {
           originalTargetPoint: targetPoint,
         })
       : null;
+
+  const avaritianHasQualifyingTarget =
+    isAvaritianAudit &&
+    (Boolean(
+      targetUnit &&
+        targetUnit.profile.side !== attackerProfile.side &&
+        evaluateTargetWeregildStatus(
+          state,
+          ruleset,
+          targetUnit.profile,
+          targetUnit.state
+        ).atOrAboveThreshold
+    ) ||
+      Boolean(
+        blastPreview?.hits.some((h) => {
+          if (h.isFriendlyToAttacker) return false;
+          const ep = findUnitProfile(state, h.unitId);
+          const es = ep ? state.units[ep.id] : undefined;
+          return Boolean(
+            ep &&
+              es &&
+              evaluateTargetWeregildStatus(state, ruleset, ep, es)
+                .atOrAboveThreshold
+          );
+        })
+      ));
+
+  const mortalSufferingAvailable =
+    mortalSufferingRecipients.length > 0 &&
+    action.actionMode !== "torture" &&
+    (isBaseCourtOnly || avaritianHasQualifyingTarget);
 
   // Target Defense & Exact Closed-Form Odds
   // If targeting a ground point with BLAST, preview odds against the primary enemy caught in the blast (if any)
@@ -3694,6 +3726,7 @@ export interface ExecutedCombatSubAttackPlan {
   consumesCharmOfAcedia: boolean;
   consumesTaediumRisky: boolean;
   consumesDivingChargeBonus?: boolean;
+  marksOmniaDevorandaMeleeDown?: boolean;
   bloodMagicCastSpent?: boolean;
   pendingManualLedgeChecks?: PendingManualLedgeCheck[];
   subAttackIndex: number;
@@ -4265,6 +4298,26 @@ export function executeCombatSubAttack(
     if (action.actionMode === "torture") {
       addMarkerDelta(getOrCreateDelta(deltaMap, attackerId), "sin", 1);
     }
+  }
+
+  // Gluttony `Omnia Devoranda` (p. 33): first time each Activation a friendly DEMONIC model makes a Melee Attack targeting a Down model -> +1 Sin
+  const omniaMeleeDownSinGained = evaluateOmniaDevorandaMeleeDownSinGain({
+    state,
+    catalog: ruleset.catalog,
+    attackerProfile,
+    attackerKws,
+    isMeleeAttack: action.isMeleeAttack,
+    isTorture: action.actionMode === "torture",
+    targetIsDown: Boolean(effectiveTargetUnit?.state.flags.includes("down")),
+  });
+  let marksOmniaDevorandaMeleeDown = false;
+  if (omniaMeleeDownSinGained > 0) {
+    addMarkerDelta(
+      getOrCreateDelta(deltaMap, attackerId),
+      "sin",
+      omniaMeleeDownSinGained
+    );
+    marksOmniaDevorandaMeleeDown = true;
   }
 
   // 4. Determine Hit Targets (Single / Multi-Target Spell / FUMBLE Self-Hit / BLAST + SCATTER)
@@ -4879,10 +4932,25 @@ export function executeCombatSubAttack(
         : 1
       : null;
 
-    // Mortal Suffering applies only against opposing models in Base Court warbands
+    // Mortal Suffering (Base Court) OR Avaritian Audit (Greed DEMONIC vs enemy worth >= effective Weregild Threshold)
+    const isAvaritianAttacker = isAvaritianAuditActiveForAttacker(
+      state,
+      ruleset.catalog,
+      attackerProfile,
+      attackerKws,
+      action.actionMode
+    );
     const allowMortal =
       preview.mortalSufferingAvailable &&
-      slot.profile.side !== attackerProfile.side;
+      slot.profile.side !== attackerProfile.side &&
+      (!isAvaritianAttacker ||
+        evaluateTargetWeregildStatus(state, ruleset, slot.profile, slot.state)
+          .atOrAboveThreshold);
+    const mortalConvertedRequested = allowMortal
+      ? isAvaritianAttacker
+        ? Math.min(1, Math.max(0, Math.round(tDecision.mortalSufferingSinConverted ?? 0)))
+        : tDecision.mortalSufferingSinConverted ?? 0
+      : 0;
 
     const attackHasEffectiveFire =
       action.parsed.hasFire ||
@@ -4933,9 +5001,7 @@ export function executeCombatSubAttack(
         action.isNaamahriteScourge && tDecision.naamahriteOpponentIgnoreArmour
       ),
       oracleBeastCloakUsed: useOracle,
-      mortalSufferingSinConverted: allowMortal
-        ? tDecision.mortalSufferingSinConverted ?? 0
-        : 0,
+      mortalSufferingSinConverted: mortalConvertedRequested,
       perversionSinStripped: def.perversionAvailable
         ? tDecision.perversionSinStripped ?? 0
         : 0,
@@ -5268,6 +5334,81 @@ export function executeCombatSubAttack(
       notesOut: injury.notes,
     });
 
+    // Milestone 5C: Post-Injury Envy (`Potestas Negata`) & Gluttony (`Omnia Devoranda`, `Belly of the Beast`, `Eater of the Flesh`)
+    const targetTakenDown = tDelta.addFlags.includes("down") && !tDelta.addFlags.includes("ooa");
+    const targetTakenOoa = tDelta.addFlags.includes("ooa");
+    const potestasRecipients = evaluatePotestasNegataSinRecipients({
+      state,
+      ruleset,
+      attackerProfile,
+      attackerState,
+      targetSide: slot.profile.side,
+      targetTakenDownOrOoa: (wasStandingBefore && targetTakenDown) || targetTakenOoa,
+    });
+    for (const rid of potestasRecipients) {
+      addMarkerDelta(getOrCreateDelta(deltaMap, rid), "sin", 1);
+    }
+    if (potestasRecipients.length > 0) {
+      injury.notes.push(
+        `Potestas Negata: +1 Sin to ${potestasRecipients.length} friendly DEMONIC model(s) ≤6"`
+      );
+    }
+
+    const omniaDownSinGained = evaluateOmniaDevorandaDownSinGain({
+      state,
+      catalog: ruleset.catalog,
+      attackerProfile,
+      attackerKws: attackerEffKws,
+      targetId: slot.profile.id,
+      wasStandingBefore,
+      targetTakenDown,
+    });
+    if (omniaDownSinGained > 0) {
+      addMarkerDelta(getOrCreateDelta(deltaMap, attackerId), "sin", omniaDownSinGained);
+      injury.notes.push("Omnia Devoranda (Down): +1 Sin on attacker");
+    }
+
+    const bellyRetaliation = evaluateBellyOfTheBeastBloodRetaliation({
+      catalog: ruleset.catalog,
+      attackerId,
+      targetProfile: slot.profile,
+      isMeleeAttack: action.isMeleeAttack,
+      isTorture: action.actionMode === "torture",
+      bloodPlacedOnTarget: injury.finalBloodPlacedOnTarget,
+    });
+    if (bellyRetaliation > 0) {
+      addMarkerDelta(getOrCreateDelta(deltaMap, attackerId), "blood", bellyRetaliation);
+      injury.notes.push("Belly of the Beast: +1 Blood on Melee attacker");
+    }
+
+    const slotEffKws = resolveEffectiveUnitKeywords(
+      state,
+      ruleset.catalog,
+      resolveUnitEffectiveFactionId(state, ruleset.catalog, slot.profile),
+      slot.profile
+    );
+    const liveAttackerBlood = Math.max(
+      0,
+      (attackerState.markers.blood ?? 0) +
+        (deltaMap.get(attackerId)?.markerDeltas.blood ?? 0)
+    );
+    const eaterHeal = evaluateEaterOfTheFleshBloodHeal({
+      catalog: ruleset.catalog,
+      attackerProfile,
+      attackerKws: attackerEffKws,
+      targetId: slot.profile.id,
+      targetKws: slotEffKws,
+      isMeleeAttack: action.isMeleeAttack,
+      isTorture: action.actionMode === "torture",
+      bloodPlacedOnTarget: injury.finalBloodPlacedOnTarget,
+      targetTakenOoa,
+      attackerCurrentBlood: liveAttackerBlood,
+    });
+    if (eaterHeal > 0) {
+      addMarkerDelta(getOrCreateDelta(deltaMap, attackerId), "blood", -eaterHeal);
+      injury.notes.push(`Eater of the Flesh: −${eaterHeal} Blood on attacker`);
+    }
+
     const netBloodPlacedOnTarget = Math.max(
       0,
       (tDelta.markerDeltas.blood ?? 0) + injury.bloodSpentFromTarget
@@ -5310,7 +5451,9 @@ export function executeCombatSubAttack(
       bloodSpent: injury.bloodSpentFromTarget || undefined,
       blessingSpent: injury.blessingSpentFromTarget || undefined,
       sinGainedByAttacker:
-        injury.mortalSufferingSinGained + exterminansSinGained || undefined,
+        injury.mortalSufferingSinGained +
+          exterminansSinGained +
+          omniaDownSinGained || undefined,
       sinStrippedByOpponent: injury.perversionSinStripped || undefined,
       ...(ledgeCheckSummary ? { ledgeCheck: ledgeCheckSummary } : {}),
       ...(forcedPullFallSummary
@@ -5546,6 +5689,9 @@ export function executeCombatSubAttack(
     consumesCharmOfAcedia: consumesCharm,
     consumesTaediumRisky: consumesTaedium,
     consumesDivingChargeBonus: preview.divingChargeBonusActive,
+    ...(marksOmniaDevorandaMeleeDown
+      ? { marksOmniaDevorandaMeleeDown: true }
+      : {}),
     ...(bloodMagicCastSpent ? { bloodMagicCastSpent: true } : {}),
     ...(pendingManualLedgeChecks.length > 0
       ? { pendingManualLedgeChecks }

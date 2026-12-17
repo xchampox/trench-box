@@ -29,6 +29,18 @@ import {
   resolveUnitEffectiveFactionId,
 } from "./loadoutRules";
 import { evaluatePassiveRangedKeywords } from "./passiveModifiers";
+import { evaluateCourtOtherSinsAttackActionModifiers } from "./factions/courtOtherSinsPassives";
+
+export interface MoveLoSSightlineTargetExtended extends MoveLoSSightlineTarget {
+  /** Net Ranged ±DICE modifier from Court Greed/Lust/Envy/Gluttony rules evaluated at the ghost pose. */
+  courtRangedDiceMod?: number;
+  /** Breakdown labels mirroring `combatRules.ts` Ranged modifiers at the ghost pose. */
+  courtRangedModifiers?: Array<{ label: string; value: number }>;
+}
+
+export interface MoveLoSSightlineResultExtended extends MoveLoSSightlineResult {
+  targets: MoveLoSSightlineTargetExtended[];
+}
 
 function isEligibleMoveLoSRangedAction(
   action: UnitCombatActionOption
@@ -106,7 +118,7 @@ export interface ComputeMoveLoSSightlinesInput {
  */
 export function computeMoveLoSSightlines(
   input: ComputeMoveLoSSightlinesInput
-): MoveLoSSightlineResult | null {
+): MoveLoSSightlineResultExtended | null {
   const { state, ruleset, unitId, originPos, originStage } = input;
   const profile =
     state.rosters.south.profiles.find((p) => p.id === unitId) ??
@@ -147,7 +159,7 @@ export function computeMoveLoSSightlines(
   const elevThreshold = ruleset.los?.elevatedAdvantageInches ?? 3.0;
   const infiniteHeightTags = ruleset.los?.infiniteHeightTags;
 
-  const targets: MoveLoSSightlineTarget[] = [];
+  const targets: MoveLoSSightlineTargetExtended[] = [];
   // Exclude active moving unit's pre-move body so a unit never blocks its own stagedMove / Move LoS ghost!
   const unitOccluders = collectMatchStateUnitLoSOccluders(
     state,
@@ -329,6 +341,26 @@ export function computeMoveLoSSightlines(
 
     if (!best) continue;
 
+    // Mirror Court Greed/Lust/Envy/Gluttony Ranged ±DICE modifiers at the ghost pose for UI preview parity with combatRules.ts
+    const courtRangedModifiers =
+      best.action.rollKind === "2d6"
+        ? evaluateCourtOtherSinsAttackActionModifiers({
+            state,
+            ruleset,
+            attackerProfile: profile,
+            attackerState: virtualObserverState,
+            targetProfile,
+            targetState,
+            isRangedAttack: best.action.isRangedAttack,
+            isMeleeAttack: best.action.isMeleeAttack,
+            isTorture: false,
+          })
+        : [];
+    const courtRangedDiceMod = courtRangedModifiers.reduce(
+      (sum, t) => sum + t.value,
+      0
+    );
+
     targets.push({
       targetUnitId: targetProfile.id,
       targetCode: targetProfile.code,
@@ -345,6 +377,9 @@ export function computeMoveLoSSightlines(
       hasCover: targetHasCover,
       coverEffect: best.coverEffect,
       hasElevatedBonus: best.hasElevatedBonus,
+      ...(courtRangedModifiers.length > 0
+        ? { courtRangedDiceMod, courtRangedModifiers }
+        : {}),
     });
   }
 
@@ -452,7 +487,7 @@ export function computeTwoStageMoveLoSSightlines(input: {
   currentLegalMoveBudget: number;
   combinedMoveDashBudget: number | null;
   awaitingDashUnlock?: boolean;
-}): MoveLoSSightlineResult | null {
+}): MoveLoSSightlineResultExtended | null {
   const resolved = resolveTwoStageMoveLoSOrigin(input);
   return computeMoveLoSSightlines({
     state: input.state,
@@ -504,7 +539,12 @@ export function computeUnitThreatProfileSpec(
     };
   }
 
-  const meleeThreat = computeUnitMaxThreatReachInches(profile, uState, ruleset);
+  const meleeThreat = computeUnitMaxThreatReachInches(
+    profile,
+    uState,
+    ruleset,
+    state
+  );
   if (meleeThreat > 0) {
     return {
       unitId,

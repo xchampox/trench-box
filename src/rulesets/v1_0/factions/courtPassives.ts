@@ -129,7 +129,7 @@ function collectCourtTokens(profile: UnitProfile, catalog?: RulesetCatalog): Cou
   return { ids, names };
 }
 
-function hasUnitToken(
+export function hasUnitToken(
   profile: UnitProfile, catalog: RulesetCatalog | undefined, ids: readonly string[], names: readonly string[]
 ): boolean {
   const bag = collectCourtTokens(profile, catalog);

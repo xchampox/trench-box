@@ -1810,3 +1810,4 @@ export * from "./bugReport";
 export * from "./sparringController";
 export * from "./provingGrounds";
 export * from "./factions/courtPassives";
+export * from "./factions/courtOtherSinsPassives";

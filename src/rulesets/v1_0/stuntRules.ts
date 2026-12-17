@@ -44,6 +44,10 @@ import {
   resolveUnitEffectiveFactionId,
 } from "./loadoutRules";
 import { evaluatePassiveEnvironmentalInjuryModifiers } from "./passiveModifiers";
+import {
+  evaluateCourtOtherSinsSuccessRollPenalty,
+  findOpposingPenetratingGazeSaint,
+} from "./factions/courtOtherSinsPassives";
 
 /* ============================================================================
  * Trench Crusade v1.1 Verticality & Hazard Trait Predicates
@@ -248,6 +252,16 @@ export function buildEnvironmentalTargetDefenseSpec(
   const negatesShrapnel =
     kws.has("NEGATE SHRAPNEL") || tokens.ids.has("eq_combathelmet");
   const armourSplit = resolveDefenderArmourSplit(state, ruleset, profile);
+  const penetratingSaint = findOpposingPenetratingGazeSaint(
+    state,
+    ruleset,
+    profile,
+    uState
+  );
+  const effNonImperviousArmour =
+    penetratingSaint && !kws.has("IMPERVIOUS")
+      ? 0
+      : armourSplit.nonImperviousArmourMod;
 
   const hasOracle =
     tokens.ids.has("up_oraclebeastcloak") ||
@@ -267,7 +281,7 @@ export function buildEnvironmentalTargetDefenseSpec(
     targetCurrentSin: uState.markers.sin ?? 0,
     targetIsAlreadyDown: isAlreadyDown,
     targetIsActiveInActivation: state.activeActivation?.unitId === profile.id,
-    nonImperviousArmourMod: armourSplit.nonImperviousArmourMod,
+    nonImperviousArmourMod: effNonImperviousArmour,
     imperviousArmourMod: armourSplit.imperviousArmourMod,
     manualFlatMod: opts?.manualFlatMod ?? 0,
     targetBlessingSpent: opts?.targetBlessingSpent ?? 0,
@@ -401,6 +415,18 @@ export function evaluateUnitStuntModifiers(
   if (unholyHymnsApplied) {
     diceMod -= 1;
     badges.push('🎵 Unholy Hymns (≤8") −1D');
+  }
+  if (isSuccessRollStunt) {
+    const lustPenalty = evaluateCourtOtherSinsSuccessRollPenalty(
+      state,
+      ruleset,
+      profile,
+      uState
+    );
+    if (lustPenalty) {
+      diceMod += lustPenalty.value;
+      badges.push(`💋 ${lustPenalty.label} −1D`);
+    }
   }
 
   const charmOfAcediaActive = Boolean(

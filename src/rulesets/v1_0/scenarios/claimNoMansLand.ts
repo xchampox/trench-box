@@ -999,29 +999,7 @@ export function createClaimNoMansLandScenario(opts?: {
       return detectSideDeadlySin(state, ruleset, side) === "sloth";
     },
 
-    collectStartOfTurnTasks: (
-      state,
-      ruleset
-    ): StartOfTurnTaskRecord[] => {
-      const tasks: StartOfTurnTaskRecord[] = [];
-      for (const side of ["south", "north"] as const) {
-        const isEnvy =
-          state.rosters[side].faction ===
-            "fc_courtofthesevenheadedserpent_fv_theblackklismosofenvy" ||
-          detectSideDeadlySin(state, ruleset, side) === "envy";
-        if (isEnvy) {
-          tasks.push({
-            id: `sot_envy_${side}_t${state.turn}`,
-            side,
-            label: `${state.rosters[side].name}: Envy Start-of-Turn Reminder`,
-            detail:
-              "Potestas Negata active (+1 Sin to friendly DEMONIC models <=6\" when an enemy is taken Down/OoA).",
-            resolved: false,
-          });
-        }
-      }
-      return tasks;
-    },
+    collectStartOfTurnTasks: (): StartOfTurnTaskRecord[] => [],
 
     evaluateObjectives: (state, ruleset) =>
       evaluateClaimNoMansLandObjectives(state, ruleset),

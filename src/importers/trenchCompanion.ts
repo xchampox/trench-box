@@ -10,6 +10,8 @@ import type {
   UnitLoadoutEquipmentRef,
 } from "../engine/types";
 import {
+  COURT_OTHER_SINS_CAMPAIGN_IDS,
+  COURT_OTHER_SINS_SCRIPTED_IDS,
   COURT_SIN_FACTION_IDS,
   extractInitialKeywordMarkers,
   isMercenaryCatalogModel,
@@ -239,7 +241,6 @@ export const FULLY_SCRIPTED_IN_MATCH_IDS: ReadonlySet<string> = new Set([
   "eq_headtaker",
   "eq_ironmaidenflail",
   "eq_naamahritescourge",
-  "eq_lanceofasmoday",
   "eq_lessermarkofcain",
   "eq_lockofsamsonshair",
   "eq_bowoflethe",
@@ -282,6 +283,7 @@ export const FULLY_SCRIPTED_IN_MATCH_IDS: ReadonlySet<string> = new Set([
   "eq_mamlukgreatsword",
   "eq_spearofthesynod",
   "eq_unarmed_nopenalty",
+  ...COURT_OTHER_SINS_SCRIPTED_IDS,
 ]);
 
 /**
@@ -369,6 +371,7 @@ export const CAMPAIGN_BOOKKEEPING_ONLY_IDS: ReadonlySet<string> = new Set([
   "ab_chattel",
   "ab_artillerywitchbattery",
   "ab_hereticlegionnaires",
+  ...COURT_OTHER_SINS_CAMPAIGN_IDS,
 ]);
 
 const CAMPAIGN_BOOKKEEPING_ONLY_NAMES = new Set([
@@ -391,6 +394,10 @@ const CAMPAIGN_BOOKKEEPING_ONLY_NAMES = new Set([
   "seek",
   "relic seeker",
   "quartermaster",
+  "esau's bargain",
+  "mammonite trade network",
+  "the prince of greed",
+  "envious eyes",
 ]);
 
 /**
@@ -1544,25 +1551,47 @@ export function parseTrenchCompanionWarband(
       ruleset
     );
 
-    // Parse Move + Fly (Locust Gait grants 6"/Flying without double-modifying exported TC Move)
+    // Parse Move + Fly (Locust Gait grants 6"/Flying; Lust Desecrated Saint grants 8"/Flying & -2 Armour without double-dipping TC stats)
     const carriesLocustGait = equipment.some(
       (eq) =>
         eq.id.trim().toLowerCase() === "eq_locustgait" ||
         eq.name.trim().toLowerCase() === "locust gait"
     );
+    const isLustSaintImport =
+      rawModelLower === "md_desecratedsaint_lust" ||
+      matchedCatalogModel?.id === "md_desecratedsaint_lust" ||
+      ((rawModelLower.startsWith("md_desecratedsaint") ||
+        /\bdesecrated saint\b/i.test(modelName)) &&
+        abilities.some((ab) => {
+          const id = ab.id.trim().toLowerCase();
+          const nm = ab.name.trim().toLowerCase();
+          return (
+            id === "ab_penetratinggaze" ||
+            id === "ab_demonicaura_lust" ||
+            nm === "penetrating gaze"
+          );
+        }));
     const parsedMoveFly = parseMoveAndFly(
       m["stat-move"],
       keywordRefs,
-      carriesLocustGait ? 6 : matchedCatalogModel?.defaultMove ?? 6,
-      Boolean(matchedCatalogModel?.fly || carriesLocustGait)
+      carriesLocustGait
+        ? 6
+        : isLustSaintImport
+        ? 8
+        : matchedCatalogModel?.defaultMove ?? 6,
+      Boolean(matchedCatalogModel?.fly || carriesLocustGait || isLustSaintImport)
     );
-    const move = parsedMoveFly.move;
-    const fly = parsedMoveFly.fly || carriesLocustGait;
+    const move =
+      isLustSaintImport && parsedMoveFly.move === 6 ? 8 : parsedMoveFly.move;
+    const fly = parsedMoveFly.fly || carriesLocustGait || isLustSaintImport;
 
     // Parse Combat Stats & Cost
     const meleeDice = parseNullableStatDice(m["stat-melee"]);
     let rangedDice = parseNullableStatDice(m["stat-ranged"]);
-    const armour = parseStatArmour(m["stat-armour"]);
+    let armour = parseStatArmour(m["stat-armour"]);
+    if (isLustSaintImport && (m["stat-armour"] === undefined || m["stat-armour"] === null || m["stat-armour"] === "")) {
+      armour = -2;
+    }
 
     // Prevent Restraining Muzzle (`Brought to Heel` +1D Ranged) double-dip on Trench Companion imports:
     // Trench Companion exports Muzzled Yoke Fiends (UNPROMOTABLE, base 0D Ranged) with +1D already baked

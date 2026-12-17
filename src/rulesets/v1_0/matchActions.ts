@@ -91,6 +91,7 @@ import {
   LEFT_HAND_PATH_SPELL_ID,
   validateLeftHandPathDestination,
 } from "./leftHandPathRules";
+import { evaluateCourtStartOfTurnTicks } from "./factions/courtOtherSinsPassives";
 import { getScenarioDescriptor } from "./scenarios/claimNoMansLand";
 import {
   checkDivingChargeEligibility,
@@ -290,6 +291,36 @@ function adjustMarker(draft: MatchState, ruleset: RulesetConstants, unitId: stri
   const next = Math.max(0, Math.min(max, Math.round((u.markers[markerId] ?? 0) + delta)));
   if (next <= 0) delete u.markers[markerId];
   else u.markers[markerId] = next;
+}
+
+/** Applies automatic Start-of-Turn Court ticks (Envy fewest-Sin Hell Knight +1 Sin/Turn & Gluttony Turn 1 Conspicuous Consumption +2 Sin) idempotently per turn. */
+export function applyCourtStartOfTurnTicksToDraft(
+  draft: MatchState,
+  ruleset: RulesetConstants
+): number {
+  const ticks = evaluateCourtStartOfTurnTicks(draft, ruleset);
+  if (ticks.length === 0) return 0;
+  const initTasks = draft.scenarioState?.initiative?.pendingStartOfTurnTasks;
+  let applied = 0;
+  for (const tick of ticks) {
+    const existing = initTasks?.find((t) => t.id === tick.key);
+    if (existing?.resolved) continue;
+    adjustMarker(draft, ruleset, tick.unitId, tick.markerId, tick.delta);
+    applied += 1;
+    if (existing) {
+      existing.resolved = true;
+    } else if (initTasks) {
+      initTasks.push({
+        id: tick.key,
+        side: tick.side,
+        unitId: tick.unitId,
+        label: tick.label,
+        detail: tick.detail,
+        resolved: true,
+      });
+    }
+  }
+  return applied;
 }
 
 function buildActiveBlockers(state: MatchState, ruleset: RulesetConstants, excludeUnitId: string): UnitFootprint3D[] {
@@ -681,6 +712,9 @@ function commitCombatPlanWithInterrupts(input: {
       act.divingChargeBonusPending = false;
     }
     if (plan.marksReloadEndAfterSequence) act.reloadEndPending = true;
+    if (plan.marksOmniaDevorandaMeleeDown && !act.appliedTriggers.includes("omnia_devoranda_melee_down")) {
+      act.appliedTriggers.push("omnia_devoranda_melee_down");
+    }
 
     if (plan.endsAttackerActivationReason) {
       const attackerU = draft.units[attackerId];
@@ -881,12 +915,22 @@ export function applyMatchAction(
 
     case "deploy_unit": {
       const res = deployUnitFromBench(draft, ruleset, descriptor, cleanPacket);
+      if (res.ok && draft.scenarioState?.phase === "initiative") {
+        if (applyCourtStartOfTurnTicksToDraft(draft, ruleset) > 0) {
+          hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
+        }
+      }
       return res.ok ? succeed(`Deployed ${cleanPacket.unitId}.`) : fail(res.reason);
     }
 
     case "auto_deploy_remaining": {
       if (draft.scenarioState?.phase !== "deployment") return fail("Not in deployment phase.");
       const placed = autoDeployRemainingUnits(draft, ruleset, descriptor);
+      if (placed.length > 0 && (draft.scenarioState?.phase as string) === "initiative") {
+        if (applyCourtStartOfTurnTicksToDraft(draft, ruleset) > 0) {
+          hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
+        }
+      }
       return placed.length > 0 ? succeed(`Auto-deployed ${placed.length} model(s).`) : fail("No remaining units could be auto-deployed.");
     }
 
@@ -896,7 +940,11 @@ export function applyMatchAction(
     }
 
     case "choose_first_activation": {
+      const sotApplied = applyCourtStartOfTurnTicksToDraft(draft, ruleset);
       const res = chooseFirstActivationSide(draft, cleanPacket.firstSide);
+      if (res.ok && sotApplied > 0) {
+        hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
+      }
       return res.ok ? succeed(`Chose ${cleanPacket.firstSide} to activate first.`) : fail(res.reason);
     }
 
@@ -918,6 +966,11 @@ export function applyMatchAction(
 
     case "score_turn_objectives": {
       const res = scoreTurnObjectivesAndAdvance(draft, ruleset, descriptor);
+      if (res.ok && !res.gameEnded) {
+        if (applyCourtStartOfTurnTicksToDraft(draft, ruleset) > 0) {
+          hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
+        }
+      }
       return res.ok ? succeed(`Scored Turn objectives (+${res.awardedVp.south}S / +${res.awardedVp.north}N).`) : fail(res.reason);
     }
 
@@ -1115,7 +1168,7 @@ export function applyMatchAction(
       const p = findProfile(draft, act.unitId);
       const econ = evaluateActivationEconomy(draft, ruleset, act.unitId);
       if (!p || !econ?.chargeStatus.enabled || cleanPacket.targetUnitIds.length === 0) return fail("Charge not available.");
-      const spec = resolveUnitChargeBonusSpec(p, ruleset.catalog, ruleset);
+      const spec = resolveUnitChargeBonusSpec(p, ruleset.catalog, ruleset, draft);
       const rng = nextDeterministicMatchRng(draft, `charge_${p.id}`);
       const bonusRoll =
         spec.kind === "d6"
@@ -1126,7 +1179,7 @@ export function applyMatchAction(
       act.activeDragMode = "charge";
       act.chargeTargetIds = [...cleanPacket.targetUnitIds];
       act.chargeBonusRoll = bonusRoll;
-      act.moveAllowanceInches = computeChargeMoveAllowance(p, ruleset, act.stoodUpFromDown, bonusRoll, false);
+      act.moveAllowanceInches = computeChargeMoveAllowance(p, ruleset, act.stoodUpFromDown, bonusRoll, false, draft);
       return succeed(`[${p.code}] declared Charge (${act.moveAllowanceInches}").`);
     }
 
@@ -1929,6 +1982,9 @@ export function applyMatchAction(
       const prevTurn = draft.turn;
       const adv = advanceProvingGroundTurn(draft);
       if (!adv.ok) return fail(adv.reason);
+      if (applyCourtStartOfTurnTicksToDraft(draft, ruleset) > 0) {
+        hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
+      }
       return succeed(`Ended Turn ${prevTurn} — started Turn ${adv.turn} (Activation).`);
     }
   }

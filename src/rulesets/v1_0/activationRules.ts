@@ -59,6 +59,15 @@ import {
   unitHasTotemicPassive,
   type CourtEndTickGroup,
 } from "./factions/courtPassives";
+import {
+  evaluateCourtOtherSinsDashModifiers,
+  evaluateCourtOtherSinsPostTotemicStartTicks,
+  evaluateCourtOtherSinsPreTotemicStartTicks,
+  evaluateJawedBascinetRegenerateAmount,
+  findGluttonousRetreatBlocker,
+  unitHasGluttonyIndolentElite,
+  warbandHasVetitiVoluptas,
+} from "./factions/courtOtherSinsPassives";
 
 /* ============================================================================
  * Token / Loadout / Faction Normalization Helpers
@@ -1286,6 +1295,14 @@ export function computeDashRollModifiers(
   diceMod += passiveDash.diceMod;
   badges.push(...passiveDash.badges);
 
+  const courtOtherDash = evaluateCourtOtherSinsDashModifiers(
+    state,
+    ruleset,
+    unitId
+  );
+  diceMod += courtOtherDash.diceMod;
+  badges.push(...courtOtherDash.badges);
+
   return { diceMod, badges };
 }
 
@@ -1323,7 +1340,9 @@ export function getEligibleSinBatteries(
   const deadlySin = casterFid
     ? detectFactionDeadlySin(casterFid)
     : detectSideDeadlySin(state, ruleset, side);
-  const isLust = deadlySin === "lust";
+  const isLust =
+    deadlySin === "lust" ||
+    warbandHasVetitiVoluptas(state, ruleset.catalog, side, casterProfile);
   const isPride = deadlySin === "pride";
   const out: SinBatteryCandidate[] = [];
 
@@ -1649,7 +1668,8 @@ export interface ChargeBonusSpec {
 export function resolveUnitChargeBonusSpec(
   profile: UnitProfile,
   catalog: RulesetCatalog | undefined,
-  ruleset: RulesetConstants
+  ruleset: RulesetConstants,
+  state?: MatchState | null
 ): ChargeBonusSpec {
   const maxCharge = ruleset.movement.maxChargeInches;
 
@@ -1680,6 +1700,15 @@ export function resolveUnitChargeBonusSpec(
       dieSides: 3,
       maxBonusInches: 3,
       label: 'Bulky Armour (+D3" Charge Bonus)',
+    };
+  }
+
+  if (catalog && unitHasGluttonyIndolentElite(state ?? null, catalog, profile)) {
+    return {
+      kind: "d3",
+      dieSides: 3,
+      maxBonusInches: 3,
+      label: 'Indolent Elites (+D3" Charge Bonus)',
     };
   }
 
@@ -1736,10 +1765,16 @@ export function computeChargeMoveAllowance(
   ruleset: RulesetConstants,
   stoodUpFromDown: boolean,
   bonusRollD6OrD3: number | null,
-  isDownOrStayingDown = false
+  isDownOrStayingDown = false,
+  state?: MatchState | null
 ): number {
   if (isDownOrStayingDown) return 0;
-  const spec = resolveUnitChargeBonusSpec(profile, ruleset.catalog, ruleset);
+  const spec = resolveUnitChargeBonusSpec(
+    profile,
+    ruleset.catalog,
+    ruleset,
+    state
+  );
   const maxCharge = ruleset.movement.maxChargeInches;
 
   let rawTotal: number;
@@ -1763,10 +1798,16 @@ export function computeChargeMoveAllowance(
 export function computeUnitMaxThreatReachInches(
   profile: UnitProfile,
   uState: UnitState,
-  ruleset: RulesetConstants
+  ruleset: RulesetConstants,
+  state?: MatchState | null
 ): number {
   if (isUnitNonBlocking(uState, ruleset.statusFlags)) return 0;
-  const spec = resolveUnitChargeBonusSpec(profile, ruleset.catalog, ruleset);
+  const spec = resolveUnitChargeBonusSpec(
+    profile,
+    ruleset.catalog,
+    ruleset,
+    state
+  );
   const maxCharge = ruleset.movement.maxChargeInches;
 
   let maxRawCharge: number;
@@ -2047,6 +2088,26 @@ export function evaluateStartOfActivationHooks(
     unitId
   );
 
+  // 2a. Pre-Totemic Court ticks: Amass Wealth (+1 Blessing at >=3 combined markers within 8" of Greed Saint)
+  for (const tick of evaluateCourtOtherSinsPreTotemicStartTicks(
+    state,
+    ruleset,
+    unitId
+  )) {
+    hooks.push({
+      key: tick.key,
+      kind: "apply_marker",
+      label: tick.label,
+      detail: tick.detail,
+      markerDelta: {
+        unitId: tick.unitId,
+        markerId: tick.markerId,
+        delta: tick.delta,
+      },
+      applied: appliedSet.has(tick.key) || alreadyStartedThisTurn,
+    });
+  }
+
   const courtTicks = evaluateCourtActivationStartTicks({
     state,
     ruleset,
@@ -2090,6 +2151,26 @@ export function evaluateStartOfActivationHooks(
   });
 
   for (const tick of courtTicks) {
+    hooks.push({
+      key: tick.key,
+      kind: "apply_marker",
+      label: tick.label,
+      detail: tick.detail,
+      markerDelta: {
+        unitId: tick.unitId,
+        markerId: tick.markerId,
+        delta: tick.delta,
+      },
+      applied: appliedSet.has(tick.key) || alreadyStartedThisTurn,
+    });
+  }
+
+  // 3b. Post-Totemic Court ticks: Spoils of Lust (+1 Blood when enemy activates within 1" of 1+ bearers)
+  for (const tick of evaluateCourtOtherSinsPostTotemicStartTicks(
+    state,
+    ruleset,
+    unitId
+  )) {
     hooks.push({
       key: tick.key,
       kind: "apply_marker",
@@ -2176,18 +2257,32 @@ export function evaluateStartOfActivationHooks(
     });
   }
 
-  // 6. REGENERATE N -> -N Blood (plus Blessed Stigmata +1 Blessing if applicable)
+  // 6. REGENERATE N -> -N Blood (plus Jawed Bascinet REGENERATE 3 <=1" & Blessed Stigmata +1 Blessing if applicable)
   const regen = unitRegenerateInfo(profile, ruleset.catalog);
+  const jawedRegen = evaluateJawedBascinetRegenerateAmount(
+    state,
+    ruleset,
+    unitId
+  );
+  const effectiveRegenAmount = Math.max(regen.amount, jawedRegen);
+  const unitEffKws = resolveEffectiveUnitKeywords(
+    state,
+    ruleset.catalog,
+    unitFid,
+    profile
+  );
   const curBlood = u.markers.blood ?? 0;
-  if (regen.amount > 0 && curBlood > 0) {
-    const removeCount = Math.min(regen.amount, curBlood);
+  if (effectiveRegenAmount > 0 && curBlood > 0 && !unitEffKws.has("GOLEM")) {
+    const removeCount = Math.min(effectiveRegenAmount, curBlood);
     hooks.push({
       key: "regenerate_blood",
       kind: "apply_marker",
       label: regen.hasBlessedStigmata
         ? `−${removeCount} Blood / +${removeCount} Blessing (Regenerate)`
-        : `−${removeCount} Blood (Regenerate ${regen.amount})`,
-      detail: `Remove up to ${regen.amount} Blood Marker(s) at start of activation.`,
+        : jawedRegen > regen.amount
+        ? `−${removeCount} Blood (Jawed Bascinet Regenerate 3)`
+        : `−${removeCount} Blood (Regenerate ${effectiveRegenAmount})`,
+      detail: `Remove up to ${effectiveRegenAmount} Blood Marker(s) at start of activation.`,
       markerDelta: {
         unitId,
         markerId: "blood",
@@ -2542,7 +2637,8 @@ export function evaluateActivationEconomy(
   const chargeSpec = resolveUnitChargeBonusSpec(
     profile,
     ruleset.catalog,
-    ruleset
+    ruleset,
+    state
   );
 
   const engagedEnemies = getEngagedOpposingUnits(state, ruleset, unitId);
@@ -2656,6 +2752,12 @@ export function evaluateActivationEconomy(
     return hasAnyIdOrName(et, ["eq_tormentorchain"], ["tormentor chain"]);
   });
 
+  const gluttonousRetreatBlocker = findGluttonousRetreatBlocker(
+    state,
+    ruleset,
+    unitId
+  );
+
   // 3. Retreat
   let retreatStatus: ActionButtonStatus = { enabled: true, reason: null };
   if (activationEndedByRollOrReload) {
@@ -2675,6 +2777,11 @@ export function evaluateActivationEconomy(
     retreatStatus = gate(
       true,
       `Deadly Embrace ([${engagedTormentorEnemy.code}] Tormentor Chain ≤1") blocks Retreat.`
+    );
+  } else if (gluttonousRetreatBlocker) {
+    retreatStatus = gate(
+      true,
+      `Gluttonous ([${gluttonousRetreatBlocker.code}] ≤1" has Blood) blocks Retreat.`
     );
   } else if (act.shootUsed && act.shootWasHeavy && !hasStrong) {
     retreatStatus = gate(
