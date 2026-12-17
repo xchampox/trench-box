@@ -21,6 +21,7 @@ import type {
   UnitProfile,
 } from "../engine/types";
 import {
+  applyMatchAction,
   buildLeftHandPathOverlaySpec,
   canCastDistinctSpell,
   checkDivingChargeEligibility,
@@ -33,6 +34,7 @@ import {
   describeReactionChoices,
   evaluateActivationEconomy,
   evaluateChargeTargetCandidates,
+  evaluateEndOfActivationCourtTicks,
   evaluateEndOfActivationSearingFlames,
   evaluateLeftHandPathAvailability,
   evaluateStartOfActivationHooks,
@@ -646,6 +648,39 @@ export class ActivationBar {
     this.selectedChargeTargetIds.clear();
     this.dashLastRoll = null;
 
+    if (state.matchConfig && state.scenarioState?.phase === "activation") {
+      const beforeSin = u.markers.sin ?? 0;
+      const res = applyMatchAction(
+        state,
+        {
+          type: "start_activation",
+          side: profile.side,
+          unitId: profile.id,
+          ...(partnerId ? { fireteamPartnerId: partnerId } : {}),
+        },
+        ruleset
+      );
+      if (res.ok) {
+        this.store.replaceMatchState(res.state);
+        this.store.selectUnit(profile.id);
+        const afterSin = res.state.units[profile.id]?.markers.sin ?? beforeSin;
+        const sinDelta = afterSin - beforeSin;
+        if (sinDelta > 0) {
+          this.callbacks.onToast(
+            `Activated [${profile.code}]: +${sinDelta} Sin auto-applied (Ctrl+Z to undo).`,
+            "success"
+          );
+        }
+        return;
+      }
+    }
+
+    const sandboxStartHooks = evaluateStartOfActivationHooks(
+      state,
+      ruleset,
+      profile.id
+    ).filter((h) => !h.applied && h.kind === "apply_marker" && h.markerDelta);
+
     this.store.startUnitActivation({
       unitId: profile.id,
       fireteamPartnerId: partnerId,
@@ -656,6 +691,40 @@ export class ActivationBar {
       partnerDashAllowanceInches,
       partnerIsStartingDown,
     });
+
+    if (sandboxStartHooks.length > 0) {
+      this.store.applyMatchStateMutation(
+        (draft) => {
+          const act = draft.activeActivation;
+          for (const h of sandboxStartHooks) {
+            if (!h.markerDelta) continue;
+            const tu = draft.units[h.markerDelta.unitId];
+            if (!tu) continue;
+            const mDef = ruleset.markerTypes.find(
+              (m) => m.id === h.markerDelta!.markerId
+            );
+            const maxVal = mDef?.max ?? 6;
+            const cur = tu.markers[h.markerDelta.markerId] ?? 0;
+            tu.markers[h.markerDelta.markerId] = Math.max(
+              0,
+              Math.min(maxVal, cur + h.markerDelta.delta)
+            );
+            if (h.markerDelta.alsoBlessing) {
+              const bDef = ruleset.markerTypes.find((m) => m.id === "blessing");
+              const bMax = bDef?.max ?? 6;
+              tu.markers.blessing = Math.max(
+                0,
+                Math.min(bMax, (tu.markers.blessing ?? 0) + h.markerDelta.alsoBlessing)
+              );
+            }
+            if (act && act.unitId === profile.id && !act.appliedTriggers.includes(h.key)) {
+              act.appliedTriggers.push(h.key);
+            }
+          }
+        },
+        { commit: false }
+      );
+    }
   }
 
   private openDashPopover(unitId: string): void {
@@ -734,26 +803,50 @@ export class ActivationBar {
     this.store.dismissUnpinnedLoS();
     const state = this.store.getState();
     const ruleset = this.store.getRuleset();
-    const searingTargets = evaluateEndOfActivationSearingFlames(
-      state,
-      ruleset,
-      unitId
-    );
-    if (searingTargets.length > 0) {
-      this.searingCheckedEnemyIds = new Set(
-        searingTargets.filter((t) => !t.negatesFire).map((t) => t.unitId)
+    const profile = this.store.findUnitProfile(unitId);
+
+    if (profile && state.matchConfig && state.scenarioState?.phase === "activation") {
+      const res = applyMatchAction(
+        state,
+        { type: "end_activation", side: profile.side, unitId },
+        ruleset
       );
-      this.openPopover = "end_searing";
-      this.render();
-      return;
+      if (res.ok) {
+        this.openPopover = null;
+        this.store.replaceMatchState(res.state);
+        const groups = evaluateEndOfActivationCourtTicks(state, ruleset, unitId);
+        const bloodHits = groups.reduce(
+          (sum, g) => sum + g.targets.filter((t) => !t.negatesFire).length,
+          0
+        );
+        this.callbacks.onToast(
+          bloodHits > 0
+            ? `Ended [${profile.code}] activation & auto-applied ${bloodHits} Blood Marker(s) (Ctrl+Z to undo).`
+            : `Ended activation for [${profile.code}] (Ctrl+Z to undo).`,
+          bloodHits > 0 ? "success" : "info"
+        );
+        return;
+      }
+    }
+
+    const groups = evaluateEndOfActivationCourtTicks(state, ruleset, unitId);
+    const enemyBloodUnitIds: string[] = [];
+    for (const g of groups) {
+      for (const t of g.targets) {
+        if (!t.negatesFire) enemyBloodUnitIds.push(t.unitId);
+      }
     }
 
     this.openPopover = null;
-    const profile = this.store.findUnitProfile(unitId);
-    this.store.endUnitActivation({ unitId });
+    this.store.endUnitActivation({
+      unitId,
+      ...(enemyBloodUnitIds.length > 0 ? { enemyBloodUnitIds } : {}),
+    });
     this.callbacks.onToast(
-      `Ended activation for [${profile?.code ?? unitId}] (Ctrl+Z to undo).`,
-      "info"
+      enemyBloodUnitIds.length > 0
+        ? `Ended [${profile?.code ?? unitId}] activation & auto-applied ${enemyBloodUnitIds.length} Blood Marker(s) (Ctrl+Z to undo).`
+        : `Ended activation for [${profile?.code ?? unitId}] (Ctrl+Z to undo).`,
+      enemyBloodUnitIds.length > 0 ? "success" : "info"
     );
   }
 

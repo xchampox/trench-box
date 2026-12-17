@@ -137,22 +137,22 @@ function collectDefenderBaseInjuryTerms(
 ): { terms: PassiveModifierTerm[]; hasAlchemistArmour: boolean } {
   const terms: PassiveModifierTerm[] = [];
   if (hasAny(tgt, ["in_chestwound", "in_chest"], ["chest wound"])) {
-    terms.push({ label: "Chest Wound (+1 INJURY DICE)", value: 1 });
+    terms.push({ label: "Chest Wound", value: 1 });
   }
   if (hasAny(tgt, ["ab_artificialbody", "ab_artificiallife"], ["artificial life", "artificial body"])) {
-    terms.push({ label: "Artificial Life (-1 INJURY DICE)", value: -1 });
+    terms.push({ label: "Artificial Life", value: -1 });
   }
   if (hasAny(tgt, ["eq_lessermarkofcain"], ["lesser mark of cain"])) {
-    terms.push({ label: "Lesser Mark of Cain (-1 INJURY DICE)", value: -1 });
+    terms.push({ label: "Lesser Mark of Cain", value: -1 });
   }
   if (!hazard.hasFire && !tgt.hasHellflyHost && hasAny(tgt, ["ab_undeadfortitude"], ["undead fortitude"])) {
-    terms.push({ label: "Undead Fortitude (-1 INJURY DICE)", value: -1 });
+    terms.push({ label: "Undead Fortitude", value: -1 });
   }
   if (!hazard.hasFire && hasAny(tgt, ["ab_plagueriddenflesh"], ["plague ridden flesh"])) {
-    terms.push({ label: "Plague-Ridden Flesh (-2 INJURY DICE)", value: -2 });
+    terms.push({ label: "Plague-Ridden Flesh", value: -2 });
   }
   if (hazard.hasGas && hasAny(tgt, ["ab_abioticlife"], ["abiotic life"])) {
-    terms.push({ label: "Abiotic Life vs GAS (-1 INJURY DICE)", value: -1 });
+    terms.push({ label: "Abiotic Life vs GAS", value: -1 });
   }
   const hasAlchemistArmour = hasAny(tgt, ["eq_alchemistarmour"], ["alchemist armour", "alchemist armor"]);
   return { terms, hasAlchemistArmour };
@@ -326,10 +326,10 @@ export function evaluatePassiveCombatInjuryModifiers(input: {
 
   if (isTrueMelee) {
     if (input.isWeaponMeleeAttack && hasAny(atk, ["sk_strengthofsamson"], ["strength of samson"])) {
-      injuryDiceTerms.push({ label: "Strength of Samson (+1 INJURY DICE)", value: 1 });
+      injuryDiceTerms.push({ label: "Strength of Samson", value: 1 });
     }
     if (hasAny(atk, ["eq_lockofsamsonshair"], ["lock of samson s hair", "lock of samsons hair"])) {
-      injuryDiceTerms.push({ label: "Lock of Samson's Hair (+1 INJURY DICE)", value: 1 });
+      injuryDiceTerms.push({ label: "Lock of Samson's Hair", value: 1 });
     }
     if (input.targetState.flags.includes("down") && hasAny(atk, ["sk_sadistic"], ["sadistic"])) {
       injuryDiceTerms.push({ label: "Sadistic (vs Down)", value: 1 });
@@ -352,7 +352,7 @@ export function evaluatePassiveCombatInjuryModifiers(input: {
   const defBase = collectDefenderBaseInjuryTerms(tgt, { hasFire: effectiveHasFire, hasGas: input.hasGas });
   injuryDiceTerms.push(...defBase.terms);
   if (defBase.hasAlchemistArmour && !input.isSpellAttack && (effectiveHasFire || input.hasGas)) {
-    injuryDiceTerms.push({ label: "Alchemist Armour vs FIRE/GAS (-1 INJURY DICE)", value: -1 });
+    injuryDiceTerms.push({ label: "Alchemist Armour vs FIRE/GAS", value: -1 });
   }
 
   return {
@@ -377,7 +377,7 @@ export function evaluatePassiveEnvironmentalInjuryModifiers(
   );
   return {
     injuryDiceMod: terms.reduce((s, t) => s + t.value, 0),
-    badges: terms.map((t) => t.label),
+    badges: terms.map((t) => `${t.label} ${t.value > 0 ? "+" : ""}${t.value} InjD`),
     negatesFire: hasAlchemistArmour,
     negatesGas: hasAlchemistArmour,
   };

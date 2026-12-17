@@ -85,31 +85,47 @@ export const FULLY_SCRIPTED_IN_MATCH_IDS: ReadonlySet<string> = new Set([
   "ab_absolutefaith",
   "ab_agile",
   "ab_angelicfanfare",
+  "ab_annihilator",
   "ab_artificialbody",
   "ab_artificiallife",
   "ab_assaultdrill",
   "ab_auxiliasorcerer",
   "ab_beaconofcorruption",
+  "ab_bloodmagic",
   "ab_bulky",
   "ab_bulkytank",
+  "ab_burninginferno",
   "ab_celticbulk",
   "ab_corpsecandles",
   "ab_darkblessing",
+  "ab_demonicaura_pride",
+  "ab_demonicaura_sloth",
+  "ab_demonicaura_wrath",
+  "ab_exterminansomnium",
   "ab_fanfare",
   "ab_fourpaws",
+  "ab_gloriouslight",
+  "ab_glorylost",
   "ab_goadedforth",
   "ab_hellfirespit",
   "ab_insectilestingers",
+  "ab_lefthandpath",
   "ab_levitate",
   "ab_lightskirmishers",
   "ab_lopingdash",
   "ab_mountaineer",
   "ab_notofthisearth",
   "ab_onwardchristiansoldiers",
+  "ab_oppressivebrilliance",
+  "ab_oraclebeastcloak",
   "ab_plagueriddenflesh",
+  "ab_poisonstingers",
+  "ab_poisonstingers_wrath",
   "ab_relentless",
   "ab_scriptureguardian_slow",
   "ab_searingflames",
+  "ab_seethingheat",
+  "ab_shadowwalker",
   "ab_shockcharge",
   "ab_slothful",
   "ab_slow",
@@ -123,6 +139,7 @@ export const FULLY_SCRIPTED_IN_MATCH_IDS: ReadonlySet<string> = new Set([
   "ab_undeadhorror",
   "ab_unholyhymns",
   "ab_witchknight",
+  "rl_exterminansomnium",
 
   // Fully automated Goetic powers, spells & upgrades
   "up_goetic_burninginferno",
@@ -241,6 +258,8 @@ export const FULLY_SCRIPTED_IN_MATCH_IDS: ReadonlySet<string> = new Set([
   "eq_ironwallkalkan",
   "eq_cloakofthemorningstar",
   "eq_crownofhellfire",
+  "eq_gloriouslight",
+  "eq_locustgait",
   "eq_shroudofbalak",
   "eq_musicalinstrument",
   "eq_mountaineerkit",
@@ -296,6 +315,7 @@ export const PURE_STAT_OR_KEYWORD_BAKED_IDS: ReadonlySet<string> = new Set([
   "up_alchemicalformulae_twoheads",
   // Pure keyword/meta carriers
   "ab_goeticpower",
+  "ab_goetics_sorcerer",
   "ab_strong",
   "ab_amalgamstrong",
   "ab_tough",
@@ -1524,13 +1544,20 @@ export function parseTrenchCompanionWarband(
       ruleset
     );
 
-    // Parse Move + Fly
-    const { move, fly } = parseMoveAndFly(
+    // Parse Move + Fly (Locust Gait grants 6"/Flying without double-modifying exported TC Move)
+    const carriesLocustGait = equipment.some(
+      (eq) =>
+        eq.id.trim().toLowerCase() === "eq_locustgait" ||
+        eq.name.trim().toLowerCase() === "locust gait"
+    );
+    const parsedMoveFly = parseMoveAndFly(
       m["stat-move"],
       keywordRefs,
-      matchedCatalogModel?.defaultMove ?? 6,
-      Boolean(matchedCatalogModel?.fly)
+      carriesLocustGait ? 6 : matchedCatalogModel?.defaultMove ?? 6,
+      Boolean(matchedCatalogModel?.fly || carriesLocustGait)
     );
+    const move = parsedMoveFly.move;
+    const fly = parsedMoveFly.fly || carriesLocustGait;
 
     // Parse Combat Stats & Cost
     const meleeDice = parseNullableStatDice(m["stat-melee"]);

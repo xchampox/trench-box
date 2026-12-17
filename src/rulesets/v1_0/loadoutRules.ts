@@ -614,7 +614,7 @@ export function resolveEffectiveUnitKeywords(
     out.delete("INFILTRATOR");
   }
 
-  // Body of Gold -> adds GOLEM and removes TOUGH
+  // Body of Gold -> adds GOLEM and removes TOUGH; GOLEM never has TOUGH (Rulebook v1.1 / Shroud of Balak p. 42)
   const hasBodyOfGold = (profile.loadout?.upgrades ?? []).some(
     (u) =>
       u.id.toLowerCase().includes("bodyofgold") ||
@@ -622,6 +622,9 @@ export function resolveEffectiveUnitKeywords(
   );
   if (hasBodyOfGold) {
     out.add("GOLEM");
+    out.delete("TOUGH");
+  }
+  if (out.has("GOLEM")) {
     out.delete("TOUGH");
   }
 

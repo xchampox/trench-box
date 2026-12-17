@@ -1521,6 +1521,12 @@ kbd {
   color: #ffc8ce;
 }
 
+.roll-mode-deadly {
+  background: rgba(217, 119, 6, 0.26);
+  border: 1px solid rgba(251, 191, 36, 0.62);
+  color: #fde68a;
+}
+
 .dice-tiles-row {
   display: flex;
   flex-wrap: wrap;
@@ -4556,6 +4562,8 @@ kbd {
   flex-direction: column;
   align-items: center;
   text-align: center;
+  min-width: 0;
+  overflow: hidden;
 }
 
 .xcom-odd-box.hit {
@@ -5789,6 +5797,27 @@ button.clickable-unit-badge.is-inspected {
   gap: 10px;
 }
 
+.msm-header-actions {
+  gap: 6px;
+}
+
+.msm-header-launch-btn {
+  white-space: nowrap;
+  font-weight: 700;
+  padding: 5px 11px;
+}
+
+.msm-footer-actions {
+  position: sticky;
+  bottom: -18px;
+  z-index: 4;
+  margin: 4px -20px -18px;
+  padding: 10px 20px 14px;
+  background: rgba(19, 24, 32, 0.97);
+  border-top: 1px solid rgba(212, 168, 67, 0.24);
+  backdrop-filter: blur(6px);
+}
+
 .msm-mode-tabs {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -6285,20 +6314,26 @@ button.clickable-unit-badge.is-inspected {
 .xcom-odd-box.kill.tough-active {
   border-color: rgba(251, 191, 36, 0.68);
   background: rgba(44, 30, 12, 0.74);
+  padding: 5px 4px;
 }
 
 .xcom-strip-tough-pill {
   display: inline-block;
+  max-width: 100%;
+  box-sizing: border-box;
   margin-top: 2px;
-  padding: 1px 5px;
+  padding: 1px 4px;
   border-radius: 4px;
   background: rgba(245, 158, 11, 0.24);
   border: 1px solid rgba(251, 191, 36, 0.75);
   color: #fde68a;
-  font-size: 8.8px;
+  font-size: 8px;
   font-weight: 800;
-  letter-spacing: 0.02em;
-  white-space: nowrap;
+  line-height: 1.15;
+  letter-spacing: 0.01em;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: center;
 }
 
 .cbt-odds-bar .tough-strip-cell .strip-tough-readout {

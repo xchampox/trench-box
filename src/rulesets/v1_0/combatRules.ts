@@ -74,7 +74,6 @@ import {
   COURT_BASE_FACTION_ID,
   COURT_SIN_FACTION_IDS,
   isDesecratedSaintProfile,
-  isUnitUpgradePurchased,
   resolveBaseArchetypeModelId,
   resolveEffectiveEquipmentProfile,
   resolveEffectiveUnitKeywords,
@@ -94,6 +93,16 @@ import {
   unitHasApollyonsEmber,
   unitHasSevereNerveDamage,
 } from "./passiveModifiers";
+import {
+  evaluateCourtMeleeAttackModifiers,
+  evaluateExterminansOmniumSinGain,
+  unitHasAnnihilator,
+  unitHasExterminansOmnium,
+  unitHasGloriousLight,
+  unitHasHellfireSpit,
+  unitHasInfernalChallenge,
+  unitIsWrathPitLocust,
+} from "./factions/courtPassives";
 
 /* ============================================================================
  * Keyword Parsing & Unit Lookup Helpers
@@ -536,7 +545,7 @@ export function extractUnitCombatActions(
   });
   const unitKws = new Set(metrics.keywords);
   const baseModelId = resolveBaseArchetypeModelId(catalog, profile);
-  const isSaint = isDesecratedSaintProfile(catalog, profile);
+  const isSaint = unitHasAnnihilator(profile, catalog);
   const hasStrong = unitKws.has("STRONG") || unitKws.has("NEGATE HEAVY");
 
   const act =
@@ -791,10 +800,7 @@ export function extractUnitCombatActions(
     }
 
     // Fix #3: Wrath Pit Locust purchased `Hellfire Spit` (`4"`, ASSAULT, FIRE, FLAMETHROWER at 2+ Sin)
-    if (
-      baseModelId === "md_pitlocust" &&
-      isUnitUpgradePurchased(profile, "ab_hellfirespit", catalog)
-    ) {
+    if (unitHasHellfireSpit(profile, catalog)) {
       const kws = ["ASSAULT", "FIRE", "FLAMETHROWER"];
       const parsed = parseWeaponKeywords(kws);
       const ownSin = uState.markers.sin ?? 0;
@@ -868,7 +874,7 @@ export function extractUnitCombatActions(
 
   // Add Pit Locust innate `Insectile Stingers` (Fix #3: Wrath swaps SHRAPNEL -> FIRE)
   if (baseModelId === "md_pitlocust") {
-    const isWrath = factionId === COURT_SIN_FACTION_IDS.wrath;
+    const isWrath = unitIsWrathPitLocust(state, catalog, profile);
     meleeCandidates.push({
       slotKey: "ab_insectilestingers#innate",
       eqId: "ab_insectilestingers",
@@ -1210,8 +1216,11 @@ export function extractUnitCombatActions(
       catalog,
       factionId ?? undefined
     );
-    const hasPower = (id: string, nameNorm: string): boolean =>
-      tokens.ids.has(id) || tokens.names.has(nameNorm);
+    const hasPower = (id: string, nameNorm: string): boolean => {
+      if (tokens.ids.has(id) || tokens.names.has(nameNorm)) return true;
+      const abAlias = `ab_${id.replace(/^up_(?:goetic_)?/, "")}`;
+      return tokens.ids.has(abAlias);
+    };
 
     const hasShroud = unitHasShroudOfBalak(profile, catalog);
     const checkSpellEnabled = (
@@ -1805,13 +1814,15 @@ export function isTargetInOpposingSlothSoporificSmog(
   for (const opp of state.rosters[oppSide].profiles) {
     const os = state.units[opp.id];
     if (!os || isUnitNonBlocking(os, ruleset.statusFlags)) continue;
-    if (!isDesecratedSaintProfile(ruleset.catalog, opp)) continue;
-    if (
-      resolveUnitEffectiveFactionId(state, ruleset.catalog, opp) !==
-      COURT_SIN_FACTION_IDS.sloth
-    ) {
-      continue;
-    }
+    const oppTokens = collectUnitTraitTokens(opp, ruleset.catalog, state.rosters[oppSide].faction);
+    const hasSoporific =
+      oppTokens.ids.has("ab_soporificsmog") ||
+      oppTokens.ids.has("ab_demonicaura_sloth") ||
+      oppTokens.names.has("soporific smog") ||
+      (isDesecratedSaintProfile(ruleset.catalog, opp) &&
+        resolveUnitEffectiveFactionId(state, ruleset.catalog, opp) ===
+          COURT_SIN_FACTION_IDS.sloth);
+    if (!hasSoporific) continue;
     const g2 = measureBaseEdgeGap2D(
       {
         center: { x: targetState.x, y: targetState.y },
@@ -1985,7 +1996,7 @@ export function buildTargetDefenseProfile(input: {
 
   const bowMode = toggles.bowOfLetheMode ?? "injury_dice";
   if (action.isBowOfLethe && bowMode === "injury_dice") {
-    injuryModifiers.push({ label: "Fell Arrows (+2 INJURY DICE)", value: 2 });
+    injuryModifiers.push({ label: "Fell Arrows", value: 2 });
   }
 
   if (action.isMeleeAttack && targetIsDown) {
@@ -2011,9 +2022,9 @@ export function buildTargetDefenseProfile(input: {
 
   if (
     action.isMeleeAttack &&
+    action.actionMode !== "torture" &&
     hasToughKeyword &&
-    (attackerTokens.ids.has("up_infernalchallenge") ||
-      attackerTokens.names.has("infernal challenge"))
+    unitHasInfernalChallenge(attackerProfile, catalog)
   ) {
     injuryModifiers.push({ label: "Infernal Challenge (vs TOUGH)", value: 1 });
   }
@@ -2041,7 +2052,7 @@ export function buildTargetDefenseProfile(input: {
   const targetHasMartyrdomPills = targetState.flags.includes("martyrdom_pills");
   if (targetHasMartyrdomPills) {
     injuryModifiers.push({
-      label: "Martyrdom Pills (-1 INJURY DICE)",
+      label: "Martyrdom Pills",
       value: -1,
     });
   }
@@ -2190,6 +2201,7 @@ export function buildTargetDefenseProfile(input: {
   // Oracle Beast Cloak (3 Sin, once per Turn)
   const hasOracleCloak =
     targetTokens.ids.has("up_oraclebeastcloak") ||
+    targetTokens.ids.has("ab_oraclebeastcloak") ||
     targetTokens.names.has("oracle beast cloak");
   const oracleSinPlan = hasOracleCloak
     ? planDefaultSinDeductions(
@@ -2708,7 +2720,24 @@ export function buildCombatPreviewContext(input: {
       actionModifiers.push({ label: "Envious Fury (3+ Sin)", value: 1 });
     }
 
-    if (targetTokens?.ids.has("eq_gloriouslight")) {
+    if (action.isMeleeAttack && action.actionMode !== "torture") {
+      for (const term of evaluateCourtMeleeAttackModifiers(
+        state,
+        ruleset,
+        attackerProfile
+      )) {
+        actionModifiers.push(term);
+      }
+      if (
+        attackerBaseId !== "md_yokefiend" &&
+        attackerTokens.ids.has("ab_glorylost") &&
+        getFriendlyYokeFiendTotalSin(state, ruleset, attackerProfile.side) >= 3
+      ) {
+        actionModifiers.push({ label: "Glory Lost (3+ Yoke Sin)", value: 1 });
+      }
+    }
+
+    if (targetProfile && unitHasGloriousLight(targetProfile, catalog)) {
       actionModifiers.push({
         label: "Glorious Light (Target)",
         value: -1,
@@ -2902,6 +2931,7 @@ export function buildCombatPreviewContext(input: {
 
   const hasBloodMagic =
     attackerTokens.ids.has("up_bloodmagic") ||
+    attackerTokens.ids.has("ab_bloodmagic") ||
     attackerTokens.names.has("blood magic");
   const bloodMagicCastAllowed =
     !activeActForAttacker ||
@@ -2923,8 +2953,10 @@ export function buildCombatPreviewContext(input: {
     bloodMagicCastAllowed &&
     sinAvailBeforeInjury >= 1;
 
-  // Mortal Suffering: Base Court (`fc_courtofthesevenheadedserpent`, NO Deadly Sin variant) ONLY!
-  const isBaseCourtOnly = attackerFactionId === COURT_BASE_FACTION_ID;
+  // Mortal Suffering: Base Court (`fc_courtofthesevenheadedserpent`, NO Deadly Sin variant / Exterminans Omnium) ONLY!
+  const isBaseCourtOnly =
+    attackerFactionId === COURT_BASE_FACTION_ID &&
+    !unitHasExterminansOmnium(state, catalog, attackerProfile);
   const mortalSufferingRecipients: {
     unitId: string;
     code: string;
@@ -4852,6 +4884,20 @@ export function executeCombatSubAttack(
       preview.mortalSufferingAvailable &&
       slot.profile.side !== attackerProfile.side;
 
+    const attackHasEffectiveFire =
+      action.parsed.hasFire ||
+      (action.isMeleeAttack &&
+        action.actionMode !== "torture" &&
+        unitHasApollyonsEmber(attackerProfile, ruleset.catalog));
+    const usedBloodbath = Boolean(
+      tDecision.useBloodbath &&
+        liveVictimBlood >=
+          getBloodbathMarkerCost(
+            slot.state.flags.includes("down"),
+            def.bloodbathCostDiscount
+          )
+    );
+
     const injury = resolveTargetInjury({
       rulesetDice: ruleset.dice,
       targetCurrentBlood: liveVictimBlood,
@@ -4873,11 +4919,7 @@ export function executeCombatSubAttack(
       forceMinorHitNoRoll: Boolean(action.isTormentorChain),
       forceTakenDownNoRoll: action.actionMode === "torture",
       directBloodPlacementNoRoll: directBloodCount,
-      hasFire:
-        action.parsed.hasFire ||
-        (action.isMeleeAttack &&
-          action.actionMode !== "torture" &&
-          unitHasApollyonsEmber(attackerProfile, ruleset.catalog)),
+      hasFire: attackHasEffectiveFire,
       hasGas: action.parsed.hasGas,
       hasShrapnel: action.parsed.hasShrapnel,
       targetNegatesFire: def.negatesFire,
@@ -4907,7 +4949,7 @@ export function executeCombatSubAttack(
         id: makeCombatId("roll"),
         timestamp: Date.now(),
         turn: state.turn,
-        mode: injury.keepCount >= 3 ? "bloodbath" : "injury",
+        mode: usedBloodbath ? "bloodbath" : "injury",
         actorLabel: `[${slot.profile.code}] Injury vs ${action.shortLabel}`,
         diceMod: injury.totalInjuryDiceMod,
         armourMod: Math.min(0, netFlat),
@@ -5083,6 +5125,31 @@ export function executeCombatSubAttack(
       );
     }
 
+    // Iron Curule of Wrath `Exterminans Omnium`: +1 Sin (capped at 6) on attacking Wrath DEMONIC model when FIRE attack causes enemy Injury Roll
+    const attackerEffKws = resolveEffectiveUnitKeywords(
+      state,
+      ruleset.catalog,
+      resolveUnitEffectiveFactionId(state, ruleset.catalog, attackerProfile),
+      attackerProfile
+    );
+    const exterminansSinGained = evaluateExterminansOmniumSinGain({
+      state,
+      catalog: ruleset.catalog,
+      attackerProfile,
+      attackerKws: attackerEffKws,
+      targetSide: slot.profile.side,
+      attackHasFire: attackHasEffectiveFire,
+      madeInjuryRoll: injury.allDice.length > 0,
+    });
+    if (exterminansSinGained > 0) {
+      addMarkerDelta(
+        getOrCreateDelta(deltaMap, attackerId),
+        "sin",
+        exterminansSinGained
+      );
+      injury.notes.push("Exterminans Omnium (FIRE): +1 Sin on attacker");
+    }
+
     // Tormentor Chain `Dragged Forwards` <= 12" straight-line pull on <= 40mm base (+ Falling check if pulled off >= 3.0" ledge, Fix #6)
     let pulledTo: {
       x: number;
@@ -5242,7 +5309,8 @@ export function executeCombatSubAttack(
       bloodPlaced: netBloodPlacedOnTarget,
       bloodSpent: injury.bloodSpentFromTarget || undefined,
       blessingSpent: injury.blessingSpentFromTarget || undefined,
-      sinGainedByAttacker: injury.mortalSufferingSinGained || undefined,
+      sinGainedByAttacker:
+        injury.mortalSufferingSinGained + exterminansSinGained || undefined,
       sinStrippedByOpponent: injury.perversionSinStripped || undefined,
       ...(ledgeCheckSummary ? { ledgeCheck: ledgeCheckSummary } : {}),
       ...(forcedPullFallSummary

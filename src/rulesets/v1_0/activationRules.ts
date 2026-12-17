@@ -42,6 +42,23 @@ import {
   unitGrantsStrongKeyword,
   unitHasSevereNerveDamage,
 } from "./passiveModifiers";
+import {
+  evaluateCourtActivationStartTicks,
+  evaluateCourtEndActivationTicks,
+  findNearbyMusicalInstrumentCarrier,
+  findNearbySeethingHeatSaint,
+  hasUnitTriggeredStartActivationThisTurn,
+  unitEffectiveNegatesFire,
+  unitHasBeaconOfCorruptionPassive,
+  unitHasCrownOfHellfirePassive,
+  unitHasHellfireSpit,
+  unitHasLocustGait,
+  unitHasMusicalInstrumentPassive,
+  unitHasProudDefiance,
+  unitHasShroudOfBalakPassive,
+  unitHasTotemicPassive,
+  type CourtEndTickGroup,
+} from "./factions/courtPassives";
 
 /* ============================================================================
  * Token / Loadout / Faction Normalization Helpers
@@ -305,7 +322,7 @@ export function unitHasShadowWalker(
   catalog?: RulesetCatalog
 ): boolean {
   const t = collectUnitTraitTokens(profile, catalog);
-  return hasAnyIdOrName(t, ["up_shadowwalker"], ["shadow-walker", "shadow walker"]);
+  return hasAnyIdOrName(t, ["up_shadowwalker", "ab_shadowwalker"], ["shadow-walker", "shadow walker"]);
 }
 
 export function unitHasSlavemaster(
@@ -384,7 +401,7 @@ export function unitHasLeftHandPath(
   catalog?: RulesetCatalog
 ): boolean {
   const t = collectUnitTraitTokens(profile, catalog);
-  return hasAnyIdOrName(t, ["up_lefthandpath"], ["left hand path", "left-hand path"]);
+  return hasAnyIdOrName(t, ["up_lefthandpath", "ab_lefthandpath"], ["left hand path", "left-hand path"]);
 }
 
 export function isWithinOpposingChoristerAura(
@@ -467,7 +484,7 @@ export function unitIgnoresDifficultTerrain(
   catalog?: RulesetCatalog,
   rosterFaction?: string
 ): boolean {
-  if (profile.fly) return true;
+  if (profile.fly || unitHasLocustGait(profile, catalog)) return true;
   const t = collectUnitTraitTokens(profile, catalog, rosterFaction);
   return hasAnyIdOrName(
     t,
@@ -488,12 +505,7 @@ export function unitHasShroudOfBalak(
   profile: UnitProfile,
   catalog?: RulesetCatalog
 ): boolean {
-  const t = collectUnitTraitTokens(profile, catalog);
-  return hasAnyIdOrName(
-    t,
-    ["eq_shroudofbalak", "up_shroudofbalak"],
-    ["shroud of balak"]
-  );
+  return unitHasShroudOfBalakPassive(profile, catalog);
 }
 
 export function unitHasTough(
@@ -504,8 +516,8 @@ export function unitHasTough(
   if (
     hasAnyIdOrName(
       t,
-      ["up_goetic_bodyofgold", "up_goetic_greed_bodyofgold"],
-      ["body of gold"]
+      ["kw_golem", "up_goetic_bodyofgold", "up_goetic_greed_bodyofgold"],
+      ["golem", "body of gold"]
     )
   ) {
     return false;
@@ -591,9 +603,14 @@ export function unitHasAnyGoeticPower(
       cleanId.startsWith("up_goetic_") ||
       cleanId.startsWith("go_") ||
       cleanId === "up_bloodmagic" ||
+      cleanId === "ab_bloodmagic" ||
+      cleanId === "ab_burninginferno" ||
       cleanId === "up_lefthandpath" ||
+      cleanId === "ab_lefthandpath" ||
       cleanId === "up_oraclebeastcloak" ||
+      cleanId === "ab_oraclebeastcloak" ||
       cleanId === "up_shadowwalker" ||
+      cleanId === "ab_shadowwalker" ||
       cleanId === "up_entropysarrow" ||
       cleanId === "up_goeticportal" ||
       cleanId === "ab_goeticportal" ||
@@ -662,32 +679,21 @@ export function unitHasMusicalInstrument(
   profile: UnitProfile,
   catalog?: RulesetCatalog
 ): boolean {
-  const t = collectUnitTraitTokens(profile, catalog);
-  return hasAnyIdOrName(
-    t,
-    ["eq_musicalinstrument", "ab_fanfare", "ab_angelicfanfare"],
-    ["musical instrument", "fanfare", "angelic fanfare"]
-  );
+  return unitHasMusicalInstrumentPassive(profile, catalog);
 }
 
 export function unitHasBeaconOfCorruption(
   profile: UnitProfile,
   catalog?: RulesetCatalog
 ): boolean {
-  const t = collectUnitTraitTokens(profile, catalog);
-  return hasAnyIdOrName(
-    t,
-    ["ab_beaconofcorruption"],
-    ["beacon of corruption"]
-  );
+  return unitHasBeaconOfCorruptionPassive(profile, catalog);
 }
 
 export function unitHasTotemic(
   profile: UnitProfile,
   catalog?: RulesetCatalog
 ): boolean {
-  const t = collectUnitTraitTokens(profile, catalog);
-  return hasAnyIdOrName(t, ["ab_totemic"], ["totemic"]);
+  return unitHasTotemicPassive(profile, catalog);
 }
 
 export function unitIsDemonic(
@@ -710,6 +716,9 @@ export function unitNegatesFire(
   profile: UnitProfile,
   catalog?: RulesetCatalog
 ): { negates: boolean; reason: string | null } {
+  if (catalog) {
+    return unitEffectiveNegatesFire(null, catalog, profile);
+  }
   const t = collectUnitTraitTokens(profile, catalog);
   if (hasAnyIdOrName(t, ["kw_negate_kw_fire"], ["negate fire"])) {
     return { negates: true, reason: "NEGATE FIRE" };
@@ -748,12 +757,7 @@ export function unitHasCrownOfHellfire(
   profile: UnitProfile,
   catalog?: RulesetCatalog
 ): boolean {
-  const t = collectUnitTraitTokens(profile, catalog);
-  return hasAnyIdOrName(
-    t,
-    ["eq_crownofhellfire", "ab_searingflames"],
-    ["crown of hellfire", "searing flames"]
-  );
+  return unitHasCrownOfHellfirePassive(profile, catalog);
 }
 
 export function unitRegenerateInfo(
@@ -1161,46 +1165,21 @@ export function findNearbyMusicalInstrument(
   unitId: string,
   maxRadiusInches = 4.0
 ): NearbyUnitDistance | null {
-  const profile =
-    state.rosters.south.profiles.find((p) => p.id === unitId) ??
-    state.rosters.north.profiles.find((p) => p.id === unitId);
-  const u = state.units[unitId];
-  if (!profile || !u || isUnitNonBlocking(u, ruleset.statusFlags)) return null;
-
-  let best: NearbyUnitDistance | null = null;
-  for (const friend of state.rosters[profile.side].profiles) {
-    const fState = state.units[friend.id];
-    if (!fState || isUnitNonBlocking(fState, ruleset.statusFlags)) continue;
-    if (fState.flags.includes("down")) continue;
-    if (!unitHasMusicalInstrument(friend, ruleset.catalog)) continue;
-
-    const gap2D =
-      friend.id === unitId
-        ? 0
-        : measureBaseEdgeGap2D(
-            { center: { x: u.x, y: u.y }, rot: u.rot, base: profile.base },
-            {
-              center: { x: fState.x, y: fState.y },
-              rot: fState.rot,
-              base: friend.base,
-            }
-          ).gap2D;
-    const gap3D =
-      friend.id === unitId ? 0 : measureBaseEdgeGap3D(gap2D, u.z, fState.z);
-    if (gap3D <= maxRadiusInches + 1e-4) {
-      if (!best || gap3D < best.gap3D) {
-        best = {
-          unitId: friend.id,
-          code: friend.code,
-          name: friend.name,
-          side: friend.side,
-          gap2D,
-          gap3D,
-        };
-      }
-    }
-  }
-  return best;
+  const found = findNearbyMusicalInstrumentCarrier(
+    state,
+    ruleset,
+    unitId,
+    maxRadiusInches
+  );
+  if (!found) return null;
+  return {
+    unitId: found.unitId,
+    code: found.code,
+    name: found.name,
+    side: found.side,
+    gap2D: found.gapInches,
+    gap3D: found.gapInches,
+  };
 }
 
 export function computeDashRollModifiers(
@@ -1221,6 +1200,12 @@ export function computeDashRollModifiers(
   if (instrument) {
     diceMod += 1;
     badges.push(`🎺 Musical Instrument ≤4" ([${instrument.code}]) +1D`);
+  }
+
+  const seethingSaint = findNearbySeethingHeatSaint(state, ruleset, unitId);
+  if (seethingSaint) {
+    diceMod += 1;
+    badges.push(`🔥 Seething Heat ≤8" ([${seethingSaint.code}]) +1D`);
   }
 
   const t = collectUnitTraitTokens(
@@ -1257,6 +1242,7 @@ export function computeDashRollModifiers(
       const fu = state.units[friend.id];
       if (!fu || isUnitNonBlocking(fu, ruleset.statusFlags)) continue;
       if (
+        resolveBaseArchetypeModelId(ruleset.catalog, friend) !== "md_yokefiend" &&
         (friend.modelId ?? "").toLowerCase() !== "md_yokefiend" &&
         !/yoke\s*fiend/i.test(friend.unitType)
       ) {
@@ -2050,57 +2036,75 @@ export function evaluateStartOfActivationHooks(
     }
   }
 
-  // 2. Beacon of Corruption (+1 Sin on self)
-  if (unitHasBeaconOfCorruption(profile, ruleset.catalog)) {
-    hooks.push({
-      key: "beacon_of_corruption",
-      kind: "apply_marker",
-      label: "+1 Sin (Beacon of Corruption)",
-      detail: "Place 1 Sin Marker on this unit at start of activation.",
-      markerDelta: { unitId, markerId: "sin", delta: 1 },
-      applied: appliedSet.has("beacon_of_corruption"),
-    });
-  }
-
-  // 3. Totemic (+1 Sin when friendly DEMONIC unit activates within <=1" of friendly Totemic model)
-  if (unitIsDemonic(profile, ruleset.catalog)) {
-    let totemicCarrier: UnitProfile | null = null;
-    for (const friend of state.rosters[profile.side].profiles) {
-      if (friend.id === unitId) continue;
-      const fState = state.units[friend.id];
-      if (!fState || isUnitNonBlocking(fState, ruleset.statusFlags)) continue;
-      if (!unitHasTotemic(friend, ruleset.catalog)) continue;
-      const g2 = measureBaseEdgeGap2D(
-        { center: { x: u.x, y: u.y }, rot: u.rot, base: profile.base },
-        {
-          center: { x: fState.x, y: fState.y },
-          rot: fState.rot,
-          base: friend.base,
-        }
-      ).gap2D;
-      const g3 = measureBaseEdgeGap3D(g2, u.z, fState.z);
-      if (g3 <= 1.0 + 1e-4) {
-        totemicCarrier = friend;
-        break;
-      }
-    }
-    if (totemicCarrier) {
-      hooks.push({
-        key: "totemic_sin",
-        kind: "apply_marker",
-        label: `+1 Sin (Totemic ≤1" [${totemicCarrier.code}])`,
-        detail: `Activated DEMONIC unit within 1" of [${totemicCarrier.code}] ${totemicCarrier.name}.`,
-        markerDelta: { unitId, markerId: "sin", delta: 1 },
-        applied: appliedSet.has("totemic_sin"),
-      });
-    }
-  }
-
-  // 4. Non Pavebo (+2 Sin when Pride ELITE Activates in Open terrain and NOT in Cover)
+  // 2 & 3 & 4.5. Court Activation-Start Ticks (`Beacon of Corruption`, `Totemic`, Pride `Superior`)
+  // Guarded per Activation & per Turn (including Proving Ground free-order mode).
   const unitFid = resolveUnitEffectiveFactionId(state, ruleset.catalog, profile);
   const deadlySin = unitFid
     ? detectFactionDeadlySin(unitFid)
     : detectSideDeadlySin(state, ruleset, profile.side);
+  const alreadyStartedThisTurn = hasUnitTriggeredStartActivationThisTurn(
+    state,
+    unitId
+  );
+
+  const courtTicks = evaluateCourtActivationStartTicks({
+    state,
+    ruleset,
+    unitId,
+    isWretched: (p) => unitIsWretched(p, ruleset.catalog),
+    isPrideSuperiorCarrier: (p) => {
+      const pFid = resolveUnitEffectiveFactionId(state, ruleset.catalog, p);
+      const pSin = pFid
+        ? detectFactionDeadlySin(pFid)
+        : detectSideDeadlySin(state, ruleset, p.side);
+      return (
+        (pSin === "pride" && unitIsPraetorOrSorcerer(p, ruleset.catalog)) ||
+        hasAnyIdOrName(collectUnitTraitTokens(p, ruleset.catalog), ["ab_superior"], ["superior"])
+      );
+    },
+    hasLoS: (obsId, tgtId) => {
+      const obsP =
+        state.rosters.south.profiles.find((p) => p.id === obsId) ??
+        state.rosters.north.profiles.find((p) => p.id === obsId);
+      const tgtP =
+        state.rosters.south.profiles.find((p) => p.id === tgtId) ??
+        state.rosters.north.profiles.find((p) => p.id === tgtId);
+      const obsS = state.units[obsId];
+      const tgtS = state.units[tgtId];
+      if (!obsP || !tgtP || !obsS || !tgtS) return false;
+      const los = computeLoS25D({
+        observerProfile: obsP,
+        observerState: obsS,
+        targetProfile: tgtP,
+        targetState: tgtS,
+        terrain: state.terrain,
+        statusFlags: ruleset.statusFlags,
+        unitOccluders: collectMatchStateUnitLoSOccluders(
+          state,
+          ruleset.statusFlags,
+          [obsId, tgtId]
+        ),
+      });
+      return los.status !== "BLOCKED";
+    },
+  });
+
+  for (const tick of courtTicks) {
+    hooks.push({
+      key: tick.key,
+      kind: "apply_marker",
+      label: tick.label,
+      detail: tick.detail,
+      markerDelta: {
+        unitId: tick.unitId,
+        markerId: tick.markerId,
+        delta: tick.delta,
+      },
+      applied: appliedSet.has(tick.key) || alreadyStartedThisTurn,
+    });
+  }
+
+  // 4. Non Pavebo (+2 Sin when Pride ELITE Activates in Open terrain and NOT in Cover)
   if (unitIsElite(profile, ruleset.catalog) && deadlySin === "pride") {
     const minAreaOverlap =
       ruleset.movement.areaTerrainMinOverlapRatio ?? 0.5;
@@ -2154,55 +2158,7 @@ export function evaluateStartOfActivationHooks(
         label: "+2 Sin (Non Pavebo — Open)",
         detail: "Pride ELITE starting activation in Open terrain without Cover gains +2 Sin.",
         markerDelta: { unitId, markerId: "sin", delta: 2 },
-        applied: appliedSet.has("non_pavebo"),
-      });
-    }
-  }
-
-  // 4.5. High Cathedra of Pride — Superior (+1 Sin on Activation for Pride Praetors & Sorcerers
-  //      if within <=18" and in LoS of any Wretched model, friend or foe)
-  if (
-    deadlySin === "pride" &&
-    unitIsPraetorOrSorcerer(profile, ruleset.catalog)
-  ) {
-    let bestWretched: { profile: UnitProfile; gap3D: number } | null = null;
-    for (const checkSide of ["south", "north"] as const) {
-      for (const other of state.rosters[checkSide].profiles) {
-        if (other.id === unitId) continue;
-        const otherState = state.units[other.id];
-        if (!otherState || isUnitNonBlocking(otherState, ruleset.statusFlags)) {
-          continue;
-        }
-        if (!unitIsWretched(other, ruleset.catalog)) continue;
-
-        const los = computeLoS25D({
-          observerProfile: profile,
-          observerState: u,
-          targetProfile: other,
-          targetState: otherState,
-          terrain: state.terrain,
-          statusFlags: ruleset.statusFlags,
-          unitOccluders: collectMatchStateUnitLoSOccluders(
-            state,
-            ruleset.statusFlags,
-            [profile.id, other.id]
-          ),
-        });
-        if (los.gap3D <= 18.0 + 1e-4 && los.status !== "BLOCKED") {
-          if (!bestWretched || los.gap3D < bestWretched.gap3D) {
-            bestWretched = { profile: other, gap3D: los.gap3D };
-          }
-        }
-      }
-    }
-    if (bestWretched) {
-      hooks.push({
-        key: "pride_superior",
-        kind: "apply_marker",
-        label: `+1 Sin (Superior ≤18" LoS [${bestWretched.profile.code}])`,
-        detail: `Pride Praetor/Sorcerer within 18" and in LoS of Wretched [${bestWretched.profile.code}] ${bestWretched.profile.name} (${bestWretched.gap3D.toFixed(1)}").`,
-        markerDelta: { unitId, markerId: "sin", delta: 1 },
-        applied: appliedSet.has("pride_superior"),
+        applied: appliedSet.has("non_pavebo") || alreadyStartedThisTurn,
       });
     }
   }
@@ -2216,7 +2172,7 @@ export function evaluateStartOfActivationHooks(
       label: `+1 Infection (Tick ${curInfection}→${Math.min(6, curInfection + 1)})`,
       detail: "Model with Infection Markers gains +1 Infection on activation.",
       markerDelta: { unitId, markerId: "infection", delta: 1 },
-      applied: appliedSet.has("infection_tick"),
+      applied: appliedSet.has("infection_tick") || alreadyStartedThisTurn,
     });
   }
 
@@ -2238,7 +2194,7 @@ export function evaluateStartOfActivationHooks(
         delta: -removeCount,
         ...(regen.hasBlessedStigmata ? { alsoBlessing: removeCount } : {}),
       },
-      applied: appliedSet.has("regenerate_blood"),
+      applied: appliedSet.has("regenerate_blood") || alreadyStartedThisTurn,
     });
   }
 
@@ -2259,31 +2215,25 @@ export function evaluateEndOfActivationSearingFlames(
   ruleset: RulesetConstants,
   unitId: string
 ): EndActivationEnemyTarget[] {
-  const profile =
-    state.rosters.south.profiles.find((p) => p.id === unitId) ??
-    state.rosters.north.profiles.find((p) => p.id === unitId);
-  const u = state.units[unitId];
-  if (!profile || !u || !unitHasCrownOfHellfire(profile, ruleset.catalog)) {
-    return [];
-  }
+  const groups = evaluateCourtEndActivationTicks(state, ruleset, unitId);
+  const searing = groups.find((g) => g.key === "searing_flames");
+  if (!searing) return [];
+  return searing.targets.map((t) => ({
+    unitId: t.unitId,
+    code: t.code,
+    name: t.name,
+    gap3D: t.gapInches,
+    negatesFire: t.negatesFire,
+    negateReason: t.negateReason,
+  }));
+}
 
-  const nearbyEnemies = getEngagedOpposingUnits(state, ruleset, unitId);
-  return nearbyEnemies.map((enemy) => {
-    const oppProfile =
-      state.rosters.south.profiles.find((p) => p.id === enemy.unitId) ??
-      state.rosters.north.profiles.find((p) => p.id === enemy.unitId);
-    const nf = oppProfile
-      ? unitNegatesFire(oppProfile, ruleset.catalog)
-      : { negates: false, reason: null };
-    return {
-      unitId: enemy.unitId,
-      code: enemy.code,
-      name: enemy.name,
-      gap3D: enemy.gap3D,
-      negatesFire: nf.negates,
-      negateReason: nf.reason,
-    };
-  });
+export function evaluateEndOfActivationCourtTicks(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  unitId: string
+): CourtEndTickGroup[] {
+  return evaluateCourtEndActivationTicks(state, ruleset, unitId);
 }
 
 /* ============================================================================
@@ -2376,6 +2326,15 @@ export function extractUnitRangedWeapons(
       rangeLabel: det.rangeLabel ?? "Ranged",
       isAssault,
       isHeavy,
+    });
+  }
+  if (unitHasHellfireSpit(profile, catalog)) {
+    out.push({
+      id: "ab_hellfirespit",
+      name: "Hellfire Spit",
+      rangeLabel: '4"',
+      isAssault: true,
+      isHeavy: false,
     });
   }
   return out;
@@ -2776,6 +2735,13 @@ export function evaluateActivationEconomy(
     if (override) {
       return { ...w, locked: false, lockReason: null };
     }
+    if (w.id === "ab_hellfirespit" && (u.markers.sin ?? 0) < 2) {
+      return {
+        ...w,
+        locked: true,
+        lockReason: `Hellfire Spit requires 2+ SIN MARKERS (has ${u.markers.sin ?? 0}).`,
+      };
+    }
     if (w.isHeavy && hasMovedOrDashed && !hasStrong) {
       return {
         ...w,
@@ -3153,16 +3119,10 @@ export function evaluateSideMoraleStatus(
         downCount += moraleWeight;
       }
 
-      const t = collectUnitTraitTokens(p, ruleset.catalog, roster.faction);
-      if (
-        hasAnyIdOrName(
-          t,
-          ["up_goetic_pride_prouddefiance", "up_goetic_prouddefiance"],
-          ["proud defiance"]
-        )
-      ) {
+      if (unitHasProudDefiance(p, ruleset.catalog)) {
         hasProudDefiance = true;
       }
+      const t = collectUnitTraitTokens(p, ruleset.catalog, roster.faction);
       if (
         hasAnyIdOrName(
           t,

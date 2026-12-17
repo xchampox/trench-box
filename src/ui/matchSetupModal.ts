@@ -1025,6 +1025,16 @@ export class MatchSetupModal {
           !("error" in northResolved) &&
           northResolved.profiles.length === 0));
 
+    const launchLabel =
+      this.launchMode === "scenario_match"
+        ? launchBlockedZeroActive
+          ? "Select ≥1 Active Model per Force"
+          : "⚔ Launch Scenario Match"
+        : "🗺 Generate into Sandbox";
+    const launchDisabledTitle = launchBlockedZeroActive
+      ? "Each force must have at least 1 Active model"
+      : "";
+
     this.backdropEl.innerHTML = `
       <div class="modal-dialog msm-dialog">
         <div class="modal-drag-head draggable-handle">
@@ -1035,7 +1045,15 @@ export class MatchSetupModal {
               <span class="rs-micro-hint">Rulebook v1.1 Golden Rules of Terrain (pp. 29–32) &amp; Scenario 1 Loop (pp. 77–79)</span>
             </div>
           </div>
-          <div class="header-drag-actions">
+          <div class="header-drag-actions msm-header-actions">
+            <button
+              type="button"
+              id="msm-launch-header"
+              class="action-btn primary-btn compact-btn msm-header-launch-btn"
+              data-msm-launch
+              ${launchBlockedZeroActive ? "disabled" : ""}
+              title="${escapeHtml(launchDisabledTitle)}"
+            >${launchLabel}</button>
             <button type="button" class="mini-btn drag-reset-btn" data-drag-reset title="Reset window position">↺</button>
             <button type="button" id="msm-close" class="mini-btn" title="Close (Esc)">✕</button>
           </div>
@@ -1224,24 +1242,14 @@ export class MatchSetupModal {
             : ""
         }
 
-        <div class="modal-actions paste-modal-actions">
+        <div class="modal-actions paste-modal-actions msm-footer-actions">
           <span class="rs-micro-hint">Undoable with <kbd>Ctrl+Z</kbd>. Blank Sandbox startup remains untouched.</span>
           <div class="modal-actions-right">
             <button type="button" id="msm-cancel" class="action-btn ghost-btn">Cancel</button>
-            <button type="button" id="msm-launch" class="action-btn primary-btn" ${
+            <button type="button" id="msm-launch" class="action-btn primary-btn" data-msm-launch ${
               launchBlockedZeroActive ? "disabled" : ""
-            } title="${
-              launchBlockedZeroActive
-                ? "Each force must have at least 1 Active model"
-                : ""
-            }">
-              ${
-                this.launchMode === "scenario_match"
-                  ? launchBlockedZeroActive
-                    ? "Select ≥1 Active Model per Force"
-                    : "⚔ Launch Scenario Match"
-                  : "🗺 Generate into Sandbox"
-              }
+            } title="${escapeHtml(launchDisabledTitle)}">
+              ${launchLabel}
             </button>
           </div>
         </div>
@@ -1592,7 +1600,9 @@ export class MatchSetupModal {
       });
 
     this.backdropEl
-      .querySelector<HTMLButtonElement>("#msm-launch")
-      ?.addEventListener("click", () => this.handleLaunch());
+      .querySelectorAll<HTMLButtonElement>("[data-msm-launch]")
+      .forEach((btn) => {
+        btn.addEventListener("click", () => this.handleLaunch());
+      });
   }
 }

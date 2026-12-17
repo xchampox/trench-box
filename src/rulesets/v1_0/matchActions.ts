@@ -52,7 +52,7 @@ import {
   computeDashRollModifiers,
   computeStandardMoveAllowance,
   evaluateActivationEconomy,
-  evaluateEndOfActivationSearingFlames,
+  evaluateEndOfActivationCourtTicks,
   evaluatePerversionOfGodsLawsOption,
   evaluateStartOfActivationHooks,
   getEngagedOpposingUnits,
@@ -334,9 +334,52 @@ function snapNonOverlappingSafe(draft: MatchState, ruleset: RulesetConstants, un
   }
 }
 
+function applyEndOfActivationCourtTicksToDraft(
+  draft: MatchState,
+  ruleset: RulesetConstants,
+  unitId: string,
+  allowPerversionQueue: boolean
+): { pervQueue: QueuedPostReaction[]; appliedCount: number; sources: string[] } {
+  const act = draft.activeActivation;
+  if (act && act.unitId === unitId) {
+    if (act.appliedTriggers.includes("end_activation_court_ticks")) {
+      return { pervQueue: [], appliedCount: 0, sources: [] };
+    }
+    act.appliedTriggers.push("end_activation_court_ticks");
+  }
+  const groups = evaluateEndOfActivationCourtTicks(draft, ruleset, unitId);
+  const pervQueue: QueuedPostReaction[] = [];
+  let appliedCount = 0;
+  const sources: string[] = [];
+  for (const g of groups) {
+    let groupHit = false;
+    for (const st of g.targets) {
+      if (st.negatesFire) continue;
+      groupHit = true;
+      const perv = evaluatePerversionOfGodsLawsOption(draft, ruleset, st.unitId, 1);
+      const tp = findProfile(draft, st.unitId);
+      if (allowPerversionQueue && perv.eligible && perv.maxSinRemovableByOpponent > 0 && tp) {
+        pervQueue.push({
+          kind: "perversion_sin_strip",
+          awaitingSide: oppositeSide(tp.side),
+          actorUnitId: unitId,
+          targetUnitId: st.unitId,
+          payload: { incomingBlood: 1, currentSin: perv.currentSinMarkers, maxRemovable: 1 },
+        });
+      } else {
+        adjustMarker(draft, ruleset, st.unitId, "blood", 1);
+        appliedCount += 1;
+      }
+    }
+    if (groupHit) sources.push(g.sourceLabel);
+  }
+  return { pervQueue, appliedCount, sources };
+}
+
 function finishActiveActivation(draft: MatchState, ruleset: RulesetConstants, descriptor: ScenarioDescriptor, actorSide: Side): void {
   const act = draft.activeActivation;
   if (act) {
+    applyEndOfActivationCourtTicksToDraft(draft, ruleset, act.unitId, false);
     for (const id of [act.unitId, ...(act.fireteamPartnerId ? [act.fireteamPartnerId] : [])]) {
       const u = draft.units[id];
       if (!u) continue;
@@ -1866,23 +1909,10 @@ export function applyMatchAction(
       if (!act || act.unitId !== cleanPacket.unitId) return fail("Unit is not active.");
       const p = findProfile(draft, act.unitId);
       if (!p) return fail("Active unit profile missing.");
-      const pervQueue: QueuedPostReaction[] = [];
-      for (const st of evaluateEndOfActivationSearingFlames(draft, ruleset, p.id)) {
-        if (st.negatesFire) continue;
-        const perv = evaluatePerversionOfGodsLawsOption(draft, ruleset, st.unitId, 1);
-        const tp = findProfile(draft, st.unitId);
-        if (perv.eligible && perv.maxSinRemovableByOpponent > 0 && tp) {
-          pervQueue.push({
-            kind: "perversion_sin_strip", awaitingSide: oppositeSide(tp.side), actorUnitId: p.id, targetUnitId: st.unitId,
-            payload: { incomingBlood: 1, currentSin: perv.currentSinMarkers, maxRemovable: 1 },
-          });
-        } else {
-          adjustMarker(draft, ruleset, st.unitId, "blood", 1);
-        }
-      }
-      if (pervQueue.length > 0) {
-        enqueueOrActivateReaction(draft, pervQueue, { actorSide: p.side });
-        return succeed(`[${p.code}] ended activation (Crown of Hellfire awaiting Perversion).`);
+      const endTicks = applyEndOfActivationCourtTicksToDraft(draft, ruleset, p.id, true);
+      if (endTicks.pervQueue.length > 0) {
+        enqueueOrActivateReaction(draft, endTicks.pervQueue, { actorSide: p.side });
+        return succeed(`[${p.code}] ended activation (${endTicks.sources.join(" + ")} awaiting Perversion).`);
       }
       finishActiveActivation(draft, ruleset, descriptor, p.side);
       hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });

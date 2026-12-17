@@ -3762,14 +3762,8 @@ export class RightSidebar {
       return;
     }
 
-    const modeBadgeLabel =
-      latest.mode === "action"
-        ? "ACTION 2D6"
-        : latest.mode === "injury"
-        ? "INJURY 2D6"
-        : "BLOODBATH 3D6";
-    const modeClass =
-      latest.mode === "bloodbath" ? "roll-mode-bloodbath" : "roll-mode-std";
+    const modeBadgeLabel = formatRollLogModeLabel(latest, false);
+    const modeClass = getRollLogModeBadgeClass(latest);
     const outcomeClass = getOutcomeBadgeClass(latest.outcome);
 
     const diceTilesHtml = latest.allDice
@@ -3830,14 +3824,8 @@ export class RightSidebar {
 
     this.diceHistoryListEl.innerHTML = rollLog
       .map((entry) => {
-        const shortMode =
-          entry.mode === "action"
-            ? "ACT"
-            : entry.mode === "injury"
-            ? "INJ"
-            : "BB 3D6";
-        const modeClass =
-          entry.mode === "bloodbath" ? "roll-mode-bloodbath" : "roll-mode-std";
+        const shortMode = formatRollLogModeLabel(entry, true);
+        const modeClass = getRollLogModeBadgeClass(entry);
         const outcomeClass = getOutcomeBadgeClass(entry.outcome);
 
         const keptStr = entry.allDice
@@ -3893,6 +3881,37 @@ export class RightSidebar {
       })
       .join("");
   }
+}
+
+export function formatRollLogModeLabel(
+  entry: Pick<RollLogEntry, "mode" | "allDice">,
+  compact = false
+): string {
+  const keptCount = entry.allDice.filter((d) => d.kept).length;
+  if (entry.mode === "action") {
+    return compact ? "ACT" : "ACTION 2D6";
+  }
+  if (entry.mode === "bloodbath") {
+    if (keptCount >= 4) return "BLOODBATH 4D6";
+    if (keptCount === 2) return compact ? "BB 2D6" : "BLOODBATH 2D6";
+    return "BLOODBATH 3D6";
+  }
+  if (keptCount >= 3) {
+    return "DEADLY 3D6";
+  }
+  if (keptCount === 1) {
+    return compact ? "INJ 1D6" : "INJURY 1D6";
+  }
+  return compact ? "INJ" : "INJURY 2D6";
+}
+
+export function getRollLogModeBadgeClass(
+  entry: Pick<RollLogEntry, "mode" | "allDice">
+): string {
+  if (entry.mode === "bloodbath") return "roll-mode-bloodbath";
+  const keptCount = entry.allDice.filter((d) => d.kept).length;
+  if (entry.mode === "injury" && keptCount >= 3) return "roll-mode-deadly";
+  return "roll-mode-std";
 }
 
 function getOutcomeBadgeClass(outcome: RollLogEntry["outcome"]): string {

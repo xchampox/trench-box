@@ -802,6 +802,12 @@ export function resolveCatalogUpgrade(
     const strippedGoetic = lower.replace(/^up_goetic_/, "up_");
     if (catalog.upgrades[strippedGoetic]) return catalog.upgrades[strippedGoetic];
   }
+  if (lower.startsWith("ab_")) {
+    const asUp = `up_${lower.slice(3)}`;
+    if (catalog.upgrades[asUp]) return catalog.upgrades[asUp];
+    const asGoetic = `up_goetic_${lower.slice(3)}`;
+    if (catalog.upgrades[asGoetic]) return catalog.upgrades[asGoetic];
+  }
   return undefined;
 }
 
@@ -1803,3 +1809,4 @@ export * from "./matchFuzzer";
 export * from "./bugReport";
 export * from "./sparringController";
 export * from "./provingGrounds";
+export * from "./factions/courtPassives";

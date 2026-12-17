@@ -3,6 +3,12 @@ import { formatOddsPercent } from "../engine/diceOdds";
 import type { Point2D } from "../engine/types";
 import type { CombatPreviewContext } from "../rulesets/v1_0";
 
+function stripRedundantDiceParen(label: string): string {
+  return label
+    .replace(/\s*\(\s*[+-−]?\d+\s*(?:INJURY\s+)?(?:DICE|INJD|D)\s*\)\s*$/i, "")
+    .trim();
+}
+
 function escapeHtml(raw: string): string {
   return raw
     .replaceAll("&", "&amp;")
@@ -655,7 +661,7 @@ export class XcomHoverCard {
       const cls = m.value > 0 ? "pos" : "neg";
       pills.push(
         `<span class="xcom-mod-pill ${cls}">${escapeHtml(
-          m.label
+          stripRedundantDiceParen(m.label)
         )} ${formatSignedInt(m.value)}D</span>`
       );
     }
@@ -729,7 +735,7 @@ export class XcomHoverCard {
         const cls = im.value > 0 ? "pos" : "neg";
         pills.push(
           `<span class="xcom-mod-pill ${cls}">${escapeHtml(
-            im.label
+            stripRedundantDiceParen(im.label)
           )} ${formatSignedInt(im.value)} InjD</span>`
         );
       }
