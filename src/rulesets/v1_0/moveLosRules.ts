@@ -30,6 +30,7 @@ import {
 } from "./loadoutRules";
 import { evaluatePassiveRangedKeywords } from "./passiveModifiers";
 import { evaluateCourtOtherSinsAttackActionModifiers } from "./factions/courtOtherSinsPassives";
+import { evaluateBlackGrailAttackActionModifiers } from "./factions/blackGrailPassives";
 
 export interface MoveLoSSightlineTargetExtended extends MoveLoSSightlineTarget {
   /** Net Ranged ±DICE modifier from Court Greed/Lust/Envy/Gluttony rules evaluated at the ghost pose. */
@@ -341,20 +342,34 @@ export function computeMoveLoSSightlines(
 
     if (!best) continue;
 
-    // Mirror Court Greed/Lust/Envy/Gluttony Ranged ±DICE modifiers at the ghost pose for UI preview parity with combatRules.ts
+    // Mirror Court Greed/Lust/Envy/Gluttony + Black Grail Ranged ±DICE modifiers at the ghost pose for UI preview parity with combatRules.ts
     const courtRangedModifiers =
       best.action.rollKind === "2d6"
-        ? evaluateCourtOtherSinsAttackActionModifiers({
-            state,
-            ruleset,
-            attackerProfile: profile,
-            attackerState: virtualObserverState,
-            targetProfile,
-            targetState,
-            isRangedAttack: best.action.isRangedAttack,
-            isMeleeAttack: best.action.isMeleeAttack,
-            isTorture: false,
-          })
+        ? [
+            ...evaluateCourtOtherSinsAttackActionModifiers({
+              state,
+              ruleset,
+              attackerProfile: profile,
+              attackerState: virtualObserverState,
+              targetProfile,
+              targetState,
+              isRangedAttack: best.action.isRangedAttack,
+              isMeleeAttack: best.action.isMeleeAttack,
+              isTorture: false,
+            }),
+            ...evaluateBlackGrailAttackActionModifiers({
+              state,
+              ruleset,
+              attackerProfile: profile,
+              attackerState: virtualObserverState,
+              targetProfile,
+              targetState,
+              isRangedAttack: best.action.isRangedAttack,
+              isMeleeAttack: best.action.isMeleeAttack,
+              isTorture: false,
+              isLongRange: best.isLongRange,
+            }).terms,
+          ]
         : [];
     const courtRangedDiceMod = courtRangedModifiers.reduce(
       (sum, t) => sum + t.value,

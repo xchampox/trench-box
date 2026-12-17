@@ -26,7 +26,10 @@ import {
   executeCombatSubAttack,
   extractUnitCombatActions,
   filterCombatActionsForMenuGroup,
+  getBlackGrailBloodbathDiscount,
   getEligibleSinDonors,
+  getOpponentSpendableSuccessRollMax,
+  getTargetInjuryMarkerPool,
   sinAllocationMapToDeductions,
   type AffectedTargetInjuryPreview,
   type CombatAttackToggles,
@@ -540,10 +543,17 @@ export class CombatPanel {
     targetUnitId: string | null
   ): void {
     const state = this.store.getState();
+    const ruleset = this.store.getRuleset();
+    const findProf = (uid: string) =>
+      state.rosters.south.profiles.find((p) => p.id === uid) ??
+      state.rosters.north.profiles.find((p) => p.id === uid);
+    const atkProf = findProf(ct.attackerId);
     const atkState = state.units[ct.attackerId];
     if (atkState) {
       const maxAtkBless = atkState.markers.blessing ?? 0;
-      const maxAtkBlood = atkState.markers.blood ?? 0;
+      const maxAtkBlood = atkProf
+        ? getOpponentSpendableSuccessRollMax(atkProf, atkState, ruleset.catalog)
+        : atkState.markers.blood ?? 0;
       if ((this.toggles.attackerBlessingSpent ?? 0) > maxAtkBless) {
         this.toggles.attackerBlessingSpent = maxAtkBless;
       }
@@ -553,19 +563,35 @@ export class CombatPanel {
     }
 
     if (targetUnitId) {
+      const tgtProf = findProf(targetUnitId);
       const tgtState = state.units[targetUnitId];
       if (tgtState) {
-        const tgtBlood = tgtState.markers.blood ?? 0;
         const tgtBless = tgtState.markers.blessing ?? 0;
         const tgtDown = tgtState.flags.includes("down");
-        const bbCost = getBloodbathMarkerCost(tgtDown, 0);
-        if (this.toggles.useBloodbath && tgtBlood < bbCost) {
+        const bgDiscount = atkProf
+          ? getBlackGrailBloodbathDiscount(atkProf, ruleset.catalog)
+          : 0;
+        const bbCost = getBloodbathMarkerCost(tgtDown, bgDiscount);
+        const pool = tgtProf
+          ? getTargetInjuryMarkerPool(
+              tgtProf,
+              tgtState,
+              ruleset.catalog,
+              bbCost,
+              Boolean(this.toggles.useBloodbath)
+            )
+          : {
+              bloodbathAvailable: (tgtState.markers.blood ?? 0) >= bbCost,
+              maxExtraDice: Math.max(
+                0,
+                (tgtState.markers.blood ?? 0) -
+                  (this.toggles.useBloodbath ? bbCost : 0)
+              ),
+            };
+        if (this.toggles.useBloodbath && !pool.bloodbathAvailable) {
           this.toggles.useBloodbath = false;
         }
-        const maxExtraBlood = Math.max(
-          0,
-          tgtBlood - (this.toggles.useBloodbath ? bbCost : 0)
-        );
+        const maxExtraBlood = pool.maxExtraDice;
         if ((this.toggles.extraBloodDiceSpent ?? 0) > maxExtraBlood) {
           this.toggles.extraBloodDiceSpent = maxExtraBlood;
         }
@@ -1845,7 +1871,11 @@ export class CombatPanel {
 
     const def = preview?.targetDefense;
     const atkBlessMax = atkState.markers.blessing ?? 0;
-    const atkBloodMax = atkState.markers.blood ?? 0;
+    const atkBloodMax = getOpponentSpendableSuccessRollMax(
+      attacker,
+      atkState,
+      ruleset.catalog
+    );
     const tgtState = ct.lockedTargetUnitId
       ? state.units[ct.lockedTargetUnitId]
       : undefined;

@@ -68,6 +68,14 @@ import {
   unitHasGluttonyIndolentElite,
   warbandHasVetitiVoluptas,
 } from "./factions/courtOtherSinsPassives";
+import {
+  evaluateBlackGrailActivationStartTicks,
+  evaluateBlackGrailDashModifiers,
+  findFriendlyButcherBayonetBearer,
+  findOpposingMaddeningBuzzingBearer,
+  unitHasFrighteningSpeed,
+  unitHasPapillalHide,
+} from "./factions/blackGrailPassives";
 
 /* ============================================================================
  * Token / Loadout / Faction Normalization Helpers
@@ -985,13 +993,22 @@ export function getSideCritThreshold(
   ruleset: RulesetConstants,
   side: Side,
   actorProfile?: UnitProfile,
-  forAttack = true
+  forAttack = true,
+  isMeleeAttack = false
 ): number {
   const baseCrit = ruleset.dice.critTarget;
   if (!forAttack) return baseCrit;
-  return sideHasActiveProudStandard(state, ruleset, side, actorProfile)
+  let threshold = sideHasActiveProudStandard(state, ruleset, side, actorProfile)
     ? Math.max(2, baseCrit - 1)
     : baseCrit;
+  if (
+    isMeleeAttack &&
+    actorProfile &&
+    findFriendlyButcherBayonetBearer(state, ruleset, actorProfile.id)
+  ) {
+    threshold = Math.min(threshold, 11);
+  }
+  return threshold;
 }
 
 /**
@@ -1302,6 +1319,14 @@ export function computeDashRollModifiers(
   );
   diceMod += courtOtherDash.diceMod;
   badges.push(...courtOtherDash.badges);
+
+  const blackGrailDash = evaluateBlackGrailDashModifiers(
+    state,
+    ruleset,
+    unitId
+  );
+  diceMod += blackGrailDash.diceMod;
+  badges.push(...blackGrailDash.badges);
 
   return { diceMod, badges };
 }
@@ -1725,10 +1750,12 @@ export function unitStandsUpWithoutPenalty(
   catalog?: RulesetCatalog
 ): boolean {
   const t = collectUnitTraitTokens(profile, catalog);
-  return hasAnyIdOrName(
-    t,
-    ["ab_relentless", "sk_nimble"],
-    ["relentless", "nimble"]
+  return (
+    hasAnyIdOrName(
+      t,
+      ["ab_relentless", "sk_nimble"],
+      ["relentless", "nimble"]
+    ) || unitHasFrighteningSpeed(profile, catalog)
   );
 }
 
@@ -1883,7 +1910,9 @@ export function evaluateChargeTargetCandidates(
       unitOccluders: chargeLoSOccluders,
     });
 
-    const isVisible = los.status !== "BLOCKED";
+    const isVisible =
+      los.status !== "BLOCKED" ||
+      unitHasPapillalHide(charger, ruleset.catalog);
     const within12Inches = los.gap3D <= maxCharge + 1e-4;
 
     // Sample direct charge lane from charger center toward target center to detect interposing <1" enemy screens
@@ -2088,6 +2117,39 @@ export function evaluateStartOfActivationHooks(
     unitId
   );
 
+  // 1b. Existing Infection > 0 -> +1 Infection tick (v1.1 Black Grail p. 6: FIRST, before any other abilities/keywords/special rules!)
+  const curInfection = u.markers.infection ?? 0;
+  if (curInfection > 0) {
+    hooks.push({
+      key: "infection_tick",
+      kind: "apply_marker",
+      label: `+1 Infection (Tick ${curInfection}→${Math.min(6, curInfection + 1)})`,
+      detail: "Model with Infection Markers gains +1 Infection on activation before other abilities.",
+      markerDelta: { unitId, markerId: "infection", delta: 1 },
+      applied: appliedSet.has("infection_tick") || alreadyStartedThisTurn,
+    });
+  }
+
+  // 1c. Black Grail Activation-Start Ticks (`Disease Carrier` <=1" Hound & `Broken Crown` <=1" enemies)
+  for (const tick of evaluateBlackGrailActivationStartTicks(
+    state,
+    ruleset,
+    unitId
+  )) {
+    hooks.push({
+      key: tick.key,
+      kind: "apply_marker",
+      label: tick.label,
+      detail: tick.detail,
+      markerDelta: {
+        unitId: tick.unitId,
+        markerId: tick.markerId,
+        delta: tick.delta,
+      },
+      applied: appliedSet.has(tick.key) || alreadyStartedThisTurn,
+    });
+  }
+
   // 2a. Pre-Totemic Court ticks: Amass Wealth (+1 Blessing at >=3 combined markers within 8" of Greed Saint)
   for (const tick of evaluateCourtOtherSinsPreTotemicStartTicks(
     state,
@@ -2242,19 +2304,6 @@ export function evaluateStartOfActivationHooks(
         applied: appliedSet.has("non_pavebo") || alreadyStartedThisTurn,
       });
     }
-  }
-
-  // 5. Existing Infection > 0 -> +1 Infection tick
-  const curInfection = u.markers.infection ?? 0;
-  if (curInfection > 0) {
-    hooks.push({
-      key: "infection_tick",
-      kind: "apply_marker",
-      label: `+1 Infection (Tick ${curInfection}→${Math.min(6, curInfection + 1)})`,
-      detail: "Model with Infection Markers gains +1 Infection on activation.",
-      markerDelta: { unitId, markerId: "infection", delta: 1 },
-      applied: appliedSet.has("infection_tick") || alreadyStartedThisTurn,
-    });
   }
 
   // 6. REGENERATE N -> -N Blood (plus Jawed Bascinet REGENERATE 3 <=1" & Blessed Stigmata +1 Blessing if applicable)
@@ -2669,14 +2718,24 @@ export function evaluateActivationEconomy(
     profile,
     ruleset.catalog
   );
+  const maddeningBuzzBearer = findOpposingMaddeningBuzzingBearer(
+    state,
+    ruleset,
+    unitId
+  );
   const isRollForcedRisky =
-    sideShaken || hasSevereNerveDamage || act.taediumRiskyPending;
+    sideShaken ||
+    hasSevereNerveDamage ||
+    Boolean(maddeningBuzzBearer) ||
+    act.taediumRiskyPending;
   const riskyReason = act.taediumRiskyPending
     ? `Taedium Operandi (+${taediumSinGain} Sin)`
     : sideShaken
     ? "Warband SHAKEN"
     : hasSevereNerveDamage
     ? "Severe Nerve Damage"
+    : maddeningBuzzBearer
+    ? `Maddening Buzzing (≤8" [${maddeningBuzzBearer.code}])`
     : null;
 
   const gate = (condLocked: boolean, reason: string): ActionButtonStatus => {
@@ -2990,13 +3049,20 @@ export function evaluateActivationEconomy(
       reason:
         "Taedium Operandi requires a normal Success Roll (cannot be used on roll-less or auto-Success actions).",
     };
-  } else if (opts?.isAlreadyRiskyAction || sideShaken || hasSevereNerveDamage) {
+  } else if (
+    opts?.isAlreadyRiskyAction ||
+    sideShaken ||
+    hasSevereNerveDamage ||
+    Boolean(maddeningBuzzBearer)
+  ) {
     taediumInner = {
       enabled: false,
       reason: sideShaken
         ? "Warband is SHAKEN: all Success Rolls are already Risky."
         : hasSevereNerveDamage
         ? "Severe Nerve Damage: all Success Rolls are already Risky."
+        : maddeningBuzzBearer
+        ? `Maddening Buzzing ([${maddeningBuzzBearer.code}] ≤8"): all Success Rolls are already Risky.`
         : "Taedium Operandi cannot be used on an already-Risky roll.",
     };
   } else if (isDashOrClimbActive) {

@@ -80,6 +80,26 @@ export const PAID_UNIT_ENTRY_UPGRADES: readonly UnitEntryUpgradeDef[] = [
       "Any number of Azebs can have the SKIRMISHER Keyword at a cost of +5 Ducats each.",
     forBaseModelIds: ["md_azeb"],
   },
+  {
+    id: "ab_maddeningbuzzing",
+    name: "Maddening Buzzing",
+    cost: 10,
+    currency: "ducats",
+    addedKeywords: [],
+    rulesText:
+      'Up to 1 Herald of Beelzebub can have Maddening Buzzing (+10 Ducats): Success Rolls taken by enemy models within 8" become Risky Success Rolls.',
+    forBaseModelIds: ["md_heraldofbeelzebub"],
+  },
+  {
+    id: "ab_infestedcarcasses",
+    name: "Infested Carcasses",
+    cost: 5,
+    currency: "ducats",
+    addedKeywords: [],
+    rulesText:
+      "A Grail Hound can add the INFECTION MARKERS Keyword to its Melee Attacks at a cost of +5 Ducats each.",
+    forBaseModelIds: ["md_houndsoftheblackgrail"],
+  },
 ];
 
 export const PAID_UNIT_UPGRADE_ID_SET: ReadonlySet<string> = new Set(
@@ -386,18 +406,26 @@ export function isUnitUpgradePurchased(
     if (
       upLow === target ||
       upLow === upAlias ||
+      (target === "ab_maddeningbuzzing" && (upLow === "up_maddeningbuzz" || upLow === "ab_maddeningbuzz")) ||
       (normDefName && normText(up.name) === normDefName)
     ) {
       return true;
     }
   }
 
-  // 3. Explicit Wrath Pit Locust `ab_hellfirespit` ability entry (never inferred from keywords)
-  if (target === "ab_hellfirespit") {
+  // 3. Explicit Wrath Pit Locust `ab_hellfirespit` / Black Grail paid ability entries (never inferred from catalog abilityIds)
+  if (
+    target === "ab_hellfirespit" ||
+    target === "ab_maddeningbuzzing" ||
+    target === "ab_infestedcarcasses"
+  ) {
     for (const ab of profile.loadout?.abilities ?? []) {
+      const abLow = ab.id.trim().toLowerCase();
       if (
-        ab.id.trim().toLowerCase() === target ||
-        normText(ab.name) === "hellfire spit"
+        abLow === target ||
+        abLow === upAlias ||
+        (target === "ab_maddeningbuzzing" && (abLow === "ab_maddeningbuzz" || abLow === "up_maddeningbuzz" || normText(ab.name) === "maddening buzz")) ||
+        (normDefName && normText(ab.name) === normDefName)
       ) {
         return true;
       }
@@ -568,13 +596,27 @@ export function resolveEffectiveUnitKeywords(
     }
   }
   for (const eqStr of profile.equipment ?? []) {
+    const eqLow = eqStr.trim().toLowerCase();
     const eqNorm = normText(eqStr);
     if (
-      eqStr.trim().toLowerCase() === "eq_lockofsamsonshair" ||
+      eqLow === "eq_lockofsamsonshair" ||
       eqNorm === "lock of samson s hair" ||
       eqNorm === "lock of samsons hair"
     ) {
       hasLockOfSamsonsHair = true;
+    }
+    if (eqLow === "eq_compoundeyeshelmet" || eqNorm === "compound eyes helmet") {
+      out.add("NEGATE SHRAPNEL");
+    }
+  }
+  for (const upRef of profile.loadout?.upgrades ?? []) {
+    const upLow = upRef.id.trim().toLowerCase();
+    const upNorm = normText(upRef.name);
+    if (upLow === "up_strain_hellflyhost" || upNorm === "hellfly host") {
+      out.add("FLYING");
+    }
+    if (upLow === "up_plagueknightrankofferocity" || upNorm === "knight of twin cleavers") {
+      out.add("IGNORE OFF-HAND WEAPON");
     }
   }
 
@@ -2313,6 +2355,18 @@ export function computeUnitWeregildAndStats(input: {
     factionId === "fc_courtofthesevenheadedserpent_fv_thesilkbedofsloth"
   ) {
     rangedDice = 1;
+  }
+  if (
+    (catModel?.id === "md_ravenous" || catModel?.id === "md_grailthrall_cradle_hunger") &&
+    meleeDice === null
+  ) {
+    meleeDice = 0;
+  }
+  const hasLeechGrip = (profile.loadout?.upgrades ?? []).some(
+    (u) => u.id.trim().toLowerCase() === "up_strain_leechgrip" || normText(u.name) === "leech grip"
+  );
+  if (hasLeechGrip && (meleeDice === null || meleeDice < 0)) {
+    meleeDice = 0;
   }
 
   if (preserveExportedStats && profile.stats) {

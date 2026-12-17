@@ -1051,7 +1051,8 @@ describe("Milestone 4G-1: v1.1 RAW Math, Campaign Loadout Parity, TC Aliases & 3
     assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("eq_heavyballisticshield"), true);
 
     assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("eq_vengefulscripture"), false);
-    assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("eq_plagueblade"), false);
+    assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("eq_plagueblade"), true);
+    assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("eq_visceracannon"), false);
     assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("eq_blackspotrifle"), false);
     assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("eq_bestialskincloak"), false);
     assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("eq_ruinouspernach"), false);
@@ -1121,7 +1122,7 @@ describe("Milestone 4G-1: v1.1 RAW Math, Campaign Loadout Parity, TC Aliases & 3
         equipment: [
           { id: "eq_bestialskincloak", name: "Bestial Skin Cloak" },
           { id: "eq_ruinouspernach", name: "Ruinous Pernach" },
-          { id: "eq_plagueblade", name: "Plague Blade" },
+          { id: "eq_visceracannon", name: "Viscera Cannon" },
           { id: "eq_blackspotrifle", name: "Black Spot Rifle" },
           { id: "eq_vengefulscripture", name: "Vengeful Scripture" },
           { id: "eq_brandnewcustomitem", name: "Brand New Custom Item" },
@@ -1151,7 +1152,7 @@ describe("Milestone 4G-1: v1.1 RAW Math, Campaign Loadout Parity, TC Aliases & 3
     for (const mustFlag of [
       "eq_bestialskincloak",
       "eq_ruinouspernach",
-      "eq_plagueblade",
+      "eq_visceracannon",
       "eq_blackspotrifle",
       "eq_vengefulscripture",
       "eq_brandnewcustomitem",

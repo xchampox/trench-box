@@ -92,6 +92,7 @@ import {
   validateLeftHandPathDestination,
 } from "./leftHandPathRules";
 import { evaluateCourtStartOfTurnTicks } from "./factions/courtOtherSinsPassives";
+import { evaluateBlackGrailRetreatMarkers } from "./factions/blackGrailPassives";
 import { getScenarioDescriptor } from "./scenarios/claimNoMansLand";
 import {
   checkDivingChargeEligibility,
@@ -1230,6 +1231,10 @@ export function applyMatchAction(
           }
         }
         if (!suppress) {
+          // Black Grail / Great Hunger Retreat triggers BEFORE Free Strikes (`Leech Grip` +1 Blood, `Lockjaw Bite` +1 Infection)
+          const retreatGrail = evaluateBlackGrailRetreatMarkers(draft, ruleset, p.id);
+          if (retreatGrail.bloodDelta > 0) adjustMarker(draft, ruleset, p.id, "blood", retreatGrail.bloodDelta);
+          if (retreatGrail.infectionDelta > 0) adjustMarker(draft, ruleset, p.id, "infection", retreatGrail.infectionDelta);
           for (const enemy of getEngagedOpposingUnits(draft, ruleset, p.id)) {
             const eu = draft.units[enemy.unitId];
             if (!eu || eu.flags.includes("down") || isUnitNonBlocking(eu, ruleset.statusFlags)) continue;

@@ -48,6 +48,13 @@ import {
   evaluateCourtOtherSinsSuccessRollPenalty,
   findOpposingPenetratingGazeSaint,
 } from "./factions/courtOtherSinsPassives";
+import {
+  evaluateBlackGrailInjuryModifiers,
+  findOpposingMaddeningBuzzingBearer,
+  getOpponentSpendableSuccessRollMax,
+  unitHasCompoundEyesHelmet,
+  unitHasFrighteningSpeed,
+} from "./factions/blackGrailPassives";
 
 /* ============================================================================
  * Trench Crusade v1.1 Verticality & Hazard Trait Predicates
@@ -82,7 +89,8 @@ export function unitHasFreeStandUpFromDown(
     t.ids.has("ab_relentless") ||
     t.ids.has("sk_nimble") ||
     t.names.has("relentless") ||
-    t.names.has("nimble")
+    t.names.has("nimble") ||
+    unitHasFrighteningSpeed(profile, catalog)
   );
 }
 
@@ -250,7 +258,9 @@ export function buildEnvironmentalTargetDefenseSpec(
     tokens.ids.has("eq_gasmask") ||
     passiveEnvDefense.negatesGas;
   const negatesShrapnel =
-    kws.has("NEGATE SHRAPNEL") || tokens.ids.has("eq_combathelmet");
+    kws.has("NEGATE SHRAPNEL") ||
+    tokens.ids.has("eq_combathelmet") ||
+    unitHasCompoundEyesHelmet(profile, catalog);
   const armourSplit = resolveDefenderArmourSplit(state, ruleset, profile);
   const penetratingSaint = findOpposingPenetratingGazeSaint(
     state,
@@ -427,6 +437,10 @@ export function evaluateUnitStuntModifiers(
       diceMod += lustPenalty.value;
       badges.push(`💋 ${lustPenalty.label} −1D`);
     }
+    const buzzBearer = findOpposingMaddeningBuzzingBearer(state, ruleset, unitId);
+    if (buzzBearer) {
+      badges.push(`🪰 Maddening Buzzing (≤8" [${buzzBearer.code}]) RISKY`);
+    }
   }
 
   const charmOfAcediaActive = Boolean(
@@ -489,10 +503,15 @@ export function evaluateUnitStuntModifiers(
     badges.push(`✨ Blessing +${actualBlessingSpent}D`);
   }
 
+  const maxSpendableBlood = getOpponentSpendableSuccessRollMax(
+    profile,
+    uState,
+    catalog
+  );
   const actualBloodSpent = Math.max(
     0,
     Math.min(
-      uState.markers.blood ?? 0,
+      maxSpendableBlood,
       Math.round(opts?.bloodSpentByOpponent ?? 0)
     )
   );
@@ -524,6 +543,10 @@ export function evaluateUnitStuntModifiers(
   );
   fallInjuryDiceMod += passiveFall.injuryDiceMod;
   fallInjuryBadges.push(...passiveFall.badges);
+  for (const bgTerm of evaluateBlackGrailInjuryModifiers(profile, catalog)) {
+    fallInjuryDiceMod += bgTerm.value;
+    fallInjuryBadges.push(`${bgTerm.label} ${bgTerm.value} InjD`);
+  }
 
   const immuneToFallInjury = unitIsImmuneToFallInjury(state, ruleset, profile);
   if (immuneToFallInjury) {

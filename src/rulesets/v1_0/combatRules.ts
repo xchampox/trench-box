@@ -115,6 +115,23 @@ import {
   findOpposingPenetratingGazeSaint,
   isAvaritianAuditActiveForAttacker,
 } from "./factions/courtOtherSinsPassives";
+import {
+  attackInflictsInfectionMarkers,
+  collectBlackGrailExtraMeleeKeywords,
+  evaluateBlackGrailAttackActionModifiers,
+  evaluateBlackGrailInjuryModifiers,
+  evaluateBlackGrailPostInjuryHooks,
+  findOpposingMaddeningBuzzingBearer,
+  getBlackGrailBloodbathDiscount,
+  getOpponentSpendableSuccessRollMax,
+  getTargetInjuryMarkerPool,
+  isPestilentFangMeleeAttack,
+  resolveBlackGrailInnateMeleeProfile,
+  splitOpponentSuccessRollSpend,
+  splitTargetInjuryMarkerSpend,
+  unitHasCompoundEyesHelmet,
+  unitHasCrushingBlows,
+} from "./factions/blackGrailPassives";
 
 /* ============================================================================
  * Keyword Parsing & Unit Lookup Helpers
@@ -225,6 +242,7 @@ export interface ParsedWeaponKeywords {
   hasFire: boolean;
   hasGas: boolean;
   hasShrapnel: boolean;
+  hasInfectionMarkers: boolean;
   hasRisky: boolean;
   hasReload: boolean;
   hasFumble: boolean;
@@ -257,6 +275,7 @@ export function parseWeaponKeywords(
   let hasFire = false;
   let hasGas = false;
   let hasShrapnel = false;
+  let hasInfectionMarkers = false;
   let hasRisky = false;
   let hasReload = false;
   let hasFumble = false;
@@ -326,6 +345,8 @@ export function parseWeaponKeywords(
     else if (kw === "FIRE") hasFire = true;
     else if (kw === "GAS") hasGas = true;
     else if (kw === "SHRAPNEL") hasShrapnel = true;
+    else if (kw === "INFECTION MARKERS" || kw === "INFECTION MARKER")
+      hasInfectionMarkers = true;
     else if (kw === "RISKY") hasRisky = true;
     else if (kw === "RELOAD") hasReload = true;
     else if (kw === "FUMBLE") hasFumble = true;
@@ -353,6 +374,7 @@ export function parseWeaponKeywords(
     hasFire,
     hasGas,
     hasShrapnel,
+    hasInfectionMarkers,
     hasRisky,
     hasReload,
     hasFumble,
@@ -599,11 +621,23 @@ export function extractUnitCombatActions(
   const equipped: EquippedInstance[] = [];
   const seenInnate = new Set<string>();
 
+  const chargedThisActivation = Boolean(
+    act && act.unitId === unitId && act.movementSlot === "charge"
+  );
+  const bgInnateMelee = resolveBlackGrailInnateMeleeProfile(
+    profile,
+    catalog,
+    chargedThisActivation
+  );
+
   for (let idx = 0; idx < (profile.loadout?.equipment ?? []).length; idx++) {
     const ref = profile.loadout!.equipment[idx];
     const lowId = ref.id.trim().toLowerCase();
-    // Ignore synthetic Trench Companion unarmed stub on Pit Locust (uses Insectile Stingers)
-    if (baseModelId === "md_pitlocust" && lowId === "eq_unarmed_nopenalty") {
+    // Ignore synthetic Trench Companion unarmed stub on Pit Locust or units with bespoke Black Grail innate melee profiles
+    if (
+      lowId === "eq_unarmed_nopenalty" &&
+      (baseModelId === "md_pitlocust" || bgInnateMelee !== null)
+    ) {
       continue;
     }
     const res = resolveEffectiveEquipmentProfile(
@@ -904,6 +938,37 @@ export function extractUnitCombatActions(
     });
   }
 
+  // Add Black Grail / Great Hunger innate penalty-free melee profiles when no Melee Weapon is equipped
+  if (bgInnateMelee && !meleeCandidates.some((e) => e.meleeCapable)) {
+    meleeCandidates.push({
+      slotKey: `${bgInnateMelee.id}#innate`,
+      eqId: bgInnateMelee.id,
+      name: bgInnateMelee.name,
+      category: "melee",
+      rangeInches: "melee",
+      rangeLabel: "Melee",
+      meleeCapable: true,
+      keywords: [...bgInnateMelee.keywords],
+      rulesText: bgInnateMelee.rulesText,
+    });
+  }
+
+  // Lord of Tumours / Great Maw `Crushing Blows`: CLEAVE 2 Melee Attack usable with or without Melee Weapons
+  if (unitHasCrushingBlows(profile, catalog)) {
+    meleeCandidates.push({
+      slotKey: "ab_crushingblows#innate",
+      eqId: "ab_crushingblows",
+      name: "Crushing Blows",
+      category: "melee",
+      rangeInches: "melee",
+      rangeLabel: "Melee",
+      meleeCapable: true,
+      keywords: ["CLEAVE 2"],
+      rulesText:
+        "CLEAVE 2 Melee Attack usable even if carrying other Melee Weapons.",
+    });
+  }
+
   const checkMeleeSlotAvailability = (
     slotKey: string,
     isShovel: boolean,
@@ -1024,6 +1089,15 @@ export function extractUnitCombatActions(
       ) {
         effectiveKws.push("FIRE");
       }
+      for (const bgKw of collectBlackGrailExtraMeleeKeywords(
+        profile,
+        catalog,
+        item.eqId
+      )) {
+        if (!effectiveKws.some((k) => k.trim().toUpperCase() === bgKw.toUpperCase())) {
+          effectiveKws.push(bgKw);
+        }
+      }
       const parsed = parseWeaponKeywords(effectiveKws);
 
       actions.push({
@@ -1118,6 +1192,15 @@ export function extractUnitCombatActions(
     const unarmedKws = attackerHasApollyonsEmber
       ? ["-1 DICE", "-1 INJURY DICE", "FIRE"]
       : ["-1 DICE", "-1 INJURY DICE"];
+    for (const bgKw of collectBlackGrailExtraMeleeKeywords(
+      profile,
+      catalog,
+      "unarmed"
+    )) {
+      if (!unarmedKws.some((k) => k.trim().toUpperCase() === bgKw.toUpperCase())) {
+        unarmedKws.push(bgKw);
+      }
+    }
     const unarmedKey = `${mode}:unarmed`;
     const slotAvail = checkMeleeSlotAvailability("unarmed#0", false, unarmedKey);
     if (!slotAvail.isOffHand) {
@@ -1961,7 +2044,9 @@ export function buildTargetDefenseProfile(input: {
     targetTokens.ids.has("eq_gasmask") ||
     passiveInjury.negatesGas;
   const negatesShrapnel =
-    targetKws.has("NEGATE SHRAPNEL") || targetTokens.ids.has("eq_combathelmet");
+    targetKws.has("NEGATE SHRAPNEL") ||
+    targetTokens.ids.has("eq_combathelmet") ||
+    unitHasCompoundEyesHelmet(targetProfile, catalog);
   const cannotBeForcedMoved = targetTokens.ids.has("eq_cloakofthemorningstar");
 
   const armourSplit = resolveDefenderArmourSplit(state, ruleset, targetProfile);
@@ -2043,6 +2128,9 @@ export function buildTargetDefenseProfile(input: {
   for (const term of passiveInjury.injuryDiceTerms) {
     injuryModifiers.push(term);
   }
+  for (const term of evaluateBlackGrailInjuryModifiers(targetProfile, catalog)) {
+    injuryModifiers.push(term);
+  }
 
   if (toggles.manualInjuryDiceMod) {
     injuryModifiers.push({
@@ -2091,6 +2179,7 @@ export function buildTargetDefenseProfile(input: {
       (isPrimaryDirectOrScatterBaseTarget &&
         (action.isSniperRifle ||
           action.isIncendiaryGrenade ||
+          isPestilentFangMeleeAttack(action.sourceId, action.isMeleeAttack) ||
           passiveInjury.critIgnoreArmour))
   );
 
@@ -2163,7 +2252,6 @@ export function buildTargetDefenseProfile(input: {
     manualFlatMod: toggles.manualInjuryFlatMod ?? toggles.manualFlatInjuryMod ?? 0,
   });
 
-  const curBlood = targetState.markers.blood ?? 0;
   const attackerKwsForConcentrated = resolveEffectiveUnitKeywords(
     state,
     catalog,
@@ -2189,12 +2277,22 @@ export function buildTargetDefenseProfile(input: {
       ? 3
       : 0;
   const martyrdomDiscount = targetHasMartyrdomPills ? 1 : 0;
-  const bloodbathCostDiscount = concentratedAttackDiscount + martyrdomDiscount;
+  const plagueAlmonerDiscount = getBlackGrailBloodbathDiscount(
+    attackerProfile,
+    catalog
+  );
+  const bloodbathCostDiscount =
+    concentratedAttackDiscount + martyrdomDiscount + plagueAlmonerDiscount;
   const bbCost = getBloodbathMarkerCost(targetIsDown, bloodbathCostDiscount);
-  const bloodbathAvailable = curBlood >= bbCost;
-  const maxExtraBloodDice = toggles.useBloodbath && bloodbathAvailable
-    ? Math.max(0, curBlood - bbCost)
-    : curBlood;
+  const markerPool = getTargetInjuryMarkerPool(
+    targetProfile,
+    targetState,
+    catalog,
+    bbCost,
+    Boolean(toggles.useBloodbath)
+  );
+  const bloodbathAvailable = markerPool.bloodbathAvailable;
+  const maxExtraBloodDice = markerPool.maxExtraDice;
 
   // Oracle Beast Cloak (3 Sin, once per Turn)
   const hasOracleCloak =
@@ -2710,6 +2808,32 @@ export function buildCombatPreviewContext(input: {
       actionModifiers.push(term);
     }
 
+    // Milestone 5D: Black Grail (Compound Eyes Helmet with baked-stat guard, Overwhelming/Gluttonous Horde, Urn of Bitter Ashes, Tapeworm Throng)
+    const bgActionMods = evaluateBlackGrailAttackActionModifiers({
+      state,
+      ruleset,
+      attackerProfile,
+      attackerState,
+      targetProfile: targetUnit?.profile ?? null,
+      targetState: targetUnit?.state ?? null,
+      isRangedAttack: action.isRangedAttack,
+      isMeleeAttack: action.isMeleeAttack,
+      isTorture: action.actionMode === "torture",
+      isLongRange: legality.isLongRange,
+      attackerBaseRangedStat: action.isRangedAttack ? baseStat : null,
+    });
+    if (bgActionMods.stripBakedCompoundEyesFromBaseStat) {
+      const rIdx = actionModifiers.findIndex((m) => m.label === "Ranged Stat");
+      if (rIdx >= 0) {
+        const adjusted = actionModifiers[rIdx].value - 1;
+        if (adjusted === 0) actionModifiers.splice(rIdx, 1);
+        else actionModifiers[rIdx] = { ...actionModifiers[rIdx], value: adjusted };
+      }
+    }
+    for (const term of bgActionMods.terms) {
+      actionModifiers.push(term);
+    }
+
     if (action.isMeleeAttack && action.actionMode !== "torture") {
       for (const term of evaluateCourtMeleeAttackModifiers(
         state,
@@ -2764,12 +2888,17 @@ export function buildCombatPreviewContext(input: {
       action.isRangedAttack &&
       (attackerTokens.ids.has("ab_absolutefaith") ||
         attackerTokens.names.has("absolute faith"));
+    const atkSpendableMax = getOpponentSpendableSuccessRollMax(
+      attackerProfile,
+      attackerState,
+      catalog
+    );
     const atkBloodSpent = immuneToBloodPenalty
       ? 0
       : Math.max(
           0,
           Math.min(
-            attackerState.markers.blood ?? 0,
+            atkSpendableMax,
             Math.round(toggles.attackerBloodSpentByOpponent ?? 0)
           )
         );
@@ -2843,6 +2972,9 @@ export function buildCombatPreviewContext(input: {
     attackerProfile,
     catalog
   );
+  const inMaddeningBuzzing = Boolean(
+    findOpposingMaddeningBuzzingBearer(state, ruleset, attackerId)
+  );
 
   const taediumEligible =
     attackerIsSloth &&
@@ -2852,6 +2984,7 @@ export function buildCombatPreviewContext(input: {
     !action.parsed.hasRisky &&
     !sideShaken &&
     !hasSevereNerveDamage &&
+    !inMaddeningBuzzing &&
     !charmActive &&
     Boolean(activeActForAttacker) &&
     !taediumAlreadyUsed;
@@ -2872,6 +3005,7 @@ export function buildCombatPreviewContext(input: {
     (action.parsed.hasRisky ||
       sideShaken ||
       hasSevereNerveDamage ||
+      inMaddeningBuzzing ||
       taediumIsOn);
 
   const isAttackAction =
@@ -2882,7 +3016,8 @@ export function buildCombatPreviewContext(input: {
     ruleset,
     attackerProfile.side,
     attackerProfile,
-    isAttackAction
+    isAttackAction,
+    action.isMeleeAttack && action.actionMode !== "torture"
   );
   const proudStandardActive = critThreshold < ruleset.dice.critTarget;
 
@@ -3123,14 +3258,18 @@ export function buildCombatPreviewContext(input: {
       },
     });
 
-    const curBlood = oddsTargetUnit.state.markers.blood ?? 0;
     const curBless = oddsTargetUnit.state.markers.blessing ?? 0;
     const useBb = Boolean(
       effUseBbToggle && targetDefense.bloodbathAvailable
     );
-    const remBlood = useBb
-      ? Math.max(0, curBlood - targetDefense.bloodbathCost)
-      : curBlood;
+    const oddsPool = getTargetInjuryMarkerPool(
+      oddsTargetUnit.profile,
+      oddsTargetUnit.state,
+      catalog,
+      targetDefense.bloodbathCost,
+      useBb
+    );
+    const remBlood = oddsPool.maxExtraDice;
     const extraBlood = Math.max(
       0,
       Math.min(remBlood, Math.round(effExtraBloodReq))
@@ -3170,10 +3309,13 @@ export function buildCombatPreviewContext(input: {
 
     let bbComparisonSpec: InjuryOddsInput | null = null;
     if (!useBb && targetDefense.bloodbathAvailable && !action.isTormentorChain && action.actionMode !== "torture" && action.rollKind !== "no_roll") {
-      const bbExtra = Math.max(
-        0,
-        curBlood - targetDefense.bloodbathCost
-      );
+      const bbExtra = getTargetInjuryMarkerPool(
+        oddsTargetUnit.profile,
+        oddsTargetUnit.state,
+        catalog,
+        targetDefense.bloodbathCost,
+        true
+      ).maxExtraDice;
       bbComparisonSpec = {
         ...baseInjOdds,
         keepCount: getInjuryKeepCount({
@@ -3479,7 +3621,6 @@ export function buildAffectedTargetInjuryPreviews(input: {
         : useLegacyFallback
         ? toggles.manualInjuryFlatMod ?? toggles.manualFlatInjuryMod ?? 0
         : 0;
-    const curBlood = Math.max(0, Math.round(slot.state.markers.blood ?? 0));
     const curBless = Math.max(0, Math.round(slot.state.markers.blessing ?? 0));
     const manualInjDice = clampModInt(reqManualInjDice, -6, 6);
     const manualFlatMod = clampModInt(reqManualFlatMod, -6, 6);
@@ -3516,9 +3657,14 @@ export function buildAffectedTargetInjuryPreviews(input: {
     const useBloodbath = Boolean(
       reqUseBloodbath && defense.bloodbathAvailable
     );
-    const maxExtraBlood = useBloodbath
-      ? Math.max(0, curBlood - defense.bloodbathCost)
-      : curBlood;
+    const slotPool = getTargetInjuryMarkerPool(
+      slot.profile,
+      slot.state,
+      catalog,
+      defense.bloodbathCost,
+      useBloodbath
+    );
+    const maxExtraBlood = slotPool.maxExtraDice;
     const spendTargetBlood = clampModInt(
       reqSpendBlood,
       0,
@@ -3567,7 +3713,13 @@ export function buildAffectedTargetInjuryPreviews(input: {
       !action.isTormentorChain &&
       action.rollKind !== "no_roll"
     ) {
-      const bbExtra = Math.max(0, curBlood - defense.bloodbathCost);
+      const bbExtra = getTargetInjuryMarkerPool(
+        slot.profile,
+        slot.state,
+        catalog,
+        defense.bloodbathCost,
+        true
+      ).maxExtraDice;
       bbComparisonSpec = {
         ...baseInjOddsInput,
         keepCount: getInjuryKeepCount({
@@ -3609,7 +3761,7 @@ export function buildAffectedTargetInjuryPreviews(input: {
       distanceFromCenter3D: slot.distanceFromCenter3D,
       isDown: slot.state.flags.includes("down"),
       hasUnspentTough: defense.hasUnspentTough,
-      bloodMarkers: curBlood,
+      bloodMarkers: slotPool.totalForBloodbath,
       blessingMarkers: curBless,
       defense: {
         ...defense,
@@ -3918,21 +4070,41 @@ export function executeCombatSubAttack(
     action.isRangedAttack &&
     (attackerTokens.ids.has("ab_absolutefaith") ||
       attackerTokens.names.has("absolute faith"));
+  const atkSpendableMax = getOpponentSpendableSuccessRollMax(
+    attackerProfile,
+    attackerState,
+    ruleset.catalog
+  );
   const atkBloodSpent = immuneToBloodPenalty
     ? 0
     : Math.max(
         0,
         Math.min(
-          attackerState.markers.blood ?? 0,
+          atkSpendableMax,
           Math.round(toggles.attackerBloodSpentByOpponent ?? 0)
         )
       );
   if (atkBloodSpent > 0) {
-    addMarkerDelta(
-      getOrCreateDelta(deltaMap, attackerId),
-      "blood",
-      -atkBloodSpent
+    const atkSplit = splitOpponentSuccessRollSpend(
+      attackerProfile,
+      attackerState,
+      ruleset.catalog,
+      atkBloodSpent
     );
+    if (atkSplit.bloodSpent > 0) {
+      addMarkerDelta(
+        getOrCreateDelta(deltaMap, attackerId),
+        "blood",
+        -atkSplit.bloodSpent
+      );
+    }
+    if (atkSplit.infectionSpent > 0) {
+      addMarkerDelta(
+        getOrCreateDelta(deltaMap, attackerId),
+        "infection",
+        -atkSplit.infectionSpent
+      );
+    }
   }
 
   let preRollSinCostToPay = subIdx === 1 ? action.sinCostFixed ?? 0 : 0;
@@ -4780,6 +4952,13 @@ export function executeCombatSubAttack(
         (slot.state.markers.blood ?? 0) + (priorDelta?.markerDeltas.blood ?? 0)
       )
     );
+    const liveVictimInfection = Math.max(
+      0,
+      Math.round(
+        (slot.state.markers.infection ?? 0) +
+          (priorDelta?.markerDeltas.infection ?? 0)
+      )
+    );
     const liveVictimBlessing = Math.max(
       0,
       Math.round(
@@ -4789,12 +4968,14 @@ export function executeCombatSubAttack(
     );
     const liveSlotState: UnitState =
       liveVictimBlood !== (slot.state.markers.blood ?? 0) ||
+      liveVictimInfection !== (slot.state.markers.infection ?? 0) ||
       liveVictimBlessing !== (slot.state.markers.blessing ?? 0)
         ? {
             ...slot.state,
             markers: {
               ...slot.state.markers,
               blood: liveVictimBlood,
+              infection: liveVictimInfection,
               blessing: liveVictimBlessing,
             },
           }
@@ -4957,18 +5138,20 @@ export function executeCombatSubAttack(
       (action.isMeleeAttack &&
         action.actionMode !== "torture" &&
         unitHasApollyonsEmber(attackerProfile, ruleset.catalog));
+    const liveTargetPool = getTargetInjuryMarkerPool(
+      slot.profile,
+      liveSlotState,
+      ruleset.catalog,
+      def.bloodbathCost,
+      Boolean(tDecision.useBloodbath)
+    );
     const usedBloodbath = Boolean(
-      tDecision.useBloodbath &&
-        liveVictimBlood >=
-          getBloodbathMarkerCost(
-            slot.state.flags.includes("down"),
-            def.bloodbathCostDiscount
-          )
+      tDecision.useBloodbath && liveTargetPool.bloodbathAvailable
     );
 
     const injury = resolveTargetInjury({
       rulesetDice: ruleset.dice,
-      targetCurrentBlood: liveVictimBlood,
+      targetCurrentBlood: liveTargetPool.effectiveEngineBloodPool,
       targetCurrentBlessing: liveVictimBlessing,
       targetIsAlreadyDown: slot.state.flags.includes("down"),
       targetIsActiveInActivation:
@@ -5036,13 +5219,43 @@ export function executeCombatSubAttack(
     // Apply target marker & flag deltas
     const tDelta = getOrCreateDelta(deltaMap, slot.profile.id);
     if (injury.bloodSpentFromTarget > 0) {
-      addMarkerDelta(tDelta, "blood", -injury.bloodSpentFromTarget);
+      const spentSplit = splitTargetInjuryMarkerSpend(
+        slot.profile,
+        liveSlotState,
+        ruleset.catalog,
+        injury.bloodSpentFromTarget,
+        usedBloodbath,
+        def.bloodbathCost
+      );
+      if (spentSplit.bloodSpent > 0) {
+        addMarkerDelta(tDelta, "blood", -spentSplit.bloodSpent);
+      }
+      if (spentSplit.infectionSpent > 0) {
+        addMarkerDelta(tDelta, "infection", -spentSplit.infectionSpent);
+      }
     }
     if (injury.blessingSpentFromTarget > 0) {
       addMarkerDelta(tDelta, "blessing", -injury.blessingSpentFromTarget);
     }
-    if (injury.finalBloodPlacedOnTarget > 0) {
-      addMarkerDelta(tDelta, "blood", injury.finalBloodPlacedOnTarget);
+    const inflictsInfection = attackInflictsInfectionMarkers(
+      action.sourceId,
+      action.parsed.hasInfectionMarkers,
+      actionRoll.isCrit
+    );
+    const bloodPlacedOnTarget = inflictsInfection
+      ? 0
+      : injury.finalBloodPlacedOnTarget;
+    const infectionPlacedOnTarget = inflictsInfection
+      ? injury.finalBloodPlacedOnTarget
+      : 0;
+    if (bloodPlacedOnTarget > 0) {
+      addMarkerDelta(tDelta, "blood", bloodPlacedOnTarget);
+    }
+    if (infectionPlacedOnTarget > 0) {
+      addMarkerDelta(tDelta, "infection", infectionPlacedOnTarget);
+      injury.notes.push(
+        `INFECTION MARKERS: +${infectionPlacedOnTarget} Infection`
+      );
     }
     if (injury.perversionSinStripped > 0) {
       addMarkerDelta(tDelta, "sin", -injury.perversionSinStripped);
@@ -5407,6 +5620,45 @@ export function executeCombatSubAttack(
     if (eaterHeal > 0) {
       addMarkerDelta(getOrCreateDelta(deltaMap, attackerId), "blood", -eaterHeal);
       injury.notes.push(`Eater of the Flesh: −${eaterHeal} Blood on attacker`);
+    }
+
+    // Milestone 5D: Black Grail post-injury melee hooks (`Beelzebub's Touch`, `Pestilent`, `Pestilent Fang`, `Infected Proboscis`, `Parasite Host`)
+    const liveAtkBloodAfterEater = Math.max(0, liveAttackerBlood - eaterHeal);
+    const liveAtkInfection = Math.max(
+      0,
+      (attackerState.markers.infection ?? 0) +
+        (deltaMap.get(attackerId)?.markerDeltas.infection ?? 0)
+    );
+    const bgPost = evaluateBlackGrailPostInjuryHooks({
+      catalog: ruleset.catalog,
+      attackerProfile,
+      attackerCurrentBlood: liveAtkBloodAfterEater,
+      attackerCurrentInfection: liveAtkInfection,
+      isMeleeAttack: action.isMeleeAttack,
+      isTorture: action.actionMode === "torture",
+      actionSourceId: action.sourceId,
+      bloodPlaced: bloodPlacedOnTarget,
+      infectionPlaced: infectionPlacedOnTarget,
+    });
+    if (bgPost.extraTargetInfection > 0) {
+      addMarkerDelta(tDelta, "infection", bgPost.extraTargetInfection);
+    }
+    if (bgPost.attackerBloodHeal > 0) {
+      addMarkerDelta(
+        getOrCreateDelta(deltaMap, attackerId),
+        "blood",
+        -bgPost.attackerBloodHeal
+      );
+    }
+    if (bgPost.attackerInfectionHeal > 0) {
+      addMarkerDelta(
+        getOrCreateDelta(deltaMap, attackerId),
+        "infection",
+        -bgPost.attackerInfectionHeal
+      );
+    }
+    if (bgPost.notes.length > 0) {
+      injury.notes.push(...bgPost.notes);
     }
 
     const netBloodPlacedOnTarget = Math.max(

@@ -10,6 +10,9 @@ import type {
   UnitLoadoutEquipmentRef,
 } from "../engine/types";
 import {
+  BLACK_GRAIL_BAKED_IDS,
+  BLACK_GRAIL_CAMPAIGN_IDS,
+  BLACK_GRAIL_SCRIPTED_IDS,
   COURT_OTHER_SINS_CAMPAIGN_IDS,
   COURT_OTHER_SINS_SCRIPTED_IDS,
   COURT_SIN_FACTION_IDS,
@@ -284,6 +287,7 @@ export const FULLY_SCRIPTED_IN_MATCH_IDS: ReadonlySet<string> = new Set([
   "eq_spearofthesynod",
   "eq_unarmed_nopenalty",
   ...COURT_OTHER_SINS_SCRIPTED_IDS,
+  ...BLACK_GRAIL_SCRIPTED_IDS,
 ]);
 
 /**
@@ -326,6 +330,7 @@ export const PURE_STAT_OR_KEYWORD_BAKED_IDS: ReadonlySet<string> = new Set([
   "rl_slow",
   "rl_undeadhorror",
   "rl_silkbedofsloth",
+  ...BLACK_GRAIL_BAKED_IDS,
 ]);
 
 /**
@@ -372,6 +377,7 @@ export const CAMPAIGN_BOOKKEEPING_ONLY_IDS: ReadonlySet<string> = new Set([
   "ab_artillerywitchbattery",
   "ab_hereticlegionnaires",
   ...COURT_OTHER_SINS_CAMPAIGN_IDS,
+  ...BLACK_GRAIL_CAMPAIGN_IDS,
 ]);
 
 const CAMPAIGN_BOOKKEEPING_ONLY_NAMES = new Set([
@@ -1632,6 +1638,52 @@ export function parseTrenchCompanionWarband(
       const expectedUnmuzzledRanged =
         baseCatalogRanged - rangedInjuryPenalty + rangedAdvBonus;
       if (rangedDice > expectedUnmuzzledRanged) {
+        rangedDice -= 1;
+      }
+    }
+
+    // Prevent Compound Eyes Helmet (`Enhanced Vision` +1D Ranged) double-dip on Trench Companion imports:
+    // If TC pre-bakes +1D into `stat-ranged`, strip it once so combatRules.ts adds Compound Eyes Helmet (+1D) cleanly.
+    const carriesCompoundEyesHelmet = equipment.some(
+      (eq) =>
+        eq.id.trim().toLowerCase() === "eq_compoundeyeshelmet" ||
+        eq.name.trim().toLowerCase() === "compound eyes helmet"
+    );
+    if (carriesCompoundEyesHelmet && rangedDice !== null) {
+      let rangedInjuryPenalty = 0;
+      for (const inj of injuries) {
+        const low = inj.id.trim().toLowerCase();
+        const nm = inj.name.trim().toLowerCase();
+        if (low === "in_lostaneye" || low === "in_lostan" || /^lost an eye\b/.test(nm)) {
+          const mult = inj.name.match(/\((?:x|×)(\d+)\)/i);
+          rangedInjuryPenalty += mult ? Math.max(1, Number.parseInt(mult[1], 10)) : 1;
+        }
+      }
+      let rangedAdvBonus = 0;
+      for (const adv of advancements) {
+        const low = adv.id.trim().toLowerCase();
+        const nm = adv.name.trim().toLowerCase();
+        if (
+          low === "sk_rangedproficiency" ||
+          low === "sk_marksman" ||
+          /^ranged proficiency\b/.test(nm)
+        ) {
+          const mult = adv.name.match(/\((?:x|×)(\d+)\)/i);
+          rangedAdvBonus += mult ? Math.max(1, Number.parseInt(mult[1], 10)) : 1;
+        }
+      }
+      const hasCompanionOfFly = upgrades.some(
+        (u) =>
+          u.id.trim().toLowerCase() === "up_plagueknightrankcompanionofthefly" ||
+          u.name.trim().toLowerCase() === "knight companion of the fly"
+      );
+      const meleeCat = matchedCatalogModel?.meleeDice ?? 0;
+      const companionOnRanged =
+        hasCompanionOfFly && (meleeDice ?? meleeCat) <= meleeCat ? 1 : 0;
+      const baseCatalogRanged = matchedCatalogModel?.rangedDice ?? 0;
+      const expectedUnhelmetedRanged =
+        baseCatalogRanged - rangedInjuryPenalty + rangedAdvBonus + companionOnRanged;
+      if (rangedDice > expectedUnhelmetedRanged) {
         rangedDice -= 1;
       }
     }

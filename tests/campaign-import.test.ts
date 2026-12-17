@@ -668,7 +668,7 @@ describe("Milestone 4B: Campaign JSON Importer, Stat Preservation, Aliases & Uns
         factionId: "fc_cultoftheblackgrail_fv_thegreathunger",
         loadout: {
           ...emptyLoadout,
-          upgrades: [{ id: "up_strain_rottencutters", name: "Rotten Cutters" }],
+          upgrades: [{ id: "up_strain_graspingmaw", name: "Grasping Maw" }],
         },
         expectedQuip: UNSCRIPTED_LORE_QUIPS.black_grail,
       },

@@ -686,6 +686,7 @@ export const LEGACY_ABILITY_ID_ALIASES: Readonly<Record<string, string>> = {
   ab_enforcedorthodoxy: "ab_enforcedorthodoxyaction",
   ab_fortify: "ab_fortifyaction",
   ab_godiswithus: "ab_godiswithusaction",
+  ab_gnashingandwailing: "ab_gnashingandtearing",
   ab_hereticlegionnaire: "ab_hereticlegionnaires",
   ab_hide: "ab_hideaction",
   ab_holdyourfire: "ab_holdyourfireaction",
@@ -693,9 +694,11 @@ export const LEGACY_ABILITY_ID_ALIASES: Readonly<Record<string, string>> = {
   ab_layingonofhands: "ab_layingonofhandsaction",
   ab_livingbatteringram: "ab_livingbatteringramaction",
   ab_loudspeakers: "ab_loudspeakersaction",
+  ab_maddeningbuzz: "ab_maddeningbuzzing",
   ab_minesetting: "ab_setmineaction",
   ab_setmine: "ab_setmineaction",
   ab_motherscall: "ab_motherscallaction",
+  ab_parasitictick: "ab_parasitehost",
   ab_puppetmaster: "ab_puppetmasteraction",
   ab_ravenousinfection: "ab_ravenousinfectionaction",
   ab_swornbretheren: "ab_swornbrethren",
@@ -707,6 +710,7 @@ export const LEGACY_ABILITY_ID_ALIASES: Readonly<Record<string, string>> = {
 
 export const LEGACY_UPGRADE_ID_ALIASES: Readonly<Record<string, string>> = {
   up_strain_unendingstarvation: "up_unendingstarvation",
+  up_maddeningbuzz: "up_maddeningbuzzing",
 };
 
 export const LEGACY_ADVANCEMENT_ID_ALIASES: Readonly<Record<string, string>> = {
@@ -1811,3 +1815,4 @@ export * from "./sparringController";
 export * from "./provingGrounds";
 export * from "./factions/courtPassives";
 export * from "./factions/courtOtherSinsPassives";
+export * from "./factions/blackGrailPassives";
