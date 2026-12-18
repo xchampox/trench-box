@@ -291,6 +291,7 @@ export const STARTER_WARBAND_PRESETS_V1_1: readonly StarterWarbandPresetDef[] = 
           "eq_submachinegun",
           "eq_sword",
           "eq_standardarmour",
+          "eq_combathelmet",
           "eq_grenades",
         ],
         extraKeywords: ["FIRETEAM"],

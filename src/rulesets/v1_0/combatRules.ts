@@ -158,6 +158,25 @@ import {
   unitHasMartialProwess,
   unitHasTakwinAnqaBird,
 } from "./factions/ironSultanatePassives";
+import {
+  computeMeltArmourInjuryOddsExact,
+  evaluateNewAntiochAttackActionModifiers,
+  evaluateNewAntiochInjuryModifiers,
+  findFriendlyNewAntiochNegateFearAura,
+  getPrussiaGrenadeRangeBonus,
+  resolveNewAntiochInnateMeleeProfile,
+  rollMeltArmourInjuryDice,
+  unitBlocksOpponentBloodSpendOnAttack,
+  unitCannotFireEquippedGrenades,
+  unitHasAlbaRampantCharge,
+  unitHasAssaultDrill,
+  unitHasBattlefieldDemolition,
+  unitHasEireBerserker,
+  unitHasFortifyCover,
+  unitHasGunslinger,
+  unitHasReiverLegacy,
+  unitHasSupremePontiffsCrucifix,
+} from "./factions/newAntiochPassives";
 
 /* ============================================================================
  * Keyword Parsing & Unit Lookup Helpers
@@ -660,6 +679,10 @@ export function extractUnitCombatActions(
     profile,
     catalog
   );
+  const newAntiochInnateMelee = resolveNewAntiochInnateMeleeProfile(
+    profile,
+    catalog
+  );
 
   const hasRealMeleeWeapon = (profile.loadout?.equipment ?? []).some((ref) => {
     const lid = ref.id.trim().toLowerCase();
@@ -677,6 +700,7 @@ export function extractUnitCombatActions(
       lowId === "eq_unarmed_nopenalty" &&
       (baseModelId === "md_pitlocust" ||
         bgInnateMelee !== null ||
+        newAntiochInnateMelee !== null ||
         (sultanInnateMelee !== null && hasRealMeleeWeapon))
     ) {
       continue;
@@ -768,6 +792,66 @@ export function extractUnitCombatActions(
     }
   }
 
+  // New Antioch / Alba / Combat Engineer HEAVY exemptions + Prussia Masters of the Grenade + Gunslinger:
+  const hasAssaultDrillOrReiver =
+    unitHasAssaultDrill(state, catalog, profile) ||
+    unitHasReiverLegacy(state, catalog, profile);
+  const hasBattlefieldDemo = unitHasBattlefieldDemolition(state, catalog, profile);
+  const prussiaGrenadeBonus = getPrussiaGrenadeRangeBonus(state, catalog, profile);
+  const hasGunslinger = unitHasGunslinger(profile, catalog);
+  let ignoredOneMeleeHeavy = false;
+  let ignoredOneSatchelHeavy = false;
+
+  for (const item of equipped) {
+    const lowItemId = item.eqId.toLowerCase();
+    const isItemHeavy = item.keywords.some((k) => k.trim().toUpperCase() === "HEAVY");
+    if (
+      hasAssaultDrillOrReiver &&
+      isItemHeavy &&
+      !ignoredOneMeleeHeavy &&
+      (item.meleeCapable || item.category === "melee")
+    ) {
+      item.keywords = item.keywords.filter(
+        (k) => k.trim().toUpperCase() !== "HEAVY"
+      );
+      ignoredOneMeleeHeavy = true;
+    }
+    if (
+      hasBattlefieldDemo &&
+      isItemHeavy &&
+      !ignoredOneSatchelHeavy &&
+      lowItemId === "eq_satchelcharge"
+    ) {
+      item.keywords = item.keywords.filter(
+        (k) => k.trim().toUpperCase() !== "HEAVY"
+      );
+      ignoredOneSatchelHeavy = true;
+    }
+    if (
+      prussiaGrenadeBonus > 0 &&
+      item.category === "grenade" &&
+      typeof item.rangeInches === "number"
+    ) {
+      item.rangeInches += prussiaGrenadeBonus;
+      item.rangeLabel = `${item.rangeInches}"`;
+    }
+    if (
+      hasGunslinger &&
+      item.keywords.some((k) => k.trim().toUpperCase() === "PISTOL")
+    ) {
+      if (!item.keywords.some((k) => k.trim().toUpperCase() === "ASSAULT")) {
+        item.keywords = [...item.keywords, "ASSAULT"];
+      }
+      if (
+        !item.keywords.some(
+          (k) => k.trim().toUpperCase() === "IGNORE OFF-HAND WEAPON"
+        )
+      ) {
+        item.keywords = [...item.keywords, "IGNORE OFF-HAND WEAPON"];
+      }
+    }
+  }
+
   const getWeaponKeywordsWithBoundAmmo = (item: {
     slotKey: string;
     eqId: string;
@@ -802,7 +886,9 @@ export function extractUnitCombatActions(
   // -------------------------------------------------------------------------
   if (!freeStrikeOnly && metrics.rangedDice !== null) {
     const rangedItems = equipped.filter(
-      (item) => typeof item.rangeInches === "number"
+      (item) =>
+        typeof item.rangeInches === "number" &&
+        !(item.category === "grenade" && unitCannotFireEquippedGrenades(profile, catalog))
     );
     const hasAdditionalArmMultiShoot =
       unitHasHomunculusAdditionalArmMultiShoot(profile, catalog);
@@ -813,6 +899,19 @@ export function extractUnitCombatActions(
           rangedItems.map((it) => ({ slotKey: it.slotKey, name: it.name }))
         )
       : null;
+
+    // Gunslinger (Rulebook p. 56; Red Brigade Lieutenant +5D): with 2 PISTOL weapons, may Shoot with both
+    const pistolRangedSlots = hasGunslinger
+      ? rangedItems.filter((it) =>
+          it.keywords.some((k) => k.trim().toUpperCase() === "PISTOL")
+        )
+      : [];
+    const gunslingerUsedPistolSlots = new Set<string>(
+      (act?.appliedTriggers ?? [])
+        .filter((t) => t.startsWith("gunslinger_pistol_shoot:"))
+        .map((t) => t.slice("gunslinger_pistol_shoot:".length))
+    );
+    const gunslingerHasDualPistols = hasGunslinger && pistolRangedSlots.length >= 2;
 
     for (const item of rangedItems) {
       if (typeof item.rangeInches !== "number") continue;
@@ -843,6 +942,12 @@ export function extractUnitCombatActions(
           additionalArmShootUsage.usedCount < 2 &&
           !additionalArmSlotAlreadyUsed
       );
+      const gunslingerSecondPistolAvailable = Boolean(
+        gunslingerHasDualPistols &&
+          parsed.hasPistol &&
+          gunslingerUsedPistolSlots.size === 1 &&
+          !gunslingerUsedPistolSlots.has(item.slotKey)
+      );
 
       let enabled = true;
       let disabledReason: string | null = null;
@@ -863,7 +968,8 @@ export function extractUnitCombatActions(
             !isOngoingSequence &&
             act.shootUsed &&
             !smgSecondAvailable &&
-            !additionalArmSecondAvailable
+            !additionalArmSecondAvailable &&
+            !gunslingerSecondPistolAvailable
           ) {
             enabled = false;
             disabledReason = additionalArmSlotAlreadyUsed
@@ -877,7 +983,8 @@ export function extractUnitCombatActions(
             slothfulCapReached &&
             !isOngoingSequence &&
             !smgSecondAvailable &&
-            !additionalArmSecondAvailable
+            !additionalArmSecondAvailable &&
+            !gunslingerSecondPistolAvailable
           ) {
             enabled = false;
             disabledReason = slothfulCapReason;
@@ -1039,8 +1146,9 @@ export function extractUnitCombatActions(
     });
   }
 
-  // Add Black Grail / Great Hunger or Takwin Homunculus innate penalty-free melee profiles when no Melee Weapon is equipped
-  const innateUnarmedMelee = bgInnateMelee ?? sultanInnateMelee;
+  // Add Black Grail / Great Hunger, Takwin Homunculus, or Red Brigade Trench Dog innate penalty-free melee profiles when no Melee Weapon is equipped
+  const innateUnarmedMelee =
+    bgInnateMelee ?? sultanInnateMelee ?? newAntiochInnateMelee;
   if (innateUnarmedMelee && !meleeCandidates.some((e) => e.meleeCapable)) {
     meleeCandidates.push({
       slotKey: `${innateUnarmedMelee.id}#innate`,
@@ -1787,7 +1895,8 @@ export interface DefenderArmourSplit {
 export function resolveDefenderArmourSplit(
   state: MatchState,
   ruleset: RulesetConstants,
-  targetProfile: UnitProfile
+  targetProfile: UnitProfile,
+  opts?: { ignoreShieldInjuryModifiers?: boolean }
 ): DefenderArmourSplit {
   const { catalog } = ruleset;
   const factionId = resolveUnitEffectiveFactionId(
@@ -1871,6 +1980,10 @@ export function resolveDefenderArmourSplit(
     if (!res) continue;
     const cat = res.eq.category.toLowerCase();
     if (cat !== "armour" && cat !== "shield") continue;
+    if (opts?.ignoreShieldInjuryModifiers && cat === "shield") {
+      labels.push(`${res.eq.name} (Bypassed by Shotel)`);
+      continue;
+    }
     const m = res.keywords
       .join(" ")
       .match(/([+-]?\d+)\s+INJURY\s+MODIFIER/i);
@@ -1889,6 +2002,7 @@ export function resolveDefenderArmourSplit(
   // Reconcile exported campaign armour overrides/injuries cleanly with non-IMPERVIOUS / IMPERVIOUS split
   // Compare against raw (uncapped) computed armour so excess/double-counted innate armour never stays inflated at -3
   if (
+    !opts?.ignoreShieldInjuryModifiers &&
     targetProfile.stats &&
     typeof targetProfile.stats.armour === "number" &&
     Number.isFinite(targetProfile.stats.armour)
@@ -2057,6 +2171,7 @@ export interface TargetDefenseProfile {
   serpentMoonMaxSin: 0 | 2 | 4 | 6;
   oracleBeastCloakAvailable: boolean;
   perversionAvailable: boolean;
+  meltArmourActive?: boolean;
 }
 
 export interface CombatPreviewContext {
@@ -2254,13 +2369,33 @@ export function buildTargetDefenseProfile(input: {
     targetTokens.ids.has("eq_gasmask") ||
     passiveInjury.negatesGas ||
     sultanInjury.negatesGas;
+  const baseArmourSplit = resolveDefenderArmourSplit(state, ruleset, targetProfile);
+  const naInjury = evaluateNewAntiochInjuryModifiers({
+    state,
+    catalog,
+    attackerProfile,
+    targetProfile,
+    targetState,
+    targetKws,
+    targetTotalArmourBeforeIgnore: baseArmourSplit.totalArmourBeforeIgnore,
+    weaponId: action.sourceId,
+    weaponName: action.shortLabel,
+    isMeleeAttack: action.isMeleeAttack,
+    isTorture: action.actionMode === "torture",
+    hasShrapnel: action.parsed.hasShrapnel,
+  });
   const negatesShrapnel =
     targetKws.has("NEGATE SHRAPNEL") ||
     targetTokens.ids.has("eq_combathelmet") ||
-    unitHasCompoundEyesHelmet(targetProfile, catalog);
+    unitHasCompoundEyesHelmet(targetProfile, catalog) ||
+    naInjury.negatesShrapnel;
   const cannotBeForcedMoved = targetTokens.ids.has("eq_cloakofthemorningstar");
 
-  const armourSplit = resolveDefenderArmourSplit(state, ruleset, targetProfile);
+  const armourSplit = naInjury.shotelBypassShield
+    ? resolveDefenderArmourSplit(state, ruleset, targetProfile, {
+        ignoreShieldInjuryModifiers: true,
+      })
+    : baseArmourSplit;
   const targetIsDown = targetState.flags.includes("down");
   const targetIsActivated = targetState.flags.includes("activated");
 
@@ -2343,6 +2478,9 @@ export function buildTargetDefenseProfile(input: {
     injuryModifiers.push(term);
   }
   for (const term of evaluateBlackGrailInjuryModifiers(targetProfile, catalog)) {
+    injuryModifiers.push(term);
+  }
+  for (const term of naInjury.injuryTerms) {
     injuryModifiers.push(term);
   }
 
@@ -2557,6 +2695,102 @@ export function buildTargetDefenseProfile(input: {
     serpentMoonMaxSin,
     oracleBeastCloakAvailable,
     perversionAvailable,
+    meltArmourActive: naInjury.meltArmourActive,
+  };
+}
+
+function computeInjuryOddsForDefense(
+  input: InjuryOddsInput,
+  meltArmourActive: boolean
+): InjuryOddsResult {
+  if (!meltArmourActive) {
+    return computeInjuryOdds(input);
+  }
+  return computeMeltArmourInjuryOddsExact(input);
+}
+
+function computeCombinedAttackOddsForDefense(
+  params: Parameters<typeof computeCombinedAttackOdds>[0],
+  meltArmourActive: boolean,
+  suppressRiskyActivationEnd = false
+): CombinedAttackOddsResult {
+  const base = computeCombinedAttackOdds(params);
+  const action = suppressRiskyActivationEnd
+    ? { ...base.action, riskyEndActivationProb: 0 }
+    : base.action;
+  if (!meltArmourActive) {
+    return suppressRiskyActivationEnd ? { ...base, action } : base;
+  }
+  const injNorm = computeMeltArmourInjuryOddsExact(params.injuryOnNormalHit);
+  const critInput: InjuryOddsInput = {
+    ...params.injuryOnNormalHit,
+    injuryDiceMod:
+      params.injuryOnNormalHit.injuryDiceMod + (params.critBonusInjuryDice ?? 1),
+    netFlatMod:
+      params.critNetFlatModOverride ?? params.injuryOnNormalHit.netFlatMod,
+  };
+  const injCrit = computeMeltArmourInjuryOddsExact(critInput);
+  const hitNoEffectProb =
+    action.normalHitProb * injNorm.noEffectProb +
+    action.critProb * injCrit.noEffectProb;
+  const minorHitProb =
+    action.normalHitProb * injNorm.minorHitProb +
+    action.critProb * injCrit.minorHitProb;
+  const regularDownProb =
+    action.normalHitProb * injNorm.regularDownProb +
+    action.critProb * injCrit.regularDownProb;
+  const stripToughProb =
+    action.normalHitProb * injNorm.stripToughProb +
+    action.critProb * injCrit.stripToughProb;
+  const downProb = regularDownProb + stripToughProb;
+  const outOfActionProb =
+    action.normalHitProb * injNorm.outOfActionProb +
+    action.critProb * injCrit.outOfActionProb;
+  let bloodbathComparison: CombinedAttackOddsResult["bloodbathComparison"] = null;
+  if (params.bloodbathInjuryOnNormalHit && base.bloodbathComparison) {
+    const bbNorm = computeMeltArmourInjuryOddsExact(
+      params.bloodbathInjuryOnNormalHit
+    );
+    const bbCrit = computeMeltArmourInjuryOddsExact({
+      ...params.bloodbathInjuryOnNormalHit,
+      injuryDiceMod:
+        params.bloodbathInjuryOnNormalHit.injuryDiceMod +
+        (params.critBonusInjuryDice ?? 1),
+      netFlatMod:
+        params.critNetFlatModOverride ??
+        params.bloodbathInjuryOnNormalHit.netFlatMod,
+    });
+    const bbRegDown =
+      action.normalHitProb * bbNorm.regularDownProb +
+      action.critProb * bbCrit.regularDownProb;
+    const bbStripTough =
+      action.normalHitProb * bbNorm.stripToughProb +
+      action.critProb * bbCrit.stripToughProb;
+    const bbDown = bbRegDown + bbStripTough;
+    const bbOoa =
+      action.normalHitProb * bbNorm.outOfActionProb +
+      action.critProb * bbCrit.outOfActionProb;
+    bloodbathComparison = {
+      downProb: bbDown,
+      regularDownProb: bbRegDown,
+      stripToughProb: bbStripTough,
+      outOfActionProb: bbOoa,
+      incapacitateProb: bbDown + bbOoa,
+    };
+  }
+  return {
+    ...base,
+    action,
+    injuryOnNormalHit: injNorm,
+    injuryOnCritHit: injCrit,
+    hitNoEffectProb,
+    minorHitProb,
+    downProb,
+    regularDownProb,
+    stripToughProb,
+    outOfActionProb,
+    incapacitateProb: downProb + outOfActionProb,
+    bloodbathComparison,
   };
 }
 
@@ -2730,13 +2964,14 @@ export function buildCombatPreviewContext(input: {
         terrainId: null,
         terrainLabel: null,
       };
+  const targetHasFortify = Boolean(targetUnit && unitHasFortifyCover(targetUnit.state));
   const cover: TargetCoverEvaluation25D =
-    !baseCover.hasCover && targetUnit && targetKws.has("COVER")
+    !baseCover.hasCover && targetUnit && (targetKws.has("COVER") || targetHasFortify)
       ? {
           hasCover: true,
           reason: "dug_in",
           terrainId: null,
-          terrainLabel: "COVER Keyword",
+          terrainLabel: targetHasFortify ? "Fortified (COVER)" : "COVER Keyword",
         }
       : baseCover;
 
@@ -2862,6 +3097,8 @@ export function buildCombatPreviewContext(input: {
         cover.hasCover &&
         !action.parsed.hasIgnoreCover &&
         !passiveRanged.ignoreCoverMelee &&
+        !attackerKws.has("IGNORE DEFENDED OBSTACLE") &&
+        !unitHasAlbaRampantCharge(state, catalog, attackerProfile) &&
         !unitHasSaintsReliquary(targetUnit?.profile)
       ) {
         actionModifiers.push({ label: "Defended Obstacle", value: -1 });
@@ -2880,37 +3117,10 @@ export function buildCombatPreviewContext(input: {
         !attackerKws.has("FEAR") &&
         !attackerKws.has("NEGATE FEAR")
       ) {
-        // Onward Christian Soldiers!: friendly Trench Cleric <=8" grants NEGATE FEAR to NEW ANTIOCH
-        let grantedNegateFear = false;
-        if (attackerKws.has("NEW ANTIOCH")) {
-          for (const fr of state.rosters[attackerProfile.side].profiles) {
-            const fu = state.units[fr.id];
-            if (!fu || isUnitNonBlocking(fu, ruleset.statusFlags)) continue;
-            const ft = collectUnitTraitTokens(
-              fr,
-              catalog,
-              state.rosters[attackerProfile.side].faction
-            );
-            if (
-              !ft.ids.has("ab_onwardchristiansoldiers") &&
-              !ft.names.has("onward christian soldiers!")
-            ) {
-              continue;
-            }
-            const g2 = measureBaseEdgeGap2D(
-              {
-                center: { x: attackerState.x, y: attackerState.y },
-                rot: attackerState.rot,
-                base: attackerProfile.base,
-              },
-              { center: { x: fu.x, y: fu.y }, rot: fu.rot, base: fr.base }
-            ).gap2D;
-            if (measureBaseEdgeGap3D(g2, attackerState.z, fu.z) <= 8.0 + 1e-4) {
-              grantedNegateFear = true;
-              break;
-            }
-          }
-        }
+        // Onward Christian Soldiers! (8" NEW ANTIOCH, excluding Éire Clerics) & Alba Bagpipes (8" friendly)
+        const grantedNegateFear = Boolean(
+          findFriendlyNewAntiochNegateFearAura(state, ruleset, attackerProfile.id)
+        );
         if (!grantedNegateFear) {
           actionModifiers.push({ label: "FEAR", value: -1 });
         }
@@ -3156,6 +3366,35 @@ export function buildCombatPreviewContext(input: {
       actionModifiers.push(term);
     }
 
+    // Milestone 5F: New Antioch, Prussia, Abyssinia, Éire, Alba & Red Brigade Attack Action Modifiers
+    const naActionMods = evaluateNewAntiochAttackActionModifiers({
+      state,
+      ruleset,
+      attackerProfile,
+      attackerState,
+      targetProfile: targetUnit?.profile ?? null,
+      targetState: targetUnit?.state ?? null,
+      actionMode: action.actionMode,
+      isRangedAttack: action.isRangedAttack,
+      isMeleeAttack: action.isMeleeAttack,
+      isTorture: action.actionMode === "torture",
+      isGrenade: action.isGrenade,
+      isHeavy: action.parsed.hasHeavy,
+      isLongRange: legality.isLongRange,
+      attackerBaseMeleeStat: action.isMeleeAttack ? baseStat : null,
+    });
+    if (naActionMods.stripBakedMeleeCount > 0) {
+      const mIdx = actionModifiers.findIndex((m) => m.label === "Melee Stat");
+      if (mIdx >= 0) {
+        const adjusted = actionModifiers[mIdx].value - naActionMods.stripBakedMeleeCount;
+        if (adjusted === 0) actionModifiers.splice(mIdx, 1);
+        else actionModifiers[mIdx] = { ...actionModifiers[mIdx], value: adjusted };
+      }
+    }
+    for (const term of naActionMods.terms) {
+      actionModifiers.push(term);
+    }
+
     // Attacker Down, Markers & Reactions
     if (
       attackerState.flags.includes("down") &&
@@ -3164,11 +3403,17 @@ export function buildCombatPreviewContext(input: {
       actionModifiers.push({ label: "Attacker Down", value: -1 });
     }
 
-    // Sniper Priest Absolute Faith: opponent cannot spend Blood Markers on Ranged Attacks
-    const immuneToBloodPenalty =
-      action.isRangedAttack &&
-      (attackerTokens.ids.has("ab_absolutefaith") ||
-        attackerTokens.names.has("absolute faith"));
+    // Sniper Priest Absolute Faith (Ranged) & Crimson Communicant Strength through Pain (Fight):
+    // opponent cannot spend attacker's Blood Markers for -DICE
+    const immuneToBloodPenalty = unitBlocksOpponentBloodSpendOnAttack(
+      attackerProfile,
+      catalog,
+      {
+        isRangedAttack: action.isRangedAttack,
+        isMeleeAttack: action.isMeleeAttack,
+        actionMode: action.actionMode,
+      }
+    );
     const atkSpendableMax = getOpponentSpendableSuccessRollMax(
       attackerProfile,
       attackerState,
@@ -3632,22 +3877,26 @@ export function buildCombatPreviewContext(input: {
       };
     }
 
-    odds = computeCombinedAttackOdds({
-      action: {
-        rulesetDice: ruleset.dice,
-        diceMod: totalActionDiceMod,
-        critTargetOverride: critThreshold,
-        autoSuccess: effectiveRollKind !== "2d6",
-        canCrit: effectiveRollKind === "2d6",
-        hasFumble: action.parsed.hasFumble,
-        isRisky,
-        shootingIntoMelee: legality.shootingIntoMelee.applies,
+    odds = computeCombinedAttackOddsForDefense(
+      {
+        action: {
+          rulesetDice: ruleset.dice,
+          diceMod: totalActionDiceMod,
+          critTargetOverride: critThreshold,
+          autoSuccess: effectiveRollKind !== "2d6",
+          canCrit: effectiveRollKind === "2d6",
+          hasFumble: action.parsed.hasFumble,
+          isRisky,
+          shootingIntoMelee: legality.shootingIntoMelee.applies,
+        },
+        injuryOnNormalHit: baseInjOdds,
+        critBonusInjuryDice: targetDefense.critBonusInjuryDice,
+        critNetFlatModOverride: targetDefense.netInjuryOnCrit.netFlatMod,
+        bloodbathInjuryOnNormalHit: bbComparisonSpec,
       },
-      injuryOnNormalHit: baseInjOdds,
-      critBonusInjuryDice: targetDefense.critBonusInjuryDice,
-      critNetFlatModOverride: targetDefense.netInjuryOnCrit.netFlatMod,
-      bloodbathInjuryOnNormalHit: bbComparisonSpec,
-    });
+      Boolean(targetDefense.meltArmourActive),
+      unitHasSupremePontiffsCrucifix(attackerProfile, catalog)
+    );
   } else if (targetPoint) {
     // Ground-point targeting with 0 models inside blast radius: still compute Action roll odds
     odds = computeCombinedAttackOdds({
@@ -4009,7 +4258,10 @@ export function buildAffectedTargetInjuryPreviews(input: {
       ),
     };
 
-    const conditionalInjuryOdds = computeInjuryOdds(baseInjOddsInput);
+    const conditionalInjuryOdds = computeInjuryOddsForDefense(
+      baseInjOddsInput,
+      Boolean(defense.meltArmourActive)
+    );
 
     let bbComparisonSpec: InjuryOddsInput | null = null;
     if (
@@ -4038,22 +4290,26 @@ export function buildAffectedTargetInjuryPreviews(input: {
       };
     }
 
-    const combinedOdds = computeCombinedAttackOdds({
-      action: {
-        rulesetDice: ruleset.dice,
-        diceMod: preview.totalActionDiceMod,
-        critTargetOverride: preview.critThreshold,
-        autoSuccess: preview.effectiveRollKind !== "2d6",
-        canCrit: preview.effectiveRollKind === "2d6",
-        hasFumble: action.parsed.hasFumble,
-        isRisky: preview.isRisky,
-        shootingIntoMelee: preview.legality.shootingIntoMelee.applies,
+    const combinedOdds = computeCombinedAttackOddsForDefense(
+      {
+        action: {
+          rulesetDice: ruleset.dice,
+          diceMod: preview.totalActionDiceMod,
+          critTargetOverride: preview.critThreshold,
+          autoSuccess: preview.effectiveRollKind !== "2d6",
+          canCrit: preview.effectiveRollKind === "2d6",
+          hasFumble: action.parsed.hasFumble,
+          isRisky: preview.isRisky,
+          shootingIntoMelee: preview.legality.shootingIntoMelee.applies,
+        },
+        injuryOnNormalHit: baseInjOddsInput,
+        critBonusInjuryDice: defense.critBonusInjuryDice,
+        critNetFlatModOverride: defense.netInjuryOnCrit.netFlatMod,
+        bloodbathInjuryOnNormalHit: bbComparisonSpec,
       },
-      injuryOnNormalHit: baseInjOddsInput,
-      critBonusInjuryDice: defense.critBonusInjuryDice,
-      critNetFlatModOverride: defense.netInjuryOnCrit.netFlatMod,
-      bloodbathInjuryOnNormalHit: bbComparisonSpec,
-    });
+      Boolean(defense.meltArmourActive),
+      unitHasSupremePontiffsCrucifix(attackerProfile, catalog)
+    );
 
     return {
       unitId: slot.profile.id,
@@ -4372,10 +4628,15 @@ export function executeCombatSubAttack(
       -atkBlessSpent
     );
   }
-  const immuneToBloodPenalty =
-    action.isRangedAttack &&
-    (attackerTokens.ids.has("ab_absolutefaith") ||
-      attackerTokens.names.has("absolute faith"));
+  const immuneToBloodPenalty = unitBlocksOpponentBloodSpendOnAttack(
+    attackerProfile,
+    ruleset.catalog,
+    {
+      isRangedAttack: action.isRangedAttack,
+      isMeleeAttack: action.isMeleeAttack,
+      actionMode: action.actionMode,
+    }
+  );
   const atkSpendableMax = getOpponentSpendableSuccessRollMax(
     attackerProfile,
     attackerState,
@@ -4659,7 +4920,10 @@ export function executeCombatSubAttack(
           redFid,
           redProf
         );
-        const redCoverHasCover = redBaseCover.hasCover || redKws.has("COVER");
+        const redCoverHasCover =
+          redBaseCover.hasCover ||
+          redKws.has("COVER") ||
+          unitHasFortifyCover(redState);
         const redLong =
           typeof action.rangeInches === "number" &&
           redLos.gap3D > action.rangeInches * 0.5 + 1e-4;
@@ -4808,6 +5072,9 @@ export function executeCombatSubAttack(
   const appliedActivationTriggerKeys: string[] = [];
   if (action.actionMode === "shoot") {
     appliedActivationTriggerKeys.push(`additional_arm_shoot:${action.slotKey}`);
+    if (action.parsed.hasPistol) {
+      appliedActivationTriggerKeys.push(`gunslinger_pistol_shoot:${action.slotKey}`);
+    }
   }
   if (
     action.actionMode === "fight" &&
@@ -5525,6 +5792,33 @@ export function executeCombatSubAttack(
         ? liveTargetPool.maxExtraDice
         : tDecision.extraBloodDiceSpent ?? 0;
 
+    // Tank-Splitter Sword `Melt Armour` (Prussia p. 17): pre-set 1 Injury die to '6' before rolling the rest
+    let effectiveManualInjuryDice = tDecision.manualInjuryDice;
+    if (
+      def.meltArmourActive &&
+      (!effectiveManualInjuryDice || effectiveManualInjuryDice.length === 0) &&
+      !action.isTormentorChain &&
+      action.actionMode !== "torture" &&
+      directBloodCount === null
+    ) {
+      const meltKeep = getInjuryKeepCount({
+        isBloodbath: usedBloodbath,
+        isDeadly: action.parsed.hasDeadly,
+        isTortureInstrument: Boolean(action.isTortureInstrument),
+      });
+      const clampedExtraBlood = Math.max(
+        0,
+        Math.min(liveTargetPool.maxExtraDice, Math.round(effectiveExtraBloodDiceSpent))
+      );
+      const clampedTargetBless = Math.max(
+        0,
+        Math.min(liveVictimBlessing, Math.round(tDecision.targetBlessingSpent ?? 0))
+      );
+      const meltDiceMod =
+        def.baseInjuryDiceMod + critBonus + clampedExtraBlood - clampedTargetBless;
+      effectiveManualInjuryDice = rollMeltArmourInjuryDice(meltKeep, meltDiceMod, rng);
+    }
+
     const injury = resolveTargetInjury({
       rulesetDice: ruleset.dice,
       targetCurrentBlood: liveTargetPool.effectiveEngineBloodPool,
@@ -5565,9 +5859,12 @@ export function executeCombatSubAttack(
         ? tDecision.perversionSinStripped ?? 0
         : 0,
       targetCurrentSin: slot.state.markers.sin ?? 0,
-      manualInjuryDice: tDecision.manualInjuryDice,
+      manualInjuryDice: effectiveManualInjuryDice,
       rng,
     });
+    if (def.meltArmourActive) {
+      injury.notes.push("Melt Armour (Tank-Splitter Sword): 1 Injury die pre-set to 6");
+    }
 
     if (injury.allDice.length > 0) {
       rollLogEntries.push({
@@ -5618,9 +5915,14 @@ export function executeCombatSubAttack(
       action.parsed.hasInfectionMarkers,
       actionRoll.isCrit
     );
-    const bloodPlacedOnTarget = inflictsInfection
-      ? 0
-      : injury.finalBloodPlacedOnTarget;
+    const targetIsEireBerserker = unitHasEireBerserker(slot.profile, ruleset.catalog);
+    const bloodPlacedOnTarget =
+      inflictsInfection || targetIsEireBerserker
+        ? 0
+        : injury.finalBloodPlacedOnTarget;
+    if (targetIsEireBerserker && !inflictsInfection && injury.finalBloodPlacedOnTarget > 0) {
+      injury.notes.push("Berserker: immune to BLOOD MARKERS (0 placed)");
+    }
     const infectionPlacedOnTarget = inflictsInfection
       ? injury.finalBloodPlacedOnTarget
       : 0;
@@ -6275,6 +6577,16 @@ export function executeCombatSubAttack(
     }
   }
 
+  // Éire Rangers `Berserker`: BLOOD MARKERS are NEVER placed on a Berserker from any source (self-hit, reflection, splash, etc.)
+  for (const [uid, delta] of deltaMap.entries()) {
+    if ((delta.markerDeltas.blood ?? 0) > 0) {
+      const pCheck = findUnitProfile(state, uid);
+      if (pCheck && unitHasEireBerserker(pCheck, ruleset.catalog)) {
+        delete delta.markerDeltas.blood;
+      }
+    }
+  }
+
   // 6. Determine Activation-End Triggers (Fix #10: RELOAD triggers ONLY after all X sub-attacks complete!)
   const hasReload =
     action.parsed.hasReload ||
@@ -6289,7 +6601,10 @@ export function executeCombatSubAttack(
 
   if (attackerSelfKnockedDownOrOoa) {
     endsAttackerActivationReason = "Attacker incapacitated by self-hit";
-  } else if (actionRoll.endsActivationOnRiskyFail) {
+  } else if (
+    actionRoll.endsActivationOnRiskyFail &&
+    !unitHasSupremePontiffsCrucifix(attackerProfile, ruleset.catalog)
+  ) {
     endsAttackerActivationReason = "RISKY Success Roll failed";
   } else if (hasReload && subIdx >= subTotal) {
     endsAttackerActivationReason = "RELOAD completed";

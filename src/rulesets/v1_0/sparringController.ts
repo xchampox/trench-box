@@ -175,6 +175,8 @@ export function formatBotPacketHeadline(
       return `Slavemaster (${packet.command}) ${unitTag(state, packet.yokeFiendId)}`;
     case "cast_left_hand_path":
       return `Left-Hand Path (${packet.actionKind}) ${unitTag(state, packet.unitId)}`;
+    case "unit_special_action":
+      return `${packet.actionId} (${unitTag(state, packet.unitId)})`;
     case "declare_attack": {
       const act = extractUnitCombatActions(state, ruleset, packet.unitId).find(
         (a) => a.actionKey === packet.actionKey

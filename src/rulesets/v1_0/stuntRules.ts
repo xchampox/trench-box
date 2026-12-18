@@ -62,6 +62,12 @@ import {
   unitHasGures,
   unitHasIronWallSapperCorpsClimbBonus,
 } from "./factions/ironSultanatePassives";
+import {
+  evaluateNewAntiochEnvironmentalInjuryModifiers,
+  unitHasEireBerserker,
+  unitHasSupremePontiffsCrucifix,
+  unitIsRedBrigadeTrenchDog,
+} from "./factions/newAntiochPassives";
 
 /* ============================================================================
  * Trench Crusade v1.1 Verticality & Hazard Trait Predicates
@@ -134,6 +140,9 @@ export function unitHasFourPaws(
   profile: UnitProfile,
   catalog?: RulesetCatalog
 ): boolean {
+  if (unitIsRedBrigadeTrenchDog(profile, catalog)) {
+    return true;
+  }
   const t = collectUnitTraitTokens(profile, catalog);
   return t.ids.has("ab_fourpaws") || t.names.has("four paws");
 }
@@ -272,10 +281,16 @@ export function buildEnvironmentalTargetDefenseSpec(
     tokens.ids.has("eq_gasmask") ||
     passiveEnvDefense.negatesGas ||
     sultanEnvDefense.negatesGas;
+  const naEnvDefense = evaluateNewAntiochEnvironmentalInjuryModifiers(
+    profile,
+    uState,
+    catalog
+  );
   const negatesShrapnel =
     kws.has("NEGATE SHRAPNEL") ||
     tokens.ids.has("eq_combathelmet") ||
-    unitHasCompoundEyesHelmet(profile, catalog);
+    unitHasCompoundEyesHelmet(profile, catalog) ||
+    naEnvDefense.negatesShrapnel;
   const armourSplit = resolveDefenderArmourSplit(state, ruleset, profile);
   const penetratingSaint = findOpposingPenetratingGazeSaint(
     state,
@@ -714,6 +729,46 @@ export function checkDivingChargeEligibility(
  * High-Level v1.1 Stunt Executors
  * ========================================================================== */
 
+function applyNewAntiochStuntPostGuards(
+  outcome: ResolvedStuntOutcome,
+  profile: UnitProfile,
+  catalog: RulesetCatalog
+): ResolvedStuntOutcome {
+  let result = outcome;
+  // Éire Rangers `Berserker`: BLOOD MARKERS are never placed on the model from any source
+  if (unitHasEireBerserker(profile, catalog)) {
+    const markerDeltas = { ...result.markerDeltas };
+    if ((markerDeltas.blood ?? 0) > 0) {
+      delete markerDeltas.blood;
+    }
+    result = {
+      ...result,
+      markerDeltas,
+      ...(result.extraAlreadyDownBloodFromTrigger
+        ? { extraAlreadyDownBloodFromTrigger: 0 }
+        : {}),
+    };
+  }
+  // Papal States `Supreme Pontiff's Crucifix`: failed Risky Success Rolls do not end Activation
+  // (still ends if the model was knocked Down or taken OoA by a Fall / Hazard)
+  if (
+    result.endsActivation &&
+    !result.addFlags.includes("down") &&
+    !result.addFlags.includes("ooa") &&
+    unitHasSupremePontiffsCrucifix(profile, catalog)
+  ) {
+    result = {
+      ...result,
+      endsActivation: false,
+      notes: [
+        ...result.notes,
+        "Supreme Pontiff's Crucifix: failed Risky roll does not end Activation",
+      ],
+    };
+  }
+  return result;
+}
+
 export function executeV1SheerClimb(
   state: MatchState,
   ruleset: RulesetConstants,
@@ -730,18 +785,22 @@ export function executeV1SheerClimb(
     "sheer_climb",
     opts
   );
-  return resolveSheerClimbStunt({
-    rulesetDice: ruleset.dice,
-    actorLabel: `[${found.profile.code}] ${found.profile.name}`,
-    turn: state.turn,
-    climbEvent,
-    actionDiceMod: mods.diceMod,
-    autoPassClimbAndJump: mods.autoPassClimbAndJump,
-    bloodSpentForAction: mods.actualBloodSpent,
-    blessingSpentForAction: mods.actualBlessingSpent,
-    manualActionDice: opts?.manualActionDice,
-    rng: opts?.rng,
-  });
+  return applyNewAntiochStuntPostGuards(
+    resolveSheerClimbStunt({
+      rulesetDice: ruleset.dice,
+      actorLabel: `[${found.profile.code}] ${found.profile.name}`,
+      turn: state.turn,
+      climbEvent,
+      actionDiceMod: mods.diceMod,
+      autoPassClimbAndJump: mods.autoPassClimbAndJump,
+      bloodSpentForAction: mods.actualBloodSpent,
+      blessingSpentForAction: mods.actualBlessingSpent,
+      manualActionDice: opts?.manualActionDice,
+      rng: opts?.rng,
+    }),
+    found.profile,
+    ruleset.catalog
+  );
 }
 
 export function executeV1GapJump(
@@ -769,25 +828,29 @@ export function executeV1GapJump(
     "gap_jump",
     opts
   );
-  return resolveGapJumpStunt({
-    rulesetDice: ruleset.dice,
-    movementRules: ruleset.movement,
-    actorLabel: `[${found.profile.code}] ${found.profile.name}`,
-    turn: state.turn,
-    gapEvent,
-    actionDiceMod: mods.diceMod,
-    autoPassClimbAndJump: mods.autoPassClimbAndJump,
-    immuneToFallInjury: mods.immuneToFallInjury,
-    traitFallInjuryDiceMod: mods.fallInjuryDiceMod,
-    manualInjuryDiceMod: opts?.manualInjuryDiceMod,
-    failedFallSide: opts?.failedFallSide,
-    bloodSpentForAction: mods.actualBloodSpent,
-    blessingSpentForAction: mods.actualBlessingSpent,
-    defense,
-    manualActionDice: opts?.manualActionDice,
-    manualFallInjuryDice: opts?.manualInjuryDice,
-    rng: opts?.rng,
-  });
+  return applyNewAntiochStuntPostGuards(
+    resolveGapJumpStunt({
+      rulesetDice: ruleset.dice,
+      movementRules: ruleset.movement,
+      actorLabel: `[${found.profile.code}] ${found.profile.name}`,
+      turn: state.turn,
+      gapEvent,
+      actionDiceMod: mods.diceMod,
+      autoPassClimbAndJump: mods.autoPassClimbAndJump,
+      immuneToFallInjury: mods.immuneToFallInjury,
+      traitFallInjuryDiceMod: mods.fallInjuryDiceMod,
+      manualInjuryDiceMod: opts?.manualInjuryDiceMod,
+      failedFallSide: opts?.failedFallSide,
+      bloodSpentForAction: mods.actualBloodSpent,
+      blessingSpentForAction: mods.actualBlessingSpent,
+      defense,
+      manualActionDice: opts?.manualActionDice,
+      manualFallInjuryDice: opts?.manualInjuryDice,
+      rng: opts?.rng,
+    }),
+    found.profile,
+    ruleset.catalog
+  );
 }
 
 export function executeV1FallingInjury(
@@ -821,22 +884,26 @@ export function executeV1FallingInjury(
     "falling_injury",
     opts
   );
-  return resolveFallingInjuryStunt({
-    rulesetDice: ruleset.dice,
-    movementRules: ruleset.movement,
-    actorLabel: `[${found.profile.code}] ${found.profile.name}`,
-    turn: state.turn,
-    dropInches: fallSpec.dropInches,
-    fallLandingPos: fallSpec.fallLandingPos,
-    fallLandingZ: fallSpec.fallLandingZ,
-    spentInchesAtDrop: fallSpec.spentInchesAtDrop,
-    immuneToFallInjury: mods.immuneToFallInjury,
-    traitFallInjuryDiceMod: mods.fallInjuryDiceMod,
-    manualInjuryDiceMod: opts?.manualInjuryDiceMod,
-    defense,
-    manualInjuryDice: opts?.manualInjuryDice,
-    rng: opts?.rng,
-  });
+  return applyNewAntiochStuntPostGuards(
+    resolveFallingInjuryStunt({
+      rulesetDice: ruleset.dice,
+      movementRules: ruleset.movement,
+      actorLabel: `[${found.profile.code}] ${found.profile.name}`,
+      turn: state.turn,
+      dropInches: fallSpec.dropInches,
+      fallLandingPos: fallSpec.fallLandingPos,
+      fallLandingZ: fallSpec.fallLandingZ,
+      spentInchesAtDrop: fallSpec.spentInchesAtDrop,
+      immuneToFallInjury: mods.immuneToFallInjury,
+      traitFallInjuryDiceMod: mods.fallInjuryDiceMod,
+      manualInjuryDiceMod: opts?.manualInjuryDiceMod,
+      defense,
+      manualInjuryDice: opts?.manualInjuryDice,
+      rng: opts?.rng,
+    }),
+    found.profile,
+    ruleset.catalog
+  );
 }
 
 export function executeV1DivingCharge(
@@ -878,28 +945,32 @@ export function executeV1DivingCharge(
           amount: d.amount,
         }))
       : undefined;
-  return resolveDivingChargeStunt({
-    rulesetDice: ruleset.dice,
-    movementRules: ruleset.movement,
-    actorLabel: `[${found.profile.code}] ${found.profile.name}`,
-    turn: state.turn,
-    dropInches: diveSpec.dropInches,
-    landingPos: diveSpec.landingPos,
-    landingZ: diveSpec.landingZ,
-    spentInchesAtLanding: diveSpec.spentInchesAtLanding,
-    actionDiceMod: mods.diceMod,
-    autoSuccessByCharm,
-    immuneToFallInjury: mods.immuneToFallInjury,
-    traitFallInjuryDiceMod: mods.fallInjuryDiceMod,
-    manualInjuryDiceMod: opts?.manualInjuryDiceMod,
-    bloodSpentForAction: mods.actualBloodSpent,
-    blessingSpentForAction: mods.actualBlessingSpent,
-    extraMarkerDeductions,
-    defense,
-    manualActionDice: opts?.manualActionDice,
-    manualFallInjuryDice: opts?.manualInjuryDice,
-    rng: opts?.rng,
-  });
+  return applyNewAntiochStuntPostGuards(
+    resolveDivingChargeStunt({
+      rulesetDice: ruleset.dice,
+      movementRules: ruleset.movement,
+      actorLabel: `[${found.profile.code}] ${found.profile.name}`,
+      turn: state.turn,
+      dropInches: diveSpec.dropInches,
+      landingPos: diveSpec.landingPos,
+      landingZ: diveSpec.landingZ,
+      spentInchesAtLanding: diveSpec.spentInchesAtLanding,
+      actionDiceMod: mods.diceMod,
+      autoSuccessByCharm,
+      immuneToFallInjury: mods.immuneToFallInjury,
+      traitFallInjuryDiceMod: mods.fallInjuryDiceMod,
+      manualInjuryDiceMod: opts?.manualInjuryDiceMod,
+      bloodSpentForAction: mods.actualBloodSpent,
+      blessingSpentForAction: mods.actualBlessingSpent,
+      extraMarkerDeductions,
+      defense,
+      manualActionDice: opts?.manualActionDice,
+      manualFallInjuryDice: opts?.manualInjuryDice,
+      rng: opts?.rng,
+    }),
+    found.profile,
+    ruleset.catalog
+  );
 }
 
 export function executeV1LedgeKnockdown(
@@ -950,24 +1021,28 @@ export function executeV1LedgeKnockdown(
     }
   );
 
-  return resolveLedgeKnockdownStunt({
-    rulesetDice: ruleset.dice,
-    movementRules: ruleset.movement,
-    actorLabel: `[${found.profile.code}] ${found.profile.name}`,
-    turn: state.turn,
-    ledge,
-    actionDiceMod: mods.diceMod,
-    immuneToFallInjury: mods.immuneToFallInjury,
-    traitFallInjuryDiceMod: mods.fallInjuryDiceMod,
-    manualFallInjuryDiceMod: opts?.manualInjuryDiceMod,
-    bloodSpentForSave: mods.actualBloodSpent,
-    blessingSpentForSave: mods.actualBlessingSpent,
-    applyTriggeringDownDirectly: opts?.applyTriggeringDownDirectly,
-    defenseBeforeTriggeringDown: defense,
-    manualLedgeSaveDice: opts?.manualActionDice,
-    manualFallInjuryDice: opts?.manualInjuryDice,
-    rng: opts?.rng,
-  });
+  return applyNewAntiochStuntPostGuards(
+    resolveLedgeKnockdownStunt({
+      rulesetDice: ruleset.dice,
+      movementRules: ruleset.movement,
+      actorLabel: `[${found.profile.code}] ${found.profile.name}`,
+      turn: state.turn,
+      ledge,
+      actionDiceMod: mods.diceMod,
+      immuneToFallInjury: mods.immuneToFallInjury,
+      traitFallInjuryDiceMod: mods.fallInjuryDiceMod,
+      manualFallInjuryDiceMod: opts?.manualInjuryDiceMod,
+      bloodSpentForSave: mods.actualBloodSpent,
+      blessingSpentForSave: mods.actualBlessingSpent,
+      applyTriggeringDownDirectly: opts?.applyTriggeringDownDirectly,
+      defenseBeforeTriggeringDown: defense,
+      manualLedgeSaveDice: opts?.manualActionDice,
+      manualFallInjuryDice: opts?.manualInjuryDice,
+      rng: opts?.rng,
+    }),
+    found.profile,
+    ruleset.catalog
+  );
 }
 
 export function executeV1DangerousTerrain(
@@ -1006,23 +1081,34 @@ export function executeV1DangerousTerrain(
     ruleset.catalog,
     { hasFire: hazard.hasFire, hasGas: hazard.hasGas }
   );
-  return resolveDangerousTerrainStunt({
-    rulesetDice: ruleset.dice,
-    actorLabel: `[${found.profile.code}] ${found.profile.name}`,
-    turn: state.turn,
-    hazard,
-    triggerPhase,
-    actionDiceMod: mods.diceMod,
-    negatesDangerousTerrain: mods.negatesDangerousTerrain,
-    manualInjuryDiceMod:
-      Math.round(opts?.manualInjuryDiceMod ?? 0) +
-      passiveHazard.injuryDiceMod +
-      sultanHazard.injuryDiceMod,
-    bloodSpentForAction: mods.actualBloodSpent,
-    blessingSpentForAction: mods.actualBlessingSpent,
-    defense,
-    manualActionDice: opts?.manualActionDice,
-    manualInjuryDice: opts?.manualInjuryDice,
-    rng: opts?.rng,
-  });
+  const naHazard = evaluateNewAntiochEnvironmentalInjuryModifiers(
+    found.profile,
+    found.state,
+    ruleset.catalog,
+    { hasShrapnel: Boolean((hazard as { hasShrapnel?: boolean }).hasShrapnel) }
+  );
+  return applyNewAntiochStuntPostGuards(
+    resolveDangerousTerrainStunt({
+      rulesetDice: ruleset.dice,
+      actorLabel: `[${found.profile.code}] ${found.profile.name}`,
+      turn: state.turn,
+      hazard,
+      triggerPhase,
+      actionDiceMod: mods.diceMod,
+      negatesDangerousTerrain: mods.negatesDangerousTerrain,
+      manualInjuryDiceMod:
+        Math.round(opts?.manualInjuryDiceMod ?? 0) +
+        passiveHazard.injuryDiceMod +
+        sultanHazard.injuryDiceMod +
+        naHazard.injuryDiceMod,
+      bloodSpentForAction: mods.actualBloodSpent,
+      blessingSpentForAction: mods.actualBlessingSpent,
+      defense,
+      manualActionDice: opts?.manualActionDice,
+      manualInjuryDice: opts?.manualInjuryDice,
+      rng: opts?.rng,
+    }),
+    found.profile,
+    ruleset.catalog
+  );
 }

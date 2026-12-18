@@ -549,7 +549,7 @@ describe("Milestone 5E: Iron Sultanate, Iron Wall, House of Wisdom & Alamut Pass
     for (const excluded of [
       "up_skirmisher", "ab_skirmisher", "ab_temporalassassin", "ab_timeslip",
       "eq_assassinsdagger", "eq_bowofalamut", "ab_minesetting", "ab_setmineaction",
-      "ab_demine", "ab_defusemine", "ab_forwardpositions", "ab_fortify", "ab_fortifyaction",
+      "ab_demine", "ab_defusemine", "ab_forwardpositions",
       "eq_anqaguard", "eq_explosivecharges", "eq_sultanategrandcannon", "eq_mobilesultanategrandcannon",
       "eq_muradbombard", "eq_flamecannon", "eq_ironwallkalkan", "eq_windamulet",
       "eq_elixirofalkhidr", "eq_hashashinleaf", "ab_masteryoftheelements", "eq_masterworkjezzail",

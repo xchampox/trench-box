@@ -21,6 +21,9 @@ import {
   IRON_SULTANATE_CAMPAIGN_IDS,
   IRON_SULTANATE_SCRIPTED_IDS,
   MUSICAL_INSTRUMENT_SCRIPTED_IDS,
+  NEW_ANTIOCH_BAKED_IDS,
+  NEW_ANTIOCH_CAMPAIGN_IDS,
+  NEW_ANTIOCH_SCRIPTED_IDS,
   extractInitialKeywordMarkers,
   isMercenaryCatalogModel,
   lookupBaseCatalogSilhouetteHeight,
@@ -207,6 +210,7 @@ export const FULLY_SCRIPTED_IN_MATCH_IDS: ReadonlySet<string> = new Set([
   ...COURT_SCRIPTED_IDS,
   ...BLACK_GRAIL_SCRIPTED_IDS,
   ...IRON_SULTANATE_SCRIPTED_IDS,
+  ...NEW_ANTIOCH_SCRIPTED_IDS,
 ]);
 
 /**
@@ -249,6 +253,7 @@ export const PURE_STAT_OR_KEYWORD_BAKED_IDS: ReadonlySet<string> = new Set([
   ...COURT_BAKED_IDS,
   ...BLACK_GRAIL_BAKED_IDS,
   ...IRON_SULTANATE_BAKED_IDS,
+  ...NEW_ANTIOCH_BAKED_IDS,
 ]);
 
 /**
@@ -296,6 +301,7 @@ export const CAMPAIGN_BOOKKEEPING_ONLY_IDS: ReadonlySet<string> = new Set([
   ...COURT_CAMPAIGN_IDS,
   ...BLACK_GRAIL_CAMPAIGN_IDS,
   ...IRON_SULTANATE_CAMPAIGN_IDS,
+  ...NEW_ANTIOCH_CAMPAIGN_IDS,
 ]);
 
 const CAMPAIGN_BOOKKEEPING_ONLY_NAMES = new Set([
@@ -336,7 +342,6 @@ const SPECIAL_RULE_EQUIPMENT_WITHOUT_RULES_TEXT = new Set([
   "eq_bloodcloak",
   "eq_communicantcross",
   "eq_holyrelic",
-  "eq_holysmoke",
   "eq_ironcapirote",
   "eq_penitentsphylactery",
   "eq_raggedvestments",

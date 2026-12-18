@@ -90,6 +90,17 @@ import {
   unitHasHomunculusAdditionalArmMultiShoot,
   unitHasMartialProwess,
 } from "./factions/ironSultanatePassives";
+import {
+  evaluateNewAntiochDashModifiers,
+  evaluateNewAntiochSideMoraleModifiers,
+  unitHasAlbaCelticMachineArmour,
+  unitHasAssaultDrill,
+  unitHasBattlefieldDemolition,
+  unitHasNewAntiochShockCharge,
+  unitHasRedBrigadeGuardDog,
+  unitHasRedBrigadeNoRetreat,
+  unitHasReiverLegacy,
+} from "./factions/newAntiochPassives";
 
 /* ============================================================================
  * Token / Loadout / Faction Normalization Helpers
@@ -276,16 +287,19 @@ export function unitCarriesHeavyBattlekit(
   catalog?: RulesetCatalog
 ): boolean {
   const t = collectUnitTraitTokens(profile, catalog);
-  const hasAssaultDrill = hasAnyIdOrName(
-    t,
-    ["ab_assaultdrill"],
-    ["assault drill"]
-  );
+  const hasAssaultDrill = unitHasAssaultDrill(null, catalog, profile);
+  const hasReiverLegacy = unitHasReiverLegacy(null, catalog, profile);
+  const hasBattlefieldDemo = unitHasBattlefieldDemolition(null, catalog, profile);
   const hasMartialProwess = unitHasMartialProwess(profile, catalog);
-  if ((hasAssaultDrill || hasMartialProwess) && catalog) {
-    // Shock Trooper Assault Drill: ignores HEAVY on up to 1 Melee Weapon.
+  if (
+    (hasAssaultDrill || hasReiverLegacy || hasBattlefieldDemo || hasMartialProwess) &&
+    catalog
+  ) {
+    // Shock Trooper Assault Drill / Alba Reiver Legacy: ignores HEAVY on up to 1 Melee Weapon.
+    // Combat Engineer Battlefield Demolition: ignores HEAVY on up to 1 Satchel Charge.
     // Mamluk Faris / Sipahi Martial Prowess: Great Sword does not have HEAVY.
     let ignoredOneMelee = false;
+    let ignoredOneSatchel = false;
     const eqList =
       profile.loadout?.equipment && profile.loadout.equipment.length > 0
         ? profile.loadout.equipment.map((ref) => ({ id: ref.id, name: ref.name }))
@@ -305,10 +319,16 @@ export function unitCarriesHeavyBattlekit(
       ) {
         continue;
       }
+      const isSatchel =
+        (catEq?.id ?? ref.id).trim().toLowerCase() === "eq_satchelcharge";
+      if (hasBattlefieldDemo && isSatchel && !ignoredOneSatchel) {
+        ignoredOneSatchel = true;
+        continue;
+      }
       const isMelee =
         catEq?.rangeInches === "melee" ||
         (catEq?.category ?? "").toLowerCase().includes("melee");
-      if (hasAssaultDrill && isMelee && !ignoredOneMelee) {
+      if ((hasAssaultDrill || hasReiverLegacy) && isMelee && !ignoredOneMelee) {
         ignoredOneMelee = true;
         continue;
       }
@@ -324,8 +344,7 @@ export function unitHasShockCharge(
   profile: UnitProfile,
   catalog?: RulesetCatalog
 ): boolean {
-  const t = collectUnitTraitTokens(profile, catalog);
-  return hasAnyIdOrName(t, ["ab_shockcharge"], ["shock charge"]);
+  return unitHasNewAntiochShockCharge(profile, catalog);
 }
 
 export function unitHasUnholyTrinket(
@@ -476,29 +495,38 @@ export function isWithinOpposingChoristerAura(
 
 export function unitHasBulkyD3Charge(
   profile: UnitProfile,
-  catalog?: RulesetCatalog
+  catalog?: RulesetCatalog,
+  state?: MatchState | null
 ): boolean {
   const t = collectUnitTraitTokens(profile, catalog);
+  // Kingdom of Alba `Celtic Machine Armour` (NA p. 18): Machine Armour rolls D6" instead of D3"
+  const hasTankPalanquin = hasAnyIdOrName(
+    t,
+    ["eq_tankpalanquin", "up_tankpalanquin", "ab_bulkytank"],
+    ["tank palanquin"]
+  );
+  if (
+    !hasTankPalanquin &&
+    (unitHasAlbaCelticMachineArmour(state, catalog, profile) ||
+      hasAnyIdOrName(
+        t,
+        ["eq_highlandmachinearmour", "up_highlandmachinearmour", "ab_celticbulk"],
+        ["celtic machine armour", "celtic machine armor"]
+      ))
+  ) {
+    return false;
+  }
   return hasAnyIdOrName(
     t,
     [
       "eq_machinearmour",
-      "eq_highlandmachinearmour",
       "up_machinearmour",
-      "up_highlandmachinearmour",
       "ab_bulky",
-      "ab_celticbulk",
       "eq_tankpalanquin",
       "up_tankpalanquin",
       "ab_bulkytank",
     ],
-    [
-      "machine armour",
-      "machine armor",
-      "celtic machine armour",
-      "celtic machine armor",
-      "tank palanquin",
-    ]
+    ["machine armour", "machine armor", "tank palanquin"]
   );
 }
 
@@ -1362,6 +1390,10 @@ export function computeDashRollModifiers(
   diceMod += sultanDash.diceMod;
   badges.push(...sultanDash.badges);
 
+  const naDash = evaluateNewAntiochDashModifiers(state, ruleset, unitId);
+  diceMod += naDash.diceMod;
+  badges.push(...naDash.badges);
+
   return { diceMod, badges };
 }
 
@@ -1753,7 +1785,7 @@ export function resolveUnitChargeBonusSpec(
     };
   }
 
-  if (unitHasBulkyD3Charge(profile, catalog)) {
+  if (unitHasBulkyD3Charge(profile, catalog, state)) {
     return {
       kind: "d3",
       dieSides: 3,
@@ -1963,7 +1995,8 @@ export function evaluateChargeTargetCandidates(
 
     const isVisible =
       los.status !== "BLOCKED" ||
-      unitHasPapillalHide(charger, ruleset.catalog);
+      unitHasPapillalHide(charger, ruleset.catalog) ||
+      unitHasRedBrigadeGuardDog(charger, ruleset.catalog);
     const within12Inches = los.gap3D <= maxCharge + 1e-4;
 
     // Sample direct charge lane from charger center toward target center to detect interposing <1" enemy screens
@@ -2952,6 +2985,11 @@ export function evaluateActivationEconomy(
       true,
       "Prideful: unmuzzled Pride Yoke Fiend cannot voluntarily take a Retreat ACTION."
     );
+  } else if (unitHasRedBrigadeNoRetreat(state, ruleset.catalog, profile)) {
+    retreatStatus = gate(
+      true,
+      "No Retreat: Red Brigade models cannot take a Retreat ACTION."
+    );
   } else if (act.shootUsed && act.shootWasHeavy && !hasStrong) {
     retreatStatus = gate(
       true,
@@ -3505,6 +3543,12 @@ export function evaluateSideMoraleStatus(
     suggestedDiceMod += 1;
     modifierBadges.push("👑 Leader / Troop Flag +1D");
   }
+  const naMorale = evaluateNewAntiochSideMoraleModifiers(state, ruleset, side);
+  if (naMorale.moraleDiceMod !== 0) {
+    suggestedDiceMod += naMorale.moraleDiceMod;
+  }
+  modifierBadges.push(...naMorale.badges);
+
   if (sultanMorale.philosophyMoraleDiceMod > 0) {
     suggestedDiceMod += sultanMorale.philosophyMoraleDiceMod;
     modifierBadges.push("📜 Philosophy, Poetry & Theology +1D");

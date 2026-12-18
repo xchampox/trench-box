@@ -32,6 +32,10 @@ import { evaluatePassiveRangedKeywords } from "./passiveModifiers";
 import { evaluateCourtOtherSinsAttackActionModifiers } from "./factions/courtPassives";
 import { evaluateBlackGrailAttackActionModifiers } from "./factions/blackGrailPassives";
 import { evaluateIronSultanateAttackActionModifiers } from "./factions/ironSultanatePassives";
+import {
+  evaluateNewAntiochAttackActionModifiers,
+  unitHasFortifyCover,
+} from "./factions/newAntiochPassives";
 
 export interface MoveLoSSightlineTargetExtended extends MoveLoSSightlineTarget {
   /** Net Ranged ±DICE modifier from Court Greed/Lust/Envy/Gluttony rules evaluated at the ghost pose. */
@@ -224,7 +228,10 @@ export function computeMoveLoSSightlines(
       targetFactionId,
       targetProfile
     );
-    const targetHasCover = coverEval.hasCover || targetKws.has("COVER");
+    const targetHasCover =
+      coverEval.hasCover ||
+      targetKws.has("COVER") ||
+      unitHasFortifyCover(targetState);
     const targetHasSaintsReliquary = unitHasSaintsReliquary(targetProfile);
 
     const isElevated =
@@ -386,6 +393,21 @@ export function computeMoveLoSSightlines(
               targetHasCoverPenalty: best.coverEffect === "penalty",
               mirrorWeaponAmmoAndElevatedForMoveLoS: true,
             }),
+            ...evaluateNewAntiochAttackActionModifiers({
+              state,
+              ruleset,
+              attackerProfile: profile,
+              attackerState: virtualObserverState,
+              targetProfile,
+              targetState,
+              actionMode: best.action.actionMode,
+              isRangedAttack: best.action.isRangedAttack,
+              isMeleeAttack: best.action.isMeleeAttack,
+              isTorture: false,
+              isGrenade: best.action.isGrenade,
+              isHeavy: best.action.parsed.hasHeavy,
+              isLongRange: best.isLongRange,
+            }).terms,
           ]
         : [];
     const courtRangedDiceMod = courtRangedModifiers.reduce(

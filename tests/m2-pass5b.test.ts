@@ -1293,7 +1293,7 @@ describe("Milestone 2 Pass 5B — v1.1 Combat Engine, Loadout Editor & XCOM Hove
       attackerId: praetorId,
       action: mgAct,
       targetUnitId: enemySorcId,
-      manualActionDice: [1, 2, 1, 1], // Miss
+      manualActionDice: [1, 2, 1, 1, 1], // Miss
       subAttackIndex: 3,
       subAttackTotal: 3,
     });

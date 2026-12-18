@@ -6280,6 +6280,19 @@
           "name": "Strong in Faith",
           "rulesText": "Éire is a bastion of the Church, with many famed warrior-priests who travel to war. An Éire Rangers Warband can include 0-2 Trench Clerics. In addition, Trench Clerics in an Éire Rangers Warband replace the Onward Christian Soldiers ability with the following two abilities: Arise and be Healed! ACTION: An Éire Rangers Trench Cleric can take an Arise and be Healed! ACTION. If they do so, take a Risky Success Roll for the Trench Cleric. If the roll is a Success or Critical Success, pick the Trench Cleric or one friendly model within 3\" of the Trench Cleric. The model you pick can stand back up at no cost to their movement, and you can remove up to D3 BLOOD MARKERS and/or INFECTION MARKERS from the model. Away Serpents! ACTION: An Éire Rangers Trench Cleric can take an Away Serpents! ACTION. If they do so, pick 1 enemy model within 12\" of the Trench Cleric and say that the Trench Cleric orders them to crawl on their belly like a snake. Then take a Risky Success Roll for the Trench Cleric. Add -1 DICE to the roll if the enemy model is mounted on a base that is 40mm or greater. If the roll is a Success or Critical Success, the enemy model is taken Down."
         }
+      ],
+      "armoury": [
+        {
+          "itemId": "eq_armourpiercingbullets",
+          "name": "Armour-Piercing Bullets",
+          "category": "equipment",
+          "cost": 5,
+          "currency": "ducats",
+          "limit": 2,
+          "stipulations": [
+            "Limit: 2"
+          ]
+        }
       ]
     },
     "fc_newantioch_fv_expeditionaryforcesofabyssinia": {
@@ -6337,6 +6350,55 @@
       ],
       "excludedUnitIds": [
         "md_sniperpriest"
+      ],
+      "armoury": [
+        {
+          "itemId": "eq_shotel",
+          "name": "Shotel",
+          "category": "melee",
+          "cost": 5,
+          "currency": "ducats",
+          "limit": null,
+          "stipulations": [
+            "Chewa and ELITE only"
+          ]
+        },
+        {
+          "itemId": "eq_holywateroflalibela",
+          "name": "Holy Water of Lalibela",
+          "category": "equipment",
+          "cost": 3,
+          "currency": "ducats",
+          "limit": 5,
+          "stipulations": [
+            "Limit: 5"
+          ]
+        },
+        {
+          "itemId": "eq_anfarrowarriorscrown",
+          "name": "Anfarro (Warriors Crown)",
+          "category": "equipment",
+          "cost": 10,
+          "currency": "ducats",
+          "limit": 6,
+          "stipulations": [
+            "Chewa and ELITE only",
+            "Headgear",
+            "Limit: 6"
+          ]
+        },
+        {
+          "itemId": "eq_tabot",
+          "name": "Tabot",
+          "category": "equipment",
+          "cost": 4,
+          "currency": "glory",
+          "limit": 1,
+          "stipulations": [
+            "Holy warrior only",
+            "Limit: 1"
+          ]
+        }
       ]
     },
     "fc_newantioch_fv_freestateofprussia": {
@@ -6831,6 +6893,37 @@
           "name": "Strained Supply",
           "rulesText": "Automatic Shotguns, Grenade Launchers, Machine Guns, Sniper Rifles, and Submachine Guns in a Kingdom of Alba Assault Detachment Warband have a Limit of 1. Kingdom Of Alba Assault"
         }
+      ],
+      "armoury": [
+        {
+          "itemId": "eq_lochaberaxe",
+          "name": "Lochaber Axe",
+          "category": "melee",
+          "cost": 20,
+          "currency": "ducats",
+          "limit": null,
+          "stipulations": []
+        },
+        {
+          "itemId": "eq_dumdumbullets",
+          "name": "Dum-Dum Bullets",
+          "category": "equipment",
+          "cost": 5,
+          "currency": "ducats",
+          "limit": 3,
+          "stipulations": [
+            "Limit: 3"
+          ]
+        },
+        {
+          "itemId": "eq_greatsword",
+          "name": "Great Sword/Axe",
+          "category": "melee",
+          "cost": 7,
+          "currency": "ducats",
+          "limit": null,
+          "stipulations": []
+        }
       ]
     },
     "fc_newantioch_fv_papalstatesinterventionforce": {
@@ -6860,6 +6953,19 @@
         {
           "name": "Swiss Guard",
           "rulesText": "The Lieutenant and up to 4 models in a Papal States Intervention Force Warband can have the NEGATE FEAR Keyword at no additional cost. Papal States Intervention"
+        }
+      ],
+      "armoury": [
+        {
+          "itemId": "eq_supremepontiffscrucifix",
+          "name": "Supreme Pontiff's Crucifix",
+          "category": "equipment",
+          "cost": 3,
+          "currency": "glory",
+          "limit": 1,
+          "stipulations": [
+            "Limit: 1"
+          ]
         }
       ]
     },
@@ -6894,6 +7000,39 @@
         {
           "name": "Wear and Tear",
           "rulesText": "A Red Brigade Warband starts each game with 1 BLOOD MARKER for each 200 ducats of the total Cost of the Warband (including Battlekit, upgrades that are paid for in ducats, and any discounts they receive to their Cost). The opposing player distributes the BLOOD MARKERS between the models in the Red Brigade Warband after deployment, but cannot give a model 2 BLOOD MARKERS unless all other models in the Warband have at least 1 BLOOD MARKER each."
+        }
+      ],
+      "armoury": [
+        {
+          "itemId": "eq_molotovcocktail",
+          "name": "Molotov Cocktail",
+          "category": "grenade",
+          "cost": 5,
+          "currency": "ducats",
+          "limit": null,
+          "stipulations": []
+        },
+        {
+          "itemId": "eq_bloodcloak",
+          "name": "Blood Cloak",
+          "category": "equipment",
+          "cost": 5,
+          "currency": "ducats",
+          "limit": 4,
+          "stipulations": [
+            "Limit: 4"
+          ]
+        },
+        {
+          "itemId": "eq_redbanner",
+          "name": "Red Banner",
+          "category": "melee",
+          "cost": 2,
+          "currency": "glory",
+          "limit": 1,
+          "stipulations": [
+            "Limit: 1"
+          ]
         }
       ]
     },
@@ -8546,7 +8685,8 @@
         "ab_setmineaction"
       ],
       "innateEquipment": [
-        "eq_engineerbodyarmourandashovelthathastheinnatekeyword"
+        "eq_engineerbodyarmour",
+        "eq_shovel"
       ]
     },
     "md_combatengineer_freestateofprussia": {
@@ -8565,12 +8705,24 @@
       "cost": 80,
       "currency": "ducats",
       "limit": "0-2",
-      "keywords": [],
+      "keywords": [
+        "NEW ANTIOCH",
+        "NEGATE MINED"
+      ],
       "rulesVersion": "1.1",
       "sourcePdf": "Free-State-of-Prussia-Compendium.pdf",
       "factionId": "fc_newantioch_fv_freestateofprussia",
       "replacesUnitId": "md_combatengineer",
-      "silhouetteHeight": 1.4
+      "silhouetteHeight": 1.4,
+      "abilityIds": [
+        "ab_defusemine",
+        "ab_fortifyaction",
+        "ab_setmineaction"
+      ],
+      "innateEquipment": [
+        "eq_engineerbodyarmour",
+        "eq_shovel"
+      ]
     },
     "md_combatmedic": {
       "id": "md_combatmedic",
@@ -8601,7 +8753,10 @@
         "ab_finishthefallen"
       ],
       "innateEquipment": [
-        "eq_standardarmour"
+        "eq_standardarmour",
+        "eq_gasmask",
+        "eq_medikit",
+        "eq_misericordia"
       ]
     },
     "md_combatmedic_freestateofprussia": {
@@ -8620,12 +8775,25 @@
       "cost": 65,
       "currency": "ducats",
       "limit": "0-1",
-      "keywords": [],
+      "keywords": [
+        "NEW ANTIOCH",
+        "NEGATE FEAR"
+      ],
       "rulesVersion": "1.1",
       "sourcePdf": "Free-State-of-Prussia-Compendium.pdf",
       "factionId": "fc_newantioch_fv_freestateofprussia",
       "replacesUnitId": "md_combatmedic",
-      "silhouetteHeight": 1.4
+      "silhouetteHeight": 1.4,
+      "abilityIds": [
+        "ab_expertmedic",
+        "ab_finishthefallen"
+      ],
+      "innateEquipment": [
+        "eq_standardarmour",
+        "eq_gasmask",
+        "eq_medikit",
+        "eq_misericordia"
+      ]
     },
     "md_communicant": {
       "id": "md_communicant",
@@ -9266,10 +9434,19 @@
       "cost": 60,
       "currency": "ducats",
       "limit": "0-1",
-      "keywords": [],
+      "keywords": [
+        "NEW ANTIOCH",
+        "ELITE",
+        "NEGATE FEAR"
+      ],
       "rulesVersion": "1.1",
       "sourcePdf": "Free-State-of-Prussia-Compendium.pdf",
-      "factionId": "fc_newantioch_fv_freestateofprussia"
+      "factionId": "fc_newantioch_fv_freestateofprussia",
+      "abilityIds": [
+        "ab_godiswithusaction",
+        "ab_onwardchristiansoldiers"
+      ],
+      "silhouetteHeight": 1.55
     },
     "md_goeticwarlock": {
       "id": "md_goeticwarlock",
@@ -9455,10 +9632,19 @@
       "cost": 70,
       "currency": "ducats",
       "limit": "1",
-      "keywords": [],
+      "keywords": [
+        "NEW ANTIOCH",
+        "ELITE",
+        "LEADER",
+        "TOUGH"
+      ],
       "rulesVersion": "1.1",
       "sourcePdf": "Free-State-of-Prussia-Compendium.pdf",
-      "factionId": "fc_newantioch_fv_freestateofprussia"
+      "factionId": "fc_newantioch_fv_freestateofprussia",
+      "abilityIds": [
+        "ab_holdyourfireaction"
+      ],
+      "silhouetteHeight": 1.55
     },
     "md_hellknight": {
       "id": "md_hellknight",
@@ -9759,8 +9945,9 @@
       "factionId": "fc_newantioch_fv_expeditionaryforcesofabyssinia",
       "silhouetteHeight": 1.55,
       "abilityIds": [
-        "ab_godiswithusaction",
-        "ab_onwardchristiansoldiers"
+        "ab_onwardchristiansoldiers",
+        "ab_blessedpsalmaction",
+        "ab_ariseandbehealed"
       ]
     },
     "md_homunculus": {
@@ -10120,9 +10307,7 @@
       "sourcePdf": "The-Principality-of-New-Antioch-Compendium.pdf",
       "factionId": "fc_newantioch_fv_eirerangers",
       "silhouetteHeight": 1.55,
-      "abilityIds": [
-        "ab_holdyourfireaction"
-      ],
+      "abilityIds": [],
       "replacesUnitId": "md_lieutenant"
     },
     "md_lionsofjabir": {
@@ -10407,7 +10592,7 @@
       "movementType": "infantry",
       "rangedDice": 1,
       "meleeDice": 0,
-      "armour": -3,
+      "armour": 0,
       "cost": 85,
       "currency": "ducats",
       "limit": "0-1",
@@ -10828,7 +11013,7 @@
       "factionId": "fc_newantioch_fv_kingdomofalbaassaultdetachment",
       "silhouetteHeight": 1.4,
       "abilityIds": [
-        "ab_assaultdrill",
+        "ab_reiverlegacy",
         "ab_shockcharge"
       ],
       "replacesUnitId": "md_shocktrooper"
@@ -11019,12 +11204,19 @@
       "cost": 50,
       "currency": "ducats",
       "limit": "0-1",
-      "keywords": [],
+      "keywords": [
+        "NEW ANTIOCH",
+        "ELITE"
+      ],
       "rulesVersion": "1.1",
       "sourcePdf": "Free-State-of-Prussia-Compendium.pdf",
       "factionId": "fc_newantioch_fv_freestateofprussia",
       "replacesUnitId": "md_sniperpriest",
-      "silhouetteHeight": 1.4
+      "silhouetteHeight": 1.4,
+      "abilityIds": [
+        "ab_absolutefaith",
+        "ab_aimaction"
+      ]
     },
     "md_sorcerer": {
       "id": "md_sorcerer",
@@ -11160,10 +11352,16 @@
       "cost": 45,
       "currency": "ducats",
       "limit": "2-8",
-      "keywords": [],
+      "keywords": [
+        "NEW ANTIOCH"
+      ],
       "rulesVersion": "1.1",
       "sourcePdf": "Free-State-of-Prussia-Compendium.pdf",
-      "factionId": "fc_newantioch_fv_freestateofprussia"
+      "factionId": "fc_newantioch_fv_freestateofprussia",
+      "abilityIds": [
+        "ab_shockcharge"
+      ],
+      "silhouetteHeight": 1.4
     },
     "md_sultanateassassin": {
       "id": "md_sultanateassassin",
@@ -11286,7 +11484,8 @@
       "silhouetteHeight": 1.55,
       "abilityIds": [
         "ab_godiswithusaction",
-        "ab_onwardchristiansoldiers"
+        "ab_ariseandbehealed",
+        "ab_awayserpentsaction"
       ],
       "replacesUnitId": "md_trenchcleric"
     },
@@ -11318,7 +11517,8 @@
       "silhouetteHeight": 1.55,
       "abilityIds": [
         "ab_godiswithusaction",
-        "ab_onwardchristiansoldiers"
+        "ab_onwardchristiansoldiers",
+        "ab_ariseandbehealed"
       ],
       "replacesUnitId": "md_trenchcleric"
     },
@@ -11387,7 +11587,6 @@
         "ab_grenadeharness",
         "ab_loyalhound",
         "ab_specialtraining",
-        "ab_attackdog",
         "ab_teethandclaws"
       ]
     },
@@ -13788,21 +13987,21 @@
       "meleeCapable": false,
       "modifiers": [
         "Armour",
-        "+1 INJURY DICE",
+        "-2 INJURY MODIFIER",
         "INNATE",
-        "RISKY"
+        "NEGATE SHRAPNEL"
       ],
-      "rulesText": "Ballistic Box Armour: Add -1 INJURY DICE to Injury Rolls that have the SHRAPNEL Keyword for a model that has Engineer Body Armour, even if the Injury Roll also has the IGNORE ARMOUR Keyword.",
+      "rulesText": "Ballistic Box Armour: Incoming SHRAPNEL Injury Rolls suffer -1 INJURY DICE, even if IGNORE ARMOUR applies.",
       "equipType": "Armour",
       "type": "Armour",
       "keywords": [
-        "+1 INJURY DICE",
+        "-2 INJURY MODIFIER",
         "INNATE",
-        "RISKY"
+        "NEGATE SHRAPNEL"
       ],
       "specialRules": [],
       "rulesVersion": "1.1",
-      "sourcePdf": "Free-State-of-Prussia-Compendium.pdf"
+      "sourcePdf": "The-Principality-of-New-Antioch-Compendium.pdf"
     },
     "eq_esausbargain": {
       "id": "eq_esausbargain",
@@ -20230,6 +20429,90 @@
       "rulesText": "+1 DICE to Ranged Attack Success Rolls made with a Siege Jezzail while a friendly model is within 1\" of the shooter.",
       "rulesVersion": "1.1",
       "sourcePdf": "The-Sultanate-of-the-Iron-Wall-Compendium.pdf"
+    },
+    "ab_blessedpsalmaction": {
+      "id": "ab_blessedpsalmaction",
+      "name": "Blessed Psalm ACTION",
+      "rulesText": "Transfer 1 BLESSING MARKER from this Holy Warrior to a friendly model (no roll).",
+      "rulesVersion": "1.1",
+      "sourcePdf": "The-Principality-of-New-Antioch-Compendium.pdf"
+    },
+    "ab_awayserpentsaction": {
+      "id": "ab_awayserpentsaction",
+      "name": "Away Serpents! ACTION",
+      "rulesText": "Risky Success Roll (-1D vs >=40mm base) targeting an enemy within 12\"; on success, target is taken Down.",
+      "rulesVersion": "1.1",
+      "sourcePdf": "The-Principality-of-New-Antioch-Compendium.pdf"
+    },
+    "ab_reiverlegacy": {
+      "id": "ab_reiverlegacy",
+      "name": "Reiver Legacy",
+      "rulesText": "Ignores HEAVY on 1 Melee Weapon and wields one 2-Handed Melee Weapon as 1-Handed.",
+      "rulesVersion": "1.1",
+      "sourcePdf": "The-Principality-of-New-Antioch-Compendium.pdf"
+    },
+    "ab_rapidassault": {
+      "id": "ab_rapidassault",
+      "name": "Rapid Assault",
+      "rulesText": "Adds +1 DICE to Dash ACTION Risky Success Rolls.",
+      "rulesVersion": "1.1",
+      "sourcePdf": "Free-State-of-Prussia-Compendium.pdf"
+    },
+    "ab_chewa": {
+      "id": "ab_chewa",
+      "name": "Chewa",
+      "rulesText": "Adds +1 DICE to Melee Success Rolls per other friendly model within 1\" of target (max +2D).",
+      "rulesVersion": "1.1",
+      "sourcePdf": "The-Principality-of-New-Antioch-Compendium.pdf"
+    },
+    "ab_flanking": {
+      "id": "ab_flanking",
+      "name": "Flanking",
+      "rulesText": "May deploy in contact with a battlefield edge >=8\" from enemies before Infiltrators.",
+      "rulesVersion": "1.1",
+      "sourcePdf": "The-Principality-of-New-Antioch-Compendium.pdf"
+    },
+    "ab_berserker": {
+      "id": "ab_berserker",
+      "name": "Berserker",
+      "rulesText": "Grants NEGATE FEAR and prevents BLOOD MARKERS from being placed on this model; cannot equip Armour (Shields legal).",
+      "rulesVersion": "1.1",
+      "sourcePdf": "The-Principality-of-New-Antioch-Compendium.pdf"
+    },
+    "ab_fianna": {
+      "id": "ab_fianna",
+      "name": "Fianna",
+      "rulesText": "Grants INFILTRATOR and SKIRMISHER Keywords to upgraded Eire Shock Troopers.",
+      "rulesVersion": "1.1",
+      "sourcePdf": "The-Principality-of-New-Antioch-Compendium.pdf"
+    },
+    "ab_guarddog": {
+      "id": "ab_guarddog",
+      "name": "Guard Dog",
+      "rulesText": "Blocks enemy INFILTRATOR deployment within 16\" and allows charging unseen enemies.",
+      "rulesVersion": "1.0.2",
+      "sourcePdf": "The-Red-Brigade-1.0.2.pdf"
+    },
+    "ab_mercydog": {
+      "id": "ab_mercydog",
+      "name": "Mercy Dog",
+      "rulesText": "Carries a Medi-kit and can drag adjacent Down friendly models at half Movement.",
+      "rulesVersion": "1.0.2",
+      "sourcePdf": "The-Red-Brigade-1.0.2.pdf"
+    },
+    "ab_carnyx": {
+      "id": "ab_carnyx",
+      "name": "Carnyx",
+      "rulesText": "Upgraded Musical Instrument carrying the FEAR Keyword.",
+      "rulesVersion": "1.1",
+      "sourcePdf": "The-Principality-of-New-Antioch-Compendium.pdf"
+    },
+    "ab_bagpipes": {
+      "id": "ab_bagpipes",
+      "name": "Bagpipes",
+      "rulesText": "Upgraded Musical Instrument projecting an 8\" friendly NEGATE FEAR aura.",
+      "rulesVersion": "1.1",
+      "sourcePdf": "The-Principality-of-New-Antioch-Compendium.pdf"
     }
   },
   "upgrades": {

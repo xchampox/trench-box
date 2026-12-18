@@ -15,6 +15,7 @@ import type {
   SideControllerKind,
   TerrainPartRole,
   TerrainPiece,
+  UnitProfile,
   UnitState,
 } from "../../engine/types";
 import {
@@ -23,7 +24,9 @@ import {
   v1_0Ruleset,
 } from "./index";
 import {
+  buildStarterCatalogUnitLoadout,
   computeUnitWeregildAndStats,
+  PAID_UNIT_ENTRY_UPGRADES,
   resolveCatalogEquipmentByIdOrName,
   resolveMergedFactionArmouryEntries,
   resolveUnitEffectiveFactionId,
@@ -716,6 +719,587 @@ function buildSloth6cBenchState(): MatchState {
   });
 }
 
+/* ============================================================================
+ * Bench #2: New Antioch, Prussia & Red Brigade Proving Ground (`new_antioch_5f`)
+ * ========================================================================== */
+
+const NEW_ANTIOCH_5F_CHECKLIST: string[] = [
+  'Station 1 (SW • -2.0" Trench, x~7", y~12.5"): Base NA [CE] Combat Engineer (Engineer Body Armour -2, NEGATE SHRAPNEL, Ballistic Box -1 InjD, Fortify ACTION) vs North [N_SHRP] Frag Grenades (SHRAPNEL) & Anti-Materiel Rifle (IGNORE ARMOUR).',
+  'Station 2 (Center-W • x~15", y~10–19"): Prussian [HPT] Hauptmann (Tank-Splitter Sword Melt Armour) vs armoured [N_ARM] (-2) & unarmoured [N_UNARM] (0), plus [STS] Stosstruppen (+4" Masters of the Grenade = 12" onto [N_TR3] & +1D Rapid Assault Dash).',
+  'Station 3 (Center-E • +3.0" Roof, x~22.9", y~14.5"): [SP] Sniper Priest (2 Blood: Absolute Faith + Aim ACTION +2D Ranged) overlooking [N_TR2]; ground [LEC] Papal Lector (Supreme Pontiff\'s Crucifix + Arise and be Healed!) next to Down [HW] Abyssinian Holy Warrior (Shotel, Anfarro, Holy Water, Tabot).',
+  'Station 4 (East • x~28–32", y~12–22"): Éire [BRS] Berserker (Shield legal, 0 Armour, 0 Blood) & [EC] Éire Cleric (Away Serpents! vs 50mm [N_WLF], no Onward aura), plus Red Brigade [CC] Crimson Communicant (2 Blood: Strength through Pain) & p.8 [DOG] Guard Dog.',
+];
+
+interface CustomBenchUnitSpec {
+  code: string;
+  name: string;
+  modelId: string;
+  factionId: string;
+  equipmentIds: string[];
+  upgradeIds?: string[];
+  x: number;
+  y: number;
+  z?: number;
+  rot?: number;
+  markers?: Record<string, number>;
+  flags?: string[];
+}
+
+function buildCustomBenchUnitProfile(
+  ruleset: RulesetConstants,
+  benchId: string,
+  side: Side,
+  idx: number,
+  spec: CustomBenchUnitSpec
+): UnitProfile {
+  const catalog = ruleset.catalog;
+  const model = resolveCatalogModel(catalog, spec.modelId);
+  if (!model) {
+    throw new Error(
+      `Proving Ground "${benchId}" references missing model "${spec.modelId}".`
+    );
+  }
+  const loadout = buildStarterCatalogUnitLoadout(catalog, model, spec.factionId);
+  for (const eqId of spec.equipmentIds) {
+    const eq = resolveCatalogEquipmentByIdOrName(catalog, eqId);
+    if (!eq) {
+      throw new Error(
+        `Proving Ground "${benchId}" references missing equipment "${eqId}" on [${spec.code}].`
+      );
+    }
+    const existing = loadout.equipment.find(
+      (e) => e.id.toLowerCase() === eq.id.toLowerCase()
+    );
+    if (existing) {
+      existing.count = (existing.count ?? 1) + 1;
+    } else {
+      loadout.equipment.push({
+        id: eq.id,
+        name: eq.name,
+        count: 1,
+        ...(eq.abilityIds ? { abilityIds: [...eq.abilityIds] } : {}),
+      });
+    }
+  }
+
+  const purchasedUpgrades: string[] = [];
+  for (const upId of spec.upgradeIds ?? []) {
+    const paidDef = PAID_UNIT_ENTRY_UPGRADES.find(
+      (u) => u.id.toLowerCase() === upId.toLowerCase()
+    );
+    const catUp =
+      catalog.upgrades[upId] ?? catalog.abilities[upId] ?? (paidDef ? { id: paidDef.id, name: paidDef.name } : undefined);
+    if (!catUp) {
+      throw new Error(
+        `Proving Ground "${benchId}" references missing upgrade "${upId}" on [${spec.code}].`
+      );
+    }
+    if (!loadout.upgrades.some((u) => u.id.toLowerCase() === catUp.id.toLowerCase())) {
+      loadout.upgrades.push({ id: catUp.id, name: catUp.name });
+    }
+    if (paidDef && !purchasedUpgrades.includes(paidDef.id)) {
+      purchasedUpgrades.push(paidDef.id);
+    }
+  }
+
+  const profile: UnitProfile = {
+    id: `pg_${benchId}_${side}_${idx + 1}`,
+    code: spec.code,
+    name: spec.name,
+    unitType: model.name,
+    unitTypeLabel: model.name,
+    modelId: model.id,
+    factionId: spec.factionId,
+    side,
+    base: structuredClone(model.base),
+    silhouetteHeight: model.silhouetteHeight ?? 1.5,
+    move: model.defaultMove ?? model.movement ?? 6,
+    fly: Boolean(model.fly),
+    keywords: [...(model.keywords ?? [])],
+    auras: [],
+    loadout,
+    ...(purchasedUpgrades.length > 0 ? { purchasedUpgrades } : {}),
+  };
+
+  const metrics = computeUnitWeregildAndStats({
+    state: null,
+    ruleset,
+    factionId: spec.factionId,
+    profile,
+  });
+  profile.keywords = [...metrics.keywords];
+  profile.loadout!.keywords = metrics.keywords
+    .map((kw) => resolveKeywordRefFromLabel(catalog, kw))
+    .filter((k) => Boolean(k.name));
+  profile.fly = metrics.fly;
+  profile.auras = metrics.auras;
+  profile.stats = {
+    meleeDice: metrics.meleeDice,
+    rangedDice: metrics.rangedDice,
+    armour: metrics.armour,
+    costDucats: metrics.costDucats,
+    costGlory: metrics.costGlory,
+  };
+  profile.rangedDice = metrics.rangedDice;
+  profile.meleeDice = metrics.meleeDice;
+  profile.armour = metrics.armour;
+  profile.ducats = metrics.costDucats;
+  profile.glory = metrics.costGlory;
+  return profile;
+}
+
+function buildNewAntioch5fBenchState(): MatchState {
+  const ruleset = v1_0Ruleset;
+  const benchId = "new_antioch_5f";
+  const board = { width: 36, height: 36 };
+  const state = createBlankMatchState(ruleset, board);
+
+  const terrain: TerrainPiece[] = [
+    // Station 1 — -2.0" Sunken Trench for Base NA Combat Engineer
+    makeProvingGroundCustomPiece({
+      id: "pg_na5f_st1_sunken_trench",
+      label: 'Station 1 Engineer Trench (-2.0" Floor)',
+      presetId: "trench",
+      floorZ: -2.0,
+      blockingZ: 0,
+      tags: ["trench", "cover"],
+      partRole: "trench_lane",
+      points: makeProvingGroundRectPoints(4.0, 11.0, 10.0, 14.0),
+    }),
+    // Station 2 — Low sandbag cover flanking the Prussia assault lane
+    ...instantiateProvingGroundPrefab("sandbag_barricade", {
+      idPrefix: "pg_na5f_st2_barricade",
+      center: { x: 11.8, y: 15.0 },
+      rotDeg: 90,
+      label: "Prussia Breach Barricade",
+    }),
+    // Station 3 — +3.0" Elevated Sniper Roof (`ruin_l_corner`)
+    ...instantiateProvingGroundPrefab("ruin_l_corner", {
+      idPrefix: "pg_na5f_st3_roof",
+      center: { x: 22.0, y: 15.5 },
+      rotDeg: 0,
+      label: 'OBJ 1 — Sniper Bastion (+3.0" Roof)',
+      compoundId: "pg_na5f_obj_1",
+      objectiveId: "obj_1",
+      locked: true,
+    }),
+  ];
+
+  const scenarioMarkers: ScenarioMarker[] = [
+    {
+      id: "obj_1",
+      label: "OBJ 1 — Sniper Bastion",
+      kind: "objective",
+      x: 22.0,
+      y: 15.5,
+      z: 0,
+      controlledBy: "south",
+    },
+  ];
+
+  const southSpecs: CustomBenchUnitSpec[] = [
+    // Station 1: Base NA Combat Engineer in -2.0" Trench
+    {
+      code: "CE",
+      name: "Combat Engineer Brandt",
+      modelId: "md_combatengineer",
+      factionId: "fc_newantioch",
+      equipmentIds: ["eq_submachinegun", "eq_satchelcharge"],
+      x: 7.0,
+      y: 12.5,
+      z: -2.0,
+      rot: 0,
+    },
+    // Station 2: Prussian Hauptmann (Tank-Splitter + Rapid Assault) & Stosstruppen (+4" Grenades)
+    {
+      code: "HPT",
+      name: "Hauptmann von Falken",
+      modelId: "md_hauptmann",
+      factionId: "fc_newantioch_fv_freestateofprussia",
+      equipmentIds: ["eq_tanksplittersword", "eq_reinforcedarmour", "eq_combathelmet"],
+      upgradeIds: ["ab_rapidassault"],
+      x: 15.0,
+      y: 16.5,
+      z: 0,
+      rot: 0,
+    },
+    {
+      code: "STS",
+      name: "Stosstruppen Grenadier",
+      modelId: "md_stosstruppen",
+      factionId: "fc_newantioch_fv_freestateofprussia",
+      equipmentIds: ["eq_grenades", "eq_submachinegun", "eq_trenchclub"],
+      upgradeIds: ["ab_rapidassault"],
+      x: 15.5,
+      y: 10.5,
+      z: 0,
+      rot: 0,
+    },
+    // Station 3: Sniper Priest (+3.0" roof) + Papal Lector (Crucifix) + Down Abyssinian Holy Warrior
+    {
+      code: "SP",
+      name: "Sniper Priest Cassian",
+      modelId: "md_sniperpriest",
+      factionId: "fc_newantioch",
+      equipmentIds: ["eq_sniperrifle", "eq_trenchknife"],
+      x: 22.9,
+      y: 14.5,
+      z: 3.0,
+      rot: 0,
+      markers: { blood: 2 },
+    },
+    {
+      code: "LEC",
+      name: "Papal Lector Severinus",
+      modelId: "md_trenchcleric_lector",
+      factionId: "fc_newantioch_fv_papalstatesinterventionforce",
+      equipmentIds: [
+        "eq_supremepontiffscrucifix",
+        "eq_semiautomaticrifle",
+        "eq_trenchclub",
+        "eq_standardarmour",
+      ],
+      x: 20.2,
+      y: 9.5,
+      z: 0,
+      rot: 0,
+    },
+    {
+      code: "HW",
+      name: "Abyssinian Holy Warrior",
+      modelId: "md_holywarrior",
+      factionId: "fc_newantioch_fv_expeditionaryforcesofabyssinia",
+      equipmentIds: [
+        "eq_shotel",
+        "eq_anfarrowarriorscrown",
+        "eq_holywateroflalibela",
+        "eq_tabot",
+        "eq_standardarmour",
+      ],
+      x: 22.2,
+      y: 9.5,
+      z: 0,
+      rot: 0,
+      markers: { blood: 2, blessing: 1 },
+      flags: ["down", "holy_water_lalibela"],
+    },
+    // Station 4: Éire Berserker & Cleric + Red Brigade Crimson Communicant & p.8 Guard Dog
+    {
+      code: "BRS",
+      name: "Eire Berserker Fionn",
+      modelId: "md_shocktrooper",
+      factionId: "fc_newantioch_fv_eirerangers",
+      equipmentIds: ["eq_sword", "eq_trenchshield", "eq_grenades"],
+      upgradeIds: ["ab_berserker"],
+      x: 28.5,
+      y: 16.0,
+      z: 0,
+      rot: 0,
+    },
+    {
+      code: "EC",
+      name: "Eire Cleric Padraig",
+      modelId: "md_trenchcleric_eire",
+      factionId: "fc_newantioch_fv_eirerangers",
+      equipmentIds: ["eq_semiautomaticrifle", "eq_trenchclub", "eq_standardarmour"],
+      x: 28.5,
+      y: 12.2,
+      z: 0,
+      rot: 0,
+    },
+    {
+      code: "CC",
+      name: "Crimson Communicant",
+      modelId: "md_crimsoncommunicant",
+      factionId: "fc_newantioch_fv_theredbrigade",
+      equipmentIds: ["eq_greatsword", "eq_standardarmour"],
+      x: 31.8,
+      y: 16.5,
+      z: 0,
+      rot: 0,
+      markers: { blood: 2 },
+    },
+    {
+      code: "DOG",
+      name: "Red Brigade Guard Dog",
+      modelId: "md_trenchdogsoftheredbrigade",
+      factionId: "fc_newantioch_fv_theredbrigade",
+      equipmentIds: ["eq_grenades"],
+      upgradeIds: ["ab_guarddog"],
+      x: 31.8,
+      y: 13.0,
+      z: 0,
+      rot: 0,
+    },
+  ];
+
+  const northSpecs: CustomBenchUnitSpec[] = [
+    // Station 1 opposing SHRAPNEL + IGNORE ARMOUR test rig (legal STRONG Anointed)
+    {
+      code: "N_SHRP",
+      name: "Heretic Bombardier Anointed",
+      modelId: "md_anointedheavyinfantry",
+      factionId: "fc_hereticlegion",
+      equipmentIds: ["eq_antimaterielrifle", "eq_grenades"],
+      x: 7.0,
+      y: 18.8,
+      z: 0,
+      rot: 180,
+    },
+    // Station 2 Melt Armour targets: Armoured (-2) & Unarmoured (0) + 11" Grenade target
+    {
+      code: "N_ARM",
+      name: "Armoured Anointed (-2)",
+      modelId: "md_anointedheavyinfantry",
+      factionId: "fc_hereticlegion",
+      equipmentIds: ["eq_greatsword", "eq_submachinegun"],
+      x: 13.8,
+      y: 18.8,
+      z: 0,
+      rot: 180,
+    },
+    {
+      code: "N_UNARM",
+      name: "Unarmoured Heretic (0)",
+      modelId: "md_heretictrooper",
+      factionId: "fc_hereticlegion",
+      equipmentIds: ["eq_boltactionrifle", "eq_trenchclub"],
+      x: 16.2,
+      y: 18.8,
+      z: 0,
+      rot: 180,
+    },
+    {
+      code: "N_TR3",
+      name: "Heretic Grenade Target (11\")",
+      modelId: "md_heretictrooper",
+      factionId: "fc_hereticlegion",
+      equipmentIds: ["eq_boltactionrifle", "eq_trenchknife"],
+      x: 15.5,
+      y: 21.5,
+      z: 0,
+      rot: 180,
+    },
+    // Station 3 Sniper Priest target
+    {
+      code: "N_TR2",
+      name: "Heretic Overwatch Target",
+      modelId: "md_heretictrooper",
+      factionId: "fc_hereticlegion",
+      equipmentIds: ["eq_boltactionrifle", "eq_trenchclub"],
+      x: 22.9,
+      y: 25.0,
+      z: 0,
+      rot: 180,
+    },
+    // Station 4 50mm Away Serpents! target + Chorister target
+    {
+      code: "N_WLF",
+      name: "War Wolf Assault Beast (50mm)",
+      modelId: "md_warwolfassaultbeast",
+      factionId: "fc_hereticlegion",
+      equipmentIds: [],
+      x: 28.5,
+      y: 22.0,
+      z: 0,
+      rot: 180,
+    },
+    {
+      code: "N_CH",
+      name: "Heretic Chorister",
+      modelId: "md_hereticchorister",
+      factionId: "fc_hereticlegion",
+      equipmentIds: ["eq_sacrificialblade", "eq_standardarmour"],
+      x: 31.8,
+      y: 19.6,
+      z: 0,
+      rot: 180,
+    },
+  ];
+
+  const southProfiles = southSpecs.map((s, idx) =>
+    buildCustomBenchUnitProfile(ruleset, benchId, "south", idx, s)
+  );
+  const northProfiles = northSpecs.map((s, idx) =>
+    buildCustomBenchUnitProfile(ruleset, benchId, "north", idx, s)
+  );
+
+  state.turn = 1;
+  state.maxTurns = CLAIM_NO_MANS_LAND_SCENARIO.maxTurns;
+  state.activeSide = "south";
+  state.activeActivation = null;
+  state.pendingReaction = null;
+  state.rosters = {
+    south: {
+      name: "New Antioch 5F Coalition (NA / Prussia / Abyssinia / Papal / Eire / Red Brigade)",
+      faction: "fc_newantioch",
+      profiles: southProfiles,
+    },
+    north: {
+      name: "Heretic Legion Opposing Force",
+      faction: "fc_hereticlegion",
+      profiles: northProfiles,
+    },
+  };
+  state.deploymentZones = [
+    {
+      id: `pg_${benchId}_dz_south`,
+      side: "south",
+      label: "South Deployment Zone",
+      points: makeProvingGroundRectPoints(0, 0, board.width, 6),
+    },
+    {
+      id: `pg_${benchId}_dz_north`,
+      side: "north",
+      label: "North Deployment Zone",
+      points: makeProvingGroundRectPoints(0, board.height - 6, board.width, board.height),
+    },
+  ];
+  state.terrain = terrain;
+  state.scenarioMarkers = scenarioMarkers;
+
+  const placedOrderUnitIds: string[] = [];
+  const validateAndPlace = (
+    side: Side,
+    profiles: UnitProfile[],
+    specs: CustomBenchUnitSpec[]
+  ): void => {
+    for (let i = 0; i < profiles.length; i++) {
+      const profile = profiles[i];
+      const spec = specs[i];
+      const loadoutReport = validateUnitLoadout({
+        state,
+        catalog: ruleset.catalog,
+        factionId: spec.factionId,
+        profile,
+        sandboxOverride: false,
+      });
+      const violations = [...loadoutReport.violations];
+      const catModel = resolveCatalogModel(ruleset.catalog, profile.modelId);
+      const armById = new Map(
+        resolveMergedFactionArmouryEntries(ruleset.catalog, spec.factionId).map((a) => [
+          a.itemId.toLowerCase(),
+          a,
+        ])
+      );
+      const innateEqSet = new Set(
+        (catModel?.innateEquipment ?? []).map((id) => id.toLowerCase())
+      );
+      for (const eqRef of profile.loadout?.equipment ?? []) {
+        const resolvedEq = resolveCatalogEquipmentByIdOrName(
+          ruleset.catalog,
+          eqRef.id,
+          eqRef.name
+        );
+        const lowId = (resolvedEq?.id ?? eqRef.id.trim()).toLowerCase();
+        if (innateEqSet.has(lowId)) continue;
+        if (!armById.has(lowId)) {
+          violations.push(
+            `"${resolvedEq?.name ?? eqRef.name}" (${lowId}) is not in faction "${spec.factionId}" Armoury.`
+          );
+        }
+      }
+      if (violations.length > 0) {
+        throw new Error(
+          `Proving Ground "${benchId}" rejected illegal loadout on ${side} [${profile.code}] ${profile.name} (${spec.factionId}): ${violations.join("; ")}`
+        );
+      }
+
+      const cls = CLAIM_NO_MANS_LAND_SCENARIO.classifyDeploymentUnit(
+        state,
+        ruleset,
+        profile
+      );
+      const mergedMarkers: Record<string, number> = {
+        ...(cls.initialMarkers ?? {}),
+        ...(spec.markers ?? {}),
+      };
+      const cleanMarkers: Record<string, number> = {};
+      for (const [k, v] of Object.entries(mergedMarkers)) {
+        if (typeof v === "number" && v > 0) cleanMarkers[k] = Math.round(v);
+      }
+      state.units[profile.id] = {
+        x: roundCoord(spec.x),
+        y: roundCoord(spec.y),
+        z: roundCoord(spec.z ?? 0),
+        rot: normalizeDegrees(spec.rot ?? (side === "south" ? 0 : 180)),
+        markers: cleanMarkers,
+        flags: [...(spec.flags ?? [])],
+        ...(Object.keys(cls.boundAmmunitionMap).length > 0
+          ? { boundAmmunition: { ...cls.boundAmmunitionMap } }
+          : {}),
+      };
+      placedOrderUnitIds.push(profile.id);
+    }
+  };
+
+  validateAndPlace("south", southProfiles, southSpecs);
+  validateAndPlace("north", northProfiles, northSpecs);
+
+  state.matchConfig = {
+    scenarioId: CLAIM_NO_MANS_LAND_SCENARIO.id,
+    scenarioName: CLAIM_NO_MANS_LAND_SCENARIO.name,
+    seed: 5601,
+    archetype: "no_mans_land",
+    symmetry: "asymmetric",
+    controllers: { south: "human", north: "human" },
+    terrainBuilderSide: "south",
+    terrainEditedManually: true,
+    provingGround: true,
+  };
+  state.scenarioState = {
+    phase: "activation",
+    dzRollOff: {
+      southRoll: 6,
+      northRoll: 2,
+      chooserSide: "south",
+      reason: "rolloff",
+      resolved: true,
+    },
+    deployment: {
+      wave: "complete",
+      nextSide: "south",
+      firstStandardSide: "south",
+      lastStandardPlacerSide: "north",
+      infiltratorMode: "special",
+      infiltratorBandInches: 8,
+      placedOrderUnitIds,
+    },
+    startingMoraleCount: {
+      south: southProfiles.length,
+      north: northProfiles.length,
+    },
+    initiative: {
+      turn: 1,
+      standingCounts: {
+        south: southProfiles.length,
+        north: northProfiles.length,
+      },
+      tieBreakRoll: { south: 6, north: 2 },
+      rawWinnerSide: "south",
+      winnerSide: "south",
+      morpheanMindAvailable: true,
+      morpheanMindDecided: true,
+      morpheanMindGivenBySide: null,
+      morpheanMindLockedUnitId: null,
+      pendingStartOfTurnTasks: [],
+      decisionMade: true,
+      firstActivationSide: "south",
+    },
+    sideFirstActivationTaken: { south: false, north: false },
+    activeDeedIds: CLAIM_NO_MANS_LAND_BASE_DEEDS.map((d) => d.id),
+    claimedDeeds: {},
+    turnMeleeKillsByUnit: {},
+    turnHistory: [],
+    winner: null,
+  };
+  state.combatLog = buildProvingGroundGuideLog(benchId, NEW_ANTIOCH_5F_CHECKLIST);
+  state.note =
+    "Proving Ground: Milestone 5F New Antioch, Prussia & Red Brigade Range (4 stations: -2\" Engineer Trench, Melt Armour & +4\" Grenades, +3\" Sniper Roof & Crucifix/Healers, Eire & Red Brigade).";
+
+  return state;
+}
+
 export const PROVING_GROUND_BENCHES: readonly ProvingGroundBenchSpec[] = [
   {
     id: "sloth_6c",
@@ -724,6 +1308,14 @@ export const PROVING_GROUND_BENCHES: readonly ProvingGroundBenchSpec[] = [
       'Turn 1 Act 1 • Silk Bed of Sloth (8 Sin) vs Heretic Legion • 4 Tactical Stations (Torture, Left-Hand Path, +3" Diving Charge/TOUGH, Move LoS & Sin Donors)',
     checklist: [...SLOTH_6C_CHECKLIST],
     buildState: buildSloth6cBenchState,
+  },
+  {
+    id: "new_antioch_5f",
+    title: "New Antioch, Prussia & Red Brigade Range (5F)",
+    subtitle:
+      'Turn 1 Act 1 • -2" Engineer Trench, Melt Armour & +4" Grenades, +3" Sniper Roof, Crucifix/Healers, Eire Berserker/Cleric & Red Brigade Communicant/Guard Dog',
+    checklist: [...NEW_ANTIOCH_5F_CHECKLIST],
+    buildState: buildNewAntioch5fBenchState,
   },
 ];
 

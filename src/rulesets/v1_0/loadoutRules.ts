@@ -38,6 +38,8 @@ export interface UnitEntryUpgradeDef {
   rulesText: string;
   forBaseModelIds: readonly string[];
   requiredFactionId?: string;
+  excludedFactionIds?: readonly string[];
+  allowEliteInRequiredFaction?: boolean;
 }
 
 export const PAID_UNIT_ENTRY_UPGRADES: readonly UnitEntryUpgradeDef[] = [
@@ -109,6 +111,159 @@ export const PAID_UNIT_ENTRY_UPGRADES: readonly UnitEntryUpgradeDef[] = [
     rulesText:
       'You can make the Yüzbaşı a Janissary Veteran with the Mehterân ability (+1 DICE to Dash within 4" of a Musical Instrument or Regimental Kaşık) at a cost of +5 Ducats.',
     forBaseModelIds: ["md_yuzbasicaptain", "md_silahdar"],
+  },
+  {
+    id: "ab_trenchmoles",
+    name: "Trench Moles",
+    cost: 10,
+    currency: "ducats",
+    addedKeywords: ["INFILTRATOR"],
+    rulesText:
+      "Up to 2 Yeomen (3 at 1000+ Ducats) may gain the INFILTRATOR Keyword for +10 Ducats each.",
+    forBaseModelIds: ["md_yeoman"],
+    excludedFactionIds: [
+      "fc_newantioch_fv_expeditionaryforcesofabyssinia",
+      "fc_newantioch_fv_papalstatesinterventionforce",
+      "fc_newantioch_fv_freestateofprussia",
+    ],
+  },
+  {
+    id: "ab_forwardpositions",
+    name: "Forward Positions",
+    cost: 10,
+    currency: "ducats",
+    addedKeywords: ["INFILTRATOR"],
+    rulesText:
+      "Up to 2 Prussian Stosstruppen may gain the INFILTRATOR Keyword for +10 Ducats each.",
+    forBaseModelIds: ["md_stosstruppen"],
+    requiredFactionId: "fc_newantioch_fv_freestateofprussia",
+  },
+  {
+    id: "ab_rapidassault",
+    name: "Rapid Assault (Athleticism)",
+    cost: 5,
+    currency: "ducats",
+    addedKeywords: [],
+    rulesText:
+      "Prussian Hauptmann and Stosstruppen may buy Rapid Assault (+1 DICE on Dash ACTION) for +5 Ducats each.",
+    forBaseModelIds: ["md_hauptmann", "md_stosstruppen"],
+    requiredFactionId: "fc_newantioch_fv_freestateofprussia",
+  },
+  {
+    id: "ab_chewa",
+    name: "Chewa",
+    cost: 5,
+    currency: "ducats",
+    addedKeywords: [],
+    rulesText:
+      'Abyssinian Shock Troopers and ELITE models may buy Chewa (+1D Melee per other friendly within 1" of target, max +2D) for +5 Ducats.',
+    forBaseModelIds: [
+      "md_shocktrooper",
+      "md_lieutenant",
+      "md_trenchcleric",
+      "md_holywarrior",
+    ],
+    requiredFactionId: "fc_newantioch_fv_expeditionaryforcesofabyssinia",
+    allowEliteInRequiredFaction: true,
+  },
+  {
+    id: "ab_flanking",
+    name: "Flanking",
+    cost: 5,
+    currency: "ducats",
+    addedKeywords: [],
+    rulesText:
+      "Up to 4 Abyssinian Yeomen may buy Flanking for +5 Ducats each.",
+    forBaseModelIds: ["md_yeoman"],
+    requiredFactionId: "fc_newantioch_fv_expeditionaryforcesofabyssinia",
+  },
+  {
+    id: "ab_berserker",
+    name: "Berserker",
+    cost: 15,
+    currency: "ducats",
+    addedKeywords: ["NEGATE FEAR"],
+    rulesText:
+      "Éire Lieutenant or one Fianna may upgrade to Berserker (+15 Ducats): NEGATE FEAR, never receives BLOOD MARKERS, cannot equip Armour (Shields legal).",
+    forBaseModelIds: ["md_lieutenant", "md_shocktrooper"],
+    requiredFactionId: "fc_newantioch_fv_eirerangers",
+  },
+  {
+    id: "ab_fianna",
+    name: "Fianna",
+    cost: 10,
+    currency: "ducats",
+    addedKeywords: ["INFILTRATOR", "SKIRMISHER"],
+    rulesText:
+      "Éire Shock Troopers may upgrade to Fianna (INFILTRATOR, SKIRMISHER) for +10 Ducats each.",
+    forBaseModelIds: ["md_shocktrooper"],
+    requiredFactionId: "fc_newantioch_fv_eirerangers",
+  },
+  {
+    id: "ab_gunslinger",
+    name: "Gunslinger (Fury of Saint Ernest)",
+    cost: 5,
+    currency: "ducats",
+    addedKeywords: [],
+    rulesText:
+      "Red Brigade Lieutenant may buy the Gunslinger Skill for +5 Ducats.",
+    forBaseModelIds: ["md_lieutenant"],
+    requiredFactionId: "fc_newantioch_fv_theredbrigade",
+  },
+  {
+    id: "ab_loyalhound",
+    name: "Loyal Hound",
+    cost: 5,
+    currency: "ducats",
+    addedKeywords: ["FIRETEAM"],
+    rulesText:
+      "Up to 2 Red Brigade Trench Dogs and 2 non-Dog handlers may buy FIRETEAM (Loyal Hound) for +5 Ducats each.",
+    forBaseModelIds: [
+      "md_trenchdogsoftheredbrigade",
+      "md_lieutenant",
+      "md_sniperpriest",
+      "md_trenchcleric",
+      "md_yeoman",
+      "md_shocktrooper",
+      "md_combatengineer",
+      "md_mechanisedheavyinfantry",
+      "md_combatmedic",
+      "md_crimsoncommunicant",
+    ],
+    requiredFactionId: "fc_newantioch_fv_theredbrigade",
+  },
+  {
+    id: "ab_attackdog",
+    name: "Special Training: Attack Dog",
+    cost: 5,
+    currency: "ducats",
+    addedKeywords: [],
+    rulesText:
+      "Red Brigade Trench Dog Special Training (+5 Ducats): +1 DICE Melee Characteristic.",
+    forBaseModelIds: ["md_trenchdogsoftheredbrigade"],
+    requiredFactionId: "fc_newantioch_fv_theredbrigade",
+  },
+  {
+    id: "ab_guarddog",
+    name: "Special Training: Guard Dog",
+    cost: 5,
+    currency: "ducats",
+    addedKeywords: [],
+    rulesText:
+      'Red Brigade Trench Dog Special Training (+5 Ducats, Limit: 1): 16" enemy INFILTRATOR exclusion and blind Charge.',
+    forBaseModelIds: ["md_trenchdogsoftheredbrigade"],
+    requiredFactionId: "fc_newantioch_fv_theredbrigade",
+  },
+  {
+    id: "ab_mercydog",
+    name: "Special Training: Mercy Dog",
+    cost: 5,
+    currency: "ducats",
+    addedKeywords: [],
+    rulesText:
+      "Red Brigade Trench Dog Special Training (+5 Ducats, Limit: 2): carries Medi-kit and drags Down allies at half Move.",
+    forBaseModelIds: ["md_trenchdogsoftheredbrigade"],
+    requiredFactionId: "fc_newantioch_fv_theredbrigade",
   },
 ];
 
@@ -229,6 +384,47 @@ function inferUnitOwnSubfactionId(
     }
     if (low === "rl_fastaslightning") {
       return "fc_hereticlegion_fv_hereticnavalraiders";
+    }
+    if (low === "eq_holysmoke" || low === "eq_tanksplittersword" || low === "ab_rapidassault" || low === "up_rapidassault") {
+      return "fc_newantioch_fv_freestateofprussia";
+    }
+    if (
+      low === "eq_shotel" ||
+      low === "eq_anfarrowarriorscrown" ||
+      low === "eq_holywateroflalibela" ||
+      low === "eq_tabot" ||
+      low === "ab_chewa" ||
+      low === "up_chewa" ||
+      low === "ab_blessedpsalmaction" ||
+      low === "ab_blessedpsalm"
+    ) {
+      return "fc_newantioch_fv_expeditionaryforcesofabyssinia";
+    }
+    if (low === "eq_supremepontiffscrucifix" || low === "up_swissguard") {
+      return "fc_newantioch_fv_papalstatesinterventionforce";
+    }
+    if (
+      low === "ab_berserker" ||
+      low === "up_berserker" ||
+      low === "ab_fianna" ||
+      low === "up_fianna" ||
+      low === "ab_awayserpentsaction" ||
+      low === "ab_awayserpents" ||
+      low === "ab_carnyx" ||
+      low === "eq_carnyx"
+    ) {
+      return "fc_newantioch_fv_eirerangers";
+    }
+    if (low === "eq_lochaberaxe" || low === "ab_reiverlegacy" || low === "ab_bagpipes" || low === "eq_bagpipes") {
+      return "fc_newantioch_fv_kingdomofalbaassaultdetachment";
+    }
+    if (
+      low === "eq_bloodcloak" ||
+      low === "eq_redbanner" ||
+      low === "eq_atonementbell" ||
+      low === "ab_strengththroughpain"
+    ) {
+      return "fc_newantioch_fv_theredbrigade";
     }
 
     if (
@@ -388,14 +584,57 @@ export function isUnitUpgradePurchased(
   const def = PAID_UNIT_ENTRY_UPGRADES.find((u) => u.id === target);
   const normDefName = def ? normText(def.name) : "";
 
+  const aliasIds = new Set<string>([target]);
+  if (target.startsWith("ab_")) aliasIds.add(`up_${target.slice(3)}`);
+  const aliasNames = new Set<string>();
+  if (normDefName) aliasNames.add(normDefName);
+
+  if (target === "ab_trenchmoles") {
+    aliasIds.add("ab_trenchmole");
+    aliasIds.add("up_trenchmole");
+    aliasIds.add("up_trenchmoles");
+    aliasNames.add("trench mole");
+    aliasNames.add("trench moles");
+  } else if (target === "ab_rapidassault") {
+    aliasIds.add("ab_athleticism");
+    aliasIds.add("up_athleticism");
+    aliasNames.add("rapid assault");
+    aliasNames.add("athleticism");
+  } else if (target === "ab_gunslinger") {
+    aliasIds.add("sk_gunslinger");
+    aliasIds.add("up_gunslinger");
+    aliasNames.add("gunslinger");
+  } else if (target === "ab_attackdog") {
+    aliasNames.add("attack dog");
+  } else if (target === "ab_guarddog") {
+    aliasNames.add("guard dog");
+  } else if (target === "ab_mercydog") {
+    aliasNames.add("mercy dog");
+  } else if (target === "ab_maddeningbuzzing") {
+    aliasIds.add("up_maddeningbuzz");
+    aliasIds.add("ab_maddeningbuzz");
+    aliasNames.add("maddening buzz");
+  }
+
   // Strictly isolate every Unit-Entry Upgrade to its legal base Warband Entry ID
-  // (e.g., Corpse Candles -> Hell Knight only; Auxilia Sorcerer -> Sorcerer only;
-  // Light Skirmishers -> Azeb only; Hellfire Spit -> Pit Locust only).
+  // (or ELITE units when `allowEliteInRequiredFaction` is set, e.g. Abyssinia Chewa).
   if (def) {
     const baseId = catalog
       ? resolveBaseArchetypeModelId(catalog, profile)
       : profile.modelId?.trim().toLowerCase() ?? null;
-    if (baseId && !def.forBaseModelIds.includes(baseId)) {
+    const rawId = profile.modelId?.trim().toLowerCase() ?? null;
+    const isDirectModelMatch = Boolean(
+      (baseId && def.forBaseModelIds.includes(baseId)) ||
+        (rawId && def.forBaseModelIds.includes(rawId))
+    );
+    const isEliteMatch = Boolean(
+      def.allowEliteInRequiredFaction &&
+        ((profile.keywords ?? []).some((k) => k.trim().toUpperCase() === "ELITE") ||
+          (catalog ? resolveCatalogModel(catalog, profile.modelId)?.keywords ?? [] : []).some(
+            (k) => k.trim().toUpperCase() === "ELITE"
+          ))
+    );
+    if ((baseId || rawId) && !isDirectModelMatch && !isEliteMatch) {
       return false;
     }
   }
@@ -403,40 +642,55 @@ export function isUnitUpgradePurchased(
   // 1. Explicit purchasedUpgrades list on UnitProfile (authoritative)
   if (Array.isArray(profile.purchasedUpgrades)) {
     for (const pid of profile.purchasedUpgrades) {
-      if (pid.trim().toLowerCase() === target) {
+      if (aliasIds.has(pid.trim().toLowerCase())) {
         return true;
       }
     }
   }
 
   // 2. Explicit upgrade entry inside `loadout.upgrades` (presets / saved state / TC exports)
-  const upAlias = target.startsWith("ab_") ? `up_${target.slice(3)}` : target;
   for (const up of profile.loadout?.upgrades ?? []) {
     const upLow = up.id.trim().toLowerCase();
+    if (aliasIds.has(upLow) || aliasNames.has(normText(up.name))) {
+      return true;
+    }
+    // Trench Companion exports `up_infiltrator` for purchased Trench Moles / Forward Positions
     if (
-      upLow === target ||
-      upLow === upAlias ||
-      (target === "ab_maddeningbuzzing" && (upLow === "up_maddeningbuzz" || upLow === "ab_maddeningbuzz")) ||
-      (normDefName && normText(up.name) === normDefName)
+      (target === "ab_trenchmoles" || target === "ab_forwardpositions") &&
+      (upLow === "up_infiltrator" || normText(up.name) === "infiltrator")
     ) {
       return true;
     }
   }
 
-  // 3. Explicit Wrath Pit Locust `ab_hellfirespit` / Black Grail paid ability entries (never inferred from catalog abilityIds)
-  if (
-    target === "ab_hellfirespit" ||
-    target === "ab_maddeningbuzzing" ||
-    target === "ab_infestedcarcasses"
-  ) {
+  // 3. Explicit paid ability entries in `loadout.abilities` / `loadout.advancements`
+  // (Never inferred from catalog `abilityIds` — only explicit profile loadout tokens!)
+  const ALLOW_ABILITY_MATCH_TARGETS = new Set([
+    "ab_hellfirespit",
+    "ab_maddeningbuzzing",
+    "ab_infestedcarcasses",
+    "ab_rapidassault",
+    "ab_chewa",
+    "ab_flanking",
+    "ab_berserker",
+    "ab_fianna",
+    "ab_gunslinger",
+    "ab_attackdog",
+    "ab_guarddog",
+    "ab_mercydog",
+  ]);
+  if (ALLOW_ABILITY_MATCH_TARGETS.has(target)) {
     for (const ab of profile.loadout?.abilities ?? []) {
       const abLow = ab.id.trim().toLowerCase();
-      if (
-        abLow === target ||
-        abLow === upAlias ||
-        (target === "ab_maddeningbuzzing" && (abLow === "ab_maddeningbuzz" || abLow === "up_maddeningbuzz" || normText(ab.name) === "maddening buzz")) ||
-        (normDefName && normText(ab.name) === normDefName)
-      ) {
+      if (aliasIds.has(abLow) || aliasNames.has(normText(ab.name))) {
+        return true;
+      }
+    }
+  }
+  if (target === "ab_gunslinger") {
+    for (const adv of profile.loadout?.advancements ?? []) {
+      const advLow = adv.id.trim().toLowerCase();
+      if (aliasIds.has(advLow) || aliasNames.has(normText(adv.name))) {
         return true;
       }
     }
@@ -656,6 +910,42 @@ export function resolveEffectiveUnitKeywords(
     if (upLow === "up_philosophypoetryandtheology" || upNorm === "philosophy poetry and theology") {
       out.add("NEGATE FEAR");
     }
+    if (upLow === "up_swissguard" || upLow === "ab_swissguard" || upNorm === "swiss guard") {
+      out.add("NEGATE FEAR");
+    }
+    if (upLow === "up_carnyx" || upLow === "ab_carnyx" || upNorm === "carnyx") {
+      out.add("FEAR");
+    }
+  }
+  for (const abRef of profile.loadout?.abilities ?? []) {
+    const abLow = abRef.id.trim().toLowerCase();
+    if (abLow === "ab_carnyx" || abLow === "up_carnyx" || normText(abRef.name) === "carnyx") {
+      out.add("FEAR");
+    }
+    if (abLow === "ab_swissguard" || abLow === "up_swissguard" || normText(abRef.name) === "swiss guard") {
+      out.add("NEGATE FEAR");
+    }
+  }
+  for (const eqRef of profile.loadout?.equipment ?? []) {
+    const eqLow = eqRef.id.trim().toLowerCase();
+    if (eqLow === "eq_carnyx" || normText(eqRef.name) === "carnyx") {
+      out.add("FEAR");
+    }
+  }
+  for (const abStr of profile.abilities ?? []) {
+    const abLow = abStr.trim().toLowerCase();
+    if (abLow === "ab_carnyx" || abLow === "up_carnyx" || normText(abStr) === "carnyx") {
+      out.add("FEAR");
+    }
+    if (abLow === "ab_swissguard" || abLow === "up_swissguard" || normText(abStr) === "swiss guard") {
+      out.add("NEGATE FEAR");
+    }
+  }
+  for (const eqStr of profile.equipment ?? []) {
+    const eqLow = eqStr.trim().toLowerCase();
+    if (eqLow === "eq_carnyx" || normText(eqStr) === "carnyx") {
+      out.add("FEAR");
+    }
   }
 
   // Strength of Samson (p. 56), Lock of Samson's Hair (p. 63) -> STRONG; Eyes of the Fly (p. 48) -> IGNORE COVER & IGNORE LONG RANGE
@@ -796,6 +1086,38 @@ export function resolveEffectiveUnitKeywords(
   // Martyrdom Pills active on board (`<= 32mm` base, Rulebook p. 40) -> NEGATE FEAR
   if (state?.units?.[profile.id]?.flags.includes("martyrdom_pills")) {
     out.add("NEGATE FEAR");
+  }
+
+  // Combat Engineer `Fortify ACTION` (NA p. 12) -> COVER until model moves from (x, y, z)
+  if (state?.units?.[profile.id]?.flags.includes("fortified")) {
+    out.add("COVER");
+  }
+
+  // Free State of Prussia `Holy Smoke` (Prussia p. 15) -> NEGATE FEAR when consumed at deployment
+  const unitFlags = state?.units?.[profile.id]?.flags ?? [];
+  const carriesHolySmoke =
+    (profile.loadout?.equipment ?? []).some(
+      (e) => e.id.trim().toLowerCase() === "eq_holysmoke" || normText(e.name) === "holy smoke"
+    ) ||
+    (profile.equipment ?? []).some(
+      (e) => e.trim().toLowerCase() === "eq_holysmoke" || normText(e) === "holy smoke"
+    );
+  if (
+    unitFlags.includes("holy_smoke") ||
+    (carriesHolySmoke && !unitFlags.includes("holy_smoke_declined"))
+  ) {
+    out.add("NEGATE FEAR");
+  }
+
+  // Kingdom of Alba `Rampant Charge` (NA p. 18): non-MERCENARY Alba models have IGNORE DEFENDED OBSTACLE
+  const isPureMercenary =
+    (out.has("MERCENARY") || Boolean(catModel?.isMercenary)) &&
+    !out.has("NEW ANTIOCH");
+  if (
+    factionId === "fc_newantioch_fv_kingdomofalbaassaultdetachment" &&
+    !isPureMercenary
+  ) {
+    out.add("IGNORE DEFENDED OBSTACLE");
   }
 
   return out;
@@ -1189,6 +1511,42 @@ export function evaluateStipulationEligibility(input: {
       }
     }
 
+    if (
+      factionId === "fc_newantioch_fv_theredbrigade" &&
+      lowerItemId === "eq_troopflag"
+    ) {
+      return {
+        eligible: false,
+        reason: "Red Brigade warbands cannot equip a Troop Flag (Fury of Saint Ernest).",
+      };
+    }
+    if (
+      factionId === "fc_newantioch_fv_expeditionaryforcesofabyssinia" &&
+      baseId === "md_mechanisedheavyinfantry" &&
+      lowerItemId === "eq_machinearmour"
+    ) {
+      return {
+        eligible: false,
+        reason: "Abyssinian Mechanized Heavy Infantry cannot wear Machine Armour (Chieftain Panoply).",
+      };
+    }
+    if (baseId === "md_trenchdogsoftheredbrigade") {
+      const isMercyKit =
+        lowerItemId === "eq_medikit" &&
+        isUnitUpgradePurchased(profile, "ab_mercydog", catalog);
+      if (
+        lowerItemId !== "eq_grenades" &&
+        lowerItemId !== "eq_molotovcocktail" &&
+        !isMercyKit
+      ) {
+        return {
+          eligible: false,
+          reason:
+            "Trench Dogs of the Red Brigade can only equip Frag Grenades or Molotov Cocktails.",
+        };
+      }
+    }
+
     // Bayonet requires an equipped Ranged weapon with Bayonet Lug
     if (lowerItemId === "eq_bayonet") {
       const hasLug = (profile.loadout?.equipment ?? []).some((eq) => {
@@ -1218,11 +1576,38 @@ export function evaluateStipulationEligibility(input: {
       continue;
     }
 
-    // New Antioch Machine Armour allows ELITE (including Lieutenant) & Mechanized Heavy Infantry
+    // New Antioch / Prussia Machine Armour allows ELITE (Lieutenant/Hauptmann) & Mechanized Heavy Infantry
     if (
       lowerItemId === "eq_machinearmour" &&
-      (baseId === "md_lieutenant" || baseId === "md_mechanisedheavyinfantry")
+      (baseId === "md_lieutenant" ||
+        baseId === "md_hauptmann" ||
+        baseId === "md_mechanisedheavyinfantry")
     ) {
+      continue;
+    }
+
+    // Prussia Reinforced Armour allows Hauptmann & Mechanized Heavy Infantry
+    if (
+      lowerItemId === "eq_reinforcedarmour" &&
+      (baseId === "md_hauptmann" || baseId === "md_mechanisedheavyinfantry")
+    ) {
+      continue;
+    }
+
+    // Abyssinia `Chewa and ELITE only` (Shotel, Anfarro)
+    if (
+      /\bchewa\b/i.test(s) &&
+      (unitKeywords.has("ELITE") || isUnitUpgradePurchased(profile, "ab_chewa", catalog))
+    ) {
+      continue;
+    }
+
+    // Prussia `Feldkaplan only` (Holy Smoke) & Abyssinia `Holy warrior only` (Tabot)
+    const rawStipMid = profile.modelId?.trim().toLowerCase() ?? "";
+    if (/feldkaplan/i.test(s) && rawStipMid === "md_feldkaplan") {
+      continue;
+    }
+    if (/holy\s*warrior/i.test(s) && rawStipMid === "md_holywarrior") {
       continue;
     }
 
@@ -1367,6 +1752,43 @@ export function resolveEffectiveEquipmentProfile(
         kwSet.add(ak.toUpperCase());
       }
     }
+  }
+
+  // New Antioch / Prussia / Red Brigade unit-specific reduced Battlekit costs (NA p. 11, Prussia p. 25, Red Brigade p. 8)
+  const rawModelForCost = profile.modelId?.trim().toLowerCase() ?? "";
+  const baseModelForCost = resolveBaseArchetypeModelId(catalog, profile);
+  const lowEqIdForCost = eq.id.toLowerCase();
+  if (
+    lowEqIdForCost === "eq_boltactionrifle" &&
+    (baseModelForCost === "md_yeoman" ||
+      baseModelForCost === "md_prussianyeomen" ||
+      rawModelForCost === "md_yeoman" ||
+      rawModelForCost === "md_prussianyeomen")
+  ) {
+    cost = 5;
+    currency = "ducats";
+  }
+  if (
+    (lowEqIdForCost === "eq_grenades" || lowEqIdForCost === "eq_molotovcocktail") &&
+    (baseModelForCost === "md_trenchdogsoftheredbrigade" ||
+      rawModelForCost === "md_trenchdogsoftheredbrigade")
+  ) {
+    cost = 5;
+    currency = "ducats";
+  }
+  if (
+    lowEqIdForCost === "eq_molotovcocktail" &&
+    factionId === "fc_newantioch_fv_theredbrigade"
+  ) {
+    cost = 5;
+    currency = "ducats";
+  }
+  if (
+    lowEqIdForCost === "eq_greatsword" &&
+    factionId === "fc_newantioch_fv_kingdomofalbaassaultdetachment"
+  ) {
+    cost = 7;
+    currency = "ducats";
   }
 
   // Global Battlekit Keyword rules (e.g. Sloth: HEAVY -> CUMBERSOME)
@@ -1583,6 +2005,23 @@ export function validateUnitLoadout(input: {
         normText(ab) === "martial prowess"
     );
 
+  // Kingdom of Alba `Reiver Legacy` (NA p. 18): Shock Troopers can equip & use ONE 2-Handed Melee Weapon as 1-Handed
+  const hasReiverLegacy =
+    (profile.modelId?.trim().toLowerCase() ?? "") === "md_shocktrooper_alba" ||
+    (baseModelId === "md_shocktrooper" &&
+      factionId === "fc_newantioch_fv_kingdomofalbaassaultdetachment") ||
+    (profile.loadout?.abilities ?? []).some(
+      (ab) =>
+        ab.id.trim().toLowerCase() === "ab_reiverlegacy" ||
+        normText(ab.name) === "reiver legacy"
+    ) ||
+    (profile.abilities ?? []).some(
+      (ab) =>
+        ab.trim().toLowerCase() === "ab_reiverlegacy" ||
+        normText(ab) === "reiver legacy"
+    );
+  let reiverLegacy1HUsed = false;
+
   for (const item of expanded) {
     const { eq, stipulations, keywords } = item.resolved;
     const cat = eq.category.toLowerCase();
@@ -1670,7 +2109,11 @@ export function validateUnitLoadout(input: {
         if (!isBayonet) {
           totalWeaponCount += 1;
           const h = eq.hands ?? 1;
-          if (h >= 2) {
+          if (h >= 2 && hasReiverLegacy && !reiverLegacy1HUsed) {
+            // Reiver Legacy (Alba p. 18): wield one 2H Melee Weapon as a 1H Melee Weapon
+            reiverLegacy1HUsed = true;
+            melee1HHands += 1;
+          } else if (h >= 2) {
             has2HWeapon = true;
             melee2HWeapons.push({
               cumbersome: isCumbersome,
@@ -1754,6 +2197,11 @@ export function validateUnitLoadout(input: {
   if (isUnmuzzledLustYoke && (armourCount > 0 || shieldCount > 0)) {
     violations.push(
       "Lustful (unmuzzled Lust Yoke Fiend) cannot equip Armour or Shields."
+    );
+  }
+  if (isUnitUpgradePurchased(profile, "ab_berserker", catalog) && armourCount > 0) {
+    violations.push(
+      "Berserker (Éire Rangers) cannot equip Armour (Shields are allowed)."
     );
   }
 
@@ -2363,13 +2811,21 @@ export function resolveAvailableUnitEntryUpgrades(
   const out: ResolvedUnitEntryUpgradeOption[] = [];
 
   for (const def of PAID_UNIT_ENTRY_UPGRADES) {
+    const rawId = profile.modelId?.trim().toLowerCase() ?? null;
     const modelMatches = Boolean(
-      baseId && def.forBaseModelIds.includes(baseId)
+      (baseId && def.forBaseModelIds.includes(baseId)) ||
+        (rawId && def.forBaseModelIds.includes(rawId)) ||
+        (def.allowEliteInRequiredFaction &&
+          ((profile.keywords ?? []).some((k) => k.trim().toUpperCase() === "ELITE") ||
+            (resolveCatalogModel(catalog, profile.modelId)?.keywords ?? []).some(
+              (k) => k.trim().toUpperCase() === "ELITE"
+            )))
     );
     if (!modelMatches) continue;
     const equipped = isUnitUpgradePurchased(profile, def.id, catalog);
     const factionMatches =
-      !def.requiredFactionId || def.requiredFactionId === factionId;
+      (!def.requiredFactionId || def.requiredFactionId === factionId) &&
+      (!def.excludedFactionIds || !factionId || !def.excludedFactionIds.includes(factionId));
 
     if (equipped || sandboxOverride || factionMatches) {
       out.push({ def, isEquipped: equipped });
@@ -2563,6 +3019,24 @@ export function computeUnitWeregildAndStats(input: {
   );
   if (hasLeechGrip && (meleeDice === null || meleeDice < 0)) {
     meleeDice = 0;
+  }
+
+  if (
+    baseId === "md_mechanisedheavyinfantry" &&
+    factionId === "fc_newantioch_fv_kingdomofalbaassaultdetachment"
+  ) {
+    rangedDice = 0;
+    meleeDice = 1;
+  }
+  if (activeEquipIds.has("eq_anfarrowarriorscrown") && meleeDice !== null) {
+    meleeDice += 1;
+  }
+  if (
+    baseId === "md_trenchdogsoftheredbrigade" &&
+    isUnitUpgradePurchased(profile, "ab_attackdog", catalog) &&
+    meleeDice !== null
+  ) {
+    meleeDice += 1;
   }
 
   if (preserveExportedStats && profile.stats) {
@@ -2891,12 +3365,19 @@ export function validateWarbandRoster(input: {
       if (innatePowers.has(lowUp)) continue;
       if (PAID_UNIT_UPGRADE_ID_SET.has(lowUp)) {
         const pDef = PAID_UNIT_ENTRY_UPGRADES.find((d) => d.id === lowUp);
-        if (
+        const rawMid = profile.modelId?.trim().toLowerCase() ?? "";
+        const modelOk = Boolean(
           pDef &&
-          (!baseArchetype ||
-            !pDef.forBaseModelIds.includes(baseArchetype) ||
-            (pDef.requiredFactionId && pDef.requiredFactionId !== factionId))
-        ) {
+            ((baseArchetype && pDef.forBaseModelIds.includes(baseArchetype)) ||
+              (rawMid && pDef.forBaseModelIds.includes(rawMid)) ||
+              (pDef.allowEliteInRequiredFaction && unitKws.has("ELITE")))
+        );
+        const facOk = Boolean(
+          pDef &&
+            (!pDef.requiredFactionId || pDef.requiredFactionId === factionId) &&
+            (!pDef.excludedFactionIds || !pDef.excludedFactionIds.includes(factionId))
+        );
+        if (pDef && (!modelOk || !facOk)) {
           uViolations.push(`Ineligible unit upgrade "${up.name}".`);
         }
         continue;
@@ -3113,16 +3594,43 @@ export function validateWarbandRoster(input: {
     }
   }
 
-  // New Antioch Fireteam pairing cap (Compendium p. 6: up to 2 Fireteams of 2 models each)
-  if (factionId === "fc_newantioch" && fireteamCount > 0) {
-    if (fireteamCount > 4) {
+  // New Antioch & Variant Fireteam pairing caps:
+  // - Base NA & standard variants: max 2 Fireteams (4 models)
+  // - Free State of Prussia (`Expert Fireteams`, Prussia p. 11): max 3 Fireteams (6 models)
+  // - Red Brigade (`Loyal Hound`, Red Brigade p. 8): 2 base Fireteams + up to 2 dog-handler Loyal Hound Fireteams (max 8 models)
+  if (
+    factionInheritsFrom(catalog, factionId, "fc_newantioch") &&
+    fireteamCount > 0
+  ) {
+    let maxFireteams = 2;
+    let label = "New Antioch Warband";
+    if (factionId === "fc_newantioch_fv_freestateofprussia") {
+      maxFireteams = 3;
+      label = "Free State of Prussia Warband (Expert Fireteams)";
+    } else if (factionId === "fc_newantioch_fv_theredbrigade") {
+      const loyalHoundDogs = profiles.filter(
+        (p) =>
+          resolveBaseArchetypeModelId(catalog, p) === "md_trenchdogsoftheredbrigade" &&
+          isUnitUpgradePurchased(p, "ab_loyalhound", catalog)
+      ).length;
+      const loyalHoundHandlers = profiles.filter(
+        (p) =>
+          resolveBaseArchetypeModelId(catalog, p) !== "md_trenchdogsoftheredbrigade" &&
+          isUnitUpgradePurchased(p, "ab_loyalhound", catalog)
+      ).length;
+      const extraDogFireteams = Math.min(2, loyalHoundDogs, loyalHoundHandlers);
+      maxFireteams = 2 + extraDogFireteams;
+      label = "Red Brigade Warband";
+    }
+    const maxFireteamModels = maxFireteams * 2;
+    if (fireteamCount > maxFireteamModels) {
       rosterViolations.push(
-        `New Antioch Warband exceeds max 2 Fireteams / 4 FIRETEAM models (has ${fireteamCount}).`
+        `${label} exceeds max ${maxFireteams} Fireteams / ${maxFireteamModels} FIRETEAM models (has ${fireteamCount}).`
       );
     }
     if (fireteamCount % 2 !== 0) {
       rosterViolations.push(
-        `New Antioch FIRETEAM models must be paired in teams of 2 (has ${fireteamCount}).`
+        `${label} FIRETEAM models must be paired in teams of 2 (has ${fireteamCount}).`
       );
     }
   }

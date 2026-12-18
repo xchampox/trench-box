@@ -43,6 +43,7 @@ import {
   extractInitialKeywordMarkers,
   resolveCatalogModel,
 } from "../index";
+import { unitHasRedBrigadeGuardDog } from "../factions/newAntiochPassives";
 import {
   resolveBaseArchetypeModelId,
   resolveCatalogEquipmentByIdOrName,
@@ -944,10 +945,19 @@ export function createClaimNoMansLandScenario(opts?: {
           }
         }
 
+        // Red Brigade `Guard Dog` (p. 8): enemy models cannot use INFILTRATOR to deploy within 16" (even without LoS)
+        const isRedBrigadeGuardDog = unitHasRedBrigadeGuardDog(
+          ep,
+          ruleset.catalog
+        );
+        if (isRedBrigadeGuardDog) {
+          minGap = Math.max(minGap, 16.0);
+        }
+
         enemyRepelZones.push({
           unitId: ep.id,
           minGapInches: minGap,
-          checkLoS: !hasHallucinogenDisguise,
+          checkLoS: isRedBrigadeGuardDog ? false : !hasHallucinogenDisguise,
         });
       }
 

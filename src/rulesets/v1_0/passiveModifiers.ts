@@ -323,8 +323,8 @@ export function unitHasMusicalInstrumentPassive(
   const tokens = collectPassiveTokens(profile, catalog);
   return hasAnyToken(
     tokens,
-    ["eq_musicalinstrument", "ab_fanfare", "ab_angelicfanfare"],
-    ["musical instrument", "fanfare", "angelic fanfare"]
+    ["eq_musicalinstrument", "eq_carnyx", "eq_bagpipes", "ab_fanfare", "ab_angelicfanfare"],
+    ["musical instrument", "carnyx", "bagpipes", "fanfare", "angelic fanfare"]
   );
 }
 
@@ -426,6 +426,26 @@ export function unitHasTrampleAction(
     collectPassiveTokens(profile, catalog),
     ["ab_trampleaction", "ab_trample"],
     ["trample", "trample action"]
+  );
+}
+
+/**
+ * Shared v1.1 `Gunslinger` Skill predicate (Rulebook p. 56; Red Brigade Lieutenant +5D):
+ * - All weapons with the `PISTOL` keyword gain `ASSAULT` and `IGNORE OFF-HAND WEAPON`.
+ * - When equipped with 2 `PISTOL` weapons, may take a `Shoot ACTION` with one and then
+ *   immediately take a `Shoot ACTION` with the other.
+ */
+export function unitHasGunslinger(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  if (isUnitUpgradePurchased(profile, "ab_gunslinger", catalog)) {
+    return true;
+  }
+  return hasAnyToken(
+    collectPassiveTokens(profile, catalog),
+    ["sk_gunslinger", "ab_gunslinger", "up_gunslinger"],
+    ["gunslinger"]
   );
 }
 

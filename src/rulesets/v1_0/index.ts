@@ -656,6 +656,7 @@ export const LEGACY_EQUIPMENT_ID_ALIASES: Readonly<Record<string, string>> = {
   eq_masterworksjezzail: "eq_masterworkjezzail",
   eq_supremepontiffcrucifix: "eq_supremepontiffscrucifix",
   eq_serpent_assault_gun: "eq_serpentassaultgun",
+  eq_engineerbodyarmourandashovelthathastheinnatekeyword: "eq_engineerbodyarmour",
 };
 
 export const LEGACY_INJURY_ID_ALIASES: Readonly<Record<string, string>> = {
@@ -680,6 +681,8 @@ export const LEGACY_ABILITY_ID_ALIASES: Readonly<Record<string, string>> = {
   ab_ammunitionsacrament: "ab_ammunitionsacramentaction",
   ab_theammunitionsacrement: "ab_ammunitionsacramentaction",
   ab_ariseandbehealedaction: "ab_ariseandbehealed",
+  ab_awayserpents: "ab_awayserpentsaction",
+  ab_blessedpsalm: "ab_blessedpsalmaction",
   ab_devourtheguilty: "ab_devourtheguiltyaction",
   ab_divinejudgement: "ab_divinejudgementaction",
   ab_elementalchange: "ab_elementalchangeaction",
@@ -698,6 +701,7 @@ export const LEGACY_ABILITY_ID_ALIASES: Readonly<Record<string, string>> = {
   ab_minesetting: "ab_setmineaction",
   ab_setmine: "ab_setmineaction",
   ab_motherscall: "ab_motherscallaction",
+  ab_onwardschristiansoldiers: "ab_onwardchristiansoldiers",
   ab_parasitictick: "ab_parasitehost",
   ab_puppetmaster: "ab_puppetmasteraction",
   ab_ravenousinfection: "ab_ravenousinfectionaction",
@@ -1817,3 +1821,4 @@ export * from "./passiveModifiers";
 export * from "./factions/courtPassives";
 export * from "./factions/blackGrailPassives";
 export * from "./factions/ironSultanatePassives";
+export * from "./factions/newAntiochPassives";

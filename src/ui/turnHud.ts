@@ -31,11 +31,14 @@ import type {
 } from "../engine/types";
 import {
   collectUnitTraitTokens,
+  findBlockingEnemyGuardDogForInfiltrator,
   generateVerifiedBattlefield,
   getScenarioDescriptor,
   getSideController,
   isSideAiControlled,
   resolveBaseArchetypeModelId,
+  unitCarriesHolySmoke,
+  unitCarriesHolyWaterOfLalibela,
 } from "../rulesets/v1_0";
 import type { ToastTone } from "./rightSidebar";
 
@@ -248,6 +251,21 @@ export class TurnHud {
       this.callbacks.onToast(check.reason, "error");
       return true;
     }
+    if (prof && cls?.isInfiltrator && !state.activeActivation?.refereeOverride) {
+      const guardDogBlock = findBlockingEnemyGuardDogForInfiltrator(
+        state,
+        ruleset,
+        prof,
+        { x: targetPoint.x, y: targetPoint.y, z: 0, rot }
+      );
+      if (guardDogBlock) {
+        this.callbacks.onToast(
+          `Blocked by enemy Guard Dog [${guardDogBlock.code}] (${guardDogBlock.gapInches.toFixed(1)}" < 16" exclusion).`,
+          "error"
+        );
+        return true;
+      }
+    }
 
     this.store.setHoveredDeployUnitId(null);
     this.store.applyMatchStateMutation((draft) => {
@@ -259,6 +277,18 @@ export class TurnHud {
         useNormalFallback,
       });
       if (res.ok && prof) {
+        const depU = draft.units[unitId];
+        if (depU) {
+          if (unitCarriesHolySmoke(prof, ruleset.catalog) && !depU.flags.includes("holy_smoke")) {
+            depU.flags = [...depU.flags, "holy_smoke"];
+          }
+          if (
+            unitCarriesHolyWaterOfLalibela(prof, ruleset.catalog) &&
+            !depU.flags.includes("holy_water_lalibela")
+          ) {
+            depU.flags = [...depU.flags, "holy_water_lalibela"];
+          }
+        }
         draft.actionLog = [
           ...(draft.actionLog ?? []),
           {
@@ -490,6 +520,17 @@ export class TurnHud {
           });
           if (!res.ok) continue;
           if (
+            isInfilUnit &&
+            findBlockingEnemyGuardDogForInfiltrator(
+              state,
+              ruleset,
+              unit,
+              { x: gx, y: cy, z: 0, rot: res.rot }
+            )
+          ) {
+            continue;
+          }
+          if (
             avoidDangerous &&
             doesFootprintTouchDangerousTerrain(
               { center: { x: gx, y: cy }, rot: res.rot, base: unit.base },
@@ -524,6 +565,18 @@ export class TurnHud {
         useNormalFallback,
       });
       if (res.ok) {
+        const depU = draft.units[unit.id];
+        if (depU) {
+          if (unitCarriesHolySmoke(unit, ruleset.catalog) && !depU.flags.includes("holy_smoke")) {
+            depU.flags = [...depU.flags, "holy_smoke"];
+          }
+          if (
+            unitCarriesHolyWaterOfLalibela(unit, ruleset.catalog) &&
+            !depU.flags.includes("holy_water_lalibela")
+          ) {
+            depU.flags = [...depU.flags, "holy_water_lalibela"];
+          }
+        }
         draft.actionLog = [
           ...(draft.actionLog ?? []),
           {
@@ -1807,11 +1860,29 @@ export class TurnHud {
         this.store.clearCanvasPickMode();
         let placedCount = 0;
         this.store.applyMatchStateMutation((draft) => {
-          placedCount = autoDeployRemainingUnits(
+          const placedIds = autoDeployRemainingUnits(
             draft,
             ruleset,
             descriptor
-          ).length;
+          );
+          placedCount = placedIds.length;
+          for (const pid of placedIds) {
+            const du = draft.units[pid];
+            const dp =
+              draft.rosters.south.profiles.find((u) => u.id === pid) ??
+              draft.rosters.north.profiles.find((u) => u.id === pid);
+            if (du && dp) {
+              if (unitCarriesHolySmoke(dp, ruleset.catalog) && !du.flags.includes("holy_smoke")) {
+                du.flags = [...du.flags, "holy_smoke"];
+              }
+              if (
+                unitCarriesHolyWaterOfLalibela(dp, ruleset.catalog) &&
+                !du.flags.includes("holy_water_lalibela")
+              ) {
+                du.flags = [...du.flags, "holy_water_lalibela"];
+              }
+            }
+          }
           draft.actionLog = [
             ...(draft.actionLog ?? []),
             {

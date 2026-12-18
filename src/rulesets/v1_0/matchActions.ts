@@ -8,6 +8,7 @@ import {
   measureBaseEdgeGap2D,
   measureBaseEdgeGap3D,
   normalizeDegrees,
+  pointInPolygon,
   resolveNonOverlappingPosition,
   roundCoord,
   type UnitFootprint3D,
@@ -91,16 +92,36 @@ import {
   LEFT_HAND_PATH_SPELL_ID,
   validateLeftHandPathDestination,
 } from "./leftHandPathRules";
-import { evaluateCourtStartOfTurnTicks } from "./factions/courtPassives";
+import {
+  evaluateCourtStartOfTurnTicks,
+  findOpposingDisturbingPresenceWarlock,
+} from "./factions/courtPassives";
 import {
   evaluateBlackGrailRetreatMarkers,
   isEnemyBlockedFromFreeStrikeByUnstoppable,
 } from "./factions/blackGrailPassives";
-import { findOpposingBannerOfDesertWindBearer } from "./factions/ironSultanatePassives";
 import {
   findEngagedAnqaBirdBearer,
+  findOpposingBannerOfDesertWindBearer,
   findPinningEnemyLionOfJabir,
 } from "./factions/ironSultanatePassives";
+import {
+  evaluateNewAntiochSpecialActionRollBonus,
+  findBlockingEnemyGuardDogForInfiltrator,
+  findLiveFriendlyTabotBearers,
+  unitCarriesHolySmoke,
+  unitCarriesHolyWaterOfLalibela,
+  unitHasAriseAndBeHealedAction,
+  unitHasAwaySerpentsAction,
+  unitHasBlessedPsalmAction,
+  unitHasEireBerserker,
+  unitHasFortifyAction,
+  unitHasGodIsWithUsAction,
+  unitHasMediKit,
+  unitHasSniperAimAction,
+  unitHasSupremePontiffsCrucifix,
+  type NewAntiochSpecialActionId,
+} from "./factions/newAntiochPassives";
 import { getScenarioDescriptor } from "./scenarios/claimNoMansLand";
 import {
   checkDivingChargeEligibility,
@@ -156,6 +177,8 @@ export type MatchActionPacket =
       rot?: number;
       useNormalFallback?: boolean;
       useMartyrdomPills?: boolean;
+      useHolySmoke?: boolean;
+      useHolyWater?: boolean;
     }
   | { type: "auto_deploy_remaining"; side: Side }
   | { type: "morphean_mind_decision"; side: Side; giveInitiative: boolean; lockedEnemyUnitId?: string | null }
@@ -249,6 +272,20 @@ export type MatchActionPacket =
       bowOfLetheMode?: "injury_dice" | "ignore_armour";
       scatterAngleDeg?: number;
     }
+  | {
+      type: "unit_special_action";
+      side: Side;
+      unitId: string;
+      actionId: NewAntiochSpecialActionId;
+      targetUnitId?: string | null;
+      treatMode?: "remove_blood" | "stand_up";
+      attackerBlessingSpent?: number;
+      attackerBloodSpentByOpponent?: number;
+      manualActionDiceMod?: number;
+      manualActionDice?: number[];
+      manualD3Roll?: number;
+      useUnholyTrinketOnFail?: boolean;
+    }
   | { type: "end_activation"; side: Side; unitId: string }
   | { type: "end_turn"; side: Side };
 
@@ -296,6 +333,13 @@ function makeReactionId(draft: MatchState, kind: string): string {
 function adjustMarker(draft: MatchState, ruleset: RulesetConstants, unitId: string, markerId: string, delta: number): void {
   const u = draft.units[unitId];
   if (!delta || !u) return;
+  // Éire Rangers `Berserker`: BLOOD MARKERS are never placed on the model from any source
+  if (markerId === "blood" && delta > 0) {
+    const p = findProfile(draft, unitId);
+    if (p && unitHasEireBerserker(p, ruleset.catalog)) {
+      return;
+    }
+  }
   const max = ruleset.markerTypes.find((m) => m.id === markerId)?.max ?? 6;
   const next = Math.max(0, Math.min(max, Math.round((u.markers[markerId] ?? 0) + delta)));
   if (next <= 0) delete u.markers[markerId];
@@ -509,6 +553,9 @@ function applySingleUnitDelta(draft: MatchState, ruleset: RulesetConstants, delt
     u.y = targetY;
     u.z = targetZ;
     snapNonOverlappingSafe(draft, ruleset, delta.unitId, prev);
+    if (Math.hypot(u.x - prev.x, u.y - prev.y, u.z - prev.z) > 1e-4) {
+      u.flags = u.flags.filter((f) => f !== "fortified");
+    }
   }
 }
 
@@ -756,6 +803,11 @@ function commitCombatPlanWithInterrupts(input: {
       const attackerU = draft.units[attackerId];
       if (
         plan.endsAttackerActivationReason === "RISKY Success Roll failed" &&
+        unitHasSupremePontiffsCrucifix(attackerProf, ruleset.catalog)
+      ) {
+        // Supreme Pontiff's Crucifix (Papal States p. 16): failed Risky rolls do not end Activation
+      } else if (
+        plan.endsAttackerActivationReason === "RISKY Success Roll failed" &&
         input.useUnholyTrinketOnFail &&
         unitHasUnholyTrinket(attackerProf, attackerU, ruleset.catalog)
       ) {
@@ -950,7 +1002,51 @@ export function applyMatchAction(
       return succeed(cleanPacket.swapSides ? "Swapped sides and began Deployment." : "Kept sides and began Deployment.");
 
     case "deploy_unit": {
+      // Red Brigade `Guard Dog` (p. 8): enforce 16" enemy INFILTRATOR exclusion in BOTH normal & special modes
+      const depProf = findProfile(draft, cleanPacket.unitId);
+      if (depProf && draft.scenarioState?.deployment?.wave === "infiltrator") {
+        const ownDz = draft.deploymentZones.find((dz) => dz.side === depProf.side);
+        const insideOwnDz = Boolean(
+          ownDz &&
+            pointInPolygon(
+              { x: roundCoord(cleanPacket.x), y: roundCoord(cleanPacket.y) },
+              ownDz.points
+            )
+        );
+        if (!insideOwnDz) {
+          const blockingDog = findBlockingEnemyGuardDogForInfiltrator(
+            draft,
+            ruleset,
+            depProf,
+            {
+              x: roundCoord(cleanPacket.x),
+              y: roundCoord(cleanPacket.y),
+              z: roundCoord(cleanPacket.z ?? 0),
+              rot: roundCoord(cleanPacket.rot ?? 0),
+            }
+          );
+          if (blockingDog) {
+            return fail(
+              `Cannot use INFILTRATOR to deploy within 16.0" of enemy Guard Dog [${blockingDog.code}] (${blockingDog.gapInches}").`
+            );
+          }
+        }
+      }
+
       const res = deployUnitFromBench(draft, ruleset, descriptor, cleanPacket);
+      if (res.ok && depProf && draft.units[depProf.id]) {
+        const du = draft.units[depProf.id];
+        if (unitCarriesHolySmoke(depProf, ruleset.catalog)) {
+          const useSmoke = cleanPacket.useHolySmoke ?? true;
+          const flag = useSmoke ? "holy_smoke" : "holy_smoke_declined";
+          if (!du.flags.includes(flag)) du.flags.push(flag);
+        }
+        if (unitCarriesHolyWaterOfLalibela(depProf, ruleset.catalog)) {
+          const useWater = cleanPacket.useHolyWater ?? true;
+          const flag = useWater ? "holy_water_lalibela" : "holy_water_declined";
+          if (!du.flags.includes(flag)) du.flags.push(flag);
+        }
+      }
       if (res.ok && draft.scenarioState?.phase === "initiative") {
         if (applyCourtStartOfTurnTicksToDraft(draft, ruleset) > 0) {
           hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
@@ -962,6 +1058,20 @@ export function applyMatchAction(
     case "auto_deploy_remaining": {
       if (draft.scenarioState?.phase !== "deployment") return fail("Not in deployment phase.");
       const placed = autoDeployRemainingUnits(draft, ruleset, descriptor);
+      for (const uid of placed) {
+        const dp = findProfile(draft, uid);
+        const du = draft.units[uid];
+        if (!dp || !du) continue;
+        if (unitCarriesHolySmoke(dp, ruleset.catalog) && !du.flags.includes("holy_smoke")) {
+          du.flags.push("holy_smoke");
+        }
+        if (
+          unitCarriesHolyWaterOfLalibela(dp, ruleset.catalog) &&
+          !du.flags.includes("holy_water_lalibela")
+        ) {
+          du.flags.push("holy_water_lalibela");
+        }
+      }
       if (placed.length > 0 && (draft.scenarioState?.phase as string) === "initiative") {
         if (applyCourtStartOfTurnTicksToDraft(draft, ruleset) > 0) {
           hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
@@ -1207,6 +1317,9 @@ export function applyMatchAction(
         act.dashStartPose = { x: roundCoord(u.x), y: roundCoord(u.y), rot: roundCoord(normalizeDegrees(u.rot)) };
         return succeed(`[${p.code}] passed Dash (${act.dashAllowanceInches}").`);
       }
+      if (unitHasSupremePontiffsCrucifix(p, ruleset.catalog)) {
+        return succeed(`[${p.code}] failed Risky Dash, but Supreme Pontiff's Crucifix keeps Activation open.`);
+      }
       if (cleanPacket.useUnholyTrinketOnFail && unitHasUnholyTrinket(p, u, ruleset.catalog)) {
         u.flags.push("unholy_trinket_spent");
         return succeed(`[${p.code}] failed Dash but spent Unholy Trinket.`);
@@ -1389,6 +1502,9 @@ export function applyMatchAction(
             u.z = roundCoord(clRes.relocateTo.z);
             snapNonOverlappingSafe(draft, ruleset, p.id, prevPos);
           }
+          if (unitHasSupremePontiffsCrucifix(p, ruleset.catalog)) {
+            return succeed(`[${p.code}] failed Risky Climb, but Supreme Pontiff's Crucifix keeps Activation open.`);
+          }
           if (cleanPacket.useUnholyTrinketOnFail && unitHasUnholyTrinket(p, u, ruleset.catalog)) {
             u.flags.push("unholy_trinket_spent");
             return succeed(`[${p.code}] failed Climb but spent Unholy Trinket.`);
@@ -1418,7 +1534,7 @@ export function applyMatchAction(
       const disp3D = Math.hypot(u.x - prevPos.x, u.y - prevPos.y, u.z - prevPos.z);
       if (disp3D < 0.02) return fail('Move produced <0.02" displacement.');
 
-      u.flags = u.flags.filter((f) => f !== "dug_in");
+      u.flags = u.flags.filter((f) => f !== "dug_in" && f !== "fortified");
       const spent = roundCoord(Math.max(0.01, evalPath.clampedEffectiveDist));
       if (mode === "dash") {
         act.dashUsedInches = roundCoord(usedBefore + spent);
@@ -1683,7 +1799,7 @@ export function applyMatchAction(
       u.y = destCheck.destPos.y;
       u.z = destCheck.destPos.z;
       u.rot = nextRot;
-      u.flags = u.flags.filter((f) => f !== "dug_in");
+      u.flags = u.flags.filter((f) => f !== "dug_in" && f !== "fortified");
       for (const marker of draft.scenarioMarkers) {
         if (marker.carriedByUnitId === p.id) {
           marker.x = u.x;
@@ -1894,7 +2010,7 @@ export function applyMatchAction(
           u.y = roundCoord(fallSpec.pos.y);
           u.z = roundCoord(fallSpec.z);
           snapNonOverlappingSafe(draft, ruleset, jumperId, prev);
-          u.flags = u.flags.filter((f) => f !== "dug_in");
+          u.flags = u.flags.filter((f) => f !== "dug_in" && f !== "fortified");
         }
         if (fallRes) applySingleUnitDelta(draft, ruleset, { unitId: jumperId, markerDeltas: fallRes.markerDeltas, addFlags: fallRes.addFlags, removeFlags: fallRes.removeFlags });
         if (jumperProf) finishActiveActivation(draft, ruleset, descriptor, jumperProf.side);
@@ -2050,6 +2166,283 @@ export function applyMatchAction(
       }
 
       return fail(`Unhandled reaction kind "${rx.kind}".`);
+    }
+
+    case "unit_special_action": {
+      const act = draft.activeActivation;
+      if (!act || act.unitId !== cleanPacket.unitId) return fail("Unit is not active.");
+      const p = findProfile(draft, act.unitId);
+      const u = draft.units[act.unitId];
+      if (!p || !u || isUnitNonBlocking(u, ruleset.statusFlags)) {
+        return fail("Active unit unavailable.");
+      }
+      if (act.dashFailedEndPending || act.reloadEndPending) {
+        return fail("Activation has already ended.");
+      }
+      const actionId = cleanPacket.actionId;
+      const usedKey = `special_action:${actionId}`;
+      if (act.appliedTriggers.includes(usedKey)) {
+        return fail(`Special action "${actionId}" already taken this Activation.`);
+      }
+
+      const measureGap = (
+        pA: UnitProfile,
+        uA: { x: number; y: number; z: number; rot: number },
+        pB: UnitProfile,
+        uB: { x: number; y: number; z: number; rot: number }
+      ): number => {
+        if (pA.id === pB.id) return 0;
+        const g2 = measureBaseEdgeGap2D(
+          { center: { x: uA.x, y: uA.y }, rot: uA.rot, base: pA.base },
+          { center: { x: uB.x, y: uB.y }, rot: uB.rot, base: pB.base }
+        ).gap2D;
+        return measureBaseEdgeGap3D(g2, uA.z, uB.z);
+      };
+
+      const targetId = cleanPacket.targetUnitId ?? p.id;
+      const targetP = findProfile(draft, targetId);
+      const targetU = targetP ? draft.units[targetP.id] : undefined;
+
+      // Eligibility & range validation per special ACTION
+      if (actionId === "aim") {
+        if (!unitHasSniperAimAction(p, ruleset.catalog)) {
+          return fail("Unit does not have Aim ACTION.");
+        }
+      } else if (actionId === "god_is_with_us") {
+        if (!unitHasGodIsWithUsAction(draft, ruleset.catalog, p)) {
+          return fail("Unit does not have God is With Us! ACTION.");
+        }
+        if (!targetP || !targetU || targetP.side !== p.side || isUnitNonBlocking(targetU, ruleset.statusFlags)) {
+          return fail("God is With Us! requires a live friendly target.");
+        }
+        if (measureGap(p, u, targetP, targetU) > 6.0 + 1e-4) {
+          return fail('God is With Us! target must be within 6".');
+        }
+      } else if (actionId === "fortify") {
+        if (!unitHasFortifyAction(p, ruleset.catalog)) {
+          return fail("Unit does not have Fortify ACTION.");
+        }
+      } else if (actionId === "treat") {
+        if (!unitHasMediKit(p, ruleset.catalog)) {
+          return fail("Unit does not have a Medi-kit for Treat ACTION.");
+        }
+        if (!targetP || !targetU || targetP.side !== p.side || isUnitNonBlocking(targetU, ruleset.statusFlags)) {
+          return fail('Treat ACTION requires self or a live friendly model within 1".');
+        }
+        if (measureGap(p, u, targetP, targetU) > 1.0 + 1e-4) {
+          return fail('Treat ACTION target must be within 1".');
+        }
+      } else if (actionId === "blessed_psalm") {
+        if (!unitHasBlessedPsalmAction(draft, ruleset.catalog, p)) {
+          return fail("Unit does not have Blessed Psalm ACTION.");
+        }
+        if ((u.markers.blessing ?? 0) < 1) {
+          return fail("Blessed Psalm requires at least 1 BLESSING MARKER on the Holy Warrior.");
+        }
+        if (!targetP || !targetU || targetP.side !== p.side || targetP.id === p.id || isUnitNonBlocking(targetU, ruleset.statusFlags)) {
+          return fail("Blessed Psalm requires another live friendly target.");
+        }
+      } else if (actionId === "arise_and_be_healed") {
+        if (!unitHasAriseAndBeHealedAction(draft, ruleset.catalog, p)) {
+          return fail("Unit does not have Arise and be Healed! ACTION.");
+        }
+        if (!targetP || !targetU || targetP.side !== p.side || isUnitNonBlocking(targetU, ruleset.statusFlags)) {
+          return fail('Arise and be Healed! requires self or a live friendly model within 3".');
+        }
+        if (measureGap(p, u, targetP, targetU) > 3.0 + 1e-4) {
+          return fail('Arise and be Healed! target must be within 3".');
+        }
+      } else if (actionId === "away_serpents") {
+        if (!unitHasAwaySerpentsAction(draft, ruleset.catalog, p)) {
+          return fail("Unit does not have Away Serpents! ACTION.");
+        }
+        if (!targetP || !targetU || targetP.side === p.side || isUnitNonBlocking(targetU, ruleset.statusFlags)) {
+          return fail('Away Serpents! requires a live enemy model within 12".');
+        }
+        if (measureGap(p, u, targetP, targetU) > 12.0 + 1e-4) {
+          return fail('Away Serpents! target must be within 12".');
+        }
+      }
+
+      if (
+        !act.appliedTriggers.includes("first_action_charge") &&
+        !act.appliedTriggers.includes("first_action_non_charge")
+      ) {
+        act.appliedTriggers.push("first_action_non_charge");
+      }
+      act.appliedTriggers.push(usedKey);
+
+      const bonus = evaluateNewAntiochSpecialActionRollBonus({
+        state: draft,
+        ruleset,
+        actorProfile: p,
+        actorState: u,
+        actionId,
+        targetProfile: targetP ?? null,
+      });
+
+      let passed = true;
+      if (bonus.requiresRoll) {
+        if (act.charmOfAcediaPending) {
+          act.charmOfAcediaPending = false;
+          passed = true;
+        } else {
+          const bless = Math.max(
+            0,
+            Math.min(u.markers.blessing ?? 0, Math.round(cleanPacket.attackerBlessingSpent ?? 0))
+          );
+          if (bless > 0) adjustMarker(draft, ruleset, p.id, "blessing", -bless);
+          const oppBlood = Math.max(
+            0,
+            Math.min(u.markers.blood ?? 0, Math.round(cleanPacket.attackerBloodSpentByOpponent ?? 0))
+          );
+          if (oppBlood > 0) adjustMarker(draft, ruleset, p.id, "blood", -oppBlood);
+          let diceMod = bonus.diceMod + bless - oppBlood + Math.round(cleanPacket.manualActionDiceMod ?? 0);
+          if (u.flags.includes("shell_shocked")) diceMod -= 1;
+          if (u.flags.includes("down")) diceMod -= 1;
+
+          const rng = nextDeterministicMatchRng(draft, `special_${actionId}_${p.id}`);
+          let manualIdx = 0;
+          const effRng =
+            cleanPacket.manualActionDice && cleanPacket.manualActionDice.length > 0
+              ? () => {
+                  const d = cleanPacket.manualActionDice![manualIdx++];
+                  if (typeof d === "number" && d >= 1 && d <= 6) {
+                    return (Math.round(d) - 0.5) / 6;
+                  }
+                  return rng();
+                }
+              : rng;
+          const entry = rollDicePool({
+            rulesetDice: ruleset.dice,
+            mode: "action",
+            diceMod,
+            turn: draft.turn,
+            actorLabel: `[${p.code}] ${actionId}`,
+            rng: effRng,
+          });
+          draft.rollLog = [entry, ...draft.rollLog].slice(0, 30);
+          passed = entry.outcome !== "FAIL";
+        }
+      }
+
+      if (!passed) {
+        if (unitHasSupremePontiffsCrucifix(p, ruleset.catalog)) {
+          return succeed(`[${p.code}] failed Risky ${actionId}, but Supreme Pontiff's Crucifix keeps Activation open.`);
+        }
+        if (cleanPacket.useUnholyTrinketOnFail && unitHasUnholyTrinket(p, u, ruleset.catalog)) {
+          u.flags.push("unholy_trinket_spent");
+          return succeed(`[${p.code}] failed Risky ${actionId} but spent Unholy Trinket.`);
+        }
+        finishActiveActivation(draft, ruleset, descriptor, p.side);
+        return succeed(`[${p.code}] failed Risky ${actionId} — Activation ended.`);
+      }
+
+      const awardTabotBlessings = () => {
+        for (const bearer of findLiveFriendlyTabotBearers(draft, ruleset, p.side)) {
+          adjustMarker(draft, ruleset, bearer.id, "blessing", 1);
+        }
+      };
+
+      if (actionId === "aim") {
+        if (!act.appliedTriggers.includes("sniper_aim_active")) {
+          act.appliedTriggers.push("sniper_aim_active");
+        }
+        return succeed(`[${p.code}] succeeded Aim ACTION (+2D Ranged for rest of Activation).`);
+      }
+
+      if (actionId === "god_is_with_us" && targetP) {
+        adjustMarker(draft, ruleset, targetP.id, "blessing", 1);
+        hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
+        return succeed(`[${p.code}] God is With Us! (+1 BLESSING MARKER on [${targetP.code}]).`);
+      }
+
+      if (actionId === "fortify") {
+        if (!u.flags.includes("fortified")) u.flags.push("fortified");
+        hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
+        return succeed(`[${p.code}] succeeded Fortify ACTION (COVER until moving).`);
+      }
+
+      if (actionId === "treat" && targetP && targetU) {
+        const modeChoice =
+          cleanPacket.treatMode ??
+          (targetU.flags.includes("down") && targetP.id !== p.id && (targetU.markers.blood ?? 0) === 0
+            ? "stand_up"
+            : "remove_blood");
+        if (modeChoice === "stand_up") {
+          targetU.flags = targetU.flags.filter((f) => f !== "down");
+          hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
+          return succeed(`[${p.code}] Treat ACTION stood up [${targetP.code}].`);
+        }
+        const bloodBlocked = Boolean(findOpposingDisturbingPresenceWarlock(draft, ruleset, targetP.id));
+        const curBlood = targetU.markers.blood ?? 0;
+        const removed = !bloodBlocked && curBlood > 0 ? 1 : 0;
+        if (removed > 0) {
+          adjustMarker(draft, ruleset, targetP.id, "blood", -removed);
+          awardTabotBlessings();
+        }
+        hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
+        return succeed(
+          removed > 0
+            ? `[${p.code}] Treat ACTION removed 1 BLOOD MARKER from [${targetP.code}].`
+            : `[${p.code}] Treat ACTION succeeded (0 Blood removed from [${targetP.code}]).`
+        );
+      }
+
+      if (actionId === "blessed_psalm" && targetP) {
+        adjustMarker(draft, ruleset, p.id, "blessing", -1);
+        adjustMarker(draft, ruleset, targetP.id, "blessing", 1);
+        hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
+        return succeed(`[${p.code}] Blessed Psalm transferred 1 BLESSING MARKER to [${targetP.code}].`);
+      }
+
+      if (actionId === "arise_and_be_healed" && targetP && targetU) {
+        targetU.flags = targetU.flags.filter((f) => f !== "down");
+        if (targetP.id === p.id && act.beganActivationDown) {
+          act.downDecision = "stood_free";
+          act.stoodUpFromDown = false;
+          act.moveAllowanceInches = computeStandardMoveAllowance(p, false, false, ruleset.catalog, draft, ruleset);
+          act.dashAllowanceInches = computeDashMoveAllowance(p, ruleset, false, draft.rosters[p.side].faction, false, draft);
+        }
+        const rng = nextDeterministicMatchRng(draft, `arise_d3_${p.id}`);
+        const d3 =
+          typeof cleanPacket.manualD3Roll === "number" && Number.isFinite(cleanPacket.manualD3Roll)
+            ? Math.max(1, Math.min(3, Math.round(cleanPacket.manualD3Roll)))
+            : Math.ceil(rollD6WithRng(rng) / 2);
+        const bloodBlocked = Boolean(findOpposingDisturbingPresenceWarlock(draft, ruleset, targetP.id));
+        let remaining = d3;
+        let totalRemoved = 0;
+        const curInf = targetU.markers.infection ?? 0;
+        if (curInf > 0 && remaining > 0) {
+          const takeInf = Math.min(curInf, remaining);
+          adjustMarker(draft, ruleset, targetP.id, "infection", -takeInf);
+          remaining -= takeInf;
+          totalRemoved += takeInf;
+        }
+        const curBlood = targetU.markers.blood ?? 0;
+        if (!bloodBlocked && curBlood > 0 && remaining > 0) {
+          const takeBlood = Math.min(curBlood, remaining);
+          adjustMarker(draft, ruleset, targetP.id, "blood", -takeBlood);
+          remaining -= takeBlood;
+          totalRemoved += takeBlood;
+        }
+        if (totalRemoved > 0) {
+          awardTabotBlessings();
+        }
+        hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
+        return succeed(
+          `[${p.code}] Arise and be Healed! stood [${targetP.code}] up & removed ${totalRemoved} marker(s) (D3=${d3}).`
+        );
+      }
+
+      if (actionId === "away_serpents" && targetP && targetU) {
+        if (!targetU.flags.includes("down")) targetU.flags.push("down");
+        targetU.flags = targetU.flags.filter((f) => f !== "dug_in" && f !== "fortified");
+        hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
+        return succeed(`[${p.code}] Away Serpents! knocked [${targetP.code}] Down.`);
+      }
+
+      return fail(`Unsupported special action "${actionId}".`);
     }
 
     case "end_activation": {
