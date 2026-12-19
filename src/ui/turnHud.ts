@@ -1,5 +1,5 @@
 import { describeDicePool } from "../engine/dice";
-import { isUnitNonBlocking } from "../engine/geometry";
+import { isUnitNonBlocking, pointInPolygon } from "../engine/geometry";
 import {
   applyMorpheanMindDecision,
   autoDeployRemainingUnits,
@@ -31,7 +31,7 @@ import type {
 } from "../engine/types";
 import {
   collectUnitTraitTokens,
-  findBlockingEnemyGuardDogForInfiltrator,
+  findBlockingEnemyInfiltratorExclusion16,
   generateVerifiedBattlefield,
   getScenarioDescriptor,
   getSideController,
@@ -39,6 +39,7 @@ import {
   resolveBaseArchetypeModelId,
   unitCarriesHolySmoke,
   unitCarriesHolyWaterOfLalibela,
+  unitHasRedBrigadeGuardDog,
 } from "../rulesets/v1_0";
 import type { ToastTone } from "./rightSidebar";
 
@@ -252,18 +253,25 @@ export class TurnHud {
       return true;
     }
     if (prof && cls?.isInfiltrator && !state.activeActivation?.refereeOverride) {
-      const guardDogBlock = findBlockingEnemyGuardDogForInfiltrator(
-        state,
-        ruleset,
-        prof,
-        { x: targetPoint.x, y: targetPoint.y, z: 0, rot }
+      const ownDz = state.deploymentZones.find((dz) => dz.side === prof.side);
+      const insideOwnDz = Boolean(
+        ownDz && pointInPolygon({ x: targetPoint.x, y: targetPoint.y }, ownDz.points)
       );
-      if (guardDogBlock) {
-        this.callbacks.onToast(
-          `Blocked by enemy Guard Dog [${guardDogBlock.code}] (${guardDogBlock.gapInches.toFixed(1)}" < 16" exclusion).`,
-          "error"
+      if (!insideOwnDz) {
+        const block16 = findBlockingEnemyInfiltratorExclusion16(
+          state,
+          ruleset,
+          prof,
+          { x: targetPoint.x, y: targetPoint.y, z: 0, rot },
+          (ep, cat) => (unitHasRedBrigadeGuardDog(ep, cat) ? "Guard Dog" : null)
         );
-        return true;
+        if (block16) {
+          this.callbacks.onToast(
+            `Blocked by enemy ${block16.sourceLabel} [${block16.code}] (${block16.gapInches.toFixed(1)}" < 16" exclusion).`,
+            "error"
+          );
+          return true;
+        }
       }
     }
 
@@ -519,13 +527,18 @@ export class TurnHud {
             useNormalFallback,
           });
           if (!res.ok) continue;
+          const insideOwnDz = Boolean(
+            ownDz && pointInPolygon({ x: gx, y: cy }, ownDz.points)
+          );
           if (
             isInfilUnit &&
-            findBlockingEnemyGuardDogForInfiltrator(
+            !insideOwnDz &&
+            findBlockingEnemyInfiltratorExclusion16(
               state,
               ruleset,
               unit,
-              { x: gx, y: cy, z: 0, rot: res.rot }
+              { x: gx, y: cy, z: 0, rot: res.rot },
+              (ep, cat) => (unitHasRedBrigadeGuardDog(ep, cat) ? "Guard Dog" : null)
             )
           ) {
             continue;

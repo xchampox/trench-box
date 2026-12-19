@@ -61,11 +61,9 @@ import {
   getEngagedOpposingUnits,
   getFriendlyTortureTargets,
   getSideCritThreshold,
-  isWithinOpposingChoristerAura,
   planFrontlineFirstSinDeductions,
   unitHasShroudOfBalak,
   unitHasSlothful,
-  unitNegatesFire,
   validateSinDeductions,
 } from "./activationRules";
 import { factionInheritsFrom, resolveCatalogModel } from "./index";
@@ -177,6 +175,22 @@ import {
   unitHasReiverLegacy,
   unitHasSupremePontiffsCrucifix,
 } from "./factions/newAntiochPassives";
+import {
+  evaluateHereticAttackActionModifiers,
+  evaluateHereticInjuryModifiers,
+  findDarkBlessingRecipient,
+  findFriendlyArmourOfCobarBearers,
+  findHellboundSoulContractVictims,
+  findOpposingDreadHarmonyBearer,
+  findOpposingUnholyHymnsBearer,
+  getTankPalanquinVirtualElevationBonus,
+  HIDDEN_STEALTH_FLAG,
+  isUnitCurrentlyHiddenOrFaded,
+  shouldTriggerChosenSonsTough,
+  unitHasAbyssalArmourWaterCover,
+  unitHasCoinHammerWeapon,
+  unitHasTheMarkOfCain,
+} from "./factions/hereticLegionPassives";
 
 /* ============================================================================
  * Keyword Parsing & Unit Lookup Helpers
@@ -281,6 +295,7 @@ export interface ParsedWeaponKeywords {
   hasDeadly: boolean;
   hasIgnoreCover: boolean;
   hasIgnoreLongRange: boolean;
+  hasIgnoreElevatedPosition: boolean;
   hasIgnoreArmour: boolean;
   hasIgnoreOffHand: boolean;
   armourPiercingCount: number;
@@ -314,6 +329,7 @@ export function parseWeaponKeywords(
   let hasDeadly = false;
   let hasIgnoreCover = false;
   let hasIgnoreLongRange = false;
+  let hasIgnoreElevatedPosition = false;
   let hasIgnoreArmour = false;
   let hasIgnoreOffHand = false;
   let armourPiercingCount = 0;
@@ -383,6 +399,8 @@ export function parseWeaponKeywords(
     else if (kw === "DEADLY") hasDeadly = true;
     else if (/^IGNORES?\s+COVER$/.test(kw)) hasIgnoreCover = true;
     else if (/^IGNORES?\s+LONG\s+RANGE$/.test(kw)) hasIgnoreLongRange = true;
+    else if (/^IGNORES?\s+ELEVATED(?:\s+POSITION)?$/.test(kw))
+      hasIgnoreElevatedPosition = true;
     else if (/^IGNORES?\s+ARMOUR$/.test(kw)) hasIgnoreArmour = true;
     else if (/^IGNORES?\s+OFF-?HAND(\s+WEAPON)?$/.test(kw))
       hasIgnoreOffHand = true;
@@ -413,6 +431,7 @@ export function parseWeaponKeywords(
     hasDeadly,
     hasIgnoreCover,
     hasIgnoreLongRange,
+    hasIgnoreElevatedPosition,
     hasIgnoreArmour,
     hasIgnoreOffHand,
     armourPiercingCount,
@@ -474,6 +493,7 @@ export interface UnitCombatActionOption {
   isTormentorChain?: boolean;
   isTortureInstrument?: boolean;
   isDemonicAuraGrenade?: boolean;
+  isInfernalBomb?: boolean;
   isIncendiaryGrenade?: boolean;
   isSniperRifle?: boolean;
   isMisericordia?: boolean;
@@ -1041,6 +1061,7 @@ export function extractUnitCombatActions(
         isHeavyShotgun: lowId === "eq_heavyshotgun",
         isTormentorChain: lowId === "eq_tormentorchain",
         isDemonicAuraGrenade: lowId === "eq_demonicauragrenade",
+        isInfernalBomb: lowId === "eq_infernalbomb",
         isIncendiaryGrenade: lowId === "eq_incendiarygrenades",
         isSniperRifle: lowId === "eq_sniperrifle",
         isSilencedPistol: lowId === "eq_silencedpistol",
@@ -2172,6 +2193,8 @@ export interface TargetDefenseProfile {
   oracleBeastCloakAvailable: boolean;
   perversionAvailable: boolean;
   meltArmourActive?: boolean;
+  infernalStrikeDeadly?: boolean;
+  infernalBombDuckApplied?: boolean;
 }
 
 export interface CombatPreviewContext {
@@ -2268,6 +2291,7 @@ export function buildTargetDefenseProfile(input: {
   targetState: UnitState;
   isLongRange: boolean;
   isPrimaryDirectOrScatterBaseTarget: boolean;
+  impactPoint?: { x: number; y: number } | null;
   toggles: CombatAttackToggles;
 }): TargetDefenseProfile {
   const {
@@ -2384,6 +2408,17 @@ export function buildTargetDefenseProfile(input: {
     isTorture: action.actionMode === "torture",
     hasShrapnel: action.parsed.hasShrapnel,
   });
+  const hereticInjury = evaluateHereticInjuryModifiers({
+    state,
+    ruleset,
+    attackerProfile,
+    targetProfile,
+    targetState,
+    isRangedAttack: action.isRangedAttack,
+    isInfernalBomb: Boolean(action.isInfernalBomb),
+    getsDirectOrScatterBaseBonus: isPrimaryDirectOrScatterBaseTarget,
+    impactPoint: input.impactPoint ?? null,
+  });
   const negatesShrapnel =
     targetKws.has("NEGATE SHRAPNEL") ||
     targetTokens.ids.has("eq_combathelmet") ||
@@ -2481,6 +2516,9 @@ export function buildTargetDefenseProfile(input: {
     injuryModifiers.push(term);
   }
   for (const term of naInjury.injuryTerms) {
+    injuryModifiers.push(term);
+  }
+  for (const term of hereticInjury.injuryTerms) {
     injuryModifiers.push(term);
   }
 
@@ -2696,6 +2734,8 @@ export function buildTargetDefenseProfile(input: {
     oracleBeastCloakAvailable,
     perversionAvailable,
     meltArmourActive: naInjury.meltArmourActive,
+    infernalStrikeDeadly: hereticInjury.infernalStrikeDeadly,
+    infernalBombDuckApplied: hereticInjury.infernalBombDuckApplied,
   };
 }
 
@@ -2858,7 +2898,6 @@ export function buildCombatPreviewContext(input: {
 
   let targetIsDemonic = false;
   let targetKws = new Set<string>();
-  let targetTokens: ReturnType<typeof collectUnitTraitTokens> | null = null;
   if (targetUnit) {
     const tFid = resolveUnitEffectiveFactionId(
       state,
@@ -2872,11 +2911,6 @@ export function buildCombatPreviewContext(input: {
       targetUnit.profile
     );
     targetIsDemonic = targetKws.has("DEMONIC");
-    targetTokens = collectUnitTraitTokens(
-      targetUnit.profile,
-      catalog,
-      tFid ?? undefined
-    );
   }
 
   const prevProfile = toggles.previousTargetId
@@ -2941,6 +2975,39 @@ export function buildCombatPreviewContext(input: {
     legality.reason = "Trample ACTION must target an enemy model that is Down.";
   }
 
+  // Hidden Death Commando / Faded Abyssal Commando cannot be chosen as direct target of a Ranged Attack (BLAST/AoE still hits)
+  if (
+    legality.legal &&
+    action.isRangedAttack &&
+    targetUnit &&
+    !state.activeActivation?.refereeOverride &&
+    isUnitCurrentlyHiddenOrFaded(state, ruleset, targetUnit.profile, targetUnit.state)
+  ) {
+    legality.legal = false;
+    legality.reason =
+      "Target is Hidden/Faded and cannot be chosen as the direct target of a Ranged Attack (BLAST/AoE still hits).";
+  }
+
+  // Tank Palanquin `Death From On High` (HL p. 14): +3" virtual attacker elevation for Ranged Elevated Position (+1D)
+  if (
+    action.isRangedAttack &&
+    !action.parsed.hasIgnoreElevatedPosition &&
+    targetUnit &&
+    !legality.isElevatedPosition
+  ) {
+    const palanquinElev = getTankPalanquinVirtualElevationBonus(
+      attackerProfile,
+      catalog
+    );
+    if (
+      palanquinElev > 0 &&
+      attackerState.z + palanquinElev - targetUnit.state.z >=
+        (ruleset.los?.elevatedAdvantageInches ?? 3.0) - 1e-4
+    ) {
+      legality.isElevatedPosition = true;
+    }
+  }
+
   // Strict Cover / Defended Obstacle AND-logic (Fix #1) + 360° Shovel `Dug In` & unit/equipment `COVER` Keyword (Rulebook pp. 25, 41)
   const baseCover: TargetCoverEvaluation25D = targetUnit
     ? evaluateTargetCover25D({
@@ -2965,13 +3032,28 @@ export function buildCombatPreviewContext(input: {
         terrainLabel: null,
       };
   const targetHasFortify = Boolean(targetUnit && unitHasFortifyCover(targetUnit.state));
+  const targetHasAbyssalWaterCover = Boolean(
+    targetUnit &&
+      unitHasAbyssalArmourWaterCover(
+        state,
+        catalog,
+        targetUnit.profile,
+        targetUnit.state
+      )
+  );
   const cover: TargetCoverEvaluation25D =
-    !baseCover.hasCover && targetUnit && (targetKws.has("COVER") || targetHasFortify)
+    !baseCover.hasCover &&
+    targetUnit &&
+    (targetKws.has("COVER") || targetHasFortify || targetHasAbyssalWaterCover)
       ? {
           hasCover: true,
           reason: "dug_in",
           terrainId: null,
-          terrainLabel: targetHasFortify ? "Fortified (COVER)" : "COVER Keyword",
+          terrainLabel: targetHasFortify
+            ? "Fortified (COVER)"
+            : targetHasAbyssalWaterCover
+            ? "Abyssal Armour (Water Cover)"
+            : "COVER Keyword",
         }
       : baseCover;
 
@@ -3320,21 +3402,14 @@ export function buildCombatPreviewContext(input: {
     }
 
     // Death Commando Stealth Generator: -1D to Ranged Attacks targeting this model
-    if (
-      action.isRangedAttack &&
-      (targetTokens?.ids.has("ab_stealthgenerator") ||
-        targetTokens?.names.has("stealth generator"))
-    ) {
+    // Heretic Chorister Unholy Hymns: -1D to Success Rolls for enemy models within 8" (or 12" with Mounting Madness; replaced on Banshee & Leviathal Chorus)
+    const hymnsMatch = findOpposingUnholyHymnsBearer(state, ruleset, attackerId);
+    if (hymnsMatch) {
       actionModifiers.push({
-        label: "Stealth Generator",
-        value: -1,
-      });
-    }
-
-    // Heretic Chorister Unholy Hymns: -1D to Success Rolls for enemy models within 8"
-    if (isWithinOpposingChoristerAura(state, ruleset, attackerId)) {
-      actionModifiers.push({
-        label: 'Unholy Hymns (≤8")',
+        label:
+          hymnsMatch.radiusInches > 8.0
+            ? 'Unholy Hymns (Mounting Madness ≤12")'
+            : 'Unholy Hymns (≤8")',
         value: -1,
       });
     }
@@ -3392,6 +3467,23 @@ export function buildCombatPreviewContext(input: {
       }
     }
     for (const term of naActionMods.terms) {
+      actionModifiers.push(term);
+    }
+
+    // Milestone 5H: Heretic Legions & Naval Raiders Attack Action Modifiers (Stealth Generator, Mist-Shrouded, Slow & Creeping Free Strike, Wretched Chorus, Feeding Frenzy, Blood Frenzy)
+    const hereticActionMods = evaluateHereticAttackActionModifiers({
+      state,
+      ruleset,
+      attackerProfile,
+      attackerState,
+      targetProfile: targetUnit?.profile ?? null,
+      targetState: targetUnit?.state ?? null,
+      actionMode: action.actionMode,
+      isRangedAttack: action.isRangedAttack,
+      isMeleeAttack: action.isMeleeAttack,
+      isTorture: action.actionMode === "torture",
+    });
+    for (const term of hereticActionMods.terms) {
       actionModifiers.push(term);
     }
 
@@ -3513,6 +3605,9 @@ export function buildCombatPreviewContext(input: {
   const inMaddeningBuzzing = Boolean(
     findOpposingMaddeningBuzzingBearer(state, ruleset, attackerId)
   );
+  const inDreadHarmony = Boolean(
+    findOpposingDreadHarmonyBearer(state, ruleset, attackerId)
+  );
   const targetHasAnqaBird = Boolean(
     action.isMeleeAttack &&
       action.actionMode !== "torture" &&
@@ -3529,6 +3624,7 @@ export function buildCombatPreviewContext(input: {
     !sideShaken &&
     !hasSevereNerveDamage &&
     !inMaddeningBuzzing &&
+    !inDreadHarmony &&
     !charmActive &&
     Boolean(activeActForAttacker) &&
     !taediumAlreadyUsed;
@@ -3550,6 +3646,7 @@ export function buildCombatPreviewContext(input: {
       sideShaken ||
       hasSevereNerveDamage ||
       inMaddeningBuzzing ||
+      inDreadHarmony ||
       targetHasAnqaBird ||
       taediumIsOn);
 
@@ -3792,6 +3889,11 @@ export function buildCombatPreviewContext(input: {
       targetState: oddsTargetUnit.state,
       isLongRange: legality.isLongRange,
       isPrimaryDirectOrScatterBaseTarget: isPrimaryForOdds,
+      impactPoint:
+        targetPoint ??
+        (targetUnit
+          ? { x: targetUnit.state.x, y: targetUnit.state.y }
+          : null),
       toggles: {
         ...toggles,
         useBloodMagic: Boolean(toggles.useBloodMagic && bloodMagicAvailable),
@@ -3829,7 +3931,9 @@ export function buildCombatPreviewContext(input: {
 
     const keepCount = getInjuryKeepCount({
       isBloodbath: useBb,
-      isDeadly: action.parsed.hasDeadly,
+      isDeadly: Boolean(
+        action.parsed.hasDeadly || targetDefense.infernalStrikeDeadly
+      ),
       isTortureInstrument: Boolean(action.isTortureInstrument),
     });
 
@@ -4194,6 +4298,11 @@ export function buildAffectedTargetInjuryPreviews(input: {
       targetState: slot.state,
       isLongRange: preview.legality.isLongRange,
       isPrimaryDirectOrScatterBaseTarget: slot.getsDirectOrScatterBaseHitBonus,
+      impactPoint:
+        preview.targetPoint ??
+        (preview.targetUnit
+          ? { x: preview.targetUnit.state.x, y: preview.targetUnit.state.y }
+          : null),
       toggles: {
         ...toggles,
         useBloodMagic: Boolean(toggles.useBloodMagic && preview.bloodMagicAvailable),
@@ -4232,7 +4341,9 @@ export function buildAffectedTargetInjuryPreviews(input: {
 
     const keepCount = getInjuryKeepCount({
       isBloodbath: useBloodbath,
-      isDeadly: action.parsed.hasDeadly,
+      isDeadly: Boolean(
+        action.parsed.hasDeadly || defense.infernalStrikeDeadly
+      ),
       isTortureInstrument: Boolean(action.isTortureInstrument),
     });
 
@@ -4927,9 +5038,14 @@ export function executeCombatSubAttack(
         const redLong =
           typeof action.rangeInches === "number" &&
           redLos.gap3D > action.rangeInches * 0.5 + 1e-4;
+        const redPalanquinElev = getTankPalanquinVirtualElevationBonus(
+          attackerProfile,
+          ruleset.catalog
+        );
         const redElev =
-          attackerState.z - redState.z >=
-          (ruleset.los?.elevatedAdvantageInches ?? 3.0) - 1e-4;
+          !action.parsed.hasIgnoreElevatedPosition &&
+          attackerState.z + redPalanquinElev - redState.z >=
+            (ruleset.los?.elevatedAdvantageInches ?? 3.0) - 1e-4;
 
         // Adjust cover/range/elev differences relative to original preview
         let diff = 0;
@@ -5124,6 +5240,14 @@ export function executeCombatSubAttack(
           coinSongBlessing
         );
       }
+    }
+  }
+
+  // Making a Ranged Attack breaks Hide / Fade stealth immediately
+  if (action.isRangedAttack && attackerState.flags.includes(HIDDEN_STEALTH_FLAG)) {
+    const atkDelta = getOrCreateDelta(deltaMap, attackerId);
+    if (!atkDelta.removeFlags.includes(HIDDEN_STEALTH_FLAG)) {
+      atkDelta.removeFlags.push(HIDDEN_STEALTH_FLAG);
     }
   }
 
@@ -5629,6 +5753,12 @@ export function executeCombatSubAttack(
       targetState: liveSlotState,
       isLongRange: preview.legality.isLongRange,
       isPrimaryDirectOrScatterBaseTarget: slot.getsDirectOrScatterBaseBonus,
+      impactPoint:
+        blastOutcome?.blastCenter ??
+        preview.targetPoint ??
+        (effectiveTargetUnit
+          ? { x: effectiveTargetUnit.state.x, y: effectiveTargetUnit.state.y }
+          : null),
       toggles: {
         ...toggles,
         useBloodMagic:
@@ -5832,7 +5962,7 @@ export function executeCombatSubAttack(
       targetBlessingSpent: tDecision.targetBlessingSpent ?? 0,
       baseInjuryDiceMod: def.baseInjuryDiceMod + critBonus,
       netFlatMod: netFlat,
-      isDeadly: action.parsed.hasDeadly,
+      isDeadly: Boolean(action.parsed.hasDeadly || def.infernalStrikeDeadly),
       isTortureInstrument: Boolean(action.isTortureInstrument),
       doubleRollBloodMarkers: Boolean(
         action.isTortureInstrument || action.isDemonicAuraGrenade
@@ -5950,65 +6080,115 @@ export function executeCombatSubAttack(
       tDelta.addFlags.push("tough_spent");
     }
 
-    const slotTokens = collectUnitTraitTokens(
-      slot.profile,
-      ruleset.catalog,
-      state.rosters[slot.profile.side].faction
-    );
-
-    // Hellbound Soul Contract `Fiery Exodus`: when taken OoA, +1 Blood to each enemy within 1" (unless NEGATE FIRE)
-    if (
-      injury.appliesOoaFlag &&
-      (slotTokens.ids.has("eq_hellboundsoulcontract") ||
-        slotTokens.names.has("hellbound soul contract"))
-    ) {
-      for (const cand of allUnits) {
-        if (cand.profile.side === slot.profile.side) continue;
-        if (isUnitNonBlocking(cand.state, ruleset.statusFlags)) continue;
-        if (unitNegatesFire(cand.profile, ruleset.catalog).negates) continue;
-        const g2 = measureBaseEdgeGap2D(
-          {
-            center: { x: slot.state.x, y: slot.state.y },
-            rot: slot.state.rot,
-            base: slot.profile.base,
-          },
-          {
-            center: { x: cand.state.x, y: cand.state.y },
-            rot: cand.state.rot,
-            base: cand.profile.base,
-          }
-        ).gap2D;
-        if (measureBaseEdgeGap3D(g2, slot.state.z, cand.state.z) <= 1.0 + 1e-4) {
-          addMarkerDelta(getOrCreateDelta(deltaMap, cand.profile.id), "blood", 1);
+    // Hellbound Soul Contract `Fiery Exodus` (Rulebook p. 40): when taken OoA, +1 Blood to each enemy within 1" without NEGATE FIRE
+    if (injury.appliesOoaFlag) {
+      const fieryVictims = findHellboundSoulContractVictims(
+        state,
+        ruleset,
+        slot.profile,
+        slot.state
+      );
+      if (fieryVictims.length > 0) {
+        for (const v of fieryVictims) {
+          addMarkerDelta(getOrCreateDelta(deltaMap, v.unitId), "blood", 1);
         }
+        injury.notes.push('Fiery Exodus: +1 Blood to adjacent enemies (≤1")');
       }
-      injury.notes.push('Fiery Exodus: +1 Blood to adjacent enemies (≤1")');
     }
 
-    // Dark Blessing (Heretic Wretched): when taken OoA, +1 Blessing to nearest friendly ELITE HERETIC
+    // Dark Blessing (Heretic Wretched, HL p. 11 / HNR p. 29): when taken OoA, +1 Blessing (max 6) to nearest friendly ELITE HERETIC
+    if (injury.appliesOoaFlag) {
+      const darkRec = findDarkBlessingRecipient(
+        state,
+        ruleset,
+        slot.profile,
+        slot.state
+      );
+      if (darkRec) {
+        const curB =
+          (state.units[darkRec.unitId]?.markers.blessing ?? 0) +
+          (deltaMap.get(darkRec.unitId)?.markerDeltas.blessing ?? 0);
+        if (curB < 6) {
+          addMarkerDelta(getOrCreateDelta(deltaMap, darkRec.unitId), "blessing", 1);
+        }
+        injury.notes.push(
+          `Dark Blessing: +1 Blessing to nearest friendly ELITE HERETIC [${darkRec.code}]`
+        );
+      }
+    }
+
+    // Armour of Cobar `Lead to Death` (Rulebook p. 67): +1 Blessing (max 6) whenever another friendly model is taken OoA
+    if (injury.appliesOoaFlag) {
+      const cobarBearers = findFriendlyArmourOfCobarBearers(
+        state,
+        ruleset,
+        slot.profile.side,
+        slot.profile.id
+      );
+      for (const cb of cobarBearers) {
+        const curB =
+          (state.units[cb.unitId]?.markers.blessing ?? 0) +
+          (deltaMap.get(cb.unitId)?.markerDeltas.blessing ?? 0);
+        if (curB < 6) {
+          addMarkerDelta(getOrCreateDelta(deltaMap, cb.unitId), "blessing", 1);
+        }
+        injury.notes.push(
+          `Lead to Death (Armour of Cobar): +1 Blessing on [${cb.code}]`
+        );
+      }
+    }
+
+    // The Mark of Cain `Retribution` (Rulebook p. 73): when an ACTION places N Blood on bearer, place N Blood on acting model
+    if (
+      bloodPlacedOnTarget > 0 &&
+      slot.profile.id !== attackerId &&
+      unitHasTheMarkOfCain(slot.profile, ruleset.catalog)
+    ) {
+      addMarkerDelta(
+        getOrCreateDelta(deltaMap, attackerId),
+        "blood",
+        bloodPlacedOnTarget
+      );
+      injury.notes.push(
+        `Retribution (The Mark of Cain): +${bloodPlacedOnTarget} Blood on [${attackerProfile.code}]`
+      );
+    }
+
+    // Coin Hammer `Rune of Mammon` (Knights of Avarice, HL p. 16): +1 Blessing (max 6) on attacker when Injury places 1+ Blood
+    if (
+      bloodPlacedOnTarget > 0 &&
+      unitHasCoinHammerWeapon(action.sourceId, action.shortLabel)
+    ) {
+      const curB =
+        (state.units[attackerId]?.markers.blessing ?? 0) +
+        (deltaMap.get(attackerId)?.markerDeltas.blessing ?? 0);
+      if (curB < 6) {
+        addMarkerDelta(getOrCreateDelta(deltaMap, attackerId), "blessing", 1);
+      }
+      injury.notes.push(
+        `Rune of Mammon (Coin Hammer): +1 Blessing on [${attackerProfile.code}]`
+      );
+    }
+
+    // The Leviathan Shoal `Chosen Sons` (HNR p. 38): first Melee OoA grants TOUGH to Anointed Heretic Raider for rest of game
     if (
       injury.appliesOoaFlag &&
-      (slotTokens.ids.has("ab_darkblessing") ||
-        slotTokens.names.has("dark blessing"))
+      shouldTriggerChosenSonsTough(
+        state,
+        ruleset,
+        attackerProfile,
+        attackerState,
+        slot.profile,
+        action.isMeleeAttack
+      )
     ) {
-      let bestRec: { id: string; dist: number } | null = null;
-      for (const fr of allUnits) {
-        if (fr.profile.side !== slot.profile.side || fr.profile.id === slot.profile.id) {
-          continue;
-        }
-        if (isUnitNonBlocking(fr.state, ruleset.statusFlags)) continue;
-        const fFid = resolveUnitEffectiveFactionId(state, ruleset.catalog, fr.profile);
-        const fKws = resolveEffectiveUnitKeywords(state, ruleset.catalog, fFid, fr.profile);
-        if (!fKws.has("ELITE") || !fKws.has("HERETIC")) continue;
-        const d = Math.hypot(fr.state.x - slot.state.x, fr.state.y - slot.state.y);
-        if (!bestRec || d < bestRec.dist) {
-          bestRec = { id: fr.profile.id, dist: d };
-        }
+      const atkDelta = getOrCreateDelta(deltaMap, attackerId);
+      if (!atkDelta.addFlags.includes("chosen_sons_tough")) {
+        atkDelta.addFlags.push("chosen_sons_tough");
       }
-      if (bestRec) {
-        addMarkerDelta(getOrCreateDelta(deltaMap, bestRec.id), "blessing", 1);
-        injury.notes.push("Dark Blessing: +1 Blessing to nearest friendly ELITE HERETIC");
-      }
+      injury.notes.push(
+        `Chosen Sons: [${attackerProfile.code}] gained TOUGH for the rest of the game`
+      );
     }
 
     // Light of Samael push: if not OoA and <=40mm and not immovable, push D6" straight away from caster

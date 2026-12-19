@@ -43,7 +43,10 @@ import {
   resolveEffectiveUnitKeywords,
   resolveUnitEffectiveFactionId,
 } from "./loadoutRules";
-import { evaluatePassiveEnvironmentalInjuryModifiers } from "./passiveModifiers";
+import {
+  evaluatePassiveClimbModifiers,
+  evaluatePassiveEnvironmentalInjuryModifiers,
+} from "./passiveModifiers";
 import {
   clampOverindulgenceEnemyBloodSpend,
   evaluateCourtOtherSinsSuccessRollPenalty,
@@ -68,6 +71,14 @@ import {
   unitHasSupremePontiffsCrucifix,
   unitIsRedBrigadeTrenchDog,
 } from "./factions/newAntiochPassives";
+import {
+  evaluateBlasphemousStaffRollBonus,
+  evaluateHereticEnvironmentalInjuryModifiers,
+  findOpposingDreadHarmonyBearer,
+  findOpposingUnholyHymnsBearer,
+  unitHasBoardingAxe,
+  unitHasHereticLevitate,
+} from "./factions/hereticLegionPassives";
 
 /* ============================================================================
  * Trench Crusade v1.1 Verticality & Hazard Trait Predicates
@@ -151,8 +162,7 @@ export function unitHasLevitate(
   profile: UnitProfile,
   catalog?: RulesetCatalog
 ): boolean {
-  const t = collectUnitTraitTokens(profile, catalog);
-  return t.ids.has("ab_levitate") || t.names.has("levitate");
+  return unitHasHereticLevitate(profile, catalog);
 }
 
 export function unitHasBlackHeart(
@@ -408,9 +418,17 @@ export function evaluateUnitStuntModifiers(
   const hasBlackHeart = unitHasBlackHeart(profile, catalog, fid);
 
   if (stuntKind === "sheer_climb") {
-    if (hasMountaineer) {
+    const passiveClimb = evaluatePassiveClimbModifiers(profile, catalog);
+    if (passiveClimb.diceMod !== 0) {
+      diceMod += passiveClimb.diceMod;
+      badges.push(...passiveClimb.badges);
+    } else if (hasMountaineer) {
       diceMod += 1;
       badges.push("🧗 Mountaineer Kit +1D");
+    }
+    if (unitHasBoardingAxe(profile, catalog)) {
+      diceMod += 1;
+      badges.push("🪓 Boarding Axe +1D");
     }
     if (hasAthletic) {
       diceMod += 1;
@@ -454,13 +472,38 @@ export function evaluateUnitStuntModifiers(
   }
 
   const isSuccessRollStunt = stuntKind !== "falling_injury";
-  const unholyHymnsApplied =
-    isSuccessRollStunt && isWithinOpposingChoristerAura(state, ruleset, unitId);
+  const hymnsMatch = isSuccessRollStunt
+    ? findOpposingUnholyHymnsBearer(state, ruleset, unitId)
+    : null;
+  const unholyHymnsApplied = Boolean(
+    hymnsMatch || (isSuccessRollStunt && isWithinOpposingChoristerAura(state, ruleset, unitId))
+  );
   if (unholyHymnsApplied) {
     diceMod -= 1;
-    badges.push('🎵 Unholy Hymns (≤8") −1D');
+    badges.push(
+      hymnsMatch && hymnsMatch.radiusInches > 8.0
+        ? '🎵 Unholy Hymns (Mounting Madness ≤12") −1D'
+        : '🎵 Unholy Hymns (≤8") −1D'
+    );
   }
   if (isSuccessRollStunt) {
+    const staffBonus = evaluateBlasphemousStaffRollBonus(
+      profile,
+      catalog,
+      stuntKind === "sheer_climb"
+        ? "climb"
+        : stuntKind === "gap_jump"
+        ? "jump"
+        : stuntKind === "diving_charge"
+        ? "diving_charge"
+        : stuntKind === "dangerous_terrain"
+        ? "dangerous_terrain"
+        : "ledge_save"
+    );
+    if (staffBonus.diceMod !== 0 && staffBonus.badge) {
+      diceMod += staffBonus.diceMod;
+      badges.push(staffBonus.badge);
+    }
     const lustPenalty = evaluateCourtOtherSinsSuccessRollPenalty(
       state,
       ruleset,
@@ -474,6 +517,10 @@ export function evaluateUnitStuntModifiers(
     const buzzBearer = findOpposingMaddeningBuzzingBearer(state, ruleset, unitId);
     if (buzzBearer) {
       badges.push(`🪰 Maddening Buzzing (≤8" [${buzzBearer.code}]) RISKY`);
+    }
+    const dreadBearer = findOpposingDreadHarmonyBearer(state, ruleset, unitId);
+    if (dreadBearer) {
+      badges.push(`🔔 Dread Harmony (≤8" [${dreadBearer.code}]) RISKY`);
     }
   }
 
@@ -579,6 +626,16 @@ export function evaluateUnitStuntModifiers(
   for (const bgTerm of evaluateBlackGrailInjuryModifiers(profile, catalog)) {
     fallInjuryDiceMod += bgTerm.value;
     fallInjuryBadges.push(`${bgTerm.label} ${bgTerm.value} InjD`);
+  }
+  const hereticEnv = evaluateHereticEnvironmentalInjuryModifiers(
+    state,
+    ruleset,
+    profile,
+    uState
+  );
+  if (hereticEnv.injuryDiceMod !== 0) {
+    fallInjuryDiceMod += hereticEnv.injuryDiceMod;
+    fallInjuryBadges.push(...hereticEnv.badges);
   }
 
   const immuneToFallInjury = unitIsImmuneToFallInjury(state, ruleset, profile);

@@ -22,6 +22,13 @@ export const MUSICAL_INSTRUMENT_SCRIPTED_IDS: readonly string[] = [
   "ab_angelicfanfare",
 ];
 
+export const CORE_GEAR_SCRIPTED_IDS: readonly string[] = [
+  "eq_binoculars",
+  "eq_mountaineerkit",
+  "ab_surveytheland",
+  "ab_ropesandpitons",
+];
+
 /* ============================================================================
  * Public & Internal Types
  * ========================================================================== */
@@ -376,6 +383,119 @@ export function findNearbyMusicalInstrumentCarrier(
  * Standalone Cross-Faction Passive Predicates
  * ========================================================================== */
 
+export function unitHasBinoculars(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  const tokens = collectPassiveTokens(profile, catalog);
+  return hasAnyToken(
+    tokens,
+    ["eq_binoculars", "ab_surveytheland"],
+    ["binoculars", "survey the land"]
+  );
+}
+
+export function unitHasMountaineerKitPassive(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  const tokens = collectPassiveTokens(profile, catalog);
+  return hasAnyToken(
+    tokens,
+    ["eq_mountaineerkit", "ab_mountaineer", "ab_ropesandpitons"],
+    ["mountaineer kit", "mountaineer", "ropes and pitons"]
+  );
+}
+
+export function evaluatePassiveClimbModifiers(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): { diceMod: number; badges: string[] } {
+  if (unitHasMountaineerKitPassive(profile, catalog)) {
+    return { diceMod: 1, badges: ["🧗 Mountaineer Kit +1D"] };
+  }
+  return { diceMod: 0, badges: [] };
+}
+
+export interface InfiltratorExclusionMatch {
+  unitId: string;
+  code: string;
+  name: string;
+  gapInches: number;
+  sourceLabel: string;
+}
+
+/**
+ * Unified 16" enemy `INFILTRATOR` deployment exclusion helper (Rulebook p. 39 `Binoculars`:
+ * `Survey the Land`, plus optional faction-specific 16" blockers such as Red Brigade `Guard Dog`).
+ * Callers exempt placements wholly inside the deployer's own Deployment Zone.
+ */
+export function findBlockingEnemyInfiltratorExclusion16(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  deployerProfile: UnitProfile,
+  candidatePose: { x: number; y: number; z: number; rot: number },
+  extraChecker?: (
+    enemyProfile: UnitProfile,
+    catalog?: RulesetCatalog
+  ) => string | null
+): InfiltratorExclusionMatch | null {
+  const oppSide: Side = deployerProfile.side === "south" ? "north" : "south";
+  const virtualDeployerState: UnitState = {
+    x: candidatePose.x,
+    y: candidatePose.y,
+    z: candidatePose.z,
+    rot: candidatePose.rot,
+    markers: {},
+    flags: [],
+  };
+
+  for (const ep of state.rosters[oppSide].profiles) {
+    const eu = state.units[ep.id];
+    if (!isUnitAliveOnBoard(eu, ruleset.statusFlags)) continue;
+
+    let sourceLabel: string | null = null;
+    if (unitHasBinoculars(ep, ruleset.catalog)) {
+      sourceLabel = "Binoculars";
+    }
+    if (!sourceLabel && extraChecker) {
+      sourceLabel = extraChecker(ep, ruleset.catalog);
+    }
+    if (!sourceLabel) continue;
+
+    const gap = measureBaseEdgeDistanceInches(
+      deployerProfile,
+      virtualDeployerState,
+      ep,
+      eu
+    );
+    if (gap < 16.0 - 1e-4) {
+      return {
+        unitId: ep.id,
+        code: ep.code,
+        name: ep.name,
+        gapInches: Number(gap.toFixed(1)),
+        sourceLabel,
+      };
+    }
+  }
+  return null;
+}
+
+export function findBlockingEnemyBinocularsForInfiltrator(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  deployerProfile: UnitProfile,
+  candidatePose: { x: number; y: number; z: number; rot: number }
+): InfiltratorExclusionMatch | null {
+  return findBlockingEnemyInfiltratorExclusion16(
+    state,
+    ruleset,
+    deployerProfile,
+    candidatePose
+  );
+}
+
 export function unitHasSevereNerveDamage(
   profile: UnitProfile,
   catalog?: RulesetCatalog
@@ -619,9 +739,11 @@ export function evaluatePassiveAttackActionModifiers(input: {
 
 function collectDefenderBaseInjuryTerms(
   targetTokens: PassiveUnitTokens,
-  hazard: { hasFire: boolean; hasGas: boolean }
+  hazard: { hasFire: boolean; hasGas: boolean },
+  modelId?: string
 ): { terms: PassiveModifierTerm[]; hasAlchemistArmour: boolean } {
   const terms: PassiveModifierTerm[] = [];
+  const lowModelId = (modelId ?? "").trim().toLowerCase();
 
   if (hasAnyToken(targetTokens, ["in_chestwound", "in_chest"], ["chest wound"])) {
     terms.push({ label: "Chest Wound", value: 1 });
@@ -651,7 +773,13 @@ function collectDefenderBaseInjuryTerms(
   ) {
     terms.push({ label: "Plague-Ridden Flesh", value: -2 });
   }
-  if (hazard.hasGas && hasAnyToken(targetTokens, ["ab_abioticlife"], ["abiotic life"])) {
+  if (
+    hazard.hasGas &&
+    (hasAnyToken(targetTokens, ["ab_abioticlife"], ["abiotic life"]) ||
+      lowModelId === "md_seahag" ||
+      lowModelId === "md_artillerywitch" ||
+      lowModelId === "md_artillerywitch_gaswitch")
+  ) {
     terms.push({ label: "Abiotic Life vs GAS", value: -1 });
   }
 
@@ -735,10 +863,14 @@ export function evaluatePassiveCombatInjuryModifiers(input: {
     input.isRangedAttack &&
     hasAnyToken(attackerTokens, ["sk_headshot"], ["headshot", "head shot"]);
 
-  const defenderBase = collectDefenderBaseInjuryTerms(targetTokens, {
-    hasFire: effectiveHasFire,
-    hasGas: input.hasGas,
-  });
+  const defenderBase = collectDefenderBaseInjuryTerms(
+    targetTokens,
+    {
+      hasFire: effectiveHasFire,
+      hasGas: input.hasGas,
+    },
+    input.targetProfile.modelId
+  );
   injuryDiceTerms.push(...defenderBase.terms);
 
   if (
@@ -770,7 +902,8 @@ export function evaluatePassiveEnvironmentalInjuryModifiers(
     {
       hasFire: Boolean(hazard.hasFire),
       hasGas: Boolean(hazard.hasGas),
-    }
+    },
+    profile.modelId
   );
 
   const injuryDiceMod = terms.reduce((sum, term) => sum + term.value, 0);

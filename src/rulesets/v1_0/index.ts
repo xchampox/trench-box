@@ -657,6 +657,10 @@ export const LEGACY_EQUIPMENT_ID_ALIASES: Readonly<Record<string, string>> = {
   eq_supremepontiffcrucifix: "eq_supremepontiffscrucifix",
   eq_serpent_assault_gun: "eq_serpentassaultgun",
   eq_engineerbodyarmourandashovelthathastheinnatekeyword: "eq_engineerbodyarmour",
+  eq_semiautomaticriflebayonetlug: "eq_semiautomaticrifle",
+  eq_gasmaskhellboundsoul: "eq_gasmask",
+  eq_contractincendiaryammunition: "eq_incendiaryammunition",
+  eq_gasbomb: "eq_gasbombs",
 };
 
 export const LEGACY_INJURY_ID_ALIASES: Readonly<Record<string, string>> = {
@@ -691,7 +695,10 @@ export const LEGACY_ABILITY_ID_ALIASES: Readonly<Record<string, string>> = {
   ab_godiswithus: "ab_godiswithusaction",
   ab_gnashingandwailing: "ab_gnashingandtearing",
   ab_hereticlegionnaire: "ab_hereticlegionnaires",
+  ab_hereticraiderlegionnaire: "ab_hereticraiderlegionnaires",
   ab_hide: "ab_hideaction",
+  ab_fade: "ab_fadeaction",
+  ab_priceofgreed: "ab_priceofgreedaction",
   ab_holdyourfire: "ab_holdyourfireaction",
   ab_layingonhands: "ab_layingonofhandsaction",
   ab_layingonofhands: "ab_layingonofhandsaction",
@@ -1822,3 +1829,4 @@ export * from "./factions/courtPassives";
 export * from "./factions/blackGrailPassives";
 export * from "./factions/ironSultanatePassives";
 export * from "./factions/newAntiochPassives";
+export * from "./factions/hereticLegionPassives";

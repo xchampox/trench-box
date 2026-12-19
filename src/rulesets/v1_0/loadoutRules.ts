@@ -38,6 +38,7 @@ export interface UnitEntryUpgradeDef {
   rulesText: string;
   forBaseModelIds: readonly string[];
   requiredFactionId?: string;
+  allowDescendants?: boolean;
   excludedFactionIds?: readonly string[];
   allowEliteInRequiredFaction?: boolean;
 }
@@ -265,6 +266,104 @@ export const PAID_UNIT_ENTRY_UPGRADES: readonly UnitEntryUpgradeDef[] = [
     forBaseModelIds: ["md_trenchdogsoftheredbrigade"],
     requiredFactionId: "fc_newantioch_fv_theredbrigade",
   },
+  {
+    id: "up_heretictrooper_hereticlegionnaire",
+    name: "Heretic Legionnaire",
+    cost: 10,
+    currency: "ducats",
+    addedKeywords: [],
+    rulesText:
+      "Upgrades a Heretic Trooper (+10 Ducats) to +1 DICE Ranged or Melee (upgraded count cannot exceed standard Heretic Troopers).",
+    forBaseModelIds: ["md_heretictrooper"],
+  },
+  {
+    id: "up_hereticraider_legionnaire",
+    name: "Heretic Raider Legionnaire",
+    cost: 10,
+    currency: "ducats",
+    addedKeywords: [],
+    rulesText:
+      "Upgrades a Heretic Raider (+10 Ducats) to +1 DICE Ranged or Melee (upgraded count cannot exceed standard Heretic Raiders).",
+    forBaseModelIds: ["md_hereticraiders"],
+    requiredFactionId: "fc_hereticlegion_fv_hereticnavalraiders",
+    allowDescendants: true,
+  },
+  {
+    id: "ab_unseenadvance",
+    name: "Unseen Advance",
+    cost: 10,
+    currency: "ducats",
+    addedKeywords: ["INFILTRATOR"],
+    rulesText:
+      "Up to 3 non-ELITE models in Heretic Naval Raiders (or Drowned Choir / Leviathan Shoal) may gain INFILTRATOR for +10 Ducats each.",
+    forBaseModelIds: [
+      "md_hereticraiders",
+      "md_wretchedheretic",
+      "md_wretchedheretic_hereticnavalraiders",
+      "md_anointedhereticraiders",
+      "md_seahag",
+    ],
+    requiredFactionId: "fc_hereticlegion_fv_hereticnavalraiders",
+    allowDescendants: true,
+  },
+  {
+    id: "ab_abyssalarmour",
+    name: "Abyssal Armour",
+    cost: 5,
+    currency: "ducats",
+    addedKeywords: [],
+    rulesText:
+      "Abyssal Commando wearing Reinforced Armour (+5 Ducats): water counts as Open terrain and grants Cover + Fade eligibility when area exceeds a 32mm base.",
+    forBaseModelIds: ["md_abyssalcommando"],
+    requiredFactionId: "fc_hereticlegion_fv_hereticnavalraiders",
+    allowDescendants: true,
+  },
+  {
+    id: "ab_leviathanbell",
+    name: "Leviathan Bell",
+    cost: 10,
+    currency: "ducats",
+    addedKeywords: [],
+    rulesText:
+      "Drowned Chorister only (+10 Ducats): skip Risky rolls on Climb/Jump and skip Falling Injury Rolls.",
+    forBaseModelIds: ["md_drownedchorister"],
+    requiredFactionId: "fc_hereticlegion_fv_hereticnavalraiders",
+    allowDescendants: true,
+  },
+  {
+    id: "ab_infernalmine",
+    name: "Infernal Mine",
+    cost: 10,
+    currency: "ducats",
+    addedKeywords: [],
+    rulesText:
+      "Sea Hag upgrade (+10 Ducats): allows Infernal Bomb to remain as a proximity mine marker (marker/interrupt deferred to v0.2).",
+    forBaseModelIds: ["md_seahag"],
+    requiredFactionId: "fc_hereticlegion_fv_hereticnavalraiders",
+    allowDescendants: true,
+  },
+  {
+    id: "ab_leviathalchorus",
+    name: "Leviathal Chorus",
+    cost: 20,
+    currency: "ducats",
+    addedKeywords: ["LEADER", "TOUGH"],
+    rulesText:
+      "Mandatory on 1 Drowned Chorister in The Drowned Choir (+20 Ducats): 40mm base, LEADER, TOUGH, replaces Unholy Hymns with Dread Harmony.",
+    forBaseModelIds: ["md_drownedchorister"],
+    requiredFactionId: "fc_hereticlegion_fv_hereticnavalraiders_fv_thedrownedchoir",
+  },
+  {
+    id: "ab_chosenelite",
+    name: "Only the Strong Survive (ELITE Anointed)",
+    cost: 0,
+    currency: "ducats",
+    addedKeywords: ["ELITE"],
+    rulesText:
+      "Up to 1 Anointed Heretic Raider in The Leviathan Shoal may be recruited with the ELITE Keyword at 0 Ducats.",
+    forBaseModelIds: ["md_anointedhereticraiders"],
+    requiredFactionId: "fc_hereticlegion_fv_hereticnavalraiders_fv_theleviathanshoal",
+  },
 ];
 
 export const PAID_UNIT_UPGRADE_ID_SET: ReadonlySet<string> = new Set(
@@ -382,7 +481,59 @@ function inferUnitOwnSubfactionId(
     ) {
       return "fc_ironsultanate_fv_defendersoftheironwall";
     }
-    if (low === "rl_fastaslightning") {
+    if (
+      low === "ab_leviathalchorus" ||
+      low === "up_leviathalchorus" ||
+      low === "ab_dreadharmony" ||
+      low === "rl_dreadharmony" ||
+      low === "rl_mountingmadness" ||
+      low === "rl_awretchedchorus"
+    ) {
+      return "fc_hereticlegion_fv_hereticnavalraiders_fv_thedrownedchoir";
+    }
+    if (
+      low === "rl_feedingfrenzy" ||
+      low === "rl_chosensons" ||
+      low === "rl_chargeandrend" ||
+      low === "rl_onlythestrongsurvive" ||
+      low === "ab_chosenelite"
+    ) {
+      return "fc_hereticlegion_fv_hereticnavalraiders_fv_theleviathanshoal";
+    }
+    if (
+      low === "eq_sarcophagusmine" ||
+      low === "eq_tankpalanquin" ||
+      low === "md_barbedwirebanshee" ||
+      low === "ab_barbedwirebanshee" ||
+      low === "ab_slowandcreeping" ||
+      low === "rl_undeadhorror" ||
+      low === "rl_semicorporeal"
+    ) {
+      return "fc_hereticlegion_fv_trenchghosts";
+    }
+    if (
+      low === "eq_coinhammer" ||
+      low === "eq_goldencalfaltar" ||
+      low === "eq_standardofmammon" ||
+      low === "eq_tarnishedarmour" ||
+      low === "eq_gasbombs" ||
+      low === "md_hereticpriest_avarice" ||
+      low === "md_artillerywitch_gaswitch" ||
+      low === "ab_priceofgreedaction" ||
+      low === "ab_priceofgreed"
+    ) {
+      return "fc_hereticlegion_fv_knightsofavarice";
+    }
+    if (
+      low === "rl_fastaslightning" ||
+      low === "eq_boardingaxe" ||
+      low === "eq_hulldrill" ||
+      low === "eq_wreckerstorch" ||
+      low === "eq_sharktoothtalisman" ||
+      low === "ab_abyssalarmour" ||
+      low === "ab_leviathanbell" ||
+      low === "ab_infernalmine"
+    ) {
       return "fc_hereticlegion_fv_hereticnavalraiders";
     }
     if (low === "eq_holysmoke" || low === "eq_tanksplittersword" || low === "ab_rapidassault" || low === "up_rapidassault") {
@@ -614,6 +765,48 @@ export function isUnitUpgradePurchased(
     aliasIds.add("up_maddeningbuzz");
     aliasIds.add("ab_maddeningbuzz");
     aliasNames.add("maddening buzz");
+  } else if (target === "up_heretictrooper_hereticlegionnaire") {
+    aliasIds.add("up_hereticlegionnaire");
+    aliasIds.add("up_hereticlegionnaire_ranged");
+    aliasIds.add("up_hereticlegionnaire_melee");
+    aliasIds.add("ab_hereticlegionnaire");
+    aliasNames.add("heretic legionnaire");
+    aliasNames.add("legionnaire ranged");
+    aliasNames.add("legionnaire melee");
+  } else if (target === "up_hereticraider_legionnaire") {
+    aliasIds.add("up_hereticraider_legionnaire_ranged");
+    aliasIds.add("up_hereticraider_legionnaire_melee");
+    aliasIds.add("up_heretictrooper_hereticlegionnaire");
+    aliasIds.add("ab_hereticraiderlegionnaire");
+    aliasIds.add("ab_hereticlegionnaire");
+    aliasNames.add("heretic raider legionnaire");
+    aliasNames.add("heretic legionnaire");
+    aliasNames.add("legionnaire ranged");
+    aliasNames.add("legionnaire melee");
+  } else if (target === "ab_unseenadvance") {
+    aliasIds.add("up_unseenadvance");
+    aliasIds.add("up_infiltrator");
+    aliasNames.add("unseen advance");
+    aliasNames.add("infiltrator");
+  } else if (target === "ab_abyssalarmour") {
+    aliasIds.add("up_abyssalarmour");
+    aliasNames.add("abyssal armour");
+    aliasNames.add("abyssal armor");
+  } else if (target === "ab_leviathanbell") {
+    aliasIds.add("up_leviathanbell");
+    aliasNames.add("leviathan bell");
+  } else if (target === "ab_infernalmine") {
+    aliasIds.add("up_infernalmine");
+    aliasNames.add("infernal mine");
+    aliasNames.add("infernal mines");
+  } else if (target === "ab_leviathalchorus") {
+    aliasIds.add("up_leviathalchorus");
+    aliasNames.add("leviathal chorus");
+  } else if (target === "ab_chosenelite") {
+    aliasIds.add("up_chosenelite");
+    aliasIds.add("up_leviathan_anointed_elite");
+    aliasNames.add("chosen elite");
+    aliasNames.add("elite anointed");
   }
 
   // Strictly isolate every Unit-Entry Upgrade to its legal base Warband Entry ID
@@ -678,6 +871,12 @@ export function isUnitUpgradePurchased(
     "ab_attackdog",
     "ab_guarddog",
     "ab_mercydog",
+    "ab_unseenadvance",
+    "ab_abyssalarmour",
+    "ab_leviathanbell",
+    "ab_infernalmine",
+    "ab_leviathalchorus",
+    "ab_chosenelite",
   ]);
   if (ALLOW_ABILITY_MATCH_TARGETS.has(target)) {
     for (const ab of profile.loadout?.abilities ?? []) {
@@ -1120,6 +1319,45 @@ export function resolveEffectiveUnitKeywords(
     out.add("IGNORE DEFENDED OBSTACLE");
   }
 
+  // Trench Ghosts `Undead Horror` (HL p. 14): non-MERCENARY Trench Ghosts models gain FEAR, NEGATE DIFFICULT TERRAIN, NEGATE GAS
+  const isHereticMercenary =
+    out.has("MERCENARY") || Boolean(catModel?.isMercenary);
+  if (factionId === "fc_hereticlegion_fv_trenchghosts" && !isHereticMercenary) {
+    out.add("FEAR");
+    out.add("NEGATE DIFFICULT TERRAIN");
+    out.add("NEGATE GAS");
+  }
+
+  // Trench Ghosts `Lost Souls` (HL p. 14): Anointed Heavy Infantry does NOT have Infernal Brand / NEGATE FIRE
+  if (
+    factionId === "fc_hereticlegion_fv_trenchghosts" &&
+    baseId === "md_anointedheavyinfantry"
+  ) {
+    const hasNonBrandFireNegate =
+      (profile.loadout?.equipment ?? []).some((e) => {
+        const lid = e.id.trim().toLowerCase();
+        if (lid === "eq_infernalbrand") return false;
+        const eq = resolveCatalogEquipment(catalog, lid);
+        return (eq?.keywords ?? []).some((k) => k.trim().toUpperCase() === "NEGATE FIRE");
+      }) || out.has("DEMONIC");
+    if (!hasNonBrandFireNegate) {
+      out.delete("NEGATE FIRE");
+    }
+  }
+
+  // The Leviathan Shoal `Only the Strong Survive` (HNR p. 38): Heretic Captain gains STRONG
+  if (
+    factionId === "fc_hereticlegion_fv_hereticnavalraiders_fv_theleviathanshoal" &&
+    (baseId === "md_hereticcaptain" || rawModelLow === "md_hereticcaptain")
+  ) {
+    out.add("STRONG");
+  }
+
+  // The Leviathan Shoal `Chosen Sons` (HNR p. 38): Anointed Heretic Raider gains TOUGH after first Melee OoA
+  if (unitFlags.includes("chosen_sons_tough") && !out.has("GOLEM")) {
+    out.add("TOUGH");
+  }
+
   return out;
 }
 
@@ -1265,6 +1503,42 @@ export function resolveMergedFactionArmouryEntries(
             currency: "ducats",
             limit: null,
             stipulations: ["Bayonet Lug"],
+          },
+        ];
+      case "eq_gasmaskhellboundsoul":
+        return [
+          {
+            itemId: "eq_gasmask",
+            name: "Gas Mask",
+            category: "equipment",
+            cost: 5,
+            currency: "ducats",
+            limit: null,
+            stipulations: [],
+          },
+          {
+            itemId: "eq_hellboundsoulcontract",
+            name: "Hellbound Soul Contract",
+            category: "equipment",
+            cost: 5,
+            currency: "ducats",
+            limit: 3,
+            stipulations: [
+              "Heretic Raiders & Heretic Raider Legionnaires only",
+              "Limit: 3",
+            ],
+          },
+        ];
+      case "eq_contractincendiaryammunition":
+        return [
+          {
+            itemId: "eq_incendiaryammunition",
+            name: "Incendiary Ammunition",
+            category: "equipment",
+            cost: 15,
+            currency: "ducats",
+            limit: 1,
+            stipulations: ["Limit: 1"],
           },
         ];
       default:
@@ -1547,6 +1821,130 @@ export function evaluateStipulationEligibility(input: {
       }
     }
 
+    // Death Commando (HL p. 9) & Abyssal Commando (HNR p. 22): Ranged limited to Silenced Pistol / Tormentor Chain; Grenades limited to Gas Grenades
+    if (
+      baseId === "md_hereticdeathcommando" ||
+      baseId === "md_abyssalcommando"
+    ) {
+      if (
+        itemCategory === "ranged" &&
+        lowerItemId !== "eq_silencedpistol" &&
+        lowerItemId !== "eq_tormentorchain"
+      ) {
+        return {
+          eligible: false,
+          reason:
+            "Death/Abyssal Commandos can only equip Silenced Pistols or Tormentor Chains as Ranged Weapons.",
+        };
+      }
+      if (itemCategory === "grenade" && lowerItemId !== "eq_gasgrenades") {
+        return {
+          eligible: false,
+          reason:
+            "Death/Abyssal Commandos can only equip Gas Grenades.",
+        };
+      }
+    }
+
+    // Artillery Witch (HL p. 12) & Sea Hag (HNR p. 33): no other Ranged Weapons or Grenades
+    if (baseId === "md_artillerywitch" || baseId === "md_seahag") {
+      if (
+        (itemCategory === "ranged" &&
+          lowerItemId !== "eq_infernalbomb" &&
+          lowerItemId !== "eq_gasbombs") ||
+        itemCategory === "grenade"
+      ) {
+        return {
+          eligible: false,
+          reason:
+            "Artillery Witches and Sea Hags cannot equip other Ranged Weapons or Grenades.",
+        };
+      }
+    }
+
+    // Anointed Heavy Infantry (HL p. 11) & Anointed Heretic Raiders (HNR p. 31): innate Reinforced Armour, no other Armour
+    if (
+      (baseId === "md_anointedheavyinfantry" ||
+        baseId === "md_anointedhereticraiders") &&
+      itemCategory === "armour" &&
+      lowerItemId !== "eq_reinforcedarmour"
+    ) {
+      return {
+        eligible: false,
+        reason:
+          "Anointed models wear innate Reinforced Armour and cannot equip other Armour.",
+      };
+    }
+
+    // Trench Ghosts `Lost Souls` (HL p. 14): no Hellbound Soul Contract or Infernal Brand
+    if (
+      factionId === "fc_hereticlegion_fv_trenchghosts" &&
+      (lowerItemId === "eq_hellboundsoulcontract" ||
+        lowerItemId === "eq_infernalbrand")
+    ) {
+      return {
+        eligible: false,
+        reason:
+          "Lost Souls (Trench Ghosts): models cannot have Hellbound Soul Contracts or Infernal Brands.",
+      };
+    }
+
+    // Knights of Avarice `Preserve the Loot` (HL p. 15): no FIRE or SHRAPNEL Battlekit except Grenade Launcher (GAS override)
+    if (factionId === "fc_hereticlegion_fv_knightsofavarice") {
+      if (lowerItemId !== "eq_grenadelauncher") {
+        const catEqCheck = resolveCatalogEquipment(catalog, lowerItemId);
+        const eqKws = (catEqCheck?.keywords ?? []).map((k) => k.trim().toUpperCase());
+        const hasFireOrShrapnel =
+          lowerItemId === "eq_incendiaryammunition" ||
+          lowerItemId === "eq_infernalbomb" ||
+          eqKws.some(
+            (k) =>
+              k === "FIRE" ||
+              k === "SHRAPNEL" ||
+              k.includes("AMMUNITION (FIRE)") ||
+              k.includes("AMMUNITION (SHRAPNEL)")
+          );
+        if (hasFireOrShrapnel) {
+          return {
+            eligible: false,
+            reason:
+              "Preserve the Loot (Knights of Avarice): cannot equip Battlekit with or granting FIRE or SHRAPNEL.",
+          };
+        }
+      }
+    }
+
+    // The Leviathan Shoal `Charge and Rend` (HNR p. 38): no HEAVY Ranged Weapons
+    if (
+      factionId === "fc_hereticlegion_fv_hereticnavalraiders_fv_theleviathanshoal" &&
+      itemCategory === "ranged"
+    ) {
+      const catEqCheck = resolveCatalogEquipment(catalog, lowerItemId);
+      const isHeavyRanged = (catEqCheck?.keywords ?? []).some(
+        (k) => k.trim().toUpperCase() === "HEAVY"
+      );
+      if (isHeavyRanged) {
+        return {
+          eligible: false,
+          reason:
+            "Charge and Rend (The Leviathan Shoal): models cannot equip Ranged Weapons with the HEAVY Keyword.",
+        };
+      }
+    }
+
+    // Heretic Legions & Naval Raiders Wretched (HL p. 11 / HNR p. 29): Battlekit items <= 10 Ducats each (0 Glory)
+    if (baseId === "md_wretchedheretic") {
+      const effCost = input.itemCost ?? 0;
+      const effCurr = input.itemCurrency ?? "ducats";
+      if (effCurr === "glory" || effCost > 10) {
+        return {
+          eligible: false,
+          reason:
+            "Wretched can only equip Battlekit costing 10 Ducats or less (0 Glory).",
+        };
+      }
+    }
+
     // Bayonet requires an equipped Ranged weapon with Bayonet Lug
     if (lowerItemId === "eq_bayonet") {
       const hasLug = (profile.loadout?.equipment ?? []).some((eq) => {
@@ -1572,6 +1970,23 @@ export function evaluateStipulationEligibility(input: {
     if (
       lowerItemId === "eq_tormentorchain" &&
       factionInheritsFrom(catalog, factionId, "fc_hereticlegion")
+    ) {
+      continue;
+    }
+
+    // The Leviathan Shoal `Charge and Rend` (HNR p. 38): Sacrificial Blade is legal on Anointed Heretic Raiders
+    if (
+      lowerItemId === "eq_sacrificialblade" &&
+      factionId === "fc_hereticlegion_fv_hereticnavalraiders_fv_theleviathanshoal" &&
+      baseId === "md_anointedhereticraiders"
+    ) {
+      continue;
+    }
+
+    // Hellbound Soul Contract on Heretic Raiders / Raider Legionnaires (HNR p. 14) & Heretic Troopers / Legionnaires (HL p. 6)
+    if (
+      lowerItemId === "eq_hellboundsoulcontract" &&
+      (baseId === "md_hereticraiders" || baseId === "md_heretictrooper")
     ) {
       continue;
     }
@@ -1710,10 +2125,21 @@ export function resolveEffectiveEquipmentProfile(
   if (!eq) return null;
 
   const catModel = resolveCatalogModel(catalog, profile.modelId);
+  const rawBaseForInnate = resolveBaseArchetypeModelId(catalog, profile);
+  const isTrenchGhostsAnointedBrandStrip =
+    factionId === "fc_hereticlegion_fv_trenchghosts" &&
+    rawBaseForInnate === "md_anointedheavyinfantry" &&
+    eq.id.toLowerCase() === "eq_infernalbrand";
+  const isAvariceWitchGasSwap =
+    factionId === "fc_hereticlegion_fv_knightsofavarice" &&
+    rawBaseForInnate === "md_artillerywitch";
   const isStarterInnate = Boolean(
-    catModel?.innateEquipment?.some(
-      (id) => id.toLowerCase() === eq.id.toLowerCase()
-    ) ||
+    (!isTrenchGhostsAnointedBrandStrip &&
+      !(isAvariceWitchGasSwap && eq.id.toLowerCase() === "eq_infernalbomb") &&
+      catModel?.innateEquipment?.some(
+        (id) => id.toLowerCase() === eq.id.toLowerCase()
+      )) ||
+      (isAvariceWitchGasSwap && eq.id.toLowerCase() === "eq_gasbombs") ||
       ((isPromotedGluttonySinEater(catalog, factionId, profile) ||
         isFirstPromotedGreedWarlock(null, catalog, factionId, profile)) &&
         (profile.loadout?.equipment ?? []).some(
@@ -1724,7 +2150,7 @@ export function resolveEffectiveEquipmentProfile(
   let cost = armEntry !== undefined ? armEntry.cost : eq.cost ?? null;
   let currency =
     armEntry !== undefined ? armEntry.currency : eq.currency ?? null;
-  const limit = armEntry !== undefined ? armEntry.limit ?? null : eq.limit ?? null;
+  let limit = armEntry !== undefined ? armEntry.limit ?? null : eq.limit ?? null;
   const stipulations =
     armEntry !== undefined ? [...armEntry.stipulations] : [...(eq.stipulations ?? [])];
   const kwSet = new Set<string>((eq.keywords ?? []).map((k) => k.toUpperCase()));
@@ -1734,6 +2160,23 @@ export function resolveEffectiveEquipmentProfile(
     kwSet.add("ASSAULT");
     kwSet.add("CUMBERSOME");
     kwSet.add("IGNORE LONG RANGE");
+  }
+  // Knights of Avarice `Preserve the Loot` (HL p. 15): Grenade Launcher replaces SHRAPNEL with -1 INJURY DICE, GAS, IGNORE ARMOUR
+  if (
+    factionId === "fc_hereticlegion_fv_knightsofavarice" &&
+    eq.id.toLowerCase() === "eq_grenadelauncher"
+  ) {
+    kwSet.delete("SHRAPNEL");
+    kwSet.add("-1 INJURY DICE");
+    kwSet.add("GAS");
+    kwSet.add("IGNORE ARMOUR");
+  }
+  // The Leviathan Shoal `Charge and Rend` (HNR p. 38): Sacrificial Blade Limit: 4
+  if (
+    factionId === "fc_hereticlegion_fv_hereticnavalraiders_fv_theleviathanshoal" &&
+    eq.id.toLowerCase() === "eq_sacrificialblade"
+  ) {
+    limit = 4;
   }
   for (const ak of armEntry?.addedKeywords ?? []) {
     kwSet.add(ak.toUpperCase());
@@ -1938,7 +2381,27 @@ export function validateUnitLoadout(input: {
   }
 
   // Ensure starter innate items (e.g. Infernal Iron Armour, Bow of Lethe) are counted in slots
-  for (const innateId of catModel?.innateEquipment ?? []) {
+  const effectiveInnateList = (catModel?.innateEquipment ?? [])
+    .map((id) => {
+      const low = id.toLowerCase();
+      if (
+        factionId === "fc_hereticlegion_fv_knightsofavarice" &&
+        baseModelId === "md_artillerywitch" &&
+        low === "eq_infernalbomb"
+      ) {
+        return "eq_gasbombs";
+      }
+      return id;
+    })
+    .filter(
+      (id) =>
+        !(
+          factionId === "fc_hereticlegion_fv_trenchghosts" &&
+          baseModelId === "md_anointedheavyinfantry" &&
+          id.toLowerCase() === "eq_infernalbrand"
+        )
+    );
+  for (const innateId of effectiveInnateList) {
     if (seenInnate.has(innateId.toLowerCase())) continue;
     const res = resolveEffectiveEquipmentProfile(
       catalog,
@@ -2164,6 +2627,35 @@ export function validateUnitLoadout(input: {
   }
   if (hasTankPalanquin && shieldCount > 0) {
     violations.push("Tank Palanquin (Bulky) cannot be combined with a Shield.");
+  }
+  const hasArmourOfCobar = expanded.some(
+    (it) => it.itemId.toLowerCase() === "eq_armourofcobar"
+  );
+  if (hasArmourOfCobar && shieldCount > 0) {
+    violations.push("Armour of Cobar (Weight of Sins) cannot be combined with a Shield.");
+  }
+  const hasSarcophagusMine = expanded.some(
+    (it) => it.itemId.toLowerCase() === "eq_sarcophagusmine"
+  );
+  if (hasSarcophagusMine) {
+    const otherKit = expanded.filter(
+      (it) => it.itemId.toLowerCase() !== "eq_sarcophagusmine"
+    );
+    if (otherKit.length > 0) {
+      violations.push(
+        "Sarcophagus Mine (Walking Bomb): model cannot have any other Battlekit."
+      );
+    }
+  }
+  if (isUnitUpgradePurchased(profile, "ab_abyssalarmour", catalog)) {
+    const wearsReinforced = expanded.some(
+      (it) => it.itemId.toLowerCase() === "eq_reinforcedarmour"
+    );
+    if (!wearsReinforced) {
+      violations.push(
+        "Abyssal Armour upgrade requires the Abyssal Commando to wear Reinforced Armour."
+      );
+    }
   }
   if (grenadeTypeCount > 1) {
     violations.push(`Max 1 type of Grenade (${grenadeTypeCount} equipped).`);
@@ -2882,8 +3374,17 @@ export function computeUnitWeregildAndStats(input: {
     addCost(100, "ducats");
   } else if (catModel) {
     const vo = factionId ? catModel.variantOverrides?.[factionId] : undefined;
-    const baseCost = vo?.cost !== undefined ? vo.cost : catModel.cost;
+    let baseCost = vo?.cost !== undefined ? vo.cost : catModel.cost;
     const baseCurr = vo?.currency !== undefined ? vo.currency : catModel.currency;
+    // The Drowned Choir `A Wretched Chorus` (HNR p. 36): Wretched cost 30D (+5D over 25D base)
+    if (
+      factionId ===
+        "fc_hereticlegion_fv_hereticnavalraiders_fv_thedrownedchoir" &&
+      baseId === "md_wretchedheretic" &&
+      baseCurr === "ducats"
+    ) {
+      baseCost = 30;
+    }
     addCost(baseCost, baseCurr);
   }
 
@@ -2892,7 +3393,26 @@ export function computeUnitWeregildAndStats(input: {
   const armById = new Map(mergedArm.map((a) => [a.itemId.toLowerCase(), a]));
 
   const innateEquipIds = new Set(
-    (catModel?.innateEquipment ?? []).map((id) => id.toLowerCase())
+    (catModel?.innateEquipment ?? [])
+      .map((id) => {
+        const low = id.toLowerCase();
+        if (
+          factionId === "fc_hereticlegion_fv_knightsofavarice" &&
+          baseId === "md_artillerywitch" &&
+          low === "eq_infernalbomb"
+        ) {
+          return "eq_gasbombs";
+        }
+        return low;
+      })
+      .filter(
+        (id) =>
+          !(
+            factionId === "fc_hereticlegion_fv_trenchghosts" &&
+            baseId === "md_anointedheavyinfantry" &&
+            id === "eq_infernalbrand"
+          )
+      )
   );
   // Base intrinsic armour when innate equipment armour is stripped
   let intrinsicArmour = catModel?.armour ?? profile.stats?.armour ?? profile.armour ?? 0;
@@ -3039,6 +3559,43 @@ export function computeUnitWeregildAndStats(input: {
     meleeDice += 1;
   }
 
+  // The Drowned Choir `A Wretched Chorus` (HNR p. 36): base Melee is +0D instead of -1D (TC baked-stat safe)
+  if (
+    factionId ===
+      "fc_hereticlegion_fv_hereticnavalraiders_fv_thedrownedchoir" &&
+    baseId === "md_wretchedheretic" &&
+    (meleeDice === null || meleeDice < 0)
+  ) {
+    meleeDice = 0;
+  }
+
+  // Heretic Legionnaire (HL p. 10) & Heretic Raider Legionnaire (HNR p. 27): +1D Ranged OR Melee (0 -> +1, never double-dipping TC baked stats)
+  const hasTrooperLegionnaire =
+    baseId === "md_heretictrooper" &&
+    isUnitUpgradePurchased(profile, "up_heretictrooper_hereticlegionnaire", catalog);
+  const hasRaiderLegionnaire =
+    baseId === "md_hereticraiders" &&
+    isUnitUpgradePurchased(profile, "up_hereticraider_legionnaire", catalog);
+  if (hasTrooperLegionnaire || hasRaiderLegionnaire) {
+    const legTokens = [
+      ...(profile.purchasedUpgrades ?? []),
+      ...(profile.loadout?.upgrades ?? []).map((u) => `${u.id} ${u.name}`),
+      ...(profile.loadout?.abilities ?? []).map((a) => `${a.id} ${a.name}`),
+      profile.name,
+    ].join(" ");
+    const prefersMelee = /\bmelee\b/i.test(legTokens) && !/\branged\b/i.test(legTokens);
+    const tcAlreadyBaked =
+      (typeof profile.stats?.rangedDice === "number" && profile.stats.rangedDice >= 1) ||
+      (typeof profile.stats?.meleeDice === "number" && profile.stats.meleeDice >= 1);
+    if (!tcAlreadyBaked) {
+      if (prefersMelee) {
+        if (meleeDice !== null && meleeDice < 1) meleeDice = 1;
+      } else {
+        if (rangedDice !== null && rangedDice < 1) rangedDice = 1;
+      }
+    }
+  }
+
   if (preserveExportedStats && profile.stats) {
     if (profile.stats.rangedDice !== undefined) {
       rangedDice = profile.stats.rangedDice;
@@ -3125,7 +3682,21 @@ export function buildStarterCatalogUnitLoadout(
   factionId: string | null
 ): UnitLoadout {
   const equipment: UnitLoadoutEquipmentRef[] = [];
-  for (const eid of model.innateEquipment ?? []) {
+  for (const rawEid of model.innateEquipment ?? []) {
+    const lowEid = rawEid.toLowerCase();
+    if (
+      factionId === "fc_hereticlegion_fv_trenchghosts" &&
+      model.id === "md_anointedheavyinfantry" &&
+      lowEid === "eq_infernalbrand"
+    ) {
+      continue;
+    }
+    const eid =
+      factionId === "fc_hereticlegion_fv_knightsofavarice" &&
+      (model.id === "md_artillerywitch" || model.id === "md_artillerywitch_gaswitch") &&
+      lowEid === "eq_infernalbomb"
+        ? "eq_gasbombs"
+        : rawEid;
     const eq = catalog.equipment[eid];
     if (eq) {
       equipment.push({ id: eq.id, name: eq.name, count: 1 });
@@ -3374,7 +3945,10 @@ export function validateWarbandRoster(input: {
         );
         const facOk = Boolean(
           pDef &&
-            (!pDef.requiredFactionId || pDef.requiredFactionId === factionId) &&
+            (!pDef.requiredFactionId ||
+              pDef.requiredFactionId === factionId ||
+              (pDef.allowDescendants &&
+                factionInheritsFrom(catalog, factionId, pDef.requiredFactionId))) &&
             (!pDef.excludedFactionIds || !pDef.excludedFactionIds.includes(factionId))
         );
         if (pDef && (!modelOk || !facOk)) {
@@ -3466,22 +4040,87 @@ export function validateWarbandRoster(input: {
       }
     }
 
-    // Wretched Battlekit cap: <= 10D, 0G, and >= 1 Weapon (Compendium p. 9 / Rulebook)
+    // Wretched Battlekit cap: Court total <= 10D/0G; Heretic/Naval Raiders each item <= 10D/0G (checked in validateUnitLoadout) + >= 1 Weapon
     if (baseArchetype === "md_wretched" || baseArchetype === "md_wretchedheretic") {
-      const baseCostD =
-        catModel?.currency === "ducats" ? catModel.cost ?? 0 : 0;
-      const baseCostG =
-        catModel?.currency === "glory" ? catModel.cost ?? 0 : 0;
-      const kitDucats = metrics.costDucats - baseCostD;
-      const kitGlory = metrics.costGlory - baseCostG;
-      if (kitDucats > 10 || kitGlory > 0) {
-        uViolations.push(
-          `Wretched Battlekit exceeds 10 Ducats / 0 Glory cap (${kitDucats}D / ${kitGlory}G equipped).`
-        );
+      if (baseArchetype === "md_wretched") {
+        const baseCostD =
+          catModel?.currency === "ducats" ? catModel.cost ?? 0 : 0;
+        const baseCostG =
+          catModel?.currency === "glory" ? catModel.cost ?? 0 : 0;
+        const kitDucats = metrics.costDucats - baseCostD;
+        const kitGlory = metrics.costGlory - baseCostG;
+        if (kitDucats > 10 || kitGlory > 0) {
+          uViolations.push(
+            `Wretched Battlekit exceeds 10 Ducats / 0 Glory cap (${kitDucats}D / ${kitGlory}G equipped).`
+          );
+        }
       }
       if (unitWeaponCount < 1) {
         uViolations.push("Wretched must be equipped with at least 1 Weapon.");
       }
+    }
+
+    // Knights of Avarice `Mammon's Chosen` (HL p. 15): non-Wretched model + Battlekit >= 80D
+    if (
+      factionId === "fc_hereticlegion_fv_knightsofavarice" &&
+      baseArchetype !== "md_wretchedheretic" &&
+      baseArchetype !== "md_wretched" &&
+      metrics.costDucats < 80
+    ) {
+      uViolations.push(
+        `Mammon's Chosen (Knights of Avarice): non-Wretched model + Battlekit must cost at least 80 Ducats (currently ${metrics.costDucats}D).`
+      );
+    }
+
+    // Trench Ghosts `Enemies of All` (HL p. 14): no Mercenaries; `Lost Souls`: no ARTIFICIAL models
+    if (factionId === "fc_hereticlegion_fv_trenchghosts") {
+      if (unitKws.has("MERCENARY") || Boolean(catModel?.isMercenary)) {
+        uViolations.push(
+          "Enemies of All (Trench Ghosts): Warband cannot include Mercenaries."
+        );
+      }
+      if (unitKws.has("ARTIFICIAL")) {
+        uViolations.push(
+          "Lost Souls (Trench Ghosts): Warband cannot include models with the ARTIFICIAL Keyword."
+        );
+      }
+    }
+
+    // Knights of Avarice `Infernal Rivalry` (HL p. 15): no Death Commandos
+    if (
+      factionId === "fc_hereticlegion_fv_knightsofavarice" &&
+      baseArchetype === "md_hereticdeathcommando"
+    ) {
+      uViolations.push(
+        "Infernal Rivalry (Knights of Avarice): Warband cannot include Death Commandos."
+      );
+    }
+
+    // The Drowned Choir `To No Purpose Save Their Own` (HNR p. 36): bans Captain, Abyssal Commando, Sea Hag, Anointed Heretic Raiders
+    if (
+      factionId ===
+        "fc_hereticlegion_fv_hereticnavalraiders_fv_thedrownedchoir" &&
+      (baseArchetype === "md_hereticcaptain" ||
+        baseArchetype === "md_abyssalcommando" ||
+        baseArchetype === "md_seahag" ||
+        baseArchetype === "md_anointedhereticraiders")
+    ) {
+      uViolations.push(
+        `To No Purpose Save Their Own (The Drowned Choir): cannot include ${profile.name}.`
+      );
+    }
+
+    // The Leviathan Shoal `Only the Strong Survive` (HNR p. 38): bans Drowned Chorister, Wretched, Sea Hag
+    if (
+      factionId ===
+        "fc_hereticlegion_fv_hereticnavalraiders_fv_theleviathanshoal" &&
+      (baseArchetype === "md_drownedchorister" ||
+        baseArchetype === "md_wretchedheretic" ||
+        baseArchetype === "md_seahag")
+    ) {
+      uViolations.push(
+        `Only the Strong Survive (The Leviathan Shoal): cannot include ${profile.name}.`
+      );
     }
 
     unitReports.push({
@@ -3522,6 +4161,18 @@ export function validateWarbandRoster(input: {
     }
     if (factionId === "fc_ironsultanate_fv_assassinsofalamut") {
       if (mid === "md_sultanateassassin") return "0-2";
+    }
+    if (
+      factionId ===
+      "fc_hereticlegion_fv_hereticnavalraiders_fv_thedrownedchoir"
+    ) {
+      if (mid === "md_drownedchorister") return "1-3";
+    }
+    if (
+      factionId ===
+      "fc_hereticlegion_fv_hereticnavalraiders_fv_theleviathanshoal"
+    ) {
+      if (mid === "md_anointedhereticraiders") return "0-4";
     }
     return undefined;
   };
@@ -3569,6 +4220,10 @@ export function validateWarbandRoster(input: {
       factionId === "fc_ironsultanate_fv_houseofwisdom" &&
       lowId === "eq_alchemistarmour"
         ? 2
+        : factionId ===
+            "fc_hereticlegion_fv_hereticnavalraiders_fv_theleviathanshoal" &&
+          lowId === "eq_sacrificialblade"
+        ? 4
         : arm?.limit;
     if (arm && typeof effItemLimit === "number" && cnt > effItemLimit) {
       rosterViolations.push(
@@ -3664,6 +4319,130 @@ export function validateWarbandRoster(input: {
       if (flagCount !== 1 || !prideTroopFlagOnEligibleCarrier) {
         rosterViolations.push(
           "The High Cathedra of Pride must equip 1 Troop Flag on an ELITE or Desecrated Saint (Compendium p. 18)."
+        );
+      }
+    }
+  }
+
+  // Heretic Legions & Naval Raiders Variant Roster Validations
+  if (factionInheritsFrom(catalog, factionId, "fc_hereticlegion")) {
+    // Heretic Legionnaires (HL p. 10): upgraded count <= non-upgraded Troopers
+    const troopers = profiles.filter(
+      (p) => resolveBaseArchetypeModelId(catalog, p) === "md_heretictrooper"
+    );
+    const legTroopers = troopers.filter((p) =>
+      isUnitUpgradePurchased(p, "up_heretictrooper_hereticlegionnaire", catalog)
+    );
+    if (legTroopers.length > troopers.length - legTroopers.length) {
+      rosterViolations.push(
+        `Heretic Legionnaires (${legTroopers.length}) cannot outnumber standard Heretic Troopers (${troopers.length - legTroopers.length}).`
+      );
+    }
+
+    // Heretic Raider Legionnaires (HNR p. 27): upgraded count <= non-upgraded Raiders
+    const raiders = profiles.filter(
+      (p) => resolveBaseArchetypeModelId(catalog, p) === "md_hereticraiders"
+    );
+    const legRaiders = raiders.filter((p) =>
+      isUnitUpgradePurchased(p, "up_hereticraider_legionnaire", catalog)
+    );
+    if (legRaiders.length > raiders.length - legRaiders.length) {
+      rosterViolations.push(
+        `Heretic Raider Legionnaires (${legRaiders.length}) cannot outnumber standard Heretic Raiders (${raiders.length - legRaiders.length}).`
+      );
+    }
+
+    // Unseen Advance (HNR p. 11): up to 3 non-ELITE models in HNR / Drowned Choir / Leviathan Shoal
+    if (
+      factionInheritsFrom(
+        catalog,
+        factionId,
+        "fc_hereticlegion_fv_hereticnavalraiders"
+      )
+    ) {
+      const unseenModels = profiles.filter((p) =>
+        isUnitUpgradePurchased(p, "ab_unseenadvance", catalog)
+      );
+      if (unseenModels.length > 3) {
+        rosterViolations.push(
+          `Unseen Advance allows at most 3 non-ELITE models (has ${unseenModels.length}).`
+        );
+      }
+      for (const um of unseenModels) {
+        const umKws = resolveEffectiveUnitKeywords(synthState, catalog, factionId, um);
+        if (umKws.has("ELITE")) {
+          rosterViolations.push(
+            `Unseen Advance cannot be taken by ELITE model "${um.name}".`
+          );
+        }
+      }
+    }
+
+    // The Drowned Choir `A Song Within the Deep` (HNR p. 36): 1 Drowned Chorister must take Leviathal Chorus
+    if (
+      factionId ===
+      "fc_hereticlegion_fv_hereticnavalraiders_fv_thedrownedchoir"
+    ) {
+      const chorusCount = profiles.filter(
+        (p) =>
+          resolveBaseArchetypeModelId(catalog, p) === "md_drownedchorister" &&
+          isUnitUpgradePurchased(p, "ab_leviathalchorus", catalog)
+      ).length;
+      if (chorusCount !== 1) {
+        rosterViolations.push(
+          `A Song Within the Deep (The Drowned Choir): exactly 1 Drowned Chorister must take the Leviathal Chorus upgrade (has ${chorusCount}).`
+        );
+      }
+    }
+
+    // The Leviathan Shoal `Charge and Rend` & `Only the Strong Survive` (HNR p. 38)
+    if (
+      factionId ===
+      "fc_hereticlegion_fv_hereticnavalraiders_fv_theleviathanshoal"
+    ) {
+      const chosenElites = profiles.filter(
+        (p) =>
+          resolveBaseArchetypeModelId(catalog, p) ===
+            "md_anointedhereticraiders" &&
+          isUnitUpgradePurchased(p, "ab_chosenelite", catalog)
+      ).length;
+      if (chosenElites > 1) {
+        rosterViolations.push(
+          `Only the Strong Survive (The Leviathan Shoal): at most 1 Anointed Heretic Raider may gain ELITE (has ${chosenElites}).`
+        );
+      }
+
+      let warbandRangedWeapons = 0;
+      let warbandMeleeWeapons = 0;
+      for (const p of profiles) {
+        const pModel = resolveCatalogModel(catalog, p.modelId);
+        const pInnate = new Set(
+          (pModel?.innateEquipment ?? []).map((id) => id.toLowerCase())
+        );
+        for (const eqRef of p.loadout?.equipment ?? []) {
+          const catEq = resolveCatalogEquipmentByIdOrName(
+            catalog,
+            eqRef.id,
+            eqRef.name
+          );
+          if (!catEq) continue;
+          const cnt = Math.max(1, Math.round(eqRef.count ?? 1));
+          const catLow = catEq.category.toLowerCase();
+          if (catLow === "ranged") warbandRangedWeapons += cnt;
+          else if (catLow === "melee") warbandMeleeWeapons += cnt;
+          pInnate.delete(catEq.id.toLowerCase());
+        }
+        for (const innId of pInnate) {
+          const catEq = resolveCatalogEquipment(catalog, innId);
+          if (!catEq) continue;
+          const catLow = catEq.category.toLowerCase();
+          if (catLow === "ranged") warbandRangedWeapons += 1;
+          else if (catLow === "melee") warbandMeleeWeapons += 1;
+        }
+      }
+      if (warbandRangedWeapons > warbandMeleeWeapons) {
+        rosterViolations.push(
+          `Charge and Rend (The Leviathan Shoal): Warband Ranged Weapons (${warbandRangedWeapons}) cannot exceed Melee Weapons (${warbandMeleeWeapons}).`
         );
       }
     }

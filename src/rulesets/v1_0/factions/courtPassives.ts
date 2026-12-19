@@ -174,7 +174,6 @@ export const COURT_SCRIPTED_IDS: readonly string[] = [
   // Court Battlekit & Glory items
   "eq_ophidianrifle",
   "eq_desidianmatchlock",
-  "eq_tormentorchain",
   "eq_tortureinstrument",
   "eq_headtaker",
   "eq_ironmaidenflail",

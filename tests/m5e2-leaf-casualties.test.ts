@@ -1051,8 +1051,8 @@ describe("Milestone 5E.2 — Leaf Casualties & Strict All-or-Nothing Allowlist A
     });
     assert.equal(zeroSpendPlan.targetInjuries[0]?.injury.bloodSpentFromTarget, 0, "Overindulgence does not force spend when spending 0");
 
-    // 4f. Law of Hell stays honestly badged ⚠ v0.1 & Court meta-rules classified
-    assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("ab_lawofhell"), false, "ab_lawofhell stays ⚠ v0.1 without src/engine edits");
+    // 4f. M5H completed Law of Hell (freed Wretched removed & excluded from Morale without src/engine edits) & Court meta-rules classified
+    assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("ab_lawofhell"), true, "ab_lawofhell promoted in M5H without src/engine edits");
     for (const sid of ["rl_sinmarkers", "rl_goeticabilities", "rl_goeticspells", "rl_mortalsuffering", "rl_perversionofgodslaws", "rl_proudstandard", "rl_nonpavebo", "rl_overindulgence", "ab_prideful", "ab_disturbingpresence", "eq_ruinouspernach", "eq_jawsofiron", "eq_40boreringgun", "up_woundedpride"]) {
       assert.equal(COURT_SCRIPTED_IDS.includes(sid), true, `${sid} in COURT_SCRIPTED_IDS`);
     }

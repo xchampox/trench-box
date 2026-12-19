@@ -18,7 +18,11 @@ import type {
   UnitState,
   UnitThreatProfileSpec,
 } from "../../engine/types";
-import { computeUnitMaxThreatReachInches } from "./activationRules";
+import {
+  computeDashMoveAllowance,
+  computeUnitMaxThreatReachInches,
+  unitIgnoresDifficultTerrain,
+} from "./activationRules";
 import {
   extractUnitCombatActions,
   unitHasSaintsReliquary,
@@ -36,6 +40,16 @@ import {
   evaluateNewAntiochAttackActionModifiers,
   unitHasFortifyCover,
 } from "./factions/newAntiochPassives";
+import {
+  evaluateHereticAttackActionModifiers,
+  findOpposingGoldenCalfAltarForMover,
+  getTankPalanquinVirtualElevationBonus,
+  isUnitCurrentlyHiddenOrFaded,
+  isWaterTerrainPiece,
+  unitHasAbyssalArmour,
+  unitHasAbyssalArmourWaterCover,
+  unitHasHereticLevitate,
+} from "./factions/hereticLegionPassives";
 
 export interface MoveLoSSightlineTargetExtended extends MoveLoSSightlineTarget {
   /** Net Ranged ±DICE modifier from Court Greed/Lust/Envy/Gluttony rules evaluated at the ghost pose. */
@@ -178,6 +192,10 @@ export function computeMoveLoSSightlines(
     if (!targetState || isUnitNonBlocking(targetState, ruleset.statusFlags)) {
       continue;
     }
+    // Hidden Death Commando / Faded Abyssal Commando cannot be chosen as direct Ranged target
+    if (isUnitCurrentlyHiddenOrFaded(state, ruleset, targetProfile, targetState)) {
+      continue;
+    }
 
     // Fast center-to-center cull before running 2.5D LoS raycast
     const tgtRadii = getBaseRadiiInches(targetProfile.base);
@@ -231,11 +249,17 @@ export function computeMoveLoSSightlines(
     const targetHasCover =
       coverEval.hasCover ||
       targetKws.has("COVER") ||
-      unitHasFortifyCover(targetState);
+      unitHasFortifyCover(targetState) ||
+      unitHasAbyssalArmourWaterCover(state, ruleset.catalog, targetProfile, targetState);
     const targetHasSaintsReliquary = unitHasSaintsReliquary(targetProfile);
 
+    const palanquinElevBonus = getTankPalanquinVirtualElevationBonus(
+      profile,
+      ruleset.catalog
+    );
     const isElevated =
-      virtualObserverState.z - targetState.z >= elevThreshold - 1e-4;
+      virtualObserverState.z + palanquinElevBonus - targetState.z >=
+      elevThreshold - 1e-4;
 
     // Pick best in-range weapon/spell: prefer Short Range / IGNORE LONG RANGE solid lines,
     // then Cover inversion/ignore, then primary ranged attacks, then longest range.
@@ -274,7 +298,10 @@ export function computeMoveLoSSightlines(
         passiveRanged.ignoreCover
       );
       const hasElevatedBonus = Boolean(
-        isElevated && action.isRangedAttack && action.rollKind !== "no_roll"
+        isElevated &&
+          action.isRangedAttack &&
+          !action.parsed.hasIgnoreElevatedPosition &&
+          action.rollKind !== "no_roll"
       );
 
       if (!best) {
@@ -407,6 +434,18 @@ export function computeMoveLoSSightlines(
               isGrenade: best.action.isGrenade,
               isHeavy: best.action.parsed.hasHeavy,
               isLongRange: best.isLongRange,
+            }).terms,
+            ...evaluateHereticAttackActionModifiers({
+              state,
+              ruleset,
+              attackerProfile: profile,
+              attackerState: virtualObserverState,
+              targetProfile,
+              targetState,
+              actionMode: best.action.actionMode,
+              isRangedAttack: best.action.isRangedAttack,
+              isMeleeAttack: best.action.isMeleeAttack,
+              isTorture: false,
             }).terms,
           ]
         : [];
@@ -609,4 +648,74 @@ export function computeUnitThreatProfileSpec(
   }
 
   return null;
+}
+
+export interface MovePreviewTerrainParity {
+  dashAllowanceInches: number;
+  ignoresDifficultTerrain: boolean;
+  goldenCalfDifficultApplied: boolean;
+  abyssalArmourWaterOpen: boolean;
+  autoPassClimbAndJump: boolean;
+  immuneToFallInjury: boolean;
+}
+
+/**
+ * Evaluates movement/terrain preview parity for `moveLosRules.ts` (3" Trench Ghost Dash,
+ * Undead Horror Difficult Terrain immunity, carried Golden Calf Altar 3" Difficult Terrain
+ * even for FLYING, Abyssal Armour water-as-Open, and Levitate / Leviathan Bell Climb/Jump/Fall).
+ */
+export function evaluateMovePreviewTerrainParity(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  unitId: string,
+  fromPos: { x: number; y: number; z: number; rot: number },
+  toPos?: { x: number; y: number; z: number; rot: number }
+): MovePreviewTerrainParity | null {
+  const profile =
+    state.rosters.south.profiles.find((p) => p.id === unitId) ??
+    state.rosters.north.profiles.find((p) => p.id === unitId);
+  const uState = state.units[unitId];
+  if (!profile || !uState) return null;
+
+  const rosterFaction = state.rosters[profile.side].faction;
+  const dashAllowanceInches = computeDashMoveAllowance(
+    profile,
+    ruleset,
+    false,
+    rosterFaction,
+    uState.flags.includes("down"),
+    state
+  );
+  const goldenCalfMatch = findOpposingGoldenCalfAltarForMover(
+    state,
+    ruleset,
+    profile,
+    toPos ?? fromPos,
+    fromPos
+  );
+  const goldenCalfDifficultApplied = Boolean(goldenCalfMatch);
+  const baseIgnoresDiff = unitIgnoresDifficultTerrain(
+    profile,
+    ruleset.catalog,
+    rosterFaction,
+    state
+  );
+  const ignoresDifficultTerrain = goldenCalfDifficultApplied
+    ? false
+    : baseIgnoresDiff;
+  const hasAbyssal = unitHasAbyssalArmour(profile, ruleset.catalog);
+  const abyssalArmourWaterOpen =
+    hasAbyssal && state.terrain.some((t) => isWaterTerrainPiece(t));
+  const hasLev = unitHasHereticLevitate(profile, ruleset.catalog);
+  const effFid = resolveUnitEffectiveFactionId(state, ruleset.catalog, profile);
+  const kws = resolveEffectiveUnitKeywords(state, ruleset.catalog, effFid, profile);
+
+  return {
+    dashAllowanceInches,
+    ignoresDifficultTerrain,
+    goldenCalfDifficultApplied,
+    abyssalArmourWaterOpen,
+    autoPassClimbAndJump: hasLev,
+    immuneToFallInjury: Boolean(profile.fly || kws.has("FLYING") || hasLev),
+  };
 }

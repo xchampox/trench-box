@@ -44,6 +44,7 @@ import {
   resolveCatalogModel,
 } from "../index";
 import { unitHasRedBrigadeGuardDog } from "../factions/newAntiochPassives";
+import { unitHasBinoculars } from "../passiveModifiers";
 import {
   resolveBaseArchetypeModelId,
   resolveCatalogEquipmentByIdOrName,
@@ -920,18 +921,16 @@ export function createClaimNoMansLandScenario(opts?: {
         if (!eu || isUnitNonBlocking(eu, ruleset.statusFlags)) continue;
 
         let minGap = 8.0;
+        const hasBinoculars = unitHasBinoculars(ep, ruleset.catalog);
+        if (hasBinoculars) {
+          minGap = Math.max(minGap, 16.0);
+        }
         if (!hasHallucinogenDisguise) {
           const eTokens = collectUnitTraitTokens(
             ep,
             ruleset.catalog,
             state.rosters[oppSide].faction
           );
-          if (
-            eTokens.ids.has("eq_binoculars") ||
-            eTokens.names.has("binoculars")
-          ) {
-            minGap = Math.max(minGap, 16.0);
-          }
           const isDog =
             resolveBaseArchetypeModelId(ruleset.catalog, ep) ===
             "md_trenchcompanion";
@@ -957,7 +956,10 @@ export function createClaimNoMansLandScenario(opts?: {
         enemyRepelZones.push({
           unitId: ep.id,
           minGapInches: minGap,
-          checkLoS: isRedBrigadeGuardDog ? false : !hasHallucinogenDisguise,
+          checkLoS:
+            isRedBrigadeGuardDog || hasBinoculars
+              ? false
+              : !hasHallucinogenDisguise,
         });
       }
 

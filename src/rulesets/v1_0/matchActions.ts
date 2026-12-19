@@ -1,7 +1,10 @@
+import { resolveTargetInjury } from "../../engine/combat";
 import { rollDicePool } from "../../engine/dice";
 import {
   areBasesOverlapping2D,
   baseSupportRadiusInWorldDir,
+  collectMatchStateUnitLoSOccluders,
+  computeLoS25D,
   evaluateMovePath3D,
   getEffectiveSilhouetteHeight,
   isUnitNonBlocking,
@@ -48,6 +51,7 @@ import type {
   UnitProfile,
 } from "../../engine/types";
 import {
+  collectUnitTraitTokens,
   computeChargeMoveAllowance,
   computeDashMoveAllowance,
   computeDashRollModifiers,
@@ -79,6 +83,8 @@ import {
   executeDirectAttackAgainstFieldShrine,
   extractUnitCombatActions,
   planDefaultSinDeductions,
+  resolveDefenderArmourSplit,
+  unitHasStandfastArmour,
   type CombatAttackToggles,
   type ExecutedCombatSubAttackPlan,
   type PerTargetInjuryDecision,
@@ -107,7 +113,6 @@ import {
 } from "./factions/ironSultanatePassives";
 import {
   evaluateNewAntiochSpecialActionRollBonus,
-  findBlockingEnemyGuardDogForInfiltrator,
   findLiveFriendlyTabotBearers,
   unitCarriesHolySmoke,
   unitCarriesHolyWaterOfLalibela,
@@ -118,10 +123,40 @@ import {
   unitHasFortifyAction,
   unitHasGodIsWithUsAction,
   unitHasMediKit,
+  unitHasRedBrigadeGuardDog,
   unitHasSniperAimAction,
   unitHasSupremePontiffsCrucifix,
   type NewAntiochSpecialActionId,
 } from "./factions/newAntiochPassives";
+import {
+  applyLawOfHellFreedomToDraft,
+  buildGoldenCalfAltarDifficultTerrainOverlays,
+  checkHideOrFadeTerrainEligibility,
+  checkSharkToothBloodFrenzyEligibility,
+  clearBrokenStealthFlagsOnDraft,
+  computePriceOfGreedInjuryDiceBonus,
+  evaluateBlasphemousStaffRollBonus,
+  findDarkBlessingRecipient,
+  findFriendlyArmourOfCobarBearers,
+  findHellboundSoulContractVictims,
+  findOpposingBarbedWireBanshee,
+  findOpposingGoldenCalfAltarForMover,
+  findOpposingStandardOfMammonBearer,
+  findOpposingUnholyHymnsBearer,
+  HIDDEN_STEALTH_FLAG,
+  isHereticSpecialActionId,
+  isWaterTerrainPiece,
+  shouldTriggerLawOfHell,
+  unitHasAbyssalArmour,
+  unitHasPriceOfGreedAction,
+  unitHasTheMarkOfCain,
+  type HereticSpecialActionId,
+} from "./factions/hereticLegionPassives";
+import {
+  resolveEffectiveUnitKeywords,
+  resolveUnitEffectiveFactionId,
+} from "./loadoutRules";
+import { findBlockingEnemyInfiltratorExclusion16 } from "./passiveModifiers";
 import { getScenarioDescriptor } from "./scenarios/claimNoMansLand";
 import {
   checkDivingChargeEligibility,
@@ -212,6 +247,7 @@ export type MatchActionPacket =
       divingChargeBloodSpent?: number;
       useShadowWalker?: boolean;
       shadowWalkerSinDeductions?: { unitId: string; amount: number }[];
+      manualMammonChargeDice?: number[];
       useUnholyTrinketOnFail?: boolean;
     }
   | {
@@ -276,13 +312,14 @@ export type MatchActionPacket =
       type: "unit_special_action";
       side: Side;
       unitId: string;
-      actionId: NewAntiochSpecialActionId;
+      actionId: NewAntiochSpecialActionId | HereticSpecialActionId;
       targetUnitId?: string | null;
       treatMode?: "remove_blood" | "stand_up";
       attackerBlessingSpent?: number;
       attackerBloodSpentByOpponent?: number;
       manualActionDiceMod?: number;
       manualActionDice?: number[];
+      manualInjuryDice?: number[];
       manualD3Roll?: number;
       useUnholyTrinketOnFail?: boolean;
     }
@@ -701,6 +738,16 @@ function commitCombatPlanWithInterrupts(input: {
 
     applySingleUnitDelta(draft, ruleset, adjustedDelta);
 
+    // Law of Hell (HL p. 11 / HNR p. 29): Heretic Wretched taking an enemy ELITE OoA gains immediate freedom
+    if (
+      ti &&
+      targetProf &&
+      delta.addFlags.includes("ooa") &&
+      shouldTriggerLawOfHell(draft, ruleset, attackerProf, targetProf)
+    ) {
+      applyLawOfHellFreedomToDraft(draft, attackerId);
+    }
+
     // 3. Too Proud to Fall (defender 2 Sin post-Down reaction)
     if (
       ti && targetProf && targetUnit && !delta.addFlags.includes("ooa") && delta.addFlags.includes("down") &&
@@ -1002,7 +1049,7 @@ export function applyMatchAction(
       return succeed(cleanPacket.swapSides ? "Swapped sides and began Deployment." : "Kept sides and began Deployment.");
 
     case "deploy_unit": {
-      // Red Brigade `Guard Dog` (p. 8): enforce 16" enemy INFILTRATOR exclusion in BOTH normal & special modes
+      // Unified 16" enemy INFILTRATOR exclusion (`Binoculars` Rulebook p. 39 & Red Brigade `Guard Dog` p. 8) in BOTH normal & special modes
       const depProf = findProfile(draft, cleanPacket.unitId);
       if (depProf && draft.scenarioState?.deployment?.wave === "infiltrator") {
         const ownDz = draft.deploymentZones.find((dz) => dz.side === depProf.side);
@@ -1014,7 +1061,7 @@ export function applyMatchAction(
             )
         );
         if (!insideOwnDz) {
-          const blockingDog = findBlockingEnemyGuardDogForInfiltrator(
+          const blockingDenier = findBlockingEnemyInfiltratorExclusion16(
             draft,
             ruleset,
             depProf,
@@ -1023,11 +1070,12 @@ export function applyMatchAction(
               y: roundCoord(cleanPacket.y),
               z: roundCoord(cleanPacket.z ?? 0),
               rot: roundCoord(cleanPacket.rot ?? 0),
-            }
+            },
+            (ep, cat) => (unitHasRedBrigadeGuardDog(ep, cat) ? "Guard Dog" : null)
           );
-          if (blockingDog) {
+          if (blockingDenier) {
             return fail(
-              `Cannot use INFILTRATOR to deploy within 16.0" of enemy Guard Dog [${blockingDog.code}] (${blockingDog.gapInches}").`
+              `Cannot use INFILTRATOR to deploy within 16.0" of enemy ${blockingDenier.sourceLabel} [${blockingDenier.code}] (${blockingDenier.gapInches}").`
             );
           }
         }
@@ -1195,6 +1243,10 @@ export function applyMatchAction(
         const pinningLion = findPinningEnemyLionOfJabir(draft, ruleset, p.id);
         if (pinningLion) {
           return fail(`Pinned by enemy Lion of Jabir [${pinningLion.code}] ≤1" — cannot stand up while Down.`);
+        }
+        const mammonBearer = findOpposingStandardOfMammonBearer(draft, ruleset, p, u);
+        if (mammonBearer) {
+          return fail(`Kneel Before Me (Standard of Mammon [${mammonBearer.code}] ≤1") — cannot stand up while Down.`);
         }
       }
       act.downDecision = eff;
@@ -1464,13 +1516,38 @@ export function applyMatchAction(
 
       const rot = normalizeDegrees(cleanPacket.rot ?? u.rot);
       const blockers = buildActiveBlockers(draft, ruleset, p.id);
+      const hasAbyssal = unitHasAbyssalArmour(p, ruleset.catalog);
+      const baseTerrain = hasAbyssal
+        ? draft.terrain.map((t) =>
+            isWaterTerrainPiece(t)
+              ? { ...t, tags: t.tags.filter((tag) => tag !== "difficult") }
+              : t
+          )
+        : draft.terrain;
+      const goldenCalfOverlays = buildGoldenCalfAltarDifficultTerrainOverlays(
+        draft,
+        ruleset,
+        p.side
+      );
+      const destPosPreview = {
+        x: roundCoord(cleanPacket.x),
+        y: roundCoord(cleanPacket.y),
+        z: u.z,
+        rot,
+      };
+      const entersGoldenCalf = Boolean(
+        findOpposingGoldenCalfAltarForMover(draft, ruleset, p, destPosPreview, u)
+      );
       const evalPath = evaluateMovePath3D({
         rawPoints: [{ x: u.x, y: u.y }, { x: roundCoord(cleanPacket.x), y: roundCoord(cleanPacket.y) }],
         startZ: u.z, rot, base: p.base, effHeight: getEffectiveSilhouetteHeight(p, u, ruleset.statusFlags),
         maxMove: maxRemain, effectiveMoveCharacteristic: mode === "dash" ? act.dashAllowanceInches : act.moveAllowanceInches,
         preferClimbDown: cleanPacket.preferClimbDown, fly: p.fly,
-        ignoreDifficultTerrain: unitIgnoresDifficultTerrain(p, ruleset.catalog), autoSnapZ: true, clampToMove: true,
-        terrain: draft.terrain, movementRules: ruleset.movement, blockers, board: draft.board,
+        ignoreDifficultTerrain: entersGoldenCalf
+          ? false
+          : unitIgnoresDifficultTerrain(p, ruleset.catalog, draft.rosters[p.side].faction, draft),
+        autoSnapZ: true, clampToMove: true,
+        terrain: [...baseTerrain, ...goldenCalfOverlays], movementRules: ruleset.movement, blockers, board: draft.board,
         enemyEngagementBuffer: mode === "retreat" ? undefined : {
           opposingSide: oppositeSide(p.side), bufferInches: ruleset.movement.meleeRangeInches,
           exemptUnitIds: mode === "charge" ? act.chargeTargetIds : undefined,
@@ -1534,7 +1611,10 @@ export function applyMatchAction(
       const disp3D = Math.hypot(u.x - prevPos.x, u.y - prevPos.y, u.z - prevPos.z);
       if (disp3D < 0.02) return fail('Move produced <0.02" displacement.');
 
-      u.flags = u.flags.filter((f) => f !== "dug_in" && f !== "fortified");
+      u.flags = u.flags.filter(
+        (f) => f !== "dug_in" && f !== "fortified" && f !== HIDDEN_STEALTH_FLAG
+      );
+      clearBrokenStealthFlagsOnDraft(draft, ruleset);
       const spent = roundCoord(Math.max(0.01, evalPath.clampedEffectiveDist));
       if (mode === "dash") {
         act.dashUsedInches = roundCoord(usedBefore + spent);
@@ -1677,6 +1757,55 @@ export function applyMatchAction(
         }
       }
 
+      // If unit went OoA from Fall / Dangerous Terrain, fire Dark Blessing / Fiery Exodus / Armour of Cobar
+      if (u.flags.includes("ooa")) {
+        const fiery = findHellboundSoulContractVictims(draft, ruleset, p, u);
+        for (const v of fiery) adjustMarker(draft, ruleset, v.unitId, "blood", 1);
+        const darkRec = findDarkBlessingRecipient(draft, ruleset, p, u);
+        if (darkRec) adjustMarker(draft, ruleset, darkRec.unitId, "blessing", 1);
+        for (const cb of findFriendlyArmourOfCobarBearers(draft, ruleset, p.side, p.id)) {
+          adjustMarker(draft, ruleset, cb.unitId, "blessing", 1);
+        }
+      }
+
+      // Knights of Avarice `Standard of Mammon` (`Kneel Before Me`, HL p. 16): enemy finishing a Charge <=1" must pass Success Roll or be marked Down
+      if (
+        mode === "charge" &&
+        !isUnitNonBlocking(u, ruleset.statusFlags) &&
+        !u.flags.includes("down")
+      ) {
+        const mammonBearer = findOpposingStandardOfMammonBearer(draft, ruleset, p, u);
+        if (mammonBearer) {
+          let mMod = 0;
+          const staffB = evaluateBlasphemousStaffRollBonus(p, ruleset.catalog, "mammon_charge_test");
+          mMod += staffB.diceMod;
+          if (findOpposingUnholyHymnsBearer(draft, ruleset, p.id)) mMod -= 1;
+          if (u.flags.includes("shell_shocked")) mMod -= 1;
+          const rngM = nextDeterministicMatchRng(draft, `mammon_charge_${p.id}`);
+          let mIdx = 0;
+          const effRngM =
+            cleanPacket.manualMammonChargeDice && cleanPacket.manualMammonChargeDice.length > 0
+              ? () => {
+                  const d = cleanPacket.manualMammonChargeDice![mIdx++];
+                  return typeof d === "number" && d >= 1 && d <= 6 ? (Math.round(d) - 0.5) / 6 : rngM();
+                }
+              : rngM;
+          const mRoll = rollDicePool({
+            rulesetDice: ruleset.dice,
+            mode: "action",
+            diceMod: mMod,
+            turn: draft.turn,
+            actorLabel: `[${p.code}] Kneel Before Me vs [${mammonBearer.code}]`,
+            rng: effRngM,
+          });
+          draft.rollLog = [mRoll, ...draft.rollLog].slice(0, 30);
+          if (mRoll.outcome === "FAIL") {
+            u.flags.push("down");
+            u.flags = u.flags.filter((f) => f !== "dug_in" && f !== "fortified");
+          }
+        }
+      }
+
       hooks.onUnitMoveCommitted?.({ draft, before: state, ruleset, unitId: p.id, mode, spentInches: spent });
       checkImmediateTableWipe(draft, ruleset);
       return succeed(`[${p.code}] ${mode} ${spent.toFixed(1)}" to (${u.x.toFixed(1)}, ${u.y.toFixed(1)}, z=${u.z.toFixed(1)}).`);
@@ -1799,7 +1928,10 @@ export function applyMatchAction(
       u.y = destCheck.destPos.y;
       u.z = destCheck.destPos.z;
       u.rot = nextRot;
-      u.flags = u.flags.filter((f) => f !== "dug_in" && f !== "fortified");
+      u.flags = u.flags.filter(
+        (f) => f !== "dug_in" && f !== "fortified" && f !== HIDDEN_STEALTH_FLAG
+      );
+      clearBrokenStealthFlagsOnDraft(draft, ruleset);
       for (const marker of draft.scenarioMarkers) {
         if (marker.carriedByUnitId === p.id) {
           marker.x = u.x;
@@ -2010,7 +2142,10 @@ export function applyMatchAction(
           u.y = roundCoord(fallSpec.pos.y);
           u.z = roundCoord(fallSpec.z);
           snapNonOverlappingSafe(draft, ruleset, jumperId, prev);
-          u.flags = u.flags.filter((f) => f !== "dug_in" && f !== "fortified");
+          u.flags = u.flags.filter(
+        (f) => f !== "dug_in" && f !== "fortified" && f !== HIDDEN_STEALTH_FLAG
+      );
+      clearBrokenStealthFlagsOnDraft(draft, ruleset);
         }
         if (fallRes) applySingleUnitDelta(draft, ruleset, { unitId: jumperId, markerDeltas: fallRes.markerDeltas, addFlags: fallRes.addFlags, removeFlags: fallRes.removeFlags });
         if (jumperProf) finishActiveActivation(draft, ruleset, descriptor, jumperProf.side);
@@ -2262,6 +2397,45 @@ export function applyMatchAction(
         if (measureGap(p, u, targetP, targetU) > 12.0 + 1e-4) {
           return fail('Away Serpents! target must be within 12".');
         }
+      } else if (actionId === "hide" || actionId === "fade") {
+        const elig = checkHideOrFadeTerrainEligibility(
+          draft,
+          ruleset.catalog,
+          p,
+          u,
+          actionId
+        );
+        if (!elig.eligible) {
+          return fail(elig.reason ?? `Cannot take ${actionId} ACTION.`);
+        }
+      } else if (actionId === "blood_frenzy") {
+        const elig = checkSharkToothBloodFrenzyEligibility(draft, ruleset, p.id);
+        if (!elig.eligible) {
+          return fail(elig.reason ?? "Cannot invoke Blood Frenzy.");
+        }
+      } else if (actionId === "price_of_greed") {
+        if (!unitHasPriceOfGreedAction(draft, ruleset.catalog, p)) {
+          return fail("Unit does not have Price of Greed ACTION.");
+        }
+        if (!targetP || !targetU || targetP.side === p.side || isUnitNonBlocking(targetU, ruleset.statusFlags)) {
+          return fail('Price of Greed ACTION requires a live enemy model within 12" and LoS.');
+        }
+        if (measureGap(p, u, targetP, targetU) > 12.0 + 1e-4) {
+          return fail('Price of Greed target must be within 12".');
+        }
+        const los = computeLoS25D({
+          observerProfile: p,
+          observerState: u,
+          targetProfile: targetP,
+          targetState: targetU,
+          terrain: draft.terrain,
+          statusFlags: ruleset.statusFlags,
+          infiniteHeightTags: ruleset.los?.infiniteHeightTags,
+          unitOccluders: collectMatchStateUnitLoSOccluders(draft, ruleset.statusFlags, [p.id]),
+        });
+        if (los.status === "BLOCKED") {
+          return fail("Price of Greed target is not in Line of Sight.");
+        }
       }
 
       if (
@@ -2272,20 +2446,28 @@ export function applyMatchAction(
       }
       act.appliedTriggers.push(usedKey);
 
-      const bonus = evaluateNewAntiochSpecialActionRollBonus({
-        state: draft,
-        ruleset,
-        actorProfile: p,
-        actorState: u,
-        actionId,
-        targetProfile: targetP ?? null,
-      });
+      const bonus = isHereticSpecialActionId(actionId)
+        ? actionId === "hide" || actionId === "fade"
+          ? { diceMod: 1, requiresRoll: true, isRisky: true, badges: [`${actionId === "hide" ? "Hide" : "Fade"} +1D`] }
+          : actionId === "price_of_greed"
+          ? { diceMod: 0, requiresRoll: true, isRisky: true, badges: ["Price of Greed (Risky)"] }
+          : { diceMod: 0, requiresRoll: false, isRisky: false, badges: ["Blood Frenzy (No Roll)"] }
+        : evaluateNewAntiochSpecialActionRollBonus({
+            state: draft,
+            ruleset,
+            actorProfile: p,
+            actorState: u,
+            actionId,
+            targetProfile: targetP ?? null,
+          });
 
       let passed = true;
+      let actionOutcome: "FAIL" | "SUCCESS" | "CRITICAL" = "SUCCESS";
       if (bonus.requiresRoll) {
         if (act.charmOfAcediaPending) {
           act.charmOfAcediaPending = false;
           passed = true;
+          actionOutcome = "SUCCESS";
         } else {
           const bless = Math.max(
             0,
@@ -2297,7 +2479,15 @@ export function applyMatchAction(
             Math.min(u.markers.blood ?? 0, Math.round(cleanPacket.attackerBloodSpentByOpponent ?? 0))
           );
           if (oppBlood > 0) adjustMarker(draft, ruleset, p.id, "blood", -oppBlood);
-          let diceMod = bonus.diceMod + bless - oppBlood + Math.round(cleanPacket.manualActionDiceMod ?? 0);
+          const staffBonus = evaluateBlasphemousStaffRollBonus(p, ruleset.catalog, "special_action");
+          const hymnsPen = findOpposingUnholyHymnsBearer(draft, ruleset, p.id) ? -1 : 0;
+          let diceMod =
+            bonus.diceMod +
+            staffBonus.diceMod +
+            hymnsPen +
+            bless -
+            oppBlood +
+            Math.round(cleanPacket.manualActionDiceMod ?? 0);
           if (u.flags.includes("shell_shocked")) diceMod -= 1;
           if (u.flags.includes("down")) diceMod -= 1;
 
@@ -2322,6 +2512,7 @@ export function applyMatchAction(
             rng: effRng,
           });
           draft.rollLog = [entry, ...draft.rollLog].slice(0, 30);
+          actionOutcome = entry.outcome === "CRITICAL" ? "CRITICAL" : entry.outcome === "SUCCESS" ? "SUCCESS" : "FAIL";
           passed = entry.outcome !== "FAIL";
         }
       }
@@ -2440,6 +2631,131 @@ export function applyMatchAction(
         targetU.flags = targetU.flags.filter((f) => f !== "dug_in" && f !== "fortified");
         hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
         return succeed(`[${p.code}] Away Serpents! knocked [${targetP.code}] Down.`);
+      }
+
+      if (actionId === "hide" || actionId === "fade") {
+        if (!u.flags.includes(HIDDEN_STEALTH_FLAG)) {
+          u.flags.push(HIDDEN_STEALTH_FLAG);
+        }
+        hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
+        return succeed(
+          `[${p.code}] succeeded ${actionId === "hide" ? "Hide" : "Fade"} ACTION (hidden from direct Ranged/Charge targeting).`
+        );
+      }
+
+      if (actionId === "blood_frenzy") {
+        if (!u.flags.includes("shark_tooth_spent")) u.flags.push("shark_tooth_spent");
+        if (!act.appliedTriggers.includes("blood_frenzy_active")) {
+          act.appliedTriggers.push("blood_frenzy_active");
+        }
+        hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
+        return succeed(`[${p.code}] invoked Blood Frenzy (+1D Melee for rest of Activation).`);
+      }
+
+      if (actionId === "price_of_greed" && targetP && targetU) {
+        const armourSplit = resolveDefenderArmourSplit(draft, ruleset, targetP);
+        const armourFlat = Math.max(ruleset.dice.armourCap, armourSplit.totalArmourBeforeIgnore);
+        const isCrit = actionOutcome === "CRITICAL";
+        const greedDiceBonus = computePriceOfGreedInjuryDiceBonus(armourFlat, isCrit);
+        const bansheeBonus = findOpposingBarbedWireBanshee(draft, ruleset, targetP, targetU) ? 1 : 0;
+        const tFid = resolveUnitEffectiveFactionId(draft, ruleset.catalog, targetP);
+        const tKws = resolveEffectiveUnitKeywords(draft, ruleset.catalog, tFid, targetP);
+        const tTokens = collectUnitTraitTokens(targetP, ruleset.catalog, tFid ?? undefined);
+        const injRng = nextDeterministicMatchRng(draft, `price_of_greed_inj_${p.id}_${targetP.id}`);
+        const injury = resolveTargetInjury({
+          rulesetDice: ruleset.dice,
+          targetCurrentBlood: targetU.markers.blood ?? 0,
+          targetCurrentBlessing: targetU.markers.blessing ?? 0,
+          targetIsAlreadyDown: targetU.flags.includes("down"),
+          targetIsActiveInActivation: false,
+          useBloodbath: false,
+          bloodbathCostDiscount: 0,
+          extraBloodDiceSpent: 0,
+          targetBlessingSpent: 0,
+          baseInjuryDiceMod: greedDiceBonus + bansheeBonus,
+          netFlatMod: armourFlat,
+          isDeadly: false,
+          isTortureInstrument: false,
+          doubleRollBloodMarkers: false,
+          forceMinorHitNoRoll: false,
+          forceTakenDownNoRoll: false,
+          directBloodPlacementNoRoll: 0,
+          hasFire: false,
+          hasGas: false,
+          hasShrapnel: false,
+          targetNegatesFire: false,
+          targetNegatesGas: false,
+          targetNegatesShrapnel: false,
+          targetIsGolem: tKws.has("GOLEM"),
+          targetHasUnspentTough: tKws.has("TOUGH") && !targetU.flags.includes("tough_spent"),
+          targetHasStandfast: unitHasStandfastArmour(tTokens),
+          targetInSoporificSmog: false,
+          naamahriteMinorAsNoEffect: false,
+          oracleBeastCloakUsed: false,
+          mortalSufferingSinConverted: 0,
+          perversionSinStripped: 0,
+          targetCurrentSin: targetU.markers.sin ?? 0,
+          manualInjuryDice: cleanPacket.manualInjuryDice ?? null,
+          rng: injRng,
+        });
+        if (injury.allDice.length > 0) {
+          draft.rollLog = [
+            {
+              id: `pog_${draft.turn}_${draft.rollLog.length + 1}`,
+              timestamp: Date.now(),
+              turn: draft.turn,
+              mode: "injury" as const,
+              actorLabel: `[${targetP.code}] Price of Greed Injury (${greedDiceBonus >= 0 ? `+${greedDiceBonus}` : greedDiceBonus}D, ${armourFlat})`,
+              diceMod: injury.totalInjuryDiceMod,
+              armourMod: Math.min(0, armourFlat),
+              flatMod: Math.max(0, armourFlat),
+              allDice: injury.allDice,
+              keptSum: injury.keptSum,
+              total: injury.total,
+              outcome:
+                injury.finalOutcome === "TAKEN_DOWN"
+                  ? "DOWN"
+                  : injury.finalOutcome === "BLOOD_ONLY"
+                  ? "MINOR_HIT"
+                  : injury.finalOutcome,
+              outcomeLabel: injury.outcomeLabel,
+            },
+            ...draft.rollLog,
+          ].slice(0, 30);
+        }
+        const bloodPlaced = unitHasEireBerserker(targetP, ruleset.catalog)
+          ? 0
+          : injury.finalBloodPlacedOnTarget;
+        if (bloodPlaced > 0) {
+          adjustMarker(draft, ruleset, targetP.id, "blood", bloodPlaced);
+          if (unitHasTheMarkOfCain(targetP, ruleset.catalog)) {
+            adjustMarker(draft, ruleset, p.id, "blood", bloodPlaced);
+          }
+        }
+        if (injury.appliesDownFlag && !targetU.flags.includes("down")) {
+          targetU.flags.push("down");
+          targetU.flags = targetU.flags.filter((f) => f !== "dug_in" && f !== "fortified");
+        }
+        if (injury.spendsToughFlag && !targetU.flags.includes("tough_spent")) {
+          targetU.flags.push("tough_spent");
+        }
+        if (injury.appliesOoaFlag) {
+          if (!targetU.flags.includes("ooa")) targetU.flags.push("ooa");
+          targetU.flags = targetU.flags.filter((f) => f !== "dug_in" && f !== "fortified");
+          for (const v of findHellboundSoulContractVictims(draft, ruleset, targetP, targetU)) {
+            adjustMarker(draft, ruleset, v.unitId, "blood", 1);
+          }
+          const darkRec = findDarkBlessingRecipient(draft, ruleset, targetP, targetU);
+          if (darkRec) adjustMarker(draft, ruleset, darkRec.unitId, "blessing", 1);
+          for (const cb of findFriendlyArmourOfCobarBearers(draft, ruleset, targetP.side, targetP.id)) {
+            adjustMarker(draft, ruleset, cb.unitId, "blessing", 1);
+          }
+        }
+        hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
+        checkImmediateTableWipe(draft, ruleset);
+        return succeed(
+          `[${p.code}] Price of Greed vs [${targetP.code}]: ${injury.outcomeLabel} (+${greedDiceBonus} InjD, ${armourFlat} Armour).`
+        );
       }
 
       return fail(`Unsupported special action "${actionId}".`);

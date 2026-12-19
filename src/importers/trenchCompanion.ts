@@ -13,10 +13,14 @@ import {
   BLACK_GRAIL_BAKED_IDS,
   BLACK_GRAIL_CAMPAIGN_IDS,
   BLACK_GRAIL_SCRIPTED_IDS,
+  CORE_GEAR_SCRIPTED_IDS,
   COURT_BAKED_IDS,
   COURT_CAMPAIGN_IDS,
   COURT_SCRIPTED_IDS,
   COURT_SIN_FACTION_IDS,
+  HERETIC_BAKED_IDS,
+  HERETIC_CAMPAIGN_IDS,
+  HERETIC_SCRIPTED_IDS,
   IRON_SULTANATE_BAKED_IDS,
   IRON_SULTANATE_CAMPAIGN_IDS,
   IRON_SULTANATE_SCRIPTED_IDS,
@@ -188,9 +192,7 @@ export const FULLY_SCRIPTED_IN_MATCH_IDS: ReadonlySet<string> = new Set([
   "eq_graildevotee",
   "eq_tankpalanquin",
   "eq_heavyballisticshield",
-  "eq_mountaineerkit",
   "eq_shovel",
-  "eq_unholytrinket",
   "eq_chthonicvessel",
   "eq_saintsreliquary",
   "eq_martyrdompills",
@@ -206,11 +208,13 @@ export const FULLY_SCRIPTED_IN_MATCH_IDS: ReadonlySet<string> = new Set([
   "eq_mamlukgreatsword",
   "eq_spearofthesynod",
   "eq_unarmed_nopenalty",
+  ...CORE_GEAR_SCRIPTED_IDS,
   ...MUSICAL_INSTRUMENT_SCRIPTED_IDS,
   ...COURT_SCRIPTED_IDS,
   ...BLACK_GRAIL_SCRIPTED_IDS,
   ...IRON_SULTANATE_SCRIPTED_IDS,
   ...NEW_ANTIOCH_SCRIPTED_IDS,
+  ...HERETIC_SCRIPTED_IDS,
 ]);
 
 /**
@@ -254,6 +258,7 @@ export const PURE_STAT_OR_KEYWORD_BAKED_IDS: ReadonlySet<string> = new Set([
   ...BLACK_GRAIL_BAKED_IDS,
   ...IRON_SULTANATE_BAKED_IDS,
   ...NEW_ANTIOCH_BAKED_IDS,
+  ...HERETIC_BAKED_IDS,
 ]);
 
 /**
@@ -282,7 +287,6 @@ export const CAMPAIGN_BOOKKEEPING_ONLY_IDS: ReadonlySet<string> = new Set([
   "eq_fieldhospital",
   "eq_resurrectionengine",
   "eq_salvagegolem",
-  "eq_hellboundsoulcontract",
   "up_plagueknightrankbutcherking",
   "in_captured",
   "in_robbed",
@@ -296,12 +300,11 @@ export const CAMPAIGN_BOOKKEEPING_ONLY_IDS: ReadonlySet<string> = new Set([
   "in_bitterlessons",
   "in_prominent",
   "in_facialscar",
-  "ab_artillerywitchbattery",
-  "ab_hereticlegionnaires",
   ...COURT_CAMPAIGN_IDS,
   ...BLACK_GRAIL_CAMPAIGN_IDS,
   ...IRON_SULTANATE_CAMPAIGN_IDS,
   ...NEW_ANTIOCH_CAMPAIGN_IDS,
+  ...HERETIC_CAMPAIGN_IDS,
 ]);
 
 const CAMPAIGN_BOOKKEEPING_ONLY_NAMES = new Set([
@@ -1067,8 +1070,24 @@ function parseEquipmentArray(
 
     if (!rawId && !rawName) continue;
 
-    const canonicalId = rawId
-      ? resolveCanonicalEquipmentId(catalog, rawId) ?? rawId
+    let normalizedRawId = rawId;
+    const rawIdLow = rawId.toLowerCase();
+    const rawNameLow = rawName.toLowerCase();
+    if (rawIdLow === "eq_semiautomaticriflebayonetlug") {
+      normalizedRawId = "eq_semiautomaticrifle";
+    } else if (rawIdLow === "eq_gasmaskhellboundsoul") {
+      normalizedRawId = rawNameLow.includes("hellbound")
+        ? "eq_hellboundsoulcontract"
+        : "eq_gasmask";
+    } else if (rawIdLow === "eq_contractincendiaryammunition") {
+      normalizedRawId =
+        rawNameLow.includes("hellbound") && !rawNameLow.includes("incendiary")
+          ? "eq_hellboundsoulcontract"
+          : "eq_incendiaryammunition";
+    }
+
+    const canonicalId = normalizedRawId
+      ? resolveCanonicalEquipmentId(catalog, normalizedRawId) ?? normalizedRawId
       : "";
 
     if (rawId) auraTokens.push(rawId);
@@ -1308,6 +1327,53 @@ export function parseTrenchCompanionWarband(
       bumpSubfactionIfVariant("fc_ironsultanate_fv_defendersoftheironwall");
       return;
     }
+    if (
+      low === "ab_leviathalchorus" ||
+      low === "up_leviathalchorus" ||
+      low === "ab_dreadharmony" ||
+      low === "rl_dreadharmony" ||
+      low === "rl_mountingmadness" ||
+      low === "rl_awretchedchorus"
+    ) {
+      bumpSubfactionIfVariant("fc_hereticlegion_fv_hereticnavalraiders_fv_thedrownedchoir");
+      return;
+    }
+    if (
+      low === "rl_feedingfrenzy" ||
+      low === "rl_chosensons" ||
+      low === "rl_chargeandrend" ||
+      low === "rl_onlythestrongsurvive" ||
+      low === "ab_chosenelite"
+    ) {
+      bumpSubfactionIfVariant("fc_hereticlegion_fv_hereticnavalraiders_fv_theleviathanshoal");
+      return;
+    }
+    if (
+      low === "eq_sarcophagusmine" ||
+      low === "eq_tankpalanquin" ||
+      low === "md_barbedwirebanshee" ||
+      low === "ab_barbedwirebanshee" ||
+      low === "ab_slowandcreeping" ||
+      low === "rl_undeadhorror" ||
+      low === "rl_semicorporeal"
+    ) {
+      bumpSubfactionIfVariant("fc_hereticlegion_fv_trenchghosts");
+      return;
+    }
+    if (
+      low === "eq_coinhammer" ||
+      low === "eq_goldencalfaltar" ||
+      low === "eq_standardofmammon" ||
+      low === "eq_tarnishedarmour" ||
+      low === "eq_gasbombs" ||
+      low === "md_hereticpriest_avarice" ||
+      low === "md_artillerywitch_gaswitch" ||
+      low === "ab_priceofgreedaction" ||
+      low === "ab_priceofgreed"
+    ) {
+      bumpSubfactionIfVariant("fc_hereticlegion_fv_knightsofavarice");
+      return;
+    }
     if (low === "rl_fastaslightning") {
       bumpSubfactionIfVariant("fc_hereticlegion_fv_hereticnavalraiders");
       return;
@@ -1467,6 +1533,39 @@ export function parseTrenchCompanionWarband(
       base.kind === "round" &&
       base.mm < 40 &&
       hasMachineArmourUpgrade(equipment, upgrades)
+    ) {
+      base = { kind: "round", mm: 40 };
+    }
+    if (
+      base.kind === "round" &&
+      base.mm < 50 &&
+      (equipment.some(
+        (eq) =>
+          eq.id.toLowerCase() === "eq_tankpalanquin" ||
+          eq.name.toLowerCase() === "tank palanquin"
+      ) ||
+        upgrades.some(
+          (up) =>
+            up.id.toLowerCase() === "up_tankpalanquin" ||
+            up.name.toLowerCase() === "tank palanquin"
+        ))
+    ) {
+      base = { kind: "round", mm: 50 };
+    }
+    if (
+      base.kind === "round" &&
+      base.mm < 40 &&
+      (upgrades.some(
+        (up) =>
+          up.id.toLowerCase() === "ab_leviathalchorus" ||
+          up.id.toLowerCase() === "up_leviathalchorus" ||
+          up.name.toLowerCase() === "leviathal chorus"
+      ) ||
+        abilities.some(
+          (ab) =>
+            ab.id.toLowerCase() === "ab_leviathalchorus" ||
+            ab.name.toLowerCase() === "leviathal chorus"
+        ))
     ) {
       base = { kind: "round", mm: 40 };
     }

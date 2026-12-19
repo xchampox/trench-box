@@ -101,6 +101,15 @@ import {
   unitHasRedBrigadeNoRetreat,
   unitHasReiverLegacy,
 } from "./factions/newAntiochPassives";
+import {
+  evaluateHereticDashModifiers,
+  findOpposingDreadHarmonyBearer,
+  findOpposingGoldenCalfAltarForMover,
+  findOpposingUnholyHymnsBearer,
+  isUnitCurrentlyHiddenOrFaded,
+  unitHasSlowAndCreeping,
+  unitIsTrenchGhostsNonMercenary,
+} from "./factions/hereticLegionPassives";
 
 /* ============================================================================
  * Token / Loadout / Faction Normalization Helpers
@@ -471,26 +480,7 @@ export function isWithinOpposingChoristerAura(
   ruleset: RulesetConstants,
   unitId: string
 ): boolean {
-  const profile =
-    state.rosters.south.profiles.find((p) => p.id === unitId) ??
-    state.rosters.north.profiles.find((p) => p.id === unitId);
-  const u = state.units[unitId];
-  if (!profile || !u || isUnitNonBlocking(u, ruleset.statusFlags)) return false;
-  const oppSide: Side = profile.side === "south" ? "north" : "south";
-  for (const opp of state.rosters[oppSide].profiles) {
-    const ou = state.units[opp.id];
-    if (!ou || isUnitNonBlocking(ou, ruleset.statusFlags)) continue;
-    const t = collectUnitTraitTokens(opp, ruleset.catalog, state.rosters[oppSide].faction);
-    if (!hasAnyIdOrName(t, ["ab_unholyhymns"], ["unholy hymns"])) continue;
-    const g2 = measureBaseEdgeGap2D(
-      { center: { x: u.x, y: u.y }, rot: u.rot, base: profile.base },
-      { center: { x: ou.x, y: ou.y }, rot: ou.rot, base: opp.base }
-    ).gap2D;
-    if (measureBaseEdgeGap3D(g2, u.z, ou.z) <= 8.0 + 1e-4) {
-      return true;
-    }
-  }
-  return false;
+  return Boolean(findOpposingUnholyHymnsBearer(state, ruleset, unitId));
 }
 
 export function unitHasBulkyD3Charge(
@@ -542,33 +532,32 @@ export function unitHasSlow(
       "kw_slow",
       "ab_slow",
       "ab_scriptureguardian_slow",
-      "ab_slowandcreeping",
       "rl_slow",
-      "fc_hereticlegion_fv_trenchghosts",
     ],
-    ["slow", "slow and creeping", "trench ghosts"]
+    ["slow"]
   );
 }
 
 export function unitIgnoresDifficultTerrain(
   profile: UnitProfile,
   catalog?: RulesetCatalog,
-  rosterFaction?: string
+  rosterFaction?: string,
+  state?: MatchState | null
 ): boolean {
   if (profile.fly || unitHasLocustGait(profile, catalog)) return true;
+  if (catalog && unitIsTrenchGhostsNonMercenary(state, catalog, profile)) {
+    return true;
+  }
   const t = collectUnitTraitTokens(profile, catalog, rosterFaction);
   return hasAnyIdOrName(
     t,
     [
       "kw_negatedifficultterrain",
       "kw_negate_kw_difficultterrain",
-      "ab_undeadhorror",
-      "rl_undeadhorror",
-      "fc_hereticlegion_fv_trenchghosts",
       "ab_assaultbeast",
       "md_helltick",
     ],
-    ["negate difficult terrain", "undead horror", "trench ghosts", "hell tick"]
+    ["negate difficult terrain", "hell tick"]
   );
 }
 
@@ -1348,9 +1337,14 @@ export function computeDashRollModifiers(
       }
     }
   }
-  if (isWithinOpposingChoristerAura(state, ruleset, unitId)) {
+  const hymnsMatch = findOpposingUnholyHymnsBearer(state, ruleset, unitId);
+  if (hymnsMatch) {
     diceMod -= 1;
-    badges.push('🎵 Unholy Hymns (Enemy Chorister ≤8") −1D');
+    badges.push(
+      hymnsMatch.radiusInches > 8.0
+        ? '🎵 Unholy Hymns (Mounting Madness ≤12") −1D'
+        : '🎵 Unholy Hymns (Enemy Chorister ≤8") −1D'
+    );
   }
 
   if (u.flags.includes("down") && !unitHasGures(profile, ruleset.catalog)) {
@@ -1393,6 +1387,10 @@ export function computeDashRollModifiers(
   const naDash = evaluateNewAntiochDashModifiers(state, ruleset, unitId);
   diceMod += naDash.diceMod;
   badges.push(...naDash.badges);
+
+  const hereticDash = evaluateHereticDashModifiers(state, ruleset, unitId);
+  diceMod += hereticDash.diceMod;
+  badges.push(...hereticDash.badges);
 
   return { diceMod, badges };
 }
@@ -1854,12 +1852,18 @@ export function computeDashMoveAllowance(
 ): number {
   if (isDownOrStayingDown) return 0;
   const bannerPenalty = getBannerOfDesertWindMovePenalty(state, ruleset, profile.id);
-  const baseDash = Math.max(
-    0,
-    (unitHasSlow(profile, ruleset.catalog, rosterFaction)
-      ? ruleset.movement.slowDashMoveInches
-      : resolveIronSultanateEffectiveMove(profile, ruleset.catalog)) - bannerPenalty
+  const hasSlowCreeping = unitHasSlowAndCreeping(
+    state,
+    ruleset.catalog,
+    profile,
+    rosterFaction
   );
+  const rawDashMove = hasSlowCreeping
+    ? 3.0
+    : unitHasSlow(profile, ruleset.catalog, rosterFaction)
+    ? ruleset.movement.slowDashMoveInches
+    : resolveIronSultanateEffectiveMove(profile, ruleset.catalog);
+  const baseDash = Math.max(0, rawDashMove - bannerPenalty);
   const halved =
     stoodUpFromDown && !unitStandsUpWithoutPenalty(profile, ruleset.catalog);
   return roundCoord(baseDash * (halved ? 0.5 : 1.0));
@@ -1983,6 +1987,10 @@ export function evaluateChargeTargetCandidates(
   );
 
   for (const enemy of activeEnemies) {
+    // Hidden Death Commando / Faded Abyssal Commando cannot be chosen as Charge target
+    if (isUnitCurrentlyHiddenOrFaded(state, ruleset, enemy.profile, enemy.state)) {
+      continue;
+    }
     const los = computeLoS25D({
       observerProfile: charger,
       observerState: cState,
@@ -2861,10 +2869,16 @@ export function evaluateActivationEconomy(
     ruleset,
     unitId
   );
+  const dreadHarmonyBearer = findOpposingDreadHarmonyBearer(
+    state,
+    ruleset,
+    unitId
+  );
   const isRollForcedRisky =
     sideShaken ||
     hasSevereNerveDamage ||
     Boolean(maddeningBuzzBearer) ||
+    Boolean(dreadHarmonyBearer) ||
     act.taediumRiskyPending;
   const riskyReason = act.taediumRiskyPending
     ? `Taedium Operandi (+${taediumSinGain} Sin)`
@@ -2874,6 +2888,8 @@ export function evaluateActivationEconomy(
     ? "Severe Nerve Damage"
     : maddeningBuzzBearer
     ? `Maddening Buzzing (≤8" [${maddeningBuzzBearer.code}])`
+    : dreadHarmonyBearer
+    ? `Dread Harmony (≤8" [${dreadHarmonyBearer.code}])`
     : null;
 
   const gate = (condLocked: boolean, reason: string): ActionButtonStatus => {
@@ -3225,7 +3241,8 @@ export function evaluateActivationEconomy(
     opts?.isAlreadyRiskyAction ||
     sideShaken ||
     hasSevereNerveDamage ||
-    Boolean(maddeningBuzzBearer)
+    Boolean(maddeningBuzzBearer) ||
+    Boolean(dreadHarmonyBearer)
   ) {
     taediumInner = {
       enabled: false,
@@ -3235,6 +3252,8 @@ export function evaluateActivationEconomy(
         ? "Severe Nerve Damage: all Success Rolls are already Risky."
         : maddeningBuzzBearer
         ? `Maddening Buzzing ([${maddeningBuzzBearer.code}] ≤8"): all Success Rolls are already Risky.`
+        : dreadHarmonyBearer
+        ? `Dread Harmony ([${dreadHarmonyBearer.code}] ≤8"): all Success Rolls are already Risky.`
         : "Taedium Operandi cannot be used on an already-Risky roll.",
     };
   } else if (isDashOrClimbActive) {
@@ -3644,11 +3663,17 @@ export function buildUnitSpatialOverlaySpec(
   if (!profile || !u || isUnitNonBlocking(u, ruleset.statusFlags)) return null;
 
   const rosterFaction = state.rosters[profile.side].faction;
-  const ignoreDifficult = unitIgnoresDifficultTerrain(
-    profile,
-    ruleset.catalog,
-    rosterFaction
+  const nearEnemyGoldenCalf = Boolean(
+    findOpposingGoldenCalfAltarForMover(state, ruleset, profile, u)
   );
+  const ignoreDifficult =
+    !nearEnemyGoldenCalf &&
+    unitIgnoresDifficultTerrain(
+      profile,
+      ruleset.catalog,
+      rosterFaction,
+      state
+    );
   const threatRadius = computeUnitMaxThreatReachInches(
     profile,
     u,
