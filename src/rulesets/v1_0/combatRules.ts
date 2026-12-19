@@ -196,6 +196,25 @@ import {
   unitHasStealthFlag,
   unitHasTheMarkOfCain,
 } from "./factions/hereticLegionPassives";
+import {
+  evaluatePilgrimInjuryModifiers,
+  evaluatePuntGunOverchargeEligibility,
+  findOpposingWrathfulCherubFaceBearer,
+  getTrenchMortarMinRangeInches,
+  isAutocannonWeapon,
+  isGasCenserWeapon,
+  isPuntGunWeapon,
+  isUnitSufferingBlessedFlockGuidanceRisky,
+  resolveKnightlyCodeKillEffect,
+  shouldPenitentsPhylacteryPlaceExtraBlood,
+  shouldTrenchantGaleroGrantPreInjuryBlessing,
+  shouldTriggerBlessedMillstoneUnburden,
+  unitHasActiveSacrificialLamb,
+  unitHasFeebleFlailingInfo,
+  unitHasPilgrimBloodMarkerImmunity,
+  unitHasUnusedMementoMori,
+  unitIsEligibleForMartyrdomPills,
+} from "./factions/trenchPilgrimsPassives";
 
 /* ============================================================================
  * Keyword Parsing & Unit Lookup Helpers
@@ -490,6 +509,12 @@ export interface UnitCombatActionOption {
   sinCostMin?: number;
   sinCostMax?: number;
   canExcruciate?: boolean;
+  canPuntGunOvercharge?: boolean;
+  puntGunOverchargeEligible?: boolean;
+  puntGunOverchargeReason?: string | null;
+  canAutocannonFullAuto?: boolean;
+  isGasCenserCloud?: boolean;
+  minRangeInches?: number;
   isBowOfLethe?: boolean;
   isOphidianRifle?: boolean;
   isHeadtaker?: boolean;
@@ -762,8 +787,28 @@ export function extractUnitCombatActions(
     }
   }
 
+  const isMethodiusAnchoriteSwapped =
+    factionId === "fc_trenchpilgrim_fv_warpilgrimageofsaintmethodius" &&
+    (resolveBaseArchetypeModelId(catalog, profile) === "md_anchoriteshrine" ||
+      (profile.modelId?.trim().toLowerCase() ?? "") ===
+        "md_anchoriteshrine_saintmethodius") &&
+    equipped.some((e) => {
+      const lid = e.eqId.toLowerCase();
+      return (
+        lid === "eq_antimaterielrifle" ||
+        lid === "eq_autocannon" ||
+        lid === "eq_gascenser" ||
+        lid === "eq_heavyflamethrower" ||
+        lid === "eq_puntgun" ||
+        lid === "eq_trenchmortar"
+      );
+    });
+
   for (const innId of catModel?.innateEquipment ?? []) {
     if (seenInnate.has(innId.toLowerCase())) continue;
+    if (isMethodiusAnchoriteSwapped && innId.toLowerCase() === "eq_catherinewheel") {
+      continue;
+    }
     const res = resolveEffectiveEquipmentProfile(
       catalog,
       factionId,
@@ -950,6 +995,13 @@ export function extractUnitCombatActions(
         lowId === "eq_fiendboundgatlinggun" &&
         (hasStrong ||
           isUnitTouchingFriendlyModel(state, ruleset, profile, uState));
+      const canPuntGunOvercharge = isPuntGunWeapon(lowId);
+      const puntOverchargeCheck = canPuntGunOvercharge
+        ? evaluatePuntGunOverchargeEligibility(state, ruleset, profile, uState)
+        : null;
+      const canAutocannonFullAuto = isAutocannonWeapon(lowId);
+      const isGasCenserCloud = isGasCenserWeapon(lowId);
+      const minRangeInches = getTrenchMortarMinRangeInches(lowId);
 
       const actionKey = `shoot:${item.slotKey}`;
       const isOngoingSequence = opts?.activeSequenceActionKey === actionKey;
@@ -1052,10 +1104,22 @@ export function extractUnitCombatActions(
         isGrenade,
         isOffHand: false,
         rangeInches: item.rangeInches,
-        rangeDisplay: `${item.rangeInches}"`,
-        requiresLoS: true,
-        allowGroundPointTarget: !isGrenade && parsed.blastRadiusInches > 0,
-        rollKind: parsed.hasFlamethrower ? "auto_success" : "2d6",
+        rangeDisplay:
+          minRangeInches > 0
+            ? `${minRangeInches}"–${item.rangeInches}"`
+            : isGasCenserCloud
+            ? `${item.rangeInches}" Cloud (No LoS)`
+            : `${item.rangeInches}"`,
+        requiresLoS: !isGasCenserCloud,
+        allowGroundPointTarget:
+          !isGrenade &&
+          !isGasCenserCloud &&
+          (parsed.blastRadiusInches > 0 || canPuntGunOvercharge),
+        rollKind: isGasCenserCloud
+          ? "no_roll"
+          : parsed.hasFlamethrower
+          ? "auto_success"
+          : "2d6",
         keywords: withAmmo.keywords,
         parsed,
         rulesText: item.rulesText,
@@ -1064,6 +1128,12 @@ export function extractUnitCombatActions(
         automaticSpreadInches: parsed.automaticCount > 1 ? 6 : null,
         maxTargetsCount: 1,
         canExcruciate,
+        canPuntGunOvercharge,
+        puntGunOverchargeEligible: puntOverchargeCheck?.eligible,
+        puntGunOverchargeReason: puntOverchargeCheck?.reason,
+        canAutocannonFullAuto,
+        isGasCenserCloud,
+        ...(minRangeInches > 0 ? { minRangeInches } : {}),
         isBowOfLethe: lowId === "eq_bowoflethe",
         isOphidianRifle: lowId === "eq_ophidianrifle",
         isDesidianMatchlock: lowId === "eq_desidianmatchlock",
@@ -1448,7 +1518,16 @@ export function extractUnitCombatActions(
 
   // Unarmed Fallback when no melee weapons exist
   if (!addedAnyMeleeOption && metrics.meleeDice !== null) {
-    const unarmedKws = attackerHasApollyonsEmber
+    const feebleInfo = unitHasFeebleFlailingInfo(profile, catalog);
+    const unarmedKws = feebleInfo.hasFeebleFlailing
+      ? feebleInfo.hasMinenhelmSlam
+        ? attackerHasApollyonsEmber
+          ? ["FIRE"]
+          : []
+        : attackerHasApollyonsEmber
+        ? ["-1 DICE", "FIRE"]
+        : ["-1 DICE"]
+      : attackerHasApollyonsEmber
       ? ["-1 DICE", "-1 INJURY DICE", "FIRE"]
       : ["-1 DICE", "-1 INJURY DICE"];
     for (const bgKw of collectBlackGrailExtraMeleeKeywords(
@@ -1462,14 +1541,29 @@ export function extractUnitCombatActions(
     }
     const unarmedKey = `${mode}:unarmed`;
     const slotAvail = checkMeleeSlotAvailability("unarmed#0", false, unarmedKey);
+    const unarmedLabel = feebleInfo.hasFeebleFlailing
+      ? feebleInfo.hasMinenhelmSlam
+        ? "Minenhelm Slam (Unarmed)"
+        : "Feeble Flailing (Unarmed, -1D)"
+      : "Unarmed Strike (-1D / -1 InjD)";
+    const unarmedShortLabel = feebleInfo.hasFeebleFlailing
+      ? feebleInfo.hasMinenhelmSlam
+        ? "Minenhelm Slam"
+        : "Feeble Flailing"
+      : "Unarmed";
+    const unarmedRules = feebleInfo.hasFeebleFlailing
+      ? feebleInfo.hasMinenhelmSlam
+        ? "Minenhelm Slam: unarmed Melee Attack with no Feeble Flailing -1 DICE penalty."
+        : "Feeble Flailing: unarmed Melee Attack (-1 DICE on Success Roll)."
+      : "Unarmed Melee Attack (-1 DICE, -1 INJURY DICE).";
     if (!slotAvail.isOffHand) {
       actions.push({
         actionKey: unarmedKey,
         actionMode: mode,
         sourceId: "unarmed",
         slotKey: "unarmed#0",
-        label: "Unarmed Strike (-1D / -1 InjD)",
-        shortLabel: "Unarmed",
+        label: unarmedLabel,
+        shortLabel: unarmedShortLabel,
         category: "unarmed",
         isRangedAttack: false,
         isMeleeAttack: true,
@@ -1483,7 +1577,7 @@ export function extractUnitCombatActions(
         rollKind: "2d6",
         keywords: unarmedKws,
         parsed: parseWeaponKeywords(unarmedKws),
-        rulesText: "Unarmed Melee Attack (-1 DICE, -1 INJURY DICE).",
+        rulesText: unarmedRules,
         subAttackCount: 1,
         focusedFireSameTargetOnly: false,
         automaticSpreadInches: null,
@@ -2149,6 +2243,8 @@ export interface CombatAttackToggles {
   useTaediumRisky?: boolean; // +0 DICE, +2/+1 Sin + RISKY (Sloth DEMONIC only; disabled out of activation & on roll-less spells)
   useBloodMagic?: boolean; // 1 Sin -> +1 INJURY DICE on all hits
   useExcruciate?: boolean; // Fiendbound Gatling Gun -> AUTOMATIC 2, RELOAD
+  usePuntGunOvercharge?: boolean; // Punt Gun -> BLAST 3", RELOAD, +1 Blood & immediate end Activation
+  useAutocannonFullAuto?: boolean; // Autocannon -> AUTOMATIC 5, RISKY, RELOAD
   bowOfLetheMode?: "injury_dice" | "ignore_armour";
   ironMaidenCrushedInside?: boolean;
   /** Target markers, reactions & manual overrides (legacy single-target fields) */
@@ -2176,6 +2272,7 @@ export interface TargetDefenseProfile {
   isGolem: boolean;
   hasToughKeyword: boolean;
   hasUnspentTough: boolean;
+  hasUnusedMementoMori: boolean;
   hasStandfast: boolean;
   inSoporificSmog: boolean;
   negatesFire: boolean;
@@ -2335,6 +2432,11 @@ export function buildTargetDefenseProfile(input: {
   const hasToughKeyword = targetKws.has("TOUGH");
   const hasUnspentTough =
     hasToughKeyword && !targetState.flags.includes("tough_spent");
+  const hasUnusedMementoMori = unitHasUnusedMementoMori(
+    targetProfile,
+    targetState,
+    catalog
+  );
   const hasStandfast = unitHasStandfastArmour(targetTokens);
   const inSoporificSmog = isTargetInOpposingSlothSoporificSmog(
     state,
@@ -2502,8 +2604,10 @@ export function buildTargetDefenseProfile(input: {
     injuryModifiers.push({ label: "Blood Magic (1 Sin)", value: 1 });
   }
 
-  // Martyrdom Pills (`<= 32mm` base, Rulebook p. 40): -1 INJURY DICE to attacks that hit the model
-  const targetHasMartyrdomPills = targetState.flags.includes("martyrdom_pills");
+  // Martyrdom Pills (`<= 32mm` base, Rulebook p. 40; no effect on Martyr Penitent or Lazarist Communicant): -1 INJURY DICE
+  const targetHasMartyrdomPills =
+    targetState.flags.includes("martyrdom_pills") &&
+    unitIsEligibleForMartyrdomPills(targetProfile, catalog);
   if (targetHasMartyrdomPills) {
     injuryModifiers.push({
       label: "Martyrdom Pills",
@@ -2524,6 +2628,25 @@ export function buildTargetDefenseProfile(input: {
     injuryModifiers.push(term);
   }
   for (const term of hereticInjury.injuryTerms) {
+    injuryModifiers.push(term);
+  }
+  const effectiveHasBlastForDefense =
+    action.parsed.blastRadiusInches > 0 ||
+    Boolean(action.canPuntGunOvercharge && toggles.usePuntGunOvercharge);
+  const pilgrimInjury = evaluatePilgrimInjuryModifiers({
+    state,
+    ruleset,
+    attackerProfile,
+    attackerState: state.units[attackerProfile.id] ?? targetState,
+    targetProfile,
+    targetState,
+    targetKws,
+    sourceId: action.sourceId,
+    isMeleeAttack: action.isMeleeAttack,
+    isTorture: action.actionMode === "torture",
+    hasBlast: effectiveHasBlastForDefense,
+  });
+  for (const term of pilgrimInjury.injuryTerms) {
     injuryModifiers.push(term);
   }
 
@@ -2719,6 +2842,7 @@ export function buildTargetDefenseProfile(input: {
     isGolem,
     hasToughKeyword,
     hasUnspentTough,
+    hasUnusedMementoMori,
     hasStandfast,
     inSoporificSmog,
     negatesFire,
@@ -2754,17 +2878,51 @@ function computeInjuryOddsForDefense(
   return computeMeltArmourInjuryOddsExact(input);
 }
 
+function applyMementoMoriToInjuryOdds(
+  odds: InjuryOddsResult,
+  hasUnusedMementoMori: boolean
+): InjuryOddsResult {
+  if (!hasUnusedMementoMori || odds.outOfActionProb <= 0) return odds;
+  return {
+    ...odds,
+    noEffectProb: odds.noEffectProb + odds.outOfActionProb,
+    outOfActionProb: 0,
+  };
+}
+
 function computeCombinedAttackOddsForDefense(
   params: Parameters<typeof computeCombinedAttackOdds>[0],
   meltArmourActive: boolean,
-  suppressRiskyActivationEnd = false
+  suppressRiskyActivationEnd = false,
+  hasUnusedMementoMori = false
 ): CombinedAttackOddsResult {
   const base = computeCombinedAttackOdds(params);
   const action = suppressRiskyActivationEnd
     ? { ...base.action, riskyEndActivationProb: 0 }
     : base.action;
+  const finalize = (res: CombinedAttackOddsResult): CombinedAttackOddsResult => {
+    if (!hasUnusedMementoMori) return res;
+    return {
+      ...res,
+      injuryOnNormalHit: applyMementoMoriToInjuryOdds(
+        res.injuryOnNormalHit,
+        true
+      ),
+      injuryOnCritHit: applyMementoMoriToInjuryOdds(res.injuryOnCritHit, true),
+      hitNoEffectProb: res.hitNoEffectProb + res.outOfActionProb,
+      outOfActionProb: 0,
+      incapacitateProb: res.downProb,
+      bloodbathComparison: res.bloodbathComparison
+        ? {
+            ...res.bloodbathComparison,
+            outOfActionProb: 0,
+            incapacitateProb: res.bloodbathComparison.downProb,
+          }
+        : null,
+    };
+  };
   if (!meltArmourActive) {
-    return suppressRiskyActivationEnd ? { ...base, action } : base;
+    return finalize(suppressRiskyActivationEnd ? { ...base, action } : base);
   }
   const injNorm = computeMeltArmourInjuryOddsExact(params.injuryOnNormalHit);
   const critInput: InjuryOddsInput = {
@@ -2823,7 +2981,7 @@ function computeCombinedAttackOddsForDefense(
       incapacitateProb: bbDown + bbOoa,
     };
   }
-  return {
+  return finalize({
     ...base,
     action,
     injuryOnNormalHit: injNorm,
@@ -2836,7 +2994,7 @@ function computeCombinedAttackOddsForDefense(
     outOfActionProb,
     incapacitateProb: downProb + outOfActionProb,
     bloodbathComparison,
-  };
+  });
 }
 
 export function buildCombatPreviewContext(input: {
@@ -2928,30 +3086,82 @@ export function buildCombatPreviewContext(input: {
 
   const allUnits = listAllBoardUnits(state);
 
-  const legality = evaluateAttackTargetLegality({
-    board: state.board,
-    terrain: state.terrain,
-    statusFlags: ruleset.statusFlags,
-    losRules: ruleset.los,
-    meleeRangeInches: ruleset.movement.meleeRangeInches,
-    attackerProfile,
-    attackerState,
-    allUnits,
-    isMeleeAttack: action.isMeleeAttack,
-    isRangedAttack: action.isRangedAttack,
-    isPistolInMelee: action.isPistolInMelee,
-    targetsFriendlyNonDemonicOnly: action.actionMode === "torture",
-    targetIsDemonic,
-    rangeInches: action.rangeInches,
-    requiresLoS: action.requiresLoS,
-    allowGroundPointTarget: action.allowGroundPointTarget,
-    isGrenade: action.isGrenade,
-    targetUnit,
-    targetPoint,
-    previousTargetUnit: prevUnit,
-    maxSpreadFromPreviousInches: action.automaticSpreadInches,
-    lockedSameTargetId: toggles.lockedSameTargetId ?? null,
-  });
+  const puntOverchargeOn = Boolean(
+    action.canPuntGunOvercharge && toggles.usePuntGunOvercharge
+  );
+  const effectiveBlastRadiusInches = puntOverchargeOn
+    ? 3
+    : action.parsed.blastRadiusInches;
+
+  const legality = action.isGasCenserCloud
+    ? {
+        legal: true,
+        reason: null as string | null,
+        gap2D: 0,
+        gap3D: 0,
+        losStatus: "CLEAR" as const,
+        isLongRange: false,
+        isElevatedPosition: false,
+        attackerEngagedWithEnemy: false,
+        shootingIntoMelee: {
+          applies: false,
+          engagedFriendlyIds: [] as string[],
+          validRedirectFriendlyIds: [] as string[],
+        },
+      }
+    : evaluateAttackTargetLegality({
+        board: state.board,
+        terrain: state.terrain,
+        statusFlags: ruleset.statusFlags,
+        losRules: ruleset.los,
+        meleeRangeInches: ruleset.movement.meleeRangeInches,
+        attackerProfile,
+        attackerState,
+        allUnits,
+        isMeleeAttack: action.isMeleeAttack,
+        isRangedAttack: action.isRangedAttack,
+        isPistolInMelee: action.isPistolInMelee,
+        targetsFriendlyNonDemonicOnly: action.actionMode === "torture",
+        targetIsDemonic,
+        rangeInches: action.rangeInches,
+        requiresLoS: action.requiresLoS,
+        allowGroundPointTarget:
+          action.allowGroundPointTarget || puntOverchargeOn,
+        isGrenade: action.isGrenade,
+        targetUnit,
+        targetPoint,
+        previousTargetUnit: prevUnit,
+        maxSpreadFromPreviousInches: action.automaticSpreadInches,
+        lockedSameTargetId: toggles.lockedSameTargetId ?? null,
+      });
+
+  // Trench Mortar (`High Trajectory`, TP p. 17): target model or ground point cannot be within 6"
+  if (
+    legality.legal &&
+    action.minRangeInches &&
+    action.minRangeInches > 0 &&
+    (targetUnit || targetPoint) &&
+    legality.gap3D < action.minRangeInches - 1e-4
+  ) {
+    legality.legal = false;
+    legality.reason = `High Trajectory (${action.shortLabel}): target cannot be within ${action.minRangeInches}" (${legality.gap3D.toFixed(1)}").`;
+  }
+
+  // Punt Gun (`Overcharge`, TP p. 7 / PSA p. 18): requires STRONG or base-to-base contact with friendly model
+  if (legality.legal && puntOverchargeOn) {
+    const ocCheck = evaluatePuntGunOverchargeEligibility(
+      state,
+      ruleset,
+      attackerProfile,
+      attackerState
+    );
+    if (!ocCheck.eligible) {
+      legality.legal = false;
+      legality.reason =
+        ocCheck.reason ??
+        "Overcharge requires STRONG or base-to-base contact with a friendly model.";
+    }
+  }
 
   // Ground-Point Self-Cylinder Exclusion: never let a unit whose base footprint contains
   // a `BLAST` ground target point `(x, y)` block True LoS to the ground directly beneath its own base.
@@ -3677,6 +3887,14 @@ export function buildCombatPreviewContext(input: {
   const inDreadHarmony = Boolean(
     findOpposingDreadHarmonyBearer(state, ruleset, attackerId)
   );
+  const inBlessedFlockGuidance = isUnitSufferingBlessedFlockGuidanceRisky(
+    state,
+    ruleset,
+    attackerId
+  );
+  const autocannonFullAutoOn = Boolean(
+    action.canAutocannonFullAuto && toggles.useAutocannonFullAuto
+  );
   const targetHasAnqaBird = Boolean(
     action.isMeleeAttack &&
       action.actionMode !== "torture" &&
@@ -3690,10 +3908,12 @@ export function buildCombatPreviewContext(input: {
     action.actionMode !== "free_strike" &&
     action.rollKind === "2d6" &&
     !action.parsed.hasRisky &&
+    !autocannonFullAutoOn &&
     !sideShaken &&
     !hasSevereNerveDamage &&
     !inMaddeningBuzzing &&
     !inDreadHarmony &&
+    !inBlessedFlockGuidance &&
     !charmActive &&
     Boolean(activeActForAttacker) &&
     !taediumAlreadyUsed;
@@ -3712,12 +3932,28 @@ export function buildCombatPreviewContext(input: {
   const isRisky =
     effectiveRollKind === "2d6" &&
     (action.parsed.hasRisky ||
+      autocannonFullAutoOn ||
       sideShaken ||
       hasSevereNerveDamage ||
       inMaddeningBuzzing ||
       inDreadHarmony ||
+      inBlessedFlockGuidance ||
       targetHasAnqaBird ||
       taediumIsOn);
+
+  // Wrathful Cherub Face (`Cower Before The Lord`, Methodius p. 17):
+  // Non-FEAR model within 1" of opposing Wrathful Cherub Face Anchorite cannot take any ACTION requiring a Risky Success Roll.
+  if (legality.legal && isRisky) {
+    const cherubBearer = findOpposingWrathfulCherubFaceBearer(
+      state,
+      ruleset,
+      attackerId
+    );
+    if (cherubBearer) {
+      legality.legal = false;
+      legality.reason = `Cower Before The Lord (≤1" [${cherubBearer.code}] Wrathful Cherub Face): cannot take Risky ACTIONs while within 1".`;
+    }
+  }
 
   const isAttackAction =
     action.isRangedAttack ||
@@ -3835,7 +4071,7 @@ export function buildCombatPreviewContext(input: {
 
   // Direct-hit BLAST preview (showing exact splash & 1" friendly melee chain-splash!)
   const blastPreview =
-    action.parsed.blastRadiusInches > 0 && (targetUnit || targetPoint)
+    effectiveBlastRadiusInches > 0 && (targetUnit || targetPoint)
       ? resolveBlastAndScatterTargets({
           board: state.board,
           terrain: state.terrain,
@@ -3847,7 +4083,7 @@ export function buildCombatPreviewContext(input: {
           attackerProfile,
           attackerState,
           allUnits,
-          blastRadiusInches: action.parsed.blastRadiusInches,
+          blastRadiusInches: effectiveBlastRadiusInches,
           blastIgnoresLoS: action.isDemonicAuraGrenade,
           hasScatter: action.parsed.hasScatter,
           successTarget: ruleset.dice.successTarget,
@@ -4068,7 +4304,8 @@ export function buildCombatPreviewContext(input: {
         bloodbathInjuryOnNormalHit: bbComparisonSpec,
       },
       Boolean(targetDefense.meltArmourActive),
-      unitHasSupremePontiffsCrucifix(attackerProfile, catalog)
+      unitHasSupremePontiffsCrucifix(attackerProfile, catalog),
+      targetDefense.hasUnusedMementoMori
     );
   } else if (targetPoint) {
     // Ground-point targeting with 0 models inside blast radius: still compute Action roll odds
@@ -4235,7 +4472,45 @@ export function buildAffectedTargetInjuryPreviews(input: {
 
   const rawSlots: RawSlot[] = [];
 
-  if (action.parsed.blastRadiusInches > 0 && preview.blastPreview) {
+  const effPreviewBlastRadius =
+    action.canPuntGunOvercharge && toggles.usePuntGunOvercharge
+      ? 3
+      : action.parsed.blastRadiusInches;
+
+  if (action.isGasCenserCloud) {
+    // Cloud of Gas (TP p. 16): hits ALL other live models (friend or foe) within 6" regardless of LoS
+    for (const s of ["south", "north"] as const) {
+      for (const prof of state.rosters[s].profiles) {
+        if (prof.id === attackerProfile.id) continue;
+        const uState = state.units[prof.id];
+        if (!uState || isUnitNonBlocking(uState, ruleset.statusFlags)) continue;
+        const gap2D = measureBaseEdgeGap2D(
+          {
+            center: { x: preview.attackerState.x, y: preview.attackerState.y },
+            rot: preview.attackerState.rot,
+            base: attackerProfile.base,
+          },
+          {
+            center: { x: uState.x, y: uState.y },
+            rot: uState.rot,
+            base: prof.base,
+          }
+        ).gap2D;
+        const gap3D = measureBaseEdgeGap3D(gap2D, preview.attackerState.z, uState.z);
+        if (gap3D <= 6.0 + 1e-4) {
+          rawSlots.push({
+            profile: prof,
+            state: uState,
+            isPrimaryTarget: false,
+            isFriendlyToAttacker: prof.side === attackerProfile.side,
+            isMeleeChainSplash: false,
+            getsDirectOrScatterBaseHitBonus: false,
+            distanceFromCenter3D: gap3D,
+          });
+        }
+      }
+    }
+  } else if (effPreviewBlastRadius > 0 && preview.blastPreview) {
     for (const h of preview.blastPreview.hits) {
       const prof = findUnitProfile(state, h.unitId);
       const uState = prof ? state.units[prof.id] : undefined;
@@ -4489,7 +4764,8 @@ export function buildAffectedTargetInjuryPreviews(input: {
         bloodbathInjuryOnNormalHit: bbComparisonSpec,
       },
       Boolean(defense.meltArmourActive),
-      unitHasSupremePontiffsCrucifix(attackerProfile, catalog)
+      unitHasSupremePontiffsCrucifix(attackerProfile, catalog),
+      defense.hasUnusedMementoMori
     );
 
     return {
@@ -4674,6 +4950,8 @@ export function executeCombatSubAttack(
     input.subAttackTotal ??
     (action.canExcruciate && toggles.useExcruciate
       ? 2
+      : action.canAutocannonFullAuto && toggles.useAutocannonFullAuto
+      ? 5
       : action.subAttackCount);
 
   const deltaMap = new Map<string, UnitCombatStateDelta>();
@@ -5022,7 +5300,9 @@ export function executeCombatSubAttack(
 
       const marksReload =
         action.parsed.hasReload ||
-        Boolean(action.canExcruciate && toggles.useExcruciate);
+        Boolean(action.canExcruciate && toggles.useExcruciate) ||
+        Boolean(action.canPuntGunOvercharge && toggles.usePuntGunOvercharge) ||
+        Boolean(action.canAutocannonFullAuto && toggles.useAutocannonFullAuto);
 
       const targetLabel = preview.targetUnit
         ? `[${preview.targetUnit.profile.code}] ${preview.targetUnit.profile.name}`
@@ -5239,8 +5519,9 @@ export function executeCombatSubAttack(
     });
   }
 
-  // Weapon self-triggers on hit:
+  // Weapon self-triggers on hit / completion:
   // - Anti-Tank Hammer (`Dangerous`): +1 Blood on attacker on Success/Crit
+  // - Punt Gun (`Overcharge`): +1 Blood on attacker after resolving Overcharged attack
   // - Iron Maiden Flail (`Crushed Inside`): +1 Sin on attacker on Success/Crit
   // - Torture ACTION: +1 Sin on attacker on Success/Crit
   if (actionRoll.isHit) {
@@ -5253,6 +5534,12 @@ export function executeCombatSubAttack(
     if (action.actionMode === "torture") {
       addMarkerDelta(getOrCreateDelta(deltaMap, attackerId), "sin", 1);
     }
+  }
+  const puntGunOverchargeExecuted = Boolean(
+    action.canPuntGunOvercharge && toggles.usePuntGunOvercharge
+  );
+  if (puntGunOverchargeExecuted) {
+    addMarkerDelta(getOrCreateDelta(deltaMap, attackerId), "blood", 1);
   }
 
   // Gluttony `Omnia Devoranda` (p. 33): first time each Activation a friendly DEMONIC model makes a Melee Attack targeting a Down model -> +1 Sin
@@ -5349,7 +5636,39 @@ export function executeCombatSubAttack(
   let blastOutcome: ResolvedBlastOutcome | null = null;
   const allUnits = listAllBoardUnits(state);
 
-  if (action.parsed.blastRadiusInches > 0) {
+  const execBlastRadiusInches = puntGunOverchargeExecuted
+    ? 3
+    : action.parsed.blastRadiusInches;
+
+  if (action.isGasCenserCloud) {
+    // Cloud of Gas (Methodius p. 16): no Success Roll; hits ALL other models (friend or foe) within 6" regardless of LoS
+    for (const s of ["south", "north"] as const) {
+      for (const hp of state.rosters[s].profiles) {
+        if (hp.id === attackerId) continue;
+        const hs = state.units[hp.id];
+        if (!hs || isUnitNonBlocking(hs, ruleset.statusFlags)) continue;
+        const g2 = measureBaseEdgeGap2D(
+          {
+            center: { x: attackerState.x, y: attackerState.y },
+            rot: attackerState.rot,
+            base: attackerProfile.base,
+          },
+          { center: { x: hs.x, y: hs.y }, rot: hs.rot, base: hp.base }
+        ).gap2D;
+        const g3 = measureBaseEdgeGap3D(g2, attackerState.z, hs.z);
+        if (g3 <= 6.0 + 1e-4) {
+          hitSlots.push({
+            profile: hp,
+            state: hs,
+            isPrimaryCritEligible: false,
+            getsDirectOrScatterBaseBonus: false,
+            isFriendlySplash: hp.side === attackerProfile.side,
+            isMeleeChainSplash: false,
+          });
+        }
+      }
+    }
+  } else if (execBlastRadiusInches > 0) {
     // Fix #7 & Fix #8: BLAST + SCATTER + FUMBLE Self-Blast + 1" Melee Friendly Chain-Splash + Deduplication
     blastOutcome = resolveBlastAndScatterTargets({
       board: state.board,
@@ -5362,7 +5681,7 @@ export function executeCombatSubAttack(
       attackerProfile,
       attackerState,
       allUnits,
-      blastRadiusInches: action.parsed.blastRadiusInches,
+      blastRadiusInches: execBlastRadiusInches,
       blastIgnoresLoS: action.isDemonicAuraGrenade,
       hasScatter: action.parsed.hasScatter,
       scatterAngleDeg: input.scatterAngleDeg ?? 0,
@@ -6006,6 +6325,25 @@ export function executeCombatSubAttack(
         ? liveTargetPool.maxExtraDice
         : tDecision.extraBloodDiceSpent ?? 0;
 
+    // Trenchant Galero (`Trenchant Defense`, Rulebook p. 75): when Injury Roll has SHRAPNEL,
+    // place 1 BLESSING MARKER beside bearer BEFORE the Injury Roll is resolved (max 6).
+    let trenchantGaleroPreBlessingGranted = false;
+    let effectiveLiveVictimBlessing = liveVictimBlessing;
+    if (
+      shouldTrenchantGaleroGrantPreInjuryBlessing(
+        slot.profile,
+        ruleset.catalog,
+        action.parsed.hasShrapnel
+      )
+    ) {
+      const maxBless = ruleset.markerTypes.find((m) => m.id === "blessing")?.max ?? 6;
+      if (effectiveLiveVictimBlessing < maxBless) {
+        addMarkerDelta(getOrCreateDelta(deltaMap, slot.profile.id), "blessing", 1);
+        effectiveLiveVictimBlessing += 1;
+        trenchantGaleroPreBlessingGranted = true;
+      }
+    }
+
     // Tank-Splitter Sword `Melt Armour` (Prussia p. 17): pre-set 1 Injury die to '6' before rolling the rest
     let effectiveManualInjuryDice = tDecision.manualInjuryDice;
     if (
@@ -6026,7 +6364,7 @@ export function executeCombatSubAttack(
       );
       const clampedTargetBless = Math.max(
         0,
-        Math.min(liveVictimBlessing, Math.round(tDecision.targetBlessingSpent ?? 0))
+        Math.min(effectiveLiveVictimBlessing, Math.round(tDecision.targetBlessingSpent ?? 0))
       );
       const meltDiceMod =
         def.baseInjuryDiceMod + critBonus + clampedExtraBlood - clampedTargetBless;
@@ -6036,7 +6374,7 @@ export function executeCombatSubAttack(
     const injury = resolveTargetInjury({
       rulesetDice: ruleset.dice,
       targetCurrentBlood: liveTargetPool.effectiveEngineBloodPool,
-      targetCurrentBlessing: liveVictimBlessing,
+      targetCurrentBlessing: effectiveLiveVictimBlessing,
       targetIsAlreadyDown: slot.state.flags.includes("down"),
       targetIsActiveInActivation:
         state.activeActivation?.unitId === slot.profile.id,
@@ -6076,8 +6414,35 @@ export function executeCombatSubAttack(
       manualInjuryDice: effectiveManualInjuryDice,
       rng,
     });
+    if (trenchantGaleroPreBlessingGranted) {
+      injury.notes.push(
+        "Trenchant Defense (Trenchant Galero): +1 Blessing before SHRAPNEL Injury Roll"
+      );
+    }
     if (def.meltArmourActive) {
       injury.notes.push("Melt Armour (Tank-Splitter Sword): 1 Injury die pre-set to 6");
+    }
+
+    // War Prophet / Lazarist Prophet `Memento Mori` (TP p. 8 / PSA p. 22):
+    // First Out of Action result on the Injury Table is treated as No Effect (not Down, 0 Injury-table Blood).
+    let triggeredMementoMori = false;
+    if (def.hasUnusedMementoMori && injury.finalOutcome === "OUT_OF_ACTION") {
+      triggeredMementoMori = true;
+      injury.finalOutcome = "NO_EFFECT";
+      injury.outcomeLabel = "No Effect (Memento Mori!)";
+      injury.appliesOoaFlag = false;
+      injury.appliesDownFlag = false;
+      injury.endsTargetActivation = false;
+      injury.rollBloodGenerated = 0;
+      let riderBlood = 0;
+      if (attackHasEffectiveFire && !def.negatesFire) riderBlood += 1;
+      if (action.parsed.hasGas && !def.negatesGas) riderBlood += 1;
+      if (action.parsed.hasShrapnel && !def.negatesShrapnel) riderBlood += 1;
+      injury.riderBloodGenerated = riderBlood;
+      injury.finalBloodPlacedOnTarget = riderBlood;
+      injury.notes.push(
+        "Memento Mori: first Out of Action treated as No Effect (0 Injury-table Blood)"
+      );
     }
 
     if (injury.allDice.length > 0) {
@@ -6130,12 +6495,24 @@ export function executeCombatSubAttack(
       actionRoll.isCrit
     );
     const targetIsEireBerserker = unitHasEireBerserker(slot.profile, ruleset.catalog);
+    const targetHasWrathOfGod = unitHasPilgrimBloodMarkerImmunity(
+      slot.profile,
+      ruleset.catalog
+    );
     const bloodPlacedOnTarget =
-      inflictsInfection || targetIsEireBerserker
+      inflictsInfection || targetIsEireBerserker || targetHasWrathOfGod
         ? 0
         : injury.finalBloodPlacedOnTarget;
-    if (targetIsEireBerserker && !inflictsInfection && injury.finalBloodPlacedOnTarget > 0) {
-      injury.notes.push("Berserker: immune to BLOOD MARKERS (0 placed)");
+    if (
+      (targetIsEireBerserker || targetHasWrathOfGod) &&
+      !inflictsInfection &&
+      injury.finalBloodPlacedOnTarget > 0
+    ) {
+      injury.notes.push(
+        targetHasWrathOfGod
+          ? "Wrath of God: immune to BLOOD MARKERS (0 placed)"
+          : "Berserker: immune to BLOOD MARKERS (0 placed)"
+      );
     }
     const infectionPlacedOnTarget = inflictsInfection
       ? injury.finalBloodPlacedOnTarget
@@ -6162,6 +6539,38 @@ export function executeCombatSubAttack(
     }
     if (injury.spendsToughFlag) {
       tDelta.addFlags.push("tough_spent");
+    }
+    if (triggeredMementoMori && !tDelta.addFlags.includes("memento_mori_spent")) {
+      tDelta.addFlags.push("memento_mori_spent");
+    }
+
+    // Penitent's Phylactery (`Repudiation of Sin`, PSA p. 17):
+    // Melee Attacks targeting HERETIC, THE COURT, or BLACK GRAIL place 1 extra BLOOD MARKER after the Injury Roll (even on No Effect).
+    const slotEffFac = resolveUnitEffectiveFactionId(
+      state,
+      ruleset.catalog,
+      slot.profile
+    );
+    const slotKws = resolveEffectiveUnitKeywords(
+      state,
+      ruleset.catalog,
+      slotEffFac,
+      slot.profile
+    );
+    if (
+      !injury.appliesOoaFlag &&
+      shouldPenitentsPhylacteryPlaceExtraBlood(
+        attackerProfile,
+        slotKws,
+        action.isMeleeAttack,
+        action.actionMode === "torture",
+        ruleset.catalog
+      )
+    ) {
+      addMarkerDelta(tDelta, "blood", 1);
+      injury.notes.push(
+        "Repudiation of Sin (Penitent's Phylactery): +1 extra Blood Marker"
+      );
     }
 
     // Hellbound Soul Contract `Fiery Exodus` (Rulebook p. 40): when taken OoA, +1 Blood to each enemy within 1" without NEGATE FIRE
@@ -6273,6 +6682,65 @@ export function executeCombatSubAttack(
       injury.notes.push(
         `Chosen Sons: [${attackerProfile.code}] gained TOUGH for the rest of the game`
       );
+    }
+
+    // Sacred Affliction `Blessed Millstone` (`Weighted with Sin`, PSA p. 16):
+    // On first Melee OoA kill of an enemy, unburden -> Move changes from -1" to +1" and reverts to normal +1 InjD Punishing Millstones.
+    if (
+      injury.appliesOoaFlag &&
+      shouldTriggerBlessedMillstoneUnburden(
+        attackerProfile,
+        attackerState,
+        slot.profile,
+        action.isMeleeAttack,
+        ruleset.catalog
+      )
+    ) {
+      const atkDelta = getOrCreateDelta(deltaMap, attackerId);
+      if (!atkDelta.addFlags.includes("millstone_freed")) {
+        atkDelta.addFlags.push("millstone_freed");
+      }
+      injury.notes.push(
+        `Weighted with Sin (Blessed Millstone): [${attackerProfile.code}] unburdened (+1" Move)`
+      );
+    }
+
+    // Knights of Saint Lazarus `Knightly Code` (PSA p. 41):
+    // On Melee OoA kill of enemy: +1 Blessing on Leper-Knight if slain foe had ELITE, else remove 1 Blood from self or ally within 3".
+    if (injury.appliesOoaFlag) {
+      const knightlyEffect = resolveKnightlyCodeKillEffect(
+        state,
+        ruleset,
+        attackerProfile,
+        attackerState,
+        slot.profile,
+        slotKws,
+        action.isMeleeAttack
+      );
+      if (knightlyEffect?.kind === "blessing") {
+        const curB =
+          (state.units[knightlyEffect.targetUnitId]?.markers.blessing ?? 0) +
+          (deltaMap.get(knightlyEffect.targetUnitId)?.markerDeltas.blessing ?? 0);
+        if (curB < 6) {
+          addMarkerDelta(
+            getOrCreateDelta(deltaMap, knightlyEffect.targetUnitId),
+            "blessing",
+            1
+          );
+        }
+        injury.notes.push(
+          `Knightly Code: slain ELITE → +1 Blessing on [${knightlyEffect.targetCode}]`
+        );
+      } else if (knightlyEffect?.kind === "heal_blood") {
+        addMarkerDelta(
+          getOrCreateDelta(deltaMap, knightlyEffect.targetUnitId),
+          "blood",
+          -1
+        );
+        injury.notes.push(
+          `Knightly Code: −1 Blood from [${knightlyEffect.targetCode}]`
+        );
+      }
     }
 
     // Light of Samael push: if not OoA and <=40mm and not immovable, push D6" straight away from caster
@@ -6841,12 +7309,37 @@ export function executeCombatSubAttack(
     }
   }
 
-  // Éire Rangers `Berserker`: BLOOD MARKERS are NEVER placed on a Berserker from any source (self-hit, reflection, splash, etc.)
+  // Éire Rangers `Berserker` & Sacred Affliction `Wrath of God`: BLOOD MARKERS are NEVER placed from any source.
+  // Cavalcade of the Tenth Plague `Sacrificial Lamb` (`Warded by Blood`): ignores & consumes first 1 BLOOD MARKER placed.
   for (const [uid, delta] of deltaMap.entries()) {
-    if ((delta.markerDeltas.blood ?? 0) > 0) {
+    const bloodAdded = delta.markerDeltas.blood ?? 0;
+    if (bloodAdded > 0) {
       const pCheck = findUnitProfile(state, uid);
-      if (pCheck && unitHasEireBerserker(pCheck, ruleset.catalog)) {
+      const uCheck = state.units[uid];
+      if (
+        pCheck &&
+        (unitHasEireBerserker(pCheck, ruleset.catalog) ||
+          unitHasPilgrimBloodMarkerImmunity(pCheck, ruleset.catalog))
+      ) {
         delete delta.markerDeltas.blood;
+      } else if (
+        pCheck &&
+        uCheck &&
+        unitHasActiveSacrificialLamb(pCheck, uCheck, ruleset.catalog) &&
+        !delta.addFlags.includes("sacrificial_lamb_spent")
+      ) {
+        delta.addFlags.push("sacrificial_lamb_spent");
+        if (bloodAdded <= 1) {
+          delete delta.markerDeltas.blood;
+        } else {
+          delta.markerDeltas.blood = bloodAdded - 1;
+        }
+        const ti = targetInjuries.find((x) => x.targetProfile.id === uid);
+        if (ti) {
+          ti.injury.notes.push(
+            "Warded by Blood (Sacrificial Lamb): ignored first 1 Blood Marker"
+          );
+        }
       }
     }
   }
@@ -6854,7 +7347,9 @@ export function executeCombatSubAttack(
   // 6. Determine Activation-End Triggers (Fix #10: RELOAD triggers ONLY after all X sub-attacks complete!)
   const hasReload =
     action.parsed.hasReload ||
-    Boolean(action.canExcruciate && toggles.useExcruciate);
+    Boolean(action.canExcruciate && toggles.useExcruciate) ||
+    puntGunOverchargeExecuted ||
+    Boolean(action.canAutocannonFullAuto && toggles.useAutocannonFullAuto);
 
   let endsAttackerActivationReason: string | null = null;
   const attackerSelfKnockedDownOrOoa = targetInjuries.some(
@@ -6865,6 +7360,8 @@ export function executeCombatSubAttack(
 
   if (attackerSelfKnockedDownOrOoa) {
     endsAttackerActivationReason = "Attacker incapacitated by self-hit";
+  } else if (puntGunOverchargeExecuted) {
+    endsAttackerActivationReason = "Punt Gun Overcharge completed";
   } else if (
     actionRoll.endsActivationOnRiskyFail &&
     !unitHasSupremePontiffsCrucifix(attackerProfile, ruleset.catalog)

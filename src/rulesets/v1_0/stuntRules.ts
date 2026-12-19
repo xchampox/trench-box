@@ -79,6 +79,14 @@ import {
   unitHasBoardingAxe,
   unitHasHereticLevitate,
 } from "./factions/hereticLegionPassives";
+import {
+  evaluatePilgrimStuntModifiers,
+  isUnitSufferingBlessedFlockGuidanceRisky,
+  unitHasActiveSacrificialLamb,
+  unitHasMartyrPenitent,
+  unitHasPilgrimBloodMarkerImmunity,
+  unitHasUnusedMementoMori,
+} from "./factions/trenchPilgrimsPassives";
 
 /* ============================================================================
  * Trench Crusade v1.1 Verticality & Hazard Trait Predicates
@@ -446,6 +454,11 @@ export function evaluateUnitStuntModifiers(
       diceMod += 1;
       badges.push("⛏ Sapper Corps +1D");
     }
+    const pilgrimStunt = evaluatePilgrimStuntModifiers(profile, catalog);
+    if (pilgrimStunt.diceMod !== 0) {
+      diceMod += pilgrimStunt.diceMod;
+      badges.push(...pilgrimStunt.badges);
+    }
   } else if (stuntKind === "gap_jump") {
     if (hasAthletic) {
       diceMod += 1;
@@ -459,6 +472,11 @@ export function evaluateUnitStuntModifiers(
       diceMod += 1;
       badges.push("🐾 Four Paws +1D");
     }
+    const pilgrimStunt = evaluatePilgrimStuntModifiers(profile, catalog);
+    if (pilgrimStunt.diceMod !== 0) {
+      diceMod += pilgrimStunt.diceMod;
+      badges.push(...pilgrimStunt.badges);
+    }
   } else if (stuntKind === "diving_charge") {
     // Base Diving Charge Risky Success Roll is 2D6 (0D base; Melee stat applies to next Melee Attack, NOT here!)
     if (hasAthletic) {
@@ -468,6 +486,11 @@ export function evaluateUnitStuntModifiers(
     if (hasAgile) {
       diceMod += 1;
       badges.push("🐕 Agile +1D");
+    }
+    const pilgrimStunt = evaluatePilgrimStuntModifiers(profile, catalog);
+    if (pilgrimStunt.diceMod !== 0) {
+      diceMod += pilgrimStunt.diceMod;
+      badges.push(...pilgrimStunt.badges);
     }
   }
 
@@ -521,6 +544,9 @@ export function evaluateUnitStuntModifiers(
     const dreadBearer = findOpposingDreadHarmonyBearer(state, ruleset, unitId);
     if (dreadBearer) {
       badges.push(`🔔 Dread Harmony (≤8" [${dreadBearer.code}]) RISKY`);
+    }
+    if (isUnitSufferingBlessedFlockGuidanceRisky(state, ruleset, unitId)) {
+      badges.push('⚠ Guidance >6" RISKY');
     }
   }
 
@@ -636,6 +662,10 @@ export function evaluateUnitStuntModifiers(
   if (hereticEnv.injuryDiceMod !== 0) {
     fallInjuryDiceMod += hereticEnv.injuryDiceMod;
     fallInjuryBadges.push(...hereticEnv.badges);
+  }
+  if (unitHasMartyrPenitent(profile, catalog)) {
+    fallInjuryDiceMod -= 1;
+    fallInjuryBadges.push("Martyr Penitent −1 InjD");
   }
 
   const immuneToFallInjury = unitIsImmuneToFallInjury(state, ruleset, profile);
@@ -789,11 +819,34 @@ export function checkDivingChargeEligibility(
 function applyNewAntiochStuntPostGuards(
   outcome: ResolvedStuntOutcome,
   profile: UnitProfile,
-  catalog: RulesetCatalog
+  catalog: RulesetCatalog,
+  uState?: MatchState["units"][string]
 ): ResolvedStuntOutcome {
   let result = outcome;
-  // Éire Rangers `Berserker`: BLOOD MARKERS are never placed on the model from any source
-  if (unitHasEireBerserker(profile, catalog)) {
+  // War Prophet / Lazarist Prophet `Memento Mori`: first OoA on Injury Table -> No Effect
+  if (
+    uState &&
+    result.addFlags.includes("ooa") &&
+    unitHasUnusedMementoMori(profile, uState, catalog)
+  ) {
+    result = {
+      ...result,
+      addFlags: [
+        ...result.addFlags.filter((f) => f !== "ooa"),
+        "memento_mori_spent",
+      ],
+      endsActivation: false,
+      notes: [
+        ...result.notes,
+        "Memento Mori: first Out of Action treated as No Effect",
+      ],
+    };
+  }
+  // Éire Rangers `Berserker` & Sacred Affliction `Wrath of God`: BLOOD MARKERS are never placed from any source
+  if (
+    unitHasEireBerserker(profile, catalog) ||
+    unitHasPilgrimBloodMarkerImmunity(profile, catalog)
+  ) {
     const markerDeltas = { ...result.markerDeltas };
     if ((markerDeltas.blood ?? 0) > 0) {
       delete markerDeltas.blood;
@@ -804,6 +857,26 @@ function applyNewAntiochStuntPostGuards(
       ...(result.extraAlreadyDownBloodFromTrigger
         ? { extraAlreadyDownBloodFromTrigger: 0 }
         : {}),
+    };
+  } else if (
+    uState &&
+    (result.markerDeltas.blood ?? 0) > 0 &&
+    unitHasActiveSacrificialLamb(profile, uState, catalog)
+  ) {
+    const markerDeltas = { ...result.markerDeltas };
+    const curB = markerDeltas.blood ?? 0;
+    if (curB <= 1) delete markerDeltas.blood;
+    else markerDeltas.blood = curB - 1;
+    result = {
+      ...result,
+      markerDeltas,
+      addFlags: result.addFlags.includes("sacrificial_lamb_spent")
+        ? result.addFlags
+        : [...result.addFlags, "sacrificial_lamb_spent"],
+      notes: [
+        ...result.notes,
+        "Warded by Blood (Sacrificial Lamb): ignored first 1 Blood Marker",
+      ],
     };
   }
   // Papal States `Supreme Pontiff's Crucifix`: failed Risky Success Rolls do not end Activation
@@ -856,7 +929,8 @@ export function executeV1SheerClimb(
       rng: opts?.rng,
     }),
     found.profile,
-    ruleset.catalog
+    ruleset.catalog,
+    found.state
   );
 }
 
@@ -906,7 +980,8 @@ export function executeV1GapJump(
       rng: opts?.rng,
     }),
     found.profile,
-    ruleset.catalog
+    ruleset.catalog,
+    found.state
   );
 }
 
@@ -959,7 +1034,8 @@ export function executeV1FallingInjury(
       rng: opts?.rng,
     }),
     found.profile,
-    ruleset.catalog
+    ruleset.catalog,
+    found.state
   );
 }
 
@@ -1026,7 +1102,8 @@ export function executeV1DivingCharge(
       rng: opts?.rng,
     }),
     found.profile,
-    ruleset.catalog
+    ruleset.catalog,
+    found.state
   );
 }
 
@@ -1098,7 +1175,8 @@ export function executeV1LedgeKnockdown(
       rng: opts?.rng,
     }),
     found.profile,
-    ruleset.catalog
+    ruleset.catalog,
+    found.state
   );
 }
 
@@ -1166,6 +1244,7 @@ export function executeV1DangerousTerrain(
       rng: opts?.rng,
     }),
     found.profile,
-    ruleset.catalog
+    ruleset.catalog,
+    found.state
   );
 }

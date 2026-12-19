@@ -13,12 +13,14 @@ import {
 import type { GapJumpEvent, MatchState, Point2D, RulesetConstants, Side, UnitProfile, UnitState } from "../../engine/types";
 import {
   computeDashRollModifiers, detectSideDeadlySin, evaluateActivationEconomy, evaluateChargeTargetCandidates,
+  evaluatePilgrimZealousDashPreview,
   getEngagedOpposingUnits, planFrontlineFirstSinDeductions, unitCanUseTaediumOperandi, unitHasChthonicVessel,
   unitHasShadowWalker, unitHasSlavemaster, unitHasUnholyTrinket, unitIgnoresDifficultTerrain,
   unitIsElite, unitIsWretched, unitStandsUpWithoutPenalty,
 } from "./activationRules";
 import { buildCombatPreviewContext, extractUnitCombatActions, type CombatAttackToggles } from "./combatRules";
 import { findPinningEnemyLionOfJabir } from "./factions/ironSultanatePassives";
+import { unitHasHolyDieselEngine } from "./factions/trenchPilgrimsPassives";
 import { v1_0Ruleset } from "./index";
 import type { MatchActionPacket } from "./matchActions";
 import { getScenarioDescriptor } from "./scenarios/claimNoMansLand";
@@ -221,6 +223,37 @@ function evaluateBestAttackForActiveUnit(
       continue;
     }
 
+    if (action.isGasCenserCloud) {
+      let enemiesInCloud = 0;
+      let alliesInCloud = 0;
+      for (const s of ["south", "north"] as const) {
+        for (const pOther of state.rosters[s].profiles) {
+          if (pOther.id === unitId) continue;
+          const uOther = state.units[pOther.id];
+          if (!uOther || isUnitNonBlocking(uOther, ruleset.statusFlags)) continue;
+          const g2 = measureBaseEdgeGap2D(
+            { center: { x: uState.x, y: uState.y }, rot: uState.rot, base: profile.base },
+            { center: { x: uOther.x, y: uOther.y }, rot: uOther.rot, base: pOther.base }
+          ).gap2D;
+          if (measureBaseEdgeGap3D(g2, uState.z, uOther.z) <= 6.0 + 1e-4) {
+            if (s === side) alliesInCloud += 1;
+            else enemiesInCloud += 1;
+          }
+        }
+      }
+      if (enemiesInCloud > 0) {
+        const util = enemiesInCloud * 2.6 - alliesInCloud * 1.4;
+        if (!best || util > best.utility) {
+          best = {
+            packet: { type: "declare_attack", side, unitId, actionKey: action.actionKey },
+            utility: util,
+            reason: `Cloud of Gas (${enemiesInCloud} enemy in 6")`,
+          };
+        }
+      }
+      continue;
+    }
+
     let sinOverride: { unitId: string; amount: number }[] | undefined;
     if ((action.sinCostFixed ?? 0) > 0) {
       const sp = planFrontlineFirstSinDeductions(state, ruleset, side, unitId, action.sinCostFixed!);
@@ -320,8 +353,9 @@ function evaluateBestAttackForActiveUnit(
 function findBestMoveDestination(input: {
   state: MatchState; side: Side; unitId: string; mode: "move" | "charge" | "retreat" | "dash";
   maxMove: number; chargeTargetId?: string | null; ruleset: RulesetConstants; objectives: EvaluatedObjectiveStatus[];
+  forceMandatoryRetreat?: boolean;
 }): { x: number; y: number; z: number; utilGain: number; reason: string } | null {
-  const { state, side, unitId, mode, maxMove, chargeTargetId, ruleset, objectives } = input;
+  const { state, side, unitId, mode, maxMove, chargeTargetId, ruleset, objectives, forceMandatoryRetreat } = input;
   const found = findUnit(state, unitId);
   if (!found || maxMove < 0.5) return null;
   const { profile, uState } = found;
@@ -346,11 +380,29 @@ function findBestMoveDestination(input: {
     if (!rawTargets.some((t) => distance2D(t.pt, pt) < 1.3)) rawTargets.push({ pt, tag });
   };
 
+  const zealousDash =
+    mode === "dash"
+      ? evaluatePilgrimZealousDashPreview(state, ruleset, unitId)
+      : null;
+
   if (mode === "charge" && chargeTargetId) {
     const tgt = findUnit(state, chargeTargetId);
     if (tgt) {
       const ang = Math.atan2(uState.y - tgt.uState.y, uState.x - tgt.uState.x);
       for (const off of [0, 0.55, -0.55]) pushTarget(tgt.uState.x + Math.cos(ang + off) * 1.15, tgt.uState.y + Math.sin(ang + off) * 1.15, `Charge [${tgt.profile.code}]`);
+    }
+  } else if (mode === "dash" && zealousDash?.applies && zealousDash.closestVisibleEnemyId) {
+    const tgt = findUnit(state, zealousDash.closestVisibleEnemyId);
+    if (tgt) {
+      const ang = Math.atan2(tgt.uState.y - uState.y, tgt.uState.x - uState.x);
+      for (const off of [0, 0.25, -0.25]) {
+        pushTarget(uState.x + Math.cos(ang + off) * maxMove, uState.y + Math.sin(ang + off) * maxMove, `Zealous Dash -> [${tgt.profile.code}]`);
+      }
+    }
+  } else if (mode === "retreat") {
+    const baseDir = side === "south" ? -Math.PI / 2 : Math.PI / 2;
+    for (const off of [0, Math.PI / 4, -Math.PI / 4, Math.PI / 2, -Math.PI / 2, (3 * Math.PI) / 4, -(3 * Math.PI) / 4, Math.PI]) {
+      pushTarget(uState.x + Math.cos(baseDir + off) * maxMove, uState.y + Math.sin(baseDir + off) * maxMove, "Retreat");
     }
   } else {
     const unowned = objectives.filter((o) => o.controlledBy !== side);
@@ -362,8 +414,8 @@ function findBestMoveDestination(input: {
       const ang = Math.atan2(objPool[0].center.y - uState.y, objPool[0].center.x - uState.x);
       pushTarget(uState.x + Math.cos(ang + 0.5) * maxMove, uState.y + Math.sin(ang + 0.5) * maxMove, `Flank ${objPool[0].label}`);
     }
-    const baseDir = mode === "retreat" ? (side === "south" ? -Math.PI / 2 : Math.PI / 2) : side === "south" ? Math.PI / 2 : -Math.PI / 2;
-    pushTarget(uState.x + Math.cos(baseDir) * maxMove, uState.y + Math.sin(baseDir) * maxMove, mode === "retreat" ? "Safe Retreat" : "Advance");
+    const baseDir = side === "south" ? Math.PI / 2 : -Math.PI / 2;
+    pushTarget(uState.x + Math.cos(baseDir) * maxMove, uState.y + Math.sin(baseDir) * maxMove, "Advance");
     for (const tp of state.terrain) {
       if (rawTargets.length >= 4) break;
       if (!tp.tags.includes("cover") || tp.tags.includes("impassable") || tp.points.length < 3) continue;
@@ -447,13 +499,30 @@ function findBestMoveDestination(input: {
     if (lx < supX - 1e-3 || lx > state.board.width - supX + 1e-3 || ly < supY - 1e-3 || ly > state.board.height - supY + 1e-3) continue;
     if (!isFootprintCleanAgainstSunkenTrenches({ center: { x: lx, y: ly }, rot: uState.rot, base: profile.base }, lz, state.terrain, ruleset.movement.trenchTag)) continue;
     if (blockers.some((b) => Math.abs(b.z - lz) < 2.0 && areBasesOverlapping2D({ center: { x: lx, y: ly }, rot: uState.rot, base: profile.base }, { center: b.center, rot: b.rot, base: b.base }))) continue;
+    if (mode === "retreat") {
+      const stillEngaged = enemies.some((e) => {
+        const g2 = measureBaseEdgeGap2D(
+          { center: { x: lx, y: ly }, rot: uState.rot, base: profile.base },
+          { center: { x: e.uState.x, y: e.uState.y }, rot: e.uState.rot, base: e.profile.base }
+        ).gap2D;
+        return measureBaseEdgeGap3D(g2, lz, e.uState.z) <= ruleset.movement.meleeRangeInches + 0.02;
+      });
+      if (stillEngaged) continue;
+    }
+    if (mode === "dash" && zealousDash?.applies) {
+      const checkZ = evaluatePilgrimZealousDashPreview(state, ruleset, unitId, { x: lx, y: ly, z: lz });
+      if (!checkZ.candidateLegal) continue;
+    }
 
     const risk = (ev.climbEvents.length > 0 && !profile.fly ? 2.2 : 0) + (ev.fallEvents.length > 0 && !profile.fly ? 2.5 : 0) + (ev.dangerousTerrainEvents.length > 0 ? 3.0 : 0);
     const sc = scorePos({ x: lx, y: ly }, lz);
     const gain = sc.score - risk - curScore;
-    if (gain > (mode === "charge" ? -0.5 : 0.25) && (!bestCand || gain > bestCand.utilGain + 1e-4)) {
-      bestCand = { x: pt.x, y: pt.y, z: lz, utilGain: gain, reason: `${mode === "dash" ? "Dash" : mode === "charge" ? "Charge" : "Move"} [${profile.code}] -> ${sc.note || tag} (+${gain.toFixed(1)} util)` };
-      if (gain >= 2.8) break;
+    if (
+      (forceMandatoryRetreat || gain > (mode === "charge" ? -0.5 : 0.25)) &&
+      (!bestCand || gain > bestCand.utilGain + 1e-4)
+    ) {
+      bestCand = { x: pt.x, y: pt.y, z: lz, utilGain: gain, reason: `${mode === "dash" ? "Dash" : mode === "charge" ? "Charge" : mode === "retreat" ? "Retreat" : "Move"} [${profile.code}] -> ${sc.note || tag} (+${gain.toFixed(1)} util)` };
+      if (!forceMandatoryRetreat && gain >= 2.8) break;
     }
   }
   return bestCand;
@@ -607,6 +676,24 @@ export function chooseNextMatchAction(state: MatchState, side: Side, options?: T
   if (!canStillAct) return trySwitchFireteam() ?? { packet: { type: "end_activation", side, unitId: profile.id }, reason: `End activation for [${profile.code}]` };
 
   const objectives = descriptor.evaluateObjectives(state, ruleset);
+  if (econ.cherubMustRetreatPending && act.movementSlot === null && econ.retreatStatus.enabled) {
+    const ret = findBestMoveDestination({
+      state,
+      side,
+      unitId: profile.id,
+      mode: "retreat",
+      maxMove: act.moveAllowanceInches,
+      ruleset,
+      objectives,
+      forceMandatoryRetreat: true,
+    });
+    if (ret) {
+      return {
+        packet: { type: "move_unit", side, unitId: profile.id, mode: "retreat", x: ret.x, y: ret.y, z: ret.z },
+        reason: `Cower Before The Lord Mandatory Retreat [${profile.code}]`,
+      };
+    }
+  }
   const onControlledObj = objectives.some((o) => o.controlledBy === side && isUnitControllingObjective(state, profile, { x: uState.x, y: uState.y }, uState.rot, uState.z, o));
   const bestAttack = evaluateBestAttackForActiveUnit(state, side, profile.id, ruleset, descriptor, objectives, rng);
 
@@ -644,9 +731,16 @@ export function chooseNextMatchAction(state: MatchState, side: Side, options?: T
   if (!act.dashAttempted && !econ.isEngaged && econ.dashStatus.enabled && act.dashAllowanceInches >= 1.5 && !onControlledObj) {
     const nearUnownedObj = objectives.some((o) => o.controlledBy !== side && distance2D({ x: uState.x, y: uState.y }, o.center) <= act.dashAllowanceInches + 4.5);
     const dashMods = computeDashRollModifiers(state, ruleset, profile.id);
-    if (nearUnownedObj && (dashMods.diceMod >= 0 || act.charmOfAcediaPending)) {
+    if (nearUnownedObj && (dashMods.diceMod >= 0 || act.charmOfAcediaPending || unitHasHolyDieselEngine(profile, ruleset.catalog))) {
+      const useDiesel = unitHasHolyDieselEngine(profile, ruleset.catalog) && dashMods.diceMod < 1;
       return {
-        packet: { type: "attempt_dash", side, unitId: profile.id, ...(unitHasUnholyTrinket(profile, uState, ruleset.catalog) ? { useUnholyTrinketOnFail: true } : {}) },
+        packet: {
+          type: "attempt_dash",
+          side,
+          unitId: profile.id,
+          ...(useDiesel ? { useHolyDieselBoost: true } : {}),
+          ...(unitHasUnholyTrinket(profile, uState, ruleset.catalog) ? { useUnholyTrinketOnFail: true } : {}),
+        },
         reason: `Attempt Risky Dash [${profile.code}] toward Objective`,
       };
     }

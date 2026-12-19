@@ -245,7 +245,9 @@ export function computeMoveLoSSightlines(
     if (los.gap3D > maxWeaponRangeInches + 1e-4) continue;
 
     const inRangeActions = rangedActions.filter(
-      (a) => a.rangeInches >= los.gap3D - 1e-4
+      (a) =>
+        a.rangeInches >= los.gap3D - 1e-4 &&
+        (!a.minRangeInches || los.gap3D >= a.minRangeInches - 1e-4)
     );
     if (inRangeActions.length === 0) continue;
 

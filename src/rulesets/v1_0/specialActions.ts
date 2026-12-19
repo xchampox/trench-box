@@ -54,6 +54,20 @@ import {
   type NewAntiochSpecialActionId,
 } from "./factions/newAntiochPassives";
 import {
+  findOpposingWrathfulCherubFaceBearer,
+  isBaseAtMostMm,
+  isUnitSufferingBlessedFlockGuidanceRisky,
+  unitHasDayOfHisWrathAction,
+  unitHasEnforcedOrthodoxyAction,
+  unitHasGiftOfTheSacramentAction,
+  unitHasHolyDieselEngine,
+  unitHasHyssopWeave,
+  unitHasLayingOnOfHandsAction,
+  unitHasPistonLegs,
+  type PilgrimSpecialActionId,
+} from "./factions/trenchPilgrimsPassives";
+import {
+  computeUnitWeregildAndStats,
   resolveEffectiveUnitKeywords,
   resolveUnitEffectiveFactionId,
 } from "./loadoutRules";
@@ -62,7 +76,8 @@ export type UnitSpecialActionKey =
   | "torture"
   | "break_vessel"
   | NewAntiochSpecialActionId
-  | HereticSpecialActionId;
+  | HereticSpecialActionId
+  | PilgrimSpecialActionId;
 
 export interface SpecialActionTargetCandidate {
   unitId: string;
@@ -96,6 +111,7 @@ export interface UnitSpecialActionOption {
   lockReason: string | null;
   legalTargets: SpecialActionTargetCandidate[];
   supportsTreatMode?: boolean;
+  supportsSacramentMode?: boolean;
   supportsManualD3?: boolean;
   supportsInjuryRoll?: boolean;
 }
@@ -792,6 +808,428 @@ export function extractUnitSpecialActions(
     });
   }
 
+  // --- Trench Pilgrims & Sacred Affliction Special ACTIONs (M5G) ---
+  const cherubBlocker = findOpposingWrathfulCherubFaceBearer(
+    state,
+    ruleset,
+    unitId
+  );
+  const guidanceRisky = isUnitSufferingBlessedFlockGuidanceRisky(
+    state,
+    ruleset,
+    unitId
+  );
+  const pilgrimRollPenalties = () => {
+    const staffBonus = evaluateBlasphemousStaffRollBonus(
+      profile,
+      catalog,
+      "special_action"
+    );
+    const hymnsPen = findOpposingUnholyHymnsBearer(state, ruleset, unitId)
+      ? -1
+      : 0;
+    const shellPen = u.flags.includes("shell_shocked") ? -1 : 0;
+    const downPen = u.flags.includes("down") ? -1 : 0;
+    const badges: string[] = [];
+    if (staffBonus.diceMod !== 0) badges.push(`Blasphemous Staff +${staffBonus.diceMod}D`);
+    if (hymnsPen !== 0) badges.push("Unholy Hymns -1D");
+    if (shellPen !== 0) badges.push("Shell-Shocked -1D");
+    if (downPen !== 0) badges.push("Down -1D");
+    return {
+      mod: staffBonus.diceMod + hymnsPen + shellPen + downPen,
+      badges,
+    };
+  };
+
+  // 1. War Prophet `Laying on of Hands ACTION` (TP p. 8; replaced by Day of His Wrath in Tenth Plague)
+  if (unitHasLayingOnOfHandsAction(state, catalog, profile)) {
+    const used = isSpecialActionUsed("laying_on_of_hands");
+    const pen = pilgrimRollPenalties();
+    const isRisky = guidanceRisky;
+    const targets = collectTargetCandidates({
+      state,
+      ruleset,
+      actorProfile: profile,
+      actorState: u,
+      sideFilter: "friendly",
+      includeSelf: true,
+      maxRangeInches: 6.0,
+      requiresLoS: false,
+    });
+    let enabled = true;
+    let lockReason: string | null = null;
+    if (!override) {
+      if (actEnded) {
+        enabled = false;
+        lockReason = actEndedReason;
+      } else if (isRisky && cherubBlocker) {
+        enabled = false;
+        lockReason = `Cower Before The Lord (≤1" [${cherubBlocker.code}]): Risky ACTION blocked.`;
+      } else if (used) {
+        enabled = false;
+        lockReason = "Laying on of Hands already used this Activation.";
+      } else if (targets.length === 0) {
+        enabled = false;
+        lockReason = 'No friendly model within 6".';
+      }
+    }
+    out.push({
+      actionId: "laying_on_of_hands",
+      dispatchKind: "unit_special_action",
+      name: "Laying on of Hands ACTION",
+      shortLabel: "Laying on of Hands",
+      dropdownLabel: '[ACTION] Laying on of Hands (6" Heal 1/3 Blood)',
+      summary:
+        'Success Roll targeting self or friendly model within 6": Success removes 1 Blood Marker; Critical Success removes 3 Blood Markers.',
+      targetKind: "friendly_self",
+      rangeInches: 6.0,
+      requiresLoS: false,
+      requiresRoll: true,
+      isRisky,
+      baseDiceMod: pen.mod,
+      modifierBadges: pen.badges,
+      usedThisActivation: used,
+      enabled,
+      lockReason,
+      legalTargets: targets,
+    });
+  }
+
+  // 2. Lazarist Prophet `Gift of the Sacrament ACTION` (PSA p. 21)
+  if (unitHasGiftOfTheSacramentAction(profile, catalog)) {
+    const used = isSpecialActionUsed("gift_of_the_sacrament");
+    const pen = pilgrimRollPenalties();
+    const isRisky = guidanceRisky;
+    const targets = collectTargetCandidates({
+      state,
+      ruleset,
+      actorProfile: profile,
+      actorState: u,
+      sideFilter: "friendly",
+      includeSelf: true,
+      maxRangeInches: 6.0,
+      requiresLoS: false,
+    });
+    let enabled = true;
+    let lockReason: string | null = null;
+    if (!override) {
+      if (actEnded) {
+        enabled = false;
+        lockReason = actEndedReason;
+      } else if (isRisky && cherubBlocker) {
+        enabled = false;
+        lockReason = `Cower Before The Lord (≤1" [${cherubBlocker.code}]): Risky ACTION blocked.`;
+      } else if (used) {
+        enabled = false;
+        lockReason = "Gift of the Sacrament already used this Activation.";
+      } else if (targets.length === 0) {
+        enabled = false;
+        lockReason = 'No friendly model within 6".';
+      }
+    }
+    out.push({
+      actionId: "gift_of_the_sacrament",
+      dispatchKind: "unit_special_action",
+      name: "Gift of the Sacrament ACTION",
+      shortLabel: "Gift of the Sacrament",
+      dropdownLabel: '[ACTION] Gift of the Sacrament (6" Heal Blood / Infection)',
+      summary:
+        'Success Roll targeting self or friendly model within 6": Success removes 1 Blood or 1 Infection Marker; Critical Success removes 3 Blood or 3 Infection Markers.',
+      targetKind: "friendly_self",
+      rangeInches: 6.0,
+      requiresLoS: false,
+      requiresRoll: true,
+      isRisky,
+      baseDiceMod: pen.mod,
+      modifierBadges: pen.badges,
+      usedThisActivation: used,
+      enabled,
+      lockReason,
+      legalTargets: targets,
+      supportsSacramentMode: true,
+    });
+  }
+
+  // 3. Castigator / Lazarist Castigator / Leper-Knight `Enforced Orthodoxy ACTION` (TP p. 10 / PSA p. 27)
+  if (unitHasEnforcedOrthodoxyAction(profile, catalog)) {
+    const used = isSpecialActionUsed("enforced_orthodoxy");
+    const pen = pilgrimRollPenalties();
+    let enabled = true;
+    let lockReason: string | null = null;
+    if (!override) {
+      if (actEnded) {
+        enabled = false;
+        lockReason = actEndedReason;
+      } else if (cherubBlocker) {
+        enabled = false;
+        lockReason = `Cower Before The Lord (≤1" [${cherubBlocker.code}]): Risky ACTION blocked.`;
+      } else if (used) {
+        enabled = false;
+        lockReason = "Enforced Orthodoxy already used this Activation.";
+      }
+    }
+    out.push({
+      actionId: "enforced_orthodoxy",
+      dispatchKind: "unit_special_action",
+      name: "Enforced Orthodoxy ACTION",
+      shortLabel: "Enforced Orthodoxy",
+      dropdownLabel: '[ACTION] Enforced Orthodoxy (8" Stand Up, +1D RISKY)',
+      summary:
+        'Risky Success Roll (+1 DICE): all unpinned friendly Down models within 8" immediately stand up at no movement cost.',
+      targetKind: "self",
+      rangeInches: 8.0,
+      requiresLoS: false,
+      requiresRoll: true,
+      isRisky: true,
+      baseDiceMod: 1 + pen.mod,
+      modifierBadges: ["Enforced Orthodoxy +1D", ...pen.badges],
+      usedThisActivation: used,
+      enabled,
+      lockReason,
+      legalTargets: [],
+    });
+  }
+
+  // 4. Cavalcade of the Tenth Plague War Prophet `Day of His Wrath ACTION` (TP p. 14)
+  if (unitHasDayOfHisWrathAction(state, catalog, profile)) {
+    const used = isSpecialActionUsed("day_of_his_wrath");
+    const pen = pilgrimRollPenalties();
+    const targets = collectTargetCandidates({
+      state,
+      ruleset,
+      actorProfile: profile,
+      actorState: u,
+      sideFilter: "enemy",
+      includeSelf: false,
+      maxRangeInches: 3.0,
+      requiresLoS: false,
+    });
+    let enabled = true;
+    let lockReason: string | null = null;
+    if (!override) {
+      if (actEnded) {
+        enabled = false;
+        lockReason = actEndedReason;
+      } else if (cherubBlocker) {
+        enabled = false;
+        lockReason = `Cower Before The Lord (≤1" [${cherubBlocker.code}]): Risky ACTION blocked.`;
+      } else if (used) {
+        enabled = false;
+        lockReason = "Day of His Wrath already used this Activation.";
+      } else if (targets.length === 0) {
+        enabled = false;
+        lockReason = 'No enemy model within 3".';
+      }
+    }
+    out.push({
+      actionId: "day_of_his_wrath",
+      dispatchKind: "unit_special_action",
+      name: "Day of His Wrath ACTION",
+      shortLabel: "Day of His Wrath",
+      dropdownLabel: '[ACTION] Day of His Wrath (3" IGNORE ARMOUR, RISKY)',
+      summary:
+        'Risky Success Roll targeting 1 enemy within 3": Success inflicts an IGNORE ARMOUR Injury Roll (+1 INJURY DICE on Critical Success).',
+      targetKind: "enemy",
+      rangeInches: 3.0,
+      requiresLoS: false,
+      requiresRoll: true,
+      isRisky: true,
+      baseDiceMod: pen.mod,
+      modifierBadges: ["IGNORE ARMOUR", ...pen.badges],
+      usedThisActivation: used,
+      enabled,
+      lockReason,
+      legalTargets: targets,
+      supportsInjuryRoll: true,
+    });
+  }
+
+  // 5. Cavalcade of the Tenth Plague `Hyssop Weave` (`Purifying Rite ACTION`, TP p. 14)
+  if (unitHasHyssopWeave(profile, catalog)) {
+    const used = isSpecialActionUsed("purifying_rite");
+    const hasBlessing = (u.markers.blessing ?? 0) >= 1;
+    const rawFriendly = collectTargetCandidates({
+      state,
+      ruleset,
+      actorProfile: profile,
+      actorState: u,
+      sideFilter: "friendly",
+      includeSelf: false,
+      maxRangeInches: 6.0,
+      requiresLoS: true,
+    });
+    const maxBless = ruleset.markerTypes.find((m) => m.id === "blessing")?.max ?? 6;
+    const targets = rawFriendly.filter((cand) => {
+      if (cand.blessing >= maxBless) return false;
+      const cp = findUnitProfileInState(state, cand.unitId);
+      if (!cp) return false;
+      const cf = resolveUnitEffectiveFactionId(state, catalog, cp);
+      const ck = resolveEffectiveUnitKeywords(state, catalog, cf, cp);
+      return ck.has("PILGRIM");
+    });
+    let enabled = true;
+    let lockReason: string | null = null;
+    if (!override) {
+      if (actEnded) {
+        enabled = false;
+        lockReason = actEndedReason;
+      } else if (used) {
+        enabled = false;
+        lockReason = "Purifying Rite already used this Activation.";
+      } else if (!hasBlessing) {
+        enabled = false;
+        lockReason = "Requires at least 1 BLESSING MARKER on bearer.";
+      } else if (targets.length === 0) {
+        enabled = false;
+        lockReason = 'No friendly PILGRIM (<6 Blessings) within 6" & LoS.';
+      }
+    }
+    out.push({
+      actionId: "purifying_rite",
+      dispatchKind: "unit_special_action",
+      name: "Purifying Rite ACTION (Hyssop Weave)",
+      shortLabel: "Purifying Rite",
+      dropdownLabel: '[ACTION] Purifying Rite (Pass 1 Blessing ≤6" LoS)',
+      summary:
+        'No Roll: move 1 BLESSING MARKER from bearer to another friendly PILGRIM within 6" & LoS.',
+      targetKind: "friendly_other",
+      rangeInches: 6.0,
+      requiresLoS: true,
+      requiresRoll: false,
+      isRisky: false,
+      baseDiceMod: 0,
+      modifierBadges: ["No Roll (Pass 1 Blessing)"],
+      usedThisActivation: used,
+      enabled,
+      lockReason,
+      legalTargets: targets,
+    });
+  }
+
+  // 6. Saint Methodius `Piston Legs` (`Grind to Dust ACTION`, TP p. 17)
+  if (unitHasPistonLegs(profile, catalog)) {
+    const used = isSpecialActionUsed("grind_to_dust");
+    const pen = pilgrimRollPenalties();
+    const effFac = resolveUnitEffectiveFactionId(state, catalog, profile);
+    const metrics = computeUnitWeregildAndStats({
+      state,
+      ruleset,
+      factionId: effFac,
+      profile,
+    });
+    const meleeStat = metrics.meleeDice ?? 0;
+    const rawEnemies = collectTargetCandidates({
+      state,
+      ruleset,
+      actorProfile: profile,
+      actorState: u,
+      sideFilter: "enemy",
+      includeSelf: false,
+      maxRangeInches: 1.0,
+      requiresLoS: true,
+    });
+    const targets = rawEnemies.filter((cand) => {
+      if (!cand.isDown) return false;
+      const cp = findUnitProfileInState(state, cand.unitId);
+      return Boolean(cp && isBaseAtMostMm(cp.base, 32));
+    });
+    const isRisky = guidanceRisky;
+    let enabled = true;
+    let lockReason: string | null = null;
+    if (!override) {
+      if (actEnded) {
+        enabled = false;
+        lockReason = actEndedReason;
+      } else if (isRisky && cherubBlocker) {
+        enabled = false;
+        lockReason = `Cower Before The Lord (≤1" [${cherubBlocker.code}]): Risky ACTION blocked.`;
+      } else if (used) {
+        enabled = false;
+        lockReason = "Grind to Dust already used this Activation.";
+      } else if (targets.length === 0) {
+        enabled = false;
+        lockReason = 'Requires a Down enemy on a ≤32mm base within 1".';
+      }
+    }
+    out.push({
+      actionId: "grind_to_dust",
+      dispatchKind: "unit_special_action",
+      name: "Grind to Dust ACTION (Piston Legs)",
+      shortLabel: "Grind to Dust",
+      dropdownLabel: '[ACTION] Grind to Dust (≤1" Down ≤32mm, +1 InjD)',
+      summary:
+        'Unarmed Melee Attack (+2D Melee, +1 INJURY DICE vs Down; distinct from Fight) targeting 1 Down enemy on a ≤32mm base within 1".',
+      targetKind: "enemy",
+      rangeInches: 1.0,
+      requiresLoS: true,
+      requiresRoll: true,
+      isRisky,
+      baseDiceMod: meleeStat + pen.mod,
+      modifierBadges: [
+        ...(meleeStat !== 0 ? [`Melee ${meleeStat > 0 ? `+${meleeStat}` : meleeStat}D`] : []),
+        "+1 InjD vs Down",
+        ...pen.badges,
+      ],
+      usedThisActivation: used,
+      enabled,
+      lockReason,
+      legalTargets: targets,
+      supportsInjuryRoll: true,
+    });
+  }
+
+  // 7. Saint Methodius `Holy Diesel Engine` (`Advanced Design`, TP p. 17)
+  if (unitHasHolyDieselEngine(profile, catalog)) {
+    const alreadyArmed = Boolean(
+      act?.appliedTriggers.includes("holy_diesel_dash_armed")
+    );
+    const dashDone = Boolean(act?.dashAttempted);
+    let enabled = true;
+    let lockReason: string | null = null;
+    if (!override) {
+      if (actEnded) {
+        enabled = false;
+        lockReason = actEndedReason;
+      } else if (dashDone) {
+        enabled = false;
+        lockReason = "Dash has already been attempted this Activation.";
+      } else if (alreadyArmed) {
+        enabled = false;
+        lockReason = "Holy Diesel Engine Dash boost is already armed (+2D / +1 Blood).";
+      }
+    }
+    out.push({
+      actionId: "holy_diesel_boost",
+      dispatchKind: "unit_special_action",
+      name: "Holy Diesel Engine (+2D Dash)",
+      shortLabel: "Holy Diesel Boost",
+      dropdownLabel: "[BOOST] Holy Diesel Engine (+2D Dash, +1 Blood)",
+      summary:
+        "No Roll: arm Advanced Design for this Activation's Dash ACTION (+2 DICE to Dash Roll, places 1 BLOOD MARKER on Anchorite).",
+      targetKind: "self",
+      rangeInches: null,
+      requiresLoS: false,
+      requiresRoll: false,
+      isRisky: false,
+      baseDiceMod: 0,
+      modifierBadges: ["+2D Dash / +1 Blood"],
+      usedThisActivation: alreadyArmed,
+      enabled,
+      lockReason,
+      legalTargets: [],
+    });
+  }
+
+  // Enforce Wrathful Cherub Face (`Cower Before The Lord`) on any previously built Risky special action
+  if (cherubBlocker && !override) {
+    for (const item of out) {
+      if (item.isRisky && item.enabled) {
+        item.enabled = false;
+        item.lockReason = `Cower Before The Lord (≤1" [${cherubBlocker.code}]): Risky ACTION blocked while within 1".`;
+      }
+    }
+  }
+
   return out;
 }
 
@@ -853,6 +1291,13 @@ export function previewUnitSpecialActionRoll(input: {
     option.actionId !== "fade" &&
     option.actionId !== "price_of_greed" &&
     option.actionId !== "blood_frenzy" &&
+    option.actionId !== "laying_on_of_hands" &&
+    option.actionId !== "gift_of_the_sacrament" &&
+    option.actionId !== "enforced_orthodoxy" &&
+    option.actionId !== "day_of_his_wrath" &&
+    option.actionId !== "purifying_rite" &&
+    option.actionId !== "grind_to_dust" &&
+    option.actionId !== "holy_diesel_boost" &&
     option.actionId !== "torture" &&
     option.actionId !== "break_vessel"
   ) {

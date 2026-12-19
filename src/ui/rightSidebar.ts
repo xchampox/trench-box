@@ -57,6 +57,7 @@ import {
   resolveMergedFactionArmouryEntries,
   resolveRuleEntryDetails,
   resolveUnitEffectiveFactionId,
+  unitHasActiveSacrificialLamb,
   unitHasAnyGoeticPower,
 } from "../rulesets/v1_0";
 import {
@@ -112,6 +113,10 @@ const STATUS_FLAG_ICONS: Readonly<Record<string, string>> = {
   faded_stealth: "🌫",
   satchel_charge_spent: "💣",
   rpg_spent: "🚀",
+  memento_mori_spent: "🛡",
+  millstone_freed: "🪨",
+  sacrificial_lamb_spent: "🐑",
+  warded_by_blood: "🐑",
 };
 
 const EXTRA_DISPLAY_STATUS_LABELS: Readonly<Record<string, string>> = {
@@ -119,6 +124,9 @@ const EXTRA_DISPLAY_STATUS_LABELS: Readonly<Record<string, string>> = {
   faded_stealth: "Faded",
   satchel_charge_spent: "Satchel Spent",
   rpg_spent: "RPG Spent",
+  memento_mori_spent: "Memento Mori Spent",
+  millstone_freed: 'Millstone Freed (+1" Move)',
+  sacrificial_lamb_spent: "Sacrificial Lamb Spent",
 };
 
 const INLINE_MARKER_SHORT_LABELS: Readonly<Record<string, string>> = {
@@ -339,6 +347,83 @@ export function resolveUnitInheritedWarbandRules(
         "fc_hereticlegion_fv_knightsofavarice",
         "Price of Greed",
         'Price of Greed ACTION (12", LoS, RISKY): deals an Injury Roll boosted by the target\'s Armour.'
+      );
+    }
+  }
+
+  // --- Trench Pilgrims & Procession of the Sacred Affliction variants (5G) ---
+  if (hasFactionInChain("fc_trenchpilgrim_fv_cavalcadeofthetenthplague")) {
+    addRule(
+      "fc_trenchpilgrim_fv_cavalcadeofthetenthplague",
+      "Favour of the Lord",
+      "At the start of each Turn, place 1 BLESSING MARKER on a deployed non-Mercenary model from this Warband."
+    );
+    if (
+      baseModelId === "md_warprophet" ||
+      rawModelId === "md_warprophet_tenthplague"
+    ) {
+      addRule(
+        "fc_trenchpilgrim_fv_cavalcadeofthetenthplague",
+        "Day of His Wrath",
+        'Replaces Laying on of Hands with Day of His Wrath ACTION (3", RISKY, IGNORE ARMOUR; +1 Injury Dice on Crit).'
+      );
+    }
+  }
+  if (hasFactionInChain("fc_trenchpilgrim_fv_warpilgrimageofsaintmethodius")) {
+    if (
+      baseModelId === "md_anchoriteshrine" ||
+      rawModelId === "md_anchoriteshrine_saintmethodius"
+    ) {
+      addRule(
+        "fc_trenchpilgrim_fv_warpilgrimageofsaintmethodius",
+        "Anchorite Cloister",
+        "Anchorite Shrines in Saint Methodius are exempt from PILGRIM Zealous Dash forced movement."
+      );
+    }
+  }
+  if (
+    hasFactionInChain("fc_trenchpilgrim_fv_processionofthesacredaffliction")
+  ) {
+    addRule(
+      "fc_trenchpilgrim_fv_processionofthesacredaffliction",
+      "Punishing Millstones",
+      "Non-Mercenary models add +1 extra INJURY DICE on Melee Attacks against Down targets (stacking with core +1D vs Down)."
+    );
+  }
+  if (
+    hasFactionInChain(
+      "fc_trenchpilgrim_fv_processionofthesacredaffliction_fv_theknightsofsaintlazarus"
+    )
+  ) {
+    addRule(
+      "fc_trenchpilgrim_fv_processionofthesacredaffliction_fv_theknightsofsaintlazarus",
+      "Sacred Code",
+      "Non-Mercenary models in Knights of Saint Lazarus cannot voluntarily take a Retreat ACTION."
+    );
+  }
+  if (
+    hasFactionInChain(
+      "fc_trenchpilgrim_fv_processionofthesacredaffliction_fv_processionoftheblessedflock"
+    )
+  ) {
+    if (
+      baseModelId === "md_lazaristcommunicant" ||
+      rawModelId === "md_lazaristcommunicant"
+    ) {
+      addRule(
+        "fc_trenchpilgrim_fv_processionofthesacredaffliction_fv_processionoftheblessedflock",
+        "Shepherds and Lambs / Guidance",
+        'Loses ELITE; activating >6" from all friendly Lazarist Castigators converts all Success Rolls that Activation into Risky Rolls.'
+      );
+    }
+    if (
+      baseModelId === "md_ecclesiasticprisoner" ||
+      rawModelId === "md_ecclesiasticprisoner_processionofthesacredaffliction"
+    ) {
+      addRule(
+        "fc_trenchpilgrim_fv_processionofthesacredaffliction_fv_processionoftheblessedflock",
+        "Flagellant Flock",
+        "Gains -1 DICE Ranged Characteristic and expanded scavenged Battlekit access."
       );
     }
   }
@@ -2993,18 +3078,27 @@ export class RightSidebar {
             halvesHeight: false,
           })),
       ];
-      activeFlagsWrap.innerHTML = activeDefs
-        .map(
-          (f) =>
-            `<button type="button" class="ds-active-flag-pill flag-id-${escapeHtml(
-              f.id
-            )}" data-active-flag-off="${escapeHtml(
-              f.id
-            )}" title="Click to clear ${escapeHtml(f.label)}">${escapeHtml(
-              formatStatusFlagPillLabel(f, false)
-            )}</button>`
-        )
-        .join("");
+      const wardedChipHtml = unitHasActiveSacrificialLamb(
+        profile,
+        u,
+        ruleset.catalog
+      )
+        ? `<span class="ds-active-flag-pill flag-id-warded_by_blood" title="Sacrificial Lamb (Warded by Blood): ignores first 1 Blood Marker placed this match">🐑 Warded by Blood</span>`
+        : "";
+      activeFlagsWrap.innerHTML =
+        wardedChipHtml +
+        activeDefs
+          .map(
+            (f) =>
+              `<button type="button" class="ds-active-flag-pill flag-id-${escapeHtml(
+                f.id
+              )}" data-active-flag-off="${escapeHtml(
+                f.id
+              )}" title="Click to clear ${escapeHtml(f.label)}">${escapeHtml(
+                formatStatusFlagPillLabel(f, false)
+              )}</button>`
+          )
+          .join("");
       activeFlagsWrap
         .querySelectorAll<HTMLButtonElement>("[data-active-flag-off]")
         .forEach((btn) => {

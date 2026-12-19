@@ -111,6 +111,15 @@ import {
   unitHasSlowAndCreeping,
   unitIsTrenchGhostsNonMercenary,
 } from "./factions/hereticLegionPassives";
+import {
+  evaluatePilgrimDashModifiers,
+  evaluatePilgrimZealousDashConstraint,
+  findOpposingWrathfulCherubFaceBearer,
+  getBlessedMillstoneMoveDeltaInches,
+  isUnitSufferingBlessedFlockGuidanceRisky,
+  unitHasGrandAnchorite,
+  unitHasSacredCodeNoRetreat,
+} from "./factions/trenchPilgrimsPassives";
 
 /* ============================================================================
  * Token / Loadout / Faction Normalization Helpers
@@ -1396,7 +1405,161 @@ export function computeDashRollModifiers(
   diceMod += hereticDash.diceMod;
   badges.push(...hereticDash.badges);
 
+  const pilgrimDash = evaluatePilgrimDashModifiers(state, ruleset, unitId, {
+    alreadyHasMusicalInstrument: Boolean(instrument),
+  });
+  diceMod += pilgrimDash.diceMod;
+  badges.push(...pilgrimDash.badges);
+
   return { diceMod, badges };
+}
+
+export interface PilgrimZealousDashPreviewResult {
+  applies: boolean;
+  exemptReason: string | null;
+  visibleEnemyIds: string[];
+  closestVisibleEnemyId: string | null;
+  closestVisibleEnemyCode: string | null;
+  closestVisibleStartGapInches: number | null;
+  candidateLegal?: boolean;
+  candidateViolationReason?: string | null;
+}
+
+/**
+ * Evaluates Rulebook p. 26 `PILGRIM` Zealous Dash (and exemptions: Base Castigator
+ * `Path of Righteousness` <=6", Saint Methodius `Anchorite Cloister`, Saint of the Salt
+ * `Listen Here, Children` <=3") using 2.5D LoS at Dash start, optionally validating a
+ * candidate Dash destination `(x, y, z?)`.
+ */
+export function evaluatePilgrimZealousDashPreview(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  unitId: string,
+  candidateEnd?: { x: number; y: number; z?: number }
+): PilgrimZealousDashPreviewResult {
+  const baseCheck = evaluatePilgrimZealousDashConstraint(state, ruleset, unitId);
+  if (!baseCheck.applies) {
+    return {
+      applies: false,
+      exemptReason: baseCheck.exemptReason,
+      visibleEnemyIds: [],
+      closestVisibleEnemyId: null,
+      closestVisibleEnemyCode: null,
+      closestVisibleStartGapInches: null,
+      ...(candidateEnd ? { candidateLegal: true, candidateViolationReason: null } : {}),
+    };
+  }
+  const profile =
+    state.rosters.south.profiles.find((p) => p.id === unitId) ??
+    state.rosters.north.profiles.find((p) => p.id === unitId);
+  const u = state.units[unitId];
+  if (!profile || !u || isUnitNonBlocking(u, ruleset.statusFlags)) {
+    return {
+      applies: false,
+      exemptReason: null,
+      visibleEnemyIds: [],
+      closestVisibleEnemyId: null,
+      closestVisibleEnemyCode: null,
+      closestVisibleStartGapInches: null,
+      ...(candidateEnd ? { candidateLegal: true, candidateViolationReason: null } : {}),
+    };
+  }
+
+  const oppSide: Side = profile.side === "south" ? "north" : "south";
+  const unitOccluders = collectMatchStateUnitLoSOccluders(
+    state,
+    ruleset.statusFlags,
+    [unitId]
+  );
+  const visibleEnemies: Array<{
+    profile: UnitProfile;
+    state: UnitState;
+    startGap: number;
+  }> = [];
+
+  for (const ep of state.rosters[oppSide].profiles) {
+    const eu = state.units[ep.id];
+    if (!eu || isUnitNonBlocking(eu, ruleset.statusFlags)) continue;
+    const los = computeLoS25D({
+      observerProfile: profile,
+      observerState: u,
+      targetProfile: ep,
+      targetState: eu,
+      terrain: state.terrain,
+      statusFlags: ruleset.statusFlags,
+      infiniteHeightTags: ruleset.los?.infiniteHeightTags,
+      unitOccluders,
+    });
+    if (los.status !== "BLOCKED") {
+      visibleEnemies.push({ profile: ep, state: eu, startGap: los.gap3D });
+    }
+  }
+
+  if (visibleEnemies.length === 0) {
+    return {
+      applies: false,
+      exemptReason: "No enemy visible at Dash start",
+      visibleEnemyIds: [],
+      closestVisibleEnemyId: null,
+      closestVisibleEnemyCode: null,
+      closestVisibleStartGapInches: null,
+      ...(candidateEnd ? { candidateLegal: true, candidateViolationReason: null } : {}),
+    };
+  }
+
+  visibleEnemies.sort((a, b) => a.startGap - b.startGap);
+  const closest = visibleEnemies[0];
+
+  let candidateLegal: boolean | undefined;
+  let candidateViolationReason: string | null | undefined;
+  if (candidateEnd) {
+    const candZ = typeof candidateEnd.z === "number" ? candidateEnd.z : u.z;
+    // Must not finish within <= 1" of any enemy
+    let enteredEngagement = false;
+    for (const ep of state.rosters[oppSide].profiles) {
+      const eu = state.units[ep.id];
+      if (!eu || isUnitNonBlocking(eu, ruleset.statusFlags)) continue;
+      const g2 = measureBaseEdgeGap2D(
+        { center: { x: candidateEnd.x, y: candidateEnd.y }, rot: u.rot, base: profile.base },
+        { center: { x: eu.x, y: eu.y }, rot: eu.rot, base: ep.base }
+      ).gap2D;
+      const g3 = measureBaseEdgeGap3D(g2, candZ, eu.z);
+      if (g3 <= ruleset.movement.meleeRangeInches - 1e-4) {
+        enteredEngagement = true;
+        break;
+      }
+    }
+
+    if (enteredEngagement) {
+      candidateLegal = false;
+      candidateViolationReason =
+        'PILGRIM Zealous Dash cannot finish within 1" of an enemy model.';
+    } else {
+      // Must finish strictly closer (or at least no further when already at 1" boundary) toward >= 1 start-of-Dash visible enemy
+      const movedCloserToAnyVisible = visibleEnemies.some((ve) => {
+        const g2 = measureBaseEdgeGap2D(
+          { center: { x: candidateEnd.x, y: candidateEnd.y }, rot: u.rot, base: profile.base },
+          { center: { x: ve.state.x, y: ve.state.y }, rot: ve.state.rot, base: ve.profile.base }
+        ).gap2D;
+        const endGap = measureBaseEdgeGap3D(g2, candZ, ve.state.z);
+        return endGap <= ve.startGap + 0.05 && (endGap < ve.startGap - 0.05 || ve.startGap <= 1.15);
+      });
+      candidateLegal = movedCloserToAnyVisible;
+      candidateViolationReason = movedCloserToAnyVisible
+        ? null
+        : `PILGRIM Zealous Dash: non-ELITE PILGRIM must Dash toward a start-of-Dash visible enemy (e.g. [${closest.profile.code}]).`;
+    }
+  }
+
+  return {
+    applies: true,
+    exemptReason: null,
+    visibleEnemyIds: visibleEnemies.map((v) => v.profile.id),
+    closestVisibleEnemyId: closest.profile.id,
+    closestVisibleEnemyCode: closest.profile.code,
+    closestVisibleStartGapInches: roundCoord(closest.startGap),
+    ...(candidateEnd ? { candidateLegal, candidateViolationReason } : {}),
+  };
 }
 
 export interface SinBatteryCandidate {
@@ -1836,9 +1999,15 @@ export function computeStandardMoveAllowance(
   ruleset?: RulesetConstants
 ): number {
   if (isDownOrStayingDown) return 0;
+  const millstoneDelta = getBlessedMillstoneMoveDeltaInches(
+    profile,
+    state?.units?.[profile.id],
+    catalog
+  );
   const effMove = Math.max(
     0,
-    resolveIronSultanateEffectiveMove(profile, catalog) -
+    resolveIronSultanateEffectiveMove(profile, catalog) +
+      millstoneDelta -
       getBannerOfDesertWindMovePenalty(state, ruleset, profile.id)
   );
   const halved =
@@ -1856,6 +2025,11 @@ export function computeDashMoveAllowance(
 ): number {
   if (isDownOrStayingDown) return 0;
   const bannerPenalty = getBannerOfDesertWindMovePenalty(state, ruleset, profile.id);
+  const millstoneDelta = getBlessedMillstoneMoveDeltaInches(
+    profile,
+    state?.units?.[profile.id],
+    ruleset.catalog
+  );
   const hasSlowCreeping = unitHasSlowAndCreeping(
     state,
     ruleset.catalog,
@@ -1866,7 +2040,7 @@ export function computeDashMoveAllowance(
     ? 3.0
     : unitHasSlow(profile, ruleset.catalog, rosterFaction)
     ? ruleset.movement.slowDashMoveInches
-    : resolveIronSultanateEffectiveMove(profile, ruleset.catalog);
+    : resolveIronSultanateEffectiveMove(profile, ruleset.catalog) + millstoneDelta;
   const baseDash = Math.max(0, rawDashMove - bannerPenalty);
   const halved =
     stoodUpFromDown && !unitStandsUpWithoutPenalty(profile, ruleset.catalog);
@@ -1890,9 +2064,15 @@ export function computeChargeMoveAllowance(
   );
   const maxCharge = ruleset.movement.maxChargeInches;
 
+  const millstoneDelta = getBlessedMillstoneMoveDeltaInches(
+    profile,
+    state?.units?.[profile.id],
+    ruleset.catalog
+  );
   const effMove = Math.max(
     0,
-    resolveIronSultanateEffectiveMove(profile, ruleset.catalog) -
+    resolveIronSultanateEffectiveMove(profile, ruleset.catalog) +
+      millstoneDelta -
       getBannerOfDesertWindMovePenalty(state, ruleset, profile.id)
   );
   let rawTotal: number;
@@ -1928,13 +2108,21 @@ export function computeUnitMaxThreatReachInches(
   );
   const maxCharge = ruleset.movement.maxChargeInches;
 
+  const effMove = computeStandardMoveAllowance(
+    profile,
+    false,
+    false,
+    ruleset.catalog,
+    state,
+    ruleset
+  );
   let maxRawCharge: number;
   if (spec.kind === "flat_max") {
     maxRawCharge = maxCharge;
   } else if (spec.kind === "heavy_zero") {
-    maxRawCharge = Math.min(maxCharge, profile.move);
+    maxRawCharge = Math.min(maxCharge, effMove);
   } else {
-    maxRawCharge = Math.min(maxCharge, profile.move + spec.maxBonusInches);
+    maxRawCharge = Math.min(maxCharge, effMove + spec.maxBonusInches);
   }
 
   const isCurrentlyDown =
@@ -2561,6 +2749,8 @@ export interface EvaluatedActivationEconomy {
   canTortureFriendly: boolean;
   isRollForcedRisky: boolean;
   riskyReason: string | null;
+  cherubMustRetreatPending: boolean;
+  cherubMustRetreatReason: string | null;
   moveStatus: ActionButtonStatus;
   chargeStatus: ActionButtonStatus;
   retreatStatus: ActionButtonStatus;
@@ -2829,12 +3019,13 @@ export function evaluateActivationEconomy(
   const isEngaged = engagedEnemies.length > 0;
   const unstoppableIgnoresEngagement =
     isEngaged &&
-    canUnstoppableUnitIgnoreEngagement(
+    (canUnstoppableUnitIgnoreEngagement(
       state,
       ruleset,
       unitId,
       engagedEnemies.map((e) => e.unitId)
-    );
+    ) ||
+      unitHasGrandAnchorite(profile, ruleset.catalog));
   const hasTortureInstrument = unitHasTortureInstrument(
     profile,
     ruleset.catalog
@@ -2878,11 +3069,17 @@ export function evaluateActivationEconomy(
     ruleset,
     unitId
   );
+  const blessedFlockGuidanceRisky = isUnitSufferingBlessedFlockGuidanceRisky(
+    state,
+    ruleset,
+    unitId
+  );
   const isRollForcedRisky =
     sideShaken ||
     hasSevereNerveDamage ||
     Boolean(maddeningBuzzBearer) ||
     Boolean(dreadHarmonyBearer) ||
+    blessedFlockGuidanceRisky ||
     act.taediumRiskyPending;
   const riskyReason = act.taediumRiskyPending
     ? `Taedium Operandi (+${taediumSinGain} Sin)`
@@ -2894,6 +3091,43 @@ export function evaluateActivationEconomy(
     ? `Maddening Buzzing (≤8" [${maddeningBuzzBearer.code}])`
     : dreadHarmonyBearer
     ? `Dread Harmony (≤8" [${dreadHarmonyBearer.code}])`
+    : blessedFlockGuidanceRisky
+    ? 'Guidance >6"'
+    : null;
+
+  // Wrathful Cherub Face (`Cower Before The Lord`, Methodius p. 17):
+  // Non-FEAR model within 1" cannot take Risky ACTIONs; if it started Activation within 1", must Retreat if legal.
+  const cherubNowBearer = findOpposingWrathfulCherubFaceBearer(
+    state,
+    ruleset,
+    unitId
+  );
+  const startedInCherubAura =
+    act.appliedTriggers.includes("cherub_must_retreat") ||
+    (act.appliedTriggers.length === 0 &&
+      act.movementSlot === null &&
+      !act.dashAttempted &&
+      !act.shootUsed &&
+      !act.fightUsed &&
+      Boolean(cherubNowBearer));
+  const retreatBlockCheckForCherub = getVoluntaryRetreatBlockReason(
+    state,
+    ruleset,
+    profile,
+    act,
+    engagedEnemies
+  );
+  const cherubMustRetreatPending = Boolean(
+    !override &&
+      !isDownLocked &&
+      !act.dashFailedEndPending &&
+      !act.reloadEndPending &&
+      startedInCherubAura &&
+      act.movementSlot !== "retreat" &&
+      retreatBlockCheckForCherub === null
+  );
+  const cherubMustRetreatReason = cherubMustRetreatPending
+    ? `Cower Before The Lord (${cherubNowBearer ? `[${cherubNowBearer.code}] ` : ""}Wrathful Cherub Face ≤1"): must take a Retreat ACTION this Activation.`
     : null;
 
   const gate = (condLocked: boolean, reason: string): ActionButtonStatus => {
@@ -2920,6 +3154,12 @@ export function evaluateActivationEconomy(
     );
   } else if (slothfulCapReached && act.movementSlot !== "move") {
     moveStatus = gate(true, slothfulCapReason);
+  } else if (cherubMustRetreatPending) {
+    moveStatus = gate(
+      true,
+      cherubMustRetreatReason ??
+        "Cower Before The Lord: must take a Retreat ACTION this Activation."
+    );
   } else if (isEngaged && !unstoppableIgnoresEngagement && act.movementSlot !== "move") {
     moveStatus = gate(
       true,
@@ -2945,6 +3185,12 @@ export function evaluateActivationEconomy(
     );
   } else if (slothfulCapReached && act.movementSlot !== "charge") {
     chargeStatus = gate(true, slothfulCapReason);
+  } else if (cherubMustRetreatPending) {
+    chargeStatus = gate(
+      true,
+      cherubMustRetreatReason ??
+        "Cower Before The Lord: must take a Retreat ACTION this Activation."
+    );
   } else if (isEngaged && !unstoppableIgnoresEngagement && act.movementSlot !== "charge") {
     chargeStatus = gate(true, 'Already engaged ≤1" with an enemy.');
   } else if (act.shootUsed && !act.shootWasAssault) {
@@ -2985,6 +3231,11 @@ export function evaluateActivationEconomy(
     dashStatus = gate(
       true,
       "Fired HEAVY weapon/grenade without STRONG — cannot Dash afterward."
+    );
+  } else if (cherubNowBearer && !act.dashPassed) {
+    dashStatus = gate(
+      true,
+      `Cower Before The Lord (≤1" [${cherubNowBearer.code}] Wrathful Cherub Face): cannot take Risky Dash while within 1".`
     );
   } else if (act.dashAttempted && !act.dashPassed) {
     dashStatus = gate(true, "Dash already attempted this activation.");
@@ -3232,6 +3483,8 @@ export function evaluateActivationEconomy(
     canTortureFriendly,
     isRollForcedRisky,
     riskyReason,
+    cherubMustRetreatPending,
+    cherubMustRetreatReason,
     moveStatus,
     chargeStatus,
     retreatStatus,
@@ -3660,6 +3913,9 @@ export function getVoluntaryRetreatBlockReason(
   if (unitHasRedBrigadeNoRetreat(state, ruleset.catalog, profile)) {
     return "No Retreat: Red Brigade models cannot take a Retreat ACTION.";
   }
+  if (unitHasSacredCodeNoRetreat(state, ruleset.catalog, profile)) {
+    return "Sacred Code (Knights of Saint Lazarus): models in this Warband cannot voluntarily take a Retreat ACTION.";
+  }
   if (act.shootUsed && act.shootWasHeavy && !hasStrong) {
     return "Fired HEAVY weapon without STRONG — cannot Retreat afterward.";
   }
@@ -3964,12 +4220,13 @@ export function buildUnitSpatialOverlaySpec(
     const engagedForFreeStrikeCheck = getEngagedOpposingUnits(state, ruleset, unitId);
     const suppressFreeStrikesByUnstoppable =
       engagedForFreeStrikeCheck.length > 0 &&
-      canUnstoppableUnitIgnoreEngagement(
+      (canUnstoppableUnitIgnoreEngagement(
         state,
         ruleset,
         unitId,
         engagedForFreeStrikeCheck.map((e) => e.unitId)
-      );
+      ) ||
+        unitHasGrandAnchorite(profile, ruleset.catalog));
 
     const effectiveMoveCharacteristicInches =
       act.activeDragMode === "dash"

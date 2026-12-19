@@ -673,11 +673,11 @@ describe("Milestone 4B: Campaign JSON Importer, Stat Preservation, Aliases & Uns
         expectedQuip: UNSCRIPTED_LORE_QUIPS.black_grail,
       },
       {
-        label: "Trench Pilgrims Martyrdom",
+        label: "Trench Pilgrims Loudspeakers",
         factionId: "fc_trenchpilgrim",
         loadout: {
           ...emptyLoadout,
-          abilities: [{ id: "ab_blessedstigmata", name: "Blessed Stigmata" }],
+          abilities: [{ id: "ab_loudspeakers", name: "Loudspeakers" }],
         },
         expectedQuip: UNSCRIPTED_LORE_QUIPS.trench_pilgrims,
       },

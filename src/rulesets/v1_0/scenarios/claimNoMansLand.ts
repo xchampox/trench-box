@@ -1,4 +1,3 @@
-import { isBaseEligibleForMaxDiameterMm } from "../../../engine/combat";
 import {
   computeTerrainPiecesCentroid,
   distance2D,
@@ -45,6 +44,7 @@ import {
 } from "../index";
 import { unitHasRedBrigadeGuardDog } from "../factions/newAntiochPassives";
 import { clearBrokenStealthFlagsOnDraft } from "../factions/hereticLegionPassives";
+import { unitIsEligibleForMartyrdomPills } from "../factions/trenchPilgrimsPassives";
 import { unitHasBinoculars } from "../passiveModifiers";
 import {
   resolveBaseArchetypeModelId,
@@ -319,7 +319,7 @@ function classifyUnitForDeployment(
   const activatesMartyrdomPills =
     hasMartyrdomPillsItem &&
     (opts?.useMartyrdomPills ?? true) &&
-    isBaseEligibleForMaxDiameterMm(profile, 32);
+    unitIsEligibleForMartyrdomPills(profile, ruleset.catalog);
 
   const boundAmmunitionMap = resolveUnitAutoAmmunitionBindings(
     ruleset,
@@ -351,10 +351,9 @@ function classifyUnitForDeployment(
     });
   }
 
-  const initialMarkers = extractInitialKeywordMarkers(
-    [...effKws, ...profile.keywords],
-    ruleset
-  );
+  // Guard against double-seeding BLESSED (X) when profile.keywords already carries resolved equipment keywords:
+  // `effKws` already merges model + profile + equipment keywords (deduplicated per exact label).
+  const initialMarkers = extractInitialKeywordMarkers([...effKws], ruleset);
 
   return {
     isInfiltrator,

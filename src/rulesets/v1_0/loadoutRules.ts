@@ -364,6 +364,55 @@ export const PAID_UNIT_ENTRY_UPGRADES: readonly UnitEntryUpgradeDef[] = [
     forBaseModelIds: ["md_anointedhereticraiders"],
     requiredFactionId: "fc_hereticlegion_fv_hereticnavalraiders_fv_theleviathanshoal",
   },
+  {
+    id: "ab_zealotstrength",
+    name: "Zealot Strength",
+    cost: 5,
+    currency: "ducats",
+    addedKeywords: ["STRONG"],
+    rulesText:
+      "Grants STRONG (+5 Ducats); increases base size to 32mm on Trench Pilgrims, Leper-Pilgrims, and Martyr Penitents. In Cavalcade of the Tenth Plague, up to 1 Stigmatic Nun may also buy STRONG (+5D).",
+    forBaseModelIds: [
+      "md_castigator",
+      "md_lazaristcastigator",
+      "md_leperknight",
+      "md_trenchpilgrim",
+      "md_leperpilgrims",
+      "md_stigmaticnun",
+      "md_stigmaticnun_processionofthesacredaffliction",
+      "md_stigmaticnun_saintmethodius",
+    ],
+  },
+  {
+    id: "ab_martyrpenitent",
+    name: "Martyr Penitent",
+    cost: 15,
+    currency: "ducats",
+    addedKeywords: [],
+    rulesText:
+      "Resurrected Trench Pilgrim / Leper-Pilgrim (45D total / +15D): +1D Melee, -1 INJURY DICE on Injury Rolls against it, immune to Martyrdom Pills. Banned in Cavalcade of the Tenth Plague and Saint Methodius.",
+    forBaseModelIds: ["md_trenchpilgrim", "md_leperpilgrims"],
+    excludedFactionIds: [
+      "fc_trenchpilgrim_fv_cavalcadeofthetenthplague",
+      "fc_trenchpilgrim_fv_warpilgrimageofsaintmethodius",
+    ],
+  },
+  {
+    id: "ab_wrathofgod",
+    name: "Wrath of God",
+    cost: 15,
+    currency: "ducats",
+    addedKeywords: ["NEGATE FEAR"],
+    rulesText:
+      "Up to 1 Lazarist Castigator, Leper-Knight, Leper-Pilgrim, or Martyr Penitent (+15D): NEGATE FEAR, 32mm base, immune to Blood Markers, cannot equip Ranged Weapons or Armour (Shields & Grenades allowed).",
+    forBaseModelIds: [
+      "md_lazaristcastigator",
+      "md_leperknight",
+      "md_leperpilgrims",
+    ],
+    requiredFactionId: "fc_trenchpilgrim_fv_processionofthesacredaffliction",
+    allowDescendants: true,
+  },
 ];
 
 export const PAID_UNIT_UPGRADE_ID_SET: ReadonlySet<string> = new Set(
@@ -553,6 +602,51 @@ function inferUnitOwnSubfactionId(
     }
     if (low === "eq_supremepontiffscrucifix" || low === "up_swissguard") {
       return "fc_newantioch_fv_papalstatesinterventionforce";
+    }
+    if (
+      low === "eq_hyssopweave" ||
+      low === "eq_sacrificiallamb" ||
+      low === "ab_dayofhiswrathaction" ||
+      low === "ab_dayofhiswrath" ||
+      low === "rl_favourofthelord"
+    ) {
+      return "fc_trenchpilgrim_fv_cavalcadeofthetenthplague";
+    }
+    if (
+      low === "eq_autocannon" ||
+      low === "eq_gascenser" ||
+      low === "eq_trenchmortar" ||
+      low === "eq_trenchmortaranchoritebattlekit" ||
+      low === "eq_gasfilters" ||
+      low === "eq_grandanchorite" ||
+      low === "eq_hallowedanchorite" ||
+      low === "eq_holydieselengine" ||
+      low === "eq_pistonlegs" ||
+      low === "eq_sacredgeometry" ||
+      low === "eq_wrathfulcherubface"
+    ) {
+      return "fc_trenchpilgrim_fv_warpilgrimageofsaintmethodius";
+    }
+    if (low === "ab_knightlycode" || low === "rl_sacredcode") {
+      return "fc_trenchpilgrim_fv_processionofthesacredaffliction_fv_theknightsofsaintlazarus";
+    }
+    if (
+      low === "rl_flagellantflock" ||
+      low === "rl_shepherdsandlambs" ||
+      low === "rl_guidance"
+    ) {
+      return "fc_trenchpilgrim_fv_processionofthesacredaffliction_fv_processionoftheblessedflock";
+    }
+    if (
+      low === "ab_wrathofgod" ||
+      low === "up_wrathofgod" ||
+      low === "eq_bellsofwarding" ||
+      low === "eq_blessedmillstone" ||
+      low === "eq_holyiconarmour" ||
+      low === "eq_penitentsphylactery" ||
+      low === "eq_raggedvestments"
+    ) {
+      return "fc_trenchpilgrim_fv_processionofthesacredaffliction";
     }
     if (
       low === "ab_berserker" ||
@@ -807,6 +901,17 @@ export function isUnitUpgradePurchased(
     aliasIds.add("up_leviathan_anointed_elite");
     aliasNames.add("chosen elite");
     aliasNames.add("elite anointed");
+  } else if (target === "ab_zealotstrength") {
+    aliasIds.add("up_zealotstrength");
+    aliasIds.add("up_bloodofthelamb_strong");
+    aliasNames.add("zealot strength");
+  } else if (target === "ab_martyrpenitent") {
+    aliasIds.add("up_martyrpenitent");
+    aliasIds.add("md_martyrpenitent");
+    aliasNames.add("martyr penitent");
+  } else if (target === "ab_wrathofgod") {
+    aliasIds.add("up_wrathofgod");
+    aliasNames.add("wrath of god");
   }
 
   // Strictly isolate every Unit-Entry Upgrade to its legal base Warband Entry ID
@@ -877,6 +982,8 @@ export function isUnitUpgradePurchased(
     "ab_infernalmine",
     "ab_leviathalchorus",
     "ab_chosenelite",
+    "ab_martyrpenitent",
+    "ab_wrathofgod",
   ]);
   if (ALLOW_ABILITY_MATCH_TARGETS.has(target)) {
     for (const ab of profile.loadout?.abilities ?? []) {
@@ -968,6 +1075,9 @@ export function resolveEffectiveUnitKeywords(
       out.add("IGNORE OFF-HAND WEAPON");
     }
     addKw(kwRef.name);
+  }
+  if (catModel?.isMercenary) {
+    out.add("MERCENARY");
   }
 
   // Promoted Court Mercenary keyword replacements
@@ -1282,8 +1392,20 @@ export function resolveEffectiveUnitKeywords(
     out.delete("MERCENARY");
   }
 
-  // Martyrdom Pills active on board (`<= 32mm` base, Rulebook p. 40) -> NEGATE FEAR
-  if (state?.units?.[profile.id]?.flags.includes("martyrdom_pills")) {
+  // Martyrdom Pills active on board (`<= 32mm` base, Rulebook p. 40; no effect on Martyr Penitent or Lazarist Communicant) -> NEGATE FEAR
+  const isMartyrPenitentUnit = isUnitUpgradePurchased(
+    profile,
+    "ab_martyrpenitent",
+    catalog
+  );
+  const isLazaristCommunicantUnit =
+    rawModelLow === "md_lazaristcommunicant" ||
+    baseId === "md_lazaristcommunicant";
+  if (
+    state?.units?.[profile.id]?.flags.includes("martyrdom_pills") &&
+    !isMartyrPenitentUnit &&
+    !isLazaristCommunicantUnit
+  ) {
     out.add("NEGATE FEAR");
   }
 
@@ -1356,6 +1478,26 @@ export function resolveEffectiveUnitKeywords(
   // The Leviathan Shoal `Chosen Sons` (HNR p. 38): Anointed Heretic Raider gains TOUGH after first Melee OoA
   if (unitFlags.includes("chosen_sons_tough") && !out.has("GOLEM")) {
     out.add("TOUGH");
+  }
+
+  // Trench Pilgrims / Sacred Affliction `Memento Mori` (TP p. 8 / PSA p. 22): War Prophet & Lazarist Prophet cannot have TOUGH
+  if (
+    baseId === "md_warprophet" ||
+    rawModelLow === "md_warprophet" ||
+    rawModelLow === "md_warprophet_tenthplague" ||
+    rawModelLow === "md_lazaristprophet" ||
+    baseId === "md_lazaristprophet"
+  ) {
+    out.delete("TOUGH");
+  }
+
+  // Procession of the Blessed Flock `Shepherds and Lambs` (PSA p. 44): Lazarist Communicants lose ELITE
+  if (
+    factionId ===
+      "fc_trenchpilgrim_fv_processionofthesacredaffliction_fv_processionoftheblessedflock" &&
+    (rawModelLow === "md_lazaristcommunicant" || baseId === "md_lazaristcommunicant")
+  ) {
+    out.delete("ELITE");
   }
 
   return out;
@@ -1539,6 +1681,18 @@ export function resolveMergedFactionArmouryEntries(
             currency: "ducats",
             limit: 1,
             stipulations: ["Limit: 1"],
+          },
+        ];
+      case "eq_trenchmortaranchoritebattlekit":
+        return [
+          {
+            itemId: "eq_trenchmortar",
+            name: "Trench Mortar",
+            category: "ranged",
+            cost: 40,
+            currency: "ducats",
+            limit: null,
+            stipulations: ["Anchorite Shrine only"],
           },
         ];
       default:
@@ -1945,12 +2099,24 @@ export function evaluateStipulationEligibility(input: {
       }
     }
 
-    // Bayonet requires an equipped Ranged weapon with Bayonet Lug
+    // Bayonet requires an equipped Ranged weapon with Bayonet Lug (respecting faction armoury overrides such as Sacred Affliction Flamethrower Bayonet Lug*)
     if (lowerItemId === "eq_bayonet") {
+      const mergedArmForBayonet = resolveMergedFactionArmouryEntries(
+        catalog,
+        factionId
+      );
+      const armMapBayonet = new Map(
+        mergedArmForBayonet.map((a) => [a.itemId.toLowerCase(), a])
+      );
       const hasLug = (profile.loadout?.equipment ?? []).some((eq) => {
-        const catEq =
-          catalog.equipment[eq.id] ?? catalog.equipment[eq.id.toLowerCase()];
-        return (catEq?.stipulations ?? []).some((s) => /bayonet lug/i.test(s));
+        const lowEq = eq.id.trim().toLowerCase();
+        const catEq = catalog.equipment[eq.id] ?? catalog.equipment[lowEq];
+        const armEq = armMapBayonet.get(lowEq);
+        const stips = [
+          ...(catEq?.stipulations ?? []),
+          ...(armEq?.stipulations ?? []),
+        ];
+        return stips.some((s) => /bayonet lug/i.test(s));
       });
       if (!hasLug) {
         return {
@@ -1958,6 +2124,221 @@ export function evaluateStipulationEligibility(input: {
           reason: "Requires a Ranged Weapon with a Bayonet Lug.",
         };
       }
+    }
+
+    // Trench Pilgrims / Sacred Affliction variant & unit-entry Battlekit rules
+    const rawUnitMidLow = profile.modelId?.trim().toLowerCase() ?? "";
+    const isPilgrimPrisoner =
+      baseId === "md_ecclesiasticprisoner" ||
+      rawUnitMidLow === "md_ecclesiasticprisoner" ||
+      rawUnitMidLow === "md_ecclesiasticprisoner_processionofthesacredaffliction";
+    const isPilgrimNun =
+      baseId === "md_stigmaticnun" ||
+      rawUnitMidLow === "md_stigmaticnun" ||
+      rawUnitMidLow === "md_stigmaticnun_processionofthesacredaffliction" ||
+      rawUnitMidLow === "md_stigmaticnun_saintmethodius";
+    const isPilgrimAnchorite =
+      baseId === "md_anchoriteshrine" ||
+      rawUnitMidLow === "md_anchoriteshrine" ||
+      rawUnitMidLow === "md_anchoriteshrine_saintmethodius" ||
+      rawUnitMidLow === "md_anchoriteshrine_processionofthesacredaffliction";
+    const isLazaristComm =
+      baseId === "md_lazaristcommunicant" ||
+      rawUnitMidLow === "md_lazaristcommunicant";
+
+    // Lazarist Communicant (PSA p. 24): cannot equip Martyrdom Pills
+    if (isLazaristComm && lowerItemId === "eq_martyrdompills") {
+      return {
+        eligible: false,
+        reason: "Lazarist Communicants cannot equip Martyrdom Pills.",
+      };
+    }
+
+    // Wrath of God (PSA p. 11): bans Ranged Weapons and Armour (Shields & Grenades allowed)
+    if (isUnitUpgradePurchased(profile, "ab_wrathofgod", catalog)) {
+      if (itemCategory === "ranged") {
+        return {
+          eligible: false,
+          reason: "Wrath of God: model cannot equip Ranged Weapons.",
+        };
+      }
+      if (itemCategory === "armour") {
+        return {
+          eligible: false,
+          reason: "Wrath of God: model cannot equip Armour (Shields are allowed).",
+        };
+      }
+    }
+
+    // Stigmatic Nuns (TP p. 11 / PSA p. 32): Ranged limited to Automatic Pistol / Pistol; Grenades limited to Warcross
+    if (isPilgrimNun) {
+      if (
+        itemCategory === "ranged" &&
+        lowerItemId !== "eq_automaticpistol" &&
+        lowerItemId !== "eq_pistol"
+      ) {
+        return {
+          eligible: false,
+          reason:
+            "Stigmatic Nuns can only equip Automatic Pistols or Pistols as Ranged Weapons.",
+        };
+      }
+      if (itemCategory === "grenade" && lowerItemId !== "eq_warcross") {
+        return {
+          eligible: false,
+          reason: "Stigmatic Nuns can only equip Warcrosses as Grenades.",
+        };
+      }
+    }
+
+    // Ecclesiastic Prisoners (TP p. 12 / PSA p. 34 / Blessed Flock p. 44 / Methodius p. 15)
+    if (isPilgrimPrisoner) {
+      if (
+        factionId === "fc_trenchpilgrim_fv_warpilgrimageofsaintmethodius" &&
+        (lowerItemId === "eq_martyrdomdevice" || lowerItemId === "eq_minenhelm")
+      ) {
+        return {
+          eligible: false,
+          reason:
+            "Mortal Sin (Saint Methodius): Ecclesiastic Prisoners cannot equip Martyrdom Devices or Minenhelms.",
+        };
+      }
+      const blessedFlockPrisonerAllowed = new Set([
+        "eq_musket",
+        "eq_blunderbuss",
+        "eq_warcross",
+        "eq_flail",
+        "eq_raggedvestments",
+        "eq_trenchshield",
+        "eq_martyrdomdevice",
+        "eq_minenhelm",
+      ]);
+      const basePrisonerAllowed = new Set([
+        "eq_martyrdomdevice",
+        "eq_minenhelm",
+      ]);
+      const allowedSet =
+        factionId ===
+        "fc_trenchpilgrim_fv_processionofthesacredaffliction_fv_processionoftheblessedflock"
+          ? blessedFlockPrisonerAllowed
+          : basePrisonerAllowed;
+      if (!allowedSet.has(lowerItemId)) {
+        return {
+          eligible: false,
+          reason:
+            factionId ===
+            "fc_trenchpilgrim_fv_processionofthesacredaffliction_fv_processionoftheblessedflock"
+              ? "Flagellant Flock: Ecclesiastic Prisoners can only equip Muskets, Blunderbusses, Warcrosses, Flails, Ragged Vestments, Trench Shields, Martyrdom Devices, or Minenhelms."
+              : "Ecclesiastic Prisoners can only equip Martyrdom Devices (and Minenhelm upgrades).",
+        };
+      }
+    }
+
+    // Martyrdom Device / Minenhelm restricted to Ecclesiastic Prisoners (and Minenhelm requires Martyrdom Device)
+    if (lowerItemId === "eq_martyrdomdevice" || lowerItemId === "eq_minenhelm") {
+      if (!isPilgrimPrisoner) {
+        return {
+          eligible: false,
+          reason: "Only Ecclesiastic Prisoners can equip Martyrdom Devices / Minenhelms.",
+        };
+      }
+      if (
+        lowerItemId === "eq_minenhelm" &&
+        !(profile.loadout?.equipment ?? []).some(
+          (e) => e.id.trim().toLowerCase() === "eq_martyrdomdevice"
+        )
+      ) {
+        return {
+          eligible: false,
+          reason: "Minenhelm requires an equipped Martyrdom Device.",
+        };
+      }
+    }
+
+    // Cavalcade of the Tenth Plague `Only the Righteous` (TP p. 14): Sacrificial Lamb on any PILGRIM except Ecclesiastic Prisoners
+    if (lowerItemId === "eq_sacrificiallamb") {
+      if (!unitKeywords.has("PILGRIM") || isPilgrimPrisoner) {
+        return {
+          eligible: false,
+          reason:
+            "Only the Righteous: Sacrificial Lamb may be taken by any PILGRIM model except Ecclesiastic Prisoners.",
+        };
+      }
+    }
+
+    // Anchorite Shrine Battlekit restrictions (TP p. 13, 14, 15-17 / PSA p. 37)
+    if (isPilgrimAnchorite) {
+      const methodiusAnchoriteRanged = new Set([
+        "eq_antimaterielrifle",
+        "eq_autocannon",
+        "eq_gascenser",
+        "eq_heavyflamethrower",
+        "eq_puntgun",
+        "eq_trenchmortar",
+      ]);
+      const methodiusAnchoriteKit = new Set([
+        "eq_gasfilters",
+        "eq_grandanchorite",
+        "eq_hallowedanchorite",
+        "eq_holydieselengine",
+        "eq_pistonlegs",
+        "eq_sacredgeometry",
+        "eq_wrathfulcherubface",
+      ]);
+      const isInnateShrineWeapon =
+        lowerItemId === "eq_bonebreakermace" ||
+        lowerItemId === "eq_catherinewheel";
+      const isTenthPlagueLamb =
+        factionId === "fc_trenchpilgrim_fv_cavalcadeofthetenthplague" &&
+        lowerItemId === "eq_sacrificiallamb";
+      const isMethodiusLegal =
+        factionId === "fc_trenchpilgrim_fv_warpilgrimageofsaintmethodius" &&
+        (methodiusAnchoriteRanged.has(lowerItemId) ||
+          methodiusAnchoriteKit.has(lowerItemId));
+      if (!isInnateShrineWeapon && !isTenthPlagueLamb && !isMethodiusLegal) {
+        return {
+          eligible: false,
+          reason:
+            factionId === "fc_trenchpilgrim_fv_warpilgrimageofsaintmethodius"
+              ? "Anchorite Shrines in Saint Methodius can only equip innate weapons, 1 Anchorite Ranged Weapon, and up to 2 Anchorite Battlekit items."
+              : "Anchorite Shrines cannot equip extra Battlekit.",
+        };
+      }
+    }
+
+    // The Knights of Saint Lazarus `Blessed Armoury` (PSA p. 41): no Ranged Weapons > 15D or Glory
+    if (
+      factionId ===
+        "fc_trenchpilgrim_fv_processionofthesacredaffliction_fv_theknightsofsaintlazarus" &&
+      itemCategory === "ranged"
+    ) {
+      const effCost = input.itemCost ?? 0;
+      const effCurr = input.itemCurrency ?? "ducats";
+      if (effCurr === "glory" || effCost > 15) {
+        return {
+          eligible: false,
+          reason:
+            "Blessed Armoury (Knights of Saint Lazarus): cannot equip Ranged Weapons costing > 15 Ducats or Glory.",
+        };
+      }
+    }
+
+    // Procession of the Blessed Flock `Scavenged Armoury` (PSA p. 44)
+    if (
+      factionId ===
+        "fc_trenchpilgrim_fv_processionofthesacredaffliction_fv_processionoftheblessedflock" &&
+      (lowerItemId === "eq_automaticpistol" ||
+        lowerItemId === "eq_semiautomaticrifle" ||
+        lowerItemId === "eq_sniperrifle" ||
+        lowerItemId === "eq_submachinegun" ||
+        lowerItemId === "eq_incendiarygrenades" ||
+        lowerItemId === "eq_reinforcedarmour")
+    ) {
+      return {
+        eligible: false,
+        reason:
+          "Scavenged Armoury (Blessed Flock): item is forbidden for this Warband.",
+      };
     }
   }
 
@@ -2023,6 +2404,33 @@ export function evaluateStipulationEligibility(input: {
       continue;
     }
     if (/holy\s*warrior/i.test(s) && rawStipMid === "md_holywarrior") {
+      continue;
+    }
+
+    // Trench Pilgrims / Sacred Affliction / Methodius `... only` stipulations
+    if (
+      /elite\s*&\s*stigmatic\s*nuns\s*only/i.test(s) &&
+      (unitKeywords.has("ELITE") ||
+        baseId === "md_stigmaticnun" ||
+        rawStipMid === "md_stigmaticnun" ||
+        rawStipMid === "md_stigmaticnun_processionofthesacredaffliction" ||
+        rawStipMid === "md_stigmaticnun_saintmethodius")
+    ) {
+      continue;
+    }
+    if (
+      /leper[\s-]*pilgrims?\s*only/i.test(s) &&
+      (baseId === "md_leperpilgrims" || rawStipMid === "md_leperpilgrims")
+    ) {
+      continue;
+    }
+    if (
+      /anchorite\s*shrine\s*only/i.test(s) &&
+      (baseId === "md_anchoriteshrine" ||
+        rawStipMid === "md_anchoriteshrine" ||
+        rawStipMid === "md_anchoriteshrine_saintmethodius" ||
+        rawStipMid === "md_anchoriteshrine_processionofthesacredaffliction")
+    ) {
       continue;
     }
 
@@ -2233,6 +2641,19 @@ export function resolveEffectiveEquipmentProfile(
     cost = 7;
     currency = "ducats";
   }
+  // The Knights of Saint Lazarus `Blessed Armoury` (PSA p. 41): Automatic Pistol 15D, Great Sword 7D
+  if (
+    factionId ===
+    "fc_trenchpilgrim_fv_processionofthesacredaffliction_fv_theknightsofsaintlazarus"
+  ) {
+    if (lowEqIdForCost === "eq_automaticpistol") {
+      cost = 15;
+      currency = "ducats";
+    } else if (lowEqIdForCost === "eq_greatsword") {
+      cost = 7;
+      currency = "ducats";
+    }
+  }
 
   // Global Battlekit Keyword rules (e.g. Sloth: HEAVY -> CUMBERSOME)
   for (const gb of collectGlobalBattlekitRules(catalog, factionId)) {
@@ -2381,6 +2802,32 @@ export function validateUnitLoadout(input: {
   }
 
   // Ensure starter innate items (e.g. Infernal Iron Armour, Bow of Lethe) are counted in slots
+  const METHODIUS_ANCHORITE_RANGED_IDS = new Set([
+    "eq_antimaterielrifle",
+    "eq_autocannon",
+    "eq_gascenser",
+    "eq_heavyflamethrower",
+    "eq_puntgun",
+    "eq_trenchmortar",
+  ]);
+  const METHODIUS_ANCHORITE_KIT_IDS = new Set([
+    "eq_gasfilters",
+    "eq_grandanchorite",
+    "eq_hallowedanchorite",
+    "eq_holydieselengine",
+    "eq_pistonlegs",
+    "eq_sacredgeometry",
+    "eq_wrathfulcherubface",
+  ]);
+  const isMethodiusAnchorite =
+    factionId === "fc_trenchpilgrim_fv_warpilgrimageofsaintmethodius" &&
+    (baseModelId === "md_anchoriteshrine" ||
+      (profile.modelId?.trim().toLowerCase() ?? "") ===
+        "md_anchoriteshrine_saintmethodius");
+  const methodiusAnchoriteHasRangedSwap =
+    isMethodiusAnchorite &&
+    expanded.some((it) => METHODIUS_ANCHORITE_RANGED_IDS.has(it.itemId.toLowerCase()));
+
   const effectiveInnateList = (catModel?.innateEquipment ?? [])
     .map((id) => {
       const low = id.toLowerCase();
@@ -2399,6 +2846,10 @@ export function validateUnitLoadout(input: {
           factionId === "fc_hereticlegion_fv_trenchghosts" &&
           baseModelId === "md_anointedheavyinfantry" &&
           id.toLowerCase() === "eq_infernalbrand"
+        ) &&
+        !(
+          methodiusAnchoriteHasRangedSwap &&
+          id.toLowerCase() === "eq_catherinewheel"
         )
     );
   for (const innateId of effectiveInnateList) {
@@ -2543,7 +2994,11 @@ export function validateUnitLoadout(input: {
       } else if (cat === "ranged") {
         totalWeaponCount += 1;
         rangedWeaponCount += 1;
-        const h = eq.hands ?? 1;
+        // War Pilgrimage of Saint Methodius (TP p. 16): all Anchorite Ranged Weapons count as 1-Handed on an Anchorite Shrine
+        const h =
+          isMethodiusAnchorite && METHODIUS_ANCHORITE_RANGED_IDS.has(lowId)
+            ? 1
+            : eq.hands ?? 1;
         if (h >= 2) has2HWeapon = true;
         if (isHeld) {
           // CRITICAL RAW (Fix #5): A 1H Ranged weapon with HELD (e.g. Bow of Lethe)
@@ -2694,6 +3149,72 @@ export function validateUnitLoadout(input: {
   if (isUnitUpgradePurchased(profile, "ab_berserker", catalog) && armourCount > 0) {
     violations.push(
       "Berserker (Éire Rangers) cannot equip Armour (Shields are allowed)."
+    );
+  }
+  if (isUnitUpgradePurchased(profile, "ab_wrathofgod", catalog)) {
+    if (rangedWeaponCount > 0) {
+      violations.push("Wrath of God cannot equip Ranged Weapons.");
+    }
+    if (armourCount > 0) {
+      violations.push("Wrath of God cannot equip Armour (Shields are allowed).");
+    }
+  }
+  // War Pilgrimage of Saint Methodius: Chaste Order (Stigmatic Nuns must wear Standard Armour) & Anchorite slot caps
+  const rawModelForPilgrimCheck = profile.modelId?.trim().toLowerCase() ?? "";
+  if (
+    factionId === "fc_trenchpilgrim_fv_warpilgrimageofsaintmethodius" &&
+    (baseModelId === "md_stigmaticnun" ||
+      rawModelForPilgrimCheck === "md_stigmaticnun_saintmethodius")
+  ) {
+    const wearsStandardArmour = expanded.some(
+      (it) => it.itemId.toLowerCase() === "eq_standardarmour"
+    );
+    if (!wearsStandardArmour) {
+      violations.push(
+        "Chaste Order (Saint Methodius): Stigmatic Nuns must equip Standard Armour."
+      );
+    }
+  }
+  if (isMethodiusAnchorite) {
+    let anchoriteRangedCount = 0;
+    let anchoriteKitCount = 0;
+    let hasExplicitCatherineWheel = false;
+    for (const it of expanded) {
+      const lid = it.itemId.toLowerCase();
+      if (METHODIUS_ANCHORITE_RANGED_IDS.has(lid)) anchoriteRangedCount += it.count;
+      if (METHODIUS_ANCHORITE_KIT_IDS.has(lid)) anchoriteKitCount += it.count;
+      if (
+        lid === "eq_catherinewheel" &&
+        (profile.loadout?.equipment ?? []).some(
+          (e) => e.id.trim().toLowerCase() === "eq_catherinewheel"
+        )
+      ) {
+        hasExplicitCatherineWheel = true;
+      }
+    }
+    if (anchoriteRangedCount > 1) {
+      violations.push(
+        `Anchorite Shrine may equip at most 1 Anchorite Ranged Weapon (${anchoriteRangedCount} equipped).`
+      );
+    }
+    if (anchoriteRangedCount > 0 && hasExplicitCatherineWheel) {
+      violations.push(
+        "Anchorite Ranged Weapon replaces Catherine Wheel (cannot keep both)."
+      );
+    }
+    if (anchoriteKitCount > 2) {
+      violations.push(
+        `Anchorite Shrine may equip at most 2 Anchorite Battlekit items (${anchoriteKitCount} equipped).`
+      );
+    }
+  }
+  // Knights of Saint Lazarus `Knightly Order` (PSA p. 41): Leper-Knights must wear a suit of Armour (including Ragged Vestments)
+  if (
+    (baseModelId === "md_leperknight" || rawModelForPilgrimCheck === "md_leperknight") &&
+    armourCount < 1
+  ) {
+    violations.push(
+      "Knightly Order (Saint Lazarus): Leper-Knight must wear a suit of Armour."
     );
   }
 
@@ -3315,8 +3836,22 @@ export function resolveAvailableUnitEntryUpgrades(
     );
     if (!modelMatches) continue;
     const equipped = isUnitUpgradePurchased(profile, def.id, catalog);
+    const isTenthPlagueNunOnly =
+      def.id === "ab_zealotstrength" &&
+      (baseId === "md_stigmaticnun" ||
+        rawId === "md_stigmaticnun" ||
+        rawId === "md_stigmaticnun_processionofthesacredaffliction" ||
+        rawId === "md_stigmaticnun_saintmethodius");
     const factionMatches =
-      (!def.requiredFactionId || def.requiredFactionId === factionId) &&
+      (!isTenthPlagueNunOnly ||
+        factionId === "fc_trenchpilgrim_fv_cavalcadeofthetenthplague") &&
+      (!def.requiredFactionId ||
+        def.requiredFactionId === factionId ||
+        Boolean(
+          def.allowDescendants &&
+            factionId &&
+            factionInheritsFrom(catalog, factionId, def.requiredFactionId)
+        )) &&
       (!def.excludedFactionIds || !factionId || !def.excludedFactionIds.includes(factionId));
 
     if (equipped || sandboxOverride || factionMatches) {
@@ -3385,12 +3920,38 @@ export function computeUnitWeregildAndStats(input: {
     ) {
       baseCost = 30;
     }
-    addCost(baseCost, baseCurr);
+    // Cavalcade of the Tenth Plague `Stolen Communicants` (TP p. 14): Communicants cost 5 Glory (0 Ducats)
+    if (
+      factionId === "fc_trenchpilgrim_fv_cavalcadeofthetenthplague" &&
+      baseId === "md_communicant"
+    ) {
+      addCost(5, "glory");
+    } else {
+      addCost(baseCost, baseCurr);
+    }
   }
 
   // 2. Equipped Battlekit Costs & Armour Calculation (never double-counting innate armour)
   const mergedArm = resolveMergedFactionArmouryEntries(catalog, factionId);
   const armById = new Map(mergedArm.map((a) => [a.itemId.toLowerCase(), a]));
+
+  const methodiusAnchoriteHasRanged =
+    factionId === "fc_trenchpilgrim_fv_warpilgrimageofsaintmethodius" &&
+    (baseId === "md_anchoriteshrine" ||
+      (profile.modelId?.trim().toLowerCase() ?? "") ===
+        "md_anchoriteshrine_saintmethodius") &&
+    (profile.loadout?.equipment ?? []).some((e) => {
+      const lid = e.id.trim().toLowerCase();
+      return (
+        lid === "eq_antimaterielrifle" ||
+        lid === "eq_autocannon" ||
+        lid === "eq_gascenser" ||
+        lid === "eq_heavyflamethrower" ||
+        lid === "eq_puntgun" ||
+        lid === "eq_trenchmortar" ||
+        lid === "eq_trenchmortaranchoritebattlekit"
+      );
+    });
 
   const innateEquipIds = new Set(
     (catModel?.innateEquipment ?? [])
@@ -3411,7 +3972,8 @@ export function computeUnitWeregildAndStats(input: {
             factionId === "fc_hereticlegion_fv_trenchghosts" &&
             baseId === "md_anointedheavyinfantry" &&
             id === "eq_infernalbrand"
-          )
+          ) &&
+          !(methodiusAnchoriteHasRanged && id === "eq_catherinewheel")
       )
   );
   // Base intrinsic armour when innate equipment armour is stripped
@@ -3594,6 +4156,42 @@ export function computeUnitWeregildAndStats(input: {
         if (rangedDice !== null && rangedDice < 1) rangedDice = 1;
       }
     }
+  }
+
+  // Martyr Penitent (TP p. 11 / PSA p. 30): +1D Melee (guard TC baked-stat double-dip)
+  if (
+    (baseId === "md_trenchpilgrim" || baseId === "md_leperpilgrims") &&
+    isUnitUpgradePurchased(profile, "ab_martyrpenitent", catalog)
+  ) {
+    const tcAlreadyBaked =
+      typeof profile.stats?.meleeDice === "number" &&
+      profile.stats.meleeDice >= 1;
+    if (!tcAlreadyBaked && meleeDice !== null && meleeDice < 1) {
+      meleeDice = 1;
+    }
+  }
+
+  // War Pilgrimage of Saint Methodius `Sacred Geometry` (TP p. 17): +1D Ranged on Anchorite Shrine (guard TC baked-stat double-dip)
+  if (activeEquipIds.has("eq_sacredgeometry")) {
+    const tcAlreadyBaked =
+      typeof profile.stats?.rangedDice === "number" &&
+      profile.stats.rangedDice >= 1;
+    if (!tcAlreadyBaked) {
+      if (rangedDice === null) rangedDice = 1;
+      else if (rangedDice < 1) rangedDice += 1;
+    }
+  }
+
+  // Procession of the Blessed Flock `Flagellant Flock` (PSA p. 44): Ecclesiastic Prisoners gain -1D Ranged at 0D
+  if (
+    factionId ===
+      "fc_trenchpilgrim_fv_processionofthesacredaffliction_fv_processionoftheblessedflock" &&
+    (baseId === "md_ecclesiasticprisoner" ||
+      (profile.modelId?.trim().toLowerCase() ?? "") ===
+        "md_ecclesiasticprisoner_processionofthesacredaffliction") &&
+    rangedDice === null
+  ) {
+    rangedDice = -1;
   }
 
   if (preserveExportedStats && profile.stats) {
@@ -4007,7 +4605,13 @@ export function validateWarbandRoster(input: {
       if (innateEqSet.has(lowId)) continue;
 
       const armEntry = armById.get(lowId);
-      if (enforceOneOffArmouryOnly && !armEntry) {
+      const isPrisonerEntryKit =
+        (lowId === "eq_martyrdomdevice" || lowId === "eq_minenhelm") &&
+        (baseArchetype === "md_ecclesiasticprisoner" ||
+          (profile.modelId?.trim().toLowerCase() ?? "") ===
+            "md_ecclesiasticprisoner_processionofthesacredaffliction") &&
+        factionId !== "fc_trenchpilgrim_fv_warpilgrimageofsaintmethodius";
+      if (enforceOneOffArmouryOnly && !armEntry && !isPrisonerEntryKit) {
         uViolations.push(
           `"${eqRef.name}" (${lowId}) is not in faction "${factionId}" Armoury (Exploration/other-faction items forbidden in One-Off Forces).`
         );
@@ -4029,6 +4633,12 @@ export function validateWarbandRoster(input: {
           uViolations.push(
             "Martyrdom Pills cannot be used by models on a base larger than 32mm."
           );
+        }
+        if (
+          baseArchetype === "md_lazaristcommunicant" ||
+          (profile.modelId?.trim().toLowerCase() ?? "") === "md_lazaristcommunicant"
+        ) {
+          uViolations.push("Lazarist Communicants cannot equip Martyrdom Pills.");
         }
       }
 
@@ -4173,6 +4783,28 @@ export function validateWarbandRoster(input: {
       "fc_hereticlegion_fv_hereticnavalraiders_fv_theleviathanshoal"
     ) {
       if (mid === "md_anointedhereticraiders") return "0-4";
+    }
+    if (factionId === "fc_trenchpilgrim_fv_cavalcadeofthetenthplague") {
+      if (mid === "md_ecclesiasticprisoner") return "0-2";
+    }
+    if (factionId === "fc_trenchpilgrim_fv_warpilgrimageofsaintmethodius") {
+      if (mid === "md_anchoriteshrine_saintmethodius") return "0-2";
+      if (mid === "md_stigmaticnun_saintmethodius") return "0-3";
+    }
+    if (
+      factionId ===
+      "fc_trenchpilgrim_fv_processionofthesacredaffliction_fv_theknightsofsaintlazarus"
+    ) {
+      if (mid === "md_leperknight") return "1-3";
+      if (mid === "md_stigmaticnun_processionofthesacredaffliction") return "1-6";
+    }
+    if (
+      factionId ===
+      "fc_trenchpilgrim_fv_processionofthesacredaffliction_fv_processionoftheblessedflock"
+    ) {
+      if (mid === "md_stigmaticnun_processionofthesacredaffliction") return "0-2";
+      if (mid === "md_lazaristcastigator") return "1-3";
+      if (mid === "md_lazaristcommunicant") return "1-6";
     }
     return undefined;
   };
@@ -4443,6 +5075,186 @@ export function validateWarbandRoster(input: {
       if (warbandRangedWeapons > warbandMeleeWeapons) {
         rosterViolations.push(
           `Charge and Rend (The Leviathan Shoal): Warband Ranged Weapons (${warbandRangedWeapons}) cannot exceed Melee Weapons (${warbandMeleeWeapons}).`
+        );
+      }
+    }
+  }
+
+  // Trench Pilgrims & Procession of the Sacred Affliction Variant Roster Validations
+  if (factionInheritsFrom(catalog, factionId, "fc_trenchpilgrim")) {
+    const isSacredAfflictionTree = factionInheritsFrom(
+      catalog,
+      factionId,
+      "fc_trenchpilgrim_fv_processionofthesacredaffliction"
+    );
+
+    // Martyrdom Device: up to 4 Ecclesiastic Prisoners (0 in Saint Methodius)
+    const martyrdomDeviceBearers = profiles.filter((p) =>
+      (p.loadout?.equipment ?? []).some(
+        (e) => e.id.trim().toLowerCase() === "eq_martyrdomdevice"
+      )
+    );
+    if (
+      factionId === "fc_trenchpilgrim_fv_warpilgrimageofsaintmethodius" &&
+      martyrdomDeviceBearers.length > 0
+    ) {
+      rosterViolations.push(
+        "Mortal Sin (Saint Methodius): Warband cannot equip Martyrdom Devices."
+      );
+    } else if (martyrdomDeviceBearers.length > 4) {
+      rosterViolations.push(
+        `Ecclesiastic Prisoners may carry at most 4 Martyrdom Devices (has ${martyrdomDeviceBearers.length}).`
+      );
+    }
+
+    // Martyr Penitent bans in Tenth Plague (`Heaven Awaits`) & Saint Methodius (`Treasure in Heaven`)
+    const martyrPenitents = profiles.filter((p) =>
+      isUnitUpgradePurchased(p, "ab_martyrpenitent", catalog)
+    );
+    if (
+      martyrPenitents.length > 0 &&
+      (factionId === "fc_trenchpilgrim_fv_cavalcadeofthetenthplague" ||
+        factionId === "fc_trenchpilgrim_fv_warpilgrimageofsaintmethodius")
+    ) {
+      rosterViolations.push(
+        `${
+          factionId === "fc_trenchpilgrim_fv_cavalcadeofthetenthplague"
+            ? "Heaven Awaits (Tenth Plague)"
+            : "Treasure in Heaven (Saint Methodius)"
+        }: Trench Pilgrims cannot be resurrected as Martyr Penitents.`
+      );
+    }
+
+    // Zealot Strength caps
+    const zealotModels = profiles.filter((p) =>
+      isUnitUpgradePurchased(p, "ab_zealotstrength", catalog)
+    );
+    if (isSacredAfflictionTree) {
+      if (zealotModels.length > 3) {
+        rosterViolations.push(
+          `Zealot Strength (Sacred Affliction): at most 3 total models may have Zealot Strength (has ${zealotModels.length}).`
+        );
+      }
+      for (const zm of zealotModels) {
+        const zBase = resolveBaseArchetypeModelId(catalog, zm);
+        const zRaw = zm.modelId?.trim().toLowerCase() ?? "";
+        if (
+          zBase === "md_stigmaticnun" ||
+          zRaw === "md_stigmaticnun_processionofthesacredaffliction"
+        ) {
+          rosterViolations.push(
+            `Zealot Strength is not legal on Stigmatic Nun "${zm.name}" outside Cavalcade of the Tenth Plague.`
+          );
+        }
+      }
+    } else {
+      const pilgrimZealots = zealotModels.filter(
+        (p) => resolveBaseArchetypeModelId(catalog, p) === "md_trenchpilgrim"
+      );
+      if (pilgrimZealots.length > 1) {
+        rosterViolations.push(
+          `Zealot Strength: at most 1 Trench Pilgrim / Martyr Penitent may take Zealot Strength (has ${pilgrimZealots.length}).`
+        );
+      }
+      const nunZealots = zealotModels.filter(
+        (p) => resolveBaseArchetypeModelId(catalog, p) === "md_stigmaticnun"
+      );
+      if (factionId === "fc_trenchpilgrim_fv_cavalcadeofthetenthplague") {
+        if (nunZealots.length > 1) {
+          rosterViolations.push(
+            `Blood of the Lamb (Tenth Plague): at most 1 Stigmatic Nun may take STRONG (has ${nunZealots.length}).`
+          );
+        }
+      } else if (nunZealots.length > 0) {
+        rosterViolations.push(
+          "Stigmatic Nuns can only take Zealot Strength (STRONG) in Cavalcade of the Tenth Plague."
+        );
+      }
+    }
+
+    // Wrath of God (PSA p. 11): up to 1 in Sacred Affliction & variants
+    const wrathModels = profiles.filter((p) =>
+      isUnitUpgradePurchased(p, "ab_wrathofgod", catalog)
+    );
+    if (!isSacredAfflictionTree && wrathModels.length > 0) {
+      rosterViolations.push(
+        "Wrath of God is only available to Procession of the Sacred Affliction Warbands."
+      );
+    } else if (wrathModels.length > 1) {
+      rosterViolations.push(
+        `Wrath of God: at most 1 model in the Warband may take Wrath of God (has ${wrathModels.length}).`
+      );
+    }
+
+    // War Pilgrimage of Saint Methodius `Communicant Heresy` (TP p. 15)
+    if (factionId === "fc_trenchpilgrim_fv_warpilgrimageofsaintmethodius") {
+      for (const p of profiles) {
+        const pBase = resolveBaseArchetypeModelId(catalog, p);
+        const pRaw = p.modelId?.trim().toLowerCase() ?? "";
+        if (
+          pBase === "md_communicant" ||
+          pBase === "md_communicantantitankhunter" ||
+          pBase === "md_mendelistammomonk" ||
+          pRaw === "md_communicant" ||
+          pRaw === "md_communicantantitankhunter" ||
+          pRaw === "md_mendelistammomonk"
+        ) {
+          rosterViolations.push(
+            `Communicant Heresy (Saint Methodius): cannot include ${p.name}.`
+          );
+        }
+      }
+    }
+
+    // Knights of Saint Lazarus `Sacred Code` (PSA p. 41): bans Lazarist Communicant & Lazarist Castigator
+    if (
+      factionId ===
+      "fc_trenchpilgrim_fv_processionofthesacredaffliction_fv_theknightsofsaintlazarus"
+    ) {
+      for (const p of profiles) {
+        const pRaw = p.modelId?.trim().toLowerCase() ?? "";
+        if (
+          pRaw === "md_lazaristcommunicant" ||
+          pRaw === "md_lazaristcastigator"
+        ) {
+          rosterViolations.push(
+            `Sacred Code (Knights of Saint Lazarus): cannot include ${p.name}.`
+          );
+        }
+      }
+    }
+
+    // Procession of the Blessed Flock `Dishevelled Procession` & `Shepherds and Lambs` (PSA p. 44)
+    if (
+      factionId ===
+      "fc_trenchpilgrim_fv_processionofthesacredaffliction_fv_processionoftheblessedflock"
+    ) {
+      let flockCastigators = 0;
+      let flockCommunicants = 0;
+      for (const p of profiles) {
+        const pRaw = p.modelId?.trim().toLowerCase() ?? "";
+        const pBase = resolveBaseArchetypeModelId(catalog, p);
+        if (
+          pBase === "md_anchoriteshrine" ||
+          pRaw === "md_anchoriteshrine_processionofthesacredaffliction" ||
+          pBase === "md_leperpilgrims" ||
+          pRaw === "md_leperpilgrims"
+        ) {
+          rosterViolations.push(
+            `Dishevelled Procession (Blessed Flock): cannot include ${p.name}.`
+          );
+        }
+        if (pRaw === "md_lazaristcastigator" || pBase === "md_lazaristcastigator") {
+          flockCastigators += 1;
+        }
+        if (pRaw === "md_lazaristcommunicant" || pBase === "md_lazaristcommunicant") {
+          flockCommunicants += 1;
+        }
+      }
+      const requiredCastigators = Math.ceil(flockCommunicants / 2);
+      if (flockCastigators < requiredCastigators) {
+        rosterViolations.push(
+          `Shepherds and Lambs (Blessed Flock): requires at least ${requiredCastigators} Lazarist Castigators for ${flockCommunicants} Lazarist Communicants (has ${flockCastigators}).`
         );
       }
     }

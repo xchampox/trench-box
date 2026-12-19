@@ -661,6 +661,7 @@ export const LEGACY_EQUIPMENT_ID_ALIASES: Readonly<Record<string, string>> = {
   eq_gasmaskhellboundsoul: "eq_gasmask",
   eq_contractincendiaryammunition: "eq_incendiaryammunition",
   eq_gasbomb: "eq_gasbombs",
+  eq_trenchmortaranchoritebattlekit: "eq_trenchmortar",
 };
 
 export const LEGACY_INJURY_ID_ALIASES: Readonly<Record<string, string>> = {
@@ -702,6 +703,10 @@ export const LEGACY_ABILITY_ID_ALIASES: Readonly<Record<string, string>> = {
   ab_holdyourfire: "ab_holdyourfireaction",
   ab_layingonhands: "ab_layingonofhandsaction",
   ab_layingonofhands: "ab_layingonofhandsaction",
+  ab_giftofthesacrament: "ab_giftofthesacramentaction",
+  ab_dayofhiswrath: "ab_dayofhiswrathaction",
+  ab_purifyingrite: "ab_purifyingriteaction",
+  ab_grindtodust: "ab_grindtodustaction",
   ab_livingbatteringram: "ab_livingbatteringramaction",
   ab_loudspeakers: "ab_loudspeakersaction",
   ab_maddeningbuzz: "ab_maddeningbuzzing",
@@ -722,6 +727,9 @@ export const LEGACY_ABILITY_ID_ALIASES: Readonly<Record<string, string>> = {
 export const LEGACY_UPGRADE_ID_ALIASES: Readonly<Record<string, string>> = {
   up_strain_unendingstarvation: "up_unendingstarvation",
   up_maddeningbuzz: "up_maddeningbuzzing",
+  up_zealotstrength: "ab_zealotstrength",
+  up_martyrpenitent: "ab_martyrpenitent",
+  up_wrathofgod: "ab_wrathofgod",
 };
 
 export const LEGACY_ADVANCEMENT_ID_ALIASES: Readonly<Record<string, string>> = {
@@ -1831,3 +1839,4 @@ export * from "./factions/blackGrailPassives";
 export * from "./factions/ironSultanatePassives";
 export * from "./factions/newAntiochPassives";
 export * from "./factions/hereticLegionPassives";
+export * from "./factions/trenchPilgrimsPassives";

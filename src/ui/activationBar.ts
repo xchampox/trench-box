@@ -2396,6 +2396,14 @@ export class ActivationBar {
         )})">⚠ RISKY ROLLS (${escapeHtml(econ.riskyReason ?? "")})</span>`
       );
     }
+    if (econ.cherubMustRetreatPending) {
+      stripParts.push(
+        `<span class="act-risky-pill" title="${escapeHtml(
+          econ.cherubMustRetreatReason ??
+            "Cower Before The Lord: must take a Retreat ACTION this Activation."
+        )}">⚠ COWER BEFORE THE LORD (Must Retreat)</span>`
+      );
+    }
 
     if (act.fireteamPartnerId) {
       const partner = this.store.findUnitProfile(act.fireteamPartnerId);
@@ -2837,7 +2845,13 @@ export class ActivationBar {
             type="button"
             id="act-btn-end"
             class="act-btn act-end-cta"
-            title="Complete Activation, mark Activated, and pass initiative"
+            ${econ.cherubMustRetreatPending ? "disabled" : ""}
+            title="${escapeHtml(
+              econ.cherubMustRetreatPending
+                ? econ.cherubMustRetreatReason ??
+                  "Cower Before The Lord: must take a Retreat ACTION before ending Activation"
+                : "Complete Activation, mark Activated, and pass initiative"
+            )}"
           >
             ⏹ End Activation
           </button>

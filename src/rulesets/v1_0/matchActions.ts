@@ -154,6 +154,33 @@ import {
   type HereticSpecialActionId,
 } from "./factions/hereticLegionPassives";
 import {
+  evaluatePilgrimStartOfTurnTicks,
+  findOpposingWrathfulCherubFaceBearer,
+  isBaseAtMostMm,
+  isUnitInSacredAfflictionWarband,
+  isUnitSufferingBlessedFlockGuidanceRisky,
+  isPilgrimMercenary,
+  unitHasActiveSacrificialLamb,
+  unitHasBlessedMillstone,
+  isBlessedMillstoneFreed,
+  unitHasDayOfHisWrathAction,
+  unitHasEnforcedOrthodoxyAction,
+  unitHasGiftOfTheSacramentAction,
+  unitHasHolyDieselEngine,
+  unitHasHyssopWeave,
+  unitHasLayingOnOfHandsAction,
+  unitHasMartyrPenitent,
+  unitHasPilgrimBloodMarkerImmunity,
+  unitHasPistonLegs,
+  unitHasUnusedMementoMori,
+  unitIsUnguidedBlessedFlockCommunicantAtPosition,
+  resolveKnightlyCodeKillEffect,
+  shouldPenitentsPhylacteryPlaceExtraBlood,
+  shouldTriggerBlessedMillstoneUnburden,
+  type PilgrimSpecialActionId,
+} from "./factions/trenchPilgrimsPassives";
+import {
+  computeUnitWeregildAndStats,
   resolveEffectiveUnitKeywords,
   resolveUnitEffectiveFactionId,
 } from "./loadoutRules";
@@ -186,6 +213,8 @@ export interface MatchAttackPacketToggles {
   useTaediumRisky?: boolean;
   useBloodMagic?: boolean;
   useExcruciate?: boolean;
+  usePuntGunOvercharge?: boolean;
+  useAutocannonFullAuto?: boolean;
   bowOfLetheMode?: "injury_dice" | "ignore_armour";
   useBloodbath?: boolean;
   extraBloodDiceSpent?: number;
@@ -229,7 +258,7 @@ export type MatchActionPacket =
   | { type: "arm_taedium_operandi"; side: Side; unitId: string }
   | { type: "break_vessel"; side: Side; unitId: string }
   | { type: "defer_activation"; side: Side; unitId: string; sinDeductions?: { unitId: string; amount: number }[] }
-  | { type: "attempt_dash"; side: Side; unitId: string; attackerBlessingSpent?: number; useUnholyTrinketOnFail?: boolean }
+  | { type: "attempt_dash"; side: Side; unitId: string; attackerBlessingSpent?: number; useUnholyTrinketOnFail?: boolean; useHolyDieselBoost?: boolean }
   | { type: "declare_charge"; side: Side; unitId: string; targetUnitIds: string[] }
   | {
       type: "move_unit";
@@ -313,9 +342,10 @@ export type MatchActionPacket =
       type: "unit_special_action";
       side: Side;
       unitId: string;
-      actionId: NewAntiochSpecialActionId | HereticSpecialActionId;
+      actionId: NewAntiochSpecialActionId | HereticSpecialActionId | PilgrimSpecialActionId;
       targetUnitId?: string | null;
       treatMode?: "remove_blood" | "stand_up";
+      sacramentMode?: "blood" | "infection";
       attackerBlessingSpent?: number;
       attackerBloodSpentByOpponent?: number;
       manualActionDiceMod?: number;
@@ -389,7 +419,10 @@ export function applyCourtStartOfTurnTicksToDraft(
   draft: MatchState,
   ruleset: RulesetConstants
 ): number {
-  const ticks = evaluateCourtStartOfTurnTicks(draft, ruleset);
+  const ticks = [
+    ...evaluateCourtStartOfTurnTicks(draft, ruleset),
+    ...evaluatePilgrimStartOfTurnTicks(draft, ruleset),
+  ];
   if (ticks.length === 0) return 0;
   const initTasks = draft.scenarioState?.initiative?.pendingStartOfTurnTasks;
   let applied = 0;
@@ -911,7 +944,12 @@ function runAttackSequence(input: {
   serpentMoonSinDeductions?: { unitId: string; amount: number }[];
 }): { ok: true; summary: string } | { ok: false; reason: string } {
   const { draft, before, ruleset, descriptor, attackerProf, action, packet } = input;
-  const subTotal = action.canExcruciate && packet.toggles?.useExcruciate ? 2 : action.subAttackCount;
+  const subTotal =
+    action.canExcruciate && packet.toggles?.useExcruciate
+      ? 2
+      : action.canAutocannonFullAuto && packet.toggles?.useAutocannonFullAuto
+      ? 5
+      : action.subAttackCount;
   const perTargetModifiers =
     packet.perTargetModifiers ?? packet.toggles?.perTargetModifiers;
   const perTargetDecisions: Record<string, PerTargetInjuryDecision> = {};
@@ -1228,6 +1266,15 @@ export function applyMatchAction(
       const mainBannerTag = findOpposingBannerOfDesertWindBearer(draft, ruleset, p.id)
         ? "banner_desert_wind_sandstorm"
         : "banner_desert_wind_clear";
+      const mainStartTriggers: string[] = [mainBannerTag];
+      if (unitIsUnguidedBlessedFlockCommunicantAtPosition(draft, ruleset, p.id)) {
+        mainStartTriggers.push("guidance_risky");
+      } else {
+        mainStartTriggers.push("guidance_guided");
+      }
+      if (findOpposingWrathfulCherubFaceBearer(draft, ruleset, p.id)) {
+        mainStartTriggers.push("cherub_must_retreat");
+      }
       draft.activeSide = p.side;
       if (draft.scenarioState?.sideFirstActivationTaken) draft.scenarioState.sideFirstActivationTaken[p.side] = true;
       draft.activeActivation = {
@@ -1241,7 +1288,7 @@ export function applyMatchAction(
         chargeTargetIds: [], chargeBonusRoll: null, dashAttempted: false, dashPassed: false, dashFailedEndPending: false,
         dashAllowanceInches: computeDashMoveAllowance(p, ruleset, false, draft.rosters[p.side].faction, startingDown, draft),
         dashUsedInches: 0, dashStartPose: null, activeDragMode: "idle", shootUsed: false, shootWasAssault: false,
-        shootWasHeavy: false, fightUsed: false, spellsCastIds: [], taediumRiskyPending: false, appliedTriggers: [mainBannerTag],
+        shootWasHeavy: false, fightUsed: false, spellsCastIds: [], taediumRiskyPending: false, appliedTriggers: mainStartTriggers,
       };
       applyStartOfActivationHooksToUnit(draft, ruleset, descriptor, p.id);
       hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
@@ -1357,7 +1404,29 @@ export function applyMatchAction(
       const u = draft.units[act.unitId];
       const econ = evaluateActivationEconomy(draft, ruleset, act.unitId);
       if (!p || !u || !econ?.dashStatus.enabled || act.dashAttempted) return fail("Dash not available.");
+      if (
+        cleanPacket.useHolyDieselBoost &&
+        unitHasHolyDieselEngine(p, ruleset.catalog) &&
+        !act.appliedTriggers.includes("holy_diesel_dash_armed")
+      ) {
+        act.appliedTriggers.push("holy_diesel_dash_armed");
+      }
+      const usesHolyDiesel =
+        unitHasHolyDieselEngine(p, ruleset.catalog) &&
+        act.appliedTriggers.includes("holy_diesel_dash_armed");
       const dashMods = computeDashRollModifiers(draft, ruleset, p.id);
+      if (usesHolyDiesel) {
+        act.appliedTriggers = act.appliedTriggers.filter(
+          (k) => k !== "holy_diesel_dash_armed"
+        );
+        if (!unitHasPilgrimBloodMarkerImmunity(p, ruleset.catalog)) {
+          if (unitHasActiveSacrificialLamb(p, u, ruleset.catalog)) {
+            u.flags.push("sacrificial_lamb_spent");
+          } else {
+            adjustMarker(draft, ruleset, p.id, "blood", 1);
+          }
+        }
+      }
       const bless = Math.max(0, Math.min(u.markers.blessing ?? 0, Math.round(cleanPacket.attackerBlessingSpent ?? 0)));
       if (bless > 0) adjustMarker(draft, ruleset, p.id, "blessing", -bless);
       if (
@@ -2481,6 +2550,162 @@ export function applyMatchAction(
         if (los.status === "BLOCKED") {
           return fail("Price of Greed target is not in Line of Sight.");
         }
+      } else if (actionId === "laying_on_of_hands") {
+        if (!unitHasLayingOnOfHandsAction(draft, ruleset.catalog, p)) {
+          return fail("Unit does not have Laying on of Hands ACTION.");
+        }
+        if (!targetP || !targetU || targetP.side !== p.side || isUnitNonBlocking(targetU, ruleset.statusFlags)) {
+          return fail('Laying on of Hands requires self or a live friendly model within 6".');
+        }
+        if (measureGap(p, u, targetP, targetU) > 6.0 + 1e-4) {
+          return fail('Laying on of Hands target must be within 6".');
+        }
+      } else if (actionId === "gift_of_the_sacrament") {
+        if (!unitHasGiftOfTheSacramentAction(p, ruleset.catalog)) {
+          return fail("Unit does not have Gift of the Sacrament ACTION.");
+        }
+        if (!targetP || !targetU || targetP.side !== p.side || isUnitNonBlocking(targetU, ruleset.statusFlags)) {
+          return fail('Gift of the Sacrament requires self or a live friendly model within 6".');
+        }
+        if (measureGap(p, u, targetP, targetU) > 6.0 + 1e-4) {
+          return fail('Gift of the Sacrament target must be within 6".');
+        }
+      } else if (actionId === "enforced_orthodoxy") {
+        if (!unitHasEnforcedOrthodoxyAction(p, ruleset.catalog)) {
+          return fail("Unit does not have Enforced Orthodoxy ACTION.");
+        }
+      } else if (actionId === "day_of_his_wrath") {
+        if (!unitHasDayOfHisWrathAction(draft, ruleset.catalog, p)) {
+          return fail("Unit does not have Day of His Wrath ACTION.");
+        }
+        if (!targetP || !targetU || targetP.side === p.side || isUnitNonBlocking(targetU, ruleset.statusFlags)) {
+          return fail('Day of His Wrath requires a live enemy model within 3".');
+        }
+        if (measureGap(p, u, targetP, targetU) > 3.0 + 1e-4) {
+          return fail('Day of His Wrath target must be within 3".');
+        }
+      } else if (actionId === "purifying_rite") {
+        if (!unitHasHyssopWeave(p, ruleset.catalog)) {
+          return fail("Unit does not have Hyssop Weave for Purifying Rite ACTION.");
+        }
+        if ((u.markers.blessing ?? 0) < 1) {
+          return fail("Purifying Rite requires at least 1 BLESSING MARKER on bearer.");
+        }
+        if (!targetP || !targetU || targetP.side !== p.side || targetP.id === p.id || isUnitNonBlocking(targetU, ruleset.statusFlags)) {
+          return fail('Purifying Rite requires another live friendly PILGRIM within 6" & LoS.');
+        }
+        const tFac = resolveUnitEffectiveFactionId(draft, ruleset.catalog, targetP);
+        const tKws = resolveEffectiveUnitKeywords(draft, ruleset.catalog, tFac, targetP);
+        if (!tKws.has("PILGRIM")) {
+          return fail("Purifying Rite target must have the PILGRIM Keyword.");
+        }
+        if (measureGap(p, u, targetP, targetU) > 6.0 + 1e-4) {
+          return fail('Purifying Rite target must be within 6".');
+        }
+        const los = computeLoS25D({
+          observerProfile: p,
+          observerState: u,
+          targetProfile: targetP,
+          targetState: targetU,
+          terrain: draft.terrain,
+          statusFlags: ruleset.statusFlags,
+          infiniteHeightTags: ruleset.los?.infiniteHeightTags,
+          unitOccluders: collectMatchStateUnitLoSOccluders(draft, ruleset.statusFlags, [p.id]),
+        });
+        if (los.status === "BLOCKED") {
+          return fail("Purifying Rite target is not in Line of Sight.");
+        }
+        const maxBless = ruleset.markerTypes.find((m) => m.id === "blessing")?.max ?? 6;
+        if ((targetU.markers.blessing ?? 0) >= maxBless) {
+          return fail("Purifying Rite target already has maximum BLESSING MARKERS.");
+        }
+      } else if (actionId === "grind_to_dust") {
+        if (!unitHasPistonLegs(p, ruleset.catalog)) {
+          return fail("Unit does not have Piston Legs for Grind to Dust ACTION.");
+        }
+        if (!targetP || !targetU || targetP.side === p.side || isUnitNonBlocking(targetU, ruleset.statusFlags)) {
+          return fail('Grind to Dust requires a live Down enemy (≤32mm) within 1".');
+        }
+        if (!targetU.flags.includes("down")) {
+          return fail("Grind to Dust target must be Down.");
+        }
+        if (!isBaseAtMostMm(targetP.base, 32)) {
+          return fail("Grind to Dust target must be on a 32mm base or smaller.");
+        }
+        if (measureGap(p, u, targetP, targetU) > 1.0 + 1e-4) {
+          return fail('Grind to Dust target must be within 1".');
+        }
+      } else if (actionId === "holy_diesel_boost") {
+        if (!unitHasHolyDieselEngine(p, ruleset.catalog)) {
+          return fail("Unit does not have a Holy Diesel Engine.");
+        }
+        if (act.dashAttempted) {
+          return fail("Dash has already been attempted this Activation.");
+        }
+        if (act.appliedTriggers.includes("holy_diesel_dash_armed")) {
+          return fail("Holy Diesel Engine Dash boost is already armed.");
+        }
+      }
+
+      const isPilgrimSpecialAction = (
+        id: string
+      ): id is PilgrimSpecialActionId =>
+        id === "laying_on_of_hands" ||
+        id === "gift_of_the_sacrament" ||
+        id === "enforced_orthodoxy" ||
+        id === "day_of_his_wrath" ||
+        id === "purifying_rite" ||
+        id === "grind_to_dust" ||
+        id === "holy_diesel_boost";
+
+      const pEffFacForSpecial = resolveUnitEffectiveFactionId(draft, ruleset.catalog, p);
+      const pMetricsForSpecial =
+        actionId === "grind_to_dust"
+          ? computeUnitWeregildAndStats({
+              state: draft,
+              ruleset,
+              factionId: pEffFacForSpecial,
+              profile: p,
+            })
+          : null;
+      const bonus = isHereticSpecialActionId(actionId)
+        ? actionId === "hide" || actionId === "fade"
+          ? { diceMod: 1, requiresRoll: true, isRisky: true, badges: [`${actionId === "hide" ? "Hide" : "Fade"} +1D`] }
+          : actionId === "price_of_greed"
+          ? { diceMod: 0, requiresRoll: true, isRisky: true, badges: ["Price of Greed (Risky)"] }
+          : { diceMod: 0, requiresRoll: false, isRisky: false, badges: ["Blood Frenzy (No Roll)"] }
+        : isPilgrimSpecialAction(actionId)
+        ? actionId === "enforced_orthodoxy"
+          ? { diceMod: 1, requiresRoll: true, isRisky: true, badges: ["Enforced Orthodoxy +1D"] }
+          : actionId === "day_of_his_wrath"
+          ? { diceMod: 0, requiresRoll: true, isRisky: true, badges: ["Day of His Wrath (Risky)"] }
+          : actionId === "laying_on_of_hands" || actionId === "gift_of_the_sacrament"
+          ? { diceMod: 0, requiresRoll: true, isRisky: false, badges: [] }
+          : actionId === "grind_to_dust"
+          ? { diceMod: pMetricsForSpecial?.meleeDice ?? 0, requiresRoll: true, isRisky: false, badges: [] }
+          : { diceMod: 0, requiresRoll: false, isRisky: false, badges: [] }
+        : evaluateNewAntiochSpecialActionRollBonus({
+            state: draft,
+            ruleset,
+            actorProfile: p,
+            actorState: u,
+            actionId,
+            targetProfile: targetP ?? null,
+          });
+
+      const effectiveSpecialIsRisky =
+        bonus.requiresRoll &&
+        (bonus.isRisky ||
+          isUnitSufferingBlessedFlockGuidanceRisky(draft, ruleset, p.id) ||
+          Boolean(draft.sideState?.[p.side]?.shaken));
+
+      if (effectiveSpecialIsRisky && !act.refereeOverride) {
+        const cherubBlock = findOpposingWrathfulCherubFaceBearer(draft, ruleset, p.id);
+        if (cherubBlock) {
+          return fail(
+            `Cower Before The Lord (≤1" [${cherubBlock.code}] Wrathful Cherub Face): cannot take Risky ${actionId} while within 1".`
+          );
+        }
       }
 
       if (
@@ -2490,21 +2715,6 @@ export function applyMatchAction(
         act.appliedTriggers.push("first_action_non_charge");
       }
       act.appliedTriggers.push(usedKey);
-
-      const bonus = isHereticSpecialActionId(actionId)
-        ? actionId === "hide" || actionId === "fade"
-          ? { diceMod: 1, requiresRoll: true, isRisky: true, badges: [`${actionId === "hide" ? "Hide" : "Fade"} +1D`] }
-          : actionId === "price_of_greed"
-          ? { diceMod: 0, requiresRoll: true, isRisky: true, badges: ["Price of Greed (Risky)"] }
-          : { diceMod: 0, requiresRoll: false, isRisky: false, badges: ["Blood Frenzy (No Roll)"] }
-        : evaluateNewAntiochSpecialActionRollBonus({
-            state: draft,
-            ruleset,
-            actorProfile: p,
-            actorState: u,
-            actionId,
-            targetProfile: targetP ?? null,
-          });
 
       let passed = true;
       let actionOutcome: "FAIL" | "SUCCESS" | "CRITICAL" = "SUCCESS";
@@ -2563,6 +2773,9 @@ export function applyMatchAction(
       }
 
       if (!passed) {
+        if (!effectiveSpecialIsRisky) {
+          return succeed(`[${p.code}] failed ${actionId} (normal Success Roll — Activation continues).`);
+        }
         if (unitHasSupremePontiffsCrucifix(p, ruleset.catalog)) {
           return succeed(`[${p.code}] failed Risky ${actionId}, but Supreme Pontiff's Crucifix keeps Activation open.`);
         }
@@ -2803,6 +3016,262 @@ export function applyMatchAction(
         );
       }
 
+      if (actionId === "laying_on_of_hands" && targetP && targetU) {
+        const removeAmt = actionOutcome === "CRITICAL" ? 3 : 1;
+        const beforeBlood = targetU.markers.blood ?? 0;
+        const removed = Math.min(beforeBlood, removeAmt);
+        if (removed > 0) adjustMarker(draft, ruleset, targetP.id, "blood", -removed);
+        hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
+        return succeed(
+          `[${p.code}] Laying on of Hands (${actionOutcome}) removed ${removed} Blood from [${targetP.code}].`
+        );
+      }
+
+      if (actionId === "gift_of_the_sacrament" && targetP && targetU) {
+        const removeAmt = actionOutcome === "CRITICAL" ? 3 : 1;
+        const chosenMarker: "blood" | "infection" =
+          cleanPacket.sacramentMode ??
+          ((targetU.markers.infection ?? 0) > 0 && (targetU.markers.blood ?? 0) === 0
+            ? "infection"
+            : "blood");
+        const beforeCount = targetU.markers[chosenMarker] ?? 0;
+        const removed = Math.min(beforeCount, removeAmt);
+        if (removed > 0) {
+          adjustMarker(draft, ruleset, targetP.id, chosenMarker, -removed);
+        }
+        hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
+        return succeed(
+          `[${p.code}] Gift of the Sacrament (${actionOutcome}) removed ${removed} ${chosenMarker === "infection" ? "Infection" : "Blood"} from [${targetP.code}].`
+        );
+      }
+
+      if (actionId === "enforced_orthodoxy") {
+        const stoodUpCodes: string[] = [];
+        for (const friend of draft.rosters[p.side].profiles) {
+          const fu = draft.units[friend.id];
+          if (!fu || isUnitNonBlocking(fu, ruleset.statusFlags)) continue;
+          if (!fu.flags.includes("down")) continue;
+          if (measureGap(p, u, friend, fu) > 8.0 + 1e-4) continue;
+          // Respect enemy pinning rules (Kneel Before Me / On your Knees!)
+          if (findPinningEnemyLionOfJabir(draft, ruleset, friend.id)) continue;
+          if (findOpposingStandardOfMammonBearer(draft, ruleset, friend, fu)) continue;
+          fu.flags = fu.flags.filter((f) => f !== "down");
+          stoodUpCodes.push(friend.code);
+        }
+        hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
+        return succeed(
+          stoodUpCodes.length > 0
+            ? `[${p.code}] Enforced Orthodoxy stood up [${stoodUpCodes.join(", ")}] within 8".`
+            : `[${p.code}] Enforced Orthodoxy succeeded (no unpinned Down allies within 8").`
+        );
+      }
+
+      if (actionId === "purifying_rite" && targetP && targetU) {
+        adjustMarker(draft, ruleset, p.id, "blessing", -1);
+        adjustMarker(draft, ruleset, targetP.id, "blessing", 1);
+        hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
+        return succeed(
+          `[${p.code}] Purifying Rite transferred 1 Blessing Marker to [${targetP.code}].`
+        );
+      }
+
+      if (actionId === "holy_diesel_boost") {
+        if (!act.appliedTriggers.includes("holy_diesel_dash_armed")) {
+          act.appliedTriggers.push("holy_diesel_dash_armed");
+        }
+        return succeed(
+          `[${p.code}] armed Holy Diesel Engine (+2D to Dash, +1 Blood on Dash).`
+        );
+      }
+
+      if ((actionId === "day_of_his_wrath" || actionId === "grind_to_dust") && targetP && targetU) {
+        const isGrind = actionId === "grind_to_dust";
+        const isCrit = actionOutcome === "CRITICAL";
+        const armourSplit = resolveDefenderArmourSplit(draft, ruleset, targetP);
+        // Day of His Wrath has IGNORE ARMOUR (only IMPERVIOUS survives); Grind to Dust uses normal armour
+        const netArmourFlat = isGrind
+          ? Math.max(ruleset.dice.armourCap, armourSplit.totalArmourBeforeIgnore)
+          : Math.max(ruleset.dice.armourCap, armourSplit.imperviousArmourMod);
+        const tFid = resolveUnitEffectiveFactionId(draft, ruleset.catalog, targetP);
+        const tKws = resolveEffectiveUnitKeywords(draft, ruleset.catalog, tFid, targetP);
+        const tTokens = collectUnitTraitTokens(targetP, ruleset.catalog, tFid ?? undefined);
+        const targetIsMartyrPenitent = unitHasMartyrPenitent(targetP, ruleset.catalog);
+        const millstoneBonus =
+          isGrind &&
+          targetU.flags.includes("down") &&
+          isUnitInSacredAfflictionWarband(draft, ruleset.catalog, p) &&
+          !isPilgrimMercenary(draft, ruleset.catalog, p)
+            ? unitHasBlessedMillstone(p, ruleset.catalog) && !isBlessedMillstoneFreed(u)
+              ? 2
+              : 1
+            : 0;
+        const baseInjDice =
+          (isCrit ? 1 : 0) +
+          (isGrind && targetU.flags.includes("down") ? 1 : 0) +
+          millstoneBonus +
+          (targetIsMartyrPenitent ? -1 : 0);
+        const injRng = nextDeterministicMatchRng(
+          draft,
+          `${actionId}_inj_${p.id}_${targetP.id}`
+        );
+        const injury = resolveTargetInjury({
+          rulesetDice: ruleset.dice,
+          targetCurrentBlood: targetU.markers.blood ?? 0,
+          targetCurrentBlessing: targetU.markers.blessing ?? 0,
+          targetIsAlreadyDown: targetU.flags.includes("down"),
+          targetIsActiveInActivation: false,
+          useBloodbath: false,
+          bloodbathCostDiscount: 0,
+          extraBloodDiceSpent: 0,
+          targetBlessingSpent: 0,
+          baseInjuryDiceMod: baseInjDice,
+          netFlatMod: netArmourFlat,
+          isDeadly: false,
+          isTortureInstrument: false,
+          doubleRollBloodMarkers: false,
+          forceMinorHitNoRoll: false,
+          forceTakenDownNoRoll: false,
+          directBloodPlacementNoRoll: 0,
+          hasFire: false,
+          hasGas: false,
+          hasShrapnel: false,
+          targetNegatesFire: false,
+          targetNegatesGas: false,
+          targetNegatesShrapnel: false,
+          targetIsGolem: tKws.has("GOLEM"),
+          targetHasUnspentTough:
+            tKws.has("TOUGH") && !targetU.flags.includes("tough_spent"),
+          targetHasStandfast: unitHasStandfastArmour(tTokens),
+          targetInSoporificSmog: false,
+          naamahriteMinorAsNoEffect: false,
+          oracleBeastCloakUsed: false,
+          mortalSufferingSinConverted: 0,
+          perversionSinStripped: 0,
+          targetCurrentSin: targetU.markers.sin ?? 0,
+          manualInjuryDice: cleanPacket.manualInjuryDice ?? null,
+          rng: injRng,
+        });
+
+        // Memento Mori intercept on first OoA
+        if (
+          injury.finalOutcome === "OUT_OF_ACTION" &&
+          unitHasUnusedMementoMori(targetP, targetU, ruleset.catalog)
+        ) {
+          injury.finalOutcome = "NO_EFFECT";
+          injury.outcomeLabel = "No Effect (Memento Mori!)";
+          injury.appliesOoaFlag = false;
+          injury.appliesDownFlag = false;
+          injury.finalBloodPlacedOnTarget = 0;
+          if (!targetU.flags.includes("memento_mori_spent")) {
+            targetU.flags.push("memento_mori_spent");
+          }
+        }
+
+        if (injury.allDice.length > 0) {
+          draft.rollLog = [
+            {
+              id: `${actionId}_${draft.turn}_${draft.rollLog.length + 1}`,
+              timestamp: Date.now(),
+              turn: draft.turn,
+              mode: "injury" as const,
+              actorLabel: `[${targetP.code}] ${isGrind ? "Grind to Dust" : "Day of His Wrath"} Injury`,
+              diceMod: injury.totalInjuryDiceMod,
+              armourMod: Math.min(0, netArmourFlat),
+              flatMod: Math.max(0, netArmourFlat),
+              allDice: injury.allDice,
+              keptSum: injury.keptSum,
+              total: injury.total,
+              outcome:
+                injury.finalOutcome === "TAKEN_DOWN"
+                  ? "DOWN"
+                  : injury.finalOutcome === "BLOOD_ONLY"
+                  ? "MINOR_HIT"
+                  : injury.finalOutcome,
+              outcomeLabel: injury.outcomeLabel,
+            },
+            ...draft.rollLog,
+          ].slice(0, 30);
+        }
+
+        let bloodPlaced =
+          unitHasEireBerserker(targetP, ruleset.catalog) ||
+          unitHasPilgrimBloodMarkerImmunity(targetP, ruleset.catalog)
+            ? 0
+            : injury.finalBloodPlacedOnTarget;
+        if (
+          isGrind &&
+          !injury.appliesOoaFlag &&
+          shouldPenitentsPhylacteryPlaceExtraBlood(
+            p,
+            tKws,
+            true,
+            false,
+            ruleset.catalog
+          ) &&
+          !unitHasEireBerserker(targetP, ruleset.catalog) &&
+          !unitHasPilgrimBloodMarkerImmunity(targetP, ruleset.catalog)
+        ) {
+          bloodPlaced += 1;
+        }
+        if (
+          bloodPlaced > 0 &&
+          unitHasActiveSacrificialLamb(targetP, targetU, ruleset.catalog)
+        ) {
+          targetU.flags.push("sacrificial_lamb_spent");
+          bloodPlaced = Math.max(0, bloodPlaced - 1);
+        }
+        if (bloodPlaced > 0) {
+          adjustMarker(draft, ruleset, targetP.id, "blood", bloodPlaced);
+        }
+        if (injury.appliesDownFlag && !targetU.flags.includes("down")) {
+          targetU.flags.push("down");
+          targetU.flags = targetU.flags.filter(
+            (f) => f !== "dug_in" && f !== "fortified"
+          );
+        }
+        if (injury.spendsToughFlag && !targetU.flags.includes("tough_spent")) {
+          targetU.flags.push("tough_spent");
+        }
+        if (injury.appliesOoaFlag) {
+          if (!targetU.flags.includes("ooa")) targetU.flags.push("ooa");
+          targetU.flags = targetU.flags.filter(
+            (f) => f !== "dug_in" && f !== "fortified"
+          );
+          if (
+            isGrind &&
+            shouldTriggerBlessedMillstoneUnburden(
+              p,
+              u,
+              targetP,
+              true,
+              ruleset.catalog
+            ) &&
+            !u.flags.includes("millstone_freed")
+          ) {
+            u.flags.push("millstone_freed");
+          }
+          const kEffect = resolveKnightlyCodeKillEffect(
+            draft,
+            ruleset,
+            p,
+            u,
+            targetP,
+            tKws,
+            isGrind
+          );
+          if (kEffect?.kind === "blessing") {
+            adjustMarker(draft, ruleset, kEffect.targetUnitId, "blessing", 1);
+          } else if (kEffect?.kind === "heal_blood") {
+            adjustMarker(draft, ruleset, kEffect.targetUnitId, "blood", -1);
+          }
+        }
+        hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
+        checkImmediateTableWipe(draft, ruleset);
+        return succeed(
+          `[${p.code}] ${isGrind ? "Grind to Dust" : "Day of His Wrath"} vs [${targetP.code}]: ${injury.outcomeLabel}.`
+        );
+      }
+
       return fail(`Unsupported special action "${actionId}".`);
     }
 
@@ -2811,6 +3280,13 @@ export function applyMatchAction(
       if (!act || act.unitId !== cleanPacket.unitId) return fail("Unit is not active.");
       const p = findProfile(draft, act.unitId);
       if (!p) return fail("Active unit profile missing.");
+      const endEcon = evaluateActivationEconomy(draft, ruleset, p.id);
+      if (endEcon?.cherubMustRetreatPending) {
+        return fail(
+          endEcon.cherubMustRetreatReason ??
+            "Cower Before The Lord: must take a Retreat ACTION before ending Activation."
+        );
+      }
       const endTicks = applyEndOfActivationCourtTicksToDraft(draft, ruleset, p.id, true);
       if (endTicks.pervQueue.length > 0) {
         enqueueOrActivateReaction(draft, endTicks.pervQueue, { actorSide: p.side });

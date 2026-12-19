@@ -321,6 +321,7 @@ export class CombatPanel {
   private specialActionSelectedId: UnitSpecialActionKey | null = null;
   private specialActionTargetId: string | null = null;
   private specialActionTreatMode: "remove_blood" | "stand_up" = "remove_blood";
+  private specialActionSacramentMode: "blood" | "infection" = "blood";
   private specialActionBlessSpent = 0;
   private specialActionBloodSpent = 0;
   private specialActionManualMod = 0;
@@ -1198,6 +1199,8 @@ export class CombatPanel {
     const subTotal =
       action.canExcruciate && this.toggles.useExcruciate
         ? 2
+        : action.canAutocannonFullAuto && this.toggles.useAutocannonFullAuto
+        ? 5
         : ct.subAttackTotal ?? action.subAttackCount;
 
     const manualRedirectDie = this.showManualDiceInputs
@@ -1978,6 +1981,8 @@ export class CombatPanel {
     const subTotal =
       action.canExcruciate && this.toggles.useExcruciate
         ? 2
+        : action.canAutocannonFullAuto && this.toggles.useAutocannonFullAuto
+        ? 5
         : ct.subAttackTotal ?? action.subAttackCount;
     const subIdx = ct.subAttackIndex ?? 1;
 
@@ -2416,6 +2421,27 @@ export class CombatPanel {
               : ""
           }
           ${
+            action.canPuntGunOvercharge
+              ? `<button type="button" class="mini-chip ${
+                  this.toggles.usePuntGunOvercharge ? "active" : ""
+                }" id="cbt-tog-overcharge" ${
+                  action.puntGunOverchargeEligible === false ? "disabled" : ""
+                } title="${escapeHtml(
+                  action.puntGunOverchargeEligible === false
+                    ? action.puntGunOverchargeReason ??
+                      "Overcharge requires STRONG or base-to-base contact with a friendly model."
+                    : 'Overcharge: gains BLAST 3" and RELOAD, places +1 Blood on attacker and immediately ends Activation'
+                )}">💥 Overcharge (BLAST 3", RELOAD)</button>`
+              : ""
+          }
+          ${
+            action.canAutocannonFullAuto
+              ? `<button type="button" class="mini-chip ${
+                  this.toggles.useAutocannonFullAuto ? "active" : ""
+                }" id="cbt-tog-fullauto" title="Full Auto: replaces AUTOMATIC 3 with AUTOMATIC 5, adds RISKY and RELOAD">🔥 Full Auto (AUTO 5, RISKY, RELOAD)</button>`
+              : ""
+          }
+          ${
             preview?.blackHeartAvailable
               ? `<button type="button" class="mini-chip ${
                   this.toggles.useBlackHeart ? "active" : ""
@@ -2741,6 +2767,23 @@ export class CombatPanel {
               ? `<button type="button" class="mini-chip ${
                   this.toggles.useExcruciate ? "active" : ""
                 }" id="cbt-tog-excruciate" title="Excruciate: AUTOMATIC 2, RELOAD">⚙ Excruciate</button>`
+              : "",
+            action.canPuntGunOvercharge
+              ? `<button type="button" class="mini-chip ${
+                  this.toggles.usePuntGunOvercharge ? "active" : ""
+                }" id="cbt-tog-overcharge" ${
+                  action.puntGunOverchargeEligible === false ? "disabled" : ""
+                } title="${escapeHtml(
+                  action.puntGunOverchargeEligible === false
+                    ? action.puntGunOverchargeReason ??
+                      "Overcharge requires STRONG or base-to-base contact with a friendly model."
+                    : 'Overcharge: BLAST 3", RELOAD, +1 Blood & immediate end Activation'
+                )}">💥 Overcharge</button>`
+              : "",
+            action.canAutocannonFullAuto
+              ? `<button type="button" class="mini-chip ${
+                  this.toggles.useAutocannonFullAuto ? "active" : ""
+                }" id="cbt-tog-fullauto" title="Full Auto: AUTOMATIC 5, RISKY, RELOAD">🔥 Full Auto (5)</button>`
               : "",
             def && def.serpentMoonMaxSin >= 2
               ? `<button type="button" class="mini-chip ${
@@ -3531,6 +3574,20 @@ export class CombatPanel {
       });
 
     this.panelEl
+      .querySelector<HTMLButtonElement>("#cbt-tog-overcharge")
+      ?.addEventListener("click", () => {
+        this.toggles.usePuntGunOvercharge = !this.toggles.usePuntGunOvercharge;
+        this.render();
+      });
+
+    this.panelEl
+      .querySelector<HTMLButtonElement>("#cbt-tog-fullauto")
+      ?.addEventListener("click", () => {
+        this.toggles.useAutocannonFullAuto = !this.toggles.useAutocannonFullAuto;
+        this.render();
+      });
+
+    this.panelEl
       .querySelector<HTMLButtonElement>("#cbt-tog-blackheart")
       ?.addEventListener("click", () => {
         const nextOn = !this.toggles.useBlackHeart;
@@ -3862,6 +3919,12 @@ export class CombatPanel {
               ? "Stand Up"
               : "Remove 1 Blood"
           }</button>`
+        : chosen.supportsSacramentMode
+        ? `<button type="button" id="cbt-sp-sacrament-mode" class="mini-chip active" title="Toggle Gift of the Sacrament marker type">✝ Remove: ${
+            this.specialActionSacramentMode === "infection"
+              ? "Infection (1/3)"
+              : "Blood (1/3)"
+          }</button>`
         : "";
 
     const oddsPills: string[] = [];
@@ -4074,6 +4137,16 @@ export class CombatPanel {
       });
 
     this.panelEl
+      .querySelector<HTMLButtonElement>("#cbt-sp-sacrament-mode")
+      ?.addEventListener("click", () => {
+        this.specialActionSacramentMode =
+          this.specialActionSacramentMode === "infection"
+            ? "blood"
+            : "infection";
+        this.render();
+      });
+
+    this.panelEl
       .querySelector<HTMLButtonElement>("#cbt-sp-trinket")
       ?.addEventListener("click", () => {
         this.specialActionUseUnholyTrinket =
@@ -4234,6 +4307,9 @@ export class CombatPanel {
           : {}),
         ...(chosen.supportsTreatMode
           ? { treatMode: this.specialActionTreatMode }
+          : {}),
+        ...(chosen.supportsSacramentMode
+          ? { sacramentMode: this.specialActionSacramentMode }
           : {}),
         ...(this.specialActionBlessSpent > 0
           ? { attackerBlessingSpent: this.specialActionBlessSpent }

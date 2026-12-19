@@ -7587,6 +7587,29 @@
           "name": "The Unclean",
           "rulesText": "The Cavalcade detests using the unclean Ecclesiastic Prisoners. A Cavalcade of the Tenth Plague Warband can only have 0-2 Ecclesiastic Prisoners. Cavalcade of the Tenth Plague"
         }
+      ],
+      "armoury": [
+        {
+          "itemId": "eq_hyssopweave",
+          "name": "Hyssop Weave",
+          "category": "equipment",
+          "cost": 10,
+          "currency": "ducats",
+          "limit": 3,
+          "stipulations": [
+            "ELITE & Stigmatic Nuns only",
+            "Limit: 3"
+          ]
+        },
+        {
+          "itemId": "eq_sacrificiallamb",
+          "name": "Sacrificial Lamb",
+          "category": "equipment",
+          "cost": 5,
+          "currency": "ducats",
+          "limit": null,
+          "stipulations": []
+        }
       ]
     },
     "fc_trenchpilgrim_fv_processionofthesacredaffliction": {
@@ -8148,7 +8171,9 @@
           "cost": 40,
           "currency": "ducats",
           "limit": null,
-          "stipulations": []
+          "stipulations": [
+            "Anchorite Shrine only"
+          ]
         },
         {
           "itemId": "eq_autocannon",
@@ -8157,7 +8182,9 @@
           "cost": 55,
           "currency": "ducats",
           "limit": null,
-          "stipulations": []
+          "stipulations": [
+            "Anchorite Shrine only"
+          ]
         },
         {
           "itemId": "eq_gascenser",
@@ -8166,7 +8193,9 @@
           "cost": 50,
           "currency": "ducats",
           "limit": null,
-          "stipulations": []
+          "stipulations": [
+            "Anchorite Shrine only"
+          ]
         },
         {
           "itemId": "eq_heavyflamethrower",
@@ -8175,94 +8204,121 @@
           "cost": 45,
           "currency": "ducats",
           "limit": null,
-          "stipulations": []
+          "stipulations": [
+            "Anchorite Shrine only"
+          ]
         },
         {
           "itemId": "eq_puntgun",
           "name": "Punt Gun",
           "category": "ranged",
-          "cost": 10,
+          "cost": 20,
           "currency": "ducats",
-          "limit": null,
-          "stipulations": []
+          "limit": 2,
+          "stipulations": [
+            "Limit: 2"
+          ],
+          "unitOverrides": [
+            {
+              "forUnits": [
+                "Anchorite Shrine",
+                "Anchorite Shrine (Saint Methodius)"
+              ],
+              "cost": 10,
+              "currency": "ducats"
+            }
+          ]
         },
         {
-          "itemId": "eq_trenchmortaranchoritebattlekit",
-          "name": "Trench Mortar Anchorite Battlekit",
+          "itemId": "eq_trenchmortar",
+          "name": "Trench Mortar",
           "category": "ranged",
           "cost": 40,
           "currency": "ducats",
           "limit": null,
-          "stipulations": []
+          "stipulations": [
+            "Anchorite Shrine only"
+          ]
         },
         {
           "itemId": "eq_gasfilters",
           "name": "Gas Filters",
-          "category": "ranged",
+          "category": "equipment",
           "cost": 5,
           "currency": "ducats",
           "limit": null,
-          "stipulations": []
+          "stipulations": [
+            "Anchorite Shrine only"
+          ]
         },
         {
           "itemId": "eq_grandanchorite",
           "name": "Grand Anchorite",
-          "category": "ranged",
+          "category": "equipment",
           "cost": 15,
           "currency": "ducats",
           "limit": 1,
           "stipulations": [
+            "Anchorite Shrine only",
             "Limit: 1"
           ]
         },
         {
           "itemId": "eq_hallowedanchorite",
           "name": "Hallowed Anchorite",
-          "category": "ranged",
+          "category": "equipment",
           "cost": 10,
           "currency": "ducats",
           "limit": 1,
           "stipulations": [
+            "Anchorite Shrine only",
             "Limit: 1"
           ]
         },
         {
           "itemId": "eq_holydieselengine",
           "name": "Holy Diesel Engine",
-          "category": "ranged",
+          "category": "equipment",
           "cost": 10,
           "currency": "ducats",
           "limit": null,
-          "stipulations": []
+          "stipulations": [
+            "Anchorite Shrine only"
+          ]
         },
         {
           "itemId": "eq_pistonlegs",
           "name": "Piston Legs",
-          "category": "ranged",
+          "category": "equipment",
           "cost": 10,
           "currency": "ducats",
           "limit": null,
-          "stipulations": []
+          "stipulations": [
+            "Anchorite Shrine only"
+          ]
         },
         {
           "itemId": "eq_sacredgeometry",
           "name": "Sacred Geometry",
-          "category": "ranged",
+          "category": "equipment",
           "cost": 10,
           "currency": "ducats",
           "limit": 1,
           "stipulations": [
+            "Anchorite Shrine only",
             "Limit: 1"
           ]
         },
         {
           "itemId": "eq_wrathfulcherubface",
           "name": "Wrathful Cherub Face",
-          "category": "ranged",
+          "category": "equipment",
           "cost": 20,
           "currency": "ducats",
           "limit": null,
-          "stipulations": []
+          "stipulations": [
+            "Anchorite Shrine only"
+          ]
         }
       ],
       "specialRules": [
@@ -8392,10 +8448,8 @@
         "FEAR",
         "NEGATE SHRAPNEL",
         "STRONG",
-        "CHANTS ECHOING ACROSS THE BATTLEFIELD. THIS TOUGH",
-        "UNPROMOTABLE GROTESQUE UNION OF SUFFERING AND DEVOTION INSTILLS FEAR IN THE HEART OF THE HERETIC",
-        "AS THE ANCHORITE",
-        "A MALEVOLENT WEAPON DRAPED IN HOLY ICONOGRAPHY AND WEEPING"
+        "TOUGH",
+        "UNPROMOTABLE"
       ],
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Pilgrims-Compendium.pdf",
@@ -8403,6 +8457,10 @@
       "silhouetteHeight": 3.95,
       "abilityIds": [
         "ab_brokenonthewheel"
+      ],
+      "innateEquipment": [
+        "eq_bonebreakermace",
+        "eq_catherinewheel"
       ]
     },
     "md_anchoriteshrine_processionofthesacredaffliction": {
@@ -8421,12 +8479,25 @@
       "cost": 140,
       "currency": "ducats",
       "limit": "0-1",
-      "keywords": [],
+      "keywords": [
+        "PILGRIM",
+        "FEAR",
+        "NEGATE SHRAPNEL",
+        "STRONG",
+        "TOUGH"
+      ],
       "rulesVersion": "1.1",
       "sourcePdf": "Procession-of-the-Sacred-Affliction-Compendium.pdf",
       "factionId": "fc_trenchpilgrim_fv_processionofthesacredaffliction",
       "replacesUnitId": "md_anchoriteshrine",
-      "silhouetteHeight": 3.95
+      "silhouetteHeight": 3.95,
+      "innateEquipment": [
+        "eq_bonebreakermace",
+        "eq_catherinewheel"
+      ],
+      "abilityIds": [
+        "ab_brokenonthewheel"
+      ]
     },
     "md_anchoriteshrine_saintmethodius": {
       "id": "md_anchoriteshrine_saintmethodius",
@@ -8443,7 +8514,7 @@
       "armour": -3,
       "cost": 140,
       "currency": "ducats",
-      "limit": "0-1",
+      "limit": "0-2",
       "keywords": [
         "PILGRIM",
         "FEAR",
@@ -8456,10 +8527,12 @@
       "sourcePdf": "Trench-Pilgrims-Compendium.pdf",
       "factionId": "fc_trenchpilgrim_fv_warpilgrimageofsaintmethodius",
       "silhouetteHeight": 3.95,
-      "abilityIds": [
-        "ab_brokenonthewheel"
-      ],
-      "replacesUnitId": "md_anchoriteshrine"
+      "abilityIds": [],
+      "replacesUnitId": "md_anchoriteshrine",
+      "innateEquipment": [
+        "eq_bonebreakermace",
+        "eq_catherinewheel"
+      ]
     },
     "md_anointedheavyinfantry": {
       "id": "md_anointedheavyinfantry",
@@ -8923,6 +8996,9 @@
       "silhouetteHeight": 2.35,
       "abilityIds": [
         "ab_bodyguard"
+      ],
+      "innateEquipment": [
+        "eq_communicantcross"
       ]
     },
     "md_communicantantitankhunter": {
@@ -9492,12 +9568,19 @@
       "cost": 20,
       "currency": "ducats",
       "limit": "unlimited",
-      "keywords": [],
+      "keywords": [
+        "PILGRIM"
+      ],
       "rulesVersion": "1.1",
       "sourcePdf": "Procession-of-the-Sacred-Affliction-Compendium.pdf",
       "factionId": "fc_trenchpilgrim_fv_processionofthesacredaffliction",
       "replacesUnitId": "md_ecclesiasticprisoner",
-      "silhouetteHeight": 1.4
+      "silhouetteHeight": 1.4,
+      "abilityIds": [
+        "ab_awaited",
+        "ab_feebleflailing",
+        "ab_maddash"
+      ]
     },
     "md_faris": {
       "id": "md_faris",
@@ -10249,10 +10332,18 @@
       "cost": 50,
       "currency": "ducats",
       "limit": "0-1",
-      "keywords": [],
+      "keywords": [
+        "PILGRIM",
+        "ELITE"
+      ],
       "rulesVersion": "1.1",
       "sourcePdf": "Procession-of-the-Sacred-Affliction-Compendium.pdf",
-      "factionId": "fc_trenchpilgrim_fv_processionofthesacredaffliction"
+      "factionId": "fc_trenchpilgrim_fv_processionofthesacredaffliction",
+      "abilityIds": [
+        "ab_enforcedorthodoxyaction",
+        "ab_whipofgod",
+        "ab_zealotstrength"
+      ]
     },
     "md_lazaristcommunicant": {
       "id": "md_lazaristcommunicant",
@@ -10270,10 +10361,23 @@
       "cost": 100,
       "currency": "ducats",
       "limit": "0-1",
-      "keywords": [],
+      "keywords": [
+        "PILGRIM",
+        "ELITE",
+        "REGENERATE 1",
+        "STRONG",
+        "TOUGH"
+      ],
       "rulesVersion": "1.1",
       "sourcePdf": "Procession-of-the-Sacred-Affliction-Compendium.pdf",
-      "factionId": "fc_trenchpilgrim_fv_processionofthesacredaffliction"
+      "factionId": "fc_trenchpilgrim_fv_processionofthesacredaffliction",
+      "innateEquipment": [
+        "eq_ironcapirote",
+        "eq_gasmask"
+      ],
+      "abilityIds": [
+        "ab_bodyguard"
+      ]
     },
     "md_lazaristprophet": {
       "id": "md_lazaristprophet",
@@ -10291,10 +10395,19 @@
       "cost": 90,
       "currency": "ducats",
       "limit": "1",
-      "keywords": [],
+      "keywords": [
+        "PILGRIM",
+        "ELITE",
+        "LEADER"
+      ],
       "rulesVersion": "1.1",
       "sourcePdf": "Procession-of-the-Sacred-Affliction-Compendium.pdf",
-      "factionId": "fc_trenchpilgrim_fv_processionofthesacredaffliction"
+      "factionId": "fc_trenchpilgrim_fv_processionofthesacredaffliction",
+      "abilityIds": [
+        "ab_giftofthesacramentaction",
+        "ab_loudspeakersaction",
+        "ab_mementomori"
+      ]
     },
     "md_leperknight": {
       "id": "md_leperknight",
@@ -10307,16 +10420,23 @@
       "movement": 6,
       "movementType": "infantry",
       "rangedDice": 1,
-      "meleeDice": 1,
+      "meleeDice": 2,
       "armour": 0,
       "cost": 50,
       "currency": "ducats",
       "limit": "1-3",
-      "keywords": [],
+      "keywords": [
+        "PILGRIM",
+        "ELITE"
+      ],
       "rulesVersion": "1.1",
       "sourcePdf": "Procession-of-the-Sacred-Affliction-Compendium.pdf",
       "factionId": "fc_trenchpilgrim_fv_processionofthesacredaffliction_fv_theknightsofsaintlazarus",
-      "replacesUnitId": "md_lazaristcastigator"
+      "abilityIds": [
+        "ab_enforcedorthodoxyaction",
+        "ab_knightlycode",
+        "ab_zealotstrength"
+      ]
     },
     "md_leperpilgrims": {
       "id": "md_leperpilgrims",
@@ -10334,10 +10454,16 @@
       "cost": 30,
       "currency": "ducats",
       "limit": "unlimited",
-      "keywords": [],
+      "keywords": [
+        "PILGRIM"
+      ],
       "rulesVersion": "1.1",
       "sourcePdf": "Procession-of-the-Sacred-Affliction-Compendium.pdf",
-      "factionId": "fc_trenchpilgrim_fv_processionofthesacredaffliction"
+      "factionId": "fc_trenchpilgrim_fv_processionofthesacredaffliction",
+      "abilityIds": [
+        "ab_resurrection",
+        "ab_zealotstrength"
+      ]
     },
     "md_lieutenant": {
       "id": "md_lieutenant",
@@ -11433,12 +11559,19 @@
       "cost": 60,
       "currency": "ducats",
       "limit": "0-4",
-      "keywords": [],
+      "keywords": [
+        "PILGRIM",
+        "REGENERATE 1"
+      ],
       "rulesVersion": "1.1",
       "sourcePdf": "Procession-of-the-Sacred-Affliction-Compendium.pdf",
       "factionId": "fc_trenchpilgrim_fv_processionofthesacredaffliction",
       "replacesUnitId": "md_stigmaticnun",
-      "silhouetteHeight": 1.4
+      "silhouetteHeight": 1.4,
+      "abilityIds": [
+        "ab_agile",
+        "ab_blessedstigmata"
+      ]
     },
     "md_stigmaticnun_saintmethodius": {
       "id": "md_stigmaticnun_saintmethodius",
@@ -11809,7 +11942,7 @@
       "factionId": "fc_trenchpilgrim_fv_cavalcadeofthetenthplague",
       "silhouetteHeight": 1.55,
       "abilityIds": [
-        "ab_layingonofhandsaction",
+        "ab_dayofhiswrathaction",
         "ab_loudspeakersaction",
         "ab_mementomori"
       ],
@@ -16520,11 +16653,14 @@
       "type": "Equipment",
       "keywords": [
         "BLAST 3\"",
+        "CONSUMABLE",
         "SHRAPNEL"
       ],
       "specialRules": [],
       "rulesVersion": "1.1",
-      "sourcePdf": "Procession-of-the-Sacred-Affliction-Compendium.pdf"
+      "sourcePdf": "Procession-of-the-Sacred-Affliction-Compendium.pdf",
+      "cost": 25,
+      "currency": "ducats"
     },
     "eq_martyrdompills": {
       "id": "eq_martyrdompills",
@@ -16652,10 +16788,14 @@
       "rulesText": "Last Act: Add +1 INJURY DICE to the Injury Rolls for models that are within 1\" of an Ecclesiastic Prisoner with a Minenhelm when it takes a Detonate ACTION (for a total of +2 INJURY DICE instead of +1). Ecclesiastic Prisoners that have a Minenhelm are automatically killed when their Martyrdom Device detonates. Minenhelm Slam: An Ecclesiastic Prisoner that has a Minenhelm does not add the additional -1 DICE to Success Rolls for Melee Attacks from the Feeble Flailing ability.",
       "equipType": "Equipment",
       "type": "Equipment",
-      "keywords": [],
+      "keywords": [
+        "INNATE"
+      ],
       "specialRules": [],
       "rulesVersion": "1.1",
-      "sourcePdf": "Procession-of-the-Sacred-Affliction-Compendium.pdf"
+      "sourcePdf": "Procession-of-the-Sacred-Affliction-Compendium.pdf",
+      "cost": 10,
+      "currency": "ducats"
     },
     "eq_misericordia": {
       "id": "eq_misericordia",
@@ -18943,7 +19083,7 @@
         "BLAST 3\"",
         "FIRE",
         "HEAVY",
-        "IGNORES COVER",
+        "IGNORE COVER",
         "SCATTER",
         "INNATE"
       ],
@@ -20732,6 +20872,27 @@
       "rulesText": "+20D Drowned Choir Chorister upgrade: 40mm base, LEADER, TOUGH, replaces Unholy Hymns with Dread Harmony.",
       "rulesVersion": "1.1",
       "sourcePdf": "Heretic-Naval-Raiders-Compendium.pdf"
+    },
+    "ab_giftofthesacramentaction": {
+      "id": "ab_giftofthesacramentaction",
+      "name": "Gift of the Sacrament ACTION",
+      "rulesText": "Success Roll (6\" friendly/self): removes 1 Blood or 1 Infection Marker (3 Blood or 3 Infection on Critical Success).",
+      "rulesVersion": "1.1",
+      "sourcePdf": "Procession-of-the-Sacred-Affliction-Compendium.pdf"
+    },
+    "ab_dayofhiswrathaction": {
+      "id": "ab_dayofhiswrathaction",
+      "name": "Day of His Wrath ACTION",
+      "rulesText": "Risky Success Roll (3\" enemy): Injury Roll with IGNORE ARMOUR (+1 INJURY DICE on Critical Success).",
+      "rulesVersion": "1.1",
+      "sourcePdf": "Trench-Pilgrims-Compendium.pdf"
+    },
+    "ab_knightlycode": {
+      "id": "ab_knightlycode",
+      "name": "Knightly Code",
+      "rulesText": "On melee Out of Action kill: remove 1 Blood Marker from self or ally within 3\", or place 1 Blessing Marker on bearer if slain enemy had ELITE.",
+      "rulesVersion": "1.1",
+      "sourcePdf": "Procession-of-the-Sacred-Affliction-Compendium.pdf"
     }
   },
   "upgrades": {

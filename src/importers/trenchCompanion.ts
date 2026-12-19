@@ -28,6 +28,9 @@ import {
   NEW_ANTIOCH_BAKED_IDS,
   NEW_ANTIOCH_CAMPAIGN_IDS,
   NEW_ANTIOCH_SCRIPTED_IDS,
+  PILGRIM_BAKED_IDS,
+  PILGRIM_CAMPAIGN_IDS,
+  PILGRIM_SCRIPTED_IDS,
   extractInitialKeywordMarkers,
   isMercenaryCatalogModel,
   lookupBaseCatalogSilhouetteHeight,
@@ -197,7 +200,6 @@ export const FULLY_SCRIPTED_IN_MATCH_IDS: ReadonlySet<string> = new Set([
   "eq_saintsreliquary",
   "eq_martyrdompills",
   "eq_troopflag",
-  "eq_fieldshrine",
   "eq_catherinewheel",
   "eq_damascusarmour",
   "eq_bayonet",
@@ -215,6 +217,7 @@ export const FULLY_SCRIPTED_IN_MATCH_IDS: ReadonlySet<string> = new Set([
   ...IRON_SULTANATE_SCRIPTED_IDS,
   ...NEW_ANTIOCH_SCRIPTED_IDS,
   ...HERETIC_SCRIPTED_IDS,
+  ...PILGRIM_SCRIPTED_IDS,
 ]);
 
 /**
@@ -259,6 +262,7 @@ export const PURE_STAT_OR_KEYWORD_BAKED_IDS: ReadonlySet<string> = new Set([
   ...IRON_SULTANATE_BAKED_IDS,
   ...NEW_ANTIOCH_BAKED_IDS,
   ...HERETIC_BAKED_IDS,
+  ...PILGRIM_BAKED_IDS,
 ]);
 
 /**
@@ -305,6 +309,7 @@ export const CAMPAIGN_BOOKKEEPING_ONLY_IDS: ReadonlySet<string> = new Set([
   ...IRON_SULTANATE_CAMPAIGN_IDS,
   ...NEW_ANTIOCH_CAMPAIGN_IDS,
   ...HERETIC_CAMPAIGN_IDS,
+  ...PILGRIM_CAMPAIGN_IDS,
 ]);
 
 const CAMPAIGN_BOOKKEEPING_ONLY_NAMES = new Set([
@@ -1568,6 +1573,35 @@ export function parseTrenchCompanionWarband(
         ))
     ) {
       base = { kind: "round", mm: 40 };
+    }
+    const isPilgrimBaseForZealot32 =
+      rawModelLower === "md_trenchpilgrim" ||
+      rawModelLower === "md_leperpilgrims" ||
+      matchedCatalogModel?.id === "md_trenchpilgrim" ||
+      matchedCatalogModel?.id === "md_leperpilgrims";
+    if (
+      base.kind === "round" &&
+      base.mm < 32 &&
+      ((isPilgrimBaseForZealot32 &&
+        upgrades.some(
+          (up) =>
+            up.id.toLowerCase() === "ab_zealotstrength" ||
+            up.id.toLowerCase() === "up_zealotstrength" ||
+            up.name.toLowerCase() === "zealot strength"
+        )) ||
+        upgrades.some(
+          (up) =>
+            up.id.toLowerCase() === "ab_wrathofgod" ||
+            up.id.toLowerCase() === "up_wrathofgod" ||
+            up.name.toLowerCase() === "wrath of god"
+        ) ||
+        abilities.some(
+          (ab) =>
+            ab.id.toLowerCase() === "ab_wrathofgod" ||
+            ab.name.toLowerCase() === "wrath of god"
+        ))
+    ) {
+      base = { kind: "round", mm: 32 };
     }
     const silhouetteHeight =
       explicitSilhouetteHeight ??
