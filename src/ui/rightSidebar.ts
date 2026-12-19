@@ -34,6 +34,7 @@ import type {
   DiceRollMode,
   MatchState,
   RollLogEntry,
+  RulesetCatalog,
   ScenarioMarkerKind,
   Side,
   UnitCombatStats,
@@ -50,6 +51,7 @@ import {
   resolveBaseArchetypeModelId,
   resolveCatalogModel,
   resolveEffectiveEquipmentProfile,
+  resolveEffectiveUnitKeywords,
   resolveEquipmentDetails,
   resolveKeywordRefFromLabel,
   resolveMergedFactionArmouryEntries,
@@ -106,6 +108,17 @@ const STATUS_FLAG_ICONS: Readonly<Record<string, string>> = {
   shell_shocked: "💥",
   deferred: "⏳",
   ooa: "💀",
+  hidden_stealth: "👁",
+  faded_stealth: "🌫",
+  satchel_charge_spent: "💣",
+  rpg_spent: "🚀",
+};
+
+const EXTRA_DISPLAY_STATUS_LABELS: Readonly<Record<string, string>> = {
+  hidden_stealth: "Hidden",
+  faded_stealth: "Faded",
+  satchel_charge_spent: "Satchel Spent",
+  rpg_spent: "RPG Spent",
 };
 
 const INLINE_MARKER_SHORT_LABELS: Readonly<Record<string, string>> = {
@@ -124,6 +137,379 @@ function isDummyGoeticPowerPlaceholder(ref: UnitLoadoutEntryRef): boolean {
     .replace(/[^a-z0-9]+/g, " ")
     .trim();
   return normName === "goetic power" || normName === "goetic powers";
+}
+
+export interface InheritedWarbandRuleEntry {
+  id: string;
+  name: string;
+  rulesText: string;
+  sourceFactionName: string;
+}
+
+function normalizeRuleDedupeKey(raw: string): string {
+  return raw
+    .toLowerCase()
+    .replace(/\baction\b/g, "")
+    .replace(/[^a-z0-9]+/g, "")
+    .trim();
+}
+
+/**
+ * Resolves active inherited warband/variant rules that apply to a non-`MERCENARY` unit so
+ * warband-wide mechanics (`Fast as Lightning`, `Mounting Madness`, `A Wretched Chorus`,
+ * `Feeding Frenzy`, `Chosen Sons`, `Undead Horror`, `Semi-corporeal`, `Slow and Creeping`,
+ * `Preserve the Loot`, `Masters of the Grenade`, Court Chair passives, Black Grail, Sultanate,
+ * and New Antioch variant rules) are visibly badged `Warband` in `RightSidebar` and deduplicated
+ * against the unit's own `abilities` & `upgrades`.
+ */
+export function resolveUnitInheritedWarbandRules(
+  state: MatchState,
+  catalog: RulesetCatalog,
+  profile: UnitProfile
+): InheritedWarbandRuleEntry[] {
+  const effectiveFactionId = resolveUnitEffectiveFactionId(
+    state,
+    catalog,
+    profile
+  );
+  if (!effectiveFactionId) return [];
+
+  const effKws = resolveEffectiveUnitKeywords(
+    state,
+    catalog,
+    effectiveFactionId,
+    profile
+  );
+  if (effKws.has("MERCENARY")) return [];
+
+  const baseModelId = (
+    resolveBaseArchetypeModelId(catalog, profile) ?? ""
+  ).toLowerCase();
+  const rawModelId = (profile.modelId ?? "").toLowerCase();
+  const eqIds = new Set(
+    (profile.loadout?.equipment ?? []).map((e) => e.id.toLowerCase())
+  );
+  const upIds = new Set([
+    ...(profile.loadout?.upgrades ?? []).map((u) => u.id.toLowerCase()),
+    ...(profile.purchasedUpgrades ?? []).map((u) => u.toLowerCase()),
+  ]);
+
+  // Build faction lineage from child variant -> parent faction(s)
+  const factionChain: string[] = [];
+  let cursor: string | undefined = effectiveFactionId;
+  const guard = new Set<string>();
+  while (cursor && !guard.has(cursor)) {
+    guard.add(cursor);
+    factionChain.push(cursor);
+    const fDef = catalog.factions[cursor] as
+      | { parentId?: string; extends?: string }
+      | undefined;
+    cursor = fDef?.parentId ?? fDef?.extends;
+  }
+  const hasFactionInChain = (fid: string): boolean =>
+    factionChain.includes(fid);
+
+  // Dedupe against unit's own listed abilities & upgrades
+  const existingKeys = new Set<string>();
+  for (const ab of profile.loadout?.abilities ?? []) {
+    existingKeys.add(normalizeRuleDedupeKey(ab.name));
+    existingKeys.add(normalizeRuleDedupeKey(ab.id.replace(/^ab_/, "")));
+  }
+  for (const up of profile.loadout?.upgrades ?? []) {
+    existingKeys.add(normalizeRuleDedupeKey(up.name));
+    existingKeys.add(normalizeRuleDedupeKey(up.id.replace(/^(up|ab)_/, "")));
+  }
+
+  const lookupFactionRule = (
+    fid: string,
+    ruleName: string,
+    fallbackText: string
+  ): InheritedWarbandRuleEntry => {
+    const fDef = catalog.factions[fid];
+    const targetKey = normalizeRuleDedupeKey(ruleName);
+    const found = (fDef?.specialRules ?? []).find(
+      (r) => normalizeRuleDedupeKey(r.name) === targetKey
+    );
+    return {
+      id: `warband:${fid}:${targetKey}`,
+      name: found?.name ?? ruleName,
+      rulesText: (found?.rulesText ?? "").trim() || fallbackText,
+      sourceFactionName: fDef?.name ?? fid,
+    };
+  };
+
+  const results: InheritedWarbandRuleEntry[] = [];
+  const emittedKeys = new Set<string>();
+  const addRule = (fid: string, ruleName: string, fallbackText: string) => {
+    const k = normalizeRuleDedupeKey(ruleName);
+    if (!k || existingKeys.has(k) || emittedKeys.has(k)) return;
+    emittedKeys.add(k);
+    results.push(lookupFactionRule(fid, ruleName, fallbackText));
+  };
+
+  // --- Heretic Legions & Naval Raiders variants (5H) ---
+  if (hasFactionInChain("fc_hereticlegion_fv_hereticnavalraiders")) {
+    addRule(
+      "fc_hereticlegion_fv_hereticnavalraiders",
+      "Fast as Lightning",
+      "All models in a Heretic Naval Raiders warband gain +1 DICE on Dash ACTIONs."
+    );
+  }
+  if (
+    hasFactionInChain(
+      "fc_hereticlegion_fv_hereticnavalraiders_fv_thedrownedchoir"
+    )
+  ) {
+    if (
+      baseModelId === "md_hereticchorister" ||
+      rawModelId === "md_drownedchorister"
+    ) {
+      addRule(
+        "fc_hereticlegion_fv_hereticnavalraiders_fv_thedrownedchoir",
+        "Mounting Madness",
+        'Drowned Choir Choristers project Unholy Hymns out to 12" instead of 8".'
+      );
+    }
+    if (
+      baseModelId === "md_wretchedheretic" ||
+      rawModelId.includes("wretched")
+    ) {
+      addRule(
+        "fc_hereticlegion_fv_hereticnavalraiders_fv_thedrownedchoir",
+        "A Wretched Chorus",
+        "Drowned Choir Wretched benefit from the choir's abyssal chorus rules."
+      );
+    }
+  }
+  if (
+    hasFactionInChain(
+      "fc_hereticlegion_fv_hereticnavalraiders_fv_theleviathanshoal"
+    )
+  ) {
+    addRule(
+      "fc_hereticlegion_fv_hereticnavalraiders_fv_theleviathanshoal",
+      "Feeding Frenzy",
+      "Models gain +1 DICE (or +2 DICE for Anointed) on Melee Attacks against Bloodied enemies."
+    );
+    if (
+      baseModelId === "md_anointedheavyinfantry" ||
+      rawModelId === "md_anointedhereticraiders"
+    ) {
+      addRule(
+        "fc_hereticlegion_fv_hereticnavalraiders_fv_theleviathanshoal",
+        "Chosen Sons",
+        "Leviathan Shoal Anointed gain enhanced Feeding Frenzy (+2 DICE) and shoal blessings."
+      );
+    }
+  }
+  if (hasFactionInChain("fc_hereticlegion_fv_trenchghosts")) {
+    addRule(
+      "fc_hereticlegion_fv_trenchghosts",
+      "Undead Horror",
+      "Gains FEAR, ignores Difficult Terrain, and is immune to FEAR and GAS."
+    );
+    addRule(
+      "fc_hereticlegion_fv_trenchghosts",
+      "Semi-corporeal",
+      "Enemy attacks suffer -1 Injury Dice unless they have FIRE, SHRAPNEL, or ignore Semi-corporeal."
+    );
+    addRule(
+      "fc_hereticlegion_fv_trenchghosts",
+      "Slow and Creeping",
+      'Trench Ghost models have a 3" Dash allowance instead of full Movement.'
+    );
+    if (baseModelId === "md_anointedheavyinfantry") {
+      addRule(
+        "fc_hereticlegion_fv_trenchghosts",
+        "Lost Souls",
+        "Trench Ghost Anointed do not gain NEGATE FIRE from Infernal Brand."
+      );
+    }
+  }
+  if (hasFactionInChain("fc_hereticlegion_fv_knightsofavarice")) {
+    if (eqIds.has("eq_grenadelauncher")) {
+      addRule(
+        "fc_hereticlegion_fv_knightsofavarice",
+        "Preserve the Loot",
+        "Grenade Launchers fire GAS munitions instead of SHRAPNEL."
+      );
+    }
+    if (baseModelId === "md_hereticpriest") {
+      addRule(
+        "fc_hereticlegion_fv_knightsofavarice",
+        "Price of Greed",
+        'Price of Greed ACTION (12", LoS, RISKY): deals an Injury Roll boosted by the target\'s Armour.'
+      );
+    }
+  }
+
+  // --- New Antioch, Prussia, Abyssinia, Alba, Éire, Papal, Red Brigade (5F) ---
+  if (hasFactionInChain("fc_newantioch_fv_freestateofprussia")) {
+    addRule(
+      "fc_newantioch_fv_freestateofprussia",
+      "Masters of the Grenade",
+      'All Prussian models add +4" to the range of Grenades.'
+    );
+    if (upIds.has("ab_rapidassault")) {
+      addRule(
+        "fc_newantioch_fv_freestateofprussia",
+        "Rapid Assault",
+        "Gains +1 DICE on Dash ACTIONs."
+      );
+    }
+    addRule(
+      "fc_newantioch_fv_freestateofprussia",
+      "Expert Fireteams",
+      "Prussian warbands field up to three Fireteams using Concentrated Attack."
+    );
+  } else if (hasFactionInChain("fc_newantioch")) {
+    addRule(
+      "fc_newantioch",
+      "Concentrated Attack",
+      "Fireteam partners attacking the same target may convert Blood Markers into a Bloodbath on 3 Blood."
+    );
+  }
+  if (hasFactionInChain("fc_newantioch_fv_expeditionaryforcesofabyssinia")) {
+    addRule(
+      "fc_newantioch_fv_expeditionaryforcesofabyssinia",
+      "Short-Range Marksmanship",
+      "Abyssinian models gain bonuses on short-range Shooting."
+    );
+  }
+  if (hasFactionInChain("fc_newantioch_fv_kingdomofalbaassaultdetachment")) {
+    addRule(
+      "fc_newantioch_fv_kingdomofalbaassaultdetachment",
+      "Rampant Charge",
+      'Alba models gain Charge bonuses and +1" / improved melee assault momentum.'
+    );
+    if (eqIds.has("eq_machinearmour")) {
+      addRule(
+        "fc_newantioch_fv_kingdomofalbaassaultdetachment",
+        "Celtic Machine Armour",
+        'Machine Armour rolls D6" instead of D3" on Charges.'
+      );
+    }
+  }
+  if (hasFactionInChain("fc_newantioch_fv_eirerangers")) {
+    addRule(
+      "fc_newantioch_fv_eirerangers",
+      "Strong in Faith",
+      "Éire Rangers stand firm in Faith and skirmish in loose formation."
+    );
+  }
+  if (hasFactionInChain("fc_newantioch_fv_papalstatesinterventionforce")) {
+    addRule(
+      "fc_newantioch_fv_papalstatesinterventionforce",
+      "Supreme Blessing",
+      "Papal States warbands receive enhanced Blessing Marker support."
+    );
+  }
+  if (hasFactionInChain("fc_newantioch_fv_theredbrigade")) {
+    addRule(
+      "fc_newantioch_fv_theredbrigade",
+      "Remember the Fallen",
+      "Red Brigade fighters draw resolve from fallen comrades and refuse to yield."
+    );
+  }
+
+  // --- Court of the Seven-Headed Serpent Chair Passives (5B / 5C) ---
+  if (hasFactionInChain(COURT_SIN_FACTION_IDS.sloth)) {
+    if (effKws.has("DEMONIC")) {
+      addRule(
+        COURT_SIN_FACTION_IDS.sloth,
+        "Taedium Operandi",
+        "Once per Activation, gain +2 Sin (ELITE) or +1 Sin (non-ELITE) to make the next normal Success Roll RISKY."
+      );
+    }
+    addRule(
+      COURT_SIN_FACTION_IDS.sloth,
+      "Morphean Mind",
+      "Warband may concede Initiative to lock an opposing model from activating first."
+    );
+  }
+  if (hasFactionInChain(COURT_SIN_FACTION_IDS.pride)) {
+    addRule(
+      COURT_SIN_FACTION_IDS.pride,
+      "Burning Shame",
+      "Pride warband models fight with haughty precision and benefit from Proud Standard."
+    );
+  }
+  if (hasFactionInChain(COURT_SIN_FACTION_IDS.wrath)) {
+    addRule(
+      COURT_SIN_FACTION_IDS.wrath,
+      "Exterminans Omnium",
+      "Wrath warband models channel fury into relentless melee charges and attacks."
+    );
+  }
+  if (hasFactionInChain(COURT_SIN_FACTION_IDS.greed)) {
+    addRule(
+      COURT_SIN_FACTION_IDS.greed,
+      "The Prince of Greed",
+      "Greed warband models exploit wealth and Sin advantages against foes."
+    );
+  }
+  if (hasFactionInChain(COURT_SIN_FACTION_IDS.lust)) {
+    addRule(
+      COURT_SIN_FACTION_IDS.lust,
+      "Vetiti Voluptas",
+      "Lust warband models revel in forbidden excess and heightened combat agility."
+    );
+  }
+  if (hasFactionInChain(COURT_SIN_FACTION_IDS.envy)) {
+    addRule(
+      COURT_SIN_FACTION_IDS.envy,
+      "Envious Eyes",
+      "Envy warband models gain bonuses when targeting more expensive or ELITE foes."
+    );
+  }
+  if (hasFactionInChain(COURT_SIN_FACTION_IDS.gluttony)) {
+    addRule(
+      COURT_SIN_FACTION_IDS.gluttony,
+      "Overindulgence",
+      "Gluttony warband models consume excess Blood and Sin markers."
+    );
+  }
+
+  // --- Black Grail Variants (5D) ---
+  if (hasFactionInChain("fc_cultoftheblackgrail_fv_dirgeofthelosthegemon")) {
+    addRule(
+      "fc_cultoftheblackgrail_fv_dirgeofthelosthegemon",
+      "Hegemon's Will",
+      "Dirge warband models follow the fallen Hegemon's mournful commands."
+    );
+  }
+  if (hasFactionInChain("fc_cultoftheblackgrail_fv_thegreathunger")) {
+    addRule(
+      "fc_cultoftheblackgrail_fv_thegreathunger",
+      "Eternal Appetence",
+      "Great Hunger models gain ferocious melee bonuses driven by endless hunger."
+    );
+  }
+
+  // --- Iron Sultanate Variants (5E) ---
+  if (hasFactionInChain("fc_ironsultanate_fv_assassinsofalamut")) {
+    addRule(
+      "fc_ironsultanate_fv_assassinsofalamut",
+      "Art of Assassination",
+      "Assassins of Alamut excel in stealth, blades, and decisive strikes."
+    );
+  }
+  if (hasFactionInChain("fc_ironsultanate_fv_defendersoftheironwall")) {
+    addRule(
+      "fc_ironsultanate_fv_defendersoftheironwall",
+      "Marksmanship of the Iron Wall",
+      "Defenders of the Iron Wall gain +2 DICE from Elevated Positions when Shooting."
+    );
+  }
+  if (hasFactionInChain("fc_ironsultanate_fv_houseofwisdom")) {
+    addRule(
+      "fc_ironsultanate_fv_houseofwisdom",
+      "Secrets of the House of Wisdom",
+      "House of Wisdom warbands deploy alchemical relics and Takwin creations."
+    );
+  }
+
+  return results;
 }
 
 export class RightSidebar {
@@ -1592,6 +1978,32 @@ export class RightSidebar {
       `);
     }
 
+    const inheritedWarbandRules = resolveUnitInheritedWarbandRules(
+      state,
+      catalog,
+      profile
+    );
+    for (const wbRule of inheritedWarbandRules) {
+      abilityRows.push(`
+        <div class="ds-item-card ds-item-warband ds-slim-row" data-ds-expandable data-ds-row-id="${escapeHtml(
+          wbRule.id
+        )}">
+          <button type="button" class="ds-item-toggle ds-kit-toggle" aria-expanded="false">
+            <span class="ds-chevron">▸</span>
+            <strong class="ds-item-name" title="${escapeHtml(
+              `${wbRule.name} (${wbRule.sourceFactionName})`
+            )}">${escapeHtml(wbRule.name)}</strong>
+            <span class="ds-warband-tag" title="Inherited from ${escapeHtml(
+              wbRule.sourceFactionName
+            )}">Warband</span>
+          </button>
+          <div class="ds-item-rules hidden"><div class="ds-rule-summary">${escapeHtml(
+            wbRule.rulesText
+          )}</div></div>
+        </div>
+      `);
+    }
+
     const abilitiesHtml =
       abilityRows.length > 0
         ? `
@@ -2567,9 +2979,20 @@ export class RightSidebar {
       "#ui-unit-active-flags"
     );
     if (activeFlagsWrap) {
-      const activeDefs = ruleset.statusFlags.filter((f) =>
-        u.flags.includes(f.id)
-      );
+      const activeDefs = [
+        ...ruleset.statusFlags.filter((f) => u.flags.includes(f.id)),
+        ...u.flags
+          .filter(
+            (fid) =>
+              fid in EXTRA_DISPLAY_STATUS_LABELS &&
+              !ruleset.statusFlags.some((f) => f.id === fid)
+          )
+          .map((fid) => ({
+            id: fid,
+            label: EXTRA_DISPLAY_STATUS_LABELS[fid]!,
+            halvesHeight: false,
+          })),
+      ];
       activeFlagsWrap.innerHTML = activeDefs
         .map(
           (f) =>

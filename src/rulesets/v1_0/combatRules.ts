@@ -28,13 +28,17 @@ import {
   collectMatchStateUnitLoSOccluders,
   computeLoS25D,
   computePointToPointLoS25D,
+  computeUnitToPointLoS25D,
   detectLedgeDropOffProximity,
+  distance2D,
   distanceToPolygonEdges,
   evaluateTargetCover25D,
+  getBaseRadiiInches,
   getEffectiveSilhouetteHeight,
   isUnitNonBlocking,
   measureBaseEdgeGap2D,
   measureBaseEdgeGap3D,
+  pointInBase,
   pointInPolygon,
   roundCoord,
   type TargetCoverEvaluation25D,
@@ -184,11 +188,12 @@ import {
   findOpposingDreadHarmonyBearer,
   findOpposingUnholyHymnsBearer,
   getTankPalanquinVirtualElevationBonus,
-  HIDDEN_STEALTH_FLAG,
   isUnitCurrentlyHiddenOrFaded,
   shouldTriggerChosenSonsTough,
+  STEALTH_FLAGS,
   unitHasAbyssalArmourWaterCover,
   unitHasCoinHammerWeapon,
+  unitHasStealthFlag,
   unitHasTheMarkOfCain,
 } from "./factions/hereticLegionPassives";
 
@@ -509,6 +514,7 @@ export interface UnitCombatActionOption {
   isCharmOfAcedia?: boolean;
   isLightOfSamael?: boolean;
   isSatchelCharge?: boolean;
+  isRocketPropelledGrenade?: boolean;
   isTrampleAction?: boolean;
   /** Availability within current activation */
   enabled: boolean;
@@ -543,7 +549,7 @@ export function planDefaultSinDeductions(
 /**
  * Filters a unit's extracted combat actions strictly for the active menu group:
  * - `"shoot"`: Ranged Shoot actions ONLY (never `torture`, `fight`, or `spell`)
- * - `"fight"`: Melee Fight actions AND `Torture ACTION` (`Torture Instrument`, v1.1 Court p. 9)
+ * - `"fight"`: Melee Fight actions ONLY (`Torture ACTION` is a distinct named `ACTION` under `★ Actions`)
  * - `"free_strike"`: Free Strike actions ONLY
  * - `"spell"`: Cast Spell actions ONLY
  * - `"all"`: All actions (Sandbox / generic Attack)
@@ -556,9 +562,7 @@ export function filterCombatActionsForMenuGroup(
     case "shoot":
       return actions.filter((a) => a.actionMode === "shoot");
     case "fight":
-      return actions.filter(
-        (a) => a.actionMode === "fight" || a.actionMode === "torture"
-      );
+      return actions.filter((a) => a.actionMode === "fight");
     case "free_strike":
       return actions.filter((a) => a.actionMode === "free_strike");
     case "spell":
@@ -972,12 +976,17 @@ export function extractUnitCombatActions(
       let enabled = true;
       let disabledReason: string | null = null;
       const isSatchelCharge = lowId === "eq_satchelcharge";
+      const isRocketPropelledGrenade = lowId === "eq_rocketpropelledgrenade";
 
-      if (!refereeOverride) {
-        if (isSatchelCharge && uState.flags.includes("satchel_charge_spent")) {
-          enabled = false;
-          disabledReason = "Satchel Charge has already been expended this match.";
-        } else if (isEngaged && lowId !== "eq_vengefulscripture") {
+      if (!act?.refereeOverride && isSatchelCharge && uState.flags.includes("satchel_charge_spent")) {
+        enabled = false;
+        disabledReason = "Satchel Charge has already been expended this match.";
+      } else if (!act?.refereeOverride && isRocketPropelledGrenade && uState.flags.includes("rpg_spent")) {
+        enabled = false;
+        disabledReason =
+          "Rocket-Propelled Grenade has already been expended this match.";
+      } else if (!refereeOverride) {
+        if (isEngaged && lowId !== "eq_vengefulscripture") {
           enabled = false;
           disabledReason = 'Cannot Shoot while engaged within 1" of an enemy.';
         } else if (act) {
@@ -1068,6 +1077,7 @@ export function extractUnitCombatActions(
         isSubmachineGun: lowId === "eq_submachinegun",
         isLanceOfAsmoday: lowId === "eq_lanceofasmoday",
         isSatchelCharge,
+        isRocketPropelledGrenade,
         enabled,
         disabledReason,
       });
@@ -1255,14 +1265,7 @@ export function extractUnitCombatActions(
         isOffHand: false,
       };
     }
-    if (usedSlots.has("torture")) {
-      return {
-        enabled: false,
-        reason: "Torture ACTION already taken this Activation (replaces Fight).",
-        isOffHand: false,
-      };
-    }
-    if (usedSlots.has("eq_shovel_used") || (isShovel && usedSlots.size > 0)) {
+    if (usedSlots.has("eq_shovel_used") || (isShovel && [...usedSlots].some((s) => s !== "torture"))) {
       return {
         enabled: false,
         reason: "Shovel replaces all other Melee Weapons in Fight.",
@@ -1273,9 +1276,9 @@ export function extractUnitCombatActions(
       // Annihilator: 1 separate Fight Action per equipped Melee Weapon, never Off-Hand
       return { enabled: true, reason: null, isOffHand: false };
     }
-    // Exclude Trample ACTION slot from standard Fight weapon slot budget & Off-Hand count
+    // Exclude Trample ACTION & Torture ACTION slots from standard Fight weapon slot budget & Off-Hand count
     const regularFightUsedSlots = [...usedSlots].filter(
-      (s) => s !== "ab_trampleaction#0"
+      (s) => s !== "ab_trampleaction#0" && s !== "torture"
     );
     const hasAdditionalArmMulti = unitHasHomunculusAdditionalArmMultiFight(
       profile,
@@ -1556,7 +1559,7 @@ export function extractUnitCombatActions(
     });
   }
 
-  // Torture ACTION (friendly non-DEMONIC within 1" instead of Fight — surfaced under Fight menu)
+  // Torture ACTION (friendly non-DEMONIC within 1" — distinct named ACTION under ★ Actions, does NOT replace Fight)
   if (
     !freeStrikeOnly &&
     equipped.some((e) => e.eqId.toLowerCase() === "eq_tortureinstrument") &&
@@ -1567,6 +1570,11 @@ export function extractUnitCombatActions(
       ruleset,
       unitId
     );
+    const tortureAlreadyTaken = Boolean(
+      act &&
+        (act.appliedTriggers.includes("special_action:torture") ||
+          usedSlots.has("torture"))
+    );
     let tortureEnabled = true;
     let tortureReason: string | null = null;
 
@@ -1574,17 +1582,12 @@ export function extractUnitCombatActions(
       if (act && (act.reloadEndPending || act.dashFailedEndPending)) {
         tortureEnabled = false;
         tortureReason = "Activation has ended.";
+      } else if (tortureAlreadyTaken) {
+        tortureEnabled = false;
+        tortureReason = "Torture ACTION already taken this Activation.";
       } else if (slothfulCapReached) {
         tortureEnabled = false;
         tortureReason = slothfulCapReason;
-      } else if (act && act.shootUsed && !act.shootWasAssault) {
-        tortureEnabled = false;
-        tortureReason =
-          "Cannot take Torture ACTION after a non-ASSAULT Shoot ACTION.";
-      } else if (act && (act.fightUsed || usedSlots.size > 0)) {
-        tortureEnabled = false;
-        tortureReason =
-          "Cannot take Torture ACTION in the same Activation as Fight.";
       } else if (friendlyTortureTargets.length === 0) {
         tortureEnabled = false;
         tortureReason = 'No live friendly non-DEMONIC model within ≤1".';
@@ -2224,6 +2227,8 @@ export interface CombatPreviewContext {
   blastPreview: ResolvedBlastOutcome | null;
   targetDefense: TargetDefenseProfile | null;
   odds: CombinedAttackOddsResult | null;
+  /** True when attacker/weapon ignores Long Range penalties (weapon keyword, Grenade, or passive trait). */
+  effectiveIgnoreLongRange?: boolean;
   /** Ordered per-victim injury & combined odds breakdowns (1+ targets, enemies before caught friendlies). */
   affectedTargets?: AffectedTargetInjuryPreview[];
 }
@@ -2948,6 +2953,65 @@ export function buildCombatPreviewContext(input: {
     lockedSameTargetId: toggles.lockedSameTargetId ?? null,
   });
 
+  // Ground-Point Self-Cylinder Exclusion: never let a unit whose base footprint contains
+  // a `BLAST` ground target point `(x, y)` block True LoS to the ground directly beneath its own base.
+  if (targetPoint && !targetUnit && legality.losStatus === "BLOCKED") {
+    const excludedIds = new Set<string>([attackerProfile.id]);
+    for (const u of allUnits) {
+      if (u.profile.id === attackerProfile.id) continue;
+      if (isUnitNonBlocking(u.state, ruleset.statusFlags)) continue;
+      const { rx, ry } = getBaseRadiiInches(u.profile.base);
+      const baseRadius = Math.max(rx, ry);
+      if (
+        distance2D(u.state, targetPoint) <= baseRadius + 1e-4 ||
+        pointInBase(
+          targetPoint,
+          { x: u.state.x, y: u.state.y },
+          u.state.rot,
+          u.profile.base
+        )
+      ) {
+        excludedIds.add(u.profile.id);
+      }
+    }
+    if (excludedIds.size > 1) {
+      const effectiveIgnore = new Set<string>();
+      for (const piece of state.terrain) {
+        if (
+          piece.tags.includes("targetable_terrain") &&
+          pointInPolygon({ x: targetPoint.x, y: targetPoint.y }, piece.points)
+        ) {
+          effectiveIgnore.add(piece.id);
+        }
+      }
+      const ptLoS = computeUnitToPointLoS25D({
+        observerProfile: attackerProfile,
+        observerState: attackerState,
+        targetPoint,
+        terrain: state.terrain,
+        statusFlags: ruleset.statusFlags,
+        infiniteHeightTags: ruleset.los?.infiniteHeightTags,
+        ignoreTerrainIds:
+          effectiveIgnore.size > 0 ? effectiveIgnore : undefined,
+        unitOccluders: collectMatchStateUnitLoSOccluders(
+          state,
+          ruleset.statusFlags,
+          excludedIds
+        ),
+      });
+      if (ptLoS.status !== "BLOCKED") {
+        legality.losStatus = ptLoS.status;
+        if (
+          !legality.legal &&
+          legality.reason === "Line of Sight to target point is BLOCKED."
+        ) {
+          legality.legal = true;
+          legality.reason = null;
+        }
+      }
+    }
+  }
+
   if (
     legality.legal &&
     action.actionMode === "free_strike" &&
@@ -3065,6 +3129,10 @@ export function buildCombatPreviewContext(input: {
       state.activeActivation.divingChargeBonusPending
   );
 
+  let previewEffectiveIgnoreLongRange = Boolean(
+    action.parsed.hasIgnoreLongRange
+  );
+
   if (action.rollKind === "2d6") {
     const baseStat = action.isRangedAttack
       ? attackerMetrics.rangedDice ?? 0
@@ -3099,6 +3167,7 @@ export function buildCombatPreviewContext(input: {
       action.parsed.hasIgnoreCover || passiveRanged.ignoreCover;
     const effectiveIgnoreLongRange =
       action.parsed.hasIgnoreLongRange || passiveRanged.ignoreLongRange;
+    previewEffectiveIgnoreLongRange = effectiveIgnoreLongRange;
 
     if (action.isRangedAttack) {
       if (legality.isElevatedPosition) {
@@ -4092,6 +4161,7 @@ export function buildCombatPreviewContext(input: {
     blastPreview,
     targetDefense,
     odds,
+    effectiveIgnoreLongRange: previewEffectiveIgnoreLongRange,
   };
 
   basePreview.affectedTargets = buildAffectedTargetInjuryPreviews({
@@ -4898,11 +4968,33 @@ export function executeCombatSubAttack(
     }
   }
 
-  // Satchel Charge `Heavy Explosive`: once used, expended for rest of match
+  // Satchel Charge `Heavy Explosive` & Rocket-Propelled Grenade `Disposable Rocket`:
+  // once used (including miss/scatter/fumble/redirect auto-fail), expended for rest of match.
+  // Standard grenades (Frag, Gas, Incendiary, Molotov, Holy, Parasite, Warcross, Jaws of Iron, Demonic Aura)
+  // are reusable every Turn per Rulebook p. 38 and are NEVER consumed here.
   if (action.isSatchelCharge) {
     const aDelta = getOrCreateDelta(deltaMap, attackerId);
     if (!aDelta.addFlags.includes("satchel_charge_spent")) {
       aDelta.addFlags.push("satchel_charge_spent");
+    }
+  }
+  if (action.isRocketPropelledGrenade) {
+    const aDelta = getOrCreateDelta(deltaMap, attackerId);
+    if (!aDelta.addFlags.includes("rpg_spent")) {
+      aDelta.addFlags.push("rpg_spent");
+    }
+  }
+
+  // Making a Ranged Attack (including PISTOL in melee & redirected auto-fail) breaks Hide/Fade stealth immediately
+  if (action.isRangedAttack && unitHasStealthFlag(attackerState)) {
+    const atkDelta = getOrCreateDelta(deltaMap, attackerId);
+    for (const sFlag of STEALTH_FLAGS) {
+      if (
+        attackerState.flags.includes(sFlag) &&
+        !atkDelta.removeFlags.includes(sFlag)
+      ) {
+        atkDelta.removeFlags.push(sFlag);
+      }
     }
   }
 
@@ -5240,14 +5332,6 @@ export function executeCombatSubAttack(
           coinSongBlessing
         );
       }
-    }
-  }
-
-  // Making a Ranged Attack breaks Hide / Fade stealth immediately
-  if (action.isRangedAttack && attackerState.flags.includes(HIDDEN_STEALTH_FLAG)) {
-    const atkDelta = getOrCreateDelta(deltaMap, attackerId);
-    if (!atkDelta.removeFlags.includes(HIDDEN_STEALTH_FLAG)) {
-      atkDelta.removeFlags.push(HIDDEN_STEALTH_FLAG);
     }
   }
 

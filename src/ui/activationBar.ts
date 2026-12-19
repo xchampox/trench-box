@@ -14,17 +14,21 @@ import type {
   CombatActionMode,
   ForcedMoveKind,
   MatchPhase,
+  MatchState,
   Point2D,
   RedeployOverlaySpec,
   RollLogEntry,
+  RulesetConstants,
   Side,
   UnitProfile,
 } from "../engine/types";
 import {
   applyMatchAction,
   buildLeftHandPathOverlaySpec,
+  canAutoStageRetreatForEngagedUnit,
   canCastDistinctSpell,
   checkDivingChargeEligibility,
+  classifyEngagedMoveDestination,
   computeChargeMoveAllowance,
   computeDashMoveAllowance,
   computeDashRollModifiers,
@@ -38,7 +42,9 @@ import {
   evaluateEndOfActivationSearingFlames,
   evaluateLeftHandPathAvailability,
   evaluateStartOfActivationHooks,
+  extractUnitSpecialActions,
   findOpposingBannerOfDesertWindBearer,
+  findOpposingStandardOfMammonBearer,
   getEligibleSinDonors,
   getEngagedOpposingUnits,
   getUnitTaediumSinGain,
@@ -59,9 +65,11 @@ import {
   validateLeftHandPathDestination,
   warbandHasCharmOfAcedia,
   type CachedAiPreview,
+  type EvaluatedActivationEconomy,
   type MatchActionPacket,
   type MemoizedAiPreviewCache,
   type PendingReactionPromptSpec,
+  type UnitSpecialActionOption,
 } from "../rulesets/v1_0";
 import type { ToastTone } from "./rightSidebar";
 import {
@@ -195,11 +203,144 @@ export function shouldSuppressDuplicateActivationBarTaedium(input: {
   );
 }
 
+/**
+ * Conditional `✦ Spell` visibility: render `✦ Spell` ONLY when the acting unit actually
+ * possesses `>= 1` Goetic Power / spell ability (`0` disabled `✦ Spell` clutter on non-casters).
+ */
+export function resolveStagedMoveActionWord(
+  stagedMove: Pick<
+    NonNullable<ReturnType<EngineStore["getStagedMove"]>>,
+    "dragMode" | "modeLabel" | "startedEngaged"
+  >
+): "Dash" | "Charge" | "Retreat" | "Move" {
+  if (stagedMove.dragMode === "dash") return "Dash";
+  if (stagedMove.dragMode === "charge") return "Charge";
+  if (
+    stagedMove.dragMode === "retreat" ||
+    (stagedMove.startedEngaged &&
+      stagedMove.dragMode === "idle" &&
+      stagedMove.modeLabel === "Retreat")
+  ) {
+    return "Retreat";
+  }
+  return "Move";
+}
+
+export function shouldShowActivationSpellButton(
+  econ: Pick<EvaluatedActivationEconomy, "knownSpells"> | null | undefined
+): boolean {
+  return Boolean(econ && econ.knownSpells.length > 0);
+}
+
+export interface SpecialActionsButtonState {
+  visible: boolean;
+  enabled: boolean;
+  availableCount: number;
+  totalCount: number;
+  usedCount: number;
+  tooltip: string;
+  actions: UnitSpecialActionOption[];
+}
+
+/**
+ * Evaluates sibling `★ Actions` button visibility, enabled status, and tooltip for `unitId`.
+ */
+export function evaluateSpecialActionsButtonState(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  unitId: string
+): SpecialActionsButtonState {
+  const actions = extractUnitSpecialActions(state, ruleset, unitId);
+  const totalCount = actions.length;
+  const availableCount = actions.filter((a) => a.enabled).length;
+  const usedCount = actions.filter((a) => a.usedThisActivation).length;
+  if (totalCount === 0) {
+    return {
+      visible: false,
+      enabled: false,
+      availableCount: 0,
+      totalCount: 0,
+      usedCount: 0,
+      tooltip: "",
+      actions,
+    };
+  }
+  const enabled = availableCount > 0;
+  const tooltip = enabled
+    ? `Special ACTIONs (${availableCount}/${totalCount} ready): ${actions
+        .filter((a) => a.enabled)
+        .map((a) => a.shortLabel)
+        .join(", ")}`
+    : actions
+        .map((a) => `${a.shortLabel}: ${a.lockReason ?? "Unavailable"}`)
+        .join(" • ");
+  return {
+    visible: true,
+    enabled,
+    availableCount,
+    totalCount,
+    usedCount,
+    tooltip,
+    actions,
+  };
+}
+
+export interface StartingDownStandUpBlockInfo {
+  blocked: boolean;
+  bearerCode: string | null;
+  badgeText: string | null;
+  reason: string | null;
+}
+
+/**
+ * Evaluates whether a `Down` unit beginning its Activation is pinned from standing up
+ * (e.g. opposing `Standard of Mammon` `Kneel Before Me` within `≤1"`).
+ */
+export function evaluateStartingDownStandUpBlock(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  unitId: string
+): StartingDownStandUpBlockInfo {
+  const profile =
+    state.rosters.south.profiles.find((p) => p.id === unitId) ??
+    state.rosters.north.profiles.find((p) => p.id === unitId);
+  const uState = state.units[unitId];
+  if (!profile || !uState) {
+    return {
+      blocked: false,
+      bearerCode: null,
+      badgeText: null,
+      reason: null,
+    };
+  }
+  const mammonBearer = findOpposingStandardOfMammonBearer(
+    state,
+    ruleset,
+    profile,
+    uState
+  );
+  if (mammonBearer) {
+    return {
+      blocked: true,
+      bearerCode: mammonBearer.code,
+      badgeText: '⛔ Pinned Down — Kneel Before Me (Standard of Mammon ≤1")',
+      reason: `Cannot stand up while within 1" of [${mammonBearer.code}] carrying the Standard of Mammon (Kneel Before Me).`,
+    };
+  }
+  return {
+    blocked: false,
+    bearerCode: null,
+    badgeText: null,
+    reason: null,
+  };
+}
+
 export interface ActivationBarCallbacks {
   onToast: (message: string, tone?: ToastTone) => void;
   onPanToUnit: (unitId: string) => void;
   isClimbPromptOpen: () => boolean;
   isCombatPanelShowingTaedium?: (unitId: string) => boolean;
+  isSpecialActionsOpen?: (unitId: string) => boolean;
   mountEl?: HTMLElement;
   aiPreviewCache?: MemoizedAiPreviewCache;
   onConfirmBotAction?: () => void;
@@ -217,6 +358,7 @@ export interface ActivationBarCallbacks {
       sinDeductions?: { unitId: string; amount: number }[];
     }
   ) => void;
+  onOpenSpecialActions?: (unitId: string) => void;
   onOpenDangerousTerrainPrompt?: (
     unitId: string,
     hazard: {
@@ -1906,6 +2048,12 @@ export class ActivationBar {
         profile,
         ruleset.catalog
       );
+      const pinBlock = evaluateStartingDownStandUpBlock(
+        state,
+        ruleset,
+        profile.id
+      );
+      const overrideOn = this.store.getRefereeOverride();
       const fullMove = computeStandardMoveAllowance(
         profile,
         false,
@@ -1930,30 +2078,55 @@ export class ActivationBar {
         false,
         state
       );
+      const standHalfDisabled = pinBlock.blocked;
+      const standFreeDisabled = pinBlock.blocked && !overrideOn;
+      const standFreeLabel =
+        pinBlock.blocked && overrideOn
+          ? "🔓 Override Stand Up"
+          : freeStandInnate
+          ? `Free Stand Up (${fullMove}")`
+          : "Free Stand Up";
       stripParts.push(`
-        <div class="act-down-prompt">
+        <div class="act-down-prompt ${pinBlock.blocked ? "is-pinned-down" : ""}">
           <span>⬇ <strong>STARTING DOWN:</strong></span>
+          ${
+            pinBlock.blocked && pinBlock.badgeText
+              ? `<span class="act-risky-pill act-down-pin-pill" title="${escapeHtml(
+                  pinBlock.reason ?? pinBlock.badgeText
+                )}">${escapeHtml(pinBlock.badgeText)}</span>`
+              : ""
+          }
           ${
             freeStandInnate
               ? ""
-              : `<button type="button" id="act-stand-half" class="mini-btn primary-mini" title="Clears Down and halves Move (${halfMove}&quot;), Retreat, Dash (${halfDash}&quot;), and Charge total for this Activation">
+              : `<button type="button" id="act-stand-half" class="mini-btn ${
+                  pinBlock.blocked ? "" : "primary-mini"
+                }" ${standHalfDisabled ? "disabled" : ""} title="${escapeHtml(
+                  pinBlock.blocked
+                    ? pinBlock.reason ?? "Standing up is blocked."
+                    : `Clears Down and halves Move (${halfMove}"), Retreat, Dash (${halfDash}"), and Charge total for this Activation`
+                )}">
                   Stand Up (½ Move: ${halfMove}")
                 </button>`
           }
           <button type="button" id="act-stand-free" class="mini-btn ${
-            freeStandInnate ? "primary-mini" : ""
-          }" title="Clears Down without halving Move (${
-            freeStandInnate
-              ? "Relentless / Nimble innate 100% Stand-Up"
-              : "Skill / Castigator / Effect"
-          })">
-            ${
+            !pinBlock.blocked && freeStandInnate ? "primary-mini" : ""
+          }" ${standFreeDisabled ? "disabled" : ""} title="${escapeHtml(
+        pinBlock.blocked
+          ? overrideOn
+            ? `Referee Override: Stand Up despite ${pinBlock.badgeText ?? "Pin"}`
+            : pinBlock.reason ?? "Standing up is blocked."
+          : `Clears Down without halving Move (${
               freeStandInnate
-                ? `Free Stand Up (${fullMove}")`
-                : "Free Stand Up"
-            }
+                ? "Relentless / Nimble innate 100% Stand-Up"
+                : "Skill / Castigator / Effect"
+            })`
+      )}">
+            ${standFreeLabel}
           </button>
-          <button type="button" id="act-stay-down" class="mini-btn" title="Remain Down (0&quot; Move allowance, −1 DICE on Action rolls)">
+          <button type="button" id="act-stay-down" class="mini-btn ${
+            pinBlock.blocked ? "primary-mini" : ""
+          }" title="Remain Down (0&quot; Move allowance, −1 DICE on Action rolls)">
             Stay Down (0")
           </button>
         </div>
@@ -2008,14 +2181,7 @@ export class ActivationBar {
           </div>
         `);
       } else {
-        const actionWord =
-          stagedMove.dragMode === "dash"
-            ? "Dash"
-            : stagedMove.dragMode === "charge"
-            ? "Charge"
-            : stagedMove.dragMode === "retreat"
-            ? "Retreat"
-            : "Move";
+        const actionWord = resolveStagedMoveActionWord(stagedMove);
         const stopDist = stagedEval
           ? stagedEval.clampedEffectiveDist.toFixed(1)
           : stagedMove.maxMoveInches.toFixed(1);
@@ -2399,6 +2565,68 @@ export class ActivationBar {
       ),
     });
 
+    const showSpellBtn = shouldShowActivationSpellButton(econ);
+    const spellBtnHtml = showSpellBtn
+      ? `
+          <button
+            type="button"
+            id="act-btn-spell"
+            class="act-btn ${
+              this.openPopover === "spell"
+                ? "active"
+                : act.spellsCastIds.length > 0
+                ? "passed"
+                : ""
+            }"
+            ${!econ.castSpellStatus.enabled ? "disabled" : ""}
+            title="${escapeHtml(
+              econ.castSpellStatus.reason ??
+                "Cast Goetic Spell & spend Sin markers"
+            )}"
+          >
+            ✦ Spell${
+              act.spellsCastIds.length > 0
+                ? ` (${act.spellsCastIds.length})`
+                : ""
+            }
+          </button>
+        `
+      : "";
+
+    const specialBtnState = evaluateSpecialActionsButtonState(
+      state,
+      ruleset,
+      profile.id
+    );
+    const specialOpenNow = Boolean(
+      this.callbacks.isSpecialActionsOpen?.(profile.id)
+    );
+    const specialActionsBtnHtml = specialBtnState.visible
+      ? `
+          <button
+            type="button"
+            id="act-btn-special-actions"
+            class="act-btn act-special-btn ${
+              specialOpenNow
+                ? "active"
+                : specialBtnState.usedCount > 0 && !specialBtnState.enabled
+                ? "passed"
+                : ""
+            }"
+            ${!specialBtnState.enabled ? "disabled" : ""}
+            title="${escapeHtml(specialBtnState.tooltip)}"
+          >
+            ★ Actions${
+              specialBtnState.availableCount > 0
+                ? ` (${specialBtnState.availableCount})`
+                : specialBtnState.usedCount > 0
+                ? " ✓"
+                : ""
+            }
+          </button>
+        `
+      : "";
+
     const taediumBtnHtml =
       econ.taediumStatus.visible && !suppressDuplicateTaedium
         ? `
@@ -2554,39 +2782,14 @@ export class ActivationBar {
             class="act-btn ${act.fightUsed ? "passed" : ""}"
             ${!econ.fightStatus.enabled ? "disabled" : ""}
             title="${escapeHtml(
-              econ.fightStatus.reason ??
-                (econ.canTortureFriendly && !econ.isEngaged
-                  ? 'Torture ACTION (Friendly non-DEMONIC ≤1" via Torture Instrument)'
-                  : econ.canTortureFriendly
-                  ? 'Fight (Enemy ≤1") or Torture ACTION (Friendly non-DEMONIC ≤1")'
-                  : 'Log Melee Fight Action (≤1" enemy)')
+              econ.fightStatus.reason ?? 'Log Melee Fight Action (≤1" enemy)'
             )}"
           >
             🗡 Fight${act.fightUsed ? " ✓" : ""}
           </button>
 
-          <button
-            type="button"
-            id="act-btn-spell"
-            class="act-btn ${
-              this.openPopover === "spell"
-                ? "active"
-                : act.spellsCastIds.length > 0
-                ? "passed"
-                : ""
-            }"
-            ${!econ.castSpellStatus.enabled ? "disabled" : ""}
-            title="${escapeHtml(
-              econ.castSpellStatus.reason ??
-                "Cast Goetic Spell & spend Sin markers"
-            )}"
-          >
-            ✦ Spell${
-              act.spellsCastIds.length > 0
-                ? ` (${act.spellsCastIds.length})`
-                : ""
-            }
-          </button>
+          ${spellBtnHtml}
+          ${specialActionsBtnHtml}
 
           ${lhpBtnHtml}
           ${taediumBtnHtml}
@@ -2679,6 +2882,18 @@ export class ActivationBar {
     this.rootEl
       .querySelector<HTMLButtonElement>("#act-stand-half")
       ?.addEventListener("click", () => {
+        const pinBlock = evaluateStartingDownStandUpBlock(
+          state,
+          ruleset,
+          profile.id
+        );
+        if (pinBlock.blocked) {
+          this.callbacks.onToast(
+            pinBlock.reason ?? "Standing up is blocked.",
+            "error"
+          );
+          return;
+        }
         this.store.dismissUnpinnedLoS();
         this.store.resolveActivationDownStand("stood_half", {
           moveAllowanceInches: computeStandardMoveAllowance(
@@ -2703,6 +2918,18 @@ export class ActivationBar {
     this.rootEl
       .querySelector<HTMLButtonElement>("#act-stand-free")
       ?.addEventListener("click", () => {
+        const pinBlock = evaluateStartingDownStandUpBlock(
+          state,
+          ruleset,
+          profile.id
+        );
+        if (pinBlock.blocked && !this.store.getRefereeOverride()) {
+          this.callbacks.onToast(
+            pinBlock.reason ?? "Standing up is blocked.",
+            "error"
+          );
+          return;
+        }
         this.store.dismissUnpinnedLoS();
         this.store.resolveActivationDownStand("stood_free", {
           moveAllowanceInches: computeStandardMoveAllowance(
@@ -2845,6 +3072,44 @@ export class ActivationBar {
     this.rootEl
       .querySelector<HTMLButtonElement>("#act-staged-confirm")
       ?.addEventListener("click", () => {
+        const stagedNow = this.store.getStagedMove();
+        const stateNow = this.store.getState();
+        const actNow = stateNow.activeActivation;
+        if (
+          stagedNow &&
+          actNow &&
+          actNow.unitId === stagedNow.unitId &&
+          actNow.movementSlot === null &&
+          actNow.activeDragMode !== "retreat" &&
+          canAutoStageRetreatForEngagedUnit(
+            stateNow,
+            this.store.getRuleset(),
+            stagedNow.unitId
+          )
+        ) {
+          const evalNow = evaluateStagedMoveGhost({
+            store: this.store,
+            staged: stagedNow,
+            shiftBypass: false,
+          });
+          const destKind = evalNow
+            ? classifyEngagedMoveDestination(
+                stateNow,
+                this.store.getRuleset(),
+                stagedNow.unitId,
+                evalNow.landingPos,
+                evalNow.landingZ,
+                stagedNow.desiredRot,
+                stagedNow.initialEngagedEnemyIds
+              )
+            : "invalid";
+          if (destKind === "retreat") {
+            this.store.updateActiveActivation(
+              { activeDragMode: "retreat" },
+              { commit: false }
+            );
+          }
+        }
         this.callbacks.onConfirmStagedMove?.();
       });
 
@@ -2852,6 +3117,17 @@ export class ActivationBar {
       .querySelector<HTMLButtonElement>("#act-staged-cancel")
       ?.addEventListener("click", () => {
         this.callbacks.onCancelStagedMove?.();
+        const actAfter = this.store.getState().activeActivation;
+        if (
+          actAfter &&
+          actAfter.movementSlot === null &&
+          actAfter.activeDragMode === "retreat"
+        ) {
+          this.store.updateActiveActivation(
+            { activeDragMode: "idle" },
+            { commit: false }
+          );
+        }
       });
 
     this.rootEl
@@ -3133,6 +3409,14 @@ export class ActivationBar {
         } else {
           this.openSpellPopover(profile.id);
         }
+      });
+
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#act-btn-special-actions")
+      ?.addEventListener("click", () => {
+        this.store.dismissUnpinnedLoS();
+        this.openPopover = null;
+        this.callbacks.onOpenSpecialActions?.(profile.id);
       });
 
     this.rootEl

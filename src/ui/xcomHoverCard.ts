@@ -670,6 +670,14 @@ export class XcomHoverCard {
         `<span class="xcom-mod-pill warn">⚡ Taedium +${preview.taediumSinGain} Sin (RISKY)</span>`
       );
     }
+    if (
+      action.isRangedAttack &&
+      legality.isLongRange &&
+      !action.isOphidianRifle &&
+      (preview.effectiveIgnoreLongRange || action.parsed.hasIgnoreLongRange)
+    ) {
+      pills.push(`<span class="xcom-mod-pill pos">Ignore Long Range</span>`);
+    }
     if (action.parsed.blastRadiusInches > 0) {
       pills.push(
         `<span class="xcom-mod-pill warn">BLAST ${action.parsed.blastRadiusInches}"</span>`
@@ -730,8 +738,25 @@ export class XcomHoverCard {
     }
 
     if (effectiveDefense) {
+      if (effectiveDefense.meltArmourActive) {
+        pills.push(`<span class="xcom-mod-pill pos">Melt Armour (Set 6)</span>`);
+      }
+      if (effectiveDefense.infernalStrikeDeadly) {
+        pills.push(
+          `<span class="xcom-mod-pill pos">Infernal Strike (DEADLY 3D6)</span>`
+        );
+      }
+      if (effectiveDefense.infernalBombDuckApplied) {
+        pills.push(`<span class="xcom-mod-pill neg">Duck (-1 InjD)</span>`);
+      }
       for (const im of effectiveDefense.injuryModifiers) {
         if (activeTarget && im.label === "Manual Injury Dice") continue;
+        if (
+          effectiveDefense.infernalBombDuckApplied &&
+          /^duck\b/i.test(im.label)
+        ) {
+          continue;
+        }
         const cls = im.value > 0 ? "pos" : "neg";
         pills.push(
           `<span class="xcom-mod-pill ${cls}">${escapeHtml(

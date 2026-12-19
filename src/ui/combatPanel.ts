@@ -11,6 +11,8 @@ import {
   collectMatchStateUnitLoSOccluders,
   computeLoS25D,
   computeUnitToPointLoS25D,
+  distance2D,
+  getBaseRadiiInches,
   isUnitNonBlocking,
 } from "../engine/geometry";
 import type { EngineStore } from "../engine/state";
@@ -18,21 +20,29 @@ import type {
   CombatActionMenuGroup,
   CombatActionMode,
   CombatTargetingState,
+  MatchState,
   Point2D,
+  RulesetConstants,
 } from "../engine/types";
 import {
+  applyMatchAction,
   buildAffectedTargetInjuryPreviews,
   buildCombatPreviewContext,
   clampOverindulgenceEnemyBloodSpend,
+  collectGroundPointLoSOccluders,
   executeCombatSubAttack,
   extractUnitCombatActions,
+  extractUnitSpecialActions,
   filterCombatActionsForMenuGroup,
   getBlackGrailBloodbathDiscount,
   getEligibleSinDonors,
   getOpponentSpendableSuccessRollMax,
   getTargetInjuryMarkerPool,
+  isUnitCurrentlyHiddenOrFaded,
+  previewUnitSpecialActionRoll,
   sideHasOverindulgence,
   sinAllocationMapToDeductions,
+  unitHasUnholyTrinket,
   type AffectedTargetInjuryPreview,
   type CombatAttackToggles,
   type CombatPreviewContext,
@@ -40,6 +50,8 @@ import {
   type PerTargetInjuryDecision,
   type PerTargetInjuryModifiers,
   type UnitCombatActionOption,
+  type UnitSpecialActionKey,
+  type UnitSpecialActionOption,
 } from "../rulesets/v1_0";
 import type { ToastTone } from "./rightSidebar";
 import { makeDraggable, type DraggableController } from "./draggable";
@@ -180,6 +192,8 @@ function parseManualDiceCsv(raw: string): number[] | null {
   return nums.length > 0 ? nums : null;
 }
 
+export const BLAST_GROUND_INNER_CORE_SNAP_RATIO = 0.55;
+
 export function shouldDefaultGroundTargetMode(
   action: Pick<
     UnitCombatActionOption,
@@ -191,6 +205,66 @@ export function shouldDefaultGroundTargetMode(
       !action.isGrenade &&
       action.parsed.blastRadiusInches > 0
   );
+}
+
+/**
+ * Gentle inner-core snap for non-Grenade `BLAST` weapons/spells while `⊕ Ground` is active:
+ * when the pointer lands within `<= 0.55 * baseRadius` of a legal targetable enemy unit's center
+ * (torso core only — never outer rim `0.55..1.0 * baseRadius` or empty ground between bases),
+ * snaps to direct unit targeting so direct-hit rules (`Infernal Strike` DEADLY, 3-Sin `Burning Inferno`
+ * IGNORE ARMOUR) trigger naturally.
+ */
+export function findInnerCoreBlastSnapTargetUnitId(input: {
+  state: MatchState;
+  ruleset: RulesetConstants;
+  attackerId: string;
+  action: UnitCombatActionOption;
+  worldPoint: Point2D;
+}): string | null {
+  const { state, ruleset, attackerId, action, worldPoint } = input;
+  if (!action.allowGroundPointTarget || action.isGrenade) return null;
+
+  const attackerProfile =
+    state.rosters.south.profiles.find((p) => p.id === attackerId) ??
+    state.rosters.north.profiles.find((p) => p.id === attackerId);
+  if (!attackerProfile) return null;
+
+  const enemyProfiles =
+    attackerProfile.side === "south"
+      ? state.rosters.north.profiles
+      : state.rosters.south.profiles;
+
+  let bestUnitId: string | null = null;
+  let bestDist = Number.POSITIVE_INFINITY;
+
+  for (const enemy of enemyProfiles) {
+    const enemyState = state.units[enemy.id];
+    if (!enemyState || isUnitNonBlocking(enemyState, ruleset.statusFlags)) {
+      continue;
+    }
+    if (isUnitCurrentlyHiddenOrFaded(state, ruleset, enemy, enemyState)) {
+      continue;
+    }
+    const { rx, ry } = getBaseRadiiInches(enemy.base);
+    const baseRadius = Math.min(rx, ry);
+    const snapRadius = baseRadius * BLAST_GROUND_INNER_CORE_SNAP_RATIO;
+    const dist = distance2D(worldPoint, enemyState);
+    if (dist > snapRadius + 1e-6 || dist >= bestDist) continue;
+
+    const directPreview = buildCombatPreviewContext({
+      state,
+      ruleset,
+      attackerId,
+      action,
+      targetUnitId: enemy.id,
+    });
+    if (directPreview?.legality.legal) {
+      bestDist = dist;
+      bestUnitId = enemy.id;
+    }
+  }
+
+  return bestUnitId;
 }
 
 export interface CombatPanelCallbacks {
@@ -241,6 +315,20 @@ export class CombatPanel {
   private lastAttackSignature = "";
   private activeDeckUnitId: string | null = null;
   private lastAffectedTargetIds: string[] = [];
+
+  // Sibling `★ Actions` bottom resolver state
+  private specialActionsAttackerId: string | null = null;
+  private specialActionSelectedId: UnitSpecialActionKey | null = null;
+  private specialActionTargetId: string | null = null;
+  private specialActionTreatMode: "remove_blood" | "stand_up" = "remove_blood";
+  private specialActionBlessSpent = 0;
+  private specialActionBloodSpent = 0;
+  private specialActionManualMod = 0;
+  private specialActionManualDiceText = "";
+  private specialActionManualInjText = "";
+  private specialActionManualD3Text = "";
+  private specialActionShowManual = false;
+  private specialActionUseUnholyTrinket = false;
 
   constructor(
     canvasStageContainer: HTMLElement,
@@ -349,12 +437,103 @@ export class CombatPanel {
   }
 
   isOpen(): boolean {
-    return Boolean(this.store.getCombatTargeting());
+    return Boolean(
+      this.store.getCombatTargeting() || this.specialActionsAttackerId
+    );
+  }
+
+  isSpecialActionsOpenForUnit(unitId: string): boolean {
+    return this.specialActionsAttackerId === unitId;
   }
 
   close(): boolean {
-    if (!this.store.getCombatTargeting()) return false;
-    this.store.clearCombatTargeting();
+    const hadTargeting = Boolean(this.store.getCombatTargeting());
+    const hadSpecial = Boolean(this.specialActionsAttackerId);
+    if (!hadTargeting && !hadSpecial) return false;
+    this.specialActionsAttackerId = null;
+    this.specialActionSelectedId = null;
+    this.specialActionTargetId = null;
+    if (hadTargeting) {
+      this.store.clearCombatTargeting();
+    } else {
+      this.render();
+      this.callbacks.onTogglesChanged?.();
+    }
+    return true;
+  }
+
+  /**
+   * Opens the horizontal bottom `★ Actions` resolver for `attackerId` (Torture ACTION +
+   * all scripted M5D–M5H unit special ACTIONs).
+   */
+  openSpecialActionsForUnit(
+    attackerId: string,
+    preferredActionId?: UnitSpecialActionKey
+  ): boolean {
+    const state = this.store.getState();
+    const ruleset = this.store.getRuleset();
+    const options = extractUnitSpecialActions(state, ruleset, attackerId);
+    if (options.length === 0) {
+      this.callbacks.onToast(
+        "No special ACTIONs available on this unit.",
+        "error"
+      );
+      return false;
+    }
+
+    const chosen =
+      (preferredActionId
+        ? options.find((o) => o.actionId === preferredActionId)
+        : undefined) ??
+      options.find((o) => o.enabled) ??
+      options[0];
+
+    this.specialActionsAttackerId = attackerId;
+    this.specialActionSelectedId = chosen.actionId;
+    this.specialActionTargetId = chosen.legalTargets[0]?.unitId ?? null;
+    this.specialActionTreatMode =
+      chosen.legalTargets[0]?.isDown && (chosen.legalTargets[0]?.blood ?? 0) === 0
+        ? "stand_up"
+        : "remove_blood";
+    this.specialActionBlessSpent = 0;
+    this.specialActionBloodSpent = 0;
+    this.specialActionManualMod = 0;
+    this.specialActionManualDiceText = "";
+    this.specialActionManualInjText = "";
+    this.specialActionManualD3Text = "";
+    this.specialActionShowManual = false;
+    this.specialActionUseUnholyTrinket = false;
+
+    if (chosen.dispatchKind === "combat_torture") {
+      const combatActs = extractUnitCombatActions(state, ruleset, attackerId, {
+        ignoreActivationLocks: state.activeActivation?.unitId !== attackerId,
+      });
+      const tortureAct = combatActs.find((a) => a.actionMode === "torture");
+      if (tortureAct) {
+        this.resetTogglesForNewAction();
+        this.store.setCombatTargeting({
+          attackerId,
+          actionMode: "torture",
+          actionKey: tortureAct.actionKey,
+          menuGroup: "all",
+          isOffHand: false,
+          groundTargetMode: false,
+          lockedTargetUnitId: chosen.legalTargets[0]?.unitId ?? null,
+          lockedTargetPoint: null,
+          lockedExtraTargetIds: [],
+          subAttackIndex: 1,
+          subAttackTotal: 1,
+        });
+        this.callbacks.onTogglesChanged?.();
+        return true;
+      }
+    }
+
+    if (this.store.getCombatTargeting()) {
+      this.store.clearCombatTargeting();
+    }
+    this.render();
+    this.callbacks.onTogglesChanged?.();
     return true;
   }
 
@@ -372,6 +551,12 @@ export class CombatPanel {
       sinDeductions?: { unitId: string; amount: number }[];
     }
   ): boolean {
+    if (opts?.preferredMode === "torture") {
+      return this.openSpecialActionsForUnit(attackerId, "torture");
+    }
+    this.specialActionsAttackerId = null;
+    this.specialActionSelectedId = null;
+    this.specialActionTargetId = null;
     const state = this.store.getState();
     const ruleset = this.store.getRuleset();
     const allActions = extractUnitCombatActions(state, ruleset, attackerId, {
@@ -382,7 +567,7 @@ export class CombatPanel {
       ? "free_strike"
       : opts?.preferredMode === "shoot"
       ? "shoot"
-      : opts?.preferredMode === "fight" || opts?.preferredMode === "torture"
+      : opts?.preferredMode === "fight"
       ? "fight"
       : opts?.preferredMode === "spell"
       ? "spell"
@@ -393,7 +578,7 @@ export class CombatPanel {
         menuGroup === "shoot"
           ? "No ranged Shoot weapons available on this unit."
           : menuGroup === "fight"
-          ? "No Fight or Torture actions available on this unit."
+          ? "No Fight melee weapons available on this unit."
           : "No combat actions available on this unit.",
         "error"
       );
@@ -405,21 +590,10 @@ export class CombatPanel {
       chosen = actions.find((a) => a.actionKey === opts.actionKey);
     }
     if (!chosen && opts?.preferredMode) {
-      if (menuGroup === "fight") {
-        chosen =
-          actions.find(
-            (a) =>
-              (a.actionMode === "fight" || a.actionMode === "torture") &&
-              a.enabled
-          ) ??
-          actions.find((a) => a.actionMode === opts.preferredMode) ??
-          actions[0];
-      } else {
-        chosen =
-          actions.find(
-            (a) => a.actionMode === opts.preferredMode && a.enabled
-          ) ?? actions.find((a) => a.actionMode === opts.preferredMode);
-      }
+      chosen =
+        actions.find(
+          (a) => a.actionMode === opts.preferredMode && a.enabled
+        ) ?? actions.find((a) => a.actionMode === opts.preferredMode);
     }
     if (!chosen) {
       chosen = actions.find((a) => a.enabled) ?? actions[0];
@@ -646,15 +820,26 @@ export class CombatPanel {
         !action.isGrenade &&
         cursorWorld
       ) {
-        targetPoint = {
-          x: cursorWorld.x,
-          y: cursorWorld.y,
-          z: resolveGroundPointElevationZ(
-            cursorWorld,
-            state.terrain,
-            ruleset.los
-          ),
-        };
+        const innerSnapUnitId = findInnerCoreBlastSnapTargetUnitId({
+          state,
+          ruleset,
+          attackerId: ct.attackerId,
+          action,
+          worldPoint: cursorWorld,
+        });
+        if (innerSnapUnitId) {
+          targetUnitId = innerSnapUnitId;
+        } else {
+          targetPoint = {
+            x: cursorWorld.x,
+            y: cursorWorld.y,
+            z: resolveGroundPointElevationZ(
+              cursorWorld,
+              state.terrain,
+              ruleset.los
+            ),
+          };
+        }
       } else if (hoveredUnitId && hoveredUnitId !== ct.attackerId) {
         targetUnitId = hoveredUnitId;
       } else if (
@@ -763,9 +948,10 @@ export class CombatPanel {
         terrain: state.terrain,
         statusFlags: ruleset.statusFlags,
         infiniteHeightTags: ruleset.los?.infiniteHeightTags,
-        unitOccluders: collectMatchStateUnitLoSOccluders(
+        unitOccluders: collectGroundPointLoSOccluders(
           state,
           ruleset.statusFlags,
+          preview.targetPoint,
           [atkProfile.id]
         ),
       });
@@ -890,13 +1076,33 @@ export class CombatPanel {
       ? this.store.findUnitProfile(picked.unitId)
       : undefined;
 
-    // Ground-target mode (non-Grenade BLAST): board clicks immediately place/update ground AoEs
-    // without magnetically snapping to unit bases.
+    // Ground-target mode (non-Grenade BLAST): inner torso core (`<= 0.55 * baseRadius`) of a legal
+    // enemy unit gently snaps to direct unit targeting (toggling `⊕ Ground` off so direct-hit rules
+    // like `Infernal Strike` DEADLY / 3-Sin `Burning Inferno` IGNORE ARMOUR trigger naturally);
+    // outer base rim (`0.55..1.0 * baseRadius`) and open ground lock a 1mm ground point.
     if (
       action.allowGroundPointTarget &&
       !action.isGrenade &&
       ct.groundTargetMode
     ) {
+      const innerSnapUnitId = findInnerCoreBlastSnapTargetUnitId({
+        state,
+        ruleset,
+        attackerId: ct.attackerId,
+        action,
+        worldPoint: picked.worldPoint,
+      });
+      if (innerSnapUnitId) {
+        this.activeDeckUnitId = innerSnapUnitId;
+        this.store.patchCombatTargeting({
+          groundTargetMode: false,
+          lockedTargetUnitId: innerSnapUnitId,
+          lockedTargetPoint: null,
+          lockedExtraTargetIds: [],
+        });
+        this.callbacks.onFocusRequested?.();
+        return true;
+      }
       const z = resolveGroundPointElevationZ(
         picked.worldPoint,
         state.terrain,
@@ -1203,6 +1409,12 @@ export class CombatPanel {
       Boolean(action.isSubmachineGun) &&
       Boolean(state.activeActivation?.shootUsed) &&
       subIdx === 1;
+    const hadPriorRealFightUsed = Boolean(
+      state.activeActivation?.fightUsed &&
+        (state.activeActivation.fightWeaponsUsed ?? []).some(
+          (w) => w !== "torture"
+        )
+    );
 
     // Commit this sub-attack immediately as ONE Undo snapshot (Fix #10!)
     this.store.commitCombatSubAttack({
@@ -1238,6 +1450,30 @@ export class CombatPanel {
       combatLogEntry: plan.combatLogEntry,
       rollLogEntries: plan.rollLogEntries,
     });
+
+    // Torture ACTION is a distinct named ACTION under ★ Actions, NOT a Fight ACTION:
+    // record `special_action:torture` and preserve `fightUsed` so a model can both Torture and Fight.
+    if (action.actionMode === "torture") {
+      this.store.applyMatchStateMutation(
+        (draft) => {
+          const act = draft.activeActivation;
+          if (!act || act.unitId !== ct.attackerId) return;
+          if (!act.appliedTriggers.includes("special_action:torture")) {
+            act.appliedTriggers.push("special_action:torture");
+          }
+          const nonTortureWeapons = (act.fightWeaponsUsed ?? []).filter(
+            (w) => w !== "torture"
+          );
+          act.fightWeaponsUsed = nonTortureWeapons;
+          if (nonTortureWeapons.length === 0 && !hadPriorRealFightUsed) {
+            act.fightUsed = false;
+          }
+        },
+        { commit: false }
+      );
+      this.specialActionsAttackerId = null;
+      this.specialActionSelectedId = null;
+    }
 
     // Clear one-shot manual dice text after each roll
     this.manualRedirectDieText = "";
@@ -1448,8 +1684,24 @@ export class CombatPanel {
   render(): void {
     this.renderHudCombatLog();
 
+    const state = this.store.getState();
+    const ruleset = this.store.getRuleset();
+    if (
+      this.specialActionsAttackerId &&
+      state.activeActivation?.unitId !== this.specialActionsAttackerId
+    ) {
+      this.specialActionsAttackerId = null;
+      this.specialActionSelectedId = null;
+      this.specialActionTargetId = null;
+    }
+
     const ct = this.store.getCombatTargeting();
     if (!ct) {
+      if (this.specialActionsAttackerId) {
+        this.showingTaediumUnitId = null;
+        this.renderSpecialActionsBar();
+        return;
+      }
       this.showingTaediumUnitId = null;
       this.panelEl.classList.add("hidden");
       this.lastAttackSignature = "";
@@ -1461,8 +1713,6 @@ export class CombatPanel {
       return;
     }
 
-    const state = this.store.getState();
-    const ruleset = this.store.getRuleset();
     const attacker = this.store.findUnitProfile(ct.attackerId);
     const atkState = state.units[ct.attackerId];
     if (!attacker || !atkState) {
@@ -1732,9 +1982,30 @@ export class CombatPanel {
     const subIdx = ct.subAttackIndex ?? 1;
 
     // Collapse separate Burning Inferno (1/2/3 Sin) entries into one clean synced dropdown option
+    const isSpecialTortureSession =
+      this.specialActionsAttackerId === ct.attackerId &&
+      ct.actionMode === "torture";
+    const specialSessionOptions = isSpecialTortureSession
+      ? extractUnitSpecialActions(state, ruleset, ct.attackerId)
+      : [];
     const burningInfernoActions = allActions.filter((a) => a.isBurningInferno);
     let emittedBurningInfernoOption = false;
-    const actionOptionsHtml = allActions
+    const actionOptionsHtml = isSpecialTortureSession
+      ? specialSessionOptions
+          .map(
+            (opt) =>
+              `<option value="special:${escapeHtml(opt.actionId)}" ${
+                opt.actionId === "torture" ? "selected" : ""
+              }>${escapeHtml(opt.dropdownLabel)}${
+                opt.usedThisActivation
+                  ? " [Used]"
+                  : !opt.enabled && opt.lockReason
+                  ? ` [${escapeHtml(opt.lockReason)}]`
+                  : ""
+              }</option>`
+          )
+          .join("")
+      : allActions
       .map((a) => {
         if (a.isBurningInferno) {
           if (emittedBurningInfernoOption) return "";
@@ -2929,6 +3200,13 @@ export class CombatPanel {
       .querySelector<HTMLSelectElement>("#cbt-action-select")
       ?.addEventListener("change", (e) => {
         const nextKey = (e.target as HTMLSelectElement).value;
+        if (nextKey.startsWith("special:")) {
+          const nextSpecialId = nextKey.slice(
+            "special:".length
+          ) as UnitSpecialActionKey;
+          this.openSpecialActionsForUnit(ct.attackerId, nextSpecialId);
+          return;
+        }
         const state = this.store.getState();
         const ruleset = this.store.getRuleset();
         const ignoreLocks = state.activeActivation?.unitId !== ct.attackerId;
@@ -3437,5 +3715,579 @@ export class CombatPanel {
     this.panelEl
       .querySelector<HTMLButtonElement>("#cbt-execute-btn")
       ?.addEventListener("click", () => this.handleResolveAttack());
+  }
+
+  private renderSpecialActionsBar(): void {
+    const attackerId = this.specialActionsAttackerId;
+    if (!attackerId) {
+      this.panelEl.classList.add("hidden");
+      return;
+    }
+    const state = this.store.getState();
+    const ruleset = this.store.getRuleset();
+    const attacker = this.store.findUnitProfile(attackerId);
+    const atkState = state.units[attackerId];
+    if (!attacker || !atkState || isUnitNonBlocking(atkState, ruleset.statusFlags)) {
+      this.specialActionsAttackerId = null;
+      this.panelEl.classList.add("hidden");
+      return;
+    }
+
+    const options = extractUnitSpecialActions(state, ruleset, attackerId);
+    if (options.length === 0) {
+      this.specialActionsAttackerId = null;
+      this.panelEl.classList.add("hidden");
+      return;
+    }
+
+    const chosen: UnitSpecialActionOption =
+      options.find((o) => o.actionId === this.specialActionSelectedId) ??
+      options.find((o) => o.enabled) ??
+      options[0];
+    this.specialActionSelectedId = chosen.actionId;
+
+    if (chosen.dispatchKind === "combat_torture") {
+      this.openSpecialActionsForUnit(attackerId, "torture");
+      return;
+    }
+
+    if (
+      chosen.targetKind !== "self" &&
+      (!this.specialActionTargetId ||
+        !chosen.legalTargets.some((t) => t.unitId === this.specialActionTargetId))
+    ) {
+      this.specialActionTargetId = chosen.legalTargets[0]?.unitId ?? null;
+    }
+    if (chosen.targetKind === "self") {
+      this.specialActionTargetId = null;
+    }
+
+    const selectedTarget = this.specialActionTargetId
+      ? chosen.legalTargets.find((t) => t.unitId === this.specialActionTargetId) ??
+        null
+      : null;
+
+    const atkBlessMax = atkState.markers.blessing ?? 0;
+    const atkBloodMax = getOpponentSpendableSuccessRollMax(
+      attacker,
+      atkState,
+      ruleset.catalog
+    );
+    this.specialActionBlessSpent = Math.max(
+      0,
+      Math.min(atkBlessMax, this.specialActionBlessSpent)
+    );
+    this.specialActionBloodSpent = Math.max(
+      0,
+      Math.min(atkBloodMax, this.specialActionBloodSpent)
+    );
+    this.specialActionManualMod = Math.max(
+      -6,
+      Math.min(6, this.specialActionManualMod)
+    );
+
+    const preview = previewUnitSpecialActionRoll({
+      state,
+      ruleset,
+      unitId: attackerId,
+      option: chosen,
+      targetUnitId: this.specialActionTargetId,
+      attackerBlessingSpent: this.specialActionBlessSpent,
+      attackerBloodSpentByOpponent: this.specialActionBloodSpent,
+      manualActionDiceMod: this.specialActionManualMod,
+    });
+
+    const sel = this.store.getSelection();
+    const isAttackerInspected =
+      sel?.kind === "unit" && sel.id === attacker.id;
+    const hasUnholyTrinket =
+      chosen.requiresRoll &&
+      chosen.isRisky &&
+      unitHasUnholyTrinket(attacker, atkState, ruleset.catalog);
+
+    const actionSelectOptionsHtml = options
+      .map(
+        (opt) =>
+          `<option value="${escapeHtml(opt.actionId)}" ${
+            opt.actionId === chosen.actionId ? "selected" : ""
+          }>${escapeHtml(opt.dropdownLabel)}${
+            opt.usedThisActivation
+              ? " [Used]"
+              : !opt.enabled && opt.lockReason
+              ? ` [${escapeHtml(opt.lockReason)}]`
+              : ""
+          }</option>`
+      )
+      .join("");
+
+    const targetControlHtml =
+      chosen.targetKind === "self"
+        ? `<span class="cbt-bar-status-pill is-info" title="${escapeHtml(
+            chosen.summary
+          )}">✦ Self / Aura</span>`
+        : chosen.legalTargets.length === 0
+        ? `<span class="cbt-bar-status-pill is-warn" title="${escapeHtml(
+            chosen.lockReason ?? "No legal targets in range"
+          )}">⛔ No Legal Target</span>`
+        : `
+          <select id="cbt-sp-target-select" class="field-input compact-select cbt-bar-target-select" title="Select legal target for ${escapeHtml(
+            chosen.name
+          )}">
+            ${chosen.legalTargets
+              .map(
+                (t) =>
+                  `<option value="${escapeHtml(t.unitId)}" ${
+                    t.unitId === this.specialActionTargetId ? "selected" : ""
+                  }>[${escapeHtml(t.code)}] ${escapeHtml(t.name)}${
+                    t.isSelf ? " (Self)" : ` (${t.gapInches.toFixed(1)}")`
+                  }${t.isDown ? " ↓" : ""}${
+                    t.blood > 0 ? ` 🩸${t.blood}` : ""
+                  }${
+                    chosen.actionId === "price_of_greed"
+                      ? ` [Arm ${t.armourFlat}]`
+                      : ""
+                  }</option>`
+              )
+              .join("")}
+          </select>
+        `;
+
+    const treatToggleHtml =
+      chosen.supportsTreatMode &&
+      selectedTarget &&
+      selectedTarget.isDown &&
+      !selectedTarget.isSelf
+        ? `<button type="button" id="cbt-sp-treat-mode" class="mini-chip active" title="Toggle Medi-kit Treat mode">🩹 Mode: ${
+            this.specialActionTreatMode === "stand_up"
+              ? "Stand Up"
+              : "Remove 1 Blood"
+          }</button>`
+        : "";
+
+    const oddsPills: string[] = [];
+    if (!chosen.enabled && chosen.lockReason) {
+      oddsPills.push(
+        `<span class="cbt-bar-status-pill is-warn" title="${escapeHtml(
+          chosen.lockReason
+        )}">⛔ ${escapeHtml(chosen.lockReason)}</span>`
+      );
+    } else if (!preview.requiresRoll) {
+      oddsPills.push(
+        `<span class="cbt-bar-status-pill is-good">✦ Auto-Apply (No Roll)</span>`
+      );
+    } else {
+      const modStr =
+        preview.effectiveDiceMod > 0
+          ? `+${preview.effectiveDiceMod}D`
+          : `${preview.effectiveDiceMod}D`;
+      oddsPills.push(
+        `<span class="cbt-bar-status-pill is-good" title="${escapeHtml(
+          preview.modifierBadges.join(" • ") || "Action Success Roll"
+        )}">🎲 ${modStr} • Hit ${formatOddsPercent(preview.hitProb)}${
+          preview.critProb > 0
+            ? ` • Crit ${formatOddsPercent(preview.critProb)}`
+            : ""
+        }</span>`
+      );
+      if (preview.riskyEndProb > 0) {
+        oddsPills.push(
+          `<span class="cbt-bar-status-pill is-caution" title="RISKY Action: failure ends Activation immediately">⚡ Risky End ${formatOddsPercent(
+            preview.riskyEndProb
+          )}</span>`
+        );
+      }
+      if (preview.priceOfGreedInjury) {
+        const pog = preview.priceOfGreedInjury;
+        oddsPills.push(
+          `<span class="cbt-bar-status-pill is-info" title="Price of Greed vs [${escapeHtml(
+            pog.targetCode
+          )}]: +${pog.normalBonusDice} InjD (+${pog.critBonusDice} on Crit), Armour ${
+            pog.armourFlat
+          }">💰 Down ${formatOddsPercent(pog.downProb)} • OoA ${formatOddsPercent(
+            pog.outOfActionProb
+          )}</span>`
+        );
+      }
+    }
+
+    const canExecute =
+      chosen.enabled &&
+      (chosen.targetKind === "self" || Boolean(this.specialActionTargetId));
+
+    const executeCtaText = chosen.requiresRoll
+      ? `🎲 Resolve ${escapeHtml(chosen.shortLabel)}`
+      : `✦ Apply ${escapeHtml(chosen.shortLabel)}`;
+
+    const row2Html = chosen.requiresRoll
+      ? `
+        <div class="cbt-bar-row cbt-bar-row-2">
+          <div class="cbt-bar-step-group">
+            <div class="cbt-bar-stepper-cell" title="Spend Attacker Blessing Markers (+1D each, max ${atkBlessMax})">
+              <span class="cbt-bar-lbl">Atk Bless <em>/${atkBlessMax}</em></span>
+              ${renderDarkStepperHtml({
+                id: "cbt-sp-bless",
+                min: 0,
+                max: atkBlessMax,
+                value: this.specialActionBlessSpent,
+              })}
+            </div>
+            <div class="cbt-bar-stepper-cell" title="Opponent spends Attacker Blood Markers (−1D each, max ${atkBloodMax})">
+              <span class="cbt-bar-lbl">Atk Blood <em>/${atkBloodMax}</em></span>
+              ${renderDarkStepperHtml({
+                id: "cbt-sp-blood",
+                min: 0,
+                max: atkBloodMax,
+                value: this.specialActionBloodSpent,
+              })}
+            </div>
+            <div class="cbt-bar-stepper-cell" title="Manual Action ±DICE">
+              <span class="cbt-bar-lbl">±ActD</span>
+              ${renderDarkStepperHtml({
+                id: "cbt-sp-mod",
+                min: -6,
+                max: 6,
+                value: this.specialActionManualMod,
+                title: "Manual Action ±DICE",
+              })}
+            </div>
+          </div>
+          ${
+            hasUnholyTrinket
+              ? `<button type="button" id="cbt-sp-trinket" class="mini-chip ${
+                  this.specialActionUseUnholyTrinket ? "active" : ""
+                }" title="Spend Unholy Trinket on Risky failure to keep Activation open">🧿 Unholy Trinket</button>`
+              : ""
+          }
+          <span class="rs-micro-hint">${escapeHtml(chosen.summary)}</span>
+        </div>
+      `
+      : `
+        <div class="cbt-bar-row cbt-bar-row-2">
+          <span class="rs-micro-hint">${escapeHtml(chosen.summary)}</span>
+        </div>
+      `;
+
+    const physStripHtml =
+      chosen.requiresRoll && this.specialActionShowManual
+        ? `
+          <div class="cbt-bar-substrip cbt-bar-phys-strip">
+            <span class="cbt-bar-lbl">🎲 Physical D6s</span>
+            <input type="text" id="cbt-sp-man-act" class="field-input compact-input cbt-bar-csv-input" placeholder="Action D6s (e.g. 5,4)" value="${escapeHtml(
+              this.specialActionManualDiceText
+            )}" />
+            ${
+              chosen.supportsInjuryRoll
+                ? `<input type="text" id="cbt-sp-man-inj" class="field-input compact-input cbt-bar-csv-input" placeholder="Injury D6s (e.g. 6,4)" value="${escapeHtml(
+                    this.specialActionManualInjText
+                  )}" />`
+                : ""
+            }
+            ${
+              chosen.supportsManualD3
+                ? `<input type="text" id="cbt-sp-man-d3" class="field-input compact-input cbt-num cbt-bar-red-input" placeholder="D3 (1-3)" value="${escapeHtml(
+                    this.specialActionManualD3Text
+                  )}" title="Optional physical D3 heal roll (1–3)" />`
+                : ""
+            }
+          </div>
+        `
+        : "";
+
+    this.panelEl.innerHTML = `
+      <div class="cbt-bar-row cbt-bar-row-1">
+        <button
+          type="button"
+          id="cbt-sp-focus-attacker"
+          class="act-code-badge clickable-unit-badge side-${attacker.side} ${
+      isAttackerInspected ? "is-inspected" : ""
+    }"
+          data-no-drag
+          title="Click to inspect [${escapeHtml(attacker.code)}] ${escapeHtml(
+      attacker.name
+    )} in Right Sidebar"
+        >★ ${escapeHtml(attacker.code)}</button>
+        <select id="cbt-sp-action-select" class="field-input compact-select cbt-bar-weapon-select" title="Choose Special ACTION">
+          ${actionSelectOptionsHtml}
+        </select>
+        <span class="cbt-bar-arrow" aria-hidden="true">→</span>
+        ${targetControlHtml}
+        ${treatToggleHtml}
+        ${oddsPills.join("")}
+        ${
+          chosen.requiresRoll
+            ? `<button type="button" id="cbt-sp-toggle-manual" class="mini-btn cbt-bar-phys-btn ${
+                this.specialActionShowManual ? "primary-mini" : ""
+              }" title="Enter physical tabletop D6 rolls manually">🎲 Physical Dice</button>`
+            : ""
+        }
+        <div class="cbt-bar-row1-right">
+          <button type="button" id="cbt-sp-execute-btn" class="action-btn dice-roll-btn compact-btn cbt-bar-cta" ${
+            !canExecute ? "disabled" : ""
+          }>${executeCtaText}</button>
+          <button type="button" id="cbt-sp-close-btn" class="mini-btn cbt-bar-close-btn" title="Close Actions Bar (Esc)">✕</button>
+        </div>
+      </div>
+      ${row2Html}
+      ${physStripHtml}
+    `;
+
+    this.panelEl.classList.remove("hidden");
+
+    // Bind special actions bar events
+    this.panelEl
+      .querySelector<HTMLButtonElement>("#cbt-sp-close-btn")
+      ?.addEventListener("click", () => this.close());
+
+    this.panelEl
+      .querySelector<HTMLButtonElement>("#cbt-sp-focus-attacker")
+      ?.addEventListener("click", () => {
+        this.store.selectEntity(
+          { kind: "unit", id: attackerId },
+          { forceFocus: true }
+        );
+      });
+
+    this.panelEl
+      .querySelector<HTMLSelectElement>("#cbt-sp-action-select")
+      ?.addEventListener("change", (e) => {
+        const nextId = (e.target as HTMLSelectElement)
+          .value as UnitSpecialActionKey;
+        this.openSpecialActionsForUnit(attackerId, nextId);
+      });
+
+    this.panelEl
+      .querySelector<HTMLSelectElement>("#cbt-sp-target-select")
+      ?.addEventListener("change", (e) => {
+        this.specialActionTargetId =
+          (e.target as HTMLSelectElement).value || null;
+        this.render();
+      });
+
+    this.panelEl
+      .querySelector<HTMLButtonElement>("#cbt-sp-treat-mode")
+      ?.addEventListener("click", () => {
+        this.specialActionTreatMode =
+          this.specialActionTreatMode === "stand_up"
+            ? "remove_blood"
+            : "stand_up";
+        this.render();
+      });
+
+    this.panelEl
+      .querySelector<HTMLButtonElement>("#cbt-sp-trinket")
+      ?.addEventListener("click", () => {
+        this.specialActionUseUnholyTrinket =
+          !this.specialActionUseUnholyTrinket;
+        this.render();
+      });
+
+    this.panelEl
+      .querySelector<HTMLButtonElement>("#cbt-sp-toggle-manual")
+      ?.addEventListener("click", () => {
+        this.specialActionShowManual = !this.specialActionShowManual;
+        this.render();
+      });
+
+    this.panelEl
+      .querySelector<HTMLInputElement>("#cbt-sp-bless")
+      ?.addEventListener("change", (e) => {
+        this.specialActionBlessSpent = Math.max(
+          0,
+          Math.min(
+            atkBlessMax,
+            Number.parseInt((e.target as HTMLInputElement).value, 10) || 0
+          )
+        );
+        this.render();
+      });
+    this.panelEl
+      .querySelector<HTMLInputElement>("#cbt-sp-blood")
+      ?.addEventListener("change", (e) => {
+        this.specialActionBloodSpent = Math.max(
+          0,
+          Math.min(
+            atkBloodMax,
+            Number.parseInt((e.target as HTMLInputElement).value, 10) || 0
+          )
+        );
+        this.render();
+      });
+    this.panelEl
+      .querySelector<HTMLInputElement>("#cbt-sp-mod")
+      ?.addEventListener("change", (e) => {
+        this.specialActionManualMod = Math.max(
+          -6,
+          Math.min(
+            6,
+            Number.parseInt((e.target as HTMLInputElement).value, 10) || 0
+          )
+        );
+        this.render();
+      });
+
+    this.panelEl
+      .querySelectorAll<HTMLButtonElement>(".cbt-step-arrow[data-stepper-target]")
+      .forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const targetId = btn.dataset.stepperTarget;
+          const dir = btn.dataset.stepperDir === "-1" ? -1 : 1;
+          if (!targetId) return;
+          const input = this.panelEl.querySelector<HTMLInputElement>(
+            `#${targetId}`
+          );
+          if (!input || input.disabled) return;
+          const min = readInputBoundAttr(input, "min");
+          const max = readInputBoundAttr(input, "max");
+          const step = readInputBoundAttr(input, "step");
+          const cur = Number.parseFloat(input.value);
+          const next = stepDarkStepperValue(
+            Number.isFinite(cur) ? cur : 0,
+            dir,
+            min,
+            max,
+            step
+          );
+          if (next === cur) return;
+          input.value = String(next);
+          input.dispatchEvent(new Event("change", { bubbles: true }));
+        });
+      });
+
+    this.panelEl
+      .querySelector<HTMLInputElement>("#cbt-sp-man-act")
+      ?.addEventListener("input", (e) => {
+        this.specialActionManualDiceText = (e.target as HTMLInputElement).value;
+      });
+    this.panelEl
+      .querySelector<HTMLInputElement>("#cbt-sp-man-inj")
+      ?.addEventListener("input", (e) => {
+        this.specialActionManualInjText = (e.target as HTMLInputElement).value;
+      });
+    this.panelEl
+      .querySelector<HTMLInputElement>("#cbt-sp-man-d3")
+      ?.addEventListener("input", (e) => {
+        this.specialActionManualD3Text = (e.target as HTMLInputElement).value;
+      });
+
+    this.panelEl
+      .querySelector<HTMLButtonElement>("#cbt-sp-execute-btn")
+      ?.addEventListener("click", () =>
+        this.executeSelectedSpecialAction(attacker.side, attackerId, chosen)
+      );
+  }
+
+  private executeSelectedSpecialAction(
+    side: "south" | "north",
+    attackerId: string,
+    chosen: UnitSpecialActionOption
+  ): void {
+    const state = this.store.getState();
+    const ruleset = this.store.getRuleset();
+
+    if (chosen.dispatchKind === "break_vessel") {
+      const res = applyMatchAction(
+        state,
+        { type: "break_vessel", side, unitId: attackerId },
+        ruleset
+      );
+      if (!res.ok) {
+        this.callbacks.onToast(`⛔ ${res.reason}`, "error");
+        return;
+      }
+      this.store.replaceMatchState(res.state);
+      this.specialActionsAttackerId = null;
+      this.specialActionSelectedId = null;
+      this.callbacks.onToast(`★ ${res.summary}`, "success");
+      this.render();
+      this.callbacks.onTogglesChanged?.();
+      return;
+    }
+
+    if (chosen.dispatchKind !== "unit_special_action") return;
+
+    const manualActionDice = this.specialActionShowManual
+      ? parseManualDiceCsv(this.specialActionManualDiceText)
+      : null;
+    const manualInjuryDice = this.specialActionShowManual
+      ? parseManualDiceCsv(this.specialActionManualInjText)
+      : null;
+    const parsedD3 = this.specialActionShowManual
+      ? Number.parseInt(this.specialActionManualD3Text.trim(), 10)
+      : Number.NaN;
+    const manualD3Roll =
+      Number.isFinite(parsedD3) && parsedD3 >= 1 && parsedD3 <= 3
+        ? parsedD3
+        : undefined;
+
+    const res = applyMatchAction(
+      state,
+      {
+        type: "unit_special_action",
+        side,
+        unitId: attackerId,
+        actionId: chosen.actionId as Exclude<
+          UnitSpecialActionKey,
+          "torture" | "break_vessel"
+        >,
+        ...(chosen.targetKind !== "self" && this.specialActionTargetId
+          ? { targetUnitId: this.specialActionTargetId }
+          : {}),
+        ...(chosen.supportsTreatMode
+          ? { treatMode: this.specialActionTreatMode }
+          : {}),
+        ...(this.specialActionBlessSpent > 0
+          ? { attackerBlessingSpent: this.specialActionBlessSpent }
+          : {}),
+        ...(this.specialActionBloodSpent > 0
+          ? { attackerBloodSpentByOpponent: this.specialActionBloodSpent }
+          : {}),
+        ...(this.specialActionManualMod !== 0
+          ? { manualActionDiceMod: this.specialActionManualMod }
+          : {}),
+        ...(manualActionDice ? { manualActionDice } : {}),
+        ...(manualInjuryDice ? { manualInjuryDice } : {}),
+        ...(manualD3Roll !== undefined ? { manualD3Roll } : {}),
+        ...(this.specialActionUseUnholyTrinket
+          ? { useUnholyTrinketOnFail: true }
+          : {}),
+      },
+      ruleset
+    );
+
+    if (!res.ok) {
+      this.callbacks.onToast(`⛔ ${res.reason}`, "error");
+      return;
+    }
+
+    this.store.replaceMatchState(res.state);
+    this.specialActionBlessSpent = 0;
+    this.specialActionBloodSpent = 0;
+    this.specialActionManualMod = 0;
+    this.specialActionManualDiceText = "";
+    this.specialActionManualInjText = "";
+    this.specialActionManualD3Text = "";
+    this.specialActionUseUnholyTrinket = false;
+
+    const remainingEnabled = extractUnitSpecialActions(
+      res.state,
+      ruleset,
+      attackerId
+    ).filter((o) => o.enabled);
+    if (
+      remainingEnabled.length === 0 ||
+      res.state.activeActivation?.unitId !== attackerId
+    ) {
+      this.specialActionsAttackerId = null;
+      this.specialActionSelectedId = null;
+      this.specialActionTargetId = null;
+    } else {
+      this.specialActionSelectedId = remainingEnabled[0].actionId;
+      this.specialActionTargetId =
+        remainingEnabled[0].legalTargets[0]?.unitId ?? null;
+    }
+
+    this.callbacks.onToast(`★ ${res.summary}`, "success");
+    this.render();
+    this.callbacks.onTogglesChanged?.();
   }
 }

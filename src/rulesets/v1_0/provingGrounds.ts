@@ -559,7 +559,7 @@ export function buildProvingGroundMatchState(
  * ========================================================================== */
 
 const SLOTH_6C_CHECKLIST: string[] = [
-  'Station 1 (SW • x~5", y~5"): Activate [YF] Torpor Lash-Fiend behind the L-Ruin → 🗡️ Fight → [TORTURE] Torture Instrument on [WR1] at 0.5" + Sloth Taedium Operandi.',
+  'Station 1 (SW • x~5", y~5"): Activate [YF] Torpor Lash-Fiend behind the L-Ruin → ★ Actions → Torture (Torture Instrument) on [WR1] at 0.5" + Sloth Taedium Operandi.',
   'Station 2 (W • x~10", y~10"): Activate [HL] Stalker of Lethe (2 Sin) → Left-Hand Path 10"–20" upfield onto -2" Sunken Trench floor (test rim rejection) or Stone Wall (>1" from [HT1]).',
   'Station 3 (Center • x~18", y~18"): Activate [PR] Lord of Acedia on +3.0" OBJ 1 roof → stage Charge down onto 2-Blood TOUGH [HP] for 🦅 Diving Charge & 🛡 STRIP TOUGH % + steppers.',
   'Station 4A (E • x~27", y~10"): Activate 0-Sin [HK] Sloth Witch-Knight behind partial wall → drag 0"–6"/6"–12" ghost for Move LoS (L) onto Cover [CH] & [DC] + Blood Magic Sin donor chips.',
@@ -618,7 +618,7 @@ function buildSloth6cBenchState(): MatchState {
       label: 'Station 2 Sunken Trench (-2.0" Floor)',
       presetId: "trench",
       floorZ: -2.0,
-      blockingZ: 0,
+      blockingZ: -2.0,
       tags: ["trench", "cover"],
       partRole: "trench_lane",
       points: makeProvingGroundRectPoints(7.0, 20.0, 13.0, 23.0),
@@ -877,7 +877,7 @@ function buildNewAntioch5fBenchState(): MatchState {
       label: 'Station 1 Engineer Trench (-2.0" Floor)',
       presetId: "trench",
       floorZ: -2.0,
-      blockingZ: 0,
+      blockingZ: -2.0,
       tags: ["trench", "cover"],
       partRole: "trench_lane",
       points: makeProvingGroundRectPoints(4.0, 11.0, 10.0, 14.0),
@@ -1340,7 +1340,7 @@ function buildHeretic5hBenchState(): MatchState {
       label: 'Station 1 Heretic Trench (-2.0" Floor)',
       presetId: "trench",
       floorZ: -2.0,
-      blockingZ: 0,
+      blockingZ: -2.0,
       tags: ["trench", "cover"],
       partRole: "trench_lane",
       points: makeProvingGroundRectPoints(3.5, 11.0, 9.5, 14.0),
@@ -1354,6 +1354,16 @@ function buildHeretic5hBenchState(): MatchState {
       tags: ["cover"],
       partRole: "cover",
       points: makeProvingGroundRectPoints(3.5, 16.3, 6.8, 16.8),
+    }),
+    makeProvingGroundCustomPiece({
+      id: "pg_h5h_st1_duck_cover_wall",
+      label: 'Station 1 Yeoman Duck Cover Wall (+0.75")',
+      presetId: "cover_wall",
+      floorZ: 0,
+      blockingZ: 0.75,
+      tags: ["cover"],
+      partRole: "cover",
+      points: makeProvingGroundRectPoints(3.8, 18.7, 7.2, 19.2),
     }),
     // Station 2 — +3.0" Elevated Roof for Artillery Witch Levitate & Infernal Bomb
     ...instantiateProvingGroundPrefab("ruin_l_corner", {
@@ -1583,7 +1593,7 @@ function buildHeretic5hBenchState(): MatchState {
       factionId: "fc_newantioch",
       equipmentIds: ["eq_boltactionrifle"],
       x: 5.0,
-      y: 17.5,
+      y: 19.7,
       z: 0,
       rot: 180,
     },

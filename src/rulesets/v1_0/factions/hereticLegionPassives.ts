@@ -895,6 +895,22 @@ export function checkHideOrFadeTerrainEligibility(
 }
 
 export const HIDDEN_STEALTH_FLAG = "hidden_stealth";
+export const FADED_STEALTH_FLAG = "faded_stealth";
+export const STEALTH_FLAGS: readonly string[] = [
+  HIDDEN_STEALTH_FLAG,
+  FADED_STEALTH_FLAG,
+];
+
+export function unitHasStealthFlag(
+  uState: Pick<UnitState, "flags"> | undefined | null
+): boolean {
+  if (!uState) return false;
+  return STEALTH_FLAGS.some((f) => uState.flags.includes(f));
+}
+
+export function stripStealthFlags(flags: readonly string[]): string[] {
+  return flags.filter((f) => !STEALTH_FLAGS.includes(f));
+}
 
 export function isUnitCurrentlyHiddenOrFaded(
   state: MatchState,
@@ -902,7 +918,14 @@ export function isUnitCurrentlyHiddenOrFaded(
   targetProfile: UnitProfile,
   targetState: UnitState
 ): boolean {
-  if (!targetState.flags.includes(HIDDEN_STEALTH_FLAG)) return false;
+  if (!unitHasStealthFlag(targetState)) return false;
+  // Auto-breaks if unit is Out of Action / non-blocking
+  if (
+    targetState.flags.includes("ooa") ||
+    ruleset.statusFlags.some((f) => f.nonBlocking && targetState.flags.includes(f.id))
+  ) {
+    return false;
+  }
   // Auto-breaks if any live enemy is within 1.5" base-edge
   const oppSide = oppSideOf(targetProfile.side);
   for (const enemy of state.rosters[oppSide].profiles) {
@@ -920,30 +943,55 @@ export function isUnitCurrentlyHiddenOrFaded(
 }
 
 /**
- * Clears `hidden_stealth` on any unit that has an enemy within 1.5" base-edge.
+ * Single source of truth for clearing `hidden_stealth` / `faded_stealth`:
+ * - Any stealth unit that is Out of Action / non-blocking
+ * - Any stealth unit that moved (`prevPositions` map compared against current position)
+ * - Any stealth unit that has a live enemy within `1.5"` base-edge
  */
 export function clearBrokenStealthFlagsOnDraft(
   draft: MatchState,
-  ruleset: RulesetConstants
+  ruleset: RulesetConstants,
+  opts?: {
+    prevPositions?: ReadonlyMap<string, { x: number; y: number; z: number }>;
+    movedUnitIds?: readonly string[];
+  }
 ): string[] {
   const revealed: string[] = [];
+  const movedSet = new Set(opts?.movedUnitIds ?? []);
+  if (opts?.prevPositions) {
+    for (const [uid, prev] of opts.prevPositions.entries()) {
+      const cur = draft.units[uid];
+      if (!cur) continue;
+      if (
+        Math.hypot(cur.x - prev.x, cur.y - prev.y, cur.z - prev.z) > 0.01
+      ) {
+        movedSet.add(uid);
+      }
+    }
+  }
   for (const side of ["south", "north"] as const) {
     const oppSide = oppSideOf(side);
     for (const p of draft.rosters[side].profiles) {
       const u = draft.units[p.id];
-      if (!u || !u.flags.includes(HIDDEN_STEALTH_FLAG)) continue;
+      if (!u || !unitHasStealthFlag(u)) continue;
       if (
         u.flags.includes("ooa") ||
         ruleset.statusFlags.some((f) => f.nonBlocking && u.flags.includes(f.id))
       ) {
-        u.flags = u.flags.filter((f) => f !== HIDDEN_STEALTH_FLAG);
+        u.flags = stripStealthFlags(u.flags);
+        revealed.push(p.id);
+        continue;
+      }
+      if (movedSet.has(p.id)) {
+        u.flags = stripStealthFlags(u.flags);
+        revealed.push(p.id);
         continue;
       }
       for (const ep of draft.rosters[oppSide].profiles) {
         const eu = draft.units[ep.id];
         if (!isUnitAliveOnBoard(eu, ruleset.statusFlags)) continue;
         if (measureBaseEdgeDistanceInches(p, u, ep, eu) <= 1.5 + 1e-4) {
-          u.flags = u.flags.filter((f) => f !== HIDDEN_STEALTH_FLAG);
+          u.flags = stripStealthFlags(u.flags);
           revealed.push(p.id);
           break;
         }

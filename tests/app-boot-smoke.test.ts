@@ -2040,11 +2040,22 @@ describe("App Boot Smoke — index.html Mount Parity, Synchronous Boot & Single 
         "Grouped `Unscripted in v0.1 (N)` box must be removed in favor of individual rows"
       );
       const abilitySection = sidebar.querySelector('[data-ds-section="abilities"]')!;
-      const individualRows = abilitySection.querySelectorAll("[data-ds-expandable]");
+      const allAbilityRows = abilitySection.querySelectorAll("[data-ds-expandable]");
+      const individualRows = allAbilityRows.filter(
+        (r) => !r.classList.contains("ds-item-warband")
+      );
+      const warbandRows = allAbilityRows.filter((r) =>
+        r.classList.contains("ds-item-warband")
+      );
       assert.equal(
         individualRows.length,
         5,
         "All 5 abilities/skills/scars must render as individual expandable rows"
+      );
+      assert.ok(
+        warbandRows.length >= 1 &&
+          warbandRows[0]!.querySelector(".ds-warband-tag"),
+        "Non-mercenary variant unit must render inherited Warband rule badge"
       );
       for (const row of individualRows) {
         const rowId = row.getAttribute("data-ds-row-id");

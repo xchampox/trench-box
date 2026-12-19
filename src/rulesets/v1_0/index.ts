@@ -1809,6 +1809,7 @@ export function extractInitialKeywordMarkers(
 }
 
 export * from "./activationRules";
+export * from "./specialActions";
 export * from "./leftHandPathRules";
 export * from "./loadoutRules";
 export * from "./combatRules";

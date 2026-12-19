@@ -44,6 +44,7 @@ import {
   resolveCatalogModel,
 } from "../index";
 import { unitHasRedBrigadeGuardDog } from "../factions/newAntiochPassives";
+import { clearBrokenStealthFlagsOnDraft } from "../factions/hereticLegionPassives";
 import { unitHasBinoculars } from "../passiveModifiers";
 import {
   resolveBaseArchetypeModelId,
@@ -550,6 +551,7 @@ function buildClaimNoMansLandLifecycleHooks(): ScenarioEngineLifecycleHooks {
 
   return {
     onUnitMoveCommitted: ({ draft, ruleset, unitId, mode }) => {
+      clearBrokenStealthFlagsOnDraft(draft, ruleset, { movedUnitIds: [unitId] });
       const sc = draft.scenarioState;
       if (!sc || sc.phase !== "activation") return;
 
@@ -799,6 +801,7 @@ function buildClaimNoMansLandLifecycleHooks(): ScenarioEngineLifecycleHooks {
     },
 
     onUnitMarkersOrFlagsChanged: ({ draft, before, ruleset }) => {
+      clearBrokenStealthFlagsOnDraft(draft, ruleset);
       if (!draft.scenarioState) return;
       checkEnvyPettyNoble(draft, before, ruleset);
       checkImmediateTableWipe(draft, ruleset);

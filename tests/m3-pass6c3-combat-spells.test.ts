@@ -17,6 +17,7 @@ import {
   executeCombatSubAttack,
   executeV1DivingCharge,
   extractUnitCombatActions,
+  extractUnitSpecialActions,
   filterCombatActionsForMenuGroup,
   getEligibleSinDonors,
   planFrontlineFirstSinDeductions,
@@ -282,11 +283,11 @@ describe("M3 Pass 6C-3 — Torture Under Fight, Sin Donor Picker, Hunter Left-Ha
       assert.equal(econ.friendlyTortureTargets[0]!.unitId, "wr_1");
       assert.equal(
         econ.fightStatus.enabled,
-        true,
-        "Fight button must enable when only a friendly non-DEMONIC Torture target is within 1\""
+        false,
+        "Fight button stays disabled when no enemy is within 1\" (Torture ACTION lives under ★ Actions)"
       );
 
-      // Menu separation check: Shoot excludes Torture; Fight includes Torture + Melee
+      // Menu separation check: Shoot and Fight exclude Torture; ★ Actions exposes Torture ACTION
       const allActions = extractUnitCombatActions(
         store.getState(),
         v1_0Ruleset,
@@ -299,12 +300,24 @@ describe("M3 Pass 6C-3 — Torture Under Fight, Sin Donor Picker, Hunter Left-Ha
         false,
         "Shoot menu must NEVER contain Torture Instrument"
       );
-      const tortureAction = fightMenu.find(
+      assert.equal(
+        fightMenu.some((a) => a.actionMode === "torture"),
+        false,
+        "Fight menu must NOT contain Torture Instrument (moved to ★ Actions)"
+      );
+      const specialList = extractUnitSpecialActions(
+        store.getState(),
+        v1_0Ruleset,
+        "yf_1"
+      );
+      const tortureSpecial = specialList.find((a) => a.actionId === "torture");
+      assert.ok(tortureSpecial && tortureSpecial.enabled, "★ Actions must expose enabled Torture ACTION");
+      const tortureAction = allActions.find(
         (a) =>
           a.actionMode === "torture" &&
           a.actionKey === "torture:eq_tortureinstrument"
       );
-      assert.ok(tortureAction, "Fight menu must contain Torture Instrument");
+      assert.ok(tortureAction, "Extracted combat actions must contain Torture Instrument");
       assert.equal(tortureAction.enabled, true);
 
       // Execute Torture ACTION stacked with Sloth Taedium Operandi (Risky Roll -> +1 Sin on Hit +1 Sin from Torture = +2 Sin)
@@ -381,10 +394,15 @@ describe("M3 Pass 6C-3 — Torture Under Fight, Sin Donor Picker, Hunter Left-Ha
         "v1.1 Down Blood Marker rule preserved (+1 Blood when taken Down from standing)"
       );
 
-      // Fight must now be locked out for the rest of the activation
-      const econAfter = evaluateActivationEconomy(after, v1_0Ruleset, "yf_1");
-      assert.equal(econAfter?.fightStatus.enabled, false);
-      assert.match(econAfter?.fightStatus.reason ?? "", /Torture ACTION/i);
+      // Torture ACTION must now be marked spent, while Fight remains decoupled from Torture
+      const specialAfter = extractUnitSpecialActions(
+        after,
+        v1_0Ruleset,
+        "yf_1"
+      );
+      const tortureAfter = specialAfter.find((a) => a.actionId === "torture");
+      assert.equal(tortureAfter?.enabled, false);
+      assert.match(tortureAfter?.lockReason ?? "", /Torture ACTION/i);
     });
   });
 

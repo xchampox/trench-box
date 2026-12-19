@@ -34,6 +34,7 @@ import {
   computeDefaultMaxMatchPackets,
   computeMoveLoSSightlines,
   extractUnitCombatActions,
+  extractUnitSpecialActions,
   filterCombatActionsForMenuGroup,
   getEligibleSinDonors,
   getProvingGroundBench,
@@ -169,7 +170,7 @@ test("Proving Grounds registry exposes sloth_6c in valid Turn 1 Activation 1 sta
   }
 });
 
-test("Station 1 (Backline Torture): Torturer Yoke has Torture Instrument under Fight with Wretched #1 <= 1.0\" and out of North LoS", () => {
+test("Station 1 (Backline Torture): Torturer Yoke has Torture Instrument under ★ Actions (not Fight) with Wretched #1 <= 1.0\" and out of North LoS", () => {
   const state = getProvingGroundBench("sloth_6c")!.buildState();
   const yoke = findProfileByCode(state, "south", "YF");
   const wr1 = findProfileByCode(state, "south", "WR1");
@@ -189,12 +190,16 @@ test("Station 1 (Backline Torture): Torturer Yoke has Torture Instrument under F
     ignoreActivationLocks: true,
   });
   const fightGroup = filterCombatActionsForMenuGroup(allActions, "fight");
-  const tortureAction = fightGroup.find(
-    (a) => a.actionMode === "torture" && /torture instrument/i.test(a.label)
+  assert.equal(
+    fightGroup.some((a) => a.actionMode === "torture"),
+    false,
+    "Torture Instrument must be folded into ★ Actions, not Fight"
   );
+  const specialActions = extractUnitSpecialActions(state, v1_0Ruleset, yoke.id);
+  const tortureAction = specialActions.find((a) => a.actionId === "torture");
   assert.ok(
-    tortureAction,
-    "Torturer Yoke Fiend must expose Torture Instrument under the Fight menu group"
+    tortureAction && tortureAction.enabled,
+    "Torturer Yoke Fiend must expose enabled Torture ACTION under ★ Actions"
   );
 
   // Confirm Yoke Fiend is shielded behind Station 1 L-Ruin wall (out of all North LoS)

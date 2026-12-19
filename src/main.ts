@@ -4,15 +4,20 @@ import {
   clampPointToDeploymentBounds,
   validateDeploymentPlacement,
 } from "./engine/matchLoop";
+import { evaluateStagedMoveGhost } from "./engine/stagedMove";
 import { EngineStore } from "./engine/state";
 import {
   buildUnitSpatialOverlaySpec,
+  canAutoStageRetreatForEngagedUnit,
   CLAIM_NO_MANS_LAND_SCENARIO,
+  classifyEngagedMoveDestination,
+  clearBrokenStealthFlagsOnDraft,
   computeMoveLoSSightlines,
   computeUnitThreatProfileSpec,
   getProvingGroundBench,
   getScenarioDescriptor,
   MemoizedAiPreviewCache,
+  unitHasStealthFlag,
   v1_0Ruleset,
   type MatchActionPacket,
 } from "./rulesets/v1_0";
@@ -367,8 +372,155 @@ export function bootstrap(): BootstrappedApp {
 
   let lastAutoSelectedAiUnitId: string | null = null;
   let aiAutoSelectScheduled = false;
+  let prevUnitPositions = new Map<string, { x: number; y: number; z: number }>();
+  let isSyncingRulesSideEffects = false;
+
+  const confirmStagedMoveWithAutoRetreat = (): boolean => {
+    const stagedNow = store.getStagedMove();
+    const stateNow = store.getState();
+    const actNow = stateNow.activeActivation;
+    if (
+      stagedNow &&
+      actNow &&
+      actNow.unitId === stagedNow.unitId &&
+      actNow.movementSlot === null &&
+      actNow.activeDragMode !== "retreat" &&
+      canAutoStageRetreatForEngagedUnit(
+        stateNow,
+        store.getRuleset(),
+        stagedNow.unitId
+      )
+    ) {
+      const evalNow = evaluateStagedMoveGhost({
+        store,
+        staged: stagedNow,
+        shiftBypass: false,
+      });
+      if (
+        evalNow &&
+        classifyEngagedMoveDestination(
+          stateNow,
+          store.getRuleset(),
+          stagedNow.unitId,
+          evalNow.landingPos,
+          evalNow.landingZ,
+          stagedNow.desiredRot,
+          stagedNow.initialEngagedEnemyIds
+        ) === "retreat"
+      ) {
+        store.updateActiveActivation(
+          { activeDragMode: "retreat" },
+          { commit: false }
+        );
+      }
+    }
+    return canvasRef?.confirmStagedMove() ?? false;
+  };
+
+  const cancelStagedMoveWithAutoRetreatCleanup = (): boolean => {
+    const cancelled = canvasRef?.cancelStagedMove() ?? false;
+    const actAfter = store.getState().activeActivation;
+    if (
+      actAfter &&
+      actAfter.movementSlot === null &&
+      actAfter.activeDragMode === "retreat"
+    ) {
+      store.updateActiveActivation(
+        { activeDragMode: "idle" },
+        { commit: false }
+      );
+    }
+    return cancelled;
+  };
 
   store.subscribe(() => {
+    if (!isSyncingRulesSideEffects) {
+      isSyncingRulesSideEffects = true;
+      try {
+        const st = store.getState();
+        const rs = store.getRuleset();
+
+        // 1. Single-source-of-truth Hide/Fade stealth cleanup across ALL move/reveal/OoA triggers
+        // (covers Proving Grounds & free sandbox where `scenarioState == null`!)
+        let anyUnitHasStealth = false;
+        for (const u of Object.values(st.units)) {
+          if (unitHasStealthFlag(u)) {
+            anyUnitHasStealth = true;
+            break;
+          }
+        }
+        if (anyUnitHasStealth) {
+          const probe = structuredClone(st);
+          const revealed = clearBrokenStealthFlagsOnDraft(probe, rs, {
+            prevPositions: prevUnitPositions,
+          });
+          if (revealed.length > 0) {
+            store.applyMatchStateMutation(
+              (draft) => {
+                clearBrokenStealthFlagsOnDraft(draft, rs, {
+                  prevPositions: prevUnitPositions,
+                });
+              },
+              { commit: false }
+            );
+          }
+        }
+        const nextPositions = new Map<string, { x: number; y: number; z: number }>();
+        for (const [uid, u] of Object.entries(store.getState().units)) {
+          nextPositions.set(uid, { x: u.x, y: u.y, z: u.z });
+        }
+        prevUnitPositions = nextPositions;
+
+        // 2. Engaged canvas auto-retreat staging handoff
+        const postSt = store.getState();
+        const postAct = postSt.activeActivation;
+        const staged = store.getStagedMove();
+        if (postAct && postAct.movementSlot === null) {
+          if (
+            staged &&
+            !staged.awaitingDashUnlock &&
+            staged.unitId === postAct.unitId &&
+            staged.startedEngaged &&
+            postAct.activeDragMode === "idle" &&
+            canAutoStageRetreatForEngagedUnit(postSt, rs, staged.unitId)
+          ) {
+            const evalStaged = evaluateStagedMoveGhost({
+              store,
+              staged,
+              shiftBypass: false,
+            });
+            if (
+              evalStaged &&
+              classifyEngagedMoveDestination(
+                postSt,
+                rs,
+                staged.unitId,
+                evalStaged.landingPos,
+                evalStaged.landingZ,
+                staged.desiredRot,
+                staged.initialEngagedEnemyIds
+              ) === "retreat"
+            ) {
+              store.updateActiveActivation(
+                { activeDragMode: "retreat" },
+                { commit: false }
+              );
+            }
+          } else if (
+            !staged &&
+            postAct.activeDragMode === "retreat"
+          ) {
+            store.updateActiveActivation(
+              { activeDragMode: "idle" },
+              { commit: false }
+            );
+          }
+        }
+      } finally {
+        isSyncingRulesSideEffects = false;
+      }
+    }
+
     leftTacticalDock?.syncModeFromStore();
     syncDockMountsAndSightline();
     if (store.getCombatTargeting()) {
@@ -639,18 +791,23 @@ export function bootstrap(): BootstrappedApp {
     isClimbPromptOpen: () => assistToast.isOpen(),
     isCombatPanelShowingTaedium: (unitId) =>
       combatPanel?.isShowingTaediumForUnit(unitId) ?? false,
+    isSpecialActionsOpen: (unitId) =>
+      combatPanel?.isSpecialActionsOpenForUnit(unitId) ?? false,
     aiPreviewCache,
     onConfirmBotAction: () => {
       confirmBotAction();
     },
     onAutoDeployBot: () => triggerAutoDeployBot(),
-    onConfirmStagedMove: () => canvas.confirmStagedMove(),
-    onCancelStagedMove: () => canvas.cancelStagedMove(),
+    onConfirmStagedMove: () => confirmStagedMoveWithAutoRetreat(),
+    onCancelStagedMove: () => cancelStagedMoveWithAutoRetreatCleanup(),
     onApplyReactionPacket: (packet) => {
       applyReactionPacket(packet);
     },
     onOpenCombatPanel: (unitId, opts) => {
       combatPanel?.openForUnit(unitId, opts);
+    },
+    onOpenSpecialActions: (unitId) => {
+      combatPanel?.openSpecialActionsForUnit(unitId);
     },
     onOpenDangerousTerrainPrompt: (unitId, hazard) => {
       assistToast.presentStartActivationDanger(unitId, hazard);
@@ -984,7 +1141,7 @@ export function bootstrap(): BootstrappedApp {
         store.clearCanvasPickMode();
         return;
       }
-      if (canvas.cancelStagedMove()) {
+      if (cancelStagedMoveWithAutoRetreatCleanup()) {
         e.preventDefault();
         return;
       }
@@ -1104,7 +1261,7 @@ export function bootstrap(): BootstrappedApp {
           canvas.canConfirmStagedMove()
         ) {
           if (!e.repeat) {
-            canvas.confirmStagedMove();
+            confirmStagedMoveWithAutoRetreat();
           }
           return;
         }

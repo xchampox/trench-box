@@ -10,6 +10,7 @@ import {
   roundCoord,
 } from "../../engine/geometry";
 import type {
+  ActiveActivationState,
   DangerousTerrainEvent,
   ForcedMoveConfig,
   LoSStatus,
@@ -464,6 +465,9 @@ export function countActivationActionsTaken(
   if (act.shootUsed) count += 1;
   if (act.fightUsed) count += 1;
   count += act.spellsCastIds.length;
+  count += act.appliedTriggers.filter((k) =>
+    k.startsWith("special_action:")
+  ).length;
   return count;
 }
 
@@ -2955,63 +2959,17 @@ export function evaluateActivationEconomy(
     );
   }
 
-  // Check Tormentor Chain `Deadly Embrace` among engaged enemies
-  const engagedTormentorEnemy = engagedEnemies.find((e) => {
-    const ep =
-      state.rosters.south.profiles.find((p) => p.id === e.unitId) ??
-      state.rosters.north.profiles.find((p) => p.id === e.unitId);
-    if (!ep) return false;
-    const et = collectUnitTraitTokens(ep, ruleset.catalog);
-    return hasAnyIdOrName(et, ["eq_tormentorchain"], ["tormentor chain"]);
-  });
-
-  const gluttonousRetreatBlocker = findGluttonousRetreatBlocker(
+  // 3. Retreat (shared single-source-of-truth check with canvas auto-retreat staging)
+  const retreatBlockReason = getVoluntaryRetreatBlockReason(
     state,
     ruleset,
-    unitId
+    profile,
+    act,
+    engagedEnemies
   );
-
-  // 3. Retreat
-  let retreatStatus: ActionButtonStatus = { enabled: true, reason: null };
-  if (activationEndedByRollOrReload) {
-    retreatStatus = gate(true, endReason);
-  } else if (isDownLocked) {
-    retreatStatus = gate(true, "Unit is Down — choose Stand Up first.");
-  } else if (act.movementSlot !== null && act.movementSlot !== "retreat") {
-    retreatStatus = gate(
-      true,
-      `Already chose ${act.movementSlot.toUpperCase()} in movement slot.`
-    );
-  } else if (slothfulCapReached && act.movementSlot !== "retreat") {
-    retreatStatus = gate(true, slothfulCapReason);
-  } else if (!isEngaged && act.movementSlot !== "retreat") {
-    retreatStatus = gate(true, 'Not engaged ≤1" with any enemy.');
-  } else if (engagedTormentorEnemy) {
-    retreatStatus = gate(
-      true,
-      `Deadly Embrace ([${engagedTormentorEnemy.code}] Tormentor Chain ≤1") blocks Retreat.`
-    );
-  } else if (gluttonousRetreatBlocker) {
-    retreatStatus = gate(
-      true,
-      `Gluttonous ([${gluttonousRetreatBlocker.code}] ≤1" has Blood) blocks Retreat.`
-    );
-  } else if (unitHasPrideful(state, ruleset.catalog, profile)) {
-    retreatStatus = gate(
-      true,
-      "Prideful: unmuzzled Pride Yoke Fiend cannot voluntarily take a Retreat ACTION."
-    );
-  } else if (unitHasRedBrigadeNoRetreat(state, ruleset.catalog, profile)) {
-    retreatStatus = gate(
-      true,
-      "No Retreat: Red Brigade models cannot take a Retreat ACTION."
-    );
-  } else if (act.shootUsed && act.shootWasHeavy && !hasStrong) {
-    retreatStatus = gate(
-      true,
-      "Fired HEAVY weapon without STRONG — cannot Retreat afterward."
-    );
-  }
+  const retreatStatus: ActionButtonStatus = retreatBlockReason
+    ? gate(true, retreatBlockReason)
+    : { enabled: true, reason: null };
 
   // 4. Dash (symmetric HEAVY Shoot <-> Dash lockout + Shroud of Balak lockout)
   let dashStatus: ActionButtonStatus = { enabled: true, reason: null };
@@ -3138,28 +3096,14 @@ export function evaluateActivationEconomy(
     );
   }
 
-  // 6. Fight (enemy melee <= 1" OR Torture Instrument with friendly non-DEMONIC <= 1")
-  const tortureAlreadyUsed =
-    act.fightUsed && (act.fightWeaponsUsed ?? []).includes("torture");
+  // 6. Fight (enemy melee <= 1"; Torture ACTION lives under sibling ★ Actions as a distinct named ACTION)
   let fightStatus: ActionButtonStatus = { enabled: true, reason: null };
   if (activationEndedByRollOrReload) {
     fightStatus = gate(true, endReason);
-  } else if (tortureAlreadyUsed) {
-    fightStatus = gate(
-      true,
-      "Torture ACTION already taken this Activation (replaces Fight)."
-    );
   } else if (slothfulCapReached && !(act.fightUsed && isEngaged)) {
     fightStatus = gate(true, slothfulCapReason);
-  } else if (!isEngaged && !canTortureFriendly) {
-    fightStatus = gate(
-      true,
-      hasTortureInstrument
-        ? 'No enemy or friendly non-DEMONIC model within ≤1" Melee range.'
-        : 'No enemy within ≤1" Melee range.'
-    );
-  } else if (act.fightUsed && !isEngaged && canTortureFriendly) {
-    fightStatus = gate(true, "Fight / Torture ACTION already taken this Activation.");
+  } else if (!isEngaged) {
+    fightStatus = gate(true, 'No enemy within ≤1" Melee range.');
   } else if (act.shootUsed && !act.shootWasAssault) {
     fightStatus = gate(
       true,
@@ -3211,7 +3155,8 @@ export function evaluateActivationEconomy(
     hasMovedOrDashed ||
     act.shootUsed ||
     act.fightUsed ||
-    act.spellsCastIds.length > 0;
+    act.spellsCastIds.length > 0 ||
+    act.appliedTriggers.some((k) => k.startsWith("special_action:"));
   const deferStatus = activationEndedByRollOrReload
     ? gate(true, endReason)
     : hasActedYet
@@ -3296,7 +3241,7 @@ export function evaluateActivationEconomy(
     castSpellStatus,
     deferStatus,
     taediumStatus: {
-      visible: canTaedium || override,
+      visible: canTaedium,
       ...taediumInner,
     },
     rangedWeapons,
@@ -3647,6 +3592,178 @@ export function evaluateSideMoraleStatus(
 }
 
 /* ============================================================================
+ * Engaged Retreat Auto-Staging & Rulebook p. 17 Destination Classifier
+ * ========================================================================== */
+
+/**
+ * Single source of truth for whether a unit's voluntary `Retreat` ACTION is blocked.
+ * Returns `null` when Retreat is legal, or a human-readable block reason string otherwise.
+ */
+export function getVoluntaryRetreatBlockReason(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  profile: UnitProfile,
+  act: ActiveActivationState,
+  engagedEnemies: readonly NearbyUnitDistance[]
+): string | null {
+  const u = state.units[profile.id];
+  if (!u) return "Unit state missing.";
+  const activationEndedByRollOrReload =
+    act.dashFailedEndPending || Boolean(act.reloadEndPending);
+  if (activationEndedByRollOrReload) {
+    return act.reloadEndPending
+      ? "Activation ended by RELOAD weapon."
+      : "Activation ended by failed Risky Roll.";
+  }
+  const isDownLocked =
+    act.downDecision === "pending" ||
+    act.downDecision === "stay_down" ||
+    u.flags.includes("down");
+  if (isDownLocked) {
+    return "Unit is Down — choose Stand Up first.";
+  }
+  if (act.movementSlot !== null && act.movementSlot !== "retreat") {
+    return `Already chose ${act.movementSlot.toUpperCase()} in movement slot.`;
+  }
+  const hasStrong = unitHasStrong(profile, ruleset.catalog);
+  const slothfulCapReached =
+    unitHasSlothful(state, ruleset.catalog, profile) &&
+    countActivationActionsTaken(act) >= 2;
+  if (slothfulCapReached && act.movementSlot !== "retreat") {
+    return "Slothful: Yoke Fiend cannot take more than 2 ACTIONS per Activation.";
+  }
+  if (engagedEnemies.length === 0 && act.movementSlot !== "retreat") {
+    return 'Not engaged ≤1" with any enemy.';
+  }
+  const engagedTormentorEnemy = engagedEnemies.find((e) => {
+    const ep =
+      state.rosters.south.profiles.find((p) => p.id === e.unitId) ??
+      state.rosters.north.profiles.find((p) => p.id === e.unitId);
+    if (!ep) return false;
+    const et = collectUnitTraitTokens(ep, ruleset.catalog);
+    return hasAnyIdOrName(et, ["eq_tormentorchain"], ["tormentor chain"]);
+  });
+  if (engagedTormentorEnemy) {
+    return `Deadly Embrace ([${engagedTormentorEnemy.code}] Tormentor Chain ≤1") blocks Retreat.`;
+  }
+  const gluttonousRetreatBlocker = findGluttonousRetreatBlocker(
+    state,
+    ruleset,
+    profile.id
+  );
+  if (gluttonousRetreatBlocker) {
+    return `Gluttonous ([${gluttonousRetreatBlocker.code}] ≤1" has Blood) blocks Retreat.`;
+  }
+  if (unitHasPrideful(state, ruleset.catalog, profile)) {
+    return "Prideful: unmuzzled Pride Yoke Fiend cannot voluntarily take a Retreat ACTION.";
+  }
+  if (unitHasRedBrigadeNoRetreat(state, ruleset.catalog, profile)) {
+    return "No Retreat: Red Brigade models cannot take a Retreat ACTION.";
+  }
+  if (act.shootUsed && act.shootWasHeavy && !hasStrong) {
+    return "Fired HEAVY weapon without STRONG — cannot Retreat afterward.";
+  }
+  return null;
+}
+
+export type EngagedMoveDestinationKind =
+  | "stay_engaged_move"
+  | "retreat"
+  | "invalid";
+
+/**
+ * Classifies a candidate destination for an active unit that started within `1"` of `>= 1` enemy
+ * (Rulebook p. 17 `MOVES` & `RETREATING`):
+ * - `"stay_engaged_move"`: stays `<= 1"` of EVERY initially engaged enemy (and does not enter `<= 1"` of a new enemy).
+ * - `"retreat"`: finishes `> 1"` from ALL live enemy models.
+ * - `"invalid"`: leaves some engaged enemy or ends `<= 1"` of a new unengaged enemy.
+ */
+export function classifyEngagedMoveDestination(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  unitId: string,
+  destPos: Point2D,
+  destZ: number,
+  destRot: number,
+  initialEngagedEnemyIds: readonly string[]
+): EngagedMoveDestinationKind {
+  const profile =
+    state.rosters.south.profiles.find((p) => p.id === unitId) ??
+    state.rosters.north.profiles.find((p) => p.id === unitId);
+  if (!profile) return "invalid";
+  const meleeRange = ruleset.movement.meleeRangeInches;
+  const oppSide: Side = profile.side === "south" ? "north" : "south";
+  const initialSet = new Set(initialEngagedEnemyIds);
+
+  let staysWithinAllInitial = initialEngagedEnemyIds.length > 0;
+  let engagedWithAnyAtDest = false;
+  let enteredNewEnemy = false;
+
+  for (const enemy of state.rosters[oppSide].profiles) {
+    const eu = state.units[enemy.id];
+    if (!eu || isUnitNonBlocking(eu, ruleset.statusFlags)) continue;
+    const gap2D = measureBaseEdgeGap2D(
+      { center: destPos, rot: destRot, base: profile.base },
+      { center: { x: eu.x, y: eu.y }, rot: eu.rot, base: enemy.base }
+    ).gap2D;
+    const gap3D = measureBaseEdgeGap3D(gap2D, destZ, eu.z);
+    const isWithin1 = gap3D <= meleeRange + 1e-4;
+    if (isWithin1) {
+      engagedWithAnyAtDest = true;
+      if (!initialSet.has(enemy.id)) {
+        enteredNewEnemy = true;
+      }
+    } else if (initialSet.has(enemy.id)) {
+      staysWithinAllInitial = false;
+    }
+  }
+
+  if (staysWithinAllInitial && !enteredNewEnemy) {
+    return "stay_engaged_move";
+  }
+  if (!engagedWithAnyAtDest) {
+    return "retreat";
+  }
+  return "invalid";
+}
+
+/**
+ * Checks whether an engaged active unit with an unspent Move/Charge/Retreat slot should
+ * automatically stage `Retreat` instead of clamping to `0.00"` `Staged Move`.
+ */
+export function canAutoStageRetreatForEngagedUnit(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  unitId: string
+): boolean {
+  const act = state.activeActivation;
+  if (!act || act.unitId !== unitId || act.refereeOverride) return false;
+  if (act.movementSlot !== null) return false;
+  if (act.activeDragMode === "dash" || act.activeDragMode === "charge") {
+    return false;
+  }
+  const profile =
+    state.rosters.south.profiles.find((p) => p.id === unitId) ??
+    state.rosters.north.profiles.find((p) => p.id === unitId);
+  if (!profile) return false;
+  const engagedNow = getEngagedOpposingUnits(state, ruleset, unitId);
+  if (engagedNow.length === 0) return false;
+  const canUnstoppable = canUnstoppableUnitIgnoreEngagement(
+    state,
+    ruleset,
+    unitId,
+    engagedNow.map((e) => e.unitId)
+  );
+  if (canUnstoppable) return false;
+  const remMove = Math.max(0, roundCoord(act.moveAllowanceInches - act.moveUsedInches));
+  if (remMove <= 1e-4) return false;
+  return (
+    getVoluntaryRetreatBlockReason(state, ruleset, profile, act, engagedNow) ===
+    null
+  );
+}
+
+/* ============================================================================
  * Spatial Overlay & Active Drag Allowance Builder (Feeds Rules-Agnostic Canvas)
  * ========================================================================== */
 
@@ -3732,10 +3849,33 @@ export function buildUnitSpatialOverlaySpec(
       ? Math.max(0, roundCoord(act.dashAllowanceInches - act.dashUsedInches))
       : 0;
 
+    const engagedAtIdle =
+      act.movementSlot === null &&
+      act.activeDragMode === "idle" &&
+      !override
+        ? getEngagedOpposingUnits(state, ruleset, unitId)
+        : [];
+    const canAutoRetreat =
+      engagedAtIdle.length > 0 &&
+      !canUnstoppableUnitIgnoreEngagement(
+        state,
+        ruleset,
+        unitId,
+        engagedAtIdle.map((e) => e.unitId)
+      ) &&
+      remMove > 1e-4 &&
+      getVoluntaryRetreatBlockReason(
+        state,
+        ruleset,
+        profile,
+        act,
+        engagedAtIdle
+      ) === null;
+
     const innerTone: "move" | "charge" | "retreat" =
       act.movementSlot === "charge"
         ? "charge"
-        : act.movementSlot === "retreat"
+        : act.movementSlot === "retreat" || canAutoRetreat
         ? "retreat"
         : "move";
 
@@ -3782,7 +3922,7 @@ export function buildUnitSpatialOverlaySpec(
       modeLabel = "Move";
       enforceBuffer = !override;
     } else {
-      // Activated but no movement slot clicked yet: preview effective Move
+      // Activated but no movement slot clicked yet: auto-stage Retreat if engaged and Retreat is legal!
       const engagedNow = getEngagedOpposingUnits(state, ruleset, unitId);
       const engaged = engagedNow.length > 0;
       const canUnstoppableMove =
@@ -3793,9 +3933,32 @@ export function buildUnitSpatialOverlaySpec(
           unitId,
           engagedNow.map((e) => e.unitId)
         );
-      dragMax = engaged && !canUnstoppableMove && !override ? 0 : remMove;
-      modeLabel = engaged && !canUnstoppableMove ? "Engaged (Pick Retreat)" : "Move";
-      enforceBuffer = !override;
+      if (engaged && !canUnstoppableMove && !override) {
+        if (canAutoRetreat) {
+          dragMax = remMove;
+          modeLabel = "Retreat";
+          enforceBuffer = false;
+          requireDisengaged = true;
+        } else {
+          const retreatBlocked = getVoluntaryRetreatBlockReason(
+            state,
+            ruleset,
+            profile,
+            act,
+            engagedNow
+          );
+          dragMax = 0;
+          modeLabel = retreatBlocked
+            ? "Engaged (Retreat Blocked)"
+            : "Engaged (Pick Retreat)";
+          enforceBuffer = true;
+          requireDisengaged = false;
+        }
+      } else {
+        dragMax = remMove;
+        modeLabel = "Move";
+        enforceBuffer = !override;
+      }
     }
 
     const engagedForFreeStrikeCheck = getEngagedOpposingUnits(state, ruleset, unitId);

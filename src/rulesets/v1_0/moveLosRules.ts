@@ -5,9 +5,13 @@ import {
   evaluateTargetCover25D,
   getBaseRadiiInches,
   isUnitNonBlocking,
+  measureBaseEdgeGap2D,
+  measureBaseEdgeGap3D,
+  pointInBase,
   roundCoord,
 } from "../../engine/geometry";
 import type {
+  LoSUnitOccluder25D,
   MatchState,
   MoveLoSOriginStage,
   MoveLoSSightlineResult,
@@ -15,6 +19,7 @@ import type {
   Point2D,
   RulesetConstants,
   Side,
+  StatusFlagDef,
   UnitState,
   UnitThreatProfileSpec,
 } from "../../engine/types";
@@ -193,8 +198,28 @@ export function computeMoveLoSSightlines(
       continue;
     }
     // Hidden Death Commando / Faded Abyssal Commando cannot be chosen as direct Ranged target
+    // unless the observer (or its Move LoS origin ghost) is within 1.5" base-edge (reveals stealth!)
     if (isUnitCurrentlyHiddenOrFaded(state, ruleset, targetProfile, targetState)) {
-      continue;
+      const ghostGap2D = measureBaseEdgeGap2D(
+        {
+          center: { x: virtualObserverState.x, y: virtualObserverState.y },
+          rot: virtualObserverState.rot,
+          base: profile.base,
+        },
+        {
+          center: { x: targetState.x, y: targetState.y },
+          rot: targetState.rot,
+          base: targetProfile.base,
+        }
+      ).gap2D;
+      const ghostGap3D = measureBaseEdgeGap3D(
+        ghostGap2D,
+        virtualObserverState.z,
+        targetState.z
+      );
+      if (ghostGap3D > 1.5 + 1e-4) {
+        continue;
+      }
     }
 
     // Fast center-to-center cull before running 2.5D LoS raycast
@@ -657,6 +682,45 @@ export interface MovePreviewTerrainParity {
   abyssalArmourWaterOpen: boolean;
   autoPassClimbAndJump: boolean;
   immuneToFallInjury: boolean;
+}
+
+/**
+ * Collects 2.5D unit body-core LoS occluders for evaluating True LoS to a `BLAST` ground point
+ * `(x, y)` (`⊕ Ground` ON). Excludes `excludeUnitIds` plus any deployed unit whose base footprint
+ * contains `(x, y)` (`dist(unit, point) <= baseRadius` or `pointInBase`), so a model's own
+ * `baseRadius * 0.5` body-core cylinder never self-blocks LoS to the ground point beneath its base.
+ */
+export function collectGroundPointLoSOccluders(
+  state: MatchState,
+  statusFlags: readonly StatusFlagDef[],
+  targetPoint: Point2D,
+  excludeUnitIds?: ReadonlySet<string> | readonly string[]
+): LoSUnitOccluder25D[] {
+  const excluded = new Set<string>(excludeUnitIds ?? []);
+  const rosters = [state.rosters.south.profiles, state.rosters.north.profiles];
+  for (let s = 0; s < rosters.length; s++) {
+    const list = rosters[s];
+    for (let i = 0; i < list.length; i++) {
+      const profile = list[i];
+      if (excluded.has(profile.id)) continue;
+      const uState = state.units[profile.id];
+      if (!uState || isUnitNonBlocking(uState, statusFlags)) continue;
+      const { rx, ry } = getBaseRadiiInches(profile.base);
+      const baseRadius = Math.max(rx, ry);
+      if (
+        distance2D(uState, targetPoint) <= baseRadius + 1e-4 ||
+        pointInBase(
+          targetPoint,
+          { x: uState.x, y: uState.y },
+          uState.rot,
+          profile.base
+        )
+      ) {
+        excluded.add(profile.id);
+      }
+    }
+  }
+  return collectMatchStateUnitLoSOccluders(state, statusFlags, excluded);
 }
 
 /**

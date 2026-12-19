@@ -147,6 +147,7 @@ import {
   isHereticSpecialActionId,
   isWaterTerrainPiece,
   shouldTriggerLawOfHell,
+  stripStealthFlags,
   unitHasAbyssalArmour,
   unitHasPriceOfGreedAction,
   unitHasTheMarkOfCain,
@@ -764,6 +765,9 @@ function commitCombatPlanWithInterrupts(input: {
     }
   }
 
+  // Also immediately strip any Hide/Fade stealth broken by OoA/position changes from combat deltas
+  clearBrokenStealthFlagsOnDraft(draft, ruleset);
+
   const act = draft.activeActivation;
   let shouldEndActivation = false;
   if (act && act.unitId === attackerId) {
@@ -808,9 +812,15 @@ function commitCombatPlanWithInterrupts(input: {
       const used = act.fightWeaponsUsed ?? [];
       if (!used.includes(action.slotKey)) act.fightWeaponsUsed = [...used, action.slotKey];
     } else if (action.actionMode === "torture") {
-      act.fightUsed = true;
-      const used = act.fightWeaponsUsed ?? [];
-      if (!used.includes("torture")) act.fightWeaponsUsed = [...used, "torture"];
+      if (
+        !act.appliedTriggers.includes("first_action_charge") &&
+        !act.appliedTriggers.includes("first_action_non_charge")
+      ) {
+        act.appliedTriggers.push("first_action_non_charge");
+      }
+      if (!act.appliedTriggers.includes("special_action:torture")) {
+        act.appliedTriggers.push("special_action:torture");
+      }
     } else if (action.actionMode === "spell") {
       if (
         !act.appliedTriggers.includes("first_action_charge") &&
@@ -998,7 +1008,13 @@ export function applyMatchAction(
   if (!jsonCheck.ok) return { ok: false, state, awaitingSide: getAwaitingSide(state, ruleset), reason: jsonCheck.reason };
   const cleanPacket = jsonCheck.cloned;
 
-  const expectedSide = getAwaitingSide(state, ruleset);
+  const rawExpectedSide = getAwaitingSide(state, ruleset);
+  const isSandboxActiveSpecialAction =
+    !rawExpectedSide &&
+    (cleanPacket.type === "unit_special_action" ||
+      cleanPacket.type === "break_vessel") &&
+    Boolean(state.activeActivation && state.activeActivation.unitId === cleanPacket.unitId);
+  const expectedSide = rawExpectedSide ?? (isSandboxActiveSpecialAction ? cleanPacket.side : null);
   if (!expectedSide) return { ok: false, state, awaitingSide: null, reason: "Match is complete or in Blank Sandbox." };
   const isProvingGroundFreeStart =
     Boolean(state.matchConfig?.provingGround) &&
@@ -1611,10 +1627,37 @@ export function applyMatchAction(
       const disp3D = Math.hypot(u.x - prevPos.x, u.y - prevPos.y, u.z - prevPos.z);
       if (disp3D < 0.02) return fail('Move produced <0.02" displacement.');
 
-      u.flags = u.flags.filter(
-        (f) => f !== "dug_in" && f !== "fortified" && f !== HIDDEN_STEALTH_FLAG
+      // Rulebook p. 17: Dash can never be used to leave <=1" engagement (Retreat)
+      if (mode === "dash") {
+        const startedEngagedWith = getEngagedOpposingUnits(
+          { ...draft, units: { ...draft.units, [p.id]: { ...u, x: prevPos.x, y: prevPos.y, z: prevPos.z } } },
+          ruleset,
+          p.id
+        );
+        if (startedEngagedWith.length > 0) {
+          const staysEngaged = startedEngagedWith.every((eng) => {
+            const ep = findProfile(draft, eng.unitId);
+            const eu = draft.units[eng.unitId];
+            if (!ep || !eu) return true;
+            const g2 = measureBaseEdgeGap2D(
+              { center: { x: u.x, y: u.y }, rot: u.rot, base: p.base },
+              { center: { x: eu.x, y: eu.y }, rot: eu.rot, base: ep.base }
+            ).gap2D;
+            return (
+              measureBaseEdgeGap3D(g2, u.z, eu.z) <=
+              ruleset.movement.meleeRangeInches + 1e-4
+            );
+          });
+          if (!staysEngaged) {
+            return fail('Dash cannot be used to leave ≤1" engagement (use Retreat instead).');
+          }
+        }
+      }
+
+      u.flags = stripStealthFlags(
+        u.flags.filter((f) => f !== "dug_in" && f !== "fortified")
       );
-      clearBrokenStealthFlagsOnDraft(draft, ruleset);
+      clearBrokenStealthFlagsOnDraft(draft, ruleset, { movedUnitIds: [p.id] });
       const spent = roundCoord(Math.max(0.01, evalPath.clampedEffectiveDist));
       if (mode === "dash") {
         act.dashUsedInches = roundCoord(usedBefore + spent);
@@ -1928,10 +1971,10 @@ export function applyMatchAction(
       u.y = destCheck.destPos.y;
       u.z = destCheck.destPos.z;
       u.rot = nextRot;
-      u.flags = u.flags.filter(
-        (f) => f !== "dug_in" && f !== "fortified" && f !== HIDDEN_STEALTH_FLAG
+      u.flags = stripStealthFlags(
+        u.flags.filter((f) => f !== "dug_in" && f !== "fortified")
       );
-      clearBrokenStealthFlagsOnDraft(draft, ruleset);
+      clearBrokenStealthFlagsOnDraft(draft, ruleset, { movedUnitIds: [p.id] });
       for (const marker of draft.scenarioMarkers) {
         if (marker.carriedByUnitId === p.id) {
           marker.x = u.x;
@@ -2142,10 +2185,12 @@ export function applyMatchAction(
           u.y = roundCoord(fallSpec.pos.y);
           u.z = roundCoord(fallSpec.z);
           snapNonOverlappingSafe(draft, ruleset, jumperId, prev);
-          u.flags = u.flags.filter(
-        (f) => f !== "dug_in" && f !== "fortified" && f !== HIDDEN_STEALTH_FLAG
-      );
-      clearBrokenStealthFlagsOnDraft(draft, ruleset);
+          u.flags = stripStealthFlags(
+            u.flags.filter((f) => f !== "dug_in" && f !== "fortified")
+          );
+          clearBrokenStealthFlagsOnDraft(draft, ruleset, {
+            movedUnitIds: [jumperId],
+          });
         }
         if (fallRes) applySingleUnitDelta(draft, ruleset, { unitId: jumperId, markerDeltas: fallRes.markerDeltas, addFlags: fallRes.addFlags, removeFlags: fallRes.removeFlags });
         if (jumperProf) finishActiveActivation(draft, ruleset, descriptor, jumperProf.side);

@@ -641,7 +641,7 @@ export function chooseNextMatchAction(state: MatchState, side: Side, options?: T
 
   if (bestAttack) return { packet: bestAttack.packet, reason: bestAttack.reason };
 
-  if (!act.dashAttempted && econ.dashStatus.enabled && act.dashAllowanceInches >= 1.5 && !onControlledObj) {
+  if (!act.dashAttempted && !econ.isEngaged && econ.dashStatus.enabled && act.dashAllowanceInches >= 1.5 && !onControlledObj) {
     const nearUnownedObj = objectives.some((o) => o.controlledBy !== side && distance2D({ x: uState.x, y: uState.y }, o.center) <= act.dashAllowanceInches + 4.5);
     const dashMods = computeDashRollModifiers(state, ruleset, profile.id);
     if (nearUnownedObj && (dashMods.diceMod >= 0 || act.charmOfAcediaPending)) {
@@ -650,7 +650,7 @@ export function chooseNextMatchAction(state: MatchState, side: Side, options?: T
         reason: `Attempt Risky Dash [${profile.code}] toward Objective`,
       };
     }
-  } else if (act.dashPassed && act.dashUsedInches < 0.05) {
+  } else if (act.dashPassed && !econ.isEngaged && act.dashUsedInches < 0.05) {
     const dashDest = findBestMoveDestination({ state, side, unitId: profile.id, mode: "dash", maxMove: act.dashAllowanceInches, ruleset, objectives });
     if (dashDest) return { packet: { type: "move_unit", side, unitId: profile.id, mode: "dash", x: dashDest.x, y: dashDest.y, z: dashDest.z }, reason: dashDest.reason };
   }
