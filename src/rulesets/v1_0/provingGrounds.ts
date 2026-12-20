@@ -39,11 +39,73 @@ import {
 import { instantiateStarterWarbandPreset } from "./starterPresets";
 import { TERRAIN_PREFABS_V1_1 } from "./terrainPrefabs";
 
+export type ProvingGroundTourStepKind =
+  | {
+      type: "shoot";
+      weaponId: string;
+      targetId?: string;
+      groundPoint?: { x: number; y: number; z: number };
+      firingMode?: string;
+    }
+  | {
+      type: "melee";
+      weaponId?: string;
+      targetId: string;
+    }
+  | {
+      type: "spell";
+      spellId: string;
+      targetId?: string;
+      groundPoint?: { x: number; y: number; z: number };
+      destination?: { x: number; y: number; z: number };
+      sinTier?: 1 | 2 | 3;
+    }
+  | {
+      type: "special_action";
+      actionId: string;
+      targetId?: string;
+    }
+  | {
+      type: "stage_move";
+      mode: "move" | "dash" | "charge" | "retreat";
+      destination: { x: number; y: number; z: number };
+      chargeTargetId?: string;
+      enableMoveLos?: boolean;
+    }
+  | {
+      type: "inspect";
+      openTab?: "inspector";
+    };
+
+export interface ProvingGroundTourStepSetup {
+  /** Optional unit pose overrides seeded when arming this step directly or when unchained. */
+  unitPositions?: Record<
+    string,
+    { x: number; y: number; z?: number; rot?: number }
+  >;
+  /** Optional status flags to add/remove on specific units (e.g. direct-jump `hidden_stealth`). */
+  unitFlags?: Record<string, { add?: string[]; remove?: string[] }>;
+}
+
+export interface ProvingGroundTourStep {
+  id: string;
+  stationLabel: string;
+  title: string;
+  expect: string;
+  actorId: string;
+  focusTargetId?: string;
+  focusPoint?: { x: number; y: number };
+  chainFromPrevious?: boolean;
+  setup?: ProvingGroundTourStepSetup;
+  kind: ProvingGroundTourStepKind;
+}
+
 export interface ProvingGroundBenchSpec {
   id: string;
   title: string;
   subtitle: string;
   checklist: string[];
+  tourSteps: ProvingGroundTourStep[];
   buildState: () => MatchState;
 }
 
@@ -965,7 +1027,7 @@ function buildNewAntioch5fBenchState(): MatchState {
       equipmentIds: ["eq_tanksplittersword", "eq_reinforcedarmour", "eq_combathelmet"],
       upgradeIds: ["ab_rapidassault"],
       x: 15.0,
-      y: 16.5,
+      y: 17.5,
       z: 0,
       rot: 0,
     },
@@ -1080,7 +1142,7 @@ function buildNewAntioch5fBenchState(): MatchState {
   ];
 
   const northSpecs: CustomBenchUnitSpec[] = [
-    // Station 1 opposing SHRAPNEL + IGNORE ARMOUR test rig (legal STRONG Anointed)
+    // Station 1 opposing SHRAPNEL + IGNORE ARMOUR test rig at northern trench lip (clear pit LoS onto -2.0" [CE])
     {
       code: "N_SHRP",
       name: "Heretic Bombardier Anointed",
@@ -1088,7 +1150,7 @@ function buildNewAntioch5fBenchState(): MatchState {
       factionId: "fc_hereticlegion",
       equipmentIds: ["eq_antimaterielrifle", "eq_grenades"],
       x: 7.0,
-      y: 18.8,
+      y: 14.9,
       z: 0,
       rot: 180,
     },
@@ -1157,7 +1219,7 @@ function buildNewAntioch5fBenchState(): MatchState {
       factionId: "fc_hereticlegion",
       equipmentIds: ["eq_sacrificialblade", "eq_standardarmour"],
       x: 31.8,
-      y: 19.6,
+      y: 18.5,
       z: 0,
       rot: 180,
     },
@@ -2179,8 +2241,8 @@ function buildTrenchPilgrims5gBenchState(): MatchState {
       modelId: "md_heretictrooper",
       factionId: "fc_hereticlegion",
       equipmentIds: ["eq_boltactionrifle", "eq_trenchknife"],
-      x: 10.0,
-      y: 20.0,
+      x: 9.5,
+      y: 7.0,
       z: 0,
       flags: ["down"],
     },
@@ -2450,6 +2512,614 @@ function buildTrenchPilgrims5gBenchState(): MatchState {
   return state;
 }
 
+/* ============================================================================
+ * Guided Proving Ground Tour Steps (`M5G.1` Space-Driven Firing Range Queue)
+ * ========================================================================== */
+
+const SLOTH_6C_TOUR_STEPS: ProvingGroundTourStep[] = [
+  {
+    id: "sloth_torture",
+    stationLabel: "Station 1",
+    title: "[YF] Torture → [WR1]",
+    expect: "+1/+2 Sin print, Fight remains unspent",
+    actorId: "preset_south_court_sloth_800_5",
+    focusTargetId: "preset_south_court_sloth_800_7",
+    kind: {
+      type: "special_action",
+      actionId: "torture",
+      targetId: "preset_south_court_sloth_800_7",
+    },
+  },
+  {
+    id: "sloth_lhp_trench",
+    stationLabel: "Station 2",
+    title: "[HL] Left-Hand Path → -2.0\" Trench",
+    expect: "−2 Sin teleport 10\"–24\" onto -2.0\" sunken floor",
+    actorId: "preset_south_court_sloth_800_4",
+    focusPoint: { x: 10.0, y: 21.5 },
+    kind: {
+      type: "spell",
+      spellId: "up_lefthandpath",
+      destination: { x: 10.0, y: 21.5, z: -2.0 },
+    },
+  },
+  {
+    id: "sloth_diving_charge",
+    stationLabel: "Station 3",
+    title: "[PR] +3.0\" Roof Diving Charge → [HP]",
+    expect: "Diving Charge landing roll (+1D melee) onto 2-Blood TOUGH [HP]",
+    actorId: "preset_south_court_sloth_800_1",
+    focusTargetId: "preset_north_heretic_legion_800_1",
+    kind: {
+      type: "stage_move",
+      mode: "charge",
+      destination: { x: 18.9, y: 18.95, z: 0 },
+      chargeTargetId: "preset_north_heretic_legion_800_1",
+    },
+  },
+  {
+    id: "sloth_strip_tough",
+    stationLabel: "Station 3",
+    title: "[PR] Malebranche Sword → TOUGH [HP]",
+    expect: "STRIP TOUGH % odds & injury steppers on 2-Blood target",
+    actorId: "preset_south_court_sloth_800_1",
+    focusTargetId: "preset_north_heretic_legion_800_1",
+    chainFromPrevious: true,
+    setup: {
+      unitPositions: {
+        preset_south_court_sloth_800_1: { x: 18.9, y: 18.95, z: 0 },
+      },
+      unitFlags: {
+        preset_south_court_sloth_800_1: { remove: ["down"] },
+      },
+    },
+    kind: {
+      type: "melee",
+      weaponId: "eq_malebranchesword",
+      targetId: "preset_north_heretic_legion_800_1",
+    },
+  },
+  {
+    id: "sloth_move_los",
+    stationLabel: "Station 4A",
+    title: "[HK] Move Ghost → Live Move LoS",
+    expect: "Live 2.5D sightlines clear partial wall onto Cover [CH] & [DC]",
+    actorId: "preset_south_court_sloth_800_3",
+    focusTargetId: "preset_north_heretic_legion_800_3",
+    kind: {
+      type: "stage_move",
+      mode: "move",
+      destination: { x: 29.2, y: 12.2, z: 0 },
+      enableMoveLos: true,
+    },
+  },
+  {
+    id: "sloth_burning_inferno",
+    stationLabel: "Station 4B",
+    title: "[SR] Burning Inferno (3 Sin) → [DC]",
+    expect: "IGNORE ARMOUR direct hit + frontline-first sinDonorChips",
+    actorId: "preset_south_court_sloth_800_2",
+    focusTargetId: "preset_north_heretic_legion_800_2",
+    kind: {
+      type: "spell",
+      spellId: "up_goetic_burninginferno",
+      targetId: "preset_north_heretic_legion_800_2",
+      sinTier: 3,
+    },
+  },
+];
+
+const NEW_ANTIOCH_5F_TOUR_STEPS: ProvingGroundTourStep[] = [
+  {
+    id: "na5f_shrapnel_pit",
+    stationLabel: "Station 1",
+    title: "[N_SHRP] Frag Grenades → -2.0\" [CE]",
+    expect: "Clear north-lip pit LoS, NEGATE SHRAPNEL + Ballistic Box (-1 InjD)",
+    actorId: "pg_new_antioch_5f_north_1",
+    focusTargetId: "pg_new_antioch_5f_south_1",
+    kind: {
+      type: "shoot",
+      weaponId: "eq_grenades",
+      targetId: "pg_new_antioch_5f_south_1",
+    },
+  },
+  {
+    id: "na5f_amr_pit",
+    stationLabel: "Station 1",
+    title: "[N_SHRP] Anti-Materiel Rifle → [CE]",
+    expect: "IGNORE ARMOUR bypasses Engineer Body Armour (-2)",
+    actorId: "pg_new_antioch_5f_north_1",
+    focusTargetId: "pg_new_antioch_5f_south_1",
+    kind: {
+      type: "shoot",
+      weaponId: "eq_antimaterielrifle",
+      targetId: "pg_new_antioch_5f_south_1",
+    },
+  },
+  {
+    id: "na5f_hpt_armoured",
+    stationLabel: "Station 2",
+    title: "[HPT] Tank-Splitter Sword → Armoured [N_ARM]",
+    expect: "Melt Armour (Set 6) ~54% Kill vs -2 Armour",
+    actorId: "pg_new_antioch_5f_south_2",
+    focusTargetId: "pg_new_antioch_5f_north_2",
+    kind: {
+      type: "melee",
+      weaponId: "eq_tanksplittersword",
+      targetId: "pg_new_antioch_5f_north_2",
+    },
+  },
+  {
+    id: "na5f_hpt_unarmoured",
+    stationLabel: "Station 2",
+    title: "[HPT] Tank-Splitter Sword → Unarmoured [N_UNARM]",
+    expect: "~51% Kill contrast (no Melt Armour Set 6 bonus)",
+    actorId: "pg_new_antioch_5f_south_2",
+    focusTargetId: "pg_new_antioch_5f_north_3",
+    kind: {
+      type: "melee",
+      weaponId: "eq_tanksplittersword",
+      targetId: "pg_new_antioch_5f_north_3",
+    },
+  },
+  {
+    id: "na5f_sts_grenades",
+    stationLabel: "Station 2",
+    title: "[STS] Frag Grenades → 10.0\" [N_TR3]",
+    expect: "12\" Prussian Masters of the Grenade range + Ignore Long Range",
+    actorId: "pg_new_antioch_5f_south_3",
+    focusTargetId: "pg_new_antioch_5f_north_4",
+    kind: {
+      type: "shoot",
+      weaponId: "eq_grenades",
+      targetId: "pg_new_antioch_5f_north_4",
+    },
+  },
+  {
+    id: "na5f_sp_aim",
+    stationLabel: "Station 3",
+    title: "[SP] +3.0\" Roof Aim ACTION",
+    expect: "Absolute Faith ignores 2-Blood penalty, grants +2D Ranged",
+    actorId: "pg_new_antioch_5f_south_4",
+    focusTargetId: "pg_new_antioch_5f_north_5",
+    kind: {
+      type: "special_action",
+      actionId: "aim",
+    },
+  },
+  {
+    id: "na5f_lec_heal",
+    stationLabel: "Station 3",
+    title: "[LEC] Arise and be Healed! → Down [HW]",
+    expect: "Papal Lector Crucifix heal & stand-up action on Down [HW]",
+    actorId: "pg_new_antioch_5f_south_5",
+    focusTargetId: "pg_new_antioch_5f_south_6",
+    kind: {
+      type: "special_action",
+      actionId: "arise_and_be_healed",
+      targetId: "pg_new_antioch_5f_south_6",
+    },
+  },
+  {
+    id: "na5f_ec_serpents",
+    stationLabel: "Station 4",
+    title: "[EC] Away Serpents! → 50mm [N_WLF]",
+    expect: "Éire Cleric pushes/repels 50mm War Wolf (no Onward aura)",
+    actorId: "pg_new_antioch_5f_south_8",
+    focusTargetId: "pg_new_antioch_5f_north_6",
+    kind: {
+      type: "special_action",
+      actionId: "away_serpents",
+      targetId: "pg_new_antioch_5f_north_6",
+    },
+  },
+  {
+    id: "na5f_cc_melee",
+    stationLabel: "Station 4",
+    title: "[CC] Great Sword → [N_CH]",
+    expect: "Strength through Pain +2D Melee from 2 Blood Markers",
+    actorId: "pg_new_antioch_5f_south_9",
+    focusTargetId: "pg_new_antioch_5f_north_7",
+    kind: {
+      type: "melee",
+      weaponId: "eq_greatsword",
+      targetId: "pg_new_antioch_5f_north_7",
+    },
+  },
+  {
+    id: "na5f_dog_inspect",
+    stationLabel: "Station 4",
+    title: "[DOG] Inspect 16\" Guard Dog Bubble",
+    expect: "16\" anti-Infiltrator aura ring + Four Paws / Teeth & Claws",
+    actorId: "pg_new_antioch_5f_south_10",
+    kind: {
+      type: "inspect",
+      openTab: "inspector",
+    },
+  },
+];
+
+const HERETIC_5H_TOUR_STEPS: ProvingGroundTourStep[] = [
+  {
+    id: "h5h_dc_hide",
+    stationLabel: "Station 1",
+    title: "[DC] ★ Actions → Hide",
+    expect: "Grants [HID] hidden_stealth badge behind +1.0\" Cover wall",
+    actorId: "pg_heretic_5h_south_2",
+    focusTargetId: "pg_heretic_5h_north_1",
+    kind: {
+      type: "special_action",
+      actionId: "hide",
+    },
+  },
+  {
+    id: "h5h_duck_reveal",
+    stationLabel: "Station 1",
+    title: "[N_DUCK] Move ≤1.5\" → Reveal [DC]",
+    expect: "Approaching within ≤1.5\" clears [HID] stealth flag on [DC]",
+    actorId: "pg_heretic_5h_north_1",
+    focusTargetId: "pg_heretic_5h_south_2",
+    chainFromPrevious: true,
+    setup: {
+      unitFlags: {
+        pg_heretic_5h_south_2: { add: ["hidden_stealth"] },
+      },
+    },
+    kind: {
+      type: "stage_move",
+      mode: "move",
+      destination: { x: 6.3, y: 17.4, z: 0 },
+    },
+  },
+  {
+    id: "h5h_nlt_retreat",
+    stationLabel: "Station 1",
+    title: "[N_LT] Engaged Auto-Retreat >1\" from [HT]",
+    expect: "Staged Retreat + 💀 FREE STRIKE warning from engaged [HT]",
+    actorId: "pg_heretic_5h_north_2",
+    focusTargetId: "pg_heretic_5h_south_3",
+    kind: {
+      type: "stage_move",
+      mode: "retreat",
+      destination: { x: 8.6, y: 20.5, z: 0 },
+    },
+  },
+  {
+    id: "h5h_aw_levitate",
+    stationLabel: "Station 2",
+    title: "[AW] +3.0\" Roof Move Drop (Levitate)",
+    expect: "Levitate skips 3.0\" Fall Injury roll onto z=0 ground",
+    actorId: "pg_heretic_5h_south_5",
+    focusPoint: { x: 14.2, y: 17.8 },
+    kind: {
+      type: "stage_move",
+      mode: "move",
+      destination: { x: 14.2, y: 17.8, z: 0 },
+    },
+  },
+  {
+    id: "h5h_aw_direct",
+    stationLabel: "Station 2",
+    title: "[AW] Infernal Bomb Direct → [N_MHI]",
+    expect: "Direct hit triggers Infernal Strike (DEADLY 3D6)",
+    actorId: "pg_heretic_5h_south_5",
+    focusTargetId: "pg_heretic_5h_north_3",
+    kind: {
+      type: "shoot",
+      weaponId: "eq_infernalbomb",
+      targetId: "pg_heretic_5h_north_3",
+    },
+  },
+  {
+    id: "h5h_aw_duck_splash",
+    stationLabel: "Station 2",
+    title: "[AW] Infernal Bomb ⊕ Ground Splash → [N_DUCK]",
+    expect: "3\" splash across cover wall triggers Duck (-1 InjD) on [N_DUCK]",
+    actorId: "pg_heretic_5h_south_5",
+    focusTargetId: "pg_heretic_5h_north_1",
+    setup: {
+      unitPositions: {
+        pg_heretic_5h_south_5: { x: 14.2, y: 17.8, z: 0 },
+      },
+    },
+    kind: {
+      type: "shoot",
+      weaponId: "eq_infernalbomb",
+      groundPoint: { x: 5.0, y: 17.6, z: 0 },
+    },
+  },
+  {
+    id: "h5h_pal_dash",
+    stationLabel: "Station 2",
+    title: "[PAL] Tank Palanquin Dash Stage",
+    expect: "3.0\" Slow and Creeping Dash + [▲+1D] virtual elevation",
+    actorId: "pg_heretic_5h_south_6",
+    focusPoint: { x: 19.0, y: 12.8 },
+    kind: {
+      type: "stage_move",
+      mode: "dash",
+      destination: { x: 19.0, y: 12.8, z: 0 },
+    },
+  },
+  {
+    id: "h5h_avp_greed",
+    stationLabel: "Station 3",
+    title: "[AVP] Price of Greed → Armoured [N_MHI]",
+    expect: "Adds target's Armour (-2) as +2 InjD bonus",
+    actorId: "pg_heretic_5h_south_9",
+    focusTargetId: "pg_heretic_5h_north_3",
+    kind: {
+      type: "special_action",
+      actionId: "price_of_greed",
+      targetId: "pg_heretic_5h_north_3",
+    },
+  },
+  {
+    id: "h5h_ndn_pinned",
+    stationLabel: "Station 3",
+    title: "[N_DN] Inspect Kneel Before Me Pin",
+    expect: "↓ STARTING DOWN · ⛔ Pinned Down (Standard of Mammon ≤1\")",
+    actorId: "pg_heretic_5h_north_4",
+    focusTargetId: "pg_heretic_5h_south_9",
+    kind: {
+      type: "inspect",
+      openTab: "inspector",
+    },
+  },
+  {
+    id: "h5h_lsa_frenzy",
+    stationLabel: "Station 4",
+    title: "[LSA] Sacrificial Blade → [N_BLD2]",
+    expect: "Feeding Frenzy +2D, Warband datasheet rows & [LCH] Dread Harmony",
+    actorId: "pg_heretic_5h_south_16",
+    focusTargetId: "pg_heretic_5h_north_7",
+    kind: {
+      type: "melee",
+      weaponId: "eq_sacrificialblade",
+      targetId: "pg_heretic_5h_north_7",
+    },
+  },
+];
+
+const TRENCH_PILGRIMS_5G_TOUR_STEPS: ProvingGroundTourStep[] = [
+  {
+    id: "tp5g_wp_holygrenade",
+    stationLabel: "Station 1",
+    title: "[WP] -2.0\" Trench Holy Grenade → DEMONIC [DL1]",
+    expect: "+1 InjD vs DEMONIC + Trenchant Galero",
+    actorId: "pg_trench_pilgrims_5g_south_1",
+    focusTargetId: "pg_trench_pilgrims_5g_north_1",
+    kind: {
+      type: "shoot",
+      weaponId: "eq_holygrenade",
+      targetId: "pg_trench_pilgrims_5g_north_1",
+    },
+  },
+  {
+    id: "tp5g_wp_laying_hands",
+    stationLabel: "Station 1",
+    title: "[WP] ★ Actions → Laying on of Hands",
+    expect: "Removes Blood/Infection on friendly Pilgrim within 6\"",
+    actorId: "pg_trench_pilgrims_5g_south_1",
+    focusTargetId: "pg_trench_pilgrims_5g_south_1",
+    kind: {
+      type: "special_action",
+      actionId: "laying_on_of_hands",
+      targetId: "pg_trench_pilgrims_5g_south_1",
+    },
+  },
+  {
+    id: "tp5g_cg_orthodoxy",
+    stationLabel: "Station 1",
+    title: "[CG] ★ Actions → Enforced Orthodoxy",
+    expect: "Triggers +1D stand-up aura (Path of Righteousness 6\")",
+    actorId: "pg_trench_pilgrims_5g_south_2",
+    kind: {
+      type: "special_action",
+      actionId: "enforced_orthodoxy",
+    },
+  },
+  {
+    id: "tp5g_pg_puntgun_oc",
+    stationLabel: "Station 1",
+    title: "[PG] Punt Gun Overcharge → [DL1]",
+    expect: "BLAST 3\", +1 self-Blood, ends Activation (braced by [MP])",
+    actorId: "pg_trench_pilgrims_5g_south_3",
+    focusTargetId: "pg_trench_pilgrims_5g_north_1",
+    kind: {
+      type: "shoot",
+      weaponId: "eq_puntgun",
+      targetId: "pg_trench_pilgrims_5g_north_1",
+      firingMode: "overcharge",
+    },
+  },
+  {
+    id: "tp5g_sn_diving_charge",
+    stationLabel: "Station 1",
+    title: "[SN] +3.0\" Roof Diving Charge → [HT1]",
+    expect: "REGENERATE 1 → Blessed Stigmata + Agile +1D Diving Charge",
+    actorId: "pg_trench_pilgrims_5g_south_5",
+    focusTargetId: "pg_trench_pilgrims_5g_north_2",
+    kind: {
+      type: "stage_move",
+      mode: "charge",
+      destination: { x: 8.51, y: 7.0, z: 0 },
+      chargeTargetId: "pg_trench_pilgrims_5g_north_2",
+    },
+  },
+  {
+    id: "tp5g_tpw_wrath",
+    stationLabel: "Station 2",
+    title: "[TPW] ★ Actions → Day of His Wrath → [HT2]",
+    expect: "3\" IGNORE ARMOUR Tenth Plague smite on [HT2]",
+    actorId: "pg_trench_pilgrims_5g_south_6",
+    focusTargetId: "pg_trench_pilgrims_5g_north_3",
+    kind: {
+      type: "special_action",
+      actionId: "day_of_his_wrath",
+      targetId: "pg_trench_pilgrims_5g_north_3",
+    },
+  },
+  {
+    id: "tp5g_hyn_purifying",
+    stationLabel: "Station 2",
+    title: "[HYN] ★ Actions → Purifying Rite → [SLP]",
+    expect: "Passes Blessing Marker onto Warded by Blood [SLP]",
+    actorId: "pg_trench_pilgrims_5g_south_7",
+    focusTargetId: "pg_trench_pilgrims_5g_south_8",
+    kind: {
+      type: "special_action",
+      actionId: "purifying_rite",
+      targetId: "pg_trench_pilgrims_5g_south_8",
+    },
+  },
+  {
+    id: "tp5g_as1_autocannon",
+    stationLabel: "Station 3",
+    title: "[AS1] Autocannon Full Auto → [HT2]",
+    expect: "AUTOMATIC 5, RISKY, RELOAD + Sacred Geometry +1D",
+    actorId: "pg_trench_pilgrims_5g_south_9",
+    focusTargetId: "pg_trench_pilgrims_5g_north_3",
+    setup: {
+      unitPositions: {
+        pg_trench_pilgrims_5g_south_9: { x: 20.5, y: 19.3, z: 0 },
+      },
+    },
+    kind: {
+      type: "shoot",
+      weaponId: "eq_autocannon",
+      targetId: "pg_trench_pilgrims_5g_north_3",
+      firingMode: "full_auto",
+    },
+  },
+  {
+    id: "tp5g_as1_grind",
+    stationLabel: "Station 3",
+    title: "[AS1] ★ Actions → Grind to Dust → Down [HT3]",
+    expect: "Piston Legs stomp vs engaged Down [HT3]",
+    actorId: "pg_trench_pilgrims_5g_south_9",
+    focusTargetId: "pg_trench_pilgrims_5g_north_4",
+    kind: {
+      type: "special_action",
+      actionId: "grind_to_dust",
+      targetId: "pg_trench_pilgrims_5g_north_4",
+    },
+  },
+  {
+    id: "tp5g_as2_grand_move",
+    stationLabel: "Station 3",
+    title: "[AS2] Grand Anchorite Engaged Move",
+    expect: "Impossible to Stop breaks engagement from [HT5] with no Free Strike",
+    actorId: "pg_trench_pilgrims_5g_south_10",
+    focusTargetId: "pg_trench_pilgrims_5g_north_6",
+    kind: {
+      type: "stage_move",
+      mode: "move",
+      destination: { x: 22.0, y: 8.5, z: 0 },
+    },
+  },
+  {
+    id: "tp5g_as2_mortar",
+    stationLabel: "Station 3",
+    title: "[AS2] Trench Mortar → [HT2]",
+    expect: "≥6\" valid High Trajectory shot outside <6\" deadzone",
+    actorId: "pg_trench_pilgrims_5g_south_10",
+    focusTargetId: "pg_trench_pilgrims_5g_north_3",
+    chainFromPrevious: true,
+    setup: {
+      unitPositions: {
+        pg_trench_pilgrims_5g_south_10: { x: 22.0, y: 8.5, z: 0 },
+      },
+    },
+    kind: {
+      type: "shoot",
+      weaponId: "eq_trenchmortar",
+      targetId: "pg_trench_pilgrims_5g_north_3",
+    },
+  },
+  {
+    id: "tp5g_as3_gascenser",
+    stationLabel: "Station 3",
+    title: "[AS3] Gas Censer Cloud of Gas",
+    expect: "6\" no-roll AoE hits all models regardless of LoS",
+    actorId: "pg_trench_pilgrims_5g_south_11",
+    focusTargetId: "pg_trench_pilgrims_5g_north_5",
+    setup: {
+      unitPositions: {
+        pg_trench_pilgrims_5g_south_11: { x: 23.5, y: 19.3, z: 0 },
+      },
+    },
+    kind: {
+      type: "shoot",
+      weaponId: "eq_gascenser",
+      targetId: "pg_trench_pilgrims_5g_north_5",
+      firingMode: "cloud_of_gas",
+    },
+  },
+  {
+    id: "tp5g_ht4_cherub_inspect",
+    stationLabel: "Station 3",
+    title: "[HT4] Inspect Wrathful Cherub Face Lock",
+    expect: "Cower Before The Lord: no Risky actions, mandatory Retreat",
+    actorId: "pg_trench_pilgrims_5g_north_5",
+    focusTargetId: "pg_trench_pilgrims_5g_south_11",
+    kind: {
+      type: "inspect",
+      openTab: "inspector",
+    },
+  },
+  {
+    id: "tp5g_lp_sacrament",
+    stationLabel: "Station 4",
+    title: "[LP] ★ Actions → Gift of the Sacrament",
+    expect: "Lazarist Prophet converts Blood/Infection on Sacred Affliction ally",
+    actorId: "pg_trench_pilgrims_5g_south_12",
+    focusTargetId: "pg_trench_pilgrims_5g_south_12",
+    kind: {
+      type: "special_action",
+      actionId: "gift_of_the_sacrament",
+      targetId: "pg_trench_pilgrims_5g_south_12",
+    },
+  },
+  {
+    id: "tp5g_bm_millstone",
+    stationLabel: "Station 4",
+    title: "[BM] Blessed Millstone Flail → Down [HT6]",
+    expect: "5\" → 7\" Move unburden when killing Down [HT6]",
+    actorId: "pg_trench_pilgrims_5g_south_14",
+    focusTargetId: "pg_trench_pilgrims_5g_north_8",
+    kind: {
+      type: "melee",
+      weaponId: "eq_flail",
+      targetId: "pg_trench_pilgrims_5g_north_8",
+    },
+  },
+  {
+    id: "tp5g_lk_knightly",
+    stationLabel: "Station 4",
+    title: "[LK] Great Sword → ELITE [HP1]",
+    expect: "Knightly Code vs ELITE + Sacred Code no-Retreat",
+    actorId: "pg_trench_pilgrims_5g_south_15",
+    focusTargetId: "pg_trench_pilgrims_5g_north_9",
+    kind: {
+      type: "melee",
+      weaponId: "eq_greatsword",
+      targetId: "pg_trench_pilgrims_5g_north_9",
+    },
+  },
+  {
+    id: "tp5g_bfc_guidance_inspect",
+    stationLabel: "Station 4",
+    title: "[BFC] Inspect Unguided Guidance >6\" Pill",
+    expect: "⚠ RISKY ROLLS (Guidance >6\") badge on unguided Communicant",
+    actorId: "pg_trench_pilgrims_5g_south_16",
+    kind: {
+      type: "inspect",
+      openTab: "inspector",
+    },
+  },
+];
+
 export const PROVING_GROUND_BENCHES: readonly ProvingGroundBenchSpec[] = [
   {
     id: "sloth_6c",
@@ -2457,6 +3127,7 @@ export const PROVING_GROUND_BENCHES: readonly ProvingGroundBenchSpec[] = [
     subtitle:
       'Turn 1 Act 1 • Silk Bed of Sloth (8 Sin) vs Heretic Legion • 4 Tactical Stations (Torture, Left-Hand Path, +3" Diving Charge/TOUGH, Move LoS & Sin Donors)',
     checklist: [...SLOTH_6C_CHECKLIST],
+    tourSteps: SLOTH_6C_TOUR_STEPS,
     buildState: buildSloth6cBenchState,
   },
   {
@@ -2465,6 +3136,7 @@ export const PROVING_GROUND_BENCHES: readonly ProvingGroundBenchSpec[] = [
     subtitle:
       'Turn 1 Act 1 • -2" Engineer Trench, Melt Armour & +4" Grenades, +3" Sniper Roof, Crucifix/Healers, Eire Berserker/Cleric & Red Brigade Communicant/Guard Dog',
     checklist: [...NEW_ANTIOCH_5F_CHECKLIST],
+    tourSteps: NEW_ANTIOCH_5F_TOUR_STEPS,
     buildState: buildNewAntioch5fBenchState,
   },
   {
@@ -2473,6 +3145,7 @@ export const PROVING_GROUND_BENCHES: readonly ProvingGroundBenchSpec[] = [
     subtitle:
       'Turn 1 Act 1 • -2" Trench & Cover Wall, +3" Witch Roof, Tank Palanquin, Barbed Wire Banshee, Knights of Avarice, Abyssal Marsh, Drowned Choir & Leviathan Shoal',
     checklist: [...HERETIC_5H_CHECKLIST],
+    tourSteps: HERETIC_5H_TOUR_STEPS,
     buildState: buildHeretic5hBenchState,
   },
   {
@@ -2481,6 +3154,7 @@ export const PROVING_GROUND_BENCHES: readonly ProvingGroundBenchSpec[] = [
     subtitle:
       'Turn 1 Act 1 • -2" Pilgrim Trench, +3" Chapel Roof, Glory Relics, Tenth Plague, Methodius Anchorites, Sacred Affliction Millstones, Saint Lazarus & Blessed Flock',
     checklist: [...TRENCH_PILGRIMS_5G_CHECKLIST],
+    tourSteps: TRENCH_PILGRIMS_5G_TOUR_STEPS,
     buildState: buildTrenchPilgrims5gBenchState,
   },
 ];

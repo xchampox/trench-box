@@ -82,7 +82,10 @@ export interface TopBarCallbacks {
   onRequestClearTable: () => void;
   onOpenWarbandImport: () => void;
   onOpenMatchSetup: () => void;
-  onLoadProvingGroundBench?: (benchId: string, opts?: { isReset?: boolean }) => void;
+  onLoadProvingGroundBench?: (
+    benchId: string,
+    opts?: { isReset?: boolean; stepIndex?: number }
+  ) => void;
   onToast?: (message: string, tone?: ToastTone) => void;
 }
 
@@ -672,8 +675,27 @@ export class TopBar {
 
     const cardsHtml = PROVING_GROUND_BENCHES.map((bench) => {
       const isActive = bench.id === this.activeBenchId;
-      const itemsHtml = bench.checklist
-        .map((item) => `<li>${escapeHtml(item)}</li>`)
+      const stepsHtml = bench.tourSteps
+        .map(
+          (step, idx) => `
+          <li>
+            <button
+              type="button"
+              class="tb-bench-step-btn"
+              data-bench-step-bench="${escapeHtml(bench.id)}"
+              data-bench-step-idx="${idx}"
+              title="${escapeHtml(`${step.stationLabel}: ${step.title} — Expect: ${step.expect}`)}"
+            >
+              <span class="tb-bench-step-num">${idx + 1}.</span>
+              <span class="tb-bench-step-text">
+                <strong>${escapeHtml(step.title)}</strong>
+                <span class="tb-bench-step-sep">—</span>
+                <span class="tb-bench-step-exp">${escapeHtml(step.expect)}</span>
+              </span>
+            </button>
+          </li>
+        `
+        )
         .join("");
       return `
         <div class="tb-bench-card ${isActive ? "is-active" : ""}">
@@ -693,7 +715,7 @@ export class TopBar {
               ${isActive ? "↺ Reload" : "▶ Load Bench"}
             </button>
           </div>
-          <ul class="tb-bench-checklist">${itemsHtml}</ul>
+          <ol class="tb-bench-step-list">${stepsHtml}</ol>
         </div>
       `;
     }).join("");
@@ -707,6 +729,7 @@ export class TopBar {
       resetBtn.addEventListener("click", () => {
         this.callbacks.onLoadProvingGroundBench?.(activeBench.id, {
           isReset: true,
+          stepIndex: 0,
         });
         this.closeTestBenchPopover();
       });
@@ -720,6 +743,22 @@ export class TopBar {
         btn.addEventListener("click", () => {
           this.callbacks.onLoadProvingGroundBench?.(id, {
             isReset: id === this.activeBenchId,
+            stepIndex: 0,
+          });
+          this.closeTestBenchPopover();
+        });
+      });
+
+    this.benchBodyEl
+      .querySelectorAll<HTMLButtonElement>("[data-bench-step-bench]")
+      .forEach((btn) => {
+        const id = btn.dataset.benchStepBench;
+        const idxRaw = Number.parseInt(btn.dataset.benchStepIdx ?? "0", 10);
+        if (!id || !Number.isFinite(idxRaw)) return;
+        btn.addEventListener("click", () => {
+          this.callbacks.onLoadProvingGroundBench?.(id, {
+            isReset: false,
+            stepIndex: idxRaw,
           });
           this.closeTestBenchPopover();
         });

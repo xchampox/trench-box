@@ -369,6 +369,7 @@ export interface ActivationBarCallbacks {
       hasShrapnel: boolean;
     }
   ) => void;
+  onLeftHandPathResolved?: () => void;
 }
 
 type OpenSubPopover =
@@ -429,6 +430,7 @@ export class ActivationBar {
   // Left-Hand Path (Hunter 24" teleport) transient state
   private lhpActionKind: "move" | "dash" = "move";
   private lhpSinAlloc: Record<string, number> = {};
+  private lhpTourPreviewPoint: Point2D | null = null;
 
   // Pending reaction Sin donor chip state
   private lastReactionIdForSin: string | null = null;
@@ -479,6 +481,8 @@ export class ActivationBar {
     this.subPopoverDragState = createDraggablePersistedState();
     this.store.clearCanvasPickMode();
     this.render();
+    this.lhpTourPreviewPoint = null;
+    this.callbacks.onLeftHandPathResolved?.();
     return true;
   }
 
@@ -510,11 +514,46 @@ export class ActivationBar {
   }
 
   /**
+   * Programmatically arms `Left-Hand Path` canvas pick mode with an optional preview destination
+   * (used by the Proving Ground guided tour so the landing circle is immediately visible).
+   */
+  armLeftHandPathForUnit(unitId: string, previewPoint?: Point2D | null): boolean {
+    const state = this.store.getState();
+    const ruleset = this.store.getRuleset();
+    const profile = this.store.findUnitProfile(unitId);
+    if (!profile) return false;
+    const avail = evaluateLeftHandPathAvailability(state, ruleset, unitId);
+    if (!avail.canCastNow) return false;
+    this.openPopover = null;
+    this.lhpActionKind = avail.defaultActionKind ?? "move";
+    const donors = getEligibleSinDonors(state, ruleset, profile.side, unitId);
+    this.lhpSinAlloc = reconcileSinDonorAllocation(
+      donors,
+      LEFT_HAND_PATH_SIN_COST,
+      {}
+    );
+    this.lhpTourPreviewPoint = previewPoint
+      ? { x: previewPoint.x, y: previewPoint.y }
+      : null;
+    this.store.dismissUnpinnedLoS();
+    this.store.setCanvasPickMode({
+      kind: "redeploy_point",
+      unitId,
+      maxRangeInches: LEFT_HAND_PATH_RANGE_INCHES,
+      label: "Left-Hand Path",
+    });
+    return true;
+  }
+
+  /**
    * Builds the generic `RedeployOverlaySpec` when `Left-Hand Path` placement mode is armed.
    */
   buildLeftHandPathOverlay(cursorWorld: Point2D | null): RedeployOverlaySpec | null {
     const pick = this.store.getCanvasPickMode();
-    if (!pick || pick.kind !== "redeploy_point") return null;
+    if (!pick || pick.kind !== "redeploy_point") {
+      this.lhpTourPreviewPoint = null;
+      return null;
+    }
     const state = this.store.getState();
     const ruleset = this.store.getRuleset();
     const act = state.activeActivation;
@@ -553,7 +592,7 @@ export class ActivationBar {
       ruleset,
       unitId: pick.unitId,
       originPos,
-      cursorWorld,
+      cursorWorld: cursorWorld ?? this.lhpTourPreviewPoint,
     });
   }
 
@@ -603,7 +642,9 @@ export class ActivationBar {
         "error"
       );
       this.store.clearCanvasPickMode();
-      return true;
+      this.lhpTourPreviewPoint = null;
+    this.callbacks.onLeftHandPathResolved?.();
+    return true;
     }
 
     const donors = getEligibleSinDonors(state, ruleset, profile.side, unitId);
@@ -618,7 +659,9 @@ export class ActivationBar {
         `Requires ${LEFT_HAND_PATH_SIN_COST} Sin to cast Left-Hand Path.`,
         "error"
       );
-      return true;
+      this.lhpTourPreviewPoint = null;
+    this.callbacks.onLeftHandPathResolved?.();
+    return true;
     }
 
     const originPos =
@@ -650,7 +693,9 @@ export class ActivationBar {
         `⛔ ${check.reason ?? "Illegal Left-Hand Path destination."}`,
         "error"
       );
-      return true;
+      this.lhpTourPreviewPoint = null;
+    this.callbacks.onLeftHandPathResolved?.();
+    return true;
     }
 
     this.store.redeployActivatedUnit({
@@ -683,6 +728,8 @@ export class ActivationBar {
       )}" ${actionKind === "dash" ? "Dash" : "Move"} remaining (Ctrl+Z to undo).`,
       "success"
     );
+    this.lhpTourPreviewPoint = null;
+    this.callbacks.onLeftHandPathResolved?.();
     return true;
   }
 
@@ -1067,7 +1114,9 @@ export class ActivationBar {
             return false;
           }
         }
-        return true;
+        this.lhpTourPreviewPoint = null;
+    this.callbacks.onLeftHandPathResolved?.();
+    return true;
       }
     );
 

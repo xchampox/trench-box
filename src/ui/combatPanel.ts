@@ -271,6 +271,7 @@ export interface CombatPanelCallbacks {
   onToast: (message: string, tone?: ToastTone) => void;
   onTogglesChanged?: () => void;
   onFocusRequested?: () => void;
+  onActionResolved?: () => void;
 }
 
 export class CombatPanel {
@@ -628,6 +629,188 @@ export class CombatPanel {
     });
     this.callbacks.onFocusRequested?.();
     return true;
+  }
+
+  /**
+   * Programmatically pre-arms a Proving Ground tour step (`shoot`, `melee`, combat `spell`,
+   * or `special_action`) with exact weapon/spell/action, firing mode, Sin tier, and locked target.
+   */
+  armForTourStep(opts: {
+    actorId: string;
+    mode: "shoot" | "melee" | "spell" | "special_action";
+    weaponId?: string;
+    spellId?: string;
+    actionId?: string;
+    targetId?: string;
+    groundPoint?: { x: number; y: number; z: number };
+    firingMode?: string;
+    sinTier?: 1 | 2 | 3;
+  }): boolean {
+    const state = this.store.getState();
+    const ruleset = this.store.getRuleset();
+
+    if (opts.mode === "special_action") {
+      const actionKey = opts.actionId as UnitSpecialActionKey | undefined;
+      if (!actionKey) return false;
+      const opened = this.openSpecialActionsForUnit(opts.actorId, actionKey);
+      if (!opened) return false;
+      if (actionKey === "torture") {
+        const ct = this.store.getCombatTargeting();
+        if (ct && opts.targetId) {
+          this.store.setCombatTargeting({
+            ...ct,
+            lockedTargetUnitId: opts.targetId,
+          });
+        }
+      } else if (opts.targetId) {
+        const specialOpts = extractUnitSpecialActions(state, ruleset, opts.actorId);
+        const matched = specialOpts.find((o) => o.actionId === actionKey);
+        if (matched?.legalTargets.some((t) => t.unitId === opts.targetId)) {
+          this.specialActionTargetId = opts.targetId;
+          const tgtEntry = matched.legalTargets.find(
+            (t) => t.unitId === opts.targetId
+          );
+          if (tgtEntry) {
+            this.specialActionTreatMode =
+              tgtEntry.isDown && tgtEntry.blood === 0
+                ? "stand_up"
+                : "remove_blood";
+          }
+          this.render();
+        }
+      }
+      this.callbacks.onTogglesChanged?.();
+      return true;
+    }
+
+    this.specialActionsAttackerId = null;
+    this.specialActionSelectedId = null;
+    this.specialActionTargetId = null;
+
+    const preferredMode: CombatActionMode =
+      opts.mode === "melee"
+        ? "fight"
+        : opts.mode === "spell"
+        ? "spell"
+        : "shoot";
+    const menuGroup: CombatActionMenuGroup = preferredMode;
+    const allActions = extractUnitCombatActions(state, ruleset, opts.actorId, {
+      ignoreActivationLocks: state.activeActivation?.unitId !== opts.actorId,
+    });
+    const actions = filterCombatActionsForMenuGroup(allActions, menuGroup);
+    if (actions.length === 0) return false;
+
+    let chosen: UnitCombatActionOption | undefined;
+    if (opts.mode === "spell" && opts.spellId) {
+      const lowSpell = opts.spellId.toLowerCase();
+      chosen =
+        actions.find(
+          (a) =>
+            a.sourceId.toLowerCase() === lowSpell &&
+            (opts.sinTier === undefined || a.sinCostFixed === opts.sinTier)
+        ) ?? actions.find((a) => a.sourceId.toLowerCase() === lowSpell);
+    } else if (opts.weaponId) {
+      const lowWep = opts.weaponId.toLowerCase();
+      chosen =
+        actions.find((a) => a.sourceId.toLowerCase() === lowWep && a.enabled) ??
+        actions.find((a) => a.sourceId.toLowerCase() === lowWep);
+    } else {
+      chosen = actions.find((a) => a.enabled) ?? actions[0];
+    }
+    if (!chosen) return false;
+
+    this.resetTogglesForNewAction();
+    const lowMode = opts.firingMode?.toLowerCase() ?? "";
+    if (lowMode === "overcharge" && chosen.canPuntGunOvercharge) {
+      this.toggles.usePuntGunOvercharge = true;
+    }
+    if (lowMode === "full_auto" && chosen.canAutocannonFullAuto) {
+      this.toggles.useAutocannonFullAuto = true;
+    }
+
+    const attackerProf = this.store.findUnitProfile(opts.actorId);
+    const sinCost = chosen.sinCostFixed ?? 0;
+    let sinDeductions: { unitId: string; amount: number }[] | undefined;
+    if (sinCost > 0 && attackerProf) {
+      const donors = getEligibleSinDonors(
+        state,
+        ruleset,
+        attackerProf.side,
+        opts.actorId
+      );
+      this.attackerSinAlloc = seedFrontlineSinAllocation(donors, sinCost);
+      this.attackerSinSeeded = true;
+      sinDeductions = sinAllocationMapToDeductions(donors, this.attackerSinAlloc);
+    }
+
+    const useGroundPoint = Boolean(opts.groundPoint);
+    const lockedPoint = opts.groundPoint
+      ? {
+          x: opts.groundPoint.x,
+          y: opts.groundPoint.y,
+          z: opts.groundPoint.z,
+        }
+      : null;
+    const lockedUnitId = useGroundPoint
+      ? null
+      : opts.targetId ?? null;
+    const subTotal =
+      chosen.canAutocannonFullAuto && this.toggles.useAutocannonFullAuto
+        ? 5
+        : chosen.subAttackCount;
+
+    this.store.dismissUnpinnedLoS();
+    this.store.setCombatTargeting({
+      attackerId: opts.actorId,
+      actionMode: chosen.actionMode,
+      actionKey: chosen.actionKey,
+      menuGroup,
+      isOffHand: chosen.isOffHand,
+      sinCost: chosen.sinCostFixed,
+      sinDeductions,
+      groundTargetMode: useGroundPoint,
+      lockedTargetUnitId: lockedUnitId,
+      lockedTargetPoint: lockedPoint,
+      lockedExtraTargetIds: [],
+      subAttackIndex: 1,
+      subAttackTotal: subTotal,
+    });
+    if (lockedUnitId) {
+      this.activeDeckUnitId = lockedUnitId;
+    }
+    this.render();
+    this.callbacks.onFocusRequested?.();
+    this.callbacks.onTogglesChanged?.();
+    return true;
+  }
+
+  /**
+   * Executes the currently armed combat attack or `★ Actions` special action (used by Space-driven tour Beat 1).
+   */
+  executeArmedAction(): boolean {
+    if (this.store.getCombatTargeting()) {
+      const revBefore = this.store.getStateRevision();
+      this.handleResolveAttack();
+      return this.store.getStateRevision() !== revBefore;
+    }
+    if (this.specialActionsAttackerId && this.specialActionSelectedId) {
+      const attackerId = this.specialActionsAttackerId;
+      const attacker = this.store.findUnitProfile(attackerId);
+      if (!attacker) return false;
+      const opts = extractUnitSpecialActions(
+        this.store.getState(),
+        this.store.getRuleset(),
+        attackerId
+      );
+      const chosen = opts.find(
+        (o) => o.actionId === this.specialActionSelectedId && o.enabled
+      );
+      if (!chosen) return false;
+      const revBefore = this.store.getStateRevision();
+      this.executeSelectedSpecialAction(attacker.side, attackerId, chosen);
+      return this.store.getStateRevision() !== revBefore;
+    }
+    return false;
   }
 
   getPerTargetModifiers(): Record<string, PerTargetInjuryModifiers> {
@@ -1531,6 +1714,7 @@ export class CombatPanel {
       }`,
       plan.actionRoll?.outcome === "FAIL" ? "info" : "success"
     );
+    this.callbacks.onActionResolved?.();
 
     // Fix #10: If multi-attack sequence has more sub-attacks (AUTOMATIC / CLEAVE), keep targeting open for sub-attack + 1!
     if (plan.nextSubAttackRecommended) {
@@ -4271,6 +4455,7 @@ export class CombatPanel {
       this.specialActionsAttackerId = null;
       this.specialActionSelectedId = null;
       this.callbacks.onToast(`★ ${res.summary}`, "success");
+      this.callbacks.onActionResolved?.();
       this.render();
       this.callbacks.onTogglesChanged?.();
       return;
@@ -4363,6 +4548,7 @@ export class CombatPanel {
     }
 
     this.callbacks.onToast(`★ ${res.summary}`, "success");
+    this.callbacks.onActionResolved?.();
     this.render();
     this.callbacks.onTogglesChanged?.();
   }

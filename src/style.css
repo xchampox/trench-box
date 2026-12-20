@@ -6815,6 +6815,266 @@ button.clickable-unit-badge.is-inspected {
   margin: 0;
 }
 
+.tb-bench-step-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.tb-bench-step-list li {
+  margin: 0;
+}
+
+.tb-bench-step-btn {
+  width: 100%;
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  text-align: left;
+  padding: 4px 7px;
+  border-radius: 5px;
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  background: rgba(15, 23, 42, 0.55);
+  color: #cbd5e1;
+  font-size: 10.5px;
+  line-height: 1.3;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.tb-bench-step-btn:hover {
+  background: rgba(14, 165, 233, 0.2);
+  border-color: rgba(56, 189, 248, 0.65);
+  color: #f8fafc;
+}
+
+.tb-bench-step-num {
+  font-weight: 800;
+  color: #38bdf8;
+  flex-shrink: 0;
+  min-width: 16px;
+}
+
+.tb-bench-step-text {
+  display: inline;
+  min-width: 0;
+}
+
+.tb-bench-step-text strong {
+  color: #f1f5f9;
+  font-weight: 700;
+}
+
+.tb-bench-step-sep {
+  color: #64748b;
+  margin: 0 3px;
+}
+
+.tb-bench-step-exp {
+  color: #94a3b8;
+}
+
+/* ============================================================================
+ * M5G.1 Proving Ground Space-Driven Guided Tour Bar (`benchTourBar.ts`)
+ * ========================================================================== */
+
+.bench-tour-bar {
+  position: absolute;
+  top: 28px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 44;
+  max-width: calc(100% - 28px);
+  pointer-events: auto;
+  background: rgba(11, 15, 23, 0.94);
+  border: 1px solid rgba(56, 189, 248, 0.52);
+  border-radius: 9px;
+  padding: 5px 9px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(14, 165, 233, 0.14);
+  backdrop-filter: blur(8px);
+  color: #e2e8f0;
+}
+
+.bench-tour-bar.is-resolved {
+  border-color: rgba(52, 211, 153, 0.7);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(16, 185, 129, 0.2);
+}
+
+.bench-tour-bar.is-paused {
+  top: 28px;
+  left: auto;
+  right: 14px;
+  transform: none;
+  padding: 0;
+  border: none;
+  background: transparent;
+  box-shadow: none;
+  backdrop-filter: none;
+}
+
+.btour-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.btour-left,
+.btour-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.btour-step-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(14, 165, 233, 0.2);
+  border: 1px solid rgba(56, 189, 248, 0.5);
+  color: #bae6fd;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.btour-nav-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.btour-icon-btn {
+  padding: 2px 6px;
+  border-radius: 5px;
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  background: rgba(30, 41, 59, 0.85);
+  color: #cbd5e1;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  line-height: 1.3;
+}
+
+.btour-icon-btn:hover:not(:disabled) {
+  background: rgba(51, 65, 85, 0.95);
+  border-color: rgba(148, 163, 184, 0.6);
+  color: #f8fafc;
+}
+
+.btour-icon-btn:disabled {
+  opacity: 0.38;
+  cursor: default;
+}
+
+.btour-copy {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  font-size: 11.5px;
+  line-height: 1.3;
+  max-width: 520px;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.btour-title {
+  color: #f8fafc;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.btour-sep {
+  color: #64748b;
+  flex-shrink: 0;
+}
+
+.btour-expect {
+  color: #94a3b8;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.btour-expect em {
+  color: #7dd3fc;
+  font-style: normal;
+  font-weight: 600;
+}
+
+.btour-cta-btn {
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(56, 189, 248, 0.85);
+  background: linear-gradient(135deg, rgba(14, 165, 233, 0.34), rgba(2, 132, 199, 0.5));
+  color: #f0f9ff;
+  font-size: 11px;
+  font-weight: 800;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: transform 0.08s ease, background 0.12s ease, border-color 0.12s ease;
+}
+
+.btour-cta-btn:hover {
+  background: linear-gradient(135deg, rgba(14, 165, 233, 0.5), rgba(2, 132, 199, 0.7));
+  border-color: #bae6fd;
+}
+
+.btour-cta-btn.is-resolved {
+  border-color: rgba(52, 211, 153, 0.85);
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.34), rgba(5, 150, 105, 0.52));
+  color: #ecfdf5;
+}
+
+.btour-cta-btn.is-inspect {
+  border-color: rgba(250, 204, 21, 0.78);
+  background: linear-gradient(135deg, rgba(234, 179, 8, 0.28), rgba(202, 138, 4, 0.45));
+  color: #fefce8;
+}
+
+.btour-freeplay-btn {
+  padding: 2px 7px;
+  border-radius: 5px;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  background: rgba(15, 23, 42, 0.7);
+  color: #94a3b8;
+  font-size: 10.5px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.btour-freeplay-btn:hover {
+  border-color: rgba(248, 113, 113, 0.55);
+  color: #fecaca;
+  background: rgba(127, 29, 29, 0.35);
+}
+
+.btour-resume-pill {
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(56, 189, 248, 0.65);
+  background: rgba(11, 15, 23, 0.92);
+  color: #bae6fd;
+  font-size: 11px;
+  font-weight: 800;
+  cursor: pointer;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.65);
+}
+
+.btour-resume-pill:hover {
+  background: rgba(14, 165, 233, 0.28);
+  color: #f0f9ff;
+}
+
 /* ============================================================================
  * Auto-Switching Left Tactical Dock (`⚔ Tactical HUD` | `🧱 Spawner`)
  * ========================================================================== */

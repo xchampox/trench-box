@@ -1,0 +1,1204 @@
+import {
+  measureBaseEdgeGap2D,
+  measureBaseEdgeGap3D,
+} from "../engine/geometry";
+import {
+  canConfirmStagedMove,
+  createStagedMoveGhost,
+  evaluateStagedMoveGhost,
+} from "../engine/stagedMove";
+import type { EngineStore } from "../engine/state";
+import type { MatchState, Point2D, RulesetConstants } from "../engine/types";
+import {
+  applyMatchAction,
+  buildCombatPreviewContext,
+  buildUnitSpatialOverlaySpec,
+  computeChargeMoveAllowance,
+  computeDashMoveAllowance,
+  evaluateActivationEconomy,
+  extractUnitCombatActions,
+  extractUnitSpecialActions,
+  getProvingGroundBench,
+  LEFT_HAND_PATH_SPELL_ID,
+  validateLeftHandPathDestination,
+  type ProvingGroundBenchSpec,
+  type ProvingGroundTourStep,
+  type ProvingGroundTourStepSetup,
+  type UnitCombatActionOption,
+} from "../rulesets/v1_0";
+
+export type BenchTourPhase = "armed" | "resolved";
+
+export interface BenchTourSnapshot {
+  benchId: string | null;
+  benchTitle: string;
+  stepIndex: number;
+  totalSteps: number;
+  step: ProvingGroundTourStep | null;
+  phase: BenchTourPhase;
+  paused: boolean;
+  awaitingStuntConfirm: boolean;
+}
+
+export interface BenchTourDriver {
+  armCombatStep: (step: ProvingGroundTourStep) => boolean;
+  executeCombatStep: () => boolean;
+  closeCombatPanel: () => void;
+  armLeftHandPath: (unitId: string, destination: Point2D) => boolean;
+  executeLeftHandPath: (unitId: string, destination: Point2D) => boolean;
+  confirmStagedMove: () => boolean;
+  hasOpenStuntPrompt: () => boolean;
+  hasPendingUnresolvedStuntPrompt: () => boolean;
+  confirmStuntPrompt: () => boolean;
+  dismissStuntPrompt: () => void;
+  focusCamera: (worldPoint: Point2D) => void;
+  openInspectorTab: () => void;
+  onSyncUrl?: (benchId: string, stepOneBased: number) => void;
+  onStateChanged?: (snapshot: BenchTourSnapshot) => void;
+}
+
+function escapeHtml(raw: string): string {
+  return raw
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
+function findProfileInState(state: MatchState, unitId: string) {
+  return (
+    state.rosters.south.profiles.find((p) => p.id === unitId) ??
+    state.rosters.north.profiles.find((p) => p.id === unitId)
+  );
+}
+
+function applyStepSetupOverrides(
+  state: MatchState,
+  setup?: ProvingGroundTourStepSetup
+): void {
+  if (!setup) return;
+  if (setup.unitPositions) {
+    for (const [unitId, pos] of Object.entries(setup.unitPositions)) {
+      const u = state.units[unitId];
+      if (!u) continue;
+      u.x = pos.x;
+      u.y = pos.y;
+      if (pos.z !== undefined) u.z = pos.z;
+      if (pos.rot !== undefined) u.rot = pos.rot;
+    }
+  }
+  if (setup.unitFlags) {
+    for (const [unitId, delta] of Object.entries(setup.unitFlags)) {
+      const u = state.units[unitId];
+      if (!u) continue;
+      if (delta.remove) {
+        u.flags = u.flags.filter((f) => !delta.remove!.includes(f));
+      }
+      if (delta.add) {
+        for (const f of delta.add) {
+          if (!u.flags.includes(f)) {
+            u.flags.push(f);
+          }
+        }
+      }
+    }
+  }
+}
+
+function findMatchingCombatActionForStep(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  step: ProvingGroundTourStep
+): {
+  action: UnitCombatActionOption | null;
+  toggles: { usePuntGunOvercharge?: boolean; useAutocannonFullAuto?: boolean };
+} {
+  const kind = step.kind;
+  const ignoreLocks = state.activeActivation?.unitId !== step.actorId;
+  const allActions = extractUnitCombatActions(state, ruleset, step.actorId, {
+    ignoreActivationLocks: ignoreLocks,
+  });
+
+  if (kind.type === "shoot") {
+    const lowWep = kind.weaponId.toLowerCase();
+    const action =
+      allActions.find(
+        (a) =>
+          a.actionMode === "shoot" &&
+          a.sourceId.toLowerCase() === lowWep &&
+          a.enabled
+      ) ??
+      allActions.find(
+        (a) =>
+          a.actionMode === "shoot" && a.sourceId.toLowerCase() === lowWep
+      ) ??
+      null;
+    const lowMode = kind.firingMode?.toLowerCase() ?? "";
+    return {
+      action,
+      toggles: {
+        ...(lowMode === "overcharge" ? { usePuntGunOvercharge: true } : {}),
+        ...(lowMode === "full_auto" ? { useAutocannonFullAuto: true } : {}),
+      },
+    };
+  }
+
+  if (kind.type === "melee") {
+    const lowWep = kind.weaponId?.toLowerCase();
+    const action = lowWep
+      ? allActions.find(
+          (a) =>
+            a.actionMode === "fight" &&
+            a.sourceId.toLowerCase() === lowWep &&
+            a.enabled
+        ) ??
+        allActions.find(
+          (a) =>
+            a.actionMode === "fight" && a.sourceId.toLowerCase() === lowWep
+        ) ??
+        null
+      : allActions.find((a) => a.actionMode === "fight" && a.enabled) ??
+        allActions.find((a) => a.actionMode === "fight") ??
+        null;
+    return { action, toggles: {} };
+  }
+
+  if (kind.type === "spell" && kind.spellId !== LEFT_HAND_PATH_SPELL_ID) {
+    const lowSpell = kind.spellId.toLowerCase();
+    const action =
+      allActions.find(
+        (a) =>
+          a.actionMode === "spell" &&
+          a.sourceId.toLowerCase() === lowSpell &&
+          (kind.sinTier === undefined || a.sinCostFixed === kind.sinTier)
+      ) ??
+      allActions.find(
+        (a) =>
+          a.actionMode === "spell" && a.sourceId.toLowerCase() === lowSpell
+      ) ??
+      null;
+    return { action, toggles: {} };
+  }
+
+  return { action: null, toggles: {} };
+}
+
+function isChainedStepAlreadyReady(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  step: ProvingGroundTourStep
+): boolean {
+  const actorState = state.units[step.actorId];
+  const actorProf = findProfileInState(state, step.actorId);
+  if (!actorState || !actorProf || actorState.flags.includes("ooa")) {
+    return false;
+  }
+
+  if (step.setup?.unitFlags) {
+    for (const [uid, delta] of Object.entries(step.setup.unitFlags)) {
+      const u = state.units[uid];
+      if (!u || u.flags.includes("ooa")) return false;
+      for (const req of delta.add ?? []) {
+        if (!u.flags.includes(req)) return false;
+      }
+      for (const rem of delta.remove ?? []) {
+        if (u.flags.includes(rem)) return false;
+      }
+    }
+  }
+
+  if (step.kind.type === "melee") {
+    const tgtProf = findProfileInState(state, step.kind.targetId);
+    const tgtState = state.units[step.kind.targetId];
+    if (!tgtProf || !tgtState || tgtState.flags.includes("ooa")) return false;
+    const gap2D = measureBaseEdgeGap2D(
+      { center: { x: actorState.x, y: actorState.y }, rot: actorState.rot, base: actorProf.base },
+      { center: { x: tgtState.x, y: tgtState.y }, rot: tgtState.rot, base: tgtProf.base }
+    ).gap2D;
+    const gap3D = measureBaseEdgeGap3D(gap2D, actorState.z, tgtState.z);
+    if (gap3D > ruleset.movement.meleeRangeInches + 1e-4) return false;
+  }
+
+  if (step.kind.type === "shoot") {
+    const { action, toggles } = findMatchingCombatActionForStep(
+      state,
+      ruleset,
+      step
+    );
+    if (!action || !action.enabled) return false;
+    const prev = buildCombatPreviewContext({
+      state,
+      ruleset,
+      attackerId: step.actorId,
+      action,
+      targetUnitId: step.kind.groundPoint ? null : step.kind.targetId ?? null,
+      targetPoint: step.kind.groundPoint ?? null,
+      toggles,
+    });
+    if (!prev?.legality.legal) return false;
+  }
+
+  return true;
+}
+
+/**
+ * Pure firing-range state preparer for arming `step` on `bench`.
+ * - Preserves live board state when `step.chainFromPrevious === true` and `canPreserveChain` is true,
+ *   automatically seeding prerequisite flags/positions only if missing (e.g. direct menu jump or failed RNG).
+ * - Otherwise builds a clean fresh bench state (and applies `step.setup`) so no prior step's
+ *   `RELOAD`, *Overcharge*, `OoA`, displacement, or `activated` lock can ever deadlock Step `k`.
+ * - Starts `step.actorId`'s activation cleanly if not already actively activated.
+ */
+export function prepareBenchStateForTourStep(input: {
+  bench: ProvingGroundBenchSpec;
+  step: ProvingGroundTourStep;
+  currentState: MatchState;
+  ruleset: RulesetConstants;
+  canPreserveChain: boolean;
+}): MatchState {
+  const { bench, step, currentState, ruleset, canPreserveChain } = input;
+  const preserveLive = Boolean(step.chainFromPrevious && canPreserveChain);
+
+  let working: MatchState;
+  if (preserveLive && currentState.units[step.actorId]) {
+    working = structuredClone(currentState);
+    working.pendingReaction = null;
+
+    // If a different unit is currently mid-activation, finish its activation cleanly
+    if (
+      working.activeActivation &&
+      working.activeActivation.unitId !== step.actorId
+    ) {
+      const prevActId = working.activeActivation.unitId;
+      const prevUnit = working.units[prevActId];
+      if (prevUnit && !prevUnit.flags.includes("activated")) {
+        prevUnit.flags.push("activated");
+      }
+      working.activeActivation = null;
+    }
+
+    // Re-ready actor if it was marked activated from a prior turn/step
+    const liveActor = working.units[step.actorId];
+    if (liveActor && !working.activeActivation) {
+      liveActor.flags = liveActor.flags.filter((f) => f !== "activated");
+    }
+
+    if (!isChainedStepAlreadyReady(working, ruleset, step)) {
+      applyStepSetupOverrides(working, step.setup);
+    }
+  } else {
+    working = bench.buildState();
+    applyStepSetupOverrides(working, step.setup);
+  }
+
+  // Ensure actor is actively activated (keeping live activation if already active on this actor)
+  const actorProf = findProfileInState(working, step.actorId);
+  if (actorProf && working.activeActivation?.unitId !== step.actorId) {
+    const uActor = working.units[step.actorId];
+    if (uActor) {
+      uActor.flags = uActor.flags.filter((f) => f !== "activated");
+    }
+    const startRes = applyMatchAction(
+      working,
+      {
+        type: "start_activation",
+        side: actorProf.side,
+        unitId: step.actorId,
+      },
+      ruleset
+    );
+    if (startRes.ok) {
+      working = startRes.state;
+    }
+  }
+
+  return working;
+}
+
+/**
+ * Computes the world midpoint to center the camera on when arming a tour step.
+ */
+export function computeTourStepFocusPoint(
+  state: MatchState,
+  step: ProvingGroundTourStep
+): Point2D | null {
+  const actor = state.units[step.actorId];
+  if (!actor) return null;
+
+  let secondary: Point2D | null = null;
+  if (step.focusPoint) {
+    secondary = step.focusPoint;
+  } else if (step.focusTargetId && state.units[step.focusTargetId]) {
+    const t = state.units[step.focusTargetId]!;
+    secondary = { x: t.x, y: t.y };
+  } else if (step.kind.type === "stage_move") {
+    secondary = { x: step.kind.destination.x, y: step.kind.destination.y };
+  } else if (step.kind.type === "shoot" && step.kind.groundPoint) {
+    secondary = { x: step.kind.groundPoint.x, y: step.kind.groundPoint.y };
+  } else if (step.kind.type === "shoot" && step.kind.targetId && state.units[step.kind.targetId]) {
+    const t = state.units[step.kind.targetId]!;
+    secondary = { x: t.x, y: t.y };
+  } else if (step.kind.type === "melee" && state.units[step.kind.targetId]) {
+    const t = state.units[step.kind.targetId]!;
+    secondary = { x: t.x, y: t.y };
+  } else if (step.kind.type === "spell") {
+    if (step.kind.destination) {
+      secondary = { x: step.kind.destination.x, y: step.kind.destination.y };
+    } else if (step.kind.groundPoint) {
+      secondary = { x: step.kind.groundPoint.x, y: step.kind.groundPoint.y };
+    } else if (step.kind.targetId && state.units[step.kind.targetId]) {
+      const t = state.units[step.kind.targetId]!;
+      secondary = { x: t.x, y: t.y };
+    }
+  } else if (
+    step.kind.type === "special_action" &&
+    step.kind.targetId &&
+    state.units[step.kind.targetId]
+  ) {
+    const t = state.units[step.kind.targetId]!;
+    secondary = { x: t.x, y: t.y };
+  }
+
+  if (!secondary) {
+    return { x: actor.x, y: actor.y };
+  }
+  return {
+    x: (actor.x + secondary.x) * 0.5,
+    y: (actor.y + secondary.y) * 0.5,
+  };
+}
+
+/**
+ * Stages a `stage_move` tour step (`move` / `dash` / `charge` / `retreat`) on `store`
+ * so the movement ghost and confirmation bar appear immediately.
+ */
+export function stageMoveForTourStep(
+  store: EngineStore,
+  step: ProvingGroundTourStep
+): boolean {
+  if (step.kind.type !== "stage_move") return false;
+  const state = store.getState();
+  const ruleset = store.getRuleset();
+  const profile = store.findUnitProfile(step.actorId);
+  const u = state.units[step.actorId];
+  if (!profile || !u || state.activeActivation?.unitId !== step.actorId) {
+    return false;
+  }
+
+  const { mode, destination, chargeTargetId, enableMoveLos } = step.kind;
+
+  if (enableMoveLos !== undefined) {
+    store.setShowMoveLoS(enableMoveLos);
+  }
+
+  if (mode === "move") {
+    store.updateActiveActivation(
+      { movementSlot: "move", activeDragMode: "move" },
+      { commit: false }
+    );
+  } else if (mode === "dash") {
+    const rosterFaction = state.rosters[profile.side].faction;
+    const dashAllow = computeDashMoveAllowance(
+      profile,
+      ruleset,
+      Boolean(state.activeActivation?.stoodUpFromDown),
+      rosterFaction,
+      false,
+      state
+    );
+    store.updateActiveActivation(
+      {
+        dashAttempted: true,
+        dashPassed: true,
+        dashFailedEndPending: false,
+        dashAllowanceInches: dashAllow,
+        activeDragMode: "dash",
+      },
+      { commit: false }
+    );
+  } else if (mode === "charge") {
+    const econ = evaluateActivationEconomy(state, ruleset, step.actorId);
+    const maxBonus = econ?.chargeSpec.dieSides === 3 ? 3 : 6;
+    const allowance = computeChargeMoveAllowance(
+      profile,
+      ruleset,
+      Boolean(state.activeActivation?.stoodUpFromDown),
+      maxBonus,
+      false,
+      state
+    );
+    store.updateActiveActivation(
+      {
+        movementSlot: "charge",
+        activeDragMode: "charge",
+        chargeTargetIds: chargeTargetId ? [chargeTargetId] : [],
+        chargeBonusRoll: maxBonus,
+        moveAllowanceInches: allowance,
+      },
+      { commit: false }
+    );
+  } else if (mode === "retreat") {
+    store.updateActiveActivation(
+      { activeDragMode: "retreat" },
+      { commit: false }
+    );
+  }
+
+  const overlaySpec = buildUnitSpatialOverlaySpec(
+    store.getState(),
+    ruleset,
+    step.actorId,
+    store.getForcedMoveConfig()
+  );
+  const ghost = createStagedMoveGhost({
+    store,
+    unitId: step.actorId,
+    desiredPos: { x: destination.x, y: destination.y },
+    preferredTargetZ: destination.z,
+    overlaySpec,
+  });
+  if (!ghost) return false;
+  store.setStagedMove(ghost);
+
+  // If this Charge drops >= 3.0", arm Diving Charge mode so landing opens the Diving Charge prompt directly
+  if (mode === "charge" && u.z - destination.z >= 3.0 - 1e-4) {
+    store.setStagedMovePreferDivingCharge(true);
+  }
+
+  return canConfirmStagedMove(store);
+}
+
+/**
+ * Pure 2-beat state controller for the Proving Ground guided step queue.
+ * Keeps all tour cursor state strictly in `src/ui/` (`0` fields on `MatchState`).
+ */
+export class BenchTourController {
+  private store: EngineStore;
+  private driver: BenchTourDriver;
+
+  private benchId: string | null = null;
+  private stepIndex = 0;
+  private phase: BenchTourPhase = "armed";
+  private paused = false;
+  private lastArmedStepIndex: number | null = null;
+  private lastResolvedStepIndex: number | null = null;
+
+  constructor(store: EngineStore, driver: BenchTourDriver) {
+    this.store = store;
+    this.driver = driver;
+  }
+
+  getBench(): ProvingGroundBenchSpec | undefined {
+    return this.benchId ? getProvingGroundBench(this.benchId) : undefined;
+  }
+
+  isActive(): boolean {
+    const bench = this.getBench();
+    return Boolean(
+      bench &&
+        bench.tourSteps.length > 0 &&
+        this.store.getState().matchConfig?.provingGround === true
+    );
+  }
+
+  isPaused(): boolean {
+    return this.paused;
+  }
+
+  shouldInterceptSpace(): boolean {
+    return this.isActive() && !this.paused;
+  }
+
+  getSnapshot(): BenchTourSnapshot {
+    const bench = this.getBench();
+    const total = bench?.tourSteps.length ?? 0;
+    const step =
+      bench && this.stepIndex >= 0 && this.stepIndex < total
+        ? bench.tourSteps[this.stepIndex]
+        : null;
+    return {
+      benchId: this.benchId,
+      benchTitle: bench?.title ?? "",
+      stepIndex: this.stepIndex,
+      totalSteps: total,
+      step,
+      phase: this.phase,
+      paused: this.paused,
+      awaitingStuntConfirm:
+        this.phase === "armed" && this.driver.hasPendingUnresolvedStuntPrompt(),
+    };
+  }
+
+  clear(): void {
+    this.benchId = null;
+    this.stepIndex = 0;
+    this.phase = "armed";
+    this.paused = false;
+    this.lastArmedStepIndex = null;
+    this.lastResolvedStepIndex = null;
+    this.emit();
+  }
+
+  startBench(
+    benchId: string,
+    opts?: { stepIndex?: number; forceCleanReset?: boolean }
+  ): boolean {
+    const bench = getProvingGroundBench(benchId);
+    if (!bench || bench.tourSteps.length === 0) return false;
+    this.benchId = bench.id;
+    this.paused = false;
+    this.lastArmedStepIndex = null;
+    this.lastResolvedStepIndex = null;
+    const targetIdx = Math.max(
+      0,
+      Math.min(bench.tourSteps.length - 1, opts?.stepIndex ?? 0)
+    );
+    return this.arm(targetIdx, {
+      forceCleanReset: opts?.forceCleanReset ?? true,
+    });
+  }
+
+  arm(
+    index: number,
+    opts?: { forceCleanReset?: boolean; preserveChain?: boolean }
+  ): boolean {
+    const bench = this.getBench();
+    if (!bench || bench.tourSteps.length === 0) return false;
+    const clamped = Math.max(0, Math.min(bench.tourSteps.length - 1, index));
+    const step = bench.tourSteps[clamped];
+
+    const canPreserveChain =
+      !opts?.forceCleanReset &&
+      Boolean(step.chainFromPrevious) &&
+      (opts?.preserveChain === true ||
+        this.lastResolvedStepIndex === clamped - 1 ||
+        this.lastArmedStepIndex === clamped - 1);
+
+    // Dismiss any lingering transient UI before arming the new step
+    this.driver.dismissStuntPrompt();
+    this.driver.closeCombatPanel();
+    this.store.clearStagedMove();
+    this.store.clearCanvasPickMode();
+
+    const prepared = prepareBenchStateForTourStep({
+      bench,
+      step,
+      currentState: this.store.getState(),
+      ruleset: this.store.getRuleset(),
+      canPreserveChain,
+    });
+
+    this.store.replaceMatchState(prepared);
+    this.store.setRefereeOverride(false);
+    this.store.selectUnit(step.actorId, { forceFocus: true });
+
+    // Arm exact UI mode for this step
+    if (step.kind.type === "stage_move") {
+      stageMoveForTourStep(this.store, step);
+    } else if (
+      step.kind.type === "spell" &&
+      step.kind.spellId === LEFT_HAND_PATH_SPELL_ID
+    ) {
+      if (step.kind.destination) {
+        this.driver.armLeftHandPath(step.actorId, {
+          x: step.kind.destination.x,
+          y: step.kind.destination.y,
+        });
+      }
+    } else if (
+      step.kind.type === "shoot" ||
+      step.kind.type === "melee" ||
+      step.kind.type === "spell" ||
+      step.kind.type === "special_action"
+    ) {
+      this.driver.armCombatStep(step);
+    } else if (step.kind.type === "inspect") {
+      if (step.kind.openTab === "inspector") {
+        this.driver.openInspectorTab();
+      }
+    }
+
+    const focusPt = computeTourStepFocusPoint(this.store.getState(), step);
+    if (focusPt) {
+      this.driver.focusCamera(focusPt);
+    }
+
+    this.stepIndex = clamped;
+    this.phase = "armed";
+    this.paused = false;
+    this.lastArmedStepIndex = clamped;
+    this.driver.onSyncUrl?.(bench.id, clamped + 1);
+    this.emit();
+    return true;
+  }
+
+  retry(): boolean {
+    if (!this.isActive()) return false;
+    return this.arm(this.stepIndex, { forceCleanReset: true });
+  }
+
+  prev(): boolean {
+    if (!this.isActive()) return false;
+    return this.arm(Math.max(0, this.stepIndex - 1), { forceCleanReset: true });
+  }
+
+  skipNext(): boolean {
+    const bench = this.getBench();
+    if (!bench || !this.isActive()) return false;
+    const nextIdx = this.stepIndex + 1;
+    if (nextIdx >= bench.tourSteps.length) {
+      return this.arm(0, { forceCleanReset: true });
+    }
+    return this.arm(nextIdx, { preserveChain: true });
+  }
+
+  pauseToFreePlay(): void {
+    if (!this.isActive()) return;
+    this.paused = true;
+    this.emit();
+  }
+
+  resumeTour(): void {
+    if (!this.isActive()) return;
+    this.paused = false;
+    this.emit();
+  }
+
+  /**
+   * Called by UI components when the user manually resolves an attack, special action,
+   * Left-Hand Path teleport, staged move, or stunt prompt while the tour is armed.
+   */
+  notifyExternalResolution(): void {
+    if (!this.isActive() || this.paused) return;
+    const snap = this.getSnapshot();
+    if (!snap.step || snap.step.kind.type === "inspect") return;
+    if (this.driver.hasPendingUnresolvedStuntPrompt()) {
+      // Stunt prompt just opened — remain in Beat 1 until prompt is confirmed
+      this.emit();
+      return;
+    }
+    if (this.phase === "armed") {
+      this.phase = "resolved";
+      this.lastResolvedStepIndex = this.stepIndex;
+      this.emit();
+    }
+  }
+
+  /**
+   * Handles the primary 2-beat Space cadence (or clicking the primary CTA pill):
+   * - `Shift+Space`: skip directly to `k + 1` without rolling.
+   * - `inspect` step: advance in 1 Space press.
+   * - Beat 1 (`"armed"`): execute armed action / confirm staged move / confirm stunt prompt -> `"resolved"`.
+   * - Beat 2 (`"resolved"`): advance to `k + 1` (or restart at `0` on final step).
+   */
+  handleSpace(opts?: { shiftKey?: boolean }): boolean {
+    if (!this.shouldInterceptSpace()) return false;
+    const bench = this.getBench();
+    if (!bench) return false;
+    const step = bench.tourSteps[this.stepIndex];
+    if (!step) return false;
+
+    if (opts?.shiftKey) {
+      return this.skipNext();
+    }
+
+    // Pure inspect steps advance in 1 Space press
+    if (step.kind.type === "inspect") {
+      return this.advanceAfterResolved();
+    }
+
+    // Beat 2: advance to next step (or restart bench on final step)
+    if (this.phase === "resolved") {
+      return this.advanceAfterResolved();
+    }
+
+    // Beat 1: if an AssistToast stunt/Diving Charge prompt is open, confirm it first
+    if (this.driver.hasPendingUnresolvedStuntPrompt()) {
+      const ok = this.driver.confirmStuntPrompt();
+      if (ok && !this.driver.hasPendingUnresolvedStuntPrompt()) {
+        this.phase = "resolved";
+        this.lastResolvedStepIndex = this.stepIndex;
+        this.emit();
+      } else {
+        this.emit();
+      }
+      return ok;
+    }
+
+    // Beat 1: execute the pre-armed step action
+    let executed = false;
+    if (step.kind.type === "stage_move") {
+      executed = this.driver.confirmStagedMove();
+    } else if (
+      step.kind.type === "spell" &&
+      step.kind.spellId === LEFT_HAND_PATH_SPELL_ID
+    ) {
+      if (step.kind.destination) {
+        executed = this.driver.executeLeftHandPath(step.actorId, {
+          x: step.kind.destination.x,
+          y: step.kind.destination.y,
+        });
+      }
+    } else {
+      executed = this.driver.executeCombatStep();
+    }
+
+    if (executed) {
+      if (this.driver.hasPendingUnresolvedStuntPrompt()) {
+        // Move opened a Diving Charge / Climb / Fall prompt: stay in Beat 1 until prompt is confirmed
+        this.emit();
+      } else {
+        this.phase = "resolved";
+        this.lastResolvedStepIndex = this.stepIndex;
+        this.emit();
+      }
+    }
+    return executed;
+  }
+
+  private advanceAfterResolved(): boolean {
+    const bench = this.getBench();
+    if (!bench) return false;
+    this.driver.dismissStuntPrompt();
+    const nextIdx = this.stepIndex + 1;
+    if (nextIdx >= bench.tourSteps.length) {
+      return this.arm(0, { forceCleanReset: true });
+    }
+    return this.arm(nextIdx, { preserveChain: true });
+  }
+
+  private emit(): void {
+    this.driver.onStateChanged?.(this.getSnapshot());
+  }
+}
+
+export interface BenchTourStepValidationResult {
+  benchId: string;
+  stepId: string;
+  valid: boolean;
+  reason: string | null;
+}
+
+/**
+ * Headless CI validator verifying that a `ProvingGroundTourStep` references existing units/actions
+ * and produces a legal, non-blocked pre-armed preview or confirmable staged move on its bench state.
+ */
+export function validateBenchTourStep(
+  bench: ProvingGroundBenchSpec,
+  step: ProvingGroundTourStep,
+  ruleset: RulesetConstants
+): BenchTourStepValidationResult {
+  const baseState = bench.buildState();
+  if (!baseState.units[step.actorId] || !findProfileInState(baseState, step.actorId)) {
+    return {
+      benchId: bench.id,
+      stepId: step.id,
+      valid: false,
+      reason: `Missing actorId "${step.actorId}" on bench "${bench.id}".`,
+    };
+  }
+
+  if (step.focusTargetId && !baseState.units[step.focusTargetId]) {
+    return {
+      benchId: bench.id,
+      stepId: step.id,
+      valid: false,
+      reason: `Missing focusTargetId "${step.focusTargetId}" on bench "${bench.id}".`,
+    };
+  }
+
+  const prepared = prepareBenchStateForTourStep({
+    bench,
+    step,
+    currentState: baseState,
+    ruleset,
+    canPreserveChain: false,
+  });
+
+  const kind = step.kind;
+
+  if (kind.type === "inspect") {
+    return { benchId: bench.id, stepId: step.id, valid: true, reason: null };
+  }
+
+  if (kind.type === "special_action") {
+    const opts = extractUnitSpecialActions(prepared, ruleset, step.actorId);
+    const matched = opts.find((o) => o.actionId === kind.actionId);
+    if (!matched) {
+      return {
+        benchId: bench.id,
+        stepId: step.id,
+        valid: false,
+        reason: `Special action "${kind.actionId}" not found on actor "${step.actorId}".`,
+      };
+    }
+    if (!matched.enabled) {
+      return {
+        benchId: bench.id,
+        stepId: step.id,
+        valid: false,
+        reason: `Special action "${kind.actionId}" is disabled: ${matched.lockReason ?? "unknown"}.`,
+      };
+    }
+    if (kind.targetId) {
+      if (!prepared.units[kind.targetId]) {
+        return {
+          benchId: bench.id,
+          stepId: step.id,
+          valid: false,
+          reason: `Special action targetId "${kind.targetId}" does not exist.`,
+        };
+      }
+      if (!matched.legalTargets.some((t) => t.unitId === kind.targetId)) {
+        return {
+          benchId: bench.id,
+          stepId: step.id,
+          valid: false,
+          reason: `Special action "${kind.actionId}" target "${kind.targetId}" is not in legalTargets.`,
+        };
+      }
+    }
+    return { benchId: bench.id, stepId: step.id, valid: true, reason: null };
+  }
+
+  if (kind.type === "spell" && kind.spellId === LEFT_HAND_PATH_SPELL_ID) {
+    if (!kind.destination) {
+      return {
+        benchId: bench.id,
+        stepId: step.id,
+        valid: false,
+        reason: `Left-Hand Path step "${step.id}" is missing destination.`,
+      };
+    }
+    const check = validateLeftHandPathDestination({
+      state: prepared,
+      ruleset,
+      unitId: step.actorId,
+      candidatePos: { x: kind.destination.x, y: kind.destination.y },
+    });
+    if (!check.valid) {
+      return {
+        benchId: bench.id,
+        stepId: step.id,
+        valid: false,
+        reason: `Left-Hand Path destination invalid: ${check.reason ?? "unknown"}.`,
+      };
+    }
+    return { benchId: bench.id, stepId: step.id, valid: true, reason: null };
+  }
+
+  if (kind.type === "shoot" || kind.type === "melee" || kind.type === "spell") {
+    const targetId =
+      kind.type === "melee"
+        ? kind.targetId
+        : kind.groundPoint
+        ? null
+        : kind.targetId ?? null;
+    const targetPoint =
+      kind.type === "melee" ? null : kind.groundPoint ?? null;
+
+    if (targetId && !prepared.units[targetId]) {
+      return {
+        benchId: bench.id,
+        stepId: step.id,
+        valid: false,
+        reason: `Combat targetId "${targetId}" does not exist on bench "${bench.id}".`,
+      };
+    }
+
+    const { action, toggles } = findMatchingCombatActionForStep(
+      prepared,
+      ruleset,
+      step
+    );
+    if (!action) {
+      return {
+        benchId: bench.id,
+        stepId: step.id,
+        valid: false,
+        reason: `Combat action not found for step "${step.id}".`,
+      };
+    }
+    if (!action.enabled) {
+      return {
+        benchId: bench.id,
+        stepId: step.id,
+        valid: false,
+        reason: `Combat action "${action.shortLabel}" is disabled: ${action.disabledReason ?? "locked"}.`,
+      };
+    }
+
+    const preview = buildCombatPreviewContext({
+      state: prepared,
+      ruleset,
+      attackerId: step.actorId,
+      action,
+      targetUnitId: targetId,
+      targetPoint,
+      toggles,
+    });
+    if (!preview || !preview.legality.legal) {
+      return {
+        benchId: bench.id,
+        stepId: step.id,
+        valid: false,
+        reason: `Combat preview illegal: ${preview?.legality.reason ?? "null preview"}.`,
+      };
+    }
+    return { benchId: bench.id, stepId: step.id, valid: true, reason: null };
+  }
+
+  if (kind.type === "stage_move") {
+    // Full 3D path & canConfirmStagedMove check runs in validateBenchTourStepWithStore
+    return { benchId: bench.id, stepId: step.id, valid: true, reason: null };
+  }
+
+  return { benchId: bench.id, stepId: step.id, valid: true, reason: null };
+}
+
+/**
+ * Full store-backed validator (including `stage_move` 3D path & `canConfirmStagedMove` check).
+ */
+export function validateBenchTourStepWithStore(
+  store: EngineStore,
+  bench: ProvingGroundBenchSpec,
+  step: ProvingGroundTourStep
+): BenchTourStepValidationResult {
+  const ruleset = store.getRuleset();
+  const baseCheck = validateBenchTourStep(bench, step, ruleset);
+  if (!baseCheck.valid) return baseCheck;
+
+  if (step.kind.type === "stage_move") {
+    const prepared = prepareBenchStateForTourStep({
+      bench,
+      step,
+      currentState: bench.buildState(),
+      ruleset,
+      canPreserveChain: false,
+    });
+    store.replaceMatchState(prepared);
+    const stagedOk = stageMoveForTourStep(store, step);
+    const staged = store.getStagedMove();
+    const ev = staged
+      ? evaluateStagedMoveGhost({ store, staged, shiftBypass: false })
+      : null;
+    if (!stagedOk || !ev) {
+      return {
+        benchId: bench.id,
+        stepId: step.id,
+        valid: false,
+        reason: `Staged ${step.kind.mode} to (${step.kind.destination.x}, ${step.kind.destination.y}, z=${step.kind.destination.z}) is not confirmable.`,
+      };
+    }
+  }
+
+  return { benchId: bench.id, stepId: step.id, valid: true, reason: null };
+}
+
+function getBeat1CtaLabel(snap: BenchTourSnapshot): string {
+  const step = snap.step;
+  if (!step) return "Space";
+  if (step.kind.type === "inspect") {
+    return "👁 Inspect · Space: Next Step →";
+  }
+  if (snap.awaitingStuntConfirm) {
+    return "Space: 🎲 Resolve Stunt";
+  }
+  if (step.kind.type === "stage_move") {
+    const word =
+      step.kind.mode === "dash"
+        ? "Dash"
+        : step.kind.mode === "charge"
+        ? "Charge"
+        : step.kind.mode === "retreat"
+        ? "Retreat"
+        : "Move";
+    return `Space: ✓ Confirm ${word}`;
+  }
+  if (
+    step.kind.type === "spell" &&
+    step.kind.spellId === LEFT_HAND_PATH_SPELL_ID
+  ) {
+    return "Space: 🌀 Teleport";
+  }
+  return "Space: 🎲 Resolve";
+}
+
+/**
+ * Compact dark tactical HUD widget anchored centered near the top of `#canvas-stage`
+ * (visible strictly when `state.matchConfig?.provingGround === true`).
+ */
+export class BenchTourBar {
+  private rootEl: HTMLDivElement;
+  private controller: BenchTourController;
+  private store: EngineStore;
+
+  constructor(
+    canvasStageContainer: HTMLElement,
+    store: EngineStore,
+    controller: BenchTourController
+  ) {
+    this.store = store;
+    this.controller = controller;
+
+    this.rootEl = document.createElement("div");
+    this.rootEl.id = "bench-tour-bar";
+    this.rootEl.className = "bench-tour-bar hidden";
+    this.rootEl.setAttribute("role", "region");
+    this.rootEl.setAttribute("aria-label", "Proving Ground Guided Step Queue");
+    this.rootEl.addEventListener("pointerdown", (e) => e.stopPropagation());
+    this.rootEl.addEventListener("click", (e) => e.stopPropagation());
+    canvasStageContainer.appendChild(this.rootEl);
+
+    this.store.subscribe(() => {
+      if (
+        this.controller.getBench() &&
+        this.store.getState().matchConfig?.provingGround !== true
+      ) {
+        this.controller.clear();
+      } else {
+        this.render(this.controller.getSnapshot());
+      }
+    });
+  }
+
+  getRootEl(): HTMLDivElement {
+    return this.rootEl;
+  }
+
+  render(snap: BenchTourSnapshot): void {
+    if (!this.controller.isActive() || !snap.step) {
+      this.rootEl.classList.add("hidden");
+      this.rootEl.classList.remove("is-paused", "is-resolved");
+      this.rootEl.innerHTML = "";
+      return;
+    }
+
+    this.rootEl.classList.remove("hidden");
+    const stepNum = snap.stepIndex + 1;
+    const isLast = stepNum >= snap.totalSteps;
+
+    if (snap.paused) {
+      this.rootEl.classList.add("is-paused");
+      this.rootEl.classList.remove("is-resolved");
+      this.rootEl.innerHTML = `
+        <button
+          type="button"
+          id="btour-resume"
+          class="btour-resume-pill"
+          title="Resume Space-driven Proving Ground guided tour"
+        >
+          🧪 Resume Tour (${stepNum}/${snap.totalSteps})
+        </button>
+      `;
+      this.rootEl
+        .querySelector<HTMLButtonElement>("#btour-resume")
+        ?.addEventListener("click", () => this.controller.resumeTour());
+      return;
+    }
+
+    this.rootEl.classList.remove("is-paused");
+    this.rootEl.classList.toggle("is-resolved", snap.phase === "resolved");
+
+    const ctaLabel =
+      snap.phase === "resolved"
+        ? isLast
+          ? "✓ Bench Complete — Space: ↺ Restart"
+          : "✓ Resolved — Space: Next Step →"
+        : getBeat1CtaLabel(snap);
+
+    const ctaClass =
+      snap.phase === "resolved"
+        ? "btour-cta-btn is-resolved"
+        : snap.step.kind.type === "inspect"
+        ? "btour-cta-btn is-inspect"
+        : "btour-cta-btn";
+
+    this.rootEl.innerHTML = `
+      <div class="btour-row">
+        <div class="btour-left">
+          <span class="btour-step-pill" title="${escapeHtml(
+            `${snap.benchTitle} · ${snap.step.stationLabel}`
+          )}">🧪 Step ${stepNum}/${snap.totalSteps}</span>
+          <div class="btour-nav-group">
+            <button
+              type="button"
+              id="btour-prev"
+              class="btour-icon-btn"
+              title="Previous Step"
+              ${snap.stepIndex <= 0 ? "disabled" : ""}
+            >◀</button>
+            <button
+              type="button"
+              id="btour-next"
+              class="btour-icon-btn"
+              title="Skip to Next Step (Shift+Space)"
+            >▶</button>
+            <button
+              type="button"
+              id="btour-retry"
+              class="btour-icon-btn btour-retry-btn"
+              title="Reset bench cleanly & re-arm Step ${stepNum}"
+            >↺ Retry</button>
+          </div>
+        </div>
+
+        <div class="btour-copy" title="${escapeHtml(
+          `${snap.step.stationLabel}: ${snap.step.title} — Expect: ${snap.step.expect}`
+        )}">
+          <strong class="btour-title">${escapeHtml(snap.step.title)}</strong>
+          <span class="btour-sep">—</span>
+          <span class="btour-expect"><em>Expect:</em> ${escapeHtml(
+            snap.step.expect
+          )}</span>
+        </div>
+
+        <div class="btour-right">
+          <button
+            type="button"
+            id="btour-cta"
+            class="${ctaClass}"
+            title="Press Space (or click) · Shift+Space skips"
+          >${escapeHtml(ctaLabel)}</button>
+          <button
+            type="button"
+            id="btour-freeplay"
+            class="btour-freeplay-btn"
+            title="Pause tour so Space returns to normal free play"
+          >✕ Free Play</button>
+        </div>
+      </div>
+    `;
+
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#btour-prev")
+      ?.addEventListener("click", (e) => {
+        (e.currentTarget as HTMLButtonElement).blur();
+        this.controller.prev();
+      });
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#btour-next")
+      ?.addEventListener("click", (e) => {
+        (e.currentTarget as HTMLButtonElement).blur();
+        this.controller.skipNext();
+      });
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#btour-retry")
+      ?.addEventListener("click", (e) => {
+        (e.currentTarget as HTMLButtonElement).blur();
+        this.controller.retry();
+      });
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#btour-cta")
+      ?.addEventListener("click", (e) => {
+        (e.currentTarget as HTMLButtonElement).blur();
+        this.controller.handleSpace();
+      });
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#btour-freeplay")
+      ?.addEventListener("click", (e) => {
+        (e.currentTarget as HTMLButtonElement).blur();
+        this.controller.pauseToFreePlay();
+      });
+  }
+}

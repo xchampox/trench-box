@@ -194,6 +194,7 @@ type AssistPromptItem =
 
 export interface AssistToastCallbacks {
   onToast: (message: string, tone?: ToastTone) => void;
+  onStuntResolved?: () => void;
 }
 
 function escapeHtml(raw: string): string {
@@ -305,6 +306,31 @@ export class AssistToast {
 
   isOpen(): boolean {
     return !this.rootEl.classList.contains("hidden") && this.queue.length > 0;
+  }
+
+  hasPendingUnresolvedPrompt(): boolean {
+    return this.isOpen() && this.resolvedOutcome === null;
+  }
+
+  /**
+   * Executes the primary button on the currently open AssistToast card
+   * (`Roll & Resolve` / `Auto-Pass` or `Land Normally` / `No Fall Roll Needed` / `Done`).
+   */
+  triggerPrimaryAction(): boolean {
+    if (!this.isOpen()) return false;
+    const execBtn =
+      this.rootEl.querySelector<HTMLButtonElement>("#ast-execute-stunt");
+    if (execBtn && !execBtn.disabled) {
+      execBtn.click();
+      return true;
+    }
+    const nextBtn =
+      this.rootEl.querySelector<HTMLButtonElement>("#ast-next-btn");
+    if (nextBtn && !nextBtn.disabled) {
+      nextBtn.click();
+      return true;
+    }
+    return false;
   }
 
   dismiss(): void {
@@ -490,12 +516,16 @@ export class AssistToast {
   }
 
   private advanceOrDismiss(stopRemainingQueue = false): void {
+    const wasNoRollConfirm = this.resolvedOutcome === null;
     if (!stopRemainingQueue && this.currentIdx + 1 < this.queue.length) {
       this.currentIdx += 1;
       this.initPromptState();
       this.render();
     } else {
       this.dismiss();
+      if (wasNoRollConfirm) {
+        this.callbacks.onStuntResolved?.();
+      }
     }
   }
 
@@ -591,6 +621,7 @@ export class AssistToast {
       this.queue = this.queue.slice(0, this.currentIdx + 1);
     }
     this.render();
+    this.callbacks.onStuntResolved?.();
   }
 
   private render(): void {

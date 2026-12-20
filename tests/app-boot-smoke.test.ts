@@ -774,19 +774,29 @@ describe("App Boot Smoke — index.html Mount Parity, Synchronous Boot & Single 
       assert.equal(turnHudEl?.parentElement, turnSlotEl);
       assert.equal(ribbonEl?.parentElement, turnSlotEl);
 
-      // Core UI mounted
+      // Core UI mounted (including M5G.1 BenchTourBar pre-armed at Step 1)
       assert.ok(harness.body.querySelector("#top-bar")!.children.length > 0);
       assert.ok(harness.body.querySelector(".battlefield-canvas"));
       assert.ok(harness.body.querySelector("#bottom-combat-slot"));
       assert.ok(harness.body.querySelector("#activation-bar"));
+      const tourBarEl = harness.body.querySelector("#bench-tour-bar");
+      assert.ok(tourBarEl && !tourBarEl.classList.contains("hidden"));
       assert.ok(
         harness.body.querySelector("#inspector-sidebar")!.children.length > 0
       );
 
-      // Single clean IDLE badge in #left-dock-los-slot (zero duplicate stacked pill underneath)
+      // Step 1 pre-arms Torture target lock -> PINNED TARGET; closing targeting restores single clean IDLE badge
       const originBadge = harness.body.querySelector("#left-los-origin-badge");
       const verdictBadge = harness.body.querySelector("#left-los-verdict");
       assert.ok(originBadge && verdictBadge);
+      assert.equal(originBadge.textContent.trim(), "PINNED TARGET");
+
+      app.combatPanel.close();
+      app.leftTacticalDock.refreshSightlineAndOdds(
+        app.combatPanel,
+        app.xcomHoverCard,
+        (wx, wy) => app.canvas.worldToScreen(wx, wy)
+      );
       assert.equal(originBadge.textContent.trim(), "IDLE");
       assert.equal(originBadge.classList.contains("hidden"), false);
       assert.equal(
@@ -962,6 +972,15 @@ describe("App Boot Smoke — index.html Mount Parity, Synchronous Boot & Single 
 
         const originBadge = harness.body.querySelector("#left-los-origin-badge");
         const verdictBadge = harness.body.querySelector("#left-los-verdict");
+        if (search === "?bench=sloth_6c") {
+          assert.equal(originBadge?.textContent.trim(), "PINNED TARGET");
+          app.combatPanel.close();
+          app.leftTacticalDock.refreshSightlineAndOdds(
+            app.combatPanel,
+            app.xcomHoverCard,
+            (wx, wy) => app.canvas.worldToScreen(wx, wy)
+          );
+        }
         assert.equal(originBadge?.textContent.trim(), "IDLE");
         assert.equal(verdictBadge?.classList.contains("hidden"), true);
       } finally {

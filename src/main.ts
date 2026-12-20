@@ -25,6 +25,7 @@ import "./style.css";
 import { ActivationBar } from "./ui/activationBar";
 import { ActivationRibbon } from "./ui/activationRibbon";
 import { AssistToast } from "./ui/assistToast";
+import { BenchTourBar, BenchTourController } from "./ui/benchTourBar";
 import { CombatPanel } from "./ui/combatPanel";
 import { makeDraggable } from "./ui/draggable";
 import { LeftTacticalDock } from "./ui/leftTacticalDock";
@@ -58,6 +59,8 @@ export interface BootstrappedApp {
   turnHud: TurnHud;
   activationRibbon: ActivationRibbon;
   activationBar: ActivationBar;
+  benchTourBar: BenchTourBar;
+  benchTourController: BenchTourController;
   spawnerDrawer: SpawnerDrawer;
   rightSidebar: RightSidebar;
   xcomHoverCard: XcomHoverCard;
@@ -264,9 +267,14 @@ export function bootstrap(): BootstrappedApp {
   let leftTacticalDock: LeftTacticalDock | null = null;
   let spawnerDrawer: SpawnerDrawer | null = null;
   let rightSidebar: RightSidebar | null = null;
+  let benchTourController: BenchTourController | null = null;
+  let benchTourBar: BenchTourBar | null = null;
 
   const assistToast = new AssistToast(canvasStageEl, store, {
     onToast: (msg, tone) => showToast(msg, tone),
+    onStuntResolved: () => {
+      benchTourController?.notifyExternalResolution();
+    },
   });
 
   const xcomHoverCard = new XcomHoverCard(canvasStageEl, {
@@ -318,6 +326,9 @@ export function bootstrap(): BootstrappedApp {
     onFocusRequested: () => {
       leftTacticalDock?.ensureTacticalHudAndScrollToCombat();
       syncDockMountsAndSightline();
+    },
+    onActionResolved: () => {
+      benchTourController?.notifyExternalResolution();
     },
   });
   combatPanel.setBottomBarMount(bottomCombatSlotEl);
@@ -414,7 +425,11 @@ export function bootstrap(): BootstrappedApp {
         );
       }
     }
-    return canvasRef?.confirmStagedMove() ?? false;
+    const committed = canvasRef?.confirmStagedMove() ?? false;
+    if (committed) {
+      benchTourController?.notifyExternalResolution();
+    }
+    return committed;
   };
 
   const cancelStagedMoveWithAutoRetreatCleanup = (): boolean => {
@@ -812,6 +827,9 @@ export function bootstrap(): BootstrappedApp {
     onOpenDangerousTerrainPrompt: (unitId, hazard) => {
       assistToast.presentStartActivationDanger(unitId, hazard);
     },
+    onLeftHandPathResolved: () => {
+      benchTourController?.notifyExternalResolution();
+    },
   });
 
   const clearModalDialogEl =
@@ -856,13 +874,22 @@ export function bootstrap(): BootstrappedApp {
 
   let activeBenchId: string | null = null;
 
-  const syncBenchQueryParam = (benchId: string | null): void => {
+  const syncBenchQueryParam = (
+    benchId: string | null,
+    stepOneBased?: number | null
+  ): void => {
     try {
       const url = new URL(window.location.href);
       if (benchId) {
         url.searchParams.set("bench", benchId);
+        if (stepOneBased && stepOneBased >= 1) {
+          url.searchParams.set("step", String(stepOneBased));
+        } else {
+          url.searchParams.delete("step");
+        }
       } else {
         url.searchParams.delete("bench");
+        url.searchParams.delete("step");
       }
       const nextSearch = url.searchParams.toString();
       const nextUrl = `${url.pathname}${nextSearch ? `?${nextSearch}` : ""}${url.hash}`;
@@ -872,9 +899,107 @@ export function bootstrap(): BootstrappedApp {
     }
   };
 
+  let lastTourFocusPoint: { x: number; y: number } | null = null;
+  let benchTourUpdateUrl = true;
+
+  const focusCameraOnWorldPoint = (worldPoint: { x: number; y: number }): void => {
+    lastTourFocusPoint = { x: worldPoint.x, y: worldPoint.y };
+    const canvasEl =
+      canvasStageEl.querySelector<HTMLCanvasElement>(".battlefield-canvas");
+    if (canvasEl && typeof WheelEvent !== "undefined") {
+      const rect = canvasEl.getBoundingClientRect();
+      const cx = rect.left + rect.width * 0.5;
+      const cy = rect.top + rect.height * 0.5;
+      let guard = 0;
+      while (canvas.getZoomPercent() < 100 && guard < 12) {
+        canvasEl.dispatchEvent(
+          new WheelEvent("wheel", {
+            deltaY: -120,
+            clientX: cx,
+            clientY: cy,
+            cancelable: true,
+          })
+        );
+        guard += 1;
+      }
+    }
+    canvas.panToWorld(worldPoint.x, worldPoint.y);
+  };
+
+  benchTourController = new BenchTourController(store, {
+    armCombatStep: (step) => {
+      if (!combatPanel) return false;
+      if (step.kind.type === "shoot") {
+        return combatPanel.armForTourStep({
+          actorId: step.actorId,
+          mode: "shoot",
+          weaponId: step.kind.weaponId,
+          targetId: step.kind.targetId,
+          groundPoint: step.kind.groundPoint,
+          firingMode: step.kind.firingMode,
+        });
+      }
+      if (step.kind.type === "melee") {
+        return combatPanel.armForTourStep({
+          actorId: step.actorId,
+          mode: "melee",
+          weaponId: step.kind.weaponId,
+          targetId: step.kind.targetId,
+        });
+      }
+      if (step.kind.type === "spell") {
+        return combatPanel.armForTourStep({
+          actorId: step.actorId,
+          mode: "spell",
+          spellId: step.kind.spellId,
+          targetId: step.kind.targetId,
+          groundPoint: step.kind.groundPoint,
+          sinTier: step.kind.sinTier,
+        });
+      }
+      if (step.kind.type === "special_action") {
+        return combatPanel.armForTourStep({
+          actorId: step.actorId,
+          mode: "special_action",
+          actionId: step.kind.actionId,
+          targetId: step.kind.targetId,
+        });
+      }
+      return false;
+    },
+    executeCombatStep: () => combatPanel?.executeArmedAction() ?? false,
+    closeCombatPanel: () => {
+      combatPanel?.close();
+      xcomHoverCard.resetAndHide();
+    },
+    armLeftHandPath: (unitId, destination) =>
+      activationBar?.armLeftHandPathForUnit(unitId, destination) ?? false,
+    executeLeftHandPath: (unitId, destination) =>
+      activationBar?.handleCanvasRedeployPick(unitId, destination) ?? false,
+    confirmStagedMove: () => confirmStagedMoveWithAutoRetreat(),
+    hasOpenStuntPrompt: () => assistToast.isOpen(),
+    hasPendingUnresolvedStuntPrompt: () =>
+      assistToast.hasPendingUnresolvedPrompt(),
+    confirmStuntPrompt: () => assistToast.triggerPrimaryAction(),
+    dismissStuntPrompt: () => assistToast.dismiss(),
+    focusCamera: (worldPoint) => focusCameraOnWorldPoint(worldPoint),
+    openInspectorTab: () => rightSidebar?.setActiveTab("inspector"),
+    onSyncUrl: (benchId, stepOneBased) => {
+      if (benchTourUpdateUrl) {
+        syncBenchQueryParam(benchId, stepOneBased);
+      }
+    },
+    onStateChanged: (snap) => {
+      benchTourBar?.render(snap);
+      syncDockMountsAndSightline();
+    },
+  });
+
+  benchTourBar = new BenchTourBar(canvasStageEl, store, benchTourController);
+
   const loadProvingGroundBench = (
     benchId: string,
-    opts?: { updateUrl?: boolean; isReset?: boolean }
+    opts?: { updateUrl?: boolean; isReset?: boolean; stepIndex?: number }
   ): boolean => {
     const bench = getProvingGroundBench(benchId);
     if (!bench) {
@@ -882,26 +1007,50 @@ export function bootstrap(): BootstrappedApp {
       return false;
     }
 
-    store.replaceMatchState(bench.buildState());
-    store.setRefereeOverride(false);
+    benchTourUpdateUrl = opts?.updateUrl !== false;
     activeBenchId = bench.id;
     topBar?.setActiveBenchId(bench.id);
+    const stepIdx = Math.max(
+      0,
+      Math.min(
+        Math.max(0, bench.tourSteps.length - 1),
+        opts?.stepIndex ?? 0
+      )
+    );
 
-    if (opts?.updateUrl !== false) {
-      syncBenchQueryParam(bench.id);
+    if (bench.tourSteps.length > 0 && benchTourController) {
+      benchTourController.startBench(bench.id, {
+        stepIndex: stepIdx,
+        forceCleanReset: true,
+      });
+    } else {
+      store.replaceMatchState(bench.buildState());
+      store.setRefereeOverride(false);
+      if (opts?.updateUrl !== false) {
+        syncBenchQueryParam(bench.id);
+      }
     }
 
     canvas.resize();
-    canvas.fitBoard();
+    if (lastTourFocusPoint) {
+      focusCameraOnWorldPoint(lastTourFocusPoint);
+    } else {
+      canvas.fitBoard();
+    }
     window.requestAnimationFrame(() => {
       canvas.resize();
-      canvas.ensureTopHudClearance();
+      if (lastTourFocusPoint) {
+        focusCameraOnWorldPoint(lastTourFocusPoint);
+      } else {
+        canvas.ensureTopHudClearance();
+      }
+      syncDockMountsAndSightline();
     });
 
     showToast(
       opts?.isReset
-        ? `↺ Reset Proving Ground: ${bench.title} (Turn 1 • Activation 1)`
-        : `🧪 Loaded Proving Ground: ${bench.title} (Turn 1 • Activation 1 — Ctrl+Z to undo)`,
+        ? `↺ Reset Proving Ground: ${bench.title} (Step ${stepIdx + 1}/${bench.tourSteps.length})`
+        : `🧪 Loaded Proving Ground: ${bench.title} — Press Space to step through (${stepIdx + 1}/${bench.tourSteps.length})`,
       "success"
     );
     return true;
@@ -924,6 +1073,7 @@ export function bootstrap(): BootstrappedApp {
       loadProvingGroundBench(benchId, {
         updateUrl: true,
         isReset: opts?.isReset,
+        stepIndex: opts?.stepIndex,
       });
     },
     onToast: (msg, tone) => showToast(msg, tone),
@@ -957,6 +1107,8 @@ export function bootstrap(): BootstrappedApp {
   appRoot
     .querySelector<HTMLButtonElement>("#modal-confirm-clear")!
     .addEventListener("click", () => {
+      benchTourController?.clear();
+      lastTourFocusPoint = null;
       store.clearTable();
       activeBenchId = null;
       topBar?.setActiveBenchId(null);
@@ -1247,6 +1399,15 @@ export function bootstrap(): BootstrappedApp {
         !topBar?.isTestBenchOpen() &&
         !canvas.isDraggingUnit()
       ) {
+        if (
+          benchTourController?.shouldInterceptSpace() &&
+          !activationBar?.hasOpenPopover()
+        ) {
+          if (!e.repeat) {
+            benchTourController.handleSpace({ shiftKey: e.shiftKey });
+          }
+          return;
+        }
         if (aiPreviewCache.getPreview(store)) {
           if (!e.repeat) {
             confirmBotAction();
@@ -1370,14 +1531,24 @@ export function bootstrap(): BootstrappedApp {
     store.setXRayMomentary(false);
   });
 
-  // Optional `?bench=<id>` Proving Ground auto-loader (runs strictly AFTER default blank boot)
-  const initialBenchParam = new URLSearchParams(window.location.search).get(
-    "bench"
-  );
+  // Optional `?bench=<id>&step=<1-based>` Proving Ground auto-loader (runs strictly AFTER default blank boot)
+  const initialSearchParams = new URLSearchParams(window.location.search);
+  const initialBenchParam = initialSearchParams.get("bench");
   if (initialBenchParam) {
     const matchedBench = getProvingGroundBench(initialBenchParam);
     if (matchedBench) {
-      loadProvingGroundBench(matchedBench.id, { updateUrl: false });
+      const rawStepParam = Number.parseInt(
+        initialSearchParams.get("step") ?? "",
+        10
+      );
+      const initialStepIndex =
+        Number.isFinite(rawStepParam) && rawStepParam >= 1
+          ? rawStepParam - 1
+          : 0;
+      loadProvingGroundBench(matchedBench.id, {
+        updateUrl: false,
+        stepIndex: initialStepIndex,
+      });
     } else {
       showToast(
         `Unknown ?bench="${initialBenchParam}" — booted clean blank sandbox.`,
@@ -1404,6 +1575,8 @@ export function bootstrap(): BootstrappedApp {
     turnHud,
     activationRibbon,
     activationBar,
+    benchTourBar,
+    benchTourController,
     spawnerDrawer,
     rightSidebar,
     xcomHoverCard,
