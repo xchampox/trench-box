@@ -45,11 +45,14 @@ import {
   extractUnitSpecialActions,
   findOpposingBannerOfDesertWindBearer,
   findOpposingStandardOfMammonBearer,
+  findOpposingWrathfulCherubFaceBearer,
   getEligibleSinDonors,
   getEngagedOpposingUnits,
+  getPendingSpecialChoice,
   getUnitTaediumSinGain,
   isEnemyBlockedFromFreeStrikeByUnstoppable,
   isSideAiControlled,
+  isUnitInBlessedFlockWarband,
   LEFT_HAND_PATH_RANGE_INCHES,
   LEFT_HAND_PATH_SIN_COST,
   LEFT_HAND_PATH_SPELL_ID,
@@ -61,6 +64,8 @@ import {
   snapLeftHandPathCursor,
   unitHasShadowWalker,
   unitHasShroudOfBalak,
+  unitIsLazaristCommunicant,
+  unitIsUnguidedBlessedFlockCommunicantAtPosition,
   unitStandsUpWithoutPenalty,
   validateLeftHandPathDestination,
   warbandHasCharmOfAcedia,
@@ -896,11 +901,31 @@ export class ActivationBar {
     )
       ? "banner_desert_wind_sandstorm"
       : "banner_desert_wind_clear";
+    const mainCherubLatch = Boolean(
+      findOpposingWrathfulCherubFaceBearer(state, ruleset, profile.id)
+    );
+    const mainGuidanceLatch =
+      isUnitInBlessedFlockWarband(state, ruleset.catalog, profile) &&
+      unitIsLazaristCommunicant(profile, ruleset.catalog)
+        ? unitIsUnguidedBlessedFlockCommunicantAtPosition(
+            state,
+            ruleset,
+            profile.id
+          )
+          ? "guidance_risky"
+          : "guidance_guided"
+        : null;
     this.store.applyMatchStateMutation(
       (draft) => {
         const act = draft.activeActivation;
         if (act && act.unitId === profile.id && !act.appliedTriggers.includes(mainSandstormKey)) {
           act.appliedTriggers.push(mainSandstormKey);
+        }
+        if (act && act.unitId === profile.id && mainCherubLatch && !act.appliedTriggers.includes("cherub_must_retreat")) {
+          act.appliedTriggers.push("cherub_must_retreat");
+        }
+        if (act && act.unitId === profile.id && mainGuidanceLatch && !act.appliedTriggers.includes(mainGuidanceLatch)) {
+          act.appliedTriggers.push(mainGuidanceLatch);
         }
         for (const h of sandboxStartHooks) {
           if (!h.markerDelta) continue;
@@ -911,10 +936,11 @@ export class ActivationBar {
           );
           const maxVal = mDef?.max ?? 6;
           const cur = tu.markers[h.markerDelta.markerId] ?? 0;
-          tu.markers[h.markerDelta.markerId] = Math.max(
+          const nextVal = Math.max(
             0,
             Math.min(maxVal, cur + h.markerDelta.delta)
           );
+          tu.markers[h.markerDelta.markerId] = nextVal;
           if (h.markerDelta.alsoBlessing) {
             const bDef = ruleset.markerTypes.find((m) => m.id === "blessing");
             const bMax = bDef?.max ?? 6;
@@ -923,8 +949,20 @@ export class ActivationBar {
               Math.min(bMax, (tu.markers.blessing ?? 0) + h.markerDelta.alsoBlessing)
             );
           }
-          if (act && act.unitId === profile.id && !act.appliedTriggers.includes(h.key)) {
-            act.appliedTriggers.push(h.key);
+          if (act && act.unitId === profile.id) {
+            if (!act.appliedTriggers.includes(h.key)) {
+              act.appliedTriggers.push(h.key);
+            }
+            if (
+              h.key === "infection_tick" &&
+              !act.appliedTriggers.some((t) =>
+                t.startsWith("infection_tick_transition:")
+              )
+            ) {
+              act.appliedTriggers.push(
+                `infection_tick_transition:${cur}->${nextVal}`
+              );
+            }
           }
         }
       },
@@ -2589,6 +2627,10 @@ export class ActivationBar {
     );
 
     const subPopoverHtml = this.renderSubPopoverHtml(profile);
+    const pendingSpecial = getPendingSpecialChoice(state);
+    const pendingSpecialGateReason = pendingSpecial
+      ? "Resolve post-roll ★ Actions choice first."
+      : null;
 
     const lhpBtnHtml = lhpAvail.hasSpell
       ? `
@@ -2596,12 +2638,13 @@ export class ActivationBar {
           type="button"
           id="act-btn-lhp"
           class="act-btn act-lhp-btn ${lhpArmed ? "active" : ""}"
-          ${!lhpAvail.canCastNow && !lhpArmed ? "disabled" : ""}
+          ${(!lhpAvail.canCastNow && !lhpArmed) || Boolean(pendingSpecialGateReason) ? "disabled" : ""}
           title="${escapeHtml(
-            lhpAvail.canCastNow
-              ? `Left-Hand Path (2 Sin • 24" Ring): Teleport to terrain >1" from enemies during Move or Dash (repeatable)`
-              : lhpAvail.blockedReason ??
-                  "Left-Hand Path unavailable right now."
+            pendingSpecialGateReason ??
+              (lhpAvail.canCastNow
+                ? `Left-Hand Path (2 Sin • 24" Ring): Teleport to terrain >1" from enemies during Move or Dash (repeatable)`
+                : lhpAvail.blockedReason ??
+                    "Left-Hand Path unavailable right now.")
           )}"
         >
           🌀 Left-Hand Path (2 Sin • 24")${
@@ -2635,9 +2678,10 @@ export class ActivationBar {
                 ? "passed"
                 : ""
             }"
-            ${!econ.castSpellStatus.enabled ? "disabled" : ""}
+            ${!econ.castSpellStatus.enabled || Boolean(pendingSpecialGateReason) ? "disabled" : ""}
             title="${escapeHtml(
-              econ.castSpellStatus.reason ??
+              pendingSpecialGateReason ??
+                econ.castSpellStatus.reason ??
                 "Cast Goetic Spell & spend Sin markers"
             )}"
           >
@@ -2658,20 +2702,24 @@ export class ActivationBar {
     const specialOpenNow = Boolean(
       this.callbacks.isSpecialActionsOpen?.(profile.id)
     );
+    const specialBtnDisabled =
+      !specialBtnState.enabled || Boolean(pendingSpecialGateReason);
     const specialActionsBtnHtml = specialBtnState.visible
       ? `
           <button
             type="button"
             id="act-btn-special-actions"
             class="act-btn act-special-btn ${
-              specialOpenNow
+              specialOpenNow || Boolean(pendingSpecial)
                 ? "active"
                 : specialBtnState.usedCount > 0 && !specialBtnState.enabled
                 ? "passed"
                 : ""
             }"
-            ${!specialBtnState.enabled ? "disabled" : ""}
-            title="${escapeHtml(specialBtnState.tooltip)}"
+            ${specialBtnDisabled ? "disabled" : ""}
+            title="${escapeHtml(
+              pendingSpecialGateReason ?? specialBtnState.tooltip
+            )}"
           >
             ★ Actions${
               specialBtnState.availableCount > 0
@@ -2693,9 +2741,10 @@ export class ActivationBar {
           class="act-btn act-sloth-btn ${
             act.taediumRiskyPending ? "active" : ""
           }"
-          ${!econ.taediumStatus.enabled ? "disabled" : ""}
+          ${!econ.taediumStatus.enabled || Boolean(pendingSpecialGateReason) ? "disabled" : ""}
           title="${escapeHtml(
-            econ.taediumStatus.reason ??
+            pendingSpecialGateReason ??
+              econ.taediumStatus.reason ??
               `Taedium Operandi (Silk Bed of Sloth): +0 DICE, gain +${econ.taediumSinGain} Sin and convert next normal Success Roll into a RISKY Roll (cannot be used on Dash/Climb)`
           )}"
         >
@@ -2742,9 +2791,10 @@ export class ActivationBar {
                   ? "active"
                   : ""
               }"
-              ${!econ.moveStatus.enabled ? "disabled" : ""}
+              ${!econ.moveStatus.enabled || Boolean(pendingSpecialGateReason) ? "disabled" : ""}
               title="${escapeHtml(
-                econ.moveStatus.reason ??
+                pendingSpecialGateReason ??
+                  econ.moveStatus.reason ??
                   `Standard Move (${remMove}" remaining; cannot enter ≤1" of enemies)`
               )}"
             >
@@ -2761,9 +2811,10 @@ export class ActivationBar {
                   ? "active"
                   : ""
               }"
-              ${!econ.chargeStatus.enabled ? "disabled" : ""}
+              ${!econ.chargeStatus.enabled || Boolean(pendingSpecialGateReason) ? "disabled" : ""}
               title="${escapeHtml(
-                econ.chargeStatus.reason ??
+                pendingSpecialGateReason ??
+                  econ.chargeStatus.reason ??
                   `Declare Charge (${econ.chargeSpec.label})`
               )}"
             >
@@ -2782,9 +2833,10 @@ export class ActivationBar {
                   ? "active"
                   : ""
               }"
-              ${!econ.retreatStatus.enabled ? "disabled" : ""}
+              ${!econ.retreatStatus.enabled || Boolean(pendingSpecialGateReason) ? "disabled" : ""}
               title="${escapeHtml(
-                econ.retreatStatus.reason ??
+                pendingSpecialGateReason ??
+                  econ.retreatStatus.reason ??
                   'Retreat from ≤1" engagement (enemies get 1 Free Strike each; must end >1" away)'
               )}"
             >
@@ -2802,9 +2854,10 @@ export class ActivationBar {
                 ? "passed"
                 : ""
             }"
-            ${!econ.dashStatus.enabled ? "disabled" : ""}
+            ${!econ.dashStatus.enabled || Boolean(pendingSpecialGateReason) ? "disabled" : ""}
             title="${escapeHtml(
-              econ.dashStatus.reason ??
+              pendingSpecialGateReason ??
+                econ.dashStatus.reason ??
                 (act.dashPassed
                   ? `Dash Passed! Drag up to ${remDash}" remaining`
                   : "Risky 7+ Action Roll — Failure ends Activation immediately!")
@@ -2825,9 +2878,11 @@ export class ActivationBar {
                 ? "passed"
                 : ""
             }"
-            ${!econ.shootStatus.enabled ? "disabled" : ""}
+            ${!econ.shootStatus.enabled || Boolean(pendingSpecialGateReason) ? "disabled" : ""}
             title="${escapeHtml(
-              econ.shootStatus.reason ?? "Log Ranged Attack (ASSAULT / HEAVY checks)"
+              pendingSpecialGateReason ??
+                econ.shootStatus.reason ??
+                "Log Ranged Attack (ASSAULT / HEAVY checks)"
             )}"
           >
             🎯 Shoot${act.shootUsed ? " ✓" : ""}
@@ -2837,9 +2892,11 @@ export class ActivationBar {
             type="button"
             id="act-btn-fight"
             class="act-btn ${act.fightUsed ? "passed" : ""}"
-            ${!econ.fightStatus.enabled ? "disabled" : ""}
+            ${!econ.fightStatus.enabled || Boolean(pendingSpecialGateReason) ? "disabled" : ""}
             title="${escapeHtml(
-              econ.fightStatus.reason ?? 'Log Melee Fight Action (≤1" enemy)'
+              pendingSpecialGateReason ??
+                econ.fightStatus.reason ??
+                'Log Melee Fight Action (≤1" enemy)'
             )}"
           >
             🗡 Fight${act.fightUsed ? " ✓" : ""}
@@ -2855,9 +2912,10 @@ export class ActivationBar {
             type="button"
             id="act-btn-defer"
             class="act-btn"
-            ${!econ.deferStatus.enabled ? "disabled" : ""}
+            ${!econ.deferStatus.enabled || Boolean(pendingSpecialGateReason) ? "disabled" : ""}
             title="${escapeHtml(
-              econ.deferStatus.reason ??
+              pendingSpecialGateReason ??
+                econ.deferStatus.reason ??
                 "Defer Activation (Entropy's Arrow) — moves unit to ⏳ Deferred slot"
             )}"
           >
@@ -2894,12 +2952,13 @@ export class ActivationBar {
             type="button"
             id="act-btn-end"
             class="act-btn act-end-cta"
-            ${econ.cherubMustRetreatPending ? "disabled" : ""}
+            ${econ.cherubMustRetreatPending || Boolean(pendingSpecialGateReason) ? "disabled" : ""}
             title="${escapeHtml(
-              econ.cherubMustRetreatPending
-                ? econ.cherubMustRetreatReason ??
-                  "Cower Before The Lord: must take a Retreat ACTION before ending Activation"
-                : "Complete Activation, mark Activated, and pass initiative"
+              pendingSpecialGateReason ??
+                (econ.cherubMustRetreatPending
+                  ? econ.cherubMustRetreatReason ??
+                    "Cower Before The Lord: must take a Retreat ACTION before ending Activation"
+                  : "Complete Activation, mark Activated, and pass initiative")
             )}"
           >
             ⏹ End Activation
@@ -4394,7 +4453,12 @@ export class ActivationBar {
     const aiPreview = this.callbacks.aiPreviewCache?.getPreview(this.store) ?? null;
 
     // Priority 1: Pending reaction prompt (Human explicit choice OR AI preview + manual override)
-    if (state.pendingReaction) {
+    // Post-roll `special_action_choice` renders inline inside the `★ Actions` bar (`CombatPanel`)
+    // while `renderActiveUnitBar` below stays visible with all other actions & End Activation gated.
+    if (
+      state.pendingReaction &&
+      state.pendingReaction.kind !== "special_action_choice"
+    ) {
       const rxPrompt = describeReactionChoices(state, ruleset);
       if (rxPrompt) {
         this.rootEl.classList.remove("hidden");

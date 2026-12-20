@@ -39,7 +39,10 @@ export interface ReactionChoiceOption {
   id: string;
   label: string;
   tone: "primary" | "secondary" | "danger";
-  packet: Extract<MatchActionPacket, { type: "resolve_reaction" }>;
+  packet: Extract<
+    MatchActionPacket,
+    { type: "resolve_reaction" | "resolve_special_choice" }
+  >;
 }
 
 export interface PendingReactionPromptSpec {
@@ -195,6 +198,8 @@ export function formatBotPacketHeadline(
       const rxName = formatReactionKindTitle(packet.kind);
       return `Reaction: ${rxName}`;
     }
+    case "resolve_special_choice":
+      return `Special Choice: ${packet.choice.replaceAll("_", " ")}`;
     case "end_activation":
       return `End Activation (${unitTag(state, packet.unitId)})`;
     case "end_turn":
@@ -517,11 +522,42 @@ export function describeReactionChoices(
   const rx = state.pendingReaction;
   if (!rx) return null;
 
-  const kind = rx.kind as MatchReactionKind;
+  const kind = rx.kind as MatchReactionKind | "special_action_choice";
   const payload = rx.payload as Record<string, unknown>;
   const actorLabel = unitTag(state, rx.actorUnitId);
   const targetLabel = rx.targetUnitId ? unitTag(state, rx.targetUnitId) : "";
   const side = rx.awaitingSide;
+
+  if (kind === "special_action_choice") {
+    const actionId = String(payload.actionId ?? "");
+    const outcome = payload.outcome === "CRITICAL" ? "Critical!" : "Success!";
+    const rawOpts = Array.isArray(payload.options)
+      ? (payload.options as Array<{ choiceId: "blood" | "infection" | "remove_blood" | "stand_up"; label: string }>)
+      : [];
+    return {
+      reactionId: rx.id,
+      kind: "perversion_sin_strip",
+      awaitingSide: side,
+      title:
+        actionId === "gift_of_the_sacrament"
+          ? `Gift of the Sacrament — ✓ ${outcome}`
+          : `Treat ACTION — ✓ ${outcome}`,
+      detail: `${actorLabel} targeting ${targetLabel}: choose effect.`,
+      actorUnitId: rx.actorUnitId,
+      targetUnitId: rx.targetUnitId ?? null,
+      choices: rawOpts.map((opt, idx) => ({
+        id: opt.choiceId,
+        label: opt.label,
+        tone: idx === 0 ? "primary" : "secondary",
+        packet: {
+          type: "resolve_special_choice",
+          side,
+          reactionId: rx.id,
+          choice: opt.choiceId,
+        },
+      })),
+    };
+  }
 
   if (kind === "perversion_sin_strip") {
     const incomingBlood = Math.max(0, Number(payload.incomingBlood ?? 0));

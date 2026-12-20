@@ -965,6 +965,59 @@ export function unitHasOppressiveBrilliance(
   );
 }
 
+/**
+ * High Cathedra of Pride `Burning Shame` (Court Compendium p. 17):
+ * When a non-Mercenary model in a High Cathedra of Pride Warband makes a Retreat move,
+ * the opposing player can place 1 BLESSING MARKER next to any live model in their Warband.
+ */
+export function evaluatePrideBurningShameOnRetreat(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  retreatingUnitId: string
+): { recipientUnitId: string; recipientCode: string; note: string } | null {
+  const profile =
+    state.rosters.south.profiles.find((p) => p.id === retreatingUnitId) ??
+    state.rosters.north.profiles.find((p) => p.id === retreatingUnitId);
+  if (!profile) return null;
+  const effFid = resolveUnitEffectiveFactionId(state, ruleset.catalog, profile);
+  if (effFid !== COURT_SIN_FACTION_IDS.pride) return null;
+  const kws = resolveEffectiveUnitKeywords(state, ruleset.catalog, effFid, profile);
+  if (kws.has("MERCENARY")) return null;
+
+  const oppSide: Side = profile.side === "south" ? "north" : "south";
+  const maxBlessing =
+    ruleset.markerTypes.find((m) => m.id === "blessing")?.max ?? 6;
+  const candidates: Array<{
+    unitId: string;
+    code: string;
+    rank: number;
+    curBlessing: number;
+  }> = [];
+  for (const opp of state.rosters[oppSide].profiles) {
+    const ou = state.units[opp.id];
+    if (!ou || !isUnitAliveOnBoard(ou, ruleset.statusFlags)) continue;
+    const curBlessing = ou.markers.blessing ?? 0;
+    if (curBlessing >= maxBlessing) continue;
+    const oppFid = resolveUnitEffectiveFactionId(state, ruleset.catalog, opp);
+    const oppKws = resolveEffectiveUnitKeywords(state, ruleset.catalog, oppFid, opp);
+    const rank = oppKws.has("LEADER") ? 0 : oppKws.has("ELITE") ? 1 : 2;
+    candidates.push({ unitId: opp.id, code: opp.code, rank, curBlessing });
+  }
+  candidates.sort(
+    (a, b) =>
+      a.rank - b.rank ||
+      a.curBlessing - b.curBlessing ||
+      a.code.localeCompare(b.code)
+  );
+  const chosen = candidates[0];
+  if (!chosen) return null;
+  return {
+    recipientUnitId: chosen.unitId,
+    recipientCode: chosen.code,
+    note: `Burning Shame (Pride Retreat): +1 Blessing → [${chosen.code}]`,
+  };
+}
+
 /* ============================================================================
  * Iron Curule of Wrath
  * ========================================================================== */

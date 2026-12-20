@@ -81,6 +81,7 @@ import {
   buildCombatPreviewContext,
   executeCombatSubAttack,
   executeDirectAttackAgainstFieldShrine,
+  executeRetreatFreeStrikes,
   extractUnitCombatActions,
   planDefaultSinDeductions,
   resolveDefenderArmourSplit,
@@ -103,8 +104,7 @@ import {
   findOpposingDisturbingPresenceWarlock,
 } from "./factions/courtPassives";
 import {
-  evaluateBlackGrailRetreatMarkers,
-  isEnemyBlockedFromFreeStrikeByUnstoppable,
+  canUnstoppableUnitIgnoreEngagement,
 } from "./factions/blackGrailPassives";
 import {
   findEngagedAnqaBirdBearer,
@@ -166,10 +166,12 @@ import {
   unitHasDayOfHisWrathAction,
   unitHasEnforcedOrthodoxyAction,
   unitHasGiftOfTheSacramentAction,
+  unitHasGrandAnchorite,
   unitHasHolyDieselEngine,
   unitHasHyssopWeave,
   unitHasLayingOnOfHandsAction,
   unitHasMartyrPenitent,
+  unitHasMementoMori,
   unitHasPilgrimBloodMarkerImmunity,
   unitHasPistonLegs,
   unitHasUnusedMementoMori,
@@ -179,6 +181,10 @@ import {
   shouldTriggerBlessedMillstoneUnburden,
   type PilgrimSpecialActionId,
 } from "./factions/trenchPilgrimsPassives";
+import {
+  getPendingSpecialChoice,
+  type SpecialChoiceOptionId,
+} from "./specialActions";
 import {
   computeUnitWeregildAndStats,
   resolveEffectiveUnitKeywords,
@@ -353,6 +359,12 @@ export type MatchActionPacket =
       manualInjuryDice?: number[];
       manualD3Roll?: number;
       useUnholyTrinketOnFail?: boolean;
+    }
+  | {
+      type: "resolve_special_choice";
+      side: Side;
+      reactionId?: string;
+      choice: SpecialChoiceOptionId;
     }
   | { type: "end_activation"; side: Side; unitId: string }
   | { type: "end_turn"; side: Side };
@@ -655,9 +667,21 @@ function applyStartOfActivationHooksToUnit(draft: MatchState, ruleset: RulesetCo
   for (const h of evaluateStartOfActivationHooks(draft, ruleset, unitId)) {
     if (h.applied) continue;
     if (h.kind === "apply_marker" && h.markerDelta) {
+      const prevMarkerVal =
+        draft.units[h.markerDelta.unitId]?.markers[h.markerDelta.markerId] ?? 0;
       adjustMarker(draft, ruleset, h.markerDelta.unitId, h.markerDelta.markerId, h.markerDelta.delta);
+      const nextMarkerVal =
+        draft.units[h.markerDelta.unitId]?.markers[h.markerDelta.markerId] ?? 0;
       if (h.markerDelta.alsoBlessing) adjustMarker(draft, ruleset, h.markerDelta.unitId, "blessing", h.markerDelta.alsoBlessing);
-      if (act && act.unitId === unitId && !act.appliedTriggers.includes(h.key)) act.appliedTriggers.push(h.key);
+      if (act && act.unitId === unitId) {
+        if (!act.appliedTriggers.includes(h.key)) act.appliedTriggers.push(h.key);
+        if (h.key === "infection_tick") {
+          const transTag = `infection_tick_transition:${prevMarkerVal}->${nextMarkerVal}`;
+          if (!act.appliedTriggers.some((t) => t.startsWith("infection_tick_transition:"))) {
+            act.appliedTriggers.push(transTag);
+          }
+        }
+      }
     } else if (h.key === "banner_desert_wind_sandstorm") {
       if (act && act.unitId === unitId && !act.appliedTriggers.includes(h.key)) act.appliedTriggers.push(h.key);
     } else if (h.key === "start_dangerous_terrain" && h.dangerousTerrain) {
@@ -851,6 +875,9 @@ function commitCombatPlanWithInterrupts(input: {
       ) {
         act.appliedTriggers.push("first_action_non_charge");
       }
+      act.fightUsed = true;
+      const used = act.fightWeaponsUsed ?? [];
+      if (!used.includes("torture")) act.fightWeaponsUsed = [...used, "torture"];
       if (!act.appliedTriggers.includes("special_action:torture")) {
         act.appliedTriggers.push("special_action:torture");
       }
@@ -1063,8 +1090,25 @@ export function applyMatchAction(
   if (!isProvingGroundFreeStart && cleanPacket.side !== expectedSide) {
     return { ok: false, state, awaitingSide: expectedSide, reason: `Wrong side for "${cleanPacket.type}": awaiting "${expectedSide}", got "${cleanPacket.side}".` };
   }
-  if (state.pendingReaction && cleanPacket.type !== "resolve_reaction") {
-    return { ok: false, state, awaitingSide: expectedSide, reason: `Pending reaction "${state.pendingReaction.kind}" must be resolved first.` };
+  if (state.pendingReaction) {
+    const isSpecialChoice = state.pendingReaction.kind === "special_action_choice";
+    if (isSpecialChoice) {
+      if (cleanPacket.type !== "resolve_special_choice") {
+        return {
+          ok: false,
+          state,
+          awaitingSide: expectedSide,
+          reason: `Pending special action choice must be resolved first.`,
+        };
+      }
+    } else if (cleanPacket.type !== "resolve_reaction") {
+      return {
+        ok: false,
+        state,
+        awaitingSide: expectedSide,
+        reason: `Pending reaction "${state.pendingReaction.kind}" must be resolved first.`,
+      };
+    }
   }
 
   const descriptor = descriptorOverride ?? getScenarioDescriptor(state.matchConfig?.scenarioId ?? "claim_no_mans_land");
@@ -1561,31 +1605,26 @@ export function applyMatchAction(
             suppress = true;
           }
         }
-        if (!suppress) {
-          // Black Grail / Great Hunger Retreat triggers BEFORE Free Strikes (`Leech Grip` +1 Blood, `Lockjaw Bite` +1 Infection)
-          const retreatGrail = evaluateBlackGrailRetreatMarkers(draft, ruleset, p.id);
-          if (retreatGrail.bloodDelta > 0) adjustMarker(draft, ruleset, p.id, "blood", retreatGrail.bloodDelta);
-          if (retreatGrail.infectionDelta > 0) adjustMarker(draft, ruleset, p.id, "infection", retreatGrail.infectionDelta);
-          for (const enemy of getEngagedOpposingUnits(draft, ruleset, p.id)) {
-            const eu = draft.units[enemy.unitId];
-            if (!eu || eu.flags.includes("down") || isUnitNonBlocking(eu, ruleset.statusFlags)) continue;
-            const ep = findProfile(draft, enemy.unitId);
-            if (ep && isEnemyBlockedFromFreeStrikeByUnstoppable(ep, p, ruleset.catalog)) continue;
-            const fsOpt = extractUnitCombatActions(draft, ruleset, enemy.unitId, { freeStrikeOnly: true }).find((a) => a.enabled);
-            if (!fsOpt) continue;
-            const fsPlan = executeCombatSubAttack({
-              state: draft, ruleset, attackerId: enemy.unitId, action: fsOpt, targetUnitId: p.id,
-              rng: nextDeterministicMatchRng(draft, `freestrike_${enemy.unitId}`),
-            });
-            if (fsPlan.legal) {
-              for (const d of fsPlan.unitDeltas) applySingleUnitDelta(draft, ruleset, d);
-              if (fsPlan.combatLogEntry) draft.combatLog = [fsPlan.combatLogEntry, ...(draft.combatLog ?? [])].slice(0, 40);
-            }
-            if (u.flags.includes("down") || isUnitNonBlocking(u, ruleset.statusFlags)) {
-              finishActiveActivation(draft, ruleset, descriptor, p.side);
-              return succeed(`[${p.code}] felled by Free Strikes during Retreat.`);
-            }
+        const fsResult = executeRetreatFreeStrikes({
+          draft,
+          ruleset,
+          retreatingUnitId: p.id,
+          shadowWalkerActive: suppress,
+          rngFactory: (salt) => nextDeterministicMatchRng(draft, salt),
+        });
+        if (fsResult.haltedByDownOrOoa) {
+          act.movementSlot = "retreat";
+          if (
+            !act.appliedTriggers.includes("first_action_charge") &&
+            !act.appliedTriggers.includes("first_action_non_charge")
+          ) {
+            act.appliedTriggers.push("first_action_non_charge");
           }
+          finishActiveActivation(draft, ruleset, descriptor, p.side);
+          return succeed(
+            fsResult.haltedReason ??
+              `[${p.code}] felled by Free Strikes during Retreat.`
+          );
         }
       }
 
@@ -1623,6 +1662,22 @@ export function applyMatchAction(
       const entersGoldenCalf = Boolean(
         findOpposingGoldenCalfAltarForMover(draft, ruleset, p, destPosPreview, u)
       );
+      const startingEngagedForExempt =
+        mode === "move" ? getEngagedOpposingUnits(draft, ruleset, p.id) : [];
+      const moveExemptEnemyIds =
+        mode === "charge"
+          ? act.chargeTargetIds
+          : mode === "move" &&
+            startingEngagedForExempt.length > 0 &&
+            (unitHasGrandAnchorite(p, ruleset.catalog) ||
+              canUnstoppableUnitIgnoreEngagement(
+                draft,
+                ruleset,
+                p.id,
+                startingEngagedForExempt.map((e) => e.unitId)
+              ))
+          ? startingEngagedForExempt.map((e) => e.unitId)
+          : undefined;
       const evalPath = evaluateMovePath3D({
         rawPoints: [{ x: u.x, y: u.y }, { x: roundCoord(cleanPacket.x), y: roundCoord(cleanPacket.y) }],
         startZ: u.z, rot, base: p.base, effHeight: getEffectiveSilhouetteHeight(p, u, ruleset.statusFlags),
@@ -1635,7 +1690,7 @@ export function applyMatchAction(
         terrain: [...baseTerrain, ...goldenCalfOverlays], movementRules: ruleset.movement, blockers, board: draft.board,
         enemyEngagementBuffer: mode === "retreat" ? undefined : {
           opposingSide: oppositeSide(p.side), bufferInches: ruleset.movement.meleeRangeInches,
-          exemptUnitIds: mode === "charge" ? act.chargeTargetIds : undefined,
+          exemptUnitIds: moveExemptEnemyIds,
         },
       });
 
@@ -2813,19 +2868,51 @@ export function applyMatchAction(
       }
 
       if (actionId === "treat" && targetP && targetU) {
+        const tFid = resolveUnitEffectiveFactionId(draft, ruleset.catalog, targetP);
+        const tKws = resolveEffectiveUnitKeywords(draft, ruleset.catalog, tFid, targetP);
+        const bloodBlocked =
+          Boolean(findOpposingDisturbingPresenceWarlock(draft, ruleset, targetP.id)) ||
+          tKws.has("GOLEM");
+        const curBlood = targetU.markers.blood ?? 0;
+        const canRemoveBlood = !bloodBlocked && curBlood > 0;
+        const canStandUp =
+          targetU.flags.includes("down") &&
+          targetP.id !== p.id &&
+          !findPinningEnemyLionOfJabir(draft, ruleset, targetP.id) &&
+          !findOpposingStandardOfMammonBearer(draft, ruleset, targetP, targetU);
+
+        // Post-roll choice when BOTH options are valid on target and caller did not pre-specify treatMode
+        if (!cleanPacket.treatMode && canRemoveBlood && canStandUp) {
+          draft.pendingReaction = {
+            id: makeReactionId(draft, "special_action_choice"),
+            kind: "special_action_choice",
+            awaitingSide: p.side,
+            actorUnitId: p.id,
+            targetUnitId: targetP.id,
+            payload: {
+              actionId: "treat",
+              targetUnitId: targetP.id,
+              outcome: actionOutcome,
+              removeAmount: 1,
+              options: [
+                { choiceId: "remove_blood", label: "Remove 1 Blood" },
+                { choiceId: "stand_up", label: "Stand Up" },
+              ],
+            },
+          };
+          return succeed(
+            `[${p.code}] Treat ACTION (${actionOutcome}) — choose Remove 1 Blood or Stand Up for [${targetP.code}].`
+          );
+        }
+
         const modeChoice =
-          cleanPacket.treatMode ??
-          (targetU.flags.includes("down") && targetP.id !== p.id && (targetU.markers.blood ?? 0) === 0
-            ? "stand_up"
-            : "remove_blood");
+          cleanPacket.treatMode ?? (canStandUp && !canRemoveBlood ? "stand_up" : "remove_blood");
         if (modeChoice === "stand_up") {
           targetU.flags = targetU.flags.filter((f) => f !== "down");
           hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
           return succeed(`[${p.code}] Treat ACTION stood up [${targetP.code}].`);
         }
-        const bloodBlocked = Boolean(findOpposingDisturbingPresenceWarlock(draft, ruleset, targetP.id));
-        const curBlood = targetU.markers.blood ?? 0;
-        const removed = !bloodBlocked && curBlood > 0 ? 1 : 0;
+        const removed = canRemoveBlood ? 1 : 0;
         if (removed > 0) {
           adjustMarker(draft, ruleset, targetP.id, "blood", -removed);
           awardTabotBlessings();
@@ -3029,12 +3116,47 @@ export function applyMatchAction(
 
       if (actionId === "gift_of_the_sacrament" && targetP && targetU) {
         const removeAmt = actionOutcome === "CRITICAL" ? 3 : 1;
+        const curBlood = targetU.markers.blood ?? 0;
+        const curInfection = targetU.markers.infection ?? 0;
+        const tFid = resolveUnitEffectiveFactionId(draft, ruleset.catalog, targetP);
+        const tKws = resolveEffectiveUnitKeywords(draft, ruleset.catalog, tFid, targetP);
+        const bloodBlocked =
+          Boolean(findOpposingDisturbingPresenceWarlock(draft, ruleset, targetP.id)) ||
+          tKws.has("GOLEM");
+        const canRemoveBlood = !bloodBlocked && curBlood > 0;
+        const canRemoveInfection = curInfection > 0;
+
+        // Post-roll choice when BOTH Blood and Infection exist on target and caller did not pre-specify sacramentMode
+        if (!cleanPacket.sacramentMode && canRemoveBlood && canRemoveInfection) {
+          draft.pendingReaction = {
+            id: makeReactionId(draft, "special_action_choice"),
+            kind: "special_action_choice",
+            awaitingSide: p.side,
+            actorUnitId: p.id,
+            targetUnitId: targetP.id,
+            payload: {
+              actionId: "gift_of_the_sacrament",
+              targetUnitId: targetP.id,
+              outcome: actionOutcome,
+              removeAmount: removeAmt,
+              options: [
+                { choiceId: "blood", label: `Remove ${removeAmt} Blood` },
+                { choiceId: "infection", label: `Remove ${removeAmt} Infection` },
+              ],
+            },
+          };
+          return succeed(
+            `[${p.code}] Gift of the Sacrament (${actionOutcome}) — choose Remove ${removeAmt} Blood or Remove ${removeAmt} Infection on [${targetP.code}].`
+          );
+        }
+
         const chosenMarker: "blood" | "infection" =
           cleanPacket.sacramentMode ??
-          ((targetU.markers.infection ?? 0) > 0 && (targetU.markers.blood ?? 0) === 0
-            ? "infection"
-            : "blood");
-        const beforeCount = targetU.markers[chosenMarker] ?? 0;
+          (canRemoveInfection && !canRemoveBlood ? "infection" : "blood");
+        const beforeCount =
+          chosenMarker === "blood" && bloodBlocked
+            ? 0
+            : targetU.markers[chosenMarker] ?? 0;
         const removed = Math.min(beforeCount, removeAmt);
         if (removed > 0) {
           adjustMarker(draft, ruleset, targetP.id, chosenMarker, -removed);
@@ -3140,7 +3262,9 @@ export function applyMatchAction(
           targetNegatesShrapnel: false,
           targetIsGolem: tKws.has("GOLEM"),
           targetHasUnspentTough:
-            tKws.has("TOUGH") && !targetU.flags.includes("tough_spent"),
+            tKws.has("TOUGH") &&
+            !targetU.flags.includes("tough_spent") &&
+            !unitHasMementoMori(targetP, ruleset.catalog),
           targetHasStandfast: unitHasStandfastArmour(tTokens),
           targetInSoporificSmog: false,
           naamahriteMinorAsNoEffect: false,
@@ -3273,6 +3397,64 @@ export function applyMatchAction(
       }
 
       return fail(`Unsupported special action "${actionId}".`);
+    }
+
+    case "resolve_special_choice": {
+      const pending = getPendingSpecialChoice(draft);
+      if (!pending) return fail("No pending special action choice to resolve.");
+      if (cleanPacket.reactionId && cleanPacket.reactionId !== pending.reactionId) {
+        return fail("Pending special choice ID mismatch.");
+      }
+      if (!pending.options.some((o) => o.choiceId === cleanPacket.choice)) {
+        return fail(`Choice "${cleanPacket.choice}" is not valid for ${pending.actionId}.`);
+      }
+      const actorP = findProfile(draft, pending.actorUnitId);
+      const targetP = findProfile(draft, pending.targetUnitId);
+      const targetU = draft.units[pending.targetUnitId];
+      if (!actorP || !targetP || !targetU) {
+        draft.pendingReaction = null;
+        return fail("Target unit missing for pending special choice.");
+      }
+
+      draft.pendingReaction = null;
+
+      if (pending.actionId === "gift_of_the_sacrament") {
+        const chosenMarker: "blood" | "infection" =
+          cleanPacket.choice === "infection" ? "infection" : "blood";
+        const beforeCount = targetU.markers[chosenMarker] ?? 0;
+        const removed = Math.min(beforeCount, pending.removeAmount);
+        if (removed > 0) {
+          adjustMarker(draft, ruleset, targetP.id, chosenMarker, -removed);
+        }
+        hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
+        return succeed(
+          `[${actorP.code}] Gift of the Sacrament (${pending.outcome}) removed ${removed} ${chosenMarker === "infection" ? "Infection" : "Blood"} from [${targetP.code}].`
+        );
+      }
+
+      if (pending.actionId === "treat") {
+        if (cleanPacket.choice === "stand_up") {
+          targetU.flags = targetU.flags.filter((f) => f !== "down");
+          hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
+          return succeed(`[${actorP.code}] Treat ACTION stood up [${targetP.code}].`);
+        }
+        const beforeBlood = targetU.markers.blood ?? 0;
+        const removed = beforeBlood > 0 ? 1 : 0;
+        if (removed > 0) {
+          adjustMarker(draft, ruleset, targetP.id, "blood", -removed);
+          for (const bearer of findLiveFriendlyTabotBearers(draft, ruleset, actorP.side)) {
+            adjustMarker(draft, ruleset, bearer.id, "blessing", 1);
+          }
+        }
+        hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
+        return succeed(
+          removed > 0
+            ? `[${actorP.code}] Treat ACTION removed 1 BLOOD MARKER from [${targetP.code}].`
+            : `[${actorP.code}] Treat ACTION succeeded (0 Blood removed from [${targetP.code}]).`
+        );
+      }
+
+      return fail("Unsupported pending special choice action.");
     }
 
     case "end_activation": {

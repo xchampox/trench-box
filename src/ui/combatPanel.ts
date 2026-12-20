@@ -37,6 +37,7 @@ import {
   getBlackGrailBloodbathDiscount,
   getEligibleSinDonors,
   getOpponentSpendableSuccessRollMax,
+  getPendingSpecialChoice,
   getTargetInjuryMarkerPool,
   isUnitCurrentlyHiddenOrFaded,
   previewUnitSpecialActionRoll,
@@ -47,8 +48,10 @@ import {
   type CombatAttackToggles,
   type CombatPreviewContext,
   type PendingManualLedgeCheck,
+  type PendingSpecialActionChoice,
   type PerTargetInjuryDecision,
   type PerTargetInjuryModifiers,
+  type SpecialChoiceOptionId,
   type UnitCombatActionOption,
   type UnitSpecialActionKey,
   type UnitSpecialActionOption,
@@ -321,8 +324,6 @@ export class CombatPanel {
   private specialActionsAttackerId: string | null = null;
   private specialActionSelectedId: UnitSpecialActionKey | null = null;
   private specialActionTargetId: string | null = null;
-  private specialActionTreatMode: "remove_blood" | "stand_up" = "remove_blood";
-  private specialActionSacramentMode: "blood" | "infection" = "blood";
   private specialActionBlessSpent = 0;
   private specialActionBloodSpent = 0;
   private specialActionManualMod = 0;
@@ -493,10 +494,6 @@ export class CombatPanel {
     this.specialActionsAttackerId = attackerId;
     this.specialActionSelectedId = chosen.actionId;
     this.specialActionTargetId = chosen.legalTargets[0]?.unitId ?? null;
-    this.specialActionTreatMode =
-      chosen.legalTargets[0]?.isDown && (chosen.legalTargets[0]?.blood ?? 0) === 0
-        ? "stand_up"
-        : "remove_blood";
     this.specialActionBlessSpent = 0;
     this.specialActionBloodSpent = 0;
     this.specialActionManualMod = 0;
@@ -667,15 +664,6 @@ export class CombatPanel {
         const matched = specialOpts.find((o) => o.actionId === actionKey);
         if (matched?.legalTargets.some((t) => t.unitId === opts.targetId)) {
           this.specialActionTargetId = opts.targetId;
-          const tgtEntry = matched.legalTargets.find(
-            (t) => t.unitId === opts.targetId
-          );
-          if (tgtEntry) {
-            this.specialActionTreatMode =
-              tgtEntry.isDown && tgtEntry.blood === 0
-                ? "stand_up"
-                : "remove_blood";
-          }
           this.render();
         }
       }
@@ -1595,12 +1583,6 @@ export class CombatPanel {
       Boolean(action.isSubmachineGun) &&
       Boolean(state.activeActivation?.shootUsed) &&
       subIdx === 1;
-    const hadPriorRealFightUsed = Boolean(
-      state.activeActivation?.fightUsed &&
-        (state.activeActivation.fightWeaponsUsed ?? []).some(
-          (w) => w !== "torture"
-        )
-    );
 
     // Commit this sub-attack immediately as ONE Undo snapshot (Fix #10!)
     this.store.commitCombatSubAttack({
@@ -1637,8 +1619,8 @@ export class CombatPanel {
       rollLogEntries: plan.rollLogEntries,
     });
 
-    // Torture ACTION is a distinct named ACTION under ★ Actions, NOT a Fight ACTION:
-    // record `special_action:torture` and preserve `fightUsed` so a model can both Torture and Fight.
+    // Torture ACTION (Court p. 9) is routed via ★ Actions and consumes the Fight slot (`fightUsed = true`
+    // + `fightWeaponsUsed: ["torture"]` already committed by `store.commitCombatSubAttack`).
     if (action.actionMode === "torture") {
       this.store.applyMatchStateMutation(
         (draft) => {
@@ -1646,13 +1628,6 @@ export class CombatPanel {
           if (!act || act.unitId !== ct.attackerId) return;
           if (!act.appliedTriggers.includes("special_action:torture")) {
             act.appliedTriggers.push("special_action:torture");
-          }
-          const nonTortureWeapons = (act.fightWeaponsUsed ?? []).filter(
-            (w) => w !== "torture"
-          );
-          act.fightWeaponsUsed = nonTortureWeapons;
-          if (nonTortureWeapons.length === 0 && !hadPriorRealFightUsed) {
-            act.fightUsed = false;
           }
         },
         { commit: false }
@@ -1873,6 +1848,12 @@ export class CombatPanel {
 
     const state = this.store.getState();
     const ruleset = this.store.getRuleset();
+    const pendingSpecialChoice = getPendingSpecialChoice(state);
+    if (pendingSpecialChoice) {
+      this.showingTaediumUnitId = null;
+      this.renderPendingSpecialChoiceBar(state, pendingSpecialChoice);
+      return;
+    }
     if (
       this.specialActionsAttackerId &&
       state.activeActivation?.unitId !== this.specialActionsAttackerId
@@ -4003,11 +3984,6 @@ export class CombatPanel {
       this.specialActionTargetId = null;
     }
 
-    const selectedTarget = this.specialActionTargetId
-      ? chosen.legalTargets.find((t) => t.unitId === this.specialActionTargetId) ??
-        null
-      : null;
-
     const atkBlessMax = atkState.markers.blessing ?? 0;
     const atkBloodMax = getOpponentSpendableSuccessRollMax(
       attacker,
@@ -4093,23 +4069,7 @@ export class CombatPanel {
           </select>
         `;
 
-    const treatToggleHtml =
-      chosen.supportsTreatMode &&
-      selectedTarget &&
-      selectedTarget.isDown &&
-      !selectedTarget.isSelf
-        ? `<button type="button" id="cbt-sp-treat-mode" class="mini-chip active" title="Toggle Medi-kit Treat mode">🩹 Mode: ${
-            this.specialActionTreatMode === "stand_up"
-              ? "Stand Up"
-              : "Remove 1 Blood"
-          }</button>`
-        : chosen.supportsSacramentMode
-        ? `<button type="button" id="cbt-sp-sacrament-mode" class="mini-chip active" title="Toggle Gift of the Sacrament marker type">✝ Remove: ${
-            this.specialActionSacramentMode === "infection"
-              ? "Infection (1/3)"
-              : "Blood (1/3)"
-          }</button>`
-        : "";
+    const treatToggleHtml = "";
 
     const oddsPills: string[] = [];
     if (!chosen.enabled && chosen.lockReason) {
@@ -4311,26 +4271,6 @@ export class CombatPanel {
       });
 
     this.panelEl
-      .querySelector<HTMLButtonElement>("#cbt-sp-treat-mode")
-      ?.addEventListener("click", () => {
-        this.specialActionTreatMode =
-          this.specialActionTreatMode === "stand_up"
-            ? "remove_blood"
-            : "stand_up";
-        this.render();
-      });
-
-    this.panelEl
-      .querySelector<HTMLButtonElement>("#cbt-sp-sacrament-mode")
-      ?.addEventListener("click", () => {
-        this.specialActionSacramentMode =
-          this.specialActionSacramentMode === "infection"
-            ? "blood"
-            : "infection";
-        this.render();
-      });
-
-    this.panelEl
       .querySelector<HTMLButtonElement>("#cbt-sp-trinket")
       ?.addEventListener("click", () => {
         this.specialActionUseUnholyTrinket =
@@ -4490,12 +4430,6 @@ export class CombatPanel {
         ...(chosen.targetKind !== "self" && this.specialActionTargetId
           ? { targetUnitId: this.specialActionTargetId }
           : {}),
-        ...(chosen.supportsTreatMode
-          ? { treatMode: this.specialActionTreatMode }
-          : {}),
-        ...(chosen.supportsSacramentMode
-          ? { sacramentMode: this.specialActionSacramentMode }
-          : {}),
         ...(this.specialActionBlessSpent > 0
           ? { attackerBlessingSpent: this.specialActionBlessSpent }
           : {}),
@@ -4529,6 +4463,15 @@ export class CombatPanel {
     this.specialActionManualD3Text = "";
     this.specialActionUseUnholyTrinket = false;
 
+    const pendingAfter = getPendingSpecialChoice(res.state);
+    if (pendingAfter) {
+      this.specialActionsAttackerId = attackerId;
+      this.callbacks.onToast(`★ ${res.summary}`, "info");
+      this.render();
+      this.callbacks.onTogglesChanged?.();
+      return;
+    }
+
     const remainingEnabled = extractUnitSpecialActions(
       res.state,
       ruleset,
@@ -4551,5 +4494,100 @@ export class CombatPanel {
     this.callbacks.onActionResolved?.();
     this.render();
     this.callbacks.onTogglesChanged?.();
+  }
+
+  private renderPendingSpecialChoiceBar(
+    _state: MatchState,
+    pending: PendingSpecialActionChoice
+  ): void {
+    const ruleset = this.store.getRuleset();
+    const actor = this.store.findUnitProfile(pending.actorUnitId);
+    const target = this.store.findUnitProfile(pending.targetUnitId);
+    const actionName =
+      pending.actionId === "gift_of_the_sacrament"
+        ? "Gift of the Sacrament"
+        : "Treat ACTION (Medi-kit)";
+    const tierBadge =
+      pending.outcome === "CRITICAL" ? "✓ Critical! Choose:" : "✓ Success! Choose:";
+
+    this.panelEl.classList.remove("hidden");
+    this.panelEl.classList.add("is-bottom-bar");
+    this.panelEl.innerHTML = `
+      <div class="cbt-bar-row cbt-bar-main-row cbt-special-choice-row" data-pending-special-choice="${escapeHtml(
+        pending.actionId
+      )}">
+        <span class="cbt-mode-badge mode-special">★ ${escapeHtml(
+          actor?.code ?? "UNIT"
+        )} • ${escapeHtml(actionName)}</span>
+        <span class="cbt-bar-status-pill is-good">${escapeHtml(tierBadge)}</span>
+        ${
+          target
+            ? `<span class="cbt-bar-status-pill">Target: [${escapeHtml(
+                target.code
+              )}] ${escapeHtml(target.name)}</span>`
+            : ""
+        }
+        <div class="cbt-bar-actions-right">
+          ${pending.options
+            .map(
+              (opt, idx) =>
+                `<button type="button" class="${
+                  idx === 0 ? "cbt-roll-btn" : "mini-chip active"
+                }" data-sp-choice="${escapeHtml(opt.choiceId)}">${escapeHtml(
+                  opt.label
+                )}</button>`
+            )
+            .join("")}
+        </div>
+      </div>
+    `;
+
+    this.panelEl
+      .querySelectorAll<HTMLButtonElement>("[data-sp-choice]")
+      .forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const choice = btn.dataset.spChoice as SpecialChoiceOptionId | undefined;
+          if (!choice) return;
+          const curState = this.store.getState();
+          const curActor = this.store.findUnitProfile(pending.actorUnitId);
+          const side = curActor?.side ?? curState.activeSide ?? "south";
+          const res = applyMatchAction(
+            curState,
+            {
+              type: "resolve_special_choice",
+              side,
+              reactionId: pending.reactionId,
+              choice,
+            },
+            ruleset
+          );
+          if (!res.ok) {
+            this.callbacks.onToast(`⛔ ${res.reason}`, "error");
+            return;
+          }
+          this.store.replaceMatchState(res.state);
+          const remaining = extractUnitSpecialActions(
+            res.state,
+            ruleset,
+            pending.actorUnitId
+          ).filter((o) => o.enabled);
+          if (
+            remaining.length === 0 ||
+            res.state.activeActivation?.unitId !== pending.actorUnitId
+          ) {
+            this.specialActionsAttackerId = null;
+            this.specialActionSelectedId = null;
+            this.specialActionTargetId = null;
+          } else {
+            this.specialActionSelectedId = remaining[0].actionId;
+            this.specialActionTargetId =
+              remaining[0].legalTargets[0]?.unitId ?? null;
+          }
+          this.callbacks.onToast(`★ ${res.summary}`, "success");
+          this.callbacks.onActionResolved?.();
+          this.render();
+          this.callbacks.onTogglesChanged?.();
+        });
+      });
   }
 }

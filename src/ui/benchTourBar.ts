@@ -18,6 +18,7 @@ import {
   evaluateActivationEconomy,
   extractUnitCombatActions,
   extractUnitSpecialActions,
+  getPendingSpecialChoice,
   getProvingGroundBench,
   LEFT_HAND_PATH_SPELL_ID,
   validateLeftHandPathDestination,
@@ -672,8 +673,11 @@ export class BenchTourController {
     if (!this.isActive() || this.paused) return;
     const snap = this.getSnapshot();
     if (!snap.step || snap.step.kind.type === "inspect") return;
-    if (this.driver.hasPendingUnresolvedStuntPrompt()) {
-      // Stunt prompt just opened — remain in Beat 1 until prompt is confirmed
+    if (
+      this.driver.hasPendingUnresolvedStuntPrompt() ||
+      getPendingSpecialChoice(this.store.getState()) !== null
+    ) {
+      // Stunt prompt or post-roll special choice just opened — remain in Beat 1 until resolved
       this.emit();
       return;
     }
@@ -712,6 +716,40 @@ export class BenchTourController {
       return this.advanceAfterResolved();
     }
 
+    // Beat 1: if a post-roll special action choice (Gift of the Sacrament / Treat) is pending, resolve it cleanly
+    const pendingSpecial = getPendingSpecialChoice(this.store.getState());
+    if (pendingSpecial) {
+      const curState = this.store.getState();
+      const actorProf = findProfileInState(curState, pendingSpecial.actorUnitId);
+      const side = actorProf?.side ?? curState.activeSide ?? "south";
+      const preferredChoice =
+        pendingSpecial.actionId === "gift_of_the_sacrament"
+          ? pendingSpecial.options.find((o) => o.choiceId === "infection")?.choiceId ??
+            pendingSpecial.options[0].choiceId
+          : pendingSpecial.options.find((o) => o.choiceId === "stand_up")?.choiceId ??
+            pendingSpecial.options[0].choiceId;
+      const res = applyMatchAction(
+        curState,
+        {
+          type: "resolve_special_choice",
+          side,
+          reactionId: pendingSpecial.reactionId,
+          choice: preferredChoice,
+        },
+        this.store.getRuleset()
+      );
+      if (res.ok) {
+        this.store.replaceMatchState(res.state);
+        if (getPendingSpecialChoice(this.store.getState()) === null) {
+          this.phase = "resolved";
+          this.lastResolvedStepIndex = this.stepIndex;
+        }
+        this.emit();
+        return true;
+      }
+      return false;
+    }
+
     // Beat 1: if an AssistToast stunt/Diving Charge prompt is open, confirm it first
     if (this.driver.hasPendingUnresolvedStuntPrompt()) {
       const ok = this.driver.confirmStuntPrompt();
@@ -744,8 +782,12 @@ export class BenchTourController {
     }
 
     if (executed) {
-      if (this.driver.hasPendingUnresolvedStuntPrompt()) {
-        // Move opened a Diving Charge / Climb / Fall prompt: stay in Beat 1 until prompt is confirmed
+      if (
+        this.driver.hasPendingUnresolvedStuntPrompt() ||
+        getPendingSpecialChoice(this.store.getState()) !== null
+      ) {
+        // Move opened a Diving Charge / Climb / Fall prompt OR special action opened post-roll choice:
+        // stay in Beat 1 until resolved.
         this.emit();
       } else {
         this.phase = "resolved";

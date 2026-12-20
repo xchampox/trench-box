@@ -79,6 +79,68 @@ export type UnitSpecialActionKey =
   | HereticSpecialActionId
   | PilgrimSpecialActionId;
 
+export type SpecialChoiceOptionId =
+  | "blood"
+  | "infection"
+  | "remove_blood"
+  | "stand_up";
+
+export interface PendingSpecialActionChoice {
+  reactionId: string;
+  actionId: "gift_of_the_sacrament" | "treat";
+  actorUnitId: string;
+  targetUnitId: string;
+  outcome: "SUCCESS" | "CRITICAL";
+  removeAmount: number;
+  options: Array<{
+    choiceId: SpecialChoiceOptionId;
+    label: string;
+  }>;
+}
+
+/**
+ * Extracts an active post-roll `Gift of the Sacrament` or `Treat ACTION` choice stored on
+ * `state.pendingReaction` (`kind === "special_action_choice"`). Fully JSON-serializable and
+ * Undo/Redo-backed without mutating the frozen `src/engine/` layer.
+ */
+export function getPendingSpecialChoice(
+  state: MatchState
+): PendingSpecialActionChoice | null {
+  const rx = state.pendingReaction;
+  if (!rx || rx.kind !== "special_action_choice") return null;
+  const payload = rx.payload as Record<string, unknown>;
+  const actionId = payload.actionId;
+  if (actionId !== "gift_of_the_sacrament" && actionId !== "treat") return null;
+  const targetUnitId =
+    rx.targetUnitId ??
+    (typeof payload.targetUnitId === "string" ? payload.targetUnitId : null);
+  if (!targetUnitId) return null;
+  const outcome: "SUCCESS" | "CRITICAL" =
+    payload.outcome === "CRITICAL" ? "CRITICAL" : "SUCCESS";
+  const removeAmount =
+    typeof payload.removeAmount === "number" && Number.isFinite(payload.removeAmount)
+      ? Math.max(1, Math.round(payload.removeAmount))
+      : 1;
+  const rawOptions = Array.isArray(payload.options) ? payload.options : [];
+  const options = rawOptions.filter(
+    (o): o is { choiceId: SpecialChoiceOptionId; label: string } =>
+      Boolean(o) &&
+      typeof o === "object" &&
+      typeof (o as { choiceId?: unknown }).choiceId === "string" &&
+      typeof (o as { label?: unknown }).label === "string"
+  );
+  if (options.length === 0) return null;
+  return {
+    reactionId: rx.id,
+    actionId,
+    actorUnitId: rx.actorUnitId,
+    targetUnitId,
+    outcome,
+    removeAmount,
+    options,
+  };
+}
+
 export interface SpecialActionTargetCandidate {
   unitId: string;
   code: string;
@@ -315,11 +377,15 @@ export function extractUnitSpecialActions(
   const isSpecialActionUsed = (key: string): boolean =>
     Boolean(act?.appliedTriggers.includes(`special_action:${key}`));
 
-  // 1. Court: Torture ACTION (Torture Instrument — distinct named ACTION, does NOT consume Fight)
+  // 1. Court: Torture ACTION (Torture Instrument — routed via ★ Actions, consumes Fight slot per Court p. 9)
   if (unitHasTortureInstrument(profile, catalog)) {
     const used =
       isSpecialActionUsed("torture") ||
       Boolean(act?.fightWeaponsUsed?.includes("torture"));
+    const fightAlreadySpent = Boolean(act?.fightUsed);
+    const lockedByNonAssaultShoot = Boolean(
+      act?.shootUsed && !act.shootWasAssault
+    );
     const friendlyTargets = getFriendlyTortureTargets(state, ruleset, unitId);
     let enabled = true;
     let lockReason: string | null = null;
@@ -330,6 +396,14 @@ export function extractUnitSpecialActions(
       } else if (used) {
         enabled = false;
         lockReason = "Torture ACTION already taken this Activation.";
+      } else if (fightAlreadySpent) {
+        enabled = false;
+        lockReason =
+          "Fight ACTION already taken this Activation (Torture replaces Fight).";
+      } else if (lockedByNonAssaultShoot) {
+        enabled = false;
+        lockReason =
+          "Cannot take Torture ACTION after a non-ASSAULT Shoot ACTION (replaces Fight).";
       } else if (slothfulCapReached) {
         enabled = false;
         lockReason = slothfulCapReason;
@@ -364,7 +438,7 @@ export function extractUnitSpecialActions(
       name: "Torture",
       shortLabel: "Torture Instrument",
       dropdownLabel: "[ACTION] Torture (Torture Instrument)",
-      summary: 'Friendly non-DEMONIC ≤1" → +1 Sin & Down (distinct from Fight)',
+      summary: 'Friendly non-DEMONIC ≤1" → +1 Sin & Down (consumes Fight slot)',
       targetKind: "friendly_other",
       rangeInches: 1,
       requiresLoS: false,

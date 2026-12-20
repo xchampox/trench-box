@@ -124,6 +124,23 @@ function decidePendingReaction(state: MatchState, side: Side, ruleset: RulesetCo
   const payload = rx.payload as Record<string, unknown>;
   const target = rx.targetUnitId ? findUnit(state, rx.targetUnitId) : null;
 
+  if (rx.kind === "special_action_choice") {
+    const actionId = String(payload.actionId ?? "");
+    if (actionId === "gift_of_the_sacrament") {
+      const curInf = target?.uState.markers.infection ?? 0;
+      const curBlood = target?.uState.markers.blood ?? 0;
+      const choice: "blood" | "infection" = curInf >= curBlood && curInf > 0 ? "infection" : "blood";
+      return {
+        packet: { type: "resolve_special_choice", side, reactionId: rx.id, choice },
+        reason: `Gift of the Sacrament: remove ${choice}`,
+      };
+    }
+    const choice: "stand_up" | "remove_blood" = target?.uState.flags.includes("down") ? "stand_up" : "remove_blood";
+    return {
+      packet: { type: "resolve_special_choice", side, reactionId: rx.id, choice },
+      reason: `Treat ACTION: ${choice === "stand_up" ? "stand up ally" : "remove 1 Blood"}`,
+    };
+  }
   if (rx.kind === "perversion_sin_strip") {
     const maxRem = Math.max(0, Number(payload.maxRemovable ?? 0));
     const curBlood = target?.uState.markers.blood ?? 0;

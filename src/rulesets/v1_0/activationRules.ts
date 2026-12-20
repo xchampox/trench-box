@@ -118,6 +118,7 @@ import {
   getBlessedMillstoneMoveDeltaInches,
   isUnitSufferingBlessedFlockGuidanceRisky,
   unitHasGrandAnchorite,
+  unitHasMementoMori,
   unitHasSacredCodeNoRetreat,
 } from "./factions/trenchPilgrimsPassives";
 
@@ -406,6 +407,40 @@ export function unitHasShadowWalker(
   return hasAnyIdOrName(t, ["up_shadowwalker", "ab_shadowwalker"], ["shadow-walker", "shadow walker"]);
 }
 
+export function unitHasDisengage(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  const t = collectUnitTraitTokens(profile, catalog);
+  return hasAnyIdOrName(
+    t,
+    ["sk_disengage", "ab_disengage"],
+    ["disengage"]
+  );
+}
+
+export function unitHasBarbedEmbrace(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  if (
+    catalog &&
+    resolveBaseArchetypeModelId(catalog, profile) === "md_goeticwarlock"
+  ) {
+    return true;
+  }
+  const t = collectUnitTraitTokens(profile, catalog);
+  return hasAnyIdOrName(
+    t,
+    [
+      "md_goeticwarlock",
+      "eq_reinforcedarmourandflayingironclaws",
+      "ab_barbedembrace",
+    ],
+    ["goetic warlock", "barbed embrace", "flaying iron claws"]
+  );
+}
+
 export function unitHasSlavemaster(
   profile: UnitProfile,
   catalog?: RulesetCatalog
@@ -474,8 +509,10 @@ export function countActivationActionsTaken(
   if (act.shootUsed) count += 1;
   if (act.fightUsed) count += 1;
   count += act.spellsCastIds.length;
-  count += act.appliedTriggers.filter((k) =>
-    k.startsWith("special_action:")
+  count += act.appliedTriggers.filter(
+    (k) =>
+      k.startsWith("special_action:") &&
+      !(act.fightUsed && k === "special_action:torture")
   ).length;
   return count;
 }
@@ -585,6 +622,7 @@ export function unitHasTough(
   profile: UnitProfile,
   catalog?: RulesetCatalog
 ): boolean {
+  if (unitHasMementoMori(profile, catalog)) return false;
   const t = collectUnitTraitTokens(profile, catalog);
   if (
     hasAnyIdOrName(
@@ -2403,14 +2441,38 @@ export function evaluateStartOfActivationHooks(
 
   // 1b. Existing Infection > 0 -> +1 Infection tick (v1.1 Black Grail p. 6: FIRST, before any other abilities/keywords/special rules!)
   const curInfection = u.markers.infection ?? 0;
-  if (curInfection > 0) {
+  const maxInfection =
+    ruleset.markerTypes.find((m) => m.id === "infection")?.max ?? 6;
+  const recordedInfectionTransition =
+    state.activeActivation?.unitId === unitId
+      ? state.activeActivation.appliedTriggers.find((t) =>
+          t.startsWith("infection_tick_transition:")
+        )
+      : undefined;
+  const infectionTickApplied =
+    appliedSet.has("infection_tick") || alreadyStartedThisTurn;
+  if (curInfection > 0 || recordedInfectionTransition) {
+    let prevInf = curInfection;
+    let nextInf = Math.min(maxInfection, curInfection + 1);
+    if (recordedInfectionTransition) {
+      const m = recordedInfectionTransition.match(
+        /^infection_tick_transition:(\d+)->(\d+)$/
+      );
+      if (m) {
+        prevInf = Number.parseInt(m[1], 10);
+        nextInf = Number.parseInt(m[2], 10);
+      }
+    } else if (infectionTickApplied) {
+      prevInf = Math.max(1, curInfection - 1);
+      nextInf = curInfection;
+    }
     hooks.push({
       key: "infection_tick",
       kind: "apply_marker",
-      label: `+1 Infection (Tick ${curInfection}→${Math.min(6, curInfection + 1)})`,
+      label: `+1 Infection (Tick ${prevInf}→${nextInf})`,
       detail: "Model with Infection Markers gains +1 Infection on activation before other abilities.",
       markerDelta: { unitId, markerId: "infection", delta: 1 },
-      applied: appliedSet.has("infection_tick") || alreadyStartedThisTurn,
+      applied: infectionTickApplied,
     });
   }
 
@@ -2641,20 +2703,24 @@ export function evaluateStartOfActivationHooks(
       });
     } else {
       const removeCount = Math.min(effectiveRegenAmount, curBlood);
+      const stigmataBlessing = regen.hasBlessedStigmata
+        ? Math.min(regen.amount, removeCount)
+        : 0;
       hooks.push({
         key: "regenerate_blood",
         kind: "apply_marker",
-        label: regen.hasBlessedStigmata
-          ? `−${removeCount} Blood / +${removeCount} Blessing (Regenerate)`
-          : jawedRegen > regen.amount
-          ? `−${removeCount} Blood (Jawed Bascinet Regenerate 3)`
-          : `−${removeCount} Blood (Regenerate ${effectiveRegenAmount})`,
+        label:
+          stigmataBlessing > 0
+            ? `−${removeCount} Blood / +${stigmataBlessing} Blessing (Regenerate)`
+            : jawedRegen > regen.amount
+            ? `−${removeCount} Blood (Jawed Bascinet Regenerate 3)`
+            : `−${removeCount} Blood (Regenerate ${effectiveRegenAmount})`,
         detail: `Remove up to ${effectiveRegenAmount} Blood Marker(s) at start of activation.`,
         markerDelta: {
           unitId,
           markerId: "blood",
           delta: -removeCount,
-          ...(regen.hasBlessedStigmata ? { alsoBlessing: removeCount } : {}),
+          ...(stigmataBlessing > 0 ? { alsoBlessing: stigmataBlessing } : {}),
         },
         applied: appliedSet.has("regenerate_blood") || alreadyStartedThisTurn,
       });
@@ -3347,10 +3413,19 @@ export function evaluateActivationEconomy(
     );
   }
 
-  // 6. Fight (enemy melee <= 1"; Torture ACTION lives under sibling ★ Actions as a distinct named ACTION)
+  // 6. Fight (enemy melee <= 1"; Torture ACTION lives under ★ Actions and consumes the Fight slot per Court p. 9)
+  const tortureSpentFightSlot = Boolean(
+    act.fightWeaponsUsed?.includes("torture") ||
+      act.appliedTriggers.includes("special_action:torture")
+  );
   let fightStatus: ActionButtonStatus = { enabled: true, reason: null };
   if (activationEndedByRollOrReload) {
     fightStatus = gate(true, endReason);
+  } else if (tortureSpentFightSlot) {
+    fightStatus = gate(
+      true,
+      "Fight slot already spent on Torture ACTION this Activation."
+    );
   } else if (slothfulCapReached && !(act.fightUsed && isEngaged)) {
     fightStatus = gate(true, slothfulCapReason);
   } else if (!isEngaged) {
@@ -3899,6 +3974,15 @@ export function getVoluntaryRetreatBlockReason(
   if (engagedTormentorEnemy) {
     return `Deadly Embrace ([${engagedTormentorEnemy.code}] Tormentor Chain ≤1") blocks Retreat.`;
   }
+  const engagedBarbedWarlock = engagedEnemies.find((e) => {
+    const ep =
+      state.rosters.south.profiles.find((p) => p.id === e.unitId) ??
+      state.rosters.north.profiles.find((p) => p.id === e.unitId);
+    return Boolean(ep && unitHasBarbedEmbrace(ep, ruleset.catalog));
+  });
+  if (engagedBarbedWarlock) {
+    return `Barbed Embrace ([${engagedBarbedWarlock.code}] Goetic Warlock ≤1") blocks Retreat.`;
+  }
   const gluttonousRetreatBlocker = findGluttonousRetreatBlocker(
     state,
     ruleset,
@@ -4004,12 +4088,13 @@ export function canAutoStageRetreatForEngagedUnit(
   if (!profile) return false;
   const engagedNow = getEngagedOpposingUnits(state, ruleset, unitId);
   if (engagedNow.length === 0) return false;
-  const canUnstoppable = canUnstoppableUnitIgnoreEngagement(
-    state,
-    ruleset,
-    unitId,
-    engagedNow.map((e) => e.unitId)
-  );
+  const canUnstoppable =
+    canUnstoppableUnitIgnoreEngagement(
+      state,
+      ruleset,
+      unitId,
+      engagedNow.map((e) => e.unitId)
+    ) || unitHasGrandAnchorite(profile, ruleset.catalog);
   if (canUnstoppable) return false;
   const remMove = Math.max(0, roundCoord(act.moveAllowanceInches - act.moveUsedInches));
   if (remMove <= 1e-4) return false;
@@ -4111,14 +4196,19 @@ export function buildUnitSpatialOverlaySpec(
       !override
         ? getEngagedOpposingUnits(state, ruleset, unitId)
         : [];
-    const canAutoRetreat =
-      engagedAtIdle.length > 0 &&
-      !canUnstoppableUnitIgnoreEngagement(
+    const canIgnoreEngagementMove = (enemies: readonly NearbyUnitDistance[]) =>
+      enemies.length > 0 &&
+      (canUnstoppableUnitIgnoreEngagement(
         state,
         ruleset,
         unitId,
-        engagedAtIdle.map((e) => e.unitId)
-      ) &&
+        enemies.map((e) => e.unitId)
+      ) ||
+        unitHasGrandAnchorite(profile, ruleset.catalog));
+
+    const canAutoRetreat =
+      engagedAtIdle.length > 0 &&
+      !canIgnoreEngagementMove(engagedAtIdle) &&
       remMove > 1e-4 &&
       getVoluntaryRetreatBlockReason(
         state,
@@ -4177,18 +4267,19 @@ export function buildUnitSpatialOverlaySpec(
       dragMax = remMove;
       modeLabel = "Move";
       enforceBuffer = !override;
+      const engagedForMoveExempt = getEngagedOpposingUnits(
+        state,
+        ruleset,
+        unitId
+      );
+      if (canIgnoreEngagementMove(engagedForMoveExempt)) {
+        exemptIds = engagedForMoveExempt.map((e) => e.unitId);
+      }
     } else {
       // Activated but no movement slot clicked yet: auto-stage Retreat if engaged and Retreat is legal!
       const engagedNow = getEngagedOpposingUnits(state, ruleset, unitId);
       const engaged = engagedNow.length > 0;
-      const canUnstoppableMove =
-        engaged &&
-        canUnstoppableUnitIgnoreEngagement(
-          state,
-          ruleset,
-          unitId,
-          engagedNow.map((e) => e.unitId)
-        );
+      const canUnstoppableMove = canIgnoreEngagementMove(engagedNow);
       if (engaged && !canUnstoppableMove && !override) {
         if (canAutoRetreat) {
           dragMax = remMove;
@@ -4214,11 +4305,14 @@ export function buildUnitSpatialOverlaySpec(
         dragMax = remMove;
         modeLabel = "Move";
         enforceBuffer = !override;
+        if (canUnstoppableMove) {
+          exemptIds = engagedNow.map((e) => e.unitId);
+        }
       }
     }
 
     const engagedForFreeStrikeCheck = getEngagedOpposingUnits(state, ruleset, unitId);
-    const suppressFreeStrikesByUnstoppable =
+    const suppressFreeStrikesByExemption =
       engagedForFreeStrikeCheck.length > 0 &&
       (canUnstoppableUnitIgnoreEngagement(
         state,
@@ -4226,7 +4320,9 @@ export function buildUnitSpatialOverlaySpec(
         unitId,
         engagedForFreeStrikeCheck.map((e) => e.unitId)
       ) ||
-        unitHasGrandAnchorite(profile, ruleset.catalog));
+        unitHasGrandAnchorite(profile, ruleset.catalog) ||
+        unitHasDisengage(profile, ruleset.catalog) ||
+        act.spellsCastIds.includes("up_shadowwalker"));
 
     const effectiveMoveCharacteristicInches =
       act.activeDragMode === "dash"
@@ -4262,7 +4358,7 @@ export function buildUnitSpatialOverlaySpec(
         modeLabel,
         ignoreDifficultTerrain: ignoreDifficult,
         ignoreClimbAndFall: false,
-        suppressFreeStrikes: suppressFreeStrikesByUnstoppable,
+        suppressFreeStrikes: suppressFreeStrikesByExemption,
         enforceEnemyEngagementBuffer: enforceBuffer,
         exemptEnemyTargetIds: exemptIds,
         requireEndDisengaged: requireDisengaged,

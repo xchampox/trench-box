@@ -1439,10 +1439,10 @@ function buildHeretic5hBenchState(): MatchState {
     }),
     makeProvingGroundCustomPiece({
       id: "pg_h5h_st1_cover_wall",
-      label: 'Station 1 Sandbag Cover Wall (+1.0")',
+      label: 'Station 1 Sandbag Cover Wall (+0.6")',
       presetId: "cover_wall",
       floorZ: 0,
-      blockingZ: 1.0,
+      blockingZ: 0.6,
       tags: ["cover"],
       partRole: "cover",
       points: makeProvingGroundRectPoints(3.5, 16.3, 6.8, 16.8),
@@ -2521,7 +2521,7 @@ const SLOTH_6C_TOUR_STEPS: ProvingGroundTourStep[] = [
     id: "sloth_torture",
     stationLabel: "Station 1",
     title: "[YF] Torture → [WR1]",
-    expect: "+1/+2 Sin print, Fight remains unspent",
+    expect: "★ Actions → Torture: +1/+2 Sin & Down (spends Fight slot)",
     actorId: "preset_south_court_sloth_800_5",
     focusTargetId: "preset_south_court_sloth_800_7",
     kind: {
@@ -2744,7 +2744,7 @@ const HERETIC_5H_TOUR_STEPS: ProvingGroundTourStep[] = [
     id: "h5h_dc_hide",
     stationLabel: "Station 1",
     title: "[DC] ★ Actions → Hide",
-    expect: "Grants [HID] hidden_stealth badge behind +1.0\" Cover wall",
+    expect: "Grants [HID] hidden_stealth badge behind +0.6\" Cover wall (still hit by BLAST)",
     actorId: "pg_heretic_5h_south_2",
     focusTargetId: "pg_heretic_5h_north_1",
     kind: {
@@ -2899,7 +2899,7 @@ const TRENCH_PILGRIMS_5G_TOUR_STEPS: ProvingGroundTourStep[] = [
     id: "tp5g_wp_laying_hands",
     stationLabel: "Station 1",
     title: "[WP] ★ Actions → Laying on of Hands",
-    expect: "Removes Blood/Infection on friendly Pilgrim within 6\"",
+    expect: "Removes 1 Blood (3 on Crit) on self or friendly within 6\"",
     actorId: "pg_trench_pilgrims_5g_south_1",
     focusTargetId: "pg_trench_pilgrims_5g_south_1",
     kind: {
@@ -3072,7 +3072,7 @@ const TRENCH_PILGRIMS_5G_TOUR_STEPS: ProvingGroundTourStep[] = [
     id: "tp5g_lp_sacrament",
     stationLabel: "Station 4",
     title: "[LP] ★ Actions → Gift of the Sacrament",
-    expect: "Lazarist Prophet converts Blood/Infection on Sacred Affliction ally",
+    expect: "Post-roll choice: removes 1/3 Blood or 1/3 Infection on self/ally within 6\"",
     actorId: "pg_trench_pilgrims_5g_south_12",
     focusTargetId: "pg_trench_pilgrims_5g_south_12",
     kind: {

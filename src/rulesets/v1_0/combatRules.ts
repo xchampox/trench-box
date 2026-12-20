@@ -66,6 +66,7 @@ import {
   getFriendlyTortureTargets,
   getSideCritThreshold,
   planFrontlineFirstSinDeductions,
+  unitHasDisengage,
   unitHasShroudOfBalak,
   unitHasSlothful,
   validateSinDeductions,
@@ -108,6 +109,7 @@ import {
   evaluateOmniaDevorandaDownSinGain,
   evaluateOmniaDevorandaMeleeDownSinGain,
   evaluatePotestasNegataSinRecipients,
+  evaluatePrideBurningShameOnRetreat,
   evaluateTargetWeregildStatus,
   evaluateWoundedPrideBloodReflection,
   findOpposingDisturbingPresenceWarlock,
@@ -131,6 +133,7 @@ import {
   evaluateBlackGrailAttackActionModifiers,
   evaluateBlackGrailInjuryModifiers,
   evaluateBlackGrailPostInjuryHooks,
+  evaluateBlackGrailRetreatMarkers,
   findOpposingMaddeningBuzzingBearer,
   getBlackGrailBloodbathDiscount,
   getOpponentSpendableSuccessRollMax,
@@ -211,6 +214,8 @@ import {
   shouldTriggerBlessedMillstoneUnburden,
   unitHasActiveSacrificialLamb,
   unitHasFeebleFlailingInfo,
+  unitHasGrandAnchorite,
+  unitHasMementoMori,
   unitHasPilgrimBloodMarkerImmunity,
   unitHasUnusedMementoMori,
   unitIsEligibleForMartyrdomPills,
@@ -1328,6 +1333,16 @@ export function extractUnitCombatActions(
         isOffHand: !isSaint && idx === 1,
       };
     }
+    if (
+      usedSlots.has("torture") ||
+      act.appliedTriggers.includes("special_action:torture")
+    ) {
+      return {
+        enabled: false,
+        reason: "Fight slot already spent on Torture ACTION this Activation.",
+        isOffHand: false,
+      };
+    }
     if (usedSlots.has(slotKey)) {
       return {
         enabled: false,
@@ -1653,7 +1668,7 @@ export function extractUnitCombatActions(
     });
   }
 
-  // Torture ACTION (friendly non-DEMONIC within 1" — distinct named ACTION under ★ Actions, does NOT replace Fight)
+  // Torture ACTION (friendly non-DEMONIC within 1" — routed via ★ Actions, consumes Fight slot per Court p. 9)
   if (
     !freeStrikeOnly &&
     equipped.some((e) => e.eqId.toLowerCase() === "eq_tortureinstrument") &&
@@ -1669,6 +1684,10 @@ export function extractUnitCombatActions(
         (act.appliedTriggers.includes("special_action:torture") ||
           usedSlots.has("torture"))
     );
+    const fightAlreadySpent = Boolean(act?.fightUsed);
+    const lockedByNonAssaultShoot = Boolean(
+      act?.shootUsed && !act.shootWasAssault
+    );
     let tortureEnabled = true;
     let tortureReason: string | null = null;
 
@@ -1679,6 +1698,14 @@ export function extractUnitCombatActions(
       } else if (tortureAlreadyTaken) {
         tortureEnabled = false;
         tortureReason = "Torture ACTION already taken this Activation.";
+      } else if (fightAlreadySpent) {
+        tortureEnabled = false;
+        tortureReason =
+          "Fight ACTION already taken this Activation (Torture replaces Fight).";
+      } else if (lockedByNonAssaultShoot) {
+        tortureEnabled = false;
+        tortureReason =
+          "Cannot take Torture ACTION after a non-ASSAULT Shoot ACTION (replaces Fight).";
       } else if (slothfulCapReached) {
         tortureEnabled = false;
         tortureReason = slothfulCapReason;
@@ -2429,7 +2456,8 @@ export function buildTargetDefenseProfile(input: {
 
   const isDemonic = targetKws.has("DEMONIC");
   const isGolem = targetKws.has("GOLEM");
-  const hasToughKeyword = targetKws.has("TOUGH");
+  const hasMementoMoriTrait = unitHasMementoMori(targetProfile, catalog);
+  const hasToughKeyword = !hasMementoMoriTrait && targetKws.has("TOUGH");
   const hasUnspentTough =
     hasToughKeyword && !targetState.flags.includes("tough_spent");
   const hasUnusedMementoMori = unitHasUnusedMementoMori(
@@ -5298,10 +5326,34 @@ export function executeCombatSubAttack(
         autoFailed: true,
       };
 
+      const puntOverchargeAutoFail = Boolean(
+        action.canPuntGunOvercharge && toggles.usePuntGunOvercharge
+      );
+      if (
+        puntOverchargeAutoFail &&
+        !unitHasEireBerserker(attackerProfile, ruleset.catalog) &&
+        !unitHasPilgrimBloodMarkerImmunity(attackerProfile, ruleset.catalog)
+      ) {
+        if (
+          unitHasActiveSacrificialLamb(
+            attackerProfile,
+            attackerState,
+            ruleset.catalog
+          )
+        ) {
+          const aDelta = getOrCreateDelta(deltaMap, attackerId);
+          if (!aDelta.addFlags.includes("sacrificial_lamb_spent")) {
+            aDelta.addFlags.push("sacrificial_lamb_spent");
+          }
+        } else {
+          addMarkerDelta(getOrCreateDelta(deltaMap, attackerId), "blood", 1);
+        }
+      }
+
       const marksReload =
         action.parsed.hasReload ||
         Boolean(action.canExcruciate && toggles.useExcruciate) ||
-        Boolean(action.canPuntGunOvercharge && toggles.usePuntGunOvercharge) ||
+        puntOverchargeAutoFail ||
         Boolean(action.canAutocannonFullAuto && toggles.useAutocannonFullAuto);
 
       const targetLabel = preview.targetUnit
@@ -5316,14 +5368,16 @@ export function executeCombatSubAttack(
         blastOutcome: null,
         targetInjuries: [],
         unitDeltas: [...deltaMap.values()],
-        endsAttackerActivationReason: null,
+        endsAttackerActivationReason: puntOverchargeAutoFail
+          ? "Punt Gun Overcharge completed"
+          : null,
         marksReloadEndAfterSequence: marksReload && subIdx >= subTotal,
         setsCharmOfAcediaPending: false,
         consumesCharmOfAcedia: false,
         consumesTaediumRisky: false,
         subAttackIndex: subIdx,
         subAttackTotal: subTotal,
-        nextSubAttackRecommended: subIdx < subTotal,
+        nextSubAttackRecommended: !puntOverchargeAutoFail && subIdx < subTotal,
         combatLogEntry: {
           id: makeCombatId("cbt"),
           timestamp: Date.now(),
@@ -7703,6 +7757,392 @@ export function executeDirectAttackAgainstFieldShrine(input: {
     actionRoll,
     removedTerrainIds,
     combatLogEntry,
+    rollLogEntries,
+  };
+}
+
+/* ============================================================================
+ * Deterministic Retreat Free Strike Execution (Rulebook pp. 9, 15, 18, 23, 27)
+ * ========================================================================== */
+
+export interface RetreatFreeStrikeStepSummary {
+  strikerId: string;
+  strikerCode: string;
+  weaponLabel: string;
+  swingsResolved: number;
+  haltedRetreat: boolean;
+  outcomeSummary: string;
+}
+
+export interface RetreatFreeStrikesResult {
+  exemptReason: string | null;
+  onRetreatNotes: string[];
+  strikes: RetreatFreeStrikeStepSummary[];
+  haltedByDownOrOoa: boolean;
+  haltedReason: string | null;
+  combatLogEntries: CombatLogEntry[];
+  rollLogEntries: RollLogEntry[];
+}
+
+function clampAndAdjustDraftMarker(
+  draft: MatchState,
+  ruleset: RulesetConstants,
+  unitId: string,
+  markerId: string,
+  delta: number
+): void {
+  const u = draft.units[unitId];
+  if (!u || delta === 0) return;
+  const maxVal = ruleset.markerTypes.find((m) => m.id === markerId)?.max ?? 6;
+  const next = Math.max(0, Math.min(maxVal, (u.markers[markerId] ?? 0) + delta));
+  if (next === 0) {
+    delete u.markers[markerId];
+  } else {
+    u.markers[markerId] = next;
+  }
+}
+
+function applyCombatUnitDeltaToDraft(
+  draft: MatchState,
+  ruleset: RulesetConstants,
+  delta: UnitCombatStateDelta
+): void {
+  const u = draft.units[delta.unitId];
+  if (!u) return;
+  for (const [markerId, amount] of Object.entries(delta.markerDeltas)) {
+    clampAndAdjustDraftMarker(draft, ruleset, delta.unitId, markerId, Number(amount));
+  }
+  const flagSet = new Set(u.flags);
+  for (const f of delta.removeFlags) flagSet.delete(f);
+  for (const f of delta.addFlags) flagSet.add(f);
+  if (flagSet.has("ooa")) flagSet.delete("down");
+  u.flags = [...flagSet];
+  if (delta.movedTo) {
+    u.x = roundCoord(delta.movedTo.x);
+    u.y = roundCoord(delta.movedTo.y);
+    u.z = roundCoord(delta.movedTo.z);
+  }
+}
+
+/**
+ * Selects the single best eligible Free Strike weapon for `strikerId` against `retreatingUnitId`:
+ * - Prefers 1 best legal Melee Weapon / innate unarmed attack (applying `CLEAVE (X)`, no Off-Hand).
+ * - Only if no legal Melee attack exists, picks 1 best `PISTOL` making a single `<= 1"` Ranged Attack
+ *   (ignoring `AUTOMATIC (X)` per Rulebook p. 27).
+ */
+export function selectBestFreeStrikeAction(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  strikerId: string,
+  retreatingUnitId: string
+): UnitCombatActionOption | null {
+  const rawOptions = extractUnitCombatActions(state, ruleset, strikerId, {
+    freeStrikeOnly: true,
+  }).filter((a) => a.enabled);
+  if (rawOptions.length === 0) return null;
+
+  const legalScored: Array<{
+    action: UnitCombatActionOption;
+    isMelee: boolean;
+    score: number;
+  }> = [];
+
+  for (const action of rawOptions) {
+    const preview = buildCombatPreviewContext({
+      state,
+      ruleset,
+      attackerId: strikerId,
+      action,
+      targetUnitId: retreatingUnitId,
+    });
+    if (!preview || !preview.legality.legal) continue;
+    const odds = preview.odds;
+    const expectedThreatPerSwing = odds
+      ? odds.outOfActionProb * 3.0 +
+        odds.downProb * 1.5 +
+        odds.minorHitProb * 0.5 +
+        odds.action.hitProb * 0.1
+      : 0.1;
+    const swings = action.isPistolInMelee ? 1 : Math.max(1, action.subAttackCount);
+    const isRangedPistolDual =
+      action.parsed.hasPistol &&
+      ruleset.catalog.equipment[action.sourceId]?.category === "ranged";
+    legalScored.push({
+      action,
+      isMelee:
+        action.isMeleeAttack && !action.isPistolInMelee && !isRangedPistolDual,
+      score: expectedThreatPerSwing * swings,
+    });
+  }
+
+  if (legalScored.length === 0) return null;
+  const meleePool = legalScored.filter((c) => c.isMelee);
+  const pool =
+    meleePool.length > 0
+      ? meleePool
+      : legalScored.filter((c) => c.action.isPistolInMelee);
+  if (pool.length === 0) return null;
+
+  pool.sort(
+    (a, b) =>
+      b.score - a.score ||
+      b.action.subAttackCount - a.action.subAttackCount ||
+      a.action.actionKey.localeCompare(b.action.actionKey)
+  );
+  return pool[0].action;
+}
+
+/**
+ * Deterministically resolves on-retreat hooks (`Leech Grip` / `Lockjaw Bite`, Pride `Burning Shame`)
+ * and sequential Free Strikes from all eligible enemies within `1"` (and LoS) of `retreatingUnitId`.
+ * Mutates `draft` in place and halts immediately (leaving `retreatingUnitId` unmoved) if any strike
+ * takes the retreating model `Down` or `Out of Action` (Rulebook pp. 9, 15, 18, 23, 27).
+ */
+export function executeRetreatFreeStrikes(input: {
+  draft: MatchState;
+  ruleset: RulesetConstants;
+  retreatingUnitId: string;
+  shadowWalkerActive?: boolean;
+  rngFactory?: (salt: string) => () => number;
+}): RetreatFreeStrikesResult {
+  const { draft, ruleset, retreatingUnitId, shadowWalkerActive, rngFactory } =
+    input;
+  const retreatingProfile = findUnitProfile(draft, retreatingUnitId);
+  const retreatingState = draft.units[retreatingUnitId];
+  const empty: RetreatFreeStrikesResult = {
+    exemptReason: null,
+    onRetreatNotes: [],
+    strikes: [],
+    haltedByDownOrOoa: false,
+    haltedReason: null,
+    combatLogEntries: [],
+    rollLogEntries: [],
+  };
+  if (
+    !retreatingProfile ||
+    !retreatingState ||
+    isUnitNonBlocking(retreatingState, ruleset.statusFlags)
+  ) {
+    return empty;
+  }
+
+  const onRetreatNotes: string[] = [];
+
+  // 1. Preserve on-retreat hooks before Free Strikes:
+  //    - Black Grail / Great Hunger (`Leech Grip` +1 Blood, `Lockjaw Bite` +1 Infection)
+  //    - High Cathedra of Pride (`Burning Shame` +1 Blessing to opponent)
+  const retreatGrail = evaluateBlackGrailRetreatMarkers(
+    draft,
+    ruleset,
+    retreatingUnitId
+  );
+  if (
+    retreatGrail.bloodDelta > 0 &&
+    !unitHasEireBerserker(retreatingProfile, ruleset.catalog) &&
+    !unitHasPilgrimBloodMarkerImmunity(retreatingProfile, ruleset.catalog)
+  ) {
+    let effBlood = retreatGrail.bloodDelta;
+    if (
+      unitHasActiveSacrificialLamb(
+        retreatingProfile,
+        retreatingState,
+        ruleset.catalog
+      )
+    ) {
+      if (!retreatingState.flags.includes("sacrificial_lamb_spent")) {
+        retreatingState.flags.push("sacrificial_lamb_spent");
+      }
+      effBlood = Math.max(0, effBlood - 1);
+      onRetreatNotes.push(
+        "Warded by Blood (Sacrificial Lamb): ignored first 1 Blood Marker"
+      );
+    }
+    if (effBlood > 0) {
+      clampAndAdjustDraftMarker(
+        draft,
+        ruleset,
+        retreatingUnitId,
+        "blood",
+        effBlood
+      );
+    }
+  }
+  if (retreatGrail.infectionDelta > 0) {
+    clampAndAdjustDraftMarker(
+      draft,
+      ruleset,
+      retreatingUnitId,
+      "infection",
+      retreatGrail.infectionDelta
+    );
+  }
+  onRetreatNotes.push(...retreatGrail.notes);
+
+  const burningShame = evaluatePrideBurningShameOnRetreat(
+    draft,
+    ruleset,
+    retreatingUnitId
+  );
+  if (burningShame) {
+    clampAndAdjustDraftMarker(
+      draft,
+      ruleset,
+      burningShame.recipientUnitId,
+      "blessing",
+      1
+    );
+    onRetreatNotes.push(burningShame.note);
+  }
+
+  // 2. Exemptions (0 Free Strikes): Disengage, active Shadow-Walker, Grand Anchorite (`Impossible to Stop`)
+  const hasActiveShadowWalker = Boolean(
+    shadowWalkerActive ||
+      (draft.activeActivation?.unitId === retreatingUnitId &&
+        draft.activeActivation.spellsCastIds.includes("up_shadowwalker"))
+  );
+  if (unitHasDisengage(retreatingProfile, ruleset.catalog)) {
+    return {
+      ...empty,
+      exemptReason: "Disengage (no Free Strikes)",
+      onRetreatNotes,
+    };
+  }
+  if (hasActiveShadowWalker) {
+    return {
+      ...empty,
+      exemptReason: "Shadow-Walker (no Free Strikes)",
+      onRetreatNotes,
+    };
+  }
+  if (unitHasGrandAnchorite(retreatingProfile, ruleset.catalog)) {
+    return {
+      ...empty,
+      exemptReason: "Impossible to Stop (Grand Anchorite — no Free Strikes)",
+      onRetreatNotes,
+    };
+  }
+
+  // 3. Collect and sequentially resolve all eligible strikers within <= 1" (including Down strikers at -1D)
+  const engagedEnemies = getEngagedOpposingUnits(
+    draft,
+    ruleset,
+    retreatingUnitId
+  );
+  const strikes: RetreatFreeStrikeStepSummary[] = [];
+  const combatLogEntries: CombatLogEntry[] = [];
+  const rollLogEntries: RollLogEntry[] = [];
+  let haltedByDownOrOoa = false;
+  let haltedReason: string | null = null;
+
+  for (const enemy of engagedEnemies) {
+    const eu = draft.units[enemy.unitId];
+    const ep = findUnitProfile(draft, enemy.unitId);
+    if (!eu || !ep || isUnitNonBlocking(eu, ruleset.statusFlags)) continue;
+    if (
+      isEnemyBlockedFromFreeStrikeByUnstoppable(
+        ep,
+        retreatingProfile,
+        ruleset.catalog
+      )
+    ) {
+      continue;
+    }
+
+    const bestAction = selectBestFreeStrikeAction(
+      draft,
+      ruleset,
+      ep.id,
+      retreatingUnitId
+    );
+    if (!bestAction) continue;
+
+    // PISTOL free strike is strictly 1 single Ranged Attack (Rulebook p. 27, ignoring AUTOMATIC X);
+    // Melee weapon free strike applies CLEAVE (X) swings (Rulebook p. 18), never Multiple Melee Weapons.
+    const totalSwings = bestAction.isPistolInMelee
+      ? 1
+      : Math.max(1, bestAction.subAttackCount);
+    let swingsResolved = 0;
+    let strikerHalted = false;
+    const swingOutcomes: string[] = [];
+
+    for (let subIdx = 1; subIdx <= totalSwings; subIdx++) {
+      const rng = rngFactory
+        ? rngFactory(`freestrike_${ep.id}_s${subIdx}`)
+        : Math.random;
+      const fsPlan = executeCombatSubAttack({
+        state: draft,
+        ruleset,
+        attackerId: ep.id,
+        action: bestAction,
+        targetUnitId: retreatingUnitId,
+        subAttackIndex: subIdx,
+        subAttackTotal: totalSwings,
+        rng,
+      });
+      if (!fsPlan.legal) break;
+      swingsResolved += 1;
+
+      for (const delta of fsPlan.unitDeltas) {
+        applyCombatUnitDeltaToDraft(draft, ruleset, delta);
+      }
+      if (fsPlan.combatLogEntry) {
+        draft.combatLog = [
+          fsPlan.combatLogEntry,
+          ...(draft.combatLog ?? []),
+        ].slice(0, 40);
+        combatLogEntries.push(fsPlan.combatLogEntry);
+      }
+      if (fsPlan.rollLogEntries.length > 0) {
+        draft.rollLog = [...fsPlan.rollLogEntries, ...draft.rollLog].slice(
+          0,
+          30
+        );
+        rollLogEntries.push(...fsPlan.rollLogEntries);
+      }
+
+      const tgtOutcome = fsPlan.combatLogEntry.targets[0]?.outcomeLabel;
+      swingOutcomes.push(
+        tgtOutcome ?? fsPlan.combatLogEntry.actionOutcome ?? "Miss"
+      );
+
+      const curRet = draft.units[retreatingUnitId];
+      if (
+        !curRet ||
+        curRet.flags.includes("down") ||
+        isUnitNonBlocking(curRet, ruleset.statusFlags)
+      ) {
+        strikerHalted = true;
+        haltedByDownOrOoa = true;
+        const statusWord =
+          !curRet || isUnitNonBlocking(curRet, ruleset.statusFlags)
+            ? "Out of Action"
+            : "Down";
+        haltedReason = `[${ep.code}] Free Strike (${bestAction.shortLabel}) took [${retreatingProfile.code}] ${statusWord} — Retreat halted & Activation ended.`;
+        break;
+      }
+    }
+
+    if (swingsResolved > 0) {
+      strikes.push({
+        strikerId: ep.id,
+        strikerCode: ep.code,
+        weaponLabel: bestAction.shortLabel,
+        swingsResolved,
+        haltedRetreat: strikerHalted,
+        outcomeSummary: swingOutcomes.join(", "),
+      });
+    }
+
+    if (haltedByDownOrOoa) break;
+  }
+
+  return {
+    exemptReason: null,
+    onRetreatNotes,
+    strikes,
+    haltedByDownOrOoa,
+    haltedReason,
+    combatLogEntries,
     rollLogEntries,
   };
 }

@@ -4,7 +4,10 @@ import {
   clampPointToDeploymentBounds,
   validateDeploymentPlacement,
 } from "./engine/matchLoop";
-import { evaluateStagedMoveGhost } from "./engine/stagedMove";
+import {
+  canConfirmStagedMove,
+  evaluateStagedMoveGhost,
+} from "./engine/stagedMove";
 import { EngineStore } from "./engine/state";
 import {
   buildUnitSpatialOverlaySpec,
@@ -14,6 +17,7 @@ import {
   clearBrokenStealthFlagsOnDraft,
   computeMoveLoSSightlines,
   computeUnitThreatProfileSpec,
+  executeRetreatFreeStrikes,
   getProvingGroundBench,
   getScenarioDescriptor,
   MemoizedAiPreviewCache,
@@ -390,6 +394,7 @@ export function bootstrap(): BootstrappedApp {
     const stagedNow = store.getStagedMove();
     const stateNow = store.getState();
     const actNow = stateNow.activeActivation;
+    let isAutoRetreat = false;
     if (
       stagedNow &&
       actNow &&
@@ -419,12 +424,82 @@ export function bootstrap(): BootstrappedApp {
           stagedNow.initialEngagedEnemyIds
         ) === "retreat"
       ) {
+        isAutoRetreat = true;
         store.updateActiveActivation(
           { activeDragMode: "retreat" },
           { commit: false }
         );
       }
     }
+
+    // Rulebook pp. 9, 15, 18, 23, 27: Resolve sequential Retreat Free Strikes before moving
+    const stForRetreat = store.getState();
+    const actForRetreat = stForRetreat.activeActivation;
+    const isInitialRetreatExecution = Boolean(
+      stagedNow &&
+        actForRetreat &&
+        actForRetreat.unitId === stagedNow.unitId &&
+        !actForRetreat.refereeOverride &&
+        actForRetreat.movementSlot !== "retreat" &&
+        (actForRetreat.activeDragMode === "retreat" || isAutoRetreat)
+    );
+    if (isInitialRetreatExecution && stagedNow && actForRetreat) {
+      if (canConfirmStagedMove(store, stagedNow)) {
+        let fsResult: ReturnType<typeof executeRetreatFreeStrikes> | null = null;
+        store.applyMatchStateMutation(
+          (draft) => {
+            fsResult = executeRetreatFreeStrikes({
+              draft,
+              ruleset: store.getRuleset(),
+              retreatingUnitId: stagedNow.unitId,
+            });
+            if (fsResult.haltedByDownOrOoa && draft.activeActivation?.unitId === stagedNow.unitId) {
+              draft.activeActivation.movementSlot = "retreat";
+              if (
+                !draft.activeActivation.appliedTriggers.includes("first_action_charge") &&
+                !draft.activeActivation.appliedTriggers.includes("first_action_non_charge")
+              ) {
+                draft.activeActivation.appliedTriggers.push("first_action_non_charge");
+              }
+            }
+          },
+          { commit: true }
+        );
+        const resolved = fsResult as ReturnType<typeof executeRetreatFreeStrikes> | null;
+        if (resolved?.haltedByDownOrOoa) {
+          canvasRef?.cancelStagedMove();
+          store.endUnitActivation({ unitId: stagedNow.unitId });
+          showToast(
+            `💀 ${resolved.haltedReason ?? "Retreat halted by Free Strike — Activation ended!"}`,
+            "error"
+          );
+          benchTourController?.notifyExternalResolution();
+          return true;
+        }
+        if (resolved) {
+          const parts: string[] = [];
+          if (resolved.onRetreatNotes.length > 0) {
+            parts.push(resolved.onRetreatNotes.join("; "));
+          }
+          if (resolved.exemptReason) {
+            parts.push(resolved.exemptReason);
+          } else if (resolved.strikes.length > 0) {
+            parts.push(
+              resolved.strikes
+                .map(
+                  (s) =>
+                    `[${s.strikerCode}] ${s.weaponLabel}: ${s.outcomeSummary}`
+                )
+                .join(" | ")
+            );
+          }
+          if (parts.length > 0) {
+            showToast(`⚔ Retreat Free Strikes: ${parts.join(" • ")}`, "info");
+          }
+        }
+      }
+    }
+
     const committed = canvasRef?.confirmStagedMove() ?? false;
     if (committed) {
       benchTourController?.notifyExternalResolution();
