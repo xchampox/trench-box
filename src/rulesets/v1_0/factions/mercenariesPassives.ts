@@ -911,6 +911,7 @@ export function evaluateMercenariesAttackActionModifiers(input: {
   isRangedAttack: boolean;
   isMeleeAttack: boolean;
   subAttackIndex?: number;
+  ignoresOffHand?: boolean;
 }): MercenariesModifierTerm[] {
   const terms: MercenariesModifierTerm[] = [];
   const {
@@ -921,6 +922,7 @@ export function evaluateMercenariesAttackActionModifiers(input: {
     isRangedAttack,
     isMeleeAttack,
     subAttackIndex = 1,
+    ignoresOffHand = false,
   } = input;
 
   // Observer `Temporal Fugue` (p. 10): -1 DICE to Ranged and Melee Attacks targeting Observer
@@ -933,13 +935,15 @@ export function evaluateMercenariesAttackActionModifiers(input: {
   }
 
   // Communicant Anti-Tank Hunter `Iron Fists` (p. 8): Off-Hand -1 DICE on 2nd CLEAVE swing
+  // (suppressed if the model has `IGNORE OFF-HAND WEAPON`).
   if (
     isMeleeAttack &&
     normId(sourceId) === "ab_ironfists" &&
     subAttackIndex >= 2 &&
+    !ignoresOffHand &&
     unitHasIronFists(attackerProfile, catalog)
   ) {
-    terms.push({ label: "Iron Fists Off-Hand (2nd swing)", value: -1 });
+    terms.push({ label: "Off-Hand", value: -1 });
   }
 
   return terms;

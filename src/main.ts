@@ -10,14 +10,17 @@ import {
 } from "./engine/stagedMove";
 import { EngineStore } from "./engine/state";
 import {
+  applyMatchAction,
+  applyRetreatOnLeaveHooks,
   buildUnitSpatialOverlaySpec,
   canAutoStageRetreatForEngagedUnit,
   CLAIM_NO_MANS_LAND_SCENARIO,
   classifyEngagedMoveDestination,
   clearBrokenStealthFlagsOnDraft,
+  collectEligibleRetreatFreeStrikes,
   computeMoveLoSSightlines,
   computeUnitThreatProfileSpec,
-  executeRetreatFreeStrikes,
+  getPendingRetreatFreeStrike,
   getProvingGroundBench,
   getScenarioDescriptor,
   MemoizedAiPreviewCache,
@@ -29,7 +32,12 @@ import "./style.css";
 import { ActivationBar } from "./ui/activationBar";
 import { ActivationRibbon } from "./ui/activationRibbon";
 import { AssistToast } from "./ui/assistToast";
-import { BenchTourBar, BenchTourController } from "./ui/benchTourBar";
+import {
+  BenchTourBar,
+  BenchTourController,
+  parseExplicitUrlSeedParam,
+  reseedBenchMatchStateForBrowser,
+} from "./ui/benchTourBar";
 import { CombatPanel } from "./ui/combatPanel";
 import { makeDraggable } from "./ui/draggable";
 import { LeftTacticalDock } from "./ui/leftTacticalDock";
@@ -436,7 +444,8 @@ export function bootstrap(): BootstrappedApp {
       }
     }
 
-    // Rulebook pp. 9, 15, 18, 23, 27: Resolve sequential Retreat Free Strikes before moving
+    // Rulebook pp. 9, 14, 18, 23, 27: Stage interactive Retreat Free Strike confirmation when 1+ strikers
+    // are eligible (or complete immediately with 0 extra prompt when 0 enemies can Free Strike).
     const stForRetreat = store.getState();
     const actForRetreat = stForRetreat.activeActivation;
     const isInitialRetreatExecution = Boolean(
@@ -444,61 +453,67 @@ export function bootstrap(): BootstrappedApp {
         actForRetreat &&
         actForRetreat.unitId === stagedNow.unitId &&
         !actForRetreat.refereeOverride &&
-        actForRetreat.movementSlot !== "retreat" &&
+        actForRetreat.moveUsedInches < 0.05 &&
         (actForRetreat.activeDragMode === "retreat" || isAutoRetreat)
     );
     if (isInitialRetreatExecution && stagedNow && actForRetreat) {
       if (canConfirmStagedMove(store, stagedNow)) {
-        let fsResult: ReturnType<typeof executeRetreatFreeStrikes> | null = null;
-        store.applyMatchStateMutation(
-          (draft) => {
-            fsResult = executeRetreatFreeStrikes({
-              draft,
-              ruleset: store.getRuleset(),
-              retreatingUnitId: stagedNow.unitId,
-            });
-            if (fsResult.haltedByDownOrOoa && draft.activeActivation?.unitId === stagedNow.unitId) {
-              draft.activeActivation.movementSlot = "retreat";
-              if (
-                !draft.activeActivation.appliedTriggers.includes("first_action_charge") &&
-                !draft.activeActivation.appliedTriggers.includes("first_action_non_charge")
-              ) {
-                draft.activeActivation.appliedTriggers.push("first_action_non_charge");
-              }
-            }
-          },
-          { commit: true }
-        );
-        const resolved = fsResult as ReturnType<typeof executeRetreatFreeStrikes> | null;
-        if (resolved?.haltedByDownOrOoa) {
-          canvasRef?.cancelStagedMove();
-          store.endUnitActivation({ unitId: stagedNow.unitId });
-          showToast(
-            `💀 ${resolved.haltedReason ?? "Retreat halted by Free Strike — Activation ended!"}`,
-            "error"
-          );
-          benchTourController?.notifyExternalResolution();
-          return true;
-        }
-        if (resolved) {
-          const parts: string[] = [];
-          if (resolved.onRetreatNotes.length > 0) {
-            parts.push(resolved.onRetreatNotes.join("; "));
-          }
-          if (resolved.exemptReason) {
-            parts.push(resolved.exemptReason);
-          } else if (resolved.strikes.length > 0) {
-            parts.push(
-              resolved.strikes
-                .map(
-                  (s) =>
-                    `[${s.strikerCode}] ${s.weaponLabel}: ${s.outcomeSummary}`
-                )
-                .join(" | ")
+        const evalDest = evaluateStagedMoveGhost({
+          store,
+          staged: stagedNow,
+          shiftBypass: false,
+        });
+        const eligible = collectEligibleRetreatFreeStrikes({
+          state: stForRetreat,
+          ruleset: store.getRuleset(),
+          retreatingUnitId: stagedNow.unitId,
+        });
+
+        if (eligible.strikesQueue.length > 0 && evalDest) {
+          const retProf = store.findUnitProfile(stagedNow.unitId);
+          if (retProf) {
+            const stageRes = applyMatchAction(
+              stForRetreat,
+              {
+                type: "move_unit",
+                side: retProf.side,
+                unitId: stagedNow.unitId,
+                mode: "retreat",
+                x: evalDest.landingPos.x,
+                y: evalDest.landingPos.y,
+                z: evalDest.landingZ,
+                rot: stagedNow.desiredRot,
+                awaitFreeStrikes: true,
+              },
+              store.getRuleset()
             );
+            if (stageRes.ok) {
+              canvasRef?.cancelStagedMove();
+              store.replaceMatchState(stageRes.state);
+              showToast(`⚠ ${stageRes.summary}`, "info");
+              syncDockMountsAndSightline();
+              return true;
+            }
           }
+        } else {
+          // 0 eligible Free Strikers (e.g. Disengage, Grand Anchorite, Shadow-Walker, Elitist vs non-ELITE):
+          // apply any one-time on-retreat hooks (Leech Grip / Pride Burning Shame) and complete Retreat immediately!
+          let hookNotes: string[] = [];
+          store.applyMatchStateMutation(
+            (draft) => {
+              hookNotes = applyRetreatOnLeaveHooks(
+                draft,
+                store.getRuleset(),
+                stagedNow.unitId
+              );
+            },
+            { commit: false }
+          );
+          const parts: string[] = [];
+          if (hookNotes.length > 0) parts.push(hookNotes.join("; "));
+          if (eligible.exemptReason) parts.push(eligible.exemptReason);
           if (parts.length > 0) {
-            showToast(`⚔ Retreat Free Strikes: ${parts.join(" • ")}`, "info");
+            showToast(`↩ Retreat: ${parts.join(" • ")}`, "info");
           }
         }
       }
@@ -1005,6 +1020,8 @@ export function bootstrap(): BootstrappedApp {
     canvas.panToWorld(worldPoint.x, worldPoint.y);
   };
 
+  const explicitUrlSeed = parseExplicitUrlSeedParam(window.location.search);
+
   benchTourController = new BenchTourController(store, {
     armCombatStep: (step) => {
       if (!combatPanel) return false;
@@ -1073,6 +1090,8 @@ export function bootstrap(): BootstrappedApp {
       benchTourBar?.render(snap);
       syncDockMountsAndSightline();
     },
+  }, {
+    explicitSeed: explicitUrlSeed,
   });
 
   benchTourBar = new BenchTourBar(canvasStageEl, store, benchTourController);
@@ -1104,7 +1123,11 @@ export function bootstrap(): BootstrappedApp {
         forceCleanReset: true,
       });
     } else {
-      store.replaceMatchState(bench.buildState());
+      const builtState = bench.buildState();
+      reseedBenchMatchStateForBrowser(builtState, {
+        explicitSeed: explicitUrlSeed,
+      });
+      store.replaceMatchState(builtState);
       store.setRefereeOverride(false);
       if (opts?.updateUrl !== false) {
         syncBenchQueryParam(bench.id);
@@ -1371,6 +1394,11 @@ export function bootstrap(): BootstrappedApp {
       if (store.getCanvasPickMode()?.kind === "redeploy_point") {
         e.preventDefault();
         store.clearCanvasPickMode();
+        return;
+      }
+      if (getPendingRetreatFreeStrike(store.getState())) {
+        e.preventDefault();
+        combatPanel?.cancelPendingRetreatFreeStrike();
         return;
       }
       if (cancelStagedMoveWithAutoRetreatCleanup()) {

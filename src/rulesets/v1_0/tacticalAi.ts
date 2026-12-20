@@ -124,6 +124,12 @@ function decidePendingReaction(state: MatchState, side: Side, ruleset: RulesetCo
   const payload = rx.payload as Record<string, unknown>;
   const target = rx.targetUnitId ? findUnit(state, rx.targetUnitId) : null;
 
+  if (rx.kind === "retreat_free_strike") {
+    return {
+      packet: { type: "resolve_retreat_free_strike", side, reactionId: rx.id },
+      reason: "Resolve queued Retreat Free Strike",
+    };
+  }
   if (rx.kind === "special_action_choice") {
     const actionId = String(payload.actionId ?? "");
     if (actionId === "gift_of_the_sacrament") {

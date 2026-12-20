@@ -41,7 +41,13 @@ export interface ReactionChoiceOption {
   tone: "primary" | "secondary" | "danger";
   packet: Extract<
     MatchActionPacket,
-    { type: "resolve_reaction" | "resolve_special_choice" }
+    {
+      type:
+        | "resolve_reaction"
+        | "resolve_special_choice"
+        | "resolve_retreat_free_strike"
+        | "cancel_retreat_free_strike";
+    }
   >;
 }
 
@@ -200,6 +206,10 @@ export function formatBotPacketHeadline(
     }
     case "resolve_special_choice":
       return `Special Choice: ${packet.choice.replaceAll("_", " ")}`;
+    case "resolve_retreat_free_strike":
+      return "Resolve Retreat Free Strike";
+    case "cancel_retreat_free_strike":
+      return "Cancel Staged Retreat";
     case "end_activation":
       return `End Activation (${unitTag(state, packet.unitId)})`;
     case "end_turn":
@@ -522,11 +532,57 @@ export function describeReactionChoices(
   const rx = state.pendingReaction;
   if (!rx) return null;
 
-  const kind = rx.kind as MatchReactionKind | "special_action_choice";
+  const kind = rx.kind as
+    | MatchReactionKind
+    | "special_action_choice"
+    | "retreat_free_strike";
   const payload = rx.payload as Record<string, unknown>;
   const actorLabel = unitTag(state, rx.actorUnitId);
   const targetLabel = rx.targetUnitId ? unitTag(state, rx.targetUnitId) : "";
   const side = rx.awaitingSide;
+
+  if (kind === "retreat_free_strike") {
+    const queue = Array.isArray(payload.strikesQueue)
+      ? (payload.strikesQueue as Array<{ weaponLabel?: string; strikerCode?: string }>)
+      : [];
+    const idx = Math.max(0, Math.trunc(Number(payload.currentIndex ?? 0)));
+    const cur = queue[idx];
+    const anyRollMade = Boolean(payload.anyRollMade);
+    const choices: ReactionChoiceOption[] = [
+      {
+        id: "roll_free_strike",
+        label: `Roll Free Strike (${idx + 1}/${Math.max(1, queue.length)})`,
+        tone: "primary",
+        packet: {
+          type: "resolve_retreat_free_strike",
+          side,
+          reactionId: rx.id,
+        },
+      },
+    ];
+    if (!anyRollMade) {
+      choices.push({
+        id: "cancel_retreat",
+        label: "Cancel Retreat",
+        tone: "secondary",
+        packet: {
+          type: "cancel_retreat_free_strike",
+          side: (payload.retreatingSide === "north" ? "north" : "south") as Side,
+          reactionId: rx.id,
+        },
+      });
+    }
+    return {
+      reactionId: rx.id,
+      kind: "perversion_sin_strip",
+      awaitingSide: side,
+      title: `Retreat Free Strike (${idx + 1}/${Math.max(1, queue.length)})`,
+      detail: `${actorLabel} (${cur?.weaponLabel ?? "Melee"}) → ${targetLabel}`,
+      actorUnitId: rx.actorUnitId,
+      targetUnitId: rx.targetUnitId ?? null,
+      choices,
+    };
+  }
 
   if (kind === "special_action_choice") {
     const actionId = String(payload.actionId ?? "");

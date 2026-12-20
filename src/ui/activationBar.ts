@@ -50,6 +50,7 @@ import {
   findOpposingWrathfulCherubFaceBearer,
   getEligibleSinDonors,
   getEngagedOpposingUnits,
+  getPendingRetreatFreeStrike,
   getPendingSpecialChoice,
   getUnitTaediumSinGain,
   isEnemyBlockedFromFreeStrikeByUnstoppable,
@@ -2778,8 +2779,11 @@ export class ActivationBar {
 
     const subPopoverHtml = this.renderSubPopoverHtml(profile);
     const pendingSpecial = getPendingSpecialChoice(state);
+    const pendingRetreatFs = getPendingRetreatFreeStrike(state);
     const pendingSpecialGateReason = pendingSpecial
       ? "Resolve post-roll ★ Actions choice first."
+      : pendingRetreatFs
+      ? "Resolve or cancel pending Retreat Free Strikes first."
       : null;
 
     const lhpBtnHtml = lhpAvail.hasSpell
@@ -4729,11 +4733,12 @@ export class ActivationBar {
     const aiPreview = this.callbacks.aiPreviewCache?.getPreview(this.store) ?? null;
 
     // Priority 1: Pending reaction prompt (Human explicit choice OR AI preview + manual override)
-    // Post-roll `special_action_choice` renders inline inside the `★ Actions` bar (`CombatPanel`)
+    // Post-roll `special_action_choice` and interactive `retreat_free_strike` render inline inside `CombatPanel`
     // while `renderActiveUnitBar` below stays visible with all other actions & End Activation gated.
     if (
       state.pendingReaction &&
-      state.pendingReaction.kind !== "special_action_choice"
+      state.pendingReaction.kind !== "special_action_choice" &&
+      state.pendingReaction.kind !== "retreat_free_strike"
     ) {
       const rxPrompt = describeReactionChoices(state, ruleset);
       if (rxPrompt) {

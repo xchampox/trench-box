@@ -569,6 +569,23 @@ export function unitHasGunslinger(
   );
 }
 
+/**
+ * Campaign Skill `Champion` (Rulebook p. 56):
+ * Melee Weapons without the `CLEAVE` Keyword used by this model gain `CLEAVE 2`,
+ * with `-1 DICE` on the Success Roll for the second Melee Attack made with each
+ * Melee Weapon that gains the `CLEAVE` Keyword.
+ */
+export function unitHasChampion(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  return hasAnyToken(
+    collectPassiveTokens(profile, catalog),
+    ["sk_champion"],
+    ["champion"]
+  );
+}
+
 export function getElevatedRangedDiceBonus(
   attackerProfile: UnitProfile,
   catalog?: RulesetCatalog

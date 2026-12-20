@@ -1247,7 +1247,7 @@ describe("Milestone M5G.2a — Combat & Special Action Rules Fixes", () => {
       toggles: { useAutocannonFullAuto: true },
       subAttackIndex: 2,
       subAttackTotal: 5,
-      manualActionDice: [1, 1],
+      manualActionDice: [1, 1, 1],
     });
     assert.equal(acFailPlan.nextSubAttackRecommended, false, "Mid-burst Risky fail aborts remaining Full Auto shots");
     assert.match(acFailPlan.endsAttackerActivationReason ?? "", /RISKY/i);

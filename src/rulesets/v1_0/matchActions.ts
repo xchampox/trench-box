@@ -81,16 +81,22 @@ import {
   validateSinDeductions,
 } from "./activationRules";
 import {
+  applyRetreatOnLeaveHooks,
   buildCombatPreviewContext,
+  collectEligibleRetreatFreeStrikes,
   executeCombatSubAttack,
   executeDirectAttackAgainstFieldShrine,
   executeRetreatFreeStrikes,
   extractUnitCombatActions,
+  getLockedTenderiserMaulState,
+  getPendingRetreatFreeStrike,
   planDefaultSinDeductions,
   resolveDefenderArmourSplit,
+  resolveSingleRetreatFreeStrike,
   unitHasStandfastArmour,
   type CombatAttackToggles,
   type ExecutedCombatSubAttackPlan,
+  type PendingRetreatFreeStrikePayload,
   type PerTargetInjuryDecision,
   type PerTargetInjuryModifiers,
   type UnitCombatStateDelta,
@@ -306,6 +312,8 @@ export type MatchActionPacket =
       shadowWalkerSinDeductions?: { unitId: string; amount: number }[];
       manualMammonChargeDice?: number[];
       useUnholyTrinketOnFail?: boolean;
+      /** When true on `mode: "retreat"`, stages interactive `pendingReaction` (`kind: "retreat_free_strike"`) if 1+ strikers are eligible instead of auto-rolling immediately. */
+      awaitFreeStrikes?: boolean;
     }
   | {
       type: "cast_left_hand_path";
@@ -391,6 +399,26 @@ export type MatchActionPacket =
       side: Side;
       reactionId?: string;
       choice: SpecialChoiceOptionId;
+    }
+  | {
+      type: "resolve_retreat_free_strike";
+      side: Side;
+      reactionId?: string;
+      attackerBlessingSpent?: number;
+      attackerBloodSpentByOpponent?: number;
+      manualActionDiceMod?: number;
+      spendTargetBlood?: number;
+      spendTargetBlessings?: number;
+      useBloodbath?: boolean;
+      manualInjuryDiceMod?: number;
+      manualFlatInjuryMod?: number;
+      manualActionDice?: number[];
+      manualInjuryDice?: number[];
+    }
+  | {
+      type: "cancel_retreat_free_strike";
+      side: Side;
+      reactionId?: string;
     }
   | { type: "end_activation"; side: Side; unitId: string }
   | { type: "end_turn"; side: Side };
@@ -998,82 +1026,113 @@ function runAttackSequence(input: {
 }): { ok: true; summary: string } | { ok: false; reason: string } {
   const { draft, before, ruleset, descriptor, attackerProf, action, packet } = input;
 
-  // Sin Eater `Tenderiser Maul` `Mulch` — `Swinging Blow` (Mercenaries p. 14):
-  // Make 1 Melee Attack (+1 INJURY MODIFIER) against EACH enemy model within 1" (with LoS), resolved sequentially.
-  if (action.isTenderiserMaul && packet.toggles?.tenderiserMaulMode === "swinging") {
-    const atkU = draft.units[attackerProf.id];
-    if (!atkU) return { ok: false, reason: "Attacker unit missing." };
-    const engaged = getEngagedOpposingUnits(draft, ruleset, attackerProf.id);
-    const orderedIds: string[] = [];
-    const seen = new Set<string>();
-    const addIfInLoS = (tid: string) => {
-      if (seen.has(tid)) return;
-      const tp = findProfile(draft, tid);
-      const tu = draft.units[tid];
-      if (!tp || !tu || isUnitNonBlocking(tu, ruleset.statusFlags)) return;
-      const los = computeLoS25D({
-        observerProfile: attackerProf,
-        observerState: atkU,
-        targetProfile: tp,
-        targetState: tu,
-        terrain: draft.terrain,
-        statusFlags: ruleset.statusFlags,
-        infiniteHeightTags: ruleset.los?.infiniteHeightTags,
-        unitOccluders: collectMatchStateUnitLoSOccluders(draft, ruleset.statusFlags, [attackerProf.id, tp.id]),
-      });
-      if (los.status === "BLOCKED") return;
-      seen.add(tid);
-      orderedIds.push(tid);
-    };
-    if (packet.targetUnitId && engaged.some((e) => e.unitId === packet.targetUnitId)) {
-      addIfInLoS(packet.targetUnitId);
+  // Sin Eater `Tenderiser Maul` `Mulch` (Mercenaries p. 14):
+  // Mode locks for the entire Fight ACTION after attack 1 resolves:
+  // - `Crushing Blow` -> 1 single-target attack (+2 INJURY MODIFIER) and finishes immediately.
+  // - `Swinging Blow` -> 1 Melee Attack (+1 INJURY MODIFIER) against EACH enemy within 1" (never hitting the same enemy twice).
+  if (action.isTenderiserMaul) {
+    const lockedMaul = getLockedTenderiserMaulState(draft, attackerProf.id);
+    if (lockedMaul.lockedMode === "crushing") {
+      return {
+        ok: false,
+        reason: "Tenderiser Maul Crushing Blow already completed this Fight ACTION.",
+      };
     }
-    for (const e of engaged) {
-      addIfInLoS(e.unitId);
+    if (
+      lockedMaul.lockedMode === "swinging" &&
+      packet.toggles?.tenderiserMaulMode === "crushing"
+    ) {
+      return {
+        ok: false,
+        reason: "Tenderiser Maul mode is locked to Swinging Blow for this Fight ACTION.",
+      };
     }
-    if (orderedIds.length === 0) {
-      return { ok: false, reason: 'Swinging Blow requires at least 1 enemy within 1" and Line of Sight.' };
-    }
-    const perTargetModifiers = packet.perTargetModifiers ?? packet.toggles?.perTargetModifiers;
-    let lastSummary = `[${attackerProf.code}] Swinging Blow`;
-    const outcomes: string[] = [];
-    for (let i = 0; i < orderedIds.length; i++) {
-      const tid = orderedIds[i];
-      const tu = draft.units[tid];
-      if (!tu || isUnitNonBlocking(tu, ruleset.statusFlags)) continue;
-      const rng = nextDeterministicMatchRng(draft, `swing_${attackerProf.id}_${i + 1}`);
-      const plan = executeCombatSubAttack({
-        state: draft,
-        ruleset,
-        attackerId: attackerProf.id,
-        action,
-        targetUnitId: tid,
-        toggles: { ...(packet.toggles as CombatAttackToggles | undefined), tenderiserMaulMode: "swinging" },
-        perTargetModifiers,
-        subAttackIndex: i + 1,
-        subAttackTotal: orderedIds.length,
-        rng,
-      });
-      if (!plan.legal) {
-        if (i === 0) return { ok: false, reason: plan.illegalReason ?? "Illegal Swinging Blow target." };
-        continue;
+    const effectiveMaulMode: TenderiserMaulMode =
+      lockedMaul.lockedMode ?? packet.toggles?.tenderiserMaulMode ?? "crushing";
+    if (effectiveMaulMode === "swinging") {
+      const atkU = draft.units[attackerProf.id];
+      if (!atkU) return { ok: false, reason: "Attacker unit missing." };
+      const engaged = getEngagedOpposingUnits(draft, ruleset, attackerProf.id);
+      const orderedIds: string[] = [];
+      const seen = new Set<string>(lockedMaul.attackedTargetIds);
+      const addIfInLoS = (tid: string) => {
+        if (seen.has(tid)) return;
+        const tp = findProfile(draft, tid);
+        const tu = draft.units[tid];
+        if (!tp || !tu || isUnitNonBlocking(tu, ruleset.statusFlags)) return;
+        const los = computeLoS25D({
+          observerProfile: attackerProf,
+          observerState: atkU,
+          targetProfile: tp,
+          targetState: tu,
+          terrain: draft.terrain,
+          statusFlags: ruleset.statusFlags,
+          infiniteHeightTags: ruleset.los?.infiniteHeightTags,
+          unitOccluders: collectMatchStateUnitLoSOccluders(draft, ruleset.statusFlags, [attackerProf.id, tp.id]),
+        });
+        if (los.status === "BLOCKED") return;
+        seen.add(tid);
+        orderedIds.push(tid);
+      };
+      if (packet.targetUnitId && engaged.some((e) => e.unitId === packet.targetUnitId)) {
+        addIfInLoS(packet.targetUnitId);
       }
-      commitCombatPlanWithInterrupts({
-        draft,
-        before,
-        ruleset,
-        descriptor,
-        attackerId: attackerProf.id,
-        action,
-        plan,
-        useUnholyTrinketOnFail: packet.toggles?.useUnholyTrinketOnFail,
-      });
-      const tp = findProfile(draft, tid);
-      outcomes.push(`[${tp?.code ?? tid}] ${plan.combatLogEntry.actionOutcome ?? "OK"}`);
-      lastSummary = `[${attackerProf.code}] Swinging Blow (${outcomes.join(", ")})`;
-      if (draft.pendingReaction || !draft.activeActivation || draft.scenarioState?.phase === "game_over") break;
+      for (const e of engaged) {
+        addIfInLoS(e.unitId);
+      }
+      if (orderedIds.length === 0) {
+        return { ok: false, reason: 'Swinging Blow requires at least 1 unattacked enemy within 1" and Line of Sight.' };
+      }
+      const perTargetModifiers = packet.perTargetModifiers ?? packet.toggles?.perTargetModifiers;
+      let lastSummary = `[${attackerProf.code}] Swinging Blow`;
+      const outcomes: string[] = [];
+      for (let i = 0; i < orderedIds.length; i++) {
+        const tid = orderedIds[i];
+        const tu = draft.units[tid];
+        if (!tu || isUnitNonBlocking(tu, ruleset.statusFlags)) continue;
+        const rng = nextDeterministicMatchRng(draft, `swing_${attackerProf.id}_${i + 1}`);
+        const plan = executeCombatSubAttack({
+          state: draft,
+          ruleset,
+          attackerId: attackerProf.id,
+          action,
+          targetUnitId: tid,
+          toggles: { ...(packet.toggles as CombatAttackToggles | undefined), tenderiserMaulMode: "swinging" },
+          perTargetModifiers,
+          subAttackIndex: lockedMaul.attackedTargetIds.length + i + 1,
+          subAttackTotal: lockedMaul.attackedTargetIds.length + orderedIds.length,
+          rng,
+        });
+        if (!plan.legal) {
+          if (i === 0) return { ok: false, reason: plan.illegalReason ?? "Illegal Swinging Blow target." };
+          continue;
+        }
+        commitCombatPlanWithInterrupts({
+          draft,
+          before,
+          ruleset,
+          descriptor,
+          attackerId: attackerProf.id,
+          action,
+          plan,
+          useUnholyTrinketOnFail: packet.toggles?.useUnholyTrinketOnFail,
+        });
+        if (draft.activeActivation?.unitId === attackerProf.id) {
+          if (!draft.activeActivation.appliedTriggers.includes("mulch_mode:swinging")) {
+            draft.activeActivation.appliedTriggers.push("mulch_mode:swinging");
+          }
+          const hitKey = `mulch_hit:${tid}`;
+          if (!draft.activeActivation.appliedTriggers.includes(hitKey)) {
+            draft.activeActivation.appliedTriggers.push(hitKey);
+          }
+        }
+        const tp = findProfile(draft, tid);
+        outcomes.push(`[${tp?.code ?? tid}] ${plan.combatLogEntry.actionOutcome ?? "OK"}`);
+        lastSummary = `[${attackerProf.code}] Swinging Blow (${outcomes.join(", ")})`;
+        if (draft.pendingReaction || !draft.activeActivation || draft.scenarioState?.phase === "game_over") break;
+      }
+      return { ok: true, summary: lastSummary };
     }
-    return { ok: true, summary: lastSummary };
   }
 
   const subTotal =
@@ -1133,6 +1192,11 @@ function runAttackSequence(input: {
       draft, before, ruleset, descriptor, attackerId: attackerProf.id, action, plan,
       useUnholyTrinketOnFail: packet.toggles?.useUnholyTrinketOnFail,
     });
+    if (action.isTenderiserMaul && draft.activeActivation?.unitId === attackerProf.id) {
+      if (!draft.activeActivation.appliedTriggers.includes("mulch_mode:crushing")) {
+        draft.activeActivation.appliedTriggers.push("mulch_mode:crushing");
+      }
+    }
     lastSummary = `[${attackerProf.code}] ${action.shortLabel} (${plan.combatLogEntry.actionOutcome ?? "OK"})`;
     if (draft.pendingReaction || !draft.activeActivation || draft.scenarioState?.phase === "game_over") break;
   }
@@ -1182,8 +1246,19 @@ export function applyMatchAction(
   const isSandboxActiveSpecialAction =
     !rawExpectedSide &&
     (cleanPacket.type === "unit_special_action" ||
-      cleanPacket.type === "break_vessel") &&
-    Boolean(state.activeActivation && state.activeActivation.unitId === cleanPacket.unitId);
+      cleanPacket.type === "resolve_special_choice" ||
+      cleanPacket.type === "break_vessel" ||
+      cleanPacket.type === "resolve_retreat_free_strike" ||
+      cleanPacket.type === "cancel_retreat_free_strike" ||
+      (cleanPacket.type === "move_unit" &&
+        cleanPacket.mode === "retreat" &&
+        Boolean(cleanPacket.awaitFreeStrikes))) &&
+    Boolean(
+      (state.activeActivation &&
+        ("unitId" in cleanPacket ? state.activeActivation.unitId === cleanPacket.unitId : true)) ||
+        state.pendingReaction?.kind === "retreat_free_strike" ||
+        state.pendingReaction?.kind === "special_action_choice"
+    );
   const expectedSide = rawExpectedSide ?? (isSandboxActiveSpecialAction ? cleanPacket.side : null);
   if (!expectedSide) return { ok: false, state, awaitingSide: null, reason: "Match is complete or in Blank Sandbox." };
   const isProvingGroundFreeStart =
@@ -1192,11 +1267,17 @@ export function applyMatchAction(
     !state.activeActivation &&
     !state.pendingReaction &&
     (cleanPacket.type === "start_activation" || cleanPacket.type === "end_turn");
-  if (!isProvingGroundFreeStart && cleanPacket.side !== expectedSide) {
+  const isRetreatFsSideExempt =
+    state.pendingReaction?.kind === "retreat_free_strike" &&
+    (cleanPacket.type === "cancel_retreat_free_strike" ||
+      (cleanPacket.type === "resolve_retreat_free_strike" &&
+        (Boolean(state.matchConfig?.provingGround) || !state.scenarioState)));
+  if (!isProvingGroundFreeStart && !isRetreatFsSideExempt && cleanPacket.side !== expectedSide) {
     return { ok: false, state, awaitingSide: expectedSide, reason: `Wrong side for "${cleanPacket.type}": awaiting "${expectedSide}", got "${cleanPacket.side}".` };
   }
   if (state.pendingReaction) {
     const isSpecialChoice = state.pendingReaction.kind === "special_action_choice";
+    const isRetreatFs = state.pendingReaction.kind === "retreat_free_strike";
     if (isSpecialChoice) {
       if (cleanPacket.type !== "resolve_special_choice") {
         return {
@@ -1204,6 +1285,18 @@ export function applyMatchAction(
           state,
           awaitingSide: expectedSide,
           reason: `Pending special action choice must be resolved first.`,
+        };
+      }
+    } else if (isRetreatFs) {
+      if (
+        cleanPacket.type !== "resolve_retreat_free_strike" &&
+        cleanPacket.type !== "cancel_retreat_free_strike"
+      ) {
+        return {
+          ok: false,
+          state,
+          awaitingSide: expectedSide,
+          reason: `Pending Retreat Free Strike must be resolved or cancelled first.`,
         };
       }
     } else if (cleanPacket.type !== "resolve_reaction") {
@@ -1724,26 +1817,69 @@ export function applyMatchAction(
             suppress = true;
           }
         }
-        const fsResult = executeRetreatFreeStrikes({
-          draft,
-          ruleset,
-          retreatingUnitId: p.id,
-          shadowWalkerActive: suppress,
-          rngFactory: (salt) => nextDeterministicMatchRng(draft, salt),
-        });
-        if (fsResult.haltedByDownOrOoa) {
-          act.movementSlot = "retreat";
-          if (
-            !act.appliedTriggers.includes("first_action_charge") &&
-            !act.appliedTriggers.includes("first_action_non_charge")
-          ) {
-            act.appliedTriggers.push("first_action_non_charge");
+        if (cleanPacket.awaitFreeStrikes) {
+          const collected = collectEligibleRetreatFreeStrikes({
+            state: draft,
+            ruleset,
+            retreatingUnitId: p.id,
+            shadowWalkerActive: suppress,
+          });
+          if (collected.strikesQueue.length > 0) {
+            const payload: PendingRetreatFreeStrikePayload = {
+              retreatingUnitId: p.id,
+              retreatingSide: p.side,
+              destination: {
+                x: roundCoord(cleanPacket.x),
+                y: roundCoord(cleanPacket.y),
+                z: typeof cleanPacket.z === "number" ? roundCoord(cleanPacket.z) : u.z,
+                rot: normalizeDegrees(cleanPacket.rot ?? u.rot),
+              },
+              preferClimbDown: Boolean(cleanPacket.preferClimbDown),
+              onRetreatHooksApplied: false,
+              onRetreatNotes: [],
+              strikesQueue: collected.strikesQueue,
+              currentIndex: 0,
+              anyRollMade: false,
+              resolvedSummaries: [],
+            };
+            draft.pendingReaction = {
+              id: makeReactionId(draft, "retreat_free_strike"),
+              kind: "retreat_free_strike",
+              awaitingSide: oppositeSide(p.side),
+              actorUnitId: collected.strikesQueue[0].strikerId,
+              targetUnitId: p.id,
+              payload: payload as unknown as Record<string, unknown>,
+            };
+            return succeed(
+              `[${p.code}] Retreat staged — awaiting ${collected.strikesQueue.length} Free Strike${
+                collected.strikesQueue.length === 1 ? "" : "s"
+              }.`
+            );
           }
-          finishActiveActivation(draft, ruleset, descriptor, p.side);
-          return succeed(
-            fsResult.haltedReason ??
-              `[${p.code}] felled by Free Strikes during Retreat.`
-          );
+          // 0 eligible strikers: apply one-time on-retreat hooks (Leech Grip / Burning Shame) and execute Retreat immediately
+          applyRetreatOnLeaveHooks(draft, ruleset, p.id);
+        } else {
+          const fsResult = executeRetreatFreeStrikes({
+            draft,
+            ruleset,
+            retreatingUnitId: p.id,
+            shadowWalkerActive: suppress,
+            rngFactory: (salt) => nextDeterministicMatchRng(draft, salt),
+          });
+          if (fsResult.haltedByDownOrOoa) {
+            act.movementSlot = "retreat";
+            if (
+              !act.appliedTriggers.includes("first_action_charge") &&
+              !act.appliedTriggers.includes("first_action_non_charge")
+            ) {
+              act.appliedTriggers.push("first_action_non_charge");
+            }
+            finishActiveActivation(draft, ruleset, descriptor, p.side);
+            return succeed(
+              fsResult.haltedReason ??
+                `[${p.code}] felled by Free Strikes during Retreat.`
+            );
+          }
         }
       }
 
@@ -3932,6 +4068,335 @@ export function applyMatchAction(
       }
 
       return fail("Unsupported pending special choice action.");
+    }
+
+    case "cancel_retreat_free_strike": {
+      const pending = getPendingRetreatFreeStrike(draft);
+      if (!pending) return fail("No pending Retreat Free Strike to cancel.");
+      if (cleanPacket.reactionId && cleanPacket.reactionId !== pending.reactionId) {
+        return fail("Pending Retreat Free Strike ID mismatch.");
+      }
+      if (pending.anyRollMade) {
+        return fail("Cannot cancel Retreat after a Free Strike roll has already been made.");
+      }
+      draft.pendingReaction = null;
+      const act = draft.activeActivation;
+      if (
+        act &&
+        act.unitId === pending.retreatingUnitId &&
+        act.moveUsedInches < 0.05
+      ) {
+        if (act.movementSlot === "retreat") {
+          act.movementSlot = null;
+        }
+        if (act.activeDragMode === "retreat") {
+          act.activeDragMode = "idle";
+        }
+      }
+      const retP = findProfile(draft, pending.retreatingUnitId);
+      return succeed(
+        `[${retP?.code ?? pending.retreatingUnitId}] cancelled Retreat before Free Strikes (Move/Retreat unspent).`
+      );
+    }
+
+    case "resolve_retreat_free_strike": {
+      const pending = getPendingRetreatFreeStrike(draft);
+      if (!pending) return fail("No pending Retreat Free Strike to resolve.");
+      if (cleanPacket.reactionId && cleanPacket.reactionId !== pending.reactionId) {
+        return fail("Pending Retreat Free Strike ID mismatch.");
+      }
+      const retP = findProfile(draft, pending.retreatingUnitId);
+      const retU = draft.units[pending.retreatingUnitId];
+      if (!retP || !retU) {
+        draft.pendingReaction = null;
+        return fail("Retreating unit missing.");
+      }
+
+      const nextPayload: PendingRetreatFreeStrikePayload = {
+        retreatingUnitId: pending.retreatingUnitId,
+        retreatingSide: pending.retreatingSide,
+        destination: { ...pending.destination },
+        preferClimbDown: pending.preferClimbDown,
+        onRetreatHooksApplied: pending.onRetreatHooksApplied,
+        onRetreatNotes: [...pending.onRetreatNotes],
+        strikesQueue: pending.strikesQueue.map((s) => ({ ...s })),
+        currentIndex: pending.currentIndex,
+        anyRollMade: pending.anyRollMade,
+        resolvedSummaries: [...pending.resolvedSummaries],
+      };
+
+      // Apply Leech Grip / Lockjaw Bite / Pride Burning Shame strictly ONCE before roll #1
+      if (!nextPayload.onRetreatHooksApplied) {
+        const notes = applyRetreatOnLeaveHooks(
+          draft,
+          ruleset,
+          pending.retreatingUnitId
+        );
+        nextPayload.onRetreatNotes.push(...notes);
+        nextPayload.onRetreatHooksApplied = true;
+      }
+
+      // Skip any striker that is no longer alive/active before rolling
+      while (
+        nextPayload.currentIndex < nextPayload.strikesQueue.length &&
+        (!draft.units[nextPayload.strikesQueue[nextPayload.currentIndex].strikerId] ||
+          isUnitNonBlocking(
+            draft.units[nextPayload.strikesQueue[nextPayload.currentIndex].strikerId],
+            ruleset.statusFlags
+          ))
+      ) {
+        nextPayload.currentIndex += 1;
+      }
+
+      const activeStrike =
+        nextPayload.strikesQueue[nextPayload.currentIndex] ?? null;
+      let lastStrikeSummary = "";
+
+      if (activeStrike) {
+        nextPayload.anyRollMade = true;
+        const toggles: CombatAttackToggles = {
+          ...(cleanPacket.attackerBlessingSpent
+            ? { attackerBlessingSpent: cleanPacket.attackerBlessingSpent }
+            : {}),
+          ...(cleanPacket.attackerBloodSpentByOpponent
+            ? {
+                attackerBloodSpentByOpponent:
+                  cleanPacket.attackerBloodSpentByOpponent,
+              }
+            : {}),
+          ...(cleanPacket.manualActionDiceMod
+            ? { manualActionDiceMod: cleanPacket.manualActionDiceMod }
+            : {}),
+          ...(cleanPacket.spendTargetBlood
+            ? {
+                spendTargetBlood: cleanPacket.spendTargetBlood,
+                extraBloodDiceSpent: cleanPacket.spendTargetBlood,
+              }
+            : {}),
+          ...(cleanPacket.spendTargetBlessings
+            ? {
+                spendTargetBlessings: cleanPacket.spendTargetBlessings,
+                targetBlessingSpent: cleanPacket.spendTargetBlessings,
+              }
+            : {}),
+          ...(cleanPacket.useBloodbath ? { useBloodbath: true } : {}),
+          ...(cleanPacket.manualInjuryDiceMod
+            ? { manualInjuryDiceMod: cleanPacket.manualInjuryDiceMod }
+            : {}),
+          ...(cleanPacket.manualFlatInjuryMod
+            ? {
+                manualFlatInjuryMod: cleanPacket.manualFlatInjuryMod,
+                manualInjuryFlatMod: cleanPacket.manualFlatInjuryMod,
+              }
+            : {}),
+        };
+
+        const rng = nextDeterministicMatchRng(
+          draft,
+          `retreat_fs_${activeStrike.strikerId}_s${activeStrike.subAttackIndex}_i${nextPayload.currentIndex}`
+        );
+        const fsRes = resolveSingleRetreatFreeStrike({
+          draft,
+          ruleset,
+          retreatingUnitId: pending.retreatingUnitId,
+          strike: activeStrike,
+          toggles,
+          manualActionDice: cleanPacket.manualActionDice ?? null,
+          manualInjuryDice: cleanPacket.manualInjuryDice ?? null,
+          rng,
+        });
+        if (!fsRes.ok) {
+          return fail(fsRes.reason ?? "Failed to resolve Retreat Free Strike.");
+        }
+
+        if (fsRes.plan && fsRes.action) {
+          hooks.onCombatSubAttackCommitted?.({
+            draft,
+            before: state,
+            ruleset,
+            attackerId: activeStrike.strikerId,
+            actionMode: "free_strike",
+            isMeleeAttack: fsRes.action.isMeleeAttack,
+            isTrueAttack: true,
+            unitDeltas: fsRes.plan.unitDeltas,
+            combatLogEntry: fsRes.plan.combatLogEntry,
+          });
+        }
+
+        lastStrikeSummary = `[${activeStrike.strikerCode}] ${activeStrike.weaponLabel}${
+          activeStrike.subAttackTotal > 1
+            ? ` (${activeStrike.subAttackIndex}/${activeStrike.subAttackTotal})`
+            : ""
+        }: ${fsRes.outcomeSummary}`;
+        nextPayload.resolvedSummaries.push(lastStrikeSummary);
+
+        if (checkImmediateTableWipe(draft, ruleset)) {
+          draft.pendingReaction = null;
+          draft.activeActivation = null;
+          return succeed(fsRes.haltedReason ?? lastStrikeSummary);
+        }
+
+        if (fsRes.haltedByDownOrOoa) {
+          draft.pendingReaction = null;
+          const act = draft.activeActivation;
+          if (act && act.unitId === retP.id) {
+            act.movementSlot = "retreat";
+            if (
+              !act.appliedTriggers.includes("first_action_charge") &&
+              !act.appliedTriggers.includes("first_action_non_charge")
+            ) {
+              act.appliedTriggers.push("first_action_non_charge");
+            }
+          }
+          if (draft.scenarioState) {
+            finishActiveActivation(draft, ruleset, descriptor, retP.side);
+          } else {
+            if (!retU.flags.includes("activated")) {
+              retU.flags.push("activated");
+            }
+            draft.activeActivation = null;
+          }
+          return succeed(
+            fsRes.haltedReason ??
+              `[${retP.code}] felled by Free Strike during Retreat — Activation ended.`
+          );
+        }
+
+        nextPayload.currentIndex += 1;
+      }
+
+      // Advance past any dead strikers before checking if queue is complete
+      while (
+        nextPayload.currentIndex < nextPayload.strikesQueue.length &&
+        (!draft.units[nextPayload.strikesQueue[nextPayload.currentIndex].strikerId] ||
+          isUnitNonBlocking(
+            draft.units[nextPayload.strikesQueue[nextPayload.currentIndex].strikerId],
+            ruleset.statusFlags
+          ))
+      ) {
+        nextPayload.currentIndex += 1;
+      }
+
+      // If more Free Strikes remain in queue, stay in pendingReaction for the next strike
+      if (nextPayload.currentIndex < nextPayload.strikesQueue.length) {
+        const nextStrike = nextPayload.strikesQueue[nextPayload.currentIndex];
+        draft.pendingReaction = {
+          id: pending.reactionId,
+          kind: "retreat_free_strike",
+          awaitingSide: pending.awaitingSide,
+          actorUnitId: nextStrike.strikerId,
+          targetUnitId: pending.retreatingUnitId,
+          payload: nextPayload as unknown as Record<string, unknown>,
+        };
+        return succeed(
+          `Free Strike ${nextPayload.currentIndex}/${nextPayload.strikesQueue.length} (${lastStrikeSummary}) — next: [${nextStrike.strikerCode}] ${nextStrike.weaponLabel}.`
+        );
+      }
+
+      // All Free Strikes survived! Clear pendingReaction and complete the Retreat move cleanly.
+      draft.pendingReaction = null;
+      const act = draft.activeActivation;
+      const prevPos = { x: retU.x, y: retU.y, z: retU.z };
+      const destRot = normalizeDegrees(nextPayload.destination.rot ?? retU.rot);
+      const maxRemain =
+        act && act.unitId === retP.id
+          ? Math.max(0.05, act.moveAllowanceInches - act.moveUsedInches)
+          : Math.max(
+              0.05,
+              computeStandardMoveAllowance(
+                retP,
+                false,
+                false,
+                ruleset.catalog,
+                draft,
+                ruleset
+              )
+            );
+      const blockers = buildActiveBlockers(draft, ruleset, retP.id);
+      const hasAbyssal = unitHasAbyssalArmour(retP, ruleset.catalog);
+      const baseTerrain = hasAbyssal
+        ? draft.terrain.map((t) =>
+            isWaterTerrainPiece(t)
+              ? { ...t, tags: t.tags.filter((tag) => tag !== "difficult") }
+              : t
+          )
+        : draft.terrain;
+      const goldenCalfOverlays = buildGoldenCalfAltarDifficultTerrainOverlays(
+        draft,
+        ruleset,
+        retP.side
+      );
+      const evalPath = evaluateMovePath3D({
+        rawPoints: [
+          { x: retU.x, y: retU.y },
+          { x: nextPayload.destination.x, y: nextPayload.destination.y },
+        ],
+        startZ: retU.z,
+        rot: destRot,
+        base: retP.base,
+        effHeight: getEffectiveSilhouetteHeight(retP, retU, ruleset.statusFlags),
+        maxMove: maxRemain,
+        effectiveMoveCharacteristic:
+          act && act.unitId === retP.id ? act.moveAllowanceInches : maxRemain,
+        preferClimbDown: nextPayload.preferClimbDown,
+        fly: retP.fly,
+        ignoreDifficultTerrain: unitIgnoresDifficultTerrain(
+          retP,
+          ruleset.catalog,
+          draft.rosters[retP.side].faction,
+          draft
+        ),
+        autoSnapZ: true,
+        clampToMove: true,
+        terrain: [...baseTerrain, ...goldenCalfOverlays],
+        movementRules: ruleset.movement,
+        blockers,
+        board: draft.board,
+      });
+
+      retU.x = roundCoord(evalPath.landingPos.x);
+      retU.y = roundCoord(evalPath.landingPos.y);
+      retU.z = roundCoord(evalPath.landingZ);
+      retU.rot = destRot;
+      snapNonOverlappingSafe(draft, ruleset, retP.id, prevPos);
+
+      retU.flags = stripStealthFlags(
+        retU.flags.filter((f) => f !== "dug_in" && f !== "fortified")
+      );
+      clearBrokenStealthFlagsOnDraft(draft, ruleset, { movedUnitIds: [retP.id] });
+
+      const spent = roundCoord(Math.max(0.01, evalPath.clampedEffectiveDist));
+      if (act && act.unitId === retP.id) {
+        act.movementSlot = "retreat";
+        act.activeDragMode = "idle";
+        act.moveUsedInches = roundCoord(act.moveUsedInches + spent);
+        if (
+          !act.appliedTriggers.includes("first_action_charge") &&
+          !act.appliedTriggers.includes("first_action_non_charge")
+        ) {
+          act.appliedTriggers.push("first_action_non_charge");
+        }
+      }
+
+      hooks.onUnitMoveCommitted?.({
+        draft,
+        before: state,
+        ruleset,
+        unitId: retP.id,
+        mode: "retreat",
+        spentInches: spent,
+      });
+
+      const summaryParts: string[] = [];
+      if (nextPayload.onRetreatNotes.length > 0) {
+        summaryParts.push(nextPayload.onRetreatNotes.join("; "));
+      }
+      if (nextPayload.resolvedSummaries.length > 0) {
+        summaryParts.push(nextPayload.resolvedSummaries.join(" | "));
+      }
+      return succeed(
+        `[${retP.code}] survived Free Strikes (${summaryParts.join(" • ")}) and completed Retreat to (${retU.x.toFixed(1)}", ${retU.y.toFixed(1)}").`
+      );
     }
 
     case "end_activation": {

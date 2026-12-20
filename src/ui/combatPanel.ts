@@ -37,11 +37,15 @@ import {
   getBlackGrailBloodbathDiscount,
   getEligibleSinDonors,
   getEngagedOpposingUnits,
+  getLockedTenderiserMaulState,
   getOpponentSpendableSuccessRollMax,
+  getPendingRetreatFreeStrike,
   getPendingSpecialChoice,
   getTargetInjuryMarkerPool,
   isUnitCurrentlyHiddenOrFaded,
   previewUnitSpecialActionRoll,
+  resolveEffectiveTenderiserMaulMode,
+  selectBestFreeStrikeAction,
   sideHasOverindulgence,
   sinAllocationMapToDeductions,
   unitHasUnholyTrinket,
@@ -49,6 +53,7 @@ import {
   type CombatAttackToggles,
   type CombatPreviewContext,
   type PendingManualLedgeCheck,
+  type PendingRetreatFreeStrikeInfo,
   type PendingSpecialActionChoice,
   type PerTargetInjuryDecision,
   type PerTargetInjuryModifiers,
@@ -327,6 +332,8 @@ export class CombatPanel {
   private manualLedgeFallInjByUnit: Record<string, string> = {};
 
   private lastAttackSignature = "";
+  private lastActionScopeKey = "";
+  private swingingAttackedTargetIds: string[] = [];
   private activeDeckUnitId: string | null = null;
   private lastAffectedTargetIds: string[] = [];
 
@@ -342,6 +349,20 @@ export class CombatPanel {
   private specialActionManualD3Text = "";
   private specialActionShowManual = false;
   private specialActionUseUnholyTrinket = false;
+
+  // Interactive Retreat Free Strike bar transient modifier state (resets per queued strike)
+  private retreatFsKey = "";
+  private retreatFsStrikerBless = 0;
+  private retreatFsStrikerBlood = 0;
+  private retreatFsManualActD = 0;
+  private retreatFsTargetBlood = 0;
+  private retreatFsTargetBless = 0;
+  private retreatFsUseBloodbath = false;
+  private retreatFsManualInjD = 0;
+  private retreatFsManualFlat = 0;
+  private retreatFsShowManual = false;
+  private retreatFsManualActCsv = "";
+  private retreatFsManualInjCsv = "";
 
   constructor(
     canvasStageContainer: HTMLElement,
@@ -451,7 +472,9 @@ export class CombatPanel {
 
   isOpen(): boolean {
     return Boolean(
-      this.store.getCombatTargeting() || this.specialActionsAttackerId
+      this.store.getCombatTargeting() ||
+        this.specialActionsAttackerId ||
+        getPendingRetreatFreeStrike(this.store.getState())
     );
   }
 
@@ -459,9 +482,44 @@ export class CombatPanel {
     return this.specialActionsAttackerId === unitId;
   }
 
+  private resetRetreatFsModifiers(): void {
+    this.retreatFsStrikerBless = 0;
+    this.retreatFsStrikerBlood = 0;
+    this.retreatFsManualActD = 0;
+    this.retreatFsTargetBlood = 0;
+    this.retreatFsTargetBless = 0;
+    this.retreatFsUseBloodbath = false;
+    this.retreatFsManualInjD = 0;
+    this.retreatFsManualFlat = 0;
+    this.retreatFsShowManual = false;
+    this.retreatFsManualActCsv = "";
+    this.retreatFsManualInjCsv = "";
+  }
+
+  /**
+   * Resets all transient manual roll modifier steppers (`±ActD`, `±InjD`, `±Flat`,
+   * manual marker spends, physical dice inputs) across both CombatPanel and `★ Actions`.
+   */
+  resetTransientRollModifiers(): void {
+    this.resetTogglesForNewAction();
+    this.showManualDiceInputs = false;
+    this.specialActionBlessSpent = 0;
+    this.specialActionBloodSpent = 0;
+    this.specialActionManualMod = 0;
+    this.specialActionManualDiceText = "";
+    this.specialActionManualInjText = "";
+    this.specialActionManualD3Text = "";
+    this.specialActionShowManual = false;
+    this.specialActionUseUnholyTrinket = false;
+    this.retreatFsKey = "";
+    this.resetRetreatFsModifiers();
+  }
+
   close(): boolean {
     const hadTargeting = Boolean(this.store.getCombatTargeting());
     const hadSpecial = Boolean(this.specialActionsAttackerId);
+    this.resetTransientRollModifiers();
+    this.lastActionScopeKey = "";
     if (!hadTargeting && !hadSpecial) return false;
     this.specialActionsAttackerId = null;
     this.specialActionSelectedId = null;
@@ -863,6 +921,7 @@ export class CombatPanel {
   private resetTogglesForNewAction(): void {
     this.toggles = {};
     this.perTargetModifiers = {};
+    this.swingingAttackedTargetIds = [];
     this.activeDeckUnitId = null;
     this.lastAffectedTargetIds = [];
     this.attackerSinAlloc = {};
@@ -994,12 +1053,70 @@ export class CombatPanel {
   }
 
   /**
+   * Builds live `CombatPreviewContext` for an active pending Retreat Free Strike
+   * (`state.pendingReaction.kind === "retreat_free_strike"`), syncing all current
+   * Retreat Free Strike Bar marker spends and manual modifiers.
+   */
+  buildPendingRetreatFreeStrikePreview(): CombatPreviewContext | null {
+    const state = this.store.getState();
+    const ruleset = this.store.getRuleset();
+    const pending = getPendingRetreatFreeStrike(state);
+    const strike = pending?.currentStrike;
+    if (!pending || !strike) return null;
+
+    const fsKey = `${pending.reactionId}:${pending.currentIndex}`;
+    if (fsKey !== this.retreatFsKey) {
+      this.retreatFsKey = fsKey;
+      this.resetRetreatFsModifiers();
+    }
+
+    const fsActions = extractUnitCombatActions(state, ruleset, strike.strikerId, {
+      freeStrikeOnly: true,
+    });
+    const action =
+      fsActions.find((a) => a.actionKey === strike.actionKey && a.enabled) ??
+      selectBestFreeStrikeAction(
+        state,
+        ruleset,
+        strike.strikerId,
+        pending.retreatingUnitId
+      );
+    if (!action) return null;
+
+    const toggles: CombatAttackToggles = {
+      attackerBlessingSpent: this.retreatFsStrikerBless,
+      attackerBloodSpentByOpponent: this.retreatFsStrikerBlood,
+      manualActionDiceMod: this.retreatFsManualActD,
+      spendTargetBlood: this.retreatFsTargetBlood,
+      extraBloodDiceSpent: this.retreatFsTargetBlood,
+      spendTargetBlessings: this.retreatFsTargetBless,
+      targetBlessingSpent: this.retreatFsTargetBless,
+      useBloodbath: this.retreatFsUseBloodbath,
+      manualInjuryDiceMod: this.retreatFsManualInjD,
+      manualFlatInjuryMod: this.retreatFsManualFlat,
+      manualInjuryFlatMod: this.retreatFsManualFlat,
+    };
+
+    return buildCombatPreviewContext({
+      state,
+      ruleset,
+      attackerId: strike.strikerId,
+      action,
+      targetUnitId: pending.retreatingUnitId,
+      toggles,
+      subAttackIndex: strike.subAttackIndex,
+    });
+  }
+
+  /**
    * Builds live `CombatPreviewContext` for either a hovered candidate or the locked target.
    */
   buildPreviewForCandidate(
     hoveredUnitId: string | null,
     cursorWorld: Point2D | null
   ): CombatPreviewContext | null {
+    const retreatFsPreview = this.buildPendingRetreatFreeStrikePreview();
+    if (retreatFsPreview) return retreatFsPreview;
     const ct = this.store.getCombatTargeting();
     if (!ct) return null;
     const action = this.getActiveActionOption(ct);
@@ -1063,6 +1180,24 @@ export class CombatPanel {
 
     this.sanitizeTogglesForLiveState(ct, targetUnitId);
 
+    const subIdxForPreview = ct.subAttackIndex ?? 1;
+    const maulStateForPreview = action.isTenderiserMaul
+      ? resolveEffectiveTenderiserMaulMode({
+          state,
+          attackerId: ct.attackerId,
+          requestedMode: this.toggles.tenderiserMaulMode,
+          subAttackIndex: subIdxForPreview,
+        })
+      : null;
+    const alreadyAttackedIds = maulStateForPreview
+      ? Array.from(
+          new Set([
+            ...maulStateForPreview.attackedTargetIds,
+            ...this.swingingAttackedTargetIds,
+          ])
+        )
+      : undefined;
+
     return buildCombatPreviewContext({
       state,
       ruleset,
@@ -1072,11 +1207,18 @@ export class CombatPanel {
       targetPoint,
       toggles: {
         ...this.toggles,
+        ...(maulStateForPreview
+          ? {
+              tenderiserMaulMode: maulStateForPreview.mode,
+              alreadyAttackedTargetIds: alreadyAttackedIds,
+            }
+          : {}),
         perTargetModifiers: this.perTargetModifiers,
         oracleBeastCloakPreview: this.oracleBeastCloakUsed,
         previousTargetId: ct.previousTargetId ?? null,
         lockedSameTargetId: ct.lockedSameTargetId ?? null,
       },
+      subAttackIndex: subIdxForPreview,
     });
   }
 
@@ -1087,6 +1229,63 @@ export class CombatPanel {
     hoveredUnitId: string | null,
     cursorWorld: Point2D | null
   ): CombatCanvasOverlaySpec | null {
+    const pendingRetreatFs = getPendingRetreatFreeStrike(this.store.getState());
+    if (pendingRetreatFs?.currentStrike) {
+      const state = this.store.getState();
+      const ruleset = this.store.getRuleset();
+      const strike = pendingRetreatFs.currentStrike;
+      const atkProfile = this.store.findUnitProfile(strike.strikerId);
+      const atkState = state.units[strike.strikerId];
+      const retProfile = this.store.findUnitProfile(
+        pendingRetreatFs.retreatingUnitId
+      );
+      const retState = state.units[pendingRetreatFs.retreatingUnitId];
+      if (!atkProfile || !atkState || !retProfile || !retState) return null;
+      const preview = this.buildPendingRetreatFreeStrikePreview();
+      const los = computeLoS25D({
+        observerProfile: atkProfile,
+        observerState: atkState,
+        targetProfile: retProfile,
+        targetState: retState,
+        terrain: state.terrain,
+        statusFlags: ruleset.statusFlags,
+        infiniteHeightTags: ruleset.los?.infiniteHeightTags,
+        unitOccluders: collectMatchStateUnitLoSOccluders(
+          state,
+          ruleset.statusFlags,
+          [atkProfile.id, retProfile.id]
+        ),
+      });
+      const badges: CombatCanvasBadge[] = [];
+      if (preview?.odds) {
+        badges.push({
+          text: `⚠ FS ${pendingRetreatFs.currentIndex + 1}/${
+            pendingRetreatFs.totalStrikes
+          } · HIT ${formatOddsPercent(preview.odds.action.hitProb)}`,
+          tone: "warn",
+        });
+      }
+      const offHandPenalty = preview?.actionModifiers.find(
+        (m) => m.value < 0 && (/off-hand/i.test(m.label) || /champion/i.test(m.label))
+      );
+      if (offHandPenalty) {
+        badges.push({
+          text: `${offHandPenalty.label} ${offHandPenalty.value}D`,
+          tone: "bad",
+        });
+      }
+      return {
+        attackerId: strike.strikerId,
+        fromWorld: los.p1,
+        toWorld: los.p2,
+        legal: true,
+        lineTone: "melee",
+        maxRangeInches: ruleset.movement.meleeRangeInches,
+        badges,
+        blastCircle: null,
+      };
+    }
+
     const ct = this.store.getCombatTargeting();
     if (!ct) return null;
     const action = this.getActiveActionOption(ct);
@@ -1394,13 +1593,36 @@ export class CombatPanel {
     const ruleset = this.store.getRuleset();
 
     const subIdx = ct.subAttackIndex ?? 1;
+    const maulState = action.isTenderiserMaul
+      ? resolveEffectiveTenderiserMaulMode({
+          state,
+          attackerId: ct.attackerId,
+          requestedMode: this.toggles.tenderiserMaulMode,
+          subAttackIndex: subIdx,
+        })
+      : null;
+    if (maulState) {
+      this.toggles.tenderiserMaulMode = maulState.mode;
+    }
+    const alreadyAttackedIds = maulState
+      ? Array.from(
+          new Set([
+            ...maulState.attackedTargetIds,
+            ...this.swingingAttackedTargetIds,
+          ])
+        )
+      : undefined;
     const subTotal =
-      action.canExcruciate && this.toggles.useExcruciate
+      subIdx > 1
+        ? ct.subAttackTotal ?? subIdx
+        : maulState
+        ? maulState.mode === "swinging"
+          ? Math.max(1, getEngagedOpposingUnits(state, ruleset, ct.attackerId).length)
+          : 1
+        : action.canExcruciate && this.toggles.useExcruciate
         ? 2
         : action.canAutocannonFullAuto && this.toggles.useAutocannonFullAuto
         ? 5
-        : action.isTenderiserMaul && this.toggles.tenderiserMaulMode === "swinging"
-        ? Math.max(1, getEngagedOpposingUnits(state, ruleset, ct.attackerId).length)
         : ct.subAttackTotal ?? action.subAttackCount;
 
     const manualRedirectDie = this.showManualDiceInputs
@@ -1572,6 +1794,12 @@ export class CombatPanel {
       targetPoint: ct.lockedTargetPoint,
       toggles: {
         ...this.toggles,
+        ...(maulState
+          ? {
+              tenderiserMaulMode: maulState.mode,
+              alreadyAttackedTargetIds: alreadyAttackedIds,
+            }
+          : {}),
         previousTargetId: ct.previousTargetId ?? null,
         lockedSameTargetId: ct.lockedSameTargetId ?? null,
       },
@@ -1648,6 +1876,36 @@ export class CombatPanel {
       rollLogEntries: plan.rollLogEntries,
     });
 
+    // Sin Eater `Tenderiser Maul` `Mulch` (Mercenaries p. 14): lock chosen mode on attack 1
+    // and track already-attacked enemies so Swinging Blow never hits the same enemy twice.
+    if (action.isTenderiserMaul && maulState) {
+      const hitTargetId = ct.lockedTargetUnitId ?? null;
+      if (
+        maulState.mode === "swinging" &&
+        hitTargetId &&
+        !this.swingingAttackedTargetIds.includes(hitTargetId)
+      ) {
+        this.swingingAttackedTargetIds.push(hitTargetId);
+      }
+      this.store.applyMatchStateMutation(
+        (draft) => {
+          const act = draft.activeActivation;
+          if (!act || act.unitId !== ct.attackerId) return;
+          const modeTrig = `mulch_mode:${maulState.mode}`;
+          if (!act.appliedTriggers.includes(modeTrig)) {
+            act.appliedTriggers.push(modeTrig);
+          }
+          if (maulState.mode === "swinging" && hitTargetId) {
+            const hitTrig = `mulch_hit:${hitTargetId}`;
+            if (!act.appliedTriggers.includes(hitTrig)) {
+              act.appliedTriggers.push(hitTrig);
+            }
+          }
+        },
+        { commit: false }
+      );
+    }
+
     // Torture ACTION (Court p. 9) is routed via ★ Actions and consumes the Fight slot (`fightUsed = true`
     // + `fightWeaponsUsed: ["torture"]` already committed by `store.commitCombatSubAttack`).
     if (action.actionMode === "torture") {
@@ -1674,6 +1932,7 @@ export class CombatPanel {
     this.manualLedgeFallInjByUnit = {};
     this.toggles.attackerBlessingSpent = 0;
     this.toggles.attackerBloodSpentByOpponent = 0;
+    this.toggles.manualActionDiceMod = 0;
     this.toggles.useBlackHeart = false;
     this.toggles.useTaediumRisky = false;
     if (!plan.nextSubAttackRecommended) {
@@ -1744,6 +2003,40 @@ export class CombatPanel {
     this.callbacks.onToast(toastMsg, toastTone);
     this.callbacks.onActionResolved?.();
 
+    // Sin Eater `Tenderiser Maul` `Mulch`:
+    // - `Crushing Blow`: 1 single-target attack, finishes immediately.
+    // - `Swinging Blow`: lock mode to `"swinging"` and advance to the next unattacked engaged enemy ≤1" (never hitting the same enemy twice).
+    if (action.isTenderiserMaul && maulState) {
+      if (maulState.mode === "swinging" && !plan.endsAttackerActivationReason) {
+        const liveState = this.store.getState();
+        const postLocked = getLockedTenderiserMaulState(liveState, ct.attackerId);
+        const allHitIds = new Set<string>([
+          ...postLocked.attackedTargetIds,
+          ...this.swingingAttackedTargetIds,
+        ]);
+        const remainingEngaged = getEngagedOpposingUnits(
+          liveState,
+          ruleset,
+          ct.attackerId
+        ).filter((e) => !allHitIds.has(e.unitId));
+        if (remainingEngaged.length > 0) {
+          this.toggles.tenderiserMaulMode = "swinging";
+          this.store.setCombatTargeting({
+            ...ct,
+            subAttackIndex: subIdx + 1,
+            subAttackTotal: Math.max(subTotal, subIdx + remainingEngaged.length),
+            previousTargetId: ct.lockedTargetUnitId,
+            lockedSameTargetId: null,
+            lockedTargetUnitId: remainingEngaged[0].unitId,
+          });
+          this.callbacks.onTogglesChanged?.();
+          return;
+        }
+      }
+      this.store.clearCombatTargeting();
+      return;
+    }
+
     // Fix #10: If multi-attack sequence has more sub-attacks (AUTOMATIC / CLEAVE), keep targeting open for sub-attack + 1!
     if (plan.nextSubAttackRecommended) {
       const nextSameTarget = action.focusedFireSameTargetOnly
@@ -1764,6 +2057,7 @@ export class CombatPanel {
         lockedSameTargetId: nextSameTarget,
         lockedTargetUnitId: stillAlive ? keepPrev : null,
       });
+      this.callbacks.onTogglesChanged?.();
       return;
     }
 
@@ -1931,6 +2225,16 @@ export class CombatPanel {
       this.renderPendingSpecialChoiceBar(state, pendingSpecialChoice);
       return;
     }
+    const pendingRetreatFs = getPendingRetreatFreeStrike(state);
+    if (pendingRetreatFs) {
+      this.showingTaediumUnitId = null;
+      this.renderPendingRetreatFreeStrikeBar(state, pendingRetreatFs);
+      return;
+    }
+    if (this.retreatFsKey) {
+      this.retreatFsKey = "";
+      this.resetRetreatFsModifiers();
+    }
     if (
       this.specialActionsAttackerId &&
       state.activeActivation?.unitId !== this.specialActionsAttackerId
@@ -1938,6 +2242,14 @@ export class CombatPanel {
       this.specialActionsAttackerId = null;
       this.specialActionSelectedId = null;
       this.specialActionTargetId = null;
+      this.specialActionBlessSpent = 0;
+      this.specialActionBloodSpent = 0;
+      this.specialActionManualMod = 0;
+      this.specialActionManualDiceText = "";
+      this.specialActionManualInjText = "";
+      this.specialActionManualD3Text = "";
+      this.specialActionShowManual = false;
+      this.specialActionUseUnholyTrinket = false;
     }
 
     const ct = this.store.getCombatTargeting();
@@ -1950,6 +2262,8 @@ export class CombatPanel {
       this.showingTaediumUnitId = null;
       this.panelEl.classList.add("hidden");
       this.lastAttackSignature = "";
+      this.lastActionScopeKey = "";
+      this.swingingAttackedTargetIds = [];
       this.activeDeckUnitId = null;
       this.lastAffectedTargetIds = [];
       this.attackerSinSeeded = false;
@@ -1967,6 +2281,20 @@ export class CombatPanel {
       this.showingTaediumUnitId = null;
       this.panelEl.classList.add("hidden");
       return;
+    }
+
+    const scopeKey = `${ct.attackerId}:${ct.actionKey}`;
+    if (scopeKey !== this.lastActionScopeKey) {
+      this.lastActionScopeKey = scopeKey;
+      this.toggles.attackerBlessingSpent = 0;
+      this.toggles.attackerBloodSpentByOpponent = 0;
+      this.toggles.manualActionDiceMod = 0;
+      this.toggles.extraBloodDiceSpent = 0;
+      this.toggles.targetBlessingSpent = 0;
+      this.toggles.useBloodbath = false;
+      this.toggles.manualInjuryDiceMod = 0;
+      this.toggles.manualFlatInjuryMod = 0;
+      this.perTargetModifiers = {};
     }
 
     const sig = `${ct.attackerId}:${ct.actionKey}:${ct.subAttackIndex ?? 1}`;
@@ -2010,6 +2338,31 @@ export class CombatPanel {
 
     this.sanitizeTogglesForLiveState(ct, ct.lockedTargetUnitId ?? null);
 
+    const subIdxForRender = ct.subAttackIndex ?? 1;
+    const renderMaulState = action.isTenderiserMaul
+      ? resolveEffectiveTenderiserMaulMode({
+          state,
+          attackerId: ct.attackerId,
+          requestedMode: this.toggles.tenderiserMaulMode,
+          subAttackIndex: subIdxForRender,
+        })
+      : null;
+    if (renderMaulState?.locked) {
+      this.toggles.tenderiserMaulMode = renderMaulState.mode;
+    }
+    const renderAlreadyHitSet = new Set<string>(
+      renderMaulState
+        ? [
+            ...renderMaulState.attackedTargetIds,
+            ...this.swingingAttackedTargetIds,
+          ]
+        : []
+    );
+    const maulModeLocked = Boolean(
+      renderMaulState?.locked || subIdxForRender > 1
+    );
+    const multiShotModeLocked = subIdxForRender > 1;
+
     const preview = action.isCharmOfAcedia
       ? null
       : buildCombatPreviewContext({
@@ -2021,12 +2374,18 @@ export class CombatPanel {
           targetPoint: ct.lockedTargetPoint,
           toggles: {
             ...this.toggles,
+            ...(renderMaulState
+              ? {
+                  tenderiserMaulMode: renderMaulState.mode,
+                  alreadyAttackedTargetIds: [...renderAlreadyHitSet],
+                }
+              : {}),
             perTargetModifiers: this.perTargetModifiers,
             oracleBeastCloakPreview: this.oracleBeastCloakUsed,
             previousTargetId: ct.previousTargetId ?? null,
             lockedSameTargetId: ct.lockedSameTargetId ?? null,
           },
-          subAttackIndex: ct.subAttackIndex ?? 1,
+          subAttackIndex: subIdxForRender,
         });
 
     const affectedTargetRows: AffectedTargetInjuryPreview[] = preview
@@ -2226,15 +2585,19 @@ export class CombatPanel {
           .map((r, i) => renderPerTargetRowHtml(r, i))
           .join("")}</div></div>`;
 
+    const subIdx = subIdxForRender;
     const subTotal =
-      action.canExcruciate && this.toggles.useExcruciate
+      subIdx > 1
+        ? ct.subAttackTotal ?? subIdx
+        : renderMaulState
+        ? renderMaulState.mode === "swinging"
+          ? Math.max(1, getEngagedOpposingUnits(state, ruleset, ct.attackerId).length)
+          : 1
+        : action.canExcruciate && this.toggles.useExcruciate
         ? 2
         : action.canAutocannonFullAuto && this.toggles.useAutocannonFullAuto
         ? 5
-        : action.isTenderiserMaul && this.toggles.tenderiserMaulMode === "swinging"
-        ? Math.max(1, getEngagedOpposingUnits(state, ruleset, ct.attackerId).length)
         : ct.subAttackTotal ?? action.subAttackCount;
-    const subIdx = ct.subAttackIndex ?? 1;
 
     // Collapse separate Burning Inferno (1/2/3 Sin) entries into one clean synced dropdown option
     const isSpecialTortureSession =
@@ -2328,12 +2691,16 @@ export class CombatPanel {
           <select id="cbt-target-select" class="field-input compact-select">
             <option value="">🎯 Click Target on Board (or select here)...</option>
             ${allBoardUnits
-              .map(
-                (u) =>
-                  `<option value="${escapeHtml(u.id)}" ${
-                    u.id === ct.lockedTargetUnitId ? "selected" : ""
-                  }>[${escapeHtml(u.code)}] ${escapeHtml(u.name)}</option>`
-              )
+              .map((u) => {
+                const hitAlready =
+                  renderMaulState?.mode === "swinging" &&
+                  renderAlreadyHitSet.has(u.id);
+                return `<option value="${escapeHtml(u.id)}" ${
+                  u.id === ct.lockedTargetUnitId ? "selected" : ""
+                } ${hitAlready ? "disabled" : ""}>[${escapeHtml(u.code)}] ${escapeHtml(
+                  u.name
+                )}${hitAlready ? " [Already Hit]" : ""}</option>`;
+              })
               .join("")}
           </select>
           ${
@@ -2697,7 +3064,13 @@ export class CombatPanel {
         <div class="chip-wrap cbt-reaction-chips">
           ${
             action.isBowOfLethe
-              ? `<button type="button" class="mini-chip active" id="cbt-tog-bow">🏹 Bow of Lethe: ${
+              ? `<button type="button" class="mini-chip active" id="cbt-tog-bow" ${
+                  multiShotModeLocked ? "disabled" : ""
+                } title="${
+                  multiShotModeLocked
+                    ? "Mode locked for this Shoot ACTION"
+                    : "Bow of Lethe — Fell Arrows mode toggle"
+                }">🏹 Bow of Lethe: ${
                   (this.toggles.bowOfLetheMode ?? "injury_dice") ===
                   "injury_dice"
                     ? "+2 INJURY DICE"
@@ -2707,18 +3080,33 @@ export class CombatPanel {
           }
           ${
             action.isTenderiserMaul
-              ? `<button type="button" class="mini-chip active" id="cbt-tog-maul" title="Mulch: switch between Crushing Blow (+2 INJURY MODIFIER single target) and Swinging Blow (+1 INJURY MODIFIER vs every enemy within 1&quot;)">🔨 Mulch: ${
-                  (this.toggles.tenderiserMaulMode ?? "crushing") === "crushing"
+              ? `<button type="button" class="mini-chip active" id="cbt-tog-maul" ${
+                  maulModeLocked ? "disabled" : ""
+                } title="${
+                  maulModeLocked
+                    ? "Mode locked for this Fight ACTION"
+                    : 'Mulch: switch between Crushing Blow (+2 INJURY MODIFIER single target) and Swinging Blow (+1 INJURY MODIFIER vs every enemy within 1")'
+                }">🔨 Mulch: ${
+                  (renderMaulState?.mode ?? this.toggles.tenderiserMaulMode ?? "crushing") ===
+                  "crushing"
                     ? "Crushing (+2 InjMod)"
-                    : 'Swinging (All ≤1")'
-                }</button>`
+                    : "Swinging (+1)"
+                }${maulModeLocked ? " 🔒" : ""}</button>`
               : ""
           }
           ${
             action.canExcruciate
               ? `<button type="button" class="mini-chip ${
                   this.toggles.useExcruciate ? "active" : ""
-                }" id="cbt-tog-excruciate">⚙ Excruciate (AUTOMATIC 2, RELOAD)</button>`
+                }" id="cbt-tog-excruciate" ${
+                  multiShotModeLocked ? "disabled" : ""
+                } title="${
+                  multiShotModeLocked
+                    ? "Mode locked for this Shoot ACTION"
+                    : "Excruciate (AUTOMATIC 2, RELOAD)"
+                }">⚙ Excruciate (AUTOMATIC 2, RELOAD)${
+                  multiShotModeLocked ? " 🔒" : ""
+                }</button>`
               : ""
           }
           ${
@@ -2726,9 +3114,13 @@ export class CombatPanel {
               ? `<button type="button" class="mini-chip ${
                   this.toggles.usePuntGunOvercharge ? "active" : ""
                 }" id="cbt-tog-overcharge" ${
-                  action.puntGunOverchargeEligible === false ? "disabled" : ""
+                  action.puntGunOverchargeEligible === false || multiShotModeLocked
+                    ? "disabled"
+                    : ""
                 } title="${escapeHtml(
-                  action.puntGunOverchargeEligible === false
+                  multiShotModeLocked
+                    ? "Mode locked for this Shoot ACTION"
+                    : action.puntGunOverchargeEligible === false
                     ? action.puntGunOverchargeReason ??
                       "Overcharge requires STRONG or base-to-base contact with a friendly model."
                     : 'Overcharge: gains BLAST 3" and RELOAD, places +1 Blood on attacker and immediately ends Activation'
@@ -2739,7 +3131,15 @@ export class CombatPanel {
             action.canAutocannonFullAuto
               ? `<button type="button" class="mini-chip ${
                   this.toggles.useAutocannonFullAuto ? "active" : ""
-                }" id="cbt-tog-fullauto" title="Full Auto: replaces AUTOMATIC 3 with AUTOMATIC 5, adds RISKY and RELOAD">🔥 Full Auto (AUTO 5, RISKY, RELOAD)</button>`
+                }" id="cbt-tog-fullauto" ${
+                  multiShotModeLocked ? "disabled" : ""
+                } title="${
+                  multiShotModeLocked
+                    ? "Mode locked for this Shoot ACTION"
+                    : "Full Auto: replaces AUTOMATIC 3 with AUTOMATIC 5, adds RISKY and RELOAD"
+                }">🔥 Full Auto (AUTO 5, RISKY, RELOAD)${
+                  multiShotModeLocked ? " 🔒" : ""
+                }</button>`
               : ""
           }
           ${
@@ -2997,12 +3397,16 @@ export class CombatPanel {
           <select id="cbt-target-select" class="field-input compact-select cbt-bar-target-select" title="Select target (or click directly on the battlefield)">
             <option value="">Click Target on Board…</option>
             ${allBoardUnits
-              .map(
-                (u) =>
-                  `<option value="${escapeHtml(u.id)}" ${
-                    u.id === ct.lockedTargetUnitId ? "selected" : ""
-                  }>[${escapeHtml(u.code)}] ${escapeHtml(u.name)}</option>`
-              )
+              .map((u) => {
+                const hitAlready =
+                  renderMaulState?.mode === "swinging" &&
+                  renderAlreadyHitSet.has(u.id);
+                return `<option value="${escapeHtml(u.id)}" ${
+                  u.id === ct.lockedTargetUnitId ? "selected" : ""
+                } ${hitAlready ? "disabled" : ""}>[${escapeHtml(u.code)}] ${escapeHtml(
+                  u.name
+                )}${hitAlready ? " [Already Hit]" : ""}</option>`;
+              })
               .join("")}
           </select>
           ${
@@ -3028,6 +3432,22 @@ export class CombatPanel {
 
       const divingChipHtml = preview?.divingChargeBonusActive
         ? `<span class="cbt-bar-status-pill is-good" title="Diving Charge Passed — +1 DICE armed for next Melee Attack">🦅 +1D</span>`
+        : "";
+
+      const secondSwingPenaltyTerm =
+        subIdx >= 2
+          ? preview?.actionModifiers.find(
+              (m) =>
+                m.value < 0 &&
+                (/off-hand/i.test(m.label) || /champion/i.test(m.label))
+            ) ?? null
+          : null;
+      const secondSwingPenaltyChipHtml = secondSwingPenaltyTerm
+        ? `<span class="cbt-bar-status-pill is-warn" data-cbt-second-swing-mod title="${escapeHtml(
+            `${secondSwingPenaltyTerm.label} (${secondSwingPenaltyTerm.value} DICE on swing ${subIdx}/${subTotal})`
+          )}">${escapeHtml(secondSwingPenaltyTerm.label)} ${
+            secondSwingPenaltyTerm.value
+          }D</span>`
         : "";
 
       const inlineBoostChipsHtml = action.isCharmOfAcedia
@@ -3057,7 +3477,13 @@ export class CombatPanel {
                 }" id="cbt-tog-bloodmagic" title="Blood Magic (1 Sin → +1 Injury Dice to all targets)">🩸 Blood Magic</button>`
               : "",
             action.isBowOfLethe
-              ? `<button type="button" class="mini-chip active" id="cbt-tog-bow" title="Bow of Lethe — Fell Arrows mode toggle">🏹 Fell Arrows: ${
+              ? `<button type="button" class="mini-chip active" id="cbt-tog-bow" ${
+                  multiShotModeLocked ? "disabled" : ""
+                } title="${
+                  multiShotModeLocked
+                    ? "Mode locked for this Shoot ACTION"
+                    : "Bow of Lethe — Fell Arrows mode toggle"
+                }">🏹 Fell Arrows: ${
                   (this.toggles.bowOfLetheMode ?? "injury_dice") ===
                   "injury_dice"
                     ? "+2 InjD"
@@ -3065,24 +3491,41 @@ export class CombatPanel {
                 }</button>`
               : "",
             action.isTenderiserMaul
-              ? `<button type="button" class="mini-chip active" id="cbt-tog-maul" title="Mulch: Crushing Blow (+2 InjMod) vs Swinging Blow (All ≤1&quot;)">🔨 ${
-                  (this.toggles.tenderiserMaulMode ?? "crushing") === "crushing"
+              ? `<button type="button" class="mini-chip active" id="cbt-tog-maul" ${
+                  maulModeLocked ? "disabled" : ""
+                } title="${
+                  maulModeLocked
+                    ? "Mode locked for this Fight ACTION"
+                    : 'Mulch: Crushing Blow (+2 InjMod) vs Swinging Blow (+1 InjMod, All ≤1")'
+                }">🔨 ${
+                  (renderMaulState?.mode ?? this.toggles.tenderiserMaulMode ?? "crushing") ===
+                  "crushing"
                     ? "Crushing (+2)"
-                    : 'Swinging (All ≤1")'
-                }</button>`
+                    : "Swinging (+1)"
+                }${maulModeLocked ? " 🔒" : ""}</button>`
               : "",
             action.canExcruciate
               ? `<button type="button" class="mini-chip ${
                   this.toggles.useExcruciate ? "active" : ""
-                }" id="cbt-tog-excruciate" title="Excruciate: AUTOMATIC 2, RELOAD">⚙ Excruciate</button>`
+                }" id="cbt-tog-excruciate" ${
+                  multiShotModeLocked ? "disabled" : ""
+                } title="${
+                  multiShotModeLocked
+                    ? "Mode locked for this Shoot ACTION"
+                    : "Excruciate: AUTOMATIC 2, RELOAD"
+                }">⚙ Excruciate${multiShotModeLocked ? " 🔒" : ""}</button>`
               : "",
             action.canPuntGunOvercharge
               ? `<button type="button" class="mini-chip ${
                   this.toggles.usePuntGunOvercharge ? "active" : ""
                 }" id="cbt-tog-overcharge" ${
-                  action.puntGunOverchargeEligible === false ? "disabled" : ""
+                  action.puntGunOverchargeEligible === false || multiShotModeLocked
+                    ? "disabled"
+                    : ""
                 } title="${escapeHtml(
-                  action.puntGunOverchargeEligible === false
+                  multiShotModeLocked
+                    ? "Mode locked for this Shoot ACTION"
+                    : action.puntGunOverchargeEligible === false
                     ? action.puntGunOverchargeReason ??
                       "Overcharge requires STRONG or base-to-base contact with a friendly model."
                     : 'Overcharge: BLAST 3", RELOAD, +1 Blood & immediate end Activation'
@@ -3091,7 +3534,13 @@ export class CombatPanel {
             action.canAutocannonFullAuto
               ? `<button type="button" class="mini-chip ${
                   this.toggles.useAutocannonFullAuto ? "active" : ""
-                }" id="cbt-tog-fullauto" title="Full Auto: AUTOMATIC 5, RISKY, RELOAD">🔥 Full Auto (5)</button>`
+                }" id="cbt-tog-fullauto" ${
+                  multiShotModeLocked ? "disabled" : ""
+                } title="${
+                  multiShotModeLocked
+                    ? "Mode locked for this Shoot ACTION"
+                    : "Full Auto: AUTOMATIC 5, RISKY, RELOAD"
+                }">🔥 Full Auto (5)${multiShotModeLocked ? " 🔒" : ""}</button>`
               : "",
             def && def.serpentMoonMaxSin >= 2
               ? `<button type="button" class="mini-chip ${
@@ -3315,6 +3764,7 @@ export class CombatPanel {
           ${targetBarHtml}
           ${inlineStatusPillHtml}
           ${divingChipHtml}
+          ${secondSwingPenaltyChipHtml}
           ${
             inlineBoostChipsHtml
               ? `<div class="cbt-inline-chips">${inlineBoostChipsHtml}</div>`
@@ -3888,9 +4338,18 @@ export class CombatPanel {
         this.mortalSufferingRecipientId = (e.target as HTMLSelectElement).value;
       });
 
+    const bindSubIdx = ct.subAttackIndex ?? 1;
+    const multiShotModeLocked = bindSubIdx > 1;
+    const maulModeLocked =
+      bindSubIdx > 1 ||
+      (action.isTenderiserMaul &&
+        getLockedTenderiserMaulState(this.store.getState(), ct.attackerId)
+          .lockedMode !== null);
+
     this.panelEl
       .querySelector<HTMLButtonElement>("#cbt-tog-bow")
       ?.addEventListener("click", () => {
+        if (multiShotModeLocked) return;
         this.toggles.bowOfLetheMode =
           (this.toggles.bowOfLetheMode ?? "injury_dice") === "injury_dice"
             ? "ignore_armour"
@@ -3901,6 +4360,7 @@ export class CombatPanel {
     this.panelEl
       .querySelector<HTMLButtonElement>("#cbt-tog-maul")
       ?.addEventListener("click", () => {
+        if (maulModeLocked) return;
         this.toggles.tenderiserMaulMode =
           (this.toggles.tenderiserMaulMode ?? "crushing") === "crushing"
             ? "swinging"
@@ -3911,6 +4371,7 @@ export class CombatPanel {
     this.panelEl
       .querySelector<HTMLButtonElement>("#cbt-tog-excruciate")
       ?.addEventListener("click", () => {
+        if (multiShotModeLocked) return;
         this.toggles.useExcruciate = !this.toggles.useExcruciate;
         this.render();
       });
@@ -3918,6 +4379,7 @@ export class CombatPanel {
     this.panelEl
       .querySelector<HTMLButtonElement>("#cbt-tog-overcharge")
       ?.addEventListener("click", () => {
+        if (multiShotModeLocked) return;
         this.toggles.usePuntGunOvercharge = !this.toggles.usePuntGunOvercharge;
         this.render();
       });
@@ -3925,6 +4387,7 @@ export class CombatPanel {
     this.panelEl
       .querySelector<HTMLButtonElement>("#cbt-tog-fullauto")
       ?.addEventListener("click", () => {
+        if (multiShotModeLocked) return;
         this.toggles.useAutocannonFullAuto = !this.toggles.useAutocannonFullAuto;
         this.render();
       });
@@ -4836,6 +5299,433 @@ export class CombatPanel {
           this.render();
           this.callbacks.onTogglesChanged?.();
         });
+      });
+  }
+
+  /**
+   * Resolves the currently active queued Retreat Free Strike using the bar's
+   * chosen marker spends / manual modifiers / physical dice.
+   */
+  resolvePendingRetreatFreeStrike(): boolean {
+    const state = this.store.getState();
+    const ruleset = this.store.getRuleset();
+    const pending = getPendingRetreatFreeStrike(state);
+    if (!pending) return false;
+
+    const manualActionDice = this.retreatFsShowManual
+      ? parseManualDiceCsv(this.retreatFsManualActCsv)
+      : null;
+    const manualInjuryDice = this.retreatFsShowManual
+      ? parseManualDiceCsv(this.retreatFsManualInjCsv)
+      : null;
+
+    const res = applyMatchAction(
+      state,
+      {
+        type: "resolve_retreat_free_strike",
+        side: pending.awaitingSide,
+        reactionId: pending.reactionId,
+        ...(this.retreatFsStrikerBless > 0
+          ? { attackerBlessingSpent: this.retreatFsStrikerBless }
+          : {}),
+        ...(this.retreatFsStrikerBlood > 0
+          ? { attackerBloodSpentByOpponent: this.retreatFsStrikerBlood }
+          : {}),
+        ...(this.retreatFsManualActD !== 0
+          ? { manualActionDiceMod: this.retreatFsManualActD }
+          : {}),
+        ...(this.retreatFsTargetBlood > 0
+          ? { spendTargetBlood: this.retreatFsTargetBlood }
+          : {}),
+        ...(this.retreatFsTargetBless > 0
+          ? { spendTargetBlessings: this.retreatFsTargetBless }
+          : {}),
+        ...(this.retreatFsUseBloodbath ? { useBloodbath: true } : {}),
+        ...(this.retreatFsManualInjD !== 0
+          ? { manualInjuryDiceMod: this.retreatFsManualInjD }
+          : {}),
+        ...(this.retreatFsManualFlat !== 0
+          ? { manualFlatInjuryMod: this.retreatFsManualFlat }
+          : {}),
+        ...(manualActionDice ? { manualActionDice } : {}),
+        ...(manualInjuryDice ? { manualInjuryDice } : {}),
+      },
+      ruleset
+    );
+    if (!res.ok) {
+      this.callbacks.onToast(`⛔ ${res.reason}`, "error");
+      return false;
+    }
+
+    this.resetRetreatFsModifiers();
+    this.store.replaceMatchState(res.state);
+    const halted =
+      getPendingRetreatFreeStrike(res.state) === null &&
+      res.state.activeActivation?.unitId !== pending.retreatingUnitId;
+    this.callbacks.onToast(
+      halted ? `💀 ${res.summary}` : `⚔ ${res.summary}`,
+      halted ? "error" : "info"
+    );
+    this.callbacks.onActionResolved?.();
+    this.render();
+    this.callbacks.onTogglesChanged?.();
+    return true;
+  }
+
+  /**
+   * Cancels a staged Retreat before the first Free Strike die is rolled (`anyRollMade === false`),
+   * restoring the retreating model's Move/Retreat action unspent.
+   */
+  cancelPendingRetreatFreeStrike(): boolean {
+    const state = this.store.getState();
+    const ruleset = this.store.getRuleset();
+    const pending = getPendingRetreatFreeStrike(state);
+    if (!pending || pending.anyRollMade) return false;
+
+    const res = applyMatchAction(
+      state,
+      {
+        type: "cancel_retreat_free_strike",
+        side: pending.retreatingSide,
+        reactionId: pending.reactionId,
+      },
+      ruleset
+    );
+    if (!res.ok) {
+      this.callbacks.onToast(`⛔ ${res.reason}`, "error");
+      return false;
+    }
+
+    this.retreatFsKey = "";
+    this.resetRetreatFsModifiers();
+    this.store.replaceMatchState(res.state);
+    this.callbacks.onToast(`↩ ${res.summary}`, "info");
+    this.render();
+    this.callbacks.onTogglesChanged?.();
+    return true;
+  }
+
+  private renderPendingRetreatFreeStrikeBar(
+    state: MatchState,
+    pending: PendingRetreatFreeStrikeInfo
+  ): void {
+    const ruleset = this.store.getRuleset();
+    const strike = pending.currentStrike;
+    if (!strike) return;
+
+    const fsKey = `${pending.reactionId}:${pending.currentIndex}`;
+    if (fsKey !== this.retreatFsKey) {
+      this.retreatFsKey = fsKey;
+      this.resetRetreatFsModifiers();
+    }
+
+    const strikerProf = this.store.findUnitProfile(strike.strikerId);
+    const strikerState = state.units[strike.strikerId];
+    const retProf = this.store.findUnitProfile(pending.retreatingUnitId);
+    const retState = state.units[pending.retreatingUnitId];
+    if (!strikerProf || !strikerState || !retProf || !retState) return;
+
+    // Clamp live marker spends against current striker / retreater marker counts
+    const strikerBlessMax = strikerState.markers.blessing ?? 0;
+    const strikerBloodMax = getOpponentSpendableSuccessRollMax(
+      strikerProf,
+      strikerState,
+      ruleset.catalog
+    );
+    const oppOverindulgence = sideHasOverindulgence(
+      state,
+      ruleset.catalog,
+      retProf.side
+    );
+    this.retreatFsStrikerBless = Math.max(
+      0,
+      Math.min(strikerBlessMax, this.retreatFsStrikerBless)
+    );
+    this.retreatFsStrikerBlood = clampOverindulgenceEnemyBloodSpend(
+      this.retreatFsStrikerBlood,
+      strikerBloodMax,
+      oppOverindulgence
+    );
+
+    const retDown = retState.flags.includes("down");
+    const bgDiscount = getBlackGrailBloodbathDiscount(
+      strikerProf,
+      ruleset.catalog
+    );
+    const bbCost = getBloodbathMarkerCost(retDown, bgDiscount);
+    const retPool = getTargetInjuryMarkerPool(
+      retProf,
+      retState,
+      ruleset.catalog,
+      bbCost,
+      this.retreatFsUseBloodbath
+    );
+    if (this.retreatFsUseBloodbath && !retPool.bloodbathAvailable) {
+      this.retreatFsUseBloodbath = false;
+    }
+    const retMaxBlood = retPool.maxExtraDice;
+    const retBlessMax = retState.markers.blessing ?? 0;
+    this.retreatFsTargetBlood = Math.max(
+      0,
+      Math.min(retMaxBlood, this.retreatFsTargetBlood)
+    );
+    this.retreatFsTargetBless = Math.max(
+      0,
+      Math.min(retBlessMax, this.retreatFsTargetBless)
+    );
+
+    const preview = this.buildPendingRetreatFreeStrikePreview();
+    const odds = preview?.odds;
+    const oddsBadgeHtml = odds
+      ? `<span class="cbt-bar-status-pill is-info" data-rfs-odds>Hit ${formatOddsPercent(
+          odds.action.hitProb
+        )} • Down ${formatOddsPercent(odds.downProb)} • Kill ${formatOddsPercent(
+          odds.outOfActionProb
+        )}</span>`
+      : "";
+
+    const secondSwingTerm =
+      strike.subAttackIndex >= 2
+        ? preview?.actionModifiers.find(
+            (m) =>
+              m.value < 0 &&
+              (/off-hand/i.test(m.label) || /champion/i.test(m.label))
+          ) ?? null
+        : null;
+    const secondSwingHtml = secondSwingTerm
+      ? `<span class="cbt-bar-status-pill is-warn" data-rfs-second-swing>${escapeHtml(
+          secondSwingTerm.label
+        )} ${secondSwingTerm.value}D</span>`
+      : "";
+
+    const weaponDisplay =
+      strike.subAttackTotal > 1
+        ? `${strike.weaponLabel} (${strike.subAttackIndex}/${strike.subAttackTotal})`
+        : strike.weaponLabel;
+    const stepDisplay = `${pending.currentIndex + 1}/${pending.totalStrikes}`;
+    const cancelDisabled = pending.anyRollMade;
+
+    const physRowHtml = this.retreatFsShowManual
+      ? `
+        <div class="cbt-bar-substrip cbt-bar-phys-strip">
+          <span class="cbt-bar-lbl">🎲 Physical D6s</span>
+          <input type="text" id="cbt-rfs-man-act-csv" class="field-input compact-input cbt-bar-csv-input" placeholder="Action D6s (e.g. 5,4)" value="${escapeHtml(
+            this.retreatFsManualActCsv
+          )}" />
+          <input type="text" id="cbt-rfs-man-inj-csv" class="field-input compact-input cbt-bar-csv-input" placeholder="Injury D6s (e.g. 6,3)" value="${escapeHtml(
+            this.retreatFsManualInjCsv
+          )}" />
+        </div>
+      `
+      : "";
+
+    this.panelEl.classList.remove("hidden");
+    this.panelEl.classList.add("is-bottom-bar");
+    this.panelEl.innerHTML = `
+      <div class="cbt-bar-row cbt-bar-row-1 cbt-rfs-row-1" data-pending-retreat-free-strike="${escapeHtml(
+        pending.reactionId
+      )}">
+        <span class="cbt-mode-badge mode-freestrike" data-rfs-header>⚠ Free Strike (${stepDisplay}): [${escapeHtml(
+          strikerProf.code
+        )}] ${escapeHtml(weaponDisplay)} → [${escapeHtml(retProf.code)}]</span>
+        ${oddsBadgeHtml}
+        ${secondSwingHtml}
+        <button type="button" id="cbt-rfs-toggle-manual" class="mini-btn cbt-bar-phys-btn ${
+          this.retreatFsShowManual ? "primary-mini" : ""
+        }" title="Enter physical tabletop D6 rolls manually">🎲 Physical Dice</button>
+        <div class="cbt-bar-row1-right">
+          <button type="button" id="cbt-rfs-roll-btn" class="action-btn dice-roll-btn compact-btn cbt-bar-cta" title="Roll queued Free Strike (${stepDisplay})">🎲 Roll Free Strike (${stepDisplay})</button>
+          <button type="button" id="cbt-rfs-cancel-btn" class="mini-btn cbt-bar-close-btn" ${
+            cancelDisabled ? "disabled" : ""
+          } title="${
+            cancelDisabled
+              ? "Cannot cancel Retreat after a Free Strike roll has been made"
+              : "Cancel Retreat before rolling Free Strikes (Move/Retreat stays unspent)"
+          }">✕ Cancel Retreat</button>
+        </div>
+      </div>
+      <div class="cbt-bar-row cbt-bar-row-2 cbt-rfs-row-2">
+        <div class="cbt-bar-step-group" title="Success Roll Modifiers">
+          <div class="cbt-bar-stepper-cell" title="Spend Striker Blessing Markers (+1D each, max ${strikerBlessMax})">
+            <span class="cbt-bar-lbl">Striker Bless (+1D) <em>/${strikerBlessMax}</em></span>
+            ${renderDarkStepperHtml({
+              id: "cbt-rfs-atk-bless",
+              min: 0,
+              max: strikerBlessMax,
+              value: this.retreatFsStrikerBless,
+            })}
+          </div>
+          <div class="cbt-bar-stepper-cell" title="Spend Striker Blood/Infection Markers (−1D to Free Strike Success Roll, max ${strikerBloodMax})">
+            <span class="cbt-bar-lbl">Striker Blood/Inf (−1D) <em>/${strikerBloodMax}</em></span>
+            ${renderDarkStepperHtml({
+              id: "cbt-rfs-atk-blood",
+              min: 0,
+              max: strikerBloodMax,
+              value: this.retreatFsStrikerBlood,
+            })}
+          </div>
+          <div class="cbt-bar-stepper-cell" title="Manual Action ±DICE">
+            <span class="cbt-bar-lbl">±ActD</span>
+            ${renderDarkStepperHtml({
+              id: "cbt-rfs-man-actd",
+              min: -6,
+              max: 6,
+              value: this.retreatFsManualActD,
+            })}
+          </div>
+        </div>
+        <span class="cbt-bar-vsep" aria-hidden="true"></span>
+        <div class="cbt-bar-step-group" title="Injury Roll Modifiers">
+          <div class="cbt-bar-stepper-cell" title="Spend Retreater Blood/Infection Markers (+1 Injury Dice each, max ${retMaxBlood})">
+            <span class="cbt-bar-lbl">Retreater Blood/Inf (+1 InjD) <em>/${retMaxBlood}</em></span>
+            ${renderDarkStepperHtml({
+              id: "cbt-rfs-tgt-blood",
+              min: 0,
+              max: retMaxBlood,
+              value: this.retreatFsTargetBlood,
+            })}
+          </div>
+          <div class="cbt-bar-stepper-cell" title="Spend Retreater Blessing Markers (−1 Injury Dice each, max ${retBlessMax})">
+            <span class="cbt-bar-lbl">Retreater Bless (−1 InjD) <em>/${retBlessMax}</em></span>
+            ${renderDarkStepperHtml({
+              id: "cbt-rfs-tgt-bless",
+              min: 0,
+              max: retBlessMax,
+              value: this.retreatFsTargetBless,
+            })}
+          </div>
+          <button type="button" id="cbt-rfs-bloodbath" class="mini-chip ${
+            this.retreatFsUseBloodbath ? "active" : ""
+          }" ${retPool.bloodbathAvailable ? "" : "disabled"} title="${
+            retPool.bloodbathAvailable
+              ? `Bloodbath: spend ${bbCost} Blood on [${retProf.code}] → 3D6 Injury`
+              : `Bloodbath requires ${bbCost} Blood on [${retProf.code}]`
+          }">🩸 Bloodbath</button>
+          <div class="cbt-bar-stepper-cell" title="Manual Injury ±DICE">
+            <span class="cbt-bar-lbl">±InjD</span>
+            ${renderDarkStepperHtml({
+              id: "cbt-rfs-man-injd",
+              min: -6,
+              max: 6,
+              value: this.retreatFsManualInjD,
+            })}
+          </div>
+          <div class="cbt-bar-stepper-cell" title="Manual Flat Injury Modifier">
+            <span class="cbt-bar-lbl">±Flat</span>
+            ${renderDarkStepperHtml({
+              id: "cbt-rfs-man-flat",
+              min: -6,
+              max: 6,
+              value: this.retreatFsManualFlat,
+            })}
+          </div>
+        </div>
+      </div>
+      ${physRowHtml}
+    `;
+
+    const bindStepperNumber = (
+      id: string,
+      apply: (val: number) => void
+    ): void => {
+      this.panelEl
+        .querySelector<HTMLInputElement>(`#${id}`)
+        ?.addEventListener("change", (e) => {
+          const raw = Number.parseInt((e.target as HTMLInputElement).value, 10);
+          apply(Number.isFinite(raw) ? raw : 0);
+          this.render();
+          this.callbacks.onTogglesChanged?.();
+        });
+    };
+
+    bindStepperNumber("cbt-rfs-atk-bless", (v) => {
+      this.retreatFsStrikerBless = Math.max(0, Math.min(strikerBlessMax, v));
+    });
+    bindStepperNumber("cbt-rfs-atk-blood", (v) => {
+      this.retreatFsStrikerBlood = Math.max(0, Math.min(strikerBloodMax, v));
+    });
+    bindStepperNumber("cbt-rfs-man-actd", (v) => {
+      this.retreatFsManualActD = Math.max(-6, Math.min(6, v));
+    });
+    bindStepperNumber("cbt-rfs-tgt-blood", (v) => {
+      this.retreatFsTargetBlood = Math.max(0, Math.min(retMaxBlood, v));
+    });
+    bindStepperNumber("cbt-rfs-tgt-bless", (v) => {
+      this.retreatFsTargetBless = Math.max(0, Math.min(retBlessMax, v));
+    });
+    bindStepperNumber("cbt-rfs-man-injd", (v) => {
+      this.retreatFsManualInjD = Math.max(-6, Math.min(6, v));
+    });
+    bindStepperNumber("cbt-rfs-man-flat", (v) => {
+      this.retreatFsManualFlat = Math.max(-6, Math.min(6, v));
+    });
+
+    this.panelEl
+      .querySelectorAll<HTMLButtonElement>(".cbt-step-arrow[data-stepper-target]")
+      .forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const targetId = btn.dataset.stepperTarget;
+          const dir = btn.dataset.stepperDir === "-1" ? -1 : 1;
+          if (!targetId) return;
+          const input = this.panelEl.querySelector<HTMLInputElement>(
+            `#${targetId}`
+          );
+          if (!input || input.disabled) return;
+          const min = readInputBoundAttr(input, "min");
+          const max = readInputBoundAttr(input, "max");
+          const step = readInputBoundAttr(input, "step");
+          const cur = Number.parseFloat(input.value);
+          const next = stepDarkStepperValue(
+            Number.isFinite(cur) ? cur : 0,
+            dir,
+            min,
+            max,
+            step
+          );
+          if (next === cur) return;
+          input.value = String(next);
+          input.dispatchEvent(new Event("change", { bubbles: true }));
+        });
+      });
+
+    this.panelEl
+      .querySelector<HTMLButtonElement>("#cbt-rfs-bloodbath")
+      ?.addEventListener("click", () => {
+        if (!retPool.bloodbathAvailable) return;
+        this.retreatFsUseBloodbath = !this.retreatFsUseBloodbath;
+        this.render();
+        this.callbacks.onTogglesChanged?.();
+      });
+
+    this.panelEl
+      .querySelector<HTMLButtonElement>("#cbt-rfs-toggle-manual")
+      ?.addEventListener("click", () => {
+        this.retreatFsShowManual = !this.retreatFsShowManual;
+        this.render();
+      });
+
+    this.panelEl
+      .querySelector<HTMLInputElement>("#cbt-rfs-man-act-csv")
+      ?.addEventListener("input", (e) => {
+        this.retreatFsManualActCsv = (e.target as HTMLInputElement).value;
+      });
+
+    this.panelEl
+      .querySelector<HTMLInputElement>("#cbt-rfs-man-inj-csv")
+      ?.addEventListener("input", (e) => {
+        this.retreatFsManualInjCsv = (e.target as HTMLInputElement).value;
+      });
+
+    this.panelEl
+      .querySelector<HTMLButtonElement>("#cbt-rfs-roll-btn")
+      ?.addEventListener("click", () => {
+        this.resolvePendingRetreatFreeStrike();
+      });
+
+    this.panelEl
+      .querySelector<HTMLButtonElement>("#cbt-rfs-cancel-btn")
+      ?.addEventListener("click", () => {
+        this.cancelPendingRetreatFreeStrike();
       });
   }
 }

@@ -24,6 +24,7 @@ import type {
 import {
   buildCombatPreviewContext,
   extractUnitCombatActions,
+  getPendingRetreatFreeStrike,
   type CombatPreviewContext,
   type UnitCombatActionOption,
 } from "../rulesets/v1_0";
@@ -189,6 +190,38 @@ export function resolveLiveSightlinePair(
     combatTargeting,
     stagedGhost,
   } = input;
+
+  // Priority 0: Interactive Retreat Free Strike confirmation (pin striker -> retreating model)
+  const pendingRetreatFs = getPendingRetreatFreeStrike(state);
+  if (pendingRetreatFs?.currentStrike) {
+    const atkProfile = findProfileInState(state, pendingRetreatFs.currentStrike.strikerId);
+    const atkState = state.units[pendingRetreatFs.currentStrike.strikerId];
+    const tgtProfile = findProfileInState(state, pendingRetreatFs.retreatingUnitId);
+    const tgtState = state.units[pendingRetreatFs.retreatingUnitId];
+    if (
+      atkProfile &&
+      atkState &&
+      !isUnitNonBlocking(atkState, ruleset.statusFlags) &&
+      tgtProfile &&
+      tgtState &&
+      !isUnitNonBlocking(tgtState, ruleset.statusFlags)
+    ) {
+      return {
+        observerId: atkProfile.id,
+        observerPose: {
+          x: atkState.x,
+          y: atkState.y,
+          z: atkState.z,
+          rot: atkState.rot,
+        },
+        originKind: "unit",
+        originStage: "unit",
+        targetUnitId: tgtProfile.id,
+        targetPoint: null,
+        isPinnedCombatTarget: true,
+      };
+    }
+  }
 
   // Priority 1 & 2: CombatPanel is open
   if (combatTargeting) {
@@ -882,9 +915,43 @@ export class LeftTacticalDock {
       return Math.max(8, Math.max(radii.rx, radii.ry) * pxPerInch);
     };
 
+    const pendingRetreatFs = getPendingRetreatFreeStrike(state);
+    const updateRetreatFreeStrikeCard = (): boolean => {
+      if (!pendingRetreatFs?.currentStrike) return false;
+      const preview = combatPanel.buildPendingRetreatFreeStrikePreview();
+      if (!preview || !preview.targetUnit) return false;
+      const atkState = state.units[pendingRetreatFs.currentStrike.strikerId];
+      const atkProf = this.store.findUnitProfile(
+        pendingRetreatFs.currentStrike.strikerId
+      );
+      const tgtState = preview.targetUnit.state;
+      const tgtProf = preview.targetUnit.profile;
+      const attackerScreen =
+        atkState && worldToScreen ? worldToScreen(atkState.x, atkState.y) : null;
+      const targetScreen = worldToScreen
+        ? worldToScreen(tgtState.x, tgtState.y)
+        : this.lastHover.screenPos;
+      xcomHoverCard.update(
+        {
+          cursorScreen: this.lastHover.screenPos ?? targetScreen,
+          attackerScreen,
+          targetScreen,
+          targetBaseRadiusPx: getUnitScreenRadiusPx(tgtProf),
+          blastRadiusPx: 0,
+          attackerBaseRadiusPx: getUnitScreenRadiusPx(atkProf),
+          targetLocked: true,
+        },
+        preview
+      );
+      return true;
+    };
+
     if (!tacticalVisible) {
-      // Tactical HUD is hidden (Sandbox or Spawner tab) — drive floating XcomHoverCard strictly for CombatPanel
+      // Tactical HUD is hidden (Sandbox or Spawner tab) — drive floating XcomHoverCard strictly for CombatPanel / Retreat Free Strike
       this.renderIdleSliceUi();
+      if (updateRetreatFreeStrikeCard()) {
+        return;
+      }
       if (!ct) {
         xcomHoverCard.resetAndHide();
         return;
@@ -901,6 +968,9 @@ export class LeftTacticalDock {
 
     if (!resolved) {
       this.renderIdleSliceUi();
+      if (updateRetreatFreeStrikeCard()) {
+        return;
+      }
       if (ct) {
         this.updateCombatPanelOddsCard(
           ct,
@@ -1031,6 +1101,9 @@ export class LeftTacticalDock {
     this.losSliceRenderer.render(los, obsProfile, tgtProfile);
 
     // Drive floating XcomHoverCard Target Odds
+    if (updateRetreatFreeStrikeCard()) {
+      return;
+    }
     if (ct) {
       this.updateCombatPanelOddsCard(
         ct,

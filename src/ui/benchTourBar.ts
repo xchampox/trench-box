@@ -18,6 +18,7 @@ import {
   evaluateActivationEconomy,
   extractUnitCombatActions,
   extractUnitSpecialActions,
+  getPendingRetreatFreeStrike,
   getPendingSpecialChoice,
   getProvingGroundBench,
   LEFT_HAND_PATH_SPELL_ID,
@@ -41,6 +42,7 @@ export interface BenchTourSnapshot {
   resolvedOutcome: BenchTourResolvedOutcome | null;
   paused: boolean;
   awaitingStuntConfirm: boolean;
+  awaitingRetreatFreeStrike?: boolean;
 }
 
 /**
@@ -579,9 +581,113 @@ export function stageMoveForTourStep(
  * Pure 2-beat state controller for the Proving Ground guided step queue.
  * Keeps all tour cursor state strictly in `src/ui/` (`0` fields on `MatchState`).
  */
+export interface BenchTourControllerOptions {
+  /** Override auto-detection of interactive browser entropy (`typeof window !== "undefined"` and no `&seed=` URL param). */
+  useBrowserEntropy?: boolean;
+  /** Optional explicit numeric seed (e.g. parsed from `&seed=<number>`); keeps bench rolls deterministic. */
+  explicitSeed?: number | null;
+  /** Optional injectable 32-bit seed generator for deterministic unit testing of browser re-seeding. */
+  seedGenerator?: () => number;
+}
+
+let browserSeedNonce = 0;
+
+/**
+ * Parses an explicit numeric `&seed=<number>` query parameter from a URL search string.
+ * Returns `null` when absent or non-numeric so interactive browser sessions use fresh entropy.
+ */
+export function parseExplicitUrlSeedParam(search?: string): number | null {
+  const rawSearch =
+    search !== undefined
+      ? search
+      : typeof window !== "undefined" && window.location
+      ? window.location.search
+      : "";
+  if (!rawSearch) return null;
+  const params = new URLSearchParams(rawSearch);
+  const raw = params.get("seed");
+  if (raw === null || raw.trim() === "") return null;
+  const parsed = Number(raw.trim());
+  if (!Number.isFinite(parsed)) return null;
+  return (Math.trunc(parsed) >>> 0) || 1;
+}
+
+/**
+ * Generates a fresh non-zero 32-bit PRNG seed using `crypto.getRandomValues`
+ * (falling back to `Date.now() ^ Math.random()`), guaranteed not to collide with `previousSeed`.
+ */
+export function generateFreshBrowserSeed(previousSeed?: number): number {
+  browserSeedNonce = (browserSeedNonce + 1) >>> 0;
+  let raw = 0;
+  if (
+    typeof globalThis !== "undefined" &&
+    globalThis.crypto &&
+    typeof globalThis.crypto.getRandomValues === "function"
+  ) {
+    const buf = new Uint32Array(1);
+    globalThis.crypto.getRandomValues(buf);
+    raw = buf[0] >>> 0;
+  } else {
+    const timePart = (Date.now() >>> 0) ^ Math.imul(browserSeedNonce, 0x9e3779b1);
+    const randPart = Math.floor(Math.random() * 0xffffffff) >>> 0;
+    raw = (timePart ^ randPart) >>> 0;
+  }
+  let candidate = (raw ^ Math.imul(browserSeedNonce, 0x85ebca6b)) >>> 0;
+  if (candidate === 0) candidate = 1;
+  if (previousSeed !== undefined && candidate === (previousSeed >>> 0)) {
+    candidate = ((candidate + 0x9e3779b1) >>> 0) || 1;
+  }
+  return candidate;
+}
+
+/**
+ * Mixes a fresh browser seed (or applies an explicit `&seed=<number>`) into a Proving Ground
+ * `MatchState` so interactive `?bench=` boots and `↺ Retry` clicks roll fresh `2D6` sequences
+ * while headless `buildProvingGroundMatchState()` remains 100% deterministic.
+ */
+export function reseedBenchMatchStateForBrowser(
+  state: MatchState,
+  opts?: {
+    explicitSeed?: number | null;
+    previousSeed?: number;
+    seedGenerator?: () => number;
+  }
+): MatchState {
+  const prevSeed = opts?.previousSeed ?? state.matchConfig?.seed;
+  let nextSeed: number;
+  if (
+    opts?.explicitSeed !== null &&
+    opts?.explicitSeed !== undefined &&
+    Number.isFinite(opts.explicitSeed)
+  ) {
+    nextSeed = (Math.trunc(opts.explicitSeed) >>> 0) || 1;
+  } else if (opts?.seedGenerator) {
+    const gen = (Math.trunc(opts.seedGenerator()) >>> 0) || 1;
+    nextSeed =
+      prevSeed !== undefined && gen === (prevSeed >>> 0)
+        ? ((gen + 0x9e3779b1) >>> 0) || 1
+        : gen;
+  } else {
+    nextSeed = generateFreshBrowserSeed(prevSeed);
+  }
+
+  if (state.matchConfig) {
+    state.matchConfig = {
+      ...state.matchConfig,
+      seed: nextSeed,
+    };
+  }
+  state.rngCursor = 0;
+  return state;
+}
+
 export class BenchTourController {
   private store: EngineStore;
   private driver: BenchTourDriver;
+  private useBrowserEntropyOverride?: boolean;
+  private explicitSeed: number | null;
+  private seedGenerator?: () => number;
+  private lastBrowserSeed: number | undefined = undefined;
 
   private benchId: string | null = null;
   private stepIndex = 0;
@@ -593,9 +699,27 @@ export class BenchTourController {
   private lastArmedStepIndex: number | null = null;
   private lastResolvedStepIndex: number | null = null;
 
-  constructor(store: EngineStore, driver: BenchTourDriver) {
+  constructor(
+    store: EngineStore,
+    driver: BenchTourDriver,
+    opts?: BenchTourControllerOptions
+  ) {
     this.store = store;
     this.driver = driver;
+    this.useBrowserEntropyOverride = opts?.useBrowserEntropy;
+    this.explicitSeed =
+      opts?.explicitSeed !== undefined
+        ? opts.explicitSeed
+        : parseExplicitUrlSeedParam();
+    this.seedGenerator = opts?.seedGenerator;
+  }
+
+  private shouldUseFreshBrowserEntropy(): boolean {
+    if (this.explicitSeed !== null) return false;
+    if (this.useBrowserEntropyOverride !== undefined) {
+      return this.useBrowserEntropyOverride;
+    }
+    return typeof window !== "undefined" && parseExplicitUrlSeedParam() === null;
   }
 
   getBench(): ProvingGroundBenchSpec | undefined {
@@ -637,6 +761,9 @@ export class BenchTourController {
       paused: this.paused,
       awaitingStuntConfirm:
         this.phase === "armed" && this.driver.hasPendingUnresolvedStuntPrompt(),
+      awaitingRetreatFreeStrike:
+        this.phase === "armed" &&
+        getPendingRetreatFreeStrike(this.store.getState()) !== null,
     };
   }
 
@@ -701,6 +828,20 @@ export class BenchTourController {
       ruleset: this.store.getRuleset(),
       canPreserveChain,
     });
+
+    if (!canPreserveChain) {
+      if (this.explicitSeed !== null) {
+        reseedBenchMatchStateForBrowser(prepared, {
+          explicitSeed: this.explicitSeed,
+        });
+      } else if (this.shouldUseFreshBrowserEntropy()) {
+        reseedBenchMatchStateForBrowser(prepared, {
+          previousSeed: this.lastBrowserSeed ?? prepared.matchConfig?.seed,
+          seedGenerator: this.seedGenerator,
+        });
+        this.lastBrowserSeed = prepared.matchConfig?.seed;
+      }
+    }
 
     this.store.replaceMatchState(prepared);
     this.store.setRefereeOverride(false);
@@ -806,9 +947,10 @@ export class BenchTourController {
     if (!snap.step || snap.step.kind.type === "inspect") return;
     if (
       this.driver.hasPendingUnresolvedStuntPrompt() ||
-      getPendingSpecialChoice(this.store.getState()) !== null
+      getPendingSpecialChoice(this.store.getState()) !== null ||
+      getPendingRetreatFreeStrike(this.store.getState()) !== null
     ) {
-      // Stunt prompt or post-roll special choice just opened — remain in Beat 1 until resolved
+      // Stunt prompt, post-roll special choice, or Retreat Free Strike queue is active — remain in Beat 1 until resolved
       this.emit();
       return;
     }
@@ -844,6 +986,30 @@ export class BenchTourController {
     // Beat 2: advance to next step (or restart bench on final step)
     if (this.phase === "resolved") {
       return this.advanceAfterResolved();
+    }
+
+    // Beat 1: if an interactive Retreat Free Strike queue is pending, resolve the next queued Free Strike cleanly
+    const pendingRetreatFs = getPendingRetreatFreeStrike(this.store.getState());
+    if (pendingRetreatFs) {
+      const curState = this.store.getState();
+      const res = applyMatchAction(
+        curState,
+        {
+          type: "resolve_retreat_free_strike",
+          side: pendingRetreatFs.awaitingSide,
+          reactionId: pendingRetreatFs.reactionId,
+        },
+        this.store.getRuleset()
+      );
+      if (res.ok) {
+        this.store.replaceMatchState(res.state);
+        if (getPendingRetreatFreeStrike(this.store.getState()) === null) {
+          this.markResolved(step);
+        }
+        this.emit();
+        return true;
+      }
+      return false;
     }
 
     // Beat 1: if a post-roll special action choice (Gift of the Sacrament / Treat) is pending, resolve it cleanly
@@ -915,9 +1081,10 @@ export class BenchTourController {
     if (executed) {
       if (
         this.driver.hasPendingUnresolvedStuntPrompt() ||
-        getPendingSpecialChoice(this.store.getState()) !== null
+        getPendingSpecialChoice(this.store.getState()) !== null ||
+        getPendingRetreatFreeStrike(this.store.getState()) !== null
       ) {
-        // Move opened a Diving Charge / Climb / Fall prompt OR special action opened post-roll choice:
+        // Move opened a Diving Charge / Climb / Fall prompt, Retreat Free Strike queue, OR special action choice:
         // stay in Beat 1 until resolved.
         this.emit();
       } else {
@@ -1173,6 +1340,9 @@ function getBeat1CtaLabel(snap: BenchTourSnapshot): string {
   if (step.kind.type === "inspect") {
     return "👁 Inspect · Space: Next Step →";
   }
+  if (snap.awaitingRetreatFreeStrike) {
+    return "Space: 🎲 Roll Free Strike";
+  }
   if (snap.awaitingStuntConfirm) {
     return "Space: 🎲 Resolve Stunt";
   }
@@ -1350,13 +1520,14 @@ export class BenchTourBar {
         </div>
 
         <div class="btour-copy" title="${escapeHtml(
-          `${snap.step.stationLabel}: ${snap.step.title} — Expect: ${snap.step.expect}`
+          `${snap.step.stationLabel}: ${snap.step.title}\nExpect: ${snap.step.expect}`
         )}">
-          <strong class="btour-title">${escapeHtml(snap.step.title)}</strong>
-          <span class="btour-sep">—</span>
-          <span class="btour-expect"><em>Expect:</em> ${escapeHtml(
+          <div class="btour-title-line"><strong class="btour-title">${escapeHtml(
+            snap.step.title
+          )}</strong></div>
+          <div class="btour-expect-line"><span class="btour-expect"><strong>Expect:</strong> ${escapeHtml(
             snap.step.expect
-          )}</span>
+          )}</span></div>
         </div>
 
         <div class="btour-right">
