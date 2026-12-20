@@ -6,12 +6,14 @@ import {
   MIN_DICE_MOD,
   rollDicePool,
 } from "../engine/dice";
+import { computeActionOdds, formatOddsPercent } from "../engine/diceOdds";
 import { isUnitNonBlocking } from "../engine/geometry";
 import { isUnitLockedByMorpheanMind } from "../engine/matchLoop";
 import { evaluateStagedMoveGhost } from "../engine/stagedMove";
 import type { EngineStore } from "../engine/state";
 import type {
   CombatActionMode,
+  CombatLogEntry,
   ForcedMoveKind,
   MatchPhase,
   MatchState,
@@ -86,10 +88,71 @@ import {
   bindSinDonorChipEvents,
   clampManualSinAllocation,
   isSinAllocationComplete,
+  reconcileSinDonorQueue,
   renderSinDonorChipsHtml,
   seedFrontlineSinAllocation,
-  topUpDeltaSinAllocation,
+  seedFrontlineSinQueue,
+  topUpDeltaSinQueue,
+  type SinDonorQueueState,
 } from "./sinDonorChips";
+
+export interface DashPromptOddsSummary {
+  diceMod: number;
+  poolSize: number;
+  passProb: number;
+  critProb: number;
+  failProb: number;
+  passPct: string;
+  critPct: string;
+  badges: string[];
+}
+
+/**
+ * Pure closed-form `Dash (Risky)` live odds helper (`diceOdds.ts`) reflecting
+ * `PILGRIM` Zealous `+1D`, `Agile`, `Sprinter`, `Fast as Lightning`, `Rapid Assault`,
+ * `Holy Diesel Engine`, `Unholy Hymns` `-1D`, `Down`, `Shell-Shocked`, and Blessing/Blood spend.
+ */
+export function computeDashPromptOdds(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  unitId: string,
+  opts?: {
+    manualDiceModOverride?: number;
+    blessingSpent?: number;
+    bloodSpentByOpponent?: number;
+  }
+): DashPromptOddsSummary {
+  const mods = computeDashRollModifiers(state, ruleset, unitId);
+  const u = state.units[unitId];
+  const bless = Math.max(
+    0,
+    Math.min(u?.markers.blessing ?? 0, Math.round(opts?.blessingSpent ?? 0))
+  );
+  const oppBlood = Math.max(
+    0,
+    Math.min(u?.markers.blood ?? 0, Math.round(opts?.bloodSpentByOpponent ?? 0))
+  );
+  const baseMod =
+    typeof opts?.manualDiceModOverride === "number"
+      ? opts.manualDiceModOverride
+      : mods.diceMod;
+  const diceMod = clampInt(baseMod + bless - oppBlood, MIN_DICE_MOD, MAX_DICE_MOD);
+  const odds = computeActionOdds({
+    rulesetDice: ruleset.dice,
+    diceMod,
+    isRisky: true,
+  });
+  return {
+    diceMod,
+    poolSize: odds.poolSize,
+    passProb: odds.hitProb,
+    critProb: odds.critProb,
+    failProb: odds.riskyEndActivationProb,
+    passPct: formatOddsPercent(odds.hitProb),
+    critPct: formatOddsPercent(odds.critProb),
+    badges: mods.badges,
+  };
+}
 
 export function resolveSpellSinCostBounds(
   spellId: string,
@@ -416,6 +479,8 @@ export class ActivationBar {
 
   // Dash popover transient state
   private dashDiceMod = 0;
+  private dashBlessSpent = 0;
+  private dashBloodSpent = 0;
   private dashLastRoll: RollLogEntry | null = null;
   private dashAcediaSinAlloc: Record<string, number> = {};
 
@@ -424,6 +489,7 @@ export class ActivationBar {
   private customSpellName = "";
   private spellSinCost = 1;
   private spellSinAlloc: Record<string, number> = {};
+  private spellSinQueue: SinDonorQueueState = { donorOrder: [], autoFilledCount: 0 };
 
   // Defer popover transient state
   private deferSpendSin = false;
@@ -435,11 +501,13 @@ export class ActivationBar {
   // Left-Hand Path (Hunter 24" teleport) transient state
   private lhpActionKind: "move" | "dash" = "move";
   private lhpSinAlloc: Record<string, number> = {};
+  private lhpSinQueue: SinDonorQueueState = { donorOrder: [], autoFilledCount: 0 };
   private lhpTourPreviewPoint: Point2D | null = null;
 
   // Pending reaction Sin donor chip state
   private lastReactionIdForSin: string | null = null;
   private reactionSinAlloc: Record<string, number> = {};
+  private reactionSinQueue: SinDonorQueueState = { donorOrder: [], autoFilledCount: 0 };
   private reactionSerpentTier: 2 | 4 | 6 = 2;
 
   // End Activation Searing Flames transient state
@@ -509,11 +577,15 @@ export class ActivationBar {
     this.subPopoverDragState = createDraggablePersistedState();
     this.selectedChargeTargetIds.clear();
     this.dashLastRoll = null;
+    this.dashBlessSpent = 0;
+    this.dashBloodSpent = 0;
     this.dashAcediaSinAlloc = {};
     this.spellSinAlloc = {};
+    this.spellSinQueue = { donorOrder: [], autoFilledCount: 0 };
     this.deferSinAlloc = {};
     this.shadowWalkerSinAlloc = {};
     this.lhpSinAlloc = {};
+    this.lhpSinQueue = { donorOrder: [], autoFilledCount: 0 };
     this.lhpActionKind = "move";
     this.customSpellName = "";
   }
@@ -532,11 +604,12 @@ export class ActivationBar {
     this.openPopover = null;
     this.lhpActionKind = avail.defaultActionKind ?? "move";
     const donors = getEligibleSinDonors(state, ruleset, profile.side, unitId);
-    this.lhpSinAlloc = reconcileSinDonorAllocation(
-      donors,
-      LEFT_HAND_PATH_SIN_COST,
-      {}
-    );
+    const lhpSeed = seedFrontlineSinQueue(donors, LEFT_HAND_PATH_SIN_COST);
+    this.lhpSinAlloc = lhpSeed.allocation;
+    this.lhpSinQueue = {
+      donorOrder: lhpSeed.donorOrder,
+      autoFilledCount: lhpSeed.autoFilledCount,
+    };
     this.lhpTourPreviewPoint = previewPoint
       ? { x: previewPoint.x, y: previewPoint.y }
       : null;
@@ -976,6 +1049,8 @@ export class ActivationBar {
     const profile = this.store.findUnitProfile(unitId);
     const mods = computeDashRollModifiers(state, ruleset, unitId);
     this.dashDiceMod = clampInt(mods.diceMod, MIN_DICE_MOD, MAX_DICE_MOD);
+    this.dashBlessSpent = 0;
+    this.dashBloodSpent = 0;
     this.dashLastRoll = null;
     if (profile) {
       const donors = getEligibleSinDonors(state, ruleset, profile.side, unitId);
@@ -1019,10 +1094,12 @@ export class ActivationBar {
     }
     if (profile) {
       const donors = getEligibleSinDonors(state, ruleset, profile.side, unitId);
-      this.spellSinAlloc = reconcileSinDonorAllocation(
-        donors,
-        this.spellSinCost
-      );
+      const seeded = seedFrontlineSinQueue(donors, this.spellSinCost);
+      this.spellSinAlloc = seeded.allocation;
+      this.spellSinQueue = {
+        donorOrder: seeded.donorOrder,
+        autoFilledCount: seeded.autoFilledCount,
+      };
     }
     this.openPopover = "spell";
     this.render();
@@ -1562,7 +1639,17 @@ export class ActivationBar {
     // 2. RISKY DASH POPOVER
     if (this.openPopover === "dash") {
       const mods = computeDashRollModifiers(state, ruleset, profile.id);
-      const pool = describeDicePool("action", this.dashDiceMod);
+      const uDash = state.units[profile.id];
+      const maxDashBless = uDash?.markers.blessing ?? 0;
+      const maxDashBlood = uDash?.markers.blood ?? 0;
+      if (this.dashBlessSpent > maxDashBless) this.dashBlessSpent = maxDashBless;
+      if (this.dashBloodSpent > maxDashBlood) this.dashBloodSpent = maxDashBlood;
+      const dashOdds = computeDashPromptOdds(state, ruleset, profile.id, {
+        manualDiceModOverride: this.dashDiceMod,
+        blessingSpent: this.dashBlessSpent,
+        bloodSpentByOpponent: this.dashBloodSpent,
+      });
+      const pool = describeDicePool("action", dashOdds.diceMod);
       const rosterFaction = state.rosters[profile.side].faction;
       const dashDist = computeDashMoveAllowance(
         profile,
@@ -1655,6 +1742,35 @@ export class ActivationBar {
         `
         : "";
 
+      const dashMarkerRowHtml =
+        maxDashBless > 0 || maxDashBlood > 0
+          ? `
+            <div class="assist-mod-row">
+              <span class="assist-mod-lbl">Markers</span>
+              <div class="stepper-inline" title="Spend Blessing Markers (+1D each)">
+                <span>✦</span>
+                <button type="button" id="act-dash-bless-dec" class="step-btn" ${
+                  this.dashBlessSpent <= 0 ? "disabled" : ""
+                }>−</button>
+                <strong>${this.dashBlessSpent}/${maxDashBless}</strong>
+                <button type="button" id="act-dash-bless-inc" class="step-btn" ${
+                  this.dashBlessSpent >= maxDashBless ? "disabled" : ""
+                }>+</button>
+              </div>
+              <div class="stepper-inline" title="Opponent spends Blood Markers (−1D each)">
+                <span>🩸</span>
+                <button type="button" id="act-dash-blood-dec" class="step-btn" ${
+                  this.dashBloodSpent <= 0 ? "disabled" : ""
+                }>−</button>
+                <strong>${this.dashBloodSpent}/${maxDashBlood}</strong>
+                <button type="button" id="act-dash-blood-inc" class="step-btn" ${
+                  this.dashBloodSpent >= maxDashBlood ? "disabled" : ""
+                }>+</button>
+              </div>
+            </div>
+          `
+          : "";
+
       return `
         <div class="act-sub-popover">
           <div class="act-pop-head draggable-handle">
@@ -1670,6 +1786,11 @@ export class ActivationBar {
             </div>
           </div>
           ${badgesHtml}
+          <div class="assist-odds-row">
+            <span class="assist-odds-pill is-action" data-dash-odds>🎲 ${
+              dashOdds.diceMod > 0 ? `+${dashOdds.diceMod}D` : `${dashOdds.diceMod}D`
+            } • Pass ${dashOdds.passPct} • Crit ${dashOdds.critPct}</span>
+          </div>
           <div class="assist-mod-row">
             <span class="assist-mod-lbl">Risky 2D6 (${
               ruleset.dice.successTarget
@@ -1679,20 +1800,21 @@ export class ActivationBar {
                 this.dashDiceMod <= MIN_DICE_MOD ? "disabled" : ""
               }>−</button>
               <strong class="dice-mod-readout ${
-                this.dashDiceMod > 0
+                dashOdds.diceMod > 0
                   ? "mod-pos"
-                  : this.dashDiceMod < 0
+                  : dashOdds.diceMod < 0
                   ? "mod-neg"
                   : ""
-              }">${formatSignedInt(this.dashDiceMod)} DICE</strong>
+              }">${formatSignedInt(dashOdds.diceMod)} DICE</strong>
               <button type="button" id="act-dash-mod-inc" class="step-btn" ${
                 this.dashDiceMod >= MAX_DICE_MOD ? "disabled" : ""
               }>+</button>
             </div>
             <button type="button" id="act-dash-roll" class="action-btn dice-roll-btn compact-btn">
-              🎲 Roll Risky Dash (${pool.poolSize}D6)
+              🎲 Roll Risky Dash (${pool.poolSize}D6 • ${dashOdds.passPct})
             </button>
           </div>
+          ${dashMarkerRowHtml}
           ${acediaHtml}
           ${lastRollHtml}
         </div>
@@ -1833,11 +1955,18 @@ export class ActivationBar {
         profile.id
       );
       const totalSinPool = sinDonors.reduce((s, d) => s + d.sinCount, 0);
-      this.spellSinAlloc = clampManualSinAllocation(
+      const spellRec = reconcileSinDonorQueue(
         sinDonors,
         this.spellSinCost,
-        this.spellSinAlloc
+        this.spellSinAlloc,
+        this.spellSinQueue.donorOrder,
+        this.spellSinQueue.autoFilledCount
       );
+      this.spellSinAlloc = spellRec.allocation;
+      this.spellSinQueue = {
+        donorOrder: spellRec.donorOrder,
+        autoFilledCount: spellRec.autoFilledCount,
+      };
       const spellSinReady = isSinAllocationComplete(
         sinDonors,
         this.spellSinCost,
@@ -1885,6 +2014,8 @@ export class ActivationBar {
               maxSinCost: spellSinBounds.maxSinCost,
               sinCostStep: spellSinBounds.sinCostStep,
               allocation: this.spellSinAlloc,
+              donorOrder: this.spellSinQueue.donorOrder,
+              autoFilledCount: this.spellSinQueue.autoFilledCount,
             })
           : "";
 
@@ -2260,10 +2391,15 @@ export class ActivationBar {
         const tailDist = stagedEval
           ? stagedEval.effectiveMoveDist.toFixed(1)
           : "—";
+        const stagedDashOdds = computeDashPromptOdds(state, ruleset, profile.id);
         stripParts.push(`
           <div class="act-staged-move-bar awaiting-dash">
             <span>📍 <strong>Dash Tail (${tailDist}")</strong> — Roll Dash to unlock 1-click confirm</span>
-            <button type="button" id="act-staged-roll-dash" class="mini-btn primary-mini" title="Open Risky Dash roll at current safe position">💨 Roll Dash (Risky)</button>
+            <button type="button" id="act-staged-roll-dash" class="mini-btn primary-mini" title="Open Risky Dash roll (${formatSignedInt(
+              stagedDashOdds.diceMod
+            )}D • Pass ${stagedDashOdds.passPct}) at current safe position">💨 Roll Dash (Risky ${
+              stagedDashOdds.passPct
+            })</button>
             <button type="button" id="act-staged-cancel" class="mini-btn" title="Clear parked Dash tail (Esc)">✕ Cancel Move</button>
           </div>
         `);
@@ -2363,11 +2499,18 @@ export class ActivationBar {
       ) {
         this.lhpActionKind = "dash";
       }
-      this.lhpSinAlloc = clampManualSinAllocation(
+      const lhpRec = reconcileSinDonorQueue(
         lhpSinDonors,
         LEFT_HAND_PATH_SIN_COST,
-        this.lhpSinAlloc
+        this.lhpSinAlloc,
+        this.lhpSinQueue.donorOrder,
+        this.lhpSinQueue.autoFilledCount
       );
+      this.lhpSinAlloc = lhpRec.allocation;
+      this.lhpSinQueue = {
+        donorOrder: lhpRec.donorOrder,
+        autoFilledCount: lhpRec.autoFilledCount,
+      };
       const useDash = this.lhpActionKind === "dash";
       const preSpent = useDash
         ? lhpAvail.preTeleportDashSpent
@@ -2430,16 +2573,23 @@ export class ActivationBar {
             donors: lhpSinDonors,
             cost: LEFT_HAND_PATH_SIN_COST,
             allocation: this.lhpSinAlloc,
+            donorOrder: this.lhpSinQueue.donorOrder,
+            autoFilledCount: this.lhpSinQueue.autoFilledCount,
             label: "Pay 2 Sin",
             compact: true,
           })}
         </div>
       `);
     } else if (lhpAvail.hasSpell && lhpAvail.needsDashRollHint && lhpAvail.canAffordSin) {
+      const lhpDashOdds = computeDashPromptOdds(state, ruleset, profile.id);
       stripParts.push(`
         <div class="act-lhp-hint-row">
           <span>🌀 Left-Hand Path: Move spent — roll <strong>Dash (Risky)</strong> to unlock Dash teleporting</span>
-          <button type="button" id="act-lhp-roll-dash" class="mini-btn primary-mini">💨 Roll Dash (Risky)</button>
+          <button type="button" id="act-lhp-roll-dash" class="mini-btn primary-mini" title="Open Risky Dash roll (${formatSignedInt(
+            lhpDashOdds.diceMod
+          )}D • Pass ${lhpDashOdds.passPct})">💨 Roll Dash (Risky ${
+            lhpDashOdds.passPct
+          })</button>
         </div>
       `);
     }
@@ -2665,6 +2815,13 @@ export class ActivationBar {
       ),
     });
 
+    const dashBtnOdds = computeDashPromptOdds(state, ruleset, profile.id);
+    const dashBtnTooltip = act.dashPassed
+      ? `Dash Passed! Drag up to ${remDash}" remaining`
+      : `Risky 7+ Action Roll (${formatSignedInt(dashBtnOdds.diceMod)}D • Pass ${dashBtnOdds.passPct}${
+          dashBtnOdds.badges.length > 0 ? ` • ${dashBtnOdds.badges.join(", ")}` : ""
+        }) — Failure ends Activation immediately!`;
+
     const showSpellBtn = shouldShowActivationSpellButton(econ);
     const spellBtnHtml = showSpellBtn
       ? `
@@ -2858,12 +3015,10 @@ export class ActivationBar {
             title="${escapeHtml(
               pendingSpecialGateReason ??
                 econ.dashStatus.reason ??
-                (act.dashPassed
-                  ? `Dash Passed! Drag up to ${remDash}" remaining`
-                  : "Risky 7+ Action Roll — Failure ends Activation immediately!")
+                dashBtnTooltip
             )}"
           >
-            💨 Dash ${act.dashPassed ? `${remDash}"` : "(Risky)"}
+            💨 Dash ${act.dashPassed ? `${remDash}"` : `(Risky ${dashBtnOdds.passPct})`}
           </button>
 
           <div class="act-sep"></div>
@@ -3353,8 +3508,11 @@ export class ActivationBar {
         donors: lhpDonors,
         cost: LEFT_HAND_PATH_SIN_COST,
         currentAllocation: this.lhpSinAlloc,
-        onChange: (next) => {
+        donorOrder: this.lhpSinQueue.donorOrder,
+        autoFilledCount: this.lhpSinQueue.autoFilledCount,
+        onChange: (next, _newCost, nextQueue) => {
           this.lhpSinAlloc = next;
+          if (nextQueue) this.lhpSinQueue = nextQueue;
           this.render();
         },
       });
@@ -3721,6 +3879,33 @@ export class ActivationBar {
           this.render();
         });
 
+      this.rootEl
+        .querySelector<HTMLButtonElement>("#act-dash-bless-dec")
+        ?.addEventListener("click", () => {
+          this.dashBlessSpent = Math.max(0, this.dashBlessSpent - 1);
+          this.render();
+        });
+      this.rootEl
+        .querySelector<HTMLButtonElement>("#act-dash-bless-inc")
+        ?.addEventListener("click", () => {
+          const maxB = state.units[profile.id]?.markers.blessing ?? 0;
+          this.dashBlessSpent = Math.min(maxB, this.dashBlessSpent + 1);
+          this.render();
+        });
+      this.rootEl
+        .querySelector<HTMLButtonElement>("#act-dash-blood-dec")
+        ?.addEventListener("click", () => {
+          this.dashBloodSpent = Math.max(0, this.dashBloodSpent - 1);
+          this.render();
+        });
+      this.rootEl
+        .querySelector<HTMLButtonElement>("#act-dash-blood-inc")
+        ?.addEventListener("click", () => {
+          const maxBl = state.units[profile.id]?.markers.blood ?? 0;
+          this.dashBloodSpent = Math.min(maxBl, this.dashBloodSpent + 1);
+          this.render();
+        });
+
       const dashSinDonors = getEligibleSinDonors(
         state,
         ruleset,
@@ -3786,15 +3971,66 @@ export class ActivationBar {
       this.rootEl
         .querySelector<HTMLButtonElement>("#act-dash-roll")
         ?.addEventListener("click", () => {
+          const uNowDash = this.store.getState().units[profile.id];
+          const spendBless = Math.max(
+            0,
+            Math.min(uNowDash?.markers.blessing ?? 0, this.dashBlessSpent)
+          );
+          const spendBlood = Math.max(
+            0,
+            Math.min(uNowDash?.markers.blood ?? 0, this.dashBloodSpent)
+          );
+          const effectiveDashMod = clampInt(
+            this.dashDiceMod + spendBless - spendBlood,
+            MIN_DICE_MOD,
+            MAX_DICE_MOD
+          );
+          if (spendBless > 0) {
+            this.store.adjustUnitMarker(profile.id, "blessing", -spendBless);
+          }
+          if (spendBlood > 0) {
+            this.store.adjustUnitMarker(profile.id, "blood", -spendBlood);
+          }
+          this.dashBlessSpent = 0;
+          this.dashBloodSpent = 0;
+
           const entry = rollDicePool({
             rulesetDice: ruleset.dice,
             mode: "action",
-            diceMod: this.dashDiceMod,
+            diceMod: effectiveDashMod,
             turn: state.turn,
             actorLabel: `[${profile.code}] ${profile.name} (Risky Dash)`,
           });
           this.dashLastRoll = entry;
           this.store.recordRoll(entry);
+
+          const dashCbtEntry: CombatLogEntry = {
+            id: `dash_${state.turn}_${(this.store.getState().combatLog?.length ?? 0) + 1}`,
+            timestamp: Date.now(),
+            turn: state.turn,
+            kind: "spell",
+            attackerId: profile.id,
+            attackerLabel: `[${profile.code}] ${profile.name}`,
+            weaponOrSpellLabel: "💨 Risky Dash",
+            targetLabel: `[${profile.code}] ${profile.name}`,
+            actionPoolDesc: `${formatSignedInt(entry.diceMod)}D`,
+            actionDice: entry.allDice,
+            actionTotal: entry.total,
+            actionOutcome:
+              entry.outcome === "CRITICAL"
+                ? "CRITICAL"
+                : entry.outcome === "SUCCESS"
+                ? "SUCCESS"
+                : "FAIL",
+            targets: [],
+            activationEndedReason: entry.outcome === "FAIL" ? "Failed Risky Dash" : null,
+          };
+          this.store.applyMatchStateMutation(
+            (draft) => {
+              draft.combatLog = [dashCbtEntry, ...(draft.combatLog ?? [])].slice(0, 40);
+            },
+            { commit: false }
+          );
 
           const rosterFaction = state.rosters[profile.side].faction;
           const dashAllow = computeDashMoveAllowance(
@@ -3815,7 +4051,7 @@ export class ActivationBar {
               activeDragMode: "idle",
             });
             this.callbacks.onToast(
-              `[${profile.code}] FAILED Risky Dash (${entry.total}) — Activation Ended!`,
+              `⚠ [${profile.code}] failed Risky Dash (${entry.total} on 2D6 — Activation ends)`,
               "error"
             );
           } else {
@@ -3894,11 +4130,15 @@ export class ActivationBar {
         maxSinCost: spellSinBounds.maxSinCost,
         sinCostStep: spellSinBounds.sinCostStep,
         currentAllocation: this.spellSinAlloc,
-        onAutoBumpRequiredCost: (newCost) => {
+        donorOrder: this.spellSinQueue.donorOrder,
+        autoFilledCount: this.spellSinQueue.autoFilledCount,
+        onAutoBumpRequiredCost: (newCost, _alloc, nextQueue) => {
           this.spellSinCost = Math.min(6, Math.max(0, newCost));
+          if (nextQueue) this.spellSinQueue = nextQueue;
         },
-        onChange: (next) => {
+        onChange: (next, _newCost, nextQueue) => {
           this.spellSinAlloc = next;
+          if (nextQueue) this.spellSinQueue = nextQueue;
           this.render();
         },
       });
@@ -3923,10 +4163,15 @@ export class ActivationBar {
           ) {
             this.spellSinCost = 1;
           }
-          this.spellSinAlloc = seedFrontlineSinAllocation(
+          const seeded = seedFrontlineSinQueue(
             spellSinDonors,
             this.spellSinCost
           );
+          this.spellSinAlloc = seeded.allocation;
+          this.spellSinQueue = {
+            donorOrder: seeded.donorOrder,
+            autoFilledCount: seeded.autoFilledCount,
+          };
           this.render();
         });
 
@@ -3940,11 +4185,18 @@ export class ActivationBar {
         .querySelector<HTMLButtonElement>("#act-spell-cost-dec")
         ?.addEventListener("click", () => {
           this.spellSinCost = Math.max(0, this.spellSinCost - 1);
-          this.spellSinAlloc = clampManualSinAllocation(
+          const rec = reconcileSinDonorQueue(
             spellSinDonors,
             this.spellSinCost,
-            this.spellSinAlloc
+            this.spellSinAlloc,
+            this.spellSinQueue.donorOrder,
+            this.spellSinQueue.autoFilledCount
           );
+          this.spellSinAlloc = rec.allocation;
+          this.spellSinQueue = {
+            donorOrder: rec.donorOrder,
+            autoFilledCount: rec.autoFilledCount,
+          };
           this.render();
         });
 
@@ -3954,12 +4206,19 @@ export class ActivationBar {
           const prev = this.spellSinCost;
           this.spellSinCost = Math.min(6, this.spellSinCost + 1);
           const delta = Math.max(0, this.spellSinCost - prev);
-          this.spellSinAlloc = topUpDeltaSinAllocation(
+          const topped = topUpDeltaSinQueue(
             spellSinDonors,
             this.spellSinAlloc,
             delta,
-            this.spellSinCost
+            this.spellSinCost,
+            this.spellSinQueue.donorOrder,
+            this.spellSinQueue.autoFilledCount
           );
+          this.spellSinAlloc = topped.allocation;
+          this.spellSinQueue = {
+            donorOrder: topped.donorOrder,
+            autoFilledCount: topped.autoFilledCount,
+          };
           this.render();
         });
 
@@ -4187,7 +4446,7 @@ export class ActivationBar {
     if (this.lastReactionIdForSin !== prompt.reactionId) {
       this.lastReactionIdForSin = prompt.reactionId;
       this.reactionSerpentTier = 2;
-      this.reactionSinAlloc = reconcileSinDonorAllocation(
+      const rxSeed = seedFrontlineSinQueue(
         rxDonors,
         prompt.kind === "too_proud_to_fall"
           ? 2
@@ -4195,6 +4454,11 @@ export class ActivationBar {
           ? 3
           : 2
       );
+      this.reactionSinAlloc = rxSeed.allocation;
+      this.reactionSinQueue = {
+        donorOrder: rxSeed.donorOrder,
+        autoFilledCount: rxSeed.autoFilledCount,
+      };
     }
     const effectiveRxSinCost =
       prompt.kind === "serpent_moon_defense"
@@ -4204,11 +4468,18 @@ export class ActivationBar {
           )
         : sinReactionCost;
     if (effectiveRxSinCost > 0) {
-      this.reactionSinAlloc = clampManualSinAllocation(
+      const rxRec = reconcileSinDonorQueue(
         rxDonors,
         effectiveRxSinCost,
-        this.reactionSinAlloc
+        this.reactionSinAlloc,
+        this.reactionSinQueue.donorOrder,
+        this.reactionSinQueue.autoFilledCount
       );
+      this.reactionSinAlloc = rxRec.allocation;
+      this.reactionSinQueue = {
+        donorOrder: rxRec.donorOrder,
+        autoFilledCount: rxRec.autoFilledCount,
+      };
     }
     const rxSinChipsHtml =
       effectiveRxSinCost > 0 && rxDonors.length > 0
@@ -4217,6 +4488,8 @@ export class ActivationBar {
             donors: rxDonors,
             cost: effectiveRxSinCost,
             allocation: this.reactionSinAlloc,
+            donorOrder: this.reactionSinQueue.donorOrder,
+            autoFilledCount: this.reactionSinQueue.autoFilledCount,
             label: "Sin Donors",
             compact: true,
           })
@@ -4305,8 +4578,11 @@ export class ActivationBar {
         donors: rxDonors,
         cost: effectiveRxSinCost,
         currentAllocation: this.reactionSinAlloc,
-        onChange: (next) => {
+        donorOrder: this.reactionSinQueue.donorOrder,
+        autoFilledCount: this.reactionSinQueue.autoFilledCount,
+        onChange: (next, _newCost, nextQueue) => {
           this.reactionSinAlloc = next;
+          if (nextQueue) this.reactionSinQueue = nextQueue;
           this.render();
         },
       });

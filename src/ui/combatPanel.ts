@@ -36,6 +36,7 @@ import {
   filterCombatActionsForMenuGroup,
   getBlackGrailBloodbathDiscount,
   getEligibleSinDonors,
+  getEngagedOpposingUnits,
   getOpponentSpendableSuccessRollMax,
   getPendingSpecialChoice,
   getTargetInjuryMarkerPool,
@@ -56,17 +57,23 @@ import {
   type UnitSpecialActionKey,
   type UnitSpecialActionOption,
 } from "../rulesets/v1_0";
-import type { ToastTone } from "./rightSidebar";
+import {
+  formatCompactActionRollSummary,
+  formatCompactInjuryRollSummary,
+  type ToastTone,
+} from "./rightSidebar";
 import { makeDraggable, type DraggableController } from "./draggable";
 import {
   bindSinDonorChipEvents,
   clampManualSinAllocation,
   getTotalSinAllocated,
   isSinAllocationComplete,
+  reconcileSinDonorQueue,
   renderSinDonorChipsHtml,
-  seedFrontlineSinAllocation,
+  seedFrontlineSinQueue,
   stripTrailingSinCostSuffix,
-  topUpDeltaSinAllocation,
+  topUpDeltaSinQueue,
+  type SinDonorQueueState,
 } from "./sinDonorChips";
 
 function escapeHtml(raw: string): string {
@@ -296,10 +303,13 @@ export class CombatPanel {
   private toggles: CombatAttackToggles = {};
   private perTargetModifiers: Record<string, PerTargetInjuryModifiers> = {};
   private attackerSinAlloc: Record<string, number> = {};
+  private attackerSinQueue: SinDonorQueueState = { donorOrder: [], autoFilledCount: 0 };
   private attackerSinSeeded = false;
   private defenderSerpentSinAlloc: Record<string, number> = {};
+  private defenderSerpentSinQueue: SinDonorQueueState = { donorOrder: [], autoFilledCount: 0 };
   private defenderSerpentSinSeeded = false;
   private defenderOracleSinAlloc: Record<string, number> = {};
+  private defenderOracleSinQueue: SinDonorQueueState = { donorOrder: [], autoFilledCount: 0 };
   private defenderOracleSinSeeded = false;
   private scatterAngleDeg = 0;
   private mortalSufferingCount = 0;
@@ -600,12 +610,16 @@ export class CombatPanel {
 
     this.resetTogglesForNewAction();
     if (opts?.sinDeductions && opts.sinDeductions.length > 0) {
+      const order: string[] = [];
       for (const d of opts.sinDeductions) {
-        if (d.amount > 0) {
+        const amt = Math.round(d.amount);
+        if (amt > 0) {
           this.attackerSinAlloc[d.unitId] =
-            (this.attackerSinAlloc[d.unitId] ?? 0) + Math.round(d.amount);
+            (this.attackerSinAlloc[d.unitId] ?? 0) + amt;
+          for (let i = 0; i < amt; i++) order.push(d.unitId);
         }
       }
+      this.attackerSinQueue = { donorOrder: order, autoFilledCount: 0 };
       this.attackerSinSeeded = true;
     }
     this.store.dismissUnpinnedLoS();
@@ -715,6 +729,9 @@ export class CombatPanel {
     if (lowMode === "full_auto" && chosen.canAutocannonFullAuto) {
       this.toggles.useAutocannonFullAuto = true;
     }
+    if ((lowMode === "crushing" || lowMode === "swinging") && chosen.isTenderiserMaul) {
+      this.toggles.tenderiserMaulMode = lowMode;
+    }
 
     const attackerProf = this.store.findUnitProfile(opts.actorId);
     const sinCost = chosen.sinCostFixed ?? 0;
@@ -726,7 +743,12 @@ export class CombatPanel {
         attackerProf.side,
         opts.actorId
       );
-      this.attackerSinAlloc = seedFrontlineSinAllocation(donors, sinCost);
+      const seeded = seedFrontlineSinQueue(donors, sinCost);
+      this.attackerSinAlloc = seeded.allocation;
+      this.attackerSinQueue = {
+        donorOrder: seeded.donorOrder,
+        autoFilledCount: seeded.autoFilledCount,
+      };
       this.attackerSinSeeded = true;
       sinDeductions = sinAllocationMapToDeductions(donors, this.attackerSinAlloc);
     }
@@ -745,6 +767,8 @@ export class CombatPanel {
     const subTotal =
       chosen.canAutocannonFullAuto && this.toggles.useAutocannonFullAuto
         ? 5
+        : chosen.isTenderiserMaul && this.toggles.tenderiserMaulMode === "swinging"
+        ? Math.max(1, getEngagedOpposingUnits(state, ruleset, opts.actorId).length)
         : chosen.subAttackCount;
 
     this.store.dismissUnpinnedLoS();
@@ -842,10 +866,13 @@ export class CombatPanel {
     this.activeDeckUnitId = null;
     this.lastAffectedTargetIds = [];
     this.attackerSinAlloc = {};
+    this.attackerSinQueue = { donorOrder: [], autoFilledCount: 0 };
     this.attackerSinSeeded = false;
     this.defenderSerpentSinAlloc = {};
+    this.defenderSerpentSinQueue = { donorOrder: [], autoFilledCount: 0 };
     this.defenderSerpentSinSeeded = false;
     this.defenderOracleSinAlloc = {};
+    this.defenderOracleSinQueue = { donorOrder: [], autoFilledCount: 0 };
     this.defenderOracleSinSeeded = false;
     this.scatterAngleDeg = 0;
     this.mortalSufferingCount = 0;
@@ -1309,7 +1336,7 @@ export class CombatPanel {
       picked.unitId !== ct.attackerId
     ) {
       // Clicking a non-target-side unit exits Targeting Mode cleanly instead of locking selection
-      if (attackerProfile && pickedProfile) {
+      if (attackerProfile && pickedProfile && !action.isNecroticGaze) {
         const isSameSide = pickedProfile.side === attackerProfile.side;
         const targetsFriendlyOnly = action.actionMode === "torture";
         const isWrongSideTarget = targetsFriendlyOnly ? !isSameSide : isSameSide;
@@ -1372,6 +1399,8 @@ export class CombatPanel {
         ? 2
         : action.canAutocannonFullAuto && this.toggles.useAutocannonFullAuto
         ? 5
+        : action.isTenderiserMaul && this.toggles.tenderiserMaulMode === "swinging"
+        ? Math.max(1, getEngagedOpposingUnits(state, ruleset, ct.attackerId).length)
         : ct.subAttackTotal ?? action.subAttackCount;
 
     const manualRedirectDie = this.showManualDiceInputs
@@ -1650,11 +1679,14 @@ export class CombatPanel {
     if (!plan.nextSubAttackRecommended) {
       this.toggles.useBloodMagic = false;
       this.attackerSinAlloc = {};
+      this.attackerSinQueue = { donorOrder: [], autoFilledCount: 0 };
       this.attackerSinSeeded = false;
     }
     this.defenderSerpentSinAlloc = {};
+    this.defenderSerpentSinQueue = { donorOrder: [], autoFilledCount: 0 };
     this.defenderSerpentSinSeeded = false;
     this.defenderOracleSinAlloc = {};
+    this.defenderOracleSinQueue = { donorOrder: [], autoFilledCount: 0 };
     this.defenderOracleSinSeeded = false;
     this.toggles.useBloodbath = false;
     this.toggles.extraBloodDiceSpent = 0;
@@ -1662,10 +1694,16 @@ export class CombatPanel {
     this.perTargetModifiers = {};
     this.oracleBeastCloakUsed = false;
 
-    // Build crisp toast summary
+    // Build crisp toast summary with distinct Orange (normal fail) vs Red (risky fail) tones
+    const isActionFail =
+      plan.actionRoll?.outcome === "FAIL" ||
+      plan.actionRoll?.outcome === "FUMBLE";
+    const isRiskyEndedFail =
+      isActionFail && Boolean(plan.endsAttackerActivationReason);
+    const subTag = subTotal > 1 ? ` [${subIdx}/${subTotal}]` : "";
     const tgtSummary =
       plan.targetInjuries.length === 0
-        ? plan.actionRoll?.outcome === "FAIL"
+        ? isActionFail
           ? "Missed!"
           : "Applied!"
         : plan.targetInjuries
@@ -1679,16 +1717,31 @@ export class CombatPanel {
             )
             .join(", ");
 
-    this.callbacks.onToast(
-      `${action.shortLabel}${
-        subTotal > 1 ? ` [${subIdx}/${subTotal}]` : ""
-      }: ${plan.actionRoll?.outcome ?? "CAST"} → ${tgtSummary}${
+    let toastMsg: string;
+    let toastTone: ToastTone;
+    if (isRiskyEndedFail) {
+      toastTone = "error";
+      const rollTotal = plan.actionRoll?.keptSum ?? 0;
+      toastMsg = `⚠ ${action.shortLabel}${subTag}: Failed Risky Roll (${rollTotal} on 2D6 — ${plan.endsAttackerActivationReason} — Activation ends)`;
+    } else if (isActionFail) {
+      toastTone = "warn";
+      const rollTotal = plan.actionRoll?.keptSum ?? 0;
+      toastMsg =
+        plan.targetInjuries.length === 0
+          ? `${action.shortLabel}${subTag}: Missed (${rollTotal} on 2D6 — Activation continues)`
+          : `${action.shortLabel}${subTag}: Missed (${rollTotal} on 2D6) → ${tgtSummary}`;
+    } else {
+      toastTone = "success";
+      toastMsg = `${action.shortLabel}${subTag}: ${
+        plan.actionRoll?.outcome ?? "CAST"
+      } → ${tgtSummary}${
         plan.endsAttackerActivationReason
           ? ` (${plan.endsAttackerActivationReason} — Activation Ended)`
           : ""
-      }`,
-      plan.actionRoll?.outcome === "FAIL" ? "info" : "success"
-    );
+      }`;
+    }
+
+    this.callbacks.onToast(toastMsg, toastTone);
     this.callbacks.onActionResolved?.();
 
     // Fix #10: If multi-attack sequence has more sub-attacks (AUTOMATIC / CLEAVE), keep targeting open for sub-attack + 1!
@@ -1763,6 +1816,13 @@ export class CombatPanel {
     this.hudLogEl.classList.remove("hidden");
     const latest = entries[0];
 
+    const latestBreakdown = formatCompactActionRollSummary({
+      outcome: latest.actionOutcome,
+      total: latest.actionTotal,
+      allDice: latest.actionDice,
+      poolDesc: latest.actionPoolDesc,
+    });
+
     const listHtml = this.hudLogExpanded
       ? `
         <div class="cbt-hud-list">
@@ -1773,13 +1833,26 @@ export class CombatPanel {
                 e.subAttackTotal && e.subAttackTotal > 1
                   ? ` [${e.subAttackIndex}/${e.subAttackTotal}]`
                   : "";
+              const actBreakdown = formatCompactActionRollSummary({
+                outcome: e.actionOutcome,
+                total: e.actionTotal,
+                allDice: e.actionDice,
+                poolDesc: e.actionPoolDesc,
+              });
               const tgts =
                 e.targets.length === 0
                   ? `<span class="rs-micro-hint">${escapeHtml(
-                      e.actionOutcome ?? "MISS"
+                      actBreakdown || (e.actionOutcome ?? "MISS")
                     )}</span>`
                   : e.targets
                       .map((t) => {
+                        const injBreakdown = formatCompactInjuryRollSummary({
+                          total: t.injuryTotal,
+                          allDice: t.injuryDice,
+                          poolDesc: t.injuryPoolDesc,
+                          flatMod: t.injuryFlatMod,
+                        });
+                        const injTag = injBreakdown ? ` — ${injBreakdown}` : "";
                         const ledgeTag = t.ledgeCheck
                           ? t.ledgeCheck.passed
                             ? " [Ledge Held]"
@@ -1794,7 +1867,9 @@ export class CombatPanel {
                           t.outcomeLabel
                         )}</strong>${
                           t.bloodPlaced > 0 ? ` +${t.bloodPlaced}🩸` : ""
-                        }${escapeHtml(ledgeTag)}${escapeHtml(pullTag)}</span>`;
+                        }${escapeHtml(injTag)}${escapeHtml(ledgeTag)}${escapeHtml(
+                          pullTag
+                        )}</span>`;
                       })
                       .join(" • ");
               return `
@@ -1806,7 +1881,7 @@ export class CombatPanel {
                 sub
               )}</span>
                     <span class="cbt-hud-out">${escapeHtml(
-                      e.actionOutcome ?? ""
+                      actBreakdown || (e.actionOutcome ?? "")
                     )}</span>
                   </div>
                   <div class="cbt-hud-item-sub">→ ${escapeHtml(
@@ -1826,7 +1901,9 @@ export class CombatPanel {
         <button type="button" id="cbt-hud-toggle" class="cbt-hud-pill" title="Toggle Combat Log">
           <span>⚔ Combat Log (${entries.length}): <strong>${escapeHtml(
       latest.weaponOrSpellLabel
-    )}</strong> → ${escapeHtml(latest.actionOutcome ?? "OK")}</span>
+    )}</strong> → ${escapeHtml(
+      latestBreakdown || (latest.actionOutcome ?? "OK")
+    )}</span>
           <span>${this.hudLogExpanded ? "▴" : "▾"}</span>
         </button>
         <button type="button" class="mini-btn drag-reset-btn" data-drag-reset title="Reset Combat Log position">↺</button>
@@ -1876,8 +1953,11 @@ export class CombatPanel {
       this.activeDeckUnitId = null;
       this.lastAffectedTargetIds = [];
       this.attackerSinSeeded = false;
+      this.attackerSinQueue = { donorOrder: [], autoFilledCount: 0 };
       this.defenderSerpentSinSeeded = false;
+      this.defenderSerpentSinQueue = { donorOrder: [], autoFilledCount: 0 };
       this.defenderOracleSinSeeded = false;
+      this.defenderOracleSinQueue = { donorOrder: [], autoFilledCount: 0 };
       return;
     }
 
@@ -1921,7 +2001,9 @@ export class CombatPanel {
         p.id !== ct.attackerId &&
         state.units[p.id] &&
         !isUnitNonBlocking(state.units[p.id], ruleset.statusFlags) &&
-        (action.actionMode === "torture"
+        (action.isNecroticGaze
+          ? true
+          : action.actionMode === "torture"
           ? p.side === attacker.side
           : p.side !== attacker.side)
     );
@@ -1944,6 +2026,7 @@ export class CombatPanel {
             previousTargetId: ct.previousTargetId ?? null,
             lockedSameTargetId: ct.lockedSameTargetId ?? null,
           },
+          subAttackIndex: ct.subAttackIndex ?? 1,
         });
 
     const affectedTargetRows: AffectedTargetInjuryPreview[] = preview
@@ -2148,6 +2231,8 @@ export class CombatPanel {
         ? 2
         : action.canAutocannonFullAuto && this.toggles.useAutocannonFullAuto
         ? 5
+        : action.isTenderiserMaul && this.toggles.tenderiserMaulMode === "swinging"
+        ? Math.max(1, getEngagedOpposingUnits(state, ruleset, ct.attackerId).length)
         : ct.subAttackTotal ?? action.subAttackCount;
     const subIdx = ct.subAttackIndex ?? 1;
 
@@ -2369,20 +2454,33 @@ export class CombatPanel {
       spellMaxSinCost + activeBlackHeartSin + activeBloodMagicSin;
     if (totalAttackerSinCost > 0) {
       if (!this.attackerSinSeeded) {
-        this.attackerSinAlloc = seedFrontlineSinAllocation(
+        const seeded = seedFrontlineSinQueue(
           attackerSinDonors,
           totalAttackerSinCost
         );
+        this.attackerSinAlloc = seeded.allocation;
+        this.attackerSinQueue = {
+          donorOrder: seeded.donorOrder,
+          autoFilledCount: seeded.autoFilledCount,
+        };
         this.attackerSinSeeded = true;
       } else {
-        this.attackerSinAlloc = clampManualSinAllocation(
+        const rec = reconcileSinDonorQueue(
           attackerSinDonors,
           totalAttackerSinCost,
-          this.attackerSinAlloc
+          this.attackerSinAlloc,
+          this.attackerSinQueue.donorOrder,
+          this.attackerSinQueue.autoFilledCount
         );
+        this.attackerSinAlloc = rec.allocation;
+        this.attackerSinQueue = {
+          donorOrder: rec.donorOrder,
+          autoFilledCount: rec.autoFilledCount,
+        };
       }
     } else {
       this.attackerSinAlloc = {};
+      this.attackerSinQueue = { donorOrder: [], autoFilledCount: 0 };
       this.attackerSinSeeded = false;
     }
 
@@ -2426,6 +2524,8 @@ export class CombatPanel {
             maxSinCost: maxAttackerSinCost,
             sinCostStep: 1,
             allocation: this.attackerSinAlloc,
+            donorOrder: this.attackerSinQueue.donorOrder,
+            autoFilledCount: this.attackerSinQueue.autoFilledCount,
             label: attackerSinLabels.join(" + "),
             shortfallPrompt: attackerSinShortfallPrompt,
             compact: true,
@@ -2446,20 +2546,33 @@ export class CombatPanel {
     const activeSerpentSin = this.toggles.serpentMoonSinSpent ?? 0;
     if (activeSerpentSin > 0) {
       if (!this.defenderSerpentSinSeeded) {
-        this.defenderSerpentSinAlloc = seedFrontlineSinAllocation(
+        const seeded = seedFrontlineSinQueue(
           defenderSinDonors,
           activeSerpentSin
         );
+        this.defenderSerpentSinAlloc = seeded.allocation;
+        this.defenderSerpentSinQueue = {
+          donorOrder: seeded.donorOrder,
+          autoFilledCount: seeded.autoFilledCount,
+        };
         this.defenderSerpentSinSeeded = true;
       } else {
-        this.defenderSerpentSinAlloc = clampManualSinAllocation(
+        const rec = reconcileSinDonorQueue(
           defenderSinDonors,
           activeSerpentSin,
-          this.defenderSerpentSinAlloc
+          this.defenderSerpentSinAlloc,
+          this.defenderSerpentSinQueue.donorOrder,
+          this.defenderSerpentSinQueue.autoFilledCount
         );
+        this.defenderSerpentSinAlloc = rec.allocation;
+        this.defenderSerpentSinQueue = {
+          donorOrder: rec.donorOrder,
+          autoFilledCount: rec.autoFilledCount,
+        };
       }
     } else {
       this.defenderSerpentSinAlloc = {};
+      this.defenderSerpentSinQueue = { donorOrder: [], autoFilledCount: 0 };
       this.defenderSerpentSinSeeded = false;
     }
     const serpentSinReady =
@@ -2476,6 +2589,8 @@ export class CombatPanel {
             donors: defenderSinDonors,
             cost: activeSerpentSin,
             allocation: this.defenderSerpentSinAlloc,
+            donorOrder: this.defenderSerpentSinQueue.donorOrder,
+            autoFilledCount: this.defenderSerpentSinQueue.autoFilledCount,
             label: "Serpent Moon",
             compact: true,
           })
@@ -2486,20 +2601,30 @@ export class CombatPanel {
     );
     if (oracleCloakActiveNow) {
       if (!this.defenderOracleSinSeeded) {
-        this.defenderOracleSinAlloc = seedFrontlineSinAllocation(
-          defenderSinDonors,
-          3
-        );
+        const seeded = seedFrontlineSinQueue(defenderSinDonors, 3);
+        this.defenderOracleSinAlloc = seeded.allocation;
+        this.defenderOracleSinQueue = {
+          donorOrder: seeded.donorOrder,
+          autoFilledCount: seeded.autoFilledCount,
+        };
         this.defenderOracleSinSeeded = true;
       } else {
-        this.defenderOracleSinAlloc = clampManualSinAllocation(
+        const rec = reconcileSinDonorQueue(
           defenderSinDonors,
           3,
-          this.defenderOracleSinAlloc
+          this.defenderOracleSinAlloc,
+          this.defenderOracleSinQueue.donorOrder,
+          this.defenderOracleSinQueue.autoFilledCount
         );
+        this.defenderOracleSinAlloc = rec.allocation;
+        this.defenderOracleSinQueue = {
+          donorOrder: rec.donorOrder,
+          autoFilledCount: rec.autoFilledCount,
+        };
       }
     } else {
       this.defenderOracleSinAlloc = {};
+      this.defenderOracleSinQueue = { donorOrder: [], autoFilledCount: 0 };
       this.defenderOracleSinSeeded = false;
     }
     const oracleSinReady =
@@ -2515,6 +2640,8 @@ export class CombatPanel {
           donors: defenderSinDonors,
           cost: 3,
           allocation: this.defenderOracleSinAlloc,
+          donorOrder: this.defenderOracleSinQueue.donorOrder,
+          autoFilledCount: this.defenderOracleSinQueue.autoFilledCount,
           label: "Oracle Cloak",
           compact: true,
         })
@@ -2575,6 +2702,15 @@ export class CombatPanel {
                   "injury_dice"
                     ? "+2 INJURY DICE"
                     : "IGNORE ARMOUR"
+                }</button>`
+              : ""
+          }
+          ${
+            action.isTenderiserMaul
+              ? `<button type="button" class="mini-chip active" id="cbt-tog-maul" title="Mulch: switch between Crushing Blow (+2 INJURY MODIFIER single target) and Swinging Blow (+1 INJURY MODIFIER vs every enemy within 1&quot;)">🔨 Mulch: ${
+                  (this.toggles.tenderiserMaulMode ?? "crushing") === "crushing"
+                    ? "Crushing (+2 InjMod)"
+                    : 'Swinging (All ≤1")'
                 }</button>`
               : ""
           }
@@ -2926,6 +3062,13 @@ export class CombatPanel {
                   "injury_dice"
                     ? "+2 InjD"
                     : "Ign Arm"
+                }</button>`
+              : "",
+            action.isTenderiserMaul
+              ? `<button type="button" class="mini-chip active" id="cbt-tog-maul" title="Mulch: Crushing Blow (+2 InjMod) vs Swinging Blow (All ≤1&quot;)">🔨 ${
+                  (this.toggles.tenderiserMaulMode ?? "crushing") === "crushing"
+                    ? "Crushing (+2)"
+                    : 'Swinging (All ≤1")'
                 }</button>`
               : "",
             action.canExcruciate
@@ -3312,18 +3455,32 @@ export class CombatPanel {
           const nextRequired =
             nextTier + sinCtx.activeBlackHeartSin + sinCtx.activeBloodMagicSin;
           if (nextTier < prevTier) {
-            this.attackerSinAlloc = clampManualSinAllocation(
+            const rec = reconcileSinDonorQueue(
               sinCtx.attackerSinDonors,
               nextRequired,
-              this.attackerSinAlloc
+              this.attackerSinAlloc,
+              this.attackerSinQueue.donorOrder,
+              this.attackerSinQueue.autoFilledCount
             );
+            this.attackerSinAlloc = rec.allocation;
+            this.attackerSinQueue = {
+              donorOrder: rec.donorOrder,
+              autoFilledCount: rec.autoFilledCount,
+            };
           } else {
-            this.attackerSinAlloc = topUpDeltaSinAllocation(
+            const topped = topUpDeltaSinQueue(
               sinCtx.attackerSinDonors,
               this.attackerSinAlloc,
               nextTier - prevTier,
-              nextRequired
+              nextRequired,
+              this.attackerSinQueue.donorOrder,
+              this.attackerSinQueue.autoFilledCount
             );
+            this.attackerSinAlloc = topped.allocation;
+            this.attackerSinQueue = {
+              donorOrder: topped.donorOrder,
+              autoFilledCount: topped.autoFilledCount,
+            };
           }
           this.attackerSinSeeded = true;
           this.store.patchCombatTargeting({
@@ -3340,7 +3497,9 @@ export class CombatPanel {
         maxSinCost: sinCtx.maxAttackerSinCost,
         sinCostStep: 1,
         currentAllocation: this.attackerSinAlloc,
-        onAutoBumpRequiredCost: (newTotalCost, nextAlloc) => {
+        donorOrder: this.attackerSinQueue.donorOrder,
+        autoFilledCount: this.attackerSinQueue.autoFilledCount,
+        onAutoBumpRequiredCost: (newTotalCost, nextAlloc, nextQueue) => {
           const nextSpellTier = Math.max(
             1,
             Math.min(
@@ -3349,6 +3508,7 @@ export class CombatPanel {
             )
           );
           this.attackerSinAlloc = nextAlloc;
+          if (nextQueue) this.attackerSinQueue = nextQueue;
           this.attackerSinSeeded = true;
           if (action.isBurningInferno || action.isRainingBlood) {
             this.store.patchCombatTargeting({
@@ -3359,8 +3519,9 @@ export class CombatPanel {
             this.render();
           }
         },
-        onChange: (next, newCost) => {
+        onChange: (next, newCost, nextQueue) => {
           this.attackerSinAlloc = next;
+          if (nextQueue) this.attackerSinQueue = nextQueue;
           if (newCost === undefined || newCost === sinCtx.totalAttackerSinCost) {
             this.render();
           }
@@ -3373,8 +3534,11 @@ export class CombatPanel {
         donors: sinCtx.defenderSinDonors,
         cost: sinCtx.activeSerpentSin,
         currentAllocation: this.defenderSerpentSinAlloc,
-        onChange: (next) => {
+        donorOrder: this.defenderSerpentSinQueue.donorOrder,
+        autoFilledCount: this.defenderSerpentSinQueue.autoFilledCount,
+        onChange: (next, _newCost, nextQueue) => {
           this.defenderSerpentSinAlloc = next;
+          if (nextQueue) this.defenderSerpentSinQueue = nextQueue;
           this.render();
         },
       });
@@ -3385,8 +3549,11 @@ export class CombatPanel {
         donors: sinCtx.defenderSinDonors,
         cost: 3,
         currentAllocation: this.defenderOracleSinAlloc,
-        onChange: (next) => {
+        donorOrder: this.defenderOracleSinQueue.donorOrder,
+        autoFilledCount: this.defenderOracleSinQueue.autoFilledCount,
+        onChange: (next, _newCost, nextQueue) => {
           this.defenderOracleSinAlloc = next;
+          if (nextQueue) this.defenderOracleSinQueue = nextQueue;
           this.render();
         },
       });
@@ -3732,6 +3899,16 @@ export class CombatPanel {
       });
 
     this.panelEl
+      .querySelector<HTMLButtonElement>("#cbt-tog-maul")
+      ?.addEventListener("click", () => {
+        this.toggles.tenderiserMaulMode =
+          (this.toggles.tenderiserMaulMode ?? "crushing") === "crushing"
+            ? "swinging"
+            : "crushing";
+        this.render();
+      });
+
+    this.panelEl
       .querySelector<HTMLButtonElement>("#cbt-tog-excruciate")
       ?.addEventListener("click", () => {
         this.toggles.useExcruciate = !this.toggles.useExcruciate;
@@ -3763,25 +3940,44 @@ export class CombatPanel {
           sinCtx.activeBloodMagicSin;
         if (nextOn) {
           if (!this.attackerSinSeeded) {
-            this.attackerSinAlloc = seedFrontlineSinAllocation(
+            const seeded = seedFrontlineSinQueue(
               sinCtx.attackerSinDonors,
               nextTotal
             );
+            this.attackerSinAlloc = seeded.allocation;
+            this.attackerSinQueue = {
+              donorOrder: seeded.donorOrder,
+              autoFilledCount: seeded.autoFilledCount,
+            };
             this.attackerSinSeeded = true;
           } else {
-            this.attackerSinAlloc = topUpDeltaSinAllocation(
+            const topped = topUpDeltaSinQueue(
               sinCtx.attackerSinDonors,
               this.attackerSinAlloc,
               1,
-              nextTotal
+              nextTotal,
+              this.attackerSinQueue.donorOrder,
+              this.attackerSinQueue.autoFilledCount
             );
+            this.attackerSinAlloc = topped.allocation;
+            this.attackerSinQueue = {
+              donorOrder: topped.donorOrder,
+              autoFilledCount: topped.autoFilledCount,
+            };
           }
         } else {
-          this.attackerSinAlloc = clampManualSinAllocation(
+          const rec = reconcileSinDonorQueue(
             sinCtx.attackerSinDonors,
             nextTotal,
-            this.attackerSinAlloc
+            this.attackerSinAlloc,
+            this.attackerSinQueue.donorOrder,
+            this.attackerSinQueue.autoFilledCount
           );
+          this.attackerSinAlloc = rec.allocation;
+          this.attackerSinQueue = {
+            donorOrder: rec.donorOrder,
+            autoFilledCount: rec.autoFilledCount,
+          };
           if (nextTotal === 0) this.attackerSinSeeded = false;
         }
         this.render();
@@ -3798,25 +3994,44 @@ export class CombatPanel {
           (nextOn ? 1 : 0);
         if (nextOn) {
           if (!this.attackerSinSeeded) {
-            this.attackerSinAlloc = seedFrontlineSinAllocation(
+            const seeded = seedFrontlineSinQueue(
               sinCtx.attackerSinDonors,
               nextTotal
             );
+            this.attackerSinAlloc = seeded.allocation;
+            this.attackerSinQueue = {
+              donorOrder: seeded.donorOrder,
+              autoFilledCount: seeded.autoFilledCount,
+            };
             this.attackerSinSeeded = true;
           } else {
-            this.attackerSinAlloc = topUpDeltaSinAllocation(
+            const topped = topUpDeltaSinQueue(
               sinCtx.attackerSinDonors,
               this.attackerSinAlloc,
               1,
-              nextTotal
+              nextTotal,
+              this.attackerSinQueue.donorOrder,
+              this.attackerSinQueue.autoFilledCount
             );
+            this.attackerSinAlloc = topped.allocation;
+            this.attackerSinQueue = {
+              donorOrder: topped.donorOrder,
+              autoFilledCount: topped.autoFilledCount,
+            };
           }
         } else {
-          this.attackerSinAlloc = clampManualSinAllocation(
+          const rec = reconcileSinDonorQueue(
             sinCtx.attackerSinDonors,
             nextTotal,
-            this.attackerSinAlloc
+            this.attackerSinAlloc,
+            this.attackerSinQueue.donorOrder,
+            this.attackerSinQueue.autoFilledCount
           );
+          this.attackerSinAlloc = rec.allocation;
+          this.attackerSinQueue = {
+            donorOrder: rec.donorOrder,
+            autoFilledCount: rec.autoFilledCount,
+          };
           if (nextTotal === 0) this.attackerSinSeeded = false;
         }
         this.render();
@@ -3841,20 +4056,30 @@ export class CombatPanel {
         this.toggles.serpentMoonSinSpent = next;
         if (next === 0) {
           this.defenderSerpentSinAlloc = {};
+          this.defenderSerpentSinQueue = { donorOrder: [], autoFilledCount: 0 };
           this.defenderSerpentSinSeeded = false;
         } else if (!this.defenderSerpentSinSeeded) {
-          this.defenderSerpentSinAlloc = seedFrontlineSinAllocation(
-            sinCtx.defenderSinDonors,
-            next
-          );
+          const seeded = seedFrontlineSinQueue(sinCtx.defenderSinDonors, next);
+          this.defenderSerpentSinAlloc = seeded.allocation;
+          this.defenderSerpentSinQueue = {
+            donorOrder: seeded.donorOrder,
+            autoFilledCount: seeded.autoFilledCount,
+          };
           this.defenderSerpentSinSeeded = true;
         } else {
-          this.defenderSerpentSinAlloc = topUpDeltaSinAllocation(
+          const topped = topUpDeltaSinQueue(
             sinCtx.defenderSinDonors,
             this.defenderSerpentSinAlloc,
             Math.max(0, next - cur),
-            next
+            next,
+            this.defenderSerpentSinQueue.donorOrder,
+            this.defenderSerpentSinQueue.autoFilledCount
           );
+          this.defenderSerpentSinAlloc = topped.allocation;
+          this.defenderSerpentSinQueue = {
+            donorOrder: topped.donorOrder,
+            autoFilledCount: topped.autoFilledCount,
+          };
         }
         this.render();
       });
@@ -3865,13 +4090,16 @@ export class CombatPanel {
         const nextOn = !this.oracleBeastCloakUsed;
         this.oracleBeastCloakUsed = nextOn;
         if (nextOn) {
-          this.defenderOracleSinAlloc = seedFrontlineSinAllocation(
-            sinCtx.defenderSinDonors,
-            3
-          );
+          const seeded = seedFrontlineSinQueue(sinCtx.defenderSinDonors, 3);
+          this.defenderOracleSinAlloc = seeded.allocation;
+          this.defenderOracleSinQueue = {
+            donorOrder: seeded.donorOrder,
+            autoFilledCount: seeded.autoFilledCount,
+          };
           this.defenderOracleSinSeeded = true;
         } else {
           this.defenderOracleSinAlloc = {};
+          this.defenderOracleSinQueue = { donorOrder: [], autoFilledCount: 0 };
           this.defenderOracleSinSeeded = false;
         }
         this.render();
@@ -4080,7 +4308,7 @@ export class CombatPanel {
       );
     } else if (!preview.requiresRoll) {
       oddsPills.push(
-        `<span class="cbt-bar-status-pill is-good">✦ Auto-Apply (No Roll)</span>`
+        `<span class="cbt-bar-status-pill is-good">✦ Auto (No Roll)</span>`
       );
     } else {
       const modStr =
@@ -4090,7 +4318,7 @@ export class CombatPanel {
       oddsPills.push(
         `<span class="cbt-bar-status-pill is-good" title="${escapeHtml(
           preview.modifierBadges.join(" • ") || "Action Success Roll"
-        )}">🎲 ${modStr} • Hit ${formatOddsPercent(preview.hitProb)}${
+        )}">🎲 ${modStr} • Pass ${formatOddsPercent(preview.hitProb)}${
           preview.critProb > 0
             ? ` • Crit ${formatOddsPercent(preview.critProb)}`
             : ""
@@ -4490,7 +4718,27 @@ export class CombatPanel {
         remainingEnabled[0].legalTargets[0]?.unitId ?? null;
     }
 
-    this.callbacks.onToast(`★ ${res.summary}`, "success");
+    const prevRollTopId = state.rollLog[0]?.id ?? null;
+    const newRollTop = res.state.rollLog[0] ?? null;
+    const specialRollFailed = Boolean(
+      chosen.requiresRoll &&
+        newRollTop &&
+        newRollTop.id !== prevRollTopId &&
+        newRollTop.mode === "action" &&
+        newRollTop.outcome === "FAIL"
+    );
+    const specialEndedActivation =
+      res.state.activeActivation?.unitId !== attackerId;
+
+    if (specialRollFailed) {
+      if (specialEndedActivation) {
+        this.callbacks.onToast(`⚠ ${res.summary}`, "error");
+      } else {
+        this.callbacks.onToast(`★ ${res.summary}`, "warn");
+      }
+    } else {
+      this.callbacks.onToast(`★ ${res.summary}`, "success");
+    }
     this.callbacks.onActionResolved?.();
     this.render();
     this.callbacks.onTogglesChanged?.();

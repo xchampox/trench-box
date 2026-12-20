@@ -6,6 +6,7 @@ import {
   MIN_DICE_MOD,
   rollDicePool,
 } from "../engine/dice";
+import { computeActionOdds, formatOddsPercent } from "../engine/diceOdds";
 import { isUnitNonBlocking } from "../engine/geometry";
 import type { EngineStore } from "../engine/state";
 import type { RollLogEntry, Side, UnitProfile } from "../engine/types";
@@ -424,9 +425,20 @@ export class ActivationRibbon {
       `;
     }
 
+    const moraleOdds = computeActionOdds({
+      rulesetDice: ruleset.dice,
+      diceMod: mod,
+    });
+    const moralePassPct = formatOddsPercent(moraleOdds.hitProb);
+
     const controlsHtml =
       ev.totalDeployed > 0
         ? `
+          <div class="assist-odds-row">
+            <span class="assist-odds-pill is-action" data-morale-odds="${ev.side}">🎲 ${
+              mod > 0 ? `+${mod}D` : `${mod}D`
+            } • Pass ${moralePassPct}</span>
+          </div>
           <div class="assist-mod-row">
             <span class="assist-mod-lbl">Morale 2D6 (${
               ruleset.dice.successTarget
@@ -445,7 +457,7 @@ export class ActivationRibbon {
             <button type="button" class="action-btn dice-roll-btn compact-btn" data-morale-roll="${
               ev.side
             }">
-              🎲 Roll (${pool.poolSize}D6)
+              🎲 Roll (${pool.poolSize}D6 • ${moralePassPct})
             </button>
           </div>
         `

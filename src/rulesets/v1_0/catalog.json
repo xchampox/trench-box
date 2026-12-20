@@ -8806,8 +8806,7 @@
       "limit": "0-1",
       "keywords": [
         "MERCENARY",
-        "NEGATE FEAR POSSIBLE FROM THEIR CORPSES. THIS RESEARCH HELPS TO MANUFACTURE NEW WEAPONS TO TURN AGAINST THE FOES OF THE CHURCH AND THE IRON SULTANATE",
-        "WITH NO SINNER OR HELLBEAST"
+        "NEGATE FEAR"
       ],
       "rulesVersion": "1.1",
       "sourcePdf": "Mercenaries-Compendium.pdf",
@@ -8822,7 +8821,10 @@
         "ab_prizespecimens"
       ],
       "innateEquipment": [
-        "eq_standardarmour"
+        "eq_standardarmour",
+        "eq_gasgrenades",
+        "eq_gasmask",
+        "eq_vivisector"
       ]
     },
     "md_combatengineer": {
@@ -9021,18 +9023,7 @@
         "MERCENARY",
         "REGENERATE 1",
         "STRONG",
-        "TOUGH COMMUNICANTS ARE FORGED THROUGH THE EXPERIMENTAL RITE OF CHEMICAL COMMUNION",
-        "IN WHICH MENDELIST MONKS BOND BLOOD AND FLESH HARVESTED FROM A META-CHRIST TO THE RECIPIENT'S GENOME. ONLY THE MOST DEVOUT AND PIOUS OF THE CHURCH ARE GRANTED THE HONOUR OF COMMUNION. THOSE WHO ENDURE THE RITUAL TRANSCEND THEIR MORTAL BIOLOGY AND ARE GRANTED IMMENSE SIZE AND RESILIENCE",
-        "MAKING THEM FORMIDABLE ASSETS ON THE BATTLEFIELD. THEIR DIVINELY-ENHANCED STRENGTH ALLOWS THEM TO WIELD MASSIVE ANTI-MATERIEL GUNS AS IF THEY WERE NO HEAVIER THAN A STANDARD-ISSUE FIREARM. THE PROCESS IS FAR FROM PERFECTED",
-        "HOWEVER",
-        "WITH A HIGH POSSIBILITY OF UNPREDICTABLE SIDE EFFECTS. SOME UNLUCKY SUBJECTS LOSE THE ABILITY TO SPEAK",
-        "OTHERS LOSE THEIR HIGHER BRAIN FUNCTIONS",
-        "AS THEY ARE DISTRACTED BY THE HEAVENLY CHOIR ONLY THEY CAN HEAR",
-        "AND CANNOT FUNCTION WITHOUT EXACT COMMANDS FROM THEIR HANDLERS. THE CHURCH",
-        "EVER NEEDING FUNDS TO SUSTAIN ITS MILITARY OPERATIONS",
-        "FREQUENTLY ALLOCATES COMMUNICANTS TO THE HIGHEST BIDDERS. THEIR SERVICES ARE IN CONSTANT DEMAND AS THEY POSSESS THE ABILITY TO INCAPACITATE ENEMY FIGHTING VEHICLES",
-        "HEAVILY ARMOURED TROOPS",
-        "AND STRONGPOINTS WITH A SINGLE SHOT"
+        "TOUGH"
       ],
       "rulesVersion": "1.1",
       "sourcePdf": "Mercenaries-Compendium.pdf",
@@ -9045,7 +9036,8 @@
         "ab_ironfists"
       ],
       "innateEquipment": [
-        "eq_antimaterielrifleandacombathelmet"
+        "eq_antimaterielrifle",
+        "eq_combathelmet"
       ]
     },
     "md_corpseguard": {
@@ -9671,9 +9663,14 @@
         "ab_disturbingpresence"
       ],
       "innateEquipment": [
-        "eq_reinforcedarmourandflayingironclaws"
+        "eq_reinforcedarmour",
+        "eq_flayingironclaws"
       ],
-      "goeticSlots": 0
+      "goeticSlots": 0,
+      "innatePowers": [
+        "up_necroticgaze",
+        "up_goeticportal"
+      ]
     },
     "md_grailthrall": {
       "id": "md_grailthrall",
@@ -10671,22 +10668,13 @@
       "movementType": "infantry",
       "rangedDice": 1,
       "meleeDice": 1,
-      "armour": 0,
+      "armour": -2,
       "cost": 4,
       "currency": "glory",
       "limit": "0-1",
       "keywords": [
         "MERCENARY",
-        "IGNORE OFF-HAND WEAPON WITH AMBUSHES AND SUDDEN RAIDS ALONG THE AEGYPTIAN FRONT",
-        "HARASSING MAMMON'S LEGIONS",
-        "MAKING THEIR LIVING AS SWORDS FOR HIRE",
-        "WAGING AN ENDLESS WAR AGAINST THE HERETICS",
-        "AND COMPOSING POEMS OF LAMENTATION IN MEMORY OF THEIR LOST AND DEVASTATED HOMELANDS. GENERATIONS OF UNBROKEN WARFARE HAVE HARDENED THE MAMLUKS INTO PEERLESS WARRIORS",
-        "AS PARENTS PASS ON THE ANCIENT SECRETS OF FURŪSĪYAH",
-        "A CODE OF HORSEMANSHIP",
-        "MARTIAL SKILL",
-        "AND BRAVERY",
-        "TO THEIR CHILDREN"
+        "IGNORE OFF-HAND WEAPON"
       ],
       "rulesVersion": "1.1",
       "sourcePdf": "Mercenaries-Compendium.pdf",
@@ -10702,7 +10690,10 @@
         "ab_swornbrethren"
       ],
       "innateEquipment": [
-        "eq_reinforcedarmour"
+        "eq_reinforcedarmour",
+        "eq_combathelmet",
+        "eq_jezzail",
+        "eq_alchemicalammunition"
       ]
     },
     "md_masterassassin": {
@@ -10885,6 +10876,9 @@
         "ab_cartridgeofhiswrathsacrament",
         "ab_echoofhiswordsacrament",
         "ab_faithfulfollowers"
+      ],
+      "innateEquipment": [
+        "eq_gasmask"
       ]
     },
     "md_observer": {
@@ -10904,8 +10898,7 @@
       "currency": "glory",
       "limit": "0-1",
       "keywords": [
-        "MERCENARY THE BALANCE IN FAVOUR OF THE FAITHFUL. THE SLIGHTEST DISTURBANCE IN THEIR PRAYERS OR TRAINING COULD SEVER THEIR CONNECTION TO THE LORD OF ALL CREATION. THUS",
-        "THE DAYS"
+        "MERCENARY"
       ],
       "rulesVersion": "1.1",
       "sourcePdf": "Mercenaries-Compendium.pdf",
@@ -10920,7 +10913,11 @@
         "ab_voiceofgodaction"
       ],
       "innateEquipment": [
-        "eq_standardarmour"
+        "eq_standardarmour",
+        "eq_combathelmet",
+        "eq_gasmask",
+        "eq_medikit",
+        "eq_spearofthesynod"
       ]
     },
     "md_pitlocust": {
@@ -11166,7 +11163,7 @@
       "limit": "0-1",
       "keywords": [
         "MERCENARY",
-        "GOLEM OF THEIR EXISTENCE BEGAN CIRCULATING IN THE EARLY DAYS OF THE GREAT WAR AS THE DESTRUCTION OF JERUSALEM UNEARTHED TOMBS AND SACRED RESTING PLACES. THOSE WHO HAD"
+        "GOLEM"
       ],
       "rulesVersion": "1.1",
       "sourcePdf": "Mercenaries-Compendium.pdf",
@@ -11184,7 +11181,9 @@
         "ab_slow"
       ],
       "innateEquipment": [
-        "eq_reinforcedarmour"
+        "eq_reinforcedarmour",
+        "eq_combathelmet",
+        "eq_vengefulscripture"
       ]
     },
     "md_seahag": {
@@ -11327,17 +11326,11 @@
       "currency": "glory",
       "limit": "0-1",
       "keywords": [
-        "IF A DEVOURED MODEL IS STILL INSIDE A SIN EATER WHEN THE GAME 2-HANDED MELEE +1 INJURY ENDS",
-        "IT IS CONSIDERED TO HAVE BEEN TAKEN OUT OF ACTION. MODIFIER",
-        "EACH TIME THE SIN EATER IS ACTIVATED",
-        "PLACE 1 BLOOD HEAVY MARKER NEXT TO THE DEVOURED MODEL. AS SOON AS A DEVOURED MODEL HAS 6 BLOOD MARKERS",
-        "IT IS IMMEDIATELY TAKEN OUT MULCH: WHEN A MODEL ARMED OF ACTION (EVEN IF THE MODEL HAS TOUGH OR ANOTHER RULE THAT WITH A TENDERISER MAUL TAKES A FIGHT WOULD PREVENT THE MODEL FROM BEING TAKEN OUT OF ACTION) AND ACTION",
-        "YOU MUST CHOOSE IF THE IS NO LONGER CONSIDERED TO BE INSIDE THE SIN EATER. MODEL TAKES A CRUSHING BLOW OR A A SIN EATER THAT HAS A DEVOURED MODEL INSIDE IT CAN TAKE A PURGE SWINGING BLOW. ACTION. IF IT DOES SO",
-        "DEPLOY THE DEVOURED MODEL WITHIN 1\" CRUSHING BLOW: INJURY ROLLS OF THE SIN EATER AND PLACE IT DOWN. IF YOU CANNOT DEPLOY THE FOR AN ATTACK MADE WITH A DEVOURED MODEL WITHIN 1\" OF THE SIN EATER DUE TO TERRAIN OR CRUSHING BLOW HAVE THE +2 OTHER MODELS",
-        "THEN IT REMAINS INSIDE THE SIN EATER. NOTE THAT INJURY MODIFIER KEYWORD UNLIKE THE NORMAL RULES FOR MODEL PLACEMENT",
-        "YOU CAN DEPLOY INSTEAD OF THE +1 INJURY THE ENEMY MODEL WITHIN 1\" OF THE SIN EATER IN SUCH A MANNER MODIFIER KEYWORD. THAT IT WOULD FALL. ONCE RELEASED",
-        "THE MODEL CAN BE ACTIVATED SWINGING BLOW: MAKE 1 MELEE NORMALLY. A SIN EATER MAY NOT TARGET A MODEL WITH THE DEVOUR ATTACK AGAINST EACH ENEMY MODEL THE GUILTY ACTION THAT IT HAS PURGED IN THE SAME ACTIVATION. WITHIN 1\" OF THE ATTACKING MODEL. HUNGER FOR SIN: IF A SIN EATER IS TAKEN IN A COURT OF THE SEVEN- RESOLVE EACH MELEE ATTACK ONE AT A HEADED SERPENT WARBAND",
-        "PLACE 2 SIN MARKERS NEXT TO IT AT TIME IN THE ORDER OF YOUR CHOICE. THE START OF EACH ACTIVATION WHEN IT HAS A DEVOURED MODEL"
+        "MERCENARY",
+        "DEMONIC",
+        "FEAR",
+        "STRONG",
+        "TOUGH"
       ],
       "rulesVersion": "1.1",
       "sourcePdf": "Mercenaries-Compendium.pdf",
@@ -11349,10 +11342,13 @@
       ],
       "silhouetteHeight": 2.3,
       "abilityIds": [
-        "ab_devourtheguiltyaction"
+        "ab_devourtheguiltyaction",
+        "ab_hungerforsin"
       ],
       "innateEquipment": [
-        "eq_reinforcedarmour"
+        "eq_reinforcedarmour",
+        "eq_combathelmet",
+        "eq_tenderisermaul"
       ]
     },
     "md_sipahi": {
@@ -11406,17 +11402,23 @@
       "limit": "0-1",
       "keywords": [
         "MERCENARY",
-        "NEGATE FEAR ADEPT AT SAVING LIVES AS TAKING THEM FROM THOSE THEY FIND LYING WOUNDED IN NO MAN'S LAND. THEY CARRY MEDICAL KITS STOCKED WITH A VARIETY OF DRUGS",
-        "CAPABLE OF NUMBING THE PAIN OF EVEN THE MOST GHASTLY WOUNDS. IN THE HEAT OF BATTLE",
-        "THESE DRUGS ARE VITAL",
-        "GIVING SOLDIERS THE STRENGTH TO RISE RETURN TO THE FRAY",
-        "SO THEY MIGHT ACCOMPLISH THEIR MISSION OR DIE TRYING"
+        "NEGATE FEAR"
       ],
       "rulesVersion": "1.1",
       "sourcePdf": "Mercenaries-Compendium.pdf",
       "isMercenary": true,
       "availableToFactionIds": [
         "fc_trenchpilgrim"
+      ],
+      "abilityIds": [
+        "ab_expertmedic",
+        "ab_finishthefallen"
+      ],
+      "innateEquipment": [
+        "eq_standardarmour",
+        "eq_gasmask",
+        "eq_medikit",
+        "eq_misericordia"
       ]
     },
     "md_sniperpriest": {
@@ -11811,18 +11813,21 @@
       ],
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf",
-      "isMercenary": true,
+      "isMercenary": false,
       "availableToFactionIds": [
         "fc_newantioch",
         "fc_trenchpilgrim",
         "fc_ironsultanate",
         "fc_hereticlegion",
-        "fc_cultoftheblackgrail"
+        "fc_cultoftheblackgrail",
+        "fc_courtofthesevenheadedserpent"
       ],
       "silhouetteHeight": 1.05,
       "abilityIds": [
         "ab_agile",
-        "ab_teethandclaws"
+        "ab_packloyalty",
+        "ab_teethandclaws",
+        "ab_packmentality"
       ]
     },
     "md_trenchdogsoftheredbrigade": {
@@ -12004,11 +12009,9 @@
         "MERCENARY",
         "ELITE",
         "FEAR",
-        "NEGATE DIFFICULT RETRIBUTION ON THOSE DEEMED TO HAVE TERRAIN",
+        "NEGATE DIFFICULT TERRAIN",
         "NEGATE FIRE",
-        "TOUGH TRANSGRESSED AGAINST GOD",
-        "CAUSING SINNERS TO BURST INTO FLAMES WITH MERE WORDS OF CONDEMNATION. SINCE NONE ARE WITHOUT SIN",
-        "NONE ARE TRULY SAFE"
+        "TOUGH"
       ],
       "rulesVersion": "1.1",
       "sourcePdf": "Mercenaries-Compendium.pdf",
@@ -12024,7 +12027,9 @@
         "ab_foundguilty"
       ],
       "innateEquipment": [
-        "eq_reinforcedarmour"
+        "eq_reinforcedarmour",
+        "eq_combathelmet",
+        "eq_gavelofjustice"
       ]
     },
     "md_wretched": {
@@ -14809,7 +14814,8 @@
       "modifiers": [
         "1-Handed",
         "CRITICAL",
-        "FIRE"
+        "FIRE",
+        "INNATE"
       ],
       "rulesText": "",
       "equipType": "1-Handed",
@@ -14818,7 +14824,8 @@
       "range": "Melee",
       "keywords": [
         "CRITICAL",
-        "FIRE"
+        "FIRE",
+        "INNATE"
       ],
       "specialRules": [],
       "rulesVersion": "1.1",
@@ -18340,7 +18347,7 @@
       "id": "eq_spearofthesynod",
       "name": "Spear of the Synod",
       "category": "melee",
-      "equipType": "Melee Weapon",
+      "equipType": "1-Handed",
       "type": "1-Handed",
       "hands": 1,
       "rangeInches": "melee",
@@ -18361,7 +18368,8 @@
       ],
       "rulesText": "1-Handed Melee spear (BLOCK, CLEAVE 2, CUMBERSOME, INNATE).",
       "rulesVersion": "1.1",
-      "sourcePdf": "Mercenaries-Compendium.pdf"
+      "sourcePdf": "Mercenaries-Compendium.pdf",
+      "specialRules": []
     },
     "eq_spoilsoflust": {
       "id": "eq_spoilsoflust",
@@ -18781,20 +18789,24 @@
       "modifiers": [
         "2-Handed",
         "+1 INJURY MODIFIER",
-        "HEAVY"
+        "HEAVY",
+        "INNATE"
       ],
-      "rulesText": "Mulch: when taking a Fight ACTION, choose Crushing Blow (+2 INJURY MODIFIER instead of +1) or Swinging Blow (1 Melee Attack against each enemy within 1\", resolved one at a time).",
-      "equipType": "Equipment",
-      "type": "Equipment",
+      "rulesText": "Mulch: when taking a Fight ACTION, choose Crushing Blow (+2 INJURY MODIFIER instead of +1) or Swinging Blow (1 Melee Attack against each enemy within 1\", resolved sequentially).",
+      "equipType": "2-Handed",
+      "type": "2-Handed",
       "keywords": [
         "+1 INJURY MODIFIER",
-        "HEAVY"
+        "HEAVY",
+        "INNATE"
       ],
       "specialRules": [
-        "If a devoured model is still inside a Sin Eater when the game 2-Handed Melee +1 INJURY ends, it is considered to have been taken Out of Action. MODIFIER, Each time the Sin Eater is Activated, place 1 BLOOD HEAVY MARKER next to the devoured model. As soon as a devoured model has 6 BLOOD MARKERS, it is immediately taken Out Mulch: When a model armed of Action (even if the model has TOUGH or another rule that with a Tenderiser Maul takes a Fight would prevent the model from being taken Out of Action) and ACTION, you must choose if the is no longer considered to be inside the Sin Eater. model takes a Crushing Blow or a A Sin Eater that has a devoured model inside it can take a Purge Swinging Blow. ACTION. If it does so, deploy the devoured model within 1\" Crushing Blow: Injury Rolls of the Sin Eater and place it Down. If you cannot deploy the for an attack made with a devoured model within 1\" of the Sin Eater due to terrain or Crushing Blow have the +2 other models, then it remains inside the Sin Eater. Note that INJURY MODIFIER Keyword unlike the normal rules for model placement, you can deploy instead of the +1 INJURY the enemy model within 1\" of the Sin Eater in such a manner MODIFIER Keyword. that it would fall. Once released, the model can be Activated Swinging Blow: Make 1 Melee normally. A Sin Eater may not target a model with the Devour Attack against each enemy model the Guilty ACTION that it has purged in the same Activation. within 1\" of the attacking model. Hunger for Sin: If a Sin Eater is taken in a Court of the Seven- Resolve each Melee Attack one at a Headed Serpent Warband, place 2 SIN MARKERS next to it at time in the order of your choice. the start of each Activation when it has a devoured model. Keywords MERCENARY, DEMONIC, FEAR, STRONG, TOUGH"
+        "Mulch: Choose Crushing Blow (+2 INJURY MODIFIER) or Swinging Blow (1 Melee Attack vs each enemy within 1\")."
       ],
       "rulesVersion": "1.1",
-      "sourcePdf": "Mercenaries-Compendium.pdf"
+      "sourcePdf": "Mercenaries-Compendium.pdf",
+      "hands": 2,
+      "range": "Melee"
     },
     "eq_themarkofcain": {
       "id": "eq_themarkofcain",
@@ -19251,7 +19263,7 @@
       "id": "eq_vengefulscripture",
       "name": "Vengeful Scripture",
       "category": "ranged",
-      "equipType": "Ranged Weapon",
+      "equipType": "Special",
       "type": "Special",
       "hands": 0,
       "rangeInches": 18,
@@ -19268,9 +19280,13 @@
         "IGNORE COVER",
         "INNATE"
       ],
-      "rulesText": "18\" Special ranged attack (ASSAULT, IGNORE COVER, INNATE). May fire while engaged against a target within 1\" without randomisation; gains +1 Injury Modifier per Blood Marker on target (Critical gains IGNORE ARMOUR and +1 Injury Dice).",
+      "rulesText": "18\" Special ranged attack (ASSAULT, IGNORE COVER, INNATE). Spoken: may fire while engaged against an enemy within 1\" without randomisation. Unmaking: +1 Injury Modifier per Blood Marker on target (Critical grants IGNORE ARMOUR, +1 Injury Dice and extra +1 Injury Modifier per Blood Marker).",
       "rulesVersion": "1.1",
-      "sourcePdf": "Mercenaries-Compendium.pdf"
+      "sourcePdf": "Mercenaries-Compendium.pdf",
+      "specialRules": [
+        "Unmaking: +1 Injury Modifier per Blood Marker on target; Critical adds IGNORE ARMOUR, +1 Injury Dice and extra +1 Injury Modifier per Blood Marker.",
+        "Spoken: May fire while within 1\" of enemies against an enemy within 1\" without randomisation."
+      ]
     },
     "eq_visceracannon": {
       "id": "eq_visceracannon",
@@ -19309,7 +19325,7 @@
       "id": "eq_vivisector",
       "name": "Vivisector",
       "category": "melee",
-      "equipType": "Melee Weapon",
+      "equipType": "2-Handed",
       "type": "2-Handed",
       "hands": 2,
       "rangeInches": "melee",
@@ -19326,9 +19342,13 @@
         "CUMBERSOME",
         "INNATE"
       ],
-      "rulesText": "2-Handed Melee polearm (BLOCK, CUMBERSOME, INNATE). Lowers Critical threshold by 1 per Blood Marker on target; Critical inflicts a D3\" forced retreat on targets on <=40mm non-ARTIFICIAL bases.",
+      "rulesText": "2-Handed Melee polearm (BLOCK, CUMBERSOME, INNATE). Pain Amplifier lowers Critical threshold by 1 per Blood Marker on target (floor 7+); Inflict Pain triggers a D3\" forced retreat on Critical.",
       "rulesVersion": "1.1",
-      "sourcePdf": "Mercenaries-Compendium.pdf"
+      "sourcePdf": "Mercenaries-Compendium.pdf",
+      "specialRules": [
+        "Pain Amplifier: Lower Critical threshold by 1 per BLOOD MARKER on target (floor 7+).",
+        "Inflict Pain: Critical against non-OoA <=40mm non-ARTIFICIAL target causes D3\" forced retreat."
+      ]
     },
     "eq_vomitus": {
       "id": "eq_vomitus",
@@ -19557,6 +19577,34 @@
       "rulesText": "Campaign Exploration relic (ELITE only). Bearer gains TOUGH, loses INFILTRATOR, and enemy attacks against the bearer gain IGNORE COVER.",
       "rulesVersion": "1.1",
       "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
+    },
+    "eq_flayingironclaws": {
+      "id": "eq_flayingironclaws",
+      "name": "Flaying Iron Claws",
+      "category": "melee",
+      "equipType": "2-Handed",
+      "type": "2-Handed",
+      "hands": 2,
+      "range": "Melee",
+      "rangeInches": "melee",
+      "meleeCapable": true,
+      "modifiers": [
+        "2-Handed",
+        "CLEAVE 2",
+        "CRITICAL",
+        "INNATE"
+      ],
+      "keywords": [
+        "CLEAVE 2",
+        "CRITICAL",
+        "INNATE"
+      ],
+      "rulesText": "2-Handed Melee claws (CLEAVE 2, CRITICAL, INNATE). Barbed Embrace: enemy models within 1\" cannot Retreat and gain +1 BLOOD MARKER when Activating within 1\".",
+      "specialRules": [
+        "Barbed Embrace: Enemies within 1\" cannot Retreat and take +1 BLOOD MARKER when Activating within 1\"."
+      ],
+      "rulesVersion": "1.1",
+      "sourcePdf": "Mercenaries-Compendium.pdf"
     }
   },
   "abilities": {
@@ -20893,6 +20941,34 @@
       "rulesText": "On melee Out of Action kill: remove 1 Blood Marker from self or ally within 3\", or place 1 Blessing Marker on bearer if slain enemy had ELITE.",
       "rulesVersion": "1.1",
       "sourcePdf": "Procession-of-the-Sacred-Affliction-Compendium.pdf"
+    },
+    "ab_barbedembrace": {
+      "id": "ab_barbedembrace",
+      "name": "Barbed Embrace",
+      "rulesText": "Enemy models within 1\" of a Goetic Warlock cannot take a Retreat ACTION and gain +1 BLOOD MARKER when Activating within 1\".",
+      "rulesVersion": "1.1",
+      "sourcePdf": "Mercenaries-Compendium.pdf"
+    },
+    "ab_purgeaction": {
+      "id": "ab_purgeaction",
+      "name": "Purge ACTION",
+      "rulesText": "ACTION: deploy a devoured model Down within 1\" of this Sin Eater.",
+      "rulesVersion": "1.1",
+      "sourcePdf": "Mercenaries-Compendium.pdf"
+    },
+    "ab_hungerforsin": {
+      "id": "ab_hungerforsin",
+      "name": "Hunger for Sin",
+      "rulesText": "In a Court Warband, place 2 SIN MARKERS on this Sin Eater at the start of each Activation while it has a devoured model.",
+      "rulesVersion": "1.1",
+      "sourcePdf": "Mercenaries-Compendium.pdf"
+    },
+    "ab_packmentality": {
+      "id": "ab_packmentality",
+      "name": "Pack Mentality",
+      "rulesText": "Co-deploys with its owner; counts for Initiative and Field Strength but is excluded from Morale Checks.",
+      "rulesVersion": "1.1",
+      "sourcePdf": "Trench-Crusade-Digital-Rulebook.pdf"
     }
   },
   "upgrades": {
@@ -21900,6 +21976,20 @@
       "rulesText": "Papal States upgrade (Lieutenant and up to 4 models at no cost): grants the NEGATE FEAR keyword.",
       "rulesVersion": "1.1",
       "sourcePdf": "The-Principality-of-New-Antioch-Compendium.pdf"
+    },
+    "up_necroticgaze": {
+      "id": "up_necroticgaze",
+      "name": "Necrotic Gaze",
+      "rulesText": "Cast Spell ACTION (Cost 0): 24\" Ranged Attack targeting any model (friend or foe), usable while engaged without randomisation. On Hit, skip Injury Roll and double target BLOOD MARKERS (max 6), or place 1 if at 0.",
+      "powerKind": "spell",
+      "cost": null,
+      "currency": null,
+      "sinCost": "0",
+      "stipulations": [
+        "Goetic Warlock Only"
+      ],
+      "rulesVersion": "1.1",
+      "sourcePdf": "Mercenaries-Compendium.pdf"
     }
   },
   "advancements": {

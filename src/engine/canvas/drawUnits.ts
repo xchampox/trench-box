@@ -25,6 +25,84 @@ import {
   computeXRayElevatedUnitVisualStyle,
 } from "./canvasTypes";
 
+export interface UnitScreenFootprintInfo {
+  unitId: string;
+  x: number;
+  y: number;
+  rxPx: number;
+  ryPx: number;
+  hasMarkers: boolean;
+  isOoA: boolean;
+}
+
+export interface DownBadgePlacement {
+  dy: number;
+  codeOffsetY: number;
+  tucked: boolean;
+  height: number;
+}
+
+/**
+ * Computes screen-space placement for a `Down` unit's `⬇ DOWN` status badge.
+ * Defaults to 6-o'clock below the base rim; if that bounding box intersects any
+ * nearby deployed non-OoA unit's 12-o'clock counter zone or upper disc rim, tucks
+ * the badge upward inside the lower half of the `Down` unit's own disc (below its
+ * short-code label) so neighbor counters remain unobstructed.
+ */
+export function computeDownBadgePlacement(
+  unit: UnitScreenFootprintInfo,
+  neighbors: readonly UnitScreenFootprintInfo[],
+  pillWidthPx = 48
+): DownBadgePlacement {
+  const defaultDy = Math.max(unit.ryPx + 5.5, 11);
+  const defaultH = 13.5;
+  const pad = 2;
+  const minX = unit.x - pillWidthPx * 0.5 - pad;
+  const maxX = unit.x + pillWidthPx * 0.5 + pad;
+  const minY = unit.y + defaultDy - defaultH * 0.5 - pad;
+  const maxY = unit.y + defaultDy + defaultH * 0.5 + pad;
+
+  let collidesNeighbor = false;
+  for (const n of neighbors) {
+    if (n.unitId === unit.unitId || n.isOoA) continue;
+    const topZone = n.hasMarkers ? 24 : 6;
+    const sideZone = Math.max(
+      n.rxPx + (n.hasMarkers ? 8 : 3),
+      n.hasMarkers ? 22 : n.rxPx + 3
+    );
+    const nMinX = n.x - sideZone;
+    const nMaxX = n.x + sideZone;
+    const nMinY = n.y - n.ryPx - topZone;
+    const nMaxY = n.y + n.ryPx * 0.35;
+    if (maxX >= nMinX && minX <= nMaxX && maxY >= nMinY && minY <= nMaxY) {
+      collidesNeighbor = true;
+      break;
+    }
+  }
+
+  if (!collidesNeighbor) {
+    return {
+      dy: defaultDy,
+      codeOffsetY: 0.5,
+      tucked: false,
+      height: defaultH,
+    };
+  }
+
+  const tuckedH = 12;
+  const tuckedDy = Math.min(
+    defaultDy - 4,
+    Math.max(6.5, Math.min(unit.ryPx - 5.5, unit.ryPx * 0.54))
+  );
+  const codeOffsetY = -Math.min(4.5, Math.max(2.5, unit.ryPx * 0.24));
+  return {
+    dy: tuckedDy,
+    codeOffsetY,
+    tucked: true,
+    height: tuckedH,
+  };
+}
+
 export function renderSortedUnitTokens(
   rc: CanvasRenderContext,
   ctx: CanvasRenderingContext2D,
@@ -36,6 +114,7 @@ export function renderSortedUnitTokens(
     ...state.rosters.south.profiles,
     ...state.rosters.north.profiles,
   ];
+  const ruleset = rc.store.getRuleset();
   const combatTargetingNow = rc.store.getCombatTargeting();
   const isUnitOutOfFocus = (unitId: string, uState: UnitState): boolean => {
     const isDragged = Boolean(
@@ -92,13 +171,53 @@ export function renderSortedUnitTokens(
       return a.idx - b.idx;
     });
 
+  const screenFootprints: UnitScreenFootprintInfo[] = sortedUnits.map(
+    ({ profile, uState }) => {
+      const sp = rc.worldToScreen(uState.x, uState.y);
+      const { rx, ry } = getBaseRadiiInches(profile.base);
+      const hasMarkers = ruleset.markerTypes.some(
+        (def) => (uState.markers[def.id] ?? 0) > 0
+      );
+      return {
+        unitId: profile.id,
+        x: sp.x,
+        y: sp.y,
+        rxPx: Math.max(4, rx * rc.pxPerInch),
+        ryPx: Math.max(4, ry * rc.pxPerInch),
+        hasMarkers,
+        isOoA: uState.flags.includes("ooa"),
+      };
+    }
+  );
+
+  // Pass 1: All unit base discs, short-codes, and status tags (including neighbor-aware ↓ DOWN)
+  for (let i = 0; i < sortedUnits.length; i++) {
+    const { profile, uState } = sortedUnits[i];
+    const isSelected =
+      selection?.kind === "unit" && selection.id === profile.id;
+    const isHovered =
+      rc.hovered?.kind === "unit" && rc.hovered.id === profile.id;
+    drawUnitTokenBodyAndStatuses(
+      rc,
+      ctx,
+      profile,
+      uState,
+      isSelected,
+      isHovered,
+      screenFootprints[i],
+      screenFootprints
+    );
+  }
+
+  // Pass 2: All unit marker pips & numeric counter badges on top so no unit's ↓ DOWN pill ever occludes neighbor counters
   for (const { profile, uState } of sortedUnits) {
     const isSelected =
       selection?.kind === "unit" && selection.id === profile.id;
     const isHovered =
       rc.hovered?.kind === "unit" && rc.hovered.id === profile.id;
-    drawUnitToken(rc, ctx, profile, uState, isSelected, isHovered);
+    drawUnitTokenMarkers(rc, ctx, profile, uState, isSelected, isHovered);
   }
+
   return sortedUnits;
 }
 
@@ -468,12 +587,27 @@ export function drawUnderDeckUnitCues(rc: CanvasRenderContext,
   }
 }
 
-export function drawUnitToken(rc: CanvasRenderContext, 
+export function drawUnitToken(
+  rc: CanvasRenderContext,
   ctx: CanvasRenderingContext2D,
   profile: UnitProfile,
   uState: UnitState,
   isSelected: boolean,
   isHovered: boolean
+): void {
+  drawUnitTokenBodyAndStatuses(rc, ctx, profile, uState, isSelected, isHovered);
+  drawUnitTokenMarkers(rc, ctx, profile, uState, isSelected, isHovered);
+}
+
+export function drawUnitTokenBodyAndStatuses(
+  rc: CanvasRenderContext,
+  ctx: CanvasRenderingContext2D,
+  profile: UnitProfile,
+  uState: UnitState,
+  isSelected: boolean,
+  isHovered: boolean,
+  selfFootprint?: UnitScreenFootprintInfo,
+  allFootprints?: readonly UnitScreenFootprintInfo[]
 ): void {
   const sp = rc.worldToScreen(uState.x, uState.y);
   const { rx, ry, isRound } = getBaseRadiiInches(profile.base);
@@ -711,7 +845,29 @@ export function drawUnitToken(rc: CanvasRenderContext,
 
   ctx.restore(); // Restore rotation & OoA alpha
 
-  // 3. Upright Unit Code Label (dimmed when OoA)
+  // Precompute neighbor-aware ↓ DOWN placement so code label shifts upward cleanly if tucked
+  const downBadgeText = "⬇ DOWN";
+  let downPlacement: DownBadgePlacement | null = null;
+  if (isDown && !isOoA) {
+    ctx.save();
+    ctx.font = "900 8.8px 'Segoe UI', system-ui, sans-serif";
+    const dw = Math.ceil(ctx.measureText(downBadgeText).width) + 10;
+    ctx.restore();
+    const fp: UnitScreenFootprintInfo = selfFootprint ?? {
+      unitId: profile.id,
+      x: sp.x,
+      y: sp.y,
+      rxPx,
+      ryPx,
+      hasMarkers: ruleset.markerTypes.some(
+        (def) => (uState.markers[def.id] ?? 0) > 0
+      ),
+      isOoA,
+    };
+    downPlacement = computeDownBadgePlacement(fp, allFootprints ?? [], dw);
+  }
+
+  // 3. Upright Unit Code Label (dimmed when OoA; shifts slightly upward when ↓ DOWN is tucked inside disc)
   ctx.save();
   if (isOoA) {
     ctx.globalAlpha = 0.42;
@@ -723,7 +879,11 @@ export function drawUnitToken(rc: CanvasRenderContext,
   ctx.fillStyle = "#f7f3e8";
   ctx.shadowColor = "rgba(0, 0, 0, 0.85)";
   ctx.shadowBlur = 3;
-  ctx.fillText(profile.code, 0, isOoA ? 6 : 0.5);
+  ctx.fillText(
+    profile.code,
+    0,
+    isOoA ? 6 : downPlacement ? downPlacement.codeOffsetY : 0.5
+  );
   ctx.restore();
 
   // 4. Out of Action Skull & Crossed-X Overlay (high contrast over dimmed 35% token)
@@ -751,92 +911,6 @@ export function drawUnitToken(rc: CanvasRenderContext,
     ctx.fillStyle = "#f5f0e6";
     ctx.fillText("☠", 0, -2);
     ctx.restore();
-  }
-
-  // 5. Diegetic Orbiting Base-Rim Marker Pips (`Blood`, `Sin`, `Blessing`, `Infection`)
-  //    + Crisp numeric summary pills on hover/selection/zoom-out so 5 vs 6 never blurs
-  const activeMarkers = ruleset.markerTypes
-    .map((def) => ({ def, count: uState.markers[def.id] ?? 0 }))
-    .filter((item) => item.count > 0);
-
-  if (activeMarkers.length > 0) {
-    const showIndividualRimPips = rc.pxPerInch >= 14 && !isOoA;
-
-    if (showIndividualRimPips) {
-      const pipR = Math.max(2.6, Math.min(4.2, rxPx * 0.2));
-      const orbitRx = rxPx + pipR + 2.4;
-      const orbitRy = ryPx + pipR + 2.4;
-
-      // Build individual pip list grouped by marker type across upper rim arc (-90° center)
-      const totalPips = activeMarkers.reduce((s, m) => s + m.count, 0);
-      const groupGaps = Math.max(0, activeMarkers.length - 1);
-      const maxArcRad = Math.PI * 1.32; // ~238° upper arc avoiding bottom DOWN seal
-      const rawStepRad = 0.27;
-      const rawGroupGapRad = 0.2;
-      const neededSpan =
-        Math.max(0, totalPips - 1) * rawStepRad + groupGaps * rawGroupGapRad;
-      const scale = neededSpan > maxArcRad ? maxArcRad / neededSpan : 1;
-      const stepRad = rawStepRad * scale;
-      const gapRad = rawGroupGapRad * scale;
-      const actualSpan =
-        Math.max(0, totalPips - 1) * stepRad + groupGaps * gapRad;
-
-      let cursorAngle = -Math.PI * 0.5 - actualSpan * 0.5;
-
-      ctx.save();
-      activeMarkers.forEach((group, gIdx) => {
-        const isSin = group.def.id === "sin";
-        for (let k = 0; k < group.count; k++) {
-          const px = Math.cos(cursorAngle) * orbitRx;
-          const py = Math.sin(cursorAngle) * orbitRy;
-
-          ctx.beginPath();
-          ctx.arc(px, py, pipR, 0, Math.PI * 2);
-          ctx.fillStyle = group.def.color;
-          ctx.fill();
-          ctx.lineWidth = isSin ? 1.4 : 1.2;
-          ctx.strokeStyle = isSin ? "#f0c75e" : "#0b0d10";
-          ctx.stroke();
-
-          if (k < group.count - 1) {
-            cursorAngle += stepRad;
-          }
-        }
-        if (gIdx < activeMarkers.length - 1) {
-          cursorAngle += stepRad + gapRad;
-        }
-      });
-      ctx.restore();
-    }
-
-    // Render crisp numeric count pills when zoomed out, hovered/selected, or any count >= 4
-    const hasHighCount = activeMarkers.some((m) => m.count >= 4);
-    if (!showIndividualRimPips || isHovered || isSelected || hasHighCount) {
-      const pillR = 6.2;
-      const stepX = 14.2;
-      const startX = -((activeMarkers.length - 1) * stepX) / 2;
-      const pipY = showIndividualRimPips ? -(ryPx + 15.5) : -(ryPx + 9);
-
-      ctx.save();
-      ctx.font = "800 9px 'Segoe UI', system-ui, sans-serif";
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-
-      activeMarkers.forEach((item, idx) => {
-        const px = startX + idx * stepX;
-        ctx.beginPath();
-        ctx.arc(px, pipY, pillR, 0, Math.PI * 2);
-        ctx.fillStyle = item.def.color;
-        ctx.fill();
-        ctx.lineWidth = item.def.id === "sin" ? 1.4 : 1.3;
-        ctx.strokeStyle = item.def.id === "sin" ? "#f0c75e" : "#0b0d10";
-        ctx.stroke();
-
-        ctx.fillStyle = "#ffffff";
-        ctx.fillText(`${item.count}`, px, pipY + 0.5);
-      });
-      ctx.restore();
-    }
   }
 
   // 6. Active Status Flag Seals (`Activated ✓`, `Deferred ⏳`, high-contrast `⬇ DOWN`, `TOUGH`/secondary)
@@ -895,14 +969,16 @@ export function drawUnitToken(rc: CanvasRenderContext,
     ctx.restore();
   }
 
-  if (isDown && !isOoA) {
-    const dy = Math.max(ryPx + 5.5, 11);
-    const dText = "⬇ DOWN";
+  if (isDown && !isOoA && downPlacement) {
+    const dy = downPlacement.dy;
+    const dText = downBadgeText;
     ctx.save();
     ctx.translate(0, dy);
-    ctx.font = "900 8.8px 'Segoe UI', system-ui, sans-serif";
-    const dw = Math.ceil(ctx.measureText(dText).width) + 10;
-    const dh = 13.5;
+    ctx.font = downPlacement.tucked
+      ? "900 8px 'Segoe UI', system-ui, sans-serif"
+      : "900 8.8px 'Segoe UI', system-ui, sans-serif";
+    const dw = Math.ceil(ctx.measureText(dText).width) + (downPlacement.tucked ? 8 : 10);
+    const dh = downPlacement.height;
 
     // High-contrast obsidian halo so the badge pops over dark terrain, mud, and adjacent bases
     roundRectPath(ctx, -dw / 2, -dh / 2, dw, dh, 4);
@@ -1009,6 +1085,157 @@ export function drawUnitToken(rc: CanvasRenderContext,
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.fillText(zText, zx, zy + 0.5);
+    ctx.restore();
+  }
+
+  ctx.restore();
+}
+
+/**
+ * Pass-2 unit overlay: draws orbiting base-rim marker pips and numeric counter badges
+ * strictly on top of all units' bases and status tags so no neighbor's status pill
+ * can ever paint over any unit's marker counters.
+ */
+export function drawUnitTokenMarkers(
+  rc: CanvasRenderContext,
+  ctx: CanvasRenderingContext2D,
+  profile: UnitProfile,
+  uState: UnitState,
+  isSelected: boolean,
+  isHovered: boolean
+): void {
+  const ruleset = rc.store.getRuleset();
+  const activeMarkers = ruleset.markerTypes
+    .map((def) => ({ def, count: uState.markers[def.id] ?? 0 }))
+    .filter((item) => item.count > 0);
+  if (activeMarkers.length === 0) return;
+
+  const state = rc.store.getState();
+  const sp = rc.worldToScreen(uState.x, uState.y);
+  const { rx, ry } = getBaseRadiiInches(profile.base);
+  const rxPx = Math.max(4, rx * rc.pxPerInch);
+  const ryPx = Math.max(4, ry * rc.pxPerInch);
+  const isOoA = uState.flags.includes("ooa");
+
+  const combatTargeting = rc.store.getCombatTargeting();
+  const xrayActive = rc.store.isXRayActive();
+  const isActivelyDragged = Boolean(
+    rc.dragState?.kind === "unit" && rc.dragState.unitId === profile.id
+  );
+  const isHoveredCombatTarget = Boolean(
+    combatTargeting &&
+      (isHovered || combatTargeting.lockedTargetUnitId === profile.id)
+  );
+  const xrayStyle = computeXRayElevatedUnitVisualStyle({
+    xrayActive,
+    unitZ: uState.z,
+    isActivelyDragged,
+    isHoveredCombatTarget,
+    isHoveredUnit: isHovered,
+  });
+  const underDeckStyle = computeUnderDeckUnitVisualStyle({
+    xrayActive,
+    isUnderOverhangingDeck: Boolean(
+      !isOoA &&
+        isUnitUnderOverhangingDeck(
+          { x: uState.x, y: uState.y },
+          uState.z,
+          state.terrain
+        )
+    ),
+    isActivelyDragged,
+    isHoveredOrTargeted: isHovered || isHoveredCombatTarget,
+  });
+
+  ctx.save();
+  if (xrayStyle.blurred) {
+    ctx.globalAlpha *= xrayStyle.alphaMultiplier;
+    if ("filter" in ctx) {
+      ctx.filter = xrayStyle.filter;
+    }
+  } else if (underDeckStyle.blurred) {
+    ctx.globalAlpha *= underDeckStyle.alphaMultiplier;
+    if ("filter" in ctx) {
+      ctx.filter = underDeckStyle.filter;
+    }
+  }
+  ctx.translate(sp.x, sp.y);
+
+  const showIndividualRimPips = rc.pxPerInch >= 14 && !isOoA;
+
+  if (showIndividualRimPips) {
+    const pipR = Math.max(2.6, Math.min(4.2, rxPx * 0.2));
+    const orbitRx = rxPx + pipR + 2.4;
+    const orbitRy = ryPx + pipR + 2.4;
+
+    // Build individual pip list grouped by marker type across upper rim arc (-90° center)
+    const totalPips = activeMarkers.reduce((s, m) => s + m.count, 0);
+    const groupGaps = Math.max(0, activeMarkers.length - 1);
+    const maxArcRad = Math.PI * 1.32; // ~238° upper arc avoiding bottom DOWN seal
+    const rawStepRad = 0.27;
+    const rawGroupGapRad = 0.2;
+    const neededSpan =
+      Math.max(0, totalPips - 1) * rawStepRad + groupGaps * rawGroupGapRad;
+    const scale = neededSpan > maxArcRad ? maxArcRad / neededSpan : 1;
+    const stepRad = rawStepRad * scale;
+    const gapRad = rawGroupGapRad * scale;
+    const actualSpan =
+      Math.max(0, totalPips - 1) * stepRad + groupGaps * gapRad;
+
+    let cursorAngle = -Math.PI * 0.5 - actualSpan * 0.5;
+
+    ctx.save();
+    activeMarkers.forEach((group, gIdx) => {
+      const isSin = group.def.id === "sin";
+      for (let k = 0; k < group.count; k++) {
+        const px = Math.cos(cursorAngle) * orbitRx;
+        const py = Math.sin(cursorAngle) * orbitRy;
+
+        ctx.beginPath();
+        ctx.arc(px, py, pipR, 0, Math.PI * 2);
+        ctx.fillStyle = group.def.color;
+        ctx.fill();
+        ctx.lineWidth = isSin ? 1.4 : 1.2;
+        ctx.strokeStyle = isSin ? "#f0c75e" : "#0b0d10";
+        ctx.stroke();
+
+        if (k < group.count - 1) {
+          cursorAngle += stepRad;
+        }
+      }
+      if (gIdx < activeMarkers.length - 1) {
+        cursorAngle += stepRad + gapRad;
+      }
+    });
+    ctx.restore();
+  }
+
+  // Render crisp numeric count pills when zoomed out, hovered/selected, or any count >= 4
+  const hasHighCount = activeMarkers.some((m) => m.count >= 4);
+  if (!showIndividualRimPips || isHovered || isSelected || hasHighCount) {
+    const pillR = 6.2;
+    const stepX = 14.2;
+    const startX = -((activeMarkers.length - 1) * stepX) / 2;
+    const pipY = showIndividualRimPips ? -(ryPx + 15.5) : -(ryPx + 9);
+
+    ctx.save();
+    ctx.font = "800 9px 'Segoe UI', system-ui, sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+
+    activeMarkers.forEach((item, idx) => {
+      const px = startX + idx * stepX;
+      ctx.beginPath();
+      ctx.arc(px, pipY, pillR, 0, Math.PI * 2);
+      ctx.fillStyle = item.def.color;
+      ctx.fill();
+      ctx.lineWidth = item.def.id === "sin" ? 1.4 : 1.3;
+      ctx.strokeStyle = item.def.id === "sin" ? "#f0c75e" : "#0b0d10";
+      ctx.stroke();
+
+      ctx.fillStyle = "#ffffff";
+      ctx.fillText(`${item.count}`, px, pipY + 0.5);
+    });
     ctx.restore();
   }
 

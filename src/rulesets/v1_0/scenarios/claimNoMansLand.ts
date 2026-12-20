@@ -43,6 +43,7 @@ import {
   resolveCatalogModel,
 } from "../index";
 import { unitHasRedBrigadeGuardDog } from "../factions/newAntiochPassives";
+import { unitHasGuardianTraining } from "../factions/mercenariesPassives";
 import { clearBrokenStealthFlagsOnDraft } from "../factions/hereticLegionPassives";
 import { unitIsEligibleForMartyrdomPills } from "../factions/trenchPilgrimsPassives";
 import { unitHasBinoculars } from "../passiveModifiers";
@@ -927,23 +928,9 @@ export function createClaimNoMansLandScenario(opts?: {
         if (hasBinoculars) {
           minGap = Math.max(minGap, 16.0);
         }
-        if (!hasHallucinogenDisguise) {
-          const eTokens = collectUnitTraitTokens(
-            ep,
-            ruleset.catalog,
-            state.rosters[oppSide].faction
-          );
-          const isDog =
-            resolveBaseArchetypeModelId(ruleset.catalog, ep) ===
-            "md_trenchcompanion";
-          if (
-            isDog &&
-            (eTokens.ids.has("ab_guardian") ||
-              eTokens.names.has("guardian") ||
-              /guardian/i.test(ep.name))
-          ) {
-            minGap = Math.max(minGap, 12.0);
-          }
+        const isGuardianCompanion = unitHasGuardianTraining(ep, ruleset.catalog);
+        if (isGuardianCompanion) {
+          minGap = Math.max(minGap, 12.0);
         }
 
         // Red Brigade `Guard Dog` (p. 8): enemy models cannot use INFILTRATOR to deploy within 16" (even without LoS)
@@ -959,7 +946,7 @@ export function createClaimNoMansLandScenario(opts?: {
           unitId: ep.id,
           minGapInches: minGap,
           checkLoS:
-            isRedBrigadeGuardDog || hasBinoculars
+            isRedBrigadeGuardDog || hasBinoculars || isGuardianCompanion
               ? false
               : !hasHallucinogenDisguise,
         });

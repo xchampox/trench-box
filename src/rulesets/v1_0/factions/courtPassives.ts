@@ -1057,11 +1057,37 @@ export function unitHasSeethingHeat(
   );
 }
 
+/**
+ * Mercenaries Compendium p. 5 & p. 13:
+ * Standard `MERCENARY` models (e.g. non-promoted Sin Eater, Scripture Guardian) do NOT
+ * inherit Court warband/variant rules. `Goetic Warlock` (`Goetic Magick`, p. 13) is the
+ * explicit exception: in Court warbands it gains `Mortal Suffering` + `Perversion of
+ * God's Law` (or the Court Variant's replacement rule for `Mortal Suffering`).
+ */
+export function isNonGoeticWarlockCourtMercenary(
+  state: MatchState | null,
+  catalog: RulesetCatalog,
+  profile: UnitProfile
+): boolean {
+  const effFid = resolveUnitEffectiveFactionId(state, catalog, profile);
+  const kws = resolveEffectiveUnitKeywords(state, catalog, effFid, profile);
+  if (!kws.has("MERCENARY")) {
+    return false;
+  }
+  if (resolveBaseArchetypeModelId(catalog, profile) === "md_goeticwarlock") {
+    return false;
+  }
+  return !hasUnitToken(profile, catalog, ["ab_goeticmagick"], ["goetic magick"]);
+}
+
 export function unitHasExterminansOmnium(
   state: MatchState | null,
   catalog: RulesetCatalog,
   profile: UnitProfile
 ): boolean {
+  if (isNonGoeticWarlockCourtMercenary(state, catalog, profile)) {
+    return false;
+  }
   if (resolveUnitEffectiveFactionId(state, catalog, profile) === COURT_SIN_FACTION_IDS.wrath) {
     return true;
   }
@@ -1158,6 +1184,9 @@ export function unitHasAvaritianAudit(
   catalog: RulesetCatalog,
   profile: UnitProfile
 ): boolean {
+  if (isNonGoeticWarlockCourtMercenary(state, catalog, profile)) {
+    return false;
+  }
   if (resolveUnitEffectiveFactionId(state, catalog, profile) === COURT_SIN_FACTION_IDS.greed) {
     return true;
   }
@@ -1451,6 +1480,9 @@ export function unitHasPotestasNegata(
   catalog: RulesetCatalog,
   profile: UnitProfile
 ): boolean {
+  if (isNonGoeticWarlockCourtMercenary(state, catalog, profile)) {
+    return false;
+  }
   if (resolveUnitEffectiveFactionId(state, catalog, profile) === COURT_SIN_FACTION_IDS.envy) {
     return true;
   }
@@ -1519,6 +1551,9 @@ export function unitHasOmniaDevoranda(
   catalog: RulesetCatalog,
   profile: UnitProfile
 ): boolean {
+  if (isNonGoeticWarlockCourtMercenary(state, catalog, profile)) {
+    return false;
+  }
   if (resolveUnitEffectiveFactionId(state, catalog, profile) === COURT_SIN_FACTION_IDS.gluttony) {
     return true;
   }

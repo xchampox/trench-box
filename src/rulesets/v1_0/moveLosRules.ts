@@ -55,6 +55,7 @@ import {
   unitHasAbyssalArmourWaterCover,
   unitHasHereticLevitate,
 } from "./factions/hereticLegionPassives";
+import { evaluateMercenariesAttackActionModifiers } from "./factions/mercenariesPassives";
 
 export interface MoveLoSSightlineTargetExtended extends MoveLoSSightlineTarget {
   /** Net Ranged ±DICE modifier from Court Greed/Lust/Envy/Gluttony rules evaluated at the ghost pose. */
@@ -474,6 +475,14 @@ export function computeMoveLoSSightlines(
               isMeleeAttack: best.action.isMeleeAttack,
               isTorture: false,
             }).terms,
+            ...evaluateMercenariesAttackActionModifiers({
+              catalog: ruleset.catalog,
+              attackerProfile: profile,
+              targetProfile,
+              sourceId: best.action.sourceId,
+              isRangedAttack: best.action.isRangedAttack,
+              isMeleeAttack: best.action.isMeleeAttack,
+            }),
           ]
         : [];
     const courtRangedDiceMod = courtRangedModifiers.reduce(

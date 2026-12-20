@@ -29,6 +29,7 @@ import {
 } from "../rulesets/v1_0";
 
 export type BenchTourPhase = "armed" | "resolved";
+export type BenchTourResolvedOutcome = "success" | "fail" | "risky_fail";
 
 export interface BenchTourSnapshot {
   benchId: string | null;
@@ -37,8 +38,77 @@ export interface BenchTourSnapshot {
   totalSteps: number;
   step: ProvingGroundTourStep | null;
   phase: BenchTourPhase;
+  resolvedOutcome: BenchTourResolvedOutcome | null;
   paused: boolean;
   awaitingStuntConfirm: boolean;
+}
+
+/**
+ * Pure outcome classifier for Beat 2 of `BenchTourBar`:
+ * inspects combat/roll logs pushed since the step was armed so failed normal
+ * Success Rolls render amber (`"fail"`) and failed Risky Rolls render crimson
+ * (`"risky_fail"`) instead of green `✓ Resolved`.
+ */
+export function classifyBenchTourResolvedOutcome(input: {
+  step: ProvingGroundTourStep;
+  state: MatchState;
+  prevRollTopId: string | null;
+  prevCombatTopId: string | null;
+}): BenchTourResolvedOutcome {
+  const { step, state, prevRollTopId, prevCombatTopId } = input;
+  if (step.kind.type === "inspect") return "success";
+
+  const sliceNew = <T extends { id: string }>(
+    list: readonly T[],
+    prevTopId: string | null
+  ): T[] => {
+    if (list.length === 0) return [];
+    if (!prevTopId) return [...list];
+    const idx = list.findIndex((item) => item.id === prevTopId);
+    return idx >= 0 ? list.slice(0, idx) : list.slice(0, 1);
+  };
+
+  const newCombat = sliceNew(state.combatLog ?? [], prevCombatTopId);
+  const actorCombat = newCombat.find((c) => c.attackerId === step.actorId);
+  if (actorCombat) {
+    if (
+      actorCombat.actionOutcome === "FAIL" ||
+      actorCombat.actionOutcome === "FUMBLE"
+    ) {
+      const ended =
+        Boolean(actorCombat.activationEndedReason) ||
+        state.activeActivation?.unitId !== step.actorId;
+      return ended ? "risky_fail" : "fail";
+    }
+    if (
+      actorCombat.actionOutcome === "SUCCESS" ||
+      actorCombat.actionOutcome === "CRITICAL" ||
+      actorCombat.actionOutcome === "AUTO_SUCCESS" ||
+      actorCombat.actionOutcome === "NO_ROLL"
+    ) {
+      return "success";
+    }
+  }
+
+  const newRolls = sliceNew(state.rollLog ?? [], prevRollTopId);
+  const primaryActionRoll = newRolls.find((r) => r.mode === "action");
+  if (primaryActionRoll) {
+    if (primaryActionRoll.outcome === "FAIL") {
+      const actorU = state.units[step.actorId];
+      const endedActivation =
+        state.activeActivation?.unitId !== step.actorId ||
+        Boolean(actorU?.flags.includes("activated")) ||
+        Boolean(state.activeActivation?.dashFailedEndPending);
+      const riskyByLabel =
+        /risky|diving charge|climb|gap jump|dangerous|dash/i.test(
+          primaryActionRoll.actorLabel
+        );
+      return endedActivation || riskyByLabel ? "risky_fail" : "fail";
+    }
+    return "success";
+  }
+
+  return "success";
 }
 
 export interface BenchTourDriver {
@@ -112,7 +182,11 @@ function findMatchingCombatActionForStep(
   step: ProvingGroundTourStep
 ): {
   action: UnitCombatActionOption | null;
-  toggles: { usePuntGunOvercharge?: boolean; useAutocannonFullAuto?: boolean };
+  toggles: {
+    usePuntGunOvercharge?: boolean;
+    useAutocannonFullAuto?: boolean;
+    tenderiserMaulMode?: "crushing" | "swinging";
+  };
 } {
   const kind = step.kind;
   const ignoreLocks = state.activeActivation?.unitId !== step.actorId;
@@ -161,7 +235,15 @@ function findMatchingCombatActionForStep(
       : allActions.find((a) => a.actionMode === "fight" && a.enabled) ??
         allActions.find((a) => a.actionMode === "fight") ??
         null;
-    return { action, toggles: {} };
+    const lowMode = kind.firingMode?.toLowerCase() ?? "";
+    return {
+      action,
+      toggles: {
+        ...(lowMode === "crushing" || lowMode === "swinging"
+          ? { tenderiserMaulMode: lowMode }
+          : {}),
+      },
+    };
   }
 
   if (kind.type === "spell" && kind.spellId !== LEFT_HAND_PATH_SPELL_ID) {
@@ -310,6 +392,30 @@ export function prepareBenchStateForTourStep(input: {
     );
     if (startRes.ok) {
       working = startRes.state;
+    }
+  }
+
+  // If a `stage_move` tour step's actor began Down (`downDecision === "pending"`),
+  // automatically stand it up at the start of activation so Move/Charge preview is live
+  // (e.g. Witchburner `Dignified Conduct` preserving full 6" Move after standing up).
+  if (
+    actorProf &&
+    step.kind.type === "stage_move" &&
+    working.activeActivation?.unitId === step.actorId &&
+    working.activeActivation.downDecision === "pending"
+  ) {
+    const standRes = applyMatchAction(
+      working,
+      {
+        type: "stand_up_decision",
+        side: actorProf.side,
+        unitId: step.actorId,
+        decision: "stood_half",
+      },
+      ruleset
+    );
+    if (standRes.ok) {
+      working = standRes.state;
     }
   }
 
@@ -480,6 +586,9 @@ export class BenchTourController {
   private benchId: string | null = null;
   private stepIndex = 0;
   private phase: BenchTourPhase = "armed";
+  private resolvedOutcome: BenchTourResolvedOutcome | null = null;
+  private armedRollTopId: string | null = null;
+  private armedCombatTopId: string | null = null;
   private paused = false;
   private lastArmedStepIndex: number | null = null;
   private lastResolvedStepIndex: number | null = null;
@@ -524,6 +633,7 @@ export class BenchTourController {
       totalSteps: total,
       step,
       phase: this.phase,
+      resolvedOutcome: this.phase === "resolved" ? this.resolvedOutcome : null,
       paused: this.paused,
       awaitingStuntConfirm:
         this.phase === "armed" && this.driver.hasPendingUnresolvedStuntPrompt(),
@@ -534,6 +644,9 @@ export class BenchTourController {
     this.benchId = null;
     this.stepIndex = 0;
     this.phase = "armed";
+    this.resolvedOutcome = null;
+    this.armedRollTopId = null;
+    this.armedCombatTopId = null;
     this.paused = false;
     this.lastArmedStepIndex = null;
     this.lastResolvedStepIndex = null;
@@ -626,6 +739,10 @@ export class BenchTourController {
 
     this.stepIndex = clamped;
     this.phase = "armed";
+    this.resolvedOutcome = null;
+    const armedState = this.store.getState();
+    this.armedRollTopId = armedState.rollLog[0]?.id ?? null;
+    this.armedCombatTopId = armedState.combatLog?.[0]?.id ?? null;
     this.paused = false;
     this.lastArmedStepIndex = clamped;
     this.driver.onSyncUrl?.(bench.id, clamped + 1);
@@ -639,8 +756,11 @@ export class BenchTourController {
   }
 
   prev(): boolean {
-    if (!this.isActive()) return false;
-    return this.arm(Math.max(0, this.stepIndex - 1), { forceCleanReset: true });
+    const bench = this.getBench();
+    if (!bench || !this.isActive() || bench.tourSteps.length === 0) return false;
+    const total = bench.tourSteps.length;
+    const prevIdx = (this.stepIndex - 1 + total) % total;
+    return this.arm(prevIdx, { forceCleanReset: true });
   }
 
   skipNext(): boolean {
@@ -665,6 +785,17 @@ export class BenchTourController {
     this.emit();
   }
 
+  private markResolved(step: ProvingGroundTourStep): void {
+    this.phase = "resolved";
+    this.lastResolvedStepIndex = this.stepIndex;
+    this.resolvedOutcome = classifyBenchTourResolvedOutcome({
+      step,
+      state: this.store.getState(),
+      prevRollTopId: this.armedRollTopId,
+      prevCombatTopId: this.armedCombatTopId,
+    });
+  }
+
   /**
    * Called by UI components when the user manually resolves an attack, special action,
    * Left-Hand Path teleport, staged move, or stunt prompt while the tour is armed.
@@ -682,8 +813,7 @@ export class BenchTourController {
       return;
     }
     if (this.phase === "armed") {
-      this.phase = "resolved";
-      this.lastResolvedStepIndex = this.stepIndex;
+      this.markResolved(snap.step);
       this.emit();
     }
   }
@@ -726,6 +856,9 @@ export class BenchTourController {
         pendingSpecial.actionId === "gift_of_the_sacrament"
           ? pendingSpecial.options.find((o) => o.choiceId === "infection")?.choiceId ??
             pendingSpecial.options[0].choiceId
+          : pendingSpecial.actionId === "ammunition_sacrament"
+          ? pendingSpecial.options.find((o) => o.choiceId === "sacrament_wrath")?.choiceId ??
+            pendingSpecial.options[0].choiceId
           : pendingSpecial.options.find((o) => o.choiceId === "stand_up")?.choiceId ??
             pendingSpecial.options[0].choiceId;
       const res = applyMatchAction(
@@ -741,8 +874,7 @@ export class BenchTourController {
       if (res.ok) {
         this.store.replaceMatchState(res.state);
         if (getPendingSpecialChoice(this.store.getState()) === null) {
-          this.phase = "resolved";
-          this.lastResolvedStepIndex = this.stepIndex;
+          this.markResolved(step);
         }
         this.emit();
         return true;
@@ -754,8 +886,7 @@ export class BenchTourController {
     if (this.driver.hasPendingUnresolvedStuntPrompt()) {
       const ok = this.driver.confirmStuntPrompt();
       if (ok && !this.driver.hasPendingUnresolvedStuntPrompt()) {
-        this.phase = "resolved";
-        this.lastResolvedStepIndex = this.stepIndex;
+        this.markResolved(step);
         this.emit();
       } else {
         this.emit();
@@ -790,8 +921,7 @@ export class BenchTourController {
         // stay in Beat 1 until resolved.
         this.emit();
       } else {
-        this.phase = "resolved";
-        this.lastResolvedStepIndex = this.stepIndex;
+        this.markResolved(step);
         this.emit();
       }
     }
@@ -1111,7 +1241,12 @@ export class BenchTourBar {
   render(snap: BenchTourSnapshot): void {
     if (!this.controller.isActive() || !snap.step) {
       this.rootEl.classList.add("hidden");
-      this.rootEl.classList.remove("is-paused", "is-resolved");
+      this.rootEl.classList.remove(
+        "is-paused",
+        "is-resolved",
+        "is-resolved-fail",
+        "is-resolved-risky-fail"
+      );
       this.rootEl.innerHTML = "";
       return;
     }
@@ -1122,7 +1257,11 @@ export class BenchTourBar {
 
     if (snap.paused) {
       this.rootEl.classList.add("is-paused");
-      this.rootEl.classList.remove("is-resolved");
+      this.rootEl.classList.remove(
+        "is-resolved",
+        "is-resolved-fail",
+        "is-resolved-risky-fail"
+      );
       this.rootEl.innerHTML = `
         <button
           type="button"
@@ -1139,19 +1278,42 @@ export class BenchTourBar {
       return;
     }
 
+    const isFail =
+      snap.phase === "resolved" && snap.resolvedOutcome === "fail";
+    const isRiskyFail =
+      snap.phase === "resolved" && snap.resolvedOutcome === "risky_fail";
+    const isAnyFail = isFail || isRiskyFail;
+
     this.rootEl.classList.remove("is-paused");
-    this.rootEl.classList.toggle("is-resolved", snap.phase === "resolved");
+    this.rootEl.classList.toggle(
+      "is-resolved",
+      snap.phase === "resolved" && !isAnyFail
+    );
+    this.rootEl.classList.toggle("is-resolved-fail", isFail);
+    this.rootEl.classList.toggle("is-resolved-risky-fail", isRiskyFail);
 
     const ctaLabel =
       snap.phase === "resolved"
-        ? isLast
+        ? isRiskyFail
+          ? isLast
+            ? "⚠ Risky Failed — ↺ Retry or Space: ↺ Restart"
+            : "⚠ Risky Failed — ↺ Retry or Space: Next Step →"
+          : isFail
+          ? isLast
+            ? "⚠ Roll Failed — ↺ Retry or Space: ↺ Restart"
+            : "⚠ Roll Failed — ↺ Retry or Space: Next Step →"
+          : isLast
           ? "✓ Bench Complete — Space: ↺ Restart"
           : "✓ Resolved — Space: Next Step →"
         : getBeat1CtaLabel(snap);
 
     const ctaClass =
       snap.phase === "resolved"
-        ? "btour-cta-btn is-resolved"
+        ? isRiskyFail
+          ? "btour-cta-btn is-risky-fail"
+          : isFail
+          ? "btour-cta-btn is-fail"
+          : "btour-cta-btn is-resolved"
         : snap.step.kind.type === "inspect"
         ? "btour-cta-btn is-inspect"
         : "btour-cta-btn";
@@ -1167,8 +1329,8 @@ export class BenchTourBar {
               type="button"
               id="btour-prev"
               class="btour-icon-btn"
-              title="Previous Step"
-              ${snap.stepIndex <= 0 ? "disabled" : ""}
+              title="Previous Step (wraps 1 → ${snap.totalSteps})"
+              ${snap.totalSteps <= 1 ? "disabled" : ""}
             >◀</button>
             <button
               type="button"
@@ -1179,7 +1341,9 @@ export class BenchTourBar {
             <button
               type="button"
               id="btour-retry"
-              class="btour-icon-btn btour-retry-btn"
+              class="btour-icon-btn btour-retry-btn${
+                isAnyFail ? " is-highlighted" : ""
+              }"
               title="Reset bench cleanly & re-arm Step ${stepNum}"
             >↺ Retry</button>
           </div>

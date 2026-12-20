@@ -1,4 +1,5 @@
 import { describeDicePool } from "../engine/dice";
+import { computeActionOdds, formatOddsPercent } from "../engine/diceOdds";
 import { isUnitNonBlocking, pointInPolygon } from "../engine/geometry";
 import {
   applyMorpheanMindDecision,
@@ -40,6 +41,7 @@ import {
   unitCarriesHolySmoke,
   unitCarriesHolyWaterOfLalibela,
   unitHasRedBrigadeGuardDog,
+  findBlockingEnemyGuardianForInfiltrator,
 } from "../rulesets/v1_0";
 import type { ToastTone } from "./rightSidebar";
 
@@ -268,6 +270,22 @@ export class TurnHud {
         if (block16) {
           this.callbacks.onToast(
             `Blocked by enemy ${block16.sourceLabel} [${block16.code}] (${block16.gapInches.toFixed(1)}" < 16" exclusion).`,
+            "error"
+          );
+          return true;
+        }
+        const block12 = findBlockingEnemyGuardianForInfiltrator(
+          state,
+          ruleset,
+          prof.side,
+          targetPoint.x,
+          targetPoint.y,
+          0,
+          prof.base
+        );
+        if (block12) {
+          this.callbacks.onToast(
+            `Blocked by enemy Guardian [${block12.code}] (${block12.gapInches.toFixed(1)}" < 12" exclusion).`,
             "error"
           );
           return true;
@@ -533,13 +551,22 @@ export class TurnHud {
           if (
             isInfilUnit &&
             !insideOwnDz &&
-            findBlockingEnemyInfiltratorExclusion16(
+            (findBlockingEnemyInfiltratorExclusion16(
               state,
               ruleset,
               unit,
               { x: gx, y: cy, z: 0, rot: res.rot },
               (ep, cat) => (unitHasRedBrigadeGuardDog(ep, cat) ? "Guard Dog" : null)
-            )
+            ) ||
+              findBlockingEnemyGuardianForInfiltrator(
+                state,
+                ruleset,
+                unit.side,
+                gx,
+                cy,
+                0,
+                unit.base
+              ))
           ) {
             continue;
           }
@@ -1166,12 +1193,17 @@ export class TurnHud {
                 </div>
               `;
             } else {
+              const mOdds = computeActionOdds({
+                rulesetDice: ruleset.dice,
+                diceMod: info.diceMod,
+              });
+              const mPassPct = formatOddsPercent(mOdds.hitProb);
               actionControls = `
                 <div class="thud-morale-btns">
                   <button type="button" class="action-btn dice-roll-btn compact-btn" data-thud-morale-act="${side}:roll">
                     🎲 Roll ${pool.poolSize}D6 (${
                 info.diceMod >= 0 ? `+${info.diceMod}` : info.diceMod
-              }D)
+              }D • Pass ${mPassPct})
                   </button>
                   <input
                     type="text"

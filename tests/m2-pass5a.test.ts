@@ -1009,7 +1009,7 @@ describe("Milestone 2 Pass 5A — Trench Crusade v1.1 Compendium Ingestion & Cor
     );
     assert.deepEqual(
       baseCourt.mercenaryModels.map((m) => m.name),
-      ["Goetic Warlock", "Scripture Guardian", "Sin Eater"]
+      ["Goetic Warlock", "Scripture Guardian", "Sin Eater", "Trench Companion"]
     );
 
     // 3. Sloth: Desecrated Saint (Sloth) replaces base Desecrated Saint, zero sibling Sin Saints
@@ -1032,7 +1032,7 @@ describe("Milestone 2 Pass 5A — Trench Crusade v1.1 Compendium Ingestion & Cor
     );
     assert.deepEqual(
       sloth.mercenaryModels.map((m) => m.name),
-      ["Goetic Warlock", "Scripture Guardian", "Sin Eater"]
+      ["Goetic Warlock", "Scripture Guardian", "Sin Eater", "Trench Companion"]
     );
 
     // 4. Envy: Desecrated Saint (Envy) replaces base Saint, NO Praetor and NO Sorcerer

@@ -66,6 +66,14 @@ import {
   unitHasPistonLegs,
   type PilgrimSpecialActionId,
 } from "./factions/trenchPilgrimsPassives";
+import { findOpposingDisturbingPresenceWarlock } from "./factions/courtPassives";
+import {
+  unitHasAmmunitionSacramentAction,
+  unitHasDivineJudgementAction,
+  unitHasMercyCompanionTraining,
+  unitHasTemporalFugue,
+  type MercenariesSpecialActionId,
+} from "./factions/mercenariesPassives";
 import {
   computeUnitWeregildAndStats,
   resolveEffectiveUnitKeywords,
@@ -77,17 +85,60 @@ export type UnitSpecialActionKey =
   | "break_vessel"
   | NewAntiochSpecialActionId
   | HereticSpecialActionId
-  | PilgrimSpecialActionId;
+  | PilgrimSpecialActionId
+  | MercenariesSpecialActionId;
+
+const SPECIAL_ACTION_DISPLAY_NAMES: Readonly<Record<string, string>> = {
+  torture: "Torture",
+  break_vessel: "Break Vessel",
+  aim: "Aim",
+  fortify: "Fortify",
+  god_is_with_us: "God is With Us!",
+  arise_and_be_healed: "Arise and be Healed!",
+  blessed_psalm: "Blessed Psalm",
+  away_serpents: "Away Serpents!",
+  treat: "Treat",
+  hide: "Hide",
+  fade: "Fade",
+  price_of_greed: "Price of Greed",
+  blood_frenzy: "Blood Frenzy",
+  laying_on_of_hands: "Laying on of Hands",
+  gift_of_the_sacrament: "Gift of the Sacrament",
+  enforced_orthodoxy: "Enforced Orthodoxy",
+  day_of_his_wrath: "Day of His Wrath",
+  purifying_rite: "Purifying Rite",
+  grind_to_dust: "Grind to Dust",
+  holy_diesel_boost: "Holy Diesel Engine",
+  divine_judgement: "Divine Judgement",
+  ammunition_sacrament: "Ammunition Sacrament",
+};
+
+/**
+ * Returns the clean human-readable display label for any Special ACTION ID
+ * (never leaking raw `snake_case` IDs like `laying_on_of_hands` into toasts or logs).
+ */
+export function getSpecialActionDisplayName(actionId: string): string {
+  const direct = SPECIAL_ACTION_DISPLAY_NAMES[actionId];
+  if (direct) return direct;
+  return actionId
+    .split("_")
+    .filter(Boolean)
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+    .join(" ");
+}
 
 export type SpecialChoiceOptionId =
   | "blood"
   | "infection"
   | "remove_blood"
-  | "stand_up";
+  | "stand_up"
+  | "sacrament_guided"
+  | "sacrament_wrath"
+  | "sacrament_echo";
 
 export interface PendingSpecialActionChoice {
   reactionId: string;
-  actionId: "gift_of_the_sacrament" | "treat";
+  actionId: "gift_of_the_sacrament" | "treat" | "ammunition_sacrament";
   actorUnitId: string;
   targetUnitId: string;
   outcome: "SUCCESS" | "CRITICAL";
@@ -99,9 +150,9 @@ export interface PendingSpecialActionChoice {
 }
 
 /**
- * Extracts an active post-roll `Gift of the Sacrament` or `Treat ACTION` choice stored on
- * `state.pendingReaction` (`kind === "special_action_choice"`). Fully JSON-serializable and
- * Undo/Redo-backed without mutating the frozen `src/engine/` layer.
+ * Extracts an active post-roll `Gift of the Sacrament`, `Treat ACTION`, or `Ammunition Sacrament`
+ * choice stored on `state.pendingReaction` (`kind === "special_action_choice"`). Fully JSON-serializable
+ * and Undo/Redo-backed without mutating the frozen `src/engine/` layer.
  */
 export function getPendingSpecialChoice(
   state: MatchState
@@ -110,7 +161,13 @@ export function getPendingSpecialChoice(
   if (!rx || rx.kind !== "special_action_choice") return null;
   const payload = rx.payload as Record<string, unknown>;
   const actionId = payload.actionId;
-  if (actionId !== "gift_of_the_sacrament" && actionId !== "treat") return null;
+  if (
+    actionId !== "gift_of_the_sacrament" &&
+    actionId !== "treat" &&
+    actionId !== "ammunition_sacrament"
+  ) {
+    return null;
+  }
   const targetUnitId =
     rx.targetUnitId ??
     (typeof payload.targetUnitId === "string" ? payload.targetUnitId : null);
@@ -682,8 +739,11 @@ export function extractUnitSpecialActions(
     });
   }
 
-  if (unitHasMediKit(profile, catalog)) {
-    const targets = collectTargetCandidates({
+  if (
+    unitHasMediKit(profile, catalog) ||
+    unitHasMercyCompanionTraining(profile, catalog)
+  ) {
+    const rawTargets = collectTargetCandidates({
       state,
       ruleset,
       actorProfile: profile,
@@ -691,6 +751,19 @@ export function extractUnitSpecialActions(
       sideFilter: "friendly",
       includeSelf: true,
       maxRangeInches: 1,
+    });
+    const targets = rawTargets.filter((cand) => {
+      const tp = findUnitProfileInState(state, cand.unitId);
+      const tu = state.units[cand.unitId];
+      if (!tp || !tu) return false;
+      const isDown = tu.flags.includes("down");
+      if (isDown) return true;
+      const tFid = resolveUnitEffectiveFactionId(state, catalog, tp);
+      const tKws = resolveEffectiveUnitKeywords(state, catalog, tFid, tp);
+      const blockedFromBloodRemoval =
+        tKws.has("GOLEM") ||
+        findOpposingDisturbingPresenceWarlock(state, ruleset, cand.unitId) !== null;
+      return !blockedFromBloodRemoval;
     });
     pushNewAntiochAction({
       actionId: "treat",
@@ -1294,6 +1367,139 @@ export function extractUnitSpecialActions(
     });
   }
 
+  // --- Mercenaries Compendium Special ACTIONs (M5I) ---
+
+  // 1. Witchburner `Divine Judgement ACTION` (Mercenaries p. 6):
+  // Separate ACTION (does NOT spend Shoot), requires >1" from enemies, 18" Ranged Attack
+  // (+0D Ranged stat + modifiers, FIRE, IGNORE COVER, IGNORE LONG RANGE, no LoS required);
+  // Out of Action Injury results become Down instead (without consuming TOUGH).
+  if (unitHasDivineJudgementAction(profile, catalog)) {
+    const used = isSpecialActionUsed("divine_judgement");
+    const pen = pilgrimRollPenalties();
+    const isRisky = guidanceRisky;
+    const isEngaged = collectTargetCandidates({
+      state,
+      ruleset,
+      actorProfile: profile,
+      actorState: u,
+      sideFilter: "enemy",
+      includeSelf: false,
+      maxRangeInches: 1.0,
+      requiresLoS: false,
+    }).length > 0;
+    const targets = collectTargetCandidates({
+      state,
+      ruleset,
+      actorProfile: profile,
+      actorState: u,
+      sideFilter: "enemy",
+      includeSelf: false,
+      maxRangeInches: 18.0,
+      requiresLoS: false,
+    });
+    const wbMetrics = computeUnitWeregildAndStats({
+      state,
+      ruleset,
+      factionId: resolveUnitEffectiveFactionId(state, catalog, profile),
+      profile,
+    });
+    const rangedStat = wbMetrics.rangedDice ?? 0;
+    let enabled = true;
+    let lockReason: string | null = null;
+    if (!override) {
+      if (actEnded) {
+        enabled = false;
+        lockReason = actEndedReason;
+      } else if (used) {
+        enabled = false;
+        lockReason = "Divine Judgement already used this Activation.";
+      } else if (isEngaged) {
+        enabled = false;
+        lockReason = 'Cannot use Divine Judgement while engaged within 1" of an enemy.';
+      } else if (targets.length === 0) {
+        enabled = false;
+        lockReason = 'No enemy model within 18".';
+      }
+    }
+    out.push({
+      actionId: "divine_judgement",
+      dispatchKind: "unit_special_action",
+      name: "Divine Judgement ACTION",
+      shortLabel: "Divine Judgement",
+      dropdownLabel: '[ACTION] Divine Judgement (18" No-LoS, FIRE, OoA→Down)',
+      summary:
+        'Separate ACTION (does not spend Shoot): 18" Ranged Attack (FIRE, IGNORE COVER, IGNORE LONG RANGE, no LoS); Out of Action becomes Down without spending TOUGH; Found Guilty adds +1 Blood vs Fallen.',
+      targetKind: "enemy",
+      rangeInches: 18.0,
+      requiresLoS: false,
+      requiresRoll: true,
+      isRisky,
+      baseDiceMod: rangedStat + pen.mod,
+      modifierBadges: [
+        ...(rangedStat !== 0 ? [`Ranged ${rangedStat > 0 ? `+${rangedStat}` : rangedStat}D`] : []),
+        "FIRE • IGNORE COVER • IGNORE LONG RANGE",
+        ...pen.badges,
+      ],
+      usedThisActivation: used,
+      enabled,
+      lockReason,
+      legalTargets: targets,
+      supportsInjuryRoll: true,
+    });
+  }
+
+  // 2. Mendelist Ammo Monk `Ammunition Sacrament ACTION` (Mercenaries p. 7):
+  // Risky Success Roll (0D base — -1D Ranged/Melee stats do NOT apply to non-attack Success Rolls).
+  // On Success/Crit, pick 1 friendly model within 1" and in LoS and grant 1 Sacrament until the end of its next Activation.
+  if (unitHasAmmunitionSacramentAction(profile, catalog)) {
+    const used = isSpecialActionUsed("ammunition_sacrament");
+    const pen = pilgrimRollPenalties();
+    const targets = collectTargetCandidates({
+      state,
+      ruleset,
+      actorProfile: profile,
+      actorState: u,
+      sideFilter: "friendly",
+      includeSelf: false,
+      maxRangeInches: 1.0,
+      requiresLoS: true,
+    });
+    let enabled = true;
+    let lockReason: string | null = null;
+    if (!override) {
+      if (actEnded) {
+        enabled = false;
+        lockReason = actEndedReason;
+      } else if (used) {
+        enabled = false;
+        lockReason = "Ammunition Sacrament already used this Activation.";
+      } else if (targets.length === 0) {
+        enabled = false;
+        lockReason = 'No friendly model within 1" and Line of Sight.';
+      }
+    }
+    out.push({
+      actionId: "ammunition_sacrament",
+      dispatchKind: "unit_special_action",
+      name: "Ammunition Sacrament ACTION",
+      shortLabel: "Ammunition Sacrament",
+      dropdownLabel: '[ACTION] Ammunition Sacrament (≤1" LoS Ally, RISKY)',
+      summary:
+        'Risky Success Roll (0D base): on Success, grant 1 friendly model within 1" & LoS an Ammunition Sacrament (Guided Path / Cartridge of His Wrath / Echo of His Word) until the end of its next Activation.',
+      targetKind: "friendly_other",
+      rangeInches: 1.0,
+      requiresLoS: true,
+      requiresRoll: true,
+      isRisky: true,
+      baseDiceMod: pen.mod,
+      modifierBadges: ["0D Base (Non-Attack Roll)", ...pen.badges],
+      usedThisActivation: used,
+      enabled,
+      lockReason,
+      legalTargets: targets,
+    });
+  }
+
   // Enforce Wrathful Cherub Face (`Cower Before The Lord`) on any previously built Risky special action
   if (cherubBlocker && !override) {
     for (const item of out) {
@@ -1372,6 +1578,8 @@ export function previewUnitSpecialActionRoll(input: {
     option.actionId !== "purifying_rite" &&
     option.actionId !== "grind_to_dust" &&
     option.actionId !== "holy_diesel_boost" &&
+    option.actionId !== "divine_judgement" &&
+    option.actionId !== "ammunition_sacrament" &&
     option.actionId !== "torture" &&
     option.actionId !== "break_vessel"
   ) {
@@ -1404,6 +1612,15 @@ export function previewUnitSpecialActionRoll(input: {
     if (hymnsPen !== 0) badges.push("Unholy Hymns -1D");
     if (shellShockPen !== 0) badges.push("Shell-Shocked -1D");
     if (downPen !== 0) badges.push("Down -1D");
+  }
+
+  if (
+    option.actionId === "divine_judgement" &&
+    targetP &&
+    unitHasTemporalFugue(targetP, ruleset.catalog)
+  ) {
+    baseDiceMod -= 1;
+    badges.push("Temporal Fugue -1D");
   }
 
   const bless = Math.max(

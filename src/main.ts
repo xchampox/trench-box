@@ -36,7 +36,11 @@ import { LeftTacticalDock } from "./ui/leftTacticalDock";
 import { LegendCard } from "./ui/legendCard";
 import { LoSHudCard } from "./ui/losHudCard";
 import { MatchSetupModal } from "./ui/matchSetupModal";
-import { RightSidebar, type ToastTone } from "./ui/rightSidebar";
+import {
+  getToastDurationMs,
+  RightSidebar,
+  type ToastTone,
+} from "./ui/rightSidebar";
 import { SpawnerDrawer } from "./ui/spawnerDrawer";
 import { TopBar } from "./ui/topBar";
 import { TurnHud } from "./ui/turnHud";
@@ -203,7 +207,7 @@ export function bootstrap(): BootstrappedApp {
     window.setTimeout(() => {
       item.classList.add("toast-fade");
       window.setTimeout(() => item.remove(), 240);
-    }, 3400);
+    }, getToastDurationMs(tone));
   };
 
   const store = new EngineStore(v1_0Ruleset);
@@ -1020,6 +1024,7 @@ export function bootstrap(): BootstrappedApp {
           mode: "melee",
           weaponId: step.kind.weaponId,
           targetId: step.kind.targetId,
+          firingMode: step.kind.firingMode,
         });
       }
       if (step.kind.type === "spell") {

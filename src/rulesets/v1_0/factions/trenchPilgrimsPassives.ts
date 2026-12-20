@@ -349,8 +349,6 @@ export function isPilgrimMercenary(
   catalog: RulesetCatalog,
   profile: UnitProfile
 ): boolean {
-  const catModel = resolveCatalogModel(catalog, profile.modelId);
-  if (catModel?.isMercenary) return true;
   const effFac = resolveUnitEffectiveFactionId(state, catalog, profile);
   const kws = resolveEffectiveUnitKeywords(state, catalog, effFac, profile);
   return kws.has("MERCENARY");

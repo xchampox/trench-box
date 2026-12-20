@@ -796,12 +796,14 @@ describe("Bottom Combat Strip, 2.5D LoS-True Threat (T) & Diving Charge v1.1 Mod
     assert.ok(htmlShort.includes("Allocated: 0 / 1 Sin • Pool: 9 Sin"));
     assert.ok(htmlShort.includes("Select 1 Sin donor or turn off Black Heart"));
 
-    // 4. Click unallocated SR -> increments ONLY SR to 1/4, PR remains 0/3; further click on YF2 is capped at 0
+    // 4. Click unallocated SR -> increments ONLY SR to 1/4, PR remains 0/3;
+    //    M5G.2b FIFO auto-swap: clicking '+' on YF2 at 1/1 swaps 1 Sin from SR -> YF2 while staying capped at 1 Sin
     singleAlloc = adjustManualSinDonorAllocation(donors, 1, singleAlloc, "u_sr");
     assert.deepEqual(singleAlloc, { u_pr: 0, u_sr: 1, u_yf2: 0 });
     assert.equal(isSinAllocationComplete(donors, 1, singleAlloc), true);
-    singleAlloc = adjustManualSinDonorAllocation(donors, 1, singleAlloc, "u_yf2", 1);
-    assert.deepEqual(singleAlloc, { u_pr: 0, u_sr: 1, u_yf2: 0 });
+    const swappedSingle = adjustManualSinDonorAllocation(donors, 1, singleAlloc, "u_yf2", 1);
+    assert.deepEqual(swappedSingle, { u_pr: 0, u_sr: 0, u_yf2: 1 });
+    assert.equal(getTotalSinAllocated(donors, swappedSingle), 1);
 
     // 5. Tier raise (1 -> 3) tops up ONLY the +2 delta from frontline donor PR while preserving SR=1;
     //    tier lower (3 -> 1) trims excess cleanly backline-first (retaining frontline PR=1)
@@ -1007,30 +1009,36 @@ describe("Bottom Combat Strip, 2.5D LoS-True Threat (T) & Diving Charge v1.1 Mod
     assert.equal(step2.requiredCost, 3);
     assert.deepEqual(step2.allocation, { u_pr: 1, u_sr: 1, u_yf2: 1 });
 
-    // At maxSinCost (3/3), further '+' is a no-op
+    // At maxSinCost (3/3), further '+' never bumps cost above 3; M5G.2b FIFO auto-swaps oldest other donor
     assert.equal(canAutoBumpSinCost(donors, 3, step2.allocation, { maxSinCost: 3, sinCostStep: 1 }), false);
     const stepAtMax = adjustSinDonorWithAutoBump(donors, 3, step2.allocation, "u_pr", 1, {
       maxSinCost: 3,
       sinCostStep: 1,
+      donorOrder: step2.donorOrder,
+      autoFilledCount: step2.autoFilledCount,
     });
     assert.equal(stepAtMax.bumped, false);
+    assert.equal(stepAtMax.swapped, true);
     assert.equal(stepAtMax.requiredCost, 3);
-    assert.deepEqual(stepAtMax.allocation, { u_pr: 1, u_sr: 1, u_yf2: 1 });
+    assert.deepEqual(stepAtMax.allocation, { u_pr: 2, u_sr: 0, u_yf2: 1 });
 
     // Manual '-' at 3/3 decrements ONLY clicked donor without lowering requiredCost or auto-reassigning
     const unspent = adjustSinDonorWithAutoBump(donors, 3, step2.allocation, "u_sr", -1, {
       maxSinCost: 3,
       sinCostStep: 1,
+      donorOrder: step2.donorOrder,
+      autoFilledCount: step2.autoFilledCount,
     });
     assert.equal(unspent.bumped, false);
     assert.equal(unspent.requiredCost, 3);
     assert.deepEqual(unspent.allocation, { u_pr: 1, u_sr: 0, u_yf2: 1 });
 
-    // Fixed 1-Sin Black Heart stays strictly capped at 1 (no auto-bump)
+    // Fixed 1-Sin Black Heart stays strictly capped at 1 (no auto-bump), while '+' on another donor FIFO-swaps 1-click
     const fixedRes = adjustSinDonorWithAutoBump(donors, 1, alloc, "u_sr", 1);
     assert.equal(fixedRes.bumped, false);
+    assert.equal(fixedRes.swapped, true);
     assert.equal(fixedRes.requiredCost, 1);
-    assert.deepEqual(fixedRes.allocation, { u_pr: 1, u_sr: 0, u_yf2: 0 });
+    assert.deepEqual(fixedRes.allocation, { u_pr: 0, u_sr: 1, u_yf2: 0 });
     const fixedHtml = renderSinDonorChipsHtml({
       groupKey: "bh-fixed",
       donors,
@@ -1038,7 +1046,8 @@ describe("Bottom Combat Strip, 2.5D LoS-True Threat (T) & Diving Charge v1.1 Mod
       allocation: alloc,
       label: "Black Heart",
     });
-    assert.ok(fixedHtml.includes('data-sin-nudge-uid="u_sr" data-sin-nudge-dir="1" disabled'), "Fixed 1-Sin Black Heart '+' must be disabled at 1/1");
+    assert.ok(fixedHtml.includes('data-sin-nudge-uid="u_pr" data-sin-nudge-dir="1" disabled'), "Sole allocated donor '+' must stay disabled at 1/1");
+    assert.ok(fixedHtml.includes('data-sin-nudge-uid="u_sr" data-sin-nudge-dir="1"  title='), "Other eligible donor '+' must stay enabled for 1-click FIFO swap");
 
     // Pool ceiling guard: 2 total Sin in pool cannot auto-bump from 2 -> 3
     const smallPool: SinDonorCandidate[] = [

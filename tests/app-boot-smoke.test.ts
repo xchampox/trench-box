@@ -1291,26 +1291,41 @@ describe("App Boot Smoke — index.html Mount Parity, Synchronous Boot & Single 
         "Clicking '+' again in Cast Spell must auto-bump Burning Inferno to 3 / 3 Sin"
       );
 
-      // At 3/3 Sin, all '+' buttons must be disabled
+      // At 3/3 Sin, '+' never bumps beyond maxSinCost = 3 (other donors with spare Sin stay enabled for 1-click FIFO swap)
       const spellPlusAt3 = actBarEl.querySelectorAll(
         '[data-sin-nudge-group="act-spell-sin"][data-sin-nudge-dir="1"]'
       );
       assert.ok(
-        spellPlusAt3.length > 0 && spellPlusAt3.every((b) => b.disabled),
-        "All Cast Spell '+' buttons must disable at maxSinCost = 3"
+        spellPlusAt3.length > 0 && spellPlusAt3.some((b) => !b.disabled),
+        "Eligible Cast Spell donors stay enabled for 1-click FIFO swap at maxSinCost = 3"
       );
 
-      // Switch to fixed-cost Charm of Acedia (1 Sin) -> '+' stays disabled at 1/1
+      // Switch to fixed-cost Charm of Acedia (1 Sin) -> sole allocated donor '+' disabled, other donors FIFO-swap while staying capped at 1/1
       const spellSelect2 = actBarEl.querySelector("#act-spell-select")!;
       spellSelect2.value = "up_goetic_sloth_charmofacedia";
       spellSelect2.dispatchEvent({ type: "change", target: spellSelect2 });
-      const fixedSpellPlus = actBarEl.querySelectorAll(
-        '[data-sin-nudge-group="act-spell-sin"][data-sin-nudge-dir="1"]'
+      const activeFixedUid = actBarEl.querySelector(
+        '[data-sin-chip-group="act-spell-sin"].active'
+      )?.dataset.sinChipUid;
+      assert.ok(activeFixedUid, "Expected 1 auto-filled donor on Charm of Acedia");
+      const activeFixedPlus = actBarEl.querySelector(
+        `[data-sin-nudge-group="act-spell-sin"][data-sin-nudge-uid="${activeFixedUid}"][data-sin-nudge-dir="1"]`
       );
-      assert.ok(
-        fixedSpellPlus.length > 0 && fixedSpellPlus.every((b) => b.disabled),
-        "Fixed 1-Sin spell '+' must remain disabled at 1/1"
+      assert.equal(
+        activeFixedPlus?.disabled,
+        true,
+        "Sole allocated donor '+' must stay disabled on fixed 1-Sin spell at 1/1"
       );
+      const otherFixedPlus = actBarEl
+        .querySelectorAll('[data-sin-nudge-group="act-spell-sin"][data-sin-nudge-dir="1"]')
+        .find((b) => b.dataset.sinNudgeUid !== activeFixedUid && !b.disabled);
+      if (otherFixedPlus) {
+        otherFixedPlus.click();
+        assert.ok(
+          actBarEl.textContent.includes("Allocated: 1 / 1 Sin"),
+          "FIFO swap on fixed 1-Sin spell must stay strictly capped at 1 / 1 Sin"
+        );
+      }
 
       // B. CombatPanel: Position HT4 and DC ~2.2" apart on clear open lane in front of SR
       //    (so BLAST 1" hits only HT4, while BLAST 3" catches both HT4 + DC!)
@@ -1390,11 +1405,11 @@ describe("App Boot Smoke — index.html Mount Parity, Synchronous Boot & Single 
         (combatEl.querySelector(".sin-donor-pool")?.textContent ?? "").includes("Allocated: 3 / 3 Sin")
       );
 
-      // At 3/3 Sin, '+' is disabled and manual '-' decrements ONLY that donor without lowering 3 Sin tier
+      // At 3/3 Sin, '+' never bumps beyond 3 Sin (eligible donors stay enabled for 1-click FIFO swap) and manual '-' decrements ONLY that donor without lowering 3 Sin tier
       const cbtPlusAtMax = combatEl.querySelectorAll(
         '[data-sin-nudge-group="cbt-atk-sin"][data-sin-nudge-dir="1"]'
       );
-      assert.ok(cbtPlusAtMax.every((b) => b.disabled), "All CombatPanel '+' buttons must disable at 3/3");
+      assert.ok(cbtPlusAtMax.some((b) => !b.disabled), "Other eligible donors stay enabled for FIFO swap at 3/3");
       const cbtMinus = combatEl.querySelector(
         `[data-sin-nudge-group="cbt-atk-sin"][data-sin-nudge-uid="${sorcerer.id}"][data-sin-nudge-dir="-1"]`
       );
@@ -1504,13 +1519,23 @@ describe("App Boot Smoke — index.html Mount Parity, Synchronous Boot & Single 
         preferDivingCharge: true,
       });
       toastMount.querySelector("#ast-tog-blackheart")!.click();
-      const bhPlusButtons = toastMount.querySelectorAll(
-        '[data-sin-nudge-group="ast-bh-sin"][data-sin-nudge-dir="1"]'
+      // Fixed 1-Sin Black Heart: sole allocated donor's '+' is disabled, while other donors with spare Sin enable 1-click FIFO swap (staying capped at 1 / 1 Sin)
+      const bhActiveChipUid = toastMount.querySelector(".sin-donor-chip.active")?.dataset.sinChipUid;
+      assert.ok(bhActiveChipUid, "Expected one auto-filled donor for Black Heart");
+      const bhActivePlus = toastMount.querySelector(
+        `[data-sin-nudge-group="ast-bh-sin"][data-sin-nudge-uid="${bhActiveChipUid}"][data-sin-nudge-dir="1"]`
       );
-      assert.ok(
-        bhPlusButtons.length > 0 && bhPlusButtons.every((b) => b.disabled),
-        "Fixed 1-Sin Black Heart '+' buttons must stay strictly disabled at 1/1"
-      );
+      assert.equal(bhActivePlus?.disabled, true, "Sole allocated Black Heart donor '+' must be disabled at 1/1");
+      const bhOtherPlus = toastMount
+        .querySelectorAll('[data-sin-nudge-group="ast-bh-sin"][data-sin-nudge-dir="1"]')
+        .find((b) => b.dataset.sinNudgeUid !== bhActiveChipUid && !b.disabled);
+      if (bhOtherPlus) {
+        bhOtherPlus.click();
+        assert.ok(
+          (toastMount.querySelector(".sin-donor-pool")?.textContent ?? "").includes("Allocated: 1 / 1 Sin"),
+          "1-click FIFO swap on fixed 1-Sin Black Heart must stay strictly capped at 1 / 1 Sin"
+        );
+      }
     } finally {
       harness.cleanup();
     }

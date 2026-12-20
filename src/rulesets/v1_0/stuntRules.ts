@@ -43,6 +43,7 @@ import {
   resolveEffectiveUnitKeywords,
   resolveUnitEffectiveFactionId,
 } from "./loadoutRules";
+import { unitHasDignifiedConduct } from "./factions/mercenariesPassives";
 import {
   evaluatePassiveClimbModifiers,
   evaluatePassiveEnvironmentalInjuryModifiers,
@@ -122,7 +123,8 @@ export function unitHasFreeStandUpFromDown(
     t.ids.has("sk_nimble") ||
     t.names.has("relentless") ||
     t.names.has("nimble") ||
-    unitHasFrighteningSpeed(profile, catalog)
+    unitHasFrighteningSpeed(profile, catalog) ||
+    unitHasDignifiedConduct(profile, catalog)
   );
 }
 

@@ -121,6 +121,17 @@ import {
   unitHasMementoMori,
   unitHasSacredCodeNoRetreat,
 } from "./factions/trenchPilgrimsPassives";
+import {
+  canElitistUnitIgnoreEngagement,
+  findOpposingBarbedEmbraceWarlock,
+  isGoeticWarlockInHereticWarband,
+  isHereticWretchedDonor,
+  isVengefulScriptureWeapon,
+  isWitchburnerDashBlocked,
+  unitHasDignifiedConduct,
+  unitHasGoeticMagick,
+  unitIsUnarmedAmmoMonk,
+} from "./factions/mercenariesPassives";
 
 /* ============================================================================
  * Token / Loadout / Faction Normalization Helpers
@@ -1038,6 +1049,19 @@ export function unitCanUseTaediumOperandi(
     ruleset.catalog,
     profile
   );
+  // Mercenaries p. 5 & p. 13: MERCENARY models do NOT gain Sloth Taedium Operandi EXCEPT Goetic Warlock (Goetic Magick)
+  const effectiveKws = resolveEffectiveUnitKeywords(
+    state,
+    ruleset.catalog,
+    effectiveFid,
+    profile
+  );
+  if (
+    effectiveKws.has("MERCENARY") &&
+    !unitHasGoeticMagick(profile, ruleset.catalog)
+  ) {
+    return false;
+  }
   if (effectiveFid) {
     return effectiveFid === COURT_SIN_FACTION_IDS.sloth;
   }
@@ -1066,6 +1090,17 @@ export function sideHasActiveProudStandard(
   const actorFid = actorProfile
     ? resolveUnitEffectiveFactionId(state, ruleset.catalog, actorProfile)
     : null;
+  if (actorProfile) {
+    const actorKws = resolveEffectiveUnitKeywords(
+      state,
+      ruleset.catalog,
+      actorFid,
+      actorProfile
+    );
+    if (actorKws.has("MERCENARY")) {
+      return false;
+    }
+  }
   const isPride = actorFid
     ? actorFid === COURT_SIN_FACTION_IDS.pride
     : detectSideDeadlySin(state, ruleset, side) === "pride";
@@ -1138,8 +1173,19 @@ export function evaluatePerversionOfGodsLawsOption(
     state.rosters.north.profiles.find((p) => p.id === targetUnitId);
   const u = state.units[targetUnitId];
   const currentSin = Math.max(0, Math.round(u?.markers.sin ?? 0));
+  const effFid = profile
+    ? resolveUnitEffectiveFactionId(state, ruleset.catalog, profile)
+    : null;
+  const effKws = profile
+    ? resolveEffectiveUnitKeywords(state, ruleset.catalog, effFid, profile)
+    : null;
+  const mercBlocked = Boolean(
+    effKws?.has("MERCENARY") &&
+      profile &&
+      !unitHasGoeticMagick(profile, ruleset.catalog)
+  );
   const isEligibleDemonic = Boolean(
-    profile && u && unitIsDemonic(profile, ruleset.catalog)
+    profile && u && !mercBlocked && unitIsDemonic(profile, ruleset.catalog)
   );
   const maxRemovable = isEligibleDemonic
     ? Math.min(incoming, currentSin)
@@ -1606,6 +1652,8 @@ export interface SinBatteryCandidate {
   name: string;
   sinCount: number;
   isSelf: boolean;
+  /** Marker pool paid by this donor (`"sin"` for Court; `"blood"` for Heretic Goetic Warlock). */
+  markerId?: "sin" | "blood";
 }
 
 export interface SinDonorCandidate extends SinBatteryCandidate {
@@ -1616,6 +1664,7 @@ export interface SinDonorCandidate extends SinBatteryCandidate {
 export interface SinDeductionEntry {
   unitId: string;
   amount: number;
+  markerId?: "sin" | "blood";
 }
 
 export function getEligibleSinBatteries(
@@ -1631,6 +1680,48 @@ export function getEligibleSinBatteries(
   const casterFid = casterProfile
     ? resolveUnitEffectiveFactionId(state, ruleset.catalog, casterProfile)
     : null;
+
+  // Goetic Warlock `Goetic Magick` in HERETIC warbands (Mercenaries p. 13):
+  // Pays Goetic Spell costs using BLOOD MARKERS on enemy models or friendly Wretched models.
+  if (
+    casterProfile &&
+    isGoeticWarlockInHereticWarband(state, ruleset.catalog, casterProfile)
+  ) {
+    const oppSide: Side = side === "south" ? "north" : "south";
+    const hereticOut: SinBatteryCandidate[] = [];
+    for (const ep of state.rosters[oppSide].profiles) {
+      const eu = state.units[ep.id];
+      if (!eu || isUnitNonBlocking(eu, ruleset.statusFlags)) continue;
+      const blood = eu.markers.blood ?? 0;
+      if (blood <= 0) continue;
+      hereticOut.push({
+        unitId: ep.id,
+        code: ep.code,
+        name: ep.name,
+        sinCount: blood,
+        isSelf: false,
+        markerId: "blood",
+      });
+    }
+    for (const fp of state.rosters[side].profiles) {
+      const fu = state.units[fp.id];
+      if (!fu || isUnitNonBlocking(fu, ruleset.statusFlags)) continue;
+      if (!isHereticWretchedDonor(ruleset.catalog, fp)) continue;
+      const blood = fu.markers.blood ?? 0;
+      if (blood <= 0) continue;
+      hereticOut.push({
+        unitId: fp.id,
+        code: fp.code,
+        name: fp.name,
+        sinCount: blood,
+        isSelf: false,
+        markerId: "blood",
+      });
+    }
+    return hereticOut.sort(
+      (a, b) => b.sinCount - a.sinCount || a.unitId.localeCompare(b.unitId)
+    );
+  }
   const deadlySin = casterFid
     ? detectFactionDeadlySin(casterFid)
     : detectSideDeadlySin(state, ruleset, side);
@@ -1755,7 +1846,11 @@ export function planFrontlineFirstSinDeductions(
     if (rem <= 0) break;
     const take = Math.min(rem, d.sinCount);
     if (take > 0) {
-      deductions.push({ unitId: d.unitId, amount: take });
+      deductions.push({
+        unitId: d.unitId,
+        amount: take,
+        ...(d.markerId ? { markerId: d.markerId } : {}),
+      });
       rem -= take;
     }
   }
@@ -1880,7 +1975,11 @@ export function sinAllocationMapToDeductions(
   for (const d of donors) {
     const amt = Math.max(0, Math.min(d.sinCount, Math.round(alloc[d.unitId] ?? 0)));
     if (amt > 0) {
-      out.push({ unitId: d.unitId, amount: amt });
+      out.push({
+        unitId: d.unitId,
+        amount: amt,
+        ...(d.markerId ? { markerId: d.markerId } : {}),
+      });
     }
   }
   return out;
@@ -1927,7 +2026,12 @@ export function validateSinDeductions(
   const clean: SinDeductionEntry[] = [];
   for (const [unitId, amount] of totalsByUnit.entries()) {
     total += amount;
-    clean.push({ unitId, amount });
+    const donor = byId.get(unitId);
+    clean.push({
+      unitId,
+      amount,
+      ...(donor?.markerId ? { markerId: donor.markerId } : {}),
+    });
   }
   if (total < needed) {
     return {
@@ -2024,7 +2128,9 @@ export function unitStandsUpWithoutPenalty(
       t,
       ["ab_relentless", "sk_nimble"],
       ["relentless", "nimble"]
-    ) || unitHasFrighteningSpeed(profile, catalog)
+    ) ||
+    unitHasFrighteningSpeed(profile, catalog) ||
+    unitHasDignifiedConduct(profile, catalog)
   );
 }
 
@@ -2671,6 +2777,24 @@ export function evaluateStartOfActivationHooks(
     });
   }
 
+  // 5c. Goetic Warlock `Barbed Embrace` (Mercenaries p. 13): activating within 1" of enemy Goetic Warlock places +1 BLOOD MARKER
+  const barbedWarlock = findOpposingBarbedEmbraceWarlock(
+    state,
+    ruleset,
+    profile,
+    u
+  );
+  if (barbedWarlock) {
+    hooks.push({
+      key: "barbed_embrace_tick",
+      kind: "apply_marker",
+      label: `+1 Blood (Barbed Embrace · ≤1" [${barbedWarlock.code}])`,
+      detail: `Activated within 1" of enemy Goetic Warlock [${barbedWarlock.code}]: +1 BLOOD MARKER.`,
+      markerDelta: { unitId, markerId: "blood", delta: 1 },
+      applied: appliedSet.has("barbed_embrace_tick") || alreadyStartedThisTurn,
+    });
+  }
+
   // 6. REGENERATE N -> -N Blood (plus Jawed Bascinet REGENERATE 3 <=1" & Blessed Stigmata +1 Blessing if applicable)
   // Blocked by opposing Goetic Warlock `Disturbing Presence` within 1.0" base-edge (Mercenaries p. 13).
   const regen = unitRegenerateInfo(profile, ruleset.catalog);
@@ -2902,7 +3026,8 @@ export function extractUnitKnownSpells(
       normId === "up_dispassionategaze" ||
       normId === "up_goetic_burninginferno" ||
       normId === "up_goetic_pride_lightofsamael" ||
-      normId === "up_goetic_sloth_charmofacedia"
+      normId === "up_goetic_sloth_charmofacedia" ||
+      normId === "up_necroticgaze"
     ) {
       return "Use in Shoot / Fight panel";
     }
@@ -2929,7 +3054,7 @@ export function extractUnitKnownSpells(
     sinCost: number | string | null | undefined,
     fallbackCost: number
   ): { min: number; max: number; step: number } => {
-    if (typeof sinCost === "number" && Number.isFinite(sinCost) && sinCost > 0) {
+    if (typeof sinCost === "number" && Number.isFinite(sinCost) && sinCost >= 0) {
       const c = Math.round(sinCost);
       return { min: c, max: c, step: 1 };
     }
@@ -2937,14 +3062,14 @@ export function extractUnitKnownSpells(
       const trimmed = sinCost.trim();
       const rangeMatch = trimmed.match(/^(\d+)\s*[-–]\s*(\d+)$/);
       if (rangeMatch) {
-        const min = Math.max(1, Number.parseInt(rangeMatch[1], 10));
+        const min = Math.max(0, Number.parseInt(rangeMatch[1], 10));
         const max = Math.max(min, Number.parseInt(rangeMatch[2], 10));
         return { min, max, step: 1 };
       }
       const slashParts = trimmed
         .split("/")
         .map((s) => Number.parseInt(s.trim(), 10))
-        .filter((n) => Number.isFinite(n) && n > 0);
+        .filter((n) => Number.isFinite(n) && n >= 0);
       if (slashParts.length >= 2) {
         const min = slashParts[0];
         const max = slashParts[slashParts.length - 1];
@@ -2952,7 +3077,7 @@ export function extractUnitKnownSpells(
         return { min, max, step };
       }
       const single = Number.parseInt(trimmed, 10);
-      if (Number.isFinite(single) && single > 0) {
+      if (Number.isFinite(single) && single >= 0) {
         return { min: single, max: single, step: 1 };
       }
     }
@@ -3091,7 +3216,8 @@ export function evaluateActivationEconomy(
       unitId,
       engagedEnemies.map((e) => e.unitId)
     ) ||
-      unitHasGrandAnchorite(profile, ruleset.catalog));
+      unitHasGrandAnchorite(profile, ruleset.catalog) ||
+      canElitistUnitIgnoreEngagement(state, ruleset, profile, u));
   const hasTortureInstrument = unitHasTortureInstrument(
     profile,
     ruleset.catalog
@@ -3291,6 +3417,11 @@ export function evaluateActivationEconomy(
     dashStatus = gate(true, "Unit is Down — choose Stand Up first.");
   } else if (hasShroudOfBalak) {
     dashStatus = gate(true, "Shroud of Balak disables Dash.");
+  } else if (isWitchburnerDashBlocked(profile, u, ruleset.catalog)) {
+    dashStatus = gate(
+      true,
+      "Dignified Conduct: Witchburner cannot take a Dash ACTION."
+    );
   } else if (slothfulCapReached && !act.dashPassed) {
     dashStatus = gate(true, slothfulCapReason);
   } else if (act.shootUsed && act.shootWasHeavy && !hasStrong) {
@@ -3386,10 +3517,19 @@ export function evaluateActivationEconomy(
       additionalArmShootUsage.usedCount < 2
   );
 
+  const isAmmoMonkUnarmed = unitIsUnarmedAmmoMonk(profile, ruleset.catalog);
+  const hasSpokenEngagedRanged = rawWeapons.some((w) =>
+    isVengefulScriptureWeapon(w.id, w.name)
+  );
   let shootStatus: ActionButtonStatus = { enabled: true, reason: null };
   if (activationEndedByRollOrReload) {
     shootStatus = gate(true, endReason);
-  } else if (isEngaged) {
+  } else if (isAmmoMonkUnarmed) {
+    shootStatus = gate(
+      true,
+      "Mendelist Ammo Monk has no weapons and cannot attack."
+    );
+  } else if (isEngaged && !hasSpokenEngagedRanged) {
     shootStatus = gate(true, 'Engaged ≤1" in Melee — cannot Shoot.');
   } else if (
     act.shootUsed &&
@@ -3421,6 +3561,11 @@ export function evaluateActivationEconomy(
   let fightStatus: ActionButtonStatus = { enabled: true, reason: null };
   if (activationEndedByRollOrReload) {
     fightStatus = gate(true, endReason);
+  } else if (isAmmoMonkUnarmed) {
+    fightStatus = gate(
+      true,
+      "Mendelist Ammo Monk has no weapons and cannot attack."
+    );
   } else if (tortureSpentFightSlot) {
     fightStatus = gate(
       true,
@@ -4094,7 +4239,16 @@ export function canAutoStageRetreatForEngagedUnit(
       ruleset,
       unitId,
       engagedNow.map((e) => e.unitId)
-    ) || unitHasGrandAnchorite(profile, ruleset.catalog);
+    ) ||
+    unitHasGrandAnchorite(profile, ruleset.catalog) ||
+    (state.units[unitId]
+      ? canElitistUnitIgnoreEngagement(
+          state,
+          ruleset,
+          profile,
+          state.units[unitId]
+        )
+      : false);
   if (canUnstoppable) return false;
   const remMove = Math.max(0, roundCoord(act.moveAllowanceInches - act.moveUsedInches));
   if (remMove <= 1e-4) return false;
@@ -4170,6 +4324,11 @@ export function buildUnitSpatialOverlaySpec(
       act.downDecision === "stay_down" ||
       u.flags.includes("down");
     const hasShroud = unitHasShroudOfBalak(profile, ruleset.catalog);
+    const witchburnerNoDash = isWitchburnerDashBlocked(
+      profile,
+      u,
+      ruleset.catalog
+    );
     const hasStrong = unitHasStrong(profile, ruleset.catalog);
     const heavyShootLockedMove =
       !override && act.shootUsed && act.shootWasHeavy && !hasStrong;
@@ -4183,7 +4342,7 @@ export function buildUnitSpatialOverlaySpec(
       !isDownLocked &&
       !heavyShootLockedMove &&
       !act.dashFailedEndPending &&
-      (!hasShroud || override) &&
+      ((!hasShroud && !witchburnerNoDash) || override) &&
       (!act.dashAttempted || act.dashPassed);
 
     const remDash = canStillDash
@@ -4204,7 +4363,8 @@ export function buildUnitSpatialOverlaySpec(
         unitId,
         enemies.map((e) => e.unitId)
       ) ||
-        unitHasGrandAnchorite(profile, ruleset.catalog));
+        unitHasGrandAnchorite(profile, ruleset.catalog) ||
+        canElitistUnitIgnoreEngagement(state, ruleset, profile, u));
 
     const canAutoRetreat =
       engagedAtIdle.length > 0 &&
@@ -4321,6 +4481,7 @@ export function buildUnitSpatialOverlaySpec(
         engagedForFreeStrikeCheck.map((e) => e.unitId)
       ) ||
         unitHasGrandAnchorite(profile, ruleset.catalog) ||
+        canElitistUnitIgnoreEngagement(state, ruleset, profile, u) ||
         unitHasDisengage(profile, ruleset.catalog) ||
         act.spellsCastIds.includes("up_shadowwalker"));
 
@@ -4377,9 +4538,15 @@ export function buildUnitSpatialOverlaySpec(
     ruleset
   );
   const hasShroud = unitHasShroudOfBalak(profile, ruleset.catalog);
-  const idleDash = hasShroud
-    ? 0
-    : computeDashMoveAllowance(profile, ruleset, isDown, rosterFaction, false, state);
+  const witchburnerNoDash = isWitchburnerDashBlocked(
+    profile,
+    u,
+    ruleset.catalog
+  );
+  const idleDash =
+    hasShroud || witchburnerNoDash
+      ? 0
+      : computeDashMoveAllowance(profile, ruleset, isDown, rosterFaction, false, state);
 
   return {
     innerMoveRadiusInches: idleMove > 0 ? idleMove : null,

@@ -1973,10 +1973,18 @@ kbd {
   color: #d1fae5;
 }
 
+.toast-warn {
+  border-color: #f59e0b;
+  background: rgba(42, 24, 6, 0.96);
+  color: #fef3c7;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.76), 0 0 0 1px rgba(245, 158, 11, 0.22);
+}
+
 .toast-error {
   border-color: #f87171;
-  background: rgba(38, 12, 16, 0.96);
+  background: rgba(46, 12, 16, 0.97);
   color: #fee2e2;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.78), 0 0 0 1px rgba(248, 113, 113, 0.25);
 }
 
 .toast-fade {
@@ -6877,6 +6885,39 @@ button.clickable-unit-badge.is-inspected {
   color: #94a3b8;
 }
 
+.assist-odds-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.assist-odds-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  border: 1px solid rgba(56, 189, 248, 0.55);
+  background: rgba(14, 116, 144, 0.24);
+  color: #e0f2fe;
+}
+
+.assist-odds-pill.is-auto {
+  border-color: rgba(52, 211, 153, 0.65);
+  background: rgba(6, 78, 59, 0.35);
+  color: #d1fae5;
+}
+
+.assist-odds-pill.is-injury {
+  border-color: rgba(245, 158, 11, 0.65);
+  background: rgba(120, 53, 15, 0.34);
+  color: #fef3c7;
+}
+
 /* ============================================================================
  * M5G.1 Proving Ground Space-Driven Guided Tour Bar (`benchTourBar.ts`)
  * ========================================================================== */
@@ -6887,12 +6928,13 @@ button.clickable-unit-badge.is-inspected {
   left: 50%;
   transform: translateX(-50%);
   z-index: 44;
+  width: min(940px, calc(100% - 28px));
   max-width: calc(100% - 28px);
   pointer-events: auto;
   background: rgba(11, 15, 23, 0.94);
   border: 1px solid rgba(56, 189, 248, 0.52);
   border-radius: 9px;
-  padding: 5px 9px;
+  padding: 6px 10px;
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(14, 165, 233, 0.14);
   backdrop-filter: blur(8px);
   color: #e2e8f0;
@@ -6903,11 +6945,22 @@ button.clickable-unit-badge.is-inspected {
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(16, 185, 129, 0.2);
 }
 
+.bench-tour-bar.is-resolved-fail {
+  border-color: rgba(245, 158, 11, 0.8);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.74), 0 0 0 1px rgba(245, 158, 11, 0.24);
+}
+
+.bench-tour-bar.is-resolved-risky-fail {
+  border-color: rgba(248, 113, 113, 0.84);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.76), 0 0 0 1px rgba(239, 68, 68, 0.26);
+}
+
 .bench-tour-bar.is-paused {
   top: 28px;
   left: auto;
   right: 14px;
   transform: none;
+  width: auto;
   padding: 0;
   border: none;
   background: transparent;
@@ -6974,34 +7027,45 @@ button.clickable-unit-badge.is-inspected {
   cursor: default;
 }
 
+.btour-retry-btn.is-highlighted {
+  border-color: rgba(251, 191, 36, 0.88);
+  background: rgba(146, 64, 14, 0.52);
+  color: #fef3c7;
+  box-shadow: 0 0 0 1px rgba(245, 158, 11, 0.25);
+}
+
+.btour-retry-btn.is-highlighted:hover:not(:disabled) {
+  border-color: #fde68a;
+  background: rgba(180, 83, 9, 0.68);
+  color: #fffbeb;
+}
+
 .btour-copy {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 5px;
-  font-size: 11.5px;
-  line-height: 1.3;
-  max-width: 520px;
+  flex: 1 1 280px;
   min-width: 0;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  font-size: 11.5px;
+  line-height: 1.35;
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  overflow-wrap: anywhere;
 }
 
 .btour-title {
   color: #f8fafc;
   font-weight: 700;
-  flex-shrink: 0;
 }
 
 .btour-sep {
   color: #64748b;
-  flex-shrink: 0;
+  margin: 0 4px;
 }
 
 .btour-expect {
-  color: #94a3b8;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  color: #cbd5e1;
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
 }
 
 .btour-expect em {
@@ -7032,6 +7096,28 @@ button.clickable-unit-badge.is-inspected {
   border-color: rgba(52, 211, 153, 0.85);
   background: linear-gradient(135deg, rgba(16, 185, 129, 0.34), rgba(5, 150, 105, 0.52));
   color: #ecfdf5;
+}
+
+.btour-cta-btn.is-fail {
+  border-color: rgba(245, 158, 11, 0.9);
+  background: linear-gradient(135deg, rgba(217, 119, 6, 0.42), rgba(180, 83, 9, 0.62));
+  color: #fef3c7;
+}
+
+.btour-cta-btn.is-fail:hover {
+  border-color: #fde68a;
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.56), rgba(217, 119, 6, 0.75));
+}
+
+.btour-cta-btn.is-risky-fail {
+  border-color: rgba(248, 113, 113, 0.92);
+  background: linear-gradient(135deg, rgba(220, 38, 38, 0.45), rgba(153, 27, 27, 0.68));
+  color: #fee2e2;
+}
+
+.btour-cta-btn.is-risky-fail:hover {
+  border-color: #fecaca;
+  background: linear-gradient(135deg, rgba(239, 68, 68, 0.6), rgba(185, 28, 28, 0.8));
 }
 
 .btour-cta-btn.is-inspect {

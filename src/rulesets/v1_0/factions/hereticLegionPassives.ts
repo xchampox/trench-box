@@ -339,8 +339,6 @@ export function isHereticMercenaryUnit(
   catalog: RulesetCatalog,
   profile: UnitProfile
 ): boolean {
-  const catModel = resolveCatalogModel(catalog, profile.modelId);
-  if (catModel?.isMercenary) return true;
   const effFid = resolveUnitEffectiveFactionId(state, catalog, profile);
   const kws = resolveEffectiveUnitKeywords(state, catalog, effFid, profile);
   return kws.has("MERCENARY");

@@ -2,6 +2,7 @@ import {
   formatSignedInches,
   type CompletedUnitDragEvent,
 } from "../engine/canvas";
+import { computeNetInjuryModifier } from "../engine/combat";
 import {
   clampInt,
   describeDicePool,
@@ -9,12 +10,20 @@ import {
   MAX_DICE_MOD,
   MIN_DICE_MOD,
 } from "../engine/dice";
+import {
+  computeActionOdds,
+  computeInjuryOdds,
+  formatOddsPercent,
+} from "../engine/diceOdds";
 import type { EngineStore } from "../engine/state";
 import type { ResolvedStuntOutcome } from "../engine/stunts";
 import type {
   ActiveDragAllowanceMode,
   ClimbEvent,
+  CombatLogEntry,
+  CombatLogTargetSummary,
   DangerousTerrainEvent,
+  DiceRulesConfig,
   FallEvent,
   GapJumpEvent,
   MatchState,
@@ -23,6 +32,7 @@ import type {
   RulesetConstants,
 } from "../engine/types";
 import {
+  buildEnvironmentalTargetDefenseSpec,
   checkDivingChargeEligibility,
   evaluateUnitStuntModifiers,
   executeV1DangerousTerrain,
@@ -54,6 +64,97 @@ export { unitHasMountaineerKit };
 export type CompletedUnitDragAssistInput = CompletedUnitDragEvent;
 
 export type DescentSubMode = "jump_down" | "climb_down" | "diving_charge";
+
+export interface StuntPromptOddsSummary {
+  kind: "action" | "injury" | "auto";
+  badgeText: string;
+  passProb: number;
+  critProb: number;
+  downProb?: number;
+  outOfActionProb?: number;
+}
+
+/**
+ * Pure closed-form odds calculator (`diceOdds.ts`) for the Stunt Modal
+ * (`Diving Charge`, `Jump Down`, `Jump Gap`, `Climb`, `Dangerous Terrain`).
+ */
+export function computeStuntPromptOdds(input: {
+  rulesetDice: DiceRulesConfig;
+  isInjuryOnly: boolean;
+  isNormalFlyLand?: boolean;
+  autoPassReason?: string | null;
+  diceMod: number;
+  injuryNetFlatMod?: number;
+  isGolem?: boolean;
+  hasUnspentTough?: boolean;
+  standfastDownToMinor?: boolean;
+  soporificSmogMinorToDown?: boolean;
+  dropInches?: number;
+}): StuntPromptOddsSummary {
+  if (input.isNormalFlyLand) {
+    return {
+      kind: "auto",
+      badgeText: "✓ Auto-Pass (FLYING)",
+      passProb: 1,
+      critProb: 0,
+    };
+  }
+  if (input.autoPassReason) {
+    return {
+      kind: "auto",
+      badgeText: "✦ Auto-Pass (No Roll)",
+      passProb: 1,
+      critProb: 0,
+    };
+  }
+  if (input.isInjuryOnly) {
+    if (typeof input.dropInches === "number" && input.dropInches < 3 - 1e-4) {
+      return {
+        kind: "auto",
+        badgeText: "✓ Safe Drop (No Roll)",
+        passProb: 1,
+        critProb: 0,
+      };
+    }
+    const inj = computeInjuryOdds({
+      rulesetDice: input.rulesetDice,
+      keepCount: 2,
+      injuryDiceMod: input.diceMod,
+      netFlatMod: input.injuryNetFlatMod ?? 0,
+      isGolem: input.isGolem,
+      hasUnspentTough: input.hasUnspentTough,
+      standfastDownToMinor: input.standfastDownToMinor,
+      soporificSmogMinorToDown: input.soporificSmogMinorToDown,
+    });
+    const modStr =
+      input.diceMod > 0 ? `+${input.diceMod}D` : `${input.diceMod}D`;
+    return {
+      kind: "injury",
+      badgeText: `🎲 ${modStr} • Down ${formatOddsPercent(
+        inj.downProb
+      )} • OoA ${formatOddsPercent(inj.outOfActionProb)}`,
+      passProb: inj.noEffectProb,
+      critProb: 0,
+      downProb: inj.downProb,
+      outOfActionProb: inj.outOfActionProb,
+    };
+  }
+
+  const act = computeActionOdds({
+    rulesetDice: input.rulesetDice,
+    diceMod: input.diceMod,
+    isRisky: true,
+  });
+  const modStr = input.diceMod > 0 ? `+${input.diceMod}D` : `${input.diceMod}D`;
+  return {
+    kind: "action",
+    badgeText: `🎲 ${modStr} • Pass ${formatOddsPercent(
+      act.hitProb
+    )} • Crit ${formatOddsPercent(act.critProb)}`,
+    passProb: act.hitProb,
+    critProb: act.critProb,
+  };
+}
 
 export interface DivingChargePromptViewModel {
   descentMode: DescentSubMode;
@@ -613,9 +714,88 @@ export class AssistToast {
       usedAtMoveStart: item.usedAtDragStart,
     });
 
+    // Also record concise Stunt dice breakdown in combatLog (without creating an extra Undo step)
+    const stNow = this.store.getState();
+    const prof = this.store.findUnitProfile(item.unitId);
+    if (prof && outcome.rollLogEntries.length > 0) {
+      const actRoll = outcome.rollLogEntries.find((r) => r.mode === "action");
+      const injRoll = outcome.rollLogEntries.find((r) => r.mode !== "action");
+      const stuntLabel =
+        item.kind === "dangerous"
+          ? "Dangerous Terrain"
+          : item.kind === "climb"
+          ? "Climb"
+          : item.kind === "gap_jump"
+          ? "Jump Gap"
+          : this.descentMode === "diving_charge"
+          ? "Diving Charge"
+          : this.descentMode === "climb_down"
+          ? "Climb Down"
+          : "Jump Down";
+      const targets: CombatLogTargetSummary[] = injRoll
+        ? [
+            {
+              unitId: prof.id,
+              code: prof.code,
+              name: prof.name,
+              injuryPoolDesc: `${formatSignedInt(injRoll.diceMod)}D`,
+              injuryDice: injRoll.allDice,
+              injuryFlatMod: injRoll.armourMod + injRoll.flatMod,
+              injuryTotal: injRoll.total,
+              outcome:
+                injRoll.outcome === "DOWN"
+                  ? "TAKEN_DOWN"
+                  : injRoll.outcome === "OUT_OF_ACTION"
+                  ? "OUT_OF_ACTION"
+                  : injRoll.outcome === "MINOR_HIT"
+                  ? "MINOR_HIT"
+                  : "NO_EFFECT",
+              outcomeLabel: injRoll.outcomeLabel,
+              bloodPlaced:
+                outcome.injuryResult?.finalBloodPlacedOnTarget ??
+                Math.max(0, outcome.markerDeltas.blood ?? 0),
+              notes: [],
+            },
+          ]
+        : [];
+      const cbtEntry: CombatLogEntry = {
+        id: `stunt_${item.kind}_${stNow.turn}_${(stNow.combatLog?.length ?? 0) + 1}`,
+        timestamp: Date.now(),
+        turn: stNow.turn,
+        kind: "spell",
+        attackerId: prof.id,
+        attackerLabel: `[${prof.code}] ${prof.name}`,
+        weaponOrSpellLabel: `🧗 ${stuntLabel}`,
+        targetLabel: `[${prof.code}] ${prof.name}`,
+        actionPoolDesc: actRoll ? `${formatSignedInt(actRoll.diceMod)}D` : undefined,
+        actionDice: actRoll?.allDice,
+        actionTotal: actRoll?.total,
+        actionOutcome: actRoll
+          ? actRoll.outcome === "CRITICAL"
+            ? "CRITICAL"
+            : actRoll.outcome === "SUCCESS"
+            ? "SUCCESS"
+            : "FAIL"
+          : "NO_ROLL",
+        targets,
+        activationEndedReason: outcome.endsActivation ? stuntLabel : null,
+      };
+      this.store.applyMatchStateMutation(
+        (draft) => {
+          draft.combatLog = [cbtEntry, ...(draft.combatLog ?? [])].slice(0, 40);
+        },
+        { commit: false }
+      );
+    }
+
     this.resolvedOutcome = outcome;
     const stopped = this.didOutcomeStopMovement(outcome);
-    this.callbacks.onToast(outcome.summary, stopped ? "error" : "info");
+    const toastTone: ToastTone = outcome.endsActivation
+      ? "error"
+      : !outcome.passed || stopped
+      ? "warn"
+      : "success";
+    this.callbacks.onToast(outcome.summary, toastTone);
 
     if (stopped && this.currentIdx + 1 < this.queue.length) {
       this.queue = this.queue.slice(0, this.currentIdx + 1);
@@ -1020,6 +1200,48 @@ export class AssistToast {
       baseDiceMod
     );
 
+    const stuntDef = isInjuryOnly
+      ? buildEnvironmentalTargetDefenseSpec(state, ruleset, item.unitId, {})
+      : null;
+    const stuntFallNetFlat = stuntDef
+      ? computeNetInjuryModifier({
+          rulesetDice: ruleset.dice,
+          nonImperviousArmourMod: stuntDef.nonImperviousArmourMod,
+          imperviousArmourMod: stuntDef.imperviousArmourMod,
+          ignoreArmour: false,
+          armourPiercingCount: 0,
+          weaponFlatMod: 0,
+          defenderReactionFlatMod: stuntDef.defenderReactionFlatMod,
+          manualFlatMod: stuntDef.manualFlatMod,
+        }).netFlatMod
+      : 0;
+    const stuntDropInches =
+      item.kind === "descent"
+        ? item.fallEvent?.dropInches ?? item.perchedFlyDrop?.dropInches
+        : undefined;
+    const stuntOdds = computeStuntPromptOdds({
+      rulesetDice: ruleset.dice,
+      isInjuryOnly,
+      isNormalFlyLand,
+      autoPassReason,
+      diceMod: baseDiceMod,
+      injuryNetFlatMod: stuntFallNetFlat,
+      isGolem: stuntDef?.targetIsGolem,
+      hasUnspentTough: stuntDef?.targetHasUnspentTough,
+      standfastDownToMinor: stuntDef?.targetHasStandfast,
+      soporificSmogMinorToDown: stuntDef?.targetInSoporificSmog,
+      dropInches: stuntDropInches,
+    });
+    const stuntOddsPillHtml = !this.resolvedOutcome
+      ? `<div class="assist-odds-row"><span class="assist-odds-pill ${
+          stuntOdds.kind === "auto"
+            ? "is-auto"
+            : stuntOdds.kind === "injury"
+            ? "is-injury"
+            : "is-action"
+        }" data-stunt-odds>${escapeHtml(stuntOdds.badgeText)}</span></div>`
+      : "";
+
     const badgesHtml =
       traitBadges.length > 0
         ? `<div class="chip-wrap">${traitBadges
@@ -1182,6 +1404,7 @@ export class AssistToast {
       ${modeSwitcherHtml}
       ${baseNoteHtml}
       ${badgesHtml}
+      ${stuntOddsPillHtml}
       ${extraControlsHtml}
 
       ${

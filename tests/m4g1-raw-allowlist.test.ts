@@ -1050,7 +1050,8 @@ describe("Milestone 4G-1: v1.1 RAW Math, Campaign Loadout Parity, TC Aliases & 3
     assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("eq_ducalwingedarmour"), true);
     assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("eq_heavyballisticshield"), true);
 
-    assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("eq_vengefulscripture"), false);
+    assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("eq_vengefulscripture"), true);
+    assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("eq_vivisector"), false);
     assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("eq_plagueblade"), true);
     assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("eq_visceracannon"), false);
     assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("eq_blackspotrifle"), false);
@@ -1124,7 +1125,7 @@ describe("Milestone 4G-1: v1.1 RAW Math, Campaign Loadout Parity, TC Aliases & 3
           { id: "eq_ruinouspernach", name: "Ruinous Pernach" },
           { id: "eq_visceracannon", name: "Viscera Cannon" },
           { id: "eq_blackspotrifle", name: "Black Spot Rifle" },
-          { id: "eq_vengefulscripture", name: "Vengeful Scripture" },
+          { id: "eq_vivisector", name: "Vivisector" },
           { id: "eq_brandnewcustomitem", name: "Brand New Custom Item" },
         ],
         abilities: [
@@ -1153,7 +1154,7 @@ describe("Milestone 4G-1: v1.1 RAW Math, Campaign Loadout Parity, TC Aliases & 3
       "eq_bestialskincloak",
       "eq_visceracannon",
       "eq_blackspotrifle",
-      "eq_vengefulscripture",
+      "eq_vivisector",
       "eq_brandnewcustomitem",
       "ab_brandnewunknownability",
       "up_goetic_slavemaster",

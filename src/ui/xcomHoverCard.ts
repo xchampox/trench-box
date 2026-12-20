@@ -963,7 +963,7 @@ export class XcomHoverCard {
       <div class="xcom-odds-grid">
         <div class="xcom-odd-box hit">
           <span class="xcom-odd-lbl">HIT${
-            preview.proudStandardActive ? " (11+ CRIT)" : ""
+            preview.critThreshold < 12 ? ` (${preview.critThreshold}+ CRIT)` : ""
           }</span>
           <strong class="xcom-odd-val">${hitPct}</strong>
           <span class="xcom-odd-sub">Crit ${critPct}</span>

@@ -135,6 +135,12 @@ function decidePendingReaction(state: MatchState, side: Side, ruleset: RulesetCo
         reason: `Gift of the Sacrament: remove ${choice}`,
       };
     }
+    if (actionId === "ammunition_sacrament") {
+      return {
+        packet: { type: "resolve_special_choice", side, reactionId: rx.id, choice: "sacrament_echo" },
+        reason: "Ammunition Sacrament: grant Echo of His Word (+1 InjD Ranged)",
+      };
+    }
     const choice: "stand_up" | "remove_blood" = target?.uState.flags.includes("down") ? "stand_up" : "remove_blood";
     return {
       packet: { type: "resolve_special_choice", side, reactionId: rx.id, choice },
@@ -284,7 +290,22 @@ function evaluateBestAttackForActiveUnit(
       if (distance2D({ x: uState.x, y: uState.y }, { x: enemy.uState.x, y: enemy.uState.y }) > maxRange) continue;
       const bowMode: "injury_dice" | "ignore_armour" | undefined = action.isBowOfLethe
         ? Math.abs(enemy.profile.armour ?? enemy.profile.stats?.armour ?? 0) >= 2 ? "ignore_armour" : "injury_dice" : undefined;
-      const pv = buildCombatPreviewContext({ state, ruleset, attackerId: unitId, action, targetUnitId: enemy.profile.id, toggles: bowMode ? { bowOfLetheMode: bowMode } : undefined });
+      const maulMode: "crushing" | "swinging" | undefined = action.isTenderiserMaul
+        ? getEngagedOpposingUnits(state, ruleset, unitId).length >= 2
+          ? "swinging"
+          : "crushing"
+        : undefined;
+      const pv = buildCombatPreviewContext({
+        state,
+        ruleset,
+        attackerId: unitId,
+        action,
+        targetUnitId: enemy.profile.id,
+        toggles:
+          bowMode || maulMode
+            ? { ...(bowMode ? { bowOfLetheMode: bowMode } : {}), ...(maulMode ? { tenderiserMaulMode: maulMode } : {}) }
+            : undefined,
+      });
       if (!pv?.legality.legal) continue;
 
       let friendlySplashPenalty = 0;
@@ -308,6 +329,7 @@ function evaluateBestAttackForActiveUnit(
 
       const finalToggles: Extract<MatchActionPacket, { type: "declare_attack" }>["toggles"] = {
         ...(bowMode ? { bowOfLetheMode: bowMode } : {}),
+        ...(maulMode ? { tenderiserMaulMode: maulMode } : {}),
         ...(bloodChoice?.useBloodbath ? { useBloodbath: true } : {}),
         ...(bloodChoice && bloodChoice.extraBloodDiceSpent > 0 ? { extraBloodDiceSpent: bloodChoice.extraBloodDiceSpent } : {}),
         ...(wantBM ? { useBloodMagic: true } : {}), ...(wantT ? { useTaediumRisky: true } : {}),
@@ -321,9 +343,12 @@ function evaluateBestAttackForActiveUnit(
       const val = unitThreatValue(enemy.profile, enemy.uState);
       let util = action.isDispassionateGaze || action.isRainingBlood
         ? (action.isDispassionateGaze && enemy.uState.flags.includes("activated") ? 2 : 1) * 1.45 * val - (action.sinCostFixed ?? 1) * 0.45
+        : action.isNecroticGaze
+        ? Math.max(1, Math.min(6, (enemy.uState.markers.blood ?? 0) * 2) - (enemy.uState.markers.blood ?? 0)) * hitProb * 1.3 * val
         : finalPv.odds
         ? Math.max(1, action.subAttackCount) * val * (finalPv.odds.outOfActionProb * 5.2 + finalPv.odds.downProb * 2.4 + finalPv.odds.minorHitProb * 0.9) - friendlySplashPenalty - (action.sinCostFixed ?? 0) * 0.45
         : val * 1.2 - friendlySplashPenalty;
+      if (maulMode === "swinging") util *= 1.4;
       if (wantT) util += 0.45;
       if (action.parsed.hasReload) util -= 0.35;
       if (act.fireteamPartnerId && (act.jointHitTargetIds ?? []).some((k) => k.startsWith(`${act.fireteamPartnerId}:`) && k.endsWith(`:${enemy.profile.id}`))) util += 1.4;

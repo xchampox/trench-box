@@ -1840,3 +1840,4 @@ export * from "./factions/ironSultanatePassives";
 export * from "./factions/newAntiochPassives";
 export * from "./factions/hereticLegionPassives";
 export * from "./factions/trenchPilgrimsPassives";
+export * from "./factions/mercenariesPassives";

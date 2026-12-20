@@ -786,6 +786,227 @@ export function drawScenarioMarker(rc: CanvasRenderContext,
   ctx.restore();
 }
 
+export interface SightlinePillObstacle {
+  x: number;
+  y: number;
+  rxPx: number;
+  ryPx: number;
+  hasMarkers?: boolean;
+}
+
+export interface SightlineMidpointPillPlacement {
+  x: number;
+  y: number;
+  anchorX: number;
+  anchorY: number;
+  displaced: boolean;
+  needsLeader: boolean;
+}
+
+/**
+ * Pure screen-space collision nudge for sightline midpoint callout pills
+ * (`MELEE 0.38" • TRUE LOS`, `7.6" SHORT • TRUE LOS`, `2D/3D • CLEAR`, etc.).
+ * If the default midpoint pill overlaps the attacker disc, target disc, or any nearby
+ * deployed unit disc + its 12-o'clock counter arc, shifts the pill perpendicularly or
+ * vertically clear of all obstacles and flags a subtle leader tick when displaced > `18px`.
+ */
+export function computeSightlineMidpointPillPlacement(input: {
+  p1: Point2D;
+  p2: Point2D;
+  pillWidth: number;
+  pillHeight: number;
+  defaultOffsetY?: number;
+  obstacles: readonly SightlinePillObstacle[];
+  viewportWidth: number;
+  viewportHeight: number;
+  leaderThresholdPx?: number;
+}): SightlineMidpointPillPlacement {
+  const {
+    p1,
+    p2,
+    pillWidth,
+    pillHeight,
+    obstacles,
+    viewportWidth,
+    viewportHeight,
+  } = input;
+  const defaultOffsetY = input.defaultOffsetY ?? -14;
+  const leaderThresholdPx = input.leaderThresholdPx ?? 18;
+  const segMidX = (p1.x + p2.x) * 0.5;
+  const segMidY = (p1.y + p2.y) * 0.5;
+
+  const hw = pillWidth * 0.5;
+  const hh = pillHeight * 0.5;
+  const minXBound = hw + 8;
+  const maxXBound = Math.max(minXBound, viewportWidth - hw - 8);
+  const minYBound = hh + 10;
+  const maxYBound = Math.max(minYBound, viewportHeight - hh - 10);
+  const clampPt = (x: number, y: number): Point2D => ({
+    x: Math.max(minXBound, Math.min(maxXBound, x)),
+    y: Math.max(minYBound, Math.min(maxYBound, y)),
+  });
+
+  const obsRects = obstacles.map((o) => {
+    const topPad = o.hasMarkers ? 24 : 6;
+    const sidePad = o.hasMarkers ? 8 : 4;
+    const bottomPad = 6;
+    return {
+      minX: o.x - o.rxPx - sidePad,
+      maxX: o.x + o.rxPx + sidePad,
+      minY: o.y - o.ryPx - topPad,
+      maxY: o.y + o.ryPx + bottomPad,
+    };
+  });
+
+  const overlapArea = (cx: number, cy: number): number => {
+    const pMinX = cx - hw - 3;
+    const pMaxX = cx + hw + 3;
+    const pMinY = cy - hh - 3;
+    const pMaxY = cy + hh + 3;
+    let total = 0;
+    for (const r of obsRects) {
+      const ox = Math.min(pMaxX, r.maxX) - Math.max(pMinX, r.minX);
+      if (ox <= 0) continue;
+      const oy = Math.min(pMaxY, r.maxY) - Math.max(pMinY, r.minY);
+      if (oy <= 0) continue;
+      total += ox * oy;
+    }
+    return total;
+  };
+
+  const rawCand = clampPt(segMidX, segMidY + defaultOffsetY);
+  if (overlapArea(rawCand.x, rawCand.y) <= 0) {
+    return {
+      x: rawCand.x,
+      y: rawCand.y,
+      anchorX: segMidX,
+      anchorY: segMidY,
+      displaced: false,
+      needsLeader: false,
+    };
+  }
+
+  // Build candidate directions: perpendicular sides first, then below/open sides/above/diagonals
+  const dx = p2.x - p1.x;
+  const dy = p2.y - p1.y;
+  const segLen = Math.hypot(dx, dy);
+  const dirs: Array<{ x: number; y: number; bias: number }> = [];
+  if (segLen > 2) {
+    const nx = -dy / segLen;
+    const ny = dx / segLen;
+    // Prefer whichever perpendicular points downward (+Y) slightly to keep 12-o'clock counters clear
+    if (ny >= 0) {
+      dirs.push({ x: nx, y: ny, bias: 0 });
+      dirs.push({ x: -nx, y: -ny, bias: 2 });
+    } else {
+      dirs.push({ x: -nx, y: -ny, bias: 0 });
+      dirs.push({ x: nx, y: ny, bias: 2 });
+    }
+  }
+  dirs.push(
+    { x: 0, y: 1, bias: 1 },
+    { x: 1, y: 0, bias: 2 },
+    { x: -1, y: 0, bias: 2 },
+    { x: 0, y: -1, bias: 4 },
+    { x: 0.707, y: 0.707, bias: 3 },
+    { x: -0.707, y: 0.707, bias: 3 },
+    { x: 0.707, y: -0.707, bias: 5 },
+    { x: -0.707, y: -0.707, bias: 5 }
+  );
+
+  const steps = [24, 34, 46, 58, 72, 88, 108, 132, 160];
+  let bestClear: { x: number; y: number; score: number } | null = null;
+  let bestFallback: { x: number; y: number; area: number; dist: number } = {
+    x: rawCand.x,
+    y: rawCand.y,
+    area: overlapArea(rawCand.x, rawCand.y),
+    dist: Math.hypot(rawCand.x - segMidX, rawCand.y - segMidY),
+  };
+
+  for (const step of steps) {
+    for (const d of dirs) {
+      const cand = clampPt(segMidX + d.x * step, segMidY + d.y * step);
+      const area = overlapArea(cand.x, cand.y);
+      const dist = Math.hypot(cand.x - segMidX, cand.y - segMidY);
+      if (area <= 0) {
+        const score = dist + d.bias;
+        if (!bestClear || score < bestClear.score) {
+          bestClear = { x: cand.x, y: cand.y, score };
+        }
+      } else if (
+        area < bestFallback.area - 1e-3 ||
+        (Math.abs(area - bestFallback.area) <= 1e-3 && dist < bestFallback.dist)
+      ) {
+        bestFallback = { x: cand.x, y: cand.y, area, dist };
+      }
+    }
+    if (bestClear) break;
+  }
+
+  const chosen = bestClear ?? bestFallback;
+  const finalDist = Math.hypot(chosen.x - segMidX, chosen.y - segMidY);
+  return {
+    x: chosen.x,
+    y: chosen.y,
+    anchorX: segMidX,
+    anchorY: segMidY,
+    displaced: true,
+    needsLeader: finalDist > leaderThresholdPx,
+  };
+}
+
+function collectDeployedUnitPillObstacles(
+  rc: CanvasRenderContext,
+  state: MatchState
+): SightlinePillObstacle[] {
+  const ruleset = rc.store.getRuleset();
+  const obstacles: SightlinePillObstacle[] = [];
+  for (const sideKey of ["south", "north"] as const) {
+    for (const prof of state.rosters[sideKey].profiles) {
+      const u = state.units[prof.id];
+      if (!u || u.flags.includes("ooa")) continue;
+      const sp = rc.worldToScreen(u.x, u.y);
+      const { rx, ry } = getBaseRadiiInches(prof.base);
+      const hasMarkers = ruleset.markerTypes.some(
+        (def) => (u.markers[def.id] ?? 0) > 0
+      );
+      obstacles.push({
+        x: sp.x,
+        y: sp.y,
+        rxPx: Math.max(4, rx * rc.pxPerInch),
+        ryPx: Math.max(4, ry * rc.pxPerInch),
+        hasMarkers,
+      });
+    }
+  }
+  return obstacles;
+}
+
+function drawPillLeaderTick(
+  ctx: CanvasRenderingContext2D,
+  anchorX: number,
+  anchorY: number,
+  pillX: number,
+  pillY: number,
+  stroke: string
+): void {
+  ctx.save();
+  ctx.beginPath();
+  ctx.moveTo(anchorX, anchorY);
+  ctx.lineTo(pillX, pillY);
+  ctx.setLineDash([3, 3]);
+  ctx.lineWidth = 1.2;
+  ctx.strokeStyle = stroke;
+  ctx.globalAlpha = 0.72;
+  ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.beginPath();
+  ctx.arc(anchorX, anchorY, 2.4, 0, Math.PI * 2);
+  ctx.fillStyle = stroke;
+  ctx.fill();
+  ctx.restore();
+}
+
 export function drawLoSOverlay(rc: CanvasRenderContext, 
   ctx: CanvasRenderingContext2D,
   hasActiveUnitDrag: boolean
@@ -943,20 +1164,39 @@ export function drawLoSOverlay(rc: CanvasRenderContext,
 
   ctx.restore();
 
-  // Crisp range & LoS pill centered along p1 -> p2
-  const midX = (p1Screen.x + p2Screen.x) * 0.5;
-  const midY =
-    (p1Screen.y + p2Screen.y) * 0.5 + (hasActiveUnitDrag ? 22 : -14);
-  const clampedX = Math.max(130, Math.min(rc.cssWidth - 130, midX));
-  const clampedY = Math.max(22, Math.min(rc.cssHeight - 22, midY));
+  // Crisp range & LoS pill nudged clear of overlapping unit discs & 12-o'clock counters
   const label = `2D: ${los.horizGap.toFixed(2)}" • 3D: ${los.gap3D.toFixed(
     2
   )}" • ${los.status}`;
+  ctx.save();
+  ctx.font = "700 11px 'Segoe UI', system-ui, sans-serif";
+  const pillW = ctx.measureText(label).width + 20;
+  ctx.restore();
+  const placement = computeSightlineMidpointPillPlacement({
+    p1: p1Screen,
+    p2: p2Screen,
+    pillWidth: pillW,
+    pillHeight: 22,
+    defaultOffsetY: hasActiveUnitDrag ? 22 : -14,
+    obstacles: collectDeployedUnitPillObstacles(rc, state),
+    viewportWidth: rc.cssWidth,
+    viewportHeight: rc.cssHeight,
+  });
+  if (placement.needsLeader) {
+    drawPillLeaderTick(
+      ctx,
+      placement.anchorX,
+      placement.anchorY,
+      placement.x,
+      placement.y,
+      palette.stroke
+    );
+  }
 
   drawPillLabel(
     ctx,
-    clampedX,
-    clampedY,
+    placement.x,
+    placement.y,
     label,
     palette.bg,
     palette.stroke,
@@ -2109,10 +2349,15 @@ export function drawCombatTargetingOverlay(rc: CanvasRenderContext, ctx: CanvasR
       ctx.restore();
 
       if (tagText) {
+        const hasUnitMarkers = rc.store
+          .getRuleset()
+          .markerTypes.some((def) => (us.markers[def.id] ?? 0) > 0);
+        const topLift = hasUnitMarkers ? 32 : 16;
+        const tagY = Math.max(20, sc.y - ry * rc.pxPerInch - topLift);
         drawPillLabel(
           ctx,
           sc.x,
-          sc.y - ry * rc.pxPerInch - 16,
+          tagY,
           tagText,
           "rgba(24, 15, 10, 0.94)",
           stroke,
@@ -2174,19 +2419,45 @@ export function drawCombatTargetingOverlay(rc: CanvasRenderContext, ctx: CanvasR
   ctx.stroke();
   ctx.restore();
 
-  // 4. Midpoint range / LoS / Cover / Elevation pill strip
+  // 4. Midpoint range / LoS / Cover / Elevation pill strip (nudged clear of engaged unit bases & 12-o'clock counters)
   if (spec.badges.length > 0) {
-    const midX = (p1.x + p2.x) * 0.5;
-    const midY = (p1.y + p2.y) * 0.5 - 14;
     const joined = spec.badges.map((b) => b.text).join(" • ");
     const hasBad = spec.badges.some((b) => b.tone === "bad");
     const hasWarn = spec.badges.some((b) => b.tone === "warn");
     const pillBorder = hasBad ? "#f87171" : hasWarn ? "#fbbf24" : "#34d399";
     const pillFg = hasBad ? "#fecaca" : hasWarn ? "#fef3c7" : "#d1fae5";
+
+    ctx.save();
+    ctx.font = "700 11px 'Segoe UI', system-ui, sans-serif";
+    const pillW = ctx.measureText(joined).width + 20;
+    ctx.restore();
+
+    const placement = computeSightlineMidpointPillPlacement({
+      p1,
+      p2,
+      pillWidth: pillW,
+      pillHeight: 22,
+      defaultOffsetY: -14,
+      obstacles: collectDeployedUnitPillObstacles(rc, state),
+      viewportWidth: rc.cssWidth,
+      viewportHeight: rc.cssHeight,
+    });
+
+    if (placement.needsLeader) {
+      drawPillLeaderTick(
+        ctx,
+        placement.anchorX,
+        placement.anchorY,
+        placement.x,
+        placement.y,
+        pillBorder
+      );
+    }
+
     drawPillLabel(
       ctx,
-      Math.max(90, Math.min(rc.cssWidth - 90, midX)),
-      Math.max(22, Math.min(rc.cssHeight - 22, midY)),
+      placement.x,
+      placement.y,
       joined,
       "rgba(12, 15, 20, 0.94)",
       pillBorder,

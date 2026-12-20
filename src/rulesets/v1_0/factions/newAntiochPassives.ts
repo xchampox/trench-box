@@ -465,13 +465,11 @@ export function isPureMercenaryWithoutNewAntioch(
   catalog: RulesetCatalog | undefined,
   profile: UnitProfile
 ): boolean {
-  const catModel = catalog ? resolveCatalogModel(catalog, profile.modelId) : undefined;
   const effFid = catalog ? resolveUnitEffectiveFactionId(state, catalog, profile) : null;
   const kws = catalog
     ? resolveEffectiveUnitKeywords(state, catalog, effFid, profile)
     : new Set((profile.keywords ?? []).map((k) => k.trim().toUpperCase()));
-  const hasMerc = kws.has("MERCENARY") || Boolean(catModel?.isMercenary);
-  return hasMerc && !kws.has("NEW ANTIOCH");
+  return kws.has("MERCENARY") && !kws.has("NEW ANTIOCH");
 }
 
 export function unitIsNonMercenaryNewAntiochVariant(

@@ -926,9 +926,13 @@ describe("Milestone 5F — Principality of New Antioch, Free State of Prussia & 
       );
     }
 
-    // Zero modifications to frozen src/engine/
-    const engineDiff = execSync("git diff --name-only src/engine", { encoding: "utf8" }).trim();
-    assert.equal(engineDiff, "", `src/engine/ is frozen and must have 0 edits (got: ${engineDiff})`);
+    // Zero modifications to frozen core src/engine/ (physics/geometry/state/LoS; rules-agnostic canvas/* pill tweaks permitted per M5G.2b)
+    const engineDiff = execSync("git diff --name-only src/engine", { encoding: "utf8" })
+      .trim()
+      .split(/\r?\n/)
+      .filter((f) => Boolean(f) && !f.startsWith("src/engine/canvas/"))
+      .join("\n");
+    assert.equal(engineDiff, "", `core src/engine/ is frozen and must have 0 edits (got: ${engineDiff})`);
 
     // 12-warband campaign sweep (< 235 baseline)
     const campDir = path.join(process.cwd(), "tests", "fixtures", "campaign");

@@ -413,6 +413,72 @@ export const PAID_UNIT_ENTRY_UPGRADES: readonly UnitEntryUpgradeDef[] = [
     requiredFactionId: "fc_trenchpilgrim_fv_processionofthesacredaffliction",
     allowDescendants: true,
   },
+  // Core Rulebook p. 74: 1G Trench Companion optional Glory upgrades (+1G each)
+  {
+    id: "ab_loyalbeast",
+    name: "Loyal Beast",
+    cost: 1,
+    currency: "glory",
+    addedKeywords: ["FIRETEAM"],
+    rulesText:
+      "Forms a FIRETEAM with its owning model (+1 Glory); both gain the FIRETEAM Keyword.",
+    forBaseModelIds: ["md_trenchcompanion"],
+  },
+  {
+    id: "ab_guardian",
+    name: "Special Training: Guardian",
+    cost: 1,
+    currency: "glory",
+    addedKeywords: [],
+    rulesText:
+      'Special Training (+1 Glory; not BLACK GRAIL or THE COURT): enemy models cannot use INFILTRATOR to deploy within 12".',
+    forBaseModelIds: ["md_trenchcompanion"],
+    excludedFactionIds: [
+      "fc_cultoftheblackgrail",
+      "fc_courtofthesevenheadedserpent",
+    ],
+    allowDescendants: true,
+  },
+  {
+    id: "ab_hellbeast",
+    name: "Special Training: Hellbeast",
+    cost: 1,
+    currency: "glory",
+    addedKeywords: ["NEGATE FIRE"],
+    rulesText:
+      "Special Training (+1 Glory; Fallen Warbands only): NEGATE FIRE; Melee Attacks gain +1 DICE and GAS (Black Grail / Knights of Avarice) or FIRE (other Fallen Warbands).",
+    forBaseModelIds: ["md_trenchcompanion"],
+    excludedFactionIds: [
+      "fc_newantioch",
+      "fc_trenchpilgrim",
+      "fc_ironsultanate",
+    ],
+    allowDescendants: true,
+  },
+  {
+    id: "ab_martyrdomcompanion",
+    name: "Special Training: Martyrdom Companion",
+    cost: 1,
+    currency: "glory",
+    addedKeywords: [],
+    rulesText:
+      "Special Training (+1 Glory; PILGRIM only): equipped with a Martyrdom Device.",
+    forBaseModelIds: ["md_trenchcompanion"],
+    requiredFactionId: "fc_trenchpilgrim",
+    allowDescendants: true,
+  },
+  {
+    id: "ab_mercycompanion",
+    name: "Special Training: Mercy Companion",
+    cost: 1,
+    currency: "glory",
+    addedKeywords: [],
+    rulesText:
+      "Special Training (+1 Glory; NEW ANTIOCH only): carries a Medi-kit and can drag an adjacent Down friendly model at half Move.",
+    forBaseModelIds: ["md_trenchcompanion"],
+    requiredFactionId: "fc_newantioch",
+    allowDescendants: true,
+  },
 ];
 
 export const PAID_UNIT_UPGRADE_ID_SET: ReadonlySet<string> = new Set(
@@ -912,6 +978,29 @@ export function isUnitUpgradePurchased(
   } else if (target === "ab_wrathofgod") {
     aliasIds.add("up_wrathofgod");
     aliasNames.add("wrath of god");
+  } else if (target === "ab_loyalbeast") {
+    aliasIds.add("up_loyalbeast");
+    aliasNames.add("loyal beast");
+  } else if (target === "ab_guardian") {
+    aliasIds.add("up_guardian");
+    aliasIds.add("up_companion_guardian");
+    aliasNames.add("guardian");
+    aliasNames.add("special training guardian");
+  } else if (target === "ab_hellbeast") {
+    aliasIds.add("up_hellbeast");
+    aliasIds.add("up_companion_hellbeast");
+    aliasNames.add("hellbeast");
+    aliasNames.add("special training hellbeast");
+  } else if (target === "ab_martyrdomcompanion") {
+    aliasIds.add("up_martyrdomcompanion");
+    aliasIds.add("up_companion_martyrdom");
+    aliasNames.add("martyrdom companion");
+    aliasNames.add("special training martyrdom companion");
+  } else if (target === "ab_mercycompanion") {
+    aliasIds.add("up_mercycompanion");
+    aliasIds.add("up_companion_mercy");
+    aliasNames.add("mercy companion");
+    aliasNames.add("special training mercy companion");
   }
 
   // Strictly isolate every Unit-Entry Upgrade to its legal base Warband Entry ID
@@ -984,6 +1073,11 @@ export function isUnitUpgradePurchased(
     "ab_chosenelite",
     "ab_martyrpenitent",
     "ab_wrathofgod",
+    "ab_loyalbeast",
+    "ab_guardian",
+    "ab_hellbeast",
+    "ab_martyrdomcompanion",
+    "ab_mercycompanion",
   ]);
   if (ALLOW_ABILITY_MATCH_TARGETS.has(target)) {
     for (const ab of profile.loadout?.abilities ?? []) {
@@ -1076,8 +1170,28 @@ export function resolveEffectiveUnitKeywords(
     }
     addKw(kwRef.name);
   }
-  if (catModel?.isMercenary) {
+  if (catModel?.isMercenary && catModel.id !== "md_trenchcompanion") {
     out.add("MERCENARY");
+  }
+
+  // Trench Companion `Fierce Loyalty` (Rulebook p. 74): inherits parent Warband Faction Keyword
+  const companionBaseId = resolveBaseArchetypeModelId(catalog, profile);
+  if (companionBaseId === "md_trenchcompanion" && factionId) {
+    if (factionInheritsFrom(catalog, factionId, "fc_newantioch")) {
+      out.add("NEW ANTIOCH");
+    } else if (factionInheritsFrom(catalog, factionId, "fc_trenchpilgrim")) {
+      out.add("PILGRIM");
+    } else if (factionInheritsFrom(catalog, factionId, "fc_ironsultanate")) {
+      out.add("SULTANATE");
+    } else if (factionInheritsFrom(catalog, factionId, "fc_hereticlegion")) {
+      out.add("HERETIC");
+    } else if (factionInheritsFrom(catalog, factionId, "fc_cultoftheblackgrail")) {
+      out.add("BLACK GRAIL");
+    } else if (
+      factionInheritsFrom(catalog, factionId, "fc_courtofthesevenheadedserpent")
+    ) {
+      out.add("THE COURT");
+    }
   }
 
   // Promoted Court Mercenary keyword replacements
@@ -1431,9 +1545,7 @@ export function resolveEffectiveUnitKeywords(
   }
 
   // Kingdom of Alba `Rampant Charge` (NA p. 18): non-MERCENARY Alba models have IGNORE DEFENDED OBSTACLE
-  const isPureMercenary =
-    (out.has("MERCENARY") || Boolean(catModel?.isMercenary)) &&
-    !out.has("NEW ANTIOCH");
+  const isPureMercenary = out.has("MERCENARY") && !out.has("NEW ANTIOCH");
   if (
     factionId === "fc_newantioch_fv_kingdomofalbaassaultdetachment" &&
     !isPureMercenary
@@ -1442,8 +1554,7 @@ export function resolveEffectiveUnitKeywords(
   }
 
   // Trench Ghosts `Undead Horror` (HL p. 14): non-MERCENARY Trench Ghosts models gain FEAR, NEGATE DIFFICULT TERRAIN, NEGATE GAS
-  const isHereticMercenary =
-    out.has("MERCENARY") || Boolean(catModel?.isMercenary);
+  const isHereticMercenary = out.has("MERCENARY");
   if (factionId === "fc_hereticlegion_fv_trenchghosts" && !isHereticMercenary) {
     out.add("FEAR");
     out.add("NEGATE DIFFICULT TERRAIN");
@@ -2541,12 +2652,26 @@ export function resolveEffectiveEquipmentProfile(
   const isAvariceWitchGasSwap =
     factionId === "fc_hereticlegion_fv_knightsofavarice" &&
     rawBaseForInnate === "md_artillerywitch";
+  const isMamlukOrSipahi =
+    rawBaseForInnate === "md_mamlukfaris" ||
+    (profile.modelId?.trim().toLowerCase() ?? "") === "md_sipahi" ||
+    (profile.modelId?.trim().toLowerCase() ?? "") === "md_mamlukfaris_mv_sipahi";
+  const MAMLUK_KIT_OPTION_IDS = new Set([
+    "eq_greatsword",
+    "eq_greatswordaxe",
+    "eq_mamlukgreatsword",
+    "eq_polearm",
+    "eq_trenchshield",
+    "eq_pistol",
+    "eq_sword",
+  ]);
   const isStarterInnate = Boolean(
     (!isTrenchGhostsAnointedBrandStrip &&
       !(isAvariceWitchGasSwap && eq.id.toLowerCase() === "eq_infernalbomb") &&
       catModel?.innateEquipment?.some(
         (id) => id.toLowerCase() === eq.id.toLowerCase()
       )) ||
+      (isMamlukOrSipahi && MAMLUK_KIT_OPTION_IDS.has(eq.id.toLowerCase())) ||
       (isAvariceWitchGasSwap && eq.id.toLowerCase() === "eq_gasbombs") ||
       ((isPromotedGluttonySinEater(catalog, factionId, profile) ||
         isFirstPromotedGreedWarlock(null, catalog, factionId, profile)) &&
@@ -2655,11 +2780,39 @@ export function resolveEffectiveEquipmentProfile(
     }
   }
 
-  // Global Battlekit Keyword rules (e.g. Sloth: HEAVY -> CUMBERSOME)
-  for (const gb of collectGlobalBattlekitRules(catalog, factionId)) {
-    if (kwSet.has(gb.ifHasKeyword.toUpperCase())) {
-      for (const addKw of gb.addKeywords) {
-        kwSet.add(addKw.toUpperCase());
+  // Martial Prowess (Mamluk Faris / Sipahi, Mercenaries p. 12):
+  // Great Sword loses HEAVY; Jezzail gains ASSAULT and Shield Combo stipulation.
+  if (isMamlukOrSipahi) {
+    if (
+      lowEqIdForCost === "eq_greatsword" ||
+      lowEqIdForCost === "eq_greatswordaxe" ||
+      lowEqIdForCost === "eq_mamlukgreatsword"
+    ) {
+      kwSet.delete("HEAVY");
+    }
+    if (lowEqIdForCost === "eq_jezzail") {
+      kwSet.add("ASSAULT");
+      if (!stipulations.some((s) => /shield\s*combo/i.test(s))) {
+        stipulations.push("Shield Combo");
+      }
+    }
+  }
+
+  // Global Battlekit Keyword rules (e.g. Sloth: HEAVY -> CUMBERSOME; excluded for MERCENARY innate kit per Page 5)
+  const isMercenaryUnit = Boolean(
+    catModel?.isMercenary &&
+      catModel.id !== "md_trenchcompanion" &&
+      !isPromotedGluttonySinEater(catalog, factionId, profile) &&
+      !isFirstPromotedGreedWarlock(null, catalog, factionId, profile) &&
+      (profile.modelId?.trim().toLowerCase() ?? "") !== "md_sipahi" &&
+      (profile.modelId?.trim().toLowerCase() ?? "") !== "md_mamlukfaris_mv_sipahi"
+  );
+  if (!isMercenaryUnit) {
+    for (const gb of collectGlobalBattlekitRules(catalog, factionId)) {
+      if (kwSet.has(gb.ifHasKeyword.toUpperCase())) {
+        for (const addKw of gb.addKeywords) {
+          kwSet.add(addKw.toUpperCase());
+        }
       }
     }
   }
@@ -2992,24 +3145,30 @@ export function validateUnitLoadout(input: {
       } else if (cat === "grenade") {
         if (c === 0) grenadeTypeCount += 1;
       } else if (cat === "ranged") {
-        totalWeaponCount += 1;
-        rangedWeaponCount += 1;
-        // War Pilgrimage of Saint Methodius (TP p. 16): all Anchorite Ranged Weapons count as 1-Handed on an Anchorite Shrine
-        const h =
-          isMethodiusAnchorite && METHODIUS_ANCHORITE_RANGED_IDS.has(lowId)
-            ? 1
-            : eq.hands ?? 1;
-        if (h >= 2) has2HWeapon = true;
-        if (isHeld) {
-          // CRITICAL RAW (Fix #5): A 1H Ranged weapon with HELD (e.g. Bow of Lethe)
-          // occupies 1 hand across BOTH Ranged & Melee — do NOT double-count as 2 Ranged hands!
-          heldWeaponCount += 1;
-          rangedWeaponHands += Math.max(0, h - 1);
+        // Mamluk Faris kit #3 (Jezzail + Pistol + Sword/Axe, Mercenaries p. 12): Pistol fills the 1H melee/sidearm slot
+        if (hasMartialProwess && lowId === "eq_pistol") {
+          totalWeaponCount += 1;
+          melee1HHands += 1;
         } else {
-          rangedWeaponHands += h;
-          if (h >= 2) {
-            if (isShieldCombo) rangedHas2HShieldCombo = true;
-            else rangedHasNonCombo2H = true;
+          totalWeaponCount += 1;
+          rangedWeaponCount += 1;
+          // War Pilgrimage of Saint Methodius (TP p. 16): all Anchorite Ranged Weapons count as 1-Handed on an Anchorite Shrine
+          const h =
+            isMethodiusAnchorite && METHODIUS_ANCHORITE_RANGED_IDS.has(lowId)
+              ? 1
+              : eq.hands ?? 1;
+          if (h >= 2) has2HWeapon = true;
+          if (isHeld) {
+            // CRITICAL RAW (Fix #5): A 1H Ranged weapon with HELD (e.g. Bow of Lethe)
+            // occupies 1 hand across BOTH Ranged & Melee — do NOT double-count as 2 Ranged hands!
+            heldWeaponCount += 1;
+            rangedWeaponHands += Math.max(0, h - 1);
+          } else {
+            rangedWeaponHands += h;
+            if (h >= 2) {
+              if (isShieldCombo) rangedHas2HShieldCombo = true;
+              else rangedHasNonCombo2H = true;
+            }
           }
         }
 
@@ -3852,7 +4011,16 @@ export function resolveAvailableUnitEntryUpgrades(
             factionId &&
             factionInheritsFrom(catalog, factionId, def.requiredFactionId)
         )) &&
-      (!def.excludedFactionIds || !factionId || !def.excludedFactionIds.includes(factionId));
+      (!def.excludedFactionIds ||
+        !factionId ||
+        !def.excludedFactionIds.some(
+          (exId) =>
+            exId === factionId ||
+            Boolean(
+              def.allowDescendants &&
+                factionInheritsFrom(catalog, factionId, exId)
+            )
+        ));
 
     if (equipped || sandboxOverride || factionMatches) {
       out.push({ def, isEquipped: equipped });
@@ -3986,10 +4154,16 @@ export function computeUnitWeregildAndStats(input: {
   }
   for (const innId of innateEquipIds) {
     const innEq = catalog.equipment[innId];
-    const m = (innEq?.keywords ?? []).join(" ").match(/(-?\d+)\s+INJURY\s+MODIFIER/i);
+    if (!innEq) continue;
+    const innCat = innEq.category.toLowerCase();
+    if (innCat !== "armour" && innCat !== "shield") continue;
+    const m = (innEq.keywords ?? []).join(" ").match(/([+-]?\d+)\s+INJURY\s+MODIFIER/i);
     if (m) {
-      // Model's printed `armour` already includes its innate armour piece (e.g. Hell Knight -2)
-      intrinsicArmour = Math.min(0, intrinsicArmour - Number.parseInt(m[1], 10));
+      const val = Number.parseInt(m[1], 10);
+      if (val < 0) {
+        // Model's printed `armour` already includes its innate armour piece (e.g. Hell Knight -2, Mercenaries p. 5)
+        intrinsicArmour = Math.min(0, intrinsicArmour - val);
+      }
     }
   }
 
@@ -4321,14 +4495,20 @@ export function buildStarterCatalogUnitLoadout(
   }
 
   const upgrades: UnitLoadoutEntryRef[] = [];
+  const seenUpgradeIds = new Set<string>();
   for (const pid of model.innatePowers ?? []) {
     const entry = catalog.upgrades[pid] ?? catalog.abilities[pid];
     upgrades.push({
       id: pid,
       name: entry?.name ?? pid,
     });
+    seenUpgradeIds.add(pid.toLowerCase());
   }
-  if (model.id === "md_goeticwarlock" && catalog.upgrades.up_goeticportal) {
+  if (
+    model.id === "md_goeticwarlock" &&
+    catalog.upgrades.up_goeticportal &&
+    !seenUpgradeIds.has("up_goeticportal")
+  ) {
     upgrades.push({
       id: "up_goeticportal",
       name: catalog.upgrades.up_goeticportal.name,
@@ -4527,6 +4707,7 @@ export function validateWarbandRoster(input: {
       (catModel?.innatePowers ?? []).map((p) => p.toLowerCase())
     );
     if (baseArchetype === "md_goeticwarlock") {
+      innatePowers.add("up_necroticgaze");
       innatePowers.add("up_goeticportal");
     }
     for (const up of profile.loadout?.upgrades ?? []) {
@@ -4684,7 +4865,7 @@ export function validateWarbandRoster(input: {
 
     // Trench Ghosts `Enemies of All` (HL p. 14): no Mercenaries; `Lost Souls`: no ARTIFICIAL models
     if (factionId === "fc_hereticlegion_fv_trenchghosts") {
-      if (unitKws.has("MERCENARY") || Boolean(catModel?.isMercenary)) {
+      if (unitKws.has("MERCENARY")) {
         uViolations.push(
           "Enemies of All (Trench Ghosts): Warband cannot include Mercenaries."
         );

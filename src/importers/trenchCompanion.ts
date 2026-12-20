@@ -24,6 +24,10 @@ import {
   IRON_SULTANATE_BAKED_IDS,
   IRON_SULTANATE_CAMPAIGN_IDS,
   IRON_SULTANATE_SCRIPTED_IDS,
+  MERCENARIES_BAKED_IDS,
+  MERCENARIES_CAMPAIGN_IDS,
+  MERCENARIES_SCRIPTED_IDS,
+  MERCENARIES_UNSCRIPTED_QUIP_IDS,
   MUSICAL_INSTRUMENT_SCRIPTED_IDS,
   NEW_ANTIOCH_BAKED_IDS,
   NEW_ANTIOCH_CAMPAIGN_IDS,
@@ -61,6 +65,7 @@ export type UnscriptedQuipBucket =
   | "trench_pilgrims"
   | "heretic_legion"
   | "new_antioch"
+  | "mercenaries"
   | "campaign_training"
   | "campaign_catchall";
 
@@ -218,6 +223,7 @@ export const FULLY_SCRIPTED_IN_MATCH_IDS: ReadonlySet<string> = new Set([
   ...NEW_ANTIOCH_SCRIPTED_IDS,
   ...HERETIC_SCRIPTED_IDS,
   ...PILGRIM_SCRIPTED_IDS,
+  ...MERCENARIES_SCRIPTED_IDS,
 ]);
 
 /**
@@ -263,6 +269,7 @@ export const PURE_STAT_OR_KEYWORD_BAKED_IDS: ReadonlySet<string> = new Set([
   ...NEW_ANTIOCH_BAKED_IDS,
   ...HERETIC_BAKED_IDS,
   ...PILGRIM_BAKED_IDS,
+  ...MERCENARIES_BAKED_IDS,
 ]);
 
 /**
@@ -310,6 +317,7 @@ export const CAMPAIGN_BOOKKEEPING_ONLY_IDS: ReadonlySet<string> = new Set([
   ...NEW_ANTIOCH_CAMPAIGN_IDS,
   ...HERETIC_CAMPAIGN_IDS,
   ...PILGRIM_CAMPAIGN_IDS,
+  ...MERCENARIES_CAMPAIGN_IDS,
 ]);
 
 const CAMPAIGN_BOOKKEEPING_ONLY_NAMES = new Set([
@@ -393,6 +401,8 @@ export const UNSCRIPTED_LORE_QUIPS: Readonly<Record<UnscriptedQuipBucket, string
     "Hijacking the opponent's pathfinding nodes violates browser Geneva Conventions — exorcism scheduled for v0.2.",
   new_antioch:
     "Paperwork stalled in the Duke's War Office — standard-issue rifle still shoots fine (v0.2).",
+  mercenaries:
+    "Glory cheque cleared — extra-dimensional stomach and turn-hijack paperwork pending in v0.2.",
   campaign_training:
     "Veteran campaign training exceeds v0.1 referee pay grade — base profile active.",
   campaign_catchall:
@@ -570,7 +580,10 @@ export function classifyUnitUnscriptedNotices(input: {
       ...(catEq?.keywords ?? []),
       ...(catEq?.modifiers ?? []),
     ].some((k) => k.toUpperCase().includes("INFECTION"));
-    const eqBucket: UnscriptedQuipBucket = hasInfection
+    const eqBucket: UnscriptedQuipBucket = MERCENARIES_UNSCRIPTED_QUIP_IDS.has(canonLow) ||
+      MERCENARIES_UNSCRIPTED_QUIP_IDS.has(rawLow)
+      ? "mercenaries"
+      : hasInfection
       ? "black_grail"
       : nonTraumaFactionBucket;
     push(eq.id, eq.name, "faction_mechanic", eqBucket, false);
@@ -591,6 +604,17 @@ export function classifyUnitUnscriptedNotices(input: {
       continue;
     }
     if (
+      MERCENARIES_UNSCRIPTED_QUIP_IDS.has(rawLow) ||
+      MERCENARIES_UNSCRIPTED_QUIP_IDS.has(canonLow)
+    ) {
+      push(
+        up.id,
+        up.name,
+        resolvedUp?.powerKind === "spell" ? "court_sin_spell" : "faction_mechanic",
+        "mercenaries",
+        false
+      );
+    } else if (
       rawLow.startsWith("up_goetic_") ||
       rawLow.startsWith("go_") ||
       resolvedUp?.powerKind === "spell" ||
@@ -626,6 +650,10 @@ export function classifyUnitUnscriptedNotices(input: {
       continue;
     }
     const low = ab.id.trim().toLowerCase();
+    if (MERCENARIES_UNSCRIPTED_QUIP_IDS.has(low)) {
+      push(ab.id, ab.name, "faction_mechanic", "mercenaries", false);
+      continue;
+    }
     const isCourtAb =
       low === "ab_wrathful" ||
       low === "ab_chargeofhatred" ||
@@ -1650,8 +1678,14 @@ export function parseTrenchCompanionWarband(
     // Parse Combat Stats & Cost
     const meleeDice = parseNullableStatDice(m["stat-melee"]);
     let rangedDice = parseNullableStatDice(m["stat-ranged"]);
-    let armour = parseStatArmour(m["stat-armour"]);
-    if (isLustSaintImport && (m["stat-armour"] === undefined || m["stat-armour"] === null || m["stat-armour"] === "")) {
+    const rawArmourMissing =
+      m["stat-armour"] === undefined ||
+      m["stat-armour"] === null ||
+      m["stat-armour"] === "";
+    let armour = rawArmourMissing
+      ? matchedCatalogModel?.armour ?? 0
+      : parseStatArmour(m["stat-armour"]);
+    if (isLustSaintImport && rawArmourMissing) {
       armour = -2;
     }
 

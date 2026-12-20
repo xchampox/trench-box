@@ -33,6 +33,7 @@ import type {
   CombatLogEntry,
   DiceRollMode,
   MatchState,
+  RolledDie,
   RollLogEntry,
   RulesetCatalog,
   ScenarioMarkerKind,
@@ -66,8 +67,121 @@ import {
   type LoadoutEditorUIState,
 } from "./loadoutEditor";
 
-export type ToastTone = "info" | "success" | "error";
+export type ToastTone = "info" | "success" | "warn" | "error";
 export type RightSidebarTab = "inspector" | "match" | "dice_log";
+
+/**
+ * Toast dwell durations:
+ * - Normal action roll failed (`"warn"`, orange): `4500ms`
+ * - Risky action roll failed / hard error (`"error"`, crimson): `5200ms`
+ * - Standard info / success (`"info"` / `"success"`): `3400ms`
+ */
+export function getToastDurationMs(tone: ToastTone): number {
+  if (tone === "warn") return 4500;
+  if (tone === "error") return 5200;
+  return 3400;
+}
+
+function inferSignedDiceModFromRoll(
+  allDice?: readonly RolledDie[],
+  poolDesc?: string,
+  explicitMod?: number
+): number {
+  if (typeof explicitMod === "number" && Number.isFinite(explicitMod)) {
+    return Math.round(explicitMod);
+  }
+  if (poolDesc) {
+    const signedMatch = poolDesc.match(/([+-]\d+)\s*D(?:ICE)?\b/i);
+    if (signedMatch) {
+      return Number.parseInt(signedMatch[1], 10);
+    }
+    if (/\b0\s*D(?:ICE)?\b/i.test(poolDesc)) {
+      return 0;
+    }
+  }
+  if (allDice && allDice.length > 0) {
+    const kept = allDice.filter((d) => d.kept).map((d) => d.value);
+    const dropped = allDice.filter((d) => !d.kept).map((d) => d.value);
+    if (dropped.length === 0) return 0;
+    if (poolDesc && /lowest/i.test(poolDesc)) return -dropped.length;
+    if (poolDesc && /highest/i.test(poolDesc)) return dropped.length;
+    const minKept = kept.length > 0 ? Math.min(...kept) : 0;
+    const maxDrop = Math.max(...dropped);
+    return minKept >= maxDrop ? dropped.length : -dropped.length;
+  }
+  return 0;
+}
+
+function formatDiceModTag(mod: number): string {
+  return mod > 0 ? `+${mod}D` : `${mod}D`;
+}
+
+/**
+ * Formats a compact single-line action roll breakdown:
+ * e.g. `Hit 9 [5,4,2] (+1D)`, `Miss 5 [3,2] (0D)`, `Crit 12 [6,6,3] (+1D)`.
+ */
+export function formatCompactActionRollSummary(input: {
+  outcome?: string | null;
+  total?: number;
+  allDice?: readonly RolledDie[];
+  diceMod?: number;
+  poolDesc?: string;
+}): string {
+  const { outcome, allDice, poolDesc } = input;
+  if (!allDice || allDice.length === 0) {
+    if (outcome === "AUTO_SUCCESS") return "Auto-Hit";
+    if (outcome === "NO_ROLL") return "Auto (No Roll)";
+    return "";
+  }
+  const keptSum = allDice
+    .filter((d) => d.kept)
+    .reduce((sum, d) => sum + d.value, 0);
+  const total = typeof input.total === "number" ? input.total : keptSum;
+  const faces = allDice.map((d) => d.value).join(",");
+  const mod = inferSignedDiceModFromRoll(allDice, poolDesc, input.diceMod);
+  const word =
+    outcome === "CRITICAL"
+      ? "Crit"
+      : outcome === "FAIL"
+      ? "Miss"
+      : outcome === "FUMBLE"
+      ? "Fumble"
+      : "Hit";
+  return `${word} ${total} [${faces}] (${formatDiceModTag(mod)})`;
+}
+
+/**
+ * Formats a compact single-line per-target Injury roll breakdown:
+ * e.g. `Inj 5 [4,3,1] (-1D, -2 Arm)`, `Inj 8 [5,3] (0D)`.
+ */
+export function formatCompactInjuryRollSummary(input: {
+  total?: number;
+  allDice?: readonly RolledDie[];
+  diceMod?: number;
+  poolDesc?: string;
+  flatMod?: number;
+  armourMod?: number;
+}): string {
+  const { allDice, poolDesc } = input;
+  if (!allDice || allDice.length === 0) return "";
+  const keptSum = allDice
+    .filter((d) => d.kept)
+    .reduce((sum, d) => sum + d.value, 0);
+  const total = typeof input.total === "number" ? input.total : keptSum;
+  const faces = allDice.map((d) => d.value).join(",");
+  const mod = inferSignedDiceModFromRoll(allDice, poolDesc, input.diceMod);
+  const parts: string[] = [formatDiceModTag(mod)];
+  if (typeof input.armourMod === "number" && input.armourMod !== 0) {
+    parts.push(`${formatSignedInt(input.armourMod)} Arm`);
+  } else if (typeof input.flatMod === "number" && input.flatMod !== 0) {
+    parts.push(
+      input.flatMod < 0
+        ? `${input.flatMod} Arm`
+        : `+${input.flatMod} Flat`
+    );
+  }
+  return `Inj ${total} [${faces}] (${parts.join(", ")})`;
+}
 
 export interface RightSidebarCallbacks {
   onToast: (message: string, tone?: ToastTone) => void;
@@ -4202,6 +4316,12 @@ export class RightSidebar {
               outBadge === "NO_ROLL"
             ? "outcome-success"
             : "outcome-fail";
+        const actionBreakdown = formatCompactActionRollSummary({
+          outcome: entry.actionOutcome,
+          total: entry.actionTotal,
+          allDice: entry.actionDice,
+          poolDesc: entry.actionPoolDesc,
+        });
         const tgtLines = entry.targets
           .map((t) => {
             const splash = t.isMeleeChainSplash
@@ -4216,6 +4336,13 @@ export class RightSidebar {
               : t.sinStrippedByOpponent
               ? ` (-${t.sinStrippedByOpponent} Sin)`
               : "";
+            const injBreakdown = formatCompactInjuryRollSummary({
+              total: t.injuryTotal,
+              allDice: t.injuryDice,
+              poolDesc: t.injuryPoolDesc,
+              flatMod: t.injuryFlatMod,
+            });
+            const injNote = injBreakdown ? ` — ${injBreakdown}` : "";
             const ledgeNote = t.ledgeCheck
               ? t.ledgeCheck.passed
                 ? ` [Ledge Save: Held]`
@@ -4237,8 +4364,8 @@ export class RightSidebar {
             )}]</strong>${escapeHtml(splash)}: <strong>${escapeHtml(
               t.outcomeLabel
             )}</strong>${escapeHtml(bld)}${escapeHtml(sinNote)}${escapeHtml(
-              ledgeNote
-            )}${escapeHtml(pullFallNote)}</div>`;
+              injNote
+            )}${escapeHtml(ledgeNote)}${escapeHtml(pullFallNote)}</div>`;
           })
           .join("");
 
@@ -4260,7 +4387,7 @@ export class RightSidebar {
           entry.rangeInches !== undefined
             ? ` (${entry.rangeInches.toFixed(1)}")`
             : ""
-        }</span>
+        }${actionBreakdown ? ` · ${escapeHtml(actionBreakdown)}` : ""}</span>
             </div>
             ${tgtLines}
           </div>
@@ -4359,22 +4486,16 @@ export class RightSidebar {
               )}</span>`
             : "";
 
-        const modTags: string[] = [];
-        if (entry.diceMod !== 0) {
-          modTags.push(`${formatSignedInt(entry.diceMod)}D`);
-        }
+        const modTags: string[] = [formatDiceModTag(entry.diceMod)];
         if (entry.mode !== "action" && entry.armourMod !== 0) {
-          modTags.push(`Arm ${formatSignedInt(entry.armourMod)}`);
+          modTags.push(`${formatSignedInt(entry.armourMod)} Arm`);
         }
         if (entry.flatMod !== 0) {
-          modTags.push(`Flat ${formatSignedInt(entry.flatMod)}`);
+          modTags.push(`${formatSignedInt(entry.flatMod)} Flat`);
         }
-        const modsHtml =
-          modTags.length > 0
-            ? `<span class="hist-mods">${escapeHtml(
-                modTags.join(" · ")
-              )}</span>`
-            : "";
+        const modsHtml = `<span class="hist-mods">(${escapeHtml(
+          modTags.join(", ")
+        )})</span>`;
 
         return `
           <div class="roll-hist-row">

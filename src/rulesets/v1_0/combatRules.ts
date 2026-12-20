@@ -220,6 +220,25 @@ import {
   unitHasUnusedMementoMori,
   unitIsEligibleForMartyrdomPills,
 } from "./factions/trenchPilgrimsPassives";
+import {
+  computeNecroticGazeBloodDelta,
+  computeVivisectorCritThreshold,
+  evaluateMercenariesAttackActionModifiers,
+  evaluateMercenariesInjuryModifiers,
+  getActiveAmmoSacrament,
+  isEnemyBlockedFromFreeStrikeByElitist,
+  isGoeticWarlockInHereticWarband,
+  isTenderiserMaulWeapon,
+  isVengefulScriptureWeapon,
+  isVivisectorWeapon,
+  resolveMercenaryInnateMeleeProfile,
+  shouldFoundGuiltyPlaceExtraBlood,
+  unitHasDignifiedConduct,
+  unitHasGoeticMagick,
+  unitIsUnarmedAmmoMonk,
+  weaponEligibleForCartridgeOfHisWrath,
+  type TenderiserMaulMode,
+} from "./factions/mercenariesPassives";
 
 /* ============================================================================
  * Keyword Parsing & Unit Lookup Helpers
@@ -546,6 +565,11 @@ export interface UnitCombatActionOption {
   isSatchelCharge?: boolean;
   isRocketPropelledGrenade?: boolean;
   isTrampleAction?: boolean;
+  isVengefulScripture?: boolean;
+  isVivisector?: boolean;
+  isTenderiserMaul?: boolean;
+  isNecroticGaze?: boolean;
+  isIronFists?: boolean;
   /** Availability within current activation */
   enabled: boolean;
   disabledReason: string | null;
@@ -560,7 +584,7 @@ export function planDefaultSinDeductions(
 ): {
   totalAvailable: number;
   canAfford: boolean;
-  deductions: { unitId: string; amount: number }[];
+  deductions: { unitId: string; amount: number; markerId?: "sin" | "blood" }[];
 } {
   const plan = planFrontlineFirstSinDeductions(
     state,
@@ -670,6 +694,10 @@ export function extractUnitCombatActions(
   }
 
   const { catalog } = ruleset;
+  // Mendelist Ammo Monk (Mercenaries p. 7): carries no weapons and cannot attack or make Free Strikes
+  if (unitIsUnarmedAmmoMonk(profile, catalog)) {
+    return [];
+  }
   const factionId = resolveUnitEffectiveFactionId(state, catalog, profile);
   const metrics = computeUnitWeregildAndStats({
     state,
@@ -991,7 +1019,31 @@ export function extractUnitCombatActions(
       if (typeof item.rangeInches !== "number") continue;
       const lowId = item.eqId.toLowerCase();
       const withAmmo = getWeaponKeywordsWithBoundAmmo(item);
-      const parsed = parseWeaponKeywords(withAmmo.keywords);
+      const activeSacrament = getActiveAmmoSacrament(uState);
+      const isRangedWeaponCategory = item.category === "ranged";
+      const effectiveKeywords = [...withAmmo.keywords];
+      let sacramentBadge: string | null = null;
+      if (activeSacrament === "guided" && isRangedWeaponCategory) {
+        if (!effectiveKeywords.some((k) => k.trim().toUpperCase() === "IGNORE COVER")) {
+          effectiveKeywords.push("IGNORE COVER");
+        }
+        if (!effectiveKeywords.some((k) => k.trim().toUpperCase() === "IGNORE LONG RANGE")) {
+          effectiveKeywords.push("IGNORE LONG RANGE");
+        }
+        sacramentBadge = "Guided Path";
+      } else if (
+        activeSacrament === "wrath" &&
+        weaponEligibleForCartridgeOfHisWrath(effectiveKeywords, isRangedWeaponCategory)
+      ) {
+        effectiveKeywords.push('BLAST 2"');
+        if (!effectiveKeywords.some((k) => k.trim().toUpperCase() === "SHRAPNEL")) {
+          effectiveKeywords.push("SHRAPNEL");
+        }
+        sacramentBadge = 'Cartridge of Wrath (BLAST 2")';
+      } else if (activeSacrament === "echo" && isRangedWeaponCategory) {
+        sacramentBadge = "Echo of Word (+1 InjD)";
+      }
+      const parsed = parseWeaponKeywords(effectiveKeywords);
       const isGrenade = item.category === "grenade";
       const isFocusedFire =
         lowId === "eq_automaticrifle" ||
@@ -1093,14 +1145,16 @@ export function extractUnitCombatActions(
         }
       }
 
+      const labelBadges = [withAmmo.ammoBadge, sacramentBadge].filter(Boolean);
       actions.push({
         actionKey,
         actionMode: "shoot",
         sourceId: item.eqId,
         slotKey: item.slotKey,
-        label: withAmmo.ammoBadge
-          ? `${item.name} [${withAmmo.ammoBadge}] (${item.rangeInches}")`
-          : `${item.name} (${item.rangeInches}")`,
+        label:
+          labelBadges.length > 0
+            ? `${item.name} [${labelBadges.join(" • ")}] (${item.rangeInches}")`
+            : `${item.name} (${item.rangeInches}")`,
         shortLabel: item.name,
         category: isGrenade ? "grenade" : "ranged",
         isRangedAttack: true,
@@ -1125,7 +1179,7 @@ export function extractUnitCombatActions(
           : parsed.hasFlamethrower
           ? "auto_success"
           : "2d6",
-        keywords: withAmmo.keywords,
+        keywords: effectiveKeywords,
         parsed,
         rulesText: item.rulesText,
         subAttackCount: parsed.automaticCount,
@@ -1153,6 +1207,7 @@ export function extractUnitCombatActions(
         isLanceOfAsmoday: lowId === "eq_lanceofasmoday",
         isSatchelCharge,
         isRocketPropelledGrenade,
+        isVengefulScripture: isVengefulScriptureWeapon(lowId, item.name),
         enabled,
         disabledReason,
       });
@@ -1252,9 +1307,10 @@ export function extractUnitCombatActions(
     });
   }
 
-  // Add Black Grail / Great Hunger, Takwin Homunculus, or Red Brigade Trench Dog innate penalty-free melee profiles when no Melee Weapon is equipped
+  // Add Mercenary/Companion (including Hellbeast), Black Grail / Great Hunger, Takwin Homunculus, or Red Brigade Trench Dog innate penalty-free melee profiles when no Melee Weapon is equipped
+  const mercInnateMelee = resolveMercenaryInnateMeleeProfile(state, catalog, profile);
   const innateUnarmedMelee =
-    bgInnateMelee ?? sultanInnateMelee ?? newAntiochInnateMelee;
+    mercInnateMelee ?? bgInnateMelee ?? sultanInnateMelee ?? newAntiochInnateMelee;
   if (innateUnarmedMelee && !meleeCandidates.some((e) => e.meleeCapable)) {
     meleeCandidates.push({
       slotKey: `${innateUnarmedMelee.id}#innate`,
@@ -1480,6 +1536,9 @@ export function extractUnitCombatActions(
         isAntiTankHammer: lowId === "eq_antitankhammer",
         isIronMaidenFlail: lowId === "eq_ironmaidenflail",
         isNaamahriteScourge: lowId === "eq_naamahritescourge",
+        isVivisector: isVivisectorWeapon(lowId, item.name),
+        isTenderiserMaul: isTenderiserMaulWeapon(lowId, item.name),
+        isIronFists: lowId === "ab_ironfists",
         enabled: slotAvail.enabled,
         disabledReason: slotAvail.reason,
       });
@@ -2021,6 +2080,44 @@ export function extractUnitCombatActions(
         disabledReason: avail.reason,
       });
     }
+    // Goetic Warlock `Necrotic Gaze` (Cost 0, 24" LoS Ranged Attack, friend or foe, usable while engaged without randomisation, doubles Blood max 6 or +1 if 0)
+    if (hasPower("up_necroticgaze", "necrotic gaze")) {
+      const avail = checkSpellEnabled("up_necroticgaze", 0, false);
+      const rangedMissing = metrics.rangedDice === null;
+      actions.push({
+        actionKey: "spell:up_necroticgaze:0",
+        actionMode: "spell",
+        sourceId: "up_necroticgaze",
+        slotKey: "up_necroticgaze:0",
+        label: 'Necrotic Gaze (0 Cost — 24" LoS, Double Blood)',
+        shortLabel: "Necrotic Gaze",
+        category: "spell",
+        isRangedAttack: true,
+        isMeleeAttack: false,
+        isPistolInMelee: false,
+        isGrenade: false,
+        isOffHand: false,
+        rangeInches: 24,
+        rangeDisplay: '24" LoS',
+        requiresLoS: true,
+        allowGroundPointTarget: false,
+        rollKind: "2d6",
+        keywords: [],
+        parsed: parseWeaponKeywords([]),
+        rulesText:
+          'Cost 0 Cast Spell ACTION: 24" Ranged Attack targeting any model (friend or foe), usable while engaged without randomisation. On Hit, skip Injury Roll and double target BLOOD MARKERS (max 6), or place 1 if at 0.',
+        subAttackCount: 1,
+        focusedFireSameTargetOnly: false,
+        automaticSpreadInches: null,
+        maxTargetsCount: 1,
+        sinCostFixed: 0,
+        isNecroticGaze: true,
+        enabled: rangedMissing ? false : avail.enabled,
+        disabledReason: rangedMissing
+          ? "Caster has no Ranged characteristic."
+          : avail.reason,
+      });
+    }
   }
 
   return actions;
@@ -2035,6 +2132,24 @@ export interface DefenderArmourSplit {
   imperviousArmourMod: number;
   totalArmourBeforeIgnore: number;
   labels: string[];
+}
+
+/**
+ * Returns `false` when a unit cannot be moved against its will by forced-move
+ * effects (e.g. Pride `Cloak of the Morningstar` or Witchburner `Dignified Conduct`).
+ */
+export function canUnitBeForcedMoved(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  const hasCloak = (profile.loadout?.equipment ?? []).some(
+    (e) =>
+      e.id.trim().toLowerCase() === "eq_cloakofthemorningstar" ||
+      e.name.trim().toLowerCase() === "cloak of the morningstar"
+  );
+  if (hasCloak) return false;
+  if (unitHasDignifiedConduct(profile, catalog)) return false;
+  return true;
 }
 
 export function resolveDefenderArmourSplit(
@@ -2075,14 +2190,17 @@ export function resolveDefenderArmourSplit(
   }
   for (const innId of innateEquipIds) {
     const innEq = catalog.equipment[innId];
-    const m = (innEq?.keywords ?? [])
+    if (!innEq) continue;
+    const innCat = innEq.category.toLowerCase();
+    if (innCat !== "armour" && innCat !== "shield") continue;
+    const m = (innEq.keywords ?? [])
       .join(" ")
       .match(/([+-]?\d+)\s+INJURY\s+MODIFIER/i);
     if (m) {
-      intrinsicProfileArmour = Math.min(
-        0,
-        intrinsicProfileArmour - Number.parseInt(m[1], 10)
-      );
+      const val = Number.parseInt(m[1], 10);
+      if (val < 0) {
+        intrinsicProfileArmour = Math.min(0, intrinsicProfileArmour - val);
+      }
     }
   }
   if (isSaint && activeEquipIds.has("eq_cloakofthemorningstar")) {
@@ -2273,6 +2391,7 @@ export interface CombatAttackToggles {
   usePuntGunOvercharge?: boolean; // Punt Gun -> BLAST 3", RELOAD, +1 Blood & immediate end Activation
   useAutocannonFullAuto?: boolean; // Autocannon -> AUTOMATIC 5, RISKY, RELOAD
   bowOfLetheMode?: "injury_dice" | "ignore_armour";
+  tenderiserMaulMode?: TenderiserMaulMode;
   ironMaidenCrushedInside?: boolean;
   /** Target markers, reactions & manual overrides (legacy single-target fields) */
   useBloodbath?: boolean;
@@ -2559,7 +2678,7 @@ export function buildTargetDefenseProfile(input: {
     targetTokens.ids.has("eq_combathelmet") ||
     unitHasCompoundEyesHelmet(targetProfile, catalog) ||
     naInjury.negatesShrapnel;
-  const cannotBeForcedMoved = targetTokens.ids.has("eq_cloakofthemorningstar");
+  const cannotBeForcedMoved = !canUnitBeForcedMoved(targetProfile, catalog);
 
   const armourSplit = naInjury.shotelBypassShield
     ? resolveDefenderArmourSplit(state, ruleset, targetProfile, {
@@ -2677,6 +2796,18 @@ export function buildTargetDefenseProfile(input: {
   for (const term of pilgrimInjury.injuryTerms) {
     injuryModifiers.push(term);
   }
+  const mercInjury = evaluateMercenariesInjuryModifiers({
+    attackerState: state.units[attackerProfile.id] ?? targetState,
+    targetState,
+    sourceId: action.sourceId,
+    weaponName: action.shortLabel,
+    isRangedAttack: action.isRangedAttack,
+    isMeleeAttack: action.isMeleeAttack,
+    tenderiserMaulMode: toggles.tenderiserMaulMode ?? "crushing",
+  });
+  for (const term of mercInjury.injuryDiceTerms) {
+    injuryModifiers.push(term);
+  }
 
   if (toggles.manualInjuryDiceMod) {
     injuryModifiers.push({
@@ -2688,9 +2819,7 @@ export function buildTargetDefenseProfile(input: {
   const baseInjuryDiceMod = injuryModifiers.reduce((s, t) => s + t.value, 0);
   const critBonusInjuryDice = !isPrimaryDirectOrScatterBaseTarget
     ? 0
-    : action.parsed.hasCritical
-    ? 2
-    : 1;
+    : (action.parsed.hasCritical ? 2 : 1) + mercInjury.critExtraInjuryDice;
 
   // Flat Injury Modifiers + IGNORE ARMOUR / ARMOUR PIERCING
   let weaponFlatMod = action.parsed.flatInjuryMod + passiveInjury.flatInjuryMod;
@@ -2726,7 +2855,8 @@ export function buildTargetDefenseProfile(input: {
         (action.isSniperRifle ||
           action.isIncendiaryGrenade ||
           isPestilentFangMeleeAttack(action.sourceId, action.isMeleeAttack) ||
-          passiveInjury.critIgnoreArmour))
+          passiveInjury.critIgnoreArmour ||
+          mercInjury.critIgnoreArmour))
   );
 
   // Blessing of the Serpent Moon (Sorcerer defender: 2/4/6 Sin -> -1/-2/-3 INJURY MODIFIER)
@@ -2782,7 +2912,7 @@ export function buildTargetDefenseProfile(input: {
     imperviousArmourMod: armourSplit.imperviousArmourMod,
     ignoreArmour: ignoreArmourNormal,
     armourPiercingCount: apCount,
-    weaponFlatMod,
+    weaponFlatMod: weaponFlatMod + mercInjury.normalFlatMod,
     defenderReactionFlatMod,
     manualFlatMod: toggles.manualInjuryFlatMod ?? toggles.manualFlatInjuryMod ?? 0,
   });
@@ -2793,7 +2923,7 @@ export function buildTargetDefenseProfile(input: {
     imperviousArmourMod: armourSplit.imperviousArmourMod,
     ignoreArmour: ignoreArmourOnCrit,
     armourPiercingCount: apCount,
-    weaponFlatMod,
+    weaponFlatMod: weaponFlatMod + mercInjury.critFlatMod,
     defenderReactionFlatMod,
     manualFlatMod: toggles.manualInjuryFlatMod ?? toggles.manualFlatInjuryMod ?? 0,
   });
@@ -2818,6 +2948,7 @@ export function buildTargetDefenseProfile(input: {
     !targetIsDown &&
     partnerHitEarlier &&
     attackerKwsForConcentrated.has("FIRETEAM") &&
+    !attackerKwsForConcentrated.has("MERCENARY") &&
     (attackerKwsForConcentrated.has("NEW ANTIOCH") ||
       factionInheritsFrom(catalog, attackerFactionId, "fc_newantioch"))
       ? 3
@@ -2860,9 +2991,11 @@ export function buildTargetDefenseProfile(input: {
       oracleSinPlan?.canAfford
   );
 
-  // Perversion of God's Laws: opponent choice whenever DEMONIC Court target has >= 1 Sin
+  // Perversion of God's Laws: opponent choice whenever DEMONIC Court target (or Goetic Warlock in Court) has >= 1 Sin
+  const targetIsNonWarlockMerc =
+    targetKws.has("MERCENARY") && !unitHasGoeticMagick(targetProfile, catalog);
   const perversionAvailable =
-    isDemonic && (targetState.markers.sin ?? 0) > 0;
+    isDemonic && !targetIsNonWarlockMerc && (targetState.markers.sin ?? 0) > 0;
 
   return {
     unitId: targetProfile.id,
@@ -3033,6 +3166,7 @@ export function buildCombatPreviewContext(input: {
   targetUnitId?: string | null;
   targetPoint?: { x: number; y: number; z: number } | null;
   toggles?: CombatAttackToggles;
+  subAttackIndex?: number;
 }): CombatPreviewContext | null {
   const { state, ruleset, attackerId, action } = input;
   const toggles = input.toggles ?? {};
@@ -3162,6 +3296,114 @@ export function buildCombatPreviewContext(input: {
         maxSpreadFromPreviousInches: action.automaticSpreadInches,
         lockedSameTargetId: toggles.lockedSameTargetId ?? null,
       });
+
+  // Helper to compute exact 3D gap & LoS when an engaged/friendly-target ranged override bypasses
+  // `evaluateAttackTargetLegality`'s early return (which leaves gap2D/gap3D at 0).
+  const computeTrueTargetGapAndLos = (
+    tgt: { profile: UnitProfile; state: UnitState }
+  ) => {
+    const g2 = measureBaseEdgeGap2D(
+      {
+        center: { x: attackerState.x, y: attackerState.y },
+        rot: attackerState.rot,
+        base: attackerProfile.base,
+      },
+      {
+        center: { x: tgt.state.x, y: tgt.state.y },
+        rot: tgt.state.rot,
+        base: tgt.profile.base,
+      }
+    ).gap2D;
+    const g3 = measureBaseEdgeGap3D(g2, attackerState.z, tgt.state.z);
+    const los = computeLoS25D({
+      observerProfile: attackerProfile,
+      observerState: attackerState,
+      targetProfile: tgt.profile,
+      targetState: tgt.state,
+      terrain: state.terrain,
+      statusFlags: ruleset.statusFlags,
+      infiniteHeightTags: ruleset.los?.infiniteHeightTags,
+      unitOccluders: collectMatchStateUnitLoSOccluders(
+        state,
+        ruleset.statusFlags,
+        [attackerProfile.id, tgt.profile.id]
+      ),
+    });
+    return { gap2D: g2, gap3D: g3, losStatus: los.status };
+  };
+
+  // Vengeful Scripture (`Spoken`, Mercenaries p. 11): may fire while within 1" of enemies,
+  // in which case it MUST target an enemy within 1" and does NOT roll Shooting-into-Melee randomisation.
+  if (action.isVengefulScripture && legality.attackerEngagedWithEnemy) {
+    if (
+      targetUnit &&
+      targetUnit.profile.side !== attackerProfile.side &&
+      !isUnitNonBlocking(targetUnit.state, ruleset.statusFlags)
+    ) {
+      const trueGeo = computeTrueTargetGapAndLos(targetUnit);
+      legality.gap2D = trueGeo.gap2D;
+      legality.gap3D = trueGeo.gap3D;
+      legality.losStatus = trueGeo.losStatus;
+      legality.isLongRange =
+        typeof action.rangeInches === "number" &&
+        trueGeo.gap3D > action.rangeInches * 0.5 + 1e-4;
+      if (
+        trueGeo.gap3D <= ruleset.movement.meleeRangeInches + 1e-4 &&
+        trueGeo.losStatus !== "BLOCKED"
+      ) {
+        legality.legal = true;
+        legality.reason = null;
+        legality.shootingIntoMelee = {
+          applies: false,
+          engagedFriendlyIds: [],
+          validRedirectFriendlyIds: [],
+        };
+      } else {
+        legality.legal = false;
+        legality.reason =
+          trueGeo.losStatus === "BLOCKED"
+            ? "Line of Sight to target is BLOCKED."
+            : 'Spoken (Vengeful Scripture): while within 1" of an enemy, must target an enemy within 1".';
+      }
+    } else {
+      legality.legal = false;
+      legality.reason =
+        'Spoken (Vengeful Scripture): while within 1" of an enemy, must target an enemy within 1".';
+    }
+  }
+
+  // Goetic Warlock `Necrotic Gaze` (Mercenaries p. 13): 24" Ranged Attack targeting ANY model (friend or foe),
+  // usable even while within 1" of enemies without Shooting-into-Melee randomisation.
+  if (action.isNecroticGaze && targetUnit) {
+    if (targetUnit.profile.id === attackerProfile.id) {
+      legality.legal = false;
+      legality.reason = "Necrotic Gaze cannot target the caster itself.";
+    } else if (isUnitNonBlocking(targetUnit.state, ruleset.statusFlags)) {
+      legality.legal = false;
+      legality.reason = "Target is Out of Action.";
+    } else {
+      const trueGeo = computeTrueTargetGapAndLos(targetUnit);
+      legality.gap2D = trueGeo.gap2D;
+      legality.gap3D = trueGeo.gap3D;
+      legality.losStatus = trueGeo.losStatus;
+      legality.isLongRange = trueGeo.gap3D > 12.0 + 1e-4;
+      if (trueGeo.losStatus === "BLOCKED") {
+        legality.legal = false;
+        legality.reason = "Line of Sight to target is BLOCKED.";
+      } else if (trueGeo.gap3D > 24.0 + 1e-4) {
+        legality.legal = false;
+        legality.reason = `Target is out of Necrotic Gaze 24" range (${trueGeo.gap3D.toFixed(1)}").`;
+      } else {
+        legality.legal = true;
+        legality.reason = null;
+        legality.shootingIntoMelee = {
+          applies: false,
+          engagedFriendlyIds: [],
+          validRedirectFriendlyIds: [],
+        };
+      }
+    }
+  }
 
   // Trench Mortar (`High Trajectory`, TP p. 17): target model or ground point cannot be within 6"
   if (
@@ -3794,6 +4036,19 @@ export function buildCombatPreviewContext(input: {
       actionModifiers.push(term);
     }
 
+    // Milestone 5I: Mercenaries Attack Action Modifiers (Observer Temporal Fugue -1D, Communicant Anti-Tank Hunter Iron Fists 2nd CLEAVE swing -1D)
+    for (const term of evaluateMercenariesAttackActionModifiers({
+      catalog,
+      attackerProfile,
+      targetProfile: targetUnit?.profile ?? null,
+      sourceId: action.sourceId,
+      isRangedAttack: action.isRangedAttack,
+      isMeleeAttack: action.isMeleeAttack,
+      subAttackIndex: input.subAttackIndex ?? 1,
+    })) {
+      actionModifiers.push(term);
+    }
+
     // Attacker Down, Markers & Reactions
     if (
       attackerState.flags.includes("down") &&
@@ -3986,7 +4241,7 @@ export function buildCombatPreviewContext(input: {
   const isAttackAction =
     action.isRangedAttack ||
     (action.isMeleeAttack && action.actionMode !== "torture");
-  const critThreshold = getSideCritThreshold(
+  let critThreshold = getSideCritThreshold(
     state,
     ruleset,
     attackerProfile.side,
@@ -3994,6 +4249,14 @@ export function buildCombatPreviewContext(input: {
     isAttackAction,
     action.isMeleeAttack && action.actionMode !== "torture"
   );
+  // Combat Biologist `Vivisector` `Pain Amplifier` (Mercenaries p. 9):
+  // Lower Melee Critical Success threshold by 1 per BLOOD MARKER on target (floored at 7+).
+  if (action.isVivisector && targetUnit) {
+    critThreshold = computeVivisectorCritThreshold(
+      critThreshold,
+      targetUnit.state.markers.blood ?? 0
+    );
+  }
   const proudStandardActive = critThreshold < ruleset.dice.critTarget;
 
   // Spell reaction availability (accounting for primary spell Sin cost first,
@@ -4053,8 +4316,12 @@ export function buildCombatPreviewContext(input: {
     bloodMagicCastAllowed &&
     sinAvailBeforeInjury >= 1;
 
-  // Mortal Suffering (Base Court ONLY) OR Greed `Avaritian Audit` (friendly DEMONIC activation vs Weregild-qualifying enemy)
+  // Mortal Suffering (Base Court ONLY; excludes non-Warlock MERCENARY per Page 5 & Page 13)
+  // OR Greed `Avaritian Audit` (friendly DEMONIC activation vs Weregild-qualifying enemy)
+  const attackerIsNonWarlockMerc =
+    attackerKws.has("MERCENARY") && !unitHasGoeticMagick(attackerProfile, catalog);
   const isBaseCourtOnly =
+    !attackerIsNonWarlockMerc &&
     attackerFactionId === COURT_BASE_FACTION_ID &&
     !unitHasExterminansOmnium(state, catalog, attackerProfile);
   const isAvaritianAudit =
@@ -4081,6 +4348,7 @@ export function buildCombatPreviewContext(input: {
         attackerFactionId,
         f
       );
+      if (fKws.has("MERCENARY") && !unitHasGoeticMagick(f, catalog)) continue;
       if (fKws.has("DEMONIC")) {
         mortalSufferingRecipients.push({
           unitId: f.id,
@@ -4280,7 +4548,7 @@ export function buildCombatPreviewContext(input: {
       forceMinorHit: Boolean(action.isTormentorChain),
       forceTakenDown: action.actionMode === "torture",
       forceBloodOnly: Boolean(
-        action.isRainingBlood || action.isDispassionateGaze
+        action.isRainingBlood || action.isDispassionateGaze || action.isNecroticGaze
       ),
       soporificSmogMinorToDown: targetDefense.inSoporificSmog,
       standfastDownToMinor: targetDefense.hasStandfast,
@@ -4876,7 +5144,11 @@ export interface ExecuteCombatSubAttackInput {
   /** JSON-serializable per-target injury modifiers keyed by target `unitId`. */
   perTargetModifiers?: Readonly<Record<string, PerTargetInjuryModifiers>>;
   perTargetDecisions?: Readonly<Record<string, PerTargetInjuryDecision>>;
-  sinDeductionsOverride?: readonly { unitId: string; amount: number }[];
+  sinDeductionsOverride?: readonly {
+    unitId: string;
+    amount: number;
+    markerId?: "sin" | "blood";
+  }[];
   bloodMagicSinDeductions?: readonly { unitId: string; amount: number }[];
   manualRedirectDie?: number | null;
   preferredRedirectFriendlyId?: string | null;
@@ -4998,7 +5270,12 @@ export function executeCombatSubAttack(
         action.sinCostFixed ?? 1
       ).deductions;
     for (const sd of sinDeductions) {
-      addMarkerDelta(getOrCreateDelta(deltaMap, sd.unitId), "sin", -sd.amount);
+      const donorMarker =
+        sd.markerId ??
+        (isGoeticWarlockInHereticWarband(state, ruleset.catalog, attackerProfile)
+          ? "blood"
+          : "sin");
+      addMarkerDelta(getOrCreateDelta(deltaMap, sd.unitId), donorMarker, -sd.amount);
     }
 
     const logEntry: CombatLogEntry = {
@@ -5043,6 +5320,7 @@ export function executeCombatSubAttack(
     targetUnitId: input.targetUnitId,
     targetPoint: input.targetPoint,
     toggles,
+    subAttackIndex: subIdx,
   });
 
   if (!preview || !preview.legality.legal) {
@@ -5223,10 +5501,21 @@ export function executeCombatSubAttack(
         };
       }
       let remPre = preRollSinCostToPay;
+      const defaultPreMarker = isGoeticWarlockInHereticWarband(
+        state,
+        ruleset.catalog,
+        attackerProfile
+      )
+        ? "blood"
+        : "sin";
       for (const sd of checkPre.deductions) {
         const take = Math.min(remPre, sd.amount);
         if (take > 0) {
-          addMarkerDelta(getOrCreateDelta(deltaMap, sd.unitId), "sin", -take);
+          addMarkerDelta(
+            getOrCreateDelta(deltaMap, sd.unitId),
+            sd.markerId ?? defaultPreMarker,
+            -take
+          );
           remPre -= take;
         }
         const leftover = sd.amount - take;
@@ -5253,7 +5542,7 @@ export function executeCombatSubAttack(
         for (const sd of topUp.deductions) {
           addMarkerDelta(
             getOrCreateDelta(deltaMap, sd.unitId),
-            "sin",
+            sd.markerId ?? defaultPreMarker,
             -sd.amount
           );
         }
@@ -5270,7 +5559,12 @@ export function executeCombatSubAttack(
       preRollSinCostToPay
     ).deductions;
     for (const sd of sinDeductions) {
-      addMarkerDelta(getOrCreateDelta(deltaMap, sd.unitId), "sin", -sd.amount);
+      const donorMarker =
+        sd.markerId ??
+        (isGoeticWarlockInHereticWarband(state, ruleset.catalog, attackerProfile)
+          ? "blood"
+          : "sin");
+      addMarkerDelta(getOrCreateDelta(deltaMap, sd.unitId), donorMarker, -sd.amount);
     }
   }
 
@@ -6318,11 +6612,7 @@ export function executeCombatSubAttack(
       }
     }
 
-    const critBonus = slot.isPrimaryCritEligible
-      ? action.parsed.hasCritical
-        ? 2
-        : 1
-      : 0;
+    const critBonus = slot.isPrimaryCritEligible ? def.critBonusInjuryDice : 0;
     const netFlat = slot.isPrimaryCritEligible
       ? def.netInjuryOnCrit.netFlatMod
       : def.netInjuryOnNormal.netFlatMod;
@@ -6333,6 +6623,8 @@ export function executeCombatSubAttack(
       ? slot.state.flags.includes("activated")
         ? 2
         : 1
+      : action.isNecroticGaze
+      ? computeNecroticGazeBloodDelta(slot.state.markers.blood ?? 0)
       : null;
 
     // Mortal Suffering (Base Court) OR Avaritian Audit (Greed DEMONIC vs enemy worth >= effective Weregild Threshold)
@@ -6625,6 +6917,24 @@ export function executeCombatSubAttack(
       injury.notes.push(
         "Repudiation of Sin (Penitent's Phylactery): +1 extra Blood Marker"
       );
+    }
+
+    // Witchburner `Found Guilty` (Mercenaries p. 6):
+    // After resolving an Injury Roll for Gavel of Justice or Divine Judgement against a Fallen Warband model,
+    // place 1 extra BLOOD MARKER even on No Effect (independent of NEGATE FIRE).
+    if (
+      !injury.appliesOoaFlag &&
+      directBloodCount === null &&
+      shouldFoundGuiltyPlaceExtraBlood({
+        state,
+        catalog: ruleset.catalog,
+        attackerProfile,
+        targetProfile: slot.profile,
+        sourceId: action.sourceId,
+      })
+    ) {
+      addMarkerDelta(tDelta, "blood", 1);
+      injury.notes.push("Found Guilty: +1 extra Blood Marker vs Fallen Warband");
     }
 
     // Hellbound Soul Contract `Fiery Exodus` (Rulebook p. 40): when taken OoA, +1 Blood to each enemy within 1" without NEGATE FIRE
@@ -8043,7 +8353,14 @@ export function executeRetreatFreeStrikes(input: {
         ep,
         retreatingProfile,
         ruleset.catalog
-      )
+      ) ||
+      isEnemyBlockedFromFreeStrikeByElitist(
+        retreatingProfile,
+        ep,
+        draft,
+        ruleset.catalog
+      ) ||
+      unitIsUnarmedAmmoMonk(ep, ruleset.catalog)
     ) {
       continue;
     }

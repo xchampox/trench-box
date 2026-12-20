@@ -351,7 +351,7 @@ describe("Milestone 5C: Court Other Sins (Greed, Lust, Envy, Gluttony)", () => {
     assert.equal(yokeDelta?.markerDeltas.sin, 1, "Avaritian Audit converts 1 Blood into +1 Sin on friendly DEMONIC attacker");
     assert.equal(e55Delta?.markerDeltas.blood ?? 0, 0);
 
-    // MoveLoS Ranged preview parity (Greedy -1D + Queen's Bones +1D = net 0 vs enemy55; Greedy -1D alone = net -1 vs gloryMerc)
+    // MoveLoS Ranged preview parity (Greedy -1D + Queen's Bones +1D = net 0 vs enemy55; Greedy -1D + Observer Temporal Fugue -1D = net -2 vs gloryMerc)
     const sightlines = computeMoveLoSSightlines({
       state, ruleset, unitId: greedyYoke.id,
       originPos: { x: 18, y: 10, z: 0, rot: 0 }, originStage: "move",
@@ -360,7 +360,7 @@ describe("Milestone 5C: Court Other Sins (Greed, Lust, Envy, Gluttony)", () => {
     const sl55 = sightlines.targets.find((t) => t.targetUnitId === enemy55.id);
     const slGlory = sightlines.targets.find((t) => t.targetUnitId === gloryMerc.id);
     assert.equal(sl55?.courtRangedDiceMod, 0);
-    assert.equal(slGlory?.courtRangedDiceMod, -1);
+    assert.equal(slGlory?.courtRangedDiceMod, -2);
   });
 
   it("2. Flesh Divan of Lust: Vetiti Voluptas non-DEMONIC Sin donors, Lustful loadout ban + 1\" outnumbering -1D, Penetrating Gaze vs IMPERVIOUS + Lust Saint TC import, & Spoils of Lust", () => {
