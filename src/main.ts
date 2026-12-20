@@ -41,9 +41,12 @@ import {
 import { CombatPanel } from "./ui/combatPanel";
 import { makeDraggable } from "./ui/draggable";
 import { LeftTacticalDock } from "./ui/leftTacticalDock";
-import { LegendCard } from "./ui/legendCard";
 import { LoSHudCard } from "./ui/losHudCard";
 import { MatchSetupModal } from "./ui/matchSetupModal";
+import {
+  QuickStartGuideModal,
+  shouldHandleQuickStartHotkey,
+} from "./ui/quickStartGuideModal";
 import {
   getToastDurationMs,
   RightSidebar,
@@ -53,6 +56,12 @@ import { SpawnerDrawer } from "./ui/spawnerDrawer";
 import { TopBar } from "./ui/topBar";
 import { TurnHud } from "./ui/turnHud";
 import { WarbandImportModal } from "./ui/warbandImportModal";
+import {
+  launchInstantClashDemo,
+  shouldAutoLaunchInstantClashFromUrl,
+  ViewportBanner,
+  WelcomeOverlay,
+} from "./ui/welcomeOverlay";
 import { XcomHoverCard } from "./ui/xcomHoverCard";
 
 function isEditableElement(target: EventTarget | null): boolean {
@@ -80,6 +89,9 @@ export interface BootstrappedApp {
   spawnerDrawer: SpawnerDrawer;
   rightSidebar: RightSidebar;
   xcomHoverCard: XcomHoverCard;
+  quickStartGuideModal: QuickStartGuideModal;
+  welcomeOverlay: WelcomeOverlay;
+  viewportBanner: ViewportBanner;
 }
 
 export function bootstrap(): BootstrappedApp {
@@ -90,6 +102,7 @@ export function bootstrap(): BootstrappedApp {
 
   appRoot.innerHTML = `
     <div class="app-shell">
+      <div id="viewport-banner-mount"></div>
       <header id="top-bar" class="top-bar"></header>
       <div class="workspace-body">
         <aside id="spawner-drawer" class="side-drawer"></aside>
@@ -159,6 +172,7 @@ export function bootstrap(): BootstrappedApp {
 
     <div id="warband-modal-mount"></div>
     <div id="match-setup-modal-mount"></div>
+    <div id="quickstart-guide-modal-mount"></div>
 
     <div id="global-drop-overlay" class="global-drop-overlay hidden" aria-hidden="true">
       <div class="global-drop-box">
@@ -172,6 +186,9 @@ export function bootstrap(): BootstrappedApp {
     </div>
   `;
 
+  const viewportBannerMountEl = appRoot.querySelector<HTMLDivElement>(
+    "#viewport-banner-mount"
+  )!;
   const topBarEl = appRoot.querySelector<HTMLElement>("#top-bar")!;
   const leftDrawerEl = appRoot.querySelector<HTMLElement>("#spawner-drawer")!;
   const canvasStageEl = appRoot.querySelector<HTMLElement>("#canvas-stage")!;
@@ -190,6 +207,9 @@ export function bootstrap(): BootstrappedApp {
   )!;
   const matchSetupModalMountEl = appRoot.querySelector<HTMLDivElement>(
     "#match-setup-modal-mount"
+  )!;
+  const quickStartGuideModalMountEl = appRoot.querySelector<HTMLDivElement>(
+    "#quickstart-guide-modal-mount"
   )!;
   const globalDropOverlayEl = appRoot.querySelector<HTMLDivElement>(
     "#global-drop-overlay"
@@ -888,7 +908,17 @@ export function bootstrap(): BootstrappedApp {
   syncDockMountsAndSightline();
 
   new LoSHudCard(canvasStageEl, store);
-  new LegendCard(canvasStageEl, store);
+
+  const viewportBanner = new ViewportBanner(viewportBannerMountEl);
+  const quickStartGuideModal = new QuickStartGuideModal(
+    quickStartGuideModalMountEl,
+    store,
+    {
+      onOpenChanged: (open) => {
+        topBar?.setQuickStartGuideOpen(open);
+      },
+    }
+  );
 
   canvasStageEl.appendChild(bottomHudEl);
   canvasStageEl.appendChild(toastContainerEl);
@@ -1159,6 +1189,67 @@ export function bootstrap(): BootstrappedApp {
     return true;
   };
 
+  const startInstantClashDemo = (opts?: { seed?: number | null }): boolean => {
+    benchTourController?.clear();
+    lastTourFocusPoint = null;
+    activeBenchId = null;
+    topBar?.setActiveBenchId(null);
+
+    const res = launchInstantClashDemo(store, {
+      seed: opts?.seed !== undefined ? opts.seed : explicitUrlSeed,
+    });
+    if (!res.ok) {
+      showToast(
+        `Instant Clash failed: ${res.reason ?? "Unable to initialize match."}`,
+        "error"
+      );
+      return false;
+    }
+
+    leftTacticalDock?.syncModeFromStore();
+    leftTacticalDock?.setManualTab("tactical");
+    canvas.resize();
+    canvas.fitBoard();
+    window.requestAnimationFrame(() => {
+      canvas.resize();
+      canvas.ensureTopHudClearance();
+      syncDockMountsAndSightline();
+    });
+    aiPreviewCache.getPreview(store);
+
+    const turnNotice =
+      res.firstSide === "north"
+        ? "Sparring Bot (North) holds Turn 1 initiative — press Space to step!"
+        : "Turn 1 Activation 1 — select a South model to act!";
+    showToast(
+      `⚡ Instant Clash live (${res.southRosterName} vs ${res.northRosterName} • Seed ${res.seed}) — ${turnNotice}`,
+      "success"
+    );
+    return true;
+  };
+
+  const welcomeOverlay = new WelcomeOverlay(canvasStageEl, store, {
+    onLaunchInstantClash: () => {
+      startInstantClashDemo();
+    },
+    onOpenWarbandImport: () => warbandModal.open(),
+    onOpenMatchSetup: () => matchSetupModal.open(),
+    onLoadProvingGroundBench: (benchId) => {
+      loadProvingGroundBench(benchId, {
+        updateUrl: true,
+        stepIndex: 0,
+      });
+    },
+    onOpenQuickStartGuide: (tabIndex) => {
+      quickStartGuideModal.open(tabIndex ?? 0);
+    },
+    onDismissToSandbox: () => {
+      leftDrawerEl.classList.remove("collapsed");
+      leftTacticalDock?.setManualTab("spawner");
+      canvas.resize();
+    },
+  });
+
   topBar = new TopBar(topBarEl, store, {
     onFitBoard: () => canvas.fitBoard(),
     onToggleLeftDrawer: () => {
@@ -1172,6 +1263,7 @@ export function bootstrap(): BootstrappedApp {
     onRequestClearTable: () => openClearModal(),
     onOpenWarbandImport: () => warbandModal.open(),
     onOpenMatchSetup: () => matchSetupModal.open(),
+    onToggleQuickStartGuide: () => quickStartGuideModal.toggle(),
     onLoadProvingGroundBench: (benchId, opts) => {
       loadProvingGroundBench(benchId, {
         updateUrl: true,
@@ -1366,13 +1458,18 @@ export function bootstrap(): BootstrappedApp {
     const pasteOpen = !pasteModalEl.classList.contains("hidden");
     const warbandOpen = warbandModal.isOpen();
     const matchSetupOpen = matchSetupModal.isOpen();
-    if (clearOpen || pasteOpen || warbandOpen || matchSetupOpen) {
+    const quickStartOpen = quickStartGuideModal.isOpen();
+    if (clearOpen || pasteOpen || warbandOpen || matchSetupOpen || quickStartOpen) {
       if (e.key === "Escape") {
         e.preventDefault();
+        if (quickStartOpen) quickStartGuideModal.close();
         if (matchSetupOpen) matchSetupModal.close();
         if (warbandOpen) warbandModal.close();
         if (clearOpen) closeClearModal();
         if (pasteOpen) closePasteModal();
+      } else if (quickStartOpen && shouldHandleQuickStartHotkey(e)) {
+        e.preventDefault();
+        quickStartGuideModal.close();
       }
       return;
     }
@@ -1564,9 +1661,9 @@ export function bootstrap(): BootstrappedApp {
       }
     }
 
-    if (!ctrlOrMeta && !e.altKey && e.key === "?") {
+    if (shouldHandleQuickStartHotkey(e)) {
       e.preventDefault();
-      store.toggleLegend();
+      quickStartGuideModal.toggle();
       return;
     }
 
@@ -1663,6 +1760,8 @@ export function bootstrap(): BootstrappedApp {
         "info"
       );
     }
+  } else if (shouldAutoLaunchInstantClashFromUrl(window.location.search)) {
+    startInstantClashDemo({ seed: explicitUrlSeed });
   } else if (store.getState().matchConfig) {
     // Re-sync canvas sizing after restoring an autosaved match into Tactical HUD mode
     canvas.resize();
@@ -1688,6 +1787,9 @@ export function bootstrap(): BootstrappedApp {
     spawnerDrawer,
     rightSidebar,
     xcomHoverCard,
+    quickStartGuideModal,
+    welcomeOverlay,
+    viewportBanner,
   };
 }
 

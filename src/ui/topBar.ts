@@ -82,6 +82,7 @@ export interface TopBarCallbacks {
   onRequestClearTable: () => void;
   onOpenWarbandImport: () => void;
   onOpenMatchSetup: () => void;
+  onToggleQuickStartGuide?: () => void;
   onLoadProvingGroundBench?: (
     benchId: string,
     opts?: { isReset?: boolean; stepIndex?: number }
@@ -122,6 +123,7 @@ export class TopBar {
   private benchBodyEl!: HTMLDivElement;
   private benchPopoverOpen = false;
   private activeBenchId: string | null = null;
+  private quickStartGuideOpen = false;
   private callbacks: TopBarCallbacks;
 
   constructor(
@@ -169,6 +171,14 @@ export class TopBar {
       this.renderBenchPopoverBody();
       this.positionBenchPopover();
     }
+  }
+
+  setQuickStartGuideOpen(open: boolean): void {
+    this.quickStartGuideOpen = open;
+    this.legendBtn.classList.toggle(
+      "active",
+      this.callbacks.onToggleQuickStartGuide ? open : this.store.isLegendOpen()
+    );
   }
 
   private buildDOM(callbacks: TopBarCallbacks): void {
@@ -276,8 +286,8 @@ export class TopBar {
             <button type="button" class="seg-btn" data-label-mode="tactical" title="Tactical (Shortcut: C): Show ⊕ OBJ 1..5 &amp; Z +X&quot; elevation badges board-wide; keep nameplates &amp; aperture pills spotlight/zoom-gated">Tactical</button>
             <button type="button" class="seg-btn" data-label-mode="full" title="Full (Shortcut: C): Show all terrain nameplates, Floor • Block subtitles, and aperture pills">Full</button>
           </div>
-          <button type="button" class="tb-btn tb-toggle-pill" id="tb-legend" title="Visual Terrain &amp; Symbol Legend (Shortcut: ?)">
-            🗺 Legend (?)
+          <button type="button" class="tb-btn tb-toggle-pill" id="tb-legend" title="60-Second Starter Guide, Hotkeys &amp; 2.5D Map Legend (Shortcut: ?)">
+            🗺 Help / Legend (?)
           </button>
           <div class="tb-divider"></div>
           <span class="tb-section-label">Auras:</span>
@@ -526,7 +536,13 @@ export class TopBar {
       this.store.toggleShowMoveLoS()
     );
     this.xrayBtn.addEventListener("click", () => this.store.toggleXRay());
-    this.legendBtn.addEventListener("click", () => this.store.toggleLegend());
+    this.legendBtn.addEventListener("click", () => {
+      if (this.callbacks.onToggleQuickStartGuide) {
+        this.callbacks.onToggleQuickStartGuide();
+      } else {
+        this.store.toggleLegend();
+      }
+    });
     this.losPinBtn.addEventListener("click", () =>
       this.store.toggleLoSPinned()
     );
@@ -828,7 +844,9 @@ export class TopBar {
     const xrayOn = this.store.isXRayActive();
     this.xrayBtn.classList.toggle("active", xrayOn);
 
-    const legendOn = this.store.isLegendOpen();
+    const legendOn = this.callbacks.onToggleQuickStartGuide
+      ? this.quickStartGuideOpen
+      : this.store.isLegendOpen();
     this.legendBtn.classList.toggle("active", legendOn);
 
     const hasLoS = Boolean(this.store.getLoSPair());
