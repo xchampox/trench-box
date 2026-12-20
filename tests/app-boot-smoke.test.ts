@@ -2266,10 +2266,16 @@ describe("App Boot Smoke — index.html Mount Parity, Synchronous Boot & Single 
       benchHarness.cleanup();
     }
 
-    // C. Verify thin dark scrollbar rules exist in src/style.css for sidebar & .loadout-armoury-list
-    const cssText = fs
-      .readFileSync(path.join(REPO_ROOT, "src", "style.css"), "utf8")
-      .replace(/^\uFEFF/, "");
+    // C. Verify thin dark scrollbar rules exist in src/style.css (resolving @import zones) for sidebar & .loadout-armoury-list
+    const styleEntryPath = path.join(REPO_ROOT, "src", "style.css");
+    const rawEntryCss = fs.readFileSync(styleEntryPath, "utf8").replace(/^\uFEFF/, "");
+    const cssText = rawEntryCss.replace(
+      /@import\s+"([^"]+)";/g,
+      (_m, rel: string) =>
+        fs
+          .readFileSync(path.resolve(path.dirname(styleEntryPath), rel), "utf8")
+          .replace(/^\uFEFF/, "")
+    );
     assert.ok(
       cssText.includes("#inspector-sidebar") &&
         cssText.includes(".loadout-armoury-list") &&

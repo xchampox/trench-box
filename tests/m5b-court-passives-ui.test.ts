@@ -605,7 +605,12 @@ describe("Milestone 5B: Playtest UI Fixes, Auto Activation Ticks & Court/Wrath P
       assert.ok(!cardHtml.includes("(-1 INJURY DICE)"), "Must not duplicate (-1 INJURY DICE) inside pill");
       assert.ok(cardHtml.includes("🛡 STRIP TOUGH:"), "Expected STRIP TOUGH pill inside KILL box");
 
-      const cssText = fs.readFileSync(path.resolve("src/style.css"), "utf8");
+      const styleEntryPath = path.resolve("src/style.css");
+      const cssText = fs
+        .readFileSync(styleEntryPath, "utf8")
+        .replace(/@import\s+"([^"]+)";/g, (_m, rel: string) =>
+          fs.readFileSync(path.resolve(path.dirname(styleEntryPath), rel), "utf8")
+        );
       const stripRuleMatch = cssText.match(/\.xcom-strip-tough-pill\s*\{([^}]+)\}/);
       assert.ok(stripRuleMatch && /max-width:\s*100%/.test(stripRuleMatch[1]) && /white-space:\s*normal/.test(stripRuleMatch[1]));
 

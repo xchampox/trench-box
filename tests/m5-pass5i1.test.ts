@@ -992,7 +992,12 @@ describe("Milestone M5I.1 — Browser RNG Re-Seeding, Iron Fists/Champion 2nd-Sw
       );
     });
 
-    const css = fs.readFileSync(path.resolve(process.cwd(), "src/style.css"), "utf8");
+    const styleEntryPath = path.resolve(process.cwd(), "src/style.css");
+    const css = fs
+      .readFileSync(styleEntryPath, "utf8")
+      .replace(/@import\s+"([^"]+)";/g, (_m, rel: string) =>
+        fs.readFileSync(path.resolve(path.dirname(styleEntryPath), rel), "utf8")
+      );
     const copyBlock = css.match(/\.btour-copy\s*\{([^}]*)\}/)?.[1] ?? "";
     assert.match(copyBlock, /flex-direction:\s*column/i, ".btour-copy must stack title & Expect vertically");
     assert.match(copyBlock, /align-items:\s*flex-start/i, ".btour-copy must left-align both lines");

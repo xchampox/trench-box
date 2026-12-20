@@ -1,0 +1,135 @@
+:root {
+  color-scheme: dark;
+  --bg-void: #0b0d10;
+  --bg-panel: #13171c;
+  --bg-card: #191e25;
+  --bg-input: #0f1216;
+  --border-subtle: #2a303a;
+  --border-brass: #6e5a38;
+  --accent-gold: #d4a843;
+  --accent-gold-bright: #f0c75e;
+  --south-teal: #2a7888;
+  --south-teal-bright: #58bed1;
+  --north-crimson: #912632;
+  --north-crimson-bright: #e05c6a;
+  --danger-red: #b93838;
+  --text-main: #e6e2d8;
+  --text-muted: #98948a;
+  --font-ui: "Segoe UI", system-ui, -apple-system, sans-serif;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  margin: 0;
+  padding: 0;
+  width: 100vw;
+  height: 100vh;
+  overflow: hidden;
+  background: var(--bg-void);
+  color: var(--text-main);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  user-select: none;
+}
+
+/* Global thin dark scrollbars across app, modals, and internal scrollboxes */
+#app,
+#app *,
+.modal-backdrop,
+.modal-dialog,
+.msm-dialog,
+.wbi-modal-dialog,
+.wbi-models-list,
+.msm-roster-chips,
+.wbi-roster-chips,
+.tb-bench-popover,
+.tb-bench-popover *,
+.tb-bench-body {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.36) rgba(10, 14, 20, 0.65);
+}
+
+#app::-webkit-scrollbar,
+#app *::-webkit-scrollbar,
+.modal-backdrop::-webkit-scrollbar,
+.modal-dialog::-webkit-scrollbar,
+.msm-dialog::-webkit-scrollbar,
+.wbi-modal-dialog::-webkit-scrollbar,
+.wbi-models-list::-webkit-scrollbar,
+.msm-roster-chips::-webkit-scrollbar,
+.wbi-roster-chips::-webkit-scrollbar,
+.tb-bench-popover::-webkit-scrollbar,
+.tb-bench-popover *::-webkit-scrollbar,
+.tb-bench-body::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+#app::-webkit-scrollbar-track,
+#app *::-webkit-scrollbar-track,
+.modal-backdrop::-webkit-scrollbar-track,
+.modal-dialog::-webkit-scrollbar-track,
+.msm-dialog::-webkit-scrollbar-track,
+.wbi-modal-dialog::-webkit-scrollbar-track,
+.wbi-models-list::-webkit-scrollbar-track,
+.msm-roster-chips::-webkit-scrollbar-track,
+.wbi-roster-chips::-webkit-scrollbar-track,
+.tb-bench-popover::-webkit-scrollbar-track,
+.tb-bench-popover *::-webkit-scrollbar-track,
+.tb-bench-body::-webkit-scrollbar-track {
+  background: rgba(10, 14, 20, 0.65);
+  border-radius: 3px;
+}
+
+#app::-webkit-scrollbar-thumb,
+#app *::-webkit-scrollbar-thumb,
+.modal-backdrop::-webkit-scrollbar-thumb,
+.modal-dialog::-webkit-scrollbar-thumb,
+.msm-dialog::-webkit-scrollbar-thumb,
+.wbi-modal-dialog::-webkit-scrollbar-thumb,
+.wbi-models-list::-webkit-scrollbar-thumb,
+.msm-roster-chips::-webkit-scrollbar-thumb,
+.wbi-roster-chips::-webkit-scrollbar-thumb,
+.tb-bench-popover::-webkit-scrollbar-thumb,
+.tb-bench-popover *::-webkit-scrollbar-thumb,
+.tb-bench-body::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.34);
+  border-radius: 3px;
+}
+
+#app::-webkit-scrollbar-thumb:hover,
+#app *::-webkit-scrollbar-thumb:hover,
+.modal-backdrop::-webkit-scrollbar-thumb:hover,
+.modal-dialog::-webkit-scrollbar-thumb:hover,
+.msm-dialog::-webkit-scrollbar-thumb:hover,
+.wbi-modal-dialog::-webkit-scrollbar-thumb:hover,
+.wbi-models-list::-webkit-scrollbar-thumb:hover,
+.msm-roster-chips::-webkit-scrollbar-thumb:hover,
+.wbi-roster-chips::-webkit-scrollbar-thumb:hover,
+.tb-bench-popover::-webkit-scrollbar-thumb:hover,
+.tb-bench-popover *::-webkit-scrollbar-thumb:hover,
+.tb-bench-body::-webkit-scrollbar-thumb:hover {
+  background: rgba(212, 168, 67, 0.58);
+}
+
+#app::-webkit-scrollbar-corner,
+#app *::-webkit-scrollbar-corner,
+.tb-bench-popover::-webkit-scrollbar-corner,
+.tb-bench-popover *::-webkit-scrollbar-corner {
+  background: rgba(10, 14, 20, 0.65);
+}
+
+.app-shell {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+}
+

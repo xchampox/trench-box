@@ -497,10 +497,17 @@ function buildDuplicateWretchedWarbandJson(): string {
 
 describe("Milestone 4H — Pre-Game UX & Visual Polish", () => {
   it("1. applies global thin dark scrollbars & amber BENCH styling, keeps chip order stable on click, and keeps duplicate generic unit codes unique (WR1, WR2, WR3)", () => {
-    const css = fs.readFileSync(
-      path.resolve(import.meta.dirname, "..", "src", "style.css"),
-      "utf8"
+    const styleEntryPath = path.resolve(
+      import.meta.dirname,
+      "..",
+      "src",
+      "style.css"
     );
+    const css = fs
+      .readFileSync(styleEntryPath, "utf8")
+      .replace(/@import\s+"([^"]+)";/g, (_m, rel: string) =>
+        fs.readFileSync(path.resolve(path.dirname(styleEntryPath), rel), "utf8")
+      );
 
     // Global thin dark scrollbar rules covering #app, modals, and roster/chip scrollboxes
     assert.match(css, /color-scheme:\s*dark/);

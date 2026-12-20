@@ -338,10 +338,12 @@ describe("Milestone M5G.2b — BenchTourBar Polish, FIFO Sin Swap, Canvas Non-Oc
     );
 
     // Verify CSS no longer truncates .btour-copy or .btour-expect with ellipsis/nowrap
-    const css = fs.readFileSync(
-      path.resolve(process.cwd(), "src/style.css"),
-      "utf8"
-    );
+    const styleEntryPath = path.resolve(process.cwd(), "src/style.css");
+    const css = fs
+      .readFileSync(styleEntryPath, "utf8")
+      .replace(/@import\s+"([^"]+)";/g, (_m, rel: string) =>
+        fs.readFileSync(path.resolve(path.dirname(styleEntryPath), rel), "utf8")
+      );
     const copyMatch = css.match(/\.btour-copy\s*\{([^}]*)\}/);
     assert.ok(copyMatch, "Expected .btour-copy rule in src/style.css");
     assert.equal(

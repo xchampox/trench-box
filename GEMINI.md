@@ -20,4 +20,5 @@
 - **Context Quarantine:** Do **NOT** read `src/rulesets/v1_0/mapGen.ts` or `src/rulesets/v1_0/mapgen/trenchNetwork.ts` unless explicitly asked.
 - **Test Runner:** `npm.cmd test` runs Node's built-in test runner (`node --import ./scripts/test-loader.mjs --test --test-concurrency=4 "tests/**/*.test.ts"`). **Never** use `vitest`.
 - **Verification Gate:** Run `git status --short` before editing, consult `docs/ROADMAP.md` on planning passes, and confirm `npm.cmd test` and `npm.cmd run build` (`tsc && vite build`) pass with `0` errors.
+- **No Arbitrary Max-LOC Caps:** Arbitrary max-LOC ceilings on source files, faction leaves, UI classes, or passes are permanently banned; split monoliths only along natural, non-circular domain boundaries when file size hurts active edit context.
 - **Repo Hygiene:** Never overwrite `.git` or `.gitignore`, keep `references/`, `docs/rules-pdfs/`, and `*.pdf` untracked/ignored, and strip leading `\uFEFF` BOM before `JSON.parse` on user/fixture files.

@@ -1,0 +1,468 @@
+/* ============================================================================
+ * Auto-Switching Left Tactical Dock (`⚔ Tactical HUD` | `🧱 Spawner`)
+ * ========================================================================== */
+
+.side-drawer.is-tactical-mode {
+  width: 350px;
+}
+
+.left-dock-tabs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  padding: 6px 8px;
+  background: rgba(9, 12, 17, 0.92);
+  border-bottom: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+}
+
+.left-dock-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  background: rgba(20, 25, 34, 0.8);
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.left-dock-tab:hover {
+  border-color: rgba(212, 168, 67, 0.55);
+  color: #f3eee3;
+}
+
+.left-dock-tab.active {
+  background: rgba(212, 168, 67, 0.2);
+  border-color: var(--border-brass);
+  color: #fff6dc;
+  box-shadow: inset 0 0 0 1px rgba(212, 168, 67, 0.24);
+}
+
+.left-dock-tab.has-phase-alert {
+  border-color: rgba(245, 158, 11, 0.72);
+  color: #fde68a;
+}
+
+.left-dock-pane {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.left-dock-pane.hidden {
+  display: none;
+}
+
+.left-dock-spawner-banner {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  background: linear-gradient(180deg, rgba(66, 42, 14, 0.92) 0%, rgba(38, 25, 10, 0.94) 100%);
+  border-bottom: 1px solid rgba(245, 158, 11, 0.52);
+  box-shadow: inset 0 -1px 0 rgba(212, 168, 67, 0.16);
+}
+
+.left-dock-spawner-banner.hidden {
+  display: none;
+}
+
+.left-dock-spawner-banner-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  color: #fde68a;
+}
+
+.left-dock-spawner-banner-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.left-dock-spawner-banner-actions .action-btn {
+  flex: 1 1 auto;
+  font-size: 10.5px;
+  padding: 4px 7px;
+  text-align: center;
+}
+
+.left-dock-spawner-mount {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.left-dock-tactical-pane {
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 8px;
+  gap: 8px;
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.36) rgba(10, 14, 20, 0.65);
+}
+
+.left-dock-tactical-pane::-webkit-scrollbar,
+.left-dock-spawner-pane::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.left-dock-tactical-pane::-webkit-scrollbar-track,
+.left-dock-spawner-pane::-webkit-scrollbar-track {
+  background: rgba(10, 14, 20, 0.65);
+}
+
+.left-dock-tactical-pane::-webkit-scrollbar-thumb,
+.left-dock-spawner-pane::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.34);
+  border-radius: 3px;
+}
+
+.left-dock-tactical-pane::-webkit-scrollbar-thumb:hover,
+.left-dock-spawner-pane::-webkit-scrollbar-thumb:hover {
+  background: rgba(212, 168, 67, 0.58);
+}
+
+.left-dock-slot {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  width: 100%;
+}
+
+.left-dock-slot:empty {
+  display: none;
+}
+
+/* Slot 1: Docked TurnHud & ActivationRibbon inside `#left-dock-turn-slot` */
+.turn-hud.is-docked {
+  position: static;
+  width: 100%;
+  max-width: none;
+  align-items: stretch;
+  pointer-events: auto;
+  gap: 6px;
+}
+
+.turn-hud.is-docked .turn-hud-bar {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  padding: 8px;
+  box-shadow: none;
+  border-radius: 7px;
+  background: rgba(15, 19, 26, 0.96);
+}
+
+.turn-hud.is-docked .thud-left {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+
+.turn-hud.is-docked .thud-score-cluster {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 5px;
+  width: 100%;
+}
+
+.turn-hud.is-docked .thud-side-score {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 7px;
+  font-size: 11px;
+  line-height: 1.3;
+  min-width: 0;
+}
+
+.turn-hud.is-docked .thud-obj-pips {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px;
+  padding: 2px 0;
+}
+
+.turn-hud.is-docked .thud-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px;
+  padding-top: 4px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.turn-hud.is-docked .thud-phase-drawer {
+  max-width: none;
+  width: 100%;
+  padding: 8px;
+  box-shadow: none;
+  border-radius: 7px;
+  font-size: 11px;
+}
+
+.turn-hud.is-docked .thud-drawer-row {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+}
+
+.turn-hud.is-docked .thud-actions-inline {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  width: 100%;
+}
+
+.turn-hud.is-docked .thud-actions-inline .action-btn {
+  flex: 1 1 auto;
+  justify-content: center;
+  text-align: center;
+  white-space: normal;
+  line-height: 1.2;
+}
+
+.turn-hud.is-docked .thud-inline-sel {
+  width: 100%;
+  min-width: 0;
+}
+
+.turn-hud.is-docked .thud-bench-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  width: 100%;
+}
+
+.turn-hud.is-docked .thud-bench-chip {
+  max-width: 100%;
+  flex-wrap: wrap;
+  white-space: normal;
+  text-align: left;
+  font-size: 10.5px;
+  padding: 3px 6px;
+}
+
+.turn-hud.is-docked .thud-wave-pill {
+  white-space: normal;
+  line-height: 1.3;
+  font-size: 10px;
+}
+
+.turn-hud.is-docked .thud-morale-grid {
+  grid-template-columns: 1fr;
+  gap: 6px;
+}
+
+.turn-hud.is-docked .thud-deeds-popover {
+  position: static;
+  max-width: none;
+  width: 100%;
+  box-shadow: none;
+  padding: 7px 8px;
+}
+
+.turn-hud.is-docked .thud-deeds-list {
+  max-height: 240px;
+}
+
+.turn-hud.is-docked .thud-deed-override {
+  flex-wrap: wrap;
+}
+
+.activation-ribbon-wrap.is-docked {
+  position: static;
+  top: auto;
+  left: auto;
+  right: auto;
+  width: 100%;
+  pointer-events: auto;
+}
+
+.activation-ribbon-wrap.is-docked .activation-ribbon-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: none;
+  width: 100%;
+  padding: 7px;
+  box-shadow: none;
+  border-radius: 7px;
+}
+
+.activation-ribbon-wrap.is-docked .rib-center-controls {
+  order: -1;
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px;
+  padding: 0 2px 4px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.activation-ribbon-wrap.is-docked .rib-side {
+  width: 100%;
+  padding: 4px 6px;
+}
+
+.activation-ribbon-wrap.is-docked .rib-side-title {
+  max-width: 155px;
+}
+
+.activation-ribbon-wrap.is-docked .rib-chips-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+/* Slot 2: Embedded Always-Live 2.5D Sightline & Target Odds Panel */
+.left-los-panel {
+  background: rgba(14, 18, 24, 0.96);
+  border: 1px solid rgba(212, 168, 67, 0.42);
+  border-radius: 7px;
+  padding: 7px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+}
+
+.left-los-head {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.left-los-title-row,
+.left-los-sub-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.left-los-heading {
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: #f3e5b5;
+}
+
+.left-los-origin-badge {
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  padding: 1px 6px;
+  border-radius: 9px;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  background: rgba(30, 41, 59, 0.72);
+  color: #cbd5e1;
+  white-space: nowrap;
+}
+
+.left-los-origin-badge.origin-ghost {
+  border-color: rgba(56, 189, 248, 0.65);
+  background: rgba(14, 116, 144, 0.35);
+  color: #bae6fd;
+}
+
+.left-los-origin-badge.origin-ghost.stage-scout {
+  border-color: rgba(251, 191, 36, 0.72);
+  background: rgba(146, 64, 14, 0.38);
+  color: #fde68a;
+}
+
+.left-los-origin-badge.origin-pinned {
+  border-color: rgba(212, 168, 67, 0.72);
+  background: rgba(120, 84, 16, 0.42);
+  color: #fef08a;
+}
+
+.left-los-origin-badge.origin-unit {
+  border-color: rgba(52, 211, 153, 0.55);
+  background: rgba(6, 95, 70, 0.34);
+  color: #a7f3d0;
+}
+
+.left-los-pair {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 700;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.left-los-idle-pair {
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--text-muted);
+}
+
+.left-los-slice-frame {
+  width: 100%;
+  min-height: 130px;
+  border-radius: 5px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: #0c1015;
+}
+
+.left-los-metrics {
+  margin: 0;
+  padding: 4px 6px;
+  font-size: 10px;
+}
+
+.left-los-metrics.hidden {
+  display: none;
+}
+
+/* Deployment Phase Action Guard Hint in Bottom ActivationBar */
+.act-deploy-guard-hint {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: 5px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: rgba(15, 23, 42, 0.55);
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 600;
+  font-style: italic;
+}
+
