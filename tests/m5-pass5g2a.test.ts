@@ -357,9 +357,10 @@ describe("Milestone M5G.2a — Combat & Special Action Rules Fixes", () => {
     );
     assert.match(tortAfterNonAssaultShoot.lockReason ?? "", /non-ASSAULT/i);
 
-    // D) sloth_6c Step 1 expect copy updated
+    // D) sloth_6c Torture step expect copy updated
     const slothBench = getProvingGroundBench("sloth_6c")!;
-    const step1 = slothBench.tourSteps[0]!;
+    const step1 = slothBench.tourSteps.find((s) => s.id === "sloth_torture")!;
+    assert.ok(step1, "Expected sloth_torture step on sloth_6c");
     assert.equal(step1.id, "sloth_torture");
     assert.equal(
       /Fight remains unspent/i.test(step1.expect),

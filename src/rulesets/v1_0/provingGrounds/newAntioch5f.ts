@@ -503,6 +503,7 @@ export function buildNewAntioch5fBenchState(): MatchState {
 export const NEW_ANTIOCH_5F_TOUR_STEPS: ProvingGroundTourStep[] = [
   {
     id: "na5f_shrapnel_pit",
+    subfactionGroup: "Principality of New Antioch",
     stationLabel: "Station 1",
     title: "[N_SHRP] Frag Grenades → -2.0\" [CE]",
     expect: "Clear north-lip pit LoS, NEGATE SHRAPNEL + Ballistic Box (-1 InjD)",
@@ -516,6 +517,7 @@ export const NEW_ANTIOCH_5F_TOUR_STEPS: ProvingGroundTourStep[] = [
   },
   {
     id: "na5f_amr_pit",
+    subfactionGroup: "Principality of New Antioch",
     stationLabel: "Station 1",
     title: "[N_SHRP] Anti-Materiel Rifle → [CE]",
     expect: "IGNORE ARMOUR bypasses Engineer Body Armour (-2)",
@@ -528,46 +530,8 @@ export const NEW_ANTIOCH_5F_TOUR_STEPS: ProvingGroundTourStep[] = [
     },
   },
   {
-    id: "na5f_hpt_armoured",
-    stationLabel: "Station 2",
-    title: "[HPT] Tank-Splitter Sword → Armoured [N_ARM]",
-    expect: "Melt Armour (Set 6) ~54% Kill vs -2 Armour",
-    actorId: "pg_new_antioch_5f_south_2",
-    focusTargetId: "pg_new_antioch_5f_north_2",
-    kind: {
-      type: "melee",
-      weaponId: "eq_tanksplittersword",
-      targetId: "pg_new_antioch_5f_north_2",
-    },
-  },
-  {
-    id: "na5f_hpt_unarmoured",
-    stationLabel: "Station 2",
-    title: "[HPT] Tank-Splitter Sword → Unarmoured [N_UNARM]",
-    expect: "~51% Kill contrast (no Melt Armour Set 6 bonus)",
-    actorId: "pg_new_antioch_5f_south_2",
-    focusTargetId: "pg_new_antioch_5f_north_3",
-    kind: {
-      type: "melee",
-      weaponId: "eq_tanksplittersword",
-      targetId: "pg_new_antioch_5f_north_3",
-    },
-  },
-  {
-    id: "na5f_sts_grenades",
-    stationLabel: "Station 2",
-    title: "[STS] Frag Grenades → 10.0\" [N_TR3]",
-    expect: "12\" Prussian Masters of the Grenade range + Ignore Long Range",
-    actorId: "pg_new_antioch_5f_south_3",
-    focusTargetId: "pg_new_antioch_5f_north_4",
-    kind: {
-      type: "shoot",
-      weaponId: "eq_grenades",
-      targetId: "pg_new_antioch_5f_north_4",
-    },
-  },
-  {
     id: "na5f_sp_aim",
+    subfactionGroup: "Principality of New Antioch",
     stationLabel: "Station 3",
     title: "[SP] +3.0\" Roof Aim ACTION",
     expect: "Absolute Faith ignores 2-Blood penalty, grants +2D Ranged",
@@ -580,6 +544,7 @@ export const NEW_ANTIOCH_5F_TOUR_STEPS: ProvingGroundTourStep[] = [
   },
   {
     id: "na5f_lec_heal",
+    subfactionGroup: "Papal States Intervention Force",
     stationLabel: "Station 3",
     title: "[LEC] Arise and be Healed! → Down [HW]",
     expect: "Papal Lector Crucifix heal & stand-up action on Down [HW]",
@@ -593,6 +558,7 @@ export const NEW_ANTIOCH_5F_TOUR_STEPS: ProvingGroundTourStep[] = [
   },
   {
     id: "na5f_ec_serpents",
+    subfactionGroup: "Éire Rangers",
     stationLabel: "Station 4",
     title: "[EC] Away Serpents! → 50mm [N_WLF]",
     expect: "Éire Cleric pushes/repels 50mm War Wolf (no Onward aura)",
@@ -605,7 +571,50 @@ export const NEW_ANTIOCH_5F_TOUR_STEPS: ProvingGroundTourStep[] = [
     },
   },
   {
+    id: "na5f_hpt_armoured",
+    subfactionGroup: "Free State of Prussia",
+    stationLabel: "Station 2",
+    title: "[HPT] Tank-Splitter Sword → Armoured [N_ARM]",
+    expect: "Melt Armour (Set 6) ~54% Kill vs -2 Armour",
+    actorId: "pg_new_antioch_5f_south_2",
+    focusTargetId: "pg_new_antioch_5f_north_2",
+    kind: {
+      type: "melee",
+      weaponId: "eq_tanksplittersword",
+      targetId: "pg_new_antioch_5f_north_2",
+    },
+  },
+  {
+    id: "na5f_hpt_unarmoured",
+    subfactionGroup: "Free State of Prussia",
+    stationLabel: "Station 2",
+    title: "[HPT] Tank-Splitter Sword → Unarmoured [N_UNARM]",
+    expect: "~51% Kill contrast (no Melt Armour Set 6 bonus)",
+    actorId: "pg_new_antioch_5f_south_2",
+    focusTargetId: "pg_new_antioch_5f_north_3",
+    kind: {
+      type: "melee",
+      weaponId: "eq_tanksplittersword",
+      targetId: "pg_new_antioch_5f_north_3",
+    },
+  },
+  {
+    id: "na5f_sts_grenades",
+    subfactionGroup: "Free State of Prussia",
+    stationLabel: "Station 2",
+    title: "[STS] Frag Grenades → 10.0\" [N_TR3]",
+    expect: "12\" Prussian Masters of the Grenade range + Ignore Long Range",
+    actorId: "pg_new_antioch_5f_south_3",
+    focusTargetId: "pg_new_antioch_5f_north_4",
+    kind: {
+      type: "shoot",
+      weaponId: "eq_grenades",
+      targetId: "pg_new_antioch_5f_north_4",
+    },
+  },
+  {
     id: "na5f_cc_melee",
+    subfactionGroup: "The Red Brigade",
     stationLabel: "Station 4",
     title: "[CC] Great Sword → [N_CH]",
     expect: "Strength through Pain +2D Melee from 2 Blood Markers",
@@ -619,6 +628,7 @@ export const NEW_ANTIOCH_5F_TOUR_STEPS: ProvingGroundTourStep[] = [
   },
   {
     id: "na5f_dog_inspect",
+    subfactionGroup: "The Red Brigade",
     stationLabel: "Station 4",
     title: "[DOG] Inspect 16\" Guard Dog Bubble",
     expect: "16\" anti-Infiltrator aura ring + Four Paws / Teeth & Claws",

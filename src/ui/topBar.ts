@@ -15,6 +15,7 @@ import {
   PROVING_GROUND_BENCHES,
   serializeBugReportBundle,
 } from "../rulesets/v1_0";
+import { renderBenchPopoverStepListHtml } from "./benchTourBar";
 import type { ToastTone } from "./rightSidebar";
 
 function escapeHtml(raw: string): string {
@@ -75,10 +76,12 @@ export function computeClampedBugPopoverPosition(
   };
 }
 
+const STANDARD_AURA_RADII = [1, 3, 4, 6, 8] as const;
+
 export interface TopBarCallbacks {
   onFitBoard: () => void;
-  onToggleLeftDrawer: () => void;
-  onToggleRightSidebar: () => void;
+  onToggleLeftDrawer?: () => void;
+  onToggleRightSidebar?: () => void;
   onRequestClearTable: () => void;
   onOpenWarbandImport: () => void;
   onOpenMatchSetup: () => void;
@@ -91,6 +94,8 @@ export interface TopBarCallbacks {
 }
 
 export class TopBar {
+  public static readonly CLEAR_CONFIRM_TIMEOUT_MS = 4000;
+
   private root: HTMLElement;
   private store: EngineStore;
 
@@ -114,6 +119,9 @@ export class TopBar {
   private losClearBtn!: HTMLButtonElement;
   private auraPillsContainer!: HTMLDivElement;
   private deleteBtn!: HTMLButtonElement;
+  private clearBtn!: HTMLButtonElement;
+  private clearConfirmArmed = false;
+  private clearConfirmTimerId: ReturnType<typeof setTimeout> | null = null;
   private reportBugBtn!: HTMLButtonElement;
   private bugPopoverEl!: HTMLDivElement;
   private bugNoteInputEl!: HTMLInputElement;
@@ -174,12 +182,85 @@ export class TopBar {
     }
   }
 
+  isClearConfirmArmed(): boolean {
+    return this.clearConfirmArmed;
+  }
+
+  disarmClearConfirm(): boolean {
+    const wasArmed = this.clearConfirmArmed;
+    if (this.clearConfirmTimerId !== null) {
+      const cancel =
+        typeof window !== "undefined" &&
+        typeof window.clearTimeout === "function"
+          ? window.clearTimeout.bind(window)
+          : clearTimeout;
+      cancel(this.clearConfirmTimerId);
+      this.clearConfirmTimerId = null;
+    }
+    this.clearConfirmArmed = false;
+    if (this.clearBtn) {
+      this.clearBtn.textContent = "Clear";
+      this.clearBtn.classList.remove("is-confirm-armed");
+      this.clearBtn.setAttribute("aria-pressed", "false");
+      this.clearBtn.title =
+        "Clear / Reset Table to Blank Board (Ctrl+Z undoable)";
+    }
+    return wasArmed;
+  }
+
+  private isActiveMatchRequiringClearConfirm(): boolean {
+    const st = this.store.getState();
+    return Boolean(
+      st.matchConfig &&
+        (Object.keys(st.units).length > 0 || st.terrain.length > 0)
+    );
+  }
+
+  private armClearConfirm(): void {
+    if (this.clearConfirmTimerId !== null) {
+      const cancel =
+        typeof window !== "undefined" &&
+        typeof window.clearTimeout === "function"
+          ? window.clearTimeout.bind(window)
+          : clearTimeout;
+      cancel(this.clearConfirmTimerId);
+      this.clearConfirmTimerId = null;
+    }
+    this.clearConfirmArmed = true;
+    this.clearBtn.textContent = "Confirm Clear?";
+    this.clearBtn.classList.add("is-confirm-armed");
+    this.clearBtn.setAttribute("aria-pressed", "true");
+    this.clearBtn.title =
+      "Click again within 4s to clear the active match (Esc to cancel, Ctrl+Z undoable)";
+    const schedule =
+      typeof window !== "undefined" && typeof window.setTimeout === "function"
+        ? window.setTimeout.bind(window)
+        : setTimeout;
+    this.clearConfirmTimerId = schedule(() => {
+      this.clearConfirmTimerId = null;
+      this.disarmClearConfirm();
+    }, TopBar.CLEAR_CONFIRM_TIMEOUT_MS);
+  }
+
+  private executeClearTable(): void {
+    const modalConfirmBtn =
+      typeof document !== "undefined"
+        ? document.querySelector<HTMLButtonElement>("#modal-confirm-clear")
+        : null;
+    if (modalConfirmBtn) {
+      modalConfirmBtn.click();
+      return;
+    }
+    this.callbacks.onRequestClearTable();
+  }
+
   setQuickStartGuideOpen(open: boolean): void {
     this.quickStartGuideOpen = open;
-    this.legendBtn.classList.toggle(
-      "active",
-      this.callbacks.onToggleQuickStartGuide ? open : this.store.isLegendOpen()
-    );
+    const isActive = this.callbacks.onToggleQuickStartGuide
+      ? open
+      : this.store.isLegendOpen();
+    this.legendBtn.classList.toggle("active", isActive);
+    this.legendBtn.setAttribute("aria-pressed", isActive ? "true" : "false");
   }
 
   private buildDOM(callbacks: TopBarCallbacks): void {
@@ -188,11 +269,8 @@ export class TopBar {
     this.root.innerHTML = `
       <div class="topbar-row topbar-row-1">
         <div class="topbar-cluster topbar-cluster-left">
-          <button type="button" class="tb-btn tb-icon-btn" id="tb-toggle-left" title="Toggle Sandbox Spawner Drawer">
-            ☰ Spawner
-          </button>
           <div class="brand-title">
-            <span class="brand-mark">☩</span>
+            <span class="brand-mark">✠</span>
             <span class="brand-name">TRENCH BOX</span>
             <span class="ruleset-badge" title="Trench Box ${APP_VERSION_BADGE_TEXT}">${APP_VERSION_BADGE_TEXT}</span>
           </div>
@@ -201,7 +279,7 @@ export class TopBar {
             ⚔ Match / Map Gen
           </button>
           <button type="button" class="tb-btn tb-import-btn" id="tb-import-warband" title="Import Trench Companion Warband (Clipboard Paste, Raw JSON, or .json File)">
-            📥 Import Warband
+            📋 Import Warband
           </button>
           <button type="button" class="tb-btn tb-bench-btn" id="tb-test-bench" title="Launch a pre-staged Proving Ground Test Bench (?bench=...)">
             🧪 Test Bench
@@ -209,35 +287,39 @@ export class TopBar {
         </div>
 
         <div class="topbar-cluster topbar-cluster-right">
-          <button type="button" class="tb-btn" id="tb-undo" title="Undo (Ctrl+Z)">
-            ↶ Undo (0)
+          <button type="button" class="tb-btn tb-toggle-pill tb-referee-btn" id="tb-referee" aria-pressed="false" title="Tabletop hand-of-God (Ctrl+Z safe): Unlock action lockouts, unactivated drags, and movement caps" data-hud-tip="Tabletop hand-of-God (Ctrl+Z safe): Unlock action lockouts, unactivated drags, and movement caps">
+            ⚖ Referee
           </button>
-          <button type="button" class="tb-btn" id="tb-redo" title="Redo (Ctrl+Y / Ctrl+Shift+Z)">
-            ↷ Redo (0)
-          </button>
-          <div class="tb-divider"></div>
-          <button type="button" class="tb-btn" id="tb-fit" title="Fit Battlefield to Viewport">
-            ⊡ Fit
-          </button>
-          <span class="tb-readout" id="tb-zoom" title="Viewport Zoom">100%</span>
-          <span class="tb-coords" id="tb-coords" title="Live Cursor World Coordinates (Inches)">
-            X: --" &nbsp;Y: --"
-          </span>
-          <div class="tb-divider"></div>
-          <button type="button" class="tb-btn tb-danger-subtle" id="tb-delete" title="Delete Selected Entity (Delete)">
-            ✕ Delete
-          </button>
-          <button type="button" class="tb-btn tb-danger" id="tb-clear" title="Clear / Reset Table to Blank Board">
-            Clear Table
-          </button>
+          <div class="tb-pill-group tb-history-group" role="group" aria-label="Undo and Redo">
+            <button type="button" class="tb-btn tb-group-btn" id="tb-undo" title="Undo (Ctrl+Z)">
+              ↶ Undo (0)
+            </button>
+            <button type="button" class="tb-btn tb-group-btn tb-redo-compact" id="tb-redo" aria-label="Redo (0)" title="Redo (0) — Ctrl+Y / Ctrl+Shift+Z">
+              ↷
+            </button>
+          </div>
+          <div class="tb-pill-group tb-camera-group" role="group" aria-label="Viewport Camera and Cursor Coordinates">
+            <button type="button" class="tb-btn tb-group-btn" id="tb-fit" title="Fit Battlefield to Viewport">
+              ⊡ Fit
+            </button>
+            <span class="tb-readout tb-group-cell" id="tb-zoom" title="Viewport Zoom">100%</span>
+            <span class="tb-coords tb-group-cell" id="tb-coords" title="Live Cursor World Coordinates (Inches)">
+              X: --" &nbsp;Y: --"
+            </span>
+          </div>
+          <div class="tb-pill-group tb-table-edit-group" role="group" aria-label="Table Edit Actions">
+            <button type="button" class="tb-btn tb-group-btn tb-danger-subtle" id="tb-delete" aria-label="Delete Selected Entity" title="Delete Selected Entity (Delete)">
+              ✕ Del
+            </button>
+            <button type="button" class="tb-btn tb-group-btn tb-danger" id="tb-clear" aria-pressed="false" title="Clear / Reset Table to Blank Board (Ctrl+Z undoable)">
+              Clear
+            </button>
+          </div>
           <div class="tb-bug-anchor">
             <button type="button" class="tb-btn tb-bug-btn" id="tb-report-bug" title="Export compact replay JSON for Discord or GitHub bug reports">
               🐛 Report Bug
             </button>
           </div>
-          <button type="button" class="tb-btn tb-icon-btn" id="tb-toggle-right" title="Toggle Right Inspector Sidebar">
-            Inspector ☷
-          </button>
         </div>
       </div>
 
@@ -248,17 +330,14 @@ export class TopBar {
             <button type="button" class="seg-btn" data-move-cap="clamp" title="Clamp dragged tokens to Move stat (Hold Shift mid-drag to bypass)">Clamp</button>
             <button type="button" class="seg-btn" data-move-cap="free" title="Free sandbox movement without Move stat clamping">Free</button>
           </div>
-          <button type="button" class="tb-btn tb-toggle-pill active" id="tb-auto-z" data-hud-tip="Auto-Z: Snap dragged unit elevation (Z) to topmost terrain floor on drop">
-            Auto-Z: ON
+          <button type="button" class="tb-btn tb-toggle-pill active" id="tb-auto-z" aria-pressed="true" title="Auto-Z (ON): Snap dragged unit elevation (Z) to topmost terrain floor on drop" data-hud-tip="Auto-Z (ON): Snap dragged unit elevation (Z) to topmost terrain floor on drop">
+            Auto-Z
           </button>
-          <button type="button" class="tb-btn tb-toggle-pill active" id="tb-assist" data-hud-tip="Smart Assist: Non-blocking Climb & 3&quot;+ Fall prompts on drop (Suppressed when Shift is held or Auto-Z is OFF)">
-            Assist: ON
-          </button>
-          <button type="button" class="tb-btn tb-toggle-pill tb-referee-btn" id="tb-referee" title="Tabletop hand-of-God (Ctrl+Z safe): Unlock action lockouts, unactivated drags, and movement caps" data-hud-tip="Tabletop hand-of-God (Ctrl+Z safe): Unlock action lockouts, unactivated drags, and movement caps">
-            ⚖ Referee
+          <button type="button" class="tb-btn tb-toggle-pill active" id="tb-assist" aria-pressed="true" title="Smart Assist (ON): Non-blocking Climb &amp; 3&quot;+ Fall prompts on drop (Suppressed when Shift is held or Auto-Z is OFF)" data-hud-tip="Smart Assist (ON): Non-blocking Climb & 3&quot;+ Fall prompts on drop (Suppressed when Shift is held or Auto-Z is OFF)">
+            Assist
           </button>
           <div class="tb-divider"></div>
-          <button type="button" class="tb-btn tb-toggle-pill" id="tb-melee-range" title="Show 3D ${ruleset.movement.meleeRangeInches}&quot; Melee engagement rings &amp; opposing tethers">
+          <button type="button" class="tb-btn tb-toggle-pill" id="tb-melee-range" aria-pressed="false" title="Show 3D ${ruleset.movement.meleeRangeInches}&quot; Melee engagement rings &amp; opposing tethers">
             ⚔ Melee ${ruleset.movement.meleeRangeInches}"
           </button>
           <span class="tb-section-label" title="2.5D LoS-True Threat Visibility &amp; Incoming Overwatch (Shortcut: T)">🎯 Threat (T):</span>
@@ -267,14 +346,14 @@ export class TopBar {
             <button type="button" class="seg-btn" data-threat-mode="selected" title="Selected: Single-Model 2.5D LoS visibility wash &amp; max range (click friendly OR enemy to inspect — Shortcut: T)">Selected</button>
             <button type="button" class="seg-btn" data-threat-mode="all" title="All: Unified Enemy 2.5D LoS Killzone wash + live incoming overwatch lines (Shortcut: T)">All</button>
           </div>
-          <button type="button" class="tb-btn tb-toggle-pill active" id="tb-move-los" title="Live Two-Stage Ranged Sightlines while dragging or staging movement: solid = Short Range / Ignore Long Range, dashed = Long Range (-1D), amber = Dash Scout (Shortcut: L)">
+          <button type="button" class="tb-btn tb-toggle-pill active" id="tb-move-los" aria-pressed="true" title="Live Two-Stage Ranged Sightlines while dragging or staging movement: solid = Short Range / Ignore Long Range, dashed = Long Range (-1D), amber = Dash Scout (Shortcut: L)">
             👁 Move LoS (L)
           </button>
-          <button type="button" class="tb-btn tb-toggle-pill" id="tb-xray" title="Tactical X-Ray &amp; Elevation View: Wireframe tall walls/roofs, elevation tier colors, 1&quot; ledge rims &amp; Open/Sheer climb edges (Shortcut: Tab toggle / Hold V)">
+          <button type="button" class="tb-btn tb-toggle-pill" id="tb-xray" aria-pressed="false" title="Tactical X-Ray &amp; Elevation View: Wireframe tall walls/roofs, elevation tier colors, 1&quot; ledge rims &amp; Open/Sheer climb edges (Shortcut: Tab toggle / Hold V)">
             👁 X-Ray (Tab)
           </button>
           <div class="tb-los-quick hidden" id="tb-los-quick">
-            <button type="button" class="tb-btn tb-toggle-pill" id="tb-los-pin" title="Pin active 2.5D Sightline across clicks &amp; drags">
+            <button type="button" class="tb-btn tb-toggle-pill" id="tb-los-pin" aria-pressed="false" title="Pin active 2.5D Sightline across clicks &amp; drags">
               📌 Pin LoS
             </button>
             <button type="button" class="tb-btn" id="tb-los-clear" title="Clear active 2.5D Sightline (Esc)">
@@ -290,17 +369,17 @@ export class TopBar {
             <button type="button" class="seg-btn" data-label-mode="tactical" title="Tactical (Shortcut: C): Show ⊕ OBJ 1..5 &amp; Z +X&quot; elevation badges board-wide; keep nameplates &amp; aperture pills spotlight/zoom-gated">Tactical</button>
             <button type="button" class="seg-btn" data-label-mode="full" title="Full (Shortcut: C): Show all terrain nameplates, Floor • Block subtitles, and aperture pills">Full</button>
           </div>
-          <button type="button" class="tb-btn tb-toggle-pill" id="tb-legend" title="60-Second Starter Guide, Hotkeys &amp; 2.5D Map Legend (Shortcut: ?)">
+          <button type="button" class="tb-btn tb-toggle-pill" id="tb-legend" aria-pressed="false" title="60-Second Starter Guide, Hotkeys &amp; 2.5D Map Legend (Shortcut: ?)">
             🗺 Help / Legend (?)
           </button>
           <div class="tb-divider"></div>
           <span class="tb-section-label">Auras:</span>
-          <div class="segmented-group" role="group" aria-label="Aura Display Mode (Auto-defaults to Selected when >8 units on board)">
-            <button type="button" class="seg-btn" data-aura-mode="selected" title="Decluttered: Show auras only for Selected &amp; Hovered units">Selected</button>
-            <button type="button" class="seg-btn" data-aura-mode="all" title="Show all active unit auras on board">All</button>
-            <button type="button" class="seg-btn" data-aura-mode="off" title="Hide all aura rings">Off</button>
+          <div class="segmented-group tb-aura-mode-group" id="tb-aura-mode-group" role="group" aria-label="Aura Display Mode (Auto-defaults to Selected when >8 units on board)">
+            <button type="button" class="seg-btn" data-aura-mode="off" title="Off: Hide all aura rings">Off</button>
+            <button type="button" class="seg-btn" data-aura-mode="selected" title="Sel: Show auras only for Selected &amp; Hovered units">Sel</button>
+            <button type="button" class="seg-btn" data-aura-mode="all" title="All: Show all active unit auras on board">All</button>
           </div>
-          <div class="aura-pills" id="tb-aura-pills"></div>
+          <div class="segmented-group aura-pills aura-radius-group" id="tb-aura-pills" role="group" aria-label="Aura Radius Filters"></div>
         </div>
       </div>
     `;
@@ -363,6 +442,7 @@ export class TopBar {
     this.auraPillsContainer =
       this.root.querySelector<HTMLDivElement>("#tb-aura-pills")!;
     this.deleteBtn = this.root.querySelector<HTMLButtonElement>("#tb-delete")!;
+    this.clearBtn = this.root.querySelector<HTMLButtonElement>("#tb-clear")!;
     this.autoZBtn = this.root.querySelector<HTMLButtonElement>("#tb-auto-z")!;
     this.assistBtn = this.root.querySelector<HTMLButtonElement>("#tb-assist")!;
     this.refereeBtn = this.root.querySelector<HTMLButtonElement>("#tb-referee")!;
@@ -528,6 +608,16 @@ export class TopBar {
       }
     });
 
+    window.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && this.clearConfirmArmed) {
+        this.disarmClearConfirm();
+        e.preventDefault();
+        if (typeof e.stopImmediatePropagation === "function") {
+          e.stopImmediatePropagation();
+        }
+      }
+    });
+
     this.autoZBtn.addEventListener("click", () =>
       this.store.toggleAutoSnapZ()
     );
@@ -559,20 +649,12 @@ export class TopBar {
     );
 
     this.root
-      .querySelector<HTMLButtonElement>("#tb-toggle-left")!
-      .addEventListener("click", () => callbacks.onToggleLeftDrawer());
-
-    this.root
       .querySelector<HTMLButtonElement>("#tb-open-match-setup")!
       .addEventListener("click", () => callbacks.onOpenMatchSetup());
 
     this.root
       .querySelector<HTMLButtonElement>("#tb-import-warband")!
       .addEventListener("click", () => callbacks.onOpenWarbandImport());
-
-    this.root
-      .querySelector<HTMLButtonElement>("#tb-toggle-right")!
-      .addEventListener("click", () => callbacks.onToggleRightSidebar());
 
     this.undoBtn.addEventListener("click", () => this.store.undo());
     this.redoBtn.addEventListener("click", () => this.store.redo());
@@ -585,9 +667,19 @@ export class TopBar {
       this.store.deleteSelectedEntity()
     );
 
-    this.root
-      .querySelector<HTMLButtonElement>("#tb-clear")!
-      .addEventListener("click", () => callbacks.onRequestClearTable());
+    this.clearBtn.addEventListener("click", () => {
+      if (!this.isActiveMatchRequiringClearConfirm()) {
+        this.disarmClearConfirm();
+        this.executeClearTable();
+        return;
+      }
+      if (!this.clearConfirmArmed) {
+        this.armClearConfirm();
+        return;
+      }
+      this.disarmClearConfirm();
+      this.executeClearTable();
+    });
 
     this.root
       .querySelectorAll<HTMLButtonElement>("[data-aura-mode]")
@@ -699,28 +791,7 @@ export class TopBar {
 
     const cardsHtml = PROVING_GROUND_BENCHES.map((bench) => {
       const isActive = bench.id === this.activeBenchId;
-      const stepsHtml = bench.tourSteps
-        .map(
-          (step, idx) => `
-          <li>
-            <button
-              type="button"
-              class="tb-bench-step-btn"
-              data-bench-step-bench="${escapeHtml(bench.id)}"
-              data-bench-step-idx="${idx}"
-              title="${escapeHtml(`${step.stationLabel}: ${step.title} — Expect: ${step.expect}`)}"
-            >
-              <span class="tb-bench-step-num">${idx + 1}.</span>
-              <span class="tb-bench-step-text">
-                <strong>${escapeHtml(step.title)}</strong>
-                <span class="tb-bench-step-sep">—</span>
-                <span class="tb-bench-step-exp">${escapeHtml(step.expect)}</span>
-              </span>
-            </button>
-          </li>
-        `
-        )
-        .join("");
+      const stepsHtml = renderBenchPopoverStepListHtml(bench);
       return `
         <div class="tb-bench-card ${isActive ? "is-active" : ""}">
           <div class="tb-bench-card-head">
@@ -806,88 +877,122 @@ export class TopBar {
     if (this.bugPopoverOpen) {
       this.refreshBugPopoverMeta();
     }
+    if (this.clearConfirmArmed && !this.isActiveMatchRequiringClearConfirm()) {
+      this.disarmClearConfirm();
+    }
     const undoCount = this.store.getUndoCount();
     const redoCount = this.store.getRedoCount();
     this.undoBtn.textContent = `↶ Undo (${undoCount})`;
     this.undoBtn.disabled = !this.store.canUndo();
-    this.redoBtn.textContent = `↷ Redo (${redoCount})`;
+    this.redoBtn.textContent = "↷";
+    this.redoBtn.title = `Redo (${redoCount}) — Ctrl+Y / Ctrl+Shift+Z`;
+    this.redoBtn.setAttribute("aria-label", `Redo (${redoCount})`);
     this.redoBtn.disabled = !this.store.canRedo();
 
     this.deleteBtn.disabled = !this.store.canDeleteSelection();
 
     const activeMode = this.store.getAuraMode();
     for (const [mode, btn] of this.auraModeBtns.entries()) {
-      btn.classList.toggle("active", mode === activeMode);
+      const isCurrent = mode === activeMode;
+      btn.classList.toggle("active", isCurrent);
+      btn.setAttribute("aria-pressed", isCurrent ? "true" : "false");
     }
 
     const activeMoveCap = this.store.getMoveCapMode();
     for (const [mode, btn] of this.moveCapBtns.entries()) {
-      btn.classList.toggle("active", mode === activeMoveCap);
+      const isCurrent = mode === activeMoveCap;
+      btn.classList.toggle("active", isCurrent);
+      btn.setAttribute("aria-pressed", isCurrent ? "true" : "false");
     }
 
     const activeLabelMode = this.store.getLabelMode();
     for (const [mode, btn] of this.labelModeBtns.entries()) {
-      btn.classList.toggle("active", mode === activeLabelMode);
+      const isCurrent = mode === activeLabelMode;
+      btn.classList.toggle("active", isCurrent);
+      btn.setAttribute("aria-pressed", isCurrent ? "true" : "false");
     }
 
     const autoZ = this.store.getAutoSnapZ();
-    this.autoZBtn.textContent = autoZ ? "Auto-Z: ON" : "Auto-Z: OFF";
+    this.autoZBtn.textContent = "Auto-Z";
     this.autoZBtn.classList.toggle("active", autoZ);
+    this.autoZBtn.setAttribute("aria-pressed", autoZ ? "true" : "false");
+    const autoZTip = `Auto-Z (${autoZ ? "ON" : "OFF"}): Snap dragged unit elevation (Z) to topmost terrain floor on drop`;
+    this.autoZBtn.title = autoZTip;
+    this.autoZBtn.dataset.hudTip = autoZTip;
 
     const assistOn = this.store.getAssistEnabled();
-    this.assistBtn.textContent = assistOn ? "Assist: ON" : "Assist: OFF";
+    this.assistBtn.textContent = "Assist";
     this.assistBtn.classList.toggle("active", assistOn);
+    this.assistBtn.setAttribute("aria-pressed", assistOn ? "true" : "false");
+    const assistTip = `Smart Assist (${assistOn ? "ON" : "OFF"}): Non-blocking Climb & 3"+ Fall prompts on drop (Suppressed when Shift is held or Auto-Z is OFF)`;
+    this.assistBtn.title = assistTip;
+    this.assistBtn.dataset.hudTip = assistTip;
 
     const refereeOn = this.store.getRefereeOverride();
     this.refereeBtn.textContent = refereeOn ? "⚖ Referee: ON" : "⚖ Referee";
     this.refereeBtn.classList.toggle("active", refereeOn);
+    this.refereeBtn.setAttribute("aria-pressed", refereeOn ? "true" : "false");
 
     const meleeOn = this.store.getShowMeleeRange();
     this.meleeRangeBtn.classList.toggle("active", meleeOn);
+    this.meleeRangeBtn.setAttribute("aria-pressed", meleeOn ? "true" : "false");
 
     const activeThreatMode = this.store.getThreatMode();
     for (const [mode, btn] of this.threatModeBtns.entries()) {
-      btn.classList.toggle("active", mode === activeThreatMode);
+      const isCurrent = mode === activeThreatMode;
+      btn.classList.toggle("active", isCurrent);
+      btn.setAttribute("aria-pressed", isCurrent ? "true" : "false");
     }
 
     const moveLosOn = this.store.getShowMoveLoS();
     this.moveLosBtn.classList.toggle("active", moveLosOn);
+    this.moveLosBtn.setAttribute("aria-pressed", moveLosOn ? "true" : "false");
 
     const xrayOn = this.store.isXRayActive();
     this.xrayBtn.classList.toggle("active", xrayOn);
+    this.xrayBtn.setAttribute("aria-pressed", xrayOn ? "true" : "false");
 
     const legendOn = this.callbacks.onToggleQuickStartGuide
       ? this.quickStartGuideOpen
       : this.store.isLegendOpen();
     this.legendBtn.classList.toggle("active", legendOn);
+    this.legendBtn.setAttribute("aria-pressed", legendOn ? "true" : "false");
 
     const hasLoS = Boolean(this.store.getLoSPair());
     const losPinned = this.store.getLoSPinned();
     this.losQuickGroupEl.classList.toggle("hidden", !hasLoS);
     this.losPinBtn.classList.toggle("active", losPinned);
+    this.losPinBtn.setAttribute("aria-pressed", losPinned ? "true" : "false");
     this.losPinBtn.textContent = losPinned ? "📌 Pinned" : "📌 Pin LoS";
 
-    // Auto-generate dynamic radius filter pills from active board tokens
-    const radii = this.store.getActiveBoardAuraRadii();
+    // Render unified fused standard aura radius pill strip [1" | 3" | 4" | 6" | 8"] + any extra board aura radii
+    const boardRadiiSet = new Set(this.store.getActiveBoardAuraRadii());
+    const mergedRadii = Array.from(
+      new Set<number>([...STANDARD_AURA_RADII, ...boardRadiiSet])
+    ).sort((a, b) => a - b);
+    this.auraPillsContainer.classList.toggle(
+      "is-aura-off",
+      activeMode === "off"
+    );
     this.auraPillsContainer.innerHTML = "";
-    if (radii.length === 0) {
-      const empty = document.createElement("span");
-      empty.className = "aura-empty-hint";
-      empty.textContent = "No token auras";
-      this.auraPillsContainer.appendChild(empty);
-    } else {
-      for (const r of radii) {
-        const enabled = this.store.isAuraRadiusEnabled(r);
-        const pill = document.createElement("button");
-        pill.type = "button";
-        pill.className = `aura-radius-pill ${enabled ? "active" : "muted"}`;
-        pill.textContent = `${r}"`;
-        pill.title = `Toggle ${r}" base-edge aura rings`;
-        pill.addEventListener("click", () =>
-          this.store.toggleAuraRadiusFilter(r)
-        );
-        this.auraPillsContainer.appendChild(pill);
-      }
+    for (const r of mergedRadii) {
+      const enabled = this.store.isAuraRadiusEnabled(r);
+      const isOnBoard = boardRadiiSet.has(r);
+      const pill = document.createElement("button");
+      pill.type = "button";
+      pill.className = `seg-btn aura-radius-pill ${enabled ? "active" : "muted"}${
+        isOnBoard ? " on-board" : ""
+      }`;
+      pill.dataset.auraRadius = String(r);
+      pill.setAttribute("aria-pressed", enabled ? "true" : "false");
+      pill.textContent = `${r}"`;
+      pill.title = isOnBoard
+        ? `Toggle ${r}" base-edge aura rings (active on board)`
+        : `Toggle ${r}" base-edge aura rings`;
+      pill.addEventListener("click", () =>
+        this.store.toggleAuraRadiusFilter(r)
+      );
+      this.auraPillsContainer.appendChild(pill);
     }
   }
 }

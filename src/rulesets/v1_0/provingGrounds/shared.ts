@@ -86,10 +86,13 @@ export interface ProvingGroundTourStepSetup {
   >;
   /** Optional status flags to add/remove on specific units (e.g. direct-jump `hidden_stealth`). */
   unitFlags?: Record<string, { add?: string[]; remove?: string[] }>;
+  /** Optional marker count overrides seeded when arming this step (e.g. step-local Sin without mutating initial bench pool). */
+  unitMarkers?: Record<string, Record<string, number>>;
 }
 
 export interface ProvingGroundTourStep {
   id: string;
+  subfactionGroup: string;
   stationLabel: string;
   title: string;
   expect: string;

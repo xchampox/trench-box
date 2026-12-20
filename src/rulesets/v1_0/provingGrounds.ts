@@ -42,9 +42,9 @@ export {
 export const PROVING_GROUND_BENCHES: readonly ProvingGroundBenchSpec[] = [
   {
     id: "sloth_6c",
-    title: "Sloth & 6C Firing Range",
+    title: "Court of the Seven-Headed Serpent Range (6C)",
     subtitle:
-      'Turn 1 Act 1 • Silk Bed of Sloth (8 Sin) vs Heretic Legion • 4 Tactical Stations (Torture, Left-Hand Path, +3" Diving Charge/TOUGH, Move LoS & Sin Donors)',
+      'Turn 1 Act 1 • Base Court, Silk Bed of Sloth (8 Sin), Pride, Wrath, Gluttony, Greed & Lust • Torture, Left-Hand Path, +3" Diving Charge, Non Pavebo, Crushed Plate, Overindulgence & Coin Song',
     checklist: [...SLOTH_6C_CHECKLIST],
     tourSteps: SLOTH_6C_TOUR_STEPS,
     buildState: buildSloth6cBenchState,

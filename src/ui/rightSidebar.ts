@@ -186,6 +186,7 @@ export function formatCompactInjuryRollSummary(input: {
 export interface RightSidebarCallbacks {
   onToast: (message: string, tone?: ToastTone) => void;
   onOpenPasteModal: () => void;
+  onLayoutResize?: () => void;
 }
 
 const STANDARD_TERRAIN_TAGS = [
@@ -719,6 +720,9 @@ export class RightSidebar {
   private activeTab: RightSidebarTab = "inspector";
   private lastAutoSwitchedSelectionKey = "none";
   private lastAutoSwitchedFocusSeq = -1;
+  private shadeToggleBtn!: HTMLButtonElement;
+  private shadeChevronEl!: HTMLSpanElement;
+  private shadeBodyEl!: HTMLDivElement;
   private drawerScrollEl!: HTMLDivElement;
 
   // 1. Entity Inspector state
@@ -832,24 +836,35 @@ export class RightSidebar {
       .join("");
 
     this.root.innerHTML = `
-      <div class="drawer-header rs-tabbed-header">
-        <div class="rs-header-top">
-          <h2>Tactical Inspector</h2>
-        </div>
-        <div class="rs-tabs-bar" role="tablist" aria-label="Sidebar Views">
-          <button type="button" class="rs-tab-btn active" role="tab" aria-selected="true" data-rs-tab="inspector">
-            Inspector
-          </button>
-          <button type="button" class="rs-tab-btn" role="tab" aria-selected="false" data-rs-tab="match">
-            Match &amp; Saves
-          </button>
-          <button type="button" class="rs-tab-btn" role="tab" aria-selected="false" data-rs-tab="dice_log">
-            Dice &amp; Log
-          </button>
-        </div>
-      </div>
+      <button
+        type="button"
+        id="right-sidebar-shade-toggle"
+        class="dock-shade-header dock-shade-header-right"
+        aria-expanded="true"
+        aria-controls="right-sidebar-body"
+        title="Collapse / Expand Tactical Inspector"
+      >
+        <span class="dock-shade-chevron" aria-hidden="true">▾</span>
+        <span class="dock-shade-title">TACTICAL INSPECTOR</span>
+        <span class="dock-shade-icon" aria-hidden="true">◨</span>
+      </button>
 
-      <div class="drawer-scroll">
+      <div id="right-sidebar-body" class="dock-shade-body">
+        <div class="drawer-header rs-tabbed-header">
+          <div class="rs-tabs-bar" role="tablist" aria-label="Sidebar Views">
+            <button type="button" class="rs-tab-btn active" role="tab" aria-selected="true" data-rs-tab="inspector">
+              Inspector
+            </button>
+            <button type="button" class="rs-tab-btn" role="tab" aria-selected="false" data-rs-tab="match">
+              Match &amp; Saves
+            </button>
+            <button type="button" class="rs-tab-btn" role="tab" aria-selected="false" data-rs-tab="dice_log">
+              Dice &amp; Log
+            </button>
+          </div>
+        </div>
+
+        <div class="drawer-scroll">
         <!-- TAB 1: INSPECTOR -->
         <div id="rs-tab-inspector" class="rs-tab-pane">
           <section class="panel-card rs-inspector-card">
@@ -1072,8 +1087,17 @@ export class RightSidebar {
           </section>
         </div>
       </div>
+      </div>
     `;
 
+    this.shadeToggleBtn = this.root.querySelector<HTMLButtonElement>(
+      "#right-sidebar-shade-toggle"
+    )!;
+    this.shadeChevronEl = this.shadeToggleBtn.querySelector<HTMLSpanElement>(
+      ".dock-shade-chevron"
+    )!;
+    this.shadeBodyEl =
+      this.root.querySelector<HTMLDivElement>("#right-sidebar-body")!;
     this.drawerScrollEl =
       this.root.querySelector<HTMLDivElement>(".drawer-scroll")!;
 
@@ -1193,7 +1217,60 @@ export class RightSidebar {
     this.bindStaticEvents();
   }
 
-  setActiveTab(tab: RightSidebarTab): void {
+  isCollapsed(): boolean {
+    return this.root.classList.contains("collapsed");
+  }
+
+  getActiveTab(): RightSidebarTab {
+    return this.activeTab;
+  }
+
+  private syncShadeHeader(): void {
+    const collapsed = this.isCollapsed();
+    this.shadeToggleBtn.setAttribute(
+      "aria-expanded",
+      collapsed ? "false" : "true"
+    );
+    this.shadeChevronEl.textContent = collapsed ? "▴" : "▾";
+    this.shadeBodyEl.classList.toggle("is-shaded", collapsed);
+  }
+
+  private notifyLayoutResize(): void {
+    this.callbacks.onLayoutResize?.();
+    if (typeof window !== "undefined") {
+      if (typeof window.dispatchEvent === "function") {
+        const ev =
+          typeof Event !== "undefined"
+            ? new Event("resize")
+            : ({ type: "resize" } as Event);
+        window.dispatchEvent(ev);
+      }
+      window.requestAnimationFrame?.(() => {
+        this.callbacks.onLayoutResize?.();
+      });
+    }
+  }
+
+  setCollapsed(
+    collapsed: boolean,
+    opts?: { suppressCallbacks?: boolean }
+  ): void {
+    const changed = this.isCollapsed() !== collapsed;
+    this.root.classList.toggle("collapsed", collapsed);
+    this.syncShadeHeader();
+    if (changed && !opts?.suppressCallbacks) {
+      this.notifyLayoutResize();
+    }
+  }
+
+  toggleCollapsed(): void {
+    this.setCollapsed(!this.isCollapsed());
+  }
+
+  setActiveTab(tab: RightSidebarTab, opts?: { expand?: boolean }): void {
+    if (opts?.expand !== false && this.isCollapsed()) {
+      this.setCollapsed(false);
+    }
     if (this.activeTab === tab) return;
     this.activeTab = tab;
     this.root
@@ -1220,6 +1297,10 @@ export class RightSidebar {
   }
 
   private bindStaticEvents(): void {
+    this.shadeToggleBtn.addEventListener("click", () => {
+      this.toggleCollapsed();
+    });
+
     // 1-Click Top Sidebar Tabs
     this.root
       .querySelectorAll<HTMLButtonElement>("[data-rs-tab]")
@@ -1463,6 +1544,7 @@ export class RightSidebar {
    * ======================================================================== */
 
   private syncFromStore(): void {
+    this.syncShadeHeader();
     const sel = this.store.getSelection();
     const selKey = sel ? `${sel.kind}:${sel.id}` : "none";
     const focusSeq = this.store.getSelectionFocusSeq();
@@ -1473,7 +1555,7 @@ export class RightSidebar {
       this.lastAutoSwitchedSelectionKey = selKey;
       this.lastAutoSwitchedFocusSeq = focusSeq;
       if (sel !== null && this.activeTab !== "inspector") {
-        this.setActiveTab("inspector");
+        this.setActiveTab("inspector", { expand: false });
       }
     }
 

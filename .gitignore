@@ -13,3 +13,7 @@ references/
 references/*.pdf
 
 tests/fixtures/campaign/
+
+# Local environment secrets
+.env*
+

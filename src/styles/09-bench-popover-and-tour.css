@@ -38,6 +38,7 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
+  color-scheme: dark;
 }
 
 .tb-bench-head {
@@ -50,6 +51,9 @@
   gap: 8px;
   overflow-y: auto;
   padding-right: 2px;
+  color-scheme: dark;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.36) rgba(10, 14, 20, 0.65);
 }
 
 /* M5H.1 Polish: Inherited Warband badge, Special Actions button, Pinned Down pill */
@@ -209,6 +213,27 @@
 
 .tb-bench-step-list li {
   margin: 0;
+}
+
+.tb-bench-popover-group {
+  margin: 6px 0 2px;
+  padding: 3px 6px;
+  border-left: 2px solid rgba(56, 189, 248, 0.72);
+  border-radius: 3px;
+  background: rgba(14, 165, 233, 0.09);
+  color: #7dd3fc;
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  line-height: 1.25;
+  pointer-events: none;
+  user-select: none;
+  cursor: default;
+}
+
+.tb-bench-step-list > .tb-bench-popover-group:first-child {
+  margin-top: 2px;
 }
 
 .tb-bench-step-btn {
@@ -431,11 +456,29 @@
   overflow-wrap: anywhere;
 }
 
+.btour-group-line,
 .btour-title-line,
 .btour-expect-line {
   display: block;
   width: 100%;
   text-align: left;
+}
+
+.btour-group-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(14, 165, 233, 0.14);
+  border: 1px solid rgba(56, 189, 248, 0.36);
+  color: #7dd3fc;
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  line-height: 1.25;
+  white-space: normal;
+  overflow: visible;
 }
 
 .btour-title {

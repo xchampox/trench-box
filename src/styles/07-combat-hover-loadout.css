@@ -602,10 +602,10 @@
   color: #ffe4e6;
 }
 
-/* Top-Right Floating HUD Combat Log Pill & Drawer */
+/* Top-Right Floating HUD Combat Log Pill & Drawer (nudged clear of top 36" ruler & NORTH EDGE label) */
 .combat-hud-log {
   position: absolute;
-  top: 48px;
+  top: 72px;
   right: 12px;
   z-index: 28;
   width: 320px;

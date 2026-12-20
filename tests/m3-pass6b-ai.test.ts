@@ -495,10 +495,10 @@ describe("M3 Pass 6B-1 — Action Seam, Deterministic Tactical AI & 20-Match Hea
       JSON.stringify(extractReplayParitySnapshot(m0.finalState))
     );
 
-    // Generous headless ceiling (no tight wall-clock flakiness under background CPU load)
+    // Concurrency-safe headless ceiling (tolerates --test-concurrency=4 & 2-vCPU CI load)
     assert.ok(
-      report.totalDurationMs <= 90000,
-      `20-match headless fuzzer exceeded 90000ms ceiling (took ${report.totalDurationMs.toFixed(1)}ms)`
+      report.totalDurationMs <= 180000,
+      `20-match headless fuzzer exceeded 180000ms ceiling (took ${report.totalDurationMs.toFixed(1)}ms)`
     );
   });
 

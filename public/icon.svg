@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="Trench Box Emblem">
+  <defs>
+    <linearGradient id="tb-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#131922" />
+      <stop offset="100%" stop-color="#0b0f14" />
+    </linearGradient>
+    <linearGradient id="tb-brass" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#f0c75e" />
+      <stop offset="100%" stop-color="#a87b28" />
+    </linearGradient>
+  </defs>
+  <!-- Dark slate armored plate -->
+  <rect x="16" y="16" width="480" height="480" rx="88" fill="url(#tb-bg)" stroke="#d4a843" stroke-width="14" />
+  <rect x="40" y="40" width="432" height="432" rx="68" fill="none" stroke="#2a3544" stroke-width="4" />
+
+  <!-- Subtle tactical trench grid lines -->
+  <g stroke="#1e2936" stroke-width="4">
+    <line x1="128" y1="64" x2="128" y2="448" />
+    <line x1="384" y1="64" x2="384" y2="448" />
+    <line x1="64" y1="128" x2="448" y2="128" />
+    <line x1="64" y1="384" x2="448" y2="384" />
+  </g>
+
+  <!-- Recessed zigzag trench corridor -->
+  <polyline
+    points="84,336 176,336 216,256 296,256 336,176 428,176"
+    fill="none"
+    stroke="#253242"
+    stroke-width="34"
+    stroke-linecap="square"
+    stroke-linejoin="miter"
+  />
+  <polyline
+    points="84,336 176,336 216,256 296,256 336,176 428,176"
+    fill="none"
+    stroke="#0b0f14"
+    stroke-width="18"
+    stroke-linecap="square"
+    stroke-linejoin="miter"
+  />
+
+  <!-- Outer brass tactical sighting ring -->
+  <circle cx="256" cy="256" r="142" fill="none" stroke="url(#tb-brass)" stroke-width="16" />
+  <circle cx="256" cy="256" r="102" fill="none" stroke="#8a6c2d" stroke-width="4" stroke-dasharray="18 14" />
+
+  <!-- Cardinal brass crosshair arms -->
+  <g stroke="url(#tb-brass)" stroke-width="16" stroke-linecap="square">
+    <line x1="256" y1="74" x2="256" y2="162" />
+    <line x1="256" y1="350" x2="256" y2="438" />
+    <line x1="74" y1="256" x2="162" y2="256" />
+    <line x1="350" y1="256" x2="438" y2="256" />
+  </g>
+
+  <!-- Corner elevation brackets -->
+  <g fill="none" stroke="#d4a843" stroke-width="8" stroke-linecap="square">
+    <path d="M98,142 L98,98 L142,98" />
+    <path d="M370,98 L414,98 L414,142" />
+    <path d="M98,370 L98,414 L142,414" />
+    <path d="M370,414 L414,414 L414,370" />
+  </g>
+
+  <!-- Crimson tactical rangefinder center -->
+  <polygon points="256,196 316,256 256,316 196,256" fill="#0b0f14" stroke="#c93847" stroke-width="12" />
+  <circle cx="256" cy="256" r="24" fill="#c93847" />
+  <circle cx="256" cy="256" r="8" fill="#f0c75e" />
+</svg>

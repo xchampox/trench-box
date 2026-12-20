@@ -21,6 +21,29 @@ export interface BeforeInstallPromptEventLike extends Event {
   userChoice?: Promise<{ outcome: "accepted" | "dismissed"; platform?: string }>;
 }
 
+/**
+ * Returns `true` when running inside an installed standalone PWA window.
+ * Safe in headless Node tests (never throws when `window`/`matchMedia` is absent).
+ */
+export function isStandalonePwaDisplayMode(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    if (
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(display-mode: standalone)").matches
+    ) {
+      return true;
+    }
+    const nav = window.navigator as { standalone?: boolean } | undefined;
+    if (nav && nav.standalone === true) {
+      return true;
+    }
+  } catch {
+    // Ignore stub/non-browser environments
+  }
+  return false;
+}
+
 export const WELCOME_HUD_CALLOUTS = {
   left: "← Left: Terrain, Turn & 2.5D LoS",
   bottom: "↓ Bottom: Move, Actions & Dice",
@@ -38,9 +61,32 @@ export interface WelcomeLaunchCardSpec {
 export interface ProvingGroundBenchSummary {
   benchCount: number;
   stepCount: number;
+  groupCount: number;
   title: string;
   subtitle: string;
   badge: string;
+}
+
+export function countProvingGroundSubfactionGroups(
+  tourSteps: readonly unknown[]
+): number {
+  let count = 0;
+  let prev: string | null = null;
+  for (const raw of tourSteps) {
+    const group =
+      raw &&
+      typeof raw === "object" &&
+      "subfactionGroup" in raw &&
+      typeof (raw as { subfactionGroup?: unknown }).subfactionGroup === "string"
+        ? (raw as { subfactionGroup: string }).subfactionGroup.trim()
+        : "";
+    if (!group) continue;
+    if (group !== prev) {
+      count += 1;
+      prev = group;
+    }
+  }
+  return count;
 }
 
 export function formatProvingGroundBenchSummary(
@@ -48,13 +94,20 @@ export function formatProvingGroundBenchSummary(
 ): ProvingGroundBenchSummary {
   const benchCount = benches.length;
   const stepCount = benches.reduce((sum, bench) => sum + bench.tourSteps.length, 0);
+  const groupCount = benches.reduce(
+    (sum, bench) => sum + countProvingGroundSubfactionGroups(bench.tourSteps),
+    0
+  );
   const benchWord = benchCount === 1 ? "Bench" : "Benches";
   const stepWord = stepCount === 1 ? "Step" : "Steps";
+  const groupSuffix =
+    groupCount > 0 ? ` across ${groupCount} subfaction groups` : "";
   return {
     benchCount,
     stepCount,
+    groupCount,
     title: `🧪 Guided Mechanics Tours (${benchCount} ${benchWord})`,
-    subtitle: `Step through ${stepCount} interactive 2-beat rules demos covering 2.5D movement, spells, retreats, and faction kits.`,
+    subtitle: `Step through ${stepCount} interactive 2-beat rules demos${groupSuffix} covering 2.5D movement, spells, retreats, and faction kits.`,
     badge: `${benchCount} ${benchWord} • ${stepCount} ${stepWord}`,
   };
 }
@@ -441,6 +494,7 @@ export class WelcomeOverlay {
   private dismissedForSession = false;
   private benchPickerOpen = false;
   private deferredInstallPrompt: BeforeInstallPromptEventLike | null = null;
+  private appInstalled = false;
 
   constructor(
     stageEl: HTMLElement,
@@ -531,14 +585,18 @@ export class WelcomeOverlay {
       void this.triggerInstallPrompt();
     });
 
+    this.appInstalled = isStandalonePwaDisplayMode();
+
     if (typeof window !== "undefined") {
       window.addEventListener("beforeinstallprompt", (ev) => {
         if (typeof ev.preventDefault === "function") {
           ev.preventDefault();
         }
+        this.appInstalled = false;
         this.setDeferredInstallPrompt(ev as BeforeInstallPromptEventLike);
       });
       window.addEventListener("appinstalled", () => {
+        this.appInstalled = true;
         this.setDeferredInstallPrompt(null);
       });
     }
@@ -582,6 +640,10 @@ export class WelcomeOverlay {
     this.syncVisibility();
   }
 
+  isAppInstalled(): boolean {
+    return this.appInstalled;
+  }
+
   setDeferredInstallPrompt(promptEvent: BeforeInstallPromptEventLike | null): void {
     this.deferredInstallPrompt = promptEvent;
     this.syncInstallButton();
@@ -594,6 +656,11 @@ export class WelcomeOverlay {
     this.syncInstallButton();
     try {
       await promptEv.prompt();
+      const choice = await promptEv.userChoice;
+      if (choice?.outcome === "accepted") {
+        this.appInstalled = true;
+        this.syncInstallButton();
+      }
       return true;
     } catch {
       return false;
@@ -612,16 +679,26 @@ export class WelcomeOverlay {
   }
 
   private syncInstallButton(): void {
+    if (this.appInstalled) {
+      this.installBtn.classList.add("hidden");
+      this.installBtn.disabled = true;
+      this.installBtn.setAttribute("aria-disabled", "true");
+      this.installBtn.classList.remove("is-available");
+      this.installBtn.title = "Trench Box is installed as a Desktop App";
+      this.installHintEl.textContent = "Installed";
+      return;
+    }
+    this.installBtn.classList.remove("hidden");
     const hasPrompt = Boolean(this.deferredInstallPrompt);
     this.installBtn.disabled = !hasPrompt;
     this.installBtn.setAttribute("aria-disabled", hasPrompt ? "false" : "true");
     this.installBtn.classList.toggle("is-available", hasPrompt);
     this.installBtn.title = hasPrompt
       ? "Install Trench Box as a local Desktop App"
-      : "PWA install coming in v0.1 launch";
+      : "Offline-ready PWA — install from your browser menu when supported";
     this.installHintEl.textContent = hasPrompt
       ? "Ready"
-      : "PWA coming soon";
+      : "Offline PWA";
   }
 
   private buildMarkup(): string {
@@ -653,8 +730,13 @@ export class WelcomeOverlay {
       `;
     }).join("");
 
-    const benchRowsHtml = PROVING_GROUND_BENCHES.map(
-      (bench) => `
+    const benchRowsHtml = PROVING_GROUND_BENCHES.map((bench) => {
+      const groupCount = countProvingGroundSubfactionGroups(bench.tourSteps);
+      const pillLabel =
+        groupCount > 0
+          ? `${groupCount} groups • ${bench.tourSteps.length} steps`
+          : `${bench.tourSteps.length} steps`;
+      return `
         <button
           type="button"
           class="wo-bench-row"
@@ -665,10 +747,10 @@ export class WelcomeOverlay {
             <span class="wo-bench-row-title">${escapeHtml(bench.title)}</span>
             <code class="wo-bench-row-id">?bench=${escapeHtml(bench.id)}</code>
           </span>
-          <span class="wo-bench-step-pill">${bench.tourSteps.length} steps</span>
+          <span class="wo-bench-step-pill">${escapeHtml(pillLabel)}</span>
         </button>
-      `
-    ).join("");
+      `;
+    }).join("");
 
     return `
       <div class="wo-stage-frame">
@@ -718,10 +800,10 @@ export class WelcomeOverlay {
                 class="wo-install-btn"
                 disabled
                 aria-disabled="true"
-                title="PWA install coming in v0.1 launch"
+                title="Offline-ready PWA — install from your browser menu when supported"
               >
                 <span>⬇ Install Desktop App</span>
-                <span id="wo-install-pwa-hint" class="wo-install-hint">PWA coming soon</span>
+                <span id="wo-install-pwa-hint" class="wo-install-hint">Offline PWA</span>
               </button>
             </div>
           </footer>

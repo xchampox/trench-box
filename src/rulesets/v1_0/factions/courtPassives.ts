@@ -1614,10 +1614,18 @@ export function unitHasJawedBascinet(
 export function sideHasOverindulgence(
   state: MatchState,
   catalog: RulesetCatalog,
-  side: Side
+  side: Side,
+  actingProfile?: UnitProfile | null
 ): boolean {
   if (detectFactionDeadlySin(state.rosters[side].faction) === "gluttony") {
     return true;
+  }
+  if (actingProfile) {
+    return (
+      resolveUnitEffectiveFactionId(state, catalog, actingProfile) ===
+        COURT_SIN_FACTION_IDS.gluttony ||
+      hasUnitToken(actingProfile, catalog, ["rl_overindulgence"], ["overindulgence"])
+    );
   }
   return state.rosters[side].profiles.some(
     (profile) =>

@@ -176,6 +176,20 @@ function applyStepSetupOverrides(
       }
     }
   }
+  if (setup.unitMarkers) {
+    for (const [unitId, deltas] of Object.entries(setup.unitMarkers)) {
+      const u = state.units[unitId];
+      if (!u) continue;
+      for (const [markerId, rawVal] of Object.entries(deltas)) {
+        const val = Math.round(rawVal);
+        if (val > 0) {
+          u.markers[markerId] = val;
+        } else {
+          delete u.markers[markerId];
+        }
+      }
+    }
+  }
 }
 
 function findMatchingCombatActionForStep(
@@ -288,6 +302,16 @@ function isChainedStepAlreadyReady(
       }
       for (const rem of delta.remove ?? []) {
         if (u.flags.includes(rem)) return false;
+      }
+    }
+  }
+
+  if (step.setup?.unitMarkers) {
+    for (const [uid, deltas] of Object.entries(step.setup.unitMarkers)) {
+      const u = state.units[uid];
+      if (!u || u.flags.includes("ooa")) return false;
+      for (const [markerId, reqVal] of Object.entries(deltas)) {
+        if ((u.markers[markerId] ?? 0) < Math.round(reqVal)) return false;
       }
     }
   }
@@ -1367,6 +1391,54 @@ function getBeat1CtaLabel(snap: BenchTourSnapshot): string {
 }
 
 /**
+ * Renders the ordered `<ol class="tb-bench-step-list">` items for `.tb-bench-popover`,
+ * inserting clean, non-clickable `.tb-bench-popover-group` section headers whenever
+ * `step.subfactionGroup` transitions while preserving 1-based step numbering and
+ * clickable step-jump buttons.
+ */
+export function renderBenchPopoverStepListHtml(
+  bench: Pick<ProvingGroundBenchSpec, "id" | "tourSteps">
+): string {
+  let prevGroup: string | null = null;
+  const rows: string[] = [];
+
+  for (let idx = 0; idx < bench.tourSteps.length; idx += 1) {
+    const step = bench.tourSteps[idx];
+    const groupLabel = step.subfactionGroup.trim();
+    if (groupLabel && groupLabel !== prevGroup) {
+      rows.push(
+        `<li class="tb-bench-popover-group" role="presentation">${escapeHtml(
+          groupLabel
+        )}</li>`
+      );
+      prevGroup = groupLabel;
+    }
+    rows.push(`
+          <li>
+            <button
+              type="button"
+              class="tb-bench-step-btn"
+              data-bench-step-bench="${escapeHtml(bench.id)}"
+              data-bench-step-idx="${idx}"
+              title="${escapeHtml(
+                `${groupLabel ? `${groupLabel} · ` : ""}${step.stationLabel}: ${step.title} — Expect: ${step.expect}`
+              )}"
+            >
+              <span class="tb-bench-step-num">${idx + 1}.</span>
+              <span class="tb-bench-step-text">
+                <strong>${escapeHtml(step.title)}</strong>
+                <span class="tb-bench-step-sep">—</span>
+                <span class="tb-bench-step-exp">${escapeHtml(step.expect)}</span>
+              </span>
+            </button>
+          </li>
+        `);
+  }
+
+  return rows.join("");
+}
+
+/**
  * Compact dark tactical HUD widget anchored centered near the top of `#canvas-stage`
  * (visible strictly when `state.matchConfig?.provingGround === true`).
  */
@@ -1520,8 +1592,15 @@ export class BenchTourBar {
         </div>
 
         <div class="btour-copy" title="${escapeHtml(
-          `${snap.step.stationLabel}: ${snap.step.title}\nExpect: ${snap.step.expect}`
+          `${snap.step.subfactionGroup} · ${snap.step.stationLabel}: ${snap.step.title}\nExpect: ${snap.step.expect}`
         )}">
+          ${
+            snap.step.subfactionGroup.trim()
+              ? `<div class="btour-group-line"><span class="btour-group-pill">${escapeHtml(
+                  snap.step.subfactionGroup
+                )}</span></div>`
+              : ""
+          }
           <div class="btour-title-line"><strong class="btour-title">${escapeHtml(
             snap.step.title
           )}</strong></div>

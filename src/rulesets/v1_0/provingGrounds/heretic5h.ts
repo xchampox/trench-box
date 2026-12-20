@@ -575,6 +575,7 @@ export function buildHeretic5hBenchState(): MatchState {
 export const HERETIC_5H_TOUR_STEPS: ProvingGroundTourStep[] = [
   {
     id: "h5h_dc_hide",
+    subfactionGroup: "Heretic Legions",
     stationLabel: "Station 1",
     title: "[DC] ★ Actions → Hide",
     expect: "Grants [HID] hidden_stealth badge behind +0.6\" Cover wall (still hit by BLAST)",
@@ -587,6 +588,7 @@ export const HERETIC_5H_TOUR_STEPS: ProvingGroundTourStep[] = [
   },
   {
     id: "h5h_duck_reveal",
+    subfactionGroup: "Heretic Legions",
     stationLabel: "Station 1",
     title: "[N_DUCK] Move ≤1.5\" → Reveal [DC]",
     expect: "Approaching within ≤1.5\" clears [HID] stealth flag on [DC]",
@@ -606,6 +608,7 @@ export const HERETIC_5H_TOUR_STEPS: ProvingGroundTourStep[] = [
   },
   {
     id: "h5h_nlt_retreat",
+    subfactionGroup: "Heretic Legions",
     stationLabel: "Station 1",
     title: "[N_LT] Engaged Auto-Retreat >1\" from [HT]",
     expect: "Staged Retreat + 💀 FREE STRIKE warning from engaged [HT]",
@@ -619,6 +622,7 @@ export const HERETIC_5H_TOUR_STEPS: ProvingGroundTourStep[] = [
   },
   {
     id: "h5h_aw_levitate",
+    subfactionGroup: "Heretic Legions",
     stationLabel: "Station 2",
     title: "[AW] +3.0\" Roof Move Drop (Levitate)",
     expect: "Levitate skips 3.0\" Fall Injury roll onto z=0 ground",
@@ -632,6 +636,7 @@ export const HERETIC_5H_TOUR_STEPS: ProvingGroundTourStep[] = [
   },
   {
     id: "h5h_aw_direct",
+    subfactionGroup: "Heretic Legions",
     stationLabel: "Station 2",
     title: "[AW] Infernal Bomb Direct → [N_MHI]",
     expect: "Direct hit triggers Infernal Strike (DEADLY 3D6)",
@@ -645,6 +650,7 @@ export const HERETIC_5H_TOUR_STEPS: ProvingGroundTourStep[] = [
   },
   {
     id: "h5h_aw_duck_splash",
+    subfactionGroup: "Heretic Legions",
     stationLabel: "Station 2",
     title: "[AW] Infernal Bomb ⊕ Ground Splash → [N_DUCK]",
     expect: "3\" splash across cover wall triggers Duck (-1 InjD) on [N_DUCK]",
@@ -663,6 +669,7 @@ export const HERETIC_5H_TOUR_STEPS: ProvingGroundTourStep[] = [
   },
   {
     id: "h5h_pal_dash",
+    subfactionGroup: "Trench Ghosts",
     stationLabel: "Station 2",
     title: "[PAL] Tank Palanquin Dash Stage",
     expect: "3.0\" Slow and Creeping Dash + [▲+1D] virtual elevation",
@@ -676,6 +683,7 @@ export const HERETIC_5H_TOUR_STEPS: ProvingGroundTourStep[] = [
   },
   {
     id: "h5h_avp_greed",
+    subfactionGroup: "Knights of Avarice",
     stationLabel: "Station 3",
     title: "[AVP] Price of Greed → Armoured [N_MHI]",
     expect: "Adds target's Armour (-2) as +2 InjD bonus",
@@ -689,6 +697,7 @@ export const HERETIC_5H_TOUR_STEPS: ProvingGroundTourStep[] = [
   },
   {
     id: "h5h_ndn_pinned",
+    subfactionGroup: "Knights of Avarice",
     stationLabel: "Station 3",
     title: "[N_DN] Inspect Kneel Before Me Pin",
     expect: "↓ STARTING DOWN · ⛔ Pinned Down (Standard of Mammon ≤1\")",
@@ -701,6 +710,7 @@ export const HERETIC_5H_TOUR_STEPS: ProvingGroundTourStep[] = [
   },
   {
     id: "h5h_lsa_frenzy",
+    subfactionGroup: "The Leviathan Shoal",
     stationLabel: "Station 4",
     title: "[LSA] Sacrificial Blade → [N_BLD2]",
     expect: "Feeding Frenzy +2D, Warband datasheet rows & [LCH] Dread Harmony",

@@ -807,9 +807,9 @@ describe("Milestone M6A.1 — WelcomeOverlay, ?demo=1 Instant Clash, QuickStartG
         assert.ok(el.textContent.includes(card.title));
       }
 
-      // All 5 Proving Ground benches & exact 57 total tour steps
+      // All 5 Proving Ground benches & exact 67 total tour steps
       const expectedStepCounts: Record<string, number> = {
-        sloth_6c: 6,
+        sloth_6c: 16,
         new_antioch_5f: 10,
         heretic_5h: 10,
         trench_pilgrims_5g: 17,
@@ -820,7 +820,7 @@ describe("Milestone M6A.1 — WelcomeOverlay, ?demo=1 Instant Clash, QuickStartG
         0
       );
       assert.equal(PROVING_GROUND_BENCHES.length, 5);
-      assert.equal(totalSteps, 57);
+      assert.equal(totalSteps, 67);
 
       const benchToggleBtn = woRoot.querySelector(
         '[data-wo-action="bench_picker"]'

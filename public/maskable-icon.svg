@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="Trench Box Maskable Emblem">
+  <defs>
+    <linearGradient id="tb-m-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#131922" />
+      <stop offset="100%" stop-color="#0b0f14" />
+    </linearGradient>
+    <linearGradient id="tb-m-brass" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#f0c75e" />
+      <stop offset="100%" stop-color="#a87b28" />
+    </linearGradient>
+  </defs>
+  <!-- Full-bleed dark slate background for maskable icon safe zone -->
+  <rect x="0" y="0" width="512" height="512" fill="url(#tb-m-bg)" />
+
+  <!-- Subtle tactical grid -->
+  <g stroke="#1c2531" stroke-width="4">
+    <line x1="128" y1="0" x2="128" y2="512" />
+    <line x1="384" y1="0" x2="384" y2="512" />
+    <line x1="0" y1="128" x2="512" y2="128" />
+    <line x1="0" y1="384" x2="512" y2="384" />
+  </g>
+
+  <!-- Emblem centered inside 80% safe zone (radius <= 204px) -->
+  <g transform="translate(256 256) scale(0.76) translate(-256 -256)">
+    <polyline
+      points="76,340 172,340 214,256 298,256 340,172 436,172"
+      fill="none"
+      stroke="#253242"
+      stroke-width="38"
+      stroke-linecap="square"
+      stroke-linejoin="miter"
+    />
+    <polyline
+      points="76,340 172,340 214,256 298,256 340,172 436,172"
+      fill="none"
+      stroke="#0b0f14"
+      stroke-width="20"
+      stroke-linecap="square"
+      stroke-linejoin="miter"
+    />
+
+    <circle cx="256" cy="256" r="154" fill="none" stroke="url(#tb-m-brass)" stroke-width="18" />
+    <circle cx="256" cy="256" r="110" fill="none" stroke="#8a6c2d" stroke-width="5" stroke-dasharray="18 14" />
+
+    <g stroke="url(#tb-m-brass)" stroke-width="18" stroke-linecap="square">
+      <line x1="256" y1="64" x2="256" y2="158" />
+      <line x1="256" y1="354" x2="256" y2="448" />
+      <line x1="64" y1="256" x2="158" y2="256" />
+      <line x1="354" y1="256" x2="448" y2="256" />
+    </g>
+
+    <polygon points="256,192 320,256 256,320 192,256" fill="#0b0f14" stroke="#c93847" stroke-width="14" />
+    <circle cx="256" cy="256" r="26" fill="#c93847" />
+    <circle cx="256" cy="256" r="9" fill="#f0c75e" />
+  </g>
+</svg>

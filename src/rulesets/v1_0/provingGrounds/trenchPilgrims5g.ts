@@ -606,6 +606,7 @@ export function buildTrenchPilgrims5gBenchState(): MatchState {
 export const TRENCH_PILGRIMS_5G_TOUR_STEPS: ProvingGroundTourStep[] = [
   {
     id: "tp5g_wp_holygrenade",
+    subfactionGroup: "Trench Pilgrims",
     stationLabel: "Station 1",
     title: "[WP] -2.0\" Trench Holy Grenade → DEMONIC [DL1]",
     expect: "+1 InjD vs DEMONIC + Trenchant Galero",
@@ -619,6 +620,7 @@ export const TRENCH_PILGRIMS_5G_TOUR_STEPS: ProvingGroundTourStep[] = [
   },
   {
     id: "tp5g_wp_laying_hands",
+    subfactionGroup: "Trench Pilgrims",
     stationLabel: "Station 1",
     title: "[WP] ★ Actions → Laying on of Hands",
     expect: "Removes 1 Blood (3 on Crit) on self or friendly within 6\"",
@@ -632,6 +634,7 @@ export const TRENCH_PILGRIMS_5G_TOUR_STEPS: ProvingGroundTourStep[] = [
   },
   {
     id: "tp5g_cg_orthodoxy",
+    subfactionGroup: "Trench Pilgrims",
     stationLabel: "Station 1",
     title: "[CG] ★ Actions → Enforced Orthodoxy",
     expect: "Triggers +1D stand-up aura (Path of Righteousness 6\")",
@@ -643,6 +646,7 @@ export const TRENCH_PILGRIMS_5G_TOUR_STEPS: ProvingGroundTourStep[] = [
   },
   {
     id: "tp5g_pg_puntgun_oc",
+    subfactionGroup: "Trench Pilgrims",
     stationLabel: "Station 1",
     title: "[PG] Punt Gun Overcharge → [DL1]",
     expect: "BLAST 3\", +1 self-Blood, ends Activation (braced by [MP])",
@@ -657,6 +661,7 @@ export const TRENCH_PILGRIMS_5G_TOUR_STEPS: ProvingGroundTourStep[] = [
   },
   {
     id: "tp5g_sn_diving_charge",
+    subfactionGroup: "Trench Pilgrims",
     stationLabel: "Station 1",
     title: "[SN] +3.0\" Roof Diving Charge → [HT1]",
     expect: "REGENERATE 1 → Blessed Stigmata + Agile +1D Diving Charge",
@@ -671,6 +676,7 @@ export const TRENCH_PILGRIMS_5G_TOUR_STEPS: ProvingGroundTourStep[] = [
   },
   {
     id: "tp5g_tpw_wrath",
+    subfactionGroup: "Cavalcade of the Tenth Plague",
     stationLabel: "Station 2",
     title: "[TPW] ★ Actions → Day of His Wrath → [HT2]",
     expect: "3\" IGNORE ARMOUR Tenth Plague smite on [HT2]",
@@ -684,6 +690,7 @@ export const TRENCH_PILGRIMS_5G_TOUR_STEPS: ProvingGroundTourStep[] = [
   },
   {
     id: "tp5g_hyn_purifying",
+    subfactionGroup: "Cavalcade of the Tenth Plague",
     stationLabel: "Station 2",
     title: "[HYN] ★ Actions → Purifying Rite → [SLP]",
     expect: "Passes Blessing Marker onto Warded by Blood [SLP]",
@@ -697,6 +704,7 @@ export const TRENCH_PILGRIMS_5G_TOUR_STEPS: ProvingGroundTourStep[] = [
   },
   {
     id: "tp5g_as1_autocannon",
+    subfactionGroup: "War Pilgrimage of Saint Methodius",
     stationLabel: "Station 3",
     title: "[AS1] Autocannon Full Auto → [HT2]",
     expect: "AUTOMATIC 5, RISKY, RELOAD + Sacred Geometry +1D",
@@ -716,6 +724,7 @@ export const TRENCH_PILGRIMS_5G_TOUR_STEPS: ProvingGroundTourStep[] = [
   },
   {
     id: "tp5g_as1_grind",
+    subfactionGroup: "War Pilgrimage of Saint Methodius",
     stationLabel: "Station 3",
     title: "[AS1] ★ Actions → Grind to Dust → Down [HT3]",
     expect: "Piston Legs stomp vs engaged Down [HT3]",
@@ -729,6 +738,7 @@ export const TRENCH_PILGRIMS_5G_TOUR_STEPS: ProvingGroundTourStep[] = [
   },
   {
     id: "tp5g_as2_grand_move",
+    subfactionGroup: "War Pilgrimage of Saint Methodius",
     stationLabel: "Station 3",
     title: "[AS2] Grand Anchorite Engaged Move",
     expect: "Impossible to Stop breaks engagement from [HT5] with no Free Strike",
@@ -742,6 +752,7 @@ export const TRENCH_PILGRIMS_5G_TOUR_STEPS: ProvingGroundTourStep[] = [
   },
   {
     id: "tp5g_as2_mortar",
+    subfactionGroup: "War Pilgrimage of Saint Methodius",
     stationLabel: "Station 3",
     title: "[AS2] Trench Mortar → [HT2]",
     expect: "≥6\" valid High Trajectory shot outside <6\" deadzone",
@@ -761,6 +772,7 @@ export const TRENCH_PILGRIMS_5G_TOUR_STEPS: ProvingGroundTourStep[] = [
   },
   {
     id: "tp5g_as3_gascenser",
+    subfactionGroup: "War Pilgrimage of Saint Methodius",
     stationLabel: "Station 3",
     title: "[AS3] Gas Censer Cloud of Gas",
     expect: "6\" no-roll AoE hits all models regardless of LoS",
@@ -780,6 +792,7 @@ export const TRENCH_PILGRIMS_5G_TOUR_STEPS: ProvingGroundTourStep[] = [
   },
   {
     id: "tp5g_ht4_cherub_inspect",
+    subfactionGroup: "War Pilgrimage of Saint Methodius",
     stationLabel: "Station 3",
     title: "[HT4] Inspect Wrathful Cherub Face Lock",
     expect: "Cower Before The Lord: no Risky actions, mandatory Retreat",
@@ -792,6 +805,7 @@ export const TRENCH_PILGRIMS_5G_TOUR_STEPS: ProvingGroundTourStep[] = [
   },
   {
     id: "tp5g_lp_sacrament",
+    subfactionGroup: "Procession of the Sacred Affliction",
     stationLabel: "Station 4",
     title: "[LP] ★ Actions → Gift of the Sacrament",
     expect: "Post-roll choice: removes 1/3 Blood or 1/3 Infection on self/ally within 6\"",
@@ -805,6 +819,7 @@ export const TRENCH_PILGRIMS_5G_TOUR_STEPS: ProvingGroundTourStep[] = [
   },
   {
     id: "tp5g_bm_millstone",
+    subfactionGroup: "Procession of the Sacred Affliction",
     stationLabel: "Station 4",
     title: "[BM] Blessed Millstone Flail → Down [HT6]",
     expect: "5\" → 7\" Move unburden when killing Down [HT6]",
@@ -818,6 +833,7 @@ export const TRENCH_PILGRIMS_5G_TOUR_STEPS: ProvingGroundTourStep[] = [
   },
   {
     id: "tp5g_lk_knightly",
+    subfactionGroup: "The Knights of Saint Lazarus",
     stationLabel: "Station 4",
     title: "[LK] Great Sword → ELITE [HP1]",
     expect: "Knightly Code vs ELITE + Sacred Code no-Retreat",
@@ -831,6 +847,7 @@ export const TRENCH_PILGRIMS_5G_TOUR_STEPS: ProvingGroundTourStep[] = [
   },
   {
     id: "tp5g_bfc_guidance_inspect",
+    subfactionGroup: "Procession of the Blessed Flock",
     stationLabel: "Station 4",
     title: "[BFC] Inspect Unguided Guidance >6\" Pill",
     expect: "⚠ RISKY ROLLS (Guidance >6\") badge on unguided Communicant",

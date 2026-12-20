@@ -992,9 +992,10 @@ export class CombatPanel {
         this.toggles.attackerBlessingSpent = maxAtkBless;
       }
       const oppSide = atkProf && atkProf.side === "south" ? "north" : "south";
+      const tgtProfForOpp = targetUnitId ? findProf(targetUnitId) : null;
       const oppOverindulgence =
         Boolean(atkProf) &&
-        sideHasOverindulgence(state, ruleset.catalog, oppSide);
+        sideHasOverindulgence(state, ruleset.catalog, oppSide, tgtProfForOpp);
       this.toggles.attackerBloodSpentByOpponent =
         clampOverindulgenceEnemyBloodSpend(
           this.toggles.attackerBloodSpentByOpponent ?? 0,
@@ -1035,7 +1036,7 @@ export class CombatPanel {
         const maxExtraBlood = pool.maxExtraDice;
         const atkOverindulgence =
           Boolean(atkProf && tgtProf && tgtProf.side !== atkProf.side) &&
-          sideHasOverindulgence(state, ruleset.catalog, atkProf!.side);
+          sideHasOverindulgence(state, ruleset.catalog, atkProf!.side, atkProf);
         if (
           atkOverindulgence &&
           (this.toggles.useBloodbath ||
@@ -4268,7 +4269,7 @@ export class CombatPanel {
             const tgtProf = this.store.findUnitProfile(uid);
             const atkOver =
               Boolean(atkProf && tgtProf && tgtProf.side !== atkProf.side) &&
-              sideHasOverindulgence(curState, curRuleset.catalog, atkProf!.side);
+              sideHasOverindulgence(curState, curRuleset.catalog, atkProf!.side, atkProf);
             if (atkOver) {
               const prevBlood = prev.spendTargetBlood ?? 0;
               if (nextVal < prevBlood && !prev.useBloodbath) {
@@ -4312,7 +4313,7 @@ export class CombatPanel {
               tgtProf &&
               tgtState &&
               tgtProf.side !== atkProf.side &&
-              sideHasOverindulgence(curState, curRuleset.catalog, atkProf.side)
+              sideHasOverindulgence(curState, curRuleset.catalog, atkProf.side, atkProf)
             ) {
               const bgDisc = getBlackGrailBloodbathDiscount(atkProf, curRuleset.catalog);
               const bbCost = getBloodbathMarkerCost(tgtState.flags.includes("down"), bgDisc);

@@ -620,6 +620,7 @@ export function buildMercenaries5iBenchState(): MatchState {
 export const MERCENARIES_5I_TOUR_STEPS: ProvingGroundTourStep[] = [
   {
     id: "m5i_sc_treat",
+    subfactionGroup: "Faithful Mercenaries",
     stationLabel: "Station 1",
     title: "[SC] ★ Actions → Treat (Expert Medic +2D) → [YM1]",
     expect: "+2D Risky Treat on Down/2-Blood [YM1]; Down mortal [HT1] adjacent for Finish the Fallen",
@@ -633,6 +634,7 @@ export const MERCENARIES_5I_TOUR_STEPS: ProvingGroundTourStep[] = [
   },
   {
     id: "m5i_wb_elitist_move",
+    subfactionGroup: "Faithful Mercenaries",
     stationLabel: "Station 1",
     title: "[WB] Stand Up Full 6\" & Elitist Walk-Away Past [HT2]",
     expect: "Dignified Conduct full 6\" stand-up Move; Elitist ignores non-ELITE [HT2] with 0 Free Strikes",
@@ -646,6 +648,7 @@ export const MERCENARIES_5I_TOUR_STEPS: ProvingGroundTourStep[] = [
   },
   {
     id: "m5i_wb_divine_judgement",
+    subfactionGroup: "Faithful Mercenaries",
     stationLabel: "Station 1",
     title: "[WB] ★ Actions → Divine Judgement (18\" No-LoS) → [HP1]",
     expect: "Fires through 3\" solid wall (no LoS, FIRE/IGNORE COVER/LONG RANGE), OoA→Down (TOUGH kept) + Found Guilty +1 Blood",
@@ -668,6 +671,7 @@ export const MERCENARIES_5I_TOUR_STEPS: ProvingGroundTourStep[] = [
   },
   {
     id: "m5i_am_sacrament",
+    subfactionGroup: "Faithful Mercenaries",
     stationLabel: "Station 2",
     title: "[AM] ★ Actions → Ammunition Sacrament → [YM2]",
     expect: "Risky 0D Success Roll → post-roll choice grants Cartridge of His Wrath (BLAST 2\" + SHRAPNEL)",
@@ -681,6 +685,7 @@ export const MERCENARIES_5I_TOUR_STEPS: ProvingGroundTourStep[] = [
   },
   {
     id: "m5i_ym2_wrath_shoot",
+    subfactionGroup: "Faithful Mercenaries",
     stationLabel: "Station 2",
     title: "[YM2] Bolt Action Rifle (Cartridge of His Wrath) → [HT3]",
     expect: "Blessed rifle gains BLAST 2\" + SHRAPNEL, splashing adjacent [HT4]",
@@ -700,6 +705,7 @@ export const MERCENARIES_5I_TOUR_STEPS: ProvingGroundTourStep[] = [
   },
   {
     id: "m5i_ath_ironfists",
+    subfactionGroup: "Faithful Mercenaries",
     stationLabel: "Station 2",
     title: "[ATH] Iron Fists (CLEAVE 2, -1D 2nd Swing) → [HT5]",
     expect: "Unarmed +1D CLEAVE 2 melee; 2nd swing applies -1D Off-Hand modifier",
@@ -713,6 +719,7 @@ export const MERCENARIES_5I_TOUR_STEPS: ProvingGroundTourStep[] = [
   },
   {
     id: "m5i_cb_vivisector",
+    subfactionGroup: "Faithful Mercenaries",
     stationLabel: "Station 3",
     title: "[CB] Vivisector (Pain Amplifier Crit 8+) → [HK1]",
     expect: "4 Blood on DEMONIC [HK1] lowers Crit from 12+ to 8+; OoA grants +1 Blessing via Prize Specimens",
@@ -726,6 +733,7 @@ export const MERCENARIES_5I_TOUR_STEPS: ProvingGroundTourStep[] = [
   },
   {
     id: "m5i_ob_temporal",
+    subfactionGroup: "Faithful Mercenaries",
     stationLabel: "Station 3",
     title: "[HT6] Fight → Observer [OB] (Temporal Fugue -1D)",
     expect: "-1D Temporal Fugue penalty targeting [OB] (who carries 1H Melee Spear of the Synod CLEAVE 2)",
@@ -738,7 +746,22 @@ export const MERCENARIES_5I_TOUR_STEPS: ProvingGroundTourStep[] = [
     },
   },
   {
+    id: "m5i_mf_jezzail",
+    subfactionGroup: "Faithful Mercenaries",
+    stationLabel: "Station 4",
+    title: "[MF] ASSAULT Jezzail (Shield Combo -3 Arm) → [HT8]",
+    expect: "Alchemical +1D, ASSAULT & Shield Combo (-3 Arm); Page 5 MERCENARY blocks NA Concentrated Attack despite Sworn Brethren Fireteam",
+    actorId: "pg_mercenaries_5i_south_10",
+    focusTargetId: "pg_mercenaries_5i_north_10",
+    kind: {
+      type: "shoot",
+      weaponId: "eq_jezzail",
+      targetId: "pg_mercenaries_5i_north_10",
+    },
+  },
+  {
     id: "m5i_sg_slow_dash",
+    subfactionGroup: "Cross-Faction Mercenaries",
     stationLabel: "Station 3",
     title: "[SG] Slow 3\" Dash Preview & Confirm",
     expect: "Slow treats Movement as 3\" during Dash ACTION while normal Move/Charge remain 6\"",
@@ -756,6 +779,7 @@ export const MERCENARIES_5I_TOUR_STEPS: ProvingGroundTourStep[] = [
   },
   {
     id: "m5i_sg_vengeful",
+    subfactionGroup: "Cross-Faction Mercenaries",
     stationLabel: "Station 3",
     title: "[SG] Engaged Spoken Vengeful Scripture (Unmaking) → [HT7]",
     expect: "Fires within 1\" with no Shooting-into-Melee randomization; 3-Blood Unmaking (+3 InjMod / Crit IGNORE ARMOUR +3 InjD +6 InjMod)",
@@ -768,20 +792,8 @@ export const MERCENARIES_5I_TOUR_STEPS: ProvingGroundTourStep[] = [
     },
   },
   {
-    id: "m5i_mf_jezzail",
-    stationLabel: "Station 4",
-    title: "[MF] ASSAULT Jezzail (Shield Combo -3 Arm) → [HT8]",
-    expect: "Alchemical +1D, ASSAULT & Shield Combo (-3 Arm); Page 5 MERCENARY blocks NA Concentrated Attack despite Sworn Brethren Fireteam",
-    actorId: "pg_mercenaries_5i_south_10",
-    focusTargetId: "pg_mercenaries_5i_north_10",
-    kind: {
-      type: "shoot",
-      weaponId: "eq_jezzail",
-      targetId: "pg_mercenaries_5i_north_10",
-    },
-  },
-  {
     id: "m5i_gw_necrotic",
+    subfactionGroup: "Fallen Mercenaries",
     stationLabel: "Station 4",
     title: "[GW] ✦ Spell → Necrotic Gaze (0 Cost, Engaged) → [YM3]",
     expect: "24\" LoS engaged spell (0 Cost, no randomization) skips Injury Roll and doubles 2→4 Blood; Barbed Embrace & Disturbing Presence active",
@@ -795,6 +807,7 @@ export const MERCENARIES_5I_TOUR_STEPS: ProvingGroundTourStep[] = [
   },
   {
     id: "m5i_se_maul",
+    subfactionGroup: "Fallen Mercenaries",
     stationLabel: "Station 4",
     title: "[SE] Tenderiser Maul (Mulch: Swinging Blow) → [YM4] & [YM5]",
     expect: "Swinging Blow resolves sequential +1 InjMod melee attacks against each engaged enemy (toggle Crushing Blow for +2 InjMod single-target)",
@@ -809,6 +822,7 @@ export const MERCENARIES_5I_TOUR_STEPS: ProvingGroundTourStep[] = [
   },
   {
     id: "m5i_tc_hellbeast",
+    subfactionGroup: "Deployable Companions",
     stationLabel: "Station 4",
     title: "[TC] Trench Companion Hellbeast (+1D FIRE Bite) → [YM6]",
     expect: "Inherits HERETIC (Fierce Loyalty), excluded from Morale (Pack Mentality), Agile +1D Dash & Hellbeast +1D FIRE melee",

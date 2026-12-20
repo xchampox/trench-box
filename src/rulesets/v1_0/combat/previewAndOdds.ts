@@ -1991,7 +1991,8 @@ export function buildCombatPreviewContext(input: {
     const oppHasOverindulgence = sideHasOverindulgence(
       state,
       catalog,
-      oppSideForOverindulgence
+      oppSideForOverindulgence,
+      targetUnit?.profile ?? null
     );
     const atkBloodSpent = immuneToBloodPenalty
       ? 0
@@ -2433,7 +2434,7 @@ export function buildCombatPreviewContext(input: {
     const remBlood = oddsPool.maxExtraDice;
     const attackerHasOverindulgenceForOdds =
       oddsTargetUnit.profile.side !== attackerProfile.side &&
-      sideHasOverindulgence(state, catalog, attackerProfile.side);
+      sideHasOverindulgence(state, catalog, attackerProfile.side, attackerProfile);
     const extraBlood =
       attackerHasOverindulgenceForOdds && (useBb || effExtraBloodReq >= 1)
         ? remBlood
@@ -2882,7 +2883,7 @@ export function buildAffectedTargetInjuryPreviews(input: {
     const maxExtraBlood = slotPool.maxExtraDice;
     const attackerHasOverindulgenceForSlot =
       slot.profile.side !== attackerProfile.side &&
-      sideHasOverindulgence(state, catalog, attackerProfile.side);
+      sideHasOverindulgence(state, catalog, attackerProfile.side, attackerProfile);
     const spendTargetBlood =
       attackerHasOverindulgenceForSlot && (useBloodbath || reqSpendBlood >= 1)
         ? maxExtraBlood

@@ -470,7 +470,8 @@ export function executeCombatSubAttack(
   const oppHasResolveOverindulgence = sideHasOverindulgence(
     state,
     ruleset.catalog,
-    oppSideForResolveOverindulgence
+    oppSideForResolveOverindulgence,
+    input.targetUnitId ? findUnitProfile(state, input.targetUnitId) ?? null : null
   );
   const atkBloodSpent = immuneToBloodPenalty
     ? 0
@@ -1722,7 +1723,12 @@ export function executeCombatSubAttack(
     );
     const attackerHasOverindulgenceForTarget =
       slot.profile.side !== attackerProfile.side &&
-      sideHasOverindulgence(state, ruleset.catalog, attackerProfile.side);
+      sideHasOverindulgence(
+        state,
+        ruleset.catalog,
+        attackerProfile.side,
+        attackerProfile
+      );
     const effectiveExtraBloodDiceSpent =
       attackerHasOverindulgenceForTarget &&
       (usedBloodbath || (tDecision.extraBloodDiceSpent ?? 0) >= 1)

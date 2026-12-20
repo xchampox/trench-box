@@ -78,15 +78,15 @@ test("Proving Grounds registry exposes sloth_6c in valid Turn 1 Activation 1 sta
   const bench = getProvingGroundBench("sloth_6c");
   assert.ok(bench, "Expected sloth_6c bench in registry");
   assert.equal(bench.id, "sloth_6c");
-  assert.equal(bench.title, "Sloth & 6C Firing Range");
-  assert.equal(bench.checklist.length, 5);
+  assert.equal(bench.title, "Court of the Seven-Headed Serpent Range (6C)");
+  assert.equal(bench.checklist.length, 9);
 
   const state = bench.buildState();
   const validated = validateAndNormalizeMatchState(state);
   assert.equal(validated.ok, true, "Bench state must pass MatchState schema validation");
 
-  assert.equal(state.board.width, 36);
-  assert.equal(state.board.height, 36);
+  assert.equal(state.board.width, 56);
+  assert.equal(state.board.height, 48);
   assert.equal(state.turn, 1);
   assert.equal(state.activeSide, "south");
   assert.equal(state.scenarioState?.phase, "activation");
@@ -97,18 +97,18 @@ test("Proving Grounds registry exposes sloth_6c in valid Turn 1 Activation 1 sta
     north: "human",
   });
 
-  // Initial 5-line [PROVING GROUND] combat log matches checklist
-  assert.equal(state.combatLog?.length, 5);
+  // Initial [PROVING GROUND] combat log matches checklist
+  assert.equal(state.combatLog?.length, bench.checklist.length);
   for (let i = 0; i < bench.checklist.length; i++) {
     assert.equal(state.combatLog?.[i].attackerLabel, "[PROVING GROUND]");
   }
 
-  // All 16 units deployed (8 Sloth + 8 Heretic Legion)
+  // All 34 units deployed (18 Court South + 16 Heretic North)
   const allProfiles = [
     ...state.rosters.south.profiles,
     ...state.rosters.north.profiles,
   ];
-  assert.equal(allProfiles.length, 16);
+  assert.equal(allProfiles.length, 34);
   for (const p of allProfiles) {
     assert.ok(state.units[p.id], `Unit ${p.code} (${p.name}) must be deployed`);
   }
@@ -468,10 +468,13 @@ test("EngineStore replaceMatchState + clearTable round-trip preserves 1-step Und
   assert.equal(Object.keys(store.getState().units).length, 0);
 
   const bench = getProvingGroundBench("sloth_6c")!;
-  const replaced = store.replaceMatchState(bench.buildState());
+  const builtState = bench.buildState();
+  const expectedUnits = Object.keys(builtState.units).length;
+  assert.equal(expectedUnits, 34);
+  const replaced = store.replaceMatchState(builtState);
   assert.equal(replaced, true);
 
-  assert.equal(Object.keys(store.getState().units).length, 16);
+  assert.equal(Object.keys(store.getState().units).length, expectedUnits);
   assert.equal(store.getState().matchConfig?.provingGround, true);
   assert.equal(store.getRefereeOverride(), false);
   assert.deepEqual(store.getState().matchConfig?.controllers, {
@@ -490,7 +493,7 @@ test("EngineStore replaceMatchState + clearTable round-trip preserves 1-step Und
   // Undo restores the Proving Ground cleanly
   assert.equal(store.canUndo(), true);
   store.undo();
-  assert.equal(Object.keys(store.getState().units).length, 16);
+  assert.equal(Object.keys(store.getState().units).length, expectedUnits);
   assert.equal(store.getState().scenarioState?.phase, "activation");
 });
 
@@ -931,13 +934,13 @@ test("Pass C-2: all 4 v1.1 800D / 6G starter presets pass validateWarbandRoster 
 });
 
 test("Pass C-2: provingGrounds.ts enforces validateUnitLoadout + faction Armoury on every bench unit unless allowIllegalTestRig: true is set", () => {
-  // 1. sloth_6c passes strictly with allowIllegalTestRig unset (false) on all 16 units
+  // 1. sloth_6c passes strictly with allowIllegalTestRig unset (false) on all 34 units
   const slothState = getProvingGroundBench("sloth_6c")!.buildState();
   const allProfiles = [
     ...slothState.rosters.south.profiles,
     ...slothState.rosters.north.profiles,
   ];
-  assert.equal(allProfiles.length, 16);
+  assert.equal(allProfiles.length, 34);
   for (const p of allProfiles) {
     assert.notEqual(
       p.sandboxLoadoutOverride,

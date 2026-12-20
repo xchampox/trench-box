@@ -486,6 +486,9 @@ export class LeftTacticalDock {
   private store: EngineStore;
   private callbacks: LeftTacticalDockCallbacks;
 
+  private shadeToggleBtn!: HTMLButtonElement;
+  private shadeChevronEl!: HTMLSpanElement;
+  private shadeBodyEl!: HTMLDivElement;
   private tabsEl!: HTMLDivElement;
   private tabTacticalBtn!: HTMLButtonElement;
   private tabSpawnerBtn!: HTMLButtonElement;
@@ -531,56 +534,79 @@ export class LeftTacticalDock {
 
   private buildDOM(): void {
     this.hostEl.innerHTML = `
-      <div id="left-dock-tabs" class="left-dock-tabs hidden" role="tablist" aria-label="Left Sidebar Mode">
-        <button
-          type="button"
-          id="left-tab-tactical"
-          class="left-dock-tab"
-          role="tab"
-          data-left-tab="tactical"
-          aria-selected="false"
-        >
-          ⚔ Tactical HUD
-        </button>
-        <button
-          type="button"
-          id="left-tab-spawner"
-          class="left-dock-tab active"
-          role="tab"
-          data-left-tab="spawner"
-          aria-selected="true"
-        >
-          🧱 Spawner
-        </button>
-      </div>
+      <button
+        type="button"
+        id="left-dock-shade-toggle"
+        class="dock-shade-header dock-shade-header-left"
+        aria-expanded="true"
+        aria-controls="left-dock-body"
+        title="Collapse / Expand Tactical Dock"
+      >
+        <span class="dock-shade-icon" aria-hidden="true">◧</span>
+        <span class="dock-shade-title">TACTICAL DOCK</span>
+        <span class="dock-shade-chevron" aria-hidden="true">▾</span>
+      </button>
 
-      <div id="left-dock-tactical-pane" class="left-dock-pane left-dock-tactical-pane hidden">
-        <div id="left-dock-turn-slot" class="left-dock-slot left-dock-turn-slot"></div>
-
-        <div id="left-dock-los-slot" class="left-dock-slot left-dock-los-slot">
-          <section class="left-los-panel" aria-label="2.5D Sightline">
-            <div class="left-los-head">
-              <div class="left-los-title-row">
-                <span class="left-los-heading">📐 2.5D Sightline</span>
-                <span id="left-los-origin-badge" class="left-los-origin-badge origin-idle">IDLE</span>
-              </div>
-              <div class="left-los-sub-row">
-                <div id="left-los-pair" class="left-los-pair"><span class="left-los-idle-pair">No active target</span></div>
-                <span id="left-los-verdict" class="los-badge los-idle hidden" aria-hidden="true"></span>
-              </div>
-            </div>
-            <div id="left-los-slice-mount" class="los-slice-frame left-los-slice-frame"></div>
-            <div id="left-los-metrics" class="los-metrics-bar left-los-metrics hidden"></div>
-          </section>
+      <div id="left-dock-body" class="dock-shade-body">
+        <div id="left-dock-tabs" class="left-dock-tabs hidden" role="tablist" aria-label="Left Sidebar Mode">
+          <button
+            type="button"
+            id="left-tab-tactical"
+            class="left-dock-tab"
+            role="tab"
+            data-left-tab="tactical"
+            aria-selected="false"
+          >
+            ⚔ Tactical HUD
+          </button>
+          <button
+            type="button"
+            id="left-tab-spawner"
+            class="left-dock-tab active"
+            role="tab"
+            data-left-tab="spawner"
+            aria-selected="true"
+          >
+            🧱 Spawner
+          </button>
         </div>
-      </div>
 
-      <div id="left-dock-spawner-pane" class="left-dock-pane left-dock-spawner-pane">
-        <div id="left-dock-spawner-banner" class="left-dock-spawner-banner hidden" role="status" aria-live="polite"></div>
-        <div id="left-dock-spawner-mount" class="left-dock-spawner-mount"></div>
+        <div id="left-dock-tactical-pane" class="left-dock-pane left-dock-tactical-pane hidden">
+          <div id="left-dock-turn-slot" class="left-dock-slot left-dock-turn-slot"></div>
+
+          <div id="left-dock-los-slot" class="left-dock-slot left-dock-los-slot">
+            <section class="left-los-panel" aria-label="2.5D Sightline">
+              <div class="left-los-head">
+                <div class="left-los-title-row">
+                  <span class="left-los-heading">📐 2.5D Sightline</span>
+                  <span id="left-los-origin-badge" class="left-los-origin-badge origin-idle">IDLE</span>
+                </div>
+                <div class="left-los-sub-row">
+                  <div id="left-los-pair" class="left-los-pair"><span class="left-los-idle-pair">No active target</span></div>
+                  <span id="left-los-verdict" class="los-badge los-idle hidden" aria-hidden="true"></span>
+                </div>
+              </div>
+              <div id="left-los-slice-mount" class="los-slice-frame left-los-slice-frame"></div>
+              <div id="left-los-metrics" class="los-metrics-bar left-los-metrics hidden"></div>
+            </section>
+          </div>
+        </div>
+
+        <div id="left-dock-spawner-pane" class="left-dock-pane left-dock-spawner-pane">
+          <div id="left-dock-spawner-banner" class="left-dock-spawner-banner hidden" role="status" aria-live="polite"></div>
+          <div id="left-dock-spawner-mount" class="left-dock-spawner-mount"></div>
+        </div>
       </div>
     `;
 
+    this.shadeToggleBtn = this.hostEl.querySelector<HTMLButtonElement>(
+      "#left-dock-shade-toggle"
+    )!;
+    this.shadeChevronEl = this.shadeToggleBtn.querySelector<HTMLSpanElement>(
+      ".dock-shade-chevron"
+    )!;
+    this.shadeBodyEl =
+      this.hostEl.querySelector<HTMLDivElement>("#left-dock-body")!;
     this.tabsEl = this.hostEl.querySelector<HTMLDivElement>("#left-dock-tabs")!;
     this.tabTacticalBtn =
       this.hostEl.querySelector<HTMLButtonElement>("#left-tab-tactical")!;
@@ -627,6 +653,9 @@ export class LeftTacticalDock {
       ],
     });
 
+    this.shadeToggleBtn.addEventListener("click", () => {
+      this.toggleCollapsed();
+    });
     this.tabTacticalBtn.addEventListener("click", () => {
       this.setManualTab("tactical");
     });
@@ -651,6 +680,36 @@ export class LeftTacticalDock {
     return this.hostEl.classList.contains("collapsed");
   }
 
+  private syncShadeHeader(): void {
+    const collapsed = this.isCollapsed();
+    this.shadeToggleBtn.setAttribute(
+      "aria-expanded",
+      collapsed ? "false" : "true"
+    );
+    this.shadeChevronEl.textContent = collapsed ? "▴" : "▾";
+    this.shadeBodyEl.classList.toggle("is-shaded", collapsed);
+  }
+
+  setCollapsed(
+    collapsed: boolean,
+    opts?: { suppressCallbacks?: boolean }
+  ): void {
+    const changed = this.isCollapsed() !== collapsed;
+    this.hostEl.classList.toggle("collapsed", collapsed);
+    this.syncShadeHeader();
+    this.applyVisualMode(
+      Boolean(this.store.getState().matchConfig),
+      opts?.suppressCallbacks
+    );
+    if (changed && !opts?.suppressCallbacks) {
+      this.notifyLayoutResize();
+    }
+  }
+
+  toggleCollapsed(): void {
+    this.setCollapsed(!this.isCollapsed());
+  }
+
   getActiveMode(): LeftDockMode {
     return this.modeState.activeMode;
   }
@@ -666,12 +725,22 @@ export class LeftTacticalDock {
 
   private notifyLayoutResize(): void {
     this.callbacks.onLayoutResize();
-    window.requestAnimationFrame(() => {
-      this.callbacks.onLayoutResize();
-    });
+    if (typeof window !== "undefined") {
+      if (typeof window.dispatchEvent === "function") {
+        const ev =
+          typeof Event !== "undefined"
+            ? new Event("resize")
+            : ({ type: "resize" } as Event);
+        window.dispatchEvent(ev);
+      }
+      window.requestAnimationFrame?.(() => {
+        this.callbacks.onLayoutResize();
+      });
+    }
   }
 
   private applyVisualMode(showTabs: boolean, suppressCallbacks = false): void {
+    this.syncShadeHeader();
     const isTactical = showTabs && this.modeState.activeMode === "tactical";
     const wasTacticalClass = this.hostEl.classList.contains("is-tactical-mode");
 
@@ -806,35 +875,11 @@ export class LeftTacticalDock {
   }
 
   /**
-   * Handles TopBar `☰ Spawner` button click:
-   * - In Blank Sandbox: toggles Left Sidebar collapse.
-   * - During a match: if collapsed, expands; if open on Tactical HUD, switches to Spawner;
-   *   if open on Spawner, collapses.
+   * Window-shade toggle helper (preserved for backward compatibility).
+   * Strictly preserves whichever tab (`⚔ Tactical HUD` or `🧱 Spawner`) is active.
    */
   handleTopBarToggle(): void {
-    const hasMatch = Boolean(this.store.getState().matchConfig);
-    if (!hasMatch) {
-      this.hostEl.classList.toggle("collapsed");
-      this.applyVisualMode(false);
-      this.notifyLayoutResize();
-      return;
-    }
-
-    if (this.isCollapsed()) {
-      this.hostEl.classList.remove("collapsed");
-      this.applyVisualMode(true);
-      this.notifyLayoutResize();
-      return;
-    }
-
-    if (this.modeState.activeMode === "tactical") {
-      this.setManualTab("spawner");
-      return;
-    }
-
-    this.hostEl.classList.add("collapsed");
-    this.applyVisualMode(true);
-    this.notifyLayoutResize();
+    this.toggleCollapsed();
   }
 
   /**
