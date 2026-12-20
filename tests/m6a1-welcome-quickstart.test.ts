@@ -786,7 +786,7 @@ describe("Milestone M6A.1 — WelcomeOverlay, ?demo=1 Instant Clash, QuickStartG
     }
   });
 
-  it("3. Onboarding & Guide Contract: WelcomeOverlay callouts/cards/5 benches (57 steps), QuickStartGuide 4 tabs + Legend + ?/Esc guards, CSS import & zero 'AI' UI branding", async () => {
+  it("3. Onboarding & Guide Contract: WelcomeOverlay callouts/cards/7 benches (104 steps), QuickStartGuide 4 tabs + Legend + ?/Esc guards, CSS import & zero 'AI' UI branding", async () => {
     const harness = installDomHarness({ search: "" });
     try {
       const app = bootstrap();
@@ -807,20 +807,22 @@ describe("Milestone M6A.1 — WelcomeOverlay, ?demo=1 Instant Clash, QuickStartG
         assert.ok(el.textContent.includes(card.title));
       }
 
-      // All 5 Proving Ground benches & exact 67 total tour steps
+      // All 7 Proving Ground benches & exact 104 total tour steps
       const expectedStepCounts: Record<string, number> = {
         sloth_6c: 16,
+        black_grail_5d: 17,
+        iron_sultanate_5e: 20,
         new_antioch_5f: 10,
-        heretic_5h: 10,
         trench_pilgrims_5g: 17,
+        heretic_5h: 10,
         mercenaries_5i: 14,
       };
       const totalSteps = PROVING_GROUND_BENCHES.reduce(
         (sum, b) => sum + b.tourSteps.length,
         0
       );
-      assert.equal(PROVING_GROUND_BENCHES.length, 5);
-      assert.equal(totalSteps, 67);
+      assert.equal(PROVING_GROUND_BENCHES.length, 7);
+      assert.equal(totalSteps, 104);
 
       const benchToggleBtn = woRoot.querySelector(
         '[data-wo-action="bench_picker"]'

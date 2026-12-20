@@ -1,9 +1,19 @@
 import type { ProvingGroundBenchSpec } from "./provingGrounds/shared";
 import {
+  BLACK_GRAIL_5D_CHECKLIST,
+  BLACK_GRAIL_5D_TOUR_STEPS,
+  buildBlackGrail5dBenchState,
+} from "./provingGrounds/blackGrail";
+import {
   HERETIC_5H_CHECKLIST,
   HERETIC_5H_TOUR_STEPS,
   buildHeretic5hBenchState,
 } from "./provingGrounds/heretic5h";
+import {
+  IRON_SULTANATE_5E_CHECKLIST,
+  IRON_SULTANATE_5E_TOUR_STEPS,
+  buildIronSultanate5eBenchState,
+} from "./provingGrounds/ironSultanate";
 import {
   MERCENARIES_5I_CHECKLIST,
   MERCENARIES_5I_TOUR_STEPS,
@@ -50,6 +60,24 @@ export const PROVING_GROUND_BENCHES: readonly ProvingGroundBenchSpec[] = [
     buildState: buildSloth6cBenchState,
   },
   {
+    id: "black_grail_5d",
+    title: "Cult of the Black Grail, Dirge & Great Hunger Range (5D)",
+    subtitle:
+      'Turn 1 Act 1 • -2" Plague Trench, Infection Spreads & Disease Carrier, Beelzebub\'s Touch, Amalgam Trample/Unstoppable, Dirge Broken Crown/Urn/Bereaved, Matagot Hag, More Worm Than Man, Butcher Bayonet & Gregori Gula',
+    checklist: [...BLACK_GRAIL_5D_CHECKLIST],
+    tourSteps: BLACK_GRAIL_5D_TOUR_STEPS,
+    buildState: buildBlackGrail5dBenchState,
+  },
+  {
+    id: "iron_sultanate_5e",
+    title: "Iron Sultanate, Iron Wall, House of Wisdom & Alamut Range (5E)",
+    subtitle:
+      'Turn 1 Act 1 • -2" Trench & +3" Bastion, Mubarizun, Mehterân +2D Dash, Alchemical Fire, Marksmanship +2D Elevated, Siege Jezzail Teams, Desert Wind 12", Homunculus 2-Gun Shoot, Fire Shield, Cloak & Thunderbolt 8" Move',
+    checklist: [...IRON_SULTANATE_5E_CHECKLIST],
+    tourSteps: IRON_SULTANATE_5E_TOUR_STEPS,
+    buildState: buildIronSultanate5eBenchState,
+  },
+  {
     id: "new_antioch_5f",
     title: "New Antioch, Prussia & Red Brigade Range (5F)",
     subtitle:
@@ -57,15 +85,6 @@ export const PROVING_GROUND_BENCHES: readonly ProvingGroundBenchSpec[] = [
     checklist: [...NEW_ANTIOCH_5F_CHECKLIST],
     tourSteps: NEW_ANTIOCH_5F_TOUR_STEPS,
     buildState: buildNewAntioch5fBenchState,
-  },
-  {
-    id: "heretic_5h",
-    title: "Heretic Legions & Naval Raiders Range (5H)",
-    subtitle:
-      'Turn 1 Act 1 • -2" Trench & Cover Wall, +3" Witch Roof, Tank Palanquin, Barbed Wire Banshee, Knights of Avarice, Abyssal Marsh, Drowned Choir & Leviathan Shoal',
-    checklist: [...HERETIC_5H_CHECKLIST],
-    tourSteps: HERETIC_5H_TOUR_STEPS,
-    buildState: buildHeretic5hBenchState,
   },
   {
     id: "trench_pilgrims_5g",
@@ -77,6 +96,15 @@ export const PROVING_GROUND_BENCHES: readonly ProvingGroundBenchSpec[] = [
     buildState: buildTrenchPilgrims5gBenchState,
   },
   {
+    id: "heretic_5h",
+    title: "Heretic Legions & Naval Raiders Range (5H)",
+    subtitle:
+      'Turn 1 Act 1 • -2" Trench & Cover Wall, +3" Witch Roof, Tank Palanquin, Barbed Wire Banshee, Knights of Avarice, Abyssal Marsh, Drowned Choir & Leviathan Shoal',
+    checklist: [...HERETIC_5H_CHECKLIST],
+    tourSteps: HERETIC_5H_TOUR_STEPS,
+    buildState: buildHeretic5hBenchState,
+  },
+  {
     id: "mercenaries_5i",
     title: "Mercenaries Compendium & Trench Companion Range (5I)",
     subtitle:
@@ -86,6 +114,10 @@ export const PROVING_GROUND_BENCHES: readonly ProvingGroundBenchSpec[] = [
     buildState: buildMercenaries5iBenchState,
   },
 ];
+
+export function listProvingGroundBenches(): readonly ProvingGroundBenchSpec[] {
+  return PROVING_GROUND_BENCHES;
+}
 
 export function getProvingGroundBench(
   id: string | null | undefined

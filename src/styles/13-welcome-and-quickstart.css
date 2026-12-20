@@ -385,15 +385,15 @@
   color: var(--text-muted);
 }
 
-/* Inline 5-Bench Picker */
+/* Inline 7-Bench Picker */
 .wo-bench-picker {
   border: 1px solid rgba(167, 139, 250, 0.36);
   border-radius: 8px;
   background: rgba(12, 15, 21, 0.92);
-  padding: 10px 11px;
+  padding: 9px 10px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 7px;
   color-scheme: dark;
 }
 
@@ -423,7 +423,12 @@
 .wo-bench-list {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 4px;
+  max-height: min(260px, 34vh);
+  overflow-y: auto;
+  padding-right: 2px;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.36) rgba(10, 14, 20, 0.65);
 }
 
 .wo-bench-row {
@@ -431,8 +436,8 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 7px 10px;
+  gap: 8px;
+  padding: 5.5px 9px;
   border-radius: 6px;
   border: 1px solid rgba(148, 163, 184, 0.18);
   background: rgba(24, 29, 38, 0.85);
@@ -632,25 +637,29 @@
 }
 
 .qsg-scroll-body::-webkit-scrollbar,
-.wo-card::-webkit-scrollbar {
+.wo-card::-webkit-scrollbar,
+.wo-bench-list::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
 
 .qsg-scroll-body::-webkit-scrollbar-track,
-.wo-card::-webkit-scrollbar-track {
+.wo-card::-webkit-scrollbar-track,
+.wo-bench-list::-webkit-scrollbar-track {
   background: rgba(10, 14, 20, 0.65);
   border-radius: 3px;
 }
 
 .qsg-scroll-body::-webkit-scrollbar-thumb,
-.wo-card::-webkit-scrollbar-thumb {
+.wo-card::-webkit-scrollbar-thumb,
+.wo-bench-list::-webkit-scrollbar-thumb {
   background: rgba(148, 163, 184, 0.34);
   border-radius: 3px;
 }
 
 .qsg-scroll-body::-webkit-scrollbar-thumb:hover,
-.wo-card::-webkit-scrollbar-thumb:hover {
+.wo-card::-webkit-scrollbar-thumb:hover,
+.wo-bench-list::-webkit-scrollbar-thumb:hover {
   background: rgba(212, 168, 67, 0.58);
 }
 

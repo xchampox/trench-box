@@ -154,8 +154,8 @@ function createHeadlessSequentialDriver(store: EngineStore): BenchTourDriver {
 }
 
 describe("Milestone M6C.1 — Subfaction-Sequenced Proving Grounds & Multi-Sin Court Expansion", () => {
-  it("1. enforces non-empty, strictly contiguous subfactionGroup blocks in exact order across all 5 live benches", () => {
-    assert.equal(PROVING_GROUND_BENCHES.length, 5);
+  it("1. enforces non-empty, strictly contiguous subfactionGroup blocks in exact order across all 7 live benches", () => {
+    assert.equal(PROVING_GROUND_BENCHES.length, 7);
 
     const expectedGroupsByBench: Record<string, string[]> = {
       sloth_6c: [
@@ -166,18 +166,23 @@ describe("Milestone M6C.1 — Subfaction-Sequenced Proving Grounds & Multi-Sin C
         "The Hungering Throne of Gluttony",
         "Other Deadly Sins (Greed / Lust / Envy)",
       ],
+      black_grail_5d: [
+        "The Cult of the Black Grail",
+        "Dirge of the Lost Hegemon",
+        "The Great Hunger",
+      ],
+      iron_sultanate_5e: [
+        "The Sultanate of the Iron Wall",
+        "Defenders of the Iron Wall",
+        "The House of Wisdom",
+        "Assassins of Alamut",
+      ],
       new_antioch_5f: [
         "Principality of New Antioch",
         "Papal States Intervention Force",
         "Éire Rangers",
         "Free State of Prussia",
         "The Red Brigade",
-      ],
-      heretic_5h: [
-        "Heretic Legions",
-        "Trench Ghosts",
-        "Knights of Avarice",
-        "The Leviathan Shoal",
       ],
       trench_pilgrims_5g: [
         "Trench Pilgrims",
@@ -186,6 +191,12 @@ describe("Milestone M6C.1 — Subfaction-Sequenced Proving Grounds & Multi-Sin C
         "Procession of the Sacred Affliction",
         "The Knights of Saint Lazarus",
         "Procession of the Blessed Flock",
+      ],
+      heretic_5h: [
+        "Heretic Legions",
+        "Trench Ghosts",
+        "Knights of Avarice",
+        "The Leviathan Shoal",
       ],
       mercenaries_5i: [
         "Faithful Mercenaries",
@@ -228,13 +239,13 @@ describe("Milestone M6C.1 — Subfaction-Sequenced Proving Grounds & Multi-Sin C
     }
 
     const summary = formatProvingGroundBenchSummary(PROVING_GROUND_BENCHES);
-    assert.equal(summary.benchCount, 5);
-    assert.equal(summary.stepCount, 67);
-    assert.equal(summary.groupCount, 25);
-    assert.equal(summary.badge, "5 Benches • 67 Steps");
+    assert.equal(summary.benchCount, 7);
+    assert.equal(summary.stepCount, 104);
+    assert.equal(summary.groupCount, 32);
+    assert.equal(summary.badge, "7 Benches • 104 Steps");
   });
 
-  it("2. validates every unit loadout via validateUnitLoadout, zero base overlaps, zero trench rim straddles & blockingZ: -2.0 on all 5 benches", () => {
+  it("2. validates every unit loadout via validateUnitLoadout, zero base overlaps, zero trench rim straddles & blockingZ: -2.0 on all 7 benches", () => {
     for (const bench of PROVING_GROUND_BENCHES) {
       const state = bench.buildState();
       const allProfiles = [
