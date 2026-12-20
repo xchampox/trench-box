@@ -1,11 +1,22 @@
+import { formatSignedInt } from "../../engine/dice";
 import {
   evaluateMovePath3D,
   getEffectiveSilhouetteHeight,
+  getTerrainFloorAtPoint,
   isUnitNonBlocking,
+  pointInPolygon,
   polygonCentroid,
+  roundCoord,
   type UnitFootprint3D,
 } from "../../engine/geometry";
-import { getAwaitingSide, oppositeSide } from "../../engine/matchLoop";
+import {
+  doesFootprintTouchDangerousTerrain,
+  getAwaitingSide,
+  getEligibleBenchUnitsForCurrentStep,
+  isFootprintCleanAgainstSunkenTrenches,
+  oppositeSide,
+  validateDeploymentPlacement,
+} from "../../engine/matchLoop";
 import type { EngineStore } from "../../engine/state";
 import type {
   BotActionPreviewOverlaySpec,
@@ -18,6 +29,9 @@ import type {
   UnitProfile,
 } from "../../engine/types";
 import { extractUnitCombatActions } from "./combatRules";
+import { findBlockingEnemyInfiltratorExclusion16 } from "./passiveModifiers";
+import { unitHasRedBrigadeGuardDog } from "./factions/newAntiochPassives";
+import { findBlockingEnemyGuardianForInfiltrator } from "./factions/mercenariesPassives";
 import { v1_0Ruleset } from "./index";
 import {
   applyMatchAction,
@@ -33,6 +47,26 @@ export interface CachedAiPreview {
   decision: TacticalAiDecision;
   overlay: BotActionPreviewOverlaySpec;
   headline: string;
+}
+
+export interface LastBotActionRecord {
+  side: Side;
+  unitId: string | null;
+  unitCode: string | null;
+  unitName: string | null;
+  steps: string[];
+  summaryText: string;
+  turn: number;
+  completedAtRev: number;
+}
+
+export interface AutoDeployRemainingResult {
+  ok: boolean;
+  deployedCount: number;
+  undeployedActiveCount: number;
+  finalPhase: string;
+  firstSide: Side;
+  reason?: string;
 }
 
 export interface ReactionChoiceOption {
@@ -875,16 +909,121 @@ export function describeReactionChoices(
   return null;
 }
 
+function extractPacketActorUnitId(
+  state: MatchState,
+  packet: MatchActionPacket
+): string | null {
+  if ("unitId" in packet && typeof packet.unitId === "string" && packet.unitId) {
+    return packet.unitId;
+  }
+  if (packet.type === "switch_fireteam_member") {
+    return packet.toUnitId;
+  }
+  if (state.activeActivation?.unitId) {
+    return state.activeActivation.unitId;
+  }
+  return null;
+}
+
+function formatBotActivationStepLabel(
+  beforeState: MatchState,
+  afterState: MatchState,
+  ruleset: RulesetConstants,
+  packet: MatchActionPacket,
+  rawSummary: string
+): string | null {
+  switch (packet.type) {
+    case "start_activation":
+    case "end_activation":
+      return null;
+    case "stand_up_decision":
+      return packet.decision === "stay_down" ? "Stayed Down" : "Stood Up";
+    case "attempt_dash":
+      return /fail/i.test(rawSummary) ? "Failed Risky Dash" : "Dashed";
+    case "declare_charge":
+      return "Charged";
+    case "move_unit":
+      return packet.mode === "charge"
+        ? "Charged"
+        : packet.mode === "retreat"
+        ? "Retreated"
+        : packet.mode === "dash"
+        ? "Dashed"
+        : "Moved";
+    case "declare_attack": {
+      const act = extractUnitCombatActions(
+        beforeState,
+        ruleset,
+        packet.unitId
+      ).find((a) => a.actionKey === packet.actionKey);
+      const weaponName = act?.shortLabel ?? packet.actionKey;
+      const verb =
+        act?.actionMode === "spell"
+          ? "Cast"
+          : act?.isMeleeAttack
+          ? "Fought"
+          : "Shot";
+      const prevTopId = beforeState.rollLog[0]?.id ?? null;
+      const newRolls = [];
+      for (const r of afterState.rollLog) {
+        if (r.id === prevTopId) break;
+        newRolls.push(r);
+      }
+      const actionRoll =
+        newRolls.find((r) => r.mode === "action") ?? newRolls[0] ?? null;
+      if (actionRoll) {
+        const outcomeWord =
+          actionRoll.outcome === "CRITICAL"
+            ? "Crit"
+            : actionRoll.outcome === "SUCCESS"
+            ? "Hit"
+            : "Miss";
+        const modSuffix =
+          actionRoll.diceMod !== 0
+            ? ` (${formatSignedInt(actionRoll.diceMod)}D)`
+            : "";
+        return `${verb} ${weaponName} → ${outcomeWord} ${actionRoll.total}${modSuffix}`;
+      }
+      return `${verb} ${weaponName}`;
+    }
+    case "cast_left_hand_path":
+      return "Cast Left-Hand Path";
+    case "cast_slavemaster":
+      return `Slavemaster (${packet.command})`;
+    case "unit_special_action":
+      return rawSummary.replace(/^\[[^\]]+\]\s*/, "").trim() || packet.actionId;
+    case "arm_taedium_operandi":
+      return "Armed Taedium";
+    case "break_vessel":
+      return "Broke Vessel";
+    case "defer_activation":
+      return "Deferred";
+    default:
+      return null;
+  }
+}
+
 /**
- * Memoized AI Preview Cache (60fps Canvas Safety):
+ * Memoized Sparring Bot Preview Cache (60fps Canvas Safety):
  * Strictly computes `chooseNextMatchAction` AT MOST ONCE per committed `EngineStore` state revision.
- * Repeated reads from Canvas `render()` or mousemove loops return the exact cached object in O(1)
- * without mutating `MatchState`.
+ * Also tracks the bot's latest completed activation for the `🤖 Last Bot Action` spotlight pill
+ * and clears stale bot selection cleanly on Bot-to-Human turn handoff.
  */
 export class MemoizedAiPreviewCache {
   private cachedRevision = -1;
   private cachedPreview: CachedAiPreview | null = null;
   private computeCount = 0;
+
+  private pendingBotActivation: {
+    side: Side;
+    unitId: string;
+    unitCode: string;
+    unitName: string;
+    turn: number;
+    steps: string[];
+  } | null = null;
+  private lastBotAction: LastBotActionRecord | null = null;
+  private lastBotActionDismissed = false;
 
   getComputeCount(): number {
     return this.computeCount;
@@ -893,6 +1032,25 @@ export class MemoizedAiPreviewCache {
   invalidate(): void {
     this.cachedRevision = -1;
     this.cachedPreview = null;
+  }
+
+  getLastBotAction(store?: EngineStore): LastBotActionRecord | null {
+    if (store && !store.getState().matchConfig) {
+      this.clearLastBotAction();
+      return null;
+    }
+    if (this.lastBotActionDismissed) return null;
+    return this.lastBotAction;
+  }
+
+  dismissLastBotAction(): void {
+    this.lastBotActionDismissed = true;
+  }
+
+  clearLastBotAction(): void {
+    this.pendingBotActivation = null;
+    this.lastBotAction = null;
+    this.lastBotActionDismissed = false;
   }
 
   getPreview(store: EngineStore): CachedAiPreview | null {
@@ -906,6 +1064,9 @@ export class MemoizedAiPreviewCache {
     const cfg = state.matchConfig;
     const sc = state.scenarioState;
     if (!cfg || !sc || sc.phase === "game_over") {
+      if (!cfg) {
+        this.clearLastBotAction();
+      }
       this.cachedPreview = null;
       return null;
     }
@@ -938,11 +1099,16 @@ export class MemoizedAiPreviewCache {
   confirmCurrentPreview(
     store: EngineStore
   ):
-    | { ok: true; summary: string; packet: MatchActionPacket }
+    | {
+        ok: true;
+        summary: string;
+        packet: MatchActionPacket;
+        handedOffToHuman: boolean;
+      }
     | { ok: false; reason: string } {
     const preview = this.getPreview(store);
     if (!preview) {
-      return { ok: false, reason: "No pending AI bot action to confirm." };
+      return { ok: false, reason: "No pending Sparring Bot action to confirm." };
     }
     return this.applyPacket(store, preview.decision.packet);
   }
@@ -951,25 +1117,126 @@ export class MemoizedAiPreviewCache {
     store: EngineStore,
     packet: MatchActionPacket
   ):
-    | { ok: true; summary: string; packet: MatchActionPacket }
+    | {
+        ok: true;
+        summary: string;
+        packet: MatchActionPacket;
+        handedOffToHuman: boolean;
+      }
     | { ok: false; reason: string } {
-    const state = store.getState();
-    const cfg = state.matchConfig;
+    const beforeState = store.getState();
+    const cfg = beforeState.matchConfig;
     if (!cfg) {
       return { ok: false, reason: "No active scenario match." };
     }
     const ruleset = store.getRuleset();
     const descriptor = getScenarioDescriptor(cfg.scenarioId);
-    const res = applyMatchAction(state, packet, ruleset, descriptor);
+    const res = applyMatchAction(beforeState, packet, ruleset, descriptor);
     if (!res.ok) {
       return { ok: false, reason: res.reason };
     }
-    store.replaceMatchState(res.state);
-    return { ok: true, summary: res.summary, packet };
+
+    const afterState = res.state;
+    const wasBotSide = isSideAiControlled(beforeState, packet.side);
+    const nextAwaitingSide = getAwaitingSide(afterState, ruleset);
+    const handedOffToHuman = Boolean(
+      wasBotSide &&
+        nextAwaitingSide &&
+        !isSideAiControlled(afterState, nextAwaitingSide)
+    );
+
+    // Track completed Bot activations for the `🤖 Last Bot Action` spotlight pill
+    if (wasBotSide && beforeState.scenarioState?.phase === "activation") {
+      const actorUnitId = extractPacketActorUnitId(beforeState, packet);
+      const actorProf = findUnitProfile(beforeState, actorUnitId);
+      if (actorProf) {
+        if (
+          !this.pendingBotActivation ||
+          this.pendingBotActivation.unitId !== actorProf.id ||
+          packet.type === "start_activation"
+        ) {
+          this.pendingBotActivation = {
+            side: packet.side,
+            unitId: actorProf.id,
+            unitCode: actorProf.code,
+            unitName: actorProf.name,
+            turn: beforeState.turn,
+            steps: [],
+          };
+        }
+      }
+      const stepLabel = formatBotActivationStepLabel(
+        beforeState,
+        afterState,
+        ruleset,
+        packet,
+        res.summary
+      );
+      if (stepLabel && this.pendingBotActivation) {
+        const lastStep =
+          this.pendingBotActivation.steps[
+            this.pendingBotActivation.steps.length - 1
+          ];
+        if (lastStep !== stepLabel) {
+          this.pendingBotActivation.steps.push(stepLabel);
+        }
+      }
+
+      const activationCompleted =
+        packet.type === "end_activation" ||
+        packet.type === "defer_activation" ||
+        (afterState.activeActivation === null &&
+          (beforeState.activeActivation !== null ||
+            this.pendingBotActivation !== null));
+
+      if (activationCompleted) {
+        const recUnitId = this.pendingBotActivation?.unitId ?? actorProf?.id ?? null;
+        const recCode = this.pendingBotActivation?.unitCode ?? actorProf?.code ?? null;
+        const recName = this.pendingBotActivation?.unitName ?? actorProf?.name ?? null;
+        const steps = this.pendingBotActivation?.steps ?? (stepLabel ? [stepLabel] : []);
+        const actionDetail =
+          steps.length > 0 ? steps.join(" + ") : "Held position";
+        const summaryText =
+          recCode && recName
+            ? `[${recCode}] ${recName} — ${actionDetail}`
+            : actionDetail;
+        this.lastBotAction = {
+          side: packet.side,
+          unitId: recUnitId,
+          unitCode: recCode,
+          unitName: recName,
+          steps: [...steps],
+          summaryText,
+          turn: beforeState.turn,
+          completedAtRev: store.getStateRevision() + 1,
+        };
+        this.lastBotActionDismissed = false;
+        this.pendingBotActivation = null;
+      }
+    }
+
+    store.replaceMatchState(afterState);
+
+    // Bot-to-Human Turn Handoff: clear active canvas selection if stuck on an exhausted bot unit
+    if (
+      handedOffToHuman &&
+      afterState.scenarioState?.phase === "activation" &&
+      !afterState.activeActivation
+    ) {
+      const curSel = store.getSelection();
+      if (curSel?.kind === "unit") {
+        const selProf = findUnitProfile(afterState, curSel.id);
+        if (selProf && isSideAiControlled(afterState, selProf.side)) {
+          store.selectEntity(null);
+        }
+      }
+    }
+
+    return { ok: true, summary: res.summary, packet, handedOffToHuman };
   }
 
   /**
-   * Steps through remaining consecutive AI deployment placements (including AI DZ roll-off if active)
+   * Steps through remaining consecutive Bot deployment placements (including Bot DZ roll-off if active)
    * and commits the entire wave in a single Undo-compatible `replaceMatchState` snapshot.
    */
   autoDeployBotSteps(
@@ -1032,6 +1299,7 @@ export class MemoizedAiPreviewCache {
     }
 
     if (summaries.length > 0) {
+      snapDeployedUnitsToWalkableSurfaceZ(working, ruleset);
       store.replaceMatchState(working);
     }
 
@@ -1042,4 +1310,303 @@ export class MemoizedAiPreviewCache {
       finalPhase: store.getState().scenarioState?.phase ?? "sandbox",
     };
   }
+}
+
+/**
+ * Ensures every deployed unit's resting elevation `z` matches the true walkable
+ * terrain surface elevation at `(x, y)` (matching manual `Auto-Z` deployment).
+ */
+export function snapDeployedUnitsToWalkableSurfaceZ(
+  draft: MatchState,
+  ruleset: RulesetConstants
+): void {
+  const impassableTag = ruleset.movement.impassableTag || "impassable";
+  for (const unit of Object.values(draft.units)) {
+    const surfaceZ = roundCoord(
+      getTerrainFloorAtPoint({ x: unit.x, y: unit.y }, draft.terrain, impassableTag)
+    );
+    if (Math.abs(unit.z - surfaceZ) > 1e-3) {
+      unit.z = surfaceZ;
+    }
+  }
+}
+
+function findLegalFallbackDeployPacket(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  descriptor: ReturnType<typeof getScenarioDescriptor>,
+  unit: UnitProfile
+): MatchActionPacket | null {
+  const sc = state.scenarioState;
+  const dep = sc?.deployment;
+  if (!dep) return null;
+
+  const ownDz = state.deploymentZones.find((d) => d.side === unit.side);
+  const bw = state.board.width;
+  const bh = state.board.height;
+  const dzMinY = ownDz
+    ? Math.min(...ownDz.points.map((p) => p.y))
+    : unit.side === "south"
+    ? 0
+    : bh - 6;
+  const dzMaxY = ownDz
+    ? Math.max(...ownDz.points.map((p) => p.y))
+    : unit.side === "south"
+    ? 6
+    : bh;
+  const cls = descriptor.classifyDeploymentUnit(state, ruleset, unit);
+  const isInfil = cls.isInfiltrator;
+  const band = isInfil ? dep.infiltratorBandInches ?? 6 : 0;
+  const useNormalFallback =
+    isInfil && (dep.infiltratorMode === "normal" || dep.wave === "standard");
+  const defaultRot = unit.side === "south" ? 0 : 180;
+  const trenchTag = ruleset.movement.trenchTag || "trench";
+  const dangerousTag = ruleset.movement.dangerousTag ?? "dangerous";
+
+  const yCandidates: number[] = [];
+  if (unit.side === "south") {
+    if (isInfil) {
+      for (let y = dzMaxY + band - 0.8; y >= dzMaxY + 0.6; y -= 0.9) {
+        yCandidates.push(roundCoord(y));
+      }
+    }
+    for (let y = dzMaxY - 0.8; y >= dzMinY + 0.7; y -= 0.9) {
+      yCandidates.push(roundCoord(y));
+    }
+  } else {
+    if (isInfil) {
+      for (let y = dzMinY - band + 0.8; y <= dzMinY - 0.6; y += 0.9) {
+        yCandidates.push(roundCoord(y));
+      }
+    }
+    for (let y = dzMinY + 0.8; y <= dzMaxY - 0.7; y += 0.9) {
+      yCandidates.push(roundCoord(y));
+    }
+  }
+
+  for (const avoidDangerous of [true, false]) {
+    for (const cy of yCandidates) {
+      for (let gx = 1.2; gx <= bw - 1.2 + 1e-4; gx += 1.0) {
+        const cx = roundCoord(gx);
+        const res = validateDeploymentPlacement(state, ruleset, descriptor, {
+          unitId: unit.id,
+          x: cx,
+          y: cy,
+          rot: defaultRot,
+          useNormalFallback,
+        });
+        if (!res.ok) continue;
+
+        const fp = { center: { x: cx, y: cy }, rot: res.rot, base: unit.base };
+        if (
+          !isFootprintCleanAgainstSunkenTrenches(
+            fp,
+            res.z,
+            state.terrain,
+            trenchTag
+          )
+        ) {
+          continue;
+        }
+        if (
+          avoidDangerous &&
+          doesFootprintTouchDangerousTerrain(fp, state.terrain, dangerousTag)
+        ) {
+          continue;
+        }
+
+        const insideOwnDz = Boolean(
+          ownDz && pointInPolygon({ x: cx, y: cy }, ownDz.points)
+        );
+        if (isInfil && !insideOwnDz) {
+          const block16 = findBlockingEnemyInfiltratorExclusion16(
+            state,
+            ruleset,
+            unit,
+            { x: cx, y: cy, z: res.z, rot: res.rot },
+            (ep, cat) => (unitHasRedBrigadeGuardDog(ep, cat) ? "Guard Dog" : null)
+          );
+          if (block16) continue;
+          const block12 = findBlockingEnemyGuardianForInfiltrator(
+            state,
+            ruleset,
+            unit.side,
+            cx,
+            cy,
+            res.z,
+            unit.base
+          );
+          if (block12) continue;
+        }
+
+        return {
+          type: "deploy_unit",
+          side: unit.side,
+          unitId: unit.id,
+          x: cx,
+          y: cy,
+          z: res.z,
+          rot: res.rot,
+          useNormalFallback,
+          useMartyrdomPills: true,
+        };
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Legally auto-deploys all remaining Stage 1 (non-Infiltrators) and Stage 2 (`INFILTRATOR`)
+ * models for both sides in a single `Ctrl+Z`-undoable store dispatch.
+ * Respects `0.00"` DZ rim clamping, `16"` anti-Infiltrator bubbles (`Guard Dog` / `eq_binoculars`),
+ * `12"` Guardian exclusion, `-2"` sunken trench floor checks, and walkable terrain surface `z` snapping.
+ * When playing against a `Sparring Bot` (or `advanceToActivation: true`), also resolves Turn 1 Initiative
+ * cleanly so the match lands in Turn 1 Activation 1 (`phase === "activation"`).
+ */
+export function autoDeployRemainingMatchUnits(
+  store: EngineStore,
+  opts?: { advanceToActivation?: boolean }
+): AutoDeployRemainingResult {
+  const initialState = store.getState();
+  const cfg = initialState.matchConfig;
+  const sc = initialState.scenarioState;
+  const ruleset = store.getRuleset();
+
+  if (!cfg || !sc || sc.phase !== "deployment") {
+    return {
+      ok: false,
+      deployedCount: 0,
+      undeployedActiveCount: 0,
+      finalPhase: sc?.phase ?? "sandbox",
+      firstSide: getAwaitingSide(initialState, ruleset) ?? "south",
+      reason: "Match is not in the Deployment phase.",
+    };
+  }
+
+  const descriptor = getScenarioDescriptor(cfg.scenarioId);
+  let working = structuredClone(initialState);
+  const beforeDeployedCount = Object.keys(working.units).length;
+
+  let guard = 0;
+  while (working.scenarioState?.phase === "deployment" && guard < 96) {
+    guard += 1;
+    const awaiting = getAwaitingSide(working, ruleset);
+    if (!awaiting) break;
+
+    const decision = chooseNextMatchAction(working, awaiting, {
+      ruleset,
+      descriptor,
+    });
+    const primaryRes = applyMatchAction(
+      working,
+      decision.packet,
+      ruleset,
+      descriptor
+    );
+    if (primaryRes.ok) {
+      working = primaryRes.state;
+      continue;
+    }
+
+    // Try a thorough legal fallback candidate (respecting 16"/12" anti-Infiltrator bubbles & elevated surface Z)
+    const step = getEligibleBenchUnitsForCurrentStep(
+      working,
+      ruleset,
+      descriptor
+    );
+    const nextUnit = step?.units[0];
+    if (nextUnit) {
+      const fallbackPkt = findLegalFallbackDeployPacket(
+        working,
+        ruleset,
+        descriptor,
+        nextUnit
+      );
+      if (fallbackPkt) {
+        const fbRes = applyMatchAction(
+          working,
+          fallbackPkt,
+          ruleset,
+          descriptor
+        );
+        if (fbRes.ok) {
+          working = fbRes.state;
+          continue;
+        }
+      }
+    }
+
+    const bulkFallback = applyMatchAction(
+      working,
+      { type: "auto_deploy_remaining", side: awaiting },
+      ruleset,
+      descriptor
+    );
+    if (!bulkFallback.ok) {
+      return {
+        ok: false,
+        deployedCount: Math.max(
+          0,
+          Object.keys(working.units).length - beforeDeployedCount
+        ),
+        undeployedActiveCount:
+          working.rosters.south.profiles.length +
+          working.rosters.north.profiles.length -
+          Object.keys(working.units).length,
+        finalPhase: working.scenarioState?.phase ?? "sandbox",
+        firstSide: getAwaitingSide(working, ruleset) ?? "south",
+        reason: bulkFallback.reason,
+      };
+    }
+    working = bulkFallback.state;
+  }
+
+  snapDeployedUnitsToWalkableSurfaceZ(working, ruleset);
+
+  const hasBotSide =
+    isSideAiControlled(working, "south") || isSideAiControlled(working, "north");
+  const shouldAdvanceToActivation =
+    opts?.advanceToActivation === true ||
+    (opts?.advanceToActivation !== false && hasBotSide);
+
+  if (shouldAdvanceToActivation) {
+    let initGuard = 0;
+    while (working.scenarioState?.phase === "initiative" && initGuard < 8) {
+      initGuard += 1;
+      const awaiting = getAwaitingSide(working, ruleset) ?? "south";
+      const initDecision = chooseNextMatchAction(working, awaiting, {
+        ruleset,
+        descriptor,
+      });
+      const initRes = applyMatchAction(
+        working,
+        initDecision.packet,
+        ruleset,
+        descriptor
+      );
+      if (!initRes.ok) break;
+      working = initRes.state;
+    }
+  }
+
+  const afterDeployedCount = Object.keys(working.units).length;
+  const totalProfiles =
+    working.rosters.south.profiles.length +
+    working.rosters.north.profiles.length;
+  const undeployedActiveCount = Math.max(0, totalProfiles - afterDeployedCount);
+  const firstSide: Side =
+    getAwaitingSide(working, ruleset) ?? working.activeSide ?? "south";
+
+  store.clearCanvasPickMode();
+  store.setHoveredDeployUnitId(null);
+  store.replaceMatchState(working);
+
+  return {
+    ok: undeployedActiveCount === 0,
+    deployedCount: Math.max(0, afterDeployedCount - beforeDeployedCount),
+    undeployedActiveCount,
+    finalPhase: working.scenarioState?.phase ?? "sandbox",
+    firstSide,
+  };
 }

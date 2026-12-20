@@ -812,9 +812,38 @@ export interface XRayElevatedUnitVisualStyle {
 }
 
 /**
+ * Returns `true` when a unit at `(pos, unitZ)` is physically standing ON TOP of
+ * the elevated terrain surface at its footprint (`unitZ >= pieceTopZ - 0.05` for
+ * every elevated piece containing `pos`), rather than underneath a higher roof/overhang.
+ */
+export function isUnitStandingOnTopSurface(
+  pos: Point2D,
+  unitZ: number,
+  terrain: readonly TerrainPiece[]
+): boolean {
+  let matchedElevatedPiece = false;
+  for (const piece of terrain) {
+    if (piece.points.length < 3 || piece.tags.includes("smoke")) continue;
+    if (!pointInPolygon(pos, piece.points)) continue;
+    const pieceTopZ =
+      piece.floorZ < -1e-5
+        ? Math.max(0, piece.blockingZ)
+        : Math.max(piece.floorZ, piece.blockingZ);
+    if (pieceTopZ > 0.5 + 1e-4) {
+      matchedElevatedPiece = true;
+      if (unitZ < pieceTopZ - 0.05) {
+        return false;
+      }
+    }
+  }
+  return matchedElevatedPiece;
+}
+
+/**
  * Computes the symmetric light depth-of-field blur (`blur(0.9px)` at `+3"`, `blur(1.15px)` at `+6"`)
  * and `0.76` alpha applied to elevated units (`z > 0.5"`) while Tactical X-Ray (`Tab` / `Hold V`) is active,
- * snapping to `0px` blur / `1.0` alpha whenever actively dragged, hovered, or targeted.
+ * snapping to `0px` blur / `1.0` alpha whenever standing on top of an embankment/roof surface
+ * (`unitZ >= pieceTopZ - 0.05`) or actively dragged, hovered, or targeted.
  */
 export function computeXRayElevatedUnitVisualStyle(input: {
   xrayActive: boolean;
@@ -822,10 +851,12 @@ export function computeXRayElevatedUnitVisualStyle(input: {
   isActivelyDragged: boolean;
   isHoveredCombatTarget: boolean;
   isHoveredUnit?: boolean;
+  isStandingOnTopSurface?: boolean;
 }): XRayElevatedUnitVisualStyle {
   if (
     !input.xrayActive ||
     input.unitZ <= 0.5 + 1e-4 ||
+    input.isStandingOnTopSurface ||
     input.isActivelyDragged ||
     input.isHoveredCombatTarget ||
     input.isHoveredUnit

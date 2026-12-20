@@ -92,6 +92,7 @@ export interface BootstrappedApp {
   quickStartGuideModal: QuickStartGuideModal;
   welcomeOverlay: WelcomeOverlay;
   viewportBanner: ViewportBanner;
+  aiPreviewCache: MemoizedAiPreviewCache;
 }
 
 export function bootstrap(): BootstrappedApp {
@@ -904,6 +905,9 @@ export function bootstrap(): BootstrappedApp {
     onPanToUnit: (unitId) => panToUnit(unitId),
     onToast: (msg, tone) => showToast(msg, tone),
     onScenarioEndTurn: () => turnHud?.triggerEndTurnToMorale(),
+    onOpenLaunchpad: () => {
+      welcomeOverlay?.reopen();
+    },
   });
   syncDockMountsAndSightline();
 
@@ -1126,6 +1130,8 @@ export function bootstrap(): BootstrappedApp {
 
   benchTourBar = new BenchTourBar(canvasStageEl, store, benchTourController);
 
+  let welcomeOverlay: WelcomeOverlay | null = null;
+
   const loadProvingGroundBench = (
     benchId: string,
     opts?: { updateUrl?: boolean; isReset?: boolean; stepIndex?: number }
@@ -1136,6 +1142,7 @@ export function bootstrap(): BootstrappedApp {
       return false;
     }
 
+    aiPreviewCache.clearLastBotAction();
     benchTourUpdateUrl = opts?.updateUrl !== false;
     activeBenchId = bench.id;
     topBar?.setActiveBenchId(bench.id);
@@ -1190,6 +1197,7 @@ export function bootstrap(): BootstrappedApp {
   };
 
   const startInstantClashDemo = (opts?: { seed?: number | null }): boolean => {
+    aiPreviewCache.clearLastBotAction();
     benchTourController?.clear();
     lastTourFocusPoint = null;
     activeBenchId = null;
@@ -1228,7 +1236,7 @@ export function bootstrap(): BootstrappedApp {
     return true;
   };
 
-  const welcomeOverlay = new WelcomeOverlay(canvasStageEl, store, {
+  welcomeOverlay = new WelcomeOverlay(canvasStageEl, store, {
     onLaunchInstantClash: () => {
       startInstantClashDemo();
     },
@@ -1303,8 +1311,11 @@ export function bootstrap(): BootstrappedApp {
     .querySelector<HTMLButtonElement>("#modal-confirm-clear")!
     .addEventListener("click", () => {
       benchTourController?.clear();
+      aiPreviewCache.clearLastBotAction();
       lastTourFocusPoint = null;
+      welcomeOverlay?.dismissForSession();
       store.clearTable();
+      store.selectEntity(null);
       activeBenchId = null;
       topBar?.setActiveBenchId(null);
       syncBenchQueryParam(null);
@@ -1790,6 +1801,7 @@ export function bootstrap(): BootstrappedApp {
     quickStartGuideModal,
     welcomeOverlay,
     viewportBanner,
+    aiPreviewCache,
   };
 }
 

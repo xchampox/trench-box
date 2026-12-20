@@ -26,6 +26,7 @@ export interface ActivationRibbonCallbacks {
   onPanToUnit: (unitId: string) => void;
   onToast: (message: string, tone?: ToastTone) => void;
   onScenarioEndTurn?: () => void;
+  onOpenLaunchpad?: () => void;
 }
 
 function escapeHtml(raw: string): string {
@@ -499,12 +500,26 @@ export class ActivationRibbon {
 
     if (totalUnits === 0) {
       this.moraleOpen = false;
+      const canOpenLaunchpad =
+        Boolean(this.callbacks.onOpenLaunchpad) &&
+        state.terrain.length === 0 &&
+        !state.matchConfig;
       this.rootEl.innerHTML = `
         <div class="rib-empty-boot">
           <span class="rib-turn-pill">Turn ${state.turn} / ${state.maxTurns}</span>
           <span class="rib-boot-hint">Blank Board — Spawn or Import Warbands to track Activations &amp; Morale</span>
+          ${
+            canOpenLaunchpad
+              ? `<button type="button" id="rib-open-launchpad" class="rib-action-btn rib-launchpad-btn" title="Open the Welcome Launchpad (Instant Clash, Import Warband, Match Setup &amp; Guided Tours)">🏠 Launchpad</button>`
+              : ""
+          }
         </div>
       `;
+      this.rootEl
+        .querySelector<HTMLButtonElement>("#rib-open-launchpad")
+        ?.addEventListener("click", () => {
+          this.callbacks.onOpenLaunchpad?.();
+        });
       return;
     }
 

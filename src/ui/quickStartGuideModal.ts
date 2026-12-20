@@ -360,7 +360,7 @@ export class QuickStartGuideModal {
               <span class="qsg-inline-note">share <strong>1 move slot</strong> per activation.</span>
             </div>
             <p class="qsg-callout-tip">
-              <strong>Pro Tip:</strong> Roll Risky <span class="tb-qsg-pill tone-amber">💨 Dash</span> <strong>first</strong> if you need extra reach before declaring a <span class="tb-qsg-pill tone-crimson">Charge</span>.
+              Need extra reach before a <span class="tb-qsg-pill tone-crimson">Charge</span>? Roll Risky <span class="tb-qsg-pill tone-amber">💨 Dash</span> first — moving first consumes the move slot.
             </p>
           </article>
 
@@ -455,10 +455,10 @@ export class QuickStartGuideModal {
             </div>
             <div class="qsg-toast-samples">
               <div class="tb-qsg-toast tone-warn">
-                <strong>Orange Toast (4.5s):</strong> Normal failed roll — activation continues.
+                <strong>Orange Toast:</strong> Normal failed roll — activation continues.
               </div>
               <div class="tb-qsg-toast tone-error">
-                <strong>Red Toast (5.2s):</strong> Failed <strong>Risky</strong> roll — activation ends immediately.
+                <strong>Red Toast:</strong> Failed <strong>Risky</strong> roll — activation ends immediately.
               </div>
             </div>
           </article>

@@ -3,7 +3,6 @@ import { computeActionOdds, formatOddsPercent } from "../engine/diceOdds";
 import { isUnitNonBlocking, pointInPolygon } from "../engine/geometry";
 import {
   applyMorpheanMindDecision,
-  autoDeployRemainingUnits,
   beginMoralePhase,
   chooseFirstActivationSide,
   chooseSimultaneousMoraleOrder,
@@ -32,6 +31,7 @@ import type {
 } from "../engine/types";
 import {
   collectUnitTraitTokens,
+  autoDeployRemainingMatchUnits,
   findBlockingEnemyInfiltratorExclusion16,
   generateVerifiedBattlefield,
   getScenarioDescriptor,
@@ -264,7 +264,7 @@ export class TurnHud {
           state,
           ruleset,
           prof,
-          { x: targetPoint.x, y: targetPoint.y, z: 0, rot },
+          { x: targetPoint.x, y: targetPoint.y, z: check.z, rot },
           (ep, cat) => (unitHasRedBrigadeGuardDog(ep, cat) ? "Guard Dog" : null)
         );
         if (block16) {
@@ -280,7 +280,7 @@ export class TurnHud {
           prof.side,
           targetPoint.x,
           targetPoint.y,
-          0,
+          check.z,
           prof.base
         );
         if (block12) {
@@ -555,7 +555,7 @@ export class TurnHud {
               state,
               ruleset,
               unit,
-              { x: gx, y: cy, z: 0, rot: res.rot },
+              { x: gx, y: cy, z: res.z, rot: res.rot },
               (ep, cat) => (unitHasRedBrigadeGuardDog(ep, cat) ? "Guard Dog" : null)
             ) ||
               findBlockingEnemyGuardianForInfiltrator(
@@ -564,7 +564,7 @@ export class TurnHud {
                 unit.side,
                 gx,
                 cy,
-                0,
+                res.z,
                 unit.base
               ))
           ) {
@@ -786,9 +786,9 @@ export class TurnHud {
             )}</strong> chooses Deployment Zone!`;
 
       const southCtrlLabel =
-        getSideController(state, "south") === "ai" ? "🤖 AI" : "👤 Human";
+        getSideController(state, "south") === "ai" ? "🤖 Bot" : "👤 Human";
       const northCtrlLabel =
-        getSideController(state, "north") === "ai" ? "🤖 AI" : "👤 Human";
+        getSideController(state, "north") === "ai" ? "🤖 Bot" : "👤 Human";
 
       return `
         <div class="thud-phase-drawer">
@@ -846,7 +846,7 @@ export class TurnHud {
       const activeDzBadge =
         dep.nextSide === "south" ? "▼ SOUTH DZ" : "▲ NORTH DZ";
       const activeCtrlLabel =
-        getSideController(state, dep.nextSide) === "ai" ? "🤖 AI" : "👤 Human";
+        getSideController(state, dep.nextSide) === "ai" ? "🤖 Bot" : "👤 Human";
       const bandLabel = `+${dep.infiltratorBandInches.toFixed(0)}" DZ`;
 
       const waveBadge =
@@ -892,18 +892,18 @@ export class TurnHud {
           const isLockedOther = !isLockedInfil && !eligibleIds.has(u.id);
           const isLocked = isLockedInfil || isLockedOther;
           const infilTagHtml = cls.isInfiltrator
-            ? `<span class="thud-infil-badge">${
-                isLockedInfil ? "🔒 " : "🥷 "
-              }INFILTRATOR (${
-                dep.infiltratorMode === "special" && dep.wave === "infiltrator"
-                  ? '≥8" / ' + bandLabel
-                  : bandLabel
-              })</span>`
+            ? isLockedInfil
+              ? `<span class="thud-infil-badge is-locked">🔒 Stage 2 (Infiltrator)</span>`
+              : `<span class="thud-infil-badge">🥷 INFILTRATOR (${
+                  dep.infiltratorMode === "special" && dep.wave === "infiltrator"
+                    ? '≥8" / ' + bandLabel
+                    : bandLabel
+                })</span>`
             : "";
           const isArmed = !isLocked && activePickUnitId === u.id;
           const isSelected = selectedUnitId === u.id;
           const tipText = isLockedInfil
-            ? "Deploys after all non-Infiltrator models"
+            ? "INFILTRATOR deploys in Stage 2 after all non-Infiltrators are placed"
             : isLockedOther
             ? "Insomniac model must deploy first"
             : `Click to inspect & arm [${u.code}] ${u.name}${
@@ -919,6 +919,7 @@ export class TurnHud {
           } ${cls.isInfiltrator ? "is-infiltrator" : ""} ${
             isLocked ? "is-locked-infil" : ""
           }"
+              ${isLockedInfil ? 'data-infil-locked="stage2"' : ""}
               ${isLocked ? "disabled" : `data-thud-arm-deploy="${escapeHtml(u.id)}"`}
               title="${escapeHtml(tipText)}"
               data-hud-tip="${escapeHtml(tipText)}"
@@ -953,7 +954,7 @@ export class TurnHud {
                 isSideAiControlled(state, "south") ||
                 isSideAiControlled(state, "north")
                   ? `
-                    <button type="button" id="thud-autodeploy-bot" class="action-btn primary-btn compact-btn" data-hud-tip="Automatically step through AI Bot deployment placements so Turn 1 starts without manual taps">
+                    <button type="button" id="thud-autodeploy-bot" class="action-btn primary-btn compact-btn" data-hud-tip="Automatically step through Sparring Bot deployment placements so Turn 1 starts without manual taps">
                       🤖 Auto-Deploy Bot
                     </button>
                   `
@@ -1445,7 +1446,7 @@ export class TurnHud {
 
         <div class="thud-score-cluster">
           <span class="thud-side-score side-south" data-hud-tip="▼ SOUTH DZ (${
-            southCtrl === "ai" ? "AI Bot" : "Human"
+            southCtrl === "ai" ? "Sparring Bot" : "Human"
           }): ${state.vp.south} Objective VP + ${
       state.deedsVp.south
     } Glorious Deeds VP">
@@ -1455,15 +1456,15 @@ export class TurnHud {
               class="thud-ctrl-pill ${southCtrl === "ai" ? "is-ai" : ""}"
               data-thud-toggle-ctrl="south"
               data-hud-tip="South DZ Controller: ${
-                southCtrl === "ai" ? "AI Bot" : "Human"
+                southCtrl === "ai" ? "Sparring Bot" : "Human"
               } (click to switch mid-match)"
-            >${southCtrl === "ai" ? "🤖 AI" : "👤 Human"}</button>
+            >${southCtrl === "ai" ? "🤖 Bot" : "👤 Human"}</button>
             ${escapeHtml(state.rosters.south.name)}: <strong>${southTotalVp} VP</strong>
             ${southShaken ? `<em class="thud-shaken-tag">SHAKEN</em>` : ""}
           </span>
           <div class="thud-obj-pips" aria-label="5 Scenario Objectives">${objPipsHtml}</div>
           <span class="thud-side-score side-north" data-hud-tip="▲ NORTH DZ (${
-            northCtrl === "ai" ? "AI Bot" : "Human"
+            northCtrl === "ai" ? "Sparring Bot" : "Human"
           }): ${state.vp.north} Objective VP + ${
       state.deedsVp.north
     } Glorious Deeds VP">
@@ -1473,9 +1474,9 @@ export class TurnHud {
               class="thud-ctrl-pill ${northCtrl === "ai" ? "is-ai" : ""}"
               data-thud-toggle-ctrl="north"
               data-hud-tip="North DZ Controller: ${
-                northCtrl === "ai" ? "AI Bot" : "Human"
+                northCtrl === "ai" ? "Sparring Bot" : "Human"
               } (click to switch mid-match)"
-            >${northCtrl === "ai" ? "🤖 AI" : "👤 Human"}</button>
+            >${northCtrl === "ai" ? "🤖 Bot" : "👤 Human"}</button>
             ${escapeHtml(state.rosters.north.name)}: <strong>${northTotalVp} VP</strong>
             ${northShaken ? `<em class="thud-shaken-tag">SHAKEN</em>` : ""}
           </span>
@@ -1577,7 +1578,7 @@ export class TurnHud {
       .querySelector<HTMLButtonElement>("#thud-end-turn")
       ?.addEventListener("click", () => this.triggerEndTurnToMorale());
 
-    // Quick mid-match Human <-> AI Bot controller toggles
+    // Quick mid-match Human <-> Sparring Bot controller toggles
     this.rootEl
       .querySelectorAll<HTMLButtonElement>("[data-thud-toggle-ctrl]")
       .forEach((btn) => {
@@ -1589,7 +1590,7 @@ export class TurnHud {
           this.store.setSideController(side, next);
           this.callbacks.onToast(
             `${state.rosters[side].name} switched to ${
-              next === "ai" ? "🤖 AI Sparring Bot" : "👤 Human Control"
+              next === "ai" ? "🤖 Sparring Bot" : "👤 Human Control"
             }.`,
             "info"
           );
@@ -1902,42 +1903,22 @@ export class TurnHud {
     this.rootEl
       .querySelector<HTMLButtonElement>("#thud-autodeploy-all")
       ?.addEventListener("click", () => {
-        this.store.clearCanvasPickMode();
-        let placedCount = 0;
-        this.store.applyMatchStateMutation((draft) => {
-          const placedIds = autoDeployRemainingUnits(
-            draft,
-            ruleset,
-            descriptor
+        const res = autoDeployRemainingMatchUnits(this.store);
+        if (!res.ok) {
+          this.callbacks.onToast(
+            res.reason ?? "Auto-Deploy Remaining could not place all models.",
+            "error"
           );
-          placedCount = placedIds.length;
-          for (const pid of placedIds) {
-            const du = draft.units[pid];
-            const dp =
-              draft.rosters.south.profiles.find((u) => u.id === pid) ??
-              draft.rosters.north.profiles.find((u) => u.id === pid);
-            if (du && dp) {
-              if (unitCarriesHolySmoke(dp, ruleset.catalog) && !du.flags.includes("holy_smoke")) {
-                du.flags = [...du.flags, "holy_smoke"];
-              }
-              if (
-                unitCarriesHolyWaterOfLalibela(dp, ruleset.catalog) &&
-                !du.flags.includes("holy_water_lalibela")
-              ) {
-                du.flags = [...du.flags, "holy_water_lalibela"];
-              }
-            }
-          }
-          draft.actionLog = [
-            ...(draft.actionLog ?? []),
-            {
-              type: "auto_deploy_remaining",
-              side: draft.scenarioState?.deployment?.nextSide ?? "south",
-            },
-          ];
-        });
+          return;
+        }
+        const phaseTail =
+          res.finalPhase === "activation"
+            ? " — Turn 1 Activation 1!"
+            : " — Turn 1 Initiative Phase!";
         this.callbacks.onToast(
-          `Auto-deployed ${placedCount} remaining models — Turn 1 Initiative Phase!`,
+          `Auto-deployed ${res.deployedCount} remaining model${
+            res.deployedCount === 1 ? "" : "s"
+          }${phaseTail} (Ctrl+Z to undo)`,
           "success"
         );
       });

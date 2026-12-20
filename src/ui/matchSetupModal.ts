@@ -941,7 +941,7 @@ export class MatchSetupModal {
             }" data-msm-ctrl="${side}:human" title="Human player controls ${dzBadge}">👤 Human</button>
             <button type="button" class="seg-btn ${
               ctrl === "ai" ? "active" : ""
-            }" data-msm-ctrl="${side}:ai" title="Sparring AI Bot controls ${dzBadge}">🤖 AI Bot</button>
+            }" data-msm-ctrl="${side}:ai" title="Sparring Bot controls ${dzBadge}">🤖 Bot</button>
           </div>
         </div>
         <select id="msm-force-sel-${side}" class="field-input compact-select" data-msm-force-sel="${side}">

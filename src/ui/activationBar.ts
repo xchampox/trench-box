@@ -8,7 +8,7 @@ import {
 } from "../engine/dice";
 import { computeActionOdds, formatOddsPercent } from "../engine/diceOdds";
 import { isUnitNonBlocking } from "../engine/geometry";
-import { isUnitLockedByMorpheanMind } from "../engine/matchLoop";
+import { getAwaitingSide, isUnitLockedByMorpheanMind } from "../engine/matchLoop";
 import { evaluateStagedMoveGhost } from "../engine/stagedMove";
 import type { EngineStore } from "../engine/state";
 import type {
@@ -26,6 +26,7 @@ import type {
 } from "../engine/types";
 import {
   applyMatchAction,
+  autoDeployRemainingMatchUnits,
   buildLeftHandPathOverlaySpec,
   canAutoStageRetreatForEngagedUnit,
   canCastDistinctSpell,
@@ -404,6 +405,12 @@ export function evaluateStartingDownStandUpBlock(
   };
 }
 
+export const CHARGE_AFTER_MOVE_UNDO_HINT =
+  "Move slot used — press Ctrl+Z to undo Move, then roll Dash / Charge";
+
+export const REFEREE_OVERRIDE_TOOLTIP =
+  "Tabletop hand-of-God (Ctrl+Z safe): Unlock action lockouts, unactivated drags, and movement caps";
+
 export interface ActivationBarCallbacks {
   onToast: (message: string, tone?: ToastTone) => void;
   onPanToUnit: (unitId: string) => void;
@@ -414,6 +421,7 @@ export interface ActivationBarCallbacks {
   aiPreviewCache?: MemoizedAiPreviewCache;
   onConfirmBotAction?: () => void;
   onAutoDeployBot?: () => void;
+  onAutoDeployRemaining?: () => void;
   onConfirmStagedMove?: () => boolean;
   onCancelStagedMove?: () => boolean;
   onApplyReactionPacket?: (packet: MatchActionPacket) => void;
@@ -1171,6 +1179,188 @@ export class ActivationBar {
     );
   }
 
+  private triggerAutoDeployRemaining(): void {
+    if (this.callbacks.onAutoDeployRemaining) {
+      this.callbacks.onAutoDeployRemaining();
+      return;
+    }
+    const res = autoDeployRemainingMatchUnits(this.store);
+    if (!res.ok) {
+      this.callbacks.onToast(
+        res.reason ?? "Auto-Deploy Remaining could not place all models.",
+        "error"
+      );
+      return;
+    }
+    const tail =
+      res.finalPhase === "activation"
+        ? " — Turn 1 Activation 1!"
+        : " — Turn 1 Initiative Phase!";
+    this.callbacks.onToast(
+      `Auto-deployed ${res.deployedCount} remaining model${
+        res.deployedCount === 1 ? "" : "s"
+      }${tail} (Ctrl+Z to undo)`,
+      "success"
+    );
+  }
+
+  private renderLastBotActionPillHtml(): string {
+    const rec = this.callbacks.aiPreviewCache?.getLastBotAction(this.store) ?? null;
+    if (!rec) return "";
+    const detailText =
+      rec.unitCode && rec.summaryText.startsWith(`[${rec.unitCode}]`)
+        ? rec.summaryText.slice(`[${rec.unitCode}]`.length).trim()
+        : rec.summaryText;
+    const codeChipHtml =
+      rec.unitId && rec.unitCode
+        ? `<button type="button" class="bot-last-action-code" data-bot-last-unit="${escapeHtml(
+            rec.unitId
+          )}" title="Inspect &amp; center camera on [${escapeHtml(
+            rec.unitCode
+          )}] ${escapeHtml(rec.unitName ?? "")}">[${escapeHtml(
+            rec.unitCode
+          )}]</button>`
+        : "";
+    return `
+      <div id="bot-last-action-pill" class="bot-last-action-pill side-${rec.side}" role="status" aria-live="polite">
+        <div class="bot-last-action-main">
+          <span class="bot-last-action-tag">🤖 Bot:</span>
+          ${codeChipHtml}
+          <span class="bot-last-action-text">${escapeHtml(detailText)}</span>
+        </div>
+        <button type="button" id="bot-last-action-dismiss" class="mini-btn bot-last-action-dismiss" title="Dismiss last Bot action summary">✕</button>
+      </div>
+    `;
+  }
+
+  private bindLastBotActionEvents(): void {
+    this.rootEl
+      .querySelector<HTMLButtonElement>("[data-bot-last-unit]")
+      ?.addEventListener("click", (e) => {
+        const uid = (e.currentTarget as HTMLButtonElement).dataset.botLastUnit;
+        if (!uid) return;
+        this.store.clearCombatTargeting();
+        this.store.dismissUnpinnedLoS();
+        this.store.selectUnit(uid, { forceFocus: true });
+        this.callbacks.onPanToUnit(uid);
+      });
+
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#bot-last-action-dismiss")
+      ?.addEventListener("click", () => {
+        this.callbacks.aiPreviewCache?.dismissLastBotAction();
+        this.render();
+      });
+  }
+
+  private listReadyUnitsForSide(side: Side): UnitProfile[] {
+    const state = this.store.getState();
+    const ruleset = this.store.getRuleset();
+    const ready: UnitProfile[] = [];
+    const deferred: UnitProfile[] = [];
+    for (const p of state.rosters[side].profiles) {
+      const u = state.units[p.id];
+      if (!u || isUnitNonBlocking(u, ruleset.statusFlags)) continue;
+      if (u.flags.includes("activated")) continue;
+      if (u.flags.includes("deferred")) deferred.push(p);
+      else ready.push(p);
+    }
+    return [...ready, ...deferred];
+  }
+
+  private renderHumanTurnPromptBar(awaitingSide: Side): void {
+    const state = this.store.getState();
+    const sideLabel = awaitingSide === "south" ? "South" : "North";
+    const rosterName = state.rosters[awaitingSide].name;
+    const candidates = this.listReadyUnitsForSide(awaitingSide);
+    const lastBotHtml = this.renderLastBotActionPillHtml();
+
+    this.rootEl.innerHTML = `
+      ${lastBotHtml}
+      <div id="act-human-turn-prompt" class="activation-bar human-turn-prompt-bar side-${awaitingSide}">
+        <div class="human-turn-prompt-copy">
+          <span class="human-turn-prompt-badge">⚔ YOUR ACTIVATION (${escapeHtml(
+            sideLabel
+          )} • ${escapeHtml(rosterName)})</span>
+          <span>— Select a ready unit on the board or ribbon</span>
+        </div>
+        <div class="human-turn-prompt-actions">
+          <button
+            type="button"
+            id="act-human-next-ready"
+            class="action-btn primary-btn compact-btn"
+            ${candidates.length === 0 ? "disabled" : ""}
+            title="Select &amp; center camera on your next ready model"
+          >
+            Next Ready ⏭
+          </button>
+        </div>
+      </div>
+    `;
+
+    this.bindLastBotActionEvents();
+
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#act-human-next-ready")
+      ?.addEventListener("click", () => {
+        const next = this.listReadyUnitsForSide(awaitingSide)[0];
+        if (!next) return;
+        this.store.clearCombatTargeting();
+        this.store.dismissUnpinnedLoS();
+        this.store.selectUnit(next.id, { forceFocus: true });
+        this.callbacks.onPanToUnit(next.id);
+      });
+  }
+
+  private renderHumanDeploymentPromptBar(awaitingSide: Side): void {
+    const state = this.store.getState();
+    const overrideOn = this.store.getRefereeOverride();
+    const rosterName = state.rosters[awaitingSide].name;
+    const wave = state.scenarioState?.deployment?.wave ?? "standard";
+    const waveHint =
+      wave === "infiltrator"
+        ? "Stage 2 (INFILTRATORS) — pick a chip in the Left HUD or click Auto-Deploy"
+        : "Deployment Phase — pick a unit chip in the Left HUD or click Auto-Deploy";
+
+    this.rootEl.innerHTML = `
+      <div id="act-human-deploy-prompt" class="activation-bar idle-bar side-${awaitingSide}">
+        <div class="act-unit-summary">
+          <strong class="act-unit-name">${escapeHtml(rosterName)}</strong>
+          <span class="act-deploy-guard-hint">${escapeHtml(waveHint)}</span>
+        </div>
+        <div class="act-idle-controls">
+          <button
+            type="button"
+            id="act-deploy-autodeploy-all"
+            class="action-btn brass-btn compact-btn"
+            title="Legally auto-deploy all remaining Stage 1 &amp; Stage 2 models (Ctrl+Z undoable)"
+          >
+            ⚡ Auto-Deploy Remaining
+          </button>
+          <button
+            type="button"
+            id="act-idle-override"
+            class="act-btn act-override-btn ${overrideOn ? "active" : ""}"
+            title="${escapeHtml(REFEREE_OVERRIDE_TOOLTIP)}"
+            data-hud-tip="${escapeHtml(REFEREE_OVERRIDE_TOOLTIP)}"
+          >
+            ${overrideOn ? "🔓 Override: ON" : "🔒 Override"}
+          </button>
+        </div>
+      </div>
+    `;
+
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#act-deploy-autodeploy-all")
+      ?.addEventListener("click", () => this.triggerAutoDeployRemaining());
+
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#act-idle-override")
+      ?.addEventListener("click", () => {
+        this.store.toggleRefereeOverride();
+      });
+  }
+
   private renderIdleSelectedBar(profile: UnitProfile): void {
     const state = this.store.getState();
     const ruleset = this.store.getRuleset();
@@ -1332,7 +1522,10 @@ export class ActivationBar {
       `
       : "";
 
+    const lastBotHtml = this.renderLastBotActionPillHtml();
+
     this.rootEl.innerHTML = `
+      ${lastBotHtml}
       <div class="activation-bar idle-bar side-${profile.side}">
         <div class="act-unit-summary">
           <button
@@ -1367,9 +1560,18 @@ export class ActivationBar {
                 )}</span>
                 <button
                   type="button"
+                  id="act-deploy-autodeploy-all"
+                  class="action-btn brass-btn compact-btn"
+                  title="Legally auto-deploy all remaining Stage 1 &amp; Stage 2 models (Ctrl+Z undoable)"
+                >
+                  ⚡ Auto-Deploy Remaining
+                </button>
+                <button
+                  type="button"
                   id="act-idle-override"
                   class="act-btn act-override-btn ${overrideOn ? "active" : ""}"
-                  title="Referee Override: Allow dragging unactivated models and unlock movement/action caps"
+                  title="${escapeHtml(REFEREE_OVERRIDE_TOOLTIP)}"
+                  data-hud-tip="${escapeHtml(REFEREE_OVERRIDE_TOOLTIP)}"
                 >
                   ${overrideOn ? "🔓 Override: ON" : "🔒 Override"}
                 </button>
@@ -1410,7 +1612,8 @@ export class ActivationBar {
                   type="button"
                   id="act-idle-override"
                   class="act-btn act-override-btn ${overrideOn ? "active" : ""}"
-                  title="Referee Override: Allow dragging unactivated models and unlock movement/action caps"
+                  title="${escapeHtml(REFEREE_OVERRIDE_TOOLTIP)}"
+                  data-hud-tip="${escapeHtml(REFEREE_OVERRIDE_TOOLTIP)}"
                 >
                   ${overrideOn ? "🔓 Override: ON" : "🔒 Override"}
                 </button>
@@ -1441,6 +1644,12 @@ export class ActivationBar {
         </div>
       </div>
     `;
+
+    this.bindLastBotActionEvents();
+
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#act-deploy-autodeploy-all")
+      ?.addEventListener("click", () => this.triggerAutoDeployRemaining());
 
     this.rootEl
       .querySelector<HTMLSelectElement>("#act-fireteam-select")
@@ -2786,6 +2995,19 @@ export class ActivationBar {
       ? "Resolve or cancel pending Retreat Free Strikes first."
       : null;
 
+    const chargeDisabledAfterMove = Boolean(
+      !econ.chargeStatus.enabled &&
+        !pendingSpecialGateReason &&
+        act.movementSlot === "move"
+    );
+    if (chargeDisabledAfterMove) {
+      stripParts.push(
+        `<span class="act-charge-undo-hint" id="act-charge-undo-hint" title="${escapeHtml(
+          CHARGE_AFTER_MOVE_UNDO_HINT
+        )}">↶ Move slot used — press <kbd>Ctrl+Z</kbd> to undo Move, then roll Dash / Charge</span>`
+      );
+    }
+
     const lhpBtnHtml = lhpAvail.hasSpell
       ? `
         <button
@@ -2914,7 +3136,10 @@ export class ActivationBar {
       `
         : "";
 
+    const lastBotHtml = this.renderLastBotActionPillHtml();
+
     this.rootEl.innerHTML = `
+      ${lastBotHtml}
       ${subPopoverHtml}
       <div class="activation-bar active-bar side-${profile.side}">
         ${
@@ -2975,9 +3200,16 @@ export class ActivationBar {
               ${!econ.chargeStatus.enabled || Boolean(pendingSpecialGateReason) ? "disabled" : ""}
               title="${escapeHtml(
                 pendingSpecialGateReason ??
-                  econ.chargeStatus.reason ??
-                  `Declare Charge (${econ.chargeSpec.label})`
+                  (chargeDisabledAfterMove
+                    ? CHARGE_AFTER_MOVE_UNDO_HINT
+                    : econ.chargeStatus.reason ??
+                      `Declare Charge (${econ.chargeSpec.label})`)
               )}"
+              ${
+                chargeDisabledAfterMove
+                  ? `data-hud-tip="${escapeHtml(CHARGE_AFTER_MOVE_UNDO_HINT)}"`
+                  : ""
+              }
             >
               ⚔ Charge${
                 act.movementSlot === "charge" ? ` ${remMove}"` : ""
@@ -3098,7 +3330,8 @@ export class ActivationBar {
             class="act-btn act-override-btn ${
               this.store.getRefereeOverride() ? "active" : ""
             }"
-            title="Referee Override: Unlock all action lockouts, unactivated drag locks &amp; movement caps for niche relics/scenarios"
+            title="${escapeHtml(REFEREE_OVERRIDE_TOOLTIP)}"
+            data-hud-tip="${escapeHtml(REFEREE_OVERRIDE_TOOLTIP)}"
           >
             ${
               this.store.getRefereeOverride()
@@ -3137,6 +3370,7 @@ export class ActivationBar {
       });
     }
 
+    this.bindLastBotActionEvents();
     this.bindActiveEvents(profile);
   }
 
@@ -4526,7 +4760,7 @@ export class ActivationBar {
             <div class="bot-preview-meta">
               <span class="bot-side-pill side-${prompt.awaitingSide}">🤖 ${escapeHtml(
         sideName
-      )} AI Reaction</span>
+      )} Bot Reaction</span>
               <strong class="bot-preview-headline">${escapeHtml(
                 prompt.title
               )}</strong>
@@ -4656,7 +4890,7 @@ export class ActivationBar {
           <div class="bot-preview-meta">
             <span class="bot-side-pill side-${preview.awaitingSide}">🤖 ${escapeHtml(
       sideName
-    )} AI</span>
+    )} Bot</span>
             <strong class="bot-preview-headline">${escapeHtml(
               preview.headline
             )}</strong>
@@ -4665,13 +4899,13 @@ export class ActivationBar {
             )}">${escapeHtml(preview.decision.reason)}</span>
           </div>
           <div class="bot-preview-actions">
-            <button type="button" id="bot-confirm-action" class="action-btn primary-btn compact-btn" title="Commit this previewed AI action (Shortcut: Space, Undoable with Ctrl+Z)">
+            <button type="button" id="bot-confirm-action" class="action-btn primary-btn compact-btn" title="Commit this previewed Bot action (Shortcut: Space, Undoable with Ctrl+Z)">
               ✓ Confirm Bot Action (Space)
             </button>
             ${
               isDeployPhase
                 ? `
-                  <button type="button" id="bot-autodeploy-btn" class="action-btn brass-btn compact-btn" title="Auto-step remaining AI deployment placements into Turn 1">
+                  <button type="button" id="bot-autodeploy-btn" class="action-btn brass-btn compact-btn" title="Auto-step remaining Bot deployment placements into Turn 1">
                     ⚡ Auto-Deploy Bot
                   </button>
                 `
@@ -4680,7 +4914,7 @@ export class ActivationBar {
             ${
               preview.overlay.actorUnitId
                 ? `
-                  <button type="button" id="bot-focus-unit" class="action-btn secondary-btn compact-btn" title="Center camera on acting AI model">
+                  <button type="button" id="bot-focus-unit" class="action-btn secondary-btn compact-btn" title="Center camera on acting Bot model">
                     🎯 Focus
                   </button>
                 `
@@ -4732,7 +4966,7 @@ export class ActivationBar {
     const ruleset = this.store.getRuleset();
     const aiPreview = this.callbacks.aiPreviewCache?.getPreview(this.store) ?? null;
 
-    // Priority 1: Pending reaction prompt (Human explicit choice OR AI preview + manual override)
+    // Priority 1: Pending reaction prompt (Human explicit choice OR Bot preview + manual override)
     // Post-roll `special_action_choice` and interactive `retreat_free_strike` render inline inside `CombatPanel`
     // while `renderActiveUnitBar` below stays visible with all other actions & End Activation gated.
     if (
@@ -4749,7 +4983,7 @@ export class ActivationBar {
       }
     }
 
-    // Priority 2: Active match waiting on an AI-controlled side (preview-first with Confirm (Space))
+    // Priority 2: Active match waiting on a Bot-controlled side (preview-first with Confirm (Space))
     if (aiPreview) {
       this.rootEl.classList.remove("hidden");
       this.container.classList.add("has-activation-bar");
@@ -4780,8 +5014,37 @@ export class ActivationBar {
     }
 
     const sel = this.store.getSelection();
+    const awaitingSide = state.matchConfig
+      ? getAwaitingSide(state, ruleset)
+      : null;
+    const isHumanAwaiting = Boolean(
+      awaitingSide && !isSideAiControlled(state, awaitingSide)
+    );
+
     if (!sel || sel.kind !== "unit") {
       this.resetTransientForUnit(null);
+      if (
+        state.matchConfig &&
+        state.scenarioState?.phase === "activation" &&
+        awaitingSide &&
+        isHumanAwaiting
+      ) {
+        this.rootEl.classList.remove("hidden");
+        this.container.classList.add("has-activation-bar");
+        this.renderHumanTurnPromptBar(awaitingSide);
+        return;
+      }
+      if (
+        state.matchConfig &&
+        state.scenarioState?.phase === "deployment" &&
+        awaitingSide &&
+        isHumanAwaiting
+      ) {
+        this.rootEl.classList.remove("hidden");
+        this.container.classList.add("has-activation-bar");
+        this.renderHumanDeploymentPromptBar(awaitingSide);
+        return;
+      }
       this.rootEl.classList.add("hidden");
       this.rootEl.innerHTML = "";
       this.container.classList.remove("has-activation-bar");
@@ -4792,6 +5055,28 @@ export class ActivationBar {
     const u = state.units[sel.id];
     if (!profile || !u || isUnitNonBlocking(u, ruleset.statusFlags)) {
       this.resetTransientForUnit(null);
+      if (
+        state.matchConfig &&
+        state.scenarioState?.phase === "activation" &&
+        awaitingSide &&
+        isHumanAwaiting
+      ) {
+        this.rootEl.classList.remove("hidden");
+        this.container.classList.add("has-activation-bar");
+        this.renderHumanTurnPromptBar(awaitingSide);
+        return;
+      }
+      if (
+        state.matchConfig &&
+        state.scenarioState?.phase === "deployment" &&
+        awaitingSide &&
+        isHumanAwaiting
+      ) {
+        this.rootEl.classList.remove("hidden");
+        this.container.classList.add("has-activation-bar");
+        this.renderHumanDeploymentPromptBar(awaitingSide);
+        return;
+      }
       this.rootEl.classList.add("hidden");
       this.rootEl.innerHTML = "";
       this.container.classList.remove("has-activation-bar");

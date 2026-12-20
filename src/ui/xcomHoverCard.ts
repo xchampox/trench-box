@@ -885,6 +885,9 @@ export class XcomHoverCard {
               .join("")}
           </div>
           <div class="xcom-deck-nav">
+            <span class="xcom-cycle-stack-pill" data-xcom-cycle-stack-pill>[ / ] Cycle Stack (${
+              activeIdx + 1
+            }/${affectedTargets.length})</span>
             <span class="xcom-deck-counter" data-xcom-deck-counter>${
               activeIdx + 1
             }/${affectedTargets.length}</span>

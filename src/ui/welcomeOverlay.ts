@@ -1,3 +1,4 @@
+import { getTerrainFloorAtPoint, roundCoord } from "../engine/geometry";
 import { getAwaitingSide, initializeScenarioMatch } from "../engine/matchLoop";
 import { createBlankMatchState, type EngineStore } from "../engine/state";
 import type { MatchPhase, MatchState, Side } from "../engine/types";
@@ -34,6 +35,32 @@ export interface WelcomeLaunchCardSpec {
   tone: "gold" | "teal" | "slate" | "violet";
 }
 
+export interface ProvingGroundBenchSummary {
+  benchCount: number;
+  stepCount: number;
+  title: string;
+  subtitle: string;
+  badge: string;
+}
+
+export function formatProvingGroundBenchSummary(
+  benches: ReadonlyArray<{ tourSteps: readonly unknown[] }> = PROVING_GROUND_BENCHES
+): ProvingGroundBenchSummary {
+  const benchCount = benches.length;
+  const stepCount = benches.reduce((sum, bench) => sum + bench.tourSteps.length, 0);
+  const benchWord = benchCount === 1 ? "Bench" : "Benches";
+  const stepWord = stepCount === 1 ? "Step" : "Steps";
+  return {
+    benchCount,
+    stepCount,
+    title: `🧪 Guided Mechanics Tours (${benchCount} ${benchWord})`,
+    subtitle: `Step through ${stepCount} interactive 2-beat rules demos covering 2.5D movement, spells, retreats, and faction kits.`,
+    badge: `${benchCount} ${benchWord} • ${stepCount} ${stepWord}`,
+  };
+}
+
+const DYNAMIC_BENCH_SUMMARY = formatProvingGroundBenchSummary(PROVING_GROUND_BENCHES);
+
 export const WELCOME_LAUNCH_CARDS: readonly WelcomeLaunchCardSpec[] = [
   {
     id: "instant_clash",
@@ -61,10 +88,9 @@ export const WELCOME_LAUNCH_CARDS: readonly WelcomeLaunchCardSpec[] = [
   },
   {
     id: "bench_picker",
-    title: "🧪 Guided Mechanics Tours (5 Benches)",
-    subtitle:
-      "Step through 57 interactive 2-beat rules demos covering 2.5D movement, spells, retreats, and faction kits.",
-    badge: "5 Benches • 57 Steps",
+    title: DYNAMIC_BENCH_SUMMARY.title,
+    subtitle: DYNAMIC_BENCH_SUMMARY.subtitle,
+    badge: DYNAMIC_BENCH_SUMMARY.badge,
     tone: "violet",
   },
 ];
@@ -311,6 +337,17 @@ export function launchInstantClashDemo(
     working = fallback.state;
   }
 
+  // Ensure every auto-deployed unit rests on the true walkable terrain surface elevation Z at (x, y)
+  const impassableTag = ruleset.movement.impassableTag || "impassable";
+  for (const unit of Object.values(working.units)) {
+    const surfaceZ = roundCoord(
+      getTerrainFloorAtPoint({ x: unit.x, y: unit.y }, working.terrain, impassableTag)
+    );
+    if (Math.abs(unit.z - surfaceZ) > 1e-3) {
+      unit.z = surfaceZ;
+    }
+  }
+
   // Resolve Turn 1 Initiative straight into Turn 1 Activation 1 (`phase === "activation"`)
   let initGuard = 0;
   while (working.scenarioState?.phase === "initiative" && initGuard < 8) {
@@ -540,6 +577,11 @@ export class WelcomeOverlay {
     this.syncVisibility();
   }
 
+  reopen(): void {
+    this.dismissedForSession = false;
+    this.syncVisibility();
+  }
+
   setDeferredInstallPrompt(promptEvent: BeforeInstallPromptEventLike | null): void {
     this.deferredInstallPrompt = promptEvent;
     this.syncInstallButton();
@@ -576,23 +618,22 @@ export class WelcomeOverlay {
     this.installBtn.classList.toggle("is-available", hasPrompt);
     this.installBtn.title = hasPrompt
       ? "Install Trench Box as a local Desktop App"
-      : "Desktop App (PWA coming in v0.1 launch)";
+      : "PWA install coming in v0.1 launch";
     this.installHintEl.textContent = hasPrompt
-      ? "Ready to install"
-      : "Desktop App (PWA coming in v0.1 launch)";
+      ? "Ready"
+      : "PWA coming soon";
   }
 
   private buildMarkup(): string {
-    const totalTourSteps = PROVING_GROUND_BENCHES.reduce(
-      (sum, bench) => sum + bench.tourSteps.length,
-      0
-    );
+    const benchSummary = formatProvingGroundBenchSummary(PROVING_GROUND_BENCHES);
 
     const cardsHtml = WELCOME_LAUNCH_CARDS.map((card) => {
+      const titleText =
+        card.id === "bench_picker" ? benchSummary.title : card.title;
+      const subtitleText =
+        card.id === "bench_picker" ? benchSummary.subtitle : card.subtitle;
       const badgeText =
-        card.id === "bench_picker"
-          ? `${PROVING_GROUND_BENCHES.length} Benches • ${totalTourSteps} Steps`
-          : card.badge;
+        card.id === "bench_picker" ? benchSummary.badge : card.badge;
       const ariaExtra =
         card.id === "bench_picker"
           ? ' aria-expanded="false" aria-controls="wo-bench-picker"'
@@ -604,10 +645,10 @@ export class WelcomeOverlay {
           data-wo-action="${card.id}"${ariaExtra}
         >
           <div class="wo-launch-head">
-            <span class="wo-launch-title">${escapeHtml(card.title)}</span>
+            <span class="wo-launch-title">${escapeHtml(titleText)}</span>
             <span class="wo-launch-badge">${escapeHtml(badgeText)}</span>
           </div>
-          <span class="wo-launch-sub">${escapeHtml(card.subtitle)}</span>
+          <span class="wo-launch-sub">${escapeHtml(subtitleText)}</span>
         </button>
       `;
     }).join("");
@@ -654,7 +695,7 @@ export class WelcomeOverlay {
           <div id="wo-bench-picker" class="wo-bench-picker hidden" role="region" aria-label="Proving Ground Mechanics Tours">
             <div class="wo-bench-picker-head">
               <strong>🧪 Proving Grounds — Select a Guided Tour</strong>
-              <span class="wo-bench-total-pill">${totalTourSteps} total steps</span>
+              <span class="wo-bench-total-pill">${benchSummary.stepCount} total steps</span>
             </div>
             <div class="wo-bench-list">
               ${benchRowsHtml}
@@ -677,10 +718,10 @@ export class WelcomeOverlay {
                 class="wo-install-btn"
                 disabled
                 aria-disabled="true"
-                title="Desktop App (PWA coming in v0.1 launch)"
+                title="PWA install coming in v0.1 launch"
               >
                 <span>⬇ Install Desktop App</span>
-                <span id="wo-install-pwa-hint" class="wo-install-hint">Desktop App (PWA coming in v0.1 launch)</span>
+                <span id="wo-install-pwa-hint" class="wo-install-hint">PWA coming soon</span>
               </button>
             </div>
           </footer>

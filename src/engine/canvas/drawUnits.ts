@@ -23,6 +23,7 @@ import {
   type ScreenBadgeBox,
   placeNonOverlappingXRayBadge,
   computeXRayElevatedUnitVisualStyle,
+  isUnitStandingOnTopSurface,
 } from "./canvasTypes";
 
 export interface UnitScreenFootprintInfo {
@@ -134,6 +135,11 @@ export function renderSortedUnitTokens(
         isActivelyDragged: isDragged,
         isHoveredCombatTarget: isCombatTargetNow,
         isHoveredUnit: isHoveredNow,
+        isStandingOnTopSurface: isUnitStandingOnTopSurface(
+          { x: uState.x, y: uState.y },
+          uState.z,
+          state.terrain
+        ),
       }).blurred;
     }
     return computeUnderDeckUnitVisualStyle({
@@ -648,6 +654,11 @@ export function drawUnitTokenBodyAndStatuses(
     isActivelyDragged,
     isHoveredCombatTarget,
     isHoveredUnit: isHovered,
+    isStandingOnTopSurface: isUnitStandingOnTopSurface(
+      { x: uState.x, y: uState.y },
+      uState.z,
+      state.terrain
+    ),
   });
   const underDeckStyle = computeUnderDeckUnitVisualStyle({
     xrayActive,
@@ -1132,6 +1143,11 @@ export function drawUnitTokenMarkers(
     isActivelyDragged,
     isHoveredCombatTarget,
     isHoveredUnit: isHovered,
+    isStandingOnTopSurface: isUnitStandingOnTopSurface(
+      { x: uState.x, y: uState.y },
+      uState.z,
+      state.terrain
+    ),
   });
   const underDeckStyle = computeUnderDeckUnitVisualStyle({
     xrayActive,

@@ -104,6 +104,7 @@ export class TopBar {
   private threatModeBtns = new Map<ThreatDisplayMode, HTMLButtonElement>();
   private autoZBtn!: HTMLButtonElement;
   private assistBtn!: HTMLButtonElement;
+  private refereeBtn!: HTMLButtonElement;
   private meleeRangeBtn!: HTMLButtonElement;
   private moveLosBtn!: HTMLButtonElement;
   private xrayBtn!: HTMLButtonElement;
@@ -253,6 +254,9 @@ export class TopBar {
           <button type="button" class="tb-btn tb-toggle-pill active" id="tb-assist" data-hud-tip="Smart Assist: Non-blocking Climb & 3&quot;+ Fall prompts on drop (Suppressed when Shift is held or Auto-Z is OFF)">
             Assist: ON
           </button>
+          <button type="button" class="tb-btn tb-toggle-pill tb-referee-btn" id="tb-referee" title="Tabletop hand-of-God (Ctrl+Z safe): Unlock action lockouts, unactivated drags, and movement caps" data-hud-tip="Tabletop hand-of-God (Ctrl+Z safe): Unlock action lockouts, unactivated drags, and movement caps">
+            ⚖ Referee
+          </button>
           <div class="tb-divider"></div>
           <button type="button" class="tb-btn tb-toggle-pill" id="tb-melee-range" title="Show 3D ${ruleset.movement.meleeRangeInches}&quot; Melee engagement rings &amp; opposing tethers">
             ⚔ Melee ${ruleset.movement.meleeRangeInches}"
@@ -361,6 +365,7 @@ export class TopBar {
     this.deleteBtn = this.root.querySelector<HTMLButtonElement>("#tb-delete")!;
     this.autoZBtn = this.root.querySelector<HTMLButtonElement>("#tb-auto-z")!;
     this.assistBtn = this.root.querySelector<HTMLButtonElement>("#tb-assist")!;
+    this.refereeBtn = this.root.querySelector<HTMLButtonElement>("#tb-referee")!;
     this.meleeRangeBtn =
       this.root.querySelector<HTMLButtonElement>("#tb-melee-range")!;
     this.moveLosBtn =
@@ -528,6 +533,9 @@ export class TopBar {
     );
     this.assistBtn.addEventListener("click", () =>
       this.store.toggleAssistEnabled()
+    );
+    this.refereeBtn.addEventListener("click", () =>
+      this.store.toggleRefereeOverride()
     );
     this.meleeRangeBtn.addEventListener("click", () =>
       this.store.toggleShowMeleeRange()
@@ -829,6 +837,10 @@ export class TopBar {
     const assistOn = this.store.getAssistEnabled();
     this.assistBtn.textContent = assistOn ? "Assist: ON" : "Assist: OFF";
     this.assistBtn.classList.toggle("active", assistOn);
+
+    const refereeOn = this.store.getRefereeOverride();
+    this.refereeBtn.textContent = refereeOn ? "⚖ Referee: ON" : "⚖ Referee";
+    this.refereeBtn.classList.toggle("active", refereeOn);
 
     const meleeOn = this.store.getShowMeleeRange();
     this.meleeRangeBtn.classList.toggle("active", meleeOn);
