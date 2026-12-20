@@ -164,7 +164,9 @@ describe("Milestone M6C.1 — Subfaction-Sequenced Proving Grounds & Multi-Sin C
         "The High Cathedra of Pride",
         "The Iron Curule of Wrath",
         "The Hungering Throne of Gluttony",
-        "Other Deadly Sins (Greed / Lust / Envy)",
+        "The Golden Seat of Greed",
+        "The Flesh Divan of Lust",
+        "The Black Klismos of Envy",
       ],
       black_grail_5d: [
         "The Cult of the Black Grail",
@@ -180,8 +182,10 @@ describe("Milestone M6C.1 — Subfaction-Sequenced Proving Grounds & Multi-Sin C
       new_antioch_5f: [
         "Principality of New Antioch",
         "Papal States Intervention Force",
+        "Expeditionary Forces of Abyssinia",
         "Éire Rangers",
         "Free State of Prussia",
+        "Kingdom of Alba Assault Detachment",
         "The Red Brigade",
       ],
       trench_pilgrims_5g: [
@@ -196,6 +200,8 @@ describe("Milestone M6C.1 — Subfaction-Sequenced Proving Grounds & Multi-Sin C
         "Heretic Legions",
         "Trench Ghosts",
         "Knights of Avarice",
+        "Heretic Naval Raiders",
+        "The Drowned Choir",
         "The Leviathan Shoal",
       ],
       mercenaries_5i: [
@@ -240,9 +246,9 @@ describe("Milestone M6C.1 — Subfaction-Sequenced Proving Grounds & Multi-Sin C
 
     const summary = formatProvingGroundBenchSummary(PROVING_GROUND_BENCHES);
     assert.equal(summary.benchCount, 7);
-    assert.equal(summary.stepCount, 104);
-    assert.equal(summary.groupCount, 32);
-    assert.equal(summary.badge, "7 Benches • 104 Steps");
+    assert.equal(summary.stepCount, 113);
+    assert.equal(summary.groupCount, 38);
+    assert.equal(summary.badge, "7 Benches • 113 Steps");
   });
 
   it("2. validates every unit loadout via validateUnitLoadout, zero base overlaps, zero trench rim straddles & blockingZ: -2.0 on all 7 benches", () => {

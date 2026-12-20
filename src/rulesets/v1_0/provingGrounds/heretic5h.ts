@@ -386,6 +386,17 @@ export function buildHeretic5hBenchState(): MatchState {
       rot: 180,
       markers: { blood: 2 },
     },
+    {
+      code: "N_CHOIR",
+      name: "Yeoman (Drowned Choir Target)",
+      modelId: "md_yeoman",
+      factionId: "fc_newantioch",
+      equipmentIds: ["eq_boltactionrifle", "eq_trenchclub"],
+      x: 29.8,
+      y: 9.7,
+      z: 0,
+      rot: 180,
+    },
   ];
 
   const southProfiles = southSpecs.map((s, idx) =>
@@ -706,6 +717,60 @@ export const HERETIC_5H_TOUR_STEPS: ProvingGroundTourStep[] = [
     kind: {
       type: "inspect",
       openTab: "inspector",
+    },
+  },
+  {
+    id: "h5h_aby_fade",
+    subfactionGroup: "Heretic Naval Raiders",
+    stationLabel: "Station 4",
+    title: "[ABY] ★ Actions → Fade in Abyssal Tide Marsh",
+    expect: "Abyssal Armour grants Fade (+1D RISKY) in Water terrain → [FAD] faded_stealth",
+    actorId: "pg_heretic_5h_south_11",
+    focusPoint: { x: 23.5, y: 11.7 },
+    kind: {
+      type: "special_action",
+      actionId: "fade",
+    },
+  },
+  {
+    id: "h5h_nrr_shark_axe",
+    subfactionGroup: "Heretic Naval Raiders",
+    stationLabel: "Station 4",
+    title: "[NRR] ★ Actions → Blood Frenzy (Shark Tooth Talisman)",
+    expect: "Roll-less Consumable grants +1D Melee for rest of Activation near Bloodied [N_BLD3]",
+    actorId: "pg_heretic_5h_south_12",
+    focusTargetId: "pg_heretic_5h_north_5",
+    kind: {
+      type: "special_action",
+      actionId: "blood_frenzy",
+    },
+  },
+  {
+    id: "h5h_dwr_chorus_melee",
+    subfactionGroup: "The Drowned Choir",
+    stationLabel: "Station 4",
+    title: "[DWR] Trench Club → [N_CHOIR] (A Wretched Chorus +1D)",
+    expect: "Within 8\" of [DCH]/[LCH] triggers A Wretched Chorus (+1D Melee)",
+    actorId: "pg_heretic_5h_south_15",
+    focusTargetId: "pg_heretic_5h_north_8",
+    kind: {
+      type: "melee",
+      weaponId: "eq_trenchclub",
+      targetId: "pg_heretic_5h_north_8",
+    },
+  },
+  {
+    id: "h5h_nchoir_dread_hymns",
+    subfactionGroup: "The Drowned Choir",
+    stationLabel: "Station 4",
+    title: "[N_CHOIR] Fight → [DWR] (Dread Harmony + 12\" Mounting Madness)",
+    expect: "Leviathal Chorus [LCH] ≤8\" forces Risky roll (Dread Harmony) + [DCH] 12\" Unholy Hymns −1D",
+    actorId: "pg_heretic_5h_north_8",
+    focusTargetId: "pg_heretic_5h_south_15",
+    kind: {
+      type: "melee",
+      weaponId: "eq_trenchclub",
+      targetId: "pg_heretic_5h_south_15",
     },
   },
   {

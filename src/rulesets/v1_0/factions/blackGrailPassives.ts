@@ -645,6 +645,18 @@ export function unitHasPapillalHide(profile: UnitProfile, catalog?: RulesetCatal
   return hasToken(profile, catalog, ["up_strain_papillalhide"], ["papillal hide"]);
 }
 
+export function unitHasUnendingStarvation(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  return hasToken(
+    profile,
+    catalog,
+    ["up_unendingstarvation", "up_strain_unendingstarvation"],
+    ["unending starvation"]
+  );
+}
+
 export function unitHasInfestedCarcasses(profile: UnitProfile, catalog?: RulesetCatalog): boolean {
   if (catalog && isUnitUpgradePurchased(profile, "ab_infestedcarcasses", catalog)) {
     return true;

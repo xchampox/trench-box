@@ -94,6 +94,760 @@ export const UNSCRIPTED_DESCRIPTOR_STAT_BAKED =
 export const UNSCRIPTED_DESCRIPTOR_GOETIC =
   "In-match Goetic power/trigger not automated in v0.1 — base stats & weapons work";
 
+/* ============================================================================
+ * Declarative Trench Companion Pre-Baked Stat Reconciliation (`TC_PREBAKED_DELTAS`)
+ * ========================================================================== */
+
+export type TcPrebakedStatTarget = "move" | "rangedDice" | "meleeDice" | "armour";
+
+export type TcPrebakedReconcileStrategy =
+  | "strip_prebaked_for_dynamic_evaluator"
+  | "normalize_characteristic_once"
+  | "replace_move_and_fly"
+  | "reconcile_innate_and_equipped_armour";
+
+export interface TcPrebakedDeltaRule {
+  readonly id: string;
+  readonly label: string;
+  readonly stat: TcPrebakedStatTarget;
+  readonly strategy: TcPrebakedReconcileStrategy;
+  readonly delta?: number;
+  readonly fixedMoveInches?: number;
+  readonly fixedArmour?: number;
+  readonly grantsFly?: boolean;
+  readonly modelIds?: readonly string[];
+  readonly factionIds?: readonly string[];
+  readonly triggerTokenIds: readonly string[];
+  readonly triggerTokenNames: readonly string[];
+  readonly description: string;
+}
+
+/**
+ * Single declarative source of truth for reconciling Trench Companion's pre-baked
+ * exported model characteristics (`stat-move`, `stat-ranged`, `stat-melee`, `stat-armour`)
+ * with Trench Box's live ruleset evaluators (`evaluateMove`, `evaluateAttack`, and
+ * `resolveDefenderArmourSplit`) so no bonus or penalty is ever double-counted or dropped.
+ */
+export const TC_PREBAKED_DELTAS: readonly TcPrebakedDeltaRule[] = [
+  {
+    id: "restraining_muzzle_ranged",
+    label: "Restraining Muzzle (Brought to Heel +1D Ranged)",
+    stat: "rangedDice",
+    strategy: "strip_prebaked_for_dynamic_evaluator",
+    delta: 1,
+    modelIds: ["md_yokefiend"],
+    triggerTokenIds: ["eq_restrainingmuzzle"],
+    triggerTokenNames: ["restraining muzzle"],
+    description:
+      "TC exports Muzzled Yoke Fiends with +1D pre-baked into stat-ranged; strip 1 pre-baked die so evaluateAttack applies Brought to Heel (+1D) exactly once.",
+  },
+  {
+    id: "compound_eyes_helmet_ranged",
+    label: "Compound Eyes Helmet (+1D Ranged)",
+    stat: "rangedDice",
+    strategy: "strip_prebaked_for_dynamic_evaluator",
+    delta: 1,
+    triggerTokenIds: ["eq_compoundeyeshelmet"],
+    triggerTokenNames: ["compound eyes helmet"],
+    description:
+      "TC exports Compound Eyes Helmet wearers with +1D pre-baked into stat-ranged; strip 1 pre-baked die so evaluateAttack applies Compound Eyes Helmet (+1D) once.",
+  },
+  {
+    id: "sloth_witch_knight_ranged",
+    label: "Witch Knight (Sloth Hell Knight +1D Ranged)",
+    stat: "rangedDice",
+    strategy: "normalize_characteristic_once",
+    delta: 1,
+    modelIds: ["md_hellknight"],
+    factionIds: [COURT_SIN_FACTION_IDS.sloth],
+    triggerTokenIds: ["ab_witchknight", "rl_witchknight"],
+    triggerTokenNames: ["witch knight"],
+    description:
+      "Ensures Sloth Hell Knights exported with 0D/omitted Ranged (and no Lost an Eye injury) normalize to +1D Ranged without double-dipping pre-baked +1D exports.",
+  },
+  {
+    id: "anfarro_warriors_crown_melee",
+    label: "Anfarro, Warrior's Crown (+1D Melee)",
+    stat: "meleeDice",
+    strategy: "normalize_characteristic_once",
+    delta: 1,
+    triggerTokenIds: ["eq_anfarrowarriorscrown"],
+    triggerTokenNames: ["anfarro, warrior's crown", "anfarro warriors crown"],
+    description:
+      "Applies +1D Melee when stat-melee is omitted while preserving TC pre-baked stat-melee without double-dipping.",
+  },
+  {
+    id: "red_brigade_attack_dog_melee",
+    label: "Attack Dog (+1D Melee)",
+    stat: "meleeDice",
+    strategy: "normalize_characteristic_once",
+    delta: 1,
+    modelIds: ["md_trenchdogsoftheredbrigade"],
+    triggerTokenIds: ["ab_attackdog"],
+    triggerTokenNames: ["attack dog"],
+    description:
+      "Applies +1D Melee to Red Brigade Attack Dogs when stat-melee is omitted while keeping TC pre-baked +1D single-counted.",
+  },
+  {
+    id: "locust_gait_move_fly",
+    label: 'Locust Gait (6"/Flying)',
+    stat: "move",
+    strategy: "replace_move_and_fly",
+    fixedMoveInches: 6,
+    grantsFly: true,
+    triggerTokenIds: ["eq_locustgait"],
+    triggerTokenNames: ["locust gait"],
+    description:
+      'Replaces baseline Move with 6"/Flying when omitted or at <6" catalog baseline without double-dipping TC stat-move.',
+  },
+  {
+    id: "hellfly_host_move_fly",
+    label: 'Hellfly Host (6"/Flying)',
+    stat: "move",
+    strategy: "replace_move_and_fly",
+    fixedMoveInches: 6,
+    grantsFly: true,
+    triggerTokenIds: ["up_strain_hellflyhost"],
+    triggerTokenNames: ["hellfly host"],
+    description:
+      'Replaces Ravenous 5" baseline with 6"/Flying when omitted or unbaked without double-dipping TC stat-move.',
+  },
+  {
+    id: "lust_desecrated_saint_profile",
+    label: 'Lust Desecrated Saint (8"/Flying, -2 Armour)',
+    stat: "move",
+    strategy: "replace_move_and_fly",
+    fixedMoveInches: 8,
+    fixedArmour: -2,
+    grantsFly: true,
+    modelIds: ["md_desecratedsaint_lust", "md_desecratedsaint"],
+    factionIds: [COURT_SIN_FACTION_IDS.lust],
+    triggerTokenIds: ["ab_penetratinggaze", "ab_demonicaura_lust"],
+    triggerTokenNames: ["penetrating gaze"],
+    description:
+      'Normalizes Flesh Divan of Lust Desecrated Saints to 8"/Flying and -2 fallback Armour without double-dipping TC stats.',
+  },
+  {
+    id: "leg_wound_move",
+    label: 'Leg Wound (-2" Move)',
+    stat: "move",
+    strategy: "normalize_characteristic_once",
+    delta: -2,
+    triggerTokenIds: ["in_leg", "in_legwound"],
+    triggerTokenNames: ["leg wound"],
+    description:
+      'Applies -2" Move only when stat-move is omitted or at unbaked catalog baseline, never double-subtracting TC pre-baked stat-move (e.g. 4" Yeoman or 5" with +1" advancement).',
+  },
+  {
+    id: "thunderbolt_of_alamut_move",
+    label: 'Thunderbolt of Alamut (+2" Move)',
+    stat: "move",
+    strategy: "normalize_characteristic_once",
+    delta: 2,
+    triggerTokenIds: ["up_thunderboltofalamut"],
+    triggerTokenNames: ["thunderbolt of alamut"],
+    description:
+      'Applies +2" Move only when stat-move is omitted or at unbaked catalog baseline, never double-adding to TC pre-baked 8" Assassin exports.',
+  },
+  {
+    id: "unending_starvation_move",
+    label: 'Unending Starvation (+1" Move)',
+    stat: "move",
+    strategy: "normalize_characteristic_once",
+    delta: 1,
+    triggerTokenIds: ["up_unendingstarvation", "up_strain_unendingstarvation"],
+    triggerTokenNames: ["unending starvation"],
+    description:
+      'Applies +1" Move only when stat-move is omitted or at unbaked catalog baseline, never double-adding to TC pre-baked exports.',
+  },
+  {
+    id: "standard_armour_reconcile",
+    label: "Standard / Holy Icon Armour (-1 Armour & Innate -1 Profiles)",
+    stat: "armour",
+    strategy: "reconcile_innate_and_equipped_armour",
+    delta: -1,
+    modelIds: [
+      "md_sisterofsaintcosmas",
+      "md_combatbiologist",
+      "md_combatmedic",
+      "md_combatmedic_freestateofprussia",
+      "md_observer",
+      "md_communicantantitankhunter",
+      "md_amalgam",
+    ],
+    triggerTokenIds: ["eq_standardarmour", "eq_holyiconarmour"],
+    triggerTokenNames: ["standard armour", "standard armor", "holy icon armour"],
+    description:
+      "Populates -1 Armour when stat-armour is omitted and strips duplicate -1 innate+equipped double-bakes on Mercenary/Faction innate -1 profiles.",
+  },
+  {
+    id: "reinforced_armour_reconcile",
+    label: "Reinforced / Infernal Iron / Damascus / Fly / Tarnished Armour (-2 Armour & Innate -2 Profiles)",
+    stat: "armour",
+    strategy: "reconcile_innate_and_equipped_armour",
+    delta: -2,
+    modelIds: [
+      "md_witchburner",
+      "md_scriptureguardian",
+      "md_goeticwarlock",
+      "md_mamlukfaris",
+      "md_sineater",
+      "md_anointedheavyinfantry",
+      "md_anointedhereticraiders",
+      "md_hellknight",
+      "md_pitlocust",
+      "md_sipahi",
+    ],
+    triggerTokenIds: [
+      "eq_reinforcedarmour",
+      "eq_infernalironarmour",
+      "eq_damascusarmour",
+      "eq_armourofthefly",
+      "eq_tarnishedarmour",
+    ],
+    triggerTokenNames: [
+      "reinforced armour",
+      "reinforced armor",
+      "infernal iron armour",
+      "damascus armour",
+      "armour of the fly",
+      "tarnished armour",
+    ],
+    description:
+      "Populates -2 Armour when stat-armour is omitted and strips duplicate -2 innate+equipped double-bakes on Mercenary/Faction innate -2 profiles.",
+  },
+  {
+    id: "engineer_body_armour_reconcile",
+    label: "Engineer Body Armour (-2 Armour)",
+    stat: "armour",
+    strategy: "reconcile_innate_and_equipped_armour",
+    delta: -2,
+    modelIds: ["md_combatengineer", "md_combatengineer_freestateofprussia"],
+    triggerTokenIds: ["eq_engineerbodyarmour"],
+    triggerTokenNames: ["engineer body armour", "engineer body armor"],
+    description:
+      "Populates -2 Engineer Body Armour when stat-armour is omitted and strips duplicate -2 innate+equipped double-bakes (-4 -> -2).",
+  },
+  {
+    id: "alchemist_armour_reconcile",
+    label: "Alchemist Armour (-2 Armour)",
+    stat: "armour",
+    strategy: "reconcile_innate_and_equipped_armour",
+    delta: -2,
+    modelIds: ["md_jabireanalchemist"],
+    triggerTokenIds: ["eq_alchemistarmour"],
+    triggerTokenNames: ["alchemist armour", "alchemist armor"],
+    description:
+      "Populates -2 Alchemist Armour when stat-armour is omitted and keeps pre-baked -2 single-counted.",
+  },
+  {
+    id: "machine_armour_reconcile",
+    label: "Machine / Celtic Machine / Cobar / Ducal Winged Armour (-3 Armour & Innate -3 Profiles)",
+    stat: "armour",
+    strategy: "reconcile_innate_and_equipped_armour",
+    delta: -3,
+    modelIds: [
+      "md_mechanisedheavyinfantry",
+      "md_mechanisedheavyinfantry_alba",
+      "md_mechanisedheavyinfantry_freestateofprussia",
+      "md_anchoriteshrine",
+      "md_anchoriteshrine_processionofthesacredaffliction",
+      "md_anchoriteshrine_saintmethodius",
+      "md_warwolfassaultbeast",
+      "md_desecratedsaint",
+    ],
+    triggerTokenIds: [
+      "eq_machinearmour",
+      "eq_highlandmachinearmour",
+      "up_machinearmour",
+      "up_highlandmachinearmour",
+      "eq_armourofcobar",
+      "eq_ducalwingedarmour",
+    ],
+    triggerTokenNames: [
+      "machine armour",
+      "machine armor",
+      "celtic machine armour",
+      "celtic machine armor",
+      "armour of cobar",
+      "ducal winged armour",
+    ],
+    description:
+      "Populates -3 Armour when stat-armour is omitted and clamps innate/equipped Machine Armour profiles at the -3 ruleset armour cap.",
+  },
+  {
+    id: "shield_armour_reconcile",
+    label: "Trench / Holy Icon / Fire / Black Grail Shield (-1 Armour)",
+    stat: "armour",
+    strategy: "reconcile_innate_and_equipped_armour",
+    delta: -1,
+    triggerTokenIds: [
+      "eq_trenchshield",
+      "eq_holyiconshield",
+      "eq_fireshield",
+      "eq_blackgrailshield",
+    ],
+    triggerTokenNames: [
+      "trench shield",
+      "holy icon shield",
+      "fire shield",
+      "black grail shield",
+    ],
+    description:
+      "Combines -1 Shield modifier with suit/innate Armour when stat-armour is omitted while preventing innate+equipped double-dips.",
+  },
+];
+
+const TC_ARMOUR_TOKEN_DELTAS: ReadonlyMap<string, number> = (() => {
+  const map = new Map<string, number>();
+  for (const rule of TC_PREBAKED_DELTAS) {
+    if (
+      rule.strategy === "reconcile_innate_and_equipped_armour" &&
+      typeof rule.delta === "number"
+    ) {
+      for (const id of rule.triggerTokenIds) {
+        map.set(id.toLowerCase(), rule.delta);
+      }
+      for (const nm of rule.triggerTokenNames) {
+        map.set(nm.toLowerCase(), rule.delta);
+      }
+    }
+  }
+  return map;
+})();
+
+export interface ReconcileTcPrebakedModelInput {
+  rawModelLower: string;
+  modelName: string;
+  matchedCatalogModel: RulesetCatalog["models"][string] | undefined;
+  inferredFactionId?: string;
+  rawMoveField: unknown;
+  rawMeleeField: unknown;
+  rawRangedField: unknown;
+  rawArmourField: unknown;
+  keywordRefs: readonly UnitLoadoutEntryRef[];
+  equipment: readonly UnitLoadoutEquipmentRef[];
+  abilities: readonly UnitLoadoutEntryRef[];
+  upgrades: readonly UnitLoadoutEntryRef[];
+  advancements: readonly UnitLoadoutEntryRef[];
+  injuries: readonly UnitLoadoutEntryRef[];
+  ruleset: RulesetConstants;
+}
+
+export interface ReconciledTcPrebakedModelStats {
+  move: number;
+  fly: boolean;
+  meleeDice: number | null;
+  rangedDice: number | null;
+  armour: number;
+  appliedRuleIds: string[];
+}
+
+function entryMatchesRuleTokens(
+  entries: readonly { id: string; name: string }[],
+  rule: TcPrebakedDeltaRule
+): boolean {
+  const idSet = new Set(rule.triggerTokenIds.map((t) => t.toLowerCase()));
+  const nameSet = new Set(rule.triggerTokenNames.map((t) => t.toLowerCase()));
+  return entries.some((e) => {
+    const lid = e.id.trim().toLowerCase();
+    const lnm = e.name
+      .trim()
+      .toLowerCase()
+      .replace(/\s*\((?:x|×)\d+\)\s*$/i, "");
+    return idSet.has(lid) || nameSet.has(lnm);
+  });
+}
+
+function countMatchingStackedEntries(
+  entries: readonly UnitLoadoutEntryRef[],
+  matchIds: readonly string[],
+  matchNamePrefix: RegExp
+): number {
+  const idSet = new Set(matchIds.map((s) => s.toLowerCase()));
+  let count = 0;
+  for (const entry of entries) {
+    const low = entry.id.trim().toLowerCase();
+    const nm = entry.name.trim().toLowerCase();
+    if (idSet.has(low) || matchNamePrefix.test(nm)) {
+      const mult = entry.name.match(/\((?:x|×)(\d+)\)/i);
+      count += mult ? Math.max(1, Number.parseInt(mult[1], 10)) : 1;
+    }
+  }
+  return count;
+}
+
+function resolveEquipmentArmourModifier(
+  catalog: RulesetCatalog,
+  rawId: string,
+  rawName?: string
+): number {
+  const lowId = rawId.trim().toLowerCase();
+  const canonId = (resolveCanonicalEquipmentId(catalog, lowId) ?? lowId).toLowerCase();
+  const catEq = catalog.equipment[canonId] ?? catalog.equipment[lowId];
+  if (catEq) {
+    const cat = catEq.category.toLowerCase();
+    if (cat === "armour" || cat === "shield") {
+      const m = (catEq.keywords ?? [])
+        .join(" ")
+        .match(/([+-]?\d+)\s+INJURY\s+MODIFIER/i);
+      if (m) {
+        const val = Number.parseInt(m[1], 10);
+        if (val < 0) return val;
+      }
+    }
+  }
+  const directById =
+    TC_ARMOUR_TOKEN_DELTAS.get(canonId) ?? TC_ARMOUR_TOKEN_DELTAS.get(lowId);
+  if (typeof directById === "number") return directById;
+  if (rawName) {
+    const directByName = TC_ARMOUR_TOKEN_DELTAS.get(rawName.trim().toLowerCase());
+    if (typeof directByName === "number") return directByName;
+  }
+  return 0;
+}
+
+/**
+ * Pure declarative reconciliation helper driven by `TC_PREBAKED_DELTAS`.
+ */
+export function reconcileTcPrebakedModelStats(
+  input: ReconcileTcPrebakedModelInput
+): ReconciledTcPrebakedModelStats {
+  const {
+    rawModelLower,
+    modelName,
+    matchedCatalogModel,
+    inferredFactionId,
+    rawMoveField,
+    rawMeleeField,
+    rawRangedField,
+    rawArmourField,
+    keywordRefs,
+    equipment,
+    abilities,
+    upgrades,
+    advancements,
+    injuries,
+    ruleset,
+  } = input;
+
+  const appliedRuleIds: string[] = [];
+  const allEntries: { id: string; name: string }[] = [
+    ...equipment,
+    ...abilities,
+    ...upgrades,
+    ...advancements,
+    ...injuries,
+  ];
+  const resolvedModelId = (matchedCatalogModel?.id ?? rawModelLower).toLowerCase();
+
+  // 1. Move & Fly (`replace_move_and_fly` + `normalize_characteristic_once`)
+  const locustRule = TC_PREBAKED_DELTAS.find((r) => r.id === "locust_gait_move_fly")!;
+  const hellflyRule = TC_PREBAKED_DELTAS.find((r) => r.id === "hellfly_host_move_fly")!;
+  const lustSaintRule = TC_PREBAKED_DELTAS.find(
+    (r) => r.id === "lust_desecrated_saint_profile"
+  )!;
+
+  const carriesLocustGait = entryMatchesRuleTokens(equipment, locustRule);
+  const carriesHellflyHost = entryMatchesRuleTokens(upgrades, hellflyRule);
+  const isDesecratedSaintModel =
+    rawModelLower.startsWith("md_desecratedsaint") ||
+    resolvedModelId.startsWith("md_desecratedsaint") ||
+    /\bdesecrated saint\b/i.test(modelName);
+  const isLustSaintImport =
+    rawModelLower === "md_desecratedsaint_lust" ||
+    resolvedModelId === "md_desecratedsaint_lust" ||
+    (isDesecratedSaintModel &&
+      (inferredFactionId === COURT_SIN_FACTION_IDS.lust ||
+        entryMatchesRuleTokens(abilities, lustSaintRule)));
+
+  if (carriesLocustGait) appliedRuleIds.push(locustRule.id);
+  if (carriesHellflyHost) appliedRuleIds.push(hellflyRule.id);
+  if (isLustSaintImport) appliedRuleIds.push(lustSaintRule.id);
+
+  const rawCatalogMove = isLustSaintImport
+    ? 8
+    : matchedCatalogModel?.movement ?? matchedCatalogModel?.defaultMove ?? 6;
+  const hasSixInchFlyReplacement = carriesLocustGait || carriesHellflyHost;
+  const charBaseMove = hasSixInchFlyReplacement ? 6 : rawCatalogMove;
+  const fallbackFly = Boolean(
+    matchedCatalogModel?.fly ||
+      carriesLocustGait ||
+      carriesHellflyHost ||
+      isLustSaintImport
+  );
+
+  const rawMoveMissing =
+    rawMoveField === undefined ||
+    rawMoveField === null ||
+    (typeof rawMoveField === "string" && rawMoveField.trim() === "");
+
+  const parsedMoveFly = parseMoveAndFly(
+    rawMoveField,
+    keywordRefs,
+    charBaseMove,
+    fallbackFly
+  );
+  let move =
+    isLustSaintImport && parsedMoveFly.move === 6
+      ? 8
+      : hasSixInchFlyReplacement && Math.abs(parsedMoveFly.move - rawCatalogMove) < 0.01
+      ? 6
+      : parsedMoveFly.move;
+  const fly = parsedMoveFly.fly || fallbackFly;
+
+  let netMoveCharDelta = 0;
+  for (const rule of TC_PREBAKED_DELTAS) {
+    if (rule.stat === "move" && rule.strategy === "normalize_characteristic_once") {
+      if (entryMatchesRuleTokens(allEntries, rule)) {
+        netMoveCharDelta += rule.delta ?? 0;
+        appliedRuleIds.push(rule.id);
+      }
+    }
+  }
+  // Guard 1: apply unbaked Move deltas ONLY when stat-move was omitted or at unbaked catalog baseline
+  if (
+    netMoveCharDelta !== 0 &&
+    (rawMoveMissing || Math.abs(move - charBaseMove) < 0.01)
+  ) {
+    move = Math.max(0, move + netMoveCharDelta);
+  }
+
+  // 2. Melee & Ranged Characteristic Reconciliation
+  const rawMeleeOmitted = rawMeleeField === undefined;
+  let meleeDice = parseNullableStatDice(rawMeleeField);
+  let rangedDice = parseNullableStatDice(rawRangedField);
+
+  const anfarroRule = TC_PREBAKED_DELTAS.find(
+    (r) => r.id === "anfarro_warriors_crown_melee"
+  )!;
+  if (entryMatchesRuleTokens(equipment, anfarroRule)) {
+    appliedRuleIds.push(anfarroRule.id);
+    if (rawMeleeOmitted) {
+      meleeDice = (matchedCatalogModel?.meleeDice ?? 0) + (anfarroRule.delta ?? 1);
+    }
+  }
+
+  const attackDogRule = TC_PREBAKED_DELTAS.find(
+    (r) => r.id === "red_brigade_attack_dog_melee"
+  )!;
+  if (
+    (resolvedModelId === "md_trenchdogsoftheredbrigade" ||
+      rawModelLower === "md_trenchdogsoftheredbrigade") &&
+    entryMatchesRuleTokens(allEntries, attackDogRule)
+  ) {
+    appliedRuleIds.push(attackDogRule.id);
+    if (rawMeleeOmitted) {
+      meleeDice = (matchedCatalogModel?.meleeDice ?? 0) + (attackDogRule.delta ?? 1);
+    }
+  }
+
+  const lostAnEyePenalty = countMatchingStackedEntries(
+    injuries,
+    ["in_lostaneye", "in_lostan"],
+    /^lost an eye\b/
+  );
+  const rangedProficiencyBonus = countMatchingStackedEntries(
+    advancements,
+    ["sk_rangedproficiency", "sk_marksman"],
+    /^ranged proficiency\b/
+  );
+
+  const muzzleRule = TC_PREBAKED_DELTAS.find(
+    (r) => r.id === "restraining_muzzle_ranged"
+  )!;
+  const isYokeFiendImport =
+    rawModelLower === "md_yokefiend" ||
+    resolvedModelId === "md_yokefiend" ||
+    /^yoke fiends?$/i.test(modelName.trim());
+  if (isYokeFiendImport && entryMatchesRuleTokens(equipment, muzzleRule)) {
+    appliedRuleIds.push(muzzleRule.id);
+    if (rangedDice !== null) {
+      const baseCatalogRanged = matchedCatalogModel?.rangedDice ?? 0;
+      const expectedUnmuzzledRanged =
+        baseCatalogRanged - lostAnEyePenalty + rangedProficiencyBonus;
+      if (rangedDice > expectedUnmuzzledRanged) {
+        rangedDice -= muzzleRule.delta ?? 1;
+      }
+    }
+  }
+
+  const compoundHelmetRule = TC_PREBAKED_DELTAS.find(
+    (r) => r.id === "compound_eyes_helmet_ranged"
+  )!;
+  if (entryMatchesRuleTokens(equipment, compoundHelmetRule)) {
+    appliedRuleIds.push(compoundHelmetRule.id);
+    if (rangedDice !== null) {
+      const hasCompanionOfFly = upgrades.some(
+        (u) =>
+          u.id.trim().toLowerCase() === "up_plagueknightrankcompanionofthefly" ||
+          u.name.trim().toLowerCase() === "knight companion of the fly"
+      );
+      const meleeCat = matchedCatalogModel?.meleeDice ?? 0;
+      const companionOnRanged =
+        hasCompanionOfFly && (meleeDice ?? meleeCat) <= meleeCat ? 1 : 0;
+      const baseCatalogRanged = matchedCatalogModel?.rangedDice ?? 0;
+      const expectedUnhelmetedRanged =
+        baseCatalogRanged -
+        lostAnEyePenalty +
+        rangedProficiencyBonus +
+        companionOnRanged;
+      if (rangedDice > expectedUnhelmetedRanged) {
+        rangedDice -= compoundHelmetRule.delta ?? 1;
+      }
+    }
+  }
+
+  const witchKnightRule = TC_PREBAKED_DELTAS.find(
+    (r) => r.id === "sloth_witch_knight_ranged"
+  )!;
+  const isHellKnightModel =
+    resolvedModelId === "md_hellknight" || rawModelLower === "md_hellknight";
+  if (
+    isHellKnightModel &&
+    (inferredFactionId === COURT_SIN_FACTION_IDS.sloth ||
+      entryMatchesRuleTokens(abilities, witchKnightRule)) &&
+    lostAnEyePenalty === 0 &&
+    (rangedDice === null || rangedDice < 1)
+  ) {
+    appliedRuleIds.push(witchKnightRule.id);
+    rangedDice = 1;
+  }
+
+  // 3. Innate & Equipped Armour Reconciliation (Standard/Reinforced/Machine/Engineer/Alchemist/Mercenary/Shield)
+  const rawArmourMissing =
+    rawArmourField === undefined ||
+    rawArmourField === null ||
+    rawArmourField === "";
+
+  const innateEquipIds = new Set<string>(
+    (matchedCatalogModel?.innateEquipment ?? []).map((id) =>
+      (resolveCanonicalEquipmentId(ruleset.catalog, id) ?? id).toLowerCase()
+    )
+  );
+  const equippedCanonIds = new Map<string, string>();
+  for (const eq of equipment) {
+    const canon = (
+      resolveCanonicalEquipmentId(ruleset.catalog, eq.id) ?? eq.id.trim()
+    ).toLowerCase();
+    if (canon) {
+      equippedCanonIds.set(canon, eq.name);
+    }
+  }
+  for (const up of upgrades) {
+    const lowUp = up.id.trim().toLowerCase();
+    if (lowUp === "up_machinearmour" || lowUp === "up_highlandmachinearmour") {
+      equippedCanonIds.set(lowUp, up.name);
+    }
+  }
+
+  let intrinsicResidualArmour = isLustSaintImport
+    ? -2
+    : matchedCatalogModel?.armour ?? 0;
+  let innateEquipArmourSum = 0;
+  for (const innId of innateEquipIds) {
+    const mod = resolveEquipmentArmourModifier(ruleset.catalog, innId);
+    if (mod < 0) {
+      innateEquipArmourSum += mod;
+      intrinsicResidualArmour = Math.min(0, intrinsicResidualArmour - mod);
+    }
+  }
+  if (
+    isDesecratedSaintModel &&
+    (innateEquipIds.has("eq_cloakofthemorningstar") ||
+      equippedCanonIds.has("eq_cloakofthemorningstar"))
+  ) {
+    intrinsicResidualArmour = 0;
+  }
+
+  const activeEquipIds = new Set<string>([
+    ...innateEquipIds,
+    ...equippedCanonIds.keys(),
+  ]);
+  let gearArmourMod = 0;
+  let explicitEquippedArmourMod = 0;
+  for (const eqId of activeEquipIds) {
+    const mod = resolveEquipmentArmourModifier(
+      ruleset.catalog,
+      eqId,
+      equippedCanonIds.get(eqId)
+    );
+    if (mod < 0) {
+      gearArmourMod += mod;
+    }
+  }
+  for (const [eqId, eqName] of equippedCanonIds.entries()) {
+    const mod = resolveEquipmentArmourModifier(ruleset.catalog, eqId, eqName);
+    if (mod < 0) {
+      explicitEquippedArmourMod += mod;
+    }
+  }
+  if (
+    isDesecratedSaintModel &&
+    activeEquipIds.has("eq_cloakofthemorningstar") &&
+    gearArmourMod === 0
+  ) {
+    const cloakEq = ruleset.catalog.equipment.eq_cloakofthemorningstar;
+    const cm = `${(cloakEq?.keywords ?? []).join(" ")} ${
+      cloakEq?.rulesText ?? ""
+    }`.match(/(-?\d+)\s+INJURY\s+MODIFIER/i);
+    if (cm) {
+      gearArmourMod += Number.parseInt(cm[1], 10);
+    }
+  }
+
+  for (const rule of TC_PREBAKED_DELTAS) {
+    if (rule.strategy === "reconcile_innate_and_equipped_armour") {
+      const modelMatch = Boolean(
+        rule.modelIds?.some(
+          (mid) => mid === resolvedModelId || mid === rawModelLower
+        )
+      );
+      if (modelMatch || entryMatchesRuleTokens(allEntries, rule)) {
+        appliedRuleIds.push(rule.id);
+      }
+    }
+  }
+
+  const expectedUncappedArmour = intrinsicResidualArmour + gearArmourMod;
+  const expectedCappedArmour = Math.max(
+    ruleset.dice.armourCap,
+    expectedUncappedArmour
+  );
+
+  // Detect duplicate innate + equipped armour double-bake (e.g. -2 innate profile + -2 Engineer/Reinforced Armour = -4)
+  const innateDoubleDipDelta =
+    innateEquipArmourSum < 0
+      ? innateEquipArmourSum
+      : intrinsicResidualArmour < 0 && explicitEquippedArmourMod < 0
+      ? Math.max(intrinsicResidualArmour, explicitEquippedArmourMod)
+      : 0;
+
+  let armour: number;
+  if (rawArmourMissing) {
+    armour = expectedCappedArmour;
+  } else {
+    const rawParsedArmour = parseStatArmour(rawArmourField);
+    if (
+      innateDoubleDipDelta < 0 &&
+      rawParsedArmour === expectedUncappedArmour + innateDoubleDipDelta
+    ) {
+      armour = expectedCappedArmour;
+    } else {
+      armour = Math.max(ruleset.dice.armourCap, rawParsedArmour);
+    }
+  }
+
+  return {
+    move,
+    fly,
+    meleeDice,
+    rangedDice,
+    armour,
+    appliedRuleIds,
+  };
+}
+
 export const UNSCRIPTED_DESCRIPTOR_IN_MATCH =
   "In-match aura/trigger not automated in v0.1 — base stats & weapons work";
 
@@ -1333,6 +2087,11 @@ export function parseTrenchCompanionWarband(
   const ducatRating = parseNonNegInt(root["ducat-rating"], 0);
   const gloryRating = parseNonNegInt(root["glory-rating"], 0);
 
+  const explicitRootFactionId =
+    typeof root["faction-id"] === "string" && root["faction-id"].trim()
+      ? resolveCatalogFaction(ruleset.catalog, root["faction-id"])?.id
+      : undefined;
+
   const factionTally = new Map<string, number>();
   const fallbackFactionTally = new Map<string, number>();
   const subfactionTally = new Map<string, number>();
@@ -1641,142 +2400,25 @@ export function parseTrenchCompanionWarband(
       ruleset
     );
 
-    // Parse Move + Fly (Locust Gait grants 6"/Flying; Lust Desecrated Saint grants 8"/Flying & -2 Armour without double-dipping TC stats)
-    const carriesLocustGait = equipment.some(
-      (eq) =>
-        eq.id.trim().toLowerCase() === "eq_locustgait" ||
-        eq.name.trim().toLowerCase() === "locust gait"
-    );
-    const isLustSaintImport =
-      rawModelLower === "md_desecratedsaint_lust" ||
-      matchedCatalogModel?.id === "md_desecratedsaint_lust" ||
-      ((rawModelLower.startsWith("md_desecratedsaint") ||
-        /\bdesecrated saint\b/i.test(modelName)) &&
-        abilities.some((ab) => {
-          const id = ab.id.trim().toLowerCase();
-          const nm = ab.name.trim().toLowerCase();
-          return (
-            id === "ab_penetratinggaze" ||
-            id === "ab_demonicaura_lust" ||
-            nm === "penetrating gaze"
-          );
-        }));
-    const parsedMoveFly = parseMoveAndFly(
-      m["stat-move"],
+    // Reconcile Move, Fly, Ranged, Melee & Armour through declarative `TC_PREBAKED_DELTAS`
+    const reconciledStats = reconcileTcPrebakedModelStats({
+      rawModelLower,
+      modelName,
+      matchedCatalogModel,
+      inferredFactionId: explicitRootFactionId,
+      rawMoveField: m["stat-move"],
+      rawMeleeField: m["stat-melee"],
+      rawRangedField: m["stat-ranged"],
+      rawArmourField: m["stat-armour"],
       keywordRefs,
-      carriesLocustGait
-        ? 6
-        : isLustSaintImport
-        ? 8
-        : matchedCatalogModel?.defaultMove ?? 6,
-      Boolean(matchedCatalogModel?.fly || carriesLocustGait || isLustSaintImport)
-    );
-    const move =
-      isLustSaintImport && parsedMoveFly.move === 6 ? 8 : parsedMoveFly.move;
-    const fly = parsedMoveFly.fly || carriesLocustGait || isLustSaintImport;
-
-    // Parse Combat Stats & Cost
-    const meleeDice = parseNullableStatDice(m["stat-melee"]);
-    let rangedDice = parseNullableStatDice(m["stat-ranged"]);
-    const rawArmourMissing =
-      m["stat-armour"] === undefined ||
-      m["stat-armour"] === null ||
-      m["stat-armour"] === "";
-    let armour = rawArmourMissing
-      ? matchedCatalogModel?.armour ?? 0
-      : parseStatArmour(m["stat-armour"]);
-    if (isLustSaintImport && rawArmourMissing) {
-      armour = -2;
-    }
-
-    // Prevent Restraining Muzzle (`Brought to Heel` +1D Ranged) double-dip on Trench Companion imports:
-    // Trench Companion exports Muzzled Yoke Fiends (UNPROMOTABLE, base 0D Ranged) with +1D already baked
-    // into `stat-ranged`, while combatRules.ts applies `Brought to Heel (+1D)` dynamically from equipment.
-    const isYokeFiendImport =
-      rawModelLower === "md_yokefiend" ||
-      matchedCatalogModel?.id === "md_yokefiend" ||
-      /^yoke fiends?$/i.test(modelName.trim());
-    const carriesRestrainingMuzzle = equipment.some(
-      (eq) =>
-        eq.id.trim().toLowerCase() === "eq_restrainingmuzzle" ||
-        eq.name.trim().toLowerCase() === "restraining muzzle"
-    );
-    if (isYokeFiendImport && carriesRestrainingMuzzle && rangedDice !== null) {
-      let rangedInjuryPenalty = 0;
-      for (const inj of injuries) {
-        const low = inj.id.trim().toLowerCase();
-        const nm = inj.name.trim().toLowerCase();
-        if (low === "in_lostaneye" || low === "in_lostan" || /^lost an eye\b/.test(nm)) {
-          const mult = inj.name.match(/\((?:x|×)(\d+)\)/i);
-          rangedInjuryPenalty += mult ? Math.max(1, Number.parseInt(mult[1], 10)) : 1;
-        }
-      }
-      let rangedAdvBonus = 0;
-      for (const adv of advancements) {
-        const low = adv.id.trim().toLowerCase();
-        const nm = adv.name.trim().toLowerCase();
-        if (
-          low === "sk_rangedproficiency" ||
-          low === "sk_marksman" ||
-          /^ranged proficiency\b/.test(nm)
-        ) {
-          const mult = adv.name.match(/\((?:x|×)(\d+)\)/i);
-          rangedAdvBonus += mult ? Math.max(1, Number.parseInt(mult[1], 10)) : 1;
-        }
-      }
-      const baseCatalogRanged = matchedCatalogModel?.rangedDice ?? 0;
-      const expectedUnmuzzledRanged =
-        baseCatalogRanged - rangedInjuryPenalty + rangedAdvBonus;
-      if (rangedDice > expectedUnmuzzledRanged) {
-        rangedDice -= 1;
-      }
-    }
-
-    // Prevent Compound Eyes Helmet (`Enhanced Vision` +1D Ranged) double-dip on Trench Companion imports:
-    // If TC pre-bakes +1D into `stat-ranged`, strip it once so combatRules.ts adds Compound Eyes Helmet (+1D) cleanly.
-    const carriesCompoundEyesHelmet = equipment.some(
-      (eq) =>
-        eq.id.trim().toLowerCase() === "eq_compoundeyeshelmet" ||
-        eq.name.trim().toLowerCase() === "compound eyes helmet"
-    );
-    if (carriesCompoundEyesHelmet && rangedDice !== null) {
-      let rangedInjuryPenalty = 0;
-      for (const inj of injuries) {
-        const low = inj.id.trim().toLowerCase();
-        const nm = inj.name.trim().toLowerCase();
-        if (low === "in_lostaneye" || low === "in_lostan" || /^lost an eye\b/.test(nm)) {
-          const mult = inj.name.match(/\((?:x|×)(\d+)\)/i);
-          rangedInjuryPenalty += mult ? Math.max(1, Number.parseInt(mult[1], 10)) : 1;
-        }
-      }
-      let rangedAdvBonus = 0;
-      for (const adv of advancements) {
-        const low = adv.id.trim().toLowerCase();
-        const nm = adv.name.trim().toLowerCase();
-        if (
-          low === "sk_rangedproficiency" ||
-          low === "sk_marksman" ||
-          /^ranged proficiency\b/.test(nm)
-        ) {
-          const mult = adv.name.match(/\((?:x|×)(\d+)\)/i);
-          rangedAdvBonus += mult ? Math.max(1, Number.parseInt(mult[1], 10)) : 1;
-        }
-      }
-      const hasCompanionOfFly = upgrades.some(
-        (u) =>
-          u.id.trim().toLowerCase() === "up_plagueknightrankcompanionofthefly" ||
-          u.name.trim().toLowerCase() === "knight companion of the fly"
-      );
-      const meleeCat = matchedCatalogModel?.meleeDice ?? 0;
-      const companionOnRanged =
-        hasCompanionOfFly && (meleeDice ?? meleeCat) <= meleeCat ? 1 : 0;
-      const baseCatalogRanged = matchedCatalogModel?.rangedDice ?? 0;
-      const expectedUnhelmetedRanged =
-        baseCatalogRanged - rangedInjuryPenalty + rangedAdvBonus + companionOnRanged;
-      if (rangedDice > expectedUnhelmetedRanged) {
-        rangedDice -= 1;
-      }
-    }
+      equipment,
+      abilities,
+      upgrades,
+      advancements,
+      injuries,
+      ruleset,
+    });
+    const { move, fly, meleeDice, rangedDice, armour } = reconciledStats;
 
     const costObj =
       m.cost && typeof m.cost === "object" && !Array.isArray(m.cost)
@@ -1978,19 +2620,23 @@ export function parseTrenchCompanionWarband(
     }),
   }));
 
-  // 5. Apply Sloth `Witch Knight` (+1 DICE Ranged) to staged Sloth Hell Knights if exported with 0D and no ranged-reducing injury
+  // 5. Re-apply faction-dependent `TC_PREBAKED_DELTAS` rules (e.g. inferred Sloth `Witch Knight` when warband faction was inferred from roster tokens rather than explicit `faction-id`)
   if (inferredFactionId === COURT_SIN_FACTION_IDS.sloth) {
+    const witchKnightRule = TC_PREBAKED_DELTAS.find(
+      (r) => r.id === "sloth_witch_knight_ranged"
+    )!;
     for (const sm of stagedModels) {
-      const hasRangedInjury = sm.loadout.injuries.some((inj) => {
-        const low = inj.id.trim().toLowerCase();
-        return low === "in_lostaneye" || low === "in_lostan";
-      });
+      const lostEye = countMatchingStackedEntries(
+        sm.loadout.injuries,
+        ["in_lostaneye", "in_lostan"],
+        /^lost an eye\b/
+      );
       if (
-        sm.modelId.toLowerCase() === "md_hellknight" &&
-        !hasRangedInjury &&
+        witchKnightRule.modelIds?.includes(sm.modelId.toLowerCase()) &&
+        lostEye === 0 &&
         (sm.stats.rangedDice === null || sm.stats.rangedDice < 1)
       ) {
-        sm.stats.rangedDice = 1;
+        sm.stats.rangedDice = witchKnightRule.delta ?? 1;
       }
     }
   }

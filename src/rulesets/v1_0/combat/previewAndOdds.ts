@@ -31,6 +31,7 @@ import {
   measureBaseEdgeGap3D,
   pointInBase,
   pointInPolygon,
+  roundCoord,
   type TargetCoverEvaluation25D,
 } from "../../../engine/geometry";
 import type {
@@ -47,10 +48,12 @@ import {
   getSideCritThreshold,
   unitHasShroudOfBalak,
   unitHasSlothful,
+  unitKnowsSpell,
 } from "../activationRules";
 import {
   factionInheritsFrom,
   resolveCatalogModel,
+  v1_0Ruleset,
 } from "../index";
 import {
   computeUnitWeregildAndStats,
@@ -75,6 +78,7 @@ import {
   evaluateCourtOtherSinsMeleeInjuryModifiers,
   evaluateTargetWeregildStatus,
   findOpposingPenetratingGazeSaint,
+  is40BoreRingGunWeapon,
   isAvaritianAuditActiveForAttacker,
   sideHasOverindulgence,
   unitHasExterminansOmnium,
@@ -147,6 +151,7 @@ import {
 } from "./keywordsAndArmour";
 import {
   type UnitCombatActionOption,
+  extractUnitCombatActions,
   planDefaultSinDeductions,
 } from "./actionExtractor";
 
@@ -327,6 +332,8 @@ export function buildTargetDefenseProfile(input: {
   isPrimaryDirectOrScatterBaseTarget: boolean;
   impactPoint?: { x: number; y: number } | null;
   toggles: CombatAttackToggles;
+  /** 0-based sub-attack index (`0` = 1st swing, `>= 1` = 2nd+ swing). */
+  subAttackIndex0?: number;
 }): TargetDefenseProfile {
   const {
     state,
@@ -528,6 +535,8 @@ export function buildTargetDefenseProfile(input: {
     isMeleeAttack: action.isMeleeAttack,
     isTorture: action.actionMode === "torture",
     targetIsDown,
+    actionSourceId: action.sourceId,
+    subAttackIndex0: input.subAttackIndex0 ?? 0,
   });
   for (const term of courtOtherMeleeInjury.injuryTerms) {
     injuryModifiers.push(term);
@@ -647,10 +656,7 @@ export function buildTargetDefenseProfile(input: {
 
   // Blessing of the Serpent Moon (Sorcerer defender: 2/4/6 Sin -> -1/-2/-3 INJURY MODIFIER)
   let serpentMoonMaxSin: 0 | 2 | 4 | 6 = 0;
-  if (
-    targetTokens.ids.has("up_blessingoftheserpentmoon") ||
-    targetTokens.names.has("blessing of the serpent moon")
-  ) {
+  if (unitKnowsSpell(targetProfile, catalog, "up_blessingoftheserpentmoon")) {
     const sinPool = planDefaultSinDeductions(
       state,
       ruleset,
@@ -758,10 +764,11 @@ export function buildTargetDefenseProfile(input: {
   const maxExtraBloodDice = markerPool.maxExtraDice;
 
   // Oracle Beast Cloak (3 Sin, once per Turn)
-  const hasOracleCloak =
-    targetTokens.ids.has("up_oraclebeastcloak") ||
-    targetTokens.ids.has("ab_oraclebeastcloak") ||
-    targetTokens.names.has("oracle beast cloak");
+  const hasOracleCloak = unitKnowsSpell(
+    targetProfile,
+    catalog,
+    "up_oraclebeastcloak"
+  );
   const oracleSinPlan = hasOracleCloak
     ? planDefaultSinDeductions(
         state,
@@ -979,17 +986,11 @@ export function getLockedTenderiserMaulState(
   return { lockedMode, attackedTargetIds };
 }
 
-/**
- * Resolves the effective `Tenderiser Maul` `Mulch` mode for preview & execution:
- * - Once attack 1 resolves (either via `appliedTriggers` or `subAttackIndex >= 2`),
- *   the mode is strictly locked for the rest of the `Fight ACTION` (ignoring any
- *   mid-action `"crushing"` override during `Swinging Blow`).
- */
-export function resolveEffectiveTenderiserMaulMode(input: {
+function resolveEffectiveTenderiserMaulModeZeroBased(input: {
   state: MatchState;
   attackerId: string;
   requestedMode?: TenderiserMaulMode;
-  subAttackIndex?: number;
+  subAttackIndex0: number;
 }): {
   mode: TenderiserMaulMode;
   locked: boolean;
@@ -1005,7 +1006,7 @@ export function resolveEffectiveTenderiserMaulMode(input: {
       attackedTargetIds: lockedState.attackedTargetIds,
     };
   }
-  if ((input.subAttackIndex ?? 1) >= 2) {
+  if (input.subAttackIndex0 >= 1) {
     return {
       mode: "swinging",
       locked: true,
@@ -1021,30 +1022,190 @@ export function resolveEffectiveTenderiserMaulMode(input: {
   };
 }
 
-export function buildCombatPreviewContext(input: {
+/**
+ * Resolves the effective `Tenderiser Maul` `Mulch` mode for 1-based UI/executor callers:
+ * - Once attack 1 resolves (either via `appliedTriggers` or `subAttackIndex >= 2`),
+ *   the mode is strictly locked for the rest of the `Fight ACTION` (ignoring any
+ *   mid-action `"crushing"` override during `Swinging Blow`).
+ */
+export function resolveEffectiveTenderiserMaulMode(input: {
   state: MatchState;
-  ruleset: RulesetConstants;
   attackerId: string;
-  action: UnitCombatActionOption;
-  targetUnitId?: string | null;
-  targetPoint?: { x: number; y: number; z: number } | null;
-  toggles?: CombatAttackToggles;
+  requestedMode?: TenderiserMaulMode;
   subAttackIndex?: number;
-}): CombatPreviewContext | null {
-  const { state, ruleset, attackerId, action } = input;
+}): {
+  mode: TenderiserMaulMode;
+  locked: boolean;
+  lockedMode: TenderiserMaulMode | null;
+  attackedTargetIds: string[];
+} {
+  const subAttackIndex0 = Math.max(
+    0,
+    Math.trunc((input.subAttackIndex ?? 1) - 1)
+  );
+  return resolveEffectiveTenderiserMaulModeZeroBased({
+    state: input.state,
+    attackerId: input.attackerId,
+    requestedMode: input.requestedMode,
+    subAttackIndex0,
+  });
+}
+
+export interface EvaluateAttackInput {
+  state: MatchState;
+  attackerId: string;
+  targetUnitId?: string | null;
+  action?: UnitCombatActionOption | string | null;
+  ruleset?: RulesetConstants;
+  attackerPoseOverride?: { x: number; y: number; z: number; rot?: number };
+  targetPoseOverride?: { x: number; y: number; z: number; rot?: number };
+  /**
+   * 0-based sub-attack index (`0` = first swing/shot, `>= 1` = second+ swing/shot).
+   * Defaults to `0`.
+   */
+  subAttackIndex?: number;
+  targetPoint?: { x: number; y: number; z?: number } | null;
+  toggles?: CombatAttackToggles;
+  /** Used when Shooting-into-Melee redirects a Ranged Attack onto an engaged friendly model. */
+  allowFriendlyRedirectTarget?: boolean;
+  /** Skips multi-unit BLAST / Ledge / affectedTargets raycasts for high-frequency hover sightlines. */
+  lightweightSightlineOnly?: boolean;
+}
+
+export interface AttackEvaluationResult extends CombatPreviewContext {
+  /** 0-based sub-attack index (`0` = first swing/shot, `>= 1` = second+ swing/shot). */
+  subAttackIndex: number;
+  coverEffect: "none" | "penalty" | "inverted" | "ignored";
+  hasElevatedBonus: boolean;
+  ignoresLongRange: boolean;
+  isSolidLine: boolean;
+  coinSongSecondShot: boolean;
+  factionRangedPreviewModifiers: CombatModifierTerm[];
+  factionRangedPreviewDiceMod: number;
+}
+
+/**
+ * Pure read-only unified combat attack evaluator shared across `CombatPanel` / `XcomHoverCard`
+ * (`buildCombatPreviewContext`), `moveLosRules.ts` drag-ghost sightlines, `subAttackExecutor.ts`
+ * (including Shooting-into-Melee friendly redirects), and `retreatFreeStrikes.ts`.
+ *
+ * - Supports shallow-cloned `attackerPoseOverride` and `targetPoseOverride` (zero `structuredClone`).
+ * - All internal multi-swing checks (`Iron Fists`, `sk_champion`, `Off-Hand`, `Ruinous Pernach`,
+ *   `40-Bore Ring Gun`, `Tenderiser Maul`) are 100% `0`-based (`0` = swing 1, `>= 1` = swing 2+).
+ */
+export function evaluateAttack(
+  input: EvaluateAttackInput
+): AttackEvaluationResult | null {
+  const ruleset = input.ruleset ?? v1_0Ruleset;
+  const { attackerId } = input;
+  const subAttackIndex0 = Math.max(
+    0,
+    Math.trunc(input.subAttackIndex ?? 0)
+  );
+
+  const rawAttackerProfile = findUnitProfile(input.state, attackerId);
+  const rawAttackerState = input.state.units[attackerId];
+  if (!rawAttackerProfile || !rawAttackerState) return null;
+
+  const rawTargetProfile = input.targetUnitId
+    ? findUnitProfile(input.state, input.targetUnitId)
+    : undefined;
+  const rawTargetState =
+    rawTargetProfile && input.state.units[rawTargetProfile.id]
+      ? input.state.units[rawTargetProfile.id]
+      : undefined;
+
+  // Guard 3: strictly shallow virtual `evalState` for pose overrides (zero structuredClone)
+  const atkPose = input.attackerPoseOverride;
+  const tgtPose = input.targetPoseOverride;
+  let state: MatchState = input.state;
+  if (atkPose || (tgtPose && rawTargetProfile && rawTargetState)) {
+    const nextUnits: Record<string, UnitState> = { ...input.state.units };
+    if (atkPose) {
+      const movedXY =
+        Math.abs(atkPose.x - rawAttackerState.x) > 1e-4 ||
+        Math.abs(atkPose.y - rawAttackerState.y) > 1e-4;
+      const nextFlags =
+        movedXY && rawAttackerState.flags.includes("dug_in")
+          ? rawAttackerState.flags.filter((f) => f !== "dug_in")
+          : rawAttackerState.flags;
+      nextUnits[attackerId] = {
+        ...rawAttackerState,
+        x: roundCoord(atkPose.x),
+        y: roundCoord(atkPose.y),
+        z: roundCoord(atkPose.z),
+        rot:
+          typeof atkPose.rot === "number"
+            ? roundCoord(atkPose.rot)
+            : rawAttackerState.rot,
+        flags: nextFlags,
+      };
+    }
+    if (tgtPose && rawTargetProfile && rawTargetState) {
+      const movedTgtXY =
+        Math.abs(tgtPose.x - rawTargetState.x) > 1e-4 ||
+        Math.abs(tgtPose.y - rawTargetState.y) > 1e-4;
+      const nextTgtFlags =
+        movedTgtXY && rawTargetState.flags.includes("dug_in")
+          ? rawTargetState.flags.filter((f) => f !== "dug_in")
+          : rawTargetState.flags;
+      nextUnits[rawTargetProfile.id] = {
+        ...rawTargetState,
+        x: roundCoord(tgtPose.x),
+        y: roundCoord(tgtPose.y),
+        z: roundCoord(tgtPose.z),
+        rot:
+          typeof tgtPose.rot === "number"
+            ? roundCoord(tgtPose.rot)
+            : rawTargetState.rot,
+        flags: nextTgtFlags,
+      };
+    }
+    state = {
+      ...input.state,
+      units: nextUnits,
+    };
+  }
+
+  let resolvedAction: UnitCombatActionOption | null = null;
+  if (input.action && typeof input.action === "object") {
+    resolvedAction = input.action;
+  } else {
+    const candidates = extractUnitCombatActions(state, ruleset, attackerId, {
+      ignoreActivationLocks: true,
+    });
+    if (typeof input.action === "string" && input.action.trim().length > 0) {
+      const key = input.action.trim().toLowerCase();
+      resolvedAction =
+        candidates.find(
+          (a) =>
+            a.actionKey.toLowerCase() === key ||
+            a.sourceId.toLowerCase() === key ||
+            a.slotKey.toLowerCase() === key
+        ) ?? null;
+    } else {
+      resolvedAction =
+        candidates.find((a) => a.enabled && (a.isRangedAttack || a.isMeleeAttack)) ??
+        candidates[0] ??
+        null;
+    }
+  }
+  if (!resolvedAction) return null;
+  const action = resolvedAction;
+
   const rawToggles = input.toggles ?? {};
   const effectiveMaul = action.isTenderiserMaul
-    ? resolveEffectiveTenderiserMaulMode({
+    ? resolveEffectiveTenderiserMaulModeZeroBased({
         state,
         attackerId,
         requestedMode: rawToggles.tenderiserMaulMode,
-        subAttackIndex: input.subAttackIndex,
+        subAttackIndex0,
       })
     : null;
   const toggles: CombatAttackToggles = effectiveMaul
     ? { ...rawToggles, tenderiserMaulMode: effectiveMaul.mode }
     : rawToggles;
-  const attackerProfile = findUnitProfile(state, attackerId);
+  const attackerProfile = rawAttackerProfile;
   const attackerState = state.units[attackerId];
   if (!attackerProfile || !attackerState) return null;
 
@@ -1205,6 +1366,31 @@ export function buildCombatPreviewContext(input: {
     });
     return { gap2D: g2, gap3D: g3, losStatus: los.status };
   };
+
+  const elevThresholdForGeo = ruleset.los?.elevatedAdvantageInches ?? 3.0;
+  if (
+    targetUnit &&
+    (input.allowFriendlyRedirectTarget ||
+      (legality.attackerEngagedWithEnemy && legality.gap3D === 0))
+  ) {
+    const trueGeo = computeTrueTargetGapAndLos(targetUnit);
+    legality.gap2D = trueGeo.gap2D;
+    legality.gap3D = trueGeo.gap3D;
+    legality.losStatus = trueGeo.losStatus;
+    legality.isLongRange =
+      typeof action.rangeInches === "number" &&
+      trueGeo.gap3D > action.rangeInches * 0.5 + 1e-4;
+    legality.isElevatedPosition =
+      !action.parsed.hasIgnoreElevatedPosition &&
+      attackerState.z - targetUnit.state.z >= elevThresholdForGeo - 1e-4;
+    if (input.allowFriendlyRedirectTarget) {
+      legality.legal = trueGeo.losStatus !== "BLOCKED";
+      legality.reason =
+        trueGeo.losStatus === "BLOCKED"
+          ? "Line of Sight to redirected friendly target is BLOCKED."
+          : null;
+    }
+  }
 
   // Vengeful Scripture (`Spoken`, Mercenaries p. 11): may fire while within 1" of enemies,
   // in which case it MUST target an enemy within 1" and does NOT roll Shooting-into-Melee randomisation.
@@ -1512,6 +1698,8 @@ export function buildCombatPreviewContext(input: {
   let previewEffectiveIgnoreLongRange = Boolean(
     action.parsed.hasIgnoreLongRange
   );
+  let previewEffectiveIgnoreCover = Boolean(action.parsed.hasIgnoreCover);
+  const factionRangedPreviewModifiers: CombatModifierTerm[] = [];
 
   if (action.rollKind === "2d6") {
     const baseStat = action.isRangedAttack
@@ -1547,6 +1735,7 @@ export function buildCombatPreviewContext(input: {
       action.parsed.hasIgnoreCover || passiveRanged.ignoreCover;
     const effectiveIgnoreLongRange =
       action.parsed.hasIgnoreLongRange || passiveRanged.ignoreLongRange;
+    previewEffectiveIgnoreCover = effectiveIgnoreCover;
     previewEffectiveIgnoreLongRange = effectiveIgnoreLongRange;
 
     if (action.isRangedAttack) {
@@ -1786,7 +1975,7 @@ export function buildCombatPreviewContext(input: {
     }
 
     // Milestone 5C: Greed (Greedy / Queen's Bones), Lust (Lustful), Envy (Hell Knight 3+ Sin), Gluttony (Tawdry Finery)
-    for (const term of evaluateCourtOtherSinsAttackActionModifiers({
+    const courtOtherActionMods = evaluateCourtOtherSinsAttackActionModifiers({
       state,
       ruleset,
       attackerProfile,
@@ -1796,8 +1985,12 @@ export function buildCombatPreviewContext(input: {
       isRangedAttack: action.isRangedAttack,
       isMeleeAttack: action.isMeleeAttack,
       isTorture: action.actionMode === "torture",
-    })) {
+    });
+    for (const term of courtOtherActionMods) {
       actionModifiers.push(term);
+      if (action.isRangedAttack) {
+        factionRangedPreviewModifiers.push(term);
+      }
     }
 
     // Milestone 5D: Black Grail (Compound Eyes Helmet with baked-stat guard, Overwhelming/Gluttonous Horde, Urn of Bitter Ashes, Tapeworm Throng)
@@ -1824,6 +2017,9 @@ export function buildCombatPreviewContext(input: {
     }
     for (const term of bgActionMods.terms) {
       actionModifiers.push(term);
+      if (action.isRangedAttack) {
+        factionRangedPreviewModifiers.push(term);
+      }
     }
 
     if (action.isMeleeAttack && action.actionMode !== "torture") {
@@ -1889,6 +2085,29 @@ export function buildCombatPreviewContext(input: {
     })) {
       actionModifiers.push(term);
     }
+    if (action.isRangedAttack) {
+      for (const term of evaluateIronSultanateAttackActionModifiers({
+        state,
+        ruleset,
+        attackerProfile,
+        attackerState,
+        targetProfile: targetUnit?.profile ?? null,
+        targetState: targetUnit?.state ?? null,
+        weaponId: action.sourceId,
+        weaponSlotKey: action.slotKey,
+        isRangedAttack: true,
+        isMeleeAttack: false,
+        isTorture: false,
+        isElevated: Boolean(
+          legality.isElevatedPosition &&
+            !action.parsed.hasIgnoreElevatedPosition
+        ),
+        targetHasCoverPenalty,
+        mirrorWeaponAmmoAndElevatedForMoveLoS: true,
+      })) {
+        factionRangedPreviewModifiers.push(term);
+      }
+    }
 
     // Milestone 5F: New Antioch, Prussia, Abyssinia, Éire, Alba & Red Brigade Attack Action Modifiers
     const naActionMods = evaluateNewAntiochAttackActionModifiers({
@@ -1917,6 +2136,9 @@ export function buildCombatPreviewContext(input: {
     }
     for (const term of naActionMods.terms) {
       actionModifiers.push(term);
+      if (action.isRangedAttack) {
+        factionRangedPreviewModifiers.push(term);
+      }
     }
 
     // Milestone 5H: Heretic Legions & Naval Raiders Attack Action Modifiers (Stealth Generator, Mist-Shrouded, Slow & Creeping Free Strike, Wretched Chorus, Feeding Frenzy, Blood Frenzy)
@@ -1934,18 +2156,21 @@ export function buildCombatPreviewContext(input: {
     });
     for (const term of hereticActionMods.terms) {
       actionModifiers.push(term);
+      if (action.isRangedAttack) {
+        factionRangedPreviewModifiers.push(term);
+      }
     }
 
-    // Campaign Skill `Champion` (Rulebook p. 56): -1 DICE on 2nd Melee Attack with a weapon that gained CLEAVE 2
+    // Campaign Skill `Champion` (Rulebook p. 56): -1 DICE on 2nd+ Melee Attack (0-based subAttackIndex0 >= 1) with a weapon that gained CLEAVE 2
     if (
       action.isMeleeAttack &&
       action.championGrantedCleave &&
-      (input.subAttackIndex ?? 1) >= 2
+      subAttackIndex0 >= 1
     ) {
       actionModifiers.push({ label: "Champion (2nd CLEAVE)", value: -1 });
     }
 
-    // Milestone 5I: Mercenaries Attack Action Modifiers (Observer Temporal Fugue -1D, Communicant Anti-Tank Hunter Iron Fists 2nd CLEAVE swing -1D)
+    // Milestone 5I: Mercenaries Attack Action Modifiers (Observer Temporal Fugue -1D, Communicant Anti-Tank Hunter Iron Fists 2nd CLEAVE swing -1D at 0-based subAttackIndex0 >= 1)
     const attackerIgnoresOffHand =
       action.parsed.hasIgnoreOffHand ||
       unitIgnoresOffHandPenalty(attackerKws, attackerProfile);
@@ -1956,10 +2181,13 @@ export function buildCombatPreviewContext(input: {
       sourceId: action.sourceId,
       isRangedAttack: action.isRangedAttack,
       isMeleeAttack: action.isMeleeAttack,
-      subAttackIndex: input.subAttackIndex ?? 1,
+      subAttackIndex: subAttackIndex0,
       ignoresOffHand: attackerIgnoresOffHand,
     })) {
       actionModifiers.push(term);
+      if (action.isRangedAttack) {
+        factionRangedPreviewModifiers.push(term);
+      }
     }
 
     // Attacker Down, Markers & Reactions
@@ -2185,9 +2413,11 @@ export function buildCombatPreviewContext(input: {
       1
     ).totalAvailable - baseSpellSinCost;
 
-  const hasBlackHeart =
-    attackerTokens.ids.has("up_goetic_greed_blackheart") ||
-    attackerTokens.names.has("black heart");
+  const hasBlackHeart = unitKnowsSpell(
+    attackerProfile,
+    catalog,
+    "up_goetic_greed_blackheart"
+  );
   const blackHeartAvailable =
     effectiveRollKind === "2d6" && hasBlackHeart && sinAvailAfterBase >= 1;
   const effectiveBlackHeart = Boolean(
@@ -2206,10 +2436,11 @@ export function buildCombatPreviewContext(input: {
         )
       : 0;
 
-  const hasBloodMagic =
-    attackerTokens.ids.has("up_bloodmagic") ||
-    attackerTokens.ids.has("ab_bloodmagic") ||
-    attackerTokens.names.has("blood magic");
+  const hasBloodMagic = unitKnowsSpell(
+    attackerProfile,
+    catalog,
+    "up_bloodmagic"
+  );
   const bloodMagicCastAllowed =
     !activeActForAttacker ||
     canCastDistinctSpell(
@@ -2281,7 +2512,9 @@ export function buildCombatPreviewContext(input: {
 
   // Direct-hit BLAST preview (showing exact splash & 1" friendly melee chain-splash!)
   const blastPreview =
-    effectiveBlastRadiusInches > 0 && (targetUnit || targetPoint)
+    !input.lightweightSightlineOnly &&
+    effectiveBlastRadiusInches > 0 &&
+    (targetUnit || targetPoint)
       ? resolveBlastAndScatterTargets({
           board: state.board,
           terrain: state.terrain,
@@ -2409,6 +2642,7 @@ export function buildCombatPreviewContext(input: {
         (targetUnit
           ? { x: targetUnit.state.x, y: targetUnit.state.y }
           : null),
+      subAttackIndex0,
       toggles: {
         ...toggles,
         useBloodMagic: Boolean(toggles.useBloodMagic && bloodMagicAvailable),
@@ -2542,7 +2776,9 @@ export function buildCombatPreviewContext(input: {
   }
 
   const targetLedgeDrop: LedgeDropProximity | null =
-    targetUnit && !targetUnit.state.flags.includes("down")
+    !input.lightweightSightlineOnly &&
+    targetUnit &&
+    !targetUnit.state.flags.includes("down")
       ? detectLedgeDropOffProximity({
           unitPos: {
             x: targetUnit.state.x,
@@ -2611,16 +2847,109 @@ export function buildCombatPreviewContext(input: {
     effectiveIgnoreLongRange: previewEffectiveIgnoreLongRange,
   };
 
-  basePreview.affectedTargets = buildAffectedTargetInjuryPreviews({
-    state,
-    ruleset,
-    preview: basePreview,
-    perTargetModifiers: toggles.perTargetModifiers,
-    toggles,
-    oracleBeastCloakUsed: Boolean(toggles.oracleBeastCloakPreview),
-  });
+  if (!input.lightweightSightlineOnly) {
+    basePreview.affectedTargets = buildAffectedTargetInjuryPreviews({
+      state,
+      ruleset,
+      preview: basePreview,
+      perTargetModifiers: toggles.perTargetModifiers,
+      toggles,
+      oracleBeastCloakUsed: Boolean(toggles.oracleBeastCloakPreview),
+      subAttackIndex0,
+    });
+  }
 
-  return basePreview;
+  const targetHasSaintsReliquary = unitHasSaintsReliquary(targetUnit?.profile);
+  const passiveRangedForFlags =
+    action.rollKind !== "2d6"
+      ? evaluatePassiveRangedKeywords({
+          attackerProfile,
+          catalog,
+          isRangedAttack: action.isRangedAttack,
+          category: action.category,
+          shortLabel: action.shortLabel,
+          isGrenade: action.isGrenade,
+          isPistolInMelee: action.isPistolInMelee,
+          hasPistol: action.parsed.hasPistol,
+          hasShotgun: action.parsed.hasShotgun,
+        })
+      : null;
+  const fullIgnoreCover =
+    previewEffectiveIgnoreCover || Boolean(passiveRangedForFlags?.ignoreCover);
+  const fullIgnoreLongRange = Boolean(
+    previewEffectiveIgnoreLongRange ||
+      passiveRangedForFlags?.ignoreLongRange ||
+      action.isOphidianRifle ||
+      action.isGrenade ||
+      action.isTormentorChain ||
+      action.parsed.hasShotgun ||
+      action.rollKind === "no_roll"
+  );
+  const coverEffect: "none" | "penalty" | "inverted" | "ignored" =
+    !cover.hasCover
+      ? "none"
+      : action.isOphidianRifle
+      ? "inverted"
+      : fullIgnoreCover ||
+        action.rollKind === "no_roll" ||
+        targetHasSaintsReliquary
+      ? "ignored"
+      : "penalty";
+  const hasElevatedBonus = Boolean(
+    legality.isElevatedPosition &&
+      action.isRangedAttack &&
+      !action.parsed.hasIgnoreElevatedPosition &&
+      action.rollKind !== "no_roll"
+  );
+  const isSolidLine = !legality.isLongRange || fullIgnoreLongRange;
+  const coinSongSecondShot =
+    is40BoreRingGunWeapon(action.sourceId) && subAttackIndex0 === 1;
+  const factionRangedPreviewDiceMod = factionRangedPreviewModifiers.reduce(
+    (sum, t) => sum + t.value,
+    0
+  );
+
+  return {
+    ...basePreview,
+    subAttackIndex: subAttackIndex0,
+    coverEffect,
+    hasElevatedBonus,
+    ignoresLongRange: fullIgnoreLongRange,
+    isSolidLine,
+    coinSongSecondShot,
+    factionRangedPreviewModifiers,
+    factionRangedPreviewDiceMod,
+  };
+}
+
+/**
+ * 1-based UI / Legacy Preview Wrapper (`subAttackIndex`: `1` = swing 1, `2` = swing 2).
+ * Converts `subAttackIndex` strictly at this wrapper boundary into 0-based `evaluateAttack`.
+ */
+export function buildCombatPreviewContext(input: {
+  state: MatchState;
+  ruleset: RulesetConstants;
+  attackerId: string;
+  action: UnitCombatActionOption;
+  targetUnitId?: string | null;
+  targetPoint?: { x: number; y: number; z: number } | null;
+  toggles?: CombatAttackToggles;
+  subAttackIndex?: number;
+}): CombatPreviewContext | null {
+  const subAttackIndex0 = Math.max(
+    0,
+    Math.trunc((input.subAttackIndex ?? 1) - 1)
+  );
+  return evaluateAttack({
+    state: input.state,
+    ruleset: input.ruleset,
+    attackerId: input.attackerId,
+    action: input.action,
+    targetUnitId: input.targetUnitId,
+    targetPoint: input.targetPoint,
+    toggles: input.toggles,
+    subAttackIndex: subAttackIndex0,
+  });
 }
 
 export interface AffectedTargetInjuryPreview {
@@ -2655,6 +2984,7 @@ export function buildAffectedTargetInjuryPreviews(input: {
   perTargetModifiers?: Readonly<Record<string, PerTargetInjuryModifiers>>;
   toggles?: CombatAttackToggles;
   oracleBeastCloakUsed?: boolean;
+  subAttackIndex0?: number;
 }): AffectedTargetInjuryPreview[] {
   const { state, ruleset, preview } = input;
   const { attackerProfile, action } = preview;
@@ -2858,6 +3188,7 @@ export function buildAffectedTargetInjuryPreviews(input: {
         (preview.targetUnit
           ? { x: preview.targetUnit.state.x, y: preview.targetUnit.state.y }
           : null),
+      subAttackIndex0: input.subAttackIndex0 ?? 0,
       toggles: {
         ...toggles,
         useBloodMagic: Boolean(toggles.useBloodMagic && preview.bloodMagicAvailable),

@@ -2333,6 +2333,9 @@ export function evaluateCourtOtherSinsMeleeInjuryModifiers(input: {
   isMeleeAttack: boolean;
   isTorture: boolean;
   targetIsDown: boolean;
+  actionSourceId?: string;
+  /** 0-based sub-attack index (`0` = 1st swing, `>= 1` = 2nd+ swing). */
+  subAttackIndex0?: number;
 }): { injuryTerms: CourtModifierTerm[]; extraArmourPiercing: number } {
   const {
     state,
@@ -2343,6 +2346,8 @@ export function evaluateCourtOtherSinsMeleeInjuryModifiers(input: {
     isMeleeAttack,
     isTorture,
     targetIsDown,
+    actionSourceId,
+    subAttackIndex0 = 0,
   } = input;
 
   const injuryTerms: CourtModifierTerm[] = [];
@@ -2359,7 +2364,13 @@ export function evaluateCourtOtherSinsMeleeInjuryModifiers(input: {
     extraArmourPiercing += 1;
   }
 
+  const pernachSubsequentSwing =
+    Boolean(actionSourceId && isRuinousPernachWeapon(actionSourceId)) &&
+    subAttackIndex0 >= 1 &&
+    !state.activeActivation?.appliedTriggers.includes("first_melee_not_pernach");
+
   if (
+    pernachSubsequentSwing ||
     unitHasRuinousPernachCrushedPlateActive(
       state,
       attackerProfile.id,

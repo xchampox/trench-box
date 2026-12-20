@@ -756,7 +756,7 @@ describe("Milestone 5H — Heretic Legions, Trench Ghosts, Knights of Avarice, N
     assert.equal(state.matchConfig?.provingGround, true);
 
     const allProfiles = [...state.rosters.south.profiles, ...state.rosters.north.profiles];
-    assert.equal(allProfiles.length, 23, "Expected 16 South + 7 North units on heretic_5h");
+    assert.equal(allProfiles.length, 24, "Expected 16 South + 8 North units on heretic_5h");
 
     for (const p of allProfiles) {
       assert.ok(state.units[p.id], `Unit [${p.code}] must be deployed`);

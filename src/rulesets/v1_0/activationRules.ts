@@ -27,6 +27,7 @@ import {
   resolveCatalogModel,
   resolveCatalogUpgrade,
   resolveEquipmentDetails,
+  v1_0Ruleset,
 } from "./index";
 import {
   COURT_SIN_FACTION_IDS,
@@ -42,6 +43,8 @@ import {
   evaluatePassiveDashModifiers,
   findNearbyMusicalInstrumentCarrier,
   unitGrantsStrongKeyword,
+  unitHasLegWoundPassive,
+  unitHasMountaineerKitPassive,
   unitHasMusicalInstrumentPassive,
   unitHasSevereNerveDamage,
 } from "./passiveModifiers";
@@ -76,7 +79,9 @@ import {
   findFriendlyButcherBayonetBearer,
   findOpposingMaddeningBuzzingBearer,
   unitHasFrighteningSpeed,
+  unitHasHellflyHost,
   unitHasPapillalHide,
+  unitHasUnendingStarvation,
 } from "./factions/blackGrailPassives";
 import {
   evaluateIronSultanateDashModifiers,
@@ -86,10 +91,10 @@ import {
   getHomunculusAdditionalArmShootUsage,
   isMartialProwessGreatSword,
   isMartialProwessJezzail,
-  resolveIronSultanateEffectiveMove,
   unitHasGures,
   unitHasHomunculusAdditionalArmMultiShoot,
   unitHasMartialProwess,
+  unitHasThunderboltOfAlamut,
 } from "./factions/ironSultanatePassives";
 import {
   evaluateNewAntiochDashModifiers,
@@ -108,6 +113,9 @@ import {
   findOpposingGoldenCalfAltarForMover,
   findOpposingUnholyHymnsBearer,
   isUnitCurrentlyHiddenOrFaded,
+  isWaterTerrainPiece,
+  unitHasAbyssalArmour,
+  unitHasHereticLevitate,
   unitHasSlowAndCreeping,
   unitIsTrenchGhostsNonMercenary,
 } from "./factions/hereticLegionPassives";
@@ -1353,6 +1361,15 @@ export function computeDashRollModifiers(
   ruleset: RulesetConstants,
   unitId: string
 ): { diceMod: number; badges: string[] } {
+  const ev = evaluateMove(state, unitId, { ruleset, intent: "dash" });
+  return { diceMod: ev.dashDiceMod, badges: ev.dashBadges };
+}
+
+function computeDashRollModifiersInternal(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  unitId: string
+): { diceMod: number; badges: string[] } {
   const profile =
     state.rosters.south.profiles.find((p) => p.id === unitId) ??
     state.rosters.north.profiles.find((p) => p.id === unitId);
@@ -2072,10 +2089,15 @@ export function resolveUnitChargeBonusSpec(
   const maxCharge = ruleset.movement.maxChargeInches;
 
   if (unitHasChargeOfHatred(profile, catalog)) {
+    const effBase = resolveEffectiveUnitMoveCharacteristic(
+      profile,
+      catalog,
+      state
+    ).effectiveMoveCharacteristicInches;
     return {
       kind: "flat_max",
       dieSides: 0,
-      maxBonusInches: Math.max(0, maxCharge - profile.move),
+      maxBonusInches: Math.max(0, maxCharge - effBase),
       label: `Charge of Hatred (Flat ${maxCharge}")`,
     };
   }
@@ -2134,6 +2156,857 @@ export function unitStandsUpWithoutPenalty(
   );
 }
 
+export interface EffectiveMoveCharacteristicBreakdown {
+  charBaseInches: number;
+  effectiveMoveCharacteristicInches: number;
+  unbakedDeltaApplied: boolean;
+  modifiers: Array<{ label: string; deltaInches: number }>;
+}
+
+/**
+ * Resolves a unit's effective printed/passive Movement Characteristic (`Hellfly Host` /
+ * `Locust Gait` `6"/Flying`, Lust Desecrated Saint `8"/Flying`, `Thunderbolt of Alamut` `+2"`,
+ * `Unending Starvation` `+1"`, and `Leg Wound` `-2"`).
+ *
+ * Applies unbaked characteristic deltas ONLY when `Math.abs(profile.move - charBase) < 0.01`
+ * (unbaked catalog baseline), so imported campaign models combining Move advancements with
+ * `Leg Wound` (e.g. `6" + 1" - 2" = 5"`) or TC pre-baked exports never double-dip.
+ */
+export function resolveEffectiveUnitMoveCharacteristic(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog,
+  state?: MatchState | null
+): EffectiveMoveCharacteristicBreakdown {
+  const catModel = catalog ? resolveCatalogModel(catalog, profile.modelId) : undefined;
+  const effFid =
+    state && catalog
+      ? resolveUnitEffectiveFactionId(state, catalog, profile)
+      : undefined;
+  const baseModelId = (catModel?.id ?? profile.modelId ?? "").trim().toLowerCase();
+  const isLustSaint =
+    baseModelId === "md_desecratedsaint_lust" ||
+    (baseModelId.startsWith("md_desecratedsaint") &&
+      effFid === COURT_SIN_FACTION_IDS.lust);
+  const rawCatalogBase = isLustSaint
+    ? 8
+    : catModel?.movement ?? catModel?.defaultMove ?? profile.move;
+  const hasHellfly = unitHasHellflyHost(profile, catalog);
+  const hasLocust = unitHasLocustGait(profile, catalog);
+  const hasSixInchFlyReplacement = hasHellfly || hasLocust;
+  const charBaseInches = hasSixInchFlyReplacement ? 6 : rawCatalogBase;
+
+  const hasThunderbolt = unitHasThunderboltOfAlamut(profile, catalog);
+  const hasStarvation = unitHasUnendingStarvation(profile, catalog);
+  const hasLegWound = unitHasLegWoundPassive(profile, catalog);
+
+  const modifiers: Array<{ label: string; deltaInches: number }> = [];
+  let charDelta = 0;
+  if (hasThunderbolt) {
+    charDelta += 2;
+    modifiers.push({ label: 'Thunderbolt of Alamut (+2")', deltaInches: 2 });
+  }
+  if (hasStarvation) {
+    charDelta += 1;
+    modifiers.push({ label: 'Unending Starvation (+1")', deltaInches: 1 });
+  }
+  if (hasLegWound) {
+    charDelta -= 2;
+    modifiers.push({ label: 'Leg Wound (-2")', deltaInches: -2 });
+  }
+
+  const atUnbakedBaseline =
+    Math.abs(profile.move - charBaseInches) < 0.01 ||
+    (hasSixInchFlyReplacement && Math.abs(profile.move - rawCatalogBase) < 0.01);
+  const effectiveMoveCharacteristicInches = atUnbakedBaseline
+    ? Math.max(0, roundCoord(charBaseInches + charDelta))
+    : roundCoord(Math.max(0, profile.move));
+
+  return {
+    charBaseInches,
+    effectiveMoveCharacteristicInches,
+    unbakedDeltaApplied:
+      atUnbakedBaseline &&
+      (charDelta !== 0 ||
+        (hasSixInchFlyReplacement && Math.abs(profile.move - charBaseInches) >= 0.01)),
+    modifiers,
+  };
+}
+
+export function unitCanBlindChargeWithoutLoS(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  return (
+    unitHasPapillalHide(profile, catalog) ||
+    unitHasRedBrigadeGuardDog(profile, catalog)
+  );
+}
+
+export type MoveEvaluationIntent = "move" | "dash" | "charge" | "retreat";
+
+export interface EvaluateMoveOptions {
+  fromPoseOverride?: { x: number; y: number; z: number; rot?: number };
+  toPoseOverride?: { x: number; y: number; z: number; rot?: number };
+  intent?: MoveEvaluationIntent;
+  ruleset?: RulesetConstants;
+  stoodUpFromDown?: boolean;
+  isDownOrStayingDown?: boolean;
+  chargeBonusRoll?: number | null;
+}
+
+export interface MoveEvaluationResult {
+  unitId: string;
+  originPose: { x: number; y: number; z: number; rot: number };
+  requestedIntent: MoveEvaluationIntent;
+  resolvedIntent: MoveEvaluationIntent;
+  autoRoutedToRetreat: boolean;
+  baseCatalogMoveInches: number;
+  effectiveMoveCharacteristicInches: number;
+  blessedMillstoneDeltaInches: number;
+  bannerOfDesertWindPenaltyInches: number;
+  bannerOfDesertWindBearerCode: string | null;
+  standUpHalved: boolean;
+  moveModifiers: Array<{ label: string; deltaInches: number }>;
+  standardAllowanceInches: number;
+  retreatAllowanceInches: number;
+  rawDashAllowanceInches: number;
+  dashAllowanceInches: number;
+  dashEligible: boolean;
+  dashBlockedReason: string | null;
+  dashCanLeaveEngagement: boolean;
+  dashLeavesEngagementBlocked: boolean;
+  dashFixedOverride: "slow_3in" | "slow_and_creeping_3in" | null;
+  dashIsRisky: boolean;
+  hasLopingDash: boolean;
+  dashDiceMod: number;
+  dashBadges: string[];
+  zealousDash: PilgrimZealousDashPreviewResult;
+  chargeBonusSpec: ChargeBonusSpec;
+  chargeAllowanceInches: number;
+  chargeMaxAllowanceInches: number;
+  maxThreatReachInches: number;
+  canBlindChargeWithoutLoS: boolean;
+  baseIgnoresDifficultTerrain: boolean;
+  ignoresDifficultTerrain: boolean;
+  goldenCalfDifficultApplied: boolean;
+  abyssalArmourWaterOpen: boolean;
+  autoPassClimbAndJump: boolean;
+  immuneToFallInjury: boolean;
+  hasMountaineerKit: boolean;
+  engagedEnemies: NearbyUnitDistance[];
+  isEngagedAtStart: boolean;
+  ignoresEngagement: boolean;
+  exemptEngagementEnemyIds: string[];
+  retreatLocked: boolean;
+  retreatLockReason: string | null;
+  intentAllowed: boolean;
+  intentBlockedReason: string | null;
+  activeAllowanceInches: number;
+}
+
+function evaluateProfileMoveAllowancesCore(input: {
+  profile: UnitProfile;
+  uState?: UnitState;
+  state?: MatchState | null;
+  ruleset: RulesetConstants;
+  rosterFaction?: string;
+  stoodUpFromDown: boolean;
+  isDownOrStayingDown: boolean;
+  bannerPenaltyOverride?: number;
+  chargeBonusRoll?: number | null;
+}): {
+  charBreakdown: EffectiveMoveCharacteristicBreakdown;
+  millstoneDelta: number;
+  bannerPenalty: number;
+  standUpHalved: boolean;
+  standardAllowanceInches: number;
+  rawDashAllowanceInches: number;
+  dashFixedOverride: "slow_3in" | "slow_and_creeping_3in" | null;
+  chargeSpec: ChargeBonusSpec;
+  chargeAllowanceInches: number;
+  chargeMaxAllowanceInches: number;
+  maxThreatReachInches: number;
+} {
+  const {
+    profile,
+    uState,
+    state,
+    ruleset,
+    rosterFaction,
+    stoodUpFromDown,
+    isDownOrStayingDown,
+    bannerPenaltyOverride,
+    chargeBonusRoll,
+  } = input;
+  const catalog = ruleset.catalog;
+  const charBreakdown = resolveEffectiveUnitMoveCharacteristic(
+    profile,
+    catalog,
+    state
+  );
+  const millstoneDelta = getBlessedMillstoneMoveDeltaInches(
+    profile,
+    uState,
+    catalog
+  );
+  const bannerPenalty =
+    typeof bannerPenaltyOverride === "number"
+      ? bannerPenaltyOverride
+      : getBannerOfDesertWindMovePenalty(state, ruleset, profile.id);
+  const standUpHalved =
+    stoodUpFromDown && !unitStandsUpWithoutPenalty(profile, catalog);
+  const halveMult = standUpHalved ? 0.5 : 1.0;
+
+  const effUnscaledMove = Math.max(
+    0,
+    charBreakdown.effectiveMoveCharacteristicInches +
+      millstoneDelta -
+      bannerPenalty
+  );
+  const standardAllowanceInches = isDownOrStayingDown
+    ? 0
+    : roundCoord(effUnscaledMove * halveMult);
+
+  const hasSlowCreeping = unitHasSlowAndCreeping(
+    state ?? null,
+    catalog,
+    profile,
+    rosterFaction
+  );
+  const hasSlow = unitHasSlow(profile, catalog, rosterFaction);
+  const dashFixedOverride: "slow_3in" | "slow_and_creeping_3in" | null =
+    hasSlowCreeping
+      ? "slow_and_creeping_3in"
+      : hasSlow
+      ? "slow_3in"
+      : null;
+  const rawDashBase = hasSlowCreeping
+    ? 3.0
+    : hasSlow
+    ? ruleset.movement.slowDashMoveInches
+    : charBreakdown.effectiveMoveCharacteristicInches + millstoneDelta;
+  const rawDashAllowanceInches = isDownOrStayingDown
+    ? 0
+    : roundCoord(Math.max(0, rawDashBase - bannerPenalty) * halveMult);
+
+  const chargeSpec = resolveUnitChargeBonusSpec(
+    profile,
+    catalog,
+    ruleset,
+    state
+  );
+  const maxCharge = ruleset.movement.maxChargeInches;
+  let rawChargeMax: number;
+  let rawChargeRolled: number;
+  if (chargeSpec.kind === "flat_max") {
+    rawChargeMax = maxCharge;
+    rawChargeRolled = maxCharge;
+  } else if (chargeSpec.kind === "heavy_zero") {
+    rawChargeMax = Math.min(maxCharge, effUnscaledMove);
+    rawChargeRolled = rawChargeMax;
+  } else {
+    rawChargeMax = Math.min(
+      maxCharge,
+      effUnscaledMove + chargeSpec.maxBonusInches
+    );
+    if (typeof chargeBonusRoll === "number" && Number.isFinite(chargeBonusRoll)) {
+      const clampedBonus = Math.max(
+        1,
+        Math.min(chargeSpec.dieSides, Math.round(chargeBonusRoll))
+      );
+      rawChargeRolled = Math.min(maxCharge, effUnscaledMove + clampedBonus);
+    } else {
+      rawChargeRolled = rawChargeMax;
+    }
+  }
+
+  const chargeMaxAllowanceInches = isDownOrStayingDown
+    ? 0
+    : roundCoord(rawChargeMax * halveMult);
+  const chargeAllowanceInches = isDownOrStayingDown
+    ? 0
+    : roundCoord(rawChargeRolled * halveMult);
+
+  const isCurrentlyDownForThreat =
+    Boolean(uState?.flags.includes("down")) &&
+    !unitStandsUpWithoutPenalty(profile, catalog);
+  const maxThreatReachInches =
+    uState && isUnitNonBlocking(uState, ruleset.statusFlags)
+      ? 0
+      : roundCoord(
+          rawChargeMax * (isCurrentlyDownForThreat ? 0.5 : 1.0) +
+            ruleset.movement.meleeRangeInches
+        );
+
+  return {
+    charBreakdown,
+    millstoneDelta,
+    bannerPenalty,
+    standUpHalved,
+    standardAllowanceInches,
+    rawDashAllowanceInches,
+    dashFixedOverride,
+    chargeSpec,
+    chargeAllowanceInches,
+    chargeMaxAllowanceInches,
+    maxThreatReachInches,
+  };
+}
+
+/**
+ * Pure read-only unified movement evaluator for `Move`, `Dash`, `Charge`, `Retreat`,
+ * engagement / auto-Retreat routing, Difficult Terrain, and climb/vertical modifiers.
+ *
+ * Uses a zero-allocation shallow virtual `MatchState` when `options.fromPoseOverride`
+ * is provided so live canvas hover/drag ghosts and resolved movements cannot drift.
+ */
+export function evaluateMove(
+  state: MatchState,
+  unitId: string,
+  options?: EvaluateMoveOptions
+): MoveEvaluationResult {
+  const ruleset = options?.ruleset ?? v1_0Ruleset;
+  const requestedIntent: MoveEvaluationIntent = options?.intent ?? "move";
+  const profile =
+    state.rosters.south.profiles.find((p) => p.id === unitId) ??
+    state.rosters.north.profiles.find((p) => p.id === unitId);
+  const currentState = state.units[unitId];
+
+  if (!profile || !currentState) {
+    const fallbackSpec: ChargeBonusSpec = {
+      kind: "d6",
+      dieSides: 6,
+      maxBonusInches: 6,
+      label: 'Standard Charge (+D6" Bonus)',
+    };
+    return {
+      unitId,
+      originPose: {
+        x: roundCoord(options?.fromPoseOverride?.x ?? 0),
+        y: roundCoord(options?.fromPoseOverride?.y ?? 0),
+        z: roundCoord(options?.fromPoseOverride?.z ?? 0),
+        rot: roundCoord(options?.fromPoseOverride?.rot ?? 0),
+      },
+      requestedIntent,
+      resolvedIntent: requestedIntent,
+      autoRoutedToRetreat: false,
+      baseCatalogMoveInches: 0,
+      effectiveMoveCharacteristicInches: 0,
+      blessedMillstoneDeltaInches: 0,
+      bannerOfDesertWindPenaltyInches: 0,
+      bannerOfDesertWindBearerCode: null,
+      standUpHalved: false,
+      moveModifiers: [],
+      standardAllowanceInches: 0,
+      retreatAllowanceInches: 0,
+      rawDashAllowanceInches: 0,
+      dashAllowanceInches: 0,
+      dashEligible: false,
+      dashBlockedReason: "Unit not deployed.",
+      dashCanLeaveEngagement: false,
+      dashLeavesEngagementBlocked: false,
+      dashFixedOverride: null,
+      dashIsRisky: true,
+      hasLopingDash: false,
+      dashDiceMod: 0,
+      dashBadges: [],
+      zealousDash: {
+        applies: false,
+        exemptReason: null,
+        visibleEnemyIds: [],
+        closestVisibleEnemyId: null,
+        closestVisibleEnemyCode: null,
+        closestVisibleStartGapInches: null,
+      },
+      chargeBonusSpec: fallbackSpec,
+      chargeAllowanceInches: 0,
+      chargeMaxAllowanceInches: 0,
+      maxThreatReachInches: 0,
+      canBlindChargeWithoutLoS: false,
+      baseIgnoresDifficultTerrain: false,
+      ignoresDifficultTerrain: false,
+      goldenCalfDifficultApplied: false,
+      abyssalArmourWaterOpen: false,
+      autoPassClimbAndJump: false,
+      immuneToFallInjury: false,
+      hasMountaineerKit: false,
+      engagedEnemies: [],
+      isEngagedAtStart: false,
+      ignoresEngagement: false,
+      exemptEngagementEnemyIds: [],
+      retreatLocked: true,
+      retreatLockReason: "Unit not deployed.",
+      intentAllowed: false,
+      intentBlockedReason: "Unit not deployed.",
+      activeAllowanceInches: 0,
+    };
+  }
+
+  const fromPose = options?.fromPoseOverride;
+  const virtualUnit: UnitState = fromPose
+    ? {
+        ...currentState,
+        x: roundCoord(fromPose.x),
+        y: roundCoord(fromPose.y),
+        z: roundCoord(fromPose.z),
+        rot:
+          typeof fromPose.rot === "number"
+            ? roundCoord(fromPose.rot)
+            : currentState.rot,
+      }
+    : currentState;
+  // Guard 3: strictly shallow virtual state clone (zero structuredClone)
+  const evalState: MatchState = fromPose
+    ? {
+        ...state,
+        units: {
+          ...state.units,
+          [unitId]: virtualUnit,
+        },
+      }
+    : state;
+
+  const rosterFaction = evalState.rosters[profile.side].faction;
+  const act =
+    evalState.activeActivation && evalState.activeActivation.unitId === unitId
+      ? evalState.activeActivation
+      : null;
+
+  const defaultStoodUp = act
+    ? act.stoodUpFromDown
+    : virtualUnit.flags.includes("down");
+  const stoodUpFromDown =
+    options?.stoodUpFromDown !== undefined
+      ? options.stoodUpFromDown
+      : defaultStoodUp;
+  const defaultDownLocked = act
+    ? act.downDecision === "pending" ||
+      act.downDecision === "stay_down" ||
+      virtualUnit.flags.includes("down")
+    : false;
+  const isDownOrStayingDown =
+    options?.isDownOrStayingDown !== undefined
+      ? options.isDownOrStayingDown
+      : defaultDownLocked;
+
+  const liveBannerBearer = findOpposingBannerOfDesertWindBearer(
+    evalState,
+    ruleset,
+    unitId
+  );
+  const bannerPenalty = fromPose
+    ? liveBannerBearer
+      ? 1
+      : 0
+    : getBannerOfDesertWindMovePenalty(evalState, ruleset, unitId);
+
+  const core = evaluateProfileMoveAllowancesCore({
+    profile,
+    uState: virtualUnit,
+    state: evalState,
+    ruleset,
+    rosterFaction,
+    stoodUpFromDown,
+    isDownOrStayingDown,
+    bannerPenaltyOverride: bannerPenalty,
+    chargeBonusRoll: options?.chargeBonusRoll,
+  });
+
+  const moveModifiers = [...core.charBreakdown.modifiers];
+  if (core.millstoneDelta !== 0) {
+    moveModifiers.push({
+      label:
+        core.millstoneDelta > 0
+          ? 'Blessed Millstone Freed (+1")'
+          : 'Blessed Millstone (-1")',
+      deltaInches: core.millstoneDelta,
+    });
+  }
+  if (core.bannerPenalty > 0) {
+    moveModifiers.push({
+      label: liveBannerBearer
+        ? `Banner of Desert Wind ≤12" ([${liveBannerBearer.code}] -1")`
+        : 'Banner of Desert Wind (-1")',
+      deltaInches: -core.bannerPenalty,
+    });
+  }
+
+  // Engagement & Retreat Locks at origin pose
+  const engagedEnemies = getEngagedOpposingUnits(evalState, ruleset, unitId);
+  const isEngagedAtStart = engagedEnemies.length > 0;
+  const ignoresEngagement =
+    isEngagedAtStart &&
+    (canUnstoppableUnitIgnoreEngagement(
+      evalState,
+      ruleset,
+      unitId,
+      engagedEnemies.map((e) => e.unitId)
+    ) ||
+      unitHasGrandAnchorite(profile, ruleset.catalog) ||
+      canElitistUnitIgnoreEngagement(
+        evalState,
+        ruleset,
+        profile,
+        virtualUnit
+      ));
+  const exemptEngagementEnemyIds = ignoresEngagement
+    ? engagedEnemies.map((e) => e.unitId)
+    : [];
+
+  const intrinsicRetreatLock = getIntrinsicRetreatLockReason(
+    evalState,
+    ruleset,
+    profile,
+    engagedEnemies
+  );
+  const activeRetreatLock =
+    act && isEngagedAtStart && !fromPose
+      ? getVoluntaryRetreatBlockReason(
+          evalState,
+          ruleset,
+          profile,
+          act,
+          engagedEnemies
+        )
+      : null;
+  const retreatLockReason = intrinsicRetreatLock ?? activeRetreatLock;
+  const retreatLocked = retreatLockReason !== null;
+
+  // Dash eligibility, overrides & roll modifiers
+  const tokens = collectUnitTraitTokens(
+    profile,
+    ruleset.catalog,
+    rosterFaction
+  );
+  const hasLopingDash = hasAnyIdOrName(
+    tokens,
+    ["ab_lopingdash"],
+    ["loping dash"]
+  );
+  const sultanMorale = evaluateIronSultanateSideMoraleModifiers(
+    evalState,
+    ruleset,
+    profile.side
+  );
+  const sideShaken =
+    Boolean(evalState.sideState?.[profile.side]?.shaken) &&
+    !sultanMorale.philosophySuppressesShakenRisky;
+  const isRollForcedRisky =
+    sideShaken ||
+    unitHasSevereNerveDamage(profile, ruleset.catalog) ||
+    Boolean(findOpposingMaddeningBuzzingBearer(evalState, ruleset, unitId)) ||
+    Boolean(findOpposingDreadHarmonyBearer(evalState, ruleset, unitId)) ||
+    isUnitSufferingBlessedFlockGuidanceRisky(evalState, ruleset, unitId) ||
+    Boolean(act?.taediumRiskyPending);
+  const dashIsRisky = !hasLopingDash || isRollForcedRisky;
+
+  const hasShroud = unitHasShroudOfBalak(profile, ruleset.catalog);
+  const witchburnerNoDash = isWitchburnerDashBlocked(
+    profile,
+    virtualUnit,
+    ruleset.catalog
+  );
+  const cherubNowBearer = findOpposingWrathfulCherubFaceBearer(
+    evalState,
+    ruleset,
+    unitId
+  );
+  const hasStrong = unitHasStrong(profile, ruleset.catalog);
+  const heavyShootLocked =
+    Boolean(act && !act.refereeOverride && act.shootUsed && act.shootWasHeavy && !hasStrong);
+
+  let dashBlockedReason: string | null = null;
+  if (isDownOrStayingDown) {
+    dashBlockedReason = "Unit is Down — choose Stand Up first.";
+  } else if (hasShroud) {
+    dashBlockedReason = "Shroud of Balak disables Dash.";
+  } else if (witchburnerNoDash) {
+    dashBlockedReason =
+      "Dignified Conduct: Witchburner cannot take a Dash ACTION.";
+  } else if (heavyShootLocked) {
+    dashBlockedReason =
+      "Fired HEAVY weapon/grenade without STRONG — cannot Dash afterward.";
+  } else if (cherubNowBearer && !(act && act.dashPassed)) {
+    dashBlockedReason = `Cower Before The Lord (≤1" [${cherubNowBearer.code}] Wrathful Cherub Face): cannot take Risky Dash while within 1".`;
+  } else if (act && !act.refereeOverride && act.dashAttempted && !act.dashPassed) {
+    dashBlockedReason = "Dash already attempted this activation.";
+  }
+
+  const zealousDash = evaluatePilgrimZealousDashPreview(
+    evalState,
+    ruleset,
+    unitId,
+    options?.toPoseOverride
+  );
+  const dashMods = computeDashRollModifiersInternal(evalState, ruleset, unitId);
+
+  // Destination engagement check when toPoseOverride is provided
+  const toPose = options?.toPoseOverride;
+  let dashLeavesEngagementBlocked = false;
+  let engagedDestKind: EngagedMoveDestinationKind | null = null;
+  if (toPose && isEngagedAtStart && !ignoresEngagement) {
+    engagedDestKind = classifyEngagedMoveDestination(
+      evalState,
+      ruleset,
+      unitId,
+      { x: toPose.x, y: toPose.y },
+      toPose.z,
+      typeof toPose.rot === "number" ? toPose.rot : virtualUnit.rot,
+      engagedEnemies.map((e) => e.unitId)
+    );
+    const staysEngagedWithAllInitial = engagedEnemies.every((eng) => {
+      const ep =
+        evalState.rosters.south.profiles.find((p) => p.id === eng.unitId) ??
+        evalState.rosters.north.profiles.find((p) => p.id === eng.unitId);
+      const eu = evalState.units[eng.unitId];
+      if (!ep || !eu) return true;
+      const g2 = measureBaseEdgeGap2D(
+        {
+          center: { x: toPose.x, y: toPose.y },
+          rot: typeof toPose.rot === "number" ? toPose.rot : virtualUnit.rot,
+          base: profile.base,
+        },
+        { center: { x: eu.x, y: eu.y }, rot: eu.rot, base: ep.base }
+      ).gap2D;
+      return (
+        measureBaseEdgeGap3D(g2, toPose.z, eu.z) <=
+        ruleset.movement.meleeRangeInches + 1e-4
+      );
+    });
+    if (!staysEngagedWithAllInitial) {
+      dashLeavesEngagementBlocked = true;
+    }
+  }
+
+  const dashCanLeaveEngagement = !isEngagedAtStart || ignoresEngagement;
+  if (
+    !dashBlockedReason &&
+    requestedIntent === "dash" &&
+    dashLeavesEngagementBlocked
+  ) {
+    dashBlockedReason =
+      'Dash cannot be used to leave ≤1" engagement (use Retreat instead).';
+  }
+  if (
+    !dashBlockedReason &&
+    requestedIntent === "dash" &&
+    toPose &&
+    zealousDash.applies &&
+    zealousDash.candidateLegal === false
+  ) {
+    dashBlockedReason =
+      zealousDash.candidateViolationReason ??
+      "PILGRIM Zealous Dash destination illegal.";
+  }
+
+  const dashEligible = dashBlockedReason === null;
+  const dashAllowanceInches =
+    hasShroud || witchburnerNoDash || isDownOrStayingDown
+      ? 0
+      : core.rawDashAllowanceInches;
+
+  // Difficult Terrain, Water, Golden Calf & Vertical / Mountaineer Kit
+  const originPoint = {
+    x: virtualUnit.x,
+    y: virtualUnit.y,
+    z: virtualUnit.z,
+    rot: virtualUnit.rot,
+  };
+  const destPoint = toPose
+    ? {
+        x: roundCoord(toPose.x),
+        y: roundCoord(toPose.y),
+        z: roundCoord(toPose.z),
+        rot:
+          typeof toPose.rot === "number"
+            ? roundCoord(toPose.rot)
+            : virtualUnit.rot,
+      }
+    : originPoint;
+  const goldenCalfMatch = findOpposingGoldenCalfAltarForMover(
+    evalState,
+    ruleset,
+    profile,
+    destPoint,
+    originPoint
+  );
+  const goldenCalfDifficultApplied = Boolean(goldenCalfMatch);
+  const baseIgnoresDifficultTerrain = unitIgnoresDifficultTerrain(
+    profile,
+    ruleset.catalog,
+    rosterFaction,
+    evalState
+  );
+  const ignoresDifficultTerrain = goldenCalfDifficultApplied
+    ? false
+    : baseIgnoresDifficultTerrain;
+  const hasAbyssal = unitHasAbyssalArmour(profile, ruleset.catalog);
+  const abyssalArmourWaterOpen =
+    hasAbyssal && evalState.terrain.some((t) => isWaterTerrainPiece(t));
+  const hasLev = unitHasHereticLevitate(profile, ruleset.catalog);
+  const effFid = resolveUnitEffectiveFactionId(
+    evalState,
+    ruleset.catalog,
+    profile
+  );
+  const effKws = resolveEffectiveUnitKeywords(
+    evalState,
+    ruleset.catalog,
+    effFid,
+    profile
+  );
+  const immuneToFallInjury = Boolean(
+    profile.fly || effKws.has("FLYING") || hasLev
+  );
+  const hasMountaineerKit = unitHasMountaineerKitPassive(
+    profile,
+    ruleset.catalog
+  );
+
+  // Intent routing & validation (Move -> Retreat when engaged without exemption)
+  let resolvedIntent: MoveEvaluationIntent = requestedIntent;
+  let autoRoutedToRetreat = false;
+  let intentAllowed = true;
+  let intentBlockedReason: string | null = null;
+
+  if (requestedIntent === "move") {
+    if (isDownOrStayingDown) {
+      intentAllowed = false;
+      intentBlockedReason = "Unit is Down — choose Stand Up first.";
+    } else if (heavyShootLocked) {
+      intentAllowed = false;
+      intentBlockedReason =
+        "Fired HEAVY weapon without STRONG — cannot Move afterward.";
+    } else if (isEngagedAtStart && !ignoresEngagement) {
+      if (engagedDestKind === "stay_engaged_move") {
+        resolvedIntent = "move";
+        autoRoutedToRetreat = false;
+      } else {
+        resolvedIntent = "retreat";
+        if (retreatLocked) {
+          autoRoutedToRetreat = false;
+          intentAllowed = false;
+          intentBlockedReason = retreatLockReason;
+        } else if (engagedDestKind === "invalid") {
+          autoRoutedToRetreat = true;
+          intentAllowed = false;
+          intentBlockedReason =
+            'Retreat must finish >1" from all enemy models.';
+        } else {
+          autoRoutedToRetreat = true;
+          intentAllowed = core.standardAllowanceInches > 1e-4;
+          if (!intentAllowed) {
+            intentBlockedReason = "No Move/Retreat allowance remaining.";
+          }
+        }
+      }
+    }
+  } else if (requestedIntent === "retreat") {
+    if (isDownOrStayingDown) {
+      intentAllowed = false;
+      intentBlockedReason = "Unit is Down — choose Stand Up first.";
+    } else if (!isEngagedAtStart) {
+      intentAllowed = false;
+      intentBlockedReason = 'Not engaged ≤1" with any enemy.';
+    } else if (retreatLocked) {
+      intentAllowed = false;
+      intentBlockedReason = retreatLockReason;
+    } else if (toPose && engagedDestKind && engagedDestKind !== "retreat") {
+      intentAllowed = false;
+      intentBlockedReason = 'Retreat must finish >1" from all enemy models.';
+    }
+  } else if (requestedIntent === "dash") {
+    if (!dashEligible) {
+      intentAllowed = false;
+      intentBlockedReason = dashBlockedReason;
+    } else if (!isEngagedAtStart || ignoresEngagement) {
+      intentAllowed = true;
+    } else if (!toPose) {
+      // Engaged unit without Grand Anchorite / Unstoppable / Elitist cannot Dash out of engagement
+      intentAllowed = false;
+      intentBlockedReason =
+        'Dash cannot be used to leave ≤1" engagement (use Retreat instead).';
+    }
+  } else if (requestedIntent === "charge") {
+    if (isDownOrStayingDown) {
+      intentAllowed = false;
+      intentBlockedReason = "Unit is Down — choose Stand Up first.";
+    } else if (heavyShootLocked) {
+      intentAllowed = false;
+      intentBlockedReason =
+        "Fired HEAVY weapon without STRONG — cannot Charge afterward.";
+    } else if (isEngagedAtStart && !ignoresEngagement) {
+      intentAllowed = false;
+      intentBlockedReason = 'Already engaged ≤1" with an enemy.';
+    }
+  }
+
+  const retreatAllowanceInches = core.standardAllowanceInches;
+  const activeAllowanceInches = !intentAllowed
+    ? 0
+    : resolvedIntent === "dash"
+    ? dashAllowanceInches
+    : resolvedIntent === "charge"
+    ? core.chargeAllowanceInches
+    : resolvedIntent === "retreat"
+    ? retreatAllowanceInches
+    : core.standardAllowanceInches;
+
+  return {
+    unitId,
+    originPose: originPoint,
+    requestedIntent,
+    resolvedIntent,
+    autoRoutedToRetreat,
+    baseCatalogMoveInches: core.charBreakdown.charBaseInches,
+    effectiveMoveCharacteristicInches:
+      core.charBreakdown.effectiveMoveCharacteristicInches,
+    blessedMillstoneDeltaInches: core.millstoneDelta,
+    bannerOfDesertWindPenaltyInches: core.bannerPenalty,
+    bannerOfDesertWindBearerCode: liveBannerBearer?.code ?? null,
+    standUpHalved: core.standUpHalved,
+    moveModifiers,
+    standardAllowanceInches: core.standardAllowanceInches,
+    retreatAllowanceInches,
+    rawDashAllowanceInches: core.rawDashAllowanceInches,
+    dashAllowanceInches,
+    dashEligible,
+    dashBlockedReason,
+    dashCanLeaveEngagement,
+    dashLeavesEngagementBlocked,
+    dashFixedOverride: core.dashFixedOverride,
+    dashIsRisky,
+    hasLopingDash,
+    dashDiceMod: dashMods.diceMod,
+    dashBadges: dashMods.badges,
+    zealousDash,
+    chargeBonusSpec: core.chargeSpec,
+    chargeAllowanceInches: core.chargeAllowanceInches,
+    chargeMaxAllowanceInches: core.chargeMaxAllowanceInches,
+    maxThreatReachInches: core.maxThreatReachInches,
+    canBlindChargeWithoutLoS: unitCanBlindChargeWithoutLoS(
+      profile,
+      ruleset.catalog
+    ),
+    baseIgnoresDifficultTerrain,
+    ignoresDifficultTerrain,
+    goldenCalfDifficultApplied,
+    abyssalArmourWaterOpen,
+    autoPassClimbAndJump: hasLev,
+    immuneToFallInjury,
+    hasMountaineerKit,
+    engagedEnemies,
+    isEngagedAtStart,
+    ignoresEngagement,
+    exemptEngagementEnemyIds,
+    retreatLocked,
+    retreatLockReason,
+    intentAllowed,
+    intentBlockedReason,
+    activeAllowanceInches,
+  };
+}
+
 export function computeStandardMoveAllowance(
   profile: UnitProfile,
   stoodUpFromDown: boolean,
@@ -2142,21 +3015,25 @@ export function computeStandardMoveAllowance(
   state?: MatchState | null,
   ruleset?: RulesetConstants
 ): number {
-  if (isDownOrStayingDown) return 0;
-  const millstoneDelta = getBlessedMillstoneMoveDeltaInches(
+  const rs =
+    ruleset ??
+    (catalog ? { ...v1_0Ruleset, catalog } : v1_0Ruleset);
+  if (state && state.units[profile.id]) {
+    return evaluateMove(state, profile.id, {
+      ruleset: rs,
+      intent: "move",
+      stoodUpFromDown,
+      isDownOrStayingDown,
+    }).standardAllowanceInches;
+  }
+  return evaluateProfileMoveAllowancesCore({
     profile,
-    state?.units?.[profile.id],
-    catalog
-  );
-  const effMove = Math.max(
-    0,
-    resolveIronSultanateEffectiveMove(profile, catalog) +
-      millstoneDelta -
-      getBannerOfDesertWindMovePenalty(state, ruleset, profile.id)
-  );
-  const halved =
-    stoodUpFromDown && !unitStandsUpWithoutPenalty(profile, catalog);
-  return roundCoord(effMove * (halved ? 0.5 : 1.0));
+    uState: state?.units?.[profile.id],
+    state,
+    ruleset: rs,
+    stoodUpFromDown,
+    isDownOrStayingDown,
+  }).standardAllowanceInches;
 }
 
 export function computeDashMoveAllowance(
@@ -2167,28 +3044,23 @@ export function computeDashMoveAllowance(
   isDownOrStayingDown = false,
   state?: MatchState | null
 ): number {
-  if (isDownOrStayingDown) return 0;
-  const bannerPenalty = getBannerOfDesertWindMovePenalty(state, ruleset, profile.id);
-  const millstoneDelta = getBlessedMillstoneMoveDeltaInches(
+  if (state && state.units[profile.id]) {
+    return evaluateMove(state, profile.id, {
+      ruleset,
+      intent: "dash",
+      stoodUpFromDown,
+      isDownOrStayingDown,
+    }).rawDashAllowanceInches;
+  }
+  return evaluateProfileMoveAllowancesCore({
     profile,
-    state?.units?.[profile.id],
-    ruleset.catalog
-  );
-  const hasSlowCreeping = unitHasSlowAndCreeping(
+    uState: state?.units?.[profile.id],
     state,
-    ruleset.catalog,
-    profile,
-    rosterFaction
-  );
-  const rawDashMove = hasSlowCreeping
-    ? 3.0
-    : unitHasSlow(profile, ruleset.catalog, rosterFaction)
-    ? ruleset.movement.slowDashMoveInches
-    : resolveIronSultanateEffectiveMove(profile, ruleset.catalog) + millstoneDelta;
-  const baseDash = Math.max(0, rawDashMove - bannerPenalty);
-  const halved =
-    stoodUpFromDown && !unitStandsUpWithoutPenalty(profile, ruleset.catalog);
-  return roundCoord(baseDash * (halved ? 0.5 : 1.0));
+    ruleset,
+    rosterFaction,
+    stoodUpFromDown,
+    isDownOrStayingDown,
+  }).rawDashAllowanceInches;
 }
 
 export function computeChargeMoveAllowance(
@@ -2199,42 +3071,25 @@ export function computeChargeMoveAllowance(
   isDownOrStayingDown = false,
   state?: MatchState | null
 ): number {
-  if (isDownOrStayingDown) return 0;
-  const spec = resolveUnitChargeBonusSpec(
-    profile,
-    ruleset.catalog,
-    ruleset,
-    state
-  );
-  const maxCharge = ruleset.movement.maxChargeInches;
-
-  const millstoneDelta = getBlessedMillstoneMoveDeltaInches(
-    profile,
-    state?.units?.[profile.id],
-    ruleset.catalog
-  );
-  const effMove = Math.max(
-    0,
-    resolveIronSultanateEffectiveMove(profile, ruleset.catalog) +
-      millstoneDelta -
-      getBannerOfDesertWindMovePenalty(state, ruleset, profile.id)
-  );
-  let rawTotal: number;
-  if (spec.kind === "flat_max") {
-    rawTotal = maxCharge;
-  } else if (spec.kind === "heavy_zero") {
-    rawTotal = Math.min(maxCharge, effMove);
-  } else {
-    const bonus = Math.max(
-      1,
-      Math.min(spec.dieSides, Math.round(bonusRollD6OrD3 ?? 1))
-    );
-    rawTotal = Math.min(maxCharge, effMove + bonus);
+  const effectiveRoll = bonusRollD6OrD3 ?? 1;
+  if (state && state.units[profile.id]) {
+    return evaluateMove(state, profile.id, {
+      ruleset,
+      intent: "charge",
+      stoodUpFromDown,
+      isDownOrStayingDown,
+      chargeBonusRoll: effectiveRoll,
+    }).chargeAllowanceInches;
   }
-
-  const halved =
-    stoodUpFromDown && !unitStandsUpWithoutPenalty(profile, ruleset.catalog);
-  return roundCoord(rawTotal * (halved ? 0.5 : 1.0));
+  return evaluateProfileMoveAllowancesCore({
+    profile,
+    uState: state?.units?.[profile.id],
+    state,
+    ruleset,
+    stoodUpFromDown,
+    isDownOrStayingDown,
+    chargeBonusRoll: effectiveRoll,
+  }).chargeAllowanceInches;
 }
 
 export function computeUnitMaxThreatReachInches(
@@ -2243,37 +3098,20 @@ export function computeUnitMaxThreatReachInches(
   ruleset: RulesetConstants,
   state?: MatchState | null
 ): number {
-  if (isUnitNonBlocking(uState, ruleset.statusFlags)) return 0;
-  const spec = resolveUnitChargeBonusSpec(
-    profile,
-    ruleset.catalog,
-    ruleset,
-    state
-  );
-  const maxCharge = ruleset.movement.maxChargeInches;
-
-  const effMove = computeStandardMoveAllowance(
-    profile,
-    false,
-    false,
-    ruleset.catalog,
-    state,
-    ruleset
-  );
-  let maxRawCharge: number;
-  if (spec.kind === "flat_max") {
-    maxRawCharge = maxCharge;
-  } else if (spec.kind === "heavy_zero") {
-    maxRawCharge = Math.min(maxCharge, effMove);
-  } else {
-    maxRawCharge = Math.min(maxCharge, effMove + spec.maxBonusInches);
+  if (state && state.units[profile.id]) {
+    return evaluateMove(state, profile.id, {
+      ruleset,
+      intent: "charge",
+    }).maxThreatReachInches;
   }
-
-  const isCurrentlyDown =
-    uState.flags.includes("down") &&
-    !unitStandsUpWithoutPenalty(profile, ruleset.catalog);
-  const effectiveCharge = isCurrentlyDown ? maxRawCharge * 0.5 : maxRawCharge;
-  return roundCoord(effectiveCharge + ruleset.movement.meleeRangeInches);
+  return evaluateProfileMoveAllowancesCore({
+    profile,
+    uState,
+    state,
+    ruleset,
+    stoodUpFromDown: false,
+    isDownOrStayingDown: false,
+  }).maxThreatReachInches;
 }
 
 /* ============================================================================
@@ -2322,6 +3160,11 @@ export function evaluateChargeTargetCandidates(
     [charger.id]
   );
 
+  const canBlindCharge = evaluateMove(state, chargerId, {
+    ruleset,
+    intent: "charge",
+  }).canBlindChargeWithoutLoS;
+
   for (const enemy of activeEnemies) {
     // Hidden Death Commando / Faded Abyssal Commando cannot be chosen as Charge target
     if (isUnitCurrentlyHiddenOrFaded(state, ruleset, enemy.profile, enemy.state)) {
@@ -2337,10 +3180,7 @@ export function evaluateChargeTargetCandidates(
       unitOccluders: chargeLoSOccluders,
     });
 
-    const isVisible =
-      los.status !== "BLOCKED" ||
-      unitHasPapillalHide(charger, ruleset.catalog) ||
-      unitHasRedBrigadeGuardDog(charger, ruleset.catalog);
+    const isVisible = los.status !== "BLOCKED" || canBlindCharge;
     const within12Inches = los.gap3D <= maxCharge + 1e-4;
 
     // Sample direct charge lane from charger center toward target center to detect interposing <1" enemy screens
@@ -2903,13 +3743,17 @@ export interface UnitRangedWeaponOption {
   lockReason: string | null;
 }
 
-export interface UnitSpellOption {
+export interface UnitKnownSpellSummary {
   id: string;
   name: string;
   costHint: number;
   maxCostHint?: number;
   costStep?: number;
   usageHint?: string;
+  usesCastSpellAction: boolean;
+}
+
+export interface UnitSpellOption extends UnitKnownSpellSummary {
   castsThisActivation: number;
   maxCastsPerActivation: number;
   locked: boolean;
@@ -2999,25 +3843,273 @@ export function extractUnitRangedWeapons(
   return out;
 }
 
-export function extractUnitKnownSpells(
+const INNATE_MODEL_SPELL_IDS: Readonly<Record<string, readonly string[]>> = {
+  md_sorcerer: ["up_goetic_burninginferno"],
+  md_hellknight: ["up_bloodmagic"],
+  md_hunterofthelefthandpath: [
+    "up_lefthandpath",
+    "up_oraclebeastcloak",
+    "up_shadowwalker",
+  ],
+  md_goeticwarlock: ["up_necroticgaze", "up_goeticportal"],
+};
+
+const CANONICAL_SPELL_ID_ALIASES: Readonly<Record<string, string>> = {
+  up_burninginferno: "up_goetic_burninginferno",
+  ab_burninginferno: "up_goetic_burninginferno",
+  up_goetic_burninginferno: "up_goetic_burninginferno",
+  up_blackheart: "up_goetic_greed_blackheart",
+  ab_blackheart: "up_goetic_greed_blackheart",
+  up_goetic_blackheart: "up_goetic_greed_blackheart",
+  up_goetic_greed_blackheart: "up_goetic_greed_blackheart",
+  up_bloodmagic: "up_bloodmagic",
+  ab_bloodmagic: "up_bloodmagic",
+  up_goetic_bloodmagic: "up_bloodmagic",
+  up_blessingoftheserpentmoon: "up_blessingoftheserpentmoon",
+  ab_blessingoftheserpentmoon: "up_blessingoftheserpentmoon",
+  up_goetic_blessingoftheserpentmoon: "up_blessingoftheserpentmoon",
+  up_rainingblood: "up_rainingblood",
+  ab_rainingblood: "up_rainingblood",
+  up_goetic_rainingblood: "up_rainingblood",
+  up_slavemaster: "up_slavemaster",
+  ab_slavemaster: "up_slavemaster",
+  up_goetic_slavemaster: "up_slavemaster",
+  up_charmofacedia: "up_goetic_sloth_charmofacedia",
+  ab_charmofacedia: "up_goetic_sloth_charmofacedia",
+  up_goetic_charmofacedia: "up_goetic_sloth_charmofacedia",
+  up_goetic_sloth_charmofacedia: "up_goetic_sloth_charmofacedia",
+  up_dispassionategaze: "up_dispassionategaze",
+  ab_dispassionategaze: "up_dispassionategaze",
+  up_goetic_dispassionategaze: "up_dispassionategaze",
+  up_goetic_sloth_dispassionategaze: "up_dispassionategaze",
+  up_entropysarrow: "up_entropysarrow",
+  entropys_arrow: "up_entropysarrow",
+  ab_entropysarrow: "up_entropysarrow",
+  up_goetic_entropysarrow: "up_entropysarrow",
+  up_goetic_sloth_entropysarrow: "up_entropysarrow",
+  up_lightofsamael: "up_goetic_pride_lightofsamael",
+  ab_lightofsamael: "up_goetic_pride_lightofsamael",
+  up_goetic_lightofsamael: "up_goetic_pride_lightofsamael",
+  up_goetic_pride_lightofsamael: "up_goetic_pride_lightofsamael",
+  up_tooproudtofall: "up_goetic_pride_tooproudtofall",
+  ab_tooproudtofall: "up_goetic_pride_tooproudtofall",
+  up_goetic_tooproudtofall: "up_goetic_pride_tooproudtofall",
+  up_goetic_pride_tooproudtofall: "up_goetic_pride_tooproudtofall",
+  up_lefthandpath: "up_lefthandpath",
+  ab_lefthandpath: "up_lefthandpath",
+  up_goetic_lefthandpath: "up_lefthandpath",
+  up_oraclebeastcloak: "up_oraclebeastcloak",
+  ab_oraclebeastcloak: "up_oraclebeastcloak",
+  up_goetic_oraclebeastcloak: "up_oraclebeastcloak",
+  up_shadowwalker: "up_shadowwalker",
+  ab_shadowwalker: "up_shadowwalker",
+  up_goetic_shadowwalker: "up_shadowwalker",
+  up_necroticgaze: "up_necroticgaze",
+  ab_necroticgaze: "up_necroticgaze",
+  up_goeticportal: "up_goeticportal",
+  ab_goeticportal: "up_goeticportal",
+  up_calloftheflesh: "up_calloftheflesh",
+  up_goetic_calloftheflesh: "up_calloftheflesh",
+  up_goetic_lust_calloftheflesh: "up_calloftheflesh",
+  up_exquisitepain: "up_exquisitepain",
+  up_goetic_exquisitepain: "up_exquisitepain",
+  up_goetic_lust_exquisitepain: "up_exquisitepain",
+  up_covetedposition: "up_covetedposition",
+  up_goetic_covetedposition: "up_covetedposition",
+  up_goetic_envy_covetedposition: "up_covetedposition",
+  up_whatisyoursismine: "up_whatisyoursismine",
+  up_goetic_whatisyoursismine: "up_whatisyoursismine",
+  up_goetic_envy_whatisyoursismine: "up_whatisyoursismine",
+  up_undocreation: "up_undocreation",
+  up_goetic_undocreation: "up_undocreation",
+  up_goetic_envy_undocreation: "up_undocreation",
+  up_greedyhearts: "up_greedyhearts",
+  up_goetic_greedyhearts: "up_greedyhearts",
+  up_goetic_greed_greedyhearts: "up_greedyhearts",
+  up_foolsreward: "up_foolsreward",
+  up_goetic_foolsreward: "up_foolsreward",
+  up_goetic_greed_foolsreward: "up_foolsreward",
+  up_uncaringgluttony: "up_uncaringgluttony",
+  up_goetic_uncaringgluttony: "up_uncaringgluttony",
+  up_goetic_gluttony_uncaringgluttony: "up_uncaringgluttony",
+};
+
+const CANONICAL_SPELL_NAME_ALIASES: Readonly<Record<string, string>> = {
+  "burning inferno": "up_goetic_burninginferno",
+  "black heart": "up_goetic_greed_blackheart",
+  "blood magic": "up_bloodmagic",
+  "blessing of the serpent moon": "up_blessingoftheserpentmoon",
+  "raining blood": "up_rainingblood",
+  slavemaster: "up_slavemaster",
+  "charm of acedia": "up_goetic_sloth_charmofacedia",
+  "dispassionate gaze": "up_dispassionategaze",
+  "entropy s arrow": "up_entropysarrow",
+  "entropys arrow": "up_entropysarrow",
+  "light of samael": "up_goetic_pride_lightofsamael",
+  "too proud to fall": "up_goetic_pride_tooproudtofall",
+  "left hand path": "up_lefthandpath",
+  "oracle beast cloak": "up_oraclebeastcloak",
+  "shadow walker": "up_shadowwalker",
+  "necrotic gaze": "up_necroticgaze",
+  "goetic portal": "up_goeticportal",
+  "call of the flesh": "up_calloftheflesh",
+  "exquisite pain": "up_exquisitepain",
+  "coveted position": "up_covetedposition",
+  "what is yours is mine": "up_whatisyoursismine",
+  "undo creation": "up_undocreation",
+  "greedy hearts": "up_greedyhearts",
+  "fool s reward": "up_foolsreward",
+  "fools reward": "up_foolsreward",
+  "uncaring gluttony": "up_uncaringgluttony",
+};
+
+/**
+ * Goetic spells that are reactive, roll modifiers, or movement interrupts rather than
+ * taking a `Cast Spell ACTION` — `Shroud of Balak` (Court p. 42) NEVER grants double-cast
+ * `[0/2]` onto these spells, and casting them does not consume a `Cast Spell ACTION` slot.
+ */
+export const NON_CAST_SPELL_ACTION_IDS: ReadonlySet<string> = new Set([
+  "up_blessingoftheserpentmoon",
+  "up_bloodmagic",
+  "up_goetic_greed_blackheart",
+  "up_goetic_pride_tooproudtofall",
+  "up_lefthandpath",
+  "up_oraclebeastcloak",
+  "up_shadowwalker",
+]);
+
+/**
+ * Resolves any legacy/TC/shorthand spell ID or normalized spell name to its canonical
+ * catalog spell ID (e.g. `up_goetic_sloth_entropysarrow` -> `up_entropysarrow`,
+ * `up_blackheart` -> `up_goetic_greed_blackheart`). Returns `null` for passive Goetic
+ * Abilities (`powerKind === "ability"`) or non-spell entries.
+ */
+export function resolveCanonicalSpellId(
+  rawIdOrName: string | null | undefined,
+  catalog?: RulesetCatalog
+): string | null {
+  if (!rawIdOrName) return null;
+  const trimmed = rawIdOrName.trim();
+  if (!trimmed) return null;
+  const low = normalizeId(trimmed);
+
+  const directAlias = CANONICAL_SPELL_ID_ALIASES[low];
+  if (directAlias) {
+    return directAlias;
+  }
+
+  const normName = normalizeToken(trimmed);
+  const nameAlias = CANONICAL_SPELL_NAME_ALIASES[normName];
+  if (nameAlias) {
+    return nameAlias;
+  }
+
+  if (catalog) {
+    const catUp = resolveCatalogUpgrade(catalog, trimmed);
+    if (catUp) {
+      if (catUp.powerKind === "spell") {
+        return normalizeId(catUp.id);
+      }
+      // Explicitly marked passive Goetic Ability or non-spell upgrade: never a spell.
+      return null;
+    }
+    const catAb = catalog.abilities[trimmed] ?? catalog.abilities[low];
+    if (catAb) {
+      if (catAb.powerKind === "spell") {
+        return normalizeId(catAb.id);
+      }
+      return null;
+    }
+    // Name-based fallback strictly against catalog entries explicitly marked `powerKind === "spell"`
+    for (const entry of Object.values(catalog.upgrades)) {
+      if (entry.powerKind === "spell" && normalizeToken(entry.name) === normName) {
+        return normalizeId(entry.id);
+      }
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Returns `true` when `spellIdOrName` requires taking a `Cast Spell ACTION`
+ * (eligible for `Shroud of Balak`'s double-cast rule), and `false` for reactive,
+ * roll-modifier, or movement-interrupt Goetic Spells.
+ */
+export function spellUsesCastSpellAction(
+  spellIdOrName: string,
+  catalog?: RulesetCatalog
+): boolean {
+  const canonical =
+    resolveCanonicalSpellId(spellIdOrName, catalog) ?? normalizeId(spellIdOrName);
+  if (NON_CAST_SPELL_ACTION_IDS.has(canonical)) {
+    return false;
+  }
+  if (catalog) {
+    const catEntry =
+      resolveCatalogUpgrade(catalog, canonical) ?? catalog.abilities[canonical];
+    if (catEntry && catEntry.powerKind === "spell") {
+      return /cast\s+spell\s+action/i.test(catEntry.rulesText ?? "");
+    }
+  }
+  return true;
+}
+
+function unitHasCravenVassalagePledgedToMoloch(profile: UnitProfile): boolean {
+  const checkToken = (id?: string, name?: string): boolean => {
+    const lid = id ? normalizeId(id) : "";
+    const lname = name ? normalizeToken(name) : "";
+    if (
+      lid === "up_pledgedtomoloch" ||
+      lid === "ab_pledgedtomoloch" ||
+      lid === "up_cravenvassalage_moloch" ||
+      lid === "up_cravenvassalage_pledgedtomoloch"
+    ) {
+      return true;
+    }
+    if (
+      (lid === "up_cravenvassalage" || lname.includes("craven vassalage")) &&
+      /\bmoloch\b/.test(lname)
+    ) {
+      return true;
+    }
+    if (lname.includes("pledged to moloch")) {
+      return true;
+    }
+    return false;
+  };
+
+  for (const up of profile.loadout?.upgrades ?? []) {
+    if (checkToken(up.id, up.name)) return true;
+  }
+  for (const ab of profile.loadout?.abilities ?? []) {
+    if (checkToken(ab.id, ab.name)) return true;
+  }
+  for (const pid of profile.purchasedUpgrades ?? []) {
+    if (checkToken(pid, pid)) return true;
+  }
+  for (const rawAb of profile.abilities ?? []) {
+    if (checkToken(rawAb, rawAb)) return true;
+  }
+  return false;
+}
+
+/**
+ * Single source of truth for the Goetic Spells a unit actually knows:
+ * 1. Innate Warband-Entry spells by archetype `modelId` (`md_sorcerer`, `md_hellknight`,
+ *    `md_hunterofthelefthandpath`, `md_goeticwarlock`, plus catalog `innatePowers` spells).
+ * 2. Explicitly equipped / purchased spell upgrades & abilities on the unit (including
+ *    cross-Sin spells via `Koraktor, the Great Tome of Hell` and `Burning Inferno` granted
+ *    by `Craven Vassalage` *Pledged to Moloch*).
+ *
+ * Passive Goetic Abilities (`Daemonium Meridianum`, `Infernal Challenge`, `Wounded Pride`,
+ * `Body of Gold`, etc.) are NEVER returned as spells.
+ */
+export function listUnitKnownSpells(
   profile: UnitProfile,
   catalog: RulesetCatalog
-): {
-  id: string;
-  name: string;
-  costHint: number;
-  maxCostHint?: number;
-  costStep?: number;
-  usageHint?: string;
-}[] {
-  const out: {
-    id: string;
-    name: string;
-    costHint: number;
-    maxCostHint?: number;
-    costStep?: number;
-    usageHint?: string;
-  }[] = [];
+): UnitKnownSpellSummary[] {
+  const out: UnitKnownSpellSummary[] = [];
   const seen = new Set<string>();
 
   const resolveSpellUsageHint = (normId: string): string | undefined => {
@@ -3038,12 +4130,13 @@ export function extractUnitKnownSpells(
       return "Toggle inside Shoot / Fight / Roll panel";
     }
     if (normId === "up_lefthandpath") {
-      return "Use during Move / Dash (24\" Teleport)";
+      return 'Use during Move / Dash (24" Teleport)';
     }
     if (
       normId === "up_blessingoftheserpentmoon" ||
       normId === "up_oraclebeastcloak" ||
-      normId === "up_shadowwalker"
+      normId === "up_shadowwalker" ||
+      normId === "up_goetic_pride_tooproudtofall"
     ) {
       return "Reactive spell (Injury / Retreat)";
     }
@@ -3081,85 +4174,110 @@ export function extractUnitKnownSpells(
         return { min: single, max: single, step: 1 };
       }
     }
-    const c = Math.max(1, Math.round(fallbackCost));
+    const c = Math.max(0, Math.round(fallbackCost));
     return { min: c, max: c, step: 1 };
   };
 
-  const inspectEntry = (
-    id: string,
-    name: string,
-    rulesText: string,
-    powerKind?: string,
-    sinCost?: number | string | null
-  ) => {
-    const hay = `${id} ${name} ${rulesText}`;
-    if (
-      powerKind !== "spell" &&
-      !/goetic\s*\(|cast\s+spell\s+action|cast\s+this\s+spell/i.test(hay)
-    ) {
+  const pushCanonicalSpell = (
+    rawId: string | undefined,
+    rawName?: string
+  ): void => {
+    const canonicalId =
+      resolveCanonicalSpellId(rawId, catalog) ??
+      resolveCanonicalSpellId(rawName, catalog);
+    if (!canonicalId || seen.has(canonicalId)) return;
+
+    const catEntry =
+      resolveCatalogUpgrade(catalog, canonicalId) ??
+      catalog.abilities[canonicalId];
+    if (catEntry && catEntry.powerKind === "ability") {
       return;
     }
-    const normId = normalizeId(id || name);
-    if (seen.has(normId)) return;
-    seen.add(normId);
-    const costMatch = hay.match(/goetic\s*\((\d+)|cost:\s*(\d+)\s*sin/i);
-    const parsedCost = costMatch
-      ? Number.parseInt(costMatch[1] ?? costMatch[2], 10)
-      : 1;
-    const spec = parseSinCostSpec(sinCost, parsedCost);
-    const usageHint = resolveSpellUsageHint(normId);
+
+    seen.add(canonicalId);
+    const displayName = catEntry?.name ?? rawName ?? canonicalId;
+    const rulesText = catEntry?.rulesText ?? "";
+    const costMatch = `${displayName} ${rulesText}`.match(
+      /goetic\s*\((\d+)|cost:\s*(\d+)\s*sin/i
+    );
+    const fallbackCost =
+      canonicalId === "up_necroticgaze"
+        ? 0
+        : costMatch
+        ? Number.parseInt(costMatch[1] ?? costMatch[2], 10)
+        : 1;
+    const spec = parseSinCostSpec(catEntry?.sinCost, fallbackCost);
+    const usageHint = resolveSpellUsageHint(canonicalId);
+    const usesCastSpellAction = spellUsesCastSpellAction(canonicalId, catalog);
     out.push({
-      id: normId,
-      name,
+      id: canonicalId,
+      name: displayName,
       costHint: spec.min,
       maxCostHint: spec.max,
       costStep: spec.step,
       ...(usageHint ? { usageHint } : {}),
+      usesCastSpellAction,
     });
   };
 
-  if (profile.modelId) {
+  // 1. Innate Warband-Entry spells strictly by `modelId` + catalog `innatePowers`
+  if (profile.modelId && profile.modelId.trim().length > 0) {
     const catModel = resolveCatalogModel(catalog, profile.modelId);
-    for (const pid of catModel?.innatePowers ?? []) {
-      const catEntry =
-        resolveCatalogUpgrade(catalog, pid) ?? catalog.abilities[pid];
-      if (catEntry) {
-        inspectEntry(
-          catEntry.id,
-          catEntry.name,
-          catEntry.rulesText ?? "",
-          catEntry.powerKind,
-          catEntry.sinCost
-        );
+    const archetypeId = normalizeId(
+      catModel?.replacesUnitId
+        ? resolveCatalogModel(catalog, catModel.replacesUnitId)?.id ??
+            catModel.replacesUnitId
+        : catModel?.id ?? profile.modelId
+    );
+    if (INNATE_MODEL_SPELL_IDS[archetypeId]) {
+      for (const pid of INNATE_MODEL_SPELL_IDS[archetypeId]) {
+        pushCanonicalSpell(pid);
       }
+    }
+    for (const pid of catModel?.innatePowers ?? []) {
+      pushCanonicalSpell(pid);
     }
   }
 
+  // 2. Explicitly equipped / purchased spell upgrades & abilities on the unit
   for (const up of profile.loadout?.upgrades ?? []) {
-    const catUp = resolveCatalogUpgrade(catalog, up.id);
-    inspectEntry(
-      catUp?.id ?? up.id,
-      catUp?.name ?? up.name,
-      catUp?.rulesText ?? "",
-      catUp?.powerKind,
-      catUp?.sinCost
-    );
+    pushCanonicalSpell(up.id, up.name);
   }
   for (const ab of profile.loadout?.abilities ?? []) {
-    const catAb =
-      catalog.abilities[ab.id] ??
-      catalog.abilities[ab.id.toLowerCase()] ??
-      resolveCatalogUpgrade(catalog, ab.id);
-    inspectEntry(
-      catAb?.id ?? ab.id,
-      catAb?.name ?? ab.name,
-      catAb?.rulesText ?? "",
-      catAb?.powerKind,
-      catAb?.sinCost
-    );
+    pushCanonicalSpell(ab.id, ab.name);
+  }
+  for (const pid of profile.purchasedUpgrades ?? []) {
+    pushCanonicalSpell(pid);
+  }
+  for (const rawAb of profile.abilities ?? []) {
+    pushCanonicalSpell(rawAb, rawAb);
+  }
+
+  // 3. Craven Vassalage (Pledged to Moloch, Court p. 31) grants bonus Burning Inferno
+  if (unitHasCravenVassalagePledgedToMoloch(profile)) {
+    pushCanonicalSpell("up_goetic_burninginferno");
   }
 
   return out;
+}
+
+/** Backward-compatible alias for `listUnitKnownSpells`. */
+export function extractUnitKnownSpells(
+  profile: UnitProfile,
+  catalog: RulesetCatalog
+): UnitKnownSpellSummary[] {
+  return listUnitKnownSpells(profile, catalog);
+}
+
+/** Returns `true` iff `profile` actually knows `spellIdOrName` (innate or equipped). */
+export function unitKnowsSpell(
+  profile: UnitProfile,
+  catalog: RulesetCatalog,
+  spellIdOrName: string
+): boolean {
+  const canonical =
+    resolveCanonicalSpellId(spellIdOrName, catalog) ?? normalizeId(spellIdOrName);
+  return listUnitKnownSpells(profile, catalog).some((s) => s.id === canonical);
 }
 
 export function evaluateActivationEconomy(
@@ -3582,18 +4700,19 @@ export function evaluateActivationEconomy(
     );
   }
 
-  // 7. Cast Spell (with v1.1 Shroud of Balak same-spell 2nd-cast lockout rule)
+  // 7. Cast Spell (with v1.1 Shroud of Balak same-spell 2nd-cast lockout rule on Cast Spell ACTION spells ONLY)
   const maxCastsPerSpell = hasShroudOfBalak ? 2 : 1;
-  const castCounts = new Map<string, number>();
+  const actionCastCounts = new Map<string, number>();
   for (const sid of act.spellsCastIds) {
-    const key = normalizeId(sid);
-    castCounts.set(key, (castCounts.get(key) ?? 0) + 1);
+    const key = resolveCanonicalSpellId(sid, ruleset.catalog) ?? normalizeId(sid);
+    if (!spellUsesCastSpellAction(key, ruleset.catalog)) continue;
+    actionCastCounts.set(key, (actionCastCounts.get(key) ?? 0) + 1);
   }
-  const hasDoubleCastSameSpell = Array.from(castCounts.values()).some(
+  const hasDoubleCastSameSpell = Array.from(actionCastCounts.values()).some(
     (c) => c >= 2
   );
 
-  const baseSpells = extractUnitKnownSpells(profile, ruleset.catalog);
+  const baseSpells = listUnitKnownSpells(profile, ruleset.catalog);
   const knownSpells: UnitSpellOption[] = baseSpells.map((sp) => {
     const check = canCastDistinctSpell(
       act.spellsCastIds,
@@ -3734,15 +4853,11 @@ export function canCastDistinctSpell(
   maxAllowed: number;
   lockReason: string | null;
 } {
-  const key = normalizeId(spellIdOrName);
+  const key = resolveCanonicalSpellId(spellIdOrName) ?? normalizeId(spellIdOrName);
   // v1.1 Court p. 13: Left-Hand Path can be cast multiple times during a single Move/Dash ACTION
-  if (
-    key === "up_lefthandpath" ||
-    key === "left-hand path" ||
-    key === "left hand path"
-  ) {
+  if (key === "up_lefthandpath") {
     const lhpCount = spellsCastIds.filter(
-      (s) => normalizeId(s) === "up_lefthandpath"
+      (s) => (resolveCanonicalSpellId(s) ?? normalizeId(s)) === "up_lefthandpath"
     ).length;
     return {
       allowed: true,
@@ -3752,14 +4867,31 @@ export function canCastDistinctSpell(
     };
   }
 
-  const counts = new Map<string, number>();
+  const allCounts = new Map<string, number>();
+  const actionCounts = new Map<string, number>();
   for (const s of spellsCastIds) {
-    const k = normalizeId(s);
+    const k = resolveCanonicalSpellId(s) ?? normalizeId(s);
     if (k === "up_lefthandpath") continue;
-    counts.set(k, (counts.get(k) ?? 0) + 1);
+    allCounts.set(k, (allCounts.get(k) ?? 0) + 1);
+    if (spellUsesCastSpellAction(k)) {
+      actionCounts.set(k, (actionCounts.get(k) ?? 0) + 1);
+    }
   }
-  const totalCasts = Array.from(counts.values()).reduce((a, b) => a + b, 0);
-  const currentCount = counts.get(key) ?? 0;
+  const currentCount = allCounts.get(key) ?? 0;
+
+  // Non-`Cast Spell ACTION` spells (Black Heart, Blessing of the Serpent Moon, Blood Magic,
+  // Oracle Beast Cloak, Shadow-Walker, Too Proud to Fall): Shroud of Balak NEVER grants `[0/2]`.
+  if (!spellUsesCastSpellAction(key)) {
+    const allowed = refereeOverride || currentCount < 1;
+    return {
+      allowed,
+      currentCount,
+      maxAllowed: 1,
+      lockReason: allowed ? null : "Max 1 cast of each spell per activation.",
+    };
+  }
+
+  const totalActionCasts = Array.from(actionCounts.values()).reduce((a, b) => a + b, 0);
 
   if (!hasShroudOfBalak) {
     const allowed = refereeOverride || currentCount < 1;
@@ -3771,11 +4903,11 @@ export function canCastDistinctSpell(
     };
   }
 
-  // v1.1 Shroud of Balak:
+  // v1.1 Shroud of Balak (Court p. 42):
   // If the model has ONLY taken the Cast Spell ACTION once during its Activation, it can take
   // another Cast Spell ACTION to cast the SAME Goetic Spell a second time. If it does so, it
   // cannot take the Cast Spell ACTION again for the rest of that Activation.
-  const hasDoubleCastAnySpell = Array.from(counts.values()).some(
+  const hasDoubleCastAnySpell = Array.from(actionCounts.values()).some(
     (c) => c >= 2
   );
 
@@ -3789,17 +4921,28 @@ export function canCastDistinctSpell(
     };
   }
 
+  // Entropy's Arrow must be the first ACTION and immediately ends Activation (cannot double-cast)
+  if (key === "up_entropysarrow") {
+    const allowed = refereeOverride || currentCount < 1;
+    return {
+      allowed,
+      currentCount,
+      maxAllowed: 1,
+      lockReason: allowed ? null : "Max 1 cast of each spell per activation.",
+    };
+  }
+
   if (currentCount === 0) {
     return {
       allowed: true,
       currentCount: 0,
-      maxAllowed: totalCasts === 0 ? 2 : 1,
+      maxAllowed: totalActionCasts === 0 ? 2 : 1,
       lockReason: null,
     };
   }
 
   if (currentCount === 1) {
-    if (totalCasts === 1) {
+    if (totalActionCasts === 1) {
       return {
         allowed: true,
         currentCount: 1,
@@ -4068,6 +5211,52 @@ export function evaluateSideMoraleStatus(
  * Engaged Retreat Auto-Staging & Rulebook p. 17 Destination Classifier
  * ========================================================================== */
 
+export function getIntrinsicRetreatLockReason(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  profile: UnitProfile,
+  engagedEnemies: readonly NearbyUnitDistance[]
+): string | null {
+  const engagedTormentorEnemy = engagedEnemies.find((e) => {
+    const ep =
+      state.rosters.south.profiles.find((p) => p.id === e.unitId) ??
+      state.rosters.north.profiles.find((p) => p.id === e.unitId);
+    if (!ep) return false;
+    const et = collectUnitTraitTokens(ep, ruleset.catalog);
+    return hasAnyIdOrName(et, ["eq_tormentorchain"], ["tormentor chain"]);
+  });
+  if (engagedTormentorEnemy) {
+    return `Deadly Embrace ([${engagedTormentorEnemy.code}] Tormentor Chain ≤1") blocks Retreat.`;
+  }
+  const engagedBarbedWarlock = engagedEnemies.find((e) => {
+    const ep =
+      state.rosters.south.profiles.find((p) => p.id === e.unitId) ??
+      state.rosters.north.profiles.find((p) => p.id === e.unitId);
+    return Boolean(ep && unitHasBarbedEmbrace(ep, ruleset.catalog));
+  });
+  if (engagedBarbedWarlock) {
+    return `Barbed Embrace ([${engagedBarbedWarlock.code}] Goetic Warlock ≤1") blocks Retreat.`;
+  }
+  const gluttonousRetreatBlocker = findGluttonousRetreatBlocker(
+    state,
+    ruleset,
+    profile.id
+  );
+  if (gluttonousRetreatBlocker) {
+    return `Gluttonous ([${gluttonousRetreatBlocker.code}] ≤1" has Blood) blocks Retreat.`;
+  }
+  if (unitHasPrideful(state, ruleset.catalog, profile)) {
+    return "Prideful: unmuzzled Pride Yoke Fiend cannot voluntarily take a Retreat ACTION.";
+  }
+  if (unitHasRedBrigadeNoRetreat(state, ruleset.catalog, profile)) {
+    return "No Retreat: Red Brigade models cannot take a Retreat ACTION.";
+  }
+  if (unitHasSacredCodeNoRetreat(state, ruleset.catalog, profile)) {
+    return "Sacred Code (Knights of Saint Lazarus): models in this Warband cannot voluntarily take a Retreat ACTION.";
+  }
+  return null;
+}
+
 /**
  * Single source of truth for whether a unit's voluntary `Retreat` ACTION is blocked.
  * Returns `null` when Retreat is legal, or a human-readable block reason string otherwise.
@@ -4108,42 +5297,14 @@ export function getVoluntaryRetreatBlockReason(
   if (engagedEnemies.length === 0 && act.movementSlot !== "retreat") {
     return 'Not engaged ≤1" with any enemy.';
   }
-  const engagedTormentorEnemy = engagedEnemies.find((e) => {
-    const ep =
-      state.rosters.south.profiles.find((p) => p.id === e.unitId) ??
-      state.rosters.north.profiles.find((p) => p.id === e.unitId);
-    if (!ep) return false;
-    const et = collectUnitTraitTokens(ep, ruleset.catalog);
-    return hasAnyIdOrName(et, ["eq_tormentorchain"], ["tormentor chain"]);
-  });
-  if (engagedTormentorEnemy) {
-    return `Deadly Embrace ([${engagedTormentorEnemy.code}] Tormentor Chain ≤1") blocks Retreat.`;
-  }
-  const engagedBarbedWarlock = engagedEnemies.find((e) => {
-    const ep =
-      state.rosters.south.profiles.find((p) => p.id === e.unitId) ??
-      state.rosters.north.profiles.find((p) => p.id === e.unitId);
-    return Boolean(ep && unitHasBarbedEmbrace(ep, ruleset.catalog));
-  });
-  if (engagedBarbedWarlock) {
-    return `Barbed Embrace ([${engagedBarbedWarlock.code}] Goetic Warlock ≤1") blocks Retreat.`;
-  }
-  const gluttonousRetreatBlocker = findGluttonousRetreatBlocker(
+  const intrinsicLock = getIntrinsicRetreatLockReason(
     state,
     ruleset,
-    profile.id
+    profile,
+    engagedEnemies
   );
-  if (gluttonousRetreatBlocker) {
-    return `Gluttonous ([${gluttonousRetreatBlocker.code}] ≤1" has Blood) blocks Retreat.`;
-  }
-  if (unitHasPrideful(state, ruleset.catalog, profile)) {
-    return "Prideful: unmuzzled Pride Yoke Fiend cannot voluntarily take a Retreat ACTION.";
-  }
-  if (unitHasRedBrigadeNoRetreat(state, ruleset.catalog, profile)) {
-    return "No Retreat: Red Brigade models cannot take a Retreat ACTION.";
-  }
-  if (unitHasSacredCodeNoRetreat(state, ruleset.catalog, profile)) {
-    return "Sacred Code (Knights of Saint Lazarus): models in this Warband cannot voluntarily take a Retreat ACTION.";
+  if (intrinsicLock) {
+    return intrinsicLock;
   }
   if (act.shootUsed && act.shootWasHeavy && !hasStrong) {
     return "Fired HEAVY weapon without STRONG — cannot Retreat afterward.";
@@ -4227,35 +5388,13 @@ export function canAutoStageRetreatForEngagedUnit(
   if (act.activeDragMode === "dash" || act.activeDragMode === "charge") {
     return false;
   }
-  const profile =
-    state.rosters.south.profiles.find((p) => p.id === unitId) ??
-    state.rosters.north.profiles.find((p) => p.id === unitId);
-  if (!profile) return false;
-  const engagedNow = getEngagedOpposingUnits(state, ruleset, unitId);
-  if (engagedNow.length === 0) return false;
-  const canUnstoppable =
-    canUnstoppableUnitIgnoreEngagement(
-      state,
-      ruleset,
-      unitId,
-      engagedNow.map((e) => e.unitId)
-    ) ||
-    unitHasGrandAnchorite(profile, ruleset.catalog) ||
-    (state.units[unitId]
-      ? canElitistUnitIgnoreEngagement(
-          state,
-          ruleset,
-          profile,
-          state.units[unitId]
-        )
-      : false);
-  if (canUnstoppable) return false;
-  const remMove = Math.max(0, roundCoord(act.moveAllowanceInches - act.moveUsedInches));
-  if (remMove <= 1e-4) return false;
-  return (
-    getVoluntaryRetreatBlockReason(state, ruleset, profile, act, engagedNow) ===
-    null
+  const remMove = Math.max(
+    0,
+    roundCoord(act.moveAllowanceInches - act.moveUsedInches)
   );
+  if (remMove <= 1e-4) return false;
+  const moveEval = evaluateMove(state, unitId, { ruleset, intent: "move" });
+  return moveEval.autoRoutedToRetreat && moveEval.intentAllowed;
 }
 
 /* ============================================================================
@@ -4274,23 +5413,9 @@ export function buildUnitSpatialOverlaySpec(
   const u = state.units[unitId];
   if (!profile || !u || isUnitNonBlocking(u, ruleset.statusFlags)) return null;
 
-  const rosterFaction = state.rosters[profile.side].faction;
-  const nearEnemyGoldenCalf = Boolean(
-    findOpposingGoldenCalfAltarForMover(state, ruleset, profile, u)
-  );
-  const ignoreDifficult =
-    !nearEnemyGoldenCalf &&
-    unitIgnoresDifficultTerrain(
-      profile,
-      ruleset.catalog,
-      rosterFaction,
-      state
-    );
-  const threatRadius = computeUnitMaxThreatReachInches(
-    profile,
-    u,
-    ruleset
-  );
+  const baseMoveEval = evaluateMove(state, unitId, { ruleset, intent: "move" });
+  const ignoreDifficult = baseMoveEval.ignoresDifficultTerrain;
+  const threatRadius = baseMoveEval.maxThreatReachInches;
   const threatLabel = `⚔ Threat ${threatRadius.toFixed(1)}"`;
 
   // 1. Forced Move (Push/Pull or Teleport) overrides normal activation drag spending
@@ -4529,24 +5654,14 @@ export function buildUnitSpatialOverlaySpec(
 
   // 3. Idle Selected Unit (Sandbox Preview Contours)
   const isDown = u.flags.includes("down");
-  const idleMove = computeStandardMoveAllowance(
-    profile,
-    isDown,
-    false,
-    ruleset.catalog,
-    state,
-    ruleset
-  );
-  const hasShroud = unitHasShroudOfBalak(profile, ruleset.catalog);
-  const witchburnerNoDash = isWitchburnerDashBlocked(
-    profile,
-    u,
-    ruleset.catalog
-  );
-  const idleDash =
-    hasShroud || witchburnerNoDash
-      ? 0
-      : computeDashMoveAllowance(profile, ruleset, isDown, rosterFaction, false, state);
+  const idleEval = evaluateMove(state, unitId, {
+    ruleset,
+    intent: "move",
+    stoodUpFromDown: isDown,
+    isDownOrStayingDown: false,
+  });
+  const idleMove = idleEval.standardAllowanceInches;
+  const idleDash = idleEval.dashAllowanceInches;
 
   return {
     innerMoveRadiusInches: idleMove > 0 ? idleMove : null,

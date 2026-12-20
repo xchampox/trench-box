@@ -46,6 +46,7 @@ export const SLOTH_6C_CHECKLIST: string[] = [
   'Station 6 (East • Pride): Open-ground [PPR] Pride Praetor triggers Non Pavebo (+2 Sin), Proud Standard (Troop Flag 11+ Crit) & Wounded Pride Blood reflection vs non-ELITE [N_PRIDE].',
   'Station 7 (East-North • Wrath): [WST] Wrath Saint Seething Heat (8" +1D Melee), [WHK] Ruinous Pernach Crushed Plate → Sword ARMOUR PIERCING, plus [WPL] Hellfire Spit Exterminans Omnium (+1 Sin FIRE).',
   'Station 8 (NE • Gluttony, Greed & Lust): [GHK] Gluttony Meaty Cleaver (Omnia Devoranda / Overindulgence / Eater / Jawed Bascinet), [GRK] Greed 40-Bore Ring Gun (Coin Song + Body of Gold vs 107D [N_GREED]), and [LWR]/[LYF] Spoils of Lust + unmuzzled Lustful (-1D).',
+  'Station 9 (NW • Black Klismos of Envy): [EHK] Envy Hell Knight (3+ Sin Envious Fury +1D & Coveted Position) strikes [N_ENVY] to trigger Potestas Negata (+1 Sin to ≤6" DEMONIC [EHK2]).',
 ];
 
 export function buildSloth6cBenchState(): MatchState {
@@ -340,6 +341,30 @@ export function buildSloth6cBenchState(): MatchState {
       z: 0,
       rot: 270,
     },
+    // Station 9 — Black Klismos of Envy (0 initial Sin so initial Sloth pool stays 8 Sin; step seeds 3 Sin for Envious Fury + Potestas Negata ≤6")
+    {
+      code: "EHK",
+      name: "Envy Hell Knight (Envious Fury)",
+      modelId: "md_hellknight",
+      factionId: "fc_courtofthesevenheadedserpent_fv_theblackklismosofenvy",
+      equipmentIds: ["eq_hellblade", "eq_trenchshield", "eq_combathelmet"],
+      upgradeIds: ["up_covetedposition"],
+      x: 12.0,
+      y: 40.5,
+      z: 0,
+      rot: 0,
+    },
+    {
+      code: "EHK2",
+      name: "Envy Hell Knight (Potestas Receiver)",
+      modelId: "md_hellknight",
+      factionId: "fc_courtofthesevenheadedserpent_fv_theblackklismosofenvy",
+      equipmentIds: ["eq_headtaker", "eq_trenchshield"],
+      x: 15.2,
+      y: 40.5,
+      z: 0,
+      rot: 0,
+    },
   ];
 
   const extraNorthSpecs: CustomBenchUnitSpec[] = [
@@ -430,6 +455,17 @@ export function buildSloth6cBenchState(): MatchState {
       equipmentIds: ["eq_trenchclub"],
       x: 51.5,
       y: 39.4,
+      z: 0,
+      rot: 180,
+    },
+    {
+      code: "N_ENVY",
+      name: "Heretic Trooper (Envy Target)",
+      modelId: "md_heretictrooper",
+      factionId: "fc_hereticlegion",
+      equipmentIds: ["eq_trenchclub"],
+      x: 12.0,
+      y: 42.35,
       z: 0,
       rot: 180,
     },
@@ -758,10 +794,10 @@ export const SLOTH_6C_TOUR_STEPS: ProvingGroundTourStep[] = [
     },
   },
 
-  // 6. Other Deadly Sins (Greed / Lust / Envy)
+  // 6. The Golden Seat of Greed
   {
     id: "court_greed_ring_gun",
-    subfactionGroup: "Other Deadly Sins (Greed / Lust / Envy)",
+    subfactionGroup: "The Golden Seat of Greed",
     stationLabel: "Station 8B",
     title: "[GRK] 40-Bore Ring Gun → 107D [N_GREED] (Coin Song + Body of Gold)",
     expect: "AUTOMATIC 2 Coin Song (+1 Blessing if both hit) + Avaritian Audit vs ≥100D Weregild [N_GREED]",
@@ -773,9 +809,11 @@ export const SLOTH_6C_TOUR_STEPS: ProvingGroundTourStep[] = [
       targetId: "pg_sloth_6c_extra_north_7",
     },
   },
+
+  // 7. The Flesh Divan of Lust
   {
     id: "court_lust_spoils_lustful",
-    subfactionGroup: "Other Deadly Sins (Greed / Lust / Envy)",
+    subfactionGroup: "The Flesh Divan of Lust",
     stationLabel: "Station 8B",
     title: "[N_LUST] Fight → [LWR] (Spoils of Lust + Lustful −1D)",
     expect: "Activating ≤1\" of [LWR] triggers Spoils of Lust (+1 Blood); unmuzzled [LYF] imposes Lustful −1D",
@@ -785,6 +823,27 @@ export const SLOTH_6C_TOUR_STEPS: ProvingGroundTourStep[] = [
       type: "melee",
       weaponId: "eq_trenchclub",
       targetId: "pg_sloth_6c_extra_south_9",
+    },
+  },
+
+  // 8. The Black Klismos of Envy
+  {
+    id: "court_envy_fury_potestas",
+    subfactionGroup: "The Black Klismos of Envy",
+    stationLabel: "Station 9",
+    title: "[EHK] Hellblade → [N_ENVY] (3+ Sin Envious Fury + Potestas Negata)",
+    expect: "3+ Sin triggers +1D Envious Fury; Down/OoA awards +1 Sin via Potestas Negata to ≤6\" DEMONIC [EHK2]",
+    actorId: "pg_sloth_6c_extra_south_11",
+    focusTargetId: "pg_sloth_6c_extra_north_9",
+    setup: {
+      unitMarkers: {
+        pg_sloth_6c_extra_south_11: { sin: 3 },
+      },
+    },
+    kind: {
+      type: "melee",
+      weaponId: "eq_hellblade",
+      targetId: "pg_sloth_6c_extra_north_9",
     },
   },
 ];

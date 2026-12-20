@@ -2,7 +2,6 @@ import {
   collectMatchStateUnitLoSOccluders,
   computeLoS25D,
   distance2D,
-  evaluateTargetCover25D,
   getBaseRadiiInches,
   isUnitNonBlocking,
   measureBaseEdgeGap2D,
@@ -24,38 +23,25 @@ import type {
   UnitThreatProfileSpec,
 } from "../../engine/types";
 import {
-  computeDashMoveAllowance,
-  computeUnitMaxThreatReachInches,
-  unitIgnoresDifficultTerrain,
+  evaluateMove,
+  type EvaluateMoveOptions,
+  type MoveEvaluationIntent,
+  type MoveEvaluationResult,
 } from "./activationRules";
 import {
+  evaluateAttack,
   extractUnitCombatActions,
-  unitHasSaintsReliquary,
+  type AttackEvaluationResult,
   type UnitCombatActionOption,
 } from "./combatRules";
-import {
-  resolveEffectiveUnitKeywords,
-  resolveUnitEffectiveFactionId,
-} from "./loadoutRules";
-import { evaluatePassiveRangedKeywords } from "./passiveModifiers";
-import { evaluateCourtOtherSinsAttackActionModifiers } from "./factions/courtPassives";
-import { evaluateBlackGrailAttackActionModifiers } from "./factions/blackGrailPassives";
-import { evaluateIronSultanateAttackActionModifiers } from "./factions/ironSultanatePassives";
-import {
-  evaluateNewAntiochAttackActionModifiers,
-  unitHasFortifyCover,
-} from "./factions/newAntiochPassives";
-import {
-  evaluateHereticAttackActionModifiers,
-  findOpposingGoldenCalfAltarForMover,
-  getTankPalanquinVirtualElevationBonus,
-  isUnitCurrentlyHiddenOrFaded,
-  isWaterTerrainPiece,
-  unitHasAbyssalArmour,
-  unitHasAbyssalArmourWaterCover,
-  unitHasHereticLevitate,
-} from "./factions/hereticLegionPassives";
-import { evaluateMercenariesAttackActionModifiers } from "./factions/mercenariesPassives";
+import { isUnitCurrentlyHiddenOrFaded } from "./factions/hereticLegionPassives";
+
+export {
+  evaluateMove,
+  type EvaluateMoveOptions,
+  type MoveEvaluationIntent,
+  type MoveEvaluationResult,
+};
 
 export interface MoveLoSSightlineTargetExtended extends MoveLoSSightlineTarget {
   /** Net Ranged ±DICE modifier from Court Greed/Lust/Envy/Gluttony rules evaluated at the ghost pose. */
@@ -83,40 +69,6 @@ function isEligibleMoveLoSRangedAction(
       action.isLightOfSamael ||
       action.isDispassionateGaze
   );
-}
-
-function actionIgnoresLongRange(
-  action: UnitCombatActionOption,
-  passiveIgnoreLongRange = false
-): boolean {
-  return Boolean(
-    action.parsed.hasIgnoreLongRange ||
-      passiveIgnoreLongRange ||
-      action.isOphidianRifle ||
-      action.isGrenade ||
-      action.isTormentorChain ||
-      action.parsed.hasShotgun ||
-      action.rollKind === "no_roll"
-  );
-}
-
-function evaluateActionCoverEffect(
-  action: UnitCombatActionOption,
-  targetHasCover: boolean,
-  targetHasSaintsReliquary = false,
-  passiveIgnoreCover = false
-): "none" | "penalty" | "inverted" | "ignored" {
-  if (!targetHasCover) return "none";
-  if (action.isOphidianRifle) return "inverted";
-  if (
-    action.parsed.hasIgnoreCover ||
-    passiveIgnoreCover ||
-    action.rollKind === "no_roll" ||
-    targetHasSaintsReliquary
-  ) {
-    return "ignored";
-  }
-  return "penalty";
 }
 
 function coverEffectRank(
@@ -177,12 +129,6 @@ export function computeMoveLoSSightlines(
   const obsRadii = getBaseRadiiInches(profile.base);
   const obsMaxR = Math.max(obsRadii.rx, obsRadii.ry);
   const oppSide: Side = profile.side === "south" ? "north" : "south";
-  const contactTol =
-    ruleset.los?.coverContactToleranceInches ??
-    ruleset.los?.coverContactEpsilonInches ??
-    0.5;
-  const coverMinH = ruleset.los?.coverMinHeightInches ?? 0.5;
-  const elevThreshold = ruleset.los?.elevatedAdvantageInches ?? 3.0;
   const infiniteHeightTags = ruleset.los?.infiniteHeightTags;
 
   const targets: MoveLoSSightlineTargetExtended[] = [];
@@ -252,125 +198,48 @@ export function computeMoveLoSSightlines(
     );
     if (inRangeActions.length === 0) continue;
 
-    const coverEval = evaluateTargetCover25D({
-      observerProfile: profile,
-      observerState: virtualObserverState,
-      targetProfile,
-      targetState,
-      terrain: state.terrain,
-      statusFlags: ruleset.statusFlags,
-      contactToleranceInches: contactTol,
-      minHeightInches: coverMinH,
-      infiniteHeightTags,
-    });
-    const targetFactionId = resolveUnitEffectiveFactionId(
-      state,
-      ruleset.catalog,
-      targetProfile
-    );
-    const targetKws = resolveEffectiveUnitKeywords(
-      state,
-      ruleset.catalog,
-      targetFactionId,
-      targetProfile
-    );
-    const targetHasCover =
-      coverEval.hasCover ||
-      targetKws.has("COVER") ||
-      unitHasFortifyCover(targetState) ||
-      unitHasAbyssalArmourWaterCover(state, ruleset.catalog, targetProfile, targetState);
-    const targetHasSaintsReliquary = unitHasSaintsReliquary(targetProfile);
-
-    const palanquinElevBonus = getTankPalanquinVirtualElevationBonus(
-      profile,
-      ruleset.catalog
-    );
-    const isElevated =
-      virtualObserverState.z + palanquinElevBonus - targetState.z >=
-      elevThreshold - 1e-4;
-
-    // Pick best in-range weapon/spell: prefer Short Range / IGNORE LONG RANGE solid lines,
-    // then Cover inversion/ignore, then primary ranged attacks, then longest range.
+    // Pick best in-range weapon/spell via shared `evaluateAttack` at the ghost `originPos`:
+    // prefer Short Range / IGNORE LONG RANGE solid lines, then Cover inversion/ignore,
+    // then primary ranged attacks, then longest range.
     interface CandidateScore {
       action: UnitCombatActionOption & { rangeInches: number };
-      isLongRange: boolean;
-      ignoresLongRange: boolean;
-      isSolidLine: boolean;
-      coverEffect: "none" | "penalty" | "inverted" | "ignored";
-      hasElevatedBonus: boolean;
+      evalResult: AttackEvaluationResult;
     }
 
     let best: CandidateScore | null = null;
     for (const action of inRangeActions) {
-      const passiveRanged = evaluatePassiveRangedKeywords({
-        attackerProfile: profile,
-        catalog: ruleset.catalog,
-        isRangedAttack: action.isRangedAttack,
-        category: action.category,
-        shortLabel: action.shortLabel,
-        isGrenade: action.isGrenade,
-        isPistolInMelee: action.isPistolInMelee,
-        hasPistol: action.parsed.hasPistol,
-        hasShotgun: action.parsed.hasShotgun,
+      const evalResult = evaluateAttack({
+        state,
+        ruleset,
+        attackerId: unitId,
+        action,
+        targetUnitId: targetProfile.id,
+        attackerPoseOverride: virtualObserverState,
+        subAttackIndex: 0,
+        lightweightSightlineOnly: true,
       });
-      const isLongRange = los.gap3D > action.rangeInches * 0.5 + 1e-4;
-      const ignoresLR = actionIgnoresLongRange(
-        action,
-        passiveRanged.ignoreLongRange
-      );
-      const isSolidLine = !isLongRange || ignoresLR;
-      const coverEffect = evaluateActionCoverEffect(
-        action,
-        targetHasCover,
-        targetHasSaintsReliquary,
-        passiveRanged.ignoreCover
-      );
-      const hasElevatedBonus = Boolean(
-        isElevated &&
-          action.isRangedAttack &&
-          !action.parsed.hasIgnoreElevatedPosition &&
-          action.rollKind !== "no_roll"
-      );
+      if (!evalResult) continue;
 
       if (!best) {
-        best = {
-          action,
-          isLongRange,
-          ignoresLongRange: ignoresLR,
-          isSolidLine,
-          coverEffect,
-          hasElevatedBonus,
-        };
+        best = { action, evalResult };
         continue;
       }
 
-      const betterSolid = Number(isSolidLine) - Number(best.isSolidLine);
+      const betterSolid =
+        Number(evalResult.isSolidLine) - Number(best.evalResult.isSolidLine);
       if (betterSolid !== 0) {
         if (betterSolid > 0) {
-          best = {
-            action,
-            isLongRange,
-            ignoresLongRange: ignoresLR,
-            isSolidLine,
-            coverEffect,
-            hasElevatedBonus,
-          };
+          best = { action, evalResult };
         }
         continue;
       }
 
       const betterCover =
-        coverEffectRank(coverEffect) - coverEffectRank(best.coverEffect);
+        coverEffectRank(evalResult.coverEffect) -
+        coverEffectRank(best.evalResult.coverEffect);
       if (betterCover !== 0) {
         if (betterCover > 0) {
-          best = {
-            action,
-            isLongRange,
-            ignoresLongRange: ignoresLR,
-            isSolidLine,
-            coverEffect,
-            hasElevatedBonus,
-          };
+          best = { action, evalResult };
         }
         continue;
       }
@@ -379,116 +248,20 @@ export function computeMoveLoSSightlines(
         Number(action.isRangedAttack) - Number(best.action.isRangedAttack);
       if (betterRanged !== 0) {
         if (betterRanged > 0) {
-          best = {
-            action,
-            isLongRange,
-            ignoresLongRange: ignoresLR,
-            isSolidLine,
-            coverEffect,
-            hasElevatedBonus,
-          };
+          best = { action, evalResult };
         }
         continue;
       }
 
       if (action.rangeInches > best.action.rangeInches) {
-        best = {
-          action,
-          isLongRange,
-          ignoresLongRange: ignoresLR,
-          isSolidLine,
-          coverEffect,
-          hasElevatedBonus,
-        };
+        best = { action, evalResult };
       }
     }
 
     if (!best) continue;
 
-    // Mirror Court Greed/Lust/Envy/Gluttony + Black Grail + Iron Sultanate Ranged ±DICE modifiers at the ghost pose for UI preview parity with combatRules.ts
-    const courtRangedModifiers =
-      best.action.rollKind === "2d6"
-        ? [
-            ...evaluateCourtOtherSinsAttackActionModifiers({
-              state,
-              ruleset,
-              attackerProfile: profile,
-              attackerState: virtualObserverState,
-              targetProfile,
-              targetState,
-              isRangedAttack: best.action.isRangedAttack,
-              isMeleeAttack: best.action.isMeleeAttack,
-              isTorture: false,
-            }),
-            ...evaluateBlackGrailAttackActionModifiers({
-              state,
-              ruleset,
-              attackerProfile: profile,
-              attackerState: virtualObserverState,
-              targetProfile,
-              targetState,
-              isRangedAttack: best.action.isRangedAttack,
-              isMeleeAttack: best.action.isMeleeAttack,
-              isTorture: false,
-              isLongRange: best.isLongRange,
-            }).terms,
-            ...evaluateIronSultanateAttackActionModifiers({
-              state,
-              ruleset,
-              attackerProfile: profile,
-              attackerState: virtualObserverState,
-              targetProfile,
-              targetState,
-              weaponId: best.action.sourceId,
-              weaponSlotKey: best.action.slotKey,
-              isRangedAttack: best.action.isRangedAttack,
-              isMeleeAttack: best.action.isMeleeAttack,
-              isTorture: false,
-              isElevated: best.hasElevatedBonus,
-              targetHasCoverPenalty: best.coverEffect === "penalty",
-              mirrorWeaponAmmoAndElevatedForMoveLoS: true,
-            }),
-            ...evaluateNewAntiochAttackActionModifiers({
-              state,
-              ruleset,
-              attackerProfile: profile,
-              attackerState: virtualObserverState,
-              targetProfile,
-              targetState,
-              actionMode: best.action.actionMode,
-              isRangedAttack: best.action.isRangedAttack,
-              isMeleeAttack: best.action.isMeleeAttack,
-              isTorture: false,
-              isGrenade: best.action.isGrenade,
-              isHeavy: best.action.parsed.hasHeavy,
-              isLongRange: best.isLongRange,
-            }).terms,
-            ...evaluateHereticAttackActionModifiers({
-              state,
-              ruleset,
-              attackerProfile: profile,
-              attackerState: virtualObserverState,
-              targetProfile,
-              targetState,
-              actionMode: best.action.actionMode,
-              isRangedAttack: best.action.isRangedAttack,
-              isMeleeAttack: best.action.isMeleeAttack,
-              isTorture: false,
-            }).terms,
-            ...evaluateMercenariesAttackActionModifiers({
-              catalog: ruleset.catalog,
-              attackerProfile: profile,
-              targetProfile,
-              sourceId: best.action.sourceId,
-              isRangedAttack: best.action.isRangedAttack,
-              isMeleeAttack: best.action.isMeleeAttack,
-            }),
-          ]
-        : [];
-    const courtRangedDiceMod = courtRangedModifiers.reduce(
-      (sum, t) => sum + t.value,
-      0
-    );
+    const courtRangedModifiers = best.evalResult.factionRangedPreviewModifiers;
+    const courtRangedDiceMod = best.evalResult.factionRangedPreviewDiceMod;
 
     targets.push({
       targetUnitId: targetProfile.id,
@@ -500,12 +273,12 @@ export function computeMoveLoSSightlines(
       losStatus: los.status,
       bestActionLabel: best.action.shortLabel,
       maxRangeInches: best.action.rangeInches,
-      isSolidLine: best.isSolidLine,
-      isLongRange: best.isLongRange,
-      ignoresLongRange: best.ignoresLongRange,
-      hasCover: targetHasCover,
-      coverEffect: best.coverEffect,
-      hasElevatedBonus: best.hasElevatedBonus,
+      isSolidLine: best.evalResult.isSolidLine,
+      isLongRange: best.evalResult.legality.isLongRange,
+      ignoresLongRange: best.evalResult.ignoresLongRange,
+      hasCover: best.evalResult.cover.hasCover,
+      coverEffect: best.evalResult.coverEffect,
+      hasElevatedBonus: best.evalResult.hasElevatedBonus,
       ...(courtRangedModifiers.length > 0
         ? { courtRangedDiceMod, courtRangedModifiers }
         : {}),
@@ -668,12 +441,10 @@ export function computeUnitThreatProfileSpec(
     };
   }
 
-  const meleeThreat = computeUnitMaxThreatReachInches(
-    profile,
-    uState,
+  const meleeThreat = evaluateMove(state, unitId, {
     ruleset,
-    state
-  );
+    intent: "charge",
+  }).maxThreatReachInches;
   if (meleeThreat > 0) {
     return {
       unitId,
@@ -752,45 +523,22 @@ export function evaluateMovePreviewTerrainParity(
   const uState = state.units[unitId];
   if (!profile || !uState) return null;
 
-  const rosterFaction = state.rosters[profile.side].faction;
-  const dashAllowanceInches = computeDashMoveAllowance(
-    profile,
+  const isDown = uState.flags.includes("down");
+  const moveEval = evaluateMove(state, unitId, {
     ruleset,
-    false,
-    rosterFaction,
-    uState.flags.includes("down"),
-    state
-  );
-  const goldenCalfMatch = findOpposingGoldenCalfAltarForMover(
-    state,
-    ruleset,
-    profile,
-    toPos ?? fromPos,
-    fromPos
-  );
-  const goldenCalfDifficultApplied = Boolean(goldenCalfMatch);
-  const baseIgnoresDiff = unitIgnoresDifficultTerrain(
-    profile,
-    ruleset.catalog,
-    rosterFaction,
-    state
-  );
-  const ignoresDifficultTerrain = goldenCalfDifficultApplied
-    ? false
-    : baseIgnoresDiff;
-  const hasAbyssal = unitHasAbyssalArmour(profile, ruleset.catalog);
-  const abyssalArmourWaterOpen =
-    hasAbyssal && state.terrain.some((t) => isWaterTerrainPiece(t));
-  const hasLev = unitHasHereticLevitate(profile, ruleset.catalog);
-  const effFid = resolveUnitEffectiveFactionId(state, ruleset.catalog, profile);
-  const kws = resolveEffectiveUnitKeywords(state, ruleset.catalog, effFid, profile);
+    intent: "dash",
+    fromPoseOverride: fromPos,
+    toPoseOverride: toPos,
+    stoodUpFromDown: false,
+    isDownOrStayingDown: isDown,
+  });
 
   return {
-    dashAllowanceInches,
-    ignoresDifficultTerrain,
-    goldenCalfDifficultApplied,
-    abyssalArmourWaterOpen,
-    autoPassClimbAndJump: hasLev,
-    immuneToFallInjury: Boolean(profile.fly || kws.has("FLYING") || hasLev),
+    dashAllowanceInches: moveEval.rawDashAllowanceInches,
+    ignoresDifficultTerrain: moveEval.ignoresDifficultTerrain,
+    goldenCalfDifficultApplied: moveEval.goldenCalfDifficultApplied,
+    abyssalArmourWaterOpen: moveEval.abyssalArmourWaterOpen,
+    autoPassClimbAndJump: moveEval.autoPassClimbAndJump,
+    immuneToFallInjury: moveEval.immuneToFallInjury,
   };
 }

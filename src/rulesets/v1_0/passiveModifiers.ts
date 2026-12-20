@@ -623,6 +623,14 @@ export function isRifleEligibleForSniperScope(input: {
  * Dash & Ranged Keyword Modifiers
  * ========================================================================== */
 
+export function unitHasLegWoundPassive(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  const tokens = collectPassiveTokens(profile, catalog);
+  return hasAnyToken(tokens, ["in_legwound", "in_leg"], ["leg wound"]);
+}
+
 export function evaluatePassiveDashModifiers(
   profile: UnitProfile,
   catalog?: RulesetCatalog

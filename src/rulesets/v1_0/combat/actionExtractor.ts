@@ -14,10 +14,10 @@ import type {
 } from "../../../engine/types";
 import {
   canCastDistinctSpell,
-  collectUnitTraitTokens,
   countActivationActionsTaken,
   getEngagedOpposingUnits,
   getFriendlyTortureTargets,
+  listUnitKnownSpells,
   planFrontlineFirstSinDeductions,
   unitHasShroudOfBalak,
   unitHasSlothful,
@@ -1419,16 +1419,11 @@ export function extractUnitCombatActions(
   // 3. OFFENSIVE & SELF-BUFF COMBAT GOETIC SPELLS (`Cast Spell`)
   // -------------------------------------------------------------------------
   if (!freeStrikeOnly) {
-    const tokens = collectUnitTraitTokens(
-      profile,
-      catalog,
-      factionId ?? undefined
+    const knownSpellIds = new Set(
+      listUnitKnownSpells(profile, catalog).map((sp) => sp.id)
     );
-    const hasPower = (id: string, nameNorm: string): boolean => {
-      if (tokens.ids.has(id) || tokens.names.has(nameNorm)) return true;
-      const abAlias = `ab_${id.replace(/^up_(?:goetic_)?/, "")}`;
-      return tokens.ids.has(abAlias);
-    };
+    const hasPower = (id: string, _nameNorm: string): boolean =>
+      knownSpellIds.has(id);
 
     const hasShroud = unitHasShroudOfBalak(profile, catalog);
     const checkSpellEnabled = (

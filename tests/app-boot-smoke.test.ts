@@ -1300,14 +1300,14 @@ describe("App Boot Smoke — index.html Mount Parity, Synchronous Boot & Single 
         "Eligible Cast Spell donors stay enabled for 1-click FIFO swap at maxSinCost = 3"
       );
 
-      // Switch to fixed-cost Charm of Acedia (1 Sin) -> sole allocated donor '+' disabled, other donors FIFO-swap while staying capped at 1/1
+      // Switch to fixed-cost equipped Black Heart (1 Sin) -> sole allocated donor '+' disabled, other donors FIFO-swap while staying capped at 1/1
       const spellSelect2 = actBarEl.querySelector("#act-spell-select")!;
-      spellSelect2.value = "up_goetic_sloth_charmofacedia";
+      spellSelect2.value = "up_goetic_greed_blackheart";
       spellSelect2.dispatchEvent({ type: "change", target: spellSelect2 });
       const activeFixedUid = actBarEl.querySelector(
         '[data-sin-chip-group="act-spell-sin"].active'
       )?.dataset.sinChipUid;
-      assert.ok(activeFixedUid, "Expected 1 auto-filled donor on Charm of Acedia");
+      assert.ok(activeFixedUid, "Expected 1 auto-filled donor on Black Heart");
       const activeFixedPlus = actBarEl.querySelector(
         `[data-sin-nudge-group="act-spell-sin"][data-sin-nudge-uid="${activeFixedUid}"][data-sin-nudge-dir="1"]`
       );

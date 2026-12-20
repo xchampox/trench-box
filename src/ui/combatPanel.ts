@@ -646,6 +646,8 @@ export class CombatPanel {
           ? "No ranged Shoot weapons available on this unit."
           : menuGroup === "fight"
           ? "No Fight melee weapons available on this unit."
+          : menuGroup === "spell"
+          ? "No Cast Spell combat actions available on this unit."
           : "No combat actions available on this unit.",
         "error"
       );

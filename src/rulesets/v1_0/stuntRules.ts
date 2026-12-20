@@ -34,11 +34,11 @@ import {
   sinAllocationMapToDeductions,
 } from "./activationRules";
 import {
-  isTargetInOpposingSlothSoporificSmog,
-  planDefaultSinDeductions,
   resolveDefenderArmourSplit,
   unitHasStandfastArmour,
-} from "./combatRules";
+} from "./combat/keywordsAndArmour";
+import { planDefaultSinDeductions } from "./combat/actionExtractor";
+import { isTargetInOpposingSlothSoporificSmog } from "./combat/previewAndOdds";
 import {
   resolveEffectiveUnitKeywords,
   resolveUnitEffectiveFactionId,

@@ -964,7 +964,7 @@ describe("Milestone 5F — Principality of New Antioch, Free State of Prussia & 
     assert.equal(state.matchConfig?.provingGround, true);
 
     const allProfiles = [...state.rosters.south.profiles, ...state.rosters.north.profiles];
-    assert.equal(allProfiles.length, 17, "Expected 10 South + 7 North units on new_antioch_5f");
+    assert.equal(allProfiles.length, 22, "Expected 12 South + 10 North units on new_antioch_5f");
 
     // Every unit passes strict validateUnitLoadout + merged faction Armoury
     for (const p of allProfiles) {

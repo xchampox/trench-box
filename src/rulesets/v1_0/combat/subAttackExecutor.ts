@@ -12,12 +12,10 @@ import {
   type ResolvedTargetInjury,
 } from "../../../engine/combat";
 import {
-  collectMatchStateUnitLoSOccluders,
   computeLoS25D,
   computePointToPointLoS25D,
   detectLedgeDropOffProximity,
   distanceToPolygonEdges,
-  evaluateTargetCover25D,
   getEffectiveSilhouetteHeight,
   isUnitNonBlocking,
   measureBaseEdgeGap2D,
@@ -94,14 +92,12 @@ import {
   rollMeltArmourInjuryDice,
   unitBlocksOpponentBloodSpendOnAttack,
   unitHasEireBerserker,
-  unitHasFortifyCover,
   unitHasSupremePontiffsCrucifix,
 } from "../factions/newAntiochPassives";
 import {
   findDarkBlessingRecipient,
   findFriendlyArmourOfCobarBearers,
   findHellboundSoulContractVictims,
-  getTankPalanquinVirtualElevationBonus,
   shouldTriggerChosenSonsTough,
   STEALTH_FLAGS,
   unitHasCoinHammerWeapon,
@@ -124,7 +120,6 @@ import {
 import {
   findUnitProfile,
   listAllBoardUnits,
-  unitHasSaintsReliquary,
 } from "./keywordsAndArmour";
 import {
   type UnitCombatActionOption,
@@ -136,7 +131,7 @@ import {
   type CombatAttackToggles,
   buildTargetDefenseProfile,
   resolveEffectiveTenderiserMaulMode,
-  buildCombatPreviewContext,
+  evaluateAttack,
 } from "./previewAndOdds";
 
 /* ============================================================================
@@ -370,7 +365,9 @@ export function executeCombatSubAttack(
     };
   }
 
-  const preview = buildCombatPreviewContext({
+  // Convert 1-based executor `subAttackIndex` strictly at the wrapper boundary into 0-based `evaluateAttack`
+  const subIdx0 = Math.max(0, Math.trunc(subIdx - 1));
+  const preview = evaluateAttack({
     state,
     ruleset,
     attackerId,
@@ -378,7 +375,7 @@ export function executeCombatSubAttack(
     targetUnitId: input.targetUnitId,
     targetPoint: input.targetPoint,
     toggles,
-    subAttackIndex: subIdx,
+    subAttackIndex: subIdx0,
   });
 
   if (!preview || !preview.legality.legal) {
@@ -768,87 +765,21 @@ export function executeCombatSubAttack(
           redirectedToLabel: `[${redProf.code}] ${redProf.name}`,
           autoFailed: false,
         };
-        // Re-evaluate Action Dice modifier against the redirected friendly model (Cover/Long Range/Elevation)
-        const redLos = computeLoS25D({
-          observerProfile: attackerProfile,
-          observerState: attackerState,
-          targetProfile: redProf,
-          targetState: redState,
-          terrain: state.terrain,
-          statusFlags: ruleset.statusFlags,
-          infiniteHeightTags: ruleset.los?.infiniteHeightTags,
-          unitOccluders: collectMatchStateUnitLoSOccluders(
-            state,
-            ruleset.statusFlags,
-            [attackerProfile.id, redProf.id]
-          ),
-        });
-        const redBaseCover = evaluateTargetCover25D({
-          observerProfile: attackerProfile,
-          observerState: attackerState,
-          targetProfile: redProf,
-          targetState: redState,
-          terrain: state.terrain,
-          statusFlags: ruleset.statusFlags,
-          los: redLos,
-          allowDugIn: true,
-          contactToleranceInches:
-            ruleset.los?.coverContactToleranceInches ??
-            ruleset.los?.coverContactEpsilonInches ??
-            0.5,
-          minHeightInches: ruleset.los?.coverMinHeightInches ?? 0.5,
-          infiniteHeightTags: ruleset.los?.infiniteHeightTags,
-        });
-        const redFid = resolveUnitEffectiveFactionId(
+        // Re-evaluate full Action Dice modifier breakdown against the redirected friendly model via shared `evaluateAttack`
+        const redirectedEval = evaluateAttack({
           state,
-          ruleset.catalog,
-          redProf
-        );
-        const redKws = resolveEffectiveUnitKeywords(
-          state,
-          ruleset.catalog,
-          redFid,
-          redProf
-        );
-        const redCoverHasCover =
-          redBaseCover.hasCover ||
-          redKws.has("COVER") ||
-          unitHasFortifyCover(redState);
-        const redLong =
-          typeof action.rangeInches === "number" &&
-          redLos.gap3D > action.rangeInches * 0.5 + 1e-4;
-        const redPalanquinElev = getTankPalanquinVirtualElevationBonus(
-          attackerProfile,
-          ruleset.catalog
-        );
-        const redElev =
-          !action.parsed.hasIgnoreElevatedPosition &&
-          attackerState.z + redPalanquinElev - redState.z >=
-            (ruleset.los?.elevatedAdvantageInches ?? 3.0) - 1e-4;
-
-        // Adjust cover/range/elev differences relative to original preview
-        let diff = 0;
-        if (redElev !== preview.legality.isElevatedPosition) {
-          diff += redElev ? 1 : -1;
+          ruleset,
+          attackerId,
+          action,
+          targetUnitId: redProf.id,
+          toggles,
+          subAttackIndex: subIdx0,
+          allowFriendlyRedirectTarget: true,
+          lightweightSightlineOnly: true,
+        });
+        if (redirectedEval) {
+          effectiveActionDiceMod = redirectedEval.totalActionDiceMod;
         }
-        if (redCoverHasCover !== preview.cover.hasCover) {
-          if (action.isOphidianRifle) diff += redCoverHasCover ? 1 : -1;
-          else if (
-            !action.parsed.hasIgnoreCover &&
-            !unitHasSaintsReliquary(redProf)
-          )
-            diff += redCoverHasCover ? -1 : 1;
-        }
-        if (redLong !== preview.legality.isLongRange) {
-          if (action.isOphidianRifle) diff += redLong ? 1 : -1;
-          else if (
-            !action.parsed.hasShotgun &&
-            !action.parsed.hasIgnoreLongRange
-          ) {
-            diff += redLong ? -1 : 1;
-          }
-        }
-        effectiveActionDiceMod += diff;
       }
     } else {
       meleeRedirect = {
@@ -1569,6 +1500,7 @@ export function executeCombatSubAttack(
         (effectiveTargetUnit
           ? { x: effectiveTargetUnit.state.x, y: effectiveTargetUnit.state.y }
           : null),
+      subAttackIndex0: subIdx0,
       toggles: {
         ...toggles,
         useBloodMagic:

@@ -41,7 +41,7 @@ import {
 } from "./actionExtractor";
 import {
   type CombatAttackToggles,
-  buildCombatPreviewContext,
+  evaluateAttack,
 } from "./previewAndOdds";
 import {
   type PerTargetInjuryDecision,
@@ -137,12 +137,13 @@ export function selectBestFreeStrikeAction(
   }> = [];
 
   for (const action of rawOptions) {
-    const preview = buildCombatPreviewContext({
+    const preview = evaluateAttack({
       state,
       ruleset,
       attackerId: strikerId,
       action,
       targetUnitId: retreatingUnitId,
+      subAttackIndex: 0,
     });
     if (!preview || !preview.legality.legal) continue;
     const odds = preview.odds;

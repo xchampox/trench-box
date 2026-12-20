@@ -79,7 +79,7 @@ test("Proving Grounds registry exposes sloth_6c in valid Turn 1 Activation 1 sta
   assert.ok(bench, "Expected sloth_6c bench in registry");
   assert.equal(bench.id, "sloth_6c");
   assert.equal(bench.title, "Court of the Seven-Headed Serpent Range (6C)");
-  assert.equal(bench.checklist.length, 9);
+  assert.equal(bench.checklist.length, 10);
 
   const state = bench.buildState();
   const validated = validateAndNormalizeMatchState(state);
@@ -103,12 +103,12 @@ test("Proving Grounds registry exposes sloth_6c in valid Turn 1 Activation 1 sta
     assert.equal(state.combatLog?.[i].attackerLabel, "[PROVING GROUND]");
   }
 
-  // All 34 units deployed (18 Court South + 16 Heretic North)
+  // All 37 units deployed (20 Court South + 17 Heretic North)
   const allProfiles = [
     ...state.rosters.south.profiles,
     ...state.rosters.north.profiles,
   ];
-  assert.equal(allProfiles.length, 34);
+  assert.equal(allProfiles.length, 37);
   for (const p of allProfiles) {
     assert.ok(state.units[p.id], `Unit ${p.code} (${p.name}) must be deployed`);
   }
@@ -470,7 +470,7 @@ test("EngineStore replaceMatchState + clearTable round-trip preserves 1-step Und
   const bench = getProvingGroundBench("sloth_6c")!;
   const builtState = bench.buildState();
   const expectedUnits = Object.keys(builtState.units).length;
-  assert.equal(expectedUnits, 34);
+  assert.equal(expectedUnits, 37);
   const replaced = store.replaceMatchState(builtState);
   assert.equal(replaced, true);
 
@@ -934,13 +934,13 @@ test("Pass C-2: all 4 v1.1 800D / 6G starter presets pass validateWarbandRoster 
 });
 
 test("Pass C-2: provingGrounds.ts enforces validateUnitLoadout + faction Armoury on every bench unit unless allowIllegalTestRig: true is set", () => {
-  // 1. sloth_6c passes strictly with allowIllegalTestRig unset (false) on all 34 units
+  // 1. sloth_6c passes strictly with allowIllegalTestRig unset (false) on all 37 units
   const slothState = getProvingGroundBench("sloth_6c")!.buildState();
   const allProfiles = [
     ...slothState.rosters.south.profiles,
     ...slothState.rosters.north.profiles,
   ];
-  assert.equal(allProfiles.length, 34);
+  assert.equal(allProfiles.length, 37);
   for (const p of allProfiles) {
     assert.notEqual(
       p.sandboxLoadoutOverride,

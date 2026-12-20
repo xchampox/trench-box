@@ -910,6 +910,7 @@ export function evaluateMercenariesAttackActionModifiers(input: {
   sourceId: string;
   isRangedAttack: boolean;
   isMeleeAttack: boolean;
+  /** 0-based sub-attack index (`0` = 1st swing, `>= 1` = 2nd+ swing). */
   subAttackIndex?: number;
   ignoresOffHand?: boolean;
 }): MercenariesModifierTerm[] {
@@ -921,7 +922,7 @@ export function evaluateMercenariesAttackActionModifiers(input: {
     sourceId,
     isRangedAttack,
     isMeleeAttack,
-    subAttackIndex = 1,
+    subAttackIndex = 0,
     ignoresOffHand = false,
   } = input;
 
@@ -939,7 +940,7 @@ export function evaluateMercenariesAttackActionModifiers(input: {
   if (
     isMeleeAttack &&
     normId(sourceId) === "ab_ironfists" &&
-    subAttackIndex >= 2 &&
+    subAttackIndex >= 1 &&
     !ignoresOffHand &&
     unitHasIronFists(attackerProfile, catalog)
   ) {

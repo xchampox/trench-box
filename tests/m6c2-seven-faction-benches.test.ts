@@ -162,9 +162,9 @@ describe("Milestone M6C.2 — Full 7-of-7 Major-Compendium Proving Ground Benche
 
     const summary = formatProvingGroundBenchSummary(benches);
     assert.equal(summary.benchCount, 7);
-    assert.equal(summary.stepCount, 104);
-    assert.equal(summary.groupCount, 32);
-    assert.equal(summary.badge, "7 Benches • 104 Steps");
+    assert.equal(summary.stepCount, 113);
+    assert.equal(summary.groupCount, 38);
+    assert.equal(summary.badge, "7 Benches • 113 Steps");
 
     // WelcomeOverlay CSS bounds 7-bench picker height for <=1600px laptop viewports
     const welcomeCss = fs.readFileSync(

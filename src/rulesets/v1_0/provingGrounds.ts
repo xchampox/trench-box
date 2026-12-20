@@ -54,7 +54,7 @@ export const PROVING_GROUND_BENCHES: readonly ProvingGroundBenchSpec[] = [
     id: "sloth_6c",
     title: "Court of the Seven-Headed Serpent Range (6C)",
     subtitle:
-      'Turn 1 Act 1 • Base Court, Silk Bed of Sloth (8 Sin), Pride, Wrath, Gluttony, Greed & Lust • Torture, Left-Hand Path, +3" Diving Charge, Non Pavebo, Crushed Plate, Overindulgence & Coin Song',
+      'Turn 1 Act 1 • Base Court, Silk Bed of Sloth (8 Sin), Pride, Wrath, Gluttony, Greed, Lust & Envy • Torture, Left-Hand Path, +3" Diving Charge, Non Pavebo, Crushed Plate, Overindulgence, Coin Song & Envious Fury',
     checklist: [...SLOTH_6C_CHECKLIST],
     tourSteps: SLOTH_6C_TOUR_STEPS,
     buildState: buildSloth6cBenchState,
@@ -79,9 +79,9 @@ export const PROVING_GROUND_BENCHES: readonly ProvingGroundBenchSpec[] = [
   },
   {
     id: "new_antioch_5f",
-    title: "New Antioch, Prussia & Red Brigade Range (5F)",
+    title: "New Antioch, Abyssinia, Prussia, Alba & Red Brigade Range (5F)",
     subtitle:
-      'Turn 1 Act 1 • -2" Engineer Trench, Melt Armour & +4" Grenades, +3" Sniper Roof, Crucifix/Healers, Eire Berserker/Cleric & Red Brigade Communicant/Guard Dog',
+      'Turn 1 Act 1 • -2" Engineer Trench, Melt Armour & +4" Grenades, +3" Sniper Roof, Crucifix/Blessed Psalm/Shotel, Eire Cleric, Alba Lochaber Axe/Celtic Armour & Red Brigade Communicant/Guard Dog',
     checklist: [...NEW_ANTIOCH_5F_CHECKLIST],
     tourSteps: NEW_ANTIOCH_5F_TOUR_STEPS,
     buildState: buildNewAntioch5fBenchState,

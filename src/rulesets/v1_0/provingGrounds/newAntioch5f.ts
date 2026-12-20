@@ -44,6 +44,7 @@ export const NEW_ANTIOCH_5F_CHECKLIST: string[] = [
   'Station 2 (Center-W • x~15", y~10–19"): Prussian [HPT] Hauptmann (Tank-Splitter Sword Melt Armour) vs armoured [N_ARM] (-2) & unarmoured [N_UNARM] (0), plus [STS] Stosstruppen (+4" Masters of the Grenade = 12" onto [N_TR3] & +1D Rapid Assault Dash).',
   'Station 3 (Center-E • +3.0" Roof, x~22.9", y~14.5"): [SP] Sniper Priest (2 Blood: Absolute Faith + Aim ACTION +2D Ranged) overlooking [N_TR2]; ground [LEC] Papal Lector (Supreme Pontiff\'s Crucifix + Arise and be Healed!) next to Down [HW] Abyssinian Holy Warrior (Shotel, Anfarro, Holy Water, Tabot).',
   'Station 4 (East • x~28–32", y~12–22"): Éire [BRS] Berserker (Shield legal, 0 Armour, 0 Blood) & [EC] Éire Cleric (Away Serpents! vs 50mm [N_WLF], no Onward aura), plus Red Brigade [CC] Crimson Communicant (2 Blood: Strength through Pain) & p.8 [DOG] Guard Dog.',
+  'Station 5 (NW • x~8–14", y~27–33"): Kingdom of Alba [ALB] Shock Trooper (Reiver Legacy 1H Lochaber Axe + Rampant Charge IGNORE DEFENDED OBSTACLE across +0.75" wall vs [N_ALB]) & [AMH] Mechanized Heavy (Celtic Machine Armour D6" Charge + Melee-focused +1D vs [N_ALB2]).',
 ];
 
 
@@ -81,6 +82,17 @@ export function buildNewAntioch5fBenchState(): MatchState {
       compoundId: "pg_na5f_obj_1",
       objectiveId: "obj_1",
       locked: true,
+    }),
+    // Station 5 — Low +0.75" Defended Obstacle Wall for Kingdom of Alba Rampant Charge / Lochaber Axe
+    makeProvingGroundCustomPiece({
+      id: "pg_na5f_st5_alba_wall",
+      label: 'Station 5 Alba Defended Obstacle (+0.75")',
+      presetId: "cover_wall",
+      floorZ: 0,
+      blockingZ: 0.75,
+      tags: ["cover"],
+      partRole: "cover",
+      points: makeProvingGroundRectPoints(6.5, 29.0, 11.0, 29.4),
     }),
   ];
 
@@ -230,6 +242,29 @@ export function buildNewAntioch5fBenchState(): MatchState {
       z: 0,
       rot: 0,
     },
+    // Station 5: Kingdom of Alba Assault Detachment (Reiver Legacy Lochaber Axe + Celtic Machine Armour)
+    {
+      code: "ALB",
+      name: "Alba Shock Trooper (Lochaber Axe)",
+      modelId: "md_shocktrooper",
+      factionId: "fc_newantioch_fv_kingdomofalbaassaultdetachment",
+      equipmentIds: ["eq_lochaberaxe", "eq_trenchclub", "eq_standardarmour"],
+      x: 8.5,
+      y: 28.4,
+      z: 0,
+      rot: 0,
+    },
+    {
+      code: "AMH",
+      name: "Alba Mechanized Heavy (Celtic Armour)",
+      modelId: "md_mechanisedheavyinfantry",
+      factionId: "fc_newantioch_fv_kingdomofalbaassaultdetachment",
+      equipmentIds: ["eq_machinearmour", "eq_greatsword"],
+      x: 14.0,
+      y: 27.5,
+      z: 0,
+      rot: 0,
+    },
   ];
 
   const northSpecs: CustomBenchUnitSpec[] = [
@@ -314,6 +349,41 @@ export function buildNewAntioch5fBenchState(): MatchState {
       z: 0,
       rot: 180,
     },
+    // Station 3 Abyssinia Shotel target (Trench Shield + Standard Armour = -2; Shotel bypasses Shield to -1)
+    {
+      code: "N_SHD",
+      name: "Heretic Shieldbearer (Shotel Target)",
+      modelId: "md_heretictrooper",
+      factionId: "fc_hereticlegion",
+      equipmentIds: ["eq_trenchshield", "eq_standardarmour", "eq_trenchclub"],
+      x: 22.2,
+      y: 11.15,
+      z: 0,
+      rot: 180,
+    },
+    // Station 5 Kingdom of Alba targets (Defended Obstacle & Celtic Machine Armour Charge)
+    {
+      code: "N_ALB",
+      name: "Heretic Wall Defender (Alba Target)",
+      modelId: "md_heretictrooper",
+      factionId: "fc_hereticlegion",
+      equipmentIds: ["eq_trenchclub"],
+      x: 8.5,
+      y: 29.95,
+      z: 0,
+      rot: 180,
+    },
+    {
+      code: "N_ALB2",
+      name: "Heretic Trooper (Celtic Charge Target)",
+      modelId: "md_heretictrooper",
+      factionId: "fc_hereticlegion",
+      equipmentIds: ["eq_boltactionrifle", "eq_trenchclub"],
+      x: 14.0,
+      y: 32.5,
+      z: 0,
+      rot: 180,
+    },
   ];
 
   const southProfiles = southSpecs.map((s, idx) =>
@@ -330,7 +400,7 @@ export function buildNewAntioch5fBenchState(): MatchState {
   state.pendingReaction = null;
   state.rosters = {
     south: {
-      name: "New Antioch 5F Coalition (NA / Prussia / Abyssinia / Papal / Eire / Red Brigade)",
+      name: "New Antioch 5F Coalition (NA / Abyssinia / Papal / Eire / Prussia / Alba / Red Brigade)",
       faction: "fc_newantioch",
       profiles: southProfiles,
     },
@@ -557,6 +627,44 @@ export const NEW_ANTIOCH_5F_TOUR_STEPS: ProvingGroundTourStep[] = [
     },
   },
   {
+    id: "na5f_hw_blessed_psalm",
+    subfactionGroup: "Expeditionary Forces of Abyssinia",
+    stationLabel: "Station 3",
+    title: "[HW] ★ Actions → Blessed Psalm → [LEC]",
+    expect: "Roll-less Holy Warrior Blessed Psalm transfers 1 Blessing Marker to friendly [LEC]",
+    actorId: "pg_new_antioch_5f_south_6",
+    focusTargetId: "pg_new_antioch_5f_south_5",
+    setup: {
+      unitFlags: {
+        pg_new_antioch_5f_south_6: { remove: ["down"] },
+      },
+    },
+    kind: {
+      type: "special_action",
+      actionId: "blessed_psalm",
+      targetId: "pg_new_antioch_5f_south_5",
+    },
+  },
+  {
+    id: "na5f_hw_shotel_shield",
+    subfactionGroup: "Expeditionary Forces of Abyssinia",
+    stationLabel: "Station 3",
+    title: "[HW] Shotel → Shielded [N_SHD] (Bypass Shield)",
+    expect: "Shotel ignores Trench Shield −1 Armour (−2 → −1) on [N_SHD] alongside Anfarro & Tabot",
+    actorId: "pg_new_antioch_5f_south_6",
+    focusTargetId: "pg_new_antioch_5f_north_8",
+    setup: {
+      unitFlags: {
+        pg_new_antioch_5f_south_6: { remove: ["down"] },
+      },
+    },
+    kind: {
+      type: "melee",
+      weaponId: "eq_shotel",
+      targetId: "pg_new_antioch_5f_north_8",
+    },
+  },
+  {
     id: "na5f_ec_serpents",
     subfactionGroup: "Éire Rangers",
     stationLabel: "Station 4",
@@ -610,6 +718,35 @@ export const NEW_ANTIOCH_5F_TOUR_STEPS: ProvingGroundTourStep[] = [
       type: "shoot",
       weaponId: "eq_grenades",
       targetId: "pg_new_antioch_5f_north_4",
+    },
+  },
+  {
+    id: "na5f_alba_lochaber_melee",
+    subfactionGroup: "Kingdom of Alba Assault Detachment",
+    stationLabel: "Station 5",
+    title: "[ALB] Lochaber Axe → Wall Defender [N_ALB] (Reiver + Rampant)",
+    expect: "Reiver Legacy wields 2H HEAVY Lochaber Axe (+2 InjD, CRITICAL) 1-handed; Rampant Charge ignores Defended Obstacle",
+    actorId: "pg_new_antioch_5f_south_11",
+    focusTargetId: "pg_new_antioch_5f_north_9",
+    kind: {
+      type: "melee",
+      weaponId: "eq_lochaberaxe",
+      targetId: "pg_new_antioch_5f_north_9",
+    },
+  },
+  {
+    id: "na5f_alba_celtic_charge",
+    subfactionGroup: "Kingdom of Alba Assault Detachment",
+    stationLabel: "Station 5",
+    title: "[AMH] Celtic Machine Armour Charge → [N_ALB2]",
+    expect: "Celtic Machine Armour rolls D6\" Charge Bonus instead of D3\" Bulky (+1D Melee-focused)",
+    actorId: "pg_new_antioch_5f_south_12",
+    focusTargetId: "pg_new_antioch_5f_north_10",
+    kind: {
+      type: "stage_move",
+      mode: "charge",
+      destination: { x: 14.0, y: 30.8, z: 0 },
+      chargeTargetId: "pg_new_antioch_5f_north_10",
     },
   },
   {

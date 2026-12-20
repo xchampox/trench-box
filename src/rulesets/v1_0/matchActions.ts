@@ -61,6 +61,7 @@ import {
   computeStandardMoveAllowance,
   evaluateActivationEconomy,
   evaluateEndOfActivationCourtTicks,
+  evaluateMove,
   evaluatePerversionOfGodsLawsOption,
   evaluateStartOfActivationHooks,
   getEngagedOpposingUnits,
@@ -113,9 +114,6 @@ import {
   findOpposingDisturbingPresenceWarlock,
 } from "./factions/courtPassives";
 import {
-  canUnstoppableUnitIgnoreEngagement,
-} from "./factions/blackGrailPassives";
-import {
   findEngagedAnqaBirdBearer,
   findOpposingBannerOfDesertWindBearer,
   findPinningEnemyLionOfJabir,
@@ -149,7 +147,6 @@ import {
   findFriendlyArmourOfCobarBearers,
   findHellboundSoulContractVictims,
   findOpposingBarbedWireBanshee,
-  findOpposingGoldenCalfAltarForMover,
   findOpposingStandardOfMammonBearer,
   findOpposingUnholyHymnsBearer,
   HIDDEN_STEALTH_FLAG,
@@ -175,7 +172,6 @@ import {
   unitHasDayOfHisWrathAction,
   unitHasEnforcedOrthodoxyAction,
   unitHasGiftOfTheSacramentAction,
-  unitHasGrandAnchorite,
   unitHasHolyDieselEngine,
   unitHasHyssopWeave,
   unitHasLayingOnOfHandsAction,
@@ -192,7 +188,6 @@ import {
 } from "./factions/trenchPilgrimsPassives";
 import {
   AMMO_SACRAMENT_FLAGS,
-  canElitistUnitIgnoreEngagement,
   findBlockingEnemyGuardianForInfiltrator,
   getAmmoSacramentDisplayName,
   isMercenariesSpecialActionId,
@@ -1895,8 +1890,18 @@ export function applyMatchAction(
 
       const rot = normalizeDegrees(cleanPacket.rot ?? u.rot);
       const blockers = buildActiveBlockers(draft, ruleset, p.id);
-      const hasAbyssal = unitHasAbyssalArmour(p, ruleset.catalog);
-      const baseTerrain = hasAbyssal
+      const destPosPreview = {
+        x: roundCoord(cleanPacket.x),
+        y: roundCoord(cleanPacket.y),
+        z: u.z,
+        rot,
+      };
+      const execMoveEval = evaluateMove(draft, p.id, {
+        ruleset,
+        intent: mode,
+        toPoseOverride: destPosPreview,
+      });
+      const baseTerrain = execMoveEval.abyssalArmourWaterOpen
         ? draft.terrain.map((t) =>
             isWaterTerrainPiece(t)
               ? { ...t, tags: t.tags.filter((tag) => tag !== "difficult") }
@@ -1908,40 +1913,18 @@ export function applyMatchAction(
         ruleset,
         p.side
       );
-      const destPosPreview = {
-        x: roundCoord(cleanPacket.x),
-        y: roundCoord(cleanPacket.y),
-        z: u.z,
-        rot,
-      };
-      const entersGoldenCalf = Boolean(
-        findOpposingGoldenCalfAltarForMover(draft, ruleset, p, destPosPreview, u)
-      );
-      const startingEngagedForExempt =
-        mode === "move" ? getEngagedOpposingUnits(draft, ruleset, p.id) : [];
       const moveExemptEnemyIds =
         mode === "charge"
           ? act.chargeTargetIds
-          : mode === "move" &&
-            startingEngagedForExempt.length > 0 &&
-            (unitHasGrandAnchorite(p, ruleset.catalog) ||
-              canElitistUnitIgnoreEngagement(draft, ruleset, p, u) ||
-              canUnstoppableUnitIgnoreEngagement(
-                draft,
-                ruleset,
-                p.id,
-                startingEngagedForExempt.map((e) => e.unitId)
-              ))
-          ? startingEngagedForExempt.map((e) => e.unitId)
+          : mode === "move" && execMoveEval.ignoresEngagement
+          ? execMoveEval.exemptEngagementEnemyIds
           : undefined;
       const evalPath = evaluateMovePath3D({
         rawPoints: [{ x: u.x, y: u.y }, { x: roundCoord(cleanPacket.x), y: roundCoord(cleanPacket.y) }],
         startZ: u.z, rot, base: p.base, effHeight: getEffectiveSilhouetteHeight(p, u, ruleset.statusFlags),
         maxMove: maxRemain, effectiveMoveCharacteristic: mode === "dash" ? act.dashAllowanceInches : act.moveAllowanceInches,
         preferClimbDown: cleanPacket.preferClimbDown, fly: p.fly,
-        ignoreDifficultTerrain: entersGoldenCalf
-          ? false
-          : unitIgnoresDifficultTerrain(p, ruleset.catalog, draft.rosters[p.side].faction, draft),
+        ignoreDifficultTerrain: execMoveEval.ignoresDifficultTerrain,
         autoSnapZ: true, clampToMove: true,
         terrain: [...baseTerrain, ...goldenCalfOverlays], movementRules: ruleset.movement, blockers, board: draft.board,
         enemyEngagementBuffer: mode === "retreat" ? undefined : {
@@ -2009,28 +1992,14 @@ export function applyMatchAction(
 
       // Rulebook p. 17: Dash can never be used to leave <=1" engagement (Retreat)
       if (mode === "dash") {
-        const startedEngagedWith = getEngagedOpposingUnits(
-          { ...draft, units: { ...draft.units, [p.id]: { ...u, x: prevPos.x, y: prevPos.y, z: prevPos.z } } },
+        const landedDashEval = evaluateMove(draft, p.id, {
           ruleset,
-          p.id
-        );
-        if (startedEngagedWith.length > 0) {
-          const staysEngaged = startedEngagedWith.every((eng) => {
-            const ep = findProfile(draft, eng.unitId);
-            const eu = draft.units[eng.unitId];
-            if (!ep || !eu) return true;
-            const g2 = measureBaseEdgeGap2D(
-              { center: { x: u.x, y: u.y }, rot: u.rot, base: p.base },
-              { center: { x: eu.x, y: eu.y }, rot: eu.rot, base: ep.base }
-            ).gap2D;
-            return (
-              measureBaseEdgeGap3D(g2, u.z, eu.z) <=
-              ruleset.movement.meleeRangeInches + 1e-4
-            );
-          });
-          if (!staysEngaged) {
-            return fail('Dash cannot be used to leave ≤1" engagement (use Retreat instead).');
-          }
+          intent: "dash",
+          fromPoseOverride: prevPos,
+          toPoseOverride: { x: u.x, y: u.y, z: u.z, rot: u.rot },
+        });
+        if (landedDashEval.dashLeavesEngagementBlocked) {
+          return fail('Dash cannot be used to leave ≤1" engagement (use Retreat instead).');
         }
       }
 

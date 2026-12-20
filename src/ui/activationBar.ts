@@ -296,10 +296,24 @@ export function resolveStagedMoveActionWord(
   return "Move";
 }
 
+/**
+ * `Custom Spell...` and ad-hoc 0-spell unit spellcasting are ONLY offered in Blank Sandbox
+ * (`matchConfig == null`) or when `⚖ Referee` (`refereeOverride === true`) is enabled.
+ */
+export function canUseCustomSpellOption(input: {
+  hasMatchConfig: boolean;
+  refereeOverride: boolean;
+}): boolean {
+  return !input.hasMatchConfig || input.refereeOverride;
+}
+
 export function shouldShowActivationSpellButton(
-  econ: Pick<EvaluatedActivationEconomy, "knownSpells"> | null | undefined
+  econ: Pick<EvaluatedActivationEconomy, "knownSpells"> | null | undefined,
+  opts?: { allowCustomSpell?: boolean }
 ): boolean {
-  return Boolean(econ && econ.knownSpells.length > 0);
+  if (!econ) return false;
+  if (econ.knownSpells.length > 0) return true;
+  return Boolean(opts?.allowCustomSpell);
 }
 
 export interface SpecialActionsButtonState {
@@ -1092,14 +1106,23 @@ export class ActivationBar {
     const ruleset = this.store.getRuleset();
     const profile = this.store.findUnitProfile(unitId);
     const econ = evaluateActivationEconomy(state, ruleset, unitId);
+    const allowCustomSpell = canUseCustomSpellOption({
+      hasMatchConfig: Boolean(state.matchConfig),
+      refereeOverride: Boolean(
+        this.store.getRefereeOverride() || state.activeActivation?.refereeOverride
+      ),
+    });
     if (econ && econ.knownSpells.length > 0) {
       const firstUnlocked =
         econ.knownSpells.find((s) => !s.locked) ?? econ.knownSpells[0];
       this.selectedSpellId = firstUnlocked.id;
       this.spellSinCost = firstUnlocked.costHint;
-    } else {
+    } else if (allowCustomSpell) {
       this.selectedSpellId = "__custom__";
       this.spellSinCost = 1;
+    } else {
+      this.callbacks.onToast("This unit has no equipped spells.", "error");
+      return;
     }
     if (profile) {
       const donors = getEligibleSinDonors(state, ruleset, profile.side, unitId);
@@ -2098,61 +2121,34 @@ export class ActivationBar {
 
     // 4. CAST SPELL POPOVER
     if (this.openPopover === "spell") {
-      const presetSpells = [
-        ...econ.knownSpells,
-        ...[
-          {
-            id: "up_entropysarrow",
-            name: "Entropy's Arrow",
-            costHint: 2,
-            maxCostHint: 2,
-            costStep: 1,
-            usageHint: "Use via ⏳ Defer (2 Sin)",
-          },
-          {
-            id: "up_goetic_sloth_charmofacedia",
-            name: "Charm of Acedia",
-            costHint: 1,
-            maxCostHint: 1,
-            costStep: 1,
-            usageHint: "Use in Shoot / Fight panel",
-          },
-          {
-            id: "up_goetic_burninginferno",
-            name: "Burning Inferno",
-            costHint: 1,
-            maxCostHint: 3,
-            costStep: 1,
-            usageHint: "Use in Shoot / Fight panel",
-          },
-        ]
-          .filter(
-            (p) =>
-              !econ.knownSpells.some(
-                (k) =>
-                  k.id === p.id ||
-                  (p.id === "up_entropysarrow" && k.id === "entropys_arrow")
-              )
-          )
-          .map((p) => {
-            const check = canCastDistinctSpell(
-              act.spellsCastIds,
-              p.id,
-              econ.hasShroudOfBalak,
-              act.refereeOverride
-            );
-            return {
-              ...p,
-              castsThisActivation: check.currentCount,
-              maxCastsPerActivation: check.maxAllowed,
-              locked: !check.allowed,
-              lockReason: !check.allowed
-                ? check.lockReason ??
-                  `Max ${check.maxAllowed} cast(s) per activation.`
-                : null,
-            };
-          }),
-      ];
+      const allowCustomSpell = canUseCustomSpellOption({
+        hasMatchConfig: Boolean(state.matchConfig),
+        refereeOverride: Boolean(
+          this.store.getRefereeOverride() || act.refereeOverride
+        ),
+      });
+      const presetSpells = econ.knownSpells;
+
+      if (presetSpells.length === 0 && !allowCustomSpell) {
+        this.openPopover = null;
+        return "";
+      }
+
+      if (
+        (this.selectedSpellId === "__custom__" && !allowCustomSpell) ||
+        (this.selectedSpellId !== "__custom__" &&
+          !presetSpells.some((sp) => sp.id === this.selectedSpellId))
+      ) {
+        const fallbackSpell =
+          presetSpells.find((sp) => !sp.locked) ?? presetSpells[0];
+        if (fallbackSpell) {
+          this.selectedSpellId = fallbackSpell.id;
+          this.spellSinCost = fallbackSpell.costHint;
+        } else {
+          this.selectedSpellId = "__custom__";
+          this.spellSinCost = 1;
+        }
+      }
 
       const selectedSpellMeta = presetSpells.find(
         (sp) => sp.id === this.selectedSpellId
@@ -2207,6 +2203,7 @@ export class ActivationBar {
           "up_dispassionategaze",
           "up_goetic_sloth_charmofacedia",
           "up_goetic_pride_lightofsamael",
+          "up_necroticgaze",
         ].includes(this.selectedSpellId);
 
       const spellSinBounds = resolveSpellSinCostBounds(
@@ -2229,13 +2226,21 @@ export class ActivationBar {
             })
           : "";
 
+      const customOptionHtml = allowCustomSpell
+        ? `<option value="__custom__" ${
+            this.selectedSpellId === "__custom__" ? "selected" : ""
+          }>Custom Spell...</option>`
+        : "";
+
       return `
         <div class="act-sub-popover">
           <div class="act-pop-head draggable-handle">
             <div class="pop-head-title-row">
               <span class="drag-grip" aria-hidden="true">⠿</span>
-              <strong>✦ Cast Spell (Max ${econ.maxCastsPerSpell}/spell${
-        econ.hasShroudOfBalak ? " • Shroud of Balak" : ""
+              <strong>✦ Cast Spell (${
+        econ.hasShroudOfBalak
+          ? "Shroud of Balak • 2× Action Spell"
+          : `Max ${econ.maxCastsPerSpell}/spell`
       })</strong>
             </div>
             <div class="header-drag-actions">
@@ -2267,9 +2272,7 @@ export class ActivationBar {
                   }]</option>`;
                 })
                 .join("")}
-              <option value="__custom__" ${
-                this.selectedSpellId === "__custom__" ? "selected" : ""
-              }>Custom Spell...</option>
+              ${customOptionHtml}
             </select>
             ${
               selectedSpellMeta?.usageHint
@@ -2281,7 +2284,7 @@ export class ActivationBar {
           </div>
 
           ${
-            this.selectedSpellId === "__custom__"
+            allowCustomSpell && this.selectedSpellId === "__custom__"
               ? `<input type="text" id="act-spell-custom" class="field-input compact-input" placeholder="Spell name..." value="${escapeHtml(
                   this.customSpellName
                 )}" />`
@@ -3048,7 +3051,15 @@ export class ActivationBar {
           dashBtnOdds.badges.length > 0 ? ` • ${dashBtnOdds.badges.join(", ")}` : ""
         }) — Failure ends Activation immediately!`;
 
-    const showSpellBtn = shouldShowActivationSpellButton(econ);
+    const allowCustomSpell = canUseCustomSpellOption({
+      hasMatchConfig: Boolean(state.matchConfig),
+      refereeOverride: Boolean(
+        this.store.getRefereeOverride() || act.refereeOverride
+      ),
+    });
+    const showSpellBtn = shouldShowActivationSpellButton(econ, {
+      allowCustomSpell,
+    });
     const spellBtnHtml = showSpellBtn
       ? `
           <button
@@ -4495,27 +4506,34 @@ export class ActivationBar {
         ?.addEventListener("click", () => {
           const tier = Math.max(1, Math.min(3, this.spellSinCost || 1));
           const key =
-            this.selectedSpellId === "up_dispassionategaze" ||
-            this.selectedSpellId === "up_goetic_sloth_charmofacedia"
+            this.selectedSpellId === "up_necroticgaze"
+              ? "spell:up_necroticgaze:0"
+              : this.selectedSpellId === "up_dispassionategaze" ||
+                this.selectedSpellId === "up_goetic_sloth_charmofacedia"
               ? `spell:${this.selectedSpellId}:1`
               : this.selectedSpellId === "up_goetic_pride_lightofsamael"
               ? `spell:${this.selectedSpellId}:2`
               : `spell:${this.selectedSpellId}:${tier}`;
           const chosenCost =
-            this.selectedSpellId === "up_dispassionategaze" ||
-            this.selectedSpellId === "up_goetic_sloth_charmofacedia"
+            this.selectedSpellId === "up_necroticgaze"
+              ? 0
+              : this.selectedSpellId === "up_dispassionategaze" ||
+                this.selectedSpellId === "up_goetic_sloth_charmofacedia"
               ? 1
               : this.selectedSpellId === "up_goetic_pride_lightofsamael"
               ? 2
               : tier;
-          const sinDeductions = sinAllocationMapToDeductions(
-            spellSinDonors,
-            reconcileSinDonorAllocation(
-              spellSinDonors,
-              chosenCost,
-              this.spellSinAlloc
-            )
-          );
+          const sinDeductions =
+            chosenCost > 0
+              ? sinAllocationMapToDeductions(
+                  spellSinDonors,
+                  reconcileSinDonorAllocation(
+                    spellSinDonors,
+                    chosenCost,
+                    this.spellSinAlloc
+                  )
+                )
+              : [];
           this.openPopover = null;
           this.callbacks.onOpenCombatPanel?.(profile.id, {
             preferredMode: "spell",
