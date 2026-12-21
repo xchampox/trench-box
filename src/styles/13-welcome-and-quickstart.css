@@ -1039,14 +1039,16 @@
 
 .bot-last-action-pill {
   pointer-events: auto;
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: center;
   gap: 8px;
-  max-width: min(1080px, calc(100% - 12px));
-  padding: 5px 10px;
-  margin-bottom: 5px;
-  border-radius: 999px;
+  width: fit-content;
+  max-width: calc(100% - 24px);
+  margin-inline: auto;
+  padding: 4px 10px;
+  margin-bottom: 2px;
+  border-radius: 16px;
   background: rgba(15, 20, 28, 0.94);
   border: 1px solid rgba(224, 92, 106, 0.52);
   box-shadow: 0 8px 22px rgba(0, 0, 0, 0.65);
@@ -1061,17 +1063,17 @@
 }
 
 .bot-last-action-main {
-  display: inline-flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
+  display: block;
   min-width: 0;
+  line-height: 1.35;
 }
 
 .bot-last-action-tag {
+  display: inline;
   font-weight: 800;
   color: #fda4af;
   white-space: nowrap;
+  margin-right: 5px;
 }
 
 .bot-last-action-pill.side-south .bot-last-action-tag {
@@ -1079,7 +1081,10 @@
 }
 
 .bot-last-action-code {
+  display: inline-block;
+  vertical-align: baseline;
   padding: 1px 6px;
+  margin-right: 6px;
   border-radius: 4px;
   border: 1px solid rgba(224, 92, 106, 0.65);
   background: rgba(145, 38, 50, 0.34);
@@ -1101,6 +1106,7 @@
 }
 
 .bot-last-action-text {
+  display: inline;
   color: #e2e8f0;
   font-weight: 500;
 }

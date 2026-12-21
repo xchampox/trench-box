@@ -1,0 +1,757 @@
+import { getBaseRadiiInches } from "../geometry";
+import type { MatchState, Point2D } from "../types";
+import type { CanvasRenderContext } from "./canvasTypes";
+
+export type ScreenRectKind =
+  | "unit"
+  | "terrain_elev"
+  | "terrain_ramp"
+  | "terrain_aperture"
+  | "ring_label"
+  | "callout"
+  | "badge";
+
+export interface ScreenRect {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+  kind?: ScreenRectKind;
+  id?: string;
+  text?: string;
+}
+
+export const DIMMED_COLLISION_PILL_ALPHA = 0.22;
+
+const frameUnitRectsCache = new WeakMap<CanvasRenderContext, ScreenRect[]>();
+const frameRingLabelRectsCache = new WeakMap<CanvasRenderContext, ScreenRect[]>();
+
+export function getFrameUnitScreenRects(
+  rc: CanvasRenderContext
+): readonly ScreenRect[] {
+  let cached = frameUnitRectsCache.get(rc);
+  if (!cached) {
+    cached = collectDeployedUnitScreenRects(rc, rc.store.getState());
+    frameUnitRectsCache.set(rc, cached);
+  }
+  return cached;
+}
+
+export function registerFrameRingLabelRect(
+  rc: CanvasRenderContext,
+  rect: ScreenRect
+): void {
+  let list = frameRingLabelRectsCache.get(rc);
+  if (!list) {
+    list = [];
+    frameRingLabelRectsCache.set(rc, list);
+  }
+  list.push(rect);
+}
+
+export function getFrameRingLabelRects(
+  rc: CanvasRenderContext
+): readonly ScreenRect[] {
+  return frameRingLabelRectsCache.get(rc) ?? [];
+}
+
+export function getFrameCalloutOccupiedRects(
+  rc: CanvasRenderContext
+): ScreenRect[] {
+  return [
+    ...getFrameUnitScreenRects(rc),
+    ...getFrameRingLabelRects(rc),
+  ];
+}
+
+export function makeCenteredScreenRect(
+  cx: number,
+  cy: number,
+  width: number,
+  height: number,
+  meta?: { kind?: ScreenRectKind; id?: string; text?: string }
+): ScreenRect {
+  const hw = width * 0.5;
+  const hh = height * 0.5;
+  return {
+    minX: cx - hw,
+    maxX: cx + hw,
+    minY: cy - hh,
+    maxY: cy + hh,
+    ...(meta?.kind ? { kind: meta.kind } : {}),
+    ...(meta?.id ? { id: meta.id } : {}),
+    ...(meta?.text ? { text: meta.text } : {}),
+  };
+}
+
+export function screenRectsOverlap(
+  a: ScreenRect,
+  b: ScreenRect,
+  gapPx = 0
+): boolean {
+  return (
+    a.maxX + gapPx > b.minX &&
+    a.minX - gapPx < b.maxX &&
+    a.maxY + gapPx > b.minY &&
+    a.minY - gapPx < b.maxY
+  );
+}
+
+export function screenRectOverlapArea(
+  a: ScreenRect,
+  b: ScreenRect,
+  gapPx = 0
+): number {
+  const ox = Math.min(a.maxX + gapPx, b.maxX) - Math.max(a.minX - gapPx, b.minX);
+  if (ox <= 0) return 0;
+  const oy = Math.min(a.maxY + gapPx, b.maxY) - Math.max(a.minY - gapPx, b.minY);
+  if (oy <= 0) return 0;
+  return ox * oy;
+}
+
+export function pointInScreenPolygon(
+  pt: Point2D,
+  polygon: readonly Point2D[]
+): boolean {
+  if (polygon.length < 3) return false;
+  let inside = false;
+  for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
+    const xi = polygon[i].x;
+    const yi = polygon[i].y;
+    const xj = polygon[j].x;
+    const yj = polygon[j].y;
+    const intersects =
+      yi > pt.y !== yj > pt.y &&
+      pt.x < ((xj - xi) * (pt.y - yi)) / (yj - yi + 1e-12) + xi;
+    if (intersects) inside = !inside;
+  }
+  return inside;
+}
+
+export function distanceToScreenPolygonEdges(
+  pt: Point2D,
+  polygon: readonly Point2D[]
+): number {
+  if (polygon.length < 2) return Number.POSITIVE_INFINITY;
+  let best = Number.POSITIVE_INFINITY;
+  for (let i = 0; i < polygon.length; i++) {
+    const a = polygon[i];
+    const b = polygon[(i + 1) % polygon.length];
+    const abx = b.x - a.x;
+    const aby = b.y - a.y;
+    const lenSq = abx * abx + aby * aby;
+    const t =
+      lenSq <= 1e-9
+        ? 0
+        : Math.max(0, Math.min(1, ((pt.x - a.x) * abx + (pt.y - a.y) * aby) / lenSq));
+    const projX = a.x + abx * t;
+    const projY = a.y + aby * t;
+    const d = Math.hypot(pt.x - projX, pt.y - projY);
+    if (d < best) best = d;
+  }
+  return best;
+}
+
+/**
+ * Collects top-priority screen-space bounding boxes for EVERY deployed unit
+ * (base disc, `[CODE]` label, status/counter chips, carried marker tether, and OoA markers)
+ * in deterministic roster order so terrain elevation/ramp pills and callouts never occlude them.
+ */
+export function collectDeployedUnitScreenRects(
+  rc: CanvasRenderContext,
+  state: MatchState
+): ScreenRect[] {
+  const ruleset = rc.store.getRuleset();
+  const rects: ScreenRect[] = [];
+
+  for (const sideKey of ["south", "north"] as const) {
+    for (const profile of state.rosters[sideKey].profiles) {
+      const u = state.units[profile.id];
+      if (!u) continue;
+      const sp = rc.worldToScreen(u.x, u.y);
+      const { rx, ry } = getBaseRadiiInches(profile.base);
+      const rxPx = Math.max(5, rx * rc.pxPerInch);
+      const ryPx = Math.max(5, ry * rc.pxPerInch);
+      const isOoA = u.flags.includes("ooa");
+      const isDown =
+        !isOoA &&
+        (u.flags.includes("down") ||
+          ruleset.statusFlags.some((f) => f.halvesHeight && u.flags.includes(f.id)));
+      const hasMarkers =
+        !isOoA && ruleset.markerTypes.some((def) => (u.markers[def.id] ?? 0) > 0);
+      const hasCarriedMarker = state.scenarioMarkers.some(
+        (m) => m.carriedByUnitId === profile.id
+      );
+
+      const sidePadLeft = hasCarriedMarker ? 34 : hasMarkers ? 8 : 5;
+      const sidePadRight = hasMarkers ? 8 : 5;
+      const topPad = hasMarkers ? 22 : isOoA ? 6 : 8;
+      const bottomPad = isDown ? 18 : 6;
+
+      rects.push({
+        minX: sp.x - rxPx - sidePadLeft,
+        maxX: sp.x + rxPx + sidePadRight,
+        minY: sp.y - ryPx - topPad,
+        maxY: sp.y + ryPx + bottomPad,
+        kind: "unit",
+        id: profile.id,
+        text: profile.code,
+      });
+    }
+  }
+
+  return rects;
+}
+
+export interface TerrainPillPlacementInput {
+  anchor: Point2D;
+  width: number;
+  height: number;
+  polygonScreen: readonly Point2D[];
+  occupiedRects: readonly ScreenRect[];
+  /** Optional explicit unit rects (if not already marked `kind: "unit"` inside `occupiedRects`). */
+  unitRects?: readonly ScreenRect[];
+  /** Optional piece axis hints (e.g. ramp tangent/normal) tested early for compound sub-pieces. */
+  tangentDir?: Point2D;
+  normalDir?: Point2D;
+  /** Maximum distance outside `polygonScreen` allowed for narrow strips/ramps. Default `0` (strict interior). */
+  outsideTolerancePx?: number;
+  /** Minimum clearance gap around occupied rects in CSS px. Default `4`. */
+  gapPx?: number;
+  /** Optional additional validity predicate (e.g. world-space check). */
+  isValidCandidate?: (cand: Point2D) => boolean;
+  meta?: { kind?: ScreenRectKind; id?: string; text?: string };
+}
+
+export interface TerrainPillPlacementResult {
+  x: number;
+  y: number;
+  rect: ScreenRect;
+  nudged: boolean;
+  collidedFallback: boolean;
+  dimmed: boolean;
+  alpha: number;
+  suppressed: boolean;
+}
+
+/**
+ * Deterministic single-frame AABB placement for terrain elevation (`Z +2.5"`, `Z +3"`)
+ * and compound sub-piece (`⇈ RAMP →+3"`) pills:
+ * - Tests default anchor -> axis offsets -> cardinal/diagonal interior offsets -> deterministic
+ *   interior grid sorted by proximity to anchor, keeping every candidate inside `polygonScreen`.
+ * - Avoids all unit rects (`[CODE]`, base discs, counters, OoA markers) and previously placed
+ *   terrain-label rects with zero stateful spring jitter across pan/zoom.
+ * - When a crowded small platform has zero collision-free interior slots, gracefully dims the
+ *   fallback pill to `0.22` alpha (and sets `suppressed: true` when directly overlapped by a unit).
+ */
+export function placeTerrainElevationPill(
+  input: TerrainPillPlacementInput
+): TerrainPillPlacementResult {
+  const {
+    anchor,
+    width,
+    height,
+    polygonScreen,
+    occupiedRects,
+    tangentDir,
+    normalDir,
+    isValidCandidate,
+    meta,
+  } = input;
+  const gapPx = input.gapPx ?? 4;
+  const outsideTol = input.outsideTolerancePx ?? 0;
+
+  const allUnitRects: ScreenRect[] = [];
+  const allOccupied: ScreenRect[] = [];
+  for (const r of occupiedRects) {
+    allOccupied.push(r);
+    if (r.kind === "unit") allUnitRects.push(r);
+  }
+  if (input.unitRects) {
+    for (const u of input.unitRects) {
+      allOccupied.push(u);
+      allUnitRects.push(u);
+    }
+  }
+
+  const isInsidePoly = (pt: Point2D): boolean => {
+    if (polygonScreen.length < 3) return true;
+    if (pointInScreenPolygon(pt, polygonScreen)) return true;
+    if (outsideTol > 0) {
+      return distanceToScreenPolygonEdges(pt, polygonScreen) <= outsideTol;
+    }
+    return false;
+  };
+
+  const isValid = (pt: Point2D): boolean =>
+    isInsidePoly(pt) && (!isValidCandidate || isValidCandidate(pt));
+
+  const collidesAny = (cx: number, cy: number): boolean => {
+    const rect = makeCenteredScreenRect(cx, cy, width, height, meta);
+    for (const r of allOccupied) {
+      if (screenRectsOverlap(rect, r, gapPx)) return true;
+    }
+    return false;
+  };
+
+  // Build strictly deterministic ordered candidate list
+  const candidates: Point2D[] = [{ x: anchor.x, y: anchor.y }];
+
+  const stepY = Math.max(14, Math.ceil(height + gapPx + 2));
+  const stepX = Math.max(14, Math.ceil(width * 0.55 + gapPx + 2));
+
+  // 1. Axis-aligned offsets along ramp/sub-piece normal & tangent (keeps compound pills stacked cleanly by pill height + gap)
+  if (normalDir || tangentDir) {
+    const nx = normalDir?.x ?? 0;
+    const ny = normalDir?.y ?? 1;
+    const tx = tangentDir?.x ?? 1;
+    const ty = tangentDir?.y ?? 0;
+    for (const mult of [1, -1, 1.6, -1.6, 2.3, -2.3]) {
+      candidates.push({
+        x: anchor.x + nx * stepY * mult,
+        y: anchor.y + ny * stepY * mult,
+      });
+    }
+    const tanClear = Math.max(stepX, Math.ceil(width * 0.7 + gapPx));
+    for (const mult of [1, -1, 1.7, -1.7]) {
+      candidates.push({
+        x: anchor.x + tx * tanClear * mult,
+        y: anchor.y + ty * tanClear * mult,
+      });
+    }
+    for (const nMult of [1, -1]) {
+      for (const tMult of [1, -1]) {
+        candidates.push({
+          x: anchor.x + nx * stepY * nMult + tx * stepX * tMult,
+          y: anchor.y + ny * stepY * nMult + ty * stepX * tMult,
+        });
+      }
+    }
+  }
+
+  // 2. Cardinal & diagonal interior offsets around anchor
+  const dirs: ReadonlyArray<[number, number]> = [
+    [0, -1],
+    [0, 1],
+    [1, 0],
+    [-1, 0],
+    [1, -1],
+    [-1, -1],
+    [1, 1],
+    [-1, 1],
+  ];
+  for (const mult of [1, 1.5, 2.2, 3.0]) {
+    for (const [dx, dy] of dirs) {
+      candidates.push({
+        x: anchor.x + dx * stepX * mult,
+        y: anchor.y + dy * stepY * mult,
+      });
+    }
+  }
+
+  // 3. Deterministic interior polygon grid sorted by distance to anchor (catches open corners of occupied platforms)
+  if (polygonScreen.length >= 3) {
+    let minX = Number.POSITIVE_INFINITY;
+    let maxX = Number.NEGATIVE_INFINITY;
+    let minY = Number.POSITIVE_INFINITY;
+    let maxY = Number.NEGATIVE_INFINITY;
+    for (const p of polygonScreen) {
+      if (p.x < minX) minX = p.x;
+      if (p.x > maxX) maxX = p.x;
+      if (p.y < minY) minY = p.y;
+      if (p.y > maxY) maxY = p.y;
+    }
+    const gridPts: Point2D[] = [];
+    const steps = 5;
+    for (let ix = 1; ix <= steps; ix++) {
+      const gx = minX + ((maxX - minX) * ix) / (steps + 1);
+      for (let iy = 1; iy <= steps; iy++) {
+        const gy = minY + ((maxY - minY) * iy) / (steps + 1);
+        gridPts.push({ x: gx, y: gy });
+      }
+    }
+    gridPts.sort((a, b) => {
+      const da = (a.x - anchor.x) ** 2 + (a.y - anchor.y) ** 2;
+      const db = (b.x - anchor.x) ** 2 + (b.y - anchor.y) ** 2;
+      if (Math.abs(da - db) > 1e-4) return da - db;
+      if (Math.abs(a.y - b.y) > 1e-4) return a.y - b.y;
+      return a.x - b.x;
+    });
+    for (const gp of gridPts) {
+      candidates.push(gp);
+    }
+  }
+
+  // Pick first valid, collision-free candidate
+  for (let i = 0; i < candidates.length; i++) {
+    const cand = candidates[i];
+    if (!isValid(cand)) continue;
+    if (!collidesAny(cand.x, cand.y)) {
+      const rect = makeCenteredScreenRect(cand.x, cand.y, width, height, meta);
+      return {
+        x: cand.x,
+        y: cand.y,
+        rect,
+        nudged: i > 0,
+        collidedFallback: false,
+        dimmed: false,
+        alpha: 1,
+        suppressed: false,
+      };
+    }
+  }
+
+  // Crowded fallback: pick least-overlapping valid interior spot (preferring minimal unit overlap) and dim to 0.22
+  let bestPt: Point2D = anchor;
+  let bestScore = Number.POSITIVE_INFINITY;
+  let bestDist = Number.POSITIVE_INFINITY;
+  for (const cand of candidates) {
+    if (!isValid(cand)) continue;
+    const rect = makeCenteredScreenRect(cand.x, cand.y, width, height, meta);
+    let score = 0;
+    for (const r of allOccupied) {
+      const area = screenRectOverlapArea(rect, r, gapPx);
+      if (area > 0) {
+        score += r.kind === "unit" ? area * 4 : area;
+      }
+    }
+    const dist = Math.hypot(cand.x - anchor.x, cand.y - anchor.y);
+    if (
+      score < bestScore - 1e-3 ||
+      (Math.abs(score - bestScore) <= 1e-3 && dist < bestDist)
+    ) {
+      bestScore = score;
+      bestDist = dist;
+      bestPt = cand;
+    }
+  }
+
+  const finalRect = makeCenteredScreenRect(bestPt.x, bestPt.y, width, height, meta);
+  const overlapsUnit = allUnitRects.some((u) =>
+    screenRectsOverlap(finalRect, u, 2)
+  );
+  return {
+    x: bestPt.x,
+    y: bestPt.y,
+    rect: finalRect,
+    nudged:
+      Math.hypot(bestPt.x - anchor.x, bestPt.y - anchor.y) > 0.5,
+    collidedFallback: true,
+    dimmed: true,
+    alpha: DIMMED_COLLISION_PILL_ALPHA,
+    suppressed: overlapsUnit,
+  };
+}
+
+export interface UnitZTagPlacementInput {
+  unitId: string;
+  unitCenter: Point2D;
+  rxPx: number;
+  ryPx: number;
+  isDown: boolean;
+  pillWidth: number;
+  pillHeight: number;
+  otherUnitRects: readonly ScreenRect[];
+  placedTagRects: readonly ScreenRect[];
+  gapPx?: number;
+}
+
+export interface UnitZTagPlacementResult {
+  x: number;
+  y: number;
+  rect: ScreenRect;
+  nudged: boolean;
+  dimmed: boolean;
+  alpha: number;
+  suppressed: boolean;
+}
+
+/**
+ * Deterministic rim-slot de-collision for per-unit `z+2.5"` / `z+3"` micro-tags
+ * so adjacent elevated units never paint their `z+X"` badge over a neighbor's `[CODE]` disc or OoA skull.
+ */
+export function placeUnitZMicroTag(
+  input: UnitZTagPlacementInput
+): UnitZTagPlacementResult {
+  const {
+    unitId,
+    unitCenter,
+    rxPx,
+    ryPx,
+    isDown,
+    pillWidth,
+    pillHeight,
+    otherUnitRects,
+    placedTagRects,
+  } = input;
+  const gapPx = input.gapPx ?? 2.5;
+  const hw = pillWidth * 0.5;
+  const hh = pillHeight * 0.5;
+
+  const candidates: Point2D[] = [
+    // Default SE rim slot
+    { x: unitCenter.x + rxPx + hw + 4, y: unitCenter.y + ryPx * 0.45 },
+    // SW rim slot
+    { x: unitCenter.x - rxPx - hw - 4, y: unitCenter.y + ryPx * 0.45 },
+    // Direct South rim slot (when not occluded by ⬇ DOWN badge)
+    ...(isDown
+      ? []
+      : [{ x: unitCenter.x, y: unitCenter.y + ryPx + hh + 4 }]),
+    // NE & NW rim slots
+    { x: unitCenter.x + rxPx + hw + 4, y: unitCenter.y - ryPx * 0.45 },
+    { x: unitCenter.x - rxPx - hw - 4, y: unitCenter.y - ryPx * 0.45 },
+    // Lower offset South slot (below DOWN badge if needed)
+    { x: unitCenter.x, y: unitCenter.y + ryPx + hh + (isDown ? 18 : 16) },
+    // North slot (above rim)
+    { x: unitCenter.x, y: unitCenter.y - ryPx - hh - 8 },
+  ];
+
+  const collides = (cx: number, cy: number): boolean => {
+    const rect = makeCenteredScreenRect(cx, cy, pillWidth, pillHeight, {
+      kind: "terrain_elev",
+      id: unitId,
+    });
+    for (const r of otherUnitRects) {
+      if (r.id === unitId) continue;
+      if (screenRectsOverlap(rect, r, gapPx)) return true;
+    }
+    for (const r of placedTagRects) {
+      if (screenRectsOverlap(rect, r, gapPx)) return true;
+    }
+    return false;
+  };
+
+  for (let i = 0; i < candidates.length; i++) {
+    const cand = candidates[i];
+    if (!collides(cand.x, cand.y)) {
+      return {
+        x: cand.x,
+        y: cand.y,
+        rect: makeCenteredScreenRect(cand.x, cand.y, pillWidth, pillHeight, {
+          kind: "terrain_elev",
+          id: unitId,
+        }),
+        nudged: i > 0,
+        dimmed: false,
+        alpha: 1,
+        suppressed: false,
+      };
+    }
+  }
+
+  // All rim slots collide with packed neighbor units: pick minimal overlap and dim cleanly
+  let best = candidates[0];
+  let bestArea = Number.POSITIVE_INFINITY;
+  for (const cand of candidates) {
+    const rect = makeCenteredScreenRect(cand.x, cand.y, pillWidth, pillHeight);
+    let area = 0;
+    for (const r of otherUnitRects) {
+      if (r.id === unitId) continue;
+      area += screenRectOverlapArea(rect, r, gapPx) * 4;
+    }
+    for (const r of placedTagRects) {
+      area += screenRectOverlapArea(rect, r, gapPx);
+    }
+    if (area < bestArea) {
+      bestArea = area;
+      best = cand;
+    }
+  }
+
+  const rect = makeCenteredScreenRect(best.x, best.y, pillWidth, pillHeight, {
+    kind: "terrain_elev",
+    id: unitId,
+  });
+  const overlapsNeighborUnit = otherUnitRects.some(
+    (r) => r.id !== unitId && screenRectsOverlap(rect, r, 1)
+  );
+  return {
+    x: best.x,
+    y: best.y,
+    rect,
+    nudged: true,
+    dimmed: true,
+    alpha: DIMMED_COLLISION_PILL_ALPHA,
+    suppressed: overlapsNeighborUnit,
+  };
+}
+
+export interface RayCalloutPlacementInput {
+  p1: Point2D;
+  p2: Point2D;
+  pillWidth: number;
+  pillHeight: number;
+  occupiedRects: readonly ScreenRect[];
+  defaultOffsetY?: number;
+  viewportWidth?: number;
+  viewportHeight?: number;
+  gapPx?: number;
+  leaderThresholdPx?: number;
+}
+
+export interface RayCalloutPlacementResult {
+  x: number;
+  y: number;
+  anchorX: number;
+  anchorY: number;
+  rayT: number;
+  rect: ScreenRect;
+  nudged: boolean;
+  needsLeader: boolean;
+}
+
+/**
+ * Deterministic screen-space placement for canvas ray-midpoint action/bot callouts
+ * against active `Move` / `Move+Dash` ring labels and unit rects:
+ * - Tries `50%` ray midpoint first; on collision deterministically falls back to `30%`
+ *   or `70%` along the ray, then vertical pill-height nudges (`±(pillHeight + gap)`)
+ *   and perpendicular ray-normal nudges.
+ */
+export function placeRayMidpointCallout(
+  input: RayCalloutPlacementInput
+): RayCalloutPlacementResult {
+  const {
+    p1,
+    p2,
+    pillWidth,
+    pillHeight,
+    occupiedRects,
+    viewportWidth,
+    viewportHeight,
+  } = input;
+  const defaultOffsetY = input.defaultOffsetY ?? 0;
+  const gapPx = input.gapPx ?? 4;
+  const leaderThresholdPx = input.leaderThresholdPx ?? 18;
+  const hw = pillWidth * 0.5;
+  const hh = pillHeight * 0.5;
+
+  const clampPt = (x: number, y: number): Point2D => {
+    let cx = x;
+    let cy = y;
+    if (typeof viewportWidth === "number" && viewportWidth > 0) {
+      const minX = hw + 8;
+      const maxX = Math.max(minX, viewportWidth - hw - 8);
+      cx = Math.max(minX, Math.min(maxX, cx));
+    }
+    if (typeof viewportHeight === "number" && viewportHeight > 0) {
+      const minY = hh + 10;
+      const maxY = Math.max(minY, viewportHeight - hh - 10);
+      cy = Math.max(minY, Math.min(maxY, cy));
+    }
+    return { x: cx, y: cy };
+  };
+
+  const pointAt = (t: number): Point2D => ({
+    x: p1.x + (p2.x - p1.x) * t,
+    y: p1.y + (p2.y - p1.y) * t,
+  });
+
+  const overlapAreaAt = (cx: number, cy: number): number => {
+    const rect = makeCenteredScreenRect(cx, cy, pillWidth, pillHeight);
+    let total = 0;
+    for (const r of occupiedRects) {
+      total += screenRectOverlapArea(rect, r, gapPx);
+    }
+    return total;
+  };
+
+  const dx = p2.x - p1.x;
+  const dy = p2.y - p1.y;
+  const segLen = Math.hypot(dx, dy);
+  const nx = segLen > 2 ? -dy / segLen : 0;
+  const ny = segLen > 2 ? dx / segLen : 1;
+  const stepY = Math.ceil(pillHeight + gapPx + 2);
+
+  interface RayCand {
+    t: number;
+    anchor: Point2D;
+    pt: Point2D;
+    isDefault: boolean;
+  }
+
+  const candidates: RayCand[] = [];
+  const pushCand = (t: number, dxOff: number, dyOff: number, isDefault = false): void => {
+    const anc = pointAt(t);
+    const pt = clampPt(anc.x + dxOff, anc.y + dyOff);
+    candidates.push({ t, anchor: anc, pt, isDefault });
+  };
+
+  // 1. Default 50% midpoint
+  pushCand(0.5, 0, defaultOffsetY, true);
+
+  // 2. Deterministic 30% and 70% ray fallbacks (when segment has meaningful length)
+  if (segLen >= 24) {
+    pushCand(0.3, 0, defaultOffsetY);
+    if (defaultOffsetY !== 0) pushCand(0.3, 0, 0);
+    pushCand(0.7, 0, defaultOffsetY);
+    if (defaultOffsetY !== 0) pushCand(0.7, 0, 0);
+  }
+
+  // 3. Vertical pill-height nudges (preferring 30%/70% ray fallbacks when 50% midpoint is blocked)
+  const fractions = segLen >= 24 ? [0.3, 0.7, 0.5] : [0.5];
+  for (const vOff of [-stepY, stepY, -stepY * 2, stepY * 2]) {
+    for (const t of fractions) {
+      pushCand(t, 0, defaultOffsetY + vOff);
+    }
+  }
+
+  // 4. Perpendicular ray-normal nudges
+  if (segLen > 2) {
+    for (const nStep of [stepY + 4, -(stepY + 4), stepY * 2 + 6, -(stepY * 2 + 6)]) {
+      for (const t of fractions) {
+        pushCand(t, nx * nStep, ny * nStep);
+      }
+    }
+  }
+
+  let bestFallback: { cand: RayCand; area: number; dist: number } | null = null;
+  const midAnc = pointAt(0.5);
+
+  for (const cand of candidates) {
+    const area = overlapAreaAt(cand.pt.x, cand.pt.y);
+    if (area <= 0) {
+      const distFromAnchor = Math.hypot(
+        cand.pt.x - cand.anchor.x,
+        cand.pt.y - cand.anchor.y
+      );
+      return {
+        x: cand.pt.x,
+        y: cand.pt.y,
+        anchorX: cand.anchor.x,
+        anchorY: cand.anchor.y,
+        rayT: cand.t,
+        rect: makeCenteredScreenRect(cand.pt.x, cand.pt.y, pillWidth, pillHeight, {
+          kind: "callout",
+        }),
+        nudged: !cand.isDefault,
+        needsLeader: !cand.isDefault && distFromAnchor > leaderThresholdPx,
+      };
+    }
+    const dist = Math.hypot(cand.pt.x - midAnc.x, cand.pt.y - midAnc.y);
+    if (
+      !bestFallback ||
+      area < bestFallback.area - 1e-3 ||
+      (Math.abs(area - bestFallback.area) <= 1e-3 && dist < bestFallback.dist)
+    ) {
+      bestFallback = { cand, area, dist };
+    }
+  }
+
+  const chosen = bestFallback!.cand;
+  const distFromAnchor = Math.hypot(
+    chosen.pt.x - chosen.anchor.x,
+    chosen.pt.y - chosen.anchor.y
+  );
+  return {
+    x: chosen.pt.x,
+    y: chosen.pt.y,
+    anchorX: chosen.anchor.x,
+    anchorY: chosen.anchor.y,
+    rayT: chosen.t,
+    rect: makeCenteredScreenRect(chosen.pt.x, chosen.pt.y, pillWidth, pillHeight, {
+      kind: "callout",
+    }),
+    nudged: !chosen.isDefault,
+    needsLeader: !chosen.isDefault && distFromAnchor > leaderThresholdPx,
+  };
+}

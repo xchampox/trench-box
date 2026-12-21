@@ -33,6 +33,10 @@ import { ActivationBar } from "./ui/activationBar";
 import { ActivationRibbon } from "./ui/activationRibbon";
 import { AssistToast } from "./ui/assistToast";
 import {
+  bindBottomHudClearanceObserver,
+  type BottomHudClearanceBinding,
+} from "./ui/bottomHudClearance";
+import {
   BenchTourBar,
   BenchTourController,
   parseExplicitUrlSeedParam,
@@ -227,7 +231,10 @@ export function bootstrap(): BootstrappedApp {
   toastContainerEl.className = "toast-container";
   toastContainerEl.setAttribute("aria-live", "polite");
 
+  let bottomHudClearance: BottomHudClearanceBinding | null = null;
+
   const showToast = (message: string, tone: ToastTone = "info"): void => {
+    bottomHudClearance?.sync();
     const item = document.createElement("div");
     item.className = `toast-item toast-${tone}`;
     item.textContent = message;
@@ -653,6 +660,8 @@ export function bootstrap(): BootstrappedApp {
 
     leftTacticalDock?.syncModeFromStore();
     syncDockMountsAndSightline();
+    aiPreviewCache.syncLastBotAction(store);
+    bottomHudClearance?.sync();
     if (store.getCombatTargeting()) {
       hideHudTooltip();
     }
@@ -926,6 +935,12 @@ export function bootstrap(): BootstrappedApp {
 
   canvasStageEl.appendChild(bottomHudEl);
   canvasStageEl.appendChild(toastContainerEl);
+
+  bottomHudClearance = bindBottomHudClearanceObserver(
+    canvasStageEl,
+    bottomHudEl,
+    () => [canvasStageEl.querySelector<HTMLElement>("#bench-tour-bar")]
+  );
 
   activationBar = new ActivationBar(canvasStageEl, store, {
     mountEl: bottomHudEl,

@@ -31,6 +31,11 @@ import {
   polygonUnsignedArea,
   isPieceEffectivelyLocked,
 } from "./canvasTypes";
+import {
+  getFrameUnitScreenRects,
+  placeTerrainElevationPill,
+  type ScreenRect,
+} from "./labelDecollision";
 
 export function drawBoardAndGrid(rc: CanvasRenderContext, 
   ctx: CanvasRenderingContext2D,
@@ -2795,11 +2800,13 @@ export function drawXRayElevationOverlay(rc: CanvasRenderContext,
   ctx: CanvasRenderingContext2D,
   terrain: readonly TerrainPiece[],
   floorPillIds?: ReadonlySet<string>,
-  sharedPlacedBoxes?: ScreenBadgeBox[]
+  sharedPlacedBoxes?: ScreenBadgeBox[],
+  unitScreenRects?: readonly ScreenRect[]
 ): void {
   if (terrain.length === 0) return;
 
   const placedBoxes: ScreenBadgeBox[] = sharedPlacedBoxes ?? [];
+  const resolvedUnitRects = unitScreenRects ?? getFrameUnitScreenRects(rc);
 
   // Pass 1: Walkable Elevation Tier Color-Tinting & Sliced Open-Only 1.0" Ledge Drop-Off Rims
   for (const piece of terrain) {
@@ -3050,7 +3057,7 @@ export function drawXRayElevationOverlay(rc: CanvasRenderContext,
   }
 
   // Pass 3: `Z +X"` Floor Contour Badges in the SAME shared `placedBoxes` collision pass,
-  // nudging inward away from `BREACH 0"&+3"` / `DOOR @0"` while staying inside the walkable deck polygon.
+  // avoiding unit rects (`[CODE]`, OoA markers) and previously placed terrain badges while staying inside the deck polygon.
   for (const piece of terrain) {
     if (piece.points.length < 3) continue;
     if (
@@ -3083,30 +3090,34 @@ export function drawXRayElevationOverlay(rc: CanvasRenderContext,
     ctx.font = "800 10px 'Segoe UI', system-ui, sans-serif";
     const zw = ctx.measureText(zLabel).width + 10;
     const zh = 16;
-    const placed = placeNonOverlappingXRayBadge({
-      cx: sc.x,
-      cy: sc.y,
+    const polyScreen = piece.points.map((pt) => rc.worldToScreen(pt.x, pt.y));
+    const placed = placeTerrainElevationPill({
+      anchor: sc,
       width: zw,
       height: zh,
-      text: zLabel,
-      placedBoxes,
+      polygonScreen: polyScreen,
+      occupiedRects: placedBoxes,
+      unitRects: resolvedUnitRects,
       normalDir,
       tangentDir,
-      inwardStepsPx: [8, 16, 24, 34],
-      isValidCandidate: (cand) =>
-        pointInPolygon(rc.screenToWorld(cand.x, cand.y), piece.points),
+      gapPx: 3,
+      meta: { kind: "terrain_elev", id: piece.id, text: zLabel },
     });
-    if (placed) {
-      ctx.fillStyle = "rgba(9, 13, 18, 0.94)";
-      ctx.strokeStyle = strokeTint;
-      ctx.lineWidth = 1.3;
-      roundRectPath(ctx, placed.x - zw / 2, placed.y - zh / 2, zw, zh, 5);
-      ctx.fill();
-      ctx.stroke();
-      ctx.fillStyle = badgeFg;
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      ctx.fillText(zLabel, placed.x, placed.y + 0.5);
+    if (placed.dimmed) {
+      ctx.globalAlpha *= placed.alpha;
+    }
+    ctx.fillStyle = "rgba(9, 13, 18, 0.94)";
+    ctx.strokeStyle = strokeTint;
+    ctx.lineWidth = 1.3;
+    roundRectPath(ctx, placed.x - zw / 2, placed.y - zh / 2, zw, zh, 5);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = badgeFg;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(zLabel, placed.x, placed.y + 0.5);
+    if (!placed.collidedFallback) {
+      placedBoxes.push(placed.rect);
     }
     ctx.restore();
   }

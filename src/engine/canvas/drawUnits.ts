@@ -25,6 +25,12 @@ import {
   computeXRayElevatedUnitVisualStyle,
   isUnitStandingOnTopSurface,
 } from "./canvasTypes";
+import {
+  makeCenteredScreenRect,
+  placeUnitZMicroTag,
+  registerFrameRingLabelRect,
+  type ScreenRect,
+} from "./labelDecollision";
 
 export interface UnitScreenFootprintInfo {
   unitId: string;
@@ -211,8 +217,63 @@ export function renderSortedUnitTokens(
       isSelected,
       isHovered,
       screenFootprints[i],
-      screenFootprints
+      screenFootprints,
+      true
     );
+  }
+
+  // Pass 1.5: De-collided per-unit Z elevation micro-tags (avoids neighboring unit discs, [CODE] circles, and OoA markers)
+  const unitBodyRects: ScreenRect[] = screenFootprints.map((fp) => ({
+    minX: fp.x - fp.rxPx - (fp.hasMarkers ? 6 : 3),
+    maxX: fp.x + fp.rxPx + (fp.hasMarkers ? 6 : 3),
+    minY: fp.y - fp.ryPx - (fp.hasMarkers ? 20 : 5),
+    maxY: fp.y + fp.ryPx + 5,
+    kind: "unit",
+    id: fp.unitId,
+  }));
+  const placedUnitZRects: ScreenRect[] = [];
+  for (let i = 0; i < sortedUnits.length; i++) {
+    const { profile, uState } = sortedUnits[i];
+    if (uState.z === 0) continue;
+    const fp = screenFootprints[i];
+    const isOoA = uState.flags.includes("ooa");
+    const isHalvedHeight = ruleset.statusFlags.some(
+      (f) => f.halvesHeight && uState.flags.includes(f.id)
+    );
+    const isDown = !isOoA && (uState.flags.includes("down") || isHalvedHeight);
+    const zText = `z${formatSignedInches(uState.z)}`;
+    ctx.save();
+    ctx.font = "700 9px 'Segoe UI', system-ui, sans-serif";
+    const zw = ctx.measureText(zText).width + 8;
+    const zh = 14;
+    const placed = placeUnitZMicroTag({
+      unitId: profile.id,
+      unitCenter: { x: fp.x, y: fp.y },
+      rxPx: fp.rxPx,
+      ryPx: fp.ryPx,
+      isDown,
+      pillWidth: zw,
+      pillHeight: zh,
+      otherUnitRects: unitBodyRects,
+      placedTagRects: placedUnitZRects,
+    });
+    if (!placed.suppressed) {
+      if (placed.dimmed) {
+        ctx.globalAlpha *= placed.alpha;
+      }
+      ctx.fillStyle = "rgba(12, 15, 19, 0.92)";
+      ctx.strokeStyle = uState.z > 0 ? "#d4a843" : "#a8825a";
+      ctx.lineWidth = 1;
+      roundRectPath(ctx, placed.x - zw / 2, placed.y - zh / 2, zw, zh, 4);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = uState.z > 0 ? "#f0c75e" : "#e2c39e";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(zText, placed.x, placed.y + 0.5);
+      placedUnitZRects.push(placed.rect);
+    }
+    ctx.restore();
   }
 
   // Pass 2: All unit marker pips & numeric counter badges on top so no unit's ↓ DOWN pill ever occludes neighbor counters
@@ -613,7 +674,8 @@ export function drawUnitTokenBodyAndStatuses(
   isSelected: boolean,
   isHovered: boolean,
   selfFootprint?: UnitScreenFootprintInfo,
-  allFootprints?: readonly UnitScreenFootprintInfo[]
+  allFootprints?: readonly UnitScreenFootprintInfo[],
+  deferZTag = false
 ): void {
   const sp = rc.worldToScreen(uState.x, uState.y);
   const { rx, ry, isRound } = getBaseRadiiInches(profile.base);
@@ -1078,8 +1140,8 @@ export function drawUnitTokenBodyAndStatuses(
     ctx.restore();
   }
 
-  // 8. Z elevation micro-tag if z !== 0
-  if (uState.z !== 0) {
+  // 8. Z elevation micro-tag if z !== 0 (skipped when rendered in Pass 1.5 de-collision pass)
+  if (uState.z !== 0 && !deferZTag) {
     const zText = `z${formatSignedInches(uState.z)}`;
     ctx.save();
     ctx.font = "700 9px 'Segoe UI', system-ui, sans-serif";
@@ -1260,7 +1322,8 @@ export function drawUnitTokenMarkers(
 
 export function drawMovementAndThreatContours(rc: CanvasRenderContext, 
   ctx: CanvasRenderingContext2D,
-  activeDrag: ActiveUnitDragVisuals | null
+  activeDrag: ActiveUnitDragVisuals | null,
+  occupiedRects?: ScreenRect[]
 ): void {
   const getSpec = rc.callbacks.getUnitOverlaySpec;
   if (!getSpec) return;
@@ -1314,10 +1377,11 @@ export function drawMovementAndThreatContours(rc: CanvasRenderContext,
       ctx.save();
       ctx.font = "700 9.5px 'Segoe UI', system-ui, sans-serif";
       const tw = ctx.measureText(badgeText).width + 10;
+      const th = 15;
       ctx.fillStyle = "rgba(11, 14, 18, 0.88)";
       ctx.strokeStyle = strokeStyle;
       ctx.lineWidth = 1.1;
-      roundRectPath(ctx, sp.x - tw / 2, tagY - 7.5, tw, 15, 7);
+      roundRectPath(ctx, sp.x - tw / 2, tagY - th / 2, tw, th, 7);
       ctx.fill();
       ctx.stroke();
       ctx.fillStyle = badgeFg;
@@ -1325,6 +1389,12 @@ export function drawMovementAndThreatContours(rc: CanvasRenderContext,
       ctx.textBaseline = "middle";
       ctx.fillText(badgeText, sp.x, tagY + 0.5);
       ctx.restore();
+      const ringRect = makeCenteredScreenRect(sp.x, tagY, tw, th, {
+        kind: "ring_label",
+        text: badgeText,
+      });
+      registerFrameRingLabelRect(rc, ringRect);
+      occupiedRects?.push(ringRect);
     }
   };
 

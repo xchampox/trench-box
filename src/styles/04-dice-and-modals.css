@@ -629,11 +629,11 @@
   display: none;
 }
 
-/* Toast Notifications (Docked Bottom-Left clear of South Deployment & ActivationBar) */
+/* Toast Notifications (Docked Bottom-Left dynamically clear of active Bottom HUD stack) */
 .toast-container {
   position: absolute;
   left: 16px;
-  bottom: 16px;
+  bottom: var(--bottom-hud-clearance, 12px);
   right: auto;
   transform: none;
   display: flex;
@@ -643,6 +643,7 @@
   max-width: min(440px, calc(100% - 32px));
   z-index: 120;
   pointer-events: none;
+  transition: bottom 0.14s ease-out;
 }
 
 .toast-container:empty {

@@ -64,6 +64,15 @@ import {
   classifyMultiFloorAperturePiece,
 } from "./drawTerrain";
 import { drawMiniShieldPip } from "./drawUnits";
+import {
+  getFrameCalloutOccupiedRects,
+  getFrameRingLabelRects,
+  getFrameUnitScreenRects,
+  placeRayMidpointCallout,
+  placeTerrainElevationPill,
+  type ScreenRect,
+} from "./labelDecollision";
+export * from "./labelDecollision";
 
 function formatShortWarbandOwnerLabel(rawName: string): string {
   return rawName
@@ -415,9 +424,11 @@ export function drawNormalTerrainMicroBadges(rc: CanvasRenderContext,
   labelMode: CanvasLabelMode = "clean",
   editTerrainMode = true,
   spotlightWorldCenters: readonly Point2D[] = [],
-  sharedPlacedBoxes?: ScreenBadgeBox[]
+  sharedPlacedBoxes?: ScreenBadgeBox[],
+  unitScreenRects?: readonly ScreenRect[]
 ): void {
   if (terrain.length === 0 || rc.pxPerInch < 12) return;
+  const resolvedUnitRects = unitScreenRects ?? getFrameUnitScreenRects(rc);
 
   const SPOTLIGHT_RADIUS_INCHES = 6.5;
   const isZoomedIn = rc.pxPerInch >= 28;
@@ -457,8 +468,81 @@ export function drawNormalTerrainMicroBadges(rc: CanvasRenderContext,
         )
       : new Set<string>();
 
-  // Sub-Pass 1: Aperture Pills (`BREACH`, `DOOR`, `WIN`) & `⇈ LADDER` Pills
-  // Rendered AFTER all terrain polygons so upper lintels/walls never dim `@0"` pill text (`>= 0.95` contrast).
+  // Sub-Pass 1: Primary Platform Floor Elevation Pills (`Z +2.5"`, `Z +3"`) anchor FIRST
+  // inside their walkable polygon, avoiding top-priority unit rects (`[CODE]` / OoA) and prior terrain pills.
+  for (const piece of terrain) {
+    if (piece.points.length < 3) continue;
+    if (!isFloorElevationPillCandidate(piece) || !floorPillIds.has(piece.id)) {
+      continue;
+    }
+    if (
+      labelMode === "clean" &&
+      !isZoomedIn &&
+      !isPieceSpotlighted(piece)
+    ) {
+      continue;
+    }
+
+    const tag = `Z ${formatSignedInches(piece.floorZ)}`;
+    const fg =
+      piece.floorZ < -0.1
+        ? "#fde68a"
+        : piece.floorZ > 3.5
+        ? "#f5d0fe"
+        : "#99f6e4";
+    const border =
+      piece.floorZ < -0.1
+        ? "#f59e0b"
+        : piece.floorZ > 3.5
+        ? "#e879f9"
+        : "#2dd4bf";
+
+    const worldAnchor = computeFloorPillWorldAnchor(piece, terrain);
+    const sc = rc.worldToScreen(worldAnchor.x, worldAnchor.y);
+    const { normalDir, tangentDir } = computeFloorBadgeInwardDirections(
+      sc,
+      placedBoxes
+    );
+    const polyScreen = piece.points.map((pt) => rc.worldToScreen(pt.x, pt.y));
+
+    ctx.save();
+    ctx.font = "800 8.5px 'Segoe UI', system-ui, sans-serif";
+    const tw = ctx.measureText(tag).width + 8;
+    const th = 13;
+    const placed = placeTerrainElevationPill({
+      anchor: sc,
+      width: tw,
+      height: th,
+      polygonScreen: polyScreen,
+      occupiedRects: placedBoxes,
+      unitRects: resolvedUnitRects,
+      normalDir,
+      tangentDir,
+      gapPx: 3,
+      meta: { kind: "terrain_elev", id: piece.id, text: tag },
+    });
+
+    if (placed.dimmed) {
+      ctx.globalAlpha *= placed.alpha;
+    }
+    ctx.fillStyle = "rgba(11, 14, 19, 0.94)";
+    ctx.strokeStyle = border;
+    ctx.lineWidth = 1.1;
+    roundRectPath(ctx, placed.x - tw / 2, placed.y - th / 2, tw, th, 4);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = fg;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(tag, placed.x, placed.y + 0.5);
+    if (!placed.collidedFallback) {
+      placedBoxes.push(placed.rect);
+    }
+    ctx.restore();
+  }
+
+  // Sub-Pass 2: Compound Ramp (`⇈ RAMP →+3"`), Ladder (`⇈ LADDER`) & Aperture (`BREACH`, `DOOR`, `WIN`) Pills
+  // Test against top-priority unit rects AND already-placed terrain pills, offsetting cleanly along the ramp/wall axis.
   for (const piece of terrain) {
     if (piece.points.length < 3) continue;
     if (!piece.compoundId) continue;
@@ -530,30 +614,43 @@ export function drawNormalTerrainMicroBadges(rc: CanvasRenderContext,
 
     const c = polygonCentroid(piece.points);
     const sc = rc.worldToScreen(c.x, c.y);
+
+    // Deduplicate identical pill text at virtually the same seam location
+    const isNearDuplicate = placedBoxes.some((b) => {
+      if (b.text !== tag) return false;
+      const bcx = (b.minX + b.maxX) * 0.5;
+      const bcy = (b.minY + b.maxY) * 0.5;
+      return Math.hypot(bcx - sc.x, bcy - sc.y) <= 18;
+    });
+    if (isNearDuplicate) continue;
+
     const axes = computePieceScreenAxes(rc, piece);
+    const polyScreen = piece.points.map((pt) => rc.worldToScreen(pt.x, pt.y));
     ctx.save();
     ctx.font = "800 8.5px 'Segoe UI', system-ui, sans-serif";
     const tw = ctx.measureText(tag).width + 8;
     const th = 13;
-    const placed = placeNonOverlappingXRayBadge({
-      cx: sc.x,
-      cy: sc.y,
+    const placed = placeTerrainElevationPill({
+      anchor: sc,
       width: tw,
       height: th,
-      text: tag,
-      placedBoxes,
+      polygonScreen: polyScreen,
+      occupiedRects: placedBoxes,
+      unitRects: resolvedUnitRects,
       tangentDir: axes.tangentDir,
       normalDir: axes.normalDir,
-      edgeLenPx: axes.edgeLenPx,
-      isValidCandidate: (cand) => {
-        const wPt = rc.screenToWorld(cand.x, cand.y);
-        return (
-          pointInPolygon(wPt, piece.points) ||
-          distanceToPolygonEdges(wPt, piece.points) <= 0.45
-        );
+      outsideTolerancePx: Math.max(8, 0.45 * rc.pxPerInch),
+      gapPx: 3,
+      meta: {
+        kind: isWalkableRamp ? "terrain_ramp" : "terrain_aperture",
+        id: piece.id,
+        text: tag,
       },
     });
-    if (placed) {
+    if (!placed.collidedFallback || placed.dimmed) {
+      if (placed.dimmed) {
+        ctx.globalAlpha *= placed.alpha;
+      }
       ctx.fillStyle = "rgba(11, 14, 19, 0.94)";
       ctx.strokeStyle = border;
       ctx.lineWidth = 1.1;
@@ -564,75 +661,9 @@ export function drawNormalTerrainMicroBadges(rc: CanvasRenderContext,
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       ctx.fillText(tag, placed.x, placed.y + 0.5);
-    }
-    ctx.restore();
-  }
-
-  // Sub-Pass 2: `Z +X"` Walkable Floor Badges in the SAME shared `placedBoxes` collision pass,
-  // strictly inside their walkable deck polygon so `Z +3"` never floats outside or overlaps `BREACH`/`DOOR`.
-  for (const piece of terrain) {
-    if (piece.points.length < 3) continue;
-    if (!isFloorElevationPillCandidate(piece) || !floorPillIds.has(piece.id)) {
-      continue;
-    }
-    if (
-      labelMode === "clean" &&
-      !isZoomedIn &&
-      !isPieceSpotlighted(piece)
-    ) {
-      continue;
-    }
-
-    const tag = `Z ${formatSignedInches(piece.floorZ)}`;
-    const fg =
-      piece.floorZ < -0.1
-        ? "#fde68a"
-        : piece.floorZ > 3.5
-        ? "#f5d0fe"
-        : "#99f6e4";
-    const border =
-      piece.floorZ < -0.1
-        ? "#f59e0b"
-        : piece.floorZ > 3.5
-        ? "#e879f9"
-        : "#2dd4bf";
-
-    const worldAnchor = computeFloorPillWorldAnchor(piece, terrain);
-    const sc = rc.worldToScreen(worldAnchor.x, worldAnchor.y);
-    const { normalDir, tangentDir } = computeFloorBadgeInwardDirections(
-      sc,
-      placedBoxes
-    );
-
-    ctx.save();
-    ctx.font = "800 8.5px 'Segoe UI', system-ui, sans-serif";
-    const tw = ctx.measureText(tag).width + 8;
-    const th = 13;
-    const placed = placeNonOverlappingXRayBadge({
-      cx: sc.x,
-      cy: sc.y,
-      width: tw,
-      height: th,
-      text: tag,
-      placedBoxes,
-      normalDir,
-      tangentDir,
-      inwardStepsPx: [6, 12, 18, 25],
-      isValidCandidate: (cand) =>
-        pointInPolygon(rc.screenToWorld(cand.x, cand.y), piece.points),
-    });
-
-    if (placed) {
-      ctx.fillStyle = "rgba(11, 14, 19, 0.94)";
-      ctx.strokeStyle = border;
-      ctx.lineWidth = 1.1;
-      roundRectPath(ctx, placed.x - tw / 2, placed.y - th / 2, tw, th, 4);
-      ctx.fill();
-      ctx.stroke();
-      ctx.fillStyle = fg;
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      ctx.fillText(tag, placed.x, placed.y + 0.5);
+      if (!placed.collidedFallback) {
+        placedBoxes.push(placed.rect);
+      }
     }
     ctx.restore();
   }
@@ -817,6 +848,7 @@ export function computeSightlineMidpointPillPlacement(input: {
   pillHeight: number;
   defaultOffsetY?: number;
   obstacles: readonly SightlinePillObstacle[];
+  extraObstacleRects?: readonly ScreenRect[];
   viewportWidth: number;
   viewportHeight: number;
   leaderThresholdPx?: number;
@@ -827,6 +859,7 @@ export function computeSightlineMidpointPillPlacement(input: {
     pillWidth,
     pillHeight,
     obstacles,
+    extraObstacleRects,
     viewportWidth,
     viewportHeight,
   } = input;
@@ -857,6 +890,16 @@ export function computeSightlineMidpointPillPlacement(input: {
       maxY: o.y + o.ryPx + bottomPad,
     };
   });
+  if (extraObstacleRects) {
+    for (const r of extraObstacleRects) {
+      obsRects.push({
+        minX: r.minX,
+        maxX: r.maxX,
+        minY: r.minY,
+        maxY: r.maxY,
+      });
+    }
+  }
 
   const overlapArea = (cx: number, cy: number): number => {
     const pMinX = cx - hw - 3;
@@ -886,10 +929,37 @@ export function computeSightlineMidpointPillPlacement(input: {
     };
   }
 
-  // Build candidate directions: perpendicular sides first, then below/open sides/above/diagonals
+  // Build candidate directions: ray 30%/70% fallbacks first on long rays, then perpendicular & vertical shifts
   const dx = p2.x - p1.x;
   const dy = p2.y - p1.y;
   const segLen = Math.hypot(dx, dy);
+
+  if (segLen >= 48) {
+    const rayFallbacks: Array<{ t: number; dyOff: number }> = [
+      { t: 0.3, dyOff: defaultOffsetY },
+      { t: 0.7, dyOff: defaultOffsetY },
+      { t: 0.3, dyOff: defaultOffsetY - (pillHeight + 6) },
+      { t: 0.3, dyOff: defaultOffsetY + (pillHeight + 6) },
+      { t: 0.7, dyOff: defaultOffsetY - (pillHeight + 6) },
+      { t: 0.7, dyOff: defaultOffsetY + (pillHeight + 6) },
+    ];
+    for (const fb of rayFallbacks) {
+      const ax = p1.x + dx * fb.t;
+      const ay = p1.y + dy * fb.t;
+      const cand = clampPt(ax, ay + fb.dyOff);
+      if (overlapArea(cand.x, cand.y) <= 0) {
+        const distFromAnchor = Math.hypot(cand.x - ax, cand.y - ay);
+        return {
+          x: cand.x,
+          y: cand.y,
+          anchorX: ax,
+          anchorY: ay,
+          displaced: true,
+          needsLeader: distFromAnchor > leaderThresholdPx,
+        };
+      }
+    }
+  }
   const dirs: Array<{ x: number; y: number; bias: number }> = [];
   if (segLen > 2) {
     const nx = -dy / segLen;
@@ -1009,7 +1079,8 @@ function drawPillLeaderTick(
 
 export function drawLoSOverlay(rc: CanvasRenderContext, 
   ctx: CanvasRenderingContext2D,
-  hasActiveUnitDrag: boolean
+  hasActiveUnitDrag: boolean,
+  extraObstacleRects?: readonly ScreenRect[]
 ): void {
   const pair = rc.store.getLoSPair();
   if (!pair) return;
@@ -1179,6 +1250,7 @@ export function drawLoSOverlay(rc: CanvasRenderContext,
     pillHeight: 22,
     defaultOffsetY: hasActiveUnitDrag ? 22 : -14,
     obstacles: collectDeployedUnitPillObstacles(rc, state),
+    extraObstacleRects: extraObstacleRects ?? getFrameRingLabelRects(rc),
     viewportWidth: rc.cssWidth,
     viewportHeight: rc.cssHeight,
   });
@@ -2257,7 +2329,11 @@ export function drawPolygonVertexHandles(rc: CanvasRenderContext,
   ctx.restore();
 }
 
-export function drawCombatTargetingOverlay(rc: CanvasRenderContext, ctx: CanvasRenderingContext2D): void {
+export function drawCombatTargetingOverlay(
+  rc: CanvasRenderContext,
+  ctx: CanvasRenderingContext2D,
+  extraObstacleRects?: readonly ScreenRect[]
+): void {
   if (!rc.callbacks.getCombatTargetingOverlay) return;
   const hoveredUnitId =
     rc.hovered?.kind === "unit" ? rc.hovered.id : null;
@@ -2439,6 +2515,7 @@ export function drawCombatTargetingOverlay(rc: CanvasRenderContext, ctx: CanvasR
       pillHeight: 22,
       defaultOffsetY: -14,
       obstacles: collectDeployedUnitPillObstacles(rc, state),
+      extraObstacleRects: extraObstacleRects ?? getFrameRingLabelRects(rc),
       viewportWidth: rc.cssWidth,
       viewportHeight: rc.cssHeight,
     });
@@ -2882,7 +2959,8 @@ export function drawScenarioOverlayTop(rc: CanvasRenderContext,
 export function drawBotPreviewOverlay(
   rc: CanvasRenderContext,
   ctx: CanvasRenderingContext2D,
-  preview: BotActionPreviewOverlaySpec
+  preview: BotActionPreviewOverlaySpec,
+  occupiedRects?: readonly ScreenRect[]
 ): void {
   const state = rc.store.getState();
   const sideStroke = preview.side === "south" ? "#38bdf8" : "#fb7185";
@@ -3127,16 +3205,53 @@ export function drawBotPreviewOverlay(
     ctx.restore();
   }
 
-  // 6. Compact tactical action label pill on canvas
+  // 6. Compact tactical action label pill on canvas (de-collided against ring labels & unit rects)
   if (pillAnchorWorld && preview.label) {
-    const sp = rc.worldToScreen(pillAnchorWorld.x, pillAnchorWorld.y);
-    const px = Math.max(120, Math.min(rc.cssWidth - 120, sp.x));
-    const py = Math.max(36, Math.min(rc.cssHeight - 36, sp.y - 24));
+    const labelText = `🤖 ${preview.label}`;
+    ctx.save();
+    ctx.font = "700 11px 'Segoe UI', system-ui, sans-serif";
+    const pillW = ctx.measureText(labelText).width + 20;
+    ctx.restore();
+
+    let rayP1 = rc.worldToScreen(pillAnchorWorld.x, pillAnchorWorld.y);
+    let rayP2 = rayP1;
+    if (preview.attackLine) {
+      rayP1 = rc.worldToScreen(preview.attackLine.from.x, preview.attackLine.from.y);
+      rayP2 = rc.worldToScreen(preview.attackLine.to.x, preview.attackLine.to.y);
+    } else if (preview.pathPoints && preview.pathPoints.length >= 2) {
+      const first = preview.pathPoints[0];
+      const last = preview.pathPoints[preview.pathPoints.length - 1];
+      rayP1 = rc.worldToScreen(first.x, first.y);
+      rayP2 = rc.worldToScreen(last.x, last.y);
+    }
+
+    const placement = placeRayMidpointCallout({
+      p1: rayP1,
+      p2: rayP2,
+      pillWidth: pillW,
+      pillHeight: 22,
+      occupiedRects: occupiedRects ?? getFrameCalloutOccupiedRects(rc),
+      defaultOffsetY: -24,
+      viewportWidth: rc.cssWidth,
+      viewportHeight: rc.cssHeight,
+    });
+
+    if (placement.needsLeader) {
+      drawPillLeaderTick(
+        ctx,
+        placement.anchorX,
+        placement.anchorY,
+        placement.x,
+        placement.y,
+        sideStroke
+      );
+    }
+
     drawPillLabel(
       ctx,
-      px,
-      py,
-      `🤖 ${preview.label}`,
+      placement.x,
+      placement.y,
+      labelText,
       "rgba(15, 19, 27, 0.94)",
       sideStroke,
       "#fef3c7"

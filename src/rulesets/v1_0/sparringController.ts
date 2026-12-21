@@ -58,6 +58,84 @@ export interface LastBotActionRecord {
   summaryText: string;
   turn: number;
   completedAtRev: number;
+  completedAtUndoCount?: number;
+  matchSeed?: number | null;
+}
+
+export interface LastBotActionLifecycleInput {
+  record: LastBotActionRecord | null;
+  dismissed: boolean;
+  state: MatchState;
+  undoCount?: number;
+}
+
+export type LastBotActionLifecycleStatus =
+  | "none"
+  | "visible"
+  | "dismiss_human_activation"
+  | "clear_reset_or_undo";
+
+/**
+ * Pure lifecycle evaluator for `#bot-last-action-pill`:
+ * - Keeps the pill `"visible"` during Bot-to-Human handoff and passive unit inspection (`activeActivation === null`).
+ * - Returns `"dismiss_human_activation"` the moment a human-controlled unit activates.
+ * - Returns `"clear_reset_or_undo"` on Clear Table, match restart, or Undo back past that bot action.
+ */
+export function evaluateLastBotActionLifecycle(
+  input: LastBotActionLifecycleInput
+): LastBotActionLifecycleStatus {
+  const { record, dismissed, state, undoCount } = input;
+  if (!record || dismissed) return "none";
+
+  if (!state.matchConfig) {
+    return "clear_reset_or_undo";
+  }
+
+  const phase = state.scenarioState?.phase;
+  if (
+    phase === "terrain_review" ||
+    phase === "deployment_rolloff" ||
+    phase === "deployment" ||
+    state.turn < record.turn ||
+    (record.matchSeed !== undefined &&
+      record.matchSeed !== null &&
+      state.matchConfig.seed !== record.matchSeed)
+  ) {
+    return "clear_reset_or_undo";
+  }
+
+  if (
+    typeof undoCount === "number" &&
+    typeof record.completedAtUndoCount === "number" &&
+    record.completedAtUndoCount > 0 &&
+    undoCount < record.completedAtUndoCount
+  ) {
+    return "clear_reset_or_undo";
+  }
+
+  if (record.unitId && state.turn === record.turn && phase === "activation") {
+    const botUnit = state.units[record.unitId];
+    const botUnitStillActive = state.activeActivation?.unitId === record.unitId;
+    const botUnitMarkedDone = Boolean(
+      botUnit &&
+        (botUnit.flags.includes("activated") ||
+          botUnit.flags.includes("deferred") ||
+          botUnit.flags.includes("ooa"))
+    );
+    if (botUnitStillActive || (botUnit && !botUnitMarkedDone)) {
+      return "clear_reset_or_undo";
+    }
+  }
+
+  if (state.activeActivation) {
+    const activeSide =
+      findUnitProfile(state, state.activeActivation.unitId)?.side ?? null;
+    if (activeSide && !isSideAiControlled(state, activeSide)) {
+      return "dismiss_human_activation";
+    }
+  }
+
+  return "visible";
 }
 
 export interface AutoDeployRemainingResult {
@@ -1034,10 +1112,28 @@ export class MemoizedAiPreviewCache {
     this.cachedPreview = null;
   }
 
-  getLastBotAction(store?: EngineStore): LastBotActionRecord | null {
-    if (store && !store.getState().matchConfig) {
+  syncLastBotAction(store: EngineStore): LastBotActionRecord | null {
+    const status = evaluateLastBotActionLifecycle({
+      record: this.lastBotAction,
+      dismissed: this.lastBotActionDismissed,
+      state: store.getState(),
+      undoCount: store.getUndoCount(),
+    });
+    if (status === "clear_reset_or_undo") {
       this.clearLastBotAction();
       return null;
+    }
+    if (status === "dismiss_human_activation") {
+      this.lastBotActionDismissed = true;
+      return null;
+    }
+    if (status === "none") return null;
+    return this.lastBotAction;
+  }
+
+  getLastBotAction(store?: EngineStore): LastBotActionRecord | null {
+    if (store) {
+      return this.syncLastBotAction(store);
     }
     if (this.lastBotActionDismissed) return null;
     return this.lastBotAction;
@@ -1209,6 +1305,7 @@ export class MemoizedAiPreviewCache {
           summaryText,
           turn: beforeState.turn,
           completedAtRev: store.getStateRevision() + 1,
+          matchSeed: afterState.matchConfig?.seed ?? beforeState.matchConfig?.seed ?? null,
         };
         this.lastBotActionDismissed = false;
         this.pendingBotActivation = null;
@@ -1216,6 +1313,13 @@ export class MemoizedAiPreviewCache {
     }
 
     store.replaceMatchState(afterState);
+
+    if (
+      this.lastBotAction &&
+      this.lastBotAction.completedAtUndoCount === undefined
+    ) {
+      this.lastBotAction.completedAtUndoCount = store.getUndoCount();
+    }
 
     // Bot-to-Human Turn Handoff: clear active canvas selection if stuck on an exhausted bot unit
     if (
