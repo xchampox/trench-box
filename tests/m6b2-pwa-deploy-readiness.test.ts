@@ -63,7 +63,8 @@ describe("Milestone M6B.2 — Launch Readiness, PWA Config, Pages Workflow & Opt
     assert.match(yml, /node-version:\s*["']?22["']?/);
     assert.match(yml, /cache:\s*["']?npm["']?/);
     assert.match(yml, /\bnpm ci\b/);
-    assert.match(yml, /\bnpm test\b/);
+    assert.match(yml, /CI:\s*["']true["']/);
+    assert.match(yml, /--test-concurrency=2/);
     assert.match(yml, /GITHUB_PAGES:\s*["']true["']/);
     assert.match(yml, /\bnpm run build\b/);
     assert.match(yml, /cp\s+dist\/index\.html\s+dist\/404\.html/);

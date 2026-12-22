@@ -37,7 +37,7 @@ jobs:
       - name: Run full test suite
         env:
           CI: "true"
-        run: npm test
+        run: node --import ./scripts/test-loader.mjs --test --test-concurrency=2 "tests/*.test.ts"
 
       - name: Build GitHub Pages + PWA bundle
         env:

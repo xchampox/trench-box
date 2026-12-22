@@ -1,13 +1,10 @@
-import { formatSignedInt } from "../engine/dice";
 import { formatOddsPercent } from "../engine/diceOdds";
 import type { Point2D } from "../engine/types";
 import type { CombatPreviewContext } from "../rulesets/v1_0";
-
-function stripRedundantDiceParen(label: string): string {
-  return label
-    .replace(/\s*\(\s*[+-−]?\d+\s*(?:INJURY\s+)?(?:DICE|INJD|D)\s*\)\s*$/i, "")
-    .trim();
-}
+import {
+  partitionCombatModifiers,
+  renderModifierRowsHtml,
+} from "./combatModifierChips";
 
 function escapeHtml(raw: string): string {
   return raw
@@ -656,136 +653,12 @@ export class XcomHoverCard {
         : effectiveDefense?.hasUnspentTough
     );
 
-    const pills: string[] = [];
-    for (const m of preview.actionModifiers) {
-      const cls = m.value > 0 ? "pos" : "neg";
-      pills.push(
-        `<span class="xcom-mod-pill ${cls}">${escapeHtml(
-          stripRedundantDiceParen(m.label)
-        )} ${formatSignedInt(m.value)}D</span>`
-      );
-    }
-    if (preview.taediumIsOn) {
-      pills.push(
-        `<span class="xcom-mod-pill warn">⚡ Taedium +${preview.taediumSinGain} Sin (RISKY)</span>`
-      );
-    }
-    if (
-      action.isRangedAttack &&
-      legality.isLongRange &&
-      !action.isOphidianRifle &&
-      (preview.effectiveIgnoreLongRange || action.parsed.hasIgnoreLongRange)
-    ) {
-      pills.push(`<span class="xcom-mod-pill pos">Ignore Long Range</span>`);
-    }
-    if (action.parsed.blastRadiusInches > 0) {
-      pills.push(
-        `<span class="xcom-mod-pill warn">BLAST ${action.parsed.blastRadiusInches}"</span>`
-      );
-    }
-    if (action.parsed.armourPiercingCount > 0) {
-      pills.push(`<span class="xcom-mod-pill pos">ARMOUR PIERCING</span>`);
-    }
-    // 3-Sin Burning Inferno IGNORE ARMOUR applies ONLY on a direct enemy model target (or scatter onto base),
-    // never on a Ground Point aim or secondary splash victim card.
-    const showBi3DirectIgnore = Boolean(
-      action.isBurningInferno &&
-        (action.sinCostFixed ?? 0) >= 3 &&
-        Boolean(preview.targetUnit) &&
-        (activeTarget ? activeTarget.getsDirectOrScatterBaseHitBonus : true)
-    );
-    if (action.parsed.hasIgnoreArmour || showBi3DirectIgnore) {
-      pills.push(
-        `<span class="xcom-mod-pill pos">${
-          showBi3DirectIgnore ? "IGNORE ARMOUR (Direct)" : "IGNORE ARMOUR"
-        }</span>`
-      );
-    }
-    if (action.parsed.hasScatter) {
-      pills.push(`<span class="xcom-mod-pill neutral">SCATTER</span>`);
-    }
-
-    // Active per-target modifier pills synced live from the CombatPanel `[🎯 CODE]` row
-    if (activeTarget) {
-      const mods = activeTarget.clampedModifiers;
-      if (mods.spendTargetBlood > 0) {
-        pills.push(
-          `<span class="xcom-mod-pill pos">+${mods.spendTargetBlood} Blood</span>`
-        );
-      }
-      if (mods.useBloodbath) {
-        pills.push(`<span class="xcom-mod-pill bloodbath">🩸 Bloodbath</span>`);
-      }
-      if (mods.spendTargetBlessings > 0) {
-        pills.push(
-          `<span class="xcom-mod-pill neg">-${mods.spendTargetBlessings} Bless</span>`
-        );
-      }
-      if (mods.manualInjuryDiceMod !== 0) {
-        pills.push(
-          `<span class="xcom-mod-pill ${
-            mods.manualInjuryDiceMod > 0 ? "pos" : "neg"
-          }">${formatSignedInt(mods.manualInjuryDiceMod)} InjD</span>`
-        );
-      }
-      if (mods.manualFlatInjuryMod !== 0) {
-        pills.push(
-          `<span class="xcom-mod-pill ${
-            mods.manualFlatInjuryMod > 0 ? "pos" : "neg"
-          }">${formatSignedInt(mods.manualFlatInjuryMod)} Flat</span>`
-        );
-      }
-    }
-
-    if (effectiveDefense) {
-      if (effectiveDefense.meltArmourActive) {
-        pills.push(`<span class="xcom-mod-pill pos">Melt Armour (Set 6)</span>`);
-      }
-      if (effectiveDefense.infernalStrikeDeadly) {
-        pills.push(
-          `<span class="xcom-mod-pill pos">Infernal Strike (DEADLY 3D6)</span>`
-        );
-      }
-      if (effectiveDefense.infernalBombDuckApplied) {
-        pills.push(`<span class="xcom-mod-pill neg">Duck (-1 InjD)</span>`);
-      }
-      for (const im of effectiveDefense.injuryModifiers) {
-        if (activeTarget && im.label === "Manual Injury Dice") continue;
-        if (
-          effectiveDefense.infernalBombDuckApplied &&
-          /^duck\b/i.test(im.label)
-        ) {
-          continue;
-        }
-        const cls = im.value > 0 ? "pos" : "neg";
-        pills.push(
-          `<span class="xcom-mod-pill ${cls}">${escapeHtml(
-            stripRedundantDiceParen(im.label)
-          )} ${formatSignedInt(im.value)} InjD</span>`
-        );
-      }
-      const flat = effectiveDefense.netInjuryOnNormal.netFlatMod;
-      if (flat !== 0) {
-        pills.push(
-          `<span class="xcom-mod-pill ${
-            flat > 0 ? "pos" : "neg"
-          }">Net Flat ${formatSignedInt(flat)}${
-            effectiveDefense.netInjuryOnNormal.wasCappedAtArmourCap
-              ? " (Cap)"
-              : ""
-          }</span>`
-        );
-      }
-    }
-    if (action.parsed.hasFire && !effectiveDefense?.negatesFire) {
-      pills.push(`<span class="xcom-mod-pill warn">FIRE +1 Blood</span>`);
-    }
-    if (action.parsed.hasGas && !effectiveDefense?.negatesGas) {
-      pills.push(`<span class="xcom-mod-pill warn">GAS +1 Blood</span>`);
-    }
-    if (action.parsed.hasShrapnel && !effectiveDefense?.negatesShrapnel) {
-      pills.push(`<span class="xcom-mod-pill warn">SHRAPNEL +1 Blood</span>`);
-    }
+    const partitionedMods = partitionCombatModifiers(preview, {
+      activeTarget,
+    });
+    const modRowsHtml = renderModifierRowsHtml(partitionedMods, {
+      variant: "card",
+    });
 
     const alerts: string[] = [];
     if (preview.divingChargeBonusActive) {
@@ -979,11 +852,7 @@ export class XcomHoverCard {
         ${killBoxHtml}
       </div>
 
-      ${
-        pills.length > 0
-          ? `<div class="xcom-pills-wrap">${pills.join("")}</div>`
-          : ""
-      }
+      ${modRowsHtml}
       ${
         alerts.length > 0
           ? `<div class="xcom-alerts-wrap">${alerts.join("")}</div>`

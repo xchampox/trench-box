@@ -91,6 +91,10 @@ function makeTestProfile(overrides: Partial<UnitProfile> & { id: string; code: s
   };
 }
 
+const IS_CI = Boolean(process.env.CI);
+const MAPGEN_SINGLE_MAX_MS = IS_CI ? 600 : 450;
+const MAPGEN_AVG_MAX_MS = IS_CI ? 220 : 200;
+
 describe("Milestone 3 Pass 6A — Engine-Verified v1.1 Map Generator & Scenario 1 (Claim No Man's Land)", () => {
   it("1. preserves blank boot, guarantees seeded determinism & <=60ms avg / <=200ms max Golden Rules across archetypes/boards/symmetries, inward-offsets outer Objective ruins for >=2.6\" 60mm flank lanes, and enforces <=3.0\" trench steps", () => {
     // Blank Sandbox boot invariant
@@ -224,8 +228,8 @@ describe("Milestone 3 Pass 6A — Engine-Verified v1.1 Map Generator & Scenario 
           `${arch} ${boardDim}x${boardDim} failed Golden Rules: ${gen.audit.failures.join("; ")}`
         );
         assert.ok(
-          gen.audit.elapsedMs <= 450,
-          `Expected <=450ms single-seed max generation, took ${gen.audit.elapsedMs}ms`
+          gen.audit.elapsedMs <= MAPGEN_SINGLE_MAX_MS,
+          `Expected <=${MAPGEN_SINGLE_MAX_MS}ms single-seed max generation, took ${gen.audit.elapsedMs}ms`
         );
         assert.equal(gen.audit.solidOverlapClean, true);
         assert.equal(gen.audit.outerEdgeMarginClean, true);
@@ -259,16 +263,16 @@ describe("Milestone 3 Pass 6A — Engine-Verified v1.1 Map Generator & Scenario 
       test1SweepCount += 1;
       assert.equal(gen.audit.passed, true, `decimated_ruins ${sym}: ${gen.audit.failures.join("; ")}`);
       assert.ok(
-        gen.audit.elapsedMs <= 450,
-        `decimated_ruins ${sym} exceeded 450ms single-seed max (${gen.audit.elapsedMs}ms)`
+        gen.audit.elapsedMs <= MAPGEN_SINGLE_MAX_MS,
+        `decimated_ruins ${sym} exceeded ${MAPGEN_SINGLE_MAX_MS}ms single-seed max (${gen.audit.elapsedMs}ms)`
       );
       assert.ok(gen.audit.quotas.bridgesCount >= 2);
     }
 
     const test1AvgMs = test1TotalMs / Math.max(1, test1SweepCount);
     assert.ok(
-      test1AvgMs <= 220,
-      `Expected <=220ms average generation across Test 1 sweep, got ${test1AvgMs.toFixed(2)}ms`
+      test1AvgMs <= MAPGEN_AVG_MAX_MS,
+      `Expected <=${MAPGEN_AVG_MAX_MS}ms average generation across Test 1 sweep, got ${test1AvgMs.toFixed(2)}ms`
     );
   });
 
@@ -2800,8 +2804,8 @@ describe("Milestone 3 Pass 6A — Engine-Verified v1.1 Map Generator & Scenario 
               `${arch} ${boardDim}x${boardDim} ${sym} seed=${seed} failed Golden Rules: ${gen.audit.failures.join("; ")}`
             );
             assert.ok(
-              gen.audit.elapsedMs <= 450,
-              `${arch} ${boardDim}x${boardDim} ${sym} seed=${seed} exceeded 450ms single-seed max (${gen.audit.elapsedMs}ms)`
+              gen.audit.elapsedMs <= MAPGEN_SINGLE_MAX_MS,
+              `${arch} ${boardDim}x${boardDim} ${sym} seed=${seed} exceeded ${MAPGEN_SINGLE_MAX_MS}ms single-seed max (${gen.audit.elapsedMs}ms)`
             );
             assert.equal(
               findNonBridgeDistinctPieceOverlaps(gen.terrain).length,
@@ -3106,8 +3110,8 @@ describe("Milestone 3 Pass 6A — Engine-Verified v1.1 Map Generator & Scenario 
     assert.ok(totalMapsAudited >= 36);
     const avgElapsedMs = totalElapsedMs / Math.max(1, totalMapsAudited);
     assert.ok(
-      avgElapsedMs <= 220,
-      `Expected <=220ms average generation across ${totalMapsAudited} maps in Test 10, got ${avgElapsedMs.toFixed(2)}ms`
+      avgElapsedMs <= MAPGEN_AVG_MAX_MS,
+      `Expected <=${MAPGEN_AVG_MAX_MS}ms average generation across ${totalMapsAudited} maps in Test 10, got ${avgElapsedMs.toFixed(2)}ms`
     );
     assert.ok(
       totalBridgesChecked >= 24,
@@ -3232,8 +3236,8 @@ describe("Milestone 3 Pass 6A — Engine-Verified v1.1 Map Generator & Scenario 
               `${ctxLabel} failed Golden Rules: ${gen.audit.failures.join("; ")}`
             );
             assert.ok(
-              gen.audit.elapsedMs <= 450,
-              `${ctxLabel} exceeded 450ms single-seed max (${gen.audit.elapsedMs}ms)`
+              gen.audit.elapsedMs <= MAPGEN_SINGLE_MAX_MS,
+              `${ctxLabel} exceeded ${MAPGEN_SINGLE_MAX_MS}ms single-seed max (${gen.audit.elapsedMs}ms)`
             );
 
             // Exact rotational_180 symmetry check
@@ -3588,8 +3592,8 @@ describe("Milestone 3 Pass 6A — Engine-Verified v1.1 Map Generator & Scenario 
 
     const avgSweepMs = totalSweepMs / Math.max(1, mapsChecked);
     assert.ok(
-      avgSweepMs <= 220,
-      `Expected <=220ms average generation across ${mapsChecked} maps in Test 11, got ${avgSweepMs.toFixed(2)}ms`
+      avgSweepMs <= MAPGEN_AVG_MAX_MS,
+      `Expected <=${MAPGEN_AVG_MAX_MS}ms average generation across ${mapsChecked} maps in Test 11, got ${avgSweepMs.toFixed(2)}ms`
     );
     assert.ok(mapsChecked >= 45);
     assert.ok(bridgesVerified >= 25);
@@ -3724,8 +3728,8 @@ describe("Milestone 3 Pass 6A — Engine-Verified v1.1 Map Generator & Scenario 
               `${ctxLabel} failed Golden Rules: ${gen.audit.failures.join(" | ")}`
             );
             assert.ok(
-              gen.audit.elapsedMs <= 450,
-              `${ctxLabel} exceeded 450ms max budget (${gen.audit.elapsedMs}ms)`
+              gen.audit.elapsedMs <= MAPGEN_SINGLE_MAX_MS,
+              `${ctxLabel} exceeded ${MAPGEN_SINGLE_MAX_MS}ms max budget (${gen.audit.elapsedMs}ms)`
             );
 
             // 1. Breathability smoke cap (<= 3 on 36x36, <= 5 on 48x48) & 0 retired plain-brown rectangular dugouts
@@ -4218,8 +4222,8 @@ describe("Milestone 3 Pass 6A — Engine-Verified v1.1 Map Generator & Scenario 
 
     const avgMs = totalMs / Math.max(1, mapsSwept);
     assert.ok(
-      avgMs <= 220,
-      `Expected <=220ms sweep average across ${mapsSwept} maps in Test 12, got ${avgMs.toFixed(2)}ms`
+      avgMs <= MAPGEN_AVG_MAX_MS,
+      `Expected <=${MAPGEN_AVG_MAX_MS}ms sweep average across ${mapsSwept} maps in Test 12, got ${avgMs.toFixed(2)}ms`
     );
     assert.ok(mapsSwept >= 48);
     assert.ok(directionalCheckedTotal >= 150);

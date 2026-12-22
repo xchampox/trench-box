@@ -333,6 +333,63 @@
   gap: 3px;
 }
 
+.xcom-mod-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.xcom-mod-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+  min-width: 0;
+}
+
+.xcom-mod-row-label {
+  flex: 0 0 66px;
+  min-width: 66px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 3px;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  line-height: 1.2;
+  padding: 1.5px 5px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-left: 2px solid rgba(212, 168, 67, 0.55);
+  color: #d6c8a8;
+  white-space: nowrap;
+  user-select: none;
+}
+
+.xcom-mod-row-label.is-hit {
+  background: rgba(255, 255, 255, 0.04);
+  border-color: rgba(255, 255, 255, 0.14);
+  border-left-color: rgba(148, 163, 184, 0.65);
+  color: #cbd5e1;
+}
+
+.xcom-mod-row-label.is-injury {
+  background: rgba(255, 255, 255, 0.04);
+  border-color: rgba(255, 255, 255, 0.14);
+  border-left-color: rgba(212, 168, 67, 0.65);
+  color: #d6c8a8;
+}
+
+.xcom-mod-row-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
 .xcom-mod-pill {
   font-size: 9.2px;
   font-weight: 700;

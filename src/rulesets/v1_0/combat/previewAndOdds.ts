@@ -203,6 +203,24 @@ export interface CombatAttackToggles {
   lockedSameTargetId?: string | null;
 }
 
+export interface FlatInjuryPresentationBreakdown {
+  ignoreArmourNormal: boolean;
+  ignoreArmourOnCrit: boolean;
+  armourPiercingCount: number;
+  nonImperviousArmourMod: number;
+  imperviousArmourMod: number;
+  nonImperviousNegatedByPenetratingGaze: boolean;
+  armourLabels: string[];
+  activeArmourBeforeAp: number;
+  effectiveApApplied: number;
+  weaponFlatTerms: { label: string; value: number; title?: string }[];
+  defenderReactionFlatMod: number;
+  manualFlatMod: number;
+  netFlatMod: number;
+  rawUncappedTotal: number;
+  wasCappedAtArmourCap: boolean;
+}
+
 export interface TargetDefenseProfile {
   unitId: string;
   isDemonic: boolean;
@@ -232,6 +250,8 @@ export interface TargetDefenseProfile {
   meltArmourActive?: boolean;
   infernalStrikeDeadly?: boolean;
   infernalBombDuckApplied?: boolean;
+  /** Pure presentation metadata describing the exact active flat Injury contributors (zero effect on math). */
+  flatInjuryPresentation?: FlatInjuryPresentationBreakdown;
 }
 
 export interface CombatPreviewContext {
@@ -698,6 +718,9 @@ export function buildTargetDefenseProfile(input: {
     );
   }
 
+  const manualFlatMod =
+    toggles.manualInjuryFlatMod ?? toggles.manualFlatInjuryMod ?? 0;
+
   const netInjuryOnNormal = computeNetInjuryModifier({
     rulesetDice: ruleset.dice,
     nonImperviousArmourMod: effectiveNonImperviousArmourMod,
@@ -706,7 +729,7 @@ export function buildTargetDefenseProfile(input: {
     armourPiercingCount: apCount,
     weaponFlatMod: weaponFlatMod + mercInjury.normalFlatMod,
     defenderReactionFlatMod,
-    manualFlatMod: toggles.manualInjuryFlatMod ?? toggles.manualFlatInjuryMod ?? 0,
+    manualFlatMod,
   });
 
   const netInjuryOnCrit = computeNetInjuryModifier({
@@ -717,8 +740,104 @@ export function buildTargetDefenseProfile(input: {
     armourPiercingCount: apCount,
     weaponFlatMod: weaponFlatMod + mercInjury.critFlatMod,
     defenderReactionFlatMod,
-    manualFlatMod: toggles.manualInjuryFlatMod ?? toggles.manualFlatInjuryMod ?? 0,
+    manualFlatMod,
   });
+
+  // Pure presentation metadata for itemized flat Injury chips (does NOT alter any calculation above)
+  const weaponFlatTerms: { label: string; value: number; title?: string }[] = [];
+  if (action.parsed.flatInjuryMod !== 0) {
+    weaponFlatTerms.push({
+      label: action.shortLabel,
+      value: action.parsed.flatInjuryMod,
+    });
+  }
+  if (action.isHeadtaker && !targetIsActivated) {
+    weaponFlatTerms.push({ label: "Headtaker", value: 2 });
+  }
+  if (action.isDesidianMatchlock && targetIsActivated) {
+    weaponFlatTerms.push({ label: "Desidian Matchlock", value: 1 });
+  }
+  let passiveParsedSum = 0;
+  for (const rawLbl of passiveInjury.flatInjuryLabels) {
+    const mComma = rawLbl.match(/^(.*?)\s*,\s*([+-]\d+)\s*\)$/);
+    const mParen = !mComma
+      ? rawLbl.match(/^(.*?)\s*\(\s*([+-]\d+)\s*\)$/)
+      : null;
+    if (mComma) {
+      const val = Number.parseInt(mComma[2], 10);
+      if (Number.isFinite(val) && val !== 0) {
+        const cleanLbl = mComma[1].includes("(")
+          ? `${mComma[1].trim()})`
+          : mComma[1].trim();
+        weaponFlatTerms.push({ label: cleanLbl, value: val, title: rawLbl });
+        passiveParsedSum += val;
+      }
+    } else if (mParen) {
+      const val = Number.parseInt(mParen[2], 10);
+      if (Number.isFinite(val) && val !== 0) {
+        weaponFlatTerms.push({
+          label: mParen[1].trim(),
+          value: val,
+          title: rawLbl,
+        });
+        passiveParsedSum += val;
+      }
+    }
+  }
+  const passiveRemainder = passiveInjury.flatInjuryMod - passiveParsedSum;
+  if (passiveRemainder !== 0) {
+    weaponFlatTerms.push({ label: "Passive Bonus", value: passiveRemainder });
+  }
+  let mercParsedSum = 0;
+  for (const rawLbl of mercInjury.flatModLabels) {
+    const mUnmaking = rawLbl.match(/^Unmaking\s*\(\s*([+-]\d+)\s+InjMod/i);
+    if (mUnmaking) {
+      const val = Number.parseInt(mUnmaking[1], 10);
+      if (Number.isFinite(val) && val !== 0) {
+        weaponFlatTerms.push({ label: "Unmaking", value: val, title: rawLbl });
+        mercParsedSum += val;
+      }
+      continue;
+    }
+    if (/^Crushing Blow\b/i.test(rawLbl)) {
+      weaponFlatTerms.push({
+        label: "Crushing Blow",
+        value: 1,
+        title: rawLbl,
+      });
+      mercParsedSum += 1;
+    }
+  }
+  const mercRemainder = mercInjury.normalFlatMod - mercParsedSum;
+  if (mercRemainder !== 0) {
+    weaponFlatTerms.push({ label: "Weapon Bonus", value: mercRemainder });
+  }
+  const activeArmourBeforeAp =
+    (ignoreArmourNormal ? 0 : Math.min(0, Math.round(effectiveNonImperviousArmourMod))) +
+    Math.min(0, Math.round(armourSplit.imperviousArmourMod));
+  const effectiveApApplied =
+    activeArmourBeforeAp < 0
+      ? Math.min(Math.max(0, Math.round(apCount)), -activeArmourBeforeAp)
+      : 0;
+  const flatInjuryPresentation: FlatInjuryPresentationBreakdown = {
+    ignoreArmourNormal,
+    ignoreArmourOnCrit,
+    armourPiercingCount: apCount,
+    nonImperviousArmourMod: effectiveNonImperviousArmourMod,
+    imperviousArmourMod: armourSplit.imperviousArmourMod,
+    nonImperviousNegatedByPenetratingGaze: Boolean(
+      penetratingSaint && !targetModelIsImpervious
+    ),
+    armourLabels: [...armourSplit.labels],
+    activeArmourBeforeAp,
+    effectiveApApplied,
+    weaponFlatTerms,
+    defenderReactionFlatMod,
+    manualFlatMod: Math.round(manualFlatMod),
+    netFlatMod: netInjuryOnNormal.netFlatMod,
+    rawUncappedTotal: netInjuryOnNormal.rawUncappedTotal,
+    wasCappedAtArmourCap: netInjuryOnNormal.wasCappedAtArmourCap,
+  };
 
   const attackerKwsForConcentrated = resolveEffectiveUnitKeywords(
     state,
@@ -819,6 +938,7 @@ export function buildTargetDefenseProfile(input: {
     meltArmourActive: naInjury.meltArmourActive,
     infernalStrikeDeadly: hereticInjury.infernalStrikeDeadly,
     infernalBombDuckApplied: hereticInjury.infernalBombDuckApplied,
+    flatInjuryPresentation,
   };
 }
 

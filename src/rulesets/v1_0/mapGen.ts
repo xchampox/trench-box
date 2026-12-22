@@ -1807,6 +1807,21 @@ function buildSingleCandidateBattlefield(
   const ctx: PrefabSpawnContext = { seq: 0, terrain: [], envelopes: [] };
   const scenarioMarkers: ScenarioMarker[] = [];
 
+  const countStandaloneNmlTrenches = (): number => {
+    const nets = new Set<string>();
+    for (const p of ctx.terrain) {
+      if (!p.tags.includes("trench") || p.tags.includes("frontline_dz_trench")) {
+        continue;
+      }
+      const net = p.tags.find((t) => t.startsWith("trench_net_")) ?? p.id;
+      if (net === "trench_net_1" && p.tags.includes("communication_sap")) {
+        continue;
+      }
+      nets.add(net);
+    }
+    return nets.size;
+  };
+
   // Advance seed RNG once to preserve deterministic topology stream, then select central Objective template (0..4)
   rng();
   const centralPool = [
@@ -2327,6 +2342,38 @@ function buildSingleCandidateBattlefield(
       { relaxParapets: relaxOptional }
     );
 
+    const requiredUrbanNmlTrenches = W >= 44 ? 2 : 1;
+    let curUrbanTrenches = countStandaloneNmlTrenches();
+    if (curUrbanTrenches < requiredUrbanNmlTrenches && !relaxOptional) {
+      const rem = requiredUrbanNmlTrenches - curUrbanTrenches;
+      placeBentChevronEntrenchments(
+        ctx,
+        board,
+        dzDepth,
+        archetype,
+        symmetry,
+        rng,
+        symmetry === "asymmetric" ? rem : Math.ceil(rem * 0.5),
+        { relaxParapets: true }
+      );
+      curUrbanTrenches = countStandaloneNmlTrenches();
+    }
+    if (
+      curUrbanTrenches < requiredUrbanNmlTrenches &&
+      symmetry === "quasi_symmetric"
+    ) {
+      placeBentChevronEntrenchments(
+        ctx,
+        board,
+        dzDepth,
+        archetype,
+        "asymmetric",
+        rng,
+        requiredUrbanNmlTrenches - curUrbanTrenches,
+        { relaxParapets: true }
+      );
+    }
+
     // Optional urban canal / meandering stream (~25% of decimated_ruins seeds) AFTER bridges & NML trenches are secured
     if (!relaxOptional) {
       tryBuildMeanderingWatercourse(
@@ -2694,21 +2741,6 @@ function buildSingleCandidateBattlefield(
   const yTopSearchMax =
     symmetry === "asymmetric" ? H - dzDepth - 1.2 : H * 0.5 - 1.1;
 
-  const countStandaloneNmlTrenches = (): number => {
-    const nets = new Set<string>();
-    for (const p of ctx.terrain) {
-      if (!p.tags.includes("trench") || p.tags.includes("frontline_dz_trench")) {
-        continue;
-      }
-      const net = p.tags.find((t) => t.startsWith("trench_net_")) ?? p.id;
-      if (net === "trench_net_1" && p.tags.includes("communication_sap")) {
-        continue;
-      }
-      nets.add(net);
-    }
-    return nets.size;
-  };
-
   const minNmlTrenchCount =
     archetype === "no_mans_land"
       ? W >= 44
@@ -2735,6 +2767,30 @@ function buildSingleCandidateBattlefield(
         symmetry === "asymmetric" ? rem : Math.ceil(rem * 0.5),
         { relaxParapets: true }
       );
+      const hardMinNmlTrenches =
+        archetype === "no_mans_land"
+          ? W >= 44
+            ? 3
+            : 2
+          : W >= 44
+          ? 2
+          : 1;
+      const afterSymTrenches = countStandaloneNmlTrenches();
+      if (
+        symmetry === "quasi_symmetric" &&
+        afterSymTrenches < hardMinNmlTrenches
+      ) {
+        placeBentChevronEntrenchments(
+          ctx,
+          board,
+          dzDepth,
+          archetype,
+          "asymmetric",
+          rng,
+          hardMinNmlTrenches - afterSymTrenches,
+          { relaxParapets: true }
+        );
+      }
       quotasNow = computeArchetypeQuotaSummary(ctx.terrain);
     }
   }
@@ -4019,7 +4075,8 @@ export function generateVerifiedBattlefield(
   const anchorObjectives = opts.anchorClaimNoMansLandObjectives ?? true;
   const expectedObjectives = anchorObjectives ? 5 : 0;
 
-  const maxAttempts = opts.maxAttempts ?? 10;
+  const maxAttempts =
+    opts.maxAttempts ?? (archetype === "decimated_ruins" ? 16 : 10);
   let bestResult: {
     subSeed: number;
     deploymentZones: DeploymentZone[];

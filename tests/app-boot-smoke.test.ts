@@ -1074,7 +1074,12 @@ describe("App Boot Smoke — index.html Mount Parity, Synchronous Boot & Single 
       const spec2 = app.combatPanel.buildCanvasOverlaySpec(null, null);
       assert.equal(spec2?.blastCircle?.radiusInches, 2);
       assert.ok(xcomCardEl.textContent.includes('BLAST 2"'));
-      assert.ok(xcomCardEl.textContent.includes("ARMOUR PIERCING"));
+      assert.match(
+        xcomCardEl.textContent,
+        /ARMOUR PIERCING|AP \+\d+/,
+        `Expected AP chip on tier-2 Burning Inferno, got: ${xcomCardEl.textContent}`
+      );
+      assert.equal(/net flat/i.test(xcomCardEl.textContent), false);
       assert.ok(
         (combatEl.querySelector(".sin-donor-pool")?.textContent ?? "").includes(
           "Allocated: 2 / 2 Sin"

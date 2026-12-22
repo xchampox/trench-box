@@ -69,6 +69,13 @@ import {
 } from "./rightSidebar";
 import { makeDraggable, type DraggableController } from "./draggable";
 import {
+  buildFlatInjuryModifierChips,
+  formatFlatInjurySummary,
+  partitionCombatModifiers,
+  renderModifierChipsHtml,
+  renderModifierRowsHtml,
+} from "./combatModifierChips";
+import {
   bindSinDonorChipEvents,
   clampManualSinAllocation,
   getTotalSinAllocated,
@@ -2458,15 +2465,21 @@ export class CombatPanel {
       const downPct = formatOddsPercent(odds.downProb);
       const killPct = formatOddsPercent(odds.outOfActionProb);
       const minorPct = formatOddsPercent(odds.minorHitProb);
+      const flatSummary = formatFlatInjurySummary(row.defense);
       const oddsTitle = `Conditional-on-Hit Injury Odds for [${
         row.profile.code
       }]: Minor ${minorPct} • Down ${downPct}${
         row.hasUnspentTough
           ? ` (incl. Strip Tough ${formatOddsPercent(odds.stripToughProb)})`
           : ""
-      } • Kill ${killPct} (${odds.poolSize}D6 keep ${odds.keepCount}, net flat ${
-        odds.netFlatMod >= 0 ? `+${odds.netFlatMod}` : `${odds.netFlatMod}`
-      })`;
+      } • Kill ${killPct} (${odds.poolSize}D6 keep ${odds.keepCount}, ${flatSummary})`;
+      const rowFlatChips = buildFlatInjuryModifierChips(row.defense).chips;
+      const rowFlatChipsHtml =
+        affectedTargetRows.length >= 2 && rowFlatChips.length > 0
+          ? `<span class="cbt-pt-flat-chips" data-pt-flat-chips="${escapeHtml(
+              uid
+            )}">${renderModifierChipsHtml(rowFlatChips)}</span>`
+          : "";
 
       const isDeckActive = uid === this.activeDeckUnitId;
       return `
@@ -2557,6 +2570,7 @@ export class CombatPanel {
               })}
             </div>
           </div>
+          ${rowFlatChipsHtml}
           <span class="cbt-target-odds-pill" data-pt-odds="${escapeHtml(
             uid
           )}" title="${escapeHtml(
@@ -3707,6 +3721,23 @@ export class CombatPanel {
             </div>
           `;
 
+      const activeTargetForMods =
+        affectedTargetRows.find((r) => r.unitId === this.activeDeckUnitId) ??
+        affectedTargetRows[0] ??
+        null;
+      const barModRowsHtml =
+        preview && preview.legality.legal
+          ? renderModifierRowsHtml(
+              partitionCombatModifiers(preview, {
+                activeTarget: activeTargetForMods,
+              }),
+              { variant: "bar" }
+            )
+          : "";
+      const modsSubStripHtml = barModRowsHtml
+        ? `<div class="cbt-bar-substrip cbt-bar-mods-strip">${barModRowsHtml}</div>`
+        : "";
+
       const perTargetSubStripHtml = perTargetSectionHtml
         ? `<div class="cbt-bar-substrip cbt-bar-targets-strip">${perTargetSectionHtml}</div>`
         : "";
@@ -3785,6 +3816,7 @@ export class CombatPanel {
         </div>
         ${extraRainingTargetsHtml}
         ${row2Html}
+        ${modsSubStripHtml}
         ${perTargetSubStripHtml}
         ${sinSubStripHtml}
         ${physSubStripHtml}

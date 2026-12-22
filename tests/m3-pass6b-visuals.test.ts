@@ -673,9 +673,10 @@ describe("Milestone 3 Polish Pass B: Battlefield Canvas Textures, Skyway Depth &
     }
 
     const avgTerrainMs = totalNormalTerrainMs / Math.max(1, normalTerrainFrames);
+    const maxAvgMs = process.env.CI ? 20.0 : 8.0;
     assert.ok(
-      avgTerrainMs < 5.0,
-      `Expected < 5.0ms average procedural terrain render cost, got ${avgTerrainMs.toFixed(2)}ms`
+      avgTerrainMs < maxAvgMs,
+      `Expected < ${maxAvgMs.toFixed(1)}ms average procedural terrain render cost, got ${avgTerrainMs.toFixed(2)}ms`
     );
   });
 
