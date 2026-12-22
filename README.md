@@ -14,7 +14,7 @@ A pure client-side **2.5D HTML5 Canvas tabletop sandbox & ruleset engine** for *
 | --- | --- | --- |
 | **Live Browser Launchpad** | `/trench-box/` | Boots a clean blank sandbox with the Welcome Launchpad overlay. |
 | **1-Click Instant Clash** | `/trench-box/?demo=1` | Auto-generates a verified 36"×36" battlefield and deploys validated `800D` starter warbands (Human South vs **Sparring Bot** North) straight into Turn 1 Activation 1. |
-| **Trench Companion Import** | Launchpad → *Paste Trench Companion Warband* | Paste or drag-and-drop a [Trench Companion](https://trench-companion.com/) `.json` export directly into the pre-deploy staging checklist. |
+| **Trench Companion Import** | Launchpad → *Paste Trench Companion Warband* | Paste or drag-and-drop a [Trench Companion](https://trench-companion.com/) `TTS.json` export directly into the pre-deploy staging checklist. |
 | **Custom Match Setup** | Launchpad → *Custom Match Setup* | Pick scenario, terrain archetype, seed, starter presets or custom rosters, and inspect the board in Terrain Review before deployment. |
 | **Guided Mechanics Tours** | Launchpad → *Guided Mechanics Tours* | 5 interactive `Space`-driven Proving Ground tours covering 2.5D movement, spells, retreats, and faction mechanics. |
 
