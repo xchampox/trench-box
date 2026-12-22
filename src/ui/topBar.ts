@@ -10,12 +10,12 @@ import {
   APP_VERSION_BADGE_TEXT,
   buildBugReportBundle,
   buildBugReportFilename,
-  buildGitHubIssueUrl,
   getProvingGroundBench,
   PROVING_GROUND_BENCHES,
   serializeBugReportBundle,
 } from "../rulesets/v1_0";
 import { renderBenchPopoverStepListHtml } from "./benchTourBar";
+import { buildGitHubBugIssuePayload } from "./bugReport";
 import type { ToastTone } from "./rightSidebar";
 
 function escapeHtml(raw: string): string {
@@ -126,6 +126,12 @@ export class TopBar {
   private bugPopoverEl!: HTMLDivElement;
   private bugNoteInputEl!: HTMLInputElement;
   private bugMetaEl!: HTMLDivElement;
+  private bugCopyBtn!: HTMLButtonElement;
+  private bugDownloadBtn!: HTMLButtonElement;
+  private bugGithubBtn!: HTMLButtonElement;
+  private bugStatusEl!: HTMLDivElement;
+  private bugBtnResetTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private bugStatusResetTimer: ReturnType<typeof setTimeout> | null = null;
   private bugPopoverOpen = false;
   private testBenchBtn!: HTMLButtonElement;
   private benchPopoverEl!: HTMLDivElement;
@@ -153,11 +159,119 @@ export class TopBar {
     return this.bugPopoverOpen;
   }
 
+  private clearBugFeedbackTimers(): void {
+    const cancel =
+      typeof window !== "undefined" && typeof window.clearTimeout === "function"
+        ? window.clearTimeout.bind(window)
+        : clearTimeout;
+    for (const timer of this.bugBtnResetTimers.values()) {
+      cancel(timer);
+    }
+    this.bugBtnResetTimers.clear();
+    if (this.bugStatusResetTimer !== null) {
+      cancel(this.bugStatusResetTimer);
+      this.bugStatusResetTimer = null;
+    }
+    if (this.bugCopyBtn) this.bugCopyBtn.textContent = "📋 Copy Bug Replay";
+    if (this.bugDownloadBtn) this.bugDownloadBtn.textContent = "💾 Download .json";
+    if (this.bugGithubBtn) this.bugGithubBtn.textContent = "↗ Open GitHub Issue";
+    if (this.bugStatusEl) {
+      this.bugStatusEl.textContent = "";
+      this.bugStatusEl.classList.add("hidden");
+    }
+  }
+
+  private flashBugButtonLabel(
+    key: string,
+    btn: HTMLButtonElement,
+    tempLabel: string,
+    defaultLabel: string,
+    durationMs = 2500
+  ): void {
+    const cancel =
+      typeof window !== "undefined" && typeof window.clearTimeout === "function"
+        ? window.clearTimeout.bind(window)
+        : clearTimeout;
+    const schedule =
+      typeof window !== "undefined" && typeof window.setTimeout === "function"
+        ? window.setTimeout.bind(window)
+        : setTimeout;
+    const prev = this.bugBtnResetTimers.get(key);
+    if (prev !== undefined) cancel(prev);
+    btn.textContent = tempLabel;
+    const timer = schedule(() => {
+      this.bugBtnResetTimers.delete(key);
+      btn.textContent = defaultLabel;
+    }, durationMs);
+    this.bugBtnResetTimers.set(key, timer);
+  }
+
+  private showBugStatus(
+    message: string,
+    tone: ToastTone = "info",
+    durationMs = 4000
+  ): void {
+    const cancel =
+      typeof window !== "undefined" && typeof window.clearTimeout === "function"
+        ? window.clearTimeout.bind(window)
+        : clearTimeout;
+    const schedule =
+      typeof window !== "undefined" && typeof window.setTimeout === "function"
+        ? window.setTimeout.bind(window)
+        : setTimeout;
+    if (this.bugStatusResetTimer !== null) {
+      cancel(this.bugStatusResetTimer);
+      this.bugStatusResetTimer = null;
+    }
+    this.bugStatusEl.textContent = message;
+    this.bugStatusEl.dataset.tone = tone;
+    this.bugStatusEl.classList.remove("hidden");
+    this.bugStatusResetTimer = schedule(() => {
+      this.bugStatusResetTimer = null;
+      this.bugStatusEl.textContent = "";
+      this.bugStatusEl.classList.add("hidden");
+    }, durationMs);
+  }
+
+  private copyTextSyncInGesture(text: string): void {
+    if (
+      typeof navigator !== "undefined" &&
+      navigator.clipboard &&
+      typeof navigator.clipboard.writeText === "function"
+    ) {
+      void navigator.clipboard.writeText(text).catch(() => {});
+    }
+    if (
+      typeof document !== "undefined" &&
+      typeof document.execCommand === "function"
+    ) {
+      try {
+        const active = document.activeElement as HTMLElement | null;
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.setAttribute("readonly", "");
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        ta.style.pointerEvents = "none";
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        ta.remove();
+        if (active && typeof active.focus === "function") {
+          active.focus();
+        }
+      } catch {
+        // Ignore synchronous fallback errors when clipboard API already succeeded.
+      }
+    }
+  }
+
   closeBugReportPopover(): boolean {
     if (!this.bugPopoverOpen) return false;
     this.bugPopoverOpen = false;
     this.bugPopoverEl.classList.add("hidden");
     this.reportBugBtn.classList.remove("active");
+    this.clearBugFeedbackTimers();
     return true;
   }
 
@@ -417,6 +531,7 @@ export class TopBar {
             ↗ Open GitHub Issue
           </button>
         </div>
+        <div id="tb-bug-status" class="tb-bug-status hidden" role="status" aria-live="polite"></div>
       </div>
     `;
     document.body.appendChild(this.bugPopoverEl);
@@ -464,6 +579,14 @@ export class TopBar {
       this.bugPopoverEl.querySelector<HTMLInputElement>("#tb-bug-note")!;
     this.bugMetaEl =
       this.bugPopoverEl.querySelector<HTMLDivElement>("#tb-bug-meta")!;
+    this.bugCopyBtn =
+      this.bugPopoverEl.querySelector<HTMLButtonElement>("#tb-bug-copy")!;
+    this.bugDownloadBtn =
+      this.bugPopoverEl.querySelector<HTMLButtonElement>("#tb-bug-download")!;
+    this.bugGithubBtn =
+      this.bugPopoverEl.querySelector<HTMLButtonElement>("#tb-bug-github")!;
+    this.bugStatusEl =
+      this.bugPopoverEl.querySelector<HTMLDivElement>("#tb-bug-status")!;
     this.testBenchBtn =
       this.root.querySelector<HTMLButtonElement>("#tb-test-bench")!;
     this.benchBodyEl =
@@ -512,72 +635,85 @@ export class TopBar {
       if (this.bugPopoverOpen) this.refreshBugPopoverMeta();
     });
 
-    this.bugPopoverEl
-      .querySelector<HTMLButtonElement>("#tb-bug-copy")!
-      .addEventListener("click", async () => {
-        const bundle = buildBugReportBundle(
-          this.store.getState(),
-          this.bugNoteInputEl.value,
-          this.store.getRuleset()
-        );
-        const payload = serializeBugReportBundle(bundle);
-        try {
-          await navigator.clipboard.writeText(payload);
-        } catch {
-          const ta = document.createElement("textarea");
-          ta.value = payload;
-          ta.style.position = "fixed";
-          ta.style.opacity = "0";
-          document.body.appendChild(ta);
-          ta.select();
-          document.execCommand("copy");
-          ta.remove();
-        }
-        this.callbacks.onToast?.(
-          "Bug replay copied — hit Ctrl+V in Discord (auto-attaches as message.txt) or GitHub.",
-          "success"
-        );
-        this.closeBugReportPopover();
-      });
+    this.bugCopyBtn.addEventListener("click", () => {
+      const bundle = buildBugReportBundle(
+        this.store.getState(),
+        this.bugNoteInputEl.value,
+        this.store.getRuleset()
+      );
+      const payload = serializeBugReportBundle(bundle);
+      this.copyTextSyncInGesture(payload);
+      this.flashBugButtonLabel(
+        "copy",
+        this.bugCopyBtn,
+        "✓ Copied JSON!",
+        "📋 Copy Bug Replay"
+      );
+      const msg = "✓ Copied raw replay JSON — paste (Ctrl+V) into Discord or GitHub.";
+      this.showBugStatus(msg, "success");
+      this.callbacks.onToast?.(
+        "Bug replay copied — hit Ctrl+V in Discord (auto-attaches as message.txt) or GitHub.",
+        "success"
+      );
+    });
 
-    this.bugPopoverEl
-      .querySelector<HTMLButtonElement>("#tb-bug-download")!
-      .addEventListener("click", () => {
-        const bundle = buildBugReportBundle(
-          this.store.getState(),
-          this.bugNoteInputEl.value,
-          this.store.getRuleset()
-        );
-        const payload = serializeBugReportBundle(bundle);
-        const filename = buildBugReportFilename(bundle);
-        const blob = new Blob([payload], { type: "application/json" });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = filename;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        URL.revokeObjectURL(url);
-        this.callbacks.onToast?.(`Downloaded ${filename}`, "info");
-        this.closeBugReportPopover();
-      });
+    this.bugDownloadBtn.addEventListener("click", () => {
+      const bundle = buildBugReportBundle(
+        this.store.getState(),
+        this.bugNoteInputEl.value,
+        this.store.getRuleset()
+      );
+      const payload = serializeBugReportBundle(bundle);
+      const filename = buildBugReportFilename(bundle);
+      const blob = new Blob([payload], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      this.flashBugButtonLabel(
+        "download",
+        this.bugDownloadBtn,
+        "✓ Downloaded!",
+        "💾 Download .json"
+      );
+      this.showBugStatus(`✓ Downloaded ${filename}`, "success");
+      this.callbacks.onToast?.(`Downloaded ${filename}`, "info");
+    });
 
-    this.bugPopoverEl
-      .querySelector<HTMLButtonElement>("#tb-bug-github")!
-      .addEventListener("click", () => {
-        const bundle = buildBugReportBundle(
-          this.store.getState(),
-          this.bugNoteInputEl.value,
-          this.store.getRuleset()
-        );
-        const url = buildGitHubIssueUrl(bundle);
-        window.open(url, "_blank", "noopener,noreferrer");
-        this.callbacks.onToast?.(
-          "Opened GitHub Issue template — paste (Ctrl+V) or attach your copied replay JSON.",
-          "info"
-        );
+    this.bugGithubBtn.addEventListener("click", () => {
+      const bundle = buildBugReportBundle(
+        this.store.getState(),
+        this.bugNoteInputEl.value,
+        this.store.getRuleset()
+      );
+      const ghPayload = buildGitHubBugIssuePayload({
+        bundle,
+        note: this.bugNoteInputEl.value,
       });
+      this.copyTextSyncInGesture(ghPayload.clipboardText);
+      window.open(ghPayload.issueUrl, "_blank", "noopener,noreferrer");
+      this.flashBugButtonLabel(
+        "github",
+        this.bugGithubBtn,
+        "✓ Issue Opened!",
+        "↗ Open GitHub Issue"
+      );
+      const feedbackMsg = ghPayload.embeddedInUrl
+        ? "Opened pre-filled GitHub Issue"
+        : "Opened GitHub Issue — press Ctrl+V to paste replay block";
+      this.showBugStatus(
+        feedbackMsg,
+        ghPayload.embeddedInUrl ? "success" : "info"
+      );
+      this.callbacks.onToast?.(
+        feedbackMsg,
+        ghPayload.embeddedInUrl ? "success" : "info"
+      );
+    });
 
     window.addEventListener("resize", () => {
       if (this.bugPopoverOpen) {

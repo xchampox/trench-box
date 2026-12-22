@@ -1260,26 +1260,26 @@ export class AssistToast {
 
     const markerSpendHtml = showMarkerSteppers
       ? `
-          <div class="assist-mod-row">
+          <div class="assist-mod-row assist-marker-row">
             <div class="assist-marker-steppers">
-              <div class="assist-stepper-cell" title="Spend Attacker Blessing Markers (+1D each, max ${maxBless})">
-                <span>✦ Bless (+1D/${maxBless})</span>
+              <div class="assist-stepper-cell" title="Spend a friendly Blessing Marker for +1D on this Stunt/Action roll (max ${maxBless})">
+                <span class="marker-step-lbl">✦ Blessing (+1D) <em>/${maxBless}</em></span>
                 ${renderAssistDarkStepper({
                   id: "ast-step-bless",
                   min: 0,
                   max: maxBless,
                   value: this.blessingSpent,
-                  title: "Attacker Blessing Markers (+1D)",
+                  title: "Spend friendly Blessing Markers (+1D each)",
                 })}
               </div>
-              <div class="assist-stepper-cell" title="Opponent spends Blood Markers (−1D each, max ${maxBlood})">
-                <span>🩸 Blood (−1D/${maxBlood})</span>
+              <div class="assist-stepper-cell" title="Opponent spends a Blood Marker on this unit for -1D on this Stunt/Action roll (max ${maxBlood})">
+                <span class="marker-step-lbl">🩸 Blood (-1D) <em>/${maxBlood}</em></span>
                 ${renderAssistDarkStepper({
                   id: "ast-step-blood",
                   min: 0,
                   max: maxBlood,
                   value: this.bloodSpentByOpponent,
-                  title: "Opponent Blood Markers (−1D)",
+                  title: "Opponent-applied Blood Markers (-1D each)",
                 })}
               </div>
             </div>

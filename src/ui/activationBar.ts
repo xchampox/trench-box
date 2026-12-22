@@ -1978,27 +1978,29 @@ export class ActivationBar {
       const dashMarkerRowHtml =
         maxDashBless > 0 || maxDashBlood > 0
           ? `
-            <div class="assist-mod-row">
+            <div class="assist-mod-row assist-marker-row">
               <span class="assist-mod-lbl">Markers</span>
-              <div class="stepper-inline" title="Spend Blessing Markers (+1D each)">
-                <span>✦</span>
-                <button type="button" id="act-dash-bless-dec" class="step-btn" ${
-                  this.dashBlessSpent <= 0 ? "disabled" : ""
-                }>−</button>
-                <strong>${this.dashBlessSpent}/${maxDashBless}</strong>
-                <button type="button" id="act-dash-bless-inc" class="step-btn" ${
-                  this.dashBlessSpent >= maxDashBless ? "disabled" : ""
-                }>+</button>
-              </div>
-              <div class="stepper-inline" title="Opponent spends Blood Markers (−1D each)">
-                <span>🩸</span>
-                <button type="button" id="act-dash-blood-dec" class="step-btn" ${
-                  this.dashBloodSpent <= 0 ? "disabled" : ""
-                }>−</button>
-                <strong>${this.dashBloodSpent}/${maxDashBlood}</strong>
-                <button type="button" id="act-dash-blood-inc" class="step-btn" ${
-                  this.dashBloodSpent >= maxDashBlood ? "disabled" : ""
-                }>+</button>
+              <div class="assist-marker-steppers">
+                <div class="stepper-inline assist-marker-stepper" title="Spend a friendly Blessing Marker for +1D on this Risky Dash roll (max ${maxDashBless})">
+                  <span class="marker-step-lbl">✦ Blessing (+1D)</span>
+                  <button type="button" id="act-dash-bless-dec" class="step-btn" aria-label="Decrease Blessing markers spent" ${
+                    this.dashBlessSpent <= 0 ? "disabled" : ""
+                  }>−</button>
+                  <strong>${this.dashBlessSpent}/${maxDashBless}</strong>
+                  <button type="button" id="act-dash-bless-inc" class="step-btn" aria-label="Increase Blessing markers spent" ${
+                    this.dashBlessSpent >= maxDashBless ? "disabled" : ""
+                  }>+</button>
+                </div>
+                <div class="stepper-inline assist-marker-stepper" title="Opponent spends a Blood Marker on this unit for -1D on this Risky Dash roll (max ${maxDashBlood})">
+                  <span class="marker-step-lbl">🩸 Blood (-1D)</span>
+                  <button type="button" id="act-dash-blood-dec" class="step-btn" aria-label="Decrease Blood markers spent by opponent" ${
+                    this.dashBloodSpent <= 0 ? "disabled" : ""
+                  }>−</button>
+                  <strong>${this.dashBloodSpent}/${maxDashBlood}</strong>
+                  <button type="button" id="act-dash-blood-inc" class="step-btn" aria-label="Increase Blood markers spent by opponent" ${
+                    this.dashBloodSpent >= maxDashBlood ? "disabled" : ""
+                  }>+</button>
+                </div>
               </div>
             </div>
           `

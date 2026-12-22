@@ -251,7 +251,7 @@
 .assist-marker-steppers {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 6px 10px;
   flex-wrap: wrap;
 }
 
@@ -261,6 +261,18 @@
   gap: 5px;
   font-size: 10.5px;
   color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+@media (max-width: 1600px) {
+  .assist-marker-steppers {
+    gap: 4px 8px;
+  }
+
+  .assist-stepper-cell {
+    gap: 4px;
+    font-size: 10px;
+  }
 }
 
 .assist-stepper-cell .cbt-stepper {

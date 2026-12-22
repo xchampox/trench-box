@@ -3044,22 +3044,24 @@ export class CombatPanel {
           ${
             action.rollKind === "2d6"
               ? `
-                <div class="cbt-ctrl-item">
-                  <span>Atk Blessing (+1D/${atkBlessMax})</span>
+                <div class="cbt-ctrl-item" title="Spend a friendly Blessing Marker for +1D on this Action roll (max ${atkBlessMax})">
+                  <span>✦ Blessing (+1D) <em>/${atkBlessMax}</em></span>
                   ${renderDarkStepperHtml({
                     id: "cbt-atk-bless",
                     min: 0,
                     max: atkBlessMax,
                     value: this.toggles.attackerBlessingSpent ?? 0,
+                    title: "Spend friendly Blessing Markers (+1D each)",
                   })}
                 </div>
-                <div class="cbt-ctrl-item">
-                  <span>Atk Blood (−1D/${atkBloodMax})</span>
+                <div class="cbt-ctrl-item" title="Opponent spends a Blood Marker on the attacker for -1D on this Action roll (max ${atkBloodMax})">
+                  <span>🩸 Blood (-1D) <em>/${atkBloodMax}</em></span>
                   ${renderDarkStepperHtml({
                     id: "cbt-atk-blood",
                     min: 0,
                     max: atkBloodMax,
                     value: this.toggles.attackerBloodSpentByOpponent ?? 0,
+                    title: "Opponent-applied Blood Markers (-1D each)",
                   })}
                 </div>
                 <div class="cbt-ctrl-item">
@@ -3595,22 +3597,24 @@ export class CombatPanel {
         action.rollKind === "2d6"
           ? `
             <div class="cbt-bar-step-group">
-              <div class="cbt-bar-stepper-cell" title="Spend Attacker Blessing Markers (+1D each, max ${atkBlessMax})">
-                <span class="cbt-bar-lbl">Atk Bless <em>/${atkBlessMax}</em></span>
+              <div class="cbt-bar-stepper-cell" title="Spend a friendly Blessing Marker for +1D on this Action roll (max ${atkBlessMax})">
+                <span class="cbt-bar-lbl">✦ Blessing (+1D) <em>/${atkBlessMax}</em></span>
                 ${renderDarkStepperHtml({
                   id: "cbt-atk-bless",
                   min: 0,
                   max: atkBlessMax,
                   value: this.toggles.attackerBlessingSpent ?? 0,
+                  title: "Spend friendly Blessing Markers (+1D each)",
                 })}
               </div>
-              <div class="cbt-bar-stepper-cell" title="Opponent spends Attacker Blood Markers (−1D each, max ${atkBloodMax})">
-                <span class="cbt-bar-lbl">Atk Blood <em>/${atkBloodMax}</em></span>
+              <div class="cbt-bar-stepper-cell" title="Opponent spends a Blood Marker on the attacker for -1D on this Action roll (max ${atkBloodMax})">
+                <span class="cbt-bar-lbl">🩸 Blood (-1D) <em>/${atkBloodMax}</em></span>
                 ${renderDarkStepperHtml({
                   id: "cbt-atk-blood",
                   min: 0,
                   max: atkBloodMax,
                   value: this.toggles.attackerBloodSpentByOpponent ?? 0,
+                  title: "Opponent-applied Blood Markers (-1D each)",
                 })}
               </div>
               <div class="cbt-bar-stepper-cell" title="Manual Action ±DICE">
@@ -4855,22 +4859,24 @@ export class CombatPanel {
       ? `
         <div class="cbt-bar-row cbt-bar-row-2">
           <div class="cbt-bar-step-group">
-            <div class="cbt-bar-stepper-cell" title="Spend Attacker Blessing Markers (+1D each, max ${atkBlessMax})">
-              <span class="cbt-bar-lbl">Atk Bless <em>/${atkBlessMax}</em></span>
+            <div class="cbt-bar-stepper-cell" title="Spend a friendly Blessing Marker for +1D on this Action roll (max ${atkBlessMax})">
+              <span class="cbt-bar-lbl">✦ Blessing (+1D) <em>/${atkBlessMax}</em></span>
               ${renderDarkStepperHtml({
                 id: "cbt-sp-bless",
                 min: 0,
                 max: atkBlessMax,
                 value: this.specialActionBlessSpent,
+                title: "Spend friendly Blessing Markers (+1D each)",
               })}
             </div>
-            <div class="cbt-bar-stepper-cell" title="Opponent spends Attacker Blood Markers (−1D each, max ${atkBloodMax})">
-              <span class="cbt-bar-lbl">Atk Blood <em>/${atkBloodMax}</em></span>
+            <div class="cbt-bar-stepper-cell" title="Opponent spends a Blood Marker on the actor for -1D on this Action roll (max ${atkBloodMax})">
+              <span class="cbt-bar-lbl">🩸 Blood (-1D) <em>/${atkBloodMax}</em></span>
               ${renderDarkStepperHtml({
                 id: "cbt-sp-blood",
                 min: 0,
                 max: atkBloodMax,
                 value: this.specialActionBloodSpent,
+                title: "Opponent-applied Blood Markers (-1D each)",
               })}
             </div>
             <div class="cbt-bar-stepper-cell" title="Manual Action ±DICE">
