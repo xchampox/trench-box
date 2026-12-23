@@ -86,6 +86,7 @@ export interface TopBarCallbacks {
   onOpenWarbandImport: () => void;
   onOpenMatchSetup: () => void;
   onToggleQuickStartGuide?: () => void;
+  onToggleContextualHelp?: () => void;
   onLoadProvingGroundBench?: (
     benchId: string,
     opts?: { isReset?: boolean; stepIndex?: number }
@@ -139,6 +140,7 @@ export class TopBar {
   private benchPopoverOpen = false;
   private activeBenchId: string | null = null;
   private quickStartGuideOpen = false;
+  private contextualHelpOpen = false;
   private callbacks: TopBarCallbacks;
 
   constructor(
@@ -368,13 +370,24 @@ export class TopBar {
     this.callbacks.onRequestClearTable();
   }
 
-  setQuickStartGuideOpen(open: boolean): void {
-    this.quickStartGuideOpen = open;
-    const isActive = this.callbacks.onToggleQuickStartGuide
-      ? open
-      : this.store.isLegendOpen();
+  private syncHelpButtonActiveState(): void {
+    const isActive =
+      this.callbacks.onToggleQuickStartGuide ||
+      this.callbacks.onToggleContextualHelp
+        ? this.quickStartGuideOpen || this.contextualHelpOpen
+        : this.store.isLegendOpen();
     this.legendBtn.classList.toggle("active", isActive);
     this.legendBtn.setAttribute("aria-pressed", isActive ? "true" : "false");
+  }
+
+  setQuickStartGuideOpen(open: boolean): void {
+    this.quickStartGuideOpen = open;
+    this.syncHelpButtonActiveState();
+  }
+
+  setContextualHelpOpen(open: boolean): void {
+    this.contextualHelpOpen = open;
+    this.syncHelpButtonActiveState();
   }
 
   private buildDOM(callbacks: TopBarCallbacks): void {
@@ -483,8 +496,8 @@ export class TopBar {
             <button type="button" class="seg-btn" data-label-mode="tactical" title="Tactical (Shortcut: C): Show ⊕ OBJ 1..5 &amp; Z +X&quot; elevation badges board-wide; keep nameplates &amp; aperture pills spotlight/zoom-gated">Tactical</button>
             <button type="button" class="seg-btn" data-label-mode="full" title="Full (Shortcut: C): Show all terrain nameplates, Floor • Block subtitles, and aperture pills">Full</button>
           </div>
-          <button type="button" class="tb-btn tb-toggle-pill" id="tb-legend" aria-pressed="false" title="60-Second Starter Guide, Hotkeys &amp; 2.5D Map Legend (Shortcut: ?)">
-            🗺 Help / Legend (?)
+          <button type="button" class="tb-btn tb-toggle-pill tb-help-unified-btn" id="tb-legend" aria-pressed="false" title="Open Starter Guide, 2.5D Map Legend &amp; Interactive HUD Inspector (F1 or ?)">
+            ❓ Help &amp; HUD Guide (F1 / ?)
           </button>
           <div class="tb-divider"></div>
           <span class="tb-section-label">Auras:</span>
@@ -773,6 +786,8 @@ export class TopBar {
     this.legendBtn.addEventListener("click", () => {
       if (this.callbacks.onToggleQuickStartGuide) {
         this.callbacks.onToggleQuickStartGuide();
+      } else if (this.callbacks.onToggleContextualHelp) {
+        this.callbacks.onToggleContextualHelp();
       } else {
         this.store.toggleLegend();
       }
@@ -1088,11 +1103,7 @@ export class TopBar {
     this.xrayBtn.classList.toggle("active", xrayOn);
     this.xrayBtn.setAttribute("aria-pressed", xrayOn ? "true" : "false");
 
-    const legendOn = this.callbacks.onToggleQuickStartGuide
-      ? this.quickStartGuideOpen
-      : this.store.isLegendOpen();
-    this.legendBtn.classList.toggle("active", legendOn);
-    this.legendBtn.setAttribute("aria-pressed", legendOn ? "true" : "false");
+    this.syncHelpButtonActiveState();
 
     const hasLoS = Boolean(this.store.getLoSPair());
     const losPinned = this.store.getLoSPinned();

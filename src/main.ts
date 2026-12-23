@@ -43,6 +43,13 @@ import {
   reseedBenchMatchStateForBrowser,
 } from "./ui/benchTourBar";
 import { CombatPanel } from "./ui/combatPanel";
+import {
+  computeUnifiedGuideModalBounds,
+  ContextualHelpOverlay,
+  normalizeRect,
+  shouldHandleContextualHelpHotkey,
+  type HelpOverlayMode,
+} from "./ui/contextualHelpOverlay";
 import { makeDraggable } from "./ui/draggable";
 import { LeftTacticalDock } from "./ui/leftTacticalDock";
 import { LoSHudCard } from "./ui/losHudCard";
@@ -94,6 +101,7 @@ export interface BootstrappedApp {
   rightSidebar: RightSidebar;
   xcomHoverCard: XcomHoverCard;
   quickStartGuideModal: QuickStartGuideModal;
+  contextualHelpOverlay: ContextualHelpOverlay;
   welcomeOverlay: WelcomeOverlay;
   viewportBanner: ViewportBanner;
   aiPreviewCache: MemoizedAiPreviewCache;
@@ -212,9 +220,6 @@ export function bootstrap(): BootstrappedApp {
   )!;
   const matchSetupModalMountEl = appRoot.querySelector<HTMLDivElement>(
     "#match-setup-modal-mount"
-  )!;
-  const quickStartGuideModalMountEl = appRoot.querySelector<HTMLDivElement>(
-    "#quickstart-guide-modal-mount"
   )!;
   const globalDropOverlayEl = appRoot.querySelector<HTMLDivElement>(
     "#global-drop-overlay"
@@ -923,15 +928,123 @@ export function bootstrap(): BootstrappedApp {
   new LoSHudCard(canvasStageEl, store);
 
   const viewportBanner = new ViewportBanner(viewportBannerMountEl);
-  const quickStartGuideModal = new QuickStartGuideModal(
-    quickStartGuideModalMountEl,
+  let contextualHelpOverlay: ContextualHelpOverlay | null = null;
+  let quickStartGuideModal!: QuickStartGuideModal;
+
+  const isUnifiedHelpOpen = (): boolean =>
+    Boolean(contextualHelpOverlay?.isOpen() || quickStartGuideModal?.isOpen());
+
+  const openUnifiedHelp = (opts?: {
+    mode?: HelpOverlayMode;
+    tabIndex?: number;
+  }): void => {
+    const mode = opts?.mode ?? "inspect";
+    topBar?.closeBugReportPopover();
+    topBar?.closeTestBenchPopover();
+    if (mode === "inspect") {
+      quickStartGuideModal.setUnifiedCoOpen(true);
+      quickStartGuideModal.open(opts?.tabIndex);
+      contextualHelpOverlay?.open("inspect");
+    } else {
+      quickStartGuideModal.setUnifiedCoOpen(true);
+      quickStartGuideModal.close();
+      contextualHelpOverlay?.open("zones");
+    }
+  };
+
+  const closeUnifiedHelp = (): void => {
+    quickStartGuideModal.setUnifiedCoOpen(false);
+    quickStartGuideModal.close();
+    contextualHelpOverlay?.close();
+  };
+
+  const toggleUnifiedHelp = (opts?: {
+    mode?: HelpOverlayMode;
+    tabIndex?: number;
+  }): void => {
+    if (isUnifiedHelpOpen()) {
+      closeUnifiedHelp();
+    } else {
+      openUnifiedHelp(opts);
+    }
+  };
+
+  quickStartGuideModal = new QuickStartGuideModal(
+    document.body,
     store,
     {
       onOpenChanged: (open) => {
         topBar?.setQuickStartGuideOpen(open);
       },
+      onSwitchToZoneOverview: () => {
+        openUnifiedHelp({ mode: "zones" });
+      },
+      onOpenContextualHelp: () => {
+        openUnifiedHelp({ mode: "zones" });
+      },
+      onUserCloseRequested: () => {
+        closeUnifiedHelp();
+      },
+      onLayoutChanged: () => {
+        contextualHelpOverlay?.scheduleRemeasure();
+      },
     }
   );
+  contextualHelpOverlay = new ContextualHelpOverlay(document.body, {
+    onOpenChanged: (open) => {
+      if (!open) {
+        quickStartGuideModal.setUnifiedCoOpen(false);
+        quickStartGuideModal.close();
+      } else {
+        topBar?.closeBugReportPopover();
+        topBar?.closeTestBenchPopover();
+      }
+      topBar?.setContextualHelpOpen(open);
+    },
+    onModeChanged: (mode) => {
+      if (!contextualHelpOverlay?.isOpen()) return;
+      if (mode === "inspect") {
+        quickStartGuideModal.setUnifiedCoOpen(true);
+        quickStartGuideModal.open();
+      } else {
+        quickStartGuideModal.close();
+      }
+    },
+    onActiveInspectChanged: (controlId) => {
+      quickStartGuideModal.setInspectDimmed(Boolean(controlId));
+    },
+    onHeaderLayoutChanged: (geometry, bottomBarRect) => {
+      if (!quickStartGuideModal.isOpen()) return;
+      const bounds = computeUnifiedGuideModalBounds({
+        headerBottom: geometry.bottom,
+        canvasStageRect: geometry.stageRect,
+        bottomBarRect,
+        viewport: {
+          width: Math.max(320, window.innerWidth || 1536),
+          height: Math.max(240, window.innerHeight || 864),
+        },
+      });
+      quickStartGuideModal.applyUnifiedBounds(bounds);
+    },
+    getSuppressedOverlapRect: () => {
+      if (!quickStartGuideModal.isOpen()) return null;
+      const dialog = quickStartGuideModal.getDialogElement();
+      if (typeof dialog.getBoundingClientRect !== "function") return null;
+      const r = dialog.getBoundingClientRect();
+      if (r.width <= 4 || r.height <= 4) return null;
+      return normalizeRect({
+        left: r.left,
+        top: r.top,
+        right: r.right,
+        bottom: r.bottom,
+        width: r.width,
+        height: r.height,
+      });
+    },
+    onSwapToFullGuide: () => {
+      openUnifiedHelp({ mode: "inspect" });
+    },
+  });
 
   canvasStageEl.appendChild(bottomHudEl);
   canvasStageEl.appendChild(toastContainerEl);
@@ -1264,7 +1377,7 @@ export function bootstrap(): BootstrappedApp {
       });
     },
     onOpenQuickStartGuide: (tabIndex) => {
-      quickStartGuideModal.open(tabIndex ?? 0);
+      openUnifiedHelp({ mode: "inspect", tabIndex: tabIndex ?? 0 });
     },
     onDismissToSandbox: () => {
       leftDrawerEl.classList.remove("collapsed");
@@ -1286,7 +1399,12 @@ export function bootstrap(): BootstrappedApp {
     onRequestClearTable: () => openClearModal(),
     onOpenWarbandImport: () => warbandModal.open(),
     onOpenMatchSetup: () => matchSetupModal.open(),
-    onToggleQuickStartGuide: () => quickStartGuideModal.toggle(),
+    onToggleQuickStartGuide: () => {
+      toggleUnifiedHelp({ mode: "inspect" });
+    },
+    onToggleContextualHelp: () => {
+      toggleUnifiedHelp({ mode: "inspect" });
+    },
     onLoadProvingGroundBench: (benchId, opts) => {
       loadProvingGroundBench(benchId, {
         updateUrl: true,
@@ -1480,6 +1598,28 @@ export function bootstrap(): BootstrappedApp {
   window.addEventListener("keydown", (e) => {
     canvas.setShiftPressed(e.shiftKey);
 
+    if (shouldHandleContextualHelpHotkey(e)) {
+      e.preventDefault();
+      if (typeof e.stopPropagation === "function") e.stopPropagation();
+      toggleUnifiedHelp({ mode: "inspect" });
+      return;
+    }
+
+    if (contextualHelpOverlay?.isOpen()) {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        if (typeof e.stopPropagation === "function") e.stopPropagation();
+        closeUnifiedHelp();
+        return;
+      }
+      if (shouldHandleQuickStartHotkey(e)) {
+        e.preventDefault();
+        closeUnifiedHelp();
+        return;
+      }
+      return;
+    }
+
     const clearOpen = !clearModalEl.classList.contains("hidden");
     const pasteOpen = !pasteModalEl.classList.contains("hidden");
     const warbandOpen = warbandModal.isOpen();
@@ -1488,14 +1628,14 @@ export function bootstrap(): BootstrappedApp {
     if (clearOpen || pasteOpen || warbandOpen || matchSetupOpen || quickStartOpen) {
       if (e.key === "Escape") {
         e.preventDefault();
-        if (quickStartOpen) quickStartGuideModal.close();
+        if (quickStartOpen) closeUnifiedHelp();
         if (matchSetupOpen) matchSetupModal.close();
         if (warbandOpen) warbandModal.close();
         if (clearOpen) closeClearModal();
         if (pasteOpen) closePasteModal();
       } else if (quickStartOpen && shouldHandleQuickStartHotkey(e)) {
         e.preventDefault();
-        quickStartGuideModal.close();
+        closeUnifiedHelp();
       }
       return;
     }
@@ -1689,7 +1829,7 @@ export function bootstrap(): BootstrappedApp {
 
     if (shouldHandleQuickStartHotkey(e)) {
       e.preventDefault();
-      quickStartGuideModal.toggle();
+      openUnifiedHelp({ mode: "inspect" });
       return;
     }
 
@@ -1814,6 +1954,7 @@ export function bootstrap(): BootstrappedApp {
     rightSidebar,
     xcomHoverCard,
     quickStartGuideModal,
+    contextualHelpOverlay: contextualHelpOverlay!,
     welcomeOverlay,
     viewportBanner,
     aiPreviewCache,

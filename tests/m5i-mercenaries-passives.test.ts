@@ -1067,7 +1067,7 @@ describe("Milestone 5I — Mercenaries Compendium & 1G Trench Companion", () => 
           name: "Lieutenant",
           "model-id": "md_lieutenant",
           "stat-move": '6"/Infantry',
-          equipment: [{ id: "eq_trenchcompanion", name: "Trench Companion" }],
+          equipment: [{ "equipment-id": "eq_trenchcompanion", "equipment-name": "Trench Companion" }],
           cost: { ducats: 70, glory: 1 },
         },
         {
@@ -1083,7 +1083,11 @@ describe("Milestone 5I — Mercenaries Compendium & 1G Trench Companion", () => 
     const imported = parseTrenchCompanionWarband(tcImportJson, ruleset);
     assert.equal(imported.ok, true);
     if (imported.ok) {
-      assert.equal(imported.warband.models[0].unscriptedNotices.filter((n) => !n.isBookkeepingOnly).length, 0, "eq_trenchcompanion carrier emits 0 unscripted notices");
+      const carrierNotices = imported.warband.models[0].unscriptedNotices.filter((n) => !n.isBookkeepingOnly);
+      assert.ok(
+        carrierNotices.some((n) => n.id.toLowerCase() === "eq_trenchcompanion"),
+        "eq_trenchcompanion carrier must honestly emit ⚠ v0.1 (bundles Loyal Beast / Mercy / Martyrdom)"
+      );
       assert.equal(imported.warband.models[1].unscriptedNotices.filter((n) => !n.isBookkeepingOnly).length, 0, "md_trenchdog / Guardian unit emits 0 unscripted notices");
     }
   });

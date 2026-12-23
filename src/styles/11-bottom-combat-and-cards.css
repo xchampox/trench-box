@@ -49,7 +49,7 @@
   flex: 0 1 195px;
   padding-top: 3px;
   padding-bottom: 3px;
-  font-size: 11.5px;
+  font-size: 12.5px;
 }
 
 .combat-panel.is-bottom-bar .cbt-bar-target-select {
@@ -59,13 +59,13 @@
   flex: 0 1 175px;
   padding-top: 3px;
   padding-bottom: 3px;
-  font-size: 11.5px;
+  font-size: 12.5px;
 }
 
 .combat-panel.is-bottom-bar .cbt-bar-arrow {
   color: var(--accent-gold);
   font-weight: 800;
-  font-size: 12px;
+  font-size: 13px;
   flex-shrink: 0;
 }
 
@@ -74,7 +74,7 @@
   align-items: center;
   padding: 2px 7px;
   border-radius: 4px;
-  font-size: 10.5px;
+  font-size: 11.5px;
   font-weight: 700;
   max-width: 240px;
   white-space: nowrap;
@@ -129,7 +129,7 @@
 .combat-panel.is-bottom-bar .cbt-bar-cta {
   white-space: nowrap;
   padding: 4px 12px;
-  font-size: 12px;
+  font-size: 13px;
   line-height: 1.25;
 }
 
@@ -151,7 +151,7 @@
 }
 
 .combat-panel.is-bottom-bar .cbt-bar-lbl {
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 700;
   color: var(--text-muted);
   white-space: nowrap;
@@ -170,7 +170,7 @@
 .combat-panel.is-bottom-bar .cbt-stepper-input {
   height: 24px;
   padding: 2px 20px 2px 4px;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .combat-panel.is-bottom-bar .cbt-bar-vsep {
@@ -219,8 +219,8 @@
 .combat-panel.is-bottom-bar .xcom-mod-rows.is-bar .xcom-mod-row-label.is-hit,
 .combat-panel.is-bottom-bar .xcom-mod-rows.is-bar .xcom-mod-row-label.is-injury {
   flex: 0 0 auto;
-  min-width: 64px;
-  font-size: 9.5px;
+  min-width: 72px;
+  font-size: 11px;
   font-weight: 700;
   letter-spacing: 0.05em;
   text-transform: uppercase;
@@ -369,7 +369,7 @@
   gap: 3px;
   padding: 2px 6px;
   border-radius: 4px;
-  font-size: 10.5px;
+  font-size: 11.5px;
   font-weight: 800;
   letter-spacing: 0.02em;
   white-space: nowrap;
@@ -400,7 +400,7 @@
 }
 
 .cbt-target-row .cbt-pt-bb-btn {
-  font-size: 10px;
+  font-size: 11px;
   padding: 2px 6px;
   white-space: nowrap;
 }
@@ -416,7 +416,7 @@
   align-items: center;
   padding: 2px 7px;
   border-radius: 4px;
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 800;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -513,7 +513,7 @@
   color: #cbd5e1;
   border-radius: 4px;
   padding: 1px 5px;
-  font-size: 9.5px;
+  font-size: 11px;
   font-weight: 800;
   line-height: 1.35;
   letter-spacing: 0.02em;
@@ -666,7 +666,7 @@
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  font-size: 9px;
+  font-size: 10.5px;
   font-weight: 800;
   letter-spacing: 0.02em;
   padding: 1px 6px;
@@ -678,18 +678,18 @@
 }
 
 .unscripted-base-banner {
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 700;
   color: #fde68a;
   margin-bottom: 3px;
 }
 
 .unscripted-quip {
-  font-size: 10px;
+  font-size: 11px;
   font-style: italic;
   color: #fcd34d;
   opacity: 0.92;
-  line-height: 1.35;
+  line-height: 1.38;
   margin-bottom: 4px;
 }
 
@@ -775,23 +775,37 @@
   .combat-panel.is-bottom-bar .cbt-bar-weapon-select {
     width: 170px;
     flex-basis: 170px;
-    font-size: 11px;
+    font-size: 11.5px;
   }
 
   .combat-panel.is-bottom-bar .cbt-bar-target-select {
     width: 155px;
     flex-basis: 155px;
-    font-size: 11px;
+    font-size: 11.5px;
   }
 
   .combat-panel.is-bottom-bar .cbt-bar-cta {
     padding: 3px 10px;
-    font-size: 11.5px;
+    font-size: 12px;
   }
 
   .activation-bar {
-    padding: 6px 8px;
-    gap: 5px;
+    padding: 5px 7px;
+    gap: 4px;
+  }
+
+  .act-main-row {
+    gap: 2.5px;
+  }
+
+  .act-code-badge {
+    padding: 2.5px 5px;
+    font-size: 11.2px;
+  }
+
+  .act-btn {
+    padding: 3.5px 5px;
+    font-size: 11.2px;
   }
 }
 

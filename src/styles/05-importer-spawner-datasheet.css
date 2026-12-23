@@ -497,7 +497,7 @@
 }
 
 .ds-cost-badge {
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 700;
   padding: 1px 6px;
   border-radius: 4px;
@@ -527,7 +527,7 @@
 }
 
 .ds-stat-lbl {
-  font-size: 9px;
+  font-size: 11px;
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.04em;
@@ -535,14 +535,14 @@
 }
 
 .ds-stat-tile strong {
-  font-size: 12px;
+  font-size: 13.5px;
   font-weight: 800;
   color: #f6f1e4;
   font-variant-numeric: tabular-nums;
 }
 
 .ds-to-dice {
-  font-size: 8.5px;
+  font-size: 10.5px;
   font-weight: 700;
   color: var(--accent-gold-bright);
   white-space: nowrap;
@@ -649,7 +649,7 @@
 }
 
 .ds-item-name {
-  font-size: 11.5px;
+  font-size: 12.5px;
   color: #f3eee2;
   min-width: 0;
   overflow: hidden;
@@ -662,7 +662,7 @@
 }
 
 .ds-count-badge {
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 800;
   padding: 1px 6px;
   border-radius: 10px;
@@ -680,7 +680,7 @@
 }
 
 .ds-range-pill {
-  font-size: 9.5px;
+  font-size: 11px;
   font-weight: 800;
   padding: 1px 5px;
   border-radius: 3px;
@@ -690,7 +690,7 @@
 }
 
 .ds-mod-pill {
-  font-size: 9.5px;
+  font-size: 11px;
   font-weight: 600;
   padding: 1px 5px;
   border-radius: 3px;
@@ -700,7 +700,7 @@
 }
 
 .ds-aura-badge {
-  font-size: 9.5px;
+  font-size: 11px;
   font-weight: 800;
   padding: 1px 6px;
   border-radius: 10px;
@@ -710,7 +710,7 @@
 }
 
 .ds-upgrade-tag {
-  font-size: 9px;
+  font-size: 10.5px;
   font-weight: 800;
   padding: 1px 5px;
   border-radius: 3px;
@@ -720,7 +720,7 @@
 }
 
 .ds-adv-tag {
-  font-size: 9px;
+  font-size: 10.5px;
   font-weight: 800;
   padding: 1px 5px;
   border-radius: 3px;
@@ -731,7 +731,7 @@
 
 .ds-injury-tag {
   margin-left: auto;
-  font-size: 9px;
+  font-size: 10.5px;
   font-weight: 800;
   padding: 1px 6px;
   border-radius: 3px;
@@ -744,8 +744,8 @@
   padding: 6px 8px 8px 18px;
   border-top: 1px solid rgba(255, 255, 255, 0.06);
   background: rgba(0, 0, 0, 0.25);
-  font-size: 11px;
-  line-height: 1.45;
+  font-size: 12px;
+  line-height: 1.46;
   color: #ddd8cc;
   user-select: text;
 }
@@ -756,7 +756,7 @@
   border: 1px solid #384354;
   border-radius: 4px;
   padding: 3px 7px;
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 800;
   letter-spacing: 0.03em;
   cursor: pointer;
@@ -785,15 +785,15 @@
 }
 
 .ds-kw-drawer-title {
-  font-size: 10.5px;
+  font-size: 11.5px;
   font-weight: 800;
   color: var(--accent-gold-bright);
   letter-spacing: 0.04em;
 }
 
 .ds-kw-drawer-text {
-  font-size: 11px;
-  line-height: 1.45;
+  font-size: 12px;
+  line-height: 1.46;
   color: #ddd8cc;
   user-select: text;
 }
@@ -1021,7 +1021,7 @@
 }
 
 .assist-kicker {
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 800;
   color: var(--accent-gold-bright);
   letter-spacing: 0.02em;
@@ -1032,7 +1032,7 @@
 }
 
 .assist-step-pill {
-  font-size: 9.5px;
+  font-size: 11px;
   font-weight: 800;
   padding: 1px 5px;
   border-radius: 4px;
@@ -1045,7 +1045,7 @@
   align-items: baseline;
   gap: 6px;
   min-width: 0;
-  font-size: 11.5px;
+  font-size: 12.5px;
   background: rgba(0, 0, 0, 0.26);
   border: 1px solid rgba(255, 255, 255, 0.05);
   border-radius: 5px;
@@ -1061,14 +1061,14 @@
 }
 
 .assist-sub {
-  font-size: 10.5px;
+  font-size: 11.5px;
   color: var(--text-muted);
   white-space: nowrap;
   flex-shrink: 0;
 }
 
 .assist-hint-badge {
-  font-size: 10.5px;
+  font-size: 11.5px;
   font-weight: 700;
   padding: 3px 8px;
   border-radius: 5px;
@@ -1099,7 +1099,7 @@
 }
 
 .marker-step-lbl {
-  font-size: 10.5px;
+  font-size: 11.5px;
   font-weight: 600;
   color: #e2e8f0;
   white-space: nowrap;
@@ -1123,7 +1123,7 @@
 }
 
 .assist-mod-lbl {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--text-muted);
 }

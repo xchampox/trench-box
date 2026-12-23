@@ -64,6 +64,9 @@ export const NEW_ANTIOCH_FACTION_IDS = {
  * - Grenade Harness (`ab_grenadeharness`)
  * - Mercy Dog (`ab_mercydog`, `up_mercydog`)
  * - SKIRMISHER-dependent (`eq_bloodcloak`, `ab_fianna`, `up_fianna`, `rl_fianna`, `rl_looseformation`)
+ * - Simultaneous dual-unit FIRETEAM / joint-activation rules queued for v0.2
+ *   (`rl_newantiochfireteams`, `rl_expertfireteams`, `ab_loyalhound`, `up_loyalhound`;
+ *   `rl_concentratedattack` 3-Blood Bloodbath payoff stays active & scripted)
  * ========================================================================== */
 
 export const NEW_ANTIOCH_SCRIPTED_IDS: readonly string[] = [
@@ -124,14 +127,11 @@ export const NEW_ANTIOCH_SCRIPTED_IDS: readonly string[] = [
   "ab_guarddog",
   "up_guarddog",
   "ab_strengththroughpain",
-  "ab_loyalhound",
-  "up_loyalhound",
   "sk_gunslinger",
   "ab_gunslinger",
   "up_gunslinger",
-  // Faction/Variant Scripted Rules
-  "rl_newantiochfireteams",
-  "rl_expertfireteams",
+  // Faction/Variant Scripted Rules (`rl_newantiochfireteams`, `rl_expertfireteams`,
+  // `ab_loyalhound`, `up_loyalhound` stay honestly badged ⚠ v0.1 until v0.2 joint activation)
   "rl_concentratedattack",
   "rl_mastersofthegrenade",
   "rl_shortrangemarksmanship",

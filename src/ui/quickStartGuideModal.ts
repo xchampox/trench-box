@@ -67,6 +67,17 @@ export function shouldHandleQuickStartHotkey(
 
 export interface QuickStartGuideModalCallbacks {
   onOpenChanged?: (open: boolean) => void;
+  onOpenContextualHelp?: () => void;
+  onSwitchToZoneOverview?: () => void;
+  onUserCloseRequested?: () => void;
+  onLayoutChanged?: () => void;
+}
+
+export interface UnifiedGuideModalBounds {
+  left: number;
+  top: number;
+  maxWidth: number;
+  maxHeight: number;
 }
 
 /**
@@ -102,7 +113,11 @@ export class QuickStartGuideModal {
     this.backdropEl.setAttribute("aria-labelledby", "qsg-modal-title");
 
     this.backdropEl.innerHTML = this.buildMarkup();
-    mountContainer.appendChild(this.backdropEl);
+    const bodyHost =
+      typeof document !== "undefined" && document.body
+        ? document.body
+        : mountContainer;
+    bodyHost.appendChild(this.backdropEl);
 
     this.dialogEl =
       this.backdropEl.querySelector<HTMLDivElement>(".qsg-dialog")!;
@@ -111,17 +126,34 @@ export class QuickStartGuideModal {
 
     this.dragCtrl = makeDraggable(this.dialogEl, ".modal-drag-head", {
       paddingPx: 12,
+      onDragMove: () => this.callbacks.onLayoutChanged?.(),
+      onReset: () => this.callbacks.onLayoutChanged?.(),
     });
 
     this.backdropEl.addEventListener("click", (e) => {
       if (e.target === this.backdropEl) {
         this.close();
+        this.callbacks.onUserCloseRequested?.();
       }
     });
 
     this.backdropEl
       .querySelector<HTMLButtonElement>("#qsg-close-btn")
-      ?.addEventListener("click", () => this.close());
+      ?.addEventListener("click", () => {
+        this.close();
+        this.callbacks.onUserCloseRequested?.();
+      });
+
+    this.backdropEl
+      .querySelector<HTMLButtonElement>("#qsg-open-f1-btn")
+      ?.addEventListener("click", () => {
+        if (this.callbacks.onSwitchToZoneOverview) {
+          this.callbacks.onSwitchToZoneOverview();
+        } else {
+          this.close();
+          this.callbacks.onOpenContextualHelp?.();
+        }
+      });
 
     this.backdropEl
       .querySelectorAll<HTMLButtonElement>("[data-qsg-tab]")
@@ -163,10 +195,58 @@ export class QuickStartGuideModal {
     return this.backdropEl;
   }
 
+  getDialogElement(): HTMLDivElement {
+    return this.dialogEl;
+  }
+
+  setUnifiedCoOpen(coOpen: boolean): void {
+    this.backdropEl.classList.toggle("is-unified-help", coOpen);
+    if (!coOpen) {
+      this.setInspectDimmed(false);
+      this.dialogEl.style.marginTop = "";
+      this.dialogEl.style.maxWidth = "";
+      this.dialogEl.style.maxHeight = "";
+      this.dialogEl.style.position = "";
+      this.dialogEl.style.left = "";
+      this.dialogEl.style.top = "";
+      this.dialogEl.style.width = "";
+    }
+  }
+
+  setInspectDimmed(dimmed: boolean): void {
+    this.dialogEl.classList.toggle("is-inspect-dimmed", dimmed);
+  }
+
+  isInspectDimmed(): boolean {
+    return this.dialogEl.classList.contains("is-inspect-dimmed");
+  }
+
+  applyUnifiedBounds(bounds: UnifiedGuideModalBounds): void {
+    this.dialogEl.style.maxWidth = `${Math.round(bounds.maxWidth)}px`;
+    this.dialogEl.style.width = `${Math.round(bounds.maxWidth)}px`;
+    this.dialogEl.style.maxHeight = `${Math.round(bounds.maxHeight)}px`;
+    if (!this.dragCtrl.isCustomPositioned()) {
+      this.dialogEl.style.position = "fixed";
+      this.dialogEl.style.left = `${Math.round(bounds.left)}px`;
+      this.dialogEl.style.top = `${Math.round(bounds.top)}px`;
+    } else {
+      this.dragCtrl.clampIntoBounds();
+    }
+  }
+
   open(tabIndex?: number): void {
     if (typeof tabIndex === "number" && Number.isFinite(tabIndex)) {
       this.setActiveTab(tabIndex);
     }
+    if (
+      typeof document !== "undefined" &&
+      document.body &&
+      this.backdropEl.parentElement !== document.body
+    ) {
+      document.body.appendChild(this.backdropEl);
+    }
+    this.backdropEl.style.zIndex = "";
+    this.dialogEl.style.zIndex = "";
     const wasOpen = this.isOpen();
     this.backdropEl.classList.remove("hidden");
     this.syncXRayButton();
@@ -178,6 +258,7 @@ export class QuickStartGuideModal {
   close(): boolean {
     if (!this.isOpen()) return false;
     this.backdropEl.classList.add("hidden");
+    this.setInspectDimmed(false);
     this.dragCtrl.resetPosition();
     this.callbacks.onOpenChanged?.(false);
     return true;
@@ -261,13 +342,15 @@ export class QuickStartGuideModal {
 
         <div class="qsg-footer">
           <div class="qsg-footer-hints">
-            <span><kbd class="tb-qsg-kbd">?</kbd> Open / Close Guide</span>
+            <span><kbd class="tb-qsg-kbd">F1</kbd> / <kbd class="tb-qsg-kbd">?</kbd> Toggle Help &amp; HUD Inspector</span>
             <span class="qsg-sep">•</span>
-            <span><kbd class="tb-qsg-kbd">Esc</kbd> Close Modal</span>
+            <span><kbd class="tb-qsg-kbd">Esc</kbd> Close</span>
             <span class="qsg-sep">•</span>
             <span><kbd class="tb-qsg-kbd">Ctrl+Z</kbd> Safe 50-Step Undo</span>
           </div>
-          <span class="qsg-footer-note">Solo Sparring Bot &amp; Hotseat Tabletop Sandbox</span>
+          <button type="button" id="qsg-open-f1-btn" class="action-btn secondary-btn compact-btn qsg-open-f1-btn" title="Switch to Full-Screen 7-Zone HUD Overview Map">
+            🗺 View 7-Zone HUD Map
+          </button>
         </div>
       </div>
     `;

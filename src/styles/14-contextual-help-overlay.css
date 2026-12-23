@@ -1,0 +1,609 @@
+/* ============================================================================
+ * 14. M6F / M6F.3 — Unified Live-DOM Contextual HUD Help Overlay (`F1` / `?`)
+ * Styled in Trench Box dark-tactical palette (brass/amber + cyan, crisp SVG leaders).
+ * Layering: `.tb-f1-overlay` uses `display: contents` when open (ZERO stacking-context trap),
+ * so every direct `position: fixed` child lives in `document.body`'s root stacking context:
+ *   9000  .tb-f1-scrim (transparent full-viewport unpin guard + .tb-f1-stage-dim over canvas corridor only)
+ *   9008  .tb-f1-zone-outlines-layer (dashed zone spotlights on top of HUD)
+ *   9010  .tb-f1-svg-layer (Zone SVG leaders — strictly BEHIND Zone cards)
+ *   9020  .tb-f1-zones-layer (Opaque Zone cards)
+ *   9030  .tb-f1-hotspots-layer (Interactive perimeter ⓘ hotspots — strictly ABOVE all HUD panels & .combat-hud-log)
+ *   9040  .qsg-backdrop.is-unified-help (Co-open QuickStartGuideModal; outer wrapper pointer-events: none)
+ *   9050  .tb-f1-inspect-svg (Inspect SVG leader — ABOVE dimmed Guide, BEHIND Inspect card)
+ *   9055  .tb-f1-inspect-card (Opaque Inspect Popover card)
+ *   9060  .tb-f1-header (Floating Mode Switcher Bar below TopBar Row 2)
+ * ========================================================================== */
+
+.tb-help-unified-btn,
+.tb-f1-trigger-btn {
+  border-color: rgba(212, 168, 67, 0.52);
+  background: rgba(212, 168, 67, 0.14);
+  color: var(--accent-gold-bright);
+  font-weight: 700;
+}
+
+.tb-help-unified-btn:hover:not(:disabled),
+.tb-f1-trigger-btn:hover:not(:disabled) {
+  background: rgba(212, 168, 67, 0.24);
+  border-color: var(--accent-gold-bright);
+  color: #fff6dc;
+}
+
+.tb-help-unified-btn.active,
+.tb-f1-trigger-btn.active {
+  background: rgba(212, 168, 67, 0.3);
+  border-color: var(--accent-gold-bright);
+  color: #fff9e6;
+}
+
+.qsg-open-f1-btn {
+  border-color: rgba(212, 168, 67, 0.52);
+  background: rgba(212, 168, 67, 0.16);
+  color: var(--accent-gold-bright);
+  font-weight: 700;
+}
+
+.qsg-open-f1-btn:hover {
+  background: rgba(212, 168, 67, 0.28);
+  border-color: var(--accent-gold-bright);
+  color: #fff9e6;
+}
+
+/* Non-stacking wrapper (`display: contents`) so every fixed child joins document.body's root stacking context */
+.tb-f1-overlay {
+  display: contents;
+  font-family: var(--font-ui);
+}
+
+.tb-f1-overlay.hidden,
+.tb-f1-overlay.is-hidden,
+.tb-f1-overlay[hidden] {
+  display: none !important;
+}
+
+.tb-f1-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 9000;
+  pointer-events: auto;
+  background: transparent;
+  backdrop-filter: none;
+}
+
+/* Subtle canvas-corridor dim backdrop — leaves TopBar, sidebars, and ActivationBar crisp and readable */
+.tb-f1-stage-dim {
+  display: block;
+  position: fixed;
+  z-index: 9000;
+  pointer-events: auto;
+  background: rgba(8, 11, 16, 0.42);
+  backdrop-filter: blur(1px);
+}
+
+.tb-f1-overlay[data-f1-mode="zones"] .tb-f1-stage-dim {
+  background: rgba(8, 11, 16, 0.48);
+}
+
+/* Floating Mode Switcher Bar — dynamically positioned below TopBar Row 2 */
+.tb-f1-header {
+  position: fixed;
+  top: 78px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 9060;
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: calc(100vw - 24px);
+  padding: 6px 10px;
+  background: rgba(13, 17, 24, 0.96);
+  border: 1px solid var(--border-brass);
+  border-radius: 8px;
+  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.84);
+  white-space: nowrap;
+}
+
+.tb-f1-mode-switch {
+  display: inline-flex;
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.tb-f1-mode-btn {
+  border: none;
+  border-right: 1px solid var(--border-subtle);
+  background: transparent;
+  color: var(--text-muted);
+  padding: 6px 12px;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.tb-f1-mode-btn:last-child {
+  border-right: none;
+}
+
+.tb-f1-mode-btn:hover {
+  color: var(--text-main);
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.tb-f1-mode-btn.active {
+  background: rgba(212, 168, 67, 0.24);
+  color: #fff6dc;
+}
+
+.tb-f1-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.tb-f1-btn {
+  padding: 6px 11px;
+  border-radius: 5px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-card);
+  color: var(--text-main);
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.tb-f1-btn:hover {
+  background: #232a34;
+  border-color: rgba(212, 168, 67, 0.5);
+}
+
+.tb-f1-close-btn {
+  border-color: rgba(224, 92, 106, 0.52);
+  color: #ffd5da;
+}
+
+/* Zone spotlight outlines layer (directly on top of HUD, behind zone SVG & cards) */
+.tb-f1-zone-outlines-layer {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 9008;
+  transition: opacity 0.14s ease;
+}
+
+/* Crisp SVG leader layers (strictly BEHIND their respective callout cards) */
+.tb-f1-svg,
+.tb-f1-svg-layer {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 9010;
+}
+
+.tb-f1-inspect-svg {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 9050;
+}
+
+.tb-f1-leader {
+  fill: none;
+  stroke-width: 2;
+  stroke-linecap: round;
+  opacity: 0.94;
+  transition: opacity 0.14s ease;
+}
+
+.tb-f1-leader.is-dimmed,
+.tb-f1-anchor-dot.is-dimmed,
+.tb-f1-card-dot.is-dimmed {
+  opacity: 0.16;
+}
+
+.tb-f1-leader.is-inspect-focus {
+  stroke: #f59e0b;
+  stroke-width: 2.4;
+  opacity: 1;
+}
+
+.tb-f1-leader.tone-brass,
+.tb-f1-leader.tone-amber {
+  stroke: #d4a843;
+}
+
+.tb-f1-leader.tone-cyan {
+  stroke: #58bed1;
+}
+
+.tb-f1-leader.tone-emerald {
+  stroke: #34d399;
+}
+
+.tb-f1-leader.tone-violet {
+  stroke: #a78bfa;
+}
+
+.tb-f1-anchor-dot,
+.tb-f1-card-dot {
+  transition: opacity 0.14s ease;
+}
+
+.tb-f1-anchor-dot.tone-brass,
+.tb-f1-card-dot.tone-brass,
+.tb-f1-anchor-dot.tone-amber,
+.tb-f1-card-dot.tone-amber,
+.tb-f1-anchor-dot.is-inspect-focus,
+.tb-f1-card-dot.is-inspect-focus {
+  fill: #f0c75e;
+}
+
+.tb-f1-anchor-dot.tone-cyan,
+.tb-f1-card-dot.tone-cyan {
+  fill: #58bed1;
+}
+
+.tb-f1-anchor-dot.tone-emerald,
+.tb-f1-card-dot.tone-emerald {
+  fill: #34d399;
+}
+
+.tb-f1-anchor-dot.tone-violet,
+.tb-f1-card-dot.tone-violet {
+  fill: #a78bfa;
+}
+
+/* Zone callout cards layer (strictly ABOVE .tb-f1-svg-layer) */
+.tb-f1-zones-layer {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 9020;
+  transition: opacity 0.14s ease;
+}
+
+.tb-f1-overlay[data-f1-mode="inspect"] .tb-f1-zones-layer,
+.tb-f1-overlay[data-f1-mode="inspect"] .tb-f1-zone-outlines-layer {
+  display: none;
+}
+
+.tb-f1-overlay.has-active-inspect .tb-f1-zone-card,
+.tb-f1-overlay.has-active-inspect .tb-f1-zone-outline {
+  opacity: 0.18;
+}
+
+.tb-f1-zone-outline {
+  position: fixed;
+  border: 1.5px dashed rgba(212, 168, 67, 0.72);
+  border-radius: 7px;
+  background: rgba(212, 168, 67, 0.04);
+  pointer-events: none;
+  transition: opacity 0.14s ease;
+}
+
+.tb-f1-zone-outline.tone-cyan {
+  border-color: rgba(88, 190, 209, 0.74);
+  background: rgba(88, 190, 209, 0.04);
+}
+
+.tb-f1-zone-outline.tone-emerald {
+  border-color: rgba(52, 211, 153, 0.72);
+  background: rgba(52, 211, 153, 0.04);
+}
+
+.tb-f1-zone-outline.tone-violet {
+  border-color: rgba(167, 139, 250, 0.68);
+  background: rgba(167, 139, 250, 0.03);
+}
+
+.tb-f1-zone-card {
+  position: fixed;
+  z-index: 9021;
+  max-width: 350px;
+  background: rgba(13, 17, 24, 0.96);
+  border: 1.5px solid var(--border-brass);
+  border-radius: 8px;
+  padding: 12px 15px;
+  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.82);
+  color: var(--text-main);
+  pointer-events: none;
+  transition: opacity 0.14s ease;
+}
+
+.tb-f1-zone-card.tone-cyan {
+  border-color: rgba(88, 190, 209, 0.68);
+}
+
+.tb-f1-zone-card.tone-emerald {
+  border-color: rgba(52, 211, 153, 0.64);
+}
+
+.tb-f1-zone-card.tone-violet {
+  border-color: rgba(167, 139, 250, 0.64);
+}
+
+.tb-f1-zone-card-title {
+  font-size: 15.5px;
+  font-weight: 800;
+  color: var(--accent-gold-bright);
+  margin-bottom: 5px;
+  line-height: 1.28;
+}
+
+.tb-f1-zone-card.tone-cyan .tb-f1-zone-card-title {
+  color: #9be8f7;
+}
+
+.tb-f1-zone-card.tone-emerald .tb-f1-zone-card-title {
+  color: #a7f3d0;
+}
+
+.tb-f1-zone-card.tone-violet .tb-f1-zone-card-title {
+  color: #ddd6fe;
+}
+
+.tb-f1-zone-card-copy {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.48;
+  color: var(--text-main);
+}
+
+.tb-f1-zone-bullets {
+  margin: 6px 0 0;
+  padding-left: 17px;
+  font-size: 13px;
+  line-height: 1.44;
+  color: #cbd5e1;
+}
+
+/* Interactive Control Hotspots (positioned over live rects; zero layout shift) */
+.tb-f1-hotspots-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 9030;
+  pointer-events: none;
+}
+
+.tb-f1-hotspot {
+  position: fixed;
+  pointer-events: auto;
+  background: rgba(88, 190, 209, 0.05);
+  border: 1.5px dashed rgba(88, 190, 209, 0.56);
+  border-radius: 5px;
+  padding: 0;
+  margin: 0;
+  cursor: help;
+  transition: background 0.12s ease, border-color 0.12s ease, box-shadow 0.12s ease;
+}
+
+.tb-f1-hotspot.tone-brass,
+.tb-f1-hotspot.tone-amber {
+  border-color: rgba(212, 168, 67, 0.62);
+  background: rgba(212, 168, 67, 0.05);
+}
+
+.tb-f1-hotspot.tone-emerald {
+  border-color: rgba(52, 211, 153, 0.6);
+  background: rgba(52, 211, 153, 0.05);
+}
+
+.tb-f1-hotspot.tone-violet {
+  border-color: rgba(167, 139, 250, 0.6);
+  background: rgba(167, 139, 250, 0.05);
+}
+
+.tb-f1-overlay[data-f1-mode="zones"] .tb-f1-hotspot {
+  opacity: 0.78;
+}
+
+.tb-f1-overlay[data-f1-mode="inspect"] .tb-f1-hotspot {
+  opacity: 1;
+  border-width: 1.5px;
+}
+
+.tb-f1-hotspot:hover,
+.tb-f1-hotspot:focus-visible,
+.tb-f1-hotspot.is-active,
+.tb-f1-hotspot.is-pinned {
+  opacity: 1;
+  border-style: solid;
+  border-width: 2px;
+  border-color: #f59e0b;
+  background: rgba(245, 158, 11, 0.16);
+  box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.28);
+  outline: none;
+}
+
+.tb-f1-badge,
+.tb-f1-info-badge {
+  position: absolute;
+  top: -8px;
+  right: -8px;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-family: Consolas, "SFMono-Regular", monospace;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+  background: #0f172a;
+  color: #9be8f7;
+  border: 1.5px solid rgba(88, 190, 209, 0.85);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.72);
+  pointer-events: none;
+}
+
+.tb-f1-hotspot.is-active .tb-f1-badge,
+.tb-f1-hotspot.is-pinned .tb-f1-badge,
+.tb-f1-hotspot:hover .tb-f1-badge,
+.tb-f1-hotspot.is-active .tb-f1-info-badge,
+.tb-f1-hotspot.is-pinned .tb-f1-info-badge,
+.tb-f1-hotspot:hover .tb-f1-info-badge {
+  background: #f59e0b;
+  color: #0b0d10;
+  border-color: #fde68a;
+}
+
+/* Focused 2-part Inspect Popover Card (strictly ABOVE QuickStartGuideModal & Inspect SVG) */
+.tb-f1-inspect-card {
+  position: fixed;
+  z-index: 9055;
+  max-width: 370px;
+  background: rgba(13, 17, 24, 0.96);
+  border: 1.5px solid #d4a843;
+  border-radius: 9px;
+  padding: 12px 15px;
+  box-shadow: 0 20px 48px rgba(0, 0, 0, 0.9);
+  color: var(--text-main);
+  pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.tb-f1-inspect-card.hidden {
+  display: none;
+}
+
+.tb-f1-inspect-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 7px;
+  border-bottom: 1px solid rgba(212, 168, 67, 0.32);
+}
+
+.tb-f1-inspect-title {
+  font-size: 15.5px;
+  font-weight: 800;
+  color: var(--accent-gold-bright);
+  line-height: 1.25;
+}
+
+.tb-f1-inspect-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.tb-f1-kbd {
+  display: inline-block;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: #0b0d10;
+  border: 1px solid rgba(212, 168, 67, 0.55);
+  color: #f6e7c1;
+  font-family: Consolas, "SFMono-Regular", monospace;
+  font-size: 11.5px;
+  font-weight: 700;
+}
+
+.tb-f1-pin-pill {
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgba(245, 158, 11, 0.24);
+  border: 1px solid rgba(245, 158, 11, 0.6);
+  color: #fde68a;
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+}
+
+.tb-f1-inspect-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.tb-f1-inspect-label {
+  font-size: 11.5px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #9be8f7;
+}
+
+.tb-f1-inspect-text {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.48;
+  color: var(--text-main);
+}
+
+/* 125% Laptop DPI (<= 1600px / 1536x864) clamping */
+@media (max-width: 1600px) {
+  .tb-f1-header {
+    gap: 8px;
+    padding: 5px 9px;
+  }
+
+  .tb-f1-mode-btn,
+  .tb-f1-btn {
+    padding: 5px 10px;
+    font-size: 12px;
+  }
+
+  .tb-f1-zone-card {
+    max-width: 316px;
+    padding: 10px 13px;
+  }
+
+  .tb-f1-zone-card-title {
+    font-size: 14.5px;
+  }
+
+  .tb-f1-zone-card-copy {
+    font-size: 13px;
+    line-height: 1.44;
+  }
+
+  .tb-f1-zone-bullets {
+    font-size: 12px;
+    line-height: 1.38;
+  }
+
+  .tb-f1-inspect-card {
+    max-width: 344px;
+    padding: 11px 14px;
+  }
+
+  .tb-f1-inspect-title {
+    font-size: 15px;
+  }
+
+  .tb-f1-inspect-text {
+    font-size: 13px;
+  }
+}
+
+/* Compact vertical bullet spacing on <= 960px browser inner heights (e.g. maximized 1080p with chrome) */
+@media (max-height: 960px) {
+  .tb-f1-zone-card {
+    padding: 9px 12px;
+  }
+
+  .tb-f1-zone-card-title {
+    margin-bottom: 3px;
+    font-size: 14.5px;
+  }
+
+  .tb-f1-zone-card-copy {
+    font-size: 13px;
+    line-height: 1.4;
+  }
+
+  .tb-f1-zone-bullets {
+    margin-top: 4px;
+    font-size: 12px;
+    line-height: 1.34;
+  }
+}

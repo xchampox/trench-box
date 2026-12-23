@@ -942,9 +942,9 @@ describe("M6B.1 — Locked Two-Row TopBar, Symmetric Window-Shade Sidebars, 125%
       assert.equal(assistBtn.classList.contains("active"), false);
       assert.equal(assistBtn.getAttribute("aria-pressed"), "false");
 
-      // Help / Legend (?) routes to unified 4-tab QuickStartGuideModal
+      // Unified Help & HUD Guide (F1 / ?) routes to co-open QuickStartGuideModal + HUD Inspector
       const legendBtn = row2.querySelector("#tb-legend")!;
-      assert.equal(normText(legendBtn.textContent), "🗺 Help / Legend (?)");
+      assert.equal(normText(legendBtn.textContent), "❓ Help & HUD Guide (F1 / ?)");
       assert.equal(app.quickStartGuideModal.isOpen(), false);
       legendBtn.click();
       assert.equal(app.quickStartGuideModal.isOpen(), true);

@@ -16,6 +16,10 @@
   --text-main: #e6e2d8;
   --text-muted: #98948a;
   --font-ui: "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-size-base: 14px;
+  --font-size-md: 13px;
+  --font-size-sm: 12px;
+  --font-size-xs: 11px;
 }
 
 *,
@@ -35,7 +39,7 @@ body,
   background: var(--bg-void);
   color: var(--text-main);
   font-family: var(--font-ui);
-  font-size: 13px;
+  font-size: var(--font-size-base);
   user-select: none;
 }
 

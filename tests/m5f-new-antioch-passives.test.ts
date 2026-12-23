@@ -907,6 +907,7 @@ describe("Milestone 5F — Principality of New Antioch, Free State of Prussia & 
       "rl_wearandtear", "ab_wearandtear",
       "ab_grenadeharness", "ab_mercydog", "up_mercydog",
       "eq_bloodcloak", "ab_fianna", "up_fianna", "rl_fianna", "rl_looseformation",
+      "rl_newantiochfireteams", "rl_expertfireteams", "ab_loyalhound", "up_loyalhound",
     ];
     for (const id of mustStayUnscripted) {
       assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has(id), false, `${id} must NOT be in FULLY_SCRIPTED_IN_MATCH_IDS`);

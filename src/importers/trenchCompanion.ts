@@ -1048,7 +1048,6 @@ export const CAMPAIGN_BOOKKEEPING_ONLY_IDS: ReadonlySet<string> = new Set([
   "eq_knighthood",
   "eq_battlefieldtitle",
   "eq_trenchdog",
-  "eq_trenchcompanion",
   "eq_fieldhospital",
   "eq_resurrectionengine",
   "eq_salvagegolem",

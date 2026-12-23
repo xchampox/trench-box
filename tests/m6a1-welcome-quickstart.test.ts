@@ -856,11 +856,11 @@ describe("Milestone M6A.1 — WelcomeOverlay, ?demo=1 Instant Clash, QuickStartG
       assert.equal(prompted, true);
       assert.equal(promptCalled, 1);
 
-      // TopBar 🗺 Help / Legend (?) button opens QuickStartGuide
+      // TopBar ❓ Help & HUD Guide (F1 / ?) button opens QuickStartGuide
       const topBarLegendBtn = harness.body.querySelector("#tb-legend")!;
       assert.ok(
-        topBarLegendBtn.textContent.includes("Help / Legend (?)"),
-        "TopBar button must display Help / Legend (?)"
+        topBarLegendBtn.textContent.includes("Help & HUD Guide (F1 / ?)"),
+        "TopBar button must display Help & HUD Guide (F1 / ?)"
       );
       topBarLegendBtn.click();
       assert.equal(app.quickStartGuideModal.isOpen(), true);

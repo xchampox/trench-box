@@ -90,7 +90,7 @@
 }
 
 .ds-code-pill {
-  font-size: 10.5px;
+  font-size: 11.5px;
   font-weight: 800;
   letter-spacing: 0.03em;
   padding: 1px 5px;
@@ -103,7 +103,7 @@
 }
 
 .ds-unit-name {
-  font-size: 12.5px;
+  font-size: 13.5px;
   font-weight: 800;
   color: #f6f1e4;
   flex: 1;
@@ -121,7 +121,7 @@
 }
 
 .ds-side-badge {
-  font-size: 9px;
+  font-size: 10.5px;
   font-weight: 800;
   letter-spacing: 0.05em;
   padding: 1px 5px;
@@ -142,7 +142,7 @@
 }
 
 .ds-campaign-badge {
-  font-size: 9px;
+  font-size: 10.5px;
   font-weight: 800;
   padding: 1px 5px;
   border-radius: 3px;
@@ -154,7 +154,7 @@
 
 .ds-subtitle {
   padding: 3px 6px;
-  font-size: 10.5px;
+  font-size: 11.5px;
 }
 
 .ds-engaged-strip {
@@ -191,7 +191,7 @@
 }
 
 .ds-combat-hint {
-  font-size: 9px;
+  font-size: 10.5px;
   color: var(--text-muted);
   letter-spacing: 0.02em;
 }
@@ -202,7 +202,7 @@
 }
 
 .ds-stat-tile strong {
-  font-size: 12.5px;
+  font-size: 13.5px;
   line-height: 1.15;
 }
 
@@ -237,7 +237,7 @@
 }
 
 .ds-im-name {
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 700;
   color: var(--text-main);
   white-space: nowrap;
@@ -247,7 +247,7 @@
   min-width: 18px;
   height: 19px;
   padding: 0 2px;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .ds-inline-marker .stepper-inline {
@@ -256,7 +256,7 @@
 
 .ds-inline-marker .stepper-inline strong {
   min-width: 13px;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .ds-status-strip {
@@ -273,7 +273,7 @@
 .ds-active-flag-pill {
   appearance: none;
   font-family: inherit;
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 700;
   padding: 2px 7px;
   border-radius: 999px;
@@ -310,7 +310,7 @@
 
 .ds-flags-toggle-btn {
   padding: 2px 7px;
-  font-size: 10px;
+  font-size: 11px;
   border-radius: 999px;
 }
 
@@ -355,7 +355,7 @@
 }
 
 .ds-edit-kit-btn {
-  font-size: 10px;
+  font-size: 11px;
   padding: 2px 7px;
   border-color: rgba(212, 168, 67, 0.45);
   color: var(--accent-gold-bright);
@@ -387,12 +387,12 @@
 
 .ds-kit-row .ds-item-name,
 .ds-slim-row .ds-item-name {
-  font-size: 11px;
+  font-size: 12px;
   max-width: 155px;
 }
 
 .ds-slot-pill {
-  font-size: 9px;
+  font-size: 10.5px;
   font-weight: 800;
   padding: 1px 5px;
   border-radius: 3px;
@@ -451,7 +451,7 @@
   font-family: inherit;
   cursor: pointer;
   padding: 2px 7px;
-  font-size: 9.5px;
+  font-size: 11px;
   transition: background 0.12s, border-color 0.12s;
 }
 
@@ -521,7 +521,7 @@
 
 .ds-keywords-block .ds-kw-chip {
   padding: 2px 6px;
-  font-size: 9.5px;
+  font-size: 11px;
 }
 
 /* 6. Collapsible Bottom Sandbox & Armoury Editor Drawer */
@@ -550,7 +550,7 @@
   gap: 6px;
   cursor: pointer;
   font-family: inherit;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
   letter-spacing: 0.03em;
   transition: background 0.12s, color 0.12s;
@@ -609,7 +609,7 @@
   justify-content: space-between;
   gap: 8px;
   flex-wrap: wrap;
-  font-size: 10.5px;
+  font-size: 11.5px;
   color: #cbd5e1;
   font-variant-numeric: tabular-nums;
 }
@@ -718,8 +718,8 @@
   padding: 3px 7px;
   border-radius: 5px;
   font-family: inherit;
-  font-size: 10px;
-  line-height: 1.25;
+  font-size: 11px;
+  line-height: 1.28;
   cursor: pointer;
   transition: border-color 0.12s, background 0.12s, opacity 0.12s;
 }
@@ -833,7 +833,7 @@
   gap: 5px;
   padding: 3px 9px;
   border-radius: 5px;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
   background: rgba(153, 27, 27, 0.42);
   border: 1px solid rgba(248, 113, 113, 0.72);
