@@ -94,13 +94,184 @@ function circleRectPenetration(
   return Math.max(0, circle.radius - dist);
 }
 
+export interface XcomHoverCorridorPlacementInput {
+  target: ScreenAvoidCircle;
+  cardSize: { width: number; height: number };
+  corridor: ScreenRect;
+  attacker?: ScreenAvoidCircle | null;
+  obstacles?: readonly ScreenRect[];
+  edgePaddingPx?: number;
+  gapPx?: number;
+}
+
+export const BENCH_TOUR_BAR_BREATHING_MARGIN_PX = 8;
+
+export function inflateScreenRect(
+  rect: ScreenRect,
+  marginPx: number
+): ScreenRect {
+  const m = Math.max(0, marginPx);
+  return {
+    left: rect.left - m,
+    top: rect.top - m,
+    right: rect.right + m,
+    bottom: rect.bottom + m,
+  };
+}
+
+/**
+ * Safely collects visible HUD obstacle rects in `#canvas-stage`-local coordinates.
+ * Guarded for headless Node environments (`typeof document === "undefined"`).
+ * Includes visible `BenchTourBar` (`#bench-tour-bar` / `.bench-tour-bar`) inflated
+ * by an `8px` breathing margin so floating hover cards stay cleanly separated.
+ */
+export function collectVisibleHudObstacles(
+  stageRect: Pick<ScreenRect, "left" | "top"> & {
+    width: number;
+    height: number;
+  },
+  doc?: Document | null
+): ScreenRect[] {
+  const targetDoc =
+    doc !== undefined
+      ? doc
+      : typeof document !== "undefined"
+      ? document
+      : null;
+  if (
+    !targetDoc ||
+    (typeof targetDoc.querySelector !== "function" &&
+      typeof targetDoc.querySelectorAll !== "function")
+  ) {
+    return [];
+  }
+
+  const standardSelectors = [
+    "#top-bar",
+    "#left-tactical-dock",
+    "#spawner-drawer",
+    "#right-sidebar",
+    "#inspector-sidebar",
+    "#bottom-center-hud",
+    "#top-center-hud",
+  ];
+  const benchTourSelectors = ["#bench-tour-bar", ".bench-tour-bar"];
+
+  const seen = new Set<HTMLElement>();
+  const obstacles: ScreenRect[] = [];
+
+  const tryAddElement = (el: HTMLElement | null, inflatePx: number): void => {
+    if (!el || seen.has(el)) return;
+    seen.add(el);
+    if (
+      el.classList?.contains("hidden") ||
+      el.classList?.contains("collapsed") ||
+      el.getAttribute?.("aria-hidden") === "true"
+    ) {
+      return;
+    }
+    if (
+      typeof window !== "undefined" &&
+      typeof window.getComputedStyle === "function"
+    ) {
+      try {
+        const cs = window.getComputedStyle(el);
+        if (cs.display === "none" || cs.visibility === "hidden") {
+          return;
+        }
+      } catch {
+        // Ignore headless DOM stubs without full computed style support
+      }
+    }
+    if (typeof el.getBoundingClientRect !== "function") return;
+    const r = el.getBoundingClientRect();
+    if (!(r.width > 2 && r.height > 2)) return;
+    // Guard against headless test DOM stubs that return identical full-viewport rects for every node
+    if (
+      r.width >= stageRect.width - 1 &&
+      r.height >= stageRect.height - 1
+    ) {
+      return;
+    }
+    const rawLocal: ScreenRect = {
+      left: r.left - stageRect.left,
+      top: r.top - stageRect.top,
+      right: r.right - stageRect.left,
+      bottom: r.bottom - stageRect.top,
+    };
+    const localRect =
+      inflatePx > 0 ? inflateScreenRect(rawLocal, inflatePx) : rawLocal;
+    if (
+      localRect.right > 0 &&
+      localRect.left < stageRect.width &&
+      localRect.bottom > 0 &&
+      localRect.top < stageRect.height
+    ) {
+      obstacles.push(localRect);
+    }
+  };
+
+  for (const sel of standardSelectors) {
+    if (typeof targetDoc.querySelector === "function") {
+      tryAddElement(targetDoc.querySelector<HTMLElement>(sel), 0);
+    }
+  }
+  for (const sel of benchTourSelectors) {
+    if (typeof targetDoc.querySelectorAll === "function") {
+      targetDoc
+        .querySelectorAll<HTMLElement>(sel)
+        .forEach((el) => tryAddElement(el, BENCH_TOUR_BAR_BREATHING_MARGIN_PX));
+    } else if (typeof targetDoc.querySelector === "function") {
+      tryAddElement(
+        targetDoc.querySelector<HTMLElement>(sel),
+        BENCH_TOUR_BAR_BREATHING_MARGIN_PX
+      );
+    }
+  }
+
+  return obstacles;
+}
+
+/**
+ * Deterministic corridor-aware placement helper for `XcomHoverCard`:
+ * 1. Tries preferred target-side lateral placement (right of token, or left near the right border).
+ * 2. If blocked by an obstacle (e.g. `BenchTourBar`), tries the opposite lateral side (`left` <-> `right`).
+ * 3. Otherwise slides below the obstacle (`top = obstacle.bottom + 10`), nudging `left` laterally
+ *    clear of the target token disc (`tokenX ± (tokenRadius + 14)`) if needed.
+ * 4. If vertical space below the obstacle is too tight (`obstacle.bottom + 10 + cardHeight > corridor.bottom`),
+ *    escapes laterally left or right of the obstacle (`obstacle.left - cardWidth - 10` or `obstacle.right + 10`).
+ * 5. Falls back to the full non-occlusion solver for crowded multi-obstacle / large-BLAST layouts.
+ */
+export function resolveXcomHoverCardPlacement(
+  input: XcomHoverCorridorPlacementInput
+): XcomHoverPlacementResult {
+  const {
+    target,
+    cardSize,
+    corridor,
+    attacker = null,
+    obstacles = [],
+    edgePaddingPx = 0,
+    gapPx = 10,
+  } = input;
+
+  return solveXcomHoverCardPosition({
+    cardWidth: cardSize.width,
+    cardHeight: cardSize.height,
+    stageBounds: corridor,
+    target,
+    attacker,
+    hudObstacles: obstacles,
+    edgePaddingPx,
+    gapPx,
+  });
+}
+
 /**
  * Pure non-occlusion placement solver for the floating `XcomHoverCard`.
- * Tests candidate anchors around the target (`right`, `left`, `top-right`, `top-left`,
- * `bottom-right`, `bottom-left` plus HUD/attacker-cleared fallbacks), clamps strictly
- * inside the visible canvas viewport clear of HUD obstacles, and picks the closest
- * candidate whose card rect overlaps NEITHER the target avoidance disc NOR the
- * attacker/origin avoidance disc NOR any HUD bar.
+ * Tests deterministic lateral -> opposite-side -> slide-below-obstacle -> wide-obstacle lateral escape
+ * before falling back to full radial/corner non-occlusion candidates, clamping strictly inside the
+ * visible canvas corridor clear of HUD obstacles, target disc, and attacker disc.
  */
 export function solveXcomHoverCardPosition(
   input: XcomHoverPlacementInput
@@ -127,7 +298,8 @@ export function solveXcomHoverCardPosition(
       rectsOverlap(o, stageBounds)
   );
 
-  // Compute safe inner clamping frame clear of full-edge chrome bars (top-bar, left-dock, right-sidebar)
+  // Compute safe inner clamping frame clear of full-edge chrome bars (top-bar, left-dock, right-sidebar).
+  // Floating top-center bars like `BenchTourBar` do not span full stage width and remain floating obstacles.
   let frameMinX = stageBounds.left + pad;
   let frameMaxX = stageBounds.right - pad;
   let frameMinY = stageBounds.top + pad;
@@ -136,7 +308,14 @@ export function solveXcomHoverCardPosition(
   for (const obs of obstacles) {
     const obsW = obs.right - obs.left;
     const obsH = obs.bottom - obs.top;
-    if (obs.top <= stageBounds.top + 4 && obsW >= stageW * 0.65 && obsH < stageH * 0.5) {
+    const spansFullWidth =
+      (obs.left <= stageBounds.left + 8 && obs.right >= stageBounds.right - 8) ||
+      obsW >= stageW * 0.88;
+    if (
+      obs.top <= stageBounds.top + 4 &&
+      spansFullWidth &&
+      obsH < stageH * 0.5
+    ) {
       frameMinY = Math.max(frameMinY, obs.bottom + pad);
     }
     if (obs.left <= stageBounds.left + 4 && obsH >= stageH * 0.55 && obsW < stageW * 0.5) {
@@ -155,7 +334,134 @@ export function solveXcomHoverCardPosition(
     top: Math.max(frameMinY, Math.min(maxAllowedTop, top)),
   });
 
+  const makeRect = (left: number, top: number): ScreenRect => ({
+    left,
+    top,
+    right: left + cardWidth,
+    bottom: top + cardHeight,
+  });
+
+  const isCleanRect = (rect: ScreenRect): boolean => {
+    for (const obs of obstacles) {
+      if (rectsOverlap(rect, obs)) return false;
+    }
+    if (circleRectPenetration(rect, target) > 0.01) return false;
+    if (attacker && circleRectPenetration(rect, attacker) > 0.01) return false;
+    return true;
+  };
+
+  const makeCleanResult = (
+    slot: XcomAnchorSlot | "fallback",
+    left: number,
+    top: number
+  ): XcomHoverPlacementResult => {
+    const rl = Math.max(frameMinX, Math.min(maxAllowedLeft, Math.round(left)));
+    const rt = Math.max(frameMinY, Math.min(maxAllowedTop, Math.round(top)));
+    return {
+      left: rl,
+      top: rt,
+      rect: makeRect(rl, rt),
+      slot,
+      overlapsTarget: false,
+      overlapsAttacker: false,
+      overlapsHud: false,
+    };
+  };
+
   const R = Math.max(8, target.radius);
+
+  // Deterministic Phase 1: Preferred target-side lateral placement (right of token, or left near right border)
+  const rawRightLeft = target.x + R + gapPx;
+  const rawLeftLeft = target.x - R - gapPx - cardWidth;
+  const preferLeft = rawRightLeft + cardWidth > frameMaxX + 0.5;
+  const preferredSlot: XcomAnchorSlot = preferLeft ? "left" : "right";
+  const oppositeSlot: XcomAnchorSlot = preferLeft ? "right" : "left";
+  const rawPreferredLeft = preferLeft ? rawLeftLeft : rawRightLeft;
+  const rawOppositeLeft = preferLeft ? rawRightLeft : rawLeftLeft;
+  const rawMidTop = target.y - cardHeight * 0.5;
+
+  const prefClamped = clampPos(rawPreferredLeft, rawMidTop);
+  const prefRect = makeRect(prefClamped.left, prefClamped.top);
+  if (isCleanRect(prefRect)) {
+    return makeCleanResult(preferredSlot, prefClamped.left, prefClamped.top);
+  }
+
+  // Deterministic Phase 2: Try opposite lateral side (left <-> right)
+  const oppClamped = clampPos(rawOppositeLeft, rawMidTop);
+  const oppRect = makeRect(oppClamped.left, oppClamped.top);
+  if (isCleanRect(oppRect)) {
+    return makeCleanResult(oppositeSlot, oppClamped.left, oppClamped.top);
+  }
+
+  // Identify obstacles hit by the preferred/opposite lateral placement (e.g. BenchTourBar near top-center)
+  const hitObstacles = obstacles.filter(
+    (obs) => rectsOverlap(prefRect, obs) || rectsOverlap(oppRect, obs)
+  );
+  if (hitObstacles.length > 0) {
+    const tokenClearRight = target.x + R + 14;
+    const tokenClearLeft = target.x - R - 14 - cardWidth;
+    const slideLefts: Array<{ slot: XcomAnchorSlot; rawLeft: number }> =
+      preferLeft
+        ? [
+            { slot: "left", rawLeft: rawLeftLeft },
+            { slot: "left", rawLeft: tokenClearLeft },
+            { slot: "right", rawLeft: rawRightLeft },
+            { slot: "right", rawLeft: tokenClearRight },
+          ]
+        : [
+            { slot: "right", rawLeft: rawRightLeft },
+            { slot: "right", rawLeft: tokenClearRight },
+            { slot: "left", rawLeft: rawLeftLeft },
+            { slot: "left", rawLeft: tokenClearLeft },
+          ];
+
+    // Deterministic Phase 3: Slide below intersecting top obstacle (`top = obstacle.bottom + 10`)
+    const maxHitBottom = hitObstacles.reduce(
+      (acc, o) => Math.max(acc, o.bottom),
+      Number.NEGATIVE_INFINITY
+    );
+    const candidateSlideTops = [
+      maxHitBottom + 10,
+      ...hitObstacles.map((o) => o.bottom + 10),
+    ];
+    for (const slidTop of candidateSlideTops) {
+      if (slidTop + cardHeight > frameMaxY + 0.5) continue;
+      for (const entry of slideLefts) {
+        const c = clampPos(entry.rawLeft, slidTop);
+        if (isCleanRect(makeRect(c.left, c.top))) {
+          return makeCleanResult(entry.slot, c.left, c.top);
+        }
+      }
+    }
+
+    // Deterministic Phase 4: Wide-obstacle lateral escape fallback when vertical space below is tight
+    for (const obs of hitObstacles) {
+      const obsLeftEscape = obs.left - cardWidth - 10;
+      const obsRightEscape = obs.right + 10;
+      const distLeft = Math.abs(obsLeftEscape + cardWidth * 0.5 - target.x);
+      const distRight = Math.abs(obsRightEscape + cardWidth * 0.5 - target.x);
+      const orderedEscapes: Array<{ slot: XcomAnchorSlot; rawLeft: number }> =
+        distLeft <= distRight
+          ? [
+              { slot: "left", rawLeft: obsLeftEscape },
+              { slot: "right", rawLeft: obsRightEscape },
+            ]
+          : [
+              { slot: "right", rawLeft: obsRightEscape },
+              { slot: "left", rawLeft: obsLeftEscape },
+            ];
+      for (const esc of orderedEscapes) {
+        for (const tryTop of [prefClamped.top, frameMinY, maxAllowedTop]) {
+          const c = clampPos(esc.rawLeft, tryTop);
+          if (isCleanRect(makeRect(c.left, c.top))) {
+            return makeCleanResult(esc.slot, c.left, c.top);
+          }
+        }
+      }
+    }
+  }
+
+  // Phase 5: General radial / diagonal / corner non-occlusion fallback
   const diag = R * 0.74;
 
   const baseCandidates: Array<{
@@ -277,13 +583,15 @@ export function solveXcomHoverCardPosition(
       bottom: clamped.top + cardHeight,
     };
 
-    // If a candidate clips a HUD obstacle (e.g. #bottom-center-hud), also test shifted variants clear of that obstacle
+    // If a candidate clips a HUD obstacle (e.g. #bottom-center-hud or #bench-tour-bar), also test shifted variants clear of that obstacle
     for (const obs of obstacles) {
       if (!rectsOverlap(rect, obs)) continue;
-      pushCandidate(c.slot, clamped.left, obs.top - 8 - cardHeight, c.tier + 1);
-      pushCandidate(c.slot, clamped.left, obs.bottom + 8, c.tier + 1);
-      pushCandidate(c.slot, obs.left - 8 - cardWidth, clamped.top, c.tier + 1);
-      pushCandidate(c.slot, obs.right + 8, clamped.top, c.tier + 1);
+      pushCandidate(c.slot, clamped.left, obs.top - 10 - cardHeight, c.tier + 1);
+      pushCandidate(c.slot, clamped.left, obs.bottom + 10, c.tier + 1);
+      pushCandidate(c.slot, target.x + R + 14, obs.bottom + 10, c.tier + 1);
+      pushCandidate(c.slot, target.x - R - 14 - cardWidth, obs.bottom + 10, c.tier + 1);
+      pushCandidate(c.slot, obs.left - 10 - cardWidth, clamped.top, c.tier + 1);
+      pushCandidate(c.slot, obs.right + 10, clamped.top, c.tier + 1);
     }
 
     // If a candidate clips the attacker circle (e.g. tight melee), also test shifted variants clear of attacker
@@ -300,7 +608,7 @@ export function solveXcomHoverCardPosition(
   const cornerYs = [frameMinY];
   const bottomHudTop = obstacles.reduce((minT, o) => {
     if (o.bottom >= stageBounds.bottom - 24 && o.top > stageBounds.top + stageH * 0.4) {
-      return Math.min(minT, o.top - 8 - cardHeight);
+      return Math.min(minT, o.top - 10 - cardHeight);
     }
     return minT;
   }, maxAllowedTop);
@@ -890,50 +1198,7 @@ export class XcomHoverCard {
   }
 
   private collectHudObstacles(stageRect: DOMRect): ScreenRect[] {
-    const obstacles: ScreenRect[] = [];
-    const selectors = [
-      "#top-bar",
-      "#left-tactical-dock",
-      "#spawner-drawer",
-      "#right-sidebar",
-      "#inspector-sidebar",
-      "#bottom-center-hud",
-      "#top-center-hud",
-    ];
-    for (const sel of selectors) {
-      const el = document.querySelector<HTMLElement>(sel);
-      if (
-        !el ||
-        el.classList.contains("hidden") ||
-        el.classList.contains("collapsed")
-      ) {
-        continue;
-      }
-      const r = el.getBoundingClientRect();
-      if (!(r.width > 2 && r.height > 2)) continue;
-      // Guard against headless test DOM stubs that return identical full-viewport rects for every node
-      if (
-        r.width >= stageRect.width - 1 &&
-        r.height >= stageRect.height - 1
-      ) {
-        continue;
-      }
-      const localRect: ScreenRect = {
-        left: r.left - stageRect.left,
-        top: r.top - stageRect.top,
-        right: r.right - stageRect.left,
-        bottom: r.bottom - stageRect.top,
-      };
-      if (
-        localRect.right > 0 &&
-        localRect.left < stageRect.width &&
-        localRect.bottom > 0 &&
-        localRect.top < stageRect.height
-      ) {
-        obstacles.push(localRect);
-      }
-    }
-    return obstacles;
+    return collectVisibleHudObstacles(stageRect);
   }
 
   private applyFloatingPosition(pos: XcomHoverPositionInput | null): void {

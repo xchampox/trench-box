@@ -65,11 +65,18 @@ import {
 } from "./drawTerrain";
 import { drawMiniShieldPip } from "./drawUnits";
 import {
+  collectDeployedUnitScreenRects,
+  getFrameActiveUnitScreenRects,
   getFrameCalloutOccupiedRects,
+  getFrameDzGuideLabelRects,
   getFrameRingLabelRects,
   getFrameUnitScreenRects,
+  makeCenteredScreenRect,
+  placeDeploymentZonePill,
   placeRayMidpointCallout,
   placeTerrainElevationPill,
+  registerFrameDzGuideLabelRect,
+  screenRectsOverlap,
   type ScreenRect,
 } from "./labelDecollision";
 export * from "./labelDecollision";
@@ -301,6 +308,35 @@ export function drawDeploymentZonePills(
   const resolvedCenters = new Map<string, Point2D>();
   if (state.deploymentZones.length === 0) return resolvedCenters;
 
+  const activeUnitRects =
+    state === rc.store.getState()
+      ? getFrameActiveUnitScreenRects(rc)
+      : collectDeployedUnitScreenRects(rc, state, {
+          excludeOoA: true,
+          ringPadPx: 6,
+        });
+  const guideLabelRects = getFrameDzGuideLabelRects(rc);
+
+  const markerObstacleRects: ScreenRect[] = [];
+  for (const marker of state.scenarioMarkers) {
+    if (marker.carriedByUnitId && state.units[marker.carriedByUnitId]) continue;
+    const sp = rc.worldToScreen(marker.x, marker.y);
+    const radiusPx = Math.max(10, 0.58 * rc.pxPerInch) + 6;
+    markerObstacleRects.push(
+      makeCenteredScreenRect(sp.x, sp.y, radiusPx * 2, radiusPx * 2, {
+        kind: "marker",
+        id: marker.id,
+      })
+    );
+  }
+
+  const boardTopLeft = rc.worldToScreen(0, state.board.height);
+  const boardBottomRight = rc.worldToScreen(state.board.width, 0);
+  const boardLeftScreen = Math.min(boardTopLeft.x, boardBottomRight.x);
+  const boardRightScreen = Math.max(boardTopLeft.x, boardBottomRight.x);
+  const boardTopScreen = Math.min(boardTopLeft.y, boardBottomRight.y);
+  const boardBottomScreen = Math.max(boardTopLeft.y, boardBottomRight.y);
+
   ctx.save();
   ctx.font = "700 11px 'Segoe UI', system-ui, sans-serif";
   for (const dz of state.deploymentZones) {
@@ -316,12 +352,16 @@ export function drawDeploymentZonePills(
     );
     let minDzY = Number.POSITIVE_INFINITY;
     let maxDzY = Number.NEGATIVE_INFINITY;
+    let polyMinScreenX = Number.POSITIVE_INFINITY;
+    let polyMaxScreenX = Number.NEGATIVE_INFINITY;
     let polyMinScreenY = Number.POSITIVE_INFINITY;
     let polyMaxScreenY = Number.NEGATIVE_INFINITY;
     for (const pt of dz.points) {
       if (pt.y < minDzY) minDzY = pt.y;
       if (pt.y > maxDzY) maxDzY = pt.y;
       const sp = rc.worldToScreen(pt.x, pt.y);
+      if (sp.x < polyMinScreenX) polyMinScreenX = sp.x;
+      if (sp.x > polyMaxScreenX) polyMaxScreenX = sp.x;
       if (sp.y < polyMinScreenY) polyMinScreenY = sp.y;
       if (sp.y > polyMaxScreenY) polyMaxScreenY = sp.y;
     }
@@ -348,47 +388,103 @@ export function drawDeploymentZonePills(
       polyMaxScreenY >= 0 && polyMinScreenY <= rc.cssHeight;
     const clampScreenY = (sy: number): number =>
       dzVisibleVertically ? Math.max(minScreenY, Math.min(maxScreenY, sy)) : sy;
+
+    // Keep DZ pills strictly inside the DZ screen strip, never crossing `y = board.height` or `y = 0"`
+    // into board-edge ruler ticks / compass headers or past the inner DZ boundary line.
+    const rulerClearancePad = 4;
+    const lineClearancePad = 4;
+    const dzTopScreen = Math.max(polyMinScreenY, boardTopScreen);
+    const dzBottomScreen = Math.min(polyMaxScreenY, boardBottomScreen);
+    const rawBandMinY =
+      dzTopScreen + ph * 0.5 + (isSouth ? lineClearancePad : rulerClearancePad);
+    const rawBandMaxY =
+      dzBottomScreen - ph * 0.5 - (isSouth ? rulerClearancePad : lineClearancePad);
+
+    let bandMinY = dzVisibleVertically
+      ? Math.max(rawBandMinY, minScreenY)
+      : rawBandMinY;
+    let bandMaxY = dzVisibleVertically
+      ? Math.min(rawBandMaxY, maxScreenY)
+      : rawBandMaxY;
+    if (bandMinY > bandMaxY) {
+      const midY = clampScreenY((dzTopScreen + dzBottomScreen) * 0.5);
+      bandMinY = midY;
+      bandMaxY = midY;
+    }
+
+    const horizontalEdgePad = 12;
+    let bandMinX =
+      Math.max(boardLeftScreen, polyMinScreenX) + horizontalEdgePad + pw * 0.5;
+    let bandMaxX =
+      Math.min(boardRightScreen, polyMaxScreenX) - horizontalEdgePad - pw * 0.5;
+    if (bandMinX > bandMaxX) {
+      const midX = (polyMinScreenX + polyMaxScreenX) * 0.5;
+      bandMinX = midX;
+      bandMaxX = midX;
+    }
+
     const sc: Point2D = {
-      x: rawSc.x,
-      y: clampScreenY(rawSc.y),
+      x: Math.max(bandMinX, Math.min(bandMaxX, rawSc.x)),
+      y: Math.max(bandMinY, Math.min(bandMaxY, clampScreenY(rawSc.y))),
     };
 
-    const placedRaw =
-      placeNonOverlappingXRayBadge({
-        cx: sc.x,
-        cy: sc.y,
-        width: pw,
-        height: ph,
-        text: pillLabelText,
-        placedBoxes: frameBadgeBoxes,
-        tangentDir: { x: 1, y: 0 },
-        normalDir: { x: 0, y: isSouth ? -1 : 1 },
-        edgeLenPx: Math.max(180, state.board.width * rc.pxPerInch * 0.45),
-        isValidCandidate: (cand) => {
-          if (
-            dzVisibleVertically &&
-            (cand.y < minScreenY - 1e-3 || cand.y > maxScreenY + 1e-3)
-          ) {
-            return false;
-          }
-          const wPt = rc.screenToWorld(cand.x, cand.y);
-          if (
-            !pointInPolygon(wPt, dz.points) &&
-            distanceToPolygonEdges(wPt, dz.points) > 0.55
-          ) {
-            return false;
-          }
-          for (const piece of state.terrain) {
-            if (piece.points.length < 3) continue;
-            if (pointInPolygon(wPt, piece.points)) return false;
-          }
-          return true;
-        },
-      }) ?? sc;
+    const occupiedRects: ScreenRect[] = [
+      ...activeUnitRects,
+      ...markerObstacleRects,
+      ...guideLabelRects,
+      ...frameBadgeBoxes.map((b) => ({
+        minX: b.minX,
+        maxX: b.maxX,
+        minY: b.minY,
+        maxY: b.maxY,
+        kind: "badge" as const,
+        text: b.text,
+      })),
+    ];
+
+    const isInDzPolygon = (cand: Point2D): boolean => {
+      const wPt = rc.screenToWorld(cand.x, cand.y);
+      return (
+        pointInPolygon(wPt, dz.points) ||
+        distanceToPolygonEdges(wPt, dz.points) <= 0.55
+      );
+    };
+
+    const placedRes = placeDeploymentZonePill({
+      anchor: sc,
+      width: pw,
+      height: ph,
+      side: dz.side,
+      bandMinY,
+      bandMaxY,
+      bandMinX,
+      bandMaxX,
+      occupiedRects,
+      gapPx: 4,
+      isInDzPolygon,
+      isValidCandidate: (cand) => {
+        if (!isInDzPolygon(cand)) return false;
+        const wPt = rc.screenToWorld(cand.x, cand.y);
+        for (const piece of state.terrain) {
+          if (piece.points.length < 3) continue;
+          if (pointInPolygon(wPt, piece.points)) return false;
+        }
+        return true;
+      },
+      meta: { kind: "dz_pill", id: dz.id, text: pillLabelText },
+    });
+
+    frameBadgeBoxes.push({
+      minX: placedRes.rect.minX,
+      maxX: placedRes.rect.maxX,
+      minY: placedRes.rect.minY,
+      maxY: placedRes.rect.maxY,
+      text: pillLabelText,
+    });
 
     const placed: Point2D = {
-      x: placedRaw.x,
-      y: clampScreenY(placedRaw.y),
+      x: placedRes.x,
+      y: placedRes.y,
     };
 
     resolvedCenters.set(dz.id, placed);
@@ -2550,6 +2646,7 @@ export function drawScenarioOverlayUnderlay(rc: CanvasRenderContext,
   ctx.save();
 
   // 1. Deployment +6" Infiltrator Guide Lines
+  const activeUnitRects = getFrameActiveUnitScreenRects(rc);
   for (const line of overlay.guideLines) {
     const a = rc.worldToScreen(line.p1.x, line.p1.y);
     const b = rc.worldToScreen(line.p2.x, line.p2.y);
@@ -2568,12 +2665,39 @@ export function drawScenarioOverlayUnderlay(rc: CanvasRenderContext,
     ctx.stroke();
     ctx.setLineDash([]);
 
-    const midX = (a.x + b.x) * 0.5;
+    const defaultMidX = (a.x + b.x) * 0.5;
     const midY = (a.y + b.y) * 0.5 + (isSouth ? -10 : 10);
     ctx.font = "700 10px 'Segoe UI', system-ui, sans-serif";
     const tw = ctx.measureText(line.label).width;
     const pw = tw + 14;
     const ph = 16;
+
+    const lineMinX = Math.min(a.x, b.x) + pw * 0.5 + 12;
+    const lineMaxX = Math.max(a.x, b.x) - pw * 0.5 - 12;
+    const clampGuideX = (x: number): number =>
+      lineMinX <= lineMaxX ? Math.max(lineMinX, Math.min(lineMaxX, x)) : defaultMidX;
+
+    let midX = clampGuideX(defaultMidX);
+    for (const dx of [0, -70, 70, -140, 140, -210, 210, -280, 280]) {
+      const candX = clampGuideX(defaultMidX + dx);
+      const candRect = makeCenteredScreenRect(candX, midY, pw, ph, {
+        kind: "dz_guide",
+        text: line.label,
+      });
+      if (!activeUnitRects.some((u) => screenRectsOverlap(candRect, u, 4))) {
+        midX = candX;
+        break;
+      }
+    }
+
+    registerFrameDzGuideLabelRect(
+      rc,
+      makeCenteredScreenRect(midX, midY, pw, ph, {
+        kind: "dz_guide",
+        text: line.label,
+      })
+    );
+
     roundRectPath(ctx, midX - pw * 0.5, midY - ph * 0.5, pw, ph, 4);
     ctx.fillStyle = "rgba(12, 15, 19, 0.86)";
     ctx.fill();

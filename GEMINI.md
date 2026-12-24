@@ -1,10 +1,10 @@
-# GEMINI.md -- Trench Box Workspace Guide (`M6A–M6F`)
+# GEMINI.md -- Trench Box Workspace Guide (`M6A–M6G`)
 
 ## 1. Three-Layer Architecture & Frozen `src/engine/`
 - **Stack:** Standalone local tabletop sandbox built with **Vite + TypeScript + HTML5 `<canvas>` + plain CSS** (no React/Vue/Tailwind/Three.js, no external backend).
 - **Frozen `src/engine/` Boundary (`v0.1` / `v0.1.1`):**
   1. `src/engine/` -- 100% rules-agnostic 2.5D physics, geometry (`1" = 25.4mm`, Y-flipped `y=0` South bottom, base-edge gaps, vertical `z` + `silhouetteHeight`), centralized `MatchState` store (`src/engine/state.ts`), 50-step Undo/Redo, LoS slice, and dice math. Zero faction, Sin, or Infection IDs in `src/engine/`.
-  2. `src/engine/canvas/*` -- Limited strictly to stateless visual presentation (`isUnitStandingOnTopSurface` in `drawUnits.ts`, `labelDecollision.ts`, rings, sightlines, and pills).
+  2. `src/engine/canvas/*` -- Limited strictly to stateless visual presentation (`isUnitStandingOnTopSurface` in `drawUnits.ts`, `labelDecollision.ts` including active unit-footprint obstacle seeding for Deployment Zone canvas pills, rings, sightlines, and pills).
   3. `src/rulesets/v1_0/` -- Trench Crusade **v1.1** data (`catalog.json`, `constants.json`), combat/activation/loadout/scenario rules, tactical bot planner, and procedural `mapGen`.
   4. `src/ui/` + `src/importers/` + `src/main.ts` -- Tabletop toolbar, HUD/inspector, help overlays, and Trench Companion JSON importer.
 - **100% Blank Sandbox Boot:** Bare `/` and `createInitialState()` must always boot empty (`0` units, `0` terrain, `matchConfig == null`) unless `?demo=1` or `?bench=` is explicitly set — even with dev fixtures present under `tests/fixtures/warbands/`.
@@ -24,7 +24,7 @@
   - `src/ui/welcomeOverlay.ts` (`WelcomeOverlay` launchpad + sub-768px banner; bare `/` stays 100% empty until launched).
   - `src/ui/contextualHelpOverlay.ts` (`ContextualHelpOverlay`, global `F1` live-DOM Zone Overview + `ⓘ` Control Inspect overlay with zero click-through and safe headless Node guards).
   - `src/ui/quickStartGuideModal.ts` (`QuickStartGuideModal`, global `?` 4-tab Starter Guide & 2.5D Map Legend). `F1` and `?` never stack.
-- **Tactical HUD Seams:** Locked two-row `TopBar` (`src/ui/topBar.ts`) + stay-open `🐛 Report Bug` popover (`buildGitHubBugIssuePayload` in `src/ui/bugReport.ts`), symmetric window-shade sidebars + `<= 1600px` `125%` DPI laptop mode, `combatModifierChips.ts` (`🎯 HIT` / `🩸 INJURY` split + itemized flat modifier pills), `bottomHudClearance.ts`, `evaluateLastBotActionLifecycle`, and explicit `✦ Blessing (+1D)` / `🩸 Blood (-1D)` stunt/Dash/action labels.
+- **Tactical HUD Seams:** Locked two-row `TopBar` (`src/ui/topBar.ts`) + stay-open `🐛 Report Bug` popover (`buildGitHubBugIssuePayload` in `src/ui/bugReport.ts`), symmetric window-shade sidebars + `<= 1600px` `125%` DPI laptop mode, `XcomHoverCard` (`src/ui/xcomHoverCard.ts`) top-center `BenchTourBar` obstacle avoidance, `combatModifierChips.ts` (`🎯 HIT` / `🩸 INJURY` split + itemized flat modifier pills), `bottomHudClearance.ts`, `evaluateLastBotActionLifecycle`, and explicit `✦ Blessing (+1D)` / `🩸 Blood (-1D)` stunt/Dash/action labels.
 
 ## 4. Local v1.1 Rules Lookup (`references/INDEX.md`)
 - **Source of Truth:** Local PDFs in `.gitignore`d `references/` are extracted by `npm.cmd run rules:extract` (`scripts/extract-local-rules.mjs`) into concise `[Page N]` Markdown slices and `_full-pages.txt` under `references/extracted/`.

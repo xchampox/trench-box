@@ -9,7 +9,10 @@ export type ScreenRectKind =
   | "terrain_aperture"
   | "ring_label"
   | "callout"
-  | "badge";
+  | "badge"
+  | "dz_pill"
+  | "dz_guide"
+  | "marker";
 
 export interface ScreenRect {
   minX: number;
@@ -24,7 +27,9 @@ export interface ScreenRect {
 export const DIMMED_COLLISION_PILL_ALPHA = 0.22;
 
 const frameUnitRectsCache = new WeakMap<CanvasRenderContext, ScreenRect[]>();
+const frameActiveUnitRectsCache = new WeakMap<CanvasRenderContext, ScreenRect[]>();
 const frameRingLabelRectsCache = new WeakMap<CanvasRenderContext, ScreenRect[]>();
+const frameDzGuideLabelRectsCache = new WeakMap<CanvasRenderContext, ScreenRect[]>();
 
 export function getFrameUnitScreenRects(
   rc: CanvasRenderContext
@@ -33,6 +38,20 @@ export function getFrameUnitScreenRects(
   if (!cached) {
     cached = collectDeployedUnitScreenRects(rc, rc.store.getState());
     frameUnitRectsCache.set(rc, cached);
+  }
+  return cached;
+}
+
+export function getFrameActiveUnitScreenRects(
+  rc: CanvasRenderContext
+): readonly ScreenRect[] {
+  let cached = frameActiveUnitRectsCache.get(rc);
+  if (!cached) {
+    cached = collectDeployedUnitScreenRects(rc, rc.store.getState(), {
+      excludeOoA: true,
+      ringPadPx: 6,
+    });
+    frameActiveUnitRectsCache.set(rc, cached);
   }
   return cached;
 }
@@ -53,6 +72,24 @@ export function getFrameRingLabelRects(
   rc: CanvasRenderContext
 ): readonly ScreenRect[] {
   return frameRingLabelRectsCache.get(rc) ?? [];
+}
+
+export function registerFrameDzGuideLabelRect(
+  rc: CanvasRenderContext,
+  rect: ScreenRect
+): void {
+  let list = frameDzGuideLabelRectsCache.get(rc);
+  if (!list) {
+    list = [];
+    frameDzGuideLabelRectsCache.set(rc, list);
+  }
+  list.push(rect);
+}
+
+export function getFrameDzGuideLabelRects(
+  rc: CanvasRenderContext
+): readonly ScreenRect[] {
+  return frameDzGuideLabelRectsCache.get(rc) ?? [];
 }
 
 export function getFrameCalloutOccupiedRects(
@@ -152,45 +189,85 @@ export function distanceToScreenPolygonEdges(
   return best;
 }
 
+export interface CollectUnitScreenRectsOptions {
+  /** Exclude Out-of-Action units (e.g. for Deployment Zone pill de-collision). Default `false`. */
+  excludeOoA?: boolean;
+  /** Extra padding around base disc radii for selection/activation rings in CSS px. Default `6`. */
+  ringPadPx?: number;
+}
+
 /**
- * Collects top-priority screen-space bounding boxes for EVERY deployed unit
- * (base disc, `[CODE]` label, status/counter chips, carried marker tether, and OoA markers)
- * in deterministic roster order so terrain elevation/ramp pills and callouts never occlude them.
+ * Collects top-priority screen-space bounding boxes for deployed units
+ * (base disc + selection/activation ring pad, `[CODE]` label, status/counter chips,
+ * carried marker tether, and optionally OoA markers) in deterministic roster order
+ * so terrain elevation/ramp pills, Deployment Zone pills, and callouts never occlude them.
  */
 export function collectDeployedUnitScreenRects(
   rc: CanvasRenderContext,
-  state: MatchState
+  state: MatchState,
+  opts?: CollectUnitScreenRectsOptions
 ): ScreenRect[] {
   const ruleset = rc.store.getRuleset();
+  const excludeOoA = Boolean(opts?.excludeOoA);
+  const ringPadPx = Math.max(0, opts?.ringPadPx ?? 6);
   const rects: ScreenRect[] = [];
 
   for (const sideKey of ["south", "north"] as const) {
     for (const profile of state.rosters[sideKey].profiles) {
       const u = state.units[profile.id];
       if (!u) continue;
+      const isOoA = u.flags.includes("ooa");
+      if (excludeOoA && isOoA) continue;
       const sp = rc.worldToScreen(u.x, u.y);
       const { rx, ry } = getBaseRadiiInches(profile.base);
       const rxPx = Math.max(5, rx * rc.pxPerInch);
       const ryPx = Math.max(5, ry * rc.pxPerInch);
-      const isOoA = u.flags.includes("ooa");
       const isDown =
         !isOoA &&
         (u.flags.includes("down") ||
           ruleset.statusFlags.some((f) => f.halvesHeight && u.flags.includes(f.id)));
+      const hasExtraFlags =
+        !isOoA &&
+        u.flags.some((fid) => {
+          if (fid === "ooa" || fid === "activated" || fid === "down") return false;
+          const def = ruleset.statusFlags.find((f) => f.id === fid);
+          return !def?.halvesHeight;
+        });
       const hasMarkers =
         !isOoA && ruleset.markerTypes.some((def) => (u.markers[def.id] ?? 0) > 0);
       const hasCarriedMarker = state.scenarioMarkers.some(
         (m) => m.carriedByUnitId === profile.id
       );
 
-      const sidePadLeft = hasCarriedMarker ? 34 : hasMarkers ? 8 : 5;
-      const sidePadRight = hasMarkers ? 8 : 5;
-      const topPad = hasMarkers ? 22 : isOoA ? 6 : 8;
-      const bottomPad = isDown ? 18 : 6;
+      const codeHalfW = Math.max(
+        rxPx + ringPadPx,
+        (profile.code.length * 6.2 + 8) * 0.5
+      );
+      const badgeHalfW = isDown ? 26 : hasMarkers ? 22 : 0;
+      const halfLeft = Math.max(
+        codeHalfW,
+        badgeHalfW,
+        rxPx + (hasCarriedMarker ? 34 : hasMarkers ? Math.max(8, ringPadPx) : ringPadPx)
+      );
+      const halfRight = Math.max(
+        codeHalfW,
+        badgeHalfW,
+        rxPx + (hasMarkers ? Math.max(8, ringPadPx) : ringPadPx)
+      );
+      const topPad = hasMarkers
+        ? 24
+        : isOoA
+        ? Math.max(6, ringPadPx)
+        : Math.max(8, ringPadPx + 2);
+      const bottomPad = isDown
+        ? 20
+        : hasExtraFlags
+        ? 16
+        : Math.max(6, ringPadPx);
 
       rects.push({
-        minX: sp.x - rxPx - sidePadLeft,
-        maxX: sp.x + rxPx + sidePadRight,
+        minX: sp.x - halfLeft,
+        maxX: sp.x + halfRight,
         minY: sp.y - ryPx - topPad,
         maxY: sp.y + ryPx + bottomPad,
         kind: "unit",
@@ -753,5 +830,246 @@ export function placeRayMidpointCallout(
     }),
     nudged: !chosen.isDefault,
     needsLeader: !chosen.isDefault && distFromAnchor > leaderThresholdPx,
+  };
+}
+
+export interface DeploymentZonePillPlacementInput {
+  anchor: Point2D;
+  width: number;
+  height: number;
+  side: "south" | "north";
+  /** Inclusive screen-space min/max center Y keeping the pill strictly inside the DZ strip and clear of board-edge rulers. */
+  bandMinY: number;
+  bandMaxY: number;
+  /** Inclusive screen-space min/max center X keeping the pill clamped inside `[boardLeft + 12, boardRight - 12]`. */
+  bandMinX: number;
+  bandMaxX: number;
+  occupiedRects: readonly ScreenRect[];
+  gapPx?: number;
+  /** Strict validity check (inside DZ polygon and clear of terrain polygons). */
+  isValidCandidate?: (cand: Point2D) => boolean;
+  /** Relaxed validity check (inside DZ polygon only, used when terrain spans the entire DZ). */
+  isInDzPolygon?: (cand: Point2D) => boolean;
+  meta?: { kind?: ScreenRectKind; id?: string; text?: string };
+}
+
+export interface DeploymentZonePillPlacementResult {
+  x: number;
+  y: number;
+  rect: ScreenRect;
+  nudged: boolean;
+  collidedFallback: boolean;
+}
+
+/**
+ * Stateless per-frame de-collision solver for Deployment Zone canvas pills
+ * (`North Deployment (6")`, `South Deployment (6")`, etc.):
+ * - Preserves the centered default anchor (`0` shift) whenever unobstructed.
+ * - When obstructed by deployed active unit footprints, objective markers, or terrain pills,
+ *   evaluates deterministic lateral slides (`[0, ±70, ±140, ±210, ±280, ...]`) paired with
+ *   clean inner/outer vertical offsets strictly inside `[bandMinY, bandMaxY]` so the pill
+ *   never crosses `y = 36"` / `y = 0"` into board-edge rulers or past the DZ boundary line.
+ */
+export function placeDeploymentZonePill(
+  input: DeploymentZonePillPlacementInput
+): DeploymentZonePillPlacementResult {
+  const {
+    anchor,
+    width,
+    height,
+    side,
+    occupiedRects,
+    isValidCandidate,
+    isInDzPolygon,
+    meta,
+  } = input;
+  const gapPx = input.gapPx ?? 4;
+
+  const minX = Math.min(input.bandMinX, input.bandMaxX);
+  const maxX = Math.max(input.bandMinX, input.bandMaxX);
+  const minY = Math.min(input.bandMinY, input.bandMaxY);
+  const maxY = Math.max(input.bandMinY, input.bandMaxY);
+
+  const clampX = (x: number): number => Math.max(minX, Math.min(maxX, x));
+  const clampY = (y: number): number => Math.max(minY, Math.min(maxY, y));
+
+  const defaultX = clampX(anchor.x);
+  const defaultY = clampY(anchor.y);
+  const defaultPt: Point2D = { x: defaultX, y: defaultY };
+
+  const computeOverlapPenalty = (cx: number, cy: number): number => {
+    const rect = makeCenteredScreenRect(cx, cy, width, height, meta);
+    let penalty = 0;
+    for (const r of occupiedRects) {
+      const area = screenRectOverlapArea(rect, r, gapPx);
+      if (area > 0) {
+        penalty += r.kind === "unit" ? area * 4 : area;
+      }
+    }
+    return penalty;
+  };
+
+  // 1. Preserve default centered position with 0 shift when unobstructed
+  if (
+    (!isValidCandidate || isValidCandidate(defaultPt)) &&
+    computeOverlapPenalty(defaultPt.x, defaultPt.y) <= 0
+  ) {
+    return {
+      x: defaultPt.x,
+      y: defaultPt.y,
+      rect: makeCenteredScreenRect(defaultPt.x, defaultPt.y, width, height, {
+        kind: "dz_pill",
+        ...meta,
+      }),
+      nudged: false,
+      collidedFallback: false,
+    };
+  }
+
+  // 2. Build deterministic candidate grid strictly inside the DZ screen band
+  const xOffsets = [
+    0, -70, 70, -105, 105, -140, 140, -175, 175, -210, 210, -245, 245, -280,
+    280, -350, 350, -420, 420,
+  ];
+  const candXs: number[] = [];
+  const pushUnique = (arr: number[], v: number): void => {
+    if (arr.every((existing) => Math.abs(existing - v) > 0.5)) {
+      arr.push(v);
+    }
+  };
+  for (const dx of xOffsets) {
+    pushUnique(candXs, clampX(defaultX + dx));
+  }
+  pushUnique(candXs, minX);
+  pushUnique(candXs, maxX);
+
+  const inwardDir = side === "north" ? 1 : -1;
+  const stepY = Math.ceil(height + gapPx + 4);
+  const outerEdgeY = side === "north" ? minY : maxY;
+  const innerEdgeY = side === "north" ? maxY : minY;
+  const midBandY = (minY + maxY) * 0.5;
+
+  const candYs: number[] = [];
+  for (const rawY of [
+    defaultY,
+    clampY(defaultY + inwardDir * stepY),
+    midBandY,
+    clampY(defaultY + inwardDir * stepY * 2),
+    innerEdgeY,
+    outerEdgeY,
+  ]) {
+    pushUnique(candYs, clampY(rawY));
+  }
+
+  const candidates: Point2D[] = [];
+  for (const cy of candYs) {
+    for (const cx of candXs) {
+      candidates.push({ x: cx, y: cy });
+    }
+  }
+
+  const pickBest = (
+    predicate?: (pt: Point2D) => boolean
+  ): { pt: Point2D; penalty: number } | null => {
+    let bestCleanPt: Point2D | null = null;
+    let bestCleanDist = Number.POSITIVE_INFINITY;
+    let bestFallbackPt: Point2D | null = null;
+    let bestFallbackPenalty = Number.POSITIVE_INFINITY;
+    let bestFallbackDist = Number.POSITIVE_INFINITY;
+
+    for (const cand of candidates) {
+      if (predicate && !predicate(cand)) continue;
+      const penalty = computeOverlapPenalty(cand.x, cand.y);
+      const dist = Math.hypot(cand.x - defaultX, cand.y - defaultY);
+      if (penalty <= 0) {
+        if (dist < bestCleanDist - 0.5) {
+          bestCleanDist = dist;
+          bestCleanPt = cand;
+        }
+      } else if (!bestCleanPt) {
+        if (
+          penalty < bestFallbackPenalty - 1e-3 ||
+          (Math.abs(penalty - bestFallbackPenalty) <= 1e-3 &&
+            dist < bestFallbackDist - 0.5)
+        ) {
+          bestFallbackPenalty = penalty;
+          bestFallbackDist = dist;
+          bestFallbackPt = cand;
+        }
+      }
+    }
+
+    if (bestCleanPt) return { pt: bestCleanPt, penalty: 0 };
+    if (bestFallbackPt) return { pt: bestFallbackPt, penalty: bestFallbackPenalty };
+    return null;
+  };
+
+  // Prefer strictly valid (in DZ + clear of terrain) 0-overlap slots first
+  const strictPick = pickBest(isValidCandidate);
+  if (strictPick && strictPick.penalty <= 0) {
+    return {
+      x: strictPick.pt.x,
+      y: strictPick.pt.y,
+      rect: makeCenteredScreenRect(strictPick.pt.x, strictPick.pt.y, width, height, {
+        kind: "dz_pill",
+        ...meta,
+      }),
+      nudged:
+        Math.hypot(strictPick.pt.x - defaultX, strictPick.pt.y - defaultY) > 0.5,
+      collidedFallback: false,
+    };
+  }
+
+  // If terrain covers the strip, try relaxed DZ-only polygon predicate for a 0-overlap slot against units
+  if (isInDzPolygon) {
+    const relaxedPick = pickBest(isInDzPolygon);
+    if (relaxedPick && relaxedPick.penalty <= 0) {
+      return {
+        x: relaxedPick.pt.x,
+        y: relaxedPick.pt.y,
+        rect: makeCenteredScreenRect(
+          relaxedPick.pt.x,
+          relaxedPick.pt.y,
+          width,
+          height,
+          { kind: "dz_pill", ...meta }
+        ),
+        nudged:
+          Math.hypot(relaxedPick.pt.x - defaultX, relaxedPick.pt.y - defaultY) >
+          0.5,
+        collidedFallback: false,
+      };
+    }
+    if (relaxedPick && (!strictPick || relaxedPick.penalty < strictPick.penalty)) {
+      return {
+        x: relaxedPick.pt.x,
+        y: relaxedPick.pt.y,
+        rect: makeCenteredScreenRect(
+          relaxedPick.pt.x,
+          relaxedPick.pt.y,
+          width,
+          height,
+          { kind: "dz_pill", ...meta }
+        ),
+        nudged:
+          Math.hypot(relaxedPick.pt.x - defaultX, relaxedPick.pt.y - defaultY) >
+          0.5,
+        collidedFallback: true,
+      };
+    }
+  }
+
+  const chosen = strictPick ?? pickBest();
+  const pt = chosen ? chosen.pt : defaultPt;
+  const collided = chosen ? chosen.penalty > 0 : computeOverlapPenalty(pt.x, pt.y) > 0;
+  return {
+    x: pt.x,
+    y: pt.y,
+    rect: makeCenteredScreenRect(pt.x, pt.y, width, height, {
+      kind: "dz_pill",
+      ...meta,
+    }),
+    nudged: Math.hypot(pt.x - defaultX, pt.y - defaultY) > 0.5,
+    collidedFallback: collided,
   };
 }
