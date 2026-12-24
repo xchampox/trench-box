@@ -205,9 +205,28 @@
   flex-direction: row;
   flex-wrap: wrap;
   align-items: center;
-  column-gap: 10px;
+  column-gap: 4px;
   row-gap: 3px;
   width: 100%;
+}
+
+.combat-panel.is-bottom-bar .xcom-mod-rows.is-bar .xcom-mod-vsep {
+  width: 1px;
+  height: 18px;
+  background: rgba(255, 255, 255, 0.18);
+  margin-inline: 6px;
+  flex-shrink: 0;
+}
+
+.is-infection-stepper .cbt-bar-lbl,
+.is-infection-stepper .marker-step-lbl,
+.is-infection-stepper > span {
+  color: #86efac;
+}
+
+.is-infection-stepper .cbt-stepper-input,
+.is-infection-stepper.assist-marker-stepper {
+  border-color: rgba(74, 222, 128, 0.36);
 }
 
 .combat-panel.is-bottom-bar .xcom-mod-rows.is-bar .xcom-mod-row {

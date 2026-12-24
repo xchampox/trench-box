@@ -34,11 +34,12 @@ import {
   extractUnitCombatActions,
   extractUnitSpecialActions,
   filterCombatActionsForMenuGroup,
+  formatBloodbathMixLabel,
   getBlackGrailBloodbathDiscount,
   getEligibleSinDonors,
   getEngagedOpposingUnits,
   getLockedTenderiserMaulState,
-  getOpponentSpendableSuccessRollMax,
+  getOpponentSpendableSuccessRollPools,
   getPendingRetreatFreeStrike,
   getPendingSpecialChoice,
   getTargetInjuryMarkerPool,
@@ -48,6 +49,7 @@ import {
   selectBestFreeStrikeAction,
   sideHasOverindulgence,
   sinAllocationMapToDeductions,
+  unitBlocksOpponentBloodSpendOnAttack,
   unitHasUnholyTrinket,
   type AffectedTargetInjuryPreview,
   type CombatAttackToggles,
@@ -350,6 +352,7 @@ export class CombatPanel {
   private specialActionTargetId: string | null = null;
   private specialActionBlessSpent = 0;
   private specialActionBloodSpent = 0;
+  private specialActionInfectionSpent = 0;
   private specialActionManualMod = 0;
   private specialActionManualDiceText = "";
   private specialActionManualInjText = "";
@@ -361,8 +364,10 @@ export class CombatPanel {
   private retreatFsKey = "";
   private retreatFsStrikerBless = 0;
   private retreatFsStrikerBlood = 0;
+  private retreatFsStrikerInfect = 0;
   private retreatFsManualActD = 0;
   private retreatFsTargetBlood = 0;
+  private retreatFsTargetInfect = 0;
   private retreatFsTargetBless = 0;
   private retreatFsUseBloodbath = false;
   private retreatFsManualInjD = 0;
@@ -492,8 +497,10 @@ export class CombatPanel {
   private resetRetreatFsModifiers(): void {
     this.retreatFsStrikerBless = 0;
     this.retreatFsStrikerBlood = 0;
+    this.retreatFsStrikerInfect = 0;
     this.retreatFsManualActD = 0;
     this.retreatFsTargetBlood = 0;
+    this.retreatFsTargetInfect = 0;
     this.retreatFsTargetBless = 0;
     this.retreatFsUseBloodbath = false;
     this.retreatFsManualInjD = 0;
@@ -512,6 +519,7 @@ export class CombatPanel {
     this.showManualDiceInputs = false;
     this.specialActionBlessSpent = 0;
     this.specialActionBloodSpent = 0;
+    this.specialActionInfectionSpent = 0;
     this.specialActionManualMod = 0;
     this.specialActionManualDiceText = "";
     this.specialActionManualInjText = "";
@@ -571,6 +579,7 @@ export class CombatPanel {
     this.specialActionTargetId = chosen.legalTargets[0]?.unitId ?? null;
     this.specialActionBlessSpent = 0;
     this.specialActionBloodSpent = 0;
+    this.specialActionInfectionSpent = 0;
     this.specialActionManualMod = 0;
     this.specialActionManualDiceText = "";
     this.specialActionManualInjText = "";
@@ -578,17 +587,20 @@ export class CombatPanel {
     this.specialActionShowManual = false;
     this.specialActionUseUnholyTrinket = false;
 
-    if (chosen.dispatchKind === "combat_torture") {
+    if (chosen.dispatchKind === "combat_torture" || chosen.dispatchKind === "combat_trample") {
       const combatActs = extractUnitCombatActions(state, ruleset, attackerId, {
         ignoreActivationLocks: state.activeActivation?.unitId !== attackerId,
       });
-      const tortureAct = combatActs.find((a) => a.actionMode === "torture");
-      if (tortureAct) {
+      const combatSpecialAct =
+        chosen.dispatchKind === "combat_torture"
+          ? combatActs.find((a) => a.actionMode === "torture")
+          : combatActs.find((a) => a.isTrampleAction);
+      if (combatSpecialAct) {
         this.resetTogglesForNewAction();
         this.store.setCombatTargeting({
           attackerId,
-          actionMode: "torture",
-          actionKey: tortureAct.actionKey,
+          actionMode: combatSpecialAct.actionMode,
+          actionKey: combatSpecialAct.actionKey,
           menuGroup: "all",
           isOffHand: false,
           groundTargetMode: false,
@@ -732,7 +744,7 @@ export class CombatPanel {
       if (!actionKey) return false;
       const opened = this.openSpecialActionsForUnit(opts.actorId, actionKey);
       if (!opened) return false;
-      if (actionKey === "torture") {
+      if (actionKey === "torture" || actionKey === "trample") {
         const ct = this.store.getCombatTargeting();
         if (ct && opts.targetId) {
           this.store.setCombatTargeting({
@@ -992,11 +1004,33 @@ export class CombatPanel {
       state.rosters.north.profiles.find((p) => p.id === uid);
     const atkProf = findProf(ct.attackerId);
     const atkState = state.units[ct.attackerId];
+    const activeAction = this.getActiveActionOption(ct);
     if (atkState) {
       const maxAtkBless = atkState.markers.blessing ?? 0;
-      const maxAtkBlood = atkProf
-        ? getOpponentSpendableSuccessRollMax(atkProf, atkState, ruleset.catalog)
-        : atkState.markers.blood ?? 0;
+      const isBloodBlocked =
+        Boolean(atkProf && activeAction) &&
+        unitBlocksOpponentBloodSpendOnAttack(atkProf!, ruleset.catalog, {
+          isRangedAttack: activeAction!.isRangedAttack,
+          isMeleeAttack: activeAction!.isMeleeAttack,
+          actionMode: activeAction!.actionMode,
+        });
+      const atkPools = atkProf
+        ? getOpponentSpendableSuccessRollPools({
+            state,
+            profile: atkProf,
+            uState: atkState,
+            catalog: ruleset.catalog,
+            isMeleeAttack: Boolean(activeAction?.isMeleeAttack),
+            isBloodBlocked,
+          })
+        : {
+            rawBlood: atkState.markers.blood ?? 0,
+            rawInfection: atkState.markers.infection ?? 0,
+            bloodMax: atkState.markers.blood ?? 0,
+            infectionMax: atkState.markers.infection ?? 0,
+            bloodBlockedReason: null,
+            infectionBlockedReason: null,
+          };
       if ((this.toggles.attackerBlessingSpent ?? 0) > maxAtkBless) {
         this.toggles.attackerBlessingSpent = maxAtkBless;
       }
@@ -1008,9 +1042,16 @@ export class CombatPanel {
       this.toggles.attackerBloodSpentByOpponent =
         clampOverindulgenceEnemyBloodSpend(
           this.toggles.attackerBloodSpentByOpponent ?? 0,
-          maxAtkBlood,
+          atkPools.bloodMax,
           oppOverindulgence
         );
+      this.toggles.attackerInfectionSpentByOpponent = Math.max(
+        0,
+        Math.min(
+          atkPools.infectionMax,
+          Math.round(this.toggles.attackerInfectionSpentByOpponent ?? 0)
+        )
+      );
     }
 
     if (targetUnitId) {
@@ -1033,16 +1074,18 @@ export class CombatPanel {
             )
           : {
               bloodbathAvailable: (tgtState.markers.blood ?? 0) >= bbCost,
-              maxExtraDice: Math.max(
+              maxExtraBloodDice: Math.max(
                 0,
                 (tgtState.markers.blood ?? 0) -
                   (this.toggles.useBloodbath ? bbCost : 0)
               ),
+              maxExtraInfectionDice: 0,
             };
         if (this.toggles.useBloodbath && !pool.bloodbathAvailable) {
           this.toggles.useBloodbath = false;
         }
-        const maxExtraBlood = pool.maxExtraDice;
+        const maxExtraBlood = pool.maxExtraBloodDice;
+        const maxExtraInfect = pool.maxExtraInfectionDice;
         const atkOverindulgence =
           Boolean(atkProf && tgtProf && tgtProf.side !== atkProf.side) &&
           sideHasOverindulgence(state, ruleset.catalog, atkProf!.side, atkProf);
@@ -1055,6 +1098,13 @@ export class CombatPanel {
         } else if ((this.toggles.extraBloodDiceSpent ?? 0) > maxExtraBlood) {
           this.toggles.extraBloodDiceSpent = maxExtraBlood;
         }
+        this.toggles.extraInfectionDiceSpent = Math.max(
+          0,
+          Math.min(
+            maxExtraInfect,
+            Math.round(this.toggles.extraInfectionDiceSpent ?? 0)
+          )
+        );
         if ((this.toggles.targetBlessingSpent ?? 0) > tgtBless) {
           this.toggles.targetBlessingSpent = tgtBless;
         }
@@ -1096,9 +1146,12 @@ export class CombatPanel {
     const toggles: CombatAttackToggles = {
       attackerBlessingSpent: this.retreatFsStrikerBless,
       attackerBloodSpentByOpponent: this.retreatFsStrikerBlood,
+      attackerInfectionSpentByOpponent: this.retreatFsStrikerInfect,
       manualActionDiceMod: this.retreatFsManualActD,
       spendTargetBlood: this.retreatFsTargetBlood,
       extraBloodDiceSpent: this.retreatFsTargetBlood,
+      spendTargetInfection: this.retreatFsTargetInfect,
+      extraInfectionDiceSpent: this.retreatFsTargetInfect,
       spendTargetBlessings: this.retreatFsTargetBless,
       targetBlessingSpent: this.retreatFsTargetBless,
       useBloodbath: this.retreatFsUseBloodbath,
@@ -1688,6 +1741,7 @@ export class CombatPanel {
     for (const [uid, mod] of Object.entries(this.perTargetModifiers)) {
       if (
         (mod.spendTargetBlood ?? 0) > 0 ||
+        (mod.spendTargetInfection ?? 0) > 0 ||
         (mod.spendTargetBlessings ?? 0) > 0 ||
         Boolean(mod.useBloodbath) ||
         (mod.manualInjuryDiceMod ?? 0) !== 0 ||
@@ -1695,6 +1749,7 @@ export class CombatPanel {
       ) {
         perTargetModifiersPayload[uid] = {
           ...(mod.spendTargetBlood ? { spendTargetBlood: mod.spendTargetBlood } : {}),
+          spendTargetInfection: mod.spendTargetInfection ?? 0,
           ...(mod.spendTargetBlessings
             ? { spendTargetBlessings: mod.spendTargetBlessings }
             : {}),
@@ -1850,6 +1905,10 @@ export class CombatPanel {
       Boolean(action.isSubmachineGun) &&
       Boolean(state.activeActivation?.shootUsed) &&
       subIdx === 1;
+    const prevFightUsedBeforeTrample = Boolean(
+      state.activeActivation?.unitId === ct.attackerId &&
+        state.activeActivation.fightUsed
+    );
 
     // Commit this sub-attack immediately as ONE Undo snapshot (Fix #10!)
     this.store.commitCombatSubAttack({
@@ -1933,6 +1992,27 @@ export class CombatPanel {
       this.specialActionSelectedId = null;
     }
 
+    // Trample ACTION (Grail p. 16 / Sultanate p. 16 / Core Rulebook p. 17) is a separate ★ Action
+    // usable alongside Fight — restore `fightUsed` and record `special_action:trample` inside the same Undo snapshot.
+    if (action.isTrampleAction) {
+      this.store.applyMatchStateMutation(
+        (draft) => {
+          const act = draft.activeActivation;
+          if (!act || act.unitId !== ct.attackerId) return;
+          act.fightUsed = prevFightUsedBeforeTrample;
+          act.fightWeaponsUsed = (act.fightWeaponsUsed ?? []).filter(
+            (s) => s !== action.slotKey
+          );
+          if (!act.appliedTriggers.includes("special_action:trample")) {
+            act.appliedTriggers.push("special_action:trample");
+          }
+        },
+        { commit: false }
+      );
+      this.specialActionsAttackerId = null;
+      this.specialActionSelectedId = null;
+    }
+
     // Clear one-shot manual dice text after each roll
     this.manualRedirectDieText = "";
     this.manualActionDiceText = "";
@@ -1942,6 +2022,7 @@ export class CombatPanel {
     this.manualLedgeFallInjByUnit = {};
     this.toggles.attackerBlessingSpent = 0;
     this.toggles.attackerBloodSpentByOpponent = 0;
+    this.toggles.attackerInfectionSpentByOpponent = 0;
     this.toggles.manualActionDiceMod = 0;
     this.toggles.useBlackHeart = false;
     this.toggles.useTaediumRisky = false;
@@ -1959,6 +2040,7 @@ export class CombatPanel {
     this.defenderOracleSinSeeded = false;
     this.toggles.useBloodbath = false;
     this.toggles.extraBloodDiceSpent = 0;
+    this.toggles.extraInfectionDiceSpent = 0;
     this.toggles.targetBlessingSpent = 0;
     this.perTargetModifiers = {};
     this.oracleBeastCloakUsed = false;
@@ -2074,6 +2156,8 @@ export class CombatPanel {
     // If Fight Action just finished Primary weapon and an Off-Hand melee weapon is now ready, auto-advance to Off-Hand!
     if (
       action.actionMode === "fight" &&
+      !action.isTrampleAction &&
+      !action.isCrushingBlows &&
       !plan.endsAttackerActivationReason &&
       this.store.getState().activeActivation?.unitId === ct.attackerId
     ) {
@@ -2083,7 +2167,11 @@ export class CombatPanel {
         ct.attackerId
       );
       const nextMelee = nextActions.find(
-        (a) => a.actionMode === "fight" && a.enabled
+        (a) =>
+          a.actionMode === "fight" &&
+          !a.isTrampleAction &&
+          !a.isCrushingBlows &&
+          a.enabled
       );
       if (nextMelee) {
         const keepTgt =
@@ -2458,9 +2546,21 @@ export class CombatPanel {
         : action.isTortureInstrument
         ? "2D6"
         : "3D6";
+      const rowPool = getTargetInjuryMarkerPool(
+        row.profile,
+        row.state,
+        ruleset.catalog,
+        row.defense.bloodbathCost,
+        row.clampedModifiers.useBloodbath
+      );
+      const bbLabelText = formatBloodbathMixLabel(
+        rowPool,
+        row.defense.bloodbathCost,
+        bbDiceLabel
+      );
       const bbTitle = row.defense.bloodbathAvailable
-        ? `Bloodbath: spend ${row.defense.bloodbathCost}/${row.bloodMarkers} Blood on [${row.profile.code}] → ${bbDiceLabel}`
-        : `Bloodbath unavailable on [${row.profile.code}]: needs ${row.defense.bloodbathCost} Blood (has ${row.bloodMarkers})`;
+        ? `Bloodbath: spend ${row.defense.bloodbathCost}/${row.bloodMarkers} Blood+Infection on [${row.profile.code}] → ${bbDiceLabel}`
+        : `Bloodbath unavailable on [${row.profile.code}]: needs ${row.defense.bloodbathCost} Blood+Infection (has ${row.bloodMarkers})`;
       const odds = row.conditionalInjuryOdds;
       const downPct = formatOddsPercent(odds.downProb);
       const killPct = formatOddsPercent(odds.outOfActionProb);
@@ -2481,6 +2581,28 @@ export class CombatPanel {
             )}">${renderModifierChipsHtml(rowFlatChips)}</span>`
           : "";
 
+      const maxExtraInf = row.defense.maxExtraInfectionDice ?? 0;
+      const showRowInfectStepper = row.infectionMarkers > 0 && !row.defense.infectionExtraBlocked;
+      const rowInfectStepperHtml = showRowInfectStepper
+        ? `
+            <div class="cbt-bar-stepper-cell is-infection-stepper" title="Spend [${escapeHtml(
+              row.profile.code
+            )}] Infection Markers (+1 Injury Dice each, max ${maxExtraInf})">
+              <span class="cbt-bar-lbl">☣ Infect <em>/${maxExtraInf}</em></span>
+              ${renderDarkStepperHtml({
+                id: `cbt-pt-infect-${idx}`,
+                min: 0,
+                max: maxExtraInf,
+                value: row.clampedModifiers.spendTargetInfection ?? 0,
+                dataAttrs: {
+                  "pt-uid": uid,
+                  "pt-field": "spendTargetInfection",
+                },
+              })}
+            </div>
+          `
+        : "";
+
       const isDeckActive = uid === this.activeDeckUnitId;
       return `
         <div class="cbt-target-row${
@@ -2490,12 +2612,12 @@ export class CombatPanel {
       )}" data-cbt-target-code="${escapeHtml(row.profile.code)}">
           ${badgeHtml}
           <div class="cbt-target-controls">
-            <div class="cbt-bar-stepper-cell" title="Spend [${escapeHtml(
-              row.profile.code
-            )}] Blood Markers (+1 Injury Dice each, max ${
-        row.defense.maxExtraBloodDice
-      })">
-              <span class="cbt-bar-lbl">Blood <em>/${
+            <div class="cbt-bar-stepper-cell" title="${escapeHtml(
+              row.defense.bloodExtraBlocked
+                ? `Blood +1 InjD blocked on [${row.profile.code}] (Cockroach Vitality / Mendelist Chemicals; Bloodbath still allowed)`
+                : `Spend [${row.profile.code}] Blood Markers (+1 Injury Dice each, max ${row.defense.maxExtraBloodDice})`
+            )}">
+              <span class="cbt-bar-lbl">🩸 Blood <em>/${
                 row.defense.maxExtraBloodDice
               }</em></span>
               ${renderDarkStepperHtml({
@@ -2509,12 +2631,13 @@ export class CombatPanel {
                 },
               })}
             </div>
+            ${rowInfectStepperHtml}
             <div class="cbt-bar-stepper-cell" title="[${escapeHtml(
               row.profile.code
             )}] spends Blessing Markers (−1 Injury Dice each, max ${
         row.blessingMarkers
       })">
-              <span class="cbt-bar-lbl">Bless <em>/${
+              <span class="cbt-bar-lbl">✦ Bless <em>/${
                 row.blessingMarkers
               }</em></span>
               ${renderDarkStepperHtml({
@@ -2536,9 +2659,7 @@ export class CombatPanel {
               data-pt-bloodbath="${escapeHtml(uid)}"
               ${!row.defense.bloodbathAvailable ? "disabled" : ""}
               title="${escapeHtml(bbTitle)}"
-            >🩸 Bloodbath (${row.defense.bloodbathCost}/${
-        row.bloodMarkers
-      }→${bbDiceLabel})</button>
+            >🩸 ${escapeHtml(bbLabelText)}</button>
             <div class="cbt-bar-stepper-cell" title="Manual Injury ±DICE for [${escapeHtml(
               row.profile.code
             )}]">
@@ -2617,20 +2738,22 @@ export class CombatPanel {
         : ct.subAttackTotal ?? action.subAttackCount;
 
     // Collapse separate Burning Inferno (1/2/3 Sin) entries into one clean synced dropdown option
-    const isSpecialTortureSession =
+    const isSpecialCombatSession =
       this.specialActionsAttackerId === ct.attackerId &&
-      ct.actionMode === "torture";
-    const specialSessionOptions = isSpecialTortureSession
+      (ct.actionMode === "torture" || Boolean(action.isTrampleAction));
+    const activeSpecialSessionId =
+      ct.actionMode === "torture" ? "torture" : "trample";
+    const specialSessionOptions = isSpecialCombatSession
       ? extractUnitSpecialActions(state, ruleset, ct.attackerId)
       : [];
     const burningInfernoActions = allActions.filter((a) => a.isBurningInferno);
     let emittedBurningInfernoOption = false;
-    const actionOptionsHtml = isSpecialTortureSession
+    const actionOptionsHtml = isSpecialCombatSession
       ? specialSessionOptions
           .map(
             (opt) =>
               `<option value="special:${escapeHtml(opt.actionId)}" ${
-                opt.actionId === "torture" ? "selected" : ""
+                opt.actionId === activeSpecialSessionId ? "selected" : ""
               }>${escapeHtml(opt.dropdownLabel)}${
                 opt.usedThisActivation
                   ? " [Used]"
@@ -2803,11 +2926,25 @@ export class CombatPanel {
 
     const def = preview?.targetDefense;
     const atkBlessMax = atkState.markers.blessing ?? 0;
-    const atkBloodMax = getOpponentSpendableSuccessRollMax(
+    const atkIsBloodBlocked = unitBlocksOpponentBloodSpendOnAttack(
       attacker,
-      atkState,
-      ruleset.catalog
+      ruleset.catalog,
+      {
+        isRangedAttack: action.isRangedAttack,
+        isMeleeAttack: action.isMeleeAttack,
+        actionMode: action.actionMode,
+      }
     );
+    const atkPools = getOpponentSpendableSuccessRollPools({
+      state,
+      profile: attacker,
+      uState: atkState,
+      catalog: ruleset.catalog,
+      isMeleeAttack: action.isMeleeAttack,
+      isBloodBlocked: atkIsBloodBlocked,
+    });
+    const atkBloodMax = atkPools.bloodMax;
+    const atkInfectMax = atkPools.infectionMax;
     const tgtState = ct.lockedTargetUnitId
       ? state.units[ct.lockedTargetUnitId]
       : undefined;
@@ -3064,6 +3201,22 @@ export class CombatPanel {
                     title: "Opponent-applied Blood Markers (-1D each)",
                   })}
                 </div>
+                ${
+                  atkInfectMax > 0
+                    ? `
+                      <div class="cbt-ctrl-item is-infection-stepper" title="Opponent spends an Infection Marker on the attacker for -1D on this Action roll (max ${atkInfectMax})">
+                        <span>☣ Infect (-1D) <em>/${atkInfectMax}</em></span>
+                        ${renderDarkStepperHtml({
+                          id: "cbt-atk-infect",
+                          min: 0,
+                          max: atkInfectMax,
+                          value: this.toggles.attackerInfectionSpentByOpponent ?? 0,
+                          title: "Opponent-applied Infection Markers (-1D each)",
+                        })}
+                      </div>
+                    `
+                    : ""
+                }
                 <div class="cbt-ctrl-item">
                   <span>Manual ±ActD</span>
                   ${renderDarkStepperHtml({
@@ -3617,6 +3770,22 @@ export class CombatPanel {
                   title: "Opponent-applied Blood Markers (-1D each)",
                 })}
               </div>
+              ${
+                atkInfectMax > 0
+                  ? `
+                    <div class="cbt-bar-stepper-cell is-infection-stepper" title="Opponent spends an Infection Marker on the attacker for -1D on this Action roll (max ${atkInfectMax})">
+                      <span class="cbt-bar-lbl">☣ Infect (-1D) <em>/${atkInfectMax}</em></span>
+                      ${renderDarkStepperHtml({
+                        id: "cbt-atk-infect",
+                        min: 0,
+                        max: atkInfectMax,
+                        value: this.toggles.attackerInfectionSpentByOpponent ?? 0,
+                        title: "Opponent-applied Infection Markers (-1D each)",
+                      })}
+                    </div>
+                  `
+                  : ""
+              }
               <div class="cbt-bar-stepper-cell" title="Manual Action ±DICE">
                 <span class="cbt-bar-lbl">±ActD</span>
                 ${renderDarkStepperHtml({
@@ -4217,9 +4386,23 @@ export class CombatPanel {
       const ctCur = this.store.getCombatTargeting();
       const atkProf = ctCur ? this.store.findUnitProfile(ctCur.attackerId) : undefined;
       const atkState = ctCur ? curState.units[ctCur.attackerId] : undefined;
+      const isBloodBlocked =
+        Boolean(atkProf) &&
+        unitBlocksOpponentBloodSpendOnAttack(atkProf!, curRuleset.catalog, {
+          isRangedAttack: action.isRangedAttack,
+          isMeleeAttack: action.isMeleeAttack,
+          actionMode: action.actionMode,
+        });
       const maxAtkBlood =
         atkProf && atkState
-          ? getOpponentSpendableSuccessRollMax(atkProf, atkState, curRuleset.catalog)
+          ? getOpponentSpendableSuccessRollPools({
+              state: curState,
+              profile: atkProf,
+              uState: atkState,
+              catalog: curRuleset.catalog,
+              isMeleeAttack: action.isMeleeAttack,
+              isBloodBlocked,
+            }).bloodMax
           : Math.max(0, v);
       const oppSide = atkProf?.side === "south" ? "north" : "south";
       const oppOver =
@@ -4234,6 +4417,27 @@ export class CombatPanel {
           oppOver
         );
       }
+    });
+    bindNum("#cbt-atk-infect", (v) => {
+      const curState = this.store.getState();
+      const curRuleset = this.store.getRuleset();
+      const ctCur = this.store.getCombatTargeting();
+      const atkProf = ctCur ? this.store.findUnitProfile(ctCur.attackerId) : undefined;
+      const atkState = ctCur ? curState.units[ctCur.attackerId] : undefined;
+      const maxAtkInfect =
+        atkProf && atkState
+          ? getOpponentSpendableSuccessRollPools({
+              state: curState,
+              profile: atkProf,
+              uState: atkState,
+              catalog: curRuleset.catalog,
+              isMeleeAttack: action.isMeleeAttack,
+            }).infectionMax
+          : Math.max(0, v);
+      this.toggles.attackerInfectionSpentByOpponent = Math.max(
+        0,
+        Math.min(maxAtkInfect, v)
+      );
     });
     bindNum("#cbt-man-actd", (v) => {
       this.toggles.manualActionDiceMod = v;
@@ -4275,6 +4479,7 @@ export class CombatPanel {
         const uid = el.dataset.ptUid;
         const field = el.dataset.ptField as
           | "spendTargetBlood"
+          | "spendTargetInfection"
           | "spendTargetBlessings"
           | "manualInjuryDiceMod"
           | "manualFlatInjuryMod"
@@ -4362,7 +4567,7 @@ export class CombatPanel {
                 bbCost,
                 true
               );
-              nextMod.spendTargetBlood = pool.maxExtraDice;
+              nextMod.spendTargetBlood = pool.maxExtraBloodDice;
             }
           }
           this.perTargetModifiers[uid] = nextMod;
@@ -4702,6 +4907,10 @@ export class CombatPanel {
       this.openSpecialActionsForUnit(attackerId, "torture");
       return;
     }
+    if (chosen.dispatchKind === "combat_trample") {
+      this.openSpecialActionsForUnit(attackerId, "trample");
+      return;
+    }
 
     if (
       chosen.targetKind !== "self" &&
@@ -4715,11 +4924,15 @@ export class CombatPanel {
     }
 
     const atkBlessMax = atkState.markers.blessing ?? 0;
-    const atkBloodMax = getOpponentSpendableSuccessRollMax(
-      attacker,
-      atkState,
-      ruleset.catalog
-    );
+    const spAtkPools = getOpponentSpendableSuccessRollPools({
+      state,
+      profile: attacker,
+      uState: atkState,
+      catalog: ruleset.catalog,
+      isMeleeAttack: chosen.actionId === "grind_to_dust",
+    });
+    const atkBloodMax = spAtkPools.bloodMax;
+    const atkInfectMax = spAtkPools.infectionMax;
     this.specialActionBlessSpent = Math.max(
       0,
       Math.min(atkBlessMax, this.specialActionBlessSpent)
@@ -4727,6 +4940,10 @@ export class CombatPanel {
     this.specialActionBloodSpent = Math.max(
       0,
       Math.min(atkBloodMax, this.specialActionBloodSpent)
+    );
+    this.specialActionInfectionSpent = Math.max(
+      0,
+      Math.min(atkInfectMax, this.specialActionInfectionSpent)
     );
     this.specialActionManualMod = Math.max(
       -6,
@@ -4741,6 +4958,7 @@ export class CombatPanel {
       targetUnitId: this.specialActionTargetId,
       attackerBlessingSpent: this.specialActionBlessSpent,
       attackerBloodSpentByOpponent: this.specialActionBloodSpent,
+      attackerInfectionSpentByOpponent: this.specialActionInfectionSpent,
       manualActionDiceMod: this.specialActionManualMod,
     });
 
@@ -4879,6 +5097,22 @@ export class CombatPanel {
                 title: "Opponent-applied Blood Markers (-1D each)",
               })}
             </div>
+            ${
+              atkInfectMax > 0
+                ? `
+                  <div class="cbt-bar-stepper-cell is-infection-stepper" title="Opponent spends an Infection Marker on the actor for -1D on this Action roll (max ${atkInfectMax})">
+                    <span class="cbt-bar-lbl">☣ Infect (-1D) <em>/${atkInfectMax}</em></span>
+                    ${renderDarkStepperHtml({
+                      id: "cbt-sp-infect",
+                      min: 0,
+                      max: atkInfectMax,
+                      value: this.specialActionInfectionSpent,
+                      title: "Opponent-applied Infection Markers (-1D each)",
+                    })}
+                  </div>
+                `
+                : ""
+            }
             <div class="cbt-bar-stepper-cell" title="Manual Action ±DICE">
               <span class="cbt-bar-lbl">±ActD</span>
               ${renderDarkStepperHtml({
@@ -5042,6 +5276,18 @@ export class CombatPanel {
         this.render();
       });
     this.panelEl
+      .querySelector<HTMLInputElement>("#cbt-sp-infect")
+      ?.addEventListener("change", (e) => {
+        this.specialActionInfectionSpent = Math.max(
+          0,
+          Math.min(
+            atkInfectMax,
+            Number.parseInt((e.target as HTMLInputElement).value, 10) || 0
+          )
+        );
+        this.render();
+      });
+    this.panelEl
       .querySelector<HTMLInputElement>("#cbt-sp-mod")
       ?.addEventListener("change", (e) => {
         this.specialActionManualMod = Math.max(
@@ -5157,7 +5403,7 @@ export class CombatPanel {
         unitId: attackerId,
         actionId: chosen.actionId as Exclude<
           UnitSpecialActionKey,
-          "torture" | "break_vessel"
+          "torture" | "trample" | "break_vessel"
         >,
         ...(chosen.targetKind !== "self" && this.specialActionTargetId
           ? { targetUnitId: this.specialActionTargetId }
@@ -5168,6 +5414,7 @@ export class CombatPanel {
         ...(this.specialActionBloodSpent > 0
           ? { attackerBloodSpentByOpponent: this.specialActionBloodSpent }
           : {}),
+        attackerInfectionSpentByOpponent: this.specialActionInfectionSpent,
         ...(this.specialActionManualMod !== 0
           ? { manualActionDiceMod: this.specialActionManualMod }
           : {}),
@@ -5189,6 +5436,7 @@ export class CombatPanel {
     this.store.replaceMatchState(res.state);
     this.specialActionBlessSpent = 0;
     this.specialActionBloodSpent = 0;
+    this.specialActionInfectionSpent = 0;
     this.specialActionManualMod = 0;
     this.specialActionManualDiceText = "";
     this.specialActionManualInjText = "";
@@ -5372,12 +5620,14 @@ export class CombatPanel {
         ...(this.retreatFsStrikerBlood > 0
           ? { attackerBloodSpentByOpponent: this.retreatFsStrikerBlood }
           : {}),
+        attackerInfectionSpentByOpponent: this.retreatFsStrikerInfect,
         ...(this.retreatFsManualActD !== 0
           ? { manualActionDiceMod: this.retreatFsManualActD }
           : {}),
         ...(this.retreatFsTargetBlood > 0
           ? { spendTargetBlood: this.retreatFsTargetBlood }
           : {}),
+        spendTargetInfection: this.retreatFsTargetInfect,
         ...(this.retreatFsTargetBless > 0
           ? { spendTargetBlessings: this.retreatFsTargetBless }
           : {}),
@@ -5468,11 +5718,15 @@ export class CombatPanel {
 
     // Clamp live marker spends against current striker / retreater marker counts
     const strikerBlessMax = strikerState.markers.blessing ?? 0;
-    const strikerBloodMax = getOpponentSpendableSuccessRollMax(
-      strikerProf,
-      strikerState,
-      ruleset.catalog
-    );
+    const strikerPools = getOpponentSpendableSuccessRollPools({
+      state,
+      profile: strikerProf,
+      uState: strikerState,
+      catalog: ruleset.catalog,
+      isMeleeAttack: true,
+    });
+    const strikerBloodMax = strikerPools.bloodMax;
+    const strikerInfectMax = strikerPools.infectionMax;
     const oppOverindulgence = sideHasOverindulgence(
       state,
       ruleset.catalog,
@@ -5486,6 +5740,10 @@ export class CombatPanel {
       this.retreatFsStrikerBlood,
       strikerBloodMax,
       oppOverindulgence
+    );
+    this.retreatFsStrikerInfect = Math.max(
+      0,
+      Math.min(strikerInfectMax, this.retreatFsStrikerInfect)
     );
 
     const retDown = retState.flags.includes("down");
@@ -5504,16 +5762,22 @@ export class CombatPanel {
     if (this.retreatFsUseBloodbath && !retPool.bloodbathAvailable) {
       this.retreatFsUseBloodbath = false;
     }
-    const retMaxBlood = retPool.maxExtraDice;
+    const retMaxBlood = retPool.maxExtraBloodDice;
+    const retMaxInfect = retPool.maxExtraInfectionDice;
     const retBlessMax = retState.markers.blessing ?? 0;
     this.retreatFsTargetBlood = Math.max(
       0,
       Math.min(retMaxBlood, this.retreatFsTargetBlood)
     );
+    this.retreatFsTargetInfect = Math.max(
+      0,
+      Math.min(retMaxInfect, this.retreatFsTargetInfect)
+    );
     this.retreatFsTargetBless = Math.max(
       0,
       Math.min(retBlessMax, this.retreatFsTargetBless)
     );
+    const rfsBbLabel = formatBloodbathMixLabel(retPool, bbCost, "3D6");
 
     const preview = this.buildPendingRetreatFreeStrikePreview();
     const odds = preview?.odds;
@@ -5596,8 +5860,8 @@ export class CombatPanel {
               value: this.retreatFsStrikerBless,
             })}
           </div>
-          <div class="cbt-bar-stepper-cell" title="Spend Striker Blood/Infection Markers (−1D to Free Strike Success Roll, max ${strikerBloodMax})">
-            <span class="cbt-bar-lbl">Striker Blood/Inf (−1D) <em>/${strikerBloodMax}</em></span>
+          <div class="cbt-bar-stepper-cell" title="Spend Striker Blood Markers (−1D to Free Strike Success Roll, max ${strikerBloodMax})">
+            <span class="cbt-bar-lbl">🩸 Blood (−1D) <em>/${strikerBloodMax}</em></span>
             ${renderDarkStepperHtml({
               id: "cbt-rfs-atk-blood",
               min: 0,
@@ -5605,6 +5869,21 @@ export class CombatPanel {
               value: this.retreatFsStrikerBlood,
             })}
           </div>
+          ${
+            strikerInfectMax > 0
+              ? `
+                <div class="cbt-bar-stepper-cell is-infection-stepper" title="Spend Striker Infection Markers (−1D to Free Strike Success Roll, max ${strikerInfectMax})">
+                  <span class="cbt-bar-lbl">☣ Infect (−1D) <em>/${strikerInfectMax}</em></span>
+                  ${renderDarkStepperHtml({
+                    id: "cbt-rfs-atk-infect",
+                    min: 0,
+                    max: strikerInfectMax,
+                    value: this.retreatFsStrikerInfect,
+                  })}
+                </div>
+              `
+              : ""
+          }
           <div class="cbt-bar-stepper-cell" title="Manual Action ±DICE">
             <span class="cbt-bar-lbl">±ActD</span>
             ${renderDarkStepperHtml({
@@ -5617,8 +5896,8 @@ export class CombatPanel {
         </div>
         <span class="cbt-bar-vsep" aria-hidden="true"></span>
         <div class="cbt-bar-step-group" title="Injury Roll Modifiers">
-          <div class="cbt-bar-stepper-cell" title="Spend Retreater Blood/Infection Markers (+1 Injury Dice each, max ${retMaxBlood})">
-            <span class="cbt-bar-lbl">Retreater Blood/Inf (+1 InjD) <em>/${retMaxBlood}</em></span>
+          <div class="cbt-bar-stepper-cell" title="Spend Retreater Blood Markers (+1 Injury Dice each, max ${retMaxBlood})">
+            <span class="cbt-bar-lbl">🩸 Blood (+1 InjD) <em>/${retMaxBlood}</em></span>
             ${renderDarkStepperHtml({
               id: "cbt-rfs-tgt-blood",
               min: 0,
@@ -5626,8 +5905,23 @@ export class CombatPanel {
               value: this.retreatFsTargetBlood,
             })}
           </div>
+          ${
+            retPool.infection > 0 && !retPool.infectionExtraBlocked
+              ? `
+                <div class="cbt-bar-stepper-cell is-infection-stepper" title="Spend Retreater Infection Markers (+1 Injury Dice each, max ${retMaxInfect})">
+                  <span class="cbt-bar-lbl">☣ Infect (+1 InjD) <em>/${retMaxInfect}</em></span>
+                  ${renderDarkStepperHtml({
+                    id: "cbt-rfs-tgt-infect",
+                    min: 0,
+                    max: retMaxInfect,
+                    value: this.retreatFsTargetInfect,
+                  })}
+                </div>
+              `
+              : ""
+          }
           <div class="cbt-bar-stepper-cell" title="Spend Retreater Blessing Markers (−1 Injury Dice each, max ${retBlessMax})">
-            <span class="cbt-bar-lbl">Retreater Bless (−1 InjD) <em>/${retBlessMax}</em></span>
+            <span class="cbt-bar-lbl">✦ Bless (−1 InjD) <em>/${retBlessMax}</em></span>
             ${renderDarkStepperHtml({
               id: "cbt-rfs-tgt-bless",
               min: 0,
@@ -5639,9 +5933,9 @@ export class CombatPanel {
             this.retreatFsUseBloodbath ? "active" : ""
           }" ${retPool.bloodbathAvailable ? "" : "disabled"} title="${
             retPool.bloodbathAvailable
-              ? `Bloodbath: spend ${bbCost} Blood on [${retProf.code}] → 3D6 Injury`
-              : `Bloodbath requires ${bbCost} Blood on [${retProf.code}]`
-          }">🩸 Bloodbath</button>
+              ? `Bloodbath: spend ${bbCost} Blood+Infection on [${retProf.code}] → 3D6 Injury`
+              : `Bloodbath requires ${bbCost} Blood+Infection on [${retProf.code}]`
+          }">🩸 ${escapeHtml(rfsBbLabel)}</button>
           <div class="cbt-bar-stepper-cell" title="Manual Injury ±DICE">
             <span class="cbt-bar-lbl">±InjD</span>
             ${renderDarkStepperHtml({
@@ -5685,11 +5979,17 @@ export class CombatPanel {
     bindStepperNumber("cbt-rfs-atk-blood", (v) => {
       this.retreatFsStrikerBlood = Math.max(0, Math.min(strikerBloodMax, v));
     });
+    bindStepperNumber("cbt-rfs-atk-infect", (v) => {
+      this.retreatFsStrikerInfect = Math.max(0, Math.min(strikerInfectMax, v));
+    });
     bindStepperNumber("cbt-rfs-man-actd", (v) => {
       this.retreatFsManualActD = Math.max(-6, Math.min(6, v));
     });
     bindStepperNumber("cbt-rfs-tgt-blood", (v) => {
       this.retreatFsTargetBlood = Math.max(0, Math.min(retMaxBlood, v));
+    });
+    bindStepperNumber("cbt-rfs-tgt-infect", (v) => {
+      this.retreatFsTargetInfect = Math.max(0, Math.min(retMaxInfect, v));
     });
     bindStepperNumber("cbt-rfs-tgt-bless", (v) => {
       this.retreatFsTargetBless = Math.max(0, Math.min(retBlessMax, v));

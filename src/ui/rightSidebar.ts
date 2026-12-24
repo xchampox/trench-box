@@ -49,15 +49,18 @@ import {
 import {
   computeUnitWeregildAndStats,
   COURT_SIN_FACTION_IDS,
+  listSubfactionGrantedUnitAbilities,
   resolveBaseArchetypeModelId,
   resolveCatalogModel,
   resolveEffectiveEquipmentProfile,
   resolveEffectiveUnitKeywords,
+  resolveEffectiveUnitMoveCharacteristic,
   resolveEquipmentDetails,
   resolveKeywordRefFromLabel,
   resolveMergedFactionArmouryEntries,
   resolveRuleEntryDetails,
   resolveUnitEffectiveFactionId,
+  shouldHideUndeadFortitude,
   unitHasActiveSacrificialLamb,
   unitHasAnyGoeticPower,
 } from "../rulesets/v1_0";
@@ -1932,6 +1935,15 @@ export class RightSidebar {
     const rangedVal = stats?.rangedDice ?? null;
     const meleeVal = stats?.meleeDice ?? null;
     const armourVal = stats?.armour ?? 0;
+    const effectiveMoveVal = resolveEffectiveUnitMoveCharacteristic(
+      profile,
+      catalog,
+      state
+    ).effectiveMoveCharacteristicInches;
+    const effectiveFly = Boolean(
+      profile.fly ||
+        keywordRefs.some((k) => k.name.trim().toUpperCase() === "FLYING")
+    );
 
     const rangedHtml =
       rangedVal !== null
@@ -1997,11 +2009,11 @@ export class RightSidebar {
         </div>
         <div class="ds-stats-grid">
           <div class="ds-stat-tile" title="${
-            profile.fly ? "Flying Movement" : "Infantry Movement"
+            effectiveFly ? "Flying Movement" : "Infantry Movement"
           }">
             <span class="ds-stat-lbl">Move</span>
-            <strong id="ui-ds-move-val">${profile.move}"${
-      profile.fly ? " FLY" : ""
+            <strong id="ui-ds-move-val">${effectiveMoveVal}"${
+      effectiveFly ? " FLY" : ""
     }</strong>
           </div>
           ${rangedHtml}
@@ -2147,8 +2159,42 @@ export class RightSidebar {
             )}">⚠ v0.1</span>`
         : "";
 
+    const subfactionGrantedAbilities = listSubfactionGrantedUnitAbilities(
+      state,
+      catalog,
+      profile
+    );
+    const replacedAbilityIds = new Set<string>();
+    const replacedAbilityNames = new Set<string>();
+    for (const granted of subfactionGrantedAbilities) {
+      for (const rid of granted.replacesIds ?? []) {
+        replacedAbilityIds.add(rid.trim().toLowerCase());
+      }
+      for (const rname of granted.replacesNames ?? []) {
+        replacedAbilityNames.add(normalizeRuleDedupeKey(rname));
+      }
+    }
+    const hideUndeadFortitude = shouldHideUndeadFortitude(profile, catalog);
+    const renderedAbilityKeys = new Set<string>();
+
     for (const ref of abilities) {
       if (isDummyGoeticPowerPlaceholder(ref)) continue;
+      const lowId = ref.id.trim().toLowerCase();
+      const normKey = normalizeRuleDedupeKey(ref.name);
+      if (
+        hideUndeadFortitude &&
+        (lowId === "ab_undeadfortitude" || normKey === "undeadfortitude")
+      ) {
+        continue;
+      }
+      if (
+        replacedAbilityIds.has(lowId) ||
+        (normKey && replacedAbilityNames.has(normKey))
+      ) {
+        continue;
+      }
+      renderedAbilityKeys.add(lowId);
+      if (normKey) renderedAbilityKeys.add(normKey);
       const unscripted = findUnscriptedNotice(ref.id, ref.name);
       const det = resolveRuleEntryDetails(catalog, "abilities", ref);
       const auraBadge = det.aura
@@ -2172,6 +2218,54 @@ export class RightSidebar {
           <div class="ds-item-rules hidden"><div class="ds-rule-summary">${escapeHtml(
             summaryText
           )}</div>${renderUnscriptedNoteHtml(unscripted)}</div>
+        </div>
+      `);
+    }
+
+    for (const granted of subfactionGrantedAbilities) {
+      const lowId = granted.id.trim().toLowerCase();
+      const normKey = normalizeRuleDedupeKey(granted.name);
+      if (
+        renderedAbilityKeys.has(lowId) ||
+        (normKey && renderedAbilityKeys.has(normKey))
+      ) {
+        continue;
+      }
+      renderedAbilityKeys.add(lowId);
+      if (normKey) renderedAbilityKeys.add(normKey);
+      const syntheticNotice: UnscriptedNotice | undefined = granted.scripted
+        ? undefined
+        : {
+            id: granted.id,
+            label: granted.name,
+            category: "faction_mechanic",
+            bucket: effectiveFid?.includes("blackgrail") ? "black_grail" : "court",
+            descriptor:
+              granted.unscriptedNote ||
+              "Partial or unscripted subfaction ability — track manually in v0.1.",
+            banner: "Tracked manually in v0.1.",
+            quip: "Enforce this rule at the table while v0.1 stays transparent.",
+            isBookkeepingOnly: false,
+          };
+      const catalogUnscripted = granted.scripted
+        ? undefined
+        : findUnscriptedNotice(granted.id, granted.name) ?? syntheticNotice;
+      abilityRows.push(`
+        <div class="ds-item-card ds-slim-row ${
+          catalogUnscripted && !catalogUnscripted.isBookkeepingOnly
+            ? "ds-item-unscripted"
+            : ""
+        }" data-ds-expandable data-ds-row-id="${escapeHtml(granted.id)}" data-ds-subfaction-ability="true">
+          <button type="button" class="ds-item-toggle ds-kit-toggle" aria-expanded="false">
+            <span class="ds-chevron">▸</span>
+            <strong class="ds-item-name" title="${escapeHtml(
+              granted.name
+            )}">${escapeHtml(granted.name)}</strong>
+            ${renderV01Badge(catalogUnscripted)}
+          </button>
+          <div class="ds-item-rules hidden"><div class="ds-rule-summary">${escapeHtml(
+            granted.rulesText
+          )}</div>${renderUnscriptedNoteHtml(catalogUnscripted)}</div>
         </div>
       `);
     }
@@ -3115,7 +3209,21 @@ export class RightSidebar {
       "#ui-ds-move-val"
     );
     if (dsMoveValEl) {
-      dsMoveValEl.textContent = `${profile.move}"${profile.fly ? " FLY" : ""}`;
+      const curState = this.store.getState();
+      const curCatalog = this.store.getRuleset().catalog;
+      const effMoveVal = resolveEffectiveUnitMoveCharacteristic(
+        profile,
+        curCatalog,
+        curState
+      ).effectiveMoveCharacteristicInches;
+      const effFly = Boolean(
+        profile.fly ||
+          (profile.keywords ?? []).some((k) => k.trim().toUpperCase() === "FLYING") ||
+          (profile.loadout?.keywords ?? []).some(
+            (k) => k.name.trim().toUpperCase() === "FLYING"
+          )
+      );
+      dsMoveValEl.textContent = `${effMoveVal}"${effFly ? " FLY" : ""}`;
     }
 
     setInputValueIfUnfocused(

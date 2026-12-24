@@ -49,7 +49,6 @@ import {
   evaluatePassiveEnvironmentalInjuryModifiers,
 } from "./passiveModifiers";
 import {
-  clampOverindulgenceEnemyBloodSpend,
   evaluateCourtOtherSinsSuccessRollPenalty,
   findOpposingPenetratingGazeSaint,
   sideHasOverindulgence,
@@ -57,7 +56,8 @@ import {
 import {
   evaluateBlackGrailInjuryModifiers,
   findOpposingMaddeningBuzzingBearer,
-  getOpponentSpendableSuccessRollMax,
+  getOpponentSpendableSuccessRollPools,
+  resolveOpponentSuccessRollMarkerSpend,
   unitHasCompoundEyesHelmet,
   unitHasFrighteningSpeed,
 } from "./factions/blackGrailPassives";
@@ -234,6 +234,7 @@ export function unitNegatesDangerousTerrain(
 export interface StuntRollOptions {
   blessingSpent?: number;
   bloodSpentByOpponent?: number;
+  infectionSpentByOpponent?: number;
   manualActionDiceMod?: number;
   manualInjuryDiceMod?: number;
   manualInjuryFlatMod?: number;
@@ -371,6 +372,7 @@ export interface EvaluatedUnitStuntModifiers {
   negatesDangerousTerrain: boolean;
   actualBlessingSpent: number;
   actualBloodSpent: number;
+  actualInfectionSpent: number;
   unholyHymnsApplied: boolean;
   charmOfAcediaActive: boolean;
   blackHeartAvailable: boolean;
@@ -386,6 +388,7 @@ export function evaluateUnitStuntModifiers(
   opts?: {
     blessingSpent?: number;
     bloodSpentByOpponent?: number;
+    infectionSpentByOpponent?: number;
     manualActionDiceMod?: number;
     useBlackHeart?: boolean;
     sinDeductionsOverride?: ReadonlyArray<{ unitId: string; amount: number }>;
@@ -405,6 +408,7 @@ export function evaluateUnitStuntModifiers(
       negatesDangerousTerrain: false,
       actualBlessingSpent: 0,
       actualBloodSpent: 0,
+      actualInfectionSpent: 0,
       unholyHymnsApplied: false,
       charmOfAcediaActive: false,
       blackHeartAvailable: false,
@@ -612,20 +616,29 @@ export function evaluateUnitStuntModifiers(
     badges.push(`✨ Blessing +${actualBlessingSpent}D`);
   }
 
-  const maxSpendableBlood = getOpponentSpendableSuccessRollMax(
+  const stuntPools = getOpponentSpendableSuccessRollPools({
+    state,
     profile,
     uState,
-    catalog
-  );
+    catalog,
+    isMeleeAttack: false,
+  });
   const oppSide: Side = profile.side === "south" ? "north" : "south";
-  const actualBloodSpent = clampOverindulgenceEnemyBloodSpend(
-    opts?.bloodSpentByOpponent ?? 0,
-    maxSpendableBlood,
-    sideHasOverindulgence(state, catalog, oppSide)
-  );
+  const stuntSpend = resolveOpponentSuccessRollMarkerSpend({
+    pools: stuntPools,
+    requestedBlood: opts?.bloodSpentByOpponent,
+    requestedInfection: opts?.infectionSpentByOpponent,
+    oppHasOverindulgence: sideHasOverindulgence(state, catalog, oppSide),
+  });
+  const actualBloodSpent = stuntSpend.bloodSpent;
+  const actualInfectionSpent = stuntSpend.infectionSpent;
   if (actualBloodSpent > 0) {
     diceMod -= actualBloodSpent;
     badges.push(`🩸 Blood −${actualBloodSpent}D`);
+  }
+  if (actualInfectionSpent > 0) {
+    diceMod -= actualInfectionSpent;
+    badges.push(`☣ Infect −${actualInfectionSpent}D`);
   }
 
   const manualMod = Math.round(opts?.manualActionDiceMod ?? 0);
@@ -690,6 +703,7 @@ export function evaluateUnitStuntModifiers(
     negatesDangerousTerrain,
     actualBlessingSpent,
     actualBloodSpent,
+    actualInfectionSpent,
     unholyHymnsApplied,
     charmOfAcediaActive,
     blackHeartAvailable,
@@ -822,9 +836,19 @@ function applyNewAntiochStuntPostGuards(
   outcome: ResolvedStuntOutcome,
   profile: UnitProfile,
   catalog: RulesetCatalog,
-  uState?: MatchState["units"][string]
+  uState?: MatchState["units"][string],
+  infectionSpentForAction = 0
 ): ResolvedStuntOutcome {
   let result = outcome;
+  if (infectionSpentForAction > 0) {
+    result = {
+      ...result,
+      markerDeltas: {
+        ...result.markerDeltas,
+        infection: (result.markerDeltas.infection ?? 0) - infectionSpentForAction,
+      },
+    };
+  }
   // War Prophet / Lazarist Prophet `Memento Mori`: first OoA on Injury Table -> No Effect
   if (
     uState &&
@@ -932,7 +956,8 @@ export function executeV1SheerClimb(
     }),
     found.profile,
     ruleset.catalog,
-    found.state
+    found.state,
+    mods.actualInfectionSpent
   );
 }
 
@@ -983,7 +1008,8 @@ export function executeV1GapJump(
     }),
     found.profile,
     ruleset.catalog,
-    found.state
+    found.state,
+    mods.actualInfectionSpent
   );
 }
 
@@ -1037,7 +1063,8 @@ export function executeV1FallingInjury(
     }),
     found.profile,
     ruleset.catalog,
-    found.state
+    found.state,
+    mods.actualInfectionSpent
   );
 }
 
@@ -1105,7 +1132,8 @@ export function executeV1DivingCharge(
     }),
     found.profile,
     ruleset.catalog,
-    found.state
+    found.state,
+    mods.actualInfectionSpent
   );
 }
 
@@ -1178,7 +1206,8 @@ export function executeV1LedgeKnockdown(
     }),
     found.profile,
     ruleset.catalog,
-    found.state
+    found.state,
+    mods.actualInfectionSpent
   );
 }
 
@@ -1247,6 +1276,7 @@ export function executeV1DangerousTerrain(
     }),
     found.profile,
     ruleset.catalog,
-    found.state
+    found.state,
+    mods.actualInfectionSpent
   );
 }

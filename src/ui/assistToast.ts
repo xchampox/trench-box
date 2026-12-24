@@ -41,6 +41,7 @@ import {
   executeV1GapJump,
   executeV1SheerClimb,
   getEligibleSinDonors,
+  getOpponentSpendableSuccessRollPools,
   sinAllocationMapToDeductions,
   unitHasMountaineerKit,
   type EvaluatedUnitStuntModifiers,
@@ -184,6 +185,7 @@ export function buildDivingChargePromptViewModel(input: {
   isPerchedFlyDrop?: boolean;
   blessingSpent?: number;
   bloodSpentByOpponent?: number;
+  infectionSpentByOpponent?: number;
   manualActionDiceMod?: number;
   useBlackHeart?: boolean;
   sinDeductionsOverride?: ReadonlyArray<{ unitId: string; amount: number }>;
@@ -204,6 +206,7 @@ export function buildDivingChargePromptViewModel(input: {
     {
       blessingSpent: input.blessingSpent,
       bloodSpentByOpponent: input.bloodSpentByOpponent,
+      infectionSpentByOpponent: input.infectionSpentByOpponent,
       manualActionDiceMod: input.manualActionDiceMod,
       useBlackHeart: input.useBlackHeart,
       sinDeductionsOverride: input.sinDeductionsOverride,
@@ -352,6 +355,7 @@ export class AssistToast {
   private manualInjuryModDelta = 0;
   private blessingSpent = 0;
   private bloodSpentByOpponent = 0;
+  private infectionSpentByOpponent = 0;
   private useBlackHeart = false;
   private blackHeartSinAlloc: Record<string, number> = {};
   private blackHeartSinSeeded = false;
@@ -636,6 +640,7 @@ export class AssistToast {
     this.manualInjuryModDelta = 0;
     this.blessingSpent = 0;
     this.bloodSpentByOpponent = 0;
+    this.infectionSpentByOpponent = 0;
     this.useBlackHeart = false;
     this.blackHeartSinAlloc = {};
     this.blackHeartSinSeeded = false;
@@ -828,10 +833,20 @@ export class AssistToast {
         : "";
     const unitTitle = `[${profile.code}] ${profile.name}`;
     const maxBless = uState.markers.blessing ?? 0;
-    const maxBlood = uState.markers.blood ?? 0;
+    const stuntPools = getOpponentSpendableSuccessRollPools({
+      state,
+      profile,
+      uState,
+      catalog: ruleset.catalog,
+      isMeleeAttack: false,
+    });
+    const maxBlood = stuntPools.bloodMax;
+    const maxInfect = stuntPools.infectionMax;
     if (this.blessingSpent > maxBless) this.blessingSpent = maxBless;
     if (this.bloodSpentByOpponent > maxBlood)
       this.bloodSpentByOpponent = maxBlood;
+    if (this.infectionSpentByOpponent > maxInfect)
+      this.infectionSpentByOpponent = maxInfect;
 
     let kickerHtml = "";
     let subLine = "";
@@ -920,6 +935,7 @@ export class AssistToast {
         {
           blessingSpent: this.blessingSpent,
           bloodSpentByOpponent: this.bloodSpentByOpponent,
+          infectionSpentByOpponent: this.infectionSpentByOpponent,
           manualActionDiceMod: this.manualActionModDelta,
         }
       );
@@ -949,6 +965,7 @@ export class AssistToast {
         {
           blessingSpent: this.blessingSpent,
           bloodSpentByOpponent: this.bloodSpentByOpponent,
+          infectionSpentByOpponent: this.infectionSpentByOpponent,
           manualActionDiceMod: this.manualActionModDelta,
         }
       );
@@ -973,6 +990,7 @@ export class AssistToast {
         {
           blessingSpent: this.blessingSpent,
           bloodSpentByOpponent: this.bloodSpentByOpponent,
+          infectionSpentByOpponent: this.infectionSpentByOpponent,
           manualActionDiceMod: this.manualActionModDelta,
         }
       );
@@ -1083,6 +1101,7 @@ export class AssistToast {
           isPerchedFlyDrop: Boolean(item.perchedFlyDrop),
           blessingSpent: this.blessingSpent,
           bloodSpentByOpponent: this.bloodSpentByOpponent,
+          infectionSpentByOpponent: this.infectionSpentByOpponent,
           manualActionDiceMod: this.manualActionModDelta,
           useBlackHeart: this.useBlackHeart,
           sinDeductionsOverride: sinDedsOverride,
@@ -1256,7 +1275,7 @@ export class AssistToast {
       !isNormalFlyLand &&
       !this.resolvedOutcome &&
       !autoPassReason &&
-      (isDivingChargeMode || maxBless > 0 || maxBlood > 0);
+      (isDivingChargeMode || maxBless > 0 || maxBlood > 0 || maxInfect > 0);
 
     const markerSpendHtml = showMarkerSteppers
       ? `
@@ -1282,6 +1301,22 @@ export class AssistToast {
                   title: "Opponent-applied Blood Markers (-1D each)",
                 })}
               </div>
+              ${
+                maxInfect > 0
+                  ? `
+                    <div class="assist-stepper-cell is-infection-stepper" title="Opponent spends an Infection Marker on this unit for -1D on this Stunt/Action roll (max ${maxInfect})">
+                      <span class="marker-step-lbl">☣ Infect (-1D) <em>/${maxInfect}</em></span>
+                      ${renderAssistDarkStepper({
+                        id: "ast-step-infect",
+                        min: 0,
+                        max: maxInfect,
+                        value: this.infectionSpentByOpponent,
+                        title: "Opponent-applied Infection Markers (-1D each)",
+                      })}
+                    </div>
+                  `
+                  : ""
+              }
             </div>
           </div>
         `
@@ -1574,6 +1609,9 @@ export class AssistToast {
     bindAssistStepper("#ast-step-blood", (v) => {
       this.bloodSpentByOpponent = Math.max(0, v);
     });
+    bindAssistStepper("#ast-step-infect", (v) => {
+      this.infectionSpentByOpponent = Math.max(0, v);
+    });
 
     this.rootEl
       .querySelector<HTMLButtonElement>("#ast-tog-blackheart")
@@ -1643,6 +1681,7 @@ export class AssistToast {
     const rollOpts = {
       blessingSpent: this.blessingSpent,
       bloodSpentByOpponent: this.bloodSpentByOpponent,
+      infectionSpentByOpponent: this.infectionSpentByOpponent,
       manualActionDiceMod: this.manualActionModDelta,
       manualInjuryDiceMod: this.manualInjuryModDelta,
       manualActionDice,

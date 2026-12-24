@@ -346,6 +346,13 @@
   min-width: 0;
 }
 
+.xcom-mod-rows:not(.is-bar) .xcom-mod-row.is-hit + .xcom-mod-row.is-injury,
+.xcom-mod-rows:not(.is-bar) .xcom-mod-row.is-injury.has-hit-divider {
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+  padding-top: 5px;
+  margin-top: 2px;
+}
+
 .xcom-mod-row-label {
   flex: 0 0 74px;
   min-width: 74px;

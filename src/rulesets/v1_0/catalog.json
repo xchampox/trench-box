@@ -9060,12 +9060,7 @@
         "BLACK GRAIL",
         "ELITE",
         "FEAR",
-        "NEGATE GAS CORPSE GUARD RETAIN THEIR SAPIENCE ALSO MAKES THEM DESIRABLE TARGETS FOR ONE OF THE MYRIAD INFERNAL PARASITES THAT WOULD SEND LESSER HOSTS INTO TOTAL BIOLOGICAL AND SPIRITUAL COLLAPSE. WHETHER ASSAILED BY A NEST OF BONEHIVE ANTS",
-        "SPINED WHIPWORMS",
-        "OR EVEN A SINGLE",
-        "LARGER BEAST SUCH AS A BOREMITE OR OCULAR BROODSAC",
-        "MANY CORPSE GUARDS ONLY SURVIVE BY TEMPTING THEIR VILE STOWAWAYS INTO A MORE MUTUALLY BENEFICIAL SYMBIOSIS. CONVENIENTLY",
-        "THE SHEDDING OF FAITHFUL BLOOD PROVES AN APPETIZING ALTERNATIVE. GD"
+        "NEGATE GAS"
       ],
       "rulesVersion": "1.1",
       "sourcePdf": "The-Cult-of-the-Black-Grail-Compendium.pdf",
@@ -9097,19 +9092,14 @@
         "BLACK GRAIL",
         "ELITE",
         "FEAR",
-        "NEGATE GAS CORPSE GUARD RETAIN THEIR SAPIENCE ALSO MAKES THEM DESIRABLE TARGETS FOR ONE OF THE MYRIAD INFERNAL PARASITES THAT WOULD SEND LESSER HOSTS INTO TOTAL BIOLOGICAL AND SPIRITUAL COLLAPSE. WHETHER ASSAILED BY A NEST OF BONEHIVE ANTS",
-        "SPINED WHIPWORMS",
-        "OR EVEN A SINGLE",
-        "LARGER BEAST SUCH AS A BOREMITE OR OCULAR BROODSAC",
-        "MANY CORPSE GUARDS ONLY SURVIVE BY TEMPTING THEIR VILE STOWAWAYS INTO A MORE MUTUALLY BENEFICIAL SYMBIOSIS. CONVENIENTLY",
-        "THE SHEDDING OF FAITHFUL BLOOD PROVES AN APPETIZING ALTERNATIVE. GD"
+        "NEGATE GAS"
       ],
       "rulesVersion": "1.0.2",
       "sourcePdf": "The-Great-Hunger-1.0.2.pdf",
       "factionId": "fc_cultoftheblackgrail_fv_thegreathunger",
       "silhouetteHeight": 1.65,
       "abilityIds": [
-        "ab_bodyguard",
+        "ab_morewormthanman",
         "ab_parasitehost",
         "ab_undeadfortitude"
       ]
@@ -9692,8 +9682,7 @@
         "BLACK GRAIL",
         "FEAR",
         "NEGATE GAS",
-        "UNPROMOTABLE CHOSEN CAN WITHSTAND THE BLESSINGS OF THE LORD OF THE FLIES. MOST ARE TURNED INTO GRAIL THRALLS",
-        "DESTINED TO JOIN THE ENDLESS"
+        "UNPROMOTABLE"
       ],
       "rulesVersion": "1.1",
       "sourcePdf": "The-Cult-of-the-Black-Grail-Compendium.pdf",
@@ -9724,8 +9713,7 @@
         "BLACK GRAIL",
         "FEAR",
         "NEGATE GAS",
-        "UNPROMOTABLE CHOSEN CAN WITHSTAND THE BLESSINGS OF THE LORD OF THE FLIES. MOST ARE TURNED INTO GRAIL THRALLS",
-        "DESTINED TO JOIN THE ENDLESS"
+        "UNPROMOTABLE"
       ],
       "rulesVersion": "1.1",
       "sourcePdf": "The-Cult-of-the-Black-Grail-Compendium.pdf",
@@ -9756,6 +9744,7 @@
       "keywords": [
         "BLACK GRAIL",
         "FEAR",
+        "INFILTRATOR",
         "NEGATE GAS"
       ],
       "rulesVersion": "1.0.2",
@@ -9785,10 +9774,11 @@
       "currency": "ducats",
       "limit": "0-2",
       "keywords": [
-        "SPECIAL 8\" +1 INJURY MODIFIER",
-        "ASSAULT",
-        "INFECTION MARKERS",
-        "FLYING"
+        "BLACK GRAIL",
+        "FEAR",
+        "FLYING",
+        "INFILTRATOR",
+        "NEGATE GAS"
       ],
       "rulesVersion": "1.0.2",
       "sourcePdf": "The-Great-Hunger-1.0.2.pdf",
@@ -9899,13 +9889,7 @@
         "FEAR",
         "FLYING",
         "NEGATE GAS",
-        "AND SCOUTS OF THE ORDER OF THE FLY. THEIR SKIRMISHER VESTIGIAL HUMAN BODIES ARE STILL CONSCIOUS AS THEY ARE SLOWLY EATEN FROM WITHIN TO BE USED AS FUEL BY THE HERALD",
-        "ALL THE WHILE THEIR WARPED BODIES FIGHT FOR THE GLORY OF HELL AGAINST THEIR WILL. THE HERALDS ARE THE VANGUARD IN ANY ASSAULT OF THE CULT OF THE BLACK GRAIL",
-        "AND THE EAR-NUMBING OTHERWORLDLY DRONE OF THEIR WINGS STRIKES TERROR IN ANY DEFENDER",
-        "BREAKING THEIR FOCUS AND SAPPING THEIR WILLPOWER. HERALDS WIELD DISCARDED WEAPONS CONTAMINATED WITH HORRIBLE WORMS THAT CHURN THROUGH THEM",
-        "WHICH IN TURN INFECT THEIR VICTIMS. EACH DISEASED BULLET HAS A SENTIENCE OF ITS OWN",
-        "FINDING EVEN THE SMALLEST CHINK IN ANY ARMOUR",
-        "BURROWING INTO THE NERVOUS SYSTEM AND LIQUEFYING THE INTERNAL ORGANS FROM WITHIN"
+        "SKIRMISHER"
       ],
       "rulesVersion": "1.1",
       "sourcePdf": "The-Cult-of-the-Black-Grail-Compendium.pdf",
@@ -10203,7 +10187,7 @@
         "BLACK GRAIL",
         "FEAR",
         "NEGATE GAS",
-        "UNPROMOTABLE GD"
+        "UNPROMOTABLE"
       ],
       "rulesVersion": "1.1",
       "sourcePdf": "The-Cult-of-the-Black-Grail-Compendium.pdf",
@@ -10609,8 +10593,8 @@
         "FEAR",
         "LEADER",
         "NEGATE GAS",
-        "SPREADS FILTH AND CORRUPTION AMONGST STRONG",
-        "TOUGH FRIEND AND FOE ALIKE. THEY COMMUNE WITH THE LORD OF THE FLIES THROUGH A TRANCE- LIKE ECSTASY AND CAN CHANNEL THE VERY POWER OF THE SEVENTH CIRCLE OF HELL WHICH BEELZEBUB RULES"
+        "STRONG",
+        "TOUGH"
       ],
       "rulesVersion": "1.1",
       "sourcePdf": "The-Cult-of-the-Black-Grail-Compendium.pdf",
@@ -10643,8 +10627,8 @@
         "ELITE",
         "FEAR",
         "NEGATE GAS",
-        "SPREADS FILTH AND CORRUPTION AMONGST STRONG",
-        "TOUGH FRIEND AND FOE ALIKE. THEY COMMUNE WITH THE LORD OF THE FLIES THROUGH A TRANCE- LIKE ECSTASY AND CAN CHANNEL THE VERY POWER OF THE SEVENTH CIRCLE OF HELL WHICH BEELZEBUB RULES"
+        "STRONG",
+        "TOUGH"
       ],
       "rulesVersion": "1.0.2",
       "sourcePdf": "The-Great-Hunger-1.0.2.pdf",
@@ -10977,7 +10961,7 @@
         "ELITE",
         "FEAR",
         "NEGATE GAS",
-        "STRONG LM"
+        "STRONG"
       ],
       "rulesVersion": "1.1",
       "sourcePdf": "The-Cult-of-the-Black-Grail-Compendium.pdf",
@@ -11009,7 +10993,7 @@
         "ELITE",
         "FEAR",
         "NEGATE GAS",
-        "STRONG LM"
+        "STRONG"
       ],
       "rulesVersion": "1.0.2",
       "sourcePdf": "The-Great-Hunger-1.0.2.pdf",
@@ -11042,7 +11026,7 @@
         "ELITE",
         "FEAR",
         "NEGATE GAS",
-        "STRONG LM",
+        "STRONG",
         "LEADER",
         "TOUGH"
       ],

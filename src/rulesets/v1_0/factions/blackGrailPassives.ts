@@ -16,7 +16,10 @@ import {
   resolveEffectiveUnitKeywords,
   resolveUnitEffectiveFactionId,
 } from "../loadoutRules";
-import { unitHasTrampleAction } from "../passiveModifiers";
+import {
+  unitHasTrampleAction,
+  type SubfactionGrantedUnitAbility,
+} from "../passiveModifiers";
 
 /* ============================================================================
  * Cult of the Black Grail, Dirge of the Lost Hegemon & The Great Hunger
@@ -72,6 +75,7 @@ export const BLACK_GRAIL_SCRIPTED_IDS: readonly string[] = [
   "up_strain_rottencutters",
   "up_strain_tapewormthrong",
   "up_strain_hellflyhost",
+  "up_hellflyhost",
   "up_strain_leechgrip",
   "up_strain_lockjawbite",
   "up_strain_papillalhide",
@@ -125,13 +129,36 @@ export interface BlackGrailInnateMeleeProfile {
   rulesText: string;
 }
 
+export interface OpponentSuccessRollMarkerPools {
+  rawBlood: number;
+  rawInfection: number;
+  bloodMax: number;
+  infectionMax: number;
+  bloodBlockedReason: string | null;
+  infectionBlockedReason: string | null;
+}
+
 export interface TargetInjuryMarkerPool {
   blood: number;
   infection: number;
   totalForBloodbath: number;
   bloodbathAvailable: boolean;
+  bloodForBloodbath: number;
+  infectionForBloodbath: number;
+  maxExtraBloodDice: number;
+  maxExtraInfectionDice: number;
   maxExtraDice: number;
   effectiveEngineBloodPool: number;
+  bloodExtraBlocked: boolean;
+  infectionExtraBlocked: boolean;
+}
+
+export interface ResolvedTargetInjuryMarkerSpend {
+  extraBloodSpent: number;
+  extraInfectionSpent: number;
+  totalBloodSpent: number;
+  totalInfectionSpent: number;
+  totalExtraDice: number;
 }
 
 export interface MarkerSpendSplit {
@@ -630,7 +657,71 @@ export function unitHasTapewormThrong(profile: UnitProfile, catalog?: RulesetCat
 }
 
 export function unitHasHellflyHost(profile: UnitProfile, catalog?: RulesetCatalog): boolean {
-  return hasToken(profile, catalog, ["up_strain_hellflyhost"], ["hellfly host"]);
+  return hasToken(
+    profile,
+    catalog,
+    ["up_strain_hellflyhost", "up_hellflyhost"],
+    ["hellfly host"]
+  );
+}
+
+export function unitHasHellflyHostFavoured(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  return hasToken(
+    profile,
+    catalog,
+    ["up_hellflyhostfavoured", "ab_hellflyhostfavoured"],
+    ["hellfly host favoured", "hellfly host favored"]
+  );
+}
+
+/**
+ * Hellfly Host (Grail Compendium p. 13 / Great Hunger p. 11) removes `Undead Fortitude`
+ * unless `Hellfly Host Favoured` (Blessings of Beelzebub) restores it.
+ */
+export function shouldHideUndeadFortitude(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  return (
+    unitHasHellflyHost(profile, catalog) &&
+    !unitHasHellflyHostFavoured(profile, catalog)
+  );
+}
+
+/**
+ * Lists Black Grail subfaction recruitment abilities granted by variant entries
+ * (currently Great Hunger Desiccated Husk `More Worm Than Man` replacing `Bodyguard`).
+ */
+export function listBlackGrailSubfactionGrantedUnitAbilities(
+  state: MatchState | null,
+  catalog: RulesetCatalog,
+  profile: UnitProfile
+): SubfactionGrantedUnitAbility[] {
+  const effectiveFactionId = resolveUnitEffectiveFactionId(state, catalog, profile);
+  const baseModelId = resolveBaseArchetypeModelId(catalog, profile);
+  const isGreatHungerHusk =
+    unitHasMoreWormThanMan(profile, catalog) ||
+    (effectiveFactionId === "fc_cultoftheblackgrail_fv_thegreathunger" &&
+      baseModelId === "md_corpseguard");
+
+  if (!isGreatHungerHusk) {
+    return [];
+  }
+
+  return [
+    {
+      id: "ab_morewormthanman",
+      name: "More Worm Than Man",
+      rulesText:
+        "Replaces Bodyguard: opponents cannot spend this Desiccated Husk's Infection Markers except to convert an Injury Roll into a Bloodbath.",
+      replacesIds: ["ab_bodyguard"],
+      replacesNames: ["bodyguard"],
+      scripted: true,
+    },
+  ];
 }
 
 export function unitHasLeechGrip(profile: UnitProfile, catalog?: RulesetCatalog): boolean {
@@ -1136,20 +1227,173 @@ export function getBlackGrailBloodbathDiscount(
 }
 
 /* ============================================================================
- * Blood + Infection Combined Spending & More Worm Than Man Enforcement
+ * Blood + Infection Combined Spending & More Worm Than Man / Ruinous Masticating
  * ========================================================================== */
+
+/**
+ * Cockroach Vitality / Mendelist Chemicals (Rulebook Campaign Skills):
+ * Opponents cannot spend this model's BLOOD MARKERS for `+1 INJURY DICE`
+ * (they may still spend them to convert an Injury Roll into a Bloodbath).
+ */
+export function unitHasBloodExtraInjurySpendBlocker(
+  profile: UnitProfile,
+  _catalog?: RulesetCatalog
+): boolean {
+  const advs = profile.loadout?.advancements;
+  if (advs && advs.length > 0) {
+    for (let i = 0; i < advs.length; i++) {
+      const lid = normId(advs[i].id);
+      if (lid === "sk_cockroachvitality" || lid === "sk_mendelistchemicals") {
+        return true;
+      }
+      const nm = normName(advs[i].name);
+      if (nm === "cockroach vitality" || nm === "mendelist chemicals") {
+        return true;
+      }
+    }
+  }
+  const abs = profile.loadout?.abilities;
+  if (abs && abs.length > 0) {
+    for (let i = 0; i < abs.length; i++) {
+      const lid = normId(abs[i].id);
+      if (lid === "sk_cockroachvitality" || lid === "sk_mendelistchemicals") {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Ruinous Masticating (The Great Hunger p. 6 — Eternal Appetence Turn Effect):
+ * While active for a Great Hunger model with `2+ INFECTION MARKERS`, opponents
+ * cannot spend its Infection Markers to add `-DICE` to its Melee Attack rolls.
+ */
+export function unitHasRuinousMasticatingActive(
+  state: MatchState | null | undefined,
+  profile: UnitProfile,
+  uState: UnitState,
+  catalog?: RulesetCatalog
+): boolean {
+  const rawInfection = Math.max(0, Math.round(uState.markers.infection ?? 0));
+  if (rawInfection < 2) {
+    return false;
+  }
+  if (uState.flags.includes("ruinous_masticating")) {
+    return true;
+  }
+  if (
+    state?.activeActivation?.unitId === profile.id &&
+    state.activeActivation.appliedTriggers.includes("ruinous_masticating")
+  ) {
+    return true;
+  }
+  if ((state?.sidePools?.[profile.side]?.ruinous_masticating ?? 0) > 0) {
+    const effFid = catalog
+      ? resolveUnitEffectiveFactionId(state ?? null, catalog, profile)
+      : profile.factionId;
+    if (effFid === "fc_cultoftheblackgrail_fv_thegreathunger") {
+      return true;
+    }
+  }
+  return hasToken(
+    profile,
+    catalog,
+    ["rl_ruinousmasticating", "ab_ruinousmasticating"],
+    ["ruinous masticating"]
+  );
+}
+
+export function getOpponentSpendableSuccessRollPools(input: {
+  state?: MatchState | null;
+  profile: UnitProfile;
+  uState: UnitState;
+  catalog?: RulesetCatalog;
+  isMeleeAttack?: boolean;
+  isBloodBlocked?: boolean;
+}): OpponentSuccessRollMarkerPools {
+  const rawBlood = Math.max(0, Math.round(input.uState.markers.blood ?? 0));
+  const rawInfection = Math.max(0, Math.round(input.uState.markers.infection ?? 0));
+  const bloodBlockedReason = input.isBloodBlocked
+    ? "Opponents cannot spend Blood Markers to penalize this roll."
+    : null;
+  const bloodMax = input.isBloodBlocked ? 0 : rawBlood;
+
+  let infectionMax = input.isBloodBlocked ? 0 : rawInfection;
+  let infectionBlockedReason: string | null = input.isBloodBlocked
+    ? bloodBlockedReason
+    : null;
+
+  if (rawInfection > 0 && unitHasMoreWormThanMan(input.profile, input.catalog)) {
+    infectionMax = 0;
+    infectionBlockedReason =
+      "More Worm Than Man: opponents cannot spend a Desiccated Husk's Infection Markers except for Bloodbath.";
+  } else if (
+    input.isMeleeAttack &&
+    rawInfection >= 2 &&
+    unitHasRuinousMasticatingActive(input.state, input.profile, input.uState, input.catalog)
+  ) {
+    infectionMax = 0;
+    infectionBlockedReason =
+      "Ruinous Masticating: opponents cannot spend Infection Markers for -DICE on Melee Attacks while this model has 2+ Infection.";
+  }
+
+  return {
+    rawBlood,
+    rawInfection,
+    bloodMax,
+    infectionMax,
+    bloodBlockedReason,
+    infectionBlockedReason,
+  };
+}
+
+/**
+ * Resolves opponent `-1D` Blood & Infection Marker spends on a Success Roll:
+ * - When `requestedInfection` is explicitly provided (`!== undefined`), Blood and Infection
+ *   are clamped independently to their own pools (`0..bloodMax`, `0..infectionMax`).
+ * - When `requestedInfection` is omitted (`undefined`, legacy callers), `requestedBlood`
+ *   draws Blood first and spills any remainder into `infectionMax`.
+ * - Gluttony `Overindulgence` forces spending maximum **BLOOD MARKERS** specifically
+ *   whenever any Blood Marker is spent (never forcing Infection Markers).
+ */
+export function resolveOpponentSuccessRollMarkerSpend(input: {
+  pools: OpponentSuccessRollMarkerPools;
+  requestedBlood?: number;
+  requestedInfection?: number;
+  oppHasOverindulgence?: boolean;
+}): MarkerSpendSplit {
+  const { pools, oppHasOverindulgence = false } = input;
+  const rawReqBlood = Math.max(0, Math.round(input.requestedBlood ?? 0));
+
+  if (input.requestedInfection !== undefined) {
+    const reqInf = Math.max(0, Math.round(input.requestedInfection));
+    const bloodSpent =
+      oppHasOverindulgence && rawReqBlood >= 1 && pools.bloodMax > 0
+        ? pools.bloodMax
+        : Math.min(pools.bloodMax, rawReqBlood);
+    const infectionSpent = Math.min(pools.infectionMax, reqInf);
+    return { bloodSpent, infectionSpent };
+  }
+
+  // Legacy single-pool caller (requestedInfection omitted)
+  const totalMax = pools.bloodMax + pools.infectionMax;
+  const clampedTotal =
+    oppHasOverindulgence && rawReqBlood >= 1 && pools.bloodMax > 0
+      ? Math.max(pools.bloodMax, Math.min(totalMax, rawReqBlood))
+      : Math.min(totalMax, rawReqBlood);
+  const bloodSpent = Math.min(pools.bloodMax, clampedTotal);
+  const infectionSpent = Math.min(pools.infectionMax, Math.max(0, clampedTotal - bloodSpent));
+  return { bloodSpent, infectionSpent };
+}
 
 export function getOpponentSpendableSuccessRollMax(
   profile: UnitProfile,
   uState: UnitState,
   catalog?: RulesetCatalog
 ): number {
-  const blood = Math.max(0, Math.round(uState.markers.blood ?? 0));
-  const infection = Math.max(0, Math.round(uState.markers.infection ?? 0));
-  if (unitHasMoreWormThanMan(profile, catalog)) {
-    return blood;
-  }
-  return blood + infection;
+  const pools = getOpponentSpendableSuccessRollPools({ profile, uState, catalog });
+  return pools.bloodMax + pools.infectionMax;
 }
 
 export function splitOpponentSuccessRollSpend(
@@ -1158,15 +1402,11 @@ export function splitOpponentSuccessRollSpend(
   catalog: RulesetCatalog | undefined,
   spent: number
 ): MarkerSpendSplit {
-  const requested = Math.max(0, Math.round(spent));
-  const availableBlood = Math.max(0, Math.round(uState.markers.blood ?? 0));
-  const availableInfection = unitHasMoreWormThanMan(profile, catalog)
-    ? 0
-    : Math.max(0, Math.round(uState.markers.infection ?? 0));
-
-  const bloodSpent = Math.min(availableBlood, requested);
-  const infectionSpent = Math.min(availableInfection, Math.max(0, requested - bloodSpent));
-  return { bloodSpent, infectionSpent };
+  const pools = getOpponentSpendableSuccessRollPools({ profile, uState, catalog });
+  return resolveOpponentSuccessRollMarkerSpend({
+    pools,
+    requestedBlood: spent,
+  });
 }
 
 export function getTargetInjuryMarkerPool(
@@ -1180,42 +1420,130 @@ export function getTargetInjuryMarkerPool(
   const infection = Math.max(0, Math.round(uState.markers.infection ?? 0));
   const totalForBloodbath = blood + infection;
   const bloodbathAvailable = totalForBloodbath >= bloodbathCost;
-  const hasMoreWorm = unitHasMoreWormThanMan(profile, catalog);
+  const hasMoreWorm = infection > 0 && unitHasMoreWormThanMan(profile, catalog);
+  const bloodExtraBlocked = blood > 0 && unitHasBloodExtraInjurySpendBlocker(profile, catalog);
 
+  let bloodForBloodbath = 0;
+  let infectionForBloodbath = 0;
   if (useBloodbath && bloodbathAvailable) {
     if (hasMoreWorm) {
-      const infectionUsedForBloodbath = Math.min(infection, bloodbathCost);
-      const bloodNeededForBloodbath = Math.max(0, bloodbathCost - infectionUsedForBloodbath);
-      const remainingBloodForExtraDice = Math.max(0, blood - bloodNeededForBloodbath);
-      return {
-        blood,
-        infection,
-        totalForBloodbath,
-        bloodbathAvailable,
-        maxExtraDice: remainingBloodForExtraDice,
-        effectiveEngineBloodPool: bloodbathCost + remainingBloodForExtraDice,
-      };
+      // Desiccated Husk (`More Worm Than Man`): Infection can only fuel Bloodbath, so spend
+      // Infection toward Bloodbath first and preserve Blood for optional `+1 InjD`.
+      infectionForBloodbath = Math.min(infection, bloodbathCost);
+      bloodForBloodbath = Math.min(blood, Math.max(0, bloodbathCost - infectionForBloodbath));
+    } else {
+      // Default: allocate Bloodbath from non-ticking Blood first, then Infection for remainder.
+      bloodForBloodbath = Math.min(blood, bloodbathCost);
+      infectionForBloodbath = Math.min(infection, Math.max(0, bloodbathCost - bloodForBloodbath));
     }
-
-    return {
-      blood,
-      infection,
-      totalForBloodbath,
-      bloodbathAvailable,
-      maxExtraDice: Math.max(0, totalForBloodbath - bloodbathCost),
-      effectiveEngineBloodPool: totalForBloodbath,
-    };
   }
 
-  const spendablePool = hasMoreWorm ? blood : totalForBloodbath;
+  const remainingBlood = Math.max(0, blood - bloodForBloodbath);
+  const remainingInfection = Math.max(0, infection - infectionForBloodbath);
+  const maxExtraBloodDice = bloodExtraBlocked ? 0 : remainingBlood;
+  const maxExtraInfectionDice = hasMoreWorm ? 0 : remainingInfection;
+  const maxExtraDice = maxExtraBloodDice + maxExtraInfectionDice;
+  const effectiveEngineBloodPool =
+    useBloodbath && bloodbathAvailable ? bloodbathCost + maxExtraDice : maxExtraDice;
+
   return {
     blood,
     infection,
     totalForBloodbath,
     bloodbathAvailable,
-    maxExtraDice: spendablePool,
-    effectiveEngineBloodPool: spendablePool,
+    bloodForBloodbath,
+    infectionForBloodbath,
+    maxExtraBloodDice,
+    maxExtraInfectionDice,
+    maxExtraDice,
+    effectiveEngineBloodPool,
+    bloodExtraBlocked,
+    infectionExtraBlocked: hasMoreWorm,
   };
+}
+
+/**
+ * Resolves target Injury marker spends (`Bloodbath` + extra `+1 InjD` Blood & Infection):
+ * - When `requestedInfection` is explicitly provided (`!== undefined`), extra Blood and
+ *   extra Infection clamp independently to `pool.maxExtraBloodDice` and `pool.maxExtraInfectionDice`.
+ * - When `requestedInfection` is omitted (legacy callers), `requestedBlood` draws extra Blood
+ *   first and spills any remainder into `pool.maxExtraInfectionDice`.
+ * - Gluttony `Overindulgence` forces spending maximum **BLOOD MARKERS** specifically
+ *   whenever Bloodbath or any Blood spend is chosen (never forcing Infection Markers).
+ */
+export function resolveTargetInjuryMarkerSpend(input: {
+  pool: TargetInjuryMarkerPool;
+  usedBloodbath: boolean;
+  requestedBlood?: number;
+  requestedInfection?: number;
+  attackerHasOverindulgence?: boolean;
+}): ResolvedTargetInjuryMarkerSpend {
+  const { pool, usedBloodbath, attackerHasOverindulgence = false } = input;
+  const bbBlood = usedBloodbath ? pool.bloodForBloodbath : 0;
+  const bbInfection = usedBloodbath ? pool.infectionForBloodbath : 0;
+  const rawReqBlood = Math.max(0, Math.round(input.requestedBlood ?? 0));
+
+  let extraBloodSpent = 0;
+  let extraInfectionSpent = 0;
+
+  if (input.requestedInfection !== undefined) {
+    const rawReqInf = Math.max(0, Math.round(input.requestedInfection));
+    extraBloodSpent =
+      attackerHasOverindulgence &&
+      (usedBloodbath || rawReqBlood >= 1) &&
+      pool.maxExtraBloodDice > 0
+        ? pool.maxExtraBloodDice
+        : Math.min(pool.maxExtraBloodDice, rawReqBlood);
+    extraInfectionSpent = Math.min(pool.maxExtraInfectionDice, rawReqInf);
+  } else {
+    // Legacy single-pool caller
+    const forcedMinBlood =
+      attackerHasOverindulgence &&
+      (usedBloodbath || rawReqBlood >= 1) &&
+      pool.maxExtraBloodDice > 0
+        ? pool.maxExtraBloodDice
+        : 0;
+    const clampedTotal = Math.max(
+      forcedMinBlood,
+      Math.min(pool.maxExtraDice, rawReqBlood)
+    );
+    extraBloodSpent = Math.min(pool.maxExtraBloodDice, clampedTotal);
+    extraInfectionSpent = Math.min(
+      pool.maxExtraInfectionDice,
+      Math.max(0, clampedTotal - extraBloodSpent)
+    );
+  }
+
+  return {
+    extraBloodSpent,
+    extraInfectionSpent,
+    totalBloodSpent: Math.min(pool.blood, bbBlood + extraBloodSpent),
+    totalInfectionSpent: Math.min(pool.infection, bbInfection + extraInfectionSpent),
+    totalExtraDice: extraBloodSpent + extraInfectionSpent,
+  };
+}
+
+export function formatBloodbathMixLabel(
+  pool: TargetInjuryMarkerPool,
+  bloodbathCost: number,
+  bbDiceLabel: string
+): string {
+  const previewBbBlood = pool.bloodbathAvailable
+    ? pool.infectionExtraBlocked
+      ? Math.min(pool.blood, Math.max(0, bloodbathCost - Math.min(pool.infection, bloodbathCost)))
+      : Math.min(pool.blood, bloodbathCost)
+    : 0;
+  const previewBbInf = pool.bloodbathAvailable
+    ? Math.max(0, bloodbathCost - previewBbBlood)
+    : 0;
+
+  if (pool.bloodbathAvailable && previewBbBlood > 0 && previewBbInf > 0) {
+    return `Bloodbath (${previewBbBlood}🩸+${previewBbInf}☣ → ${bbDiceLabel})`;
+  }
+  if (pool.bloodbathAvailable && previewBbInf > 0 && previewBbBlood === 0) {
+    return `Bloodbath (${previewBbInf}☣ → ${bbDiceLabel})`;
+  }
+  return `Bloodbath (${bloodbathCost}/${pool.totalForBloodbath}→${bbDiceLabel})`;
 }
 
 export function splitTargetInjuryMarkerSpend(
@@ -1227,25 +1555,27 @@ export function splitTargetInjuryMarkerSpend(
   bloodbathCost: number
 ): MarkerSpendSplit {
   const requested = Math.max(0, Math.round(totalSpent));
-  const availableBlood = Math.max(0, Math.round(uState.markers.blood ?? 0));
-  const availableInfection = Math.max(0, Math.round(uState.markers.infection ?? 0));
-
+  const pool = getTargetInjuryMarkerPool(
+    profile,
+    uState,
+    catalog,
+    bloodbathCost,
+    usedBloodbath
+  );
   if (requested <= 0) {
     return { bloodSpent: 0, infectionSpent: 0 };
   }
-
-  if (unitHasMoreWormThanMan(profile, catalog)) {
-    if (usedBloodbath) {
-      const infectionForBloodbath = Math.min(availableInfection, bloodbathCost, requested);
-      const bloodSpent = Math.min(availableBlood, Math.max(0, requested - infectionForBloodbath));
-      return { bloodSpent, infectionSpent: infectionForBloodbath };
-    }
-    return { bloodSpent: Math.min(availableBlood, requested), infectionSpent: 0 };
-  }
-
-  const bloodSpent = Math.min(availableBlood, requested);
-  const infectionSpent = Math.min(availableInfection, Math.max(0, requested - bloodSpent));
-  return { bloodSpent, infectionSpent };
+  const bbTotal = usedBloodbath ? pool.bloodForBloodbath + pool.infectionForBloodbath : 0;
+  const extraRequested = Math.max(0, requested - bbTotal);
+  const resolved = resolveTargetInjuryMarkerSpend({
+    pool,
+    usedBloodbath,
+    requestedBlood: extraRequested,
+  });
+  return {
+    bloodSpent: resolved.totalBloodSpent,
+    infectionSpent: resolved.totalInfectionSpent,
+  };
 }
 
 /* ============================================================================

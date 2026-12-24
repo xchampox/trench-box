@@ -1298,6 +1298,9 @@ export function resolveEffectiveUnitKeywords(
     if (eqLow === "eq_fireshield" || eqNorm === "fire shield") {
       out.add("NEGATE FIRE");
     }
+    if (eqLow === "eq_armourofthefly" || eqNorm === "armour of the fly") {
+      out.add("FLYING");
+    }
   }
   for (const upRef of profile.loadout?.upgrades ?? []) {
     const upLow = upRef.id.trim().toLowerCase();
@@ -1305,7 +1308,11 @@ export function resolveEffectiveUnitKeywords(
     if (upLow === "up_infiltrator" || upNorm === "infiltrator") {
       out.add("INFILTRATOR");
     }
-    if (upLow === "up_strain_hellflyhost" || upNorm === "hellfly host") {
+    if (
+      upLow === "up_strain_hellflyhost" ||
+      upLow === "up_hellflyhost" ||
+      upNorm === "hellfly host"
+    ) {
       out.add("FLYING");
     }
     if (upLow === "up_plagueknightrankofferocity" || upNorm === "knight of twin cleavers") {
@@ -4039,6 +4046,7 @@ export interface RecomputedUnitLoadoutMetrics {
   rangedDice: number | null;
   meleeDice: number | null;
   armour: number;
+  move: number;
   fly: boolean;
   keywords: string[];
   keywordRefs: UnitLoadoutEntryRef[];
@@ -4404,7 +4412,90 @@ export function computeUnitWeregildAndStats(input: {
   const keywordRefs = keywords
     .map((kw) => resolveKeywordRefFromLabel(catalog, kw))
     .filter((k) => Boolean(k.name));
-  const fly = Boolean(catModel?.fly || profile.fly || kwSet.has("FLYING"));
+  let hasHellflyHost = false;
+  let hasUnendingStarvation = false;
+  let hasThunderbolt = false;
+  let hasLegWound = false;
+  const loadoutUps = profile.loadout?.upgrades;
+  if (loadoutUps && loadoutUps.length > 0) {
+    for (let i = 0; i < loadoutUps.length; i++) {
+      const u = loadoutUps[i];
+      const low = u.id.trim().toLowerCase();
+      if (low === "up_strain_hellflyhost" || low === "up_hellflyhost") {
+        hasHellflyHost = true;
+      } else if (low === "up_unendingstarvation" || low === "up_strain_unendingstarvation") {
+        hasUnendingStarvation = true;
+      } else if (low === "up_thunderboltofalamut") {
+        hasThunderbolt = true;
+      } else if (u.name) {
+        const lowName = u.name.trim().toLowerCase();
+        if (lowName === "hellfly host") hasHellflyHost = true;
+        else if (lowName === "unending starvation") hasUnendingStarvation = true;
+        else if (lowName === "thunderbolt of alamut") hasThunderbolt = true;
+      }
+    }
+  }
+  const purchasedUps = profile.purchasedUpgrades;
+  if (purchasedUps && purchasedUps.length > 0) {
+    for (let i = 0; i < purchasedUps.length; i++) {
+      const low = purchasedUps[i].trim().toLowerCase();
+      if (low === "up_strain_hellflyhost" || low === "up_hellflyhost") {
+        hasHellflyHost = true;
+      } else if (low === "up_unendingstarvation" || low === "up_strain_unendingstarvation") {
+        hasUnendingStarvation = true;
+      }
+    }
+  }
+  const loadoutInjs = profile.loadout?.injuries;
+  if (loadoutInjs && loadoutInjs.length > 0) {
+    for (let i = 0; i < loadoutInjs.length; i++) {
+      const inj = loadoutInjs[i];
+      const low = inj.id.trim().toLowerCase();
+      if (
+        low === "in_leg" ||
+        low === "in_legwound" ||
+        inj.name.trim().toLowerCase() === "leg wound"
+      ) {
+        hasLegWound = true;
+        break;
+      }
+    }
+  }
+  const hasArmourOfTheFly = activeEquipIds.has("eq_armourofthefly");
+  const hasLocustGait = activeEquipIds.has("eq_locustgait");
+  const isLustSaintMove =
+    isSaint && factionId === COURT_SIN_FACTION_IDS.lust;
+  const rawCatalogMove = isLustSaintMove
+    ? 8
+    : catModel?.movement ?? catModel?.defaultMove ?? profile.move;
+  const charBaseMove = hasArmourOfTheFly
+    ? Math.max(8, rawCatalogMove)
+    : hasHellflyHost || hasLocustGait
+    ? Math.max(6, rawCatalogMove)
+    : rawCatalogMove;
+
+  const moveDelta =
+    (hasUnendingStarvation ? 1 : 0) +
+    (hasThunderbolt ? 2 : 0) +
+    (hasLegWound ? -2 : 0);
+  const hasFlyReplacement = hasArmourOfTheFly || hasHellflyHost || hasLocustGait;
+  const atUnbakedMoveBaseline =
+    Boolean(input.recomputeFromCatalog) ||
+    Math.abs(profile.move - rawCatalogMove) < 0.01 ||
+    Math.abs(profile.move - charBaseMove) < 0.01 ||
+    (hasFlyReplacement && !hasLegWound && profile.move < charBaseMove);
+  const move = atUnbakedMoveBaseline
+    ? Math.max(0, Math.round((charBaseMove + moveDelta) * 100) / 100)
+    : Math.max(0, profile.move);
+  const fly = Boolean(
+    catModel?.fly ||
+      profile.fly ||
+      kwSet.has("FLYING") ||
+      hasHellflyHost ||
+      hasArmourOfTheFly ||
+      hasLocustGait ||
+      isLustSaintMove
+  );
 
   const auraTokens: string[] = [];
   if (profile.modelId) auraTokens.push(profile.modelId);
@@ -4436,6 +4527,7 @@ export function computeUnitWeregildAndStats(input: {
     rangedDice,
     meleeDice,
     armour: cappedDisplayArmour,
+    move,
     fly,
     keywords,
     keywordRefs,

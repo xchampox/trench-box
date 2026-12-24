@@ -28,6 +28,7 @@ import {
   isWithinBaseEdgeInches,
   measureBaseEdgeDistanceInches,
   unitHasMusicalInstrumentPassive,
+  type SubfactionGrantedUnitAbility,
 } from "../passiveModifiers";
 
 /* ============================================================================
@@ -61,6 +62,7 @@ export const COURT_OTHER_SINS_SCRIPTED_IDS: readonly string[] = [
   "ab_penetratinggaze",
   "ab_demonicaura_lust",
   "eq_spoilsoflust",
+  "ab_enviousfury",
   "rl_potestasnegata",
   "rl_conspicuousconsumption",
   "eq_tawdryfinery",
@@ -2392,4 +2394,251 @@ export function evaluateCourtOtherSinsMeleeInjuryModifiers(input: {
   }
 
   return { injuryTerms, extraArmourPiercing };
+}
+
+/**
+ * Lists Court subfaction recruitment abilities granted by the active Deadly Sin warband entry
+ * (unmuzzled Yoke Fiend Sin traits, Pride Superior, Lust Mutual Satisfaction, Envy Envious Fury,
+ * Sloth Witch Knight, Wrath Pit Locust Insectile Stingers swap, and Desecrated Saint Demonic Aura
+ * replacements for base Aura of Sin).
+ */
+export function listCourtSubfactionGrantedUnitAbilities(
+  state: MatchState | null,
+  catalog: RulesetCatalog,
+  profile: UnitProfile
+): SubfactionGrantedUnitAbility[] {
+  const effectiveFactionId = resolveUnitEffectiveFactionId(state, catalog, profile);
+  const sin = detectFactionDeadlySin(effectiveFactionId);
+  if (!sin) {
+    return [];
+  }
+
+  const baseModelId = resolveBaseArchetypeModelId(catalog, profile);
+  const granted: SubfactionGrantedUnitAbility[] = [];
+
+  // 1. Unmuzzled Court Yoke Fiends (Court Compendium pp. 17-39)
+  if (baseModelId === "md_yokefiend" && !hasRestrainingMuzzle(profile, catalog)) {
+    switch (sin) {
+      case "pride":
+        granted.push({
+          id: "ab_prideful",
+          name: "Prideful",
+          rulesText:
+            "Gains NEGATE FEAR and cannot voluntarily take a Retreat ACTION.",
+          scripted: true,
+        });
+        break;
+      case "greed":
+        granted.push({
+          id: "ab_greedy",
+          name: "Greedy",
+          rulesText:
+            'Suffers -1 DICE to Attacks while within 3" of a friendly model; gains ARMOUR PIERCING on Melee Attacks against enemies at or above the Weregild Threshold.',
+          scripted: true,
+        });
+        break;
+      case "lust":
+        granted.push({
+          id: "ab_lustful",
+          name: "Lustful",
+          rulesText:
+            'Cannot equip Armour or Shields; enemy models within 1" suffer -1 DICE on Success Rolls when outnumbered by friendly Yoke Fiends within 1".',
+          scripted: true,
+        });
+        break;
+      case "envy":
+        granted.push({
+          id: "ab_envious",
+          name: "Envious",
+          rulesText:
+            'Must Dash toward a visible enemy; opponents cannot spend Blood Markers for -DICE on Melee Attacks while another friendly Yoke Fiend is within 1".',
+          scripted: false,
+          unscriptedNote:
+            "Mandatory Dash pathing toward visible enemies and adjacent Yoke Fiend Blood-spend blocking are tracked manually in v0.1.",
+        });
+        break;
+      case "gluttony":
+        granted.push({
+          id: "ab_gluttonous",
+          name: "Gluttonous",
+          rulesText:
+            'Cannot Retreat while an enemy within 1" has any Blood Markers; Melee Attacks gain +1 INJURY DICE against Down or smaller-base targets.',
+          scripted: true,
+        });
+        break;
+      case "wrath":
+        granted.push({
+          id: "ab_wrathful",
+          name: "Wrathful",
+          rulesText:
+            'Gains NEGATE DIFFICULT TERRAIN; if unengaged when Activated with a visible enemy within 12", its first Action must Charge the closest visible enemy.',
+          scripted: false,
+          unscriptedNote:
+            "NEGATE DIFFICULT TERRAIN is automated, while mandatory first-Action Charge within 12\" is tracked manually in v0.1.",
+        });
+        break;
+      case "sloth":
+        granted.push({
+          id: "ab_slothful",
+          name: "Slothful",
+          rulesText:
+            "Limited to at most 2 Actions per Activation; gains +1 DICE on Attacks against targets that have already Activated this Turn.",
+          scripted: true,
+        });
+        break;
+    }
+  }
+
+  // 2. Pride Praetor & Sorcerer: Superior (Court p. 16)
+  if (
+    sin === "pride" &&
+    (baseModelId === "md_praetor" || baseModelId === "md_sorcerer")
+  ) {
+    granted.push({
+      id: "ab_superior",
+      name: "Superior",
+      rulesText:
+        'Places +1 SIN MARKER on this model when Activated within 18" and Line of Sight of any Wretched model (friend or foe).',
+      scripted: true,
+    });
+  }
+
+  // 3. Lust Wretched: Mutual Satisfaction (Court p. 24)
+  if (sin === "lust" && baseModelId === "md_wretched") {
+    granted.push({
+      id: "ab_mutualsatisfaction",
+      name: "Mutual Satisfaction",
+      rulesText:
+        "May take Wrack with Pain at an Altar of Torment; gains +2 DICE and opponents cannot spend Blood Markers for -DICE on Torture ACTIONs.",
+      scripted: false,
+      unscriptedNote:
+        "Altar of Torment Wrack with Pain and Torture ACTION +2D / Blood-spend immunity are tracked manually in v0.1.",
+    });
+  }
+
+  // 4. Envy Hell Knights: Envious Fury (Court p. 28)
+  if (sin === "envy" && baseModelId === "md_hellknight") {
+    granted.push({
+      id: "ab_enviousfury",
+      name: "Envious Fury",
+      rulesText:
+        "At Turn start, the friendly Envy Hell Knight with the fewest Sin Markers gains +1 Sin; gains +1 DICE on Attacks while holding 3 or more Sin Markers.",
+      scripted: true,
+    });
+  }
+
+  // 5. Sloth Hell Knights: Witch Knight (Court p. 39)
+  if (sin === "sloth" && baseModelId === "md_hellknight") {
+    granted.push({
+      id: "ab_witchknight",
+      name: "Witch Knight",
+      rulesText:
+        "May take 1 additional Goetic Power and gains a Ranged Characteristic of +1 DICE.",
+      scripted: true,
+    });
+  }
+
+  // 6. Wrath Pit Locusts: FIRE replaces SHRAPNEL on Insectile Stingers (Court p. 36)
+  if (unitIsWrathPitLocust(state, catalog, profile)) {
+    granted.push({
+      id: "ab_poisonstingers_wrath",
+      name: "Insectile Stingers (Wrath)",
+      rulesText:
+        "Unarmed Melee Attack with CLEAVE 2 and FIRE (replaces SHRAPNEL in the Iron Curule of Wrath).",
+      replacesIds: ["ab_insectilestingers"],
+      replacesNames: ["insectile stingers"],
+      scripted: true,
+    });
+  }
+
+  // 7. Variant Desecrated Saints: Chair Demonic Aura replaces base Aura of Sin
+  if (isDesecratedSaintProfile(catalog, profile)) {
+    const replacesIds = ["ab_auraofsin"];
+    const replacesNames = ["aura of sin"];
+    switch (sin) {
+      case "pride":
+        granted.push({
+          id: "ab_demonicaura_pride",
+          name: "Oppressive Brilliance",
+          rulesText:
+            'Replaces Aura of Sin: at Activation end, enemy models within 6" suffer 1 Blood Marker unless they negate FIRE.',
+          replacesIds,
+          replacesNames,
+          scripted: true,
+        });
+        break;
+      case "greed":
+        granted.push({
+          id: "ab_demonicaura_greed",
+          name: "Amass Wealth",
+          rulesText:
+            'Replaces Aura of Sin: friendly models Activating within 8" gain +1 Blessing; halves Weregild Threshold for enemies within 8".',
+          replacesIds,
+          replacesNames,
+          scripted: true,
+        });
+        break;
+      case "lust":
+        granted.push({
+          id: "ab_demonicaura_lust",
+          name: "Penetrating Gaze",
+          rulesText:
+            'Replaces Aura of Sin: negates non-IMPERVIOUS Armour and Shields on enemy models within 8".',
+          replacesIds,
+          replacesNames,
+          scripted: true,
+        });
+        break;
+      case "envy":
+        granted.push({
+          id: "ab_demonicaura_envy",
+          name: "Maw of Comparison",
+          rulesText:
+            'Replaces Aura of Sin: enemies within 6" cannot Charge models already engaged with another ally and ignore engaged allies for proximity rules.',
+          replacesIds,
+          replacesNames,
+          scripted: false,
+          unscriptedNote:
+            '6" Charge restriction and engaged-ally proximity disruption are tracked manually in v0.1.',
+        });
+        break;
+      case "gluttony":
+        granted.push({
+          id: "ab_demonicaura_gluttony",
+          name: "Leeching Presence",
+          rulesText:
+            'Replaces Aura of Sin: while touching a terrain piece up to 8"×8", enemy models touching the same piece suffer -1 DICE on Success Rolls.',
+          replacesIds,
+          replacesNames,
+          scripted: false,
+          unscriptedNote:
+            'Shared terrain piece (≤8"×8") -1D aura is tracked manually in v0.1.',
+        });
+        break;
+      case "wrath":
+        granted.push({
+          id: "ab_demonicaura_wrath",
+          name: "Seething Heat",
+          rulesText:
+            'Replaces Aura of Sin: friendly models within 8" gain +1 DICE on Melee Attacks.',
+          replacesIds,
+          replacesNames,
+          scripted: true,
+        });
+        break;
+      case "sloth":
+        granted.push({
+          id: "ab_demonicaura_sloth",
+          name: "Soporific Smog",
+          rulesText:
+            'Replaces Aura of Sin: enemy models within 6" are taken Down on Minor Hit Injury results.',
+          replacesIds,
+          replacesNames,
+          scripted: true,
+        });
+        break;
+    }
+  }
+
+  return granted;
 }

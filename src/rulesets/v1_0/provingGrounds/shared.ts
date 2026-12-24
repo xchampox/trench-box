@@ -769,6 +769,7 @@ export function buildCustomBenchUnitProfile(
   profile.loadout!.keywords = metrics.keywords
     .map((kw) => resolveKeywordRefFromLabel(catalog, kw))
     .filter((k) => Boolean(k.name));
+  profile.move = metrics.move;
   profile.fly = metrics.fly;
   profile.auras = metrics.auras;
   profile.stats = {

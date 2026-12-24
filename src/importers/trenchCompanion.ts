@@ -207,10 +207,10 @@ export const TC_PREBAKED_DELTAS: readonly TcPrebakedDeltaRule[] = [
     strategy: "replace_move_and_fly",
     fixedMoveInches: 6,
     grantsFly: true,
-    triggerTokenIds: ["up_strain_hellflyhost"],
+    triggerTokenIds: ["up_strain_hellflyhost", "up_hellflyhost"],
     triggerTokenNames: ["hellfly host"],
     description:
-      'Replaces Ravenous 5" baseline with 6"/Flying when omitted or unbaked without double-dipping TC stat-move.',
+      'Replaces Thrall/Bereaved/Ravenous 5" baseline with 6"/Flying when omitted or unbaked without double-dipping TC stat-move.',
   },
   {
     id: "lust_desecrated_saint_profile",
@@ -550,6 +550,11 @@ export function reconcileTcPrebakedModelStats(
 
   const carriesLocustGait = entryMatchesRuleTokens(equipment, locustRule);
   const carriesHellflyHost = entryMatchesRuleTokens(upgrades, hellflyRule);
+  const carriesArmourOfTheFly = equipment.some(
+    (e) =>
+      e.id.trim().toLowerCase() === "eq_armourofthefly" ||
+      /armour of the fly/i.test(e.name)
+  );
   const isDesecratedSaintModel =
     rawModelLower.startsWith("md_desecratedsaint") ||
     resolvedModelId.startsWith("md_desecratedsaint") ||
@@ -568,10 +573,16 @@ export function reconcileTcPrebakedModelStats(
   const rawCatalogMove = isLustSaintImport
     ? 8
     : matchedCatalogModel?.movement ?? matchedCatalogModel?.defaultMove ?? 6;
-  const hasSixInchFlyReplacement = carriesLocustGait || carriesHellflyHost;
-  const charBaseMove = hasSixInchFlyReplacement ? 6 : rawCatalogMove;
+  const hasSixInchFlyReplacement =
+    !carriesArmourOfTheFly && (carriesLocustGait || carriesHellflyHost);
+  const charBaseMove = carriesArmourOfTheFly
+    ? Math.max(8, rawCatalogMove)
+    : hasSixInchFlyReplacement
+    ? Math.max(6, rawCatalogMove)
+    : rawCatalogMove;
   const fallbackFly = Boolean(
     matchedCatalogModel?.fly ||
+      carriesArmourOfTheFly ||
       carriesLocustGait ||
       carriesHellflyHost ||
       isLustSaintImport
@@ -591,8 +602,10 @@ export function reconcileTcPrebakedModelStats(
   let move =
     isLustSaintImport && parsedMoveFly.move === 6
       ? 8
+      : carriesArmourOfTheFly && Math.abs(parsedMoveFly.move - rawCatalogMove) < 0.01
+      ? Math.max(8, rawCatalogMove)
       : hasSixInchFlyReplacement && Math.abs(parsedMoveFly.move - rawCatalogMove) < 0.01
-      ? 6
+      ? Math.max(6, rawCatalogMove)
       : parsedMoveFly.move;
   const fly = parsedMoveFly.fly || fallbackFly;
 

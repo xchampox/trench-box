@@ -70,6 +70,20 @@ export interface NearbyFriendlyMatch {
   gapInches: number;
 }
 
+export interface SubfactionGrantedUnitAbility {
+  id: string;
+  name: string;
+  rulesText: string;
+  /** Optional ability IDs replaced/hidden on the datasheet (e.g. `ab_auraofsin`, `ab_bodyguard`). */
+  replacesIds?: readonly string[];
+  /** Optional normalized ability names replaced/hidden on the datasheet. */
+  replacesNames?: readonly string[];
+  /** True when fully scripted in-match (no `⚠ v0.1` badge); false emits an honest `⚠ v0.1` badge. */
+  scripted: boolean;
+  /** Concise note shown inside the expandable row when `scripted === false`. */
+  unscriptedNote?: string;
+}
+
 interface PassiveUnitTokens {
   ids: Set<string>;
   names: Set<string>;
@@ -297,7 +311,16 @@ function collectPassiveTokens(profile: UnitProfile, catalog?: RulesetCatalog): P
     advancementIds,
     advancementNames,
     grailDevoteeCount: Math.min(2, grailDevoteeCount),
-    hasHellflyHost: ids.has("up_strain_hellflyhost") || names.has("hellfly host"),
+    hasHellflyHost:
+      (ids.has("up_strain_hellflyhost") ||
+        ids.has("up_hellflyhost") ||
+        names.has("hellfly host")) &&
+      !(
+        ids.has("up_hellflyhostfavoured") ||
+        ids.has("ab_hellflyhostfavoured") ||
+        names.has("hellfly host favoured") ||
+        names.has("hellfly host favored")
+      ),
   };
 }
 

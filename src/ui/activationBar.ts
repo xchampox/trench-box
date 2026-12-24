@@ -51,6 +51,7 @@ import {
   findOpposingWrathfulCherubFaceBearer,
   getEligibleSinDonors,
   getEngagedOpposingUnits,
+  getOpponentSpendableSuccessRollPools,
   getPendingRetreatFreeStrike,
   getPendingSpecialChoice,
   getUnitTaediumSinGain,
@@ -122,23 +123,45 @@ export function computeDashPromptOdds(
     manualDiceModOverride?: number;
     blessingSpent?: number;
     bloodSpentByOpponent?: number;
+    infectionSpentByOpponent?: number;
   }
 ): DashPromptOddsSummary {
   const mods = computeDashRollModifiers(state, ruleset, unitId);
   const u = state.units[unitId];
+  const prof =
+    state.rosters.south.profiles.find((p) => p.id === unitId) ??
+    state.rosters.north.profiles.find((p) => p.id === unitId);
   const bless = Math.max(
     0,
     Math.min(u?.markers.blessing ?? 0, Math.round(opts?.blessingSpent ?? 0))
   );
+  const pools =
+    prof && u
+      ? getOpponentSpendableSuccessRollPools({
+          state,
+          profile: prof,
+          uState: u,
+          catalog: ruleset.catalog,
+          isMeleeAttack: false,
+        })
+      : { bloodMax: u?.markers.blood ?? 0, infectionMax: u?.markers.infection ?? 0 };
   const oppBlood = Math.max(
     0,
-    Math.min(u?.markers.blood ?? 0, Math.round(opts?.bloodSpentByOpponent ?? 0))
+    Math.min(pools.bloodMax, Math.round(opts?.bloodSpentByOpponent ?? 0))
+  );
+  const oppInf = Math.max(
+    0,
+    Math.min(pools.infectionMax, Math.round(opts?.infectionSpentByOpponent ?? 0))
   );
   const baseMod =
     typeof opts?.manualDiceModOverride === "number"
       ? opts.manualDiceModOverride
       : mods.diceMod;
-  const diceMod = clampInt(baseMod + bless - oppBlood, MIN_DICE_MOD, MAX_DICE_MOD);
+  const diceMod = clampInt(
+    baseMod + bless - oppBlood - oppInf,
+    MIN_DICE_MOD,
+    MAX_DICE_MOD
+  );
   const odds = computeActionOdds({
     rulesetDice: ruleset.dice,
     diceMod,
@@ -504,6 +527,7 @@ export class ActivationBar {
   private dashDiceMod = 0;
   private dashBlessSpent = 0;
   private dashBloodSpent = 0;
+  private dashInfectionSpent = 0;
   private dashLastRoll: RollLogEntry | null = null;
   private dashAcediaSinAlloc: Record<string, number> = {};
 
@@ -1874,13 +1898,25 @@ export class ActivationBar {
       const mods = computeDashRollModifiers(state, ruleset, profile.id);
       const uDash = state.units[profile.id];
       const maxDashBless = uDash?.markers.blessing ?? 0;
-      const maxDashBlood = uDash?.markers.blood ?? 0;
+      const dashPools = uDash
+        ? getOpponentSpendableSuccessRollPools({
+            state,
+            profile,
+            uState: uDash,
+            catalog: ruleset.catalog,
+            isMeleeAttack: false,
+          })
+        : { bloodMax: 0, infectionMax: 0, rawBlood: 0, rawInfection: 0, bloodBlockedReason: null, infectionBlockedReason: null };
+      const maxDashBlood = dashPools.bloodMax;
+      const maxDashInfect = dashPools.infectionMax;
       if (this.dashBlessSpent > maxDashBless) this.dashBlessSpent = maxDashBless;
       if (this.dashBloodSpent > maxDashBlood) this.dashBloodSpent = maxDashBlood;
+      if (this.dashInfectionSpent > maxDashInfect) this.dashInfectionSpent = maxDashInfect;
       const dashOdds = computeDashPromptOdds(state, ruleset, profile.id, {
         manualDiceModOverride: this.dashDiceMod,
         blessingSpent: this.dashBlessSpent,
         bloodSpentByOpponent: this.dashBloodSpent,
+        infectionSpentByOpponent: this.dashInfectionSpent,
       });
       const pool = describeDicePool("action", dashOdds.diceMod);
       const rosterFaction = state.rosters[profile.side].faction;
@@ -1976,7 +2012,7 @@ export class ActivationBar {
         : "";
 
       const dashMarkerRowHtml =
-        maxDashBless > 0 || maxDashBlood > 0
+        maxDashBless > 0 || maxDashBlood > 0 || maxDashInfect > 0
           ? `
             <div class="assist-mod-row assist-marker-row">
               <span class="assist-mod-lbl">Markers</span>
@@ -2001,6 +2037,22 @@ export class ActivationBar {
                     this.dashBloodSpent >= maxDashBlood ? "disabled" : ""
                   }>+</button>
                 </div>
+                ${
+                  maxDashInfect > 0
+                    ? `
+                      <div class="stepper-inline assist-marker-stepper is-infection-stepper" title="Opponent spends an Infection Marker on this unit for -1D on this Risky Dash roll (max ${maxDashInfect})">
+                        <span class="marker-step-lbl">☣ Infect (-1D)</span>
+                        <button type="button" id="act-dash-infect-dec" class="step-btn" aria-label="Decrease Infection markers spent by opponent" ${
+                          this.dashInfectionSpent <= 0 ? "disabled" : ""
+                        }>−</button>
+                        <strong>${this.dashInfectionSpent}/${maxDashInfect}</strong>
+                        <button type="button" id="act-dash-infect-inc" class="step-btn" aria-label="Increase Infection markers spent by opponent" ${
+                          this.dashInfectionSpent >= maxDashInfect ? "disabled" : ""
+                        }>+</button>
+                      </div>
+                    `
+                    : ""
+                }
               </div>
             </div>
           `
@@ -4156,6 +4208,28 @@ export class ActivationBar {
           this.dashBloodSpent = Math.min(maxBl, this.dashBloodSpent + 1);
           this.render();
         });
+      this.rootEl
+        .querySelector<HTMLButtonElement>("#act-dash-infect-dec")
+        ?.addEventListener("click", () => {
+          this.dashInfectionSpent = Math.max(0, this.dashInfectionSpent - 1);
+          this.render();
+        });
+      this.rootEl
+        .querySelector<HTMLButtonElement>("#act-dash-infect-inc")
+        ?.addEventListener("click", () => {
+          const uCur = state.units[profile.id];
+          const maxInf = uCur
+            ? getOpponentSpendableSuccessRollPools({
+                state,
+                profile,
+                uState: uCur,
+                catalog: ruleset.catalog,
+                isMeleeAttack: false,
+              }).infectionMax
+            : 0;
+          this.dashInfectionSpent = Math.min(maxInf, this.dashInfectionSpent + 1);
+          this.render();
+        });
 
       const dashSinDonors = getEligibleSinDonors(
         state,
@@ -4223,16 +4297,29 @@ export class ActivationBar {
         .querySelector<HTMLButtonElement>("#act-dash-roll")
         ?.addEventListener("click", () => {
           const uNowDash = this.store.getState().units[profile.id];
+          const dashPoolsNow = uNowDash
+            ? getOpponentSpendableSuccessRollPools({
+                state: this.store.getState(),
+                profile,
+                uState: uNowDash,
+                catalog: ruleset.catalog,
+                isMeleeAttack: false,
+              })
+            : { bloodMax: 0, infectionMax: 0 };
           const spendBless = Math.max(
             0,
             Math.min(uNowDash?.markers.blessing ?? 0, this.dashBlessSpent)
           );
           const spendBlood = Math.max(
             0,
-            Math.min(uNowDash?.markers.blood ?? 0, this.dashBloodSpent)
+            Math.min(dashPoolsNow.bloodMax, this.dashBloodSpent)
+          );
+          const spendInfect = Math.max(
+            0,
+            Math.min(dashPoolsNow.infectionMax, this.dashInfectionSpent)
           );
           const effectiveDashMod = clampInt(
-            this.dashDiceMod + spendBless - spendBlood,
+            this.dashDiceMod + spendBless - spendBlood - spendInfect,
             MIN_DICE_MOD,
             MAX_DICE_MOD
           );
@@ -4242,8 +4329,12 @@ export class ActivationBar {
           if (spendBlood > 0) {
             this.store.adjustUnitMarker(profile.id, "blood", -spendBlood);
           }
+          if (spendInfect > 0) {
+            this.store.adjustUnitMarker(profile.id, "infection", -spendInfect);
+          }
           this.dashBlessSpent = 0;
           this.dashBloodSpent = 0;
+          this.dashInfectionSpent = 0;
 
           const entry = rollDicePool({
             rulesetDice: ruleset.dice,

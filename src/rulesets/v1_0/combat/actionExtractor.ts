@@ -156,6 +156,7 @@ export interface UnitCombatActionOption {
   isLightOfSamael?: boolean;
   isSatchelCharge?: boolean;
   isRocketPropelledGrenade?: boolean;
+  isCrushingBlows?: boolean;
   isTrampleAction?: boolean;
   isVengefulScripture?: boolean;
   isVivisector?: boolean;
@@ -210,7 +211,7 @@ export function filterCombatActionsForMenuGroup(
     case "shoot":
       return actions.filter((a) => a.actionMode === "shoot");
     case "fight":
-      return actions.filter((a) => a.actionMode === "fight");
+      return actions.filter((a) => a.actionMode === "fight" && !a.isTrampleAction);
     case "free_strike":
       return actions.filter((a) => a.actionMode === "free_strike");
     case "spell":
@@ -919,7 +920,8 @@ export function extractUnitCombatActions(
     });
   }
 
-  // Lord of Tumours / Great Maw `Crushing Blows`: CLEAVE 2 Melee Attack usable with or without Melee Weapons
+  // Lord of Tumours / Great Maw `Crushing Blows` (Grail p. 10):
+  // Exclusive alternative Fight choice (`CLEAVE 2` unarmed Melee Attack INSTEAD OF equipped Melee Weapons).
   if (unitHasCrushingBlows(profile, catalog)) {
     meleeCandidates.push({
       slotKey: "ab_crushingblows#innate",
@@ -931,7 +933,7 @@ export function extractUnitCombatActions(
       meleeCapable: true,
       keywords: ["CLEAVE 2"],
       rulesText:
-        "CLEAVE 2 Melee Attack usable even if carrying other Melee Weapons.",
+        "CLEAVE 2 unarmed Melee Attack usable instead of equipped Melee Weapons (exclusive Fight mode; never Off-Hand).",
     });
   }
 
@@ -940,6 +942,7 @@ export function extractUnitCombatActions(
     isShovel: boolean,
     candidateActionKey: string
   ): { enabled: boolean; reason: string | null; isOffHand: boolean } => {
+    const isCrushingBlows = slotKey === "ab_crushingblows#innate";
     if (!isEngaged && !refereeOverride) {
       return {
         enabled: false,
@@ -976,6 +979,9 @@ export function extractUnitCombatActions(
       };
     }
     if (opts?.activeSequenceActionKey === candidateActionKey) {
+      if (isCrushingBlows) {
+        return { enabled: true, reason: null, isOffHand: false };
+      }
       const idx = usedSlotList.indexOf(slotKey);
       return {
         enabled: true,
@@ -993,6 +999,30 @@ export function extractUnitCombatActions(
         isOffHand: false,
       };
     }
+    // Exclude Trample ACTION & Torture ACTION slots from standard Fight weapon slot budget & Off-Hand count
+    const regularFightUsedSlots = [...usedSlots].filter(
+      (s) => s !== "ab_trampleaction#0" && s !== "torture"
+    );
+    if (usedSlots.has("ab_crushingblows#innate")) {
+      return {
+        enabled: false,
+        reason: isCrushingBlows
+          ? "Crushing Blows already completed this Activation."
+          : "Crushing Blows replaces equipped Melee Weapons for this Fight ACTION.",
+        isOffHand: false,
+      };
+    }
+    if (isCrushingBlows) {
+      if (regularFightUsedSlots.length > 0) {
+        return {
+          enabled: false,
+          reason:
+            "Crushing Blows must be used instead of equipped Melee Weapons.",
+          isOffHand: false,
+        };
+      }
+      return { enabled: true, reason: null, isOffHand: false };
+    }
     if (usedSlots.has(slotKey)) {
       return {
         enabled: false,
@@ -1000,7 +1030,10 @@ export function extractUnitCombatActions(
         isOffHand: false,
       };
     }
-    if (usedSlots.has("eq_shovel_used") || (isShovel && [...usedSlots].some((s) => s !== "torture"))) {
+    if (
+      usedSlots.has("eq_shovel_used") ||
+      (isShovel && regularFightUsedSlots.length > 0)
+    ) {
       return {
         enabled: false,
         reason: "Shovel replaces all other Melee Weapons in Fight.",
@@ -1011,10 +1044,6 @@ export function extractUnitCombatActions(
       // Annihilator: 1 separate Fight Action per equipped Melee Weapon, never Off-Hand
       return { enabled: true, reason: null, isOffHand: false };
     }
-    // Exclude Trample ACTION & Torture ACTION slots from standard Fight weapon slot budget & Off-Hand count
-    const regularFightUsedSlots = [...usedSlots].filter(
-      (s) => s !== "ab_trampleaction#0" && s !== "torture"
-    );
     const hasAdditionalArmMulti = unitHasHomunculusAdditionalArmMultiFight(
       profile,
       catalog
@@ -1108,12 +1137,15 @@ export function extractUnitCombatActions(
       }
       const parsed = parseWeaponKeywords(effectiveKws);
 
+      const isCrushingBlowsItem = lowId === "ab_crushingblows";
       actions.push({
         actionKey: meleeActionKey,
         actionMode: mode,
         sourceId: item.eqId,
         slotKey: isShovel ? "eq_shovel_used" : item.slotKey,
-        label: slotAvail.isOffHand
+        label: isCrushingBlowsItem
+          ? "Crushing Blows (CLEAVE 2 — Instead of Weapons)"
+          : slotAvail.isOffHand
           ? `${item.name} [Off-Hand]`
           : baseParsed.hasPistol && item.category === "ranged"
           ? `${item.name} [Melee Club]`
@@ -1124,7 +1156,7 @@ export function extractUnitCombatActions(
         isMeleeAttack: true,
         isPistolInMelee: false,
         isGrenade: false,
-        isOffHand: slotAvail.isOffHand,
+        isOffHand: isCrushingBlowsItem ? false : slotAvail.isOffHand,
         rangeInches: "melee",
         rangeDisplay: 'Melee (1")',
         requiresLoS: true,
@@ -1137,6 +1169,7 @@ export function extractUnitCombatActions(
         focusedFireSameTargetOnly: false,
         automaticSpreadInches: null,
         maxTargetsCount: 1,
+        isCrushingBlows: isCrushingBlowsItem,
         isHeadtaker: lowId === "eq_headtaker",
         isDesidianMatchlock: lowId === "eq_desidianmatchlock",
         isTortureInstrument: lowId === "eq_tortureinstrument",
@@ -1279,6 +1312,10 @@ export function extractUnitCombatActions(
     metrics.meleeDice !== null
   ) {
     const trampleSlotKey = "ab_trampleaction#0";
+    const trampleAlreadyUsed = Boolean(
+      usedSlots.has(trampleSlotKey) ||
+        act?.appliedTriggers.includes("special_action:trample")
+    );
     const hasDownEngagedEnemy = getEngagedOpposingUnits(
       state,
       ruleset,
@@ -1294,7 +1331,7 @@ export function extractUnitCombatActions(
       } else if (slothfulCapReached) {
         trampleEnabled = false;
         trampleReason = slothfulCapReason;
-      } else if (usedSlots.has(trampleSlotKey)) {
+      } else if (trampleAlreadyUsed) {
         trampleEnabled = false;
         trampleReason = "Trample ACTION already taken this Activation.";
       } else if (!hasDownEngagedEnemy) {

@@ -66,6 +66,10 @@ import {
   unitHasPistonLegs,
   type PilgrimSpecialActionId,
 } from "./factions/trenchPilgrimsPassives";
+import {
+  getOpponentSpendableSuccessRollPools,
+  resolveOpponentSuccessRollMarkerSpend,
+} from "./factions/blackGrailPassives";
 import { findOpposingDisturbingPresenceWarlock } from "./factions/courtPassives";
 import {
   unitHasAmmunitionSacramentAction,
@@ -79,9 +83,11 @@ import {
   resolveEffectiveUnitKeywords,
   resolveUnitEffectiveFactionId,
 } from "./loadoutRules";
+import { unitHasTrampleAction } from "./passiveModifiers";
 
 export type UnitSpecialActionKey =
   | "torture"
+  | "trample"
   | "break_vessel"
   | NewAntiochSpecialActionId
   | HereticSpecialActionId
@@ -90,6 +96,7 @@ export type UnitSpecialActionKey =
 
 const SPECIAL_ACTION_DISPLAY_NAMES: Readonly<Record<string, string>> = {
   torture: "Torture",
+  trample: "Trample",
   break_vessel: "Break Vessel",
   aim: "Aim",
   fortify: "Fortify",
@@ -213,7 +220,11 @@ export interface SpecialActionTargetCandidate {
 
 export interface UnitSpecialActionOption {
   actionId: UnitSpecialActionKey;
-  dispatchKind: "combat_torture" | "break_vessel" | "unit_special_action";
+  dispatchKind:
+    | "combat_torture"
+    | "combat_trample"
+    | "break_vessel"
+    | "unit_special_action";
   name: string;
   shortLabel: string;
   dropdownLabel: string;
@@ -508,6 +519,70 @@ export function extractUnitSpecialActions(
       lockReason,
       legalTargets: candidates,
     });
+  }
+
+  // 1b. Amalgam / Brazen Bull: Trample ACTION (Grail p. 16 / Sultanate p. 16 / Core Rulebook p. 17)
+  // Separate Warband Entry ACTION taken once per Activation IN ADDITION TO Fight; targets ANY Down enemy ≤1" (no ≤32mm cap).
+  if (unitHasTrampleAction(profile, catalog)) {
+    const trampleMetrics = computeUnitWeregildAndStats({
+      state,
+      ruleset,
+      factionId: resolveUnitEffectiveFactionId(state, catalog, profile),
+      profile,
+    });
+    if (trampleMetrics.meleeDice !== null) {
+      const used =
+        isSpecialActionUsed("trample") ||
+        Boolean(act?.fightWeaponsUsed?.includes("ab_trampleaction#0"));
+      const downTargets = collectTargetCandidates({
+        state,
+        ruleset,
+        actorProfile: profile,
+        actorState: u,
+        sideFilter: "enemy",
+        includeSelf: false,
+        maxRangeInches: 1.0,
+        requiresLoS: true,
+      }).filter((cand) => cand.isDown);
+      let enabled = true;
+      let lockReason: string | null = null;
+      if (!override) {
+        if (actEnded) {
+          enabled = false;
+          lockReason = actEndedReason;
+        } else if (used) {
+          enabled = false;
+          lockReason = "Trample ACTION already taken this Activation.";
+        } else if (slothfulCapReached) {
+          enabled = false;
+          lockReason = slothfulCapReason;
+        } else if (downTargets.length === 0) {
+          enabled = false;
+          lockReason = 'Requires a Down enemy within ≤1".';
+        }
+      }
+      out.push({
+        actionId: "trample",
+        dispatchKind: "combat_trample",
+        name: "Trample ACTION",
+        shortLabel: "Trample",
+        dropdownLabel: '[ACTION] Trample (Down Enemy ≤1", IGNORE ARMOUR)',
+        summary:
+          'Separate ACTION (usable alongside Fight): unarmed Melee Attack with IGNORE ARMOUR vs any Down enemy within 1".',
+        targetKind: "enemy",
+        rangeInches: 1,
+        requiresLoS: true,
+        requiresRoll: true,
+        isRisky: false,
+        baseDiceMod: trampleMetrics.meleeDice,
+        modifierBadges: ["IGNORE ARMOUR", 'Down Enemy ≤1"'],
+        usedThisActivation: used,
+        enabled,
+        lockReason,
+        legalTargets: downTargets,
+        supportsInjuryRoll: true,
+      });
+    }
   }
 
   // 2. Court: Chthonic Vessel (Break Vessel for +2 Sin)
@@ -1524,6 +1599,7 @@ export function previewUnitSpecialActionRoll(input: {
   targetUnitId?: string | null;
   attackerBlessingSpent?: number;
   attackerBloodSpentByOpponent?: number;
+  attackerInfectionSpentByOpponent?: number;
   manualActionDiceMod?: number;
 }): SpecialActionRollPreview {
   const {
@@ -1534,6 +1610,7 @@ export function previewUnitSpecialActionRoll(input: {
     targetUnitId,
     attackerBlessingSpent = 0,
     attackerBloodSpentByOpponent = 0,
+    attackerInfectionSpentByOpponent,
     manualActionDiceMod = 0,
   } = input;
   const profile = findUnitProfileInState(state, unitId);
@@ -1581,6 +1658,7 @@ export function previewUnitSpecialActionRoll(input: {
     option.actionId !== "divine_judgement" &&
     option.actionId !== "ammunition_sacrament" &&
     option.actionId !== "torture" &&
+    option.actionId !== "trample" &&
     option.actionId !== "break_vessel"
   ) {
     const bonus = evaluateNewAntiochSpecialActionRollBonus({
@@ -1627,12 +1705,24 @@ export function previewUnitSpecialActionRoll(input: {
     0,
     Math.min(u.markers.blessing ?? 0, Math.round(attackerBlessingSpent))
   );
-  const oppBlood = Math.max(
-    0,
-    Math.min(u.markers.blood ?? 0, Math.round(attackerBloodSpentByOpponent))
-  );
+  const pools = getOpponentSpendableSuccessRollPools({
+    state,
+    profile,
+    uState: u,
+    catalog: ruleset.catalog,
+    isMeleeAttack: option.actionId === "grind_to_dust" || option.actionId === "trample",
+  });
+  const spent = resolveOpponentSuccessRollMarkerSpend({
+    pools,
+    requestedBlood: attackerBloodSpentByOpponent,
+    requestedInfection: attackerInfectionSpentByOpponent,
+  });
   const effectiveDiceMod =
-    baseDiceMod + bless - oppBlood + Math.round(manualActionDiceMod);
+    baseDiceMod +
+    bless -
+    spent.bloodSpent -
+    spent.infectionSpent +
+    Math.round(manualActionDiceMod);
 
   const autoPassByCharm = Boolean(act?.charmOfAcediaPending);
   const suppressRiskyEnd = unitHasSupremePontiffsCrucifix(

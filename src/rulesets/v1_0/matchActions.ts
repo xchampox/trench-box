@@ -1,4 +1,8 @@
 import { resolveTargetInjury } from "../../engine/combat";
+import {
+  getOpponentSpendableSuccessRollPools,
+  resolveOpponentSuccessRollMarkerSpend,
+} from "./factions/blackGrailPassives";
 import { describeDicePool, rollDicePool } from "../../engine/dice";
 import {
   areBasesOverlapping2D,
@@ -234,6 +238,7 @@ export type MatchReactionKind =
 export interface MatchAttackPacketToggles {
   attackerBlessingSpent?: number;
   attackerBloodSpentByOpponent?: number;
+  attackerInfectionSpentByOpponent?: number;
   manualActionDiceMod?: number;
   useBlackHeart?: boolean;
   useCharmOfAcedia?: boolean;
@@ -246,7 +251,9 @@ export interface MatchAttackPacketToggles {
   tenderiserMaulMode?: TenderiserMaulMode;
   useBloodbath?: boolean;
   extraBloodDiceSpent?: number;
+  extraInfectionDiceSpent?: number;
   spendTargetBlood?: number;
+  spendTargetInfection?: number;
   targetBlessingSpent?: number;
   spendTargetBlessings?: number;
   manualInjuryDiceMod?: number;
@@ -303,6 +310,7 @@ export type MatchActionPacket =
       divingChargeSinDeductions?: { unitId: string; amount: number }[];
       divingChargeBlessingSpent?: number;
       divingChargeBloodSpent?: number;
+      divingChargeInfectionSpent?: number;
       useShadowWalker?: boolean;
       shadowWalkerSinDeductions?: { unitId: string; amount: number }[];
       manualMammonChargeDice?: number[];
@@ -383,6 +391,7 @@ export type MatchActionPacket =
       ammoSacramentMode?: AmmoSacramentKind;
       attackerBlessingSpent?: number;
       attackerBloodSpentByOpponent?: number;
+      attackerInfectionSpentByOpponent?: number;
       manualActionDiceMod?: number;
       manualActionDice?: number[];
       manualInjuryDice?: number[];
@@ -401,8 +410,10 @@ export type MatchActionPacket =
       reactionId?: string;
       attackerBlessingSpent?: number;
       attackerBloodSpentByOpponent?: number;
+      attackerInfectionSpentByOpponent?: number;
       manualActionDiceMod?: number;
       spendTargetBlood?: number;
+      spendTargetInfection?: number;
       spendTargetBlessings?: number;
       useBloodbath?: boolean;
       manualInjuryDiceMod?: number;
@@ -907,6 +918,16 @@ function commitCombatPlanWithInterrupts(input: {
         : action.parsed.hasAssault;
       act.shootUsed = true;
       act.shootWasHeavy = act.shootWasHeavy || action.parsed.hasHeavy;
+    } else if (action.isTrampleAction) {
+      if (
+        !act.appliedTriggers.includes("first_action_charge") &&
+        !act.appliedTriggers.includes("first_action_non_charge")
+      ) {
+        act.appliedTriggers.push("first_action_non_charge");
+      }
+      if (!act.appliedTriggers.includes("special_action:trample")) {
+        act.appliedTriggers.push("special_action:trample");
+      }
     } else if (action.actionMode === "fight") {
       if (
         !act.appliedTriggers.includes("first_action_charge") &&
@@ -2063,6 +2084,7 @@ export function applyMatchAction(
                 sinDeductionsOverride: cleanPacket.divingChargeSinDeductions,
                 blessingSpent: cleanPacket.divingChargeBlessingSpent,
                 bloodSpentByOpponent: cleanPacket.divingChargeBloodSpent,
+                infectionSpentByOpponent: cleanPacket.divingChargeInfectionSpent,
                 rng: nextDeterministicMatchRng(draft, `dive_${p.id}`),
               }
             )
@@ -2111,6 +2133,7 @@ export function applyMatchAction(
               sinDeductionsOverride: cleanPacket.divingChargeSinDeductions,
               blessingSpent: cleanPacket.divingChargeBlessingSpent,
               bloodSpentByOpponent: cleanPacket.divingChargeBloodSpent,
+              infectionSpentByOpponent: cleanPacket.divingChargeInfectionSpent,
               rng: nextDeterministicMatchRng(draft, `dive_${p.id}`),
             }
           );
@@ -3075,11 +3098,20 @@ export function applyMatchAction(
             Math.min(u.markers.blessing ?? 0, Math.round(cleanPacket.attackerBlessingSpent ?? 0))
           );
           if (bless > 0) adjustMarker(draft, ruleset, p.id, "blessing", -bless);
-          const oppBlood = Math.max(
-            0,
-            Math.min(u.markers.blood ?? 0, Math.round(cleanPacket.attackerBloodSpentByOpponent ?? 0))
-          );
-          if (oppBlood > 0) adjustMarker(draft, ruleset, p.id, "blood", -oppBlood);
+          const spPools = getOpponentSpendableSuccessRollPools({
+            state: draft,
+            profile: p,
+            uState: u,
+            catalog: ruleset.catalog,
+            isMeleeAttack: actionId === "grind_to_dust",
+          });
+          const spSpent = resolveOpponentSuccessRollMarkerSpend({
+            pools: spPools,
+            requestedBlood: cleanPacket.attackerBloodSpentByOpponent,
+            requestedInfection: cleanPacket.attackerInfectionSpentByOpponent,
+          });
+          if (spSpent.bloodSpent > 0) adjustMarker(draft, ruleset, p.id, "blood", -spSpent.bloodSpent);
+          if (spSpent.infectionSpent > 0) adjustMarker(draft, ruleset, p.id, "infection", -spSpent.infectionSpent);
           const staffBonus = evaluateBlasphemousStaffRollBonus(p, ruleset.catalog, "special_action");
           const hymnsPen = findOpposingUnholyHymnsBearer(draft, ruleset, p.id) ? -1 : 0;
           let diceMod =
@@ -3087,7 +3119,8 @@ export function applyMatchAction(
             staffBonus.diceMod +
             hymnsPen +
             bless -
-            oppBlood +
+            spSpent.bloodSpent -
+            spSpent.infectionSpent +
             Math.round(cleanPacket.manualActionDiceMod ?? 0);
           if (u.flags.includes("shell_shocked")) diceMod -= 1;
           if (u.flags.includes("down")) diceMod -= 1;
@@ -4127,19 +4160,31 @@ export function applyMatchAction(
           ...(cleanPacket.attackerBlessingSpent
             ? { attackerBlessingSpent: cleanPacket.attackerBlessingSpent }
             : {}),
-          ...(cleanPacket.attackerBloodSpentByOpponent
+          ...(cleanPacket.attackerBloodSpentByOpponent !== undefined
             ? {
                 attackerBloodSpentByOpponent:
                   cleanPacket.attackerBloodSpentByOpponent,
               }
             : {}),
+          ...(cleanPacket.attackerInfectionSpentByOpponent !== undefined
+            ? {
+                attackerInfectionSpentByOpponent:
+                  cleanPacket.attackerInfectionSpentByOpponent,
+              }
+            : {}),
           ...(cleanPacket.manualActionDiceMod
             ? { manualActionDiceMod: cleanPacket.manualActionDiceMod }
             : {}),
-          ...(cleanPacket.spendTargetBlood
+          ...(cleanPacket.spendTargetBlood !== undefined
             ? {
                 spendTargetBlood: cleanPacket.spendTargetBlood,
                 extraBloodDiceSpent: cleanPacket.spendTargetBlood,
+              }
+            : {}),
+          ...(cleanPacket.spendTargetInfection !== undefined
+            ? {
+                spendTargetInfection: cleanPacket.spendTargetInfection,
+                extraInfectionDiceSpent: cleanPacket.spendTargetInfection,
               }
             : {}),
           ...(cleanPacket.spendTargetBlessings

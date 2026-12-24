@@ -47,6 +47,7 @@ import {
   unitHasMountaineerKitPassive,
   unitHasMusicalInstrumentPassive,
   unitHasSevereNerveDamage,
+  type SubfactionGrantedUnitAbility,
 } from "./passiveModifiers";
 import {
   evaluateCourtActivationStartTicks,
@@ -59,6 +60,7 @@ import {
   findNearbySeethingHeatSaint,
   findOpposingDisturbingPresenceWarlock,
   hasUnitTriggeredStartActivationThisTurn,
+  listCourtSubfactionGrantedUnitAbilities,
   unitEffectiveNegatesFire,
   unitHasBeaconOfCorruptionPassive,
   unitHasCrownOfHellfirePassive,
@@ -78,6 +80,7 @@ import {
   evaluateBlackGrailDashModifiers,
   findFriendlyButcherBayonetBearer,
   findOpposingMaddeningBuzzingBearer,
+  listBlackGrailSubfactionGrantedUnitAbilities,
   unitHasFrighteningSpeed,
   unitHasHellflyHost,
   unitHasPapillalHide,
@@ -2190,10 +2193,25 @@ export function resolveEffectiveUnitMoveCharacteristic(
   const rawCatalogBase = isLustSaint
     ? 8
     : catModel?.movement ?? catModel?.defaultMove ?? profile.move;
+  const hasArmourOfTheFly =
+    (profile.loadout?.equipment ?? []).some(
+      (e) =>
+        e.id.trim().toLowerCase() === "eq_armourofthefly" ||
+        /armour of the fly/i.test(e.name)
+    ) ||
+    (profile.equipment ?? []).some(
+      (e) =>
+        e.trim().toLowerCase() === "eq_armourofthefly" ||
+        /armour of the fly/i.test(e)
+    );
   const hasHellfly = unitHasHellflyHost(profile, catalog);
   const hasLocust = unitHasLocustGait(profile, catalog);
-  const hasSixInchFlyReplacement = hasHellfly || hasLocust;
-  const charBaseInches = hasSixInchFlyReplacement ? 6 : rawCatalogBase;
+  const hasFlyReplacement = hasArmourOfTheFly || hasHellfly || hasLocust;
+  const charBaseInches = hasArmourOfTheFly
+    ? Math.max(8, rawCatalogBase)
+    : hasHellfly || hasLocust
+    ? Math.max(6, rawCatalogBase)
+    : rawCatalogBase;
 
   const hasThunderbolt = unitHasThunderboltOfAlamut(profile, catalog);
   const hasStarvation = unitHasUnendingStarvation(profile, catalog);
@@ -2216,7 +2234,9 @@ export function resolveEffectiveUnitMoveCharacteristic(
 
   const atUnbakedBaseline =
     Math.abs(profile.move - charBaseInches) < 0.01 ||
-    (hasSixInchFlyReplacement && Math.abs(profile.move - rawCatalogBase) < 0.01);
+    (hasFlyReplacement &&
+      (Math.abs(profile.move - rawCatalogBase) < 0.01 ||
+        (!hasLegWound && profile.move < charBaseInches)));
   const effectiveMoveCharacteristicInches = atUnbakedBaseline
     ? Math.max(0, roundCoord(charBaseInches + charDelta))
     : roundCoord(Math.max(0, profile.move));
@@ -2227,9 +2247,24 @@ export function resolveEffectiveUnitMoveCharacteristic(
     unbakedDeltaApplied:
       atUnbakedBaseline &&
       (charDelta !== 0 ||
-        (hasSixInchFlyReplacement && Math.abs(profile.move - charBaseInches) >= 0.01)),
+        (hasFlyReplacement && Math.abs(profile.move - charBaseInches) >= 0.01)),
     modifiers,
   };
+}
+
+/**
+ * Unified read-only resolver for subfaction-granted unit recruitment abilities across
+ * Court of the Seven-Headed Serpent and Cult of the Black Grail / Great Hunger.
+ */
+export function listSubfactionGrantedUnitAbilities(
+  state: MatchState | null,
+  catalog: RulesetCatalog,
+  profile: UnitProfile
+): SubfactionGrantedUnitAbility[] {
+  return [
+    ...listCourtSubfactionGrantedUnitAbilities(state, catalog, profile),
+    ...listBlackGrailSubfactionGrantedUnitAbilities(state, catalog, profile),
+  ];
 }
 
 export function unitCanBlindChargeWithoutLoS(

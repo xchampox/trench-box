@@ -318,6 +318,12 @@ export function partitionCombatModifiers(
         tone: "pos",
       });
     }
+    if ((mods.spendTargetInfection ?? 0) > 0) {
+      injuryChips.push({
+        label: `+${mods.spendTargetInfection} Infect`,
+        tone: "pos",
+      });
+    }
     if (mods.useBloodbath) {
       injuryChips.push({ label: "🩸 Bloodbath", tone: "bloodbath" });
     }
@@ -447,6 +453,8 @@ export function renderModifierRowsHtml(
   const variant = opts?.variant ?? "card";
   const rows: string[] = [];
 
+  const hasBoth =
+    partitioned.hitChips.length > 0 && partitioned.injuryChips.length > 0;
   if (partitioned.hitChips.length > 0) {
     rows.push(
       `<div class="xcom-mod-row is-hit" data-mod-bucket="hit">` +
@@ -457,9 +465,18 @@ export function renderModifierRowsHtml(
         `</div>`
     );
   }
+  if (hasBoth && variant === "bar") {
+    rows.push(
+      `<span class="xcom-mod-vsep" data-mod-divider="hit-injury" aria-hidden="true"></span>`
+    );
+  }
   if (partitioned.injuryChips.length > 0) {
     rows.push(
-      `<div class="xcom-mod-row is-injury" data-mod-bucket="injury">` +
+      `<div class="xcom-mod-row is-injury${
+        hasBoth && variant === "card" ? " has-hit-divider" : ""
+      }" data-mod-bucket="injury"${
+        hasBoth && variant === "card" ? ' data-mod-divider="hit-injury"' : ""
+      }>` +
         `<span class="xcom-mod-row-label is-injury">🩸 INJURY</span>` +
         `<div class="xcom-mod-row-chips">${renderModifierChipsHtml(
           partitioned.injuryChips

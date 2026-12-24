@@ -57,7 +57,6 @@ import {
   unitHasSevereNerveDamage,
 } from "../passiveModifiers";
 import {
-  clampOverindulgenceEnemyBloodSpend,
   evaluateBellyOfTheBeastBloodRetaliation,
   evaluateCoinSongBlessingGain,
   evaluateEaterOfTheFleshBloodHeal,
@@ -78,10 +77,10 @@ import {
   attackInflictsInfectionMarkers,
   evaluateAmalgamAbsorbTriggers,
   evaluateBlackGrailPostInjuryHooks,
-  getOpponentSpendableSuccessRollMax,
+  getOpponentSpendableSuccessRollPools,
   getTargetInjuryMarkerPool,
-  splitOpponentSuccessRollSpend,
-  splitTargetInjuryMarkerSpend,
+  resolveOpponentSuccessRollMarkerSpend,
+  resolveTargetInjuryMarkerSpend,
 } from "../factions/blackGrailPassives";
 import {
   evaluatePrizeSpecimensBlessingGain,
@@ -141,6 +140,7 @@ import {
 export interface PerTargetInjuryDecision {
   useBloodbath?: boolean;
   extraBloodDiceSpent?: number;
+  extraInfectionDiceSpent?: number;
   targetBlessingSpent?: number;
   manualInjuryDiceMod?: number;
   manualFlatInjuryMod?: number;
@@ -457,11 +457,14 @@ export function executeCombatSubAttack(
       actionMode: action.actionMode,
     }
   );
-  const atkSpendableMax = getOpponentSpendableSuccessRollMax(
-    attackerProfile,
-    attackerState,
-    ruleset.catalog
-  );
+  const atkPools = getOpponentSpendableSuccessRollPools({
+    state,
+    profile: attackerProfile,
+    uState: attackerState,
+    catalog: ruleset.catalog,
+    isMeleeAttack: action.isMeleeAttack,
+    isBloodBlocked: immuneToBloodPenalty,
+  });
   const oppSideForResolveOverindulgence: Side =
     attackerProfile.side === "south" ? "north" : "south";
   const oppHasResolveOverindulgence = sideHasOverindulgence(
@@ -470,34 +473,25 @@ export function executeCombatSubAttack(
     oppSideForResolveOverindulgence,
     input.targetUnitId ? findUnitProfile(state, input.targetUnitId) ?? null : null
   );
-  const atkBloodSpent = immuneToBloodPenalty
-    ? 0
-    : clampOverindulgenceEnemyBloodSpend(
-        toggles.attackerBloodSpentByOpponent ?? 0,
-        atkSpendableMax,
-        oppHasResolveOverindulgence
-      );
-  if (atkBloodSpent > 0) {
-    const atkSplit = splitOpponentSuccessRollSpend(
-      attackerProfile,
-      attackerState,
-      ruleset.catalog,
-      atkBloodSpent
+  const atkSplit = resolveOpponentSuccessRollMarkerSpend({
+    pools: atkPools,
+    requestedBlood: toggles.attackerBloodSpentByOpponent,
+    requestedInfection: toggles.attackerInfectionSpentByOpponent,
+    oppHasOverindulgence: oppHasResolveOverindulgence,
+  });
+  if (atkSplit.bloodSpent > 0) {
+    addMarkerDelta(
+      getOrCreateDelta(deltaMap, attackerId),
+      "blood",
+      -atkSplit.bloodSpent
     );
-    if (atkSplit.bloodSpent > 0) {
-      addMarkerDelta(
-        getOrCreateDelta(deltaMap, attackerId),
-        "blood",
-        -atkSplit.bloodSpent
-      );
-    }
-    if (atkSplit.infectionSpent > 0) {
-      addMarkerDelta(
-        getOrCreateDelta(deltaMap, attackerId),
-        "infection",
-        -atkSplit.infectionSpent
-      );
-    }
+  }
+  if (atkSplit.infectionSpent > 0) {
+    addMarkerDelta(
+      getOrCreateDelta(deltaMap, attackerId),
+      "infection",
+      -atkSplit.infectionSpent
+    );
   }
 
   let preRollSinCostToPay = subIdx === 1 ? action.sinCostFixed ?? 0 : 0;
@@ -1402,6 +1396,14 @@ export function executeCombatSubAttack(
         : !hasPerTargetModifiersMap && isPrimarySlot
         ? toggles.extraBloodDiceSpent ?? toggles.spendTargetBlood ?? 0
         : 0;
+    const resolvedExtraInfection =
+      explicitDec?.extraInfectionDiceSpent !== undefined
+        ? explicitDec.extraInfectionDiceSpent
+        : perMod?.spendTargetInfection !== undefined
+        ? perMod.spendTargetInfection
+        : !hasPerTargetModifiersMap && isPrimarySlot
+        ? toggles.extraInfectionDiceSpent ?? toggles.spendTargetInfection
+        : undefined;
     const resolvedTargetBlessing =
       explicitDec?.targetBlessingSpent !== undefined
         ? explicitDec.targetBlessingSpent
@@ -1431,6 +1433,9 @@ export function executeCombatSubAttack(
       ...(explicitDec ?? {}),
       useBloodbath: resolvedUseBloodbath,
       extraBloodDiceSpent: resolvedExtraBlood,
+      ...(resolvedExtraInfection !== undefined
+        ? { extraInfectionDiceSpent: resolvedExtraInfection }
+        : {}),
       targetBlessingSpent: resolvedTargetBlessing,
       manualInjuryDiceMod: resolvedManualInjDice,
       manualFlatInjuryMod: resolvedManualFlatMod,
@@ -1661,11 +1666,14 @@ export function executeCombatSubAttack(
         attackerProfile.side,
         attackerProfile
       );
-    const effectiveExtraBloodDiceSpent =
-      attackerHasOverindulgenceForTarget &&
-      (usedBloodbath || (tDecision.extraBloodDiceSpent ?? 0) >= 1)
-        ? liveTargetPool.maxExtraDice
-        : tDecision.extraBloodDiceSpent ?? 0;
+    const resolvedTargetSpend = resolveTargetInjuryMarkerSpend({
+      pool: liveTargetPool,
+      usedBloodbath,
+      requestedBlood: tDecision.extraBloodDiceSpent,
+      requestedInfection: tDecision.extraInfectionDiceSpent,
+      attackerHasOverindulgence: attackerHasOverindulgenceForTarget,
+    });
+    const effectiveExtraBloodDiceSpent = resolvedTargetSpend.totalExtraDice;
 
     // Trenchant Galero (`Trenchant Defense`, Rulebook p. 75): when Injury Roll has SHRAPNEL,
     // place 1 BLESSING MARKER beside bearer BEFORE the Injury Roll is resolved (max 6).
@@ -1813,19 +1821,15 @@ export function executeCombatSubAttack(
     // Apply target marker & flag deltas
     const tDelta = getOrCreateDelta(deltaMap, slot.profile.id);
     if (injury.bloodSpentFromTarget > 0) {
-      const spentSplit = splitTargetInjuryMarkerSpend(
-        slot.profile,
-        liveSlotState,
-        ruleset.catalog,
-        injury.bloodSpentFromTarget,
-        usedBloodbath,
-        def.bloodbathCost
-      );
-      if (spentSplit.bloodSpent > 0) {
-        addMarkerDelta(tDelta, "blood", -spentSplit.bloodSpent);
+      if (resolvedTargetSpend.totalBloodSpent > 0) {
+        addMarkerDelta(tDelta, "blood", -resolvedTargetSpend.totalBloodSpent);
       }
-      if (spentSplit.infectionSpent > 0) {
-        addMarkerDelta(tDelta, "infection", -spentSplit.infectionSpent);
+      if (resolvedTargetSpend.totalInfectionSpent > 0) {
+        addMarkerDelta(
+          tDelta,
+          "infection",
+          -resolvedTargetSpend.totalInfectionSpent
+        );
       }
     }
     if (injury.blessingSpentFromTarget > 0) {

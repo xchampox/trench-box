@@ -72,7 +72,6 @@ import {
   unitHasSevereNerveDamage,
 } from "../passiveModifiers";
 import {
-  clampOverindulgenceEnemyBloodSpend,
   evaluateCourtMeleeAttackModifiers,
   evaluateCourtOtherSinsAttackActionModifiers,
   evaluateCourtOtherSinsMeleeInjuryModifiers,
@@ -90,10 +89,12 @@ import {
   evaluateBlackGrailInjuryModifiers,
   findOpposingMaddeningBuzzingBearer,
   getBlackGrailBloodbathDiscount,
-  getOpponentSpendableSuccessRollMax,
+  getOpponentSpendableSuccessRollPools,
   getTargetInjuryMarkerPool,
   isEnemyBlockedFromFreeStrikeByUnstoppable,
   isPestilentFangMeleeAttack,
+  resolveOpponentSuccessRollMarkerSpend,
+  resolveTargetInjuryMarkerSpend,
   unitHasCompoundEyesHelmet,
 } from "../factions/blackGrailPassives";
 import {
@@ -161,6 +162,7 @@ import {
 
 export interface PerTargetInjuryModifiers {
   spendTargetBlood?: number;
+  spendTargetInfection?: number;
   spendTargetBlessings?: number;
   useBloodbath?: boolean;
   manualInjuryDiceMod?: number;
@@ -171,6 +173,7 @@ export interface CombatAttackToggles {
   /** Attacker markers & spells */
   attackerBlessingSpent?: number;
   attackerBloodSpentByOpponent?: number;
+  attackerInfectionSpentByOpponent?: number;
   manualActionDiceMod?: number;
   useBlackHeart?: boolean; // 1 Sin -> +1 DICE
   useCharmOfAcedia?: boolean; // auto-Success if active on activation
@@ -187,7 +190,9 @@ export interface CombatAttackToggles {
   /** Target markers, reactions & manual overrides (legacy single-target fields) */
   useBloodbath?: boolean;
   extraBloodDiceSpent?: number; // Spent ON TOP OF Bloodbath cost (Fix #9)
+  extraInfectionDiceSpent?: number; // Optional separate Infection spend ON TOP OF Bloodbath cost
   spendTargetBlood?: number; // Alias for extraBloodDiceSpent
+  spendTargetInfection?: number; // Alias for extraInfectionDiceSpent
   targetBlessingSpent?: number;
   spendTargetBlessings?: number; // Alias for targetBlessingSpent
   manualInjuryDiceMod?: number;
@@ -243,7 +248,12 @@ export interface TargetDefenseProfile {
   bloodbathAvailable: boolean;
   bloodbathCost: number;
   bloodbathCostDiscount: number;
+  bloodForBloodbath?: number;
+  infectionForBloodbath?: number;
   maxExtraBloodDice: number;
+  maxExtraInfectionDice?: number;
+  bloodExtraBlocked?: boolean;
+  infectionExtraBlocked?: boolean;
   serpentMoonMaxSin: 0 | 2 | 4 | 6;
   oracleBeastCloakAvailable: boolean;
   perversionAvailable: boolean;
@@ -880,7 +890,8 @@ export function buildTargetDefenseProfile(input: {
     Boolean(toggles.useBloodbath)
   );
   const bloodbathAvailable = markerPool.bloodbathAvailable;
-  const maxExtraBloodDice = markerPool.maxExtraDice;
+  const maxExtraBloodDice = markerPool.maxExtraBloodDice;
+  const maxExtraInfectionDice = markerPool.maxExtraInfectionDice;
 
   // Oracle Beast Cloak (3 Sin, once per Turn)
   const hasOracleCloak = unitKnowsSpell(
@@ -931,7 +942,12 @@ export function buildTargetDefenseProfile(input: {
     bloodbathAvailable,
     bloodbathCost: bbCost,
     bloodbathCostDiscount,
+    bloodForBloodbath: markerPool.bloodForBloodbath,
+    infectionForBloodbath: markerPool.infectionForBloodbath,
     maxExtraBloodDice,
+    maxExtraInfectionDice,
+    bloodExtraBlocked: markerPool.bloodExtraBlocked,
+    infectionExtraBlocked: markerPool.infectionExtraBlocked,
     serpentMoonMaxSin,
     oracleBeastCloakAvailable,
     perversionAvailable,
@@ -2329,11 +2345,14 @@ export function evaluateAttack(
         actionMode: action.actionMode,
       }
     );
-    const atkSpendableMax = getOpponentSpendableSuccessRollMax(
-      attackerProfile,
-      attackerState,
-      catalog
-    );
+    const atkPools = getOpponentSpendableSuccessRollPools({
+      state,
+      profile: attackerProfile,
+      uState: attackerState,
+      catalog,
+      isMeleeAttack: action.isMeleeAttack,
+      isBloodBlocked: immuneToBloodPenalty,
+    });
     const oppSideForOverindulgence: Side =
       attackerProfile.side === "south" ? "north" : "south";
     const oppHasOverindulgence = sideHasOverindulgence(
@@ -2342,17 +2361,22 @@ export function evaluateAttack(
       oppSideForOverindulgence,
       targetUnit?.profile ?? null
     );
-    const atkBloodSpent = immuneToBloodPenalty
-      ? 0
-      : clampOverindulgenceEnemyBloodSpend(
-          toggles.attackerBloodSpentByOpponent ?? 0,
-          atkSpendableMax,
-          oppHasOverindulgence
-        );
-    if (atkBloodSpent > 0) {
+    const atkSpend = resolveOpponentSuccessRollMarkerSpend({
+      pools: atkPools,
+      requestedBlood: toggles.attackerBloodSpentByOpponent,
+      requestedInfection: toggles.attackerInfectionSpentByOpponent,
+      oppHasOverindulgence,
+    });
+    if (atkSpend.bloodSpent > 0) {
       actionModifiers.push({
-        label: `Blood Spent on Attacker (${atkBloodSpent})`,
-        value: -atkBloodSpent,
+        label: `Blood Spent on Attacker (${atkSpend.bloodSpent})`,
+        value: -atkSpend.bloodSpent,
+      });
+    }
+    if (atkSpend.infectionSpent > 0) {
+      actionModifiers.push({
+        label: `Infection Spent on Attacker (${atkSpend.infectionSpent})`,
+        value: -atkSpend.infectionSpent,
       });
     }
 
@@ -2725,6 +2749,12 @@ export function evaluateAttack(
         : !hasPtMap
         ? toggles.extraBloodDiceSpent ?? toggles.spendTargetBlood ?? 0
         : 0;
+    const effExtraInfectionReq =
+      ptMod?.spendTargetInfection !== undefined
+        ? ptMod.spendTargetInfection
+        : !hasPtMap
+        ? toggles.extraInfectionDiceSpent ?? toggles.spendTargetInfection
+        : undefined;
     const effTargetBlessReq =
       ptMod?.spendTargetBlessings !== undefined
         ? ptMod.spendTargetBlessings
@@ -2785,14 +2815,17 @@ export function evaluateAttack(
       targetDefense.bloodbathCost,
       useBb
     );
-    const remBlood = oddsPool.maxExtraDice;
     const attackerHasOverindulgenceForOdds =
       oddsTargetUnit.profile.side !== attackerProfile.side &&
       sideHasOverindulgence(state, catalog, attackerProfile.side, attackerProfile);
-    const extraBlood =
-      attackerHasOverindulgenceForOdds && (useBb || effExtraBloodReq >= 1)
-        ? remBlood
-        : Math.max(0, Math.min(remBlood, Math.round(effExtraBloodReq)));
+    const resolvedOddsSpend = resolveTargetInjuryMarkerSpend({
+      pool: oddsPool,
+      usedBloodbath: useBb,
+      requestedBlood: effExtraBloodReq,
+      requestedInfection: effExtraInfectionReq,
+      attackerHasOverindulgence: attackerHasOverindulgenceForOdds,
+    });
+    const extraBlood = resolvedOddsSpend.totalExtraDice;
     const blessSpent = Math.max(
       0,
       Math.min(curBless, Math.round(effTargetBlessReq))
@@ -3084,6 +3117,8 @@ export interface AffectedTargetInjuryPreview {
   isDown: boolean;
   hasUnspentTough: boolean;
   bloodMarkers: number;
+  rawBloodMarkers: number;
+  infectionMarkers: number;
   blessingMarkers: number;
   defense: TargetDefenseProfile;
   clampedModifiers: Required<PerTargetInjuryModifiers>;
@@ -3264,6 +3299,12 @@ export function buildAffectedTargetInjuryPreviews(input: {
         : useLegacyFallback
         ? toggles.extraBloodDiceSpent ?? toggles.spendTargetBlood ?? 0
         : 0;
+    const reqSpendInfection =
+      rawMod.spendTargetInfection !== undefined
+        ? rawMod.spendTargetInfection
+        : useLegacyFallback
+        ? toggles.extraInfectionDiceSpent ?? toggles.spendTargetInfection
+        : undefined;
     const reqSpendBless =
       rawMod.spendTargetBlessings !== undefined
         ? rawMod.spendTargetBlessings
@@ -3331,14 +3372,18 @@ export function buildAffectedTargetInjuryPreviews(input: {
       defense.bloodbathCost,
       useBloodbath
     );
-    const maxExtraBlood = slotPool.maxExtraDice;
     const attackerHasOverindulgenceForSlot =
       slot.profile.side !== attackerProfile.side &&
       sideHasOverindulgence(state, catalog, attackerProfile.side, attackerProfile);
-    const spendTargetBlood =
-      attackerHasOverindulgenceForSlot && (useBloodbath || reqSpendBlood >= 1)
-        ? maxExtraBlood
-        : clampModInt(reqSpendBlood, 0, maxExtraBlood);
+    const resolvedSlotSpend = resolveTargetInjuryMarkerSpend({
+      pool: slotPool,
+      usedBloodbath: useBloodbath,
+      requestedBlood: reqSpendBlood,
+      requestedInfection: reqSpendInfection,
+      attackerHasOverindulgence: attackerHasOverindulgenceForSlot,
+    });
+    const spendTargetBlood = resolvedSlotSpend.extraBloodSpent;
+    const spendTargetInfection = resolvedSlotSpend.extraInfectionSpent;
     const spendTargetBlessings = clampModInt(
       reqSpendBless,
       0,
@@ -3357,7 +3402,9 @@ export function buildAffectedTargetInjuryPreviews(input: {
       rulesetDice: ruleset.dice,
       keepCount,
       injuryDiceMod:
-        defense.baseInjuryDiceMod + spendTargetBlood - spendTargetBlessings,
+        defense.baseInjuryDiceMod +
+        resolvedSlotSpend.totalExtraDice -
+        spendTargetBlessings,
       netFlatMod: defense.netInjuryOnNormal.netFlatMod,
       isBloodbath: useBloodbath,
       forceMinorHit: Boolean(action.isTormentorChain),
@@ -3441,13 +3488,21 @@ export function buildAffectedTargetInjuryPreviews(input: {
       isDown: slot.state.flags.includes("down"),
       hasUnspentTough: defense.hasUnspentTough,
       bloodMarkers: slotPool.totalForBloodbath,
+      rawBloodMarkers: slotPool.blood,
+      infectionMarkers: slotPool.infection,
       blessingMarkers: curBless,
       defense: {
         ...defense,
-        maxExtraBloodDice: maxExtraBlood,
+        bloodForBloodbath: slotPool.bloodForBloodbath,
+        infectionForBloodbath: slotPool.infectionForBloodbath,
+        maxExtraBloodDice: slotPool.maxExtraBloodDice,
+        maxExtraInfectionDice: slotPool.maxExtraInfectionDice,
+        bloodExtraBlocked: slotPool.bloodExtraBlocked,
+        infectionExtraBlocked: slotPool.infectionExtraBlocked,
       },
       clampedModifiers: {
         spendTargetBlood,
+        spendTargetInfection,
         spendTargetBlessings,
         useBloodbath,
         manualInjuryDiceMod: manualInjDice,
