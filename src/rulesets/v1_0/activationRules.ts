@@ -5493,10 +5493,16 @@ export function buildUnitSpatialOverlaySpec(
     const heavyShootLockedMove =
       !override && act.shootUsed && act.shootWasHeavy && !hasStrong;
 
+    const liveMoveAllowance =
+      act.movementSlot === "charge"
+        ? act.moveAllowanceInches
+        : baseMoveEval.standardAllowanceInches;
+    const liveDashAllowance = baseMoveEval.dashAllowanceInches;
+
     const remMove =
       isDownLocked || heavyShootLockedMove || act.dashFailedEndPending
         ? 0
-        : Math.max(0, roundCoord(act.moveAllowanceInches - act.moveUsedInches));
+        : Math.max(0, roundCoord(liveMoveAllowance - act.moveUsedInches));
 
     const canStillDash =
       !isDownLocked &&
@@ -5506,7 +5512,7 @@ export function buildUnitSpatialOverlaySpec(
       (!act.dashAttempted || act.dashPassed);
 
     const remDash = canStillDash
-      ? Math.max(0, roundCoord(act.dashAllowanceInches - act.dashUsedInches))
+      ? Math.max(0, roundCoord(liveDashAllowance - act.dashUsedInches))
       : 0;
 
     const engagedAtIdle =
@@ -5647,9 +5653,9 @@ export function buildUnitSpatialOverlaySpec(
 
     const effectiveMoveCharacteristicInches =
       act.activeDragMode === "dash"
-        ? act.dashAllowanceInches
-        : act.moveAllowanceInches > 0
-        ? act.moveAllowanceInches
+        ? liveDashAllowance
+        : liveMoveAllowance > 0
+        ? liveMoveAllowance
         : computeStandardMoveAllowance(
             profile,
             act.stoodUpFromDown,

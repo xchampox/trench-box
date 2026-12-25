@@ -3,6 +3,7 @@ import type {
   AffectedTargetInjuryPreview,
   CombatPreviewContext,
   TargetDefenseProfile,
+  UnitCombatActionOption,
 } from "../rulesets/v1_0";
 
 export type ModifierChipTone = "pos" | "neg" | "warn" | "neutral" | "bloodbath";
@@ -376,6 +377,12 @@ export function partitionCombatModifiers(
         tone: "pos",
       });
     }
+    if (effectiveDefense.muradDirectDeadly) {
+      injuryChips.push({
+        label: "Echoing Blast (DEADLY 3D6)",
+        tone: "pos",
+      });
+    }
     if (effectiveDefense.infernalBombDuckApplied) {
       injuryChips.push({ label: "Duck (-1 InjD)", tone: "neg" });
     }
@@ -473,6 +480,85 @@ export function partitionCombatModifiers(
     flatInjurySum,
     netFlatMod,
   };
+}
+
+/**
+ * Builds the passive `🩸 INJURY` modifier chips for a hit target in Step 2 (`combat_pre_injury`)
+ * or a Step 1 compact target summary row (Armour, AP, Duck, Down, DEADLY, Crit, Elemental riders).
+ */
+export function buildStep2InjuryModifierChips(input: {
+  action: UnitCombatActionOption;
+  defense: TargetDefenseProfile;
+  isCrit?: boolean;
+  isDirectOrScatterBase?: boolean;
+  isBurningInferno3Sin?: boolean;
+}): ModifierChip[] {
+  const { action, defense } = input;
+  const chips: ModifierChip[] = [];
+
+  if (input.isCrit && defense.critBonusInjuryDice > 0) {
+    chips.push({
+      label: `Crit +${defense.critBonusInjuryDice} InjD`,
+      tone: "pos",
+    });
+  }
+  if (defense.meltArmourActive) {
+    chips.push({ label: "Melt Armour (Set 6)", tone: "pos" });
+  }
+  if (defense.infernalStrikeDeadly) {
+    chips.push({ label: "Infernal Strike (DEADLY 3D6)", tone: "pos" });
+  } else if (defense.muradDirectDeadly) {
+    chips.push({ label: "Echoing Blast (DEADLY 3D6)", tone: "pos" });
+  } else if (action.parsed.hasDeadly) {
+    chips.push({ label: "DEADLY 3D6", tone: "pos" });
+  }
+  if (defense.infernalBombDuckApplied) {
+    chips.push({ label: "Duck (-1 InjD)", tone: "neg" });
+  }
+  for (const im of defense.injuryModifiers) {
+    if (im.label === "Manual Injury Dice") continue;
+    if (defense.infernalBombDuckApplied && /^duck\b/i.test(im.label)) {
+      continue;
+    }
+    chips.push({
+      label: `${stripRedundantDiceParen(im.label)} ${formatSignedInt(
+        im.value
+      )} InjD`,
+      tone: im.value > 0 ? "pos" : "neg",
+    });
+  }
+
+  const flatChips = buildFlatInjuryModifierChips(defense, {
+    skipManualFlat: true,
+  }).chips;
+  const hasNumericApChip = flatChips.some((c) =>
+    /^AP(?:\s+Bullets)?\s+\+\d+/i.test(c.label)
+  );
+  const showBi3DirectIgnore = Boolean(
+    input.isBurningInferno3Sin && input.isDirectOrScatterBase
+  );
+  if (action.parsed.hasIgnoreArmour || showBi3DirectIgnore) {
+    chips.push({
+      label: showBi3DirectIgnore ? "IGNORE ARMOUR (Direct)" : "IGNORE ARMOUR",
+      tone: "pos",
+    });
+  }
+  if (action.parsed.armourPiercingCount > 0 && !hasNumericApChip) {
+    chips.push({ label: "ARMOUR PIERCING", tone: "pos" });
+  }
+  for (const fc of flatChips) {
+    chips.push(fc);
+  }
+  if (action.parsed.hasFire && !defense.negatesFire) {
+    chips.push({ label: "FIRE +1 Blood", tone: "warn" });
+  }
+  if (action.parsed.hasGas && !defense.negatesGas) {
+    chips.push({ label: "GAS +1 Blood", tone: "warn" });
+  }
+  if (action.parsed.hasShrapnel && !defense.negatesShrapnel) {
+    chips.push({ label: "SHRAPNEL +1 Blood", tone: "warn" });
+  }
+  return chips;
 }
 
 export function renderModifierChipsHtml(chips: readonly ModifierChip[]): string {

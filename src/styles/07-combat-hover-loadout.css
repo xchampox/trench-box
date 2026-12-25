@@ -317,6 +317,12 @@
   line-height: 1.15;
 }
 
+.xcom-odd-val.is-range {
+  font-size: 13.5px;
+  white-space: nowrap;
+  letter-spacing: -0.01em;
+}
+
 .xcom-odd-box.kill .xcom-odd-val {
   color: #fca5a5;
 }
@@ -324,6 +330,13 @@
 .xcom-odd-sub {
   font-size: 11px;
   color: #cbd5e1;
+}
+
+.xcom-nuke-sub {
+  font-size: 10px;
+  font-weight: 700;
+  color: #fde68a;
+  line-height: 1.2;
 }
 
 .xcom-pills-wrap,

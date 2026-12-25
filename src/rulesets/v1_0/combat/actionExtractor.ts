@@ -152,6 +152,7 @@ export interface UnitCombatActionOption {
   isTortureInstrument?: boolean;
   isDemonicAuraGrenade?: boolean;
   isInfernalBomb?: boolean;
+  isMuradBombard?: boolean;
   isIncendiaryGrenade?: boolean;
   isSniperRifle?: boolean;
   isMisericordia?: boolean;
@@ -858,6 +859,7 @@ export function extractUnitCombatActions(
         isTormentorChain: lowId === "eq_tormentorchain",
         isDemonicAuraGrenade: lowId === "eq_demonicauragrenade",
         isInfernalBomb: lowId === "eq_infernalbomb",
+        isMuradBombard: lowId === "eq_muradbombard",
         isIncendiaryGrenade: lowId === "eq_incendiarygrenades",
         isSniperRifle: lowId === "eq_sniperrifle",
         isSilencedPistol: lowId === "eq_silencedpistol",

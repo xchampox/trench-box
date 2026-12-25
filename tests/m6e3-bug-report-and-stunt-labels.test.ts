@@ -183,7 +183,7 @@ describe("M6E.3: Dash/Stunt Marker Labels & 1-Click GitHub Bug Report Flow", () 
     );
     assert.ok(
       activationBarSrc.includes(
-        'title="Opponent spends a Blood Marker on this unit for -1D on this Risky Dash roll'
+        'title="Opposing player only: spend markers on the acting model for -1 DICE each'
       )
     );
 

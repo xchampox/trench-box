@@ -42,6 +42,10 @@ import type {
 import {
   canCastDistinctSpell,
   collectUnitTraitTokens,
+  computeChargeMoveAllowance,
+  computeDashMoveAllowance,
+  computeStandardMoveAllowance,
+  resolveEffectiveUnitMoveCharacteristic,
   unitHasShroudOfBalak,
   unitHasUnholyTrinket,
   unitKnowsSpell,
@@ -1117,8 +1121,14 @@ function buildPreInjuryEvaluation(input: {
   );
 
   // 2. Check unlocked attacker pre-Injury abilities / spells
+  // M.U.R.A.D. Bombard (`Echoing Blast`): only direct-hit or scatter-onto-base models take an Injury Roll;
+  // all other models in the 3" blast go Down without an Injury Roll.
+  const injuryHitSlots = action.isMuradBombard
+    ? hitSlots.filter((hs) => hs.getsDirectOrScatterBaseBonus)
+    : hitSlots;
+
   const bloodMagicAvailable = Boolean(
-    hitSlots.length > 0 &&
+    injuryHitSlots.length > 0 &&
       unitKnowsSpell(attackerProfile, ruleset.catalog, "up_bloodmagic") &&
       (draft.activeActivation?.unitId !== fin.attackerId ||
         canCastDistinctSpell(
@@ -1131,11 +1141,13 @@ function buildPreInjuryEvaluation(input: {
         .canAfford
   );
 
-  const bowOfLetheAvailable = Boolean(action.isBowOfLethe && hitSlots.length > 0);
+  const bowOfLetheAvailable = Boolean(
+    action.isBowOfLethe && injuryHitSlots.length > 0
+  );
 
   const vileFermentAvailable = Boolean(
     action.isVomitus &&
-      hitSlots.length > 0 &&
+      injuryHitSlots.length > 0 &&
       (attackerState.markers.infection ?? 0) >= 2
   );
 
@@ -1173,6 +1185,8 @@ function buildPreInjuryEvaluation(input: {
   let botMaxTargetNonImpArmour = 0;
 
   for (const hs of hitSlots) {
+    // M.U.R.A.D. Bombard splash-only victims go Down with no Injury Roll — never pause Step 2 for them
+    if (action.isMuradBombard && !hs.getsDirectOrScatterBaseBonus) continue;
     const tp = findUnitProfile(draft, hs.unitId);
     const ts = draft.units[hs.unitId];
     if (!tp || !ts || isUnitNonBlocking(ts, ruleset.statusFlags)) continue;
@@ -1257,7 +1271,11 @@ function buildPreInjuryEvaluation(input: {
           netFlatMod: hs.isPrimaryCritEligible
             ? def.netInjuryOnCrit.netFlatMod
             : def.netInjuryOnNormal.netFlatMod,
-          isDeadly: Boolean(action.parsed.hasDeadly || def.infernalStrikeDeadly),
+          isDeadly: Boolean(
+            action.parsed.hasDeadly ||
+              def.infernalStrikeDeadly ||
+              def.muradDirectDeadly
+          ),
           isTortureInstrument: Boolean(action.isTortureInstrument),
           isGolem: def.isGolem,
           hasUnspentTough: def.hasUnspentTough,
@@ -4111,16 +4129,91 @@ export function resolveMultiStepCombatPostDamage(input: {
     const choice = input.blessedMillstoneChoice ?? "drop";
     const atkProf = findUnitProfile(draft, fin.attackerId);
     const atkU = draft.units[fin.attackerId];
+    const baseMove = atkProf
+      ? resolveEffectiveUnitMoveCharacteristic(
+          atkProf,
+          input.ruleset.catalog,
+          draft
+        ).effectiveMoveCharacteristicInches
+      : 6;
     if (choice === "drop" && atkU) {
       if (!atkU.flags.includes("millstone_freed")) {
         atkU.flags.push("millstone_freed");
       }
+      // Immediately resync activeActivation move/dash allowances so Move ring, ActivationBar,
+      // and move_unit validation immediately jump from (Base - 1)" to (Base + 1)".
+      const act = draft.activeActivation;
+      if (act && atkProf) {
+        const isDownLocked =
+          act.downDecision === "pending" ||
+          act.downDecision === "stay_down" ||
+          atkU.flags.includes("down");
+        if (act.unitId === fin.attackerId) {
+          if (act.movementSlot === "charge" && act.chargeBonusRoll !== null) {
+            act.moveAllowanceInches = computeChargeMoveAllowance(
+              atkProf,
+              input.ruleset,
+              act.stoodUpFromDown,
+              act.chargeBonusRoll,
+              isDownLocked,
+              draft
+            );
+          } else {
+            act.moveAllowanceInches = computeStandardMoveAllowance(
+              atkProf,
+              act.stoodUpFromDown,
+              isDownLocked,
+              input.ruleset.catalog,
+              draft,
+              input.ruleset
+            );
+          }
+          act.dashAllowanceInches = computeDashMoveAllowance(
+            atkProf,
+            input.ruleset,
+            act.stoodUpFromDown,
+            draft.rosters[atkProf.side].faction,
+            isDownLocked,
+            draft
+          );
+        } else if (
+          act.fireteamPartnerId === fin.attackerId &&
+          act.fireteamPartnerSnapshot
+        ) {
+          act.fireteamPartnerSnapshot.moveAllowanceInches =
+            computeStandardMoveAllowance(
+              atkProf,
+              act.fireteamPartnerSnapshot.stoodUpFromDown,
+              atkU.flags.includes("down"),
+              input.ruleset.catalog,
+              draft,
+              input.ruleset
+            );
+          act.fireteamPartnerSnapshot.dashAllowanceInches =
+            computeDashMoveAllowance(
+              atkProf,
+              input.ruleset,
+              act.fireteamPartnerSnapshot.stoodUpFromDown,
+              draft.rosters[atkProf.side].faction,
+              atkU.flags.includes("down"),
+              draft
+            );
+        }
+      }
       notes.push(
-        `Weighted with Sin (Blessed Millstone): [${atkProf?.code ?? fin.attackerId}] dropped Millstone (+2" Move, +1 InjD vs Down)`
+        `Weighted with Sin (Blessed Millstone): [${
+          atkProf?.code ?? fin.attackerId
+        }] dropped Millstone (Move ${baseMove - 1}" → ${
+          baseMove + 1
+        }" • Lose extra +1 InjD vs Down)`
       );
     } else {
       notes.push(
-        `Weighted with Sin (Blessed Millstone): [${atkProf?.code ?? fin.attackerId}] kept Millstone (-1" Move, +2 InjD vs Down)`
+        `Weighted with Sin (Blessed Millstone): [${
+          atkProf?.code ?? fin.attackerId
+        }] kept Millstone (Stay ${
+          baseMove - 1
+        }" Move • Keep extra +1 InjD vs Down)`
       );
     }
     p.blessedMillstoneEligible = false;

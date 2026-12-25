@@ -56,6 +56,7 @@ import {
   previewUnitSpecialActionRoll,
   projectCursorToScatterAngle,
   resolveEffectiveTenderiserMaulMode,
+  resolveEffectiveUnitMoveCharacteristic,
   resolveMultiStepCombatPostDamage,
   resolveMultiStepCombatPreInjury,
   resolveMultiStepCombatScatter,
@@ -66,6 +67,7 @@ import {
   sinAllocationMapToDeductions,
   startMultiStepCombatSubAttack,
   unitBlocksOpponentBloodSpendOnAttack,
+  unitHasGures,
   unitHasUnholyTrinket,
   validateScatterCandidatePoint,
   type AffectedTargetInjuryPreview,
@@ -94,7 +96,7 @@ import {
 } from "./rightSidebar";
 import { makeDraggable, type DraggableController } from "./draggable";
 import {
-  buildFlatInjuryModifierChips,
+  buildStep2InjuryModifierChips,
   formatFlatInjurySummary,
   partitionCombatModifiers,
   renderModifierChipsHtml,
@@ -422,6 +424,32 @@ export class CombatPanel {
   private d3AllocBlood = 0;
   private d3AllocInfect = 0;
 
+  // Unified post-roll branch choice bar state (keyed on `${reactionId}:${activeHookKind}`)
+  private postRollChoiceReactionKey = "";
+  private postRollSelectedChoiceId = "";
+
+  private onDocumentKeyDown = (e: KeyboardEvent): void => {
+    if (e.key !== "Enter" || e.metaKey || e.ctrlKey || e.altKey) return;
+    if (this.panelEl.classList.contains("hidden")) return;
+    const active =
+      typeof document !== "undefined" ? document.activeElement : null;
+    if (
+      active &&
+      (active.tagName === "INPUT" ||
+        active.tagName === "TEXTAREA" ||
+        active.tagName === "SELECT" ||
+        (active as HTMLElement).isContentEditable)
+    ) {
+      return;
+    }
+    const applyBtn = this.panelEl.querySelector<HTMLButtonElement>(
+      "#cbt-choice-apply-btn"
+    );
+    if (!applyBtn || applyBtn.disabled) return;
+    e.preventDefault();
+    applyBtn.click();
+  };
+
   constructor(
     canvasStageContainer: HTMLElement,
     store: EngineStore,
@@ -461,6 +489,46 @@ export class CombatPanel {
 
     this.render();
     this.store.subscribe(() => this.render());
+    if (typeof document !== "undefined") {
+      document.addEventListener("keydown", this.onDocumentKeyDown);
+    }
+  }
+
+  private renderMultiTargetScrollSectionHtml(
+    rowsHtml: string,
+    rowCount: number
+  ): string {
+    if (rowCount <= 1) {
+      return `<div class="cbt-targets-section is-single">${rowsHtml}</div>`;
+    }
+    const overflowCount = Math.max(0, rowCount - 3);
+    const headerHtml =
+      overflowCount > 0
+        ? `<div class="cbt-targets-header"><span class="cbt-targets-count-badge" data-cbt-targets-count="${rowCount}">Targets Hit (${rowCount})</span></div>`
+        : "";
+    const cueHtml =
+      overflowCount > 0
+        ? `<div class="cbt-scroll-cue" data-cbt-scroll-cue>▾ +${overflowCount} more target${
+            overflowCount === 1 ? "" : "s"
+          } — scroll</div>`
+        : "";
+    return `<div class="cbt-targets-section is-multi">${headerHtml}<div class="cbt-targets-scroll">${rowsHtml}${cueHtml}</div></div>`;
+  }
+
+  private bindMultiTargetScrollCue(): void {
+    const scrollEl = this.panelEl.querySelector<HTMLElement>(
+      ".cbt-targets-scroll"
+    );
+    const cueEl = scrollEl?.querySelector<HTMLElement>("[data-cbt-scroll-cue]");
+    if (!scrollEl || !cueEl) return;
+    const syncCue = (): void => {
+      const atBottom =
+        scrollEl.scrollHeight > scrollEl.clientHeight &&
+        scrollEl.scrollTop + scrollEl.clientHeight >=
+          scrollEl.scrollHeight - 4;
+      cueEl.classList.toggle("is-at-bottom", atBottom);
+    };
+    scrollEl.addEventListener("scroll", syncCue);
   }
 
   getRootEl(): HTMLDivElement {
@@ -2614,7 +2682,7 @@ export class CombatPanel {
 
     const renderPerTargetRowHtml = (
       row: AffectedTargetInjuryPreview,
-      idx: number
+      _idx: number
     ): string => {
       const uid = row.unitId;
       const statusSuffix = `${row.isDown ? " ↓" : ""}${
@@ -2638,66 +2706,42 @@ export class CombatPanel {
             row.profile.code
           )}${statusSuffix}]</span>`;
 
-      const bbDiceLabel = action.parsed.hasDeadly
-        ? "4D6"
-        : action.isTortureInstrument
-        ? "2D6"
-        : "3D6";
-      const rowPool = getTargetInjuryMarkerPool(
-        row.profile,
-        row.state,
-        ruleset.catalog,
-        row.defense.bloodbathCost,
-        row.clampedModifiers.useBloodbath
+      const isMuradSplashDown = Boolean(
+        action.isMuradBombard && !row.getsDirectOrScatterBaseHitBonus
       );
-      const bbLabelText = formatBloodbathMixLabel(
-        rowPool,
-        row.defense.bloodbathCost,
-        bbDiceLabel
-      );
-      const bbTitle = row.defense.bloodbathAvailable
-        ? `Bloodbath: spend ${row.defense.bloodbathCost}/${row.bloodMarkers} Blood+Infection on [${row.profile.code}] → ${bbDiceLabel}`
-        : `Bloodbath unavailable on [${row.profile.code}]: needs ${row.defense.bloodbathCost} Blood+Infection (has ${row.bloodMarkers})`;
       const odds = row.conditionalInjuryOdds;
       const downPct = formatOddsPercent(odds.downProb);
       const killPct = formatOddsPercent(odds.outOfActionProb);
       const minorPct = formatOddsPercent(odds.minorHitProb);
       const flatSummary = formatFlatInjurySummary(row.defense);
-      const oddsTitle = `Conditional-on-Hit Injury Odds for [${
-        row.profile.code
-      }]: Minor ${minorPct} • Down ${downPct}${
-        row.hasUnspentTough
-          ? ` (incl. Strip Tough ${formatOddsPercent(odds.stripToughProb)})`
-          : ""
-      } • Kill ${killPct} (${odds.poolSize}D6 keep ${odds.keepCount}, ${flatSummary})`;
-      const rowFlatChips = buildFlatInjuryModifierChips(row.defense).chips;
-      const rowFlatChipsHtml =
-        affectedTargetRows.length >= 2 && rowFlatChips.length > 0
-          ? `<span class="cbt-pt-flat-chips" data-pt-flat-chips="${escapeHtml(
-              uid
-            )}">${renderModifierChipsHtml(rowFlatChips)}</span>`
-          : "";
-
-      const maxExtraInf = row.defense.maxExtraInfectionDice ?? 0;
-      const showRowInfectStepper = row.infectionMarkers > 0 && !row.defense.infectionExtraBlocked;
-      const rowInfectStepperHtml = showRowInfectStepper
-        ? `
-            <div class="cbt-bar-stepper-cell is-infection-stepper" title="Spend [${escapeHtml(
-              row.profile.code
-            )}] Infection Markers (+1 Injury Dice each, max ${maxExtraInf})">
-              <span class="cbt-bar-lbl">☣ Infect <em>/${maxExtraInf}</em></span>
-              ${renderDarkStepperHtml({
-                id: `cbt-pt-infect-${idx}`,
-                min: 0,
-                max: maxExtraInf,
-                value: row.clampedModifiers.spendTargetInfection ?? 0,
-                dataAttrs: {
-                  "pt-uid": uid,
-                  "pt-field": "spendTargetInfection",
-                },
-              })}
-            </div>
-          `
+      const oddsTitle = isMuradSplashDown
+        ? `Echoing Blast Splash on [${row.profile.code}]: Taken Down (No Injury Roll)`
+        : `Conditional-on-Hit Injury Odds for [${
+            row.profile.code
+          }]: Minor ${minorPct} • Down ${downPct}${
+            row.hasUnspentTough
+              ? ` (incl. Strip Tough ${formatOddsPercent(odds.stripToughProb)})`
+              : ""
+          } • Kill ${killPct} (${odds.poolSize}D6 keep ${
+            odds.keepCount
+          }, ${flatSummary})`;
+      const rowPassiveChips = isMuradSplashDown
+        ? []
+        : buildStep2InjuryModifierChips({
+            action,
+            defense: row.defense,
+            isCrit: false,
+            isDirectOrScatterBase: row.getsDirectOrScatterBaseHitBonus,
+            isBurningInferno3Sin: Boolean(
+              action.isBurningInferno && (action.sinCostFixed ?? 0) >= 3
+            ),
+          });
+      const rowChipsHtml = isMuradSplashDown
+        ? `<span class="cbt-bar-status-pill is-caution">⬇ Echoing Blast Splash — Taken Down (No Injury Roll)</span>`
+        : rowPassiveChips.length > 0
+        ? `<span class="cbt-pt-flat-chips" data-pt-flat-chips="${escapeHtml(
+            uid
+          )}">${renderModifierChipsHtml(rowPassiveChips)}</span>`
         : "";
 
       const isDeckActive = uid === this.activeDeckUnitId;
@@ -2709,91 +2753,15 @@ export class CombatPanel {
       )}" data-cbt-target-code="${escapeHtml(row.profile.code)}">
           ${badgeHtml}
           <div class="cbt-target-controls">
-            <div class="cbt-bar-stepper-cell" title="${escapeHtml(
-              row.defense.bloodExtraBlocked
-                ? `Blood +1 InjD blocked on [${row.profile.code}] (Cockroach Vitality / Mendelist Chemicals; Bloodbath still allowed)`
-                : `Spend [${row.profile.code}] Blood Markers (+1 Injury Dice each, max ${row.defense.maxExtraBloodDice})`
-            )}">
-              <span class="cbt-bar-lbl">🩸 Blood <em>/${
-                row.defense.maxExtraBloodDice
-              }</em></span>
-              ${renderDarkStepperHtml({
-                id: `cbt-pt-blood-${idx}`,
-                min: 0,
-                max: row.defense.maxExtraBloodDice,
-                value: row.clampedModifiers.spendTargetBlood,
-                dataAttrs: {
-                  "pt-uid": uid,
-                  "pt-field": "spendTargetBlood",
-                },
-              })}
-            </div>
-            ${rowInfectStepperHtml}
-            <div class="cbt-bar-stepper-cell" title="[${escapeHtml(
-              row.profile.code
-            )}] spends Blessing Markers (−1 Injury Dice each, max ${
-        row.blessingMarkers
-      })">
-              <span class="cbt-bar-lbl">✦ Bless <em>/${
-                row.blessingMarkers
-              }</em></span>
-              ${renderDarkStepperHtml({
-                id: `cbt-pt-bless-${idx}`,
-                min: 0,
-                max: row.blessingMarkers,
-                value: row.clampedModifiers.spendTargetBlessings,
-                dataAttrs: {
-                  "pt-uid": uid,
-                  "pt-field": "spendTargetBlessings",
-                },
-              })}
-            </div>
-            <button
-              type="button"
-              class="mini-chip bloodbath-chip cbt-pt-bb-btn${
-                row.clampedModifiers.useBloodbath ? " active" : ""
-              }"
-              data-pt-bloodbath="${escapeHtml(uid)}"
-              ${!row.defense.bloodbathAvailable ? "disabled" : ""}
-              title="${escapeHtml(bbTitle)}"
-            >🩸 ${escapeHtml(bbLabelText)}</button>
-            <div class="cbt-bar-stepper-cell" title="Manual Injury ±DICE for [${escapeHtml(
-              row.profile.code
-            )}]">
-              <span class="cbt-bar-lbl">±InjD</span>
-              ${renderDarkStepperHtml({
-                id: `cbt-pt-injd-${idx}`,
-                min: -6,
-                max: 6,
-                value: row.clampedModifiers.manualInjuryDiceMod,
-                dataAttrs: {
-                  "pt-uid": uid,
-                  "pt-field": "manualInjuryDiceMod",
-                },
-              })}
-            </div>
-            <div class="cbt-bar-stepper-cell" title="Manual Flat Injury Modifier for [${escapeHtml(
-              row.profile.code
-            )}]">
-              <span class="cbt-bar-lbl">±Flat</span>
-              ${renderDarkStepperHtml({
-                id: `cbt-pt-flat-${idx}`,
-                min: -6,
-                max: 6,
-                value: row.clampedModifiers.manualFlatInjuryMod,
-                dataAttrs: {
-                  "pt-uid": uid,
-                  "pt-field": "manualFlatInjuryMod",
-                },
-              })}
-            </div>
+            ${rowChipsHtml}
           </div>
-          ${rowFlatChipsHtml}
           <span class="cbt-target-odds-pill" data-pt-odds="${escapeHtml(
             uid
-          )}" title="${escapeHtml(
-        oddsTitle
-      )}">Down ${downPct} • Kill ${killPct}</span>
+          )}" title="${escapeHtml(oddsTitle)}">${
+            isMuradSplashDown
+              ? "Down 100% (No Injury Roll)"
+              : `Down ${downPct} • Kill ${killPct}`
+          }</span>
         </div>
       `;
     };
@@ -2804,21 +2772,29 @@ export class CombatPanel {
       !action.isRainingBlood &&
       !action.isDispassionateGaze;
 
-    const perTargetSectionHtml = !actionHasInjuryRoll
+    const isAutoSuccessAttack = Boolean(
+      action.rollKind === "auto_success" ||
+        preview?.effectiveRollKind === "auto_success" ||
+        action.isGasCenserCloud
+    );
+    const showStep1TargetSummaryStrip =
+      actionHasInjuryRoll &&
+      (affectedTargetRows.length > 1 ||
+        isAutoSuccessAttack ||
+        Boolean(ct.lockedTargetPoint) ||
+        action.parsed.blastRadiusInches > 0);
+
+    const perTargetSectionHtml = !showStep1TargetSummaryStrip
       ? ""
       : affectedTargetRows.length === 0
       ? ct.lockedTargetPoint ||
         (action.parsed.blastRadiusInches > 0 && Boolean(preview?.blastPreview))
         ? `<div class="cbt-targets-section is-empty"><span class="cbt-target-empty">No models inside blast radius</span></div>`
         : ""
-      : affectedTargetRows.length === 1
-      ? `<div class="cbt-targets-section is-single">${renderPerTargetRowHtml(
-          affectedTargetRows[0],
-          0
-        )}</div>`
-      : `<div class="cbt-targets-section is-multi"><div class="cbt-targets-scroll">${affectedTargetRows
-          .map((r, i) => renderPerTargetRowHtml(r, i))
-          .join("")}</div></div>`;
+      : this.renderMultiTargetScrollSectionHtml(
+          affectedTargetRows.map((r, i) => renderPerTargetRowHtml(r, i)).join(""),
+          affectedTargetRows.length
+        );
 
     const subIdx = subIdxForRender;
     const subTotal =
@@ -3022,6 +2998,10 @@ export class CombatPanel {
     }
 
     const def = preview?.targetDefense;
+    const atkOppSide: "south" | "north" =
+      attacker.side === "south" ? "north" : "south";
+    const atkOpponentIsHuman =
+      resolveSideController(state, atkOppSide) === "human";
     const atkBlessMax = atkState.markers.blessing ?? 0;
     const atkIsBloodBlocked = unitBlocksOpponentBloodSpendOnAttack(
       attacker,
@@ -3040,8 +3020,12 @@ export class CombatPanel {
       isMeleeAttack: action.isMeleeAttack,
       isBloodBlocked: atkIsBloodBlocked,
     });
-    const atkBloodMax = atkPools.bloodMax;
-    const atkInfectMax = atkPools.infectionMax;
+    const atkBloodMax = atkOpponentIsHuman ? atkPools.bloodMax : 0;
+    const atkInfectMax = atkOpponentIsHuman ? atkPools.infectionMax : 0;
+    if (!atkOpponentIsHuman) {
+      this.toggles.attackerBloodSpentByOpponent = 0;
+      this.toggles.attackerInfectionSpentByOpponent = 0;
+    }
     const tgtState = ct.lockedTargetUnitId
       ? state.units[ct.lockedTargetUnitId]
       : undefined;
@@ -3288,28 +3272,37 @@ export class CombatPanel {
                     title: "Spend friendly Blessing Markers (+1D each)",
                   })}
                 </div>
-                <div class="cbt-ctrl-item" title="Opponent spends a Blood Marker on the attacker for -1D on this Action roll (max ${atkBloodMax})">
-                  <span>🩸 Blood (-1D) <em>/${atkBloodMax}</em></span>
-                  ${renderDarkStepperHtml({
-                    id: "cbt-atk-blood",
-                    min: 0,
-                    max: atkBloodMax,
-                    value: this.toggles.attackerBloodSpentByOpponent ?? 0,
-                    title: "Opponent-applied Blood Markers (-1D each)",
-                  })}
-                </div>
                 ${
-                  atkInfectMax > 0
+                  atkOpponentIsHuman
                     ? `
-                      <div class="cbt-ctrl-item is-infection-stepper" title="Opponent spends an Infection Marker on the attacker for -1D on this Action roll (max ${atkInfectMax})">
-                        <span>☣ Infect (-1D) <em>/${atkInfectMax}</em></span>
-                        ${renderDarkStepperHtml({
-                          id: "cbt-atk-infect",
-                          min: 0,
-                          max: atkInfectMax,
-                          value: this.toggles.attackerInfectionSpentByOpponent ?? 0,
-                          title: "Opponent-applied Infection Markers (-1D each)",
-                        })}
+                      <div class="opp-spend-group" data-opp-spend-group="combat-float" title="Opposing player only: spend markers on the acting model for -1 DICE each">
+                        <span class="opp-spend-tag">Opponent:</span>
+                        <div class="cbt-ctrl-item" title="Opposing player only: spend markers on the acting model for -1 DICE each (max ${atkBloodMax})">
+                          <span>🩸 Blood (-1D) <em>/${atkBloodMax}</em></span>
+                          ${renderDarkStepperHtml({
+                            id: "cbt-atk-blood",
+                            min: 0,
+                            max: atkBloodMax,
+                            value: this.toggles.attackerBloodSpentByOpponent ?? 0,
+                            title: "Opposing player only: spend markers on the acting model for -1 DICE each",
+                          })}
+                        </div>
+                        ${
+                          atkInfectMax > 0
+                            ? `
+                              <div class="cbt-ctrl-item is-infection-stepper" title="Opposing player only: spend markers on the acting model for -1 DICE each (max ${atkInfectMax})">
+                                <span>☣ Infect (-1D) <em>/${atkInfectMax}</em></span>
+                                ${renderDarkStepperHtml({
+                                  id: "cbt-atk-infect",
+                                  min: 0,
+                                  max: atkInfectMax,
+                                  value: this.toggles.attackerInfectionSpentByOpponent ?? 0,
+                                  title: "Opposing player only: spend markers on the acting model for -1 DICE each",
+                                })}
+                              </div>
+                            `
+                            : ""
+                        }
                       </div>
                     `
                     : ""
@@ -3653,6 +3646,14 @@ export class CombatPanel {
         ? `🎲 Commit + Ledge`
         : action.isCharmOfAcedia
         ? "✦ Cast Charm of Acedia"
+        : isAutoSuccessAttack
+        ? `✦ Unleash ${escapeHtml(action.shortLabel)}${
+            affectedTargetRows.length > 0
+              ? ` (${affectedTargetRows.length} Target${
+                  affectedTargetRows.length === 1 ? "" : "s"
+                })`
+              : ""
+          }`
         : action.rollKind === "no_roll"
         ? `✦ Apply ${escapeHtml(action.shortLabel)}`
         : `🎲 Resolve ${escapeHtml(action.shortLabel)}${
@@ -3838,28 +3839,37 @@ export class CombatPanel {
                   title: "Spend friendly Blessing Markers (+1D each)",
                 })}
               </div>
-              <div class="cbt-bar-stepper-cell" title="Opponent spends a Blood Marker on the attacker for -1D on this Action roll (max ${atkBloodMax})">
-                <span class="cbt-bar-lbl">🩸 Blood (-1D) <em>/${atkBloodMax}</em></span>
-                ${renderDarkStepperHtml({
-                  id: "cbt-atk-blood",
-                  min: 0,
-                  max: atkBloodMax,
-                  value: this.toggles.attackerBloodSpentByOpponent ?? 0,
-                  title: "Opponent-applied Blood Markers (-1D each)",
-                })}
-              </div>
               ${
-                atkInfectMax > 0
+                atkOpponentIsHuman
                   ? `
-                    <div class="cbt-bar-stepper-cell is-infection-stepper" title="Opponent spends an Infection Marker on the attacker for -1D on this Action roll (max ${atkInfectMax})">
-                      <span class="cbt-bar-lbl">☣ Infect (-1D) <em>/${atkInfectMax}</em></span>
-                      ${renderDarkStepperHtml({
-                        id: "cbt-atk-infect",
-                        min: 0,
-                        max: atkInfectMax,
-                        value: this.toggles.attackerInfectionSpentByOpponent ?? 0,
-                        title: "Opponent-applied Infection Markers (-1D each)",
-                      })}
+                    <div class="opp-spend-group" data-opp-spend-group="combat" title="Opposing player only: spend markers on the acting model for -1 DICE each">
+                      <span class="opp-spend-tag">Opponent:</span>
+                      <div class="cbt-bar-stepper-cell" title="Opposing player only: spend markers on the acting model for -1 DICE each (max ${atkBloodMax})">
+                        <span class="cbt-bar-lbl">🩸 Blood (-1D) <em>/${atkBloodMax}</em></span>
+                        ${renderDarkStepperHtml({
+                          id: "cbt-atk-blood",
+                          min: 0,
+                          max: atkBloodMax,
+                          value: this.toggles.attackerBloodSpentByOpponent ?? 0,
+                          title: "Opposing player only: spend markers on the acting model for -1 DICE each",
+                        })}
+                      </div>
+                      ${
+                        atkInfectMax > 0
+                          ? `
+                            <div class="cbt-bar-stepper-cell is-infection-stepper" title="Opposing player only: spend markers on the acting model for -1 DICE each (max ${atkInfectMax})">
+                              <span class="cbt-bar-lbl">☣ Infect (-1D) <em>/${atkInfectMax}</em></span>
+                              ${renderDarkStepperHtml({
+                                id: "cbt-atk-infect",
+                                min: 0,
+                                max: atkInfectMax,
+                                value: this.toggles.attackerInfectionSpentByOpponent ?? 0,
+                                title: "Opposing player only: spend markers on the acting model for -1 DICE each",
+                              })}
+                            </div>
+                          `
+                          : ""
+                      }
                     </div>
                   `
                   : ""
@@ -4125,6 +4135,7 @@ export class CombatPanel {
       activeSerpentSin,
       oracleCloakActive: oracleCloakActiveNow,
     });
+    this.bindMultiTargetScrollCue();
     this.callbacks.onTogglesChanged?.();
   }
 
@@ -4986,6 +4997,10 @@ export class CombatPanel {
       this.specialActionTargetId = null;
     }
 
+    const spOppSide: "south" | "north" =
+      attacker.side === "south" ? "north" : "south";
+    const spOpponentIsHuman =
+      resolveSideController(state, spOppSide) === "human";
     const atkBlessMax = atkState.markers.blessing ?? 0;
     const spAtkPools = getOpponentSpendableSuccessRollPools({
       state,
@@ -4994,8 +5009,8 @@ export class CombatPanel {
       catalog: ruleset.catalog,
       isMeleeAttack: chosen.actionId === "grind_to_dust",
     });
-    const atkBloodMax = spAtkPools.bloodMax;
-    const atkInfectMax = spAtkPools.infectionMax;
+    const atkBloodMax = spOpponentIsHuman ? spAtkPools.bloodMax : 0;
+    const atkInfectMax = spOpponentIsHuman ? spAtkPools.infectionMax : 0;
     this.specialActionBlessSpent = Math.max(
       0,
       Math.min(atkBlessMax, this.specialActionBlessSpent)
@@ -5150,28 +5165,37 @@ export class CombatPanel {
                 title: "Spend friendly Blessing Markers (+1D each)",
               })}
             </div>
-            <div class="cbt-bar-stepper-cell" title="Opponent spends a Blood Marker on the actor for -1D on this Action roll (max ${atkBloodMax})">
-              <span class="cbt-bar-lbl">🩸 Blood (-1D) <em>/${atkBloodMax}</em></span>
-              ${renderDarkStepperHtml({
-                id: "cbt-sp-blood",
-                min: 0,
-                max: atkBloodMax,
-                value: this.specialActionBloodSpent,
-                title: "Opponent-applied Blood Markers (-1D each)",
-              })}
-            </div>
             ${
-              atkInfectMax > 0
+              spOpponentIsHuman
                 ? `
-                  <div class="cbt-bar-stepper-cell is-infection-stepper" title="Opponent spends an Infection Marker on the actor for -1D on this Action roll (max ${atkInfectMax})">
-                    <span class="cbt-bar-lbl">☣ Infect (-1D) <em>/${atkInfectMax}</em></span>
-                    ${renderDarkStepperHtml({
-                      id: "cbt-sp-infect",
-                      min: 0,
-                      max: atkInfectMax,
-                      value: this.specialActionInfectionSpent,
-                      title: "Opponent-applied Infection Markers (-1D each)",
-                    })}
+                  <div class="opp-spend-group" data-opp-spend-group="special" title="Opposing player only: spend markers on the acting model for -1 DICE each">
+                    <span class="opp-spend-tag">Opponent:</span>
+                    <div class="cbt-bar-stepper-cell" title="Opposing player only: spend markers on the acting model for -1 DICE each (max ${atkBloodMax})">
+                      <span class="cbt-bar-lbl">🩸 Blood (-1D) <em>/${atkBloodMax}</em></span>
+                      ${renderDarkStepperHtml({
+                        id: "cbt-sp-blood",
+                        min: 0,
+                        max: atkBloodMax,
+                        value: this.specialActionBloodSpent,
+                        title: "Opposing player only: spend markers on the acting model for -1 DICE each",
+                      })}
+                    </div>
+                    ${
+                      atkInfectMax > 0
+                        ? `
+                          <div class="cbt-bar-stepper-cell is-infection-stepper" title="Opposing player only: spend markers on the acting model for -1 DICE each (max ${atkInfectMax})">
+                            <span class="cbt-bar-lbl">☣ Infect (-1D) <em>/${atkInfectMax}</em></span>
+                            ${renderDarkStepperHtml({
+                              id: "cbt-sp-infect",
+                              min: 0,
+                              max: atkInfectMax,
+                              value: this.specialActionInfectionSpent,
+                              title: "Opposing player only: spend markers on the acting model for -1 DICE each",
+                            })}
+                          </div>
+                        `
+                        : ""
+                    }
                   </div>
                 `
                 : ""
@@ -5904,13 +5928,48 @@ export class CombatPanel {
           ...(spendBless > 0 ? { spendTargetBlessings: spendBless } : {}),
         };
 
+        const isMuradSplashDown = Boolean(
+          action.isMuradBombard && !hs.getsDirectOrScatterBaseBonus
+        );
+        const statusSuffix = `${ts.flags.includes("down") ? " ↓" : ""}${
+          def.hasUnspentTough ? " 🛡" : ""
+        }`;
+        const badgeHtml = hs.isFriendlySplash
+          ? `<span class="cbt-target-badge is-friendly">⚠ [${escapeHtml(
+              tp.code
+            )} • FRIENDLY${statusSuffix}]</span>`
+          : `<span class="cbt-target-badge side-${tp.side}">[🎯 ${escapeHtml(
+              tp.code
+            )}${statusSuffix}]</span>`;
+
+        if (isMuradSplashDown) {
+          return `
+            <div class="cbt-target-row${
+              hs.isFriendlySplash ? " is-friendly" : ""
+            }" data-s2-target-row="${escapeHtml(tp.id)}">
+              ${badgeHtml}
+              <div class="cbt-target-controls">
+                <span class="cbt-bar-status-pill is-caution">⬇ Echoing Blast Splash — Taken Down (No Injury Roll)</span>
+              </div>
+              <span class="cbt-target-odds-pill" data-s2-odds="${escapeHtml(
+                tp.id
+              )}">Down 100%</span>
+            </div>
+          `;
+        }
+
         const critBonus = hs.isPrimaryCritEligible ? def.critBonusInjuryDice : 0;
         const netFlat = hs.isPrimaryCritEligible
           ? def.netInjuryOnCrit.netFlatMod
           : def.netInjuryOnNormal.netFlatMod;
+        const isEffectiveDeadly = Boolean(
+          action.parsed.hasDeadly ||
+            def.infernalStrikeDeadly ||
+            def.muradDirectDeadly
+        );
         const keepCount = getInjuryKeepCount({
           isBloodbath: useBb,
-          isDeadly: Boolean(action.parsed.hasDeadly || def.infernalStrikeDeadly),
+          isDeadly: isEffectiveDeadly,
           isTortureInstrument: Boolean(action.isTortureInstrument),
         });
         const liveOdds = computeInjuryOdds({
@@ -5930,7 +5989,7 @@ export class CombatPanel {
           soporificSmogMinorToDown: def.inSoporificSmog,
         });
 
-        const bbDiceLabel = action.parsed.hasDeadly
+        const bbDiceLabel = isEffectiveDeadly
           ? "4D6"
           : action.isTortureInstrument
           ? "2D6"
@@ -5941,21 +6000,27 @@ export class CombatPanel {
           bbDiceLabel
         );
 
+        const step2InjuryChips = buildStep2InjuryModifierChips({
+          action,
+          defense: def,
+          isCrit: hs.isPrimaryCritEligible,
+          isDirectOrScatterBase: hs.getsDirectOrScatterBaseBonus,
+          isBurningInferno3Sin: Boolean(
+            action.isBurningInferno && (action.sinCostFixed ?? 0) >= 3
+          ),
+        });
+        const step2InjuryChipsHtml =
+          step2InjuryChips.length > 0
+            ? `<span class="cbt-s2-injury-chips" data-s2-injury-chips="${escapeHtml(
+                tp.id
+              )}">${renderModifierChipsHtml(step2InjuryChips)}</span>`
+            : "";
+
         const showAtkMarkerCtrls =
           isHumanAttacker &&
           isEnemy &&
           (pool.blood > 0 || pool.infection > 0);
         const showDefBlessCtrl = tgtController === "human" && maxBless > 0;
-        const statusSuffix = `${ts.flags.includes("down") ? " ↓" : ""}${
-          def.hasUnspentTough ? " 🛡" : ""
-        }`;
-        const badgeHtml = hs.isFriendlySplash
-          ? `<span class="cbt-target-badge is-friendly">⚠ [${escapeHtml(
-              tp.code
-            )} • FRIENDLY${statusSuffix}]</span>`
-          : `<span class="cbt-target-badge side-${tp.side}">[🎯 ${escapeHtml(
-              tp.code
-            )}${statusSuffix}]</span>`;
 
         const atkControlsHtml = showAtkMarkerCtrls
           ? `
@@ -6038,6 +6103,7 @@ export class CombatPanel {
             hs.isFriendlySplash ? " is-friendly" : ""
           }" data-s2-target-row="${escapeHtml(tp.id)}">
             ${badgeHtml}
+            ${step2InjuryChipsHtml}
             <div class="cbt-target-controls">
               ${atkControlsHtml}
               ${defBlessHtml}
@@ -6088,13 +6154,10 @@ export class CombatPanel {
         }
         ${
           targetRowsHtml
-            ? `<div class="cbt-bar-substrip cbt-bar-targets-strip"><div class="cbt-targets-section ${
-                p.hitSlots.length > 1 ? "is-multi" : "is-single"
-              }">${
-                p.hitSlots.length > 1
-                  ? `<div class="cbt-targets-scroll">${targetRowsHtml}</div>`
-                  : targetRowsHtml
-              }</div></div>`
+            ? `<div class="cbt-bar-substrip cbt-bar-targets-strip">${this.renderMultiTargetScrollSectionHtml(
+                targetRowsHtml,
+                p.hitSlots.length
+              )}</div>`
             : ""
         }
         ${
@@ -6230,151 +6293,271 @@ export class CombatPanel {
           }
         });
       });
+    this.bindMultiTargetScrollCue();
+  }
+
+  private renderUnifiedPostRollChoiceBar(input: {
+    reactionKey: string;
+    containerDataAttr: string;
+    badgeText: string;
+    badgeClass: string;
+    outcomeBadgeText?: string | null;
+    outcomeBadgeClass?: string;
+    rollBreakdown?: string | null;
+    targetLabel?: string | null;
+    options: Array<{
+      id: string;
+      label: string;
+      dataAttrs: Record<string, string>;
+    }>;
+    defaultChoiceId: string;
+    onApply: (selectedId: string) => void;
+  }): void {
+    if (this.postRollChoiceReactionKey !== input.reactionKey) {
+      this.postRollChoiceReactionKey = input.reactionKey;
+      this.postRollSelectedChoiceId = input.defaultChoiceId;
+    }
+    if (!input.options.some((o) => o.id === this.postRollSelectedChoiceId)) {
+      this.postRollSelectedChoiceId =
+        input.options[0]?.id ?? input.defaultChoiceId;
+    }
+
+    const pillsHtml = input.options
+      .map((opt) => {
+        const selected = opt.id === this.postRollSelectedChoiceId;
+        const attrs = Object.entries(opt.dataAttrs)
+          .map(([k, v]) => `data-${k}="${escapeHtml(v)}"`)
+          .join(" ");
+        return `<button type="button" class="cbt-choice-pill${
+          selected ? " is-selected" : ""
+        }" role="radio" aria-checked="${
+          selected ? "true" : "false"
+        }" data-choice-key="${escapeHtml(opt.id)}" ${attrs}>${
+          selected ? "✓ " : ""
+        }${escapeHtml(opt.label)}</button>`;
+      })
+      .join("");
+
+    this.panelEl.classList.remove("hidden");
+    this.panelEl.classList.add("is-bottom-bar");
+    this.panelEl.innerHTML = `
+      <div class="cbt-choice-bar" ${input.containerDataAttr}>
+        <div class="cbt-choice-context">
+          <span class="${escapeHtml(input.badgeClass)}">${escapeHtml(
+            input.badgeText
+          )}</span>
+          ${
+            input.outcomeBadgeText
+              ? `<span class="cbt-bar-status-pill ${escapeHtml(
+                  input.outcomeBadgeClass ?? "is-good"
+                )}">${escapeHtml(input.outcomeBadgeText)}</span>`
+              : ""
+          }
+          ${
+            input.rollBreakdown
+              ? `<span class="cbt-bar-status-pill is-info cbt-roll-breakdown-pill" data-roll-breakdown>${escapeHtml(
+                  input.rollBreakdown
+                )}</span>`
+              : ""
+          }
+          ${
+            input.targetLabel
+              ? `<span class="cbt-bar-status-pill">${escapeHtml(
+                  input.targetLabel
+                )}</span>`
+              : ""
+          }
+        </div>
+        <div class="cbt-choice-pills" role="radiogroup" aria-label="${escapeHtml(
+          input.badgeText
+        )}">
+          ${pillsHtml}
+        </div>
+        <div class="cbt-choice-apply-zone">
+          <button type="button" id="cbt-choice-apply-btn" class="action-btn dice-roll-btn compact-btn cbt-resolve-btn cbt-bar-cta" data-choice-apply>✓ Apply</button>
+        </div>
+      </div>
+    `;
+
+    this.panelEl
+      .querySelectorAll<HTMLButtonElement>(".cbt-choice-pill[data-choice-key]")
+      .forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const nextKey = btn.dataset.choiceKey;
+          if (!nextKey) return;
+          this.postRollSelectedChoiceId = nextKey;
+          this.render();
+        });
+      });
+
+    this.panelEl
+      .querySelector<HTMLButtonElement>("#cbt-choice-apply-btn")
+      ?.addEventListener("click", () => {
+        input.onApply(this.postRollSelectedChoiceId);
+      });
   }
 
   private renderPendingPostDamageBar(
-    _state: MatchState,
+    state: MatchState,
     pending: {
       reactionId: string;
       awaitingSide: "south" | "north";
       payload: PendingCombatPostDamagePayload;
     }
   ): void {
+    const ruleset = this.store.getRuleset();
     const p = pending.payload;
     const fin = p.finalization;
     const attacker = this.store.findUnitProfile(fin.attackerId);
 
-    const buttonsHtml: string[] = [];
+    type Step3Opt = {
+      id: string;
+      label: string;
+      dataAttrs: Record<string, string>;
+    };
+    const options: Step3Opt[] = [];
     let title = "Post-Damage Choice";
+    let hookKind = "generic";
+    let defaultChoiceId = "";
 
     if (p.blessedMillstoneEligible) {
       title = "Blessed Millstone (Weighted with Sin)";
-      buttonsHtml.push(
-        `<button type="button" class="action-btn dice-roll-btn compact-btn" data-s3-millstone="drop">🪨 Drop Millstone (+2" Move, +1 InjD vs Down)</button>`,
-        `<button type="button" class="mini-btn" data-s3-millstone="keep">Keep Millstone (−1" Move, +2 InjD vs Down)</button>`
+      hookKind = "millstone";
+      const baseMove = attacker
+        ? resolveEffectiveUnitMoveCharacteristic(
+            attacker,
+            ruleset.catalog,
+            state
+          ).effectiveMoveCharacteristicInches
+        : 6;
+      options.push(
+        {
+          id: "drop",
+          label: `🪨 Drop Millstone (Move ${baseMove - 1}" → ${
+            baseMove + 1
+          }" • Lose extra +1 InjD vs Down)`,
+          dataAttrs: { "s3-millstone": "drop" },
+        },
+        {
+          id: "keep",
+          label: `⛓ Keep Millstone (Stay ${
+            baseMove - 1
+          }" Move • Keep extra +1 InjD vs Down)`,
+          dataAttrs: { "s3-millstone": "keep" },
+        }
       );
+      defaultChoiceId = "drop";
     } else if (p.knightlyCodeEligible) {
       title = "Knightly Code";
+      hookKind = "knightly";
       if (p.knightlyCodeCanGainSelfBlessing) {
-        buttonsHtml.push(
-          `<button type="button" class="action-btn dice-roll-btn compact-btn" data-s3-knightly="blessing">+1 ✦ Blessing (Self)</button>`
-        );
+        options.push({
+          id: "blessing",
+          label: "+1 ✦ Blessing (Self)",
+          dataAttrs: { "s3-knightly": "blessing" },
+        });
       }
       for (const ally of p.knightlyCodeWoundedAllies ?? []) {
-        buttonsHtml.push(
-          `<button type="button" class="${
-            buttonsHtml.length === 0
-              ? "action-btn dice-roll-btn compact-btn"
-              : "mini-chip active"
-          }" data-s3-knightly-ally="${escapeHtml(ally.unitId)}">−1 🩸 [${escapeHtml(
-            ally.code
-          )}]</button>`
-        );
+        options.push({
+          id: `ally:${ally.unitId}`,
+          label: `−1 🩸 [${ally.code}]`,
+          dataAttrs: { "s3-knightly-ally": ally.unitId },
+        });
       }
-      buttonsHtml.push(
-        `<button type="button" class="mini-btn" data-s3-knightly="skip">Skip</button>`
-      );
+      options.push({
+        id: "skip",
+        label: "Skip",
+        dataAttrs: { "s3-knightly": "skip" },
+      });
+      defaultChoiceId = options[0]?.id ?? "skip";
     } else if (p.parasiteHostEligible) {
       title = "Parasite Host";
+      hookKind = "parasite";
       if (p.parasiteCanRemoveBlood) {
-        buttonsHtml.push(
-          `<button type="button" class="action-btn dice-roll-btn compact-btn" data-s3-parasite="remove_blood">−1 🩸 Blood</button>`
-        );
+        options.push({
+          id: "remove_blood",
+          label: "−1 🩸 Blood",
+          dataAttrs: { "s3-parasite": "remove_blood" },
+        });
       }
       if (p.parasiteCanRemoveInfection) {
-        buttonsHtml.push(
-          `<button type="button" class="action-btn dice-roll-btn compact-btn" data-s3-parasite="remove_infection">−1 ☣ Infect</button>`
-        );
+        options.push({
+          id: "remove_infection",
+          label: "−1 ☣ Infect",
+          dataAttrs: { "s3-parasite": "remove_infection" },
+        });
       }
-      buttonsHtml.push(
-        `<button type="button" class="mini-btn" data-s3-parasite="keep">Keep Markers</button>`
-      );
+      options.push({
+        id: "keep",
+        label: "Keep Markers",
+        dataAttrs: { "s3-parasite": "keep" },
+      });
+      defaultChoiceId = options[0]?.id ?? "keep";
     } else if (p.visceraSelfSacrificeEligible) {
       title = "Self Sacrifice (Viscera Cannon)";
-      buttonsHtml.push(
-        `<button type="button" class="mini-btn" data-s3-viscera="0">0 (Skip)</button>`
-      );
+      hookKind = "viscera";
+      options.push({
+        id: "0",
+        label: "0 (Skip)",
+        dataAttrs: { "s3-viscera": "0" },
+      });
       for (let n = 1; n <= p.visceraMaxPump; n++) {
-        buttonsHtml.push(
-          `<button type="button" class="${
-            n === 1 ? "action-btn dice-roll-btn compact-btn" : "mini-chip active"
-          }" data-s3-viscera="${n}">+${n}🩸 → +${n}☣</button>`
-        );
+        options.push({
+          id: String(n),
+          label: `+${n}🩸 → +${n}☣`,
+          dataAttrs: { "s3-viscera": String(n) },
+        });
       }
+      defaultChoiceId = p.visceraMaxPump >= 1 ? "1" : "0";
     }
 
-    this.panelEl.classList.remove("hidden");
-    this.panelEl.classList.add("is-bottom-bar");
-    this.panelEl.innerHTML = `
-      <div class="cbt-post-damage-bar" data-pending-combat-step="combat_post_damage">
-        <span class="cbt-step-badge is-hit">✦ ${escapeHtml(title)}</span>
-        <span class="cbt-bar-status-pill is-info">⚔ ${escapeHtml(
-          attacker?.code ?? fin.attackerId
-        )} • ${escapeHtml(p.injurySummaryText)}</span>
-        <div class="cbt-bar-actions-right">
-          ${buttonsHtml.join("")}
-        </div>
-      </div>
-    `;
+    const primaryOutcomeBadge = /out of action|ooa/i.test(p.injurySummaryText)
+      ? "💀 Out of Action"
+      : "✓ Hit Resolved";
 
-    this.panelEl
-      .querySelectorAll<HTMLButtonElement>("[data-s3-millstone]")
-      .forEach((btn) => {
-        btn.addEventListener("click", () => {
-          const c = btn.dataset.s3Millstone as "drop" | "keep" | undefined;
-          if (c) this.handleResolvePostDamage({ blessedMillstoneChoice: c });
-        });
-      });
-    this.panelEl
-      .querySelectorAll<HTMLButtonElement>("[data-s3-knightly]")
-      .forEach((btn) => {
-        btn.addEventListener("click", () => {
-          const c = btn.dataset.s3Knightly;
-          if (c === "blessing") {
+    this.renderUnifiedPostRollChoiceBar({
+      reactionKey: `${pending.reactionId}:${hookKind}`,
+      containerDataAttr: 'data-pending-combat-step="combat_post_damage"',
+      badgeText: `✦ ${attacker?.code ?? fin.attackerId} • ${title}`,
+      badgeClass: "cbt-step-badge is-hit",
+      outcomeBadgeText: primaryOutcomeBadge,
+      outcomeBadgeClass: "is-good",
+      rollBreakdown: p.injurySummaryText,
+      targetLabel: null,
+      options,
+      defaultChoiceId,
+      onApply: (selectedId) => {
+        if (hookKind === "millstone") {
+          const c = selectedId === "keep" ? "keep" : "drop";
+          this.handleResolvePostDamage({ blessedMillstoneChoice: c });
+        } else if (hookKind === "knightly") {
+          if (selectedId === "blessing") {
             this.handleResolvePostDamage({
               knightlyCodeChoice: { kind: "blessing" },
             });
-          } else if (c === "skip") {
+          } else if (selectedId.startsWith("ally:")) {
+            this.handleResolvePostDamage({
+              knightlyCodeChoice: {
+                kind: "heal_blood",
+                targetUnitId: selectedId.slice(5),
+              },
+            });
+          } else {
             this.handleResolvePostDamage({
               knightlyCodeChoice: { kind: "skip" },
             });
           }
-        });
-      });
-    this.panelEl
-      .querySelectorAll<HTMLButtonElement>("[data-s3-knightly-ally]")
-      .forEach((btn) => {
-        btn.addEventListener("click", () => {
-          const uid = btn.dataset.s3KnightlyAlly;
-          if (uid) {
-            this.handleResolvePostDamage({
-              knightlyCodeChoice: { kind: "heal_blood", targetUnitId: uid },
-            });
-          }
-        });
-      });
-    this.panelEl
-      .querySelectorAll<HTMLButtonElement>("[data-s3-parasite]")
-      .forEach((btn) => {
-        btn.addEventListener("click", () => {
-          const c = btn.dataset.s3Parasite as
-            | "remove_blood"
-            | "remove_infection"
-            | "keep"
-            | undefined;
-          if (c) this.handleResolvePostDamage({ parasiteHostChoice: c });
-        });
-      });
-    this.panelEl
-      .querySelectorAll<HTMLButtonElement>("[data-s3-viscera]")
-      .forEach((btn) => {
-        btn.addEventListener("click", () => {
-          const n = Number(btn.dataset.s3Viscera ?? 0);
-          if (Number.isFinite(n)) {
-            this.handleResolvePostDamage({ visceraSelfSacrificeCount: n });
-          }
-        });
-      });
+        } else if (hookKind === "parasite") {
+          const c = (selectedId as "remove_blood" | "remove_infection" | "keep") ?? "keep";
+          this.handleResolvePostDamage({ parasiteHostChoice: c });
+        } else if (hookKind === "viscera") {
+          const n = Number(selectedId);
+          this.handleResolvePostDamage({
+            visceraSelfSacrificeCount: Number.isFinite(n) ? n : 0,
+          });
+        }
+      },
+    });
   }
 
   private renderPendingSpecialChoiceBar(
@@ -6468,7 +6651,7 @@ export class CombatPanel {
           )} — D3 = ${alloc.d3Roll}</span>
           ${
             alloc.rollBreakdown
-              ? `<span class="cbt-bar-status-pill is-good">${escapeHtml(
+              ? `<span class="cbt-bar-status-pill is-good cbt-roll-breakdown-pill" data-roll-breakdown>${escapeHtml(
                   alloc.rollBreakdown
                 )}</span>`
               : ""
@@ -6570,94 +6753,70 @@ export class CombatPanel {
     }
 
     const tierBadge =
-      pending.outcome === "CRITICAL" ? "✓ Critical! Choose:" : "✓ Success! Choose:";
+      pending.outcome === "CRITICAL" ? "⚡ Critical" : "✓ Success";
 
-    this.panelEl.classList.remove("hidden");
-    this.panelEl.classList.add("is-bottom-bar");
-    this.panelEl.innerHTML = `
-      <div class="cbt-bar-row cbt-bar-main-row cbt-special-choice-row" data-pending-special-choice="${escapeHtml(
+    this.renderUnifiedPostRollChoiceBar({
+      reactionKey: `${pending.reactionId}:special:${pending.actionId}`,
+      containerDataAttr: `data-pending-special-choice="${escapeHtml(
         pending.actionId
-      )}">
-        <span class="cbt-mode-badge mode-special">★ ${escapeHtml(
-          actor?.code ?? "UNIT"
-        )} • ${escapeHtml(actionName)}</span>
-        <span class="cbt-bar-status-pill is-good">${escapeHtml(tierBadge)}</span>
-        ${
-          pending.rollBreakdown
-            ? `<span class="cbt-bar-status-pill is-info">${escapeHtml(
-                pending.rollBreakdown
-              )}</span>`
-            : ""
+      )}"`,
+      badgeText: `★ ${actor?.code ?? "UNIT"} • ${actionName}`,
+      badgeClass: "cbt-mode-badge mode-special",
+      outcomeBadgeText: tierBadge,
+      outcomeBadgeClass:
+        pending.outcome === "CRITICAL" ? "is-caution" : "is-good",
+      rollBreakdown: pending.rollBreakdown ?? null,
+      targetLabel: target ? `Target: [${target.code}] ${target.name}` : null,
+      options: pending.options.map((opt) => ({
+        id: opt.choiceId,
+        label: opt.label,
+        dataAttrs: { "sp-choice": opt.choiceId },
+      })),
+      defaultChoiceId: pending.options[0]?.choiceId ?? "",
+      onApply: (selectedId) => {
+        const choice = selectedId as SpecialChoiceOptionId;
+        if (!choice) return;
+        const curState = this.store.getState();
+        const curActor = this.store.findUnitProfile(pending.actorUnitId);
+        const side = curActor?.side ?? curState.activeSide ?? "south";
+        const res = applyMatchAction(
+          curState,
+          {
+            type: "resolve_special_choice",
+            side,
+            reactionId: pending.reactionId,
+            choice,
+          },
+          ruleset
+        );
+        if (!res.ok) {
+          this.callbacks.onToast(`⛔ ${res.reason}`, "error");
+          return;
         }
-        ${
-          target
-            ? `<span class="cbt-bar-status-pill">Target: [${escapeHtml(
-                target.code
-              )}] ${escapeHtml(target.name)}</span>`
-            : ""
+        this.store.replaceMatchState(res.state);
+        const remaining = extractUnitSpecialActions(
+          res.state,
+          ruleset,
+          pending.actorUnitId
+        ).filter((o) => o.enabled);
+        if (
+          remaining.length === 0 ||
+          res.state.activeActivation?.unitId !== pending.actorUnitId
+        ) {
+          this.specialActionsAttackerId = null;
+          this.specialActionSelectedId = null;
+          this.specialActionTargetId = null;
+        } else {
+          this.specialActionSelectedId = remaining[0].actionId;
+          this.specialActionTargetId =
+            remaining[0].legalTargets[0]?.unitId ?? null;
         }
-        <div class="cbt-bar-actions-right">
-          ${pending.options
-            .map(
-              (opt, idx) =>
-                `<button type="button" class="${
-                  idx === 0 ? "cbt-roll-btn" : "mini-chip active"
-                }" data-sp-choice="${escapeHtml(opt.choiceId)}">${escapeHtml(
-                  opt.label
-                )}</button>`
-            )
-            .join("")}
-        </div>
-      </div>
-    `;
-
-    this.panelEl
-      .querySelectorAll<HTMLButtonElement>("[data-sp-choice]")
-      .forEach((btn) => {
-        btn.addEventListener("click", () => {
-          const choice = btn.dataset.spChoice as SpecialChoiceOptionId | undefined;
-          if (!choice) return;
-          const curState = this.store.getState();
-          const curActor = this.store.findUnitProfile(pending.actorUnitId);
-          const side = curActor?.side ?? curState.activeSide ?? "south";
-          const res = applyMatchAction(
-            curState,
-            {
-              type: "resolve_special_choice",
-              side,
-              reactionId: pending.reactionId,
-              choice,
-            },
-            ruleset
-          );
-          if (!res.ok) {
-            this.callbacks.onToast(`⛔ ${res.reason}`, "error");
-            return;
-          }
-          this.store.replaceMatchState(res.state);
-          const remaining = extractUnitSpecialActions(
-            res.state,
-            ruleset,
-            pending.actorUnitId
-          ).filter((o) => o.enabled);
-          if (
-            remaining.length === 0 ||
-            res.state.activeActivation?.unitId !== pending.actorUnitId
-          ) {
-            this.specialActionsAttackerId = null;
-            this.specialActionSelectedId = null;
-            this.specialActionTargetId = null;
-          } else {
-            this.specialActionSelectedId = remaining[0].actionId;
-            this.specialActionTargetId =
-              remaining[0].legalTargets[0]?.unitId ?? null;
-          }
-          this.callbacks.onToast(`★ ${res.summary}`, "success");
-          this.callbacks.onActionResolved?.();
-          this.render();
-          this.callbacks.onTogglesChanged?.();
-        });
-      });
+        this.callbacks.onToast(`★ ${res.summary}`, "success");
+        this.callbacks.onActionResolved?.();
+        this.render();
+        this.callbacks.onTogglesChanged?.();
+      },
+    });
   }
 
   /**
@@ -6786,6 +6945,7 @@ export class CombatPanel {
     if (!strikerProf || !strikerState || !retProf || !retState) return;
 
     // Clamp live marker spends against current striker / retreater marker counts
+    const rfsOppIsHuman = resolveSideController(state, retProf.side) === "human";
     const strikerBlessMax = strikerState.markers.blessing ?? 0;
     const strikerPools = getOpponentSpendableSuccessRollPools({
       state,
@@ -6794,8 +6954,8 @@ export class CombatPanel {
       catalog: ruleset.catalog,
       isMeleeAttack: true,
     });
-    const strikerBloodMax = strikerPools.bloodMax;
-    const strikerInfectMax = strikerPools.infectionMax;
+    const strikerBloodMax = rfsOppIsHuman ? strikerPools.bloodMax : 0;
+    const strikerInfectMax = rfsOppIsHuman ? strikerPools.infectionMax : 0;
     const oppOverindulgence = sideHasOverindulgence(
       state,
       ruleset.catalog,
@@ -6893,6 +7053,14 @@ export class CombatPanel {
       `
       : "";
 
+    const strikerIsDownPenalty = Boolean(
+      strikerState.flags.includes("down") &&
+        !unitHasGures(strikerProf, ruleset.catalog)
+    );
+    const strikerCodeDisplay = strikerIsDownPenalty
+      ? `${strikerProf.code} ↓ (-1D)`
+      : strikerProf.code;
+
     this.panelEl.classList.remove("hidden");
     this.panelEl.classList.add("is-bottom-bar");
     this.panelEl.innerHTML = `
@@ -6900,7 +7068,7 @@ export class CombatPanel {
         pending.reactionId
       )}">
         <span class="cbt-mode-badge mode-freestrike" data-rfs-header>⚠ Free Strike (${stepDisplay}): [${escapeHtml(
-          strikerProf.code
+          strikerCodeDisplay
         )}] ${escapeHtml(weaponDisplay)} → [${escapeHtml(retProf.code)}]</span>
         ${oddsBadgeHtml}
         ${secondSwingHtml}
@@ -6929,26 +7097,35 @@ export class CombatPanel {
               value: this.retreatFsStrikerBless,
             })}
           </div>
-          <div class="cbt-bar-stepper-cell" title="Spend Striker Blood Markers (−1D to Free Strike Success Roll, max ${strikerBloodMax})">
-            <span class="cbt-bar-lbl">🩸 Blood (−1D) <em>/${strikerBloodMax}</em></span>
-            ${renderDarkStepperHtml({
-              id: "cbt-rfs-atk-blood",
-              min: 0,
-              max: strikerBloodMax,
-              value: this.retreatFsStrikerBlood,
-            })}
-          </div>
           ${
-            strikerInfectMax > 0
+            rfsOppIsHuman
               ? `
-                <div class="cbt-bar-stepper-cell is-infection-stepper" title="Spend Striker Infection Markers (−1D to Free Strike Success Roll, max ${strikerInfectMax})">
-                  <span class="cbt-bar-lbl">☣ Infect (−1D) <em>/${strikerInfectMax}</em></span>
-                  ${renderDarkStepperHtml({
-                    id: "cbt-rfs-atk-infect",
-                    min: 0,
-                    max: strikerInfectMax,
-                    value: this.retreatFsStrikerInfect,
-                  })}
+                <div class="opp-spend-group" data-opp-spend-group="rfs" title="Opposing player only: spend markers on the acting model for -1 DICE each">
+                  <span class="opp-spend-tag">Opponent:</span>
+                  <div class="cbt-bar-stepper-cell" title="Opposing player only: spend markers on the acting model for -1 DICE each (max ${strikerBloodMax})">
+                    <span class="cbt-bar-lbl">🩸 Blood (−1D) <em>/${strikerBloodMax}</em></span>
+                    ${renderDarkStepperHtml({
+                      id: "cbt-rfs-atk-blood",
+                      min: 0,
+                      max: strikerBloodMax,
+                      value: this.retreatFsStrikerBlood,
+                    })}
+                  </div>
+                  ${
+                    strikerInfectMax > 0
+                      ? `
+                        <div class="cbt-bar-stepper-cell is-infection-stepper" title="Opposing player only: spend markers on the acting model for -1 DICE each (max ${strikerInfectMax})">
+                          <span class="cbt-bar-lbl">☣ Infect (−1D) <em>/${strikerInfectMax}</em></span>
+                          ${renderDarkStepperHtml({
+                            id: "cbt-rfs-atk-infect",
+                            min: 0,
+                            max: strikerInfectMax,
+                            value: this.retreatFsStrikerInfect,
+                          })}
+                        </div>
+                      `
+                      : ""
+                  }
                 </div>
               `
               : ""

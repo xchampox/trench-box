@@ -955,3 +955,155 @@
   }
 }
 
+/* ============================================================================
+ * Milestone M6H.4a — Opponent -1D Spend Group, Scroll Cue, Step 2 Chips &
+ * Unified 3-Zone Post-Roll Choice Bar Grammar
+ * ========================================================================== */
+.opp-spend-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: rgba(127, 29, 29, 0.22);
+  border: 1px solid rgba(248, 113, 113, 0.45);
+}
+
+.opp-spend-tag {
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: #fca5a5;
+  white-space: nowrap;
+}
+
+.cbt-targets-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 0 2px;
+}
+
+.cbt-targets-count-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  font-weight: 800;
+  color: #fde68a;
+  background: rgba(120, 53, 15, 0.36);
+  border: 1px solid rgba(251, 191, 36, 0.5);
+}
+
+.cbt-scroll-cue {
+  position: sticky;
+  bottom: 0;
+  width: 100%;
+  text-align: center;
+  padding: 2px 6px;
+  font-size: 10.5px;
+  font-weight: 800;
+  color: #fde68a;
+  background: linear-gradient(
+    to bottom,
+    rgba(14, 18, 24, 0.55),
+    rgba(14, 18, 24, 0.96)
+  );
+  border-top: 1px solid rgba(251, 191, 36, 0.38);
+  border-radius: 0 0 4px 4px;
+  pointer-events: none;
+}
+
+.cbt-scroll-cue.is-at-bottom {
+  display: none;
+}
+
+.cbt-s2-injury-chips {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 3px;
+}
+
+.cbt-choice-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px 10px;
+  flex-wrap: wrap;
+  min-height: 34px;
+  width: 100%;
+}
+
+.cbt-choice-context {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.combat-panel.is-bottom-bar .cbt-bar-status-pill.cbt-roll-breakdown-pill {
+  max-width: none;
+  overflow: visible;
+  text-overflow: clip;
+  white-space: nowrap;
+}
+
+.cbt-choice-pills {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.cbt-choice-pill {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(148, 163, 184, 0.42);
+  background: rgba(24, 32, 46, 0.9);
+  color: #e2e8f0;
+  font-size: 11.5px;
+  font-weight: 700;
+  line-height: 1.25;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 0.12s ease, background-color 0.12s ease, color 0.12s ease, box-shadow 0.12s ease;
+}
+
+.cbt-choice-pill:hover {
+  border-color: rgba(240, 199, 94, 0.72);
+  background: rgba(34, 46, 66, 0.95);
+  color: #fff8e7;
+}
+
+.cbt-choice-pill.is-selected {
+  border-color: var(--accent-gold-bright, #f0c75e);
+  background: rgba(6, 78, 59, 0.48);
+  color: #ecfdf5;
+  box-shadow: 0 0 0 1px rgba(240, 199, 94, 0.35);
+}
+
+.cbt-choice-apply-zone {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+@media (max-width: 1600px) {
+  .cbt-choice-pill {
+    padding: 3px 8px;
+    font-size: 11px;
+  }
+}
+

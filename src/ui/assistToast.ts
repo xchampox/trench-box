@@ -42,6 +42,7 @@ import {
   executeV1SheerClimb,
   getEligibleSinDonors,
   getOpponentSpendableSuccessRollPools,
+  resolveSideController,
   sinAllocationMapToDeductions,
   unitHasMountaineerKit,
   type EvaluatedUnitStuntModifiers,
@@ -833,6 +834,9 @@ export class AssistToast {
         : "";
     const unitTitle = `[${profile.code}] ${profile.name}`;
     const maxBless = uState.markers.blessing ?? 0;
+    const oppStuntSide = profile.side === "south" ? "north" : "south";
+    const stuntOpponentIsHuman =
+      resolveSideController(state, oppStuntSide) === "human";
     const stuntPools = getOpponentSpendableSuccessRollPools({
       state,
       profile,
@@ -840,9 +844,11 @@ export class AssistToast {
       catalog: ruleset.catalog,
       isMeleeAttack: false,
     });
-    const maxBlood = stuntPools.bloodMax;
-    const maxInfect = stuntPools.infectionMax;
+    const maxBlood = stuntOpponentIsHuman ? stuntPools.bloodMax : 0;
+    const maxInfect = stuntOpponentIsHuman ? stuntPools.infectionMax : 0;
     if (this.blessingSpent > maxBless) this.blessingSpent = maxBless;
+    if (this.bloodSpentByOpponent > maxBlood) this.bloodSpentByOpponent = maxBlood;
+    if (this.infectionSpentByOpponent > maxInfect) this.infectionSpentByOpponent = maxInfect;
     if (this.bloodSpentByOpponent > maxBlood)
       this.bloodSpentByOpponent = maxBlood;
     if (this.infectionSpentByOpponent > maxInfect)
@@ -1277,6 +1283,41 @@ export class AssistToast {
       !autoPassReason &&
       (isDivingChargeMode || maxBless > 0 || maxBlood > 0 || maxInfect > 0);
 
+    const stuntOpponentSteppersHtml =
+      stuntOpponentIsHuman && (maxBlood > 0 || maxInfect > 0 || isDivingChargeMode)
+        ? `
+            <div class="opp-spend-group" data-opp-spend-group="stunt" title="Opposing player only: spend markers on the acting model for -1 DICE each">
+              <span class="opp-spend-tag">Opponent:</span>
+              <div class="assist-stepper-cell" title="Opposing player only: spend markers on the acting model for -1 DICE each (max ${maxBlood})">
+                <span class="marker-step-lbl">🩸 Blood (-1D) <em>/${maxBlood}</em></span>
+                ${renderAssistDarkStepper({
+                  id: "ast-step-blood",
+                  min: 0,
+                  max: maxBlood,
+                  value: this.bloodSpentByOpponent,
+                  title: "Opposing player only: spend markers on the acting model for -1 DICE each",
+                })}
+              </div>
+              ${
+                maxInfect > 0
+                  ? `
+                    <div class="assist-stepper-cell is-infection-stepper" title="Opposing player only: spend markers on the acting model for -1 DICE each (max ${maxInfect})">
+                      <span class="marker-step-lbl">☣ Infect (-1D) <em>/${maxInfect}</em></span>
+                      ${renderAssistDarkStepper({
+                        id: "ast-step-infect",
+                        min: 0,
+                        max: maxInfect,
+                        value: this.infectionSpentByOpponent,
+                        title: "Opposing player only: spend markers on the acting model for -1 DICE each",
+                      })}
+                    </div>
+                  `
+                  : ""
+              }
+            </div>
+          `
+        : "";
+
     const markerSpendHtml = showMarkerSteppers
       ? `
           <div class="assist-mod-row assist-marker-row">
@@ -1291,32 +1332,7 @@ export class AssistToast {
                   title: "Spend friendly Blessing Markers (+1D each)",
                 })}
               </div>
-              <div class="assist-stepper-cell" title="Opponent spends a Blood Marker on this unit for -1D on this Stunt/Action roll (max ${maxBlood})">
-                <span class="marker-step-lbl">🩸 Blood (-1D) <em>/${maxBlood}</em></span>
-                ${renderAssistDarkStepper({
-                  id: "ast-step-blood",
-                  min: 0,
-                  max: maxBlood,
-                  value: this.bloodSpentByOpponent,
-                  title: "Opponent-applied Blood Markers (-1D each)",
-                })}
-              </div>
-              ${
-                maxInfect > 0
-                  ? `
-                    <div class="assist-stepper-cell is-infection-stepper" title="Opponent spends an Infection Marker on this unit for -1D on this Stunt/Action roll (max ${maxInfect})">
-                      <span class="marker-step-lbl">☣ Infect (-1D) <em>/${maxInfect}</em></span>
-                      ${renderAssistDarkStepper({
-                        id: "ast-step-infect",
-                        min: 0,
-                        max: maxInfect,
-                        value: this.infectionSpentByOpponent,
-                        title: "Opponent-applied Infection Markers (-1D each)",
-                      })}
-                    </div>
-                  `
-                  : ""
-              }
+              ${stuntOpponentSteppersHtml}
             </div>
           </div>
         `

@@ -44,6 +44,7 @@ import {
   evaluateEndOfActivationCourtTicks,
   evaluateEndOfActivationSearingFlames,
   evaluateLeftHandPathAvailability,
+  evaluateMove,
   evaluateStartOfActivationHooks,
   extractUnitSpecialActions,
   formatDiceRollBreakdown,
@@ -65,9 +66,14 @@ import {
   reconcileSinDonorAllocation,
   resolveBaseArchetypeModelId,
   resolveEffectiveUnitKeywords,
+  resolveSideController,
   resolveUnitEffectiveFactionId,
   sinAllocationMapToDeductions,
   snapLeftHandPathCursor,
+  unitHasActiveSacrificialLamb,
+  unitHasGures,
+  unitHasHolyDieselEngine,
+  unitHasPilgrimBloodMarkerImmunity,
   unitHasShadowWalker,
   unitHasShroudOfBalak,
   unitIsLazaristCommunicant,
@@ -526,6 +532,7 @@ export class ActivationBar {
 
   // Dash popover transient state
   private dashDiceMod = 0;
+  private dashUseHolyDiesel = false;
   private dashBlessSpent = 0;
   private dashBloodSpent = 0;
   private dashInfectionSpent = 0;
@@ -1095,10 +1102,24 @@ export class ActivationBar {
     const state = this.store.getState();
     const ruleset = this.store.getRuleset();
     const profile = this.store.findUnitProfile(unitId);
+    const act = state.activeActivation;
     const mods = computeDashRollModifiers(state, ruleset, unitId);
-    this.dashDiceMod = clampInt(mods.diceMod, MIN_DICE_MOD, MAX_DICE_MOD);
+    const dieselAlreadyArmed = Boolean(
+      profile &&
+        unitHasHolyDieselEngine(profile, ruleset.catalog) &&
+        act?.unitId === unitId &&
+        act.appliedTriggers.includes("holy_diesel_dash_armed")
+    );
+    this.dashUseHolyDiesel = dieselAlreadyArmed;
+    // Store base Dash modifier WITHOUT Holy Diesel (+2D) so toggling inline never double-dips
+    this.dashDiceMod = clampInt(
+      mods.diceMod - (dieselAlreadyArmed ? 2 : 0),
+      MIN_DICE_MOD,
+      MAX_DICE_MOD
+    );
     this.dashBlessSpent = 0;
     this.dashBloodSpent = 0;
+    this.dashInfectionSpent = 0;
     this.dashLastRoll = null;
     if (profile) {
       const donors = getEligibleSinDonors(state, ruleset, profile.side, unitId);
@@ -1898,6 +1919,10 @@ export class ActivationBar {
     if (this.openPopover === "dash") {
       const mods = computeDashRollModifiers(state, ruleset, profile.id);
       const uDash = state.units[profile.id];
+      const hasHolyDiesel = unitHasHolyDieselEngine(profile, ruleset.catalog);
+      const oppDashSide: Side = profile.side === "south" ? "north" : "south";
+      const dashOpponentIsHuman =
+        resolveSideController(state, oppDashSide) === "human";
       const maxDashBless = uDash?.markers.blessing ?? 0;
       const dashPools = uDash
         ? getOpponentSpendableSuccessRollPools({
@@ -1908,13 +1933,18 @@ export class ActivationBar {
             isMeleeAttack: false,
           })
         : { bloodMax: 0, infectionMax: 0, rawBlood: 0, rawInfection: 0, bloodBlockedReason: null, infectionBlockedReason: null };
-      const maxDashBlood = dashPools.bloodMax;
-      const maxDashInfect = dashPools.infectionMax;
+      const maxDashBlood = dashOpponentIsHuman ? dashPools.bloodMax : 0;
+      const maxDashInfect = dashOpponentIsHuman ? dashPools.infectionMax : 0;
       if (this.dashBlessSpent > maxDashBless) this.dashBlessSpent = maxDashBless;
       if (this.dashBloodSpent > maxDashBlood) this.dashBloodSpent = maxDashBlood;
       if (this.dashInfectionSpent > maxDashInfect) this.dashInfectionSpent = maxDashInfect;
+      const effectiveDashBaseMod = clampInt(
+        this.dashDiceMod + (hasHolyDiesel && this.dashUseHolyDiesel ? 2 : 0),
+        MIN_DICE_MOD,
+        MAX_DICE_MOD
+      );
       const dashOdds = computeDashPromptOdds(state, ruleset, profile.id, {
-        manualDiceModOverride: this.dashDiceMod,
+        manualDiceModOverride: effectiveDashBaseMod,
         blessingSpent: this.dashBlessSpent,
         bloodSpentByOpponent: this.dashBloodSpent,
         infectionSpentByOpponent: this.dashInfectionSpent,
@@ -2012,36 +2042,60 @@ export class ActivationBar {
         `
         : "";
 
-      const dashMarkerRowHtml =
-        maxDashBless > 0 || maxDashBlood > 0 || maxDashInfect > 0
+      const holyDieselToggleHtml = hasHolyDiesel
+        ? `
+          <div class="assist-mod-row">
+            <button
+              type="button"
+              id="act-dash-holy-diesel"
+              class="mini-chip ${this.dashUseHolyDiesel ? "active" : ""}"
+              title="Advanced Design (Holy Diesel Engine): add +2 DICE to this Dash roll and place 1 BLOOD MARKER on this Anchorite Shrine"
+            >🔥 Holy Diesel (+2D / +1 🩸)${this.dashUseHolyDiesel ? " ✓" : ""}</button>
+          </div>
+        `
+        : "";
+
+      const dashBlessStepperHtml =
+        maxDashBless > 0
           ? `
-            <div class="assist-mod-row assist-marker-row">
-              <span class="assist-mod-lbl">Markers</span>
-              <div class="assist-marker-steppers">
-                <div class="stepper-inline assist-marker-stepper" title="Spend a friendly Blessing Marker for +1D on this Risky Dash roll (max ${maxDashBless})">
-                  <span class="marker-step-lbl">✦ Blessing (+1D)</span>
-                  <button type="button" id="act-dash-bless-dec" class="step-btn" aria-label="Decrease Blessing markers spent" ${
-                    this.dashBlessSpent <= 0 ? "disabled" : ""
-                  }>−</button>
-                  <strong>${this.dashBlessSpent}/${maxDashBless}</strong>
-                  <button type="button" id="act-dash-bless-inc" class="step-btn" aria-label="Increase Blessing markers spent" ${
-                    this.dashBlessSpent >= maxDashBless ? "disabled" : ""
-                  }>+</button>
-                </div>
-                <div class="stepper-inline assist-marker-stepper" title="Opponent spends a Blood Marker on this unit for -1D on this Risky Dash roll (max ${maxDashBlood})">
-                  <span class="marker-step-lbl">🩸 Blood (-1D)</span>
-                  <button type="button" id="act-dash-blood-dec" class="step-btn" aria-label="Decrease Blood markers spent by opponent" ${
-                    this.dashBloodSpent <= 0 ? "disabled" : ""
-                  }>−</button>
-                  <strong>${this.dashBloodSpent}/${maxDashBlood}</strong>
-                  <button type="button" id="act-dash-blood-inc" class="step-btn" aria-label="Increase Blood markers spent by opponent" ${
-                    this.dashBloodSpent >= maxDashBlood ? "disabled" : ""
-                  }>+</button>
-                </div>
+              <div class="stepper-inline assist-marker-stepper" title="Spend a friendly Blessing Marker for +1D on this Risky Dash roll (max ${maxDashBless})">
+                <span class="marker-step-lbl">✦ Blessing (+1D)</span>
+                <button type="button" id="act-dash-bless-dec" class="step-btn" aria-label="Decrease Blessing markers spent" ${
+                  this.dashBlessSpent <= 0 ? "disabled" : ""
+                }>−</button>
+                <strong>${this.dashBlessSpent}/${maxDashBless}</strong>
+                <button type="button" id="act-dash-bless-inc" class="step-btn" aria-label="Increase Blessing markers spent" ${
+                  this.dashBlessSpent >= maxDashBless ? "disabled" : ""
+                }>+</button>
+              </div>
+            `
+          : "";
+
+      const dashOpponentSteppersHtml =
+        dashOpponentIsHuman && (maxDashBlood > 0 || maxDashInfect > 0)
+          ? `
+              <div class="opp-spend-group" data-opp-spend-group="dash" title="Opposing player only: spend markers on the acting model for -1 DICE each">
+                <span class="opp-spend-tag">Opponent:</span>
+                ${
+                  maxDashBlood > 0
+                    ? `
+                      <div class="stepper-inline assist-marker-stepper" title="Opposing player only: spend markers on the acting model for -1 DICE each (max ${maxDashBlood})">
+                        <span class="marker-step-lbl">🩸 Blood (-1D)</span>
+                        <button type="button" id="act-dash-blood-dec" class="step-btn" aria-label="Decrease Blood markers spent by opponent" ${
+                          this.dashBloodSpent <= 0 ? "disabled" : ""
+                        }>−</button>
+                        <strong>${this.dashBloodSpent}/${maxDashBlood}</strong>
+                        <button type="button" id="act-dash-blood-inc" class="step-btn" aria-label="Increase Blood markers spent by opponent" ${
+                          this.dashBloodSpent >= maxDashBlood ? "disabled" : ""
+                        }>+</button>
+                      </div>
+                    `
+                    : ""
+                }
                 ${
                   maxDashInfect > 0
                     ? `
-                      <div class="stepper-inline assist-marker-stepper is-infection-stepper" title="Opponent spends an Infection Marker on this unit for -1D on this Risky Dash roll (max ${maxDashInfect})">
+                      <div class="stepper-inline assist-marker-stepper is-infection-stepper" title="Opposing player only: spend markers on the acting model for -1 DICE each (max ${maxDashInfect})">
                         <span class="marker-step-lbl">☣ Infect (-1D)</span>
                         <button type="button" id="act-dash-infect-dec" class="step-btn" aria-label="Decrease Infection markers spent by opponent" ${
                           this.dashInfectionSpent <= 0 ? "disabled" : ""
@@ -2054,6 +2108,18 @@ export class ActivationBar {
                     `
                     : ""
                 }
+              </div>
+            `
+          : "";
+
+      const dashMarkerRowHtml =
+        dashBlessStepperHtml || dashOpponentSteppersHtml
+          ? `
+            <div class="assist-mod-row assist-marker-row">
+              <span class="assist-mod-lbl">Markers</span>
+              <div class="assist-marker-steppers">
+                ${dashBlessStepperHtml}
+                ${dashOpponentSteppersHtml}
               </div>
             </div>
           `
@@ -2074,6 +2140,7 @@ export class ActivationBar {
             </div>
           </div>
           ${badgesHtml}
+          ${holyDieselToggleHtml}
           <div class="assist-odds-row">
             <span class="assist-odds-pill is-action" data-dash-odds>🎲 ${
               dashOdds.diceMod > 0 ? `+${dashOdds.diceMod}D` : `${dashOdds.diceMod}D`
@@ -2733,9 +2800,45 @@ export class ActivationBar {
           }
         }
 
+        let stagedRetreatFreeStrikeHtml = "";
+        if (
+          actionWord === "Retreat" &&
+          econ.engagedEnemies.length > 0 &&
+          !act.spellsCastIds.includes("up_shadowwalker")
+        ) {
+          const stagedFreeStrikers = econ.engagedEnemies.filter((e) => {
+            const ep = this.store.findUnitProfile(e.unitId);
+            return (
+              !ep ||
+              !isEnemyBlockedFromFreeStrikeByUnstoppable(
+                ep,
+                profile,
+                ruleset.catalog
+              )
+            );
+          });
+          if (stagedFreeStrikers.length > 0) {
+            const labels = stagedFreeStrikers.map((e) => {
+              const ep = this.store.findUnitProfile(e.unitId);
+              const eu = state.units[e.unitId];
+              const isDownPen = Boolean(
+                eu?.flags.includes("down") &&
+                  (!ep || !unitHasGures(ep, ruleset.catalog))
+              );
+              return isDownPen
+                ? `[${escapeHtml(e.code)} ↓ (-1D)]`
+                : `[${escapeHtml(e.code)}]`;
+            });
+            stagedRetreatFreeStrikeHtml = `<span class="act-hook-warn" data-staged-retreat-fs>⚔ Free Strike: ${labels.join(
+              ", "
+            )}</span>`;
+          }
+        }
+
         stripParts.push(`
           <div class="act-staged-move-bar">
             <span>📍 <strong>Staged ${actionWord} (${stopDist}"${scoutSuffix})</strong></span>
+            ${stagedRetreatFreeStrikeHtml}
             ${divingChargeToggleHtml}
             <button type="button" id="act-staged-confirm" class="mini-btn primary-mini" title="Commit ${actionWord} to ${stopDist}&quot; stop (Space • Ctrl+Z undoable)">✓ Confirm ${actionWord}</button>
             <button type="button" id="act-staged-cancel" class="mini-btn" title="Clear parked ghost cleanly with zero state mutation (Esc)">✕ Cancel Move</button>
@@ -2958,8 +3061,18 @@ export class ActivationBar {
           );
         } else {
           stripParts.push(
-            `<span class="act-hook-warn">⚔ Free Strike (1 Melee Weapon each from ${eligibleFreeStrikers
-              .map((e) => `[${escapeHtml(e.code)}]`)
+            `<span class="act-hook-warn" data-retreat-fs-warn>⚔ Free Strike (1 Melee Weapon each from ${eligibleFreeStrikers
+              .map((e) => {
+                const ep = this.store.findUnitProfile(e.unitId);
+                const eu = state.units[e.unitId];
+                const isDownPen = Boolean(
+                  eu?.flags.includes("down") &&
+                    (!ep || !unitHasGures(ep, ruleset.catalog))
+                );
+                return isDownPen
+                  ? `[${escapeHtml(e.code)} ↓ (-1D)]`
+                  : `[${escapeHtml(e.code)}]`;
+              })
               .join(", ")}) before moving — end &gt;1.0"!</span>`
           );
         }
@@ -3035,13 +3148,22 @@ export class ActivationBar {
       }
     }
 
+    const liveMoveEvalForBar = evaluateMove(state, profile.id, {
+      ruleset,
+      intent: "move",
+    });
+    const effMoveAllowForBar =
+      act.movementSlot === "charge"
+        ? act.moveAllowanceInches
+        : liveMoveEvalForBar.standardAllowanceInches;
+    const effDashAllowForBar = liveMoveEvalForBar.dashAllowanceInches;
     const remMove = Math.max(
       0,
-      Number((act.moveAllowanceInches - act.moveUsedInches).toFixed(1))
+      Number((effMoveAllowForBar - act.moveUsedInches).toFixed(1))
     );
     const remDash = Math.max(
       0,
-      Number((act.dashAllowanceInches - act.dashUsedInches).toFixed(1))
+      Number((effDashAllowForBar - act.dashUsedInches).toFixed(1))
     );
 
     const subPopoverHtml = this.renderSubPopoverHtml(profile);
@@ -4295,35 +4417,86 @@ export class ActivationBar {
         });
 
       this.rootEl
+        .querySelector<HTMLButtonElement>("#act-dash-holy-diesel")
+        ?.addEventListener("click", () => {
+          this.dashUseHolyDiesel = !this.dashUseHolyDiesel;
+          this.render();
+        });
+
+      this.rootEl
         .querySelector<HTMLButtonElement>("#act-dash-roll")
         ?.addEventListener("click", () => {
-          const uNowDash = this.store.getState().units[profile.id];
+          const curStateDash = this.store.getState();
+          const uNowDash = curStateDash.units[profile.id];
+          const oppDashSideNow: Side =
+            profile.side === "south" ? "north" : "south";
+          const dashOppIsHumanNow =
+            resolveSideController(curStateDash, oppDashSideNow) === "human";
           const dashPoolsNow = uNowDash
             ? getOpponentSpendableSuccessRollPools({
-                state: this.store.getState(),
+                state: curStateDash,
                 profile,
                 uState: uNowDash,
                 catalog: ruleset.catalog,
                 isMeleeAttack: false,
               })
             : { bloodMax: 0, infectionMax: 0 };
+          const usesHolyDiesel = Boolean(
+            unitHasHolyDieselEngine(profile, ruleset.catalog) &&
+              this.dashUseHolyDiesel
+          );
           const spendBless = Math.max(
             0,
             Math.min(uNowDash?.markers.blessing ?? 0, this.dashBlessSpent)
           );
-          const spendBlood = Math.max(
-            0,
-            Math.min(dashPoolsNow.bloodMax, this.dashBloodSpent)
-          );
-          const spendInfect = Math.max(
-            0,
-            Math.min(dashPoolsNow.infectionMax, this.dashInfectionSpent)
-          );
+          const spendBlood = dashOppIsHumanNow
+            ? Math.max(
+                0,
+                Math.min(dashPoolsNow.bloodMax, this.dashBloodSpent)
+              )
+            : 0;
+          const spendInfect = dashOppIsHumanNow
+            ? Math.max(
+                0,
+                Math.min(dashPoolsNow.infectionMax, this.dashInfectionSpent)
+              )
+            : 0;
           const effectiveDashMod = clampInt(
-            this.dashDiceMod + spendBless - spendBlood - spendInfect,
+            this.dashDiceMod +
+              (usesHolyDiesel ? 2 : 0) +
+              spendBless -
+              spendBlood -
+              spendInfect,
             MIN_DICE_MOD,
             MAX_DICE_MOD
           );
+          let holyDieselBloodNote = "";
+          if (usesHolyDiesel) {
+            if (!unitHasPilgrimBloodMarkerImmunity(profile, ruleset.catalog)) {
+              if (
+                unitHasActiveSacrificialLamb(profile, uNowDash, ruleset.catalog)
+              ) {
+                this.store.toggleUnitFlag(profile.id, "sacrificial_lamb_spent");
+                holyDieselBloodNote = " (Holy Diesel: Sacrificial Lamb absorbed +1 🩸)";
+              } else {
+                this.store.adjustUnitMarker(profile.id, "blood", 1);
+                holyDieselBloodNote = " (+1 🩸 Holy Diesel)";
+              }
+            }
+          }
+          if (
+            curStateDash.activeActivation?.unitId === profile.id &&
+            curStateDash.activeActivation.appliedTriggers.includes(
+              "holy_diesel_dash_armed"
+            )
+          ) {
+            this.store.updateActiveActivation({
+              appliedTriggers:
+                curStateDash.activeActivation.appliedTriggers.filter(
+                  (k) => k !== "holy_diesel_dash_armed"
+                ),
+            });
+          }
           if (spendBless > 0) {
             this.store.adjustUnitMarker(profile.id, "blessing", -spendBless);
           }
@@ -4333,6 +4506,7 @@ export class ActivationBar {
           if (spendInfect > 0) {
             this.store.adjustUnitMarker(profile.id, "infection", -spendInfect);
           }
+          this.dashUseHolyDiesel = false;
           this.dashBlessSpent = 0;
           this.dashBloodSpent = 0;
           this.dashInfectionSpent = 0;
@@ -4400,7 +4574,7 @@ export class ActivationBar {
               activeDragMode: "idle",
             });
             this.callbacks.onToast(
-              `⚠ [${profile.code}] failed Risky Dash (${dashBreakdown} — Activation ends)`,
+              `⚠ [${profile.code}] failed Risky Dash (${dashBreakdown}${holyDieselBloodNote} — Activation ends)`,
               "error"
             );
           } else {
@@ -4413,7 +4587,7 @@ export class ActivationBar {
               activeDragMode: "dash",
             });
             this.callbacks.onToast(
-              `[${profile.code}] PASSED Dash (${dashBreakdown}) — drag up to ${dashAllow.toFixed(
+              `[${profile.code}] PASSED Dash (${dashBreakdown}${holyDieselBloodNote}) — drag up to ${dashAllow.toFixed(
                 1
               )}"!`,
               "success"

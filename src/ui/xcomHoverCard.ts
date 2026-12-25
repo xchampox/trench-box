@@ -933,6 +933,9 @@ export class XcomHoverCard {
 
     const effectiveOdds = activeTarget ? activeTarget.combinedOdds : odds;
     const effectiveDefense = activeTarget ? activeTarget.defense : targetDefense;
+    const effectiveMaxSpend = activeTarget
+      ? activeTarget.maxSpendOdds ?? null
+      : preview.maxSpendOdds ?? null;
 
     const hitPct = effectiveOdds
       ? formatOddsPercent(effectiveOdds.action.hitProb)
@@ -955,6 +958,52 @@ export class XcomHoverCard {
     const minorPct = effectiveOdds
       ? formatOddsPercent(effectiveOdds.minorHitProb)
       : "0%";
+
+    const baseKillRound = effectiveOdds
+      ? Math.round(effectiveOdds.outOfActionProb * 100)
+      : 0;
+    const maxKillRound = effectiveMaxSpend
+      ? Math.round(effectiveMaxSpend.outOfActionProb * 100)
+      : baseKillRound;
+    const baseDownRound = effectiveOdds
+      ? Math.round(effectiveOdds.downProb * 100)
+      : 0;
+    const maxDownRound = effectiveMaxSpend
+      ? Math.round(effectiveMaxSpend.downProb * 100)
+      : baseDownRound;
+    const baseDownOrKillRound = effectiveOdds
+      ? Math.round(
+          (effectiveOdds.downProb + effectiveOdds.outOfActionProb) * 100
+        )
+      : 0;
+    const maxDownOrKillRound = effectiveMaxSpend
+      ? Math.round(effectiveMaxSpend.downOrKillProb * 100)
+      : baseDownOrKillRound;
+    const baseStripRound = effectiveOdds
+      ? Math.round(effectiveOdds.stripToughProb * 100)
+      : 0;
+    const maxStripRound = effectiveMaxSpend
+      ? Math.round(effectiveMaxSpend.stripToughProb * 100)
+      : baseStripRound;
+
+    const showKillRange = Boolean(
+      effectiveMaxSpend && maxKillRound > baseKillRound
+    );
+    const showDownRange = Boolean(
+      effectiveMaxSpend && maxDownRound > baseDownRound
+    );
+    const showStripRange = Boolean(
+      effectiveMaxSpend && maxStripRound > baseStripRound
+    );
+    const showDownOrKillSub = Boolean(
+      effectiveMaxSpend &&
+        !showDownRange &&
+        maxDownOrKillRound > baseDownOrKillRound
+    );
+    const maxNukeCaption =
+      effectiveMaxSpend && effectiveMaxSpend.nukeSources.length > 0
+        ? `Max w/ ${effectiveMaxSpend.nukeSources.join(" + ")}`
+        : "";
     const hasUnspentTough = Boolean(
       activeTarget
         ? activeTarget.hasUnspentTough
@@ -1128,8 +1177,16 @@ export class XcomHoverCard {
       ? "🎯 Target Locked — adjust modifiers in Combat Bar & Roll"
       : "Click target to lock • Esc / Right-Click to exit";
 
+    const downValHtml = showDownRange && effectiveMaxSpend
+      ? `<strong class="xcom-odd-val is-range" data-xcom-down-range>${downPct} → ${formatOddsPercent(
+          effectiveMaxSpend.downProb
+        )}</strong>`
+      : `<strong class="xcom-odd-val">${downPct}</strong>`;
+
     const downSubHtml = hasUnspentTough
       ? `<span class="xcom-odd-sub">7–8: ${regDownPct} • Minor ${minorPct}</span>`
+      : showDownOrKillSub && effectiveMaxSpend
+      ? `<span class="xcom-odd-sub" data-xcom-downkill-range>Down+Kill ${baseDownOrKillRound}% → ${maxDownOrKillRound}%</span>`
       : `<span class="xcom-odd-sub">Minor ${minorPct}</span>`;
 
     const killBoxHtml = hasUnspentTough
@@ -1137,15 +1194,48 @@ export class XcomHoverCard {
         <div class="xcom-odd-box kill tough-active">
           <span class="xcom-odd-lbl">KILL (OoA)</span>
           <strong class="xcom-odd-val">${killPct}</strong>
-          <span class="xcom-strip-tough-pill">🛡 STRIP TOUGH: ${stripToughPct}</span>
+          <span class="xcom-strip-tough-pill"${
+            showStripRange ? " data-xcom-strip-range" : ""
+          }>🛡 STRIP TOUGH: ${
+            showStripRange && effectiveMaxSpend
+              ? `${stripToughPct} → ${formatOddsPercent(
+                  effectiveMaxSpend.stripToughProb
+                )}`
+              : stripToughPct
+          }</span>
+          ${
+            (showStripRange || showDownRange) && maxNukeCaption
+              ? `<span class="xcom-nuke-sub" data-xcom-nuke-sources>${escapeHtml(
+                  maxNukeCaption
+                )}</span>`
+              : ""
+          }
         </div>
       `
       : `
         <div class="xcom-odd-box kill">
           <span class="xcom-odd-lbl">KILL (OoA)</span>
-          <strong class="xcom-odd-val">${killPct}</strong>
-          <span class="xcom-odd-sub">${
-            effectiveDefense?.isGolem ? "🗿 GOLEM" : "Lethal"
+          ${
+            showKillRange && effectiveMaxSpend
+              ? `<strong class="xcom-odd-val is-range" data-xcom-kill-range>${killPct} → ${formatOddsPercent(
+                  effectiveMaxSpend.outOfActionProb
+                )}</strong>`
+              : `<strong class="xcom-odd-val">${killPct}</strong>`
+          }
+          <span class="xcom-odd-sub${
+            (showKillRange || showDownRange || showDownOrKillSub) && maxNukeCaption
+              ? " xcom-nuke-sub"
+              : ""
+          }"${
+            (showKillRange || showDownRange || showDownOrKillSub) && maxNukeCaption
+              ? " data-xcom-nuke-sources"
+              : ""
+          }>${
+            (showKillRange || showDownRange || showDownOrKillSub) && maxNukeCaption
+              ? escapeHtml(maxNukeCaption)
+              : effectiveDefense?.isGolem
+              ? "🗿 GOLEM"
+              : "Lethal"
           }</span>
         </div>
       `;
@@ -1174,7 +1264,7 @@ export class XcomHoverCard {
         </div>
         <div class="xcom-odd-box down">
           <span class="xcom-odd-lbl">DOWN</span>
-          <strong class="xcom-odd-val">${downPct}</strong>
+          ${downValHtml}
           ${downSubHtml}
         </div>
         ${killBoxHtml}

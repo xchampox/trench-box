@@ -1804,6 +1804,7 @@ export function applyMatchAction(
         unitHasHolyDieselEngine(p, ruleset.catalog) &&
         act.appliedTriggers.includes("holy_diesel_dash_armed");
       const dashMods = computeDashRollModifiers(draft, ruleset, p.id);
+      let holyDieselBloodNote = "";
       if (usesHolyDiesel) {
         act.appliedTriggers = act.appliedTriggers.filter(
           (k) => k !== "holy_diesel_dash_armed"
@@ -1811,8 +1812,10 @@ export function applyMatchAction(
         if (!unitHasPilgrimBloodMarkerImmunity(p, ruleset.catalog)) {
           if (unitHasActiveSacrificialLamb(p, u, ruleset.catalog)) {
             u.flags.push("sacrificial_lamb_spent");
+            holyDieselBloodNote = " (Holy Diesel: Sacrificial Lamb absorbed +1 Blood)";
           } else {
             adjustMarker(draft, ruleset, p.id, "blood", 1);
+            holyDieselBloodNote = " (+1 Blood: Holy Diesel)";
           }
         }
       }
@@ -1849,18 +1852,18 @@ export function applyMatchAction(
         act.dashPassed = true;
         act.activeDragMode = "dash";
         act.dashStartPose = { x: roundCoord(u.x), y: roundCoord(u.y), rot: roundCoord(normalizeDegrees(u.rot)) };
-        return succeed(`[${p.code}] passed Dash${dashFaceTag} — up to ${act.dashAllowanceInches}".`);
+        return succeed(`[${p.code}] passed Dash${dashFaceTag}${holyDieselBloodNote} — up to ${act.dashAllowanceInches}".`);
       }
       if (unitHasSupremePontiffsCrucifix(p, ruleset.catalog)) {
-        return succeed(`[${p.code}] failed Risky Dash${dashFaceTag}, but Supreme Pontiff's Crucifix keeps Activation open.`);
+        return succeed(`[${p.code}] failed Risky Dash${dashFaceTag}${holyDieselBloodNote}, but Supreme Pontiff's Crucifix keeps Activation open.`);
       }
       if (cleanPacket.useUnholyTrinketOnFail && unitHasUnholyTrinket(p, u, ruleset.catalog)) {
         u.flags.push("unholy_trinket_spent");
-        return succeed(`[${p.code}] failed Dash${dashFaceTag} but spent Unholy Trinket.`);
+        return succeed(`[${p.code}] failed Dash${dashFaceTag}${holyDieselBloodNote} but spent Unholy Trinket.`);
       }
       act.dashFailedEndPending = true;
       finishActiveActivation(draft, ruleset, descriptor, p.side);
-      return succeed(`[${p.code}] failed Risky Dash${dashFaceTag} — Activation ended.`);
+      return succeed(`[${p.code}] failed Risky Dash${dashFaceTag}${holyDieselBloodNote} — Activation ended.`);
     }
 
     case "declare_charge": {
@@ -4279,6 +4282,39 @@ export function applyMatchAction(
             !u.flags.includes("millstone_freed")
           ) {
             u.flags.push("millstone_freed");
+            if (act.unitId === p.id) {
+              const isDownLocked =
+                act.downDecision === "pending" ||
+                act.downDecision === "stay_down" ||
+                u.flags.includes("down");
+              if (act.movementSlot === "charge" && act.chargeBonusRoll !== null) {
+                act.moveAllowanceInches = computeChargeMoveAllowance(
+                  p,
+                  ruleset,
+                  act.stoodUpFromDown,
+                  act.chargeBonusRoll,
+                  isDownLocked,
+                  draft
+                );
+              } else {
+                act.moveAllowanceInches = computeStandardMoveAllowance(
+                  p,
+                  act.stoodUpFromDown,
+                  isDownLocked,
+                  ruleset.catalog,
+                  draft,
+                  ruleset
+                );
+              }
+              act.dashAllowanceInches = computeDashMoveAllowance(
+                p,
+                ruleset,
+                act.stoodUpFromDown,
+                draft.rosters[p.side].faction,
+                isDownLocked,
+                draft
+              );
+            }
           }
           const kEffect = resolveKnightlyCodeKillEffect(
             draft,

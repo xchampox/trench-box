@@ -398,7 +398,7 @@ function evaluateBestAttackForActiveUnit(
       if (enemies.some((e) => distance2D({ x: uState.x, y: uState.y }, { x: e.uState.x, y: e.uState.y }) <= 2.2)) continue;
       for (const fr of listAliveUnits(state, ruleset, side)) {
         if (fr.profile.id === unitId || !unitIsWretched(fr.profile, ruleset.catalog) || distance2D({ x: uState.x, y: uState.y }, { x: fr.uState.x, y: fr.uState.y }) > 2.5) continue;
-        if (!buildCombatPreviewContext({ state, ruleset, attackerId: unitId, action, targetUnitId: fr.profile.id })?.legality.legal) continue;
+        if (!buildCombatPreviewContext({ state, ruleset, attackerId: unitId, action, targetUnitId: fr.profile.id, skipMaxSpendProjection: true })?.legality.legal) continue;
         const useT = canTaedium && sideSin < 5;
         const util = 2.4 + (sideSin < 3 ? 1.0 : 0);
         if (!best || util > best.utility) {
@@ -463,6 +463,7 @@ function evaluateBestAttackForActiveUnit(
         attackerId: unitId,
         action,
         targetUnitId: enemy.profile.id,
+        skipMaxSpendProjection: true,
         toggles:
           bowMode || maulMode
             ? { ...(bowMode ? { bowOfLetheMode: bowMode } : {}), ...(maulMode ? { tenderiserMaulMode: maulMode } : {}) }
@@ -498,7 +499,7 @@ function evaluateBestAttackForActiveUnit(
         ...(hasTrinket ? { useUnholyTrinketOnFail: true } : {}),
       };
       const finalPv = (bloodChoice?.useBloodbath || (bloodChoice?.extraBloodDiceSpent ?? 0) > 0 || wantBM || wantT)
-        ? buildCombatPreviewContext({ state, ruleset, attackerId: unitId, action, targetUnitId: enemy.profile.id, toggles: finalToggles as CombatAttackToggles })
+        ? buildCombatPreviewContext({ state, ruleset, attackerId: unitId, action, targetUnitId: enemy.profile.id, toggles: finalToggles as CombatAttackToggles, skipMaxSpendProjection: true })
         : pv;
       if (!finalPv) continue;
 

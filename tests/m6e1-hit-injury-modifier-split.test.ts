@@ -767,7 +767,6 @@ describe("M6E.1 — HIT vs. INJURY Modifier Row Split & Tabletop Flat-Modifier L
       assert.ok(panelHtml.includes('data-mod-bucket="hit"'), "Expected 🎯 HIT row in bottom CombatPanel");
       assert.ok(panelHtml.includes('data-mod-bucket="injury"'), "Expected 🩸 INJURY row in bottom CombatPanel");
       assert.ok(panelHtml.includes("Armour -2"), "Expected Armour -2 chip in bottom CombatPanel");
-      assert.ok(panelHtml.includes("→3D6"), "Expected BLOODBATH 3D6 label preserved on button");
       assert.ok(!/net flat/i.test(panelHtml), "Bottom CombatPanel must contain zero 'Net Flat' / 'net flat' strings");
     } finally {
       dom.cleanup();

@@ -1845,6 +1845,15 @@ export function executeCombatSubAttack(
       }
     }
 
+    const isMuradSplashDown = Boolean(
+      action.isMuradBombard && !slot.getsDirectOrScatterBaseBonus
+    );
+    const isEffectiveDeadly = Boolean(
+      action.parsed.hasDeadly ||
+        def.infernalStrikeDeadly ||
+        def.muradDirectDeadly
+    );
+
     // Tank-Splitter Sword `Melt Armour` (Prussia p. 17): pre-set 1 Injury die to '6' before rolling the rest
     let effectiveManualInjuryDice = tDecision.manualInjuryDice;
     if (
@@ -1852,11 +1861,12 @@ export function executeCombatSubAttack(
       (!effectiveManualInjuryDice || effectiveManualInjuryDice.length === 0) &&
       !action.isTormentorChain &&
       action.actionMode !== "torture" &&
+      !isMuradSplashDown &&
       directBloodCount === null
     ) {
       const meltKeep = getInjuryKeepCount({
         isBloodbath: usedBloodbath,
-        isDeadly: action.parsed.hasDeadly,
+        isDeadly: isEffectiveDeadly,
         isTortureInstrument: Boolean(action.isTortureInstrument),
       });
       const clampedExtraBlood = Math.max(
@@ -1885,13 +1895,14 @@ export function executeCombatSubAttack(
       targetBlessingSpent: tDecision.targetBlessingSpent ?? 0,
       baseInjuryDiceMod: def.baseInjuryDiceMod + critBonus,
       netFlatMod: netFlat,
-      isDeadly: Boolean(action.parsed.hasDeadly || def.infernalStrikeDeadly),
+      isDeadly: isEffectiveDeadly,
       isTortureInstrument: Boolean(action.isTortureInstrument),
       doubleRollBloodMarkers: Boolean(
         action.isTortureInstrument || action.isDemonicAuraGrenade
       ),
       forceMinorHitNoRoll: Boolean(action.isTormentorChain),
-      forceTakenDownNoRoll: action.actionMode === "torture",
+      forceTakenDownNoRoll:
+        action.actionMode === "torture" || isMuradSplashDown,
       directBloodPlacementNoRoll: directBloodCount,
       hasFire: attackHasEffectiveFire,
       hasGas: action.parsed.hasGas,

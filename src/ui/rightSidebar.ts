@@ -50,13 +50,13 @@ import {
 import {
   computeUnitWeregildAndStats,
   COURT_SIN_FACTION_IDS,
+  evaluateMove,
   isAmmunitionModifierKeyword,
   listSubfactionGrantedUnitAbilities,
   resolveBaseArchetypeModelId,
   resolveCatalogModel,
   resolveEffectiveEquipmentProfile,
   resolveEffectiveUnitKeywords,
-  resolveEffectiveUnitMoveCharacteristic,
   resolveEquipmentDetails,
   resolveKeywordRefFromLabel,
   resolveMergedFactionArmouryEntries,
@@ -2124,15 +2124,27 @@ export class RightSidebar {
     const rangedVal = stats?.rangedDice ?? null;
     const meleeVal = stats?.meleeDice ?? null;
     const armourVal = stats?.armour ?? 0;
-    const effectiveMoveVal = resolveEffectiveUnitMoveCharacteristic(
-      profile,
-      catalog,
-      state
-    ).effectiveMoveCharacteristicInches;
+    const moveEval = evaluateMove(state, profile.id, {
+      ruleset,
+      intent: "move",
+      stoodUpFromDown: false,
+      isDownOrStayingDown: false,
+    });
+    const effectiveMoveVal = moveEval.standardAllowanceInches;
     const effectiveFly = Boolean(
       profile.fly ||
         keywordRefs.some((k) => k.name.trim().toUpperCase() === "FLYING")
     );
+    const baseMoveVal = moveEval.baseCatalogMoveInches;
+    const moveTileTooltip =
+      moveEval.moveModifiers.length > 0 ||
+      Math.abs(effectiveMoveVal - baseMoveVal) > 1e-4
+        ? `Base ${baseMoveVal}" • ${moveEval.moveModifiers
+            .map((m) => m.label)
+            .join(" • ")}`
+        : effectiveFly
+        ? `Flying Movement (Base ${baseMoveVal}")`
+        : `Infantry Movement (Base ${baseMoveVal}")`;
 
     const rangedHtml =
       rangedVal !== null
@@ -2197,9 +2209,9 @@ export class RightSidebar {
           <span class="ds-combat-hint">Click stat → Dice</span>
         </div>
         <div class="ds-stats-grid">
-          <div class="ds-stat-tile" title="${
-            effectiveFly ? "Flying Movement" : "Infantry Movement"
-          }">
+          <div class="ds-stat-tile" id="ui-ds-move-tile" title="${escapeHtml(
+            moveTileTooltip
+          )}">
             <span class="ds-stat-lbl">Move</span>
             <strong id="ui-ds-move-val">${effectiveMoveVal}"${
       effectiveFly ? " FLY" : ""
@@ -3195,6 +3207,9 @@ export class RightSidebar {
           const fId = btn.dataset.flagToggle;
           if (fId) {
             this.store.toggleUnitFlag(unitId, fId);
+            if (fId === "millstone_freed") {
+              this.syncActiveActivationMoveAllowancesForUnit(unitId);
+            }
           }
         });
       });
@@ -3410,6 +3425,23 @@ export class RightSidebar {
         });
       });
     }
+  }
+
+  private syncActiveActivationMoveAllowancesForUnit(unitId: string): void {
+    const curState = this.store.getState();
+    const act = curState.activeActivation;
+    if (!act || act.unitId !== unitId) return;
+    const curRuleset = this.store.getRuleset();
+    const moveEval = evaluateMove(curState, unitId, {
+      ruleset: curRuleset,
+      intent: "move",
+    });
+    this.store.updateActiveActivation({
+      ...(act.movementSlot !== "charge"
+        ? { moveAllowanceInches: moveEval.standardAllowanceInches }
+        : {}),
+      dashAllowanceInches: moveEval.dashAllowanceInches,
+    });
   }
 
   private updateUnitInspectorValues(
@@ -3638,12 +3670,14 @@ export class RightSidebar {
     );
     if (dsMoveValEl) {
       const curState = this.store.getState();
-      const curCatalog = this.store.getRuleset().catalog;
-      const effMoveVal = resolveEffectiveUnitMoveCharacteristic(
-        profile,
-        curCatalog,
-        curState
-      ).effectiveMoveCharacteristicInches;
+      const curRuleset = this.store.getRuleset();
+      const moveEval = evaluateMove(curState, profile.id, {
+        ruleset: curRuleset,
+        intent: "move",
+        stoodUpFromDown: false,
+        isDownOrStayingDown: false,
+      });
+      const effMoveVal = moveEval.standardAllowanceInches;
       const effFly = Boolean(
         profile.fly ||
           (profile.keywords ?? []).some((k) => k.trim().toUpperCase() === "FLYING") ||
@@ -3652,6 +3686,21 @@ export class RightSidebar {
           )
       );
       dsMoveValEl.textContent = `${effMoveVal}"${effFly ? " FLY" : ""}`;
+      const moveTileEl = this.inspectorBodyEl.querySelector<HTMLElement>(
+        "#ui-ds-move-tile"
+      );
+      if (moveTileEl) {
+        const baseMoveVal = moveEval.baseCatalogMoveInches;
+        moveTileEl.title =
+          moveEval.moveModifiers.length > 0 ||
+          Math.abs(effMoveVal - baseMoveVal) > 1e-4
+            ? `Base ${baseMoveVal}" • ${moveEval.moveModifiers
+                .map((m) => m.label)
+                .join(" • ")}`
+            : effFly
+            ? `Flying Movement (Base ${baseMoveVal}")`
+            : `Infantry Movement (Base ${baseMoveVal}")`;
+      }
     }
 
     setInputValueIfUnfocused(
@@ -3836,7 +3885,12 @@ export class RightSidebar {
         .forEach((btn) => {
           btn.addEventListener("click", () => {
             const fId = btn.dataset.activeFlagOff;
-            if (fId) this.store.toggleUnitFlag(profile.id, fId);
+            if (fId) {
+              this.store.toggleUnitFlag(profile.id, fId);
+              if (fId === "millstone_freed") {
+                this.syncActiveActivationMoveAllowancesForUnit(profile.id);
+              }
+            }
           });
         });
     }

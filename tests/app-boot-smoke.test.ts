@@ -3,7 +3,12 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { bootstrap } from "../src/main";
-import { getProvingGroundBench } from "../src/rulesets/v1_0";
+import {
+  extractUnitCombatActions,
+  getProvingGroundBench,
+  startMultiStepCombatSubAttack,
+  v1_0Ruleset,
+} from "../src/rulesets/v1_0";
 import { AssistToast } from "../src/ui/assistToast";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "..");
@@ -1456,25 +1461,68 @@ describe("App Boot Smoke — index.html Mount Parity, Synchronous Boot & Single 
         "DC row must render live conditional Down X% • Kill Y% pill"
       );
 
-      // Bloodbath enabled on Down 3-Blood HT4, disabled on standing 2-Blood DC
-      assert.equal(rowHt4.querySelector(`[data-pt-bloodbath="${ht4.id}"]`)?.disabled, false);
-      assert.equal(rowDc.querySelector(`[data-pt-bloodbath="${dc.id}"]`)?.disabled, true);
+      // Step 1 BLAST preview must NOT render legacy per-target Injury spend steppers
+      assert.equal(
+        combatEl.querySelectorAll("[data-pt-bloodbath], [data-pt-field]").length,
+        0,
+        "Step 1 BLAST preview must keep interactive Injury spends strictly in Step 2"
+      );
 
-      // Configure independent Blood spending via steppers: 2 Blood on HT4, 1 Blood on DC
-      const clickBloodUpFor = (uid: string): void => {
-        const inp = combatEl.querySelector(`input[data-pt-uid="${uid}"][data-pt-field="spendTargetBlood"]`);
-        assert.ok(inp, `Expected Blood stepper input for ${uid}`);
+      // Step 2 (`combat_pre_injury`): rolling a Hit pauses in Step 2 with independent Blood & Bloodbath controls per target
+      const biAction = extractUnitCombatActions(
+        app.store.getState(),
+        v1_0Ruleset,
+        sorcerer.id,
+        { ignoreActivationLocks: true }
+      ).find((a) => a.isBurningInferno && a.sinCostFixed === 3)!;
+      const biHit = startMultiStepCombatSubAttack({
+        state: app.store.getState(),
+        ruleset: v1_0Ruleset,
+        attackerId: sorcerer.id,
+        action: biAction,
+        targetUnitId: ht4.id,
+        manualActionDice: [6, 5],
+      });
+      assert.equal(biHit.stage, "combat_pre_injury", "3-Sin Burning Inferno Hit with Bloodied victims must pause in Step 2");
+      app.store.replaceMatchState(biHit.state);
+      app.combatPanel.render();
+
+      const s2RowHt4 = combatEl.querySelector(`[data-s2-target-row="${ht4.id}"]`);
+      const s2RowDc = combatEl.querySelector(`[data-s2-target-row="${dc.id}"]`);
+      assert.ok(s2RowHt4 && s2RowDc, "Expected Step 2 rows for both HT4 and DC");
+      assert.ok(s2RowHt4.querySelector(`[data-s2-bb="${ht4.id}"]`), "Bloodbath must be available on Down 3-Blood HT4 in Step 2");
+      assert.equal(s2RowDc.querySelector(`[data-s2-bb="${dc.id}"]`), null, "Bloodbath must not appear on standing 2-Blood DC in Step 2");
+
+      // Configure independent Blood spending in Step 2: 2 Blood on HT4, 1 Blood on DC
+      const clickS2BloodUpFor = (uid: string): void => {
+        const inp = combatEl.querySelector(`input[data-s2-uid="${uid}"][data-s2-field="spendTargetBlood"]`);
+        assert.ok(inp, `Expected Step 2 Blood stepper input for ${uid}`);
         const upBtn = combatEl.querySelector(`.cbt-step-up[data-stepper-target="${inp.id}"]`);
-        assert.ok(upBtn && !upBtn.disabled, `Expected enabled Blood up-arrow for ${uid}`);
+        assert.ok(upBtn && !upBtn.disabled, `Expected enabled Step 2 Blood up-arrow for ${uid}`);
         upBtn.click();
       };
-      clickBloodUpFor(ht4.id);
-      clickBloodUpFor(ht4.id);
-      clickBloodUpFor(dc.id);
+      clickS2BloodUpFor(ht4.id);
+      clickS2BloodUpFor(ht4.id);
+      clickS2BloodUpFor(dc.id);
+      assert.equal(
+        combatEl.querySelector(`input[data-s2-uid="${ht4.id}"][data-s2-field="spendTargetBlood"]`)?.value,
+        "2",
+        "HT4 must have 2 Blood configured independently in Step 2"
+      );
+      assert.equal(
+        combatEl.querySelector(`input[data-s2-uid="${dc.id}"][data-s2-field="spendTargetBlood"]`)?.value,
+        "1",
+        "DC must have 1 Blood configured independently in Step 2"
+      );
 
-      const perMods = app.combatPanel.getPerTargetModifiers();
-      assert.equal(perMods[ht4.id]?.spendTargetBlood, 2, "HT4 must have 2 Blood configured independently");
-      assert.equal(perMods[dc.id]?.spendTargetBlood, 1, "DC must have 1 Blood configured independently");
+      // Clear pending Step 2 reaction before testing empty-dirt ground BLAST preview
+      app.store.applyMatchStateMutation((d) => {
+        d.pendingReaction = null;
+      }, { commit: false });
+      app.combatPanel.openForUnit(sorcerer.id, {
+        actionKey: "spell:up_goetic_burninginferno:3",
+        actionMode: "spell",
+      });
 
       // D. Ground BLAST over empty dirt (0 affected units) renders compact muted placeholder
       app.store.patchCombatTargeting({
@@ -1741,39 +1789,37 @@ describe("App Boot Smoke — index.html Mount Parity, Synchronous Boot & Single 
       dispatchWinKey("Tab");
       assert.equal(app.store.getXRayToggled(), xrayBefore);
 
-      // F. Clicking Blood ▲ on victim #2 ([DC])'s row while [HT4] is active MUST immediately:
-      //    (1) flip XcomHoverCard front card to [DC], AND
-      //    (2) recompute & update [DC]'s live KILL % and +1 Blood pill!
-      const dcBloodInput = combatEl.querySelector(`input[data-pt-uid="${dc.id}"][data-pt-field="spendTargetBlood"]`);
-      assert.ok(dcBloodInput);
-      const dcBloodUpBtn = combatEl.querySelector(`.cbt-step-up[data-stepper-target="${dcBloodInput.id}"]`);
-      assert.ok(dcBloodUpBtn && !dcBloodUpBtn.disabled);
-      dcBloodUpBtn.click();
-
+      // F. Step 1 keeps Injury spends strictly in Step 2 (0 Step 1 Injury steppers), while clicking victim #2 ([DC])'s
+      //    compact summary row flips XcomHoverCard to [DC] and displays its Baseline% → Max% kill range!
+      assert.equal(
+        combatEl.querySelectorAll("[data-pt-field], [data-pt-bloodbath]").length,
+        0,
+        "Step 1 BLAST preview must render 0 legacy per-target Injury spend steppers"
+      );
+      const dcRowEl = combatEl.querySelector(`[data-cbt-target-row="${dc.id}"]`);
+      assert.ok(dcRowEl);
+      dcRowEl.click();
       assert.equal(
         xcomEl.getAttribute("data-xcom-active-uid"),
         dc.id,
-        "Adjusting Blood ▲ on victim #2's row must flip XcomHoverCard to victim #2 ([DC])"
+        "Clicking victim #2's row must flip XcomHoverCard to victim #2 ([DC])"
       );
       assert.equal(xcomEl.querySelector("[data-xcom-deck-counter]")?.textContent.trim(), "2/2");
+      const dcRangeEl = xcomEl.querySelector("[data-xcom-kill-range]");
       assert.ok(
-        xcomEl.textContent.includes("+1 Blood"),
-        `Expected live '+1 Blood' pill on [DC] card, got: ${xcomEl.textContent}`
+        dcRangeEl && /\d+% → \d+%/.test(dcRangeEl.textContent),
+        `Expected Baseline% → Max% kill range on 3-Blood [DC] card, got: ${xcomEl.textContent}`
       );
-      const dcKillBoosted = extractKillPct();
-      assert.ok(
-        dcKillBoosted > dcKillBase,
-        `Spending +1 Blood on [DC] must increase live KILL % (${dcKillBoosted}% > ${dcKillBase}%)`
-      );
+      assert.ok(dcKillBase >= 0);
 
-      // Toggling Bloodbath on victim #1 ([HT4], Down with 3 Blood) flips card back to [HT4] & shows Bloodbath pill!
-      const ht4BbBtn = combatEl.querySelector(`[data-pt-bloodbath="${ht4.id}"]`);
-      assert.ok(ht4BbBtn && !ht4BbBtn.disabled);
-      ht4BbBtn.click();
+      // Clicking victim #1 ([HT4], Down with 3 Blood) flips card back to [HT4] showing Bloodbath Available + Max% range!
+      const ht4RowEl = combatEl.querySelector(`[data-cbt-target-row="${ht4.id}"]`);
+      assert.ok(ht4RowEl);
+      ht4RowEl.click();
       assert.equal(xcomEl.getAttribute("data-xcom-active-uid"), ht4.id);
       assert.ok(
         xcomEl.textContent.includes("Bloodbath"),
-        `Expected live Bloodbath pill on [HT4] card, got: ${xcomEl.textContent}`
+        `Expected Bloodbath Available callout on [HT4] card, got: ${xcomEl.textContent}`
       );
 
       // G. Opening Gas Grenades on Praetor [PR] hides ⊕ Ground completely and forces groundTargetMode = false

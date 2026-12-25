@@ -25,6 +25,7 @@ export {
   type PerTargetInjuryModifiers,
   type CombatAttackToggles,
   type FlatInjuryPresentationBreakdown,
+  type MaxSpendOddsProjection,
   type TargetDefenseProfile,
   type CombatPreviewContext,
   type EvaluateAttackInput,

@@ -72,6 +72,7 @@ import {
   evaluatePassiveRangedKeywords,
   getElevatedRangedDiceBonus,
   unitHasSevereNerveDamage,
+  unitHasSurgicalStrike,
 } from "../passiveModifiers";
 import {
   evaluateCourtMeleeAttackModifiers,
@@ -233,6 +234,15 @@ export interface FlatInjuryPresentationBreakdown {
   wasCappedAtArmourCap: boolean;
 }
 
+export interface MaxSpendOddsProjection {
+  downProb: number;
+  regularDownProb: number;
+  stripToughProb: number;
+  outOfActionProb: number;
+  downOrKillProb: number;
+  nukeSources: string[];
+}
+
 export interface TargetDefenseProfile {
   unitId: string;
   isDemonic: boolean;
@@ -268,6 +278,7 @@ export interface TargetDefenseProfile {
   perversionAvailable: boolean;
   meltArmourActive?: boolean;
   infernalStrikeDeadly?: boolean;
+  muradDirectDeadly?: boolean;
   infernalBombDuckApplied?: boolean;
   /** Pure presentation metadata describing the exact active flat Injury contributors (zero effect on math). */
   flatInjuryPresentation?: FlatInjuryPresentationBreakdown;
@@ -300,6 +311,7 @@ export interface CombatPreviewContext {
   blastPreview: ResolvedBlastOutcome | null;
   targetDefense: TargetDefenseProfile | null;
   odds: CombinedAttackOddsResult | null;
+  maxSpendOdds?: MaxSpendOddsProjection | null;
   /** True when attacker/weapon ignores Long Range penalties (weapon keyword, Grenade, or passive trait). */
   effectiveIgnoreLongRange?: boolean;
   /** Ordered per-victim injury & combined odds breakdowns (1+ targets, enemies before caught friendlies). */
@@ -995,8 +1007,380 @@ export function buildTargetDefenseProfile(input: {
     perversionAvailable,
     meltArmourActive: naInjury.meltArmourActive,
     infernalStrikeDeadly: hereticInjury.infernalStrikeDeadly,
+    muradDirectDeadly: Boolean(
+      action.isMuradBombard && isPrimaryDirectOrScatterBaseTarget
+    ),
     infernalBombDuckApplied: hereticInjury.infernalBombDuckApplied,
     flatInjuryPresentation,
+  };
+}
+
+function computeMaxSpendProjectionForTarget(input: {
+  state: MatchState;
+  ruleset: RulesetConstants;
+  attackerProfile: UnitProfile;
+  attackerState: UnitState;
+  action: UnitCombatActionOption;
+  targetProfile: UnitProfile;
+  targetState: UnitState;
+  defense: TargetDefenseProfile;
+  isPrimaryDirectOrScatterBaseTarget: boolean;
+  bloodMagicAvailable: boolean;
+  toggles: CombatAttackToggles;
+  actionOddsInput: {
+    rulesetDice: RulesetConstants["dice"];
+    diceMod: number;
+    critTargetOverride: number;
+    autoSuccess: boolean;
+    canCrit: boolean;
+    hasFumble: boolean;
+    isRisky: boolean;
+    shootingIntoMelee: boolean;
+  };
+  baseInjOddsInput: InjuryOddsInput;
+  baseCombinedOdds: CombinedAttackOddsResult;
+}): MaxSpendOddsProjection | null {
+  const {
+    state,
+    ruleset,
+    attackerProfile,
+    attackerState,
+    action,
+    targetProfile,
+    targetState,
+    defense,
+    isPrimaryDirectOrScatterBaseTarget,
+    bloodMagicAvailable,
+    toggles,
+    actionOddsInput,
+    baseInjOddsInput,
+    baseCombinedOdds,
+  } = input;
+
+  // Enemy targets with an actual Injury Roll only (never friendly splash, never Torture/Tormentor/Oracle/M.U.R.A.D. Down-only splash)
+  if (targetProfile.side === attackerProfile.side) return null;
+  const isMuradSplashDown = Boolean(
+    action.isMuradBombard && !isPrimaryDirectOrScatterBaseTarget
+  );
+  if (
+    action.isCharmOfAcedia ||
+    action.isTormentorChain ||
+    action.actionMode === "torture" ||
+    action.isRainingBlood ||
+    action.isDispassionateGaze ||
+    action.isNecroticGaze ||
+    (action.rollKind === "no_roll" && !action.isGasCenserCloud) ||
+    isMuradSplashDown ||
+    baseInjOddsInput.oracleBeastCloakActive
+  ) {
+    return null;
+  }
+
+  const { catalog } = ruleset;
+  const isEffectiveDeadly = Boolean(
+    action.parsed.hasDeadly ||
+      defense.infernalStrikeDeadly ||
+      defense.muradDirectDeadly
+  );
+  const baseKeep = getInjuryKeepCount({
+    isBloodbath: false,
+    isDeadly: isEffectiveDeadly,
+    isTortureInstrument: Boolean(action.isTortureInstrument),
+  });
+  const bbKeep = getInjuryKeepCount({
+    isBloodbath: true,
+    isDeadly: isEffectiveDeadly,
+    isTortureInstrument: Boolean(action.isTortureInstrument),
+  });
+
+  // 1. Check unlocked & affordable Step 2 attacker buffs
+  const step1SinNeeded =
+    (action.sinCostFixed ?? 0) + (toggles.useBlackHeart ? 1 : 0);
+  const canAddBloodMagic = Boolean(
+    bloodMagicAvailable &&
+      !toggles.useBloodMagic &&
+      planDefaultSinDeductions(
+        state,
+        ruleset,
+        attackerProfile.side,
+        attackerProfile.id,
+        step1SinNeeded + 1
+      ).canAfford
+  );
+
+  const act =
+    state.activeActivation?.unitId === attackerProfile.id
+      ? state.activeActivation
+      : null;
+  const canAddSurgicalStrike = Boolean(
+    action.isMeleeAttack &&
+      !toggles.useSurgicalStrike &&
+      unitHasSurgicalStrike(attackerProfile, catalog) &&
+      !(act?.appliedTriggers ?? []).includes("surgical_strike_used") &&
+      defense.armourSplit.nonImperviousArmourMod < 0 &&
+      !defense.flatInjuryPresentation?.ignoreArmourNormal
+  );
+
+  const canAddVileFerment = Boolean(
+    action.isVomitus &&
+      !toggles.useVileFerment &&
+      (attackerState.markers.infection ?? 0) >= 2
+  );
+
+  const extraAtkDiceBase = canAddBloodMagic ? 1 : 0;
+  const extraAtkFlatBase = canAddVileFerment ? 1 : 0;
+  const baseAtkSources: string[] = [];
+  if (canAddBloodMagic) baseAtkSources.push("Blood Magic");
+  if (canAddSurgicalStrike) baseAtkSources.push("Surgical");
+  if (canAddVileFerment) baseAtkSources.push("Vile Ferment");
+
+  const computeFlatWithIgnoreArmour = (
+    fallbackFlat: number,
+    isCrit: boolean
+  ): number => {
+    const meta = defense.flatInjuryPresentation;
+    const nonImp = defense.armourSplit.nonImperviousArmourMod;
+    if (!meta) {
+      return fallbackFlat + (nonImp < 0 ? -nonImp : 0);
+    }
+    const ignoreArm = isCrit ? meta.ignoreArmourOnCrit : meta.ignoreArmourNormal;
+    if (ignoreArm || nonImp >= 0) return fallbackFlat;
+    const weaponFlatSum = meta.weaponFlatTerms.reduce((s, t) => s + t.value, 0);
+    return computeNetInjuryModifier({
+      rulesetDice: ruleset.dice,
+      nonImperviousArmourMod: nonImp,
+      imperviousArmourMod: meta.imperviousArmourMod,
+      ignoreArmour: true,
+      armourPiercingCount: action.parsed.armourPiercingCount,
+      weaponFlatMod: weaponFlatSum,
+      defenderReactionFlatMod: meta.defenderReactionFlatMod,
+      manualFlatMod: meta.manualFlatMod,
+    }).netFlatMod;
+  };
+
+  interface BuffVariant {
+    extraDice: number;
+    normalFlat: number;
+    critFlat: number;
+    sources: string[];
+  }
+
+  const baseNormFlat =
+    (canAddSurgicalStrike
+      ? computeFlatWithIgnoreArmour(defense.netInjuryOnNormal.netFlatMod, false)
+      : defense.netInjuryOnNormal.netFlatMod) + extraAtkFlatBase;
+  const baseCritFlat =
+    (canAddSurgicalStrike
+      ? computeFlatWithIgnoreArmour(defense.netInjuryOnCrit.netFlatMod, true)
+      : defense.netInjuryOnCrit.netFlatMod) + extraAtkFlatBase;
+
+  const buffVariants: BuffVariant[] = [];
+  if (action.isBowOfLethe) {
+    // Baseline Bow of Lethe defaults to "injury_dice" (+2 InjD); also test switching to "ignore_armour"
+    const curMode = toggles.bowOfLetheMode ?? "injury_dice";
+    if (curMode === "injury_dice") {
+      buffVariants.push({
+        extraDice: extraAtkDiceBase,
+        normalFlat: baseNormFlat,
+        critFlat: baseCritFlat,
+        sources: [...baseAtkSources],
+      });
+      if (defense.armourSplit.nonImperviousArmourMod < 0) {
+        buffVariants.push({
+          extraDice: extraAtkDiceBase - 2,
+          normalFlat:
+            computeFlatWithIgnoreArmour(
+              defense.netInjuryOnNormal.netFlatMod,
+              false
+            ) + extraAtkFlatBase,
+          critFlat:
+            computeFlatWithIgnoreArmour(
+              defense.netInjuryOnCrit.netFlatMod,
+              true
+            ) + extraAtkFlatBase,
+          sources: [...baseAtkSources, "Fell Arrows (IgnArm)"],
+        });
+      }
+    } else {
+      buffVariants.push({
+        extraDice: extraAtkDiceBase,
+        normalFlat: baseNormFlat,
+        critFlat: baseCritFlat,
+        sources: [...baseAtkSources],
+      });
+      buffVariants.push({
+        extraDice: extraAtkDiceBase + 2,
+        normalFlat: baseNormFlat,
+        critFlat: baseCritFlat,
+        sources: [...baseAtkSources, "Fell Arrows (+2 InjD)"],
+      });
+    }
+  } else {
+    buffVariants.push({
+      extraDice: extraAtkDiceBase,
+      normalFlat: baseNormFlat,
+      critFlat: baseCritFlat,
+      sources: [...baseAtkSources],
+    });
+  }
+
+  // 2. Target marker spend options: Max +N InjD vs Bloodbath (+ leftover markers)
+  const poolNoBb = getTargetInjuryMarkerPool(
+    targetProfile,
+    targetState,
+    catalog,
+    defense.bloodbathCost,
+    false
+  );
+  const poolBb = defense.bloodbathAvailable
+    ? getTargetInjuryMarkerPool(
+        targetProfile,
+        targetState,
+        catalog,
+        defense.bloodbathCost,
+        true
+      )
+    : null;
+
+  interface MarkerVariant {
+    useBloodbath: boolean;
+    keepCount: ReturnType<typeof getInjuryKeepCount>;
+    markerExtraDice: number;
+    sources: string[];
+  }
+
+  const markerVariants: MarkerVariant[] = [
+    {
+      useBloodbath: false,
+      keepCount: baseKeep,
+      markerExtraDice:
+        poolNoBb.maxExtraBloodDice + poolNoBb.maxExtraInfectionDice,
+      sources: [
+        ...(poolNoBb.maxExtraBloodDice > 0
+          ? [`${poolNoBb.maxExtraBloodDice}🩸`]
+          : []),
+        ...(poolNoBb.maxExtraInfectionDice > 0
+          ? [`${poolNoBb.maxExtraInfectionDice}☣`]
+          : []),
+      ],
+    },
+  ];
+  if (poolBb) {
+    markerVariants.push({
+      useBloodbath: true,
+      keepCount: bbKeep,
+      markerExtraDice: poolBb.maxExtraBloodDice + poolBb.maxExtraInfectionDice,
+      sources: [
+        "Bloodbath",
+        ...(poolBb.maxExtraBloodDice > 0
+          ? [`+${poolBb.maxExtraBloodDice}🩸`]
+          : []),
+        ...(poolBb.maxExtraInfectionDice > 0
+          ? [`+${poolBb.maxExtraInfectionDice}☣`]
+          : []),
+      ],
+    });
+  }
+
+  const hasAnyBoost =
+    baseAtkSources.length > 0 ||
+    buffVariants.some((b) => b.sources.length > 0) ||
+    markerVariants.some((m) => m.sources.length > 0);
+  if (!hasAnyBoost) return null;
+
+  const targetBlessSpentInBase = Math.max(
+    0,
+    defense.baseInjuryDiceMod - baseInjOddsInput.injuryDiceMod
+  );
+  const crucifix = unitHasSupremePontiffsCrucifix(attackerProfile, catalog);
+  const melt = Boolean(defense.meltArmourActive);
+  const memento = defense.hasUnusedMementoMori;
+
+  let bestCombined: CombinedAttackOddsResult | null = null;
+  let bestSources: string[] = [];
+
+  for (const bv of buffVariants) {
+    for (const mv of markerVariants) {
+      const combinedSources = [...mv.sources, ...bv.sources];
+      if (combinedSources.length === 0) continue;
+      const candInjInput: InjuryOddsInput = {
+        ...baseInjOddsInput,
+        keepCount: mv.keepCount,
+        injuryDiceMod:
+          defense.baseInjuryDiceMod +
+          mv.markerExtraDice +
+          bv.extraDice -
+          targetBlessSpentInBase,
+        netFlatMod: bv.normalFlat,
+        isBloodbath: mv.useBloodbath,
+      };
+      const cand = computeCombinedAttackOddsForDefense(
+        {
+          action: actionOddsInput,
+          injuryOnNormalHit: candInjInput,
+          critBonusInjuryDice: defense.critBonusInjuryDice,
+          critNetFlatModOverride: bv.critFlat,
+        },
+        melt,
+        crucifix,
+        memento
+      );
+
+      if (!bestCombined) {
+        bestCombined = cand;
+        bestSources = combinedSources;
+        continue;
+      }
+      const candDownKill = cand.downProb + cand.outOfActionProb;
+      const bestDownKill = bestCombined.downProb + bestCombined.outOfActionProb;
+      const betterKill = cand.outOfActionProb > bestCombined.outOfActionProb + 1e-6;
+      const tiedKill = Math.abs(cand.outOfActionProb - bestCombined.outOfActionProb) <= 1e-6;
+      const betterDownKill = candDownKill > bestDownKill + 1e-6;
+      const tiedDownKill = Math.abs(candDownKill - bestDownKill) <= 1e-6;
+      const betterStrip = cand.stripToughProb > bestCombined.stripToughProb + 1e-6;
+      const tiedStrip = Math.abs(cand.stripToughProb - bestCombined.stripToughProb) <= 1e-6;
+      if (
+        betterKill ||
+        (tiedKill && betterDownKill) ||
+        (tiedKill && tiedDownKill && betterStrip) ||
+        (tiedKill &&
+          tiedDownKill &&
+          tiedStrip &&
+          combinedSources.length < bestSources.length)
+      ) {
+        bestCombined = cand;
+        bestSources = combinedSources;
+      }
+    }
+  }
+
+  if (!bestCombined) return null;
+  const baseKillPct = Math.round(baseCombinedOdds.outOfActionProb * 100);
+  const maxKillPct = Math.round(bestCombined.outOfActionProb * 100);
+  const baseDownOrKillPct = Math.round(
+    (baseCombinedOdds.downProb + baseCombinedOdds.outOfActionProb) * 100
+  );
+  const maxDownOrKillPct = Math.round(
+    (bestCombined.downProb + bestCombined.outOfActionProb) * 100
+  );
+  const baseStripPct = Math.round(baseCombinedOdds.stripToughProb * 100);
+  const maxStripPct = Math.round(bestCombined.stripToughProb * 100);
+
+  if (
+    maxKillPct <= baseKillPct &&
+    maxDownOrKillPct <= baseDownOrKillPct &&
+    maxStripPct <= baseStripPct
+  ) {
+    return null;
+  }
+
+  return {
+    downProb: bestCombined.downProb,
+    regularDownProb: bestCombined.regularDownProb,
+    stripToughProb: bestCombined.stripToughProb,
+    outOfActionProb: bestCombined.outOfActionProb,
+    downOrKillProb: bestCombined.downProb + bestCombined.outOfActionProb,
+    nukeSources: bestSources,
   };
 }
 
@@ -1248,6 +1632,8 @@ export interface EvaluateAttackInput {
   allowFriendlyRedirectTarget?: boolean;
   /** Skips multi-unit BLAST / Ledge / affectedTargets raycasts for high-frequency hover sightlines. */
   lightweightSightlineOnly?: boolean;
+  /** Skips read-only Max Spend hover-card projection (used by headless bot / execution callers). */
+  skipMaxSpendProjection?: boolean;
 }
 
 export interface AttackEvaluationResult extends CombatPreviewContext {
@@ -2780,6 +3166,7 @@ export function evaluateAttack(
 
   let targetDefense: TargetDefenseProfile | null = null;
   let odds: CombinedAttackOddsResult | null = null;
+  let maxSpendOdds: MaxSpendOddsProjection | null = null;
 
   if (oddsTargetUnit) {
     const ptMod = toggles.perTargetModifiers?.[oddsTargetUnit.profile.id];
@@ -2881,11 +3268,17 @@ export function evaluateAttack(
       Math.min(curBless, Math.round(effTargetBlessReq))
     );
 
+    const isMuradSplashDown = Boolean(
+      action.isMuradBombard && !isPrimaryForOdds
+    );
+    const isEffectiveDeadly = Boolean(
+      action.parsed.hasDeadly ||
+        targetDefense.infernalStrikeDeadly ||
+        targetDefense.muradDirectDeadly
+    );
     const keepCount = getInjuryKeepCount({
       isBloodbath: useBb,
-      isDeadly: Boolean(
-        action.parsed.hasDeadly || targetDefense.infernalStrikeDeadly
-      ),
+      isDeadly: isEffectiveDeadly,
       isTortureInstrument: Boolean(action.isTortureInstrument),
     });
 
@@ -2897,7 +3290,7 @@ export function evaluateAttack(
       netFlatMod: targetDefense.netInjuryOnNormal.netFlatMod,
       isBloodbath: useBb,
       forceMinorHit: Boolean(action.isTormentorChain),
-      forceTakenDown: action.actionMode === "torture",
+      forceTakenDown: action.actionMode === "torture" || isMuradSplashDown,
       forceBloodOnly: Boolean(
         action.isRainingBlood || action.isDispassionateGaze || action.isNecroticGaze
       ),
@@ -2912,7 +3305,7 @@ export function evaluateAttack(
     };
 
     let bbComparisonSpec: InjuryOddsInput | null = null;
-    if (!useBb && targetDefense.bloodbathAvailable && !action.isTormentorChain && action.actionMode !== "torture" && action.rollKind !== "no_roll") {
+    if (!useBb && targetDefense.bloodbathAvailable && !action.isTormentorChain && action.actionMode !== "torture" && !isMuradSplashDown && (action.rollKind !== "no_roll" || action.isGasCenserCloud)) {
       const bbExtra = getTargetInjuryMarkerPool(
         oddsTargetUnit.profile,
         oddsTargetUnit.state,
@@ -2924,7 +3317,7 @@ export function evaluateAttack(
         ...baseInjOdds,
         keepCount: getInjuryKeepCount({
           isBloodbath: true,
-          isDeadly: action.parsed.hasDeadly,
+          isDeadly: isEffectiveDeadly,
           isTortureInstrument: Boolean(action.isTortureInstrument),
         }),
         injuryDiceMod:
@@ -2933,18 +3326,20 @@ export function evaluateAttack(
       };
     }
 
+    const actionOddsSpec = {
+      rulesetDice: ruleset.dice,
+      diceMod: totalActionDiceMod,
+      critTargetOverride: critThreshold,
+      autoSuccess: effectiveRollKind !== "2d6",
+      canCrit: effectiveRollKind === "2d6",
+      hasFumble: action.parsed.hasFumble,
+      isRisky,
+      shootingIntoMelee: legality.shootingIntoMelee.applies,
+    };
+
     odds = computeCombinedAttackOddsForDefense(
       {
-        action: {
-          rulesetDice: ruleset.dice,
-          diceMod: totalActionDiceMod,
-          critTargetOverride: critThreshold,
-          autoSuccess: effectiveRollKind !== "2d6",
-          canCrit: effectiveRollKind === "2d6",
-          hasFumble: action.parsed.hasFumble,
-          isRisky,
-          shootingIntoMelee: legality.shootingIntoMelee.applies,
-        },
+        action: actionOddsSpec,
         injuryOnNormalHit: baseInjOdds,
         critBonusInjuryDice: targetDefense.critBonusInjuryDice,
         critNetFlatModOverride: targetDefense.netInjuryOnCrit.netFlatMod,
@@ -2954,6 +3349,26 @@ export function evaluateAttack(
       unitHasSupremePontiffsCrucifix(attackerProfile, catalog),
       targetDefense.hasUnusedMementoMori
     );
+
+    const skipMaxSpend = input.skipMaxSpendProjection ?? true;
+    if (!input.lightweightSightlineOnly && !skipMaxSpend && odds) {
+      maxSpendOdds = computeMaxSpendProjectionForTarget({
+        state,
+        ruleset,
+        attackerProfile,
+        attackerState,
+        action,
+        targetProfile: oddsTargetUnit.profile,
+        targetState: oddsTargetUnit.state,
+        defense: targetDefense,
+        isPrimaryDirectOrScatterBaseTarget: isPrimaryForOdds,
+        bloodMagicAvailable,
+        toggles,
+        actionOddsInput: actionOddsSpec,
+        baseInjOddsInput: baseInjOdds,
+        baseCombinedOdds: odds,
+      });
+    }
   } else if (targetPoint) {
     // Ground-point targeting with 0 models inside blast radius: still compute Action roll odds
     odds = computeCombinedAttackOdds({
@@ -3047,6 +3462,7 @@ export function evaluateAttack(
     blastPreview,
     targetDefense,
     odds,
+    maxSpendOdds,
     effectiveIgnoreLongRange: previewEffectiveIgnoreLongRange,
   };
 
@@ -3059,6 +3475,7 @@ export function evaluateAttack(
       toggles,
       oracleBeastCloakUsed: Boolean(toggles.oracleBeastCloakPreview),
       subAttackIndex0,
+      skipMaxSpendProjection: input.skipMaxSpendProjection ?? true,
     });
   }
 
@@ -3138,6 +3555,7 @@ export function buildCombatPreviewContext(input: {
   targetPoint?: { x: number; y: number; z: number } | null;
   toggles?: CombatAttackToggles;
   subAttackIndex?: number;
+  skipMaxSpendProjection?: boolean;
 }): CombatPreviewContext | null {
   const subAttackIndex0 = Math.max(
     0,
@@ -3152,6 +3570,7 @@ export function buildCombatPreviewContext(input: {
     targetPoint: input.targetPoint,
     toggles: input.toggles,
     subAttackIndex: subAttackIndex0,
+    skipMaxSpendProjection: input.skipMaxSpendProjection ?? false,
   });
 }
 
@@ -3174,6 +3593,7 @@ export interface AffectedTargetInjuryPreview {
   clampedModifiers: Required<PerTargetInjuryModifiers>;
   conditionalInjuryOdds: InjuryOddsResult;
   combinedOdds: CombinedAttackOddsResult;
+  maxSpendOdds?: MaxSpendOddsProjection | null;
 }
 
 /**
@@ -3190,6 +3610,7 @@ export function buildAffectedTargetInjuryPreviews(input: {
   toggles?: CombatAttackToggles;
   oracleBeastCloakUsed?: boolean;
   subAttackIndex0?: number;
+  skipMaxSpendProjection?: boolean;
 }): AffectedTargetInjuryPreview[] {
   const { state, ruleset, preview } = input;
   const { attackerProfile, action } = preview;
@@ -3440,11 +3861,17 @@ export function buildAffectedTargetInjuryPreviews(input: {
       curBless
     );
 
+    const isMuradSplashDown = Boolean(
+      action.isMuradBombard && !slot.getsDirectOrScatterBaseHitBonus
+    );
+    const isEffectiveDeadly = Boolean(
+      action.parsed.hasDeadly ||
+        defense.infernalStrikeDeadly ||
+        defense.muradDirectDeadly
+    );
     const keepCount = getInjuryKeepCount({
       isBloodbath: useBloodbath,
-      isDeadly: Boolean(
-        action.parsed.hasDeadly || defense.infernalStrikeDeadly
-      ),
+      isDeadly: isEffectiveDeadly,
       isTortureInstrument: Boolean(action.isTortureInstrument),
     });
 
@@ -3458,7 +3885,7 @@ export function buildAffectedTargetInjuryPreviews(input: {
       netFlatMod: defense.netInjuryOnNormal.netFlatMod,
       isBloodbath: useBloodbath,
       forceMinorHit: Boolean(action.isTormentorChain),
-      forceTakenDown: false,
+      forceTakenDown: isMuradSplashDown,
       forceBloodOnly: false,
       soporificSmogMinorToDown: defense.inSoporificSmog,
       standfastDownToMinor: defense.hasStandfast,
@@ -3482,7 +3909,8 @@ export function buildAffectedTargetInjuryPreviews(input: {
       !useBloodbath &&
       defense.bloodbathAvailable &&
       !action.isTormentorChain &&
-      action.rollKind !== "no_roll"
+      !isMuradSplashDown &&
+      (action.rollKind !== "no_roll" || action.isGasCenserCloud)
     ) {
       const bbExtra = getTargetInjuryMarkerPool(
         slot.profile,
@@ -3495,7 +3923,7 @@ export function buildAffectedTargetInjuryPreviews(input: {
         ...baseInjOddsInput,
         keepCount: getInjuryKeepCount({
           isBloodbath: true,
-          isDeadly: action.parsed.hasDeadly,
+          isDeadly: isEffectiveDeadly,
           isTortureInstrument: Boolean(action.isTortureInstrument),
         }),
         injuryDiceMod:
@@ -3504,18 +3932,20 @@ export function buildAffectedTargetInjuryPreviews(input: {
       };
     }
 
+    const slotActionOddsSpec = {
+      rulesetDice: ruleset.dice,
+      diceMod: preview.totalActionDiceMod,
+      critTargetOverride: preview.critThreshold,
+      autoSuccess: preview.effectiveRollKind !== "2d6",
+      canCrit: preview.effectiveRollKind === "2d6",
+      hasFumble: action.parsed.hasFumble,
+      isRisky: preview.isRisky,
+      shootingIntoMelee: preview.legality.shootingIntoMelee.applies,
+    };
+
     const combinedOdds = computeCombinedAttackOddsForDefense(
       {
-        action: {
-          rulesetDice: ruleset.dice,
-          diceMod: preview.totalActionDiceMod,
-          critTargetOverride: preview.critThreshold,
-          autoSuccess: preview.effectiveRollKind !== "2d6",
-          canCrit: preview.effectiveRollKind === "2d6",
-          hasFumble: action.parsed.hasFumble,
-          isRisky: preview.isRisky,
-          shootingIntoMelee: preview.legality.shootingIntoMelee.applies,
-        },
+        action: slotActionOddsSpec,
         injuryOnNormalHit: baseInjOddsInput,
         critBonusInjuryDice: defense.critBonusInjuryDice,
         critNetFlatModOverride: defense.netInjuryOnCrit.netFlatMod,
@@ -3525,6 +3955,25 @@ export function buildAffectedTargetInjuryPreviews(input: {
       unitHasSupremePontiffsCrucifix(attackerProfile, catalog),
       defense.hasUnusedMementoMori
     );
+
+    const slotMaxSpendOdds = input.skipMaxSpendProjection
+      ? null
+      : computeMaxSpendProjectionForTarget({
+      state,
+      ruleset,
+      attackerProfile,
+      attackerState: preview.attackerState,
+      action,
+      targetProfile: slot.profile,
+      targetState: slot.state,
+      defense,
+      isPrimaryDirectOrScatterBaseTarget: slot.getsDirectOrScatterBaseHitBonus,
+      bloodMagicAvailable: preview.bloodMagicAvailable,
+      toggles,
+      actionOddsInput: slotActionOddsSpec,
+      baseInjOddsInput,
+      baseCombinedOdds: combinedOdds,
+    });
 
     return {
       unitId: slot.profile.id,
@@ -3560,6 +4009,7 @@ export function buildAffectedTargetInjuryPreviews(input: {
       },
       conditionalInjuryOdds,
       combinedOdds,
+      maxSpendOdds: slotMaxSpendOdds,
     };
   });
 }
