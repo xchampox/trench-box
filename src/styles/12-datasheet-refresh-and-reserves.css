@@ -411,6 +411,37 @@
   color: #cbd5e1;
 }
 
+.ds-grant-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 10px;
+  font-weight: 800;
+  padding: 1px 6px;
+  border-radius: 3px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: help;
+}
+
+.ds-grant-pill.tone-action {
+  background: rgba(16, 185, 129, 0.18);
+  border: 1px solid rgba(52, 211, 153, 0.52);
+  color: #a7f3d0;
+}
+
+.ds-grant-pill.tone-dash {
+  background: rgba(245, 158, 11, 0.2);
+  border: 1px solid rgba(251, 191, 36, 0.55);
+  color: #fde68a;
+}
+
+.ds-grant-pill.tone-cover {
+  background: rgba(56, 189, 248, 0.16);
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  color: #bae6fd;
+}
+
 .ds-mini-unscripted {
   font-size: 8.5px;
   padding: 0 4px;

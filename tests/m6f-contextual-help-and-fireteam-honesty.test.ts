@@ -455,21 +455,21 @@ describe("M6F — F1 Contextual HUD Help Overlay, GEMINI.md Sync & FIRETEAM v0.1
     assert.equal(shouldHandleQuickStartHotkey({ key: "?" }), true);
     assert.equal(shouldHandleQuickStartHotkey({ key: "F1" }), false);
 
-    // Headless Node instantiation defaults to Mode 1 (`inspect`) and switches cleanly to Mode 2 (`zones`)
+    // Headless Node instantiation defaults to Mode 2 (`zones` — M6H.4b) and switches cleanly to `inspect`
     const modeLog: string[] = [];
     const headlessOverlay = new ContextualHelpOverlay(null, {
       onModeChanged: (m) => modeLog.push(m),
     });
     assert.equal(headlessOverlay.isOpen(), false);
-    assert.equal(headlessOverlay.getMode(), "inspect");
+    assert.equal(headlessOverlay.getMode(), "zones");
     assert.equal(headlessOverlay.toggle(), true);
     assert.equal(headlessOverlay.isOpen(), true);
-    assert.equal(headlessOverlay.getMode(), "inspect");
-    headlessOverlay.setMode("zones");
     assert.equal(headlessOverlay.getMode(), "zones");
     headlessOverlay.setMode("inspect");
     assert.equal(headlessOverlay.getMode(), "inspect");
-    assert.deepEqual(modeLog, ["inspect", "zones", "inspect"]);
+    headlessOverlay.setMode("zones");
+    assert.equal(headlessOverlay.getMode(), "zones");
+    assert.deepEqual(modeLog, ["zones", "inspect", "zones"]);
     assert.equal(headlessOverlay.close(), true);
     assert.equal(headlessOverlay.isOpen(), false);
 
@@ -1191,9 +1191,20 @@ describe("M6F — F1 Contextual HUD Help Overlay, GEMINI.md Sync & FIRETEAM v0.1
       assert.ok(helpBtn);
       assert.ok(helpBtn.textContent.includes("Help & HUD Guide (F1 / ?)"));
 
-      // 1) Pressing F1 co-opens BOTH QuickStartGuideModal + ContextualHelpOverlay in Mode 1 (`inspect`)
-      //    Both roots must be direct children of document.body (never #canvas-stage) with zero inline zIndex < 9000
+      // 1) Pressing F1 opens ContextualHelpOverlay in `zones` (`🗺 Zone Overview`) first (M6H.4b),
+      //    deferring QuickStartGuideModal until user switches to `📖 Guide + ⓘ Controls`
       winStub.dispatchEvent({ type: "keydown", key: "F1", preventDefault: () => {}, stopPropagation: () => {} });
+      assert.equal(app.contextualHelpOverlay.isOpen(), true);
+      assert.equal(app.contextualHelpOverlay.getMode(), "zones");
+      assert.equal(app.quickStartGuideModal.isOpen(), false);
+      assert.equal(
+        app.contextualHelpOverlay.getRootElement().parentElement as unknown,
+        body,
+        "ContextualHelpOverlay must be a direct child of document.body when opened"
+      );
+
+      // Switch into `📖 Guide + ⓘ Controls` mode to co-open QuickStartGuideModal alongside perimeter hotspots
+      body.querySelector("#tb-f1-mode-inspect")!.click();
       assert.equal(app.quickStartGuideModal.isOpen(), true);
       assert.equal(app.contextualHelpOverlay.isOpen(), true);
       assert.equal(app.contextualHelpOverlay.getMode(), "inspect");
@@ -1202,11 +1213,6 @@ describe("M6F — F1 Contextual HUD Help Overlay, GEMINI.md Sync & FIRETEAM v0.1
         app.quickStartGuideModal.getRootElement().parentElement as unknown,
         body,
         "QuickStartGuideModal must be a direct child of document.body when opened in unified mode"
-      );
-      assert.equal(
-        app.contextualHelpOverlay.getRootElement().parentElement as unknown,
-        body,
-        "ContextualHelpOverlay must be a direct child of document.body when opened"
       );
       const qsgInlineZ = app.quickStartGuideModal.getRootElement().style.zIndex;
       const overlayInlineZ = app.contextualHelpOverlay.getRootElement().style.zIndex;
@@ -1273,26 +1279,30 @@ describe("M6F — F1 Contextual HUD Help Overlay, GEMINI.md Sync & FIRETEAM v0.1
       assert.equal(app.quickStartGuideModal.isOpen(), false);
       assert.equal(app.contextualHelpOverlay.isOpen(), false);
 
-      // Re-open with `?` -> close with `#qsg-close-btn`
+      // Re-open with `?` (defaults to `zones`) -> switch to Guide -> close with `#qsg-close-btn`
       winStub.dispatchEvent({ type: "keydown", key: "?", target: body, preventDefault: () => {} });
-      assert.equal(app.quickStartGuideModal.isOpen(), true);
       assert.equal(app.contextualHelpOverlay.isOpen(), true);
+      assert.equal(app.contextualHelpOverlay.getMode(), "zones");
+      assert.equal(app.quickStartGuideModal.isOpen(), false);
+      body.querySelector("#tb-f1-mode-inspect")!.click();
+      assert.equal(app.quickStartGuideModal.isOpen(), true);
       body.querySelector("#qsg-close-btn")!.click();
       assert.equal(app.quickStartGuideModal.isOpen(), false);
       assert.equal(app.contextualHelpOverlay.isOpen(), false);
 
-      // Re-open with `#tb-legend` -> close with `#tb-f1-close`
+      // Re-open with `#tb-legend` (defaults to `zones`) -> close with `#tb-f1-close`
       helpBtn.click();
-      assert.equal(app.quickStartGuideModal.isOpen(), true);
       assert.equal(app.contextualHelpOverlay.isOpen(), true);
+      assert.equal(app.contextualHelpOverlay.getMode(), "zones");
+      assert.equal(app.quickStartGuideModal.isOpen(), false);
       body.querySelector("#tb-f1-close")!.click();
       assert.equal(app.quickStartGuideModal.isOpen(), false);
       assert.equal(app.contextualHelpOverlay.isOpen(), false);
 
-      // Re-open with `F1` -> close with `?`
+      // Re-open with `F1` (defaults to `zones`) -> close with `?`
       winStub.dispatchEvent({ type: "keydown", key: "F1", preventDefault: () => {}, stopPropagation: () => {} });
-      assert.equal(app.quickStartGuideModal.isOpen(), true);
       assert.equal(app.contextualHelpOverlay.isOpen(), true);
+      assert.equal(app.contextualHelpOverlay.getMode(), "zones");
       winStub.dispatchEvent({ type: "keydown", key: "?", target: body, preventDefault: () => {} });
       assert.equal(app.quickStartGuideModal.isOpen(), false);
       assert.equal(app.contextualHelpOverlay.isOpen(), false);

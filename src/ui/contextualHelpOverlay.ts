@@ -226,7 +226,7 @@ export const CONTEXTUAL_HELP_ZONES: readonly ContextualHelpZoneSpec[] = [
       "#canvas-stage",
     ],
     summary:
-      "2.5D battlefield canvas: Right-Drag/Wheel pan & zoom, drag units to stage moves, Backspace pops waypoints, [ / ] cycles stacked hover cards.",
+      "2.5D battlefield canvas: Right-Drag/Wheel pan & zoom, drag units to stage moves, Backspace pops waypoints, Q / E cycles stacked hover cards.",
     preferredSlot: "center",
     accent: "violet",
     priority: 80,
@@ -1657,17 +1657,22 @@ export class ContextualHelpOverlay {
   private readonly callbacks: ContextualHelpOverlayCallbacks;
 
   private openState = false;
-  private mode: HelpOverlayMode = "inspect";
+  private mode: HelpOverlayMode = "zones";
   private hoveredControlId: string | null = null;
   private pinnedControlId: string | null = null;
   private measuredZones: MeasuredHelpZone[] = [];
   private measuredControls: MeasuredHelpControl[] = [];
   private lastHeaderGeometry: HelpFloatingHeaderGeometry | null = null;
   private resizeObserver: ResizeObserver | null = null;
+  private lastObservedSizes = new Map<Element, string>();
   private rafId: number | null = null;
 
   private readonly onWindowResize = (): void => this.scheduleRemeasure();
-  private readonly onWindowScroll = (): void => this.scheduleRemeasure();
+  private readonly onWindowScroll = (ev?: Event): void => {
+    const tgt = ev?.target as Node | null | undefined;
+    if (tgt && this.rootEl && this.rootEl.contains(tgt)) return;
+    this.scheduleRemeasure();
+  };
 
   constructor(
     mountContainer?: HTMLElement | null,
@@ -1714,11 +1719,11 @@ export class ContextualHelpOverlay {
       <div id="tb-f1-inspect-card" class="tb-f1-inspect-card hidden" role="tooltip"></div>
       <header class="tb-f1-header" role="toolbar" aria-label="Help &amp; HUD Inspector Mode Bar">
         <div class="tb-f1-mode-switch" role="group" aria-label="Help Overlay Mode">
-          <button type="button" id="tb-f1-mode-inspect" class="tb-f1-mode-btn active" aria-pressed="true">
-            📖 Guide + ⓘ Controls
-          </button>
-          <button type="button" id="tb-f1-mode-zones" class="tb-f1-mode-btn" aria-pressed="false">
+          <button type="button" id="tb-f1-mode-zones" class="tb-f1-mode-btn active" aria-pressed="true">
             🗺 Zone Overview
+          </button>
+          <button type="button" id="tb-f1-mode-inspect" class="tb-f1-mode-btn" aria-pressed="false">
+            📖 Guide + ⓘ Controls
           </button>
         </div>
         <div class="tb-f1-header-actions">
@@ -1907,9 +1912,34 @@ export class ContextualHelpOverlay {
       !this.resizeObserver
     ) {
       try {
-        this.resizeObserver = new ResizeObserver(() =>
-          this.scheduleRemeasure()
-        );
+        this.lastObservedSizes.clear();
+        this.resizeObserver = new ResizeObserver((entries) => {
+          let changed = false;
+          for (const entry of entries ?? []) {
+            const tgt = entry.target as HTMLElement | null;
+            if (!tgt) continue;
+            // Guard #2: never react to mutations inside .tb-f1-overlay or QuickStartGuideModal dimming
+            if (
+              (this.rootEl && this.rootEl.contains(tgt)) ||
+              tgt.id === "quickstart-guide-modal" ||
+              tgt.classList?.contains("qsg-dialog") ||
+              tgt.classList?.contains("tb-f1-overlay")
+            ) {
+              continue;
+            }
+            const cr = entry.contentRect;
+            const sig = cr
+              ? `${Math.round(cr.width)}x${Math.round(cr.height)}`
+              : "";
+            if (!sig || this.lastObservedSizes.get(tgt) !== sig) {
+              if (sig) this.lastObservedSizes.set(tgt, sig);
+              changed = true;
+            }
+          }
+          if (changed) {
+            this.scheduleRemeasure();
+          }
+        });
         const appEl = document.querySelector("#app");
         if (appEl) {
           this.resizeObserver.observe(appEl);

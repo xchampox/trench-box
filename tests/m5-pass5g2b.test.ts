@@ -519,9 +519,9 @@ describe("Milestone M5G.2b — BenchTourBar Polish, FIFO Sin Swap, Canvas Non-Oc
     assert.equal(missLay.state.combatLog?.[0]?.actionOutcome, "FAIL");
     assert.equal(missLay.state.combatLog?.[0]?.actionTotal, 5);
 
-    // C) Toast dwell times (Orange normal fail 4.5s vs Red risky fail 5.2s vs standard 3.4s)
-    assert.equal(getToastDurationMs("warn"), 4500);
-    assert.equal(getToastDurationMs("error"), 5200);
+    // C) Toast dwell times (M6H.4b: 10s resolution/warn/error linger vs 3.4s brief UI toggle)
+    assert.equal(getToastDurationMs("warn"), 10_000);
+    assert.equal(getToastDurationMs("error"), 10_000);
     assert.equal(getToastDurationMs("success"), 3400);
     assert.equal(getToastDurationMs("info"), 3400);
 

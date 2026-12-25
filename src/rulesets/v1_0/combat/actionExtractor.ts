@@ -111,6 +111,8 @@ export interface UnitCombatActionOption {
   slotKey: string;
   label: string;
   shortLabel: string;
+  /** Equipment or ability name granting a non-weapon / special combat action (rendered as `via <sourceLabel>`). */
+  sourceLabel?: string;
   category: "ranged" | "melee" | "grenade" | "spell" | "torture" | "unarmed";
   isRangedAttack: boolean;
   isMeleeAttack: boolean;
@@ -905,6 +907,7 @@ export function extractUnitCombatActions(
         slotKey: "ab_hellfirespit",
         label: 'Hellfire Spit (4")',
         shortLabel: "Hellfire Spit",
+        sourceLabel: "Hellfire Spit Ability",
         category: "ranged",
         isRangedAttack: true,
         isMeleeAttack: false,
@@ -1205,6 +1208,15 @@ export function extractUnitCombatActions(
       const parsed = parseWeaponKeywords(effectiveKws);
 
       const isCrushingBlowsItem = lowId === "ab_crushingblows";
+      const meleeSourceLabel = isCrushingBlowsItem
+        ? "Crushing Blows Ability"
+        : lowId === "ab_insectilestingers"
+        ? "Pit Locust Innate"
+        : item.slotKey.endsWith("#innate")
+        ? "Innate Ability"
+        : lowId === "eq_tortureinstrument"
+        ? "Torture Instrument"
+        : undefined;
       actions.push({
         actionKey: meleeActionKey,
         actionMode: mode,
@@ -1218,6 +1230,7 @@ export function extractUnitCombatActions(
           ? `${item.name} [Melee Club]`
           : item.name,
         shortLabel: item.name,
+        ...(meleeSourceLabel ? { sourceLabel: meleeSourceLabel } : {}),
         category: "melee",
         isRangedAttack: false,
         isMeleeAttack: true,
@@ -1416,6 +1429,7 @@ export function extractUnitCombatActions(
       slotKey: trampleSlotKey,
       label: 'Trample ACTION (Down Enemy ≤1", IGNORE ARMOUR)',
       shortLabel: "Trample",
+      sourceLabel: "Trample Ability",
       category: "melee",
       isRangedAttack: false,
       isMeleeAttack: true,
@@ -1495,6 +1509,7 @@ export function extractUnitCombatActions(
       slotKey: "torture",
       label: 'Torture Instrument (Friendly non-DEMONIC ≤1" → +1 Sin & Down)',
       shortLabel: "Torture Instrument",
+      sourceLabel: "Torture Instrument",
       category: "torture",
       isRangedAttack: false,
       isMeleeAttack: true,

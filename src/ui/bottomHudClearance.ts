@@ -177,3 +177,271 @@ export function bindBottomHudClearanceObserver(
     },
   };
 }
+
+/* ============================================================================
+ * M6H.4b — `.combat-hud-log` Dynamic Top-Clearance Below `BenchTourBar` & Drag Clamping
+ * ========================================================================== */
+
+export const DEFAULT_COMBAT_HUD_LOG_TOP_PX = 72;
+export const COMBAT_HUD_LOG_BENCH_GAP_PX = 10;
+export const COMBAT_HUD_LOG_EDGE_PAD_PX = 10;
+export const DEFAULT_COMBAT_HUD_LOG_RIGHT_INSET_PX = 12;
+export const DEFAULT_COMBAT_HUD_LOG_FALLBACK_WIDTH_PX = 348;
+
+export interface StageRectMeasure {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+export interface HudOverlayBoxMeasure {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+  width: number;
+  height: number;
+}
+
+export interface CombatHudLogPlacementInput {
+  stageRect: StageRectMeasure;
+  hudLogRect?: Partial<HudOverlayBoxMeasure> | null;
+  benchBarRect?: HudOverlayBoxMeasure | null;
+  isCustomPositioned?: boolean;
+  customPos?: { left: number; top: number } | null;
+  defaultTopPx?: number;
+  benchGapPx?: number;
+  edgePadPx?: number;
+}
+
+export interface CombatHudLogPlacementResult {
+  top: number;
+  left: number | null;
+  minTopPx: number;
+  horizontallyOverlapsBench: boolean;
+  clearedBenchBar: boolean;
+}
+
+function toLocalOverlayBox(
+  rect: HudOverlayBoxMeasure | null | undefined,
+  stageRect: StageRectMeasure
+): HudOverlayBoxMeasure | null {
+  if (
+    !rect ||
+    !Number.isFinite(rect.width) ||
+    !Number.isFinite(rect.height) ||
+    rect.width <= 2 ||
+    rect.height <= 2
+  ) {
+    return null;
+  }
+  const left = rect.left - stageRect.left;
+  const top = rect.top - stageRect.top;
+  const right = rect.right - stageRect.left;
+  const bottom = rect.bottom - stageRect.top;
+  if (
+    right <= 0 ||
+    left >= stageRect.width ||
+    bottom <= 0 ||
+    top >= stageRect.height
+  ) {
+    return null;
+  }
+  return {
+    left,
+    top,
+    right,
+    bottom,
+    width: rect.width,
+    height: rect.height,
+  };
+}
+
+/**
+ * Pure placement & clearance solver for `.combat-hud-log` against `#bench-tour-bar`:
+ * - When `hudLogRect` has `width === 0` (first layout frame / headless DOM), falls back
+ *   to the default right-anchored horizontal span `[stageW - 360, stageW - 12]` so the
+ *   very first roll on `?bench=` shifts below `BenchTourBar` immediately.
+ * - When `BenchTourBar` is visible and horizontally overlaps `.combat-hud-log`, offsets
+ *   un-dragged `.combat-hud-log` to `Math.max(72, Math.ceil(benchBottomLocal + 10))`.
+ * - When `BenchTourBar` is absent/hidden, restores `72px` default top offset (unless
+ *   manually dragged elsewhere).
+ */
+export function resolveCombatHudLogPlacement(
+  input: CombatHudLogPlacementInput
+): CombatHudLogPlacementResult {
+  const defaultTop = input.defaultTopPx ?? DEFAULT_COMBAT_HUD_LOG_TOP_PX;
+  const gapPx = input.benchGapPx ?? COMBAT_HUD_LOG_BENCH_GAP_PX;
+  const edgePad = input.edgePadPx ?? COMBAT_HUD_LOG_EDGE_PAD_PX;
+  const stageW = Math.max(1, input.stageRect.width || 1000);
+  const stageH = Math.max(1, input.stageRect.height || 700);
+
+  const rawLogW = input.hudLogRect?.width ?? 0;
+  const rawLogH = input.hudLogRect?.height ?? 0;
+  const hasMeasuredLogW = Number.isFinite(rawLogW) && rawLogW > 2;
+  const logW = hasMeasuredLogW
+    ? Math.min(rawLogW, Math.max(40, stageW - edgePad * 2))
+    : Math.min(
+        DEFAULT_COMBAT_HUD_LOG_FALLBACK_WIDTH_PX,
+        Math.max(40, stageW - DEFAULT_COMBAT_HUD_LOG_RIGHT_INSET_PX * 2)
+      );
+  const logH =
+    Number.isFinite(rawLogH) && rawLogH > 2 ? rawLogH : 36;
+
+  // Guard #1: first-roll / zero-width fallback uses default right-anchored span [stageW - 360, stageW - 12]
+  let logLeftLocal: number;
+  let logRightLocal: number;
+  if (input.isCustomPositioned && input.customPos) {
+    logLeftLocal = input.customPos.left;
+    logRightLocal = input.customPos.left + logW;
+  } else if (
+    hasMeasuredLogW &&
+    typeof input.hudLogRect?.left === "number" &&
+    typeof input.hudLogRect?.right === "number"
+  ) {
+    logLeftLocal = input.hudLogRect.left - input.stageRect.left;
+    logRightLocal = input.hudLogRect.right - input.stageRect.left;
+  } else {
+    logRightLocal = Math.max(
+      edgePad + 40,
+      stageW - DEFAULT_COMBAT_HUD_LOG_RIGHT_INSET_PX
+    );
+    logLeftLocal = Math.max(edgePad, stageW - 360);
+  }
+
+  const benchLocal = toLocalOverlayBox(input.benchBarRect, input.stageRect);
+  const horizontallyOverlapsBench = Boolean(
+    benchLocal &&
+      benchLocal.left < logRightLocal - 0.5 &&
+      benchLocal.right > logLeftLocal + 0.5
+  );
+
+  const benchClearTop = benchLocal ? Math.ceil(benchLocal.bottom + gapPx) : 0;
+  const maxTop = Math.max(edgePad, stageH - logH - edgePad);
+
+  if (input.isCustomPositioned && input.customPos) {
+    const clamped = clampCombatHudLogDragPosition(input.customPos, {
+      panelW: logW,
+      panelH: logH,
+      stageRect: input.stageRect,
+      benchBarRect: input.benchBarRect,
+      benchGapPx: gapPx,
+      edgePadPx: edgePad,
+    });
+    const minTopForSpan = horizontallyOverlapsBench
+      ? Math.max(edgePad, benchClearTop)
+      : edgePad;
+    return {
+      top: clamped.top,
+      left: clamped.left,
+      minTopPx: Math.min(maxTop, minTopForSpan),
+      horizontallyOverlapsBench,
+      clearedBenchBar: horizontallyOverlapsBench && clamped.top >= benchClearTop,
+    };
+  }
+
+  const desiredTop = horizontallyOverlapsBench
+    ? Math.max(defaultTop, benchClearTop)
+    : defaultTop;
+  const finalTop = Math.round(Math.max(edgePad, Math.min(maxTop, desiredTop)));
+
+  return {
+    top: finalTop,
+    left: null,
+    minTopPx: Math.round(
+      Math.min(maxTop, horizontallyOverlapsBench ? Math.max(defaultTop, benchClearTop) : defaultTop)
+    ),
+    horizontallyOverlapsBench,
+    clearedBenchBar: horizontallyOverlapsBench && finalTop > defaultTop,
+  };
+}
+
+/**
+ * Clamps manual `.combat-hud-log` drag coordinates strictly inside the visible
+ * `#canvas-stage` bounds, keeping its grab header below `TopBar` (`edgePadPx`)
+ * and below any horizontally overlapping visible `BenchTourBar`.
+ */
+export function clampCombatHudLogDragPosition(
+  coords: { left: number; top: number },
+  ctx: {
+    panelW: number;
+    panelH: number;
+    stageRect: StageRectMeasure;
+    benchBarRect?: HudOverlayBoxMeasure | null;
+    benchGapPx?: number;
+    edgePadPx?: number;
+  }
+): { left: number; top: number } {
+  const edgePad = ctx.edgePadPx ?? COMBAT_HUD_LOG_EDGE_PAD_PX;
+  const gapPx = ctx.benchGapPx ?? COMBAT_HUD_LOG_BENCH_GAP_PX;
+  const stageW = Math.max(1, ctx.stageRect.width || 1000);
+  const stageH = Math.max(1, ctx.stageRect.height || 700);
+  const panelW = Math.max(40, ctx.panelW || DEFAULT_COMBAT_HUD_LOG_FALLBACK_WIDTH_PX);
+  const panelH = Math.max(24, ctx.panelH || 36);
+
+  const maxLeft = Math.max(edgePad, stageW - panelW - edgePad);
+  const maxTop = Math.max(edgePad, stageH - panelH - edgePad);
+
+  const clampedLeft = Math.round(
+    Math.max(edgePad, Math.min(maxLeft, coords.left))
+  );
+  let minTop = edgePad;
+
+  const benchLocal = toLocalOverlayBox(ctx.benchBarRect, ctx.stageRect);
+  if (
+    benchLocal &&
+    benchLocal.left < clampedLeft + panelW - 0.5 &&
+    benchLocal.right > clampedLeft + 0.5
+  ) {
+    minTop = Math.max(minTop, Math.ceil(benchLocal.bottom + gapPx));
+  }
+
+  const effectiveMinTop = Math.min(maxTop, minTop);
+  const clampedTop = Math.round(
+    Math.max(effectiveMinTop, Math.min(maxTop, coords.top))
+  );
+
+  return {
+    left: clampedLeft,
+    top: clampedTop,
+  };
+}
+
+/**
+ * Reads the live visible `#bench-tour-bar` / `.bench-tour-bar` rect inside `container`
+ * (or `document`), safely returning `null` when hidden, unmounted, or in headless Node.
+ */
+export function measureVisibleBenchTourBarRect(
+  container?: HTMLElement | null
+): HudOverlayBoxMeasure | null {
+  const root: { querySelector?: <T extends Element>(s: string) => T | null } | null =
+    container ?? (typeof document !== "undefined" ? document : null);
+  if (!root || typeof root.querySelector !== "function") return null;
+  const el =
+    root.querySelector<HTMLElement>("#bench-tour-bar") ??
+    root.querySelector<HTMLElement>(".bench-tour-bar");
+  if (!el || el.classList?.contains("hidden")) return null;
+  if (
+    typeof window !== "undefined" &&
+    typeof window.getComputedStyle === "function"
+  ) {
+    try {
+      const cs = window.getComputedStyle(el);
+      if (cs.display === "none" || cs.visibility === "hidden") return null;
+    } catch {
+      // Ignore headless stubs
+    }
+  }
+  if (typeof el.getBoundingClientRect !== "function") return null;
+  const r = el.getBoundingClientRect();
+  if (!r || !(r.width > 2 && r.height > 2)) return null;
+  return {
+    left: r.left,
+    top: r.top,
+    right: r.right,
+    bottom: r.bottom,
+    width: r.width,
+    height: r.height,
+  };
+}

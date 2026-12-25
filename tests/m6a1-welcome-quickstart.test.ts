@@ -856,15 +856,19 @@ describe("Milestone M6A.1 — WelcomeOverlay, ?demo=1 Instant Clash, QuickStartG
       assert.equal(prompted, true);
       assert.equal(promptCalled, 1);
 
-      // TopBar ❓ Help & HUD Guide (F1 / ?) button opens QuickStartGuide
+      // TopBar ❓ Help & HUD Guide (F1 / ?) button opens Zone Overview first (M6H.4b), then switches cleanly to QuickStartGuide
       const topBarLegendBtn = harness.body.querySelector("#tb-legend")!;
       assert.ok(
         topBarLegendBtn.textContent.includes("Help & HUD Guide (F1 / ?)"),
         "TopBar button must display Help & HUD Guide (F1 / ?)"
       );
       topBarLegendBtn.click();
-      assert.equal(app.quickStartGuideModal.isOpen(), true);
+      assert.equal(app.contextualHelpOverlay.isOpen(), true);
+      assert.equal(app.contextualHelpOverlay.getMode(), "zones");
+      assert.equal(app.quickStartGuideModal.isOpen(), false);
       assert.equal(topBarLegendBtn.classList.contains("active"), true);
+      harness.body.querySelector("#tb-f1-mode-inspect")!.click();
+      assert.equal(app.quickStartGuideModal.isOpen(), true);
 
       // QuickStartGuide 4 tabs + Map Legend items
       const qsgRoot = app.quickStartGuideModal.getRootElement();
@@ -957,13 +961,16 @@ describe("Milestone M6A.1 — WelcomeOverlay, ?demo=1 Instant Clash, QuickStartG
         true
       );
 
-      // Dispatch real `?` keydown -> toggles modal open
+      // Dispatch real `?` keydown -> opens Zone Overview first, then mode bar opens QuickStartGuide
       harness.window.dispatchEvent({
         type: "keydown",
         key: "?",
         target: canvasDiv,
         preventDefault: () => {},
       });
+      assert.equal(app.contextualHelpOverlay.isOpen(), true);
+      assert.equal(app.contextualHelpOverlay.getMode(), "zones");
+      harness.body.querySelector("#tb-f1-mode-inspect")!.click();
       assert.equal(app.quickStartGuideModal.isOpen(), true);
 
       // Standalone QuickStartGuideModal constructor safety

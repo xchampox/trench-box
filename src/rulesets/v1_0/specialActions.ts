@@ -311,6 +311,151 @@ export interface SpecialActionTargetCandidate {
   armourFlat: number;
 }
 
+export interface EquipmentActionGrant {
+  pillLabel: string;
+  actionId: UnitSpecialActionKey | null;
+  sourceName: string;
+  tooltip: string;
+  tone: "action" | "dash" | "cover";
+}
+
+/**
+ * Canonical bidirectional Gear -> Action grant lookup used by `Inspector` Battlekit
+ * cards (`rightSidebar.ts`) so players immediately see which piece of gear unlocks
+ * an active `★ Action`, Dash toggle, or deployment cover effect.
+ */
+export function resolveEquipmentActionGrant(
+  eqId: string,
+  eqName?: string
+): EquipmentActionGrant | null {
+  const id = (eqId || "").trim().toLowerCase();
+  const name = (eqName || "").trim().toLowerCase();
+
+  if (id === "eq_pistonlegs" || /\bpiston\s+legs\b/i.test(name)) {
+    return {
+      pillLabel: "★ Grind to Dust",
+      actionId: "grind_to_dust",
+      sourceName: "Piston Legs",
+      tooltip:
+        'Unlocks ★ Grind to Dust ACTION in ★ Actions (unarmed Melee Attack vs Down ≤32mm enemy within 1", +1 InjD).',
+      tone: "action",
+    };
+  }
+  if (id === "eq_medikit" || /\bmedi-?kit\b/i.test(name)) {
+    return {
+      pillLabel: "★ Treat",
+      actionId: "treat",
+      sourceName: "Medi-kit",
+      tooltip:
+        'Unlocks ★ Treat ACTION in ★ Actions (remove 1 Blood Marker or Stand Up a Down ally within 1").',
+      tone: "action",
+    };
+  }
+  if (
+    id === "eq_alinbiqkit" ||
+    /\bal-?inb[iī]q\s+kit\b/i.test(name)
+  ) {
+    return {
+      pillLabel: "★ 'Ilm al-Mīzān",
+      actionId: "ilm_al_mizan",
+      sourceName: "Al-inbīq Kit",
+      tooltip:
+        'Unlocks ★ \'Ilm al-Mīzān ACTION in ★ Actions (D3 Heal / Stand Up friendly ARTIFICIAL model within 6" & LoS).',
+      tone: "action",
+    };
+  }
+  if (
+    id === "eq_holydieselengine" ||
+    /\bholy\s+diesel\s+engine\b/i.test(name)
+  ) {
+    return {
+      pillLabel: "🔥 Holy Diesel Dash",
+      actionId: "holy_diesel_boost",
+      sourceName: "Holy Diesel Engine",
+      tooltip:
+        "Unlocks 🔥 Holy Diesel (+2D / +1 Blood) inline Risky Dash toggle and ★ Actions boost.",
+      tone: "dash",
+    };
+  }
+  if (
+    id === "eq_tortureinstrument" ||
+    /\btorture\s+instrument\b/i.test(name)
+  ) {
+    return {
+      pillLabel: "★ Torture",
+      actionId: "torture",
+      sourceName: "Torture Instrument",
+      tooltip:
+        'Unlocks ★ Torture ACTION in ★ Actions (friendly non-DEMONIC ≤1" → +1 Sin & Down; consumes Fight slot).',
+      tone: "action",
+    };
+  }
+  if (
+    id === "eq_shovel" ||
+    id === "eq_maridshovel" ||
+    /\bshovel\b/i.test(name)
+  ) {
+    return {
+      pillLabel: "⛏ Cover Start",
+      actionId: null,
+      sourceName: eqName?.trim() || "Shovel",
+      tooltip:
+        "Starts deployed in COVER (Dug In) until the model moves; also usable as a Melee Weapon.",
+      tone: "cover",
+    };
+  }
+  if (
+    id === "eq_martyrdompills" ||
+    /\bmartyrdom\s+pills\b/i.test(name)
+  ) {
+    return {
+      pillLabel: "★ Martyrdom Pills",
+      actionId: null,
+      sourceName: "Martyrdom Pills",
+      tooltip:
+        "Activation start toggle: activates Martyrdom Pills (ignore FEAR, -1 INJURY DICE against incoming Injury Rolls).",
+      tone: "action",
+    };
+  }
+  if (
+    id === "eq_chthonicvessel" ||
+    /\bchthonic\s+vessel\b/i.test(name)
+  ) {
+    return {
+      pillLabel: "★ Break Vessel",
+      actionId: "break_vessel",
+      sourceName: "Chthonic Vessel",
+      tooltip:
+        "Unlocks ★ Break Chthonic Vessel in ★ Actions (consumable: gain +2 SIN MARKERS on this model).",
+      tone: "action",
+    };
+  }
+  if (
+    id === "eq_sharktoothtalisman" ||
+    /\bshark\s+tooth\s+talisman\b/i.test(name)
+  ) {
+    return {
+      pillLabel: "★ Blood Frenzy",
+      actionId: "blood_frenzy",
+      sourceName: "Shark Tooth Talisman",
+      tooltip:
+        "Unlocks ★ Blood Frenzy in ★ Actions (consumable: +1D Melee Attacks for rest of Activation).",
+      tone: "action",
+    };
+  }
+  if (id === "eq_hyssopweave" || /\bhyssop\s+weave\b/i.test(name)) {
+    return {
+      pillLabel: "★ Purifying Rite",
+      actionId: "purifying_rite",
+      sourceName: "Hyssop Weave",
+      tooltip:
+        'Unlocks ★ Purifying Rite in ★ Actions (pass 1 BLESSING MARKER to a friendly PILGRIM within 6" & LoS).',
+      tone: "action",
+    };
+  }
+  return null;
+}
+
 export interface UnitSpecialActionOption {
   actionId: UnitSpecialActionKey;
   dispatchKind:
@@ -321,6 +466,8 @@ export interface UnitSpecialActionOption {
   name: string;
   shortLabel: string;
   dropdownLabel: string;
+  /** Equipment or ability name granting this action (rendered as `via <sourceLabel>` provenance). */
+  sourceLabel?: string;
   summary: string;
   targetKind: "self" | "friendly" | "friendly_self" | "friendly_other" | "enemy";
   rangeInches: number | null;
@@ -598,7 +745,8 @@ export function extractUnitSpecialActions(
       dispatchKind: "combat_torture",
       name: "Torture",
       shortLabel: "Torture Instrument",
-      dropdownLabel: "[ACTION] Torture (Torture Instrument)",
+      dropdownLabel: "[ACTION] Torture • via Torture Instrument",
+      sourceLabel: "Torture Instrument",
       summary: 'Friendly non-DEMONIC ≤1" → +1 Sin & Down (consumes Fight slot)',
       targetKind: "friendly_other",
       rangeInches: 1,
@@ -659,7 +807,8 @@ export function extractUnitSpecialActions(
         dispatchKind: "combat_trample",
         name: "Trample ACTION",
         shortLabel: "Trample",
-        dropdownLabel: '[ACTION] Trample (Down Enemy ≤1", IGNORE ARMOUR)',
+        dropdownLabel: '[ACTION] Trample • via Trample Ability (Down Enemy ≤1", IGNORE ARMOUR)',
+        sourceLabel: "Trample Ability",
         summary:
           'Separate ACTION (usable alongside Fight): unarmed Melee Attack with IGNORE ARMOUR vs any Down enemy within 1".',
         targetKind: "enemy",
@@ -700,7 +849,8 @@ export function extractUnitSpecialActions(
       dispatchKind: "break_vessel",
       name: "Break Chthonic Vessel",
       shortLabel: "Chthonic Vessel",
-      dropdownLabel: "[ACTION] Break Chthonic Vessel (+2 Sin)",
+      dropdownLabel: "[ACTION] Break Vessel • via Chthonic Vessel (+2 Sin)",
+      sourceLabel: "Chthonic Vessel",
       summary: "Consumable: Shatter vessel to gain +2 Sin on this model.",
       targetKind: "self",
       rangeInches: null,
@@ -721,6 +871,8 @@ export function extractUnitSpecialActions(
     actionId: NewAntiochSpecialActionId;
     name: string;
     shortLabel: string;
+    sourceLabel?: string;
+    dropdownLabel?: string;
     summary: string;
     targetKind: UnitSpecialActionOption["targetKind"];
     rangeInches: number | null;
@@ -776,7 +928,12 @@ export function extractUnitSpecialActions(
       dispatchKind: "unit_special_action",
       name: spec.name,
       shortLabel: spec.shortLabel,
-      dropdownLabel: `[ACTION] ${spec.name}`,
+      dropdownLabel:
+        spec.dropdownLabel ??
+        (spec.sourceLabel
+          ? `[ACTION] ${spec.shortLabel} • via ${spec.sourceLabel}`
+          : `[ACTION] ${spec.name}`),
+      ...(spec.sourceLabel ? { sourceLabel: spec.sourceLabel } : {}),
       summary: spec.summary,
       targetKind: spec.targetKind,
       rangeInches: spec.rangeInches,
@@ -933,10 +1090,15 @@ export function extractUnitSpecialActions(
         findOpposingDisturbingPresenceWarlock(state, ruleset, cand.unitId) !== null;
       return !blockedFromBloodRemoval;
     });
+    const treatSource = unitHasMediKit(profile, catalog)
+      ? "Medi-kit"
+      : "Mercy Companion Training";
     pushNewAntiochAction({
       actionId: "treat",
       name: "Treat ACTION (Medi-kit)",
-      shortLabel: "Treat (Medi-kit)",
+      shortLabel: "Treat",
+      sourceLabel: treatSource,
+      dropdownLabel: `[ACTION] Treat • via ${treatSource}`,
       summary: 'Remove 1 Blood or stand up a Down ally within 1".',
       targetKind: "friendly_self",
       rangeInches: 1,
@@ -1107,7 +1269,8 @@ export function extractUnitSpecialActions(
       dispatchKind: "unit_special_action",
       name: "Blood Frenzy (Shark Tooth)",
       shortLabel: "Blood Frenzy",
-      dropdownLabel: "[ACTION] Blood Frenzy (Shark Tooth Talisman)",
+      dropdownLabel: "[ACTION] Blood Frenzy • via Shark Tooth Talisman",
+      sourceLabel: "Shark Tooth Talisman",
       summary: "Consumable (No Roll): +1D Melee Attacks for rest of Activation.",
       targetKind: "self",
       rangeInches: null,
@@ -1404,7 +1567,8 @@ export function extractUnitSpecialActions(
       dispatchKind: "unit_special_action",
       name: "Purifying Rite ACTION (Hyssop Weave)",
       shortLabel: "Purifying Rite",
-      dropdownLabel: '[ACTION] Purifying Rite (Pass 1 Blessing ≤6" LoS)',
+      dropdownLabel: '[ACTION] Purifying Rite • via Hyssop Weave (Pass 1 Blessing ≤6" LoS)',
+      sourceLabel: "Hyssop Weave",
       summary:
         'No Roll: move 1 BLESSING MARKER from bearer to another friendly PILGRIM within 6" & LoS.',
       targetKind: "friendly_other",
@@ -1471,7 +1635,8 @@ export function extractUnitSpecialActions(
       dispatchKind: "unit_special_action",
       name: "Grind to Dust ACTION (Piston Legs)",
       shortLabel: "Grind to Dust",
-      dropdownLabel: '[ACTION] Grind to Dust (≤1" Down ≤32mm, +1 InjD)',
+      dropdownLabel: '[ACTION] Grind to Dust • via Piston Legs (≤1" Down ≤32mm, +1 InjD)',
+      sourceLabel: "Piston Legs",
       summary:
         'Unarmed Melee Attack (+2D Melee, +1 INJURY DICE vs Down; distinct from Fight) targeting 1 Down enemy on a ≤32mm base within 1".',
       targetKind: "enemy",
@@ -1518,7 +1683,8 @@ export function extractUnitSpecialActions(
       dispatchKind: "unit_special_action",
       name: "Holy Diesel Engine (+2D Dash)",
       shortLabel: "Holy Diesel Boost",
-      dropdownLabel: "[BOOST] Holy Diesel Engine (+2D Dash, +1 Blood)",
+      dropdownLabel: "[BOOST] Holy Diesel Dash • via Holy Diesel Engine (+2D Dash, +1 Blood)",
+      sourceLabel: "Holy Diesel Engine",
       summary:
         "No Roll: arm Advanced Design for this Activation's Dash ACTION (+2 DICE to Dash Roll, places 1 BLOOD MARKER on Anchorite).",
       targetKind: "self",
@@ -1732,7 +1898,8 @@ export function extractUnitSpecialActions(
       dispatchKind: "unit_special_action",
       name: "'Ilm al-Mīzān ACTION (Al-inbīq Kit)",
       shortLabel: "'Ilm al-Mīzān",
-      dropdownLabel: "[ACTION] 'Ilm al-Mīzān (6\" LoS ARTIFICIAL, D3 Heal, RISKY)",
+      dropdownLabel: "[ACTION] 'Ilm al-Mīzān • via Al-inbīq Kit (6\" LoS ARTIFICIAL, D3 Heal, RISKY)",
+      sourceLabel: "Al-inbīq Kit",
       summary:
         'Risky Success Roll (>1" from enemies): stand up 1 friendly ARTIFICIAL model within 6" & LoS and remove up to D3 Blood/Infection.',
       targetKind: "friendly_other",

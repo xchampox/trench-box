@@ -96,6 +96,11 @@ import {
 } from "./rightSidebar";
 import { makeDraggable, type DraggableController } from "./draggable";
 import {
+  clampCombatHudLogDragPosition,
+  measureVisibleBenchTourBarRect,
+  resolveCombatHudLogPlacement,
+} from "./bottomHudClearance";
+import {
   buildStep2InjuryModifierChips,
   formatFlatInjurySummary,
   partitionCombatModifiers,
@@ -485,7 +490,67 @@ export class CombatPanel {
     this.hudLogDrag = makeDraggable(this.hudLogEl, ".cbt-hud-drag-bar", {
       boundsEl: this.container,
       paddingPx: 10,
+      clampCoords: (coords, ctx) => {
+        const stageRect =
+          typeof this.container.getBoundingClientRect === "function"
+            ? this.container.getBoundingClientRect()
+            : { left: 0, top: 0, width: ctx.boundsW, height: ctx.boundsH };
+        const benchBarRect = measureVisibleBenchTourBarRect(this.container);
+        return clampCombatHudLogDragPosition(coords, {
+          panelW: ctx.panelW,
+          panelH: ctx.panelH,
+          stageRect: {
+            left: stageRect.left,
+            top: stageRect.top,
+            width: stageRect.width || ctx.boundsW || 1000,
+            height: stageRect.height || ctx.boundsH || 700,
+          },
+          benchBarRect,
+          edgePadPx: 10,
+        });
+      },
+      onReset: () => this.syncHudLogClearance(),
     });
+
+    if (typeof ResizeObserver !== "undefined") {
+      try {
+        const ro = new ResizeObserver(() => this.syncHudLogClearance());
+        ro.observe(this.container);
+        const existingTourBar =
+          this.container.querySelector<HTMLElement>("#bench-tour-bar");
+        if (existingTourBar) ro.observe(existingTourBar);
+      } catch {
+        // Ignore headless observer stubs
+      }
+    }
+    if (typeof MutationObserver !== "undefined") {
+      try {
+        const mo = new MutationObserver((records) => {
+          for (const rec of records) {
+            const tgt = rec.target as HTMLElement | null;
+            if (
+              tgt === this.container ||
+              tgt?.id === "bench-tour-bar" ||
+              tgt?.classList?.contains("bench-tour-bar")
+            ) {
+              this.syncHudLogClearance();
+              return;
+            }
+          }
+        });
+        mo.observe(this.container, {
+          childList: true,
+          subtree: true,
+          attributes: true,
+          attributeFilter: ["class", "style"],
+        });
+      } catch {
+        // Ignore headless observer stubs
+      }
+    }
+    if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+      window.addEventListener("resize", () => this.syncHudLogClearance());
+    }
 
     this.render();
     this.store.subscribe(() => this.render());
@@ -533,6 +598,72 @@ export class CombatPanel {
 
   getRootEl(): HTMLDivElement {
     return this.panelEl;
+  }
+
+  getHudLogEl(): HTMLDivElement {
+    return this.hudLogEl;
+  }
+
+  syncHudLogClearance(): number {
+    if (this.hudLogEl.classList.contains("hidden")) {
+      return 72;
+    }
+    const rawStage =
+      typeof this.container.getBoundingClientRect === "function"
+        ? this.container.getBoundingClientRect()
+        : null;
+    const stageRect = {
+      left: rawStage?.left ?? 0,
+      top: rawStage?.top ?? 0,
+      width:
+        rawStage && Number.isFinite(rawStage.width) && rawStage.width > 10
+          ? rawStage.width
+          : 1000,
+      height:
+        rawStage && Number.isFinite(rawStage.height) && rawStage.height > 10
+          ? rawStage.height
+          : 700,
+    };
+    const rawLog =
+      typeof this.hudLogEl.getBoundingClientRect === "function"
+        ? this.hudLogEl.getBoundingClientRect()
+        : null;
+    const benchBarRect = measureVisibleBenchTourBarRect(this.container);
+    const isCustom = this.hudLogDrag.isCustomPositioned();
+
+    if (isCustom) {
+      this.hudLogDrag.clampIntoBounds();
+      const afterTop = Number.parseFloat(this.hudLogEl.style.top || "72");
+      return Number.isFinite(afterTop) ? afterTop : 72;
+    }
+
+    const placement = resolveCombatHudLogPlacement({
+      stageRect,
+      hudLogRect: rawLog
+        ? {
+            left: rawLog.left,
+            top: rawLog.top,
+            right: rawLog.right,
+            bottom: rawLog.bottom,
+            width: rawLog.width,
+            height: rawLog.height,
+          }
+        : null,
+      benchBarRect,
+      isCustomPositioned: false,
+    });
+
+    const topPx = `${placement.top}px`;
+    if (typeof this.hudLogEl.style?.setProperty === "function") {
+      this.hudLogEl.style.setProperty("--combat-hud-log-top", topPx);
+    } else if (this.hudLogEl.style) {
+      (this.hudLogEl.style as unknown as Record<string, string>)[
+        "--combat-hud-log-top"
+      ] = topPx;
+    }
+    this.hudLogEl.style.top = topPx;
+    this.hudLogEl.setAttribute("data-hud-log-top-px", String(placement.top));
+    return placement.top;
   }
 
   isDocked(): boolean {
@@ -2429,7 +2560,7 @@ export class CombatPanel {
       </div>
       ${listHtml}
     `;
-    this.hudLogDrag?.clampIntoBounds();
+    this.syncHudLogClearance();
 
     this.hudLogEl
       .querySelector<HTMLButtonElement>("#cbt-hud-toggle")
@@ -2855,11 +2986,15 @@ export class CombatPanel {
             action.isBurningInferno ? "selected" : ""
           } ${!anyEnabled ? "disabled" : ""}>[SPELL] Burning Inferno (1–3 Sin — BLAST 1"–3")${lockReason}</option>`;
         }
+        const sourceSuffix =
+          a.sourceLabel && !a.label.toLowerCase().includes(a.sourceLabel.toLowerCase())
+            ? ` • via ${a.sourceLabel}`
+            : "";
         return `<option value="${escapeHtml(a.actionKey)}" ${
           a.actionKey === action.actionKey ? "selected" : ""
         } ${!a.enabled ? "disabled" : ""}>[${a.actionMode
           .toUpperCase()
-          .replace("_", " ")}] ${escapeHtml(a.label)}${
+          .replace("_", " ")}] ${escapeHtml(a.label)}${escapeHtml(sourceSuffix)}${
           !a.enabled && a.disabledReason
             ? ` — ${escapeHtml(a.disabledReason)}`
             : ""
@@ -4039,6 +4174,15 @@ export class CombatPanel {
           <select id="cbt-action-select" class="field-input compact-select cbt-bar-weapon-select" title="Choose Combat Action / Weapon">
             ${actionOptionsHtml}
           </select>
+          ${
+            action.sourceLabel
+              ? `<span class="cbt-source-pill" data-cbt-action-source="${escapeHtml(
+                  action.sourceLabel
+                )}" title="Granted by ${escapeHtml(
+                  action.sourceLabel
+                )}">via ${escapeHtml(action.sourceLabel)}</span>`
+              : ""
+          }
           ${burningInfernoTierHtml}
           <span class="cbt-bar-arrow" aria-hidden="true">→</span>
           ${targetBarHtml}
@@ -5269,6 +5413,15 @@ export class CombatPanel {
         <select id="cbt-sp-action-select" class="field-input compact-select cbt-bar-weapon-select" title="Choose Special ACTION">
           ${actionSelectOptionsHtml}
         </select>
+        ${
+          chosen.sourceLabel
+            ? `<span class="cbt-source-pill" data-cbt-action-source="${escapeHtml(
+                chosen.sourceLabel
+              )}" title="Granted by ${escapeHtml(
+                chosen.sourceLabel
+              )}">via ${escapeHtml(chosen.sourceLabel)}</span>`
+            : ""
+        }
         <span class="cbt-bar-arrow" aria-hidden="true">→</span>
         ${targetControlHtml}
         ${treatToggleHtml}

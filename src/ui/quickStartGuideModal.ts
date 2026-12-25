@@ -500,7 +500,7 @@ export class QuickStartGuideModal {
               <span class="tb-qsg-pill tone-amber">STRIP TOUGH</span>
             </div>
             <p class="qsg-micro">
-              Hover targets for live probability cards. Press <kbd class="tb-qsg-kbd">[</kbd> / <kbd class="tb-qsg-kbd">]</kbd> to cycle stacked multi-target BLAST or multi-hit cards (<kbd class="tb-qsg-kbd">Tab</kbd> stays strictly on 2.5D X-Ray).
+              Hover targets for live probability cards. Press <kbd class="tb-qsg-kbd">Q</kbd> / <kbd class="tb-qsg-kbd">E</kbd> to cycle stacked multi-target BLAST or multi-hit cards (<kbd class="tb-qsg-kbd">Tab</kbd> stays strictly on 2.5D X-Ray).
             </p>
           </article>
 
@@ -566,20 +566,24 @@ export class QuickStartGuideModal {
                 <span>2.5D X-Ray &amp; Elevation View</span>
               </div>
               <div class="qsg-hotkey-row">
-                <span class="qsg-hotkey-keys"><kbd class="tb-qsg-kbd">T</kbd></span>
-                <span>Cycle 2.5D Threat contours</span>
+                <span class="qsg-hotkey-keys"><kbd class="tb-qsg-kbd">T</kbd> / <kbd class="tb-qsg-kbd">L</kbd></span>
+                <span>Cycle 2.5D Threat contours / toggle Move LoS</span>
               </div>
               <div class="qsg-hotkey-row">
-                <span class="qsg-hotkey-keys"><kbd class="tb-qsg-kbd">[</kbd> / <kbd class="tb-qsg-kbd">]</kbd></span>
-                <span>Cycle stacked multi-target cards</span>
+                <span class="qsg-hotkey-keys"><kbd class="tb-qsg-kbd">Q</kbd> / <kbd class="tb-qsg-kbd">E</kbd></span>
+                <span>Cycle stacked multi-target cards (or rotate piece when idle)</span>
               </div>
               <div class="qsg-hotkey-row">
                 <span class="qsg-hotkey-keys"><kbd class="tb-qsg-kbd">Space</kbd> / <kbd class="tb-qsg-kbd">Shift+Space</kbd></span>
                 <span>2-beat bench tour step / skip (or confirm move / Sparring Bot)</span>
               </div>
               <div class="qsg-hotkey-row">
-                <span class="qsg-hotkey-keys"><kbd class="tb-qsg-kbd">?</kbd></span>
-                <span>Open / close Starter Guide</span>
+                <span class="qsg-hotkey-keys"><kbd class="tb-qsg-kbd">Enter</kbd></span>
+                <span>Apply active post-roll choice</span>
+              </div>
+              <div class="qsg-hotkey-row">
+                <span class="qsg-hotkey-keys"><kbd class="tb-qsg-kbd">F1</kbd> / <kbd class="tb-qsg-kbd">?</kbd></span>
+                <span>Toggle 7-Zone HUD Overview &amp; Starter Guide</span>
               </div>
               <div class="qsg-hotkey-row">
                 <span class="qsg-hotkey-keys"><kbd class="tb-qsg-kbd">Esc</kbd></span>

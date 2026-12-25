@@ -5,6 +5,41 @@ import {
   partitionCombatModifiers,
   renderModifierRowsHtml,
 } from "./combatModifierChips";
+import { isEditableHotkeyTarget } from "./quickStartGuideModal";
+
+export interface TargetDeckCycleKeyEventLike {
+  key: string;
+  ctrlKey?: boolean;
+  metaKey?: boolean;
+  altKey?: boolean;
+  target?: EventTarget | null;
+}
+
+/**
+ * Pure QWERTZ-friendly hotkey resolver for stacked `XcomHoverCard` target cycling:
+ * - Primary single-key bindings: `Q` (previous: `-1`) / `E` (next: `+1`), strictly
+ *   ignoring editable inputs and any `Ctrl` / `Alt` / `Meta` modifier chords (protecting
+ *   Slovenian/German QWERTZ `AltGr+Q` / `AltGr+E` characters).
+ * - Silent backward-compatible fallback aliases: `[` (`-1`) / `]` (`+1`).
+ */
+export function resolveTargetDeckCycleKeyDelta(
+  e: TargetDeckCycleKeyEventLike
+): -1 | 1 | null {
+  if (isEditableHotkeyTarget(e.target)) return null;
+  const key = e.key;
+  const low = key.toLowerCase();
+  if (low === "q" || low === "e") {
+    if (e.ctrlKey || e.metaKey || e.altKey) return null;
+    return low === "e" ? 1 : -1;
+  }
+  if (key === "[" || key === "]") {
+    if (e.metaKey) return null;
+    // Allow plain `[` / `]` as well as Windows AltGr (`ctrlKey && altKey`), while blocking standalone Ctrl/Alt shortcuts
+    if (Boolean(e.ctrlKey) !== Boolean(e.altKey)) return null;
+    return key === "]" ? 1 : -1;
+  }
+  return null;
+}
 
 function escapeHtml(raw: string): string {
   return raw
@@ -788,7 +823,8 @@ export class XcomHoverCard {
       "is-stacked",
       "stack-depth-2",
       "stack-depth-3",
-      "is-deck-interactive"
+      "is-deck-interactive",
+      "is-target-locked"
     );
     this.cardEl.setAttribute("aria-hidden", "true");
   }
@@ -850,6 +886,7 @@ export class XcomHoverCard {
         "stack-depth-3",
         "is-deck-interactive"
       );
+      this.cardEl.classList.toggle("is-target-locked", this.targetLocked);
       this.cardEl.setAttribute("data-xcom-active-uid", "");
       this.cardEl.setAttribute("data-xcom-deck-count", "0");
       this.cardEl.innerHTML = `
@@ -891,6 +928,7 @@ export class XcomHoverCard {
       "is-deck-interactive",
       isStacked && this.targetLocked
     );
+    this.cardEl.classList.toggle("is-target-locked", this.targetLocked);
     this.cardEl.setAttribute(
       "data-xcom-active-uid",
       activeTarget?.unitId ?? ""
@@ -1133,18 +1171,15 @@ export class XcomHoverCard {
               .join("")}
           </div>
           <div class="xcom-deck-nav">
-            <span class="xcom-cycle-stack-pill" data-xcom-cycle-stack-pill>[ / ] Cycle Stack (${
+            <span class="xcom-cycle-stack-pill" data-xcom-cycle-stack-pill>Q / E Cycle (<span data-xcom-deck-counter>${
               activeIdx + 1
-            }/${affectedTargets.length})</span>
-            <span class="xcom-deck-counter" data-xcom-deck-counter>${
-              activeIdx + 1
-            }/${affectedTargets.length}</span>
-            <button type="button" class="xcom-deck-nav-btn" data-xcom-deck-nav="-1" title="Previous target card ([)" ${
+            }/${affectedTargets.length}</span>)</span>
+            <button type="button" class="xcom-deck-nav-btn" data-xcom-deck-nav="-1" title="Previous target card (Q)" ${
               !this.targetLocked ? 'tabindex="-1"' : ""
-            }>◄</button>
-            <button type="button" class="xcom-deck-nav-btn" data-xcom-deck-nav="1" title="Next target card (])" ${
+            }>◀</button>
+            <button type="button" class="xcom-deck-nav-btn" data-xcom-deck-nav="1" title="Next target card (E)" ${
               !this.targetLocked ? 'tabindex="-1"' : ""
-            }>►</button>
+            }>▶</button>
           </div>
         </div>
       `
@@ -1171,8 +1206,8 @@ export class XcomHoverCard {
 
     const footerHint = isStacked
       ? this.targetLocked
-        ? "🎯 Locked • Click card tabs or press [ / ] to cycle targets"
-        : "Click target to lock • [ / ] cycles stacked cards once locked"
+        ? "🎯 Locked • Click card tabs or press Q / E to cycle targets"
+        : "Click target to lock • Q / E cycles stacked cards once locked"
       : this.targetLocked
       ? "🎯 Target Locked — adjust modifiers in Combat Bar & Roll"
       : "Click target to lock • Esc / Right-Click to exit";

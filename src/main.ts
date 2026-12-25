@@ -59,7 +59,7 @@ import {
   shouldHandleQuickStartHotkey,
 } from "./ui/quickStartGuideModal";
 import {
-  getToastDurationMs,
+  mountHoverSafeToast,
   RightSidebar,
   type ToastTone,
 } from "./ui/rightSidebar";
@@ -73,7 +73,10 @@ import {
   ViewportBanner,
   WelcomeOverlay,
 } from "./ui/welcomeOverlay";
-import { XcomHoverCard } from "./ui/xcomHoverCard";
+import {
+  resolveTargetDeckCycleKeyDelta,
+  XcomHoverCard,
+} from "./ui/xcomHoverCard";
 
 function isEditableElement(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -238,17 +241,18 @@ export function bootstrap(): BootstrappedApp {
 
   let bottomHudClearance: BottomHudClearanceBinding | null = null;
 
-  const showToast = (message: string, tone: ToastTone = "info"): void => {
+  const showToast = (
+    message: string,
+    tone: ToastTone = "info",
+    opts?: { isResolution?: boolean }
+  ): void => {
     bottomHudClearance?.sync();
-    const item = document.createElement("div");
-    item.className = `toast-item toast-${tone}`;
-    item.textContent = message;
-    toastContainerEl.appendChild(item);
-
-    window.setTimeout(() => {
-      item.classList.add("toast-fade");
-      window.setTimeout(() => item.remove(), 240);
-    }, getToastDurationMs(tone));
+    mountHoverSafeToast({
+      container: toastContainerEl,
+      message,
+      tone,
+      isResolution: opts?.isResolution,
+    });
   };
 
   const store = new EngineStore(v1_0Ruleset);
@@ -986,7 +990,7 @@ export function bootstrap(): BootstrappedApp {
     mode?: HelpOverlayMode;
     tabIndex?: number;
   }): void => {
-    const mode = opts?.mode ?? "inspect";
+    const mode = opts?.mode ?? "zones";
     topBar?.closeBugReportPopover();
     topBar?.closeTestBenchPopover();
     if (mode === "inspect") {
@@ -1299,6 +1303,7 @@ export function bootstrap(): BootstrappedApp {
     onStateChanged: (snap) => {
       benchTourBar?.render(snap);
       syncDockMountsAndSightline();
+      combatPanel?.syncHudLogClearance();
     },
   }, {
     explicitSeed: explicitUrlSeed,
@@ -1448,10 +1453,10 @@ export function bootstrap(): BootstrappedApp {
     onOpenWarbandImport: () => warbandModal.open(),
     onOpenMatchSetup: () => matchSetupModal.open(),
     onToggleQuickStartGuide: () => {
-      toggleUnifiedHelp({ mode: "inspect" });
+      toggleUnifiedHelp({ mode: "zones" });
     },
     onToggleContextualHelp: () => {
-      toggleUnifiedHelp({ mode: "inspect" });
+      toggleUnifiedHelp({ mode: "zones" });
     },
     onLoadProvingGroundBench: (benchId, opts) => {
       loadProvingGroundBench(benchId, {
@@ -1649,7 +1654,7 @@ export function bootstrap(): BootstrappedApp {
     if (shouldHandleContextualHelpHotkey(e)) {
       e.preventDefault();
       if (typeof e.stopPropagation === "function") e.stopPropagation();
-      toggleUnifiedHelp({ mode: "inspect" });
+      toggleUnifiedHelp({ mode: "zones" });
       return;
     }
 
@@ -1850,13 +1855,19 @@ export function bootstrap(): BootstrappedApp {
       return;
     }
 
-    if (e.key.toLowerCase() === "q") {
+    const deckCycleDelta = resolveTargetDeckCycleKeyDelta(e);
+    if (deckCycleDelta !== null && combatPanel?.cycleDeckCard(deckCycleDelta)) {
+      e.preventDefault();
+      return;
+    }
+
+    if (!ctrlOrMeta && !e.altKey && e.key.toLowerCase() === "q") {
       e.preventDefault();
       canvas.rotateActiveOrHovered(e.shiftKey ? -45 : -15);
       return;
     }
 
-    if (e.key.toLowerCase() === "e") {
+    if (!ctrlOrMeta && !e.altKey && e.key.toLowerCase() === "e") {
       e.preventDefault();
       canvas.rotateActiveOrHovered(e.shiftKey ? 45 : 15);
       return;
@@ -1868,16 +1879,9 @@ export function bootstrap(): BootstrappedApp {
       return;
     }
 
-    if (!ctrlOrMeta && !e.altKey && (e.key === "[" || e.key === "]")) {
-      if (combatPanel?.cycleDeckCard(e.key === "]" ? 1 : -1)) {
-        e.preventDefault();
-        return;
-      }
-    }
-
     if (shouldHandleQuickStartHotkey(e)) {
       e.preventDefault();
-      openUnifiedHelp({ mode: "inspect" });
+      openUnifiedHelp({ mode: "zones" });
       return;
     }
 
@@ -1913,7 +1917,7 @@ export function bootstrap(): BootstrappedApp {
       return;
     }
 
-    if (!ctrlOrMeta && e.key.toLowerCase() === "t") {
+    if (!ctrlOrMeta && !e.altKey && e.key.toLowerCase() === "t") {
       e.preventDefault();
       const mode = store.cycleThreatMode();
       const modeLabel =

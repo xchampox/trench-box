@@ -1310,11 +1310,11 @@ describe("Milestone M6A.2 — Playtest Fixes, Bot Handoff, Auto-Deploy & UX Shoc
         .querySelector("[data-xcom-cycle-stack-pill]");
       assert.ok(
         stackPill2,
-        "XcomHoverCard must show [ / ] Cycle Stack (1/N) pill when 2+ targets are stacked"
+        "XcomHoverCard must show Q / E Cycle (1/N) pill when 2+ targets are stacked"
       );
       assert.equal(
         stackPill2.textContent.trim(),
-        `[ / ] Cycle Stack (1/${preview2.affectedTargets!.length})`
+        `Q / E Cycle (1/${preview2.affectedTargets!.length})`
       );
 
       // Move 2nd target far away so only 1 target is affected -> pill must be hidden

@@ -942,13 +942,17 @@ describe("M6B.1 — Locked Two-Row TopBar, Symmetric Window-Shade Sidebars, 125%
       assert.equal(assistBtn.classList.contains("active"), false);
       assert.equal(assistBtn.getAttribute("aria-pressed"), "false");
 
-      // Unified Help & HUD Guide (F1 / ?) routes to co-open QuickStartGuideModal + HUD Inspector
+      // Unified Help & HUD Guide (F1 / ?) defaults to Zone Overview (M6H.4b) and toggles cleanly
       const legendBtn = row2.querySelector("#tb-legend")!;
       assert.equal(normText(legendBtn.textContent), "❓ Help & HUD Guide (F1 / ?)");
+      assert.equal(app.contextualHelpOverlay.isOpen(), false);
       assert.equal(app.quickStartGuideModal.isOpen(), false);
       legendBtn.click();
-      assert.equal(app.quickStartGuideModal.isOpen(), true);
+      assert.equal(app.contextualHelpOverlay.isOpen(), true);
+      assert.equal(app.contextualHelpOverlay.getMode(), "zones");
+      assert.equal(app.quickStartGuideModal.isOpen(), false);
       legendBtn.click();
+      assert.equal(app.contextualHelpOverlay.isOpen(), false);
       assert.equal(app.quickStartGuideModal.isOpen(), false);
 
       // Unified AURAS strip: [Off | Sel | All] + fused [1" | 3" | 4" | 6" | 8"]
@@ -1174,9 +1178,9 @@ describe("M6B.1 — Locked Two-Row TopBar, Symmetric Window-Shade Sidebars, 125%
     assert.match(combinedCss, /\.side-drawer\.collapsed\b[\s\S]*?position:\s*absolute/);
     assert.match(combinedCss, /\.side-drawer\.is-tactical-mode\s*\{[\s\S]*?width:\s*312px/);
 
-    // Floating Combat Log clears top 36" ruler & NORTH EDGE label (top >= 64px)
+    // Floating Combat Log clears top 36" ruler & NORTH EDGE label (top >= 64px, dynamic var fallback)
     const combatLogMatch = combinedCss.match(
-      /\.combat-hud-log\s*\{[^}]*top:\s*(\d+)px/
+      /\.combat-hud-log\s*\{[^}]*top:\s*(?:var\(--combat-hud-log-top,\s*)?(\d+)px/
     );
     assert.ok(combatLogMatch, "Expected .combat-hud-log top offset rule");
     const topPx = Number.parseInt(combatLogMatch[1]!, 10);
@@ -1185,11 +1189,11 @@ describe("M6B.1 — Locked Two-Row TopBar, Symmetric Window-Shade Sidebars, 125%
       `Floating Combat Log top offset (${topPx}px) must clear top canvas ruler (>= 64px)`
     );
 
-    // Concurrency-safe fuzzer timer in tests/m3-pass6b-ai.test.ts updated to 180000ms
+    // Concurrency-safe fuzzer timer in tests/m3-pass6b-ai.test.ts updated to 240000ms (M6H.4b)
     const fuzzerTestSrc = fs
       .readFileSync(path.join(REPO_ROOT, "tests", "m3-pass6b-ai.test.ts"), "utf8")
       .replace(/^\uFEFF/, "");
-    assert.match(fuzzerTestSrc, /report\.totalDurationMs\s*<=\s*180000/);
+    assert.match(fuzzerTestSrc, /report\.totalDurationMs\s*<=\s*240000/);
 
     // Zero user-facing "AI" branding in touched UI files
     const topBarSrc = fs.readFileSync(

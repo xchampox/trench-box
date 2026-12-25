@@ -36,6 +36,11 @@ export interface MakeDraggableOptions {
   /** Container to clamp within (defaults to `offsetParent` for absolute panels, or viewport for modals). */
   boundsEl?: HTMLElement | null;
   paddingPx?: number;
+  /** Optional dynamic coordinate clamper for `"coords"` mode (e.g., keeping drag headers below `BenchTourBar`). */
+  clampCoords?: (
+    coords: { left: number; top: number },
+    ctx: { panelW: number; panelH: number; boundsW: number; boundsH: number }
+  ) => { left: number; top: number };
   /** Optional shared state object to preserve custom position when `panelEl` itself is re-mounted. */
   persistedState?: DraggablePersistedState;
   onDragStart?: () => void;
@@ -145,8 +150,23 @@ export function makeDraggable(
     if (state.mode === "coords") {
       const maxLeft = Math.max(pad, bounds.width - panelRect.width - pad);
       const maxTop = Math.max(pad, bounds.height - panelRect.height - pad);
-      state.left = Math.max(pad, Math.min(maxLeft, state.left));
-      state.top = Math.max(pad, Math.min(maxTop, state.top));
+      let nextLeft = Math.max(pad, Math.min(maxLeft, state.left));
+      let nextTop = Math.max(pad, Math.min(maxTop, state.top));
+      if (opts?.clampCoords) {
+        const clamped = opts.clampCoords(
+          { left: nextLeft, top: nextTop },
+          {
+            panelW: panelRect.width,
+            panelH: panelRect.height,
+            boundsW: bounds.width,
+            boundsH: bounds.height,
+          }
+        );
+        nextLeft = clamped.left;
+        nextTop = clamped.top;
+      }
+      state.left = nextLeft;
+      state.top = nextTop;
     } else {
       const baseLeft = panelRect.left - state.tx;
       const baseTop = panelRect.top - state.ty;
@@ -303,11 +323,26 @@ export function makeDraggable(
     if (activeDrag.mode === "coords") {
       const maxLeft = Math.max(pad, bounds.width - activeDrag.panelW - pad);
       const maxTop = Math.max(pad, bounds.height - activeDrag.panelH - pad);
-      state.left = Math.max(
+      let nextLeft = Math.max(
         pad,
         Math.min(maxLeft, activeDrag.startLeft + dx)
       );
-      state.top = Math.max(pad, Math.min(maxTop, activeDrag.startTop + dy));
+      let nextTop = Math.max(pad, Math.min(maxTop, activeDrag.startTop + dy));
+      if (opts?.clampCoords) {
+        const clamped = opts.clampCoords(
+          { left: nextLeft, top: nextTop },
+          {
+            panelW: activeDrag.panelW,
+            panelH: activeDrag.panelH,
+            boundsW: bounds.width,
+            boundsH: bounds.height,
+          }
+        );
+        nextLeft = clamped.left;
+        nextTop = clamped.top;
+      }
+      state.left = nextLeft;
+      state.top = nextTop;
       applyCurrentStateToDOM();
       opts?.onDragMove?.({ x: state.left, y: state.top });
     } else {
