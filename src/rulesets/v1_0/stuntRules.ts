@@ -33,6 +33,7 @@ import {
   reconcileSinDonorAllocation,
   sinAllocationMapToDeductions,
 } from "./activationRules";
+import { formatDiceRollBreakdown } from "./diceToastFormat";
 import {
   resolveDefenderArmourSplit,
   unitHasStandfastArmour,
@@ -920,6 +921,34 @@ function applyNewAntiochStuntPostGuards(
         ...result.notes,
         "Supreme Pontiff's Crucifix: failed Risky roll does not end Activation",
       ],
+    };
+  }
+  const diceBits: string[] = [];
+  if (result.actionRoll && result.actionRoll.allDice.length > 0) {
+    const b = formatDiceRollBreakdown({
+      allDice: result.actionRoll.allDice,
+      poolDesc: result.actionRoll.poolSummary,
+      total: result.actionRoll.keptSum,
+      mode: "action",
+    });
+    if (b) diceBits.push(b);
+  }
+  if (result.injuryResult && result.injuryResult.allDice.length > 0) {
+    const b = formatDiceRollBreakdown({
+      allDice: result.injuryResult.allDice,
+      netDiceDiff: result.injuryResult.totalInjuryDiceMod,
+      poolDesc: result.injuryResult.poolSummary,
+      total: result.injuryResult.total,
+      mode: result.injuryResult.poolSummary.toLowerCase().includes("bloodbath")
+        ? "bloodbath"
+        : "injury",
+    });
+    if (b) diceBits.push(`Inj ${b}`);
+  }
+  if (diceBits.length > 0 && !result.summary.includes("[")) {
+    result = {
+      ...result,
+      summary: `${result.summary} (${diceBits.join(" | ")})`,
     };
   }
   return result;

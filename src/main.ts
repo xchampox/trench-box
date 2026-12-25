@@ -366,6 +366,18 @@ export function bootstrap(): BootstrappedApp {
     },
   });
 
+  let transientBotScatterOverlay: {
+    spec: import("./engine/types").BotActionPreviewOverlaySpec;
+    expiresAt: number;
+    timerId: number | null;
+  } | null = null;
+  const clearTransientBotScatter = (): void => {
+    if (transientBotScatterOverlay?.timerId != null) {
+      window.clearTimeout(transientBotScatterOverlay.timerId);
+    }
+    transientBotScatterOverlay = null;
+  };
+
   combatPanel = new CombatPanel(canvasStageEl, store, {
     onToast: (msg, tone) => showToast(msg, tone),
     onTogglesChanged: () => {
@@ -378,6 +390,32 @@ export function bootstrap(): BootstrappedApp {
     },
     onActionResolved: () => {
       benchTourController?.notifyExternalResolution();
+    },
+    onTransientBotScatter: (vis) => {
+      clearTransientBotScatter();
+      if (!vis.landedPoint) return;
+      const spec: import("./engine/types").BotActionPreviewOverlaySpec = {
+        side: vis.side,
+        actionType: "resolve_combat_scatter",
+        label: vis.summary,
+        reason: vis.summary,
+        attackLine: {
+          from: vis.origin,
+          to: vis.landedPoint,
+          tone: "reaction",
+          blastRadiusInches: vis.blastRadiusInches,
+        },
+      };
+      const timerId = window.setTimeout(() => {
+        transientBotScatterOverlay = null;
+        canvasRef?.requestRender();
+      }, 4500);
+      transientBotScatterOverlay = {
+        spec,
+        expiresAt: Date.now() + 4500,
+        timerId,
+      };
+      canvasRef?.requestRender();
     },
   });
   combatPanel.setBottomBarMount(bottomCombatSlotEl);
@@ -814,7 +852,17 @@ export function bootstrap(): BootstrappedApp {
         }
       );
     },
-    getBotPreviewOverlay: () => aiPreviewCache.getPreview(store)?.overlay ?? null,
+    getBotPreviewOverlay: () => {
+      const liveBot = aiPreviewCache.getPreview(store)?.overlay ?? null;
+      if (liveBot) return liveBot;
+      if (
+        transientBotScatterOverlay &&
+        Date.now() < transientBotScatterOverlay.expiresAt
+      ) {
+        return transientBotScatterOverlay.spec;
+      }
+      return null;
+    },
     getRedeployOverlay: (cursorWorld) =>
       activationBar?.buildLeftHandPathOverlay(cursorWorld) ?? null,
     onPickRedeployPoint: (unitId, worldPoint) =>

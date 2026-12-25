@@ -46,27 +46,60 @@ export function listAllBoardUnits(
   return out;
 }
 
+export interface ResolvedAmmunitionConferred {
+  ammoId: string;
+  keyword: string;
+  label: string;
+  /** Clean explicit chip attribution label (e.g. "Alchemical Ammo", "Tracer Bullets", "Corrosive Ammo", "AP Bullets", "Incendiary Ammo", "Dum-Dum Bullets"). */
+  chipLabel: string;
+}
+
+const EXPLICIT_AMMO_CHIP_LABELS: Readonly<Record<string, string>> = {
+  eq_alchemicalammunition: "Alchemical Ammo",
+  eq_tracerbullets: "Tracer Bullets",
+  eq_corrosiveammunition: "Corrosive Ammo",
+  eq_armourpiercingbullets: "AP Bullets",
+  eq_incendiaryammunition: "Incendiary Ammo",
+  eq_contractincendiaryammunition: "Incendiary Ammo",
+  eq_dumdumbullets: "Dum-Dum Bullets",
+};
+
 export function resolveAmmunitionConferredKeyword(
   catalog: RulesetCatalog,
   ammoItemId: string
-): { keyword: string; label: string } | null {
+): ResolvedAmmunitionConferred | null {
   const low = ammoItemId.trim().toLowerCase();
   const eq = catalog.equipment[low];
   if (low === "eq_contractincendiaryammunition") {
-    return { keyword: "FIRE", label: "Contract Incendiary" };
+    return {
+      ammoId: low,
+      keyword: "FIRE",
+      label: "Contract Incendiary",
+      chipLabel: "Incendiary Ammo",
+    };
   }
   if (!eq) return null;
+  const chipLabel =
+    EXPLICIT_AMMO_CHIP_LABELS[low] ??
+    eq.name.replace(/\s+Ammunition$/i, " Ammo").trim();
   for (const raw of [...(eq.keywords ?? []), ...(eq.modifiers ?? [])]) {
     const m = raw.match(/^AMMUNITION\s*\(([^)]+)\)$/i);
     if (m) {
       return {
+        ammoId: low,
         keyword: m[1].trim().toUpperCase(),
         label: eq.name.replace(/\s*Ammunition|\s*Bullets/i, "").trim(),
+        chipLabel,
       };
     }
   }
   if (/incendiary/i.test(eq.name)) {
-    return { keyword: "FIRE", label: "Incendiary" };
+    return {
+      ammoId: low,
+      keyword: "FIRE",
+      label: "Incendiary",
+      chipLabel: "Incendiary Ammo",
+    };
   }
   return null;
 }

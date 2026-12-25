@@ -2443,6 +2443,179 @@ export function drawCombatTargetingOverlay(
   const atkProfile = rc.store.findUnitProfile(spec.attackerId);
   const atkState = state.units[spec.attackerId];
 
+  // 0. Interactive SCATTER d" ring overlay (legal vs. blocked arcs + live BLAST ghost + P_0 -> P_s sightline)
+  if (spec.scatterOverlay) {
+    const sc = spec.scatterOverlay;
+    const origSc = rc.worldToScreen(sc.originWorld.x, sc.originWorld.y);
+    const ringPx = Math.max(8, sc.scatterDistanceInches * rc.pxPerInch);
+
+    // Subtle fill inside scatter ring + origin crosshair
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(origSc.x, origSc.y, ringPx, 0, Math.PI * 2);
+    ctx.fillStyle = "rgba(15, 23, 42, 0.14)";
+    ctx.fill();
+
+    // Draw each compass arc segment (0° = North/-screenY = -PI/2, 90° = East/+screenX = 0, clockwise)
+    for (const seg of sc.arcs) {
+      const a0 = ((seg.startDeg - 90) * Math.PI) / 180;
+      const a1 = ((seg.endDeg - 90) * Math.PI) / 180;
+      ctx.beginPath();
+      ctx.arc(origSc.x, origSc.y, ringPx, a0, a1, false);
+      if (seg.legal) {
+        ctx.setLineDash([]);
+        ctx.lineWidth = 3.2;
+        ctx.strokeStyle = "rgba(52, 211, 153, 0.92)";
+      } else {
+        ctx.setLineDash([5, 5]);
+        ctx.lineWidth = 2.0;
+        ctx.strokeStyle = "rgba(248, 113, 113, 0.65)";
+      }
+      ctx.stroke();
+    }
+    ctx.setLineDash([]);
+
+    // Origin P_0 anchor dot
+    ctx.beginPath();
+    ctx.arc(origSc.x, origSc.y, 4.5, 0, Math.PI * 2);
+    ctx.fillStyle = "#f0c75e";
+    ctx.fill();
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = "#0f172a";
+    ctx.stroke();
+
+    // Live cursor-projected point P_s, sightline P_0 -> P_s, and BLAST ghost
+    if (sc.previewPoint) {
+      const prevSc = rc.worldToScreen(sc.previewPoint.x, sc.previewPoint.y);
+      ctx.beginPath();
+      ctx.moveTo(origSc.x, origSc.y);
+      ctx.lineTo(prevSc.x, prevSc.y);
+      ctx.lineWidth = 2.4;
+      if (!sc.previewLegal) ctx.setLineDash([6, 4]);
+      ctx.strokeStyle = sc.previewLegal ? "#34d399" : "#f87171";
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      if (sc.previewLegal && sc.blastRadiusInches > 0) {
+        const blastPx = Math.max(8, sc.blastRadiusInches * rc.pxPerInch);
+        ctx.beginPath();
+        ctx.arc(prevSc.x, prevSc.y, blastPx, 0, Math.PI * 2);
+        ctx.fillStyle = "rgba(239, 68, 68, 0.16)";
+        ctx.fill();
+        ctx.lineWidth = 2;
+        ctx.setLineDash([7, 5]);
+        ctx.strokeStyle = "rgba(248, 113, 113, 0.92)";
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+
+      // Highlighted units hit by the live scatter blast ghost
+      const drawScatterHitRing = (
+        uid: string,
+        strokeCol: string,
+        fillCol: string,
+        tag?: string
+      ): void => {
+        const up = rc.store.findUnitProfile(uid);
+        const us = state.units[uid];
+        if (!up || !us) return;
+        const { rx, ry } = getBaseRadiiInches(up.base);
+        const usp = rc.worldToScreen(us.x, us.y);
+        ctx.save();
+        ctx.translate(usp.x, usp.y);
+        ctx.rotate((us.rot * Math.PI) / 180);
+        ctx.beginPath();
+        ctx.ellipse(
+          0,
+          0,
+          rx * rc.pxPerInch + 6,
+          ry * rc.pxPerInch + 6,
+          0,
+          0,
+          Math.PI * 2
+        );
+        ctx.fillStyle = fillCol;
+        ctx.fill();
+        ctx.lineWidth = 2.5;
+        ctx.strokeStyle = strokeCol;
+        ctx.stroke();
+        ctx.restore();
+        if (tag) {
+          drawPillLabel(
+            ctx,
+            usp.x,
+            Math.max(20, usp.y - ry * rc.pxPerInch - 20),
+            tag,
+            "rgba(24, 15, 10, 0.94)",
+            strokeCol,
+            "#fde68a"
+          );
+        }
+      };
+
+      if (sc.previewLegal) {
+        for (const eid of sc.previewEnemyUnitIds) {
+          drawScatterHitRing(eid, "#ef4444", "rgba(239, 68, 68, 0.22)");
+        }
+        for (const fid of sc.previewFriendlyUnitIds) {
+          drawScatterHitRing(
+            fid,
+            "#f59e0b",
+            "rgba(245, 158, 11, 0.24)",
+            "⚠ FRIENDLY BLAST"
+          );
+        }
+        for (const cid of sc.previewMeleeChainUnitIds) {
+          drawScatterHitRing(
+            cid,
+            "#fb923c",
+            "rgba(251, 146, 60, 0.28)",
+            '⚠ 1" MELEE SPLASH'
+          );
+        }
+      }
+
+      // Landed point reticle
+      ctx.beginPath();
+      ctx.arc(prevSc.x, prevSc.y, 7, 0, Math.PI * 2);
+      ctx.lineWidth = 2.2;
+      ctx.strokeStyle = sc.previewLegal ? "#34d399" : "#f87171";
+      ctx.stroke();
+
+      const totalHits =
+        sc.previewEnemyUnitIds.length +
+        sc.previewFriendlyUnitIds.length +
+        sc.previewMeleeChainUnitIds.length;
+      const badgeText = sc.previewLegal
+        ? `SCATTER ${sc.scatterDistanceInches}" (${Math.round(
+            sc.previewAngleDeg ?? 0
+          )}°) • ${totalHits} HIT${totalHits === 1 ? "" : "S"}`
+        : `⛔ ${sc.previewReason ?? "BLOCKED"}`;
+      drawPillLabel(
+        ctx,
+        prevSc.x,
+        Math.max(22, prevSc.y - 20),
+        badgeText,
+        "rgba(15, 20, 28, 0.94)",
+        sc.previewLegal ? "#34d399" : "#f87171",
+        sc.previewLegal ? "#d1fae5" : "#fecaca"
+      );
+    } else if (!sc.hasAnyLegalAngle) {
+      drawPillLabel(
+        ctx,
+        origSc.x,
+        Math.max(22, origSc.y - ringPx - 14),
+        `SCATTER ${sc.scatterDistanceInches}" — 0 LEGAL LOS POINTS (MISS)`,
+        "rgba(28, 16, 16, 0.94)",
+        "#f87171",
+        "#fecaca"
+      );
+    }
+
+    ctx.restore();
+    return;
+  }
+
   // 1. Optional faint weapon max-range contour around attacker
   if (
     atkProfile &&
@@ -3277,6 +3450,19 @@ export function drawBotPreviewOverlay(
         : "#fb7185";
 
     ctx.save();
+    // Transient bot-scatter d" origin ring when reaction overlay shows a scatter displacement
+    if (atk.tone === "reaction" && atk.blastRadiusInches && atk.blastRadiusInches > 0) {
+      const distInches = Math.hypot(atk.to.x - atk.from.x, atk.to.y - atk.from.y);
+      if (distInches > 0.25) {
+        ctx.beginPath();
+        ctx.arc(fromSc.x, fromSc.y, distInches * rc.pxPerInch, 0, Math.PI * 2);
+        ctx.setLineDash([5, 5]);
+        ctx.strokeStyle = "rgba(34, 211, 238, 0.62)";
+        ctx.lineWidth = 1.8;
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+    }
     if (atk.blastRadiusInches && atk.blastRadiusInches > 0) {
       const blastPx = Math.max(10, atk.blastRadiusInches * rc.pxPerInch);
       ctx.beginPath();

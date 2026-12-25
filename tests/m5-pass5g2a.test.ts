@@ -788,7 +788,7 @@ describe("Milestone M5G.2a — Combat & Special Action Rules Fixes", () => {
     assert.equal(pendingCrit!.removeAmount, 3);
     assert.deepEqual(
       pendingCrit!.options.map((o) => o.choiceId),
-      ["blood", "infection"]
+      ["blood", "infection", "keep"]
     );
 
     // Other packets (e.g. end_activation) are gated while pending

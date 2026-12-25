@@ -718,6 +718,10 @@ describe("Milestone 5F — Principality of New Antioch, Free State of Prussia & 
     }).diceMod, 1, "Holy Water gives +1D to Arise and be Healed!");
     stAby = applyMatchAction(stAby, { type: "start_activation", side: "south", unitId: hw.id }, ruleset).state;
     stAby = applyMatchAction(stAby, { type: "unit_special_action", side: "south", unitId: hw.id, actionId: "arise_and_be_healed", targetUnitId: hw.id, manualActionDice: [6, 5, 4] }, ruleset).state;
+    assert.equal(stAby.pendingReaction?.kind, "special_action_choice", "Human Arise and be Healed! pauses in post-roll D3 heal allocator");
+    const ariseAlloc = (stAby.pendingReaction?.payload as { d3Allocator?: { defaultStandUp: boolean; defaultRemoveBlood: number; defaultRemoveInfection: number } })?.d3Allocator;
+    assert.ok(ariseAlloc, "Expected d3Allocator payload on Arise and be Healed!");
+    stAby = applyMatchAction(stAby, { type: "resolve_special_choice", side: "south", reactionId: stAby.pendingReaction!.id, choice: "d3_allocate", standUp: ariseAlloc.defaultStandUp, removeBlood: ariseAlloc.defaultRemoveBlood, removeInfection: ariseAlloc.defaultRemoveInfection }, ruleset).state;
     assert.equal(stAby.units[hw.id]!.flags.includes("down"), false, "Arise and be Healed! stands target up for free");
     assert.ok((stAby.units[hw.id]!.markers.blood ?? 0) < 2, "Arise and be Healed! removes D3 Blood");
     assert.equal(stAby.units[hw.id]!.markers.blessing, 3, "Tabot awards +1 BLESSING MARKER when friendly ACTION removes Blood");

@@ -845,3 +845,196 @@
 .cbt-rfs-row-2 {
   flex-wrap: wrap;
 }
+
+/* ============================================================================
+ * Milestone M6H.3: Play-Mode Inspector, Live 🛡 TOUGH Pills, Tiered Keywords,
+ * Play-Mode Battlekit Grouping & Post-Roll D3 Heal Allocator
+ * ========================================================================== */
+
+.ds-kw-tier-combat,
+.ds-kw-tier-taxonomy {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.ds-kw-tier-taxonomy {
+  margin-top: 2px;
+  padding-top: 4px;
+  border-top: 1px dashed rgba(148, 163, 184, 0.18);
+}
+
+.ds-kw-chip.is-combat {
+  background: rgba(30, 58, 95, 0.42);
+  border-color: rgba(96, 165, 250, 0.54);
+  color: #dbeafe;
+  font-weight: 700;
+}
+
+.ds-kw-chip.is-combat:hover,
+.ds-kw-chip.is-combat.active {
+  background: rgba(37, 99, 235, 0.38);
+  border-color: #93c5fd;
+  color: #eff6ff;
+}
+
+.ds-kw-chip.is-taxonomy {
+  background: rgba(30, 41, 59, 0.56);
+  border-color: rgba(148, 163, 184, 0.34);
+  color: #cbd5e1;
+  font-weight: 600;
+}
+
+.ds-kw-chip.is-taxonomy:hover,
+.ds-kw-chip.is-taxonomy.active {
+  background: rgba(51, 65, 85, 0.72);
+  border-color: rgba(203, 213, 225, 0.6);
+  color: #f8fafc;
+}
+
+.ds-kw-v01-tag {
+  display: inline-block;
+  margin-left: 3px;
+  padding: 0 3px;
+  border-radius: 3px;
+  font-size: 9px;
+  font-weight: 800;
+  background: rgba(217, 119, 6, 0.28);
+  border: 1px solid rgba(251, 191, 36, 0.55);
+  color: #fde68a;
+}
+
+/* Live 🛡 TOUGH state pills (Inspector + XcomHoverCard) */
+.ds-tough-pill,
+.xcom-tough-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  border-radius: 4px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.ds-tough-pill {
+  appearance: none;
+  font-family: inherit;
+  cursor: pointer;
+  padding: 2px 7px;
+  font-size: 11px;
+}
+
+.xcom-tough-pill {
+  padding: 1px 5px;
+  font-size: 10px;
+  margin-left: 4px;
+  vertical-align: middle;
+}
+
+.ds-tough-pill.is-ready,
+.xcom-tough-pill.is-ready {
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.28), rgba(212, 168, 67, 0.24));
+  border: 1px solid rgba(52, 211, 153, 0.72);
+  color: #d1fae5;
+}
+
+.ds-tough-pill.is-spent,
+.xcom-tough-pill.is-spent {
+  background: rgba(71, 85, 105, 0.34);
+  border: 1px dashed rgba(148, 163, 184, 0.48);
+  color: #94a3b8;
+  text-decoration: line-through;
+  text-decoration-color: rgba(248, 113, 113, 0.72);
+}
+
+.ds-tough-pill.is-blocked,
+.xcom-tough-pill.is-blocked {
+  background: rgba(180, 83, 9, 0.24);
+  border: 1px dashed rgba(251, 191, 36, 0.62);
+  color: #fcd34d;
+}
+
+/* Play-Mode Collapsible Section Headers & Battlekit Category Groups */
+.ds-section-collapse-btn {
+  appearance: none;
+  background: none;
+  border: none;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: inherit;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.ds-section-collapse-btn:hover .field-label {
+  color: var(--accent-gold-bright, #f3d27a);
+}
+
+.ds-section-chev {
+  font-size: 10px;
+  color: var(--accent-gold, #d4a843);
+}
+
+.ds-kit-group-head {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #94a3b8;
+  padding: 3px 2px 1px;
+}
+
+.ds-kit-group-head:first-child {
+  padding-top: 0;
+}
+
+.ds-campaign-drawer {
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  border-radius: 6px;
+  background: rgba(15, 23, 42, 0.44);
+  padding: 4px 6px;
+}
+
+.ds-campaign-drawer .ds-items-stack {
+  margin-top: 4px;
+}
+
+.ds-edit-kit-btn.hidden {
+  display: none;
+}
+
+/* Post-Roll D3 Heal & Stand-Up Allocator Bar */
+.cbt-d3-alloc-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  width: 100%;
+}
+
+.cbt-d3-stand-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 5px;
+  font-size: 11.5px;
+  font-weight: 700;
+  background: rgba(30, 41, 59, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.4);
+  color: #cbd5e1;
+  cursor: pointer;
+}
+
+.cbt-d3-stand-toggle.active {
+  background: rgba(16, 185, 129, 0.24);
+  border-color: rgba(52, 211, 153, 0.72);
+  color: #d1fae5;
+}
+
+.cbt-d3-stand-toggle:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}

@@ -1378,6 +1378,93 @@ export function shouldTriggerBlessedMillstoneUnburden(
   return !isBlessedMillstoneFreed(attackerState);
 }
 
+export interface KnightlyCodeWoundedAllyOption {
+  unitId: string;
+  code: string;
+  name: string;
+  blood: number;
+  isSelf: boolean;
+  gap: number;
+}
+
+export interface KnightlyCodeKillOptions {
+  eligible: boolean;
+  canGainSelfBlessing: boolean;
+  woundedAllies: KnightlyCodeWoundedAllyOption[];
+}
+
+/**
+ * Collects all legal `Knightly Code` post-kill choices (PSA p. 41) for a Leper-Knight
+ * that just took an enemy Out of Action with a Melee Attack:
+ * - Self `+1 ✦ Blessing` if the slain enemy had `ELITE` (and Leper-Knight has `< 6` Blessings).
+ * - `-1 🩸 Blood` on any live friendly model (including self) within `3"` that has removable Blood
+ *   (excluding `GOLEM` models and any unit blocked by `isBloodRemovalBlocked`, e.g. `Disturbing Presence`).
+ */
+export function collectKnightlyCodeKillOptions(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  attackerProfile: UnitProfile,
+  attackerState: UnitState,
+  slainEnemyProfile: UnitProfile,
+  slainEnemyKws: ReadonlySet<string>,
+  isMeleeAttack: boolean,
+  opts?: { isBloodRemovalBlocked?: (unitId: string) => boolean }
+): KnightlyCodeKillOptions {
+  if (!isMeleeAttack) {
+    return { eligible: false, canGainSelfBlessing: false, woundedAllies: [] };
+  }
+  if (attackerProfile.side === slainEnemyProfile.side) {
+    return { eligible: false, canGainSelfBlessing: false, woundedAllies: [] };
+  }
+  if (!unitHasKnightlyCode(attackerProfile, ruleset.catalog)) {
+    return { eligible: false, canGainSelfBlessing: false, woundedAllies: [] };
+  }
+  const maxBless =
+    ruleset.markerTypes.find((m) => m.id === "blessing")?.max ?? 6;
+  const canGainSelfBlessing =
+    slainEnemyKws.has("ELITE") &&
+    (attackerState.markers.blessing ?? 0) < maxBless;
+
+  const woundedAllies: KnightlyCodeWoundedAllyOption[] = [];
+  for (const friend of state.rosters[attackerProfile.side].profiles) {
+    const fu = state.units[friend.id];
+    if (!isUnitAliveOnBoard(fu, ruleset.statusFlags)) continue;
+    const blood = fu.markers.blood ?? 0;
+    if (blood <= 0) continue;
+    const gap =
+      friend.id === attackerProfile.id
+        ? 0
+        : measureBaseEdgeDistanceInches(attackerProfile, attackerState, friend, fu);
+    if (gap > 3.0 + 1e-4) continue;
+    const fFid = resolveUnitEffectiveFactionId(state, ruleset.catalog, friend);
+    const fKws = resolveEffectiveUnitKeywords(state, ruleset.catalog, fFid, friend);
+    if (fKws.has("GOLEM")) continue;
+    if (opts?.isBloodRemovalBlocked?.(friend.id)) continue;
+    woundedAllies.push({
+      unitId: friend.id,
+      code: friend.code,
+      name: friend.name,
+      blood,
+      isSelf: friend.id === attackerProfile.id,
+      gap,
+    });
+  }
+
+  woundedAllies.sort(
+    (a, b) =>
+      b.blood - a.blood ||
+      Number(b.isSelf) - Number(a.isSelf) ||
+      a.gap - b.gap ||
+      a.code.localeCompare(b.code)
+  );
+
+  return {
+    eligible: canGainSelfBlessing || woundedAllies.length > 0,
+    canGainSelfBlessing,
+    woundedAllies,
+  };
+}
+
 /**
  * Knights of Saint Lazarus `Knightly Code` (PSA p. 41):
  * On Melee OoA kill of an enemy model:
@@ -1396,39 +1483,24 @@ export function resolveKnightlyCodeKillEffect(
   | { kind: "blessing"; targetUnitId: string; targetCode: string }
   | { kind: "heal_blood"; targetUnitId: string; targetCode: string }
   | null {
-  if (!isMeleeAttack) return null;
-  if (attackerProfile.side === slainEnemyProfile.side) return null;
-  if (!unitHasKnightlyCode(attackerProfile, ruleset.catalog)) return null;
-
-  if (slainEnemyKws.has("ELITE")) {
+  const opts = collectKnightlyCodeKillOptions(
+    state,
+    ruleset,
+    attackerProfile,
+    attackerState,
+    slainEnemyProfile,
+    slainEnemyKws,
+    isMeleeAttack
+  );
+  if (!opts.eligible) return null;
+  if (opts.canGainSelfBlessing) {
     return {
       kind: "blessing",
       targetUnitId: attackerProfile.id,
       targetCode: attackerProfile.code,
     };
   }
-
-  let best: { unitId: string; code: string; blood: number; isSelf: boolean; gap: number } | null = null;
-  for (const friend of state.rosters[attackerProfile.side].profiles) {
-    const fu = state.units[friend.id];
-    if (!isUnitAliveOnBoard(fu, ruleset.statusFlags)) continue;
-    const blood = fu.markers.blood ?? 0;
-    if (blood <= 0) continue;
-    const gap =
-      friend.id === attackerProfile.id
-        ? 0
-        : measureBaseEdgeDistanceInches(attackerProfile, attackerState, friend, fu);
-    if (gap > 3.0 + 1e-4) continue;
-    const isSelf = friend.id === attackerProfile.id;
-    if (
-      !best ||
-      blood > best.blood ||
-      (blood === best.blood && isSelf && !best.isSelf) ||
-      (blood === best.blood && isSelf === best.isSelf && gap < best.gap)
-    ) {
-      best = { unitId: friend.id, code: friend.code, blood, isSelf, gap };
-    }
-  }
+  const best = opts.woundedAllies[0];
   if (!best) return null;
   return {
     kind: "heal_blood",

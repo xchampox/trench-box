@@ -195,7 +195,27 @@ export function buildFlatInjuryModifierChips(
     }
 
     if (meta.effectiveApApplied > 0) {
-      pushFlat("AP", meta.effectiveApApplied, "ARMOUR PIERCING");
+      if (meta.apSourceAmmoId === "eq_armourpiercingbullets") {
+        pushFlat("AP Bullets", meta.effectiveApApplied, "Armour-Piercing Bullets (ARMOUR PIERCING)");
+      } else if (meta.apSourceAmmoId === "eq_corrosiveammunition") {
+        const rounded = Math.round(meta.effectiveApApplied);
+        chips.push({
+          label: `AP ${formatSignedInt(rounded)} (Corrosive Ammo)`,
+          tone: "pos",
+          flatDelta: rounded,
+          title: "Corrosive Ammunition (ARMOUR PIERCING)",
+        });
+      } else if (meta.apSourceLabel) {
+        const rounded = Math.round(meta.effectiveApApplied);
+        chips.push({
+          label: `AP ${formatSignedInt(rounded)} (${meta.apSourceLabel})`,
+          tone: "pos",
+          flatDelta: rounded,
+          title: `${meta.apSourceLabel} (ARMOUR PIERCING)`,
+        });
+      } else {
+        pushFlat("AP", meta.effectiveApApplied, "ARMOUR PIERCING");
+      }
     }
 
     for (const wt of meta.weaponFlatTerms) {
@@ -379,7 +399,9 @@ export function partitionCombatModifiers(
     flatInjuryChips = flatResult.chips;
     flatInjurySum = flatResult.sum;
     netFlatMod = flatResult.netFlatMod;
-    hasNumericApChip = flatInjuryChips.some((c) => /^AP\s+\+\d+$/i.test(c.label));
+    hasNumericApChip = flatInjuryChips.some(
+      (c) => /^AP(?:\s+Bullets)?\s+\+\d+/i.test(c.label)
+    );
   }
 
   // 3-Sin Burning Inferno IGNORE ARMOUR applies ONLY on a direct enemy model target (or scatter onto base),
@@ -397,14 +419,28 @@ export function partitionCombatModifiers(
     });
   }
   if (action.parsed.armourPiercingCount > 0 && !hasNumericApChip) {
+    const apSrcLabel =
+      action.appliedAmmo?.addedArmourPiercing && action.appliedAmmo.chipLabel
+        ? action.appliedAmmo.ammoId === "eq_armourpiercingbullets"
+          ? "AP Bullets (ARMOUR PIERCING)"
+          : `${action.appliedAmmo.chipLabel} (AP)`
+        : "ARMOUR PIERCING";
     injuryChips.push({
-      label: "ARMOUR PIERCING",
+      label: apSrcLabel,
       tone: "pos",
       title:
         effectiveDefense &&
         effectiveDefense.flatInjuryPresentation?.activeArmourBeforeAp === 0
           ? "Target has no active non-ignored armour to pierce"
-          : "ARMOUR PIERCING",
+          : apSrcLabel,
+    });
+  }
+
+  if (action.appliedAmmo?.addedCritical) {
+    injuryChips.push({
+      label: `${action.appliedAmmo.chipLabel} (CRIT)`,
+      tone: "pos",
+      title: `${action.appliedAmmo.chipLabel}: Critical Hit grants +2 INJURY DICE`,
     });
   }
 
@@ -413,7 +449,15 @@ export function partitionCombatModifiers(
   }
 
   if (action.parsed.hasFire && !effectiveDefense?.negatesFire) {
-    injuryChips.push({ label: "FIRE +1 Blood", tone: "warn" });
+    injuryChips.push({
+      label: action.appliedAmmo?.addedFire
+        ? `${action.appliedAmmo.chipLabel} (FIRE)`
+        : "FIRE +1 Blood",
+      tone: "warn",
+      ...(action.appliedAmmo?.addedFire
+        ? { title: `${action.appliedAmmo.chipLabel}: FIRE (+1 Blood Marker)` }
+        : {}),
+    });
   }
   if (action.parsed.hasGas && !effectiveDefense?.negatesGas) {
     injuryChips.push({ label: "GAS +1 Blood", tone: "warn" });

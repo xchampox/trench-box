@@ -940,6 +940,14 @@ export function evaluatePassiveCombatInjuryModifiers(input: {
   };
 }
 
+export function unitHasSurgicalStrike(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  const tokens = collectPassiveTokens(profile, catalog);
+  return hasAnyToken(tokens, ["sk_surgicalstrike"], ["surgical strike"]);
+}
+
 export function evaluatePassiveEnvironmentalInjuryModifiers(
   profile: UnitProfile,
   catalog: RulesetCatalog | undefined,

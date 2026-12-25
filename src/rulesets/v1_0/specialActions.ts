@@ -43,6 +43,7 @@ import {
 } from "./factions/hereticLegionPassives";
 import {
   evaluateNewAntiochSpecialActionRollBonus,
+  unitHasActiveHolyWaterOfLalibela,
   unitHasAriseAndBeHealedAction,
   unitHasAwaySerpentsAction,
   unitHasBlessedPsalmAction,
@@ -53,6 +54,11 @@ import {
   unitHasSupremePontiffsCrucifix,
   type NewAntiochSpecialActionId,
 } from "./factions/newAntiochPassives";
+import {
+  unitHasAlInbiqKit,
+  unitHasSchoolOfMedicine,
+  type IronSultanateSpecialActionId,
+} from "./factions/ironSultanatePassives";
 import {
   findOpposingWrathfulCherubFaceBearer,
   isBaseAtMostMm,
@@ -92,7 +98,23 @@ export type UnitSpecialActionKey =
   | NewAntiochSpecialActionId
   | HereticSpecialActionId
   | PilgrimSpecialActionId
-  | MercenariesSpecialActionId;
+  | MercenariesSpecialActionId
+  | IronSultanateSpecialActionId;
+
+/**
+ * Shared predicate for marker-removing heal special ACTIONs eligible for
+ * heal-roll bonuses (such as `Holy Water of Lalibela` `+1D`).
+ */
+export function isMarkerRemovingHealSpecialAction(actionId: string): boolean {
+  return (
+    actionId === "arise_and_be_healed" ||
+    actionId === "treat" ||
+    actionId === "laying_on_of_hands" ||
+    actionId === "gift_of_the_sacrament" ||
+    actionId === "ilm_al_mizan" ||
+    actionId === "school_of_medicine"
+  );
+}
 
 const SPECIAL_ACTION_DISPLAY_NAMES: Readonly<Record<string, string>> = {
   torture: "Torture",
@@ -118,6 +140,8 @@ const SPECIAL_ACTION_DISPLAY_NAMES: Readonly<Record<string, string>> = {
   holy_diesel_boost: "Holy Diesel Engine",
   divine_judgement: "Divine Judgement",
   ammunition_sacrament: "Ammunition Sacrament",
+  ilm_al_mizan: "'Ilm al-Mīzān",
+  school_of_medicine: "School of Medicine",
 };
 
 /**
@@ -137,19 +161,45 @@ export function getSpecialActionDisplayName(actionId: string): string {
 export type SpecialChoiceOptionId =
   | "blood"
   | "infection"
+  | "keep"
   | "remove_blood"
+  | "remove_blood_2"
+  | "remove_infection"
   | "stand_up"
+  | "d3_allocate"
   | "sacrament_guided"
   | "sacrament_wrath"
   | "sacrament_echo";
 
+export interface PendingD3HealAllocator {
+  d3Roll: number;
+  rollBreakdown: string;
+  targetIsDown: boolean;
+  canStandUp: boolean;
+  standUpBlockedReason?: string | null;
+  removableBlood: number;
+  bloodBlockedReason?: string | null;
+  removableInfection: number;
+  defaultStandUp: boolean;
+  defaultRemoveBlood: number;
+  defaultRemoveInfection: number;
+}
+
 export interface PendingSpecialActionChoice {
   reactionId: string;
-  actionId: "gift_of_the_sacrament" | "treat" | "ammunition_sacrament";
+  actionId:
+    | "gift_of_the_sacrament"
+    | "treat"
+    | "ammunition_sacrament"
+    | "school_of_medicine"
+    | "arise_and_be_healed"
+    | "ilm_al_mizan";
   actorUnitId: string;
   targetUnitId: string;
   outcome: "SUCCESS" | "CRITICAL";
   removeAmount: number;
+  rollBreakdown?: string;
+  d3Allocator?: PendingD3HealAllocator;
   options: Array<{
     choiceId: SpecialChoiceOptionId;
     label: string;
@@ -157,8 +207,9 @@ export interface PendingSpecialActionChoice {
 }
 
 /**
- * Extracts an active post-roll `Gift of the Sacrament`, `Treat ACTION`, or `Ammunition Sacrament`
- * choice stored on `state.pendingReaction` (`kind === "special_action_choice"`). Fully JSON-serializable
+ * Extracts an active post-roll `special_action_choice` (`Gift of the Sacrament`,
+ * `Treat ACTION`, `Ammunition Sacrament`, `School of Medicine`, `Arise and be Healed!`,
+ * or `'Ilm al-Mīzān`) stored on `state.pendingReaction`. Fully JSON-serializable
  * and Undo/Redo-backed without mutating the frozen `src/engine/` layer.
  */
 export function getPendingSpecialChoice(
@@ -171,7 +222,10 @@ export function getPendingSpecialChoice(
   if (
     actionId !== "gift_of_the_sacrament" &&
     actionId !== "treat" &&
-    actionId !== "ammunition_sacrament"
+    actionId !== "ammunition_sacrament" &&
+    actionId !== "school_of_medicine" &&
+    actionId !== "arise_and_be_healed" &&
+    actionId !== "ilm_al_mizan"
   ) {
     return null;
   }
@@ -185,6 +239,43 @@ export function getPendingSpecialChoice(
     typeof payload.removeAmount === "number" && Number.isFinite(payload.removeAmount)
       ? Math.max(1, Math.round(payload.removeAmount))
       : 1;
+  const rollBreakdown =
+    typeof payload.rollBreakdown === "string" ? payload.rollBreakdown : undefined;
+  const rawD3 = payload.d3Allocator as Partial<PendingD3HealAllocator> | undefined;
+  const d3Allocator: PendingD3HealAllocator | undefined =
+    rawD3 &&
+    typeof rawD3 === "object" &&
+    typeof rawD3.d3Roll === "number"
+      ? {
+          d3Roll: Math.max(1, Math.min(3, Math.round(rawD3.d3Roll))),
+          rollBreakdown:
+            typeof rawD3.rollBreakdown === "string" ? rawD3.rollBreakdown : "",
+          targetIsDown: Boolean(rawD3.targetIsDown),
+          canStandUp: Boolean(rawD3.canStandUp),
+          standUpBlockedReason:
+            typeof rawD3.standUpBlockedReason === "string"
+              ? rawD3.standUpBlockedReason
+              : null,
+          removableBlood: Math.max(0, Math.round(rawD3.removableBlood ?? 0)),
+          bloodBlockedReason:
+            typeof rawD3.bloodBlockedReason === "string"
+              ? rawD3.bloodBlockedReason
+              : null,
+          removableInfection: Math.max(
+            0,
+            Math.round(rawD3.removableInfection ?? 0)
+          ),
+          defaultStandUp: Boolean(rawD3.defaultStandUp),
+          defaultRemoveBlood: Math.max(
+            0,
+            Math.round(rawD3.defaultRemoveBlood ?? 0)
+          ),
+          defaultRemoveInfection: Math.max(
+            0,
+            Math.round(rawD3.defaultRemoveInfection ?? 0)
+          ),
+        }
+      : undefined;
   const rawOptions = Array.isArray(payload.options) ? payload.options : [];
   const options = rawOptions.filter(
     (o): o is { choiceId: SpecialChoiceOptionId; label: string } =>
@@ -193,7 +284,7 @@ export function getPendingSpecialChoice(
       typeof (o as { choiceId?: unknown }).choiceId === "string" &&
       typeof (o as { label?: unknown }).label === "string"
   );
-  if (options.length === 0) return null;
+  if (options.length === 0 && !d3Allocator) return null;
   return {
     reactionId: rx.id,
     actionId,
@@ -201,6 +292,8 @@ export function getPendingSpecialChoice(
     targetUnitId,
     outcome,
     removeAmount,
+    ...(rollBreakdown ? { rollBreakdown } : {}),
+    ...(d3Allocator ? { d3Allocator } : {}),
     options,
   };
 }
@@ -1575,6 +1668,161 @@ export function extractUnitSpecialActions(
     });
   }
 
+  // --- Iron Sultanate & House of Wisdom Heal Special ACTIONs (M6H.3) ---
+  const hasHolyWaterBonus = unitHasActiveHolyWaterOfLalibela(profile, u, catalog);
+
+  // 1. Al-inbīq Kit: `'Ilm al-Mīzān ACTION` (Sultanate p. 8)
+  if (unitHasAlInbiqKit(profile, catalog)) {
+    const used = isSpecialActionUsed("ilm_al_mizan");
+    const isEngaged =
+      collectTargetCandidates({
+        state,
+        ruleset,
+        actorProfile: profile,
+        actorState: u,
+        sideFilter: "enemy",
+        includeSelf: false,
+        maxRangeInches: 1.0,
+        requiresLoS: false,
+      }).length > 0;
+    const rawFriendly = collectTargetCandidates({
+      state,
+      ruleset,
+      actorProfile: profile,
+      actorState: u,
+      sideFilter: "friendly",
+      includeSelf: false,
+      maxRangeInches: 6.0,
+      requiresLoS: true,
+    });
+    const targets = rawFriendly.filter((cand) => {
+      const cp = findUnitProfileInState(state, cand.unitId);
+      if (!cp) return false;
+      const cf = resolveUnitEffectiveFactionId(state, catalog, cp);
+      const ck = resolveEffectiveUnitKeywords(state, catalog, cf, cp);
+      return ck.has("ARTIFICIAL");
+    });
+    const baseMod = hasHolyWaterBonus ? 1 : 0;
+    const baseBadges = hasHolyWaterBonus
+      ? ["💧 Holy Water of Lalibela +1D"]
+      : [];
+    const rollCtx = computeCommonRollContext(baseMod, baseBadges, true);
+    let enabled = true;
+    let lockReason: string | null = null;
+    if (!override) {
+      if (actEnded) {
+        enabled = false;
+        lockReason = actEndedReason;
+      } else if (used) {
+        enabled = false;
+        lockReason = "'Ilm al-Mīzān ACTION already taken this Activation.";
+      } else if (slothfulCapReached) {
+        enabled = false;
+        lockReason = slothfulCapReason;
+      } else if (isEngaged) {
+        enabled = false;
+        lockReason = 'Cannot use \'Ilm al-Mīzān while engaged within 1" of an enemy.';
+      } else if (targets.length === 0) {
+        enabled = false;
+        lockReason = 'No friendly ARTIFICIAL model within 6" & Line of Sight.';
+      }
+    }
+    out.push({
+      actionId: "ilm_al_mizan",
+      dispatchKind: "unit_special_action",
+      name: "'Ilm al-Mīzān ACTION (Al-inbīq Kit)",
+      shortLabel: "'Ilm al-Mīzān",
+      dropdownLabel: "[ACTION] 'Ilm al-Mīzān (6\" LoS ARTIFICIAL, D3 Heal, RISKY)",
+      summary:
+        'Risky Success Roll (>1" from enemies): stand up 1 friendly ARTIFICIAL model within 6" & LoS and remove up to D3 Blood/Infection.',
+      targetKind: "friendly_other",
+      rangeInches: 6.0,
+      requiresLoS: true,
+      requiresRoll: true,
+      isRisky: true,
+      baseDiceMod: rollCtx.diceMod,
+      modifierBadges: rollCtx.badges,
+      usedThisActivation: used,
+      enabled,
+      lockReason,
+      legalTargets: targets,
+      supportsManualD3: true,
+    });
+  }
+
+  // 2. House of Wisdom: `School of Medicine ACTION` (Sultanate p. 22)
+  if (unitHasSchoolOfMedicine(profile, catalog)) {
+    const used = isSpecialActionUsed("school_of_medicine");
+    const targets = collectTargetCandidates({
+      state,
+      ruleset,
+      actorProfile: profile,
+      actorState: u,
+      sideFilter: "friendly",
+      includeSelf: true,
+      maxRangeInches: 1.0,
+      requiresLoS: false,
+    });
+    const baseMod = 1 + (hasHolyWaterBonus ? 1 : 0);
+    const baseBadges = [
+      "🩺 School of Medicine +1D",
+      ...(hasHolyWaterBonus ? ["💧 Holy Water of Lalibela +1D"] : []),
+    ];
+    const rollCtx = computeCommonRollContext(baseMod, baseBadges, true);
+    const isRisky = guidanceRisky;
+    let enabled = true;
+    let lockReason: string | null = null;
+    if (!override) {
+      if (actEnded) {
+        enabled = false;
+        lockReason = actEndedReason;
+      } else if (used) {
+        enabled = false;
+        lockReason = "School of Medicine ACTION already taken this Activation.";
+      } else if (slothfulCapReached) {
+        enabled = false;
+        lockReason = slothfulCapReason;
+      } else if (targets.length === 0) {
+        enabled = false;
+        lockReason = 'No friendly model within 1".';
+      }
+    }
+    out.push({
+      actionId: "school_of_medicine",
+      dispatchKind: "unit_special_action",
+      name: "School of Medicine ACTION",
+      shortLabel: "School of Medicine",
+      dropdownLabel: '[ACTION] School of Medicine (+1D, ≤1" Heal / Stand Up)',
+      summary:
+        'Normal Success Roll (+1D): remove up to 2 Blood, remove 1 Infection, or Stand Up a Down ally within 1".',
+      targetKind: "friendly_self",
+      rangeInches: 1.0,
+      requiresLoS: false,
+      requiresRoll: true,
+      isRisky,
+      baseDiceMod: rollCtx.diceMod,
+      modifierBadges: rollCtx.badges,
+      usedThisActivation: used,
+      enabled,
+      lockReason,
+      legalTargets: targets,
+    });
+  }
+
+  // Enforce shared Holy Water of Lalibela (+1D) bonus on Pilgrims heal actions (`laying_on_of_hands`, `gift_of_the_sacrament`)
+  if (hasHolyWaterBonus) {
+    for (const item of out) {
+      if (
+        (item.actionId === "laying_on_of_hands" ||
+          item.actionId === "gift_of_the_sacrament") &&
+        !item.modifierBadges.some((b) => /Holy Water/i.test(b))
+      ) {
+        item.baseDiceMod += 1;
+        item.modifierBadges.push("💧 Holy Water of Lalibela +1D");
+      }
+    }
+  }
+
   // Enforce Wrathful Cherub Face (`Cower Before The Lord`) on any previously built Risky special action
   if (cherubBlocker && !override) {
     for (const item of out) {
@@ -1657,6 +1905,8 @@ export function previewUnitSpecialActionRoll(input: {
     option.actionId !== "holy_diesel_boost" &&
     option.actionId !== "divine_judgement" &&
     option.actionId !== "ammunition_sacrament" &&
+    option.actionId !== "ilm_al_mizan" &&
+    option.actionId !== "school_of_medicine" &&
     option.actionId !== "torture" &&
     option.actionId !== "trample" &&
     option.actionId !== "break_vessel"

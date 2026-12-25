@@ -41,6 +41,7 @@ import type {
   UnitCombatStats,
   UnitLoadoutEntryRef,
   UnitProfile,
+  UnitState,
 } from "../engine/types";
 import {
   classifyUnitUnscriptedNotices,
@@ -49,6 +50,7 @@ import {
 import {
   computeUnitWeregildAndStats,
   COURT_SIN_FACTION_IDS,
+  isAmmunitionModifierKeyword,
   listSubfactionGrantedUnitAbilities,
   resolveBaseArchetypeModelId,
   resolveCatalogModel,
@@ -60,7 +62,9 @@ import {
   resolveMergedFactionArmouryEntries,
   resolveRuleEntryDetails,
   resolveUnitEffectiveFactionId,
+  resolveUnitToughStatus,
   shouldHideUndeadFortitude,
+  stripTrailingArtistInitialToken,
   unitHasActiveSacrificialLamb,
   unitHasAnyGoeticPower,
 } from "../rulesets/v1_0";
@@ -253,6 +257,187 @@ const INLINE_MARKER_SHORT_LABELS: Readonly<Record<string, string>> = {
   sin: "Sin",
   infection: "Infection",
 };
+
+const TAXONOMY_UNIT_KEYWORDS: ReadonlySet<string> = new Set([
+  "HERETIC",
+  "SULTANATE",
+  "NEW ANTIOCH",
+  "PILGRIM",
+  "THE COURT",
+  "BLACK GRAIL",
+  "MERCENARY",
+  "ELITE",
+  "LEADER",
+  "UNPROMOTABLE",
+  "LIMITED POTENTIAL",
+  "✦ GOETIC",
+]);
+
+const UNSCRIPTED_UNIT_EFFECT_KEYWORDS: Readonly<Record<string, string>> = {
+  SKIRMISHER:
+    "SKIRMISHER (⚠ v0.1): Reactive skirmish reposition on enemy Charge is tracked manually in v0.1.",
+  FIRETEAM:
+    "FIRETEAM (⚠ v0.1): Concentrated Attack (3-Blood Bloodbath) is live; simultaneous dual-activation lands in v0.2.",
+  MINED:
+    "MINED (⚠ v0.1): Minefield trigger effects are tracked manually in v0.1.",
+  DEPLOYABLE:
+    "DEPLOYABLE (⚠ v0.1): Deployable battlefield emplacement rules are tracked manually in v0.1.",
+};
+
+const KEYWORD_GLOSSARY_TOOLTIPS: Readonly<Record<string, string>> = {
+  TOUGH:
+    "TOUGH: First Out of Action Injury result each game becomes Down instead (then TOUGH is spent).",
+  STRONG:
+    "STRONG: Ignores HEAVY penalties on weapons (implies NEGATE HEAVY) and may wield 1 HEAVY weapon in 1 hand.",
+  "NEGATE HEAVY":
+    "NEGATE HEAVY: Ignores HEAVY movement/shooting restrictions and Charge roll penalties.",
+  DEMONIC:
+    "DEMONIC: Immune to FIRE (implies NEGATE FIRE); Court DEMONIC models generate and spend SIN MARKERS.",
+  FEAR: "FEAR: Opposing melee attacks suffer -1 DICE unless attacker has NEGATE FEAR (also grants NEGATE FEAR).",
+  "NEGATE FEAR": "NEGATE FEAR: Immune to FEAR penalties in melee.",
+  "NEGATE FIRE": "NEGATE FIRE: Ignores extra BLOOD MARKERS placed by FIRE attacks and hazards.",
+  "NEGATE GAS": "NEGATE GAS: Ignores extra BLOOD MARKERS placed by GAS attacks and hazards.",
+  "NEGATE SHRAPNEL":
+    "NEGATE SHRAPNEL: Ignores extra BLOOD MARKERS placed by SHRAPNEL attacks and hazards.",
+  "NEGATE DIFFICULT TERRAIN":
+    "NEGATE DIFFICULT TERRAIN: Moves through Difficult Terrain without halving movement.",
+  "NEGATE DANGEROUS TERRAIN":
+    "NEGATE DANGEROUS TERRAIN: Ignores Dangerous Terrain hazard rolls.",
+  "NEGATE CUMBERSOME":
+    "NEGATE CUMBERSOME: Ignores CUMBERSOME two-hand/shield restrictions.",
+  "NEGATE MINED": "NEGATE MINED: Safely traverses MINED terrain.",
+  FLYING:
+    "FLYING: Measures movement diagonally through the air and ignores ground obstacles and falling.",
+  INFILTRATOR:
+    'INFILTRATOR: May deploy anywhere on the battlefield outside 8" of enemy models.',
+  "IGNORE OFF-HAND WEAPON":
+    "IGNORE OFF-HAND WEAPON: Suffers no -1 DICE penalty when attacking with an Off-Hand melee weapon.",
+  "IGNORE DEFENDED OBSTACLE":
+    "IGNORE DEFENDED OBSTACLE: Suffers no -1 DICE melee penalty when charging across a Defended Obstacle.",
+  "IGNORE COVER": "IGNORE COVER: Target does not receive -1 DICE from Cover.",
+  "IGNORE LONG RANGE":
+    "IGNORE LONG RANGE: Suffers no -1 DICE penalty at over half weapon range.",
+  GOLEM:
+    "GOLEM: Out of Action becomes Down unless caused by a Bloodbath; cannot remove Blood Markers or gain TOUGH.",
+  ARTIFICIAL:
+    "ARTIFICIAL: Artificial Takwin/construct model (eligible for 'Ilm al-Mīzān; cannot use Elixir of Al-Khidr).",
+  CRITICAL: "CRITICAL: Critical Hit (12+) adds +2 INJURY DICE instead of +1.",
+  DEADLY: "DEADLY: Rolls 3D6 on the Injury Table instead of 2D6.",
+  CUMBERSOME: "CUMBERSOME: Requires both hands even if the bearer has STRONG.",
+  HEAVY:
+    "HEAVY: Cannot Move/Dash and Shoot in the same Activation (unless STRONG); limits Charge bonus to D3\".",
+  ASSAULT:
+    "ASSAULT: May Shoot and still Charge or Fight in the same Activation.",
+  PISTOL:
+    "PISTOL: May be fired as a Ranged Attack in Melee (within 1\") and counts as 1-Handed.",
+  SHOTGUN:
+    "SHOTGUN: Long Range imposes -1 INJURY DICE instead of -1 DICE to Hit.",
+  SCATTER:
+    'SCATTER: On a missed roll (not Fumble), scatters (7 - roll)" in a legal LoS direction chosen by the opponent.',
+  FUMBLE:
+    "FUMBLE: On a roll of 2 or less, the attack misfires and hits the attacker instead.",
+  IMPERVIOUS:
+    "IMPERVIOUS: Armour modifier cannot be bypassed by IGNORE ARMOUR.",
+  "ARMOUR PIERCING":
+    "ARMOUR PIERCING: Reduces target's effective negative Armour modifier by +1 (cannot go above 0).",
+  "IGNORE ARMOUR":
+    "IGNORE ARMOUR: Ignores target's non-IMPERVIOUS armour modifiers.",
+  SHRAPNEL:
+    "SHRAPNEL: Places +1 extra BLOOD MARKER after the Injury Roll (even on No Effect) unless target has NEGATE SHRAPNEL.",
+  GAS: "GAS: Places +1 extra BLOOD MARKER after the Injury Roll (even on No Effect) unless target has NEGATE GAS.",
+  FIRE: "FIRE: Places +1 extra BLOOD MARKER after the Injury Roll (even on No Effect) unless target has NEGATE FIRE.",
+  RISKY:
+    "RISKY: Failing this Success Roll immediately ends the model's Activation.",
+  RELOAD:
+    "RELOAD: Immediately ends the model's Activation after resolving this attack.",
+  CONSUMABLE: "CONSUMABLE: Single-use Battlekit item.",
+  LEADER: "LEADER: Friendly models may use this model's Leader aura/command rules.",
+  ELITE: "ELITE: Elite Warband member (counts for Elite limits, Trauma, and ELITE-targeted rules).",
+  UNPROMOTABLE: "UNPROMOTABLE: Cannot be promoted to ELITE in a campaign.",
+  "LIMITED POTENTIAL":
+    "LIMITED POTENTIAL: Campaign advancement restrictions apply.",
+  MERCENARY:
+    "MERCENARY: Hired mercenary; does not inherit Warband-wide special rules unless noted.",
+  BLOCK: "BLOCK: Opposing melee attacks against this model suffer -1 DICE.",
+  COVER: "COVER: Ranged attacks targeting this model suffer -1 DICE.",
+  "SHIELD COMBO":
+    "SHIELD COMBO: May be wielded alongside a Shield even if 2-Handed.",
+  FLAMETHROWER:
+    "FLAMETHROWER: Auto-hits without a Success Roll (FIRE, IGNORE ARMOUR).",
+  "INFECTION MARKERS":
+    "INFECTION MARKERS: Places growing INFECTION MARKERS instead of standard BLOOD MARKERS.",
+};
+
+function resolveKeywordGlossaryTooltip(raw: string): string {
+  const cleaned = stripTrailingArtistInitialToken(raw).trim();
+  const up = cleaned.toUpperCase();
+  if (UNSCRIPTED_UNIT_EFFECT_KEYWORDS[up]) {
+    return UNSCRIPTED_UNIT_EFFECT_KEYWORDS[up];
+  }
+  if (KEYWORD_GLOSSARY_TOOLTIPS[up]) {
+    return KEYWORD_GLOSSARY_TOOLTIPS[up];
+  }
+  if (/^BLAST\s+\d/i.test(up)) {
+    return `${cleaned}: Hits all models within the blast radius (and friendlies within 1" of hit enemies).`;
+  }
+  if (/^REGENERATE\s+\d/i.test(up)) {
+    return `${cleaned}: Removes that many BLOOD MARKERS at the start of this model's Activation.`;
+  }
+  if (/^AUTOMATIC\s+\d/i.test(up)) {
+    return `${cleaned}: Makes multiple sequential Ranged Attacks in one Shoot ACTION.`;
+  }
+  if (/^CLEAVE\s+\d/i.test(up)) {
+    return `${cleaned}: Makes multiple sequential Melee Attacks in one Fight ACTION.`;
+  }
+  if (/^BLESSED\s*\(?\d/i.test(up)) {
+    return `${cleaned}: Starts the game with BLESSING MARKER(s).`;
+  }
+  if (/^AMMUNITION\s*\(/i.test(up)) {
+    return `${cleaned}: Confers this weapon modifier when loaded into an eligible Ranged Weapon.`;
+  }
+  return `${cleaned} keyword`;
+}
+
+type PlayModeBattlekitBucket =
+  | "Ranged"
+  | "Melee"
+  | "Grenades"
+  | "Armour & Shields"
+  | "Equipment";
+
+const PLAY_MODE_BATTLEKIT_ORDER: readonly PlayModeBattlekitBucket[] = [
+  "Ranged",
+  "Melee",
+  "Grenades",
+  "Armour & Shields",
+  "Equipment",
+];
+
+function classifyPlayModeBattlekitBucket(det: {
+  category: string;
+  name: string;
+  rangeLabel: string | null;
+}): PlayModeBattlekitBucket {
+  const cat = det.category.trim().toLowerCase();
+  if (cat === "grenade" || /\bgrenade\b/i.test(det.name)) return "Grenades";
+  if (
+    cat === "armour" ||
+    cat === "armor" ||
+    cat === "shield" ||
+    /\b(armour|armor|shield|buckler)\b/i.test(det.name)
+  ) {
+    return "Armour & Shields";
+  }
+  if (cat === "ranged") return "Ranged";
+  if (cat === "melee") return "Melee";
+  if (det.rangeLabel && det.rangeLabel.toLowerCase() !== "melee") {
+    return "Ranged";
+  }
+  if (det.rangeLabel && det.rangeLabel.toLowerCase() === "melee") {
+    return "Melee";
+  }
+  return "Equipment";
+}
 
 function isDummyGoeticPowerPlaceholder(ref: UnitLoadoutEntryRef): boolean {
   const lowId = ref.id.trim().toLowerCase();
@@ -738,6 +923,8 @@ export class RightSidebar {
     createDefaultLoadoutEditorUIState();
   private lastSandboxModeIsMatch: boolean | null = null;
   private sandboxDrawerOpen = true;
+  private battlekitDrawerOpen = true;
+  private campaignDrawerOpen = false;
   private flagsDrawerOpen = false;
   private lastFlagsUnitId: string | null = null;
   private renderedCarrierUnitIdsKey = "";
@@ -1585,6 +1772,7 @@ export class RightSidebar {
     if (this.lastSandboxModeIsMatch !== isActiveMatch) {
       this.lastSandboxModeIsMatch = isActiveMatch;
       this.sandboxDrawerOpen = !isActiveMatch;
+      this.campaignDrawerOpen = !isActiveMatch;
       return true;
     }
     return false;
@@ -1879,6 +2067,7 @@ export class RightSidebar {
     combatProfileHtml: string;
     battlekitHtml: string;
     abilitiesHtml: string;
+    campaignHtml: string;
     keywordsHtml: string;
     keywordRules: { name: string; rulesText: string }[];
   } {
@@ -2023,130 +2212,173 @@ export class RightSidebar {
       </div>
     `;
 
-    // 2. Single Unified Compact Battlekit (N) Section
+    // 2. Play-Mode Grouped Collapsible Battlekit (N) Section
     const mergedArm = resolveMergedFactionArmouryEntries(catalog, effectiveFid);
     const armById = new Map(mergedArm.map((a) => [a.itemId.toLowerCase(), a]));
+    const isRefereeOverride = Boolean(state.activeActivation?.refereeOverride);
+    const hideTopEditKitBtn = state.matchConfig != null && !isRefereeOverride;
+
+    const bucketedRows = new Map<PlayModeBattlekitBucket, string[]>();
+    for (const b of PLAY_MODE_BATTLEKIT_ORDER) bucketedRows.set(b, []);
+
+    for (const ref of equipment) {
+      const det = resolveEquipmentDetails(catalog, ref);
+      const effEq = resolveEffectiveEquipmentProfile(
+        catalog,
+        effectiveFid,
+        profile,
+        ref.id,
+        armById.get(ref.id.trim().toLowerCase()),
+        ref.name
+      );
+      const unscripted = findUnscriptedNotice(ref.id, ref.name);
+      const countBadge =
+        (ref.count ?? 1) > 1
+          ? `<span class="ds-count-badge" title="Carrying ${ref.count} copies">×${ref.count}</span>`
+          : "";
+      let slotBadgeHtml = "";
+      let slotBadgeLabel = "";
+      if (det.rangeLabel) {
+        slotBadgeLabel = det.rangeLabel;
+        slotBadgeHtml = `<span class="ds-range-pill">${escapeHtml(
+          det.rangeLabel
+        )}</span>`;
+      } else if (
+        det.category === "armour" ||
+        det.category === "shield" ||
+        /\b(armour|armor|shield)\b/i.test(det.name)
+      ) {
+        slotBadgeLabel =
+          det.category === "shield" || /\bshield\b/i.test(det.name)
+            ? "Shield"
+            : "Armour";
+        slotBadgeHtml = `<span class="ds-slot-pill ds-slot-armour">${slotBadgeLabel}</span>`;
+      } else {
+        slotBadgeLabel = "Gear";
+        slotBadgeHtml = `<span class="ds-slot-pill ds-slot-gear">Gear</span>`;
+      }
+      const auraBadge = det.aura
+        ? `<span class="ds-aura-badge">◎ ${det.aura.radiusInches}"</span>`
+        : "";
+      const rawModifiers = effEq?.modifiers?.length
+        ? effEq.modifiers
+        : det.modifiers;
+      const slotUpper = slotBadgeLabel.toUpperCase();
+      const seenMods = new Set<string>();
+      const dedupedMods: string[] = [];
+      for (const m of rawModifiers) {
+        const trimmed = stripTrailingArtistInitialToken(m);
+        if (!trimmed) continue;
+        const up = trimmed.toUpperCase();
+        if (up === slotUpper) continue;
+        if (slotUpper === "ARMOUR" && (up === "ARMOUR" || up === "ARMOR")) continue;
+        if (slotUpper === "SHIELD" && up === "SHIELD") continue;
+        if (slotUpper === "GEAR" && (up === "GEAR" || up === "EQUIPMENT")) continue;
+        if (seenMods.has(up)) continue;
+        seenMods.add(up);
+        dedupedMods.push(trimmed);
+      }
+      const modPills = dedupedMods
+        .map(
+          (m) =>
+            `<span class="ds-mod-pill" title="${escapeHtml(
+              resolveKeywordGlossaryTooltip(m)
+            )}">${escapeHtml(m)}</span>`
+        )
+        .join("");
+      const unscriptedMini = unscripted
+        ? unscripted.isBookkeepingOnly
+          ? `<span class="ds-mod-pill ds-bookkeeping-badge" title="${escapeHtml(
+              unscripted.descriptor
+            )}">📋 Campaign</span>`
+          : `<span class="unscripted-pill ds-mini-unscripted ds-row-v01-badge" title="${escapeHtml(
+              `${unscripted.descriptor} — ${unscripted.quip}`
+            )}">⚠ v0.1</span>`
+        : "";
+      const rulesBody =
+        det.rulesText ||
+        "Standard battlekit equipment (no additional special rules text).";
+
+      const rowHtml = `
+        <div class="ds-item-card ds-kit-row" data-ds-expandable>
+          <button type="button" class="ds-item-toggle ds-kit-toggle" aria-expanded="false">
+            <span class="ds-chevron">▸</span>
+            <strong class="ds-item-name" title="${escapeHtml(
+              det.name
+            )}">${escapeHtml(det.name)}</strong>
+            ${countBadge}
+            ${slotBadgeHtml}
+            ${auraBadge}
+            ${modPills}
+            ${unscriptedMini}
+          </button>
+          <div class="ds-item-rules hidden">${escapeHtml(
+            rulesBody
+          )}${renderUnscriptedNoteHtml(unscripted)}</div>
+        </div>
+      `;
+      const bucket = classifyPlayModeBattlekitBucket(det);
+      bucketedRows.get(bucket)!.push(rowHtml);
+    }
+
     const eqRowsHtml =
       equipment.length === 0
         ? `<div class="rs-micro-hint ds-empty-inline">No Battlekit equipped.</div>`
-        : equipment
-            .map((ref) => {
-              const det = resolveEquipmentDetails(catalog, ref);
-              const effEq = resolveEffectiveEquipmentProfile(
-                catalog,
-                effectiveFid,
-                profile,
-                ref.id,
-                armById.get(ref.id.trim().toLowerCase()),
-                ref.name
-              );
-              const unscripted = findUnscriptedNotice(ref.id, ref.name);
-              const countBadge =
-                (ref.count ?? 1) > 1
-                  ? `<span class="ds-count-badge" title="Carrying ${ref.count} copies">×${ref.count}</span>`
-                  : "";
-              let slotBadgeHtml = "";
-              let slotBadgeLabel = "";
-              if (det.rangeLabel) {
-                slotBadgeLabel = det.rangeLabel;
-                slotBadgeHtml = `<span class="ds-range-pill">${escapeHtml(
-                  det.rangeLabel
-                )}</span>`;
-              } else if (
-                det.category === "armour" ||
-                det.category === "shield" ||
-                /\b(armour|armor|shield)\b/i.test(det.name)
-              ) {
-                slotBadgeLabel =
-                  det.category === "shield" || /\bshield\b/i.test(det.name)
-                    ? "Shield"
-                    : "Armour";
-                slotBadgeHtml = `<span class="ds-slot-pill ds-slot-armour">${slotBadgeLabel}</span>`;
-              } else {
-                slotBadgeLabel = "Gear";
-                slotBadgeHtml = `<span class="ds-slot-pill ds-slot-gear">Gear</span>`;
-              }
-              const auraBadge = det.aura
-                ? `<span class="ds-aura-badge">◎ ${det.aura.radiusInches}"</span>`
-                : "";
-              // Merge faction-effective keywords (e.g. Sloth Acedian Armoury CUMBERSOME on HEAVY),
-              // render ALL modifiers (never slice off GAS/HEAVY), and deduplicate against slot badge.
-              const rawModifiers = effEq?.modifiers?.length
-                ? effEq.modifiers
-                : det.modifiers;
-              const slotUpper = slotBadgeLabel.toUpperCase();
-              const seenMods = new Set<string>();
-              const dedupedMods: string[] = [];
-              for (const m of rawModifiers) {
-                const trimmed = m.trim();
-                if (!trimmed) continue;
-                const up = trimmed.toUpperCase();
-                if (up === slotUpper) continue;
-                if (slotUpper === "ARMOUR" && (up === "ARMOUR" || up === "ARMOR")) continue;
-                if (slotUpper === "SHIELD" && up === "SHIELD") continue;
-                if (slotUpper === "GEAR" && (up === "GEAR" || up === "EQUIPMENT")) continue;
-                if (seenMods.has(up)) continue;
-                seenMods.add(up);
-                dedupedMods.push(trimmed);
-              }
-              const modPills = dedupedMods
-                .map((m) => `<span class="ds-mod-pill">${escapeHtml(m)}</span>`)
-                .join("");
-              const unscriptedMini = unscripted
-                ? unscripted.isBookkeepingOnly
-                  ? `<span class="ds-mod-pill ds-bookkeeping-badge" title="${escapeHtml(
-                      unscripted.descriptor
-                    )}">📋 Campaign</span>`
-                  : `<span class="unscripted-pill ds-mini-unscripted ds-row-v01-badge" title="${escapeHtml(
-                      `${unscripted.descriptor} — ${unscripted.quip}`
-                    )}">⚠ v0.1</span>`
-                : "";
-              const rulesBody =
-                det.rulesText ||
-                "Standard battlekit equipment (no additional special rules text).";
-
-              return `
-                <div class="ds-item-card ds-kit-row" data-ds-expandable>
-                  <button type="button" class="ds-item-toggle ds-kit-toggle" aria-expanded="false">
-                    <span class="ds-chevron">▸</span>
-                    <strong class="ds-item-name" title="${escapeHtml(
-                      det.name
-                    )}">${escapeHtml(det.name)}</strong>
-                    ${countBadge}
-                    ${slotBadgeHtml}
-                    ${auraBadge}
-                    ${modPills}
-                    ${unscriptedMini}
-                  </button>
-                  <div class="ds-item-rules hidden">${escapeHtml(
-                    rulesBody
-                  )}${renderUnscriptedNoteHtml(unscripted)}</div>
+        : PLAY_MODE_BATTLEKIT_ORDER.filter(
+            (b) => (bucketedRows.get(b)?.length ?? 0) > 0
+          )
+            .map(
+              (b) => `
+                <div class="ds-kit-group" data-ds-kit-group="${escapeHtml(b)}">
+                  <div class="ds-kit-group-head">${escapeHtml(b)}</div>
+                  ${bucketedRows.get(b)!.join("")}
                 </div>
-              `;
-            })
+              `
+            )
             .join("");
 
     const battlekitHtml = `
-      <div class="ds-section-block ds-battlekit-block" data-ds-section="battlekit">
+      <div class="ds-section-block ds-battlekit-block" data-ds-section="battlekit" data-open="${
+        this.battlekitDrawerOpen ? "true" : "false"
+      }">
         <div class="ds-section-bar">
-          <span class="field-label no-margin">Battlekit (${equipment.length})</span>
+          <button
+            type="button"
+            id="ui-ds-battlekit-toggle"
+            class="ds-section-collapse-btn"
+            aria-expanded="${this.battlekitDrawerOpen ? "true" : "false"}"
+          >
+            <span class="ds-section-chev" id="ui-ds-battlekit-chev">${
+              this.battlekitDrawerOpen ? "▾" : "▸"
+            }</span>
+            <span class="field-label no-margin">Battlekit (${equipment.length})</span>
+          </button>
           <button
             type="button"
             id="ui-ds-edit-kit-btn"
-            class="mini-btn ds-edit-kit-btn"
+            class="mini-btn ds-edit-kit-btn${hideTopEditKitBtn ? " hidden" : ""}"
             data-ds-edit-kit
             title="Expand Sandbox & Armoury Editor to edit weapons, armour, and upgrades"
           >
             ✎ Edit Kit
           </button>
         </div>
-        <div class="ds-items-stack ds-battlekit-list">${eqRowsHtml}</div>
+        <div id="ui-ds-battlekit-body" class="ds-items-stack ds-battlekit-list${
+          this.battlekitDrawerOpen ? "" : " hidden"
+        }">${eqRowsHtml}</div>
       </div>
     `;
 
-    // 3. Individual Expandable Rows for Abilities, Goetic Powers, Skills & Battle Scars
-    //    (Drops dummy `Goetic Power` meta placeholder; replaces grouped `Unscripted in v0.1 (N)` box with per-row `⚠ v0.1` badges)
+    // 3. Individual Expandable Rows for Abilities & Goetic vs. Collapsible 📋 Campaign (K)
     const abilityRows: string[] = [];
+    const campaignRows: string[] = [];
+    const pushFeatureRow = (rowHtml: string, notice?: UnscriptedNotice): void => {
+      if (notice?.isBookkeepingOnly) {
+        campaignRows.push(rowHtml);
+      } else {
+        abilityRows.push(rowHtml);
+      }
+    };
 
     const renderV01Badge = (notice?: UnscriptedNotice): string =>
       notice
@@ -2203,7 +2435,7 @@ export class RightSidebar {
           )}</span>`
         : "";
       const summaryText = det.rulesText || "Special unit ability.";
-      abilityRows.push(`
+      pushFeatureRow(`
         <div class="ds-item-card ds-slim-row ${
           unscripted && !unscripted.isBookkeepingOnly ? "ds-item-unscripted" : ""
         }" data-ds-expandable data-ds-row-id="${escapeHtml(ref.id)}">
@@ -2219,7 +2451,7 @@ export class RightSidebar {
             summaryText
           )}</div>${renderUnscriptedNoteHtml(unscripted)}</div>
         </div>
-      `);
+      `, unscripted);
     }
 
     for (const granted of subfactionGrantedAbilities) {
@@ -2286,7 +2518,7 @@ export class RightSidebar {
       const summaryText =
         det.rulesText ||
         (isGoetic ? "Goetic power / spell." : "Unit upgrade.");
-      abilityRows.push(`
+      pushFeatureRow(`
         <div class="ds-item-card ds-item-upgrade ds-slim-row ${
           unscripted && !unscripted.isBookkeepingOnly ? "ds-item-unscripted" : ""
         }" data-ds-expandable data-ds-row-id="${escapeHtml(ref.id)}">
@@ -2303,14 +2535,14 @@ export class RightSidebar {
             summaryText
           )}</div>${renderUnscriptedNoteHtml(unscripted)}</div>
         </div>
-      `);
+      `, unscripted);
     }
 
     for (const ref of advancements) {
       const unscripted = findUnscriptedNotice(ref.id, ref.name);
       const det = resolveRuleEntryDetails(catalog, "advancements", ref);
       const summaryText = det.rulesText || "Campaign advancement skill.";
-      abilityRows.push(`
+      pushFeatureRow(`
         <div class="ds-item-card ds-slim-row ${
           unscripted && !unscripted.isBookkeepingOnly ? "ds-item-unscripted" : ""
         }" data-ds-expandable data-ds-row-id="${escapeHtml(ref.id)}">
@@ -2326,7 +2558,7 @@ export class RightSidebar {
             summaryText
           )}</div>${renderUnscriptedNoteHtml(unscripted)}</div>
         </div>
-      `);
+      `, unscripted);
     }
 
     for (const ref of injuries) {
@@ -2334,7 +2566,7 @@ export class RightSidebar {
       const det = resolveRuleEntryDetails(catalog, "injuries", ref);
       const summaryText =
         det.rulesText || "Campaign trauma / permanent battle scar.";
-      abilityRows.push(`
+      pushFeatureRow(`
         <div class="ds-item-card ds-item-injury ds-slim-row ${
           unscripted && !unscripted.isBookkeepingOnly ? "ds-item-unscripted" : ""
         }" data-ds-expandable data-ds-row-id="${escapeHtml(ref.id)}">
@@ -2350,7 +2582,7 @@ export class RightSidebar {
             summaryText
           )}</div>${renderUnscriptedNoteHtml(unscripted)}</div>
         </div>
-      `);
+      `, unscripted);
     }
 
     const inheritedWarbandRules = resolveUnitInheritedWarbandRules(
@@ -2384,38 +2616,167 @@ export class RightSidebar {
         ? `
           <div class="ds-section-block ds-abilities-block" data-ds-section="abilities">
             <div class="ds-section-bar">
-              <span class="field-label no-margin">Abilities &amp; Campaign</span>
+              <span class="field-label no-margin">Abilities &amp; Goetic</span>
             </div>
             <div class="ds-items-stack">${abilityRows.join("")}</div>
           </div>
         `
         : "";
 
-    // 4. Compact Keywords Section directly below Abilities (with purple unit-level `✦ GOETIC` tag when applicable)
+    const campaignHtml =
+      campaignRows.length > 0
+        ? `
+          <div class="ds-section-block ds-campaign-drawer" data-ds-section="campaign" data-open="${
+            this.campaignDrawerOpen ? "true" : "false"
+          }">
+            <div class="ds-section-bar">
+              <button
+                type="button"
+                id="ui-ds-campaign-toggle"
+                class="ds-section-collapse-btn"
+                aria-expanded="${this.campaignDrawerOpen ? "true" : "false"}"
+              >
+                <span class="ds-section-chev" id="ui-ds-campaign-chev">${
+                  this.campaignDrawerOpen ? "▾" : "▸"
+                }</span>
+                <span class="field-label no-margin">📋 Campaign (${campaignRows.length})</span>
+              </button>
+            </div>
+            <div id="ui-ds-campaign-body" class="ds-items-stack${
+              this.campaignDrawerOpen ? "" : " hidden"
+            }">${campaignRows.join("")}</div>
+          </div>
+        `
+        : "";
+
+    // 4. Above-the-Fold Keywords & Survivability Block (Live 🛡 TOUGH + Two Strictly Deduplicated Tiers)
     const keywordRules: { name: string; rulesText: string }[] = [];
     const catModelForGoetic = resolveCatalogModel(catalog, profile.modelId);
     const hasGoeticUnitTag =
       unitHasAnyGoeticPower(profile, catalog) ||
       (catModelForGoetic?.goeticSlots ?? 0) > 0;
-    const kwChipsArr: string[] = [];
 
-    for (const ref of keywordRefs) {
-      const det = resolveRuleEntryDetails(catalog, "keywords", ref);
-      const idx = keywordRules.length;
+    const uNow = state.units[profile.id] ?? null;
+    const toughRes = resolveUnitToughStatus(
+      state,
+      catalog,
+      effectiveFid,
+      profile,
+      uNow
+    );
+    const effectiveUnitKws = resolveEffectiveUnitKeywords(
+      state,
+      catalog,
+      effectiveFid,
+      profile
+    );
+
+    const combatTierChips: string[] = [];
+    const taxonomyTierChips: string[] = [];
+    const seenKwKeys = new Set<string>();
+
+    // Live 🛡 TOUGH pill sits first in the Combat/Survivability tier
+    if (toughRes.status !== "none") {
+      seenKwKeys.add("TOUGH");
+      const toughIdx = keywordRules.length;
+      const toughSourceNote =
+        toughRes.sources.length > 0 ? ` (${toughRes.sources.join(", ")})` : "";
+      const toughRuleText =
+        toughRes.status === "blocked"
+          ? `${toughRes.blockerReason ?? "TOUGH is blocked on this model."}${toughSourceNote}`
+          : toughRes.status === "spent"
+          ? `TOUGH save already spent this game${toughSourceNote}. The model still retains the TOUGH Keyword for rules such as Mubarizun and Infernal Challenge.`
+          : `First Out of Action result on the Injury Table is treated as Down instead${toughSourceNote}.`;
       keywordRules.push({
-        name: det.name,
-        rulesText:
-          det.rulesText ||
-          "Faction / unit classification keyword (referenced by abilities, equipment, or scenario rules).",
+        name:
+          toughRes.status === "spent"
+            ? "🛡 TOUGH (SPENT)"
+            : toughRes.status === "blocked"
+            ? "🛡 TOUGH (BLOCKED)"
+            : "🛡 TOUGH",
+        rulesText: toughRuleText,
       });
-      kwChipsArr.push(
-        `<button type="button" class="ds-kw-chip" data-ds-kw="${idx}" title="Click to view ${escapeHtml(
-          det.name
-        )} keyword rule">${escapeHtml(det.name)}</button>`
+      const toughLabel =
+        toughRes.status === "spent"
+          ? "🛡 TOUGH (SPENT)"
+          : toughRes.status === "blocked"
+          ? "🛡 TOUGH (BLOCKED)"
+          : "🛡 TOUGH";
+      combatTierChips.push(
+        `<button type="button" id="ui-ds-tough-pill" class="ds-tough-pill is-${
+          toughRes.status
+        }" data-tough-state="${toughRes.status}" data-ds-kw="${toughIdx}" title="${escapeHtml(
+          toughRuleText
+        )}">${escapeHtml(toughLabel)}</button>`
       );
     }
 
-    if (hasGoeticUnitTag) {
+    // Collect merged, cleaned unit keywords (zero AMMUNITION leaks, stripped PDF artist initials)
+    const mergedUnitKwLabels: Array<{ raw: string; ref?: UnitLoadoutEntryRef }> =
+      [];
+    for (const ref of keywordRefs) {
+      mergedUnitKwLabels.push({ raw: ref.name, ref });
+    }
+    for (const effKw of effectiveUnitKws) {
+      mergedUnitKwLabels.push({ raw: effKw });
+    }
+    // Implied combat immunities: STRONG -> NEGATE HEAVY, DEMONIC -> NEGATE FIRE
+    if (effectiveUnitKws.has("STRONG") && !effectiveUnitKws.has("NEGATE HEAVY")) {
+      mergedUnitKwLabels.push({ raw: "NEGATE HEAVY" });
+    }
+    if (effectiveUnitKws.has("DEMONIC") && !effectiveUnitKws.has("NEGATE FIRE")) {
+      mergedUnitKwLabels.push({ raw: "NEGATE FIRE" });
+    }
+
+    for (const item of mergedUnitKwLabels) {
+      const cleaned = stripTrailingArtistInitialToken(item.raw);
+      if (!cleaned) continue;
+      if (isAmmunitionModifierKeyword(cleaned)) continue;
+      const upper = cleaned.toUpperCase();
+      if (seenKwKeys.has(upper)) continue;
+      seenKwKeys.add(upper);
+
+      const det = item.ref
+        ? resolveRuleEntryDetails(catalog, "keywords", {
+            ...item.ref,
+            name: cleaned,
+          })
+        : resolveRuleEntryDetails(
+            catalog,
+            "keywords",
+            resolveKeywordRefFromLabel(catalog, cleaned)
+          );
+      const displayName = stripTrailingArtistInitialToken(det.name || cleaned);
+      const glossaryTip = resolveKeywordGlossaryTooltip(displayName);
+      const idx = keywordRules.length;
+      keywordRules.push({
+        name: displayName,
+        rulesText: det.rulesText || glossaryTip,
+      });
+
+      const isTaxonomy = TAXONOMY_UNIT_KEYWORDS.has(upper);
+      const unscriptedTip = UNSCRIPTED_UNIT_EFFECT_KEYWORDS[upper];
+      const v01Span = unscriptedTip
+        ? `<span class="ds-kw-v01-tag" title="${escapeHtml(
+            unscriptedTip
+          )}">⚠ v0.1</span>`
+        : "";
+      const chipHtml = `<button type="button" class="ds-kw-chip ${
+        isTaxonomy ? "is-taxonomy" : "is-combat"
+      }" data-ds-kw="${idx}" data-ds-kw-tier="${
+        isTaxonomy ? "taxonomy" : "combat"
+      }" title="${escapeHtml(glossaryTip)}">${escapeHtml(
+        displayName
+      )}${v01Span}</button>`;
+      if (isTaxonomy) {
+        taxonomyTierChips.push(chipHtml);
+      } else {
+        combatTierChips.push(chipHtml);
+      }
+    }
+
+    if (hasGoeticUnitTag && !seenKwKeys.has("✦ GOETIC")) {
+      seenKwKeys.add("✦ GOETIC");
       const goeticIdx = keywordRules.length;
       const slotNote =
         (catModelForGoetic?.goeticSlots ?? 0) > 0
@@ -2425,19 +2786,32 @@ export class RightSidebar {
         name: "✦ GOETIC",
         rulesText: `This model wields Goetic Powers / Spells${slotNote}, spending SIN MARKERS from eligible friendly DEMONIC models to cast spells.`,
       });
-      kwChipsArr.push(
-        `<button type="button" class="ds-kw-chip ds-kw-goetic" data-ds-kw="${goeticIdx}" data-ds-goetic-tag="true" title="Unit wields Goetic Powers / Spells">✦ GOETIC</button>`
+      taxonomyTierChips.push(
+        `<button type="button" class="ds-kw-chip ds-kw-goetic is-taxonomy" data-ds-kw="${goeticIdx}" data-ds-kw-tier="taxonomy" data-ds-goetic-tag="true" title="Unit wields Goetic Powers / Spells">✦ GOETIC</button>`
       );
     }
 
     let keywordsHtml = "";
-    if (kwChipsArr.length > 0) {
+    if (combatTierChips.length > 0 || taxonomyTierChips.length > 0) {
       keywordsHtml = `
         <div class="ds-section-block ds-keywords-block" data-ds-section="keywords">
           <div class="ds-section-bar">
-            <span class="field-label no-margin">Keywords</span>
+            <span class="field-label no-margin">Keywords &amp; Survivability</span>
           </div>
-          <div class="chip-wrap ds-kw-wrap">${kwChipsArr.join("")}</div>
+          ${
+            combatTierChips.length > 0
+              ? `<div class="chip-wrap ds-kw-wrap ds-kw-tier-combat">${combatTierChips.join(
+                  ""
+                )}</div>`
+              : ""
+          }
+          ${
+            taxonomyTierChips.length > 0
+              ? `<div class="chip-wrap ds-kw-wrap ds-kw-tier-taxonomy">${taxonomyTierChips.join(
+                  ""
+                )}</div>`
+              : ""
+          }
           <div id="ui-ds-kw-drawer" class="ds-kw-drawer hidden"></div>
         </div>
       `;
@@ -2447,6 +2821,7 @@ export class RightSidebar {
       combatProfileHtml,
       battlekitHtml,
       abilitiesHtml,
+      campaignHtml,
       keywordsHtml,
       keywordRules,
     };
@@ -2536,6 +2911,7 @@ export class RightSidebar {
           combatProfileHtml: "",
           battlekitHtml: "",
           abilitiesHtml: "",
+          campaignHtml: "",
           keywordsHtml: "",
           keywordRules: [],
         };
@@ -2654,12 +3030,15 @@ export class RightSidebar {
       <!-- 3. INLINE MARKERS + ACTIVE STATUS & + FLAGS STRIP -->
       ${markersAndStatusHtml}
 
-      <!-- 4. UNIFIED COMPACT BATTLEKIT (N) -->
+      <!-- 4. ABOVE-THE-FOLD KEYWORDS & SURVIVABILITY (LIVE 🛡 TOUGH + TIERED PILLS) -->
+      ${datasheet.keywordsHtml}
+
+      <!-- 5. PLAY-MODE GROUPED COLLAPSIBLE BATTLEKIT (N) -->
       ${datasheet.battlekitHtml}
 
-      <!-- 5. COMPACT ABILITIES & CAMPAIGN (v0.1) + KEYWORDS -->
+      <!-- 6. ACTIVE ABILITIES & GOETIC + COLLAPSIBLE 📋 CAMPAIGN (K) -->
       ${datasheet.abilitiesHtml}
-      ${datasheet.keywordsHtml}
+      ${datasheet.campaignHtml}
 
       <!-- 6. COLLAPSIBLE BOTTOM SANDBOX & ARMOURY EDITOR DRAWER -->
       <section
@@ -2908,6 +3287,55 @@ export class RightSidebar {
           scrollToLoadout: true,
         });
       });
+
+    // Collapsible Battlekit (N) & 📋 Campaign (K) section toggles
+    const battlekitToggleBtn =
+      this.inspectorBodyEl.querySelector<HTMLButtonElement>(
+        "#ui-ds-battlekit-toggle"
+      );
+    const battlekitBodyEl = this.inspectorBodyEl.querySelector<HTMLDivElement>(
+      "#ui-ds-battlekit-body"
+    );
+    const battlekitChevEl = this.inspectorBodyEl.querySelector<HTMLSpanElement>(
+      "#ui-ds-battlekit-chev"
+    );
+    battlekitToggleBtn?.addEventListener("click", () => {
+      this.battlekitDrawerOpen = !this.battlekitDrawerOpen;
+      battlekitBodyEl?.classList.toggle("hidden", !this.battlekitDrawerOpen);
+      battlekitToggleBtn.setAttribute(
+        "aria-expanded",
+        this.battlekitDrawerOpen ? "true" : "false"
+      );
+      if (battlekitChevEl) {
+        battlekitChevEl.textContent = this.battlekitDrawerOpen ? "▾" : "▸";
+      }
+      const sec = battlekitToggleBtn.closest("[data-ds-section='battlekit']");
+      sec?.setAttribute("data-open", this.battlekitDrawerOpen ? "true" : "false");
+    });
+
+    const campaignToggleBtn =
+      this.inspectorBodyEl.querySelector<HTMLButtonElement>(
+        "#ui-ds-campaign-toggle"
+      );
+    const campaignBodyEl = this.inspectorBodyEl.querySelector<HTMLDivElement>(
+      "#ui-ds-campaign-body"
+    );
+    const campaignChevEl = this.inspectorBodyEl.querySelector<HTMLSpanElement>(
+      "#ui-ds-campaign-chev"
+    );
+    campaignToggleBtn?.addEventListener("click", () => {
+      this.campaignDrawerOpen = !this.campaignDrawerOpen;
+      campaignBodyEl?.classList.toggle("hidden", !this.campaignDrawerOpen);
+      campaignToggleBtn.setAttribute(
+        "aria-expanded",
+        this.campaignDrawerOpen ? "true" : "false"
+      );
+      if (campaignChevEl) {
+        campaignChevEl.textContent = this.campaignDrawerOpen ? "▾" : "▸";
+      }
+      const sec = campaignToggleBtn.closest("[data-ds-section='campaign']");
+      sec?.setAttribute("data-open", this.campaignDrawerOpen ? "true" : "false");
+    });
 
     // Mount Loadout Editor ONLY when Sandbox drawer is open (zero duplicate weapon list when collapsed!)
     if (this.sandboxDrawerOpen) {
@@ -3411,6 +3839,48 @@ export class RightSidebar {
             if (fId) this.store.toggleUnitFlag(profile.id, fId);
           });
         });
+    }
+
+    const editKitBtnEl = this.inspectorBodyEl.querySelector<HTMLButtonElement>(
+      "#ui-ds-edit-kit-btn"
+    );
+    if (editKitBtnEl) {
+      const hideTopEdit =
+        state.matchConfig != null && !state.activeActivation?.refereeOverride;
+      editKitBtnEl.classList.toggle("hidden", hideTopEdit);
+    }
+
+    const toughPillEl =
+      this.inspectorBodyEl.querySelector<HTMLButtonElement>("#ui-ds-tough-pill");
+    if (toughPillEl) {
+      const liveTough = resolveUnitToughStatus(
+        state,
+        ruleset.catalog,
+        effectiveFid,
+        profile,
+        u as UnitState | null
+      );
+      if (liveTough.status !== "none") {
+        toughPillEl.setAttribute("data-tough-state", liveTough.status);
+        toughPillEl.classList.remove("is-ready", "is-spent", "is-blocked");
+        toughPillEl.classList.add(`is-${liveTough.status}`);
+        toughPillEl.textContent =
+          liveTough.status === "spent"
+            ? "🛡 TOUGH (SPENT)"
+            : liveTough.status === "blocked"
+            ? "🛡 TOUGH (BLOCKED)"
+            : "🛡 TOUGH";
+        const srcNote =
+          liveTough.sources.length > 0
+            ? ` (${liveTough.sources.join(", ")})`
+            : "";
+        toughPillEl.title =
+          liveTough.status === "blocked"
+            ? `${liveTough.blockerReason ?? "TOUGH is blocked on this model."}${srcNote}`
+            : liveTough.status === "spent"
+            ? `TOUGH save already spent this game${srcNote}. The model still retains the TOUGH Keyword for rules such as Mubarizun and Infernal Challenge.`
+            : `First Out of Action result on the Injury Table is treated as Down instead${srcNote}.`;
+      }
     }
 
     this.inspectorBodyEl

@@ -1817,6 +1817,7 @@ export function extractInitialKeywordMarkers(
 }
 
 export * from "./activationRules";
+export * from "./diceToastFormat";
 export * from "./specialActions";
 export * from "./leftHandPathRules";
 export * from "./loadoutRules";

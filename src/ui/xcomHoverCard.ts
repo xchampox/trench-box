@@ -960,6 +960,24 @@ export class XcomHoverCard {
         ? activeTarget.hasUnspentTough
         : effectiveDefense?.hasUnspentTough
     );
+    const toughStatus =
+      effectiveDefense?.toughStatus ??
+      (hasUnspentTough
+        ? "ready"
+        : effectiveDefense?.hasToughKeyword
+        ? "spent"
+        : "none");
+    const toughBlockerReason = effectiveDefense?.toughBlockerReason ?? null;
+    const xcomToughBadgeHtml =
+      toughStatus === "ready"
+        ? `<span class="xcom-tough-pill is-ready" data-xcom-tough-state="ready" title="TOUGH Ready: first Out of Action result becomes Down instead">🛡 TOUGH</span>`
+        : toughStatus === "spent"
+        ? `<span class="xcom-tough-pill is-spent" data-xcom-tough-state="spent" title="TOUGH already spent this match (model still retains the TOUGH Keyword)">🛡 TOUGH (SPENT)</span>`
+        : toughStatus === "blocked"
+        ? `<span class="xcom-tough-pill is-blocked" data-xcom-tough-state="blocked" title="${escapeHtml(
+            toughBlockerReason ?? "TOUGH is blocked on this model"
+          )}">🛡 TOUGH (BLOCKED)</span>`
+        : "";
 
     const partitionedMods = partitionCombatModifiers(preview, {
       activeTarget,
@@ -1083,7 +1101,9 @@ export class XcomHoverCard {
       `
       : "";
 
-    let headerTargetHtml = `→ ${escapeHtml(targetTitle)}`;
+    let headerTargetHtml = `→ ${escapeHtml(targetTitle)}${
+      xcomToughBadgeHtml ? ` ${xcomToughBadgeHtml}` : ""
+    }`;
     if (activeTarget) {
       const sfx = `${activeTarget.isDown ? " ↓" : ""}${
         activeTarget.hasUnspentTough ? " 🛡" : ""
@@ -1097,7 +1117,7 @@ export class XcomHoverCard {
           }">🎯 [${escapeHtml(activeTarget.profile.code)}${sfx}]</span>`;
       headerTargetHtml = `${badgeHtml} <span class="xcom-tgt-name">${escapeHtml(
         activeTarget.profile.name
-      )}</span>`;
+      )}</span>${xcomToughBadgeHtml ? ` ${xcomToughBadgeHtml}` : ""}`;
     }
 
     const footerHint = isStacked

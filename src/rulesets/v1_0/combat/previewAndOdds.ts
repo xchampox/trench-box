@@ -63,6 +63,8 @@ import {
   resolveBaseArchetypeModelId,
   resolveEffectiveUnitKeywords,
   resolveUnitEffectiveFactionId,
+  resolveUnitToughStatus,
+  type UnitToughResolution,
 } from "../loadoutRules";
 import {
   evaluatePassiveAttackActionModifiers,
@@ -179,6 +181,8 @@ export interface CombatAttackToggles {
   useCharmOfAcedia?: boolean; // auto-Success if active on activation
   useTaediumRisky?: boolean; // +0 DICE, +2/+1 Sin + RISKY (Sloth DEMONIC only; disabled out of activation & on roll-less spells)
   useBloodMagic?: boolean; // 1 Sin -> +1 INJURY DICE on all hits
+  useSurgicalStrike?: boolean; // Melee once/Activation -> IGNORE ARMOUR
+  useVileFerment?: boolean; // Vomitus (-2 Infection on Gregori Gula) -> +1 INJURY MODIFIER
   useExcruciate?: boolean; // Fiendbound Gatling Gun -> AUTOMATIC 2, RELOAD
   usePuntGunOvercharge?: boolean; // Punt Gun -> BLAST 3", RELOAD, +1 Blood & immediate end Activation
   useAutocannonFullAuto?: boolean; // Autocannon -> AUTOMATIC 5, RISKY, RELOAD
@@ -218,6 +222,9 @@ export interface FlatInjuryPresentationBreakdown {
   armourLabels: string[];
   activeArmourBeforeAp: number;
   effectiveApApplied: number;
+  /** Optional explicit AP source attribution (e.g. `"Corrosive Ammo"` or `"AP Bullets"`). */
+  apSourceLabel?: string;
+  apSourceAmmoId?: string;
   weaponFlatTerms: { label: string; value: number; title?: string }[];
   defenderReactionFlatMod: number;
   manualFlatMod: number;
@@ -232,6 +239,8 @@ export interface TargetDefenseProfile {
   isGolem: boolean;
   hasToughKeyword: boolean;
   hasUnspentTough: boolean;
+  toughStatus?: UnitToughResolution["status"];
+  toughBlockerReason?: string | null;
   hasUnusedMementoMori: boolean;
   hasStandfast: boolean;
   inSoporificSmog: boolean;
@@ -399,6 +408,13 @@ export function buildTargetDefenseProfile(input: {
   const isDemonic = targetKws.has("DEMONIC");
   const isGolem = targetKws.has("GOLEM");
   const hasMementoMoriTrait = unitHasMementoMori(targetProfile, catalog);
+  const toughRes = resolveUnitToughStatus(
+    state,
+    catalog,
+    targetFactionId,
+    targetProfile,
+    targetState
+  );
   const hasToughKeyword = !hasMementoMoriTrait && targetKws.has("TOUGH");
   const hasUnspentTough =
     hasToughKeyword && !targetState.flags.includes("tough_spent");
@@ -654,6 +670,9 @@ export function buildTargetDefenseProfile(input: {
   if (action.isDesidianMatchlock && targetIsActivated) {
     weaponFlatMod += 1;
   }
+  if (action.isVomitus && toggles.useVileFerment) {
+    weaponFlatMod += 1;
+  }
 
   const apCount =
     action.parsed.armourPiercingCount + courtOtherMeleeInjury.extraArmourPiercing;
@@ -665,13 +684,20 @@ export function buildTargetDefenseProfile(input: {
       isPrimaryDirectOrScatterBaseTarget
   );
 
+  const surgicalStrikeIgnore = Boolean(
+    toggles.useSurgicalStrike &&
+      action.isMeleeAttack &&
+      action.actionMode !== "torture"
+  );
+
   const ignoreArmourNormal = Boolean(
     action.parsed.hasIgnoreArmour ||
       (action.isBowOfLethe && bowMode === "ignore_armour") ||
       (action.isMisericordia && targetIsDown) ||
       (action.isIronMaidenFlail && toggles.ironMaidenCrushedInside) ||
       (action.isNaamahriteScourge && toggles.naamahriteOpponentIgnoreArmour) ||
-      burningInferno3Ignore
+      burningInferno3Ignore ||
+      surgicalStrikeIgnore
   );
 
   const ignoreArmourOnCrit = Boolean(
@@ -767,6 +793,9 @@ export function buildTargetDefenseProfile(input: {
   if (action.isDesidianMatchlock && targetIsActivated) {
     weaponFlatTerms.push({ label: "Desidian Matchlock", value: 1 });
   }
+  if (action.isVomitus && toggles.useVileFerment) {
+    weaponFlatTerms.push({ label: "Vile Ferment (-2☣)", value: 1 });
+  }
   let passiveParsedSum = 0;
   for (const rawLbl of passiveInjury.flatInjuryLabels) {
     const mComma = rawLbl.match(/^(.*?)\s*,\s*([+-]\d+)\s*\)$/);
@@ -829,6 +858,15 @@ export function buildTargetDefenseProfile(input: {
     activeArmourBeforeAp < 0
       ? Math.min(Math.max(0, Math.round(apCount)), -activeArmourBeforeAp)
       : 0;
+  const ammoAddedAp = action.appliedAmmo?.addedArmourPiercing ?? 0;
+  const apSourceLabel =
+    ammoAddedAp > 0 && action.appliedAmmo
+      ? action.appliedAmmo.chipLabel
+      : undefined;
+  const apSourceAmmoId =
+    ammoAddedAp > 0 && action.appliedAmmo
+      ? action.appliedAmmo.ammoId
+      : undefined;
   const flatInjuryPresentation: FlatInjuryPresentationBreakdown = {
     ignoreArmourNormal,
     ignoreArmourOnCrit,
@@ -841,6 +879,8 @@ export function buildTargetDefenseProfile(input: {
     armourLabels: [...armourSplit.labels],
     activeArmourBeforeAp,
     effectiveApApplied,
+    ...(apSourceLabel ? { apSourceLabel } : {}),
+    ...(apSourceAmmoId ? { apSourceAmmoId } : {}),
     weaponFlatTerms,
     defenderReactionFlatMod,
     manualFlatMod: Math.round(manualFlatMod),
@@ -926,6 +966,8 @@ export function buildTargetDefenseProfile(input: {
     isGolem,
     hasToughKeyword,
     hasUnspentTough,
+    toughStatus: toughRes.status,
+    toughBlockerReason: toughRes.blockerReason,
     hasUnusedMementoMori,
     hasStandfast,
     inSoporificSmog,
@@ -1848,10 +1890,18 @@ export function evaluateAttack(
       });
     }
 
-    if (action.parsed.actionDiceMod !== 0) {
+    const ammoActionDice = action.appliedAmmo?.addedActionDiceMod ?? 0;
+    const weaponIntrinsicActionDice = action.parsed.actionDiceMod - ammoActionDice;
+    if (weaponIntrinsicActionDice !== 0) {
       actionModifiers.push({
         label: `Weapon (${action.shortLabel})`,
-        value: action.parsed.actionDiceMod,
+        value: weaponIntrinsicActionDice,
+      });
+    }
+    if (ammoActionDice !== 0 && action.appliedAmmo) {
+      actionModifiers.push({
+        label: action.appliedAmmo.chipLabel,
+        value: ammoActionDice,
       });
     }
 

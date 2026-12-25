@@ -18,7 +18,16 @@ import {
   unitHasShadowWalker, unitHasSlavemaster, unitHasUnholyTrinket, unitIgnoresDifficultTerrain,
   unitIsElite, unitIsWretched, unitStandsUpWithoutPenalty,
 } from "./activationRules";
-import { buildCombatPreviewContext, extractUnitCombatActions, type CombatAttackToggles } from "./combatRules";
+import {
+  buildCombatPreviewContext,
+  evaluateScatterRing,
+  extractUnitCombatActions,
+  getPendingCombatPostDamage,
+  getPendingCombatPreInjury,
+  getPendingCombatScatter,
+  pickOpponentOptimalScatterCandidate,
+  type CombatAttackToggles,
+} from "./combatRules";
 import { findPinningEnemyLionOfJabir } from "./factions/ironSultanatePassives";
 import { unitHasHolyDieselEngine } from "./factions/trenchPilgrimsPassives";
 import { v1_0Ruleset } from "./index";
@@ -124,6 +133,107 @@ function decidePendingReaction(state: MatchState, side: Side, ruleset: RulesetCo
   const payload = rx.payload as Record<string, unknown>;
   const target = rx.targetUnitId ? findUnit(state, rx.targetUnitId) : null;
 
+  if (rx.kind === "combat_scatter") {
+    const sc = getPendingCombatScatter(state);
+    if (sc) {
+      const ring = evaluateScatterRing({
+        state,
+        ruleset,
+        attackerSide: sc.payload.finalization.attackerSide,
+        originPoint: sc.payload.originPoint,
+        originalTargetUnitId: sc.payload.originalTargetUnitId,
+        distanceInches: sc.payload.scatterDistanceInches,
+        blastRadiusInches: sc.payload.blastRadiusInches,
+        blastIgnoresLoS: sc.payload.blastIgnoresLoS,
+      });
+      const picked = pickOpponentOptimalScatterCandidate({
+        ring,
+        state,
+        ruleset,
+        opposingSide: side,
+        isBurningInferno3Sin: sc.payload.isBurningInferno3Sin,
+      });
+      if (!picked) {
+        return {
+          packet: {
+            type: "resolve_combat_scatter",
+            side,
+            reactionId: rx.id,
+            mode: "no_legal_miss",
+          },
+          reason: `🤖 Bot scatter ${sc.payload.scatterDistanceInches}" (0 legal LoS points — Miss)`,
+        };
+      }
+      return {
+        packet: {
+          type: "resolve_combat_scatter",
+          side,
+          reactionId: rx.id,
+          mode: "point",
+          angleDeg: picked.angleDeg,
+        },
+        reason: `🤖 Bot scatter ${sc.payload.scatterDistanceInches}" to (${picked.point.x.toFixed(
+          1
+        )}", ${picked.point.y.toFixed(1)}") — ${picked.hits.length} hit(s)`,
+      };
+    }
+  }
+  if (rx.kind === "combat_pre_injury") {
+    const pi = getPendingCombatPreInjury(state);
+    return {
+      packet: {
+        type: "resolve_combat_pre_injury",
+        side,
+        reactionId: rx.id,
+        ...(pi
+          ? {
+              useBloodMagic: pi.payload.botAutoPlan.useBloodMagic,
+              bowOfLetheMode: pi.payload.botAutoPlan.bowOfLetheMode,
+              useSurgicalStrike: pi.payload.botAutoPlan.useSurgicalStrike,
+              useVileFerment: pi.payload.botAutoPlan.useVileFerment,
+              perTargetModifiers: pi.payload.botAutoPlan.perTargetModifiers,
+            }
+          : {}),
+      },
+      reason: "🤖 Bot pre-Injury resolution",
+    };
+  }
+  if (rx.kind === "combat_post_damage") {
+    const pd = getPendingCombatPostDamage(state);
+    const firstAlly = pd?.payload.knightlyCodeWoundedAllies?.[0];
+    return {
+      packet: {
+        type: "resolve_combat_post_damage",
+        side,
+        reactionId: rx.id,
+        ...(pd?.payload.parasiteHostEligible
+          ? {
+              parasiteHostChoice: pd.payload.parasiteCanRemoveInfection
+                ? "remove_infection"
+                : pd.payload.parasiteCanRemoveBlood
+                ? "remove_blood"
+                : "keep",
+            }
+          : {}),
+        ...(pd?.payload.visceraSelfSacrificeEligible
+          ? { visceraSelfSacrificeCount: Math.min(pd.payload.visceraMaxPump, 1) }
+          : {}),
+        ...(pd?.payload.blessedMillstoneEligible
+          ? { blessedMillstoneChoice: "drop" }
+          : {}),
+        ...(pd?.payload.knightlyCodeEligible
+          ? {
+              knightlyCodeChoice: pd.payload.knightlyCodeCanGainSelfBlessing
+                ? { kind: "blessing" }
+                : firstAlly
+                ? { kind: "heal_blood", targetUnitId: firstAlly.unitId }
+                : { kind: "skip" },
+            }
+          : {}),
+      },
+      reason: "🤖 Bot post-damage resolution",
+    };
+  }
   if (rx.kind === "retreat_free_strike") {
     return {
       packet: { type: "resolve_retreat_free_strike", side, reactionId: rx.id },
@@ -132,6 +242,52 @@ function decidePendingReaction(state: MatchState, side: Side, ruleset: RulesetCo
   }
   if (rx.kind === "special_action_choice") {
     const actionId = String(payload.actionId ?? "");
+    const rawD3 = payload.d3Allocator as
+      | {
+          defaultStandUp?: boolean;
+          defaultRemoveBlood?: number;
+          defaultRemoveInfection?: number;
+        }
+      | undefined;
+    if (
+      (actionId === "arise_and_be_healed" || actionId === "ilm_al_mizan") &&
+      rawD3
+    ) {
+      return {
+        packet: {
+          type: "resolve_special_choice",
+          side,
+          reactionId: rx.id,
+          choice: "d3_allocate",
+          standUp: Boolean(rawD3.defaultStandUp),
+          removeBlood: Math.max(0, Math.round(rawD3.defaultRemoveBlood ?? 0)),
+          removeInfection: Math.max(
+            0,
+            Math.round(rawD3.defaultRemoveInfection ?? 0)
+          ),
+        },
+        reason: `${actionId === "ilm_al_mizan" ? "'Ilm al-Mīzān" : "Arise and be Healed!"}: apply optimal D3 heal`,
+      };
+    }
+    if (actionId === "school_of_medicine") {
+      const opts = Array.isArray(payload.options)
+        ? (payload.options as Array<{ choiceId: string }>)
+        : [];
+      const pick =
+        opts.find((o) => o.choiceId === "stand_up")?.choiceId ??
+        opts.find((o) => o.choiceId === "remove_infection")?.choiceId ??
+        opts[0]?.choiceId ??
+        "remove_blood_2";
+      return {
+        packet: {
+          type: "resolve_special_choice",
+          side,
+          reactionId: rx.id,
+          choice: pick as "stand_up" | "remove_infection" | "remove_blood_2",
+        },
+        reason: `School of Medicine: ${pick}`,
+      };
+    }
     if (actionId === "gift_of_the_sacrament") {
       const curInf = target?.uState.markers.infection ?? 0;
       const curBlood = target?.uState.markers.blood ?? 0;

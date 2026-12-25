@@ -94,18 +94,28 @@ import {
   executeRetreatFreeStrikes,
   extractUnitCombatActions,
   getLockedTenderiserMaulState,
+  getPendingCombatPostDamage,
+  getPendingCombatPreInjury,
+  getPendingCombatScatter,
   getPendingRetreatFreeStrike,
   planDefaultSinDeductions,
   resolveDefenderArmourSplit,
+  resolveMultiStepCombatPostDamage,
+  resolveMultiStepCombatPreInjury,
+  resolveMultiStepCombatScatter,
+  resolveSideController,
   resolveSingleRetreatFreeStrike,
+  startMultiStepCombatSubAttack,
   unitHasStandfastArmour,
   type CombatAttackToggles,
   type ExecutedCombatSubAttackPlan,
+  type KnightlyCodePostDamageChoice,
   type PendingRetreatFreeStrikePayload,
   type PerTargetInjuryDecision,
   type PerTargetInjuryModifiers,
   type UnitCombatStateDelta,
 } from "./combatRules";
+import { formatDiceRollBreakdown } from "./diceToastFormat";
 import { v1_0Ruleset } from "./index";
 import {
   evaluateLeftHandPathAvailability,
@@ -121,12 +131,17 @@ import {
   findEngagedAnqaBirdBearer,
   findOpposingBannerOfDesertWindBearer,
   findPinningEnemyLionOfJabir,
+  isIronSultanateSpecialActionId,
+  unitHasAlInbiqKit,
+  unitHasSchoolOfMedicine,
+  type IronSultanateSpecialActionId,
 } from "./factions/ironSultanatePassives";
 import {
   evaluateNewAntiochSpecialActionRollBonus,
   findLiveFriendlyTabotBearers,
   unitCarriesHolySmoke,
   unitCarriesHolyWaterOfLalibela,
+  unitHasActiveHolyWaterOfLalibela,
   unitHasAriseAndBeHealedAction,
   unitHasAwaySerpentsAction,
   unitHasBlessedPsalmAction,
@@ -208,6 +223,7 @@ import {
 import {
   getPendingSpecialChoice,
   getSpecialActionDisplayName,
+  type PendingD3HealAllocator,
   type SpecialChoiceOptionId,
 } from "./specialActions";
 import {
@@ -244,6 +260,8 @@ export interface MatchAttackPacketToggles {
   useCharmOfAcedia?: boolean;
   useTaediumRisky?: boolean;
   useBloodMagic?: boolean;
+  useSurgicalStrike?: boolean;
+  useVileFerment?: boolean;
   useExcruciate?: boolean;
   usePuntGunOvercharge?: boolean;
   useAutocannonFullAuto?: boolean;
@@ -361,6 +379,37 @@ export type MatchActionPacket =
       scatterAngleDeg?: number;
       tormentorPullInches?: number;
       interactiveScatter?: boolean;
+      multiStep?: boolean;
+      manualActionDice?: number[];
+      manualInjuryDice?: number[];
+    }
+  | {
+      type: "resolve_combat_scatter";
+      side: Side;
+      reactionId?: string;
+      mode: "point" | "auto_pick" | "no_legal_miss";
+      angleDeg?: number;
+    }
+  | {
+      type: "resolve_combat_pre_injury";
+      side: Side;
+      reactionId?: string;
+      useBloodMagic?: boolean;
+      bloodMagicSinDeductions?: { unitId: string; amount: number }[];
+      bowOfLetheMode?: "injury_dice" | "ignore_armour";
+      useSurgicalStrike?: boolean;
+      useVileFerment?: boolean;
+      perTargetModifiers?: Record<string, PerTargetInjuryModifiers>;
+      manualInjuryDice?: number[];
+    }
+  | {
+      type: "resolve_combat_post_damage";
+      side: Side;
+      reactionId?: string;
+      parasiteHostChoice?: "remove_blood" | "remove_infection" | "keep";
+      visceraSelfSacrificeCount?: number;
+      knightlyCodeChoice?: KnightlyCodePostDamageChoice;
+      blessedMillstoneChoice?: "drop" | "keep";
     }
   | {
       type: "resolve_reaction";
@@ -384,11 +433,18 @@ export type MatchActionPacket =
         | NewAntiochSpecialActionId
         | HereticSpecialActionId
         | PilgrimSpecialActionId
-        | MercenariesSpecialActionId;
+        | MercenariesSpecialActionId
+        | IronSultanateSpecialActionId;
       targetUnitId?: string | null;
       treatMode?: "remove_blood" | "stand_up";
-      sacramentMode?: "blood" | "infection";
+      sacramentMode?: "blood" | "infection" | "keep";
+      schoolOfMedicineMode?: "remove_blood_2" | "remove_infection" | "stand_up";
       ammoSacramentMode?: AmmoSacramentKind;
+      d3Allocation?: {
+        standUp?: boolean;
+        removeBlood?: number;
+        removeInfection?: number;
+      };
       attackerBlessingSpent?: number;
       attackerBloodSpentByOpponent?: number;
       attackerInfectionSpentByOpponent?: number;
@@ -403,6 +459,9 @@ export type MatchActionPacket =
       side: Side;
       reactionId?: string;
       choice: SpecialChoiceOptionId;
+      standUp?: boolean;
+      removeBlood?: number;
+      removeInfection?: number;
     }
   | {
       type: "resolve_retreat_free_strike";
@@ -1266,6 +1325,9 @@ export function applyMatchAction(
       cleanPacket.type === "break_vessel" ||
       cleanPacket.type === "resolve_retreat_free_strike" ||
       cleanPacket.type === "cancel_retreat_free_strike" ||
+      cleanPacket.type === "resolve_combat_scatter" ||
+      cleanPacket.type === "resolve_combat_pre_injury" ||
+      cleanPacket.type === "resolve_combat_post_damage" ||
       (cleanPacket.type === "move_unit" &&
         cleanPacket.mode === "retreat" &&
         Boolean(cleanPacket.awaitFreeStrikes))) &&
@@ -1273,7 +1335,10 @@ export function applyMatchAction(
       (state.activeActivation &&
         ("unitId" in cleanPacket ? state.activeActivation.unitId === cleanPacket.unitId : true)) ||
         state.pendingReaction?.kind === "retreat_free_strike" ||
-        state.pendingReaction?.kind === "special_action_choice"
+        state.pendingReaction?.kind === "special_action_choice" ||
+        state.pendingReaction?.kind === "combat_scatter" ||
+        state.pendingReaction?.kind === "combat_pre_injury" ||
+        state.pendingReaction?.kind === "combat_post_damage"
     );
   const expectedSide = rawExpectedSide ?? (isSandboxActiveSpecialAction ? cleanPacket.side : null);
   if (!expectedSide) return { ok: false, state, awaitingSide: null, reason: "Match is complete or in Blank Sandbox." };
@@ -1288,12 +1353,28 @@ export function applyMatchAction(
     (cleanPacket.type === "cancel_retreat_free_strike" ||
       (cleanPacket.type === "resolve_retreat_free_strike" &&
         (Boolean(state.matchConfig?.provingGround) || !state.scenarioState)));
-  if (!isProvingGroundFreeStart && !isRetreatFsSideExempt && cleanPacket.side !== expectedSide) {
+  const isCombatMultiStepSideExempt =
+    (Boolean(state.matchConfig?.provingGround) || !state.scenarioState) &&
+    ((state.pendingReaction?.kind === "combat_scatter" &&
+      cleanPacket.type === "resolve_combat_scatter") ||
+      (state.pendingReaction?.kind === "combat_pre_injury" &&
+        cleanPacket.type === "resolve_combat_pre_injury") ||
+      (state.pendingReaction?.kind === "combat_post_damage" &&
+        cleanPacket.type === "resolve_combat_post_damage"));
+  if (
+    !isProvingGroundFreeStart &&
+    !isRetreatFsSideExempt &&
+    !isCombatMultiStepSideExempt &&
+    cleanPacket.side !== expectedSide
+  ) {
     return { ok: false, state, awaitingSide: expectedSide, reason: `Wrong side for "${cleanPacket.type}": awaiting "${expectedSide}", got "${cleanPacket.side}".` };
   }
   if (state.pendingReaction) {
     const isSpecialChoice = state.pendingReaction.kind === "special_action_choice";
     const isRetreatFs = state.pendingReaction.kind === "retreat_free_strike";
+    const isCombatScatter = state.pendingReaction.kind === "combat_scatter";
+    const isCombatPreInjury = state.pendingReaction.kind === "combat_pre_injury";
+    const isCombatPostDamage = state.pendingReaction.kind === "combat_post_damage";
     if (isSpecialChoice) {
       if (cleanPacket.type !== "resolve_special_choice") {
         return {
@@ -1313,6 +1394,33 @@ export function applyMatchAction(
           state,
           awaitingSide: expectedSide,
           reason: `Pending Retreat Free Strike must be resolved or cancelled first.`,
+        };
+      }
+    } else if (isCombatScatter) {
+      if (cleanPacket.type !== "resolve_combat_scatter") {
+        return {
+          ok: false,
+          state,
+          awaitingSide: expectedSide,
+          reason: `Pending SCATTER placement must be resolved first.`,
+        };
+      }
+    } else if (isCombatPreInjury) {
+      if (cleanPacket.type !== "resolve_combat_pre_injury") {
+        return {
+          ok: false,
+          state,
+          awaitingSide: expectedSide,
+          reason: `Pending Pre-Injury roll choice must be resolved first.`,
+        };
+      }
+    } else if (isCombatPostDamage) {
+      if (cleanPacket.type !== "resolve_combat_post_damage") {
+        return {
+          ok: false,
+          state,
+          awaitingSide: expectedSide,
+          reason: `Pending Post-Damage choice must be resolved first.`,
         };
       }
     } else if (cleanPacket.type !== "resolve_reaction") {
@@ -1335,6 +1443,9 @@ export function applyMatchAction(
     cleanPacket.type === "swap_dz_sides" ||
     cleanPacket.type === "resolve_dz_choice" ||
     cleanPacket.type === "declare_attack" ||
+    cleanPacket.type === "resolve_combat_scatter" ||
+    cleanPacket.type === "resolve_combat_pre_injury" ||
+    cleanPacket.type === "resolve_combat_post_damage" ||
     cleanPacket.type === "resolve_reaction";
   const draft = cloneMatchStateForAction(state, mutatesTerrain, mutatesRosters);
   const hooks = descriptor.buildLifecycleHooks();
@@ -1480,8 +1591,14 @@ export function applyMatchAction(
     }
 
     case "resolve_morale_check": {
+      const prevTopId = draft.rollLog[0]?.id ?? null;
       const res = resolveSideMoraleCheck(draft, ruleset, descriptor, { side: cleanPacket.targetSide, mode: cleanPacket.mode });
-      return res.ok ? succeed(`Morale (${cleanPacket.targetSide}): ${res.fled ? "FLED" : res.passed ? "PASSED" : "SHAKEN"}.`) : fail(res.reason);
+      const newTop = draft.rollLog[0];
+      const moraleFace =
+        newTop && newTop.id !== prevTopId && newTop.allDice.length > 0
+          ? ` (${formatDiceRollBreakdown({ allDice: newTop.allDice, netDiceDiff: newTop.diceMod, total: newTop.total, mode: "action" })})`
+          : "";
+      return res.ok ? succeed(`Morale (${cleanPacket.targetSide}): ${res.fled ? "FLED" : res.passed ? "PASSED" : "SHAKEN"}${moraleFace}.`) : fail(res.reason);
     }
 
     case "score_turn_objectives": {
@@ -1709,6 +1826,7 @@ export function applyMatchAction(
       }
       act.dashAttempted = true;
       let passed = false;
+      let dashFace = "";
       if (act.charmOfAcediaPending) {
         act.charmOfAcediaPending = false;
         passed = true;
@@ -1719,23 +1837,30 @@ export function applyMatchAction(
         });
         draft.rollLog = [entry, ...draft.rollLog].slice(0, 30);
         passed = entry.outcome !== "FAIL";
+        dashFace = formatDiceRollBreakdown({
+          allDice: entry.allDice,
+          netDiceDiff: entry.diceMod,
+          total: entry.total,
+          mode: "action",
+        });
       }
+      const dashFaceTag = dashFace ? ` (${dashFace})` : "";
       if (passed) {
         act.dashPassed = true;
         act.activeDragMode = "dash";
         act.dashStartPose = { x: roundCoord(u.x), y: roundCoord(u.y), rot: roundCoord(normalizeDegrees(u.rot)) };
-        return succeed(`[${p.code}] passed Dash (${act.dashAllowanceInches}").`);
+        return succeed(`[${p.code}] passed Dash${dashFaceTag} — up to ${act.dashAllowanceInches}".`);
       }
       if (unitHasSupremePontiffsCrucifix(p, ruleset.catalog)) {
-        return succeed(`[${p.code}] failed Risky Dash, but Supreme Pontiff's Crucifix keeps Activation open.`);
+        return succeed(`[${p.code}] failed Risky Dash${dashFaceTag}, but Supreme Pontiff's Crucifix keeps Activation open.`);
       }
       if (cleanPacket.useUnholyTrinketOnFail && unitHasUnholyTrinket(p, u, ruleset.catalog)) {
         u.flags.push("unholy_trinket_spent");
-        return succeed(`[${p.code}] failed Dash but spent Unholy Trinket.`);
+        return succeed(`[${p.code}] failed Dash${dashFaceTag} but spent Unholy Trinket.`);
       }
       act.dashFailedEndPending = true;
       finishActiveActivation(draft, ruleset, descriptor, p.side);
-      return succeed(`[${p.code}] failed Risky Dash — Activation ended.`);
+      return succeed(`[${p.code}] failed Risky Dash${dashFaceTag} — Activation ended.`);
     }
 
     case "declare_charge": {
@@ -2477,6 +2602,107 @@ export function applyMatchAction(
         return succeed(`[${attackerProf.code}] attacked Field Shrine (${shRes.hit ? "DESTROYED" : "MISS"}).`);
       }
 
+      const botAttackingHuman =
+        Boolean(draft.matchConfig?.controllers) &&
+        resolveSideController(draft, attackerProf.side) === "bot" &&
+        resolveSideController(draft, oppositeSide(attackerProf.side)) === "human";
+      if (cleanPacket.multiStep === true || botAttackingHuman) {
+        const subTotal =
+          action.canExcruciate && cleanPacket.toggles?.useExcruciate
+            ? 2
+            : action.canAutocannonFullAuto &&
+              cleanPacket.toggles?.useAutocannonFullAuto
+            ? 5
+            : action.subAttackCount;
+        const atkIsBot =
+          resolveSideController(draft, attackerProf.side) === "bot";
+        const maxSwingsThisCall = atkIsBot ? subTotal : 1;
+        let curDraft = draft;
+        let lastToast = `[${attackerProf.code}] used ${action.shortLabel}`;
+        for (let subIdx = 1; subIdx <= maxSwingsThisCall; subIdx++) {
+          if (subIdx > 1 && cleanPacket.targetUnitId) {
+            const tu = curDraft.units[cleanPacket.targetUnitId];
+            if (!tu || isUnitNonBlocking(tu, ruleset.statusFlags)) break;
+          }
+          const msRes = startMultiStepCombatSubAttack({
+            state: curDraft,
+            ruleset,
+            attackerId: attackerProf.id,
+            action,
+            targetUnitId: cleanPacket.targetUnitId,
+            extraTargetUnitIds: cleanPacket.extraTargetUnitIds,
+            targetPoint: cleanPacket.targetPoint,
+            toggles: cleanPacket.toggles as CombatAttackToggles | undefined,
+            perTargetModifiers:
+              cleanPacket.perTargetModifiers ??
+              cleanPacket.toggles?.perTargetModifiers,
+            sinDeductionsOverride: cleanPacket.sinDeductionsOverride,
+            bloodMagicSinDeductions: cleanPacket.bloodMagicSinDeductions,
+            manualActionDice: cleanPacket.manualActionDice,
+            manualInjuryDice: cleanPacket.manualInjuryDice,
+            useUnholyTrinketOnFail: cleanPacket.toggles?.useUnholyTrinketOnFail,
+            subAttackIndex: subIdx,
+            subAttackTotal: subTotal,
+            rng: nextDeterministicMatchRng(
+              curDraft,
+              `ms_atk_${attackerProf.id}_s${subIdx}`
+            ),
+          });
+          if (!msRes.ok) {
+            return fail(msRes.reason ?? "Illegal attack.");
+          }
+          curDraft = msRes.state;
+          lastToast = msRes.toastMessage;
+          if (msRes.committedLogEntry) {
+            hooks.onCombatSubAttackCommitted?.({
+              draft: curDraft,
+              before: state,
+              ruleset,
+              attackerId: attackerProf.id,
+              actionMode: action.actionMode,
+              isMeleeAttack: action.isMeleeAttack,
+              isTrueAttack:
+                action.actionMode === "shoot" ||
+                action.actionMode === "fight" ||
+                action.actionMode === "free_strike" ||
+                (action.actionMode === "spell" &&
+                  !action.isRainingBlood &&
+                  !action.isDispassionateGaze &&
+                  !action.isCharmOfAcedia),
+              unitDeltas: msRes.committedPlan?.unitDeltas ?? [],
+              combatLogEntry: msRes.committedLogEntry,
+            });
+          }
+          if (
+            msRes.stage !== "done" ||
+            !msRes.nextSubAttackRecommended ||
+            !curDraft.activeActivation ||
+            curDraft.scenarioState?.phase === "game_over"
+          ) {
+            break;
+          }
+        }
+        if (
+          curDraft.scenarioState?.phase === "activation" &&
+          !curDraft.activeActivation &&
+          !curDraft.pendingReaction &&
+          !hasUnactivatedUnitsForSide(curDraft, ruleset, "south") &&
+          !hasUnactivatedUnitsForSide(curDraft, ruleset, "north")
+        ) {
+          beginMoralePhase(curDraft, ruleset, descriptor);
+        }
+        curDraft.actionLog = [
+          ...(state.actionLog ?? []),
+          cleanPacket as SerializedMatchAction,
+        ];
+        return {
+          ok: true,
+          state: curDraft,
+          awaitingSide: getAwaitingSide(curDraft, ruleset),
+          summary: lastToast,
+        };
+      }
+
       if (action.isBowOfLethe && !cleanPacket.toggles?.bowOfLetheMode) {
         draft.pendingReaction = {
           id: makeReactionId(draft, "bow_of_lethe_mode"), kind: "bow_of_lethe_mode", awaitingSide: attackerProf.side,
@@ -2993,6 +3219,47 @@ export function applyMatchAction(
         if (los.status === "BLOCKED") {
           return fail("Ammunition Sacrament target is not in Line of Sight.");
         }
+      } else if (actionId === "ilm_al_mizan") {
+        if (!unitHasAlInbiqKit(p, ruleset.catalog)) {
+          return fail("Unit does not carry an Al-inbīq Kit for 'Ilm al-Mīzān ACTION.");
+        }
+        if (!act.refereeOverride && getEngagedOpposingUnits(draft, ruleset, p.id).length > 0) {
+          return fail('Cannot use \'Ilm al-Mīzān while engaged within 1" of an enemy.');
+        }
+        if (!targetP || !targetU || targetP.side !== p.side || targetP.id === p.id || isUnitNonBlocking(targetU, ruleset.statusFlags)) {
+          return fail('\'Ilm al-Mīzān requires a friendly ARTIFICIAL model within 6" and Line of Sight.');
+        }
+        const tFidArt = resolveUnitEffectiveFactionId(draft, ruleset.catalog, targetP);
+        const tKwsArt = resolveEffectiveUnitKeywords(draft, ruleset.catalog, tFidArt, targetP);
+        if (!tKwsArt.has("ARTIFICIAL")) {
+          return fail("'Ilm al-Mīzān target must have the ARTIFICIAL Keyword.");
+        }
+        if (measureGap(p, u, targetP, targetU) > 6.0 + 1e-4) {
+          return fail('\'Ilm al-Mīzān target must be within 6".');
+        }
+        const los = computeLoS25D({
+          observerProfile: p,
+          observerState: u,
+          targetProfile: targetP,
+          targetState: targetU,
+          terrain: draft.terrain,
+          statusFlags: ruleset.statusFlags,
+          infiniteHeightTags: ruleset.los?.infiniteHeightTags,
+          unitOccluders: collectMatchStateUnitLoSOccluders(draft, ruleset.statusFlags, [p.id]),
+        });
+        if (los.status === "BLOCKED") {
+          return fail("'Ilm al-Mīzān target is not in Line of Sight.");
+        }
+      } else if (actionId === "school_of_medicine") {
+        if (!unitHasSchoolOfMedicine(p, ruleset.catalog)) {
+          return fail("Unit does not have School of Medicine ACTION.");
+        }
+        if (!targetP || !targetU || targetP.side !== p.side || isUnitNonBlocking(targetU, ruleset.statusFlags)) {
+          return fail('School of Medicine requires self or a live friendly model within 1".');
+        }
+        if (measureGap(p, u, targetP, targetU) > 1.0 + 1e-4) {
+          return fail('School of Medicine target must be within 1".');
+        }
       }
 
       const isPilgrimSpecialAction = (
@@ -3016,19 +3283,50 @@ export function applyMatchAction(
               profile: p,
             })
           : null;
+      const hasHolyWaterSpecialBonus = unitHasActiveHolyWaterOfLalibela(
+        p,
+        u,
+        ruleset.catalog
+      );
       const bonus = isHereticSpecialActionId(actionId)
         ? actionId === "hide" || actionId === "fade"
           ? { diceMod: 1, requiresRoll: true, isRisky: true, badges: [`${actionId === "hide" ? "Hide" : "Fade"} +1D`] }
           : actionId === "price_of_greed"
           ? { diceMod: 0, requiresRoll: true, isRisky: true, badges: ["Price of Greed (Risky)"] }
           : { diceMod: 0, requiresRoll: false, isRisky: false, badges: ["Blood Frenzy (No Roll)"] }
+        : isIronSultanateSpecialActionId(actionId)
+        ? actionId === "school_of_medicine"
+          ? {
+              diceMod: 1 + (hasHolyWaterSpecialBonus ? 1 : 0),
+              requiresRoll: true,
+              isRisky: false,
+              badges: [
+                "School of Medicine +1D",
+                ...(hasHolyWaterSpecialBonus ? ["Holy Water of Lalibela +1D"] : []),
+              ],
+            }
+          : {
+              diceMod: hasHolyWaterSpecialBonus ? 1 : 0,
+              requiresRoll: true,
+              isRisky: true,
+              badges: hasHolyWaterSpecialBonus
+                ? ["Holy Water of Lalibela +1D"]
+                : [],
+            }
         : isPilgrimSpecialAction(actionId)
         ? actionId === "enforced_orthodoxy"
           ? { diceMod: 1, requiresRoll: true, isRisky: true, badges: ["Enforced Orthodoxy +1D"] }
           : actionId === "day_of_his_wrath"
           ? { diceMod: 0, requiresRoll: true, isRisky: true, badges: ["Day of His Wrath (Risky)"] }
           : actionId === "laying_on_of_hands" || actionId === "gift_of_the_sacrament"
-          ? { diceMod: 0, requiresRoll: true, isRisky: false, badges: [] }
+          ? {
+              diceMod: hasHolyWaterSpecialBonus ? 1 : 0,
+              requiresRoll: true,
+              isRisky: false,
+              badges: hasHolyWaterSpecialBonus
+                ? ["Holy Water of Lalibela +1D"]
+                : [],
+            }
           : actionId === "grind_to_dust"
           ? { diceMod: pMetricsForSpecial?.meleeDice ?? 0, requiresRoll: true, isRisky: false, badges: [] }
           : { diceMod: 0, requiresRoll: false, isRisky: false, badges: [] }
@@ -3184,8 +3482,19 @@ export function applyMatchAction(
         draft.combatLog = [cbtEntry, ...(draft.combatLog ?? [])].slice(0, 40);
       };
 
+      const rollFaceBreakdown =
+        actionRollEntry && actionRollEntry.allDice.length > 0
+          ? formatDiceRollBreakdown({
+              allDice: actionRollEntry.allDice,
+              netDiceDiff: actionRollEntry.diceMod,
+              total: actionRollEntry.total,
+              mode: "action",
+            })
+          : "";
+      const rollFaceTag = rollFaceBreakdown ? ` (${rollFaceBreakdown})` : "";
+
       if (!passed) {
-        const rollTotalStr = actionRollEntry ? `${actionRollEntry.total} on 2D6` : "2D6";
+        const rollTotalStr = rollFaceBreakdown || (actionRollEntry ? `${actionRollEntry.total} on 2D6` : "2D6");
         if (!effectiveSpecialIsRisky) {
           pushSpecialCombatLog();
           return succeed(`[${p.code}] missed ${actionLabel} (${rollTotalStr} — Activation continues)`);
@@ -3204,6 +3513,7 @@ export function applyMatchAction(
         return succeed(`[${p.code}] failed Risky ${actionLabel} (${rollTotalStr} — Activation ends)`);
       }
 
+      const actorController = resolveSideController(draft, p.side);
       const awardTabotBlessings = () => {
         for (const bearer of findLiveFriendlyTabotBearers(draft, ruleset, p.side)) {
           adjustMarker(draft, ruleset, bearer.id, "blessing", 1);
@@ -3215,21 +3525,21 @@ export function applyMatchAction(
           act.appliedTriggers.push("sniper_aim_active");
         }
         pushSpecialCombatLog();
-        return succeed(`[${p.code}] succeeded Aim ACTION (+2D Ranged for rest of Activation).`);
+        return succeed(`[${p.code}] succeeded Aim ACTION${rollFaceTag} (+2D Ranged for rest of Activation).`);
       }
 
       if (actionId === "god_is_with_us" && targetP) {
         adjustMarker(draft, ruleset, targetP.id, "blessing", 1);
         hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
         pushSpecialCombatLog();
-        return succeed(`[${p.code}] God is With Us! (+1 BLESSING MARKER on [${targetP.code}]).`);
+        return succeed(`[${p.code}] God is With Us!${rollFaceTag} (+1 BLESSING MARKER on [${targetP.code}]).`);
       }
 
       if (actionId === "fortify") {
         if (!u.flags.includes("fortified")) u.flags.push("fortified");
         hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
         pushSpecialCombatLog();
-        return succeed(`[${p.code}] succeeded Fortify ACTION (COVER until moving).`);
+        return succeed(`[${p.code}] succeeded Fortify ACTION${rollFaceTag} (COVER until moving).`);
       }
 
       if (actionId === "treat" && targetP && targetU) {
@@ -3246,8 +3556,8 @@ export function applyMatchAction(
           !findPinningEnemyLionOfJabir(draft, ruleset, targetP.id) &&
           !findOpposingStandardOfMammonBearer(draft, ruleset, targetP, targetU);
 
-        // Post-roll choice when BOTH options are valid on target and caller did not pre-specify treatMode
-        if (!cleanPacket.treatMode && canRemoveBlood && canStandUp) {
+        // Strict v1.1 2-branch Medi-kit: pause ONLY for human controller when BOTH options apply
+        if (actorController === "human" && !cleanPacket.treatMode && canRemoveBlood && canStandUp) {
           draft.pendingReaction = {
             id: makeReactionId(draft, "special_action_choice"),
             kind: "special_action_choice",
@@ -3259,15 +3569,16 @@ export function applyMatchAction(
               targetUnitId: targetP.id,
               outcome: actionOutcome,
               removeAmount: 1,
+              ...(rollFaceBreakdown ? { rollBreakdown: rollFaceBreakdown } : {}),
               options: [
-                { choiceId: "remove_blood", label: "Remove 1 Blood" },
+                { choiceId: "remove_blood", label: "−1 🩸 Blood" },
                 { choiceId: "stand_up", label: "Stand Up" },
               ],
             },
           };
           pushSpecialCombatLog();
           return succeed(
-            `[${p.code}] Treat ACTION (${actionOutcome}) — choose Remove 1 Blood or Stand Up for [${targetP.code}].`
+            `[${p.code}] Treat ACTION${rollFaceTag} — choose Remove 1 Blood or Stand Up for [${targetP.code}].`
           );
         }
 
@@ -3277,7 +3588,7 @@ export function applyMatchAction(
           targetU.flags = targetU.flags.filter((f) => f !== "down");
           hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
           pushSpecialCombatLog();
-          return succeed(`[${p.code}] Treat ACTION stood up [${targetP.code}].`);
+          return succeed(`[${p.code}] Treat ACTION${rollFaceTag} stood up [${targetP.code}].`);
         }
         const removed = canRemoveBlood ? 1 : 0;
         if (removed > 0) {
@@ -3288,8 +3599,106 @@ export function applyMatchAction(
         pushSpecialCombatLog();
         return succeed(
           removed > 0
-            ? `[${p.code}] Treat ACTION removed 1 BLOOD MARKER from [${targetP.code}].`
-            : `[${p.code}] Treat ACTION succeeded (0 Blood removed from [${targetP.code}]).`
+            ? `[${p.code}] Treat ACTION${rollFaceTag} removed 1 BLOOD MARKER from [${targetP.code}].`
+            : `[${p.code}] Treat ACTION${rollFaceTag} succeeded (0 Blood removed from [${targetP.code}]).`
+        );
+      }
+
+      if (actionId === "school_of_medicine" && targetP && targetU) {
+        const tFid = resolveUnitEffectiveFactionId(draft, ruleset.catalog, targetP);
+        const tKws = resolveEffectiveUnitKeywords(draft, ruleset.catalog, tFid, targetP);
+        const bloodBlocked =
+          Boolean(findOpposingDisturbingPresenceWarlock(draft, ruleset, targetP.id)) ||
+          tKws.has("GOLEM");
+        const curBlood = targetU.markers.blood ?? 0;
+        const curInf = targetU.markers.infection ?? 0;
+        const removableBlood = bloodBlocked ? 0 : curBlood;
+        const canRemoveBlood = removableBlood >= 1;
+        const canRemoveInf = curInf >= 1;
+        const canStandUp =
+          targetU.flags.includes("down") &&
+          targetP.id !== p.id &&
+          !findPinningEnemyLionOfJabir(draft, ruleset, targetP.id) &&
+          !findOpposingStandardOfMammonBearer(draft, ruleset, targetP, targetU);
+
+        const validOptions: Array<{ choiceId: SpecialChoiceOptionId; label: string }> = [];
+        if (canRemoveBlood) {
+          const remAmt = Math.min(2, removableBlood);
+          validOptions.push({
+            choiceId: "remove_blood_2",
+            label: `Remove ${remAmt} 🩸 Blood`,
+          });
+        }
+        if (canRemoveInf) {
+          validOptions.push({
+            choiceId: "remove_infection",
+            label: "Remove 1 ☣ Infect",
+          });
+        }
+        if (canStandUp) {
+          validOptions.push({
+            choiceId: "stand_up",
+            label: "Stand Up",
+          });
+        }
+
+        if (
+          actorController === "human" &&
+          !cleanPacket.schoolOfMedicineMode &&
+          validOptions.length >= 2
+        ) {
+          draft.pendingReaction = {
+            id: makeReactionId(draft, "special_action_choice"),
+            kind: "special_action_choice",
+            awaitingSide: p.side,
+            actorUnitId: p.id,
+            targetUnitId: targetP.id,
+            payload: {
+              actionId: "school_of_medicine",
+              targetUnitId: targetP.id,
+              outcome: actionOutcome,
+              removeAmount: 2,
+              ...(rollFaceBreakdown ? { rollBreakdown: rollFaceBreakdown } : {}),
+              options: validOptions,
+            },
+          };
+          pushSpecialCombatLog();
+          return succeed(
+            `[${p.code}] School of Medicine${rollFaceTag} — choose heal/stand-up effect for [${targetP.code}].`
+          );
+        }
+
+        const chosenMode =
+          cleanPacket.schoolOfMedicineMode ??
+          (canStandUp
+            ? "stand_up"
+            : canRemoveInf
+            ? "remove_infection"
+            : "remove_blood_2");
+        if (chosenMode === "stand_up" && canStandUp) {
+          targetU.flags = targetU.flags.filter((f) => f !== "down");
+          hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
+          pushSpecialCombatLog();
+          return succeed(`[${p.code}] School of Medicine${rollFaceTag} stood up [${targetP.code}].`);
+        }
+        if (chosenMode === "remove_infection" && canRemoveInf) {
+          adjustMarker(draft, ruleset, targetP.id, "infection", -1);
+          awardTabotBlessings();
+          hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
+          pushSpecialCombatLog();
+          return succeed(`[${p.code}] School of Medicine${rollFaceTag} removed 1 Infection Marker from [${targetP.code}].`);
+        }
+        const remBlood = canRemoveBlood ? Math.min(2, removableBlood) : 0;
+        if (remBlood > 0) {
+          adjustMarker(draft, ruleset, targetP.id, "blood", -remBlood);
+          awardTabotBlessings();
+        }
+        hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
+        pushSpecialCombatLog();
+        return succeed(
+          remBlood > 0
+            ? `[${p.code}] School of Medicine${rollFaceTag} removed ${remBlood} Blood Marker(s) from [${targetP.code}].`
+            : `[${p.code}] School of Medicine${rollFaceTag} succeeded (0 markers removed on [${targetP.code}]).`
         );
       }
 
@@ -3301,47 +3710,119 @@ export function applyMatchAction(
         return succeed(`[${p.code}] Blessed Psalm transferred 1 BLESSING MARKER to [${targetP.code}].`);
       }
 
-      if (actionId === "arise_and_be_healed" && targetP && targetU) {
-        targetU.flags = targetU.flags.filter((f) => f !== "down");
-        if (targetP.id === p.id && act.beganActivationDown) {
-          act.downDecision = "stood_free";
-          act.stoodUpFromDown = false;
-          act.moveAllowanceInches = computeStandardMoveAllowance(p, false, false, ruleset.catalog, draft, ruleset);
-          act.dashAllowanceInches = computeDashMoveAllowance(p, ruleset, false, draft.rosters[p.side].faction, false, draft);
-        }
-        const rng = nextDeterministicMatchRng(draft, `arise_d3_${p.id}`);
+      if ((actionId === "arise_and_be_healed" || actionId === "ilm_al_mizan") && targetP && targetU) {
+        const rng = nextDeterministicMatchRng(draft, `${actionId}_d3_${p.id}`);
         const d3 =
           typeof cleanPacket.manualD3Roll === "number" && Number.isFinite(cleanPacket.manualD3Roll)
             ? Math.max(1, Math.min(3, Math.round(cleanPacket.manualD3Roll)))
             : Math.ceil(rollD6WithRng(rng) / 2);
-        const tFidArise = resolveUnitEffectiveFactionId(draft, ruleset.catalog, targetP);
-        const tKwsArise = resolveEffectiveUnitKeywords(draft, ruleset.catalog, tFidArise, targetP);
-        const bloodBlocked =
-          Boolean(findOpposingDisturbingPresenceWarlock(draft, ruleset, targetP.id)) ||
-          tKwsArise.has("GOLEM");
-        let remaining = d3;
-        let totalRemoved = 0;
-        const curInf = targetU.markers.infection ?? 0;
-        if (curInf > 0 && remaining > 0) {
-          const takeInf = Math.min(curInf, remaining);
-          adjustMarker(draft, ruleset, targetP.id, "infection", -takeInf);
-          remaining -= takeInf;
-          totalRemoved += takeInf;
+        const tFidHeal = resolveUnitEffectiveFactionId(draft, ruleset.catalog, targetP);
+        const tKwsHeal = resolveEffectiveUnitKeywords(draft, ruleset.catalog, tFidHeal, targetP);
+        const dpWarlock = findOpposingDisturbingPresenceWarlock(draft, ruleset, targetP.id);
+        const isGolemTarget = tKwsHeal.has("GOLEM");
+        const bloodBlocked = Boolean(dpWarlock) || isGolemTarget;
+        const bloodBlockedReason = isGolemTarget
+          ? "GOLEM: cannot remove Blood Markers"
+          : dpWarlock
+          ? `Disturbing Presence ([${dpWarlock.code}]): cannot remove Blood Markers`
+          : null;
+        const pinningLion = findPinningEnemyLionOfJabir(draft, ruleset, targetP.id);
+        const mammonBearer = findOpposingStandardOfMammonBearer(draft, ruleset, targetP, targetU);
+        const targetIsDown = targetU.flags.includes("down");
+        const canStandUp = targetIsDown && !pinningLion && !mammonBearer;
+        const standUpBlockedReason = pinningLion
+          ? `Pinned by [${pinningLion.code}] (cannot stand up)`
+          : mammonBearer
+          ? `Kneel Before Me ([${mammonBearer.code}]): cannot stand up`
+          : null;
+
+        const removableBlood = bloodBlocked ? 0 : Math.max(0, targetU.markers.blood ?? 0);
+        const removableInfection = Math.max(0, targetU.markers.infection ?? 0);
+
+        const defaultRemoveInfection = Math.min(removableInfection, d3);
+        const defaultRemoveBlood = Math.min(removableBlood, Math.max(0, d3 - defaultRemoveInfection));
+        const defaultStandUp = canStandUp;
+
+        const hasHumanChoice =
+          actorController === "human" &&
+          !cleanPacket.d3Allocation &&
+          ((d3 > 0 && (removableBlood > 0 || removableInfection > 0)) ||
+            (targetIsDown && canStandUp));
+
+        if (hasHumanChoice) {
+          const allocator: PendingD3HealAllocator = {
+            d3Roll: d3,
+            rollBreakdown: rollFaceBreakdown,
+            targetIsDown,
+            canStandUp,
+            standUpBlockedReason,
+            removableBlood,
+            bloodBlockedReason,
+            removableInfection,
+            defaultStandUp,
+            defaultRemoveBlood,
+            defaultRemoveInfection,
+          };
+          draft.pendingReaction = {
+            id: makeReactionId(draft, "special_action_choice"),
+            kind: "special_action_choice",
+            awaitingSide: p.side,
+            actorUnitId: p.id,
+            targetUnitId: targetP.id,
+            payload: {
+              actionId,
+              targetUnitId: targetP.id,
+              outcome: actionOutcome,
+              removeAmount: d3,
+              ...(rollFaceBreakdown ? { rollBreakdown: rollFaceBreakdown } : {}),
+              d3Allocator: allocator,
+              options: [{ choiceId: "d3_allocate", label: "Apply Heal" }],
+            },
+          };
+          pushSpecialCombatLog();
+          return succeed(
+            `[${p.code}] ${actionLabel}${rollFaceTag} — D3 = ${d3}; allocate heal & stand-up for [${targetP.code}].`
+          );
         }
-        const curBlood = targetU.markers.blood ?? 0;
-        if (!bloodBlocked && curBlood > 0 && remaining > 0) {
-          const takeBlood = Math.min(curBlood, remaining);
-          adjustMarker(draft, ruleset, targetP.id, "blood", -takeBlood);
-          remaining -= takeBlood;
-          totalRemoved += takeBlood;
+
+        const wantStand = cleanPacket.d3Allocation?.standUp ?? defaultStandUp;
+        let takeInf = Math.max(
+          0,
+          Math.min(
+            removableInfection,
+            Math.round(cleanPacket.d3Allocation?.removeInfection ?? defaultRemoveInfection)
+          )
+        );
+        let takeBlood = Math.max(
+          0,
+          Math.min(
+            removableBlood,
+            Math.round(cleanPacket.d3Allocation?.removeBlood ?? defaultRemoveBlood)
+          )
+        );
+        if (takeInf + takeBlood > d3) {
+          takeBlood = Math.max(0, d3 - takeInf);
         }
+        const didStand = Boolean(wantStand && canStandUp);
+        if (didStand) {
+          targetU.flags = targetU.flags.filter((f) => f !== "down");
+          if (targetP.id === p.id && act.beganActivationDown) {
+            act.downDecision = "stood_free";
+            act.stoodUpFromDown = false;
+            act.moveAllowanceInches = computeStandardMoveAllowance(p, false, false, ruleset.catalog, draft, ruleset);
+            act.dashAllowanceInches = computeDashMoveAllowance(p, ruleset, false, draft.rosters[p.side].faction, false, draft);
+          }
+        }
+        if (takeInf > 0) adjustMarker(draft, ruleset, targetP.id, "infection", -takeInf);
+        if (takeBlood > 0) adjustMarker(draft, ruleset, targetP.id, "blood", -takeBlood);
+        const totalRemoved = takeInf + takeBlood;
         if (totalRemoved > 0) {
           awardTabotBlessings();
         }
         hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
         pushSpecialCombatLog();
         return succeed(
-          `[${p.code}] Arise and be Healed! stood [${targetP.code}] up & removed ${totalRemoved} marker(s) (D3=${d3}).`
+          `[${p.code}] ${actionLabel}${rollFaceTag}${didStand ? ` stood [${targetP.code}] up &` : ""} removed ${totalRemoved} marker(s) (D3=${d3}).`
         );
       }
 
@@ -3350,7 +3831,7 @@ export function applyMatchAction(
         targetU.flags = targetU.flags.filter((f) => f !== "dug_in" && f !== "fortified");
         hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
         pushSpecialCombatLog();
-        return succeed(`[${p.code}] Away Serpents! knocked [${targetP.code}] Down.`);
+        return succeed(`[${p.code}] Away Serpents!${rollFaceTag} knocked [${targetP.code}] Down.`);
       }
 
       if (actionId === "hide" || actionId === "fade") {
@@ -3360,7 +3841,7 @@ export function applyMatchAction(
         hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
         pushSpecialCombatLog();
         return succeed(
-          `[${p.code}] succeeded ${actionId === "hide" ? "Hide" : "Fade"} ACTION (hidden from direct Ranged/Charge targeting).`
+          `[${p.code}] succeeded ${actionId === "hide" ? "Hide" : "Fade"} ACTION${rollFaceTag} (hidden from direct Ranged/Charge targeting).`
         );
       }
 
@@ -3492,8 +3973,11 @@ export function applyMatchAction(
             },
           ],
         });
+        const pogInjFace = injury.allDice.length > 0
+          ? ` | Inj ${formatDiceRollBreakdown({ allDice: injury.allDice, netDiceDiff: injury.totalInjuryDiceMod, poolDesc: injury.poolSummary, total: injury.total, mode: "injury" })}`
+          : "";
         return succeed(
-          `[${p.code}] Price of Greed vs [${targetP.code}]: ${injury.outcomeLabel} (+${greedDiceBonus} InjD, ${armourFlat} Armour).`
+          `[${p.code}] Price of Greed${rollFaceTag} vs [${targetP.code}]: ${injury.outcomeLabel}${pogInjFace} (+${greedDiceBonus} InjD, ${armourFlat} Armour).`
         );
       }
 
@@ -3511,8 +3995,8 @@ export function applyMatchAction(
         pushSpecialCombatLog();
         return succeed(
           bloodBlocked
-            ? `[${p.code}] Laying on of Hands blocked from removing Blood on [${targetP.code}].`
-            : `[${p.code}] Laying on of Hands (${actionOutcome}) removed ${removed} Blood from [${targetP.code}].`
+            ? `[${p.code}] Laying on of Hands${rollFaceTag} blocked from removing Blood on [${targetP.code}].`
+            : `[${p.code}] Laying on of Hands${rollFaceTag} (${actionOutcome}) removed ${removed} Blood from [${targetP.code}].`
         );
       }
 
@@ -3528,8 +4012,13 @@ export function applyMatchAction(
         const canRemoveBlood = !bloodBlocked && curBlood > 0;
         const canRemoveInfection = curInfection > 0;
 
-        // Post-roll choice when BOTH Blood and Infection exist on target and caller did not pre-specify sacramentMode
-        if (!cleanPacket.sacramentMode && canRemoveBlood && canRemoveInfection) {
+        // Post-roll choice ONLY for human controller when BOTH Blood and Infection exist on target and caller did not pre-specify sacramentMode
+        if (
+          actorController === "human" &&
+          !cleanPacket.sacramentMode &&
+          canRemoveBlood &&
+          canRemoveInfection
+        ) {
           draft.pendingReaction = {
             id: makeReactionId(draft, "special_action_choice"),
             kind: "special_action_choice",
@@ -3541,15 +4030,25 @@ export function applyMatchAction(
               targetUnitId: targetP.id,
               outcome: actionOutcome,
               removeAmount: removeAmt,
+              ...(rollFaceBreakdown ? { rollBreakdown: rollFaceBreakdown } : {}),
               options: [
-                { choiceId: "blood", label: `Remove ${removeAmt} Blood` },
-                { choiceId: "infection", label: `Remove ${removeAmt} Infection` },
+                { choiceId: "blood", label: `−${removeAmt} 🩸 Blood` },
+                { choiceId: "infection", label: `−${removeAmt} ☣ Infect` },
+                { choiceId: "keep", label: "Keep" },
               ],
             },
           };
           pushSpecialCombatLog();
           return succeed(
-            `[${p.code}] Gift of the Sacrament (${actionOutcome}) — choose Remove ${removeAmt} Blood or Remove ${removeAmt} Infection on [${targetP.code}].`
+            `[${p.code}] Gift of the Sacrament${rollFaceTag} (${actionOutcome}) — choose Remove ${removeAmt} Blood, Remove ${removeAmt} Infection, or Keep on [${targetP.code}].`
+          );
+        }
+
+        if (cleanPacket.sacramentMode === "keep") {
+          hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
+          pushSpecialCombatLog();
+          return succeed(
+            `[${p.code}] Gift of the Sacrament${rollFaceTag} (${actionOutcome}) kept markers on [${targetP.code}].`
           );
         }
 
@@ -3567,7 +4066,7 @@ export function applyMatchAction(
         hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
         pushSpecialCombatLog();
         return succeed(
-          `[${p.code}] Gift of the Sacrament (${actionOutcome}) removed ${removed} ${chosenMarker === "infection" ? "Infection" : "Blood"} from [${targetP.code}].`
+          `[${p.code}] Gift of the Sacrament${rollFaceTag} (${actionOutcome}) removed ${removed} ${chosenMarker === "infection" ? "Infection" : "Blood"} from [${targetP.code}].`
         );
       }
 
@@ -3815,8 +4314,11 @@ export function applyMatchAction(
             },
           ],
         });
+        const gdInjFace = injury.allDice.length > 0
+          ? ` | Inj ${formatDiceRollBreakdown({ allDice: injury.allDice, netDiceDiff: injury.totalInjuryDiceMod, poolDesc: injury.poolSummary, total: injury.total, mode: "injury" })}`
+          : "";
         return succeed(
-          `[${p.code}] ${isGrind ? "Grind to Dust" : "Day of His Wrath"} vs [${targetP.code}]: ${injury.outcomeLabel}.`
+          `[${p.code}] ${isGrind ? "Grind to Dust" : "Day of His Wrath"}${rollFaceTag} vs [${targetP.code}]: ${injury.outcomeLabel}${gdInjFace}.`
         );
       }
 
@@ -3955,19 +4457,25 @@ export function applyMatchAction(
             },
           ],
         });
+        const djInjFace = injury.allDice.length > 0
+          ? ` | Inj ${formatDiceRollBreakdown({ allDice: injury.allDice, netDiceDiff: injury.totalInjuryDiceMod, poolDesc: injury.poolSummary, total: injury.total, mode: "injury" })}`
+          : "";
         return succeed(
-          `[${p.code}] Divine Judgement vs [${targetP.code}]: ${injury.outcomeLabel} (+${totalBloodToPlace} Blood).`
+          `[${p.code}] Divine Judgement${rollFaceTag} vs [${targetP.code}]: ${injury.outcomeLabel}${djInjFace} (+${totalBloodToPlace} Blood).`
         );
       }
 
       if (actionId === "ammunition_sacrament" && targetP && targetU) {
-        if (cleanPacket.ammoSacramentMode) {
+        const autoMode =
+          cleanPacket.ammoSacramentMode ??
+          (actorController === "bot" ? "echo" : undefined);
+        if (autoMode) {
           targetU.flags = stripAmmoSacramentFlags(targetU.flags);
-          targetU.flags.push(AMMO_SACRAMENT_FLAGS[cleanPacket.ammoSacramentMode]);
+          targetU.flags.push(AMMO_SACRAMENT_FLAGS[autoMode]);
           hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
           pushSpecialCombatLog();
           return succeed(
-            `[${p.code}] Ammunition Sacrament granted ${getAmmoSacramentDisplayName(cleanPacket.ammoSacramentMode)} to [${targetP.code}].`
+            `[${p.code}] Ammunition Sacrament${rollFaceTag} granted ${getAmmoSacramentDisplayName(autoMode)} to [${targetP.code}].`
           );
         }
         draft.pendingReaction = {
@@ -3981,6 +4489,7 @@ export function applyMatchAction(
             targetUnitId: targetP.id,
             outcome: actionOutcome,
             removeAmount: 1,
+            ...(rollFaceBreakdown ? { rollBreakdown: rollFaceBreakdown } : {}),
             options: [
               { choiceId: "sacrament_guided", label: "Bullet of the Guided Path (Ignore Cover/Long)" },
               { choiceId: "sacrament_wrath", label: 'Cartridge of His Wrath (BLAST 2", SHRAPNEL)' },
@@ -3990,7 +4499,7 @@ export function applyMatchAction(
         };
         pushSpecialCombatLog();
         return succeed(
-          `[${p.code}] Ammunition Sacrament (${actionOutcome}) — choose a Sacrament for [${targetP.code}].`
+          `[${p.code}] Ammunition Sacrament${rollFaceTag} (${actionOutcome}) — choose a Sacrament for [${targetP.code}].`
         );
       }
 
@@ -4003,7 +4512,10 @@ export function applyMatchAction(
       if (cleanPacket.reactionId && cleanPacket.reactionId !== pending.reactionId) {
         return fail("Pending special choice ID mismatch.");
       }
-      if (!pending.options.some((o) => o.choiceId === cleanPacket.choice)) {
+      if (
+        !pending.d3Allocator &&
+        !pending.options.some((o) => o.choiceId === cleanPacket.choice)
+      ) {
         return fail(
           `Choice "${cleanPacket.choice}" is not valid for ${getSpecialActionDisplayName(pending.actionId)}.`
         );
@@ -4018,7 +4530,123 @@ export function applyMatchAction(
 
       draft.pendingReaction = null;
 
+      if (
+        (pending.actionId === "arise_and_be_healed" ||
+          pending.actionId === "ilm_al_mizan") &&
+        pending.d3Allocator
+      ) {
+        const alloc = pending.d3Allocator;
+        const reqStand =
+          typeof cleanPacket.standUp === "boolean"
+            ? cleanPacket.standUp
+            : alloc.defaultStandUp;
+        let reqBlood =
+          typeof cleanPacket.removeBlood === "number" &&
+          Number.isFinite(cleanPacket.removeBlood)
+            ? Math.max(0, Math.min(alloc.removableBlood, Math.round(cleanPacket.removeBlood)))
+            : alloc.defaultRemoveBlood;
+        let reqInf =
+          typeof cleanPacket.removeInfection === "number" &&
+          Number.isFinite(cleanPacket.removeInfection)
+            ? Math.max(0, Math.min(alloc.removableInfection, Math.round(cleanPacket.removeInfection)))
+            : alloc.defaultRemoveInfection;
+        if (reqBlood + reqInf > alloc.d3Roll) {
+          reqBlood = Math.max(0, alloc.d3Roll - reqInf);
+        }
+
+        const didStand = Boolean(reqStand && alloc.canStandUp);
+        if (didStand) {
+          targetU.flags = targetU.flags.filter((f) => f !== "down");
+          const curAct = draft.activeActivation;
+          if (
+            curAct &&
+            curAct.unitId === actorP.id &&
+            targetP.id === actorP.id &&
+            curAct.beganActivationDown
+          ) {
+            curAct.downDecision = "stood_free";
+            curAct.stoodUpFromDown = false;
+            curAct.moveAllowanceInches = computeStandardMoveAllowance(
+              actorP,
+              false,
+              false,
+              ruleset.catalog,
+              draft,
+              ruleset
+            );
+            curAct.dashAllowanceInches = computeDashMoveAllowance(
+              actorP,
+              ruleset,
+              false,
+              draft.rosters[actorP.side].faction,
+              false,
+              draft
+            );
+          }
+        }
+        if (reqInf > 0) {
+          adjustMarker(draft, ruleset, targetP.id, "infection", -reqInf);
+        }
+        if (reqBlood > 0) {
+          adjustMarker(draft, ruleset, targetP.id, "blood", -reqBlood);
+        }
+        const totalRemoved = reqInf + reqBlood;
+        if (totalRemoved > 0) {
+          for (const bearer of findLiveFriendlyTabotBearers(draft, ruleset, actorP.side)) {
+            adjustMarker(draft, ruleset, bearer.id, "blessing", 1);
+          }
+        }
+        hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
+        const actDisplay = getSpecialActionDisplayName(pending.actionId);
+        const parts: string[] = [];
+        if (didStand) parts.push("stood up");
+        if (reqBlood > 0) parts.push(`−${reqBlood} Blood`);
+        if (reqInf > 0) parts.push(`−${reqInf} Infection`);
+        return succeed(
+          `[${actorP.code}] ${actDisplay} (D3=${alloc.d3Roll}) on [${targetP.code}]: ${
+            parts.length > 0 ? parts.join(", ") : "no changes"
+          }.`
+        );
+      }
+
+      if (pending.actionId === "school_of_medicine") {
+        if (cleanPacket.choice === "stand_up") {
+          targetU.flags = targetU.flags.filter((f) => f !== "down");
+          hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
+          return succeed(`[${actorP.code}] School of Medicine stood up [${targetP.code}].`);
+        }
+        if (cleanPacket.choice === "remove_infection") {
+          const rem = (targetU.markers.infection ?? 0) > 0 ? 1 : 0;
+          if (rem > 0) {
+            adjustMarker(draft, ruleset, targetP.id, "infection", -1);
+            for (const bearer of findLiveFriendlyTabotBearers(draft, ruleset, actorP.side)) {
+              adjustMarker(draft, ruleset, bearer.id, "blessing", 1);
+            }
+          }
+          hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
+          return succeed(`[${actorP.code}] School of Medicine removed ${rem} Infection Marker from [${targetP.code}].`);
+        }
+        const beforeBlood = targetU.markers.blood ?? 0;
+        const removed = Math.min(2, beforeBlood);
+        if (removed > 0) {
+          adjustMarker(draft, ruleset, targetP.id, "blood", -removed);
+          for (const bearer of findLiveFriendlyTabotBearers(draft, ruleset, actorP.side)) {
+            adjustMarker(draft, ruleset, bearer.id, "blessing", 1);
+          }
+        }
+        hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
+        return succeed(
+          `[${actorP.code}] School of Medicine removed ${removed} Blood Marker(s) from [${targetP.code}].`
+        );
+      }
+
       if (pending.actionId === "gift_of_the_sacrament") {
+        if (cleanPacket.choice === "keep") {
+          hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
+          return succeed(
+            `[${actorP.code}] Gift of the Sacrament (${pending.outcome}) kept markers on [${targetP.code}].`
+          );
+        }
         const chosenMarker: "blood" | "infection" =
           cleanPacket.choice === "infection" ? "infection" : "blood";
         const beforeCount = targetU.markers[chosenMarker] ?? 0;
@@ -4411,6 +5039,140 @@ export function applyMatchAction(
       return succeed(
         `[${retP.code}] survived Free Strikes (${summaryParts.join(" • ")}) and completed Retreat to (${retU.x.toFixed(1)}", ${retU.y.toFixed(1)}").`
       );
+    }
+
+    case "resolve_combat_scatter": {
+      const pending = getPendingCombatScatter(draft);
+      if (!pending) return fail("No pending combat scatter reaction.");
+      const msRes = resolveMultiStepCombatScatter({
+        state: draft,
+        ruleset,
+        reactionId: cleanPacket.reactionId,
+        mode: cleanPacket.mode,
+        angleDeg: cleanPacket.angleDeg,
+        rng: nextDeterministicMatchRng(draft, `ms_scat_${pending.reactionId}`),
+      });
+      if (!msRes.ok) return fail(msRes.reason ?? "Illegal scatter resolution.");
+      const nextState = msRes.state;
+      if (msRes.committedLogEntry) {
+        hooks.onCombatSubAttackCommitted?.({
+          draft: nextState,
+          before: state,
+          ruleset,
+          attackerId: pending.payload.finalization.attackerId,
+          actionMode: pending.payload.finalization.actionMode,
+          isMeleeAttack: pending.payload.finalization.isMeleeAttack,
+          isTrueAttack: true,
+          unitDeltas: msRes.committedPlan?.unitDeltas ?? [],
+          combatLogEntry: msRes.committedLogEntry,
+        });
+      }
+      if (
+        nextState.scenarioState?.phase === "activation" &&
+        !nextState.activeActivation &&
+        !nextState.pendingReaction &&
+        !hasUnactivatedUnitsForSide(nextState, ruleset, "south") &&
+        !hasUnactivatedUnitsForSide(nextState, ruleset, "north")
+      ) {
+        beginMoralePhase(nextState, ruleset, descriptor);
+      }
+      nextState.actionLog = [
+        ...(state.actionLog ?? []),
+        cleanPacket as SerializedMatchAction,
+      ];
+      return {
+        ok: true,
+        state: nextState,
+        awaitingSide: getAwaitingSide(nextState, ruleset),
+        summary: msRes.toastMessage,
+      };
+    }
+
+    case "resolve_combat_pre_injury": {
+      const pending = getPendingCombatPreInjury(draft);
+      if (!pending) return fail("No pending pre-Injury reaction.");
+      const msRes = resolveMultiStepCombatPreInjury({
+        state: draft,
+        ruleset,
+        reactionId: cleanPacket.reactionId,
+        useBloodMagic: cleanPacket.useBloodMagic,
+        bloodMagicSinDeductions: cleanPacket.bloodMagicSinDeductions,
+        bowOfLetheMode: cleanPacket.bowOfLetheMode,
+        useSurgicalStrike: cleanPacket.useSurgicalStrike,
+        useVileFerment: cleanPacket.useVileFerment,
+        perTargetModifiers: cleanPacket.perTargetModifiers,
+        manualInjuryDice: cleanPacket.manualInjuryDice,
+        rng: nextDeterministicMatchRng(draft, `ms_preinj_${pending.reactionId}`),
+      });
+      if (!msRes.ok) return fail(msRes.reason ?? "Illegal pre-Injury resolution.");
+      const nextState = msRes.state;
+      if (msRes.committedLogEntry) {
+        hooks.onCombatSubAttackCommitted?.({
+          draft: nextState,
+          before: state,
+          ruleset,
+          attackerId: pending.payload.finalization.attackerId,
+          actionMode: pending.payload.finalization.actionMode,
+          isMeleeAttack: pending.payload.finalization.isMeleeAttack,
+          isTrueAttack: true,
+          unitDeltas: msRes.committedPlan?.unitDeltas ?? [],
+          combatLogEntry: msRes.committedLogEntry,
+        });
+      }
+      if (
+        nextState.scenarioState?.phase === "activation" &&
+        !nextState.activeActivation &&
+        !nextState.pendingReaction &&
+        !hasUnactivatedUnitsForSide(nextState, ruleset, "south") &&
+        !hasUnactivatedUnitsForSide(nextState, ruleset, "north")
+      ) {
+        beginMoralePhase(nextState, ruleset, descriptor);
+      }
+      nextState.actionLog = [
+        ...(state.actionLog ?? []),
+        cleanPacket as SerializedMatchAction,
+      ];
+      return {
+        ok: true,
+        state: nextState,
+        awaitingSide: getAwaitingSide(nextState, ruleset),
+        summary: msRes.toastMessage,
+      };
+    }
+
+    case "resolve_combat_post_damage": {
+      const pending = getPendingCombatPostDamage(draft);
+      if (!pending) return fail("No pending post-damage reaction.");
+      const msRes = resolveMultiStepCombatPostDamage({
+        state: draft,
+        ruleset,
+        reactionId: cleanPacket.reactionId,
+        parasiteHostChoice: cleanPacket.parasiteHostChoice,
+        visceraSelfSacrificeCount: cleanPacket.visceraSelfSacrificeCount,
+        knightlyCodeChoice: cleanPacket.knightlyCodeChoice,
+        blessedMillstoneChoice: cleanPacket.blessedMillstoneChoice,
+      });
+      if (!msRes.ok) return fail(msRes.reason ?? "Illegal post-damage resolution.");
+      const nextState = msRes.state;
+      if (
+        nextState.scenarioState?.phase === "activation" &&
+        !nextState.activeActivation &&
+        !nextState.pendingReaction &&
+        !hasUnactivatedUnitsForSide(nextState, ruleset, "south") &&
+        !hasUnactivatedUnitsForSide(nextState, ruleset, "north")
+      ) {
+        beginMoralePhase(nextState, ruleset, descriptor);
+      }
+      nextState.actionLog = [
+        ...(state.actionLog ?? []),
+        cleanPacket as SerializedMatchAction,
+      ];
+      return {
+        ok: true,
+        state: nextState,
+        awaitingSide: getAwaitingSide(nextState, ruleset),
+        summary: msRes.toastMessage,
+      };
     }
 
     case "end_activation": {

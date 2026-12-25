@@ -855,3 +855,103 @@
   }
 }
 
+/* ============================================================================
+ * Milestone M6H.2 — Conditional Step 1B (SCATTER), Step 2 (Pre-Injury) &
+ * Step 3 (Post-Damage) Compact Bottom Drawers (<= 1600px / 125% DPI friendly)
+ * ========================================================================== */
+.cbt-step-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 5px;
+  font-size: 11.5px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.cbt-step-badge.is-hit {
+  background: rgba(6, 78, 59, 0.55);
+  border: 1px solid rgba(52, 211, 153, 0.78);
+  color: #a7f3d0;
+}
+
+.cbt-step-badge.is-crit {
+  background: rgba(120, 53, 15, 0.58);
+  border: 1px solid rgba(251, 191, 36, 0.85);
+  color: #fef08a;
+}
+
+.cbt-step-badge.is-scatter {
+  background: rgba(154, 52, 18, 0.52);
+  border: 1px solid rgba(251, 146, 60, 0.82);
+  color: #fed7aa;
+}
+
+.cbt-step-badge.is-fumble {
+  background: rgba(127, 29, 29, 0.58);
+  border: 1px solid rgba(248, 113, 113, 0.85);
+  color: #fecaca;
+}
+
+.cbt-scatter-bar,
+.cbt-post-damage-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-height: 32px;
+}
+
+.cbt-scatter-bar .cbt-bar-actions-right,
+.cbt-post-damage-bar .cbt-bar-actions-right {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.cbt-bot-readonly-chips {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.cbt-bot-readonly-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 700;
+  background: rgba(30, 41, 59, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.42);
+  color: #cbd5e1;
+}
+
+.cbt-preinj-abilities-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding-top: 4px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+@media (max-width: 1600px) {
+  .combat-panel.is-bottom-bar .cbt-step-badge {
+    font-size: 11px;
+    padding: 2px 6px;
+  }
+
+  .cbt-scatter-bar,
+  .cbt-post-damage-bar {
+    gap: 6px;
+    min-height: 28px;
+  }
+}
+

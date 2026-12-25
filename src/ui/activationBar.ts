@@ -46,6 +46,7 @@ import {
   evaluateLeftHandPathAvailability,
   evaluateStartOfActivationHooks,
   extractUnitSpecialActions,
+  formatDiceRollBreakdown,
   findOpposingBannerOfDesertWindBearer,
   findOpposingStandardOfMammonBearer,
   findOpposingWrathfulCherubFaceBearer,
@@ -4384,6 +4385,12 @@ export class ActivationBar {
             state
           );
 
+          const dashBreakdown = formatDiceRollBreakdown({
+            allDice: entry.allDice,
+            netDiceDiff: entry.diceMod,
+            total: entry.total,
+            mode: "action",
+          });
           if (entry.outcome === "FAIL") {
             this.openPopover = null;
             this.store.updateActiveActivation({
@@ -4393,7 +4400,7 @@ export class ActivationBar {
               activeDragMode: "idle",
             });
             this.callbacks.onToast(
-              `⚠ [${profile.code}] failed Risky Dash (${entry.total} on 2D6 — Activation ends)`,
+              `⚠ [${profile.code}] failed Risky Dash (${dashBreakdown} — Activation ends)`,
               "error"
             );
           } else {
@@ -4406,7 +4413,7 @@ export class ActivationBar {
               activeDragMode: "dash",
             });
             this.callbacks.onToast(
-              `[${profile.code}] PASSED Dash (${entry.total}) — drag up to ${dashAllow.toFixed(
+              `[${profile.code}] PASSED Dash (${dashBreakdown}) — drag up to ${dashAllow.toFixed(
                 1
               )}"!`,
               "success"
@@ -5083,7 +5090,10 @@ export class ActivationBar {
     if (
       state.pendingReaction &&
       state.pendingReaction.kind !== "special_action_choice" &&
-      state.pendingReaction.kind !== "retreat_free_strike"
+      state.pendingReaction.kind !== "retreat_free_strike" &&
+      state.pendingReaction.kind !== "combat_scatter" &&
+      state.pendingReaction.kind !== "combat_pre_injury" &&
+      state.pendingReaction.kind !== "combat_post_damage"
     ) {
       const rxPrompt = describeReactionChoices(state, ruleset);
       if (rxPrompt) {

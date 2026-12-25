@@ -322,6 +322,14 @@ export function formatBotPacketHeadline(
       return "Resolve Retreat Free Strike";
     case "cancel_retreat_free_strike":
       return "Cancel Staged Retreat";
+    case "resolve_combat_scatter":
+      return packet.mode === "no_legal_miss"
+        ? "Scatter Miss (0 Legal LoS)"
+        : "Resolve Scatter Direction";
+    case "resolve_combat_pre_injury":
+      return "Resolve Pre-Injury Roll";
+    case "resolve_combat_post_damage":
+      return "Resolve Post-Damage Choice";
     case "end_activation":
       return `End Activation (${unitTag(state, packet.unitId)})`;
     case "end_turn":
@@ -344,7 +352,12 @@ function formatReactionKindTitle(kind: string): string {
     case "bow_of_lethe_mode":
       return "Fell Arrows (Bow of Lethe)";
     case "scatter_direction":
+    case "combat_scatter":
       return "Scatter Direction";
+    case "combat_pre_injury":
+      return "Pre-Injury Modifiers";
+    case "combat_post_damage":
+      return "Post-Damage Choice";
     default:
       return kind.replaceAll("_", " ");
   }
@@ -647,11 +660,22 @@ export function describeReactionChoices(
   const kind = rx.kind as
     | MatchReactionKind
     | "special_action_choice"
-    | "retreat_free_strike";
+    | "retreat_free_strike"
+    | "combat_scatter"
+    | "combat_pre_injury"
+    | "combat_post_damage";
   const payload = rx.payload as Record<string, unknown>;
   const actorLabel = unitTag(state, rx.actorUnitId);
   const targetLabel = rx.targetUnitId ? unitTag(state, rx.targetUnitId) : "";
   const side = rx.awaitingSide;
+
+  if (
+    kind === "combat_scatter" ||
+    kind === "combat_pre_injury" ||
+    kind === "combat_post_damage"
+  ) {
+    return null;
+  }
 
   if (kind === "retreat_free_strike") {
     const queue = Array.isArray(payload.strikesQueue)

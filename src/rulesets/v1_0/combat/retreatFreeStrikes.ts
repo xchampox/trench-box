@@ -16,6 +16,7 @@ import {
 import {
   evaluatePrideBurningShameOnRetreat,
 } from "../factions/courtPassives";
+import { formatDiceRollBreakdown } from "../diceToastFormat";
 import {
   evaluateBlackGrailRetreatMarkers,
   isEnemyBlockedFromFreeStrikeByUnstoppable,
@@ -591,9 +592,32 @@ export function resolveSingleRetreatFreeStrike(input: {
     draft.rollLog = [...fsPlan.rollLogEntries, ...draft.rollLog].slice(0, 30);
   }
 
-  const tgtOutcome = fsPlan.combatLogEntry.targets[0]?.outcomeLabel;
-  const outcomeSummary =
+  const tgtEntry = fsPlan.combatLogEntry.targets[0];
+  const tgtOutcome = tgtEntry?.outcomeLabel;
+  const actDiceStr = fsPlan.combatLogEntry.actionDice?.length
+    ? formatDiceRollBreakdown({
+        allDice: fsPlan.combatLogEntry.actionDice,
+        poolDesc: fsPlan.combatLogEntry.actionPoolDesc,
+        total: fsPlan.combatLogEntry.actionTotal,
+        mode: "action",
+      })
+    : "";
+  const injDiceStr = tgtEntry?.injuryDice?.length
+    ? formatDiceRollBreakdown({
+        allDice: tgtEntry.injuryDice,
+        poolDesc: tgtEntry.injuryPoolDesc,
+        total: tgtEntry.injuryTotal,
+        mode: "injury",
+      })
+    : "";
+  const diceDetail = [actDiceStr, injDiceStr ? `Inj ${injDiceStr}` : ""]
+    .filter(Boolean)
+    .join(" | ");
+  const baseOutcome =
     tgtOutcome ?? fsPlan.combatLogEntry.actionOutcome ?? "Miss";
+  const outcomeSummary = diceDetail
+    ? `${baseOutcome} (${diceDetail})`
+    : baseOutcome;
 
   const curRet = draft.units[retreatingUnitId];
   const haltedByDownOrOoa = Boolean(
@@ -606,7 +630,9 @@ export function resolveSingleRetreatFreeStrike(input: {
       ? "Out of Action"
       : "Down";
   const haltedReason = haltedByDownOrOoa
-    ? `[${ep.code}] Free Strike (${action.shortLabel}) took [${retreatingProfile.code}] ${statusWord} — Retreat halted & Activation ended.`
+    ? `[${ep.code}] Free Strike (${action.shortLabel}${
+        diceDetail ? ` • ${diceDetail}` : ""
+      }) took [${retreatingProfile.code}] ${statusWord} — Retreat halted & Activation ended.`
     : null;
 
   return {

@@ -12,6 +12,7 @@ import type { EngineStore } from "../engine/state";
 import type { RollLogEntry, Side, UnitProfile } from "../engine/types";
 import {
   evaluateSideMoraleStatus,
+  formatDiceRollBreakdown,
   unitIsPossessed,
   type SideMoraleEvaluation,
 } from "../rulesets/v1_0";
@@ -762,6 +763,19 @@ export class ActivationRibbon {
           });
           this.moraleLastRoll[side] = entry;
           this.store.recordRoll(entry);
+          const moraleFace = formatDiceRollBreakdown({
+            allDice: entry.allDice,
+            netDiceDiff: entry.diceMod,
+            total: entry.total,
+            mode: "action",
+          });
+          const passedMorale = entry.outcome !== "FAIL";
+          this.callbacks.onToast(
+            `${state.rosters[side].name} Morale Check: ${
+              passedMorale ? "PASSED" : "FAILED"
+            } (${moraleFace})`,
+            passedMorale ? "success" : "error"
+          );
         });
       });
 

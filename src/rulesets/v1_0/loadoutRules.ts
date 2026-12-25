@@ -12,6 +12,7 @@ import type {
   UnitLoadoutEntryRef,
   UnitLoadoutEquipmentRef,
   UnitProfile,
+  UnitState,
 } from "../../engine/types";
 import {
   factionInheritsFrom,
@@ -1133,6 +1134,230 @@ export function isPromotedGluttonySinEater(
  * Collects effective uppercase unit keywords (model innate + purchased unit upgrades +
  * variant recruitment promotions like Gluttony Sin Eater / Greed Goetic Warlock + non-weapon gear).
  */
+/**
+ * Official v1.1 Rulebook & Compendium 2-letter artist-credit initials that can
+ * occasionally bleed into OCR/PDF-extracted keyword labels (e.g. `LIMITED POTENTIAL MK`, `TOUGH VP`).
+ */
+export const PDF_ARTIST_INITIAL_TOKENS: ReadonlySet<string> = new Set([
+  "JB",
+  "GD",
+  "TE",
+  "MF",
+  "MK",
+  "LM",
+  "MM",
+  "VP",
+  "PW",
+  "AD",
+  "MG",
+  "MH",
+]);
+
+/**
+ * Strips stray trailing 2-letter PDF artist-initial OCR tokens from a keyword string
+ * (e.g. `"LIMITED POTENTIAL MK"` -> `"LIMITED POTENTIAL"`, `"TOUGH VP"` -> `"TOUGH"`).
+ */
+export function stripTrailingArtistInitialToken(raw: string): string {
+  const trimmed = raw.trim().replace(/\s+/g, " ");
+  if (!trimmed) return "";
+  const parts = trimmed.split(" ");
+  if (parts.length >= 2) {
+    const tail = parts[parts.length - 1];
+    if (
+      tail.length === 2 &&
+      tail === tail.toUpperCase() &&
+      PDF_ARTIST_INITIAL_TOKENS.has(tail)
+    ) {
+      return parts.slice(0, -1).join(" ").trim();
+    }
+  }
+  return trimmed;
+}
+
+/**
+ * Returns true for weapon-modifier `AMMUNITION (...)` keywords that belong strictly
+ * on their Equipment Battlekit card and must never leak into unit profile Keywords.
+ */
+export function isAmmunitionModifierKeyword(raw: string): boolean {
+  return /^AMMUNITION(?:\s*\([^)]*\))?$/i.test(raw.trim());
+}
+
+export interface UnitToughResolution {
+  status: "none" | "ready" | "spent" | "blocked";
+  sources: string[];
+  blockerReason: string | null;
+}
+
+/**
+ * Resolves a model's live `TOUGH` status across innate, upgrade, Battlekit, and
+ * match-flag sources vs. blockers (`Memento Mori`, `Body of Gold`, `GOLEM`, `ARTIFICIAL`
+ * on `Elixir of Al-Khidr`).
+ */
+export function resolveUnitToughStatus(
+  state: MatchState | null | undefined,
+  catalog: RulesetCatalog,
+  factionId: string | null,
+  profile: UnitProfile,
+  uState?: UnitState | null
+): UnitToughResolution {
+  const catModel = resolveCatalogModel(catalog, profile.modelId);
+  const baseId = resolveBaseArchetypeModelId(catalog, profile);
+  const rawModelLow = profile.modelId?.trim().toLowerCase() ?? "";
+  const resolvedState = uState ?? state?.units?.[profile.id] ?? null;
+  const flags = resolvedState?.flags ?? [];
+
+  const sources: string[] = [];
+  const pushSource = (label: string) => {
+    if (!sources.includes(label)) sources.push(label);
+  };
+
+  const hasInnateTough =
+    (catModel?.keywords ?? []).some(
+      (k) => stripTrailingArtistInitialToken(k).toUpperCase() === "TOUGH"
+    ) ||
+    (profile.keywords ?? []).some(
+      (k) => stripTrailingArtistInitialToken(k).toUpperCase() === "TOUGH"
+    ) ||
+    (profile.loadout?.keywords ?? []).some(
+      (k) => stripTrailingArtistInitialToken(k.name).toUpperCase() === "TOUGH"
+    );
+  if (hasInnateTough) pushSource("Innate");
+
+  const eqIds = new Set<string>();
+  const eqNames = new Set<string>();
+  for (const eq of profile.loadout?.equipment ?? []) {
+    eqIds.add(eq.id.trim().toLowerCase());
+    eqNames.add(normText(eq.name));
+  }
+  for (const eq of profile.equipment ?? []) {
+    eqIds.add(eq.trim().toLowerCase());
+    eqNames.add(normText(eq));
+  }
+
+  const upIds = new Set<string>();
+  const upNames = new Set<string>();
+  for (const u of profile.loadout?.upgrades ?? []) {
+    upIds.add(u.id.trim().toLowerCase());
+    upNames.add(normText(u.name));
+  }
+  for (const u of profile.purchasedUpgrades ?? []) {
+    upIds.add(u.trim().toLowerCase());
+    upNames.add(normText(u));
+  }
+
+  const hasShroud =
+    eqIds.has("eq_shroudofbalak") ||
+    eqNames.has("shroud of balak") ||
+    upIds.has("up_shroudofbalak") ||
+    upNames.has("shroud of balak");
+  if (hasShroud) pushSource("Shroud of Balak");
+
+  const hasReliquary =
+    eqIds.has("eq_saintsreliquary") ||
+    eqIds.has("eq_saintlyrelic") ||
+    eqNames.has("saint s reliquary") ||
+    eqNames.has("saints reliquary") ||
+    eqNames.has("saintly relic");
+  if (hasReliquary) pushSource("Saint's Reliquary");
+
+  const hasElixir =
+    (eqIds.has("eq_elixirofalkhidr") || eqNames.has("elixir of al khidr")) &&
+    !flags.includes("elixir_declined");
+  if (hasElixir) pushSource("Elixir of Al-Khidr");
+
+  const hasMassiveSize =
+    upIds.has("up_alchemicalformulae_massivesize") ||
+    upNames.has("massive size");
+  if (hasMassiveSize) pushSource("Massive Size");
+
+  if (flags.includes("chosen_sons_tough")) {
+    pushSource("Chosen Sons");
+  }
+
+  // Also detect any other equipment item granting TOUGH in catalog
+  for (const eqId of eqIds) {
+    const catEq = resolveCatalogEquipment(catalog, eqId);
+    if (
+      catEq &&
+      (catEq.keywords ?? []).some(
+        (k) => stripTrailingArtistInitialToken(k).toUpperCase() === "TOUGH"
+      )
+    ) {
+      pushSource(catEq.name);
+    }
+  }
+
+  if (sources.length === 0) {
+    return { status: "none", sources: [], blockerReason: null };
+  }
+
+  const hasMementoMori =
+    baseId === "md_warprophet" ||
+    rawModelLow === "md_warprophet" ||
+    rawModelLow === "md_warprophet_tenthplague" ||
+    rawModelLow === "md_lazaristprophet" ||
+    baseId === "md_lazaristprophet" ||
+    (profile.loadout?.abilities ?? []).some(
+      (a) =>
+        a.id.trim().toLowerCase() === "ab_mementomori" ||
+        normText(a.name) === "memento mori"
+    ) ||
+    (profile.abilities ?? []).some(
+      (a) =>
+        a.trim().toLowerCase() === "ab_mementomori" ||
+        normText(a) === "memento mori"
+    );
+
+  const hasBodyOfGold =
+    upIds.has("up_goetic_greed_bodyofgold") ||
+    upIds.has("up_goetic_bodyofgold") ||
+    upIds.has("up_bodyofgold") ||
+    upNames.has("body of gold") ||
+    (profile.loadout?.upgrades ?? []).some((u) =>
+      u.id.toLowerCase().includes("bodyofgold")
+    );
+
+  const effKws = resolveEffectiveUnitKeywords(state, catalog, factionId, profile);
+  const isGolem = effKws.has("GOLEM") || hasBodyOfGold;
+  const isArtificial = effKws.has("ARTIFICIAL");
+
+  if (hasMementoMori) {
+    return {
+      status: "blocked",
+      sources,
+      blockerReason: "Blocked by Memento Mori (cannot have the TOUGH Keyword).",
+    };
+  }
+  if (hasBodyOfGold) {
+    return {
+      status: "blocked",
+      sources,
+      blockerReason:
+        "Blocked by Body of Gold (GOLEM models lose TOUGH and cannot gain TOUGH).",
+    };
+  }
+  if (isGolem) {
+    return {
+      status: "blocked",
+      sources,
+      blockerReason: "Blocked by GOLEM (GOLEM models cannot have the TOUGH Keyword).",
+    };
+  }
+  if (isArtificial && sources.length === 1 && sources[0] === "Elixir of Al-Khidr") {
+    return {
+      status: "blocked",
+      sources,
+      blockerReason:
+        "Blocked: models with the ARTIFICIAL Keyword cannot use Elixir of Al-Khidr.",
+    };
+  }
+
+  if (flags.includes("tough_spent")) {
+    return { status: "spent", sources, blockerReason: null };
+  }
+  return { status: "ready", sources, blockerReason: null };
+}
+
 export function resolveEffectiveUnitKeywords(
   state: MatchState | null | undefined,
   catalog: RulesetCatalog,
@@ -1144,8 +1369,10 @@ export function resolveEffectiveUnitKeywords(
 
   const addKw = (raw: string | undefined) => {
     if (!raw) return;
-    const upper = raw.trim().toUpperCase();
+    const cleaned = stripTrailingArtistInitialToken(raw);
+    const upper = cleaned.trim().toUpperCase();
     if (!upper) return;
+    if (isAmmunitionModifierKeyword(upper)) return;
     if (/\bTHIS\s+TOUGH\b/.test(upper) || /^TOUGH\s+VP$/.test(upper)) {
       out.add("TOUGH");
       return;
@@ -1266,12 +1493,13 @@ export function resolveEffectiveUnitKeywords(
       const isShield =
         catEq.category === "shield" || catEq.equipType === "Shield";
       for (const kw of catEq.keywords ?? []) {
-        const up = kw.trim().toUpperCase();
+        const up = stripTrailingArtistInitialToken(kw).toUpperCase();
         if (
           !up ||
           up === "HELD" ||
           up === "INNATE" ||
           up === "CONSUMABLE" ||
+          isAmmunitionModifierKeyword(up) ||
           (isShield &&
             (up === "IMPERVIOUS" ||
               /^[+-]?\d+\s+INJURY\s+MODIFIER$/.test(up)))
@@ -1282,24 +1510,118 @@ export function resolveEffectiveUnitKeywords(
       }
     }
   }
-  for (const eqStr of profile.equipment ?? []) {
-    const eqLow = eqStr.trim().toLowerCase();
-    const eqNorm = normText(eqStr);
+  const allEquipTokens: Array<{ id: string; norm: string }> = [
+    ...(profile.loadout?.equipment ?? []).map((e) => ({
+      id: e.id.trim().toLowerCase(),
+      norm: normText(e.name),
+    })),
+    ...(profile.equipment ?? []).map((e) => ({
+      id: e.trim().toLowerCase(),
+      norm: normText(e),
+    })),
+  ];
+  let hasElixirOfAlKhidr = false;
+  for (const eq of allEquipTokens) {
     if (
-      eqLow === "eq_lockofsamsonshair" ||
-      eqNorm === "lock of samson s hair" ||
-      eqNorm === "lock of samsons hair"
+      eq.id === "eq_lockofsamsonshair" ||
+      eq.norm === "lock of samson s hair" ||
+      eq.norm === "lock of samsons hair"
     ) {
       hasLockOfSamsonsHair = true;
     }
-    if (eqLow === "eq_compoundeyeshelmet" || eqNorm === "compound eyes helmet") {
+    if (
+      eq.id === "eq_combathelmet" ||
+      eq.id === "eq_compoundeyeshelmet" ||
+      eq.id === "eq_cruelhelmet" ||
+      eq.id === "eq_laurels" ||
+      eq.id === "eq_jawedbascinet" ||
+      eq.norm === "combat helmet" ||
+      eq.norm === "compound eyes helmet" ||
+      eq.norm === "cruel helmet" ||
+      eq.norm === "laurels" ||
+      eq.norm === "jawed bascinet"
+    ) {
       out.add("NEGATE SHRAPNEL");
     }
-    if (eqLow === "eq_fireshield" || eqNorm === "fire shield") {
+    if (
+      eq.id === "eq_gasmask" ||
+      eq.id === "eq_gasfilters" ||
+      eq.norm === "gas mask" ||
+      eq.norm === "gas filters"
+    ) {
+      out.add("NEGATE GAS");
+    }
+    if (
+      eq.id === "eq_communicantcross" ||
+      eq.id === "eq_ironcapirote" ||
+      eq.norm === "communicant cross" ||
+      eq.norm === "iron capirote"
+    ) {
+      out.add("NEGATE FEAR");
+      out.add("NEGATE SHRAPNEL");
+    }
+    if (
+      eq.id === "eq_anfarro" ||
+      eq.id === "eq_sharktoothtalisman" ||
+      eq.id === "eq_trenchantgalero" ||
+      eq.norm === "anfarro" ||
+      eq.norm === "shark tooth talisman" ||
+      eq.norm === "trenchant galero"
+    ) {
+      out.add("NEGATE FEAR");
+    }
+    if (eq.id === "eq_unholyrelic" || eq.norm === "unholy relic") {
+      out.add("FEAR");
+    }
+    if (
+      eq.id === "eq_troopflag" ||
+      eq.id === "eq_bannerofdesertwind" ||
+      eq.id === "eq_bellsofwarding" ||
+      eq.id === "eq_standardofmammon" ||
+      eq.id === "eq_regimentalkasik" ||
+      eq.norm === "troop flag" ||
+      eq.norm === "banner of desert wind" ||
+      eq.norm === "banner of the desert wind" ||
+      eq.norm === "bells of warding" ||
+      eq.norm === "standard of mammon" ||
+      eq.norm === "regimental kasik"
+    ) {
+      out.add("LEADER");
+    }
+    if (eq.id === "eq_fireshield" || eq.norm === "fire shield") {
       out.add("NEGATE FIRE");
     }
-    if (eqLow === "eq_armourofthefly" || eqNorm === "armour of the fly") {
+    if (
+      eq.id === "eq_armourofthefly" ||
+      eq.id === "eq_ducalwingedarmour" ||
+      eq.norm === "armour of the fly" ||
+      eq.norm === "ducal winged armour" ||
+      eq.norm === "ducal winged armor"
+    ) {
       out.add("FLYING");
+    }
+    if (eq.id === "eq_shroudofbalak" || eq.norm === "shroud of balak") {
+      out.add("TOUGH");
+    }
+    if (eq.id === "eq_elixirofalkhidr" || eq.norm === "elixir of al khidr") {
+      hasElixirOfAlKhidr = true;
+    }
+  }
+  for (const abRef of [
+    ...(profile.loadout?.abilities ?? []).map((a) => ({
+      id: a.id.trim().toLowerCase(),
+      norm: normText(a.name),
+    })),
+    ...(profile.abilities ?? []).map((a) => ({
+      id: a.trim().toLowerCase(),
+      norm: normText(a),
+    })),
+  ]) {
+    if (abRef.id === "ab_locustgait" || abRef.norm === "locust gait") {
+      out.add("FLYING");
+    }
+    if (abRef.id === "ab_gasfilters" || abRef.norm === "gas filters") {
+      out.add("NEGATE GAS");
     }
   }
   for (const upRef of profile.loadout?.upgrades ?? []) {
@@ -1307,6 +1629,12 @@ export function resolveEffectiveUnitKeywords(
     const upNorm = normText(upRef.name);
     if (upLow === "up_infiltrator" || upNorm === "infiltrator") {
       out.add("INFILTRATOR");
+    }
+    if (upLow === "up_shroudofbalak" || upNorm === "shroud of balak") {
+      out.add("TOUGH");
+    }
+    if (upLow === "up_locustgait" || upNorm === "locust gait") {
+      out.add("FLYING");
     }
     if (
       upLow === "up_strain_hellflyhost" ||
@@ -1434,6 +1762,15 @@ export function resolveEffectiveUnitKeywords(
   if (hasSaintsReliquary) {
     out.add("TOUGH");
     out.delete("INFILTRATOR");
+  }
+
+  // Elixir of Al-Khidr (House of Wisdom p. 26): grants TOUGH unless ARTIFICIAL or declined
+  if (
+    hasElixirOfAlKhidr &&
+    !out.has("ARTIFICIAL") &&
+    !(state?.units?.[profile.id]?.flags ?? []).includes("elixir_declined")
+  ) {
+    out.add("TOUGH");
   }
 
   // Body of Gold -> adds GOLEM and removes TOUGH; GOLEM never has TOUGH (Rulebook v1.1 / Shroud of Balak p. 42)
@@ -1599,7 +1936,19 @@ export function resolveEffectiveUnitKeywords(
   }
 
   // Trench Pilgrims / Sacred Affliction `Memento Mori` (TP p. 8 / PSA p. 22): War Prophet & Lazarist Prophet cannot have TOUGH
+  const hasMementoMoriAbility =
+    (profile.loadout?.abilities ?? []).some(
+      (a) =>
+        a.id.trim().toLowerCase() === "ab_mementomori" ||
+        normText(a.name) === "memento mori"
+    ) ||
+    (profile.abilities ?? []).some(
+      (a) =>
+        a.trim().toLowerCase() === "ab_mementomori" ||
+        normText(a) === "memento mori"
+    );
   if (
+    hasMementoMoriAbility ||
     baseId === "md_warprophet" ||
     rawModelLow === "md_warprophet" ||
     rawModelLow === "md_warprophet_tenthplague" ||

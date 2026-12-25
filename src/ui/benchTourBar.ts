@@ -15,12 +15,14 @@ import {
   buildUnitSpatialOverlaySpec,
   computeChargeMoveAllowance,
   computeDashMoveAllowance,
+  drainPendingMultiStepCombat,
   evaluateActivationEconomy,
   extractUnitCombatActions,
   extractUnitSpecialActions,
   getPendingRetreatFreeStrike,
   getPendingSpecialChoice,
   getProvingGroundBench,
+  isPendingMultiStepCombatReaction,
   LEFT_HAND_PATH_SPELL_ID,
   validateLeftHandPathDestination,
   type ProvingGroundBenchSpec,
@@ -972,9 +974,10 @@ export class BenchTourController {
     if (
       this.driver.hasPendingUnresolvedStuntPrompt() ||
       getPendingSpecialChoice(this.store.getState()) !== null ||
-      getPendingRetreatFreeStrike(this.store.getState()) !== null
+      getPendingRetreatFreeStrike(this.store.getState()) !== null ||
+      isPendingMultiStepCombatReaction(this.store.getState())
     ) {
-      // Stunt prompt, post-roll special choice, or Retreat Free Strike queue is active — remain in Beat 1 until resolved
+      // Stunt prompt, post-roll special choice, Retreat Free Strike queue, or interactive multi-step combat drawer is active — remain in Beat 1 until resolved
       this.emit();
       return;
     }
@@ -1012,6 +1015,20 @@ export class BenchTourController {
       return this.advanceAfterResolved();
     }
 
+    // Beat 1: if a multi-step combat reaction is pending (e.g. user started manually), drain it cleanly on Space
+    if (isPendingMultiStepCombatReaction(this.store.getState())) {
+      const drained = drainPendingMultiStepCombat(
+        this.store.getState(),
+        this.store.getRuleset()
+      );
+      this.store.replaceMatchState(drained);
+      if (!isPendingMultiStepCombatReaction(this.store.getState())) {
+        this.markResolved(step);
+      }
+      this.emit();
+      return true;
+    }
+
     // Beat 1: if an interactive Retreat Free Strike queue is pending, resolve the next queued Free Strike cleanly
     const pendingRetreatFs = getPendingRetreatFreeStrike(this.store.getState());
     if (pendingRetreatFs) {
@@ -1036,31 +1053,52 @@ export class BenchTourController {
       return false;
     }
 
-    // Beat 1: if a post-roll special action choice (Gift of the Sacrament / Treat) is pending, resolve it cleanly
+    // Beat 1: if a post-roll special action choice (D3 Heal Allocator / School of Medicine / Gift / Treat / Ammo Sacrament) is pending, resolve it cleanly
     const pendingSpecial = getPendingSpecialChoice(this.store.getState());
     if (pendingSpecial) {
       const curState = this.store.getState();
       const actorProf = findProfileInState(curState, pendingSpecial.actorUnitId);
       const side = actorProf?.side ?? curState.activeSide ?? "south";
-      const preferredChoice =
-        pendingSpecial.actionId === "gift_of_the_sacrament"
-          ? pendingSpecial.options.find((o) => o.choiceId === "infection")?.choiceId ??
-            pendingSpecial.options[0].choiceId
-          : pendingSpecial.actionId === "ammunition_sacrament"
-          ? pendingSpecial.options.find((o) => o.choiceId === "sacrament_wrath")?.choiceId ??
-            pendingSpecial.options[0].choiceId
-          : pendingSpecial.options.find((o) => o.choiceId === "stand_up")?.choiceId ??
-            pendingSpecial.options[0].choiceId;
-      const res = applyMatchAction(
-        curState,
-        {
-          type: "resolve_special_choice",
-          side,
-          reactionId: pendingSpecial.reactionId,
-          choice: preferredChoice,
-        },
-        this.store.getRuleset()
-      );
+      const res = pendingSpecial.d3Allocator
+        ? applyMatchAction(
+            curState,
+            {
+              type: "resolve_special_choice",
+              side,
+              reactionId: pendingSpecial.reactionId,
+              choice: "d3_allocate",
+              standUp: pendingSpecial.d3Allocator.defaultStandUp,
+              removeBlood: pendingSpecial.d3Allocator.defaultRemoveBlood,
+              removeInfection: pendingSpecial.d3Allocator.defaultRemoveInfection,
+            },
+            this.store.getRuleset()
+          )
+        : applyMatchAction(
+            curState,
+            {
+              type: "resolve_special_choice",
+              side,
+              reactionId: pendingSpecial.reactionId,
+              choice:
+                pendingSpecial.actionId === "gift_of_the_sacrament"
+                  ? pendingSpecial.options.find((o) => o.choiceId === "infection")
+                      ?.choiceId ?? pendingSpecial.options[0].choiceId
+                  : pendingSpecial.actionId === "ammunition_sacrament"
+                  ? pendingSpecial.options.find(
+                      (o) => o.choiceId === "sacrament_wrath"
+                    )?.choiceId ?? pendingSpecial.options[0].choiceId
+                  : pendingSpecial.actionId === "school_of_medicine"
+                  ? pendingSpecial.options.find((o) => o.choiceId === "stand_up")
+                      ?.choiceId ??
+                    pendingSpecial.options.find(
+                      (o) => o.choiceId === "remove_infection"
+                    )?.choiceId ??
+                    pendingSpecial.options[0].choiceId
+                  : pendingSpecial.options.find((o) => o.choiceId === "stand_up")
+                      ?.choiceId ?? pendingSpecial.options[0].choiceId,
+            },
+            this.store.getRuleset()
+          );
       if (res.ok) {
         this.store.replaceMatchState(res.state);
         if (getPendingSpecialChoice(this.store.getState()) === null) {

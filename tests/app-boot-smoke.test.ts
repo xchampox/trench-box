@@ -2017,19 +2017,25 @@ describe("App Boot Smoke — index.html Mount Parity, Synchronous Boot & Single 
         "+ Flags drawer must expose all 9 status flags"
       );
 
-      // Clicking `✎ Edit Kit` opens the Sandbox & Armoury Editor drawer and mounts the Armoury editor
+      // Top `✎ Edit Kit` button is hidden during active non-referee matches (consolidated in bottom 🔧 Sandbox & Armoury Editor drawer)
       const editKitBtn = sidebar.querySelector("#ui-ds-edit-kit-btn")!;
-      assert.ok(editKitBtn, "Expected ✎ Edit Kit button in Battlekit header");
-      editKitBtn.click();
+      assert.ok(editKitBtn, "Expected #ui-ds-edit-kit-btn element in Battlekit header");
+      assert.equal(
+        editKitBtn.classList.contains("hidden"),
+        true,
+        "Top ✎ Edit Kit button must be hidden during active non-referee matches"
+      );
+      const sandboxToggleBtn = sidebar.querySelector("#ui-sandbox-drawer-toggle")!;
+      sandboxToggleBtn.click();
       assert.equal(
         drawer.getAttribute("data-open"),
         "true",
-        "Clicking ✎ Edit Kit must open 🔧 Sandbox & Armoury Editor drawer"
+        "Clicking 🔧 Sandbox & Armoury Editor toggle must open the drawer"
       );
       assert.equal(drawerBody.classList.contains("hidden"), false);
       assert.ok(
         sidebar.querySelector("#ui-unit-loadout-editor-mount .loadout-armoury-list"),
-        "Opening drawer via ✎ Edit Kit must mount Faction Armoury list"
+        "Opening drawer must mount Faction Armoury list"
       );
 
       // Selecting another unit in the same active match preserves manual open state
@@ -2089,7 +2095,12 @@ describe("App Boot Smoke — index.html Mount Parity, Synchronous Boot & Single 
         "Grouped `Unscripted in v0.1 (N)` box must be removed in favor of individual rows"
       );
       const abilitySection = sidebar.querySelector('[data-ds-section="abilities"]')!;
-      const allAbilityRows = abilitySection.querySelectorAll("[data-ds-expandable]");
+      const campaignSection = sidebar.querySelector('[data-ds-section="campaign"]')!;
+      assert.ok(campaignSection, "Bookkeeping campaign rows must route into collapsible 📋 Campaign drawer");
+      const allAbilityRows = [
+        ...abilitySection.querySelectorAll("[data-ds-expandable]"),
+        ...campaignSection.querySelectorAll("[data-ds-expandable]"),
+      ];
       const individualRows = allAbilityRows.filter(
         (r) => !r.classList.contains("ds-item-warband")
       );
@@ -2099,7 +2110,7 @@ describe("App Boot Smoke — index.html Mount Parity, Synchronous Boot & Single 
       assert.equal(
         individualRows.length,
         5,
-        "All 5 abilities/skills/scars must render as individual expandable rows"
+        "All 5 abilities/skills/scars must render as individual expandable rows across Abilities & Campaign"
       );
       assert.ok(
         warbandRows.length >= 1 &&
@@ -2128,7 +2139,7 @@ describe("App Boot Smoke — index.html Mount Parity, Synchronous Boot & Single 
         }
       }
       // Expanding Scavenger shows Campaign/Exploration bookkeeping descriptor; expanding Temporal Assassin shows in-match aura/trigger descriptor
-      const scavRow = abilitySection.querySelector('[data-ds-row-id="sk_scavenger"]')!;
+      const scavRow = campaignSection.querySelector('[data-ds-row-id="sk_scavenger"]')!;
       const scavBtn = scavRow.querySelector(".ds-item-toggle")!;
       const scavRules = scavRow.querySelector(".ds-item-rules")!;
       assert.equal(scavRules.classList.contains("hidden"), true);

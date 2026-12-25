@@ -44,6 +44,7 @@ export const IRON_SULTANATE_SCRIPTED_IDS: readonly string[] = [
   "eq_alchemicalammunition",
   "eq_corrosiveammunition",
   "eq_alchemicalfire",
+  "eq_alinbqkit",
   "eq_cloakofalamut",
   "eq_maridshovel",
   "eq_fireshield",
@@ -77,12 +78,24 @@ export const IRON_SULTANATE_SCRIPTED_IDS: readonly string[] = [
   "up_alchemicalformulae_elementalresistance",
   "up_philosophypoetryandtheology",
   "ab_philosophypoetryandtheology",
+  "up_schoolofmedicine",
+  "ab_schoolofmedicine",
   "sk_gures",
   "sk_janissarytraining",
   "ab_whirlingdervishes",
   "up_mirageoftime",
   "up_thunderboltofalamut",
 ];
+
+export type IronSultanateSpecialActionId =
+  | "ilm_al_mizan"
+  | "school_of_medicine";
+
+export function isIronSultanateSpecialActionId(
+  id: string
+): id is IronSultanateSpecialActionId {
+  return id === "ilm_al_mizan" || id === "school_of_medicine";
+}
 
 export const IRON_SULTANATE_BAKED_IDS: readonly string[] = [
   "ab_limitedupgrades",
@@ -410,6 +423,27 @@ export function unitIsSultanateSapper(profile: UnitProfile, catalog?: RulesetCat
 }
 
 // Base Iron Sultanate Gear & Unit Traits
+export function unitHasAlInbiqKit(profile: UnitProfile, catalog?: RulesetCatalog): boolean {
+  return hasToken(
+    profile,
+    catalog,
+    ["eq_alinbqkit", "eq_alinbiqkit"],
+    ["al inbiq kit", "al inbq kit", "alinbiq kit", "al inbiq"]
+  );
+}
+
+export function unitHasSchoolOfMedicine(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  return hasToken(
+    profile,
+    catalog,
+    ["up_schoolofmedicine", "ab_schoolofmedicine", "sk_schoolofmedicine"],
+    ["school of medicine"]
+  );
+}
+
 export function unitHasAlchemicalFire(profile: UnitProfile, catalog?: RulesetCatalog): boolean {
   return hasToken(profile, catalog, ["eq_alchemicalfire"], ["alchemical fire"]);
 }

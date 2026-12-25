@@ -503,7 +503,10 @@ describe("Milestone M5G.2b — BenchTourBar Polish, FIFO Sin Swap, Canvas Non-Oc
       `Toast summary must never leak snake_case: ${missLay.summary}`
     );
     assert.ok(missLay.summary.includes("Laying on of Hands"));
-    assert.ok(missLay.summary.includes("5 on 2D6"));
+    assert.ok(
+      missLay.summary.includes("2D6 [3, 2] → 5"),
+      `Expected rolled XD6 breakdown in miss summary, got: ${missLay.summary}`
+    );
     assert.ok(missLay.summary.includes("Activation continues"));
     assert.equal(missLay.state.activeActivation?.unitId, wp.id);
     assert.equal(

@@ -1592,6 +1592,7 @@ export function evaluateBlackGrailPostInjuryHooks(input: {
   actionSourceId: string;
   bloodPlaced: number;
   infectionPlaced: number;
+  skipParasiteHost?: boolean;
 }): {
   extraTargetInfection: number;
   attackerBloodHeal: number;
@@ -1606,6 +1607,7 @@ export function evaluateBlackGrailPostInjuryHooks(input: {
     actionSourceId,
     bloodPlaced,
     infectionPlaced,
+    skipParasiteHost = false,
   } = input;
 
   if (!isMeleeAttack || isTorture) {
@@ -1650,6 +1652,7 @@ export function evaluateBlackGrailPostInjuryHooks(input: {
   }
 
   if (
+    !skipParasiteHost &&
     (bloodPlaced > 0 || totalInfectionPlaced > 0) &&
     unitHasParasiteHost(attackerProfile, catalog)
   ) {

@@ -94,6 +94,16 @@ import {
  * Unit Combat Action Extractor (Shoot, Fight, Free Strike, Torture, Goetic Spells)
  * ========================================================================== */
 
+export interface AppliedAmmunitionInfo {
+  ammoId: string;
+  chipLabel: string;
+  conferredKeyword: string;
+  addedActionDiceMod: number;
+  addedArmourPiercing: number;
+  addedFire: boolean;
+  addedCritical: boolean;
+}
+
 export interface UnitCombatActionOption {
   actionKey: string;
   actionMode: CombatActionMode;
@@ -114,6 +124,8 @@ export interface UnitCombatActionOption {
   rollKind: "2d6" | "auto_success" | "no_roll";
   keywords: string[];
   parsed: ParsedWeaponKeywords;
+  /** Explicit AMMUNITION item attribution when a bound/auto-resolved ammo modifies this weapon. */
+  appliedAmmo?: AppliedAmmunitionInfo | null;
   rulesText: string;
   /** Multi-attack / multi-target traits */
   subAttackCount: number;
@@ -156,6 +168,8 @@ export interface UnitCombatActionOption {
   isLightOfSamael?: boolean;
   isSatchelCharge?: boolean;
   isRocketPropelledGrenade?: boolean;
+  isVomitus?: boolean;
+  isVisceraCannon?: boolean;
   isCrushingBlows?: boolean;
   isTrampleAction?: boolean;
   isVengefulScripture?: boolean;
@@ -554,7 +568,11 @@ export function extractUnitCombatActions(
     eqId: string;
     name: string;
     keywords: string[];
-  }): { keywords: string[]; ammoBadge: string | null } => {
+  }): {
+    keywords: string[];
+    ammoBadge: string | null;
+    appliedAmmo: AppliedAmmunitionInfo | null;
+  } => {
     const ammoId =
       boundAmmoMap[item.slotKey] ??
       boundAmmoMap[item.eqId] ??
@@ -566,25 +584,67 @@ export function extractUnitCombatActions(
         item.slotKey,
         catalog
       );
-    if (!ammoId) return { keywords: item.keywords, ammoBadge: null };
+    if (!ammoId) {
+      return { keywords: item.keywords, ammoBadge: null, appliedAmmo: null };
+    }
     const conferred = resolveAmmunitionConferredKeyword(catalog, ammoId);
-    if (!conferred) return { keywords: item.keywords, ammoBadge: null };
-    if (item.keywords.includes(conferred.keyword)) {
-      return { keywords: item.keywords, ammoBadge: conferred.label };
+    if (!conferred) {
+      return { keywords: item.keywords, ammoBadge: null, appliedAmmo: null };
+    }
+    const alreadyPresent = item.keywords.includes(conferred.keyword);
+    const mergedKeywords = alreadyPresent
+      ? item.keywords
+      : [...item.keywords, conferred.keyword];
+    const baseParsed = parseWeaponKeywords(item.keywords);
+    const mergedParsed = parseWeaponKeywords(mergedKeywords);
+    const appliedAmmo: AppliedAmmunitionInfo = {
+      ammoId: conferred.ammoId,
+      chipLabel: conferred.chipLabel,
+      conferredKeyword: conferred.keyword,
+      addedActionDiceMod: mergedParsed.actionDiceMod - baseParsed.actionDiceMod,
+      addedArmourPiercing:
+        mergedParsed.armourPiercingCount - baseParsed.armourPiercingCount,
+      addedFire: !baseParsed.hasFire && mergedParsed.hasFire,
+      addedCritical: !baseParsed.hasCritical && mergedParsed.hasCritical,
+    };
+    if (alreadyPresent) {
+      return {
+        keywords: item.keywords,
+        ammoBadge: conferred.label,
+        appliedAmmo,
+      };
     }
     return {
-      keywords: [...item.keywords, conferred.keyword],
+      keywords: mergedKeywords,
       ammoBadge: `${conferred.label}: ${conferred.keyword}`,
+      appliedAmmo,
     };
   };
 
   // -------------------------------------------------------------------------
   // 1. RANGED (`Shoot`) ACTIONS
   // -------------------------------------------------------------------------
-  if (!freeStrikeOnly && metrics.rangedDice !== null) {
+  const isAutoHitNoRollRangedItem = (item: EquippedInstance): boolean => {
+    const lid = item.eqId.toLowerCase();
+    return (
+      lid === "eq_vomitus" ||
+      isGasCenserWeapon(lid) ||
+      item.keywords.some((k) => k.trim().toUpperCase() === "FLAMETHROWER")
+    );
+  };
+  if (
+    !freeStrikeOnly &&
+    (metrics.rangedDice !== null ||
+      equipped.some(
+        (item) =>
+          typeof item.rangeInches === "number" &&
+          isAutoHitNoRollRangedItem(item)
+      ))
+  ) {
     const rangedItems = equipped.filter(
       (item) =>
         typeof item.rangeInches === "number" &&
+        (metrics.rangedDice !== null || isAutoHitNoRollRangedItem(item)) &&
         !(item.category === "grenade" && unitCannotFireEquippedGrenades(profile, catalog))
     );
     const hasAdditionalArmMultiShoot =
@@ -768,14 +828,17 @@ export function extractUnitCombatActions(
         allowGroundPointTarget:
           !isGrenade &&
           !isGasCenserCloud &&
-          (parsed.blastRadiusInches > 0 || canPuntGunOvercharge),
+          (parsed.blastRadiusInches > 0 ||
+            canPuntGunOvercharge ||
+            lowId === "eq_vomitus"),
         rollKind: isGasCenserCloud
           ? "no_roll"
-          : parsed.hasFlamethrower
+          : parsed.hasFlamethrower || lowId === "eq_vomitus"
           ? "auto_success"
           : "2d6",
         keywords: effectiveKeywords,
         parsed,
+        ...(withAmmo.appliedAmmo ? { appliedAmmo: withAmmo.appliedAmmo } : {}),
         rulesText: item.rulesText,
         subAttackCount: parsed.automaticCount,
         focusedFireSameTargetOnly: isFocusedFire,
@@ -802,6 +865,8 @@ export function extractUnitCombatActions(
         isLanceOfAsmoday: lowId === "eq_lanceofasmoday",
         isSatchelCharge,
         isRocketPropelledGrenade,
+        isVomitus: lowId === "eq_vomitus",
+        isVisceraCannon: lowId === "eq_visceracannon",
         isVengefulScripture: isVengefulScriptureWeapon(lowId, item.name),
         enabled,
         disabledReason,
@@ -1219,6 +1284,7 @@ export function extractUnitCombatActions(
         rollKind: "2d6",
         keywords: withAmmo.keywords,
         parsed: { ...pistolParsed, automaticCount: 1, cleaveCount: 1 },
+        ...(withAmmo.appliedAmmo ? { appliedAmmo: withAmmo.appliedAmmo } : {}),
         rulesText: item.rulesText,
         subAttackCount: 1,
         focusedFireSameTargetOnly: false,

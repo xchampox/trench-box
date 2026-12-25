@@ -65,6 +65,27 @@ export interface CombatCanvasBadge {
   tone: "neutral" | "good" | "warn" | "bad";
 }
 
+export interface CombatScatterArcSegmentSpec {
+  startDeg: number;
+  endDeg: number;
+  legal: boolean;
+}
+
+export interface CombatScatterCanvasOverlaySpec {
+  originWorld: Point2D;
+  scatterDistanceInches: number;
+  blastRadiusInches: number;
+  arcs: CombatScatterArcSegmentSpec[];
+  hasAnyLegalAngle: boolean;
+  previewAngleDeg: number | null;
+  previewPoint: Point2D | null;
+  previewLegal: boolean;
+  previewReason: string | null;
+  previewEnemyUnitIds: string[];
+  previewFriendlyUnitIds: string[];
+  previewMeleeChainUnitIds: string[];
+}
+
 export interface CombatCanvasOverlaySpec {
   attackerId: string;
   fromWorld: Point2D;
@@ -80,6 +101,7 @@ export interface CombatCanvasOverlaySpec {
     friendlySplashUnitIds: string[];
     meleeChainFriendlyUnitIds: string[];
   } | null;
+  scatterOverlay?: CombatScatterCanvasOverlaySpec | null;
 }
 
 export interface LiveCanvasDragGhost {

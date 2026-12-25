@@ -170,6 +170,27 @@ export interface PendingManualLedgeCheck {
   fallInjuryDiceMod: number;
 }
 
+export interface PreComputedCombatHitSlot {
+  unitId: string;
+  isPrimaryCritEligible: boolean;
+  getsDirectOrScatterBaseBonus: boolean;
+  isFriendlySplash: boolean;
+  isMeleeChainSplash: boolean;
+}
+
+export interface PreComputedCombatStep1 {
+  actionRoll: ResolvedCombatActionRoll;
+  meleeRedirect: ExecutedCombatSubAttackPlan["meleeRedirect"];
+  effectiveTargetUnitId: string | null;
+  blastOutcome: ResolvedBlastOutcome | null;
+  hitSlots: PreComputedCombatHitSlot[];
+  consumesCharmOfAcedia: boolean;
+  consumesTaediumRisky: boolean;
+  appliedActivationTriggerKeys?: string[];
+  marksOmniaDevorandaMeleeDown?: boolean;
+  skipTrenchantGaleroPreBlessingIds?: string[];
+}
+
 export interface ExecuteCombatSubAttackInput {
   state: MatchState;
   ruleset: RulesetConstants;
@@ -197,6 +218,12 @@ export interface ExecuteCombatSubAttackInput {
   subAttackTotal?: number;
   /** When true (Manual Physical Dice UI), pauses before committing if a standing <=1.0" ledge target was knocked Down without manualLedgeSaveDice filled yet. */
   pauseBeforeUnfilledManualLedgeChecks?: boolean;
+  /** When true (multi-step Step 2->3 flow), defers Parasite Host Blood/Infection removal to Step 3 choice. */
+  deferParasiteHostToPostDamage?: boolean;
+  /** When true (multi-step Step 2->3 flow), defers human Blessed Millstone / Knightly Code kill choices to Step 3. */
+  deferPilgrimKillChoicesToPostDamage?: boolean;
+  /** When provided by multiStepCombat Step 2, skips Step 1 roll/costs and resolves Injury & Riders directly from locked Step 1 hits. */
+  preComputedStep1?: PreComputedCombatStep1;
   rng?: () => number;
 }
 
@@ -434,6 +461,64 @@ export function executeCombatSubAttack(
   );
 
   // 1. Deduct attacker pre-roll markers & Sin costs (only deduct spell base Sin on subAttackIndex === 1)
+  const preStep1 = input.preComputedStep1 ?? null;
+  let remainingOverrideForBloodMagic: { unitId: string; amount: number }[] = [];
+  let effectiveTargetUnit = preview.targetUnit;
+  let effectiveActionDiceMod = preview.totalActionDiceMod;
+  let meleeRedirect: ExecutedCombatSubAttackPlan["meleeRedirect"] = null;
+  let consumesCharm = false;
+  let consumesTaedium = false;
+  let actionRoll: ResolvedCombatActionRoll;
+  let marksOmniaDevorandaMeleeDown = false;
+  const appliedActivationTriggerKeys: string[] = [];
+  const puntGunOverchargeExecuted = Boolean(
+    action.canPuntGunOvercharge && toggles.usePuntGunOvercharge
+  );
+
+  interface ResolvedHitSlot {
+    profile: UnitProfile;
+    state: UnitState;
+    isPrimaryCritEligible: boolean;
+    getsDirectOrScatterBaseBonus: boolean;
+    isFriendlySplash: boolean;
+    isMeleeChainSplash: boolean;
+  }
+
+  const hitSlots: ResolvedHitSlot[] = [];
+  let blastOutcome: ResolvedBlastOutcome | null = null;
+  const allUnits = listAllBoardUnits(state);
+
+  if (preStep1) {
+    actionRoll = preStep1.actionRoll;
+    meleeRedirect = preStep1.meleeRedirect;
+    blastOutcome = preStep1.blastOutcome;
+    consumesCharm = preStep1.consumesCharmOfAcedia;
+    consumesTaedium = preStep1.consumesTaediumRisky;
+    marksOmniaDevorandaMeleeDown = Boolean(preStep1.marksOmniaDevorandaMeleeDown);
+    if (preStep1.appliedActivationTriggerKeys?.length) {
+      appliedActivationTriggerKeys.push(...preStep1.appliedActivationTriggerKeys);
+    }
+    if (preStep1.effectiveTargetUnitId) {
+      const ep = findUnitProfile(state, preStep1.effectiveTargetUnitId);
+      const es = ep ? state.units[ep.id] : undefined;
+      if (ep && es) {
+        effectiveTargetUnit = { profile: ep, state: es };
+      }
+    }
+    for (const hs of preStep1.hitSlots) {
+      const hp = findUnitProfile(state, hs.unitId);
+      const hst = hp ? state.units[hp.id] : undefined;
+      if (!hp || !hst || isUnitNonBlocking(hst, ruleset.statusFlags)) continue;
+      hitSlots.push({
+        profile: hp,
+        state: hst,
+        isPrimaryCritEligible: hs.isPrimaryCritEligible,
+        getsDirectOrScatterBaseBonus: hs.getsDirectOrScatterBaseBonus,
+        isFriendlySplash: hs.isFriendlySplash,
+        isMeleeChainSplash: hs.isMeleeChainSplash,
+      });
+    }
+  } else {
   const atkBlessSpent = Math.max(
     0,
     Math.min(
@@ -504,7 +589,6 @@ export function executeCombatSubAttack(
   }
 
   // Carry any unused portion of `sinDeductionsOverride` forward to Blood Magic (e.g. normal weapon + Blood Magic)
-  let remainingOverrideForBloodMagic: { unitId: string; amount: number }[] = [];
   if (input.sinDeductionsOverride && input.sinDeductionsOverride.length > 0) {
     const cleanOverride = input.sinDeductionsOverride
       .filter((d) => d.amount > 0)
@@ -649,10 +733,6 @@ export function executeCombatSubAttack(
   }
 
   // 2. Shooting into Melee Pre-Roll (1D6: 1-3 redirects to friendly within 1" in LoS/range, or auto-fails)
-  let effectiveTargetUnit = preview.targetUnit;
-  let effectiveActionDiceMod = preview.totalActionDiceMod;
-  let meleeRedirect: ExecutedCombatSubAttackPlan["meleeRedirect"] = null;
-
   if (preview.legality.shootingIntoMelee.applies) {
     const pre = resolveShootingIntoMeleePreRoll({
       shootingIntoMelee: preview.legality.shootingIntoMelee,
@@ -787,13 +867,13 @@ export function executeCombatSubAttack(
   }
 
   // 3. Resolve Action / Success Roll (and credit Sloth `Taedium Operandi` +2/+1 Sin right here BEFORE Injury Rolls!)
-  const consumesCharm = Boolean(
+  consumesCharm = Boolean(
     action.rollKind === "2d6" &&
       (toggles.useCharmOfAcedia ??
         (state.activeActivation?.unitId === attackerId &&
           state.activeActivation.charmOfAcediaPending))
   );
-  const consumesTaedium = Boolean(!consumesCharm && preview.taediumIsOn);
+  consumesTaedium = Boolean(!consumesCharm && preview.taediumIsOn);
   if (consumesTaedium && !preview.taediumArmedFromBar) {
     const maxSin = ruleset.markerTypes.find((m) => m.id === "sin")?.max ?? 6;
     const curSinAfterPreRoll = Math.max(
@@ -815,7 +895,7 @@ export function executeCombatSubAttack(
     }
   }
 
-  const actionRoll = resolveCombatActionRoll({
+  actionRoll = resolveCombatActionRoll({
     rulesetDice: ruleset.dice,
     rollKind: preview.effectiveRollKind,
     diceMod: effectiveActionDiceMod,
@@ -867,9 +947,6 @@ export function executeCombatSubAttack(
       addMarkerDelta(getOrCreateDelta(deltaMap, attackerId), "sin", 1);
     }
   }
-  const puntGunOverchargeExecuted = Boolean(
-    action.canPuntGunOvercharge && toggles.usePuntGunOvercharge
-  );
   if (puntGunOverchargeExecuted) {
     addMarkerDelta(getOrCreateDelta(deltaMap, attackerId), "blood", 1);
   }
@@ -884,7 +961,6 @@ export function executeCombatSubAttack(
     isTorture: action.actionMode === "torture",
     targetIsDown: Boolean(effectiveTargetUnit?.state.flags.includes("down")),
   });
-  let marksOmniaDevorandaMeleeDown = false;
   if (omniaMeleeDownSinGained > 0) {
     addMarkerDelta(
       getOrCreateDelta(deltaMap, attackerId),
@@ -896,7 +972,6 @@ export function executeCombatSubAttack(
 
   // Milestone 5E.2 activation-scoped trigger keys (Additional Arm 2-weapon Shoot,
   // Ruinous Pernach Crushed Plate, Jaws of Iron Snap Shut, 40-Bore Ring Gun Coin Song)
-  const appliedActivationTriggerKeys: string[] = [];
   if (action.actionMode === "shoot") {
     appliedActivationTriggerKeys.push(`additional_arm_shoot:${action.slotKey}`);
     if (action.parsed.hasPistol) {
@@ -955,19 +1030,6 @@ export function executeCombatSubAttack(
   }
 
   // 4. Determine Hit Targets (Single / Multi-Target Spell / FUMBLE Self-Hit / BLAST + SCATTER)
-  interface ResolvedHitSlot {
-    profile: UnitProfile;
-    state: UnitState;
-    isPrimaryCritEligible: boolean;
-    getsDirectOrScatterBaseBonus: boolean;
-    isFriendlySplash: boolean;
-    isMeleeChainSplash: boolean;
-  }
-
-  const hitSlots: ResolvedHitSlot[] = [];
-  let blastOutcome: ResolvedBlastOutcome | null = null;
-  const allUnits = listAllBoardUnits(state);
-
   const execBlastRadiusInches = puntGunOverchargeExecuted
     ? 3
     : action.parsed.blastRadiusInches;
@@ -1047,20 +1109,77 @@ export function executeCombatSubAttack(
       isFriendlySplash: true,
       isMeleeChainSplash: false,
     });
-  } else if (actionRoll.isHit && effectiveTargetUnit) {
-    hitSlots.push({
-      profile: effectiveTargetUnit.profile,
-      state: effectiveTargetUnit.state,
-      isPrimaryCritEligible: actionRoll.isCrit,
-      getsDirectOrScatterBaseBonus: true,
-      isFriendlySplash:
-        effectiveTargetUnit.profile.side === attackerProfile.side,
-      isMeleeChainSplash: false,
-    });
+  } else if (actionRoll.isHit && (effectiveTargetUnit || (action.isVomitus && preview.targetPoint))) {
+    if (effectiveTargetUnit) {
+      hitSlots.push({
+        profile: effectiveTargetUnit.profile,
+        state: effectiveTargetUnit.state,
+        isPrimaryCritEligible: actionRoll.isCrit,
+        getsDirectOrScatterBaseBonus: true,
+        isFriendlySplash:
+          effectiveTargetUnit.profile.side === attackerProfile.side,
+        isMeleeChainSplash: false,
+      });
+    }
+
+    // Vomitus `Torrent of Bile`: 8" x 1mm straight line hitting every other model touched (stopped by terrain taller than shooter)
+    if (action.isVomitus) {
+      const aimX = effectiveTargetUnit ? effectiveTargetUnit.state.x : preview.targetPoint!.x;
+      const aimY = effectiveTargetUnit ? effectiveTargetUnit.state.y : preview.targetPoint!.y;
+      const dx = aimX - attackerState.x;
+      const dy = aimY - attackerState.y;
+      const aimLen = Math.hypot(dx, dy);
+      if (aimLen > 1e-4) {
+        const ux = dx / aimLen;
+        const uy = dy / aimLen;
+        const lineLen = Math.min(8.0, Math.max(aimLen, 0.1));
+        const shooterTopZ =
+          attackerState.z +
+          getEffectiveSilhouetteHeight(
+            attackerProfile,
+            attackerState,
+            ruleset.statusFlags
+          );
+        const seenVom = new Set(hitSlots.map((h) => h.profile.id));
+        for (const cand of allUnits) {
+          if (cand.profile.id === attackerId || seenVom.has(cand.profile.id)) continue;
+          if (isUnitNonBlocking(cand.state, ruleset.statusFlags)) continue;
+          const relX = cand.state.x - attackerState.x;
+          const relY = cand.state.y - attackerState.y;
+          const proj = relX * ux + relY * uy;
+          if (proj < -1e-4 || proj > lineLen + 1.5) continue;
+          const clampedProj = Math.max(0, Math.min(lineLen, proj));
+          const closestX = attackerState.x + ux * clampedProj;
+          const closestY = attackerState.y + uy * clampedProj;
+          const distToLine = Math.hypot(cand.state.x - closestX, cand.state.y - closestY);
+          const candRad =
+            cand.profile.base.kind === "round"
+              ? cand.profile.base.mm / 50.8
+              : Math.max(cand.profile.base.widthMm, cand.profile.base.lengthMm) / 50.8;
+          if (distToLine > candRad + 0.04) continue;
+          const losToCand = computePointToPointLoS25D({
+            pointA: { x: attackerState.x, y: attackerState.y, z: shooterTopZ - 0.05 },
+            pointB: { x: cand.state.x, y: cand.state.y, z: cand.state.z + 0.2 },
+            terrain: state.terrain,
+            infiniteHeightTags: ruleset.los?.infiniteHeightTags,
+          });
+          if (losToCand === "BLOCKED") continue;
+          seenVom.add(cand.profile.id);
+          hitSlots.push({
+            profile: cand.profile,
+            state: cand.state,
+            isPrimaryCritEligible: false,
+            getsDirectOrScatterBaseBonus: false,
+            isFriendlySplash: cand.profile.side === attackerProfile.side,
+            isMeleeChainSplash: false,
+          });
+        }
+      }
+    }
 
     // Multi-target Raining Blood (2-3 Sin)
     if (action.isRainingBlood && (input.extraTargetUnitIds?.length ?? 0) > 0) {
-      const seen = new Set<string>([effectiveTargetUnit.profile.id]);
+      const seen = new Set<string>(hitSlots.map((h) => h.profile.id));
       for (const extraId of input.extraTargetUnitIds!) {
         if (hitSlots.length >= action.maxTargetsCount) break;
         if (seen.has(extraId)) continue;
@@ -1091,6 +1210,32 @@ export function executeCombatSubAttack(
       }
     }
   }
+  } // end if (!preStep1)
+
+  // Step 2 pre-injury ability costs / triggers (`Vile Ferment` -2 Infection & `Surgical Strike` once/Activation)
+  const effectiveVileFermentActive = Boolean(
+    action.isVomitus &&
+      toggles.useVileFerment &&
+      hitSlots.length > 0 &&
+      Math.max(
+        0,
+        (attackerState.markers.infection ?? 0) +
+          (deltaMap.get(attackerId)?.markerDeltas.infection ?? 0)
+      ) >= 2
+  );
+  if (effectiveVileFermentActive) {
+    addMarkerDelta(getOrCreateDelta(deltaMap, attackerId), "infection", -2);
+  }
+  const effectiveSurgicalStrikeActive = Boolean(
+    toggles.useSurgicalStrike &&
+      action.isMeleeAttack &&
+      action.actionMode !== "torture" &&
+      hitSlots.length > 0 &&
+      !(state.activeActivation?.appliedTriggers ?? []).includes("surgical_strike_used")
+  );
+  if (effectiveSurgicalStrikeActive) {
+    appliedActivationTriggerKeys.push("surgical_strike_used");
+  }
 
   // 5. Resolve Injury & Riders for Each Hit Target (deducting `Blood Magic` 1 Sin right before Injury Rolls!)
   const effectiveBloodMagicActive = Boolean(
@@ -1099,7 +1244,7 @@ export function executeCombatSubAttack(
       hitSlots.length > 0
   );
   let bloodMagicCastSpent = false;
-  if (effectiveBloodMagicActive && subIdx === 1) {
+  if (effectiveBloodMagicActive && (subIdx === 1 || Boolean(preStep1))) {
     const stateAfterRoll = buildStateWithPendingSinDeltas(
       state,
       ruleset,
@@ -1510,6 +1655,8 @@ export function executeCombatSubAttack(
         ...toggles,
         useBloodMagic:
           effectiveBloodMagicActive && (subIdx > 1 || bloodMagicCastSpent),
+        useSurgicalStrike: effectiveSurgicalStrikeActive,
+        useVileFerment: effectiveVileFermentActive,
         useBloodbath: tDecision.useBloodbath,
         extraBloodDiceSpent: tDecision.extraBloodDiceSpent,
         targetBlessingSpent: tDecision.targetBlessingSpent,
@@ -1679,7 +1826,11 @@ export function executeCombatSubAttack(
     // place 1 BLESSING MARKER beside bearer BEFORE the Injury Roll is resolved (max 6).
     let trenchantGaleroPreBlessingGranted = false;
     let effectiveLiveVictimBlessing = liveVictimBlessing;
+    const trenchantAlreadyGranted = Boolean(
+      preStep1?.skipTrenchantGaleroPreBlessingIds?.includes(slot.profile.id)
+    );
     if (
+      !trenchantAlreadyGranted &&
       shouldTrenchantGaleroGrantPreInjuryBlessing(
         slot.profile,
         ruleset.catalog,
@@ -2051,6 +2202,7 @@ export function executeCombatSubAttack(
     // Sacred Affliction `Blessed Millstone` (`Weighted with Sin`, PSA p. 16):
     // On first Melee OoA kill of an enemy, unburden -> Move changes from -1" to +1" and reverts to normal +1 InjD Punishing Millstones.
     if (
+      !input.deferPilgrimKillChoicesToPostDamage &&
       injury.appliesOoaFlag &&
       shouldTriggerBlessedMillstoneUnburden(
         attackerProfile,
@@ -2071,7 +2223,7 @@ export function executeCombatSubAttack(
 
     // Knights of Saint Lazarus `Knightly Code` (PSA p. 41):
     // On Melee OoA kill of enemy: +1 Blessing on Leper-Knight if slain foe had ELITE, else remove 1 Blood from self or ally within 3".
-    if (injury.appliesOoaFlag) {
+    if (!input.deferPilgrimKillChoicesToPostDamage && injury.appliesOoaFlag) {
       const knightlyEffect = resolveKnightlyCodeKillEffect(
         state,
         ruleset,
@@ -2448,6 +2600,7 @@ export function executeCombatSubAttack(
       actionSourceId: action.sourceId,
       bloodPlaced: bloodPlacedOnTarget,
       infectionPlaced: infectionPlacedOnTarget,
+      skipParasiteHost: Boolean(input.deferParasiteHostToPostDamage),
     });
     if (bgPost.extraTargetInfection > 0) {
       addMarkerDelta(tDelta, "infection", bgPost.extraTargetInfection);

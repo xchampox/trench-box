@@ -1,7 +1,7 @@
 /**
  * Trench Crusade v1.1 combat rules barrel facade.
  * Domain modules live under ./combat/* with strictly acyclic dependencies:
- *   keywordsAndArmour -> actionExtractor -> previewAndOdds -> subAttackExecutor -> retreatFreeStrikes
+ *   keywordsAndArmour -> actionExtractor -> previewAndOdds -> subAttackExecutor -> multiStepCombat -> retreatFreeStrikes
  */
 
 export {
@@ -40,6 +40,8 @@ export {
   buildAffectedTargetInjuryPreviews,
 } from "./combat/previewAndOdds";
 export {
+  type PreComputedCombatHitSlot,
+  type PreComputedCombatStep1,
   type PerTargetInjuryDecision,
   type PendingManualLedgeCheck,
   type ExecuteCombatSubAttackInput,
@@ -48,6 +50,38 @@ export {
   executeCombatSubAttack,
   executeDirectAttackAgainstFieldShrine,
 } from "./combat/subAttackExecutor";
+export {
+  type EffectiveSideController,
+  type MultiStepCombatStage,
+  type TransientBotScatterVisual,
+  type ScatterArcSegment,
+  type EvaluatedScatterCandidate,
+  type EvaluatedScatterRing,
+  type DeferredCombatFinalizationContext,
+  type PendingCombatScatterPayload,
+  type BotPreInjuryAutoPlan,
+  type KnightlyCodePostDamageChoice,
+  type PendingCombatPreInjuryPayload,
+  type PendingCombatPostDamagePayload,
+  type MultiStepCombatResult,
+  type StartMultiStepCombatInput,
+  resolveSideController,
+  scatterAngleToWorldPoint,
+  projectCursorToScatterAngle,
+  isNoInjuryRollAttack,
+  getPendingCombatScatter,
+  getPendingCombatPreInjury,
+  getPendingCombatPostDamage,
+  isPendingMultiStepCombatReaction,
+  validateScatterCandidatePoint,
+  evaluateScatterRing,
+  pickOpponentOptimalScatterCandidate,
+  startMultiStepCombatSubAttack,
+  resolveMultiStepCombatScatter,
+  resolveMultiStepCombatPreInjury,
+  resolveMultiStepCombatPostDamage,
+  drainPendingMultiStepCombat,
+} from "./combat/multiStepCombat";
 export {
   type RetreatFreeStrikeStepSummary,
   type RetreatFreeStrikesResult,
