@@ -49,6 +49,7 @@ import {
   type CanvasRenderContext,
   formatSignedInches,
   formatTerrainDisplayName,
+  formatTerrainTagsForDisplay,
   computeDeploymentZonePillWorldAnchor,
   selectRepresentativeFloorPillIds,
   type ScreenBadgeBox,
@@ -97,7 +98,9 @@ import {
   ThreatOffscreenWashCache,
   drawThreatVisibilityUnderlay,
   drawThreatSightlinesOverlay,
+  drawDynamicFirstMovementRing,
 } from "./canvas/drawOverlays";
+import { MovementContourCache } from "./movementContour";
 
 export class BattlefieldCanvas {
   private container: HTMLElement;
@@ -145,6 +148,7 @@ export class BattlefieldCanvas {
   private cachedMoveLoSKey = "";
   private cachedMoveLoS: MoveLoSSightlineResult | null = null;
   private threatWashCache = new ThreatOffscreenWashCache();
+  private movementContourCache = new MovementContourCache();
 
   constructor(
     container: HTMLElement,
@@ -2363,8 +2367,16 @@ export class BattlefieldCanvas {
       const lockBadge = effectivelyLocked
         ? `<span class="tt-pill tt-locked">LOCKED</span>`
         : `<span class="tt-pill">UNLOCKED</span>`;
+      const showDebugTags = Boolean(
+        this.callbacks.isSpawnerOpen?.() ||
+          this.store.getRefereeOverride() ||
+          this.store.getTerrainSinglePartEditMode()
+      );
+      const formattedTags = formatTerrainTagsForDisplay(piece.tags, {
+        includeInternal: showDebugTags,
+      });
       const tagsText =
-        piece.tags.length > 0 ? piece.tags.join(", ") : "none";
+        formattedTags.length > 0 ? formattedTags.join(", ") : "None";
       const compoundRow = piece.compoundId
         ? `<div class="tt-row">Compound: <strong>${escapeHtml(
             displayCompoundLabel
@@ -2435,6 +2447,9 @@ export class BattlefieldCanvas {
           cursorWorld: this.lastCursorWorld,
           editTerrainActive: this.store.getTerrainSinglePartEditMode(),
           hasHoveredDzVertex: this.hoveredVertex?.entityKind === "dz",
+          spawnerOpen: this.callbacks.isSpawnerOpen
+            ? this.callbacks.isSpawnerOpen()
+            : false,
         })
       ) {
         this.hideTooltip();
@@ -2500,6 +2515,7 @@ export class BattlefieldCanvas {
       hoveredVertex: this.hoveredVertex,
       lastCursorWorld: this.lastCursorWorld,
       domTerrainTooltipActive,
+      movementContourCache: this.movementContourCache,
       worldToScreen: (wx: number, wy: number) => this.worldToScreen(wx, wy),
       screenToWorld: (sx: number, sy: number) => this.screenToWorld(sx, sy),
     };
@@ -2824,8 +2840,14 @@ export class BattlefieldCanvas {
     // 5.54. 2.5D LoS-True Threat Visibility Wash (`Selected` or `All`, memoized offscreen bitmap)
     drawThreatVisibilityUnderlay(rc, ctx, this.threatWashCache, activeDragVisuals);
 
-    // 5.55. Two-Tone Move / Dash Contours (beneath tokens)
+    // 5.55. Two-Tone Move / Dash Contours (pose-keyed dynamic 2.5D 1st movement ring beneath tokens)
     drawMovementAndThreatContours(rc, ctx, activeDragVisuals);
+    drawDynamicFirstMovementRing(
+      rc,
+      ctx,
+      this.movementContourCache,
+      activeDragVisuals
+    );
 
     // 5.6. 1" Melee Engagement Rings (beneath tokens)
     drawMeleeRingsUnderlay(rc, ctx, activeDragVisuals);

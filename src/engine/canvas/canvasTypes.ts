@@ -9,6 +9,7 @@ import {
 import type {
   EngineStore,
 } from "../state";
+import type { MovementContourCache } from "../movementContour";
 import type {
   ActiveDragAllowanceMode,
   BoardConfig,
@@ -154,6 +155,8 @@ export interface BattlefieldCanvasCallbacks {
   onPickRedeployPoint?: (unitId: string, worldPoint: Point2D) => boolean;
   /** Live rendered height in CSS px of any top-center HUD (`TurnHud` / phase drawers / ribbon) so camera framing keeps North DZ visible below open drawers. */
   getTopHudInsetPx?: () => number;
+  /** True when the Left-Dock `🧱 Spawner` drawer is actively open/visible for sandbox/terrain editing. */
+  isSpawnerOpen?: () => boolean;
   validateUnitDrop?: (input: {
     unitId: string;
     x: number;
@@ -308,6 +311,7 @@ export interface CanvasRenderContext {
   } | null;
   readonly lastCursorWorld: Point2D | null;
   readonly domTerrainTooltipActive?: boolean;
+  readonly movementContourCache?: MovementContourCache;
   worldToScreen(wx: number, wy: number): Point2D;
   screenToWorld(sx: number, sy: number): Point2D;
 }
@@ -945,8 +949,8 @@ export function isDzReshapeAllowed(state: MatchState): boolean {
 /**
  * Gates ONLY the floating DOM hover tooltip card (`Click to select & drag corner vertices to reshape`)
  * while preserving `isDzReshapeAllowed(state)` for click-selection and vertex dragging.
- * Shows the tooltip only when the cursor is within `0.85"` of a DZ corner vertex handle
- * or when explicit terrain edit mode (`Single-Part Edit Mode`) is active.
+ * Suppresses the tooltip during `terrain_review` and locked match play unless Spawner / terrain-reshape
+ * editing is actively open/unlocked so it never overlaps the centered DZ pill.
  */
 export function shouldShowDzReshapeTooltip(input: {
   state: MatchState;
@@ -954,8 +958,16 @@ export function shouldShowDzReshapeTooltip(input: {
   cursorWorld: Point2D | null;
   editTerrainActive: boolean;
   hasHoveredDzVertex?: boolean;
+  spawnerOpen?: boolean;
 }): boolean {
   if (!isDzReshapeAllowed(input.state)) return false;
+  if (input.spawnerOpen === false && !input.editTerrainActive) {
+    return false;
+  }
+  const inTerrainReview = input.state.scenarioState?.phase === "terrain_review";
+  if (inTerrainReview && !input.spawnerOpen && !input.editTerrainActive) {
+    return false;
+  }
   if (input.editTerrainActive || input.hasHoveredDzVertex) return true;
   if (!input.cursorWorld) return false;
   for (const pt of input.dzPoints) {
@@ -964,6 +976,119 @@ export function shouldShowDzReshapeTooltip(input: {
     }
   }
   return false;
+}
+
+const INTERNAL_PROCEDURAL_TERRAIN_TAGS = new Set<string>([
+  "carved_earthwork_sector",
+  "carved_sector",
+  "plaza_skirt",
+  "courtyard_plaza",
+  "open_plaza",
+  "hilltop_child",
+  "exterior_terrace",
+  "firebay_hub",
+  "rear_approach",
+  "catwalk_narrow",
+  "trench_overpass",
+  "aperture_breach_both",
+  "owner_north",
+  "owner_south",
+]);
+
+const INTERNAL_PROCEDURAL_TAG_PREFIX_RE =
+  /^(carved_|compound_|stitched_|plaza_|owner_|mapgen_|procedural_|aperture_|hilltop_|sector_|debug_|internal_)/i;
+
+const TERRAIN_TAG_DISPLAY_LABELS: Record<string, string> = {
+  cover: "Cover",
+  blocking: "Blocking",
+  elevated: "Elevated",
+  climbable: "Climbable",
+  climb_device: "Climb Device",
+  trench: "Trench",
+  trench_wall: "Trench Wall",
+  difficult: "Difficult",
+  dangerous: "Dangerous",
+  dangerous_fire: "Dangerous (Fire)",
+  dangerous_gas: "Dangerous (Gas)",
+  dangerous_shrapnel: "Dangerous (Shrapnel)",
+  impassable: "Impassable",
+  indestructible: "Indestructible",
+  mined: "Mined",
+  smoke: "Smoke",
+  slope: "Slope",
+  ramp: "Ramp",
+  ladder: "Ladder",
+  stairs: "Stairs",
+  bridge: "Bridge",
+  plank: "Plank",
+  footbridge: "Footbridge",
+  ford: "Ford",
+  wall: "Wall",
+  non_standable: "Non-Standable",
+  raised_ground: "Raised Ground",
+  high_ground: "High Ground",
+  pillbox: "Pillbox",
+  landmark: "Landmark",
+  barbed_wire: "Barbed Wire",
+  watercourse: "Watercourse",
+  watercourse_crossing: "Ford Crossing",
+  ichor_pit: "Ichor Pit",
+  field_shrine: "Field Shrine",
+  altar_of_torment: "Altar of Torment",
+};
+
+/**
+ * Returns true when `tag` is an internal procedural-generator / layout marker
+ * (`carved_earthwork_sector`, `compound_*`, `stitched_*`, `plaza_skirt`, etc.)
+ * that should stay hidden from players unless Spawner / Referee debug editing is open.
+ */
+export function isInternalProceduralTerrainTag(tag: string): boolean {
+  const norm = tag.trim().toLowerCase();
+  if (!norm) return true;
+  if (INTERNAL_PROCEDURAL_TERRAIN_TAGS.has(norm)) return true;
+  return INTERNAL_PROCEDURAL_TAG_PREFIX_RE.test(norm);
+}
+
+/**
+ * Formats a terrain tag into a clean Title Case display label (`climb_device` -> `Climb Device`).
+ */
+export function formatTerrainTagLabel(tag: string): string {
+  const trimmed = tag.trim();
+  if (!trimmed) return "";
+  const lower = trimmed.toLowerCase();
+  const mapped = TERRAIN_TAG_DISPLAY_LABELS[lower];
+  if (mapped) return mapped;
+  return trimmed
+    .split(/[_-]+/)
+    .filter(Boolean)
+    .map((word) => word[0].toUpperCase() + word.slice(1).toLowerCase())
+    .join(" ");
+}
+
+/**
+ * Filters and formats terrain piece tags for user-facing hover tooltips and inspectors:
+ * hides internal procedural generator tags unless `includeInternal` is true, and formats
+ * remaining tags cleanly into deduplicated Title Case labels.
+ */
+export function formatTerrainTagsForDisplay(
+  tags: readonly string[],
+  opts?: { includeInternal?: boolean }
+): string[] {
+  const includeInternal = Boolean(opts?.includeInternal);
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of tags) {
+    if (!raw || (!includeInternal && isInternalProceduralTerrainTag(raw))) {
+      continue;
+    }
+    const label = formatTerrainTagLabel(raw);
+    if (!label) continue;
+    const key = label.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(label);
+  }
+  return out;
 }
 
 function formatSingleTerrainNameSegment(

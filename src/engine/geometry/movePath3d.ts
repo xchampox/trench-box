@@ -16,6 +16,7 @@ import {
   FLUSH_CONTACT_MARGIN_IN,
   areBaseAndPolygonOverlapping2D,
   pointInPolygon,
+  distanceToSegment,
   distanceToPolygonEdges,
   roundCoord,
   collectSegmentEdgeParamTs,
@@ -29,6 +30,7 @@ import {
   getTerrainFloorAtPoint,
   getStackedWalkableFloorsAtPoint,
   isBaseInAreaTerrain,
+  measureMaxBaseFootprintReach2D,
   clampCenterToBaseFootprintReach2D,
   resolveLandingPosition3D,
   extractDangerousTerrainRiders,
@@ -115,6 +117,13 @@ export function evaluateMovePath3D(
   const startPos = rawPoints[0];
   const rawDesiredPos = rawPoints[rawPoints.length - 1];
   const cap = Math.max(0, maxMove);
+  // Rulebook p. 17: No part of a model's base may finish further horizontally from its move start
+  // than its movement budget (prevents large 50mm/60mm bases from gaining net reach off shallow climbs).
+  const effectiveReachCap =
+    footprintReachCap ??
+    (clampToMove
+      ? { startCenter: startPos, startRot: rot, maxReachInches: cap }
+      : undefined);
 
   const { rx: baseRx, ry: baseRy } = getBaseRadiiInches(base);
   const baseMaxR = Math.max(baseRx, baseRy);
@@ -1020,34 +1029,21 @@ export function evaluateMovePath3D(
     targetGoalPoint: desired3D.pos,
   });
 
-  let cumEffective = 0;
-  let totalClimbCost = 0;
-  let prevZ = startZ;
-  let prevTerrain = getTopmostTerrainAtPoint(startPos, terrain, {
-    ignoreTag: impassableTag,
-  });
   const diffTag = movementRules.difficultTag || "difficult";
   const diffMult = Math.max(1, movementRules.difficultTerrainMultiplier || 2.0);
-  let traversedDifficultPenalty = false;
+  const initialStartTerrain = getTopmostTerrainAtPoint(startPos, terrain, {
+    ignoreTag: impassableTag,
+  });
+  const baseStartHazards = collectLandingHazardsAt(startPos, startZ, true);
+  const exemptEnemyIds = enemyEngagementBuffer?.exemptUnitIds
+    ? new Set(enemyEngagementBuffer.exemptUnitIds)
+    : null;
 
-  const climbEvents: ClimbEvent[] = [];
-  const fallEvents: FallEvent[] = [];
-  const previewClimbEvents: ClimbEvent[] = [];
-  const previewFallEvents: FallEvent[] = [];
-  const openClimbEvents: ClimbEvent[] = [];
-  const previewOpenClimbEvents: ClimbEvent[] = [];
-  const gapJumpEvents: GapJumpEvent[] = [];
-  const previewGapJumpEvents: GapJumpEvent[] = [];
-  const airborneArcSpans: { s0: number; s1: number }[] = [];
-  const hazardSet = new Set<string>();
-
-  let hasClamped = false;
-  let clampedAtWallBase = false;
-  let shortClimbHeight: number | null = null;
-  let clampArcS = horizLength;
-  let rawClampPoint: Point2D = desired3D.pos;
-  let rawClampZ = desiredEndZ;
-  let clampedEffectiveDist = 0;
+  const isSlopeTerrain = (piece: TerrainPiece | null): boolean =>
+    Boolean(
+      piece &&
+        piece.tags.some((t) => movementRules.slopeTags.includes(t))
+    );
 
   const intervalEntersAreaTerrain = (
     s0: number,
@@ -1068,10 +1064,6 @@ export function evaluateMovePath3D(
     }
     return false;
   };
-
-  for (const tag of collectLandingHazardsAt(startPos, startZ, true)) {
-    hazardSet.add(tag);
-  }
 
   const findNearbyClimbingDevice = (
     crossPt: Point2D,
@@ -1126,7 +1118,7 @@ export function evaluateMovePath3D(
     toTerrain: TerrainPiece | null,
     crossPt: Point2D
   ): {
-    edgeKind: "open_step" | "open_slope" | ClimbEdgeKind;
+    edgeKind: "open_step" | ClimbEdgeKind;
     verticalCost: number;
     riskyClimb: boolean;
     causesFall: boolean;
@@ -1134,9 +1126,18 @@ export function evaluateMovePath3D(
   } => {
     const deltaZ = toZ - fromZ;
     const absDelta = Math.abs(deltaZ);
-    if (absDelta <= movementRules.freeStepUpMaxInches + 1e-6) {
+
+    const fromSlope = isSlopeTerrain(fromTerrain);
+    const toSlope = isSlopeTerrain(toTerrain);
+    if (
+      (deltaZ > 1e-5 &&
+        (toSlope ||
+          (fromSlope &&
+            absDelta <= movementRules.trenchFreeExitMaxInches + 1e-6))) ||
+      (deltaZ < -1e-5 && (fromSlope || toSlope))
+    ) {
       return {
-        edgeKind: "open_step",
+        edgeKind: "open_slope",
         verticalCost: 0,
         riskyClimb: false,
         causesFall: false,
@@ -1144,20 +1145,9 @@ export function evaluateMovePath3D(
       };
     }
 
-    const fromSlope = Boolean(
-      fromTerrain &&
-        fromTerrain.tags.some((t) => movementRules.slopeTags.includes(t))
-    );
-    const toSlope = Boolean(
-      toTerrain &&
-        toTerrain.tags.some((t) => movementRules.slopeTags.includes(t))
-    );
-    if (
-      (deltaZ > 0 && (toSlope || (fromSlope && absDelta <= movementRules.trenchFreeExitMaxInches + 1e-6))) ||
-      (deltaZ < 0 && (fromSlope || toSlope))
-    ) {
+    if (absDelta <= movementRules.freeStepUpMaxInches + 1e-6) {
       return {
-        edgeKind: "open_slope",
+        edgeKind: "open_step",
         verticalCost: 0,
         riskyClimb: false,
         causesFall: false,
@@ -1171,12 +1161,25 @@ export function evaluateMovePath3D(
       Math.max(fromZ, toZ)
     );
     if (device) {
-      const devIsSlope = device.tags.some((t) =>
-        movementRules.slopeTags.includes(t)
-      );
+      const devIsSlope = isSlopeTerrain(device);
+      if (devIsSlope) {
+        return {
+          edgeKind: "open_slope",
+          verticalCost: 0,
+          riskyClimb: false,
+          causesFall: false,
+          device,
+        };
+      }
+      // Ladders/stairs: ascending charges +ΔZ (0 Risky roll); descending < 3.0" is free Jump Down (0 cost),
+      // while descending >= 3.0" uses the ladder (ΔZ cost, 0 Fall Injury Roll).
+      const ladderVertCost =
+        deltaZ > 0 || absDelta >= movementRules.fallMinDropInches - 1e-6
+          ? absDelta
+          : 0;
       return {
         edgeKind: "open_ladder",
-        verticalCost: devIsSlope ? 0 : absDelta,
+        verticalCost: ladderVertCost,
         riskyClimb: false,
         causesFall: false,
         device,
@@ -1184,9 +1187,12 @@ export function evaluateMovePath3D(
     }
 
     if (hasTrenchWallTransition(fromZ, fromTerrain, toZ, toTerrain)) {
+      // RAW v1.1 pp. 17, 19-20:
+      // - Ascending trench walls (1.0" < ΔZ <= 3.0"): Open terrain (0 Risky rolls), paying verticalCost = ΔZ.
+      // - Descending trench walls (-3.0" < ΔZ < 0", or <= 3.0" trench): free Jump Down (verticalCost = 0, 0 Fall).
       return {
         edgeKind: "open_trench",
-        verticalCost: 0,
+        verticalCost: deltaZ > 0 ? absDelta : 0,
         riskyClimb: false,
         causesFall: false,
         device: null,
@@ -1222,391 +1228,550 @@ export function evaluateMovePath3D(
     };
   };
 
-  // Detect whether interval `idx` (`zTakeoff`) leaps across depression intervals `[idx + 1 .. k - 1]` onto `intervals[k]` (`zLanding`)
-  const detectGapCrossingFromInterval = (
-    idx: number,
-    zTakeoff: number,
-    takeoffTerrain: TerrainPiece | null
-  ): {
-    landingIdx: number;
-    gapWidth: number;
-    minDepressionZ: number;
-    depthInches: number;
-    isTinyFreeCrack: boolean;
-    jumpDir: Point2D;
-    baseWidthInDir: number;
-  } | null => {
-    const ivTakeoff = intervals[idx];
-    if (ivTakeoff.overImpassable) return null;
-
-    for (let k = idx + 2; k < intervals.length; k++) {
-      const ivLand = intervals[k];
-      if (ivLand.overImpassable) continue;
-
-      const zLanding = ivLand.floorZ;
-      const minLedgeZ = Math.min(zTakeoff, zLanding);
-      const pTakeoff = ivTakeoff.pEnd;
-      const pLanding = ivLand.pStart;
-      const chordDist = distance2D(pTakeoff, pLanding);
-      const arcGap = Math.max(0, ivLand.sStart - ivTakeoff.sEnd);
-      const gapWidth = Math.max(chordDist, arcGap);
-      if (gapWidth <= 1e-5) continue;
-
-      // Every intermediate interval must be a depression >= gapJumpMinDepth below both ledges
-      let allDepressed = true;
-      let minDepZ = Number.POSITIVE_INFINITY;
-      let walkingWouldBeNonOpen = false;
-
-      for (let j = idx + 1; j < k; j++) {
-        const midIv = intervals[j];
-        const midPt = {
-          x: (midIv.pStart.x + midIv.pEnd.x) * 0.5,
-          y: (midIv.pStart.y + midIv.pEnd.y) * 0.5,
-        };
-        const rawTop = getTopmostTerrainAtPoint(midPt, terrain);
-        const effFloorZ =
-          midIv.overImpassable && rawTop ? rawTop.floorZ : midIv.floorZ;
-        const effBlockZ =
-          midIv.overImpassable && rawTop ? rawTop.blockingZ : midIv.floorZ;
-
-        if (
-          effFloorZ > minLedgeZ - gapJumpMinDepth + 1e-5 ||
-          effBlockZ > minLedgeZ + 1e-4
-        ) {
-          allDepressed = false;
-          break;
-        }
-        if (effFloorZ < minDepZ) minDepZ = effFloorZ;
-        if (
-          midIv.overImpassable ||
-          (midIv.terrainPiece &&
-            (midIv.terrainPiece.tags.includes(diffTag) ||
-              midIv.terrainPiece.tags.includes(dangerousTag) ||
-              midIv.terrainPiece.tags.includes("mined")))
-        ) {
-          walkingWouldBeNonOpen = true;
-        }
+  const isGapFloorOccupiedByBlocker = (
+    segA: Point2D,
+    segB: Point2D,
+    floorZ: number
+  ): boolean => {
+    if (!blockers || blockers.length === 0) return false;
+    for (const b of blockers) {
+      if (Math.abs(b.z - floorZ) >= 2.0 - 1e-4) continue;
+      const bRadii = getBaseRadiiInches(b.base);
+      const bMaxR = Math.max(bRadii.rx, bRadii.ry);
+      const extraEngBuf =
+        enemyEngagementBuffer &&
+        b.side === enemyEngagementBuffer.opposingSide &&
+        (!exemptEnemyIds || !exemptEnemyIds.has(b.id))
+          ? enemyEngagementBuffer.bufferInches
+          : 0;
+      const clearance = baseMaxR + bMaxR + extraEngBuf;
+      if (distanceToSegment(b.center, segA, segB) < clearance - 1e-3) {
+        return true;
       }
+    }
+    return false;
+  };
 
-      if (!allDepressed) break;
+  interface GroundSimResult {
+    effectiveMoveDist: number;
+    totalClimbCost: number;
+    traversedDifficultPenalty: boolean;
+    climbEvents: ClimbEvent[];
+    fallEvents: FallEvent[];
+    previewClimbEvents: ClimbEvent[];
+    previewFallEvents: FallEvent[];
+    openClimbEvents: ClimbEvent[];
+    previewOpenClimbEvents: ClimbEvent[];
+    gapJumpEvents: GapJumpEvent[];
+    previewGapJumpEvents: GapJumpEvent[];
+    airborneArcSpans: { s0: number; s1: number }[];
+    hazardSet: Set<string>;
+    hasClamped: boolean;
+    clampedAtWallBase: boolean;
+    shortClimbHeight: number | null;
+    clampArcS: number;
+    rawClampPoint: Point2D;
+    rawClampZ: number;
+    clampedEffectiveDist: number;
+    sawSkippedSafeWalkableGap: boolean;
+  }
 
-      // Check if walking down into `intervals[idx + 1]` and up onto `ivLand` would already be free Open terrain
-      if (!walkingWouldBeNonOpen) {
-        const firstDep = intervals[idx + 1];
-        const lastDep = intervals[k - 1];
-        const downClass = classifyVerticalTransition(
-          zTakeoff,
-          takeoffTerrain,
-          firstDep.floorZ,
-          firstDep.terrainPiece,
-          ivTakeoff.pEnd
-        );
-        const upClass = classifyVerticalTransition(
-          lastDep.floorZ,
-          lastDep.terrainPiece,
-          zLanding,
-          ivLand.terrainPiece,
-          ivLand.pStart
-        );
-        if (
-          !downClass.riskyClimb &&
-          !downClass.causesFall &&
-          downClass.verticalCost <= 1e-6 &&
-          !upClass.riskyClimb &&
-          !upClass.causesFall &&
-          upClass.verticalCost <= 1e-6
-        ) {
+  const simulateGroundIntervals = (
+    skipSafeWalkableGapJumps: boolean
+  ): GroundSimResult => {
+    let cumEffective = 0;
+    let totalClimbCost = 0;
+    let prevZ = startZ;
+    let prevTerrain = initialStartTerrain;
+    let traversedDifficultPenalty = false;
+
+    const climbEvents: ClimbEvent[] = [];
+    const fallEvents: FallEvent[] = [];
+    const previewClimbEvents: ClimbEvent[] = [];
+    const previewFallEvents: FallEvent[] = [];
+    const openClimbEvents: ClimbEvent[] = [];
+    const previewOpenClimbEvents: ClimbEvent[] = [];
+    const gapJumpEvents: GapJumpEvent[] = [];
+    const previewGapJumpEvents: GapJumpEvent[] = [];
+    const airborneArcSpans: { s0: number; s1: number }[] = [];
+    const hazardSet = new Set<string>(baseStartHazards);
+
+    let hasClamped = false;
+    let clampedAtWallBase = false;
+    let shortClimbHeight: number | null = null;
+    let clampArcS = horizLength;
+    let rawClampPoint: Point2D = desired3D.pos;
+    let rawClampZ = desiredEndZ;
+    let clampedEffectiveDist = 0;
+    let sawSkippedSafeWalkableGap = false;
+    let consumedSlopeRiseAtIntervalIdx = -1;
+
+    // Detect whether interval `idx` (`zTakeoff`) leaps across depression intervals `[idx + 1 .. k - 1]` onto `intervals[k]` (`zLanding`)
+    const detectGapCrossingFromInterval = (
+      idx: number,
+      zTakeoff: number,
+      takeoffTerrain: TerrainPiece | null
+    ): {
+      landingIdx: number;
+      gapWidth: number;
+      minDepressionZ: number;
+      depthInches: number;
+      isTinyFreeCrack: boolean;
+      jumpDir: Point2D;
+      baseWidthInDir: number;
+    } | null => {
+      const ivTakeoff = intervals[idx];
+      if (ivTakeoff.overImpassable) return null;
+
+      for (let k = idx + 2; k < intervals.length; k++) {
+        const ivLand = intervals[k];
+        if (ivLand.overImpassable) continue;
+
+        const zLanding = ivLand.floorZ;
+        const minLedgeZ = Math.min(zTakeoff, zLanding);
+        const pTakeoff = ivTakeoff.pEnd;
+        const pLanding = ivLand.pStart;
+        const chordDist = distance2D(pTakeoff, pLanding);
+        const arcGap = Math.max(0, ivLand.sStart - ivTakeoff.sEnd);
+        const gapWidth = Math.max(chordDist, arcGap);
+        if (gapWidth <= 1e-5) continue;
+
+        // Every intermediate interval must be a depression >= gapJumpMinDepth below both ledges
+        let allDepressed = true;
+        let minDepZ = Number.POSITIVE_INFINITY;
+        let hasHazardOrObstacleInGap = false;
+        let hasDifficultInGap = false;
+
+        for (let j = idx + 1; j < k; j++) {
+          const midIv = intervals[j];
+          const midPt = {
+            x: (midIv.pStart.x + midIv.pEnd.x) * 0.5,
+            y: (midIv.pStart.y + midIv.pEnd.y) * 0.5,
+          };
+          const rawTop = getTopmostTerrainAtPoint(midPt, terrain);
+          const effFloorZ =
+            midIv.overImpassable && rawTop ? rawTop.floorZ : midIv.floorZ;
+          const effBlockZ =
+            midIv.overImpassable && rawTop ? rawTop.blockingZ : midIv.floorZ;
+
+          if (
+            effFloorZ > minLedgeZ - gapJumpMinDepth + 1e-5 ||
+            effBlockZ > minLedgeZ + 1e-4
+          ) {
+            allDepressed = false;
+            break;
+          }
+          if (effFloorZ < minDepZ) minDepZ = effFloorZ;
+          if (
+            midIv.overImpassable ||
+            midIv.isBarrierVault ||
+            (midIv.terrainPiece &&
+              (midIv.terrainPiece.tags.includes(dangerousTag) ||
+                midIv.terrainPiece.tags.includes("mined"))) ||
+            isGapFloorOccupiedByBlocker(midIv.pStart, midIv.pEnd, effFloorZ)
+          ) {
+            hasHazardOrObstacleInGap = true;
+          }
+          if (
+            !ignoreDifficultTerrain &&
+            midIv.terrainPiece &&
+            midIv.terrainPiece.tags.includes(diffTag) &&
+            diffMult > 1 + 1e-6
+          ) {
+            hasDifficultInGap = true;
+          }
+        }
+
+        if (!allDepressed) break;
+
+        // Check vertical transitions along the walk-through path `[idx -> idx+1 -> ... -> k]`
+        let walkHasRiskyOrFall = false;
+        let walkHasVerticalCost = false;
+        if (!hasHazardOrObstacleInGap) {
+          let walkPrevZ = zTakeoff;
+          let walkPrevTerrain = takeoffTerrain;
+          for (let j = idx + 1; j <= k; j++) {
+            const stepIv = intervals[j];
+            if (Math.abs(stepIv.floorZ - walkPrevZ) > 1e-5) {
+              const stepTrans = classifyVerticalTransition(
+                walkPrevZ,
+                walkPrevTerrain,
+                stepIv.floorZ,
+                stepIv.terrainPiece,
+                stepIv.pStart
+              );
+              if (stepTrans.riskyClimb || stepTrans.causesFall) {
+                walkHasRiskyOrFall = true;
+                break;
+              }
+              if (
+                stepTrans.verticalCost > 1e-6 ||
+                (stepTrans.edgeKind === "open_slope" &&
+                  stepIv.floorZ > walkPrevZ + 1e-5)
+              ) {
+                walkHasVerticalCost = true;
+              }
+            }
+            walkPrevZ = stepIv.floorZ;
+            walkPrevTerrain = stepIv.terrainPiece;
+          }
+        }
+
+        const isSafeWalkable = !hasHazardOrObstacleInGap && !walkHasRiskyOrFall;
+        const walkHasCostPenalty = walkHasVerticalCost || hasDifficultInGap;
+
+        // If walking through is already 100% free Open terrain (0 vertical/difficult cost, 0 rolls), never jump!
+        if (isSafeWalkable && !walkHasCostPenalty) {
           return null;
         }
-      }
 
-      const jumpDir =
-        chordDist > 1e-6
-          ? {
-              x: (pLanding.x - pTakeoff.x) / chordDist,
-              y: (pLanding.y - pTakeoff.y) / chordDist,
-            }
-          : ivTakeoff.segDir;
-      const baseWidthInDir =
-        2 * baseSupportRadiusInWorldDir(rot, base, jumpDir);
+        const jumpDir =
+          chordDist > 1e-6
+            ? {
+                x: (pLanding.x - pTakeoff.x) / chordDist,
+                y: (pLanding.y - pTakeoff.y) / chordDist,
+              }
+            : ivTakeoff.segDir;
+        const baseWidthInDir =
+          2 * baseSupportRadiusInWorldDir(rot, base, jumpDir);
 
-      if (gapWidth < baseWidthInDir - 1e-4) {
-        return {
-          landingIdx: k,
-          gapWidth,
-          minDepressionZ: minDepZ,
-          depthInches: minLedgeZ - minDepZ,
-          isTinyFreeCrack: true,
-          jumpDir,
-          baseWidthInDir,
-        };
-      }
+        if (gapWidth < baseWidthInDir - 1e-4) {
+          return {
+            landingIdx: k,
+            gapWidth,
+            minDepressionZ: minDepZ,
+            depthInches: minLedgeZ - minDepZ,
+            isTinyFreeCrack: true,
+            jumpDir,
+            baseWidthInDir,
+          };
+        }
 
-      if (gapWidth <= maxGapJumpWidth + 1e-4) {
-        return {
-          landingIdx: k,
-          gapWidth,
-          minDepressionZ: minDepZ,
-          depthInches: minLedgeZ - minDepZ,
-          isTinyFreeCrack: false,
-          jumpDir,
-          baseWidthInDir,
-        };
+        if (gapWidth <= maxGapJumpWidth + 1e-4) {
+          // Safe Walk-Through Priority (Rulebook p. 20):
+          // On Pass 1 (`skipSafeWalkableGapJumps`), prefer roll-free walk-through across safe open trenches;
+          // if the destination exceeds safe walk-through budget, Pass 2 re-enables Risky Gap Jump.
+          if (isSafeWalkable && skipSafeWalkableGapJumps) {
+            sawSkippedSafeWalkableGap = true;
+            return null;
+          }
+          return {
+            landingIdx: k,
+            gapWidth,
+            minDepressionZ: minDepZ,
+            depthInches: minLedgeZ - minDepZ,
+            isTinyFreeCrack: false,
+            jumpDir,
+            baseWidthInDir,
+          };
+        }
+
+        return null;
       }
 
       return null;
-    }
+    };
 
-    return null;
-  };
+    let pendingFreeRoofEndS = 0;
 
-  let pendingFreeRoofEndS = 0;
-
-  for (let i = 0; i < intervals.length; i++) {
-    const iv = intervals[i];
-    const isFreeStepBarrierVault = Boolean(
-      iv.isBarrierVault &&
-        iv.floorZ >= prevZ - 1e-6 &&
-        iv.floorZ - prevZ <= movementRules.freeStepUpMaxInches + 1e-6
-    );
-    const isThinUnstandableDropLip = Boolean(
-      !iv.isBarrierVault &&
-        iv.floorZ < prevZ - 1e-5 &&
-        i + 1 < intervals.length &&
-        intervals[i + 1].floorZ < iv.floorZ - 1e-5 &&
-        iv.sEnd - iv.sStart <
-          baseSupportRadiusInWorldDir(rot, base, iv.segDir) - 1e-4
-    );
-    const skipIntermediateZ =
-      isFreeStepBarrierVault || isThinUnstandableDropLip;
-    const nextZ = skipIntermediateZ ? prevZ : iv.floorZ;
-    const nextTerrain = skipIntermediateZ ? prevTerrain : iv.terrainPiece;
-
-    if (Math.abs(nextZ - prevZ) > 1e-5 && (i > 0 || iv.sEnd > 1e-6)) {
-      const deltaZ = nextZ - prevZ;
-      const trans = classifyVerticalTransition(
-        prevZ,
-        prevTerrain,
-        nextZ,
-        nextTerrain,
-        iv.pStart
+    for (let i = 0; i < intervals.length; i++) {
+      const iv = intervals[i];
+      const isFreeStepBarrierVault = Boolean(
+        iv.isBarrierVault &&
+          iv.floorZ >= prevZ - 1e-6 &&
+          iv.floorZ - prevZ <= movementRules.freeStepUpMaxInches + 1e-6
       );
+      const isThinUnstandableDropLip = Boolean(
+        !iv.isBarrierVault &&
+          iv.floorZ < prevZ - 1e-5 &&
+          i + 1 < intervals.length &&
+          intervals[i + 1].floorZ < iv.floorZ - 1e-5 &&
+          iv.sEnd - iv.sStart <
+            baseSupportRadiusInWorldDir(rot, base, iv.segDir) - 1e-4
+      );
+      const skipIntermediateZ =
+        isFreeStepBarrierVault || isThinUnstandableDropLip;
+      const nextZ = skipIntermediateZ ? prevZ : iv.floorZ;
+      const nextTerrain = skipIntermediateZ ? prevTerrain : iv.terrainPiece;
 
-      if (deltaZ > 0) {
-        if (trans.riskyClimb || trans.verticalCost > 1e-6 || trans.edgeKind === "open_trench") {
-          const wallBase = computeWallBasePoint(
+      let activeSlopeAscent: {
+        riseZ: number;
+        lowerZ: number;
+        upperZ: number;
+        terrain: TerrainPiece | null;
+      } | null = null;
+
+      if (Math.abs(nextZ - prevZ) > 1e-5 && (i > 0 || iv.sEnd > 1e-6)) {
+        const deltaZ = nextZ - prevZ;
+        const trans = classifyVerticalTransition(
+          prevZ,
+          prevTerrain,
+          nextZ,
+          nextTerrain,
+          iv.pStart
+        );
+
+        if (deltaZ > 0) {
+          if (trans.edgeKind === "open_slope") {
+            if (i === consumedSlopeRiseAtIntervalIdx) {
+              // Rise already integrated continuously over the preceding bridging ramp interval
+            } else if (isSlopeTerrain(nextTerrain)) {
+              const nextAfter =
+                i + 1 < intervals.length ? intervals[i + 1] : null;
+              const isBridgingRamp = Boolean(
+                nextAfter &&
+                  !nextAfter.overImpassable &&
+                  !nextAfter.isBarrierVault &&
+                  !isSlopeTerrain(nextAfter.terrainPiece) &&
+                  nextAfter.floorZ > nextZ + 1e-5 &&
+                  nextAfter.floorZ - nextZ <=
+                    movementRules.trenchFreeExitMaxInches + 1e-6
+              );
+              const rampTopZ = isBridgingRamp ? nextAfter!.floorZ : nextZ;
+              const rampRiseZ = rampTopZ - prevZ;
+              if (isBridgingRamp) {
+                consumedSlopeRiseAtIntervalIdx = i + 1;
+              }
+              activeSlopeAscent = {
+                riseZ: rampRiseZ,
+                lowerZ: prevZ,
+                upperZ: rampTopZ,
+                terrain: nextTerrain,
+              };
+            } else {
+              // Model started on a slope/ramp piece (or clipped a nearby ramp device) and stepped up onto a higher deck
+              const prevIv = i > 0 ? intervals[i - 1] : null;
+              const dxPrev =
+                isSlopeTerrain(prevTerrain) && prevIv
+                  ? Math.max(0, prevIv.sEnd - prevIv.sStart)
+                  : 0;
+              const slopeExtraCost =
+                dxPrev > 1e-5 ? Math.hypot(dxPrev, deltaZ) - dxPrev : deltaZ;
+              const rampEv: ClimbEvent = {
+                climbHeight: roundCoord(deltaZ),
+                verticalCost: roundCoord(slopeExtraCost),
+                wallBasePoint: {
+                  x: roundCoord(iv.pStart.x),
+                  y: roundCoord(iv.pStart.y),
+                },
+                fullLedgePoint: {
+                  x: roundCoord(iv.pStart.x),
+                  y: roundCoord(iv.pStart.y),
+                },
+                lowerZ: prevZ,
+                upperZ: nextZ,
+                terrainId:
+                  trans.device?.id ?? prevTerrain?.id ?? nextTerrain?.id ?? null,
+                terrainLabel:
+                  trans.device?.label ??
+                  prevTerrain?.label ??
+                  nextTerrain?.label ??
+                  "Sloped Ramp",
+                direction: "up",
+                startZ: prevZ,
+                endZ: nextZ,
+                startSidePoint: {
+                  x: roundCoord(iv.pStart.x),
+                  y: roundCoord(iv.pStart.y),
+                },
+                endSidePoint: {
+                  x: roundCoord(iv.pStart.x),
+                  y: roundCoord(iv.pStart.y),
+                },
+                spentInchesBeforeClimb: roundCoord(cumEffective),
+                edgeKind: "open_slope",
+                requiresRiskyRoll: false,
+              };
+              if (slopeExtraCost > 1e-5) {
+                previewOpenClimbEvents.push(rampEv);
+                totalClimbCost += slopeExtraCost;
+                if (
+                  clampToMove &&
+                  !hasClamped &&
+                  cumEffective + slopeExtraCost > cap + 1e-6
+                ) {
+                  hasClamped = true;
+                  clampedAtWallBase = true;
+                  shortClimbHeight = roundCoord(deltaZ);
+                  clampArcS = Math.max(0, iv.sStart);
+                  rawClampPoint = pointAtDistanceAlongPolyline(
+                    routedPoints,
+                    clampArcS
+                  ).point;
+                  rawClampZ = prevZ;
+                  clampedEffectiveDist = cumEffective;
+                }
+                cumEffective += slopeExtraCost;
+                if (!hasClamped) {
+                  openClimbEvents.push(rampEv);
+                }
+              }
+            }
+          } else if (trans.riskyClimb || trans.verticalCost > 1e-6) {
+            const wallBase = computeWallBasePoint(
+              routedPoints,
+              iv.sStart,
+              iv.pStart,
+              iv.segDir,
+              nextTerrain,
+              prevZ,
+              rot,
+              base,
+              effHeight,
+              terrain,
+              movementRules,
+              blockers,
+              board
+            );
+            const fullLedgeArcS = Math.min(
+              horizLength,
+              iv.sStart + wallBase.dirRadius
+            );
+            const fullLedgePt = pointAtDistanceAlongPolyline(
+              routedPoints,
+              fullLedgeArcS
+            ).point;
+            const roundedLedgePt = {
+              x: roundCoord(fullLedgePt.x),
+              y: roundCoord(fullLedgePt.y),
+            };
+
+            const climbEv: ClimbEvent = {
+              climbHeight: roundCoord(deltaZ),
+              verticalCost: roundCoord(trans.verticalCost),
+              wallBasePoint: wallBase.point,
+              fullLedgePoint: roundedLedgePt,
+              lowerZ: prevZ,
+              upperZ: nextZ,
+              terrainId:
+                trans.device?.id ?? nextTerrain?.id ?? prevTerrain?.id ?? null,
+              terrainLabel:
+                trans.device?.label ??
+                nextTerrain?.label ??
+                (prevTerrain ? `${prevTerrain.label} Parapet` : "Sheer Wall"),
+              direction: "up",
+              startZ: prevZ,
+              endZ: nextZ,
+              startSidePoint: wallBase.point,
+              endSidePoint: roundedLedgePt,
+              spentInchesBeforeClimb: roundCoord(cumEffective),
+              edgeKind:
+                trans.edgeKind === "open_ladder" ||
+                trans.edgeKind === "open_trench"
+                  ? trans.edgeKind
+                  : "sheer",
+              requiresRiskyRoll: trans.riskyClimb,
+            };
+
+            if (trans.riskyClimb) {
+              previewClimbEvents.push(climbEv);
+            } else {
+              previewOpenClimbEvents.push(climbEv);
+            }
+
+            if (trans.verticalCost > 1e-6) {
+              totalClimbCost += trans.verticalCost;
+              if (freeClimbBaseWidth) {
+                pendingFreeRoofEndS = Math.max(
+                  pendingFreeRoofEndS,
+                  iv.sStart + wallBase.dirRadius
+                );
+              }
+
+              if (
+                clampToMove &&
+                !hasClamped &&
+                cumEffective + trans.verticalCost > cap + 1e-6
+              ) {
+                hasClamped = true;
+                clampedAtWallBase = true;
+                shortClimbHeight = roundCoord(trans.verticalCost);
+                clampArcS = wallBase.backoffArcS;
+                rawClampPoint = wallBase.point;
+                rawClampZ = prevZ;
+                clampedEffectiveDist = cumEffective;
+              }
+
+              cumEffective += trans.verticalCost;
+            }
+
+            if (!hasClamped) {
+              if (trans.riskyClimb) {
+                climbEvents.push(climbEv);
+              } else {
+                openClimbEvents.push(climbEv);
+              }
+            }
+          }
+        } else {
+          // Downward transition
+          pendingFreeRoofEndS = 0;
+          const drop = prevZ - nextZ;
+          const dirRad = baseSupportRadiusInWorldDir(rot, base, iv.segDir);
+          const topBackoffS = Math.max(0, iv.sStart - dirRad);
+          const rawTopLedgePt = pointAtDistanceAlongPolyline(
             routedPoints,
-            iv.sStart,
-            iv.pStart,
-            iv.segDir,
-            nextTerrain,
-            prevZ,
+            topBackoffS
+          ).point;
+          const topLedgePos = {
+            x: roundCoord(rawTopLedgePt.x),
+            y: roundCoord(rawTopLedgePt.y),
+          };
+          const bottomAdvanceS = Math.min(
+            horizLength,
+            iv.sStart + dirRad + FLUSH_CONTACT_MARGIN_IN
+          );
+          const rawBottomCand = pointAtDistanceAlongPolyline(
+            routedPoints,
+            bottomAdvanceS
+          ).point;
+          const relBottom = resolveNonOverlappingPosition({
+            candidate: rawBottomCand,
             rot,
             base,
+            zEnd: nextZ,
             effHeight,
+            blockers: blockers ?? [],
+            board,
+            approachFrom: iv.pStart,
             terrain,
             movementRules,
-            blockers,
-            board
-          );
-          const fullLedgeArcS = Math.min(
-            horizLength,
-            iv.sStart + wallBase.dirRadius
-          );
-          const fullLedgePt = pointAtDistanceAlongPolyline(
-            routedPoints,
-            fullLedgeArcS
-          ).point;
-          const roundedLedgePt = {
-            x: roundCoord(fullLedgePt.x),
-            y: roundCoord(fullLedgePt.y),
-          };
-
-          const climbEv: ClimbEvent = {
-            climbHeight: roundCoord(deltaZ),
-            wallBasePoint: wallBase.point,
-            fullLedgePoint: roundedLedgePt,
-            lowerZ: prevZ,
-            upperZ: nextZ,
-            terrainId:
-              trans.device?.id ?? nextTerrain?.id ?? prevTerrain?.id ?? null,
-            terrainLabel:
-              trans.device?.label ??
-              nextTerrain?.label ??
-              (prevTerrain ? `${prevTerrain.label} Parapet` : "Sheer Wall"),
-            direction: "up",
-            startZ: prevZ,
-            endZ: nextZ,
-            startSidePoint: wallBase.point,
-            endSidePoint: roundedLedgePt,
-            spentInchesBeforeClimb: roundCoord(cumEffective),
-            edgeKind:
-              trans.edgeKind === "open_ladder" ||
-              trans.edgeKind === "open_trench"
-                ? trans.edgeKind
-                : "sheer",
-            requiresRiskyRoll: trans.riskyClimb,
+          });
+          const fallLandingPos = {
+            x: roundCoord(relBottom.x),
+            y: roundCoord(relBottom.y),
           };
 
           if (trans.riskyClimb) {
-            previewClimbEvents.push(climbEv);
-          } else {
-            previewOpenClimbEvents.push(climbEv);
-          }
-
-          if (trans.verticalCost > 1e-6) {
+            // Explicit Sheer Climb Down (`preferClimbDown === true` on unladdered >= 3.0" drop)
+            const downClimbEv: ClimbEvent = {
+              climbHeight: roundCoord(drop),
+              verticalCost: roundCoord(trans.verticalCost),
+              wallBasePoint: fallLandingPos,
+              fullLedgePoint: topLedgePos,
+              lowerZ: nextZ,
+              upperZ: prevZ,
+              terrainId: prevTerrain?.id ?? nextTerrain?.id ?? null,
+              terrainLabel: prevTerrain?.label ?? "Sheer Ledge",
+              direction: "down",
+              startZ: prevZ,
+              endZ: nextZ,
+              startSidePoint: topLedgePos,
+              endSidePoint: fallLandingPos,
+              spentInchesBeforeClimb: roundCoord(cumEffective),
+              edgeKind: "sheer",
+              requiresRiskyRoll: true,
+            };
+            previewClimbEvents.push(downClimbEv);
             totalClimbCost += trans.verticalCost;
-            if (freeClimbBaseWidth) {
-              pendingFreeRoofEndS = Math.max(
-                pendingFreeRoofEndS,
-                iv.sStart + wallBase.dirRadius
-              );
-            }
 
-            if (
-              clampToMove &&
-              !hasClamped &&
-              cumEffective + trans.verticalCost > cap + 1e-6
-            ) {
-              hasClamped = true;
-              clampedAtWallBase = true;
-              shortClimbHeight = roundCoord(trans.verticalCost);
-              clampArcS = wallBase.backoffArcS;
-              rawClampPoint = wallBase.point;
-              rawClampZ = prevZ;
-              clampedEffectiveDist = cumEffective;
-            }
-
-            cumEffective += trans.verticalCost;
-          }
-
-          if (!hasClamped) {
-            if (trans.riskyClimb) {
-              climbEvents.push(climbEv);
-            } else {
-              openClimbEvents.push(climbEv);
-            }
-          }
-        }
-      } else {
-        // Downward transition
-        pendingFreeRoofEndS = 0;
-        const drop = prevZ - nextZ;
-        const dirRad = baseSupportRadiusInWorldDir(rot, base, iv.segDir);
-        const topBackoffS = Math.max(0, iv.sStart - dirRad);
-        const rawTopLedgePt = pointAtDistanceAlongPolyline(
-          routedPoints,
-          topBackoffS
-        ).point;
-        const topLedgePos = {
-          x: roundCoord(rawTopLedgePt.x),
-          y: roundCoord(rawTopLedgePt.y),
-        };
-        const bottomAdvanceS = Math.min(
-          horizLength,
-          iv.sStart + dirRad + FLUSH_CONTACT_MARGIN_IN
-        );
-        const rawBottomCand = pointAtDistanceAlongPolyline(
-          routedPoints,
-          bottomAdvanceS
-        ).point;
-        const relBottom = resolveNonOverlappingPosition({
-          candidate: rawBottomCand,
-          rot,
-          base,
-          zEnd: nextZ,
-          effHeight,
-          blockers: blockers ?? [],
-          board,
-          approachFrom: iv.pStart,
-          terrain,
-          movementRules,
-        });
-        const fallLandingPos = {
-          x: roundCoord(relBottom.x),
-          y: roundCoord(relBottom.y),
-        };
-
-        if (trans.riskyClimb) {
-          // Explicit Sheer Climb Down (`preferClimbDown === true` on unladdered >= 3.0" drop)
-          const downClimbEv: ClimbEvent = {
-            climbHeight: roundCoord(drop),
-            wallBasePoint: fallLandingPos,
-            fullLedgePoint: topLedgePos,
-            lowerZ: nextZ,
-            upperZ: prevZ,
-            terrainId: prevTerrain?.id ?? nextTerrain?.id ?? null,
-            terrainLabel: prevTerrain?.label ?? "Sheer Ledge",
-            direction: "down",
-            startZ: prevZ,
-            endZ: nextZ,
-            startSidePoint: topLedgePos,
-            endSidePoint: fallLandingPos,
-            spentInchesBeforeClimb: roundCoord(cumEffective),
-            edgeKind: "sheer",
-            requiresRiskyRoll: true,
-          };
-          previewClimbEvents.push(downClimbEv);
-          totalClimbCost += trans.verticalCost;
-
-          if (freeClimbBaseWidth) {
-            pendingFreeRoofEndS = Math.max(
-              pendingFreeRoofEndS,
-              iv.sStart + dirRad
-            );
-          }
-
-          if (
-            clampToMove &&
-            !hasClamped &&
-            cumEffective + trans.verticalCost > cap + 1e-6
-          ) {
-            hasClamped = true;
-            clampedAtWallBase = true;
-            shortClimbHeight = roundCoord(trans.verticalCost);
-            clampArcS = topBackoffS;
-            rawClampPoint = topLedgePos;
-            rawClampZ = prevZ;
-            clampedEffectiveDist = cumEffective;
-          }
-
-          cumEffective += trans.verticalCost;
-          if (!hasClamped) {
-            climbEvents.push(downClimbEv);
-          }
-        } else if (
-          trans.edgeKind === "open_ladder" ||
-          trans.edgeKind === "open_trench"
-        ) {
-          const openDownEv: ClimbEvent = {
-            climbHeight: roundCoord(drop),
-            wallBasePoint: fallLandingPos,
-            fullLedgePoint: topLedgePos,
-            lowerZ: nextZ,
-            upperZ: prevZ,
-            terrainId:
-              trans.device?.id ?? prevTerrain?.id ?? nextTerrain?.id ?? null,
-            terrainLabel:
-              trans.device?.label ?? prevTerrain?.label ?? "Open Descent",
-            direction: "down",
-            startZ: prevZ,
-            endZ: nextZ,
-            startSidePoint: topLedgePos,
-            endSidePoint: fallLandingPos,
-            spentInchesBeforeClimb: roundCoord(cumEffective),
-            edgeKind: trans.edgeKind,
-            requiresRiskyRoll: false,
-          };
-          previewOpenClimbEvents.push(openDownEv);
-
-          if (trans.verticalCost > 1e-6) {
-            totalClimbCost += trans.verticalCost;
             if (freeClimbBaseWidth) {
               pendingFreeRoofEndS = Math.max(
                 pendingFreeRoofEndS,
                 iv.sStart + dirRad
               );
             }
+
             if (
               clampToMove &&
               !hasClamped &&
@@ -1620,340 +1785,539 @@ export function evaluateMovePath3D(
               rawClampZ = prevZ;
               clampedEffectiveDist = cumEffective;
             }
+
             cumEffective += trans.verticalCost;
-          }
-
-          if (!hasClamped) {
-            openClimbEvents.push(openDownEv);
-          }
-        } else if (trans.causesFall) {
-          const bonusDiv = Math.max(0.1, movementRules.fallBonusDicePerInches);
-          const fallEv: FallEvent = {
-            dropInches: roundCoord(drop),
-            bonusInjuryDice: Math.floor((drop + 1e-6) / bonusDiv),
-            fromZ: prevZ,
-            toZ: nextZ,
-            ...(prevTerrain ? { fromTerrainLabel: prevTerrain.label } : {}),
-            topLedgePos,
-            fallLandingPos,
-            fallLandingZ: nextZ,
-            spentInchesAtDrop: roundCoord(cumEffective),
-            canClimbDown: !clampToMove || cumEffective + drop <= cap + 1e-6,
-          };
-          previewFallEvents.push(fallEv);
-          if (!hasClamped) {
-            fallEvents.push(fallEv);
+            if (!hasClamped) {
+              climbEvents.push(downClimbEv);
+            }
+          } else if (trans.edgeKind === "open_ladder") {
+            // Only charge/record paid downward ladder descent (>= 3.0" avoiding Fall).
+            // Free < 3.0" Jump Down charges 0" and emits 0 openClimbEvents!
+            if (trans.verticalCost > 1e-6) {
+              const openDownEv: ClimbEvent = {
+                climbHeight: roundCoord(drop),
+                verticalCost: roundCoord(trans.verticalCost),
+                wallBasePoint: fallLandingPos,
+                fullLedgePoint: topLedgePos,
+                lowerZ: nextZ,
+                upperZ: prevZ,
+                terrainId:
+                  trans.device?.id ?? prevTerrain?.id ?? nextTerrain?.id ?? null,
+                terrainLabel:
+                  trans.device?.label ?? prevTerrain?.label ?? "Open Descent",
+                direction: "down",
+                startZ: prevZ,
+                endZ: nextZ,
+                startSidePoint: topLedgePos,
+                endSidePoint: fallLandingPos,
+                spentInchesBeforeClimb: roundCoord(cumEffective),
+                edgeKind: "open_ladder",
+                requiresRiskyRoll: false,
+              };
+              previewOpenClimbEvents.push(openDownEv);
+              totalClimbCost += trans.verticalCost;
+              if (freeClimbBaseWidth) {
+                pendingFreeRoofEndS = Math.max(
+                  pendingFreeRoofEndS,
+                  iv.sStart + dirRad
+                );
+              }
+              if (
+                clampToMove &&
+                !hasClamped &&
+                cumEffective + trans.verticalCost > cap + 1e-6
+              ) {
+                hasClamped = true;
+                clampedAtWallBase = true;
+                shortClimbHeight = roundCoord(trans.verticalCost);
+                clampArcS = topBackoffS;
+                rawClampPoint = topLedgePos;
+                rawClampZ = prevZ;
+                clampedEffectiveDist = cumEffective;
+              }
+              cumEffective += trans.verticalCost;
+              if (!hasClamped) {
+                openClimbEvents.push(openDownEv);
+              }
+            }
+          } else if (
+            trans.edgeKind === "open_trench" ||
+            trans.edgeKind === "open_slope"
+          ) {
+            // Free < 3.0" Jump Down into trench or descending ramp: 0" vertical cost, 0 Fall, 0 openClimbEvents.
+          } else if (trans.causesFall) {
+            const bonusDiv = Math.max(0.1, movementRules.fallBonusDicePerInches);
+            const fallEv: FallEvent = {
+              dropInches: roundCoord(drop),
+              bonusInjuryDice: Math.floor((drop + 1e-6) / bonusDiv),
+              fromZ: prevZ,
+              toZ: nextZ,
+              ...(prevTerrain ? { fromTerrainLabel: prevTerrain.label } : {}),
+              topLedgePos,
+              fallLandingPos,
+              fallLandingZ: nextZ,
+              spentInchesAtDrop: roundCoord(cumEffective),
+              canClimbDown: !clampToMove || cumEffective + drop <= cap + 1e-6,
+            };
+            previewFallEvents.push(fallEv);
+            if (!hasClamped) {
+              fallEvents.push(fallEv);
+            }
           }
         }
+
+        prevZ = nextZ;
+        prevTerrain = nextTerrain;
       }
 
-      prevZ = nextZ;
-      prevTerrain = nextTerrain;
-    }
+      // Check if `iv` ends at a jumpable gap `[iv.sEnd .. intervals[k].sStart]`
+      const gapCrossing = detectGapCrossingFromInterval(i, prevZ, prevTerrain);
 
-    // Check if `iv` ends at a jumpable gap `[iv.sEnd .. intervals[k].sStart]`
-    const gapCrossing = detectGapCrossingFromInterval(i, prevZ, prevTerrain);
+      // Determine paid horizontal arc span `[paidStartS, paidEndS]` on this interval:
+      //  - After an upward sheer/ladder/trench climb or gap jump (`freeClimbBaseWidth`), `[iv.sStart, min(iv.sEnd, pendingFreeRoofEndS)]`
+      //    is the free `0.00"` ledge placement zone up to `fullLedgePoint` (`+R`).
+      //  - Before an upcoming vertical climb (`verticalCost > 0`) or gap jump, approach ends at flush outer
+      //    contact `s_edge - R_dir`.
+      let paidStartS = freeClimbBaseWidth
+        ? Math.min(iv.sEnd, Math.max(iv.sStart, pendingFreeRoofEndS))
+        : iv.sStart;
+      let paidEndS = iv.sEnd;
 
-    // Determine paid horizontal arc span `[paidStartS, paidEndS]` on this interval:
-    //  - After an upward sheer/ladder climb or gap jump (`freeClimbBaseWidth`), `[iv.sStart, min(iv.sEnd, pendingFreeRoofEndS)]`
-    //    is the free `0.00"` ledge placement zone up to `fullLedgePoint` (`+R`).
-    //  - Before an upcoming vertical climb (`verticalCost > 0`) or gap jump, approach ends at flush outer
-    //    contact `s_edge - R_dir`.
-    let paidStartS = freeClimbBaseWidth
-      ? Math.min(iv.sEnd, Math.max(iv.sStart, pendingFreeRoofEndS))
-      : iv.sStart;
-    let paidEndS = iv.sEnd;
-
-    if (gapCrossing && !gapCrossing.isTinyFreeCrack && freeClimbBaseWidth) {
-      const takeoffDirRad = baseSupportRadiusInWorldDir(
-        rot,
-        base,
-        gapCrossing.jumpDir
-      );
-      const rawTakeoffS = iv.sEnd - takeoffDirRad;
-      const takeoffContactS =
-        rawTakeoffS <= 2.5e-3 ? 0 : Math.max(iv.sStart, rawTakeoffS);
-      paidEndS = Math.min(paidEndS, takeoffContactS);
-    } else if (freeClimbBaseWidth && !gapCrossing && i + 1 < intervals.length) {
-      const nextIv = intervals[i + 1];
-      if (Math.abs(nextIv.floorZ - nextZ) > 1e-5) {
-        const upcoming = classifyVerticalTransition(
-          nextZ,
-          nextTerrain,
-          nextIv.floorZ,
-          nextIv.terrainPiece,
-          nextIv.pStart
+      if (gapCrossing && !gapCrossing.isTinyFreeCrack && freeClimbBaseWidth) {
+        const takeoffDirRad = baseSupportRadiusInWorldDir(
+          rot,
+          base,
+          gapCrossing.jumpDir
         );
-        if (upcoming.verticalCost > 1e-6) {
-          const approachDirRad = baseSupportRadiusInWorldDir(
-            rot,
-            base,
-            nextIv.segDir
+        const rawTakeoffS = iv.sEnd - takeoffDirRad;
+        const takeoffContactS =
+          rawTakeoffS <= 2.5e-3 ? 0 : Math.max(iv.sStart, rawTakeoffS);
+        paidEndS = Math.min(paidEndS, takeoffContactS);
+      } else if (
+        freeClimbBaseWidth &&
+        !gapCrossing &&
+        i + 1 < intervals.length
+      ) {
+        const nextIv = intervals[i + 1];
+        if (Math.abs(nextIv.floorZ - nextZ) > 1e-5) {
+          const upcoming = classifyVerticalTransition(
+            nextZ,
+            nextTerrain,
+            nextIv.floorZ,
+            nextIv.terrainPiece,
+            nextIv.pStart
           );
-          const rawContactS = nextIv.sStart - approachDirRad;
-          const contactS =
-            rawContactS <= 2.5e-3 ? 0 : Math.max(iv.sStart, rawContactS);
-          paidEndS = Math.min(paidEndS, contactS);
+          if (upcoming.verticalCost > 1e-6) {
+            const approachDirRad = baseSupportRadiusInWorldDir(
+              rot,
+              base,
+              nextIv.segDir
+            );
+            const rawContactS = nextIv.sStart - approachDirRad;
+            const contactS =
+              rawContactS <= 2.5e-3 ? 0 : Math.max(iv.sStart, rawContactS);
+            paidEndS = Math.min(paidEndS, contactS);
+          }
         }
       }
-    }
 
-    const ds = Math.max(0, paidEndS - paidStartS);
-    const rawIntervalLen = Math.max(0, iv.sEnd - iv.sStart);
-    const wasClampedBeforeInterval = hasClamped;
-    const isDifficultInterval = Boolean(
-      !ignoreDifficultTerrain &&
-        rawIntervalLen > 1e-6 &&
-        nextTerrain &&
-        nextTerrain.tags.includes(diffTag) &&
-        diffMult > 1 + 1e-6 &&
-        intervalEntersAreaTerrain(iv.sStart, iv.sEnd, nextTerrain, false)
-    );
-    const segMult = isDifficultInterval && ds > 1e-6 ? diffMult : 1.0;
-    const segCost = ds * segMult;
+      const ds = Math.max(0, paidEndS - paidStartS);
+      const rawIntervalLen = Math.max(0, iv.sEnd - iv.sStart);
+      const wasClampedBeforeInterval = hasClamped;
+      const isDifficultInterval = Boolean(
+        !ignoreDifficultTerrain &&
+          rawIntervalLen > 1e-6 &&
+          nextTerrain &&
+          nextTerrain.tags.includes(diffTag) &&
+          diffMult > 1 + 1e-6 &&
+          intervalEntersAreaTerrain(iv.sStart, iv.sEnd, nextTerrain, false)
+      );
+      const baseMult = isDifficultInterval && ds > 1e-6 ? diffMult : 1.0;
 
-    if (clampToMove && !hasClamped && cumEffective + segCost > cap + 1e-6) {
-      const remainAllowance = Math.max(0, cap - cumEffective);
-      const remainHoriz = remainAllowance / segMult;
-      clampArcS = paidStartS + remainHoriz;
-      rawClampPoint = pointAtDistanceAlongPolyline(
-        routedPoints,
-        clampArcS
-      ).point;
-      rawClampZ = iv.floorZ;
-      clampedEffectiveDist = cap;
-      hasClamped = true;
-    }
-
-    if (!wasClampedBeforeInterval && nextTerrain) {
-      const traversedEndS = hasClamped
-        ? Math.min(iv.sEnd, clampArcS)
-        : iv.sEnd;
-      if (traversedEndS >= iv.sStart - 1e-6) {
-        const traversedPaidLen =
-          Math.min(paidEndS, traversedEndS) - paidStartS;
-        if (
-          isDifficultInterval &&
-          traversedPaidLen > 1e-6 &&
-          intervalEntersAreaTerrain(iv.sStart, traversedEndS, nextTerrain, false)
-        ) {
-          traversedDifficultPenalty = true;
-          hazardSet.add(diffTag);
-        }
-        if (
-          nextTerrain.tags.includes(dangerousTag) &&
-          intervalEntersAreaTerrain(iv.sStart, traversedEndS, nextTerrain, false)
-        ) {
-          hazardSet.add("dangerous");
-        }
-        if (
-          nextTerrain.tags.includes("mined") &&
-          intervalEntersAreaTerrain(iv.sStart, traversedEndS, nextTerrain, true)
-        ) {
-          hazardSet.add("mined");
+      // Ascending `open_slope`: true 3D Euclidean slope length sqrt(Δxy^2 + Δz^2) (never Δxy + Δz)
+      let slopeFactor = 1.0;
+      let segCost = ds * baseMult;
+      if (activeSlopeAscent && activeSlopeAscent.riseZ > 1e-5) {
+        if (ds > 1e-5) {
+          const slope3D = Math.hypot(ds, activeSlopeAscent.riseZ);
+          slopeFactor = slope3D / ds;
+          segCost = ds * slopeFactor * baseMult;
+        } else {
+          // Zero horizontal travel on ramp edge: degenerates cleanly to vertical riseZ
+          segCost = activeSlopeAscent.riseZ * baseMult;
         }
       }
-    }
+      const segMult = slopeFactor * baseMult;
 
-    cumEffective += segCost;
-    if (iv.sEnd >= pendingFreeRoofEndS - 1e-6) {
-      pendingFreeRoofEndS = 0;
-    }
+      if (clampToMove && !hasClamped && cumEffective + segCost > cap + 1e-6) {
+        const remainAllowance = Math.max(0, cap - cumEffective);
+        const remainHoriz = segMult > 1e-6 ? remainAllowance / segMult : 0;
+        clampArcS = paidStartS + remainHoriz;
+        rawClampPoint = pointAtDistanceAlongPolyline(
+          routedPoints,
+          clampArcS
+        ).point;
+        rawClampZ = iv.floorZ;
+        clampedEffectiveDist = cap;
+        hasClamped = true;
+      }
 
-    // Execute Gap Crossing (if detected from end of `iv` to start of `intervals[gapCrossing.landingIdx]`)
-    if (gapCrossing) {
-      const ivLand = intervals[gapCrossing.landingIdx];
-      const zTakeoff = prevZ;
-      const zLanding = ivLand.floorZ;
-      const upwardDeltaZ = Math.max(0, zLanding - zTakeoff);
-      const dropOnLanding = Math.max(0, zTakeoff - zLanding);
+      if (activeSlopeAscent && activeSlopeAscent.riseZ > 1e-5) {
+        const fullSlopeExtra =
+          ds > 1e-5
+            ? Math.hypot(ds, activeSlopeAscent.riseZ) - ds
+            : activeSlopeAscent.riseZ;
+        if (fullSlopeExtra > 1e-5) {
+          totalClimbCost += fullSlopeExtra;
+          const rampEv: ClimbEvent = {
+            climbHeight: roundCoord(activeSlopeAscent.riseZ),
+            verticalCost: roundCoord(fullSlopeExtra),
+            wallBasePoint: {
+              x: roundCoord(iv.pStart.x),
+              y: roundCoord(iv.pStart.y),
+            },
+            fullLedgePoint: {
+              x: roundCoord(iv.pEnd.x),
+              y: roundCoord(iv.pEnd.y),
+            },
+            lowerZ: activeSlopeAscent.lowerZ,
+            upperZ: activeSlopeAscent.upperZ,
+            terrainId: activeSlopeAscent.terrain?.id ?? null,
+            terrainLabel: activeSlopeAscent.terrain?.label ?? "Sloped Ramp",
+            direction: "up",
+            startZ: activeSlopeAscent.lowerZ,
+            endZ: activeSlopeAscent.upperZ,
+            startSidePoint: {
+              x: roundCoord(iv.pStart.x),
+              y: roundCoord(iv.pStart.y),
+            },
+            endSidePoint: {
+              x: roundCoord(iv.pEnd.x),
+              y: roundCoord(iv.pEnd.y),
+            },
+            spentInchesBeforeClimb: roundCoord(cumEffective),
+            edgeKind: "open_slope",
+            requiresRiskyRoll: false,
+          };
+          previewOpenClimbEvents.push(rampEv);
+          if (!wasClampedBeforeInterval) {
+            openClimbEvents.push(rampEv);
+          }
+        }
+      }
 
-      if (gapCrossing.isTinyFreeCrack) {
-        // Gaps narrower than the model's base are crossed freely as Open terrain
-        const crackCost = gapCrossing.gapWidth + upwardDeltaZ;
+      if (!wasClampedBeforeInterval && nextTerrain) {
+        const traversedEndS = hasClamped
+          ? Math.min(iv.sEnd, clampArcS)
+          : iv.sEnd;
+        if (traversedEndS >= iv.sStart - 1e-6) {
+          const traversedPaidLen =
+            Math.min(paidEndS, traversedEndS) - paidStartS;
+          if (
+            isDifficultInterval &&
+            traversedPaidLen > 1e-6 &&
+            intervalEntersAreaTerrain(
+              iv.sStart,
+              traversedEndS,
+              nextTerrain,
+              false
+            )
+          ) {
+            traversedDifficultPenalty = true;
+            hazardSet.add(diffTag);
+          }
+          if (
+            nextTerrain.tags.includes(dangerousTag) &&
+            intervalEntersAreaTerrain(
+              iv.sStart,
+              traversedEndS,
+              nextTerrain,
+              false
+            )
+          ) {
+            hazardSet.add("dangerous");
+          }
+          if (
+            nextTerrain.tags.includes("mined") &&
+            intervalEntersAreaTerrain(
+              iv.sStart,
+              traversedEndS,
+              nextTerrain,
+              true
+            )
+          ) {
+            hazardSet.add("mined");
+          }
+        }
+      }
+
+      cumEffective += segCost;
+      if (iv.sEnd >= pendingFreeRoofEndS - 1e-6) {
+        pendingFreeRoofEndS = 0;
+      }
+
+      // Execute Gap Crossing (if detected from end of `iv` to start of `intervals[gapCrossing.landingIdx]`)
+      if (gapCrossing) {
+        const ivLand = intervals[gapCrossing.landingIdx];
+        const zTakeoff = prevZ;
+        const zLanding = ivLand.floorZ;
+        const upwardDeltaZ = Math.max(0, zLanding - zTakeoff);
+        const dropOnLanding = Math.max(0, zTakeoff - zLanding);
+
+        if (gapCrossing.isTinyFreeCrack) {
+          // Gaps narrower than the model's base are crossed freely as Open terrain
+          const crackCost = gapCrossing.gapWidth + upwardDeltaZ;
+          if (
+            clampToMove &&
+            !hasClamped &&
+            cumEffective + crackCost > cap + 1e-6
+          ) {
+            const takeoffDirRad = baseSupportRadiusInWorldDir(
+              rot,
+              base,
+              gapCrossing.jumpDir
+            );
+            const backoffS = Math.max(iv.sStart, iv.sEnd - takeoffDirRad);
+            hasClamped = true;
+            clampedAtWallBase = true;
+            clampArcS = backoffS;
+            rawClampPoint = pointAtDistanceAlongPolyline(
+              routedPoints,
+              backoffS
+            ).point;
+            rawClampZ = zTakeoff;
+            clampedEffectiveDist = cumEffective;
+          } else if (!hasClamped) {
+            airborneArcSpans.push({ s0: iv.sEnd, s1: ivLand.sStart });
+          }
+          cumEffective += crackCost;
+          prevZ = zLanding;
+          prevTerrain = ivLand.terrainPiece;
+          i = gapCrossing.landingIdx - 1;
+          continue;
+        }
+
+        const takeoffDirRad = baseSupportRadiusInWorldDir(
+          rot,
+          base,
+          gapCrossing.jumpDir
+        );
+        const rawTakeoffS = iv.sEnd - takeoffDirRad;
+        const takeoffArcS =
+          rawTakeoffS <= 2.5e-3 ? 0 : Math.max(iv.sStart, rawTakeoffS);
+        const rawTakeoffPt = pointAtDistanceAlongPolyline(
+          routedPoints,
+          takeoffArcS
+        ).point;
+        const takeoffStandPos = {
+          x: roundCoord(rawTakeoffPt.x),
+          y: roundCoord(rawTakeoffPt.y),
+        };
+
+        const landingDirRad = baseSupportRadiusInWorldDir(
+          rot,
+          base,
+          gapCrossing.jumpDir
+        );
+        const landingStableS = Math.min(
+          horizLength,
+          ivLand.sStart + (freeClimbBaseWidth ? landingDirRad : 0)
+        );
+        const rawLandingPt = pointAtDistanceAlongPolyline(
+          routedPoints,
+          landingStableS
+        ).point;
+        const landingPosOnFarLedge = {
+          x: roundCoord(rawLandingPt.x),
+          y: roundCoord(rawLandingPt.y),
+        };
+
+        const takeoffFallLanding = solveFlatSurfaceBelowLedgeEdge({
+          edgePoint: iv.pEnd,
+          outwardDir: gapCrossing.jumpDir,
+          upperZ: zTakeoff,
+          rot,
+          base,
+          effHeight,
+          terrain,
+          movementRules,
+          blockers,
+          board,
+        });
+        const landingFallLanding = solveFlatSurfaceBelowLedgeEdge({
+          edgePoint: ivLand.pStart,
+          outwardDir: { x: -gapCrossing.jumpDir.x, y: -gapCrossing.jumpDir.y },
+          upperZ: zLanding,
+          rot,
+          base,
+          effHeight,
+          terrain,
+          movementRules,
+          blockers,
+          board,
+        });
+
+        const totalJumpCost = gapCrossing.gapWidth + upwardDeltaZ;
+        if (upwardDeltaZ > 1e-6) {
+          totalClimbCost += upwardDeltaZ;
+        }
+
+        const gapEv: GapJumpEvent = {
+          gapWidthInches: roundCoord(gapCrossing.gapWidth),
+          depthInches: roundCoord(gapCrossing.depthInches),
+          upwardDeltaZ: roundCoord(upwardDeltaZ),
+          dropOnLandingInches: roundCoord(dropOnLanding),
+          totalJumpCostInches: roundCoord(totalJumpCost),
+          spentInchesAtTakeoff: roundCoord(cumEffective),
+          takeoffEdgePoint: {
+            x: roundCoord(iv.pEnd.x),
+            y: roundCoord(iv.pEnd.y),
+          },
+          landingEdgePoint: {
+            x: roundCoord(ivLand.pStart.x),
+            y: roundCoord(ivLand.pStart.y),
+          },
+          takeoffStandPos,
+          landingPos: landingPosOnFarLedge,
+          zTakeoff,
+          zLanding,
+          ...(prevTerrain ? { fromTerrainLabel: prevTerrain.label } : {}),
+          ...(ivLand.terrainPiece
+            ? { toTerrainLabel: ivLand.terrainPiece.label }
+            : {}),
+          takeoffFallLanding,
+          landingFallLanding,
+        };
+        previewGapJumpEvents.push(gapEv);
+
+        if (dropOnLanding >= movementRules.fallMinDropInches - 1e-6) {
+          const bonusDiv = Math.max(0.1, movementRules.fallBonusDicePerInches);
+          const jumpFallEv: FallEvent = {
+            dropInches: roundCoord(dropOnLanding),
+            bonusInjuryDice: Math.floor((dropOnLanding + 1e-6) / bonusDiv),
+            fromZ: zTakeoff,
+            toZ: zLanding,
+            ...(prevTerrain ? { fromTerrainLabel: prevTerrain.label } : {}),
+            topLedgePos: takeoffStandPos,
+            fallLandingPos: landingPosOnFarLedge,
+            fallLandingZ: zLanding,
+            spentInchesAtDrop: roundCoord(cumEffective + totalJumpCost),
+            canClimbDown: false,
+          };
+          previewFallEvents.push(jumpFallEv);
+          if (
+            !(
+              clampToMove &&
+              !hasClamped &&
+              cumEffective + totalJumpCost > cap + 1e-6
+            ) &&
+            !hasClamped
+          ) {
+            fallEvents.push(jumpFallEv);
+          }
+        }
+
         if (
           clampToMove &&
           !hasClamped &&
-          cumEffective + crackCost > cap + 1e-6
+          cumEffective + totalJumpCost > cap + 1e-6
         ) {
-          const takeoffDirRad = baseSupportRadiusInWorldDir(
-            rot,
-            base,
-            gapCrossing.jumpDir
-          );
-          const backoffS = Math.max(iv.sStart, iv.sEnd - takeoffDirRad);
           hasClamped = true;
           clampedAtWallBase = true;
-          clampArcS = backoffS;
-          rawClampPoint = pointAtDistanceAlongPolyline(
-            routedPoints,
-            backoffS
-          ).point;
+          shortClimbHeight =
+            upwardDeltaZ > 1e-6 ? roundCoord(upwardDeltaZ) : null;
+          clampArcS = takeoffArcS;
+          rawClampPoint = takeoffStandPos;
           rawClampZ = zTakeoff;
           clampedEffectiveDist = cumEffective;
-        } else if (!hasClamped) {
+        }
+
+        cumEffective += totalJumpCost;
+        if (!hasClamped) {
+          gapJumpEvents.push(gapEv);
           airborneArcSpans.push({ s0: iv.sEnd, s1: ivLand.sStart });
         }
-        cumEffective += crackCost;
+        if (freeClimbBaseWidth) {
+          pendingFreeRoofEndS = Math.max(
+            pendingFreeRoofEndS,
+            ivLand.sStart + landingDirRad
+          );
+        }
         prevZ = zLanding;
         prevTerrain = ivLand.terrainPiece;
         i = gapCrossing.landingIdx - 1;
-        continue;
       }
+    }
 
-      const takeoffDirRad = baseSupportRadiusInWorldDir(
-        rot,
-        base,
-        gapCrossing.jumpDir
-      );
-      const rawTakeoffS = iv.sEnd - takeoffDirRad;
-      const takeoffArcS =
-        rawTakeoffS <= 2.5e-3 ? 0 : Math.max(iv.sStart, rawTakeoffS);
-      const rawTakeoffPt = pointAtDistanceAlongPolyline(
-        routedPoints,
-        takeoffArcS
-      ).point;
-      const takeoffStandPos = {
-        x: roundCoord(rawTakeoffPt.x),
-        y: roundCoord(rawTakeoffPt.y),
-      };
+    return {
+      effectiveMoveDist: cumEffective,
+      totalClimbCost,
+      traversedDifficultPenalty,
+      climbEvents,
+      fallEvents,
+      previewClimbEvents,
+      previewFallEvents,
+      openClimbEvents,
+      previewOpenClimbEvents,
+      gapJumpEvents,
+      previewGapJumpEvents,
+      airborneArcSpans,
+      hazardSet,
+      hasClamped,
+      clampedAtWallBase,
+      shortClimbHeight,
+      clampArcS,
+      rawClampPoint,
+      rawClampZ,
+      clampedEffectiveDist,
+      sawSkippedSafeWalkableGap,
+    };
+  };
 
-      const landingDirRad = baseSupportRadiusInWorldDir(
-        rot,
-        base,
-        gapCrossing.jumpDir
-      );
-      const landingStableS = Math.min(
-        horizLength,
-        ivLand.sStart + (freeClimbBaseWidth ? landingDirRad : 0)
-      );
-      const rawLandingPt = pointAtDistanceAlongPolyline(
-        routedPoints,
-        landingStableS
-      ).point;
-      const landingPosOnFarLedge = {
-        x: roundCoord(rawLandingPt.x),
-        y: roundCoord(rawLandingPt.y),
-      };
-
-      const takeoffFallLanding = solveFlatSurfaceBelowLedgeEdge({
-        edgePoint: iv.pEnd,
-        outwardDir: gapCrossing.jumpDir,
-        upperZ: zTakeoff,
-        rot,
-        base,
-        effHeight,
-        terrain,
-        movementRules,
-        blockers,
-        board,
-      });
-      const landingFallLanding = solveFlatSurfaceBelowLedgeEdge({
-        edgePoint: ivLand.pStart,
-        outwardDir: { x: -gapCrossing.jumpDir.x, y: -gapCrossing.jumpDir.y },
-        upperZ: zLanding,
-        rot,
-        base,
-        effHeight,
-        terrain,
-        movementRules,
-        blockers,
-        board,
-      });
-
-      const totalJumpCost = gapCrossing.gapWidth + upwardDeltaZ;
-      if (upwardDeltaZ > 1e-6) {
-        totalClimbCost += upwardDeltaZ;
-      }
-
-      const gapEv: GapJumpEvent = {
-        gapWidthInches: roundCoord(gapCrossing.gapWidth),
-        depthInches: roundCoord(gapCrossing.depthInches),
-        upwardDeltaZ: roundCoord(upwardDeltaZ),
-        dropOnLandingInches: roundCoord(dropOnLanding),
-        totalJumpCostInches: roundCoord(totalJumpCost),
-        spentInchesAtTakeoff: roundCoord(cumEffective),
-        takeoffEdgePoint: {
-          x: roundCoord(iv.pEnd.x),
-          y: roundCoord(iv.pEnd.y),
-        },
-        landingEdgePoint: {
-          x: roundCoord(ivLand.pStart.x),
-          y: roundCoord(ivLand.pStart.y),
-        },
-        takeoffStandPos,
-        landingPos: landingPosOnFarLedge,
-        zTakeoff,
-        zLanding,
-        ...(prevTerrain ? { fromTerrainLabel: prevTerrain.label } : {}),
-        ...(ivLand.terrainPiece
-          ? { toTerrainLabel: ivLand.terrainPiece.label }
-          : {}),
-        takeoffFallLanding,
-        landingFallLanding,
-      };
-      previewGapJumpEvents.push(gapEv);
-
-      if (dropOnLanding >= movementRules.fallMinDropInches - 1e-6) {
-        const bonusDiv = Math.max(0.1, movementRules.fallBonusDicePerInches);
-        const jumpFallEv: FallEvent = {
-          dropInches: roundCoord(dropOnLanding),
-          bonusInjuryDice: Math.floor((dropOnLanding + 1e-6) / bonusDiv),
-          fromZ: zTakeoff,
-          toZ: zLanding,
-          ...(prevTerrain ? { fromTerrainLabel: prevTerrain.label } : {}),
-          topLedgePos: takeoffStandPos,
-          fallLandingPos: landingPosOnFarLedge,
-          fallLandingZ: zLanding,
-          spentInchesAtDrop: roundCoord(cumEffective + totalJumpCost),
-          canClimbDown: false,
-        };
-        previewFallEvents.push(jumpFallEv);
-        if (
-          !(
-            clampToMove &&
-            !hasClamped &&
-            cumEffective + totalJumpCost > cap + 1e-6
-          ) &&
-          !hasClamped
-        ) {
-          fallEvents.push(jumpFallEv);
-        }
-      }
-
-      if (
-        clampToMove &&
-        !hasClamped &&
-        cumEffective + totalJumpCost > cap + 1e-6
-      ) {
-        hasClamped = true;
-        clampedAtWallBase = true;
-        shortClimbHeight =
-          upwardDeltaZ > 1e-6 ? roundCoord(upwardDeltaZ) : null;
-        clampArcS = takeoffArcS;
-        rawClampPoint = takeoffStandPos;
-        rawClampZ = zTakeoff;
-        clampedEffectiveDist = cumEffective;
-      }
-
-      cumEffective += totalJumpCost;
-      if (!hasClamped) {
-        gapJumpEvents.push(gapEv);
-        airborneArcSpans.push({ s0: iv.sEnd, s1: ivLand.sStart });
-      }
-      if (freeClimbBaseWidth) {
-        pendingFreeRoofEndS = Math.max(
-          pendingFreeRoofEndS,
-          ivLand.sStart + landingDirRad
-        );
-      }
-      prevZ = zLanding;
-      prevTerrain = ivLand.terrainPiece;
-      i = gapCrossing.landingIdx - 1;
+  // Pass 1: Default to roll-free Safe Walk-Through across open walkable trenches/gaps.
+  // Pass 2: Automatically switch to Risky Gap Jump when safe walk-through exceeds budget and a legal jump extends reach!
+  const safeSim = simulateGroundIntervals(true);
+  let chosenSim = safeSim;
+  if (
+    !input.disallowRiskyStunts &&
+    safeSim.sawSkippedSafeWalkableGap &&
+    (safeSim.hasClamped || safeSim.effectiveMoveDist > cap + 1e-6)
+  ) {
+    const jumpSim = simulateGroundIntervals(false);
+    const jumpReachesGoal =
+      !jumpSim.hasClamped && jumpSim.effectiveMoveDist <= cap + 1e-6;
+    const jumpExtendsClampedReach =
+      clampToMove &&
+      jumpSim.gapJumpEvents.length > 0 &&
+      (safeSim.clampedAtWallBase ||
+        jumpSim.clampArcS > safeSim.clampArcS + 0.05);
+    if (
+      jumpSim.gapJumpEvents.length > 0 &&
+      (jumpReachesGoal || jumpExtendsClampedReach)
+    ) {
+      chosenSim = jumpSim;
     }
   }
 
-  const effectiveMoveDist = cumEffective;
+  const {
+    effectiveMoveDist,
+    totalClimbCost,
+    traversedDifficultPenalty,
+    climbEvents,
+    fallEvents,
+    previewClimbEvents,
+    previewFallEvents,
+    openClimbEvents,
+    previewOpenClimbEvents,
+    gapJumpEvents,
+    previewGapJumpEvents,
+    airborneArcSpans,
+    hazardSet,
+    hasClamped,
+    clampedAtWallBase,
+    shortClimbHeight,
+  } = chosenSim;
+  let { clampArcS, rawClampPoint, rawClampZ, clampedEffectiveDist } = chosenSim;
 
   // Detect strict `<= 50% -> > 50%` Dangerous Terrain ground entry along actual traversed path (max 1 per move; never triggered merely by walking OUT of a Dangerous piece started in, nor while airborne over a gap)
   const detectFirstGroundDangerousEntry = (
@@ -2047,17 +2411,27 @@ export function evaluateMovePath3D(
   if (!hasClamped) {
     let resolvedUnclamped = desired3D;
     let reachWasClamped = false;
-    if (clampToMove && footprintReachCap) {
+    let reachOvershoot = 0;
+    if (clampToMove && effectiveReachCap) {
+      const rawReach = measureMaxBaseFootprintReach2D(
+        {
+          center: effectiveReachCap.startCenter,
+          rot: effectiveReachCap.startRot,
+          base,
+        },
+        { center: desired3D.pos, rot, base }
+      );
       const reachRes = clampCenterToBaseFootprintReach2D({
-        startCenter: footprintReachCap.startCenter,
-        startRot: footprintReachCap.startRot,
+        startCenter: effectiveReachCap.startCenter,
+        startRot: effectiveReachCap.startRot,
         endCenter: desired3D.pos,
         endRot: rot,
         base,
-        maxReachInches: footprintReachCap.maxReachInches,
+        maxReachInches: effectiveReachCap.maxReachInches,
       });
       if (reachRes.clamped) {
         reachWasClamped = true;
+        reachOvershoot = Math.max(0, rawReach - effectiveReachCap.maxReachInches);
         resolvedUnclamped = resolveLandingPosition3D({
           candidate: reachRes.center,
           rot,
@@ -2091,7 +2465,7 @@ export function evaluateMovePath3D(
       finalLanding,
     ];
     const clampedEff = reachWasClamped
-      ? Math.min(effectiveMoveDist, totalPolylineLength(finalClampedPath))
+      ? Math.min(cap, effectiveMoveDist, totalPolylineLength(finalClampedPath))
       : effectiveMoveDist;
     const dangerousTerrainEvents = detectFirstGroundDangerousEntry(
       finalClampedPath,
@@ -2110,7 +2484,7 @@ export function evaluateMovePath3D(
       clampedAtWallBase: false,
       shortClimbHeight: null,
       overshoot: reachWasClamped
-        ? Math.max(0, effectiveMoveDist - clampedEff)
+        ? Math.max(0, effectiveMoveDist - clampedEff, reachOvershoot)
         : 0,
       clampedPath: finalClampedPath,
       overshootPath: reachWasClamped ? [finalLanding, desired3D.pos] : [],
@@ -2224,14 +2598,14 @@ export function evaluateMovePath3D(
     }
   }
 
-  if (clampToMove && footprintReachCap) {
+  if (clampToMove && effectiveReachCap) {
     const reachRes = clampCenterToBaseFootprintReach2D({
-      startCenter: footprintReachCap.startCenter,
-      startRot: footprintReachCap.startRot,
+      startCenter: effectiveReachCap.startCenter,
+      startRot: effectiveReachCap.startRot,
       endCenter: resolvedClamp.pos,
       endRot: rot,
       base,
-      maxReachInches: footprintReachCap.maxReachInches,
+      maxReachInches: effectiveReachCap.maxReachInches,
     });
     if (reachRes.clamped) {
       resolvedClamp = resolveLandingPosition3D({

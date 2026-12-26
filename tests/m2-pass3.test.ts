@@ -219,8 +219,8 @@ describe("Milestone 2 Pass 3 — Geometry, Physics, Verticality & Catalog Harden
     assert.equal(shortClimb.climbEvents.length, 0);
     assert.equal(shortClimb.previewClimbEvents.length, 1);
 
-    // C) Free step exceptions:
-    // C1: Hill with "slope" tag (+3" floorZ) -> 0" climb cost, 0 climbEvents
+    // C) Open vertical movement rules (RAW v1.1 pp. 17, 19–20):
+    // C1: Hill with "slope" tag (+3" floorZ) -> 0 Risky rolls, 3D Euclidean slope length sqrt(dx^2 + dz^2)
     const hillPreset = v1_0Ruleset.terrainPresets.find((p) => p.id === "hill")!;
     assert.ok(hillPreset.tags.includes("slope"));
     const hill = makeTerrain("hill_slope", "hill", 3, hillPreset.tags);
@@ -233,19 +233,21 @@ describe("Milestone 2 Pass 3 — Geometry, Physics, Verticality & Catalog Harden
       rot: 0,
       base: { kind: "round", mm: 25 },
       effHeight: 1.4,
-      maxMove: 6,
+      maxMove: 8,
       fly: false,
       autoSnapZ: true,
       clampToMove: true,
       terrain: [hill],
       movementRules: v1_0Ruleset.movement,
     });
+    // 3.0" flat approach + sqrt(2^2 + 3^2) = 3.0 + sqrt(13) on the sloped hill (0 Risky rolls)
+    const expectedHillExtra = Math.hypot(2, 3) - 2;
     assert.equal(hillMove.landingZ, 3);
-    assert.equal(hillMove.totalClimbCost, 0);
+    assert.ok(Math.abs(hillMove.totalClimbCost - expectedHillExtra) < 1e-4);
     assert.equal(hillMove.climbEvents.length, 0);
-    assert.ok(Math.abs(hillMove.effectiveMoveDist - 5.0) < 1e-6);
+    assert.ok(Math.abs(hillMove.effectiveMoveDist - (3 + Math.hypot(2, 3))) < 1e-4);
 
-    // C2: Exiting a -2" Trench ("trench" tag, deltaZ = 2" < 3.0") -> 0" climb cost
+    // C2: Exiting a -2" Trench ("trench" tag, deltaZ = +2" <= 3.0") -> Open terrain (0 Risky rolls), pays +2.0" climb cost with free +R lip placement
     const trench = makeTerrain("trench_deep", "trench", -2, [
       "cover",
       "trench",
@@ -259,7 +261,7 @@ describe("Milestone 2 Pass 3 — Geometry, Physics, Verticality & Catalog Harden
       rot: 0,
       base: { kind: "round", mm: 25 },
       effHeight: 1.4,
-      maxMove: 6,
+      maxMove: 7,
       fly: false,
       autoSnapZ: true,
       clampToMove: true,
@@ -267,8 +269,9 @@ describe("Milestone 2 Pass 3 — Geometry, Physics, Verticality & Catalog Harden
       movementRules: v1_0Ruleset.movement,
     });
     assert.equal(trenchExit.landingZ, 0);
-    assert.equal(trenchExit.totalClimbCost, 0);
+    assert.equal(trenchExit.totalClimbCost, 2);
     assert.equal(trenchExit.climbEvents.length, 0);
+    assert.equal(trenchExit.openClimbEvents.length, 1);
 
     // D) Downward 3"+ and 6"+ Drops + Mined terrain warning
     const minedField = makeTerrain(

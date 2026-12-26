@@ -1437,7 +1437,11 @@ export function drawMovementAndThreatContours(rc: CanvasRenderContext,
             "#fde68a"
           );
         }
-        if (spec.innerMoveRadiusInches && spec.innerMoveRadiusInches > 0) {
+        if (
+          !rc.movementContourCache &&
+          spec.innerMoveRadiusInches &&
+          spec.innerMoveRadiusInches > 0
+        ) {
           const tone = spec.innerMoveTone ?? "move";
           const stroke =
             tone === "charge"

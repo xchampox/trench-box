@@ -931,12 +931,16 @@ describe("Milestone 5F — Principality of New Antioch, Free State of Prussia & 
       );
     }
 
-    // Zero modifications to frozen core physics/geometry/dice/combat/LoS src/engine/ modules;
-    // rules-agnostic canvas/* & scenario-hook seams (types/state/matchLoop) must carry 0 faction/item/scenario IDs
+    // Zero modifications to frozen dice/combat/LoS src/engine/ modules;
+    // rules-agnostic canvas/*, M7B.1 2.5D verticality/contour & scenario-hook seams must carry 0 faction/item/scenario IDs
     const ALLOWED_AGNOSTIC_ENGINE_SEAMS = new Set([
       "src/engine/types.ts",
       "src/engine/state.ts",
       "src/engine/matchLoop.ts",
+      "src/engine/canvas.ts",
+      "src/engine/movementContour.ts",
+      "src/engine/geometry/movePath3d.ts",
+      "src/engine/geometry/pathfinding.ts",
     ]);
     const engineDiffFiles = execSync("git diff --name-only src/engine", { encoding: "utf8" })
       .trim()

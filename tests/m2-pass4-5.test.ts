@@ -1283,12 +1283,15 @@ describe("Milestone 2 Pass 4.5 — Terrain Footprint Collision, Gap-Squeeze Rout
     assert.equal(dropIntoTrench32.fallEvents.length, 0);
     assert.ok(Math.abs(dropIntoTrench32.effectiveMoveDist - 4.0) < 1e-4);
 
-    // E) Trench Entry/Exit Climb Symmetry (v1.1 <= 3.0" inclusive free trench exit):
-    //    - Exiting -2.0" OR -3.0" trench (<= 3.0" trenchFreeExitMaxInches) has 0" climb cost & 0 ClimbEvents.
+    // E) Trench Entry/Exit RAW v1.1 Climb Rules (pp. 17, 19–20):
+    //    - Entering -2.0" trench (0" -> -2.0") is a free < 3.0" Jump Down (0" vertical cost, 0 Fall, 0 openClimbEvents).
+    //    - Exiting -2.0" OR -3.0" trench (<= 3.0" trenchFreeExitMaxInches) is Open terrain (0 Risky ClimbEvents),
+    //      charging verticalCost = +ΔZ with free +R top-surface base placement.
     //    - Extra-deep -4.0" trench ([16..24] x [17..23], floorZ = -4.0"):
     //      * Dropping in triggers a 4.0" FallEvent (+1D Injury)
     //      * Climbing out from 0.00" flush inner wall triggers +4.0" Sheer Climb with freeClimbBaseWidth!
-    const freeExit2 = evaluateMovePath3D({
+    assert.equal(dropIntoTrench32.openClimbEvents.length, 0);
+    const openExit2 = evaluateMovePath3D({
       rawPoints: [
         { x: 20, y: 20 },
         { x: 20, y: 16 },
@@ -1304,10 +1307,11 @@ describe("Milestone 2 Pass 4.5 — Terrain Footprint Collision, Gap-Squeeze Rout
       terrain: [trench2],
       movementRules: v1_0Ruleset.movement,
     });
-    assert.equal(freeExit2.landingZ, 0);
-    assert.equal(freeExit2.totalClimbCost, 0);
-    assert.equal(freeExit2.climbEvents.length, 0);
-    assert.ok(Math.abs(freeExit2.effectiveMoveDist - 4.0) < 1e-4);
+    assert.equal(openExit2.landingZ, 0);
+    assert.equal(openExit2.totalClimbCost, 2);
+    assert.equal(openExit2.climbEvents.length, 0);
+    assert.equal(openExit2.openClimbEvents.length, 1);
+    assert.ok(Math.abs(openExit2.effectiveMoveDist - (4.0 - 2 * r32 + 2.0)) < 1e-3);
 
     const trench3Inclusive = makeBoxTerrain(
       "trench_3_inclusive",
@@ -1317,7 +1321,7 @@ describe("Milestone 2 Pass 4.5 — Terrain Footprint Collision, Gap-Squeeze Rout
       { minX: 16, maxX: 24, minY: 17, maxY: 23 },
       0
     );
-    const freeExit3 = evaluateMovePath3D({
+    const openExit3 = evaluateMovePath3D({
       rawPoints: [
         { x: 20, y: 20 },
         { x: 20, y: 16 },
@@ -1333,9 +1337,10 @@ describe("Milestone 2 Pass 4.5 — Terrain Footprint Collision, Gap-Squeeze Rout
       terrain: [trench3Inclusive],
       movementRules: v1_0Ruleset.movement,
     });
-    assert.equal(freeExit3.landingZ, 0);
-    assert.equal(freeExit3.totalClimbCost, 0);
-    assert.equal(freeExit3.climbEvents.length, 0);
+    assert.equal(openExit3.landingZ, 0);
+    assert.equal(openExit3.totalClimbCost, 3);
+    assert.equal(openExit3.climbEvents.length, 0);
+    assert.equal(openExit3.openClimbEvents.length, 1);
 
     const deepTrench4 = makeBoxTerrain(
       "deep_trench_4",

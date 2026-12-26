@@ -803,6 +803,8 @@ export interface EvaluateMovePath3DInput {
   effectiveMoveCharacteristic?: number;
   /** When true, unladdered `>= fallMinDropInches` drops are traversed as a Sheer Climb Down (`|deltaZ|` cost + Risky Roll, 0 Fall). */
   preferClimbDown?: boolean;
+  /** When true, keeps strictly roll-free safe path evaluation (never auto-switching safe-walkable gaps to Risky Gap Jumps). */
+  disallowRiskyStunts?: boolean;
   /** Optional desired elevation tier when destination has 2+ stacked walkable floors (`[Alt]` floor switcher). */
   preferredTargetZ?: number | null;
   fly: boolean;

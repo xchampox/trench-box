@@ -23,9 +23,14 @@ import {
   type ThreatSightline,
   type ThreatUnitContour,
 } from "../threatLoS";
+import {
+  MovementContourCache,
+  type MovementContourKind,
+} from "../movementContour";
 import type {
   BotActionPreviewOverlaySpec,
   CanvasLabelMode,
+  ClimbEvent,
   MatchState,
   MoveLoSSightlineResult,
   Point2D,
@@ -76,6 +81,7 @@ import {
   placeRayMidpointCallout,
   placeTerrainElevationPill,
   registerFrameDzGuideLabelRect,
+  registerFrameRingLabelRect,
   screenRectsOverlap,
   type ScreenRect,
 } from "./labelDecollision";
@@ -2064,6 +2070,26 @@ export function drawActiveDragTacticalCues(rc: CanvasRenderContext,
   }
 }
 
+/**
+ * Sums strictly paid upward Open Climbs (`ΔZ > 0` with `verticalCost > 0`, such as ascending
+ * `open_trench`, `open_ladder`, or ascending `open_slope` vertical gain) for `[⇈ OPEN CLIMB +X.X"]`.
+ * Free `< 3.0"` downward trench drops (`0" -> -2.0"`) are never added to the climb total.
+ */
+export function computeOpenClimbBadgeInches(
+  openClimbEvents: readonly ClimbEvent[]
+): number {
+  let total = 0;
+  for (const ev of openClimbEvents) {
+    if (ev.direction === "down") continue;
+    if (!(ev.upperZ > ev.lowerZ + 1e-5)) continue;
+    if (ev.verticalCost !== undefined && ev.verticalCost <= 1e-5) continue;
+    if (ev.climbHeight > 1e-5) {
+      total += ev.climbHeight;
+    }
+  }
+  return roundCoord(total);
+}
+
 export function drawUnitDragDistanceBadge(rc: CanvasRenderContext, 
   ctx: CanvasRenderingContext2D,
   v: ActiveUnitDragVisuals
@@ -2235,14 +2261,16 @@ export function drawUnitDragDistanceBadge(rc: CanvasRenderContext,
       const sheerTotal = ev.climbEvents.reduce((s, c) => s + c.climbHeight, 0);
       callouts.push(`[CLIMB +${sheerTotal.toFixed(1)}" • RISKY]`);
     } else if (!ev.clampedAtWallBase && ev.openClimbEvents.length > 0) {
-      const openTotal = ev.openClimbEvents.reduce((s, c) => s + c.climbHeight, 0);
-      callouts.push(`[⇈ OPEN CLIMB +${openTotal.toFixed(1)}"]`);
+      const openTotal = computeOpenClimbBadgeInches(ev.openClimbEvents);
+      if (openTotal > 1e-4) {
+        callouts.push(`[⇈ OPEN CLIMB +${openTotal.toFixed(1)}"]`);
+      }
     }
 
     if (ev.gapJumpEvents.length > 0) {
       const lastJump = ev.gapJumpEvents[ev.gapJumpEvents.length - 1];
       callouts.push(
-        `[JUMP ${lastJump.gapWidthInches.toFixed(1)}" GAP • RISKY]`
+        `[⚠ GAP JUMP ${lastJump.gapWidthInches.toFixed(1)}" • RISKY]`
       );
     }
 
@@ -4580,4 +4608,218 @@ export function drawThreatSightlinesOverlay(
     isIncomingOverwatch: true,
     viewerSide,
   });
+}
+
+/**
+ * Renders the active/selected unit's pose-keyed dynamic 2.5D reachable **1st movement ring**:
+ * - Solid cyan (or Charge orange / Retreat red) vector contour tracing exact roll-free safe reach
+ *   from `(anchorX, anchorY, anchorZ)` across trench climbs, ledges, ascending ramps, `DIFFICULT`
+ *   craters, `IMPASSABLE` walls, and enemy `1"` engagement zones.
+ * - Subtle, very low-opacity dashed Euclidean circle at flat `remainingMove` whenever terrain or
+ *   obstacles shrink the solid contour, showing how much range was shortened and revealing the
+ *   extended Risky Gap-Jump / Sheer-Climb band.
+ */
+export function drawDynamicFirstMovementRing(
+  rc: CanvasRenderContext,
+  ctx: CanvasRenderingContext2D,
+  contourCache: MovementContourCache,
+  activeDrag: ActiveUnitDragVisuals | null,
+  occupiedRects?: ScreenRect[]
+): void {
+  const getSpec = rc.callbacks.getUnitOverlaySpec;
+  if (!getSpec) return;
+
+  const state = rc.store.getState();
+  const ruleset = rc.store.getRuleset();
+  const selection = rc.store.getSelection();
+
+  const focalUnitId =
+    state.activeActivation?.unitId ??
+    (selection?.kind === "unit" ? selection.id : null);
+  if (!focalUnitId) return;
+
+  const profile = rc.store.findUnitProfile(focalUnitId);
+  const uState = state.units[focalUnitId];
+  if (!profile || !uState || isUnitNonBlocking(uState, ruleset.statusFlags)) {
+    return;
+  }
+
+  const spec = getSpec(focalUnitId);
+  if (!spec || !spec.innerMoveRadiusInches || spec.innerMoveRadiusInches <= 0) {
+    return;
+  }
+
+  const anchorPos =
+    activeDrag && activeDrag.profile.id === focalUnitId
+      ? activeDrag.startPos
+      : { x: uState.x, y: uState.y };
+  const anchorZ =
+    activeDrag && activeDrag.profile.id === focalUnitId
+      ? activeDrag.startZ
+      : uState.z;
+  const anchorRot =
+    activeDrag && activeDrag.profile.id === focalUnitId
+      ? activeDrag.startRot
+      : uState.rot;
+
+  const tone = spec.innerMoveTone ?? "move";
+  const allow = spec.activeDragAllowance;
+  const moveKind: MovementContourKind =
+    allow?.modeLabel === "Dash" ? "dash" : tone;
+
+  const act = state.activeActivation;
+  let footprintReachCap:
+    | { startCenter: Point2D; startRot: number; maxReachInches: number }
+    | undefined;
+  if (act?.unitId === profile.id) {
+    if (act.activeDragMode === "dash") {
+      const pose = act.dashStartPose ?? {
+        x: anchorPos.x,
+        y: anchorPos.y,
+        rot: anchorRot,
+      };
+      footprintReachCap = {
+        startCenter: { x: pose.x, y: pose.y },
+        startRot: pose.rot,
+        maxReachInches: act.dashAllowanceInches,
+      };
+    } else if (
+      moveKind !== "charge" &&
+      moveKind !== "retreat" &&
+      act.movementSlot !== "charge" &&
+      act.movementSlot !== "retreat"
+    ) {
+      const pose = act.moveStartPose ?? {
+        x: anchorPos.x,
+        y: anchorPos.y,
+        rot: anchorRot,
+      };
+      footprintReachCap = {
+        startCenter: { x: pose.x, y: pose.y },
+        startRot: pose.rot,
+        maxReachInches: act.moveAllowanceInches,
+      };
+    }
+  }
+
+  const { contour } = contourCache.getContour({
+    state,
+    ruleset,
+    unitId: focalUnitId,
+    anchorPos,
+    anchorZ,
+    anchorRot,
+    remainingMove: spec.innerMoveRadiusInches,
+    effectiveMoveCharacteristic:
+      allow?.effectiveMoveCharacteristicInches ?? spec.innerMoveRadiusInches,
+    moveKind,
+    ignoreDifficultTerrain: Boolean(allow?.ignoreDifficultTerrain),
+    ignoreClimbAndFall: Boolean(allow?.ignoreClimbAndFall),
+    enforceEnemyEngagementBuffer: Boolean(allow?.enforceEnemyEngagementBuffer),
+    exemptEnemyTargetIds: allow?.exemptEnemyTargetIds,
+    autoSnapZ: rc.store.getAutoSnapZ(),
+    footprintReachCap,
+  });
+
+  const stroke =
+    tone === "charge"
+      ? "rgba(251, 146, 60, 0.88)"
+      : tone === "retreat"
+      ? "rgba(248, 113, 113, 0.85)"
+      : "rgba(94, 234, 212, 0.88)";
+  const flatRefStroke =
+    tone === "charge"
+      ? "rgba(251, 146, 60, 0.24)"
+      : tone === "retreat"
+      ? "rgba(248, 113, 113, 0.24)"
+      : "rgba(94, 234, 212, 0.24)";
+  const fill =
+    tone === "charge"
+      ? "rgba(251, 146, 60, 0.045)"
+      : tone === "retreat"
+      ? "rgba(248, 113, 113, 0.045)"
+      : "rgba(45, 212, 191, 0.048)";
+  const fg =
+    tone === "charge"
+      ? "#fed7aa"
+      : tone === "retreat"
+      ? "#fecaca"
+      : "#ccfbf1";
+
+  const boardTopLeft = rc.worldToScreen(0, state.board.height);
+  const boardWpx = state.board.width * rc.pxPerInch;
+  const boardHpx = state.board.height * rc.pxPerInch;
+  const sp = rc.worldToScreen(anchorPos.x, anchorPos.y);
+  const flatRadiusPx = spec.innerMoveRadiusInches * rc.pxPerInch;
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(boardTopLeft.x, boardTopLeft.y, boardWpx, boardHpx);
+  ctx.clip();
+
+  // 1. Subtle low-opacity dashed Euclidean reference circle at flat `remainingMove` when shrunk
+  if (!contour || contour.isShrunkFromFlat) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(sp.x, sp.y, flatRadiusPx, 0, Math.PI * 2);
+    ctx.setLineDash([5, 5]);
+    ctx.lineWidth = 1.15;
+    ctx.strokeStyle = flatRefStroke;
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.restore();
+  }
+
+  // 2. Solid dynamic 2.5D reachable movement contour
+  if (contour && contour.loops.length > 0) {
+    traceContourLoopsPath(rc, ctx, contour.loops);
+    ctx.fillStyle = fill;
+    ctx.fill("evenodd");
+    ctx.lineJoin = "round";
+    ctx.lineCap = "round";
+    ctx.setLineDash([]);
+    ctx.lineWidth = 1.9;
+    ctx.strokeStyle = stroke;
+    ctx.stroke();
+  } else {
+    // Graceful fallback if contour produced zero loops
+    ctx.beginPath();
+    ctx.arc(sp.x, sp.y, flatRadiusPx, 0, Math.PI * 2);
+    ctx.fillStyle = fill;
+    ctx.fill();
+    ctx.lineWidth = 1.9;
+    ctx.strokeStyle = stroke;
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // 3. Compact `Move X.X"` ring label anchored to the top of the dynamic contour
+  if (spec.innerMoveLabel) {
+    const labelSc = contour
+      ? rc.worldToScreen(contour.topLabelAnchor.x, contour.topLabelAnchor.y)
+      : { x: sp.x, y: sp.y - flatRadiusPx };
+    const tagX = Math.max(40, Math.min(rc.cssWidth - 40, labelSc.x));
+    const tagY = Math.max(16, Math.min(rc.cssHeight - 16, labelSc.y));
+    ctx.save();
+    ctx.font = "700 9.5px 'Segoe UI', system-ui, sans-serif";
+    const tw = ctx.measureText(spec.innerMoveLabel).width + 10;
+    const th = 15;
+    ctx.fillStyle = "rgba(11, 14, 18, 0.88)";
+    ctx.strokeStyle = stroke;
+    ctx.lineWidth = 1.1;
+    roundRectPath(ctx, tagX - tw / 2, tagY - th / 2, tw, th, 7);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = fg;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(spec.innerMoveLabel, tagX, tagY + 0.5);
+    ctx.restore();
+    const ringRect = makeCenteredScreenRect(tagX, tagY, tw, th, {
+      kind: "ring_label",
+      text: spec.innerMoveLabel,
+    });
+    registerFrameRingLabelRect(rc, ringRect);
+    occupiedRects?.push(ringRect);
+  }
 }

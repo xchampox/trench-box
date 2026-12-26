@@ -1,12 +1,13 @@
-# GEMINI.md -- Trench Box Workspace Guide (`M6A–M7B`)
+# GEMINI.md -- Trench Box Workspace Guide (`M6A–M7B.1`)
 
 ## 1. Three-Layer Architecture & Frozen `src/engine/`
 - **Stack:** Standalone local tabletop sandbox built with **Vite + TypeScript + HTML5 `<canvas>` + plain CSS** (no React/Vue/Tailwind/Three.js, no external backend).
 - **Frozen `src/engine/` Boundary (`v0.1` / `v0.1.1`):**
   1. `src/engine/` -- 100% rules-agnostic 2.5D physics, geometry (`1" = 25.4mm`, Y-flipped `y=0` South bottom, base-edge gaps, vertical `z` + `silhouetteHeight`), centralized `MatchState` store (`src/engine/state.ts`), 50-step Undo/Redo, LoS slice, and dice math. Zero faction, Sin, or Infection IDs in `src/engine/`.
-  2. `src/engine/canvas/*` -- Limited strictly to stateless visual presentation (`isUnitStandingOnTopSurface` in `drawUnits.ts`, `labelDecollision.ts` including active unit-footprint obstacle seeding for Deployment Zone canvas pills, rings, sightlines, and pills).
-  3. `src/rulesets/v1_0/` -- Trench Crusade **v1.1** data (`catalog.json`, `constants.json`), combat/activation/loadout/scenario rules, tactical bot planner, and procedural `mapGen`.
-  4. `src/ui/` + `src/importers/` + `src/main.ts` -- Tabletop toolbar, HUD/inspector, help overlays, and Trench Companion JSON importer.
+  2. `src/engine/canvas/*` + `src/engine/movementContour.ts` -- Stateless visual presentation (`isUnitStandingOnTopSurface` in `drawUnits.ts`, `labelDecollision.ts`, rings, sightlines, and pills) plus pose-keyed dynamic 2.5D 1st movement ring caching (`MovementContourCache` keyed strictly on `(unitId, anchorX, anchorY, anchorZ, remainingMove, moveKind, isFlying, terrainAndUnitPoseSignature)`, never `getStateRevision()`, matching `evaluateMovePath3D` roll-free reach with a subtle dashed flat-range reference ring when shrunk).
+  3. `src/engine/geometry/movePath3d.ts` (`M7B.1`) -- RAW v1.1 2.5D vertical & slope movement: `open_step` (`|ΔZ| <= 1.0"` -> `0"` cost), ascending `open_trench` (`+1.0" < ΔZ <= +3.0"` -> `0` Risky roll, `verticalCost = ΔZ` with free `+R` top-lip placement capped by *p. 17* max horizontal base displacement), descending `< 3.0"` Jump Down (`0"` vertical cost, `0` Fall, `0` `openClimbEvents`), ascending `open_slope` 3D Euclidean ramp length $\sqrt{\Delta xy^2 + \Delta z^2}$ vs `0"` descending penalty, Safe Walk-Through priority across walkable trenches/gaps switching automatically to `[⚠ GAP JUMP]` when `jumpCost <= budget < walkCost` or the gap floor is `IMPASSABLE`/`DANGEROUS`/occupied, and paid-upward-only `[⇈ OPEN CLIMB +X.X"]` badge math (`computeOpenClimbBadgeInches` in `drawOverlays.ts`).
+  4. `src/rulesets/v1_0/` -- Trench Crusade **v1.1** data (`catalog.json`, `constants.json`), combat/activation/loadout/scenario rules, tactical bot planner, and procedural `mapGen`.
+  5. `src/ui/` + `src/importers/` + `src/main.ts` -- Tabletop toolbar, HUD/inspector, help overlays, and Trench Companion JSON importer.
 - **100% Blank Sandbox Boot:** Bare `/` and `createInitialState()` must always boot empty (`0` units, `0` terrain, `matchConfig == null`) unless `?demo=1` or `?bench=` is explicitly set — even with dev fixtures present under `tests/fixtures/warbands/`.
 - **Sandbox First & Centralized Mutations:** Never block free drag/rotate; mutate `MatchState` only through `src/engine/state.ts` actions (push Undo only on completed actions).
 

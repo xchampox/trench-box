@@ -442,8 +442,9 @@ describe("Milestone 2 Pass 5A — Trench Crusade v1.1 Compendium Ingestion & Cor
       movementRules: v1_0Ruleset.movement,
     });
     assert.equal(trenchExit3.landingZ, 0);
-    assert.equal(trenchExit3.totalClimbCost, 0);
+    assert.equal(trenchExit3.totalClimbCost, 3);
     assert.equal(trenchExit3.climbEvents.length, 0);
+    assert.equal(trenchExit3.openClimbEvents.length, 1);
   });
 
   it("3. enforces FLYING impassable/hazard rules, 12.0\" Charge speed cap, and 30x60mm Oval Anti-Pivot reach cap", () => {

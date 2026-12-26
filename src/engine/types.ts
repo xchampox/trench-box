@@ -831,10 +831,12 @@ export interface RulesetConstants {
  * 3D Movement, Climb / Fall Events & Melee Engagement Types
  * ========================================================================== */
 
-export type ClimbEdgeKind = "sheer" | "open_ladder" | "open_trench";
+export type ClimbEdgeKind = "sheer" | "open_ladder" | "open_trench" | "open_slope";
 
 export interface ClimbEvent {
   climbHeight: number;
+  /** Paid vertical movement cost added by this climb (`=== climbHeight` for vertical climbs; `sqrt(dx^2+dz^2)-dx` for ascending ramps). */
+  verticalCost?: number;
   wallBasePoint: Point2D;
   fullLedgePoint?: Point2D;
   lowerZ: number;

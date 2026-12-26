@@ -1,4 +1,8 @@
-import { formatSignedInches } from "../engine/canvas";
+import {
+  formatSignedInches,
+  formatTerrainTagLabel,
+  isInternalProceduralTerrainTag,
+} from "../engine/canvas";
 import {
   clampArmourMod,
   clampInt,
@@ -4183,12 +4187,18 @@ export class RightSidebar {
     const isCompound = Boolean(piece?.compoundId && groupPieces.length > 1);
     const singlePartMode = this.store.getTerrainSinglePartEditMode();
 
-    const tagChipsHtml = allTags
+    const showInternalTags = Boolean(
+      this.store.getRefereeOverride() || singlePartMode
+    );
+    const visibleTags = allTags.filter(
+      (tag) => showInternalTags || !isInternalProceduralTerrainTag(tag)
+    );
+    const tagChipsHtml = visibleTags
       .map(
         (tag) =>
           `<button type="button" class="flag-chip" data-terr-tag="${escapeHtml(
             tag
-          )}">${escapeHtml(tag)}</button>`
+          )}">${escapeHtml(formatTerrainTagLabel(tag))}</button>`
       )
       .join("");
 

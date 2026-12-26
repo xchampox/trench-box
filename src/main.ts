@@ -791,6 +791,9 @@ export function bootstrap(): BootstrappedApp {
       const h = topCenterHudEl.getBoundingClientRect().height;
       return Number.isFinite(h) && h > 4 ? h + 10 : 0;
     },
+    isSpawnerOpen: () =>
+      !leftDrawerEl.classList.contains("collapsed") &&
+      leftTacticalDock?.getActiveMode() === "spawner",
     onStartDrag: () => {
       assistToast.dismiss();
       xcomHoverCard.hide();
