@@ -1,4 +1,4 @@
-# GEMINI.md -- Trench Box Workspace Guide (`M6A–M6H.4b`)
+# GEMINI.md -- Trench Box Workspace Guide (`M6A–M6H.5`)
 
 ## 1. Three-Layer Architecture & Frozen `src/engine/`
 - **Stack:** Standalone local tabletop sandbox built with **Vite + TypeScript + HTML5 `<canvas>` + plain CSS** (no React/Vue/Tailwind/Three.js, no external backend).
@@ -34,6 +34,7 @@
   1. Read `references/INDEX.md` to locate the exact book, `[v1.1 Official]` vs `[v1.0.2 Supplement]` tag, page range, and slice file.
   2. Open **only** the single target `[Page N]` slice.
 - **Hard Rules:** Never guess rules from LLM memory, never read whole books or `_full-pages.txt` into context, and never paste verbatim rulebook prose into `src/`, `tests/`, or `GEMINI.md`.
+- **`catalog.json` Mechanical-Summary Hygiene (`M6H.5`):** All prose fields in `src/rulesets/v1_0/catalog.json` (`rulesText`, `equipment.*.specialRules`, `factions.*.specialRules[*].rulesText`) must use concise, original mechanical summaries fit for the `350px` `Inspector`—never verbatim rulebook/lore prose, `▶` cross-references, trailing PDF artist initials, or raw `<DUCATS>`/`<GLORY>` OCR tags—guarded by the canonical non-prose SHA-256 structural lock in `tests/m6h5-catalog-summary-hygiene.test.ts`.
 
 ## 5. Standing Execution, Branding & Quarantine Rules
 - **No Arbitrary Max-LOC Caps:** Arbitrary max-LOC ceilings on source files, faction leaves, UI classes, or passes are permanently banned (`0` LOC ratchets); split monoliths only along natural, non-circular domain boundaries when file size hurts active edit context.
