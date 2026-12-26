@@ -278,6 +278,30 @@ export const SCATTER_AND_AREA_PREFABS: TerrainPrefabDef[] = [
     ],
   },
   {
+    id: "ichor_pit",
+    label: 'Ichor Pit (4.6" Circular Well, DIFFICULT TERRAIN)',
+    shortLabel: "Ichor Pit",
+    category: "difficult_terrain",
+    categoryLabel: "Difficult Terrain",
+    summary:
+      '4.6" circular dark-ichor well (Scenario VIII From Below, Rulebook p. 91): DIFFICULT TERRAIN area piece (<= 5.0" diameter, <= 0.35" low stone rim, 0 LoS wall blocking).',
+    isCompound: false,
+    parts: [
+      {
+        partKey: "ichor_well",
+        label: "Ichor Pit",
+        presetId: "difficult",
+        partRole: "difficult",
+        floorZ: 0,
+        blockingZ: 0.35,
+        tags: ["difficult", "ichor_pit"],
+        localPoints: ringPts([
+          2.32, 2.26, 2.34, 2.28, 2.31, 2.25, 2.33, 2.27, 2.32, 2.26, 2.34, 2.28,
+        ]),
+      },
+    ],
+  },
+  {
     id: "difficult_mud_shellscrape",
     label: "Cratered Mud Shellscrape (Elongated Difficult + Rim Cover)",
     shortLabel: "Mud Shellscrape",

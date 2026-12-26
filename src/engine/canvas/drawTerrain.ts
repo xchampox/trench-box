@@ -930,6 +930,33 @@ export function doesScreenBoxOverlapAnyActiveUnit(rc: CanvasRenderContext,
   return false;
 }
 
+export function isFerroConcretePillboxPiece(piece: TerrainPiece): boolean {
+  return (
+    piece.tags.includes("pillbox") || piece.tags.includes("ferro_concrete")
+  );
+}
+
+export function isHighGroundTerracePiece(piece: TerrainPiece): boolean {
+  if (!piece.tags.includes("high_ground")) return false;
+  if (isWalkableRampPiece(piece)) return false;
+  return (
+    piece.partRole !== "ladder" &&
+    !piece.tags.includes("ladder") &&
+    !piece.tags.includes("stairs")
+  );
+}
+
+export function isIchorPitPiece(piece: TerrainPiece): boolean {
+  return piece.tags.includes("ichor_pit");
+}
+
+export function isCourtyardPlazaPiece(piece: TerrainPiece): boolean {
+  return (
+    piece.tags.includes("courtyard_plaza") ||
+    piece.tags.includes("open_plaza")
+  );
+}
+
 export function isLandmarkPiece(piece: TerrainPiece): boolean {
   if (
     piece.partRole === "wall" ||
@@ -973,7 +1000,14 @@ export function isWalkableRampPiece(piece: TerrainPiece): boolean {
 }
 
 export function isRockyPlateauOrHillPiece(piece: TerrainPiece): boolean {
-  if (isWalkableRampPiece(piece) || isLandmarkPiece(piece)) return false;
+  if (
+    isWalkableRampPiece(piece) ||
+    isLandmarkPiece(piece) ||
+    isFerroConcretePillboxPiece(piece) ||
+    isHighGroundTerracePiece(piece)
+  ) {
+    return false;
+  }
   if (piece.presetId === "hill") return true;
   return (
     piece.tags.includes("raised_ground") &&
@@ -982,7 +1016,12 @@ export function isRockyPlateauOrHillPiece(piece: TerrainPiece): boolean {
 }
 
 export function isRaisedEarthworkBankPiece(piece: TerrainPiece): boolean {
-  if (isWalkableRampPiece(piece) || isRockyPlateauOrHillPiece(piece)) {
+  if (
+    isWalkableRampPiece(piece) ||
+    isRockyPlateauOrHillPiece(piece) ||
+    isFerroConcretePillboxPiece(piece) ||
+    isHighGroundTerracePiece(piece)
+  ) {
     return false;
   }
   return (
@@ -2144,6 +2183,354 @@ function drawLinearCoverDetail(
   ctx.restore();
 }
 
+function drawPillboxDetail(
+  rc: CanvasRenderContext,
+  ctx: CanvasRenderingContext2D,
+  piece: TerrainPiece
+): void {
+  if (rc.pxPerInch < 7.5 || piece.points.length < 4) return;
+  const axes = computePolygonPrincipalAxes(piece.points);
+  const { centroid, ux, uy, nx, ny, longSpan, shortSpan } = axes;
+
+  ctx.save();
+  clipToWorldPolygon(rc, ctx, piece.points);
+
+  // 1. Chamfered reinforced ferro-concrete roof bevel
+  traceScaledPolygon(rc, ctx, piece.points, centroid, 0.8);
+  ctx.fillStyle = "rgba(74, 86, 100, 0.44)";
+  ctx.fill();
+  ctx.lineWidth = 1.3;
+  ctx.strokeStyle = "rgba(182, 196, 212, 0.56)";
+  ctx.stroke();
+
+  // Corner concrete bevel miter lines connecting outer rim to inner roof slab
+  ctx.beginPath();
+  for (let i = 0; i < piece.points.length; i++) {
+    const pOut = piece.points[i];
+    const pIn = {
+      x: centroid.x + (pOut.x - centroid.x) * 0.8,
+      y: centroid.y + (pOut.y - centroid.y) * 0.8,
+    };
+    const sOut = rc.worldToScreen(pOut.x, pOut.y);
+    const sIn = rc.worldToScreen(pIn.x, pIn.y);
+    ctx.moveTo(sOut.x, sOut.y);
+    ctx.lineTo(sIn.x, sIn.y);
+  }
+  ctx.lineWidth = 0.95;
+  ctx.strokeStyle = "rgba(18, 24, 32, 0.62)";
+  ctx.stroke();
+
+  // 2. Dark recessed firing-slit embrasures on the longer perimeter walls
+  const pts = piece.points;
+  const n = pts.length;
+  for (let i = 0; i < n; i++) {
+    const a = pts[i];
+    const b = pts[(i + 1) % n];
+    const edgeLen = distance2D(a, b);
+    if (edgeLen < 1.05) continue;
+    const mid = { x: (a.x + b.x) * 0.5, y: (a.y + b.y) * 0.5 };
+    const ex = (b.x - a.x) / edgeLen;
+    const ey = (b.y - a.y) / edgeLen;
+    let inX = -ey;
+    let inY = ex;
+    if ((centroid.x - mid.x) * inX + (centroid.y - mid.y) * inY < 0) {
+      inX = -inX;
+      inY = -inY;
+    }
+    const slitHalfW = Math.min(0.46, edgeLen * 0.28);
+    const slitDepth = 0.16;
+    const baseInset = 0.05;
+    const slitPoly: Point2D[] = [
+      {
+        x: mid.x - ex * slitHalfW + inX * baseInset,
+        y: mid.y - ey * slitHalfW + inY * baseInset,
+      },
+      {
+        x: mid.x + ex * slitHalfW + inX * baseInset,
+        y: mid.y + ey * slitHalfW + inY * baseInset,
+      },
+      {
+        x: mid.x + ex * (slitHalfW * 0.72) + inX * (baseInset + slitDepth),
+        y: mid.y + ey * (slitHalfW * 0.72) + inY * (baseInset + slitDepth),
+      },
+      {
+        x: mid.x - ex * (slitHalfW * 0.72) + inX * (baseInset + slitDepth),
+        y: mid.y - ey * (slitHalfW * 0.72) + inY * (baseInset + slitDepth),
+      },
+    ];
+    ctx.beginPath();
+    slitPoly.forEach((pt, idx) => {
+      const sp = rc.worldToScreen(pt.x, pt.y);
+      if (idx === 0) ctx.moveTo(sp.x, sp.y);
+      else ctx.lineTo(sp.x, sp.y);
+    });
+    ctx.closePath();
+    ctx.fillStyle = "rgba(10, 14, 20, 0.94)";
+    ctx.fill();
+    ctx.lineWidth = 0.9;
+    ctx.strokeStyle = "rgba(148, 163, 184, 0.55)";
+    ctx.stroke();
+  }
+
+  // 3. Roof circular blast hatch + twin armoured ventilation louvre slats
+  const hatchOffsetU = -longSpan * 0.14;
+  const hatchCenter = rc.worldToScreen(
+    centroid.x + ux * hatchOffsetU,
+    centroid.y + uy * hatchOffsetU
+  );
+  const hatchR = Math.max(3, Math.min(11, shortSpan * 0.16 * rc.pxPerInch));
+  ctx.beginPath();
+  ctx.arc(hatchCenter.x, hatchCenter.y, hatchR, 0, Math.PI * 2);
+  ctx.fillStyle = "rgba(34, 42, 52, 0.82)";
+  ctx.fill();
+  ctx.lineWidth = 1.25;
+  ctx.strokeStyle = "rgba(182, 196, 212, 0.68)";
+  ctx.stroke();
+
+  // Crossbar handle on roof hatch
+  ctx.beginPath();
+  ctx.moveTo(hatchCenter.x - hatchR * 0.55, hatchCenter.y);
+  ctx.lineTo(hatchCenter.x + hatchR * 0.55, hatchCenter.y);
+  ctx.lineWidth = 1.1;
+  ctx.strokeStyle = "rgba(203, 213, 225, 0.65)";
+  ctx.stroke();
+
+  // Vent grill louvre lines on opposite half of roof
+  const ventBaseU = longSpan * 0.16;
+  const ventHalfN = Math.min(0.45, shortSpan * 0.18);
+  ctx.beginPath();
+  for (const dU of [-0.14, 0, 0.14]) {
+    const u = ventBaseU + dU;
+    const pA = rc.worldToScreen(
+      centroid.x + ux * u - nx * ventHalfN,
+      centroid.y + uy * u - ny * ventHalfN
+    );
+    const pB = rc.worldToScreen(
+      centroid.x + ux * u + nx * ventHalfN,
+      centroid.y + uy * u + ny * ventHalfN
+    );
+    ctx.moveTo(pA.x, pA.y);
+    ctx.lineTo(pB.x, pB.y);
+  }
+  ctx.lineWidth = 1.2;
+  ctx.strokeStyle = "rgba(18, 24, 32, 0.8)";
+  ctx.stroke();
+
+  ctx.restore();
+}
+
+function drawHighGroundTerraceDetail(
+  rc: CanvasRenderContext,
+  ctx: CanvasRenderingContext2D,
+  piece: TerrainPiece,
+  allTerrain: readonly TerrainPiece[]
+): void {
+  if (rc.pxPerInch < 7.5 || piece.points.length < 3) return;
+  const centroid = polygonCentroid(piece.points);
+  const pts = piece.points;
+  const n = pts.length;
+  const isCrown = piece.floorZ > 5.5;
+  const isMidTier = piece.floorZ > 3.1 && piece.floorZ <= 5.5;
+
+  ctx.save();
+  clipToWorldPolygon(rc, ctx, pts);
+
+  // Inner stepped stone / timber revetment terrace contour
+  traceScaledPolygon(rc, ctx, pts, centroid, 0.82);
+  ctx.fillStyle = isCrown
+    ? "rgba(88, 98, 112, 0.28)"
+    : isMidTier
+    ? "rgba(96, 102, 92, 0.25)"
+    : "rgba(116, 98, 72, 0.24)";
+  ctx.fill();
+  ctx.lineWidth = 1.25;
+  ctx.strokeStyle = isCrown
+    ? "rgba(203, 213, 225, 0.45)"
+    : isMidTier
+    ? "rgba(196, 192, 174, 0.42)"
+    : "rgba(210, 180, 136, 0.42)";
+  ctx.stroke();
+
+  if (rc.pxPerInch >= 11) {
+    traceScaledPolygon(rc, ctx, pts, centroid, 0.62);
+    ctx.lineWidth = 0.95;
+    ctx.strokeStyle = isCrown
+      ? "rgba(148, 163, 184, 0.28)"
+      : "rgba(180, 166, 142, 0.26)";
+    ctx.stroke();
+  }
+
+  // Cliff-scarp / revetment hatch ticks along outer edges (skipping ramp/stair seams)
+  const climbPeers = allTerrain.filter(
+    (other) =>
+      other.id !== piece.id &&
+      other.points.length >= 3 &&
+      (!piece.compoundId || other.compoundId === piece.compoundId) &&
+      (isWalkableRampPiece(other) || isLadderTerrainPiece(other))
+  );
+
+  ctx.beginPath();
+  for (let i = 0; i < n; i++) {
+    const a = pts[i];
+    const b = pts[(i + 1) % n];
+    const edgeLen = distance2D(a, b);
+    if (edgeLen < 0.5) continue;
+    const mid = { x: (a.x + b.x) * 0.5, y: (a.y + b.y) * 0.5 };
+    if (climbPeers.some((cp) => distanceToPolygonEdges(mid, cp.points) <= 0.18)) {
+      continue;
+    }
+    let inX = -(b.y - a.y) / edgeLen;
+    let inY = (b.x - a.x) / edgeLen;
+    if ((centroid.x - mid.x) * inX + (centroid.y - mid.y) * inY < 0) {
+      inX = -inX;
+      inY = -inY;
+    }
+    const ticks = Math.max(1, Math.floor(edgeLen / 0.55));
+    for (let k = 1; k <= ticks; k++) {
+      const t = k / (ticks + 1);
+      const wx = a.x + (b.x - a.x) * t;
+      const wy = a.y + (b.y - a.y) * t;
+      const tickLen = k % 2 === 0 ? 0.2 : 0.32;
+      const s0 = rc.worldToScreen(wx, wy);
+      const s1 = rc.worldToScreen(wx + inX * tickLen, wy + inY * tickLen);
+      ctx.moveTo(s0.x, s0.y);
+      ctx.lineTo(s1.x, s1.y);
+    }
+  }
+  ctx.lineWidth = 1.2;
+  ctx.strokeStyle = "rgba(20, 18, 16, 0.64)";
+  ctx.stroke();
+
+  ctx.restore();
+}
+
+function drawIchorPitDetail(
+  rc: CanvasRenderContext,
+  ctx: CanvasRenderingContext2D,
+  piece: TerrainPiece
+): void {
+  if (rc.pxPerInch < 7.5 || piece.points.length < 3) return;
+  const axes = computePolygonPrincipalAxes(piece.points);
+  const { centroid, shortSpan } = axes;
+  const sc = rc.worldToScreen(centroid.x, centroid.y);
+
+  ctx.save();
+  clipToWorldPolygon(rc, ctx, piece.points);
+
+  // 1. Cut-stone well coping collar around outer perimeter
+  traceScaledPolygon(rc, ctx, piece.points, centroid, 0.82);
+  ctx.fillStyle = "rgba(12, 16, 24, 0.94)";
+  ctx.fill();
+  ctx.lineWidth = 1.5;
+  ctx.strokeStyle = "rgba(130, 144, 162, 0.68)";
+  ctx.stroke();
+
+  // Radial masonry mortar ticks around stone well rim
+  ctx.beginPath();
+  for (let i = 0; i < piece.points.length; i++) {
+    const pOut = piece.points[i];
+    const pIn = {
+      x: centroid.x + (pOut.x - centroid.x) * 0.82,
+      y: centroid.y + (pOut.y - centroid.y) * 0.82,
+    };
+    const sOut = rc.worldToScreen(pOut.x, pOut.y);
+    const sIn = rc.worldToScreen(pIn.x, pIn.y);
+    ctx.moveTo(sOut.x, sOut.y);
+    ctx.lineTo(sIn.x, sIn.y);
+  }
+  ctx.lineWidth = 1.05;
+  ctx.strokeStyle = "rgba(15, 18, 26, 0.82)";
+  ctx.stroke();
+
+  // 2. Dark abyssal swirling ichor eddy rings inside the well basin
+  const poolR = Math.max(4, shortSpan * 0.36 * rc.pxPerInch);
+  const grad = ctx.createRadialGradient(
+    sc.x,
+    sc.y,
+    Math.max(1, poolR * 0.1),
+    sc.x,
+    sc.y,
+    poolR
+  );
+  grad.addColorStop(0, "rgba(6, 10, 16, 0.98)");
+  grad.addColorStop(0.55, "rgba(24, 52, 64, 0.72)");
+  grad.addColorStop(1, "rgba(14, 22, 32, 0.9)");
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.arc(sc.x, sc.y, poolR, 0, Math.PI * 2);
+  ctx.fill();
+
+  const rings: ReadonlyArray<readonly [number, number, number, string]> = [
+    [0.82, 0.25, Math.PI * 1.45, "rgba(96, 164, 178, 0.42)"],
+    [0.58, Math.PI * 0.95, Math.PI * 2.2, "rgba(124, 190, 202, 0.38)"],
+    [0.34, 0.1, Math.PI * 1.35, "rgba(148, 210, 220, 0.34)"],
+  ];
+  ctx.lineCap = "round";
+  for (const [frac, a0, a1, color] of rings) {
+    ctx.beginPath();
+    ctx.arc(sc.x, sc.y, Math.max(2, poolR * frac), a0, a1);
+    ctx.lineWidth = 1.25;
+    ctx.strokeStyle = color;
+    ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
+function drawCourtyardPlazaDetail(
+  rc: CanvasRenderContext,
+  ctx: CanvasRenderingContext2D,
+  piece: TerrainPiece
+): void {
+  if (rc.pxPerInch < 8.5 || piece.points.length < 3) return;
+  const axes = computePolygonPrincipalAxes(piece.points);
+  const { centroid, ux, uy, nx, ny, minU, maxU, minN, maxN } = axes;
+
+  ctx.save();
+  clipToWorldPolygon(rc, ctx, piece.points);
+
+  // Subtle shattered flagstone paver grid lines along principal courtyard axes
+  const tileStep = 1.15;
+  ctx.beginPath();
+  for (let u = minU + tileStep; u < maxU - 0.15; u += tileStep) {
+    const a = rc.worldToScreen(
+      centroid.x + ux * u + nx * minN,
+      centroid.y + uy * u + ny * minN
+    );
+    const b = rc.worldToScreen(
+      centroid.x + ux * u + nx * maxN,
+      centroid.y + uy * u + ny * maxN
+    );
+    ctx.moveTo(a.x, a.y);
+    ctx.lineTo(b.x, b.y);
+  }
+  for (let v = minN + tileStep; v < maxN - 0.15; v += tileStep) {
+    const a = rc.worldToScreen(
+      centroid.x + ux * minU + nx * v,
+      centroid.y + uy * minU + ny * v
+    );
+    const b = rc.worldToScreen(
+      centroid.x + ux * maxU + nx * v,
+      centroid.y + uy * maxU + ny * v
+    );
+    ctx.moveTo(a.x, a.y);
+    ctx.lineTo(b.x, b.y);
+  }
+  ctx.lineWidth = 0.85;
+  ctx.strokeStyle = "rgba(148, 163, 184, 0.22)";
+  ctx.stroke();
+
+  // Inner courtyard curb border
+  traceScaledPolygon(rc, ctx, piece.points, centroid, 0.9);
+  ctx.setLineDash([4, 4]);
+  ctx.lineWidth = 0.95;
+  ctx.strokeStyle = "rgba(180, 190, 204, 0.24)";
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  ctx.restore();
+}
+
 function drawAreaHazardAndDifficultDetail(
   rc: CanvasRenderContext,
   ctx: CanvasRenderingContext2D,
@@ -2531,6 +2918,22 @@ export function drawTerrainSubPartDetail(rc: CanvasRenderContext,
 
   if (isWalkableRamp) {
     drawWalkableRampDetail(rc, ctx, piece, allTerrain);
+    return;
+  }
+  if (isFerroConcretePillboxPiece(piece)) {
+    drawPillboxDetail(rc, ctx, piece);
+    return;
+  }
+  if (isHighGroundTerracePiece(piece)) {
+    drawHighGroundTerraceDetail(rc, ctx, piece, allTerrain);
+    return;
+  }
+  if (isIchorPitPiece(piece)) {
+    drawIchorPitDetail(rc, ctx, piece);
+    return;
+  }
+  if (isCourtyardPlazaPiece(piece)) {
+    drawCourtyardPlazaDetail(rc, ctx, piece);
     return;
   }
   if (isElevatedBridgeSpanPiece(piece)) {
@@ -3224,6 +3627,54 @@ export function getTerrainVisualStyle(piece: TerrainPiece): {
       stroke: "#b89668",
       borderWidth: 1.8,
       dashed: false,
+    };
+  }
+  if (isFerroConcretePillboxPiece(piece)) {
+    return {
+      fill: "rgba(58, 67, 79, 0.90)",
+      stroke: "#9aa8ba",
+      borderWidth: 2.1,
+      dashed: false,
+    };
+  }
+  if (isHighGroundTerracePiece(piece)) {
+    if (piece.floorZ > 5.5) {
+      return {
+        fill: "rgba(66, 75, 86, 0.92)",
+        stroke: "#cbd5e1",
+        borderWidth: 2.2,
+        dashed: false,
+      };
+    }
+    if (piece.floorZ > 3.1) {
+      return {
+        fill: "rgba(74, 79, 73, 0.88)",
+        stroke: "#b5b2a3",
+        borderWidth: 2.1,
+        dashed: false,
+      };
+    }
+    return {
+      fill: "rgba(88, 74, 56, 0.84)",
+      stroke: "#c2a57c",
+      borderWidth: 2.0,
+      dashed: false,
+    };
+  }
+  if (isIchorPitPiece(piece)) {
+    return {
+      fill: "rgba(22, 24, 34, 0.90)",
+      stroke: "#7e8a9c",
+      borderWidth: 2.2,
+      dashed: false,
+    };
+  }
+  if (isCourtyardPlazaPiece(piece)) {
+    return {
+      fill: "rgba(62, 66, 74, 0.34)",
+      stroke: "rgba(148, 160, 174, 0.48)",
+      borderWidth: 1.2,
+      dashed: true,
     };
   }
   if (

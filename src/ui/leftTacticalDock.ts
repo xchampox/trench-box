@@ -44,12 +44,23 @@ export interface ResolveLeftSidebarModeInput {
   hasMatchConfig: boolean;
   phase: MatchPhase | null;
   prevState: LeftSidebarModeState;
+  standaloneSetupOpen?: boolean;
 }
 
 export interface ResolveLeftSidebarModeResult {
   nextState: LeftSidebarModeState;
   showTabs: boolean;
   shouldAutoExpand: boolean;
+}
+
+export function shouldHideSightlinePanel(input: {
+  phase: MatchPhase | null;
+  isStandaloneSetupOpen: boolean;
+  deployedUnitCount: number;
+}): boolean {
+  if (input.phase === "terrain_review") return true;
+  if (input.isStandaloneSetupOpen && input.deployedUnitCount === 0) return true;
+  return false;
 }
 
 export function createInitialLeftSidebarModeState(): LeftSidebarModeState {
@@ -72,7 +83,9 @@ export function resolveLeftSidebarMode(
   input: ResolveLeftSidebarModeInput
 ): ResolveLeftSidebarModeResult {
   const { hasMatchConfig, phase, prevState } = input;
-  if (!hasMatchConfig) {
+  const standaloneOpen = Boolean(input.standaloneSetupOpen);
+
+  if (!hasMatchConfig && !standaloneOpen) {
     return {
       nextState: {
         activeMode: "spawner",
@@ -84,7 +97,7 @@ export function resolveLeftSidebarMode(
     };
   }
 
-  const phaseKey = phase ?? "match";
+  const phaseKey = hasMatchConfig ? (phase ?? "match") : "standalone_map";
   const autoDefault: LeftDockMode = "tactical";
   const phaseChanged = phaseKey !== prevState.lastPhaseKey;
 
@@ -498,8 +511,10 @@ export class LeftTacticalDock {
   private spawnerMountEl!: HTMLDivElement;
   private lastSpawnerBannerKey = "";
 
+  private setupSlotEl!: HTMLDivElement;
   private turnSlotEl!: HTMLDivElement;
   private losSlotEl!: HTMLDivElement;
+  private standaloneSetupOpen = false;
 
   // Embedded Live 2.5D Sightline panel elements
   private losPairEl!: HTMLDivElement;
@@ -572,6 +587,7 @@ export class LeftTacticalDock {
         </div>
 
         <div id="left-dock-tactical-pane" class="left-dock-pane left-dock-tactical-pane hidden">
+          <div id="left-dock-setup-slot" class="left-dock-slot left-dock-setup-slot"></div>
           <div id="left-dock-turn-slot" class="left-dock-slot left-dock-turn-slot"></div>
 
           <div id="left-dock-los-slot" class="left-dock-slot left-dock-los-slot">
@@ -625,6 +641,9 @@ export class LeftTacticalDock {
       "#left-dock-spawner-mount"
     )!;
 
+    this.setupSlotEl = this.hostEl.querySelector<HTMLDivElement>(
+      "#left-dock-setup-slot"
+    )!;
     this.turnSlotEl = this.hostEl.querySelector<HTMLDivElement>(
       "#left-dock-turn-slot"
     )!;
@@ -664,6 +683,10 @@ export class LeftTacticalDock {
     });
   }
 
+  getSetupSlotEl(): HTMLDivElement {
+    return this.setupSlotEl;
+  }
+
   getTurnSlotEl(): HTMLDivElement {
     return this.turnSlotEl;
   }
@@ -674,6 +697,16 @@ export class LeftTacticalDock {
 
   getSpawnerPaneEl(): HTMLDivElement {
     return this.spawnerMountEl;
+  }
+
+  isStandaloneSetupOpen(): boolean {
+    return this.standaloneSetupOpen;
+  }
+
+  setStandaloneSetupOpen(open: boolean): void {
+    if (this.standaloneSetupOpen === open) return;
+    this.standaloneSetupOpen = open;
+    this.syncModeFromStore();
   }
 
   isCollapsed(): boolean {
@@ -698,7 +731,7 @@ export class LeftTacticalDock {
     this.hostEl.classList.toggle("collapsed", collapsed);
     this.syncShadeHeader();
     this.applyVisualMode(
-      Boolean(this.store.getState().matchConfig),
+      Boolean(this.store.getState().matchConfig) || this.standaloneSetupOpen,
       opts?.suppressCallbacks
     );
     if (changed && !opts?.suppressCallbacks) {
@@ -715,9 +748,10 @@ export class LeftTacticalDock {
   }
 
   isTacticalHudVisible(): boolean {
-    const hasMatch = Boolean(this.store.getState().matchConfig);
+    const hasMatchOrSetup =
+      Boolean(this.store.getState().matchConfig) || this.standaloneSetupOpen;
     return (
-      hasMatch &&
+      hasMatchOrSetup &&
       this.modeState.activeMode === "tactical" &&
       !this.isCollapsed()
     );
@@ -754,14 +788,31 @@ export class LeftTacticalDock {
     this.tabSpawnerBtn.classList.toggle("active", !isTactical);
     this.tabSpawnerBtn.setAttribute("aria-selected", !isTactical ? "true" : "false");
 
-    const phase = this.store.getState().scenarioState?.phase ?? null;
+    const state = this.store.getState();
+    const phase = state.scenarioState?.phase ?? null;
+    const hideSightline = shouldHideSightlinePanel({
+      phase,
+      isStandaloneSetupOpen: this.standaloneSetupOpen,
+      deployedUnitCount: Object.keys(state.units).length,
+    });
+    this.losSlotEl.classList.toggle("hidden", hideSightline);
+    const isPreGameSetupActive =
+      phase === "terrain_review" ||
+      (!state.matchConfig && this.standaloneSetupOpen);
+    this.tacticalPaneEl.classList.toggle("is-pregame-setup", isPreGameSetupActive);
+
     const isPreGameBannerPhase =
-      phase === "terrain_review" || phase === "deployment_rolloff";
+      phase === "terrain_review" ||
+      phase === "deployment_rolloff" ||
+      (!state.matchConfig && this.standaloneSetupOpen);
     this.tabTacticalBtn.classList.toggle(
       "has-phase-alert",
       showTabs && !isTactical && isPreGameBannerPhase
     );
-    this.syncSpawnerPhaseBanner(showTabs && !isTactical ? phase : null);
+    this.syncSpawnerPhaseBanner(
+      showTabs && !isTactical ? phase : null,
+      showTabs && !isTactical && !state.matchConfig && this.standaloneSetupOpen
+    );
 
     if (!suppressCallbacks && wasTacticalClass !== isTactical) {
       this.notifyLayoutResize();
@@ -776,10 +827,15 @@ export class LeftTacticalDock {
     }
   }
 
-  private syncSpawnerPhaseBanner(phase: MatchPhase | null): void {
+  private syncSpawnerPhaseBanner(
+    phase: MatchPhase | null,
+    standaloneActive = false
+  ): void {
     const showBanner =
-      phase === "terrain_review" || phase === "deployment_rolloff";
-    const key = showBanner ? phase : "";
+      phase === "terrain_review" ||
+      phase === "deployment_rolloff" ||
+      standaloneActive;
+    const key = showBanner ? (phase ?? "standalone_map") : "";
     if (key === this.lastSpawnerBannerKey) {
       return;
     }
@@ -792,12 +848,15 @@ export class LeftTacticalDock {
     }
 
     const isTerrainReview = phase === "terrain_review";
+    const isStandalone = !phase && standaloneActive;
     this.spawnerBannerEl.classList.remove("hidden");
     this.spawnerBannerEl.innerHTML = `
       <div class="left-dock-spawner-banner-head">
         <span>${
           isTerrainReview
             ? "🔧 Match Terrain Review Active"
+            : isStandalone
+            ? "🌍 Standalone Map Generator Active"
             : "🎲 Match DZ Roll-Off Active"
         }</span>
       </div>
@@ -828,6 +887,12 @@ export class LeftTacticalDock {
     this.spawnerBannerEl
       .querySelector<HTMLButtonElement>("#left-spawner-lock-terrain")
       ?.addEventListener("click", () => {
+        const pgsLockBtn =
+          this.setupSlotEl.querySelector<HTMLButtonElement>("#pgs-lock-terrain");
+        if (pgsLockBtn) {
+          pgsLockBtn.click();
+          return;
+        }
         const hudLockBtn =
           this.turnSlotEl.querySelector<HTMLButtonElement>("#thud-lock-terrain");
         if (hudLockBtn) {
@@ -850,6 +915,7 @@ export class LeftTacticalDock {
       hasMatchConfig: Boolean(state.matchConfig),
       phase: state.scenarioState?.phase ?? null,
       prevState: this.modeState,
+      standaloneSetupOpen: this.standaloneSetupOpen,
     });
     this.modeState = res.nextState;
 
@@ -864,13 +930,14 @@ export class LeftTacticalDock {
   }
 
   setManualTab(tab: LeftDockMode): void {
-    const hasMatch = Boolean(this.store.getState().matchConfig);
-    if (!hasMatch && tab === "tactical") return;
+    const hasMatchOrSetup =
+      Boolean(this.store.getState().matchConfig) || this.standaloneSetupOpen;
+    if (!hasMatchOrSetup && tab === "tactical") return;
     this.modeState = applyManualLeftSidebarTab(this.modeState, tab);
     if (this.isCollapsed()) {
       this.hostEl.classList.remove("collapsed");
     }
-    this.applyVisualMode(hasMatch);
+    this.applyVisualMode(hasMatchOrSetup);
     this.notifyLayoutResize();
   }
 
@@ -935,7 +1002,13 @@ export class LeftTacticalDock {
     const state = this.store.getState();
     const ruleset = this.store.getRuleset();
     const ct = this.store.getCombatTargeting();
-    const tacticalVisible = this.isTacticalHudVisible();
+    const hideSightline = shouldHideSightlinePanel({
+      phase: state.scenarioState?.phase ?? null,
+      isStandaloneSetupOpen: this.standaloneSetupOpen,
+      deployedUnitCount: Object.keys(state.units).length,
+    });
+    this.losSlotEl.classList.toggle("hidden", hideSightline);
+    const tacticalVisible = this.isTacticalHudVisible() && !hideSightline;
 
     const sel = this.store.getSelection();
     const selectedUnitId = sel?.kind === "unit" ? sel.id : null;

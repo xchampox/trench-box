@@ -103,7 +103,7 @@ export function formatDeploymentZonePillLabel(
   const dirIcon = dz.side === "south" ? "▼" : "▲";
   const owner = formatShortWarbandOwnerLabel(state.rosters[dz.side].name);
   const ctrl =
-    state.matchConfig.controllers?.[dz.side] === "ai" ? "AI" : "Human";
+    state.matchConfig.controllers?.[dz.side] === "ai" ? "Bot" : "Human";
   if (!owner) return `${dirIcon} ${dz.label} (${ctrl})`;
   return `${dirIcon} ${dz.label} • ${owner} (${ctrl})`;
 }

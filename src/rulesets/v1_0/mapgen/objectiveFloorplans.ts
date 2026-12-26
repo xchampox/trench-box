@@ -64,7 +64,7 @@ export const CENTRAL_BASILICA_180_PREFAB: TerrainPrefabDef = {
       blockingZ: 3.0,
       undersideZ: 2.75,
       tags: ["elevated", "climbable", "cover"],
-      localPoints: rectPts(-3.65, -3.15, -1.55, -1.25),
+      localPoints: rectPts(-3.65, -3.15, -1.25, -0.95),
     },
     {
       partKey: "ne_gallery",
@@ -75,29 +75,7 @@ export const CENTRAL_BASILICA_180_PREFAB: TerrainPrefabDef = {
       blockingZ: 3.0,
       undersideZ: 2.75,
       tags: ["elevated", "climbable", "cover"],
-      localPoints: rectPts(1.55, 1.25, 3.65, 3.15),
-    },
-    {
-      partKey: "nw_gallery",
-      label: 'NW Choir Gallery (+3.0")',
-      presetId: "ruin",
-      partRole: "floor",
-      floorZ: 3.0,
-      blockingZ: 3.0,
-      undersideZ: 2.75,
-      tags: ["elevated", "climbable", "cover"],
-      localPoints: rectPts(-3.65, 1.25, -1.55, 3.15),
-    },
-    {
-      partKey: "se_gallery",
-      label: 'SE Choir Gallery (+3.0")',
-      presetId: "ruin",
-      partRole: "floor",
-      floorZ: 3.0,
-      blockingZ: 3.0,
-      undersideZ: 2.75,
-      tags: ["elevated", "climbable", "cover"],
-      localPoints: rectPts(1.55, -3.15, 3.65, -1.25),
+      localPoints: rectPts(1.25, 0.95, 3.65, 3.15),
     },
     {
       partKey: "sw_corner_wall",
@@ -107,7 +85,7 @@ export const CENTRAL_BASILICA_180_PREFAB: TerrainPrefabDef = {
       floorZ: 6.0,
       blockingZ: 6.0,
       tags: ["impassable", "blocking", "cover", "wall"],
-      localPoints: rectPts(-4.1, -3.6, -3.65, -1.55),
+      localPoints: rectPts(-4.1, -3.6, -3.65, 0.15),
     },
     {
       partKey: "ne_corner_wall",
@@ -117,7 +95,7 @@ export const CENTRAL_BASILICA_180_PREFAB: TerrainPrefabDef = {
       floorZ: 6.0,
       blockingZ: 6.0,
       tags: ["impassable", "blocking", "cover", "wall"],
-      localPoints: rectPts(3.65, 1.55, 4.1, 3.6),
+      localPoints: rectPts(3.65, -0.15, 4.1, 3.6),
     },
     {
       partKey: "nw_corner_wall",
@@ -127,7 +105,7 @@ export const CENTRAL_BASILICA_180_PREFAB: TerrainPrefabDef = {
       floorZ: 6.0,
       blockingZ: 6.0,
       tags: ["impassable", "blocking", "cover", "wall"],
-      localPoints: rectPts(-4.1, 1.55, -3.65, 3.6),
+      localPoints: rectPts(-4.1, 3.15, -3.65, 3.6),
     },
     {
       partKey: "se_corner_wall",
@@ -137,7 +115,7 @@ export const CENTRAL_BASILICA_180_PREFAB: TerrainPrefabDef = {
       floorZ: 6.0,
       blockingZ: 6.0,
       tags: ["impassable", "blocking", "cover", "wall"],
-      localPoints: rectPts(3.65, -3.6, 4.1, -1.55),
+      localPoints: rectPts(3.65, -3.6, 4.1, -3.15),
     },
     {
       partKey: "west_transept_breach",
@@ -147,7 +125,7 @@ export const CENTRAL_BASILICA_180_PREFAB: TerrainPrefabDef = {
       floorZ: 0,
       blockingZ: 0,
       tags: ["aperture_breach_both"],
-      localPoints: rectPts(-4.1, -1.55, -3.65, 1.55),
+      localPoints: rectPts(-4.1, 0.15, -3.65, 3.15),
     },
     {
       partKey: "east_transept_breach",
@@ -157,7 +135,27 @@ export const CENTRAL_BASILICA_180_PREFAB: TerrainPrefabDef = {
       floorZ: 0,
       blockingZ: 0,
       tags: ["aperture_breach_both"],
-      localPoints: rectPts(3.65, -1.55, 4.1, 1.55),
+      localPoints: rectPts(3.65, -3.15, 4.1, -0.15),
+    },
+    {
+      partKey: "south_nave_baffle",
+      label: 'South Nave Sanctuary Wall (6.0" Solid)',
+      presetId: "landmark",
+      partRole: "wall",
+      floorZ: 6.0,
+      blockingZ: 6.0,
+      tags: ["impassable", "blocking", "cover", "wall"],
+      localPoints: rectPts(-1.55, -3.6, 0.55, -3.15),
+    },
+    {
+      partKey: "north_nave_baffle",
+      label: 'North Nave Sanctuary Wall (6.0" Solid)',
+      presetId: "landmark",
+      partRole: "wall",
+      floorZ: 6.0,
+      blockingZ: 6.0,
+      tags: ["impassable", "blocking", "cover", "wall"],
+      localPoints: rectPts(-0.55, 3.15, 1.55, 3.6),
     },
     {
       partKey: "south_nave_breach",
@@ -167,7 +165,7 @@ export const CENTRAL_BASILICA_180_PREFAB: TerrainPrefabDef = {
       floorZ: 0,
       blockingZ: 0,
       tags: ["aperture_breach_both"],
-      localPoints: rectPts(-1.55, -3.6, 1.55, -3.15),
+      localPoints: rectPts(0.55, -3.6, 3.65, -3.15),
     },
     {
       partKey: "north_nave_breach",
@@ -177,7 +175,7 @@ export const CENTRAL_BASILICA_180_PREFAB: TerrainPrefabDef = {
       floorZ: 0,
       blockingZ: 0,
       tags: ["aperture_breach_both"],
-      localPoints: rectPts(-1.55, 3.15, 1.55, 3.6),
+      localPoints: rectPts(-3.65, 3.15, -0.55, 3.6),
     },
     {
       partKey: "sw_window",
@@ -201,23 +199,23 @@ export const CENTRAL_BASILICA_180_PREFAB: TerrainPrefabDef = {
     },
     {
       partKey: "se_ladder",
-      label: 'SE Gallery Ladder (0"→+3" Open)',
+      label: 'SW Gallery Ladder (0"→+3" Open)',
       presetId: "ruin",
       partRole: "ladder",
       floorZ: 0,
       blockingZ: 0.5,
       tags: ["ladder", "climb_device", "cover"],
-      localPoints: rectPts(1.85, -3.6, 3.35, -2.95),
+      localPoints: rectPts(-1.25, -2.55, -0.65, -1.35),
     },
     {
       partKey: "nw_ladder",
-      label: 'NW Gallery Ladder (0"→+3" Open)',
+      label: 'NE Gallery Ladder (0"→+3" Open)',
       presetId: "ruin",
       partRole: "ladder",
       floorZ: 0,
       blockingZ: 0.5,
       tags: ["ladder", "climb_device", "cover"],
-      localPoints: rectPts(-3.35, 2.95, -1.85, 3.6),
+      localPoints: rectPts(0.65, 1.35, 1.25, 2.55),
     },
   ],
 };
@@ -285,7 +283,7 @@ export const CENTRAL_FACTORY_180_PREFAB: TerrainPrefabDef = {
       floorZ: 5.5,
       blockingZ: 5.5,
       tags: ["impassable", "blocking", "cover", "wall"],
-      localPoints: rectPts(-4.2, -3.1, -3.75, -0.6),
+      localPoints: rectPts(-4.2, -3.1, -3.75, 0.55),
     },
     {
       partKey: "ne_wall",
@@ -295,7 +293,7 @@ export const CENTRAL_FACTORY_180_PREFAB: TerrainPrefabDef = {
       floorZ: 5.5,
       blockingZ: 5.5,
       tags: ["impassable", "blocking", "cover", "wall"],
-      localPoints: rectPts(3.75, 0.6, 4.2, 3.1),
+      localPoints: rectPts(3.75, -0.55, 4.2, 3.1),
     },
     {
       partKey: "nw_wall",
@@ -305,7 +303,7 @@ export const CENTRAL_FACTORY_180_PREFAB: TerrainPrefabDef = {
       floorZ: 5.5,
       blockingZ: 5.5,
       tags: ["impassable", "blocking", "cover", "wall"],
-      localPoints: rectPts(-4.2, 0.6, -3.75, 3.1),
+      localPoints: rectPts(-4.2, 1.75, -3.75, 3.1),
     },
     {
       partKey: "se_wall",
@@ -315,7 +313,7 @@ export const CENTRAL_FACTORY_180_PREFAB: TerrainPrefabDef = {
       floorZ: 5.5,
       blockingZ: 5.5,
       tags: ["impassable", "blocking", "cover", "wall"],
-      localPoints: rectPts(3.75, -3.1, 4.2, -0.6),
+      localPoints: rectPts(3.75, -3.1, 4.2, -1.75),
     },
     {
       partKey: "west_door",
@@ -326,7 +324,7 @@ export const CENTRAL_FACTORY_180_PREFAB: TerrainPrefabDef = {
       blockingZ: 5.0,
       undersideZ: 2.5,
       tags: ["impassable", "blocking", "cover", "wall", "aperture_door_ground"],
-      localPoints: rectPts(-4.2, -0.6, -3.75, 0.6),
+      localPoints: rectPts(-4.2, 0.55, -3.75, 1.75),
     },
     {
       partKey: "east_door",
@@ -337,7 +335,27 @@ export const CENTRAL_FACTORY_180_PREFAB: TerrainPrefabDef = {
       blockingZ: 5.0,
       undersideZ: 2.5,
       tags: ["impassable", "blocking", "cover", "wall", "aperture_door_ground"],
-      localPoints: rectPts(3.75, -0.6, 4.2, 0.6),
+      localPoints: rectPts(3.75, -1.75, 4.2, -0.55),
+    },
+    {
+      partKey: "south_baffle_wall",
+      label: 'South Foundry Baffle Wall (5.5" Solid)',
+      presetId: "landmark",
+      partRole: "wall",
+      floorZ: 5.5,
+      blockingZ: 5.5,
+      tags: ["impassable", "blocking", "cover", "wall"],
+      localPoints: rectPts(-0.65, -3.1, 0.6, -2.65),
+    },
+    {
+      partKey: "north_baffle_wall",
+      label: 'North Foundry Baffle Wall (5.5" Solid)',
+      presetId: "landmark",
+      partRole: "wall",
+      floorZ: 5.5,
+      blockingZ: 5.5,
+      tags: ["impassable", "blocking", "cover", "wall"],
+      localPoints: rectPts(-0.6, 2.65, 0.65, 3.1),
     },
     {
       partKey: "se_breach",
@@ -347,7 +365,7 @@ export const CENTRAL_FACTORY_180_PREFAB: TerrainPrefabDef = {
       floorZ: 0,
       blockingZ: 0,
       tags: ["aperture_breach_both"],
-      localPoints: rectPts(0.45, -3.1, 3.75, -2.65),
+      localPoints: rectPts(0.6, -3.1, 3.75, -2.65),
     },
     {
       partKey: "nw_breach",
@@ -357,7 +375,7 @@ export const CENTRAL_FACTORY_180_PREFAB: TerrainPrefabDef = {
       floorZ: 0,
       blockingZ: 0,
       tags: ["aperture_breach_both"],
-      localPoints: rectPts(-3.75, 2.65, -0.45, 3.1),
+      localPoints: rectPts(-3.75, 2.65, -0.6, 3.1),
     },
     {
       partKey: "sw_window",
@@ -387,7 +405,7 @@ export const CENTRAL_FACTORY_180_PREFAB: TerrainPrefabDef = {
       floorZ: 0,
       blockingZ: 0.5,
       tags: ["ladder", "climb_device", "cover"],
-      localPoints: rectPts(-1.6, -3.1, -0.45, -2.45),
+      localPoints: rectPts(-1.65, -3.1, -0.65, -2.45),
     },
     {
       partKey: "north_ladder",
@@ -397,7 +415,7 @@ export const CENTRAL_FACTORY_180_PREFAB: TerrainPrefabDef = {
       floorZ: 0,
       blockingZ: 0.5,
       tags: ["ladder", "climb_device", "cover"],
-      localPoints: rectPts(0.45, 2.45, 1.6, 3.1),
+      localPoints: rectPts(0.65, 2.45, 1.65, 3.1),
     },
   ],
 };
@@ -423,7 +441,7 @@ export const CENTRAL_CLOISTER_180_PREFAB: TerrainPrefabDef = {
       floorZ: 0,
       blockingZ: 0,
       tags: ["cover"],
-      localPoints: rectPts(-3.9, -3.4, 3.9, 3.4),
+      localPoints: rectPts(-3.9, -3.65, 3.9, 3.65),
     },
     {
       partKey: "south_arcade",
@@ -434,7 +452,7 @@ export const CENTRAL_CLOISTER_180_PREFAB: TerrainPrefabDef = {
       blockingZ: 3.0,
       undersideZ: 2.75,
       tags: ["elevated", "climbable", "cover"],
-      localPoints: rectPts(-3.45, -2.95, 3.45, -1.55),
+      localPoints: rectPts(-3.45, -3.2, 0.55, -1.65),
     },
     {
       partKey: "north_arcade",
@@ -445,7 +463,7 @@ export const CENTRAL_CLOISTER_180_PREFAB: TerrainPrefabDef = {
       blockingZ: 3.0,
       undersideZ: 2.75,
       tags: ["elevated", "climbable", "cover"],
-      localPoints: rectPts(-3.45, 1.55, 3.45, 2.95),
+      localPoints: rectPts(-0.55, 1.65, 3.45, 3.2),
     },
     {
       partKey: "south_chapel_wall",
@@ -455,7 +473,7 @@ export const CENTRAL_CLOISTER_180_PREFAB: TerrainPrefabDef = {
       floorZ: 5.5,
       blockingZ: 5.5,
       tags: ["impassable", "blocking", "cover", "wall"],
-      localPoints: rectPts(-1.45, -3.4, 1.45, -2.95),
+      localPoints: rectPts(-1.45, -3.65, 1.45, -3.2),
     },
     {
       partKey: "north_chapel_wall",
@@ -465,7 +483,7 @@ export const CENTRAL_CLOISTER_180_PREFAB: TerrainPrefabDef = {
       floorZ: 5.5,
       blockingZ: 5.5,
       tags: ["impassable", "blocking", "cover", "wall"],
-      localPoints: rectPts(-1.45, 2.95, 1.45, 3.4),
+      localPoints: rectPts(-1.45, 3.2, 1.45, 3.65),
     },
     {
       partKey: "sw_window",
@@ -475,7 +493,7 @@ export const CENTRAL_CLOISTER_180_PREFAB: TerrainPrefabDef = {
       floorZ: 0,
       blockingZ: 4.0,
       tags: ["elevated", "cover", "blocking", "climbable", "non_standable"],
-      localPoints: rectPts(-3.45, -3.4, -1.45, -2.95),
+      localPoints: rectPts(-3.45, -3.65, -1.45, -3.2),
     },
     {
       partKey: "ne_window",
@@ -485,7 +503,7 @@ export const CENTRAL_CLOISTER_180_PREFAB: TerrainPrefabDef = {
       floorZ: 0,
       blockingZ: 4.0,
       tags: ["elevated", "cover", "blocking", "climbable", "non_standable"],
-      localPoints: rectPts(1.45, 2.95, 3.45, 3.4),
+      localPoints: rectPts(1.45, 3.2, 3.45, 3.65),
     },
     {
       partKey: "se_door",
@@ -496,7 +514,7 @@ export const CENTRAL_CLOISTER_180_PREFAB: TerrainPrefabDef = {
       blockingZ: 5.0,
       undersideZ: 2.5,
       tags: ["impassable", "blocking", "cover", "wall", "aperture_door_ground"],
-      localPoints: rectPts(1.45, -3.4, 2.85, -2.95),
+      localPoints: rectPts(1.45, -3.65, 2.85, -3.2),
     },
     {
       partKey: "nw_door",
@@ -507,7 +525,7 @@ export const CENTRAL_CLOISTER_180_PREFAB: TerrainPrefabDef = {
       blockingZ: 5.0,
       undersideZ: 2.5,
       tags: ["impassable", "blocking", "cover", "wall", "aperture_door_ground"],
-      localPoints: rectPts(-2.85, 2.95, -1.45, 3.4),
+      localPoints: rectPts(-2.85, 3.2, -1.45, 3.65),
     },
     {
       partKey: "sw_pillar",
@@ -517,7 +535,7 @@ export const CENTRAL_CLOISTER_180_PREFAB: TerrainPrefabDef = {
       floorZ: 6.0,
       blockingZ: 6.0,
       tags: ["impassable", "blocking", "cover", "wall"],
-      localPoints: rectPts(-3.9, -3.4, -3.45, -1.55),
+      localPoints: rectPts(-3.9, -3.65, -3.45, 0.1),
     },
     {
       partKey: "ne_pillar",
@@ -527,7 +545,7 @@ export const CENTRAL_CLOISTER_180_PREFAB: TerrainPrefabDef = {
       floorZ: 6.0,
       blockingZ: 6.0,
       tags: ["impassable", "blocking", "cover", "wall"],
-      localPoints: rectPts(3.45, 1.55, 3.9, 3.4),
+      localPoints: rectPts(3.45, -0.1, 3.9, 3.65),
     },
     {
       partKey: "nw_pillar",
@@ -537,7 +555,7 @@ export const CENTRAL_CLOISTER_180_PREFAB: TerrainPrefabDef = {
       floorZ: 6.0,
       blockingZ: 6.0,
       tags: ["impassable", "blocking", "cover", "wall"],
-      localPoints: rectPts(-3.9, 1.55, -3.45, 3.4),
+      localPoints: rectPts(-3.9, 3.2, -3.45, 3.65),
     },
     {
       partKey: "se_pillar",
@@ -547,7 +565,7 @@ export const CENTRAL_CLOISTER_180_PREFAB: TerrainPrefabDef = {
       floorZ: 6.0,
       blockingZ: 6.0,
       tags: ["impassable", "blocking", "cover", "wall"],
-      localPoints: rectPts(3.45, -3.4, 3.9, -1.55),
+      localPoints: rectPts(3.45, -3.65, 3.9, -3.2),
     },
     {
       partKey: "west_breach",
@@ -557,7 +575,7 @@ export const CENTRAL_CLOISTER_180_PREFAB: TerrainPrefabDef = {
       floorZ: 0,
       blockingZ: 0,
       tags: ["aperture_breach_both"],
-      localPoints: rectPts(-3.9, -1.55, -3.45, 1.55),
+      localPoints: rectPts(-3.9, 0.1, -3.45, 3.2),
     },
     {
       partKey: "east_breach",
@@ -567,7 +585,7 @@ export const CENTRAL_CLOISTER_180_PREFAB: TerrainPrefabDef = {
       floorZ: 0,
       blockingZ: 0,
       tags: ["aperture_breach_both"],
-      localPoints: rectPts(3.45, -1.55, 3.9, 1.55),
+      localPoints: rectPts(3.45, -3.2, 3.9, -0.1),
     },
     {
       partKey: "sw_inner_ladder",
@@ -634,7 +652,7 @@ export const CENTRAL_SANCTUM_180_PREFAB: TerrainPrefabDef = {
       blockingZ: 3.0,
       undersideZ: 2.75,
       tags: ["elevated", "climbable", "cover"],
-      localPoints: rectPts(-3.65, -2.4, -1.7, 2.4),
+      localPoints: rectPts(-3.65, -2.4, -1.7, -0.15),
     },
     {
       partKey: "east_walkway",
@@ -645,7 +663,7 @@ export const CENTRAL_SANCTUM_180_PREFAB: TerrainPrefabDef = {
       blockingZ: 3.0,
       undersideZ: 2.75,
       tags: ["elevated", "climbable", "cover"],
-      localPoints: rectPts(1.7, -2.4, 3.65, 2.4),
+      localPoints: rectPts(1.7, 0.15, 3.65, 2.4),
     },
     {
       partKey: "sw_wall",
@@ -655,7 +673,7 @@ export const CENTRAL_SANCTUM_180_PREFAB: TerrainPrefabDef = {
       floorZ: 6.0,
       blockingZ: 6.0,
       tags: ["impassable", "blocking", "cover", "wall"],
-      localPoints: rectPts(-4.1, -3.0, -3.65, -0.55),
+      localPoints: rectPts(-4.1, -3.0, -3.65, 0.55),
     },
     {
       partKey: "ne_wall",
@@ -665,7 +683,7 @@ export const CENTRAL_SANCTUM_180_PREFAB: TerrainPrefabDef = {
       floorZ: 6.0,
       blockingZ: 6.0,
       tags: ["impassable", "blocking", "cover", "wall"],
-      localPoints: rectPts(3.65, 0.55, 4.1, 3.0),
+      localPoints: rectPts(3.65, -0.55, 4.1, 3.0),
     },
     {
       partKey: "nw_wall",
@@ -675,7 +693,7 @@ export const CENTRAL_SANCTUM_180_PREFAB: TerrainPrefabDef = {
       floorZ: 6.0,
       blockingZ: 6.0,
       tags: ["impassable", "blocking", "cover", "wall"],
-      localPoints: rectPts(-4.1, 0.55, -3.65, 3.0),
+      localPoints: rectPts(-4.1, 1.75, -3.65, 3.0),
     },
     {
       partKey: "se_wall",
@@ -685,7 +703,7 @@ export const CENTRAL_SANCTUM_180_PREFAB: TerrainPrefabDef = {
       floorZ: 6.0,
       blockingZ: 6.0,
       tags: ["impassable", "blocking", "cover", "wall"],
-      localPoints: rectPts(3.65, -3.0, 4.1, -0.55),
+      localPoints: rectPts(3.65, -3.0, 4.1, -1.75),
     },
     {
       partKey: "west_door",
@@ -696,7 +714,7 @@ export const CENTRAL_SANCTUM_180_PREFAB: TerrainPrefabDef = {
       blockingZ: 5.5,
       undersideZ: 2.5,
       tags: ["impassable", "blocking", "cover", "wall", "aperture_door_ground"],
-      localPoints: rectPts(-4.1, -0.55, -3.65, 0.55),
+      localPoints: rectPts(-4.1, 0.55, -3.65, 1.75),
     },
     {
       partKey: "east_door",
@@ -707,7 +725,27 @@ export const CENTRAL_SANCTUM_180_PREFAB: TerrainPrefabDef = {
       blockingZ: 5.5,
       undersideZ: 2.5,
       tags: ["impassable", "blocking", "cover", "wall", "aperture_door_ground"],
-      localPoints: rectPts(3.65, -0.55, 4.1, 0.55),
+      localPoints: rectPts(3.65, -1.75, 4.1, -0.55),
+    },
+    {
+      partKey: "south_baffle_wall",
+      label: 'South Sanctum Baffle Wall (6.0" Solid)',
+      presetId: "landmark",
+      partRole: "wall",
+      floorZ: 6.0,
+      blockingZ: 6.0,
+      tags: ["impassable", "blocking", "cover", "wall"],
+      localPoints: rectPts(-1.7, -3.0, 0.45, -2.55),
+    },
+    {
+      partKey: "north_baffle_wall",
+      label: 'North Sanctum Baffle Wall (6.0" Solid)',
+      presetId: "landmark",
+      partRole: "wall",
+      floorZ: 6.0,
+      blockingZ: 6.0,
+      tags: ["impassable", "blocking", "cover", "wall"],
+      localPoints: rectPts(-0.45, 2.55, 1.7, 3.0),
     },
     {
       partKey: "south_breach",
@@ -717,7 +755,7 @@ export const CENTRAL_SANCTUM_180_PREFAB: TerrainPrefabDef = {
       floorZ: 0,
       blockingZ: 0,
       tags: ["aperture_breach_both"],
-      localPoints: rectPts(-1.7, -3.0, 1.7, -2.55),
+      localPoints: rectPts(0.45, -3.0, 3.65, -2.55),
     },
     {
       partKey: "north_breach",
@@ -727,7 +765,7 @@ export const CENTRAL_SANCTUM_180_PREFAB: TerrainPrefabDef = {
       floorZ: 0,
       blockingZ: 0,
       tags: ["aperture_breach_both"],
-      localPoints: rectPts(-1.7, 2.55, 1.7, 3.0),
+      localPoints: rectPts(-3.65, 2.55, -0.45, 3.0),
     },
     {
       partKey: "sw_window",
@@ -757,7 +795,7 @@ export const CENTRAL_SANCTUM_180_PREFAB: TerrainPrefabDef = {
       floorZ: 0,
       blockingZ: 0.5,
       tags: ["ladder", "climb_device", "cover"],
-      localPoints: rectPts(2.0, -3.0, 3.4, -2.2),
+      localPoints: rectPts(1.05, 0.45, 1.7, 1.65),
     },
     {
       partKey: "nw_ladder",
@@ -767,7 +805,7 @@ export const CENTRAL_SANCTUM_180_PREFAB: TerrainPrefabDef = {
       floorZ: 0,
       blockingZ: 0.5,
       tags: ["ladder", "climb_device", "cover"],
-      localPoints: rectPts(-3.4, 2.2, -2.0, 3.0),
+      localPoints: rectPts(-1.7, -1.65, -1.05, -0.45),
     },
   ],
 };
@@ -831,7 +869,7 @@ export const FLANK_CHAPEL_PREFAB: TerrainPrefabDef = {
       floorZ: 5.5,
       blockingZ: 5.5,
       tags: ["impassable", "blocking", "cover", "wall"],
-      localPoints: rectPts(-3.2, 0.65, -2.75, 2.6),
+      localPoints: rectPts(-3.2, -0.45, -2.75, 2.6),
     },
     {
       partKey: "sw_stub",
@@ -841,7 +879,7 @@ export const FLANK_CHAPEL_PREFAB: TerrainPrefabDef = {
       floorZ: 5.0,
       blockingZ: 5.0,
       tags: ["impassable", "blocking", "cover", "wall"],
-      localPoints: rectPts(-3.2, -2.6, -2.75, -1.25),
+      localPoints: rectPts(-3.2, -2.6, -2.75, -1.65),
     },
     {
       partKey: "ne_stub",
@@ -872,7 +910,7 @@ export const FLANK_CHAPEL_PREFAB: TerrainPrefabDef = {
       blockingZ: 5.0,
       undersideZ: 2.5,
       tags: ["impassable", "blocking", "cover", "wall", "aperture_door_ground"],
-      localPoints: rectPts(-3.2, -1.25, -2.75, 0.65),
+      localPoints: rectPts(-3.2, -1.65, -2.75, -0.45),
     },
     {
       partKey: "south_breach",
@@ -959,7 +997,7 @@ export const FLANK_FOUNDRY_PREFAB: TerrainPrefabDef = {
       floorZ: 5.5,
       blockingZ: 5.5,
       tags: ["impassable", "blocking", "cover", "wall"],
-      localPoints: rectPts(2.65, 0.25, 3.1, 2.7),
+      localPoints: rectPts(2.65, -0.35, 3.1, 2.7),
     },
     {
       partKey: "se_wall",
@@ -969,7 +1007,7 @@ export const FLANK_FOUNDRY_PREFAB: TerrainPrefabDef = {
       floorZ: 5.5,
       blockingZ: 5.5,
       tags: ["impassable", "blocking", "cover", "wall"],
-      localPoints: rectPts(2.65, -2.7, 3.1, -1.05),
+      localPoints: rectPts(2.65, -2.7, 3.1, -1.55),
     },
     {
       partKey: "east_door",
@@ -980,7 +1018,7 @@ export const FLANK_FOUNDRY_PREFAB: TerrainPrefabDef = {
       blockingZ: 5.0,
       undersideZ: 2.5,
       tags: ["impassable", "blocking", "cover", "wall", "aperture_door_ground"],
-      localPoints: rectPts(2.65, -1.05, 3.1, 0.25),
+      localPoints: rectPts(2.65, -1.55, 3.1, -0.35),
     },
     {
       partKey: "nw_pillar",
@@ -1000,7 +1038,17 @@ export const FLANK_FOUNDRY_PREFAB: TerrainPrefabDef = {
       floorZ: 0,
       blockingZ: 1.0,
       tags: ["cover", "blocking", "climbable", "non_standable"],
-      localPoints: rectPts(-2.35, 2.25, 0.95, 2.7),
+      localPoints: rectPts(-2.35, 2.25, -0.45, 2.7),
+    },
+    {
+      partKey: "north_baffle_wall",
+      label: 'North Baffle Wall (5.0" Solid)',
+      presetId: "landmark",
+      partRole: "wall",
+      floorZ: 5.0,
+      blockingZ: 5.0,
+      tags: ["impassable", "blocking", "cover", "wall"],
+      localPoints: rectPts(-0.45, 2.25, 0.95, 2.7),
     },
     {
       partKey: "west_breach",

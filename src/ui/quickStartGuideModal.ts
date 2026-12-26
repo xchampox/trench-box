@@ -361,16 +361,17 @@ export class QuickStartGuideModal {
       <section class="qsg-panel" id="qsg-panel-match_flow" data-qsg-panel="0" role="tabpanel" aria-labelledby="qsg-tab-match_flow">
         <div class="qsg-card-grid">
           <article class="qsg-card">
-            <h4 class="qsg-card-title">1. Pre-Game Terrain Review &amp; DZ Roll-Off</h4>
+            <h4 class="qsg-card-title">1. Live Left-Dock Setup, Terrain Review &amp; DZ Roll-Off</h4>
             <div class="qsg-pill-flow">
-              <span class="tb-qsg-pill tone-gold">Terrain Review</span>
+              <span class="tb-qsg-pill tone-gold">Left-Dock Setup &amp; Terrain Review</span>
               <span class="qsg-arrow">→</span>
-              <span class="tb-qsg-pill tone-slate">⇄ Swap North ⇄ South DZs</span>
+              <span class="tb-qsg-pill tone-slate">🔒 Lock Terrain &amp; Roll Off DZs</span>
               <span class="qsg-arrow">→</span>
               <span class="tb-qsg-pill tone-emerald">⚔ Confirm DZs &amp; Start Deployment →</span>
             </div>
             <ul class="qsg-bullets">
-              <li>Adjust generated terrain pieces freely during <strong>Terrain Review</strong>, or swap table edges before locking Deployment Zones.</li>
+              <li>Tune <strong>Scenario</strong>, <strong>Size</strong>, <strong>Archetype</strong>, <strong>Symmetry</strong>, <strong>Seed</strong>, presets, or pasted <strong>Trench Companion JSON</strong> (with collapsible <strong>Active ↔ Bench</strong> reserves) live inside the <strong>Left Tactical Dock</strong> while watching the board regenerate in real time.</li>
+              <li>Drag or rotate non-objective terrain freely during <strong>Terrain Review</strong> (automatically syncing <strong>Asymmetric</strong> non-builder DZ choice), or switch to <strong>🌍 Standalone Map</strong> for sandbox play.</li>
               <li>When playing against the <strong>Sparring Bot</strong>, press <kbd class="tb-qsg-kbd">Space</kbd> or click <strong>Confirm</strong> to step through Bot previews one move at a time.</li>
             </ul>
           </article>
@@ -395,11 +396,12 @@ export class QuickStartGuideModal {
               <div class="qsg-zone-box">
                 <div class="qsg-zone-head">← Left Tactical Dock</div>
                 <div class="qsg-pill-wrap">
+                  <span class="tb-qsg-pill tone-gold">Pre-Game Setup</span>
                   <span class="tb-qsg-pill tone-gold">TurnHud</span>
                   <span class="tb-qsg-pill tone-teal">ActivationRibbon</span>
                   <span class="tb-qsg-pill tone-cyan">📐 2.5D Sightline</span>
                 </div>
-                <p class="qsg-micro">Tracks Turn, VP, deployment waves, alternating activations, and live vertical LoS elevation slices.</p>
+                <p class="qsg-micro">Hosts live Pre-Game Map &amp; Roster Setup in Terrain Review, then tracks Turn, VP, deployment waves, activations, and 2.5D Sightlines.</p>
               </div>
               <div class="qsg-zone-box">
                 <div class="qsg-zone-head">↓ Bottom Activation Bar</div>

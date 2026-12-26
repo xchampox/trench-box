@@ -46,7 +46,7 @@ import {
   unitIgnoresDifficultTerrain,
   v1_0Ruleset,
 } from "../src/rulesets/v1_0";
-import { MatchSetupModal } from "../src/ui/matchSetupModal";
+import { PreGameSetupPanel } from "../src/ui/preGameSetupPanel";
 import { formatRollLogModeLabel, RightSidebar } from "../src/ui/rightSidebar";
 import { XcomHoverCard } from "../src/ui/xcomHoverCard";
 
@@ -614,24 +614,27 @@ describe("Milestone 5B: Playtest UI Fixes, Auto Activation Ticks & Court/Wrath P
       const stripRuleMatch = cssText.match(/\.xcom-strip-tough-pill\s*\{([^}]+)\}/);
       assert.ok(stripRuleMatch && /max-width:\s*100%/.test(stripRuleMatch[1]) && /white-space:\s*normal/.test(stripRuleMatch[1]));
 
-      // MatchSetupModal top-right header Launch CTA presence & click wiring
-      const modalMount = new MiniElement("div");
-      dom.body.appendChild(modalMount);
-      const modalStore = new EngineStore(v1_0Ruleset);
-      const modal = new MatchSetupModal(modalMount as unknown as HTMLElement, modalStore, {
-        onToast: () => {},
-        onFitBoard: () => {},
-      });
-      modal.open("scenario_match");
-      const headerLaunch = modalMount.querySelector<MiniElement>("#msm-launch-header");
-      const footerLaunch = modalMount.querySelector<MiniElement>("#msm-launch");
-      assert.ok(headerLaunch, "Header Launch CTA #msm-launch-header must be rendered");
-      assert.ok(footerLaunch, "Footer Launch CTA #msm-launch must be rendered");
-      assert.match(headerLaunch.textContent, /Launch Scenario Match/);
-      assert.equal(modalStore.getState().matchConfig ?? null, null);
-      headerLaunch.click();
-      assert.ok(modalStore.getState().matchConfig != null, "Clicking header Launch CTA must launch the scenario match");
-      assert.equal(modal.isOpen(), false, "Modal must close after header Launch CTA click");
+      // PreGameSetupPanel sticky Left-Dock Lock CTA presence & click wiring
+      const setupMount = new MiniElement("div");
+      dom.body.appendChild(setupMount);
+      const setupStore = new EngineStore(v1_0Ruleset);
+      const setupPanel = new PreGameSetupPanel(
+        setupMount as unknown as HTMLElement,
+        setupStore,
+        {
+          onToast: () => {},
+          onFitBoard: () => {},
+        }
+      );
+      assert.equal(setupStore.getState().matchConfig ?? null, null);
+      setupPanel.open("scenario_match");
+      assert.equal(setupStore.getState().scenarioState?.phase, "terrain_review");
+      const lockCta = setupMount.querySelector<MiniElement>("#pgs-lock-terrain");
+      assert.ok(lockCta, "Sticky Left-Dock Lock CTA #pgs-lock-terrain must be rendered");
+      assert.match(lockCta.textContent, /Lock Terrain & Roll Off DZs/);
+      lockCta.click();
+      assert.equal(setupStore.getState().scenarioState?.phase, "deployment_rolloff");
+      assert.equal(setupPanel.isOpen(), false, "PreGameSetupPanel must hide once locked into deployment_rolloff");
     } finally {
       dom.cleanup();
     }

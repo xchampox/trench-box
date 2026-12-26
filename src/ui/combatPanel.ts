@@ -604,6 +604,13 @@ export class CombatPanel {
     return this.hudLogEl;
   }
 
+  resetHudLogState(): void {
+    this.hudLogExpanded = false;
+    this.hudLogDrag.resetPosition();
+    this.hudLogEl.classList.add("hidden");
+    this.hudLogEl.innerHTML = "";
+  }
+
   syncHudLogClearance(): number {
     if (this.hudLogEl.classList.contains("hidden")) {
       return 72;
@@ -2458,9 +2465,15 @@ export class CombatPanel {
   }
 
   private renderHudCombatLog(): void {
-    const entries = this.store.getState().combatLog ?? [];
-    if (entries.length === 0) {
+    const state = this.store.getState();
+    const entries = state.combatLog ?? [];
+    if (
+      entries.length === 0 ||
+      state.scenarioState?.phase === "terrain_review"
+    ) {
+      this.hudLogExpanded = false;
       this.hudLogEl.classList.add("hidden");
+      this.hudLogEl.innerHTML = "";
       return;
     }
     this.hudLogEl.classList.remove("hidden");

@@ -625,6 +625,403 @@ function isBridgeGroupCollisionClean(
   return true;
 }
 
+export interface TwoAnchorBridgeValidationResult {
+  valid: boolean;
+  mode: "elevated_catwalk" | "trench_overpass" | "watercourse_footbridge" | "invalid";
+  reason?: string;
+  anchorA?: string;
+  anchorB?: string;
+  overlapAInches?: number;
+  overlapBInches?: number;
+}
+
+function isWalkableElevatedAnchorDeck(p: TerrainPiece): boolean {
+  return (
+    p.points.length >= 3 &&
+    p.floorZ >= 2.0 - 1e-4 &&
+    !p.tags.includes("bridge") &&
+    !p.tags.includes("smoke") &&
+    !p.tags.includes("impassable") &&
+    !p.tags.includes("landmark") &&
+    !isNonStandableBarrierPiece(p) &&
+    (p.partRole === "floor" ||
+      p.partRole === "bank" ||
+      p.tags.includes("raised_ground") ||
+      p.tags.includes("elevated"))
+  );
+}
+
+function computeBridgePrincipalSpan(pts: readonly Point2D[]): {
+  centroid: Point2D;
+  ux: number;
+  uy: number;
+  nx: number;
+  ny: number;
+  endA: Point2D;
+  endB: Point2D;
+  longSpan: number;
+  shortSpan: number;
+} | null {
+  if (pts.length < 4) return null;
+  const centroid = polygonCentroid(pts as Point2D[]);
+  let bestLen = 0;
+  let ux = 1;
+  let uy = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i];
+    const b = pts[(i + 1) % pts.length];
+    const d = distance2D(a, b);
+    if (d > bestLen) {
+      bestLen = d;
+      ux = (b.x - a.x) / d;
+      uy = (b.y - a.y) / d;
+    }
+  }
+  if (bestLen < 0.25) return null;
+  const nx = -uy;
+  const ny = ux;
+  let minU = Number.POSITIVE_INFINITY;
+  let maxU = Number.NEGATIVE_INFINITY;
+  let minN = Number.POSITIVE_INFINITY;
+  let maxN = Number.NEGATIVE_INFINITY;
+  for (const p of pts) {
+    const dx = p.x - centroid.x;
+    const dy = p.y - centroid.y;
+    const u = dx * ux + dy * uy;
+    const v = dx * nx + dy * ny;
+    if (u < minU) minU = u;
+    if (u > maxU) maxU = u;
+    if (v < minN) minN = v;
+    if (v > maxN) maxN = v;
+  }
+  const longSpan = maxU - minU;
+  const shortSpan = maxN - minN;
+  if (longSpan < 0.5 || shortSpan < 0.2) return null;
+  return {
+    centroid,
+    ux,
+    uy,
+    nx,
+    ny,
+    endA: { x: centroid.x + ux * minU, y: centroid.y + uy * minU },
+    endB: { x: centroid.x + ux * maxU, y: centroid.y + uy * maxU },
+    longSpan,
+    shortSpan,
+  };
+}
+
+/**
+ * Deterministic Two-Anchor Span Check for all plank bridges, catwalks & footbridges:
+ *  - Case A (Elevated Catwalk, `floorZ >= 2.0"`): Both short ends overlap two *distinct*
+ *    walkable elevated roofs or `+2.0"` plateaus (`z >= 2.0"`) by `0.15"–0.60"`, bridging an
+ *    open alley/chasm between them with `undersideZ >= 2.75"` (or matching lower deck).
+ *  - Case B (Sunken Trench Overpass): Placed perpendicular across a `-2.0"` sunken trench
+ *    spanning the full trench width with both short ends resting `>= 0.50"` on solid `z >= 0`
+ *    ground on opposite banks.
+ *  - Watercourse Footbridge (`footbridge` + `watercourse_crossing`): Crosses a watercourse
+ *    with both short ends resting `>= 0.50"` onto opposite solid banks.
+ */
+export function validateTwoAnchorPlankBridge(
+  piece: TerrainPiece,
+  allTerrain: readonly TerrainPiece[]
+): TwoAnchorBridgeValidationResult {
+  const spanInfo = computeBridgePrincipalSpan(piece.points);
+  if (!spanInfo) {
+    return { valid: false, mode: "invalid", reason: "Degenerate plank geometry." };
+  }
+  const { centroid, ux, uy, endA, endB, longSpan } = spanInfo;
+  const selfGroupKey = resolveElevatedStructureKey(piece);
+
+  // Case A: Elevated Catwalk (`floorZ >= 2.0"`)
+  if (piece.floorZ >= 2.0 - 1e-4) {
+    const elevatedDecks = allTerrain.filter(
+      (p) =>
+        p.id !== piece.id &&
+        resolveElevatedStructureKey(p) !== selfGroupKey &&
+        isWalkableElevatedAnchorDeck(p)
+    );
+
+    const findAnchorAndOverlap = (
+      endPt: Point2D,
+      inwardX: number,
+      inwardY: number
+    ): { deck: TerrainPiece; overlap: number } | null => {
+      const tipProbe = {
+        x: endPt.x + inwardX * 0.04,
+        y: endPt.y + inwardY * 0.04,
+      };
+      // Prefer deck whose floorZ matches bridge floorZ most closely
+      const matchingDecks = elevatedDecks
+        .filter(
+          (d) =>
+            Math.abs(d.floorZ - piece.floorZ) <= 0.75 &&
+            (pointInPolygon(tipProbe, d.points) ||
+              distanceToPolygonEdges(tipProbe, d.points) <= 0.04)
+        )
+        .sort(
+          (a, b) =>
+            Math.abs(a.floorZ - piece.floorZ) - Math.abs(b.floorZ - piece.floorZ)
+        );
+      if (matchingDecks.length === 0) return null;
+      const deck = matchingDecks[0];
+      let maxIn = 0;
+      const maxProbe = Math.min(longSpan * 0.45, 0.85);
+      for (let d = 0.02; d <= maxProbe + 1e-4; d += 0.02) {
+        const pt = { x: endPt.x + inwardX * d, y: endPt.y + inwardY * d };
+        if (pointInPolygon(pt, deck.points)) {
+          maxIn = d;
+        } else if (maxIn > 0) {
+          break;
+        }
+      }
+      return { deck, overlap: roundCoord(maxIn) };
+    };
+
+    const resA = findAnchorAndOverlap(endA, ux, uy);
+    const resB = findAnchorAndOverlap(endB, -ux, -uy);
+    if (!resA || !resB) {
+      return {
+        valid: false,
+        mode: "invalid",
+        reason: "Elevated catwalk missing elevated anchor deck on one or both ends.",
+      };
+    }
+    const keyA = resolveElevatedStructureKey(resA.deck);
+    const keyB = resolveElevatedStructureKey(resB.deck);
+    if (
+      keyA === keyB ||
+      (resA.deck.compoundId &&
+        resB.deck.compoundId &&
+        resA.deck.compoundId === resB.deck.compoundId) ||
+      (resA.deck.objectiveId &&
+        resB.deck.objectiveId &&
+        resA.deck.objectiveId === resB.deck.objectiveId)
+    ) {
+      return {
+        valid: false,
+        mode: "invalid",
+        reason: "Elevated catwalk self-bridges the same structure.",
+      };
+    }
+
+    const lowerDeckZ = Math.min(resA.deck.floorZ, resB.deck.floorZ);
+    const minUnderZ =
+      lowerDeckZ >= 3.0 - 1e-4 ? 2.75 - 1e-3 : lowerDeckZ - 0.3;
+    if (piece.undersideZ === undefined || piece.undersideZ < minUnderZ) {
+      return {
+        valid: false,
+        mode: "invalid",
+        reason: `Elevated catwalk undersideZ (${piece.undersideZ}) below required clearance (${minUnderZ.toFixed(2)}").`,
+      };
+    }
+
+    if (
+      resA.overlap < 0.14 ||
+      resA.overlap > 0.62 ||
+      resB.overlap < 0.14 ||
+      resB.overlap > 0.62
+    ) {
+      return {
+        valid: false,
+        mode: "invalid",
+        reason: `Elevated catwalk overlap (${resA.overlap}", ${resB.overlap}") outside 0.15"–0.60" band.`,
+        anchorA: keyA,
+        anchorB: keyB,
+        overlapAInches: resA.overlap,
+        overlapBInches: resB.overlap,
+      };
+    }
+
+    // Center must bridge an open alley/chasm (strictly outside both anchor structures)
+    const partsMap = buildStructurePartsIndex(allTerrain);
+    if (
+      isPointInsideStructureFootprint(centroid, partsMap.get(keyA)) ||
+      isPointInsideStructureFootprint(centroid, partsMap.get(keyB))
+    ) {
+      return {
+        valid: false,
+        mode: "invalid",
+        reason: "Elevated catwalk center does not span an open alley/chasm.",
+      };
+    }
+
+    return {
+      valid: true,
+      mode: "elevated_catwalk",
+      anchorA: keyA,
+      anchorB: keyB,
+      overlapAInches: resA.overlap,
+      overlapBInches: resB.overlap,
+    };
+  }
+
+  // Watercourse Footbridge (`footbridge` / `watercourse_crossing`)
+  if (
+    piece.tags.includes("footbridge") ||
+    piece.tags.includes("watercourse_crossing")
+  ) {
+    const waterPieces = allTerrain.filter((p) => p.tags.includes("watercourse"));
+    const solidBlockers = allTerrain.filter(
+      (p) =>
+        p.id !== piece.id &&
+        resolveElevatedStructureKey(p) !== selfGroupKey &&
+        (p.tags.includes("impassable") ||
+          p.partRole === "wall" ||
+          p.floorZ < -0.5)
+    );
+    const crossesWater = waterPieces.some(
+      (w) =>
+        distanceToPolygonEdges(centroid, w.points) <= 1.25 ||
+        pointInPolygon(centroid, w.points)
+    );
+    if (!crossesWater) {
+      return {
+        valid: false,
+        mode: "invalid",
+        reason: "Watercourse footbridge does not span a watercourse.",
+      };
+    }
+    const checkBank = (endPt: Point2D, inX: number, inY: number): boolean => {
+      for (const d of [0.05, 0.25, 0.48]) {
+        const pt = { x: endPt.x + inX * d, y: endPt.y + inY * d };
+        if (waterPieces.some((w) => pointInPolygon(pt, w.points))) return false;
+        if (solidBlockers.some((s) => pointInPolygon(pt, s.points))) return false;
+      }
+      return true;
+    };
+    if (!checkBank(endA, ux, uy) || !checkBank(endB, -ux, -uy)) {
+      return {
+        valid: false,
+        mode: "invalid",
+        reason: "Watercourse footbridge ends do not rest >= 0.5\" on opposite solid banks.",
+      };
+    }
+    return { valid: true, mode: "watercourse_footbridge" };
+  }
+
+  // Case B: Sunken Trench Overpass (`floorZ < 2.0"` spanning a `-2.0"` sunken trench)
+  const sunkenTrenches = allTerrain.filter(
+    (p) =>
+      p.id !== piece.id &&
+      p.tags.includes("trench") &&
+      p.floorZ <= -1.0 + 1e-3
+  );
+  const crossedTrench = sunkenTrenches.find((tr) =>
+    pointInPolygon(centroid, tr.points)
+  );
+  if (!crossedTrench) {
+    return {
+      valid: false,
+      mode: "invalid",
+      reason: "Ground plank bridge does not span a -2.0\" sunken trench.",
+    };
+  }
+
+  // Perpendicularity check against crossed trench run
+  const trenchSpan = computeBridgePrincipalSpan(crossedTrench.points);
+  if (trenchSpan) {
+    const dotAxis = Math.abs(ux * trenchSpan.ux + uy * trenchSpan.uy);
+    if (dotAxis > 0.5) {
+      return {
+        valid: false,
+        mode: "invalid",
+        reason: "Trench overpass plank is not perpendicular to sunken trench.",
+      };
+    }
+  }
+
+  const solidBlockers = allTerrain.filter(
+    (p) =>
+      p.id !== piece.id &&
+      resolveElevatedStructureKey(p) !== selfGroupKey &&
+      (p.tags.includes("impassable") ||
+        p.partRole === "wall" ||
+        (isNonStandableBarrierPiece(p) && p.blockingZ > 1.0))
+  );
+  const measureBankRest = (endPt: Point2D, inX: number, inY: number): number => {
+    let bankDepth = 0;
+    const maxProbe = Math.min(longSpan * 0.45, 1.2);
+    for (let d = 0.02; d <= maxProbe + 1e-4; d += 0.02) {
+      const pt = { x: endPt.x + inX * d, y: endPt.y + inY * d };
+      if (sunkenTrenches.some((tr) => pointInPolygon(pt, tr.points))) {
+        break;
+      }
+      if (solidBlockers.some((sb) => pointInPolygon(pt, sb.points))) {
+        return 0;
+      }
+      bankDepth = d;
+    }
+    return roundCoord(bankDepth);
+  };
+  const bankA = measureBankRest(endA, ux, uy);
+  const bankB = measureBankRest(endB, -ux, -uy);
+  if (bankA < 0.48 || bankB < 0.48) {
+    return {
+      valid: false,
+      mode: "invalid",
+      reason: `Trench overpass ends (${bankA}", ${bankB}") rest < 0.50" on solid z >= 0 banks.`,
+      overlapAInches: bankA,
+      overlapBInches: bankB,
+    };
+  }
+
+  return {
+    valid: true,
+    mode: "trench_overpass",
+    anchorA: crossedTrench.id,
+    anchorB: crossedTrench.id,
+    overlapAInches: bankA,
+    overlapBInches: bankB,
+  };
+}
+
+export function isPlankBridgeDeckPiece(piece: TerrainPiece): boolean {
+  if (piece.partRole === "cover" || piece.tags.includes("non_standable")) {
+    return false;
+  }
+  return (
+    piece.tags.includes("bridge") ||
+    piece.tags.includes("plank") ||
+    piece.tags.includes("trench_overpass")
+  );
+}
+
+export function validateAllPlankBridges(
+  terrain: readonly TerrainPiece[]
+): Array<{ piece: TerrainPiece; result: TwoAnchorBridgeValidationResult }> {
+  const results: Array<{
+    piece: TerrainPiece;
+    result: TwoAnchorBridgeValidationResult;
+  }> = [];
+  for (const piece of terrain) {
+    if (!isPlankBridgeDeckPiece(piece)) continue;
+    results.push({
+      piece,
+      result: validateTwoAnchorPlankBridge(piece, terrain),
+    });
+  }
+  return results;
+}
+
+export function pruneUnanchoredPlankBridges(ctx: PrefabSpawnContext): number {
+  const invalidGroupKeys = new Set<string>();
+  for (const piece of ctx.terrain) {
+    if (!isPlankBridgeDeckPiece(piece)) continue;
+    const check = validateTwoAnchorPlankBridge(piece, ctx.terrain);
+    if (!check.valid) {
+      invalidGroupKeys.add(resolveElevatedStructureKey(piece));
+    }
+  }
+  if (invalidGroupKeys.size === 0) return 0;
+  ctx.terrain = ctx.terrain.filter(
+    (p) => !invalidGroupKeys.has(resolveElevatedStructureKey(p))
+  );
+  ctx.envelopes = ctx.envelopes.filter(
+    (env) => !invalidGroupKeys.has(env.groupId)
+  );
+  return invalidGroupKeys.size;
+}
+
 /**
  * Snaps elevated bridges (`ramshackle_bridge` 2.5" wide and `catwalk_plank_narrow` 1.35" wide)
  * strictly between TWO SEPARATE elevated structures (`structureKeyA !== structureKeyB`,
@@ -747,12 +1144,12 @@ export function snapBridgesBetweenElevatedStructures(
     const ux = dx / cand.span;
     const uy = dy / cand.span;
     const pStart = {
-      x: cand.a.pt.x - ux * 0.12,
-      y: cand.a.pt.y - uy * 0.12,
+      x: cand.a.pt.x - ux * 0.18,
+      y: cand.a.pt.y - uy * 0.18,
     };
     const pEnd = {
-      x: cand.b.pt.x + ux * 0.12,
-      y: cand.b.pt.y + uy * 0.12,
+      x: cand.b.pt.x + ux * 0.18,
+      y: cand.b.pt.y + uy * 0.18,
     };
     const bridgeFloorZ = roundCoord(Math.min(cand.a.floorZ, cand.b.floorZ));
 
@@ -800,7 +1197,8 @@ export function snapBridgesBetweenElevatedStructures(
           ctx.terrain,
           board,
           terrainBBoxes
-        )
+        ) ||
+        !validateTwoAnchorPlankBridge(southParts[0], ctx.terrain).valid
       ) {
         ctx.seq = savedSeq;
         continue;
@@ -878,7 +1276,8 @@ export function snapBridgesBetweenElevatedStructures(
             ctx.terrain,
             board,
             terrainBBoxes
-          )
+          ) ||
+          !validateTwoAnchorPlankBridge(northParts[0], ctx.terrain).valid
         ) {
           ctx.seq = savedSeq;
           continue;
@@ -1098,8 +1497,8 @@ export function placeBridgePartnerUrbanStructure(
         ) {
           continue;
         }
-        const pStart = { x: er.pt.x - ux * 0.12, y: er.pt.y - uy * 0.12 };
-        const pEnd = { x: nr.pt.x + ux * 0.12, y: nr.pt.y + uy * 0.12 };
+        const pStart = { x: er.pt.x - ux * 0.18, y: er.pt.y - uy * 0.18 };
+        const pEnd = { x: nr.pt.x + ux * 0.18, y: nr.pt.y + uy * 0.18 };
         const fz = roundCoord(Math.min(er.floorZ, nr.floorZ));
         const saved = ctx.seq;
         const testBridge = buildBridgeSpanPieces(
@@ -1124,7 +1523,8 @@ export function placeBridgePartnerUrbanStructure(
             combinedTerrain,
             board,
             combinedBBoxes
-          )
+          ) &&
+          validateTwoAnchorPlankBridge(testBridge[0], combinedTerrain).valid
         ) {
           return true;
         }
@@ -1173,7 +1573,7 @@ export function placeBridgePartnerUrbanStructure(
   };
 
   const buildingOpts = {
-    buildingBufferInches: board.width < 44 ? 0.92 : 2.15,
+    buildingBufferInches: board.width < 44 ? 1.24 : 2.15,
     allowTightBuildingSatellite: true,
   };
   const breachesClearForCand = (pieces: readonly TerrainPiece[]): boolean => {
@@ -1347,8 +1747,8 @@ export function placeBridgePartnerUrbanStructure(
     for (const ex of ctx.envelopes) {
       const minPad = ex.isBuildingOrObjective
         ? board.width < 44
-          ? 0.85
-          : 1.15
+          ? 1.22
+          : 2.1
         : 0.08;
       if (bboxesOverlap(candBB, ex.bbox, -0.2)) return false;
       if (ex.isBuildingOrObjective && bboxGap(candBB, ex.bbox) < minPad) {
@@ -1358,10 +1758,10 @@ export function placeBridgePartnerUrbanStructure(
     return true;
   };
 
-  const gapTries = board.width < 44 ? [2.15, 2.85, 3.95] : [2.9, 4.2, 5.5];
-  const latShifts = [0, -2.05, 2.05];
+  const gapTries = board.width < 44 ? [2.0, 2.55, 3.25, 4.15] : [2.9, 4.2, 5.5];
+  const latShifts = [0, -1.65, 1.65, -2.85, 2.85];
 
-  for (const sample of rimSamples.slice(0, 8)) {
+  for (const sample of rimSamples.slice(0, 14)) {
     const targetWorldAngle =
       (Math.atan2(-sample.outNormal.x, -sample.outNormal.y) * 180) / Math.PI;
     const snapOrtho = Math.round(targetWorldAngle / 90) * 90;
@@ -1478,7 +1878,7 @@ export function placeBridgePartnerUrbanStructure(
     })),
   }));
 
-  for (const pt of pocketPts.slice(0, 5)) {
+  for (const pt of pocketPts.slice(0, 12)) {
     for (const { damagedDef, rots } of preRotatedLBB) {
       for (const { rotDeg, lbb } of rots) {
         if (
@@ -1601,6 +2001,7 @@ export function populateStackedHilltopFeatures(
       p.tags.includes("raised_ground") &&
       p.partRole === "floor" &&
       !p.tags.includes("trench_wall") &&
+      !p.tags.includes("high_ground") &&
       Math.abs(polygonSignedArea(p.points)) >= 14.0
   );
   if (plateaus.length === 0) return 0;
@@ -1951,7 +2352,8 @@ function buildTimberFootbridgePieces(
   const idIdx = ++ctx.seq;
   const compoundId = `cmp_gen_${idIdx}_footbridge`;
   // Spans North-South across the East-West water channel: 1.4" clear walkable plank + twin 0.5" side rails!
-  const halfSpanY = roundCoord(channelHalfWidth + 0.22);
+  // Both short ends rest >= 0.52" onto solid ground on opposite banks of the watercourse.
+  const halfSpanY = roundCoord(channelHalfWidth + 0.54);
   const plankHalfW = 0.7; // 1.4" clear walkable timber deck for 25-32mm infantry!
   const railThick = 0.22;
 
@@ -2090,7 +2492,12 @@ export function tryBuildMeanderingWatercourse(
       const p = flat[i];
       const bb = flatBBoxes[i];
       const isEdgeTouch = p.tags.includes("watercourse");
-      if (bb.minY < dzDepth + 2.5 - 1e-2 || bb.maxY > H - dzDepth - 2.5 + 1e-2) {
+      const isFootbridge = p.tags.includes("footbridge");
+      const minYBound = isFootbridge ? dzDepth + 2.05 : dzDepth + 2.5 - 1e-2;
+      const maxYBound = isFootbridge
+        ? H - dzDepth - 2.05
+        : H - dzDepth - 2.5 + 1e-2;
+      if (bb.minY < minYBound || bb.maxY > maxYBound) {
         return false;
       }
       if (isEdgeTouch) {
@@ -2167,15 +2574,23 @@ export function tryBuildMeanderingWatercourse(
     // West Reach (x=0..xFord0) + East Reach (180° mirror, x=W-xFord0..W),
     // West Stone Ford (2.9"-3.4" Open) + East Stone Ford (180° mirror),
     // South Bend Channel (South of obj_3, optionally split by Timber Footbridge) + North Bend (180° mirror)!
-    const edgeYOffsets = [0.0, -0.7, 0.7, -1.3, 1.3];
-    const bendYCandidates =
-      H >= 44
-        ? [dzDepth + 4.8, dzDepth + 5.8, dzDepth + 4.0]
-        : [dzDepth + 4.6, dzDepth + 5.1, dzDepth + 4.1];
-    const fordStartCandidates =
-      W >= 44 ? [13.2, 14.2, 12.2] : [10.4, 10.9, 9.8];
-
     const phase = rng() * Math.PI * 2;
+    const pHash = Math.abs(Math.floor(phase * 1000));
+    const rotateArr = <T,>(arr: readonly T[], shift: number): T[] => {
+      const k = ((shift % arr.length) + arr.length) % arr.length;
+      return [...arr.slice(k), ...arr.slice(0, k)];
+    };
+    const edgeYOffsets = rotateArr([0.0, -0.9, 0.9, -1.5, 1.5], pHash);
+    const bendYCandidates = rotateArr(
+      H >= 44
+        ? [dzDepth + 4.8, dzDepth + 5.8, dzDepth + 4.1]
+        : [dzDepth + 4.7, dzDepth + 5.2, dzDepth + 4.35],
+      pHash >> 2
+    );
+    const fordStartCandidates = rotateArr(
+      W >= 44 ? [13.2, 14.2, 12.2] : [10.4, 10.9, 9.8],
+      pHash >> 4
+    );
 
     for (const bendY of bendYCandidates) {
       for (const xFord0 of fordStartCandidates) {
@@ -2791,8 +3206,9 @@ export function placeTacticalSatelliteClusters(
       Math.round((baseTangentDeg + (rng() < 0.5 ? 75 : -75)) / 15) * 15
     );
 
-    // Probe radial distances so actual polygon-to-anchor gap lands cleanly in [0.50", 1.80"]
-    for (const distOut of [1.55, 2.0, 2.45]) {
+    // Bimodal Gap Rule: probe radial distances so actual polygon-to-anchor gap lands cleanly
+    // in the intentional 1.60"-2.20" infantry shortcut alley band (zero 0.25"-1.2" dead cracks!)
+    for (const distOut of [2.15, 2.55, 2.95]) {
       const candCenter = {
         x: roundCoord(anchor.pt.x + anchor.outDir.x * distOut),
         y: roundCoord(anchor.pt.y + anchor.outDir.y * distOut),
@@ -2828,9 +3244,9 @@ export function placeTacticalSatelliteClusters(
       const gapToAnchor = measureMinGapBetweenGroups(
         southPieces,
         anchor.anchorParts,
-        1.85
+        2.25
       );
-      if (gapToAnchor < 0.5 || gapToAnchor > 1.8) {
+      if (gapToAnchor < 1.55 || gapToAnchor > 2.2) {
         ctx.seq = savedSeq;
         continue;
       }
@@ -2989,7 +3405,7 @@ export function placeInfantrySqueezeShortcuts(
     const pid = squeezePrefabs[Math.floor(rng() * squeezePrefabs.length)];
     const rotChoices = [0, 90];
 
-    for (const distOut of [1.85, 2.1, 2.35]) {
+    for (const distOut of [2.45, 2.8, 3.15]) {
       if (placedShortcuts >= maxShortcuts) break;
       const candCenter = {
         x: roundCoord(anchor.pt.x + anchor.outDir.x * distOut),
@@ -3024,25 +3440,25 @@ export function placeInfantrySqueezeShortcuts(
           rng,
         });
 
-        // Must have exact 0.85"-1.10" (22-28mm) clearance to a solid wall of the anchor ruin!
+        // Bimodal Gap Rule: intentional 1.60"-2.15" infantry shortcut alley (25mm-40mm passable, 60mm blocked, 0 dead cracks!)
         const anchorSolidWalls = anchor.anchorParts.filter(
           (p) => p.partRole === "wall" || p.tags.includes("impassable")
         );
         const gapToSolidWall = measureMinGapBetweenGroups(
           southPieces,
           anchorSolidWalls,
-          1.15
+          2.2
         );
-        if (gapToSolidWall < 0.85 || gapToSolidWall > 1.1) {
+        if (gapToSolidWall < 1.6 || gapToSolidWall > 2.15) {
           ctx.seq = savedSeq;
           continue;
         }
         const gapToAnyAnchorPart = measureMinGapBetweenGroups(
           southPieces,
           anchor.anchorParts,
-          0.9
+          1.62
         );
-        if (gapToAnyAnchorPart < 0.85) {
+        if (gapToAnyAnchorPart < 1.55) {
           ctx.seq = savedSeq;
           continue;
         }

@@ -579,6 +579,7 @@ function isPolyValidAgainstBoardAndEnvelopes(
 
   for (let i = 0; i < envelopes.length; i++) {
     const ex = envelopes[i];
+    const isIchorPit = ex.parts.some((p) => p.tags.includes("ichor_pit"));
     const isWaterOrFord = ex.parts.some(
       (p) =>
         p.tags.includes("watercourse") ||
@@ -586,7 +587,9 @@ function isPolyValidAgainstBoardAndEnvelopes(
         p.tags.includes("ford") ||
         p.tags.includes("footbridge")
     );
-    const reqGap = ex.isBuildingOrObjective
+    const reqGap = isIchorPit
+      ? 1.05
+      : ex.isBuildingOrObjective
       ? buildingMinGap
       : isWaterOrFord
       ? waterMinGap
@@ -3344,9 +3347,9 @@ export function placeBentChevronEntrenchments(
     }
   }
   const sizePasses = [
-    { kind: "primary" as const, bldgGap: 0.78, waterGap: 0.78, otherGap: 0.36 },
-    { kind: "compact" as const, bldgGap: 0.62, waterGap: 0.62, otherGap: 0.32 },
-    { kind: "urban_fit" as const, bldgGap: 0.48, waterGap: 0.52, otherGap: 0.28 },
+    { kind: "primary" as const, bldgGap: 1.06, waterGap: 0.78, otherGap: 0.36 },
+    { kind: "compact" as const, bldgGap: 1.02, waterGap: 0.62, otherGap: 0.32 },
+    { kind: "urban_fit" as const, bldgGap: 1.0, waterGap: 0.52, otherGap: 0.28 },
     ...(hasWatercourseOnBoard
       ? [
           {
@@ -3414,13 +3417,18 @@ export function placeBentChevronEntrenchments(
               pass.kind === "watercourse_fit"
                 ? 4.25 + rng() * 0.45
                 : pass.kind === "urban_fit"
-                ? 6.15 + rng() * 0.55
+                ? 4.95 + rng() * 0.45
                 : pass.kind === "compact"
                 ? 6.85 + rng() * 0.6
                 : archetype === "decimated_ruins"
                 ? 7.1 + rng() * 1.8
                 : 7.4 + rng() * 2.7;
-            const minSegRun = pass.kind === "watercourse_fit" ? 1.38 : 1.95;
+            const minSegRun =
+              pass.kind === "watercourse_fit"
+                ? 1.38
+                : pass.kind === "urban_fit"
+                ? 1.55
+                : 1.95;
             const totalRun = Math.max(segCount * minSegRun, Math.min(10.5, baseRun));
             const corrHalfW =
               pass.kind === "watercourse_fit" || pass.kind === "urban_fit"
@@ -3556,13 +3564,18 @@ export function placeBentChevronEntrenchments(
         pass.kind === "watercourse_fit"
           ? 4.25 + rng() * 0.45
           : pass.kind === "urban_fit"
-          ? 6.15 + rng() * 0.5
+          ? 4.95 + rng() * 0.45
           : pass.kind === "compact"
           ? 6.9
           : archetype === "decimated_ruins"
           ? 7.15 + rng() * 1.8
           : 7.4 + rng() * 2.7;
-      const minSegRun = pass.kind === "watercourse_fit" ? 1.38 : 1.95;
+      const minSegRun =
+        pass.kind === "watercourse_fit"
+          ? 1.38
+          : pass.kind === "urban_fit"
+          ? 1.55
+          : 1.95;
       const totalRun = Math.max(segCount * minSegRun, Math.min(10.5, baseRun));
       const corrHalfW =
         pass.kind === "watercourse_fit" || pass.kind === "urban_fit"
@@ -3574,10 +3587,10 @@ export function placeBentChevronEntrenchments(
       const style: "chevron" | "zigzag_sap" =
         rng() < 0.52 ? "zigzag_sap" : "chevron";
       const rotChoices =
-        pass.kind === "watercourse_fit"
-          ? [0, 90, -24, 24, 180, -90]
+        pass.kind === "watercourse_fit" || pass.kind === "urban_fit"
+          ? shuffleInPlace([0, 90, -24, 24, 180, -90], rng)
           : pass.kind !== "primary"
-          ? [0, -24, 24, 180]
+          ? shuffleInPlace([0, -24, 24, 180], rng)
           : shuffleInPlace([-28, -14, 0, 14, 28, 152, 180, 208], rng).slice(
               0,
               4
@@ -3861,4 +3874,291 @@ export function placeBentChevronEntrenchments(
     }
   }
   return placedGroups;
+}
+
+/* ============================================================================
+ * 3. Scenario IX (*Fields of Glory*, Rulebook p. 93) — Trench Raider Sections
+ * ========================================================================== */
+
+export interface TrenchRaiderSectionInfo {
+  sectionId: string;
+  /** "south_band" = y in [dzDepth, dzDepth + 8] (6..14 on 36x36); "north_band" = y in [H - dzDepth - 8, H - dzDepth] (22..30 on 36x36). */
+  band: "south_band" | "north_band";
+  lengthInches: number;
+  minY: number;
+  maxY: number;
+  pieceIds: string[];
+}
+
+/**
+ * Lists all Trench Raider eligible trench sections (`>= 6.0"` long and wholly within `8.0"`
+ * of either the South DZ (`y in [dzDepth, dzDepth + 8]`) or the North DZ
+ * (`y in [boardHeight - dzDepth - 8, boardHeight - dzDepth]`), Rulebook p. 93).
+ */
+export function listTrenchRaiderEligibleSections(
+  terrain: readonly TerrainPiece[],
+  dzDepth: number,
+  boardHeight = 36
+): TrenchRaiderSectionInfo[] {
+  const southMinY = dzDepth - 1e-2;
+  const southMaxY = dzDepth + 8.0 + 1e-2;
+  const northMinY = boardHeight - dzDepth - 8.0 - 1e-2;
+  const northMaxY = boardHeight - dzDepth + 1e-2;
+
+  const trenchPieces = terrain.filter(
+    (p) => p.tags.includes("trench") && p.floorZ < -0.5 && p.points.length >= 3
+  );
+  if (trenchPieces.length === 0) return [];
+
+  const analyzeBand = (
+    band: "south_band" | "north_band",
+    loY: number,
+    hiY: number
+  ): TrenchRaiderSectionInfo[] => {
+    const inBand = trenchPieces.filter((p) => {
+      const bb = computePointsBBox(p.points);
+      return bb.minY >= loY && bb.maxY <= hiY;
+    });
+    if (inBand.length === 0) return [];
+
+    // Group by explicit `trench_section_*` tag if present, otherwise by connected adjacency (<= 0.15" gap)
+    const visited = new Set<number>();
+    const results: TrenchRaiderSectionInfo[] = [];
+
+    for (let i = 0; i < inBand.length; i++) {
+      if (visited.has(i)) continue;
+      const compIndices: number[] = [i];
+      visited.add(i);
+      const explicitTag = inBand[i].tags.find((t) =>
+        t.startsWith("trench_section_")
+      );
+
+      let head = 0;
+      while (head < compIndices.length) {
+        const cur = inBand[compIndices[head++]];
+        const curBB = computePointsBBox(cur.points);
+        for (let j = 0; j < inBand.length; j++) {
+          if (visited.has(j)) continue;
+          const cand = inBand[j];
+          const candTag = cand.tags.find((t) =>
+            t.startsWith("trench_section_")
+          );
+          if (explicitTag && candTag && explicitTag !== candTag) continue;
+          const candBB = computePointsBBox(cand.points);
+          if (
+            bboxesOverlap(curBB, candBB, 0.16) &&
+            isPolygonGapBelow(cur.points, cand.points, 0.16, curBB, candBB)
+          ) {
+            visited.add(j);
+            compIndices.push(j);
+          }
+        }
+      }
+
+      const compPieces = compIndices.map((idx) => inBand[idx]);
+      const allPts = compPieces.flatMap((p) => p.points);
+      const bb = computePointsBBox(allPts);
+      // Compute true connected length via max pairwise vertex chord + segment-area / width check
+      let maxChord = Math.hypot(bb.maxX - bb.minX, bb.maxY - bb.minY);
+      for (let a = 0; a < allPts.length; a++) {
+        for (let b = a + 1; b < allPts.length; b++) {
+          const d = distance2D(allPts[a], allPts[b]);
+          if (d > maxChord) maxChord = d;
+        }
+      }
+      // Also estimate centerline run length from total area / nominal width (2.5")
+      const totalArea = compPieces.reduce(
+        (acc, p) => acc + Math.abs(polygonSignedArea(p.points)),
+        0
+      );
+      const areaRunLen = totalArea / 2.6;
+      const lengthInches = roundCoord(Math.max(maxChord - 1.2, areaRunLen));
+
+      if (lengthInches >= 6.0 - 1e-2) {
+        const tagId =
+          compPieces
+            .flatMap((p) => p.tags)
+            .find((t) => t.startsWith("trench_section_")) ??
+          `trench_section_${band}_${results.length + 1}`;
+        results.push({
+          sectionId: tagId,
+          band,
+          lengthInches,
+          minY: roundCoord(bb.minY),
+          maxY: roundCoord(bb.maxY),
+          pieceIds: compPieces.map((p) => p.id),
+        });
+      }
+    }
+
+    return results;
+  };
+
+  return [
+    ...analyzeBand("south_band", southMinY, southMaxY),
+    ...analyzeBand("north_band", northMinY, northMaxY),
+  ];
+}
+
+/**
+ * Guarantees at least one `>= 6.0"` long connected Trench Raider section wholly within
+ * `y in [dzDepth, dzDepth + 8]` (`[6, 14]` on 36x36) AND at least one wholly within
+ * `y in [H - dzDepth - 8, H - dzDepth]` (`[22, 30]` on 36x36) for Scenario IX *Fields of Glory*.
+ */
+export function placeFieldsOfGloryTrenchRaiderSections(
+  ctx: PrefabSpawnContext,
+  board: BoardConfig,
+  dzDepth: number,
+  symmetry: MatchSymmetryMode,
+  rng: () => number
+): { southCount: number; northCount: number } {
+  const W = board.width;
+  const H = board.height;
+  const existing = listTrenchRaiderEligibleSections(ctx.terrain, dzDepth, H);
+  let southCount = existing.filter((s) => s.band === "south_band").length;
+  let northCount = existing.filter((s) => s.band === "north_band").length;
+  if (southCount >= 1 && northCount >= 1) {
+    return { southCount, northCount };
+  }
+
+  const halfW = 1.25; // 2.5" wide trench section
+  const buildSectionInBand = (
+    band: "south_band" | "north_band",
+    sectionTag: string,
+    netTag: string,
+    preferX?: number
+  ): TerrainPiece[] | null => {
+    const loY = band === "south_band" ? dzDepth + 0.35 : H - dzDepth - 7.65;
+    const hiY = band === "south_band" ? dzDepth + 7.65 : H - dzDepth - 0.35;
+    const midYBase = (loY + hiY) * 0.5;
+    const xCenters = preferX !== undefined
+      ? [preferX, W * 0.5, W * 0.32, W * 0.68, W * 0.24, W * 0.76]
+      : shuffleInPlace([W * 0.5, W * 0.33, W * 0.67, W * 0.26, W * 0.74], rng);
+    const yTries = [midYBase, midYBase - 1.1, midYBase + 1.1, midYBase - 1.8, midYBase + 1.8];
+    const runLenTries = [7.6, 7.0, 6.6];
+
+    for (const runLen of runLenTries) {
+      for (const cy of yTries) {
+        if (cy - 1.75 < loY || cy + 1.75 > hiY) continue;
+        for (const cx of xCenters) {
+          if (cx - runLen * 0.5 - 0.8 < 2.2 || cx + runLen * 0.5 + 0.8 > W - 2.2) {
+            continue;
+          }
+          const savedSeq = ctx.seq;
+          const zigSign: 1 | -1 = rng() < 0.5 ? 1 : -1;
+          const spine: Point2D[] = [
+            roundPt(cx - runLen * 0.5, cy - zigSign * 0.38),
+            roundPt(cx - runLen * 0.16, cy + zigSign * 0.42),
+            roundPt(cx + runLen * 0.18, cy - zigSign * 0.42),
+            roundPt(cx + runLen * 0.5, cy + zigSign * 0.38),
+          ];
+          const extruded = extrudeMiteredTrenchSpine(
+            spine,
+            halfW,
+            { kind: "chamfer_tip" },
+            { kind: "chamfer_tip" },
+            8.0
+          );
+          if (!extruded) continue;
+          const valid = extruded.every((seg) =>
+            isPolyValidAgainstBoardAndEnvelopes(
+              seg.points,
+              seg.bbox,
+              board,
+              loY,
+              hiY,
+              false,
+              ctx.envelopes,
+              0.45,
+              0.55,
+              0.38
+            )
+          );
+          if (!valid) {
+            ctx.seq = savedSeq;
+            continue;
+          }
+          const pieces = extruded.map((seg, idx) =>
+            makeTrenchPiece(
+              ctx,
+              seg.points,
+              `${band === "south_band" ? "South" : "North"} Raider Trench Bay ${idx + 1}`,
+              netTag,
+              ["trench_raider_section", sectionTag]
+            )
+          );
+          return pieces;
+        }
+      }
+    }
+    return null;
+  };
+
+  if (southCount < 1 && northCount < 1 && symmetry === "rotational_180") {
+    const southPieces = buildSectionInBand(
+      "south_band",
+      "trench_section_south_1",
+      "trench_net_raider_s"
+    );
+    if (southPieces) {
+      const northPieces = mirror180Pieces(ctx, southPieces, board, "B").map(
+        (p) => ({
+          ...p,
+          tags: [
+            ...p.tags.filter(
+              (t) =>
+                t !== "trench_section_south_1" && t !== "trench_net_raider_s"
+            ),
+            "trench_section_north_1",
+            "trench_net_raider_n",
+          ],
+        })
+      );
+      const northValid = northPieces.every((np) =>
+        isPolyValidAgainstBoardAndEnvelopes(
+          np.points,
+          computePointsBBox(np.points),
+          board,
+          H - dzDepth - 7.9,
+          H - dzDepth - 0.1,
+          false,
+          ctx.envelopes,
+          0.45,
+          0.55,
+          0.38
+        )
+      );
+      if (northValid) {
+        for (const p of [...southPieces, ...northPieces]) {
+          registerPlacedGroup(ctx, [p]);
+        }
+        return { southCount: 1, northCount: 1 };
+      }
+    }
+  }
+
+  if (southCount < 1) {
+    const southPieces = buildSectionInBand(
+      "south_band",
+      "trench_section_south_1",
+      "trench_net_raider_s"
+    );
+    if (southPieces) {
+      for (const p of southPieces) registerPlacedGroup(ctx, [p]);
+      southCount += 1;
+    }
+  }
+  if (northCount < 1) {
+    const northPieces = buildSectionInBand(
+      "north_band",
+      "trench_section_north_1",
+      "trench_net_raider_n"
+    );
+    if (northPieces) {
+      for (const p of northPieces) registerPlacedGroup(ctx, [p]);
+      northCount += 1;
+    }
+  }
+
+  return { southCount, northCount };
 }

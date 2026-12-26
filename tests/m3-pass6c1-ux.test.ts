@@ -468,7 +468,8 @@ describe("M3 Pass 6C-1 — UX Polish, Upgrade Isolation, Unified Infiltrators & 
         draft
       );
       assert.match(northDzPill, /New Antioch — Alba/i);
-      assert.match(northDzPill, /AI/i);
+      assert.match(northDzPill, /\(Bot\)/i);
+      assert.doesNotMatch(northDzPill, /\(AI\)/i);
 
       const placed = deployUnitFromBench(draft, v1_0Ruleset, descriptor, {
         unitId: "s_infil",

@@ -3,6 +3,7 @@ import type { EngineStore } from "../engine/state";
 import type {
   AuraDisplayMode,
   CanvasLabelMode,
+  MatchState,
   MoveCapMode,
   ThreatDisplayMode,
 } from "../engine/types";
@@ -78,6 +79,13 @@ export function computeClampedBugPopoverPosition(
 
 const STANDARD_AURA_RADII = [1, 3, 4, 6, 8] as const;
 
+export function isMatchPastTerrainReview(state: MatchState): boolean {
+  const phase = state.scenarioState?.phase ?? null;
+  return Boolean(
+    state.matchConfig && phase !== null && phase !== "terrain_review"
+  );
+}
+
 export interface TopBarCallbacks {
   onFitBoard: () => void;
   onToggleLeftDrawer?: () => void;
@@ -119,6 +127,9 @@ export class TopBar {
   private losPinBtn!: HTMLButtonElement;
   private losClearBtn!: HTMLButtonElement;
   private auraPillsContainer!: HTMLDivElement;
+  private matchSetupBtn!: HTMLButtonElement;
+  private matchSetupConfirmArmed = false;
+  private matchSetupConfirmTimerId: ReturnType<typeof setTimeout> | null = null;
   private deleteBtn!: HTMLButtonElement;
   private clearBtn!: HTMLButtonElement;
   private clearConfirmArmed = false;
@@ -298,6 +309,58 @@ export class TopBar {
     }
   }
 
+  isMatchSetupConfirmArmed(): boolean {
+    return this.matchSetupConfirmArmed;
+  }
+
+  disarmMatchSetupConfirm(): boolean {
+    const wasArmed = this.matchSetupConfirmArmed;
+    if (this.matchSetupConfirmTimerId !== null) {
+      const cancel =
+        typeof window !== "undefined" &&
+        typeof window.clearTimeout === "function"
+          ? window.clearTimeout.bind(window)
+          : clearTimeout;
+      cancel(this.matchSetupConfirmTimerId);
+      this.matchSetupConfirmTimerId = null;
+    }
+    this.matchSetupConfirmArmed = false;
+    if (this.matchSetupBtn) {
+      this.matchSetupBtn.textContent = "⚔ Match / Map Gen";
+      this.matchSetupBtn.classList.remove("is-confirm-armed");
+      this.matchSetupBtn.setAttribute("aria-pressed", "false");
+      this.matchSetupBtn.title =
+        "Open Live Pre-Game Match Setup & Seeded v1.1 Map Generator in Left Dock";
+    }
+    return wasArmed;
+  }
+
+  private armMatchSetupConfirm(): void {
+    if (this.matchSetupConfirmTimerId !== null) {
+      const cancel =
+        typeof window !== "undefined" &&
+        typeof window.clearTimeout === "function"
+          ? window.clearTimeout.bind(window)
+          : clearTimeout;
+      cancel(this.matchSetupConfirmTimerId);
+      this.matchSetupConfirmTimerId = null;
+    }
+    this.matchSetupConfirmArmed = true;
+    this.matchSetupBtn.textContent = "Confirm New Match Setup?";
+    this.matchSetupBtn.classList.add("is-confirm-armed");
+    this.matchSetupBtn.setAttribute("aria-pressed", "true");
+    this.matchSetupBtn.title =
+      "Click again within 4s to reset the active match into Pre-Game Terrain Review (Esc to cancel, Ctrl+Z undoable)";
+    const schedule =
+      typeof window !== "undefined" && typeof window.setTimeout === "function"
+        ? window.setTimeout.bind(window)
+        : setTimeout;
+    this.matchSetupConfirmTimerId = schedule(() => {
+      this.matchSetupConfirmTimerId = null;
+      this.disarmMatchSetupConfirm();
+    }, TopBar.CLEAR_CONFIRM_TIMEOUT_MS);
+  }
+
   isClearConfirmArmed(): boolean {
     return this.clearConfirmArmed;
   }
@@ -402,7 +465,7 @@ export class TopBar {
             <span class="ruleset-badge" title="Trench Box ${APP_VERSION_BADGE_TEXT}">${APP_VERSION_BADGE_TEXT}</span>
           </div>
           <div class="tb-divider"></div>
-          <button type="button" class="tb-btn tb-match-btn" id="tb-open-match-setup" title="Launch Scenario 1 (Claim No Man's Land) Match or Generate Seeded v1.1 Battlefield Terrain">
+          <button type="button" class="tb-btn tb-match-btn" id="tb-open-match-setup" aria-pressed="false" title="Open Live Pre-Game Match Setup &amp; Seeded v1.1 Map Generator in Left Dock">
             ⚔ Match / Map Gen
           </button>
           <button type="button" class="tb-btn tb-import-btn" id="tb-import-warband" title="Import Trench Companion Warband (Clipboard Paste, Raw JSON, or .json File)">
@@ -799,9 +862,22 @@ export class TopBar {
       this.store.clearLoSPair()
     );
 
-    this.root
-      .querySelector<HTMLButtonElement>("#tb-open-match-setup")!
-      .addEventListener("click", () => callbacks.onOpenMatchSetup());
+    this.matchSetupBtn = this.root.querySelector<HTMLButtonElement>(
+      "#tb-open-match-setup"
+    )!;
+    this.matchSetupBtn.addEventListener("click", () => {
+      if (!isMatchPastTerrainReview(this.store.getState())) {
+        this.disarmMatchSetupConfirm();
+        callbacks.onOpenMatchSetup();
+        return;
+      }
+      if (!this.matchSetupConfirmArmed) {
+        this.armMatchSetupConfirm();
+        return;
+      }
+      this.disarmMatchSetupConfirm();
+      callbacks.onOpenMatchSetup();
+    });
 
     this.root
       .querySelector<HTMLButtonElement>("#tb-import-warband")!
@@ -1040,6 +1116,12 @@ export class TopBar {
     this.redoBtn.setAttribute("aria-label", `Redo (${redoCount})`);
     this.redoBtn.disabled = !this.store.canRedo();
 
+    if (
+      this.matchSetupConfirmArmed &&
+      !isMatchPastTerrainReview(this.store.getState())
+    ) {
+      this.disarmMatchSetupConfirm();
+    }
     this.deleteBtn.disabled = !this.store.canDeleteSelection();
 
     const activeMode = this.store.getAuraMode();

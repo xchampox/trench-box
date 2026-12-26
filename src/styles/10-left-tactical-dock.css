@@ -158,8 +158,345 @@
   width: 100%;
 }
 
-.left-dock-slot:empty {
+.left-dock-slot:empty,
+.left-dock-slot.hidden {
   display: none;
+}
+
+/* ============================================================================
+ * M7A.2: Inline Left-Dock Pre-Game & terrain_review Setup Workspace
+ * ========================================================================== */
+
+.left-dock-tactical-pane.is-pregame-setup {
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
+}
+
+.left-dock-tactical-pane.is-pregame-setup .left-dock-setup-slot {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  gap: 0;
+}
+
+.pgs-root {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.pgs-root.hidden {
+  display: none;
+}
+
+.pgs-scroll-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  scrollbar-gutter: stable;
+}
+
+.pgs-mode-switch {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.pgs-mode-btn {
+  padding: 5px 6px;
+  border-radius: 6px;
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  background: rgba(15, 20, 29, 0.85);
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 800;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.pgs-mode-btn:hover {
+  border-color: rgba(212, 168, 67, 0.52);
+  color: #f8fafc;
+}
+
+.pgs-mode-btn.active {
+  border-color: var(--border-brass);
+  background: rgba(212, 168, 67, 0.2);
+  color: #fde68a;
+}
+
+.pgs-section {
+  background: rgba(14, 18, 25, 0.92);
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  border-radius: 7px;
+  padding: 7px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pgs-field {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.pgs-lbl {
+  font-size: 10.5px;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: #b7c2d2;
+  margin: 0;
+}
+
+.pgs-two-col {
+  display: grid;
+  grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.15fr);
+  gap: 6px;
+}
+
+.pgs-inline-chk {
+  font-size: 11.5px;
+}
+
+.pgs-asym-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 5px 6px;
+  border-radius: 5px;
+  border: 1px solid rgba(245, 158, 11, 0.42);
+  background: rgba(245, 158, 11, 0.1);
+}
+
+.pgs-asym-badge {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #fde68a;
+  line-height: 1.25;
+}
+
+.pgs-seed-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.pgs-seed-input {
+  width: 66px;
+  min-width: 54px;
+  flex: 1 1 60px;
+  padding: 3px 6px;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.pgs-seed-row .action-btn {
+  padding: 4px 6px;
+  font-size: 11px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.pgs-audit-banner {
+  border-radius: 6px;
+  padding: 5px 7px;
+  border: 1px solid rgba(52, 211, 153, 0.42);
+  background: rgba(16, 185, 129, 0.1);
+}
+
+.pgs-audit-banner.audit-warn {
+  border-color: rgba(245, 158, 11, 0.5);
+  background: rgba(245, 158, 11, 0.1);
+}
+
+.pgs-audit-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  cursor: pointer;
+  list-style: none;
+  font-size: 11px;
+}
+
+.pgs-audit-summary::-webkit-details-marker {
+  display: none;
+}
+
+.pgs-audit-label {
+  color: #a7f3d0;
+  font-weight: 800;
+}
+
+.pgs-audit-banner.audit-warn .pgs-audit-label {
+  color: #fde68a;
+}
+
+.pgs-audit-meta {
+  font-size: 10.5px;
+  color: #cbd5e1;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.pgs-audit-pills {
+  margin-top: 5px;
+  padding-top: 5px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  gap: 4px;
+}
+
+.pgs-ctrl-preset-row {
+  display: flex;
+  width: 100%;
+}
+
+.pgs-ctrl-preset-seg {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  width: 100%;
+}
+
+.pgs-ctrl-preset-seg .seg-btn {
+  padding: 4px 3px;
+  font-size: 10.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pgs-forces-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.pgs-force-card {
+  padding: 7px 8px;
+  gap: 5px;
+}
+
+.pgs-force-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px;
+  min-width: 0;
+}
+
+.pgs-import-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.pgs-import-row > button,
+.pgs-import-row > label {
+  flex: 1 1 0;
+  justify-content: center;
+  text-align: center;
+  padding: 4px 5px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.pgs-import-row > .pgs-ta-toggle {
+  flex: 0 0 auto;
+  padding: 4px 6px;
+}
+
+.pgs-roster-details {
+  border-radius: 5px;
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  background: rgba(9, 13, 19, 0.56);
+}
+
+.pgs-roster-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 6px;
+  font-size: 10.8px;
+  font-weight: 700;
+  color: #cbd5e1;
+  cursor: pointer;
+  user-select: none;
+}
+
+.pgs-roster-summary:hover {
+  color: #f8fafc;
+}
+
+.pgs-campaign-tag {
+  font-size: 9.5px;
+  font-weight: 800;
+  padding: 1px 5px;
+  border-radius: 6px;
+  background: rgba(148, 163, 184, 0.18);
+  color: #e2e8f0;
+  white-space: nowrap;
+}
+
+.pgs-roster-strip {
+  margin-top: 0;
+  border: none;
+  border-top: 1px solid rgba(148, 163, 184, 0.14);
+  border-radius: 0 0 5px 5px;
+  padding: 5px 6px;
+}
+
+.pgs-roster-chips {
+  max-height: 120px;
+}
+
+.pgs-chip-warn {
+  font-size: 9.5px;
+  font-weight: 800;
+  color: #fbbf24;
+}
+
+.pgs-sandbox-note {
+  font-size: 11px;
+  line-height: 1.38;
+  color: #cbd5e1;
+  background: rgba(14, 18, 25, 0.8);
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  border-radius: 6px;
+  padding: 7px 8px;
+}
+
+.pgs-sticky-footer {
+  flex-shrink: 0;
+  padding: 7px 8px;
+  background: rgba(12, 16, 23, 0.98);
+  border-top: 1px solid rgba(212, 168, 67, 0.34);
+  box-shadow: 0 -4px 12px rgba(0, 0, 0, 0.35);
+}
+
+.pgs-primary-cta {
+  width: 100%;
+  justify-content: center;
+  text-align: center;
+  padding: 7px 10px;
+  font-size: 12px;
+  font-weight: 800;
 }
 
 /* Slot 1: Docked TurnHud & ActivationRibbon inside `#left-dock-turn-slot` */
@@ -535,6 +872,30 @@
   .left-dock-tactical-pane {
     padding: 6px;
     gap: 6px;
+  }
+
+  .left-dock-tactical-pane.is-pregame-setup {
+    padding: 0;
+    gap: 0;
+  }
+
+  .pgs-scroll-body {
+    padding: 6px;
+    gap: 5px;
+  }
+
+  .pgs-section {
+    padding: 6px;
+    gap: 5px;
+  }
+
+  .pgs-force-card {
+    padding: 6px;
+    gap: 4px;
+  }
+
+  .pgs-sticky-footer {
+    padding: 6px;
   }
 
   .turn-hud.is-docked .thud-right {

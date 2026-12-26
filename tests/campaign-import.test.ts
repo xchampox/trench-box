@@ -13,7 +13,7 @@ import {
   UNSCRIPTED_BASE_BANNER,
   UNSCRIPTED_LORE_QUIPS,
 } from "../src/importers/trenchCompanion";
-import { MatchSetupModal } from "../src/ui/matchSetupModal";
+import { PreGameSetupPanel } from "../src/ui/preGameSetupPanel";
 import { WarbandImportModal } from "../src/ui/warbandImportModal";
 import {
   applyMatchAction,
@@ -2003,17 +2003,17 @@ describe("Milestone 4E: Campaign Reserve Spillover Reconciliation & Active ↔ B
     assert.equal(resB.warband.models[1].autoBenched, true, "Non-Leader reserve auto-benched");
   });
 
-  it("4. toggling Active ↔ Bench chips in MatchSetupModal & WarbandImportModal updates live Fielded totals and spawns strictly Active models into MatchState", () => {
+  it("4. toggling Active ↔ Bench chips in PreGameSetupPanel & WarbandImportModal updates live Fielded totals and spawns strictly Active models into MatchState", () => {
     withMiniDom((mount) => {
       const store = new EngineStore(v1_0Ruleset);
       const toasts: string[] = [];
-      const modal = new MatchSetupModal(mount, store, {
+      const setupPanel = new PreGameSetupPanel(mount, store, {
         onToast: (msg) => toasts.push(msg),
         onFitBoard: () => {},
       });
 
-      modal.open("scenario_match");
-      const loaded = modal.loadCustomWarbandJson(
+      setupPanel.open("scenario_match");
+      const loaded = setupPanel.loadCustomWarbandJson(
         "south",
         buildSyntheticNedasemiJson()
       );
@@ -2021,45 +2021,45 @@ describe("Milestone 4E: Campaign Reserve Spillover Reconciliation & Active ↔ B
 
       const root = mount as unknown as MiniElement;
       const summaryBefore = root.querySelector<MiniElement>(
-        '[data-msm-fielded-summary="south"]'
+        '[data-pgs-fielded-summary="south"]'
       )!;
       assert.ok(summaryBefore);
       assert.match(summaryBefore.textContent, /Fielded:\s*1400D \/ 5G \(10 Active • 3 Bench\)/);
       assert.match(summaryBefore.textContent, /Rating:\s*1400D \/ 5G/);
 
       const statusBefore = root.querySelector<MiniElement>(
-        '[data-msm-reserve-status="south"]'
+        '[data-pgs-reserve-status="south"]'
       )!;
       assert.ok(statusBefore);
       assert.match(statusBefore.textContent, /Auto-benched 3 reserves \(\+81D\)/);
 
       // Click chip #8 (benched generic Wretched 21D) -> toggles to Active (1421D / 5G, 11 Active • 2 Bench)
       const chip8 = root.querySelector<MiniElement>(
-        '[data-msm-unit-chip="south:8"]'
+        '[data-pgs-unit-chip="south:8"]'
       )!;
       assert.ok(chip8);
       assert.equal(chip8.classList.contains("is-bench"), true);
       chip8.click();
 
       const summaryAfterToggle = root.querySelector<MiniElement>(
-        '[data-msm-fielded-summary="south"]'
+        '[data-pgs-fielded-summary="south"]'
       )!;
       assert.match(
         summaryAfterToggle.textContent,
         /Fielded:\s*1421D \/ 5G \(11 Active • 2 Bench\)/
       );
       const statusOver = root.querySelector<MiniElement>(
-        '[data-msm-reserve-status="south"]'
+        '[data-pgs-reserve-status="south"]'
       )!;
       assert.match(statusOver.textContent, /\+21D over exported rating/);
 
       // Click chip #7 ("Batt", 21D) -> benches Batt so #8 is Active instead (1400D / 5G, 10 Active • 3 Bench)
       const chip7 = root.querySelector<MiniElement>(
-        '[data-msm-unit-chip="south:7"]'
+        '[data-pgs-unit-chip="south:7"]'
       )!;
       chip7.click();
       const summarySwapped = root.querySelector<MiniElement>(
-        '[data-msm-fielded-summary="south"]'
+        '[data-pgs-fielded-summary="south"]'
       )!;
       assert.match(
         summarySwapped.textContent,
@@ -2068,32 +2068,32 @@ describe("Milestone 4E: Campaign Reserve Spillover Reconciliation & Active ↔ B
 
       // Click Reset Auto-Bench -> restores #7 "Batt" Active and #8/#9/#12 Benched
       const resetBtn = root.querySelector<MiniElement>(
-        '[data-msm-bench-action="south:reset_auto"]'
+        '[data-pgs-bench-action="south:reset_auto"]'
       )!;
       assert.ok(resetBtn);
       resetBtn.click();
-      assert.equal(modal.getForceReserveSummary("south")?.activeCount, 10);
-      assert.equal(modal.getForceReserveSummary("south")?.benchedCount, 3);
+      assert.equal(setupPanel.getForceReserveSummary("south")?.activeCount, 10);
+      assert.equal(setupPanel.getForceReserveSummary("south")?.benchedCount, 3);
 
       // Click chip #12 ("''Sniper''", 39D) to test manual 11-model custom pick, then bench #7 ("Batt", 21D)
       // Final active set: 10 models (with #12 Sniper Active and #7 Batt, #8 Wretched, #9 Wretched Benched)
-      root.querySelector<MiniElement>('[data-msm-unit-chip="south:12"]')!.click();
-      root.querySelector<MiniElement>('[data-msm-unit-chip="south:7"]')!.click();
-      const finalSummary = modal.getForceReserveSummary("south")!;
+      root.querySelector<MiniElement>('[data-pgs-unit-chip="south:12"]')!.click();
+      root.querySelector<MiniElement>('[data-pgs-unit-chip="south:7"]')!.click();
+      const finalSummary = setupPanel.getForceReserveSummary("south")!;
       assert.equal(finalSummary.activeCount, 10);
       assert.equal(finalSummary.benchedCount, 3);
       assert.equal(finalSummary.fieldedDucats, 1418);
 
-      // Launch Scenario Match -> MatchState roster & deployed units must contain ONLY the 10 Active models!
-      const launchBtn = root.querySelector<MiniElement>("#msm-launch")!;
-      assert.equal(launchBtn.disabled, false);
-      launchBtn.click();
+      // Lock Terrain & Roll Off DZs -> MatchState roster & deployed units must contain ONLY the 10 Active models!
+      const lockBtn = root.querySelector<MiniElement>("#pgs-lock-terrain")!;
+      assert.equal(lockBtn.disabled, false);
+      lockBtn.click();
 
       const launchedState = store.getState();
       assert.equal(
         launchedState.rosters.south.profiles.length,
         10,
-        "MatchSetupModal must only place Active (!benched) models into MatchState roster"
+        "PreGameSetupPanel must only place Active (!benched) models into MatchState roster"
       );
       const southNames = launchedState.rosters.south.profiles.map((p) => p.name);
       assert.equal(southNames.includes("''Sniper''"), true, "Manually activated #12 Sniper must be spawned");
@@ -2139,21 +2139,21 @@ describe("Milestone 4E: Campaign Reserve Spillover Reconciliation & Active ↔ B
         "Total spawned units in MatchState.units must equal South Active + North Active"
       );
 
-      // Also verify 0-Active guard disables launch in MatchSetupModal
-      modal.open("scenario_match");
+      // Also verify 0-Active guard disables Lock CTA in PreGameSetupPanel
+      setupPanel.open("scenario_match");
       for (let i = 0; i < 13; i++) {
         const chip = root.querySelector<MiniElement>(
-          `[data-msm-unit-chip="south:${i}"]`
+          `[data-pgs-unit-chip="south:${i}"]`
         );
         if (chip && chip.classList.contains("is-active")) {
           chip.click();
         }
       }
-      assert.equal(modal.getForceReserveSummary("south")?.activeCount, 0);
+      assert.equal(setupPanel.getForceReserveSummary("south")?.activeCount, 0);
       assert.equal(
-        root.querySelector<MiniElement>("#msm-launch")!.disabled,
+        root.querySelector<MiniElement>("#pgs-lock-terrain")!.disabled,
         true,
-        "Launch button must be disabled when a force has 0 Active models"
+        "Lock Terrain button must be disabled when a force has 0 Active models"
       );
 
       // Also verify WarbandImportModal stages auto-benched reserves and deploys strictly Active models into store.getState().units

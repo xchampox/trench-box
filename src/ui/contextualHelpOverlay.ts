@@ -187,9 +187,9 @@ export const CONTEXTUAL_HELP_ZONES: readonly ContextualHelpZoneSpec[] = [
     selectors: ["#spawner-drawer"],
     collapsedClass: "collapsed",
     summary:
-      "Auto-switches between ⚔ Tactical HUD (TurnHud, Launchpad, Auto-Deploy, ActivationRibbon) and 🧱 Spawner sandbox tools.",
+      "Auto-switches between ⚔ Tactical HUD (live Pre-Game Setup & Terrain Review, TurnHud, Auto-Deploy, ActivationRibbon) and 🧱 Spawner sandbox tools.",
     collapsedSummary:
-      "Collapsed window-shade stub — click ◧ TACTICAL DOCK ▾ to expand TurnHud, Auto-Deploy, Spawner & 2.5D Sightline.",
+      "Collapsed window-shade stub — click ◧ TACTICAL DOCK ▾ to expand Pre-Game Setup, TurnHud, Auto-Deploy, Spawner & 2.5D Sightline.",
     preferredSlot: "mid-left",
     accent: "cyan",
     priority: 88,
@@ -197,7 +197,7 @@ export const CONTEXTUAL_HELP_ZONES: readonly ContextualHelpZoneSpec[] = [
   {
     id: "los_slice",
     title: "2.5D Sightline Cross-Section",
-    selectors: ["#left-los-slot"],
+    selectors: ["#left-dock-los-slot:not(.hidden)", "#left-los-slot"],
     summary:
       "Live vertical elevation slice showing shooter eye-height, target body-core cylinder (0.5x base radius), Down halving, and cover/blocking rays.",
     preferredSlot: "bottom-left",
@@ -257,9 +257,20 @@ export const CONTEXTUAL_HELP_CONTROLS: readonly ContextualHelpControlSpec[] = [
     selectors: ["#tb-open-match-setup"],
     zoneId: "topbar_row1",
     inTrenchBox:
-      "Opens Match Setup to pick warbands, select Solo Sparring Bot or Hotseat, and generate seeded 2.5D battlefield terrain.",
+      "Opens the live Left-Dock Pre-Game Setup workspace directly on the board (2-click confirmation mid-match) to tune scenario, archetype, seed, presets, or paste warband JSON.",
     tabletopRule:
-      "Sets up Scenario 1 (Claim No Man's Land) terrain, 6-turn tracker, and Deployment Zone roll-off before Turn 1.",
+      "Sets up Scenario 1 (Claim No Man's Land) terrain with live Terrain Review, 4-turn tracker, and Deployment Zone roll-off before Turn 1.",
+    accent: "brass",
+  },
+  {
+    id: "pregame_setup",
+    title: "Live Pre-Game Setup",
+    selectors: ["#pregame-setup-panel:not(.hidden) #pgs-lock-terrain", "#pregame-setup-panel:not(.hidden)"],
+    zoneId: "left_dock",
+    inTrenchBox:
+      "Inline Left-Dock setup workspace: swap Scenario Match or Standalone Map, change Size/Archetype/Symmetry/Seed live on canvas, paste Trench Companion JSON, and toggle Active ↔ Bench reserves.",
+    tabletopRule:
+      "Locks verified v1.1 Golden Rules terrain (or manual Asymmetric edits for non-builder DZ choice, p. 32) and advances straight to Deployment Zone roll-off.",
     accent: "brass",
   },
   {

@@ -53,7 +53,10 @@ import {
 import { makeDraggable } from "./ui/draggable";
 import { LeftTacticalDock } from "./ui/leftTacticalDock";
 import { LoSHudCard } from "./ui/losHudCard";
-import { MatchSetupModal } from "./ui/matchSetupModal";
+import {
+  PreGameSetupPanel,
+  type SetupLaunchMode,
+} from "./ui/preGameSetupPanel";
 import {
   QuickStartGuideModal,
   shouldHandleQuickStartHotkey,
@@ -92,6 +95,7 @@ function isEditableElement(target: EventTarget | null): boolean {
 export interface BootstrappedApp {
   store: EngineStore;
   leftTacticalDock: LeftTacticalDock;
+  preGameSetupPanel: PreGameSetupPanel;
   combatPanel: CombatPanel;
   canvas: BattlefieldCanvas;
   topBar: TopBar;
@@ -187,7 +191,6 @@ export function bootstrap(): BootstrappedApp {
     </div>
 
     <div id="warband-modal-mount"></div>
-    <div id="match-setup-modal-mount"></div>
     <div id="quickstart-guide-modal-mount"></div>
 
     <div id="global-drop-overlay" class="global-drop-overlay hidden" aria-hidden="true">
@@ -220,9 +223,6 @@ export function bootstrap(): BootstrappedApp {
     appRoot.querySelector<HTMLDivElement>("#paste-state-error")!;
   const warbandModalMountEl = appRoot.querySelector<HTMLDivElement>(
     "#warband-modal-mount"
-  )!;
-  const matchSetupModalMountEl = appRoot.querySelector<HTMLDivElement>(
-    "#match-setup-modal-mount"
   )!;
   const globalDropOverlayEl = appRoot.querySelector<HTMLDivElement>(
     "#global-drop-overlay"
@@ -313,6 +313,7 @@ export function bootstrap(): BootstrappedApp {
 
   let topBar: TopBar | null = null;
   let turnHud: TurnHud | null = null;
+  let preGameSetupPanel: PreGameSetupPanel | null = null;
   let activationBar: ActivationBar | null = null;
   let activationRibbon: ActivationRibbon | null = null;
   let canvasRef: BattlefieldCanvas | null = null;
@@ -943,22 +944,62 @@ export function bootstrap(): BootstrappedApp {
 
   canvasStageEl.appendChild(topCenterHudEl);
 
-  const matchSetupModal = new MatchSetupModal(matchSetupModalMountEl, store, {
-    onToast: (msg, tone) => showToast(msg, tone),
-    onFitBoard: () => {
-      canvasRef?.resize();
-      canvasRef?.fitBoard();
-      window.requestAnimationFrame(() => {
+  const openPreGameSetup = (
+    mode: SetupLaunchMode = "scenario_match",
+    opts?: { preserveExistingTerrainReview?: boolean }
+  ): void => {
+    welcomeOverlay?.dismissForSession();
+    preGameSetupPanel?.open(mode, opts);
+    leftTacticalDock?.setCollapsed(false);
+    leftTacticalDock?.syncModeFromStore();
+    leftTacticalDock?.setManualTab("tactical");
+    syncDockMountsAndSightline();
+  };
+
+  preGameSetupPanel = new PreGameSetupPanel(
+    leftTacticalDock.getSetupSlotEl(),
+    store,
+    {
+      onToast: (msg, tone) => showToast(msg, tone),
+      onOpenSpawner: () => {
+        leftTacticalDock?.setManualTab("spawner");
+      },
+      onStandaloneOpenChanged: (open) => {
+        leftTacticalDock?.setStandaloneSetupOpen(open);
+        syncDockMountsAndSightline();
+      },
+      onDoneStandalone: () => {
+        leftTacticalDock?.setStandaloneSetupOpen(false);
+        leftTacticalDock?.syncModeFromStore();
+        syncDockMountsAndSightline();
+      },
+      onMatchOrMapApplied: () => {
+        benchTourController?.clear();
+        aiPreviewCache.clearLastBotAction();
+        lastTourFocusPoint = null;
+        activeBenchId = null;
+        topBar?.setActiveBenchId(null);
+        syncBenchQueryParam(null);
+        combatPanel?.close();
+        combatPanel?.resetHudLogState();
+      },
+      onFitBoard: () => {
         canvasRef?.resize();
-        canvasRef?.ensureTopHudClearance();
-      });
-    },
-  });
+        canvasRef?.fitBoard();
+        window.requestAnimationFrame(() => {
+          canvasRef?.resize();
+          canvasRef?.ensureTopHudClearance();
+        });
+      },
+    }
+  );
 
   turnHud = new TurnHud(leftTacticalDock.getTurnSlotEl(), store, {
     docked: true,
+    hideDuringTerrainReview: true,
     onToast: (msg, tone) => showToast(msg, tone),
-    onOpenMatchSetup: () => matchSetupModal.open(),
+    onOpenMatchSetup: () => openPreGameSetup("scenario_match"),
+    onOpenSpawner: () => leftTacticalDock?.setManualTab("spawner"),
     onPanToUnit: (unitId) => panToUnit(unitId),
     onFitBoard: () => canvasRef?.fitBoard(),
     onLayoutChanged: () => {
@@ -1323,7 +1364,10 @@ export function bootstrap(): BootstrappedApp {
       return false;
     }
 
+    preGameSetupPanel?.closeStandalone({ silent: true });
     aiPreviewCache.clearLastBotAction();
+    combatPanel?.close();
+    combatPanel?.resetHudLogState();
     benchTourUpdateUrl = opts?.updateUrl !== false;
     activeBenchId = bench.id;
     topBar?.setActiveBenchId(bench.id);
@@ -1378,8 +1422,11 @@ export function bootstrap(): BootstrappedApp {
   };
 
   const startInstantClashDemo = (opts?: { seed?: number | null }): boolean => {
+    preGameSetupPanel?.closeStandalone({ silent: true });
     aiPreviewCache.clearLastBotAction();
     benchTourController?.clear();
+    combatPanel?.close();
+    combatPanel?.resetHudLogState();
     lastTourFocusPoint = null;
     activeBenchId = null;
     topBar?.setActiveBenchId(null);
@@ -1422,7 +1469,7 @@ export function bootstrap(): BootstrappedApp {
       startInstantClashDemo();
     },
     onOpenWarbandImport: () => warbandModal.open(),
-    onOpenMatchSetup: () => matchSetupModal.open(),
+    onOpenMatchSetup: () => openPreGameSetup("scenario_match"),
     onLoadProvingGroundBench: (benchId) => {
       loadProvingGroundBench(benchId, {
         updateUrl: true,
@@ -1451,7 +1498,10 @@ export function bootstrap(): BootstrappedApp {
     },
     onRequestClearTable: () => openClearModal(),
     onOpenWarbandImport: () => warbandModal.open(),
-    onOpenMatchSetup: () => matchSetupModal.open(),
+    onOpenMatchSetup: () =>
+      openPreGameSetup("scenario_match", {
+        preserveExistingTerrainReview: true,
+      }),
     onToggleQuickStartGuide: () => {
       toggleUnifiedHelp({ mode: "zones" });
     },
@@ -1470,6 +1520,7 @@ export function bootstrap(): BootstrappedApp {
 
   spawnerDrawer = new SpawnerDrawer(leftTacticalDock.getSpawnerPaneEl(), store, {
     onOpenWarbandImport: (preferredSide) => warbandModal.open(preferredSide),
+    onOpenStandaloneMap: () => openPreGameSetup("standalone_map"),
     onToast: (msg, tone) => showToast(msg, tone),
   });
   rightSidebar = new RightSidebar(rightSidebarEl, store, {
@@ -1496,8 +1547,11 @@ export function bootstrap(): BootstrappedApp {
   appRoot
     .querySelector<HTMLButtonElement>("#modal-confirm-clear")!
     .addEventListener("click", () => {
+      preGameSetupPanel?.closeStandalone({ silent: true });
       benchTourController?.clear();
       aiPreviewCache.clearLastBotAction();
+      combatPanel?.close();
+      combatPanel?.resetHudLogState();
       lastTourFocusPoint = null;
       welcomeOverlay?.dismissForSession();
       store.clearTable();
@@ -1676,13 +1730,11 @@ export function bootstrap(): BootstrappedApp {
     const clearOpen = !clearModalEl.classList.contains("hidden");
     const pasteOpen = !pasteModalEl.classList.contains("hidden");
     const warbandOpen = warbandModal.isOpen();
-    const matchSetupOpen = matchSetupModal.isOpen();
     const quickStartOpen = quickStartGuideModal.isOpen();
-    if (clearOpen || pasteOpen || warbandOpen || matchSetupOpen || quickStartOpen) {
+    if (clearOpen || pasteOpen || warbandOpen || quickStartOpen) {
       if (e.key === "Escape") {
         e.preventDefault();
         if (quickStartOpen) closeUnifiedHelp();
-        if (matchSetupOpen) matchSetupModal.close();
         if (warbandOpen) warbandModal.close();
         if (clearOpen) closeClearModal();
         if (pasteOpen) closePasteModal();
@@ -1695,6 +1747,14 @@ export function bootstrap(): BootstrappedApp {
 
     // Escape mid-drag cancels active drag cleanly with zero Undo entry; next dismisses popovers, Assist toast, and unpinned LoS
     if (e.key === "Escape") {
+      if (topBar?.disarmClearConfirm() || topBar?.disarmMatchSetupConfirm()) {
+        e.preventDefault();
+        return;
+      }
+      if (turnHud?.disarmMatchSetupConfirm()) {
+        e.preventDefault();
+        return;
+      }
       if (topBar?.closeTestBenchPopover()) {
         e.preventDefault();
         return;
@@ -1994,6 +2054,7 @@ export function bootstrap(): BootstrappedApp {
   return {
     store,
     leftTacticalDock,
+    preGameSetupPanel: preGameSetupPanel!,
     combatPanel,
     canvas,
     topBar,

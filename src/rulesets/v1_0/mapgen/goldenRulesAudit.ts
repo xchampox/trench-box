@@ -38,10 +38,18 @@ import {
   polygonSignedArea,
   polygonsInteriorOverlap,
 } from "./organicVariation";
+import { validateAllPlankBridges } from "./terrainFeatures";
 
 /* ============================================================================
  * Public Generator & Audit Types
  * ========================================================================== */
+
+export type ScenarioMapLayout =
+  | "claim_no_mans_land"
+  | "hunt_for_heroes"
+  | "the_high_ground"
+  | "from_below"
+  | "fields_of_glory";
 
 export interface GenerateBattlefieldOptions {
   board?: BoardConfig;
@@ -50,6 +58,8 @@ export interface GenerateBattlefieldOptions {
   seed?: number | string;
   /** Default true for Scenario 1 (*Claim No Man's Land*, p. 79); false for free standalone maps. */
   anchorClaimNoMansLandObjectives?: boolean;
+  /** Optional v1.1 Scenario terrain layout preset (backward-compatible default: `'claim_no_mans_land'`). */
+  scenarioLayout?: ScenarioMapLayout;
   maxAttempts?: number;
   ruleset: RulesetConstants;
 }
@@ -150,6 +160,10 @@ export function computeArchetypeQuotaSummary(
       parts[0].compoundLabel ?? parts[0].label
     ).toLowerCase();
 
+    if (allTags.has("courtyard_plaza") || allTags.has("open_plaza")) {
+      continue;
+    }
+
     if (allTags.has("bridge")) {
       out.bridgesCount += 1;
       out.raisedGroundEquiv += weight;
@@ -166,7 +180,10 @@ export function computeArchetypeQuotaSummary(
     const isRuinBuilding =
       !isWatercourseCrossing &&
       !isTrenchGroup &&
+      !allTags.has("high_ground") &&
       (Boolean(parts[0].objectiveId) ||
+        allTags.has("stitched_building") ||
+        allTags.has("pillbox") ||
         (isCompoundGroup &&
           (labelSample.includes("ruin") ||
             labelSample.includes("tower") ||
@@ -175,6 +192,7 @@ export function computeArchetypeQuotaSummary(
             labelSample.includes("factory") ||
             labelSample.includes("cloister") ||
             labelSample.includes("bunker") ||
+            labelSample.includes("pillbox") ||
             labelSample.includes("chapel") ||
             labelSample.includes("storefront") ||
             labelSample.includes("bastion") ||
@@ -653,7 +671,7 @@ export function evaluatePerDzStagingAndDeployability(
  * Engine-Verified Golden Rules Audit (< 50ms)
  * ========================================================================== */
 
-function check60mmSaintAdvanceLanes(
+export function check60mmSaintAdvanceLanes(
   board: BoardConfig,
   dzDepth: number,
   terrain: readonly TerrainPiece[],
@@ -1160,12 +1178,16 @@ export function auditBattlefieldGoldenRules(input: {
   deploymentZones: DeploymentZone[];
   ruleset: RulesetConstants;
   expectedObjectives?: number;
+  scenarioLayout?: ScenarioMapLayout;
+  dzDepthOverride?: number;
   elapsedMs?: number;
   attemptsUsed?: number;
 }): BattlefieldAuditReport {
   const { board, archetype, terrain, ruleset } = input;
+  const scenarioLayout: ScenarioMapLayout =
+    input.scenarioLayout ?? "claim_no_mans_land";
   const expectedObjectives = input.expectedObjectives ?? 5;
-  const dzDepth = (board.height - 24) / 2;
+  const dzDepth = input.dzDepthOverride ?? (board.height - 24) / 2;
   const failures: string[] = [];
 
   // 1. Strict Zero Inter-Piece Polygon Overlap + >=1.5" Outer Edge Clearance + NML Smoke Bounds
@@ -1175,9 +1197,22 @@ export function auditBattlefieldGoldenRules(input: {
   let smokeInNmlClean = true;
 
   for (const p of terrain) {
+    const isEdgeButtressed = p.tags.includes("edge_buttressed_sector");
     const isEdgeToEdgeChannel =
       p.tags.includes("trench") || p.tags.includes("watercourse");
-    if (isEdgeToEdgeChannel) {
+    if (isEdgeButtressed) {
+      for (const pt of p.points) {
+        if (
+          pt.x < -1e-2 ||
+          pt.x > board.width + 1e-2 ||
+          pt.y < -1e-2 ||
+          pt.y > board.height + 1e-2
+        ) {
+          outerEdgeMarginClean = false;
+          break;
+        }
+      }
+    } else if (isEdgeToEdgeChannel) {
       for (const pt of p.points) {
         if (
           pt.x < -1e-2 ||
@@ -1301,6 +1336,13 @@ export function auditBattlefieldGoldenRules(input: {
   if (wallPiercingBridgesCount > 0) {
     failures.push(
       `Detected ${wallPiercingBridgesCount} wall-piercing or courtyard-crossing elevated bridge(s).`
+    );
+  }
+  const plankChecks = validateAllPlankBridges(terrain);
+  const invalidPlanks = plankChecks.filter((entry) => !entry.result.valid);
+  if (invalidPlanks.length > 0) {
+    failures.push(
+      `Detected ${invalidPlanks.length} plank bridge(s) failing Two-Anchor Span Check (${invalidPlanks[0].piece.label}: ${invalidPlanks[0].result.reason}).`
     );
   }
   if (!solidOverlapClean) {
@@ -1620,6 +1662,8 @@ export function auditBattlefieldGoldenRules(input: {
   // 5G. Anti-Clumped NML Trenches on no_mans_land & decimated_ruins
   if (
     (archetype === "no_mans_land" || archetype === "decimated_ruins") &&
+    scenarioLayout !== "the_high_ground" &&
+    scenarioLayout !== "from_below" &&
     expectedObjectives >= 5
   ) {
     const nmlTrenchNets = new Map<string, TerrainPiece[]>();
@@ -1668,8 +1712,49 @@ export function auditBattlefieldGoldenRules(input: {
     }
   }
 
+  if (scenarioLayout === "from_below") {
+    const ichorPits = terrain.filter((p) => p.tags.includes("ichor_pit"));
+    if (ichorPits.length !== 3) {
+      failures.push(`From Below requires 3 Ichor Pits, found ${ichorPits.length}.`);
+    } else {
+      for (const pit of ichorPits) {
+        const pitBB = computePointsBBox(pit.points);
+        for (const other of terrain) {
+          if (other.id === pit.id) continue;
+          const oBB = computePointsBBox(other.points);
+          if (isPolygonGapBelow(pit.points, other.points, 1.0 - 1e-2, pitBB, oBB)) {
+            failures.push(
+              `Terrain "${other.label}" violates >= 1.0" clearance around Ichor Pit "${pit.label}".`
+            );
+            break;
+          }
+        }
+      }
+    }
+  } else if (scenarioLayout === "the_high_ground") {
+    const objGroups = new Map<string, TerrainPiece[]>();
+    for (const p of terrain) {
+      if (!p.objectiveId) continue;
+      const arr = objGroups.get(p.objectiveId) ?? [];
+      arr.push(p);
+      objGroups.set(p.objectiveId, arr);
+    }
+    if (objGroups.size !== 5) {
+      failures.push(
+        `The High Ground requires 5 High Ground Objectives, found ${objGroups.size}.`
+      );
+    }
+  }
+
   if (archetype === "no_mans_land") {
-    const reqRuins = expectedObjectives >= 5 ? 5 : 2;
+    const reqRuins =
+      scenarioLayout === "the_high_ground" || scenarioLayout === "from_below"
+        ? 0
+        : scenarioLayout === "hunt_for_heroes"
+        ? 3
+        : expectedObjectives >= 5
+        ? 5
+        : 2;
     if (
       quotas.ruinedBuildingsCount < reqRuins ||
       quotas.dangerousEquiv < 2 ||
@@ -1677,18 +1762,32 @@ export function auditBattlefieldGoldenRules(input: {
       quotas.landmarksEquiv < 2 ||
       quotas.raisedGroundEquiv < 2 ||
       quotas.smokeEquiv < 2 ||
-      quotas.trenchesEquiv < 2
+      quotas.trenchesEquiv < (scenarioLayout === "from_below" ? 1 : 2)
     ) {
       quotasMet = false;
       failures.push(`No Man's Land quotas unmet: ${JSON.stringify(quotas)}`);
     }
   } else if (archetype === "decimated_ruins") {
-    const reqUrbanTrenchEquiv = board.width >= 44 ? 2 : 1;
+    const reqUrbanTrenchEquiv =
+      scenarioLayout === "from_below" || scenarioLayout === "the_high_ground"
+        ? 0
+        : board.width >= 44
+        ? 2
+        : 1;
+    const reqUrbanRuins =
+      scenarioLayout === "the_high_ground" || scenarioLayout === "from_below"
+        ? 2
+        : 6;
+    const reqUrbanBridges =
+      scenarioLayout === "the_high_ground" || scenarioLayout === "from_below"
+        ? 0
+        : 2;
     if (
-      quotas.ruinedBuildingsCount < 6 ||
-      quotas.bridgesCount < 2 ||
+      quotas.ruinedBuildingsCount < reqUrbanRuins ||
+      quotas.bridgesCount < reqUrbanBridges ||
       quotas.difficultEquiv < 2 ||
       quotas.linearCoverEquiv < 2 ||
+      quotas.smokeEquiv < 1 ||
       quotas.trenchesEquiv < reqUrbanTrenchEquiv
     ) {
       quotasMet = false;
@@ -1720,14 +1819,16 @@ export function auditBattlefieldGoldenRules(input: {
     const hasNorthDzFrontline = sunkenTrenches.some(
       (t) => polygonCentroid(t.points).y > board.height - dzDepth + 0.5
     );
+    const needFullConnectedNetwork = scenarioLayout !== "from_below";
     if (
-      quotas.trenchesEquiv < 4 ||
-      minTx > 0.05 ||
-      maxTx < board.width - 0.05 ||
-      !hasCrossNmlSap ||
-      distinctNmlBranches.size < 2 ||
-      !hasSouthDzFrontline ||
-      !hasNorthDzFrontline ||
+      quotas.trenchesEquiv < (needFullConnectedNetwork ? 4 : 2) ||
+      (needFullConnectedNetwork &&
+        (minTx > 0.05 ||
+          maxTx < board.width - 0.05 ||
+          !hasCrossNmlSap ||
+          distinctNmlBranches.size < 2 ||
+          !hasSouthDzFrontline ||
+          !hasNorthDzFrontline)) ||
       quotas.dangerousEquiv < 2 ||
       quotas.difficultEquiv < 2 ||
       quotas.smokeEquiv < 2 ||

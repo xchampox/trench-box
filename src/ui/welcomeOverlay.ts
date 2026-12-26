@@ -133,10 +133,10 @@ export const WELCOME_LAUNCH_CARDS: readonly WelcomeLaunchCardSpec[] = [
   },
   {
     id: "match_setup",
-    title: "⚔ Custom Match Setup",
+    title: "⚔ New Scenario Match",
     subtitle:
-      "Configure scenario, map archetype, seed, starter presets, or custom warbands with Terrain Review.",
-    badge: "Full Setup",
+      "Jump onto a live Terrain Review board — tune scenario, archetype, seed, presets, or paste warband JSON in the Left Dock.",
+    badge: "Live Setup",
     tone: "slate",
   },
   {

@@ -384,6 +384,16 @@ export function buildKitbashedMultiWingRuinPrefab(
         localPoints: rectPts(-1.0, 1.65, 2.25, 2.1),
       },
       {
+        partKey: "west_mid_baffle",
+        label: 'West Hall Curtain (5.5" Solid)',
+        presetId: "landmark",
+        partRole: "wall",
+        floorZ: 5.5,
+        blockingZ: 5.5,
+        tags: ["impassable", "blocking", "cover", "wall"],
+        localPoints: rectPts(-2.9, -0.45, -2.45, 0.4),
+      },
+      {
         partKey: "west_door",
         label: 'West Postern Door (DOOR @0")',
         presetId: "landmark",
@@ -398,7 +408,7 @@ export function buildKitbashedMultiWingRuinPrefab(
           "wall",
           "aperture_door_ground",
         ],
-        localPoints: rectPts(-2.9, -0.85, -2.45, 0.4),
+        localPoints: rectPts(-2.9, -1.65, -2.45, -0.45),
       },
       {
         partKey: "sw_corner_pier",
@@ -408,7 +418,7 @@ export function buildKitbashedMultiWingRuinPrefab(
         floorZ: 5.5,
         blockingZ: 5.5,
         tags: ["impassable", "blocking", "cover", "wall"],
-        localPoints: rectPts(-2.9, -2.4, -2.45, -0.85),
+        localPoints: rectPts(-2.9, -2.4, -2.45, -1.65),
       },
       {
         partKey: "south_breach",
@@ -818,7 +828,7 @@ export function buildKitbashedMultiWingRuinPrefab(
         floorZ: 5.8,
         blockingZ: 5.8,
         tags: ["impassable", "blocking", "cover", "wall"],
-        localPoints: rectPts(2.3, 0.35, 2.75, 2.5),
+        localPoints: rectPts(2.3, -0.45, 2.75, 2.5),
       },
       {
         partKey: "east_door",
@@ -835,7 +845,7 @@ export function buildKitbashedMultiWingRuinPrefab(
           "wall",
           "aperture_door_ground",
         ],
-        localPoints: rectPts(2.3, -0.95, 2.75, 0.35),
+        localPoints: rectPts(2.3, -1.65, 2.75, -0.45),
       },
       {
         partKey: "se_hall_wall",
@@ -845,7 +855,7 @@ export function buildKitbashedMultiWingRuinPrefab(
         floorZ: 5.8,
         blockingZ: 5.8,
         tags: ["impassable", "blocking", "cover", "wall"],
-        localPoints: rectPts(2.3, -2.6, 2.75, -0.95),
+        localPoints: rectPts(2.3, -2.6, 2.75, -1.65),
       },
       {
         partKey: "north_window",
@@ -855,7 +865,7 @@ export function buildKitbashedMultiWingRuinPrefab(
         floorZ: 0,
         blockingZ: 4.0,
         tags: ["elevated", "cover", "blocking", "climbable", "non_standable"],
-        localPoints: rectPts(0.35, 2.05, 2.3, 2.5),
+        localPoints: rectPts(-0.45, 2.05, 2.3, 2.5),
       },
       {
         partKey: "north_breach",
@@ -865,7 +875,7 @@ export function buildKitbashedMultiWingRuinPrefab(
         floorZ: 0,
         blockingZ: 0,
         tags: ["aperture_breach_both"],
-        localPoints: rectPts(-2.4, 2.05, 0.35, 2.5),
+        localPoints: rectPts(-2.4, 2.05, -0.45, 2.5),
       },
       {
         partKey: "south_breach",
@@ -952,12 +962,13 @@ export function buildKitbashedMultiWingRuinPrefab(
   }
 
   // `cruciform_180`: 180°-point-symmetric multi-wing Cruciform Transept Keep (12-vertex footprint)
+  // Staggered breaches guarantee 0° and 90° centerline LoS rays hit solid 5.8" walls while leaving 2.6"+ 60mm portals.
   const swDeck = rectPts(-3.65, -2.5, -1.45, -0.45);
-  const swTranseptWall = rectPts(-2.05, -3.6, -0.8, -3.15);
-  const swCornerWall = rectPts(-4.1, -2.95, -3.65, -0.65);
-  const seBreach = rectPts(-0.8, -3.6, 2.05, -3.15);
-  const westBreach = rectPts(-4.1, -0.65, -3.65, 2.2);
-  const swWindow = rectPts(-3.65, -2.95, -2.05, -2.5);
+  const swTranseptWall = rectPts(-2.85, -3.6, 0.25, -3.15);
+  const swCornerWall = rectPts(-4.1, -2.95, -3.65, 0.25);
+  const seBreach = rectPts(0.25, -3.6, 2.85, -3.15);
+  const westBreach = rectPts(-4.1, 0.25, -3.65, 2.95);
+  const swWindow = rectPts(-3.65, -2.95, -2.85, -2.5);
   const seLadder = rectPts(-1.45, -2.15, -0.75, -0.95);
 
   const parts180: TerrainPrefabPartDef[] = [
@@ -970,18 +981,18 @@ export function buildKitbashedMultiWingRuinPrefab(
       blockingZ: 0,
       tags: ["cover", "kitbashed_ruin"],
       localPoints: [
-        { x: -2.05, y: -3.6 },
-        { x: 2.05, y: -3.6 },
-        { x: 2.05, y: -2.95 },
+        { x: -2.85, y: -3.6 },
+        { x: 2.85, y: -3.6 },
+        { x: 2.85, y: -2.95 },
         { x: 4.1, y: -2.95 },
         { x: 4.1, y: 2.95 },
-        { x: 2.05, y: 2.95 },
-        { x: 2.05, y: 3.6 },
-        { x: -2.05, y: 3.6 },
-        { x: -2.05, y: 2.95 },
+        { x: 2.85, y: 2.95 },
+        { x: 2.85, y: 3.6 },
+        { x: -2.85, y: 3.6 },
+        { x: -2.85, y: 2.95 },
         { x: -4.1, y: 2.95 },
         { x: -4.1, y: -2.95 },
-        { x: -2.05, y: -2.95 },
+        { x: -2.85, y: -2.95 },
       ],
     },
     {
@@ -1500,6 +1511,40 @@ export function applyCompoundRuinBattleDamage(
     archetype: opts?.archetype,
   });
 
+  // Guard helper: verify straight 0° (x=0) and 90° (y=0) ground-level LoS rays through (0, 0)
+  // hit at least one solid blocking part (`blockingZ >= 2.0`, `undersideZ === undefined`) so
+  // battle-damage mutations never reopen straight centerline sniper keyholes.
+  const partsSealCenterlineAxes = (
+    candParts: readonly TerrainPrefabPartDef[]
+  ): boolean => {
+    let blocksNS = false;
+    let blocksEW = false;
+    for (const p of candParts) {
+      if (p.undersideZ !== undefined || p.blockingZ < 2.0 - 1e-4) continue;
+      if (p.partRole === "footprint" || p.partRole === "breach") continue;
+      const pbb = computePointsBBox(p.localPoints);
+      if (!blocksNS && pbb.minX <= -0.05 && pbb.maxX >= 0.05) {
+        for (let y = pbb.minY + 0.05; y <= pbb.maxY - 0.05 + 1e-4; y += 0.2) {
+          if (pointInPolygon({ x: 0, y }, p.localPoints)) {
+            blocksNS = true;
+            break;
+          }
+        }
+      }
+      if (!blocksEW && pbb.minY <= -0.05 && pbb.maxY >= 0.05) {
+        for (let x = pbb.minX + 0.05; x <= pbb.maxX - 0.05 + 1e-4; x += 0.2) {
+          if (pointInPolygon({ x, y: 0 }, p.localPoints)) {
+            blocksEW = true;
+            break;
+          }
+        }
+      }
+      if (blocksNS && blocksEW) return true;
+    }
+    return blocksNS && blocksEW;
+  };
+  const sealedBeforeMutations = partsSealCenterlineAxes(parts);
+
   // 2. Deterministic Aperture Mutation / Wall-End Collapse
   if (symmetric180) {
     // Find 180°-paired windows (floorZ < 5.0)
@@ -1515,12 +1560,17 @@ export function applyCompoundRuinBattleDamage(
           return Math.hypot(ca.x + cb.x, ca.y + cb.y) <= 0.2;
         });
         if (twin) {
+          const snapshot = parts.map(clonePart);
           const keyA = winIndices[a].p.partKey;
           const keyB = twin.p.partKey;
           const idxA = parts.findIndex((p) => p.partKey === keyA);
           if (idxA >= 0) upgradeWindowAtIndexToBreach(idxA);
           const idxB = parts.findIndex((p) => p.partKey === keyB);
           if (idxB >= 0) upgradeWindowAtIndexToBreach(idxB);
+          if (sealedBeforeMutations && !partsSealCenterlineAxes(parts)) {
+            parts = snapshot;
+            continue;
+          }
           break;
         }
       }
@@ -1548,7 +1598,12 @@ export function applyCompoundRuinBattleDamage(
       const prefHigh = rng() < 0.5;
       for (let k = 0; k < wallCandidates.length; k++) {
         const { idx } = wallCandidates[(start + k) % wallCandidates.length];
+        const snapshot = parts.map(clonePart);
         if (tryCollapseOuterWallEnd(idx, prefHigh, trimAmt)) {
+          if (sealedBeforeMutations && !partsSealCenterlineAxes(parts)) {
+            parts = snapshot;
+            continue;
+          }
           return true;
         }
       }
@@ -1560,10 +1615,18 @@ export function applyCompoundRuinBattleDamage(
         .map((p, idx) => ({ p, idx }))
         .filter(({ p }) => p.partRole === "window" && p.floorZ < 5.0);
       if (winCandidates.length === 0) return false;
-      const chosen =
-        winCandidates[Math.floor(rng() * winCandidates.length)].idx;
-      upgradeWindowAtIndexToBreach(chosen);
-      return true;
+      const start = Math.floor(rng() * winCandidates.length);
+      for (let k = 0; k < winCandidates.length; k++) {
+        const chosen = winCandidates[(start + k) % winCandidates.length].idx;
+        const snapshot = parts.map(clonePart);
+        upgradeWindowAtIndexToBreach(chosen);
+        if (sealedBeforeMutations && !partsSealCenterlineAxes(parts)) {
+          parts = snapshot;
+          continue;
+        }
+        return true;
+      }
+      return false;
     };
 
     if (preferCollapseFirst) {

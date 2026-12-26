@@ -900,8 +900,8 @@ export function buildEnvelopeForGroup(pieces: readonly TerrainPiece[]): PlacedFo
         (isNonStandableBarrierPiece(c) && c.blockingZ > 1.0 + 1e-4) ||
         (c.floorZ > 1.0 + 1e-4 &&
           !c.tags.includes("trench") &&
-          !c.tags.includes("trench_wall") &&
           !c.tags.includes("slope") &&
+          !c.tags.includes("ramp") &&
           !c.tags.includes("ladder")))
   );
   const objectiveGroundEntranceIndices: number[] = [];
@@ -1018,9 +1018,20 @@ export function areCandidatePiecesValidAgainstEnvelopes(
 
   for (const cand of candidates) {
     const isEdgeToEdgeLinear =
-      cand.tags.includes("trench") || cand.tags.includes("watercourse");
+      cand.tags.includes("trench") ||
+      cand.tags.includes("watercourse") ||
+      cand.tags.includes("edge_buttressed_sector");
     for (const pt of cand.points) {
-      if (isEdgeToEdgeLinear) {
+      if (cand.tags.includes("edge_buttressed_sector")) {
+        if (
+          pt.x < -1e-3 ||
+          pt.x > board.width + 1e-3 ||
+          pt.y < -1e-3 ||
+          pt.y > board.height + 1e-3
+        ) {
+          return false;
+        }
+      } else if (isEdgeToEdgeLinear) {
         if (
           pt.x < -1e-3 ||
           pt.x > board.width + 1e-3 ||
@@ -1141,11 +1152,15 @@ export function areCandidatePiecesValidAgainstEnvelopes(
 
   for (const ex of envelopes) {
     if (ex.groupId === candEnv.groupId) continue;
+    const isIchorPair =
+      candidates.some((c) => c.tags.includes("ichor_pit")) ||
+      ex.parts.some((p) => p.tags.includes("ichor_pit"));
     const exIsSolid60mmBlocker = ex.isSolid60mmBlocker;
-    // Keep solid/elevated blockers >= 2.45" off Objective/Ruin hulls unless explicitly verified as a tactical satellite / infantry squeeze gap!
+    // Bimodal Gap Rule: keep separate solid/elevated compounds >= 2.60" apart (60mm monster lanes)
+    // and standalone solid blockers >= 1.60" apart (zero dead 0.25"-1.2" micro-cracks!).
     const effectiveBuildingBuf =
       !allowTightSatellite && candIsSolid60mmBlocker && exIsSolid60mmBlocker
-        ? Math.max(buildingBuf, 2.45)
+        ? Math.max(buildingBuf, 2.6)
         : buildingBuf;
 
     let effectiveTrenchBankBuf = trenchBankBuf;
@@ -1165,7 +1180,7 @@ export function areCandidatePiecesValidAgainstEnvelopes(
       }
     }
 
-    const reqBuf =
+    const baseReqBuf =
       candEnv.isBuildingOrObjective || ex.isBuildingOrObjective
         ? effectiveBuildingBuf
         : (candEnv.isTrench && candIsTrenchBank) ||
@@ -1173,8 +1188,10 @@ export function areCandidatePiecesValidAgainstEnvelopes(
           (candEnv.isTrench && ex.isTrench)
         ? effectiveTrenchBankBuf
         : !allowTightSatellite && candIsSolid60mmBlocker && exIsSolid60mmBlocker
-        ? Math.max(scatterBuf, 1.35)
+        ? Math.max(scatterBuf, 1.6)
         : scatterBuf;
+    // Rulebook p. 91: Terrain pieces cannot be set up within 1.0" of an Ichor Pit.
+    const reqBuf = isIchorPair ? Math.max(baseReqBuf, 1.05) : baseReqBuf;
 
     if (!bboxesOverlap(candEnv.bbox, ex.bbox, reqBuf + 0.02)) continue;
     if (bboxGap(candEnv.bbox, ex.bbox) >= reqBuf) continue;

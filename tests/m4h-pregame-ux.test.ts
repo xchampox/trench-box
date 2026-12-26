@@ -15,7 +15,7 @@ import {
   v1_0Ruleset,
 } from "../src/rulesets/v1_0";
 import { LeftTacticalDock } from "../src/ui/leftTacticalDock";
-import { MatchSetupModal } from "../src/ui/matchSetupModal";
+import { PreGameSetupPanel } from "../src/ui/preGameSetupPanel";
 import { TurnHud } from "../src/ui/turnHud";
 import { WarbandImportModal } from "../src/ui/warbandImportModal";
 
@@ -580,50 +580,48 @@ describe("Milestone 4H — Pre-Game UX & Visual Polish", () => {
       assert.equal(chipsAfter[0].classList.contains("is-bench"), true);
       assert.equal(chipsAfter[1].classList.contains("is-active"), true);
 
-      // Verify MatchSetupModal chips also stay in stable roster order on click
-      const msmMount = new MiniElement("div");
-      root.appendChild(msmMount);
-      const msm = new MatchSetupModal(
-        msmMount as unknown as HTMLElement,
+      // Verify PreGameSetupPanel chips also stay in stable roster order on click
+      const pgsMount = new MiniElement("div");
+      root.appendChild(pgsMount);
+      const pgs = new PreGameSetupPanel(
+        pgsMount as unknown as HTMLElement,
         store,
         { onToast: () => {}, onFitBoard: () => {} }
       );
-      msm.open("scenario_match");
-      msm.loadCustomWarbandJson("south", buildDuplicateWretchedWarbandJson());
+      pgs.open("scenario_match");
+      pgs.loadCustomWarbandJson("south", buildDuplicateWretchedWarbandJson());
 
-      const msmChipsBefore = msmMount.querySelectorAll<MiniElement>(
-        '[data-msm-roster-strip="south"] [data-msm-unit-chip]'
+      const pgsChipsBefore = pgsMount.querySelectorAll<MiniElement>(
+        '[data-pgs-roster-strip="south"] [data-pgs-unit-chip]'
       );
-      const beforeOrder = msmChipsBefore.map((c) => c.dataset.msmUnitChip);
+      const beforeOrder = pgsChipsBefore.map((c) => c.dataset.pgsUnitChip);
       assert.deepEqual(beforeOrder, ["south:0", "south:1", "south:2"]);
       assert.deepEqual(
-        msmChipsBefore.map((c) => c.querySelector(".ruc-code")?.textContent.trim()),
+        pgsChipsBefore.map((c) => c.querySelector(".ruc-code")?.textContent.trim()),
         ["WR1", "WR2", "WR3"]
       );
 
-      msmChipsBefore[0].click();
-      const msmChipsAfter = msmMount.querySelectorAll<MiniElement>(
-        '[data-msm-roster-strip="south"] [data-msm-unit-chip]'
+      pgsChipsBefore[0].click();
+      const pgsChipsAfter = pgsMount.querySelectorAll<MiniElement>(
+        '[data-pgs-roster-strip="south"] [data-pgs-unit-chip]'
       );
       assert.deepEqual(
-        msmChipsAfter.map((c) => c.dataset.msmUnitChip),
+        pgsChipsAfter.map((c) => c.dataset.pgsUnitChip),
         beforeOrder,
-        "MatchSetupModal chips must stay in stable roster order on click"
+        "PreGameSetupPanel chips must stay in stable roster order on click"
       );
-      assert.equal(msmChipsAfter[0].classList.contains("is-bench"), true);
-      assert.equal(msmChipsAfter[1].classList.contains("is-active"), true);
+      assert.equal(pgsChipsAfter[0].classList.contains("is-bench"), true);
+      assert.equal(pgsChipsAfter[1].classList.contains("is-active"), true);
     });
   });
 
-  it("2. defaults MatchSetupModal to Terrain Review, auto-focuses Tactical HUD, and renders pinned Spawner return banner", () => {
+  it("2. opens PreGameSetupPanel directly in Terrain Review inside LeftTacticalDock, auto-focuses Tactical HUD, and renders pinned Spawner return banner", () => {
     withMiniDom((root) => {
       const store = new EngineStore(v1_0Ruleset);
       const dockHost = new MiniElement("aside");
       dockHost.id = "spawner-drawer";
       dockHost.className = "side-drawer";
-      const modalMount = new MiniElement("div");
       root.appendChild(dockHost);
-      root.appendChild(modalMount);
 
       const leftDock = new LeftTacticalDock(
         dockHost as unknown as HTMLElement,
@@ -632,6 +630,7 @@ describe("Milestone 4H — Pre-Game UX & Visual Polish", () => {
       );
       new TurnHud(leftDock.getTurnSlotEl(), store, {
         docked: true,
+        hideDuringTerrainReview: true,
         onToast: () => {},
         onOpenMatchSetup: () => {},
         onPanToUnit: () => {},
@@ -639,38 +638,33 @@ describe("Milestone 4H — Pre-Game UX & Visual Polish", () => {
       });
       store.subscribe(() => leftDock.syncModeFromStore());
 
-      const modal = new MatchSetupModal(
-        modalMount as unknown as HTMLElement,
+      const setupPanel = new PreGameSetupPanel(
+        leftDock.getSetupSlotEl(),
         store,
-        { onToast: () => {}, onFitBoard: () => {} }
+        {
+          onToast: () => {},
+          onFitBoard: () => {},
+          onOpenSpawner: () => leftDock.setManualTab("spawner"),
+        }
       );
 
       // Blank Sandbox invariant before launch
       assert.equal(store.getState().matchConfig ?? null, null);
       assert.equal(leftDock.getActiveMode(), "spawner");
 
-      modal.open("scenario_match");
-      const reviewChk = modalMount.querySelector<MiniElement>("#msm-terrain-review");
-      assert.ok(reviewChk, "Expected #msm-terrain-review checkbox");
-      assert.equal(
-        reviewChk.checked,
-        true,
-        "MatchSetupModal must default Terrain Review checkbox to checked (true)"
-      );
-
-      // Launch Scenario Match -> enters terrain_review with LeftTacticalDock on Tactical HUD
-      modalMount.querySelector<MiniElement>("#msm-launch")!.click();
+      // Open Scenario Match -> enters terrain_review directly with LeftTacticalDock on Tactical HUD
+      setupPanel.open("scenario_match");
       assert.equal(store.getState().scenarioState?.phase, "terrain_review");
       assert.equal(leftDock.getActiveMode(), "tactical");
       assert.equal(leftDock.isTacticalHudVisible(), true);
       assert.ok(
-        dockHost.querySelector("#thud-lock-terrain"),
+        dockHost.querySelector("#pgs-lock-terrain"),
         "Lock Terrain & Roll Off DZs button must be immediately visible in Tactical HUD"
       );
 
-      // Secondary Open Spawner button inside TurnHud TERRAIN REVIEW card switches to Spawner + shows pinned banner
-      const openSpawnerBtn = dockHost.querySelector<MiniElement>("#thud-open-spawner");
-      assert.ok(openSpawnerBtn, "Expected #thud-open-spawner button in TERRAIN REVIEW card");
+      // Secondary Open Spawner button inside PreGameSetupPanel switches to Spawner + shows pinned banner
+      const openSpawnerBtn = dockHost.querySelector<MiniElement>("#pgs-open-spawner");
+      assert.ok(openSpawnerBtn, "Expected #pgs-open-spawner button in Pre-Game Setup workspace");
       openSpawnerBtn.click();
 
       assert.equal(leftDock.getActiveMode(), "spawner");
@@ -754,49 +748,46 @@ describe("Milestone 4H — Pre-Game UX & Visual Polish", () => {
     });
   });
 
-  it("3. wires Asymmetric Edit checkbox to asymmetric map generation, preserves it on Reroll Seed, and preserves manual terrain edits", () => {
+  it("3. wires unified Symmetry dropdown to live asymmetric map generation, preserves it on Reroll Seed, and preserves manual terrain edits", () => {
     withMiniDom((root) => {
       const store = new EngineStore(v1_0Ruleset);
-      const hudHost = new MiniElement("div");
-      const modalMount = new MiniElement("div");
-      root.appendChild(hudHost);
-      root.appendChild(modalMount);
+      const setupHost = new MiniElement("div");
+      root.appendChild(setupHost);
 
-      new TurnHud(hudHost as unknown as HTMLElement, store, {
-        docked: true,
-        onToast: () => {},
-        onOpenMatchSetup: () => {},
-        onPanToUnit: () => {},
-        onFitBoard: () => {},
-      });
-      const modal = new MatchSetupModal(
-        modalMount as unknown as HTMLElement,
+      const setupPanel = new PreGameSetupPanel(
+        setupHost as unknown as HTMLElement,
         store,
         { onToast: () => {}, onFitBoard: () => {} }
       );
 
-      // A) Launch with Asymmetric fairness mode -> Asymmetric Edit starts checked
-      modal.open("scenario_match");
-      modalMount
-        .querySelector<MiniElement>("#msm-symmetry")!
-        .setValueAndEmitChange("asymmetric");
-      modalMount.querySelector<MiniElement>("#msm-launch")!.click();
-
+      // A) Open in terrain_review & switch to Asymmetric -> regenerates immediately in asymmetric
+      setupPanel.open("scenario_match");
       assert.equal(store.getState().scenarioState?.phase, "terrain_review");
-      assert.equal(store.getState().matchConfig?.symmetry, "asymmetric");
-      assert.equal(
-        hudHost.querySelector<MiniElement>("#thud-ter-edited")!.checked,
-        true,
-        "Launching with Asymmetric fairness mode must check Asymmetric Edit"
+      const symTerrainSig0 = JSON.stringify(
+        store.getState().terrain.map((t) => t.points)
       );
+      setupHost
+        .querySelector<MiniElement>("#pgs-symmetry")!
+        .setValueAndEmitChange("asymmetric");
 
-      // Toggle Asymmetric Edit OFF on unedited board -> regenerates immediately in rotational_180
+      assert.equal(store.getState().matchConfig?.symmetry, "asymmetric");
       const asymTerrainSig = JSON.stringify(
         store.getState().terrain.map((t) => t.points)
       );
-      hudHost
-        .querySelector<MiniElement>("#thud-ter-edited")!
-        .setCheckedAndEmitChange(false);
+      assert.notEqual(
+        asymTerrainSig,
+        symTerrainSig0,
+        "Switching Symmetry to Asymmetric must visibly regenerate battlefield"
+      );
+      assert.ok(
+        setupHost.querySelector("#pgs-ter-builder"),
+        "Asymmetric layout must reveal Builder selector for p. 32 non-builder DZ choice"
+      );
+
+      // Switch back to rotational_180 -> regenerates immediately in 180° rotational symmetry
+      setupHost
+        .querySelector<MiniElement>("#pgs-symmetry")!
+        .setValueAndEmitChange("rotational_180");
       assert.equal(store.getState().matchConfig?.symmetry, "rotational_180");
       const symTerrainSig = JSON.stringify(
         store.getState().terrain.map((t) => t.points)
@@ -804,38 +795,23 @@ describe("Milestone 4H — Pre-Game UX & Visual Polish", () => {
       assert.notEqual(
         symTerrainSig,
         asymTerrainSig,
-        "Unchecking Asymmetric Edit on unedited board must visibly regenerate battlefield in 180° symmetry"
+        "Switching Symmetry back to 180° Rotational must visibly regenerate battlefield"
       );
 
-      // Toggle Asymmetric Edit ON on unedited board -> regenerates immediately in asymmetric
-      hudHost
-        .querySelector<MiniElement>("#thud-ter-edited")!
-        .setCheckedAndEmitChange(true);
-      assert.equal(store.getState().matchConfig?.symmetry, "asymmetric");
-      const asymAgainSig = JSON.stringify(
-        store.getState().terrain.map((t) => t.points)
-      );
-      assert.notEqual(
-        asymAgainSig,
-        symTerrainSig,
-        "Checking Asymmetric Edit on unedited board must visibly regenerate battlefield in asymmetric mode"
-      );
-
-      // Click Reroll Seed while checked -> preserves asymmetric mode with a fresh seed
+      // Switch back to Asymmetric and click Reroll -> preserves asymmetric mode with fresh seed
+      setupHost
+        .querySelector<MiniElement>("#pgs-symmetry")!
+        .setValueAndEmitChange("asymmetric");
       const seedBeforeReroll = store.getState().matchConfig!.seed;
-      hudHost.querySelector<MiniElement>("#thud-reroll-map")!.click();
+      setupHost.querySelector<MiniElement>("#pgs-reroll-seed")!.click();
       assert.equal(store.getState().matchConfig?.symmetry, "asymmetric");
       assert.notEqual(store.getState().matchConfig?.seed, seedBeforeReroll);
 
       // Switch back to symmetric (unedited) -> then manually drag a non-locked terrain piece
-      hudHost
-        .querySelector<MiniElement>("#thud-ter-edited")!
-        .setCheckedAndEmitChange(false);
+      setupHost
+        .querySelector<MiniElement>("#pgs-symmetry")!
+        .setValueAndEmitChange("rotational_180");
       assert.equal(store.getState().matchConfig?.symmetry, "rotational_180");
-      assert.equal(
-        hudHost.querySelector<MiniElement>("#thud-ter-edited")!.checked,
-        false
-      );
 
       const editablePiece = store.getState().terrain.find((t) => !t.locked);
       assert.ok(editablePiece, "Expected at least one unlocked terrain piece in terrain_review");
@@ -847,25 +823,34 @@ describe("Milestone 4H — Pre-Game UX & Visual Polish", () => {
         .terrain.find((t) => t.id === editablePiece.id)!;
       assert.ok(
         Math.abs(movedPiece.points[0].x - (origX + 1.5)) < 1e-2,
-        "Manual terrain drag must NOT be wiped when Asymmetric Edit auto-checks"
+        "Manual terrain drag must NOT be wiped when Symmetry auto-syncs to Asymmetric"
       );
       assert.equal(
-        hudHost.querySelector<MiniElement>("#thud-ter-edited")!.checked,
-        true,
-        "Manual terrain drag must auto-check Asymmetric Edit for p. 32 DZ choice & future rerolls"
+        store.getState().matchConfig?.symmetry,
+        "asymmetric",
+        "Manual terrain drag must auto-sync Symmetry to asymmetric for p. 32 DZ choice"
+      );
+      assert.equal(
+        store.getState().matchConfig?.terrainEditedManually,
+        true
+      );
+      assert.ok(
+        setupHost.querySelector("[data-pgs-asym-notice]")?.textContent.includes("Asymmetric Edit"),
+        "Manual terrain drag must display Asymmetric Edit indicator in Left Dock"
       );
 
-      // Clicking Reroll Seed after manual edit uses asymmetric mode and resets manual-edit tracking
-      hudHost.querySelector<MiniElement>("#thud-reroll-map")!.click();
+      // Clicking Reroll Seed after manual edit keeps asymmetric mode and resets manual-edit tracking
+      setupHost.querySelector<MiniElement>("#pgs-reroll-seed")!.click();
       assert.equal(store.getState().matchConfig?.symmetry, "asymmetric");
+      assert.equal(store.getState().matchConfig?.terrainEditedManually, false);
 
-      // Now unchecking Asymmetric Edit regenerates again because Reroll Seed cleared the manual-edit flag
+      // Switching back to 180° Rotational regenerates cleanly
       const postRerollSig = JSON.stringify(
         store.getState().terrain.map((t) => t.points)
       );
-      hudHost
-        .querySelector<MiniElement>("#thud-ter-edited")!
-        .setCheckedAndEmitChange(false);
+      setupHost
+        .querySelector<MiniElement>("#pgs-symmetry")!
+        .setValueAndEmitChange("rotational_180");
       assert.equal(store.getState().matchConfig?.symmetry, "rotational_180");
       assert.notEqual(
         JSON.stringify(store.getState().terrain.map((t) => t.points)),
@@ -878,27 +863,27 @@ describe("Milestone 4H — Pre-Game UX & Visual Polish", () => {
     withMiniDom((root) => {
       const store = new EngineStore(v1_0Ruleset);
       const hudHost = new MiniElement("div");
-      const modalMount = new MiniElement("div");
+      const setupHost = new MiniElement("div");
       root.appendChild(hudHost);
-      root.appendChild(modalMount);
+      root.appendChild(setupHost);
 
       new TurnHud(hudHost as unknown as HTMLElement, store, {
         docked: true,
+        hideDuringTerrainReview: true,
         onToast: () => {},
         onOpenMatchSetup: () => {},
         onPanToUnit: () => {},
         onFitBoard: () => {},
       });
-      const modal = new MatchSetupModal(
-        modalMount as unknown as HTMLElement,
+      const setupPanel = new PreGameSetupPanel(
+        setupHost as unknown as HTMLElement,
         store,
         { onToast: () => {}, onFitBoard: () => {} }
       );
 
-      // Default MatchSetupModal controllers: South = human (New Antioch), North = ai (Court)
-      modal.open("scenario_match");
-      modalMount.querySelector<MiniElement>("#msm-launch")!.click();
-      hudHost.querySelector<MiniElement>("#thud-lock-terrain")!.click();
+      // Default PreGameSetupPanel controllers: South = human (New Antioch), North = ai (Court)
+      setupPanel.open("scenario_match");
+      setupHost.querySelector<MiniElement>("#pgs-lock-terrain")!.click();
 
       assert.equal(store.getState().scenarioState?.phase, "deployment_rolloff");
 

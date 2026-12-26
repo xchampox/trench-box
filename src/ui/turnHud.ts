@@ -54,6 +54,7 @@ export interface TurnHudCallbacks {
   onLayoutChanged?: () => void;
   onAutoDeployBot?: () => void;
   docked?: boolean;
+  hideDuringTerrainReview?: boolean;
 }
 
 function escapeHtml(raw: string): string {
@@ -90,12 +91,16 @@ function computeTerrainGeometrySignature(
 }
 
 export class TurnHud {
+  public static readonly SETUP_CONFIRM_TIMEOUT_MS = 4000;
+
   private container: HTMLElement;
   private store: EngineStore;
   private callbacks: TurnHudCallbacks;
   private rootEl: HTMLDivElement;
 
   private deedsPopoverOpen = false;
+  private setupConfirmArmed = false;
+  private setupConfirmTimerId: ReturnType<typeof setTimeout> | null = null;
   private terrainEditedFlag = false;
   private terrainBuilderSide: Side = "south";
   private inTerrainReviewSession = false;
@@ -203,8 +208,64 @@ export class TurnHud {
     this.rootEl.classList.toggle("is-docked", docked);
   }
 
+  isMatchSetupConfirmArmed(): boolean {
+    return this.setupConfirmArmed;
+  }
+
+  disarmMatchSetupConfirm(): boolean {
+    const wasArmed = this.setupConfirmArmed;
+    if (this.setupConfirmTimerId !== null) {
+      const cancel =
+        typeof window !== "undefined" &&
+        typeof window.clearTimeout === "function"
+          ? window.clearTimeout.bind(window)
+          : clearTimeout;
+      cancel(this.setupConfirmTimerId);
+      this.setupConfirmTimerId = null;
+    }
+    this.setupConfirmArmed = false;
+    const btn = this.rootEl.querySelector<HTMLButtonElement>("#thud-open-setup");
+    if (btn) {
+      btn.textContent = "⚙";
+      btn.classList.remove("is-confirm-armed");
+      btn.setAttribute("aria-pressed", "false");
+      btn.dataset.hudTip = "Open Match Setup & Map Generator";
+    }
+    return wasArmed;
+  }
+
+  private armMatchSetupConfirm(): void {
+    if (this.setupConfirmTimerId !== null) {
+      const cancel =
+        typeof window !== "undefined" &&
+        typeof window.clearTimeout === "function"
+          ? window.clearTimeout.bind(window)
+          : clearTimeout;
+      cancel(this.setupConfirmTimerId);
+      this.setupConfirmTimerId = null;
+    }
+    this.setupConfirmArmed = true;
+    const btn = this.rootEl.querySelector<HTMLButtonElement>("#thud-open-setup");
+    if (btn) {
+      btn.textContent = "Confirm New Match Setup?";
+      btn.classList.add("is-confirm-armed");
+      btn.setAttribute("aria-pressed", "true");
+      btn.dataset.hudTip =
+        "Click again within 4s to reset this match into Pre-Game Terrain Review (Esc to cancel)";
+    }
+    const schedule =
+      typeof window !== "undefined" && typeof window.setTimeout === "function"
+        ? window.setTimeout.bind(window)
+        : setTimeout;
+    this.setupConfirmTimerId = schedule(() => {
+      this.setupConfirmTimerId = null;
+      this.disarmMatchSetupConfirm();
+    }, TurnHud.SETUP_CONFIRM_TIMEOUT_MS);
+  }
+
   closePopovers(): boolean {
-    if (!this.deedsPopoverOpen) return false;
+    const disarmed = this.disarmMatchSetupConfirm();
+    if (!this.deedsPopoverOpen) return disarmed;
     this.deedsPopoverOpen = false;
     this.render();
     return true;
@@ -1368,7 +1429,12 @@ export class TurnHud {
     const cfg = state.matchConfig;
     const sc = state.scenarioState;
 
-    if (!cfg || !sc) {
+    if (
+      !cfg ||
+      !sc ||
+      (this.callbacks.hideDuringTerrainReview && sc.phase === "terrain_review")
+    ) {
+      this.disarmMatchSetupConfirm();
       this.deedsPopoverOpen = false;
       this.rootEl.classList.add("hidden");
       this.rootEl.innerHTML = "";
@@ -1497,10 +1563,15 @@ export class TurnHud {
           <button
             type="button"
             id="thud-open-setup"
-            class="mini-btn"
-            data-hud-tip="Open Match Setup & Map Generator"
+            class="mini-btn${this.setupConfirmArmed ? " is-confirm-armed" : ""}"
+            aria-pressed="${this.setupConfirmArmed ? "true" : "false"}"
+            data-hud-tip="${
+              this.setupConfirmArmed
+                ? "Click again within 4s to reset this match into Pre-Game Terrain Review (Esc to cancel)"
+                : "Open Match Setup & Map Generator"
+            }"
           >
-            ⚙
+            ${this.setupConfirmArmed ? "Confirm New Match Setup?" : "⚙"}
           </button>
           <button
             type="button"
@@ -1551,7 +1622,20 @@ export class TurnHud {
 
     this.rootEl
       .querySelector<HTMLButtonElement>("#thud-open-setup")
-      ?.addEventListener("click", () => this.callbacks.onOpenMatchSetup());
+      ?.addEventListener("click", () => {
+        const curPhase = this.store.getState().scenarioState?.phase ?? null;
+        if (!curPhase || curPhase === "terrain_review") {
+          this.disarmMatchSetupConfirm();
+          this.callbacks.onOpenMatchSetup();
+          return;
+        }
+        if (!this.setupConfirmArmed) {
+          this.armMatchSetupConfirm();
+          return;
+        }
+        this.disarmMatchSetupConfirm();
+        this.callbacks.onOpenMatchSetup();
+      });
 
     this.rootEl
       .querySelector<HTMLButtonElement>("#thud-new-match")

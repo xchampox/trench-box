@@ -28,6 +28,7 @@ import type { ToastTone } from "./rightSidebar";
 
 export interface SpawnerDrawerCallbacks {
   onOpenWarbandImport?: (preferredSide: Side) => void;
+  onOpenStandaloneMap?: () => void;
   onToast?: (message: string, tone?: ToastTone) => void;
 }
 
@@ -251,6 +252,10 @@ export class SpawnerDrawer {
           <select id="sp-board-size" class="field-input">
             ${boardOptionsHtml}
           </select>
+
+          <button type="button" id="sp-open-standalone-map" class="action-btn secondary-btn full-width" title="Open the Live Seeded Map Generator in the Left Dock (Standalone Sandbox Terrain)">
+            🌍 Standalone Map Generator
+          </button>
 
           <div class="btn-row">
             <button type="button" id="sp-add-dz" class="action-btn secondary-btn">
@@ -559,6 +564,12 @@ export class SpawnerDrawer {
     this.lockAllTerrainCheckbox.addEventListener("change", () => {
       this.store.setAllTerrainLocked(this.lockAllTerrainCheckbox.checked);
     });
+
+    this.root
+      .querySelector<HTMLButtonElement>("#sp-open-standalone-map")
+      ?.addEventListener("click", () => {
+        this.callbacks?.onOpenStandaloneMap?.();
+      });
 
     this.root
       .querySelector<HTMLButtonElement>("#sp-import-warband")!

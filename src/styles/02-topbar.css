@@ -192,14 +192,18 @@
   border-right-color: rgba(185, 56, 56, 0.38);
 }
 
-.tb-danger.is-confirm-armed {
+.tb-danger.is-confirm-armed,
+.tb-match-btn.is-confirm-armed,
+.mini-btn.is-confirm-armed {
   background: linear-gradient(180deg, #b91c1c 0%, #881337 100%);
   border-color: #f87171;
   color: #fff5f5;
   box-shadow: inset 0 0 0 1px rgba(254, 202, 202, 0.45);
 }
 
-.tb-danger.is-confirm-armed:hover:not(:disabled) {
+.tb-danger.is-confirm-armed:hover:not(:disabled),
+.tb-match-btn.is-confirm-armed:hover:not(:disabled),
+.mini-btn.is-confirm-armed:hover:not(:disabled) {
   background: linear-gradient(180deg, #dc2626 0%, #9f1239 100%);
   border-color: #fca5a5;
 }
