@@ -2707,6 +2707,13 @@ export function executeCombatSubAttack(
       pulledTo,
     });
 
+    const fallCausedOoA =
+      ledgeCheckSummary?.fallOutcomeLabel === "Out of Action" ||
+      forcedPullFallSummary?.fallOutcomeLabel === "Out of Action";
+    const directAttackOoA =
+      finalTargetOutcome === "OUT_OF_ACTION" &&
+      (injury.appliesOoaFlag || injury.finalOutcome === "OUT_OF_ACTION" || !fallCausedOoA);
+
     logTargets.push({
       unitId: slot.profile.id,
       code: slot.profile.code,
@@ -2727,6 +2734,9 @@ export function executeCombatSubAttack(
           exterminansSinGained +
           omniaDownSinGained || undefined,
       sinStrippedByOpponent: injury.perversionSinStripped || undefined,
+      ...(usedBloodbath ? { usedBloodbath: true } : {}),
+      ...(directAttackOoA ? { directAttackOoA: true } : {}),
+      ...(fallCausedOoA ? { fallCausedOoA: true } : {}),
       ...(ledgeCheckSummary ? { ledgeCheck: ledgeCheckSummary } : {}),
       ...(forcedPullFallSummary
         ? { forcedPullFall: forcedPullFallSummary }
@@ -2935,6 +2945,19 @@ export function executeCombatSubAttack(
     actionTotal:
       actionRoll.outcome === "NO_ROLL" ? undefined : actionRoll.keptSum,
     actionOutcome: actionRoll.outcome,
+    isRangedAttack: action.isRangedAttack,
+    isMeleeAttack: action.isMeleeAttack,
+    ...(preview.divingChargeBonusActive ? { usedDivingCharge: true } : {}),
+    ...(action.isRangedAttack &&
+    preview.legality.isLongRange &&
+    !preview.effectiveIgnoreLongRange
+      ? { usedLongRangeModifier: true }
+      : {}),
+    ...(action.isMeleeAttack &&
+    preview.actionModifiers.some((m) => m.label === "Defended Obstacle")
+      ? { usedDefendedObstacle: true }
+      : {}),
+    ...(preview.isRisky ? { wasRiskyRoll: true } : {}),
     ...(blastOutcome?.scatterApplied && blastOutcome.blastCenter
       ? {
           scatterInfo: {

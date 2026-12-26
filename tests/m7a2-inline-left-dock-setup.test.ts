@@ -824,7 +824,9 @@ describe("M7A.2 — Live LeftTacticalDock Pre-Game & terrain_review Setup Worksp
       harness.body.querySelector("#pgs-board-size")!.setValueAndEmitChange("36");
       assert.equal(app.store.getState().board.width, 36);
 
-      // Change Archetype: no_mans_land -> trench_lines
+      // Switch to XII. Great War (all 3 archetypes unlocked) then change Archetype: no_mans_land -> trench_lines
+      harness.body.querySelector("#pgs-scenario")!.setValueAndEmitChange("great_war");
+      assert.equal(app.store.getState().matchConfig?.scenarioId, "great_war");
       const sigNml = JSON.stringify(app.store.getState().terrain.map((t) => t.points));
       harness.body.querySelector("#pgs-archetype")!.setValueAndEmitChange("trench_lines");
       assert.equal(app.store.getState().matchConfig?.archetype, "trench_lines");

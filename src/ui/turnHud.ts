@@ -1,6 +1,6 @@
 import { describeDicePool } from "../engine/dice";
 import { computeActionOdds, formatOddsPercent } from "../engine/diceOdds";
-import { isUnitNonBlocking, pointInPolygon } from "../engine/geometry";
+import { isUnitNonBlocking } from "../engine/geometry";
 import {
   applyMorpheanMindDecision,
   beginMoralePhase,
@@ -30,18 +30,21 @@ import type {
   UnitProfile,
 } from "../engine/types";
 import {
-  collectUnitTraitTokens,
   autoDeployRemainingMatchUnits,
-  findBlockingEnemyInfiltratorExclusion16,
+  collectObjectiveGroups,
+  collectUnitTraitTokens,
+  findBestSpecialInfiltratorPlacement,
   generateVerifiedBattlefield,
+  getHighGroundSecretForSide,
+  getHuntForHeroesSecretForSide,
   getScenarioDescriptor,
   getSideController,
+  isSecretKeyRevealed,
   isSideAiControlled,
+  readScenarioCustomData,
   resolveBaseArchetypeModelId,
   unitCarriesHolySmoke,
   unitCarriesHolyWaterOfLalibela,
-  unitHasRedBrigadeGuardDog,
-  findBlockingEnemyGuardianForInfiltrator,
 } from "../rulesets/v1_0";
 import type { ToastTone } from "./rightSidebar";
 
@@ -315,44 +318,6 @@ export class TurnHud {
       this.callbacks.onToast(check.reason, "error");
       return true;
     }
-    if (prof && cls?.isInfiltrator && !state.activeActivation?.refereeOverride) {
-      const ownDz = state.deploymentZones.find((dz) => dz.side === prof.side);
-      const insideOwnDz = Boolean(
-        ownDz && pointInPolygon({ x: targetPoint.x, y: targetPoint.y }, ownDz.points)
-      );
-      if (!insideOwnDz) {
-        const block16 = findBlockingEnemyInfiltratorExclusion16(
-          state,
-          ruleset,
-          prof,
-          { x: targetPoint.x, y: targetPoint.y, z: check.z, rot },
-          (ep, cat) => (unitHasRedBrigadeGuardDog(ep, cat) ? "Guard Dog" : null)
-        );
-        if (block16) {
-          this.callbacks.onToast(
-            `Blocked by enemy ${block16.sourceLabel} [${block16.code}] (${block16.gapInches.toFixed(1)}" < 16" exclusion).`,
-            "error"
-          );
-          return true;
-        }
-        const block12 = findBlockingEnemyGuardianForInfiltrator(
-          state,
-          ruleset,
-          prof.side,
-          targetPoint.x,
-          targetPoint.y,
-          check.z,
-          prof.base
-        );
-        if (block12) {
-          this.callbacks.onToast(
-            `Blocked by enemy Guardian [${block12.code}] (${block12.gapInches.toFixed(1)}" < 12" exclusion).`,
-            "error"
-          );
-          return true;
-        }
-      }
-    }
 
     this.store.setHoveredDeployUnitId(null);
     this.store.applyMatchStateMutation((draft) => {
@@ -418,6 +383,14 @@ export class TurnHud {
         this.store.clearCanvasPickMode();
         this.store.selectUnit(unitId, { preservePickMode: true });
       }
+    } else if (after.scenarioState?.phase === "post_deploy_secret") {
+      this.store.clearCanvasPickMode();
+      this.store.selectUnit(unitId, { preservePickMode: true });
+      this.callbacks.onToast(
+        "Deployment complete — lock Post-Deploy Secret Intel before Turn 1!",
+        "success"
+      );
+      return true;
     } else {
       this.store.clearCanvasPickMode();
       this.store.selectUnit(unitId, { preservePickMode: true });
@@ -595,58 +568,49 @@ export class TurnHud {
         : [dzMinY + 1.8, (dzMinY + dzMaxY) * 0.5, dzMaxY - 1.8];
 
     let chosenSpot: Point2D | null = null;
+    let chosenUseNormalFallback = useNormalFallback;
+    if (isInfilUnit && sc.deployment?.wave === "infiltrator") {
+      const bestInfil = findBestSpecialInfiltratorPlacement(
+        state,
+        ruleset,
+        descriptor,
+        unit
+      );
+      if (bestInfil) {
+        chosenSpot = { x: bestInfil.x, y: bestInfil.y };
+        chosenUseNormalFallback = !bestInfil.deployedViaSpecialInfiltrator;
+      }
+    }
+
     const dangerousTag = ruleset.movement.dangerousTag ?? "dangerous";
-    for (const avoidDangerous of [true, false]) {
-      for (const cy of yList) {
-        for (let gx = 2.2; gx <= bw - 2.2; gx += 1.5) {
-          const res = validateDeploymentPlacement(state, ruleset, descriptor, {
-            unitId: unit.id,
-            x: gx,
-            y: cy,
-            useNormalFallback,
-          });
-          if (!res.ok) continue;
-          const insideOwnDz = Boolean(
-            ownDz && pointInPolygon({ x: gx, y: cy }, ownDz.points)
-          );
-          if (
-            isInfilUnit &&
-            !insideOwnDz &&
-            (findBlockingEnemyInfiltratorExclusion16(
-              state,
-              ruleset,
-              unit,
-              { x: gx, y: cy, z: res.z, rot: res.rot },
-              (ep, cat) => (unitHasRedBrigadeGuardDog(ep, cat) ? "Guard Dog" : null)
-            ) ||
-              findBlockingEnemyGuardianForInfiltrator(
-                state,
-                ruleset,
-                unit.side,
-                gx,
-                cy,
-                res.z,
-                unit.base
-              ))
-          ) {
-            continue;
+    if (!chosenSpot) {
+      for (const avoidDangerous of [true, false]) {
+        for (const cy of yList) {
+          for (let gx = 2.2; gx <= bw - 2.2; gx += 1.5) {
+            const res = validateDeploymentPlacement(state, ruleset, descriptor, {
+              unitId: unit.id,
+              x: gx,
+              y: cy,
+              useNormalFallback,
+            });
+            if (!res.ok) continue;
+            if (
+              avoidDangerous &&
+              doesFootprintTouchDangerousTerrain(
+                { center: { x: gx, y: cy }, rot: res.rot, base: unit.base },
+                state.terrain,
+                dangerousTag
+              )
+            ) {
+              continue;
+            }
+            chosenSpot = { x: gx, y: cy };
+            break;
           }
-          if (
-            avoidDangerous &&
-            doesFootprintTouchDangerousTerrain(
-              { center: { x: gx, y: cy }, rot: res.rot, base: unit.base },
-              state.terrain,
-              dangerousTag
-            )
-          ) {
-            continue;
-          }
-          chosenSpot = { x: gx, y: cy };
-          break;
+          if (chosenSpot) break;
         }
         if (chosenSpot) break;
       }
-      if (chosenSpot) break;
     }
 
     if (!chosenSpot) {
@@ -663,7 +627,7 @@ export class TurnHud {
         unitId: unit.id,
         x: chosenSpot!.x,
         y: chosenSpot!.y,
-        useNormalFallback,
+        useNormalFallback: chosenUseNormalFallback,
       });
       if (res.ok) {
         const depU = draft.units[unit.id];
@@ -686,7 +650,7 @@ export class TurnHud {
             unitId: unit.id,
             x: Number(chosenSpot!.x.toFixed(2)),
             y: Number(chosenSpot!.y.toFixed(2)),
-            ...(useNormalFallback ? { useNormalFallback: true } : {}),
+            ...(chosenUseNormalFallback ? { useNormalFallback: true } : {}),
           } as SerializedMatchAction,
         ];
       }
@@ -744,12 +708,89 @@ export class TurnHud {
     return `
       <div class="thud-deeds-popover" role="dialog" aria-label="Glorious Deeds Tracker">
         <div class="thud-pop-head">
-          <strong>🏆 Glorious Deeds (+1 VP each, Once per Match)</strong>
+          <strong>🏆 Glorious Deeds (Once per Match)</strong>
           <button type="button" id="thud-close-deeds" class="mini-btn">✕</button>
         </div>
         <div class="thud-deeds-list">${rows}</div>
       </div>
     `;
+  }
+
+  private renderSecretIntelRowHtml(): string {
+    const state = this.store.getState();
+    const sc = state.scenarioState;
+    const cfg = state.matchConfig;
+    if (!sc || !cfg || !sc.postDeploySecret) return "";
+    if (
+      cfg.scenarioId !== "hunt_for_heroes" &&
+      cfg.scenarioId !== "the_high_ground"
+    ) {
+      return "";
+    }
+    const pds = sc.postDeploySecret;
+    if (!pds.completedSides.south && !pds.completedSides.north) return "";
+
+    const isHotseat =
+      !isSideAiControlled(state, "south") && !isSideAiControlled(state, "north");
+    const isReferee = Boolean(this.store.getRefereeOverride());
+    const isGameOver = sc.phase === "game_over";
+    const objGroups =
+      cfg.scenarioId === "the_high_ground" ? collectObjectiveGroups(state) : [];
+
+    const unitCode = (uid: string | null): string => {
+      if (!uid) return "None";
+      const p = this.store.findUnitProfile(uid);
+      return p ? `[${p.code}]` : uid;
+    };
+
+    const renderSidePill = (side: Side): string => {
+      if (!pds.completedSides[side]) {
+        return `<span class="thud-secret-pill" data-secret-intel="${side}">🕵 ${
+          side === "south" ? "S" : "N"
+        }: Choosing…</span>`;
+      }
+      const isHumanOwner = !isSideAiControlled(state, side);
+      const canPeekOwn = isReferee || isGameOver || (isHumanOwner && !isHotseat);
+
+      if (cfg.scenarioId === "hunt_for_heroes") {
+        const sec = getHuntForHeroesSecretForSide(state, side);
+        const assetRev = isGameOver || isSecretKeyRevealed(state, `${side}:asset`);
+        const marksRev = isGameOver || isSecretKeyRevealed(state, `${side}:marks`);
+        const showAsset = assetRev || canPeekOwn;
+        const showMarks = marksRev || canPeekOwn;
+        const assetTxt = showAsset
+          ? `Asset ${unitCode(sec?.assetUnitId ?? null)}`
+          : "Asset 🔒";
+        const marksTxt = showMarks
+          ? `Marks ${(sec?.markUnitIds ?? []).map(unitCode).join(",") || "None"}`
+          : `Marks 🔒 (${sec?.markUnitIds.length ?? 0})`;
+        const anyRev = assetRev || marksRev;
+        return `<span class="thud-secret-pill ${
+          anyRev ? "is-revealed" : ""
+        }" data-secret-intel="${side}" title="${escapeHtml(
+          `${state.rosters[side].name} Secret Intel`
+        )}">${anyRev ? "👁" : "🔒"} ${
+          side === "south" ? "S" : "N"
+        }: ${escapeHtml(assetTxt)} • ${escapeHtml(marksTxt)}</span>`;
+      }
+
+      const sec = getHighGroundSecretForSide(state, side);
+      const rev = isGameOver || isSecretKeyRevealed(state, `${side}:priority`);
+      const show = rev || canPeekOwn;
+      const objLabel =
+        objGroups.find((g) => g.objectiveId === sec?.priorityObjectiveId)?.label ??
+        sec?.priorityObjectiveId ??
+        "Objective";
+      return `<span class="thud-secret-pill ${
+        rev ? "is-revealed" : ""
+      }" data-secret-intel="${side}" title="${escapeHtml(
+        `${state.rosters[side].name} Top Priority Objective`
+      )}">${rev ? "👁" : "🔒"} ${side === "south" ? "S" : "N"} Priority: ${
+        show ? escapeHtml(objLabel) : "🔒 Secret"
+      }</span>`;
+    };
+
+    return `<div class="thud-secret-intel-row">${renderSidePill("south")}${renderSidePill("north")}</div>`;
   }
 
   private renderPhaseDrawerHtml(): string {
@@ -1041,6 +1082,37 @@ export class TurnHud {
       `;
     }
 
+    // 3B. POST-DEPLOY SECRET INTEL
+    if (sc.phase === "post_deploy_secret" && sc.postDeploySecret) {
+      const pds = sc.postDeploySecret;
+      const awaitingSide: Side = !pds.completedSides.south ? "south" : "north";
+      const awaitingName = state.rosters[awaitingSide].name;
+      const awaitingIsBot = isSideAiControlled(state, awaitingSide);
+      const secretTitle =
+        cfg.scenarioId === "hunt_for_heroes"
+          ? "Marks & Assets"
+          : "Top Priority Objective";
+      return `
+        <div class="thud-phase-drawer">
+          <div class="thud-drawer-row">
+            <span>
+              🕵 <strong>Post-Deploy Secret Intel (${escapeHtml(secretTitle)}):</strong>
+              ${
+                awaitingIsBot
+                  ? `🤖 Sparring Bot (${escapeHtml(awaitingName)}) ready to lock Secret Intel.`
+                  : `<strong>${escapeHtml(awaitingName)}</strong> — select your secret choice in the bottom bar and click <strong>Lock Intel</strong>.`
+              }
+            </span>
+            ${
+              awaitingIsBot
+                ? `<button type="button" id="thud-autodeploy-bot" class="action-btn primary-btn compact-btn">🤖 Lock Bot Secret Intel</button>`
+                : ""
+            }
+          </div>
+        </div>
+      `;
+    }
+
     // 4. INITIATIVE PHASE
     if (sc.phase === "initiative" && sc.initiative) {
       const init = sc.initiative;
@@ -1196,6 +1268,55 @@ export class TurnHud {
     // 5. MORALE & END-OF-TURN SCORING
     if (sc.phase === "morale" && sc.moralePhase) {
       const mp = sc.moralePhase;
+      const moraleDisabled = descriptor.moraleEnabled === false;
+      const turnScoring = descriptor.evaluateTurnEndScoring
+        ? descriptor.evaluateTurnEndScoring(state, ruleset)
+        : (() => {
+            const objs = descriptor.evaluateObjectives(state, ruleset);
+            return {
+              southVp: objs
+                .filter((o) => o.controlledBy === "south")
+                .reduce((s, o) => s + o.vpValue, 0),
+              northVp: objs
+                .filter((o) => o.controlledBy === "north")
+                .reduce((s, o) => s + o.vpValue, 0),
+              controlledObjectiveIds: { south: [], north: [] },
+              objectives: objs,
+            };
+          })();
+      const southVpGain = turnScoring.southVp;
+      const northVpGain = turnScoring.northVp;
+
+      if (moraleDisabled) {
+        return `
+          <div class="thud-phase-drawer">
+            <div class="thud-to-the-death-banner" data-to-the-death-banner>
+              ⚔ <strong>To the Death!</strong> — Morale Checks and Fleeing are disabled in ${escapeHtml(
+                cfg.scenarioName
+              )}.
+            </div>
+            <div class="thud-drawer-row thud-score-foot">
+              <span>
+                ☩ <strong>End of Turn ${state.turn}:</strong>
+                ${escapeHtml(southName)} <strong>${state.vp.south} VP</strong> •
+                ${escapeHtml(northName)} <strong>${state.vp.north} VP</strong>
+              </span>
+              <button
+                type="button"
+                id="thud-score-advance"
+                class="action-btn primary-btn compact-btn"
+              >
+                🏆 ${
+                  state.turn >= state.maxTurns && !cfg.provingGround
+                    ? "Finish Match"
+                    : `Start Turn ${state.turn + 1}`
+                }
+              </button>
+            </div>
+          </div>
+        `;
+      }
+
       const sInfo = descriptor.evaluateMorale(state, ruleset, "south");
       const nInfo = descriptor.evaluateMorale(state, ruleset, "north");
       const initHolder: Side = sc.initiative?.winnerSide ?? "south";
@@ -1337,13 +1458,6 @@ export class TurnHud {
         })
         .join("");
 
-      const objs = descriptor.evaluateObjectives(state, ruleset);
-      const southVpGain = objs
-        .filter((o) => o.controlledBy === "south")
-        .reduce((s, o) => s + o.vpValue, 0);
-      const northVpGain = objs
-        .filter((o) => o.controlledBy === "north")
-        .reduce((s, o) => s + o.vpValue, 0);
       const bothChecked = mp.checkedSides.south && mp.checkedSides.north;
 
       return `
@@ -1352,7 +1466,7 @@ export class TurnHud {
           <div class="thud-morale-grid">${sideCards}</div>
           <div class="thud-drawer-row thud-score-foot">
             <span>
-              ☩ <strong>End of Turn ${state.turn} Objective Scoring:</strong>
+              ☩ <strong>End of Turn ${state.turn} Scoring:</strong>
               ${escapeHtml(southName)} <strong>+${southVpGain} VP</strong> •
               ${escapeHtml(northName)} <strong>+${northVpGain} VP</strong>
             </span>
@@ -1362,7 +1476,7 @@ export class TurnHud {
               class="action-btn primary-btn compact-btn"
               ${!bothChecked ? "disabled" : ""}
             >
-              🏆 Score Objectives &amp; ${
+              🏆 Score Turn &amp; ${
                 state.turn >= state.maxTurns && !cfg.provingGround
                   ? "Finish Match"
                   : `Start Turn ${state.turn + 1}`
@@ -1379,6 +1493,13 @@ export class TurnHud {
       const sDeed = state.deedsVp.south;
       const nObj = state.vp.north;
       const nDeed = state.deedsVp.north;
+      const cd = readScenarioCustomData(state);
+      const bonusNotes =
+        cd.endOfGameSummaryLines && cd.endOfGameSummaryLines.length > 0
+          ? `<div class="thud-win-breakdown">${cd.endOfGameSummaryLines
+              .map(escapeHtml)
+              .join(" • ")}</div>`
+          : "";
       const claimedList = Object.values(sc.claimedDeeds)
         .map(
           (c) =>
@@ -1398,12 +1519,13 @@ export class TurnHud {
               <div class="thud-win-breakdown">
                 ${escapeHtml(southName)}: <strong>${
         sObj + sDeed
-      } VP</strong> (${sObj} Objectives + ${sDeed} Deeds)
+      } VP</strong> (${sObj} Scenario + ${sDeed} Deeds)
                 &nbsp;•&nbsp;
                 ${escapeHtml(northName)}: <strong>${
         nObj + nDeed
-      } VP</strong> (${nObj} Objectives + ${nDeed} Deeds)
+      } VP</strong> (${nObj} Scenario + ${nDeed} Deeds)
               </div>
+              ${bonusNotes}
               ${
                 claimedList
                   ? `<div class="thud-win-deeds">${claimedList}</div>`
@@ -1462,11 +1584,15 @@ export class TurnHud {
         sc.deployment?.wave === "infiltrator"
           ? "Deployment: Infiltrators"
           : "Deployment: Standard",
+      post_deploy_secret: "Secret Intel",
       initiative: "Initiative Phase",
       activation: `Activation: ${
         state.rosters[state.activeSide ?? "south"].name
       }`,
-      morale: "Morale & Scoring",
+      morale:
+        descriptor.moraleEnabled === false
+          ? "Turn Scoring"
+          : "Morale & Scoring",
       game_over: "Match Complete",
     };
 
@@ -1550,16 +1676,22 @@ export class TurnHud {
 
         <div class="thud-right">
           ${endTurnBtnHtml}
-          <button
-            type="button"
-            id="thud-toggle-deeds"
-            class="tb-btn tb-toggle-pill ${
-              this.deedsPopoverOpen ? "active" : ""
-            }"
-            data-hud-tip="Glorious Deeds Tracker (+1 VP each)"
-          >
-            🏆 Deeds (${claimedCount}/${activeDeeds.length})
-          </button>
+          ${
+            activeDeeds.length > 0
+              ? `
+                <button
+                  type="button"
+                  id="thud-toggle-deeds"
+                  class="tb-btn tb-toggle-pill ${
+                    this.deedsPopoverOpen ? "active" : ""
+                  }"
+                  data-hud-tip="Glorious Deeds Tracker"
+                >
+                  🏆 Deeds (${claimedCount}/${activeDeeds.length})
+                </button>
+              `
+              : ""
+          }
           <button
             type="button"
             id="thud-open-setup"
@@ -1583,8 +1715,9 @@ export class TurnHud {
           </button>
         </div>
       </div>
+      ${this.renderSecretIntelRowHtml()}
       ${this.renderPhaseDrawerHtml()}
-      ${this.renderDeedsPopoverHtml()}
+      ${activeDeeds.length > 0 ? this.renderDeedsPopoverHtml() : ""}
     `;
 
     this.bindEvents();
@@ -1704,9 +1837,10 @@ export class TurnHud {
                 deedName: def.name,
                 side: act,
                 turn: draft.turn,
+                vp: def.vp,
               };
             }
-            syncDeedsVp(draft, ruleset);
+            syncDeedsVp(draft, ruleset, descriptor);
           });
         });
       });
@@ -1996,7 +2130,9 @@ export class TurnHud {
           return;
         }
         const phaseTail =
-          res.finalPhase === "activation"
+          res.finalPhase === "post_deploy_secret"
+            ? " — select Secret Intel before Turn 1!"
+            : res.finalPhase === "activation"
             ? " — Turn 1 Activation 1!"
             : " — Turn 1 Initiative Phase!";
         this.callbacks.onToast(

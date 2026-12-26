@@ -1,0 +1,633 @@
+import {
+  areBaseAndPolygonOverlapping2D,
+  areBasesOverlapping2D,
+  baseSupportRadiusInWorldDir,
+  collectMatchStateUnitLoSOccluders,
+  computeLoS25D,
+  distance2D,
+  doesImpassableOrBarrierBlockAtZ,
+  doesPieceSolidMassOverlapUnitZ,
+  getTerrainFloorAtPoint,
+  isNonStandableBarrierPiece,
+  isUnitNonBlocking,
+  measureBaseEdgeGap2D,
+  measureBaseEdgeGap3D,
+  normalizeDegrees,
+  pointInPolygon,
+  roundCoord,
+} from "../../../engine/geometry";
+import {
+  doesFootprintTouchDangerousTerrain,
+  isBaseWhollyWithinExpandedZoneBand,
+  isBaseWhollyWithinZone,
+  isFootprintCleanAgainstSunkenTrenches,
+  oppositeSide,
+  type ScenarioDescriptor,
+  type SpecialInfiltratorConstraints,
+} from "../../../engine/matchLoop";
+import type {
+  InfiltratorDeploymentMode,
+  MatchState,
+  Point2D,
+  RulesetConstants,
+  UnitProfile,
+} from "../../../engine/types";
+import { collectUnitTraitTokens } from "../activationRules";
+import { findBlockingEnemyGuardianForInfiltrator, unitHasGuardianTraining } from "../factions/mercenariesPassives";
+import { unitHasRedBrigadeGuardDog } from "../factions/newAntiochPassives";
+import {
+  findBlockingEnemyInfiltratorExclusion16,
+  unitHasBinoculars,
+} from "../passiveModifiers";
+import {
+  classifyUnitForDeployment,
+  collectObjectiveGroups,
+  measureBaseRimDistanceToObjective2D,
+} from "./deeds";
+import type { InfiltratorDeploymentEvaluation } from "./types";
+
+/* ============================================================================
+ * Shared Anti-Infiltrator Repel Constraints (Binoculars 16", Guard Dog 16", Guardian 12")
+ * ========================================================================== */
+
+export function buildSpecialInfiltratorConstraints(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  deployerProfile: UnitProfile
+): SpecialInfiltratorConstraints {
+  const depTokens = collectUnitTraitTokens(
+    deployerProfile,
+    ruleset.catalog,
+    state.rosters[deployerProfile.side].faction
+  );
+  const hasHallucinogenDisguise =
+    depTokens.ids.has("ab_hallucinogendisguise") ||
+    depTokens.names.has("hallucinogen disguise");
+
+  const oppSide = oppositeSide(deployerProfile.side);
+  const enemyRepelZones: SpecialInfiltratorConstraints["enemyRepelZones"] = [];
+
+  for (const ep of state.rosters[oppSide].profiles) {
+    const eu = state.units[ep.id];
+    if (!eu || isUnitNonBlocking(eu, ruleset.statusFlags)) continue;
+
+    let minGap = 8.0;
+    const hasBinoculars = unitHasBinoculars(ep, ruleset.catalog);
+    if (hasBinoculars) minGap = Math.max(minGap, 16.0);
+    const isGuardianCompanion = unitHasGuardianTraining(ep, ruleset.catalog);
+    if (isGuardianCompanion) minGap = Math.max(minGap, 12.0);
+    const isRedBrigadeGuardDog = unitHasRedBrigadeGuardDog(ep, ruleset.catalog);
+    if (isRedBrigadeGuardDog) minGap = Math.max(minGap, 16.0);
+
+    enemyRepelZones.push({
+      unitId: ep.id,
+      minGapInches: minGap,
+      checkLoS:
+        isRedBrigadeGuardDog || hasBinoculars || isGuardianCompanion
+          ? false
+          : !hasHallucinogenDisguise,
+    });
+  }
+
+  return {
+    ignoreEnemyLoS: hasHallucinogenDisguise,
+    enemyRepelZones,
+  };
+}
+
+/* ============================================================================
+ * Shared Read-Only Three-Tier Stage-2 INFILTRATOR Deployment Evaluator
+ * (`own_dz` -> `normal_dz_plus_6` -> `special_board_wide`)
+ * ========================================================================== */
+
+export interface EvaluateInfiltratorDeploymentInput {
+  state: MatchState;
+  ruleset: RulesetConstants;
+  profile: UnitProfile;
+  x: number;
+  y: number;
+  z?: number;
+  rot?: number;
+  infiltratorMode: InfiltratorDeploymentMode;
+  infiltratorBandInches?: number;
+  specialObjectiveBufferInches?: number;
+  useNormalFallback?: boolean;
+}
+
+export function evaluateInfiltratorDeployment(
+  input: EvaluateInfiltratorDeploymentInput
+): InfiltratorDeploymentEvaluation {
+  const { state, ruleset, profile } = input;
+  const rot = normalizeDegrees(
+    input.rot ?? (profile.side === "south" ? 0 : 180)
+  );
+  const center: Point2D = { x: roundCoord(input.x), y: roundCoord(input.y) };
+  const impassableTag = ruleset.movement.impassableTag || "impassable";
+  const trenchTag = ruleset.movement.trenchTag || "trench";
+  const z =
+    typeof input.z === "number" && Number.isFinite(input.z)
+      ? roundCoord(input.z)
+      : roundCoord(getTerrainFloorAtPoint(center, state.terrain, impassableTag));
+
+  const illegal = (
+    reason: string,
+    statusPillText: string
+  ): InfiltratorDeploymentEvaluation => ({
+    ok: false,
+    z,
+    rot,
+    tier: "illegal",
+    deployedViaSpecialInfiltrator: false,
+    reason,
+    statusPillText,
+  });
+
+  // 1. Universal Board-Edge Bounds Check
+  const supX = baseSupportRadiusInWorldDir(rot, profile.base, { x: 1, y: 0 });
+  const supY = baseSupportRadiusInWorldDir(rot, profile.base, { x: 0, y: 1 });
+  if (
+    center.x < supX - 1e-3 ||
+    center.x > state.board.width - supX + 1e-3 ||
+    center.y < supY - 1e-3 ||
+    center.y > state.board.height - supY + 1e-3
+  ) {
+    return illegal(
+      "Base extends outside the battlefield edge.",
+      "✗ Outside Board"
+    );
+  }
+
+  const footprint = { center, rot, base: profile.base };
+  const infTags = new Set(ruleset.los?.infiniteHeightTags ?? ["smoke"]);
+  const freeStep = ruleset.movement.freeStepUpMaxInches ?? 1.0;
+  const slopeTags = ruleset.movement.slopeTags ?? ["slope", "ramp"];
+
+  // 2. Walkable Non-IMPASSABLE Terrain & Non-Standable Barrier Check
+  for (const piece of state.terrain) {
+    if (piece.points.length < 3) continue;
+    if (piece.tags.some((t) => infTags.has(t))) continue;
+    if (
+      piece.undersideZ !== undefined &&
+      z + profile.silhouetteHeight <= piece.undersideZ + 1e-4
+    ) {
+      continue;
+    }
+
+    const isImpassable =
+      piece.tags.includes(impassableTag) &&
+      doesImpassableOrBarrierBlockAtZ(
+        piece,
+        z,
+        profile.silhouetteHeight,
+        impassableTag
+      );
+    const isBarrier =
+      isNonStandableBarrierPiece(piece) &&
+      doesPieceSolidMassOverlapUnitZ(piece, z, profile.silhouetteHeight);
+    const isSheerElevatedWall =
+      piece.floorZ > z + freeStep + 1e-4 &&
+      !piece.tags.some((t) => slopeTags.includes(t)) &&
+      !piece.tags.includes("ladder");
+
+    if (!isImpassable && !isBarrier && !isSheerElevatedWall) continue;
+
+    if (
+      pointInPolygon(center, piece.points) ||
+      areBaseAndPolygonOverlapping2D(footprint, piece.points, 1e-3)
+    ) {
+      return illegal(
+        `Cannot deploy on/clipping impassable terrain (${piece.label}).`,
+        "✗ Impassable Terrain"
+      );
+    }
+  }
+
+  // 3. Clean Against -2" Sunken Trench Walls
+  if (!isFootprintCleanAgainstSunkenTrenches(footprint, z, state.terrain, trenchTag)) {
+    return illegal(
+      "Base straddles a sunken trench wall.",
+      "✗ Trench Wall Clip"
+    );
+  }
+
+  // 4. Non-Overlap With Deployed Non-OoA Units + Paranoid >8" Friendly Check
+  const cls = classifyUnitForDeployment(state, ruleset, profile);
+  for (const sideKey of ["south", "north"] as const) {
+    for (const other of state.rosters[sideKey].profiles) {
+      if (other.id === profile.id) continue;
+      const ou = state.units[other.id];
+      if (!ou || isUnitNonBlocking(ou, ruleset.statusFlags)) continue;
+      if (
+        Math.abs(z - ou.z) < 2.0 &&
+        areBasesOverlapping2D(footprint, {
+          center: { x: ou.x, y: ou.y },
+          rot: ou.rot,
+          base: other.base,
+        })
+      ) {
+        return illegal(
+          `Overlaps deployed model [${other.code}].`,
+          `✗ Overlaps [${other.code}]`
+        );
+      }
+
+      if (other.side === profile.side) {
+        const otherCls = classifyUnitForDeployment(state, ruleset, other);
+        if (cls.isParanoid || otherCls.isParanoid) {
+          const gap2D = measureBaseEdgeGap2D(footprint, {
+            center: { x: ou.x, y: ou.y },
+            rot: ou.rot,
+            base: other.base,
+          }).gap2D;
+          const gap3D = measureBaseEdgeGap3D(gap2D, z, ou.z);
+          if (gap3D <= 8.0 + 1e-4) {
+            return illegal(
+              `Paranoid: Cannot deploy within 8.0" of friendly [${other.code}] (${gap3D.toFixed(1)}").`,
+              `✗ Paranoid <8" [${other.code}]`
+            );
+          }
+        }
+      }
+    }
+  }
+
+  const ownDz = state.deploymentZones.find((d) => d.side === profile.side);
+  const enemyDz = state.deploymentZones.find(
+    (d) => d.side === oppositeSide(profile.side)
+  );
+  if (!ownDz) {
+    return {
+      ok: true,
+      z,
+      rot,
+      tier: "own_dz",
+      deployedViaSpecialInfiltrator: false,
+      statusPillText: "✓ Own DZ",
+    };
+  }
+
+  // 5. TIER 1: `own_dz` (Safe Harbor)
+  // Always legal regardless of anti-Infiltrator bubbles, enemy LoS, >=8" spacing, or Objective buffers.
+  if (isBaseWhollyWithinZone(footprint, ownDz, state.board)) {
+    return {
+      ok: true,
+      z,
+      rot,
+      tier: "own_dz",
+      deployedViaSpecialInfiltrator: false,
+      statusPillText: "✓ Own DZ",
+    };
+  }
+
+  // Unified Anti-Infiltrator Exclusion Check (16" Binoculars / Guard Dog, 12" Trench Companion Guardian)
+  // Applies everywhere outside Own DZ (both Tier 2 `normal_dz_plus_6` and Tier 3 `special_board_wide`).
+  const block16 = findBlockingEnemyInfiltratorExclusion16(
+    state,
+    ruleset,
+    profile,
+    { x: center.x, y: center.y, z, rot },
+    (ep, cat) => (unitHasRedBrigadeGuardDog(ep, cat) ? "Guard Dog" : null)
+  );
+  const block12 = findBlockingEnemyGuardianForInfiltrator(
+    state,
+    ruleset,
+    profile.side,
+    center.x,
+    center.y,
+    z,
+    profile.base
+  );
+
+  const bandInches = input.infiltratorBandInches ?? 6.0;
+  const inNormalBand = isBaseWhollyWithinExpandedZoneBand(
+    footprint,
+    ownDz,
+    bandInches,
+    state.board,
+    enemyDz
+  );
+
+  // 6. TIER 2: `normal_dz_plus_6`
+  // Does NOT require out-of-LoS or >=8" enemy spacing and ignores Scenario II/XI Objective buffers;
+  // blocked ONLY by enemy anti-Infiltrator bubbles (16" Binoculars/Guard Dog, 12" Guardian).
+  if (inNormalBand) {
+    if (block16) {
+      return illegal(
+        `Blocked by enemy ${block16.sourceLabel} [${block16.code}] (${block16.gapInches.toFixed(1)}" ≤ 16.0" Anti-Infiltrator).`,
+        "✗ Anti-Infiltrator"
+      );
+    }
+    if (block12) {
+      return illegal(
+        `Blocked by enemy Guardian [${block12.code}] (${block12.gapInches.toFixed(1)}" ≤ 12.0" Anti-Infiltrator).`,
+        "✗ Anti-Infiltrator"
+      );
+    }
+    return {
+      ok: true,
+      z,
+      rot,
+      tier: "normal_dz_plus_6",
+      deployedViaSpecialInfiltrator: false,
+      statusPillText: `✓ Normal (+${bandInches.toFixed(0)}" DZ)`,
+    };
+  }
+
+  // If scenario only allows normal (+6" DZ) infiltrators or fallback forced, reject outside band
+  if (input.infiltratorMode !== "special" || input.useNormalFallback) {
+    return illegal(
+      `Infiltrator must deploy wholly within Own DZ or up to ${bandInches.toFixed(0)}" outside Own DZ.`,
+      `✗ Outside +${bandInches.toFixed(0)}" DZ`
+    );
+  }
+
+  // 7. TIER 3: `special_board_wide` (Scenario allows special Infiltrator rules)
+  if (block16) {
+    return illegal(
+      `Blocked by enemy ${block16.sourceLabel} [${block16.code}] (${block16.gapInches.toFixed(1)}" ≤ 16.0" Anti-Infiltrator).`,
+      "✗ Anti-Infiltrator"
+    );
+  }
+  if (block12) {
+    return illegal(
+      `Blocked by enemy Guardian [${block12.code}] (${block12.gapInches.toFixed(1)}" ≤ 12.0" Anti-Infiltrator).`,
+      "✗ Anti-Infiltrator"
+    );
+  }
+
+  const constraints = buildSpecialInfiltratorConstraints(
+    state,
+    ruleset,
+    profile
+  );
+  const oppSide = oppositeSide(profile.side);
+  const candState = {
+    x: center.x,
+    y: center.y,
+    z,
+    rot,
+    markers: {},
+    flags: [],
+  };
+
+  // 7a. >= 8.0" base-rim to base-rim from ALL deployed non-OoA enemies
+  for (const enemyProf of state.rosters[oppSide].profiles) {
+    const eu = state.units[enemyProf.id];
+    if (!eu || isUnitNonBlocking(eu, ruleset.statusFlags)) continue;
+    const gap2D = measureBaseEdgeGap2D(footprint, {
+      center: { x: eu.x, y: eu.y },
+      rot: eu.rot,
+      base: enemyProf.base,
+    }).gap2D;
+    const gap3D = measureBaseEdgeGap3D(gap2D, z, eu.z);
+    if (gap3D < 8.0 - 1e-6) {
+      return illegal(
+        `Special Infiltrator must be ≥8.0" from enemy [${enemyProf.code}] (${gap3D.toFixed(1)}").`,
+        `✗ <8" from [${enemyProf.code}]`
+      );
+    }
+  }
+
+  // 7b. Out of 2.5D LoS of ALL deployed non-OoA enemies (unless Hallucinogen Disguise)
+  if (!constraints.ignoreEnemyLoS) {
+    const unitOccluders = collectMatchStateUnitLoSOccluders(
+      state,
+      ruleset.statusFlags,
+      [profile.id]
+    );
+    for (const enemyProf of state.rosters[oppSide].profiles) {
+      const eu = state.units[enemyProf.id];
+      if (!eu || isUnitNonBlocking(eu, ruleset.statusFlags)) continue;
+      const filteredOccluders = unitOccluders.filter(
+        (o) => o.id !== enemyProf.id
+      );
+      const los = computeLoS25D({
+        observerProfile: enemyProf,
+        observerState: eu,
+        targetProfile: profile,
+        targetState: candState,
+        terrain: state.terrain,
+        statusFlags: ruleset.statusFlags,
+        infiniteHeightTags: ruleset.los?.infiniteHeightTags,
+        unitOccluders: filteredOccluders,
+      });
+      if (los.status !== "BLOCKED") {
+        return illegal(
+          `Visible to enemy [${enemyProf.code}] — Special Infiltrators must deploy out of Line of Sight.`,
+          `✗ Visible to [${enemyProf.code}]`
+        );
+      }
+    }
+  }
+
+  // 7c. Outside Scenario Objective Buffer (8" in Hunt for Heroes, 3" in The High Ground)
+  const objBuf = input.specialObjectiveBufferInches ?? 0;
+  if (objBuf > 0) {
+    const objGroups = collectObjectiveGroups(state);
+    for (const g of objGroups) {
+      const dist = measureBaseRimDistanceToObjective2D(footprint, g);
+      if (dist <= objBuf - 1e-6) {
+        return illegal(
+          `Special Infiltrator cannot deploy within ${objBuf}" of ${g.label} (${dist.toFixed(1)}").`,
+          `✗ <${objBuf}" from Objective`
+        );
+      }
+    }
+  }
+
+  return {
+    ok: true,
+    z,
+    rot,
+    tier: "special_board_wide",
+    deployedViaSpecialInfiltrator: true,
+    statusPillText: '✓ Infiltrate (Hidden, ≥8")',
+  };
+}
+
+/* ============================================================================
+ * Deterministic Covert Stage-2 Candidate Scanner (Auto-Deploy & Sparring Bot)
+ * ========================================================================== */
+
+export interface BestInfiltratorSpotResult {
+  x: number;
+  y: number;
+  z: number;
+  rot: number;
+  tier: "own_dz" | "normal_dz_plus_6" | "special_board_wide";
+  deployedViaSpecialInfiltrator: boolean;
+}
+
+export function findBestSpecialInfiltratorPlacement(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  descriptor: ScenarioDescriptor,
+  profile: UnitProfile
+): BestInfiltratorSpotResult | null {
+  const dep = state.scenarioState?.deployment;
+  const infilMode: InfiltratorDeploymentMode =
+    dep?.infiltratorMode ?? descriptor.infiltratorMode;
+  const bandInches =
+    dep?.infiltratorBandInches ?? descriptor.infiltratorNormalBandInches ?? 6.0;
+  const objBuf =
+    descriptor.specialObjectiveBufferInches ??
+    descriptor.noInfiltrateObjectiveRadiusInches ??
+    0;
+  const defaultRot = profile.side === "south" ? 0 : 180;
+  const bw = state.board.width;
+  const bh = state.board.height;
+  const dangerousTag = ruleset.movement.dangerousTag ?? "dangerous";
+  const objGroups = collectObjectiveGroups(state);
+
+  // 1. If special_allowed, deterministically scan covert midfield & objective-adjacent spots first!
+  if (infilMode === "special") {
+    const midCandidates: Point2D[] = [];
+    // Rings just outside Objective buffers (or near midfield if 0 objectives)
+    const ringRadius = objBuf > 0 ? objBuf + 1.25 : 2.5;
+    for (const g of objGroups) {
+      for (let k = 0; k < 12; k++) {
+        const ang = (k / 12) * Math.PI * 2;
+        const cx = roundCoord(g.center.x + Math.cos(ang) * (g.radiusInches + ringRadius));
+        const cy = roundCoord(g.center.y + Math.sin(ang) * (g.radiusInches + ringRadius));
+        if (cx >= 1.4 && cx <= bw - 1.4 && cy >= 1.4 && cy <= bh - 1.4) {
+          midCandidates.push({ x: cx, y: cy });
+        }
+      }
+    }
+    // Coarse deterministic midfield grid spanning No Man's Land (fast, <100 samples)
+    const yStart = profile.side === "south" ? bh * 0.68 : bh * 0.32;
+    const yEnd = profile.side === "south" ? bh * 0.25 : bh * 0.75;
+    const yStep = profile.side === "south" ? -2.2 : 2.2;
+    for (
+      let y = yStart;
+      profile.side === "south" ? y >= yEnd : y <= yEnd;
+      y += yStep
+    ) {
+      for (let x = 2.5; x <= bw - 2.5; x += 2.5) {
+        midCandidates.push({ x: roundCoord(x), y: roundCoord(y) });
+      }
+    }
+
+    let bestSpecial: (BestInfiltratorSpotResult & { score: number }) | null = null;
+    for (const cand of midCandidates) {
+      const ev = evaluateInfiltratorDeployment({
+        state,
+        ruleset,
+        profile,
+        x: cand.x,
+        y: cand.y,
+        rot: defaultRot,
+        infiltratorMode: "special",
+        infiltratorBandInches: bandInches,
+        specialObjectiveBufferInches: objBuf,
+      });
+      if (!ev.ok || ev.tier !== "special_board_wide") continue;
+      if (
+        doesFootprintTouchDangerousTerrain(
+          { center: cand, rot: ev.rot, base: profile.base },
+          state.terrain,
+          dangerousTag
+        )
+      ) {
+        continue;
+      }
+
+      // Score: favor forward midfield & closeness to an Objective (without violating buffer)
+      let score =
+        profile.side === "south" ? cand.y * 0.15 : (bh - cand.y) * 0.15;
+      if (objGroups.length > 0) {
+        const minObjDist = Math.min(
+          ...objGroups.map((g) => distance2D(cand, g.center))
+        );
+        score += Math.max(0, 12 - minObjDist * 0.5);
+      }
+      if (!bestSpecial || score > bestSpecial.score + 1e-4) {
+        bestSpecial = {
+          x: cand.x,
+          y: cand.y,
+          z: ev.z,
+          rot: ev.rot,
+          tier: "special_board_wide",
+          deployedViaSpecialInfiltrator: true,
+          score,
+        };
+      }
+    }
+
+    if (bestSpecial) {
+      return {
+        x: bestSpecial.x,
+        y: bestSpecial.y,
+        z: bestSpecial.z,
+        rot: bestSpecial.rot,
+        tier: "special_board_wide",
+        deployedViaSpecialInfiltrator: true,
+      };
+    }
+  }
+
+  // 2. Fallback scan: `normal_dz_plus_6`, then `own_dz` Safe Harbor
+  const ownDz = state.deploymentZones.find((d) => d.side === profile.side);
+  const dzMinY = ownDz
+    ? Math.min(...ownDz.points.map((p) => p.y))
+    : profile.side === "south"
+    ? 0
+    : bh - 6;
+  const dzMaxY = ownDz
+    ? Math.max(...ownDz.points.map((p) => p.y))
+    : profile.side === "south"
+    ? 6
+    : bh;
+
+  const yRows: number[] = [];
+  if (profile.side === "south") {
+    for (let y = dzMaxY + bandInches - 0.9; y >= dzMinY + 0.8; y -= 1.1) {
+      yRows.push(roundCoord(y));
+    }
+  } else {
+    for (let y = dzMinY - bandInches + 0.9; y <= dzMaxY - 0.8; y += 1.1) {
+      yRows.push(roundCoord(y));
+    }
+  }
+
+  for (const avoidDangerous of [true, false]) {
+    for (const cy of yRows) {
+      for (let gx = 1.4; gx <= bw - 1.4 + 1e-4; gx += 1.2) {
+        const cx = roundCoord(gx);
+        const ev = evaluateInfiltratorDeployment({
+          state,
+          ruleset,
+          profile,
+          x: cx,
+          y: cy,
+          rot: defaultRot,
+          infiltratorMode: "normal",
+          infiltratorBandInches: bandInches,
+          specialObjectiveBufferInches: objBuf,
+          useNormalFallback: true,
+        });
+        if (!ev.ok || ev.tier === "illegal") continue;
+        if (
+          avoidDangerous &&
+          doesFootprintTouchDangerousTerrain(
+            { center: { x: cx, y: cy }, rot: ev.rot, base: profile.base },
+            state.terrain,
+            dangerousTag
+          )
+        ) {
+          continue;
+        }
+        return {
+          x: cx,
+          y: cy,
+          z: ev.z,
+          rot: ev.rot,
+          tier: ev.tier,
+          deployedViaSpecialInfiltrator: false,
+        };
+      }
+    }
+  }
+
+  return null;
+}

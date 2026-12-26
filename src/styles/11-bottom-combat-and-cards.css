@@ -1122,3 +1122,26 @@
   }
 }
 
+
+/* Milestone M7B: Post-Deploy Secret Intel Choice Bar */
+.post-deploy-secret-bar .pds-groups-col {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.post-deploy-secret-bar .pds-group-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.post-deploy-secret-bar .pds-group-lbl {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #cbd5e1;
+  white-space: nowrap;
+}

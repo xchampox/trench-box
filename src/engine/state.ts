@@ -160,6 +160,28 @@ export interface SpawnScenarioMarkerInput {
 }
 
 export interface ScenarioEngineLifecycleHooks {
+  onUnitDeployed?: (ctx: {
+    draft: MatchState;
+    ruleset: RulesetConstants;
+    unitId: string;
+    deployedViaSpecialInfiltrator: boolean;
+  }) => void;
+  onActivationStarted?: (ctx: {
+    draft: MatchState;
+    ruleset: RulesetConstants;
+    unitId: string;
+  }) => void;
+  onActivationEnded?: (ctx: {
+    draft: MatchState;
+    ruleset: RulesetConstants;
+    unitId: string;
+  }) => void;
+  onRiskyRollPassed?: (ctx: {
+    draft: MatchState;
+    ruleset: RulesetConstants;
+    unitId: string;
+    sourceLabel?: string;
+  }) => void;
   onUnitMoveCommitted?: (ctx: {
     draft: MatchState;
     before: MatchState;
@@ -167,6 +189,7 @@ export interface ScenarioEngineLifecycleHooks {
     unitId: string;
     mode: ActiveDragAllowanceMode;
     spentInches: number;
+    pathPoints?: readonly Point2D[];
   }) => void;
   onCombatSubAttackCommitted?: (ctx: {
     draft: MatchState;
@@ -1350,6 +1373,7 @@ export class EngineStore {
   private combatTargeting: CombatTargetingState | null = null;
   private stagedMove: StagedMoveGhost | null = null;
   private hoveredDeployUnitId: string | null = null;
+  private highlightedObjectiveId: string | null = null;
   private refereeOverride = false;
   private checkpoints: SavedCheckpoint[] = [];
   private scenarioHooks: ScenarioEngineLifecycleHooks | null = null;
@@ -1480,6 +1504,10 @@ export class EngineStore {
 
   getHoveredDeployUnitId(): string | null {
     return this.hoveredDeployUnitId;
+  }
+
+  getHighlightedObjectiveId(): string | null {
+    return this.highlightedObjectiveId;
   }
 
   getRefereeOverride(): boolean {
@@ -1807,6 +1835,9 @@ export class EngineStore {
       if (nextPhase !== "deployment") {
         this.hoveredDeployUnitId = null;
       }
+      if (nextPhase !== "post_deploy_secret") {
+        this.highlightedObjectiveId = null;
+      }
     }
     if (nextActiveUnitId && nextActiveUnitId !== prevActiveUnitId) {
       this.selection = { kind: "unit", id: nextActiveUnitId };
@@ -1889,6 +1920,9 @@ export class EngineStore {
       this.stagedMove = null;
       if (nextPhase !== "deployment") {
         this.hoveredDeployUnitId = null;
+      }
+      if (nextPhase !== "post_deploy_secret") {
+        this.highlightedObjectiveId = null;
       }
     }
     if (nextActiveUnitId && nextActiveUnitId !== prevActiveUnitId) {
@@ -2300,6 +2334,13 @@ export class EngineStore {
     this.emit();
   }
 
+  setHighlightedObjectiveId(objectiveId: string | null): void {
+    const next = objectiveId && objectiveId.trim() ? objectiveId.trim() : null;
+    if (this.highlightedObjectiveId === next) return;
+    this.highlightedObjectiveId = next;
+    this.emit();
+  }
+
   setRefereeOverride(enabled: boolean): void {
     const next = Boolean(enabled);
     const activeChanged =
@@ -2499,6 +2540,8 @@ export class EngineStore {
     this.losPinned = false;
     this.forcedMoveConfig = { active: false, mode: "push_pull" };
     this.canvasPickMode = null;
+    this.hoveredDeployUnitId = null;
+    this.highlightedObjectiveId = null;
     this.disabledAuraRadii.clear();
     this.mutate((draft) => {
       delete draft.matchConfig;
@@ -4395,6 +4438,13 @@ export class EngineStore {
         },
         dashStartPose: null,
       };
+      if (draft.scenarioState && this.scenarioHooks?.onActivationStarted) {
+        this.scenarioHooks.onActivationStarted({
+          draft,
+          ruleset: this.ruleset,
+          unitId: input.unitId,
+        });
+      }
     });
   }
 
@@ -4640,6 +4690,7 @@ export class EngineStore {
     usedAtDragStart?: number;
     mode?: ActiveDragAllowanceMode;
     approachFrom?: Point2D;
+    pathPoints?: readonly Point2D[];
   }): void {
     const existing = this.state.units[input.unitId];
     if (!existing) {
@@ -4762,6 +4813,16 @@ export class EngineStore {
     }
 
     if (this.state.scenarioState && this.scenarioHooks) {
+      const traversedPath: Point2D[] =
+        input.pathPoints && input.pathPoints.length > 0
+          ? [...input.pathPoints]
+          : [
+              { x: beforeUnit.x, y: beforeUnit.y },
+              ...(this.stagedMove?.unitId === input.unitId
+                ? this.stagedMove.waypoints.map((wp) => ({ x: wp.x, y: wp.y }))
+                : []),
+              ...(landedUnit ? [{ x: landedUnit.x, y: landedUnit.y }] : []),
+            ];
       this.scenarioHooks.onUnitMoveCommitted?.({
         draft: this.state,
         before,
@@ -4769,6 +4830,7 @@ export class EngineStore {
         unitId: input.unitId,
         mode: usedMoveMode,
         spentInches: effectiveSpent,
+        pathPoints: traversedPath,
       });
       this.scenarioHooks.onUnitMarkersOrFlagsChanged?.({
         draft: this.state,
@@ -5073,6 +5135,14 @@ export class EngineStore {
 
       if (draft.activeActivation?.unitId === targetId) {
         draft.activeActivation = null;
+      }
+
+      if (draft.scenarioState && this.scenarioHooks?.onActivationEnded) {
+        this.scenarioHooks.onActivationEnded({
+          draft,
+          ruleset: this.ruleset,
+          unitId: targetId,
+        });
       }
 
       if (actorProfile && draft.scenarioState?.sideFirstActivationTaken) {

@@ -1827,7 +1827,7 @@ export * from "./terrainPrefabs";
 export * from "./stuntRules";
 export * from "./mapGen";
 export * from "./starterPresets";
-export * from "./scenarios/claimNoMansLand";
+export * from "./scenarios/index";
 export * from "./matchActions";
 export * from "./tacticalAi";
 export * from "./matchFuzzer";

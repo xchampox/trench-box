@@ -14,12 +14,12 @@ import {
   applyRetreatOnLeaveHooks,
   buildUnitSpatialOverlaySpec,
   canAutoStageRetreatForEngagedUnit,
-  CLAIM_NO_MANS_LAND_SCENARIO,
   classifyEngagedMoveDestination,
   clearBrokenStealthFlagsOnDraft,
   collectEligibleRetreatFreeStrikes,
   computeMoveLoSSightlines,
   computeUnitThreatProfileSpec,
+  createRegistryScenarioLifecycleHooks,
   getPendingRetreatFreeStrike,
   getProvingGroundBench,
   getScenarioDescriptor,
@@ -256,7 +256,7 @@ export function bootstrap(): BootstrappedApp {
   };
 
   const store = new EngineStore(v1_0Ruleset);
-  store.registerScenarioHooks(CLAIM_NO_MANS_LAND_SCENARIO.buildLifecycleHooks());
+  store.registerScenarioHooks(createRegistryScenarioLifecycleHooks());
 
   const aiPreviewCache = new MemoizedAiPreviewCache();
   let autoDeployBotActive = false;
@@ -854,6 +854,7 @@ export function bootstrap(): BootstrappedApp {
         {
           hoveredDeployUnitId: store.getHoveredDeployUnitId(),
           selectedUnitId: sel?.kind === "unit" ? sel.id : null,
+          highlightedObjectiveId: store.getHighlightedObjectiveId(),
         }
       );
     },

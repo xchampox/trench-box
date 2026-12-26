@@ -15,7 +15,6 @@ import {
   measureBaseEdgeGap2D,
   measureBaseEdgeGap3D,
   normalizeDegrees,
-  pointInPolygon,
   resolveNonOverlappingPosition,
   roundCoord,
   type UnitFootprint3D,
@@ -28,6 +27,7 @@ import {
   checkImmediateTableWipe,
   chooseFirstActivationSide,
   chooseSimultaneousMoraleOrder,
+  commitScenarioPostDeployChoice,
   deployUnitFromBench,
   getAwaitingSide,
   hasUnactivatedUnitsForSide,
@@ -149,7 +149,6 @@ import {
   unitHasFortifyAction,
   unitHasGodIsWithUsAction,
   unitHasMediKit,
-  unitHasRedBrigadeGuardDog,
   unitHasSniperAimAction,
   unitHasSupremePontiffsCrucifix,
   type NewAntiochSpecialActionId,
@@ -207,7 +206,6 @@ import {
 } from "./factions/trenchPilgrimsPassives";
 import {
   AMMO_SACRAMENT_FLAGS,
-  findBlockingEnemyGuardianForInfiltrator,
   getAmmoSacramentDisplayName,
   isMercenariesSpecialActionId,
   shouldFoundGuiltyPlaceExtraBlood,
@@ -231,8 +229,7 @@ import {
   resolveEffectiveUnitKeywords,
   resolveUnitEffectiveFactionId,
 } from "./loadoutRules";
-import { findBlockingEnemyInfiltratorExclusion16 } from "./passiveModifiers";
-import { getScenarioDescriptor } from "./scenarios/claimNoMansLand";
+import { getScenarioDescriptor } from "./scenarios/index";
 import {
   checkDivingChargeEligibility,
   executeV1DangerousTerrain,
@@ -281,6 +278,8 @@ export interface MatchAttackPacketToggles {
   useUnholyTrinketOnFail?: boolean;
 }
 
+export const SELECT_SCENARIO_POST_DEPLOY = "select_scenario_post_deploy" as const;
+
 export type MatchActionPacket =
   | { type: "lock_terrain"; side: Side; editedManually?: boolean; builderSide?: Side }
   | { type: "swap_dz_sides"; side: Side }
@@ -299,6 +298,13 @@ export type MatchActionPacket =
       useHolyWater?: boolean;
     }
   | { type: "auto_deploy_remaining"; side: Side }
+  | {
+      type: "select_scenario_post_deploy";
+      side: Side;
+      assetUnitId?: string | null;
+      markUnitIds?: string[];
+      priorityObjectiveId?: string | null;
+    }
   | { type: "morphean_mind_decision"; side: Side; giveInitiative: boolean; lockedEnemyUnitId?: string | null }
   | { type: "choose_first_activation"; side: Side; firstSide: Side }
   | { type: "begin_morale_phase"; side: Side }
@@ -666,13 +672,18 @@ function finishActiveActivation(draft: MatchState, ruleset: RulesetConstants, de
   const act = draft.activeActivation;
   if (act) {
     applyEndOfActivationCourtTicksToDraft(draft, ruleset, act.unitId, false);
-    for (const id of [act.unitId, ...(act.fireteamPartnerId ? [act.fireteamPartnerId] : [])]) {
+    const endedUnitIds = [act.unitId, ...(act.fireteamPartnerId ? [act.fireteamPartnerId] : [])];
+    for (const id of endedUnitIds) {
       const u = draft.units[id];
       if (!u) continue;
       u.flags = stripAmmoSacramentFlags(u.flags.filter((f) => f !== "deferred"));
       if (!u.flags.includes("activated")) u.flags.push("activated");
     }
     draft.activeActivation = null;
+    const hooks = descriptor.buildLifecycleHooks();
+    for (const id of endedUnitIds) {
+      hooks.onActivationEnded?.({ draft, ruleset, unitId: id });
+    }
   }
   if (draft.scenarioState?.sideFirstActivationTaken) draft.scenarioState.sideFirstActivationTaken[actorSide] = true;
   if (draft.matchConfig?.provingGround) {
@@ -1472,52 +1483,7 @@ export function applyMatchAction(
       return succeed(cleanPacket.swapSides ? "Swapped sides and began Deployment." : "Kept sides and began Deployment.");
 
     case "deploy_unit": {
-      // Unified 16" enemy INFILTRATOR exclusion (`Binoculars` Rulebook p. 39 & Red Brigade `Guard Dog` p. 8) in BOTH normal & special modes
       const depProf = findProfile(draft, cleanPacket.unitId);
-      if (depProf && draft.scenarioState?.deployment?.wave === "infiltrator") {
-        const ownDz = draft.deploymentZones.find((dz) => dz.side === depProf.side);
-        const insideOwnDz = Boolean(
-          ownDz &&
-            pointInPolygon(
-              { x: roundCoord(cleanPacket.x), y: roundCoord(cleanPacket.y) },
-              ownDz.points
-            )
-        );
-        if (!insideOwnDz) {
-          const blockingDenier = findBlockingEnemyInfiltratorExclusion16(
-            draft,
-            ruleset,
-            depProf,
-            {
-              x: roundCoord(cleanPacket.x),
-              y: roundCoord(cleanPacket.y),
-              z: roundCoord(cleanPacket.z ?? 0),
-              rot: roundCoord(cleanPacket.rot ?? 0),
-            },
-            (ep, cat) => (unitHasRedBrigadeGuardDog(ep, cat) ? "Guard Dog" : null)
-          );
-          if (blockingDenier) {
-            return fail(
-              `Cannot use INFILTRATOR to deploy within 16.0" of enemy ${blockingDenier.sourceLabel} [${blockingDenier.code}] (${blockingDenier.gapInches}").`
-            );
-          }
-          const blockingGuardian = findBlockingEnemyGuardianForInfiltrator(
-            draft,
-            ruleset,
-            depProf.side,
-            roundCoord(cleanPacket.x),
-            roundCoord(cleanPacket.y),
-            roundCoord(cleanPacket.z ?? 0),
-            depProf.base
-          );
-          if (blockingGuardian) {
-            return fail(
-              `Cannot use INFILTRATOR to deploy within 12.0" of enemy Guardian [${blockingGuardian.code}] (${blockingGuardian.gapInches.toFixed(1)}").`
-            );
-          }
-        }
-      }
-
       const res = deployUnitFromBench(draft, ruleset, descriptor, cleanPacket);
       if (res.ok && depProf && draft.units[depProf.id]) {
         const du = draft.units[depProf.id];
@@ -1538,6 +1504,39 @@ export function applyMatchAction(
         }
       }
       return res.ok ? succeed(`Deployed ${cleanPacket.unitId}.`) : fail(res.reason);
+    }
+
+    case "select_scenario_post_deploy": {
+      const selection: Record<string, unknown> = {};
+      if ("assetUnitId" in cleanPacket) {
+        selection.assetUnitId = cleanPacket.assetUnitId ?? null;
+      }
+      if ("markUnitIds" in cleanPacket) {
+        selection.markUnitIds = Array.isArray(cleanPacket.markUnitIds)
+          ? cleanPacket.markUnitIds
+          : [];
+      }
+      if ("priorityObjectiveId" in cleanPacket) {
+        selection.priorityObjectiveId = cleanPacket.priorityObjectiveId ?? null;
+      }
+      const res = commitScenarioPostDeployChoice(
+        draft,
+        ruleset,
+        descriptor,
+        cleanPacket.side,
+        selection
+      );
+      if (!res.ok) return fail(res.reason);
+      if (res.bothCompleted && draft.scenarioState?.phase === "initiative") {
+        if (applyCourtStartOfTurnTicksToDraft(draft, ruleset) > 0) {
+          hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
+        }
+      }
+      return succeed(
+        res.bothCompleted
+          ? `${draft.rosters[cleanPacket.side].name} locked Secret Intel — Turn 1 Initiative started.`
+          : `${draft.rosters[cleanPacket.side].name} locked Secret Intel.`
+      );
     }
 
     case "auto_deploy_remaining": {
@@ -1680,6 +1679,7 @@ export function applyMatchAction(
         shootWasHeavy: false, fightUsed: false, spellsCastIds: [], taediumRiskyPending: false, appliedTriggers: mainStartTriggers,
       };
       applyStartOfActivationHooksToUnit(draft, ruleset, descriptor, p.id);
+      hooks.onActivationStarted?.({ draft, ruleset, unitId: p.id });
       hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
       return succeed(`Started activation for [${p.code}].`);
     }
@@ -1852,6 +1852,7 @@ export function applyMatchAction(
         act.dashPassed = true;
         act.activeDragMode = "dash";
         act.dashStartPose = { x: roundCoord(u.x), y: roundCoord(u.y), rot: roundCoord(normalizeDegrees(u.rot)) };
+        hooks.onRiskyRollPassed?.({ draft, ruleset, unitId: p.id, sourceLabel: "Dash" });
         return succeed(`[${p.code}] passed Dash${dashFaceTag}${holyDieselBloodNote} — up to ${act.dashAllowanceInches}".`);
       }
       if (unitHasSupremePontiffsCrucifix(p, ruleset.catalog)) {
@@ -2096,6 +2097,9 @@ export function applyMatchAction(
           };
           return succeed(`[${p.code}] failed Gap Jump — awaiting opponent landing pick.`);
         }
+        if (gjRoll?.passed && gjRoll.rollLogEntries.length > 0) {
+          hooks.onRiskyRollPassed?.({ draft, ruleset, unitId: p.id, sourceLabel: "Gap Jump" });
+        }
       }
 
       if (evalPath.climbEvents.length > 0 && !p.fly && evalPath.climbEvents[0].requiresRiskyRoll !== false) {
@@ -2116,6 +2120,9 @@ export function applyMatchAction(
           }
           finishActiveActivation(draft, ruleset, descriptor, p.side);
           return succeed(`[${p.code}] failed Risky Climb — Activation ended.`);
+        }
+        if (clRes?.passed && clRes.rollLogEntries.length > 0) {
+          hooks.onRiskyRollPassed?.({ draft, ruleset, unitId: p.id, sourceLabel: "Climb" });
         }
       }
 
@@ -2240,6 +2247,9 @@ export function applyMatchAction(
           if (stRes.consumesCharmOfAcedia) act.charmOfAcediaPending = false;
           if (stRes.rollLogEntries.length > 0) {
             draft.rollLog = [...stRes.rollLogEntries, ...draft.rollLog].slice(0, 30);
+            if (chooseDive && stRes.passed) {
+              hooks.onRiskyRollPassed?.({ draft, ruleset, unitId: p.id, sourceLabel: "Diving Charge" });
+            }
           }
           if (stRes.endsActivation) finishActiveActivation(draft, ruleset, descriptor, p.side);
         }
@@ -2349,7 +2359,21 @@ export function applyMatchAction(
         }
       }
 
-      hooks.onUnitMoveCommitted?.({ draft, before: state, ruleset, unitId: p.id, mode, spentInches: spent });
+      hooks.onUnitMoveCommitted?.({
+        draft,
+        before: state,
+        ruleset,
+        unitId: p.id,
+        mode,
+        spentInches: spent,
+        pathPoints:
+          evalPath.clampedPath && evalPath.clampedPath.length > 0
+            ? evalPath.clampedPath
+            : [
+                { x: prevPos.x, y: prevPos.y },
+                { x: u.x, y: u.y },
+              ],
+      });
       checkImmediateTableWipe(draft, ruleset);
       return succeed(`[${p.code}] ${mode} ${spent.toFixed(1)}" to (${u.x.toFixed(1)}, ${u.y.toFixed(1)}, z=${u.z.toFixed(1)}).`);
     }
@@ -3514,6 +3538,15 @@ export function applyMatchAction(
         finishActiveActivation(draft, ruleset, descriptor, p.side);
         pushSpecialCombatLog({ activationEndedReason: `Failed Risky ${actionLabel}` });
         return succeed(`[${p.code}] failed Risky ${actionLabel} (${rollTotalStr} — Activation ends)`);
+      }
+
+      if (bonus.requiresRoll && effectiveSpecialIsRisky) {
+        hooks.onRiskyRollPassed?.({
+          draft,
+          ruleset,
+          unitId: p.id,
+          sourceLabel: actionLabel,
+        });
       }
 
       const actorController = resolveSideController(draft, p.side);

@@ -135,6 +135,13 @@ export function getAwaitingSide(
       return sc.dzRollOff?.chooserSide ?? "south";
     case "deployment":
       return sc.deployment?.nextSide ?? "south";
+    case "post_deploy_secret": {
+      const pds = sc.postDeploySecret;
+      if (!pds) return "south";
+      if (!pds.completedSides.south) return "south";
+      if (!pds.completedSides.north) return "north";
+      return null;
+    }
     case "initiative": {
       const init = sc.initiative;
       if (!init) return "south";
@@ -230,6 +237,30 @@ export interface EvaluatedObjectiveStatus {
   northUnitIds: string[];
   controlledBy: "neutral" | "contested" | Side;
   vpValue: number;
+  maxTopZ?: number;
+}
+
+export interface InfiltratorCandidateEvaluation {
+  ok: boolean;
+  z: number;
+  rot: number;
+  tier: "own_dz" | "normal_dz_plus_6" | "special_board_wide" | "illegal";
+  deployedViaSpecialInfiltrator: boolean;
+  reason?: string;
+  statusPillText?: string;
+}
+
+export interface ScenarioTurnEndScoringResult {
+  southVp: number;
+  northVp: number;
+  controlledObjectiveIds: { south: string[]; north: string[] };
+  objectives: EvaluatedObjectiveStatus[];
+}
+
+export interface ScenarioEndOfGameBonusResult {
+  southBonus: number;
+  northBonus: number;
+  summaryLines: string[];
 }
 
 export interface ScenarioMoraleSideInfo {
@@ -260,8 +291,15 @@ export interface ScenarioDescriptor {
   summary: string;
   maxTurns: number;
   defaultArchetype: BattlefieldArchetypeId;
+  allowedArchetypes?: readonly BattlefieldArchetypeId[];
+  /** Rules-agnostic layout token forwarded by ruleset callers to map generation (never interpreted in `src/engine/`). */
+  mapLayout?: string;
+  anchorObjectives?: boolean;
+  moraleEnabled?: boolean;
+  requiresPostDeploySecret?: boolean;
   infiltratorMode: InfiltratorDeploymentMode;
   infiltratorNormalBandInches: number;
+  specialObjectiveBufferInches?: number;
   noInfiltrateObjectiveRadiusInches?: number;
   resolveActiveGloriousDeeds(
     state: MatchState,
@@ -294,6 +332,30 @@ export interface ScenarioDescriptor {
     ruleset: RulesetConstants,
     deployerProfile: UnitProfile
   ): SpecialInfiltratorConstraints;
+  evaluateInfiltratorCandidate?(
+    state: MatchState,
+    ruleset: RulesetConstants,
+    profile: UnitProfile,
+    input: {
+      x: number;
+      y: number;
+      z?: number;
+      rot?: number;
+      useNormalFallback?: boolean;
+    }
+  ): InfiltratorCandidateEvaluation;
+  validatePostDeploySelection?(
+    state: MatchState,
+    ruleset: RulesetConstants,
+    side: Side,
+    selection: Record<string, unknown>
+  ): { ok: true; normalized: Record<string, unknown> } | { ok: false; reason: string };
+  applyPostDeploySelection?(
+    draft: MatchState,
+    ruleset: RulesetConstants,
+    side: Side,
+    selection: Record<string, unknown>
+  ): void;
   countStandingForInitiative(
     state: MatchState,
     ruleset: RulesetConstants,
@@ -312,6 +374,14 @@ export interface ScenarioDescriptor {
     state: MatchState,
     ruleset: RulesetConstants
   ): EvaluatedObjectiveStatus[];
+  evaluateTurnEndScoring?(
+    state: MatchState,
+    ruleset: RulesetConstants
+  ): ScenarioTurnEndScoringResult;
+  evaluateEndOfGameBonusVp?(
+    draft: MatchState,
+    ruleset: RulesetConstants
+  ): ScenarioEndOfGameBonusResult;
   evaluateMorale(
     state: MatchState,
     ruleset: RulesetConstants,
@@ -444,6 +514,7 @@ export function checkImmediateTableWipe(
     sc.phase === "terrain_review" ||
     sc.phase === "deployment_rolloff" ||
     sc.phase === "deployment" ||
+    sc.phase === "post_deploy_secret" ||
     sc.phase === "game_over"
   ) {
     return false;
@@ -482,15 +553,25 @@ export function checkImmediateTableWipe(
 
 export function syncDeedsVp(
   draft: MatchState,
-  _ruleset?: RulesetConstants
+  ruleset?: RulesetConstants,
+  descriptor?: ScenarioDescriptor
 ): void {
   const sc = draft.scenarioState;
   if (!sc) return;
+  const defs =
+    descriptor && ruleset
+      ? descriptor.resolveActiveGloriousDeeds(draft, ruleset)
+      : [];
+  const vpById = new Map(defs.map((d) => [d.id, d.vp]));
   let southDeeds = 0;
   let northDeeds = 0;
   for (const claim of Object.values(sc.claimedDeeds)) {
-    if (claim.side === "south") southDeeds += 1;
-    else if (claim.side === "north") northDeeds += 1;
+    const val =
+      typeof claim.vp === "number" && Number.isFinite(claim.vp)
+        ? claim.vp
+        : vpById.get(claim.deedId) ?? 1;
+    if (claim.side === "south") southDeeds += val;
+    else if (claim.side === "north") northDeeds += val;
   }
   draft.deedsVp.south = southDeeds;
   draft.deedsVp.north = northDeeds;
@@ -958,7 +1039,7 @@ function advanceDeploymentPointerOrComplete(
       return;
     }
 
-    // All models deployed -> snapshot startingMoraleCount & start Turn 1 Initiative!
+    // All models deployed -> snapshot startingMoraleCount & enter Post-Deploy Secret Intel or Turn 1 Initiative!
     dep.wave = "complete";
     sc.startingMoraleCount = {
       south: computeSnapshotStartingMoraleCount(
@@ -974,8 +1055,72 @@ function advanceDeploymentPointerOrComplete(
         "north"
       ),
     };
-    beginTurnInitiativePhase(draft, ruleset, descriptor);
+    if (descriptor.requiresPostDeploySecret) {
+      sc.phase = "post_deploy_secret";
+      sc.postDeploySecret = {
+        completedSides: { south: false, north: false },
+        selections: { south: null, north: null },
+        revealedKeys: [],
+      };
+      draft.activeSide = "south";
+    } else {
+      beginTurnInitiativePhase(draft, ruleset, descriptor);
+    }
   }
+}
+
+export function commitScenarioPostDeployChoice(
+  draft: MatchState,
+  ruleset: RulesetConstants,
+  descriptor: ScenarioDescriptor,
+  side: Side,
+  selection: Record<string, unknown>
+): { ok: true; bothCompleted: boolean } | { ok: false; reason: string } {
+  const sc = draft.scenarioState;
+  if (!sc || sc.phase !== "post_deploy_secret") {
+    return {
+      ok: false,
+      reason: "Match is not in the Post-Deployment Secret Intel phase.",
+    };
+  }
+  if (!sc.postDeploySecret) {
+    sc.postDeploySecret = {
+      completedSides: { south: false, north: false },
+      selections: { south: null, north: null },
+      revealedKeys: [],
+    };
+  }
+  const pds = sc.postDeploySecret;
+  if (pds.completedSides[side]) {
+    return {
+      ok: false,
+      reason: `${draft.rosters[side].name} has already locked their Secret Intel.`,
+    };
+  }
+
+  let normalized = structuredClone(selection);
+  if (descriptor.validatePostDeploySelection) {
+    const check = descriptor.validatePostDeploySelection(
+      draft,
+      ruleset,
+      side,
+      selection
+    );
+    if (!check.ok) return check;
+    normalized = check.normalized;
+  }
+
+  pds.selections[side] = normalized;
+  pds.completedSides[side] = true;
+  descriptor.applyPostDeploySelection?.(draft, ruleset, side, normalized);
+
+  const bothCompleted = pds.completedSides.south && pds.completedSides.north;
+  if (bothCompleted) {
+    beginTurnInitiativePhase(draft, ruleset, descriptor);
+  } else {
+    draft.activeSide = pds.completedSides.south ? "north" : "south";
+  }
+  return { ok: true, bothCompleted };
 }
 
 export function getEligibleBenchUnitsForCurrentStep(
@@ -1105,7 +1250,20 @@ export function validateDeploymentPlacement(
   ruleset: RulesetConstants,
   descriptor: ScenarioDescriptor,
   input: ValidateDeploymentPlacementInput
-): { ok: true; z: number; rot: number } | { ok: false; reason: string } {
+):
+  | {
+      ok: true;
+      z: number;
+      rot: number;
+      deployTier?: InfiltratorCandidateEvaluation["tier"];
+      deployedViaSpecialInfiltrator?: boolean;
+      statusPillText?: string;
+    }
+  | {
+      ok: false;
+      reason: string;
+      statusPillText?: string;
+    } {
   const sc = state.scenarioState;
   const dep = sc?.deployment;
   if (!sc || sc.phase !== "deployment" || !dep) {
@@ -1283,7 +1441,48 @@ export function validateDeploymentPlacement(
         reason: `Model must be set up wholly within ${ownDz.label}.`,
       };
     }
-    return { ok: true, z, rot };
+    return {
+      ok: true,
+      z,
+      rot,
+      deployTier: "own_dz",
+      deployedViaSpecialInfiltrator: false,
+      statusPillText: "✓ Own DZ",
+    };
+  }
+
+  // Delegate Stage-2 Infiltrator evaluation to the shared ruleset evaluator when provided
+  if (descriptor.evaluateInfiltratorCandidate) {
+    const ev = descriptor.evaluateInfiltratorCandidate(
+      state,
+      ruleset,
+      profile,
+      {
+        x: center.x,
+        y: center.y,
+        z,
+        rot,
+        useNormalFallback:
+          dep.infiltratorMode === "normal" ||
+          input.useNormalFallback ||
+          dep.wave === "standard",
+      }
+    );
+    if (!ev.ok) {
+      return {
+        ok: false,
+        reason: ev.reason ?? "Illegal Infiltrator placement.",
+        ...(ev.statusPillText ? { statusPillText: ev.statusPillText } : {}),
+      };
+    }
+    return {
+      ok: true,
+      z: ev.z,
+      rot: ev.rot,
+      deployTier: ev.tier,
+      deployedViaSpecialInfiltrator: ev.deployedViaSpecialInfiltrator,
+      ...(ev.statusPillText ? { statusPillText: ev.statusPillText } : {}),
+    };
   }
 
   // Infiltrator placement: "normal" (DZ + 6.0") vs "special" (with DZ + 6.0" fallback per p. 26 & 77)
@@ -1999,6 +2198,12 @@ export function deployUnitFromBench(
       : {}),
   };
   draft.scenarioState.deployment.placedOrderUnitIds.push(profile.id);
+  descriptor.buildLifecycleHooks().onUnitDeployed?.({
+    draft,
+    ruleset,
+    unitId: profile.id,
+    deployedViaSpecialInfiltrator: Boolean(valid.deployedViaSpecialInfiltrator),
+  });
 
   // Spawn deployable terrain Battlekit (Field Shrine / Altar of Torment) wholly in own DZ
   for (const spec of cls.spawnsDeployableTerrain) {
@@ -2649,24 +2854,31 @@ export function beginMoralePhase(
   draft.activeActivation = null;
   if (checkImmediateTableWipe(draft, ruleset)) return;
 
-  const sMorale = descriptor.evaluateMorale(draft, ruleset, "south");
-  const nMorale = descriptor.evaluateMorale(draft, ruleset, "north");
-  const bothNeed = sMorale.requiresMoraleCheck && nMorale.requiresMoraleCheck;
+  const moraleDisabled = descriptor.moraleEnabled === false;
+  const sMorale = moraleDisabled
+    ? null
+    : descriptor.evaluateMorale(draft, ruleset, "south");
+  const nMorale = moraleDisabled
+    ? null
+    : descriptor.evaluateMorale(draft, ruleset, "north");
+  const southNeeds = Boolean(sMorale?.requiresMoraleCheck);
+  const northNeeds = Boolean(nMorale?.requiresMoraleCheck);
+  const bothNeed = southNeeds && northNeeds;
 
   sc.phase = "morale";
   sc.moralePhase = {
     turn: draft.turn,
     orderFirstSide: bothNeed
       ? null
-      : sMorale.requiresMoraleCheck
+      : southNeeds
       ? "south"
-      : nMorale.requiresMoraleCheck
+      : northNeeds
       ? "north"
       : sc.initiative?.winnerSide ?? "south",
     orderDecided: !bothNeed,
     checkedSides: {
-      south: !sMorale.requiresMoraleCheck,
-      north: !nMorale.requiresMoraleCheck,
+      south: !southNeeds,
+      north: !northNeeds,
     },
     passedSides: { south: false, north: false },
     turnScored: false,
@@ -2714,6 +2926,12 @@ export function resolveSideMoraleCheck(
   const mp = sc?.moralePhase;
   if (!sc || sc.phase !== "morale" || !mp) {
     return { ok: false, reason: "Not in the Morale Phase." };
+  }
+  if (descriptor.moraleEnabled === false) {
+    return {
+      ok: false,
+      reason: "To the Death! — Morale Checks and Fleeing are disabled in this scenario.",
+    };
   }
 
   const { side } = input;
@@ -2962,20 +3180,37 @@ export function scoreTurnObjectivesAndAdvance(
     };
   }
 
-  const objectives = descriptor.evaluateObjectives(draft, ruleset);
-  let southAward = 0;
-  let northAward = 0;
-  const southObjIds: string[] = [];
-  const northObjIds: string[] = [];
+  const turnScoring = descriptor.evaluateTurnEndScoring
+    ? descriptor.evaluateTurnEndScoring(draft, ruleset)
+    : (() => {
+        const objs = descriptor.evaluateObjectives(draft, ruleset);
+        let sVp = 0;
+        let nVp = 0;
+        const sIds: string[] = [];
+        const nIds: string[] = [];
+        for (const obj of objs) {
+          if (obj.controlledBy === "south") {
+            sVp += obj.vpValue;
+            sIds.push(obj.objectiveId);
+          } else if (obj.controlledBy === "north") {
+            nVp += obj.vpValue;
+            nIds.push(obj.objectiveId);
+          }
+        }
+        return {
+          southVp: sVp,
+          northVp: nVp,
+          controlledObjectiveIds: { south: sIds, north: nIds },
+          objectives: objs,
+        };
+      })();
 
-  for (const obj of objectives) {
-    if (obj.controlledBy === "south") {
-      southAward += obj.vpValue;
-      southObjIds.push(obj.objectiveId);
-    } else if (obj.controlledBy === "north") {
-      northAward += obj.vpValue;
-      northObjIds.push(obj.objectiveId);
-    }
+  const southAward = turnScoring.southVp;
+  const northAward = turnScoring.northVp;
+  const southObjIds = turnScoring.controlledObjectiveIds.south;
+  const northObjIds = turnScoring.controlledObjectiveIds.north;
+
+  for (const obj of turnScoring.objectives) {
     const marker = draft.scenarioMarkers.find(
       (m) => m.id === obj.objectiveId || m.label === obj.label
     );
@@ -2996,7 +3231,7 @@ export function scoreTurnObjectivesAndAdvance(
     controlledObjectiveIds: { south: southObjIds, north: northObjIds },
   });
 
-  syncDeedsVp(draft, ruleset);
+  syncDeedsVp(draft, ruleset, descriptor);
 
   if (draft.matchConfig?.provingGround) {
     advanceProvingGroundTurn(draft);
@@ -3008,6 +3243,14 @@ export function scoreTurnObjectivesAndAdvance(
   }
 
   if (draft.turn >= draft.maxTurns) {
+    // Score final-turn VPs FIRST (already added above), then End-of-Game VPs (Rulebook p. 78)
+    const endBonus = descriptor.evaluateEndOfGameBonusVp?.(draft, ruleset);
+    if (endBonus) {
+      draft.vp.south += endBonus.southBonus;
+      draft.vp.north += endBonus.northBonus;
+    }
+    syncDeedsVp(draft, ruleset, descriptor);
+
     const southTotal = draft.vp.south + draft.deedsVp.south;
     const northTotal = draft.vp.north + draft.deedsVp.north;
     sc.phase = "game_over";
@@ -3015,13 +3258,13 @@ export function scoreTurnObjectivesAndAdvance(
       sc.winner = {
         side: "south",
         reason: "vp",
-        summary: `${draft.rosters.south.name} wins ${southTotal} VP to ${northTotal} VP (${draft.vp.south} Obj + ${draft.deedsVp.south} Deeds vs ${draft.vp.north} Obj + ${draft.deedsVp.north} Deeds)!`,
+        summary: `${draft.rosters.south.name} wins ${southTotal} VP to ${northTotal} VP (${draft.vp.south} Scenario + ${draft.deedsVp.south} Deeds vs ${draft.vp.north} Scenario + ${draft.deedsVp.north} Deeds)!`,
       };
     } else if (northTotal > southTotal) {
       sc.winner = {
         side: "north",
         reason: "vp",
-        summary: `${draft.rosters.north.name} wins ${northTotal} VP to ${southTotal} VP (${draft.vp.north} Obj + ${draft.deedsVp.north} Deeds vs ${draft.vp.south} Obj + ${draft.deedsVp.south} Deeds)!`,
+        summary: `${draft.rosters.north.name} wins ${northTotal} VP to ${southTotal} VP (${draft.vp.north} Scenario + ${draft.deedsVp.north} Deeds vs ${draft.vp.south} Scenario + ${draft.deedsVp.south} Deeds)!`,
       };
     } else {
       sc.winner = {
@@ -3064,6 +3307,7 @@ export function buildScenarioCanvasOverlaySpec(
   opts?: {
     hoveredDeployUnitId?: string | null;
     selectedUnitId?: string | null;
+    highlightedObjectiveId?: string | null;
   }
 ): ScenarioCanvasOverlaySpec | null {
   const sc = state.scenarioState;
@@ -3220,9 +3464,11 @@ export function buildScenarioCanvasOverlaySpec(
         code: profile.code,
         valid: check.ok,
         reason: check.ok ? null : check.reason,
+        deployTier: check.ok ? check.deployTier : "illegal",
+        statusPillText: check.statusPillText ?? null,
         isInfiltrator: cls.isInfiltrator,
         willBeDugIn,
-        dzRimContact,
+        dzRimContact: allowAnywhereOnBoard ? null : dzRimContact,
       };
     }
   }
@@ -3238,6 +3484,10 @@ export function buildScenarioCanvasOverlaySpec(
       southCount: obj.southUnitIds.length,
       northCount: obj.northUnitIds.length,
       label: obj.label,
+      ...(obj.maxTopZ !== undefined ? { maxTopZ: obj.maxTopZ } : {}),
+      ...(opts?.highlightedObjectiveId === obj.objectiveId
+        ? { highlighted: true, badgeNote: "★ PRIORITY" }
+        : {}),
     })
   );
 

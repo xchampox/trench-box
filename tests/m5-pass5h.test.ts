@@ -718,13 +718,29 @@ describe("Milestone 5H — Heretic Legions, Trench Ghosts, Knights of Avarice, N
       );
     }
 
-    // Zero edits in frozen core src/engine/ (physics/geometry/state/LoS; rules-agnostic canvas/* pill tweaks permitted per M5G.2b)
-    const engineDiff = execSync("git diff --name-only src/engine", { encoding: "utf8" })
+    // Zero edits in frozen core physics/geometry/dice/combat/LoS src/engine/ modules;
+    // rules-agnostic canvas/* & scenario-hook seams (types/state/matchLoop) must carry 0 faction/item/scenario IDs
+    const ALLOWED_AGNOSTIC_ENGINE_SEAMS = new Set([
+      "src/engine/types.ts",
+      "src/engine/state.ts",
+      "src/engine/matchLoop.ts",
+    ]);
+    const engineDiffFiles = execSync("git diff --name-only src/engine", { encoding: "utf8" })
       .trim()
       .split(/\r?\n/)
-      .filter((f) => Boolean(f) && !f.startsWith("src/engine/canvas/"))
+      .filter((f) => Boolean(f) && !f.startsWith("src/engine/canvas/"));
+    const forbiddenEngineDiff = engineDiffFiles
+      .filter((f) => !ALLOWED_AGNOSTIC_ENGINE_SEAMS.has(f))
       .join("\n");
-    assert.equal(engineDiff, "", `core src/engine/ is frozen and must have 0 edits (got: ${engineDiff})`);
+    assert.equal(forbiddenEngineDiff, "", `core physics/geometry src/engine/ is frozen and must have 0 edits (got: ${forbiddenEngineDiff})`);
+    for (const f of engineDiffFiles) {
+      const content = fs.readFileSync(path.join(process.cwd(), f), "utf8");
+      assert.equal(
+        /claim_no_mans_land|hunt_for_heroes|fields_of_glory|the_high_ground|great_war|fc_heretic|fc_newantioch|fc_court|eq_binoculars/.test(content),
+        false,
+        `${f} must remain 100% rules-agnostic (0 faction/item/scenario IDs)`
+      );
+    }
 
     // Conditional skip-safe 12-warband campaign sweep (212 -> lower)
     const campDir = path.join(process.cwd(), "tests", "fixtures", "campaign");

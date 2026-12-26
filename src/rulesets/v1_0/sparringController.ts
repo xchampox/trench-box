@@ -38,7 +38,10 @@ import {
   type MatchActionPacket,
   type MatchReactionKind,
 } from "./matchActions";
-import { getScenarioDescriptor } from "./scenarios/claimNoMansLand";
+import {
+  findBestSpecialInfiltratorPlacement,
+  getScenarioDescriptor,
+} from "./scenarios/index";
 import { chooseNextMatchAction, type TacticalAiDecision } from "./tacticalAi";
 
 export interface CachedAiPreview {
@@ -247,6 +250,8 @@ export function formatBotPacketHeadline(
       return `Deploy ${unitTag(state, packet.unitId)}`;
     case "auto_deploy_remaining":
       return "Auto-Deploy Remaining Models";
+    case "select_scenario_post_deploy":
+      return "🔒 Lock Secret Intel";
     case "morphean_mind_decision":
       return packet.giveInitiative
         ? `Morphean Mind → Lock ${unitTag(state, packet.lockedEnemyUnitId)}`
@@ -1397,7 +1402,11 @@ export class MemoizedAiPreviewCache {
 
     for (let i = 0; i < maxSteps; i++) {
       const phase = working.scenarioState?.phase;
-      if (phase !== "deployment" && phase !== "deployment_rolloff") {
+      if (
+        phase !== "deployment" &&
+        phase !== "deployment_rolloff" &&
+        phase !== "post_deploy_secret"
+      ) {
         break;
       }
       const awaiting = getAwaitingSide(working, ruleset);
@@ -1484,6 +1493,27 @@ function findLegalFallbackDeployPacket(
     : bh;
   const cls = descriptor.classifyDeploymentUnit(state, ruleset, unit);
   const isInfil = cls.isInfiltrator;
+  if (isInfil && dep.wave === "infiltrator") {
+    const bestInfil = findBestSpecialInfiltratorPlacement(
+      state,
+      ruleset,
+      descriptor,
+      unit
+    );
+    if (bestInfil) {
+      return {
+        type: "deploy_unit",
+        side: unit.side,
+        unitId: unit.id,
+        x: bestInfil.x,
+        y: bestInfil.y,
+        z: bestInfil.z,
+        rot: bestInfil.rot,
+        useNormalFallback: !bestInfil.deployedViaSpecialInfiltrator,
+        useMartyrdomPills: true,
+      };
+    }
+  }
   const band = isInfil ? dep.infiltratorBandInches ?? 6 : 0;
   const useNormalFallback =
     isInfil && (dep.infiltratorMode === "normal" || dep.wave === "standard");
@@ -1691,6 +1721,30 @@ export function autoDeployRemainingMatchUnits(
   }
 
   snapDeployedUnitsToWalkableSurfaceZ(working, ruleset);
+
+  // If deployment transitioned into `post_deploy_secret`, auto-dispatch ONLY for Sparring Bot ("ai") sides
+  // so human players always choose their own Secret Intel (unless `opts?.autoSelectSecretIntel === true`).
+  let secretGuard = 0;
+  while (working.scenarioState?.phase === "post_deploy_secret" && secretGuard < 4) {
+    secretGuard += 1;
+    const awaiting = getAwaitingSide(working, ruleset);
+    if (!awaiting) break;
+    if (!isSideAiControlled(working, awaiting)) {
+      break;
+    }
+    const secretDecision = chooseNextMatchAction(working, awaiting, {
+      ruleset,
+      descriptor,
+    });
+    const secretRes = applyMatchAction(
+      working,
+      secretDecision.packet,
+      ruleset,
+      descriptor
+    );
+    if (!secretRes.ok) break;
+    working = secretRes.state;
+  }
 
   const hasBotSide =
     isSideAiControlled(working, "south") || isSideAiControlled(working, "north");

@@ -48,6 +48,7 @@ import {
   type UnscriptedNotice,
 } from "../importers/trenchCompanion";
 import {
+  computeGreatWarUnitBounty,
   computeUnitWeregildAndStats,
   COURT_SIN_FACTION_IDS,
   evaluateMove,
@@ -3665,7 +3666,17 @@ export class RightSidebar {
       const campaignBadge = isCampaignUnitOrRoster(state, profile)
         ? `<span class="ds-campaign-badge" title="Campaign Warband / Veteran Unit">★ Campaign</span>`
         : "";
-      badgesEl.innerHTML = `${sideBadge}${campaignBadge}${benchBadge}`;
+      const greatWarBountyBadge =
+        state.matchConfig?.scenarioId === "great_war"
+          ? (() => {
+              const b = computeGreatWarUnitBounty(state, ruleset, profile);
+              const tip = `Great War Bounty: ⌈${b.ducats}D / 10⌉ (${b.ducatsVp}) + ${b.glory}G × 3 (${b.gloryVp}) = ${b.vp} VP when taken Out of Action`;
+              return `<span class="ds-bounty-pill" data-great-war-bounty-vp="${b.vp}" title="${escapeHtml(
+                tip
+              )}">🏆 ${b.vp} VP</span>`;
+            })()
+          : "";
+      badgesEl.innerHTML = `${sideBadge}${greatWarBountyBadge}${campaignBadge}${benchBadge}`;
     }
 
     const submetaEl = this.inspectorBodyEl.querySelector<HTMLDivElement>(

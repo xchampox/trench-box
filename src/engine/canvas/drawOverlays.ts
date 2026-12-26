@@ -2889,7 +2889,10 @@ export function drawScenarioOverlayUnderlay(rc: CanvasRenderContext,
   for (const obj of overlay.objectives) {
     let ringStroke = "rgba(212, 168, 67, 0.72)";
     let ringFill = "rgba(212, 168, 67, 0.045)";
-    if (obj.controlledBy === "south") {
+    if (obj.highlighted) {
+      ringStroke = "rgba(251, 191, 36, 0.98)";
+      ringFill = "rgba(251, 191, 36, 0.18)";
+    } else if (obj.controlledBy === "south") {
       ringStroke = "rgba(56, 189, 248, 0.88)";
       ringFill = "rgba(38, 118, 135, 0.10)";
     } else if (obj.controlledBy === "north") {
@@ -2929,8 +2932,12 @@ export function drawScenarioOverlayUnderlay(rc: CanvasRenderContext,
         ctx.strokeStyle = "rgba(10, 12, 16, 0.55)";
         ctx.stroke();
 
-        ctx.setLineDash([7, 4]);
-        ctx.lineWidth = obj.controlledBy === "neutral" ? 1.8 : 2.5;
+        ctx.setLineDash(obj.highlighted ? [] : [7, 4]);
+        ctx.lineWidth = obj.highlighted
+          ? 3.4
+          : obj.controlledBy === "neutral"
+          ? 1.8
+          : 2.5;
         ctx.strokeStyle = ringStroke;
         ctx.stroke();
       }
@@ -2963,15 +2970,21 @@ export function drawScenarioOverlayTop(rc: CanvasRenderContext,
   // 1. Unified Compact Objective Medallion (`⊕ OBJ 1` / `⊕ OBJ 1 • SOUTH 1:0`)
   for (const obj of overlay.objectives) {
     const sp = rc.worldToScreen(obj.center.x, obj.center.y);
-    const badgeText = formatObjectiveMedallionText({
+    const baseBadgeText = formatObjectiveMedallionText({
       idOrLabel: obj.objectiveId || obj.label,
       controlledBy: obj.controlledBy,
       southCount: obj.southCount,
       northCount: obj.northCount,
     });
+    const badgeText = obj.badgeNote
+      ? `${baseBadgeText} • ${obj.badgeNote}`
+      : baseBadgeText;
     let fg = "#f3cf7a";
     let border = "rgba(212, 168, 67, 0.78)";
-    if (obj.controlledBy === "south") {
+    if (obj.highlighted) {
+      fg = "#fef08a";
+      border = "#fbbf24";
+    } else if (obj.controlledBy === "south") {
       fg = "#7dd3fc";
       border = "#38bdf8";
     } else if (obj.controlledBy === "north") {
@@ -3205,9 +3218,25 @@ export function drawScenarioOverlayTop(rc: CanvasRenderContext,
     ctx.restore();
 
     // Top legality / deploy pill
-    const pillText = ghost.valid
+    const pillText = ghost.statusPillText
+      ? ghost.statusPillText
+      : ghost.valid
       ? `DEPLOY [${ghost.code}]${ghost.isInfiltrator ? " • 🥷 INFIL" : ""}`
       : `${ghost.code}: ${ghost.reason ?? "Illegal placement"}`;
+    const pillBorder = !ghost.valid
+      ? "#f87171"
+      : ghost.deployTier === "special_board_wide"
+      ? "#a78bfa"
+      : ghost.deployTier === "normal_dz_plus_6"
+      ? "#38bdf8"
+      : stroke;
+    const pillFg = !ghost.valid
+      ? "#fecaca"
+      : ghost.deployTier === "special_board_wide"
+      ? "#ddd6fe"
+      : ghost.deployTier === "normal_dz_plus_6"
+      ? "#bae6fd"
+      : "#a7f3d0";
     ctx.font = "700 11px 'Segoe UI', system-ui, sans-serif";
     const tw = ctx.measureText(pillText).width;
     const pw = tw + 14;
@@ -3216,10 +3245,10 @@ export function drawScenarioOverlayTop(rc: CanvasRenderContext,
     roundRectPath(ctx, sp.x - pw * 0.5, py - ph * 0.5, pw, ph, 4);
     ctx.fillStyle = "rgba(11, 14, 18, 0.92)";
     ctx.fill();
-    ctx.strokeStyle = stroke;
+    ctx.strokeStyle = pillBorder;
     ctx.lineWidth = 1.2;
     ctx.stroke();
-    ctx.fillStyle = ghost.valid ? "#a7f3d0" : "#fecaca";
+    ctx.fillStyle = pillFg;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.fillText(pillText, sp.x, py);

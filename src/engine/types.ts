@@ -195,6 +195,9 @@ export interface CombatLogTargetSummary {
   blessingSpent?: number;
   sinGainedByAttacker?: number;
   sinStrippedByOpponent?: number;
+  usedBloodbath?: boolean;
+  directAttackOoA?: boolean;
+  fallCausedOoA?: boolean;
   ledgeCheck?: {
     rolledDice: RolledDie[];
     total: number;
@@ -237,6 +240,12 @@ export interface CombatLogEntry {
   actionDice?: RolledDie[];
   actionTotal?: number;
   actionOutcome?: ActionRollOutcome | "AUTO_SUCCESS" | "FUMBLE" | "NO_ROLL";
+  isRangedAttack?: boolean;
+  isMeleeAttack?: boolean;
+  usedDivingCharge?: boolean;
+  usedLongRangeModifier?: boolean;
+  usedDefendedObstacle?: boolean;
+  wasRiskyRoll?: boolean;
   scatterInfo?: {
     distanceInches: number;
     angleDeg: number;
@@ -356,6 +365,7 @@ export type MatchPhase =
   | "terrain_review"
   | "deployment_rolloff"
   | "deployment"
+  | "post_deploy_secret"
   | "initiative"
   | "activation"
   | "morale"
@@ -391,6 +401,7 @@ export interface GloriousDeedClaimRecord {
   deedName: string;
   side: Side;
   turn: number;
+  vp?: number;
   unitId?: string;
   unitLabel?: string;
 }
@@ -408,6 +419,15 @@ export interface ScenarioTurnHistoryEntry {
   turn: number;
   objectiveVpAwarded: { south: number; north: number };
   controlledObjectiveIds: { south: string[]; north: string[] };
+}
+
+export interface ScenarioPostDeploySecretState {
+  completedSides: { south: boolean; north: boolean };
+  selections: {
+    south: Record<string, unknown> | null;
+    north: Record<string, unknown> | null;
+  };
+  revealedKeys: string[];
 }
 
 export interface ScenarioRuntimeState {
@@ -428,6 +448,8 @@ export interface ScenarioRuntimeState {
     infiltratorBandInches: number;
     placedOrderUnitIds: string[];
   };
+  postDeploySecret?: ScenarioPostDeploySecretState | null;
+  customData?: Record<string, unknown>;
   startingMoraleCount: { south: number; north: number };
   initiative?: {
     turn: number;
@@ -1015,6 +1037,8 @@ export interface ScenarioCanvasDeployGhost {
   code: string;
   valid: boolean;
   reason?: string | null;
+  deployTier?: "own_dz" | "normal_dz_plus_6" | "special_board_wide" | "illegal";
+  statusPillText?: string | null;
   isInfiltrator?: boolean;
   willBeDugIn?: boolean;
   dzRimContact?: {
@@ -1034,6 +1058,9 @@ export interface ScenarioCanvasObjectiveOverlay {
   southCount: number;
   northCount: number;
   label: string;
+  maxTopZ?: number;
+  highlighted?: boolean;
+  badgeNote?: string | null;
 }
 
 export interface ScenarioCanvasOverlaySpec {

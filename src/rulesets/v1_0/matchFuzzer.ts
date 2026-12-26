@@ -26,12 +26,13 @@ import {
   validateMatchActionPacketJson,
   type MatchActionPacket,
 } from "./matchActions";
-import { getScenarioDescriptor } from "./scenarios/claimNoMansLand";
+import { getScenarioDescriptor } from "./scenarios/index";
 import { instantiateStarterWarbandPreset } from "./starterPresets";
 import { chooseNextMatchAction } from "./tacticalAi";
 
 export interface FuzzMatchConfig {
   seed: number;
+  scenarioId?: string;
   archetype: BattlefieldArchetypeId;
   symmetry: MatchSymmetryMode;
   boardSize?: 36 | 48;
@@ -127,6 +128,7 @@ function buildProgressFingerprint(state: MatchState): string {
     `${act?.shootUsed ?? false}|${act?.fightUsed ?? false}|${(act?.fightWeaponsUsed ?? []).join(",")}|` +
     `${(act?.appliedTriggers ?? []).join(",")}|${(act?.spellsCastIds ?? []).join(",")}|` +
     `${state.pendingReaction?.id ?? ""}|${sc?.deployment?.placedOrderUnitIds.length ?? 0}|` +
+    `${sc?.postDeploySecret?.completedSides.south ?? ""}|${sc?.postDeploySecret?.completedSides.north ?? ""}|` +
     `${sc?.initiative?.morpheanMindDecided ?? ""}|${sc?.initiative?.decisionMade ?? ""}|` +
     `${sc?.moralePhase?.orderDecided ?? ""}|${sc?.moralePhase?.checkedSides.south ?? ""}|${sc?.moralePhase?.checkedSides.north ?? ""}`
   );
@@ -188,14 +190,22 @@ function checkSpatialAndNumericIntegrity(state: MatchState, ruleset: RulesetCons
 
 export function buildFuzzInitialMatch(config: FuzzMatchConfig): FuzzMatchInitialBundle {
   const ruleset = config.ruleset ?? v1_0Ruleset;
-  const descriptor = config.descriptor ?? getScenarioDescriptor("claim_no_mans_land");
+  const descriptor =
+    config.descriptor ??
+    getScenarioDescriptor(config.scenarioId ?? "claim_no_mans_land");
+  const allowed = descriptor.allowedArchetypes;
+  const effectiveArchetype: BattlefieldArchetypeId =
+    allowed && allowed.length > 0 && !allowed.includes(config.archetype)
+      ? descriptor.defaultArchetype
+      : config.archetype;
   const boardSize = config.boardSize ?? 36;
   const generated = generateVerifiedBattlefield({
     board: { width: boardSize, height: boardSize },
-    archetype: config.archetype,
+    archetype: effectiveArchetype,
     symmetry: config.symmetry,
     seed: config.seed,
-    anchorClaimNoMansLandObjectives: true,
+    scenarioLayout: (descriptor.mapLayout as import("./mapGen").ScenarioMapLayout | undefined) ?? "claim_no_mans_land",
+    anchorClaimNoMansLandObjectives: descriptor.anchorObjectives ?? true,
     ruleset,
   });
 
@@ -240,7 +250,9 @@ export function computeDefaultMaxMatchPackets(totalUnits: number): number {
 export function runHeadlessFuzzMatch(config: FuzzMatchConfig): FuzzMatchResult {
   const t0 = performance.now();
   const ruleset = config.ruleset ?? v1_0Ruleset;
-  const descriptor = config.descriptor ?? getScenarioDescriptor("claim_no_mans_land");
+  const descriptor =
+    config.descriptor ??
+    getScenarioDescriptor(config.scenarioId ?? "claim_no_mans_land");
   const maxPerActivation = config.maxPacketsPerActivation ?? 16;
 
   const bundle = buildFuzzInitialMatch(config);

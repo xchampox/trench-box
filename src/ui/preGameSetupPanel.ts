@@ -22,11 +22,12 @@ import {
   type UnscriptedNotice,
 } from "../importers/trenchCompanion";
 import {
+  checkHuntForHeroesEliteRosterWarning,
   extractInitialKeywordMarkers,
   generateVerifiedBattlefield,
   getScenarioDescriptor,
   instantiateStarterWarbandPreset,
-  SCENARIO_REGISTRY_V1_1,
+  listRegisteredScenarios,
   STARTER_WARBAND_PRESETS_V1_1,
   validateWarbandRoster,
   type GeneratedBattlefieldResult,
@@ -945,12 +946,27 @@ export class PreGameSetupPanel {
 
   private recomputePreview(): GeneratedBattlefieldResult {
     const ruleset = this.store.getRuleset();
+    const descriptor =
+      this.launchMode === "scenario_match"
+        ? getScenarioDescriptor(this.scenarioId)
+        : null;
+    if (
+      descriptor &&
+      descriptor.allowedArchetypes.length > 0 &&
+      !descriptor.allowedArchetypes.includes(this.archetype)
+    ) {
+      this.archetype = descriptor.defaultArchetype;
+    }
     const anchor =
       this.launchMode === "scenario_match"
-        ? true
+        ? descriptor?.anchorObjectives ?? true
         : this.anchorObjectivesInSandbox;
+    const scenarioLayout =
+      this.launchMode === "scenario_match"
+        ? descriptor?.mapLayout ?? "claim_no_mans_land"
+        : "claim_no_mans_land";
     const numericSeed = hashSeedInput(this.seedInput);
-    const sig = `${this.boardSize}|${this.archetype}|${this.symmetry}|${numericSeed}|${anchor}`;
+    const sig = `${this.launchMode}|${this.scenarioId}|${scenarioLayout}|${this.boardSize}|${this.archetype}|${this.symmetry}|${numericSeed}|${anchor}`;
     if (this.lastGeneratedPreview && this.lastAuditSignature === sig) {
       return this.lastGeneratedPreview;
     }
@@ -959,6 +975,7 @@ export class PreGameSetupPanel {
       archetype: this.archetype,
       symmetry: this.symmetry,
       seed: numericSeed,
+      scenarioLayout,
       anchorClaimNoMansLandObjectives: anchor,
       ruleset,
     });
@@ -1317,12 +1334,33 @@ export class PreGameSetupPanel {
         `;
       }
 
+      const scenarioIIWarnHtml =
+        this.launchMode === "scenario_match" &&
+        this.scenarioId === "hunt_for_heroes"
+          ? (() => {
+              const warn = checkHuntForHeroesEliteRosterWarning({
+                models: resolved.allModels.map((m) => ({
+                  profile: m.profile,
+                  benched: m.benched,
+                })),
+                ruleset: this.store.getRuleset(),
+                factionId: resolved.faction,
+              });
+              return warn.warn && warn.message
+                ? `<div class="pgs-elite-warning-badge" data-pgs-elite-warning="${side}" title="Benched ELITE model(s): ${escapeHtml(
+                    warn.benchedEliteCodes.join(", ")
+                  )}">${escapeHtml(warn.message)}</div>`
+                : "";
+            })()
+          : "";
+
       statusHtml = `
         <div class="msm-force-status">
           <div class="msm-force-meta-row">
             <strong>${escapeHtml(resolved.summaryText)}</strong>
             ${legalBadge}
           </div>
+          ${scenarioIIWarnHtml}
           ${rosterDrawerHtml}
           ${unscriptedHtml}
         </div>
@@ -1424,7 +1462,19 @@ export class PreGameSetupPanel {
     const gen = this.recomputePreview();
     const audit = gen.audit;
     const liveTerrainCount = this.store.getState().terrain.length || gen.terrain.length;
-    const scenarios = Object.values(SCENARIO_REGISTRY_V1_1);
+    const scenarios = listRegisteredScenarios();
+    const activeScenario = getScenarioDescriptor(this.scenarioId);
+    const allowedArchetypes: readonly BattlefieldArchetypeId[] =
+      this.launchMode === "scenario_match"
+        ? activeScenario.allowedArchetypes
+        : (["no_mans_land", "decimated_ruins", "trench_lines"] as const);
+    const archetypeLabels: Record<BattlefieldArchetypeId, string> = {
+      no_mans_land: "No Man's Land",
+      decimated_ruins: "Decimated Ruins",
+      trench_lines: "Trench Lines",
+    };
+    const archetypeLocked =
+      this.launchMode === "scenario_match" && allowedArchetypes.length <= 1;
 
     const southResolved =
       this.launchMode === "scenario_match"
@@ -1511,6 +1561,9 @@ export class PreGameSetupPanel {
                       )
                       .join("")}
                   </select>
+                  <div class="pgs-scenario-summary" data-pgs-scenario-summary>${escapeHtml(
+                    activeScenario.rulesSummaryLine
+                  )}</div>
                 </div>
               `
               : `
@@ -1537,17 +1590,26 @@ export class PreGameSetupPanel {
             </div>
 
             <div class="pgs-field">
-              <label class="field-label pgs-lbl" for="pgs-archetype">Archetype</label>
-              <select id="pgs-archetype" class="field-input compact-select">
-                <option value="no_mans_land" ${
-                  this.archetype === "no_mans_land" ? "selected" : ""
-                }>No Man's Land</option>
-                <option value="decimated_ruins" ${
-                  this.archetype === "decimated_ruins" ? "selected" : ""
-                }>Decimated Ruins</option>
-                <option value="trench_lines" ${
-                  this.archetype === "trench_lines" ? "selected" : ""
-                }>Trench Lines</option>
+              <label class="field-label pgs-lbl" for="pgs-archetype">Archetype${
+                archetypeLocked ? " 🔒" : ""
+              }</label>
+              <select id="pgs-archetype" class="field-input compact-select" ${
+                archetypeLocked ? "disabled" : ""
+              } title="${
+                archetypeLocked
+                  ? `${escapeHtml(activeScenario.name)} uses ${escapeHtml(
+                      archetypeLabels[allowedArchetypes[0]]
+                    )}`
+                  : "Select Battlefield Archetype"
+              }">
+                ${allowedArchetypes
+                  .map(
+                    (archId) =>
+                      `<option value="${archId}" ${
+                        this.archetype === archId ? "selected" : ""
+                      }>${escapeHtml(archetypeLabels[archId])}</option>`
+                  )
+                  .join("")}
               </select>
             </div>
           </div>
@@ -1737,6 +1799,14 @@ export class PreGameSetupPanel {
       .querySelector<HTMLSelectElement>("#pgs-scenario")
       ?.addEventListener("change", (e) => {
         this.scenarioId = (e.target as HTMLSelectElement).value;
+        const desc = getScenarioDescriptor(this.scenarioId);
+        if (
+          desc.allowedArchetypes.length > 0 &&
+          !desc.allowedArchetypes.includes(this.archetype)
+        ) {
+          this.archetype = desc.defaultArchetype;
+        }
+        this.hasManualTerrainEditSinceGen = false;
         this.regenerateCurrentBoard();
         this.render();
       });

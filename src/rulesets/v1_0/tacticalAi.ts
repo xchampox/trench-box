@@ -32,7 +32,12 @@ import { findPinningEnemyLionOfJabir } from "./factions/ironSultanatePassives";
 import { unitHasHolyDieselEngine } from "./factions/trenchPilgrimsPassives";
 import { v1_0Ruleset } from "./index";
 import type { MatchActionPacket } from "./matchActions";
-import { getScenarioDescriptor } from "./scenarios/claimNoMansLand";
+import {
+  chooseBotHighGroundSecret,
+  chooseBotHuntForHeroesSecret,
+  findBestSpecialInfiltratorPlacement,
+  getScenarioDescriptor,
+} from "./scenarios/index";
 
 export interface TacticalAiOptions { ruleset?: RulesetConstants; descriptor?: ScenarioDescriptor; }
 export interface TacticalAiDecision { packet: MatchActionPacket; reason: string; }
@@ -751,13 +756,36 @@ export function chooseNextMatchAction(state: MatchState, side: Side, options?: T
     const step = getEligibleBenchUnitsForCurrentStep(state, ruleset, descriptor);
     if (!step || step.units.length === 0) return { packet: { type: "auto_deploy_remaining", side }, reason: "Auto-deploy remaining" };
     const unit = [...step.units].sort((a, b) => a.id.localeCompare(b.id))[0];
+    const cls = descriptor.classifyDeploymentUnit(state, ruleset, unit);
+    const isInfil = cls.isInfiltrator;
+
+    if (isInfil && sc.deployment?.wave === "infiltrator") {
+      const bestInfil = findBestSpecialInfiltratorPlacement(state, ruleset, descriptor, unit);
+      if (bestInfil) {
+        return {
+          packet: {
+            type: "deploy_unit",
+            side,
+            unitId: unit.id,
+            x: bestInfil.x,
+            y: bestInfil.y,
+            z: bestInfil.z,
+            rot: bestInfil.rot,
+            useNormalFallback: !bestInfil.deployedViaSpecialInfiltrator,
+            useMartyrdomPills: true,
+          },
+          reason: bestInfil.deployedViaSpecialInfiltrator
+            ? `Infiltrate [${unit.code}] covertly out of LoS (≥8" from enemies)`
+            : `Deploy [${unit.code}] in ${bestInfil.tier === "own_dz" ? "Own DZ" : '+6" Infiltrator band'}`,
+        };
+      }
+    }
+
     const ownDz = state.deploymentZones.find((d) => d.side === side);
     const bw = state.board.width;
     const bh = state.board.height;
     const dzMinY = ownDz ? Math.min(...ownDz.points.map((p) => p.y)) : side === "south" ? 0 : bh - 6;
     const dzMaxY = ownDz ? Math.max(...ownDz.points.map((p) => p.y)) : side === "south" ? 6 : bh;
-    const cls = descriptor.classifyDeploymentUnit(state, ruleset, unit);
-    const isInfil = cls.isInfiltrator;
     const useNormalFallback =
       isInfil &&
       (sc.deployment?.infiltratorMode === "normal" ||
@@ -784,6 +812,36 @@ export function chooseNextMatchAction(state: MatchState, side: Side, options?: T
     return { packet: { type: "auto_deploy_remaining", side }, reason: `Auto-deploy [${unit.code}]` };
   }
 
+  if (sc.phase === "post_deploy_secret") {
+    if (descriptor.id === "hunt_for_heroes") {
+      const pick = chooseBotHuntForHeroesSecret(state, ruleset, side);
+      return {
+        packet: {
+          type: "select_scenario_post_deploy",
+          side,
+          assetUnitId: pick.assetUnitId,
+          markUnitIds: pick.markUnitIds,
+        },
+        reason: "🤖 Bot locked Secret Marks & Asset",
+      };
+    }
+    if (descriptor.id === "the_high_ground") {
+      const pick = chooseBotHighGroundSecret(state, ruleset, side);
+      return {
+        packet: {
+          type: "select_scenario_post_deploy",
+          side,
+          priorityObjectiveId: pick.priorityObjectiveId,
+        },
+        reason: "🤖 Bot locked Secret Top Priority Objective",
+      };
+    }
+    return {
+      packet: { type: "select_scenario_post_deploy", side },
+      reason: "🤖 Bot locked Secret Intel",
+    };
+  }
+
   if (sc.phase === "initiative") {
     const init = sc.initiative!;
     if (init.morpheanMindAvailable && !init.morpheanMindDecided) {
@@ -799,10 +857,12 @@ export function chooseNextMatchAction(state: MatchState, side: Side, options?: T
 
   if (sc.phase === "morale") {
     const mp = sc.moralePhase!;
-    if (!mp.orderDecided && !mp.checkedSides.south && !mp.checkedSides.north) {
-      return { packet: { type: "choose_morale_order", side, firstSide: oppositeSide(side) }, reason: "Order opponent to roll Morale first" };
+    if (descriptor.moraleEnabled !== false) {
+      if (!mp.orderDecided && !mp.checkedSides.south && !mp.checkedSides.north) {
+        return { packet: { type: "choose_morale_order", side, firstSide: oppositeSide(side) }, reason: "Order opponent to roll Morale first" };
+      }
+      if (!mp.checkedSides[side]) return { packet: { type: "resolve_morale_check", side, targetSide: side, mode: "roll" }, reason: `Roll Turn ${state.turn} Morale Check` };
     }
-    if (!mp.checkedSides[side]) return { packet: { type: "resolve_morale_check", side, targetSide: side, mode: "roll" }, reason: `Roll Turn ${state.turn} Morale Check` };
     return { packet: { type: "score_turn_objectives", side }, reason: `Score Turn ${state.turn} Objectives` };
   }
 

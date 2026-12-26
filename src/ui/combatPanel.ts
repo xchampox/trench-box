@@ -32,6 +32,7 @@ import {
   buildTargetDefenseProfile,
   clampOverindulgenceEnemyBloodSpend,
   collectGroundPointLoSOccluders,
+  collectObjectiveGroups,
   collectUnitTraitTokens,
   computeUnitWeregildAndStats,
   evaluateScatterRing,
@@ -49,10 +50,13 @@ import {
   getPendingCombatScatter,
   getPendingRetreatFreeStrike,
   getPendingSpecialChoice,
+  getScenarioDescriptor,
   getSpecialActionDisplayName,
   getTargetInjuryMarkerPool,
   isPendingMultiStepCombatReaction,
+  isSideAiControlled,
   isUnitCurrentlyHiddenOrFaded,
+  listDeployedElitesForSide,
   previewUnitSpecialActionRoll,
   projectCursorToScatterAngle,
   resolveEffectiveTenderiserMaulMode,
@@ -431,6 +435,10 @@ export class CombatPanel {
 
   // Unified post-roll branch choice bar state (keyed on `${reactionId}:${activeHookKind}`)
   private postRollChoiceReactionKey = "";
+  private postDeploySecretKey = "";
+  private postDeployAssetId: string | null = null;
+  private postDeployMarkIds: string[] = [];
+  private postDeployPriorityObjId: string | null = null;
   private postRollSelectedChoiceId = "";
 
   private onDocumentKeyDown = (e: KeyboardEvent): void => {
@@ -2588,6 +2596,32 @@ export class CombatPanel {
 
     const state = this.store.getState();
     const ruleset = this.store.getRuleset();
+    // Priority 0a (M7B): Post-Deploy Secret Intel choice bar for human sides (Scenario II Marks & Assets / Scenario XI Top Priority Objective)
+    if (
+      state.scenarioState?.phase === "post_deploy_secret" &&
+      state.scenarioState.postDeploySecret &&
+      state.matchConfig
+    ) {
+      const pds = state.scenarioState.postDeploySecret;
+      const awaitingSide: "south" | "north" | null = !pds.completedSides.south
+        ? "south"
+        : !pds.completedSides.north
+        ? "north"
+        : null;
+      if (awaitingSide && !isSideAiControlled(state, awaitingSide)) {
+        this.showingTaediumUnitId = null;
+        this.renderPendingPostDeploySecretBar(state, awaitingSide);
+        return;
+      }
+    }
+    if (this.postDeploySecretKey) {
+      this.postDeploySecretKey = "";
+      this.postDeployAssetId = null;
+      this.postDeployMarkIds = [];
+      this.postDeployPriorityObjId = null;
+      this.store.setHighlightedObjectiveId(null);
+    }
+
     // Priority 0 (M6H.2): Interactive multi-step combat drawers render even if the active unit is Bot-owned
     const pendingScatter = getPendingCombatScatter(state);
     if (pendingScatter) {
@@ -6561,6 +6595,261 @@ export class CombatPanel {
       ?.addEventListener("click", () => {
         input.onApply(this.postRollSelectedChoiceId);
       });
+  }
+
+  private renderPendingPostDeploySecretBar(
+    state: MatchState,
+    side: "south" | "north"
+  ): void {
+    const ruleset = this.store.getRuleset();
+    const cfg = state.matchConfig;
+    if (!cfg) return;
+    const oppSide: "south" | "north" = side === "south" ? "north" : "south";
+    const sideName = state.rosters[side].name;
+    const key = `${cfg.scenarioId}:${cfg.seed}:${side}`;
+
+    if (cfg.scenarioId === "hunt_for_heroes") {
+      const friendlyElites = listDeployedElitesForSide(state, ruleset, side);
+      const enemyElites = listDeployedElitesForSide(state, ruleset, oppSide);
+      const maxMarks = Math.min(3, enemyElites.length);
+
+      if (this.postDeploySecretKey !== key) {
+        this.postDeploySecretKey = key;
+        this.postDeployAssetId = friendlyElites[0]?.id ?? null;
+        this.postDeployMarkIds = enemyElites
+          .slice(0, maxMarks)
+          .map((p) => p.id);
+        this.postDeployPriorityObjId = null;
+        this.store.setHighlightedObjectiveId(null);
+      }
+
+      const assetPillsHtml =
+        friendlyElites.length === 0
+          ? `<span class="cbt-bar-status-pill">No friendly ELITEs deployed (Asset: None)</span>`
+          : friendlyElites
+              .map((p) => {
+                const selected = this.postDeployAssetId === p.id;
+                return `<button type="button" class="cbt-choice-pill${
+                  selected ? " is-selected" : ""
+                }" role="radio" aria-checked="${
+                  selected ? "true" : "false"
+                }" data-pds-asset="${escapeHtml(p.id)}">${
+                  selected ? "✓ " : ""
+                }[${escapeHtml(p.code)}] ${escapeHtml(p.name)}</button>`;
+              })
+              .join("");
+
+      const markPillsHtml =
+        enemyElites.length === 0
+          ? `<span class="cbt-bar-status-pill">No enemy ELITEs deployed (0 Marks)</span>`
+          : enemyElites
+              .map((p) => {
+                const selected = this.postDeployMarkIds.includes(p.id);
+                return `<button type="button" class="cbt-choice-pill${
+                  selected ? " is-selected" : ""
+                }" role="checkbox" aria-checked="${
+                  selected ? "true" : "false"
+                }" data-pds-mark="${escapeHtml(p.id)}">${
+                  selected ? "✓ " : ""
+                }[${escapeHtml(p.code)}] ${escapeHtml(p.name)}</button>`;
+              })
+              .join("");
+
+      const validAsset =
+        friendlyElites.length === 0
+          ? this.postDeployAssetId === null
+          : Boolean(
+              this.postDeployAssetId &&
+                friendlyElites.some((p) => p.id === this.postDeployAssetId)
+            );
+      const validMarks =
+        enemyElites.length === 0
+          ? this.postDeployMarkIds.length === 0
+          : this.postDeployMarkIds.length >= 1 &&
+            this.postDeployMarkIds.length <= maxMarks;
+      const canLock = validAsset && validMarks;
+
+      this.panelEl.classList.remove("hidden");
+      this.panelEl.classList.add("is-bottom-bar");
+      this.panelEl.innerHTML = `
+        <div class="cbt-choice-bar post-deploy-secret-bar" data-pending-post-deploy="hunt_for_heroes" data-pds-side="${side}">
+          <div class="cbt-choice-context">
+            <span class="cbt-step-badge is-hit">🕵 ${escapeHtml(
+              sideName
+            )} • Secret Marks &amp; Asset</span>
+            <span class="cbt-bar-status-pill is-info">Locked choices mask immediately</span>
+          </div>
+          <div class="pds-groups-col">
+            <div class="pds-group-row">
+              <span class="pds-group-lbl">Asset (1):</span>
+              <div class="cbt-choice-pills" role="radiogroup" aria-label="Friendly Asset">${assetPillsHtml}</div>
+            </div>
+            <div class="pds-group-row">
+              <span class="pds-group-lbl">Marks (${this.postDeployMarkIds.length}/${maxMarks}):</span>
+              <div class="cbt-choice-pills" role="group" aria-label="Enemy Marks">${markPillsHtml}</div>
+            </div>
+          </div>
+          <div class="cbt-choice-apply-zone">
+            <button type="button" id="pds-lock-btn" class="action-btn dice-roll-btn compact-btn cbt-resolve-btn cbt-bar-cta" data-pds-lock ${
+              canLock ? "" : "disabled"
+            }>✓ Lock Intel</button>
+          </div>
+        </div>
+      `;
+
+      this.panelEl
+        .querySelectorAll<HTMLButtonElement>("[data-pds-asset]")
+        .forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const uid = btn.dataset.pdsAsset ?? null;
+            if (!uid) return;
+            this.postDeployAssetId = uid;
+            this.render();
+          });
+        });
+
+      this.panelEl
+        .querySelectorAll<HTMLButtonElement>("[data-pds-mark]")
+        .forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const uid = btn.dataset.pdsMark ?? "";
+            if (!uid) return;
+            if (this.postDeployMarkIds.includes(uid)) {
+              this.postDeployMarkIds = this.postDeployMarkIds.filter(
+                (id) => id !== uid
+              );
+            } else if (this.postDeployMarkIds.length < maxMarks) {
+              this.postDeployMarkIds = [...this.postDeployMarkIds, uid];
+            }
+            this.render();
+          });
+        });
+
+      this.panelEl
+        .querySelector<HTMLButtonElement>("#pds-lock-btn")
+        ?.addEventListener("click", () => {
+          const curState = this.store.getState();
+          const desc = getScenarioDescriptor(curState.matchConfig?.scenarioId);
+          const res = applyMatchAction(
+            curState,
+            {
+              type: "select_scenario_post_deploy",
+              side,
+              assetUnitId: this.postDeployAssetId,
+              markUnitIds: [...this.postDeployMarkIds],
+            },
+            this.store.getRuleset(),
+            desc
+          );
+          if (!res.ok) {
+            this.callbacks.onToast(res.reason, "error");
+            return;
+          }
+          // Mask immediately before re-render / handoff to next side (Hotseat-safe!)
+          this.postDeploySecretKey = "";
+          this.postDeployAssetId = null;
+          this.postDeployMarkIds = [];
+          this.store.setHighlightedObjectiveId(null);
+          this.store.replaceMatchState(res.state);
+          this.callbacks.onToast(`🔒 ${res.summary}`, "success");
+        });
+      return;
+    }
+
+    if (cfg.scenarioId === "the_high_ground") {
+      const objGroups = collectObjectiveGroups(state);
+      if (this.postDeploySecretKey !== key) {
+        this.postDeploySecretKey = key;
+        this.postDeployPriorityObjId = objGroups[0]?.objectiveId ?? null;
+        this.postDeployAssetId = null;
+        this.postDeployMarkIds = [];
+      }
+
+      const objPillsHtml = objGroups
+        .map((g) => {
+          const selected = this.postDeployPriorityObjId === g.objectiveId;
+          return `<button type="button" class="cbt-choice-pill${
+            selected ? " is-selected" : ""
+          }" role="radio" aria-checked="${
+            selected ? "true" : "false"
+          }" data-pds-obj="${escapeHtml(g.objectiveId)}">${
+            selected ? "✓ " : ""
+          }${escapeHtml(g.label)} (${g.maxTopZ.toFixed(1)}")</button>`;
+        })
+        .join("");
+
+      const canLock = Boolean(
+        this.postDeployPriorityObjId &&
+          objGroups.some((g) => g.objectiveId === this.postDeployPriorityObjId)
+      );
+
+      this.panelEl.classList.remove("hidden");
+      this.panelEl.classList.add("is-bottom-bar");
+      this.panelEl.innerHTML = `
+        <div class="cbt-choice-bar post-deploy-secret-bar" data-pending-post-deploy="the_high_ground" data-pds-side="${side}">
+          <div class="cbt-choice-context">
+            <span class="cbt-step-badge is-hit">🕵 ${escapeHtml(
+              sideName
+            )} • Top Priority Objective</span>
+            <span class="cbt-bar-status-pill is-info">Hover pill to highlight on map (+3 VP at Game End)</span>
+          </div>
+          <div class="cbt-choice-pills" role="radiogroup" aria-label="Top Priority Objective">
+            ${objPillsHtml}
+          </div>
+          <div class="cbt-choice-apply-zone">
+            <button type="button" id="pds-lock-btn" class="action-btn dice-roll-btn compact-btn cbt-resolve-btn cbt-bar-cta" data-pds-lock ${
+              canLock ? "" : "disabled"
+            }>✓ Lock Intel</button>
+          </div>
+        </div>
+      `;
+
+      this.panelEl
+        .querySelectorAll<HTMLButtonElement>("[data-pds-obj]")
+        .forEach((btn) => {
+          const objId = btn.dataset.pdsObj ?? null;
+          if (!objId) return;
+          btn.addEventListener("pointerenter", () => {
+            this.store.setHighlightedObjectiveId(objId);
+          });
+          btn.addEventListener("pointerleave", () => {
+            // Guard #2: clear transient highlight on pointerleave
+            this.store.setHighlightedObjectiveId(null);
+          });
+          btn.addEventListener("click", () => {
+            this.postDeployPriorityObjId = objId;
+            this.store.setHighlightedObjectiveId(objId);
+            this.render();
+          });
+        });
+
+      this.panelEl
+        .querySelector<HTMLButtonElement>("#pds-lock-btn")
+        ?.addEventListener("click", () => {
+          const curState = this.store.getState();
+          const desc = getScenarioDescriptor(curState.matchConfig?.scenarioId);
+          const res = applyMatchAction(
+            curState,
+            {
+              type: "select_scenario_post_deploy",
+              side,
+              priorityObjectiveId: this.postDeployPriorityObjId,
+            },
+            this.store.getRuleset(),
+            desc
+          );
+          if (!res.ok) {
+            this.callbacks.onToast(res.reason, "error");
+            return;
+          }
+          // Guard #2 + Hotseat masking: clear transient highlight and selection immediately!
+          this.postDeploySecretKey = "";
+          this.postDeployPriorityObjId = null;
+          this.store.setHighlightedObjectiveId(null);
+          this.store.replaceMatchState(res.state);
+          this.callbacks.onToast(`🔒 ${res.summary}`, "success");
+        });
+    }
   }
 
   private renderPendingPostDamageBar(
