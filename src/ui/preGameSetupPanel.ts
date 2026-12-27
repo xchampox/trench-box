@@ -23,13 +23,17 @@ import {
 } from "../importers/trenchCompanion";
 import {
   checkHuntForHeroesEliteRosterWarning,
+  computeRelicHuntModelWeight,
+  countSupplyRaidForceModels,
   extractInitialKeywordMarkers,
   generateVerifiedBattlefield,
   getScenarioDescriptor,
   instantiateStarterWarbandPreset,
   listRegisteredScenarios,
+  readSupplyRaidData,
   resolveEffectiveUnitKeywords,
   STARTER_WARBAND_PRESETS_V1_1,
+  toggleSupplyRaidTiedRoles,
   validateWarbandRoster,
   type GeneratedBattlefieldResult,
 } from "../rulesets/v1_0";
@@ -1040,14 +1044,14 @@ export class PreGameSetupPanel {
     }
     const anchor =
       this.launchMode === "scenario_match"
-        ? descriptor?.anchorObjectives ?? true
+        ? descriptor?.anchorObjectives ?? false
         : this.anchorObjectivesInSandbox;
     const scenarioLayout =
       this.launchMode === "scenario_match"
-        ? descriptor?.mapLayout ?? "claim_no_mans_land"
+        ? descriptor?.mapLayout
         : "claim_no_mans_land";
     const numericSeed = hashSeedInput(this.seedInput);
-    const sig = `${this.launchMode}|${this.scenarioId}|${scenarioLayout}|${this.boardSize}|${this.archetype}|${this.symmetry}|${numericSeed}|${anchor}`;
+    const sig = `${this.launchMode}|${this.scenarioId}|${scenarioLayout ?? "default"}|${this.boardSize}|${this.archetype}|${this.symmetry}|${numericSeed}|${anchor}`;
     if (this.lastGeneratedPreview && this.lastAuditSignature === sig) {
       return this.lastGeneratedPreview;
     }
@@ -1056,7 +1060,7 @@ export class PreGameSetupPanel {
       archetype: this.archetype,
       symmetry: this.symmetry,
       seed: numericSeed,
-      scenarioLayout,
+      ...(scenarioLayout ? { scenarioLayout } : {}),
       anchorClaimNoMansLandObjectives: anchor,
       ruleset,
     });
@@ -1456,6 +1460,60 @@ export class PreGameSetupPanel {
                 activeCount >= totalCount ? "disabled" : ""
               } title="Restore all ${totalCount} models to Active">↺ Restore Full</button>
                   </div>
+                </div>
+              `;
+            })()
+          : this.launchMode === "scenario_match" &&
+            this.scenarioId === "relic_hunt"
+          ? (() => {
+              const totalWeight = resolved.profiles.reduce(
+                (s, p) => s + computeRelicHuntModelWeight(p),
+                0
+              );
+              const heavyCount = resolved.profiles.filter(
+                (p) => computeRelicHuntModelWeight(p) >= 2
+              ).length;
+              return `
+                <div class="pgs-half-force-bar" data-pgs-relic-cap="${side}">
+                  <span class="pgs-half-force-status">⛪ Initial Wave Cap: <strong>6</strong> (Weight ${totalWeight}${
+                heavyCount > 0 ? `, ${heavyCount}× 40mm+ = ×2` : ""
+              }) • Excess → Turn-Start D3 Reinforcements</span>
+                </div>
+              `;
+            })()
+          : this.launchMode === "scenario_match" &&
+            this.scenarioId === "supply_raid"
+          ? (() => {
+              const stNow = this.store.getState();
+              const sr = readSupplyRaidData(stNow);
+              const sCnt = countSupplyRaidForceModels(
+                stNow,
+                this.store.getRuleset().catalog,
+                "south"
+              );
+              const nCnt = countSupplyRaidForceModels(
+                stNow,
+                this.store.getRuleset().catalog,
+                "north"
+              );
+              const isAtk = sr
+                ? sr.attackerSide === side
+                : side === "south"
+                ? sCnt >= nCnt
+                : nCnt > sCnt;
+              const tied = Boolean(sr?.rolesWereTied || sCnt === nCnt);
+              return `
+                <div class="pgs-half-force-bar" data-pgs-supply-role="${side}">
+                  <span class="pgs-half-force-status">${
+                    isAtk
+                      ? "⚔ <strong>Attacker</strong> (Cap 6+D3 • Destroy Caches)"
+                      : "🛡 <strong>Defender</strong> (Cap 6 • Defend Caches)"
+                  }</span>
+                  ${
+                    tied && side === "south"
+                      ? `<button type="button" class="mini-btn" data-pgs-swap-supply-roles title="Model counts are tied — flip Attacker/Defender roles">⇄ Flip Roles</button>`
+                      : ""
+                  }
                 </div>
               `;
             })()
@@ -2079,6 +2137,20 @@ export class PreGameSetupPanel {
             this.restoreFullForce(side);
           }
         });
+      });
+
+    this.rootEl
+      .querySelector<HTMLButtonElement>("[data-pgs-swap-supply-roles]")
+      ?.addEventListener("click", () => {
+        this.isInternalStoreMutation = true;
+        try {
+          this.store.applyMatchStateMutation((draft) => {
+            toggleSupplyRaidTiedRoles(draft, this.store.getRuleset());
+          });
+        } finally {
+          this.isInternalStoreMutation = false;
+        }
+        this.render();
       });
 
     this.rootEl

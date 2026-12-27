@@ -246,6 +246,16 @@ export function formatBotPacketHeadline(
       return "Swap North ⇄ South Deployment Zones";
     case "resolve_dz_choice":
       return packet.swapSides ? "Swap Deployment Zones" : "Keep Deployment Zones";
+    case "place_scenario_marker":
+      return `Place Scenario Marker (${packet.x.toFixed(1)}", ${packet.y.toFixed(1)}")`;
+    case "auto_place_scenario_markers":
+      return "Auto-Place Remaining Scenario Markers";
+    case "queue_reinforcement":
+      return `Queue ${unitTag(state, packet.unitId)} to Reinforcements`;
+    case "deploy_reinforcement_unit":
+      return `Deploy Reinforcement ${unitTag(state, packet.unitId)}`;
+    case "auto_deploy_reinforcements":
+      return "Auto-Deploy Turn Reinforcements";
     case "deploy_unit":
       return `Deploy ${unitTag(state, packet.unitId)}`;
     case "auto_deploy_remaining":
@@ -310,6 +320,10 @@ export function formatBotPacketHeadline(
       const weaponName = act?.shortLabel ?? packet.actionKey;
       const tgtLabel = packet.targetUnitId
         ? unitTag(state, packet.targetUnitId)
+        : packet.targetScenarioMarkerId
+        ? state.scenarioState?.scenarioMarkers?.find(
+            (m) => m.id === packet.targetScenarioMarkerId
+          )?.label ?? "Scenario Marker"
         : packet.shrineTerrainId
         ? "Field Shrine"
         : packet.targetPoint

@@ -237,16 +237,28 @@ export function computeActivationBarActionGuard(input: {
   phase: MatchPhase | null;
   refereeOverride: boolean;
 }): ActivationBarActionGuard {
-  if (
-    input.hasMatchConfig &&
-    input.phase === "deployment" &&
-    !input.refereeOverride
-  ) {
-    return {
-      suppressCombatAndActivation: true,
-      statusHint:
-        "Deployment Phase — pick a unit chip in the Left HUD to deploy",
-    };
+  if (input.hasMatchConfig && !input.refereeOverride) {
+    if (input.phase === "pre_deploy_markers") {
+      return {
+        suppressCombatAndActivation: true,
+        statusHint:
+          "Pre-Deploy Markers — click the board or Auto-Place Caches in the Top HUD",
+      };
+    }
+    if (input.phase === "deployment") {
+      return {
+        suppressCombatAndActivation: true,
+        statusHint:
+          "Deployment Phase — pick a unit chip in the Left HUD to deploy",
+      };
+    }
+    if (input.phase === "turn_start_reinforcements") {
+      return {
+        suppressCombatAndActivation: true,
+        statusHint:
+          "Turn-Start Reinforcements — deploy queued reinforcements on highlighted DZ edges",
+      };
+    }
   }
   return {
     suppressCombatAndActivation: false,

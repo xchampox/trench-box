@@ -1125,11 +1125,23 @@ export class BattlefieldCanvas {
       return;
     }
 
-    // Interactive board target-picking modes (LoS Target, Charge Target, or Deploy Unit)
+    // Interactive board target-picking modes (LoS Target, Charge Target, Pre-Deploy Marker, Deploy Unit, Reinforcement)
     const pickMode = this.store.getCanvasPickMode();
     if (pickMode) {
+      if (pickMode.kind === "place_scenario_marker") {
+        this.callbacks.onPickPreDeployMarker?.(world);
+        this.updateCursorStyle();
+        this.requestRender();
+        return;
+      }
       if (pickMode.kind === "deploy_unit") {
         this.callbacks.onPickDeployPoint?.(pickMode.unitId, world);
+        this.updateCursorStyle();
+        this.requestRender();
+        return;
+      }
+      if (pickMode.kind === "deploy_reinforcement") {
+        this.callbacks.onPickReinforcementPoint?.(pickMode.unitId, world);
         this.updateCursorStyle();
         this.requestRender();
         return;
@@ -1184,11 +1196,24 @@ export class BattlefieldCanvas {
     if (this.store.getCombatTargeting()) {
       const pickedHit = this.hitTestEntity(world, sx, sy);
       const pickedUnitId = pickedHit?.kind === "unit" ? pickedHit.id : null;
+      let pickedMarkerId: string | null = null;
+      if (!pickedUnitId) {
+        const boardMarkers =
+          this.store.getState().scenarioState?.scenarioMarkers ?? [];
+        for (const bm of boardMarkers) {
+          const hitR = Math.max(bm.radiusInches + 0.35, 14 / Math.max(8, this.pxPerInch));
+          if (Math.hypot(world.x - bm.x, world.y - bm.y) <= hitR) {
+            pickedMarkerId = bm.id;
+            break;
+          }
+        }
+      }
       if (pickedHit?.kind === "unit") {
         this.store.selectEntity(pickedHit, { forceFocus: true });
       }
       const handled = this.callbacks.onPickCombatTarget?.({
         unitId: pickedUnitId,
+        markerId: pickedMarkerId,
         worldPoint: world,
       });
       if (handled) {
@@ -1760,7 +1785,12 @@ export class BattlefieldCanvas {
     }
 
     const curPickKind = this.store.getCanvasPickMode()?.kind;
-    if (curPickKind === "deploy_unit" || curPickKind === "redeploy_point") {
+    if (
+      curPickKind === "deploy_unit" ||
+      curPickKind === "deploy_reinforcement" ||
+      curPickKind === "place_scenario_marker" ||
+      curPickKind === "redeploy_point"
+    ) {
       this.requestRender();
       return;
     }

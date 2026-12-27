@@ -3258,3 +3258,269 @@ export function executeDirectAttackAgainstFieldShrine(input: {
   };
 }
 
+/**
+ * Resolves a direct Ranged (`HEAVY`) or Melee Attack against an attackable scenario
+ * board marker (e.g., Scenario VII Supply Cache Marker, Rulebook p. 89):
+ * uses standard v1.1 `2D6` Success Roll + modifiers (`Ranged`/`Melee`, weapon `±DICE`,
+ * Long Range `-1D`, Elevated `+1D`, `Down` `-1D`, `Off-Hand` `-1D`, Blessing `+1D`,
+ * opponent-gated Blood/Infect `-1D`, Sloth `⚡ Taedium`, `FLAMETHROWER` auto-Success,
+ * `FUMBLE <= 2` self-hit, `RELOAD`), requires `0` Injury Roll, and reports `hit: true`
+ * on `SUCCESS`, `CRITICAL`, or `AUTO_SUCCESS`.
+ */
+export function executeDirectAttackAgainstScenarioMarker(input: {
+  state: MatchState;
+  ruleset: RulesetConstants;
+  attackerId: string;
+  action: UnitCombatActionOption;
+  markerLabel: string;
+  distanceInches: number;
+  isLongRange: boolean;
+  isElevatedPosition: boolean;
+  toggles?: CombatAttackToggles;
+  manualActionDice?: readonly number[];
+  rng?: () => number;
+}): {
+  hit: boolean;
+  isFumble: boolean;
+  riskyFailedEndActivation: boolean;
+  actionRoll: ResolvedCombatActionRoll;
+  blessingSpent: number;
+  bloodSpentByOpponent: number;
+  infectionSpentByOpponent: number;
+  taediumTriggered: boolean;
+  combatLogEntry: CombatLogEntry;
+  rollLogEntries: RollLogEntry[];
+} {
+  const {
+    state,
+    ruleset,
+    attackerId,
+    action,
+    markerLabel,
+    distanceInches,
+    isLongRange,
+    isElevatedPosition,
+    toggles,
+  } = input;
+  const attackerProfile = findUnitProfile(state, attackerId)!;
+  const attackerState = state.units[attackerId]!;
+  const attackerFactionId = resolveUnitEffectiveFactionId(
+    state,
+    ruleset.catalog,
+    attackerProfile
+  );
+  const attackerMetrics = computeUnitWeregildAndStats({
+    state,
+    ruleset,
+    factionId: attackerFactionId,
+    profile: attackerProfile,
+  });
+  const passiveRanged = evaluatePassiveRangedKeywords({
+    attackerProfile,
+    catalog: ruleset.catalog,
+    isRangedAttack: action.isRangedAttack,
+    category: action.category,
+    shortLabel: action.shortLabel,
+    isGrenade: action.isGrenade,
+    isPistolInMelee: action.isPistolInMelee,
+    hasPistol: action.parsed.hasPistol,
+    hasShotgun: action.parsed.hasShotgun,
+  });
+
+  let diceMod =
+    (action.isRangedAttack
+      ? attackerMetrics.rangedDice ?? 0
+      : attackerMetrics.meleeDice ?? 0) + action.parsed.actionDiceMod;
+
+  if (
+    action.isRangedAttack &&
+    isLongRange &&
+    !action.parsed.hasShotgun &&
+    !action.parsed.hasIgnoreLongRange &&
+    !passiveRanged.ignoreLongRange
+  ) {
+    diceMod -= 1;
+  }
+  if (
+    action.isRangedAttack &&
+    isElevatedPosition &&
+    !action.parsed.hasIgnoreElevatedPosition
+  ) {
+    diceMod += Math.max(
+      getElevatedRangedDiceBonus(attackerProfile, ruleset.catalog),
+      unitHasMarksmanshipOfIronWall(state, ruleset.catalog, attackerProfile)
+        ? 2
+        : 1
+    );
+  }
+  if (
+    action.isMeleeAttack &&
+    action.isOffHand &&
+    !action.parsed.hasIgnoreOffHand
+  ) {
+    diceMod -= 1;
+  }
+  if (
+    attackerState.flags.includes("down") &&
+    !unitHasGures(attackerProfile, ruleset.catalog)
+  ) {
+    diceMod -= 1;
+  }
+  if (attackerState.flags.includes("shell_shocked")) {
+    diceMod -= 1;
+  }
+
+  const availBless = attackerState.markers.blessing ?? 0;
+  const blessingSpent = Math.max(
+    0,
+    Math.min(availBless, Math.round(toggles?.attackerBlessingSpent ?? 0))
+  );
+  const availBlood = attackerState.markers.blood ?? 0;
+  const bloodSpentByOpponent = Math.max(
+    0,
+    Math.min(
+      availBlood,
+      Math.round(toggles?.attackerBloodSpentByOpponent ?? 0)
+    )
+  );
+  const availInf = attackerState.markers.infection ?? 0;
+  const infectionSpentByOpponent = Math.max(
+    0,
+    Math.min(
+      availInf,
+      Math.round(toggles?.attackerInfectionSpentByOpponent ?? 0)
+    )
+  );
+  const manualMod = Math.max(
+    -6,
+    Math.min(6, Math.round(toggles?.manualActionDiceMod ?? 0))
+  );
+  diceMod +=
+    blessingSpent -
+    bloodSpentByOpponent -
+    infectionSpentByOpponent +
+    manualMod;
+
+  const act =
+    state.activeActivation?.unitId === attackerId
+      ? state.activeActivation
+      : null;
+  const taediumTriggered = Boolean(
+    (toggles?.useTaediumRisky || act?.taediumRiskyPending) &&
+      action.rollKind === "2d6"
+  );
+  const isRisky = Boolean(
+    action.parsed.hasRisky ||
+      taediumTriggered ||
+      state.sideState?.[attackerProfile.side]?.shaken ||
+      unitHasSevereNerveDamage(attackerProfile, ruleset.catalog)
+  );
+
+  const critThreshold = getSideCritThreshold(
+    state,
+    ruleset,
+    attackerProfile.side,
+    attackerProfile
+  );
+  const rollKind: "2d6" | "auto_success" | "no_roll" =
+    action.parsed.hasFlamethrower || action.rollKind === "auto_success"
+      ? "auto_success"
+      : action.rollKind;
+
+  const actionRoll = resolveCombatActionRoll({
+    rulesetDice: ruleset.dice,
+    rollKind,
+    diceMod,
+    isRisky,
+    hasFumble: action.parsed.hasFumble,
+    critTargetOverride: critThreshold,
+    manualActionDice: input.manualActionDice,
+    rng: input.rng,
+  });
+
+  const isFumble = actionRoll.outcome === "FUMBLE";
+  const hit =
+    !isFumble &&
+    (actionRoll.isHit ||
+      actionRoll.outcome === "AUTO_SUCCESS" ||
+      actionRoll.outcome === "SUCCESS" ||
+      actionRoll.outcome === "CRITICAL");
+  const riskyFailedEndActivation = Boolean(
+    isFumble || (isRisky && !hit)
+  );
+
+  const rollOutcomeLabel =
+    actionRoll.outcome === "AUTO_SUCCESS"
+      ? "Auto-Success"
+      : actionRoll.outcome === "FUMBLE"
+      ? "FUMBLE!"
+      : actionRoll.outcome === "CRITICAL"
+      ? "Critical"
+      : actionRoll.outcome === "SUCCESS"
+      ? "Success"
+      : "Fail";
+
+  const rollLogEntries: RollLogEntry[] =
+    actionRoll.allDice.length > 0
+      ? [
+          {
+            id: makeCombatId("roll"),
+            timestamp: Date.now(),
+            turn: state.turn,
+            mode: "action",
+            actorLabel: `[${attackerProfile.code}] ${action.shortLabel} vs ${markerLabel}`,
+            diceMod,
+            armourMod: 0,
+            flatMod: 0,
+            allDice: actionRoll.allDice,
+            keptSum: actionRoll.keptSum,
+            total: actionRoll.keptSum,
+            outcome:
+              actionRoll.outcome === "CRITICAL"
+                ? "CRITICAL"
+                : actionRoll.outcome === "SUCCESS"
+                ? "SUCCESS"
+                : "FAIL",
+            outcomeLabel: rollOutcomeLabel,
+          },
+        ]
+      : [];
+
+  const combatLogEntry: CombatLogEntry = {
+    id: makeCombatId("cbt"),
+    timestamp: Date.now(),
+    turn: state.turn,
+    kind: action.actionMode,
+    attackerId,
+    attackerLabel: `[${attackerProfile.code}] ${attackerProfile.name}`,
+    weaponOrSpellLabel: action.shortLabel,
+    targetLabel: markerLabel,
+    rangeInches: Number(distanceInches.toFixed(2)),
+    actionPoolDesc: actionRoll.poolSummary,
+    actionDice: actionRoll.allDice.length > 0 ? actionRoll.allDice : undefined,
+    actionTotal:
+      actionRoll.outcome === "NO_ROLL" || actionRoll.outcome === "AUTO_SUCCESS"
+        ? undefined
+        : actionRoll.keptSum,
+    actionOutcome: actionRoll.outcome,
+    isRangedAttack: action.isRangedAttack,
+    isMeleeAttack: action.isMeleeAttack,
+    usedLongRangeModifier: action.isRangedAttack && isLongRange,
+    wasRiskyRoll: isRisky,
+    targets: [],
+  };
+
+  return {
+    hit,
+    isFumble,
+    riskyFailedEndActivation,
+    actionRoll,
+    blessingSpent,
+    bloodSpentByOpponent,
+    infectionSpentByOpponent,
+    taediumTriggered,
+    combatLogEntry,
+    rollLogEntries,
+  };
+}
+

@@ -6,9 +6,9 @@ import {
   polygonCentroid, roundCoord, type UnitFootprint3D,
 } from "../../engine/geometry";
 import {
-  createMulberry32, doesFootprintTouchDangerousTerrain, getAwaitingSide, getEligibleBenchUnitsForCurrentStep,
+  createMulberry32, doesFootprintTouchDangerousTerrain, findLegalReinforcementSpot, getAwaitingSide, getEligibleBenchUnitsForCurrentStep,
   hashSeedInput, hasUnactivatedUnitsForSide, isFootprintCleanAgainstSunkenTrenches, isUnitLockedByMorpheanMind,
-  oppositeSide, validateDeploymentPlacement, type EvaluatedObjectiveStatus, type ScenarioDescriptor,
+  listPlaceableReinforcementUnitsForSide, oppositeSide, validateDeploymentPlacement, type EvaluatedObjectiveStatus, type ScenarioDescriptor,
 } from "../../engine/matchLoop";
 import type { GapJumpEvent, MatchState, Point2D, RulesetConstants, Side, UnitProfile, UnitState } from "../../engine/types";
 import {
@@ -36,6 +36,8 @@ import {
   chooseBotHighGroundSecret,
   chooseBotHuntForHeroesSecret,
   computeIchorPitApproachPoint,
+  findActiveReliquariesWithin1Inch,
+  findAutoSupplyCachePlacement,
   findBaseContactUnits,
   findBestSpecialInfiltratorPlacement,
   findContactedGroundDrops,
@@ -44,9 +46,14 @@ import {
   getScenarioDescriptor,
   getUnitCarriedIchorSamples,
   isFromBelowMatch,
+  isRelicHuntMatch,
+  isSupplyRaidMatch,
   isUnitTouchingDzRearLongEdge,
+  listAttackableSupplyCachesForUnit,
   listIchorPitPieces,
   readFromBelowData,
+  readRelicHuntData,
+  readSupplyRaidData,
 } from "./scenarios/index";
 
 export interface TacticalAiOptions { ruleset?: RulesetConstants; descriptor?: ScenarioDescriptor; }
@@ -584,6 +591,39 @@ function evaluateBestAttackForActiveUnit(
     }
   }
 
+  // Scenario VII (Supply Raid): Attacker prioritizes HEAVY Ranged & Melee strikes on intact Supply Caches
+  // Defender Bot NEVER targets or attacks Supply Caches!
+  if (isSupplyRaidMatch(state)) {
+    const sr = readSupplyRaidData(state);
+    if (sr && sr.attackerSide === side) {
+      for (const action of actions) {
+        if (!action.isMeleeAttack && !action.isRangedAttack) continue;
+        const attackableCaches = listAttackableSupplyCachesForUnit(
+          state,
+          ruleset,
+          unitId,
+          action
+        );
+        if (attackableCaches.length === 0) continue;
+        const topCache = attackableCaches[0];
+        const util = action.isMeleeAttack ? 4.4 : 3.9;
+        if (!best || util > best.utility + 1e-4) {
+          best = {
+            packet: {
+              type: "declare_attack",
+              side,
+              unitId,
+              actionKey: action.actionKey,
+              targetScenarioMarkerId: topCache.cache.id,
+            },
+            utility: util,
+            reason: `${action.isMeleeAttack ? "Fight" : "Shoot (HEAVY)"} ${topCache.cache.label} w/ ${action.shortLabel}`,
+          };
+        }
+      }
+    }
+  }
+
   // Low-priority Field Shrine fallback (with strict 2.5D LoS check!)
   if (!best || best.utility < 1.2) {
     const shrine = state.terrain.find((t) => t.tags.includes("field_shrine") && t.tags.includes(`owner_${oppSide}`));
@@ -643,6 +683,10 @@ function findBestMoveDestination(input: {
       : null;
 
   const fromBelowActive = isFromBelowMatch(state);
+  const relicHuntActive = isRelicHuntMatch(state);
+  const supplyRaidActive = isSupplyRaidMatch(state);
+  const rhData = relicHuntActive ? readRelicHuntData(state) : null;
+  const srData = supplyRaidActive ? readSupplyRaidData(state) : null;
   const fbData = fromBelowActive ? readFromBelowData(state) : null;
   const carriedSamples = fromBelowActive
     ? getUnitCarriedIchorSamples(state, unitId)
@@ -796,6 +840,58 @@ function findBestMoveDestination(input: {
     }
     const baseDir = side === "south" ? Math.PI / 2 : -Math.PI / 2;
     pushTarget(uState.x + Math.cos(baseDir) * maxMove, uState.y + Math.sin(baseDir) * maxMove, "Advance");
+  } else if (relicHuntActive && rhData) {
+    // Scenario III: Relic Hunt — move toward unclaimed active Reliquaries (prefer #5/#6 on Turns 3-4)
+    const activeRels = rhData.reliquaries.filter((r) => r.active);
+    const unclaimed = activeRels.filter((r) => r.claimedBySide === null);
+    const pool = (unclaimed.length > 0 ? unclaimed : activeRels).sort((a, b) => {
+      const permA = state.turn >= 2 && (a.number === 5 || a.number === 6) ? -4 : 0;
+      const permB = state.turn >= 2 && (b.number === 5 || b.number === 6) ? -4 : 0;
+      const dA = distance2D({ x: uState.x, y: uState.y }, a) + permA;
+      const dB = distance2D({ x: uState.x, y: uState.y }, b) + permB;
+      return dA - dB;
+    });
+    if (pool[0]) {
+      pushTarget(pool[0].x, pool[0].y, `Claim ${pool[0].label}`);
+      if (pool[1]) {
+        pushTarget(pool[1].x, pool[1].y, `Contest ${pool[1].label}`);
+      }
+    }
+    const baseDir = side === "south" ? Math.PI / 2 : -Math.PI / 2;
+    pushTarget(uState.x + Math.cos(baseDir) * maxMove, uState.y + Math.sin(baseDir) * maxMove, "Advance");
+  } else if (supplyRaidActive && srData) {
+    // Scenario VII: Supply Raid — Attacker pushes toward intact Caches; Defender screens intact Caches & hunts intruders
+    const intactCaches = srData.caches.filter((c) => c.intact);
+    const sortedCaches = [...intactCaches].sort(
+      (a, b) =>
+        distance2D({ x: uState.x, y: uState.y }, a) -
+        distance2D({ x: uState.x, y: uState.y }, b)
+    );
+    if (srData.attackerSide === side) {
+      if (sortedCaches[0]) {
+        pushTarget(sortedCaches[0].x, sortedCaches[0].y, `Raid ${sortedCaches[0].label}`);
+      }
+      if (sortedCaches[1]) {
+        pushTarget(sortedCaches[1].x, sortedCaches[1].y, `Flank ${sortedCaches[1].label}`);
+      }
+    } else {
+      if (sortedCaches[0]) {
+        const homeDir = side === "south" ? -1 : 1;
+        pushTarget(sortedCaches[0].x, sortedCaches[0].y + homeDir * 1.6, `Screen ${sortedCaches[0].label}`);
+      }
+      if (enemies[0]) {
+        const nearest = [...enemies].sort(
+          (a, b) =>
+            distance2D({ x: uState.x, y: uState.y }, { x: a.uState.x, y: a.uState.y }) -
+            distance2D({ x: uState.x, y: uState.y }, { x: b.uState.x, y: b.uState.y })
+        )[0];
+        if (nearest) {
+          pushTarget(nearest.uState.x, nearest.uState.y, `Intercept [${nearest.profile.code}]`);
+        }
+      }
+    }
+    const baseDir = side === "south" ? Math.PI / 2 : -Math.PI / 2;
+    pushTarget(uState.x + Math.cos(baseDir) * maxMove, uState.y + Math.sin(baseDir) * maxMove, "Advance");
   } else {
     const unowned = objectives.filter((o) => o.controlledBy !== side);
     const objPool = (unowned.length > 0 ? unowned : objectives).sort(
@@ -906,6 +1002,41 @@ function findBestMoveDestination(input: {
         }
       }
     }
+    if (relicHuntActive && rhData) {
+      const candPose = { x: pos.x, y: pos.y, z, rot: uState.rot };
+      const nearUnclaimed = findActiveReliquariesWithin1Inch(state, unitId, {
+        unclaimedOnly: true,
+        poseOverride: candPose,
+      });
+      if (nearUnclaimed.length > 0) {
+        score += 9.5;
+        note = `Within 1" of ${nearUnclaimed[0].reliquary.label}`;
+      } else {
+        const activeRels = rhData.reliquaries.filter((r) => r.active);
+        const unclaimed = activeRels.filter((r) => r.claimedBySide === null);
+        const pool = unclaimed.length > 0 ? unclaimed : activeRels;
+        if (pool.length > 0) {
+          const minD = Math.min(...pool.map((r) => distance2D(pos, r)));
+          score += Math.max(0, 6.0 - minD * 0.22);
+        }
+      }
+    }
+    if (supplyRaidActive && srData) {
+      const intactCaches = srData.caches.filter((c) => c.intact);
+      if (intactCaches.length > 0) {
+        const minD = Math.min(...intactCaches.map((c) => distance2D(pos, c)));
+        if (srData.attackerSide === side) {
+          if (minD <= 1.55) {
+            score += 9.0;
+            note = "In Melee of Supply Cache";
+          } else {
+            score += Math.max(0, 6.2 - minD * 0.22);
+          }
+        } else {
+          score += Math.max(0, 4.2 - Math.abs(minD - 3.0) * 0.25);
+        }
+      }
+    }
     if (nearestEnemy) {
       const d = distance2D(pos, { x: nearestEnemy.uState.x, y: nearestEnemy.uState.y });
       if (!preferRanged) score += Math.max(0, 2.2 - d * 0.08);
@@ -998,6 +1129,76 @@ export function chooseNextMatchAction(state: MatchState, side: Side, options?: T
   if (!sc || sc.phase === "game_over") throw new Error("Match is over or not initialized.");
   if (sc.phase === "terrain_review") return { packet: { type: "lock_terrain", side }, reason: "Lock battlefield and start DZ roll-off" };
   if (sc.phase === "deployment_rolloff") return { packet: { type: "resolve_dz_choice", side, swapSides: false }, reason: "Confirm Deployment Zones" };
+
+  if (sc.phase === "pre_deploy_markers") {
+    const pt =
+      descriptor.findAutoPreDeployMarkerPlacement?.(state, ruleset, side) ??
+      findAutoSupplyCachePlacement(state, ruleset, side);
+    if (pt) {
+      return {
+        packet: { type: "place_scenario_marker", side, x: pt.x, y: pt.y },
+        reason: `Place ${sc.preDeployMarkers?.markerKindLabel ?? "Scenario Marker"} at (${pt.x.toFixed(1)}", ${pt.y.toFixed(1)}")`,
+      };
+    }
+    return {
+      packet: { type: "auto_place_scenario_markers", side },
+      reason: "Auto-place remaining scenario markers",
+    };
+  }
+
+  if (sc.phase === "turn_start_reinforcements") {
+    const placeable = listPlaceableReinforcementUnitsForSide(
+      state,
+      ruleset,
+      descriptor,
+      side
+    );
+    if (placeable.length === 0) {
+      return {
+        packet: { type: "auto_deploy_reinforcements", side },
+        reason: "Advance Turn-start Reinforcements wave",
+      };
+    }
+    const chosen = [...placeable].sort((a, b) => {
+      const vA = (a.ducats ?? a.stats?.costDucats ?? 50) + (a.keywords.includes("ELITE") ? 40 : 0);
+      const vB = (b.ducats ?? b.stats?.costDucats ?? 50) + (b.keywords.includes("ELITE") ? 40 : 0);
+      return vB - vA || a.id.localeCompare(b.id);
+    })[0];
+
+    let preferNear: Point2D | null = null;
+    const rh = readRelicHuntData(state);
+    const sr = readSupplyRaidData(state);
+    if (rh) {
+      const actRel = rh.reliquaries.find((r) => r.active && r.claimedBySide === null) ?? rh.reliquaries.find((r) => r.active);
+      if (actRel) preferNear = { x: actRel.x, y: actRel.y };
+    } else if (sr) {
+      const intact = sr.caches.find((c) => c.intact);
+      if (intact) preferNear = { x: intact.x, y: intact.y };
+    }
+
+    const spot = findLegalReinforcementSpot(state, ruleset, descriptor, chosen, {
+      preferNearPoint: preferNear,
+    });
+    if (spot) {
+      return {
+        packet: {
+          type: "deploy_reinforcement_unit",
+          side,
+          unitId: chosen.id,
+          x: spot.x,
+          y: spot.y,
+          z: spot.z,
+          rot: spot.rot,
+          useMartyrdomPills: true,
+        },
+        reason: `Deploy Reinforcement [${chosen.code}] on DZ edge (>8" from enemies)`,
+      };
+    }
+    return {
+      packet: { type: "auto_deploy_reinforcements", side },
+      reason: "Auto-deploy Turn-start Reinforcements",
+    };
+  }
 
   if (sc.phase === "deployment") {
     const step = getEligibleBenchUnitsForCurrentStep(state, ruleset, descriptor);
@@ -1263,8 +1464,33 @@ export function chooseNextMatchAction(state: MatchState, side: Side, options?: T
   const immediateFromBelow = tryFromBelowScenarioAction();
   if (immediateFromBelow) return immediateFromBelow;
 
+  // Scenario III (Relic Hunt): Claim Reliquary ACTION immediately when within 1" of an unclaimed Reliquary
+  if (
+    isRelicHuntMatch(state) &&
+    !act.dashFailedEndPending &&
+    !act.reloadEndPending &&
+    !act.appliedTriggers.includes("special_action:scenario_claim_reliquary")
+  ) {
+    const nearRels = findActiveReliquariesWithin1Inch(state, profile.id, {
+      unclaimedOnly: true,
+    });
+    if (nearRels.length > 0) {
+      return {
+        packet: {
+          type: "unit_special_action",
+          side,
+          unitId: profile.id,
+          actionId: "scenario_claim_reliquary",
+          reliquaryId: nearRels[0].reliquary.id,
+          targetUnitId: nearRels[0].reliquary.id,
+        },
+        reason: `Claim ${nearRels[0].reliquary.label} with [${profile.code}]`,
+      };
+    }
+  }
+
   const canStillAct =
-    !act.shootUsed || econ.isEngaged || act.movementSlot === null ||
+    !act.shootUsed || econ.isEngaged || (econ.fightStatus.enabled && !act.fightUsed) || act.movementSlot === null ||
     (act.movementSlot === "charge" && act.moveUsedInches < 0.05) || !act.dashAttempted ||
     (act.dashPassed && act.dashUsedInches < 0.05) || econ.knownSpells.some((s) => !s.locked);
   const trySwitchFireteam = (): TacticalAiDecision | null => {

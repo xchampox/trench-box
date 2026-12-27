@@ -97,13 +97,20 @@ import {
   getUnitCarriedIchorSamples,
   isFromBelowMatch,
   isUnitTouchingDzRearLongEdge,
+  SCENARIO_CONTACT_TOLERANCE_INCHES,
 } from "./scenarios/fromBelow";
+import {
+  findActiveReliquariesWithin1Inch,
+  isRelicHuntMatch,
+  RELIC_HUNT_CLAIM_RANGE_INCHES,
+} from "./scenarios/relicHunt";
 
 export type ScenarioSpecialActionId =
   | "scenario_take_sample"
   | "scenario_trade_samples"
   | "scenario_steal_samples"
-  | "scenario_secure_samples";
+  | "scenario_secure_samples"
+  | "scenario_claim_reliquary";
 
 export type UnitSpecialActionKey =
   | "torture"
@@ -161,6 +168,7 @@ const SPECIAL_ACTION_DISPLAY_NAMES: Readonly<Record<string, string>> = {
   scenario_trade_samples: "Trade Samples",
   scenario_steal_samples: "Steal Samples",
   scenario_secure_samples: "Secure Samples",
+  scenario_claim_reliquary: "Claim Reliquary",
 };
 
 /**
@@ -2152,7 +2160,7 @@ export function extractUnitSpecialActions(
         summary:
           "Swap any number of carried Ichor Sample Markers with a friendly model in base contact (standing or Down; no roll).",
         targetKind: "friendly_other",
-        rangeInches: 0.08,
+        rangeInches: SCENARIO_CONTACT_TOLERANCE_INCHES,
         requiresLoS: false,
         requiresRoll: false,
         isRisky: false,
@@ -2216,7 +2224,7 @@ export function extractUnitSpecialActions(
         summary:
           "Pick up carried Ichor Sample Markers from a Down enemy model in base contact (no roll).",
         targetKind: "enemy",
-        rangeInches: 0.08,
+        rangeInches: SCENARIO_CONTACT_TOLERANCE_INCHES,
         requiresLoS: false,
         requiresRoll: false,
         isRisky: false,
@@ -2290,6 +2298,88 @@ export function extractUnitSpecialActions(
         legalTargets: [],
       });
     }
+  }
+
+  // Scenario III: Relic Hunt — Claim Reliquary ACTION (Rulebook p. 81)
+  if (isRelicHuntMatch(state)) {
+    const used = isSpecialActionUsed("scenario_claim_reliquary");
+    const unclaimedNear = findActiveReliquariesWithin1Inch(state, unitId, {
+      unclaimedOnly: true,
+    });
+    const anyNear = findActiveReliquariesWithin1Inch(state, unitId, {
+      unclaimedOnly: false,
+    });
+    const staffBonus = evaluateBlasphemousStaffRollBonus(
+      profile,
+      ruleset.catalog,
+      "special_action"
+    );
+    const hymnsPen = findOpposingUnholyHymnsBearer(state, ruleset, profile.id)
+      ? -1
+      : 0;
+    const shellShockPen = u.flags.includes("shell_shocked") ? -1 : 0;
+    const downPen = u.flags.includes("down") ? -1 : 0;
+    const baseDiceMod = staffBonus.diceMod + hymnsPen + shellShockPen + downPen;
+    const badges: string[] = [
+      state.turn >= 4 ? "+2 VP (T4)" : "+1 VP (Max 4/Turn)",
+    ];
+    if (staffBonus.diceMod !== 0) badges.push(`Blasphemous Staff +${staffBonus.diceMod}D`);
+    if (hymnsPen !== 0) badges.push("Unholy Hymns -1D");
+    if (shellShockPen !== 0) badges.push("Shell-Shocked -1D");
+    if (downPen !== 0) badges.push("Down -1D");
+
+    let enabled = true;
+    let lockReason: string | null = null;
+    if (!override) {
+      if (actEnded) {
+        enabled = false;
+        lockReason = actEndedReason;
+      } else if (used) {
+        enabled = false;
+        lockReason = "Claim Reliquary ACTION already taken this Activation.";
+      } else if (slothfulCapReached) {
+        enabled = false;
+        lockReason = slothfulCapReason;
+      } else if (unclaimedNear.length === 0) {
+        enabled = false;
+        lockReason =
+          anyNear.length > 0
+            ? `${anyNear[0].reliquary.label} has already been claimed this Turn.`
+            : 'Move within 1" of an unclaimed Reliquary Marker to claim it.';
+      }
+    }
+    out.push({
+      actionId: "scenario_claim_reliquary",
+      dispatchKind: "unit_special_action",
+      name: "Claim Reliquary",
+      shortLabel: "Claim Reliquary",
+      dropdownLabel: "⛪ [ACTION] Claim Reliquary • via Relic Hunt",
+      sourceLabel: "Relic Hunt",
+      summary:
+        'Take a Success Roll (7+) while within 1" of an unclaimed Reliquary Marker (+1 VP up to 4/Turn on T1–T3, +2 VP on T4).',
+      targetKind: "friendly_other",
+      rangeInches: RELIC_HUNT_CLAIM_RANGE_INCHES,
+      requiresLoS: false,
+      requiresRoll: true,
+      isRisky: false,
+      baseDiceMod,
+      modifierBadges: badges,
+      usedThisActivation: used,
+      enabled,
+      lockReason,
+      legalTargets: unclaimedNear.map((entry) => ({
+        unitId: entry.reliquary.id,
+        code: `REL${entry.reliquary.number}`,
+        name: entry.reliquary.label,
+        gapInches: entry.gapInches,
+        isSelf: false,
+        isDown: false,
+        blood: 0,
+        infection: 0,
+        blessing: 0,
+        armourFlat: 0,
+      })),
+    });
   }
 
   return out;
@@ -2370,6 +2460,7 @@ export function previewUnitSpecialActionRoll(input: {
     option.actionId !== "scenario_trade_samples" &&
     option.actionId !== "scenario_steal_samples" &&
     option.actionId !== "scenario_secure_samples" &&
+    option.actionId !== "scenario_claim_reliquary" &&
     option.actionId !== "torture" &&
     option.actionId !== "trample" &&
     option.actionId !== "break_vessel"

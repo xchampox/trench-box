@@ -1,4 +1,5 @@
 import {
+  baseSupportRadiusInWorldDir,
   collectMatchStateUnitLoSOccluders,
   computeLoS25D,
   computeUnitCoverHugContacts,
@@ -4315,6 +4316,50 @@ export function unitKnowsSpell(
   return listUnitKnownSpells(profile, catalog).some((s) => s.id === canonical);
 }
 
+/**
+ * Returns `true` when `unitId` is an Attacker model in Scenario VII (*Supply Raid*)
+ * standing within `1.0"` (`|Δz| <= 1.0"`) of an intact Supply Cache Marker so `Fight`
+ * unlocks without needing a `Charge` or enemy engagement (Rulebook pp. 77, 89).
+ */
+export function hasAttackableScenarioMarkerInMelee(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  unitId: string
+): boolean {
+  if (!state.scenarioState || state.matchConfig?.scenarioId !== "supply_raid") {
+    return false;
+  }
+  const sr = (
+    state.scenarioState.customData as
+      | { supplyRaid?: { attackerSide?: Side } }
+      | undefined
+  )?.supplyRaid;
+  if (!sr?.attackerSide) return false;
+  const profile =
+    state.rosters[sr.attackerSide].profiles.find((p) => p.id === unitId);
+  const u = profile ? state.units[profile.id] : undefined;
+  if (!profile || !u || isUnitNonBlocking(u, ruleset.statusFlags)) {
+    return false;
+  }
+  const markers = state.scenarioState.scenarioMarkers ?? [];
+  const meleeRange = ruleset.movement.meleeRangeInches ?? 1.0;
+  for (const m of markers) {
+    if (Math.abs(u.z - m.z) > 1.0 + 1e-4) continue;
+    const dx = m.x - u.x;
+    const dy = m.y - u.y;
+    const centerDist = Math.hypot(dx, dy);
+    const dir =
+      centerDist > 1e-6
+        ? { x: dx / centerDist, y: dy / centerDist }
+        : { x: 1, y: 0 };
+    const unitR = baseSupportRadiusInWorldDir(u.rot, profile.base, dir);
+    if (Math.max(0, centerDist - unitR - m.radiusInches) <= meleeRange + 1e-4) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function evaluateActivationEconomy(
   state: MatchState,
   ruleset: RulesetConstants,
@@ -4706,7 +4751,12 @@ export function evaluateActivationEconomy(
     );
   }
 
-  // 6. Fight (enemy melee <= 1"; Torture ACTION lives under ★ Actions and consumes the Fight slot per Court p. 9)
+  // 6. Fight (enemy melee <= 1" OR intact Supply Cache <= 1" for Attacker in Supply Raid)
+  const hasMeleeMarkerTarget = hasAttackableScenarioMarkerInMelee(
+    state,
+    ruleset,
+    unitId
+  );
   const tortureSpentFightSlot = Boolean(
     act.fightWeaponsUsed?.includes("torture") ||
       act.appliedTriggers.includes("special_action:torture")
@@ -4724,9 +4774,12 @@ export function evaluateActivationEconomy(
       true,
       "Fight slot already spent on Torture ACTION this Activation."
     );
-  } else if (slothfulCapReached && !(act.fightUsed && isEngaged)) {
+  } else if (
+    slothfulCapReached &&
+    !(act.fightUsed && (isEngaged || hasMeleeMarkerTarget))
+  ) {
     fightStatus = gate(true, slothfulCapReason);
-  } else if (!isEngaged) {
+  } else if (!isEngaged && !hasMeleeMarkerTarget) {
     fightStatus = gate(true, 'No enemy within ≤1" Melee range.');
   } else if (act.shootUsed && !act.shootWasAssault) {
     fightStatus = gate(
@@ -5053,8 +5106,13 @@ export function evaluateSideMoraleStatus(
     );
   };
 
+  const queuedSet = new Set([
+    ...(state.scenarioState?.reinforcementQueueBySide?.[side] ?? []),
+  ]);
   const deployedProfiles = roster.profiles.filter(
-    (p) => Boolean(state.units[p.id]) && !isTrenchCompanionProfile(p)
+    (p) =>
+      (Boolean(state.units[p.id]) || queuedSet.has(p.id)) &&
+      !isTrenchCompanionProfile(p)
   );
 
   let downCount = 0;
@@ -5072,8 +5130,15 @@ export function evaluateSideMoraleStatus(
 
   for (const p of deployedProfiles) {
     const u = state.units[p.id];
-    if (!u) continue;
     const moraleWeight = isNotOfThisEarthProfile(p) ? 2 : 1;
+    if (!u) {
+      // Queued off-board Reinforcement: counts toward total Warband model count (neither Down nor OoA),
+      // but does NOT count as an on-table standing Leader / Great Banner / Proud Defiance.
+      if (queuedSet.has(p.id)) {
+        liveWeightSum += moraleWeight;
+      }
+      continue;
+    }
     liveWeightSum += moraleWeight;
 
     const isOoA = isUnitNonBlocking(u, ruleset.statusFlags);

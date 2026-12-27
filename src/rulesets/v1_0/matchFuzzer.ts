@@ -121,18 +121,25 @@ export function extractReplayParitySnapshot(state: MatchState): ReplayParitySnap
 function buildProgressFingerprint(state: MatchState): string {
   const act = state.activeActivation;
   const sc = state.scenarioState;
-  const fb = (sc?.customData as { fromBelow?: unknown } | undefined)?.fromBelow;
+  const cd = sc?.customData as
+    | { fromBelow?: unknown; relicHunt?: unknown; supplyRaid?: unknown }
+    | undefined;
   return (
     JSON.stringify(extractReplayParitySnapshot(state)) +
     `|${sc?.phase ?? ""}|${state.rngCursor ?? 0}|${act?.unitId ?? ""}|${act?.movementSlot ?? ""}|` +
     `${act?.moveUsedInches ?? 0}|${act?.dashAttempted ?? false}|${act?.dashUsedInches ?? 0}|` +
     `${act?.shootUsed ?? false}|${act?.fightUsed ?? false}|${(act?.fightWeaponsUsed ?? []).join(",")}|` +
     `${(act?.appliedTriggers ?? []).join(",")}|${(act?.spellsCastIds ?? []).join(",")}|` +
-    `${state.pendingReaction?.id ?? ""}|${sc?.deployment?.placedOrderUnitIds.length ?? 0}|` +
+    `${state.pendingReaction?.id ?? ""}|${sc?.preDeployMarkers?.placedCount ?? 0}|` +
+    `${sc?.deployment?.placedOrderUnitIds.length ?? 0}|` +
+    `${(sc?.reinforcementQueueBySide?.south ?? []).length}:${(sc?.reinforcementQueueBySide?.north ?? []).length}|` +
+    `${sc?.turnStartReinforcements?.deployedThisTurn.south ?? 0}:${sc?.turnStartReinforcements?.deployedThisTurn.north ?? 0}|` +
     `${sc?.postDeploySecret?.completedSides.south ?? ""}|${sc?.postDeploySecret?.completedSides.north ?? ""}|` +
     `${sc?.initiative?.morpheanMindDecided ?? ""}|${sc?.initiative?.decisionMade ?? ""}|` +
     `${sc?.moralePhase?.orderDecided ?? ""}|${sc?.moralePhase?.checkedSides.south ?? ""}|${sc?.moralePhase?.checkedSides.north ?? ""}|` +
-    `${fb ? JSON.stringify(fb) : ""}`
+    `${cd?.fromBelow ? JSON.stringify(cd.fromBelow) : ""}|` +
+    `${cd?.relicHunt ? JSON.stringify(cd.relicHunt) : ""}|` +
+    `${cd?.supplyRaid ? JSON.stringify(cd.supplyRaid) : ""}`
   );
 }
 
@@ -206,8 +213,13 @@ export function buildFuzzInitialMatch(config: FuzzMatchConfig): FuzzMatchInitial
     archetype: effectiveArchetype,
     symmetry: config.symmetry,
     seed: config.seed,
-    scenarioLayout: (descriptor.mapLayout as import("./mapGen").ScenarioMapLayout | undefined) ?? "claim_no_mans_land",
-    anchorClaimNoMansLandObjectives: descriptor.anchorObjectives ?? true,
+    ...(descriptor.mapLayout
+      ? {
+          scenarioLayout:
+            descriptor.mapLayout as import("./mapGen").ScenarioMapLayout,
+        }
+      : {}),
+    anchorClaimNoMansLandObjectives: descriptor.anchorObjectives ?? false,
     ruleset,
   });
 
@@ -319,8 +331,12 @@ export function runHeadlessFuzzMatch(config: FuzzMatchConfig): FuzzMatchResult {
     }
 
     const spatialMutating =
+      decision.packet.type === "place_scenario_marker" ||
+      decision.packet.type === "auto_place_scenario_markers" ||
       decision.packet.type === "deploy_unit" ||
       decision.packet.type === "auto_deploy_remaining" ||
+      decision.packet.type === "deploy_reinforcement_unit" ||
+      decision.packet.type === "auto_deploy_reinforcements" ||
       decision.packet.type === "move_unit" ||
       decision.packet.type === "declare_attack" ||
       decision.packet.type === "cast_slavemaster" ||

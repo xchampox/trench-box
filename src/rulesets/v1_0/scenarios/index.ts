@@ -4,6 +4,8 @@ import { FIELDS_OF_GLORY_SCENARIO } from "./fieldsOfGlory";
 import { FROM_BELOW_SCENARIO } from "./fromBelow";
 import { GREAT_WAR_SCENARIO } from "./greatWar";
 import { HUNT_FOR_HEROES_SCENARIO } from "./huntForHeroes";
+import { RELIC_HUNT_SCENARIO } from "./relicHunt";
+import { SUPPLY_RAID_SCENARIO } from "./supplyRaid";
 import { THE_HIGH_GROUND_SCENARIO } from "./theHighGround";
 import type {
   RegisteredScenarioDescriptor,
@@ -11,12 +13,14 @@ import type {
 } from "./types";
 
 /* ============================================================================
- * Modular Bucket A Scenario Registry (v1.1: I, II, IX, XI, XII)
+ * Modular Scenario Registry (v1.1: I, II, III, VII, VIII, IX, XI, XII)
  * ========================================================================== */
 
 export const REGISTERED_SCENARIOS_V1_1: readonly RegisteredScenarioDescriptor[] = [
   CLAIM_NO_MANS_LAND_SCENARIO,
   HUNT_FOR_HEROES_SCENARIO,
+  RELIC_HUNT_SCENARIO,
+  SUPPLY_RAID_SCENARIO,
   FROM_BELOW_SCENARIO,
   FIELDS_OF_GLORY_SCENARIO,
   THE_HIGH_GROUND_SCENARIO,
@@ -28,6 +32,8 @@ export const SCENARIO_REGISTRY_V1_1: Readonly<
 > = {
   claim_no_mans_land: CLAIM_NO_MANS_LAND_SCENARIO,
   hunt_for_heroes: HUNT_FOR_HEROES_SCENARIO,
+  relic_hunt: RELIC_HUNT_SCENARIO,
+  supply_raid: SUPPLY_RAID_SCENARIO,
   from_below: FROM_BELOW_SCENARIO,
   fields_of_glory: FIELDS_OF_GLORY_SCENARIO,
   the_high_ground: THE_HIGH_GROUND_SCENARIO,
@@ -98,6 +104,8 @@ export * from "./deeds";
 export * from "./infiltratorDeployment";
 export * from "./claimNoMansLand";
 export * from "./huntForHeroes";
+export * from "./relicHunt";
+export * from "./supplyRaid";
 export * from "./fromBelow";
 export * from "./fieldsOfGlory";
 export * from "./theHighGround";

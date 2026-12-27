@@ -23,11 +23,14 @@ import {
   advanceProvingGroundTurn,
   applyMorpheanMindDecision,
   autoDeployRemainingUnits,
+  autoDeployTurnReinforcements,
+  autoPlaceRemainingPreDeployMarkers,
   beginMoralePhase,
   checkImmediateTableWipe,
   chooseFirstActivationSide,
   chooseSimultaneousMoraleOrder,
   commitScenarioPostDeployChoice,
+  deployReinforcementUnit,
   deployUnitFromBench,
   getAwaitingSide,
   hasUnactivatedUnitsForSide,
@@ -36,6 +39,8 @@ import {
   lockTerrainAndBeginDzRollOff,
   nextDeterministicMatchRng,
   oppositeSide,
+  placePreDeployScenarioMarker,
+  queueUnitToReinforcements,
   resolveDzChoiceAndStartDeployment,
   resolveSideMoraleCheck,
   rollD6WithRng,
@@ -91,6 +96,7 @@ import {
   collectEligibleRetreatFreeStrikes,
   executeCombatSubAttack,
   executeDirectAttackAgainstFieldShrine,
+  executeDirectAttackAgainstScenarioMarker,
   executeRetreatFreeStrikes,
   extractUnitCombatActions,
   getLockedTenderiserMaulState,
@@ -232,6 +238,17 @@ import {
 } from "./loadoutRules";
 import { getScenarioDescriptor } from "./scenarios/index";
 import {
+  applyClaimReliquarySuccess,
+  findActiveReliquariesWithin1Inch,
+  isRelicHuntMatch,
+} from "./scenarios/relicHunt";
+import {
+  destroySupplyCacheOnHit,
+  isSupplyRaidMatch,
+  syncSupplyRaidVp,
+  validateSupplyCacheAttackTarget,
+} from "./scenarios/supplyRaid";
+import {
   armVolatileReactionForAction,
   checkIchorPitForcedMove,
   executeFromBelowSecureSamples,
@@ -301,6 +318,8 @@ export type MatchActionPacket =
   | { type: "lock_terrain"; side: Side; editedManually?: boolean; builderSide?: Side }
   | { type: "swap_dz_sides"; side: Side }
   | { type: "resolve_dz_choice"; side: Side; swapSides?: boolean; sacrificedUnitIds?: string[] }
+  | { type: "place_scenario_marker"; side: Side; x: number; y: number }
+  | { type: "auto_place_scenario_markers"; side: Side }
   | {
       type: "deploy_unit";
       side: Side;
@@ -314,7 +333,21 @@ export type MatchActionPacket =
       useHolySmoke?: boolean;
       useHolyWater?: boolean;
     }
+  | { type: "queue_reinforcement"; side: Side; unitId: string }
   | { type: "auto_deploy_remaining"; side: Side }
+  | {
+      type: "deploy_reinforcement_unit";
+      side: Side;
+      unitId: string;
+      x: number;
+      y: number;
+      z?: number;
+      rot?: number;
+      useMartyrdomPills?: boolean;
+      useHolySmoke?: boolean;
+      useHolyWater?: boolean;
+    }
+  | { type: "auto_deploy_reinforcements"; side: Side }
   | {
       type: "select_scenario_post_deploy";
       side: Side;
@@ -395,6 +428,7 @@ export type MatchActionPacket =
       extraTargetUnitIds?: string[];
       targetPoint?: { x: number; y: number; z: number } | null;
       shrineTerrainId?: string | null;
+      targetScenarioMarkerId?: string | null;
       toggles?: MatchAttackPacketToggles;
       perTargetModifiers?: Record<string, PerTargetInjuryModifiers>;
       sinDeductionsOverride?: { unitId: string; amount: number }[];
@@ -466,6 +500,7 @@ export type MatchActionPacket =
       ammoSacramentMode?: AmmoSacramentKind;
       takeSource?: "pit" | "ground";
       pitTerrainId?: string;
+      reliquaryId?: string;
       tradeSelfFinalCount?: number;
       stealCount?: number;
       secureCount?: number;
@@ -723,7 +758,7 @@ function finishActiveActivation(draft: MatchState, ruleset: RulesetConstants, de
     : hasUnactivatedUnitsForSide(draft, ruleset, actorSide)
     ? actorSide
     : draft.activeSide;
-  if (checkImmediateTableWipe(draft, ruleset)) {
+  if (checkImmediateTableWipe(draft, ruleset, descriptor)) {
     draft.pendingReaction = null;
     return;
   }
@@ -1133,7 +1168,7 @@ function commitCombatPlanWithInterrupts(input: {
     unitDeltas: plan.unitDeltas, combatLogEntry: plan.combatLogEntry,
   });
 
-  if (checkImmediateTableWipe(draft, ruleset)) {
+  if (checkImmediateTableWipe(draft, ruleset, descriptor)) {
     draft.pendingReaction = null;
     draft.activeActivation = null;
     return;
@@ -1492,7 +1527,9 @@ export function applyMatchAction(
     cleanPacket.type === "lock_terrain" ||
     cleanPacket.type === "resolve_dz_choice" ||
     cleanPacket.type === "deploy_unit" ||
-    cleanPacket.type === "auto_deploy_remaining";
+    cleanPacket.type === "auto_deploy_remaining" ||
+    cleanPacket.type === "deploy_reinforcement_unit" ||
+    cleanPacket.type === "auto_deploy_reinforcements";
   const mutatesRosters =
     cleanPacket.type === "swap_dz_sides" ||
     cleanPacket.type === "resolve_dz_choice" ||
@@ -1505,6 +1542,9 @@ export function applyMatchAction(
   const hooks = descriptor.buildLifecycleHooks();
   const fail = (reason: string): ApplyMatchActionResult => ({ ok: false, state, awaitingSide: expectedSide, reason });
   const succeed = (summary: string): ApplyMatchActionResult => {
+    if (isSupplyRaidMatch(draft)) {
+      syncSupplyRaidVp(draft, ruleset);
+    }
     if (isFromBelowMatch(draft)) {
       if (
         !draft.pendingReaction &&
@@ -1549,6 +1589,108 @@ export function applyMatchAction(
       if (draft.scenarioState?.phase !== "deployment_rolloff") return fail("Not in deployment_rolloff phase.");
       resolveDzChoiceAndStartDeployment(draft, ruleset, descriptor, { swapSides: cleanPacket.swapSides, sacrificedUnitIds: cleanPacket.sacrificedUnitIds });
       return succeed(cleanPacket.swapSides ? "Swapped sides and began Deployment." : "Kept sides and began Deployment.");
+
+    case "place_scenario_marker": {
+      const res = placePreDeployScenarioMarker(
+        draft,
+        ruleset,
+        descriptor,
+        cleanPacket.side,
+        { x: cleanPacket.x, y: cleanPacket.y }
+      );
+      if (!res.ok) return fail(res.reason);
+      return succeed(
+        res.completed
+          ? `Placed ${res.label} — entering Deployment Phase.`
+          : `Placed ${res.label} at (${cleanPacket.x.toFixed(1)}", ${cleanPacket.y.toFixed(1)}").`
+      );
+    }
+
+    case "auto_place_scenario_markers": {
+      if (draft.scenarioState?.phase !== "pre_deploy_markers") {
+        return fail("Not in pre-deploy markers phase.");
+      }
+      const res = autoPlaceRemainingPreDeployMarkers(draft, ruleset, descriptor);
+      if (!res.ok) return fail(res.reason);
+      return succeed(
+        `Auto-placed ${res.placedMarkerIds.length} scenario marker(s) — entering Deployment Phase.`
+      );
+    }
+
+    case "queue_reinforcement": {
+      const res = queueUnitToReinforcements(
+        draft,
+        ruleset,
+        descriptor,
+        cleanPacket.side,
+        cleanPacket.unitId
+      );
+      if (!res.ok) return fail(res.reason);
+      return succeed(`Queued ${cleanPacket.unitId} into Reinforcements.`);
+    }
+
+    case "deploy_reinforcement_unit": {
+      const depProf = findProfile(draft, cleanPacket.unitId);
+      const res = deployReinforcementUnit(draft, ruleset, descriptor, cleanPacket);
+      if (!res.ok) return fail(res.reason);
+      if (depProf && draft.units[depProf.id]) {
+        const du = draft.units[depProf.id];
+        if (unitCarriesHolySmoke(depProf, ruleset.catalog)) {
+          const useSmoke = cleanPacket.useHolySmoke ?? true;
+          const flag = useSmoke ? "holy_smoke" : "holy_smoke_declined";
+          if (!du.flags.includes(flag)) du.flags.push(flag);
+        }
+        if (unitCarriesHolyWaterOfLalibela(depProf, ruleset.catalog)) {
+          const useWater = cleanPacket.useHolyWater ?? true;
+          const flag = useWater ? "holy_water_lalibela" : "holy_water_declined";
+          if (!du.flags.includes(flag)) du.flags.push(flag);
+        }
+      }
+      const postReinforcePhase = draft.scenarioState?.phase as
+        | MatchState["scenarioState"]
+        | string
+        | undefined;
+      if (postReinforcePhase === "initiative") {
+        if (applyCourtStartOfTurnTicksToDraft(draft, ruleset) > 0) {
+          hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
+        }
+      }
+      return succeed(
+        `Reinforcement [${depProf?.code ?? cleanPacket.unitId}] entered at (${res.x.toFixed(1)}", ${res.y.toFixed(1)}").`
+      );
+    }
+
+    case "auto_deploy_reinforcements": {
+      if (draft.scenarioState?.phase !== "turn_start_reinforcements") {
+        return fail("Not in Turn-Start Reinforcements phase.");
+      }
+      const placed = autoDeployTurnReinforcements(draft, ruleset, descriptor);
+      for (const uid of placed) {
+        const dp = findProfile(draft, uid);
+        const du = draft.units[uid];
+        if (dp && du) {
+          if (unitCarriesHolySmoke(dp, ruleset.catalog) && !du.flags.includes("holy_smoke")) {
+            du.flags.push("holy_smoke");
+          }
+          if (
+            unitCarriesHolyWaterOfLalibela(dp, ruleset.catalog) &&
+            !du.flags.includes("holy_water_lalibela")
+          ) {
+            du.flags.push("holy_water_lalibela");
+          }
+        }
+      }
+      const postReinforcePhase = draft.scenarioState?.phase as
+        | MatchState["scenarioState"]
+        | string
+        | undefined;
+      if (postReinforcePhase === "initiative") {
+        if (applyCourtStartOfTurnTicksToDraft(draft, ruleset) > 0) {
+          hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
+        }
+      }
+      return succeed(`Deployed ${placed.length} Turn ${draft.turn} Reinforcement(s).`);
+    }
 
     case "deploy_unit": {
       const depProf = findProfile(draft, cleanPacket.unitId);
@@ -2469,7 +2611,7 @@ export function applyMatchAction(
       if (isFromBelowMatch(draft) && !draft.pendingReaction) {
         flushAllArmedVolatileReactionBlood(draft, ruleset, p.id);
       }
-      checkImmediateTableWipe(draft, ruleset);
+      checkImmediateTableWipe(draft, ruleset, descriptor);
       return succeed(`[${p.code}] ${mode} ${spent.toFixed(1)}" to (${u.x.toFixed(1)}, ${u.y.toFixed(1)}, z=${u.z.toFixed(1)}).`);
     }
 
@@ -2661,7 +2803,7 @@ export function applyMatchAction(
       if (cleanPacket.command === "sacrifice") {
         if (!yfU.flags.includes("ooa")) yfU.flags.push("ooa");
         if (smVKey) resolveArmedVolatileReactionBlood(draft, ruleset, caster.id, smVKey);
-        checkImmediateTableWipe(draft, ruleset);
+        checkImmediateTableWipe(draft, ruleset, descriptor);
         return succeed(`[${caster.code}] cast Slavemaster (Sacrifice [${yf.code}]).`);
       }
       if (cleanPacket.command === "fight" && cleanPacket.targetUnitId) {
@@ -2729,6 +2871,145 @@ export function applyMatchAction(
           : null;
       if (atkVolatileKey) {
         armVolatileReactionForAction(draft, ruleset, attackerProf.id, atkVolatileKey);
+      }
+
+      if (cleanPacket.targetScenarioMarkerId) {
+        const check = validateSupplyCacheAttackTarget({
+          state: draft,
+          ruleset,
+          attackerId: cleanPacket.unitId,
+          action,
+          cacheId: cleanPacket.targetScenarioMarkerId,
+        });
+        if (!check.ok) return fail(check.reason);
+
+        const isBotSide =
+          resolveSideController(draft, attackerProf.side) === "bot";
+        const subTotal =
+          action.canAutocannonFullAuto &&
+          cleanPacket.toggles?.useAutocannonFullAuto
+            ? 5
+            : Math.max(1, action.subAttackCount);
+        const maxSwings = isBotSide ? subTotal : 1;
+
+        let destroyed = false;
+        let lastLabel = check.cache.label;
+        let lastSummary = `[${attackerProf.code}] attacked ${check.cache.label} (MISS)`;
+
+        for (let swing = 1; swing <= maxSwings; swing++) {
+          const mkRes = executeDirectAttackAgainstScenarioMarker({
+            state: draft,
+            ruleset,
+            attackerId: cleanPacket.unitId,
+            action,
+            markerLabel: check.cache.label,
+            distanceInches: check.distanceInches,
+            isLongRange: check.isLongRange,
+            isElevatedPosition: check.isElevatedPosition,
+            toggles: cleanPacket.toggles,
+            manualActionDice: swing === 1 ? cleanPacket.manualActionDice : undefined,
+            rng: nextDeterministicMatchRng(
+              draft,
+              `scmarker_${cleanPacket.unitId}_${swing}`
+            ),
+          });
+          if (mkRes.blessingSpent > 0) {
+            adjustMarker(draft, ruleset, attackerProf.id, "blessing", -mkRes.blessingSpent);
+          }
+          if (mkRes.bloodSpentByOpponent > 0) {
+            adjustMarker(draft, ruleset, attackerProf.id, "blood", -mkRes.bloodSpentByOpponent);
+          }
+          if (mkRes.infectionSpentByOpponent > 0) {
+            adjustMarker(draft, ruleset, attackerProf.id, "infection", -mkRes.infectionSpentByOpponent);
+          }
+          if (mkRes.taediumTriggered) {
+            act.taediumRiskyPending = false;
+            if (!act.appliedTriggers.includes("taedium_operandi")) {
+              act.appliedTriggers.push("taedium_operandi");
+            }
+            adjustMarker(draft, ruleset, attackerProf.id, "sin", 2);
+          }
+          if (mkRes.combatLogEntry) {
+            draft.combatLog = [mkRes.combatLogEntry, ...(draft.combatLog ?? [])].slice(0, 40);
+          }
+          if (mkRes.rollLogEntries.length > 0) {
+            draft.rollLog = [...mkRes.rollLogEntries, ...draft.rollLog].slice(0, 30);
+          }
+
+          if (mkRes.hit) {
+            const destRes = destroySupplyCacheOnHit(
+              draft,
+              ruleset,
+              attackerProf.id,
+              check.cache.id
+            );
+            if (destRes.ok) {
+              destroyed = true;
+              lastLabel = destRes.cacheLabel;
+              lastSummary = `[${attackerProf.code}] destroyed ${destRes.cacheLabel} (+1 VP)!`;
+            }
+            break;
+          }
+
+          if (mkRes.isFumble) {
+            const uSelf = draft.units[attackerProf.id];
+            if (uSelf && !uSelf.flags.includes("down")) {
+              uSelf.flags.push("down");
+            }
+            act.dashFailedEndPending = true;
+            lastSummary = `[${attackerProf.code}] FUMBLED attack vs ${check.cache.label} — knocked Down & Activation ends!`;
+            break;
+          }
+
+          if (mkRes.riskyFailedEndActivation) {
+            const hasTrinket =
+              cleanPacket.toggles?.useUnholyTrinketOnFail &&
+              unitHasUnholyTrinket(attackerProf, draft.units[attackerProf.id]!, ruleset.catalog);
+            if (hasTrinket) {
+              draft.units[attackerProf.id]!.flags.push("unholy_trinket_spent");
+              lastSummary = `[${attackerProf.code}] missed ${check.cache.label} (Unholy Trinket kept Activation open).`;
+            } else {
+              act.dashFailedEndPending = true;
+              lastSummary = `[${attackerProf.code}] failed Risky attack vs ${check.cache.label} — Activation ends!`;
+              break;
+            }
+          }
+        }
+
+        // Mark slot usage, RELOAD, CONSUMABLE cleanly (Guardrail #3: no dangling marker lock)
+        if (action.actionMode === "shoot") {
+          act.shootUsed = true;
+          act.shootWasAssault = action.parsed.hasAssault;
+          act.shootWasHeavy = action.parsed.hasHeavy;
+        } else if (action.actionMode === "fight") {
+          act.fightUsed = true;
+          act.fightWeaponsUsed = [...(act.fightWeaponsUsed ?? []), action.slotKey];
+        }
+        const eqDef = ruleset.catalog.equipment[action.sourceId.toLowerCase()];
+        if (
+          eqDef &&
+          [...(eqDef.keywords ?? []), ...(eqDef.modifiers ?? [])].some(
+            (k) => k.trim().toUpperCase() === "CONSUMABLE"
+          )
+        ) {
+          const consKey = `consumable_used:${action.slotKey}`;
+          if (!act.appliedTriggers.includes(consKey)) {
+            act.appliedTriggers.push(consKey);
+          }
+        }
+        if (action.parsed.hasReload) {
+          act.reloadEndPending = true;
+        }
+        if (atkVolatileKey) {
+          resolveArmedVolatileReactionBlood(draft, ruleset, attackerProf.id, atkVolatileKey);
+        }
+        if (isSupplyRaidMatch(draft)) {
+          syncSupplyRaidVp(draft, ruleset);
+        }
+        if (act.reloadEndPending || act.dashFailedEndPending) {
+          finishActiveActivation(draft, ruleset, descriptor, attackerProf.side);
+        }
+        return succeed(destroyed ? lastSummary : lastSummary || `[${attackerProf.code}] missed ${lastLabel}.`);
       }
 
       if (cleanPacket.shrineTerrainId) {
@@ -2941,7 +3222,7 @@ export function applyMatchAction(
       draft.pendingReaction = null;
 
       const advanceQueueOrFinish = (): void => {
-        if (checkImmediateTableWipe(draft, ruleset)) {
+        if (checkImmediateTableWipe(draft, ruleset, descriptor)) {
           draft.pendingReaction = null;
           draft.activeActivation = null;
           return;
@@ -3336,6 +3617,202 @@ export function applyMatchAction(
         const vRes = resolveArmedVolatileReactionBlood(draft, ruleset, p.id, spVKey);
         hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
         return succeed(vRes.note ? `${res.summary} • ${vRes.note}` : res.summary);
+      }
+
+      // Scenario III (Relic Hunt) — Claim Reliquary ACTION (Rulebook p. 81)
+      if (actionId === "scenario_claim_reliquary") {
+        if (!isRelicHuntMatch(draft)) {
+          return fail("Claim Reliquary ACTION is only available in Relic Hunt.");
+        }
+        const nearUnclaimed = findActiveReliquariesWithin1Inch(draft, p.id, {
+          unclaimedOnly: true,
+        });
+        const requestedId =
+          cleanPacket.reliquaryId ?? cleanPacket.targetUnitId ?? nearUnclaimed[0]?.reliquary.id;
+        const chosenEntry = requestedId
+          ? nearUnclaimed.find((e) => e.reliquary.id === requestedId)
+          : nearUnclaimed[0];
+        if (!chosenEntry) {
+          return fail('No unclaimed Reliquary Marker within 1" to claim.');
+        }
+
+        const staffBonus = evaluateBlasphemousStaffRollBonus(
+          p,
+          ruleset.catalog,
+          "special_action"
+        );
+        const hymnsPen = findOpposingUnholyHymnsBearer(draft, ruleset, p.id) ? -1 : 0;
+        const shellShockPen = u.flags.includes("shell_shocked") ? -1 : 0;
+        const downPen = u.flags.includes("down") ? -1 : 0;
+        const blessMax = u.markers.blessing ?? 0;
+        const blessSpent = Math.max(
+          0,
+          Math.min(blessMax, Math.round(cleanPacket.attackerBlessingSpent ?? 0))
+        );
+        const oppPools = getOpponentSpendableSuccessRollPools({
+          state: draft,
+          profile: p,
+          uState: u,
+          catalog: ruleset.catalog,
+          isMeleeAttack: false,
+        });
+        const oppSpend = resolveOpponentSuccessRollMarkerSpend({
+          pools: oppPools,
+          requestedBlood: cleanPacket.attackerBloodSpentByOpponent ?? 0,
+          requestedInfection: cleanPacket.attackerInfectionSpentByOpponent ?? 0,
+        });
+        const manualMod = Math.max(
+          -6,
+          Math.min(6, Math.round(cleanPacket.manualActionDiceMod ?? 0))
+        );
+        const diceMod =
+          staffBonus.diceMod +
+          hymnsPen +
+          shellShockPen +
+          downPen +
+          blessSpent -
+          oppSpend.bloodSpent -
+          oppSpend.infectionSpent +
+          manualMod;
+
+        if (blessSpent > 0) adjustMarker(draft, ruleset, p.id, "blessing", -blessSpent);
+        if (oppSpend.bloodSpent > 0) adjustMarker(draft, ruleset, p.id, "blood", -oppSpend.bloodSpent);
+        if (oppSpend.infectionSpent > 0) adjustMarker(draft, ruleset, p.id, "infection", -oppSpend.infectionSpent);
+
+        const taediumActive = Boolean(act.taediumRiskyPending);
+        if (taediumActive) {
+          act.taediumRiskyPending = false;
+          if (!act.appliedTriggers.includes("taedium_operandi")) {
+            act.appliedTriggers.push("taedium_operandi");
+          }
+          adjustMarker(draft, ruleset, p.id, "sin", 2);
+        }
+        const isRisky = Boolean(
+          taediumActive ||
+            draft.sideState?.[p.side]?.shaken ||
+            isUnitSufferingBlessedFlockGuidanceRisky(draft, ruleset, p.id)
+        );
+
+        const rng = nextDeterministicMatchRng(draft, `claim_rel_${p.id}`);
+        const rollEntry =
+          cleanPacket.manualActionDice && cleanPacket.manualActionDice.length > 0
+            ? (() => {
+                const pool = describeDicePool("action", diceMod);
+                const faces = cleanPacket.manualActionDice.slice(0, pool.poolSize);
+                const indexed = faces.map((value, idx) => ({ value, idx }));
+                const sorted = [...indexed].sort((a, b) =>
+                  pool.keepDirection === "highest"
+                    ? b.value - a.value || a.idx - b.idx
+                    : a.value - b.value || a.idx - b.idx
+                );
+                const keptSet = new Set(
+                  sorted.slice(0, pool.keepCount).map((x) => x.idx)
+                );
+                const allDice = indexed.map((x) => ({
+                  value: x.value,
+                  kept: keptSet.has(x.idx),
+                }));
+                const total = allDice
+                  .filter((d) => d.kept)
+                  .reduce((s, d) => s + d.value, 0);
+                const outcome =
+                  total >= ruleset.dice.critTarget
+                    ? ("CRITICAL" as const)
+                    : total >= ruleset.dice.successTarget
+                    ? ("SUCCESS" as const)
+                    : ("FAIL" as const);
+                return {
+                  id: `roll_rel_t${draft.turn}_s${draft.rollLog.length + 1}`,
+                  timestamp: Date.now(),
+                  turn: draft.turn,
+                  mode: "action" as const,
+                  actorLabel: `[${p.code}] Claim ${chosenEntry.reliquary.label}`,
+                  diceMod,
+                  armourMod: 0,
+                  flatMod: 0,
+                  allDice,
+                  keptSum: total,
+                  total,
+                  outcome,
+                  outcomeLabel:
+                    outcome === "CRITICAL"
+                      ? "Critical"
+                      : outcome === "SUCCESS"
+                      ? "Success"
+                      : "Fail",
+                };
+              })()
+            : rollDicePool({
+                rulesetDice: ruleset.dice,
+                mode: "action",
+                diceMod,
+                turn: draft.turn,
+                actorLabel: `[${p.code}] Claim ${chosenEntry.reliquary.label}`,
+                rng,
+              });
+
+        draft.rollLog = [rollEntry, ...draft.rollLog].slice(0, 30);
+        act.appliedTriggers.push(usedKey);
+        if (
+          !act.appliedTriggers.includes("first_action_charge") &&
+          !act.appliedTriggers.includes("first_action_non_charge")
+        ) {
+          act.appliedTriggers.push("first_action_non_charge");
+        }
+
+        const passed = rollEntry.outcome !== "FAIL";
+        const breakdown = formatDiceRollBreakdown({
+          allDice: rollEntry.allDice,
+          netDiceDiff: diceMod,
+          total: rollEntry.total,
+          mode: "action",
+        });
+
+        if (passed) {
+          if (isRisky) {
+            hooks.onRiskyRollPassed?.({
+              draft,
+              ruleset,
+              unitId: p.id,
+              sourceLabel: `Claim ${chosenEntry.reliquary.label}`,
+            });
+          }
+          const claimRes = applyClaimReliquarySuccess(
+            draft,
+            ruleset,
+            p.id,
+            chosenEntry.reliquary.id
+          );
+          if (!claimRes.ok) return fail(claimRes.reason);
+          hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
+          const vpNote = claimRes.cappedByTurnLimit
+            ? "denied enemy (4 VP turn cap reached)"
+            : `+${claimRes.vpAwarded} VP`;
+          return succeed(
+            `⛪ [${p.code}] claimed ${claimRes.reliquaryLabel} (${breakdown}) — ${vpNote}!`
+          );
+        }
+
+        if (isRisky) {
+          const hasTrinket =
+            cleanPacket.useUnholyTrinketOnFail &&
+            unitHasUnholyTrinket(p, u, ruleset.catalog);
+          if (hasTrinket) {
+            u.flags.push("unholy_trinket_spent");
+            return succeed(
+              `⛪ [${p.code}] failed Risky Claim ${chosenEntry.reliquary.label} (${breakdown}) — Unholy Trinket kept Activation open.`
+            );
+          }
+          act.dashFailedEndPending = true;
+          finishActiveActivation(draft, ruleset, descriptor, p.side);
+          return succeed(
+            `⛪ [${p.code}] failed Risky Claim ${chosenEntry.reliquary.label} (${breakdown}) — Activation ends!`
+          );
+        }
+
+        return succeed(
+          `⛪ [${p.code}] failed to claim ${chosenEntry.reliquary.label} (${breakdown}).`
+        );
       }
 
       // Non-scenario ★ Action: arm Volatile Reaction before executing (resolved via succeed/finishActiveActivation/resolve_special_choice)
@@ -4339,7 +4816,7 @@ export function applyMatchAction(
           }
         }
         hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
-        checkImmediateTableWipe(draft, ruleset);
+        checkImmediateTableWipe(draft, ruleset, descriptor);
         pushSpecialCombatLog({
           targets: [
             {
@@ -4713,7 +5190,7 @@ export function applyMatchAction(
           }
         }
         hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
-        checkImmediateTableWipe(draft, ruleset);
+        checkImmediateTableWipe(draft, ruleset, descriptor);
         pushSpecialCombatLog({
           targets: [
             {
@@ -5324,7 +5801,7 @@ export function applyMatchAction(
         }: ${fsRes.outcomeSummary}`;
         nextPayload.resolvedSummaries.push(lastStrikeSummary);
 
-        if (checkImmediateTableWipe(draft, ruleset)) {
+        if (checkImmediateTableWipe(draft, ruleset, descriptor)) {
           draft.pendingReaction = null;
           draft.activeActivation = null;
           return succeed(fsRes.haltedReason ?? lastStrikeSummary);

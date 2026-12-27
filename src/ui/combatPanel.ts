@@ -55,7 +55,9 @@ import {
   getTargetInjuryMarkerPool,
   isPendingMultiStepCombatReaction,
   isSideAiControlled,
+  isSupplyRaidMatch,
   isUnitCurrentlyHiddenOrFaded,
+  listAttackableSupplyCachesForUnit,
   listDeployedElitesForSide,
   previewUnitSpecialActionRoll,
   projectCursorToScatterAngle,
@@ -74,6 +76,7 @@ import {
   unitHasGures,
   unitHasUnholyTrinket,
   validateScatterCandidatePoint,
+  validateSupplyCacheAttackTarget,
   type AffectedTargetInjuryPreview,
   type CombatAttackToggles,
   type CombatPreviewContext,
@@ -1710,6 +1713,36 @@ export class CombatPanel {
         ? action.rangeInches
         : ruleset.movement.meleeRangeInches;
 
+    if (ct.lockedTargetMarkerId && isSupplyRaidMatch(state)) {
+      const mkCheck = validateSupplyCacheAttackTarget({
+        state,
+        ruleset,
+        attackerId: ct.attackerId,
+        action,
+        cacheId: ct.lockedTargetMarkerId,
+      });
+      if (mkCheck.ok) {
+        return {
+          attackerId: ct.attackerId,
+          fromWorld: { x: atkState.x, y: atkState.y },
+          toWorld: { x: mkCheck.cache.x, y: mkCheck.cache.y },
+          legal: true,
+          lineTone: action.isMeleeAttack ? "melee" : "clear",
+          maxRangeInches: maxRange,
+          badges: [
+            {
+              text: `📦 ${mkCheck.cache.label} (${mkCheck.distanceInches.toFixed(1)}")`,
+              tone: "good",
+            },
+            ...(mkCheck.isLongRange
+              ? [{ text: "LONG RANGE (-1D)", tone: "warn" as const }]
+              : []),
+          ],
+          blastCircle: null,
+        };
+      }
+    }
+
     const preview = this.buildPreviewForCandidate(hoveredUnitId, cursorWorld);
     if (!preview || (!preview.targetUnit && !preview.targetPoint)) {
       return {
@@ -1868,6 +1901,7 @@ export class CombatPanel {
    */
   handleCanvasPick(picked: {
     unitId: string | null;
+    markerId?: string | null;
     worldPoint: Point2D;
   }): boolean {
     const pendingScatter = getPendingCombatScatter(this.store.getState());
@@ -1887,6 +1921,29 @@ export class CombatPanel {
 
     const state = this.store.getState();
     const ruleset = this.store.getRuleset();
+    if (picked.markerId && isSupplyRaidMatch(state)) {
+      const mkCheck = validateSupplyCacheAttackTarget({
+        state,
+        ruleset,
+        attackerId: ct.attackerId,
+        action,
+        cacheId: picked.markerId,
+      });
+      if (!mkCheck.ok) {
+        this.callbacks.onToast(`⛔ ${mkCheck.reason}`, "error");
+        return true;
+      }
+      this.activeDeckUnitId = null;
+      this.store.patchCombatTargeting({
+        groundTargetMode: false,
+        lockedTargetUnitId: null,
+        lockedTargetPoint: null,
+        lockedTargetMarkerId: picked.markerId,
+        lockedExtraTargetIds: [],
+      });
+      this.callbacks.onFocusRequested?.();
+      return true;
+    }
     const attackerProfile = this.store.findUnitProfile(ct.attackerId);
     const pickedProfile = picked.unitId
       ? this.store.findUnitProfile(picked.unitId)
@@ -1986,6 +2043,7 @@ export class CombatPanel {
       this.store.patchCombatTargeting({
         lockedTargetUnitId: picked.unitId,
         lockedTargetPoint: null,
+        lockedTargetMarkerId: null,
         lockedExtraTargetIds: [],
       });
       this.callbacks.onFocusRequested?.();
@@ -2336,6 +2394,65 @@ export class CombatPanel {
 
     const state = this.store.getState();
     const ruleset = this.store.getRuleset();
+
+    if (ct.lockedTargetMarkerId && isSupplyRaidMatch(state)) {
+      const atkProf = this.store.findUnitProfile(ct.attackerId);
+      if (!atkProf) return;
+      const manualAct = this.showManualDiceInputs
+        ? parseManualDiceCsv(this.manualActionDiceText)
+        : null;
+      const subIdx = ct.subAttackIndex ?? 1;
+      const subTot = ct.subAttackTotal ?? action.subAttackCount;
+      const res = applyMatchAction(
+        state,
+        {
+          type: "declare_attack",
+          side: atkProf.side,
+          unitId: ct.attackerId,
+          actionKey: action.actionKey,
+          targetScenarioMarkerId: ct.lockedTargetMarkerId,
+          toggles: {
+            attackerBlessingSpent: this.toggles.attackerBlessingSpent,
+            attackerBloodSpentByOpponent: this.toggles.attackerBloodSpentByOpponent,
+            attackerInfectionSpentByOpponent:
+              this.toggles.attackerInfectionSpentByOpponent,
+            manualActionDiceMod: this.toggles.manualActionDiceMod,
+            useTaediumRisky: this.toggles.useTaediumRisky,
+          },
+          ...(manualAct ? { manualActionDice: manualAct } : {}),
+        },
+        ruleset
+      );
+      if (!res.ok) {
+        this.callbacks.onToast(`⛔ ${res.reason}`, "error");
+        return;
+      }
+      this.store.replaceMatchState(res.state);
+      this.callbacks.onToast(res.summary, "success");
+      const markerStillExists = Boolean(
+        res.state.scenarioState?.scenarioMarkers?.some(
+          (m) => m.id === ct.lockedTargetMarkerId
+        )
+      );
+      const canContinueBurst =
+        markerStillExists &&
+        subIdx < subTot &&
+        res.state.activeActivation?.unitId === ct.attackerId &&
+        !res.state.activeActivation.dashFailedEndPending &&
+        !res.state.activeActivation.reloadEndPending;
+      if (canContinueBurst) {
+        this.store.patchCombatTargeting({
+          subAttackIndex: subIdx + 1,
+          subAttackTotal: subTot,
+        });
+      } else {
+        // Guardrail #3: once destroyed or activation/burst ends, clear lockedTargetMarkerId cleanly!
+        this.store.clearCombatTargeting();
+      }
+      this.callbacks.onActionResolved?.();
+      this.callbacks.onTogglesChanged?.();
+      return;
+    }
 
     const subIdx = ct.subAttackIndex ?? 1;
     const maulState = action.isTenderiserMaul
@@ -3081,6 +3198,20 @@ export class CombatPanel {
       `
       : "";
 
+    const attackableCaches = isSupplyRaidMatch(state)
+      ? listAttackableSupplyCachesForUnit(state, ruleset, ct.attackerId, action)
+      : [];
+    const lockedMarkerCheck =
+      ct.lockedTargetMarkerId && isSupplyRaidMatch(state)
+        ? validateSupplyCacheAttackTarget({
+            state,
+            ruleset,
+            attackerId: ct.attackerId,
+            action,
+            cacheId: ct.lockedTargetMarkerId,
+          })
+        : null;
+
     const targetSelectHtml = action.isCharmOfAcedia
       ? `<div class="rs-micro-hint">Self-buff: makes next Success Roll this Activation an automatic Success.</div>`
       : `
@@ -3098,6 +3229,16 @@ export class CombatPanel {
                   u.name
                 )}${hitAlready ? " [Already Hit]" : ""}</option>`;
               })
+              .join("")}
+            ${attackableCaches
+              .map(
+                (entry) =>
+                  `<option value="marker:${escapeHtml(entry.cache.id)}" ${
+                    entry.cache.id === ct.lockedTargetMarkerId ? "selected" : ""
+                  }>📦 ${escapeHtml(entry.cache.label)} (${entry.distanceInches.toFixed(
+                    1
+                  )}")</option>`
+              )
               .join("")}
           </select>
           ${
@@ -3818,7 +3959,9 @@ export class CombatPanel {
     const allSinReady =
       attackerSinReady && serpentSinReady && oracleSinReady;
     const canExecute =
-      (action.isCharmOfAcedia || Boolean(preview?.legality.legal)) &&
+      (action.isCharmOfAcedia ||
+        Boolean(preview?.legality.legal) ||
+        Boolean(lockedMarkerCheck?.ok)) &&
       allSinReady &&
       !biCastLocked;
     const sel = this.store.getSelection();
@@ -3862,6 +4005,16 @@ export class CombatPanel {
                 )}${hitAlready ? " [Already Hit]" : ""}</option>`;
               })
               .join("")}
+            ${attackableCaches
+              .map(
+                (entry) =>
+                  `<option value="marker:${escapeHtml(entry.cache.id)}" ${
+                    entry.cache.id === ct.lockedTargetMarkerId ? "selected" : ""
+                  }>📦 ${escapeHtml(entry.cache.label)} (${entry.distanceInches.toFixed(
+                    1
+                  )}")</option>`
+              )
+              .join("")}
           </select>
           ${
             action.allowGroundPointTarget && !action.isGrenade
@@ -3873,7 +4026,15 @@ export class CombatPanel {
         `;
 
       const inlineStatusPillHtml =
-        preview && !preview.legality.legal
+        lockedMarkerCheck
+          ? lockedMarkerCheck.ok
+            ? `<span class="cbt-bar-status-pill is-info" title="Destroy Supply Cache on Success (7+); no Injury Roll">📦 ${escapeHtml(
+                lockedMarkerCheck.cache.label
+              )} (${lockedMarkerCheck.distanceInches.toFixed(1)}")</span>`
+            : `<span class="cbt-bar-status-pill is-warn" title="${escapeHtml(
+                lockedMarkerCheck.reason
+              )}">⛔ ${escapeHtml(lockedMarkerCheck.reason)}</span>`
+          : preview && !preview.legality.legal
           ? `<span class="cbt-bar-status-pill is-warn" title="${escapeHtml(
               preview.legality.reason ?? "Select a legal target in range & LoS."
             )}">⛔ ${escapeHtml(
@@ -4540,7 +4701,21 @@ export class CombatPanel {
       .querySelector<HTMLSelectElement>("#cbt-target-select")
       ?.addEventListener("change", (e) => {
         this.pendingManualLedgeChecks = [];
-        const val = (e.target as HTMLSelectElement).value || null;
+        const raw = (e.target as HTMLSelectElement).value || null;
+        if (raw && raw.startsWith("marker:")) {
+          const markerId = raw.slice("marker:".length);
+          this.activeDeckUnitId = null;
+          this.store.patchCombatTargeting({
+            lockedTargetUnitId: null,
+            lockedTargetPoint: null,
+            lockedTargetMarkerId: markerId,
+            groundTargetMode: false,
+            lockedExtraTargetIds: [],
+          });
+          this.callbacks.onFocusRequested?.();
+          return;
+        }
+        const val = raw;
         this.activeDeckUnitId = val;
         if (val) {
           this.store.selectEntity(
@@ -4551,6 +4726,7 @@ export class CombatPanel {
         this.store.patchCombatTargeting({
           lockedTargetUnitId: val,
           lockedTargetPoint: null,
+          lockedTargetMarkerId: null,
           groundTargetMode: false,
           lockedExtraTargetIds: [],
         });
@@ -4568,6 +4744,7 @@ export class CombatPanel {
           groundTargetMode: nextGround,
           lockedTargetUnitId: nextGround ? null : ct.lockedTargetUnitId,
           lockedTargetPoint: nextGround ? ct.lockedTargetPoint : null,
+          lockedTargetMarkerId: nextGround ? null : ct.lockedTargetMarkerId,
         });
       });
 
@@ -5290,12 +5467,19 @@ export class CombatPanel {
 
     const treatToggleHtml = "";
 
+    const isLocked =
+      !chosen.enabled ||
+      Boolean(chosen.lockReason) ||
+      (chosen.targetKind !== "self" && !this.specialActionTargetId);
+    const canExecute = !isLocked;
+
     const oddsPills: string[] = [];
-    if (!chosen.enabled && chosen.lockReason) {
+    if (!chosen.enabled || Boolean(chosen.lockReason)) {
+      const lockText = chosen.lockReason ?? "Action currently unavailable";
       oddsPills.push(
-        `<span class="cbt-bar-status-pill is-warn" title="${escapeHtml(
-          chosen.lockReason
-        )}">⛔ ${escapeHtml(chosen.lockReason)}</span>`
+        `<span class="cbt-bar-status-pill is-warn" data-sp-lock-reason title="${escapeHtml(
+          lockText
+        )}">⛔ ${escapeHtml(lockText)}</span>`
       );
     } else if (!preview.requiresRoll) {
       oddsPills.push(
@@ -5335,10 +5519,6 @@ export class CombatPanel {
         );
       }
     }
-
-    const canExecute =
-      chosen.enabled &&
-      (chosen.targetKind === "self" || Boolean(this.specialActionTargetId));
 
     const executeCtaText = chosen.requiresRoll
       ? `🎲 Resolve ${escapeHtml(chosen.shortLabel)}`
@@ -5483,8 +5663,14 @@ export class CombatPanel {
             : ""
         }
         <div class="cbt-bar-row1-right">
-          <button type="button" id="cbt-sp-execute-btn" class="action-btn dice-roll-btn compact-btn cbt-bar-cta" ${
-            !canExecute ? "disabled" : ""
+          <button type="button" id="cbt-sp-execute-btn" class="action-btn dice-roll-btn compact-btn cbt-bar-cta${
+            !canExecute ? " is-disabled" : ""
+          }"${
+            !canExecute
+              ? ` disabled title="${escapeHtml(
+                  chosen.lockReason ?? "Action currently unavailable"
+                )}"`
+              : ""
           }>${executeCtaText}</button>
           <button type="button" id="cbt-sp-close-btn" class="mini-btn cbt-bar-close-btn" title="Close Actions Bar (Esc)">✕</button>
         </div>
@@ -5645,6 +5831,13 @@ export class CombatPanel {
     attackerId: string,
     chosen: UnitSpecialActionOption
   ): void {
+    if (!chosen.enabled || Boolean(chosen.lockReason)) {
+      this.callbacks.onToast(
+        `⛔ ${chosen.lockReason ?? "Action currently unavailable."}`,
+        "error"
+      );
+      return;
+    }
     const state = this.store.getState();
     const ruleset = this.store.getRuleset();
 

@@ -148,6 +148,16 @@
   line-height: 1.25;
 }
 
+.combat-panel.is-bottom-bar .cbt-bar-cta:disabled,
+.combat-panel.is-bottom-bar .cbt-bar-cta.is-disabled {
+  background: linear-gradient(180deg, #2d323b 0%, #20242b 100%);
+  border-color: rgba(148, 163, 184, 0.28);
+  color: rgba(203, 213, 225, 0.56);
+  box-shadow: none;
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
 .combat-panel.is-bottom-bar .cbt-bar-close-btn {
   flex-shrink: 0;
 }

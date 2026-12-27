@@ -2089,6 +2089,17 @@ export class EngineStore {
         ) {
           this.canvasPickMode = null;
         }
+      } else if (this.canvasPickMode.kind === "place_scenario_marker") {
+        if (this.state.scenarioState?.phase !== "pre_deploy_markers") {
+          this.canvasPickMode = null;
+        }
+      } else if (this.canvasPickMode.kind === "deploy_reinforcement") {
+        if (
+          this.state.scenarioState?.phase !== "turn_start_reinforcements" ||
+          !this.findUnitProfile(this.canvasPickMode.unitId)
+        ) {
+          this.canvasPickMode = null;
+        }
       } else {
         const actorId =
           this.canvasPickMode.kind === "los_target"

@@ -133,6 +133,8 @@ export function getAwaitingSide(
       return state.matchConfig?.terrainBuilderSide ?? "south";
     case "deployment_rolloff":
       return sc.dzRollOff?.chooserSide ?? "south";
+    case "pre_deploy_markers":
+      return sc.preDeployMarkers?.nextSide ?? "south";
     case "deployment":
       return sc.deployment?.nextSide ?? "south";
     case "post_deploy_secret": {
@@ -142,6 +144,8 @@ export function getAwaitingSide(
       if (!pds.completedSides.north) return "north";
       return null;
     }
+    case "turn_start_reinforcements":
+      return sc.turnStartReinforcements?.nextSide ?? "south";
     case "initiative": {
       const init = sc.initiative;
       if (!init) return "south";
@@ -297,6 +301,60 @@ export interface ScenarioDescriptor {
   anchorObjectives?: boolean;
   moraleEnabled?: boolean;
   requiresPostDeploySecret?: boolean;
+  deferTableWipeUntilAfterReinforcements?: boolean;
+  requiresPreDeployMarkers?: (state: MatchState) => boolean;
+  initPreDeployMarkers?: (
+    draft: MatchState,
+    ruleset: RulesetConstants
+  ) => {
+    totalToPlace: number;
+    firstSide: Side;
+    markerKindLabel: string;
+  } | null;
+  validatePreDeployMarkerPlacement?: (
+    state: MatchState,
+    ruleset: RulesetConstants,
+    side: Side,
+    point: Point2D
+  ) => { ok: true; z: number } | { ok: false; reason: string };
+  commitPreDeployMarkerPlacement?: (
+    draft: MatchState,
+    ruleset: RulesetConstants,
+    side: Side,
+    point: Point2D,
+    z: number
+  ) => { ok: true; markerId: string; label: string } | { ok: false; reason: string };
+  findAutoPreDeployMarkerPlacement?: (
+    state: MatchState,
+    ruleset: RulesetConstants,
+    side: Side
+  ) => Point2D | null;
+  computeInitialDeploymentCaps?: (
+    draft: MatchState,
+    ruleset: RulesetConstants
+  ) => {
+    south: number;
+    north: number;
+    rollEntries?: RollLogEntry[];
+  } | null;
+  computeInitialDeploymentModelWeight?: (
+    state: MatchState,
+    ruleset: RulesetConstants,
+    profile: UnitProfile
+  ) => number;
+  onDeploymentZonesSwapped?: (
+    draft: MatchState,
+    ruleset: RulesetConstants
+  ) => void;
+  onTurnEnded?: (
+    draft: MatchState,
+    ruleset: RulesetConstants,
+    completedTurn: number
+  ) => void;
+  onEarlyGameOver?: (
+    draft: MatchState,
+    ruleset: RulesetConstants
+  ) => void;
   infiltratorMode: InfiltratorDeploymentMode;
   infiltratorNormalBandInches: number;
   specialObjectiveBufferInches?: number;
@@ -509,9 +567,66 @@ export function countOnTableAliveUnitModels(
   return count;
 }
 
+export function isUnitQueuedAsReinforcement(
+  state: MatchState,
+  unitId: string
+): boolean {
+  const q = state.scenarioState?.reinforcementQueueBySide;
+  if (!q) return false;
+  return q.south.includes(unitId) || q.north.includes(unitId);
+}
+
+export function getQueuedReinforcementIdsForSide(
+  state: MatchState,
+  side: Side
+): string[] {
+  const raw = state.scenarioState?.reinforcementQueueBySide?.[side];
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((uid) => !state.units[uid]);
+}
+
+export function hasAnyQueuedReinforcements(state: MatchState): boolean {
+  return (
+    getQueuedReinforcementIdsForSide(state, "south").length > 0 ||
+    getQueuedReinforcementIdsForSide(state, "north").length > 0
+  );
+}
+
+export function getInitialDeploymentModelWeight(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  descriptor: ScenarioDescriptor,
+  profile: UnitProfile
+): number {
+  const raw = descriptor.computeInitialDeploymentModelWeight?.(
+    state,
+    ruleset,
+    profile
+  );
+  return typeof raw === "number" && Number.isFinite(raw) && raw > 0
+    ? Math.round(raw)
+    : 1;
+}
+
+export function getRemainingInitialDeploymentCapacity(
+  state: MatchState,
+  side: Side
+): number | null {
+  const dep = state.scenarioState?.deployment;
+  if (!dep?.initialCapBySide) return null;
+  const cap = dep.initialCapBySide[side];
+  const used = dep.usedWeightBySide?.[side] ?? 0;
+  return Math.max(0, cap - used);
+}
+
 export function checkImmediateTableWipe(
   draft: MatchState,
-  ruleset: RulesetConstants
+  ruleset: RulesetConstants,
+  descriptor?: ScenarioDescriptor,
+  opts?: {
+    beforeTurnReinforcements?: boolean;
+    afterReinforcementsResolved?: boolean;
+  }
 ): boolean {
   if (draft.matchConfig?.provingGround) return false;
   const sc = draft.scenarioState;
@@ -519,6 +634,7 @@ export function checkImmediateTableWipe(
   if (
     sc.phase === "terrain_review" ||
     sc.phase === "deployment_rolloff" ||
+    sc.phase === "pre_deploy_markers" ||
     sc.phase === "deployment" ||
     sc.phase === "post_deploy_secret" ||
     sc.phase === "game_over"
@@ -530,9 +646,29 @@ export function checkImmediateTableWipe(
   const northAlive = countOnTableAliveUnitModels(draft, ruleset, "north");
   if (southAlive > 0 && northAlive > 0) return false;
 
-  syncDeedsVp(draft, ruleset);
+  const isSideShieldedByReinforcements = (side: Side): boolean => {
+    const deferEnabled = Boolean(
+      descriptor?.deferTableWipeUntilAfterReinforcements ||
+        draft.scenarioState?.deferTableWipeUntilAfterReinforcements
+    );
+    if (!deferEnabled) return false;
+    const queued = getQueuedReinforcementIdsForSide(draft, side).length;
+    if (queued <= 0) return false;
+    if (opts?.afterReinforcementsResolved) return false;
+    if (opts?.beforeTurnReinforcements) return true;
+    return draft.turn < draft.maxTurns;
+  };
 
-  if (southAlive === 0 && northAlive === 0) {
+  const southWiped =
+    southAlive === 0 && !isSideShieldedByReinforcements("south");
+  const northWiped =
+    northAlive === 0 && !isSideShieldedByReinforcements("north");
+  if (!southWiped && !northWiped) return false;
+
+  descriptor?.onEarlyGameOver?.(draft, ruleset);
+  syncDeedsVp(draft, ruleset, descriptor);
+
+  if (southWiped && northWiped) {
     sc.phase = "game_over";
     draft.activeActivation = null;
     draft.pendingReaction = null;
@@ -544,7 +680,7 @@ export function checkImmediateTableWipe(
     return true;
   }
 
-  const winningSide: Side = southAlive > 0 ? "south" : "north";
+  const winningSide: Side = northWiped ? "south" : "north";
   const losingSide: Side = oppositeSide(winningSide);
   sc.phase = "game_over";
   draft.activeActivation = null;
@@ -655,6 +791,9 @@ export function initializeScenarioMatch(
   const activeDeeds = descriptor.resolveActiveGloriousDeeds(draft, ruleset);
   draft.scenarioState = {
     phase: input.startInTerrainReview ? "terrain_review" : "deployment_rolloff",
+    ...(descriptor.deferTableWipeUntilAfterReinforcements
+      ? { deferTableWipeUntilAfterReinforcements: true }
+      : {}),
     startingMoraleCount: { south: 0, north: 0 },
     activeDeedIds: activeDeeds.map((d) => d.id),
     claimedDeeds: {},
@@ -770,6 +909,7 @@ export function swapDeploymentZoneSides(
     ro.chooserSide = oppositeSide(ro.chooserSide);
   }
   if (draft.scenarioState && ruleset && descriptor) {
+    descriptor.onDeploymentZonesSwapped?.(draft, ruleset);
     draft.scenarioState.activeDeedIds = descriptor
       .resolveActiveGloriousDeeds(draft, ruleset)
       .map((d) => d.id);
@@ -804,7 +944,9 @@ export function computeSnapshotStartingMoraleCount(
 ): number {
   let total = 0;
   for (const p of state.rosters[side].profiles) {
-    if (!state.units[p.id]) continue;
+    if (!state.units[p.id] && !isUnitQueuedAsReinforcement(state, p.id)) {
+      continue;
+    }
     const cls = descriptor.classifyDeploymentUnit(state, ruleset, p);
     total += Math.max(0, cls.moraleWeight);
   }
@@ -816,6 +958,72 @@ export interface StartDeploymentOptions {
   tieWinnerSide?: Side;
   /** Pre-deployment Wretched sacrifices (Altar of Torment `Pain Engine`, Iron Maiden Flail `Crushed Inside`). */
   sacrificedUnitIds?: readonly string[];
+}
+
+export function beginDeploymentPhase(
+  draft: MatchState,
+  ruleset: RulesetConstants,
+  descriptor: ScenarioDescriptor,
+  opts?: Pick<StartDeploymentOptions, "tieWinnerSide">
+): void {
+  const sc = draft.scenarioState;
+  if (!sc) return;
+
+  const southCount = countDeploymentForceModels(
+    draft,
+    ruleset,
+    descriptor,
+    "south"
+  );
+  const northCount = countDeploymentForceModels(
+    draft,
+    ruleset,
+    descriptor,
+    "north"
+  );
+
+  let firstSide: Side;
+  if (southCount > northCount) {
+    firstSide = "south";
+  } else if (northCount > southCount) {
+    firstSide = "north";
+  } else if (opts?.tieWinnerSide) {
+    firstSide = opts.tieWinnerSide;
+  } else {
+    const rng = createMulberry32((draft.matchConfig?.seed ?? 1) ^ 0xde9101);
+    firstSide = rng() < 0.5 ? "south" : "north";
+  }
+
+  const capResult = descriptor.computeInitialDeploymentCaps?.(draft, ruleset) ?? null;
+  if (capResult?.rollEntries && capResult.rollEntries.length > 0) {
+    draft.rollLog = [...capResult.rollEntries, ...draft.rollLog].slice(0, 30);
+  }
+
+  sc.preDeployMarkers = null;
+  sc.phase = "deployment";
+  sc.reinforcementQueueBySide = { south: [], north: [] };
+  sc.deployment = {
+    wave: "standard",
+    nextSide: firstSide,
+    firstStandardSide: firstSide,
+    lastStandardPlacerSide: null,
+    infiltratorMode: descriptor.infiltratorMode,
+    infiltratorBandInches: descriptor.infiltratorNormalBandInches,
+    placedOrderUnitIds: [],
+    ...(capResult
+      ? {
+          initialCapBySide: {
+            south: capResult.south,
+            north: capResult.north,
+          },
+          usedWeightBySide: { south: 0, north: 0 },
+        }
+      : {}),
+  };
+
+  autoQueueOverflowUnitsForSide(draft, ruleset, descriptor, "south");
+  autoQueueOverflowUnitsForSide(draft, ruleset, descriptor, "north");
+  advanceDeploymentPointerOrComplete(draft, ruleset, descriptor, null);
 }
 
 export function resolveDzChoiceAndStartDeployment(
@@ -857,43 +1065,215 @@ export function resolveDzChoiceAndStartDeployment(
     sc.dzRollOff.resolved = true;
   }
 
-  const southCount = countDeploymentForceModels(
-    draft,
-    ruleset,
-    descriptor,
-    "south"
-  );
-  const northCount = countDeploymentForceModels(
-    draft,
-    ruleset,
-    descriptor,
-    "north"
-  );
-
-  let firstSide: Side;
-  if (southCount > northCount) {
-    firstSide = "south";
-  } else if (northCount > southCount) {
-    firstSide = "north";
-  } else if (opts?.tieWinnerSide) {
-    firstSide = opts.tieWinnerSide;
-  } else {
-    const rng = createMulberry32((draft.matchConfig?.seed ?? 1) ^ 0xde9101);
-    firstSide = rng() < 0.5 ? "south" : "north";
+  if (descriptor.requiresPreDeployMarkers?.(draft)) {
+    const init = descriptor.initPreDeployMarkers?.(draft, ruleset);
+    if (init && init.totalToPlace > 0) {
+      sc.phase = "pre_deploy_markers";
+      sc.preDeployMarkers = {
+        totalToPlace: init.totalToPlace,
+        placedCount: 0,
+        nextSide: init.firstSide,
+        firstSide: init.firstSide,
+        markerKindLabel: init.markerKindLabel,
+      };
+      draft.activeSide = init.firstSide;
+      return;
+    }
   }
 
-  sc.phase = "deployment";
-  sc.deployment = {
-    wave: "standard",
-    nextSide: firstSide,
-    firstStandardSide: firstSide,
-    lastStandardPlacerSide: null,
-    infiltratorMode: descriptor.infiltratorMode,
-    infiltratorBandInches: descriptor.infiltratorNormalBandInches,
-    placedOrderUnitIds: [],
-  };
+  beginDeploymentPhase(draft, ruleset, descriptor, opts);
+}
 
+export function placePreDeployScenarioMarker(
+  draft: MatchState,
+  ruleset: RulesetConstants,
+  descriptor: ScenarioDescriptor,
+  side: Side,
+  point: Point2D
+): { ok: true; markerId: string; label: string; completed: boolean } | { ok: false; reason: string } {
+  const sc = draft.scenarioState;
+  const pdm = sc?.preDeployMarkers;
+  if (!sc || sc.phase !== "pre_deploy_markers" || !pdm) {
+    return { ok: false, reason: "Match is not in the Pre-Deploy Markers phase." };
+  }
+  if (pdm.nextSide !== side) {
+    return {
+      ok: false,
+      reason: `It is ${draft.rosters[pdm.nextSide].name}'s turn to place a ${pdm.markerKindLabel}.`,
+    };
+  }
+  const cleanPt = { x: roundCoord(point.x), y: roundCoord(point.y) };
+  if (descriptor.validatePreDeployMarkerPlacement) {
+    const valid = descriptor.validatePreDeployMarkerPlacement(
+      draft,
+      ruleset,
+      side,
+      cleanPt
+    );
+    if (!valid.ok) return valid;
+    const commit = descriptor.commitPreDeployMarkerPlacement?.(
+      draft,
+      ruleset,
+      side,
+      cleanPt,
+      valid.z
+    );
+    if (!commit || !commit.ok) {
+      return {
+        ok: false,
+        reason: commit?.reason ?? "Failed to place scenario marker.",
+      };
+    }
+    pdm.placedCount += 1;
+    const completed = pdm.placedCount >= pdm.totalToPlace;
+    if (completed) {
+      beginDeploymentPhase(draft, ruleset, descriptor);
+    } else {
+      pdm.nextSide = oppositeSide(side);
+      draft.activeSide = pdm.nextSide;
+    }
+    return { ok: true, markerId: commit.markerId, label: commit.label, completed };
+  }
+  return { ok: false, reason: "Scenario does not support pre-deploy marker placement." };
+}
+
+export function autoPlaceRemainingPreDeployMarkers(
+  draft: MatchState,
+  ruleset: RulesetConstants,
+  descriptor: ScenarioDescriptor
+): { ok: true; placedMarkerIds: string[] } | { ok: false; reason: string } {
+  const placedMarkerIds: string[] = [];
+  let safety = 0;
+  while (
+    draft.scenarioState?.phase === "pre_deploy_markers" &&
+    draft.scenarioState.preDeployMarkers &&
+    safety < 24
+  ) {
+    safety += 1;
+    const side = draft.scenarioState.preDeployMarkers.nextSide;
+    const pt = descriptor.findAutoPreDeployMarkerPlacement?.(
+      draft,
+      ruleset,
+      side
+    );
+    if (!pt) {
+      return {
+        ok: false,
+        reason: `Could not find a legal placement for ${draft.scenarioState.preDeployMarkers.markerKindLabel}.`,
+      };
+    }
+    const res = placePreDeployScenarioMarker(
+      draft,
+      ruleset,
+      descriptor,
+      side,
+      pt
+    );
+    if (!res.ok) return res;
+    placedMarkerIds.push(res.markerId);
+  }
+  return { ok: true, placedMarkerIds };
+}
+
+function autoQueueOverflowUnitsForSide(
+  draft: MatchState,
+  ruleset: RulesetConstants,
+  descriptor: ScenarioDescriptor,
+  side: Side
+): string[] {
+  const sc = draft.scenarioState;
+  const dep = sc?.deployment;
+  if (!sc || !dep?.initialCapBySide) return [];
+  if (!sc.reinforcementQueueBySide) {
+    sc.reinforcementQueueBySide = { south: [], north: [] };
+  }
+  const remCap = getRemainingInitialDeploymentCapacity(draft, side);
+  if (remCap === null) return [];
+
+  const unqueued = draft.rosters[side].profiles.filter(
+    (p) => !draft.units[p.id] && !isUnitQueuedAsReinforcement(draft, p.id)
+  );
+  if (unqueued.length === 0) return [];
+
+  const anyFits = unqueued.some(
+    (p) => getInitialDeploymentModelWeight(draft, ruleset, descriptor, p) <= remCap
+  );
+  if (anyFits) return [];
+
+  const newlyQueued: string[] = [];
+  for (const p of unqueued) {
+    sc.reinforcementQueueBySide[side].push(p.id);
+    newlyQueued.push(p.id);
+  }
+  return newlyQueued;
+}
+
+export function canSideManuallyQueueReinforcement(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  descriptor: ScenarioDescriptor,
+  side: Side,
+  unitId: string
+): { ok: true } | { ok: false; reason: string } {
+  const sc = state.scenarioState;
+  const dep = sc?.deployment;
+  if (!sc || sc.phase !== "deployment" || !dep?.initialCapBySide) {
+    return {
+      ok: false,
+      reason: "Initial deployment reinforcement queue is not active.",
+    };
+  }
+  const profile = state.rosters[side].profiles.find((p) => p.id === unitId);
+  if (!profile) {
+    return { ok: false, reason: "Unit does not belong to that Force." };
+  }
+  if (state.units[unitId]) {
+    return { ok: false, reason: "Unit is already deployed." };
+  }
+  if (isUnitQueuedAsReinforcement(state, unitId)) {
+    return { ok: false, reason: "Unit is already queued as a Reinforcement." };
+  }
+  const remCap = getRemainingInitialDeploymentCapacity(state, side) ?? 0;
+  const unqueuedWeight = state.rosters[side].profiles
+    .filter((p) => !state.units[p.id] && !isUnitQueuedAsReinforcement(state, p.id))
+    .reduce(
+      (sum, p) =>
+        sum + getInitialDeploymentModelWeight(state, ruleset, descriptor, p),
+      0
+    );
+  if (unqueuedWeight <= remCap) {
+    return {
+      ok: false,
+      reason:
+        "All remaining models fit inside your initial deployment cap — cannot hold models back.",
+    };
+  }
+  return { ok: true };
+}
+
+export function queueUnitToReinforcements(
+  draft: MatchState,
+  ruleset: RulesetConstants,
+  descriptor: ScenarioDescriptor,
+  side: Side,
+  unitId: string
+): { ok: true } | { ok: false; reason: string } {
+  const check = canSideManuallyQueueReinforcement(
+    draft,
+    ruleset,
+    descriptor,
+    side,
+    unitId
+  );
+  if (!check.ok) return check;
+  const sc = draft.scenarioState!;
+  if (!sc.reinforcementQueueBySide) {
+    sc.reinforcementQueueBySide = { south: [], north: [] };
+  }
+  sc.reinforcementQueueBySide[side].push(unitId);
+  autoQueueOverflowUnitsForSide(draft, ruleset, descriptor, side);
   advanceDeploymentPointerOrComplete(draft, ruleset, descriptor, null);
+  return { ok: true };
 }
 
 export function listUndeployedWaveUnitsForSide(
@@ -903,9 +1283,18 @@ export function listUndeployedWaveUnitsForSide(
   side: Side,
   wave: "standard" | "infiltrator"
 ): UnitProfile[] {
-  const undeployed = state.rosters[side].profiles.filter(
-    (p) => !state.units[p.id]
-  );
+  const remCap = getRemainingInitialDeploymentCapacity(state, side);
+  const undeployed = state.rosters[side].profiles.filter((p) => {
+    if (state.units[p.id]) return false;
+    if (isUnitQueuedAsReinforcement(state, p.id)) return false;
+    if (
+      remCap !== null &&
+      getInitialDeploymentModelWeight(state, ruleset, descriptor, p) > remCap
+    ) {
+      return false;
+    }
+    return true;
+  });
   if (undeployed.length === 0) return [];
 
   if (wave === "standard") {
@@ -963,14 +1352,20 @@ function advanceDeploymentPointerOrComplete(
       dep.lastStandardPlacerSide = justPlacedBySide;
     }
 
-    // If neither side has any undeployed non-Infiltrators remaining (0-standard edge case
-    // or all standard models deployed), transition immediately to the Infiltrator wave!
-    const hasAnyNonInfilLeft = (["south", "north"] as const).some((s) =>
-      draft.rosters[s].profiles.some((p) => {
-        if (draft.units[p.id]) return false;
-        const cls = descriptor.classifyDeploymentUnit(draft, ruleset, p);
-        return !cls.isInfiltrator && !cls.isCompanionSubUnit;
-      })
+    autoQueueOverflowUnitsForSide(draft, ruleset, descriptor, "south");
+    autoQueueOverflowUnitsForSide(draft, ruleset, descriptor, "north");
+
+    // If neither side has any undeployed non-Infiltrators remaining that fit within initial cap,
+    // transition immediately to the Infiltrator wave!
+    const hasAnyNonInfilLeft = (["south", "north"] as const).some(
+      (s) =>
+        listUndeployedWaveUnitsForSide(
+          draft,
+          ruleset,
+          descriptor,
+          s,
+          "standard"
+        ).length > 0
     );
 
     if (hasAnyNonInfilLeft) {
@@ -1016,6 +1411,9 @@ function advanceDeploymentPointerOrComplete(
   }
 
   if (dep.wave === "infiltrator") {
+    autoQueueOverflowUnitsForSide(draft, ruleset, descriptor, "south");
+    autoQueueOverflowUnitsForSide(draft, ruleset, descriptor, "north");
+
     const candidateNext = justPlacedBySide
       ? oppositeSide(justPlacedBySide)
       : dep.nextSide;
@@ -2115,25 +2513,34 @@ export interface DeployBenchUnitInput {
   deployableOverridePos?: Point2D;
 }
 
-export function deployUnitFromBench(
+export interface InstantiateDeployedUnitOptions {
+  x: number;
+  y: number;
+  z: number;
+  rot: number;
+  deployedViaSpecialInfiltrator?: boolean;
+  preferredAmmoBindings?: Record<string, string>;
+  useMartyrdomPills?: boolean;
+  manualShellShockDie?: number;
+  deployableOverridePos?: Point2D;
+}
+
+/**
+ * Shared unit-instantiation helper used by BOTH initial `"deployment"` (`deployUnitFromBench`)
+ * and Turn-start `"turn_start_reinforcements"` (`deployReinforcementUnit`) so first-time deployment
+ * effects (`BLESSED (X)`, `Cruel Helmet` `Down`, `Shell-shocked`, `Martyrdom Pills`, `AMMUNITION`
+ * bindings, `Shovel` `Dug In`, deployable terrain) apply identically to arriving reinforcements.
+ */
+export function instantiateDeployedUnitOnDraft(
   draft: MatchState,
   ruleset: RulesetConstants,
   descriptor: ScenarioDescriptor,
-  input: DeployBenchUnitInput
-): { ok: true; coDeployedUnitIds: string[] } | { ok: false; reason: string } {
-  const valid = validateDeploymentPlacement(draft, ruleset, descriptor, input);
-  if (!valid.ok) return valid;
-
-  const profile =
-    draft.rosters.south.profiles.find((p) => p.id === input.unitId) ??
-    draft.rosters.north.profiles.find((p) => p.id === input.unitId);
-  if (!profile || !draft.scenarioState?.deployment) {
-    return { ok: false, reason: "Unit or deployment state missing." };
-  }
-
+  profile: UnitProfile,
+  opts: InstantiateDeployedUnitOptions
+): void {
   const cls = descriptor.classifyDeploymentUnit(draft, ruleset, profile, {
-    preferredAmmoBindings: input.preferredAmmoBindings,
-    useMartyrdomPills: input.useMartyrdomPills,
+    preferredAmmoBindings: opts.preferredAmmoBindings,
+    useMartyrdomPills: opts.useMartyrdomPills,
   });
 
   const flags: string[] = [];
@@ -2143,9 +2550,9 @@ export function deployUnitFromBench(
       draft,
       ruleset,
       profile,
-      { x: roundCoord(input.x), y: roundCoord(input.y) },
-      valid.rot,
-      valid.z
+      { x: roundCoord(opts.x), y: roundCoord(opts.y) },
+      opts.rot,
+      opts.z
     )
   ) {
     flags.push("dug_in");
@@ -2163,10 +2570,10 @@ export function deployUnitFromBench(
         hashSeedInput(`${profile.id}_shellshock`)
     );
     const die =
-      typeof input.manualShellShockDie === "number" &&
-      input.manualShellShockDie >= 1 &&
-      input.manualShellShockDie <= 6
-        ? Math.round(input.manualShellShockDie)
+      typeof opts.manualShellShockDie === "number" &&
+      opts.manualShellShockDie >= 1 &&
+      opts.manualShellShockDie <= 6
+        ? Math.round(opts.manualShellShockDie)
         : rollD6WithRng(rng);
     if (die <= 2 && !flags.includes("shell_shocked")) {
       flags.push("shell_shocked");
@@ -2195,34 +2602,34 @@ export function deployUnitFromBench(
   }
 
   draft.units[profile.id] = {
-    x: roundCoord(input.x),
-    y: roundCoord(input.y),
-    z: valid.z,
-    rot: valid.rot,
+    x: roundCoord(opts.x),
+    y: roundCoord(opts.y),
+    z: opts.z,
+    rot: opts.rot,
     markers,
     flags,
     ...(Object.keys(cls.boundAmmunitionMap).length > 0
       ? { boundAmmunition: { ...cls.boundAmmunitionMap } }
       : {}),
   };
-  draft.scenarioState.deployment.placedOrderUnitIds.push(profile.id);
+
   descriptor.buildLifecycleHooks().onUnitDeployed?.({
     draft,
     ruleset,
     unitId: profile.id,
-    deployedViaSpecialInfiltrator: Boolean(valid.deployedViaSpecialInfiltrator),
+    deployedViaSpecialInfiltrator: Boolean(opts.deployedViaSpecialInfiltrator),
   });
 
   // Spawn deployable terrain Battlekit (Field Shrine / Altar of Torment) wholly in own DZ
   for (const spec of cls.spawnsDeployableTerrain) {
     const baseShape: BaseShape = { kind: "round", mm: spec.diameterMm };
     const spot =
-      input.deployableOverridePos ??
+      opts.deployableOverridePos ??
       findLegalNearbyDzSpotForDeployable(
         draft,
         ruleset,
         profile.side,
-        { x: roundCoord(input.x), y: roundCoord(input.y) },
+        { x: roundCoord(opts.x), y: roundCoord(opts.y) },
         baseShape
       );
     const floorZ = roundCoord(
@@ -2240,40 +2647,92 @@ export function deployUnitFromBench(
       partRole: "landmark",
     });
   }
+}
 
-  // Co-deploy paired Trench Companion (*Pack Mentality*)
+export function deployUnitFromBench(
+  draft: MatchState,
+  ruleset: RulesetConstants,
+  descriptor: ScenarioDescriptor,
+  input: DeployBenchUnitInput
+): { ok: true; coDeployedUnitIds: string[] } | { ok: false; reason: string } {
+  const valid = validateDeploymentPlacement(draft, ruleset, descriptor, input);
+  if (!valid.ok) return valid;
+
+  const profile =
+    draft.rosters.south.profiles.find((p) => p.id === input.unitId) ??
+    draft.rosters.north.profiles.find((p) => p.id === input.unitId);
+  if (!profile || !draft.scenarioState?.deployment) {
+    return { ok: false, reason: "Unit or deployment state missing." };
+  }
+
+  instantiateDeployedUnitOnDraft(draft, ruleset, descriptor, profile, {
+    x: input.x,
+    y: input.y,
+    z: valid.z,
+    rot: valid.rot,
+    deployedViaSpecialInfiltrator: Boolean(valid.deployedViaSpecialInfiltrator),
+    preferredAmmoBindings: input.preferredAmmoBindings,
+    useMartyrdomPills: input.useMartyrdomPills,
+    manualShellShockDie: input.manualShellShockDie,
+    deployableOverridePos: input.deployableOverridePos,
+  });
+
+  const dep = draft.scenarioState.deployment;
+  dep.placedOrderUnitIds.push(profile.id);
+  if (dep.initialCapBySide) {
+    if (!dep.usedWeightBySide) {
+      dep.usedWeightBySide = { south: 0, north: 0 };
+    }
+    dep.usedWeightBySide[profile.side] += getInitialDeploymentModelWeight(
+      draft,
+      ruleset,
+      descriptor,
+      profile
+    );
+  }
+
+  // Co-deploy paired Trench Companion (*Pack Mentality*) if it fits within any initial deployment cap
   const coDeployedUnitIds: string[] = [];
   const companion = descriptor.findPairedCompanionToCoDeploy?.(
     draft,
     ruleset,
     profile
   );
-  if (companion && !draft.units[companion.id]) {
-    const compSpot = findLegalNearbyDzSpotForDeployable(
+  if (
+    companion &&
+    !draft.units[companion.id] &&
+    !isUnitQueuedAsReinforcement(draft, companion.id)
+  ) {
+    const remCap = getRemainingInitialDeploymentCapacity(draft, profile.side);
+    const compWeight = getInitialDeploymentModelWeight(
       draft,
       ruleset,
-      profile.side,
-      { x: roundCoord(input.x), y: roundCoord(input.y) },
-      companion.base
+      descriptor,
+      companion
     );
-    const compFloorZ = roundCoord(
-      getTerrainFloorAtPoint(compSpot, draft.terrain, "impassable")
-    );
-    const compCls = descriptor.classifyDeploymentUnit(draft, ruleset, companion);
-    const compMarkers: Record<string, number> = {};
-    for (const [mk, mv] of Object.entries(compCls.initialMarkers)) {
-      if (mv > 0) compMarkers[mk] = mv;
+    if (remCap === null || compWeight <= remCap) {
+      const compSpot = findLegalNearbyDzSpotForDeployable(
+        draft,
+        ruleset,
+        profile.side,
+        { x: roundCoord(input.x), y: roundCoord(input.y) },
+        companion.base
+      );
+      const compFloorZ = roundCoord(
+        getTerrainFloorAtPoint(compSpot, draft.terrain, "impassable")
+      );
+      instantiateDeployedUnitOnDraft(draft, ruleset, descriptor, companion, {
+        x: compSpot.x,
+        y: compSpot.y,
+        z: compFloorZ,
+        rot: valid.rot,
+      });
+      dep.placedOrderUnitIds.push(companion.id);
+      if (dep.initialCapBySide && dep.usedWeightBySide) {
+        dep.usedWeightBySide[profile.side] += compWeight;
+      }
+      coDeployedUnitIds.push(companion.id);
     }
-    draft.units[companion.id] = {
-      x: roundCoord(compSpot.x),
-      y: roundCoord(compSpot.y),
-      z: compFloorZ,
-      rot: valid.rot,
-      markers: compMarkers,
-      flags: [],
-    };
-    draft.scenarioState.deployment.placedOrderUnitIds.push(companion.id);
-    coDeployedUnitIds.push(companion.id);
   }
 
   advanceDeploymentPointerOrComplete(draft, ruleset, descriptor, profile.side);
@@ -2638,6 +3097,714 @@ export function autoDeployRemainingUnits(
 }
 
 /* ============================================================================
+ * Turn-Start D3 Reinforcements (Rulebook pp. 81, 90)
+ * ========================================================================== */
+
+export const REINFORCEMENT_EDGE_CONTACT_TOLERANCE_INCHES = 0.25;
+export const REINFORCEMENT_MIN_ENEMY_GAP_INCHES = 8.0;
+
+export function collectDzOuterEdgeSegments(
+  state: MatchState,
+  side: Side
+): Array<{ p1: Point2D; p2: Point2D; edge: "south" | "north" | "west" | "east" }> {
+  const W = state.board.width;
+  const H = state.board.height;
+  const ownDz = state.deploymentZones.find((d) => d.side === side);
+  const minX = ownDz ? Math.min(...ownDz.points.map((p) => p.x)) : 0;
+  const maxX = ownDz ? Math.max(...ownDz.points.map((p) => p.x)) : W;
+  const minY = ownDz
+    ? Math.min(...ownDz.points.map((p) => p.y))
+    : side === "south"
+    ? 0
+    : H - 6;
+  const maxY = ownDz
+    ? Math.max(...ownDz.points.map((p) => p.y))
+    : side === "south"
+    ? 6
+    : H;
+
+  const segs: Array<{
+    p1: Point2D;
+    p2: Point2D;
+    edge: "south" | "north" | "west" | "east";
+  }> = [];
+
+  if (minY <= 0.05) {
+    segs.push({
+      p1: { x: Math.max(0, minX), y: 0 },
+      p2: { x: Math.min(W, maxX), y: 0 },
+      edge: "south",
+    });
+  }
+  if (maxY >= H - 0.05) {
+    segs.push({
+      p1: { x: Math.max(0, minX), y: H },
+      p2: { x: Math.min(W, maxX), y: H },
+      edge: "north",
+    });
+  }
+  if (minX <= 0.05) {
+    segs.push({
+      p1: { x: 0, y: Math.max(0, minY) },
+      p2: { x: 0, y: Math.min(H, maxY) },
+      edge: "west",
+    });
+  }
+  if (maxX >= W - 0.05) {
+    segs.push({
+      p1: { x: W, y: Math.max(0, minY) },
+      p2: { x: W, y: Math.min(H, maxY) },
+      edge: "east",
+    });
+  }
+  return segs;
+}
+
+/**
+ * Clamps a candidate reinforcement coordinate flush against the nearest outer
+ * battlefield edge belonging to `profile.side`'s Deployment Zone.
+ */
+export function clampPointToReinforcementEdge(
+  state: MatchState,
+  profile: UnitProfile,
+  candidate: Point2D,
+  rotOverride?: number
+): Point2D {
+  const rot = normalizeDegrees(
+    rotOverride ?? (profile.side === "south" ? 0 : 180)
+  );
+  const supX = baseSupportRadiusInWorldDir(rot, profile.base, { x: 1, y: 0 });
+  const supY = baseSupportRadiusInWorldDir(rot, profile.base, { x: 0, y: 1 });
+  const W = state.board.width;
+  const H = state.board.height;
+  const ownDz = state.deploymentZones.find((d) => d.side === profile.side);
+  const dzMinX = ownDz ? Math.min(...ownDz.points.map((p) => p.x)) : 0;
+  const dzMaxX = ownDz ? Math.max(...ownDz.points.map((p) => p.x)) : W;
+  const dzMinY = ownDz
+    ? Math.min(...ownDz.points.map((p) => p.y))
+    : profile.side === "south"
+    ? 0
+    : H - 6;
+  const dzMaxY = ownDz
+    ? Math.max(...ownDz.points.map((p) => p.y))
+    : profile.side === "south"
+    ? 6
+    : H;
+
+  const minLegalX = Math.ceil((Math.max(0, dzMinX) + supX) * 1000) / 1000;
+  const maxLegalX = Math.floor((Math.min(W, dzMaxX) - supX) * 1000) / 1000;
+  const minLegalY = Math.ceil((Math.max(0, dzMinY) + supY) * 1000) / 1000;
+  const maxLegalY = Math.floor((Math.min(H, dzMaxY) - supY) * 1000) / 1000;
+
+  const cx =
+    minLegalX <= maxLegalX
+      ? Math.max(minLegalX, Math.min(maxLegalX, candidate.x))
+      : roundCoord((dzMinX + dzMaxX) * 0.5);
+  const cy =
+    minLegalY <= maxLegalY
+      ? Math.max(minLegalY, Math.min(maxLegalY, candidate.y))
+      : roundCoord((dzMinY + dzMaxY) * 0.5);
+
+  const projections: Point2D[] = [];
+  for (const seg of collectDzOuterEdgeSegments(state, profile.side)) {
+    if (seg.edge === "south") projections.push({ x: roundCoord(cx), y: roundCoord(minLegalY) });
+    else if (seg.edge === "north") projections.push({ x: roundCoord(cx), y: roundCoord(maxLegalY) });
+    else if (seg.edge === "west") projections.push({ x: roundCoord(minLegalX), y: roundCoord(cy) });
+    else if (seg.edge === "east") projections.push({ x: roundCoord(maxLegalX), y: roundCoord(cy) });
+  }
+  if (projections.length === 0) return { x: roundCoord(cx), y: roundCoord(cy) };
+
+  let best = projections[0];
+  let bestDist = Math.hypot(best.x - candidate.x, best.y - candidate.y);
+  for (let i = 1; i < projections.length; i++) {
+    const d = Math.hypot(
+      projections[i].x - candidate.x,
+      projections[i].y - candidate.y
+    );
+    if (d < bestDist) {
+      bestDist = d;
+      best = projections[i];
+    }
+  }
+  return best;
+}
+
+export interface ValidateReinforcementPlacementInput {
+  unitId: string;
+  x: number;
+  y: number;
+  z?: number;
+  rot?: number;
+  ignoreTurnOrder?: boolean;
+  clampFlushToEdge?: boolean;
+}
+
+export function validateReinforcementPlacement(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  descriptor: ScenarioDescriptor,
+  input: ValidateReinforcementPlacementInput
+):
+  | { ok: true; x: number; y: number; z: number; rot: number }
+  | { ok: false; reason: string } {
+  const sc = state.scenarioState;
+  const tsr = sc?.turnStartReinforcements;
+  if (!sc || sc.phase !== "turn_start_reinforcements" || !tsr) {
+    return {
+      ok: false,
+      reason: "Match is not in the Turn-Start Reinforcements phase.",
+    };
+  }
+
+  const profile =
+    state.rosters.south.profiles.find((p) => p.id === input.unitId) ??
+    state.rosters.north.profiles.find((p) => p.id === input.unitId);
+  if (!profile) {
+    return { ok: false, reason: "Unit is not in either Force roster." };
+  }
+  if (state.units[profile.id]) {
+    return { ok: false, reason: "Unit is already deployed on the battlefield." };
+  }
+  const queued = getQueuedReinforcementIdsForSide(state, profile.side);
+  if (!queued.includes(profile.id)) {
+    return {
+      ok: false,
+      reason: "Unit is not in the Reinforcements queue.",
+    };
+  }
+  if (!input.ignoreTurnOrder) {
+    if (tsr.nextSide !== profile.side) {
+      return {
+        ok: false,
+        reason: `It is ${state.rosters[tsr.nextSide].name}'s turn to deploy a Reinforcement.`,
+      };
+    }
+    if (tsr.deployedThisTurn[profile.side] >= tsr.waveLimit) {
+      return {
+        ok: false,
+        reason: `${state.rosters[profile.side].name} has already deployed the Turn ${state.turn} Reinforcement limit (${tsr.waveLimit}).`,
+      };
+    }
+  }
+
+  const rot = normalizeDegrees(
+    input.rot ?? (profile.side === "south" ? 0 : 180)
+  );
+  const rawCenter: Point2D = { x: roundCoord(input.x), y: roundCoord(input.y) };
+  const supX = baseSupportRadiusInWorldDir(rot, profile.base, { x: 1, y: 0 });
+  const supY = baseSupportRadiusInWorldDir(rot, profile.base, { x: 0, y: 1 });
+  const W = state.board.width;
+  const H = state.board.height;
+
+  // Check outer DZ battlefield edge contact within 0.25" tolerance BEFORE optional flush clamp
+  const ownDz = state.deploymentZones.find((d) => d.side === profile.side);
+  const edgeSegs = collectDzOuterEdgeSegments(state, profile.side);
+  let touchesOuterDzEdge = false;
+  for (const seg of edgeSegs) {
+    if (
+      seg.edge === "south" &&
+      rawCenter.y - supY <= REINFORCEMENT_EDGE_CONTACT_TOLERANCE_INCHES + 1e-6 &&
+      rawCenter.x >= seg.p1.x - 1e-3 &&
+      rawCenter.x <= seg.p2.x + 1e-3
+    ) {
+      touchesOuterDzEdge = true;
+      break;
+    }
+    if (
+      seg.edge === "north" &&
+      H - (rawCenter.y + supY) <=
+        REINFORCEMENT_EDGE_CONTACT_TOLERANCE_INCHES + 1e-6 &&
+      rawCenter.x >= seg.p1.x - 1e-3 &&
+      rawCenter.x <= seg.p2.x + 1e-3
+    ) {
+      touchesOuterDzEdge = true;
+      break;
+    }
+    if (
+      seg.edge === "west" &&
+      rawCenter.x - supX <= REINFORCEMENT_EDGE_CONTACT_TOLERANCE_INCHES + 1e-6 &&
+      rawCenter.y >= seg.p1.y - 1e-3 &&
+      rawCenter.y <= seg.p2.y + 1e-3
+    ) {
+      touchesOuterDzEdge = true;
+      break;
+    }
+    if (
+      seg.edge === "east" &&
+      W - (rawCenter.x + supX) <=
+        REINFORCEMENT_EDGE_CONTACT_TOLERANCE_INCHES + 1e-6 &&
+      rawCenter.y >= seg.p1.y - 1e-3 &&
+      rawCenter.y <= seg.p2.y + 1e-3
+    ) {
+      touchesOuterDzEdge = true;
+      break;
+    }
+  }
+  if (!touchesOuterDzEdge && !input.clampFlushToEdge) {
+    return {
+      ok: false,
+      reason:
+        "Reinforcement must be deployed touching an outer battlefield edge of your Deployment Zone.",
+    };
+  }
+
+  const center =
+    input.clampFlushToEdge !== false
+      ? clampPointToReinforcementEdge(state, profile, rawCenter, rot)
+      : rawCenter;
+
+  if (
+    center.x < supX - 1e-3 ||
+    center.x > W - supX + 1e-3 ||
+    center.y < supY - 1e-3 ||
+    center.y > H - supY + 1e-3
+  ) {
+    return { ok: false, reason: "Base extends outside the battlefield edge." };
+  }
+
+  const footprint = { center, rot, base: profile.base };
+  if (ownDz && !isBaseWhollyWithinZone(footprint, ownDz, state.board)) {
+    return {
+      ok: false,
+      reason: `Reinforcement must be wholly within ${ownDz.label}.`,
+    };
+  }
+
+  const impassableTag = ruleset.movement.impassableTag || "impassable";
+  const trenchTag = ruleset.movement.trenchTag || "trench";
+  const z =
+    typeof input.z === "number" && Number.isFinite(input.z)
+      ? roundCoord(input.z)
+      : roundCoord(getTerrainFloorAtPoint(center, state.terrain, impassableTag));
+
+  const infTags = new Set(ruleset.los?.infiniteHeightTags ?? ["smoke"]);
+  const freeStep = ruleset.movement.freeStepUpMaxInches ?? 1.0;
+  const slopeTags = ruleset.movement.slopeTags ?? ["slope", "ramp"];
+  for (const piece of state.terrain) {
+    if (piece.points.length < 3) continue;
+    if (piece.tags.some((t) => infTags.has(t))) continue;
+    if (
+      piece.undersideZ !== undefined &&
+      z + profile.silhouetteHeight <= piece.undersideZ + 1e-4
+    ) {
+      continue;
+    }
+    const isImpassable =
+      piece.tags.includes(impassableTag) &&
+      doesImpassableOrBarrierBlockAtZ(
+        piece,
+        z,
+        profile.silhouetteHeight,
+        impassableTag
+      );
+    const isBarrier =
+      isNonStandableBarrierPiece(piece) &&
+      doesPieceSolidMassOverlapUnitZ(piece, z, profile.silhouetteHeight);
+    const isSheerElevatedWall =
+      piece.floorZ > z + freeStep + 1e-4 &&
+      !piece.tags.some((t) => slopeTags.includes(t)) &&
+      !piece.tags.includes("ladder");
+    if (!isImpassable && !isBarrier && !isSheerElevatedWall) continue;
+    if (
+      pointInPolygon(center, piece.points) ||
+      areBaseAndPolygonOverlapping2D(footprint, piece.points, 1e-3)
+    ) {
+      return {
+        ok: false,
+        reason: `Cannot deploy Reinforcement inside impassable/solid terrain (${piece.label}).`,
+      };
+    }
+  }
+
+  if (!isFootprintCleanAgainstSunkenTrenches(footprint, z, state.terrain, trenchTag)) {
+    return {
+      ok: false,
+      reason: "Reinforcement base straddles a sunken trench wall.",
+    };
+  }
+
+  // Non-overlap with deployed models + > 8.0" from all deployed non-OoA enemy models
+  const cls = descriptor.classifyDeploymentUnit(state, ruleset, profile);
+  const oppSide = oppositeSide(profile.side);
+  for (const sideKey of ["south", "north"] as const) {
+    for (const other of state.rosters[sideKey].profiles) {
+      if (other.id === profile.id) continue;
+      const ou = state.units[other.id];
+      if (!ou || isUnitNonBlocking(ou, ruleset.statusFlags)) continue;
+      if (
+        Math.abs(z - ou.z) < 2.0 &&
+        areBasesOverlapping2D(footprint, {
+          center: { x: ou.x, y: ou.y },
+          rot: ou.rot,
+          base: other.base,
+        })
+      ) {
+        return {
+          ok: false,
+          reason: `Overlaps deployed model [${other.code}].`,
+        };
+      }
+      if (sideKey === oppSide) {
+        const gap2D = measureBaseEdgeGap2D(footprint, {
+          center: { x: ou.x, y: ou.y },
+          rot: ou.rot,
+          base: other.base,
+        }).gap2D;
+        const gap3D = measureBaseEdgeGap3D(gap2D, z, ou.z);
+        if (!(gap3D > REINFORCEMENT_MIN_ENEMY_GAP_INCHES - 1e-6)) {
+          return {
+            ok: false,
+            reason: `Reinforcement must be >8.0" from enemy [${other.code}] (${gap3D.toFixed(1)}").`,
+          };
+        }
+      } else {
+        const otherCls = descriptor.classifyDeploymentUnit(state, ruleset, other);
+        if (cls.isParanoid || otherCls.isParanoid) {
+          const gap2D = measureBaseEdgeGap2D(footprint, {
+            center: { x: ou.x, y: ou.y },
+            rot: ou.rot,
+            base: other.base,
+          }).gap2D;
+          const gap3D = measureBaseEdgeGap3D(gap2D, z, ou.z);
+          if (gap3D <= 8.0 + 1e-4) {
+            return {
+              ok: false,
+              reason: `Paranoid: Cannot deploy within 8.0" of friendly [${other.code}] (${gap3D.toFixed(1)}").`,
+            };
+          }
+        }
+      }
+    }
+  }
+
+  return { ok: true, x: center.x, y: center.y, z, rot };
+}
+
+export function findLegalReinforcementSpot(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  descriptor: ScenarioDescriptor,
+  profile: UnitProfile,
+  opts?: { preferNearPoint?: Point2D | null }
+): { x: number; y: number; z: number; rot: number } | null {
+  const defaultRot = profile.side === "south" ? 0 : 180;
+  const rotTries =
+    profile.base.kind === "round"
+      ? [defaultRot]
+      : [defaultRot, normalizeDegrees(defaultRot + 90)];
+  const edgeSegs = collectDzOuterEdgeSegments(state, profile.side);
+  const dangerousTag = ruleset.movement.dangerousTag ?? "dangerous";
+
+  for (const step of [0.6, 0.25]) {
+    for (const avoidDangerous of [true, false]) {
+      let best: {
+        x: number;
+        y: number;
+        z: number;
+        rot: number;
+        score: number;
+      } | null = null;
+      for (const tryRot of rotTries) {
+        for (const seg of edgeSegs) {
+          const segLen = Math.hypot(
+            seg.p2.x - seg.p1.x,
+            seg.p2.y - seg.p1.y
+          );
+          const steps = Math.max(2, Math.ceil(segLen / step));
+          for (let i = 0; i <= steps; i++) {
+            const t = i / steps;
+            const rawPt: Point2D = {
+              x: seg.p1.x + (seg.p2.x - seg.p1.x) * t,
+              y: seg.p1.y + (seg.p2.y - seg.p1.y) * t,
+            };
+            const clamped = clampPointToReinforcementEdge(
+              state,
+              profile,
+              rawPt,
+              tryRot
+            );
+            const res = validateReinforcementPlacement(
+              state,
+              ruleset,
+              descriptor,
+              {
+                unitId: profile.id,
+                x: clamped.x,
+                y: clamped.y,
+                rot: tryRot,
+                ignoreTurnOrder: true,
+                clampFlushToEdge: true,
+              }
+            );
+            if (!res.ok) continue;
+            if (
+              avoidDangerous &&
+              doesFootprintTouchDangerousTerrain(
+                { center: { x: res.x, y: res.y }, rot: res.rot, base: profile.base },
+                state.terrain,
+                dangerousTag
+              )
+            ) {
+              continue;
+            }
+            let score = 0;
+            if (opts?.preferNearPoint) {
+              score -= Math.hypot(
+                res.x - opts.preferNearPoint.x,
+                res.y - opts.preferNearPoint.y
+              );
+            } else {
+              // Favor central rear edge slightly
+              score -= Math.abs(res.x - state.board.width * 0.5) * 0.05;
+            }
+            if (seg.edge === "west" || seg.edge === "east") {
+              score += 0.35; // Slight bonus for forward flank entry when clear
+            }
+            if (!best || score > best.score + 1e-4) {
+              best = { x: res.x, y: res.y, z: res.z, rot: res.rot, score };
+            }
+          }
+        }
+      }
+      if (best) return { x: best.x, y: best.y, z: best.z, rot: best.rot };
+    }
+  }
+  return null;
+}
+
+export function listPlaceableReinforcementUnitsForSide(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  descriptor: ScenarioDescriptor,
+  side: Side
+): UnitProfile[] {
+  const tsr = state.scenarioState?.turnStartReinforcements;
+  if (!tsr || tsr.deployedThisTurn[side] >= tsr.waveLimit) return [];
+  const queuedIds = getQueuedReinforcementIdsForSide(state, side);
+  const out: UnitProfile[] = [];
+  for (const uid of queuedIds) {
+    const prof = state.rosters[side].profiles.find((p) => p.id === uid);
+    if (!prof) continue;
+    if (findLegalReinforcementSpot(state, ruleset, descriptor, prof)) {
+      out.push(prof);
+    }
+  }
+  return out;
+}
+
+function advanceTurnReinforcementsPointerOrFinish(
+  draft: MatchState,
+  ruleset: RulesetConstants,
+  descriptor: ScenarioDescriptor,
+  justPlacedBySide: Side | null
+): void {
+  const sc = draft.scenarioState;
+  const tsr = sc?.turnStartReinforcements;
+  if (!sc || !tsr) return;
+
+  const candidateFirst: Side = justPlacedBySide
+    ? oppositeSide(justPlacedBySide)
+    : tsr.nextSide;
+  const candidateSecond: Side = oppositeSide(candidateFirst);
+
+  for (const cand of [candidateFirst, candidateSecond]) {
+    if (tsr.skippedSides[cand]) continue;
+    if (tsr.deployedThisTurn[cand] >= tsr.waveLimit) {
+      tsr.skippedSides[cand] = true;
+      continue;
+    }
+    const placeable = listPlaceableReinforcementUnitsForSide(
+      draft,
+      ruleset,
+      descriptor,
+      cand
+    );
+    if (placeable.length > 0) {
+      tsr.nextSide = cand;
+      draft.activeSide = cand;
+      return;
+    }
+    tsr.skippedSides[cand] = true;
+  }
+
+  // Wave complete (both sides reached waveLimit, emptied queue, or had 0 legal >8" edge spots)
+  sc.turnStartReinforcements = null;
+  if (
+    checkImmediateTableWipe(draft, ruleset, descriptor, {
+      afterReinforcementsResolved: true,
+    })
+  ) {
+    return;
+  }
+  sc.phase = "initiative";
+  draft.activeSide = sc.initiative?.winnerSide ?? "south";
+}
+
+export function beginTurnStartReinforcementsPhase(
+  draft: MatchState,
+  ruleset: RulesetConstants,
+  descriptor: ScenarioDescriptor,
+  opts?: { manualRollOff?: { south: number; north: number }; manualD3?: number }
+): void {
+  const sc = draft.scenarioState;
+  if (!sc || !hasAnyQueuedReinforcements(draft)) return;
+
+  const rng = nextDeterministicMatchRng(draft, `reinf_t${draft.turn}`);
+  let sRoll = opts?.manualRollOff?.south ?? rollD6WithRng(rng);
+  let nRoll = opts?.manualRollOff?.north ?? rollD6WithRng(rng);
+  while (sRoll === nRoll && !opts?.manualRollOff) {
+    sRoll = rollD6WithRng(rng);
+    nRoll = rollD6WithRng(rng);
+  }
+  const winnerSide: Side = sRoll >= nRoll ? "south" : "north";
+  const rawD6ForD3 =
+    typeof opts?.manualD3 === "number" && opts.manualD3 >= 1 && opts.manualD3 <= 3
+      ? opts.manualD3 * 2
+      : rollD6WithRng(rng);
+  const waveLimit =
+    typeof opts?.manualD3 === "number" && opts.manualD3 >= 1 && opts.manualD3 <= 3
+      ? Math.round(opts.manualD3)
+      : Math.ceil(rawD6ForD3 / 2);
+
+  const rollLogEntry: RollLogEntry = {
+    id: makeDeterministicId("roll_reinf", draft.turn, draft.rollLog.length + 1),
+    timestamp: Date.now(),
+    turn: draft.turn,
+    mode: "action",
+    actorLabel: `Turn ${draft.turn} Reinforcements Roll-Off (S:${sRoll} vs N:${nRoll} → ${draft.rosters[winnerSide].name} wins, D3 = ${waveLimit})`,
+    diceMod: 0,
+    armourMod: 0,
+    flatMod: 0,
+    allDice: [
+      { value: sRoll, kept: winnerSide === "south" },
+      { value: nRoll, kept: winnerSide === "north" },
+      { value: rawD6ForD3, kept: true },
+    ],
+    keptSum: waveLimit,
+    total: waveLimit,
+    outcome: "SUCCESS",
+    outcomeLabel: `${waveLimit} Model${waveLimit === 1 ? "" : "s"}/Side`,
+  };
+  draft.rollLog = [rollLogEntry, ...draft.rollLog].slice(0, 30);
+
+  sc.phase = "turn_start_reinforcements";
+  sc.turnStartReinforcements = {
+    turn: draft.turn,
+    rollOff: { south: sRoll, north: nRoll },
+    winnerSide,
+    waveLimit,
+    nextSide: winnerSide,
+    deployedThisTurn: { south: 0, north: 0 },
+    skippedSides: { south: false, north: false },
+  };
+  draft.activeSide = winnerSide;
+
+  advanceTurnReinforcementsPointerOrFinish(draft, ruleset, descriptor, null);
+}
+
+export interface DeployReinforcementUnitInput {
+  unitId: string;
+  x: number;
+  y: number;
+  z?: number;
+  rot?: number;
+  preferredAmmoBindings?: Record<string, string>;
+  useMartyrdomPills?: boolean;
+  manualShellShockDie?: number;
+}
+
+export function deployReinforcementUnit(
+  draft: MatchState,
+  ruleset: RulesetConstants,
+  descriptor: ScenarioDescriptor,
+  input: DeployReinforcementUnitInput
+): { ok: true; x: number; y: number; z: number } | { ok: false; reason: string } {
+  const valid = validateReinforcementPlacement(draft, ruleset, descriptor, {
+    ...input,
+    clampFlushToEdge: true,
+  });
+  if (!valid.ok) return valid;
+
+  const profile =
+    draft.rosters.south.profiles.find((p) => p.id === input.unitId) ??
+    draft.rosters.north.profiles.find((p) => p.id === input.unitId);
+  const sc = draft.scenarioState;
+  const tsr = sc?.turnStartReinforcements;
+  if (!profile || !sc || !tsr) {
+    return { ok: false, reason: "Reinforcement state or unit profile missing." };
+  }
+
+  instantiateDeployedUnitOnDraft(draft, ruleset, descriptor, profile, {
+    x: valid.x,
+    y: valid.y,
+    z: valid.z,
+    rot: valid.rot,
+    deployedViaSpecialInfiltrator: false,
+    preferredAmmoBindings: input.preferredAmmoBindings,
+    useMartyrdomPills: input.useMartyrdomPills,
+    manualShellShockDie: input.manualShellShockDie,
+  });
+
+  if (sc.reinforcementQueueBySide) {
+    sc.reinforcementQueueBySide[profile.side] = sc.reinforcementQueueBySide[
+      profile.side
+    ].filter((id) => id !== profile.id);
+  }
+  tsr.deployedThisTurn[profile.side] += 1;
+
+  advanceTurnReinforcementsPointerOrFinish(
+    draft,
+    ruleset,
+    descriptor,
+    profile.side
+  );
+  return { ok: true, x: valid.x, y: valid.y, z: valid.z };
+}
+
+export function autoDeployTurnReinforcements(
+  draft: MatchState,
+  ruleset: RulesetConstants,
+  descriptor: ScenarioDescriptor
+): string[] {
+  const placed: string[] = [];
+  let safety = 0;
+  while (
+    draft.scenarioState?.phase === "turn_start_reinforcements" &&
+    draft.scenarioState.turnStartReinforcements &&
+    safety < 24
+  ) {
+    safety += 1;
+    const side = draft.scenarioState.turnStartReinforcements.nextSide;
+    const placeable = listPlaceableReinforcementUnitsForSide(
+      draft,
+      ruleset,
+      descriptor,
+      side
+    );
+    if (placeable.length === 0) {
+      advanceTurnReinforcementsPointerOrFinish(draft, ruleset, descriptor, side);
+      continue;
+    }
+    const unit = placeable[0];
+    const spot = findLegalReinforcementSpot(draft, ruleset, descriptor, unit);
+    if (!spot) {
+      advanceTurnReinforcementsPointerOrFinish(draft, ruleset, descriptor, side);
+      continue;
+    }
+    const res = deployReinforcementUnit(draft, ruleset, descriptor, {
+      unitId: unit.id,
+      x: spot.x,
+      y: spot.y,
+      z: spot.z,
+      rot: spot.rot,
+    });
+    if (!res.ok) break;
+    placed.push(unit.id);
+  }
+  return placed;
+}
+
+/* ============================================================================
  * Initiative Phase, Morphean Mind & Start-of-Turn Tasks
  * ========================================================================== */
 
@@ -2650,7 +3817,13 @@ export function beginTurnInitiativePhase(
   const sc = draft.scenarioState;
   if (!sc) return;
 
-  if (checkImmediateTableWipe(draft, ruleset)) return;
+  if (
+    checkImmediateTableWipe(draft, ruleset, descriptor, {
+      beforeTurnReinforcements: true,
+    })
+  ) {
+    return;
+  }
 
   const southInit = descriptor.countStandingForInitiative(
     draft,
@@ -2685,7 +3858,8 @@ export function beginTurnInitiativePhase(
   }
 
   const oppHasModels =
-    countOnTableAliveUnitModels(draft, ruleset, oppositeSide(rawWinner)) > 0;
+    countOnTableAliveUnitModels(draft, ruleset, oppositeSide(rawWinner)) > 0 ||
+    getQueuedReinforcementIdsForSide(draft, oppositeSide(rawWinner)).length > 0;
   const morpheanAvailable =
     oppHasModels &&
     descriptor.canSideUseMorpheanMind(draft, ruleset, rawWinner);
@@ -2710,6 +3884,10 @@ export function beginTurnInitiativePhase(
     firstActivationSide: null,
   };
   draft.activeSide = rawWinner;
+
+  if (hasAnyQueuedReinforcements(draft)) {
+    beginTurnStartReinforcementsPhase(draft, ruleset, descriptor);
+  }
 }
 
 /**
@@ -2860,7 +4038,7 @@ export function beginMoralePhase(
   if (!sc) return;
 
   draft.activeActivation = null;
-  if (checkImmediateTableWipe(draft, ruleset)) return;
+  if (checkImmediateTableWipe(draft, ruleset, descriptor)) return;
 
   const moraleDisabled = descriptor.moraleEnabled === false;
   const sMorale = moraleDisabled
@@ -2977,7 +4155,8 @@ export function resolveSideMoraleCheck(
     sideSt.fled = true;
     sideSt.moraleCheckedTurn = draft.turn;
     mp.checkedSides[side] = true;
-    syncDeedsVp(draft, ruleset);
+    descriptor.onEarlyGameOver?.(draft, ruleset);
+    syncDeedsVp(draft, ruleset, descriptor);
     sc.phase = "game_over";
     sc.winner = {
       side: otherSide,
@@ -3013,7 +4192,8 @@ export function resolveSideMoraleCheck(
     sideSt.fled = true;
     sideSt.moraleCheckedTurn = draft.turn;
     mp.checkedSides[side] = true;
-    syncDeedsVp(draft, ruleset);
+    descriptor.onEarlyGameOver?.(draft, ruleset);
+    syncDeedsVp(draft, ruleset, descriptor);
     sc.phase = "game_over";
     sc.winner = {
       side: otherSide,
@@ -3116,7 +4296,8 @@ export function resolveSideMoraleCheck(
   // Failed Morale Check
   if (wasShaken) {
     sideSt.fled = true;
-    syncDeedsVp(draft, ruleset);
+    descriptor.onEarlyGameOver?.(draft, ruleset);
+    syncDeedsVp(draft, ruleset, descriptor);
     sc.phase = "game_over";
     sc.winner = {
       side: otherSide,
@@ -3289,6 +4470,7 @@ export function scoreTurnObjectivesAndAdvance(
   }
 
   // Advance to next Turn
+  descriptor.onTurnEnded?.(draft, ruleset, draft.turn);
   draft.turn += 1;
   draft.activeActivation = null;
   for (const u of Object.values(draft.units)) {
@@ -3481,6 +4663,82 @@ export function buildScenarioCanvasOverlaySpec(
     }
   }
 
+  let preDeployMarkerGhost: ScenarioCanvasOverlaySpec["preDeployMarkerGhost"] =
+    null;
+  if (
+    sc.phase === "pre_deploy_markers" &&
+    pickMode?.kind === "place_scenario_marker" &&
+    cursorWorld
+  ) {
+    const cleanPt = { x: roundCoord(cursorWorld.x), y: roundCoord(cursorWorld.y) };
+    const valid = descriptor.validatePreDeployMarkerPlacement?.(
+      state,
+      ruleset,
+      pickMode.side,
+      cleanPt
+    ) ?? { ok: true as const, z: 0 };
+    preDeployMarkerGhost = {
+      center: cleanPt,
+      z: valid.ok ? valid.z : 0,
+      radiusInches: pickMode.radiusInches,
+      label: pickMode.label,
+      valid: valid.ok,
+      reason: valid.ok ? null : valid.reason,
+    };
+  }
+
+  const reinforcementEdgeBands: NonNullable<
+    ScenarioCanvasOverlaySpec["reinforcementEdgeBands"]
+  > = [];
+  if (sc.phase === "turn_start_reinforcements" && sc.turnStartReinforcements) {
+    const side = sc.turnStartReinforcements.nextSide;
+    const segs = collectDzOuterEdgeSegments(state, side);
+    if (segs.length > 0) {
+      reinforcementEdgeBands.push({
+        side,
+        segments: segs.map((s) => ({ p1: s.p1, p2: s.p2 })),
+      });
+    }
+    if (pickMode?.kind === "deploy_reinforcement" && cursorWorld) {
+      const profile = findProfile(pickMode.unitId);
+      if (profile) {
+        const rot = profile.side === "south" ? 0 : 180;
+        const clamped = clampPointToReinforcementEdge(
+          state,
+          profile,
+          cursorWorld,
+          rot
+        );
+        const check = validateReinforcementPlacement(
+          state,
+          ruleset,
+          descriptor,
+          {
+            unitId: profile.id,
+            x: clamped.x,
+            y: clamped.y,
+            rot,
+            clampFlushToEdge: true,
+          }
+        );
+        deployGhost = {
+          unitId: profile.id,
+          center: check.ok ? { x: check.x, y: check.y } : clamped,
+          z: check.ok ? check.z : 0,
+          rot,
+          base: profile.base,
+          side: profile.side,
+          code: profile.code,
+          valid: check.ok,
+          reason: check.ok ? null : check.reason,
+          statusPillText: check.ok
+            ? `✓ Reinforce [${profile.code}] (Edge, >8")`
+            : `✗ ${check.reason}`,
+        };
+      }
+    }
+  }
+
   const evaluatedObjs = descriptor.evaluateObjectives(state, ruleset);
   const objectives: ScenarioCanvasOverlaySpec["objectives"] = evaluatedObjs.map(
     (obj) => ({
@@ -3502,6 +4760,8 @@ export function buildScenarioCanvasOverlaySpec(
   return {
     guideLines,
     deployGhost,
+    preDeployMarkerGhost,
+    reinforcementEdgeBands,
     objectives,
   };
 }

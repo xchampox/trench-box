@@ -9,6 +9,8 @@ import type { ScenarioMapLayout } from "../mapGen";
 export type RegisteredScenarioId =
   | "claim_no_mans_land"
   | "hunt_for_heroes"
+  | "relic_hunt"
+  | "supply_raid"
   | "from_below"
   | "fields_of_glory"
   | "the_high_ground"
@@ -79,6 +81,53 @@ export interface FromBelowRuntimeData {
   nextDropSeq?: number;
 }
 
+export interface RelicHuntMarkerRecord {
+  id: string;
+  number: 1 | 2 | 3 | 4 | 5 | 6;
+  label: string;
+  x: number;
+  y: number;
+  z: number;
+  radiusInches: number;
+  removeAfterTurn: 1 | 2 | null;
+  active: boolean;
+  claimedBySide: "south" | "north" | null;
+  claimedByUnitId: string | null;
+}
+
+export interface RelicHuntRuntimeData {
+  reliquaries: RelicHuntMarkerRecord[];
+  turnClaimVpAwarded: { south: number; north: number };
+  claimedReliquaryIdsByUnitId: Record<string, string[]>;
+  implacableStreakByUnitId: Record<
+    string,
+    { streak: number; lastTurn: number }
+  >;
+}
+
+export interface SupplyCacheRecord {
+  id: string;
+  number: number;
+  label: string;
+  x: number;
+  y: number;
+  z: number;
+  radiusInches: number;
+  placedBySide: "south" | "north";
+  intact: boolean;
+  destroyedByUnitId?: string | null;
+  destroyedTurn?: number | null;
+}
+
+export interface SupplyRaidRuntimeData {
+  attackerSide: "south" | "north";
+  defenderSide: "south" | "north";
+  rolesWereTied: boolean;
+  attackerCapRollD3?: number;
+  caches: SupplyCacheRecord[];
+  destroyedCacheIdsByUnitId: Record<string, string[]>;
+}
+
 export interface ScenarioCustomRuntimeData {
   /** Unit IDs deployed via Stage-2 `special_board_wide` Infiltrator rules (disqualifies Scenario II `Linebreaker`). */
   deployedViaSpecialInfiltratorIds?: string[];
@@ -105,6 +154,10 @@ export interface ScenarioCustomRuntimeData {
   endOfGameSummaryLines?: string[];
   /** Scenario VIII (From Below) Ichor Pit / Sample / Deed tracking state. */
   fromBelow?: FromBelowRuntimeData;
+  /** Scenario III (Relic Hunt) Reliquary / Claim / Deed tracking state. */
+  relicHunt?: RelicHuntRuntimeData;
+  /** Scenario VII (Supply Raid) Attacker/Defender / Supply Cache / Deed tracking state. */
+  supplyRaid?: SupplyRaidRuntimeData;
 }
 
 export interface RegisteredScenarioDescriptor extends ScenarioDescriptor {
@@ -112,7 +165,7 @@ export interface RegisteredScenarioDescriptor extends ScenarioDescriptor {
   shortTitle: string;
   rulesSummaryLine: string;
   allowedArchetypes: readonly BattlefieldArchetypeId[];
-  mapLayout: ScenarioMapLayout;
+  mapLayout?: ScenarioMapLayout;
   anchorObjectives: boolean;
   moraleEnabled: boolean;
   requiresPostDeploySecret: boolean;

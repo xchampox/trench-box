@@ -144,13 +144,25 @@ export interface BattlefieldCanvasCallbacks {
   }) => void;
   onPickCombatTarget?: (picked: {
     unitId: string | null;
+    markerId?: string | null;
     worldPoint: Point2D;
   }) => boolean;
   getScenarioOverlay?: (
     cursorWorld: Point2D | null
   ) => ScenarioCanvasOverlaySpec | null;
+  getActiveDragScenarioCues?: (input: {
+    unitId: string;
+    pose: { x: number; y: number; z: number; rot: number };
+    mode: ActiveDragAllowanceMode;
+  }) => {
+    ghostBadge?: { text: string; tone: "amber" | "crimson" | "teal" } | null;
+    highlightTerrainIds?: string[];
+    highlightTone?: "amber" | "crimson" | "teal";
+  } | null;
   getBotPreviewOverlay?: () => BotActionPreviewOverlaySpec | null;
+  onPickPreDeployMarker?: (worldPoint: Point2D) => boolean;
   onPickDeployPoint?: (unitId: string, worldPoint: Point2D) => boolean;
+  onPickReinforcementPoint?: (unitId: string, worldPoint: Point2D) => boolean;
   getRedeployOverlay?: (cursorWorld: Point2D | null) => RedeployOverlaySpec | null;
   onPickRedeployPoint?: (unitId: string, worldPoint: Point2D) => boolean;
   /** Live rendered height in CSS px of any top-center HUD (`TurnHud` / phase drawers / ribbon) so camera framing keeps North DZ visible below open drawers. */

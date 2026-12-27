@@ -2068,6 +2068,64 @@ export function drawActiveDragTacticalCues(rc: CanvasRenderContext,
       }
     }
   }
+
+  // 3. Rules-Agnostic Scenario Drag Cues (e.g. pit-rim contact amber highlight & ghost badge)
+  const dragCue = rc.callbacks.getActiveDragScenarioCues?.({
+    unitId: v.profile.id,
+    pose: {
+      x: v.eval3D.landingPos.x,
+      y: v.eval3D.landingPos.y,
+      z: v.eval3D.landingZ,
+      rot: v.currentState.rot,
+    },
+    mode: v.dragModeAtStart,
+  });
+  if (dragCue) {
+    const toneStyle =
+      SCENARIO_TONE_STYLES[dragCue.highlightTone ?? dragCue.ghostBadge?.tone ?? "amber"];
+    if (dragCue.highlightTerrainIds && dragCue.highlightTerrainIds.length > 0) {
+      const idSet = new Set(dragCue.highlightTerrainIds);
+      ctx.save();
+      for (const piece of state.terrain) {
+        if (!idSet.has(piece.id) || piece.points.length < 3) continue;
+        ctx.beginPath();
+        for (let i = 0; i < piece.points.length; i++) {
+          const pt = rc.worldToScreen(piece.points[i].x, piece.points[i].y);
+          if (i === 0) ctx.moveTo(pt.x, pt.y);
+          else ctx.lineTo(pt.x, pt.y);
+        }
+        ctx.closePath();
+        ctx.strokeStyle = toneStyle.stroke;
+        ctx.lineWidth = 4.5;
+        ctx.globalAlpha = 0.28;
+        ctx.stroke();
+        ctx.globalAlpha = 0.95;
+        ctx.setLineDash([6, 4]);
+        ctx.lineWidth = 2.3;
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      ctx.restore();
+    }
+    if (dragCue.ghostBadge) {
+      const gScreen = rc.worldToScreen(
+        v.eval3D.landingPos.x,
+        v.eval3D.landingPos.y
+      );
+      const { ry } = getBaseRadiiInches(v.profile.base);
+      const ryPx = Math.max(8, ry * rc.pxPerInch);
+      const badgeStyle = SCENARIO_TONE_STYLES[dragCue.ghostBadge.tone];
+      drawPillLabel(
+        ctx,
+        gScreen.x,
+        gScreen.y + ryPx + 18,
+        dragCue.ghostBadge.text,
+        badgeStyle.fill,
+        badgeStyle.stroke,
+        badgeStyle.fg
+      );
+    }
+  }
 }
 
 /**
@@ -2912,6 +2970,32 @@ export function drawScenarioOverlayUnderlay(rc: CanvasRenderContext,
     ctx.restore();
   }
 
+  // 1b. Turn-Start Reinforcements Highlighted Outer DZ Edge Bands
+  if (overlay.reinforcementEdgeBands && overlay.reinforcementEdgeBands.length > 0) {
+    ctx.save();
+    for (const band of overlay.reinforcementEdgeBands) {
+      for (const seg of band.segments) {
+        const a = rc.worldToScreen(seg.p1.x, seg.p1.y);
+        const b = rc.worldToScreen(seg.p2.x, seg.p2.y);
+        ctx.beginPath();
+        ctx.moveTo(a.x, a.y);
+        ctx.lineTo(b.x, b.y);
+        ctx.strokeStyle = "rgba(52, 211, 153, 0.30)";
+        ctx.lineWidth = 10;
+        ctx.lineCap = "round";
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.moveTo(a.x, a.y);
+        ctx.lineTo(b.x, b.y);
+        ctx.strokeStyle = "#34d399";
+        ctx.lineWidth = 3.2;
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+  }
+
   // 2. Polygon-True Objective Footprint Outlines around the Objective Buildings
   const terrainForOutlines = rc.store.getState().terrain;
   for (const obj of overlay.objectives) {
@@ -3299,6 +3383,50 @@ export function drawScenarioOverlayTop(rc: CanvasRenderContext,
         "#d1fae5"
       );
     }
+  }
+
+  // 3. Interactive Pre-Deploy Scenario Marker Placement Ghost (e.g. Supply Caches)
+  const markerGhost = overlay.preDeployMarkerGhost;
+  if (markerGhost) {
+    const sp = rc.worldToScreen(markerGhost.center.x, markerGhost.center.y);
+    const rPx = Math.max(8, markerGhost.radiusInches * rc.pxPerInch);
+    const stroke = markerGhost.valid ? "#34d399" : "#f87171";
+    const fill = markerGhost.valid
+      ? "rgba(52, 211, 153, 0.28)"
+      : "rgba(239, 68, 68, 0.28)";
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(sp.x, sp.y, rPx + 3, 0, Math.PI * 2);
+    ctx.strokeStyle = markerGhost.valid
+      ? "rgba(52, 211, 153, 0.42)"
+      : "rgba(248, 113, 113, 0.48)";
+    ctx.lineWidth = 3;
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(sp.x, sp.y, rPx, 0, Math.PI * 2);
+    ctx.fillStyle = fill;
+    ctx.fill();
+    ctx.setLineDash(markerGhost.valid ? [] : [4, 3]);
+    ctx.lineWidth = 2.2;
+    ctx.strokeStyle = stroke;
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    const pillText = markerGhost.valid
+      ? `✓ Place ${markerGhost.label}`
+      : `✗ ${markerGhost.reason ?? "Illegal placement"}`;
+    drawPillLabel(
+      ctx,
+      sp.x,
+      sp.y - rPx - 16,
+      pillText,
+      "rgba(11, 14, 18, 0.94)",
+      stroke,
+      markerGhost.valid ? "#a7f3d0" : "#fecaca"
+    );
+    ctx.restore();
   }
 
   ctx.restore();

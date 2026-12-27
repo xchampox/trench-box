@@ -157,6 +157,16 @@
   background: linear-gradient(180deg, #cca03c 0%, #9b7223 100%);
 }
 
+.dice-roll-btn:disabled,
+.dice-roll-btn.is-disabled {
+  background: linear-gradient(180deg, #2d323b 0%, #20242b 100%);
+  border-color: rgba(148, 163, 184, 0.28);
+  color: rgba(203, 213, 225, 0.56);
+  box-shadow: none;
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
 .dice-roll-btn.bloodbath-roll {
   background: linear-gradient(180deg, #a62b38 0%, #731a24 100%);
   border-color: #f27482;

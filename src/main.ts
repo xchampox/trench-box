@@ -20,6 +20,7 @@ import {
   computeMoveLoSSightlines,
   computeUnitThreatProfileSpec,
   createRegistryScenarioLifecycleHooks,
+  evaluateFromBelowDragContactCue,
   getPendingRetreatFreeStrike,
   getProvingGroundBench,
   getScenarioDescriptor,
@@ -861,6 +862,8 @@ export function bootstrap(): BootstrappedApp {
         }
       );
     },
+    getActiveDragScenarioCues: ({ unitId, pose }) =>
+      evaluateFromBelowDragContactCue(store.getState(), unitId, pose),
     getBotPreviewOverlay: () => {
       const liveBot = aiPreviewCache.getPreview(store)?.overlay ?? null;
       if (liveBot) return liveBot;
@@ -876,8 +879,14 @@ export function bootstrap(): BootstrappedApp {
       activationBar?.buildLeftHandPathOverlay(cursorWorld) ?? null,
     onPickRedeployPoint: (unitId, worldPoint) =>
       activationBar?.handleCanvasRedeployPick(unitId, worldPoint) ?? false,
+    onPickPreDeployMarker: (worldPoint) =>
+      turnHud ? turnHud.handleCanvasPreDeployMarkerPick(worldPoint) : false,
     onPickDeployPoint: (unitId, worldPoint) =>
       turnHud ? turnHud.handleCanvasDeployPick(unitId, worldPoint) : false,
+    onPickReinforcementPoint: (unitId, worldPoint) =>
+      turnHud
+        ? turnHud.handleCanvasReinforcementPick(unitId, worldPoint)
+        : false,
     clampUnitDragPosition: (input) => {
       const st = store.getState();
       if (

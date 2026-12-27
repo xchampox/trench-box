@@ -182,14 +182,16 @@ function makeMatchForScenario(
  * ========================================================================== */
 
 describe("M7B Deliverable 1 — Modular Scenario Registry (I, II, IX, XI, XII)", () => {
-  it("registers all 6 live scenarios with exact v1.1 metadata & archetype locks", () => {
+  it("registers all 8 live scenarios with exact v1.1 metadata & archetype locks", () => {
     const all = listRegisteredScenarios();
-    assert.equal(all.length, 6);
+    assert.equal(all.length, 8);
     assert.deepEqual(
       all.map((s) => s.id),
       [
         "claim_no_mans_land",
         "hunt_for_heroes",
+        "relic_hunt",
+        "supply_raid",
         "from_below",
         "fields_of_glory",
         "the_high_ground",

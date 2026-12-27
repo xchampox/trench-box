@@ -50,6 +50,7 @@ export {
   type ExecutedCombatSubAttackPlan,
   executeCombatSubAttack,
   executeDirectAttackAgainstFieldShrine,
+  executeDirectAttackAgainstScenarioMarker,
 } from "./combat/subAttackExecutor";
 export {
   type EffectiveSideController,

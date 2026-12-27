@@ -3,15 +3,26 @@ import { computeActionOdds, formatOddsPercent } from "../engine/diceOdds";
 import { isUnitNonBlocking } from "../engine/geometry";
 import {
   applyMorpheanMindDecision,
+  autoDeployTurnReinforcements,
+  autoPlaceRemainingPreDeployMarkers,
   beginMoralePhase,
+  canSideManuallyQueueReinforcement,
   chooseFirstActivationSide,
   chooseSimultaneousMoraleOrder,
   clampPointToDeploymentBounds,
+  clampPointToReinforcementEdge,
   countDeploymentForceModels,
+  deployReinforcementUnit,
   deployUnitFromBench,
   doesFootprintTouchDangerousTerrain,
+  findLegalReinforcementSpot,
   getEligibleBenchUnitsForCurrentStep,
+  getInitialDeploymentModelWeight,
+  getQueuedReinforcementIdsForSide,
+  listPlaceableReinforcementUnitsForSide,
   lockTerrainAndBeginDzRollOff,
+  placePreDeployScenarioMarker,
+  queueUnitToReinforcements,
   resolveDzChoiceAndStartDeployment,
   resolveSideMoraleCheck,
   resolveStartOfTurnTask,
@@ -43,8 +54,11 @@ import {
   isSideAiControlled,
   listIchorPitPieces,
   readFromBelowData,
+  readRelicHuntData,
   readScenarioCustomData,
+  readSupplyRaidData,
   resolveBaseArchetypeModelId,
+  SUPPLY_RAID_CACHE_RADIUS_INCHES,
   unitCarriesHolySmoke,
   unitCarriesHolyWaterOfLalibela,
 } from "../rulesets/v1_0";
@@ -273,6 +287,172 @@ export class TurnHud {
     if (!this.deedsPopoverOpen) return disarmed;
     this.deedsPopoverOpen = false;
     this.render();
+    return true;
+  }
+
+  /**
+   * Invoked when the player clicks a point on the canvas while `place_scenario_marker` pick mode is armed.
+   */
+  handleCanvasPreDeployMarkerPick(worldPoint: Point2D): boolean {
+    const state = this.store.getState();
+    const ruleset = this.store.getRuleset();
+    const sc = state.scenarioState;
+    const cfg = state.matchConfig;
+    if (!sc || !cfg || sc.phase !== "pre_deploy_markers" || !sc.preDeployMarkers) {
+      return false;
+    }
+    const descriptor = getScenarioDescriptor(cfg.scenarioId);
+    const side = sc.preDeployMarkers.nextSide;
+    let err: string | null = null;
+    let placedLabel = "";
+    let completed = false;
+
+    this.store.applyMatchStateMutation((draft) => {
+      const res = placePreDeployScenarioMarker(
+        draft,
+        ruleset,
+        descriptor,
+        side,
+        worldPoint
+      );
+      if (!res.ok) {
+        err = res.reason;
+        return;
+      }
+      placedLabel = res.label;
+      completed = res.completed;
+      draft.actionLog = [
+        ...(draft.actionLog ?? []),
+        {
+          type: "place_scenario_marker",
+          side,
+          x: Number(worldPoint.x.toFixed(2)),
+          y: Number(worldPoint.y.toFixed(2)),
+        } as SerializedMatchAction,
+      ];
+    });
+
+    if (err) {
+      this.callbacks.onToast(err, "error");
+      return true;
+    }
+
+    const after = this.store.getState();
+    if (
+      !completed &&
+      after.scenarioState?.phase === "pre_deploy_markers" &&
+      after.scenarioState.preDeployMarkers
+    ) {
+      const pdm = after.scenarioState.preDeployMarkers;
+      this.store.setCanvasPickMode({
+        kind: "place_scenario_marker",
+        side: pdm.nextSide,
+        label: `${pdm.markerKindLabel} ${pdm.placedCount + 1}`,
+        radiusInches: SUPPLY_RAID_CACHE_RADIUS_INCHES,
+      });
+    } else {
+      this.store.clearCanvasPickMode();
+    }
+    this.callbacks.onToast(
+      completed
+        ? `Placed ${placedLabel} — all markers placed! Deployment Phase started.`
+        : `Placed ${placedLabel} at (${worldPoint.x.toFixed(1)}", ${worldPoint.y.toFixed(1)}").`,
+      completed ? "success" : "info"
+    );
+    return true;
+  }
+
+  /**
+   * Invoked when the player clicks a point on the canvas while `deploy_reinforcement` pick mode is armed.
+   */
+  handleCanvasReinforcementPick(unitId: string, worldPoint: Point2D): boolean {
+    const state = this.store.getState();
+    const ruleset = this.store.getRuleset();
+    const sc = state.scenarioState;
+    const cfg = state.matchConfig;
+    if (!sc || !cfg || sc.phase !== "turn_start_reinforcements") return false;
+
+    const descriptor = getScenarioDescriptor(cfg.scenarioId);
+    const prof = this.store.findUnitProfile(unitId);
+    if (!prof) return false;
+    const rot = prof.side === "north" ? 180 : 0;
+    const clamped = clampPointToReinforcementEdge(state, prof, worldPoint, rot);
+    let err: string | null = null;
+    let finalPos = clamped;
+
+    this.store.applyMatchStateMutation((draft) => {
+      const res = deployReinforcementUnit(draft, ruleset, descriptor, {
+        unitId,
+        x: clamped.x,
+        y: clamped.y,
+        rot,
+      });
+      if (!res.ok) {
+        err = res.reason;
+        return;
+      }
+      finalPos = { x: res.x, y: res.y };
+      const depU = draft.units[unitId];
+      if (depU) {
+        if (
+          unitCarriesHolySmoke(prof, ruleset.catalog) &&
+          !depU.flags.includes("holy_smoke")
+        ) {
+          depU.flags = [...depU.flags, "holy_smoke"];
+        }
+        if (
+          unitCarriesHolyWaterOfLalibela(prof, ruleset.catalog) &&
+          !depU.flags.includes("holy_water_lalibela")
+        ) {
+          depU.flags = [...depU.flags, "holy_water_lalibela"];
+        }
+      }
+      draft.actionLog = [
+        ...(draft.actionLog ?? []),
+        {
+          type: "deploy_reinforcement_unit",
+          side: prof.side,
+          unitId,
+          x: Number(res.x.toFixed(2)),
+          y: Number(res.y.toFixed(2)),
+        } as SerializedMatchAction,
+      ];
+    });
+
+    if (err) {
+      this.callbacks.onToast(err, "error");
+      return true;
+    }
+
+    const after = this.store.getState();
+    if (
+      after.scenarioState?.phase === "turn_start_reinforcements" &&
+      after.scenarioState.turnStartReinforcements
+    ) {
+      const nextSide = after.scenarioState.turnStartReinforcements.nextSide;
+      const nextUnits = listPlaceableReinforcementUnitsForSide(
+        after,
+        ruleset,
+        descriptor,
+        nextSide
+      );
+      if (nextUnits.length > 0) {
+        this.store.setCanvasPickMode({
+          kind: "deploy_reinforcement",
+          unitId: nextUnits[0].id,
+          side: nextSide,
+        });
+      } else {
+        this.store.clearCanvasPickMode();
+      }
+    } else {
+      this.store.clearCanvasPickMode();
+    }
+    this.store.selectUnit(unitId, { preservePickMode: true });
+    this.callbacks.onToast(
+      `Reinforcement [${prof.code}] arrived at (${finalPos.x.toFixed(1)}", ${finalPos.y.toFixed(1)}").`,
+      "info"
+    );
     return true;
   }
 
@@ -923,6 +1103,52 @@ export class TurnHud {
       `;
     }
 
+    // 2B. PRE-DEPLOY MARKERS (e.g. Scenario VII 6 Supply Caches)
+    if (sc.phase === "pre_deploy_markers" && sc.preDeployMarkers) {
+      const pdm = sc.preDeployMarkers;
+      const sideName = state.rosters[pdm.nextSide].name;
+      const sr = readSupplyRaidData(state);
+      const roleTag = sr
+        ? pdm.nextSide === sr.defenderSide
+          ? "🛡 Defender"
+          : "⚔ Attacker"
+        : pdm.nextSide === "south"
+        ? "▼ South"
+        : "▲ North";
+      const pickMode = this.store.getCanvasPickMode();
+      const isArmed = pickMode?.kind === "place_scenario_marker";
+      const nextIsBot = isSideAiControlled(state, pdm.nextSide);
+
+      return `
+        <div class="thud-phase-drawer">
+          <div class="thud-drawer-row">
+            <span>
+              📦 <strong>Place ${escapeHtml(pdm.markerKindLabel)} (${
+                pdm.placedCount + 1
+              }/${pdm.totalToPlace}):</strong>
+              <span class="dz-owner-badge side-${pdm.nextSide}">${roleTag}</span>
+              <strong>${escapeHtml(sideName)}</strong> — >6" edges/caches, >1" impassable, ≤1 in Defender DZ, >12" from Attacker DZ.
+            </span>
+            <div class="thud-actions-inline">
+              <button type="button" id="thud-arm-predeploy-marker" class="action-btn ${
+                isArmed ? "primary-btn" : "secondary-btn"
+              } compact-btn">
+                ${isArmed ? "📍 Placing on Board…" : "📍 Click Board to Place"}
+              </button>
+              ${
+                nextIsBot
+                  ? `<button type="button" id="thud-autodeploy-bot" class="action-btn primary-btn compact-btn">🤖 Place Bot Cache</button>`
+                  : ""
+              }
+              <button type="button" id="thud-autoplace-markers" class="action-btn brass-btn compact-btn">
+                ⚡ Auto-Place Remaining Caches
+              </button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
     // 3. DEPLOYMENT BENCH
     if (sc.phase === "deployment" && sc.deployment) {
       const dep = sc.deployment;
@@ -965,13 +1191,26 @@ export class TurnHud {
       const curSel = this.store.getSelection();
       const selectedUnitId = curSel?.kind === "unit" ? curSel.id : null;
 
-      // Sort all undeployed models for this side: Insomniac first, standard models next, INFILTRATOR / deploy-after LAST
+      const capForSide = dep.initialCapBySide?.[dep.nextSide] ?? null;
+      const usedWeightForSide = dep.usedWeightBySide?.[dep.nextSide] ?? 0;
+      const queuedForSide = getQueuedReinforcementIdsForSide(state, dep.nextSide);
+      const capPillHtml =
+        capForSide !== null
+          ? `<span class="thud-wave-pill" data-thud-deploy-cap="${dep.nextSide}">Wave Cap: <strong>${usedWeightForSide}/${capForSide}</strong>${
+              queuedForSide.length > 0
+                ? ` • ⏳ ${queuedForSide.length} Queued`
+                : ""
+            }</span>`
+          : "";
+
+      // Sort all undeployed non-queued models for this side: Insomniac first, standard next, INFILTRATOR last
       const eligibleIds = new Set((step?.units ?? []).map((u) => u.id));
       const allUndeployedForSide = state.rosters[dep.nextSide].profiles
-        .filter((u) => !state.units[u.id])
+        .filter((u) => !state.units[u.id] && !queuedForSide.includes(u.id))
         .map((u) => ({
           unit: u,
           cls: descriptor.classifyDeploymentUnit(state, ruleset, u),
+          weight: getInitialDeploymentModelWeight(state, ruleset, descriptor, u),
         }))
         .filter(({ unit, cls }) => !cls.isCompanionSubUnit || eligibleIds.has(unit.id))
         .sort((a, b) => {
@@ -981,8 +1220,9 @@ export class TurnHud {
         });
 
       const chipsHtml = allUndeployedForSide
-        .map(({ unit: u, cls }) => {
+        .map(({ unit: u, cls, weight }) => {
           const tags: string[] = [];
+          if (weight > 1) tags.push(`40mm+ ×${weight}`);
           if (cls.isInsomniac) tags.push("INSOMNIAC 1ST");
           if (cls.seedDugInOnOpen) tags.push("Shovel");
           if (cls.activatesMartyrdomPills) tags.push("Pills");
@@ -992,6 +1232,13 @@ export class TurnHud {
           if (descriptor.findPairedCompanionToCoDeploy?.(state, ruleset, u)) {
             tags.push("+Dog");
           }
+          const canQueue = canSideManuallyQueueReinforcement(
+            state,
+            ruleset,
+            descriptor,
+            dep.nextSide,
+            u.id
+          ).ok;
           const isLockedInfil = dep.wave === "standard" && cls.isInfiltrator;
           const isLockedOther = !isLockedInfil && !eligibleIds.has(u.id);
           const isLocked = isLockedInfil || isLockedOther;
@@ -1009,35 +1256,47 @@ export class TurnHud {
           const tipText = isLockedInfil
             ? "INFILTRATOR deploys in Stage 2 after all non-Infiltrators are placed"
             : isLockedOther
-            ? "Insomniac model must deploy first"
+            ? capForSide !== null && usedWeightForSide + weight > capForSide
+              ? `Exceeds remaining initial cap (${usedWeightForSide}/${capForSide}) — queues to Reinforcements`
+              : "Insomniac model must deploy first"
             : `Click to inspect & arm [${u.code}] ${u.name}${
                 cls.isInfiltrator
                   ? ` — INFILTRATOR (${bandLabel} boundary shown on map)`
                   : ""
               }, then click on the battlefield to deploy`;
+          const queueBtnHtml = canQueue
+            ? `<button type="button" class="mini-btn" data-thud-queue-reinf="${escapeHtml(
+                u.id
+              )}" title="Hold [${escapeHtml(
+                u.code
+              )}] in Reinforcements queue (frees initial deployment cap slot)">⏳</button>`
+            : "";
           return `
-            <button
-              type="button"
-              class="thud-bench-chip side-${u.side} ${isArmed ? "armed" : ""} ${
+            <span class="thud-bench-chip-wrap">
+              <button
+                type="button"
+                class="thud-bench-chip side-${u.side} ${isArmed ? "armed" : ""} ${
             isSelected ? "is-selected" : ""
           } ${cls.isInfiltrator ? "is-infiltrator" : ""} ${
             isLocked ? "is-locked-infil" : ""
           }"
-              ${isLockedInfil ? 'data-infil-locked="stage2"' : ""}
-              ${isLocked ? "disabled" : `data-thud-arm-deploy="${escapeHtml(u.id)}"`}
-              title="${escapeHtml(tipText)}"
-              data-hud-tip="${escapeHtml(tipText)}"
-            >
-              <strong>[${escapeHtml(u.code)}]</strong> ${escapeHtml(u.name)}
-              ${infilTagHtml}
-              ${
-                tags.length > 0
-                  ? `<span class="thud-chip-meta">${escapeHtml(
-                      tags.join("•")
-                    )}</span>`
-                  : ""
-              }
-            </button>
+                ${isLockedInfil ? 'data-infil-locked="stage2"' : ""}
+                ${isLocked ? "disabled" : `data-thud-arm-deploy="${escapeHtml(u.id)}"`}
+                title="${escapeHtml(tipText)}"
+                data-hud-tip="${escapeHtml(tipText)}"
+              >
+                <strong>[${escapeHtml(u.code)}]</strong> ${escapeHtml(u.name)}
+                ${infilTagHtml}
+                ${
+                  tags.length > 0
+                    ? `<span class="thud-chip-meta">${escapeHtml(
+                        tags.join("•")
+                      )}</span>`
+                    : ""
+                }
+              </button>
+              ${queueBtnHtml}
+            </span>
           `;
         })
         .join("");
@@ -1053,6 +1312,7 @@ export class TurnHud {
               <span class="rs-micro-hint">(Force count S:${sForceCount} vs N:${nForceCount})</span>
             </span>
             ${waveBadge}
+            ${capPillHtml}
             <div class="thud-actions-inline">
               ${
                 isSideAiControlled(state, "south") ||
@@ -1109,6 +1369,77 @@ export class TurnHud {
               awaitingIsBot
                 ? `<button type="button" id="thud-autodeploy-bot" class="action-btn primary-btn compact-btn">🤖 Lock Bot Secret Intel</button>`
                 : ""
+            }
+          </div>
+        </div>
+      `;
+    }
+
+    // 3C. TURN-START D3 REINFORCEMENTS
+    if (sc.phase === "turn_start_reinforcements" && sc.turnStartReinforcements) {
+      const tsr = sc.turnStartReinforcements;
+      const side = tsr.nextSide;
+      const sideName = state.rosters[side].name;
+      const placeable = listPlaceableReinforcementUnitsForSide(
+        state,
+        ruleset,
+        descriptor,
+        side
+      );
+      const pickMode = this.store.getCanvasPickMode();
+      const armedReinfId =
+        pickMode?.kind === "deploy_reinforcement" ? pickMode.unitId : null;
+      const nextIsBot = isSideAiControlled(state, side);
+
+      const chipsHtml = placeable
+        .map(
+          (u) => `
+            <button
+              type="button"
+              class="thud-bench-chip side-${u.side} ${
+                armedReinfId === u.id ? "armed" : ""
+              }"
+              data-thud-arm-reinf="${escapeHtml(u.id)}"
+              title="Click to arm Reinforcement [${escapeHtml(u.code)}] ${escapeHtml(
+                u.name
+              )}, then click any highlighted green DZ board edge (>8&quot; from enemies)"
+            >
+              <strong>[${escapeHtml(u.code)}]</strong> ${escapeHtml(u.name)}
+            </button>
+          `
+        )
+        .join("");
+
+      return `
+        <div class="thud-phase-drawer">
+          <div class="thud-drawer-row">
+            <span>
+              ⏳ <strong>Turn ${state.turn} Reinforcements (Roll-Off S:${tsr.rollOff.south} vs N:${tsr.rollOff.north} → D3 = ${tsr.waveLimit}/side):</strong>
+              <span class="dz-owner-badge side-${side}">${
+                side === "south" ? "▼ SOUTH" : "▲ NORTH"
+              }</span>
+              <strong>${escapeHtml(sideName)}</strong> (${
+                tsr.deployedThisTurn[side]
+              }/${tsr.waveLimit} deployed — touch DZ edge &amp; &gt;8" from enemies)
+            </span>
+            <div class="thud-actions-inline">
+              ${
+                nextIsBot
+                  ? `<button type="button" id="thud-autodeploy-bot" class="action-btn primary-btn compact-btn">🤖 Auto-Deploy Bot</button>`
+                  : ""
+              }
+              <button type="button" id="thud-reinf-place-one" class="action-btn secondary-btn compact-btn">
+                📍 Place Next 1
+              </button>
+              <button type="button" id="thud-reinf-auto-all" class="action-btn brass-btn compact-btn">
+                ⚡ Auto-Deploy Reinforcements
+              </button>
+            </div>
+          </div>
+          <div class="thud-bench-strip">
+            ${
+              chipsHtml ||
+              `<span class="rs-micro-hint">No legally placeable reinforcements on edge.</span>`
             }
           </div>
         </div>
@@ -1582,11 +1913,13 @@ export class TurnHud {
     const phaseLabelMap: Record<string, string> = {
       terrain_review: "Terrain Review",
       deployment_rolloff: "DZ Roll-Off",
+      pre_deploy_markers: "Place Supply Caches",
       deployment:
         sc.deployment?.wave === "infiltrator"
           ? "Deployment: Infiltrators"
           : "Deployment: Standard",
       post_deploy_secret: "Secret Intel",
+      turn_start_reinforcements: "Turn Reinforcements",
       initiative: "Initiative Phase",
       activation: `Activation: ${
         state.rosters[state.activeSide ?? "south"].name
@@ -1599,7 +1932,22 @@ export class TurnHud {
     };
 
     const isFromBelow = cfg.scenarioId === "from_below";
-    const vpUnitLabel = isFromBelow ? "Sample VP" : "Objective VP";
+    const isRelicHunt = cfg.scenarioId === "relic_hunt";
+    const isSupplyRaid = cfg.scenarioId === "supply_raid";
+    const vpUnitLabel = isFromBelow
+      ? "Sample VP"
+      : isRelicHunt
+      ? "Reliquary VP"
+      : isSupplyRaid
+      ? "Cache & OoA VP"
+      : "Objective VP";
+    const sQueued = getQueuedReinforcementIdsForSide(state, "south").length;
+    const nQueued = getQueuedReinforcementIdsForSide(state, "north").length;
+    const totalQueued = sQueued + nQueued;
+    const reinfChipHtml =
+      totalQueued > 0
+        ? `<span class="thud-obj-pip pip-contested" data-thud-reinf-count title="Queued Reinforcements arriving D3/Turn on DZ edges">⏳ +${totalQueued} Reinf (S:${sQueued}/N:${nQueued})</span>`
+        : "";
     const objPipsHtml = isFromBelow
       ? (() => {
           const fb = readFromBelowData(state);
@@ -1625,6 +1973,32 @@ export class TurnHud {
             .join("");
           return `<span class="thud-obj-pip pip-contested" data-from-below-secured title="Secured Ichor Samples (1 VP each)">🧪 S:${sSec} • N:${nSec}</span>${pitPips}`;
         })()
+      : isRelicHunt
+      ? (() => {
+          const rh = readRelicHuntData(state);
+          const activeRels = rh ? rh.reliquaries.filter((r) => r.active) : [];
+          const sTurnVp = rh?.turnClaimVpAwarded.south ?? 0;
+          const nTurnVp = rh?.turnClaimVpAwarded.north ?? 0;
+          const rateText =
+            state.turn >= 4
+              ? `⛪ T4: 2 VP/Claim (${activeRels.length} Active)`
+              : `⛪ T${state.turn}: S ${sTurnVp}/4 • N ${nTurnVp}/4 VP (${activeRels.length} Active)`;
+          return `<span class="thud-obj-pip pip-contested" data-relic-hunt-status>${rateText}</span>${reinfChipHtml}`;
+        })()
+      : isSupplyRaid
+      ? (() => {
+          const sr = readSupplyRaidData(state);
+          const intact = sr ? sr.caches.filter((c) => c.intact).length : 0;
+          const total = sr ? Math.max(6, sr.caches.length) : 6;
+          const roleText = sr
+            ? `⚔ Atk: ${sr.attackerSide === "south" ? "S" : "N"} • 🛡 Def: ${
+                sr.defenderSide === "south" ? "S" : "N"
+              }`
+            : "";
+          return `<span class="thud-obj-pip pip-contested" data-supply-raid-status>📦 Intact ${intact}/${total}</span>${
+            roleText ? `<span class="thud-obj-pip pip-neutral">${roleText}</span>` : ""
+          }${reinfChipHtml}`;
+        })()
       : objectives
           .map((obj) => {
             const short = obj.label.replace(/Objective\s*/i, "");
@@ -1636,7 +2010,7 @@ export class TurnHud {
               } / N:${obj.northUnitIds.length}) • +${obj.vpValue} VP`
             )}">${escapeHtml(short)}</span>`;
           })
-          .join("");
+          .join("") + reinfChipHtml;
 
     const endTurnBtnHtml =
       sc.phase === "activation"
@@ -2094,6 +2468,173 @@ export class TurnHud {
             },
           ];
         });
+      });
+
+    // Pre-Deploy Markers (Supply Caches)
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#thud-arm-predeploy-marker")
+      ?.addEventListener("click", () => {
+        const pdm = this.store.getState().scenarioState?.preDeployMarkers;
+        if (!pdm) return;
+        const cur = this.store.getCanvasPickMode();
+        if (cur?.kind === "place_scenario_marker") {
+          this.store.clearCanvasPickMode();
+          return;
+        }
+        this.store.setCanvasPickMode({
+          kind: "place_scenario_marker",
+          side: pdm.nextSide,
+          label: `${pdm.markerKindLabel} ${pdm.placedCount + 1}`,
+          radiusInches: SUPPLY_RAID_CACHE_RADIUS_INCHES,
+        });
+      });
+
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#thud-autoplace-markers")
+      ?.addEventListener("click", () => {
+        let err: string | null = null;
+        let placedCount = 0;
+        this.store.clearCanvasPickMode();
+        this.store.applyMatchStateMutation((draft) => {
+          const side = draft.scenarioState?.preDeployMarkers?.nextSide ?? "south";
+          const res = autoPlaceRemainingPreDeployMarkers(draft, ruleset, descriptor);
+          if (!res.ok) {
+            err = res.reason;
+            return;
+          }
+          placedCount = res.placedMarkerIds.length;
+          draft.actionLog = [
+            ...(draft.actionLog ?? []),
+            {
+              type: "auto_place_scenario_markers",
+              side,
+            } as SerializedMatchAction,
+          ];
+        });
+        if (err) this.callbacks.onToast(err, "error");
+        else {
+          this.callbacks.onToast(
+            `Auto-placed ${placedCount} Supply Cache(s) — Deployment Phase started!`,
+            "success"
+          );
+        }
+      });
+
+    // Manual Queue-to-Reinforcements button during capped deployment
+    this.rootEl
+      .querySelectorAll<HTMLButtonElement>("[data-thud-queue-reinf]")
+      .forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const uid = btn.dataset.thudQueueReinf;
+          const side = this.store.getState().scenarioState?.deployment?.nextSide;
+          if (!uid || !side) return;
+          let err: string | null = null;
+          this.store.clearCanvasPickMode();
+          this.store.applyMatchStateMutation((draft) => {
+            const res = queueUnitToReinforcements(
+              draft,
+              ruleset,
+              descriptor,
+              side,
+              uid
+            );
+            if (!res.ok) {
+              err = res.reason;
+              return;
+            }
+            draft.actionLog = [
+              ...(draft.actionLog ?? []),
+              {
+                type: "queue_reinforcement",
+                side,
+                unitId: uid,
+              } as SerializedMatchAction,
+            ];
+          });
+          if (err) this.callbacks.onToast(err, "error");
+          else {
+            const prof = this.store.findUnitProfile(uid);
+            this.callbacks.onToast(
+              `Queued [${prof?.code ?? uid}] into Turn-Start Reinforcements.`,
+              "info"
+            );
+          }
+        });
+      });
+
+    // Turn-Start Reinforcements Controls
+    this.rootEl
+      .querySelectorAll<HTMLButtonElement>("[data-thud-arm-reinf]")
+      .forEach((btn) => {
+        const uid = btn.dataset.thudArmReinf;
+        if (!uid) return;
+        btn.addEventListener("click", () => {
+          const prof = this.store.findUnitProfile(uid);
+          if (!prof) return;
+          const cur = this.store.getCanvasPickMode();
+          if (cur?.kind === "deploy_reinforcement" && cur.unitId === uid) {
+            this.store.clearCanvasPickMode();
+            return;
+          }
+          this.store.setCanvasPickMode({
+            kind: "deploy_reinforcement",
+            unitId: uid,
+            side: prof.side,
+          });
+        });
+      });
+
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#thud-reinf-place-one")
+      ?.addEventListener("click", () => {
+        const st = this.store.getState();
+        const tsr = st.scenarioState?.turnStartReinforcements;
+        if (!tsr) return;
+        const cur = this.store.getCanvasPickMode();
+        const placeable = listPlaceableReinforcementUnitsForSide(
+          st,
+          ruleset,
+          descriptor,
+          tsr.nextSide
+        );
+        const targetUnit =
+          (cur?.kind === "deploy_reinforcement"
+            ? placeable.find((u) => u.id === cur.unitId)
+            : undefined) ?? placeable[0];
+        if (!targetUnit) return;
+        const spot = findLegalReinforcementSpot(st, ruleset, descriptor, targetUnit);
+        if (!spot) {
+          this.callbacks.onToast(
+            `No legal DZ edge spot >8" from enemies for [${targetUnit.code}].`,
+            "error"
+          );
+          return;
+        }
+        this.handleCanvasReinforcementPick(targetUnit.id, spot);
+      });
+
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#thud-reinf-auto-all")
+      ?.addEventListener("click", () => {
+        this.store.clearCanvasPickMode();
+        let placedCount = 0;
+        this.store.applyMatchStateMutation((draft) => {
+          const side =
+            draft.scenarioState?.turnStartReinforcements?.nextSide ?? "south";
+          const placed = autoDeployTurnReinforcements(draft, ruleset, descriptor);
+          placedCount = placed.length;
+          draft.actionLog = [
+            ...(draft.actionLog ?? []),
+            {
+              type: "auto_deploy_reinforcements",
+              side,
+            } as SerializedMatchAction,
+          ];
+        });
+        this.callbacks.onToast(
+          `Deployed ${placedCount} Turn ${state.turn} Reinforcement(s).`,
+          "success"
+        );
       });
 
     // Deployment Bench

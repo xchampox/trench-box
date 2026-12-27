@@ -17,6 +17,7 @@ import {
   countActivationActionsTaken,
   getEngagedOpposingUnits,
   getFriendlyTortureTargets,
+  hasAttackableScenarioMarkerInMelee,
   listUnitKnownSpells,
   planFrontlineFirstSinDeductions,
   unitHasShroudOfBalak,
@@ -340,6 +341,11 @@ export function extractUnitCombatActions(
 
   const engagedEnemies = getEngagedOpposingUnits(state, ruleset, unitId);
   const isEngaged = engagedEnemies.length > 0;
+  const hasMeleeMarkerTarget = hasAttackableScenarioMarkerInMelee(
+    state,
+    ruleset,
+    unitId
+  );
 
   // Gather active equipment instances (starter innate + loadout.equipment)
   const mergedArm = resolveMergedFactionArmouryEntries(catalog, factionId);
@@ -1013,7 +1019,7 @@ export function extractUnitCombatActions(
     candidateActionKey: string
   ): { enabled: boolean; reason: string | null; isOffHand: boolean } => {
     const isCrushingBlows = slotKey === "ab_crushingblows#innate";
-    if (!isEngaged && !refereeOverride) {
+    if (!isEngaged && !hasMeleeMarkerTarget && !refereeOverride) {
       return {
         enabled: false,
         reason: 'No opposing model within 1" melee reach.',

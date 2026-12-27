@@ -232,7 +232,6 @@ export function createGreatWarScenario(): RegisteredScenarioDescriptor {
     maxTurns: 5,
     defaultArchetype: "no_mans_land",
     allowedArchetypes: ["no_mans_land", "decimated_ruins", "trench_lines"],
-    mapLayout: "claim_no_mans_land",
     anchorObjectives: false,
     moraleEnabled: false,
     requiresPostDeploySecret: false,

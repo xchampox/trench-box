@@ -364,9 +364,11 @@ export type InfiltratorDeploymentMode = "normal" | "special";
 export type MatchPhase =
   | "terrain_review"
   | "deployment_rolloff"
+  | "pre_deploy_markers"
   | "deployment"
   | "post_deploy_secret"
   | "initiative"
+  | "turn_start_reinforcements"
   | "activation"
   | "morale"
   | "game_over";
@@ -456,6 +458,24 @@ export interface ScenarioUnitCounter {
   tone?: "amber" | "teal";
 }
 
+export interface ScenarioPreDeployMarkersState {
+  totalToPlace: number;
+  placedCount: number;
+  nextSide: Side;
+  firstSide: Side;
+  markerKindLabel: string;
+}
+
+export interface ScenarioTurnStartReinforcementsState {
+  turn: number;
+  rollOff: { south: number; north: number };
+  winnerSide: Side;
+  waveLimit: number;
+  nextSide: Side;
+  deployedThisTurn: { south: number; north: number };
+  skippedSides: { south: boolean; north: boolean };
+}
+
 export interface ScenarioRuntimeState {
   phase: MatchPhase;
   dzRollOff?: {
@@ -465,6 +485,7 @@ export interface ScenarioRuntimeState {
     reason: "rolloff" | "asymmetric_non_builder";
     resolved: boolean;
   };
+  preDeployMarkers?: ScenarioPreDeployMarkersState | null;
   deployment?: {
     wave: "standard" | "infiltrator" | "complete";
     nextSide: Side;
@@ -473,7 +494,12 @@ export interface ScenarioRuntimeState {
     infiltratorMode: InfiltratorDeploymentMode;
     infiltratorBandInches: number;
     placedOrderUnitIds: string[];
+    initialCapBySide?: { south: number; north: number } | null;
+    usedWeightBySide?: { south: number; north: number };
   };
+  reinforcementQueueBySide?: { south: string[]; north: string[] };
+  turnStartReinforcements?: ScenarioTurnStartReinforcementsState | null;
+  deferTableWipeUntilAfterReinforcements?: boolean;
   postDeploySecret?: ScenarioPostDeploySecretState | null;
   customData?: Record<string, unknown>;
   scenarioMarkers?: ScenarioBoardMarker[];
@@ -1005,6 +1031,7 @@ export interface CombatTargetingState {
   groundTargetMode?: boolean;
   lockedTargetUnitId?: string | null;
   lockedTargetPoint?: { x: number; y: number; z: number } | null;
+  lockedTargetMarkerId?: string | null;
   lockedExtraTargetIds?: string[];
   subAttackIndex?: number;
   subAttackTotal?: number;
@@ -1017,10 +1044,21 @@ export type CanvasPickMode =
   | { kind: "los_target"; observerId: string }
   | { kind: "charge_target"; chargerId: string }
   | {
+      kind: "place_scenario_marker";
+      side: Side;
+      label: string;
+      radiusInches: number;
+    }
+  | {
       kind: "deploy_unit";
       unitId: string;
       side: Side;
       allowInfiltrateBand: boolean;
+    }
+  | {
+      kind: "deploy_reinforcement";
+      unitId: string;
+      side: Side;
     }
   | {
       kind: "redeploy_point";
@@ -1094,9 +1132,25 @@ export interface ScenarioCanvasObjectiveOverlay {
   badgeNote?: string | null;
 }
 
+export interface ScenarioCanvasPreDeployMarkerGhost {
+  center: Point2D;
+  z: number;
+  radiusInches: number;
+  label: string;
+  valid: boolean;
+  reason?: string | null;
+}
+
+export interface ScenarioCanvasReinforcementEdgeBand {
+  side: Side;
+  segments: Array<{ p1: Point2D; p2: Point2D }>;
+}
+
 export interface ScenarioCanvasOverlaySpec {
   guideLines: ScenarioCanvasGuideLine[];
   deployGhost?: ScenarioCanvasDeployGhost | null;
+  preDeployMarkerGhost?: ScenarioCanvasPreDeployMarkerGhost | null;
+  reinforcementEdgeBands?: ScenarioCanvasReinforcementEdgeBand[];
   objectives: ScenarioCanvasObjectiveOverlay[];
 }
 

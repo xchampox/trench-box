@@ -244,9 +244,9 @@ function buildControlledFromBelowState(input?: {
  * ========================================================================== */
 
 describe("M7C.1 Suite 1 — Registry, Half-Force Helper & Tier-3 6\" Pit Exclusion", () => {
-  it("registers Scenario VIII (From Below) as the 6th scenario with v1.1 metadata and DIFFICULT non-DANGEROUS indestructible Ichor Pits", () => {
+  it("registers Scenario VIII (From Below) in the 8-scenario registry with v1.1 metadata and DIFFICULT non-DANGEROUS indestructible Ichor Pits", () => {
     const all = listRegisteredScenarios();
-    assert.equal(all.length, 6);
+    assert.equal(all.length, 8);
     const fb = getScenarioById("from_below");
     assert.ok(fb, "Expected from_below in scenario registry");
     assert.equal(fb.maxTurns, 5);

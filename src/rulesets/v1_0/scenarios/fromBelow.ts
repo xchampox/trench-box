@@ -67,9 +67,13 @@ import type {
  * ========================================================================== */
 
 export const FROM_BELOW_PIT_INITIAL_SAMPLES = 6;
-export const FROM_BELOW_PIT_CONTACT_TOLERANCE_INCHES = 0.05;
-export const FROM_BELOW_BASE_CONTACT_TOLERANCE_INCHES = 0.08;
-export const FROM_BELOW_DZ_EDGE_CONTACT_TOLERANCE_INCHES = 0.08;
+export const SCENARIO_CONTACT_TOLERANCE_INCHES = 0.25;
+export const FROM_BELOW_PIT_CONTACT_TOLERANCE_INCHES =
+  SCENARIO_CONTACT_TOLERANCE_INCHES;
+export const FROM_BELOW_BASE_CONTACT_TOLERANCE_INCHES =
+  SCENARIO_CONTACT_TOLERANCE_INCHES;
+export const FROM_BELOW_DZ_EDGE_CONTACT_TOLERANCE_INCHES =
+  SCENARIO_CONTACT_TOLERANCE_INCHES;
 export const FROM_BELOW_GROUND_DROP_RADIUS_INCHES = 0.5;
 export const FROM_BELOW_GROUND_DROP_MERGE_DIST_INCHES = 0.6;
 export const FROM_BELOW_INFILTRATOR_PIT_BUFFER_INCHES = 6.0;
@@ -397,6 +401,38 @@ export function findBaseContactUnits(
   }
   out.sort((a, b) => a.gap2D - b.gap2D || a.profile.code.localeCompare(b.profile.code));
   return out;
+}
+
+export const findUnitsInBaseContact = findBaseContactUnits;
+
+/**
+ * Live move-preview contact cue for Scenario VIII (*From Below*):
+ * returns a crisp amber ghost badge + pit-rim highlight whenever the dragged ghost pose
+ * is within `0.25"` of a non-empty Ichor Pit, clearing immediately once `> 0.25"` away.
+ */
+export function evaluateFromBelowDragContactCue(
+  state: MatchState,
+  unitId: string,
+  pose: { x: number; y: number; z: number; rot: number }
+): {
+  ghostBadge: { text: string; tone: "amber" };
+  highlightTerrainIds: string[];
+  highlightTone: "amber";
+} | null {
+  if (!isFromBelowMatch(state)) return null;
+  const nonEmptyPits = findContactedIchorPits(state, unitId, {
+    nonEmptyOnly: true,
+    poseOverride: pose,
+  });
+  if (nonEmptyPits.length === 0) return null;
+  return {
+    ghostBadge: {
+      text: "🧪 Pit Contact (Volatile)",
+      tone: "amber",
+    },
+    highlightTerrainIds: nonEmptyPits.map((p) => p.id),
+    highlightTone: "amber",
+  };
 }
 
 /**
