@@ -294,7 +294,7 @@ export const SCATTER_AND_AREA_PREFABS: TerrainPrefabDef[] = [
         partRole: "difficult",
         floorZ: 0,
         blockingZ: 0.35,
-        tags: ["difficult", "ichor_pit"],
+        tags: ["difficult", "ichor_pit", "indestructible"],
         localPoints: ringPts([
           2.32, 2.26, 2.34, 2.28, 2.31, 2.25, 2.33, 2.27, 2.32, 2.26, 2.34, 2.28,
         ]),

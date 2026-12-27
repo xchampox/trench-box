@@ -26,7 +26,7 @@ import {
   validateMatchActionPacketJson,
   type MatchActionPacket,
 } from "./matchActions";
-import { getScenarioDescriptor } from "./scenarios/index";
+import { getScenarioDescriptor, listRegisteredScenarios } from "./scenarios/index";
 import { instantiateStarterWarbandPreset } from "./starterPresets";
 import { chooseNextMatchAction } from "./tacticalAi";
 
@@ -121,6 +121,7 @@ export function extractReplayParitySnapshot(state: MatchState): ReplayParitySnap
 function buildProgressFingerprint(state: MatchState): string {
   const act = state.activeActivation;
   const sc = state.scenarioState;
+  const fb = (sc?.customData as { fromBelow?: unknown } | undefined)?.fromBelow;
   return (
     JSON.stringify(extractReplayParitySnapshot(state)) +
     `|${sc?.phase ?? ""}|${state.rngCursor ?? 0}|${act?.unitId ?? ""}|${act?.movementSlot ?? ""}|` +
@@ -130,7 +131,8 @@ function buildProgressFingerprint(state: MatchState): string {
     `${state.pendingReaction?.id ?? ""}|${sc?.deployment?.placedOrderUnitIds.length ?? 0}|` +
     `${sc?.postDeploySecret?.completedSides.south ?? ""}|${sc?.postDeploySecret?.completedSides.north ?? ""}|` +
     `${sc?.initiative?.morpheanMindDecided ?? ""}|${sc?.initiative?.decisionMade ?? ""}|` +
-    `${sc?.moralePhase?.orderDecided ?? ""}|${sc?.moralePhase?.checkedSides.south ?? ""}|${sc?.moralePhase?.checkedSides.north ?? ""}`
+    `${sc?.moralePhase?.orderDecided ?? ""}|${sc?.moralePhase?.checkedSides.south ?? ""}|${sc?.moralePhase?.checkedSides.north ?? ""}|` +
+    `${fb ? JSON.stringify(fb) : ""}`
   );
 }
 
@@ -377,12 +379,14 @@ export function runHeadlessFuzzSuite(
     [PRESETS[0], PRESETS[1]],
   ];
 
+  const scenarioIds = listRegisteredScenarios().map((s) => s.id);
   const results: FuzzMatchResult[] = [];
   for (let i = 0; i < count; i++) {
     const [southPresetId, northPresetId] = matchups[i % matchups.length];
     results.push(
       runHeadlessFuzzMatch({
         seed: baseSeed + i * 37,
+        scenarioId: scenarioIds[i % scenarioIds.length],
         archetype: ARCHETYPES[i % ARCHETYPES.length],
         symmetry: SYMMETRIES[Math.floor(i / ARCHETYPES.length) % SYMMETRIES.length],
         boardSize: 36,

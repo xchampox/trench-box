@@ -222,6 +222,7 @@ import {
   getPendingSpecialChoice,
   getSpecialActionDisplayName,
   type PendingD3HealAllocator,
+  type ScenarioSpecialActionId,
   type SpecialChoiceOptionId,
 } from "./specialActions";
 import {
@@ -230,6 +231,22 @@ import {
   resolveUnitEffectiveFactionId,
 } from "./loadoutRules";
 import { getScenarioDescriptor } from "./scenarios/index";
+import {
+  armVolatileReactionForAction,
+  checkIchorPitForcedMove,
+  executeFromBelowSecureSamples,
+  executeFromBelowStealSamples,
+  executeFromBelowTakeSample,
+  executeFromBelowTradeSamples,
+  findContactedGroundDrops,
+  findContactedIchorPits,
+  flushAllArmedVolatileReactionBlood,
+  getUnitCarriedIchorSamples,
+  isFromBelowMatch,
+  nextVolatileActionInvocationKey,
+  resolveArmedVolatileReactionBlood,
+  syncFromBelowOoADropsAndVisuals,
+} from "./scenarios/fromBelow";
 import {
   checkDivingChargeEligibility,
   executeV1DangerousTerrain,
@@ -436,6 +453,7 @@ export type MatchActionPacket =
       side: Side;
       unitId: string;
       actionId:
+        | ScenarioSpecialActionId
         | NewAntiochSpecialActionId
         | HereticSpecialActionId
         | PilgrimSpecialActionId
@@ -446,6 +464,11 @@ export type MatchActionPacket =
       sacramentMode?: "blood" | "infection" | "keep";
       schoolOfMedicineMode?: "remove_blood_2" | "remove_infection" | "stand_up";
       ammoSacramentMode?: AmmoSacramentKind;
+      takeSource?: "pit" | "ground";
+      pitTerrainId?: string;
+      tradeSelfFinalCount?: number;
+      stealCount?: number;
+      secureCount?: number;
       d3Allocation?: {
         standUp?: boolean;
         removeBlood?: number;
@@ -468,6 +491,7 @@ export type MatchActionPacket =
       standUp?: boolean;
       removeBlood?: number;
       removeInfection?: number;
+      tradeSelfFinalCount?: number;
     }
   | {
       type: "resolve_retreat_free_strike";
@@ -671,6 +695,9 @@ function applyEndOfActivationCourtTicksToDraft(
 function finishActiveActivation(draft: MatchState, ruleset: RulesetConstants, descriptor: ScenarioDescriptor, actorSide: Side): void {
   const act = draft.activeActivation;
   if (act) {
+    // Micro-Guardrail #2: flush any still-armed Volatile Reaction ACTION blood
+    // BEFORE ending Activation / running End-of-Activation Injury Roll!
+    flushAllArmedVolatileReactionBlood(draft, ruleset, act.unitId);
     applyEndOfActivationCourtTicksToDraft(draft, ruleset, act.unitId, false);
     const endedUnitIds = [act.unitId, ...(act.fireteamPartnerId ? [act.fireteamPartnerId] : [])];
     for (const id of endedUnitIds) {
@@ -711,7 +738,12 @@ function finishActiveActivation(draft: MatchState, ruleset: RulesetConstants, de
   }
 }
 
-function applySingleUnitDelta(draft: MatchState, ruleset: RulesetConstants, delta: UnitCombatStateDelta): void {
+function applySingleUnitDelta(
+  draft: MatchState,
+  ruleset: RulesetConstants,
+  delta: UnitCombatStateDelta,
+  causedByUnitId: string | null = null
+): void {
   const u = draft.units[delta.unitId];
   if (!u) return;
   for (const [mk, mv] of Object.entries(delta.markerDeltas)) adjustMarker(draft, ruleset, delta.unitId, mk, mv);
@@ -723,7 +755,7 @@ function applySingleUnitDelta(draft: MatchState, ruleset: RulesetConstants, delt
   if (typeof delta.setOracleCloakUsedTurn === "number") u.oracleCloakUsedTurn = Math.max(1, Math.round(delta.setOracleCloakUsedTurn));
   if (delta.movedTo) {
     const p = findProfile(draft, delta.unitId);
-    const prev = { x: u.x, y: u.y, z: u.z };
+    const prev = { x: u.x, y: u.y, z: u.z, rot: u.rot };
     let targetX = roundCoord(delta.movedTo.x);
     let targetY = roundCoord(delta.movedTo.y);
     let targetZ = roundCoord(delta.movedTo.z);
@@ -768,6 +800,17 @@ function applySingleUnitDelta(draft: MatchState, ruleset: RulesetConstants, delt
     snapNonOverlappingSafe(draft, ruleset, delta.unitId, prev);
     if (Math.hypot(u.x - prev.x, u.y - prev.y, u.z - prev.z) > 1e-4) {
       u.flags = u.flags.filter((f) => f !== "fortified");
+      // Micro-Guardrail #3: check forced-move entry into a non-empty Ichor Pit
+      if (isFromBelowMatch(draft)) {
+        checkIchorPitForcedMove(
+          draft,
+          delta.unitId,
+          causedByUnitId,
+          nextDeterministicMatchRng(draft, `ichor_forced_${delta.unitId}`),
+          ruleset,
+          prev
+        );
+      }
     }
   }
 }
@@ -924,7 +967,7 @@ function commitCombatPlanWithInterrupts(input: {
       }
     }
 
-    applySingleUnitDelta(draft, ruleset, adjustedDelta);
+    applySingleUnitDelta(draft, ruleset, adjustedDelta, attackerId);
 
     // Law of Hell (HL p. 11 / HNR p. 29): Heretic Wretched taking an enemy ELITE OoA gains immediate freedom
     if (
@@ -1462,6 +1505,31 @@ export function applyMatchAction(
   const hooks = descriptor.buildLifecycleHooks();
   const fail = (reason: string): ApplyMatchActionResult => ({ ok: false, state, awaitingSide: expectedSide, reason });
   const succeed = (summary: string): ApplyMatchActionResult => {
+    if (isFromBelowMatch(draft)) {
+      if (
+        !draft.pendingReaction &&
+        draft.activeActivation &&
+        (cleanPacket.type === "unit_special_action" ||
+          cleanPacket.type === "resolve_special_choice")
+      ) {
+        const spKeys = draft.activeActivation.appliedTriggers
+          .filter(
+            (t) =>
+              t.startsWith("volatile_armed:sp_") ||
+              t.startsWith("volatile_armed:scenario_")
+          )
+          .map((t) => t.slice("volatile_armed:".length));
+        for (const k of spKeys) {
+          resolveArmedVolatileReactionBlood(
+            draft,
+            ruleset,
+            draft.activeActivation.unitId,
+            k
+          );
+        }
+      }
+      syncFromBelowOoADropsAndVisuals(draft, ruleset);
+    }
     draft.actionLog = [...(draft.actionLog ?? []), cleanPacket as SerializedMatchAction];
     return { ok: true, state: draft, awaitingSide: getAwaitingSide(draft, ruleset), summary };
   };
@@ -1761,8 +1829,13 @@ export function applyMatchAction(
       const p = findProfile(draft, cleanPacket.unitId);
       const u = draft.units[cleanPacket.unitId];
       if (!p || !u || !unitHasChthonicVessel(p, u, ruleset.catalog)) return fail("No unspent Chthonic Vessel.");
+      const vKey = isFromBelowMatch(draft)
+        ? nextVolatileActionInvocationKey(draft, "break_vessel")
+        : null;
+      if (vKey) armVolatileReactionForAction(draft, ruleset, p.id, vKey);
       u.flags.push("chthonic_vessel_spent");
       adjustMarker(draft, ruleset, p.id, "sin", 2);
+      if (vKey) resolveArmedVolatileReactionBlood(draft, ruleset, p.id, vKey);
       hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
       return succeed(`[${p.code}] broke Chthonic Vessel (+2 Sin).`);
     }
@@ -1793,6 +1866,10 @@ export function applyMatchAction(
       const u = draft.units[act.unitId];
       const econ = evaluateActivationEconomy(draft, ruleset, act.unitId);
       if (!p || !u || !econ?.dashStatus.enabled || act.dashAttempted) return fail("Dash not available.");
+      const dashVKey = isFromBelowMatch(draft)
+        ? nextVolatileActionInvocationKey(draft, "dash")
+        : null;
+      if (dashVKey) armVolatileReactionForAction(draft, ruleset, p.id, dashVKey);
       if (
         cleanPacket.useHolyDieselBoost &&
         unitHasHolyDieselEngine(p, ruleset.catalog) &&
@@ -1856,10 +1933,12 @@ export function applyMatchAction(
         return succeed(`[${p.code}] passed Dash${dashFaceTag}${holyDieselBloodNote} — up to ${act.dashAllowanceInches}".`);
       }
       if (unitHasSupremePontiffsCrucifix(p, ruleset.catalog)) {
+        if (dashVKey) resolveArmedVolatileReactionBlood(draft, ruleset, p.id, dashVKey);
         return succeed(`[${p.code}] failed Risky Dash${dashFaceTag}${holyDieselBloodNote}, but Supreme Pontiff's Crucifix keeps Activation open.`);
       }
       if (cleanPacket.useUnholyTrinketOnFail && unitHasUnholyTrinket(p, u, ruleset.catalog)) {
         u.flags.push("unholy_trinket_spent");
+        if (dashVKey) resolveArmedVolatileReactionBlood(draft, ruleset, p.id, dashVKey);
         return succeed(`[${p.code}] failed Dash${dashFaceTag}${holyDieselBloodNote} but spent Unholy Trinket.`);
       }
       act.dashFailedEndPending = true;
@@ -1873,6 +1952,10 @@ export function applyMatchAction(
       const p = findProfile(draft, act.unitId);
       const econ = evaluateActivationEconomy(draft, ruleset, act.unitId);
       if (!p || !econ?.chargeStatus.enabled || cleanPacket.targetUnitIds.length === 0) return fail("Charge not available.");
+      if (isFromBelowMatch(draft)) {
+        const chVKey = nextVolatileActionInvocationKey(draft, "charge");
+        armVolatileReactionForAction(draft, ruleset, p.id, chVKey);
+      }
       const spec = resolveUnitChargeBonusSpec(p, ruleset.catalog, ruleset, draft);
       const rng = nextDeterministicMatchRng(draft, `charge_${p.id}`);
       const bonusRoll =
@@ -1909,6 +1992,15 @@ export function applyMatchAction(
       const mode = cleanPacket.mode;
       if ((mode === "move" && !econ.moveStatus.enabled) || (mode === "charge" && !econ.chargeStatus.enabled) || (mode === "retreat" && !econ.retreatStatus.enabled) || (mode === "dash" && (!act.dashPassed || act.dashAllowanceInches <= 0))) {
         return fail(`${mode} is locked.`);
+      }
+
+      if (
+        isFromBelowMatch(draft) &&
+        (mode === "move" || mode === "retreat") &&
+        act.moveUsedInches < 1e-4
+      ) {
+        const mvVKey = nextVolatileActionInvocationKey(draft, mode);
+        armVolatileReactionForAction(draft, ruleset, p.id, mvVKey);
       }
 
       if (mode === "retreat" && act.movementSlot !== "retreat") {
@@ -2374,6 +2466,9 @@ export function applyMatchAction(
                 { x: u.x, y: u.y },
               ],
       });
+      if (isFromBelowMatch(draft) && !draft.pendingReaction) {
+        flushAllArmedVolatileReactionBlood(draft, ruleset, p.id);
+      }
       checkImmediateTableWipe(draft, ruleset);
       return succeed(`[${p.code}] ${mode} ${spent.toFixed(1)}" to (${u.x.toFixed(1)}, ${u.y.toFixed(1)}, z=${u.z.toFixed(1)}).`);
     }
@@ -2383,6 +2478,10 @@ export function applyMatchAction(
       if (!act || act.unitId !== cleanPacket.unitId) return fail("Unit is not active.");
       const p = findProfile(draft, cleanPacket.unitId);
       const u = draft.units[cleanPacket.unitId];
+      const lhpVKey = isFromBelowMatch(draft)
+        ? nextVolatileActionInvocationKey(draft, "spell_lhp")
+        : null;
+      if (lhpVKey && p) armVolatileReactionForAction(draft, ruleset, p.id, lhpVKey);
       if (!p || !u || !unitHasLeftHandPath(p, ruleset.catalog)) {
         return fail("Unit does not have the Left-Hand Path Goetic Spell.");
       }
@@ -2523,6 +2622,7 @@ export function applyMatchAction(
         act.moveStartPose = { x: u.x, y: u.y, rot: nextRot };
       }
 
+      if (lhpVKey) resolveArmedVolatileReactionBlood(draft, ruleset, p.id, lhpVKey);
       hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
       const remAfter =
         actionKind === "dash"
@@ -2552,10 +2652,15 @@ export function applyMatchAction(
       const deds = cleanPacket.sinDeductions ?? planDefaultSinDeductions(draft, ruleset, caster.side, caster.id, 1).deductions;
       if (deds.reduce((s, d) => s + d.amount, 0) < 1) return fail("Insufficient Sin for Slavemaster (requires 1 Sin).");
       for (const d of deds) adjustMarker(draft, ruleset, d.unitId, "sin", -d.amount);
+      const smVKey = isFromBelowMatch(draft)
+        ? nextVolatileActionInvocationKey(draft, "spell_slavemaster")
+        : null;
+      if (smVKey) armVolatileReactionForAction(draft, ruleset, caster.id, smVKey);
       act.spellsCastIds.push("up_slavemaster");
 
       if (cleanPacket.command === "sacrifice") {
         if (!yfU.flags.includes("ooa")) yfU.flags.push("ooa");
+        if (smVKey) resolveArmedVolatileReactionBlood(draft, ruleset, caster.id, smVKey);
         checkImmediateTableWipe(draft, ruleset);
         return succeed(`[${caster.code}] cast Slavemaster (Sacrifice [${yf.code}]).`);
       }
@@ -2568,6 +2673,7 @@ export function applyMatchAction(
         });
         if (!plan.legal) return fail(plan.illegalReason ?? "Illegal Slavemaster Fight.");
         commitCombatPlanWithInterrupts({ draft, before: state, ruleset, descriptor, attackerId: yf.id, action: yfOpt, plan });
+        if (smVKey) resolveArmedVolatileReactionBlood(draft, ruleset, caster.id, smVKey);
         return succeed(`[${caster.code}] cast Slavemaster (Fight [${yf.code}]).`);
       }
       if (cleanPacket.command === "shoot" && cleanPacket.targetUnitId) {
@@ -2579,6 +2685,7 @@ export function applyMatchAction(
         });
         if (!plan.legal) return fail(plan.illegalReason ?? "Illegal Slavemaster Shoot.");
         commitCombatPlanWithInterrupts({ draft, before: state, ruleset, descriptor, attackerId: yf.id, action: yfOpt, plan });
+        if (smVKey) resolveArmedVolatileReactionBlood(draft, ruleset, caster.id, smVKey);
         return succeed(`[${caster.code}] cast Slavemaster (Shoot [${yf.code}]).`);
       }
       if (cleanPacket.command === "move" && cleanPacket.moveTo) {
@@ -2593,6 +2700,7 @@ export function applyMatchAction(
         yfU.y = roundCoord(ev.landingPos.y);
         yfU.z = roundCoord(ev.landingZ);
         snapNonOverlappingSafe(draft, ruleset, yf.id);
+        if (smVKey) resolveArmedVolatileReactionBlood(draft, ruleset, caster.id, smVKey);
         return succeed(`[${caster.code}] cast Slavemaster (Move [${yf.code}]).`);
       }
       return fail("Unsupported Slavemaster command.");
@@ -2605,6 +2713,23 @@ export function applyMatchAction(
       if (!attackerProf) return fail("Attacker profile missing.");
       const action = extractUnitCombatActions(draft, ruleset, cleanPacket.unitId).find((a) => a.actionKey === cleanPacket.actionKey);
       if (!action || !action.enabled) return fail(action?.disabledReason ?? "Combat action unavailable.");
+
+      // Micro-Guardrail #2: per-invocation Volatile Reaction arming (skipping only Off-Hand continuation
+      // of an already-started Fight ACTION; legal 2nd Shoot / Cast Spell invocations each get a fresh key!)
+      const isOffHandFightContinuation =
+        action.actionMode === "fight" &&
+        !action.isTrampleAction &&
+        act.fightUsed;
+      const atkVolatileKey =
+        isFromBelowMatch(draft) && !isOffHandFightContinuation
+          ? nextVolatileActionInvocationKey(
+              draft,
+              action.isTrampleAction ? "special_trample" : action.actionMode
+            )
+          : null;
+      if (atkVolatileKey) {
+        armVolatileReactionForAction(draft, ruleset, attackerProf.id, atkVolatileKey);
+      }
 
       if (cleanPacket.shrineTerrainId) {
         const shRes = executeDirectAttackAgainstFieldShrine({
@@ -2626,6 +2751,7 @@ export function applyMatchAction(
         }
         if (shRes.combatLogEntry) draft.combatLog = [shRes.combatLogEntry, ...(draft.combatLog ?? [])].slice(0, 40);
         if (shRes.rollLogEntries.length > 0) draft.rollLog = [...shRes.rollLogEntries, ...draft.rollLog].slice(0, 30);
+        if (atkVolatileKey) resolveArmedVolatileReactionBlood(draft, ruleset, attackerProf.id, atkVolatileKey);
         return succeed(`[${attackerProf.code}] attacked Field Shrine (${shRes.hit ? "DESTROYED" : "MISS"}).`);
       }
 
@@ -2634,6 +2760,7 @@ export function applyMatchAction(
         resolveSideController(draft, attackerProf.side) === "bot" &&
         resolveSideController(draft, oppositeSide(attackerProf.side)) === "human";
       if (cleanPacket.multiStep === true || botAttackingHuman) {
+        const hadActiveBeforeMs = Boolean(draft.activeActivation?.unitId === attackerProf.id);
         const subTotal =
           action.canExcruciate && cleanPacket.toggles?.useExcruciate
             ? 2
@@ -2646,11 +2773,13 @@ export function applyMatchAction(
         const maxSwingsThisCall = atkIsBot ? subTotal : 1;
         let curDraft = draft;
         let lastToast = `[${attackerProf.code}] used ${action.shortLabel}`;
+        let msFinished = false;
         for (let subIdx = 1; subIdx <= maxSwingsThisCall; subIdx++) {
           if (subIdx > 1 && cleanPacket.targetUnitId) {
             const tu = curDraft.units[cleanPacket.targetUnitId];
             if (!tu || isUnitNonBlocking(tu, ruleset.statusFlags)) break;
           }
+          const preStepState = curDraft;
           const msRes = startMultiStepCombatSubAttack({
             state: curDraft,
             ruleset,
@@ -2681,6 +2810,20 @@ export function applyMatchAction(
           curDraft = msRes.state;
           lastToast = msRes.toastMessage;
           if (msRes.committedLogEntry) {
+            if (isFromBelowMatch(curDraft)) {
+              for (const d of msRes.committedPlan?.unitDeltas ?? []) {
+                if (d.movedTo) {
+                  checkIchorPitForcedMove(
+                    curDraft,
+                    d.unitId,
+                    attackerProf.id,
+                    nextDeterministicMatchRng(curDraft, `ichor_ms_${d.unitId}`),
+                    ruleset,
+                    preStepState.units[d.unitId]
+                  );
+                }
+              }
+            }
             hooks.onCombatSubAttackCommitted?.({
               draft: curDraft,
               before: state,
@@ -2700,6 +2843,7 @@ export function applyMatchAction(
               combatLogEntry: msRes.committedLogEntry,
             });
           }
+          if (msRes.stage === "done") msFinished = true;
           if (
             msRes.stage !== "done" ||
             !msRes.nextSubAttackRecommended ||
@@ -2707,6 +2851,27 @@ export function applyMatchAction(
             curDraft.scenarioState?.phase === "game_over"
           ) {
             break;
+          }
+        }
+        if (msFinished) {
+          if (isFromBelowMatch(curDraft) && atkVolatileKey) {
+            resolveArmedVolatileReactionBlood(
+              curDraft,
+              ruleset,
+              attackerProf.id,
+              atkVolatileKey,
+              true
+            );
+          }
+          if (hadActiveBeforeMs && !curDraft.activeActivation) {
+            hooks.onActivationEnded?.({
+              draft: curDraft,
+              ruleset,
+              unitId: attackerProf.id,
+            });
+          }
+          if (isFromBelowMatch(curDraft)) {
+            syncFromBelowOoADropsAndVisuals(curDraft, ruleset);
           }
         }
         if (
@@ -2761,6 +2926,9 @@ export function applyMatchAction(
       }
 
       const seq = runAttackSequence({ draft, before: state, ruleset, descriptor, attackerProf, action, packet: cleanPacket });
+      if (seq.ok && atkVolatileKey && !draft.pendingReaction) {
+        resolveArmedVolatileReactionBlood(draft, ruleset, attackerProf.id, atkVolatileKey);
+      }
       return seq.ok ? succeed(seq.summary) : fail(seq.reason);
     }
 
@@ -2994,6 +3162,186 @@ export function applyMatchAction(
       const usedKey = `special_action:${actionId}`;
       if (act.appliedTriggers.includes(usedKey)) {
         return fail(`Special action "${actionId}" already taken this Activation.`);
+      }
+
+      // Scenario VIII (From Below) — 4 Roll-Free Scenario ★ Actions (Rulebook p. 91)
+      if (
+        actionId === "scenario_take_sample" ||
+        actionId === "scenario_trade_samples" ||
+        actionId === "scenario_steal_samples" ||
+        actionId === "scenario_secure_samples"
+      ) {
+        if (!isFromBelowMatch(draft)) {
+          return fail("Scenario VIII Ichor Sample ACTIONs are only available in From Below.");
+        }
+        // Arm Volatile Reaction BEFORE mutating pit counts so scooping the 6th sample (1 -> 0)
+        // still places +1 Blood after the ACTION resolves!
+        const spVKey = nextVolatileActionInvocationKey(draft, actionId);
+        armVolatileReactionForAction(draft, ruleset, p.id, spVKey);
+
+        if (
+          !act.appliedTriggers.includes("first_action_charge") &&
+          !act.appliedTriggers.includes("first_action_non_charge")
+        ) {
+          act.appliedTriggers.push("first_action_non_charge");
+        }
+
+        if (actionId === "scenario_take_sample") {
+          const nonEmptyPits = findContactedIchorPits(draft, p.id, {
+            nonEmptyOnly: true,
+          });
+          const drops = findContactedGroundDrops(draft, p.id);
+          const dropTotal = drops.reduce((s, d) => s + d.count, 0);
+          const isHuman = resolveSideController(draft, p.side) === "human";
+
+          if (
+            !cleanPacket.takeSource &&
+            nonEmptyPits.length > 0 &&
+            drops.length > 0 &&
+            isHuman
+          ) {
+            act.appliedTriggers.push(usedKey);
+            draft.pendingReaction = {
+              id: makeReactionId(draft, "special_choice"),
+              kind: "special_action_choice",
+              awaitingSide: p.side,
+              actorUnitId: p.id,
+              targetUnitId: p.id,
+              payload: {
+                actionId: "scenario_take_sample",
+                targetUnitId: p.id,
+                outcome: "SUCCESS",
+                removeAmount: 1,
+                pitTerrainId: nonEmptyPits[0].id,
+                options: [
+                  {
+                    choiceId: "take_pit",
+                    label: `🧪 From ${nonEmptyPits[0].label} (+1)`,
+                  },
+                  {
+                    choiceId: "take_ground",
+                    label: `🧪 Ground Samples (+${dropTotal})`,
+                  },
+                ],
+              },
+            };
+            return succeed(
+              `[${p.code}] Take Sample — choose Ichor Pit (+1) or Ground Samples (+${dropTotal}).`
+            );
+          }
+
+          const resolvedSource: "pit" | "ground" | undefined =
+            cleanPacket.takeSource ??
+            (nonEmptyPits.length > 0 && drops.length > 0
+              ? dropTotal >= 2
+                ? "ground"
+                : "pit"
+              : undefined);
+          const res = executeFromBelowTakeSample(draft, ruleset, p.id, {
+            takeSource: resolvedSource,
+            pitTerrainId: cleanPacket.pitTerrainId,
+          });
+          if (!res.ok) return fail(res.reason);
+          act.appliedTriggers.push(usedKey);
+          const vRes = resolveArmedVolatileReactionBlood(draft, ruleset, p.id, spVKey);
+          hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
+          return succeed(vRes.note ? `${res.summary} • ${vRes.note}` : res.summary);
+        }
+
+        if (actionId === "scenario_trade_samples") {
+          const allyId = cleanPacket.targetUnitId;
+          if (!allyId) return fail("Select a friendly model in base contact to Trade Samples.");
+          const allyP = findProfile(draft, allyId);
+          if (!allyP || allyP.side !== p.side) {
+            return fail("Trade Samples requires a friendly model in base contact.");
+          }
+          const selfCount = getUnitCarriedIchorSamples(draft, p.id);
+          const allyCount = getUnitCarriedIchorSamples(draft, allyId);
+          const totalSamples = selfCount + allyCount;
+          if (totalSamples <= 0) {
+            return fail("Neither model carries any Ichor Samples to trade.");
+          }
+          const isHuman = resolveSideController(draft, p.side) === "human";
+          if (
+            cleanPacket.tradeSelfFinalCount === undefined &&
+            totalSamples >= 2 &&
+            isHuman
+          ) {
+            const preCheck = executeFromBelowTradeSamples(
+              structuredClone(draft),
+              ruleset,
+              p.id,
+              allyId,
+              { selfFinalCount: selfCount > 0 ? 0 : totalSamples }
+            );
+            if (!preCheck.ok) return fail(preCheck.reason);
+            act.appliedTriggers.push(usedKey);
+            draft.pendingReaction = {
+              id: makeReactionId(draft, "special_choice"),
+              kind: "special_action_choice",
+              awaitingSide: p.side,
+              actorUnitId: p.id,
+              targetUnitId: allyId,
+              payload: {
+                actionId: "scenario_trade_samples",
+                targetUnitId: allyId,
+                outcome: "SUCCESS",
+                removeAmount: totalSamples,
+                tradeAllocator: {
+                  selfCode: p.code,
+                  allyCode: allyP.code,
+                  totalSamples,
+                  initialSelfCount: selfCount,
+                  defaultSelfFinalCount: selfCount > 0 ? 0 : totalSamples,
+                },
+                options: [
+                  { choiceId: "trade_split", label: "✓ Apply Trade" },
+                ],
+              },
+            };
+            return succeed(
+              `[${p.code}] Trade Samples with [${allyP.code}] (total ${totalSamples}) — choose split.`
+            );
+          }
+
+          const res = executeFromBelowTradeSamples(draft, ruleset, p.id, allyId, {
+            selfFinalCount: cleanPacket.tradeSelfFinalCount,
+          });
+          if (!res.ok) return fail(res.reason);
+          act.appliedTriggers.push(usedKey);
+          const vRes = resolveArmedVolatileReactionBlood(draft, ruleset, p.id, spVKey);
+          hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
+          return succeed(vRes.note ? `${res.summary} • ${vRes.note}` : res.summary);
+        }
+
+        if (actionId === "scenario_steal_samples") {
+          const enemyId = cleanPacket.targetUnitId;
+          if (!enemyId) return fail("Select a Down enemy model carrying Ichor Samples in base contact.");
+          const res = executeFromBelowStealSamples(draft, ruleset, p.id, enemyId, {
+            stealCount: cleanPacket.stealCount,
+          });
+          if (!res.ok) return fail(res.reason);
+          act.appliedTriggers.push(usedKey);
+          const vRes = resolveArmedVolatileReactionBlood(draft, ruleset, p.id, spVKey);
+          hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
+          return succeed(vRes.note ? `${res.summary} • ${vRes.note}` : res.summary);
+        }
+
+        // scenario_secure_samples
+        const res = executeFromBelowSecureSamples(draft, ruleset, p.id, {
+          secureCount: cleanPacket.secureCount,
+        });
+        if (!res.ok) return fail(res.reason);
+        act.appliedTriggers.push(usedKey);
+        const vRes = resolveArmedVolatileReactionBlood(draft, ruleset, p.id, spVKey);
+        hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
+        return succeed(vRes.note ? `${res.summary} • ${vRes.note}` : res.summary);
+      }
+
+      // Non-scenario ★ Action: arm Volatile Reaction before executing (resolved via succeed/finishActiveActivation/resolve_special_choice)
+      if (isFromBelowMatch(draft)) {
+        const spVKey = nextVolatileActionInvocationKey(draft, `sp_${actionId}`);
+        armVolatileReactionForAction(draft, ruleset, p.id, spVKey);
       }
 
       const measureGap = (
@@ -4599,6 +4947,41 @@ export function applyMatchAction(
 
       draft.pendingReaction = null;
 
+      if (pending.actionId === "scenario_take_sample") {
+        const takeSource: "pit" | "ground" =
+          cleanPacket.choice === "take_ground" ? "ground" : "pit";
+        const res = executeFromBelowTakeSample(draft, ruleset, actorP.id, {
+          takeSource,
+        });
+        if (!res.ok) return fail(res.reason);
+        const vNotes = flushAllArmedVolatileReactionBlood(draft, ruleset, actorP.id);
+        hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
+        return succeed(
+          vNotes.length > 0 ? `${res.summary} • ${vNotes.join(" • ")}` : res.summary
+        );
+      }
+
+      if (pending.actionId === "scenario_trade_samples") {
+        const res = executeFromBelowTradeSamples(
+          draft,
+          ruleset,
+          actorP.id,
+          targetP.id,
+          {
+            selfFinalCount:
+              typeof cleanPacket.tradeSelfFinalCount === "number"
+                ? cleanPacket.tradeSelfFinalCount
+                : pending.tradeAllocator?.defaultSelfFinalCount,
+          }
+        );
+        if (!res.ok) return fail(res.reason);
+        const vNotes = flushAllArmedVolatileReactionBlood(draft, ruleset, actorP.id);
+        hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
+        return succeed(
+          vNotes.length > 0 ? `${res.summary} • ${vNotes.join(" • ")}` : res.summary
+        );
+      }
+
       if (
         (pending.actionId === "arise_and_be_healed" ||
           pending.actionId === "ilm_al_mizan") &&
@@ -5097,6 +5480,9 @@ export function applyMatchAction(
         mode: "retreat",
         spentInches: spent,
       });
+      if (isFromBelowMatch(draft)) {
+        flushAllArmedVolatileReactionBlood(draft, ruleset, retP.id);
+      }
 
       const summaryParts: string[] = [];
       if (nextPayload.onRetreatNotes.length > 0) {
@@ -5123,7 +5509,24 @@ export function applyMatchAction(
       });
       if (!msRes.ok) return fail(msRes.reason ?? "Illegal scatter resolution.");
       const nextState = msRes.state;
+      const hadActiveScatter = Boolean(
+        draft.activeActivation?.unitId === pending.payload.finalization.attackerId
+      );
       if (msRes.committedLogEntry) {
+        if (isFromBelowMatch(nextState)) {
+          for (const d of msRes.committedPlan?.unitDeltas ?? []) {
+            if (d.movedTo) {
+              checkIchorPitForcedMove(
+                nextState,
+                d.unitId,
+                pending.payload.finalization.attackerId,
+                nextDeterministicMatchRng(nextState, `ichor_scat_${d.unitId}`),
+                ruleset,
+                state.units[d.unitId]
+              );
+            }
+          }
+        }
         hooks.onCombatSubAttackCommitted?.({
           draft: nextState,
           before: state,
@@ -5135,6 +5538,25 @@ export function applyMatchAction(
           unitDeltas: msRes.committedPlan?.unitDeltas ?? [],
           combatLogEntry: msRes.committedLogEntry,
         });
+      }
+      if (msRes.stage === "done") {
+        if (isFromBelowMatch(nextState)) {
+          flushAllArmedVolatileReactionBlood(
+            nextState,
+            ruleset,
+            pending.payload.finalization.attackerId
+          );
+        }
+        if (hadActiveScatter && !nextState.activeActivation) {
+          hooks.onActivationEnded?.({
+            draft: nextState,
+            ruleset,
+            unitId: pending.payload.finalization.attackerId,
+          });
+        }
+        if (isFromBelowMatch(nextState)) {
+          syncFromBelowOoADropsAndVisuals(nextState, ruleset);
+        }
       }
       if (
         nextState.scenarioState?.phase === "activation" &&
@@ -5175,7 +5597,24 @@ export function applyMatchAction(
       });
       if (!msRes.ok) return fail(msRes.reason ?? "Illegal pre-Injury resolution.");
       const nextState = msRes.state;
+      const hadActivePreInj = Boolean(
+        draft.activeActivation?.unitId === pending.payload.finalization.attackerId
+      );
       if (msRes.committedLogEntry) {
+        if (isFromBelowMatch(nextState)) {
+          for (const d of msRes.committedPlan?.unitDeltas ?? []) {
+            if (d.movedTo) {
+              checkIchorPitForcedMove(
+                nextState,
+                d.unitId,
+                pending.payload.finalization.attackerId,
+                nextDeterministicMatchRng(nextState, `ichor_pi_${d.unitId}`),
+                ruleset,
+                state.units[d.unitId]
+              );
+            }
+          }
+        }
         hooks.onCombatSubAttackCommitted?.({
           draft: nextState,
           before: state,
@@ -5187,6 +5626,25 @@ export function applyMatchAction(
           unitDeltas: msRes.committedPlan?.unitDeltas ?? [],
           combatLogEntry: msRes.committedLogEntry,
         });
+      }
+      if (msRes.stage === "done") {
+        if (isFromBelowMatch(nextState)) {
+          flushAllArmedVolatileReactionBlood(
+            nextState,
+            ruleset,
+            pending.payload.finalization.attackerId
+          );
+        }
+        if (hadActivePreInj && !nextState.activeActivation) {
+          hooks.onActivationEnded?.({
+            draft: nextState,
+            ruleset,
+            unitId: pending.payload.finalization.attackerId,
+          });
+        }
+        if (isFromBelowMatch(nextState)) {
+          syncFromBelowOoADropsAndVisuals(nextState, ruleset);
+        }
       }
       if (
         nextState.scenarioState?.phase === "activation" &&
@@ -5223,6 +5681,29 @@ export function applyMatchAction(
       });
       if (!msRes.ok) return fail(msRes.reason ?? "Illegal post-damage resolution.");
       const nextState = msRes.state;
+      const postDmgAttackerId = pending.payload.finalization.attackerId;
+      const hadActivePostDmg = Boolean(
+        draft.activeActivation?.unitId === postDmgAttackerId
+      );
+      if (msRes.stage === "done") {
+        if (isFromBelowMatch(nextState)) {
+          flushAllArmedVolatileReactionBlood(
+            nextState,
+            ruleset,
+            postDmgAttackerId
+          );
+        }
+        if (hadActivePostDmg && !nextState.activeActivation) {
+          hooks.onActivationEnded?.({
+            draft: nextState,
+            ruleset,
+            unitId: postDmgAttackerId,
+          });
+        }
+        if (isFromBelowMatch(nextState)) {
+          syncFromBelowOoADropsAndVisuals(nextState, ruleset);
+        }
+      }
       if (
         nextState.scenarioState?.phase === "activation" &&
         !nextState.activeActivation &&

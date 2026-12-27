@@ -9,6 +9,7 @@ import type { ScenarioMapLayout } from "../mapGen";
 export type RegisteredScenarioId =
   | "claim_no_mans_land"
   | "hunt_for_heroes"
+  | "from_below"
   | "fields_of_glory"
   | "the_high_ground"
   | "great_war";
@@ -49,6 +50,35 @@ export interface ObjectiveTerrainGroup {
   footprintPolygons: Point2D[][];
 }
 
+export interface FromBelowGroundDrop {
+  id: string;
+  x: number;
+  y: number;
+  z: number;
+  count: number;
+}
+
+export interface FromBelowRuntimeData {
+  /** Remaining Ichor Samples in each Ichor Pit keyed by TerrainPiece.id (initialized to 6 each). */
+  pitSamplesByTerrainId: Record<string, number>;
+  /** Carried Ichor Sample count per live unitId (0 omitted). */
+  carriedSamplesByUnitId: Record<string, number>;
+  /** Subset of carried samples on unitId directly stolen by that model via Steal Samples ACTION (for Vial Thief). */
+  stolenCarriedByUnitId: Record<string, number>;
+  /** Dropped ground Ichor Sample stacks (radius 0.5"). */
+  groundDrops: FromBelowGroundDrop[];
+  /** Secured Ichor Samples per side (1 VP each). */
+  securedSamples: { south: number; north: number };
+  /** Cumulative Ichor Samples secured by each unitId across the game (for For Science >= 3). */
+  cumulativeSecuredByUnitId: Record<string, number>;
+  /** Active unitId if it started its current Activation INSIDE (>50% base overlap) any Ichor Pit (for Splash Back). */
+  activationStartedInsidePitUnitId?: string | null;
+  /** Monotonic per-Activation invocation counter for Volatile Reaction per-ACTION keying. */
+  volatileInvocationSeq?: number;
+  /** Deterministic sequence counter for ground drop marker IDs. */
+  nextDropSeq?: number;
+}
+
 export interface ScenarioCustomRuntimeData {
   /** Unit IDs deployed via Stage-2 `special_board_wide` Infiltrator rules (disqualifies Scenario II `Linebreaker`). */
   deployedViaSpecialInfiltratorIds?: string[];
@@ -73,6 +103,8 @@ export interface ScenarioCustomRuntimeData {
   endOfGameBonusVp?: { south: number; north: number };
   /** Human-readable End-of-Game breakdown notes. */
   endOfGameSummaryLines?: string[];
+  /** Scenario VIII (From Below) Ichor Pit / Sample / Deed tracking state. */
+  fromBelow?: FromBelowRuntimeData;
 }
 
 export interface RegisteredScenarioDescriptor extends ScenarioDescriptor {

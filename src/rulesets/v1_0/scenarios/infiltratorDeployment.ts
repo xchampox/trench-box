@@ -5,6 +5,7 @@ import {
   collectMatchStateUnitLoSOccluders,
   computeLoS25D,
   distance2D,
+  distanceToPolygonEdges,
   doesImpassableOrBarrierBlockAtZ,
   doesPieceSolidMassOverlapUnitZ,
   getTerrainFloorAtPoint,
@@ -14,7 +15,9 @@ import {
   measureBaseEdgeGap3D,
   normalizeDegrees,
   pointInPolygon,
+  polygonCentroid,
   roundCoord,
+  sampleBasePerimeter,
 } from "../../../engine/geometry";
 import {
   doesFootprintTouchDangerousTerrain,
@@ -100,6 +103,37 @@ export function buildSpecialInfiltratorConstraints(
  * (`own_dz` -> `normal_dz_plus_6` -> `special_board_wide`)
  * ========================================================================== */
 
+export function measureBaseRimDistanceToPolygon2D(
+  footprint: { center: Point2D; rot: number; base: UnitProfile["base"] },
+  poly: Point2D[]
+): number {
+  if (poly.length < 3) return 999;
+  if (
+    pointInPolygon(footprint.center, poly) ||
+    areBaseAndPolygonOverlapping2D(footprint, poly, 0)
+  ) {
+    return 0;
+  }
+  const perim = sampleBasePerimeter(
+    footprint.center,
+    footprint.rot,
+    footprint.base,
+    32
+  );
+  let best = Number.POSITIVE_INFINITY;
+  for (const pt of perim) {
+    const d = distanceToPolygonEdges(pt, poly);
+    if (d < best) best = d;
+  }
+  for (const v of poly) {
+    for (const pt of perim) {
+      const d = distance2D(v, pt);
+      if (d < best) best = d;
+    }
+  }
+  return Number.isFinite(best) ? best : 999;
+}
+
 export interface EvaluateInfiltratorDeploymentInput {
   state: MatchState;
   ruleset: RulesetConstants;
@@ -111,6 +145,8 @@ export interface EvaluateInfiltratorDeploymentInput {
   infiltratorMode: InfiltratorDeploymentMode;
   infiltratorBandInches?: number;
   specialObjectiveBufferInches?: number;
+  specialExcludedTerrainTag?: string;
+  specialExcludedTerrainBufferInches?: number;
   useNormalFallback?: boolean;
 }
 
@@ -426,10 +462,27 @@ export function evaluateInfiltratorDeployment(
     const objGroups = collectObjectiveGroups(state);
     for (const g of objGroups) {
       const dist = measureBaseRimDistanceToObjective2D(footprint, g);
-      if (dist <= objBuf - 1e-6) {
+      if (dist <= objBuf + 1e-6) {
         return illegal(
           `Special Infiltrator cannot deploy within ${objBuf}" of ${g.label} (${dist.toFixed(1)}").`,
           `✗ <${objBuf}" from Objective`
+        );
+      }
+    }
+  }
+
+  // 7d. Outside Scenario Special Excluded Terrain Buffer (e.g. 6.0" from Ichor Pits in From Below, Rulebook pp. 15, 91)
+  // `"within 6""` includes exact `6.0"` (`dist <= buffer + 1e-6`).
+  const exclTag = input.specialExcludedTerrainTag;
+  const exclBuf = input.specialExcludedTerrainBufferInches ?? 0;
+  if (exclTag && exclBuf > 0) {
+    for (const piece of state.terrain) {
+      if (piece.points.length < 3 || !piece.tags.includes(exclTag)) continue;
+      const dist = measureBaseRimDistanceToPolygon2D(footprint, piece.points);
+      if (dist <= exclBuf + 1e-6) {
+        return illegal(
+          `Special Infiltrator cannot deploy within ${exclBuf}" of ${piece.label} (${dist.toFixed(1)}").`,
+          `✗ ≤${exclBuf}" from ${piece.label}`
         );
       }
     }
@@ -473,11 +526,19 @@ export function findBestSpecialInfiltratorPlacement(
     descriptor.specialObjectiveBufferInches ??
     descriptor.noInfiltrateObjectiveRadiusInches ??
     0;
+  const exclTag = descriptor.specialTerrainExclusionTag;
+  const exclBuf = descriptor.specialTerrainExclusionBufferInches ?? 0;
   const defaultRot = profile.side === "south" ? 0 : 180;
   const bw = state.board.width;
   const bh = state.board.height;
   const dangerousTag = ruleset.movement.dangerousTag ?? "dangerous";
   const objGroups = collectObjectiveGroups(state);
+  const exclPieces =
+    exclTag && exclBuf > 0
+      ? state.terrain.filter(
+          (t) => t.points.length >= 3 && t.tags.includes(exclTag)
+        )
+      : [];
 
   // 1. If special_allowed, deterministically scan covert midfield & objective-adjacent spots first!
   if (infilMode === "special") {
@@ -489,6 +550,22 @@ export function findBestSpecialInfiltratorPlacement(
         const ang = (k / 12) * Math.PI * 2;
         const cx = roundCoord(g.center.x + Math.cos(ang) * (g.radiusInches + ringRadius));
         const cy = roundCoord(g.center.y + Math.sin(ang) * (g.radiusInches + ringRadius));
+        if (cx >= 1.4 && cx <= bw - 1.4 && cy >= 1.4 && cy <= bh - 1.4) {
+          midCandidates.push({ x: cx, y: cy });
+        }
+      }
+    }
+    for (const piece of exclPieces) {
+      const c = polygonCentroid(piece.points);
+      const maxR = Math.max(
+        2.0,
+        ...piece.points.map((pt) => distance2D(c, pt))
+      );
+      const rRing = maxR + exclBuf + 1.15;
+      for (let k = 0; k < 12; k++) {
+        const ang = (k / 12) * Math.PI * 2;
+        const cx = roundCoord(c.x + Math.cos(ang) * rRing);
+        const cy = roundCoord(c.y + Math.sin(ang) * rRing);
         if (cx >= 1.4 && cx <= bw - 1.4 && cy >= 1.4 && cy <= bh - 1.4) {
           midCandidates.push({ x: cx, y: cy });
         }
@@ -520,6 +597,8 @@ export function findBestSpecialInfiltratorPlacement(
         infiltratorMode: "special",
         infiltratorBandInches: bandInches,
         specialObjectiveBufferInches: objBuf,
+        specialExcludedTerrainTag: exclTag,
+        specialExcludedTerrainBufferInches: exclBuf,
       });
       if (!ev.ok || ev.tier !== "special_board_wide") continue;
       if (

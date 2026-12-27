@@ -84,6 +84,8 @@ import {
   drawDeploymentZonePills,
   drawNormalTerrainMicroBadges,
   drawScenarioMarker,
+  drawScenarioTerrainBadges,
+  drawScenarioBoardMarkers,
   drawLoSOverlay,
   drawMoveLoSSightlines,
   drawUnitDragUnderlay,
@@ -2695,6 +2697,9 @@ export class BattlefieldCanvas {
       );
     }
 
+    // 4.85. Rules-Agnostic Scenario Terrain Badges (e.g. pit sample counts / status)
+    drawScenarioTerrainBadges(rc, ctx, state, frameBadgeBoxes);
+
     // 4.9. Scenario Underlay (Infiltrator +6" Guide Lines & Objective Control Rings)
     if (scenarioOverlay) {
       drawScenarioOverlayUnderlay(rc, ctx, scenarioOverlay);
@@ -2878,6 +2883,9 @@ export class BattlefieldCanvas {
         resolvedObjectiveMedallions.get(`marker:${marker.id}`)
       );
     }
+
+    // 6.1. Rules-Agnostic Scenario Board Markers (dropped tokens / caches / reliquaries)
+    drawScenarioBoardMarkers(rc, ctx, state);
 
     // 7. Active Token Drag Ghost, Multi-Segment Path & Forward Overshoot Ghost (behind live token)
     if (activeDragVisuals) {

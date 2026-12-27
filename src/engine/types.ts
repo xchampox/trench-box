@@ -430,6 +430,32 @@ export interface ScenarioPostDeploySecretState {
   revealedKeys: string[];
 }
 
+export type ScenarioPresentationTone = "amber" | "crimson" | "teal" | "muted";
+
+export interface ScenarioBoardMarker {
+  id: string;
+  x: number;
+  y: number;
+  z: number;
+  radiusInches: number;
+  label: string;
+  sublabel?: string;
+  count?: number;
+  tone?: ScenarioPresentationTone;
+}
+
+export interface ScenarioTerrainBadge {
+  label: string;
+  sublabel?: string;
+  tone?: ScenarioPresentationTone;
+}
+
+export interface ScenarioUnitCounter {
+  label: string;
+  count: number;
+  tone?: "amber" | "teal";
+}
+
 export interface ScenarioRuntimeState {
   phase: MatchPhase;
   dzRollOff?: {
@@ -450,6 +476,9 @@ export interface ScenarioRuntimeState {
   };
   postDeploySecret?: ScenarioPostDeploySecretState | null;
   customData?: Record<string, unknown>;
+  scenarioMarkers?: ScenarioBoardMarker[];
+  terrainBadges?: Record<string, ScenarioTerrainBadge>;
+  unitScenarioCounters?: Record<string, ScenarioUnitCounter>;
   startingMoraleCount: { south: number; north: number };
   initiative?: {
     turn: number;

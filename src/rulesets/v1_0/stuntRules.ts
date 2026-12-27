@@ -1,4 +1,10 @@
 import {
+  computeNetInjuryModifier,
+  resolveTargetInjury,
+} from "../../engine/combat";
+import {
+  detectLedgeDropOffProximity,
+  getEffectiveSilhouetteHeight,
   isUnitNonBlocking,
   measureBaseEdgeGap2D,
   measureBaseEdgeGap3D,
@@ -1308,4 +1314,265 @@ export function executeV1DangerousTerrain(
     found.state,
     mods.actualInfectionSpent
   );
+}
+
+/**
+ * Un-keyworded Environmental Injury Roll (e.g. Scenario VIII *From Below*
+ * Volatile Reaction at End of Activation or on Forced Move into a non-empty Ichor Pit):
+ * - Applies normal Armour, passive environmental Injury modifiers, `TOUGH`, `GOLEM`,
+ *   `Down`-on-`Down` (+2 Blood), `Memento Mori`, and Ledge-Fall check if knocked `Down`.
+ * - Carries 0 weapon damage keywords (`FIRE`/`GAS`/`SHRAPNEL`/`IGNORE ARMOUR` = false).
+ * - `NEGATE DANGEROUS TERRAIN` does NOT bypass it.
+ */
+export function executeV1VolatileReactionInjury(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  unitId: string,
+  sourceLabel = "Volatile Reaction (Ichor Pit)",
+  opts?: StuntRollOptions
+): ResolvedStuntOutcome | null {
+  const found = findUnit(state, unitId);
+  const defense = buildEnvironmentalTargetDefenseSpec(state, ruleset, unitId, {
+    targetBlessingSpent: opts?.targetBlessingSpentForInjury,
+    useBloodbath: opts?.useBloodbathOnInjury,
+    extraBloodDiceSpent: opts?.extraBloodDiceSpentForInjury,
+    manualFlatMod: opts?.manualInjuryFlatMod,
+    oracleBeastCloakUsed: opts?.oracleBeastCloakUsed,
+    perversionSinStripped: opts?.perversionSinStripped,
+  });
+  if (!found || !defense) return null;
+
+  const { profile, state: uState } = found;
+  const { catalog } = ruleset;
+  const passiveEnv = evaluatePassiveEnvironmentalInjuryModifiers(profile, catalog, {
+    hasFire: false,
+    hasGas: false,
+  });
+  const sultanEnv = evaluateIronSultanateEnvironmentalInjuryModifiers(
+    profile,
+    catalog,
+    { hasFire: false, hasGas: false }
+  );
+  const naEnv = evaluateNewAntiochEnvironmentalInjuryModifiers(
+    profile,
+    uState,
+    catalog,
+    { hasShrapnel: false }
+  );
+  const hereticEnv = evaluateHereticEnvironmentalInjuryModifiers(
+    state,
+    ruleset,
+    profile,
+    uState
+  );
+  const bgMod = evaluateBlackGrailInjuryModifiers(profile, catalog).reduce(
+    (s, t) => s + t.value,
+    0
+  );
+  const martyrMod = unitHasMartyrPenitent(profile, catalog) ? -1 : 0;
+
+  const baseInjuryDiceMod =
+    Math.round(opts?.manualInjuryDiceMod ?? 0) +
+    passiveEnv.injuryDiceMod +
+    sultanEnv.injuryDiceMod +
+    naEnv.injuryDiceMod +
+    hereticEnv.injuryDiceMod +
+    bgMod +
+    martyrMod;
+
+  const modBreakdown = computeNetInjuryModifier({
+    rulesetDice: ruleset.dice,
+    nonImperviousArmourMod: defense.nonImperviousArmourMod,
+    imperviousArmourMod: defense.imperviousArmourMod,
+    ignoreArmour: false,
+    armourPiercingCount: 0,
+    weaponFlatMod: 0,
+    defenderReactionFlatMod: defense.defenderReactionFlatMod,
+    manualFlatMod: defense.manualFlatMod,
+  });
+
+  const injury = resolveTargetInjury({
+    rulesetDice: ruleset.dice,
+    targetCurrentBlood: defense.targetCurrentBlood,
+    targetCurrentBlessing: defense.targetCurrentBlessing,
+    targetCurrentSin: defense.targetCurrentSin,
+    targetIsAlreadyDown: defense.targetIsAlreadyDown,
+    targetIsActiveInActivation: defense.targetIsActiveInActivation,
+    useBloodbath: Boolean(defense.useBloodbath),
+    extraBloodDiceSpent: defense.extraBloodDiceSpent ?? 0,
+    targetBlessingSpent: defense.targetBlessingSpent ?? 0,
+    baseInjuryDiceMod,
+    netFlatMod: modBreakdown.netFlatMod,
+    hasFire: false,
+    hasGas: false,
+    hasShrapnel: false,
+    targetNegatesFire: defense.targetNegatesFire,
+    targetNegatesGas: defense.targetNegatesGas,
+    targetNegatesShrapnel: defense.targetNegatesShrapnel,
+    targetIsGolem: defense.targetIsGolem,
+    targetHasUnspentTough: defense.targetHasUnspentTough,
+    targetHasStandfast: defense.targetHasStandfast,
+    targetInSoporificSmog: defense.targetInSoporificSmog,
+    naamahriteMinorAsNoEffect: defense.naamahriteMinorAsNoEffect,
+    oracleBeastCloakUsed: defense.oracleBeastCloakUsed,
+    perversionSinStripped: defense.perversionSinStripped,
+    manualInjuryDice: opts?.manualInjuryDice,
+    rng: opts?.rng,
+  });
+
+  const markerDeltas: Record<string, number> = {};
+  const addFlags: string[] = [];
+  if (injury.bloodSpentFromTarget > 0) {
+    markerDeltas.blood = (markerDeltas.blood ?? 0) - injury.bloodSpentFromTarget;
+  }
+  if (injury.blessingSpentFromTarget > 0) {
+    markerDeltas.blessing =
+      (markerDeltas.blessing ?? 0) - injury.blessingSpentFromTarget;
+  }
+  if (injury.perversionSinStripped > 0) {
+    markerDeltas.sin = (markerDeltas.sin ?? 0) - injury.perversionSinStripped;
+  }
+  if (injury.finalBloodPlacedOnTarget > 0) {
+    markerDeltas.blood =
+      (markerDeltas.blood ?? 0) + injury.finalBloodPlacedOnTarget;
+  }
+  if (defense.oracleBeastCloakUsed) {
+    markerDeltas.sin = (markerDeltas.sin ?? 0) - 3;
+  }
+  for (const k of Object.keys(markerDeltas)) {
+    if (markerDeltas[k] === 0) delete markerDeltas[k];
+  }
+  if (injury.spendsToughFlag) addFlags.push("tough_spent");
+  if (injury.appliesDownFlag) addFlags.push("down");
+  if (injury.appliesOoaFlag) addFlags.push("ooa");
+  const endsActivation =
+    defense.targetIsActiveInActivation &&
+    (injury.appliesDownFlag || injury.appliesOoaFlag || injury.endsTargetActivation);
+  if (endsActivation && !addFlags.includes("activated")) {
+    addFlags.push("activated");
+  }
+
+  const rollLogEntries =
+    injury.allDice.length > 0
+      ? [
+          {
+            id: `volatile_inj_${Date.now().toString(36)}_${Math.random()
+              .toString(36)
+              .slice(2, 7)}`,
+            timestamp: Date.now(),
+            turn: Math.max(1, Math.round(state.turn)),
+            mode: (injury.keepCount >= 3 ? "bloodbath" : "injury") as
+              | "injury"
+              | "bloodbath",
+            actorLabel: `[${profile.code}] ${profile.name} • ${sourceLabel}`.slice(
+              0,
+              220
+            ),
+            diceMod: injury.totalInjuryDiceMod,
+            armourMod: Math.round(modBreakdown.survivingArmourMod),
+            flatMod:
+              Math.round(defense.defenderReactionFlatMod ?? 0) +
+              Math.round(defense.manualFlatMod ?? 0),
+            allDice: injury.allDice.map((d) => ({ ...d })),
+            keptSum: injury.keptSum,
+            total: injury.total,
+            outcome: (injury.finalOutcome === "OUT_OF_ACTION"
+              ? "OUT_OF_ACTION"
+              : injury.finalOutcome === "DOWN"
+              ? "DOWN"
+              : injury.finalOutcome === "MINOR_HIT"
+              ? "MINOR_HIT"
+              : "NO_EFFECT") as
+              | "NO_EFFECT"
+              | "MINOR_HIT"
+              | "DOWN"
+              | "OUT_OF_ACTION",
+            outcomeLabel: injury.outcomeLabel,
+          },
+        ]
+      : [];
+
+  let outcome = applyNewAntiochStuntPostGuards(
+    {
+      kind: "dangerous_terrain",
+      passed: !injury.appliesDownFlag && !injury.appliesOoaFlag,
+      skippedRoll: false,
+      actionRoll: null,
+      injuryResult: injury,
+      relocateTo: null,
+      markerDeltas,
+      addFlags,
+      removeFlags: [],
+      ...(defense.oracleBeastCloakUsed
+        ? { setOracleCloakUsedTurn: Math.max(1, Math.round(state.turn)) }
+        : {}),
+      setsDivingChargeBonusPending: false,
+      endsActivation,
+      summary: `${sourceLabel}: ${injury.outcomeLabel}${
+        injury.finalBloodPlacedOnTarget > 0
+          ? ` (+${injury.finalBloodPlacedOnTarget} Blood)`
+          : ""
+      }`,
+      notes: [
+        `${sourceLabel}: rolled ${injury.total} (${injury.outcomeLabel})`,
+        ...injury.notes,
+      ],
+      rollLogEntries,
+    },
+    profile,
+    catalog,
+    uState,
+    0
+  );
+
+  // If the Injury Roll newly knocks the model Down (not OoA) while near a >= 3" ledge, check Ledge Fall
+  if (
+    outcome.addFlags.includes("down") &&
+    !outcome.addFlags.includes("ooa") &&
+    !uState.flags.includes("down")
+  ) {
+    const ledge = detectLedgeDropOffProximity({
+      unitPos: { x: uState.x, y: uState.y, z: uState.z, rot: uState.rot },
+      base: profile.base,
+      effHeight: getEffectiveSilhouetteHeight(profile, uState, ruleset.statusFlags),
+      terrain: state.terrain,
+      movementRules: ruleset.movement,
+      board: state.board,
+    });
+    if (ledge) {
+      const ledgeRes = executeV1LedgeKnockdown(state, ruleset, unitId, ledge, {
+        rng: opts?.rng,
+        applyTriggeringDownDirectly: false,
+        currentBloodOverride: Math.max(
+          0,
+          (uState.markers.blood ?? 0) + (outcome.markerDeltas.blood ?? 0)
+        ),
+      });
+      if (ledgeRes) {
+        const mergedDeltas: Record<string, number> = { ...outcome.markerDeltas };
+        for (const [k, v] of Object.entries(ledgeRes.markerDeltas)) {
+          mergedDeltas[k] = (mergedDeltas[k] ?? 0) + v;
+          if (mergedDeltas[k] === 0) delete mergedDeltas[k];
+        }
+        if (ledgeRes.extraAlreadyDownBloodFromTrigger) {
+          mergedDeltas.blood =
+            (mergedDeltas.blood ?? 0) + ledgeRes.extraAlreadyDownBloodFromTrigger;
+        }
+        const mergedFlags = Array.from(
+          new Set([...outcome.addFlags, ...ledgeRes.addFlags])
+        );
+        outcome = {
+          ...outcome,
+          markerDeltas: mergedDeltas,
+          addFlags: mergedFlags,
+          relocateTo: ledgeRes.relocateTo ?? outcome.relocateTo,
+          notes: [...outcome.notes, ...ledgeRes.notes],
+          rollLogEntries: [...outcome.rollLogEntries, ...ledgeRes.rollLogEntries],
+          summary: `${outcome.summary} • ${ledgeRes.summary}`,
+        };
+      }
+    }
+  }
+
+  return outcome;
 }

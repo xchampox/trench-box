@@ -1217,6 +1217,35 @@ export class ActivationBar {
           (sum, g) => sum + g.targets.filter((t) => !t.negatesFire).length,
           0
         );
+        const prevTopCombatId = state.combatLog?.[0]?.id ?? null;
+        const newTopCombat = res.state.combatLog?.[0] ?? null;
+        const volatileLog =
+          newTopCombat &&
+          newTopCombat.id !== prevTopCombatId &&
+          newTopCombat.id.startsWith("cbt_volatile_")
+            ? newTopCombat
+            : null;
+        if (volatileLog) {
+          const tgt = volatileLog.targets[0];
+          const diceFace =
+            tgt?.injuryDice && tgt.injuryDice.length > 0
+              ? ` (${formatDiceRollBreakdown({
+                  allDice: tgt.injuryDice,
+                  poolDesc: tgt.injuryPoolDesc,
+                  total: tgt.injuryTotal,
+                  mode: "injury",
+                })})`
+              : "";
+          this.callbacks.onToast(
+            `🧪 Volatile Reaction on [${profile.code}] → ${
+              tgt?.outcomeLabel ?? "No Effect"
+            }${diceFace} (Ctrl+Z to undo).`,
+            tgt?.outcome === "OUT_OF_ACTION" || tgt?.outcome === "DOWN"
+              ? "error"
+              : "info"
+          );
+          return;
+        }
         this.callbacks.onToast(
           bloodHits > 0
             ? `Ended [${profile.code}] activation & auto-applied ${bloodHits} Blood Marker(s) (Ctrl+Z to undo).`

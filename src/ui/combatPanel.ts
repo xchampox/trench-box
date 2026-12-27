@@ -432,6 +432,8 @@ export class CombatPanel {
   private d3AllocStandUp = false;
   private d3AllocBlood = 0;
   private d3AllocInfect = 0;
+  private tradeAllocReactionId = "";
+  private tradeAllocSelfCount = 0;
 
   // Unified post-roll branch choice bar state (keyed on `${reactionId}:${activeHookKind}`)
   private postRollChoiceReactionKey = "";
@@ -7200,6 +7202,107 @@ export class CombatPanel {
               remaining[0].legalTargets[0]?.unitId ?? null;
           }
           this.callbacks.onToast(`★ ${res.summary}`, "success");
+          this.callbacks.onActionResolved?.();
+          this.render();
+          this.callbacks.onTogglesChanged?.();
+        });
+      return;
+    }
+
+    // Compact single-row Trade Samples split allocator (`Scenario VIII: From Below`)
+    if (pending.tradeAllocator) {
+      const trade = pending.tradeAllocator;
+      if (this.tradeAllocReactionId !== pending.reactionId) {
+        this.tradeAllocReactionId = pending.reactionId;
+        this.tradeAllocSelfCount = trade.defaultSelfFinalCount;
+      }
+      const selfCount = Math.max(
+        0,
+        Math.min(trade.totalSamples, this.tradeAllocSelfCount)
+      );
+      const allyCount = trade.totalSamples - selfCount;
+
+      this.panelEl.classList.remove("hidden");
+      this.panelEl.classList.add("is-bottom-bar");
+      this.panelEl.innerHTML = `
+        <div class="cbt-bar-row cbt-bar-main-row cbt-special-choice-row" data-pending-special-choice="scenario_trade_samples" data-trade-allocator="true">
+          <span class="cbt-mode-badge mode-special">🧪 Trade Samples (${trade.totalSamples} total)</span>
+          <div class="cbt-bar-stepper-cell" title="Samples kept by [${escapeHtml(
+            trade.selfCode
+          )}]">
+            <span class="cbt-bar-lbl">[${escapeHtml(trade.selfCode)}]</span>
+            <button type="button" class="step-btn" data-trade-step="-1" ${
+              selfCount <= 0 ? "disabled" : ""
+            }>−</button>
+            <strong data-trade-val="self">${selfCount}</strong>
+            <button type="button" class="step-btn" data-trade-step="1" ${
+              selfCount >= trade.totalSamples ? "disabled" : ""
+            }>+</button>
+          </div>
+          <span class="cbt-bar-status-pill is-info">↔ [${escapeHtml(
+            trade.allyCode
+          )}]: <strong>${allyCount}</strong></span>
+          <div class="cbt-bar-actions-right">
+            <button type="button" id="cbt-trade-apply-btn" class="cbt-roll-btn" data-sp-choice="trade_split">✓ Apply Trade</button>
+          </div>
+        </div>
+      `;
+
+      this.panelEl
+        .querySelectorAll<HTMLButtonElement>("[data-trade-step]")
+        .forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const delta = Number(btn.dataset.tradeStep ?? "0");
+            if (!Number.isFinite(delta)) return;
+            this.tradeAllocSelfCount = Math.max(
+              0,
+              Math.min(trade.totalSamples, selfCount + delta)
+            );
+            this.render();
+          });
+        });
+
+      this.panelEl
+        .querySelector<HTMLButtonElement>("#cbt-trade-apply-btn")
+        ?.addEventListener("click", () => {
+          const curState = this.store.getState();
+          const curActor = this.store.findUnitProfile(pending.actorUnitId);
+          const side = curActor?.side ?? curState.activeSide ?? "south";
+          const res = applyMatchAction(
+            curState,
+            {
+              type: "resolve_special_choice",
+              side,
+              reactionId: pending.reactionId,
+              choice: "trade_split",
+              tradeSelfFinalCount: selfCount,
+            },
+            ruleset
+          );
+          if (!res.ok) {
+            this.callbacks.onToast(`⛔ ${res.reason}`, "error");
+            return;
+          }
+          this.tradeAllocReactionId = "";
+          this.store.replaceMatchState(res.state);
+          const remaining = extractUnitSpecialActions(
+            res.state,
+            ruleset,
+            pending.actorUnitId
+          ).filter((o) => o.enabled);
+          if (
+            remaining.length === 0 ||
+            res.state.activeActivation?.unitId !== pending.actorUnitId
+          ) {
+            this.specialActionsAttackerId = null;
+            this.specialActionSelectedId = null;
+            this.specialActionTargetId = null;
+          } else {
+            this.specialActionSelectedId = remaining[0].actionId;
+            this.specialActionTargetId =
+              remaining[0].legalTargets[0]?.unitId ?? null;
+          }
+          this.callbacks.onToast(`🧪 ${res.summary}`, "success");
           this.callbacks.onActionResolved?.();
           this.render();
           this.callbacks.onTogglesChanged?.();

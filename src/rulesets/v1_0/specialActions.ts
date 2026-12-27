@@ -90,11 +90,26 @@ import {
   resolveUnitEffectiveFactionId,
 } from "./loadoutRules";
 import { unitHasTrampleAction } from "./passiveModifiers";
+import {
+  findBaseContactUnits,
+  findContactedGroundDrops,
+  findContactedIchorPits,
+  getUnitCarriedIchorSamples,
+  isFromBelowMatch,
+  isUnitTouchingDzRearLongEdge,
+} from "./scenarios/fromBelow";
+
+export type ScenarioSpecialActionId =
+  | "scenario_take_sample"
+  | "scenario_trade_samples"
+  | "scenario_steal_samples"
+  | "scenario_secure_samples";
 
 export type UnitSpecialActionKey =
   | "torture"
   | "trample"
   | "break_vessel"
+  | ScenarioSpecialActionId
   | NewAntiochSpecialActionId
   | HereticSpecialActionId
   | PilgrimSpecialActionId
@@ -142,6 +157,10 @@ const SPECIAL_ACTION_DISPLAY_NAMES: Readonly<Record<string, string>> = {
   ammunition_sacrament: "Ammunition Sacrament",
   ilm_al_mizan: "'Ilm al-Mīzān",
   school_of_medicine: "School of Medicine",
+  scenario_take_sample: "Take Sample",
+  scenario_trade_samples: "Trade Samples",
+  scenario_steal_samples: "Steal Samples",
+  scenario_secure_samples: "Secure Samples",
 };
 
 /**
@@ -169,7 +188,18 @@ export type SpecialChoiceOptionId =
   | "d3_allocate"
   | "sacrament_guided"
   | "sacrament_wrath"
-  | "sacrament_echo";
+  | "sacrament_echo"
+  | "take_pit"
+  | "take_ground"
+  | "trade_split";
+
+export interface PendingTradeSamplesAllocator {
+  selfCode: string;
+  allyCode: string;
+  totalSamples: number;
+  initialSelfCount: number;
+  defaultSelfFinalCount: number;
+}
 
 export interface PendingD3HealAllocator {
   d3Roll: number;
@@ -193,13 +223,16 @@ export interface PendingSpecialActionChoice {
     | "ammunition_sacrament"
     | "school_of_medicine"
     | "arise_and_be_healed"
-    | "ilm_al_mizan";
+    | "ilm_al_mizan"
+    | "scenario_take_sample"
+    | "scenario_trade_samples";
   actorUnitId: string;
   targetUnitId: string;
   outcome: "SUCCESS" | "CRITICAL";
   removeAmount: number;
   rollBreakdown?: string;
   d3Allocator?: PendingD3HealAllocator;
+  tradeAllocator?: PendingTradeSamplesAllocator;
   options: Array<{
     choiceId: SpecialChoiceOptionId;
     label: string;
@@ -225,7 +258,9 @@ export function getPendingSpecialChoice(
     actionId !== "ammunition_sacrament" &&
     actionId !== "school_of_medicine" &&
     actionId !== "arise_and_be_healed" &&
-    actionId !== "ilm_al_mizan"
+    actionId !== "ilm_al_mizan" &&
+    actionId !== "scenario_take_sample" &&
+    actionId !== "scenario_trade_samples"
   ) {
     return null;
   }
@@ -276,6 +311,24 @@ export function getPendingSpecialChoice(
           ),
         }
       : undefined;
+  const rawTrade = payload.tradeAllocator as
+    | Partial<PendingTradeSamplesAllocator>
+    | undefined;
+  const tradeAllocator: PendingTradeSamplesAllocator | undefined =
+    rawTrade &&
+    typeof rawTrade === "object" &&
+    typeof rawTrade.totalSamples === "number"
+      ? {
+          selfCode: typeof rawTrade.selfCode === "string" ? rawTrade.selfCode : "",
+          allyCode: typeof rawTrade.allyCode === "string" ? rawTrade.allyCode : "",
+          totalSamples: Math.max(1, Math.round(rawTrade.totalSamples)),
+          initialSelfCount: Math.max(0, Math.round(rawTrade.initialSelfCount ?? 0)),
+          defaultSelfFinalCount: Math.max(
+            0,
+            Math.round(rawTrade.defaultSelfFinalCount ?? 0)
+          ),
+        }
+      : undefined;
   const rawOptions = Array.isArray(payload.options) ? payload.options : [];
   const options = rawOptions.filter(
     (o): o is { choiceId: SpecialChoiceOptionId; label: string } =>
@@ -284,7 +337,7 @@ export function getPendingSpecialChoice(
       typeof (o as { choiceId?: unknown }).choiceId === "string" &&
       typeof (o as { label?: unknown }).label === "string"
   );
-  if (options.length === 0 && !d3Allocator) return null;
+  if (options.length === 0 && !d3Allocator && !tradeAllocator) return null;
   return {
     reactionId: rx.id,
     actionId,
@@ -294,6 +347,7 @@ export function getPendingSpecialChoice(
     removeAmount,
     ...(rollBreakdown ? { rollBreakdown } : {}),
     ...(d3Allocator ? { d3Allocator } : {}),
+    ...(tradeAllocator ? { tradeAllocator } : {}),
     options,
   };
 }
@@ -2000,6 +2054,244 @@ export function extractUnitSpecialActions(
     }
   }
 
+  // Scenario VIII: From Below — 4 Roll-Free Scenario ★ Actions (Rulebook p. 91)
+  if (isFromBelowMatch(state)) {
+    const selfSamples = getUnitCarriedIchorSamples(state, unitId);
+
+    // 1. Take Sample ACTION
+    {
+      const used = isSpecialActionUsed("scenario_take_sample");
+      const nonEmptyPits = findContactedIchorPits(state, unitId, {
+        nonEmptyOnly: true,
+      });
+      const anyPits = findContactedIchorPits(state, unitId, {
+        nonEmptyOnly: false,
+      });
+      const drops = findContactedGroundDrops(state, unitId);
+      const dropTotal = drops.reduce((s, d) => s + d.count, 0);
+      let enabled = true;
+      let lockReason: string | null = null;
+      if (!override) {
+        if (actEnded) {
+          enabled = false;
+          lockReason = actEndedReason;
+        } else if (used) {
+          enabled = false;
+          lockReason = "Take Sample ACTION already taken this Activation.";
+        } else if (slothfulCapReached) {
+          enabled = false;
+          lockReason = slothfulCapReason;
+        } else if (nonEmptyPits.length === 0 && drops.length === 0) {
+          enabled = false;
+          lockReason =
+            anyPits.length > 0
+              ? `${anyPits[0].label} is depleted (0/6 samples).`
+              : "Move into contact with a non-empty Ichor Pit or dropped Sample.";
+        }
+      }
+      const badgeList = ["Roll-Free"];
+      if (nonEmptyPits.length > 0) badgeList.push("Pit +1");
+      if (dropTotal > 0) badgeList.push(`Ground +${dropTotal}`);
+      out.push({
+        actionId: "scenario_take_sample",
+        dispatchKind: "unit_special_action",
+        name: "Take Sample",
+        shortLabel: "Take Sample",
+        dropdownLabel: "🧪 [ACTION] Take Sample • via From Below",
+        sourceLabel: "From Below",
+        summary:
+          "Take 1 Ichor Sample from a contacted non-empty Ichor Pit, or pick up all contacted dropped Samples (no roll).",
+        targetKind: "self",
+        rangeInches: null,
+        requiresLoS: false,
+        requiresRoll: false,
+        isRisky: false,
+        baseDiceMod: 0,
+        modifierBadges: badgeList,
+        usedThisActivation: used,
+        enabled,
+        lockReason,
+        legalTargets: [],
+      });
+    }
+
+    // 2. Trade Samples ACTION
+    {
+      const used = isSpecialActionUsed("scenario_trade_samples");
+      const contactAllies = findBaseContactUnits(state, ruleset, unitId, "friendly");
+      const eligibleAllies = contactAllies.filter(
+        (c) => selfSamples + getUnitCarriedIchorSamples(state, c.profile.id) >= 1
+      );
+      let enabled = true;
+      let lockReason: string | null = null;
+      if (!override) {
+        if (actEnded) {
+          enabled = false;
+          lockReason = actEndedReason;
+        } else if (used) {
+          enabled = false;
+          lockReason = "Trade Samples ACTION already taken this Activation.";
+        } else if (slothfulCapReached) {
+          enabled = false;
+          lockReason = slothfulCapReason;
+        } else if (eligibleAllies.length === 0) {
+          enabled = false;
+          lockReason =
+            contactAllies.length > 0
+              ? "Neither model carries any Ichor Samples to trade."
+              : "Move into base contact with a friendly model carrying or receiving Samples.";
+        }
+      }
+      out.push({
+        actionId: "scenario_trade_samples",
+        dispatchKind: "unit_special_action",
+        name: "Trade Samples",
+        shortLabel: "Trade Samples",
+        dropdownLabel: "🧪 [ACTION] Trade Samples • via From Below",
+        sourceLabel: "From Below",
+        summary:
+          "Swap any number of carried Ichor Sample Markers with a friendly model in base contact (standing or Down; no roll).",
+        targetKind: "friendly_other",
+        rangeInches: 0.08,
+        requiresLoS: false,
+        requiresRoll: false,
+        isRisky: false,
+        baseDiceMod: 0,
+        modifierBadges: ["Roll-Free", "Base Contact"],
+        usedThisActivation: used,
+        enabled,
+        lockReason,
+        legalTargets: eligibleAllies.map((c) => ({
+          unitId: c.profile.id,
+          code: c.profile.code,
+          name: `${c.profile.name} (🧪${getUnitCarriedIchorSamples(
+            state,
+            c.profile.id
+          )})`,
+          gapInches: c.gap2D,
+          isSelf: false,
+          isDown: c.uState.flags.includes("down"),
+          blood: c.uState.markers.blood ?? 0,
+          infection: c.uState.markers.infection ?? 0,
+          blessing: c.uState.markers.blessing ?? 0,
+          armourFlat: 0,
+        })),
+      });
+    }
+
+    // 3. Steal Samples ACTION
+    {
+      const used = isSpecialActionUsed("scenario_steal_samples");
+      const contactEnemies = findBaseContactUnits(state, ruleset, unitId, "enemy");
+      const eligibleDownCarriers = contactEnemies.filter(
+        (c) =>
+          c.uState.flags.includes("down") &&
+          getUnitCarriedIchorSamples(state, c.profile.id) >= 1
+      );
+      let enabled = true;
+      let lockReason: string | null = null;
+      if (!override) {
+        if (actEnded) {
+          enabled = false;
+          lockReason = actEndedReason;
+        } else if (used) {
+          enabled = false;
+          lockReason = "Steal Samples ACTION already taken this Activation.";
+        } else if (slothfulCapReached) {
+          enabled = false;
+          lockReason = slothfulCapReason;
+        } else if (eligibleDownCarriers.length === 0) {
+          enabled = false;
+          lockReason =
+            "Requires base contact with a Down enemy model carrying ≥1 Ichor Sample.";
+        }
+      }
+      out.push({
+        actionId: "scenario_steal_samples",
+        dispatchKind: "unit_special_action",
+        name: "Steal Samples",
+        shortLabel: "Steal Samples",
+        dropdownLabel: "🧪 [ACTION] Steal Samples • via From Below",
+        sourceLabel: "From Below",
+        summary:
+          "Pick up carried Ichor Sample Markers from a Down enemy model in base contact (no roll).",
+        targetKind: "enemy",
+        rangeInches: 0.08,
+        requiresLoS: false,
+        requiresRoll: false,
+        isRisky: false,
+        baseDiceMod: 0,
+        modifierBadges: ["Roll-Free", "Down Enemy Contact"],
+        usedThisActivation: used,
+        enabled,
+        lockReason,
+        legalTargets: eligibleDownCarriers.map((c) => ({
+          unitId: c.profile.id,
+          code: c.profile.code,
+          name: `${c.profile.name} (🧪${getUnitCarriedIchorSamples(
+            state,
+            c.profile.id
+          )})`,
+          gapInches: c.gap2D,
+          isSelf: false,
+          isDown: true,
+          blood: c.uState.markers.blood ?? 0,
+          infection: c.uState.markers.infection ?? 0,
+          blessing: c.uState.markers.blessing ?? 0,
+          armourFlat: 0,
+        })),
+      });
+    }
+
+    // 4. Secure Samples ACTION
+    {
+      const used = isSpecialActionUsed("scenario_secure_samples");
+      const touchingRearEdge = isUnitTouchingDzRearLongEdge(state, unitId);
+      let enabled = true;
+      let lockReason: string | null = null;
+      if (!override) {
+        if (actEnded) {
+          enabled = false;
+          lockReason = actEndedReason;
+        } else if (used) {
+          enabled = false;
+          lockReason = "Secure Samples ACTION already taken this Activation.";
+        } else if (slothfulCapReached) {
+          enabled = false;
+          lockReason = slothfulCapReason;
+        } else if (selfSamples <= 0) {
+          enabled = false;
+          lockReason = "Carrying 0 Ichor Samples to secure.";
+        } else if (!touchingRearEdge) {
+          enabled = false;
+          lockReason =
+            "Touch the North or South rear board edge in a Deployment Zone to secure Samples.";
+        }
+      }
+      out.push({
+        actionId: "scenario_secure_samples",
+        dispatchKind: "unit_special_action",
+        name: "Secure Samples",
+        shortLabel: "Secure Samples",
+        dropdownLabel: `🧪 [ACTION] Secure Samples (${selfSamples}) • via From Below`,
+        sourceLabel: "From Below",
+        summary:
+          "While touching the North or South rear long board edge in a Deployment Zone, remove carried Ichor Samples to score +1 VP each (no roll).",
+        targetKind: "self",
+        rangeInches: null,
+        requiresLoS: false,
+        requiresRoll: false,
+        isRisky: false,
+        baseDiceMod: 0,
+        modifierBadges: ["Roll-Free", `+${selfSamples} VP`],
+        usedThisActivation: used,
+        enabled,
+        lockReason,
+        legalTargets: [],
+      });
+    }
+  }
+
   return out;
 }
 
@@ -2074,6 +2366,10 @@ export function previewUnitSpecialActionRoll(input: {
     option.actionId !== "ammunition_sacrament" &&
     option.actionId !== "ilm_al_mizan" &&
     option.actionId !== "school_of_medicine" &&
+    option.actionId !== "scenario_take_sample" &&
+    option.actionId !== "scenario_trade_samples" &&
+    option.actionId !== "scenario_steal_samples" &&
+    option.actionId !== "scenario_secure_samples" &&
     option.actionId !== "torture" &&
     option.actionId !== "trample" &&
     option.actionId !== "break_vessel"

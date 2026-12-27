@@ -4823,3 +4823,166 @@ export function drawDynamicFirstMovementRing(
     occupiedRects?.push(ringRect);
   }
 }
+
+const SCENARIO_TONE_STYLES: Record<
+  "amber" | "crimson" | "teal" | "muted",
+  { fill: string; stroke: string; fg: string; discFill: string }
+> = {
+  amber: {
+    fill: "rgba(38, 25, 8, 0.94)",
+    stroke: "#f59e0b",
+    fg: "#fde68a",
+    discFill: "rgba(180, 83, 9, 0.88)",
+  },
+  crimson: {
+    fill: "rgba(48, 12, 18, 0.94)",
+    stroke: "#f43f5e",
+    fg: "#fecdd3",
+    discFill: "rgba(159, 18, 57, 0.88)",
+  },
+  teal: {
+    fill: "rgba(9, 34, 42, 0.94)",
+    stroke: "#2dd4bf",
+    fg: "#ccfbf1",
+    discFill: "rgba(15, 118, 110, 0.88)",
+  },
+  muted: {
+    fill: "rgba(18, 22, 28, 0.88)",
+    stroke: "rgba(148, 163, 184, 0.58)",
+    fg: "#cbd5e1",
+    discFill: "rgba(51, 65, 85, 0.84)",
+  },
+};
+
+/**
+ * Rules-agnostic terrain status badge renderer driven strictly by
+ * `state.scenarioState.terrainBadges` (keyed by `terrain.id`).
+ */
+export function drawScenarioTerrainBadges(
+  rc: CanvasRenderContext,
+  ctx: CanvasRenderingContext2D,
+  state: MatchState,
+  frameBadgeBoxes: ScreenBadgeBox[]
+): void {
+  const badges = state.scenarioState?.terrainBadges;
+  if (!badges) return;
+  const keys = Object.keys(badges);
+  if (keys.length === 0) return;
+
+  const byTerrainId = new Map<string, TerrainPiece>();
+  for (const piece of state.terrain) {
+    if (piece.points.length >= 3) byTerrainId.set(piece.id, piece);
+  }
+
+  ctx.save();
+  ctx.font = "800 9.5px 'Segoe UI', system-ui, sans-serif";
+  for (const tid of keys) {
+    const badge = badges[tid];
+    const piece = byTerrainId.get(tid);
+    if (!badge || !piece) continue;
+    const centroid = polygonCentroid(piece.points);
+    const sp = rc.worldToScreen(centroid.x, centroid.y);
+    const text = badge.sublabel
+      ? `${badge.label} • ${badge.sublabel}`
+      : badge.label;
+    const style = SCENARIO_TONE_STYLES[badge.tone ?? "amber"];
+    const pw = ctx.measureText(text).width + 14;
+    const ph = 17;
+    const placed =
+      placeNonOverlappingXRayBadge({
+        cx: sp.x,
+        cy: sp.y,
+        width: pw,
+        height: ph,
+        text,
+        placedBoxes: frameBadgeBoxes,
+      }) ?? { x: sp.x, y: sp.y };
+
+    roundRectPath(ctx, placed.x - pw * 0.5, placed.y - ph * 0.5, pw, ph, 8);
+    ctx.fillStyle = style.fill;
+    ctx.fill();
+    ctx.strokeStyle = style.stroke;
+    ctx.lineWidth = 1.3;
+    ctx.stroke();
+
+    ctx.fillStyle = style.fg;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(text, placed.x, placed.y + 0.5);
+  }
+  ctx.restore();
+}
+
+/**
+ * Rules-agnostic scenario board marker renderer driven strictly by
+ * `state.scenarioState.scenarioMarkers` (ground tokens, caches, reliquaries, etc.).
+ */
+export function drawScenarioBoardMarkers(
+  rc: CanvasRenderContext,
+  ctx: CanvasRenderingContext2D,
+  state: MatchState
+): void {
+  const markers = state.scenarioState?.scenarioMarkers;
+  if (!markers || markers.length === 0) return;
+
+  ctx.save();
+  for (const marker of markers) {
+    const sp = rc.worldToScreen(marker.x, marker.y);
+    const radiusPx = Math.max(8, marker.radiusInches * rc.pxPerInch);
+    const style = SCENARIO_TONE_STYLES[marker.tone ?? "amber"];
+
+    ctx.save();
+    ctx.translate(sp.x, sp.y);
+
+    // Subtle outer halo
+    ctx.beginPath();
+    ctx.arc(0, 0, radiusPx + 3, 0, Math.PI * 2);
+    ctx.fillStyle = "rgba(10, 12, 16, 0.35)";
+    ctx.fill();
+
+    // Main token disc
+    ctx.beginPath();
+    ctx.arc(0, 0, radiusPx, 0, Math.PI * 2);
+    ctx.fillStyle = style.discFill;
+    ctx.fill();
+    ctx.lineWidth = 1.8;
+    ctx.strokeStyle = style.stroke;
+    ctx.stroke();
+
+    // Inner ring
+    ctx.beginPath();
+    ctx.arc(0, 0, Math.max(3, radiusPx * 0.65), 0, Math.PI * 2);
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.35)";
+    ctx.stroke();
+
+    // Center count or glyph
+    const centerText =
+      typeof marker.count === "number" ? String(marker.count) : "★";
+    ctx.font = `800 ${Math.max(9, Math.min(13, Math.round(radiusPx * 0.95)))}px 'Segoe UI', system-ui, sans-serif`;
+    ctx.fillStyle = "#fffbeb";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(centerText, 0, 0.5);
+
+    // Label pill below disc
+    const pillText = marker.sublabel
+      ? `${marker.label} • ${marker.sublabel}`
+      : marker.label;
+    ctx.font = "800 9px 'Segoe UI', system-ui, sans-serif";
+    const pw = ctx.measureText(pillText).width + 10;
+    const ph = 14;
+    const py = radiusPx + 10;
+    roundRectPath(ctx, -pw * 0.5, py - ph * 0.5, pw, ph, 6);
+    ctx.fillStyle = style.fill;
+    ctx.fill();
+    ctx.strokeStyle = style.stroke;
+    ctx.lineWidth = 1.1;
+    ctx.stroke();
+    ctx.fillStyle = style.fg;
+    ctx.fillText(pillText, 0, py + 0.5);
+
+    ctx.restore();
+  }
+  ctx.restore();
+}

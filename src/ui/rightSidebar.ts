@@ -3680,7 +3680,15 @@ export class RightSidebar {
               )}">🏆 ${b.vp} VP</span>`;
             })()
           : "";
-      badgesEl.innerHTML = `${sideBadge}${greatWarBountyBadge}${campaignBadge}${benchBadge}`;
+      const scenarioCounter =
+        state.scenarioState?.unitScenarioCounters?.[profile.id];
+      const ichorSamplesBadge =
+        state.matchConfig?.scenarioId === "from_below" &&
+        scenarioCounter &&
+        scenarioCounter.count > 0
+          ? `<span class="ds-bounty-pill" data-ichor-samples="${scenarioCounter.count}" title="Carried Ichor Sample Markers (1 VP each when secured at North/South DZ rear long edge; dropped on Out of Action)">🧪 Ichor Samples: ${scenarioCounter.count}</span>`
+          : "";
+      badgesEl.innerHTML = `${sideBadge}${greatWarBountyBadge}${ichorSamplesBadge}${campaignBadge}${benchBadge}`;
     }
 
     const submetaEl = this.inspectorBodyEl.querySelector<HTMLDivElement>(

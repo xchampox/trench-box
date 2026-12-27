@@ -28,10 +28,67 @@ import {
   getScenarioDescriptor,
   instantiateStarterWarbandPreset,
   listRegisteredScenarios,
+  resolveEffectiveUnitKeywords,
   STARTER_WARBAND_PRESETS_V1_1,
   validateWarbandRoster,
   type GeneratedBattlefieldResult,
 } from "../rulesets/v1_0";
+import type { RulesetConstants } from "../engine/types";
+
+/**
+ * Scenario VIII (*From Below*, Rulebook pp. 15 & 91): half of a Warband's model
+ * count always rounds UP (`Math.ceil(totalModels / 2)`).
+ */
+export function computeHalfForceTargetCount(totalModels: number): number {
+  const n = Math.max(0, Math.round(totalModels));
+  return n === 0 ? 0 : Math.ceil(n / 2);
+}
+
+/**
+ * Deterministically selects model indices to bench for Scenario VIII's 1-click
+ * `[✂ Bench Half]` helper: benches lowest-cost non-`LEADER`/non-`ELITE` troops
+ * first until `Math.ceil(N / 2)` active models remain.
+ */
+export function selectHalfForceBenchIndices(
+  models: ReadonlyArray<{
+    index: number;
+    profile: UnitProfile;
+    ducats: number;
+    glory: number;
+  }>,
+  ruleset: RulesetConstants,
+  factionId?: string
+): Set<number> {
+  const total = models.length;
+  const targetActive = computeHalfForceTargetCount(total);
+  const toBenchCount = Math.max(0, total - targetActive);
+  if (toBenchCount === 0) return new Set();
+
+  const ranked = models.map((m) => {
+    const effFid = m.profile.factionId ?? factionId ?? null;
+    const kws = resolveEffectiveUnitKeywords(
+      undefined,
+      ruleset.catalog,
+      effFid,
+      m.profile
+    );
+    const isLeader = kws.has("LEADER");
+    const isElite = kws.has("ELITE");
+    // Lower tier = benched first: 0 = regular troop, 1 = non-LEADER ELITE, 2 = LEADER
+    const priorityTier = isLeader ? 2 : isElite ? 1 : 0;
+    const effCost = m.ducats + m.glory * 35;
+    return { index: m.index, priorityTier, effCost };
+  });
+
+  ranked.sort(
+    (a, b) =>
+      a.priorityTier - b.priorityTier ||
+      a.effCost - b.effCost ||
+      b.index - a.index
+  );
+
+  return new Set(ranked.slice(0, toBenchCount).map((r) => r.index));
+}
 import { attemptClipboardWarbandImport } from "./clipboardImport";
 import type { ToastTone } from "./rightSidebar";
 
@@ -342,6 +399,30 @@ export class PreGameSetupPanel {
     this.rosterDrawerOpenOverride[side] = true;
     this.syncRostersAndControllersToLiveTerrainReview();
     if (this.isOpen()) this.render();
+  }
+
+  /**
+   * Scenario VIII (*From Below*, pp. 15, 91): deterministically benches
+   * lowest-cost non-LEADER/non-ELITE troops down to `Math.ceil(totalModels / 2)`.
+   */
+  benchHalfForce(side: Side): void {
+    const pool = this.ensureSidePool(side);
+    if ("error" in pool) return;
+    const benchSet = selectHalfForceBenchIndices(
+      pool.models,
+      this.store.getRuleset(),
+      pool.faction
+    );
+    for (const entry of pool.models) {
+      entry.benched = benchSet.has(entry.index);
+    }
+    this.rosterDrawerOpenOverride[side] = true;
+    this.syncRostersAndControllersToLiveTerrainReview();
+    if (this.isOpen()) this.render();
+  }
+
+  restoreFullForce(side: Side): void {
+    this.setAllUnitsActive(side);
   }
 
   resetAutoBench(side: Side): void {
@@ -1354,6 +1435,32 @@ export class PreGameSetupPanel {
             })()
           : "";
 
+      const scenarioVIIIHalfForceHtml =
+        this.launchMode === "scenario_match" &&
+        this.scenarioId === "from_below"
+          ? (() => {
+              const totalCount = resolved.allModels.length;
+              const activeCount = resolved.profiles.length;
+              const halfTarget = computeHalfForceTargetCount(totalCount);
+              const isHalvedOrSmall = activeCount <= halfTarget;
+              return `
+                <div class="pgs-half-force-bar" data-pgs-half-force="${side}" title="Scenario VIII (Rulebook pp. 15, 91): Halve either your Ducat budget or your Warband model count (rounding up). Pre-halved lists are never hard-locked.">
+                  <span class="pgs-half-force-status ${
+                    isHalvedOrSmall ? "is-halved" : ""
+                  }">🧪 Half-Force: <strong>${activeCount}/${totalCount}</strong> active (⌈${totalCount}/2⌉ = ${halfTarget} or ½ Ducats)</span>
+                  <div class="pgs-half-force-btns">
+                    <button type="button" class="mini-btn brass-btn" data-pgs-bench-half="${side}" ${
+                activeCount <= halfTarget ? "disabled" : ""
+              } title="Deterministically bench lowest-cost non-LEADER/non-ELITE troops down to ${halfTarget} models">✂ Bench Half</button>
+                    <button type="button" class="mini-btn" data-pgs-restore-full="${side}" ${
+                activeCount >= totalCount ? "disabled" : ""
+              } title="Restore all ${totalCount} models to Active">↺ Restore Full</button>
+                  </div>
+                </div>
+              `;
+            })()
+          : "";
+
       statusHtml = `
         <div class="msm-force-status">
           <div class="msm-force-meta-row">
@@ -1361,6 +1468,7 @@ export class PreGameSetupPanel {
             ${legalBadge}
           </div>
           ${scenarioIIWarnHtml}
+          ${scenarioVIIIHalfForceHtml}
           ${rosterDrawerHtml}
           ${unscriptedHtml}
         </div>
@@ -1948,6 +2056,28 @@ export class PreGameSetupPanel {
           }
           this.syncRostersAndControllersToLiveTerrainReview();
           this.render();
+        });
+      });
+
+    this.rootEl
+      .querySelectorAll<HTMLButtonElement>("[data-pgs-bench-half]")
+      .forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const side = btn.dataset.pgsBenchHalf as Side;
+          if (side === "south" || side === "north") {
+            this.benchHalfForce(side);
+          }
+        });
+      });
+
+    this.rootEl
+      .querySelectorAll<HTMLButtonElement>("[data-pgs-restore-full]")
+      .forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const side = btn.dataset.pgsRestoreFull as Side;
+          if (side === "south" || side === "north") {
+            this.restoreFullForce(side);
+          }
         });
       });
 

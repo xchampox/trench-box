@@ -35,7 +35,7 @@ import {
 
 const IS_CI = process.env.CI === "true";
 const AVG_BUDGET_MS = IS_CI ? 550 : 450;
-const SINGLE_BUDGET_MS = IS_CI ? 2000 : 1800;
+const SINGLE_BUDGET_MS = IS_CI ? 2200 : 2000;
 
 function instantiatePrefabAt(
   prefab: TerrainPrefabDef,

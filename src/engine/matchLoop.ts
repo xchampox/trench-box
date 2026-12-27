@@ -301,6 +301,12 @@ export interface ScenarioDescriptor {
   infiltratorNormalBandInches: number;
   specialObjectiveBufferInches?: number;
   noInfiltrateObjectiveRadiusInches?: number;
+  specialTerrainExclusionTag?: string;
+  specialTerrainExclusionBufferInches?: number;
+  onMatchInitialized?(
+    draft: MatchState,
+    ruleset: RulesetConstants
+  ): void;
   resolveActiveGloriousDeeds(
     state: MatchState,
     ruleset: RulesetConstants
@@ -656,6 +662,8 @@ export function initializeScenarioMatch(
     turnHistory: [],
     winner: null,
   };
+
+  descriptor.onMatchInitialized?.(draft, ruleset);
 
   if (!input.startInTerrainReview) {
     setupDzRollOff(draft);

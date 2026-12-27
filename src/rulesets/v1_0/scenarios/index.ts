@@ -1,6 +1,7 @@
 import type { ScenarioEngineLifecycleHooks } from "../../../engine/state";
 import { CLAIM_NO_MANS_LAND_SCENARIO } from "./claimNoMansLand";
 import { FIELDS_OF_GLORY_SCENARIO } from "./fieldsOfGlory";
+import { FROM_BELOW_SCENARIO } from "./fromBelow";
 import { GREAT_WAR_SCENARIO } from "./greatWar";
 import { HUNT_FOR_HEROES_SCENARIO } from "./huntForHeroes";
 import { THE_HIGH_GROUND_SCENARIO } from "./theHighGround";
@@ -16,6 +17,7 @@ import type {
 export const REGISTERED_SCENARIOS_V1_1: readonly RegisteredScenarioDescriptor[] = [
   CLAIM_NO_MANS_LAND_SCENARIO,
   HUNT_FOR_HEROES_SCENARIO,
+  FROM_BELOW_SCENARIO,
   FIELDS_OF_GLORY_SCENARIO,
   THE_HIGH_GROUND_SCENARIO,
   GREAT_WAR_SCENARIO,
@@ -26,6 +28,7 @@ export const SCENARIO_REGISTRY_V1_1: Readonly<
 > = {
   claim_no_mans_land: CLAIM_NO_MANS_LAND_SCENARIO,
   hunt_for_heroes: HUNT_FOR_HEROES_SCENARIO,
+  from_below: FROM_BELOW_SCENARIO,
   fields_of_glory: FIELDS_OF_GLORY_SCENARIO,
   the_high_ground: THE_HIGH_GROUND_SCENARIO,
   great_war: GREAT_WAR_SCENARIO,
@@ -95,6 +98,7 @@ export * from "./deeds";
 export * from "./infiltratorDeployment";
 export * from "./claimNoMansLand";
 export * from "./huntForHeroes";
+export * from "./fromBelow";
 export * from "./fieldsOfGlory";
 export * from "./theHighGround";
 export * from "./greatWar";

@@ -1140,6 +1140,32 @@ export function drawUnitTokenBodyAndStatuses(
     ctx.restore();
   }
 
+  // 7.5. Rules-Agnostic Unit Scenario Counter Pill (outside 9-o'clock left rim, clear of 12-o'clock markers & 6-o'clock DOWN)
+  const unitScenarioCounter = state.scenarioState?.unitScenarioCounters?.[profile.id];
+  if (unitScenarioCounter && unitScenarioCounter.count > 0) {
+    const tagText = unitScenarioCounter.label;
+    const isTeal = unitScenarioCounter.tone === "teal";
+    ctx.save();
+    ctx.font = "800 9.5px 'Segoe UI', system-ui, sans-serif";
+    const cw = ctx.measureText(tagText).width + 10;
+    const ch = 15;
+    const cx = -(rxPx + cw / 2 + 4);
+    const cy = carriedMarkers.length > 0 ? 16 : 0;
+    ctx.fillStyle = isTeal
+      ? "rgba(9, 42, 48, 0.95)"
+      : "rgba(48, 30, 8, 0.95)";
+    ctx.strokeStyle = isTeal ? "#2dd4bf" : "#f59e0b";
+    ctx.lineWidth = 1.3;
+    roundRectPath(ctx, cx - cw / 2, cy - ch / 2, cw, ch, 7);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = isTeal ? "#ccfbf1" : "#fde68a";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(tagText, cx, cy + 0.5);
+    ctx.restore();
+  }
+
   // 8. Z elevation micro-tag if z !== 0 (skipped when rendered in Pass 1.5 de-collision pass)
   if (uState.z !== 0 && !deferZTag) {
     const zText = `z${formatSignedInches(uState.z)}`;

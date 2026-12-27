@@ -35,8 +35,18 @@ import type { MatchActionPacket } from "./matchActions";
 import {
   chooseBotHighGroundSecret,
   chooseBotHuntForHeroesSecret,
+  computeIchorPitApproachPoint,
+  findBaseContactUnits,
   findBestSpecialInfiltratorPlacement,
+  findContactedGroundDrops,
+  findContactedIchorPits,
+  FROM_BELOW_PIT_INITIAL_SAMPLES,
   getScenarioDescriptor,
+  getUnitCarriedIchorSamples,
+  isFromBelowMatch,
+  isUnitTouchingDzRearLongEdge,
+  listIchorPitPieces,
+  readFromBelowData,
 } from "./scenarios/index";
 
 export interface TacticalAiOptions { ruleset?: RulesetConstants; descriptor?: ScenarioDescriptor; }
@@ -247,6 +257,43 @@ function decidePendingReaction(state: MatchState, side: Side, ruleset: RulesetCo
   }
   if (rx.kind === "special_action_choice") {
     const actionId = String(payload.actionId ?? "");
+    if (actionId === "scenario_take_sample") {
+      const opts = Array.isArray(payload.options)
+        ? (payload.options as Array<{ choiceId: string; label: string }>)
+        : [];
+      const groundOpt = opts.find((o) => o.choiceId === "take_ground");
+      const pick =
+        groundOpt && /\(\+[2-9]|\(\+\d{2,}/.test(groundOpt.label)
+          ? "take_ground"
+          : "take_pit";
+      return {
+        packet: {
+          type: "resolve_special_choice",
+          side,
+          reactionId: rx.id,
+          choice: pick,
+        },
+        reason: `Take Sample: ${pick === "take_ground" ? "pick up dropped samples" : "scoop from Ichor Pit"}`,
+      };
+    }
+    if (actionId === "scenario_trade_samples") {
+      const rawTrade = payload.tradeAllocator as
+        | { defaultSelfFinalCount?: number }
+        | undefined;
+      return {
+        packet: {
+          type: "resolve_special_choice",
+          side,
+          reactionId: rx.id,
+          choice: "trade_split",
+          tradeSelfFinalCount: Math.max(
+            0,
+            Math.round(rawTrade?.defaultSelfFinalCount ?? 0)
+          ),
+        },
+        reason: "Trade Samples: apply transfer",
+      };
+    }
     const rawD3 = payload.d3Allocator as
       | {
           defaultStandUp?: boolean;
@@ -595,11 +642,83 @@ function findBestMoveDestination(input: {
       ? evaluatePilgrimZealousDashPreview(state, ruleset, unitId)
       : null;
 
+  const fromBelowActive = isFromBelowMatch(state);
+  const fbData = fromBelowActive ? readFromBelowData(state) : null;
+  const carriedSamples = fromBelowActive
+    ? getUnitCarriedIchorSamples(state, unitId)
+    : 0;
+  const takeSampleUsed = Boolean(
+    state.activeActivation?.unitId === unitId &&
+      state.activeActivation.appliedTriggers.includes(
+        "special_action:scenario_take_sample"
+      )
+  );
+  const nonEmptyPits = fromBelowActive
+    ? listIchorPitPieces(state).filter(
+        (pit) =>
+          (fbData?.pitSamplesByTerrainId[pit.id] ??
+            FROM_BELOW_PIT_INITIAL_SAMPLES) > 0
+      )
+    : [];
+  const activeDrops = fromBelowActive
+    ? (fbData?.groundDrops ?? []).filter((d) => d.count > 0)
+    : [];
+  const supYUnit = baseSupportRadiusInWorldDir(uState.rot, profile.base, {
+    x: 0,
+    y: 1,
+  });
+  const dzRearTargetYs: number[] = [];
+  if (fromBelowActive) {
+    for (const dz of state.deploymentZones) {
+      if (dz.points.length < 3) continue;
+      const ys = dz.points.map((p) => p.y);
+      if (Math.min(...ys) <= 0.05) {
+        dzRearTargetYs.push(roundCoord(supYUnit + 0.02));
+      }
+      if (Math.max(...ys) >= state.board.height - 0.05) {
+        dzRearTargetYs.push(roundCoord(state.board.height - supYUnit - 0.02));
+      }
+    }
+    if (dzRearTargetYs.length === 0) {
+      dzRearTargetYs.push(
+        roundCoord(supYUnit + 0.02),
+        roundCoord(state.board.height - supYUnit - 0.02)
+      );
+    }
+  }
+
   if (mode === "charge" && chargeTargetId) {
     const tgt = findUnit(state, chargeTargetId);
     if (tgt) {
       const ang = Math.atan2(uState.y - tgt.uState.y, uState.x - tgt.uState.x);
-      for (const off of [0, 0.55, -0.55]) pushTarget(tgt.uState.x + Math.cos(ang + off) * 1.15, tgt.uState.y + Math.sin(ang + off) * 1.15, `Charge [${tgt.profile.code}]`);
+      // Micro-Guardrail #4: When charging a Down enemy sample carrier in From Below,
+      // target flush base contact (`r1 + r2 + 0.03"`) so Steal Samples ACTION is legal!
+      const isDownCarrier =
+        fromBelowActive &&
+        tgt.uState.flags.includes("down") &&
+        getUnitCarriedIchorSamples(state, tgt.profile.id) >= 1;
+      for (const off of [0, 0.55, -0.55]) {
+        const dirX = Math.cos(ang + off);
+        const dirY = Math.sin(ang + off);
+        const contactDist = isDownCarrier
+          ? baseSupportRadiusInWorldDir(uState.rot, profile.base, {
+              x: -dirX,
+              y: -dirY,
+            }) +
+            baseSupportRadiusInWorldDir(tgt.uState.rot, tgt.profile.base, {
+              x: dirX,
+              y: dirY,
+            }) +
+            0.03
+          : 1.15;
+        pushTarget(
+          tgt.uState.x + dirX * contactDist,
+          tgt.uState.y + dirY * contactDist,
+          isDownCarrier
+            ? `Charge & Steal [${tgt.profile.code}]`
+            : `Charge [${tgt.profile.code}]`
+        );
+      }
     }
   } else if (mode === "dash" && zealousDash?.applies && zealousDash.closestVisibleEnemyId) {
     const tgt = findUnit(state, zealousDash.closestVisibleEnemyId);
@@ -614,6 +733,69 @@ function findBestMoveDestination(input: {
     for (const off of [0, Math.PI / 4, -Math.PI / 4, Math.PI / 2, -Math.PI / 2, (3 * Math.PI) / 4, -(3 * Math.PI) / 4, Math.PI]) {
       pushTarget(uState.x + Math.cos(baseDir + off) * maxMove, uState.y + Math.sin(baseDir + off) * maxMove, "Retreat");
     }
+  } else if (fromBelowActive) {
+    // Scenario VIII: From Below tactical movement targets
+    if (carriedSamples >= 1) {
+      const sortedEdges = [...dzRearTargetYs].sort(
+        (a, b) => Math.abs(uState.y - a) - Math.abs(uState.y - b)
+      );
+      const bestY = sortedEdges[0];
+      pushTarget(uState.x, bestY, "Run Samples to DZ Edge");
+      pushTarget(Math.max(1.5, uState.x - 2.5), bestY, "Flank to DZ Edge");
+      pushTarget(
+        Math.min(state.board.width - 1.5, uState.x + 2.5),
+        bestY,
+        "Flank to DZ Edge"
+      );
+    } else if (!takeSampleUsed) {
+      const sortedDrops = [...activeDrops].sort(
+        (a, b) =>
+          distance2D({ x: uState.x, y: uState.y }, a) -
+          distance2D({ x: uState.x, y: uState.y }, b)
+      );
+      if (sortedDrops[0]) {
+        pushTarget(sortedDrops[0].x, sortedDrops[0].y, "Collect Ground Samples");
+      }
+      const sortedPits = [...nonEmptyPits].sort(
+        (a, b) =>
+          distance2D({ x: uState.x, y: uState.y }, polygonCentroid(a.points)) -
+          distance2D({ x: uState.x, y: uState.y }, polygonCentroid(b.points))
+      );
+      if (sortedPits[0]) {
+        const approach = computeIchorPitApproachPoint(
+          sortedPits[0],
+          { x: uState.x, y: uState.y },
+          supYUnit
+        );
+        pushTarget(approach.x, approach.y, `Approach ${sortedPits[0].label}`);
+      }
+    }
+    // Step-clear escape candidate when contacting a volatile pit after scooping/carrying
+    const curVolatilePits = findContactedIchorPits(state, unitId, {
+      nonEmptyOnly: true,
+    });
+    if (curVolatilePits.length > 0 && (takeSampleUsed || carriedSamples >= 1)) {
+      const pc = polygonCentroid(curVolatilePits[0].points);
+      const homeY = side === "south" ? 0 : state.board.height;
+      const dx = uState.x - pc.x;
+      const dy = uState.y - pc.y;
+      const len = Math.hypot(dx, dy);
+      const dirX = len > 0.1 ? dx / len : 0;
+      const dirY = len > 0.1 ? dy / len : homeY < pc.y ? -1 : 1;
+      const stepDist = Math.min(maxMove, 2.2);
+      pushTarget(
+        uState.x + dirX * stepDist,
+        uState.y + dirY * stepDist,
+        "Step Clear of Volatile Pit"
+      );
+      pushTarget(
+        uState.x,
+        uState.y + (side === "south" ? -stepDist : stepDist),
+        "Retire Clear of Pit"
+      );
+    }
+    const baseDir = side === "south" ? Math.PI / 2 : -Math.PI / 2;
+    pushTarget(uState.x + Math.cos(baseDir) * maxMove, uState.y + Math.sin(baseDir) * maxMove, "Advance");
   } else {
     const unowned = objectives.filter((o) => o.controlledBy !== side);
     const objPool = (unowned.length > 0 ? unowned : objectives).sort(
@@ -655,8 +837,73 @@ function findBestMoveDestination(input: {
       if (tgt) {
         const g2 = measureBaseEdgeGap2D({ center: pos, rot: uState.rot, base: profile.base }, { center: { x: tgt.uState.x, y: tgt.uState.y }, rot: tgt.uState.rot, base: tgt.profile.base }).gap2D;
         const g3 = measureBaseEdgeGap3D(g2, z, tgt.uState.z);
-        score += g3 <= 1.0 + 1e-3 ? 8.5 : Math.max(0, 4.0 - g3 * 0.45);
-        note = `Charge [${tgt.profile.code}]`;
+        const isDownCarrier =
+          fromBelowActive &&
+          tgt.uState.flags.includes("down") &&
+          getUnitCarriedIchorSamples(state, tgt.profile.id) >= 1;
+        if (isDownCarrier && g2 <= 0.08 + 1e-4) {
+          score += 11.5;
+          note = `Charge Flush to Steal [${tgt.profile.code}]`;
+        } else {
+          score += g3 <= 1.0 + 1e-3 ? 8.5 : Math.max(0, 4.0 - g3 * 0.45);
+          note = `Charge [${tgt.profile.code}]`;
+        }
+      }
+    }
+
+    if (fromBelowActive) {
+      const candPose = { x: pos.x, y: pos.y, z, rot: uState.rot };
+      if (carriedSamples >= 1) {
+        if (isUnitTouchingDzRearLongEdge(state, unitId, candPose)) {
+          score += 12.0;
+          note = "Reach DZ Rear Edge (Secure)";
+        } else if (dzRearTargetYs.length > 0) {
+          const minEdgeDist = Math.min(
+            ...dzRearTargetYs.map((ey) => Math.abs(pos.y - ey))
+          );
+          score += Math.max(0, 7.5 - minEdgeDist * 0.25);
+          if (note === "Reposition") note = "Carry Samples to DZ Edge";
+        }
+      } else if (!takeSampleUsed) {
+        const touchDrops = findContactedGroundDrops(state, unitId, candPose);
+        if (touchDrops.length > 0) {
+          score += 9.5;
+          note = "Reach Dropped Samples";
+        } else {
+          const touchPits = findContactedIchorPits(state, unitId, {
+            nonEmptyOnly: true,
+            poseOverride: candPose,
+          });
+          if (touchPits.length > 0) {
+            score += 7.0;
+            note = `Reach ${touchPits[0].label}`;
+          } else {
+            let bestDist = 99;
+            for (const d of activeDrops) {
+              const dist = distance2D(pos, d);
+              if (dist < bestDist) bestDist = dist;
+            }
+            for (const pit of nonEmptyPits) {
+              const dist = distance2D(pos, polygonCentroid(pit.points));
+              if (dist < bestDist) bestDist = dist;
+            }
+            if (bestDist < 99) {
+              score += Math.max(0, 5.5 - bestDist * 0.22);
+            }
+          }
+        }
+      }
+
+      // Avoid ending Move/Dash in contact with a volatile non-empty pit once already scooped or carrying
+      if (takeSampleUsed || carriedSamples >= 1) {
+        const endsInVolatile =
+          findContactedIchorPits(state, unitId, {
+            nonEmptyOnly: true,
+            poseOverride: candPose,
+          }).length > 0;
+        if (endsInVolatile) {
+          score -= 6.0;
+        }
       }
     }
     if (nearestEnemy) {
@@ -925,6 +1172,97 @@ export function chooseNextMatchAction(state: MatchState, side: Side, options?: T
     }
   }
 
+  const fromBelowMatch = isFromBelowMatch(state);
+  const tryFromBelowScenarioAction = (): TacticalAiDecision | null => {
+    if (!fromBelowMatch || act.dashFailedEndPending || act.reloadEndPending) {
+      return null;
+    }
+    const carriedNow = getUnitCarriedIchorSamples(state, profile.id);
+    // 1. Secure Samples immediately when touching North/South DZ rear long edge
+    if (
+      carriedNow >= 1 &&
+      !act.appliedTriggers.includes("special_action:scenario_secure_samples") &&
+      isUnitTouchingDzRearLongEdge(state, profile.id)
+    ) {
+      return {
+        packet: {
+          type: "unit_special_action",
+          side,
+          unitId: profile.id,
+          actionId: "scenario_secure_samples",
+        },
+        reason: `Secure ${carriedNow} Ichor Sample(s) at DZ rear edge (+${carriedNow} VP)`,
+      };
+    }
+    // 2. Steal Samples opportunistically from any Down enemy carrier in base contact
+    if (!act.appliedTriggers.includes("special_action:scenario_steal_samples")) {
+      const downCarrier = findBaseContactUnits(
+        state,
+        ruleset,
+        profile.id,
+        "enemy"
+      ).find(
+        (c) =>
+          c.uState.flags.includes("down") &&
+          getUnitCarriedIchorSamples(state, c.profile.id) >= 1
+      );
+      if (downCarrier) {
+        return {
+          packet: {
+            type: "unit_special_action",
+            side,
+            unitId: profile.id,
+            actionId: "scenario_steal_samples",
+            targetUnitId: downCarrier.profile.id,
+          },
+          reason: `Steal Ichor Samples from Down [${downCarrier.profile.code}]`,
+        };
+      }
+    }
+    // 3. Take Sample from ground drop(s) or non-empty Ichor Pit
+    if (!act.appliedTriggers.includes("special_action:scenario_take_sample")) {
+      const drops = findContactedGroundDrops(state, profile.id);
+      if (drops.length > 0) {
+        return {
+          packet: {
+            type: "unit_special_action",
+            side,
+            unitId: profile.id,
+            actionId: "scenario_take_sample",
+            takeSource: "ground",
+          },
+          reason: `Pick up dropped Ichor Sample(s) with [${profile.code}]`,
+        };
+      }
+      const pits = findContactedIchorPits(state, profile.id, {
+        nonEmptyOnly: true,
+      });
+      if (pits.length > 0) {
+        const canStepClear =
+          (act.movementSlot === null && act.moveAllowanceInches >= 1.2) ||
+          (!act.dashAttempted && act.dashAllowanceInches >= 1.2) ||
+          (act.dashPassed && act.dashUsedInches < 0.05);
+        const curBlood = uState.markers.blood ?? 0;
+        if (canStepClear || curBlood <= 3 || state.turn >= state.maxTurns) {
+          return {
+            packet: {
+              type: "unit_special_action",
+              side,
+              unitId: profile.id,
+              actionId: "scenario_take_sample",
+              takeSource: "pit",
+            },
+            reason: `Take Ichor Sample from ${pits[0].label} with [${profile.code}]`,
+          };
+        }
+      }
+    }
+    return null;
+  };
+
+  const immediateFromBelow = tryFromBelowScenarioAction();
+  if (immediateFromBelow) return immediateFromBelow;
+
   const canStillAct =
     !act.shootUsed || econ.isEngaged || act.movementSlot === null ||
     (act.movementSlot === "charge" && act.moveUsedInches < 0.05) || !act.dashAttempted ||
@@ -974,11 +1312,31 @@ export function chooseNextMatchAction(state: MatchState, side: Side, options?: T
   }
 
   if (act.movementSlot === null && act.moveAllowanceInches >= 0.5 && !onControlledObj) {
-    if ((profile.meleeDice ?? -9) >= (profile.rangedDice ?? -9) && econ.chargeStatus.enabled) {
+    if (econ.chargeStatus.enabled) {
       const cands = evaluateChargeTargetCandidates(state, ruleset, profile.id).filter(
         (c) => c.isVisible && c.within12Inches && c.gap3D <= Math.min(12, act.moveAllowanceInches + 3.5) && c.interposingScreens.length === 0
       );
-      if (cands.length > 0) {
+      const downCarrierCand = fromBelowMatch
+        ? cands.find((c) => {
+            const tu = state.units[c.targetId];
+            return Boolean(
+              tu?.flags.includes("down") &&
+                getUnitCarriedIchorSamples(state, c.targetId) >= 1
+            );
+          })
+        : undefined;
+      if (downCarrierCand) {
+        return {
+          packet: {
+            type: "declare_charge",
+            side,
+            unitId: profile.id,
+            targetUnitIds: [downCarrierCand.targetId],
+          },
+          reason: `Declare Charge [${profile.code}] -> Down carrier [${downCarrierCand.code}] to Steal Samples`,
+        };
+      }
+      if ((profile.meleeDice ?? -9) >= (profile.rangedDice ?? -9) && cands.length > 0) {
         return { packet: { type: "declare_charge", side, unitId: profile.id, targetUnitIds: [cands[0].targetId] }, reason: `Declare Charge [${profile.code}] -> [${cands[0].code}] (${cands[0].gap3D.toFixed(1)}")` };
       }
     }
@@ -995,8 +1353,18 @@ export function chooseNextMatchAction(state: MatchState, side: Side, options?: T
 
   if (!act.dashAttempted && !econ.isEngaged && econ.dashStatus.enabled && act.dashAllowanceInches >= 1.5 && !onControlledObj) {
     const nearUnownedObj = objectives.some((o) => o.controlledBy !== side && distance2D({ x: uState.x, y: uState.y }, o.center) <= act.dashAllowanceInches + 4.5);
+    const wantsFromBelowDash =
+      fromBelowMatch &&
+      (getUnitCarriedIchorSamples(state, profile.id) >= 1 ||
+        findContactedIchorPits(state, profile.id, { nonEmptyOnly: true }).length > 0 ||
+        (readFromBelowData(state)?.groundDrops ?? []).some(
+          (d) =>
+            d.count > 0 &&
+            distance2D({ x: uState.x, y: uState.y }, d) <=
+              act.dashAllowanceInches + 2.5
+        ));
     const dashMods = computeDashRollModifiers(state, ruleset, profile.id);
-    if (nearUnownedObj && (dashMods.diceMod >= 0 || act.charmOfAcediaPending || unitHasHolyDieselEngine(profile, ruleset.catalog))) {
+    if ((nearUnownedObj || wantsFromBelowDash) && (dashMods.diceMod >= 0 || act.charmOfAcediaPending || unitHasHolyDieselEngine(profile, ruleset.catalog))) {
       const useDiesel = unitHasHolyDieselEngine(profile, ruleset.catalog) && dashMods.diceMod < 1;
       return {
         packet: {
@@ -1006,7 +1374,9 @@ export function chooseNextMatchAction(state: MatchState, side: Side, options?: T
           ...(useDiesel ? { useHolyDieselBoost: true } : {}),
           ...(unitHasUnholyTrinket(profile, uState, ruleset.catalog) ? { useUnholyTrinketOnFail: true } : {}),
         },
-        reason: `Attempt Risky Dash [${profile.code}] toward Objective`,
+        reason: wantsFromBelowDash
+          ? `Attempt Risky Dash [${profile.code}] (From Below objective/escape)`
+          : `Attempt Risky Dash [${profile.code}] toward Objective`,
       };
     }
   } else if (act.dashPassed && !econ.isEngaged && act.dashUsedInches < 0.05) {

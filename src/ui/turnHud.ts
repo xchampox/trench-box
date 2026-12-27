@@ -41,6 +41,8 @@ import {
   getSideController,
   isSecretKeyRevealed,
   isSideAiControlled,
+  listIchorPitPieces,
+  readFromBelowData,
   readScenarioCustomData,
   resolveBaseArchetypeModelId,
   unitCarriesHolySmoke,
@@ -1596,18 +1598,45 @@ export class TurnHud {
       game_over: "Match Complete",
     };
 
-    const objPipsHtml = objectives
-      .map((obj) => {
-        const short = obj.label.replace(/Objective\s*/i, "");
-        return `<span class="thud-obj-pip pip-${
-          obj.controlledBy
-        }" title="${escapeHtml(
-          `${obj.label}: ${obj.controlledBy.toUpperCase()} (S:${
-            obj.southUnitIds.length
-          } / N:${obj.northUnitIds.length}) • +${obj.vpValue} VP`
-        )}">${escapeHtml(short)}</span>`;
-      })
-      .join("");
+    const isFromBelow = cfg.scenarioId === "from_below";
+    const vpUnitLabel = isFromBelow ? "Sample VP" : "Objective VP";
+    const objPipsHtml = isFromBelow
+      ? (() => {
+          const fb = readFromBelowData(state);
+          const sSec = fb?.securedSamples.south ?? state.vp.south;
+          const nSec = fb?.securedSamples.north ?? state.vp.north;
+          const pits = listIchorPitPieces(state);
+          const pitPips = pits
+            .map((pit, idx) => {
+              const rem = fb?.pitSamplesByTerrainId[pit.id] ?? 6;
+              const shortTag = pit.label.startsWith("West")
+                ? "W"
+                : pit.label.startsWith("Central")
+                ? "C"
+                : pit.label.startsWith("East")
+                ? "E"
+                : `P${idx + 1}`;
+              return `<span class="thud-obj-pip ${
+                rem > 0 ? "pip-contested" : "pip-neutral"
+              }" data-ichor-pit-pip="${escapeHtml(pit.id)}" title="${escapeHtml(
+                `${pit.label}: ${rem}/6 Samples (${rem > 0 ? "VOLATILE" : "DEPLETED"})`
+              )}">${shortTag} ${rem}/6</span>`;
+            })
+            .join("");
+          return `<span class="thud-obj-pip pip-contested" data-from-below-secured title="Secured Ichor Samples (1 VP each)">🧪 S:${sSec} • N:${nSec}</span>${pitPips}`;
+        })()
+      : objectives
+          .map((obj) => {
+            const short = obj.label.replace(/Objective\s*/i, "");
+            return `<span class="thud-obj-pip pip-${
+              obj.controlledBy
+            }" title="${escapeHtml(
+              `${obj.label}: ${obj.controlledBy.toUpperCase()} (S:${
+                obj.southUnitIds.length
+              } / N:${obj.northUnitIds.length}) • +${obj.vpValue} VP`
+            )}">${escapeHtml(short)}</span>`;
+          })
+          .join("");
 
     const endTurnBtnHtml =
       sc.phase === "activation"
@@ -1639,7 +1668,7 @@ export class TurnHud {
         <div class="thud-score-cluster">
           <span class="thud-side-score side-south" data-hud-tip="▼ SOUTH DZ (${
             southCtrl === "ai" ? "Sparring Bot" : "Human"
-          }): ${state.vp.south} Objective VP + ${
+          }): ${state.vp.south} ${vpUnitLabel} + ${
       state.deedsVp.south
     } Glorious Deeds VP">
             <span class="dz-owner-badge side-south">▼ SOUTH DZ</span>
@@ -1657,7 +1686,7 @@ export class TurnHud {
           <div class="thud-obj-pips" aria-label="5 Scenario Objectives">${objPipsHtml}</div>
           <span class="thud-side-score side-north" data-hud-tip="▲ NORTH DZ (${
             northCtrl === "ai" ? "Sparring Bot" : "Human"
-          }): ${state.vp.north} Objective VP + ${
+          }): ${state.vp.north} ${vpUnitLabel} + ${
       state.deedsVp.north
     } Glorious Deeds VP">
             <span class="dz-owner-badge side-north">▲ NORTH DZ</span>
