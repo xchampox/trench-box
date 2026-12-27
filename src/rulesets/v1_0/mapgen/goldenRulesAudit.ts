@@ -39,6 +39,7 @@ import {
   polygonsInteriorOverlap,
 } from "./organicVariation";
 import { validateAllPlankBridges } from "./terrainFeatures";
+import { auditDeploymentZonePlayability } from "./dzPopulation";
 
 /* ============================================================================
  * Public Generator & Audit Types
@@ -60,6 +61,8 @@ export interface GenerateBattlefieldOptions {
   anchorClaimNoMansLandObjectives?: boolean;
   /** Optional v1.1 Scenario terrain layout preset (backward-compatible default: `'claim_no_mans_land'`). */
   scenarioLayout?: ScenarioMapLayout;
+  /** Populate North & South Deployment Zones with tactical ruins, earthworks & cover (default true; false for Scenarios IV & X). */
+  allowDeploymentZoneTerrain?: boolean;
   maxAttempts?: number;
   ruleset: RulesetConstants;
 }
@@ -180,26 +183,27 @@ export function computeArchetypeQuotaSummary(
     const isRuinBuilding =
       !isWatercourseCrossing &&
       !isTrenchGroup &&
-      !allTags.has("high_ground") &&
-      (Boolean(parts[0].objectiveId) ||
-        allTags.has("stitched_building") ||
-        allTags.has("pillbox") ||
-        (isCompoundGroup &&
-          (labelSample.includes("ruin") ||
-            labelSample.includes("tower") ||
-            labelSample.includes("sanctum") ||
-            labelSample.includes("basilica") ||
-            labelSample.includes("factory") ||
-            labelSample.includes("cloister") ||
-            labelSample.includes("bunker") ||
-            labelSample.includes("pillbox") ||
-            labelSample.includes("chapel") ||
-            labelSample.includes("storefront") ||
-            labelSample.includes("bastion") ||
-            labelSample.includes("corridor") ||
-            labelSample.includes("flatiron") ||
-            (allRoles.has("footprint") &&
-              (allRoles.has("wall") || allRoles.has("floor"))))));
+      (allTags.has("ruined_building") ||
+        (!allTags.has("high_ground") &&
+          (Boolean(parts[0].objectiveId) ||
+            allTags.has("stitched_building") ||
+            allTags.has("pillbox") ||
+            (isCompoundGroup &&
+              (labelSample.includes("ruin") ||
+                labelSample.includes("tower") ||
+                labelSample.includes("sanctum") ||
+                labelSample.includes("basilica") ||
+                labelSample.includes("factory") ||
+                labelSample.includes("cloister") ||
+                labelSample.includes("bunker") ||
+                labelSample.includes("pillbox") ||
+                labelSample.includes("chapel") ||
+                labelSample.includes("storefront") ||
+                labelSample.includes("bastion") ||
+                labelSample.includes("corridor") ||
+                labelSample.includes("flatiron") ||
+                (allRoles.has("footprint") &&
+                  (allRoles.has("wall") || allRoles.has("floor"))))))));
 
     if (isRuinBuilding) {
       out.ruinedBuildingsCount += 1;
@@ -1179,6 +1183,7 @@ export function auditBattlefieldGoldenRules(input: {
   ruleset: RulesetConstants;
   expectedObjectives?: number;
   scenarioLayout?: ScenarioMapLayout;
+  allowDeploymentZoneTerrain?: boolean;
   dzDepthOverride?: number;
   elapsedMs?: number;
   attemptsUsed?: number;
@@ -1186,6 +1191,7 @@ export function auditBattlefieldGoldenRules(input: {
   const { board, archetype, terrain, ruleset } = input;
   const scenarioLayout: ScenarioMapLayout =
     input.scenarioLayout ?? "claim_no_mans_land";
+  const allowDzTerrain = input.allowDeploymentZoneTerrain ?? true;
   const expectedObjectives = input.expectedObjectives ?? 5;
   const dzDepth = input.dzDepthOverride ?? (board.height - 24) / 2;
   const failures: string[] = [];
@@ -1605,7 +1611,7 @@ export function auditBattlefieldGoldenRules(input: {
     );
   }
 
-  // 5E. Anti-Wedge Ruin Guard (>= 75° interior corners & >= 2.4" footprint width; 0 buildings in DZs)
+  // 5E. Anti-Wedge Ruin Guard (>= 75° interior corners & >= 2.4" footprint width; Objective buildings outside DZs; DZ buildings allowed when allowDeploymentZoneTerrain !== false)
   for (const p of terrain) {
     const isRuinSurface =
       (p.partRole === "footprint" || p.partRole === "floor") &&
@@ -1615,10 +1621,18 @@ export function auditBattlefieldGoldenRules(input: {
       !p.tags.includes("footbridge") &&
       !p.tags.includes("raised_ground") &&
       !p.tags.includes("landmark") &&
+      !p.tags.includes("high_ground") &&
       Boolean(p.compoundId || p.objectiveId);
     if (!isRuinSurface) continue;
     const bb = computePointsBBox(p.points);
-    if (bb.minY < dzDepth - 1e-2 || bb.maxY > board.height - dzDepth + 1e-2) {
+    const isAllowedDzRuin =
+      allowDzTerrain &&
+      !p.objectiveId &&
+      (p.tags.includes("dz_terrain") || p.tags.includes("dz_ruin"));
+    if (
+      !isAllowedDzRuin &&
+      (bb.minY < dzDepth - 1e-2 || bb.maxY > board.height - dzDepth + 1e-2)
+    ) {
       failures.push(`Ruin building part "${p.label}" encroached into Deployment Zone.`);
       break;
     }
@@ -1641,8 +1655,47 @@ export function auditBattlefieldGoldenRules(input: {
     }
   }
 
+  // 5E2. Deployment Zone Playability & allowDeploymentZoneTerrain enforcement
+  if (!allowDzTerrain) {
+    for (const p of terrain) {
+      if (p.tags.includes("trench") || p.tags.includes("trench_parapet")) {
+        continue;
+      }
+      const bb = computePointsBBox(p.points);
+      if (bb.minY < dzDepth - 1e-2 || bb.maxY > board.height - dzDepth + 1e-2) {
+        failures.push(
+          `Terrain "${p.label}" encroached into Deployment Zone while allowDeploymentZoneTerrain is false.`
+        );
+        break;
+      }
+    }
+  } else {
+    const dzPlay = auditDeploymentZonePlayability(terrain, board, dzDepth);
+    if (dzPlay.south.walkableRatio < 0.6 || dzPlay.north.walkableRatio < 0.6) {
+      failures.push(
+        `DZ walkable area below 60% (South=${(dzPlay.south.walkableRatio * 100).toFixed(1)}%, North=${(dzPlay.north.walkableRatio * 100).toFixed(1)}%).`
+      );
+    }
+    if (
+      dzPlay.south.rearEdgeClearRatio < 0.5 ||
+      dzPlay.north.rearEdgeClearRatio < 0.5
+    ) {
+      failures.push(
+        `DZ rear-edge clearance below 50% (South=${(dzPlay.south.rearEdgeClearRatio * 100).toFixed(1)}%, North=${(dzPlay.north.rearEdgeClearRatio * 100).toFixed(1)}%).`
+      );
+    }
+    if (
+      dzPlay.south.independentExitLanes < 2 ||
+      dzPlay.north.independentExitLanes < 2
+    ) {
+      failures.push(
+        `DZ independent >=3.0" exit lanes below 2 (South=${dzPlay.south.independentExitLanes}, North=${dzPlay.north.independentExitLanes}).`
+      );
+    }
+  }
+
   // 5F. 12" Per-DZ Staging Minimums (>= 2 non-hazardous staging pieces in BOTH North & South 12" DZs, >= 75% deployable)
-  if (dzDepth >= 10) {
+  if (dzDepth >= 10 && allowDzTerrain) {
     const dzStaging = evaluatePerDzStagingAndDeployability(terrain, board, dzDepth);
     if (dzStaging.southStagingCount < 2 || dzStaging.northStagingCount < 2) {
       failures.push(
@@ -1775,9 +1828,7 @@ export function auditBattlefieldGoldenRules(input: {
         ? 2
         : 1;
     const reqUrbanRuins =
-      scenarioLayout === "the_high_ground" || scenarioLayout === "from_below"
-        ? 2
-        : 6;
+      scenarioLayout === "from_below" ? 2 : 6;
     const reqUrbanBridges =
       scenarioLayout === "the_high_ground" || scenarioLayout === "from_below"
         ? 0

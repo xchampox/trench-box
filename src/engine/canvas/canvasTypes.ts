@@ -981,6 +981,10 @@ export function shouldShowDzReshapeTooltip(input: {
 const INTERNAL_PROCEDURAL_TERRAIN_TAGS = new Set<string>([
   "carved_earthwork_sector",
   "carved_sector",
+  "earthwork_sector",
+  "edge_buttressed_sector",
+  "layer_cake_child",
+  "directional_terrain",
   "plaza_skirt",
   "courtyard_plaza",
   "open_plaza",
@@ -991,12 +995,29 @@ const INTERNAL_PROCEDURAL_TERRAIN_TAGS = new Set<string>([
   "catwalk_narrow",
   "trench_overpass",
   "aperture_breach_both",
+  "aperture_door_ground",
+  "aperture_window_lintel",
   "owner_north",
   "owner_south",
+  "dz_terrain",
+  "dz_ruin",
+  "dz_earthwork",
+  "frontline_dz_trench",
+  "communication_sap",
+  "chevron_entrenchment",
+  "standalone_nml_trench",
+  "trench_raider_section",
+  "kitbashed_ruin",
+  "courtyard_annex",
+  "bridge_standard",
+  "infantry_squeeze_pillar",
+  "interior_cover_only",
+  "belfry",
+  "objective",
 ]);
 
 const INTERNAL_PROCEDURAL_TAG_PREFIX_RE =
-  /^(carved_|compound_|stitched_|plaza_|owner_|mapgen_|procedural_|aperture_|hilltop_|sector_|debug_|internal_)/i;
+  /^(carved_|compound_|stitched_|plaza_|owner_|mapgen_|procedural_|aperture_|hilltop_|sector_|debug_|internal_|prefab_|trench_net_|trench_topo_|trench_section_|nml_branch_|dz_)/i;
 
 const TERRAIN_TAG_DISPLAY_LABELS: Record<string, string> = {
   cover: "Cover",
@@ -1006,6 +1027,8 @@ const TERRAIN_TAG_DISPLAY_LABELS: Record<string, string> = {
   climb_device: "Climb Device",
   trench: "Trench",
   trench_wall: "Trench Wall",
+  trench_parapet: "Trench Parapet",
+  earthwork_rim_parapet: "Sandbag Parapet",
   difficult: "Difficult",
   dangerous: "Dangerous",
   dangerous_fire: "Dangerous (Fire)",
@@ -1027,6 +1050,11 @@ const TERRAIN_TAG_DISPLAY_LABELS: Record<string, string> = {
   non_standable: "Non-Standable",
   raised_ground: "Raised Ground",
   high_ground: "High Ground",
+  ruined_building: "Ruined Building",
+  cathedral_masonry: "Cathedral Masonry",
+  timber_scaffolding: "Timber Scaffolding",
+  rocky_crag: "Rocky Crag",
+  ferro_concrete: "Ferro-Concrete",
   pillbox: "Pillbox",
   landmark: "Landmark",
   barbed_wire: "Barbed Wire",

@@ -131,8 +131,8 @@ export function isBridgeRayExteriorAndClean(
   const ux = dx / span;
   const uy = dy / span;
 
-  const d0 = 0.15;
-  const d1 = span - 0.15;
+  const d0 = 0.06;
+  const d1 = span - 0.06;
   if (d1 <= d0) return false;
 
   const rayStart = { x: pA.x + ux * d0, y: pA.y + uy * d0 };
@@ -212,6 +212,8 @@ export function collectOpenElevatedStructureRimSamples(
         (p.partRole === "ladder" ||
           p.tags.includes("ladder") ||
           p.tags.includes("hilltop_child") ||
+          p.tags.includes("layer_cake_child") ||
+          p.tags.includes("earthwork_rim_parapet") ||
           p.blockingZ > 2.55 ||
           p.floorZ > 2.55)
     )
@@ -278,7 +280,9 @@ export function collectOpenElevatedStructureRimSamples(
           const isLadderOrHillChild =
             w.partRole === "ladder" ||
             w.tags.includes("ladder") ||
-            w.tags.includes("hilltop_child");
+            w.tags.includes("hilltop_child") ||
+            w.tags.includes("layer_cake_child") ||
+            w.tags.includes("earthwork_rim_parapet");
           if (!isLadderOrHillChild) {
             // Supporting walls/floors capped at <= deck.floorZ + 0.05" (e.g. 2.95" collapsed upper bay wall) are flush below the +3.0" ledge
             const wTop = Math.max(w.floorZ, w.blockingZ);
@@ -585,6 +589,8 @@ function isBridgeGroupCollisionClean(
       ex.tags.includes("bridge") ||
       ex.tags.includes("smoke") ||
       ex.tags.includes("hilltop_child") ||
+      ex.tags.includes("layer_cake_child") ||
+      ex.tags.includes("earthwork_rim_parapet") ||
       ex.partRole === "ladder" ||
       ex.tags.includes("ladder") ||
       ex.blockingZ > bridgeTopFloorZ + 0.05 ||
@@ -1758,8 +1764,18 @@ export function placeBridgePartnerUrbanStructure(
     return true;
   };
 
-  const gapTries = board.width < 44 ? [2.0, 2.55, 3.25, 4.15] : [2.9, 4.2, 5.5];
-  const latShifts = [0, -1.65, 1.65, -2.85, 2.85];
+  const gapTries = shuffleInPlace(
+    (board.width < 44 ? [2.05, 2.65, 3.35, 4.15] : [2.9, 4.2, 5.5]).map((g) =>
+      roundCoord(g + (rng() - 0.5) * 0.36)
+    ),
+    rng
+  );
+  const latShifts = shuffleInPlace(
+    [0, -1.65, 1.65, -2.85, 2.85].map((l) =>
+      roundCoord(l + (rng() - 0.5) * 0.65)
+    ),
+    rng
+  );
 
   for (const sample of rimSamples.slice(0, 14)) {
     const targetWorldAngle =
@@ -2451,7 +2467,7 @@ export function tryBuildMeanderingWatercourse(
 ): boolean {
   if (archetype === "trench_lines") return false;
   const roll = rng();
-  const threshold = archetype === "no_mans_land" ? 0.53 : 0.25;
+  const threshold = archetype === "no_mans_land" ? 0.78 : 0.34;
   if (roll >= threshold) return false;
 
   const W = board.width;

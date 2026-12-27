@@ -39,6 +39,21 @@ import {
  *  - Intermittent 0.40" enemy-facing sandbag parapets (0.75" Z, 0.03" offset, >= 3.4" open bays)
  * ========================================================================== */
 
+export type TrenchTopologyKind =
+  | "zigzag_bayonet"
+  | "shattered_cross"
+  | "asymmetric_sap_bastions"
+  | "broken_crescent_moat"
+  | "serpentine_switchbacks";
+
+export const TRENCH_TOPOLOGY_KINDS: readonly TrenchTopologyKind[] = [
+  "zigzag_bayonet",
+  "shattered_cross",
+  "asymmetric_sap_bastions",
+  "broken_crescent_moat",
+  "serpentine_switchbacks",
+];
+
 export interface TrenchSeamPort {
   id: string;
   /** Facing OUTWARD along `outDir`: `left` is `+tangent` (CCW), `right` is `-tangent` (CW). */
@@ -1577,8 +1592,8 @@ function tryBuildCrossNmlCommunicationSap(
   const tryVSpineFamily = (): ExtrudedTrenchSegment[] | null => {
     const inwardTries = compact
       ? zigSign > 0
-        ? [roundCoord(1.35 + randVal() * 0.4), 0.55, -0.25, -0.75]
-        : [roundCoord(-0.35 - randVal() * 0.3), 0.35, 1.15, 1.75]
+        ? [roundCoord(0.42 + randVal() * 0.28), -0.15, -0.65, 0.95]
+        : [roundCoord(-0.42 - randVal() * 0.28), 0.15, 0.75, -0.85]
       : zigSign > 0
       ? [roundCoord(0.85 + randVal() * 0.45), 0.3, -0.35]
       : [roundCoord(-0.65 - randVal() * 0.4), 0.3, 0.75];
@@ -2035,7 +2050,7 @@ function tryBuildStandaloneNmlDuckboardSpurFallback(
             3,
             runLen,
             22,
-            "chevron"
+            "zigzag_bayonet"
           );
           const extruded = extrudeMiteredTrenchSpine(
             spine,
@@ -2109,8 +2124,11 @@ export function buildConnectedFrontlineTrenchNetwork(
   const H = board.height;
   const compact = W < 44;
   const drawnPhase = topologyPhase;
+  const phase5 = ((drawnPhase % 5) + 5) % 5;
   const phase4 = ((drawnPhase % 4) + 4) % 4;
-  const isOddPhase = phase4 % 2 === 1 || (topologyPhase === 0 && preferHighSalient);
+  const topologyKind: TrenchTopologyKind = TRENCH_TOPOLOGY_KINDS[phase5];
+  const topologyTag = `trench_topo_${topologyKind}`;
+  const isOddPhase = preferHighSalient;
 
   // Channel width 2.66"-2.79" (strictly >=2.50" oriented width even at port bends, within 2.5"-2.8");
   // firebays 3.0"-3.36" oriented min-width across (within 3.0"-3.4")
@@ -2167,8 +2185,16 @@ export function buildConnectedFrontlineTrenchNetwork(
       ? roundCoord(H - (8.62 + rng() * 0.18))
       : roundCoord(H - (7.58 + rng() * 0.18));
 
+  const topoAmpBoost =
+    topologyKind === "serpentine_switchbacks"
+      ? 1.18
+      : topologyKind === "zigzag_bayonet"
+      ? 1.1
+      : topologyKind === "broken_crescent_moat"
+      ? 0.92
+      : 1.0;
   const zigAmp = roundCoord(
-    (compact ? 0.7 : 0.78) + rng() * (compact ? 0.22 : 0.34)
+    ((compact ? 0.7 : 0.78) + rng() * (compact ? 0.22 : 0.34)) * topoAmpBoost
   );
   const zigSign: 1 | -1 = isOddPhase ? 1 : -1;
   const southReachZigSigns: [1 | -1, 1 | -1, 1 | -1] = [
@@ -2281,10 +2307,10 @@ export function buildConnectedFrontlineTrenchNetwork(
       ? (centerObj.bbox.maxX + southObjEast.bbox.minX) * 0.5
       : W * 0.68;
 
-  const hubXMinW = compact ? 10.4 : 11.2;
-  const hubXMaxW = W * 0.5 - (compact ? 4.45 : 5.2);
-  const hubXMinE = W * 0.5 + (compact ? 4.45 : 5.2);
-  const hubXMaxE = W - (compact ? 10.4 : 11.2);
+  const hubXMinW = compact ? 10.2 : 11.2;
+  const hubXMaxW = W * 0.5 - (compact ? 5.25 : 5.2);
+  const hubXMinE = W * 0.5 + (compact ? 5.25 : 5.2);
+  const hubXMaxE = W - (compact ? 10.2 : 11.2);
 
   const compactSafeWMin = Math.max(
     hubXMinW,
@@ -2520,8 +2546,8 @@ export function buildConnectedFrontlineTrenchNetwork(
               `${p.label} A`,
               networkTag,
               p.isHub
-                ? ["firebay_hub", "frontline_dz_trench"]
-                : ["frontline_dz_trench"]
+                ? ["firebay_hub", "frontline_dz_trench", topologyTag]
+                : ["frontline_dz_trench", topologyTag]
             )
           );
           const northPieces = southPieces.map(
@@ -2533,7 +2559,7 @@ export function buildConnectedFrontlineTrenchNetwork(
               seg.points,
               `Communication Sap Bay ${idx + 1} A`,
               networkTag,
-              ["communication_sap", "nml_trench_branch", "nml_branch_west"]
+              ["communication_sap", "nml_trench_branch", "nml_branch_west", topologyTag]
             )
           );
           const eastSapPieces = westSapPieces.map((wp) => {
@@ -3096,8 +3122,8 @@ export function buildConnectedFrontlineTrenchNetwork(
                 p.label,
                 networkTag,
                 p.isHub
-                  ? ["firebay_hub", "frontline_dz_trench"]
-                  : ["frontline_dz_trench"]
+                  ? ["firebay_hub", "frontline_dz_trench", topologyTag]
+                  : ["frontline_dz_trench", topologyTag]
               )
             ),
             ...northFront.allPolys.map((p) =>
@@ -3107,8 +3133,8 @@ export function buildConnectedFrontlineTrenchNetwork(
                 p.label,
                 networkTag,
                 p.isHub
-                  ? ["firebay_hub", "frontline_dz_trench"]
-                  : ["frontline_dz_trench"]
+                  ? ["firebay_hub", "frontline_dz_trench", topologyTag]
+                  : ["frontline_dz_trench", topologyTag]
               )
             ),
             ...nmlBranchEntries.flatMap((b) =>
@@ -3118,7 +3144,7 @@ export function buildConnectedFrontlineTrenchNetwork(
                   s.points,
                   `${b.labelPrefix} Bay ${idx + 1}`,
                   networkTag,
-                  b.tags
+                  [...b.tags, topologyTag]
                 )
               )
             ),
@@ -3171,33 +3197,80 @@ function buildLocalChevronOrSapSpine(
   segCount: 3 | 4,
   totalRunInches: number,
   bendDeg: number,
-  style: "chevron" | "zigzag_sap"
+  style: TrenchTopologyKind
 ): Point2D[] {
   const segLen = totalRunInches / segCount;
   const halfAngle = ((bendDeg * Math.PI) / 180) * 0.5;
   const localRaw: Point2D[] = [{ x: 0, y: 0 }];
 
   for (let i = 0; i < segCount; i++) {
-    const heading =
-      style === "chevron"
-        ? segCount === 3
+    let heading = 0;
+    let stepLen = segLen;
+    if (style === "zigzag_bayonet") {
+      // Crisp alternating WWI bayonet traverses
+      heading = (i % 2 === 0 ? 1 : -1) * halfAngle * 1.15;
+    } else if (style === "broken_crescent_moat") {
+      // Smooth concave crescent arc embracing midfield flanks
+      heading =
+        segCount === 3
           ? i === 0
-            ? halfAngle
+            ? halfAngle * 1.1
             : i === 1
-            ? -halfAngle * 0.15
-            : -halfAngle
+            ? 0
+            : -halfAngle * 1.1
           : i === 0
-          ? halfAngle
+          ? halfAngle * 1.15
           : i === 1
-          ? -halfAngle * 0.45
+          ? halfAngle * 0.35
           : i === 2
-          ? halfAngle * 0.45
-          : -halfAngle
-        : (i % 2 === 0 ? 1 : -1) * halfAngle;
+          ? -halfAngle * 0.35
+          : -halfAngle * 1.15;
+    } else if (style === "serpentine_switchbacks") {
+      // Deep S-curve serpentine switchbacks
+      heading =
+        segCount === 3
+          ? i === 0
+            ? halfAngle * 1.2
+            : i === 1
+            ? -halfAngle * 1.25
+            : halfAngle * 0.95
+          : i === 0
+          ? halfAngle * 1.15
+          : i === 1
+          ? -halfAngle * 1.2
+          : i === 2
+          ? -halfAngle * 0.45
+          : halfAngle * 1.1;
+    } else if (style === "asymmetric_sap_bastions") {
+      // Asymmetric elbow bastion with unequal forward/flank sap legs
+      heading =
+        i === 0
+          ? halfAngle * 0.85
+          : i === 1
+          ? -halfAngle * 1.15
+          : -halfAngle * 0.25;
+      stepLen = segLen * (i === 0 ? 1.22 : i === segCount - 1 ? 0.78 : 1.0);
+    } else {
+      // shattered_cross: lateral spine with pronounced central dogleg offset
+      heading =
+        segCount === 3
+          ? i === 0
+            ? -halfAngle * 0.3
+            : i === 1
+            ? halfAngle * 1.25
+            : -halfAngle * 0.3
+          : i === 0
+          ? -halfAngle * 0.25
+          : i === 1
+          ? halfAngle * 1.15
+          : i === 2
+          ? -halfAngle * 1.15
+          : halfAngle * 0.25;
+    }
     const prev = localRaw[localRaw.length - 1];
     localRaw.push({
-      x: prev.x + Math.cos(heading) * segLen,
-      y: prev.y + Math.sin(heading) * segLen,
+      x: prev.x + Math.cos(heading) * stepLen,
+      y: prev.y + Math.sin(heading) * stepLen,
     });
   }
 
@@ -3216,6 +3289,124 @@ function buildLocalChevronOrSapSpine(
       center.y - lx * sin + ly * cos
     );
   });
+}
+
+/**
+ * Optional 3-arm chamfered Firebay Hub T-junction builder for `shattered_cross` and
+ * 2-arm angled elbow bastion builder for `asymmetric_sap_bastions` in open NML pockets.
+ * Returns null if geometry is too tight so caller seamlessly falls back to spline extrusion.
+ */
+function tryBuildHubBranchedStandaloneTrench(
+  center: Point2D,
+  rotDeg: number,
+  corrHalfW: number,
+  style: "shattered_cross" | "asymmetric_sap_bastions",
+  board: BoardConfig,
+  yMin: number,
+  yMax: number,
+  envelopes: readonly PlacedFootprintEnvelope[],
+  bldgGap: number,
+  waterGap: number,
+  otherGap: number
+): {
+  hubPoints: Point2D[];
+  hubBBox: BBox2D;
+  armSegs: ExtrudedTrenchSegment[];
+} | null {
+  const hubRadius = roundCoord(Math.max(1.62, corrHalfW * 1.32));
+  const rad = (rotDeg * Math.PI) / 180;
+  const portSpecs: FirebayHubSpec[] =
+    style === "shattered_cross"
+      ? [
+          { id: "a", angleRad: rad, halfWidth: corrHalfW },
+          { id: "b", angleRad: rad + Math.PI, halfWidth: corrHalfW },
+          { id: "c", angleRad: rad + Math.PI * 0.5, halfWidth: roundCoord(corrHalfW * 0.96) },
+        ]
+      : [
+          { id: "a", angleRad: rad, halfWidth: corrHalfW },
+          { id: "b", angleRad: rad + (125 * Math.PI) / 180, halfWidth: corrHalfW },
+        ];
+  const hub = buildFirebayHubPolygon(center, hubRadius, portSpecs);
+  if (!hub) return null;
+  if (
+    !isPolyValidAgainstBoardAndEnvelopes(
+      hub.points,
+      hub.bbox,
+      board,
+      yMin,
+      yMax,
+      false,
+      envelopes,
+      bldgGap,
+      waterGap,
+      otherGap
+    )
+  ) {
+    return null;
+  }
+
+  const armLengths: Record<string, number> =
+    style === "shattered_cross"
+      ? { a: 2.35, b: 2.35, c: 2.15 }
+      : { a: 3.15, b: 2.25 };
+  const armSegs: ExtrudedTrenchSegment[] = [];
+
+  for (const ps of portSpecs) {
+    const port = hub.ports.get(ps.id)!;
+    const armLen = armLengths[ps.id] ?? 2.3;
+    const tip = roundPt(
+      port.mid.x + port.outDir.x * armLen,
+      port.mid.y + port.outDir.y * armLen
+    );
+    const extruded = extrudeMiteredTrenchSpine(
+      [port.mid, tip],
+      ps.halfWidth,
+      { kind: "port", left: port.left, right: port.right },
+      { kind: "chamfer_tip" },
+      6.0
+    );
+    if (!extruded || extruded.length === 0) return null;
+    for (const seg of extruded) {
+      if (
+        !isPolyValidAgainstBoardAndEnvelopes(
+          seg.points,
+          seg.bbox,
+          board,
+          yMin,
+          yMax,
+          false,
+          envelopes,
+          bldgGap,
+          waterGap,
+          otherGap
+        )
+      ) {
+        return null;
+      }
+      if (
+        bboxesOverlap(seg.bbox, hub.bbox, -1e-4) &&
+        polygonsInteriorOverlap(seg.points, hub.points, seg.bbox, hub.bbox)
+      ) {
+        return null;
+      }
+      if (
+        armSegs.some(
+          (prev) =>
+            bboxesOverlap(seg.bbox, prev.bbox, 0.25) &&
+            isPolygonGapBelow(seg.points, prev.points, 0.25, seg.bbox, prev.bbox)
+        )
+      ) {
+        return null;
+      }
+      armSegs.push(seg);
+    }
+  }
+
+  return {
+    hubPoints: hub.points,
+    hubBBox: hub.bbox,
+    armSegs,
+  };
 }
 
 function collectExistingStandaloneNmlTrenchCentroids(
@@ -3363,11 +3554,11 @@ export function placeBentChevronEntrenchments(
   ];
 
   // Asymmetric mode: place `targetGroups` independent individual NML trenches,
-  // guaranteeing South NML + North NML split with distinct X-offsets & styles!
+  // guaranteeing South NML + North NML split with distinct X-offsets & varied topologies!
   if (symmetry === "asymmetric") {
     const startSouthFirst = rng() < 0.5;
     let lastPlacedX: number | null = null;
-    let lastStyle: "chevron" | "zigzag_sap" | null = null;
+    let lastStyle: TrenchTopologyKind | null = null;
 
     for (let slot = 0; slot < targetGroups; slot++) {
       let requiredHalf: "south" | "north" | "either" = "either";
@@ -3438,14 +3629,12 @@ export function placeBentChevronEntrenchments(
                 : roundCoord(1.31 + rng() * 0.12);
             const bendDeg =
               pass.kind === "urban_fit" ? 34 : 28 + rng() * 18;
-            const style: "chevron" | "zigzag_sap" =
-              lastStyle === "chevron"
-                ? "zigzag_sap"
-                : lastStyle === "zigzag_sap"
-                ? "chevron"
-                : rng() < 0.52
-                ? "zigzag_sap"
-                : "chevron";
+            const styleCandidates = TRENCH_TOPOLOGY_KINDS.filter(
+              (k) => k !== lastStyle
+            );
+            const style: TrenchTopologyKind =
+              styleCandidates[Math.floor(rng() * styleCandidates.length)];
+            const topoTag = `trench_topo_${style}`;
             const rotChoices =
               pass.kind !== "primary"
                 ? [0, -22, 22, 180, 158, -158]
@@ -3456,53 +3645,97 @@ export function placeBentChevronEntrenchments(
 
             for (const rotDeg of rotChoices) {
               const savedSeq = ctx.seq;
-              const spine = buildLocalChevronOrSapSpine(
-                center,
-                rotDeg,
-                segCount,
-                totalRun,
-                bendDeg,
-                style
-              );
-              const segs = extrudeMiteredTrenchSpine(
-                spine,
-                corrHalfW,
-                { kind: "chamfer_tip" },
-                { kind: "chamfer_tip" }
-              );
-              if (!segs) continue;
+              let segs: ExtrudedTrenchSegment[] | null = null;
+              let hubPolyForPieces: { points: Point2D[]; bbox: BBox2D } | null = null;
 
               if (
-                !segs.every((s) =>
-                  isPolyValidAgainstBoardAndEnvelopes(
-                    s.points,
-                    s.bbox,
-                    board,
-                    dzClearYMin,
-                    dzClearYMax,
-                    false,
-                    ctx.envelopes,
-                    pass.bldgGap,
-                    pass.waterGap,
-                    pass.otherGap
-                  )
-                )
+                pass.kind === "primary" &&
+                (style === "shattered_cross" || style === "asymmetric_sap_bastions")
               ) {
-                continue;
+                const hubBuilt = tryBuildHubBranchedStandaloneTrench(
+                  center,
+                  rotDeg,
+                  corrHalfW,
+                  style,
+                  board,
+                  dzClearYMin,
+                  dzClearYMax,
+                  ctx.envelopes,
+                  pass.bldgGap,
+                  pass.waterGap,
+                  pass.otherGap
+                );
+                if (hubBuilt) {
+                  segs = hubBuilt.armSegs;
+                  hubPolyForPieces = {
+                    points: hubBuilt.hubPoints,
+                    bbox: hubBuilt.hubBBox,
+                  };
+                }
+              }
+
+              if (!segs) {
+                const spine = buildLocalChevronOrSapSpine(
+                  center,
+                  rotDeg,
+                  segCount,
+                  totalRun,
+                  bendDeg,
+                  style
+                );
+                segs = extrudeMiteredTrenchSpine(
+                  spine,
+                  corrHalfW,
+                  { kind: "chamfer_tip" },
+                  { kind: "chamfer_tip" }
+                );
+                if (!segs) continue;
+
+                if (
+                  !segs.every((s) =>
+                    isPolyValidAgainstBoardAndEnvelopes(
+                      s.points,
+                      s.bbox,
+                      board,
+                      dzClearYMin,
+                      dzClearYMax,
+                      false,
+                      ctx.envelopes,
+                      pass.bldgGap,
+                      pass.waterGap,
+                      pass.otherGap
+                    )
+                  )
+                ) {
+                  continue;
+                }
               }
 
               const netTag = `trench_net_${++netCounter}`;
-              const trenchPieces = segs.map((s, idx) =>
-                makeTrenchPiece(
-                  ctx,
-                  s.points,
-                  `Sap Entrenchment ${existingCentroids.length + 1} Bay ${
-                    idx + 1
-                  }`,
-                  netTag,
-                  ["chevron_entrenchment", "standalone_nml_trench"]
-                )
-              );
+              const trenchPieces: TerrainPiece[] = [
+                ...(hubPolyForPieces
+                  ? [
+                      makeTrenchPiece(
+                        ctx,
+                        hubPolyForPieces.points,
+                        `Sap Entrenchment ${existingCentroids.length + 1} Hub`,
+                        netTag,
+                        ["firebay_hub", "chevron_entrenchment", "standalone_nml_trench", topoTag]
+                      ),
+                    ]
+                  : []),
+                ...segs.map((s, idx) =>
+                  makeTrenchPiece(
+                    ctx,
+                    s.points,
+                    `Sap Entrenchment ${existingCentroids.length + 1} Bay ${
+                      idx + 1
+                    }`,
+                    netTag,
+                    ["chevron_entrenchment", "standalone_nml_trench", topoTag]
+                  )
+                ),
+              ];
               const actualCentroid = computeTerrainPiecesCentroid(trenchPieces);
               if (
                 (requiredHalf === "south" && actualCentroid.y >= halfH - 0.15) ||
@@ -3513,12 +3746,16 @@ export function placeBentChevronEntrenchments(
                 continue;
               }
 
+              const allTrenchPolys = [
+                ...(hubPolyForPieces ? [hubPolyForPieces] : []),
+                ...segs.map((s) => ({ points: s.points, bbox: s.bbox })),
+              ];
               const parapets = opts?.relaxParapets
                 ? []
                 : buildIntermittentParapetPieces(
                     ctx,
                     segs,
-                    segs.map((s) => ({ points: s.points, bbox: s.bbox })),
+                    allTrenchPolys,
                     board,
                     dzClearYMin,
                     dzClearYMax,
@@ -3584,8 +3821,9 @@ export function placeBentChevronEntrenchments(
           ? 1.31
           : roundCoord(1.32 + rng() * 0.12);
       const bendDeg = pass.kind !== "primary" ? 32 : 30 + rng() * 16;
-      const style: "chevron" | "zigzag_sap" =
-        rng() < 0.52 ? "zigzag_sap" : "chevron";
+      const style: TrenchTopologyKind =
+        TRENCH_TOPOLOGY_KINDS[Math.floor(rng() * TRENCH_TOPOLOGY_KINDS.length)];
+      const topoTag = `trench_topo_${style}`;
       const rotChoices =
         pass.kind === "watercourse_fit" || pass.kind === "urban_fit"
           ? shuffleInPlace([0, 90, -24, 24, 180, -90], rng)
@@ -3598,55 +3836,102 @@ export function placeBentChevronEntrenchments(
 
       for (const rotDeg of rotChoices) {
         const savedSeq = ctx.seq;
-        const spine = buildLocalChevronOrSapSpine(
-          center,
-          rotDeg,
-          segCount,
-          totalRun,
-          bendDeg,
-          style
-        );
-        const segs = extrudeMiteredTrenchSpine(
-          spine,
-          corrHalfW,
-          { kind: "chamfer_tip" },
-          { kind: "chamfer_tip" }
-        );
-        if (!segs) continue;
+        let segs: ExtrudedTrenchSegment[] | null = null;
+        let hubPolyForPieces: { points: Point2D[]; bbox: BBox2D } | null = null;
 
         if (
-          !segs.every((s) =>
-            isPolyValidAgainstBoardAndEnvelopes(
-              s.points,
-              s.bbox,
-              board,
-              dzClearYMin,
-              halfH - 0.35,
-              false,
-              ctx.envelopes,
-              pass.bldgGap,
-              pass.waterGap,
-              pass.otherGap
-            )
-          )
+          pass.kind === "primary" &&
+          (style === "shattered_cross" || style === "asymmetric_sap_bastions")
         ) {
-          continue;
+          const hubBuilt = tryBuildHubBranchedStandaloneTrench(
+            center,
+            rotDeg,
+            corrHalfW,
+            style,
+            board,
+            dzClearYMin,
+            halfH - 0.35,
+            ctx.envelopes,
+            pass.bldgGap,
+            pass.waterGap,
+            pass.otherGap
+          );
+          if (hubBuilt) {
+            segs = hubBuilt.armSegs;
+            hubPolyForPieces = {
+              points: hubBuilt.hubPoints,
+              bbox: hubBuilt.hubBBox,
+            };
+          }
+        }
+
+        if (!segs) {
+          const spine = buildLocalChevronOrSapSpine(
+            center,
+            rotDeg,
+            segCount,
+            totalRun,
+            bendDeg,
+            style
+          );
+          segs = extrudeMiteredTrenchSpine(
+            spine,
+            corrHalfW,
+            { kind: "chamfer_tip" },
+            { kind: "chamfer_tip" }
+          );
+          if (!segs) continue;
+
+          if (
+            !segs.every((s) =>
+              isPolyValidAgainstBoardAndEnvelopes(
+                s.points,
+                s.bbox,
+                board,
+                dzClearYMin,
+                halfH - 0.35,
+                false,
+                ctx.envelopes,
+                pass.bldgGap,
+                pass.waterGap,
+                pass.otherGap
+              )
+            )
+          ) {
+            continue;
+          }
         }
 
         const southNetTag = `trench_net_${++netCounter}`;
-        const southPolys = segs.map((s) => ({
-          points: s.points,
-          bbox: s.bbox,
-        }));
-        const southTrenchPieces = segs.map((s, idx) =>
-          makeTrenchPiece(
-            ctx,
-            s.points,
-            `Sap Entrenchment ${placedGroups + 1} Bay ${idx + 1} A`,
-            southNetTag,
-            ["chevron_entrenchment", "standalone_nml_trench"]
-          )
-        );
+        const southPolys = [
+          ...(hubPolyForPieces ? [hubPolyForPieces] : []),
+          ...segs.map((s) => ({
+            points: s.points,
+            bbox: s.bbox,
+          })),
+        ];
+        const southTrenchPieces: TerrainPiece[] = [
+          ...(hubPolyForPieces
+            ? [
+                makeTrenchPiece(
+                  ctx,
+                  hubPolyForPieces.points,
+                  `Sap Entrenchment ${placedGroups + 1} Hub A`,
+                  southNetTag,
+                  ["firebay_hub", "chevron_entrenchment", "standalone_nml_trench", topoTag]
+                ),
+              ]
+            : []),
+          ...segs.map((s, idx) =>
+            makeTrenchPiece(
+              ctx,
+              s.points,
+              `Sap Entrenchment ${placedGroups + 1} Bay ${idx + 1} A`,
+              southNetTag,
+              ["chevron_entrenchment", "standalone_nml_trench", topoTag]
+            )
+          ),
+        ];
         const southCentroid = computeTerrainPiecesCentroid(southTrenchPieces);
         if (
           southCentroid.y >= halfH - 0.25 ||
@@ -3760,13 +4045,17 @@ export function placeBentChevronEntrenchments(
         for (const nCenter of northTryCenters) {
           if (!isCentroidFarEnough(nCenter, [southCentroid])) continue;
           const seqNorth = ctx.seq;
+          const northStylePool = TRENCH_TOPOLOGY_KINDS.filter((k) => k !== style);
+          const northStyle: TrenchTopologyKind =
+            northStylePool[Math.floor(rng() * northStylePool.length)];
+          const northTopoTag = `trench_topo_${northStyle}`;
           const nSpine = buildLocalChevronOrSapSpine(
             nCenter,
             rotDeg + 180,
             segCount,
             totalRun,
             bendDeg,
-            style === "chevron" ? "zigzag_sap" : "chevron"
+            northStyle
           );
           const nSegs = extrudeMiteredTrenchSpine(
             nSpine,
@@ -3818,7 +4107,7 @@ export function placeBentChevronEntrenchments(
               s.points,
               `Sap Entrenchment ${placedGroups + 1} Bay ${idx + 1} B`,
               northNetTag,
-              ["chevron_entrenchment", "standalone_nml_trench"]
+              ["chevron_entrenchment", "standalone_nml_trench", northTopoTag]
             )
           );
           const northCentroid = computeTerrainPiecesCentroid(nTrenchPieces);

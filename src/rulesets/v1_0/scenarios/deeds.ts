@@ -364,10 +364,21 @@ export function collectObjectiveGroups(
     let maxTopZ = marker?.z ?? 0;
     if (pieces.length > 0) {
       let maxD = 2.5;
-      let peakZ = Number.NEGATIVE_INFINITY;
+      let peakStandableZ = Number.NEGATIVE_INFINITY;
+      let peakFallbackZ = Number.NEGATIVE_INFINITY;
       for (const p of pieces) {
+        const isStandableSurface =
+          !p.tags.includes("impassable") &&
+          !p.tags.includes("non_standable") &&
+          p.partRole !== "wall" &&
+          p.partRole !== "cover" &&
+          p.partRole !== "window" &&
+          p.partRole !== "doorway";
+        if (isStandableSurface && p.floorZ > peakStandableZ) {
+          peakStandableZ = p.floorZ;
+        }
         const tz = Math.max(p.floorZ, p.blockingZ);
-        if (tz > peakZ) peakZ = tz;
+        if (tz > peakFallbackZ) peakFallbackZ = tz;
         for (const pt of p.points) {
           const d = distance2D(center, pt);
           if (d > maxD) maxD = d;
@@ -375,7 +386,12 @@ export function collectObjectiveGroups(
       }
       maxVertexDist = maxD;
       radiusInches = Number((maxD * 0.85).toFixed(2));
-      maxTopZ = Number.isFinite(peakZ) ? Number(peakZ.toFixed(2)) : 0;
+      const resolvedPeakZ = Number.isFinite(peakStandableZ)
+        ? peakStandableZ
+        : peakFallbackZ;
+      maxTopZ = Number.isFinite(resolvedPeakZ)
+        ? Number(resolvedPeakZ.toFixed(2))
+        : 0;
     }
 
     const groupKey =

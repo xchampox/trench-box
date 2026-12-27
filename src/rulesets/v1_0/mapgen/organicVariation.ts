@@ -21,6 +21,7 @@ import {
 } from "../terrainPrefabs";
 import {
   CENTRAL_OBJECTIVE_TEMPLATES_180,
+  EXTENDED_CENTERPIECE_TEMPLATES,
   FLANK_OBJECTIVE_TEMPLATES,
 } from "./objectiveFloorplans";
 
@@ -613,6 +614,8 @@ export function findPrefabDef(prefabId: string): TerrainPrefabDef {
   }
   const central = CENTRAL_OBJECTIVE_TEMPLATES_180.find((p) => p.id === prefabId);
   if (central) return central;
+  const extCentral = EXTENDED_CENTERPIECE_TEMPLATES.find((p) => p.id === prefabId);
+  if (extCentral) return extCentral;
   const flank = FLANK_OBJECTIVE_TEMPLATES.find((p) => p.id === prefabId);
   if (flank) return flank;
   const found = TERRAIN_PREFABS_V1_1.find((p) => p.id === prefabId);
@@ -992,6 +995,8 @@ export function areCandidatePiecesValidAgainstEnvelopes(
     scatterBufferInches?: number;
     trenchBankBufferInches?: number;
     allowTightBuildingSatellite?: boolean;
+    allowInDz?: boolean;
+    allowDeploymentZoneTerrain?: boolean;
   }
 ): boolean {
   if (candidates.length === 0) return false;
@@ -999,6 +1004,8 @@ export function areCandidatePiecesValidAgainstEnvelopes(
   const scatterBuf = opts?.scatterBufferInches ?? 0.32;
   const trenchBankBuf = opts?.trenchBankBufferInches ?? 0.08;
   const allowTightSatellite = opts?.allowTightBuildingSatellite ?? false;
+  const allowInDz = opts?.allowInDz ?? false;
+  const allowDzTerrain = opts?.allowDeploymentZoneTerrain ?? true;
 
   const candEnv = buildEnvelopeForGroup(candidates);
   const candIsSolid60mmBlocker = candEnv.isSolid60mmBlocker;
@@ -1050,6 +1057,15 @@ export function areCandidatePiecesValidAgainstEnvelopes(
           return false;
         }
       }
+      // When allowDeploymentZoneTerrain is explicitly false (Scenarios IV / X), keep ALL non-trench terrain strictly outside DZs!
+      if (!allowDzTerrain && !candEnv.isTrench) {
+        if (
+          pt.y < dzDepth + 0.25 - 1e-3 ||
+          pt.y > board.height - dzDepth - 0.25 + 1e-3
+        ) {
+          return false;
+        }
+      }
       // Keep Dangerous hazards & giant 8"x7" dugouts strictly outside North/South DZs (>= 1.0" NML buffer)
       if (candIsDangerous || candIsGiantDugout) {
         if (
@@ -1059,8 +1075,8 @@ export function areCandidatePiecesValidAgainstEnvelopes(
           return false;
         }
       }
-      // Keep Ruined Buildings strictly outside North/South DZs (0 blocking buildings in DZs)
-      if (candEnv.isBuildingOrObjective) {
+      // Keep NML Ruined Buildings outside North/South DZs unless explicitly placed via DZ populator (`allowInDz`)
+      if (candEnv.isBuildingOrObjective && !allowInDz) {
         if (
           pt.y < dzDepth + 0.35 - 1e-3 ||
           pt.y > board.height - dzDepth - 0.35 + 1e-3
@@ -1263,6 +1279,9 @@ export function tryPlaceSymmetryAwarePrefab(
     labelPrefix?: string;
     buildingBufferInches?: number;
     scatterBufferInches?: number;
+    allowInDz?: boolean;
+    allowDeploymentZoneTerrain?: boolean;
+    extraTags?: readonly string[];
   }
 ): boolean {
   const W = board.width;
@@ -1298,6 +1317,7 @@ export function tryPlaceSymmetryAwarePrefab(
     center: southCenter,
     rotDeg: southRotDeg,
     label: spec.labelPrefix ? `${spec.labelPrefix} A` : undefined,
+    extraTags: spec.extraTags,
     rng: symmetry === "rotational_180" && isDeadCenter ? undefined : rng,
   });
 
@@ -1310,6 +1330,8 @@ export function tryPlaceSymmetryAwarePrefab(
       {
         buildingBufferInches: spec.buildingBufferInches,
         scatterBufferInches: spec.scatterBufferInches,
+        allowInDz: spec.allowInDz,
+        allowDeploymentZoneTerrain: spec.allowDeploymentZoneTerrain,
       }
     )
   ) {
@@ -1354,6 +1376,7 @@ export function tryPlaceSymmetryAwarePrefab(
       center: northCenter,
       rotDeg: northRotDeg,
       label: spec.labelPrefix ? `${spec.labelPrefix} B` : undefined,
+      extraTags: spec.extraTags,
       rng,
     });
   }
@@ -1368,6 +1391,8 @@ export function tryPlaceSymmetryAwarePrefab(
       {
         buildingBufferInches: spec.buildingBufferInches,
         scatterBufferInches: spec.scatterBufferInches,
+        allowInDz: spec.allowInDz,
+        allowDeploymentZoneTerrain: spec.allowDeploymentZoneTerrain,
       }
     )
   ) {
@@ -1399,6 +1424,7 @@ export function scatterViaPoissonFreeSpace(
     yMax: number;
     minPoissonDist: number;
     rotChoicesDeg?: readonly number[];
+    allowDeploymentZoneTerrain?: boolean;
   }
 ): number {
   const acceptedCenters: Point2D[] = [];
@@ -1440,6 +1466,7 @@ export function scatterViaPoissonFreeSpace(
         northPrefabId,
         center: cand,
         rotDeg,
+        allowDeploymentZoneTerrain: request.allowDeploymentZoneTerrain,
       }
     );
     if (ok) {

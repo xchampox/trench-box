@@ -492,8 +492,8 @@ export function placeEdgeButtressedEarthworkSectors(
       : defaultTargetSectors);
   if (targetTotalSectors <= 0) return 0;
 
-  const yNmlLo = dzDepth + 0.55;
-  const yNmlHi = H - dzDepth - 0.55;
+  const yNmlLo = archetype === "trench_lines" ? dzDepth + 0.05 : dzDepth + 0.55;
+  const yNmlHi = archetype === "trench_lines" ? H - dzDepth - 0.05 : H - dzDepth - 0.55;
   if (yNmlHi - yNmlLo < 6.5) return 0;
 
   const isMirror180 = symmetry === "rotational_180";
@@ -559,10 +559,10 @@ export function placeEdgeButtressedEarthworkSectors(
     for (const ex of ctx.envelopes) {
       if (ex.isBridge) continue;
       const pad = ex.isTrench
-        ? trenchClearance + 0.6
+        ? trenchClearance + 0.4
         : ex.isBuildingOrObjective
-        ? buildingClearance + 0.6
-        : otherClearance + 0.4;
+        ? buildingClearance + 0.45
+        : otherClearance + 0.3;
       if (
         sx >= ex.bbox.minX - pad &&
         sx <= ex.bbox.maxX + pad &&
@@ -655,7 +655,7 @@ export function placeEdgeButtressedEarthworkSectors(
       const blocked = new Set<"minX" | "maxX" | "minY" | "maxY">();
       if (spec.flushEdge === "west") blocked.add("minX");
       if (spec.flushEdge === "east") blocked.add("maxX");
-      const maxRounds = step < 0.25 ? 2 : 6;
+      const maxRounds = step < 0.25 ? 4 : 8;
       for (let round = 0; round < maxRounds; round++) {
         let grew = false;
         for (const dir of dirs) {
@@ -847,21 +847,21 @@ export function placeEdgeButtressedEarthworkSectors(
     (archetype === "trench_lines" || W >= 44)
   ) {
     const interiorSeeds: Point2D[] = [];
-    const yStart = dzDepth + 2.4;
-    const yEnd = isMirror180 ? halfH - 2.0 : H - dzDepth - 2.4;
+    const yStart = dzDepth + 1.1;
+    const yEnd = isMirror180 ? halfH - 1.0 : H - dzDepth - 1.1;
     const xCols =
       W >= 44
         ? [8.0, 14.0, 19.5, 24.0, 28.5, 34.0, 40.0]
-        : [16.5, 18.0, 19.5, 13.5, 22.5, 6.0, 30.0];
-    const yStep = W >= 44 ? 3.8 : 2.4;
+        : [6.0, 9.5, 13.0, 16.5, 17.5, 18.0, 18.5, 19.5, 21.5, 25.0, 28.5, 30.0];
+    const yStep = W >= 44 ? 3.8 : 1.9;
     for (let y = yStart; y <= yEnd + 0.1; y += yStep) {
       for (const x of xCols) {
         interiorSeeds.push({
           x: roundCoord(
-            Math.max(4.0, Math.min(W - 4.0, x + (rng() - 0.5) * 1.4))
+            Math.max(4.0, Math.min(W - 4.0, x + (rng() - 0.5) * 1.1))
           ),
           y: roundCoord(
-            Math.max(yStart, Math.min(yEnd, y + (rng() - 0.5) * 1.0))
+            Math.max(yStart, Math.min(yEnd, y + (rng() - 0.5) * 0.85))
           ),
         });
       }
@@ -877,15 +877,15 @@ export function placeEdgeButtressedEarthworkSectors(
 
     let interiorTries = 0;
     for (const pt of interiorSeeds) {
-      if (sectorsPlaced >= targetTotalSectors || interiorTries >= 28) break;
+      if (sectorsPlaced >= targetTotalSectors || interiorTries >= 64) break;
       interiorTries += 1;
       const maxW = roundCoord(
-        (W >= 44 ? 9.2 : 7.4) + rng() * (W >= 44 ? 3.0 : 1.5)
+        (W >= 44 ? 9.2 : 6.8) + rng() * (W >= 44 ? 3.0 : 1.4)
       );
       const maxH = roundCoord(
-        (W >= 44 ? 9.2 : 7.2) + rng() * (W >= 44 ? 3.0 : 1.4)
+        (W >= 44 ? 9.2 : 7.8) + rng() * (W >= 44 ? 3.0 : 1.2)
       );
-      const bevel = roundCoord(0.5 + rng() * 0.65);
+      const bevel = W < 44 ? roundCoord(0.32 + rng() * 0.14) : roundCoord(0.5 + rng() * 0.65);
       const poly = expandSectorBoxInPocket({
         flushEdge: null,
         seedX: pt.x,
@@ -900,12 +900,312 @@ export function placeEdgeButtressedEarthworkSectors(
     }
   }
 
-  // Phase C: Layer-Cake Stacking atop every placed `+2.0"` earthwork sector!
+    // Phase B.2: Secondary West/East Edge-Buttressed Bastion Pair fallback when `trench_lines` still has < 3 sectors
+    if (archetype === "trench_lines" && sectorsPlaced < 3) {
+      const extraEdgeYs = shuffleInPlace(
+        [
+          dzDepth + 2.6,
+          dzDepth + 4.4,
+          halfH - 2.6,
+          halfH + 2.6,
+          H - dzDepth - 4.4,
+          H - dzDepth - 2.6,
+        ],
+        rng
+      );
+      for (const side of edgeSides) {
+        if (sectorsPlaced >= targetTotalSectors) break;
+        for (const yRaw of extraEdgeYs) {
+          if (sectorsPlaced >= targetTotalSectors) break;
+          const poly = expandSectorBoxInPocket({
+            flushEdge: side,
+            seedX: side === "west" ? 1.5 : W - 1.5,
+            seedY: roundCoord(yRaw),
+            maxW: W >= 44 ? 9.5 : 8.2,
+            maxH: W >= 44 ? 11.0 : 8.8,
+            bevel: 0.45,
+          });
+          if (poly) {
+            commitSectorPolygon(poly, true);
+          }
+        }
+      }
+    }
+
+  // Phase C: Layer-Cake Stacking + Segmented +0.8" Rim Sandbag Parapets atop every placed `+2.0"` earthwork sector!
   for (let eIdx = 0; eIdx < placedEntries.length; eIdx++) {
     stackLayerCakeFeaturesOnSector(ctx, placedEntries[eIdx], board, rng, eIdx);
+    attachEarthworkRimParapets(ctx, placedEntries[eIdx], board, rng);
   }
 
   return sectorsPlaced;
+}
+
+/**
+ * Attaches `1–3` segmented `+0.8"` sandbag/timber parapet strips along non-ramp,
+ * non-plank-bridge, non-board-edge outer rims of a raised earthwork plateau:
+ *  - Anchored strictly on the plateau surface (`floorZ = plateauZ`, `blockingZ = plateauZ + 0.8"`,
+ *    `undersideZ = plateauZ`), thickness `0.54"`, inset `0.08"` cleanly inside the plateau rim
+ *    (`isPolygonWhollyInsidePolygon(..., 0.05)` -> `0` overlaps).
+ *  - Segmented lengths `2.5"–4.2"` with `>= 1.5"` firing/access gaps between segments on long edges.
+ *  - Never placed across `open_slope` ramps, ladders/entry notches, Layer-Cake children, or plank bridges.
+ */
+export function attachEarthworkRimParapets(
+  ctx: PrefabSpawnContext,
+  entry: {
+    plateau: TerrainPiece;
+    mirrorTwin?: TerrainPiece;
+    ramps: readonly TerrainPiece[];
+    mirrorRamps?: readonly TerrainPiece[];
+  },
+  board: BoardConfig,
+  rng: () => number,
+  opts?: { maxEdges?: number }
+): number {
+  const { plateau, mirrorTwin, ramps } = entry;
+  const pts = plateau.points;
+  const n = pts.length;
+  if (n < 3) return 0;
+
+  const W = board.width;
+  const H = board.height;
+  const plateauZ = roundCoord(plateau.floorZ);
+  const parapetTopZ = roundCoord(plateauZ + 0.8);
+  const isEdgeButtressed = plateau.tags.includes("edge_buttressed_sector");
+  const isDzEarthwork = plateau.tags.includes("dz_terrain");
+  const sectorTag = isDzEarthwork
+    ? "dz_terrain"
+    : isEdgeButtressed
+    ? "edge_buttressed_sector"
+    : "carved_earthwork_sector";
+
+  const isCCW = polygonSignedArea(pts) >= 0;
+  const centroid = polygonCentroid(pts);
+  const maxEdgesToDress = opts?.maxEdges ?? (rng() < 0.45 ? 3 : 2);
+  const parapetDepth = 0.54;
+  const rimInset = 0.08;
+
+  // Collect all ramps/ladders, bridges, and existing Layer-Cake children near this plateau
+  const plateauBB = computePointsBBox(pts);
+  const existingObstacles: Array<{ piece: TerrainPiece; bb: ReturnType<typeof computePointsBBox> }> = [
+    ...ramps.map((r) => ({ piece: r, bb: computePointsBBox(r.points) })),
+  ];
+  for (const piece of ctx.terrain) {
+    if (piece.id === plateau.id || (mirrorTwin && piece.id === mirrorTwin.id)) {
+      continue;
+    }
+    const isBlockerOnRim =
+      piece.tags.includes("bridge") ||
+      piece.tags.includes("plank") ||
+      piece.tags.includes("layer_cake_child") ||
+      piece.tags.includes("hilltop_child") ||
+      piece.tags.includes("earthwork_rim_parapet") ||
+      piece.partRole === "ladder" ||
+      piece.tags.includes("ramp") ||
+      piece.tags.includes("slope");
+    if (!isBlockerOnRim) continue;
+    const bb = computePointsBBox(piece.points);
+    if (bboxesOverlap(plateauBB, bb, 1.35)) {
+      existingObstacles.push({ piece, bb });
+    }
+  }
+
+  // Gather candidate outer edges (excluding board-flush edges and short bevels < 2.8")
+  interface RimEdgeCand {
+    a: Point2D;
+    b: Point2D;
+    len: number;
+    ux: number;
+    uy: number;
+    inX: number;
+    inY: number;
+    threatScore: number;
+  }
+
+  const edgeCands: RimEdgeCand[] = [];
+  const enemyDirY = centroid.y <= H * 0.5 ? 1 : -1;
+  for (let i = 0; i < n; i++) {
+    const a = pts[i];
+    const b = pts[(i + 1) % n];
+    const len = distance2D(a, b);
+    if (len < 2.85) continue;
+    // Skip outer board-edge flush sides
+    if (
+      (a.x <= 0.08 && b.x <= 0.08) ||
+      (a.x >= W - 0.08 && b.x >= W - 0.08) ||
+      (a.y <= 0.08 && b.y <= 0.08) ||
+      (a.y >= H - 0.08 && b.y >= H - 0.08)
+    ) {
+      continue;
+    }
+    const ux = (b.x - a.x) / len;
+    const uy = (b.y - a.y) / len;
+    // Outward normal for CCW is (uy, -ux); inward normal is (-uy, ux)
+    const outX = isCCW ? uy : -uy;
+    const outY = isCCW ? -ux : ux;
+    const inX = -outX;
+    const inY = -outY;
+    // Prefer enemy-facing and flank edges (slight RNG jitter so edges vary naturally across seeds)
+    const threatScore = outY * enemyDirY + 0.35 * Math.abs(outX) + (rng() - 0.5) * 0.45;
+    edgeCands.push({ a, b, len, ux, uy, inX, inY, threatScore });
+  }
+
+  edgeCands.sort((x, y) => y.threatScore - x.threatScore);
+
+  const placedParapets: TerrainPiece[] = [];
+  let dressedEdges = 0;
+
+  for (const edge of edgeCands) {
+    if (dressedEdges >= maxEdgesToDress) break;
+
+    const cornerTrim = 0.28;
+    const usableLen = edge.len - cornerTrim * 2;
+    if (usableLen < 2.48) continue;
+
+    // Partition long edges into 1 or 2 segmented strips (2.5"–4.2" each with >= 1.5" firing/access gap)
+    const segSpans: Array<[number, number]> = [];
+    if (usableLen >= 6.8) {
+      const gap = roundCoord(1.55 + rng() * 0.45);
+      const halfSeg = Math.min(4.1, Math.max(2.55, (usableLen - gap) * 0.5));
+      const s0 = cornerTrim;
+      const e0 = s0 + halfSeg;
+      const s1 = e0 + gap;
+      const e1 = Math.min(edge.len - cornerTrim, s1 + halfSeg);
+      if (e0 - s0 >= 2.5) segSpans.push([s0, e0]);
+      if (e1 - s1 >= 2.5) segSpans.push([s1, e1]);
+    } else {
+      const segLen = Math.min(4.2, Math.max(2.5, usableLen * (0.72 + rng() * 0.24)));
+      const slack = Math.max(0, usableLen - segLen);
+      const startOff = cornerTrim + rng() * slack;
+      segSpans.push([startOff, startOff + segLen]);
+    }
+
+    let edgeAddedAny = false;
+    for (const [d0, d1] of segSpans) {
+      const p0 = {
+        x: edge.a.x + edge.ux * d0,
+        y: edge.a.y + edge.uy * d0,
+      };
+      const p1 = {
+        x: edge.a.x + edge.ux * d1,
+        y: edge.a.y + edge.uy * d1,
+      };
+      const rawQuad: Point2D[] = [
+        {
+          x: roundCoord(p0.x + edge.inX * rimInset),
+          y: roundCoord(p0.y + edge.inY * rimInset),
+        },
+        {
+          x: roundCoord(p1.x + edge.inX * rimInset),
+          y: roundCoord(p1.y + edge.inY * rimInset),
+        },
+        {
+          x: roundCoord(p1.x + edge.inX * (rimInset + parapetDepth)),
+          y: roundCoord(p1.y + edge.inY * (rimInset + parapetDepth)),
+        },
+        {
+          x: roundCoord(p0.x + edge.inX * (rimInset + parapetDepth)),
+          y: roundCoord(p0.y + edge.inY * (rimInset + parapetDepth)),
+        },
+      ];
+      const quad =
+        polygonSignedArea(rawQuad) >= 0 ? rawQuad : [...rawQuad].reverse();
+
+      if (!isPolygonWhollyInsidePolygon(quad, plateau.points, 0.05)) {
+        continue;
+      }
+      if (
+        !isEdgeButtressed &&
+        quad.some(
+          (pt) =>
+            pt.x < 1.56 ||
+            pt.x > W - 1.56 ||
+            pt.y < 1.56 ||
+            pt.y > H - 1.56
+        )
+      ) {
+        continue;
+      }
+
+      const qBB = computePointsBBox(quad);
+      let blocked = false;
+      for (const obs of existingObstacles) {
+        const clearance =
+          obs.piece.tags.includes("ramp") ||
+          obs.piece.tags.includes("slope") ||
+          obs.piece.partRole === "ladder" ||
+          obs.piece.tags.includes("bridge")
+            ? 1.15
+            : 0.45;
+        if (!bboxesOverlap(qBB, obs.bb, clearance + 0.03)) continue;
+        if (isPolygonGapBelow(quad, obs.piece.points, clearance, qBB, obs.bb)) {
+          blocked = true;
+          break;
+        }
+      }
+      if (blocked) continue;
+      if (
+        placedParapets.some((pp) => {
+          const ppBB = computePointsBBox(pp.points);
+          return (
+            bboxesOverlap(qBB, ppBB, 0.55) &&
+            isPolygonGapBelow(quad, pp.points, 0.5, qBB, ppBB)
+          );
+        })
+      ) {
+        continue;
+      }
+
+      const savedSeq = ctx.seq;
+      const pIdx = ++ctx.seq;
+      const parapet: TerrainPiece = {
+        id: `ter_gen_${pIdx}_rim_parapet`,
+        label: mirrorTwin
+          ? `Earthwork Sandbag Parapet ${pIdx} A (+0.8")`
+          : `Earthwork Sandbag Parapet ${pIdx} (+0.8")`,
+        presetId: "low_wall",
+        floorZ: plateauZ,
+        blockingZ: parapetTopZ,
+        undersideZ: plateauZ,
+        tags: [
+          "elevated",
+          "cover",
+          "blocking",
+          "non_standable",
+          "layer_cake_child",
+          "earthwork_rim_parapet",
+          sectorTag,
+        ],
+        locked: false,
+        points: quad,
+        partRole: "cover",
+      };
+
+      const proposed: TerrainPiece[] = [parapet];
+      if (mirrorTwin) {
+        const mParapet = mirror180Pieces(ctx, [parapet], board, "B")[0];
+        mParapet.floorZ = roundCoord(mirrorTwin.floorZ);
+        mParapet.blockingZ = roundCoord(mirrorTwin.floorZ + 0.8);
+        mParapet.undersideZ = roundCoord(mirrorTwin.floorZ);
+        if (!isPolygonWhollyInsidePolygon(mParapet.points, mirrorTwin.points, 0.05)) {
+          ctx.seq = savedSeq;
+          continue;
+        }
+        proposed.push(mParapet);
+      }
+
+      ctx.terrain.push(...proposed);
+      placedParapets.push(parapet);
+      existingObstacles.push({ piece: parapet, bb: qBB });
+      edgeAddedAny = true;
+    }
+
+    if (edgeAddedAny) {
+      dressedEdges += 1;
+    }
+  }
+
+  return placedParapets.length;
 }
 
 function stackLayerCakeFeaturesOnSector(
@@ -1413,9 +1713,24 @@ function measureMinGapToParts(
   otherParts: readonly TerrainPiece[]
 ): number {
   let best = Number.POSITIVE_INFINITY;
+  const otherBoxes = otherParts.map((b) => computePointsBBox(b.points));
   for (const a of pieces) {
-    for (const b of otherParts) {
-      if (polygonsInteriorOverlap(a.points, b.points)) return 0;
+    const aBB = computePointsBBox(a.points);
+    for (let bi = 0; bi < otherParts.length; bi++) {
+      const b = otherParts[bi];
+      const bBB = otherBoxes[bi];
+      if (
+        Number.isFinite(best) &&
+        !bboxesOverlap(aBB, bBB, best + 0.01)
+      ) {
+        continue;
+      }
+      if (
+        bboxesOverlap(aBB, bBB, -1e-4) &&
+        polygonsInteriorOverlap(a.points, b.points, aBB, bBB)
+      ) {
+        return 0;
+      }
       for (const p of a.points) {
         const d = distanceToPolygonEdges(p, b.points);
         if (d < best) best = d;

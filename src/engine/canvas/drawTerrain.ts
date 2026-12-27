@@ -931,6 +931,7 @@ export function doesScreenBoxOverlapAnyActiveUnit(rc: CanvasRenderContext,
 }
 
 export function isFerroConcretePillboxPiece(piece: TerrainPiece): boolean {
+  if (piece.tags.includes("high_ground")) return false;
   return (
     piece.tags.includes("pillbox") || piece.tags.includes("ferro_concrete")
   );
@@ -939,6 +940,15 @@ export function isFerroConcretePillboxPiece(piece: TerrainPiece): boolean {
 export function isHighGroundTerracePiece(piece: TerrainPiece): boolean {
   if (!piece.tags.includes("high_ground")) return false;
   if (isWalkableRampPiece(piece)) return false;
+  if (
+    piece.partRole === "wall" ||
+    piece.partRole === "cover" ||
+    piece.partRole === "footprint" ||
+    piece.tags.includes("non_standable") ||
+    piece.tags.includes("impassable")
+  ) {
+    return false;
+  }
   return (
     piece.partRole !== "ladder" &&
     !piece.tags.includes("ladder") &&
@@ -2331,20 +2341,35 @@ function drawHighGroundTerraceDetail(
   const n = pts.length;
   const isCrown = piece.floorZ > 5.5;
   const isMidTier = piece.floorZ > 3.1 && piece.floorZ <= 5.5;
+  const isTimberScaffold = piece.tags.includes("timber_scaffolding");
+  const isCathedralMasonry = piece.tags.includes("cathedral_masonry");
+  const isRockyCrag = piece.tags.includes("rocky_crag");
 
   ctx.save();
   clipToWorldPolygon(rc, ctx, pts);
 
-  // Inner stepped stone / timber revetment terrace contour
+  // Inner stepped stone / timber / rocky crag contour
   traceScaledPolygon(rc, ctx, pts, centroid, 0.82);
-  ctx.fillStyle = isCrown
+  ctx.fillStyle = isTimberScaffold
+    ? "rgba(116, 86, 52, 0.28)"
+    : isRockyCrag
+    ? "rgba(86, 80, 72, 0.30)"
+    : isCathedralMasonry
+    ? "rgba(92, 102, 118, 0.30)"
+    : isCrown
     ? "rgba(88, 98, 112, 0.28)"
     : isMidTier
     ? "rgba(96, 102, 92, 0.25)"
     : "rgba(116, 98, 72, 0.24)";
   ctx.fill();
   ctx.lineWidth = 1.25;
-  ctx.strokeStyle = isCrown
+  ctx.strokeStyle = isTimberScaffold
+    ? "rgba(212, 168, 108, 0.52)"
+    : isRockyCrag
+    ? "rgba(168, 158, 142, 0.48)"
+    : isCathedralMasonry
+    ? "rgba(203, 213, 225, 0.50)"
+    : isCrown
     ? "rgba(203, 213, 225, 0.45)"
     : isMidTier
     ? "rgba(196, 192, 174, 0.42)"
@@ -2352,11 +2377,39 @@ function drawHighGroundTerraceDetail(
   ctx.stroke();
 
   if (rc.pxPerInch >= 11) {
-    traceScaledPolygon(rc, ctx, pts, centroid, 0.62);
+    traceScaledPolygon(rc, ctx, pts, centroid, isRockyCrag ? 0.56 : 0.62);
     ctx.lineWidth = 0.95;
-    ctx.strokeStyle = isCrown
+    ctx.strokeStyle = isTimberScaffold
+      ? "rgba(186, 140, 84, 0.32)"
+      : isRockyCrag
+      ? "rgba(148, 138, 124, 0.34)"
+      : isCrown
       ? "rgba(148, 163, 184, 0.28)"
       : "rgba(180, 166, 142, 0.26)";
+    ctx.stroke();
+  }
+
+  // Timber scaffolding plank lines & corner cross-braces
+  if (isTimberScaffold && rc.pxPerInch >= 10) {
+    let minX = Number.POSITIVE_INFINITY;
+    let maxX = Number.NEGATIVE_INFINITY;
+    let minY = Number.POSITIVE_INFINITY;
+    let maxY = Number.NEGATIVE_INFINITY;
+    for (const p of pts) {
+      if (p.x < minX) minX = p.x;
+      if (p.x > maxX) maxX = p.x;
+      if (p.y < minY) minY = p.y;
+      if (p.y > maxY) maxY = p.y;
+    }
+    ctx.beginPath();
+    for (let y = minY + 0.45; y < maxY - 0.2; y += 0.45) {
+      const a = rc.worldToScreen(minX, y);
+      const b = rc.worldToScreen(maxX, y);
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
+    }
+    ctx.lineWidth = 0.85;
+    ctx.strokeStyle = "rgba(168, 122, 72, 0.32)";
     ctx.stroke();
   }
 
@@ -3638,6 +3691,30 @@ export function getTerrainVisualStyle(piece: TerrainPiece): {
     };
   }
   if (isHighGroundTerracePiece(piece)) {
+    if (piece.tags.includes("timber_scaffolding")) {
+      return {
+        fill:
+          piece.floorZ > 5.0
+            ? "rgba(96, 74, 48, 0.90)"
+            : "rgba(84, 66, 46, 0.86)",
+        stroke: "#d6ad78",
+        borderWidth: 2.1,
+        dashed: false,
+      };
+    }
+    if (piece.tags.includes("rocky_crag")) {
+      return {
+        fill:
+          piece.floorZ > 5.5
+            ? "rgba(76, 72, 66, 0.92)"
+            : piece.floorZ > 3.1
+            ? "rgba(68, 65, 60, 0.88)"
+            : "rgba(62, 58, 52, 0.84)",
+        stroke: "#b5aca0",
+        borderWidth: 2.1,
+        dashed: false,
+      };
+    }
     if (piece.floorZ > 5.5) {
       return {
         fill: "rgba(66, 75, 86, 0.92)",
@@ -3658,6 +3735,27 @@ export function getTerrainVisualStyle(piece: TerrainPiece): {
       fill: "rgba(88, 74, 56, 0.84)",
       stroke: "#c2a57c",
       borderWidth: 2.0,
+      dashed: false,
+    };
+  }
+  if (piece.tags.includes("high_ground") && piece.partRole === "footprint") {
+    return {
+      fill: "rgba(56, 62, 70, 0.52)",
+      stroke: "#94a3b8",
+      borderWidth: 1.6,
+      dashed: false,
+    };
+  }
+  if (
+    piece.tags.includes("high_ground") &&
+    (piece.partRole === "cover" || piece.tags.includes("non_standable"))
+  ) {
+    return {
+      fill: piece.tags.includes("timber_scaffolding")
+        ? "rgba(116, 86, 52, 0.84)"
+        : "rgba(92, 96, 104, 0.88)",
+      stroke: piece.tags.includes("timber_scaffolding") ? "#d6ad78" : "#cbd5e1",
+      borderWidth: 1.9,
       dashed: false,
     };
   }

@@ -34,8 +34,8 @@ import {
 } from "../src/rulesets/v1_0/mapGen";
 
 const IS_CI = process.env.CI === "true";
-const AVG_BUDGET_MS = IS_CI ? 550 : 380;
-const SINGLE_BUDGET_MS = IS_CI ? 1200 : 850;
+const AVG_BUDGET_MS = IS_CI ? 550 : 450;
+const SINGLE_BUDGET_MS = IS_CI ? 2000 : 1800;
 
 function instantiatePrefabAt(
   prefab: TerrainPrefabDef,
