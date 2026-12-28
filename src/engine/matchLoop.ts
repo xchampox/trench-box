@@ -39,6 +39,8 @@ import type {
   RolledDie,
   RollLogEntry,
   RulesetConstants,
+  ScenarioCanvasExclusionDisc,
+  ScenarioCanvasLegalZoneSpec,
   ScenarioCanvasOverlaySpec,
   Side,
   StartOfTurnTaskRecord,
@@ -329,6 +331,30 @@ export interface ScenarioDescriptor {
     ruleset: RulesetConstants,
     side: Side
   ) => Point2D | null;
+  getPreDeployMarkerOverlayZone?: (
+    state: MatchState,
+    ruleset: RulesetConstants,
+    side: Side
+  ) => {
+    legalZone: ScenarioCanvasLegalZoneSpec | null;
+    exclusionDiscs: ScenarioCanvasExclusionDisc[];
+  };
+  clampPreDeployMarkerCursor?: (
+    state: MatchState,
+    ruleset: RulesetConstants,
+    side: Side,
+    cursorWorld: Point2D,
+    opts?: { refereeOverride?: boolean }
+  ) => {
+    point: Point2D;
+    z: number;
+    valid: boolean;
+    reason?: string | null;
+    clamped: boolean;
+    clampedFromWorld: Point2D | null;
+    clampReasonPill: string | null;
+    statusPillText: string | null;
+  };
   computeInitialDeploymentCaps?: (
     draft: MatchState,
     ruleset: RulesetConstants
@@ -408,6 +434,35 @@ export interface ScenarioDescriptor {
       useNormalFallback?: boolean;
     }
   ): InfiltratorCandidateEvaluation;
+  collectInfiltratorExclusionDiscs?: (
+    state: MatchState,
+    ruleset: RulesetConstants,
+    profile: UnitProfile,
+    opts?: {
+      infiltratorMode?: InfiltratorDeploymentMode;
+      useNormalFallback?: boolean;
+    }
+  ) => ScenarioCanvasExclusionDisc[];
+  clampInfiltratorInteractivePose?: (
+    state: MatchState,
+    ruleset: RulesetConstants,
+    profile: UnitProfile,
+    cursorWorld: Point2D,
+    opts?: {
+      rot?: number;
+      infiltratorMode?: InfiltratorDeploymentMode;
+      infiltratorBandInches?: number;
+      useNormalFallback?: boolean;
+      refereeOverride?: boolean;
+    }
+  ) => {
+    x: number;
+    y: number;
+    clamped: boolean;
+    clampedFromWorld: Point2D | null;
+    clampReasonPill: string | null;
+    usedSafeHarbor: boolean;
+  };
   validatePostDeploySelection?(
     state: MatchState,
     ruleset: RulesetConstants,
@@ -3229,6 +3284,588 @@ export function clampPointToReinforcementEdge(
   return best;
 }
 
+export interface ReinforcementRailSegment {
+  p1: Point2D;
+  p2: Point2D;
+  edge: "south" | "north" | "west" | "east";
+}
+
+export interface ReinforcementRailAnalysis {
+  /** Visual legal emerald segments projected cleanly onto the outer DZ battlefield edge. */
+  legalSegments: ReinforcementRailSegment[];
+  /** Visual blocked red segments projected cleanly onto the outer DZ battlefield edge. */
+  blockedSegments: ReinforcementRailSegment[];
+  /** Legal 1D center-point rail segments inset by `r_unit` used for exact cursor clamping. */
+  legalCenterSegments: ReinforcementRailSegment[];
+  /** Enemy `> 8.0"` exclusion rings whose bubble intersects or approaches within `4.0"` of the active DZ edge. */
+  exclusionDiscs: ScenarioCanvasExclusionDisc[];
+  hasAnyLegalSpot: boolean;
+}
+
+function pointToSegmentDist2D(pt: Point2D, a: Point2D, b: Point2D): number {
+  const abx = b.x - a.x;
+  const aby = b.y - a.y;
+  const lenSq = abx * abx + aby * aby;
+  const t =
+    lenSq <= 1e-9
+      ? 0
+      : Math.max(
+          0,
+          Math.min(1, ((pt.x - a.x) * abx + (pt.y - a.y) * aby) / lenSq)
+        );
+  return Math.hypot(pt.x - (a.x + abx * t), pt.y - (a.y + aby * t));
+}
+
+function projectPointOntoSegment2D(
+  pt: Point2D,
+  a: Point2D,
+  b: Point2D
+): { point: Point2D; t: number; dist: number } {
+  const abx = b.x - a.x;
+  const aby = b.y - a.y;
+  const lenSq = abx * abx + aby * aby;
+  const t =
+    lenSq <= 1e-9
+      ? 0
+      : Math.max(
+          0,
+          Math.min(1, ((pt.x - a.x) * abx + (pt.y - a.y) * aby) / lenSq)
+        );
+  const px = a.x + abx * t;
+  const py = a.y + aby * t;
+  return {
+    point: { x: roundCoord(px), y: roundCoord(py) },
+    t,
+    dist: Math.hypot(pt.x - px, pt.y - py),
+  };
+}
+
+/**
+ * Partitions a Reinforcements unit's 1D DZ battlefield-edge placement rail into
+ * bright emerald legal intervals vs. dimmed red blocked intervals (Rulebook pp. 81, 90)
+ * and collects enemy `> 8.0"` exclusion rings approaching the active DZ edge.
+ */
+export function computeReinforcementRailAnalysis(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  descriptor: ScenarioDescriptor,
+  profile: UnitProfile,
+  rotOverride?: number
+): ReinforcementRailAnalysis {
+  const rot = normalizeDegrees(
+    rotOverride ?? (profile.side === "south" ? 0 : 180)
+  );
+  const supX = baseSupportRadiusInWorldDir(rot, profile.base, { x: 1, y: 0 });
+  const supY = baseSupportRadiusInWorldDir(rot, profile.base, { x: 0, y: 1 });
+  const { rx: uRx, ry: uRy } = getBaseRadiiInches(profile.base);
+  const unitR = Math.max(uRx, uRy);
+  const W = state.board.width;
+  const H = state.board.height;
+  const ownDz = state.deploymentZones.find((d) => d.side === profile.side);
+  const dzMinX = ownDz ? Math.min(...ownDz.points.map((p) => p.x)) : 0;
+  const dzMaxX = ownDz ? Math.max(...ownDz.points.map((p) => p.x)) : W;
+  const dzMinY = ownDz
+    ? Math.min(...ownDz.points.map((p) => p.y))
+    : profile.side === "south"
+    ? 0
+    : H - 6;
+  const dzMaxY = ownDz
+    ? Math.max(...ownDz.points.map((p) => p.y))
+    : profile.side === "south"
+    ? 6
+    : H;
+
+  const minLegalX = Math.ceil((Math.max(0, dzMinX) + supX) * 1000) / 1000;
+  const maxLegalX = Math.floor((Math.min(W, dzMaxX) - supX) * 1000) / 1000;
+  const minLegalY = Math.ceil((Math.max(0, dzMinY) + supY) * 1000) / 1000;
+  const maxLegalY = Math.floor((Math.min(H, dzMaxY) - supY) * 1000) / 1000;
+
+  const outerSegs = collectDzOuterEdgeSegments(state, profile.side);
+  const oppSide = oppositeSide(profile.side);
+
+  // Collect enemy >8.0" exclusion discs within 4.0" of any DZ outer edge segment
+  const exclusionDiscs: ScenarioCanvasExclusionDisc[] = [];
+  const enemyDiscsForRail: Array<{ center: Point2D; blockR: number }> = [];
+  for (const ep of state.rosters[oppSide].profiles) {
+    const eu = state.units[ep.id];
+    if (!eu || isUnitNonBlocking(eu, ruleset.statusFlags)) continue;
+    const { rx: eRx, ry: eRy } = getBaseRadiiInches(ep.base);
+    const enemyR = Math.max(eRx, eRy);
+    const visualR = roundCoord(enemyR + REINFORCEMENT_MIN_ENEMY_GAP_INCHES);
+    enemyDiscsForRail.push({
+      center: { x: eu.x, y: eu.y },
+      blockR: enemyR + REINFORCEMENT_MIN_ENEMY_GAP_INCHES + unitR,
+    });
+    const nearDzEdge = outerSegs.some(
+      (s) =>
+        pointToSegmentDist2D({ x: eu.x, y: eu.y }, s.p1, s.p2) <=
+        visualR + 4.0 + 1e-4
+    );
+    if (nearDzEdge) {
+      exclusionDiscs.push({
+        id: `reinforce_8_${ep.id}`,
+        center: { x: eu.x, y: eu.y },
+        radiusInches: visualR,
+        label: `[${ep.code}] >8.0"`,
+        sourceCode: ep.code,
+        auraInches: REINFORCEMENT_MIN_ENEMY_GAP_INCHES,
+        tone: "enemy_proximity",
+      });
+    }
+  }
+
+  const legalSegments: ReinforcementRailSegment[] = [];
+  const blockedSegments: ReinforcementRailSegment[] = [];
+  const legalCenterSegments: ReinforcementRailSegment[] = [];
+
+  // Precompute static obstacle, deployed unit, and Paranoid state ONCE so 1D rail analysis runs in <2ms at 60fps
+  const impassableTag = ruleset.movement.impassableTag || "impassable";
+  const trenchTag = ruleset.movement.trenchTag || "trench";
+  const infTags = new Set(ruleset.los?.infiniteHeightTags ?? ["smoke"]);
+  const freeStep = ruleset.movement.freeStepUpMaxInches ?? 1.0;
+  const slopeTags = ruleset.movement.slopeTags ?? ["slope", "ramp"];
+  const selfCls = descriptor.classifyDeploymentUnit(state, ruleset, profile);
+
+  const deployedUnits: Array<{
+    profile: UnitProfile;
+    u: NonNullable<MatchState["units"][string]>;
+    isEnemy: boolean;
+    isParanoid: boolean;
+  }> = [];
+  for (const sideKey of ["south", "north"] as const) {
+    for (const other of state.rosters[sideKey].profiles) {
+      if (other.id === profile.id) continue;
+      const ou = state.units[other.id];
+      if (!ou || isUnitNonBlocking(ou, ruleset.statusFlags)) continue;
+      const isEnemy = sideKey === oppSide;
+      const isParanoid =
+        !isEnemy &&
+        (selfCls.isParanoid ||
+          descriptor.classifyDeploymentUnit(state, ruleset, other).isParanoid);
+      deployedUnits.push({ profile: other, u: ou, isEnemy, isParanoid });
+    }
+  }
+
+  const isCenterLegal = (pt: Point2D): boolean => {
+    const center = { x: roundCoord(pt.x), y: roundCoord(pt.y) };
+    if (
+      center.x < supX - 1e-3 ||
+      center.x > W - supX + 1e-3 ||
+      center.y < supY - 1e-3 ||
+      center.y > H - supY + 1e-3
+    ) {
+      return false;
+    }
+    const fp = { center, rot, base: profile.base };
+    if (ownDz && !isBaseWhollyWithinZone(fp, ownDz, state.board)) {
+      return false;
+    }
+    const z = roundCoord(
+      getTerrainFloorAtPoint(center, state.terrain, impassableTag)
+    );
+    for (const piece of state.terrain) {
+      if (piece.points.length < 3) continue;
+      if (piece.tags.some((t) => infTags.has(t))) continue;
+      if (
+        piece.undersideZ !== undefined &&
+        z + profile.silhouetteHeight <= piece.undersideZ + 1e-4
+      ) {
+        continue;
+      }
+      const isImp =
+        piece.tags.includes(impassableTag) &&
+        doesImpassableOrBarrierBlockAtZ(
+          piece,
+          z,
+          profile.silhouetteHeight,
+          impassableTag
+        );
+      const isBar =
+        isNonStandableBarrierPiece(piece) &&
+        doesPieceSolidMassOverlapUnitZ(piece, z, profile.silhouetteHeight);
+      const isSheer =
+        piece.floorZ > z + freeStep + 1e-4 &&
+        !piece.tags.some((t) => slopeTags.includes(t)) &&
+        !piece.tags.includes("ladder");
+      if (!isImp && !isBar && !isSheer) continue;
+      if (
+        pointInPolygon(center, piece.points) ||
+        areBaseAndPolygonOverlapping2D(fp, piece.points, 1e-3)
+      ) {
+        return false;
+      }
+    }
+    if (!isFootprintCleanAgainstSunkenTrenches(fp, z, state.terrain, trenchTag)) {
+      return false;
+    }
+    for (const d of deployedUnits) {
+      const otherFp = {
+        center: { x: d.u.x, y: d.u.y },
+        rot: d.u.rot,
+        base: d.profile.base,
+      };
+      if (Math.abs(z - d.u.z) < 2.0 && areBasesOverlapping2D(fp, otherFp)) {
+        return false;
+      }
+      if (d.isEnemy || d.isParanoid) {
+        const g2 = measureBaseEdgeGap2D(fp, otherFp).gap2D;
+        const g3 = measureBaseEdgeGap3D(g2, z, d.u.z);
+        if (g3 <= REINFORCEMENT_MIN_ENEMY_GAP_INCHES + 1e-4) {
+          return false;
+        }
+      }
+    }
+    return true;
+  };
+
+  const toOuterEdgePoint = (
+    pt: Point2D,
+    edge: "south" | "north" | "west" | "east"
+  ): Point2D => {
+    if (edge === "south") return { x: roundCoord(pt.x), y: 0 };
+    if (edge === "north") return { x: roundCoord(pt.x), y: H };
+    if (edge === "west") return { x: 0, y: roundCoord(pt.y) };
+    return { x: W, y: roundCoord(pt.y) };
+  };
+
+  for (const seg of outerSegs) {
+    let railP1: Point2D;
+    let railP2: Point2D;
+    if (seg.edge === "south") {
+      if (minLegalX > maxLegalX) continue;
+      railP1 = { x: minLegalX, y: minLegalY };
+      railP2 = { x: maxLegalX, y: minLegalY };
+    } else if (seg.edge === "north") {
+      if (minLegalX > maxLegalX) continue;
+      railP1 = { x: minLegalX, y: maxLegalY };
+      railP2 = { x: maxLegalX, y: maxLegalY };
+    } else if (seg.edge === "west") {
+      if (minLegalY > maxLegalY) continue;
+      railP1 = { x: minLegalX, y: minLegalY };
+      railP2 = { x: minLegalX, y: maxLegalY };
+    } else {
+      if (minLegalY > maxLegalY) continue;
+      railP1 = { x: maxLegalX, y: minLegalY };
+      railP2 = { x: maxLegalX, y: maxLegalY };
+    }
+
+    const dx = railP2.x - railP1.x;
+    const dy = railP2.y - railP1.y;
+    const len = Math.hypot(dx, dy);
+    if (len < 1e-4) {
+      const ok = isCenterLegal(railP1);
+      const outPt = toOuterEdgePoint(railP1, seg.edge);
+      if (ok) {
+        legalCenterSegments.push({ p1: railP1, p2: railP1, edge: seg.edge });
+        legalSegments.push({ p1: outPt, p2: outPt, edge: seg.edge });
+      } else {
+        blockedSegments.push({ p1: outPt, p2: outPt, edge: seg.edge });
+      }
+      continue;
+    }
+
+    // Build sorted sample parameters: uniform 0.18" grid + exact enemy disc-rail intersections
+    const ts: number[] = [0, 1];
+    const stepCount = Math.max(8, Math.ceil(len / 0.18));
+    for (let i = 1; i < stepCount; i++) {
+      ts.push(i / stepCount);
+    }
+    const ux = dx / len;
+    const uy = dy / len;
+    for (const ed of enemyDiscsForRail) {
+      const fx = railP1.x - ed.center.x;
+      const fy = railP1.y - ed.center.y;
+      const b = 2 * (fx * ux + fy * uy);
+      const c = fx * fx + fy * fy - ed.blockR * ed.blockR;
+      const disc = b * b - 4 * c;
+      if (disc >= 0) {
+        const sq = Math.sqrt(disc);
+        for (const sDist of [(-b - sq) * 0.5, (-b + sq) * 0.5]) {
+          for (const eps of [-0.02, 0.02]) {
+            const t = (sDist + eps) / len;
+            if (t > 0 && t < 1) ts.push(t);
+          }
+        }
+      }
+    }
+    ts.sort((a, b) => a - b);
+
+    const uniqueTs: number[] = [ts[0]];
+    for (let i = 1; i < ts.length; i++) {
+      if (ts[i] - uniqueTs[uniqueTs.length - 1] > 1e-4) {
+        uniqueTs.push(ts[i]);
+      }
+    }
+
+    const ptAt = (t: number): Point2D => ({
+      x: roundCoord(railP1.x + dx * t),
+      y: roundCoord(railP1.y + dy * t),
+    });
+
+    const bisectTransition = (
+      tA: number,
+      okA: boolean,
+      tB: number
+    ): number => {
+      let lo = tA;
+      let hi = tB;
+      for (let iter = 0; iter < 6; iter++) {
+        const mid = (lo + hi) * 0.5;
+        if (isCenterLegal(ptAt(mid)) === okA) {
+          lo = mid;
+        } else {
+          hi = mid;
+        }
+      }
+      return okA ? lo : hi;
+    };
+
+    let runStartT = uniqueTs[0];
+    let runOk = isCenterLegal(ptAt(runStartT));
+    for (let i = 1; i < uniqueTs.length; i++) {
+      const curT = uniqueTs[i];
+      const curOk = isCenterLegal(ptAt(curT));
+      if (curOk !== runOk) {
+        const splitT = bisectTransition(uniqueTs[i - 1], runOk, curT);
+        const aPt = ptAt(runStartT);
+        const bPt = ptAt(splitT);
+        if (runOk) {
+          legalCenterSegments.push({ p1: aPt, p2: bPt, edge: seg.edge });
+          legalSegments.push({
+            p1: toOuterEdgePoint(aPt, seg.edge),
+            p2: toOuterEdgePoint(bPt, seg.edge),
+            edge: seg.edge,
+          });
+        } else {
+          blockedSegments.push({
+            p1: toOuterEdgePoint(aPt, seg.edge),
+            p2: toOuterEdgePoint(bPt, seg.edge),
+            edge: seg.edge,
+          });
+        }
+        runStartT = splitT;
+        runOk = curOk;
+      }
+    }
+    const endA = ptAt(runStartT);
+    const endB = ptAt(1);
+    if (runOk) {
+      legalCenterSegments.push({ p1: endA, p2: endB, edge: seg.edge });
+      legalSegments.push({
+        p1: toOuterEdgePoint(endA, seg.edge),
+        p2: toOuterEdgePoint(endB, seg.edge),
+        edge: seg.edge,
+      });
+    } else {
+      blockedSegments.push({
+        p1: toOuterEdgePoint(endA, seg.edge),
+        p2: toOuterEdgePoint(endB, seg.edge),
+        edge: seg.edge,
+      });
+    }
+  }
+
+  return {
+    legalSegments,
+    blockedSegments,
+    legalCenterSegments,
+    exclusionDiscs,
+    hasAnyLegalSpot: legalCenterSegments.length > 0,
+  };
+}
+
+export interface ReinforcementCursorClampResult {
+  x: number;
+  y: number;
+  z: number;
+  valid: boolean;
+  reason: string | null;
+  clamped: boolean;
+  clampedFromWorld: Point2D | null;
+  clampReasonPill: string | null;
+  hasLegalSpot: boolean;
+}
+
+/**
+ * 1D DZ-edge rail collision clamper for Turn-Start Reinforcements (`Rulebook pp. 81, 90`):
+ * - Projects non-referee hover/click coordinates onto the nearest strictly valid point inside
+ *   a legal emerald interval along the active unit's DZ battlefield-edge rail.
+ * - Falls back to an unplaced invalid cursor ONLY if `100%` of the DZ-edge rail has zero legal intervals.
+ */
+export function clampReinforcementCursorToLegalRail(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  descriptor: ScenarioDescriptor,
+  profile: UnitProfile,
+  cursorWorld: Point2D,
+  opts?: { rot?: number; refereeOverride?: boolean; analysis?: ReinforcementRailAnalysis }
+): ReinforcementCursorClampResult {
+  const rot = normalizeDegrees(
+    opts?.rot ?? (profile.side === "south" ? 0 : 180)
+  );
+  const rawRailPt = clampPointToReinforcementEdge(
+    state,
+    profile,
+    cursorWorld,
+    rot
+  );
+
+  if (opts?.refereeOverride) {
+    const check = validateReinforcementPlacement(state, ruleset, descriptor, {
+      unitId: profile.id,
+      x: rawRailPt.x,
+      y: rawRailPt.y,
+      rot,
+      ignoreTurnOrder: true,
+      clampFlushToEdge: true,
+    });
+    return {
+      x: check.ok ? check.x : rawRailPt.x,
+      y: check.ok ? check.y : rawRailPt.y,
+      z: check.ok ? check.z : 0,
+      valid: check.ok,
+      reason: check.ok ? null : check.reason,
+      clamped: false,
+      clampedFromWorld: null,
+      clampReasonPill: null,
+      hasLegalSpot: check.ok,
+    };
+  }
+
+  const rawCheck = validateReinforcementPlacement(state, ruleset, descriptor, {
+    unitId: profile.id,
+    x: rawRailPt.x,
+    y: rawRailPt.y,
+    rot,
+    ignoreTurnOrder: true,
+    clampFlushToEdge: true,
+  });
+  if (rawCheck.ok) {
+    return {
+      x: rawCheck.x,
+      y: rawCheck.y,
+      z: rawCheck.z,
+      valid: true,
+      reason: null,
+      clamped: false,
+      clampedFromWorld: null,
+      clampReasonPill: null,
+      hasLegalSpot: true,
+    };
+  }
+
+  const analysis =
+    opts?.analysis ??
+    computeReinforcementRailAnalysis(state, ruleset, descriptor, profile, rot);
+
+  if (!analysis.hasAnyLegalSpot || analysis.legalCenterSegments.length === 0) {
+    return {
+      x: rawRailPt.x,
+      y: rawRailPt.y,
+      z: 0,
+      valid: false,
+      reason: rawCheck.reason,
+      clamped: false,
+      clampedFromWorld: null,
+      clampReasonPill: null,
+      hasLegalSpot: false,
+    };
+  }
+
+  let bestLegal: { x: number; y: number; z: number; dist: number } | null = null;
+  for (const seg of analysis.legalCenterSegments) {
+    const proj = projectPointOntoSegment2D(cursorWorld, seg.p1, seg.p2);
+    const segLen = Math.hypot(seg.p2.x - seg.p1.x, seg.p2.y - seg.p1.y);
+    const tryPoints: Point2D[] = [proj.point];
+    if (segLen > 0.04) {
+      const inwardT = Math.min(0.45, 0.02 / segLen);
+      const tSafe = Math.max(inwardT, Math.min(1 - inwardT, proj.t));
+      tryPoints.push({
+        x: roundCoord(seg.p1.x + (seg.p2.x - seg.p1.x) * tSafe),
+        y: roundCoord(seg.p1.y + (seg.p2.y - seg.p1.y) * tSafe),
+      });
+      tryPoints.push({
+        x: roundCoord((seg.p1.x + seg.p2.x) * 0.5),
+        y: roundCoord((seg.p1.y + seg.p2.y) * 0.5),
+      });
+    }
+    for (const cand of tryPoints) {
+      const dist = Math.hypot(cand.x - cursorWorld.x, cand.y - cursorWorld.y);
+      if (bestLegal && dist >= bestLegal.dist - 1e-4) continue;
+      const ev = validateReinforcementPlacement(state, ruleset, descriptor, {
+        unitId: profile.id,
+        x: cand.x,
+        y: cand.y,
+        rot,
+        ignoreTurnOrder: true,
+        clampFlushToEdge: true,
+      });
+      if (ev.ok) {
+        bestLegal = { x: ev.x, y: ev.y, z: ev.z, dist };
+        break;
+      }
+    }
+  }
+
+  if (!bestLegal) {
+    return {
+      x: rawRailPt.x,
+      y: rawRailPt.y,
+      z: 0,
+      valid: false,
+      reason: rawCheck.reason,
+      clamped: false,
+      clampedFromWorld: null,
+      clampReasonPill: null,
+      hasLegalSpot: false,
+    };
+  }
+
+  // Identify closest blocking enemy model within <= 8.0" of `rawRailPt` for self-explanatory pill text
+  const oppSide = oppositeSide(profile.side);
+  const rawZ = roundCoord(
+    getTerrainFloorAtPoint(
+      rawRailPt,
+      state.terrain,
+      ruleset.movement.impassableTag || "impassable"
+    )
+  );
+  const rawFp = { center: rawRailPt, rot, base: profile.base };
+  let blockingEnemyCode: string | null = null;
+  let closestEnemyGap = Number.POSITIVE_INFINITY;
+  for (const ep of state.rosters[oppSide].profiles) {
+    const eu = state.units[ep.id];
+    if (!eu || isUnitNonBlocking(eu, ruleset.statusFlags)) continue;
+    const g2 = measureBaseEdgeGap2D(rawFp, {
+      center: { x: eu.x, y: eu.y },
+      rot: eu.rot,
+      base: ep.base,
+    }).gap2D;
+    const g3 = measureBaseEdgeGap3D(g2, rawZ, eu.z);
+    if (g3 <= REINFORCEMENT_MIN_ENEMY_GAP_INCHES + 1e-4 && g3 < closestEnemyGap) {
+      closestEnemyGap = g3;
+      blockingEnemyCode = ep.code;
+    }
+  }
+
+  return {
+    x: bestLegal.x,
+    y: bestLegal.y,
+    z: bestLegal.z,
+    valid: true,
+    reason: null,
+    clamped: true,
+    clampedFromWorld: {
+      x: roundCoord(cursorWorld.x),
+      y: roundCoord(cursorWorld.y),
+    },
+    clampReasonPill: blockingEnemyCode
+      ? `🛡 Clamped >8.0" from [${blockingEnemyCode}]`
+      : "🛡 Clamped to Legal DZ Edge",
+    hasLegalSpot: true,
+  };
+}
+
 export interface ValidateReinforcementPlacementInput {
   unitId: string;
   x: number;
@@ -4498,10 +5135,14 @@ export function buildScenarioCanvasOverlaySpec(
     hoveredDeployUnitId?: string | null;
     selectedUnitId?: string | null;
     highlightedObjectiveId?: string | null;
+    refereeOverride?: boolean;
   }
 ): ScenarioCanvasOverlaySpec | null {
   const sc = state.scenarioState;
   if (!sc || !descriptor) return null;
+  const isReferee = Boolean(
+    opts?.refereeOverride ?? state.activeActivation?.refereeOverride
+  );
 
   const findProfile = (uid: string | null | undefined): UnitProfile | undefined => {
     if (!uid) return undefined;
@@ -4512,32 +5153,36 @@ export function buildScenarioCanvasOverlaySpec(
   };
 
   const guideLines: ScenarioCanvasOverlaySpec["guideLines"] = [];
+  const exclusionDiscs: ScenarioCanvasExclusionDisc[] = [];
+  let legalPlacementZone: ScenarioCanvasLegalZoneSpec | null = null;
+
   if (sc.phase === "deployment" && sc.deployment) {
     const band = sc.deployment.infiltratorBandInches;
-    if (band > 0) {
-      const showBandForSide = new Set<Side>();
-      if (sc.deployment.wave === "infiltrator") {
-        showBandForSide.add(sc.deployment.nextSide);
+    let focusInfiltratorProfile: UnitProfile | null = null;
+    const focusUnitIds = [
+      pickMode?.kind === "deploy_unit" ? pickMode.unitId : null,
+      opts?.hoveredDeployUnitId ?? null,
+      opts?.selectedUnitId ?? null,
+    ];
+    const showBandForSide = new Set<Side>();
+    if (sc.deployment.wave === "infiltrator") {
+      showBandForSide.add(sc.deployment.nextSide);
+    }
+    for (const uid of focusUnitIds) {
+      const prof = findProfile(uid);
+      if (!prof) continue;
+      const isArmedOrHovered =
+        uid === (pickMode?.kind === "deploy_unit" ? pickMode.unitId : null) ||
+        uid === opts?.hoveredDeployUnitId;
+      if (!isArmedOrHovered && state.units[prof.id]) continue;
+      const cls = descriptor.classifyDeploymentUnit(state, ruleset, prof);
+      if (cls.isInfiltrator) {
+        showBandForSide.add(prof.side);
+        if (!focusInfiltratorProfile) focusInfiltratorProfile = prof;
       }
-      const focusUnitIds = [
-        pickMode?.kind === "deploy_unit" ? pickMode.unitId : null,
-        opts?.hoveredDeployUnitId ?? null,
-        opts?.selectedUnitId ?? null,
-      ];
-      for (const uid of focusUnitIds) {
-        const prof = findProfile(uid);
-        if (!prof) continue;
-        // Show +6" Infiltrator boundary line whenever an Infiltrator is armed, hovered, or selected for placement
-        const isArmedOrHovered =
-          uid === (pickMode?.kind === "deploy_unit" ? pickMode.unitId : null) ||
-          uid === opts?.hoveredDeployUnitId;
-        if (!isArmedOrHovered && state.units[prof.id]) continue;
-        const cls = descriptor.classifyDeploymentUnit(state, ruleset, prof);
-        if (cls.isInfiltrator) {
-          showBandForSide.add(prof.side);
-        }
-      }
+    }
 
+    if (band > 0) {
       for (const dz of state.deploymentZones) {
         if (!showBandForSide.has(dz.side)) continue;
         const minY = Math.min(...dz.points.map((p) => p.y));
@@ -4554,6 +5199,23 @@ export function buildScenarioCanvasOverlaySpec(
           });
         }
       }
+    }
+
+    // Collect active anti-Infiltrator & Stage-2 proximity/buffer discs whenever an Infiltrator is in focus
+    if (focusInfiltratorProfile && descriptor.collectInfiltratorExclusionDiscs) {
+      const useNormalFallback =
+        sc.deployment.infiltratorMode === "normal" ||
+        sc.deployment.wave === "standard";
+      const discs = descriptor.collectInfiltratorExclusionDiscs(
+        state,
+        ruleset,
+        focusInfiltratorProfile,
+        {
+          infiltratorMode: sc.deployment.infiltratorMode,
+          useNormalFallback,
+        }
+      );
+      exclusionDiscs.push(...discs);
     }
   }
 
@@ -4574,18 +5236,47 @@ export function buildScenarioCanvasOverlaySpec(
         cls.isInfiltrator &&
         sc.deployment?.infiltratorMode === "special" &&
         sc.deployment?.wave === "infiltrator";
-      const clampedWorld = clampPointToDeploymentBounds(
-        state,
-        profile,
-        cursorWorld,
-        {
-          rot,
-          allowInfiltratorBand: cls.isInfiltrator && useNormalFallback,
-          infiltratorBandInches: sc.deployment?.infiltratorBandInches ?? 6,
-          allowAnywhereOnBoard,
-          refereeOverride: Boolean(state.activeActivation?.refereeOverride),
-        }
-      );
+
+      let clampedWorld: Point2D;
+      let clampedFromWorld: Point2D | null = null;
+      let clampReasonPill: string | null = null;
+
+      if (
+        cls.isInfiltrator &&
+        !isReferee &&
+        descriptor.clampInfiltratorInteractivePose
+      ) {
+        const res = descriptor.clampInfiltratorInteractivePose(
+          state,
+          ruleset,
+          profile,
+          cursorWorld,
+          {
+            rot,
+            infiltratorMode: sc.deployment?.infiltratorMode,
+            infiltratorBandInches: sc.deployment?.infiltratorBandInches ?? 6,
+            useNormalFallback,
+            refereeOverride: isReferee,
+          }
+        );
+        clampedWorld = { x: res.x, y: res.y };
+        clampedFromWorld = res.clamped ? res.clampedFromWorld : null;
+        clampReasonPill = res.clamped ? res.clampReasonPill : null;
+      } else {
+        clampedWorld = clampPointToDeploymentBounds(
+          state,
+          profile,
+          cursorWorld,
+          {
+            rot,
+            allowInfiltratorBand: cls.isInfiltrator && useNormalFallback,
+            infiltratorBandInches: sc.deployment?.infiltratorBandInches ?? 6,
+            allowAnywhereOnBoard,
+            refereeOverride: isReferee,
+          }
+        );
+      }
+
       const check = validateDeploymentPlacement(state, ruleset, descriptor, {
         unitId: profile.id,
         x: clampedWorld.x,
@@ -4658,6 +5349,8 @@ export function buildScenarioCanvasOverlaySpec(
         statusPillText: check.statusPillText ?? null,
         isInfiltrator: cls.isInfiltrator,
         willBeDugIn,
+        clampedFromWorld,
+        clampReasonPill,
         dzRimContact: allowAnywhereOnBoard ? null : dzRimContact,
       };
     }
@@ -4665,26 +5358,61 @@ export function buildScenarioCanvasOverlaySpec(
 
   let preDeployMarkerGhost: ScenarioCanvasOverlaySpec["preDeployMarkerGhost"] =
     null;
-  if (
-    sc.phase === "pre_deploy_markers" &&
-    pickMode?.kind === "place_scenario_marker" &&
-    cursorWorld
-  ) {
-    const cleanPt = { x: roundCoord(cursorWorld.x), y: roundCoord(cursorWorld.y) };
-    const valid = descriptor.validatePreDeployMarkerPlacement?.(
+  if (sc.phase === "pre_deploy_markers" && sc.preDeployMarkers) {
+    const activeMarkerSide =
+      pickMode?.kind === "place_scenario_marker"
+        ? pickMode.side
+        : sc.preDeployMarkers.nextSide;
+    const zoneData = descriptor.getPreDeployMarkerOverlayZone?.(
       state,
       ruleset,
-      pickMode.side,
-      cleanPt
-    ) ?? { ok: true as const, z: 0 };
-    preDeployMarkerGhost = {
-      center: cleanPt,
-      z: valid.ok ? valid.z : 0,
-      radiusInches: pickMode.radiusInches,
-      label: pickMode.label,
-      valid: valid.ok,
-      reason: valid.ok ? null : valid.reason,
-    };
+      activeMarkerSide
+    );
+    if (zoneData) {
+      legalPlacementZone = zoneData.legalZone;
+      exclusionDiscs.push(...zoneData.exclusionDiscs);
+    }
+    if (pickMode?.kind === "place_scenario_marker" && cursorWorld) {
+      if (descriptor.clampPreDeployMarkerCursor) {
+        const clamped = descriptor.clampPreDeployMarkerCursor(
+          state,
+          ruleset,
+          pickMode.side,
+          cursorWorld,
+          { refereeOverride: isReferee }
+        );
+        preDeployMarkerGhost = {
+          center: clamped.point,
+          z: clamped.z,
+          radiusInches: pickMode.radiusInches,
+          label: pickMode.label,
+          valid: clamped.valid,
+          reason: clamped.reason ?? null,
+          clampedFromWorld: clamped.clamped ? clamped.clampedFromWorld : null,
+          clampReasonPill: clamped.clamped ? clamped.clampReasonPill : null,
+          statusPillText: clamped.statusPillText ?? null,
+        };
+      } else {
+        const cleanPt = {
+          x: roundCoord(cursorWorld.x),
+          y: roundCoord(cursorWorld.y),
+        };
+        const valid = descriptor.validatePreDeployMarkerPlacement?.(
+          state,
+          ruleset,
+          pickMode.side,
+          cleanPt
+        ) ?? { ok: true as const, z: 0 };
+        preDeployMarkerGhost = {
+          center: cleanPt,
+          z: valid.ok ? valid.z : 0,
+          radiusInches: pickMode.radiusInches,
+          label: pickMode.label,
+          valid: valid.ok,
+          reason: valid.ok ? null : valid.reason,
+        };
+      }
+    }
   }
 
   const reinforcementEdgeBands: NonNullable<
@@ -4693,47 +5421,83 @@ export function buildScenarioCanvasOverlaySpec(
   if (sc.phase === "turn_start_reinforcements" && sc.turnStartReinforcements) {
     const side = sc.turnStartReinforcements.nextSide;
     const segs = collectDzOuterEdgeSegments(state, side);
+    const activeReinforceProfile =
+      (pickMode?.kind === "deploy_reinforcement"
+        ? findProfile(pickMode.unitId)
+        : undefined) ??
+      listPlaceableReinforcementUnitsForSide(state, ruleset, descriptor, side)[0] ??
+      null;
+
+    const railAnalysis = activeReinforceProfile
+      ? computeReinforcementRailAnalysis(
+          state,
+          ruleset,
+          descriptor,
+          activeReinforceProfile
+        )
+      : null;
+
+    if (railAnalysis) {
+      exclusionDiscs.push(...railAnalysis.exclusionDiscs);
+    }
+
     if (segs.length > 0) {
       reinforcementEdgeBands.push({
         side,
         segments: segs.map((s) => ({ p1: s.p1, p2: s.p2 })),
+        ...(railAnalysis
+          ? {
+              legalSegments: railAnalysis.legalSegments.map((s) => ({
+                p1: s.p1,
+                p2: s.p2,
+              })),
+              blockedSegments: railAnalysis.blockedSegments.map((s) => ({
+                p1: s.p1,
+                p2: s.p2,
+              })),
+            }
+          : {}),
       });
     }
+
     if (pickMode?.kind === "deploy_reinforcement" && cursorWorld) {
       const profile = findProfile(pickMode.unitId);
       if (profile) {
         const rot = profile.side === "south" ? 0 : 180;
-        const clamped = clampPointToReinforcementEdge(
-          state,
-          profile,
-          cursorWorld,
-          rot
-        );
-        const check = validateReinforcementPlacement(
+        const clampedRes = clampReinforcementCursorToLegalRail(
           state,
           ruleset,
           descriptor,
+          profile,
+          cursorWorld,
           {
-            unitId: profile.id,
-            x: clamped.x,
-            y: clamped.y,
             rot,
-            clampFlushToEdge: true,
+            refereeOverride: isReferee,
+            analysis:
+              railAnalysis && activeReinforceProfile?.id === profile.id
+                ? railAnalysis
+                : undefined,
           }
         );
         deployGhost = {
           unitId: profile.id,
-          center: check.ok ? { x: check.x, y: check.y } : clamped,
-          z: check.ok ? check.z : 0,
+          center: { x: clampedRes.x, y: clampedRes.y },
+          z: clampedRes.z,
           rot,
           base: profile.base,
           side: profile.side,
           code: profile.code,
-          valid: check.ok,
-          reason: check.ok ? null : check.reason,
-          statusPillText: check.ok
+          valid: clampedRes.valid,
+          reason: clampedRes.valid ? null : clampedRes.reason,
+          clampedFromWorld: clampedRes.clamped
+            ? clampedRes.clampedFromWorld
+            : null,
+          clampReasonPill: clampedRes.clamped
+            ? clampedRes.clampReasonPill
+            : null,
+          statusPillText: clampedRes.valid
             ? `✓ Reinforce [${profile.code}] (Edge, >8")`
-            : `✗ ${check.reason}`,
+            : `✗ ${clampedRes.reason ?? "No legal DZ edge slot"}`,
         };
       }
     }
@@ -4762,6 +5526,8 @@ export function buildScenarioCanvasOverlaySpec(
     deployGhost,
     preDeployMarkerGhost,
     reinforcementEdgeBands,
+    exclusionDiscs,
+    legalPlacementZone,
     objectives,
   };
 }

@@ -109,6 +109,7 @@ import { makeDraggable, type DraggableController } from "./draggable";
 import {
   clampCombatHudLogDragPosition,
   measureVisibleBenchTourBarRect,
+  measureVisibleGloriousDeedsOverlayRect,
   resolveCombatHudLogPlacement,
 } from "./bottomHudClearance";
 import {
@@ -527,6 +528,7 @@ export class CombatPanel {
             ? this.container.getBoundingClientRect()
             : { left: 0, top: 0, width: ctx.boundsW, height: ctx.boundsH };
         const benchBarRect = measureVisibleBenchTourBarRect(this.container);
+        const deedsRect = measureVisibleGloriousDeedsOverlayRect(this.container);
         return clampCombatHudLogDragPosition(coords, {
           panelW: ctx.panelW,
           panelH: ctx.panelH,
@@ -537,6 +539,7 @@ export class CombatPanel {
             height: stageRect.height || ctx.boundsH || 700,
           },
           benchBarRect,
+          extraObstacleRects: deedsRect ? [deedsRect] : undefined,
           edgePadPx: 10,
         });
       },

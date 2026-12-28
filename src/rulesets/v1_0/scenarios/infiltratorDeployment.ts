@@ -8,6 +8,7 @@ import {
   distanceToPolygonEdges,
   doesImpassableOrBarrierBlockAtZ,
   doesPieceSolidMassOverlapUnitZ,
+  getBaseRadiiInches,
   getTerrainFloorAtPoint,
   isNonStandableBarrierPiece,
   isUnitNonBlocking,
@@ -20,6 +21,7 @@ import {
   sampleBasePerimeter,
 } from "../../../engine/geometry";
 import {
+  clampPointToDeploymentBounds,
   doesFootprintTouchDangerousTerrain,
   isBaseWhollyWithinExpandedZoneBand,
   isBaseWhollyWithinZone,
@@ -33,6 +35,7 @@ import type {
   MatchState,
   Point2D,
   RulesetConstants,
+  ScenarioCanvasExclusionDisc,
   UnitProfile,
 } from "../../../engine/types";
 import { collectUnitTraitTokens } from "../activationRules";
@@ -709,4 +712,725 @@ export function findBestSpecialInfiltratorPlacement(
   }
 
   return null;
+}
+
+/* ============================================================================
+ * M7E.2 — Collidable Anti-Infiltrator Exclusion Discs & Interactive Cursor Clamping
+ * ========================================================================== */
+
+interface InternalExclusionConstraint {
+  disc: ScenarioCanvasExclusionDisc;
+  /** Center-to-center minimum distance required for the deploying unit's center. */
+  minCenterDistInches: number;
+  kind: "enemy_anti_infiltrator" | "enemy_proximity" | "objective" | "terrain";
+  enemyProfile?: UnitProfile;
+  enemyState?: { x: number; y: number; z: number; rot: number };
+  objectiveGroup?: ReturnType<typeof collectObjectiveGroups>[number];
+  terrainPiece?: MatchState["terrain"][number];
+  bufferInches: number;
+}
+
+export interface CollectInfiltratorExclusionDiscsOptions {
+  infiltratorMode?: InfiltratorDeploymentMode;
+  useNormalFallback?: boolean;
+  specialObjectiveBufferInches?: number;
+  specialExcludedTerrainTag?: string;
+  specialExcludedTerrainBufferInches?: number;
+}
+
+function collectInternalInfiltratorExclusions(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  profile: UnitProfile,
+  opts?: CollectInfiltratorExclusionDiscsOptions
+): InternalExclusionConstraint[] {
+  const mode =
+    opts?.infiltratorMode ??
+    state.scenarioState?.deployment?.infiltratorMode ??
+    "normal";
+  const useNormalFallback =
+    opts?.useNormalFallback ??
+    (mode === "normal" || state.scenarioState?.deployment?.wave === "standard");
+  const isSpecialBoardWide = mode === "special" && !useNormalFallback;
+
+  const { rx: uRx, ry: uRy } = getBaseRadiiInches(profile.base);
+  const unitR = Math.max(uRx, uRy);
+  const oppSide = oppositeSide(profile.side);
+  const constraints: InternalExclusionConstraint[] = [];
+
+  for (const ep of state.rosters[oppSide].profiles) {
+    const eu = state.units[ep.id];
+    if (!eu || isUnitNonBlocking(eu, ruleset.statusFlags)) continue;
+
+    const { rx: eRx, ry: eRy } = getBaseRadiiInches(ep.base);
+    const enemyR = Math.max(eRx, eRy);
+
+    const hasBino = unitHasBinoculars(ep, ruleset.catalog);
+    const hasGuardDog = unitHasRedBrigadeGuardDog(ep, ruleset.catalog);
+    const hasGuardian = unitHasGuardianTraining(ep, ruleset.catalog);
+
+    let antiAura = 0;
+    if (hasBino || hasGuardDog) antiAura = Math.max(antiAura, 16.0);
+    if (hasGuardian) antiAura = Math.max(antiAura, 12.0);
+
+    if (antiAura > 0) {
+      constraints.push({
+        disc: {
+          id: `anti_infil_${ep.id}`,
+          center: { x: eu.x, y: eu.y },
+          radiusInches: roundCoord(enemyR + antiAura),
+          label: `[${ep.code}] +${antiAura}"`,
+          sourceCode: ep.code,
+          auraInches: antiAura,
+          tone: "anti_infiltrator",
+        },
+        minCenterDistInches: enemyR + antiAura + unitR + 0.02,
+        kind: "enemy_anti_infiltrator",
+        enemyProfile: ep,
+        enemyState: eu,
+        bufferInches: antiAura,
+      });
+    } else if (isSpecialBoardWide) {
+      constraints.push({
+        disc: {
+          id: `enemy_prox_${ep.id}`,
+          center: { x: eu.x, y: eu.y },
+          radiusInches: roundCoord(enemyR + 8.0),
+          label: `[${ep.code}] +8"`,
+          sourceCode: ep.code,
+          auraInches: 8.0,
+          tone: "enemy_proximity",
+        },
+        minCenterDistInches: enemyR + 8.0 + unitR + 0.02,
+        kind: "enemy_proximity",
+        enemyProfile: ep,
+        enemyState: eu,
+        bufferInches: 8.0,
+      });
+    }
+  }
+
+  if (isSpecialBoardWide) {
+    const objBuf = opts?.specialObjectiveBufferInches ?? 0;
+    if (objBuf > 0) {
+      for (const g of collectObjectiveGroups(state)) {
+        const visualR = roundCoord(g.radiusInches + objBuf);
+        constraints.push({
+          disc: {
+            id: `obj_buf_${g.objectiveId}`,
+            center: g.center,
+            radiusInches: visualR,
+            label: `${g.label} +${objBuf}"`,
+            auraInches: objBuf,
+            tone: "scenario_buffer",
+          },
+          minCenterDistInches: g.maxVertexDist + objBuf + unitR + 0.02,
+          kind: "objective",
+          objectiveGroup: g,
+          bufferInches: objBuf,
+        });
+      }
+    }
+
+    const exclTag = opts?.specialExcludedTerrainTag;
+    const exclBuf = opts?.specialExcludedTerrainBufferInches ?? 0;
+    if (exclTag && exclBuf > 0) {
+      for (const piece of state.terrain) {
+        if (piece.points.length < 3 || !piece.tags.includes(exclTag)) continue;
+        const c = polygonCentroid(piece.points);
+        const maxR = Math.max(
+          0.5,
+          ...piece.points.map((pt) => distance2D(c, pt))
+        );
+        constraints.push({
+          disc: {
+            id: `terr_buf_${piece.id}`,
+            center: c,
+            radiusInches: roundCoord(maxR + exclBuf),
+            label: `${piece.label} +${exclBuf}"`,
+            auraInches: exclBuf,
+            tone: "scenario_buffer",
+          },
+          minCenterDistInches: maxR + exclBuf + unitR + 0.02,
+          kind: "terrain",
+          terrainPiece: piece,
+          bufferInches: exclBuf,
+        });
+      }
+    }
+  }
+
+  return constraints;
+}
+
+export function collectInfiltratorExclusionDiscs(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  profile: UnitProfile,
+  opts?: CollectInfiltratorExclusionDiscsOptions
+): ScenarioCanvasExclusionDisc[] {
+  return collectInternalInfiltratorExclusions(state, ruleset, profile, opts).map(
+    (c) => c.disc
+  );
+}
+
+export interface InfiltratorCursorClampInput {
+  state: MatchState;
+  ruleset: RulesetConstants;
+  profile: UnitProfile;
+  cursorWorld: Point2D;
+  rot?: number;
+  infiltratorMode?: InfiltratorDeploymentMode;
+  infiltratorBandInches?: number;
+  specialObjectiveBufferInches?: number;
+  specialExcludedTerrainTag?: string;
+  specialExcludedTerrainBufferInches?: number;
+  useNormalFallback?: boolean;
+  refereeOverride?: boolean;
+}
+
+export interface InfiltratorCursorClampResult {
+  x: number;
+  y: number;
+  clamped: boolean;
+  clampedFromWorld: Point2D | null;
+  clampReasonPill: string | null;
+  usedSafeHarbor: boolean;
+}
+
+function circleCircleIntersections(
+  c1: Point2D,
+  r1: number,
+  c2: Point2D,
+  r2: number
+): Point2D[] {
+  const dx = c2.x - c1.x;
+  const dy = c2.y - c1.y;
+  const d = Math.hypot(dx, dy);
+  if (d < 1e-5 || d > r1 + r2 + 1e-5 || d < Math.abs(r1 - r2) - 1e-5) {
+    return [];
+  }
+  const a = (r1 * r1 - r2 * r2 + d * d) / (2 * d);
+  const hSq = Math.max(0, r1 * r1 - a * a);
+  const h = Math.sqrt(hSq);
+  const mx = c1.x + (a * dx) / d;
+  const my = c1.y + (a * dy) / d;
+  if (h <= 1e-5) {
+    return [{ x: mx, y: my }];
+  }
+  const rx = (-dy * h) / d;
+  const ry = (dx * h) / d;
+  return [
+    { x: mx + rx, y: my + ry },
+    { x: mx - rx, y: my - ry },
+  ];
+}
+
+/**
+ * Non-referee interactive cursor collision clamping for `INFILTRATOR` deployment:
+ * - Preserves `own_dz` Safe Harbor (`Rulebook pp. 39, 74`): hovering inside `own_dz`
+ *   is NEVER pushed out of enemy anti-Infiltrator bubbles (`Binoculars 16"`, `Guard Dog 16"`,
+ *   `Guardian 12"`).
+ * - Outside `own_dz`, projects any cursor inside an active exclusion disc onto the nearest
+ *   legal boundary point, comparing exclusion rim projections against the nearest legal
+ *   `own_dz` Safe Harbor boundary point and picking whichever is closer to the raw cursor.
+ * - Headless `evaluateInfiltratorDeployment` remains strictly un-clamped for raw `DEPLOY_UNIT` packets.
+ */
+export function clampInfiltratorDeploymentCursor(
+  input: InfiltratorCursorClampInput
+): InfiltratorCursorClampResult {
+  const { state, ruleset, profile, cursorWorld } = input;
+  const rot = normalizeDegrees(
+    input.rot ?? (profile.side === "south" ? 0 : 180)
+  );
+  if (input.refereeOverride) {
+    return {
+      x: roundCoord(cursorWorld.x),
+      y: roundCoord(cursorWorld.y),
+      clamped: false,
+      clampedFromWorld: null,
+      clampReasonPill: null,
+      usedSafeHarbor: false,
+    };
+  }
+
+  const infiltratorMode: InfiltratorDeploymentMode =
+    input.infiltratorMode ??
+    state.scenarioState?.deployment?.infiltratorMode ??
+    "normal";
+  const useNormalFallback =
+    input.useNormalFallback ??
+    (infiltratorMode === "normal" ||
+      state.scenarioState?.deployment?.wave === "standard");
+  const bandInches =
+    input.infiltratorBandInches ??
+    state.scenarioState?.deployment?.infiltratorBandInches ??
+    6.0;
+  const allowAnywhereOnBoard =
+    infiltratorMode === "special" && !useNormalFallback;
+
+  const boardClamped = clampPointToDeploymentBounds(
+    state,
+    profile,
+    cursorWorld,
+    {
+      rot,
+      allowInfiltratorBand: !allowAnywhereOnBoard,
+      infiltratorBandInches: bandInches,
+      allowAnywhereOnBoard,
+    }
+  );
+
+  const ownDz = state.deploymentZones.find((d) => d.side === profile.side);
+  const clampedFp = { center: boardClamped, rot, base: profile.base };
+
+  // 1. Own DZ Safe Harbor: never push a cursor wholly inside `own_dz` out of anti-Infiltrator bubbles
+  if (ownDz && isBaseWhollyWithinZone(clampedFp, ownDz, state.board)) {
+    return {
+      x: boardClamped.x,
+      y: boardClamped.y,
+      clamped: false,
+      clampedFromWorld: null,
+      clampReasonPill: null,
+      usedSafeHarbor: true,
+    };
+  }
+
+  const exclusions = collectInternalInfiltratorExclusions(
+    state,
+    ruleset,
+    profile,
+    {
+      infiltratorMode,
+      useNormalFallback,
+      specialObjectiveBufferInches: input.specialObjectiveBufferInches,
+      specialExcludedTerrainTag: input.specialExcludedTerrainTag,
+      specialExcludedTerrainBufferInches: input.specialExcludedTerrainBufferInches,
+    }
+  );
+  if (exclusions.length === 0) {
+    return {
+      x: boardClamped.x,
+      y: boardClamped.y,
+      clamped: false,
+      clampedFromWorld: null,
+      clampReasonPill: null,
+      usedSafeHarbor: false,
+    };
+  }
+
+  const impassableTag = ruleset.movement.impassableTag || "impassable";
+  const trenchTag = ruleset.movement.trenchTag || "trench";
+  const infTags = new Set(ruleset.los?.infiniteHeightTags ?? ["smoke"]);
+  const freeStep = ruleset.movement.freeStepUpMaxInches ?? 1.0;
+  const slopeTags = ruleset.movement.slopeTags ?? ["slope", "ramp"];
+
+  const evalConstraintViolationDepth = (
+    pt: Point2D,
+    z: number,
+    c: InternalExclusionConstraint
+  ): number => {
+    const fp = { center: pt, rot, base: profile.base };
+    if (
+      (c.kind === "enemy_anti_infiltrator" || c.kind === "enemy_proximity") &&
+      c.enemyProfile &&
+      c.enemyState
+    ) {
+      const gap2D = measureBaseEdgeGap2D(fp, {
+        center: { x: c.enemyState.x, y: c.enemyState.y },
+        rot: c.enemyState.rot,
+        base: c.enemyProfile.base,
+      }).gap2D;
+      const gap3D = measureBaseEdgeGap3D(gap2D, z, c.enemyState.z);
+      if (c.kind === "enemy_anti_infiltrator") {
+        return gap3D <= c.bufferInches + 1e-4
+          ? c.bufferInches - gap3D + 0.01
+          : 0;
+      }
+      return gap3D < c.bufferInches - 1e-6 ? c.bufferInches - gap3D + 0.01 : 0;
+    }
+    if (c.kind === "objective" && c.objectiveGroup) {
+      const dist = measureBaseRimDistanceToObjective2D(fp, c.objectiveGroup);
+      return dist <= c.bufferInches + 1e-6 ? c.bufferInches - dist + 0.01 : 0;
+    }
+    if (c.kind === "terrain" && c.terrainPiece) {
+      const dist = measureBaseRimDistanceToPolygon2D(fp, c.terrainPiece.points);
+      return dist <= c.bufferInches + 1e-6 ? c.bufferInches - dist + 0.01 : 0;
+    }
+    return 0;
+  };
+
+  const candZAtCursor = roundCoord(
+    getTerrainFloorAtPoint(boardClamped, state.terrain, impassableTag)
+  );
+  const violatedAtCursor: Array<{
+    constraint: InternalExclusionConstraint;
+    depth: number;
+  }> = [];
+  for (const c of exclusions) {
+    const depth = evalConstraintViolationDepth(boardClamped, candZAtCursor, c);
+    if (depth > 0) {
+      violatedAtCursor.push({ constraint: c, depth });
+    }
+  }
+
+  if (violatedAtCursor.length === 0) {
+    return {
+      x: boardClamped.x,
+      y: boardClamped.y,
+      clamped: false,
+      clampedFromWorld: null,
+      clampReasonPill: null,
+      usedSafeHarbor: false,
+    };
+  }
+
+  // Primary violated disc for pill copy (prefer anti-Infiltrator bubbles first, then deepest penetration)
+  violatedAtCursor.sort((a, b) => {
+    const aPri = a.constraint.kind === "enemy_anti_infiltrator" ? 0 : 1;
+    const bPri = b.constraint.kind === "enemy_anti_infiltrator" ? 0 : 1;
+    if (aPri !== bPri) return aPri - bPri;
+    return b.depth - a.depth;
+  });
+  const primaryViolated = violatedAtCursor[0].constraint;
+
+  // Compute legal outer bounding box
+  const supX = baseSupportRadiusInWorldDir(rot, profile.base, { x: 1, y: 0 });
+  const supY = baseSupportRadiusInWorldDir(rot, profile.base, { x: 0, y: 1 });
+  let boxMinX = 0;
+  let boxMaxX = state.board.width;
+  let boxMinY = 0;
+  let boxMaxY = state.board.height;
+  if (!allowAnywhereOnBoard && ownDz && ownDz.points.length >= 3) {
+    const dzMinX = Math.min(...ownDz.points.map((p) => p.x));
+    const dzMaxX = Math.max(...ownDz.points.map((p) => p.x));
+    const dzMinY = Math.min(...ownDz.points.map((p) => p.y));
+    const dzMaxY = Math.max(...ownDz.points.map((p) => p.y));
+    boxMinX = Math.max(0, dzMinX);
+    boxMaxX = Math.min(state.board.width, dzMaxX);
+    if (profile.side === "south") {
+      boxMinY = Math.max(0, dzMinY);
+      boxMaxY = Math.min(state.board.height, dzMaxY + bandInches);
+    } else {
+      boxMinY = Math.max(0, dzMinY - bandInches);
+      boxMaxY = Math.min(state.board.height, dzMaxY);
+    }
+  }
+  const legalMinX = Math.ceil((boxMinX + supX) * 1000) / 1000;
+  const legalMaxX = Math.floor((boxMaxX - supX) * 1000) / 1000;
+  const legalMinY = Math.ceil((boxMinY + supY) * 1000) / 1000;
+  const legalMaxY = Math.floor((boxMaxY - supY) * 1000) / 1000;
+
+  const clampToBox = (pt: Point2D): Point2D => ({
+    x: roundCoord(
+      legalMinX <= legalMaxX
+        ? Math.max(legalMinX, Math.min(legalMaxX, pt.x))
+        : (boxMinX + boxMaxX) * 0.5
+    ),
+    y: roundCoord(
+      legalMinY <= legalMaxY
+        ? Math.max(legalMinY, Math.min(legalMaxY, pt.y))
+        : (boxMinY + boxMaxY) * 0.5
+    ),
+  });
+
+  const isPhysicallyClearOfTerrainAndBases = (pt: Point2D, z: number): boolean => {
+    const fp = { center: pt, rot, base: profile.base };
+    for (const piece of state.terrain) {
+      if (piece.points.length < 3) continue;
+      if (piece.tags.some((t) => infTags.has(t))) continue;
+      if (
+        piece.undersideZ !== undefined &&
+        z + profile.silhouetteHeight <= piece.undersideZ + 1e-4
+      ) {
+        continue;
+      }
+      const isImp =
+        piece.tags.includes(impassableTag) &&
+        doesImpassableOrBarrierBlockAtZ(
+          piece,
+          z,
+          profile.silhouetteHeight,
+          impassableTag
+        );
+      const isBar =
+        isNonStandableBarrierPiece(piece) &&
+        doesPieceSolidMassOverlapUnitZ(piece, z, profile.silhouetteHeight);
+      const isSheer =
+        piece.floorZ > z + freeStep + 1e-4 &&
+        !piece.tags.some((t) => slopeTags.includes(t)) &&
+        !piece.tags.includes("ladder");
+      if (!isImp && !isBar && !isSheer) continue;
+      if (
+        pointInPolygon(pt, piece.points) ||
+        areBaseAndPolygonOverlapping2D(fp, piece.points, 1e-3)
+      ) {
+        return false;
+      }
+    }
+    if (!isFootprintCleanAgainstSunkenTrenches(fp, z, state.terrain, trenchTag)) {
+      return false;
+    }
+    for (const sideKey of ["south", "north"] as const) {
+      for (const other of state.rosters[sideKey].profiles) {
+        if (other.id === profile.id) continue;
+        const ou = state.units[other.id];
+        if (!ou || isUnitNonBlocking(ou, ruleset.statusFlags)) continue;
+        if (
+          Math.abs(z - ou.z) < 2.0 &&
+          areBasesOverlapping2D(fp, {
+            center: { x: ou.x, y: ou.y },
+            rot: ou.rot,
+            base: other.base,
+          })
+        ) {
+          return false;
+        }
+      }
+    }
+    return true;
+  };
+
+  const rawCandidates: Point2D[] = [];
+  const pushCand = (pt: Point2D): void => {
+    const c = clampToBox(pt);
+    if (
+      rawCandidates.some(
+        (ex) => Math.hypot(ex.x - c.x, ex.y - c.y) < 0.03
+      )
+    ) {
+      return;
+    }
+    rawCandidates.push(c);
+  };
+
+  // (a1) Iterative multi-disc projection starting from `boardClamped`
+  {
+    let cur = { x: boardClamped.x, y: boardClamped.y };
+    for (let iter = 0; iter < 16; iter++) {
+      let pushed = false;
+      for (const c of exclusions) {
+        const dx = cur.x - c.disc.center.x;
+        const dy = cur.y - c.disc.center.y;
+        const d = Math.hypot(dx, dy);
+        if (d < c.minCenterDistInches) {
+          const ux =
+            d > 1e-5 ? dx / d : 0;
+          const uy =
+            d > 1e-5 ? dy / d : profile.side === "south" ? -1 : 1;
+          cur = clampToBox({
+            x: c.disc.center.x + ux * (c.minCenterDistInches + 0.01),
+            y: c.disc.center.y + uy * (c.minCenterDistInches + 0.01),
+          });
+          pushed = true;
+        }
+      }
+      if (!pushed) break;
+    }
+    pushCand(cur);
+  }
+
+  // (a2) Direct radial & angular rim fans around every violated disc + boundary line intersections
+  const fanDegs = [
+    0, -8, 8, -16, 16, -26, 26, -38, 38, -52, 52, -70, 70, -90, 90, -115, 115,
+    -145, 145, 180,
+  ];
+  for (const v of violatedAtCursor) {
+    const c = v.constraint;
+    const baseAng = Math.atan2(
+      cursorWorld.y - c.disc.center.y,
+      cursorWorld.x - c.disc.center.x
+    );
+    const r = c.minCenterDistInches + 0.015;
+    for (const deg of fanDegs) {
+      const ang = baseAng + (deg * Math.PI) / 180;
+      pushCand({
+        x: c.disc.center.x + Math.cos(ang) * r,
+        y: c.disc.center.y + Math.sin(ang) * r,
+      });
+    }
+    // Circle intersections with horizontal/vertical legal box lines (e.g. exact corner where 16" rim meets +6" line!)
+    for (const ly of [legalMinY, legalMaxY]) {
+      const dy = ly - c.disc.center.y;
+      if (Math.abs(dy) <= r) {
+        const dx = Math.sqrt(Math.max(0, r * r - dy * dy));
+        pushCand({ x: c.disc.center.x + dx, y: ly });
+        pushCand({ x: c.disc.center.x - dx, y: ly });
+      }
+    }
+    for (const lx of [legalMinX, legalMaxX]) {
+      const dx = lx - c.disc.center.x;
+      if (Math.abs(dx) <= r) {
+        const dy = Math.sqrt(Math.max(0, r * r - dx * dx));
+        pushCand({ x: lx, y: c.disc.center.y + dy });
+        pushCand({ x: lx, y: c.disc.center.y - dy });
+      }
+    }
+  }
+
+  // (a3) Circle-circle intersections between pairs of exclusion discs
+  for (let i = 0; i < exclusions.length; i++) {
+    for (let j = i + 1; j < exclusions.length; j++) {
+      const pts = circleCircleIntersections(
+        exclusions[i].disc.center,
+        exclusions[i].minCenterDistInches + 0.015,
+        exclusions[j].disc.center,
+        exclusions[j].minCenterDistInches + 0.015
+      );
+      for (const pt of pts) pushCand(pt);
+    }
+  }
+
+  // Evaluate Pool A candidates
+  let bestRimStrict: { pt: Point2D; dist: number } | null = null;
+  let bestRimDiscClear: { pt: Point2D; dist: number } | null = null;
+  for (const cand of rawCandidates) {
+    const dist = distance2D(cand, cursorWorld);
+    const ev = evaluateInfiltratorDeployment({
+      state,
+      ruleset,
+      profile,
+      x: cand.x,
+      y: cand.y,
+      rot,
+      infiltratorMode,
+      infiltratorBandInches: bandInches,
+      specialObjectiveBufferInches: input.specialObjectiveBufferInches,
+      specialExcludedTerrainTag: input.specialExcludedTerrainTag,
+      specialExcludedTerrainBufferInches:
+        input.specialExcludedTerrainBufferInches,
+      useNormalFallback,
+    });
+    if (ev.ok && ev.tier !== "own_dz") {
+      if (!bestRimStrict || dist < bestRimStrict.dist - 1e-4) {
+        bestRimStrict = { pt: cand, dist };
+      }
+      continue;
+    }
+    if (allowAnywhereOnBoard) {
+      const cz = roundCoord(
+        getTerrainFloorAtPoint(cand, state.terrain, impassableTag)
+      );
+      const hitsAnyExclusion = exclusions.some(
+        (c) => evalConstraintViolationDepth(cand, cz, c) > 0
+      );
+      if (!hitsAnyExclusion && isPhysicallyClearOfTerrainAndBases(cand, cz)) {
+        if (!bestRimDiscClear || dist < bestRimDiscClear.dist - 1e-4) {
+          bestRimDiscClear = { pt: cand, dist };
+        }
+      }
+    }
+  }
+
+  // (b) Nearest legal `own_dz` Safe Harbor boundary point
+  let bestSafeHarbor: { pt: Point2D; dist: number } | null = null;
+  if (ownDz && ownDz.points.length >= 3) {
+    const dzMinX = Math.min(...ownDz.points.map((p) => p.x));
+    const dzMaxX = Math.max(...ownDz.points.map((p) => p.x));
+    const dzMinY = Math.min(...ownDz.points.map((p) => p.y));
+    const dzMaxY = Math.max(...ownDz.points.map((p) => p.y));
+    const dzLegalMinX = Math.ceil((Math.max(0, dzMinX) + supX) * 1000) / 1000;
+    const dzLegalMaxX =
+      Math.floor((Math.min(state.board.width, dzMaxX) - supX) * 1000) / 1000;
+    const dzLegalMinY = Math.ceil((Math.max(0, dzMinY) + supY) * 1000) / 1000;
+    const dzLegalMaxY =
+      Math.floor((Math.min(state.board.height, dzMaxY) - supY) * 1000) / 1000;
+    const baseX =
+      dzLegalMinX <= dzLegalMaxX
+        ? Math.max(dzLegalMinX, Math.min(dzLegalMaxX, cursorWorld.x))
+        : (dzMinX + dzMaxX) * 0.5;
+    const edgeY = profile.side === "south" ? dzLegalMaxY : dzLegalMinY;
+    const inwardSign = profile.side === "south" ? -1 : 1;
+
+    for (const dyIn of [0, 0.35, 0.75, 1.35]) {
+      const cy = roundCoord(
+        Math.max(dzLegalMinY, Math.min(dzLegalMaxY, edgeY + inwardSign * dyIn))
+      );
+      for (const dxOff of [0, -0.5, 0.5, -1.0, 1.0, -1.8, 1.8, -2.8, 2.8]) {
+        const cx = roundCoord(
+          Math.max(dzLegalMinX, Math.min(dzLegalMaxX, baseX + dxOff))
+        );
+        const cand = { x: cx, y: cy };
+        const dist = distance2D(cand, cursorWorld);
+        if (bestSafeHarbor && dist >= bestSafeHarbor.dist - 1e-4) continue;
+        const ev = evaluateInfiltratorDeployment({
+          state,
+          ruleset,
+          profile,
+          x: cand.x,
+          y: cand.y,
+          rot,
+          infiltratorMode,
+          infiltratorBandInches: bandInches,
+          specialObjectiveBufferInches: input.specialObjectiveBufferInches,
+          specialExcludedTerrainTag: input.specialExcludedTerrainTag,
+          specialExcludedTerrainBufferInches:
+            input.specialExcludedTerrainBufferInches,
+          useNormalFallback,
+        });
+        if (ev.ok && ev.tier === "own_dz") {
+          bestSafeHarbor = { pt: cand, dist };
+        }
+      }
+    }
+  }
+
+  // Pick closest legal candidate between (a) Exclusion Rim and (b) Own DZ Safe Harbor
+  let chosenPt: Point2D | null = null;
+  let usedSafeHarbor = false;
+
+  if (bestRimStrict && bestSafeHarbor) {
+    if (bestSafeHarbor.dist < bestRimStrict.dist - 1e-4) {
+      chosenPt = bestSafeHarbor.pt;
+      usedSafeHarbor = true;
+    } else {
+      chosenPt = bestRimStrict.pt;
+    }
+  } else if (bestRimStrict) {
+    chosenPt = bestRimStrict.pt;
+  } else if (bestSafeHarbor && bestRimDiscClear) {
+    if (
+      !allowAnywhereOnBoard ||
+      bestSafeHarbor.dist <= bestRimDiscClear.dist + 1.5
+    ) {
+      chosenPt = bestSafeHarbor.pt;
+      usedSafeHarbor = true;
+    } else {
+      chosenPt = bestRimDiscClear.pt;
+    }
+  } else if (bestSafeHarbor) {
+    chosenPt = bestSafeHarbor.pt;
+    usedSafeHarbor = true;
+  } else if (bestRimDiscClear) {
+    chosenPt = bestRimDiscClear.pt;
+  }
+
+  if (!chosenPt) {
+    return {
+      x: boardClamped.x,
+      y: boardClamped.y,
+      clamped: false,
+      clampedFromWorld: null,
+      clampReasonPill: null,
+      usedSafeHarbor: false,
+    };
+  }
+
+  const clampReasonPill = usedSafeHarbor
+    ? "🛡 Safe Harbor (Own DZ)"
+    : primaryViolated.disc.sourceCode && primaryViolated.disc.auraInches
+    ? `🛡 Clamped: [${primaryViolated.disc.sourceCode}] +${primaryViolated.disc.auraInches}"`
+    : `🛡 Clamped: ${primaryViolated.disc.label}`;
+
+  return {
+    x: chosenPt.x,
+    y: chosenPt.y,
+    clamped: true,
+    clampedFromWorld: {
+      x: roundCoord(cursorWorld.x),
+      y: roundCoord(cursorWorld.y),
+    },
+    clampReasonPill,
+    usedSafeHarbor,
+  };
 }

@@ -548,6 +548,21 @@ export const CONTEXTUAL_HELP_CONTROLS: readonly ContextualHelpControlSpec[] = [
     accent: "amber",
   },
   {
+    id: "glorious_deeds_overlay",
+    title: "Glorious Deeds Overlay",
+    selectors: [
+      "#glorious-deeds-overlay:not(.hidden)",
+      "#gd-overlay-toggle",
+      "#thud-toggle-deeds",
+    ],
+    zoneId: "center_stage",
+    inTrenchBox:
+      "Floating top-left tracker showing active scenario Glorious Deeds, VP weights, and claimed badges; collapses to a compact pill in 1 click without resetting scroll.",
+    tabletopRule:
+      "Each Glorious Deed can be claimed once per match for bonus VP (Referee mode unlocks manual Claim/Clear overrides).",
+    accent: "brass",
+  },
+  {
     id: "act_move",
     title: "Move Action",
     selectors: ["#act-btn-move"],

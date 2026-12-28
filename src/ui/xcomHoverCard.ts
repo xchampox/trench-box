@@ -191,6 +191,7 @@ export function collectVisibleHudObstacles(
     "#inspector-sidebar",
     "#bottom-center-hud",
     "#top-center-hud",
+    "#glorious-deeds-overlay",
   ];
   const benchTourSelectors = ["#bench-tour-bar", ".bench-tour-bar"];
 

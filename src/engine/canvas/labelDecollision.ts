@@ -12,6 +12,8 @@ export type ScreenRectKind =
   | "badge"
   | "dz_pill"
   | "dz_guide"
+  | "aura_label"
+  | "clamp_pill"
   | "marker";
 
 export interface ScreenRect {
@@ -30,6 +32,7 @@ const frameUnitRectsCache = new WeakMap<CanvasRenderContext, ScreenRect[]>();
 const frameActiveUnitRectsCache = new WeakMap<CanvasRenderContext, ScreenRect[]>();
 const frameRingLabelRectsCache = new WeakMap<CanvasRenderContext, ScreenRect[]>();
 const frameDzGuideLabelRectsCache = new WeakMap<CanvasRenderContext, ScreenRect[]>();
+const frameOverlayPillRectsCache = new WeakMap<CanvasRenderContext, ScreenRect[]>();
 
 export function getFrameUnitScreenRects(
   rc: CanvasRenderContext
@@ -90,6 +93,24 @@ export function getFrameDzGuideLabelRects(
   rc: CanvasRenderContext
 ): readonly ScreenRect[] {
   return frameDzGuideLabelRectsCache.get(rc) ?? [];
+}
+
+export function registerFrameOverlayPillRect(
+  rc: CanvasRenderContext,
+  rect: ScreenRect
+): void {
+  let list = frameOverlayPillRectsCache.get(rc);
+  if (!list) {
+    list = [];
+    frameOverlayPillRectsCache.set(rc, list);
+  }
+  list.push(rect);
+}
+
+export function getFrameOverlayPillRects(
+  rc: CanvasRenderContext
+): readonly ScreenRect[] {
+  return frameOverlayPillRectsCache.get(rc) ?? [];
 }
 
 export function getFrameCalloutOccupiedRects(
@@ -1071,5 +1092,373 @@ export function placeDeploymentZonePill(
     }),
     nudged: Math.hypot(pt.x - defaultX, pt.y - defaultY) > 0.5,
     collidedFallback: collided,
+  };
+}
+
+/* ============================================================================
+ * M7E.2 — Viewport-Clamped Aura Rim Badges & Floating Overlay Pill De-Collision
+ * ========================================================================== */
+
+export function clampScreenPillCenterToViewport(
+  cx: number,
+  cy: number,
+  width: number,
+  height: number,
+  viewportWidth: number,
+  viewportHeight: number,
+  insetPx = 8
+): Point2D {
+  const hw = width * 0.5;
+  const hh = height * 0.5;
+  let x = cx;
+  let y = cy;
+  if (Number.isFinite(viewportWidth) && viewportWidth > 0) {
+    const minX = insetPx + hw;
+    const maxX = Math.max(minX, viewportWidth - insetPx - hw);
+    x = Math.max(minX, Math.min(maxX, x));
+  }
+  if (Number.isFinite(viewportHeight) && viewportHeight > 0) {
+    const minY = insetPx + hh;
+    const maxY = Math.max(minY, viewportHeight - insetPx - hh);
+    y = Math.max(minY, Math.min(maxY, y));
+  }
+  return { x, y };
+}
+
+export interface AuraRimBadgePlacementInput {
+  circleCenter: Point2D;
+  rxPx: number;
+  ryPx: number;
+  pillWidth: number;
+  pillHeight: number;
+  viewportWidth: number;
+  viewportHeight: number;
+  occupiedRects: readonly ScreenRect[];
+  insetPx?: number;
+  gapPx?: number;
+  preferredAngleRad?: number;
+  meta?: { kind?: ScreenRectKind; id?: string; text?: string };
+}
+
+export interface ViewportPillPlacementResult {
+  x: number;
+  y: number;
+  rect: ScreenRect;
+  clampedToViewport: boolean;
+  nudged: boolean;
+}
+
+/**
+ * Places an aura rim badge (`[LT] +16"`, `[GD] +16"`, `[TC] +12"`, `[CODE] >8.0"`) along the
+ * visible portion of its ellipse/circle perimeter, strictly clamped inside the visible canvas
+ * viewport (`>= insetPx` from all 4 edges) and de-collided against units, DZ pills, guide labels,
+ * and previously placed aura badges.
+ */
+export function placeViewportClampedAuraRimBadge(
+  input: AuraRimBadgePlacementInput
+): ViewportPillPlacementResult {
+  const {
+    circleCenter,
+    rxPx,
+    ryPx,
+    pillWidth,
+    pillHeight,
+    viewportWidth,
+    viewportHeight,
+    occupiedRects,
+    meta,
+  } = input;
+  const insetPx = Math.max(0, input.insetPx ?? 8);
+  const gapPx = input.gapPx ?? 4;
+  const hw = pillWidth * 0.5;
+  const hh = pillHeight * 0.5;
+  const minX = insetPx + hw;
+  const maxX = Math.max(minX, viewportWidth - insetPx - hw);
+  const minY = insetPx + hh;
+  const maxY = Math.max(minY, viewportHeight - insetPx - hh);
+  const prefAng = input.preferredAngleRad ?? -Math.PI * 0.5;
+
+  const isInsideViewport = (pt: Point2D): boolean =>
+    pt.x >= minX - 0.5 &&
+    pt.x <= maxX + 0.5 &&
+    pt.y >= minY - 0.5 &&
+    pt.y <= maxY + 0.5;
+
+  const rawDefault: Point2D = {
+    x: circleCenter.x + Math.cos(prefAng) * rxPx,
+    y: circleCenter.y + Math.sin(prefAng) * ryPx,
+  };
+  const clampedDefault = clampScreenPillCenterToViewport(
+    rawDefault.x,
+    rawDefault.y,
+    pillWidth,
+    pillHeight,
+    viewportWidth,
+    viewportHeight,
+    insetPx
+  );
+
+  interface RimCand {
+    pt: Point2D;
+    onRing: boolean;
+    angDist: number;
+    clamped: boolean;
+  }
+
+  const candidates: RimCand[] = [];
+  const pushUnique = (pt: Point2D, onRing: boolean, angDist: number, clamped: boolean): void => {
+    const cPt = clampScreenPillCenterToViewport(
+      pt.x,
+      pt.y,
+      pillWidth,
+      pillHeight,
+      viewportWidth,
+      viewportHeight,
+      insetPx
+    );
+    if (
+      candidates.some(
+        (existing) => Math.hypot(existing.pt.x - cPt.x, existing.pt.y - cPt.y) < 3
+      )
+    ) {
+      return;
+    }
+    candidates.push({
+      pt: cPt,
+      onRing,
+      angDist,
+      clamped: clamped || !isInsideViewport(pt),
+    });
+  };
+
+  // 1. Exact circle/ellipse rim intersections with top/bottom/left/right viewport inset rails
+  //    (when a large 16" ring exits the top of the screen, place the badge cleanly on the rim entry!)
+  if (ryPx > 2 && rxPx > 2) {
+    for (const edgeY of [minY, maxY]) {
+      const dy = (edgeY - circleCenter.y) / ryPx;
+      if (Math.abs(dy) <= 1) {
+        const dx = Math.sqrt(Math.max(0, 1 - dy * dy)) * rxPx;
+        for (const sx of [-1, 1]) {
+          const ix = circleCenter.x + sx * dx;
+          if (ix >= minX - 1 && ix <= maxX + 1) {
+            const ang = Math.atan2((edgeY - circleCenter.y) / ryPx, (ix - circleCenter.x) / rxPx);
+            const angDiff = Math.abs(Math.atan2(Math.sin(ang - prefAng), Math.cos(ang - prefAng)));
+            pushUnique({ x: ix, y: edgeY }, true, angDiff, true);
+          }
+        }
+      }
+    }
+    for (const edgeX of [minX, maxX]) {
+      const dx = (edgeX - circleCenter.x) / rxPx;
+      if (Math.abs(dx) <= 1) {
+        const dy = Math.sqrt(Math.max(0, 1 - dx * dx)) * ryPx;
+        for (const sy of [-1, 1]) {
+          const iy = circleCenter.y + sy * dy;
+          if (iy >= minY - 1 && iy <= maxY + 1) {
+            const ang = Math.atan2((iy - circleCenter.y) / ryPx, (edgeX - circleCenter.x) / rxPx);
+            const angDiff = Math.abs(Math.atan2(Math.sin(ang - prefAng), Math.cos(ang - prefAng)));
+            pushUnique({ x: edgeX, y: iy }, true, angDiff, true);
+          }
+        }
+      }
+    }
+  }
+
+  // 2. Angular rim samples around the full ring (preferring angles near preferredAngleRad)
+  const degOffsets = [
+    0, -18, 18, -36, 36, -54, 54, -72, 72, -90, 90, -110, 110, -135, 135, -160, 160, 180,
+  ];
+  for (const deg of degOffsets) {
+    const rad = prefAng + (deg * Math.PI) / 180;
+    const rawPt = {
+      x: circleCenter.x + Math.cos(rad) * rxPx,
+      y: circleCenter.y + Math.sin(rad) * ryPx,
+    };
+    const inView = isInsideViewport(rawPt);
+    pushUnique(rawPt, inView, Math.abs((deg * Math.PI) / 180), !inView);
+  }
+
+  // 3. Lateral & vertical nudges around the clamped top anchor (for when DZ pills sit right on the top rail)
+  const stepX = Math.max(48, Math.ceil(pillWidth * 0.7 + gapPx));
+  const stepY = Math.ceil(pillHeight + gapPx + 4);
+  for (const dy of [0, stepY, -stepY, stepY * 2]) {
+    for (const dx of [0, -stepX, stepX, -stepX * 2, stepX * 2, -stepX * 3, stepX * 3]) {
+      pushUnique(
+        { x: clampedDefault.x + dx, y: clampedDefault.y + dy },
+        false,
+        Math.PI + Math.hypot(dx, dy) * 0.004,
+        true
+      );
+    }
+  }
+
+  const computePenalty = (pt: Point2D): number => {
+    const rect = makeCenteredScreenRect(pt.x, pt.y, pillWidth, pillHeight, {
+      kind: "aura_label",
+      ...meta,
+    });
+    let pen = 0;
+    for (const r of occupiedRects) {
+      const area = screenRectOverlapArea(rect, r, gapPx);
+      if (area > 0) {
+        const weight =
+          r.kind === "dz_pill" || r.kind === "unit" ? 4 : 2;
+        pen += area * weight;
+      }
+    }
+    return pen;
+  };
+
+  let best: { cand: RimCand; score: number } | null = null;
+  for (const cand of candidates) {
+    const pen = computePenalty(cand.pt);
+    // Prefer zero-overlap, then on-ring over off-ring, then closest to preferred North angle
+    const score =
+      pen * 100 +
+      (cand.onRing ? 0 : 12) +
+      cand.angDist * 2.5 +
+      Math.hypot(cand.pt.x - clampedDefault.x, cand.pt.y - clampedDefault.y) * 0.005;
+    if (!best || score < best.score - 1e-4) {
+      best = { cand, score };
+    }
+  }
+
+  const chosen = best?.cand ?? {
+    pt: clampedDefault,
+    onRing: false,
+    angDist: 0,
+    clamped: !isInsideViewport(rawDefault),
+  };
+  const rect = makeCenteredScreenRect(
+    chosen.pt.x,
+    chosen.pt.y,
+    pillWidth,
+    pillHeight,
+    { kind: "aura_label", ...meta }
+  );
+  return {
+    x: chosen.pt.x,
+    y: chosen.pt.y,
+    rect,
+    clampedToViewport: chosen.clamped || !isInsideViewport(rawDefault),
+    nudged: Math.hypot(chosen.pt.x - rawDefault.x, chosen.pt.y - rawDefault.y) > 1,
+  };
+}
+
+export interface FloatingOverlayPillPlacementInput {
+  anchor: Point2D;
+  pillWidth: number;
+  pillHeight: number;
+  viewportWidth: number;
+  viewportHeight: number;
+  occupiedRects: readonly ScreenRect[];
+  insetPx?: number;
+  gapPx?: number;
+  preferredNudgeY?: "up" | "down";
+  meta?: { kind?: ScreenRectKind; id?: string; text?: string };
+}
+
+/**
+ * Deterministic viewport-clamped pill de-collision solver for Infiltrator guide labels,
+ * `+6" INFIL LINE: FLUSH` pills, deploy status pills, and `🛡 Clamped` badges.
+ */
+export function placeViewportClampedFloatingPill(
+  input: FloatingOverlayPillPlacementInput
+): ViewportPillPlacementResult {
+  const {
+    anchor,
+    pillWidth,
+    pillHeight,
+    viewportWidth,
+    viewportHeight,
+    occupiedRects,
+    meta,
+  } = input;
+  const insetPx = Math.max(0, input.insetPx ?? 8);
+  const gapPx = input.gapPx ?? 4;
+  const dirY = input.preferredNudgeY === "down" ? 1 : -1;
+
+  const clampedAnchor = clampScreenPillCenterToViewport(
+    anchor.x,
+    anchor.y,
+    pillWidth,
+    pillHeight,
+    viewportWidth,
+    viewportHeight,
+    insetPx
+  );
+  const wasClamped =
+    Math.hypot(clampedAnchor.x - anchor.x, clampedAnchor.y - anchor.y) > 0.5;
+
+  const stepY = Math.ceil(pillHeight + gapPx + 2);
+  const stepX = Math.ceil(pillWidth * 0.55 + gapPx + 6);
+
+  const rawOffsets: ReadonlyArray<[number, number]> = [
+    [0, 0],
+    [0, dirY * stepY],
+    [0, -dirY * stepY],
+    [stepX, 0],
+    [-stepX, 0],
+    [stepX, dirY * stepY],
+    [-stepX, dirY * stepY],
+    [stepX, -dirY * stepY],
+    [-stepX, -dirY * stepY],
+    [0, dirY * stepY * 2],
+    [0, -dirY * stepY * 2],
+    [stepX * 1.8, 0],
+    [-stepX * 1.8, 0],
+    [0, dirY * stepY * 3],
+    [0, -dirY * stepY * 3],
+  ];
+
+  const computePenalty = (pt: Point2D): number => {
+    const rect = makeCenteredScreenRect(pt.x, pt.y, pillWidth, pillHeight, meta);
+    let pen = 0;
+    for (const r of occupiedRects) {
+      const area = screenRectOverlapArea(rect, r, gapPx);
+      if (area > 0) {
+        pen += r.kind === "unit" || r.kind === "dz_pill" ? area * 4 : area * 2;
+      }
+    }
+    return pen;
+  };
+
+  let bestPt = clampedAnchor;
+  let bestPenalty = Number.POSITIVE_INFINITY;
+  let bestDist = Number.POSITIVE_INFINITY;
+
+  for (const [dx, dy] of rawOffsets) {
+    const cand = clampScreenPillCenterToViewport(
+      clampedAnchor.x + dx,
+      clampedAnchor.y + dy,
+      pillWidth,
+      pillHeight,
+      viewportWidth,
+      viewportHeight,
+      insetPx
+    );
+    const pen = computePenalty(cand);
+    const dist = Math.hypot(cand.x - anchor.x, cand.y - anchor.y);
+    if (pen <= 0) {
+      bestPt = cand;
+      bestPenalty = 0;
+      break;
+    }
+    if (
+      pen < bestPenalty - 1e-3 ||
+      (Math.abs(pen - bestPenalty) <= 1e-3 && dist < bestDist)
+    ) {
+      bestPenalty = pen;
+      bestDist = dist;
+      bestPt = cand;
+    }
+  }
+
+  return {
+    x: bestPt.x,
+    y: bestPt.y,
+    rect: makeCenteredScreenRect(bestPt.x, bestPt.y, pillWidth, pillHeight, meta),
+    clampedToViewport: wasClamped,
+    nudged: Math.hypot(bestPt.x - anchor.x, bestPt.y - anchor.y) > 0.5,
   };
 }

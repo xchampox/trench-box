@@ -33,6 +33,8 @@ import type {
   RulesetCatalog,
   RulesetConstants,
   ScenarioBoardMarker,
+  ScenarioCanvasExclusionDisc,
+  ScenarioCanvasLegalZoneSpec,
   Side,
   UnitProfile,
 } from "../../../engine/types";
@@ -347,12 +349,35 @@ function isPointInDz(pt: Point2D, dzPoints: Point2D[]): boolean {
   return pointInPolygon(pt, dzPoints) || distanceToPolygonEdges(pt, dzPoints) <= 1e-4;
 }
 
+export type SupplyCacheViolationKind =
+  | "edge"
+  | "cache_gap"
+  | "attacker_dz"
+  | "defender_dz_cap"
+  | "impassable";
+
+export type SupplyCachePlacementEvaluation =
+  | {
+      ok: true;
+      z: number;
+      violationKind: null;
+      effectiveImpassableGap: number;
+    }
+  | {
+      ok: false;
+      reason: string;
+      violationKind: SupplyCacheViolationKind;
+      blockingCacheNumber?: number;
+      blockingLabel?: string;
+      effectiveImpassableGap: number;
+    };
+
 function validateSupplyCacheCenterAtImpassableGap(
   state: MatchState,
   ruleset: RulesetConstants,
   pt: Point2D,
   impassableGapInches: number
-): { ok: true; z: number } | { ok: false; reason: string } {
+): SupplyCachePlacementEvaluation {
   const sr = readSupplyRaidData(state) ?? determineSupplyRaidRoles(state, ruleset);
   const existingCaches = readSupplyRaidData(state)?.caches ?? [];
   const W = state.board.width;
@@ -370,6 +395,8 @@ function validateSupplyCacheCenterAtImpassableGap(
     return {
       ok: false,
       reason: 'Supply Cache must be placed >6.0" from all battlefield edges.',
+      violationKind: "edge",
+      effectiveImpassableGap: impassableGapInches,
     };
   }
 
@@ -380,6 +407,10 @@ function validateSupplyCacheCenterAtImpassableGap(
       return {
         ok: false,
         reason: `Supply Cache must be >6.0" from ${other.label} (${d.toFixed(1)}").`,
+        violationKind: "cache_gap",
+        blockingCacheNumber: other.number,
+        blockingLabel: other.label,
+        effectiveImpassableGap: impassableGapInches,
       };
     }
   }
@@ -394,6 +425,8 @@ function validateSupplyCacheCenterAtImpassableGap(
         ok: false,
         reason:
           'Supply Cache cannot be placed inside or within 12.0" of the Attacker\'s Deployment Zone.',
+        violationKind: "attacker_dz",
+        effectiveImpassableGap: impassableGapInches,
       };
     }
     const distToAtkDz = distanceToPolygonEdges(
@@ -404,6 +437,8 @@ function validateSupplyCacheCenterAtImpassableGap(
       return {
         ok: false,
         reason: `Supply Cache cannot be placed within 12.0" of Attacker's DZ (${distToAtkDz.toFixed(1)}").`,
+        violationKind: "attacker_dz",
+        effectiveImpassableGap: impassableGapInches,
       };
     }
   }
@@ -423,6 +458,8 @@ function validateSupplyCacheCenterAtImpassableGap(
           ok: false,
           reason:
             "At most 1 Supply Cache Marker may be placed inside the Defender's Deployment Zone.",
+          violationKind: "defender_dz_cap",
+          effectiveImpassableGap: impassableGapInches,
         };
       }
     }
@@ -452,6 +489,9 @@ function validateSupplyCacheCenterAtImpassableGap(
       return {
         ok: false,
         reason: `Supply Cache cannot be placed inside impassable terrain (${piece.label}).`,
+        violationKind: "impassable",
+        blockingLabel: piece.label,
+        effectiveImpassableGap: impassableGapInches,
       };
     }
     const edgeGap = distanceToPolygonEdges({ x: cx, y: cy }, piece.points);
@@ -459,11 +499,14 @@ function validateSupplyCacheCenterAtImpassableGap(
       return {
         ok: false,
         reason: `Supply Cache must be >${impassableGapInches.toFixed(1)}" from impassable terrain (${piece.label}, ${edgeGap.toFixed(2)}").`,
+        violationKind: "impassable",
+        blockingLabel: piece.label,
+        effectiveImpassableGap: impassableGapInches,
       };
     }
   }
 
-  return { ok: true, z };
+  return { ok: true, z, violationKind: null, effectiveImpassableGap: impassableGapInches };
 }
 
 function hasAnySpotAtImpassableGap(
@@ -498,13 +541,18 @@ export function resolveEffectiveSupplyCacheImpassableGap(
   ];
 }
 
-export function validateSupplyCachePlacement(
+/**
+ * Shared zero-drift evaluator for Supply Cache placement (used identically by strict
+ * `PLACE_SCENARIO_MARKER` packet validation, cached Marching-Squares legal-zone masking,
+ * and non-referee interactive cursor collision clamping).
+ */
+export function evaluateScenarioMarkerPlacement(
   state: MatchState,
   ruleset: RulesetConstants,
   _side: Side,
   point: Point2D,
   opts?: { strictImpassableGap?: number }
-): { ok: true; z: number } | { ok: false; reason: string } {
+): SupplyCachePlacementEvaluation {
   const strictGap =
     opts?.strictImpassableGap ??
     resolveEffectiveSupplyCacheImpassableGap(state, ruleset);
@@ -514,6 +562,540 @@ export function validateSupplyCachePlacement(
     point,
     strictGap
   );
+}
+
+export function validateSupplyCachePlacement(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  side: Side,
+  point: Point2D,
+  opts?: { strictImpassableGap?: number }
+): { ok: true; z: number } | { ok: false; reason: string } {
+  const ev = evaluateScenarioMarkerPlacement(state, ruleset, side, point, opts);
+  return ev.ok ? { ok: true, z: ev.z } : { ok: false, reason: ev.reason };
+}
+
+/* ============================================================================
+ * M7E.2 — Cached Supply Cache Legal-Placement Zone, Marching Squares & Clamper
+ * ========================================================================== */
+
+export interface CachedSupplyCacheLegalZone {
+  cacheKey: string;
+  effectiveImpassableGap: number;
+  legalZone: ScenarioCanvasLegalZoneSpec;
+  exclusionDiscs: ScenarioCanvasExclusionDisc[];
+  /** Strictly valid bisected perimeter points (`evaluateScenarioMarkerPlacement === ok`). */
+  boundaryPoints: Point2D[];
+  hasAnyLegalSpot: boolean;
+}
+
+const supplyCacheZoneCache = new Map<string, CachedSupplyCacheLegalZone>();
+let supplyCacheZoneBuildCount = 0;
+
+export function getSupplyCacheZoneCacheBuildCount(): number {
+  return supplyCacheZoneBuildCount;
+}
+
+export function clearSupplyCacheZoneCache(): void {
+  supplyCacheZoneCache.clear();
+  supplyCacheZoneBuildCount = 0;
+}
+
+function buildSupplyCacheTerrainSignature(state: MatchState): string {
+  const parts: string[] = [String(state.terrain.length)];
+  for (const t of state.terrain) {
+    const p0 = t.points[0];
+    const pLast = t.points[t.points.length - 1];
+    parts.push(
+      `${t.id}:${t.points.length}:${t.floorZ}:${t.blockingZ}:${p0 ? `${p0.x},${p0.y}` : ""}:${pLast ? `${pLast.x},${pLast.y}` : ""}`
+    );
+  }
+  return parts.join("|");
+}
+
+function buildSupplyCacheZoneKey(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  side: Side
+): string {
+  const sr = readSupplyRaidData(state) ?? determineSupplyRaidRoles(state, ruleset);
+  const caches = readSupplyRaidData(state)?.caches ?? [];
+  const dzSig = state.deploymentZones
+    .map(
+      (d) =>
+        `${d.side}:${d.points.map((p) => `${p.x},${p.y}`).join(";")}`
+    )
+    .join("/");
+  const cacheSig = caches
+    .map((c) => `${c.number}:${c.x},${c.y}:${c.intact ? 1 : 0}`)
+    .join(";");
+  return `${state.board.width}x${state.board.height}|${side}|${sr.attackerSide}|${sr.defenderSide}|${dzSig}|${caches.length}|${cacheSig}|${buildSupplyCacheTerrainSignature(state)}`;
+}
+
+// Marching Squares edge lookup table for 4-bit corner masks:
+// bit 0 = SW (0,0), bit 1 = SE (1,0), bit 2 = NE (1,1), bit 3 = NW (0,1)
+// Edge IDs: 0 = South (SW-SE), 1 = East (SE-NE), 2 = North (NE-NW), 3 = West (NW-SW)
+const MS_EDGE_TABLE: ReadonlyArray<ReadonlyArray<[number, number]>> = [
+  [], // 0
+  [[3, 0]], // 1
+  [[0, 1]], // 2
+  [[3, 1]], // 3
+  [[1, 2]], // 4
+  [
+    [3, 2],
+    [0, 1],
+  ], // 5
+  [[0, 2]], // 6
+  [[3, 2]], // 7
+  [[2, 3]], // 8
+  [[0, 2]], // 9
+  [
+    [0, 3],
+    [1, 2],
+  ], // 10
+  [[1, 2]], // 11
+  [[1, 3]], // 12
+  [[0, 1]], // 13
+  [[3, 0]], // 14
+  [], // 15
+];
+
+export function getCachedSupplyCacheLegalZone(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  side: Side
+): CachedSupplyCacheLegalZone {
+  const key = buildSupplyCacheZoneKey(state, ruleset, side);
+  const hit = supplyCacheZoneCache.get(key);
+  if (hit) return hit;
+
+  supplyCacheZoneBuildCount += 1;
+  const W = state.board.width;
+  const H = state.board.height;
+  const sr = readSupplyRaidData(state) ?? determineSupplyRaidRoles(state, ruleset);
+  const existingCaches = readSupplyRaidData(state)?.caches ?? [];
+  const strictGap = resolveEffectiveSupplyCacheImpassableGap(state, ruleset);
+
+  const step = 0.5;
+  const cols = Math.max(1, Math.round(W / step));
+  const rows = Math.max(1, Math.round(H / step));
+  const stride = cols + 1;
+  const validNodes = new Uint8Array((cols + 1) * (rows + 1));
+
+  const isPtValid = (pt: Point2D): boolean =>
+    validateSupplyCacheCenterAtImpassableGap(state, ruleset, pt, strictGap).ok;
+
+  const minIx = Math.max(0, Math.floor(SUPPLY_RAID_MIN_EDGE_DIST_INCHES / step));
+  const maxIx = Math.min(
+    cols,
+    Math.ceil((W - SUPPLY_RAID_MIN_EDGE_DIST_INCHES) / step)
+  );
+  const minIy = Math.max(0, Math.floor(SUPPLY_RAID_MIN_EDGE_DIST_INCHES / step));
+  const maxIy = Math.min(
+    rows,
+    Math.ceil((H - SUPPLY_RAID_MIN_EDGE_DIST_INCHES) / step)
+  );
+
+  for (let iy = minIy; iy <= maxIy; iy++) {
+    const y = roundCoord(iy * step);
+    if (
+      y <= SUPPLY_RAID_MIN_EDGE_DIST_INCHES + 1e-6 ||
+      y >= H - SUPPLY_RAID_MIN_EDGE_DIST_INCHES - 1e-6
+    ) {
+      continue;
+    }
+    for (let ix = minIx; ix <= maxIx; ix++) {
+      const x = roundCoord(ix * step);
+      if (
+        x <= SUPPLY_RAID_MIN_EDGE_DIST_INCHES + 1e-6 ||
+        x >= W - SUPPLY_RAID_MIN_EDGE_DIST_INCHES - 1e-6
+      ) {
+        continue;
+      }
+      if (isPtValid({ x, y })) {
+        validNodes[iy * stride + ix] = 1;
+      }
+    }
+  }
+
+  // 1. Merged horizontal scanline fill rectangles (fast 60fps rendering)
+  const fillRects: ScenarioCanvasLegalZoneSpec["fillRects"] = [];
+  for (let iy = minIy; iy < maxIy; iy++) {
+    const cy = roundCoord((iy + 0.5) * step);
+    let runStartIx = -1;
+    for (let ix = minIx; ix <= maxIx; ix++) {
+      let cellValid = false;
+      if (ix < maxIx) {
+        const sw = validNodes[iy * stride + ix];
+        const se = validNodes[iy * stride + ix + 1];
+        const ne = validNodes[(iy + 1) * stride + ix + 1];
+        const nw = validNodes[(iy + 1) * stride + ix];
+        const cornerSum = sw + se + ne + nw;
+        if (cornerSum === 4) {
+          cellValid = true;
+        } else if (cornerSum > 0) {
+          cellValid = isPtValid({ x: roundCoord((ix + 0.5) * step), y: cy });
+        }
+      }
+      if (cellValid && runStartIx < 0) {
+        runStartIx = ix;
+      } else if (!cellValid && runStartIx >= 0) {
+        fillRects.push({
+          x: roundCoord(runStartIx * step),
+          y: roundCoord(iy * step),
+          w: roundCoord((ix - runStartIx) * step),
+          h: step,
+        });
+        runStartIx = -1;
+      }
+    }
+  }
+
+  // 2. Marching-Squares perimeter contour segments + bisected strictly valid boundary points
+  const contourSegments: Array<{ p1: Point2D; p2: Point2D }> = [];
+  const boundaryPoints: Point2D[] = [];
+  const boundaryKeySet = new Set<string>();
+
+  const pushValidBoundaryPt = (pt: Point2D): void => {
+    const rx = roundCoord(pt.x);
+    const ry = roundCoord(pt.y);
+    const k = `${Math.round(rx * 20)},${Math.round(ry * 20)}`;
+    if (boundaryKeySet.has(k)) return;
+    boundaryKeySet.add(k);
+    boundaryPoints.push({ x: rx, y: ry });
+  };
+
+  const bisectEdge = (okPt: Point2D, badPt: Point2D): Point2D => {
+    let loX = okPt.x;
+    let loY = okPt.y;
+    let hiX = badPt.x;
+    let hiY = badPt.y;
+    for (let iter = 0; iter < 5; iter++) {
+      const mx = roundCoord((loX + hiX) * 0.5);
+      const my = roundCoord((loY + hiY) * 0.5);
+      if (isPtValid({ x: mx, y: my })) {
+        loX = mx;
+        loY = my;
+      } else {
+        hiX = mx;
+        hiY = my;
+      }
+    }
+    return { x: roundCoord(loX), y: roundCoord(loY) };
+  };
+
+  // Bisect horizontal & vertical transition edges once
+  const hEdgeCache = new Map<number, Point2D>();
+  const vEdgeCache = new Map<number, Point2D>();
+
+  const getHEdgePt = (ix: number, iy: number): Point2D => {
+    const keyNum = iy * stride + ix;
+    const cached = hEdgeCache.get(keyNum);
+    if (cached) return cached;
+    const vA = validNodes[iy * stride + ix] === 1;
+    const pA = { x: roundCoord(ix * step), y: roundCoord(iy * step) };
+    const pB = { x: roundCoord((ix + 1) * step), y: roundCoord(iy * step) };
+    const bPt = vA ? bisectEdge(pA, pB) : bisectEdge(pB, pA);
+    hEdgeCache.set(keyNum, bPt);
+    pushValidBoundaryPt(bPt);
+    return bPt;
+  };
+
+  const getVEdgePt = (ix: number, iy: number): Point2D => {
+    const keyNum = iy * stride + ix;
+    const cached = vEdgeCache.get(keyNum);
+    if (cached) return cached;
+    const vA = validNodes[iy * stride + ix] === 1;
+    const pA = { x: roundCoord(ix * step), y: roundCoord(iy * step) };
+    const pB = { x: roundCoord(ix * step), y: roundCoord((iy + 1) * step) };
+    const bPt = vA ? bisectEdge(pA, pB) : bisectEdge(pB, pA);
+    vEdgeCache.set(keyNum, bPt);
+    pushValidBoundaryPt(bPt);
+    return bPt;
+  };
+
+  for (let iy = Math.max(0, minIy - 1); iy < Math.min(rows, maxIy + 1); iy++) {
+    for (let ix = Math.max(0, minIx - 1); ix < Math.min(cols, maxIx + 1); ix++) {
+      const sw = validNodes[iy * stride + ix];
+      const se = validNodes[iy * stride + ix + 1];
+      const ne = validNodes[(iy + 1) * stride + ix + 1];
+      const nw = validNodes[(iy + 1) * stride + ix];
+      const mask = sw | (se << 1) | (ne << 2) | (nw << 3);
+      const pairs = MS_EDGE_TABLE[mask];
+      if (!pairs || pairs.length === 0) continue;
+
+      const edgePt = (e: number): Point2D => {
+        if (e === 0) return getHEdgePt(ix, iy);
+        if (e === 1) return getVEdgePt(ix + 1, iy);
+        if (e === 2) return getHEdgePt(ix, iy + 1);
+        return getVEdgePt(ix, iy);
+      };
+
+      for (const [eA, eB] of pairs) {
+        contourSegments.push({ p1: edgePt(eA), p2: edgePt(eB) });
+      }
+    }
+  }
+
+  // Supplement with crisp verified points around each placed Cache's 6.02" rim
+  for (const c of existingCaches) {
+    const r = SUPPLY_RAID_MIN_CACHE_GAP_INCHES + 0.025;
+    for (let k = 0; k < 36; k++) {
+      const ang = (k / 36) * Math.PI * 2;
+      const cand = {
+        x: roundCoord(c.x + Math.cos(ang) * r),
+        y: roundCoord(c.y + Math.sin(ang) * r),
+      };
+      if (isPtValid(cand)) {
+        pushValidBoundaryPt(cand);
+      }
+    }
+  }
+
+  // Fallback: if all nodes inside a very tiny legal pocket had 0 transition edges, capture valid nodes directly
+  if (boundaryPoints.length === 0) {
+    for (let iy = minIy; iy <= maxIy; iy++) {
+      for (let ix = minIx; ix <= maxIx; ix++) {
+        if (validNodes[iy * stride + ix] === 1) {
+          pushValidBoundaryPt({ x: roundCoord(ix * step), y: roundCoord(iy * step) });
+        }
+      }
+    }
+  }
+
+  // 3. 6.0" Exclusion Rings around already-placed Supply Caches
+  const exclusionDiscs: ScenarioCanvasExclusionDisc[] = existingCaches.map(
+    (c) => ({
+      id: `cache_excl_${c.id}`,
+      center: { x: c.x, y: c.y },
+      radiusInches: SUPPLY_RAID_MIN_CACHE_GAP_INCHES,
+      label: `CACHE ${c.number} >6.0"`,
+      sourceCode: `CACHE ${c.number}`,
+      auraInches: SUPPLY_RAID_MIN_CACHE_GAP_INCHES,
+      tone: "marker_buffer",
+    })
+  );
+
+  const result: CachedSupplyCacheLegalZone = {
+    cacheKey: key,
+    effectiveImpassableGap: strictGap,
+    legalZone: {
+      fillRects,
+      contourSegments,
+      tone: side === sr.defenderSide ? "emerald" : "amber",
+    },
+    exclusionDiscs,
+    boundaryPoints,
+    hasAnyLegalSpot: boundaryPoints.length > 0 || fillRects.length > 0,
+  };
+
+  // Bounded LRU cache (max 4 entries)
+  if (supplyCacheZoneCache.size >= 4) {
+    const oldestKey = supplyCacheZoneCache.keys().next().value;
+    if (oldestKey !== undefined) supplyCacheZoneCache.delete(oldestKey);
+  }
+  supplyCacheZoneCache.set(key, result);
+  return result;
+}
+
+export interface SupplyCacheCursorClampResult {
+  point: Point2D;
+  z: number;
+  valid: boolean;
+  reason: string | null;
+  clamped: boolean;
+  clampedFromWorld: Point2D | null;
+  clampReasonPill: string | null;
+  statusPillText: string | null;
+}
+
+function formatSupplyCacheClampPill(
+  ev: Extract<SupplyCachePlacementEvaluation, { ok: false }>
+): string {
+  switch (ev.violationKind) {
+    case "cache_gap":
+      return `🛡 Clamped: >6.0" from CACHE ${ev.blockingCacheNumber ?? "?"}`;
+    case "attacker_dz":
+      return '🛡 Clamped: >12.0" Attacker DZ';
+    case "defender_dz_cap":
+      return "🛡 Clamped: Defender DZ (1/1)";
+    case "edge":
+      return '🛡 Clamped: >6.0" Edge';
+    case "impassable":
+      return `🛡 Clamped: >${ev.effectiveImpassableGap.toFixed(1)}" Impassable`;
+  }
+}
+
+/**
+ * Non-referee interactive cursor collision clamping for Supply Cache placement:
+ * - Returns raw cursor untouched (`✓ Legal Cache Spot`) if already strictly valid.
+ * - Whenever raw cursor lies outside the legal zone (board margin, 12" Attacker DZ,
+ *   locked Defender DZ 1/1, 1" Impassable buffer, or 6.0" placed Cache ring — including
+ *   compound multi-exclusion corners), projects onto the nearest strictly valid boundary
+ *   point passing `evaluateScenarioMarkerPlacement`.
+ * - Falls back to an unplaced invalid cursor ONLY if zero legal placement area exists.
+ */
+export function clampSupplyCacheCursor(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  side: Side,
+  cursorWorld: Point2D,
+  opts?: { refereeOverride?: boolean }
+): SupplyCacheCursorClampResult {
+  const rawPt: Point2D = {
+    x: roundCoord(cursorWorld.x),
+    y: roundCoord(cursorWorld.y),
+  };
+  const zone = getCachedSupplyCacheLegalZone(state, ruleset, side);
+  const rawEval = validateSupplyCacheCenterAtImpassableGap(
+    state,
+    ruleset,
+    rawPt,
+    zone.effectiveImpassableGap
+  );
+
+  if (opts?.refereeOverride) {
+    return {
+      point: rawPt,
+      z: rawEval.ok ? rawEval.z : 0,
+      valid: rawEval.ok,
+      reason: rawEval.ok ? null : rawEval.reason,
+      clamped: false,
+      clampedFromWorld: null,
+      clampReasonPill: null,
+      statusPillText: rawEval.ok ? "✓ Legal Cache Spot" : null,
+    };
+  }
+
+  if (rawEval.ok) {
+    return {
+      point: rawPt,
+      z: rawEval.z,
+      valid: true,
+      reason: null,
+      clamped: false,
+      clampedFromWorld: null,
+      clampReasonPill: null,
+      statusPillText: "✓ Legal Cache Spot",
+    };
+  }
+
+  // Build fast analytical boundary projections directly from `rawPt` so smooth borders slide without grid stair-stepping
+  const sr = readSupplyRaidData(state) ?? determineSupplyRaidRoles(state, ruleset);
+  const existingCaches = readSupplyRaidData(state)?.caches ?? [];
+  const W = state.board.width;
+  const H = state.board.height;
+  const edgeMin = SUPPLY_RAID_MIN_EDGE_DIST_INCHES + 0.02;
+
+  const analyticalCandidates: Point2D[] = [];
+  // 1. Edge clamp
+  analyticalCandidates.push({
+    x: roundCoord(Math.max(edgeMin, Math.min(W - edgeMin, rawPt.x))),
+    y: roundCoord(Math.max(edgeMin, Math.min(H - edgeMin, rawPt.y))),
+  });
+  // 2. Attacker DZ + 12.02" border projection
+  const atkDz = state.deploymentZones.find((d) => d.side === sr.attackerSide);
+  if (atkDz && atkDz.points.length >= 3) {
+    const atkMinY = Math.min(...atkDz.points.map((p) => p.y));
+    const atkMaxY = Math.max(...atkDz.points.map((p) => p.y));
+    const projY =
+      sr.attackerSide === "south"
+        ? atkMaxY + SUPPLY_RAID_MIN_ATTACKER_DZ_DIST_INCHES + 0.02
+        : atkMinY - SUPPLY_RAID_MIN_ATTACKER_DZ_DIST_INCHES - 0.02;
+    analyticalCandidates.push({
+      x: roundCoord(Math.max(edgeMin, Math.min(W - edgeMin, rawPt.x))),
+      y: roundCoord(Math.max(edgeMin, Math.min(H - edgeMin, projY))),
+    });
+  }
+  // 3. Defender DZ locked edge projection
+  const defDz = state.deploymentZones.find((d) => d.side === sr.defenderSide);
+  if (defDz && defDz.points.length >= 3) {
+    const defMinY = Math.min(...defDz.points.map((p) => p.y));
+    const defMaxY = Math.max(...defDz.points.map((p) => p.y));
+    const projY =
+      sr.defenderSide === "south" ? defMaxY + 0.02 : defMinY - 0.02;
+    analyticalCandidates.push({
+      x: roundCoord(Math.max(edgeMin, Math.min(W - edgeMin, rawPt.x))),
+      y: roundCoord(Math.max(edgeMin, Math.min(H - edgeMin, projY))),
+    });
+  }
+  // 4. Radial projection onto violated Cache's 6.02" rim
+  for (const c of existingCaches) {
+    const dx = rawPt.x - c.x;
+    const dy = rawPt.y - c.y;
+    const d = Math.hypot(dx, dy);
+    if (d <= SUPPLY_RAID_MIN_CACHE_GAP_INCHES + 0.1) {
+      const ux = d > 1e-5 ? dx / d : 1;
+      const uy = d > 1e-5 ? dy / d : 0;
+      const r = SUPPLY_RAID_MIN_CACHE_GAP_INCHES + 0.02;
+      analyticalCandidates.push({
+        x: roundCoord(c.x + ux * r),
+        y: roundCoord(c.y + uy * r),
+      });
+    }
+  }
+
+  let bestPt: Point2D | null = null;
+  let bestZ = 0;
+  let bestDist = Number.POSITIVE_INFINITY;
+
+  for (const cand of analyticalCandidates) {
+    const dist = distance2D(cand, rawPt);
+    if (dist >= bestDist - 1e-4) continue;
+    const ev = validateSupplyCacheCenterAtImpassableGap(
+      state,
+      ruleset,
+      cand,
+      zone.effectiveImpassableGap
+    );
+    if (ev.ok) {
+      bestPt = cand;
+      bestZ = ev.z;
+      bestDist = dist;
+    }
+  }
+
+  // Compare against pre-refined strictly valid Marching-Squares boundary points (handles compound ruin + cache corners!)
+  for (const bPt of zone.boundaryPoints) {
+    const dist = distance2D(bPt, rawPt);
+    if (dist >= bestDist - 1e-4) continue;
+    bestDist = dist;
+    bestPt = bPt;
+  }
+
+  if (bestPt) {
+    const finalCheck = validateSupplyCacheCenterAtImpassableGap(
+      state,
+      ruleset,
+      bestPt,
+      zone.effectiveImpassableGap
+    );
+    if (finalCheck.ok) {
+      bestZ = finalCheck.z;
+      return {
+        point: bestPt,
+        z: bestZ,
+        valid: true,
+        reason: null,
+        clamped: true,
+        clampedFromWorld: rawPt,
+        clampReasonPill: formatSupplyCacheClampPill(rawEval),
+        statusPillText: "✓ Legal Cache Spot",
+      };
+    }
+  }
+
+  // Zero legal placement area exists anywhere on the board
+  return {
+    point: rawPt,
+    z: 0,
+    valid: false,
+    reason: rawEval.reason,
+    clamped: false,
+    clampedFromWorld: null,
+    clampReasonPill: null,
+    statusPillText: null,
+  };
 }
 
 export function findAutoSupplyCachePlacement(
@@ -1248,6 +1830,17 @@ export function createSupplyRaidScenario(): RegisteredScenarioDescriptor {
 
     findAutoPreDeployMarkerPlacement: (state, ruleset, side) =>
       findAutoSupplyCachePlacement(state, ruleset, side),
+
+    getPreDeployMarkerOverlayZone: (state, ruleset, side) => {
+      const cached = getCachedSupplyCacheLegalZone(state, ruleset, side);
+      return {
+        legalZone: cached.legalZone,
+        exclusionDiscs: cached.exclusionDiscs,
+      };
+    },
+
+    clampPreDeployMarkerCursor: (state, ruleset, side, cursorWorld, opts) =>
+      clampSupplyCacheCursor(state, ruleset, side, cursorWorld, opts),
 
     computeInitialDeploymentCaps: (draft, ruleset) => {
       const sr = ensureSupplyRaidData(draft, ruleset);

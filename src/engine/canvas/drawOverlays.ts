@@ -74,13 +74,17 @@ import {
   getFrameActiveUnitScreenRects,
   getFrameCalloutOccupiedRects,
   getFrameDzGuideLabelRects,
+  getFrameOverlayPillRects,
   getFrameRingLabelRects,
   getFrameUnitScreenRects,
   makeCenteredScreenRect,
   placeDeploymentZonePill,
   placeRayMidpointCallout,
   placeTerrainElevationPill,
+  placeViewportClampedAuraRimBadge,
+  placeViewportClampedFloatingPill,
   registerFrameDzGuideLabelRect,
+  registerFrameOverlayPillRect,
   registerFrameRingLabelRect,
   screenRectsOverlap,
   type ScreenRect,
@@ -2898,14 +2902,76 @@ export function drawCombatTargetingOverlay(
   }
 }
 
-export function drawScenarioOverlayUnderlay(rc: CanvasRenderContext, 
+export function drawScenarioOverlayUnderlay(
+  rc: CanvasRenderContext,
   ctx: CanvasRenderingContext2D,
-  overlay: ScenarioCanvasOverlaySpec
+  overlay: ScenarioCanvasOverlaySpec,
+  frameBadgeBoxes?: ScreenBadgeBox[]
 ): void {
   ctx.save();
 
-  // 1. Deployment +6" Infiltrator Guide Lines
+  // 0. Rules-Agnostic Legal Placement Zone (e.g. Pre-Deploy Supply Cache Available Area & Contour)
+  if (overlay.legalPlacementZone) {
+    const lz = overlay.legalPlacementZone;
+    const isAmber = lz.tone === "amber";
+    const fillStyle = isAmber
+      ? "rgba(245, 158, 11, 0.12)"
+      : "rgba(52, 211, 153, 0.12)";
+    const strokeStyle = isAmber
+      ? "rgba(251, 191, 36, 0.88)"
+      : "rgba(52, 211, 153, 0.88)";
+
+    ctx.save();
+    ctx.fillStyle = fillStyle;
+    for (const r of lz.fillRects) {
+      const pTopLeft = rc.worldToScreen(r.x, r.y + r.h);
+      const pBotRight = rc.worldToScreen(r.x + r.w, r.y);
+      const sx = Math.min(pTopLeft.x, pBotRight.x);
+      const sy = Math.min(pTopLeft.y, pBotRight.y);
+      const sw = Math.abs(pBotRight.x - pTopLeft.x);
+      const sh = Math.abs(pBotRight.y - pTopLeft.y);
+      if (sw > 0.25 && sh > 0.25) {
+        ctx.fillRect(sx, sy, sw + 0.5, sh + 0.5);
+      }
+    }
+
+    if (lz.contourSegments.length > 0) {
+      ctx.beginPath();
+      for (const seg of lz.contourSegments) {
+        const a = rc.worldToScreen(seg.p1.x, seg.p1.y);
+        const b = rc.worldToScreen(seg.p2.x, seg.p2.y);
+        ctx.moveTo(a.x, a.y);
+        ctx.lineTo(b.x, b.y);
+      }
+      ctx.lineCap = "round";
+      ctx.strokeStyle = "rgba(8, 12, 16, 0.52)";
+      ctx.lineWidth = 3.4;
+      ctx.stroke();
+
+      ctx.setLineDash([7, 4]);
+      ctx.strokeStyle = strokeStyle;
+      ctx.lineWidth = 1.9;
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+    ctx.restore();
+  }
+
+  // 1. Deployment +6" Infiltrator Guide Lines (viewport-clamped & de-collided)
   const activeUnitRects = getFrameActiveUnitScreenRects(rc);
+  const guideOccupied: ScreenRect[] = [
+    ...activeUnitRects,
+    ...getFrameOverlayPillRects(rc),
+    ...(frameBadgeBoxes ?? []).map((b) => ({
+      minX: b.minX,
+      maxX: b.maxX,
+      minY: b.minY,
+      maxY: b.maxY,
+      kind: "badge" as const,
+      text: b.text,
+    })),
+  ];
+
   for (const line of overlay.guideLines) {
     const a = rc.worldToScreen(line.p1.x, line.p1.y);
     const b = rc.worldToScreen(line.p2.x, line.p2.y);
@@ -2937,28 +3003,53 @@ export function drawScenarioOverlayUnderlay(rc: CanvasRenderContext,
       lineMinX <= lineMaxX ? Math.max(lineMinX, Math.min(lineMaxX, x)) : defaultMidX;
 
     let midX = clampGuideX(defaultMidX);
+    let bestGuideY = midY;
+    let foundClean = false;
     for (const dx of [0, -70, 70, -140, 140, -210, 210, -280, 280]) {
       const candX = clampGuideX(defaultMidX + dx);
       const candRect = makeCenteredScreenRect(candX, midY, pw, ph, {
         kind: "dz_guide",
         text: line.label,
       });
-      if (!activeUnitRects.some((u) => screenRectsOverlap(candRect, u, 4))) {
+      if (
+        candRect.minX >= 8 &&
+        candRect.maxX <= rc.cssWidth - 8 &&
+        candRect.minY >= 8 &&
+        candRect.maxY <= rc.cssHeight - 8 &&
+        !guideOccupied.some((u) => screenRectsOverlap(candRect, u, 4))
+      ) {
         midX = candX;
+        foundClean = true;
         break;
       }
     }
+    if (!foundClean) {
+      const placed = placeViewportClampedFloatingPill({
+        anchor: { x: midX, y: midY },
+        pillWidth: pw,
+        pillHeight: ph,
+        viewportWidth: rc.cssWidth,
+        viewportHeight: rc.cssHeight,
+        occupiedRects: guideOccupied,
+        insetPx: 8,
+        gapPx: 4,
+        preferredNudgeY: isSouth ? "up" : "down",
+        meta: { kind: "dz_guide", text: line.label },
+      });
+      midX = placed.x;
+      bestGuideY = placed.y;
+    }
 
-    registerFrameDzGuideLabelRect(
-      rc,
-      makeCenteredScreenRect(midX, midY, pw, ph, {
-        kind: "dz_guide",
-        text: line.label,
-      })
-    );
+    const guideRect = makeCenteredScreenRect(midX, bestGuideY, pw, ph, {
+      kind: "dz_guide",
+      text: line.label,
+    });
+    guideOccupied.push(guideRect);
+    registerFrameDzGuideLabelRect(rc, guideRect);
+    registerFrameOverlayPillRect(rc, guideRect);
 
-    roundRectPath(ctx, midX - pw * 0.5, midY - ph * 0.5, pw, ph, 4);
-    ctx.fillStyle = "rgba(12, 15, 19, 0.86)";
+    roundRectPath(ctx, midX - pw * 0.5, bestGuideY - ph * 0.5, pw, ph, 4);
+    ctx.fillStyle = "rgba(12, 15, 19, 0.88)";
     ctx.fill();
     ctx.strokeStyle = stroke;
     ctx.lineWidth = 1;
@@ -2966,32 +3057,137 @@ export function drawScenarioOverlayUnderlay(rc: CanvasRenderContext,
     ctx.fillStyle = isSouth ? "#7dd3fc" : "#fda4af";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.fillText(line.label, midX, midY);
+    ctx.fillText(line.label, midX, bestGuideY);
     ctx.restore();
   }
 
-  // 1b. Turn-Start Reinforcements Highlighted Outer DZ Edge Bands
+  // 1b. Turn-Start Reinforcements Segmented Outer DZ Edge Bands (Emerald Legal vs Dimmed/Hatched Red Blocked)
   if (overlay.reinforcementEdgeBands && overlay.reinforcementEdgeBands.length > 0) {
     ctx.save();
     for (const band of overlay.reinforcementEdgeBands) {
-      for (const seg of band.segments) {
-        const a = rc.worldToScreen(seg.p1.x, seg.p1.y);
-        const b = rc.worldToScreen(seg.p2.x, seg.p2.y);
-        ctx.beginPath();
-        ctx.moveTo(a.x, a.y);
-        ctx.lineTo(b.x, b.y);
-        ctx.strokeStyle = "rgba(52, 211, 153, 0.30)";
-        ctx.lineWidth = 10;
-        ctx.lineCap = "round";
-        ctx.stroke();
+      const hasSegmented =
+        (band.legalSegments && band.legalSegments.length > 0) ||
+        (band.blockedSegments && band.blockedSegments.length > 0);
+      if (hasSegmented) {
+        // Blocked intervals first: dimmed red underlay + dashed red rail + diagonal hatch ticks
+        for (const seg of band.blockedSegments ?? []) {
+          const a = rc.worldToScreen(seg.p1.x, seg.p1.y);
+          const b = rc.worldToScreen(seg.p2.x, seg.p2.y);
+          ctx.beginPath();
+          ctx.moveTo(a.x, a.y);
+          ctx.lineTo(b.x, b.y);
+          ctx.strokeStyle = "rgba(239, 68, 68, 0.22)";
+          ctx.lineWidth = 10;
+          ctx.lineCap = "butt";
+          ctx.stroke();
 
-        ctx.beginPath();
-        ctx.moveTo(a.x, a.y);
-        ctx.lineTo(b.x, b.y);
-        ctx.strokeStyle = "#34d399";
-        ctx.lineWidth = 3.2;
-        ctx.stroke();
+          ctx.beginPath();
+          ctx.moveTo(a.x, a.y);
+          ctx.lineTo(b.x, b.y);
+          ctx.setLineDash([5, 4]);
+          ctx.strokeStyle = "rgba(248, 113, 113, 0.78)";
+          ctx.lineWidth = 2.4;
+          ctx.stroke();
+          ctx.setLineDash([]);
+
+          // Short diagonal hatch ticks along the blocked segment
+          const sdx = b.x - a.x;
+          const sdy = b.y - a.y;
+          const segPx = Math.hypot(sdx, sdy);
+          if (segPx >= 10) {
+            const ux = sdx / segPx;
+            const uy = sdy / segPx;
+            const nx = -uy;
+            const ny = ux;
+            ctx.beginPath();
+            for (let d = 5; d < segPx - 3; d += 10) {
+              const mx = a.x + ux * d;
+              const my = a.y + uy * d;
+              ctx.moveTo(mx - nx * 4 - ux * 2.5, my - ny * 4 - uy * 2.5);
+              ctx.lineTo(mx + nx * 4 + ux * 2.5, my + ny * 4 + uy * 2.5);
+            }
+            ctx.strokeStyle = "rgba(248, 113, 113, 0.58)";
+            ctx.lineWidth = 1.2;
+            ctx.stroke();
+          }
+        }
+
+        // Legal intervals on top: bright emerald glow + crisp rail
+        for (const seg of band.legalSegments ?? []) {
+          const a = rc.worldToScreen(seg.p1.x, seg.p1.y);
+          const b = rc.worldToScreen(seg.p2.x, seg.p2.y);
+          ctx.beginPath();
+          ctx.moveTo(a.x, a.y);
+          ctx.lineTo(b.x, b.y);
+          ctx.strokeStyle = "rgba(52, 211, 153, 0.34)";
+          ctx.lineWidth = 11;
+          ctx.lineCap = "round";
+          ctx.stroke();
+
+          ctx.beginPath();
+          ctx.moveTo(a.x, a.y);
+          ctx.lineTo(b.x, b.y);
+          ctx.strokeStyle = "#34d399";
+          ctx.lineWidth = 3.4;
+          ctx.stroke();
+        }
+      } else {
+        for (const seg of band.segments) {
+          const a = rc.worldToScreen(seg.p1.x, seg.p1.y);
+          const b = rc.worldToScreen(seg.p2.x, seg.p2.y);
+          ctx.beginPath();
+          ctx.moveTo(a.x, a.y);
+          ctx.lineTo(b.x, b.y);
+          ctx.strokeStyle = "rgba(52, 211, 153, 0.30)";
+          ctx.lineWidth = 10;
+          ctx.lineCap = "round";
+          ctx.stroke();
+
+          ctx.beginPath();
+          ctx.moveTo(a.x, a.y);
+          ctx.lineTo(b.x, b.y);
+          ctx.strokeStyle = "#34d399";
+          ctx.lineWidth = 3.2;
+          ctx.stroke();
+        }
       }
+    }
+    ctx.restore();
+  }
+
+  // 1c. Rules-Agnostic Exclusion Discs (Anti-Infiltrator 16"/12", Reinforcement >8.0", Cache 6.0", Buffers)
+  if (overlay.exclusionDiscs && overlay.exclusionDiscs.length > 0) {
+    ctx.save();
+    for (const disc of overlay.exclusionDiscs) {
+      const sp = rc.worldToScreen(disc.center.x, disc.center.y);
+      const rPx = Math.max(8, disc.radiusInches * rc.pxPerInch);
+      let fill = "rgba(239, 68, 68, 0.055)";
+      let stroke = "rgba(248, 113, 113, 0.80)";
+      let dash: number[] = [7, 5];
+      if (disc.tone === "scenario_buffer") {
+        fill = "rgba(245, 158, 11, 0.045)";
+        stroke = "rgba(251, 191, 36, 0.68)";
+        dash = [5, 5];
+      } else if (disc.tone === "marker_buffer") {
+        fill = "rgba(248, 113, 113, 0.04)";
+        stroke = "rgba(251, 191, 36, 0.72)";
+        dash = [6, 4];
+      } else if (disc.tone === "enemy_proximity") {
+        fill = "rgba(239, 68, 68, 0.045)";
+        stroke = "rgba(248, 113, 113, 0.76)";
+        dash = [6, 4];
+      }
+
+      ctx.beginPath();
+      ctx.arc(sp.x, sp.y, rPx, 0, Math.PI * 2);
+      ctx.fillStyle = fill;
+      ctx.fill();
+
+      ctx.setLineDash(dash);
+      ctx.lineWidth = disc.tone === "anti_infiltrator" ? 1.85 : 1.5;
+      ctx.strokeStyle = stroke;
+      ctx.stroke();
+      ctx.setLineDash([]);
     }
     ctx.restore();
   }
@@ -3072,12 +3268,28 @@ export function drawScenarioOverlayUnderlay(rc: CanvasRenderContext,
   ctx.restore();
 }
 
-export function drawScenarioOverlayTop(rc: CanvasRenderContext, 
+export function drawScenarioOverlayTop(
+  rc: CanvasRenderContext,
   ctx: CanvasRenderingContext2D,
   overlay: ScenarioCanvasOverlaySpec,
-  resolvedObjectiveMedallions?: ReadonlyMap<string, Point2D>
+  resolvedObjectiveMedallions?: ReadonlyMap<string, Point2D>,
+  frameBadgeBoxes?: ScreenBadgeBox[]
 ): void {
   ctx.save();
+
+  const topOccupiedRects: ScreenRect[] = [
+    ...getFrameActiveUnitScreenRects(rc),
+    ...getFrameDzGuideLabelRects(rc),
+    ...getFrameOverlayPillRects(rc),
+    ...(frameBadgeBoxes ?? []).map((b) => ({
+      minX: b.minX,
+      maxX: b.maxX,
+      minY: b.minY,
+      maxY: b.maxY,
+      kind: "dz_pill" as const,
+      text: b.text,
+    })),
+  ];
 
   // 1. Unified Compact Objective Medallion (`⊕ OBJ 1` / `⊕ OBJ 1 • SOUTH 1:0`)
   for (const obj of overlay.objectives) {
@@ -3129,7 +3341,52 @@ export function drawScenarioOverlayTop(rc: CanvasRenderContext,
     ctx.fillText(badgeText, px, py + 0.5);
   }
 
-  // 2. Interactive Deployment Placement Ghost (Exact Base Hitbox + Live Cover/Dug-In + DZ Rim Feedback)
+  // 1b. Viewport-Clamped & De-Collided Exclusion Ring Rim Badges (`[LT] +16"`, `[CODE] >8.0"`, `CACHE 1 >6.0"`)
+  if (overlay.exclusionDiscs && overlay.exclusionDiscs.length > 0) {
+    ctx.save();
+    ctx.font = "700 10px 'Segoe UI', system-ui, sans-serif";
+    for (const disc of overlay.exclusionDiscs) {
+      const sp = rc.worldToScreen(disc.center.x, disc.center.y);
+      const rPx = Math.max(8, disc.radiusInches * rc.pxPerInch);
+      const tw = ctx.measureText(disc.label).width + 12;
+      const th = 16;
+      const placed = placeViewportClampedAuraRimBadge({
+        circleCenter: sp,
+        rxPx: rPx,
+        ryPx: rPx,
+        pillWidth: tw,
+        pillHeight: th,
+        viewportWidth: rc.cssWidth,
+        viewportHeight: rc.cssHeight,
+        occupiedRects: topOccupiedRects,
+        insetPx: 8,
+        gapPx: 4,
+        meta: { kind: "aura_label", id: disc.id, text: disc.label },
+      });
+      topOccupiedRects.push(placed.rect);
+      registerFrameOverlayPillRect(rc, placed.rect);
+
+      const isAmber =
+        disc.tone === "scenario_buffer" || disc.tone === "marker_buffer";
+      const border = isAmber
+        ? "rgba(251, 191, 36, 0.85)"
+        : "rgba(248, 113, 113, 0.88)";
+      const fg = isAmber ? "#fde68a" : "#fecaca";
+      roundRectPath(ctx, placed.x - tw * 0.5, placed.y - th * 0.5, tw, th, 8);
+      ctx.fillStyle = "rgba(13, 16, 20, 0.90)";
+      ctx.fill();
+      ctx.strokeStyle = border;
+      ctx.lineWidth = 1.1;
+      ctx.stroke();
+      ctx.fillStyle = fg;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(disc.label, placed.x, placed.y + 0.5);
+    }
+    ctx.restore();
+  }
+
+  // 2. Interactive Deployment Placement Ghost (Exact Base Hitbox + Live Cover/Dug-In + DZ Rim Feedback + Clamp Tether)
   const ghost = overlay.deployGhost;
   if (ghost) {
     const state = rc.store.getState();
@@ -3146,7 +3403,47 @@ export function drawScenarioOverlayTop(rc: CanvasRenderContext,
         : "rgba(251, 113, 133, 0.24)"
       : "rgba(239, 68, 68, 0.26)";
 
-    // 2a. DZ / +6" Infiltrator Rim-Contact Feedback Line & Clearance Pill
+    // Reserve ghost disc rect so nearby pills never paint across the ghost code
+    topOccupiedRects.push(
+      makeCenteredScreenRect(sp.x, sp.y, rxPx * 2 + 10, ryPx * 2 + 10, {
+        kind: "unit",
+        id: ghost.unitId ?? "deploy_ghost",
+        text: ghost.code,
+      })
+    );
+
+    // 2a-pre. Subtle Dashed Tether Line From Raw Cursor When Clamped by an Exclusion Aura / Rail
+    const hasClampTether = Boolean(
+      ghost.clampedFromWorld &&
+        distance2D(ghost.clampedFromWorld, ghost.center) >= 0.05
+    );
+    let rawCursorScreen: Point2D | null = null;
+    if (hasClampTether && ghost.clampedFromWorld) {
+      rawCursorScreen = rc.worldToScreen(
+        ghost.clampedFromWorld.x,
+        ghost.clampedFromWorld.y
+      );
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(rawCursorScreen.x, rawCursorScreen.y);
+      ctx.lineTo(sp.x, sp.y);
+      ctx.setLineDash([5, 4]);
+      ctx.strokeStyle = "rgba(251, 191, 36, 0.78)";
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      ctx.beginPath();
+      ctx.arc(rawCursorScreen.x, rawCursorScreen.y, 4, 0, Math.PI * 2);
+      ctx.fillStyle = "rgba(11, 14, 19, 0.85)";
+      ctx.fill();
+      ctx.strokeStyle = "#fbbf24";
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 2a. DZ / +6" Infiltrator Rim-Contact Feedback Line & De-Collided Clearance Pill
     if (ghost.dzRimContact && ghost.dzRimContact.gapInches <= 1.5) {
       const rim = ghost.dzRimContact;
       const bSc = rc.worldToScreen(rim.boundaryPoint.x, rim.boundaryPoint.y);
@@ -3160,7 +3457,6 @@ export function drawScenarioOverlayTop(rc: CanvasRenderContext,
       const segHalfPx = Math.max(24, Math.max(rxPx, ryPx) * 1.9);
 
       ctx.save();
-      // Glowing boundary segment directly in front of the candidate base rim
       ctx.beginPath();
       ctx.moveTo(bSc.x - segHalfPx, bSc.y);
       ctx.lineTo(bSc.x + segHalfPx, bSc.y);
@@ -3178,7 +3474,6 @@ export function drawScenarioOverlayTop(rc: CanvasRenderContext,
       ctx.lineWidth = 2.4;
       ctx.stroke();
 
-      // Short rim-to-line indicator tick
       const rimEdgeY = isSouth ? sp.y - ryPx : sp.y + ryPx;
       ctx.beginPath();
       ctx.moveTo(sp.x, rimEdgeY);
@@ -3194,10 +3489,28 @@ export function drawScenarioOverlayTop(rc: CanvasRenderContext,
         : isFlushOrTouch
         ? `${rim.bandLabel}: FLUSH (${rim.gapInches.toFixed(2)}")`
         : `${rim.bandLabel}: ${rim.gapInches.toFixed(2)}" IN`;
+      ctx.font = "700 11px 'Segoe UI', system-ui, sans-serif";
+      const rimW = ctx.measureText(rimText).width + 20;
+      const rimH = 22;
+      const placedRim = placeViewportClampedFloatingPill({
+        anchor: { x: bSc.x + segHalfPx + rimW * 0.5 + 6, y: bSc.y },
+        pillWidth: rimW,
+        pillHeight: rimH,
+        viewportWidth: rc.cssWidth,
+        viewportHeight: rc.cssHeight,
+        occupiedRects: topOccupiedRects,
+        insetPx: 8,
+        gapPx: 4,
+        preferredNudgeY: isSouth ? "down" : "up",
+        meta: { kind: "callout", text: rimText },
+      });
+      topOccupiedRects.push(placedRim.rect);
+      registerFrameOverlayPillRect(rc, placedRim.rect);
+
       drawPillLabel(
         ctx,
-        bSc.x + segHalfPx + 48,
-        bSc.y,
+        placedRim.x,
+        placedRim.y,
         rimText,
         "rgba(11, 14, 19, 0.94)",
         rimColor,
@@ -3329,7 +3642,7 @@ export function drawScenarioOverlayTop(rc: CanvasRenderContext,
     ctx.fillText(ghost.code, sp.x, sp.y + 0.5);
     ctx.restore();
 
-    // Top legality / deploy pill
+    // Top legality / deploy pill (viewport-clamped & de-collided against guide/flush/unit pills)
     const pillText = ghost.statusPillText
       ? ghost.statusPillText
       : ghost.valid
@@ -3353,8 +3666,29 @@ export function drawScenarioOverlayTop(rc: CanvasRenderContext,
     const tw = ctx.measureText(pillText).width;
     const pw = tw + 14;
     const ph = 19;
-    const py = sp.y - Math.max(rxPx, ryPx) - 16;
-    roundRectPath(ctx, sp.x - pw * 0.5, py - ph * 0.5, pw, ph, 4);
+    const placedStatus = placeViewportClampedFloatingPill({
+      anchor: { x: sp.x, y: sp.y - Math.max(rxPx, ryPx) - 16 },
+      pillWidth: pw,
+      pillHeight: ph,
+      viewportWidth: rc.cssWidth,
+      viewportHeight: rc.cssHeight,
+      occupiedRects: topOccupiedRects,
+      insetPx: 8,
+      gapPx: 4,
+      preferredNudgeY: "up",
+      meta: { kind: "callout", text: pillText },
+    });
+    topOccupiedRects.push(placedStatus.rect);
+    registerFrameOverlayPillRect(rc, placedStatus.rect);
+
+    roundRectPath(
+      ctx,
+      placedStatus.x - pw * 0.5,
+      placedStatus.y - ph * 0.5,
+      pw,
+      ph,
+      4
+    );
     ctx.fillStyle = "rgba(11, 14, 18, 0.92)";
     ctx.fill();
     ctx.strokeStyle = pillBorder;
@@ -3363,7 +3697,52 @@ export function drawScenarioOverlayTop(rc: CanvasRenderContext,
     ctx.fillStyle = pillFg;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.fillText(pillText, sp.x, py);
+    ctx.fillText(pillText, placedStatus.x, placedStatus.y);
+
+    // Compact clamping reason badge (`🛡 Clamped: [CODE] +16"` / `🛡 Safe Harbor (Own DZ)` / `🛡 Clamped >8.0" from [CODE]`)
+    if (ghost.clampReasonPill) {
+      ctx.font = "700 10.5px 'Segoe UI', system-ui, sans-serif";
+      const cw = ctx.measureText(ghost.clampReasonPill).width + 16;
+      const ch = 19;
+      const clampAnchor = rawCursorScreen
+        ? {
+            x: (rawCursorScreen.x + sp.x) * 0.5,
+            y: Math.min(rawCursorScreen.y, sp.y) - 14,
+          }
+        : { x: sp.x, y: placedStatus.y - ph - 6 };
+      const placedClamp = placeViewportClampedFloatingPill({
+        anchor: clampAnchor,
+        pillWidth: cw,
+        pillHeight: ch,
+        viewportWidth: rc.cssWidth,
+        viewportHeight: rc.cssHeight,
+        occupiedRects: topOccupiedRects,
+        insetPx: 8,
+        gapPx: 4,
+        preferredNudgeY: "up",
+        meta: { kind: "clamp_pill", text: ghost.clampReasonPill },
+      });
+      topOccupiedRects.push(placedClamp.rect);
+      registerFrameOverlayPillRect(rc, placedClamp.rect);
+
+      roundRectPath(
+        ctx,
+        placedClamp.x - cw * 0.5,
+        placedClamp.y - ch * 0.5,
+        cw,
+        ch,
+        5
+      );
+      ctx.fillStyle = "rgba(24, 18, 8, 0.94)";
+      ctx.fill();
+      ctx.strokeStyle = "#fbbf24";
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+      ctx.fillStyle = "#fef3c7";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(ghost.clampReasonPill, placedClamp.x, placedClamp.y + 0.5);
+    }
 
     // Bottom live Cover / Dug-In / Elevation status pill
     const statusParts: string[] = [];
@@ -3373,11 +3752,27 @@ export function drawScenarioOverlayTop(rc: CanvasRenderContext,
       statusParts.push(`Z ${formatSignedInches(ghost.z)}`);
     }
     if (statusParts.length > 0) {
+      const botText = statusParts.join(" • ");
+      ctx.font = "700 11px 'Segoe UI', system-ui, sans-serif";
+      const bw = ctx.measureText(botText).width + 20;
+      const placedBot = placeViewportClampedFloatingPill({
+        anchor: { x: sp.x, y: sp.y + Math.max(rxPx, ryPx) + 14 },
+        pillWidth: bw,
+        pillHeight: 22,
+        viewportWidth: rc.cssWidth,
+        viewportHeight: rc.cssHeight,
+        occupiedRects: topOccupiedRects,
+        insetPx: 8,
+        gapPx: 4,
+        preferredNudgeY: "down",
+        meta: { kind: "callout", text: botText },
+      });
+      topOccupiedRects.push(placedBot.rect);
       drawPillLabel(
         ctx,
-        sp.x,
-        sp.y + Math.max(rxPx, ryPx) + 14,
-        statusParts.join(" • "),
+        placedBot.x,
+        placedBot.y,
+        botText,
         "rgba(9, 28, 22, 0.93)",
         coverContactsCount > 0 || ghost.willBeDugIn ? "#34d399" : "#94a3b8",
         "#d1fae5"
@@ -3385,7 +3780,7 @@ export function drawScenarioOverlayTop(rc: CanvasRenderContext,
     }
   }
 
-  // 3. Interactive Pre-Deploy Scenario Marker Placement Ghost (e.g. Supply Caches)
+  // 3. Interactive Pre-Deploy Scenario Marker Placement Ghost (e.g. Supply Caches + Clamp Tether)
   const markerGhost = overlay.preDeployMarkerGhost;
   if (markerGhost) {
     const sp = rc.worldToScreen(markerGhost.center.x, markerGhost.center.y);
@@ -3396,6 +3791,33 @@ export function drawScenarioOverlayTop(rc: CanvasRenderContext,
       : "rgba(239, 68, 68, 0.28)";
 
     ctx.save();
+    let rawCursorScreen: Point2D | null = null;
+    if (
+      markerGhost.clampedFromWorld &&
+      distance2D(markerGhost.clampedFromWorld, markerGhost.center) >= 0.05
+    ) {
+      rawCursorScreen = rc.worldToScreen(
+        markerGhost.clampedFromWorld.x,
+        markerGhost.clampedFromWorld.y
+      );
+      ctx.beginPath();
+      ctx.moveTo(rawCursorScreen.x, rawCursorScreen.y);
+      ctx.lineTo(sp.x, sp.y);
+      ctx.setLineDash([5, 4]);
+      ctx.strokeStyle = "rgba(251, 191, 36, 0.82)";
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      ctx.beginPath();
+      ctx.arc(rawCursorScreen.x, rawCursorScreen.y, 4, 0, Math.PI * 2);
+      ctx.fillStyle = "rgba(11, 14, 19, 0.85)";
+      ctx.fill();
+      ctx.strokeStyle = "#fbbf24";
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+    }
+
     ctx.beginPath();
     ctx.arc(sp.x, sp.y, rPx + 3, 0, Math.PI * 2);
     ctx.strokeStyle = markerGhost.valid
@@ -3415,17 +3837,65 @@ export function drawScenarioOverlayTop(rc: CanvasRenderContext,
     ctx.setLineDash([]);
 
     const pillText = markerGhost.valid
-      ? `✓ Place ${markerGhost.label}`
+      ? markerGhost.statusPillText ?? `✓ Place ${markerGhost.label}`
       : `✗ ${markerGhost.reason ?? "Illegal placement"}`;
+    ctx.font = "700 11px 'Segoe UI', system-ui, sans-serif";
+    const mpw = ctx.measureText(pillText).width + 20;
+    const placedMain = placeViewportClampedFloatingPill({
+      anchor: { x: sp.x, y: sp.y - rPx - 16 },
+      pillWidth: mpw,
+      pillHeight: 22,
+      viewportWidth: rc.cssWidth,
+      viewportHeight: rc.cssHeight,
+      occupiedRects: topOccupiedRects,
+      insetPx: 8,
+      gapPx: 4,
+      preferredNudgeY: "up",
+      meta: { kind: "callout", text: pillText },
+    });
+    topOccupiedRects.push(placedMain.rect);
     drawPillLabel(
       ctx,
-      sp.x,
-      sp.y - rPx - 16,
+      placedMain.x,
+      placedMain.y,
       pillText,
       "rgba(11, 14, 18, 0.94)",
       stroke,
       markerGhost.valid ? "#a7f3d0" : "#fecaca"
     );
+
+    if (markerGhost.clampReasonPill) {
+      ctx.font = "700 10.5px 'Segoe UI', system-ui, sans-serif";
+      const cw = ctx.measureText(markerGhost.clampReasonPill).width + 18;
+      const clampAnchor = rawCursorScreen
+        ? {
+            x: (rawCursorScreen.x + sp.x) * 0.5,
+            y: Math.max(sp.y + rPx + 18, rawCursorScreen.y + 14),
+          }
+        : { x: sp.x, y: sp.y + rPx + 18 };
+      const placedClamp = placeViewportClampedFloatingPill({
+        anchor: clampAnchor,
+        pillWidth: cw,
+        pillHeight: 20,
+        viewportWidth: rc.cssWidth,
+        viewportHeight: rc.cssHeight,
+        occupiedRects: topOccupiedRects,
+        insetPx: 8,
+        gapPx: 4,
+        preferredNudgeY: "down",
+        meta: { kind: "clamp_pill", text: markerGhost.clampReasonPill },
+      });
+      topOccupiedRects.push(placedClamp.rect);
+      drawPillLabel(
+        ctx,
+        placedClamp.x,
+        placedClamp.y,
+        markerGhost.clampReasonPill,
+        "rgba(24, 18, 8, 0.94)",
+        "#fbbf24",
+        "#fef3c7"
+      );
+    }
     ctx.restore();
   }
 

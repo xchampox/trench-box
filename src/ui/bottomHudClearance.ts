@@ -357,21 +357,25 @@ export function resolveCombatHudLogPlacement(
   };
 }
 
+export interface CombatHudLogDragClampContext {
+  panelW: number;
+  panelH: number;
+  stageRect: StageRectMeasure;
+  benchBarRect?: HudOverlayBoxMeasure | null;
+  extraObstacleRects?: ReadonlyArray<HudOverlayBoxMeasure | null | undefined>;
+  benchGapPx?: number;
+  edgePadPx?: number;
+}
+
 /**
  * Clamps manual `.combat-hud-log` drag coordinates strictly inside the visible
- * `#canvas-stage` bounds, keeping its grab header below `TopBar` (`edgePadPx`)
- * and below any horizontally overlapping visible `BenchTourBar`.
+ * `#canvas-stage` bounds, keeping its grab header below `TopBar` (`edgePadPx`),
+ * below any horizontally overlapping visible `BenchTourBar`, and clear of any
+ * extra visible top-left HUD obstacle (such as `#glorious-deeds-overlay`).
  */
 export function clampCombatHudLogDragPosition(
   coords: { left: number; top: number },
-  ctx: {
-    panelW: number;
-    panelH: number;
-    stageRect: StageRectMeasure;
-    benchBarRect?: HudOverlayBoxMeasure | null;
-    benchGapPx?: number;
-    edgePadPx?: number;
-  }
+  ctx: CombatHudLogDragClampContext
 ): { left: number; top: number } {
   const edgePad = ctx.edgePadPx ?? COMBAT_HUD_LOG_EDGE_PAD_PX;
   const gapPx = ctx.benchGapPx ?? COMBAT_HUD_LOG_BENCH_GAP_PX;
@@ -397,14 +401,128 @@ export function clampCombatHudLogDragPosition(
     minTop = Math.max(minTop, Math.ceil(benchLocal.bottom + gapPx));
   }
 
-  const effectiveMinTop = Math.min(maxTop, minTop);
-  const clampedTop = Math.round(
+  let effectiveMinTop = Math.min(maxTop, minTop);
+  let clampedTop = Math.round(
     Math.max(effectiveMinTop, Math.min(maxTop, coords.top))
   );
+
+  // Avoid overlapping any extra visible HUD obstacle (e.g. top-left Glorious Deeds overlay)
+  if (ctx.extraObstacleRects && ctx.extraObstacleRects.length > 0) {
+    for (const rawObs of ctx.extraObstacleRects) {
+      const obs = toLocalOverlayBox(rawObs, ctx.stageRect);
+      if (!obs) continue;
+      const overlapsH =
+        obs.left < clampedLeft + panelW - 0.5 &&
+        obs.right > clampedLeft + 0.5;
+      const overlapsV =
+        obs.top < clampedTop + panelH - 0.5 &&
+        obs.bottom > clampedTop + 0.5;
+      if (overlapsH && overlapsV) {
+        const pushBelow = Math.min(maxTop, Math.ceil(obs.bottom + 8));
+        const pushRight = Math.min(maxLeft, Math.ceil(obs.right + 8));
+        const distBelow = Math.abs(pushBelow - clampedTop);
+        const distRight = Math.abs(pushRight - clampedLeft);
+        if (pushRight + panelW <= stageW - edgePad && distRight <= distBelow) {
+          return { left: pushRight, top: clampedTop };
+        }
+        effectiveMinTop = Math.max(effectiveMinTop, pushBelow);
+        clampedTop = Math.max(effectiveMinTop, clampedTop);
+      }
+    }
+  }
 
   return {
     left: clampedLeft,
     top: clampedTop,
+  };
+}
+
+export const DEFAULT_GLORIOUS_DEEDS_LEFT_PX = 12;
+export const DEFAULT_GLORIOUS_DEEDS_TOP_PX = 12;
+export const GLORIOUS_DEEDS_BENCH_GAP_PX = 8;
+export const DEFAULT_GLORIOUS_DEEDS_EXPANDED_WIDTH_PX = 296;
+export const DEFAULT_GLORIOUS_DEEDS_COLLAPSED_WIDTH_PX = 204;
+
+/**
+ * Pure top-offset solver for the floating top-left `#glorious-deeds-overlay`:
+ * - Defaults to `12px` top offset (`left: 12px`).
+ * - Whenever `BenchTourBar` is visible and its horizontal span overlaps
+ *   `[leftPx, leftPx + overlayWidth]`, shifts cleanly below it to `benchBottomLocal + 8px`.
+ */
+export function resolveGloriousDeedsOverlayTopPx(input: {
+  stageRect: StageRectMeasure;
+  benchBarRect?: HudOverlayBoxMeasure | null;
+  overlayWidthPx?: number;
+  collapsed?: boolean;
+  leftPx?: number;
+  defaultTopPx?: number;
+  benchGapPx?: number;
+}): { top: number; clearedBenchBar: boolean; horizontallyOverlapsBench: boolean } {
+  const leftPx = input.leftPx ?? DEFAULT_GLORIOUS_DEEDS_LEFT_PX;
+  const defaultTop = input.defaultTopPx ?? DEFAULT_GLORIOUS_DEEDS_TOP_PX;
+  const gapPx = input.benchGapPx ?? GLORIOUS_DEEDS_BENCH_GAP_PX;
+  const fallbackW = input.collapsed
+    ? DEFAULT_GLORIOUS_DEEDS_COLLAPSED_WIDTH_PX
+    : DEFAULT_GLORIOUS_DEEDS_EXPANDED_WIDTH_PX;
+  const overlayW =
+    typeof input.overlayWidthPx === "number" && input.overlayWidthPx > 2
+      ? input.overlayWidthPx
+      : fallbackW;
+
+  const benchLocal = toLocalOverlayBox(input.benchBarRect, input.stageRect);
+  const horizontallyOverlapsBench = Boolean(
+    benchLocal &&
+      benchLocal.left < leftPx + overlayW - 0.5 &&
+      benchLocal.right > leftPx + 0.5
+  );
+  if (!horizontallyOverlapsBench || !benchLocal) {
+    return {
+      top: defaultTop,
+      clearedBenchBar: false,
+      horizontallyOverlapsBench: false,
+    };
+  }
+  const shifted = Math.max(defaultTop, Math.ceil(benchLocal.bottom + gapPx));
+  return {
+    top: shifted,
+    clearedBenchBar: shifted > defaultTop,
+    horizontallyOverlapsBench: true,
+  };
+}
+
+/**
+ * Reads the live visible `#glorious-deeds-overlay` rect inside `container` (or `document`),
+ * safely returning `null` when hidden, unmounted, or in headless Node.
+ */
+export function measureVisibleGloriousDeedsOverlayRect(
+  container?: HTMLElement | null
+): HudOverlayBoxMeasure | null {
+  const root: { querySelector?: <T extends Element>(s: string) => T | null } | null =
+    container ?? (typeof document !== "undefined" ? document : null);
+  if (!root || typeof root.querySelector !== "function") return null;
+  const el = root.querySelector<HTMLElement>("#glorious-deeds-overlay");
+  if (!el || el.classList?.contains("hidden")) return null;
+  if (
+    typeof window !== "undefined" &&
+    typeof window.getComputedStyle === "function"
+  ) {
+    try {
+      const cs = window.getComputedStyle(el);
+      if (cs.display === "none" || cs.visibility === "hidden") return null;
+    } catch {
+      // Ignore headless stubs
+    }
+  }
+  if (typeof el.getBoundingClientRect !== "function") return null;
+  const r = el.getBoundingClientRect();
+  if (!r || !(r.width > 2 && r.height > 2)) return null;
+  return {
+    left: r.left,
+    top: r.top,
+    right: r.right,
+    bottom: r.bottom,
+    width: r.width,
+    height: r.height,
   };
 }
 

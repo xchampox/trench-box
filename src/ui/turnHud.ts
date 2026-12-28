@@ -10,7 +10,7 @@ import {
   chooseFirstActivationSide,
   chooseSimultaneousMoraleOrder,
   clampPointToDeploymentBounds,
-  clampPointToReinforcementEdge,
+  clampReinforcementCursorToLegalRail,
   countDeploymentForceModels,
   deployReinforcementUnit,
   deployUnitFromBench,
@@ -28,7 +28,6 @@ import {
   resolveStartOfTurnTask,
   scoreTurnObjectivesAndAdvance,
   swapDeploymentZoneSides,
-  syncDeedsVp,
   validateDeploymentPlacement,
 } from "../engine/matchLoop";
 import type { EngineStore } from "../engine/state";
@@ -72,6 +71,8 @@ export interface TurnHudCallbacks {
   onFitBoard: () => void;
   onLayoutChanged?: () => void;
   onAutoDeployBot?: () => void;
+  onToggleDeedsOverlay?: () => void;
+  isDeedsOverlayExpanded?: () => boolean;
   docked?: boolean;
   hideDuringTerrainReview?: boolean;
 }
@@ -117,7 +118,6 @@ export class TurnHud {
   private callbacks: TurnHudCallbacks;
   private rootEl: HTMLDivElement;
 
-  private deedsPopoverOpen = false;
   private setupConfirmArmed = false;
   private setupConfirmTimerId: ReturnType<typeof setTimeout> | null = null;
   private terrainEditedFlag = false;
@@ -283,11 +283,15 @@ export class TurnHud {
   }
 
   closePopovers(): boolean {
-    const disarmed = this.disarmMatchSetupConfirm();
-    if (!this.deedsPopoverOpen) return disarmed;
-    this.deedsPopoverOpen = false;
-    this.render();
-    return true;
+    return this.disarmMatchSetupConfirm();
+  }
+
+  syncDeedsChipState(): void {
+    const btn = this.rootEl.querySelector<HTMLButtonElement>("#thud-toggle-deeds");
+    if (!btn) return;
+    const expanded = Boolean(this.callbacks.isDeedsOverlayExpanded?.());
+    btn.classList.toggle("active", expanded);
+    btn.setAttribute("aria-pressed", expanded ? "true" : "false");
   }
 
   /**
@@ -303,6 +307,20 @@ export class TurnHud {
     }
     const descriptor = getScenarioDescriptor(cfg.scenarioId);
     const side = sc.preDeployMarkers.nextSide;
+    const isReferee = this.store.getRefereeOverride();
+    let targetPoint = worldPoint;
+    if (!isReferee && descriptor.clampPreDeployMarkerCursor) {
+      const clamped = descriptor.clampPreDeployMarkerCursor(
+        state,
+        ruleset,
+        side,
+        worldPoint,
+        { refereeOverride: false }
+      );
+      if (clamped.valid) {
+        targetPoint = clamped.point;
+      }
+    }
     let err: string | null = null;
     let placedLabel = "";
     let completed = false;
@@ -313,7 +331,7 @@ export class TurnHud {
         ruleset,
         descriptor,
         side,
-        worldPoint
+        targetPoint
       );
       if (!res.ok) {
         err = res.reason;
@@ -326,8 +344,8 @@ export class TurnHud {
         {
           type: "place_scenario_marker",
           side,
-          x: Number(worldPoint.x.toFixed(2)),
-          y: Number(worldPoint.y.toFixed(2)),
+          x: Number(targetPoint.x.toFixed(2)),
+          y: Number(targetPoint.y.toFixed(2)),
         } as SerializedMatchAction,
       ];
     });
@@ -356,7 +374,7 @@ export class TurnHud {
     this.callbacks.onToast(
       completed
         ? `Placed ${placedLabel} — all markers placed! Deployment Phase started.`
-        : `Placed ${placedLabel} at (${worldPoint.x.toFixed(1)}", ${worldPoint.y.toFixed(1)}").`,
+        : `Placed ${placedLabel} at (${targetPoint.x.toFixed(1)}", ${targetPoint.y.toFixed(1)}").`,
       completed ? "success" : "info"
     );
     return true;
@@ -376,7 +394,16 @@ export class TurnHud {
     const prof = this.store.findUnitProfile(unitId);
     if (!prof) return false;
     const rot = prof.side === "north" ? 180 : 0;
-    const clamped = clampPointToReinforcementEdge(state, prof, worldPoint, rot);
+    const isReferee = this.store.getRefereeOverride();
+    const clampedRes = clampReinforcementCursorToLegalRail(
+      state,
+      ruleset,
+      descriptor,
+      prof,
+      worldPoint,
+      { rot, refereeOverride: isReferee }
+    );
+    const clamped = { x: clampedRes.x, y: clampedRes.y };
     let err: string | null = null;
     let finalPos = clamped;
 
@@ -480,15 +507,38 @@ export class TurnHud {
         sc.deployment?.infiltratorMode === "special" &&
         sc.deployment?.wave === "infiltrator"
     );
-    const targetPoint = prof
-      ? clampPointToDeploymentBounds(state, prof, worldPoint, {
+    const isReferee = this.store.getRefereeOverride();
+    let targetPoint: Point2D = worldPoint;
+    if (prof) {
+      if (
+        cls?.isInfiltrator &&
+        !isReferee &&
+        descriptor.clampInfiltratorInteractivePose
+      ) {
+        const clamped = descriptor.clampInfiltratorInteractivePose(
+          state,
+          ruleset,
+          prof,
+          worldPoint,
+          {
+            rot,
+            infiltratorMode: sc.deployment?.infiltratorMode,
+            infiltratorBandInches: sc.deployment?.infiltratorBandInches ?? 6,
+            useNormalFallback,
+            refereeOverride: false,
+          }
+        );
+        targetPoint = { x: clamped.x, y: clamped.y };
+      } else {
+        targetPoint = clampPointToDeploymentBounds(state, prof, worldPoint, {
           rot,
           allowInfiltratorBand: Boolean(cls?.isInfiltrator && useNormalFallback),
           infiltratorBandInches: sc.deployment?.infiltratorBandInches ?? 6,
           allowAnywhereOnBoard,
-          refereeOverride: Boolean(state.activeActivation?.refereeOverride),
-        })
-      : worldPoint;
+          refereeOverride: isReferee,
+        });
+      }
+    }
     const check = validateDeploymentPlacement(state, ruleset, descriptor, {
       unitId,
       x: targetPoint.x,
@@ -838,64 +888,6 @@ export class TurnHud {
       }
     });
     this.store.selectUnit(unit.id, { preservePickMode: true });
-  }
-
-  private renderDeedsPopoverHtml(): string {
-    if (!this.deedsPopoverOpen) return "";
-    const state = this.store.getState();
-    const ruleset = this.store.getRuleset();
-    const sc = state.scenarioState;
-    const cfg = state.matchConfig;
-    if (!sc || !cfg) return "";
-
-    const descriptor = getScenarioDescriptor(cfg.scenarioId);
-    const activeDeeds = descriptor.resolveActiveGloriousDeeds(state, ruleset);
-
-    const rows = activeDeeds
-      .map((d) => {
-        const claim = sc.claimedDeeds[d.id];
-        const claimPill = claim
-          ? `<span class="thud-deed-claim claim-${claim.side}">✓ ${escapeHtml(
-              state.rosters[claim.side].name
-            )} (T${claim.turn})</span>`
-          : `<span class="thud-deed-open">Unclaimed (+${d.vp} VP)</span>`;
-        return `
-          <div class="thud-deed-row ${claim ? "is-claimed" : ""}">
-            <div class="thud-deed-top">
-              <strong>🏆 ${escapeHtml(d.name)}</strong>
-              ${claimPill}
-            </div>
-            <div class="thud-deed-desc">${escapeHtml(d.summary)}</div>
-            <div class="thud-deed-override">
-              <span class="rs-micro-hint">Referee:</span>
-              <button type="button" class="mini-btn ${
-                claim?.side === "south" ? "primary-mini" : ""
-              }" data-thud-deed-set="${escapeHtml(d.id)}:south">Claim South</button>
-              <button type="button" class="mini-btn ${
-                claim?.side === "north" ? "primary-mini" : ""
-              }" data-thud-deed-set="${escapeHtml(d.id)}:north">Claim North</button>
-              ${
-                claim
-                  ? `<button type="button" class="mini-btn" data-thud-deed-set="${escapeHtml(
-                      d.id
-                    )}:clear">Clear</button>`
-                  : ""
-              }
-            </div>
-          </div>
-        `;
-      })
-      .join("");
-
-    return `
-      <div class="thud-deeds-popover" role="dialog" aria-label="Glorious Deeds Tracker">
-        <div class="thud-pop-head">
-          <strong>🏆 Glorious Deeds (Once per Match)</strong>
-          <button type="button" id="thud-close-deeds" class="mini-btn">✕</button>
-        </div>
-        <div class="thud-deeds-list">${rows}</div>
-      </div>
-    `;
   }
 
   private renderSecretIntelRowHtml(): string {
@@ -1912,7 +1904,6 @@ export class TurnHud {
       (this.callbacks.hideDuringTerrainReview && sc.phase === "terrain_review")
     ) {
       this.disarmMatchSetupConfirm();
-      this.deedsPopoverOpen = false;
       this.rootEl.classList.add("hidden");
       this.rootEl.innerHTML = "";
       this.lastLayoutSignature = "";
@@ -2108,9 +2099,12 @@ export class TurnHud {
                   type="button"
                   id="thud-toggle-deeds"
                   class="tb-btn tb-toggle-pill ${
-                    this.deedsPopoverOpen ? "active" : ""
+                    this.callbacks.isDeedsOverlayExpanded?.() ? "active" : ""
                   }"
-                  data-hud-tip="Glorious Deeds Tracker"
+                  aria-pressed="${
+                    this.callbacks.isDeedsOverlayExpanded?.() ? "true" : "false"
+                  }"
+                  data-hud-tip="Toggle Floating Top-Left Glorious Deeds Overlay"
                 >
                   🏆 Deeds (${claimedCount}/${activeDeeds.length})
                 </button>
@@ -2142,14 +2136,11 @@ export class TurnHud {
       </div>
       ${this.renderSecretIntelRowHtml()}
       ${this.renderPhaseDrawerHtml()}
-      ${activeDeeds.length > 0 ? this.renderDeedsPopoverHtml() : ""}
     `;
 
     this.bindEvents();
 
-    const layoutSig = `${sc.phase}:${sc.deployment?.wave ?? ""}:${
-      this.deedsPopoverOpen
-    }`;
+    const layoutSig = `${sc.phase}:${sc.deployment?.wave ?? ""}`;
     if (layoutSig !== this.lastLayoutSignature) {
       this.lastLayoutSignature = layoutSig;
       this.callbacks.onLayoutChanged?.();
@@ -2167,15 +2158,8 @@ export class TurnHud {
     this.rootEl
       .querySelector<HTMLButtonElement>("#thud-toggle-deeds")
       ?.addEventListener("click", () => {
-        this.deedsPopoverOpen = !this.deedsPopoverOpen;
-        this.render();
-      });
-
-    this.rootEl
-      .querySelector<HTMLButtonElement>("#thud-close-deeds")
-      ?.addEventListener("click", () => {
-        this.deedsPopoverOpen = false;
-        this.render();
+        this.callbacks.onToggleDeedsOverlay?.();
+        this.syncDeedsChipState();
       });
 
     this.rootEl
@@ -2236,37 +2220,6 @@ export class TurnHud {
             }.`,
             "info"
           );
-        });
-      });
-
-    //Referee Glorious Deeds overrides
-    this.rootEl
-      .querySelectorAll<HTMLButtonElement>("[data-thud-deed-set]")
-      .forEach((btn) => {
-        btn.addEventListener("click", () => {
-          const [deedId, act] = (btn.dataset.thudDeedSet ?? "").split(":");
-          if (!deedId) return;
-          const activeDeeds = descriptor.resolveActiveGloriousDeeds(
-            state,
-            ruleset
-          );
-          const def = activeDeeds.find((d) => d.id === deedId);
-          if (!def) return;
-          this.store.applyMatchStateMutation((draft) => {
-            if (!draft.scenarioState) return;
-            if (act === "clear") {
-              delete draft.scenarioState.claimedDeeds[deedId];
-            } else if (act === "south" || act === "north") {
-              draft.scenarioState.claimedDeeds[deedId] = {
-                deedId: def.id,
-                deedName: def.name,
-                side: act,
-                turn: draft.turn,
-                vp: def.vp,
-              };
-            }
-            syncDeedsVp(draft, ruleset, descriptor);
-          });
         });
       });
 

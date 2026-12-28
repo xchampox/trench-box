@@ -26,8 +26,13 @@ import {
   isUnitStandingOnTopSurface,
 } from "./canvasTypes";
 import {
+  getFrameActiveUnitScreenRects,
+  getFrameDzGuideLabelRects,
+  getFrameOverlayPillRects,
   makeCenteredScreenRect,
   placeUnitZMicroTag,
+  placeViewportClampedAuraRimBadge,
+  registerFrameOverlayPillRect,
   registerFrameRingLabelRect,
   type ScreenRect,
 } from "./labelDecollision";
@@ -288,7 +293,11 @@ export function renderSortedUnitTokens(
   return sortedUnits;
 }
 
-export function drawDynamicAuras(rc: CanvasRenderContext, ctx: CanvasRenderingContext2D): void {
+export function drawDynamicAuras(
+  rc: CanvasRenderContext,
+  ctx: CanvasRenderingContext2D,
+  frameBadgeBoxes?: ScreenBadgeBox[]
+): void {
   const mode = rc.store.getAuraMode();
   if (mode === "off") return;
 
@@ -298,6 +307,19 @@ export function drawDynamicAuras(rc: CanvasRenderContext, ctx: CanvasRenderingCo
   const allUnits = [
     ...state.rosters.south.profiles,
     ...state.rosters.north.profiles,
+  ];
+  const occupiedRects: ScreenRect[] = [
+    ...getFrameActiveUnitScreenRects(rc),
+    ...getFrameDzGuideLabelRects(rc),
+    ...getFrameOverlayPillRects(rc),
+    ...(frameBadgeBoxes ?? []).map((b) => ({
+      minX: b.minX,
+      maxX: b.maxX,
+      minY: b.minY,
+      maxY: b.maxY,
+      kind: "dz_pill" as const,
+      text: b.text,
+    })),
   ];
 
   for (const profile of allUnits) {
@@ -357,24 +379,47 @@ export function drawDynamicAuras(rc: CanvasRenderContext, ctx: CanvasRenderingCo
       ctx.setLineDash([]);
       ctx.restore();
 
-      // Small upright aura radius badge at North/top edge of ring
-      const tagY = centerScreen.y - auraRyPx;
+      // Viewport-clamped, de-collided aura radius badge along ring perimeter
       ctx.save();
       ctx.font = "600 10px 'Segoe UI', system-ui, sans-serif";
-      const tagText = `${profile.code} +${aura.radiusInches}"`;
+      const tagText = `[${profile.code}] +${aura.radiusInches}"`;
       const tw = ctx.measureText(tagText).width + 10;
-      ctx.fillStyle = "rgba(13, 16, 20, 0.82)";
+      const th = 16;
+      const placed = placeViewportClampedAuraRimBadge({
+        circleCenter: centerScreen,
+        rxPx: auraRxPx,
+        ryPx: auraRyPx,
+        pillWidth: tw,
+        pillHeight: th,
+        viewportWidth: rc.cssWidth,
+        viewportHeight: rc.cssHeight,
+        occupiedRects,
+        insetPx: 8,
+        gapPx: 4,
+        meta: { kind: "aura_label", id: `${profile.id}:${aura.radiusInches}`, text: tagText },
+      });
+      occupiedRects.push(placed.rect);
+      registerFrameOverlayPillRect(rc, placed.rect);
+      frameBadgeBoxes?.push({
+        minX: placed.rect.minX,
+        maxX: placed.rect.maxX,
+        minY: placed.rect.minY,
+        maxY: placed.rect.maxY,
+        text: tagText,
+      });
+
+      ctx.fillStyle = "rgba(13, 16, 20, 0.88)";
       ctx.strokeStyle = isSouth
-        ? "rgba(104, 206, 224, 0.65)"
-        : "rgba(235, 112, 122, 0.65)";
+        ? "rgba(104, 206, 224, 0.72)"
+        : "rgba(235, 112, 122, 0.72)";
       ctx.lineWidth = 1;
-      roundRectPath(ctx, centerScreen.x - tw / 2, tagY - 8, tw, 16, 8);
+      roundRectPath(ctx, placed.x - tw / 2, placed.y - th / 2, tw, th, 8);
       ctx.fill();
       ctx.stroke();
       ctx.fillStyle = isSouth ? "#8be1f0" : "#f59ca4";
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
-      ctx.fillText(tagText, centerScreen.x, tagY);
+      ctx.fillText(tagText, placed.x, placed.y);
       ctx.restore();
     }
   }

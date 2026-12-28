@@ -2137,7 +2137,9 @@ function buildSingleCandidateBattlefield(
 
     // 1. Central Objective (`obj_3`) strictly tallest (7.5"):
     //    - `decimated_ruins`: architectural Ruined Building centers ONLY (`0` Earthwork Bastions).
-    //    - `no_mans_land`: architectural Ruined Buildings + at most 1 Earthwork Bastion per board.
+    //    - `no_mans_land`: predominantly architectural Ruined Buildings (~83%), trimming the
+    //      concentric brown `high_ground_citadel_spire_7_5` to ~17% (~15%-20%) while preserving
+    //      the <= 1 Earthwork Bastion per board cap.
     let earthworkBastionUsed = 0;
     const archCentralIds = HIGH_GROUND_CENTRAL_PREFAB_IDS.filter(
       (id) => !isEarthworkBastionHighGroundPrefabId(id)
@@ -2145,7 +2147,7 @@ function buildSingleCandidateBattlefield(
     const centerPrefabId =
       archetype === "decimated_ruins"
         ? archCentralIds[Math.floor(rng() * archCentralIds.length)]
-        : rng() < 0.72
+        : rng() < 0.83
         ? archCentralIds[Math.floor(rng() * archCentralIds.length)]
         : HIGH_GROUND_CENTRAL_PREFAB_IDS[0];
     if (isEarthworkBastionHighGroundPrefabId(centerPrefabId)) {

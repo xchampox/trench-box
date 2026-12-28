@@ -2730,9 +2730,9 @@ export class BattlefieldCanvas {
     // 4.85. Rules-Agnostic Scenario Terrain Badges (e.g. pit sample counts / status)
     drawScenarioTerrainBadges(rc, ctx, state, frameBadgeBoxes);
 
-    // 4.9. Scenario Underlay (Infiltrator +6" Guide Lines & Objective Control Rings)
+    // 4.9. Scenario Underlay (Infiltrator +6" Guide Lines, Legal Zones, Exclusion Discs & Objective Control Rings)
     if (scenarioOverlay) {
-      drawScenarioOverlayUnderlay(rc, ctx, scenarioOverlay);
+      drawScenarioOverlayUnderlay(rc, ctx, scenarioOverlay, frameBadgeBoxes);
     }
 
     // 4.95. Deployment Zone Pills (rendered ABOVE terrain fills/outlines & nudged clear of DZ terrain)
@@ -2746,7 +2746,7 @@ export class BattlefieldCanvas {
     );
 
     // 5. Dynamic Base-Edge Aura Rings (beneath tokens for clean readability)
-    drawDynamicAuras(rc, ctx);
+    drawDynamicAuras(rc, ctx, frameBadgeBoxes);
 
     // 5.5. Prepare Active Unit Drag or Parked Staged Ghost 3D Evaluation (memoized at 60fps!)
     let activeDragVisuals: ActiveUnitDragVisuals | null = null;
@@ -2976,12 +2976,14 @@ export class BattlefieldCanvas {
       drawUnitDragDistanceBadge(rc, ctx, activeDragVisuals);
     }
 
-    // 9.5. Scenario Top Badges & Deployment Ghost Preview
+    // 9.5. Scenario Top Badges, Exclusion Rim Badges & Deployment Ghost Preview
     if (scenarioOverlay) {
-      drawScenarioOverlayTop(rc, 
+      drawScenarioOverlayTop(
+        rc,
         ctx,
         scenarioOverlay,
-        resolvedObjectiveMedallions
+        resolvedObjectiveMedallions,
+        frameBadgeBoxes
       );
     }
 

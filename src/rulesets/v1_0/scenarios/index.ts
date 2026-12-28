@@ -4,6 +4,10 @@ import { FIELDS_OF_GLORY_SCENARIO } from "./fieldsOfGlory";
 import { FROM_BELOW_SCENARIO } from "./fromBelow";
 import { GREAT_WAR_SCENARIO } from "./greatWar";
 import { HUNT_FOR_HEROES_SCENARIO } from "./huntForHeroes";
+import {
+  clampInfiltratorDeploymentCursor,
+  collectInfiltratorExclusionDiscs,
+} from "./infiltratorDeployment";
 import { RELIC_HUNT_SCENARIO } from "./relicHunt";
 import { SUPPLY_RAID_SCENARIO } from "./supplyRaid";
 import { THE_HIGH_GROUND_SCENARIO } from "./theHighGround";
@@ -12,32 +16,95 @@ import type {
   RegisteredScenarioId,
 } from "./types";
 
+function withInteractiveInfiltratorHooks(
+  desc: RegisteredScenarioDescriptor
+): RegisteredScenarioDescriptor {
+  const objBuf =
+    desc.specialObjectiveBufferInches ?? desc.noInfiltrateObjectiveRadiusInches;
+  return {
+    ...desc,
+    collectInfiltratorExclusionDiscs:
+      desc.collectInfiltratorExclusionDiscs ??
+      ((state, ruleset, profile, opts) =>
+        collectInfiltratorExclusionDiscs(state, ruleset, profile, {
+          infiltratorMode: opts?.infiltratorMode ?? desc.infiltratorMode,
+          useNormalFallback: opts?.useNormalFallback,
+          specialObjectiveBufferInches: objBuf,
+          specialExcludedTerrainTag: desc.specialTerrainExclusionTag,
+          specialExcludedTerrainBufferInches:
+            desc.specialTerrainExclusionBufferInches,
+        })),
+    clampInfiltratorInteractivePose:
+      desc.clampInfiltratorInteractivePose ??
+      ((state, ruleset, profile, cursorWorld, opts) =>
+        clampInfiltratorDeploymentCursor({
+          state,
+          ruleset,
+          profile,
+          cursorWorld,
+          rot: opts?.rot,
+          infiltratorMode: opts?.infiltratorMode ?? desc.infiltratorMode,
+          infiltratorBandInches:
+            opts?.infiltratorBandInches ?? desc.infiltratorNormalBandInches,
+          specialObjectiveBufferInches: objBuf,
+          specialExcludedTerrainTag: desc.specialTerrainExclusionTag,
+          specialExcludedTerrainBufferInches:
+            desc.specialTerrainExclusionBufferInches,
+          useNormalFallback: opts?.useNormalFallback,
+          refereeOverride: opts?.refereeOverride,
+        })),
+  };
+}
+
+const REGISTERED_CLAIM_NO_MANS_LAND = withInteractiveInfiltratorHooks(
+  CLAIM_NO_MANS_LAND_SCENARIO
+);
+const REGISTERED_HUNT_FOR_HEROES = withInteractiveInfiltratorHooks(
+  HUNT_FOR_HEROES_SCENARIO
+);
+const REGISTERED_RELIC_HUNT = withInteractiveInfiltratorHooks(
+  RELIC_HUNT_SCENARIO
+);
+const REGISTERED_SUPPLY_RAID = withInteractiveInfiltratorHooks(
+  SUPPLY_RAID_SCENARIO
+);
+const REGISTERED_FROM_BELOW = withInteractiveInfiltratorHooks(
+  FROM_BELOW_SCENARIO
+);
+const REGISTERED_FIELDS_OF_GLORY = withInteractiveInfiltratorHooks(
+  FIELDS_OF_GLORY_SCENARIO
+);
+const REGISTERED_THE_HIGH_GROUND = withInteractiveInfiltratorHooks(
+  THE_HIGH_GROUND_SCENARIO
+);
+const REGISTERED_GREAT_WAR = withInteractiveInfiltratorHooks(GREAT_WAR_SCENARIO);
+
 /* ============================================================================
  * Modular Scenario Registry (v1.1: I, II, III, VII, VIII, IX, XI, XII)
  * ========================================================================== */
 
 export const REGISTERED_SCENARIOS_V1_1: readonly RegisteredScenarioDescriptor[] = [
-  CLAIM_NO_MANS_LAND_SCENARIO,
-  HUNT_FOR_HEROES_SCENARIO,
-  RELIC_HUNT_SCENARIO,
-  SUPPLY_RAID_SCENARIO,
-  FROM_BELOW_SCENARIO,
-  FIELDS_OF_GLORY_SCENARIO,
-  THE_HIGH_GROUND_SCENARIO,
-  GREAT_WAR_SCENARIO,
+  REGISTERED_CLAIM_NO_MANS_LAND,
+  REGISTERED_HUNT_FOR_HEROES,
+  REGISTERED_RELIC_HUNT,
+  REGISTERED_SUPPLY_RAID,
+  REGISTERED_FROM_BELOW,
+  REGISTERED_FIELDS_OF_GLORY,
+  REGISTERED_THE_HIGH_GROUND,
+  REGISTERED_GREAT_WAR,
 ];
 
 export const SCENARIO_REGISTRY_V1_1: Readonly<
   Record<RegisteredScenarioId, RegisteredScenarioDescriptor>
 > = {
-  claim_no_mans_land: CLAIM_NO_MANS_LAND_SCENARIO,
-  hunt_for_heroes: HUNT_FOR_HEROES_SCENARIO,
-  relic_hunt: RELIC_HUNT_SCENARIO,
-  supply_raid: SUPPLY_RAID_SCENARIO,
-  from_below: FROM_BELOW_SCENARIO,
-  fields_of_glory: FIELDS_OF_GLORY_SCENARIO,
-  the_high_ground: THE_HIGH_GROUND_SCENARIO,
-  great_war: GREAT_WAR_SCENARIO,
+  claim_no_mans_land: REGISTERED_CLAIM_NO_MANS_LAND,
+  hunt_for_heroes: REGISTERED_HUNT_FOR_HEROES,
+  relic_hunt: REGISTERED_RELIC_HUNT,
+  supply_raid: REGISTERED_SUPPLY_RAID,
+  from_below: REGISTERED_FROM_BELOW,
+  fields_of_glory: REGISTERED_FIELDS_OF_GLORY,
+  the_high_ground: REGISTERED_THE_HIGH_GROUND,
+  great_war: REGISTERED_GREAT_WAR,
 };
 
 export function listRegisteredScenarios(): readonly RegisteredScenarioDescriptor[] {
@@ -59,7 +126,7 @@ export function getScenarioById(
 export function getScenarioDescriptor(
   scenarioId?: string | null
 ): RegisteredScenarioDescriptor {
-  return getScenarioById(scenarioId) ?? CLAIM_NO_MANS_LAND_SCENARIO;
+  return getScenarioById(scenarioId) ?? REGISTERED_CLAIM_NO_MANS_LAND;
 }
 
 /**

@@ -1114,6 +1114,8 @@ export interface ScenarioCanvasDeployGhost {
   statusPillText?: string | null;
   isInfiltrator?: boolean;
   willBeDugIn?: boolean;
+  clampedFromWorld?: Point2D | null;
+  clampReasonPill?: string | null;
   dzRimContact?: {
     boundaryPoint: Point2D;
     gapInches: number;
@@ -1143,11 +1145,35 @@ export interface ScenarioCanvasPreDeployMarkerGhost {
   label: string;
   valid: boolean;
   reason?: string | null;
+  clampedFromWorld?: Point2D | null;
+  clampReasonPill?: string | null;
+  statusPillText?: string | null;
+}
+
+export interface ScenarioCanvasExclusionDisc {
+  id: string;
+  center: Point2D;
+  /** Visual ring radius in world inches from `center` (e.g. `r_source + auraInches` or fixed marker radius). */
+  radiusInches: number;
+  label: string;
+  sourceCode?: string;
+  auraInches?: number;
+  tone: "anti_infiltrator" | "enemy_proximity" | "scenario_buffer" | "marker_buffer";
+}
+
+export interface ScenarioCanvasLegalZoneSpec {
+  /** Merged horizontal scanline rectangles in world inches for fast 60fps legal-zone tinting. */
+  fillRects: Array<{ x: number; y: number; w: number; h: number }>;
+  /** Marching-Squares perimeter segments in world inches for crisp dashed outline. */
+  contourSegments: Array<{ p1: Point2D; p2: Point2D }>;
+  tone?: "emerald" | "amber";
 }
 
 export interface ScenarioCanvasReinforcementEdgeBand {
   side: Side;
   segments: Array<{ p1: Point2D; p2: Point2D }>;
+  legalSegments?: Array<{ p1: Point2D; p2: Point2D }>;
+  blockedSegments?: Array<{ p1: Point2D; p2: Point2D }>;
 }
 
 export interface ScenarioCanvasOverlaySpec {
@@ -1155,6 +1181,8 @@ export interface ScenarioCanvasOverlaySpec {
   deployGhost?: ScenarioCanvasDeployGhost | null;
   preDeployMarkerGhost?: ScenarioCanvasPreDeployMarkerGhost | null;
   reinforcementEdgeBands?: ScenarioCanvasReinforcementEdgeBand[];
+  exclusionDiscs?: ScenarioCanvasExclusionDisc[];
+  legalPlacementZone?: ScenarioCanvasLegalZoneSpec | null;
   objectives: ScenarioCanvasObjectiveOverlay[];
 }
 

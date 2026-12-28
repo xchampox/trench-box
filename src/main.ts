@@ -53,6 +53,7 @@ import {
   type HelpOverlayMode,
 } from "./ui/contextualHelpOverlay";
 import { makeDraggable } from "./ui/draggable";
+import { GloriousDeedsOverlay } from "./ui/gloriousDeedsOverlay";
 import { LeftTacticalDock } from "./ui/leftTacticalDock";
 import { LoSHudCard } from "./ui/losHudCard";
 import {
@@ -102,6 +103,7 @@ export interface BootstrappedApp {
   canvas: BattlefieldCanvas;
   topBar: TopBar;
   turnHud: TurnHud;
+  gloriousDeedsOverlay: GloriousDeedsOverlay;
   activationRibbon: ActivationRibbon;
   activationBar: ActivationBar;
   benchTourBar: BenchTourBar;
@@ -930,6 +932,7 @@ export function bootstrap(): BootstrappedApp {
           hoveredDeployUnitId: store.getHoveredDeployUnitId(),
           selectedUnitId: sel?.kind === "unit" ? sel.id : null,
           highlightedObjectiveId: store.getHighlightedObjectiveId(),
+          refereeOverride: store.getRefereeOverride(),
         }
       );
     },
@@ -964,7 +967,7 @@ export function bootstrap(): BootstrappedApp {
         !st.matchConfig ||
         st.scenarioState?.phase !== "deployment" ||
         input.shiftBypass ||
-        st.activeActivation?.refereeOverride
+        store.getRefereeOverride()
       ) {
         return { x: input.x, y: input.y };
       }
@@ -973,10 +976,28 @@ export function bootstrap(): BootstrappedApp {
       const desc = getScenarioDescriptor(st.matchConfig.scenarioId);
       const cls = desc.classifyDeploymentUnit(st, store.getRuleset(), prof);
       const dep = st.scenarioState.deployment;
+      const useNormalFallback =
+        dep?.infiltratorMode === "normal" || dep?.wave === "standard";
       const allowAnywhereOnBoard =
         cls.isInfiltrator &&
         dep?.infiltratorMode === "special" &&
         dep?.wave === "infiltrator";
+      if (cls.isInfiltrator && desc.clampInfiltratorInteractivePose) {
+        const clamped = desc.clampInfiltratorInteractivePose(
+          st,
+          store.getRuleset(),
+          prof,
+          { x: input.x, y: input.y },
+          {
+            rot: input.rot,
+            infiltratorMode: dep?.infiltratorMode,
+            infiltratorBandInches: dep?.infiltratorBandInches ?? 6,
+            useNormalFallback,
+            refereeOverride: false,
+          }
+        );
+        return { x: clamped.x, y: clamped.y };
+      }
       return clampPointToDeploymentBounds(
         st,
         prof,
@@ -995,7 +1016,8 @@ export function bootstrap(): BootstrappedApp {
       if (
         !st.matchConfig ||
         st.scenarioState?.phase !== "deployment" ||
-        input.shiftBypass
+        input.shiftBypass ||
+        store.getRefereeOverride()
       ) {
         return { ok: true };
       }
@@ -1078,6 +1100,13 @@ export function bootstrap(): BootstrappedApp {
     }
   );
 
+  const gloriousDeedsOverlay = new GloriousDeedsOverlay(canvasStageEl, store, {
+    onToast: (msg, tone) => showToast(msg, tone),
+    onToggleStateChanged: () => {
+      turnHud?.syncDeedsChipState();
+    },
+  });
+
   turnHud = new TurnHud(leftTacticalDock.getTurnSlotEl(), store, {
     docked: true,
     hideDuringTerrainReview: true,
@@ -1090,6 +1119,8 @@ export function bootstrap(): BootstrappedApp {
       window.requestAnimationFrame(() => canvasRef?.ensureTopHudClearance());
     },
     onAutoDeployBot: () => triggerAutoDeployBot(),
+    onToggleDeedsOverlay: () => gloriousDeedsOverlay.toggle(),
+    isDeedsOverlayExpanded: () => gloriousDeedsOverlay.isExpanded(),
   });
 
   activationRibbon = new ActivationRibbon(topCenterHudEl, store, {
@@ -2145,6 +2176,7 @@ export function bootstrap(): BootstrappedApp {
     canvas,
     topBar,
     turnHud,
+    gloriousDeedsOverlay,
     activationRibbon,
     activationBar,
     benchTourBar,
