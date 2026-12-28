@@ -540,4 +540,10 @@ export const GRIMDARK_FX_THEME = {
     mud: "#6b553b",
     cloud: "rgba(138, 114, 82, 0.46)",
   },
+  abyssalPlum: {
+    primary: "#6b21a8",
+    violet: "#9333ea",
+    bright: "#c084fc",
+    pool: "rgba(88, 28, 135, 0.52)",
+  },
 } as const;

@@ -1,9 +1,11 @@
 /**
- * Rules-agnostic transient 2.5D canvas animation queue & pose interpolation (`M7F.1`).
+ * Rules-agnostic transient 2.5D canvas animation queue & pose interpolation (`M7F.1` + `M7F.2a` + `M7F.2b`).
  *
  * Strictly zero MatchState fields, zero faction/item/spell/ability/status/scenario IDs,
  * and demand-only requestAnimationFrame (0 CPU when idle, JSDOM/Node-safe).
  */
+
+import type { Side } from "../types";
 
 export interface Point3D {
   x: number;
@@ -27,6 +29,7 @@ export type CanvasAnimationSpec =
       unitId: string;
       waypoints: readonly Point3D[];
       durationMs?: number;
+      delayMs?: number;
       baseRadiusInches?: number;
     }
   | {
@@ -36,6 +39,7 @@ export type CanvasAnimationSpec =
       waypoints: readonly Point3D[];
       targetWorld: Point3D;
       durationMs?: number;
+      delayMs?: number;
       baseRadiusInches?: number;
     }
   | {
@@ -45,6 +49,7 @@ export type CanvasAnimationSpec =
       from: Point3D;
       to: Point3D;
       durationMs?: number;
+      delayMs?: number;
       baseRadiusInches?: number;
     }
   | {
@@ -55,6 +60,7 @@ export type CanvasAnimationSpec =
       peakLiftPx?: number;
       heavyLanding?: boolean;
       durationMs?: number;
+      delayMs?: number;
       baseRadiusInches?: number;
     }
   | {
@@ -67,6 +73,7 @@ export type CanvasAnimationSpec =
       partnerTo?: Point3D;
       vanishOnly?: boolean;
       durationMs?: number;
+      delayMs?: number;
       baseRadiusInches?: number;
     }
   | {
@@ -77,6 +84,7 @@ export type CanvasAnimationSpec =
       to: Point3D;
       actorWorld?: Point3D;
       durationMs?: number;
+      delayMs?: number;
       baseRadiusInches?: number;
     }
   | {
@@ -86,6 +94,7 @@ export type CanvasAnimationSpec =
       variant: "stealth_veil" | "stealth_break" | "fortify_ticks";
       baseRadiusInches?: number;
       durationMs?: number;
+      delayMs?: number;
     }
   | {
       kind: "posture_presence";
@@ -94,13 +103,18 @@ export type CanvasAnimationSpec =
       worldPos: Point3D;
       baseRadiusInches?: number;
       durationMs?: number;
+      delayMs?: number;
     }
   | {
       kind: "posture_presence";
       variant: "ooa_decal";
       worldPos: Point3D;
       baseRadiusInches?: number;
+      /** Side palette used to hold pre-impact token silhouette while `delayMs > 0 && nowMs < startMs`. */
+      side?: Side;
+      unitCode?: string;
       durationMs?: number;
+      delayMs?: number;
     }
   | {
       kind: "posture_presence";
@@ -109,12 +123,178 @@ export type CanvasAnimationSpec =
       worldPos: Point3D;
       baseRadiusInches?: number;
       durationMs?: number;
+      delayMs?: number;
+    }
+  | {
+      kind: "ballistic_tracer";
+      variant: "single" | "automatic_burst" | "shotgun_fan";
+      outcome: "hit" | "miss";
+      from: Point3D;
+      to: Point3D;
+      fromBaseRadiusInches?: number;
+      toBaseRadiusInches?: number;
+      durationMs?: number;
+      delayMs?: number;
+    }
+  | {
+      kind: "stream_cone";
+      element: "fire" | "gas";
+      from: Point3D;
+      to: Point3D;
+      coneHalfAngleRad?: number;
+      fromBaseRadiusInches?: number;
+      toBaseRadiusInches?: number;
+      durationMs?: number;
+      delayMs?: number;
+    }
+  | {
+      kind: "piercing_beam";
+      tone?: "blight" | "sulfur" | "iron" | "brass";
+      segments: readonly { from: Point3D; to: Point3D }[];
+      piercedTargets: readonly { pos: Point3D; baseRadiusInches?: number }[];
+      durationMs?: number;
+      delayMs?: number;
+    }
+  | {
+      kind: "lobbed_blast";
+      phase:
+        | "full_lob_and_detonate"
+        | "outbound_to_aim"
+        | "scatter_hop_and_detonate";
+      element: "shrapnel" | "fire" | "gas";
+      from: Point3D;
+      aimPoint: Point3D;
+      landedPoint?: Point3D;
+      blastRadiusInches: number;
+      secondaryRippleRadiusInches?: number;
+      durationMs?: number;
+      delayMs?: number;
+    }
+  | {
+      kind: "origin_nova";
+      element: "gas" | "radiant" | "hellfire" | "blight";
+      origin: Point3D;
+      radiusInches: number;
+      baseRadiusInches?: number;
+      durationMs?: number;
+      delayMs?: number;
+    }
+  | {
+      kind: "melee_clash";
+      variant: "standard" | "cleave_crescent" | "heavy_critical";
+      outcome: "hit" | "miss";
+      attackerUnitId: string;
+      from: Point3D;
+      to: Point3D;
+      extraTargets?: readonly Point3D[];
+      fromBaseRadiusInches?: number;
+      toBaseRadiusInches?: number;
+      durationMs?: number;
+      delayMs?: number;
+    }
+  | {
+      kind: "occult_cast";
+      casterPos: Point3D;
+      casterBaseRadiusInches?: number;
+      donorPositions?: readonly Point3D[];
+      targetPositions?: readonly Point3D[];
+      suppressOutboundHex?: boolean;
+      durationMs?: number;
+      delayMs?: number;
+    }
+  | {
+      kind: "liturgical_command";
+      actorPos: Point3D;
+      actorBaseRadiusInches?: number;
+      recipientPositions?: readonly Point3D[];
+      durationMs?: number;
+      delayMs?: number;
+    }
+  | {
+      kind: "blood_fx";
+      variant: "splatter" | "bloodbath";
+      worldPos: Point3D;
+      unitId?: string;
+      intensity?: number;
+      fromPos?: Point3D;
+      baseRadiusInches?: number;
+      durationMs?: number;
+      delayMs?: number;
+    }
+  | {
+      kind: "infection_fx";
+      worldPos: Point3D;
+      unitId?: string;
+      intensity?: number;
+      baseRadiusInches?: number;
+      durationMs?: number;
+      delayMs?: number;
+    }
+  | {
+      kind: "sin_fx";
+      variant: "ember_gain" | "perversion_snuff";
+      worldPos: Point3D;
+      unitId?: string;
+      intensity?: number;
+      baseRadiusInches?: number;
+      durationMs?: number;
+      delayMs?: number;
+    }
+  | {
+      kind: "blessing_cleanse_fx";
+      variant: "blessing_glint" | "cleanse_motes";
+      worldPos: Point3D;
+      unitId?: string;
+      intensity?: number;
+      baseRadiusInches?: number;
+      durationMs?: number;
+      delayMs?: number;
+    }
+  | {
+      kind: "survivability_fx";
+      variant: "armour_deflect" | "tough_shatter";
+      worldPos: Point3D;
+      unitId?: string;
+      fromPos?: Point3D;
+      baseRadiusInches?: number;
+      durationMs?: number;
+      delayMs?: number;
+    }
+  | {
+      kind: "setback_backlash_fx";
+      variant: "fumble_smoke" | "iron_chain_pin" | "backlash_arc";
+      worldPos: Point3D;
+      unitId?: string;
+      from?: Point3D;
+      to?: Point3D;
+      tone?: "crimson" | "blight" | "ember";
+      baseRadiusInches?: number;
+      durationMs?: number;
+      delayMs?: number;
+    }
+  | {
+      kind: "scenario_hazard_fx";
+      variant:
+        | "scenario_flare"
+        | "cache_splinter_pop"
+        | "volatile_ichor_splash"
+        | "dangerous_terrain_sparks";
+      worldPos: Point3D;
+      unitId?: string;
+      handoffFrom?: Point3D;
+      handoffTo?: Point3D;
+      hazardTone?: "wire" | "fire" | "gas";
+      baseRadiusInches?: number;
+      durationMs?: number;
+      delayMs?: number;
     };
 
 export type ActiveCanvasAnimation = CanvasAnimationSpec & {
   readonly id: number;
   readonly startMs: number;
   readonly durationMs: number;
+  readonly delayMs?: number;
+  readonly endMs?: number;
 };
 
 export const DEFAULT_ANIMATION_DURATIONS_MS = {
@@ -127,7 +307,42 @@ export const DEFAULT_ANIMATION_DURATIONS_MS = {
   down_shudder: 240,
   ooa_decal: 400,
   deploy_presence: 280,
+  ballistic_tracer_single: 150,
+  ballistic_tracer_burst: 190,
+  ballistic_tracer_shotgun: 170,
+  stream_cone: 260,
+  piercing_beam: 220,
+  lobbed_blast_outbound: 180,
+  lobbed_blast_scatter_hop: 280,
+  lobbed_blast_full: 320,
+  origin_nova: 280,
+  melee_clash_standard: 190,
+  melee_clash_cleave: 210,
+  melee_clash_heavy: 220,
+  occult_cast: 240,
+  occult_cast_with_donors: 290,
+  liturgical_command: 260,
+  blood_splatter: 220,
+  blood_bloodbath: 320,
+  infection_fx: 260,
+  sin_fx: 260,
+  blessing_cleanse_fx: 260,
+  armour_deflect: 200,
+  tough_shatter: 300,
+  fumble_smoke: 240,
+  iron_chain_pin: 280,
+  backlash_arc: 240,
+  scenario_flare: 280,
+  cache_splinter_pop: 300,
+  volatile_ichor_splash: 300,
+  dangerous_terrain_sparks: 240,
 } as const;
+
+export function getAnimationEndMs(anim: Pick<ActiveCanvasAnimation, "startMs" | "durationMs" | "endMs">): number {
+  return typeof anim.endMs === "number" && Number.isFinite(anim.endMs)
+    ? anim.endMs
+    : anim.startMs + anim.durationMs;
+}
 
 export function getDefaultSpecDurationMs(spec: CanvasAnimationSpec): number {
   if (typeof spec.durationMs === "number" && Number.isFinite(spec.durationMs) && spec.durationMs > 0) {
@@ -154,6 +369,75 @@ export function getDefaultSpecDurationMs(spec: CanvasAnimationSpec): number {
         return DEFAULT_ANIMATION_DURATIONS_MS.ooa_decal;
       }
       return DEFAULT_ANIMATION_DURATIONS_MS.deploy_presence;
+    case "ballistic_tracer":
+      if (spec.variant === "automatic_burst") {
+        return DEFAULT_ANIMATION_DURATIONS_MS.ballistic_tracer_burst;
+      }
+      if (spec.variant === "shotgun_fan") {
+        return DEFAULT_ANIMATION_DURATIONS_MS.ballistic_tracer_shotgun;
+      }
+      return DEFAULT_ANIMATION_DURATIONS_MS.ballistic_tracer_single;
+    case "stream_cone":
+      return DEFAULT_ANIMATION_DURATIONS_MS.stream_cone;
+    case "piercing_beam":
+      return DEFAULT_ANIMATION_DURATIONS_MS.piercing_beam;
+    case "lobbed_blast":
+      if (spec.phase === "outbound_to_aim") {
+        return DEFAULT_ANIMATION_DURATIONS_MS.lobbed_blast_outbound;
+      }
+      if (spec.phase === "scatter_hop_and_detonate") {
+        return DEFAULT_ANIMATION_DURATIONS_MS.lobbed_blast_scatter_hop;
+      }
+      return DEFAULT_ANIMATION_DURATIONS_MS.lobbed_blast_full;
+    case "origin_nova":
+      return DEFAULT_ANIMATION_DURATIONS_MS.origin_nova;
+    case "melee_clash":
+      if (spec.variant === "cleave_crescent") {
+        return DEFAULT_ANIMATION_DURATIONS_MS.melee_clash_cleave;
+      }
+      if (spec.variant === "heavy_critical") {
+        return DEFAULT_ANIMATION_DURATIONS_MS.melee_clash_heavy;
+      }
+      return DEFAULT_ANIMATION_DURATIONS_MS.melee_clash_standard;
+    case "occult_cast":
+      return spec.donorPositions && spec.donorPositions.length > 0
+        ? DEFAULT_ANIMATION_DURATIONS_MS.occult_cast_with_donors
+        : DEFAULT_ANIMATION_DURATIONS_MS.occult_cast;
+    case "liturgical_command":
+      return DEFAULT_ANIMATION_DURATIONS_MS.liturgical_command;
+    case "blood_fx":
+      return spec.variant === "bloodbath"
+        ? DEFAULT_ANIMATION_DURATIONS_MS.blood_bloodbath
+        : DEFAULT_ANIMATION_DURATIONS_MS.blood_splatter;
+    case "infection_fx":
+      return DEFAULT_ANIMATION_DURATIONS_MS.infection_fx;
+    case "sin_fx":
+      return DEFAULT_ANIMATION_DURATIONS_MS.sin_fx;
+    case "blessing_cleanse_fx":
+      return DEFAULT_ANIMATION_DURATIONS_MS.blessing_cleanse_fx;
+    case "survivability_fx":
+      return spec.variant === "tough_shatter"
+        ? DEFAULT_ANIMATION_DURATIONS_MS.tough_shatter
+        : DEFAULT_ANIMATION_DURATIONS_MS.armour_deflect;
+    case "setback_backlash_fx":
+      if (spec.variant === "iron_chain_pin") {
+        return DEFAULT_ANIMATION_DURATIONS_MS.iron_chain_pin;
+      }
+      if (spec.variant === "backlash_arc") {
+        return DEFAULT_ANIMATION_DURATIONS_MS.backlash_arc;
+      }
+      return DEFAULT_ANIMATION_DURATIONS_MS.fumble_smoke;
+    case "scenario_hazard_fx":
+      if (spec.variant === "cache_splinter_pop") {
+        return DEFAULT_ANIMATION_DURATIONS_MS.cache_splinter_pop;
+      }
+      if (spec.variant === "volatile_ichor_splash") {
+        return DEFAULT_ANIMATION_DURATIONS_MS.volatile_ichor_splash;
+      }
+      if (spec.variant === "dangerous_terrain_sparks") {
+        return DEFAULT_ANIMATION_DURATIONS_MS.dangerous_terrain_sparks;
+      }
+      return DEFAULT_ANIMATION_DURATIONS_MS.scenario_flare;
   }
 }
 
@@ -254,9 +538,19 @@ export function evaluateAnimationPoseForUnit(
   nowMs: number
 ): VisualUnitPose | null {
   if (anim.durationMs <= 0) return null;
-  const rawT = (nowMs - anim.startMs) / anim.durationMs;
-  if (rawT < 0 || rawT >= 1) return null;
-  const t = clamp01(rawT);
+  const endMs = getAnimationEndMs(anim);
+  if (nowMs >= endMs) return null;
+
+  const isDelayedPreImpact = nowMs < anim.startMs;
+  if (isDelayedPreImpact && !(typeof anim.delayMs === "number" && anim.delayMs > 0)) {
+    return null;
+  }
+
+  // Clamp progress to t = 0 during pre-impact delayMs holds so knocked-back / falling /
+  // downed targets remain strictly at their pre-impact pose until projectile arrival (`startMs`).
+  const t = isDelayedPreImpact
+    ? 0
+    : clamp01((nowMs - anim.startMs) / anim.durationMs);
 
   if (anim.kind === "ground_slide" && anim.unitId === unitId) {
     const pos = samplePolyline3D(anim.waypoints, easeOutCubic(t));
@@ -344,6 +638,17 @@ export function evaluateAnimationPoseForUnit(
 
   if (anim.kind === "void_blink_swap") {
     if (anim.unitId === unitId && !anim.vanishOnly) {
+      if (isDelayedPreImpact) {
+        return {
+          x: anim.from.x,
+          y: anim.from.y,
+          z: anim.from.z,
+          liftPx: 0,
+          offsetPxX: 0,
+          offsetPxY: 0,
+          alpha: 1,
+        };
+      }
       // Brief phase-in at arrival coordinate after occult rift flash
       const alpha = t < 0.2 ? 0.35 + (t / 0.2) * 0.65 : 1;
       return {
@@ -360,6 +665,17 @@ export function evaluateAnimationPoseForUnit(
       anim.partnerUnitId === unitId &&
       anim.partnerTo
     ) {
+      if (isDelayedPreImpact && anim.partnerFrom) {
+        return {
+          x: anim.partnerFrom.x,
+          y: anim.partnerFrom.y,
+          z: anim.partnerFrom.z,
+          liftPx: 0,
+          offsetPxX: 0,
+          offsetPxY: 0,
+          alpha: 1,
+        };
+      }
       const alpha = t < 0.2 ? 0.35 + (t / 0.2) * 0.65 : 1;
       return {
         x: anim.partnerTo.x,
@@ -378,6 +694,17 @@ export function evaluateAnimationPoseForUnit(
     anim.variant === "down_shudder" &&
     anim.unitId === unitId
   ) {
+    if (isDelayedPreImpact) {
+      return {
+        x: anim.worldPos.x,
+        y: anim.worldPos.y,
+        z: anim.worldPos.z,
+        liftPx: 0,
+        offsetPxX: 0,
+        offsetPxY: 0,
+        alpha: 1,
+      };
+    }
     // Damped horizontal shudder (~3.5 cycles decaying exponentially)
     const decay = Math.pow(1 - t, 1.6);
     const offsetPxX = Math.sin(t * Math.PI * 7) * 5.2 * decay;
@@ -388,6 +715,35 @@ export function evaluateAnimationPoseForUnit(
       liftPx: 0,
       offsetPxX,
       offsetPxY: 0,
+      alpha: 1,
+    };
+  }
+
+  if (anim.kind === "melee_clash" && anim.attackerUnitId === unitId) {
+    if (isDelayedPreImpact) {
+      return null;
+    }
+    // Crisp attacker micro-jab toward target (screen Y is flipped relative to world +Y)
+    const dx = anim.to.x - anim.from.x;
+    const dy = anim.to.y - anim.from.y;
+    const dist = Math.hypot(dx, dy);
+    if (dist <= 1e-4) return null;
+    const uxScreen = dx / dist;
+    const uyScreen = -dy / dist;
+    const jabFrac = t < 0.65 ? Math.sin((t / 0.65) * Math.PI) : 0;
+    const maxJabPx =
+      anim.variant === "heavy_critical"
+        ? 7.5
+        : anim.variant === "cleave_crescent"
+        ? 6.2
+        : 5.5;
+    return {
+      x: logicalPose.x,
+      y: logicalPose.y,
+      z: logicalPose.z,
+      liftPx: 0,
+      offsetPxX: uxScreen * jabFrac * maxJabPx,
+      offsetPxY: uyScreen * jabFrac * maxJabPx,
       alpha: 1,
     };
   }
@@ -479,14 +835,21 @@ export class CanvasAnimationController {
       return 0;
     }
 
-    const start = typeof nowMs === "number" ? nowMs : this.nowFn();
-    this.lastStepMs = start;
-    this.pruneExpiredAt(start);
+    const baseNow = typeof nowMs === "number" ? nowMs : this.nowFn();
+    this.lastStepMs = baseNow;
+    this.pruneExpiredAt(baseNow);
 
     let added = 0;
     for (const spec of specs) {
       const scaledDuration = Math.round(getDefaultSpecDurationMs(spec) * mult);
       if (scaledDuration <= 0) continue;
+      const rawDelay =
+        typeof spec.delayMs === "number" &&
+        Number.isFinite(spec.delayMs) &&
+        spec.delayMs > 0
+          ? spec.delayMs
+          : 0;
+      const scaledDelay = Math.round(rawDelay * mult);
 
       if (isUnitPoseMotionAnimation(spec)) {
         const targetIds = new Set(getAnimationTargetUnitIds(spec));
@@ -500,11 +863,15 @@ export class CanvasAnimationController {
         }
       }
 
+      const startMs = baseNow + scaledDelay;
+      const endMs = startMs + scaledDuration;
       const active: ActiveCanvasAnimation = {
         ...spec,
         id: this.nextId++,
-        startMs: start,
+        startMs,
         durationMs: scaledDuration,
+        delayMs: scaledDelay,
+        endMs,
       };
       this.animations.push(active);
       added += 1;
@@ -559,20 +926,50 @@ export class CanvasAnimationController {
     return { x, y, z, liftPx, offsetPxX, offsetPxY, alpha };
   }
 
-  snapInFlightUnitMotions(): number {
+  snapInFlightUnitMotions(nowMs?: number): number {
     const before = this.animations.length;
     if (before === 0) return 0;
-    this.animations = this.animations.filter(
-      (anim) => !isUnitPoseMotionAnimation(anim)
-    );
-    const removed = before - this.animations.length;
+    const tNow = typeof nowMs === "number" ? nowMs : this.nowFn();
+    let changed = 0;
+    const nextAnims: ActiveCanvasAnimation[] = [];
+    for (const anim of this.animations) {
+      if (isUnitPoseMotionAnimation(anim)) {
+        changed += 1;
+        continue;
+      }
+      // Zero pending delayMs holds on unit-pose reaction/offset and impact FX animations
+      // so rapid human inputs never leave stale delayed effects behind.
+      if (
+        tNow < anim.startMs &&
+        ((anim.kind === "posture_presence" && anim.variant === "down_shudder") ||
+          anim.kind === "melee_clash" ||
+          anim.kind === "blood_fx" ||
+          anim.kind === "infection_fx" ||
+          anim.kind === "sin_fx" ||
+          anim.kind === "blessing_cleanse_fx" ||
+          anim.kind === "survivability_fx" ||
+          anim.kind === "setback_backlash_fx" ||
+          anim.kind === "scenario_hazard_fx")
+      ) {
+        nextAnims.push({
+          ...anim,
+          startMs: tNow,
+          delayMs: 0,
+          endMs: tNow + anim.durationMs,
+        });
+        changed += 1;
+        continue;
+      }
+      nextAnims.push(anim);
+    }
+    this.animations = nextAnims;
     if (this.animations.length === 0) {
       this.stopLoop();
     }
-    if (removed > 0) {
+    if (changed > 0) {
       this.onFrameRender?.();
     }
-    return removed;
+    return changed;
   }
 
   clearAllAnimations(): void {
@@ -587,7 +984,7 @@ export class CanvasAnimationController {
   private pruneExpiredAt(nowMs: number): void {
     if (this.animations.length === 0) return;
     this.animations = this.animations.filter(
-      (anim) => nowMs < anim.startMs + anim.durationMs
+      (anim) => nowMs < getAnimationEndMs(anim)
     );
   }
 

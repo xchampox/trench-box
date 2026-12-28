@@ -80,6 +80,7 @@ import {
 } from "./ui/rightSidebar";
 import { SpawnerDrawer } from "./ui/spawnerDrawer";
 import {
+  CombatStep1FxNonceTracker,
   translateMatchStateTransitionToFx,
   type StagedMoveFxHint,
 } from "./ui/tacticalFxTranslator";
@@ -277,6 +278,7 @@ export function bootstrap(): BootstrappedApp {
   store.registerScenarioHooks(createRegistryScenarioLifecycleHooks());
 
   const aiPreviewCache = new MemoizedAiPreviewCache();
+  const combatFxTracker = new CombatStep1FxNonceTracker();
   let autoDeployBotActive = false;
   let autoDeployBotScheduled = false;
   let pendingStagedMoveFxHint: StagedMoveFxHint | null = null;
@@ -330,12 +332,14 @@ export function bootstrap(): BootstrappedApp {
     autoDeployBotActive = false;
     autoDeployBotScheduled = false;
     pendingStagedMoveFxHint = null;
+    combatFxTracker.clear();
     clearTransientBotScatter();
     canvasRef?.clearAllAnimations();
   };
 
   subscribeFxSpeed((mode) => {
     if (mode === "instant") {
+      combatFxTracker.clear();
       canvasRef?.clearAllAnimations();
       prevFxStateSnapshot = null;
     } else {
@@ -470,6 +474,9 @@ export function bootstrap(): BootstrappedApp {
     isHumanDispatchLocked: () => getHumanDispatchLock(),
     onBeforeHumanAction: () => {
       canvasRef?.snapInFlightUnitMotions();
+    },
+    onResetCombatFxNonces: () => {
+      combatFxTracker.clear();
     },
     onTogglesChanged: () => {
       syncDockMountsAndSightline();
@@ -891,6 +898,7 @@ export function bootstrap(): BootstrappedApp {
           next: nextSnapshotState,
           ruleset: store.getRuleset(),
           stagedMoveHint: stagedHint,
+          combatFxTracker,
         });
         if (fxSpecs.length > 0) {
           canvasRef?.enqueueAnimations(fxSpecs);

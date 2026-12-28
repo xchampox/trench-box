@@ -347,6 +347,7 @@ export interface CombatPanelCallbacks {
   onTransientBotScatter?: (vis: TransientBotScatterVisual) => void;
   isHumanDispatchLocked?: () => { locked: boolean; reason?: string | null };
   onBeforeHumanAction?: () => void;
+  onResetCombatFxNonces?: () => void;
 }
 
 export class CombatPanel {
@@ -697,6 +698,7 @@ export class CombatPanel {
     this.hudLogDrag.resetPosition();
     this.hudLogEl.classList.add("hidden");
     this.hudLogEl.innerHTML = "";
+    this.callbacks.onResetCombatFxNonces?.();
   }
 
   syncHudLogClearance(): number {
@@ -873,6 +875,9 @@ export class CombatPanel {
     const hadSpecial = Boolean(this.specialActionsAttackerId);
     this.resetTransientRollModifiers();
     this.lastActionScopeKey = "";
+    if (!this.store.getState().pendingReaction) {
+      this.callbacks.onResetCombatFxNonces?.();
+    }
     if (!hadTargeting && !hadSpecial) return false;
     this.specialActionsAttackerId = null;
     this.specialActionSelectedId = null;
@@ -8501,6 +8506,7 @@ export class CombatPanel {
 
     this.retreatFsKey = "";
     this.resetRetreatFsModifiers();
+    this.callbacks.onResetCombatFxNonces?.();
     this.store.replaceMatchState(res.state);
     this.callbacks.onToast(`↩ ${res.summary}`, "info");
     this.render();

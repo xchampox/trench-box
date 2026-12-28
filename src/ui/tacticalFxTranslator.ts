@@ -1,11 +1,12 @@
 /**
- * Tactical FX Intent Translator (`M7F.1`) — lives strictly OUTSIDE `src/engine/`.
+ * Tactical FX Intent Translator (`M7F.1` + `M7F.2a` + `M7F.2b`) — lives strictly OUTSIDE `src/engine/`.
  *
- * Inspects `prev -> next` MatchState diffs, `actionLog.at(-1)`, `combatLog`,
- * status flags, abilities/spells, and optional transient staged-move 3D waypoints
- * to emit 100% rules-agnostic `CanvasAnimationSpec[]` descriptors for `BattlefieldCanvas`.
+ * Inspects `prev -> next` MatchState diffs, `actionLog.at(-1)`, `combatLog`, `rollLog`,
+ * multi-step `pendingReaction` stages, status flags, abilities/spells, and optional
+ * transient staged-move 3D waypoints to emit 100% rules-agnostic `CanvasAnimationSpec[]`
+ * descriptors for `BattlefieldCanvas` across all 22 tactical FX primitives.
  *
- * Zero MatchState fields; zero side effects.
+ * Zero MatchState fields; zero side effects outside the optional transient nonce tracker.
  */
 
 import type {
@@ -26,6 +27,19 @@ import {
   FADED_STEALTH_FLAG,
   HIDDEN_STEALTH_FLAG,
 } from "../rulesets/v1_0/factions/hereticLegionPassives";
+import {
+  CombatStep1FxNonceTracker,
+  buildCombatSessionNonce,
+  resolveScenarioMarkerTargetPos,
+  translateCombatDeliveryFx,
+} from "./combatDeliveryFx";
+import { translateEconomySurvivabilityAndHazardFx } from "./economyHazardFx";
+
+export {
+  CombatStep1FxNonceTracker,
+  buildCombatSessionNonce,
+  resolveScenarioMarkerTargetPos,
+};
 
 export interface StagedMoveFxHint {
   unitId: string;
@@ -39,6 +53,7 @@ export interface TacticalActionFxHint {
   type?: string;
   unitId?: string;
   targetUnitId?: string;
+  targetScenarioMarkerId?: string;
   actionKey?: string;
   actionId?: string;
   isTrample?: boolean;
@@ -46,6 +61,13 @@ export interface TacticalActionFxHint {
   isPull?: boolean;
   isLedgeFall?: boolean;
   deployedViaSpecialInfiltrator?: boolean;
+  sinDonorUnitIds?: readonly string[];
+  beamChainHop?: boolean;
+  isHealOrCleanse?: boolean;
+  isPerversionSnuff?: boolean;
+  isDangerousTerrain?: boolean;
+  isVolatileReaction?: boolean;
+  isPinOrFear?: boolean;
 }
 
 export interface TacticalFxTransitionInput {
@@ -54,6 +76,7 @@ export interface TacticalFxTransitionInput {
   ruleset: RulesetConstants;
   stagedMoveHint?: StagedMoveFxHint | null;
   actionHint?: TacticalActionFxHint | null;
+  combatFxTracker?: CombatStep1FxNonceTracker | null;
 }
 
 const MOVE_EPSILON = 0.05;
@@ -377,15 +400,39 @@ function detectTrampleFx(
 export function translateMatchStateTransitionToFx(
   input: TacticalFxTransitionInput
 ): CanvasAnimationSpec[] {
-  const { prev, next, ruleset, stagedMoveHint, actionHint } = input;
+  const { prev, next, ruleset, stagedMoveHint, actionHint, combatFxTracker } =
+    input;
   const lastAction = getNewlyAppendedAction(prev, next);
   if (isBulkBoardResetOrLoad(prev, next, lastAction)) {
+    combatFxTracker?.clear();
     return [];
   }
 
   const specs: CanvasAnimationSpec[] = [];
   const newCombatLogs = getNewCombatLogs(prev, next);
   const newSpells = detectNewlyAddedSpells(prev, next);
+
+  // =========================================================================
+  // M7F.2a Attack Delivery Primitives (8–15), Step-1 Nonce Dedup & Scatter Split
+  // =========================================================================
+  const delivery = translateCombatDeliveryFx({
+    prev,
+    next,
+    ruleset,
+    lastAction,
+    newCombatLogs,
+    actionHint,
+    combatFxTracker,
+  });
+  for (const dSpec of delivery.specs) {
+    specs.push(dSpec);
+  }
+  const reactionDelayMs = delivery.targetReactionDelayMs;
+  const shouldDelayUnitReaction = (uid: string): boolean => {
+    if (reactionDelayMs <= 0) return false;
+    if (!delivery.attackerId) return true;
+    return uid !== delivery.attackerId || delivery.isFumbleSelfHit;
+  };
 
   // Gather all moved units present in both prev and next
   interface MovedUnitEntry {
@@ -615,6 +662,9 @@ export function translateMatchStateTransitionToFx(
         peakLiftPx: heavyLanding ? 26 : 18,
         heavyLanding,
         baseRadiusInches: radiusInches,
+        ...(shouldDelayUnitReaction(m.unitId)
+          ? { delayMs: reactionDelayMs }
+          : {}),
       });
       handledMovedIds.add(m.unitId);
       continue;
@@ -659,6 +709,9 @@ export function translateMatchStateTransitionToFx(
         to: nextPos,
         ...(actorWorld ? { actorWorld } : {}),
         baseRadiusInches: radiusInches,
+        ...(shouldDelayUnitReaction(m.unitId)
+          ? { delayMs: reactionDelayMs }
+          : {}),
       });
       handledMovedIds.add(m.unitId);
       continue;
@@ -757,16 +810,22 @@ export function translateMatchStateTransitionToFx(
   for (const [unitId, prevU] of Object.entries(prev.units)) {
     const nextU = next.units[unitId];
     const radiusInches = getBaseRadiusInchesForUnit(prev, unitId);
+    const prof = findProfile(prev, unitId) ?? findProfile(next, unitId);
     const prevOoA = isUnitOoA(prevU);
     const nextOoA = isUnitOoA(nextU);
 
     if (!prevOoA && nextOoA) {
       // Independent world-coord OoA decal at (prev.x, prev.y, prev.z)
+      // Carries `side` & `unitCode` so delayed fast-path kills hold a pre-impact token silhouette until startMs.
       specs.push({
         kind: "posture_presence",
         variant: "ooa_decal",
         worldPos: toPoint3D(prevU),
         baseRadiusInches: radiusInches,
+        ...(prof ? { side: prof.side, unitCode: prof.code } : {}),
+        ...(shouldDelayUnitReaction(unitId)
+          ? { delayMs: reactionDelayMs }
+          : {}),
       });
       continue;
     }
@@ -781,6 +840,9 @@ export function translateMatchStateTransitionToFx(
           unitId,
           worldPos: toPoint3D(nextU),
           baseRadiusInches: radiusInches,
+          ...(shouldDelayUnitReaction(unitId)
+            ? { delayMs: reactionDelayMs }
+            : {}),
         });
       }
     }
@@ -821,6 +883,25 @@ export function translateMatchStateTransitionToFx(
       worldPos: toPoint3D(nextU),
       baseRadiusInches: radiusInches,
     });
+  }
+
+  // =========================================================================
+  // M7F.2b Marker Economy, Survivability, Backlash & Scenario Hazards (16–22)
+  // =========================================================================
+  const economyHazardSpecs = translateEconomySurvivabilityAndHazardFx({
+    prev,
+    next,
+    ruleset,
+    lastAction,
+    newCombatLogs,
+    deliveryArrivalMs: reactionDelayMs,
+    attackerId: delivery.attackerId,
+    isFumbleSelfHit: delivery.isFumbleSelfHit,
+    sinDonorUnitIds: delivery.sinDonorUnitIds,
+    actionHint,
+  });
+  for (const eSpec of economyHazardSpecs) {
+    specs.push(eSpec);
   }
 
   return specs;
