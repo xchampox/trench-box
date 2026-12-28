@@ -69,12 +69,14 @@ import {
   computeDashRollModifiers,
   computeStandardMoveAllowance,
   evaluateActivationEconomy,
+  evaluateChargeTargetCandidates,
   evaluateEndOfActivationCourtTicks,
   evaluateMove,
   evaluatePerversionOfGodsLawsOption,
   evaluateStartOfActivationHooks,
   getEngagedOpposingUnits,
   planFrontlineFirstSinDeductions,
+  resolveLockedChargeDestination,
   resolveOpponentPerversionChoice,
   resolveUnitChargeBonusSpec,
   unitHasChthonicVessel,
@@ -100,12 +102,14 @@ import {
   executeRetreatFreeStrikes,
   extractUnitCombatActions,
   getLockedTenderiserMaulState,
+  getPendingCombatLedgeFall,
   getPendingCombatPostDamage,
   getPendingCombatPreInjury,
   getPendingCombatScatter,
   getPendingRetreatFreeStrike,
   planDefaultSinDeductions,
   resolveDefenderArmourSplit,
+  resolveMultiStepCombatLedgeFall,
   resolveMultiStepCombatPostDamage,
   resolveMultiStepCombatPreInjury,
   resolveMultiStepCombatScatter,
@@ -313,6 +317,7 @@ export interface MatchAttackPacketToggles {
 }
 
 export const SELECT_SCENARIO_POST_DEPLOY = "select_scenario_post_deploy" as const;
+export const RESOLVE_LEDGE_FALL = "resolve_ledge_fall" as const;
 
 export type MatchActionPacket =
   | { type: "lock_terrain"; side: Side; editedManually?: boolean; builderSide?: Side }
@@ -368,7 +373,14 @@ export type MatchActionPacket =
   | { type: "break_vessel"; side: Side; unitId: string }
   | { type: "defer_activation"; side: Side; unitId: string; sinDeductions?: { unitId: string; amount: number }[] }
   | { type: "attempt_dash"; side: Side; unitId: string; attackerBlessingSpent?: number; useUnholyTrinketOnFail?: boolean; useHolyDieselBoost?: boolean }
-  | { type: "declare_charge"; side: Side; unitId: string; targetUnitIds: string[] }
+  | {
+      type: "declare_charge";
+      side: Side;
+      unitId: string;
+      targetUnitId?: string;
+      targetUnitIds?: string[];
+      manualBonusRoll?: number;
+    }
   | {
       type: "move_unit";
       side: Side;
@@ -458,6 +470,18 @@ export type MatchActionPacket =
       useVileFerment?: boolean;
       perTargetModifiers?: Record<string, PerTargetInjuryModifiers>;
       manualInjuryDice?: number[];
+    }
+  | {
+      type: "resolve_ledge_fall";
+      side: Side;
+      reactionId?: string;
+      blessingSpent?: number;
+      bloodSpentByOpponent?: number;
+      infectionSpentByOpponent?: number;
+      useBlackHeart?: boolean;
+      sinDeductionsOverride?: { unitId: string; amount: number }[];
+      manualActionDice?: number[];
+      manualFallInjuryDice?: number[];
     }
   | {
       type: "resolve_combat_post_damage";
@@ -856,6 +880,8 @@ function buildFireteamSnapshot(act: ActiveActivationState): FireteamMemberEconom
     stoodUpFromDown: act.stoodUpFromDown, movementSlot: act.movementSlot,
     moveAllowanceInches: act.moveAllowanceInches, moveUsedInches: act.moveUsedInches,
     moveStartPose: act.moveStartPose ? { ...act.moveStartPose } : null,
+    ...(act.declaredChargeTargetId !== undefined ? { declaredChargeTargetId: act.declaredChargeTargetId } : {}),
+    ...(act.chargeSucceeded !== undefined ? { chargeSucceeded: act.chargeSucceeded } : {}),
     chargeTargetIds: [...act.chargeTargetIds], chargeBonusRoll: act.chargeBonusRoll,
     dashAttempted: act.dashAttempted, dashPassed: act.dashPassed, dashFailedEndPending: act.dashFailedEndPending,
     dashAllowanceInches: act.dashAllowanceInches, dashUsedInches: act.dashUsedInches,
@@ -1416,6 +1442,7 @@ export function applyMatchAction(
       cleanPacket.type === "cancel_retreat_free_strike" ||
       cleanPacket.type === "resolve_combat_scatter" ||
       cleanPacket.type === "resolve_combat_pre_injury" ||
+      cleanPacket.type === "resolve_ledge_fall" ||
       cleanPacket.type === "resolve_combat_post_damage" ||
       (cleanPacket.type === "move_unit" &&
         cleanPacket.mode === "retreat" &&
@@ -1427,6 +1454,7 @@ export function applyMatchAction(
         state.pendingReaction?.kind === "special_action_choice" ||
         state.pendingReaction?.kind === "combat_scatter" ||
         state.pendingReaction?.kind === "combat_pre_injury" ||
+        state.pendingReaction?.kind === "combat_ledge_fall" ||
         state.pendingReaction?.kind === "combat_post_damage"
     );
   const expectedSide = rawExpectedSide ?? (isSandboxActiveSpecialAction ? cleanPacket.side : null);
@@ -1448,6 +1476,8 @@ export function applyMatchAction(
       cleanPacket.type === "resolve_combat_scatter") ||
       (state.pendingReaction?.kind === "combat_pre_injury" &&
         cleanPacket.type === "resolve_combat_pre_injury") ||
+      (state.pendingReaction?.kind === "combat_ledge_fall" &&
+        cleanPacket.type === "resolve_ledge_fall") ||
       (state.pendingReaction?.kind === "combat_post_damage" &&
         cleanPacket.type === "resolve_combat_post_damage"));
   if (
@@ -1463,6 +1493,7 @@ export function applyMatchAction(
     const isRetreatFs = state.pendingReaction.kind === "retreat_free_strike";
     const isCombatScatter = state.pendingReaction.kind === "combat_scatter";
     const isCombatPreInjury = state.pendingReaction.kind === "combat_pre_injury";
+    const isCombatLedgeFall = state.pendingReaction.kind === "combat_ledge_fall";
     const isCombatPostDamage = state.pendingReaction.kind === "combat_post_damage";
     if (isSpecialChoice) {
       if (cleanPacket.type !== "resolve_special_choice") {
@@ -1501,6 +1532,15 @@ export function applyMatchAction(
           state,
           awaitingSide: expectedSide,
           reason: `Pending Pre-Injury roll choice must be resolved first.`,
+        };
+      }
+    } else if (isCombatLedgeFall) {
+      if (cleanPacket.type !== "resolve_ledge_fall") {
+        return {
+          ok: false,
+          state,
+          awaitingSide: expectedSide,
+          reason: `Pending Ledge-Fall Success Roll must be resolved first.`,
         };
       }
     } else if (isCombatPostDamage) {
@@ -2093,18 +2133,53 @@ export function applyMatchAction(
       if (!act || act.unitId !== cleanPacket.unitId) return fail("Unit is not active.");
       const p = findProfile(draft, act.unitId);
       const econ = evaluateActivationEconomy(draft, ruleset, act.unitId);
-      if (!p || !econ?.chargeStatus.enabled || cleanPacket.targetUnitIds.length === 0) return fail("Charge not available.");
+      if (!p || !econ?.chargeStatus.enabled) return fail("Charge not available.");
+
+      const candidates = evaluateChargeTargetCandidates(draft, ruleset, p.id);
+      const requestedTargetId =
+        cleanPacket.targetUnitId ??
+        (Array.isArray(cleanPacket.targetUnitIds) && cleanPacket.targetUnitIds.length > 0
+          ? cleanPacket.targetUnitIds[0]
+          : undefined) ??
+        candidates.find((c) => c.eligible)?.targetId ??
+        null;
+      if (!requestedTargetId) {
+        return fail('No legal Charge target within 12" and Line of Sight.');
+      }
+      const matchedCand = candidates.find((c) => c.targetId === requestedTargetId);
+      if (!act.refereeOverride) {
+        if (!matchedCand) {
+          return fail("Declared Charge target is not an active enemy model.");
+        }
+        if (!matchedCand.eligible) {
+          return fail(
+            matchedCand.ineligibleReason ??
+              `[${matchedCand.code}] is not a legal Charge target.`
+          );
+        }
+      }
+
       if (isFromBelowMatch(draft)) {
         const chVKey = nextVolatileActionInvocationKey(draft, "charge");
         armVolatileReactionForAction(draft, ruleset, p.id, chVKey);
       }
       const spec = resolveUnitChargeBonusSpec(p, ruleset.catalog, ruleset, draft);
       const rng = nextDeterministicMatchRng(draft, `charge_${p.id}`);
+      const hasManualBonus =
+        typeof cleanPacket.manualBonusRoll === "number" &&
+        Number.isFinite(cleanPacket.manualBonusRoll);
       const bonusRoll =
-        spec.kind === "d6"
-          ? unitHasShockCharge(p, ruleset.catalog) ? Math.max(rollD6WithRng(rng), rollD6WithRng(rng)) : rollD6WithRng(rng)
-          : spec.kind === "d3" ? Math.ceil(rollD6WithRng(rng) / 2)
-          : spec.kind === "heavy_zero" ? 0 : spec.maxBonusInches;
+        spec.kind === "heavy_zero"
+          ? 0
+          : spec.kind === "flat_max"
+          ? spec.maxBonusInches
+          : hasManualBonus
+          ? Math.max(1, Math.min(spec.dieSides, Math.round(cleanPacket.manualBonusRoll!)))
+          : spec.kind === "d6"
+          ? unitHasShockCharge(p, ruleset.catalog)
+            ? Math.max(rollD6WithRng(rng), rollD6WithRng(rng))
+            : rollD6WithRng(rng)
+          : Math.ceil(rollD6WithRng(rng) / 2);
       if (
         !act.dashAttempted &&
         !act.shootUsed &&
@@ -2118,10 +2193,13 @@ export function applyMatchAction(
       }
       act.movementSlot = "charge";
       act.activeDragMode = "charge";
-      act.chargeTargetIds = [...cleanPacket.targetUnitIds];
+      act.declaredChargeTargetId = requestedTargetId;
+      act.chargeSucceeded = null;
+      act.chargeTargetIds = [requestedTargetId];
       act.chargeBonusRoll = bonusRoll;
       act.moveAllowanceInches = computeChargeMoveAllowance(p, ruleset, act.stoodUpFromDown, bonusRoll, false, draft);
-      return succeed(`[${p.code}] declared Charge (${act.moveAllowanceInches}").`);
+      const tgtCode = matchedCand?.code ?? findProfile(draft, requestedTargetId)?.code ?? requestedTargetId;
+      return succeed(`[${p.code}] declared Charge → [${tgtCode}] (${act.moveAllowanceInches}").`);
     }
 
     case "move_unit": {
@@ -2303,19 +2381,41 @@ export function applyMatchAction(
           : mode === "move" && execMoveEval.ignoresEngagement
           ? execMoveEval.exemptEngagementEnemyIds
           : undefined;
-      const evalPath = evaluateMovePath3D({
-        rawPoints: [{ x: u.x, y: u.y }, { x: roundCoord(cleanPacket.x), y: roundCoord(cleanPacket.y) }],
-        startZ: u.z, rot, base: p.base, effHeight: getEffectiveSilhouetteHeight(p, u, ruleset.statusFlags),
-        maxMove: maxRemain, effectiveMoveCharacteristic: mode === "dash" ? act.dashAllowanceInches : act.moveAllowanceInches,
-        preferClimbDown: cleanPacket.preferClimbDown, fly: p.fly,
-        ignoreDifficultTerrain: execMoveEval.ignoresDifficultTerrain,
-        autoSnapZ: true, clampToMove: true,
-        terrain: [...baseTerrain, ...goldenCalfOverlays], movementRules: ruleset.movement, blockers, board: draft.board,
-        enemyEngagementBuffer: mode === "retreat" ? undefined : {
-          opposingSide: oppositeSide(p.side), bufferInches: ruleset.movement.meleeRangeInches,
-          exemptUnitIds: moveExemptEnemyIds,
-        },
-      });
+      const declaredChargeId =
+        mode === "charge"
+          ? act.declaredChargeTargetId ?? act.chargeTargetIds[0] ?? null
+          : null;
+      const lockedChargeRes =
+        mode === "charge" && declaredChargeId && !act.refereeOverride
+          ? resolveLockedChargeDestination({
+              state: draft,
+              ruleset,
+              chargerId: p.id,
+              targetUnitId: declaredChargeId,
+              chargeBudget: maxRemain,
+              desiredPos: { x: roundCoord(cleanPacket.x), y: roundCoord(cleanPacket.y) },
+              desiredZ: typeof cleanPacket.z === "number" ? roundCoord(cleanPacket.z) : null,
+              desiredRot: rot,
+              preferClimbDown: cleanPacket.preferClimbDown,
+              ignoreDifficultTerrain: execMoveEval.ignoresDifficultTerrain,
+              terrainOverride: [...baseTerrain, ...goldenCalfOverlays],
+            })
+          : null;
+      const evalPath =
+        lockedChargeRes?.evalPath ??
+        evaluateMovePath3D({
+          rawPoints: [{ x: u.x, y: u.y }, { x: roundCoord(cleanPacket.x), y: roundCoord(cleanPacket.y) }],
+          startZ: u.z, rot, base: p.base, effHeight: getEffectiveSilhouetteHeight(p, u, ruleset.statusFlags),
+          maxMove: maxRemain, effectiveMoveCharacteristic: mode === "dash" ? act.dashAllowanceInches : act.moveAllowanceInches,
+          preferClimbDown: cleanPacket.preferClimbDown, fly: p.fly,
+          ignoreDifficultTerrain: execMoveEval.ignoresDifficultTerrain,
+          autoSnapZ: true, clampToMove: true,
+          terrain: [...baseTerrain, ...goldenCalfOverlays], movementRules: ruleset.movement, blockers, board: draft.board,
+          enemyEngagementBuffer: mode === "retreat" ? undefined : {
+            opposingSide: oppositeSide(p.side), bufferInches: ruleset.movement.meleeRangeInches,
+            exemptUnitIds: moveExemptEnemyIds,
+          },
+        });
 
       const usedBefore = mode === "dash" ? act.dashUsedInches : act.moveUsedInches;
       const prevPos = { x: u.x, y: u.y, z: u.z };
@@ -2405,6 +2505,25 @@ export function applyMatchAction(
         act.movementSlot = mode;
         act.activeDragMode = mode;
         act.moveUsedInches = roundCoord(usedBefore + spent);
+        if (mode === "charge" && declaredChargeId) {
+          const declProf = findProfile(draft, declaredChargeId);
+          const declUnit = draft.units[declaredChargeId];
+          let chargeSucceededNow = lockedChargeRes ? lockedChargeRes.chargeSucceeded : true;
+          if (declProf && declUnit) {
+            const g2 = measureBaseEdgeGap2D(
+              { center: { x: u.x, y: u.y }, rot: u.rot, base: p.base },
+              { center: { x: declUnit.x, y: declUnit.y }, rot: declUnit.rot, base: declProf.base }
+            ).gap2D;
+            const g3 = measureBaseEdgeGap3D(g2, u.z, declUnit.z);
+            chargeSucceededNow = g3 <= ruleset.movement.meleeRangeInches + 1e-4;
+          }
+          act.chargeSucceeded = chargeSucceededNow;
+          if (chargeSucceededNow && lockedChargeRes && lockedChargeRes.engagedEnemyIds.length > 0) {
+            act.chargeTargetIds = Array.from(
+              new Set([declaredChargeId, ...lockedChargeRes.engagedEnemyIds])
+            );
+          }
+        }
       }
 
       const minDiveDrop =
@@ -2612,6 +2731,12 @@ export function applyMatchAction(
         flushAllArmedVolatileReactionBlood(draft, ruleset, p.id);
       }
       checkImmediateTableWipe(draft, ruleset, descriptor);
+      if (mode === "charge" && act.chargeSucceeded === false) {
+        const shortBy = lockedChargeRes?.shortByInches ?? 0.1;
+        return succeed(
+          `[${p.code}] Charge Failed (short by ${shortBy.toFixed(1)}") — advanced ${spent.toFixed(1)}" toward target.`
+        );
+      }
       return succeed(`[${p.code}] ${mode} ${spent.toFixed(1)}" to (${u.x.toFixed(1)}, ${u.y.toFixed(1)}, z=${u.z.toFixed(1)}).`);
     }
 
@@ -6117,6 +6242,89 @@ export function applyMatchAction(
             draft: nextState,
             ruleset,
             unitId: pending.payload.finalization.attackerId,
+          });
+        }
+        if (isFromBelowMatch(nextState)) {
+          syncFromBelowOoADropsAndVisuals(nextState, ruleset);
+        }
+      }
+      if (
+        nextState.scenarioState?.phase === "activation" &&
+        !nextState.activeActivation &&
+        !nextState.pendingReaction &&
+        !hasUnactivatedUnitsForSide(nextState, ruleset, "south") &&
+        !hasUnactivatedUnitsForSide(nextState, ruleset, "north")
+      ) {
+        beginMoralePhase(nextState, ruleset, descriptor);
+      }
+      nextState.actionLog = [
+        ...(state.actionLog ?? []),
+        cleanPacket as SerializedMatchAction,
+      ];
+      return {
+        ok: true,
+        state: nextState,
+        awaitingSide: getAwaitingSide(nextState, ruleset),
+        summary: msRes.toastMessage,
+      };
+    }
+
+    case "resolve_ledge_fall": {
+      const pending = getPendingCombatLedgeFall(draft);
+      if (!pending) return fail("No pending Ledge-Fall reaction.");
+      const msRes = resolveMultiStepCombatLedgeFall({
+        state: draft,
+        ruleset,
+        reactionId: cleanPacket.reactionId,
+        blessingSpent: cleanPacket.blessingSpent,
+        bloodSpentByOpponent: cleanPacket.bloodSpentByOpponent,
+        infectionSpentByOpponent: cleanPacket.infectionSpentByOpponent,
+        useBlackHeart: cleanPacket.useBlackHeart,
+        sinDeductionsOverride: cleanPacket.sinDeductionsOverride,
+        manualActionDice: cleanPacket.manualActionDice,
+        manualFallInjuryDice: cleanPacket.manualFallInjuryDice,
+        rng: nextDeterministicMatchRng(draft, `ms_ledge_${pending.reactionId}`),
+      });
+      if (!msRes.ok) return fail(msRes.reason ?? "Illegal Ledge-Fall resolution.");
+      const nextState = msRes.state;
+      const fin = pending.payload.finalization;
+      const hadActiveLedge = Boolean(draft.activeActivation?.unitId === fin.attackerId);
+      if (msRes.committedLogEntry) {
+        if (isFromBelowMatch(nextState)) {
+          for (const d of msRes.committedPlan?.unitDeltas ?? []) {
+            if (d.movedTo) {
+              checkIchorPitForcedMove(
+                nextState,
+                d.unitId,
+                fin.attackerId,
+                nextDeterministicMatchRng(nextState, `ichor_lf_${d.unitId}`),
+                ruleset,
+                state.units[d.unitId]
+              );
+            }
+          }
+        }
+        hooks.onCombatSubAttackCommitted?.({
+          draft: nextState,
+          before: state,
+          ruleset,
+          attackerId: fin.attackerId,
+          actionMode: fin.actionMode,
+          isMeleeAttack: fin.isMeleeAttack,
+          isTrueAttack: true,
+          unitDeltas: msRes.committedPlan?.unitDeltas ?? [],
+          combatLogEntry: msRes.committedLogEntry,
+        });
+      }
+      if (msRes.stage === "done") {
+        if (isFromBelowMatch(nextState)) {
+          flushAllArmedVolatileReactionBlood(nextState, ruleset, fin.attackerId);
+        }
+        if (hadActiveLedge && !nextState.activeActivation) {
+          hooks.onActivationEnded?.({
+            draft: nextState,
+            ruleset,
+            unitId: fin.attackerId,
           });
         }
         if (isFromBelowMatch(nextState)) {

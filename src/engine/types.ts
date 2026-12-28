@@ -292,6 +292,8 @@ export interface FireteamMemberEconomySnapshot {
   moveAllowanceInches: number;
   moveUsedInches: number;
   moveStartPose?: { x: number; y: number; rot: number } | null;
+  declaredChargeTargetId?: string | null;
+  chargeSucceeded?: boolean | null;
   chargeTargetIds: string[];
   chargeBonusRoll: number | null;
   dashAttempted: boolean;
@@ -327,6 +329,8 @@ export interface ActiveActivationState {
   moveAllowanceInches: number;
   moveUsedInches: number;
   moveStartPose?: { x: number; y: number; rot: number } | null;
+  declaredChargeTargetId?: string | null;
+  chargeSucceeded?: boolean | null;
   chargeTargetIds: string[];
   chargeBonusRoll: number | null;
   dashAttempted: boolean;

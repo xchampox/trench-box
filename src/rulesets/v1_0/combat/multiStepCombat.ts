@@ -10,6 +10,8 @@ import {
 } from "../../../engine/combat";
 import { computeInjuryOdds } from "../../../engine/diceOdds";
 import {
+  areBasesOverlapping2D,
+  baseSupportRadiusInWorldDir,
   buildUnitLoSOccluders,
   computePointToPointLoS25D,
   computePointToUnitLoS25D,
@@ -26,11 +28,13 @@ import {
 } from "../../../engine/geometry";
 import {
   checkImmediateTableWipe,
+  isFootprintCleanAgainstSunkenTrenches,
   nextDeterministicMatchRng,
   oppositeSide,
 } from "../../../engine/matchLoop";
 import type {
   CombatLogEntry,
+  LedgeDropProximity,
   MatchState,
   Point2D,
   RollLogEntry,
@@ -58,6 +62,10 @@ import {
   resolveUnitEffectiveFactionId,
 } from "../loadoutRules";
 import { unitHasSurgicalStrike } from "../passiveModifiers";
+import {
+  evaluateUnitStuntModifiers,
+  executeV1FallingInjury,
+} from "../stuntRules";
 import {
   evaluateCoinSongBlessingGain,
   evaluateOmniaDevorandaMeleeDownSinGain,
@@ -108,6 +116,7 @@ import {
 } from "./previewAndOdds";
 import {
   executeCombatSubAttack,
+  type DeferredLedgeFallCheckPlan,
   type ExecutedCombatSubAttackPlan,
   type PerTargetInjuryDecision,
   type PreComputedCombatHitSlot,
@@ -134,6 +143,7 @@ export type MultiStepCombatStage =
   | "done"
   | "combat_scatter"
   | "combat_pre_injury"
+  | "combat_ledge_fall"
   | "combat_post_damage";
 
 export interface TransientBotScatterVisual {
@@ -255,6 +265,37 @@ export type KnightlyCodePostDamageChoice =
   | { kind: "blessing" }
   | { kind: "heal_blood"; targetUnitId: string }
   | { kind: "skip" };
+
+export interface PendingLedgeFallCheckEntry {
+  unitId: string;
+  code: string;
+  name: string;
+  side: Side;
+  ledge: LedgeDropProximity;
+  pendingDownMarkerDeltas: Record<string, number>;
+  pendingAddFlags: string[];
+  pendingRemoveFlags: string[];
+  wasActiveUnit: boolean;
+}
+
+export interface PendingCombatLedgeFallPayload {
+  finalization: DeferredCombatFinalizationContext;
+  combatLogEntryId: string;
+  checks: PendingLedgeFallCheckEntry[];
+  injurySummaryText: string;
+  attackerSelfIncapacitated: boolean;
+  bloodMagicCastSpent: boolean;
+  extraAppliedTriggerKeys: string[];
+  deferredPostDamage?: Omit<
+    PendingCombatPostDamagePayload,
+    | "finalization"
+    | "combatLogEntryId"
+    | "injurySummaryText"
+    | "attackerSelfIncapacitated"
+    | "bloodMagicCastSpent"
+    | "extraAppliedTriggerKeys"
+  > | null;
+}
 
 export interface PendingCombatPostDamagePayload {
   finalization: DeferredCombatFinalizationContext;
@@ -406,6 +447,18 @@ export function getPendingCombatPreInjury(
   return { reactionId: rx.id, awaitingSide: rx.awaitingSide, payload };
 }
 
+export function getPendingCombatLedgeFall(
+  state: MatchState
+): { reactionId: string; awaitingSide: Side; payload: PendingCombatLedgeFallPayload } | null {
+  const rx = state.pendingReaction;
+  if (!rx || rx.kind !== "combat_ledge_fall" || !rx.payload) return null;
+  const payload = rx.payload as unknown as PendingCombatLedgeFallPayload;
+  if (!payload.finalization || !Array.isArray(payload.checks) || payload.checks.length === 0) {
+    return null;
+  }
+  return { reactionId: rx.id, awaitingSide: rx.awaitingSide, payload };
+}
+
 export function getPendingCombatPostDamage(
   state: MatchState
 ): { reactionId: string; awaitingSide: Side; payload: PendingCombatPostDamagePayload } | null {
@@ -421,6 +474,7 @@ export function isPendingMultiStepCombatReaction(state: MatchState): boolean {
   return (
     k === "combat_scatter" ||
     k === "combat_pre_injury" ||
+    k === "combat_ledge_fall" ||
     k === "combat_post_damage"
   );
 }
@@ -1771,6 +1825,10 @@ function proceedFromPreInjuryToInjuryAndPostDamage(input: {
       prePayload.skipTrenchantGaleroPreBlessingIds,
   };
 
+  const hasHumanParticipantForLedge =
+    resolveSideController(draft, fin.attackerSide) === "human" ||
+    resolveSideController(draft, oppositeSide(fin.attackerSide)) === "human";
+
   const plan = executeCombatSubAttack({
     state: draft,
     ruleset,
@@ -1795,6 +1853,7 @@ function proceedFromPreInjuryToInjuryAndPostDamage(input: {
     bloodMagicSinDeductions: step2Selection.bloodMagicSinDeductions,
     subAttackIndex: fin.subAttackIndex,
     subAttackTotal: fin.subAttackTotal,
+    deferInteractiveLedgeChecks: hasHumanParticipantForLedge && !input.autoDrainSteps,
     deferParasiteHostToPostDamage: deferParasiteHost,
     deferPilgrimKillChoicesToPostDamage: deferPilgrimKillChoices,
     preComputedStep1: preStep1,
@@ -2011,6 +2070,73 @@ function proceedFromPreInjuryToInjuryAndPostDamage(input: {
       ti.targetProfile.id === fin.attackerId &&
       (ti.injury.appliesDownFlag || ti.injury.appliesOoaFlag)
   );
+
+  // Interactive RAW v1.1 Ledge-Fall Check (Rulebook p. 23):
+  // Pause BEFORE placing standing victim(s) Down when within 1.0" of a >= 1.0" ledge drop!
+  const deferredLedgeChecks: DeferredLedgeFallCheckPlan[] =
+    plan.deferredLedgeChecks ?? [];
+  if (deferredLedgeChecks.length > 0 && !input.autoDrainSteps) {
+    const firstCheck = deferredLedgeChecks[0];
+    const hasDeferredPostDamage =
+      attackerController === "human" &&
+      (parasiteHostEligible ||
+        visceraSelfSacrificeEligible ||
+        knightlyCodeEligible ||
+        blessedMillstoneEligible);
+    const ledgePayload: PendingCombatLedgeFallPayload = {
+      finalization: fin,
+      combatLogEntryId: plan.combatLogEntry.id,
+      checks: deferredLedgeChecks.map((c) => ({ ...c })),
+      injurySummaryText,
+      attackerSelfIncapacitated,
+      bloodMagicCastSpent: Boolean(plan.bloodMagicCastSpent),
+      extraAppliedTriggerKeys: plan.appliedActivationTriggerKeys ?? [],
+      deferredPostDamage: hasDeferredPostDamage
+        ? {
+            parasiteHostEligible,
+            parasiteCanRemoveBlood: atkBloodAfter > 0 && !atkBlockedBloodRemoval,
+            parasiteCanRemoveInfection: atkInfAfter > 0,
+            visceraSelfSacrificeEligible,
+            visceraTargetUnitId: primaryHitTargetId,
+            visceraMaxPump,
+            ...(knightlyCodeEligible
+              ? {
+                  knightlyCodeEligible: true,
+                  knightlyCodeCanGainSelfBlessing,
+                  knightlyCodeWoundedAllies,
+                }
+              : {}),
+            ...(blessedMillstoneEligible
+              ? { blessedMillstoneEligible: true }
+              : {}),
+          }
+        : null,
+    };
+    draft.pendingReaction = {
+      id: makeId("rx_ledge", draft),
+      kind: "combat_ledge_fall",
+      awaitingSide: firstCheck.side,
+      actorUnitId: fin.attackerId,
+      targetUnitId: firstCheck.unitId,
+      payload: ledgePayload as unknown as Record<string, unknown>,
+    };
+    return {
+      ok: true,
+      state: draft,
+      stage: "combat_ledge_fall",
+      toastMessage: `⚠ LEDGE CHECK: [${firstCheck.code}] within 1" of −${firstCheck.ledge.dropInches.toFixed(
+        1
+      )}" drop — Roll 7+ before Down`,
+      toastTone: "warn",
+      nextSubAttackRecommended: false,
+      subAttackIndex: fin.subAttackIndex,
+      subAttackTotal: fin.subAttackTotal,
+      endedAttackerActivation: false,
+      botScatterVisual: input.botScatterVisual ?? null,
+      committedLogEntry: plan.combatLogEntry,
+      committedPlan: plan,
+    };
+  }
 
   // Step 3 check: pause ONLY for human attacker with an optional Post-Damage choice
   if (
@@ -4030,6 +4156,528 @@ export function resolveMultiStepCombatPreInjury(input: {
 }
 
 /* ============================================================================
+ * Public Step 2B Resolver: `resolveMultiStepCombatLedgeFall` (Rulebook pp. 20, 22-23, 78)
+ * ========================================================================== */
+
+function findSafeLedgeLandingSpot(
+  draft: MatchState,
+  ruleset: RulesetConstants,
+  victimProfile: UnitProfile,
+  victimRot: number,
+  rawPos: Point2D,
+  landingZ: number
+): { x: number; y: number; z: number } {
+  const supX = baseSupportRadiusInWorldDir(victimRot, victimProfile.base, { x: 1, y: 0 });
+  const supY = baseSupportRadiusInWorldDir(victimRot, victimProfile.base, { x: 0, y: 1 });
+  const clampPt = (pt: Point2D): Point2D => ({
+    x: roundCoord(Math.max(supX + 0.02, Math.min(draft.board.width - supX - 0.02, pt.x))),
+    y: roundCoord(Math.max(supY + 0.02, Math.min(draft.board.height - supY - 0.02, pt.y))),
+  });
+  const others = listAllBoardUnits(draft).filter(
+    (u) =>
+      u.profile.id !== victimProfile.id &&
+      !isUnitNonBlocking(u.state, ruleset.statusFlags)
+  );
+  const isClean = (pt: Point2D): boolean => {
+    if (
+      !isFootprintCleanAgainstSunkenTrenches(
+        { center: pt, rot: victimRot, base: victimProfile.base },
+        landingZ,
+        draft.terrain,
+        ruleset.movement.trenchTag
+      )
+    ) {
+      return false;
+    }
+    for (const o of others) {
+      if (Math.abs(o.state.z - landingZ) >= 2.0) continue;
+      if (
+        areBasesOverlapping2D(
+          { center: pt, rot: victimRot, base: victimProfile.base },
+          { center: { x: o.state.x, y: o.state.y }, rot: o.state.rot, base: o.profile.base }
+        )
+      ) {
+        return false;
+      }
+    }
+    return true;
+  };
+  const basePt = clampPt(rawPos);
+  if (isClean(basePt)) {
+    return { x: basePt.x, y: basePt.y, z: roundCoord(landingZ) };
+  }
+  for (let rad = 0.25; rad <= 3.0 + 1e-4; rad += 0.25) {
+    for (let k = 0; k < 16; k++) {
+      const ang = (k / 16) * Math.PI * 2;
+      const cand = clampPt({
+        x: basePt.x + Math.cos(ang) * rad,
+        y: basePt.y + Math.sin(ang) * rad,
+      });
+      if (isClean(cand)) {
+        return { x: cand.x, y: cand.y, z: roundCoord(landingZ) };
+      }
+    }
+  }
+  return { x: basePt.x, y: basePt.y, z: roundCoord(landingZ) };
+}
+
+export function resolveMultiStepCombatLedgeFall(input: {
+  state: MatchState;
+  ruleset: RulesetConstants;
+  reactionId?: string;
+  blessingSpent?: number;
+  bloodSpentByOpponent?: number;
+  infectionSpentByOpponent?: number;
+  useBlackHeart?: boolean;
+  sinDeductionsOverride?: readonly { unitId: string; amount: number }[];
+  manualActionDice?: readonly number[] | null;
+  manualFallInjuryDice?: readonly number[] | null;
+  autoDrainSteps?: boolean;
+  rng?: () => number;
+}): MultiStepCombatResult {
+  const pending = getPendingCombatLedgeFall(input.state);
+  if (!pending) {
+    return {
+      ok: false,
+      reason: "No pending Ledge-Fall reaction.",
+      state: input.state,
+      stage: "done",
+      toastMessage: "No pending Ledge-Fall reaction.",
+      toastTone: "error",
+      nextSubAttackRecommended: false,
+      subAttackIndex: 1,
+      subAttackTotal: 1,
+      endedAttackerActivation: false,
+    };
+  }
+  if (input.reactionId && pending.reactionId !== input.reactionId) {
+    return {
+      ok: false,
+      reason: "Ledge-Fall reaction ID mismatch.",
+      state: input.state,
+      stage: "combat_ledge_fall",
+      toastMessage: "Ledge-Fall reaction ID mismatch.",
+      toastTone: "error",
+      nextSubAttackRecommended: false,
+      subAttackIndex: pending.payload.finalization.subAttackIndex,
+      subAttackTotal: pending.payload.finalization.subAttackTotal,
+      endedAttackerActivation: false,
+    };
+  }
+
+  const draft = structuredClone(input.state);
+  const p = structuredClone(pending.payload);
+  const fin = p.finalization;
+  const chk = p.checks.shift()!;
+  const victimProf = findUnitProfile(draft, chk.unitId);
+  const victimState = draft.units[chk.unitId];
+
+  if (!victimProf || !victimState) {
+    draft.pendingReaction = null;
+    const finalRes = finalizeDeferredCombatSubAttack({
+      draft,
+      ruleset: input.ruleset,
+      fin,
+      attackerSelfIncapacitated: p.attackerSelfIncapacitated,
+      bloodMagicCastSpent: p.bloodMagicCastSpent,
+      extraAppliedTriggerKeys: p.extraAppliedTriggerKeys,
+    });
+    return {
+      ok: true,
+      state: draft,
+      stage: "done",
+      toastMessage: `${fin.shortLabel}: Ledge check target no longer on battlefield.`,
+      toastTone: "info",
+      nextSubAttackRecommended: finalRes.nextSubAttackRecommended,
+      subAttackIndex: fin.subAttackIndex,
+      subAttackTotal: fin.subAttackTotal,
+      endedAttackerActivation: finalRes.endedAttackerActivation,
+    };
+  }
+
+  const rng =
+    input.rng ??
+    nextDeterministicMatchRng(draft, `ms_ledge_${chk.unitId}_s${fin.subAttackIndex}`);
+
+  // 1. Pre-Down 2D6 Success Roll (Rulebook p. 23: BEFORE model is taken Down -> 0 -1D Down penalty;
+  //    ONLY markers currently on the model prior to the Down transition can be spent!)
+  const stuntMods = evaluateUnitStuntModifiers(
+    draft,
+    input.ruleset,
+    chk.unitId,
+    "ledge_knockdown",
+    {
+      overrideIsDown: false,
+      blessingSpent: input.blessingSpent,
+      bloodSpentByOpponent: input.bloodSpentByOpponent,
+      infectionSpentByOpponent: input.infectionSpentByOpponent,
+      useBlackHeart: input.useBlackHeart,
+      sinDeductionsOverride: input.sinDeductionsOverride,
+    }
+  );
+
+  if (stuntMods.actualBlessingSpent > 0) {
+    adjustDraftMarker(draft, input.ruleset, chk.unitId, "blessing", -stuntMods.actualBlessingSpent);
+  }
+  if (stuntMods.actualBloodSpent > 0) {
+    adjustDraftMarker(draft, input.ruleset, chk.unitId, "blood", -stuntMods.actualBloodSpent);
+  }
+  if (stuntMods.actualInfectionSpent > 0) {
+    adjustDraftMarker(draft, input.ruleset, chk.unitId, "infection", -stuntMods.actualInfectionSpent);
+  }
+  if (stuntMods.blackHeartApplied && stuntMods.sinDeductions.length > 0) {
+    for (const sd of stuntMods.sinDeductions) {
+      if (sd.amount > 0) {
+        adjustDraftMarker(draft, input.ruleset, sd.unitId, "sin", -sd.amount);
+      }
+    }
+  }
+
+  const saveRoll = resolveCombatActionRoll({
+    rulesetDice: input.ruleset.dice,
+    rollKind: "2d6",
+    diceMod: stuntMods.diceMod,
+    isRisky: false,
+    canCrit: true,
+    manualActionDice: input.manualActionDice,
+    rng,
+  });
+
+  if (saveRoll.allDice.length > 0) {
+    const saveLog: RollLogEntry = {
+      id: makeId("roll_ledge", draft),
+      timestamp: Date.now(),
+      turn: draft.turn,
+      mode: "action",
+      actorLabel: `[${victimProf.code}] Ledge Fall Check (${chk.ledge.gapToLedgeInches.toFixed(2)}" to edge)`,
+      diceMod: stuntMods.diceMod,
+      armourMod: 0,
+      flatMod: 0,
+      allDice: saveRoll.allDice,
+      keptSum: saveRoll.keptSum,
+      total: saveRoll.keptSum,
+      outcome:
+        saveRoll.outcome === "CRITICAL"
+          ? "CRITICAL"
+          : saveRoll.outcome === "SUCCESS"
+          ? "SUCCESS"
+          : "FAIL",
+      outcomeLabel: saveRoll.outcome,
+    };
+    draft.rollLog = [saveLog, ...draft.rollLog].slice(0, 30);
+  }
+
+  const saveFaceStr =
+    saveRoll.allDice.length > 0
+      ? formatDiceRollBreakdown({
+          allDice: saveRoll.allDice,
+          poolDesc: saveRoll.poolSummary,
+          total: saveRoll.keptSum,
+          mode: "action",
+        })
+      : `${saveRoll.keptSum}`;
+
+  const logEntry =
+    draft.combatLog?.find((e) => e.id === p.combatLogEntryId) ?? null;
+  const targetLog =
+    logEntry?.targets.find((t) => t.unitId === chk.unitId) ?? null;
+
+  const endVictimActivationIfActive = (): void => {
+    const act = draft.activeActivation;
+    if (!act || act.unitId !== chk.unitId) return;
+    const vu = draft.units[chk.unitId];
+    if (vu) {
+      vu.flags = vu.flags.filter((f) => f !== "deferred");
+      if (!vu.flags.includes("activated")) vu.flags.push("activated");
+    }
+    draft.activeActivation = null;
+  };
+
+  let stepToast = "";
+  let stepTone: MultiStepCombatResult["toastTone"] = "info";
+  const emittedDeltas: UnitCombatStateDelta[] = [];
+
+  if (saveRoll.isHit) {
+    // 7+ Success: Holds the ledge, placed Down at upper position
+    const delta: UnitCombatStateDelta = {
+      unitId: chk.unitId,
+      markerDeltas: { ...chk.pendingDownMarkerDeltas },
+      addFlags: [...chk.pendingAddFlags],
+      removeFlags: [...chk.pendingRemoveFlags],
+    };
+    applyDraftUnitDelta(draft, input.ruleset, delta);
+    emittedDeltas.push(delta);
+    endVictimActivationIfActive();
+
+    if (targetLog) {
+      targetLog.ledgeCheck = {
+        rolledDice: saveRoll.allDice,
+        total: saveRoll.keptSum,
+        passed: true,
+      };
+      targetLog.notes.push(
+        `Ledge Check PASSED (${saveFaceStr}) — [${victimProf.code}] holds edge & is placed Down.`
+      );
+    }
+    stepToast = `✓ LEDGE HELD: [${victimProf.code}] passed Ledge Check (${saveFaceStr}) — placed Down on upper ledge`;
+    stepTone = "success";
+  } else {
+    // 2-6 Failure (Rulebook pp. 20, 22-23, 78):
+    // 1) Displace victim off nearest ledge onto standable surface below (0 Free Strikes)
+    const relocated = findSafeLedgeLandingSpot(
+      draft,
+      input.ruleset,
+      victimProf,
+      victimState.rot,
+      chk.ledge.fallLandingPos,
+      chk.ledge.fallLandingZ
+    );
+    const dropInches = roundCoord(Math.max(0, victimState.z - relocated.z));
+
+    // 2) Place victim Down (applying pending Down markers & flags, e.g. tough_spent)
+    const fallPlaceDelta: UnitCombatStateDelta = {
+      unitId: chk.unitId,
+      markerDeltas: { ...chk.pendingDownMarkerDeltas },
+      addFlags: [...chk.pendingAddFlags],
+      removeFlags: [...chk.pendingRemoveFlags],
+      movedTo: relocated,
+    };
+    applyDraftUnitDelta(draft, input.ruleset, fallPlaceDelta);
+    emittedDeltas.push(fallPlaceDelta);
+    endVictimActivationIfActive();
+
+    // 3) If drop >= 3.0" and not FLYING/Levitate, immediately roll Falling Injury while Down
+    let fallInjuryDice: RollLogEntry["allDice"] | undefined;
+    let fallInjuryTotal: number | undefined;
+    let fallOutcomeLabel =
+      dropInches < input.ruleset.movement.fallMinDropInches - 1e-6
+        ? `No Fall Injury Roll (<${input.ruleset.movement.fallMinDropInches}")`
+        : stuntMods.immuneToFallInjury
+        ? "FLYING (No Fall Injury Roll)"
+        : "No Fall Injury Roll";
+    let fallCausedOoA = false;
+    let fallFaceStr = "";
+
+    if (
+      dropInches >= input.ruleset.movement.fallMinDropInches - 1e-6 &&
+      !stuntMods.immuneToFallInjury
+    ) {
+      const fallRes = executeV1FallingInjury(
+        draft,
+        input.ruleset,
+        chk.unitId,
+        {
+          fallLandingPos: { x: relocated.x, y: relocated.y },
+          fallLandingZ: relocated.z,
+          dropInches,
+        },
+        {
+          manualInjuryDice: input.manualFallInjuryDice,
+          overrideAlreadyDown: true,
+          rng,
+        }
+      );
+      if (fallRes) {
+        const injDelta: UnitCombatStateDelta = {
+          unitId: chk.unitId,
+          markerDeltas: { ...fallRes.markerDeltas },
+          addFlags: [...fallRes.addFlags],
+          removeFlags: [...fallRes.removeFlags],
+        };
+        applyDraftUnitDelta(draft, input.ruleset, injDelta);
+        emittedDeltas.push(injDelta);
+        if (fallRes.rollLogEntries.length > 0) {
+          draft.rollLog = [...fallRes.rollLogEntries, ...draft.rollLog].slice(0, 30);
+        }
+        if (fallRes.injuryResult) {
+          fallInjuryDice =
+            fallRes.injuryResult.allDice.length > 0
+              ? fallRes.injuryResult.allDice
+              : undefined;
+          fallInjuryTotal =
+            fallRes.injuryResult.allDice.length > 0
+              ? fallRes.injuryResult.total
+              : undefined;
+          fallOutcomeLabel = fallRes.injuryResult.outcomeLabel;
+          fallCausedOoA = Boolean(fallRes.injuryResult.appliesOoaFlag);
+          if (fallInjuryDice && fallInjuryDice.length > 0) {
+            fallFaceStr = formatDiceRollBreakdown({
+              allDice: fallInjuryDice,
+              netDiceDiff: fallRes.injuryResult.totalInjuryDiceMod,
+              poolDesc: fallRes.injuryResult.poolSummary,
+              total: fallRes.injuryResult.total,
+              mode: "injury",
+            });
+          }
+        }
+        if (targetLog && fallRes.notes.length > 0) {
+          targetLog.notes.push(...fallRes.notes);
+        }
+      }
+    }
+
+    // 4) Deed Telemetry (Rulebook p. 78): Fall OoA sets fallCausedOoA=true, directAttackOoA=false
+    if (targetLog) {
+      targetLog.ledgeCheck = {
+        rolledDice: saveRoll.allDice,
+        total: saveRoll.keptSum,
+        passed: false,
+        dropInches,
+        ...(fallInjuryDice ? { fallInjuryDice } : {}),
+        ...(typeof fallInjuryTotal === "number" ? { fallInjuryTotal } : {}),
+        fallOutcomeLabel,
+        relocatedTo: relocated,
+      };
+      if (fallCausedOoA) {
+        targetLog.outcome = "OUT_OF_ACTION";
+        targetLog.outcomeLabel = "Out of Action (Ledge Fall)";
+        targetLog.fallCausedOoA = true;
+        targetLog.directAttackOoA = false;
+      }
+      targetLog.notes.push(
+        `Ledge Check FAILED (${saveFaceStr}) — [${victimProf.code}] fell −${dropInches.toFixed(
+          1
+        )}" to Z ${relocated.z.toFixed(1)}" → ${fallOutcomeLabel}${
+          fallFaceStr ? ` (${fallFaceStr})` : ""
+        }.`
+      );
+    }
+
+    stepToast = `⚠ LEDGE FALL: [${victimProf.code}] failed (${saveFaceStr}) → fell −${dropInches.toFixed(
+      1
+    )}" → ${fallOutcomeLabel}${fallFaceStr ? ` (${fallFaceStr})` : ""}`;
+    stepTone = fallCausedOoA ? "error" : "warn";
+  }
+
+  // If attacker self-incapacitated via ledge check
+  const attackerIncapNow =
+    p.attackerSelfIncapacitated ||
+    (chk.unitId === fin.attackerId &&
+      Boolean(
+        draft.units[fin.attackerId]?.flags.includes("down") ||
+          draft.units[fin.attackerId]?.flags.includes("ooa")
+      ));
+  p.attackerSelfIncapacitated = attackerIncapNow;
+
+  // Remaining ledge checks?
+  if (p.checks.length > 0) {
+    const nextChk = p.checks[0];
+    draft.pendingReaction = {
+      id: pending.reactionId,
+      kind: "combat_ledge_fall",
+      awaitingSide: nextChk.side,
+      actorUnitId: fin.attackerId,
+      targetUnitId: nextChk.unitId,
+      payload: p as unknown as Record<string, unknown>,
+    };
+    return {
+      ok: true,
+      state: draft,
+      stage: "combat_ledge_fall",
+      toastMessage: `${stepToast} — next Ledge Check: [${nextChk.code}]`,
+      toastTone: stepTone,
+      nextSubAttackRecommended: false,
+      subAttackIndex: fin.subAttackIndex,
+      subAttackTotal: fin.subAttackTotal,
+      endedAttackerActivation: false,
+      committedLogEntry: logEntry,
+    };
+  }
+
+  // Deferred Step 3 post-damage choices?
+  if (p.deferredPostDamage && !input.autoDrainSteps) {
+    const postPayload: PendingCombatPostDamagePayload = {
+      finalization: fin,
+      combatLogEntryId: p.combatLogEntryId,
+      ...p.deferredPostDamage,
+      injurySummaryText: p.injurySummaryText,
+      attackerSelfIncapacitated: p.attackerSelfIncapacitated,
+      bloodMagicCastSpent: p.bloodMagicCastSpent,
+      extraAppliedTriggerKeys: p.extraAppliedTriggerKeys,
+    };
+    draft.pendingReaction = {
+      id: makeId("rx_post", draft),
+      kind: "combat_post_damage",
+      awaitingSide: fin.attackerSide,
+      actorUnitId: fin.attackerId,
+      targetUnitId: fin.effectiveTargetUnitId ?? chk.unitId,
+      payload: postPayload as unknown as Record<string, unknown>,
+    };
+    return {
+      ok: true,
+      state: draft,
+      stage: "combat_post_damage",
+      toastMessage: `${stepToast} — choose post-damage effect`,
+      toastTone: stepTone,
+      nextSubAttackRecommended: false,
+      subAttackIndex: fin.subAttackIndex,
+      subAttackTotal: fin.subAttackTotal,
+      endedAttackerActivation: false,
+      committedLogEntry: logEntry,
+    };
+  }
+
+  // Finalize sub-attack
+  const finalRes = finalizeDeferredCombatSubAttack({
+    draft,
+    ruleset: input.ruleset,
+    fin,
+    attackerSelfIncapacitated: p.attackerSelfIncapacitated,
+    bloodMagicCastSpent: p.bloodMagicCastSpent,
+    extraAppliedTriggerKeys: p.extraAppliedTriggerKeys,
+    hitTargetIds: logEntry?.targets.map((t) => t.unitId) ?? [],
+  });
+
+  if (logEntry && finalRes.endsReason) {
+    logEntry.activationEndedReason = finalRes.endsReason;
+  }
+
+  return {
+    ok: true,
+    state: draft,
+    stage: "done",
+    toastMessage: `${stepToast}${
+      finalRes.endsReason ? ` (${finalRes.endsReason} — Activation ends)` : ""
+    }`,
+    toastTone: stepTone,
+    nextSubAttackRecommended: finalRes.nextSubAttackRecommended,
+    subAttackIndex: fin.subAttackIndex,
+    subAttackTotal: fin.subAttackTotal,
+    endedAttackerActivation: finalRes.endedAttackerActivation,
+    committedLogEntry: logEntry,
+    committedPlan: {
+      legal: true,
+      illegalReason: null,
+      actionRoll: null,
+      meleeRedirect: null,
+      blastOutcome: null,
+      targetInjuries: [],
+      unitDeltas: emittedDeltas,
+      endsAttackerActivationReason: finalRes.endsReason,
+      marksReloadEndAfterSequence: false,
+      setsCharmOfAcediaPending: false,
+      consumesCharmOfAcedia: false,
+      consumesTaediumRisky: false,
+      subAttackIndex: fin.subAttackIndex,
+      subAttackTotal: fin.subAttackTotal,
+      nextSubAttackRecommended: finalRes.nextSubAttackRecommended,
+      combatLogEntry: logEntry ?? {
+        id: p.combatLogEntryId,
+        timestamp: Date.now(),
+        turn: draft.turn,
+        kind: fin.actionMode,
+        attackerId: fin.attackerId,
+        attackerLabel: fin.attackerId,
+        weaponOrSpellLabel: fin.shortLabel,
+        targetLabel: chk.code,
+        targets: [],
+      },
+      rollLogEntries: [],
+    },
+  };
+}
+
+/* ============================================================================
  * Public Step 3 Resolver: `resolveMultiStepCombatPostDamage`
  * ========================================================================== */
 
@@ -4343,6 +4991,19 @@ export function drainPendingMultiStepCombat(
         state: cur,
         ruleset,
         reactionId: pi.reactionId,
+        autoDrainSteps: true,
+        rng,
+      });
+      if (!res.ok) break;
+      cur = res.state;
+      continue;
+    }
+    const lf = getPendingCombatLedgeFall(cur);
+    if (lf) {
+      const res = resolveMultiStepCombatLedgeFall({
+        state: cur,
+        ruleset,
+        reactionId: lf.reactionId,
         autoDrainSteps: true,
         rng,
       });

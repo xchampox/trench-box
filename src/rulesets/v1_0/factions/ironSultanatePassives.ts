@@ -984,7 +984,12 @@ export function resolveIronSultanateInnateMeleeProfile(
 
 export function wasChargeFirstActionInActivation(state: MatchState, unitId: string): boolean {
   const active = state.activeActivation;
-  if (!active || active.unitId !== unitId || active.movementSlot !== "charge") {
+  if (
+    !active ||
+    active.unitId !== unitId ||
+    active.movementSlot !== "charge" ||
+    active.chargeSucceeded === false
+  ) {
     return false;
   }
   if (active.appliedTriggers.includes("first_action_charge")) {

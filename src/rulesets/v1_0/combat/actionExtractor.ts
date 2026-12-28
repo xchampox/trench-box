@@ -368,7 +368,10 @@ export function extractUnitCombatActions(
   const seenInnate = new Set<string>();
 
   const chargedThisActivation = Boolean(
-    act && act.unitId === unitId && act.movementSlot === "charge"
+    act &&
+      act.unitId === unitId &&
+      act.movementSlot === "charge" &&
+      act.chargeSucceeded !== false
   );
   const bgInnateMelee = resolveBlackGrailInnateMeleeProfile(
     profile,
@@ -1019,6 +1022,20 @@ export function extractUnitCombatActions(
     candidateActionKey: string
   ): { enabled: boolean; reason: string | null; isOffHand: boolean } => {
     const isCrushingBlows = slotKey === "ab_crushingblows#innate";
+    if (
+      act &&
+      act.unitId === unitId &&
+      act.movementSlot === "charge" &&
+      act.chargeSucceeded === false &&
+      !refereeOverride &&
+      !freeStrikeOnly
+    ) {
+      return {
+        enabled: false,
+        reason: 'Charge failed (did not reach ≤1" of declared target) — cannot Fight.',
+        isOffHand: false,
+      };
+    }
     if (!isEngaged && !hasMeleeMarkerTarget && !refereeOverride) {
       return {
         enabled: false,

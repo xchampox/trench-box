@@ -218,6 +218,8 @@ export interface ExecuteCombatSubAttackInput {
   subAttackTotal?: number;
   /** When true (Manual Physical Dice UI), pauses before committing if a standing <=1.0" ledge target was knocked Down without manualLedgeSaveDice filled yet. */
   pauseBeforeUnfilledManualLedgeChecks?: boolean;
+  /** When true (interactive multi-step combat), defers standing-to-Down <=1.0" ledge checks into `deferredLedgeChecks` instead of auto-rolling immediately. */
+  deferInteractiveLedgeChecks?: boolean;
   /** When true (multi-step Step 2->3 flow), defers Parasite Host Blood/Infection removal to Step 3 choice. */
   deferParasiteHostToPostDamage?: boolean;
   /** When true (multi-step Step 2->3 flow), defers human Blessed Millstone / Knightly Code kill choices to Step 3. */
@@ -234,6 +236,18 @@ export interface UnitCombatStateDelta {
   removeFlags: string[];
   setOracleCloakUsedTurn?: number;
   movedTo?: { x: number; y: number; z: number };
+}
+
+export interface DeferredLedgeFallCheckPlan {
+  unitId: string;
+  code: string;
+  name: string;
+  side: Side;
+  ledge: LedgeDropProximity;
+  pendingDownMarkerDeltas: Record<string, number>;
+  pendingAddFlags: string[];
+  pendingRemoveFlags: string[];
+  wasActiveUnit: boolean;
 }
 
 export interface ExecutedCombatSubAttackPlan {
@@ -267,6 +281,7 @@ export interface ExecutedCombatSubAttackPlan {
   appliedActivationTriggerKeys?: string[];
   bloodMagicCastSpent?: boolean;
   pendingManualLedgeChecks?: PendingManualLedgeCheck[];
+  deferredLedgeChecks?: DeferredLedgeFallCheckPlan[];
   subAttackIndex: number;
   subAttackTotal: number;
   nextSubAttackRecommended: boolean;
@@ -1333,6 +1348,7 @@ export function executeCombatSubAttack(
   const targetInjuries: ExecutedCombatSubAttackPlan["targetInjuries"] = [];
   const logTargets: CombatLogTargetSummary[] = [];
   const pendingManualLedgeChecks: PendingManualLedgeCheck[] = [];
+  const deferredLedgeChecks: DeferredLedgeFallCheckPlan[] = [];
 
   const buildActiveBlockersExcluding = (
     excludeUnitId: string
@@ -1364,7 +1380,12 @@ export function executeCombatSubAttack(
     tDelta: UnitCombatStateDelta;
     tDecision?: PerTargetInjuryDecision;
     notesOut: string[];
-  }): CombatLogTargetSummary["ledgeCheck"] | undefined => {
+    pendingPlacedBlood?: number;
+    pendingPlacedInfection?: number;
+  }): {
+    summary?: CombatLogTargetSummary["ledgeCheck"];
+    deferred: boolean;
+  } => {
     const {
       targetProfile,
       targetState,
@@ -1373,9 +1394,9 @@ export function executeCombatSubAttack(
       tDecision,
       notesOut,
     } = opts;
-    if (!wasStandingBefore) return undefined;
+    if (!wasStandingBefore) return { deferred: false };
     if (tDelta.addFlags.includes("ooa") || !tDelta.addFlags.includes("down")) {
-      return undefined;
+      return { deferred: false };
     }
 
     const checkPos = tDelta.movedTo ?? {
@@ -1402,7 +1423,63 @@ export function executeCombatSubAttack(
       board: state.board,
     });
 
-    if (!ledge || !ledge.withinThreshold) return undefined;
+    if (!ledge || !ledge.withinThreshold) return { deferred: false };
+
+    if (
+      input.deferInteractiveLedgeChecks &&
+      (!tDecision?.manualLedgeSaveDice ||
+        tDecision.manualLedgeSaveDice.length === 0)
+    ) {
+      // Defer the `down` transition + newly placed markers from the Down result until AFTER
+      // the pre-Down 2D6 Ledge Check resolves (Rulebook p. 23: 0 -1D Down penalty; only pre-Down markers spendable).
+      const pendingDownMarkerDeltas: Record<string, number> = {};
+      const deferBlood = Math.max(0, Math.round(opts.pendingPlacedBlood ?? 0));
+      const deferInfection = Math.max(
+        0,
+        Math.round(opts.pendingPlacedInfection ?? 0)
+      );
+      if (deferBlood > 0) {
+        pendingDownMarkerDeltas.blood = deferBlood;
+        addMarkerDelta(tDelta, "blood", -deferBlood);
+      }
+      if (deferInfection > 0) {
+        pendingDownMarkerDeltas.infection = deferInfection;
+        addMarkerDelta(tDelta, "infection", -deferInfection);
+      }
+      const deferredFlags = tDelta.addFlags.filter(
+        (f) => f === "down" || f === "tough_spent"
+      );
+      tDelta.addFlags = tDelta.addFlags.filter(
+        (f) => f !== "down" && f !== "tough_spent"
+      );
+      const deferredRemoveFlags = tDelta.removeFlags.filter(
+        (f) => f === "dug_in" || f === "fortified"
+      );
+      tDelta.removeFlags = tDelta.removeFlags.filter(
+        (f) => f !== "dug_in" && f !== "fortified"
+      );
+      deferredLedgeChecks.push({
+        unitId: targetProfile.id,
+        code: targetProfile.code,
+        name: targetProfile.name,
+        side: targetProfile.side,
+        ledge,
+        pendingDownMarkerDeltas,
+        pendingAddFlags: deferredFlags.includes("down")
+          ? deferredFlags
+          : ["down", ...deferredFlags],
+        pendingRemoveFlags: deferredRemoveFlags.includes("dug_in")
+          ? deferredRemoveFlags
+          : ["dug_in", ...deferredRemoveFlags],
+        wasActiveUnit: state.activeActivation?.unitId === targetProfile.id,
+      });
+      notesOut.push(
+        `⚠ Ledge Check Pending (${ledge.gapToLedgeInches.toFixed(
+          2
+        )}" to −${ledge.dropInches.toFixed(1)}" drop — roll 7+ before Down)`
+      );
+      return { deferred: true };
+    }
 
     if (
       input.pauseBeforeUnfilledManualLedgeChecks &&
@@ -1427,7 +1504,7 @@ export function executeCombatSubAttack(
         fallInjuryDiceMod:
           ledge.bonusInjuryDice + stuntMods.fallInjuryDiceMod,
       });
-      return undefined;
+      return { deferred: false };
     }
 
     const ledgeRes = executeV1LedgeKnockdown(
@@ -1455,7 +1532,7 @@ export function executeCombatSubAttack(
         rng,
       }
     );
-    if (!ledgeRes || !ledgeRes.actionRoll) return undefined;
+    if (!ledgeRes || !ledgeRes.actionRoll) return { deferred: false };
 
     for (const [mKey, mVal] of Object.entries(ledgeRes.markerDeltas)) {
       addMarkerDelta(tDelta, mKey, mVal);
@@ -1489,25 +1566,28 @@ export function executeCombatSubAttack(
     notesOut.push(...ledgeRes.notes);
 
     return {
-      rolledDice: ledgeRes.actionRoll.allDice,
-      total: ledgeRes.actionRoll.keptSum,
-      passed: ledgeRes.passed,
-      ...(ledgeRes.passed
-        ? {}
-        : {
-            dropInches: ledge.dropInches,
-            fallInjuryDice:
-              ledgeRes.injuryResult && ledgeRes.injuryResult.allDice.length > 0
-                ? ledgeRes.injuryResult.allDice
-                : undefined,
-            fallInjuryTotal:
-              ledgeRes.injuryResult && ledgeRes.injuryResult.allDice.length > 0
-                ? ledgeRes.injuryResult.total
-                : undefined,
-            fallOutcomeLabel:
-              ledgeRes.injuryResult?.outcomeLabel ?? "No Fall Injury Roll",
-            relocatedTo: ledgeRes.relocateTo ?? undefined,
-          }),
+      deferred: false,
+      summary: {
+        rolledDice: ledgeRes.actionRoll.allDice,
+        total: ledgeRes.actionRoll.keptSum,
+        passed: ledgeRes.passed,
+        ...(ledgeRes.passed
+          ? {}
+          : {
+              dropInches: ledge.dropInches,
+              fallInjuryDice:
+                ledgeRes.injuryResult && ledgeRes.injuryResult.allDice.length > 0
+                  ? ledgeRes.injuryResult.allDice
+                  : undefined,
+              fallInjuryTotal:
+                ledgeRes.injuryResult && ledgeRes.injuryResult.allDice.length > 0
+                  ? ledgeRes.injuryResult.total
+                  : undefined,
+              fallOutcomeLabel:
+                ledgeRes.injuryResult?.outcomeLabel ?? "No Fall Injury Roll",
+              relocatedTo: ledgeRes.relocateTo ?? undefined,
+            }),
+      },
     };
   };
 
@@ -2438,6 +2518,7 @@ export function executeCombatSubAttack(
 
     // Lance of Asmoday Ranged Critical `New Sensations`: primary target is also Taken Down if still standing after Injury Roll (Fix #6)
     const wasStandingBefore = !slot.state.flags.includes("down");
+    let newSensationsExtraBlood = 0;
     if (
       action.isLanceOfAsmoday &&
       action.isRangedAttack &&
@@ -2448,6 +2529,7 @@ export function executeCombatSubAttack(
       wasStandingBefore
     ) {
       addMarkerDelta(tDelta, "blood", 1);
+      newSensationsExtraBlood = 1;
       tDelta.addFlags.push("down");
       if (!tDelta.removeFlags.includes("dug_in")) {
         tDelta.removeFlags.push("dug_in");
@@ -2458,17 +2540,22 @@ export function executeCombatSubAttack(
     }
 
     // Rulebook p. 23 & Fix #6: Post-Injury Ledge Knockdown Check (runs AFTER Oracle Beast Cloak / Standfast / Torture / New Sensations!)
-    const ledgeCheckSummary = maybeResolvePostDownLedgeKnockdown({
+    const ledgeCheckOutcome = maybeResolvePostDownLedgeKnockdown({
       targetProfile: slot.profile,
       targetState: slot.state,
       wasStandingBefore,
       tDelta,
       tDecision,
       notesOut: injury.notes,
+      pendingPlacedBlood: bloodPlacedOnTarget + newSensationsExtraBlood,
+      pendingPlacedInfection: infectionPlacedOnTarget,
     });
+    const ledgeCheckSummary = ledgeCheckOutcome.summary;
 
     // Milestone 5C: Post-Injury Envy (`Potestas Negata`) & Gluttony (`Omnia Devoranda`, `Belly of the Beast`, `Eater of the Flesh`)
-    const targetTakenDown = tDelta.addFlags.includes("down") && !tDelta.addFlags.includes("ooa");
+    const targetTakenDown =
+      (tDelta.addFlags.includes("down") || ledgeCheckOutcome.deferred) &&
+      !tDelta.addFlags.includes("ooa");
     const targetTakenOoa = tDelta.addFlags.includes("ooa");
     const potestasRecipients = evaluatePotestasNegataSinRecipients({
       state,
@@ -2812,14 +2899,17 @@ export function executeCombatSubAttack(
         `New Sensations (≤2" of [${primaryProf.code}]): Taken Down`,
         ...secInjury.notes,
       ];
-      const secLedgeCheck = maybeResolvePostDownLedgeKnockdown({
+      const secLedgeRes = maybeResolvePostDownLedgeKnockdown({
         targetProfile: cand.profile,
         targetState: cand.state,
         wasStandingBefore: secWasStanding,
         tDelta: secDelta,
         tDecision: secDecision,
         notesOut: secNotes,
+        pendingPlacedBlood: secInjury.finalBloodPlacedOnTarget,
+        pendingPlacedInfection: 0,
       });
+      const secLedgeCheck = secLedgeRes.summary;
 
       const secOutcome = secDelta.addFlags.includes("ooa")
         ? "OUT_OF_ACTION"
@@ -3035,6 +3125,9 @@ export function executeCombatSubAttack(
     ...(bloodMagicCastSpent ? { bloodMagicCastSpent: true } : {}),
     ...(pendingManualLedgeChecks.length > 0
       ? { pendingManualLedgeChecks }
+      : {}),
+    ...(deferredLedgeChecks.length > 0
+      ? { deferredLedgeChecks }
       : {}),
     subAttackIndex: subIdx,
     subAttackTotal: subTotal,

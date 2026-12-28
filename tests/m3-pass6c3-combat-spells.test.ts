@@ -1027,7 +1027,7 @@ describe("M3 Pass 6C-3 — Torture Under Fight, Sin Donor Picker, Hunter Left-Ha
         northProfiles: [enemy],
         unitSpecs: {
           hu_dash: { x: 10, y: 10, z: 0, markers: { sin: 2 } },
-          en_1: { x: 35, y: 35, z: 0 },
+          en_1: { x: 18, y: 10, z: 0 },
         },
         terrain: [hill],
         activeUnitId: "hu_dash",

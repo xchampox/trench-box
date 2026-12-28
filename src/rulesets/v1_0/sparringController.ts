@@ -293,7 +293,13 @@ export function formatBotPacketHeadline(
     case "attempt_dash":
       return `Risky Dash (${unitTag(state, packet.unitId)})`;
     case "declare_charge": {
-      const tgts = packet.targetUnitIds.map((id) => unitTag(state, id)).join(", ");
+      const targetIds =
+        packet.targetUnitIds && packet.targetUnitIds.length > 0
+          ? packet.targetUnitIds
+          : packet.targetUnitId
+          ? [packet.targetUnitId]
+          : [];
+      const tgts = targetIds.map((id) => unitTag(state, id)).join(", ");
       return `Charge ${unitTag(state, packet.unitId)} → ${tgts}`;
     }
     case "move_unit": {
@@ -347,6 +353,8 @@ export function formatBotPacketHeadline(
         : "Resolve Scatter Direction";
     case "resolve_combat_pre_injury":
       return "Resolve Pre-Injury Roll";
+    case "resolve_ledge_fall":
+      return "Resolve Ledge Check";
     case "resolve_combat_post_damage":
       return "Resolve Post-Damage Choice";
     case "end_activation":
@@ -375,6 +383,8 @@ function formatReactionKindTitle(kind: string): string {
       return "Scatter Direction";
     case "combat_pre_injury":
       return "Pre-Injury Modifiers";
+    case "combat_ledge_fall":
+      return "Ledge Check";
     case "combat_post_damage":
       return "Post-Damage Choice";
     default:
@@ -471,19 +481,23 @@ export function buildBotActionOverlaySpec(
 
   if (pkt.type === "declare_charge") {
     const u = state.units[pkt.unitId];
-    const primaryTgt = pkt.targetUnitIds[0]
-      ? state.units[pkt.targetUnitIds[0]]
-      : undefined;
+    const targetIds =
+      pkt.targetUnitIds && pkt.targetUnitIds.length > 0
+        ? pkt.targetUnitIds
+        : pkt.targetUnitId
+        ? [pkt.targetUnitId]
+        : [];
+    const primaryTgt = targetIds[0] ? state.units[targetIds[0]] : undefined;
     return {
       ...baseSpec,
       actorUnitId: pkt.unitId,
-      highlightUnitIds: [...pkt.targetUnitIds],
+      highlightUnitIds: [...targetIds],
       ...(u && primaryTgt
         ? {
             attackLine: {
               from: { x: u.x, y: u.y },
               to: { x: primaryTgt.x, y: primaryTgt.y },
-              targetUnitId: pkt.targetUnitIds[0],
+              targetUnitId: targetIds[0],
               tone: "charge",
             },
           }

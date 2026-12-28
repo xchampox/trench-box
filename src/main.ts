@@ -25,6 +25,7 @@ import {
   getProvingGroundBench,
   getScenarioDescriptor,
   MemoizedAiPreviewCache,
+  resolveLockedChargeDestination,
   unitHasStealthFlag,
   v1_0Ruleset,
   type MatchActionPacket,
@@ -592,6 +593,76 @@ export function bootstrap(): BootstrappedApp {
           if (parts.length > 0) {
             showToast(`↩ Retreat: ${parts.join(" • ")}`, "info");
           }
+        }
+      }
+    }
+
+    // RAW v1.1 Target-Locked Charge (Rulebook pp. 18, 22): snap staged Charge destination strictly
+    // toward `declaredChargeTargetId` (allowing Suicidal Bravery rim-slides & Diving Charge drops).
+    const stForCharge = store.getState();
+    const actForCharge = stForCharge.activeActivation;
+    const isLockedChargeConfirm = Boolean(
+      stagedNow &&
+        actForCharge &&
+        actForCharge.unitId === stagedNow.unitId &&
+        !actForCharge.refereeOverride &&
+        (actForCharge.activeDragMode === "charge" ||
+          actForCharge.movementSlot === "charge") &&
+        (actForCharge.declaredChargeTargetId || actForCharge.chargeTargetIds.length > 0)
+    );
+    if (isLockedChargeConfirm && stagedNow && actForCharge) {
+      const targetId =
+        actForCharge.declaredChargeTargetId ?? actForCharge.chargeTargetIds[0];
+      const remBudget = Math.max(
+        0,
+        actForCharge.moveAllowanceInches - actForCharge.moveUsedInches
+      );
+      if (targetId && remBudget >= 0.05) {
+        const locked = resolveLockedChargeDestination({
+          state: stForCharge,
+          ruleset: store.getRuleset(),
+          chargerId: stagedNow.unitId,
+          targetUnitId: targetId,
+          chargeBudget: remBudget,
+          desiredPos: stagedNow.desiredPos,
+          desiredZ: stagedNow.preferredTargetZ ?? null,
+          desiredRot: stagedNow.desiredRot,
+        });
+        if (locked.ok) {
+          store.setStagedMove({
+            ...stagedNow,
+            waypoints: [],
+            desiredPos: locked.landingPos,
+            preferredTargetZ: locked.landingZ,
+          });
+          const committed = canvasRef?.confirmStagedMove() ?? false;
+          if (committed) {
+            store.updateActiveActivation(
+              {
+                chargeSucceeded: locked.chargeSucceeded,
+                ...(locked.chargeSucceeded && locked.engagedEnemyIds.length > 0
+                  ? {
+                      chargeTargetIds: Array.from(
+                        new Set([targetId, ...locked.engagedEnemyIds])
+                      ),
+                    }
+                  : {}),
+              },
+              { commit: false }
+            );
+            const chargerProf = store.findUnitProfile(stagedNow.unitId);
+            const targetProf = store.findUnitProfile(targetId);
+            if (!locked.chargeSucceeded) {
+              showToast(
+                `⚠ [${chargerProf?.code ?? stagedNow.unitId}] Charge Failed (short by ${locked.shortByInches.toFixed(
+                  1
+                )}") toward [${targetProf?.code ?? targetId}]`,
+                "warn"
+              );
+            }
+            benchTourController?.notifyExternalResolution();
+          }
+          return committed;
         }
       }
     }

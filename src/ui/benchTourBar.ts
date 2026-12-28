@@ -638,6 +638,8 @@ export function stageMoveForTourStep(
       {
         movementSlot: "charge",
         activeDragMode: "charge",
+        declaredChargeTargetId: chargeTargetId ?? null,
+        chargeSucceeded: null,
         chargeTargetIds: chargeTargetId ? [chargeTargetId] : [],
         chargeBonusRoll: maxBonus,
         moveAllowanceInches: allowance,
@@ -1143,11 +1145,24 @@ export class BenchTourController {
 
     // Beat 1: if a multi-step combat reaction is pending (e.g. user started manually), drain it cleanly on Space
     if (isPendingMultiStepCombatReaction(this.store.getState())) {
+      const beforeDrain = this.store.getState();
+      const prevTopLogId = beforeDrain.combatLog?.[0]?.id ?? null;
       const drained = drainPendingMultiStepCombat(
-        this.store.getState(),
+        beforeDrain,
         this.store.getRuleset()
       );
-      this.store.replaceMatchState(drained);
+      const topLog = drained.combatLog?.[0] ?? null;
+      if (topLog && topLog.id !== prevTopLogId) {
+        this.store.commitExternalCombatResult(drained, {
+          attackerId: topLog.attackerId,
+          actionMode: topLog.kind,
+          isMeleeAttack: topLog.isMeleeAttack,
+          isTrueAttack: true,
+          combatLogEntry: topLog,
+        });
+      } else {
+        this.store.replaceMatchState(drained);
+      }
       if (!isPendingMultiStepCombatReaction(this.store.getState())) {
         this.markResolved(step);
       }

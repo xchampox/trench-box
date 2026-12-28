@@ -715,7 +715,7 @@ function buildStep04HfhMarkSharpshooter(seed = 7404): MatchState {
         rot: 180,
       },
     ],
-    note: 'Step 4 (II. Hunt for Heroes): [SP] sits in base contact behind +0.75" Cover aiming at Long Range (~24.9" > 24") onto Down/3-Blood/TOUGH-spent Enemy Mark [HP] within 1" of OBJ 2 — killing [HP] scores +2 VP Mark OoA & +1 VP Sharpshooter.',
+    note: 'Step 4 (II. Hunt for Heroes): [SP] sits in base contact behind +0.75" Cover aiming at Long Range (~24.9" > 24") onto Down/3-Blood/TOUGH-spent Enemy Mark [HP] within 1" of OBJ 2 — killing [HP] claims +2 VP live Deeds (Sharpshooter + Kill their Leaders) & +2 EoG Mark VP.',
     configureScenarioState: (_state, sc) => {
       sc.postDeploySecret = {
         completedSides: { south: true, north: true },
@@ -943,16 +943,16 @@ function buildStep06RhClaimAndLedge(seed = 7406): MatchState {
     northUnits: [
       {
         code: "HT1",
-        name: "Heretic Trooper (Ledge Edge near REL 5)",
-        modelId: "md_heretictrooper",
+        name: "Heretic Priest (Standing on +3.5\" Ledge near REL 5)",
+        modelId: "md_hereticpriest",
         factionId: "fc_hereticlegion",
         equipmentIds: ["eq_trenchclub"],
         x: 12.0,
         y: 19.65,
         z: 3.5,
         rot: 180,
-        flags: ["down"],
-        markers: { blood: 2 },
+        flags: [],
+        markers: { blood: 3 },
       },
       {
         code: "HT2",
@@ -966,7 +966,7 @@ function buildStep06RhClaimAndLedge(seed = 7406): MatchState {
         rot: 180,
       },
     ],
-    note: 'Step 6 (III. Relic Hunt): [YM1] is within 1.0" of ⛪ REL 1 (T1 expiry) ready for ★ Actions → Claim Reliquary (2D6 7+, 4 VP/turn cap T1–T3), while [ST1] faces wounded [HT1] at the +3.5" ledge within 1.0" of ⛪ REL 5 for ledge-fall Protect the Relic.',
+    note: 'Step 6 (III. Relic Hunt): [YM1] is within 1.0" of ⛪ REL 1 (T1 expiry) ready for ★ Actions → Claim Reliquary (2D6 7+, 4 VP/turn cap T1–T3), while [ST1] faces standing TOUGH-Ready 3-Blood [HT1] at the +3.5" ledge within 1.0" of ⛪ REL 5 — knocking [HT1] Down triggers interactive ⚠ LEDGE CHECK → +3.5" Fall → Protect the Relic Deed.',
     configureScenarioState: (state, sc) => {
       sc.deferTableWipeUntilAfterReinforcements = true;
       ensureRelicHuntData(state, v1_0Ruleset);
@@ -1824,7 +1824,7 @@ export const SCENARIOS_7D_TOUR_STEPS: ProvingGroundTourStep[] = [
     stationLabel: "Scenario II • Mark & Sharpshooter",
     title: "Mark Kill & Directional Cover Sharpshooter",
     expect:
-      'Fire [SP] Sniper Rifle from +0.75" Cover at Long Range (>24") into Down/3-Blood Mark [HP] (TOUGH spent) for +2 VP Mark & +1 VP Sharpshooter.',
+      'Fire [SP] Sniper Rifle from +0.75" Cover at Long Range (>24") into Down/3-Blood Mark [HP] (TOUGH spent) for +2 VP live Deeds (Sharpshooter + Kill their Leaders) & +2 EoG Mark VP.',
     actorId: unitIdFor("sc7d_s04", "south", 1),
     focusTargetId: unitIdFor("sc7d_s04", "north", 1),
     buildStepState: buildStep04HfhMarkSharpshooter,
@@ -1854,7 +1854,7 @@ export const SCENARIOS_7D_TOUR_STEPS: ProvingGroundTourStep[] = [
     stationLabel: "Scenario III • Claim & Ledge",
     title: "Claim Reliquary ACTION & Ledge-Fall Protect the Relic",
     expect:
-      'Execute ★ Actions → Claim Reliquary (2D6 7+, 4 VP/turn cap T1–T3) on ⛪ REL 1; [ST1] also lines up a +3.5" ledge knockdown near ⛪ REL 5.',
+      'Execute ★ Actions → Claim Reliquary (2D6 7+, 4 VP/turn cap T1–T3) on ⛪ REL 1; [ST1] also faces standing TOUGH-Ready [HT1] at the +3.5" ledge near ⛪ REL 5 for interactive ⚠ LEDGE CHECK → Fall → Protect the Relic.',
     actorId: unitIdFor("sc7d_s06", "south", 1),
     focusPoint: { x: 9.0, y: 14.5 },
     buildStepState: buildStep06RhClaimAndLedge,

@@ -24,6 +24,7 @@ import type {
 import {
   buildCombatPreviewContext,
   extractUnitCombatActions,
+  getPendingCombatPreInjury,
   getPendingRetreatFreeStrike,
   type CombatPreviewContext,
   type UnitCombatActionOption,
@@ -1033,6 +1034,39 @@ export class LeftTacticalDock {
       return Math.max(8, Math.max(radii.rx, radii.ry) * pxPerInch);
     };
 
+    const pendingPreInjury = getPendingCombatPreInjury(state);
+    const updateStep2PreInjuryCard = (): boolean => {
+      if (!pendingPreInjury) return false;
+      const snap = combatPanel.buildPendingPreInjuryHoverSnapshot();
+      if (!snap || snap.targets.length === 0) return false;
+      const fin = pendingPreInjury.payload.finalization;
+      const atkState = state.units[fin.attackerId];
+      const atkProf = this.store.findUnitProfile(fin.attackerId);
+      const activeUid = snap.activeUnitId;
+      const tgtState = state.units[activeUid];
+      const tgtProf = this.store.findUnitProfile(activeUid);
+      const attackerScreen =
+        atkState && worldToScreen ? worldToScreen(atkState.x, atkState.y) : null;
+      const targetScreen =
+        tgtState && worldToScreen
+          ? worldToScreen(tgtState.x, tgtState.y)
+          : this.lastHover.screenPos;
+      xcomHoverCard.updateStep2(
+        {
+          cursorScreen: this.lastHover.screenPos ?? targetScreen,
+          attackerScreen,
+          targetScreen,
+          targetBaseRadiusPx: getUnitScreenRadiusPx(tgtProf),
+          blastRadiusPx: 0,
+          attackerBaseRadiusPx: getUnitScreenRadiusPx(atkProf),
+          targetLocked: true,
+          activeDeckUnitId: activeUid,
+        },
+        snap
+      );
+      return true;
+    };
+
     const pendingRetreatFs = getPendingRetreatFreeStrike(state);
     const updateRetreatFreeStrikeCard = (): boolean => {
       if (!pendingRetreatFs?.currentStrike) return false;
@@ -1065,8 +1099,11 @@ export class LeftTacticalDock {
     };
 
     if (!tacticalVisible) {
-      // Tactical HUD is hidden (Sandbox or Spawner tab) — drive floating XcomHoverCard strictly for CombatPanel / Retreat Free Strike
+      // Tactical HUD is hidden (Sandbox or Spawner tab) — drive floating XcomHoverCard strictly for CombatPanel / Step 2 / Retreat Free Strike
       this.renderIdleSliceUi();
+      if (updateStep2PreInjuryCard()) {
+        return;
+      }
       if (updateRetreatFreeStrikeCard()) {
         return;
       }
@@ -1086,6 +1123,9 @@ export class LeftTacticalDock {
 
     if (!resolved) {
       this.renderIdleSliceUi();
+      if (updateStep2PreInjuryCard()) {
+        return;
+      }
       if (updateRetreatFreeStrikeCard()) {
         return;
       }
@@ -1219,6 +1259,9 @@ export class LeftTacticalDock {
     this.losSliceRenderer.render(los, obsProfile, tgtProfile);
 
     // Drive floating XcomHoverCard Target Odds
+    if (updateStep2PreInjuryCard()) {
+      return;
+    }
     if (updateRetreatFreeStrikeCard()) {
       return;
     }

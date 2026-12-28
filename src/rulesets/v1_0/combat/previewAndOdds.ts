@@ -2420,7 +2420,8 @@ export function evaluateAttack(
 
       const attackerChargedThisTurn =
         state.activeActivation?.unitId === attackerId &&
-        state.activeActivation.movementSlot === "charge";
+        state.activeActivation.movementSlot === "charge" &&
+        state.activeActivation.chargeSucceeded !== false;
       const targetHasBlock = Boolean(
         targetUnit &&
           (targetKws.has("BLOCK") ||
@@ -2457,7 +2458,8 @@ export function evaluateAttack(
     );
     const attackerChargedThisActivation = Boolean(
       state.activeActivation?.unitId === attackerId &&
-        state.activeActivation.movementSlot === "charge"
+        state.activeActivation.movementSlot === "charge" &&
+        state.activeActivation.chargeSucceeded !== false
     );
     for (const term of evaluatePassiveAttackActionModifiers({
       state,

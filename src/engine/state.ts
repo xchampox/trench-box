@@ -1054,6 +1054,16 @@ export function validateAndNormalizeMatchState(
         moveUsedInches: isFiniteNumber(ps.moveUsedInches)
           ? Math.max(0, roundCoord(ps.moveUsedInches))
           : 0,
+        ...(typeof ps.declaredChargeTargetId === "string" && units[ps.declaredChargeTargetId]
+          ? { declaredChargeTargetId: ps.declaredChargeTargetId }
+          : ps.declaredChargeTargetId === null
+          ? { declaredChargeTargetId: null }
+          : {}),
+        ...(typeof ps.chargeSucceeded === "boolean"
+          ? { chargeSucceeded: ps.chargeSucceeded }
+          : ps.chargeSucceeded === null
+          ? { chargeSucceeded: null }
+          : {}),
         chargeTargetIds: Array.isArray(ps.chargeTargetIds)
           ? ps.chargeTargetIds.filter(
               (id): id is string => typeof id === "string" && Boolean(units[id])
@@ -1141,6 +1151,16 @@ export function validateAndNormalizeMatchState(
       moveUsedInches: isFiniteNumber(a.moveUsedInches)
         ? Math.max(0, roundCoord(a.moveUsedInches))
         : 0,
+      ...(typeof a.declaredChargeTargetId === "string" && units[a.declaredChargeTargetId]
+        ? { declaredChargeTargetId: a.declaredChargeTargetId }
+        : a.declaredChargeTargetId === null
+        ? { declaredChargeTargetId: null }
+        : {}),
+      ...(typeof a.chargeSucceeded === "boolean"
+        ? { chargeSucceeded: a.chargeSucceeded }
+        : a.chargeSucceeded === null
+        ? { chargeSucceeded: null }
+        : {}),
       chargeTargetIds: Array.isArray(a.chargeTargetIds)
         ? a.chargeTargetIds.filter(
             (id): id is string => typeof id === "string" && Boolean(units[id])
@@ -1849,6 +1869,62 @@ export class EngineStore {
     this.saveToLocalStorage();
     this.emit();
     return true;
+  }
+
+  /**
+   * Commits an externally computed combat state transition (e.g. multi-step combat or
+   * interactive ledge-fall check), invoking registered rules-agnostic scenario lifecycle
+   * hooks (`onCombatSubAttackCommitted`, `onActivationEnded`, `onUnitMarkersOrFlagsChanged`)
+   * inside the same atomic Undo snapshot.
+   */
+  commitExternalCombatResult(
+    nextState: MatchState,
+    hookCtx?: {
+      attackerId: string;
+      actionMode: "shoot" | "fight" | "free_strike" | "torture" | "spell";
+      isMeleeAttack?: boolean;
+      isTrueAttack?: boolean;
+      unitDeltas?: readonly {
+        unitId: string;
+        markerDeltas: Record<string, number>;
+        addFlags: string[];
+        removeFlags: string[];
+        movedTo?: { x: number; y: number; z: number };
+      }[];
+      combatLogEntry?: CombatLogEntry | null;
+      activationEndedUnitId?: string | null;
+    }
+  ): boolean {
+    const before = cloneMatchState(this.state);
+    const draft = cloneMatchState(nextState);
+    if (draft.scenarioState && this.scenarioHooks) {
+      if (hookCtx?.combatLogEntry) {
+        this.scenarioHooks.onCombatSubAttackCommitted?.({
+          draft,
+          before,
+          ruleset: this.ruleset,
+          attackerId: hookCtx.attackerId,
+          actionMode: hookCtx.actionMode,
+          isMeleeAttack: hookCtx.isMeleeAttack,
+          isTrueAttack: hookCtx.isTrueAttack,
+          unitDeltas: hookCtx.unitDeltas ?? [],
+          combatLogEntry: hookCtx.combatLogEntry,
+        });
+      }
+      if (hookCtx?.activationEndedUnitId) {
+        this.scenarioHooks.onActivationEnded?.({
+          draft,
+          ruleset: this.ruleset,
+          unitId: hookCtx.activationEndedUnitId,
+        });
+      }
+      this.scenarioHooks.onUnitMarkersOrFlagsChanged?.({
+        draft,
+        before,
+        ruleset: this.ruleset,
+      });
+    }
+    return this.replaceMatchState(draft);
   }
 
   /**
@@ -4500,6 +4576,12 @@ export class EngineStore {
         moveAllowanceInches: a.moveAllowanceInches,
         moveUsedInches: a.moveUsedInches,
         moveStartPose: a.moveStartPose ? { ...a.moveStartPose } : null,
+        ...(a.declaredChargeTargetId !== undefined
+          ? { declaredChargeTargetId: a.declaredChargeTargetId }
+          : {}),
+        ...(a.chargeSucceeded !== undefined
+          ? { chargeSucceeded: a.chargeSucceeded }
+          : {}),
         chargeTargetIds: [...a.chargeTargetIds],
         chargeBonusRoll: a.chargeBonusRoll,
         dashAttempted: a.dashAttempted,
@@ -4574,6 +4656,12 @@ export class EngineStore {
           y: roundCoord(newActorUnit.y),
           rot: roundCoord(normalizeDegrees(newActorUnit.rot)),
         },
+        ...(incoming.declaredChargeTargetId !== undefined
+          ? { declaredChargeTargetId: incoming.declaredChargeTargetId }
+          : {}),
+        ...(incoming.chargeSucceeded !== undefined
+          ? { chargeSucceeded: incoming.chargeSucceeded }
+          : {}),
         chargeTargetIds: [...incoming.chargeTargetIds],
         chargeBonusRoll: incoming.chargeBonusRoll,
         dashAttempted: incoming.dashAttempted,
@@ -4702,6 +4790,8 @@ export class EngineStore {
     mode?: ActiveDragAllowanceMode;
     approachFrom?: Point2D;
     pathPoints?: readonly Point2D[];
+    chargeSucceeded?: boolean | null;
+    chargeEngagedEnemyIds?: readonly string[];
   }): void {
     const existing = this.state.units[input.unitId];
     if (!existing) {
@@ -4818,6 +4908,21 @@ export class EngineStore {
             a.activeDragMode = a.movementSlot;
           }
           a.moveUsedInches = roundCoord(Math.max(0, baseUsed + effectiveSpent));
+          if (a.movementSlot === "charge") {
+            if (typeof input.chargeSucceeded === "boolean") {
+              a.chargeSucceeded = input.chargeSucceeded;
+            }
+            if (
+              input.chargeEngagedEnemyIds &&
+              input.chargeEngagedEnemyIds.length > 0
+            ) {
+              const merged = new Set<string>(a.chargeTargetIds);
+              for (const eid of input.chargeEngagedEnemyIds) {
+                merged.add(eid);
+              }
+              a.chargeTargetIds = [...merged];
+            }
+          }
         }
         this.enforceActiveOvalAntiPivot(this.state, input.unitId);
       }

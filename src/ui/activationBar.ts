@@ -75,6 +75,7 @@ import {
   unitHasHolyDieselEngine,
   unitHasPilgrimBloodMarkerImmunity,
   unitHasShadowWalker,
+  unitHasShockCharge,
   unitHasShroudOfBalak,
   unitIsLazaristCommunicant,
   unitIsUnguidedBlessedFlockCommunicantAtPosition,
@@ -541,6 +542,8 @@ export class ActivationBar {
 
   // Charge popover transient state
   private selectedChargeTargetIds = new Set<string>();
+  private chargeShowManualDice = false;
+  private chargeManualDieText = "";
 
   // Dash popover transient state
   private dashDiceMod = 0;
@@ -630,8 +633,20 @@ export class ActivationBar {
    * Invoked when the user clicks an opposing unit on the canvas during `charge_target` pick mode.
    */
   handleBoardPickedChargeTarget(chargerId: string, targetId: string): void {
-    const act = this.store.getState().activeActivation;
+    const state = this.store.getState();
+    const ruleset = this.store.getRuleset();
+    const act = state.activeActivation;
     if (!act || act.unitId !== chargerId) return;
+    const cands = evaluateChargeTargetCandidates(state, ruleset, chargerId);
+    const picked = cands.find((c) => c.targetId === targetId);
+    if (!act.refereeOverride && picked && !picked.eligible) {
+      this.callbacks.onToast(
+        picked.ineligibleReason ?? `[${picked.code}] is not a legal Charge target.`,
+        "error"
+      );
+      return;
+    }
+    this.selectedChargeTargetIds.clear();
     this.selectedChargeTargetIds.add(targetId);
     this.openPopover = "charge";
     this.render();
@@ -643,6 +658,8 @@ export class ActivationBar {
     this.openPopover = null;
     this.subPopoverDragState = createDraggablePersistedState();
     this.selectedChargeTargetIds.clear();
+    this.chargeShowManualDice = false;
+    this.chargeManualDieText = "";
     this.dashLastRoll = null;
     this.dashBlessSpent = 0;
     this.dashBloodSpent = 0;
@@ -1145,16 +1162,25 @@ export class ActivationBar {
     const state = this.store.getState();
     const ruleset = this.store.getRuleset();
     const act = state.activeActivation;
-    this.selectedChargeTargetIds = new Set(act?.chargeTargetIds ?? []);
-    if (this.selectedChargeTargetIds.size === 0) {
-      const candidates = evaluateChargeTargetCandidates(state, ruleset, unitId);
-      const firstLegal = candidates.find(
-        (c) => c.within12Inches && c.isVisible && c.interposingScreens.length === 0
-      ) ?? candidates.find((c) => c.within12Inches && c.isVisible);
-      if (firstLegal) {
-        this.selectedChargeTargetIds.add(firstLegal.targetId);
-      }
-    }
+    this.chargeShowManualDice = false;
+    this.chargeManualDieText = "";
+    const candidates = evaluateChargeTargetCandidates(state, ruleset, unitId);
+    const existingDeclared =
+      act?.declaredChargeTargetId ?? act?.chargeTargetIds?.[0] ?? null;
+    const validExisting =
+      existingDeclared &&
+      candidates.some(
+        (c) =>
+          c.targetId === existingDeclared && (c.eligible || act?.refereeOverride)
+      )
+        ? existingDeclared
+        : null;
+    const firstLegal =
+      candidates.find((c) => c.eligible) ??
+      (act?.refereeOverride ? candidates[0] : undefined);
+    this.selectedChargeTargetIds = new Set(
+      validExisting ? [validExisting] : firstLegal ? [firstLegal.targetId] : []
+    );
     this.openPopover = "charge";
     this.render();
   }
@@ -1858,26 +1884,38 @@ export class ActivationBar {
       const pickActive =
         this.store.getCanvasPickMode()?.kind === "charge_target";
 
+      const selectedPrimaryId = [...this.selectedChargeTargetIds][0] ?? null;
+      const selectedPrimaryCand = selectedPrimaryId
+        ? candidates.find((c) => c.targetId === selectedPrimaryId) ?? null
+        : null;
+
       const rowsHtml =
         candidates.length === 0
           ? `<div class="rs-micro-hint">No active enemy models on the board.</div>`
           : candidates
               .map((c) => {
-                const legal = c.within12Inches && c.isVisible;
-                const disabled = !legal && !act.refereeOverride;
-                const checked = this.selectedChargeTargetIds.has(c.targetId);
+                const disabled = !c.eligible && !act.refereeOverride;
+                const checked = selectedPrimaryId === c.targetId;
                 const screenWarn =
                   c.interposingScreens.length > 0
-                    ? `<div class="act-screen-warn">⚠ Interposing Screen (&lt;1"): [${c.interposingScreens
-                        .map((s) => escapeHtml(s.code))
-                        .join(", ")}] — Must target screen!</div>`
+                    ? `<div class="act-screen-warn">⛔ ${escapeHtml(
+                        c.ineligibleReason ??
+                          `Blocked by interposing [${c.interposingScreens[0].code}]`
+                      )}</div>`
+                    : c.legalViaInterposingRedirect
+                    ? `<div class="act-screen-warn" style="color:#6ee7b7">↳ Interposing Target (legal without initial LoS • p. 18)</div>`
+                    : !c.eligible && c.ineligibleReason
+                    ? `<div class="act-screen-warn">⛔ ${escapeHtml(
+                        c.ineligibleReason
+                      )}</div>`
                     : "";
                 return `
                   <label class="act-target-row ${disabled ? "disabled" : ""} ${
                   checked ? "checked" : ""
                 }">
                     <input
-                      type="checkbox"
+                      type="radio"
+                      name="act-charge-target-radio"
                       data-charge-tgt="${escapeHtml(c.targetId)}"
                       ${checked ? "checked" : ""}
                       ${disabled ? "disabled" : ""}
@@ -1885,8 +1923,8 @@ export class ActivationBar {
                     <span class="act-tgt-main">
                       <strong>[${escapeHtml(c.code)}] ${escapeHtml(c.name)}</strong>
                       <span class="act-tgt-meta">${c.gap3D.toFixed(2)}" • ${
-                  c.losStatus
-                }${!c.within12Inches ? " (>12\")" : ""}</span>
+                  c.legalViaInterposingRedirect ? "INTERPOSING" : c.losStatus
+                }${!c.within12Inches ? ' (>12")' : ""}</span>
                     </span>
                     ${screenWarn}
                   </label>
@@ -1902,36 +1940,55 @@ export class ActivationBar {
         false,
         state
       );
+      const tgtArrowSuffix = selectedPrimaryCand
+        ? ` → [${escapeHtml(selectedPrimaryCand.code)}]`
+        : "";
+      const hasValidSelection = Boolean(
+        (selectedPrimaryCand && (selectedPrimaryCand.eligible || act.refereeOverride)) ||
+          (this.selectedChargeTargetIds.size > 0 && act.refereeOverride)
+      );
 
       const actionBtnHtml =
         spec.dieSides === 0
           ? `
             <button type="button" id="act-charge-commit-flat" class="action-btn primary-btn compact-btn" ${
-              this.selectedChargeTargetIds.size === 0 && !act.refereeOverride
-                ? "disabled"
-                : ""
+              !hasValidSelection && !act.refereeOverride ? "disabled" : ""
             }>
-              ⚔ Lock Charge (${previewFlatAllowance.toFixed(1)}") — ${escapeHtml(
-              spec.label
-            )}
+              ⚔ Lock Charge (${previewFlatAllowance.toFixed(1)}")${tgtArrowSuffix}
             </button>
           `
           : `
             <button type="button" id="act-charge-roll" class="action-btn dice-roll-btn compact-btn" ${
-              this.selectedChargeTargetIds.size === 0 && !act.refereeOverride
-                ? "disabled"
-                : ""
+              !hasValidSelection && !act.refereeOverride ? "disabled" : ""
             }>
-              🎲 Roll Charge +D${spec.dieSides}" (${escapeHtml(spec.label)})
+              🎲 Roll Charge (+D${spec.dieSides})${tgtArrowSuffix}
             </button>
           `;
+
+      const manualDiceHtml =
+        spec.dieSides > 0
+          ? `
+            <div class="act-charge-manual-row" style="display:flex;align-items:center;gap:6px;margin-top:6px;">
+              <button type="button" id="act-charge-toggle-manual" class="mini-btn ${
+                this.chargeShowManualDice ? "primary-mini" : ""
+              }" title="Enter physical Charge Bonus die roll (1–${spec.dieSides})">🎲 Physical Dice</button>
+              ${
+                this.chargeShowManualDice
+                  ? `<input type="number" id="act-charge-manual-die" class="field-input compact-input" min="1" max="${spec.dieSides}" step="1" placeholder="1–${spec.dieSides}" value="${escapeHtml(
+                      this.chargeManualDieText
+                    )}" style="width:68px;" />`
+                  : ""
+              }
+            </div>
+          `
+          : "";
 
       return `
         <div class="act-sub-popover">
           <div class="act-pop-head draggable-handle">
             <div class="pop-head-title-row">
               <span class="drag-grip" aria-hidden="true">⠿</span>
-              <strong>⚔ Declare Charge Target(s) (≤12" Visible)</strong>
+              <strong>⚔ Declare Charge Target (≤12" • p. 18)</strong>
             </div>
             <div class="btn-row">
               <button type="button" id="act-charge-pick-board" class="mini-btn ${
@@ -1944,11 +2001,12 @@ export class ActivationBar {
             </div>
           </div>
           <div class="act-targets-list">${rowsHtml}</div>
+          ${manualDiceHtml}
           <div class="act-pop-foot">
             <span class="rs-micro-hint">${
               act.stoodUpFromDown
                 ? "½ Stand-Up active: total (Move + Charge Bonus) is halved."
-                : "Unlocks ≤1\" melee contact on declared target(s)."
+                : "Shortest-route base-contact lock toward declared target."
             }</span>
             ${actionBtnHtml}
           </div>
@@ -4238,14 +4296,27 @@ export class ActivationBar {
     if (this.openPopover === "charge") {
       this.rootEl
         .querySelectorAll<HTMLInputElement>("[data-charge-tgt]")
-        .forEach((chk) => {
-          chk.addEventListener("change", () => {
-            const tid = chk.dataset.chargeTgt;
-            if (!tid) return;
-            if (chk.checked) this.selectedChargeTargetIds.add(tid);
-            else this.selectedChargeTargetIds.delete(tid);
+        .forEach((radio) => {
+          radio.addEventListener("change", () => {
+            const tid = radio.dataset.chargeTgt;
+            if (!tid || !radio.checked) return;
+            this.selectedChargeTargetIds.clear();
+            this.selectedChargeTargetIds.add(tid);
             this.render();
           });
+        });
+
+      this.rootEl
+        .querySelector<HTMLButtonElement>("#act-charge-toggle-manual")
+        ?.addEventListener("click", () => {
+          this.chargeShowManualDice = !this.chargeShowManualDice;
+          this.render();
+        });
+
+      this.rootEl
+        .querySelector<HTMLInputElement>("#act-charge-manual-die")
+        ?.addEventListener("input", (e) => {
+          this.chargeManualDieText = (e.target as HTMLInputElement).value;
         });
 
       this.rootEl
@@ -4265,6 +4336,7 @@ export class ActivationBar {
       this.rootEl
         .querySelector<HTMLButtonElement>("#act-charge-commit-flat")
         ?.addEventListener("click", () => {
+          const primaryId = [...this.selectedChargeTargetIds][0] ?? null;
           const allowance = computeChargeMoveAllowance(
             profile,
             ruleset,
@@ -4273,19 +4345,27 @@ export class ActivationBar {
             false,
             state
           );
+          const tgtProf = primaryId
+            ? this.store.findUnitProfile(primaryId)
+            : null;
           this.openPopover = null;
           this.store.clearCanvasPickMode();
           this.store.updateActiveActivation({
             movementSlot: "charge",
             activeDragMode: "charge",
-            chargeTargetIds: [...this.selectedChargeTargetIds],
-            chargeBonusRoll: 0,
+            declaredChargeTargetId: primaryId,
+            chargeSucceeded: null,
+            chargeTargetIds: primaryId ? [primaryId] : [],
+            chargeBonusRoll:
+              econ.chargeSpec.kind === "flat_max"
+                ? econ.chargeSpec.maxBonusInches
+                : 0,
             moveAllowanceInches: allowance,
           });
           this.callbacks.onToast(
-            `Charge locked at ${allowance.toFixed(1)}" (${
-              econ.chargeSpec.label
-            }) — drag [${profile.code}] into melee!`,
+            `Charge locked at ${allowance.toFixed(1)}"${
+              tgtProf ? ` → [${tgtProf.code}]` : ""
+            } (${econ.chargeSpec.label}) — drag [${profile.code}] to resolve Charge!`,
             "success"
           );
         });
@@ -4293,9 +4373,30 @@ export class ActivationBar {
       this.rootEl
         .querySelector<HTMLButtonElement>("#act-charge-roll")
         ?.addEventListener("click", () => {
-          const rawD6 = Math.floor(Math.random() * 6) + 1;
-          const bonus =
-            econ.chargeSpec.dieSides === 3 ? Math.ceil(rawD6 / 2) : rawD6;
+          const primaryId = [...this.selectedChargeTargetIds][0] ?? null;
+          let bonus: number;
+          if (this.chargeShowManualDice && this.chargeManualDieText.trim()) {
+            const parsed = Number.parseInt(this.chargeManualDieText.trim(), 10);
+            if (
+              !Number.isFinite(parsed) ||
+              parsed < 1 ||
+              parsed > econ.chargeSpec.dieSides
+            ) {
+              this.callbacks.onToast(
+                `Enter a valid die value between 1 and ${econ.chargeSpec.dieSides}.`,
+                "error"
+              );
+              return;
+            }
+            bonus = parsed;
+          } else if (econ.chargeSpec.dieSides === 3) {
+            bonus = Math.ceil((Math.floor(Math.random() * 6) + 1) / 2);
+          } else {
+            const d1 = Math.floor(Math.random() * 6) + 1;
+            bonus = unitHasShockCharge(profile, ruleset.catalog)
+              ? Math.max(d1, Math.floor(Math.random() * 6) + 1)
+              : d1;
+          }
           const allowance = computeChargeMoveAllowance(
             profile,
             ruleset,
@@ -4304,19 +4405,24 @@ export class ActivationBar {
             false,
             state
           );
+          const tgtProf = primaryId
+            ? this.store.findUnitProfile(primaryId)
+            : null;
           this.openPopover = null;
           this.store.clearCanvasPickMode();
           this.store.updateActiveActivation({
             movementSlot: "charge",
             activeDragMode: "charge",
-            chargeTargetIds: [...this.selectedChargeTargetIds],
+            declaredChargeTargetId: primaryId,
+            chargeSucceeded: null,
+            chargeTargetIds: primaryId ? [primaryId] : [],
             chargeBonusRoll: bonus,
             moveAllowanceInches: allowance,
           });
           this.callbacks.onToast(
-            `Rolled +${bonus}" Charge Bonus → ${allowance.toFixed(
-              1
-            )}" total Charge allowance!`,
+            `Rolled +${bonus}" Charge Bonus${
+              tgtProf ? ` → [${tgtProf.code}]` : ""
+            } (${allowance.toFixed(1)}" total Charge allowance)!`,
             "success"
           );
         });
@@ -5308,6 +5414,7 @@ export class ActivationBar {
       state.pendingReaction.kind !== "retreat_free_strike" &&
       state.pendingReaction.kind !== "combat_scatter" &&
       state.pendingReaction.kind !== "combat_pre_injury" &&
+      state.pendingReaction.kind !== "combat_ledge_fall" &&
       state.pendingReaction.kind !== "combat_post_damage"
     ) {
       const rxPrompt = describeReactionChoices(state, ruleset);

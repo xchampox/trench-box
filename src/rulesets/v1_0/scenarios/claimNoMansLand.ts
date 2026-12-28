@@ -98,7 +98,13 @@ function buildClaimNoMansLandLifecycleHooks(): ScenarioEngineLifecycleHooks {
       const isChargeMove =
         mode === "charge" ||
         (act?.unitId === unitId && act.movementSlot === "charge");
-      if (!isChargeMove || sc.claimedDeeds.gd_suicidalbravery) return;
+      if (
+        !isChargeMove ||
+        act?.chargeSucceeded === false ||
+        sc.claimedDeeds.gd_suicidalbravery
+      ) {
+        return;
+      }
 
       const chargerProf = findProfileInState(draft, unitId);
       const chargerState = draft.units[unitId];

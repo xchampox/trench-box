@@ -940,17 +940,39 @@ export class TurnHud {
         const marksRev = isGameOver || isSecretKeyRevealed(state, `${side}:marks`);
         const showAsset = assetRev || canPeekOwn;
         const showMarks = marksRev || canPeekOwn;
+        const markIds = sec?.markUnitIds ?? [];
+        const isMarkKilled = (uid: string): boolean => {
+          const u = state.units[uid];
+          return !u || isUnitNonBlocking(u, this.store.getRuleset().statusFlags);
+        };
+        const marksKilled = markIds.filter(isMarkKilled).length;
         const assetTxt = showAsset
           ? `Asset ${unitCode(sec?.assetUnitId ?? null)}`
           : "Asset 🔒";
+        const marksListTxt =
+          markIds
+            .map((uid) => `${unitCode(uid)}${isMarkKilled(uid) ? "☠" : ""}`)
+            .join(",") || "None";
+        const eogPendingSuffix =
+          !isGameOver && marksKilled > 0
+            ? ` (+${marksKilled * 2} EoG VP)`
+            : "";
         const marksTxt = showMarks
-          ? `Marks ${(sec?.markUnitIds ?? []).map(unitCode).join(",") || "None"}`
-          : `Marks 🔒 (${sec?.markUnitIds.length ?? 0})`;
+          ? `Marks ${marksListTxt}${eogPendingSuffix}`
+          : `Marks 🔒 (${markIds.length})`;
         const anyRev = assetRev || marksRev;
         return `<span class="thud-secret-pill ${
           anyRev ? "is-revealed" : ""
-        }" data-secret-intel="${side}" title="${escapeHtml(
-          `${state.rosters[side].name} Secret Intel`
+        }" data-secret-intel="${side}" data-hunt-eog-mark-vp="${
+          marksKilled * 2
+        }" title="${escapeHtml(
+          `${state.rosters[side].name} Secret Intel${
+            marksKilled > 0
+              ? ` — ${marksKilled} Mark${
+                  marksKilled === 1 ? "" : "s"
+                } Out of Action (+${marksKilled * 2} VP scored at End of Game)`
+              : ""
+          }`
         )}">${anyRev ? "👁" : "🔒"} ${
           side === "south" ? "S" : "N"
         }: ${escapeHtml(assetTxt)} • ${escapeHtml(marksTxt)}</span>`;

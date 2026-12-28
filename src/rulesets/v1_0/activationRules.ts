@@ -1,15 +1,25 @@
 import {
+  areBasesOverlapping2D,
   baseSupportRadiusInWorldDir,
   collectMatchStateUnitLoSOccluders,
   computeLoS25D,
   computeUnitCoverHugContacts,
   detectDangerousTerrainAtPosition,
+  distance2D,
+  evaluateMovePath3D,
+  getBaseRadiiInches,
+  getEffectiveSilhouetteHeight,
+  getTerrainFloorAtPoint,
   isBaseInAreaTerrain,
   isUnitNonBlocking,
   measureBaseEdgeGap2D,
   measureBaseEdgeGap3D,
+  normalizeDegrees,
   roundCoord,
+  type EvaluatedMovePath3D,
+  type UnitFootprint3D,
 } from "../../engine/geometry";
+import { isFootprintCleanAgainstSunkenTrenches } from "../../engine/matchLoop";
 import type {
   ActiveActivationState,
   DangerousTerrainEvent,
@@ -20,6 +30,7 @@ import type {
   RulesetCatalog,
   RulesetConstants,
   Side,
+  TerrainPiece,
   UnitProfile,
   UnitSpatialOverlaySpec,
   UnitState,
@@ -3163,6 +3174,12 @@ export interface ChargeTargetCandidate {
   losStatus: LoSStatus;
   within12Inches: boolean;
   isVisible: boolean;
+  /** True when RAW v1.1 (p. 18) permits declaring this enemy as the Charge target. */
+  eligible: boolean;
+  /** Human-readable reason when `eligible === false` (e.g. `Blocked by interposing [HT1]`). */
+  ineligibleReason: string | null;
+  /** True when the charger lacked initial 2.5D LoS to this enemy, but it interposes on a visible enemy's shortest route (p. 18). */
+  legalViaInterposingRedirect?: boolean;
   interposingScreens: { unitId: string; code: string; name: string; minGap3D: number }[];
 }
 
@@ -3188,7 +3205,18 @@ export function evaluateChargeTargetCandidates(
         Boolean(x.state) && !isUnitNonBlocking(x.state, ruleset.statusFlags)
     );
 
-  const out: ChargeTargetCandidate[] = [];
+  const chargeMoveEval = evaluateMove(state, chargerId, {
+    ruleset,
+    intent: "charge",
+  });
+  const canBlindCharge = chargeMoveEval.canBlindChargeWithoutLoS;
+  const alreadyEngagedLocked =
+    chargeMoveEval.isEngagedAtStart && !chargeMoveEval.ignoresEngagement;
+  const effHeight = getEffectiveSilhouetteHeight(
+    charger,
+    cState,
+    ruleset.statusFlags
+  );
 
   const chargeLoSOccluders = collectMatchStateUnitLoSOccluders(
     state,
@@ -3196,10 +3224,173 @@ export function evaluateChargeTargetCandidates(
     [charger.id]
   );
 
-  const canBlindCharge = evaluateMove(state, chargerId, {
-    ruleset,
-    intent: "charge",
-  }).canBlindChargeWithoutLoS;
+  interface RawChargeCandidate {
+    targetId: string;
+    code: string;
+    name: string;
+    gap2D: number;
+    gap3D: number;
+    losStatus: LoSStatus;
+    within12Inches: boolean;
+    isVisible: boolean;
+    interposingScreens: {
+      unitId: string;
+      code: string;
+      name: string;
+      minGap3D: number;
+      encounterDist: number;
+    }[];
+  }
+
+  const rawList: RawChargeCandidate[] = [];
+
+  const traceInterposingScreensForEnemy = (enemy: {
+    profile: UnitProfile;
+    state: UnitState;
+  }) => {
+    let routePts: Point2D[] = [
+      { x: cState.x, y: cState.y },
+      { x: enemy.state.x, y: enemy.state.y },
+    ];
+    let routeZs: number[] = [cState.z, enemy.state.z];
+    if (!charger.fly) {
+      const routeEval = evaluateMovePath3D({
+        rawPoints: routePts,
+        startZ: cState.z,
+        rot: cState.rot,
+        base: charger.base,
+        effHeight,
+        maxMove: maxCharge + 4,
+        effectiveMoveCharacteristic: maxCharge + 4,
+        preferredTargetZ: enemy.state.z,
+        fly: false,
+        ignoreDifficultTerrain: chargeMoveEval.ignoresDifficultTerrain,
+        autoSnapZ: true,
+        clampToMove: false,
+        terrain: state.terrain,
+        movementRules: ruleset.movement,
+        blockers: [],
+        board: state.board,
+      });
+      if (routeEval.clampedPath.length >= 2) {
+        routePts = routeEval.clampedPath;
+        routeZs = routeEval.clampedPath.map((pt, idx) => {
+          if (idx === 0) return cState.z;
+          if (idx === routeEval.clampedPath.length - 1) return enemy.state.z;
+          return roundCoord(
+            getTerrainFloorAtPoint(
+              pt,
+              state.terrain,
+              ruleset.movement.impassableTag || "impassable"
+            )
+          );
+        });
+      }
+    }
+
+    const chargerMaxR = Math.max(
+      getBaseRadiiInches(charger.base).rx,
+      getBaseRadiiInches(charger.base).ry
+    );
+    const otherRadii = activeEnemies
+      .filter((o) => o.profile.id !== enemy.profile.id)
+      .map((o) => ({
+        other: o,
+        maxR: Math.max(
+          getBaseRadiiInches(o.profile.base).rx,
+          getBaseRadiiInches(o.profile.base).ry
+        ),
+      }));
+
+    const screenMap = new Map<
+      string,
+      { minGap3D: number; encounterDist: number }
+    >();
+    let accumDist = 0;
+    let reachedTargetContact = false;
+
+    for (let segIdx = 0; segIdx < routePts.length - 1 && !reachedTargetContact; segIdx++) {
+      const a = routePts[segIdx];
+      const b = routePts[segIdx + 1];
+      const zA = routeZs[segIdx] ?? cState.z;
+      const zB = routeZs[segIdx + 1] ?? enemy.state.z;
+      const segLen = distance2D(a, b);
+      const steps = Math.max(6, Math.min(28, Math.ceil(segLen * 3)));
+
+      for (let s = 1; s <= steps; s++) {
+        const t = s / steps;
+        const candPos: Point2D = {
+          x: a.x + (b.x - a.x) * t,
+          y: a.y + (b.y - a.y) * t,
+        };
+        const candZ = zA + (zB - zA) * t;
+        const alongDist = accumDist + segLen * t;
+
+        const distToTarget2D = measureBaseEdgeGap2D(
+          { center: candPos, rot: cState.rot, base: charger.base },
+          {
+            center: { x: enemy.state.x, y: enemy.state.y },
+            rot: enemy.state.rot,
+            base: enemy.profile.base,
+          },
+          32
+        ).gap2D;
+        const distToTarget3D = measureBaseEdgeGap3D(
+          distToTarget2D,
+          candZ,
+          enemy.state.z
+        );
+
+        if (distToTarget3D <= 0.05) {
+          reachedTargetContact = true;
+          break;
+        }
+
+        if (distToTarget3D > 0.15) {
+          for (const entry of otherRadii) {
+            const { other, maxR } = entry;
+            const fastDist = distance2D(candPos, other.state);
+            if (fastDist - chargerMaxR - maxR > meleeRange + 0.1) continue;
+            const g2 = measureBaseEdgeGap2D(
+              { center: candPos, rot: cState.rot, base: charger.base },
+              {
+                center: { x: other.state.x, y: other.state.y },
+                rot: other.state.rot,
+                base: other.profile.base,
+              },
+              32
+            ).gap2D;
+            const g3 = measureBaseEdgeGap3D(g2, candZ, other.state.z);
+            if (g3 <= meleeRange - 1e-3 && g3 < distToTarget3D - 0.05) {
+              const prev = screenMap.get(other.profile.id);
+              if (!prev) {
+                screenMap.set(other.profile.id, {
+                  minGap3D: g3,
+                  encounterDist: alongDist,
+                });
+              } else if (g3 < prev.minGap3D) {
+                prev.minGap3D = g3;
+              }
+            }
+          }
+        }
+      }
+      accumDist += segLen;
+    }
+
+    return [...screenMap.entries()]
+      .sort((a, b) => a[1].encounterDist - b[1].encounterDist || a[1].minGap3D - b[1].minGap3D)
+      .map(([screenId, info]) => {
+        const sp = activeEnemies.find((e) => e.profile.id === screenId)!;
+        return {
+          unitId: screenId,
+          code: sp.profile.code,
+          name: sp.profile.name,
+          minGap3D: roundCoord(info.minGap3D),
+          encounterDist: info.encounterDist,
+        };
+      });
+  };
 
   for (const enemy of activeEnemies) {
     // Hidden Death Commando / Faded Abyssal Commando cannot be chosen as Charge target
@@ -3219,79 +3410,13 @@ export function evaluateChargeTargetCandidates(
     const isVisible = los.status !== "BLOCKED" || canBlindCharge;
     const within12Inches = los.gap3D <= maxCharge + 1e-4;
 
-    // Sample direct charge lane from charger center toward target center to detect interposing <1" enemy screens
-    const screens: {
-      unitId: string;
-      code: string;
-      name: string;
-      minGap3D: number;
-    }[] = [];
+    // Only trace 2.5D interposer routes for visible enemies within 12" (invisible interposers are traced lazily in Pass 2)
+    const screens =
+      within12Inches && isVisible
+        ? traceInterposingScreensForEnemy(enemy)
+        : [];
 
-    const samples = 28;
-    const screenMinGap = new Map<string, number>();
-
-    for (let s = 1; s <= samples; s++) {
-      const t = s / samples;
-      const candPos: Point2D = {
-        x: cState.x + (enemy.state.x - cState.x) * t,
-        y: cState.y + (enemy.state.y - cState.y) * t,
-      };
-      const candZ = cState.z + (enemy.state.z - cState.z) * t;
-
-      const distToTarget2D = measureBaseEdgeGap2D(
-        { center: candPos, rot: cState.rot, base: charger.base },
-        {
-          center: { x: enemy.state.x, y: enemy.state.y },
-          rot: enemy.state.rot,
-          base: enemy.profile.base,
-        },
-        48
-      ).gap2D;
-      const distToTarget3D = measureBaseEdgeGap3D(
-        distToTarget2D,
-        candZ,
-        enemy.state.z
-      );
-
-      // Check other enemies before we enter melee reach of the chosen target
-      if (distToTarget3D > meleeRange * 0.5) {
-        for (const other of activeEnemies) {
-          if (other.profile.id === enemy.profile.id) continue;
-          const g2 = measureBaseEdgeGap2D(
-            { center: candPos, rot: cState.rot, base: charger.base },
-            {
-              center: { x: other.state.x, y: other.state.y },
-              rot: other.state.rot,
-              base: other.profile.base,
-            },
-            48
-          ).gap2D;
-          const g3 = measureBaseEdgeGap3D(g2, candZ, other.state.z);
-          if (g3 <= meleeRange - 1e-3 && g3 < distToTarget3D - 0.05) {
-            const prev = screenMinGap.get(other.profile.id);
-            if (prev === undefined || g3 < prev) {
-              screenMinGap.set(other.profile.id, g3);
-            }
-          }
-        }
-      }
-
-      if (distToTarget3D <= 0.05) break;
-    }
-
-    for (const [screenId, minGap3D] of screenMinGap.entries()) {
-      const sp = activeEnemies.find((e) => e.profile.id === screenId);
-      if (sp) {
-        screens.push({
-          unitId: screenId,
-          code: sp.profile.code,
-          name: sp.profile.name,
-          minGap3D: roundCoord(minGap3D),
-        });
-      }
-    }
-
-    out.push({
+    rawList.push({
       targetId: enemy.profile.id,
       code: enemy.profile.code,
       name: enemy.profile.name,
@@ -3304,7 +3429,509 @@ export function evaluateChargeTargetCandidates(
     });
   }
 
-  return out.sort((a, b) => a.gap3D - b.gap3D);
+  // Pass 2 (Rulebook p. 18 — Interposing Enemy Models):
+  // If a visible enemy E within 12" has its shortest route obstructed within 1" by interposing enemy I
+  // (also within 12"), E is ineligible and I becomes a legal Charge target even without initial 2.5D LoS.
+  const redirectedInterposerIds = new Set<string>();
+  const rawById = new Map(rawList.map((r) => [r.targetId, r]));
+  const lazyTracedIds = new Set<string>();
+  for (const cand of rawList) {
+    if (!cand.within12Inches || !cand.isVisible || cand.interposingScreens.length === 0) {
+      continue;
+    }
+    for (const scr of cand.interposingScreens) {
+      const scrCand = rawById.get(scr.unitId);
+      if (!scrCand || !scrCand.within12Inches) continue;
+      if (!scrCand.isVisible && !lazyTracedIds.has(scr.unitId)) {
+        lazyTracedIds.add(scr.unitId);
+        const scrEnemy = activeEnemies.find((e) => e.profile.id === scr.unitId);
+        if (scrEnemy) {
+          scrCand.interposingScreens = traceInterposingScreensForEnemy(scrEnemy);
+        }
+      }
+      if (scrCand.interposingScreens.length === 0) {
+        redirectedInterposerIds.add(scr.unitId);
+        break;
+      }
+    }
+  }
+
+  const out: ChargeTargetCandidate[] = rawList.map((r) => {
+    const cleanScreens = r.interposingScreens.map(
+      ({ unitId, code, name, minGap3D }) => ({ unitId, code, name, minGap3D })
+    );
+    const legalViaInterposingRedirect =
+      !alreadyEngagedLocked &&
+      !r.isVisible &&
+      r.within12Inches &&
+      cleanScreens.length === 0 &&
+      redirectedInterposerIds.has(r.targetId);
+
+    let eligible = true;
+    let ineligibleReason: string | null = null;
+    if (alreadyEngagedLocked) {
+      eligible = false;
+      ineligibleReason = 'Already engaged ≤1" with an enemy.';
+    } else if (!r.within12Inches) {
+      eligible = false;
+      ineligibleReason = 'Beyond 12" Charge range.';
+    } else if (!r.isVisible && !legalViaInterposingRedirect) {
+      eligible = false;
+      ineligibleReason = "No 2.5D Line of Sight.";
+    } else if (cleanScreens.length > 0) {
+      eligible = false;
+      ineligibleReason = `Blocked by interposing [${cleanScreens[0].code}]`;
+    }
+
+    return {
+      targetId: r.targetId,
+      code: r.code,
+      name: r.name,
+      gap2D: r.gap2D,
+      gap3D: r.gap3D,
+      losStatus: r.losStatus,
+      within12Inches: r.within12Inches,
+      isVisible: r.isVisible,
+      eligible,
+      ineligibleReason,
+      ...(legalViaInterposingRedirect ? { legalViaInterposingRedirect: true } : {}),
+      interposingScreens: cleanScreens,
+    };
+  });
+
+  return out.sort(
+    (a, b) =>
+      Number(b.eligible) - Number(a.eligible) ||
+      a.gap3D - b.gap3D ||
+      a.targetId.localeCompare(b.targetId)
+  );
+}
+
+/* ============================================================================
+ * RAW v1.1 Target-Locked Charge Destination Resolver (Rulebook pp. 18, 22)
+ * ========================================================================== */
+
+export interface ResolveLockedChargeInput {
+  state: MatchState;
+  ruleset: RulesetConstants;
+  chargerId: string;
+  targetUnitId: string;
+  chargeBudget: number;
+  desiredPos?: Point2D | null;
+  desiredZ?: number | null;
+  desiredRot?: number | null;
+  preferClimbDown?: boolean;
+  ignoreDifficultTerrain?: boolean;
+  terrainOverride?: readonly TerrainPiece[];
+}
+
+export interface ResolvedLockedChargeResult {
+  ok: boolean;
+  reason?: string;
+  landingPos: Point2D;
+  landingZ: number;
+  rot: number;
+  spentInches: number;
+  gapToTarget3D: number;
+  gapToTarget2D: number;
+  chargeSucceeded: boolean;
+  shortByInches: number;
+  isRimSlideMultiCharge: boolean;
+  isDivingCharge: boolean;
+  engagedEnemyIds: string[];
+  evalPath: EvaluatedMovePath3D | null;
+}
+
+export function resolveLockedChargeDestination(
+  input: ResolveLockedChargeInput
+): ResolvedLockedChargeResult {
+  const { state, ruleset, chargerId, targetUnitId, chargeBudget } = input;
+  const charger =
+    state.rosters.south.profiles.find((p) => p.id === chargerId) ??
+    state.rosters.north.profiles.find((p) => p.id === chargerId);
+  const cState = state.units[chargerId];
+  const target =
+    state.rosters.south.profiles.find((p) => p.id === targetUnitId) ??
+    state.rosters.north.profiles.find((p) => p.id === targetUnitId);
+  const tState = state.units[targetUnitId];
+
+  if (!charger || !cState || !target || !tState) {
+    return {
+      ok: false,
+      reason: "Charger or declared Charge target not found on battlefield.",
+      landingPos: cState ? { x: cState.x, y: cState.y } : { x: 0, y: 0 },
+      landingZ: cState?.z ?? 0,
+      rot: cState?.rot ?? 0,
+      spentInches: 0,
+      gapToTarget3D: 99,
+      gapToTarget2D: 99,
+      chargeSucceeded: false,
+      shortByInches: 99,
+      isRimSlideMultiCharge: false,
+      isDivingCharge: false,
+      engagedEnemyIds: [],
+      evalPath: null,
+    };
+  }
+
+  const oppSide: Side = charger.side === "south" ? "north" : "south";
+  const meleeRange = ruleset.movement.meleeRangeInches;
+  const rot = normalizeDegrees(input.desiredRot ?? cState.rot);
+  const effHeight = getEffectiveSilhouetteHeight(
+    charger,
+    cState,
+    ruleset.statusFlags
+  );
+  const terrain = input.terrainOverride ?? state.terrain;
+  const ignoreDifficultTerrain =
+    input.ignoreDifficultTerrain ??
+    evaluateMove(state, chargerId, { ruleset, intent: "charge" })
+      .ignoresDifficultTerrain;
+
+  const blockers: UnitFootprint3D[] = [];
+  for (const side of ["south", "north"] as const) {
+    for (const p of state.rosters[side].profiles) {
+      if (p.id === chargerId) continue;
+      const u = state.units[p.id];
+      if (!u || isUnitNonBlocking(u, ruleset.statusFlags)) continue;
+      blockers.push({
+        id: p.id,
+        side: p.side,
+        center: { x: u.x, y: u.y },
+        rot: u.rot,
+        base: p.base,
+        z: u.z,
+        effHeight: getEffectiveSilhouetteHeight(p, u, ruleset.statusFlags),
+      });
+    }
+  }
+
+  const activeEnemies = state.rosters[oppSide].profiles
+    .map((p) => ({ profile: p, state: state.units[p.id] }))
+    .filter(
+      (x): x is { profile: UnitProfile; state: UnitState } =>
+        Boolean(x.state) && !isUnitNonBlocking(x.state, ruleset.statusFlags)
+    );
+
+  const supX = baseSupportRadiusInWorldDir(rot, charger.base, { x: 1, y: 0 });
+  const supY = baseSupportRadiusInWorldDir(rot, charger.base, { x: 0, y: 1 });
+
+  const isPoseValid = (pos: Point2D, z: number): boolean => {
+    if (
+      pos.x < supX - 1e-3 ||
+      pos.x > state.board.width - supX + 1e-3 ||
+      pos.y < supY - 1e-3 ||
+      pos.y > state.board.height - supY + 1e-3
+    ) {
+      return false;
+    }
+    if (
+      !isFootprintCleanAgainstSunkenTrenches(
+        { center: pos, rot, base: charger.base },
+        z,
+        terrain,
+        ruleset.movement.trenchTag
+      )
+    ) {
+      return false;
+    }
+    for (const b of blockers) {
+      if (Math.abs(b.z - z) >= 2.0) continue;
+      if (
+        areBasesOverlapping2D(
+          { center: pos, rot, base: charger.base },
+          { center: b.center, rot: b.rot, base: b.base }
+        )
+      ) {
+        return false;
+      }
+    }
+    return true;
+  };
+
+  const measureEngagedEnemies = (pos: Point2D, z: number): string[] => {
+    const out: string[] = [];
+    for (const e of activeEnemies) {
+      const g2 = measureBaseEdgeGap2D(
+        { center: pos, rot, base: charger.base },
+        {
+          center: { x: e.state.x, y: e.state.y },
+          rot: e.state.rot,
+          base: e.profile.base,
+        }
+      ).gap2D;
+      if (measureBaseEdgeGap3D(g2, z, e.state.z) <= meleeRange + 1e-4) {
+        out.push(e.profile.id);
+      }
+    }
+    return out;
+  };
+
+  const evaluateRawPoints = (
+    rawPoints: Point2D[],
+    opts?: {
+      preferredTargetZ?: number | null;
+      exemptIds?: string[];
+      maxMoveOverride?: number;
+    }
+  ) => {
+    const ev = evaluateMovePath3D({
+      rawPoints,
+      startZ: cState.z,
+      rot,
+      base: charger.base,
+      effHeight,
+      maxMove: opts?.maxMoveOverride ?? chargeBudget,
+      effectiveMoveCharacteristic: chargeBudget,
+      preferredTargetZ: opts?.preferredTargetZ ?? tState.z,
+      preferClimbDown: input.preferClimbDown,
+      fly: charger.fly,
+      ignoreDifficultTerrain,
+      autoSnapZ: true,
+      clampToMove: true,
+      terrain: [...terrain],
+      movementRules: ruleset.movement,
+      blockers,
+      board: state.board,
+      enemyEngagementBuffer: {
+        opposingSide: oppSide,
+        bufferInches: meleeRange,
+        exemptUnitIds: opts?.exemptIds ?? [targetUnitId],
+      },
+    });
+    const lp = { x: roundCoord(ev.landingPos.x), y: roundCoord(ev.landingPos.y) };
+    const lz = roundCoord(ev.landingZ);
+    const valid = isPoseValid(lp, lz);
+    const g2 = measureBaseEdgeGap2D(
+      { center: lp, rot, base: charger.base },
+      { center: { x: tState.x, y: tState.y }, rot: tState.rot, base: target.base }
+    ).gap2D;
+    const g3 = measureBaseEdgeGap3D(g2, lz, tState.z);
+    return {
+      ev,
+      landingPos: lp,
+      landingZ: lz,
+      valid,
+      gap2D: roundCoord(g2),
+      gap3D: roundCoord(g3),
+      spentInches: roundCoord(ev.clampedEffectiveDist),
+      engagedEnemyIds: measureEngagedEnemies(lp, lz),
+    };
+  };
+
+  // Step A: Trace canonical shortest route directly toward target `T`
+  const directEval = evaluateRawPoints(
+    [
+      { x: cState.x, y: cState.y },
+      { x: tState.x, y: tState.y },
+    ],
+    { preferredTargetZ: tState.z }
+  );
+
+  // Also test exact 0.00" base-contact rim points along the approach direction (and tiny fan around it
+  // in case a corner/ally slightly clips the exact center-to-center ray)
+  const approachVec = {
+    x: cState.x - tState.x,
+    y: cState.y - tState.y,
+  };
+  const baseApproachAngle = Math.atan2(approachVec.y, approachVec.x);
+  const cRadii = getBaseRadiiInches(charger.base);
+  const tRadii = getBaseRadiiInches(target.base);
+  const contactDistApprox = Math.max(cRadii.rx, cRadii.ry) + Math.max(tRadii.rx, tRadii.ry) + 0.015;
+
+  let bestCanonical = directEval;
+  if (!(bestCanonical.valid && bestCanonical.gap3D <= 0.06)) {
+    const fanDegs = [0, 12, -12, 26, -26];
+    for (const deg of fanDegs) {
+      const ang = baseApproachAngle + (deg * Math.PI) / 180;
+      const candPt: Point2D = {
+        x: roundCoord(tState.x + Math.cos(ang) * contactDistApprox),
+        y: roundCoord(tState.y + Math.sin(ang) * contactDistApprox),
+      };
+      const candEval = evaluateRawPoints(
+        [{ x: cState.x, y: cState.y }, candPt],
+        { preferredTargetZ: tState.z }
+      );
+      if (!candEval.valid) continue;
+      const candInContact = candEval.gap3D <= 0.06;
+      const bestInContact = bestCanonical.valid && bestCanonical.gap3D <= 0.06;
+
+      if (!bestCanonical.valid) {
+        bestCanonical = candEval;
+      } else if (candInContact && bestInContact) {
+        if (candEval.spentInches < bestCanonical.spentInches - 0.02) {
+          bestCanonical = candEval;
+        }
+      } else if (candInContact && !bestInContact) {
+        bestCanonical = candEval;
+      } else if (
+        !bestInContact &&
+        candEval.gap3D < bestCanonical.gap3D - 0.02
+      ) {
+        bestCanonical = candEval;
+      }
+      if (bestCanonical.valid && bestCanonical.gap3D <= 0.06 && deg === 0) {
+        break;
+      }
+    }
+  }
+
+  // Step B: Check RAW v1.1 legal exceptions for explicit `desiredPos`:
+  // 1) Diving Charge (p. 22): >= 3.0" Jump Down landing within 1.0" of target `T`
+  // 2) Suicidal Bravery multi-charge rim slide (pp. 18, 79): stays in 0.00" contact with `T`
+  //    AND finishes within <= 1.0" of at least 1 OTHER enemy model within `chargeBudget`.
+  const minDiveDrop =
+    ruleset.movement.divingChargeMinDropInches ??
+    ruleset.movement.fallMinDropInches ??
+    3.0;
+
+  if (input.desiredPos) {
+    const desiredPt: Point2D = {
+      x: roundCoord(input.desiredPos.x),
+      y: roundCoord(input.desiredPos.y),
+    };
+
+    // Exception 1: Diving Charge (>= 3.0" drop within 1.0" of declared target T)
+    const desiredEval = evaluateRawPoints(
+      [{ x: cState.x, y: cState.y }, desiredPt],
+      { preferredTargetZ: input.desiredZ ?? tState.z }
+    );
+    const dropInches = roundCoord(cState.z - desiredEval.landingZ);
+    if (
+      desiredEval.valid &&
+      dropInches >= minDiveDrop - 1e-4 &&
+      desiredEval.gap3D <= meleeRange + 1e-4
+    ) {
+      return {
+        ok: true,
+        landingPos: desiredEval.landingPos,
+        landingZ: desiredEval.landingZ,
+        rot,
+        spentInches: desiredEval.spentInches,
+        gapToTarget3D: desiredEval.gap3D,
+        gapToTarget2D: desiredEval.gap2D,
+        chargeSucceeded: true,
+        shortByInches: 0,
+        isRimSlideMultiCharge: false,
+        isDivingCharge: true,
+        engagedEnemyIds: desiredEval.engagedEnemyIds,
+        evalPath: desiredEval.ev,
+      };
+    }
+
+    // Exception 2: Suicidal Bravery rim slide (contact with T + within <= 1.0" of another enemy)
+    if (bestCanonical.valid && bestCanonical.gap3D <= 0.08) {
+      // Project desiredPt onto T's exact 0.00" base-contact rim if near it
+      const dirToDesired = {
+        x: desiredPt.x - tState.x,
+        y: desiredPt.y - tState.y,
+      };
+      const dirLen = Math.hypot(dirToDesired.x, dirToDesired.y);
+      const rimPt: Point2D =
+        dirLen > 1e-4
+          ? {
+              x: roundCoord(
+                tState.x + (dirToDesired.x / dirLen) * contactDistApprox
+              ),
+              y: roundCoord(
+                tState.y + (dirToDesired.y / dirLen) * contactDistApprox
+              ),
+            }
+          : desiredPt;
+
+      const tryPts = [desiredPt, rimPt];
+      for (const tryPt of tryPts) {
+        const g2Check = measureBaseEdgeGap2D(
+          { center: tryPt, rot, base: charger.base },
+          {
+            center: { x: tState.x, y: tState.y },
+            rot: tState.rot,
+            base: target.base,
+          }
+        ).gap2D;
+        if (g2Check > 0.09) continue;
+
+        const otherEngagedAtTry = activeEnemies
+          .filter((e) => e.profile.id !== targetUnitId)
+          .filter((e) => {
+            const g2o = measureBaseEdgeGap2D(
+              { center: tryPt, rot, base: charger.base },
+              {
+                center: { x: e.state.x, y: e.state.y },
+                rot: e.state.rot,
+                base: e.profile.base,
+              }
+            ).gap2D;
+            return (
+              measureBaseEdgeGap3D(g2o, tState.z, e.state.z) <=
+              meleeRange + 1e-4
+            );
+          })
+          .map((e) => e.profile.id);
+
+        if (otherEngagedAtTry.length === 0) continue;
+
+        const slideEval = evaluateRawPoints(
+          [
+            { x: cState.x, y: cState.y },
+            bestCanonical.landingPos,
+            tryPt,
+          ],
+          {
+            preferredTargetZ: tState.z,
+            exemptIds: [targetUnitId, ...otherEngagedAtTry],
+          }
+        );
+        const slideTouchesTarget = slideEval.gap3D <= 0.09;
+        const slideTouchesOther = slideEval.engagedEnemyIds.some(
+          (id) => id !== targetUnitId
+        );
+        if (slideEval.valid && slideTouchesTarget && slideTouchesOther) {
+          return {
+            ok: true,
+            landingPos: slideEval.landingPos,
+            landingZ: slideEval.landingZ,
+            rot,
+            spentInches: slideEval.spentInches,
+            gapToTarget3D: slideEval.gap3D,
+            gapToTarget2D: slideEval.gap2D,
+            chargeSucceeded: true,
+            shortByInches: 0,
+            isRimSlideMultiCharge: true,
+            isDivingCharge: false,
+            engagedEnemyIds: slideEval.engagedEnemyIds,
+            evalPath: slideEval.ev,
+          };
+        }
+      }
+    }
+  }
+
+  // Canonical shortest-route Charge result (either 0.00" contact, <= 1.0" engagement, or Failed Charge advance)
+  const canonicalDrop = roundCoord(cState.z - bestCanonical.landingZ);
+  const chargeSucceeded = bestCanonical.gap3D <= meleeRange + 1e-4;
+  const shortByInches = chargeSucceeded
+    ? 0
+    : roundCoord(Math.max(0.1, bestCanonical.gap3D - meleeRange));
+
+  return {
+    ok: bestCanonical.valid,
+    ...(bestCanonical.valid
+      ? {}
+      : { reason: "No standable position along shortest Charge route." }),
+    landingPos: bestCanonical.landingPos,
+    landingZ: bestCanonical.landingZ,
+    rot,
+    spentInches: bestCanonical.spentInches,
+    gapToTarget3D: bestCanonical.gap3D,
+    gapToTarget2D: bestCanonical.gap2D,
+    chargeSucceeded,
+    shortByInches,
+    isRimSlideMultiCharge: false,
+    isDivingCharge: chargeSucceeded && canonicalDrop >= minDiveDrop - 1e-4,
+    engagedEnemyIds: bestCanonical.engagedEnemyIds,
+    evalPath: bestCanonical.ev,
+  };
 }
 
 /* ============================================================================
@@ -4779,6 +5406,14 @@ export function evaluateActivationEconomy(
     !(act.fightUsed && (isEngaged || hasMeleeMarkerTarget))
   ) {
     fightStatus = gate(true, slothfulCapReason);
+  } else if (
+    act.movementSlot === "charge" &&
+    act.chargeSucceeded === false
+  ) {
+    fightStatus = gate(
+      true,
+      'Charge failed (did not reach ≤1" of declared target) — cannot Fight.'
+    );
   } else if (!isEngaged && !hasMeleeMarkerTarget) {
     fightStatus = gate(true, 'No enemy within ≤1" Melee range.');
   } else if (act.shootUsed && !act.shootWasAssault) {

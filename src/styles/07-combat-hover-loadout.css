@@ -323,6 +323,26 @@
   letter-spacing: -0.01em;
 }
 
+.xhc-range-nowrap {
+  white-space: nowrap;
+  display: inline-block;
+}
+
+.xcom-if-hit-sub {
+  font-size: 10.5px;
+  color: #cbd5e1;
+  line-height: 1.2;
+}
+
+.xcom-odd-box.hit.is-landed {
+  background: rgba(16, 185, 129, 0.14);
+  border-color: rgba(52, 211, 153, 0.65);
+}
+
+.xcom-odd-box.hit.is-landed .xcom-odd-val {
+  color: #6ee7b7;
+}
+
 .xcom-odd-box.kill .xcom-odd-val {
   color: #fca5a5;
 }

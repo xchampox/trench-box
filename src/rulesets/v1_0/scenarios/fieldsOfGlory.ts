@@ -317,7 +317,11 @@ function buildFieldsOfGloryLifecycleHooks(): ScenarioEngineLifecycleHooks {
         mode === "charge" ||
         (act?.unitId === unitId && act.movementSlot === "charge");
 
-      if (isChargeMove && !sc.claimedDeeds.gd_noescape) {
+      if (
+        isChargeMove &&
+        act?.chargeSucceeded !== false &&
+        !sc.claimedDeeds.gd_noescape
+      ) {
         const chargerProf = findProfileInState(draft, unitId);
         const chargerState = draft.units[unitId];
         if (chargerProf && chargerState && !isUnitNonBlocking(chargerState, ruleset.statusFlags)) {

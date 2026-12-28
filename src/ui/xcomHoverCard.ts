@@ -3,7 +3,9 @@ import type { Point2D } from "../engine/types";
 import type { CombatPreviewContext } from "../rulesets/v1_0";
 import {
   partitionCombatModifiers,
+  renderModifierChipsHtml,
   renderModifierRowsHtml,
+  type ModifierChip,
 } from "./combatModifierChips";
 import { isEditableHotkeyTarget } from "./quickStartGuideModal";
 
@@ -767,6 +769,36 @@ export interface XcomDeckCallbacks {
   onCycle?: (delta: -1 | 1) => void;
 }
 
+export interface XcomStep2TargetCardEntry {
+  unitId: string;
+  code: string;
+  name: string;
+  side: "south" | "north";
+  isFriendlyToAttacker: boolean;
+  isDown: boolean;
+  hasUnspentTough: boolean;
+  toughStatus: "ready" | "spent" | "blocked" | "none";
+  toughBlockerReason?: string | null;
+  isGolem: boolean;
+  isMuradSplashDown?: boolean;
+  minorProb: number;
+  downProb: number;
+  regularDownProb: number;
+  stripToughProb: number;
+  outOfActionProb: number;
+  injuryChips: ModifierChip[];
+}
+
+export interface XcomStep2HoverSnapshot {
+  weaponLabel: string;
+  step1BadgeKind: "hit" | "crit" | "scatter" | "fumble" | "auto_hit";
+  step1RollTotal: number | null;
+  isAutoHit: boolean;
+  rangeBadge: string;
+  targets: XcomStep2TargetCardEntry[];
+  activeUnitId: string;
+}
+
 export class XcomHoverCard {
   private container: HTMLElement;
   private cardEl: HTMLDivElement;
@@ -1027,17 +1059,39 @@ export class XcomHoverCard {
     const showKillRange = Boolean(
       effectiveMaxSpend && maxKillRound > baseKillRound
     );
-    const showDownRange = Boolean(
-      effectiveMaxSpend && maxDownRound > baseDownRound
-    );
     const showStripRange = Boolean(
       effectiveMaxSpend && maxStripRound > baseStripRound
     );
-    const showDownOrKillSub = Boolean(
+    const hasMaxSpendDelta = Boolean(
       effectiveMaxSpend &&
-        !showDownRange &&
-        maxDownOrKillRound > baseDownOrKillRound
+        (showKillRange ||
+          showStripRange ||
+          maxDownRound !== baseDownRound ||
+          maxDownOrKillRound > baseDownOrKillRound)
     );
+    const showDownRange = Boolean(
+      hasMaxSpendDelta && effectiveMaxSpend && maxDownRound !== baseDownRound
+    );
+    const showDownOrKillSub = Boolean(
+      hasMaxSpendDelta &&
+        effectiveMaxSpend &&
+        maxDownOrKillRound !== baseDownOrKillRound
+    );
+    const hitProbRaw = effectiveOdds?.action.hitProb ?? 1;
+    const condKillBaseRound =
+      effectiveOdds && hitProbRaw > 1e-6
+        ? Math.min(
+            100,
+            Math.max(0, Math.round((effectiveOdds.outOfActionProb / hitProbRaw) * 100))
+          )
+        : 0;
+    const condKillMaxRound =
+      effectiveMaxSpend && hitProbRaw > 1e-6
+        ? Math.min(
+            100,
+            Math.max(0, Math.round((effectiveMaxSpend.outOfActionProb / hitProbRaw) * 100))
+          )
+        : condKillBaseRound;
     const maxNukeCaption =
       effectiveMaxSpend && effectiveMaxSpend.nukeSources.length > 0
         ? `Max w/ ${effectiveMaxSpend.nukeSources.join(" + ")}`
@@ -1128,19 +1182,34 @@ export class XcomHoverCard {
       );
     }
     if (effectiveOdds?.bloodbathComparison) {
+      const bb = effectiveOdds.bloodbathComparison;
+      const bbCondProb =
+        hitProbRaw > 1e-6
+          ? Math.min(
+              100,
+              Math.max(
+                0,
+                Math.round(
+                  ((hasUnspentTough ? bb.stripToughProb : bb.outOfActionProb) /
+                    hitProbRaw) *
+                    100
+                )
+              )
+            )
+          : 0;
       alerts.push(
-        `<span class="xcom-alert bloodbath">🩸 Bloodbath Available → ${
+        `<span class="xcom-alert bloodbath">🩸 Bloodbath: ${
           hasUnspentTough
-            ? `Strip Tough ${formatOddsPercent(
-                effectiveOdds.bloodbathComparison.stripToughProb
-              )} / Down ${formatOddsPercent(
-                effectiveOdds.bloodbathComparison.downProb
-              )}`
-            : `Kill ${formatOddsPercent(
-                effectiveOdds.bloodbathComparison.outOfActionProb
-              )} / Down ${formatOddsPercent(
-                effectiveOdds.bloodbathComparison.downProb
-              )}`
+            ? `${formatOddsPercent(
+                bb.stripToughProb
+              )} Strip Tough • ${formatOddsPercent(
+                bb.downProb
+              )} Down (${bbCondProb}% if Hit)`
+            : `${formatOddsPercent(
+                bb.outOfActionProb
+              )} Kill • ${formatOddsPercent(
+                bb.downProb
+              )} Down (${bbCondProb}% if Hit)`
         }</span>`
       );
     }
@@ -1212,17 +1281,27 @@ export class XcomHoverCard {
       ? "🎯 Target Locked — adjust modifiers in Combat Bar & Roll"
       : "Click target to lock • Esc / Right-Click to exit";
 
-    const downValHtml = showDownRange && effectiveMaxSpend
-      ? `<strong class="xcom-odd-val is-range" data-xcom-down-range>${downPct} → ${formatOddsPercent(
-          effectiveMaxSpend.downProb
-        )}</strong>`
-      : `<strong class="xcom-odd-val">${downPct}</strong>`;
+    const downValHtml =
+      showDownRange && effectiveMaxSpend
+        ? `<strong class="xcom-odd-val is-range" data-xcom-down-range><span class="xhc-range-nowrap">${downPct} → ${formatOddsPercent(
+            effectiveMaxSpend.downProb
+          )}</span></strong>`
+        : `<strong class="xcom-odd-val">${downPct}</strong>`;
 
     const downSubHtml = hasUnspentTough
       ? `<span class="xcom-odd-sub">7–8: ${regDownPct} • Minor ${minorPct}</span>`
       : showDownOrKillSub && effectiveMaxSpend
-      ? `<span class="xcom-odd-sub" data-xcom-downkill-range>Down+Kill ${baseDownOrKillRound}% → ${maxDownOrKillRound}%</span>`
+      ? `<span class="xcom-odd-sub" data-xcom-downkill-range>Down+Kill <span class="xhc-range-nowrap">${baseDownOrKillRound}% → ${maxDownOrKillRound}%</span></span>`
       : `<span class="xcom-odd-sub">Minor ${minorPct}</span>`;
+
+    const ifHitSubHtml =
+      effectiveOdds && !hasUnspentTough
+        ? `<span class="xcom-if-hit-sub" data-xcom-if-hit>If Hit: ${
+            showKillRange && condKillMaxRound !== condKillBaseRound
+              ? `<span class="xhc-range-nowrap">${condKillBaseRound}% → ${condKillMaxRound}%</span>`
+              : `${condKillBaseRound}%`
+          }</span>`
+        : "";
 
     const killBoxHtml = hasUnspentTough
       ? `
@@ -1233,9 +1312,9 @@ export class XcomHoverCard {
             showStripRange ? " data-xcom-strip-range" : ""
           }>🛡 STRIP TOUGH: ${
             showStripRange && effectiveMaxSpend
-              ? `${stripToughPct} → ${formatOddsPercent(
+              ? `<span class="xhc-range-nowrap">${stripToughPct} → ${formatOddsPercent(
                   effectiveMaxSpend.stripToughProb
-                )}`
+                )}</span>`
               : stripToughPct
           }</span>
           ${
@@ -1252,29 +1331,25 @@ export class XcomHoverCard {
           <span class="xcom-odd-lbl">KILL (OoA)</span>
           ${
             showKillRange && effectiveMaxSpend
-              ? `<strong class="xcom-odd-val is-range" data-xcom-kill-range>${killPct} → ${formatOddsPercent(
+              ? `<strong class="xcom-odd-val is-range" data-xcom-kill-range><span class="xhc-range-nowrap">${killPct} → ${formatOddsPercent(
                   effectiveMaxSpend.outOfActionProb
-                )}</strong>`
+                )}</span></strong>`
               : `<strong class="xcom-odd-val">${killPct}</strong>`
           }
-          <span class="xcom-odd-sub${
+          ${ifHitSubHtml}
+          ${
             (showKillRange || showDownRange || showDownOrKillSub) && maxNukeCaption
-              ? " xcom-nuke-sub"
-              : ""
-          }"${
-            (showKillRange || showDownRange || showDownOrKillSub) && maxNukeCaption
-              ? " data-xcom-nuke-sources"
-              : ""
-          }>${
-            (showKillRange || showDownRange || showDownOrKillSub) && maxNukeCaption
-              ? escapeHtml(maxNukeCaption)
+              ? `<span class="xcom-odd-sub xcom-nuke-sub" data-xcom-nuke-sources>${escapeHtml(
+                  maxNukeCaption
+                )}</span>`
               : effectiveDefense?.isGolem
-              ? "🗿 GOLEM"
-              : "Lethal"
-          }</span>
+              ? `<span class="xcom-odd-sub">🗿 GOLEM</span>`
+              : ""
+          }
         </div>
       `;
 
+    this.cardEl.setAttribute("data-xcom-stage", "step1");
     this.cardEl.innerHTML = `
       ${deckStripHtml}
       <div class="xcom-head">
@@ -1324,6 +1399,244 @@ export class XcomHoverCard {
             if (uid) {
               this.deckCallbacks?.onSelectUnit?.(uid);
             }
+          });
+        });
+      this.cardEl
+        .querySelectorAll<HTMLButtonElement>("[data-xcom-deck-nav]")
+        .forEach((btn) => {
+          btn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            const dir = btn.dataset.xcomDeckNav === "-1" ? -1 : 1;
+            this.deckCallbacks?.onCycle?.(dir);
+          });
+        });
+    }
+
+    this.cardEl.classList.remove("hidden");
+    this.cardEl.setAttribute("aria-hidden", "false");
+    this.applyFloatingPosition(pos);
+  }
+
+  /**
+   * Live Step 2 (`combat_pre_injury`) renderer:
+   * - Tile 1 shows `HIT LANDED` / `CRIT HIT` (`✓ <rollTotal>` or `✓ AUTO`) + `Step 2: Injury`.
+   * - Tile 2 (`DOWN`) & Tile 3 (`KILL (OoA)`) display the exact post-hit conditional odds
+   *   synced live to CombatPanel's Step 2 toggles/steppers.
+   * - Hides stale Step 1 `⚡ Risky End` banner and renders live `🩸 INJURY` chips.
+   */
+  updateStep2(
+    posInput: Point2D | XcomHoverPositionInput | null,
+    snapshot: XcomStep2HoverSnapshot | null
+  ): void {
+    const pos: XcomHoverPositionInput | null = !posInput
+      ? null
+      : "cursorScreen" in posInput
+      ? posInput
+      : { cursorScreen: posInput };
+
+    if (!snapshot || snapshot.targets.length === 0) {
+      this.targetLocked = false;
+      this.hide();
+      return;
+    }
+
+    this.targetLocked = true;
+    const targets = snapshot.targets;
+    this.deckUnitIds = targets.map((t) => t.unitId);
+
+    const preferredId =
+      pos?.activeDeckUnitId ?? snapshot.activeUnitId ?? this.activeDeckUnitId;
+    let activeIdx = targets.findIndex((t) => t.unitId === preferredId);
+    if (activeIdx < 0) activeIdx = 0;
+    const active = targets[activeIdx];
+    this.activeDeckUnitId = active.unitId;
+
+    const isStacked = targets.length >= 2;
+    this.cardEl.classList.toggle("is-stacked", isStacked);
+    this.cardEl.classList.toggle(
+      "stack-depth-2",
+      isStacked && targets.length === 2
+    );
+    this.cardEl.classList.toggle(
+      "stack-depth-3",
+      isStacked && targets.length >= 3
+    );
+    this.cardEl.classList.toggle("is-deck-interactive", isStacked);
+    this.cardEl.classList.add("is-target-locked");
+    this.cardEl.setAttribute("data-xcom-stage", "step2");
+    this.cardEl.setAttribute("data-xcom-active-uid", active.unitId);
+    this.cardEl.setAttribute("data-xcom-deck-count", String(targets.length));
+
+    const deckStripHtml = isStacked
+      ? `
+        <div class="xcom-deck-bar" data-xcom-deck-bar>
+          <div class="xcom-deck-tabs">
+            ${targets
+              .map((t, idx) => {
+                const isAct = idx === activeIdx;
+                const sfx = `${t.isDown ? " ↓" : ""}${
+                  t.hasUnspentTough ? " 🛡" : ""
+                }`;
+                const lbl = t.isFriendlyToAttacker
+                  ? `⚠ [${t.code}${sfx}]`
+                  : isAct
+                  ? `[🎯 ${t.code}${sfx}]`
+                  : `[${t.code}${sfx}]`;
+                return `<button type="button" class="xcom-deck-tab side-${
+                  t.side
+                }${t.isFriendlyToAttacker ? " is-friendly" : ""}${
+                  isAct ? " active" : ""
+                }" data-xcom-deck-uid="${escapeHtml(t.unitId)}">${escapeHtml(
+                  lbl
+                )}</button>`;
+              })
+              .join("")}
+          </div>
+          <div class="xcom-deck-nav">
+            <span class="xcom-cycle-stack-pill" data-xcom-cycle-stack-pill>Q / E Cycle (<span data-xcom-deck-counter>${
+              activeIdx + 1
+            }/${targets.length}</span>)</span>
+            <button type="button" class="xcom-deck-nav-btn" data-xcom-deck-nav="-1" title="Previous target card (Q)">◀</button>
+            <button type="button" class="xcom-deck-nav-btn" data-xcom-deck-nav="1" title="Next target card (E)">▶</button>
+          </div>
+        </div>
+      `
+      : "";
+
+    const toughBadgeHtml =
+      active.toughStatus === "ready"
+        ? `<span class="xcom-tough-pill is-ready" data-xcom-tough-state="ready" title="TOUGH Ready: first Out of Action result becomes Down instead">🛡 TOUGH</span>`
+        : active.toughStatus === "spent"
+        ? `<span class="xcom-tough-pill is-spent" data-xcom-tough-state="spent" title="TOUGH already spent this match">🛡 TOUGH (SPENT)</span>`
+        : active.toughStatus === "blocked"
+        ? `<span class="xcom-tough-pill is-blocked" data-xcom-tough-state="blocked" title="${escapeHtml(
+            active.toughBlockerReason ?? "TOUGH is blocked on this model"
+          )}">🛡 TOUGH (BLOCKED)</span>`
+        : "";
+
+    const sfx = `${active.isDown ? " ↓" : ""}${
+      active.hasUnspentTough ? " 🛡" : ""
+    }`;
+    const targetBadgeHtml = active.isFriendlyToAttacker
+      ? `<span class="xcom-target-badge is-friendly">⚠ [${escapeHtml(
+          active.code
+        )} • FRIENDLY${sfx}]</span>`
+      : `<span class="xcom-target-badge side-${active.side}">🎯 [${escapeHtml(
+          active.code
+        )}${sfx}]</span>`;
+
+    const hitTitle =
+      snapshot.step1BadgeKind === "crit"
+        ? "CRIT HIT"
+        : snapshot.step1BadgeKind === "scatter"
+        ? "SCATTER HIT"
+        : snapshot.step1BadgeKind === "fumble"
+        ? "FUMBLE HIT"
+        : "HIT LANDED";
+    const hitVal =
+      snapshot.isAutoHit || snapshot.step1RollTotal === null
+        ? "✓ AUTO"
+        : `✓ ${snapshot.step1RollTotal}`;
+
+    const downPct = active.isMuradSplashDown
+      ? "100%"
+      : formatOddsPercent(active.downProb);
+    const minorPct = active.isMuradSplashDown
+      ? "0%"
+      : formatOddsPercent(active.minorProb);
+    const regDownPct = formatOddsPercent(active.regularDownProb);
+    const killPct = active.isMuradSplashDown
+      ? "0%"
+      : formatOddsPercent(active.outOfActionProb);
+    const stripToughPct = formatOddsPercent(active.stripToughProb);
+
+    const downSubHtml = active.isMuradSplashDown
+      ? `<span class="xcom-odd-sub">No Injury Roll</span>`
+      : active.hasUnspentTough
+      ? `<span class="xcom-odd-sub">7–8: ${regDownPct} • Minor ${minorPct}</span>`
+      : `<span class="xcom-odd-sub">Minor ${minorPct}</span>`;
+
+    const killBoxHtml = active.hasUnspentTough
+      ? `
+        <div class="xcom-odd-box kill tough-active">
+          <span class="xcom-odd-lbl">KILL (OoA)</span>
+          <strong class="xcom-odd-val" data-xcom-step2-kill>${killPct}</strong>
+          <span class="xcom-strip-tough-pill">🛡 STRIP TOUGH: ${stripToughPct}</span>
+        </div>
+      `
+      : `
+        <div class="xcom-odd-box kill">
+          <span class="xcom-odd-lbl">KILL (OoA)</span>
+          <strong class="xcom-odd-val" data-xcom-step2-kill>${killPct}</strong>
+          <span class="xcom-odd-sub">${
+            active.isGolem ? "🗿 GOLEM" : "Conditional"
+          }</span>
+        </div>
+      `;
+
+    const injuryRowHtml =
+      active.injuryChips.length > 0
+        ? `
+          <div class="xcom-mod-rows">
+            <div class="xcom-mod-row is-injury">
+              <span class="xcom-mod-row-label is-injury">🩸 INJURY</span>
+              <div class="xcom-mod-row-chips">${renderModifierChipsHtml(
+                active.injuryChips
+              )}</div>
+            </div>
+          </div>
+        `
+        : "";
+
+    this.cardEl.innerHTML = `
+      ${deckStripHtml}
+      <div class="xcom-head">
+        <div class="xcom-title-col">
+          <div class="xcom-wpn">${escapeHtml(snapshot.weaponLabel)}</div>
+          <div class="xcom-tgt">${targetBadgeHtml} <span class="xcom-tgt-name">${escapeHtml(
+      active.name
+    )}</span>${toughBadgeHtml ? ` ${toughBadgeHtml}` : ""}</div>
+        </div>
+        <div class="xcom-head-tags">
+          <span class="xcom-tag good">${escapeHtml(hitTitle)}</span>
+          ${
+            snapshot.rangeBadge
+              ? `<span class="xcom-tag neutral">${escapeHtml(
+                  snapshot.rangeBadge
+                )}</span>`
+              : ""
+          }
+        </div>
+      </div>
+
+      <div class="xcom-odds-grid">
+        <div class="xcom-odd-box hit is-landed">
+          <span class="xcom-odd-lbl">${escapeHtml(hitTitle)}</span>
+          <strong class="xcom-odd-val" data-xcom-step2-hit>${escapeHtml(
+            hitVal
+          )}</strong>
+          <span class="xcom-odd-sub">Step 2: Injury</span>
+        </div>
+        <div class="xcom-odd-box down">
+          <span class="xcom-odd-lbl">DOWN</span>
+          <strong class="xcom-odd-val" data-xcom-step2-down>${downPct}</strong>
+          ${downSubHtml}
+        </div>
+        ${killBoxHtml}
+      </div>
+
+      ${injuryRowHtml}
+      <div class="xcom-click-hint">🎲 Step 2 — adjust Injury modifiers in Combat Bar &amp; Roll Injury</div>
+    `;
+
+    if (isStacked) {
+      this.cardEl
+        .querySelectorAll<HTMLButtonElement>("[data-xcom-deck-uid]")
+        .forEach((btn) => {
+          btn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            const uid = btn.dataset.xcomDeckUid;
+            if (uid) this.deckCallbacks?.onSelectUnit?.(uid);
           });
         });
       this.cardEl

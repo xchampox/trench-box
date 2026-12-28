@@ -641,7 +641,8 @@ describe("Milestone M7D — Core Scenarios (8/12) Guided Proving Ground Bench (?
       assert.equal(store.getState().units[mhiId], undefined);
     }
 
-    // Step 6 (III. Relic Hunt): scenario_claim_reliquary claims REL 1 (+1 VP) + Undo
+    // Step 6 (III. Relic Hunt): scenario_claim_reliquary claims REL 1 (+1 VP) + Undo,
+    // AND standing TOUGH-Ready [HT1] on +3.5" ledge near REL 5 triggers interactive combat_ledge_fall -> Protect the Relic
     {
       const store = new EngineStore(ruleset);
       store.registerScenarioHooks(createRegistryScenarioLifecycleHooks());
@@ -673,6 +674,84 @@ describe("Milestone M7D — Core Scenarios (8/12) Guided Proving Ground Bench (?
       assert.equal(readRelicHuntData(store.getState())?.reliquaries[0].claimedBySide, "south");
       store.undo();
       assert.equal(store.getState().vp.south, 0);
+
+      // Verify [HT1] spawns standing (down: false) on +3.5" dais near REL 5 & triggers interactive combat_ledge_fall -> Protect the Relic
+      const base6 = stepState(5);
+      const st1 = base6.rosters.south.profiles.find((p) => p.code === "ST1")!;
+      const ht1 = base6.rosters.north.profiles.find((p) => p.code === "HT1")!;
+      assert.equal(base6.units[ht1.id]?.flags.includes("down"), false, "[HT1] must spawn standing on Step 6 ledge");
+      assert.equal(base6.units[ht1.id]?.z, 3.5);
+
+      const actSt1 = applyMatchAction(
+        base6,
+        { type: "start_activation", side: "south", unitId: st1.id },
+        ruleset,
+        RELIC_HUNT_SCENARIO
+      );
+      assert.equal(actSt1.ok, true);
+      const sword = extractUnitCombatActions(actSt1.state, ruleset, st1.id).find(
+        (a) => a.actionMode === "fight" && a.enabled
+      )!;
+      assert.ok(sword);
+      let atk6 = applyMatchAction(
+        actSt1.state,
+        {
+          type: "declare_attack",
+          side: "south",
+          unitId: st1.id,
+          actionKey: sword.actionKey,
+          targetUnitId: ht1.id,
+          multiStep: true,
+          manualActionDice: [6, 5],
+        },
+        ruleset,
+        RELIC_HUNT_SCENARIO
+      );
+      assert.equal(atk6.ok, true, atk6.ok ? "" : atk6.reason);
+      if (atk6.state.pendingReaction?.kind === "combat_pre_injury") {
+        // 9+ converted to Down by TOUGH Ready -> pauses on interactive combat_ledge_fall
+        atk6 = applyMatchAction(
+          atk6.state,
+          {
+            type: "resolve_combat_pre_injury",
+            side: "south",
+            reactionId: atk6.state.pendingReaction.id,
+            manualInjuryDice: [6, 5],
+          },
+          ruleset,
+          RELIC_HUNT_SCENARIO
+        );
+        assert.equal(atk6.ok, true, atk6.ok ? "" : atk6.reason);
+      }
+      assert.equal(
+        atk6.state.pendingReaction?.kind,
+        "combat_ledge_fall",
+        "Knocking standing [HT1] Down on +3.5\" dais must pause on interactive combat_ledge_fall"
+      );
+      assert.equal(
+        atk6.state.units[ht1.id]?.flags.includes("down"),
+        false,
+        "Victim must remain standing prior to Ledge Check roll (0 -1D Down penalty)"
+      );
+      const lfRes = applyMatchAction(
+        atk6.state,
+        {
+          type: "resolve_ledge_fall",
+          side: "north",
+          reactionId: atk6.state.pendingReaction!.id,
+          manualActionDice: [2, 2],
+          manualFallInjuryDice: [6, 5, 2],
+        },
+        ruleset,
+        RELIC_HUNT_SCENARIO
+      );
+      assert.equal(lfRes.ok, true, lfRes.ok ? "" : lfRes.reason);
+      assert.equal(lfRes.state.units[ht1.id]?.flags.includes("ooa"), true);
+      assert.equal(
+        lfRes.state.scenarioState?.claimedDeeds.gd_protecttherelic?.side,
+        "south",
+        "+3.5\" Ledge Fall OoA near REL 5 must claim Protect the Relic"
+      );
     }
 
     // Step 7 (VII. Supply Raid): place_scenario_marker places 6th Cache -> enters "deployment" + Undo

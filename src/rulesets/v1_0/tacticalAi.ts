@@ -14,7 +14,7 @@ import type { GapJumpEvent, MatchState, Point2D, RulesetConstants, Side, UnitPro
 import {
   computeDashRollModifiers, detectSideDeadlySin, evaluateActivationEconomy, evaluateChargeTargetCandidates,
   evaluatePilgrimZealousDashPreview,
-  getEngagedOpposingUnits, planFrontlineFirstSinDeductions, unitCanUseTaediumOperandi, unitHasChthonicVessel,
+  getEngagedOpposingUnits, planFrontlineFirstSinDeductions, resolveLockedChargeDestination, unitCanUseTaediumOperandi, unitHasChthonicVessel,
   unitHasShadowWalker, unitHasSlavemaster, unitHasUnholyTrinket, unitIgnoresDifficultTerrain,
   unitIsElite, unitIsWretched, unitStandsUpWithoutPenalty,
 } from "./activationRules";
@@ -22,6 +22,7 @@ import {
   buildCombatPreviewContext,
   evaluateScatterRing,
   extractUnitCombatActions,
+  getPendingCombatLedgeFall,
   getPendingCombatPostDamage,
   getPendingCombatPreInjury,
   getPendingCombatScatter,
@@ -218,6 +219,25 @@ function decidePendingReaction(state: MatchState, side: Side, ruleset: RulesetCo
           : {}),
       },
       reason: "🤖 Bot pre-Injury resolution",
+    };
+  }
+  if (rx.kind === "combat_ledge_fall") {
+    const lf = getPendingCombatLedgeFall(state);
+    const chk = lf?.payload.checks[0];
+    const victimState = chk ? state.units[chk.unitId] : undefined;
+    const victimBless = victimState?.markers.blessing ?? 0;
+    const spendBless =
+      chk && victimBless > 0 && chk.ledge.dropInches >= 3.0 ? 1 : 0;
+    return {
+      packet: {
+        type: "resolve_ledge_fall",
+        side,
+        reactionId: rx.id,
+        ...(spendBless > 0 ? { blessingSpent: spendBless } : {}),
+      },
+      reason: chk
+        ? `🤖 Bot Ledge Check [${chk.code}] (−${chk.ledge.dropInches.toFixed(1)}" drop)`
+        : "🤖 Bot Ledge Check resolution",
     };
   }
   if (rx.kind === "combat_post_damage") {
@@ -732,38 +752,33 @@ function findBestMoveDestination(input: {
   }
 
   if (mode === "charge" && chargeTargetId) {
+    const locked = resolveLockedChargeDestination({
+      state,
+      ruleset,
+      chargerId: unitId,
+      targetUnitId: chargeTargetId,
+      chargeBudget: maxMove,
+    });
     const tgt = findUnit(state, chargeTargetId);
-    if (tgt) {
-      const ang = Math.atan2(uState.y - tgt.uState.y, uState.x - tgt.uState.x);
-      // Micro-Guardrail #4: When charging a Down enemy sample carrier in From Below,
-      // target flush base contact (`r1 + r2 + 0.03"`) so Steal Samples ACTION is legal!
-      const isDownCarrier =
-        fromBelowActive &&
-        tgt.uState.flags.includes("down") &&
-        getUnitCarriedIchorSamples(state, tgt.profile.id) >= 1;
-      for (const off of [0, 0.55, -0.55]) {
-        const dirX = Math.cos(ang + off);
-        const dirY = Math.sin(ang + off);
-        const contactDist = isDownCarrier
-          ? baseSupportRadiusInWorldDir(uState.rot, profile.base, {
-              x: -dirX,
-              y: -dirY,
-            }) +
-            baseSupportRadiusInWorldDir(tgt.uState.rot, tgt.profile.base, {
-              x: dirX,
-              y: dirY,
-            }) +
-            0.03
-          : 1.15;
-        pushTarget(
-          tgt.uState.x + dirX * contactDist,
-          tgt.uState.y + dirY * contactDist,
-          isDownCarrier
-            ? `Charge & Steal [${tgt.profile.code}]`
-            : `Charge [${tgt.profile.code}]`
-        );
+    if (locked.ok) {
+      const disp = Math.hypot(
+        locked.landingPos.x - uState.x,
+        locked.landingPos.y - uState.y,
+        locked.landingZ - uState.z
+      );
+      if (disp >= 0.02) {
+        return {
+          x: locked.landingPos.x,
+          y: locked.landingPos.y,
+          z: locked.landingZ,
+          utilGain: locked.chargeSucceeded ? 40 : 12,
+          reason: locked.chargeSucceeded
+            ? `Charge [${tgt?.profile.code ?? chargeTargetId}]`
+            : `Charge Failed (short by ${locked.shortByInches.toFixed(1)}") toward [${tgt?.profile.code ?? chargeTargetId}]`,
+        };
       }
     }
+    return null;
   } else if (mode === "dash" && zealousDash?.applies && zealousDash.closestVisibleEnemyId) {
     const tgt = findUnit(state, zealousDash.closestVisibleEnemyId);
     if (tgt) {
@@ -1540,7 +1555,7 @@ export function chooseNextMatchAction(state: MatchState, side: Side, options?: T
   if (act.movementSlot === null && act.moveAllowanceInches >= 0.5 && !onControlledObj) {
     if (econ.chargeStatus.enabled) {
       const cands = evaluateChargeTargetCandidates(state, ruleset, profile.id).filter(
-        (c) => c.isVisible && c.within12Inches && c.gap3D <= Math.min(12, act.moveAllowanceInches + 3.5) && c.interposingScreens.length === 0
+        (c) => c.eligible && c.gap3D <= Math.min(12, act.moveAllowanceInches + 3.5)
       );
       const downCarrierCand = fromBelowMatch
         ? cands.find((c) => {
@@ -1557,21 +1572,32 @@ export function chooseNextMatchAction(state: MatchState, side: Side, options?: T
             type: "declare_charge",
             side,
             unitId: profile.id,
+            targetUnitId: downCarrierCand.targetId,
             targetUnitIds: [downCarrierCand.targetId],
           },
           reason: `Declare Charge [${profile.code}] -> Down carrier [${downCarrierCand.code}] to Steal Samples`,
         };
       }
       if ((profile.meleeDice ?? -9) >= (profile.rangedDice ?? -9) && cands.length > 0) {
-        return { packet: { type: "declare_charge", side, unitId: profile.id, targetUnitIds: [cands[0].targetId] }, reason: `Declare Charge [${profile.code}] -> [${cands[0].code}] (${cands[0].gap3D.toFixed(1)}")` };
+        return {
+          packet: {
+            type: "declare_charge",
+            side,
+            unitId: profile.id,
+            targetUnitId: cands[0].targetId,
+            targetUnitIds: [cands[0].targetId],
+          },
+          reason: `Declare Charge [${profile.code}] -> [${cands[0].code}] (${cands[0].gap3D.toFixed(1)}")`,
+        };
       }
     }
     if (econ.moveStatus.enabled) {
       const moveDest = findBestMoveDestination({ state, side, unitId: profile.id, mode: "move", maxMove: act.moveAllowanceInches, ruleset, objectives });
       if (moveDest) return { packet: { type: "move_unit", side, unitId: profile.id, mode: "move", x: moveDest.x, y: moveDest.y, z: moveDest.z }, reason: moveDest.reason };
     }
-  } else if (act.movementSlot === "charge" && act.moveUsedInches < 0.05 && act.chargeTargetIds.length > 0) {
-    const chDest = findBestMoveDestination({ state, side, unitId: profile.id, mode: "charge", maxMove: act.moveAllowanceInches, chargeTargetId: act.chargeTargetIds[0], ruleset, objectives });
+  } else if (act.movementSlot === "charge" && act.moveUsedInches < 0.05 && (act.declaredChargeTargetId || act.chargeTargetIds.length > 0)) {
+    const chargeTgtId = act.declaredChargeTargetId ?? act.chargeTargetIds[0];
+    const chDest = findBestMoveDestination({ state, side, unitId: profile.id, mode: "charge", maxMove: act.moveAllowanceInches, chargeTargetId: chargeTgtId, ruleset, objectives });
     if (chDest) return { packet: { type: "move_unit", side, unitId: profile.id, mode: "charge", x: chDest.x, y: chDest.y, z: chDest.z }, reason: chDest.reason };
   }
 
