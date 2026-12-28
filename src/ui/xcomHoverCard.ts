@@ -1008,91 +1008,102 @@ export class XcomHoverCard {
       ? activeTarget.maxSpendOdds ?? null
       : preview.maxSpendOdds ?? null;
 
+    const hitProbRaw = effectiveOdds?.action.hitProb ?? 1;
+    const toCondProb = (jointProb: number): number =>
+      hitProbRaw > 1e-6 ? Math.min(1, Math.max(0, jointProb / hitProbRaw)) : 0;
+
     const hitPct = effectiveOdds
       ? formatOddsPercent(effectiveOdds.action.hitProb)
       : "100%";
     const critPct = effectiveOdds
       ? formatOddsPercent(effectiveOdds.action.critProb)
       : "0%";
-    const downPct = effectiveOdds
-      ? formatOddsPercent(effectiveOdds.downProb)
-      : "0%";
-    const regDownPct = effectiveOdds
-      ? formatOddsPercent(effectiveOdds.regularDownProb)
-      : "0%";
-    const stripToughPct = effectiveOdds
-      ? formatOddsPercent(effectiveOdds.stripToughProb)
-      : "0%";
-    const killPct = effectiveOdds
-      ? formatOddsPercent(effectiveOdds.outOfActionProb)
-      : "0%";
-    const minorPct = effectiveOdds
-      ? formatOddsPercent(effectiveOdds.minorHitProb)
-      : "0%";
 
-    const baseKillRound = effectiveOdds
+    // Deliverable 3 (M7E.3): Tile 2 & Tile 3 lead with conditional Given-Hit Injury odds
+    // (`P(Down | Hit)` / `P(Kill | Hit)`), with compound per-attack `Overall Kill` as secondary subline.
+    const condDownBaseProb = effectiveOdds ? toCondProb(effectiveOdds.downProb) : 0;
+    const condDownMaxProb = effectiveMaxSpend
+      ? toCondProb(effectiveMaxSpend.downProb)
+      : condDownBaseProb;
+    const condRegDownBaseProb = effectiveOdds
+      ? toCondProb(effectiveOdds.regularDownProb)
+      : 0;
+    const condStripBaseProb = effectiveOdds
+      ? toCondProb(effectiveOdds.stripToughProb)
+      : 0;
+    const condStripMaxProb = effectiveMaxSpend
+      ? toCondProb(effectiveMaxSpend.stripToughProb)
+      : condStripBaseProb;
+    const condKillBaseProb = effectiveOdds
+      ? toCondProb(effectiveOdds.outOfActionProb)
+      : 0;
+    const condKillMaxProb = effectiveMaxSpend
+      ? toCondProb(effectiveMaxSpend.outOfActionProb)
+      : condKillBaseProb;
+    const condMinorBaseProb = effectiveOdds
+      ? toCondProb(effectiveOdds.minorHitProb)
+      : 0;
+    const condDownOrKillBaseProb = effectiveOdds
+      ? toCondProb(effectiveOdds.downProb + effectiveOdds.outOfActionProb)
+      : 0;
+    const condDownOrKillMaxProb = effectiveMaxSpend
+      ? toCondProb(effectiveMaxSpend.downOrKillProb)
+      : condDownOrKillBaseProb;
+
+    const condDownPct = formatOddsPercent(condDownBaseProb);
+    const condDownMaxPct = formatOddsPercent(condDownMaxProb);
+    const condRegDownPct = formatOddsPercent(condRegDownBaseProb);
+    const condStripPct = formatOddsPercent(condStripBaseProb);
+    const condStripMaxPct = formatOddsPercent(condStripMaxProb);
+    const condKillPct = formatOddsPercent(condKillBaseProb);
+    const condKillMaxPct = formatOddsPercent(condKillMaxProb);
+    const condMinorPct = formatOddsPercent(condMinorBaseProb);
+
+    const condKillBaseRound = Math.round(condKillBaseProb * 100);
+    const condKillMaxRound = Math.round(condKillMaxProb * 100);
+    const condDownBaseRound = Math.round(condDownBaseProb * 100);
+    const condDownMaxRound = Math.round(condDownMaxProb * 100);
+    const condDownOrKillBaseRound = Math.round(condDownOrKillBaseProb * 100);
+    const condDownOrKillMaxRound = Math.round(condDownOrKillMaxProb * 100);
+    const condStripBaseRound = Math.round(condStripBaseProb * 100);
+    const condStripMaxRound = Math.round(condStripMaxProb * 100);
+
+    const overallKillBaseRound = effectiveOdds
       ? Math.round(effectiveOdds.outOfActionProb * 100)
       : 0;
-    const maxKillRound = effectiveMaxSpend
+    const overallKillMaxRound = effectiveMaxSpend
       ? Math.round(effectiveMaxSpend.outOfActionProb * 100)
-      : baseKillRound;
-    const baseDownRound = effectiveOdds
-      ? Math.round(effectiveOdds.downProb * 100)
-      : 0;
-    const maxDownRound = effectiveMaxSpend
-      ? Math.round(effectiveMaxSpend.downProb * 100)
-      : baseDownRound;
-    const baseDownOrKillRound = effectiveOdds
-      ? Math.round(
-          (effectiveOdds.downProb + effectiveOdds.outOfActionProb) * 100
-        )
-      : 0;
-    const maxDownOrKillRound = effectiveMaxSpend
-      ? Math.round(effectiveMaxSpend.downOrKillProb * 100)
-      : baseDownOrKillRound;
-    const baseStripRound = effectiveOdds
+      : overallKillBaseRound;
+    const overallStripBaseRound = effectiveOdds
       ? Math.round(effectiveOdds.stripToughProb * 100)
       : 0;
-    const maxStripRound = effectiveMaxSpend
+    const overallStripMaxRound = effectiveMaxSpend
       ? Math.round(effectiveMaxSpend.stripToughProb * 100)
-      : baseStripRound;
+      : overallStripBaseRound;
 
     const showKillRange = Boolean(
-      effectiveMaxSpend && maxKillRound > baseKillRound
+      effectiveMaxSpend && condKillMaxRound > condKillBaseRound
     );
     const showStripRange = Boolean(
-      effectiveMaxSpend && maxStripRound > baseStripRound
+      effectiveMaxSpend && condStripMaxRound > condStripBaseRound
     );
     const hasMaxSpendDelta = Boolean(
       effectiveMaxSpend &&
         (showKillRange ||
           showStripRange ||
-          maxDownRound !== baseDownRound ||
-          maxDownOrKillRound > baseDownOrKillRound)
+          condDownMaxRound !== condDownBaseRound ||
+          condDownOrKillMaxRound > condDownOrKillBaseRound)
     );
     const showDownRange = Boolean(
-      hasMaxSpendDelta && effectiveMaxSpend && maxDownRound !== baseDownRound
+      hasMaxSpendDelta &&
+        effectiveMaxSpend &&
+        condDownMaxRound !== condDownBaseRound
     );
     const showDownOrKillSub = Boolean(
       hasMaxSpendDelta &&
         effectiveMaxSpend &&
-        maxDownOrKillRound !== baseDownOrKillRound
+        condDownOrKillMaxRound !== condDownOrKillBaseRound
     );
-    const hitProbRaw = effectiveOdds?.action.hitProb ?? 1;
-    const condKillBaseRound =
-      effectiveOdds && hitProbRaw > 1e-6
-        ? Math.min(
-            100,
-            Math.max(0, Math.round((effectiveOdds.outOfActionProb / hitProbRaw) * 100))
-          )
-        : 0;
-    const condKillMaxRound =
-      effectiveMaxSpend && hitProbRaw > 1e-6
-        ? Math.min(
-            100,
-            Math.max(0, Math.round((effectiveMaxSpend.outOfActionProb / hitProbRaw) * 100))
-          )
-        : condKillBaseRound;
     const maxNukeCaption =
       effectiveMaxSpend && effectiveMaxSpend.nukeSources.length > 0
         ? `Max w/ ${effectiveMaxSpend.nukeSources.join(" + ")}`
@@ -1184,35 +1195,20 @@ export class XcomHoverCard {
     }
     if (effectiveOdds?.bloodbathComparison) {
       const bb = effectiveOdds.bloodbathComparison;
-      const bbCondProb =
-        hitProbRaw > 1e-6
-          ? Math.min(
-              100,
-              Math.max(
-                0,
-                Math.round(
-                  ((hasUnspentTough ? bb.stripToughProb : bb.outOfActionProb) /
-                    hitProbRaw) *
-                    100
-                )
-              )
-            )
-          : 0;
-      alerts.push(
-        `<span class="xcom-alert bloodbath">🩸 Bloodbath: ${
-          hasUnspentTough
-            ? `${formatOddsPercent(
-                bb.stripToughProb
-              )} Strip Tough • ${formatOddsPercent(
-                bb.downProb
-              )} Down (${bbCondProb}% if Hit)`
-            : `${formatOddsPercent(
-                bb.outOfActionProb
-              )} Kill • ${formatOddsPercent(
-                bb.downProb
-              )} Down (${bbCondProb}% if Hit)`
-        }</span>`
-      );
+      const bbCondDownPct = formatOddsPercent(toCondProb(bb.downProb));
+      if (hasUnspentTough) {
+        const bbCondStripPct = formatOddsPercent(toCondProb(bb.stripToughProb));
+        const bbOverallStripPct = formatOddsPercent(bb.stripToughProb);
+        alerts.push(
+          `<span class="xcom-alert bloodbath">🩸 Bloodbath (if Hit): ${bbCondStripPct} Strip Tough • ${bbCondDownPct} Down (${bbOverallStripPct} overall)</span>`
+        );
+      } else {
+        const bbCondKillPct = formatOddsPercent(toCondProb(bb.outOfActionProb));
+        const bbOverallKillPct = formatOddsPercent(bb.outOfActionProb);
+        alerts.push(
+          `<span class="xcom-alert bloodbath">🩸 Bloodbath (if Hit): ${bbCondKillPct} Kill • ${bbCondDownPct} Down (${bbOverallKillPct} overall)</span>`
+        );
+      }
     }
 
     const deckStripHtml = isStacked
@@ -1284,40 +1280,46 @@ export class XcomHoverCard {
 
     const downValHtml =
       showDownRange && effectiveMaxSpend
-        ? `<strong class="xcom-odd-val is-range" data-xcom-down-range><span class="xhc-range-nowrap">${downPct} → ${formatOddsPercent(
-            effectiveMaxSpend.downProb
-          )}</span></strong>`
-        : `<strong class="xcom-odd-val">${downPct}</strong>`;
+        ? `<strong class="xcom-odd-val is-range" data-xcom-down-range><span class="xhc-range-nowrap">${condDownPct} → ${condDownMaxPct}</span></strong>`
+        : `<strong class="xcom-odd-val" data-xcom-down-if-hit>${condDownPct}</strong>`;
 
     const downSubHtml = hasUnspentTough
-      ? `<span class="xcom-odd-sub">7–8: ${regDownPct} • Minor ${minorPct}</span>`
+      ? `<span class="xcom-odd-sub">7–8: ${condRegDownPct} • Minor ${condMinorPct}</span>`
       : showDownOrKillSub && effectiveMaxSpend
-      ? `<span class="xcom-odd-sub" data-xcom-downkill-range>Down+Kill <span class="xhc-range-nowrap">${baseDownOrKillRound}% → ${maxDownOrKillRound}%</span></span>`
-      : `<span class="xcom-odd-sub">Minor ${minorPct}</span>`;
+      ? `<span class="xcom-odd-sub" data-xcom-downkill-range>Down+Kill (if Hit) <span class="xhc-range-nowrap">${condDownOrKillBaseRound}% → ${condDownOrKillMaxRound}%</span></span>`
+      : `<span class="xcom-odd-sub">Minor ${condMinorPct}</span>`;
 
-    const ifHitSubHtml =
+    const overallKillSubHtml =
       effectiveOdds && !hasUnspentTough
-        ? `<span class="xcom-if-hit-sub" data-xcom-if-hit>If Hit: ${
-            showKillRange && condKillMaxRound !== condKillBaseRound
-              ? `<span class="xhc-range-nowrap">${condKillBaseRound}% → ${condKillMaxRound}%</span>`
-              : `${condKillBaseRound}%`
+        ? `<span class="xcom-if-hit-sub" data-xcom-overall-kill>Overall Kill: ${
+            showKillRange && overallKillMaxRound !== overallKillBaseRound
+              ? `<span class="xhc-range-nowrap">${overallKillBaseRound}% → ${overallKillMaxRound}%</span>`
+              : `${overallKillBaseRound}%`
+          }</span>`
+        : "";
+
+    const overallStripSubHtml =
+      effectiveOdds && hasUnspentTough
+        ? `<span class="xcom-if-hit-sub" data-xcom-overall-kill>Overall Strip: ${
+            showStripRange && overallStripMaxRound !== overallStripBaseRound
+              ? `<span class="xhc-range-nowrap">${overallStripBaseRound}% → ${overallStripMaxRound}%</span>`
+              : `${overallStripBaseRound}%`
           }</span>`
         : "";
 
     const killBoxHtml = hasUnspentTough
       ? `
         <div class="xcom-odd-box kill tough-active">
-          <span class="xcom-odd-lbl">KILL (OoA)</span>
-          <strong class="xcom-odd-val">${killPct}</strong>
+          <span class="xcom-odd-lbl">KILL (IF HIT)</span>
+          <strong class="xcom-odd-val" data-xcom-kill-if-hit>${condKillPct}</strong>
           <span class="xcom-strip-tough-pill"${
             showStripRange ? " data-xcom-strip-range" : ""
           }>🛡 STRIP TOUGH: ${
             showStripRange && effectiveMaxSpend
-              ? `<span class="xhc-range-nowrap">${stripToughPct} → ${formatOddsPercent(
-                  effectiveMaxSpend.stripToughProb
-                )}</span>`
-              : stripToughPct
+              ? `<span class="xhc-range-nowrap">${condStripPct} → ${condStripMaxPct}</span>`
+              : condStripPct
           }</span>
+          ${overallStripSubHtml}
           ${
             (showStripRange || showDownRange) && maxNukeCaption
               ? `<span class="xcom-nuke-sub" data-xcom-nuke-sources>${escapeHtml(
@@ -1329,15 +1331,13 @@ export class XcomHoverCard {
       `
       : `
         <div class="xcom-odd-box kill">
-          <span class="xcom-odd-lbl">KILL (OoA)</span>
+          <span class="xcom-odd-lbl">KILL (IF HIT)</span>
           ${
             showKillRange && effectiveMaxSpend
-              ? `<strong class="xcom-odd-val is-range" data-xcom-kill-range><span class="xhc-range-nowrap">${killPct} → ${formatOddsPercent(
-                  effectiveMaxSpend.outOfActionProb
-                )}</span></strong>`
-              : `<strong class="xcom-odd-val">${killPct}</strong>`
+              ? `<strong class="xcom-odd-val is-range" data-xcom-kill-range><span class="xhc-range-nowrap">${condKillPct} → ${condKillMaxPct}</span></strong>`
+              : `<strong class="xcom-odd-val" data-xcom-kill-if-hit>${condKillPct}</strong>`
           }
-          ${ifHitSubHtml}
+          ${overallKillSubHtml}
           ${
             (showKillRange || showDownRange || showDownOrKillSub) && maxNukeCaption
               ? `<span class="xcom-odd-sub xcom-nuke-sub" data-xcom-nuke-sources>${escapeHtml(
@@ -1374,7 +1374,7 @@ export class XcomHoverCard {
           <span class="xcom-odd-sub">Crit ${critPct}</span>
         </div>
         <div class="xcom-odd-box down">
-          <span class="xcom-odd-lbl">DOWN</span>
+          <span class="xcom-odd-lbl">DOWN (IF HIT)</span>
           ${downValHtml}
           ${downSubHtml}
         </div>

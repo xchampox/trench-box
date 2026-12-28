@@ -163,6 +163,7 @@ export interface BattlefieldCanvasCallbacks {
   onPickPreDeployMarker?: (worldPoint: Point2D) => boolean;
   onPickDeployPoint?: (unitId: string, worldPoint: Point2D) => boolean;
   onPickReinforcementPoint?: (unitId: string, worldPoint: Point2D) => boolean;
+  onRightClickCancelStagedReinforcement?: () => boolean;
   getRedeployOverlay?: (cursorWorld: Point2D | null) => RedeployOverlaySpec | null;
   onPickRedeployPoint?: (unitId: string, worldPoint: Point2D) => boolean;
   /** Live rendered height in CSS px of any top-center HUD (`TurnHud` / phase drawers / ribbon) so camera framing keeps North DZ visible below open drawers. */
@@ -197,6 +198,17 @@ export type DragState =
       startOffsetX: number;
       startOffsetY: number;
       movedPx?: number;
+    }
+  | {
+      kind: "pick_or_pan";
+      pointerId: number;
+      startScreenX: number;
+      startScreenY: number;
+      startWorld: Point2D;
+      startOffsetX: number;
+      startOffsetY: number;
+      movedPx: number;
+      mode: "pick_mode" | "combat_target";
     }
   | {
       kind: "blocked_unit";

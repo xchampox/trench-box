@@ -931,12 +931,12 @@ describe("Milestone M7E.1 — RAW v1.1 Target-Locked Charge, Interactive Ledge-F
       );
       const step1Html = card.getRootEl().innerHTML;
       assert.match(step1Html, /class="xhc-range-nowrap"/, "Step 1 ranges must wrap in .xhc-range-nowrap");
-      assert.match(step1Html, /data-xcom-if-hit/, "Step 1 KILL tile must render If Hit: subline");
-      assert.match(step1Html, /data-xcom-down-range/, "Step 1 DOWN tile must shift in lockstep with KILL under Bloodbath");
+      assert.match(step1Html, /data-xcom-overall-kill/, "Step 1 KILL (IF HIT) tile must render Overall Kill secondary subline");
+      assert.match(step1Html, /data-xcom-down-range/, "Step 1 DOWN (IF HIT) tile must shift in lockstep with KILL under Bloodbath");
       assert.match(
         step1Html,
-        /🩸 Bloodbath: \d+% Kill • \d+% Down \(\d+% if Hit\)/,
-        "Bloodbath banner must use colon/bullet formatting (0 → arrow)"
+        /🩸 Bloodbath \(if Hit\): \d+% Kill • \d+% Down \(\d+% overall\)/,
+        "Bloodbath banner must use conditional-first colon/bullet formatting (0 → arrow)"
       );
       assert.doesNotMatch(
         step1Html,

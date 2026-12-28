@@ -210,6 +210,10 @@ export interface DeferredCombatFinalizationContext {
   consumesCharmOfAcedia: boolean;
   consumesTaediumRisky: boolean;
   consumesDivingChargeBonus: boolean;
+  usedDivingCharge: boolean;
+  usedLongRangeModifier: boolean;
+  usedDefendedObstacle: boolean;
+  wasRiskyRoll: boolean;
   marksOmniaDevorandaMeleeDown: boolean;
   appliedActivationTriggerKeys: string[];
   endsAttackerActivationOnRiskyFail: boolean;
@@ -1819,6 +1823,10 @@ function proceedFromPreInjuryToInjuryAndPostDamage(input: {
     hitSlots: prePayload.hitSlots,
     consumesCharmOfAcedia: fin.consumesCharmOfAcedia,
     consumesTaediumRisky: fin.consumesTaediumRisky,
+    usedDivingCharge: fin.usedDivingCharge || fin.consumesDivingChargeBonus,
+    usedLongRangeModifier: fin.usedLongRangeModifier,
+    usedDefendedObstacle: fin.usedDefendedObstacle,
+    wasRiskyRoll: fin.wasRiskyRoll,
     appliedActivationTriggerKeys: [],
     marksOmniaDevorandaMeleeDown: fin.marksOmniaDevorandaMeleeDown,
     skipTrenchantGaleroPreBlessingIds:
@@ -2526,6 +2534,10 @@ export function startMultiStepCombatSubAttack(
       consumesCharmOfAcedia: plan.consumesCharmOfAcedia,
       consumesTaediumRisky: plan.consumesTaediumRisky,
       consumesDivingChargeBonus: Boolean(plan.consumesDivingChargeBonus),
+      usedDivingCharge: Boolean(plan.combatLogEntry.usedDivingCharge),
+      usedLongRangeModifier: Boolean(plan.combatLogEntry.usedLongRangeModifier),
+      usedDefendedObstacle: Boolean(plan.combatLogEntry.usedDefendedObstacle),
+      wasRiskyRoll: Boolean(plan.combatLogEntry.wasRiskyRoll),
       marksOmniaDevorandaMeleeDown: Boolean(plan.marksOmniaDevorandaMeleeDown),
       appliedActivationTriggerKeys: plan.appliedActivationTriggerKeys ?? [],
       endsAttackerActivationOnRiskyFail: Boolean(
@@ -2871,6 +2883,10 @@ export function startMultiStepCombatSubAttack(
         consumesCharmOfAcedia: false,
         consumesTaediumRisky: false,
         consumesDivingChargeBonus: false,
+        usedDivingCharge: false,
+        usedLongRangeModifier: false,
+        usedDefendedObstacle: false,
+        wasRiskyRoll: false,
         marksOmniaDevorandaMeleeDown: false,
         appliedActivationTriggerKeys: [],
         endsAttackerActivationOnRiskyFail: false,
@@ -3115,6 +3131,17 @@ export function startMultiStepCombatSubAttack(
     consumesCharmOfAcedia: consumesCharm,
     consumesTaediumRisky: consumesTaedium,
     consumesDivingChargeBonus: preview.divingChargeBonusActive,
+    usedDivingCharge: preview.divingChargeBonusActive,
+    usedLongRangeModifier: Boolean(
+      action.isRangedAttack &&
+        preview.legality.isLongRange &&
+        !preview.effectiveIgnoreLongRange
+    ),
+    usedDefendedObstacle: Boolean(
+      action.isMeleeAttack &&
+        preview.actionModifiers.some((m) => m.label === "Defended Obstacle")
+    ),
+    wasRiskyRoll: Boolean(preview.isRisky),
     marksOmniaDevorandaMeleeDown,
     appliedActivationTriggerKeys,
     endsAttackerActivationOnRiskyFail: actionRoll.endsActivationOnRiskyFail,

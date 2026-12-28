@@ -5135,6 +5135,17 @@ export function buildScenarioCanvasOverlaySpec(
     hoveredDeployUnitId?: string | null;
     selectedUnitId?: string | null;
     highlightedObjectiveId?: string | null;
+    unitHighlights?: import("./types").ScenarioCanvasUnitHighlight[];
+    objectiveHighlightBadges?: Readonly<
+      Record<string, { badgeNote: string; highlighted: boolean }>
+    >;
+    stagedReinforcementGhost?: {
+      unitId: string;
+      x: number;
+      y: number;
+      z: number;
+      rot: number;
+    } | null;
     refereeOverride?: boolean;
   }
 ): ScenarioCanvasOverlaySpec | null {
@@ -5460,9 +5471,28 @@ export function buildScenarioCanvasOverlaySpec(
       });
     }
 
-    if (pickMode?.kind === "deploy_reinforcement" && cursorWorld) {
+    if (pickMode?.kind === "deploy_reinforcement") {
       const profile = findProfile(pickMode.unitId);
-      if (profile) {
+      const staged =
+        opts?.stagedReinforcementGhost &&
+        opts.stagedReinforcementGhost.unitId === pickMode.unitId
+          ? opts.stagedReinforcementGhost
+          : null;
+      if (profile && staged) {
+        deployGhost = {
+          unitId: profile.id,
+          center: { x: staged.x, y: staged.y },
+          z: staged.z,
+          rot: staged.rot,
+          base: profile.base,
+          side: profile.side,
+          code: profile.code,
+          valid: true,
+          isStaged: true,
+          reason: null,
+          statusPillText: `✓ Staged [${profile.code}] — Click Ghost / Enter to Confirm`,
+        };
+      } else if (profile && cursorWorld) {
         const rot = profile.side === "south" ? 0 : 180;
         const clampedRes = clampReinforcementCursorToLegalRail(
           state,
@@ -5505,20 +5535,29 @@ export function buildScenarioCanvasOverlaySpec(
 
   const evaluatedObjs = descriptor.evaluateObjectives(state, ruleset);
   const objectives: ScenarioCanvasOverlaySpec["objectives"] = evaluatedObjs.map(
-    (obj) => ({
-      objectiveId: obj.objectiveId,
-      center: obj.center,
-      radiusInches: obj.radiusInches,
-      ...(obj.footprintPolygons ? { footprintPolygons: obj.footprintPolygons } : {}),
-      controlledBy: obj.controlledBy,
-      southCount: obj.southUnitIds.length,
-      northCount: obj.northUnitIds.length,
-      label: obj.label,
-      ...(obj.maxTopZ !== undefined ? { maxTopZ: obj.maxTopZ } : {}),
-      ...(opts?.highlightedObjectiveId === obj.objectiveId
-        ? { highlighted: true, badgeNote: "★ PRIORITY" }
-        : {}),
-    })
+    (obj) => {
+      const extHighlight = opts?.objectiveHighlightBadges?.[obj.objectiveId];
+      const isDirectHover = opts?.highlightedObjectiveId === obj.objectiveId;
+      const highlighted = Boolean(isDirectHover || extHighlight?.highlighted);
+      const badgeNote = isDirectHover
+        ? extHighlight?.badgeNote ?? "★ PRIORITY"
+        : extHighlight?.badgeNote;
+      return {
+        objectiveId: obj.objectiveId,
+        center: obj.center,
+        radiusInches: obj.radiusInches,
+        ...(obj.footprintPolygons
+          ? { footprintPolygons: obj.footprintPolygons }
+          : {}),
+        controlledBy: obj.controlledBy,
+        southCount: obj.southUnitIds.length,
+        northCount: obj.northUnitIds.length,
+        label: obj.label,
+        ...(obj.maxTopZ !== undefined ? { maxTopZ: obj.maxTopZ } : {}),
+        ...(highlighted ? { highlighted: true } : {}),
+        ...(badgeNote ? { badgeNote } : {}),
+      };
+    }
   );
 
   return {
@@ -5528,6 +5567,9 @@ export function buildScenarioCanvasOverlaySpec(
     reinforcementEdgeBands,
     exclusionDiscs,
     legalPlacementZone,
+    ...(opts?.unitHighlights && opts.unitHighlights.length > 0
+      ? { unitHighlights: opts.unitHighlights }
+      : {}),
     objectives,
   };
 }

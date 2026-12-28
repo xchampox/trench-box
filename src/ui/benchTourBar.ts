@@ -15,7 +15,6 @@ import {
   buildUnitSpatialOverlaySpec,
   computeChargeMoveAllowance,
   computeDashMoveAllowance,
-  drainPendingMultiStepCombat,
   evaluateActivationEconomy,
   extractUnitCombatActions,
   extractUnitSpecialActions,
@@ -24,6 +23,10 @@ import {
   getProvingGroundBench,
   isPendingMultiStepCombatReaction,
   LEFT_HAND_PATH_SPELL_ID,
+  resolveMultiStepCombatLedgeFall,
+  resolveMultiStepCombatPostDamage,
+  resolveMultiStepCombatPreInjury,
+  resolveMultiStepCombatScatter,
   SUPPLY_RAID_CACHE_RADIUS_INCHES,
   validateLeftHandPathDestination,
   validateSupplyCacheAttackTarget,
@@ -43,10 +46,15 @@ export interface BenchTourSnapshot {
   totalSteps: number;
   step: ProvingGroundTourStep | null;
   phase: BenchTourPhase;
+  isStepResolved: boolean;
+  subStepIndex: number;
+  subStepTotal: number;
   resolvedOutcome: BenchTourResolvedOutcome | null;
   paused: boolean;
   awaitingStuntConfirm: boolean;
   awaitingRetreatFreeStrike?: boolean;
+  awaitingPendingReactionKind?: string | null;
+  awaitingStagedReinforcement?: boolean;
 }
 
 /**
@@ -128,6 +136,12 @@ export interface BenchTourDriver {
   hasPendingUnresolvedStuntPrompt: () => boolean;
   confirmStuntPrompt: () => boolean;
   dismissStuntPrompt: () => void;
+  /** Advances 1 active pending reaction sub-step in CombatPanel (Step 2 Roll Injury / Ledge Check / Post-Damage Apply / Free Strike / Special Choice). */
+  triggerActivePendingReaction?: () => boolean;
+  /** True when TurnHud has a staged reinforcement ghost awaiting confirmation. */
+  hasStagedReinforcement?: () => boolean;
+  /** Confirms the currently staged reinforcement ghost. */
+  confirmStagedReinforcement?: () => boolean;
   focusCamera: (worldPoint: Point2D) => void;
   openInspectorTab: () => void;
   onSyncUrl?: (benchId: string, stepOneBased: number) => void;
@@ -791,6 +805,7 @@ export class BenchTourController {
 
   private benchId: string | null = null;
   private stepIndex = 0;
+  private subStepIndex = 0;
   private phase: BenchTourPhase = "armed";
   private resolvedOutcome: BenchTourResolvedOutcome | null = null;
   private armedRollTopId: string | null = null;
@@ -850,6 +865,8 @@ export class BenchTourController {
       bench && this.stepIndex >= 0 && this.stepIndex < total
         ? bench.tourSteps[this.stepIndex]
         : null;
+    const subStepTotal = step?.followUp ? 2 : 1;
+    const st = this.store.getState();
     return {
       benchId: this.benchId,
       benchTitle: bench?.title ?? "",
@@ -857,19 +874,26 @@ export class BenchTourController {
       totalSteps: total,
       step,
       phase: this.phase,
+      isStepResolved: this.phase === "resolved",
+      subStepIndex: Math.min(this.subStepIndex, subStepTotal - 1),
+      subStepTotal,
       resolvedOutcome: this.phase === "resolved" ? this.resolvedOutcome : null,
       paused: this.paused,
       awaitingStuntConfirm:
         this.phase === "armed" && this.driver.hasPendingUnresolvedStuntPrompt(),
       awaitingRetreatFreeStrike:
-        this.phase === "armed" &&
-        getPendingRetreatFreeStrike(this.store.getState()) !== null,
+        this.phase === "armed" && getPendingRetreatFreeStrike(st) !== null,
+      awaitingPendingReactionKind: st.pendingReaction?.kind ?? null,
+      awaitingStagedReinforcement: Boolean(
+        this.driver.hasStagedReinforcement?.()
+      ),
     };
   }
 
   clear(): void {
     this.benchId = null;
     this.stepIndex = 0;
+    this.subStepIndex = 0;
     this.phase = "armed";
     this.resolvedOutcome = null;
     this.armedRollTopId = null;
@@ -1033,6 +1057,7 @@ export class BenchTourController {
     }
 
     this.stepIndex = clamped;
+    this.subStepIndex = 0;
     this.phase = "armed";
     this.resolvedOutcome = null;
     const armedState = this.store.getState();
@@ -1083,12 +1108,191 @@ export class BenchTourController {
   private markResolved(step: ProvingGroundTourStep): void {
     this.phase = "resolved";
     this.lastResolvedStepIndex = this.stepIndex;
+    const activeActorId =
+      this.subStepIndex === 1 && step.followUp?.actorId
+        ? step.followUp.actorId
+        : step.actorId;
     this.resolvedOutcome = classifyBenchTourResolvedOutcome({
-      step,
+      step:
+        activeActorId === step.actorId
+          ? step
+          : { ...step, actorId: activeActorId },
       state: this.store.getState(),
       prevRollTopId: this.armedRollTopId,
       prevCombatTopId: this.armedCombatTopId,
     });
+  }
+
+  private buildFollowUpSynthStep(
+    step: ProvingGroundTourStep
+  ): ProvingGroundTourStep | null {
+    if (!step.followUp) return null;
+    return {
+      ...step,
+      actorId: step.followUp.actorId ?? step.actorId,
+      kind: step.followUp.kind,
+    };
+  }
+
+  /**
+   * Transitions a 2-part combo tour step (e.g. Scenarios Step 6 & Step 13) from
+   * Part 1/2 into Part 2/2 (auto-arming `step.followUp` and keeping `phase === "armed"`),
+   * or marks the step resolved if Part 2/2 just completed (or Part 1 failed a Risky roll
+   * that ended the same actor's activation).
+   */
+  private advanceToFollowUpOrResolve(step: ProvingGroundTourStep): void {
+    if (step.followUp && this.subStepIndex === 0) {
+      const followActorId = step.followUp.actorId ?? step.actorId;
+      const curState = this.store.getState();
+      const ruleset = this.store.getRuleset();
+      const followProf = findProfileInState(curState, followActorId);
+      const followU = curState.units[followActorId];
+      const followAlive = Boolean(
+        followProf && followU && !followU.flags.includes("ooa")
+      );
+
+      const sameActor = followActorId === step.actorId;
+      if (!followAlive) {
+        this.markResolved(step);
+        return;
+      }
+      if (sameActor && curState.activeActivation?.unitId !== followActorId) {
+        // Same-actor Part 1 ended activation (e.g. failed Diving Charge Risky roll) -> resolve immediately with risky_fail!
+        this.markResolved(step);
+        return;
+      }
+
+      // If Part 2 uses a different actor (e.g. Step 6 switching [YM1] -> [ST1]), cleanly end Part 1 activation and start Part 2 actor
+      if (!sameActor && followProf) {
+        let nextState = curState;
+        if (
+          nextState.activeActivation &&
+          nextState.activeActivation.unitId !== followActorId
+        ) {
+          const prevActProf = findProfileInState(
+            nextState,
+            nextState.activeActivation.unitId
+          );
+          if (prevActProf) {
+            const endRes = applyMatchAction(
+              nextState,
+              {
+                type: "end_activation",
+                side: prevActProf.side,
+                unitId: prevActProf.id,
+              },
+              ruleset
+            );
+            if (endRes.ok) nextState = endRes.state;
+          }
+        }
+        if (nextState.activeActivation?.unitId !== followActorId) {
+          const startRes = applyMatchAction(
+            nextState,
+            {
+              type: "start_activation",
+              side: followProf.side,
+              unitId: followActorId,
+            },
+            ruleset
+          );
+          if (startRes.ok) {
+            nextState = startRes.state;
+            this.store.replaceMatchState(nextState);
+          }
+        }
+      }
+
+      this.subStepIndex = 1;
+      const postState = this.store.getState();
+      this.armedRollTopId = postState.rollLog[0]?.id ?? null;
+      this.armedCombatTopId = postState.combatLog?.[0]?.id ?? null;
+      this.store.selectUnit(followActorId, { forceFocus: true });
+
+      const synth = this.buildFollowUpSynthStep(step)!;
+      if (synth.kind.type === "stage_move") {
+        stageMoveForTourStep(this.store, synth);
+      } else if (
+        synth.kind.type === "shoot" ||
+        synth.kind.type === "melee" ||
+        synth.kind.type === "spell" ||
+        synth.kind.type === "special_action"
+      ) {
+        this.driver.armCombatStep(synth);
+      }
+      const focusPt = computeTourStepFocusPoint(this.store.getState(), synth);
+      if (focusPt) {
+        this.driver.focusCamera(focusPt);
+      }
+      this.phase = "armed";
+      return;
+    }
+
+    this.markResolved(step);
+  }
+
+  private advanceSinglePendingMultiStepCombatHeadless(): boolean {
+    const before = this.store.getState();
+    const rx = before.pendingReaction;
+    if (!rx) return false;
+    const ruleset = this.store.getRuleset();
+
+    let res:
+      | ReturnType<typeof resolveMultiStepCombatScatter>
+      | ReturnType<typeof resolveMultiStepCombatPreInjury>
+      | ReturnType<typeof resolveMultiStepCombatLedgeFall>
+      | ReturnType<typeof resolveMultiStepCombatPostDamage>
+      | null = null;
+
+    if (rx.kind === "combat_scatter") {
+      res = resolveMultiStepCombatScatter({
+        state: before,
+        ruleset,
+        reactionId: rx.id,
+        mode: "auto_pick",
+      });
+    } else if (rx.kind === "combat_pre_injury") {
+      res = resolveMultiStepCombatPreInjury({
+        state: before,
+        ruleset,
+        reactionId: rx.id,
+      });
+    } else if (rx.kind === "combat_ledge_fall") {
+      res = resolveMultiStepCombatLedgeFall({
+        state: before,
+        ruleset,
+        reactionId: rx.id,
+      });
+    } else if (rx.kind === "combat_post_damage") {
+      res = resolveMultiStepCombatPostDamage({
+        state: before,
+        ruleset,
+        reactionId: rx.id,
+      });
+    } else {
+      return false;
+    }
+
+    if (!res || !res.ok) return false;
+    const topLog = res.committedLogEntry ?? res.state.combatLog?.[0] ?? null;
+    if (res.committedLogEntry) {
+      this.store.commitExternalCombatResult(res.state, {
+        attackerId: res.committedLogEntry.attackerId,
+        actionMode: res.committedLogEntry.kind,
+        isMeleeAttack: res.committedLogEntry.isMeleeAttack,
+        isTrueAttack: true,
+        unitDeltas: res.committedPlan?.unitDeltas ?? [],
+        combatLogEntry: res.committedLogEntry,
+        activationEndedUnitId: res.endedAttackerActivation
+          ? res.committedLogEntry.attackerId
+          : null,
+      });
+    } else if (topLog && res.stage === "done") {
+      this.store.replaceMatchState(res.state);
+    } else {
+      this.store.replaceMatchState(res.state);
+    }
+    return true;
   }
 
   /**
@@ -1110,17 +1314,19 @@ export class BenchTourController {
       return;
     }
     if (this.phase === "armed") {
-      this.markResolved(snap.step);
+      this.advanceToFollowUpOrResolve(snap.step);
       this.emit();
     }
   }
 
   /**
-   * Handles the primary 2-beat Space cadence (or clicking the primary CTA pill):
+   * Handles the smart multi-step Space cadence (or clicking the primary CTA pill):
    * - `Shift+Space`: skip directly to `k + 1` without rolling.
-   * - `inspect` step: advance in 1 Space press.
-   * - Beat 1 (`"armed"`): execute armed action / confirm staged move / confirm stunt prompt -> `"resolved"`.
-   * - Beat 2 (`"resolved"`): advance to `k + 1` (or restart at `0` on final step).
+   * - Priority 1: Active staged reinforcement confirm, open AssistToast stunt prompt,
+   *   or pending multi-step reaction (`combat_scatter`, `combat_pre_injury`, `combat_ledge_fall`,
+   *   `combat_post_damage`, `retreat_free_strike`, `special_action_choice`) advances 1 sub-step!
+   * - Priority 2: Execute active tour step Part 1/2 (arming Part 2/2 on combo steps) or Part 2/2.
+   * - Priority 3: Advance to Tour Step `k + 1` once resolved (or on pure `inspect` steps with no pending action).
    */
   handleSpace(opts?: { shiftKey?: boolean }): boolean {
     if (!this.shouldInterceptSpace()) return false;
@@ -1133,46 +1339,44 @@ export class BenchTourController {
       return this.skipNext();
     }
 
-    // Pure inspect steps advance in 1 Space press
-    if (step.kind.type === "inspect") {
-      return this.advanceAfterResolved();
+    // Priority 1A: Staged reinforcement confirmation takes precedence even on inspect-type phase steps (Step 5)
+    if (this.driver.hasStagedReinforcement?.()) {
+      const ok = this.driver.confirmStagedReinforcement?.() ?? false;
+      this.emit();
+      return ok;
     }
 
-    // Beat 2: advance to next step (or restart bench on final step)
-    if (this.phase === "resolved") {
-      return this.advanceAfterResolved();
-    }
-
-    // Beat 1: if a multi-step combat reaction is pending (e.g. user started manually), drain it cleanly on Space
+    // Priority 1B: Active multi-step combat reaction advances 1 sub-step at a time (NEVER jumps to next tour step!)
     if (isPendingMultiStepCombatReaction(this.store.getState())) {
-      const beforeDrain = this.store.getState();
-      const prevTopLogId = beforeDrain.combatLog?.[0]?.id ?? null;
-      const drained = drainPendingMultiStepCombat(
-        beforeDrain,
-        this.store.getRuleset()
-      );
-      const topLog = drained.combatLog?.[0] ?? null;
-      if (topLog && topLog.id !== prevTopLogId) {
-        this.store.commitExternalCombatResult(drained, {
-          attackerId: topLog.attackerId,
-          actionMode: topLog.kind,
-          isMeleeAttack: topLog.isMeleeAttack,
-          isTrueAttack: true,
-          combatLogEntry: topLog,
-        });
-      } else {
-        this.store.replaceMatchState(drained);
-      }
-      if (!isPendingMultiStepCombatReaction(this.store.getState())) {
-        this.markResolved(step);
+      const stepped =
+        this.driver.triggerActivePendingReaction?.() ||
+        this.advanceSinglePendingMultiStepCombatHeadless();
+      if (
+        stepped &&
+        step.kind.type !== "inspect" &&
+        !isPendingMultiStepCombatReaction(this.store.getState()) &&
+        !this.driver.hasPendingUnresolvedStuntPrompt()
+      ) {
+        this.advanceToFollowUpOrResolve(step);
       }
       this.emit();
-      return true;
+      return stepped;
     }
 
-    // Beat 1: if an interactive Retreat Free Strike queue is pending, resolve the next queued Free Strike cleanly
+    // Priority 1C: Interactive Retreat Free Strike queue
     const pendingRetreatFs = getPendingRetreatFreeStrike(this.store.getState());
     if (pendingRetreatFs) {
+      if (this.driver.triggerActivePendingReaction?.()) {
+        if (
+          step.kind.type !== "inspect" &&
+          getPendingRetreatFreeStrike(this.store.getState()) === null &&
+          !isPendingMultiStepCombatReaction(this.store.getState())
+        ) {
+          this.advanceToFollowUpOrResolve(step);
+        }
+        this.emit();
+        return true;
+      }
       const curState = this.store.getState();
       const res = applyMatchAction(
         curState,
@@ -1185,8 +1389,11 @@ export class BenchTourController {
       );
       if (res.ok) {
         this.store.replaceMatchState(res.state);
-        if (getPendingRetreatFreeStrike(this.store.getState()) === null) {
-          this.markResolved(step);
+        if (
+          step.kind.type !== "inspect" &&
+          getPendingRetreatFreeStrike(this.store.getState()) === null
+        ) {
+          this.advanceToFollowUpOrResolve(step);
         }
         this.emit();
         return true;
@@ -1194,9 +1401,19 @@ export class BenchTourController {
       return false;
     }
 
-    // Beat 1: if a post-roll special action choice (D3 Heal Allocator / School of Medicine / Gift / Treat / Ammo Sacrament) is pending, resolve it cleanly
+    // Priority 1D: Post-roll special action choice
     const pendingSpecial = getPendingSpecialChoice(this.store.getState());
     if (pendingSpecial) {
+      if (this.driver.triggerActivePendingReaction?.()) {
+        if (
+          step.kind.type !== "inspect" &&
+          getPendingSpecialChoice(this.store.getState()) === null
+        ) {
+          this.advanceToFollowUpOrResolve(step);
+        }
+        this.emit();
+        return true;
+      }
       const curState = this.store.getState();
       const actorProf = findProfileInState(curState, pendingSpecial.actorUnitId);
       const side = actorProf?.side ?? curState.activeSide ?? "south";
@@ -1242,8 +1459,11 @@ export class BenchTourController {
           );
       if (res.ok) {
         this.store.replaceMatchState(res.state);
-        if (getPendingSpecialChoice(this.store.getState()) === null) {
-          this.markResolved(step);
+        if (
+          step.kind.type !== "inspect" &&
+          getPendingSpecialChoice(this.store.getState()) === null
+        ) {
+          this.advanceToFollowUpOrResolve(step);
         }
         this.emit();
         return true;
@@ -1251,30 +1471,45 @@ export class BenchTourController {
       return false;
     }
 
-    // Beat 1: if an AssistToast stunt/Diving Charge prompt is open, confirm it first
+    // Priority 1E: Open AssistToast stunt / Diving Charge prompt
     if (this.driver.hasPendingUnresolvedStuntPrompt()) {
       const ok = this.driver.confirmStuntPrompt();
       if (ok && !this.driver.hasPendingUnresolvedStuntPrompt()) {
-        this.markResolved(step);
-        this.emit();
-      } else {
-        this.emit();
+        if (step.kind.type !== "inspect") {
+          this.advanceToFollowUpOrResolve(step);
+        }
       }
+      this.emit();
       return ok;
     }
 
-    // Beat 1: execute the pre-armed step action
+    // Pure inspect steps (no pending staged confirm or reaction) advance in 1 Space press
+    if (step.kind.type === "inspect") {
+      return this.advanceAfterResolved();
+    }
+
+    // Priority 3: Beat 2 — advance to next step once fully resolved
+    if (this.phase === "resolved") {
+      return this.advanceAfterResolved();
+    }
+
+    // Priority 2: Execute active sub-step (Part 1/2 or Part 2/2)
+    const activeStep =
+      this.subStepIndex === 1 && step.followUp
+        ? this.buildFollowUpSynthStep(step)!
+        : step;
+
     let executed = false;
-    if (step.kind.type === "stage_move") {
+    if (activeStep.kind.type === "stage_move") {
       executed = this.driver.confirmStagedMove();
     } else if (
-      step.kind.type === "spell" &&
-      step.kind.spellId === LEFT_HAND_PATH_SPELL_ID
+      activeStep.kind.type === "spell" &&
+      activeStep.kind.spellId === LEFT_HAND_PATH_SPELL_ID
     ) {
-      if (step.kind.destination) {
-        executed = this.driver.executeLeftHandPath(step.actorId, {
-          x: step.kind.destination.x,
-          y: step.kind.destination.y,
+      if (activeStep.kind.destination) {
+        executed = this.driver.executeLeftHandPath(activeStep.actorId, {
+          x: activeStep.kind.destination.x,
+          y: activeStep.kind.destination.y,
         });
       }
     } else {
@@ -1285,13 +1520,13 @@ export class BenchTourController {
       if (
         this.driver.hasPendingUnresolvedStuntPrompt() ||
         getPendingSpecialChoice(this.store.getState()) !== null ||
-        getPendingRetreatFreeStrike(this.store.getState()) !== null
+        getPendingRetreatFreeStrike(this.store.getState()) !== null ||
+        isPendingMultiStepCombatReaction(this.store.getState())
       ) {
-        // Move opened a Diving Charge / Climb / Fall prompt, Retreat Free Strike queue, OR special action choice:
-        // stay in Beat 1 until resolved.
+        // Stay in Beat 1 until active reaction / stunt prompt resolves
         this.emit();
       } else {
-        this.markResolved(step);
+        this.advanceToFollowUpOrResolve(step);
         this.emit();
       }
     }
@@ -1609,14 +1844,34 @@ export function validateBenchTourStepWithStore(
 function getBeat1CtaLabel(snap: BenchTourSnapshot): string {
   const step = snap.step;
   if (!step) return "Space";
-  if (step.kind.type === "inspect") {
-    return "👁 Inspect · Space: Next Step →";
+  if (snap.awaitingStagedReinforcement) {
+    return "Space: ✓ Confirm Deploy";
+  }
+  if (snap.awaitingPendingReactionKind === "combat_pre_injury") {
+    return "Space: 🎲 Roll Injury";
+  }
+  if (snap.awaitingPendingReactionKind === "combat_ledge_fall") {
+    return "Space: ⚠ Roll Ledge Check";
+  }
+  if (
+    snap.awaitingPendingReactionKind === "combat_post_damage" ||
+    snap.awaitingPendingReactionKind === "special_action_choice"
+  ) {
+    return "Space: ✓ Apply";
   }
   if (snap.awaitingRetreatFreeStrike) {
     return "Space: 🎲 Roll Free Strike";
   }
   if (snap.awaitingStuntConfirm) {
     return "Space: 🎲 Resolve Stunt";
+  }
+  if (step.kind.type === "inspect") {
+    return "👁 Inspect · Space: Next Step →";
+  }
+  const partSuffix =
+    snap.subStepTotal > 1 ? ` (${snap.subStepIndex + 1}/${snap.subStepTotal})` : "";
+  if (snap.subStepIndex === 1 && step.followUp) {
+    return `Space: 🗡 ${step.followUp.label}${partSuffix}`;
   }
   if (step.kind.type === "stage_move") {
     const word =
@@ -1627,15 +1882,15 @@ function getBeat1CtaLabel(snap: BenchTourSnapshot): string {
         : step.kind.mode === "retreat"
         ? "Retreat"
         : "Move";
-    return `Space: ✓ Confirm ${word}`;
+    return `Space: ✓ Confirm ${word}${partSuffix}`;
   }
   if (
     step.kind.type === "spell" &&
     step.kind.spellId === LEFT_HAND_PATH_SPELL_ID
   ) {
-    return "Space: 🌀 Teleport";
+    return `Space: 🌀 Teleport${partSuffix}`;
   }
-  return "Space: 🎲 Resolve";
+  return `Space: 🎲 Resolve${partSuffix}`;
 }
 
 /**

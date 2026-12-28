@@ -618,6 +618,18 @@ export class ActivationBar {
     return this.openPopover !== null;
   }
 
+  /**
+   * Triggers the open `Roll Charge` primary CTA when the Charge popover is active
+   * and a legal Charge target is selected.
+   */
+  triggerOpenChargeRoll(): boolean {
+    if (this.openPopover !== "charge") return false;
+    const btn = this.rootEl.querySelector<HTMLButtonElement>("#act-charge-roll");
+    if (!btn || btn.disabled) return false;
+    btn.click();
+    return true;
+  }
+
   closeSubPopover(): boolean {
     if (!this.openPopover) return false;
     this.openPopover = null;

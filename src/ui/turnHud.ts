@@ -1,6 +1,10 @@
 import { describeDicePool } from "../engine/dice";
 import { computeActionOdds, formatOddsPercent } from "../engine/diceOdds";
-import { isUnitNonBlocking } from "../engine/geometry";
+import {
+  distance2D,
+  getBaseRadiiInches,
+  isUnitNonBlocking,
+} from "../engine/geometry";
 import {
   applyMorpheanMindDecision,
   autoDeployTurnReinforcements,
@@ -63,6 +67,17 @@ import {
 } from "../rulesets/v1_0";
 import type { ToastTone } from "./rightSidebar";
 
+export interface StagedReinforcementPreview {
+  unitId: string;
+  side: Side;
+  x: number;
+  y: number;
+  z: number;
+  rot: number;
+  code: string;
+  valid: boolean;
+}
+
 export interface TurnHudCallbacks {
   onToast: (message: string, tone?: ToastTone) => void;
   onOpenMatchSetup: () => void;
@@ -73,6 +88,7 @@ export interface TurnHudCallbacks {
   onAutoDeployBot?: () => void;
   onToggleDeedsOverlay?: () => void;
   isDeedsOverlayExpanded?: () => boolean;
+  onStagedReinforcementChanged?: () => void;
   docked?: boolean;
   hideDuringTerrainReview?: boolean;
 }
@@ -380,10 +396,53 @@ export class TurnHud {
     return true;
   }
 
-  /**
-   * Invoked when the player clicks a point on the canvas while `deploy_reinforcement` pick mode is armed.
-   */
-  handleCanvasReinforcementPick(unitId: string, worldPoint: Point2D): boolean {
+  private stagedReinforcement: StagedReinforcementPreview | null = null;
+
+  public getStagedReinforcement(): StagedReinforcementPreview | null {
+    const state = this.store.getState();
+    const sc = state.scenarioState;
+    const pickMode = this.store.getCanvasPickMode();
+    if (
+      !this.stagedReinforcement ||
+      !sc ||
+      sc.phase !== "turn_start_reinforcements" ||
+      pickMode?.kind !== "deploy_reinforcement" ||
+      pickMode.unitId !== this.stagedReinforcement.unitId ||
+      Boolean(state.units[this.stagedReinforcement.unitId])
+    ) {
+      if (this.stagedReinforcement) {
+        this.stagedReinforcement = null;
+      }
+      return null;
+    }
+    return { ...this.stagedReinforcement };
+  }
+
+  public hasStagedReinforcement(): boolean {
+    return this.getStagedReinforcement() !== null;
+  }
+
+  public cancelStagedReinforcement(): boolean {
+    if (!this.stagedReinforcement) return false;
+    this.stagedReinforcement = null;
+    this.render();
+    this.callbacks.onStagedReinforcementChanged?.();
+    return true;
+  }
+
+  public confirmStagedReinforcement(): boolean {
+    const staged = this.getStagedReinforcement();
+    if (!staged) return false;
+    return this.commitReinforcementDeployment(staged.unitId, {
+      x: staged.x,
+      y: staged.y,
+    });
+  }
+
+  private commitReinforcementDeployment(
+    unitId: string,
+    worldPoint: Point2D
+  ): boolean {
     const state = this.store.getState();
     const ruleset = this.store.getRuleset();
     const sc = state.scenarioState;
@@ -406,6 +465,8 @@ export class TurnHud {
     const clamped = { x: clampedRes.x, y: clampedRes.y };
     let err: string | null = null;
     let finalPos = clamped;
+
+    this.stagedReinforcement = null;
 
     this.store.applyMatchStateMutation((draft) => {
       const res = deployReinforcementUnit(draft, ruleset, descriptor, {
@@ -448,6 +509,7 @@ export class TurnHud {
 
     if (err) {
       this.callbacks.onToast(err, "error");
+      this.callbacks.onStagedReinforcementChanged?.();
       return true;
     }
 
@@ -476,10 +538,74 @@ export class TurnHud {
       this.store.clearCanvasPickMode();
     }
     this.store.selectUnit(unitId, { preservePickMode: true });
+    this.callbacks.onStagedReinforcementChanged?.();
     this.callbacks.onToast(
       `Reinforcement [${prof.code}] arrived at (${finalPos.x.toFixed(1)}", ${finalPos.y.toFixed(1)}").`,
       "info"
     );
+    return true;
+  }
+
+  /**
+   * Invoked when the player clicks a point on the canvas while `deploy_reinforcement` pick mode is armed.
+   * Two-step staged flow:
+   * - 1st click stages the reinforcement ghost at the clamped legal rail point without committing yet.
+   * - Clicking another spot moves the staged ghost.
+   * - Clicking directly on the staged ghost (`<= 1.2 * baseRadius`) confirms `DEPLOY_REINFORCEMENT`.
+   */
+  handleCanvasReinforcementPick(unitId: string, worldPoint: Point2D): boolean {
+    const state = this.store.getState();
+    const ruleset = this.store.getRuleset();
+    const sc = state.scenarioState;
+    const cfg = state.matchConfig;
+    if (!sc || !cfg || sc.phase !== "turn_start_reinforcements") return false;
+
+    const descriptor = getScenarioDescriptor(cfg.scenarioId);
+    const prof = this.store.findUnitProfile(unitId);
+    if (!prof) return false;
+    const rot = prof.side === "north" ? 180 : 0;
+    const isReferee = this.store.getRefereeOverride();
+
+    const existing = this.getStagedReinforcement();
+    if (existing && existing.unitId === unitId) {
+      const { rx, ry } = getBaseRadiiInches(prof.base);
+      const confirmRadius = Math.max(rx, ry) * 1.2;
+      if (distance2D(worldPoint, existing) <= confirmRadius + 1e-4) {
+        return this.commitReinforcementDeployment(unitId, {
+          x: existing.x,
+          y: existing.y,
+        });
+      }
+    }
+
+    const clampedRes = clampReinforcementCursorToLegalRail(
+      state,
+      ruleset,
+      descriptor,
+      prof,
+      worldPoint,
+      { rot, refereeOverride: isReferee }
+    );
+    if (!clampedRes.valid) {
+      this.callbacks.onToast(
+        clampedRes.reason ?? "No legal DZ edge slot >8\" from enemies.",
+        "error"
+      );
+      return true;
+    }
+
+    this.stagedReinforcement = {
+      unitId,
+      side: prof.side,
+      x: clampedRes.x,
+      y: clampedRes.y,
+      z: clampedRes.z,
+      rot,
+      code: prof.code,
+      valid: true,
+    };
+    this.render();
+    this.callbacks.onStagedReinforcementChanged?.();
     return true;
   }
 
@@ -1403,6 +1529,7 @@ export class TurnHud {
       const pickMode = this.store.getCanvasPickMode();
       const armedReinfId =
         pickMode?.kind === "deploy_reinforcement" ? pickMode.unitId : null;
+      const stagedReinf = this.getStagedReinforcement();
       const nextIsBot = isSideAiControlled(state, side);
 
       const chipsHtml = placeable
@@ -1437,6 +1564,12 @@ export class TurnHud {
               }/${tsr.waveLimit} deployed — touch DZ edge &amp; &gt;8" from enemies)
             </span>
             <div class="thud-actions-inline">
+              ${
+                stagedReinf
+                  ? `<button type="button" id="thud-reinf-confirm" class="action-btn primary-btn compact-btn" data-thud-reinf-confirm>✓ Confirm Deploy (Enter)</button>
+                     <button type="button" id="thud-reinf-cancel" class="action-btn secondary-btn compact-btn" data-thud-reinf-cancel>✕ Cancel (Esc)</button>`
+                  : ""
+              }
               ${
                 nextIsBot
                   ? `<button type="button" id="thud-autodeploy-bot" class="action-btn primary-btn compact-btn">🤖 Auto-Deploy Bot</button>`
@@ -2539,6 +2672,18 @@ export class TurnHud {
 
     // Turn-Start Reinforcements Controls
     this.rootEl
+      .querySelector<HTMLButtonElement>("#thud-reinf-confirm")
+      ?.addEventListener("click", () => {
+        this.confirmStagedReinforcement();
+      });
+
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#thud-reinf-cancel")
+      ?.addEventListener("click", () => {
+        this.cancelStagedReinforcement();
+      });
+
+    this.rootEl
       .querySelectorAll<HTMLButtonElement>("[data-thud-arm-reinf]")
       .forEach((btn) => {
         const uid = btn.dataset.thudArmReinf;
@@ -2546,9 +2691,11 @@ export class TurnHud {
         btn.addEventListener("click", () => {
           const prof = this.store.findUnitProfile(uid);
           if (!prof) return;
+          this.stagedReinforcement = null;
           const cur = this.store.getCanvasPickMode();
           if (cur?.kind === "deploy_reinforcement" && cur.unitId === uid) {
             this.store.clearCanvasPickMode();
+            this.callbacks.onStagedReinforcementChanged?.();
             return;
           }
           this.store.setCanvasPickMode({
@@ -2556,12 +2703,17 @@ export class TurnHud {
             unitId: uid,
             side: prof.side,
           });
+          this.callbacks.onStagedReinforcementChanged?.();
         });
       });
 
     this.rootEl
       .querySelector<HTMLButtonElement>("#thud-reinf-place-one")
       ?.addEventListener("click", () => {
+        if (this.hasStagedReinforcement()) {
+          this.confirmStagedReinforcement();
+          return;
+        }
         const st = this.store.getState();
         const tsr = st.scenarioState?.turnStartReinforcements;
         if (!tsr) return;
@@ -2585,7 +2737,7 @@ export class TurnHud {
           );
           return;
         }
-        this.handleCanvasReinforcementPick(targetUnit.id, spot);
+        this.commitReinforcementDeployment(targetUnit.id, spot);
       });
 
     this.rootEl

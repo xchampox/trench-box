@@ -92,6 +92,14 @@ export interface ProvingGroundTourStepSetup {
   unitMarkers?: Record<string, Record<string, number>>;
 }
 
+export interface ProvingGroundTourStepFollowUp {
+  /** Optional different actor for part 2/2 (e.g. Step 6 switching from [YM1] to [ST1]). Defaults to `step.actorId`. */
+  actorId?: string;
+  /** Concise CTA label for part 2/2 (e.g. "Fight [HT1]"). */
+  label: string;
+  kind: ProvingGroundTourStepKind;
+}
+
 export interface ProvingGroundTourStep {
   id: string;
   subfactionGroup: string;
@@ -110,6 +118,8 @@ export interface ProvingGroundTourStep {
    */
   buildStepState?: (seed?: number) => MatchState;
   kind: ProvingGroundTourStepKind;
+  /** Optional part 2/2 combo action armed automatically after part 1/2 resolves (e.g. Scenarios Step 6 & Step 13). */
+  followUp?: ProvingGroundTourStepFollowUp;
 }
 
 export type ProvingGroundBenchCategory = "faction" | "scenarios";

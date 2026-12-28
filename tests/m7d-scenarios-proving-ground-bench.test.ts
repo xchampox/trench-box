@@ -403,16 +403,26 @@ describe("Milestone M7D — Core Scenarios (8/12) Guided Proving Ground Bench (?
       if (step.kind.type === "inspect") {
         assert.equal(ctrl.handleSpace(), true);
       } else {
-        assert.equal(
-          ctrl.handleSpace(),
-          true,
-          `[Sequential scenarios_v1_1 #${k + 1} ${step.id}] Beat 1 failed`
-        );
+        const expectedBeats = step.followUp ? 2 : 1;
+        for (let b = 0; b < expectedBeats; b += 1) {
+          assert.equal(
+            ctrl.handleSpace(),
+            true,
+            `[Sequential scenarios_v1_1 #${k + 1} ${step.id}] Sub-beat ${b + 1}/${expectedBeats} failed`
+          );
+          if (b < expectedBeats - 1) {
+            assert.equal(
+              ctrl.getSnapshot().phase,
+              "armed",
+              `[Sequential scenarios_v1_1 #${k + 1} ${step.id}] Combo step must stay armed for Part 2/2`
+            );
+          }
+        }
         assert.equal(ctrl.getSnapshot().phase, "resolved");
         assert.equal(
           ctrl.handleSpace(),
           true,
-          `[Sequential scenarios_v1_1 #${k + 1} ${step.id}] Beat 2 failed`
+          `[Sequential scenarios_v1_1 #${k + 1} ${step.id}] Advance beat failed`
         );
       }
     }

@@ -557,6 +557,8 @@
   padding: 7px 8px;
   max-height: min(290px, 42vh);
   overflow-y: auto;
+  overflow-x: hidden;
+  box-sizing: border-box;
   scrollbar-width: thin;
   scrollbar-color: rgba(212, 168, 67, 0.42) rgba(10, 13, 18, 0.75);
 }
@@ -573,6 +575,9 @@
   border-radius: 6px;
   background: rgba(21, 27, 36, 0.9);
   border: 1px solid rgba(148, 163, 184, 0.22);
+  box-sizing: border-box;
+  max-width: 100%;
+  overflow-x: hidden;
 }
 
 .gd-deed-row.is-claimed {
@@ -585,11 +590,14 @@
   align-items: center;
   justify-content: space-between;
   gap: 6px;
+  min-width: 0;
 }
 
 .gd-deed-title {
+  flex: 1 1 auto;
+  min-width: 0;
   font-size: 11px;
-  font-weight: 800;
+  font-weight: 600;
   color: #f1f5f9;
   line-height: 1.25;
 }
@@ -604,6 +612,7 @@
 }
 
 .gd-deed-vp {
+  flex-shrink: 0;
   font-size: 9.5px;
   font-weight: 800;
   padding: 1px 5px;
@@ -620,7 +629,19 @@
   color: #cbd5e1;
 }
 
+.gd-deed-claim-row {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+}
+
 .gd-deed-claim {
+  display: inline-block;
+  max-width: 100%;
+  box-sizing: border-box;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-size: 9.5px;
   font-weight: 800;
   padding: 1px 6px;
@@ -1530,6 +1551,23 @@
   color: #fde68a;
   background: rgba(180, 83, 9, 0.24);
   border: 1px solid rgba(245, 158, 11, 0.45);
+}
+
+.pgs-elite-ok-badge {
+  margin-top: 4px;
+  padding: 4px 7px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #86efac;
+  background: rgba(16, 185, 129, 0.16);
+  border: 1px solid rgba(52, 211, 153, 0.4);
+}
+
+.roster-unit-chip.is-elite-locked {
+  opacity: 0.94;
+  border-color: rgba(251, 191, 36, 0.45);
+  cursor: not-allowed;
 }
 
 .pgs-half-force-bar {

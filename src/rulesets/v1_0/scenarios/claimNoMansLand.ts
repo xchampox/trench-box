@@ -200,16 +200,18 @@ function buildClaimNoMansLandLifecycleHooks(): ScenarioEngineLifecycleHooks {
               !isNonAttackSpell &&
               combatLogEntry?.actionOutcome !== "NO_ROLL");
 
-      const beforeAct = before.activeActivation;
       const attackerBeganActivationDown = Boolean(
-        beforeAct &&
-          beforeAct.unitId === attackerId &&
-          beforeAct.beganActivationDown
+        (before.activeActivation?.unitId === attackerId &&
+          before.activeActivation.beganActivationDown) ||
+          (draft.activeActivation?.unitId === attackerId &&
+            draft.activeActivation.beganActivationDown)
       );
 
       const targetRecords: Array<{
         unitId: string;
         directAttackOoA: boolean;
+        bloodPlaced: number;
+        bloodSpent: number;
         wasOoA: boolean;
         isNowOoA: boolean;
       }> = (
@@ -219,12 +221,16 @@ function buildClaimNoMansLandLifecycleHooks(): ScenarioEngineLifecycleHooks {
               directAttackOoA:
                 t.directAttackOoA ??
                 (t.outcome === "OUT_OF_ACTION" && !t.fallCausedOoA),
+              bloodPlaced: t.bloodPlaced ?? 0,
+              bloodSpent: t.bloodSpent ?? 0,
             }))
           : unitDeltas.map((d) => ({
               unitId: d.unitId,
               directAttackOoA:
                 d.addFlags.includes("ooa") &&
                 !(d as { causedByLedgeFallOnly?: boolean }).causedByLedgeFallOnly,
+              bloodPlaced: Math.max(0, d.markerDeltas.blood ?? 0),
+              bloodSpent: 0,
             }))
       ).map((rec) => {
         const beforeTarget = before.units[rec.unitId];
@@ -255,10 +261,11 @@ function buildClaimNoMansLandLifecycleHooks(): ScenarioEngineLifecycleHooks {
           const nextBlood = afterTarget.markers.blood ?? 0;
           const prevInf = beforeTarget?.markers.infection ?? 0;
           const nextInf = afterTarget.markers.infection ?? 0;
-          if (
-            (prevBlood < 6 && nextBlood === 6) ||
-            (prevInf < 6 && nextInf === 6)
-          ) {
+          const placedSixthBlood =
+            nextBlood === 6 &&
+            (prevBlood < 6 || (tRec.bloodSpent > 0 && tRec.bloodPlaced > 0));
+          const placedSixthInf = prevInf < 6 && nextInf === 6;
+          if (placedSixthBlood || placedSixthInf) {
             claimGloriousDeedOnce(
               draft,
               ruleset,

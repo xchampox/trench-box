@@ -1483,11 +1483,12 @@ export function evaluateMovePath3D(
       );
       const isThinUnstandableDropLip = Boolean(
         !iv.isBarrierVault &&
+          !isSlopeTerrain(iv.terrainPiece) &&
           iv.floorZ < prevZ - 1e-5 &&
           i + 1 < intervals.length &&
           intervals[i + 1].floorZ < iv.floorZ - 1e-5 &&
           iv.sEnd - iv.sStart <
-            baseSupportRadiusInWorldDir(rot, base, iv.segDir) - 1e-4
+            2 * baseSupportRadiusInWorldDir(rot, base, iv.segDir) - 1e-4
       );
       const skipIntermediateZ =
         isFreeStepBarrierVault || isThinUnstandableDropLip;

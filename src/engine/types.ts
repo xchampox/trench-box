@@ -1113,6 +1113,7 @@ export interface ScenarioCanvasDeployGhost {
   deployTier?: "own_dz" | "normal_dz_plus_6" | "special_board_wide" | "illegal";
   statusPillText?: string | null;
   isInfiltrator?: boolean;
+  isStaged?: boolean;
   willBeDugIn?: boolean;
   clampedFromWorld?: Point2D | null;
   clampReasonPill?: string | null;
@@ -1176,6 +1177,13 @@ export interface ScenarioCanvasReinforcementEdgeBand {
   blockedSegments?: Array<{ p1: Point2D; p2: Point2D }>;
 }
 
+export interface ScenarioCanvasUnitHighlight {
+  unitId: string;
+  tone: "emerald_gold" | "crimson" | "amber";
+  badgeText: string;
+  ringStyle?: "solid" | "crosshair";
+}
+
 export interface ScenarioCanvasOverlaySpec {
   guideLines: ScenarioCanvasGuideLine[];
   deployGhost?: ScenarioCanvasDeployGhost | null;
@@ -1183,6 +1191,7 @@ export interface ScenarioCanvasOverlaySpec {
   reinforcementEdgeBands?: ScenarioCanvasReinforcementEdgeBand[];
   exclusionDiscs?: ScenarioCanvasExclusionDisc[];
   legalPlacementZone?: ScenarioCanvasLegalZoneSpec | null;
+  unitHighlights?: ScenarioCanvasUnitHighlight[];
   objectives: ScenarioCanvasObjectiveOverlay[];
 }
 

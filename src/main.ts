@@ -26,6 +26,7 @@ import {
   getScenarioDescriptor,
   MemoizedAiPreviewCache,
   resolveLockedChargeDestination,
+  resolveVisibleSecretIntelForViewer,
   unitHasStealthFlag,
   v1_0Ruleset,
   type MatchActionPacket,
@@ -922,6 +923,11 @@ export function bootstrap(): BootstrappedApp {
       const st = store.getState();
       if (!st.matchConfig || !st.scenarioState) return null;
       const sel = store.getSelection();
+      const isRef = store.getRefereeOverride();
+      const visibleIntel = resolveVisibleSecretIntelForViewer(st, {
+        refereeOverride: isRef,
+        stagedPreview: combatPanel?.getStagedPostDeploySecretPreview() ?? null,
+      });
       return buildScenarioCanvasOverlaySpec(
         st,
         store.getRuleset(),
@@ -932,7 +938,10 @@ export function bootstrap(): BootstrappedApp {
           hoveredDeployUnitId: store.getHoveredDeployUnitId(),
           selectedUnitId: sel?.kind === "unit" ? sel.id : null,
           highlightedObjectiveId: store.getHighlightedObjectiveId(),
-          refereeOverride: store.getRefereeOverride(),
+          unitHighlights: visibleIntel.unitHighlights,
+          objectiveHighlightBadges: visibleIntel.objectiveHighlights,
+          stagedReinforcementGhost: turnHud?.getStagedReinforcement() ?? null,
+          refereeOverride: isRef,
         }
       );
     },
@@ -961,6 +970,8 @@ export function bootstrap(): BootstrappedApp {
       turnHud
         ? turnHud.handleCanvasReinforcementPick(unitId, worldPoint)
         : false,
+    onRightClickCancelStagedReinforcement: () =>
+      turnHud?.cancelStagedReinforcement() ?? false,
     clampUnitDragPosition: (input) => {
       const st = store.getState();
       if (
@@ -1121,6 +1132,7 @@ export function bootstrap(): BootstrappedApp {
     onAutoDeployBot: () => triggerAutoDeployBot(),
     onToggleDeedsOverlay: () => gloriousDeedsOverlay.toggle(),
     isDeedsOverlayExpanded: () => gloriousDeedsOverlay.isExpanded(),
+    onStagedReinforcementChanged: () => canvasRef?.requestRender(),
   });
 
   activationRibbon = new ActivationRibbon(topCenterHudEl, store, {
@@ -1451,6 +1463,11 @@ export function bootstrap(): BootstrappedApp {
       assistToast.hasPendingUnresolvedPrompt(),
     confirmStuntPrompt: () => assistToast.triggerPrimaryAction(),
     dismissStuntPrompt: () => assistToast.dismiss(),
+    triggerActivePendingReaction: () =>
+      combatPanel?.triggerPrimaryPendingReactionAction() ?? false,
+    hasStagedReinforcement: () => turnHud?.hasStagedReinforcement() ?? false,
+    confirmStagedReinforcement: () =>
+      turnHud?.confirmStagedReinforcement() ?? false,
     focusCamera: (worldPoint) => focusCameraOnWorldPoint(worldPoint),
     openInspectorTab: () => rightSidebar?.setActiveTab("inspector"),
     onSyncUrl: (benchId, stepOneBased) => {
@@ -1903,6 +1920,10 @@ export function bootstrap(): BootstrappedApp {
         xcomHoverCard.resetAndHide();
         return;
       }
+      if (turnHud?.cancelStagedReinforcement()) {
+        e.preventDefault();
+        return;
+      }
       if (store.getCanvasPickMode()) {
         e.preventDefault();
         store.clearCanvasPickMode();
@@ -1993,6 +2014,12 @@ export function bootstrap(): BootstrappedApp {
       return;
     }
 
+    if (e.key === "Enter" && !e.repeat && turnHud?.hasStagedReinforcement()) {
+      e.preventDefault();
+      turnHud.confirmStagedReinforcement();
+      return;
+    }
+
     if (e.code === "Space") {
       e.preventDefault();
       if (
@@ -2000,33 +2027,47 @@ export function bootstrap(): BootstrappedApp {
         !topBar?.isTestBenchOpen() &&
         !canvas.isDraggingUnit()
       ) {
-        if (
-          benchTourController?.shouldInterceptSpace() &&
-          !activationBar?.hasOpenPopover()
-        ) {
-          if (!e.repeat) {
+        if (!e.repeat) {
+          // Priority 1: Active staged reinforcement confirm, open Roll Charge popover,
+          // pending AssistToast stunt prompt, or active multi-step CombatPanel reaction
+          // ALWAYS advances 1 sub-step before advancing a Tour Step.
+          if (turnHud?.hasStagedReinforcement()) {
+            turnHud.confirmStagedReinforcement();
+            return;
+          }
+          if (activationBar?.triggerOpenChargeRoll()) {
+            return;
+          }
+          if (
+            benchTourController?.shouldInterceptSpace() &&
+            !activationBar?.hasOpenPopover()
+          ) {
             benchTourController.handleSpace({ shiftKey: e.shiftKey });
+            return;
           }
-          return;
-        }
-        if (aiPreviewCache.getPreview(store)) {
-          if (!e.repeat) {
+          if (assistToast.isOpen() && assistToast.hasPendingUnresolvedPrompt()) {
+            assistToast.triggerPrimaryAction();
+            return;
+          }
+          if (combatPanel?.triggerPrimaryPendingReactionAction()) {
+            return;
+          }
+          if (aiPreviewCache.getPreview(store)) {
             confirmBotAction();
+            return;
           }
-          return;
-        }
-        if (
-          !store.getState().pendingReaction &&
-          !assistToast.isOpen() &&
-          !combatPanel?.isOpen() &&
-          !activationBar?.hasOpenPopover() &&
-          canvas.canConfirmStagedMove()
-        ) {
-          if (!e.repeat) {
+          if (
+            !store.getState().pendingReaction &&
+            !assistToast.isOpen() &&
+            !combatPanel?.isOpen() &&
+            !activationBar?.hasOpenPopover() &&
+            canvas.canConfirmStagedMove()
+          ) {
             confirmStagedMoveWithAutoRetreat();
+            return;
           }
-          return;
         }
+        return;
       }
       canvas.setSpacePressed(true);
       return;

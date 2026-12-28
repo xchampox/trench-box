@@ -22,9 +22,11 @@ import {
   type UnscriptedNotice,
 } from "../importers/trenchCompanion";
 import {
+  canDemoteHuntForHeroesUnit,
   checkHuntForHeroesEliteRosterWarning,
   computeRelicHuntModelWeight,
   countSupplyRaidForceModels,
+  enforceHuntForHeroesMandatoryElites,
   extractInitialKeywordMarkers,
   generateVerifiedBattlefield,
   getScenarioDescriptor,
@@ -383,11 +385,89 @@ export class PreGameSetupPanel {
     return true;
   }
 
+  private enforceHuntForHeroesPool(pool: CachedSidePool): void {
+    if (
+      this.launchMode !== "scenario_match" ||
+      this.scenarioId !== "hunt_for_heroes"
+    ) {
+      return;
+    }
+    const totalPoolDucats = pool.models.reduce((s, m) => s + m.ducats, 0);
+    const hasDucatCap =
+      typeof pool.exportedDucatRating === "number" &&
+      pool.exportedDucatRating > 0 &&
+      totalPoolDucats > pool.exportedDucatRating;
+    const ducatLimit = hasDucatCap ? pool.exportedDucatRating! : null;
+    const fieldStrengthLimit =
+      pool.autoBenchedCount > 0 || pool.isCampaignRoster
+        ? pool.exportedDucatRating && pool.exportedDucatRating <= 700
+          ? 10
+          : 12
+        : null;
+    const enforced = enforceHuntForHeroesMandatoryElites({
+      models: pool.models.map((m) => ({
+        index: m.index,
+        profile: m.profile,
+        ducats: m.ducats,
+        glory: m.glory,
+        benched: m.benched,
+      })),
+      ruleset: this.store.getRuleset(),
+      factionId: pool.faction,
+      ducatLimit,
+      fieldStrengthLimit,
+    });
+    for (const m of pool.models) {
+      if (typeof enforced.benchedByIndex[m.index] === "boolean") {
+        m.benched = enforced.benchedByIndex[m.index];
+      }
+    }
+  }
+
+  private enforceHuntForHeroesAllSides(): void {
+    if (
+      this.launchMode !== "scenario_match" ||
+      this.scenarioId !== "hunt_for_heroes"
+    ) {
+      return;
+    }
+    for (const side of ["south", "north"] as const) {
+      const pool = this.ensureSidePool(side);
+      if (!("error" in pool)) {
+        this.enforceHuntForHeroesPool(pool);
+      }
+    }
+  }
+
   toggleUnitBench(side: Side, index: number): void {
     const pool = this.ensureSidePool(side);
     if ("error" in pool) return;
     const entry = pool.models[index];
     if (!entry) return;
+    if (
+      this.launchMode === "scenario_match" &&
+      this.scenarioId === "hunt_for_heroes" &&
+      !entry.benched
+    ) {
+      const check = canDemoteHuntForHeroesUnit({
+        models: pool.models.map((m) => ({
+          index: m.index,
+          profile: m.profile,
+          benched: m.benched,
+        })),
+        index,
+        ruleset: this.store.getRuleset(),
+        factionId: pool.faction,
+      });
+      if (!check.allowed) {
+        this.callbacks.onToast(
+          check.reason ??
+            "Scenario II requires fielding ELITE models ahead of non-ELITE troops.",
+          "warn"
+        );
+        return;
+      }
+    }
     entry.benched = !entry.benched;
     this.rosterDrawerOpenOverride[side] = true;
     this.syncRostersAndControllersToLiveTerrainReview();
@@ -435,6 +515,7 @@ export class PreGameSetupPanel {
     for (const entry of pool.models) {
       entry.benched = entry.autoBenched;
     }
+    this.enforceHuntForHeroesPool(pool);
     this.rosterDrawerOpenOverride[side] = true;
     this.syncRostersAndControllersToLiveTerrainReview();
     if (this.isOpen()) this.render();
@@ -635,6 +716,7 @@ export class PreGameSetupPanel {
         state.terrain
       );
       this.lastSyncedConfigKey = key;
+      this.enforceHuntForHeroesAllSides();
     }
     if (cfg.controllers) {
       this.controllers = {
@@ -834,6 +916,7 @@ export class PreGameSetupPanel {
         models,
       };
       this.poolCacheBySide[side] = next;
+      this.enforceHuntForHeroesPool(next);
       return next;
     }
 
@@ -893,6 +976,7 @@ export class PreGameSetupPanel {
         models,
       };
       this.poolCacheBySide[side] = next;
+      this.enforceHuntForHeroesPool(next);
       return next;
     }
 
@@ -913,6 +997,7 @@ export class PreGameSetupPanel {
         return built;
       }
       this.poolCacheBySide[side] = built;
+      this.enforceHuntForHeroesPool(built);
       return built;
     }
 
@@ -927,6 +1012,7 @@ export class PreGameSetupPanel {
       return built;
     }
     this.poolCacheBySide[side] = built;
+    this.enforceHuntForHeroesPool(built);
     return built;
   }
 
@@ -1305,6 +1391,9 @@ export class PreGameSetupPanel {
           `
           : "";
 
+      const isHuntScenario =
+        this.launchMode === "scenario_match" &&
+        this.scenarioId === "hunt_for_heroes";
       const unitChipsHtml = resolved.allModels
         .map((m) => {
           const sameName =
@@ -1319,8 +1408,24 @@ export class PreGameSetupPanel {
               : m.glory > 0
               ? `${m.glory}G`
               : `${m.ducats}D`;
+          const demoteCheck =
+            isHuntScenario && !m.benched
+              ? canDemoteHuntForHeroesUnit({
+                  models: resolved.allModels.map((x) => ({
+                    index: x.index,
+                    profile: x.profile,
+                    benched: x.benched,
+                  })),
+                  index: m.index,
+                  ruleset: this.store.getRuleset(),
+                  factionId: resolved.faction,
+                })
+              : { allowed: true, reason: null };
+          const eliteLocked = !demoteCheck.allowed;
           const stateLabel = m.benched
             ? "BENCH (click to field)"
+            : eliteLocked
+            ? "ACTIVE — ELITE locked (Rulebook p. 80)"
             : "ACTIVE (click to bench)";
           const noticeTag =
             m.unscriptedNotices.length > 0
@@ -1332,15 +1437,24 @@ export class PreGameSetupPanel {
           return `
             <button
               type="button"
-              class="roster-unit-chip ${m.benched ? "is-bench" : "is-active"}"
+              class="roster-unit-chip ${m.benched ? "is-bench" : "is-active"}${
+            eliteLocked ? " is-elite-locked" : ""
+          }"
               data-pgs-unit-chip="${side}:${m.index}"
               aria-pressed="${m.benched ? "false" : "true"}"
               title="${escapeHtml(tip)}"
+              ${eliteLocked ? "disabled" : ""}
             >
               <span class="ruc-code">${escapeHtml(m.code)}</span>
               <span class="ruc-label">${escapeHtml(labelText)}</span>
               <span class="ruc-cost">• ${escapeHtml(costText)}</span>${noticeTag}
-              ${m.benched ? `<span class="ruc-bench-tag">BENCH</span>` : ""}
+              ${
+                m.benched
+                  ? `<span class="ruc-bench-tag">BENCH</span>`
+                  : eliteLocked
+                  ? `<span class="ruc-bench-tag">🔒 ELITE</span>`
+                  : ""
+              }
             </button>
           `;
         })
@@ -1431,10 +1545,21 @@ export class PreGameSetupPanel {
                 ruleset: this.store.getRuleset(),
                 factionId: resolved.faction,
               });
-              return warn.warn && warn.message
-                ? `<div class="pgs-elite-warning-badge" data-pgs-elite-warning="${side}" title="Benched ELITE model(s): ${escapeHtml(
-                    warn.benchedEliteCodes.join(", ")
-                  )}">${escapeHtml(warn.message)}</div>`
+              if (warn.warn && warn.message) {
+                return `<div class="pgs-elite-warning-badge" data-pgs-elite-warning="${side}" title="Benched ELITE model(s): ${escapeHtml(
+                  warn.benchedEliteCodes.join(", ")
+                )}">${escapeHtml(warn.message)}</div>`;
+              }
+              const eliteCount = resolved.allModels.filter((m) =>
+                resolveEffectiveUnitKeywords(
+                  undefined,
+                  this.store.getRuleset().catalog,
+                  m.profile.factionId ?? resolved.faction ?? null,
+                  m.profile
+                ).has("ELITE")
+              ).length;
+              return eliteCount > 0
+                ? `<div class="pgs-elite-ok-badge" data-pgs-elite-ok="${side}">✓ All eligible ELITEs fielded (Rulebook p. 80)</div>`
                 : "";
             })()
           : "";
@@ -1972,6 +2097,7 @@ export class PreGameSetupPanel {
         ) {
           this.archetype = desc.defaultArchetype;
         }
+        this.enforceHuntForHeroesAllSides();
         this.hasManualTerrainEditSinceGen = false;
         this.regenerateCurrentBoard();
         this.render();

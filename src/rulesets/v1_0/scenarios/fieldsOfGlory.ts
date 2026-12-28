@@ -270,6 +270,7 @@ function buildFieldsOfGloryLifecycleHooks(): ScenarioEngineLifecycleHooks {
 
       const cd = getScenarioCustomData(draft);
       cd.activationRiskyPasses = { unitId, count: 0 };
+      cd.countedRiskyCombatLogIds = [];
 
       // Snapshot 2.5D LoS visibility at Activation start for `No Escape`
       const oppSide = oppositeSide(prof.side);
@@ -393,13 +394,20 @@ function buildFieldsOfGloryLifecycleHooks(): ScenarioEngineLifecycleHooks {
       const activeDeeds = resolveFieldsOfGloryDeeds(draft, ruleset);
       const cd = getScenarioCustomData(draft);
 
-      // Risk It All: passed Risky combat attack roll
+      // Risk It All: passed Risky combat attack roll (deduplicated across multi-step commits by log ID)
       if (
         combatLogEntry?.wasRiskyRoll &&
         (combatLogEntry.actionOutcome === "SUCCESS" ||
           combatLogEntry.actionOutcome === "CRITICAL")
       ) {
-        recordRiskyPassForUnit(draft, ruleset, attackerId);
+        const logId = combatLogEntry.id;
+        const seen = cd.countedRiskyCombatLogIds ?? [];
+        if (!logId || !seen.includes(logId)) {
+          if (logId) {
+            cd.countedRiskyCombatLogIds = [...seen, logId];
+          }
+          recordRiskyPassForUnit(draft, ruleset, attackerId);
+        }
       }
 
       const effectiveIsMelee =

@@ -1812,7 +1812,7 @@ export const SCENARIOS_7D_TOUR_STEPS: ProvingGroundTourStep[] = [
     stationLabel: "Scenario II • Secret Intel",
     title: "Post-Deploy Secret Intel: Marks & Assets",
     expect:
-      "Priority-0 CombatPanel active: pick 2 Enemy Marks & 1 Friendly Asset (ELITE ★ PRIORITY glow) to lock masked TurnHud Intel chips.",
+      "Priority-0 CombatPanel active: pick 1–3 Enemy Marks (+2 EoG VP each; all needed for Kill their Leaders) & 1 Friendly Asset (live 🛡 ASSET / 🎯 MARK canvas highlights) to lock masked TurnHud Intel chips.",
     actorId: "",
     focusPoint: { x: 18.0, y: 18.0 },
     buildStepState: buildStep03HfhSecretIntel,
@@ -1854,13 +1854,22 @@ export const SCENARIOS_7D_TOUR_STEPS: ProvingGroundTourStep[] = [
     stationLabel: "Scenario III • Claim & Ledge",
     title: "Claim Reliquary ACTION & Ledge-Fall Protect the Relic",
     expect:
-      'Execute ★ Actions → Claim Reliquary (2D6 7+, 4 VP/turn cap T1–T3) on ⛪ REL 1; [ST1] also faces standing TOUGH-Ready [HT1] at the +3.5" ledge near ⛪ REL 5 for interactive ⚠ LEDGE CHECK → Fall → Protect the Relic.',
+      '(1/2) Execute ★ Actions → Claim Reliquary (2D6 7+, 4 VP/turn cap T1–T3) on ⛪ REL 1; (2/2) Fight standing TOUGH-Ready [HT1] at the +3.5" ledge near ⛪ REL 5 for interactive ⚠ LEDGE CHECK → Fall → Protect the Relic.',
     actorId: unitIdFor("sc7d_s06", "south", 1),
     focusPoint: { x: 9.0, y: 14.5 },
     buildStepState: buildStep06RhClaimAndLedge,
     kind: {
       type: "special_action",
       actionId: "scenario_claim_reliquary",
+    },
+    followUp: {
+      actorId: unitIdFor("sc7d_s06", "south", 2),
+      label: "Fight [HT1]",
+      kind: {
+        type: "melee",
+        weaponId: "eq_sword",
+        targetId: unitIdFor("sc7d_s06", "north", 1),
+      },
     },
   },
 
@@ -1964,7 +1973,7 @@ export const SCENARIOS_7D_TOUR_STEPS: ProvingGroundTourStep[] = [
     stationLabel: "Scenario XI • Diving Charge",
     title: "Highest-Z Control Override & +1 VP Diving Charge",
     expect:
-      '+7.5" [ST1] out-controls +2.5" [HT1] on OBJ 3 (and completes 5/5 King of the Hill); confirm 5.0" Diving Charge drop for repeatable +1 VP & Death From Above.',
+      '(1/2) +7.5" [ST1] out-controls +2.5" [HT1] on OBJ 3 (5/5 King of the Hill) — confirm 5.0" Diving Charge drop; (2/2) Fight [HT1] with +1D Diving Charge for repeatable +1 VP & Death From Above.',
     actorId: unitIdFor("sc7d_s13", "south", 1),
     focusTargetId: unitIdFor("sc7d_s13", "north", 1),
     buildStepState: buildStep13HgHighestZDivingCharge,
@@ -1973,6 +1982,15 @@ export const SCENARIOS_7D_TOUR_STEPS: ProvingGroundTourStep[] = [
       mode: "charge",
       destination: { x: 16.8, y: 20.65, z: 2.5 },
       chargeTargetId: unitIdFor("sc7d_s13", "north", 1),
+    },
+    followUp: {
+      actorId: unitIdFor("sc7d_s13", "south", 1),
+      label: "Fight [HT1]",
+      kind: {
+        type: "melee",
+        weaponId: "eq_sword",
+        targetId: unitIdFor("sc7d_s13", "north", 1),
+      },
     },
   },
 

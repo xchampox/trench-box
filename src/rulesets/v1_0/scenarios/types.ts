@@ -135,6 +135,8 @@ export interface ScenarioCustomRuntimeData {
   activationStartVisibleEnemyIds?: Record<string, string[]>;
   /** Consecutive passed Risky Success Rolls in the current Activation (for Scenario IX `Risk It All`). */
   activationRiskyPasses?: { unitId: string; count: number };
+  /** Combat log entry IDs already counted toward `activationRiskyPasses` to prevent multi-step double counting. */
+  countedRiskyCombatLogIds?: string[];
   /** All enemy unit IDs taken OoA by each unit across the game (for Scenario IX `Reaper`). */
   gameKillsByUnit?: Record<string, string[]>;
   /** All enemy ELITE unit IDs taken OoA by each unit across the game (for Scenario IX `Elite Hunter`). */

@@ -460,9 +460,60 @@ export class CombatPanel {
   // Unified post-roll branch choice bar state (keyed on `${reactionId}:${activeHookKind}`)
   private postRollChoiceReactionKey = "";
   private postDeploySecretKey = "";
+  private postDeploySecretSide: "south" | "north" | null = null;
   private postDeployAssetId: string | null = null;
   private postDeployMarkIds: string[] = [];
   private postDeployPriorityObjId: string | null = null;
+
+  /**
+   * Returns the live uncommitted Secret Intel picks while the active human player
+   * is choosing during `"post_deploy_secret"` (cleared immediately upon lock).
+   */
+  public getStagedPostDeploySecretPreview(): {
+    side: "south" | "north";
+    assetUnitId: string | null;
+    markUnitIds: string[];
+    priorityObjectiveId: string | null;
+  } | null {
+    const state = this.store.getState();
+    if (
+      state.scenarioState?.phase !== "post_deploy_secret" ||
+      !this.postDeploySecretSide ||
+      !this.postDeploySecretKey
+    ) {
+      return null;
+    }
+    return {
+      side: this.postDeploySecretSide,
+      assetUnitId: this.postDeployAssetId,
+      markUnitIds: [...this.postDeployMarkIds],
+      priorityObjectiveId: this.postDeployPriorityObjId,
+    };
+  }
+
+  /**
+   * Triggers the primary enabled action button for an active pending reaction drawer
+   * (`combat_pre_injury`, `combat_ledge_fall`, `combat_post_damage`, `retreat_free_strike`,
+   * `special_action_choice`, or `post_deploy_secret`) so `Space` advances 1 sub-step at a time.
+   */
+  public triggerPrimaryPendingReactionAction(): boolean {
+    if (this.panelEl.classList.contains("hidden")) return false;
+    const selectors = [
+      "#cbt-step2-roll-btn",
+      "#cbt-ledge-roll-btn",
+      "#cbt-choice-apply-btn",
+      "#cbt-rfs-roll-btn",
+      "#pds-lock-btn",
+    ];
+    for (const sel of selectors) {
+      const btn = this.panelEl.querySelector<HTMLButtonElement>(sel);
+      if (btn && !btn.disabled) {
+        btn.click();
+        return true;
+      }
+    }
+    return false;
+  }
   private postRollSelectedChoiceId = "";
 
   private onDocumentKeyDown = (e: KeyboardEvent): void => {
@@ -2909,6 +2960,7 @@ export class CombatPanel {
     }
     if (this.postDeploySecretKey) {
       this.postDeploySecretKey = "";
+      this.postDeploySecretSide = null;
       this.postDeployAssetId = null;
       this.postDeployMarkIds = [];
       this.postDeployPriorityObjId = null;
@@ -7566,10 +7618,11 @@ export class CombatPanel {
 
       if (this.postDeploySecretKey !== key) {
         this.postDeploySecretKey = key;
+        this.postDeploySecretSide = side;
         this.postDeployAssetId = friendlyElites[0]?.id ?? null;
-        this.postDeployMarkIds = enemyElites
-          .slice(0, maxMarks)
-          .map((p) => p.id);
+        // Start with 0 Marks pre-selected so the player deliberately picks 1..min(3, enemyElites)
+        // per Rulebook p. 80 without an accidental 1-click lock trap.
+        this.postDeployMarkIds = [];
         this.postDeployPriorityObjId = null;
         this.store.setHighlightedObjectiveId(null);
       }
@@ -7636,7 +7689,11 @@ export class CombatPanel {
               <div class="cbt-choice-pills" role="radiogroup" aria-label="Friendly Asset">${assetPillsHtml}</div>
             </div>
             <div class="pds-group-row">
-              <span class="pds-group-lbl">Marks (${this.postDeployMarkIds.length}/${maxMarks}):</span>
+              <span class="pds-group-lbl">${
+                maxMarks > 0
+                  ? `Marks (${this.postDeployMarkIds.length}/${maxMarks} — pick 1–${maxMarks}: +2 EoG VP each; all needed for Kill their Leaders):`
+                  : "Marks (0/0):"
+              }</span>
               <div class="cbt-choice-pills" role="group" aria-label="Enemy Marks">${markPillsHtml}</div>
             </div>
           </div>
@@ -7656,6 +7713,7 @@ export class CombatPanel {
             if (!uid) return;
             this.postDeployAssetId = uid;
             this.render();
+            this.callbacks.onTogglesChanged?.();
           });
         });
 
@@ -7673,6 +7731,7 @@ export class CombatPanel {
               this.postDeployMarkIds = [...this.postDeployMarkIds, uid];
             }
             this.render();
+            this.callbacks.onTogglesChanged?.();
           });
         });
 
@@ -7698,6 +7757,7 @@ export class CombatPanel {
           }
           // Mask immediately before re-render / handoff to next side (Hotseat-safe!)
           this.postDeploySecretKey = "";
+          this.postDeploySecretSide = null;
           this.postDeployAssetId = null;
           this.postDeployMarkIds = [];
           this.store.setHighlightedObjectiveId(null);
@@ -7711,6 +7771,7 @@ export class CombatPanel {
       const objGroups = collectObjectiveGroups(state);
       if (this.postDeploySecretKey !== key) {
         this.postDeploySecretKey = key;
+        this.postDeploySecretSide = side;
         this.postDeployPriorityObjId = objGroups[0]?.objectiveId ?? null;
         this.postDeployAssetId = null;
         this.postDeployMarkIds = [];
@@ -7795,6 +7856,7 @@ export class CombatPanel {
           }
           // Guard #2 + Hotseat masking: clear transient highlight and selection immediately!
           this.postDeploySecretKey = "";
+          this.postDeploySecretSide = null;
           this.postDeployPriorityObjId = null;
           this.store.setHighlightedObjectiveId(null);
           this.store.replaceMatchState(res.state);

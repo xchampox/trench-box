@@ -1,20 +1,250 @@
 import type { ScenarioEngineLifecycleHooks } from "../../../engine/state";
+import type {
+  MatchState,
+  ScenarioCanvasUnitHighlight,
+  Side,
+} from "../../../engine/types";
 import { CLAIM_NO_MANS_LAND_SCENARIO } from "./claimNoMansLand";
+import { isSecretKeyRevealed } from "./deeds";
 import { FIELDS_OF_GLORY_SCENARIO } from "./fieldsOfGlory";
 import { FROM_BELOW_SCENARIO } from "./fromBelow";
 import { GREAT_WAR_SCENARIO } from "./greatWar";
-import { HUNT_FOR_HEROES_SCENARIO } from "./huntForHeroes";
+import {
+  getHuntForHeroesSecretForSide,
+  HUNT_FOR_HEROES_SCENARIO,
+} from "./huntForHeroes";
 import {
   clampInfiltratorDeploymentCursor,
   collectInfiltratorExclusionDiscs,
 } from "./infiltratorDeployment";
 import { RELIC_HUNT_SCENARIO } from "./relicHunt";
 import { SUPPLY_RAID_SCENARIO } from "./supplyRaid";
-import { THE_HIGH_GROUND_SCENARIO } from "./theHighGround";
+import {
+  getHighGroundSecretForSide,
+  THE_HIGH_GROUND_SCENARIO,
+} from "./theHighGround";
 import type {
   RegisteredScenarioDescriptor,
   RegisteredScenarioId,
 } from "./types";
+
+/* ============================================================================
+ * Viewer-Scoped Asymmetric Secret Intel Canvas Highlight Resolver
+ * ----------------------------------------------------------------------------
+ * Lives strictly in `src/rulesets/v1_0/scenarios/` (`0` scenario IDs in `src/engine/`)
+ * and emits rules-agnostic `ScenarioCanvasUnitHighlight[]` + objective badges.
+ * Parameterized by `viewerSide: Side | "shared_hotseat" | "all"` so future
+ * Online PvP simply passes `localPlayerSide`.
+ * ========================================================================== */
+
+export type SecretIntelViewerScope = Side | "shared_hotseat" | "all";
+
+export interface StagedSecretIntelPreview {
+  side: Side;
+  assetUnitId?: string | null;
+  markUnitIds?: readonly string[];
+  priorityObjectiveId?: string | null;
+}
+
+export interface VisibleSecretIntelHighlights {
+  viewerScope: SecretIntelViewerScope;
+  unitHighlights: ScenarioCanvasUnitHighlight[];
+  objectiveHighlights: Record<
+    string,
+    { badgeNote: string; highlighted: boolean }
+  >;
+}
+
+export function resolveDefaultSecretIntelViewerScope(
+  state: MatchState,
+  opts?: { refereeOverride?: boolean }
+): SecretIntelViewerScope {
+  if (opts?.refereeOverride || state.scenarioState?.phase === "game_over") {
+    return "all";
+  }
+  const cfg = state.matchConfig;
+  if (!cfg || cfg.provingGround) {
+    return "shared_hotseat";
+  }
+  const southCtrl = cfg.controllers?.south ?? "human";
+  const northCtrl = cfg.controllers?.north ?? "human";
+  if (southCtrl === "human" && northCtrl === "ai") return "south";
+  if (northCtrl === "human" && southCtrl === "ai") return "north";
+  return "shared_hotseat";
+}
+
+export function resolveVisibleSecretIntelForViewer(
+  state: MatchState,
+  opts?: {
+    viewerSide?: SecretIntelViewerScope;
+    refereeOverride?: boolean;
+    stagedPreview?: StagedSecretIntelPreview | null;
+  }
+): VisibleSecretIntelHighlights {
+  const viewerScope: SecretIntelViewerScope =
+    opts?.viewerSide ??
+    resolveDefaultSecretIntelViewerScope(state, {
+      refereeOverride: opts?.refereeOverride,
+    });
+
+  const cfg = state.matchConfig;
+  const sc = state.scenarioState;
+  const unitHighlights: ScenarioCanvasUnitHighlight[] = [];
+  const objectiveHighlights: Record<
+    string,
+    { badgeNote: string; highlighted: boolean }
+  > = {};
+
+  if (!cfg || !sc?.postDeploySecret) {
+    return { viewerScope, unitHighlights, objectiveHighlights };
+  }
+
+  const pds = sc.postDeploySecret;
+  const isGameOver = sc.phase === "game_over";
+  const isChoosingPhase = sc.phase === "post_deploy_secret";
+  const staged = isChoosingPhase ? opts?.stagedPreview ?? null : null;
+
+  const canViewSecret = (side: Side, keySuffix: "asset" | "marks" | "priority"): boolean => {
+    if (viewerScope === "all" || isGameOver) return true;
+    if (viewerScope === side) return true;
+    return isSecretKeyRevealed(state, `${side}:${keySuffix}`);
+  };
+
+  const sideTag = (s: Side): string => (s === "south" ? "S" : "N");
+
+  if (cfg.scenarioId === "hunt_for_heroes") {
+    const assetOwnersByUnit = new Map<string, Side[]>();
+    const markOwnersByUnit = new Map<string, Side[]>();
+
+    for (const side of ["south", "north"] as const) {
+      const isActivelyStaging = Boolean(
+        staged && staged.side === side && !pds.completedSides[side]
+      );
+      if (isActivelyStaging && staged) {
+        if (staged.assetUnitId) {
+          const list = assetOwnersByUnit.get(staged.assetUnitId) ?? [];
+          if (!list.includes(side)) list.push(side);
+          assetOwnersByUnit.set(staged.assetUnitId, list);
+        }
+        for (const mid of staged.markUnitIds ?? []) {
+          const list = markOwnersByUnit.get(mid) ?? [];
+          if (!list.includes(side)) list.push(side);
+          markOwnersByUnit.set(mid, list);
+        }
+        continue;
+      }
+
+      if (!pds.completedSides[side]) continue;
+      const locked = getHuntForHeroesSecretForSide(state, side);
+      if (!locked) continue;
+
+      if (locked.assetUnitId && canViewSecret(side, "asset")) {
+        const list = assetOwnersByUnit.get(locked.assetUnitId) ?? [];
+        if (!list.includes(side)) list.push(side);
+        assetOwnersByUnit.set(locked.assetUnitId, list);
+      }
+      if (canViewSecret(side, "marks")) {
+        for (const mid of locked.markUnitIds) {
+          const list = markOwnersByUnit.get(mid) ?? [];
+          if (!list.includes(side)) list.push(side);
+          markOwnersByUnit.set(mid, list);
+        }
+      }
+    }
+
+    const useSidePrefix =
+      viewerScope === "all" ||
+      isGameOver ||
+      (isSecretKeyRevealed(state, "south:marks") &&
+        isSecretKeyRevealed(state, "north:marks"));
+
+    const allUnitIds = new Set<string>([
+      ...assetOwnersByUnit.keys(),
+      ...markOwnersByUnit.keys(),
+    ]);
+
+    for (const uid of allUnitIds) {
+      const assets = assetOwnersByUnit.get(uid) ?? [];
+      const marks = markOwnersByUnit.get(uid) ?? [];
+      if (assets.length > 0 && marks.length > 0) {
+        const aPart =
+          useSidePrefix || assets.length > 1
+            ? assets.map((s) => `${sideTag(s)}:🛡`).join("/")
+            : "🛡 ASSET";
+        const mPart =
+          useSidePrefix || marks.length > 1
+            ? marks.map((s) => `${sideTag(s)}:🎯`).join("/")
+            : "🎯 MARK";
+        unitHighlights.push({
+          unitId: uid,
+          tone: "crimson",
+          badgeText: `${aPart} • ${mPart}`,
+          ringStyle: "crosshair",
+        });
+      } else if (assets.length > 0) {
+        const badgeText =
+          useSidePrefix && viewerScope === "all"
+            ? assets.map((s) => `${sideTag(s)}:🛡 ASSET`).join(" / ")
+            : "🛡 ASSET";
+        unitHighlights.push({
+          unitId: uid,
+          tone: "emerald_gold",
+          badgeText,
+          ringStyle: "solid",
+        });
+      } else if (marks.length > 0) {
+        const badgeText =
+          marks.length > 1
+            ? marks.map((s) => `${sideTag(s)}:🎯`).join(" / ")
+            : useSidePrefix && viewerScope === "all"
+            ? `${sideTag(marks[0])}:🎯 MARK`
+            : "🎯 MARK";
+        unitHighlights.push({
+          unitId: uid,
+          tone: "crimson",
+          badgeText,
+          ringStyle: "crosshair",
+        });
+      }
+    }
+  } else if (cfg.scenarioId === "the_high_ground") {
+    const priorityOwnersByObj = new Map<string, Side[]>();
+    for (const side of ["south", "north"] as const) {
+      const isActivelyStaging = Boolean(
+        staged && staged.side === side && !pds.completedSides[side]
+      );
+      if (isActivelyStaging && staged?.priorityObjectiveId) {
+        const list = priorityOwnersByObj.get(staged.priorityObjectiveId) ?? [];
+        if (!list.includes(side)) list.push(side);
+        priorityOwnersByObj.set(staged.priorityObjectiveId, list);
+        continue;
+      }
+      if (!pds.completedSides[side]) continue;
+      if (!canViewSecret(side, "priority")) continue;
+      const locked = getHighGroundSecretForSide(state, side);
+      if (locked?.priorityObjectiveId) {
+        const list = priorityOwnersByObj.get(locked.priorityObjectiveId) ?? [];
+        if (!list.includes(side)) list.push(side);
+        priorityOwnersByObj.set(locked.priorityObjectiveId, list);
+      }
+    }
+
+    for (const [objId, sides] of priorityOwnersByObj.entries()) {
+      const badgeNote =
+        sides.length > 1
+          ? sides.map((s) => `${sideTag(s)}:★`).join(" / ")
+          : viewerScope === "all" || isGameOver
+          ? `${sideTag(sides[0])}:★ PRIORITY`
+          : "★ PRIORITY";
+      objectiveHighlights[objId] = {
+        badgeNote,
+        highlighted: true,
+      };
+    }
+  }
+
+  return { viewerScope, unitHighlights, objectiveHighlights };
+}
 
 function withInteractiveInfiltratorHooks(
   desc: RegisteredScenarioDescriptor

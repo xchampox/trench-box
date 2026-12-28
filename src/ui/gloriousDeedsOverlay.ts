@@ -285,10 +285,14 @@ export class GloriousDeedsOverlay {
             d.vp > 0
               ? `<span class="gd-deed-vp">+${d.vp} VP</span>`
               : `<span class="gd-deed-vp is-zero">0 VP</span>`;
-          const claimPill = claim
-            ? `<span class="gd-deed-claim claim-${claim.side}">✓ ${escapeHtml(
+          const claimRowHtml = claim
+            ? `<div class="gd-deed-claim-row"><span class="gd-deed-claim claim-${
+                claim.side
+              }" title="Claimed by ${escapeHtml(
                 state.rosters[claim.side].name
-              )} (T${claim.turn})</span>`
+              )} on Turn ${claim.turn}">✓ ${escapeHtml(
+                state.rosters[claim.side].name
+              )} (T${claim.turn})</span></div>`
             : "";
           const refereeHtml = isReferee
             ? `
@@ -314,11 +318,9 @@ export class GloriousDeedsOverlay {
             <div class="gd-deed-row ${claim ? "is-claimed" : ""}" data-deed-id="${escapeHtml(d.id)}">
               <div class="gd-deed-top">
                 <strong class="gd-deed-title">${escapeHtml(d.name)}</strong>
-                <div class="gd-deed-badges">
-                  ${weightPill}
-                  ${claimPill}
-                </div>
+                ${weightPill}
               </div>
+              ${claimRowHtml}
               <div class="gd-deed-desc">${escapeHtml(d.summary)}</div>
               ${refereeHtml}
             </div>

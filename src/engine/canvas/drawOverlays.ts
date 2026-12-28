@@ -3386,6 +3386,115 @@ export function drawScenarioOverlayTop(
     ctx.restore();
   }
 
+  // 1c. Rules-Agnostic Viewer-Scoped Unit Highlights (e.g. 🛡 ASSET, 🎯 MARK, S:🎯 / N:🎯)
+  if (overlay.unitHighlights && overlay.unitHighlights.length > 0) {
+    const state = rc.store.getState();
+    const ruleset = rc.store.getRuleset();
+    ctx.save();
+    ctx.font = "800 9.5px 'Segoe UI', system-ui, sans-serif";
+    for (const hl of overlay.unitHighlights) {
+      const u = state.units[hl.unitId];
+      if (!u || isUnitNonBlocking(u, ruleset.statusFlags)) continue;
+      const prof =
+        state.rosters.south.profiles.find((p) => p.id === hl.unitId) ??
+        state.rosters.north.profiles.find((p) => p.id === hl.unitId);
+      if (!prof) continue;
+
+      const sp = rc.worldToScreen(u.x, u.y);
+      const { rx, ry } = getBaseRadiiInches(prof.base);
+      const rxPx = Math.max(8, rx * rc.pxPerInch) + 4.5;
+      const ryPx = Math.max(8, ry * rc.pxPerInch) + 4.5;
+
+      const palette =
+        hl.tone === "emerald_gold"
+          ? {
+              ring: "#34d399",
+              accent: "#fbbf24",
+              fill: "rgba(16, 185, 129, 0.14)",
+              fg: "#fde68a",
+              border: "rgba(52, 211, 153, 0.9)",
+            }
+          : hl.tone === "crimson"
+          ? {
+              ring: "#f43f5e",
+              accent: "#fb7185",
+              fill: "rgba(244, 63, 94, 0.14)",
+              fg: "#fecdd3",
+              border: "rgba(244, 63, 94, 0.92)",
+            }
+          : {
+              ring: "#fbbf24",
+              accent: "#fde68a",
+              fill: "rgba(251, 191, 36, 0.14)",
+              fg: "#fef08a",
+              border: "rgba(251, 191, 36, 0.9)",
+            };
+
+      ctx.save();
+      ctx.translate(sp.x, sp.y);
+      ctx.rotate((u.rot * Math.PI) / 180);
+      ctx.beginPath();
+      ctx.ellipse(0, 0, rxPx, ryPx, 0, 0, Math.PI * 2);
+      ctx.fillStyle = palette.fill;
+      ctx.fill();
+      ctx.strokeStyle = palette.ring;
+      ctx.lineWidth = 2.0;
+      ctx.stroke();
+
+      if (hl.tone === "emerald_gold") {
+        ctx.beginPath();
+        ctx.ellipse(0, 0, rxPx + 2.5, ryPx + 2.5, 0, 0, Math.PI * 2);
+        ctx.strokeStyle = palette.accent;
+        ctx.lineWidth = 1.1;
+        ctx.setLineDash([4, 3]);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      } else if (hl.ringStyle === "crosshair") {
+        const tick = 5.5;
+        ctx.strokeStyle = palette.accent;
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.moveTo(0, -ryPx - tick);
+        ctx.lineTo(0, -ryPx + 2);
+        ctx.moveTo(0, ryPx - 2);
+        ctx.lineTo(0, ryPx + tick);
+        ctx.moveTo(-rxPx - tick, 0);
+        ctx.lineTo(-rxPx + 2, 0);
+        ctx.moveTo(rxPx - 2, 0);
+        ctx.lineTo(rxPx + tick, 0);
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      const tw = ctx.measureText(hl.badgeText).width + 11;
+      const th = 15;
+      const placed = placeViewportClampedFloatingPill({
+        anchor: { x: sp.x, y: sp.y - Math.max(rxPx, ryPx) - 11 },
+        pillWidth: tw,
+        pillHeight: th,
+        viewportWidth: rc.cssWidth,
+        viewportHeight: rc.cssHeight,
+        occupiedRects: topOccupiedRects,
+        insetPx: 8,
+        meta: { kind: "aura_label", id: `hl:${hl.unitId}`, text: hl.badgeText },
+      });
+      topOccupiedRects.push(placed.rect);
+      registerFrameOverlayPillRect(rc, placed.rect);
+
+      roundRectPath(ctx, placed.x - tw * 0.5, placed.y - th * 0.5, tw, th, 7.5);
+      ctx.fillStyle = "rgba(11, 14, 19, 0.93)";
+      ctx.fill();
+      ctx.strokeStyle = palette.border;
+      ctx.lineWidth = 1.15;
+      ctx.stroke();
+      ctx.fillStyle = palette.fg;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(hl.badgeText, placed.x, placed.y + 0.5);
+    }
+    ctx.restore();
+  }
+
   // 2. Interactive Deployment Placement Ghost (Exact Base Hitbox + Live Cover/Dug-In + DZ Rim Feedback + Clamp Tether)
   const ghost = overlay.deployGhost;
   if (ghost) {
@@ -3594,7 +3703,30 @@ export function drawScenarioOverlayTop(
     ctx.translate(sp.x, sp.y);
     ctx.rotate((ghost.rot * Math.PI) / 180);
 
-    // Outer subtle legality halo
+    // Outer subtle legality halo (pulsing double halo when staged for 2-step confirm)
+    if (ghost.isStaged) {
+      const pulse =
+        0.5 + 0.5 * Math.sin(((typeof performance !== "undefined" ? performance.now() : Date.now()) / 240));
+      ctx.beginPath();
+      if (isRound) {
+        ctx.arc(0, 0, rxPx + 5.5 + pulse * 2.5, 0, Math.PI * 2);
+      } else {
+        ctx.ellipse(
+          0,
+          0,
+          rxPx + 5.5 + pulse * 2.5,
+          ryPx + 5.5 + pulse * 2.5,
+          0,
+          0,
+          Math.PI * 2
+        );
+      }
+      ctx.strokeStyle = `rgba(52, 211, 153, ${(0.35 + pulse * 0.45).toFixed(2)})`;
+      ctx.lineWidth = 2.4;
+      ctx.setLineDash([5, 3]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
     ctx.beginPath();
     if (isRound) {
       ctx.arc(0, 0, rxPx + 2.5, 0, Math.PI * 2);
@@ -3602,9 +3734,11 @@ export function drawScenarioOverlayTop(
       ctx.ellipse(0, 0, rxPx + 2.5, ryPx + 2.5, 0, 0, Math.PI * 2);
     }
     ctx.strokeStyle = ghost.valid
-      ? "rgba(52, 211, 153, 0.42)"
+      ? ghost.isStaged
+        ? "rgba(52, 211, 153, 0.82)"
+        : "rgba(52, 211, 153, 0.42)"
       : "rgba(248, 113, 113, 0.48)";
-    ctx.lineWidth = 3;
+    ctx.lineWidth = ghost.isStaged ? 3.5 : 3;
     ctx.stroke();
 
     // Exact metric base disc & rim

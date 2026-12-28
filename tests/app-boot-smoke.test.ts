@@ -1746,8 +1746,8 @@ describe("App Boot Smoke — index.html Mount Parity, Synchronous Boot & Single 
 
       // Record DC's baseline Kill % before spending Blood
       const extractKillPct = (): number => {
-        const m = xcomEl.textContent.match(/KILL \(OoA\)\s*(\d+(?:\.\d+)?)%/);
-        assert.ok(m, `Expected KILL (OoA) % in XcomHoverCard: ${xcomEl.textContent}`);
+        const m = xcomEl.textContent.match(/KILL \((?:IF HIT|OoA)\)\s*(\d+(?:\.\d+)?)%/);
+        assert.ok(m, `Expected KILL (IF HIT) % in XcomHoverCard: ${xcomEl.textContent}`);
         return Number.parseFloat(m[1]);
       };
       const dcKillBase = extractKillPct();

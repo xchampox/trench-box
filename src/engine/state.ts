@@ -4739,11 +4739,27 @@ export class EngineStore {
     opts?: MutationOptions
   ): void {
     if (!this.state.activeActivation) return;
+    const shouldNotifyDashRiskyPass =
+      opts?.commit !== false &&
+      patch.dashPassed === true &&
+      !this.state.activeActivation.dashPassed;
     this.mutate((draft) => {
       const a = draft.activeActivation;
       if (!a) return;
       const u = draft.units[a.unitId];
       Object.assign(a, patch);
+      if (
+        shouldNotifyDashRiskyPass &&
+        draft.scenarioState &&
+        this.scenarioHooks?.onRiskyRollPassed
+      ) {
+        this.scenarioHooks.onRiskyRollPassed({
+          draft,
+          ruleset: this.ruleset,
+          unitId: a.unitId,
+          sourceLabel: "Dash",
+        });
+      }
       if (u) {
         if (
           (patch.movementSlot === "move" || patch.activeDragMode === "move") &&
@@ -5453,6 +5469,27 @@ export class EngineStore {
         }
         if (outcome.setsDivingChargeBonusPending) {
           act.divingChargeBonusPending = true;
+        }
+        if (
+          outcome.passed &&
+          !outcome.skippedRoll &&
+          (outcome.kind === "sheer_climb" ||
+            outcome.kind === "gap_jump" ||
+            outcome.kind === "diving_charge") &&
+          draft.scenarioState &&
+          this.scenarioHooks?.onRiskyRollPassed
+        ) {
+          this.scenarioHooks.onRiskyRollPassed({
+            draft,
+            ruleset: this.ruleset,
+            unitId,
+            sourceLabel:
+              outcome.kind === "diving_charge"
+                ? "Diving Charge"
+                : outcome.kind === "gap_jump"
+                ? "Gap Jump"
+                : "Climb",
+          });
         }
         if (outcome.consumesCharmOfAcedia) {
           act.charmOfAcediaPending = false;

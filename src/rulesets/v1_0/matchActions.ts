@@ -2530,19 +2530,44 @@ export function applyMatchAction(
         ruleset.movement.divingChargeMinDropInches ??
         ruleset.movement.fallMinDropInches ??
         3.0;
+      const netChargeDrop = roundCoord(prevPos.z - u.z);
       const flyChargeDrop =
         p.fly &&
         mode === "charge" &&
-        prevPos.z - u.z >= minDiveDrop - 1e-4
+        netChargeDrop >= minDiveDrop - 1e-4
           ? {
-              dropInches: roundCoord(prevPos.z - u.z),
+              dropInches: netChargeDrop,
               landingPos: { x: u.x, y: u.y },
               landingZ: u.z,
             }
           : null;
+      const steppedChargeDrop =
+        !p.fly &&
+        mode === "charge" &&
+        evalPath.fallEvents.length === 0 &&
+        evalPath.climbEvents.length === 0 &&
+        evalPath.openClimbEvents.length === 0 &&
+        netChargeDrop >= minDiveDrop - 1e-4 &&
+        cleanPacket.useDivingCharge !== false
+          ? {
+              dropInches: netChargeDrop,
+              bonusInjuryDice: Math.floor(
+                (netChargeDrop + 1e-6) /
+                  Math.max(0.1, ruleset.movement.fallBonusDicePerInches ?? 3.0)
+              ),
+              fromZ: prevPos.z,
+              toZ: u.z,
+              topLedgePos: { x: prevPos.x, y: prevPos.y },
+              fallLandingPos: { x: u.x, y: u.y },
+              fallLandingZ: u.z,
+              spentInchesAtDrop: spent,
+              canClimbDown: false,
+            }
+          : null;
+      const resolvedFallEvent = evalPath.fallEvents[0] ?? steppedChargeDrop;
 
-      if (evalPath.fallEvents.length > 0 && !p.fly) {
-        const fe = evalPath.fallEvents[0];
+      if (resolvedFallEvent && !p.fly) {
+        const fe = resolvedFallEvent;
         const diveLandPos = fe.fallLandingPos ?? { x: u.x, y: u.y };
         const diveLandZ = fe.fallLandingZ ?? u.z;
         const diveElig =
@@ -2600,7 +2625,7 @@ export function applyMatchAction(
           if (stRes.consumesCharmOfAcedia) act.charmOfAcediaPending = false;
           if (stRes.rollLogEntries.length > 0) {
             draft.rollLog = [...stRes.rollLogEntries, ...draft.rollLog].slice(0, 30);
-            if (chooseDive && stRes.passed) {
+            if (chooseDive && stRes.passed && !stRes.skippedRoll) {
               hooks.onRiskyRollPassed?.({ draft, ruleset, unitId: p.id, sourceLabel: "Diving Charge" });
             }
           }
@@ -2649,6 +2674,9 @@ export function applyMatchAction(
             if (stRes.consumesCharmOfAcedia) act.charmOfAcediaPending = false;
             if (stRes.rollLogEntries.length > 0) {
               draft.rollLog = [...stRes.rollLogEntries, ...draft.rollLog].slice(0, 30);
+              if (stRes.passed && !stRes.skippedRoll) {
+                hooks.onRiskyRollPassed?.({ draft, ruleset, unitId: p.id, sourceLabel: "Diving Charge" });
+              }
             }
             if (stRes.endsActivation) finishActiveActivation(draft, ruleset, descriptor, p.side);
           }

@@ -186,6 +186,10 @@ export interface PreComputedCombatStep1 {
   hitSlots: PreComputedCombatHitSlot[];
   consumesCharmOfAcedia: boolean;
   consumesTaediumRisky: boolean;
+  usedDivingCharge?: boolean;
+  usedLongRangeModifier?: boolean;
+  usedDefendedObstacle?: boolean;
+  wasRiskyRoll?: boolean;
   appliedActivationTriggerKeys?: string[];
   marksOmniaDevorandaMeleeDown?: boolean;
   skipTrenchantGaleroPreBlessingIds?: string[];
@@ -3037,17 +3041,23 @@ export function executeCombatSubAttack(
     actionOutcome: actionRoll.outcome,
     isRangedAttack: action.isRangedAttack,
     isMeleeAttack: action.isMeleeAttack,
-    ...(preview.divingChargeBonusActive ? { usedDivingCharge: true } : {}),
-    ...(action.isRangedAttack &&
-    preview.legality.isLongRange &&
-    !preview.effectiveIgnoreLongRange
+    ...((preStep1?.usedDivingCharge ?? preview.divingChargeBonusActive)
+      ? { usedDivingCharge: true }
+      : {}),
+    ...((preStep1?.usedLongRangeModifier ??
+      (action.isRangedAttack &&
+        preview.legality.isLongRange &&
+        !preview.effectiveIgnoreLongRange))
       ? { usedLongRangeModifier: true }
       : {}),
-    ...(action.isMeleeAttack &&
-    preview.actionModifiers.some((m) => m.label === "Defended Obstacle")
+    ...((preStep1?.usedDefendedObstacle ??
+      (action.isMeleeAttack &&
+        preview.actionModifiers.some((m) => m.label === "Defended Obstacle")))
       ? { usedDefendedObstacle: true }
       : {}),
-    ...(preview.isRisky ? { wasRiskyRoll: true } : {}),
+    ...((preStep1?.wasRiskyRoll ?? preview.isRisky)
+      ? { wasRiskyRoll: true }
+      : {}),
     ...(blastOutcome?.scatterApplied && blastOutcome.blastCenter
       ? {
           scatterInfo: {

@@ -184,6 +184,226 @@ export function chooseBotHuntForHeroesSecret(
   return { assetUnitId, markUnitIds };
 }
 
+export interface HuntForHeroesEliteForceModel {
+  index: number;
+  profile: UnitProfile;
+  ducats: number;
+  glory: number;
+  benched: boolean;
+}
+
+/**
+ * Enforces Scenario II (*Hunt for Heroes*, Rulebook p. 80) mandatory `ELITE`
+ * inclusion: automatically promotes as many benched `ELITE` models as permitted
+ * by the active Ducat Threshold and Field Strength caps, swapping out the
+ * lowest-cost / last non-`ELITE` active troops when needed.
+ */
+export function enforceHuntForHeroesMandatoryElites(input: {
+  models: ReadonlyArray<HuntForHeroesEliteForceModel>;
+  ruleset: RulesetConstants;
+  factionId?: string;
+  ducatLimit?: number | null;
+  fieldStrengthLimit?: number | null;
+}): {
+  benchedByIndex: Record<number, boolean>;
+  promotedIndices: number[];
+  swappedOutIndices: number[];
+  allEligibleElitesFielded: boolean;
+  totalElites: number;
+  fieldedElites: number;
+} {
+  const { models, ruleset, factionId } = input;
+  const ducatCap =
+    typeof input.ducatLimit === "number" && input.ducatLimit > 0
+      ? input.ducatLimit
+      : Number.POSITIVE_INFINITY;
+  const fieldCap =
+    typeof input.fieldStrengthLimit === "number" && input.fieldStrengthLimit > 0
+      ? input.fieldStrengthLimit
+      : Number.POSITIVE_INFINITY;
+
+  const isEliteModel = (m: HuntForHeroesEliteForceModel): boolean => {
+    const effFid = m.profile.factionId ?? factionId ?? null;
+    const kws = resolveEffectiveUnitKeywords(
+      undefined,
+      ruleset.catalog,
+      effFid,
+      m.profile
+    );
+    return kws.has("ELITE");
+  };
+  const isLeaderModel = (m: HuntForHeroesEliteForceModel): boolean => {
+    const effFid = m.profile.factionId ?? factionId ?? null;
+    const kws = resolveEffectiveUnitKeywords(
+      undefined,
+      ruleset.catalog,
+      effFid,
+      m.profile
+    );
+    return kws.has("LEADER");
+  };
+
+  const benchedByIndex: Record<number, boolean> = {};
+  for (const m of models) {
+    benchedByIndex[m.index] = Boolean(m.benched);
+  }
+
+  const promotedIndices: number[] = [];
+  const swappedOutIndices: number[] = [];
+
+  const benchedElites = models
+    .filter((m) => benchedByIndex[m.index] && isEliteModel(m))
+    .sort((a, b) => {
+      const leadDiff = Number(isLeaderModel(b)) - Number(isLeaderModel(a));
+      if (leadDiff !== 0) return leadDiff;
+      if (a.ducats !== b.ducats) return a.ducats - b.ducats;
+      return a.index - b.index;
+    });
+
+  const activeMetrics = () => {
+    let count = 0;
+    let ducats = 0;
+    for (const m of models) {
+      if (!benchedByIndex[m.index]) {
+        count += 1;
+        ducats += m.ducats;
+      }
+    }
+    return { count, ducats };
+  };
+
+  for (const elite of benchedElites) {
+    const cur = activeMetrics();
+    if (cur.count + 1 <= fieldCap && cur.ducats + elite.ducats <= ducatCap) {
+      benchedByIndex[elite.index] = false;
+      promotedIndices.push(elite.index);
+      continue;
+    }
+
+    // Try swapping out lowest-cost / last non-ELITE active troops until this ELITE fits
+    const activeNonElites = models
+      .filter((m) => !benchedByIndex[m.index] && !isEliteModel(m))
+      .sort((a, b) => {
+        if (a.ducats !== b.ducats) return a.ducats - b.ducats;
+        return b.index - a.index;
+      });
+
+    let testCount = cur.count;
+    let testDucats = cur.ducats;
+    const toSwap: number[] = [];
+    for (const troop of activeNonElites) {
+      toSwap.push(troop.index);
+      testCount -= 1;
+      testDucats -= troop.ducats;
+      if (
+        testCount + 1 <= fieldCap &&
+        testDucats + elite.ducats <= ducatCap
+      ) {
+        break;
+      }
+    }
+
+    if (
+      toSwap.length > 0 &&
+      testCount + 1 <= fieldCap &&
+      testDucats + elite.ducats <= ducatCap
+    ) {
+      for (const idx of toSwap) {
+        benchedByIndex[idx] = true;
+        swappedOutIndices.push(idx);
+      }
+      benchedByIndex[elite.index] = false;
+      promotedIndices.push(elite.index);
+    }
+  }
+
+  const totalElites = models.filter((m) => isEliteModel(m)).length;
+  const fieldedElites = models.filter(
+    (m) => !benchedByIndex[m.index] && isEliteModel(m)
+  ).length;
+  const remainingBenchedElites = models.filter(
+    (m) => benchedByIndex[m.index] && isEliteModel(m)
+  );
+  const curFinal = activeMetrics();
+  const hasAnyActiveNonElite = models.some(
+    (m) => !benchedByIndex[m.index] && !isEliteModel(m)
+  );
+  const canFitAnyMoreElite = remainingBenchedElites.some((e) => {
+    if (
+      curFinal.count + 1 <= fieldCap &&
+      curFinal.ducats + e.ducats <= ducatCap
+    ) {
+      return true;
+    }
+    if (!hasAnyActiveNonElite) return false;
+    const removableDucats = models
+      .filter((m) => !benchedByIndex[m.index] && !isEliteModel(m))
+      .reduce((s, m) => s + m.ducats, 0);
+    const removableCount = models.filter(
+      (m) => !benchedByIndex[m.index] && !isEliteModel(m)
+    ).length;
+    return (
+      curFinal.count - removableCount + 1 <= fieldCap &&
+      curFinal.ducats - removableDucats + e.ducats <= ducatCap
+    );
+  });
+
+  return {
+    benchedByIndex,
+    promotedIndices,
+    swappedOutIndices,
+    allEligibleElitesFielded: !canFitAnyMoreElite,
+    totalElites,
+    fieldedElites,
+  };
+}
+
+/**
+ * Checks whether an Active unit may be demoted (`Active -> Bench`) in Scenario II
+ * (*Hunt for Heroes*, Rulebook p. 80). `ELITE` models are locked Active whenever
+ * any non-`ELITE` model is still Active.
+ */
+export function canDemoteHuntForHeroesUnit(input: {
+  models: ReadonlyArray<{
+    index: number;
+    profile: UnitProfile;
+    benched: boolean;
+  }>;
+  index: number;
+  ruleset: RulesetConstants;
+  factionId?: string;
+}): { allowed: boolean; reason: string | null } {
+  const { models, index, ruleset, factionId } = input;
+  const target = models.find((m) => m.index === index);
+  if (!target || target.benched) {
+    return { allowed: true, reason: null };
+  }
+  const isElite = (p: UnitProfile): boolean => {
+    const effFid = p.factionId ?? factionId ?? null;
+    const kws = resolveEffectiveUnitKeywords(
+      undefined,
+      ruleset.catalog,
+      effFid,
+      p
+    );
+    return kws.has("ELITE");
+  };
+  if (!isElite(target.profile)) {
+    return { allowed: true, reason: null };
+  }
+  const hasOtherActiveNonElite = models.some(
+    (m) => m.index !== index && !m.benched && !isElite(m.profile)
+  );
+  if (hasOtherActiveNonElite) {
+    return {
+      allowed: false,
+      reason:
+        "Scenario II (Rulebook p. 80): ELITE models must be fielded ahead of non-ELITE troops.",
+    };
+  }
+  return { allowed: true, reason: null };
+}
+
 /**
  * Non-blocking PreGameSetupPanel roster notice for Scenario II (Rulebook p. 80):
  * Warns when a side has benched an ELITE model while fielding a non-ELITE model

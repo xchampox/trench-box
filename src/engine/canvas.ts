@@ -104,6 +104,13 @@ import {
 } from "./canvas/drawOverlays";
 import { MovementContourCache } from "./movementContour";
 
+/** Screen-space drag travel above this threshold (in CSS px) is treated as a camera pan/drag and suppresses pick-mode click dispatch. */
+export const CANVAS_PAN_DRAG_SUPPRESS_THRESHOLD_PX = 6;
+
+export function shouldSuppressCanvasPickAfterDrag(movedPx: number): boolean {
+  return Number.isFinite(movedPx) && movedPx > CANVAS_PAN_DRAG_SUPPRESS_THRESHOLD_PX;
+}
+
 export class BattlefieldCanvas {
   private container: HTMLElement;
   private canvas: HTMLCanvasElement;
@@ -1126,101 +1133,24 @@ export class BattlefieldCanvas {
     }
 
     // Interactive board target-picking modes (LoS Target, Charge Target, Pre-Deploy Marker, Deploy Unit, Reinforcement)
+    // and Combat Targeting mode defer click dispatch until pointerup so >6px camera pan-drags never trigger accidental picks.
     const pickMode = this.store.getCanvasPickMode();
-    if (pickMode) {
-      if (pickMode.kind === "place_scenario_marker") {
-        this.callbacks.onPickPreDeployMarker?.(world);
-        this.updateCursorStyle();
-        this.requestRender();
-        return;
-      }
-      if (pickMode.kind === "deploy_unit") {
-        this.callbacks.onPickDeployPoint?.(pickMode.unitId, world);
-        this.updateCursorStyle();
-        this.requestRender();
-        return;
-      }
-      if (pickMode.kind === "deploy_reinforcement") {
-        this.callbacks.onPickReinforcementPoint?.(pickMode.unitId, world);
-        this.updateCursorStyle();
-        this.requestRender();
-        return;
-      }
-      if (pickMode.kind === "redeploy_point") {
-        this.callbacks.onPickRedeployPoint?.(pickMode.unitId, world);
-        this.updateCursorStyle();
-        this.requestRender();
-        return;
-      }
-      const pickedHit = this.hitTestEntity(world, sx, sy);
-      if (pickedHit?.kind === "unit") {
-        this.store.selectEntity(pickedHit, {
-          forceFocus: true,
-          preservePickMode: true,
-        });
-      }
-      if (pickMode.kind === "los_target") {
-        if (
-          pickedHit?.kind === "unit" &&
-          pickedHit.id !== pickMode.observerId
-        ) {
-          this.store.setLoSPair({
-            observerId: pickMode.observerId,
-            targetId: pickedHit.id,
-          });
-        }
-        this.store.clearCanvasPickMode();
-        this.updateCursorStyle();
-        this.requestRender();
-        return;
-      }
-      if (pickMode.kind === "charge_target") {
-        if (pickedHit?.kind === "unit") {
-          const charger = this.store.findUnitProfile(pickMode.chargerId);
-          const target = this.store.findUnitProfile(pickedHit.id);
-          if (charger && target && charger.side !== target.side) {
-            this.callbacks.onPickChargeTarget?.(
-              pickMode.chargerId,
-              pickedHit.id
-            );
-          }
-        }
-        this.store.clearCanvasPickMode();
-        this.updateCursorStyle();
-        this.requestRender();
-        return;
-      }
-    }
-
-    // Interactive Combat Targeting mode (Shoot / Fight / Free Strike / Torture / Offensive Spell)
-    if (this.store.getCombatTargeting()) {
-      const pickedHit = this.hitTestEntity(world, sx, sy);
-      const pickedUnitId = pickedHit?.kind === "unit" ? pickedHit.id : null;
-      let pickedMarkerId: string | null = null;
-      if (!pickedUnitId) {
-        const boardMarkers =
-          this.store.getState().scenarioState?.scenarioMarkers ?? [];
-        for (const bm of boardMarkers) {
-          const hitR = Math.max(bm.radiusInches + 0.35, 14 / Math.max(8, this.pxPerInch));
-          if (Math.hypot(world.x - bm.x, world.y - bm.y) <= hitR) {
-            pickedMarkerId = bm.id;
-            break;
-          }
-        }
-      }
-      if (pickedHit?.kind === "unit") {
-        this.store.selectEntity(pickedHit, { forceFocus: true });
-      }
-      const handled = this.callbacks.onPickCombatTarget?.({
-        unitId: pickedUnitId,
-        markerId: pickedMarkerId,
-        worldPoint: world,
-      });
-      if (handled) {
-        this.updateCursorStyle();
-        this.requestRender();
-        return;
-      }
+    if (pickMode || this.store.getCombatTargeting()) {
+      this.canvas.setPointerCapture(e.pointerId);
+      this.dragState = {
+        kind: "pick_or_pan",
+        pointerId: e.pointerId,
+        startScreenX: sx,
+        startScreenY: sy,
+        startWorld: world,
+        startOffsetX: this.offsetX,
+        startOffsetY: this.offsetY,
+        movedPx: 0,
+        mode: pickMode ? "pick_mode" : "combat_target",
+      };
+      this.hideTooltip();
+      this.updateCursorStyle();
+      return;
     }
 
     // Auto-dismiss unpinned LoS whenever clicking board entities or empty ground
@@ -1602,6 +1532,26 @@ export class BattlefieldCanvas {
         }
       }
 
+      if (this.dragState.kind === "pick_or_pan") {
+        const distPx = Math.hypot(
+          sx - this.dragState.startScreenX,
+          sy - this.dragState.startScreenY
+        );
+        if (distPx > this.dragState.movedPx) {
+          this.dragState.movedPx = distPx;
+        }
+        if (shouldSuppressCanvasPickAfterDrag(this.dragState.movedPx)) {
+          this.offsetX =
+            this.dragState.startOffsetX + (sx - this.dragState.startScreenX);
+          this.offsetY =
+            this.dragState.startOffsetY + (sy - this.dragState.startScreenY);
+          this.lastCursorWorld = this.screenToWorld(sx, sy);
+          this.emitTelemetry();
+          this.requestRender();
+        }
+        return;
+      }
+
       if (this.dragState.kind === "pan") {
         const distPx = Math.hypot(
           sx - this.dragState.startScreenX,
@@ -1975,23 +1925,53 @@ export class BattlefieldCanvas {
             const draggedProfile = this.store.findUnitProfile(activeDrag.unitId);
             const minDiveDrop =
               this.store.getRuleset().movement.divingChargeMinDropInches ?? 3.0;
+            const isChargeDrag =
+              activeDrag.dragModeAtStart === "charge" ||
+              this.store.getState().activeActivation?.movementSlot === "charge";
+            const netDropInches = roundCoord(activeDrag.startZ - nextZ);
+            const effectiveFallEvents = [...eval3D.fallEvents];
             if (
               draggedProfile?.fly &&
-              eval3D.fallEvents.length === 0 &&
-              activeDrag.startZ - nextZ >= minDiveDrop - 1e-4 &&
-              (activeDrag.dragModeAtStart === "charge" ||
-                this.store.getState().activeActivation?.movementSlot === "charge")
+              effectiveFallEvents.length === 0 &&
+              netDropInches >= minDiveDrop - 1e-4 &&
+              isChargeDrag
             ) {
               perchedFlyDrop = {
-                dropInches: roundCoord(activeDrag.startZ - nextZ),
+                dropInches: netDropInches,
                 landingPos: { x: nextX, y: nextY },
                 landingZ: nextZ,
               };
+            } else if (
+              !draggedProfile?.fly &&
+              effectiveFallEvents.length === 0 &&
+              eval3D.climbEvents.length === 0 &&
+              eval3D.openClimbEvents.length === 0 &&
+              netDropInches >= minDiveDrop - 1e-4 &&
+              isChargeDrag
+            ) {
+              const bonusDiv = Math.max(
+                0.1,
+                this.store.getRuleset().movement.fallBonusDicePerInches ?? 3.0
+              );
+              effectiveFallEvents.push({
+                dropInches: netDropInches,
+                bonusInjuryDice: Math.floor((netDropInches + 1e-6) / bonusDiv),
+                fromZ: activeDrag.startZ,
+                toZ: nextZ,
+                topLedgePos: {
+                  x: activeDrag.startUnitPos.x,
+                  y: activeDrag.startUnitPos.y,
+                },
+                fallLandingPos: { x: nextX, y: nextY },
+                fallLandingZ: nextZ,
+                spentInchesAtDrop: spentInches,
+                canClimbDown: false,
+              });
             }
 
             if (
               eval3D.climbEvents.length > 0 ||
-              eval3D.fallEvents.length > 0 ||
+              effectiveFallEvents.length > 0 ||
               eval3D.gapJumpEvents.length > 0 ||
               eval3D.dangerousTerrainEvents.length > 0 ||
               Boolean(perchedFlyDrop)
@@ -2000,7 +1980,7 @@ export class BattlefieldCanvas {
                 unitId: activeDrag.unitId,
                 climbEvents: eval3D.climbEvents,
                 openClimbEvents: eval3D.openClimbEvents,
-                fallEvents: eval3D.fallEvents,
+                fallEvents: effectiveFallEvents,
                 gapJumpEvents: eval3D.gapJumpEvents,
                 dangerousTerrainEvents: eval3D.dangerousTerrainEvents,
                 perchedFlyDrop,
@@ -2015,18 +1995,105 @@ export class BattlefieldCanvas {
           }
         }
       }
+    } else if (kind === "pick_or_pan") {
+      this.dragState = null;
+      if (!shouldSuppressCanvasPickAfterDrag(activeDrag.movedPx)) {
+        const sx = activeDrag.startScreenX;
+        const sy = activeDrag.startScreenY;
+        const world = activeDrag.startWorld;
+        const pickMode = this.store.getCanvasPickMode();
+        if (activeDrag.mode === "pick_mode" && pickMode) {
+          if (pickMode.kind === "place_scenario_marker") {
+            this.callbacks.onPickPreDeployMarker?.(world);
+          } else if (pickMode.kind === "deploy_unit") {
+            this.callbacks.onPickDeployPoint?.(pickMode.unitId, world);
+          } else if (pickMode.kind === "deploy_reinforcement") {
+            this.callbacks.onPickReinforcementPoint?.(pickMode.unitId, world);
+          } else if (pickMode.kind === "redeploy_point") {
+            this.callbacks.onPickRedeployPoint?.(pickMode.unitId, world);
+          } else {
+            const pickedHit = this.hitTestEntity(world, sx, sy);
+            if (pickedHit?.kind === "unit") {
+              this.store.selectEntity(pickedHit, {
+                forceFocus: true,
+                preservePickMode: true,
+              });
+            }
+            if (pickMode.kind === "los_target") {
+              if (
+                pickedHit?.kind === "unit" &&
+                pickedHit.id !== pickMode.observerId
+              ) {
+                this.store.setLoSPair({
+                  observerId: pickMode.observerId,
+                  targetId: pickedHit.id,
+                });
+              }
+              this.store.clearCanvasPickMode();
+            } else if (pickMode.kind === "charge_target") {
+              if (pickedHit?.kind === "unit") {
+                const charger = this.store.findUnitProfile(pickMode.chargerId);
+                const target = this.store.findUnitProfile(pickedHit.id);
+                if (charger && target && charger.side !== target.side) {
+                  this.callbacks.onPickChargeTarget?.(
+                    pickMode.chargerId,
+                    pickedHit.id
+                  );
+                }
+              }
+              this.store.clearCanvasPickMode();
+            }
+          }
+        } else if (
+          activeDrag.mode === "combat_target" &&
+          this.store.getCombatTargeting()
+        ) {
+          const pickedHit = this.hitTestEntity(world, sx, sy);
+          const pickedUnitId = pickedHit?.kind === "unit" ? pickedHit.id : null;
+          let pickedMarkerId: string | null = null;
+          if (!pickedUnitId) {
+            const boardMarkers =
+              this.store.getState().scenarioState?.scenarioMarkers ?? [];
+            for (const bm of boardMarkers) {
+              const hitR = Math.max(
+                bm.radiusInches + 0.35,
+                14 / Math.max(8, this.pxPerInch)
+              );
+              if (Math.hypot(world.x - bm.x, world.y - bm.y) <= hitR) {
+                pickedMarkerId = bm.id;
+                break;
+              }
+            }
+          }
+          if (pickedHit?.kind === "unit") {
+            this.store.selectEntity(pickedHit, { forceFocus: true });
+          }
+          this.callbacks.onPickCombatTarget?.({
+            unitId: pickedUnitId,
+            markerId: pickedMarkerId,
+            worldPoint: world,
+          });
+        }
+      }
+      this.updateCursorStyle();
+      this.requestRender();
+      return;
     } else if (kind === "blocked_unit") {
       this.dragState = null;
     } else if (kind === "pan") {
       const wasShortLeftClick =
-        activeDrag.panButton === 0 && (activeDrag.movedPx ?? 0) < 5;
+        activeDrag.panButton === 0 &&
+        !shouldSuppressCanvasPickAfterDrag(activeDrag.movedPx ?? 0);
       const wasShortRightClick =
-        activeDrag.panButton === 2 && (activeDrag.movedPx ?? 0) < 5;
+        activeDrag.panButton === 2 &&
+        !shouldSuppressCanvasPickAfterDrag(activeDrag.movedPx ?? 0);
       this.dragState = null;
       if (wasShortLeftClick) {
         this.store.selectEntity(null);
       } else if (wasShortRightClick) {
-        if (this.store.getCombatTargeting()) {
+        if (this.callbacks.onRightClickCancelStagedReinforcement?.()) {
+          // Canceled staged reinforcement ghost while keeping deploy_reinforcement armed
+        } else if (this.store.getCombatTargeting()) {
           this.store.clearCombatTargeting();
         } else if (this.store.getCanvasPickMode()) {
           this.store.clearCanvasPickMode();
