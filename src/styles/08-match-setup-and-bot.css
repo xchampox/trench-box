@@ -908,7 +908,7 @@
   top: 48px;
   left: 12px;
   z-index: 220;
-  width: 320px;
+  width: 360px;
   max-width: calc(100vw - 24px);
   background: rgba(13, 16, 22, 0.98);
   border: 1.5px solid rgba(212, 168, 67, 0.6);
@@ -945,9 +945,27 @@
   gap: 3px;
 }
 
-.tb-bug-note-input {
+.tb-bug-note-input,
+.tb-bug-notes-input {
   width: 100%;
   font-size: 12.5px;
+}
+
+.tb-bug-notes-input {
+  min-height: 62px;
+  max-height: 160px;
+  resize: vertical;
+  line-height: 1.38;
+  font-family: inherit;
+}
+
+.tb-bug-hp {
+  position: absolute;
+  left: -9999px;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
 }
 
 .tb-bug-actions {
@@ -963,25 +981,45 @@
 }
 
 .tb-bug-status {
-  font-size: 10.5px;
-  line-height: 1.35;
-  padding: 4px 7px;
+  font-size: 11px;
+  line-height: 1.4;
+  padding: 5px 8px;
   border-radius: 5px;
   border: 1px solid rgba(148, 163, 184, 0.28);
   background: rgba(15, 23, 42, 0.72);
   color: #e2e8f0;
+  word-break: break-word;
 }
 
 .tb-bug-status[data-tone="success"] {
-  border-color: rgba(52, 211, 153, 0.55);
-  background: rgba(6, 78, 59, 0.35);
+  border-color: rgba(52, 211, 153, 0.6);
+  background: rgba(6, 78, 59, 0.42);
   color: #a7f3d0;
 }
 
-.tb-bug-status[data-tone="info"] {
-  border-color: rgba(212, 168, 67, 0.45);
-  background: rgba(120, 53, 15, 0.25);
+.tb-bug-status[data-tone="info"],
+.tb-bug-status[data-tone="warn"] {
+  border-color: rgba(212, 168, 67, 0.5);
+  background: rgba(120, 53, 15, 0.3);
   color: #fde68a;
+}
+
+.tb-bug-status[data-tone="error"] {
+  border-color: rgba(248, 113, 113, 0.6);
+  background: rgba(127, 29, 29, 0.38);
+  color: #fecaca;
+}
+
+.tb-bug-issue-link {
+  color: #6ee7b7;
+  font-weight: 700;
+  text-decoration: underline;
+  margin-left: 6px;
+  white-space: nowrap;
+}
+
+.tb-bug-issue-link:hover {
+  color: #d1fae5;
 }
 
 .msm-ver-badge {

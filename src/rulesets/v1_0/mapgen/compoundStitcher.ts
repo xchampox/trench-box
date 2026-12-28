@@ -1680,10 +1680,11 @@ function buildOpenCourtyardPlazaSkirt(
   ny: number,
   halfSpanU: number,
   depthN: number,
-  label: string
+  label: string,
+  minBounds?: { minHalfU?: number; minDepthN?: number }
 ): TerrainPiece {
-  const safeHalfU = Math.max(1.36, halfSpanU);
-  const safeDepthN = Math.max(2.62, depthN);
+  const safeHalfU = Math.max(minBounds?.minHalfU ?? 1.36, halfSpanU);
+  const safeDepthN = Math.max(minBounds?.minDepthN ?? 2.62, depthN);
   const pt = (u: number, n: number): Point2D => ({
     x: roundCoord(mid.x + ux * u + nx * n),
     y: roundCoord(mid.y + uy * u + ny * n),
@@ -2278,47 +2279,139 @@ export function stitchCompoundBlocksAndSatellites(
 
     // Guarantee at least 1 visible OPEN courtyard plaza skirt in `decimated_ruins` even on crowded seeds
     if (courtyardPlazasAdded === 0) {
-      for (const anchor of getAnchorEnvelopes()) {
+      const plazaTiers = [
+        { depth: 2.68, minHalfU: 1.38, maxHalfU: 2.4, minEdgeLen: 2.2, minGapOther: 0.15 },
+        { depth: 2.25, minHalfU: 1.25, maxHalfU: 2.0, minEdgeLen: 1.8, minGapOther: 0.08 },
+        { depth: 1.8, minHalfU: 1.15, maxHalfU: 1.75, minEdgeLen: 1.5, minGapOther: 0.05 },
+      ] as const;
+
+      for (const tier of plazaTiers) {
         if (courtyardPlazasAdded >= (symmetry === "rotational_180" ? 2 : 1)) {
           break;
         }
-        const wallParts = anchor.parts.filter(
-          (p) => p.partRole === "footprint" || p.partRole === "wall"
-        );
-        const anchorCenter = polygonCentroid(anchor.hull);
-        let placedPlaza = false;
-        for (const wp of shuffleInPlace([...wallParts], rng)) {
-          if (placedPlaza) break;
-          const isCCW = polygonSignedArea(wp.points) >= 0;
-          for (let e = 0; e < wp.points.length; e++) {
-            const a = wp.points[e];
-            const b = wp.points[(e + 1) % wp.points.length];
-            const len = distance2D(a, b);
-            if (len < 2.2) continue;
-            const ux = (b.x - a.x) / len;
-            const uy = (b.y - a.y) / len;
-            const nx = isCCW ? uy : -uy;
-            const ny = isCCW ? -ux : ux;
-            const mid = { x: (a.x + b.x) * 0.5, y: (a.y + b.y) * 0.5 };
-            if (
-              (mid.x - anchorCenter.x) * nx + (mid.y - anchorCenter.y) * ny <
-              0.2
-            ) {
-              continue;
+        for (const anchor of getAnchorEnvelopes()) {
+          if (courtyardPlazasAdded >= (symmetry === "rotational_180" ? 2 : 1)) {
+            break;
+          }
+          const wallParts = anchor.parts.filter(
+            (p) => p.partRole === "footprint" || p.partRole === "wall"
+          );
+          const anchorCenter = polygonCentroid(anchor.hull);
+          let placedPlaza = false;
+          for (const wp of shuffleInPlace([...wallParts], rng)) {
+            if (placedPlaza) break;
+            const isCCW = polygonSignedArea(wp.points) >= 0;
+            for (let e = 0; e < wp.points.length; e++) {
+              const a = wp.points[e];
+              const b = wp.points[(e + 1) % wp.points.length];
+              const len = distance2D(a, b);
+              if (len < tier.minEdgeLen) continue;
+              const ux = (b.x - a.x) / len;
+              const uy = (b.y - a.y) / len;
+              const nx = isCCW ? uy : -uy;
+              const ny = isCCW ? -ux : ux;
+              const mid = { x: (a.x + b.x) * 0.5, y: (a.y + b.y) * 0.5 };
+              if (
+                (mid.x - anchorCenter.x) * nx + (mid.y - anchorCenter.y) * ny <
+                0.2
+              ) {
+                continue;
+              }
+              const savedSeq = ctx.seq;
+              const candPlaza = buildOpenCourtyardPlazaSkirt(
+                ctx,
+                mid,
+                ux,
+                uy,
+                nx,
+                ny,
+                Math.max(tier.minHalfU, Math.min(tier.maxHalfU, len * 0.46)),
+                tier.depth,
+                symmetry === "rotational_180"
+                  ? `Shattered Courtyard Plaza ${courtyardPlazasAdded + 1} A`
+                  : `Shattered Courtyard Plaza ${courtyardPlazasAdded + 1}`,
+                { minHalfU: tier.minHalfU, minDepthN: tier.depth }
+              );
+              const pBB = computePointsBBox(candPlaza.points);
+              if (
+                pBB.minX < 1.56 ||
+                pBB.maxX > W - 1.56 ||
+                pBB.minY < dzDepth + 0.2 ||
+                pBB.maxY > H - dzDepth - 0.2 ||
+                anchor.parts.some((ap) =>
+                  polygonsInteriorOverlap(candPlaza.points, ap.points)
+                ) ||
+                !isCleanAgainstTerrainAndEnvelopes(ctx, [candPlaza], board, {
+                  allowBoardEdgeTouch: false,
+                  minGapToTrenches: 0.35,
+                  minGapToBuildings: 0.05,
+                  minGapToOther: tier.minGapOther,
+                  allowZeroGapToGroupId: anchor.groupId,
+                })
+              ) {
+                ctx.seq = savedSeq;
+                continue;
+              }
+              if (symmetry === "rotational_180") {
+                const mPlaza = mirror180Pieces(ctx, [candPlaza], board, "B")[0];
+                const mCenter = { x: W - anchorCenter.x, y: H - anchorCenter.y };
+                const northAnchor = ctx.envelopes.find(
+                  (env) =>
+                    env.isBuildingOrObjective &&
+                    Math.hypot(
+                      polygonCentroid(env.hull).x - mCenter.x,
+                      polygonCentroid(env.hull).y - mCenter.y
+                    ) < 1.25
+                );
+                if (
+                  polygonsInteriorOverlap(candPlaza.points, mPlaza.points) ||
+                  !isCleanAgainstTerrainAndEnvelopes(ctx, [mPlaza], board, {
+                    allowBoardEdgeTouch: false,
+                    minGapToTrenches: 0.35,
+                    minGapToBuildings: 0.05,
+                    minGapToOther: tier.minGapOther,
+                    allowZeroGapToGroupId: northAnchor?.groupId ?? anchor.groupId,
+                  })
+                ) {
+                  ctx.seq = savedSeq;
+                  continue;
+                }
+                registerPlacedGroup(ctx, [candPlaza]);
+                registerPlacedGroup(ctx, [mPlaza]);
+                courtyardPlazasAdded += 2;
+                placedPlaza = true;
+                break;
+              } else {
+                registerPlacedGroup(ctx, [candPlaza]);
+                courtyardPlazasAdded += 1;
+                placedPlaza = true;
+                break;
+              }
             }
+          }
+        }
+      }
+
+      // Final deterministic open-NML courtyard plaza pad fallback if every anchor edge was saturated
+      if (courtyardPlazasAdded === 0) {
+        const yMaxPad =
+          symmetry === "rotational_180" ? H * 0.5 - 1.6 : H - dzDepth - 1.6;
+        for (let gy = dzDepth + 1.6; gy <= yMaxPad + 1e-3 && courtyardPlazasAdded === 0; gy += 1.8) {
+          for (let gx = 3.2; gx <= W - 3.2 + 1e-3 && courtyardPlazasAdded === 0; gx += 2.2) {
             const savedSeq = ctx.seq;
             const candPlaza = buildOpenCourtyardPlazaSkirt(
               ctx,
-              mid,
-              ux,
-              uy,
-              nx,
-              ny,
-              Math.max(1.38, Math.min(2.4, len * 0.46)),
-              2.68,
+              { x: roundCoord(gx), y: roundCoord(gy - 1.1) },
+              1,
+              0,
+              0,
+              1,
+              1.35,
+              2.2,
               symmetry === "rotational_180"
-                ? `Shattered Courtyard Plaza ${courtyardPlazasAdded + 1} A`
-                : `Shattered Courtyard Plaza ${courtyardPlazasAdded + 1}`
+                ? "Shattered Courtyard Plaza 1 A"
+                : "Shattered Courtyard Plaza 1",
+              { minHalfU: 1.25, minDepthN: 2.0 }
             );
             const pBB = computePointsBBox(candPlaza.points);
             if (
@@ -2326,15 +2419,11 @@ export function stitchCompoundBlocksAndSatellites(
               pBB.maxX > W - 1.56 ||
               pBB.minY < dzDepth + 0.2 ||
               pBB.maxY > H - dzDepth - 0.2 ||
-              anchor.parts.some((ap) =>
-                polygonsInteriorOverlap(candPlaza.points, ap.points)
-              ) ||
               !isCleanAgainstTerrainAndEnvelopes(ctx, [candPlaza], board, {
                 allowBoardEdgeTouch: false,
                 minGapToTrenches: 0.35,
                 minGapToBuildings: 0.05,
-                minGapToOther: 0.15,
-                allowZeroGapToGroupId: anchor.groupId,
+                minGapToOther: 0.05,
               })
             ) {
               ctx.seq = savedSeq;
@@ -2342,23 +2431,13 @@ export function stitchCompoundBlocksAndSatellites(
             }
             if (symmetry === "rotational_180") {
               const mPlaza = mirror180Pieces(ctx, [candPlaza], board, "B")[0];
-              const mCenter = { x: W - anchorCenter.x, y: H - anchorCenter.y };
-              const northAnchor = ctx.envelopes.find(
-                (env) =>
-                  env.isBuildingOrObjective &&
-                  Math.hypot(
-                    polygonCentroid(env.hull).x - mCenter.x,
-                    polygonCentroid(env.hull).y - mCenter.y
-                  ) < 0.8
-              );
               if (
                 polygonsInteriorOverlap(candPlaza.points, mPlaza.points) ||
                 !isCleanAgainstTerrainAndEnvelopes(ctx, [mPlaza], board, {
                   allowBoardEdgeTouch: false,
                   minGapToTrenches: 0.35,
                   minGapToBuildings: 0.05,
-                  minGapToOther: 0.15,
-                  allowZeroGapToGroupId: northAnchor?.groupId,
+                  minGapToOther: 0.05,
                 })
               ) {
                 ctx.seq = savedSeq;
@@ -2367,13 +2446,9 @@ export function stitchCompoundBlocksAndSatellites(
               registerPlacedGroup(ctx, [candPlaza]);
               registerPlacedGroup(ctx, [mPlaza]);
               courtyardPlazasAdded += 2;
-              placedPlaza = true;
-              break;
             } else {
               registerPlacedGroup(ctx, [candPlaza]);
               courtyardPlazasAdded += 1;
-              placedPlaza = true;
-              break;
             }
           }
         }

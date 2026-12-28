@@ -9,14 +9,19 @@ import type {
 } from "../engine/types";
 import {
   APP_VERSION_BADGE_TEXT,
-  buildBugReportBundle,
   buildBugReportFilename,
   getProvingGroundBench,
   PROVING_GROUND_BENCHES,
   serializeBugReportBundle,
 } from "../rulesets/v1_0";
 import { renderBenchPopoverStepListHtml } from "./benchTourBar";
-import { buildGitHubBugIssuePayload } from "./bugReport";
+import {
+  buildBugReportPayload,
+  submitBugReportToRelay,
+  type BugReportPayload,
+  type SubmitBugReportOptions,
+  type SubmitBugReportResult,
+} from "./bugReport";
 import type { ToastTone } from "./rightSidebar";
 
 function escapeHtml(raw: string): string {
@@ -99,6 +104,10 @@ export interface TopBarCallbacks {
     benchId: string,
     opts?: { isReset?: boolean; stepIndex?: number }
   ) => void;
+  onSubmitBugReport?: (
+    payload: BugReportPayload,
+    options?: SubmitBugReportOptions
+  ) => Promise<SubmitBugReportResult>;
   onToast?: (message: string, tone?: ToastTone) => void;
 }
 
@@ -136,12 +145,16 @@ export class TopBar {
   private clearConfirmTimerId: ReturnType<typeof setTimeout> | null = null;
   private reportBugBtn!: HTMLButtonElement;
   private bugPopoverEl!: HTMLDivElement;
-  private bugNoteInputEl!: HTMLInputElement;
+  private bugTitleInputEl!: HTMLInputElement;
+  private bugNotesInputEl!: HTMLTextAreaElement;
+  private bugReporterInputEl!: HTMLInputElement;
+  private bugWebsiteInputEl!: HTMLInputElement;
   private bugMetaEl!: HTMLDivElement;
+  private bugSubmitBtn!: HTMLButtonElement;
   private bugCopyBtn!: HTMLButtonElement;
   private bugDownloadBtn!: HTMLButtonElement;
-  private bugGithubBtn!: HTMLButtonElement;
   private bugStatusEl!: HTMLDivElement;
+  private bugSubmitInFlight = false;
   private bugBtnResetTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private bugStatusResetTimer: ReturnType<typeof setTimeout> | null = null;
   private bugPopoverOpen = false;
@@ -185,9 +198,12 @@ export class TopBar {
       cancel(this.bugStatusResetTimer);
       this.bugStatusResetTimer = null;
     }
-    if (this.bugCopyBtn) this.bugCopyBtn.textContent = "📋 Copy Bug Replay";
+    if (this.bugSubmitBtn && !this.bugSubmitInFlight) {
+      this.bugSubmitBtn.textContent = "🚀 Submit Bug to GitHub";
+      this.bugSubmitBtn.disabled = false;
+    }
+    if (this.bugCopyBtn) this.bugCopyBtn.textContent = "📋 Copy JSON";
     if (this.bugDownloadBtn) this.bugDownloadBtn.textContent = "💾 Download .json";
-    if (this.bugGithubBtn) this.bugGithubBtn.textContent = "↗ Open GitHub Issue";
     if (this.bugStatusEl) {
       this.bugStatusEl.textContent = "";
       this.bugStatusEl.classList.add("hidden");
@@ -222,7 +238,7 @@ export class TopBar {
   private showBugStatus(
     message: string,
     tone: ToastTone = "info",
-    durationMs = 4000
+    durationMs: number | null = 4000
   ): void {
     const cancel =
       typeof window !== "undefined" && typeof window.clearTimeout === "function"
@@ -239,11 +255,44 @@ export class TopBar {
     this.bugStatusEl.textContent = message;
     this.bugStatusEl.dataset.tone = tone;
     this.bugStatusEl.classList.remove("hidden");
-    this.bugStatusResetTimer = schedule(() => {
+    if (durationMs !== null && durationMs > 0) {
+      this.bugStatusResetTimer = schedule(() => {
+        this.bugStatusResetTimer = null;
+        this.bugStatusEl.textContent = "";
+        this.bugStatusEl.classList.add("hidden");
+      }, durationMs);
+    }
+  }
+
+  private showBugSubmittedSuccess(issueNumber: number, issueUrl: string): void {
+    const cancel =
+      typeof window !== "undefined" && typeof window.clearTimeout === "function"
+        ? window.clearTimeout.bind(window)
+        : clearTimeout;
+    if (this.bugStatusResetTimer !== null) {
+      cancel(this.bugStatusResetTimer);
       this.bugStatusResetTimer = null;
-      this.bugStatusEl.textContent = "";
-      this.bugStatusEl.classList.add("hidden");
-    }, durationMs);
+    }
+    const safeUrl = /^https:\/\//i.test(issueUrl) ? issueUrl : "";
+    const linkHtml = safeUrl
+      ? ` <a class="tb-bug-issue-link" href="${escapeHtml(
+          safeUrl
+        )}" target="_blank" rel="noopener noreferrer">Open on GitHub ↗</a>`
+      : "";
+    this.bugStatusEl.innerHTML = `<span>✓ Submitted as Issue #${Math.trunc(
+      issueNumber
+    )}</span>${linkHtml}`;
+    this.bugStatusEl.dataset.tone = "success";
+    this.bugStatusEl.classList.remove("hidden");
+  }
+
+  private buildCurrentBugPayload(): BugReportPayload {
+    return buildBugReportPayload(this.store.getState(), {
+      ruleset: this.store.getRuleset(),
+      title: this.bugTitleInputEl.value,
+      notes: this.bugNotesInputEl.value,
+      reporter: this.bugReporterInputEl.value,
+    });
   }
 
   private copyTextSyncInGesture(text: string): void {
@@ -586,25 +635,54 @@ export class TopBar {
       </div>
       <div class="tb-bug-meta" id="tb-bug-meta"></div>
       <label class="tb-bug-note-wrap">
-        <span class="rs-micro-hint">Optional 1-line note:</span>
+        <span class="rs-micro-hint">Short summary (optional):</span>
         <input
           type="text"
-          id="tb-bug-note"
+          id="tb-bug-title"
           class="field-input tb-bug-note-input"
           maxlength="160"
-          placeholder="e.g. Bot skipped shot on Turn 2..."
+          placeholder="Short summary (e.g. Ledge fall skipped Tough)"
         />
       </label>
+      <label class="tb-bug-note-wrap">
+        <span class="rs-micro-hint">Description / steps to reproduce:</span>
+        <textarea
+          id="tb-bug-notes"
+          class="field-input tb-bug-notes-input"
+          rows="3"
+          maxlength="4000"
+          placeholder="What happened / steps to reproduce?"
+        ></textarea>
+      </label>
+      <label class="tb-bug-note-wrap">
+        <span class="rs-micro-hint">Reporter handle (optional):</span>
+        <input
+          type="text"
+          id="tb-bug-reporter"
+          class="field-input tb-bug-note-input"
+          maxlength="80"
+          placeholder="Optional handle (name / Discord / Reddit — no GitHub login needed)"
+        />
+      </label>
+      <input
+        type="text"
+        id="tb-bug-website"
+        class="tb-bug-hp"
+        aria-hidden="true"
+        tabindex="-1"
+        autocomplete="off"
+        value=""
+      />
       <div class="tb-bug-actions">
-        <button type="button" id="tb-bug-copy" class="action-btn primary-btn compact-btn">
-          📋 Copy Bug Replay
+        <button type="button" id="tb-bug-submit" class="action-btn primary-btn compact-btn">
+          🚀 Submit Bug to GitHub
         </button>
         <div class="tb-bug-secondary-row">
-          <button type="button" id="tb-bug-download" class="action-btn secondary-btn compact-btn">
-            💾 Download .json
+          <button type="button" id="tb-bug-copy" class="action-btn secondary-btn compact-btn">
+            📋 Copy JSON
           </button>
-          <button type="button" id="tb-bug-github" class="action-btn ghost-btn compact-btn">
-            ↗ Open GitHub Issue
+          <button type="button" id="tb-bug-download" class="action-btn ghost-btn compact-btn">
+            💾 Download .json
           </button>
         </div>
         <div id="tb-bug-status" class="tb-bug-status hidden" role="status" aria-live="polite"></div>
@@ -651,16 +729,22 @@ export class TopBar {
       this.root.querySelector<HTMLButtonElement>("#tb-los-clear")!;
     this.reportBugBtn =
       this.root.querySelector<HTMLButtonElement>("#tb-report-bug")!;
-    this.bugNoteInputEl =
-      this.bugPopoverEl.querySelector<HTMLInputElement>("#tb-bug-note")!;
+    this.bugTitleInputEl =
+      this.bugPopoverEl.querySelector<HTMLInputElement>("#tb-bug-title")!;
+    this.bugNotesInputEl =
+      this.bugPopoverEl.querySelector<HTMLTextAreaElement>("#tb-bug-notes")!;
+    this.bugReporterInputEl =
+      this.bugPopoverEl.querySelector<HTMLInputElement>("#tb-bug-reporter")!;
+    this.bugWebsiteInputEl =
+      this.bugPopoverEl.querySelector<HTMLInputElement>("#tb-bug-website")!;
     this.bugMetaEl =
       this.bugPopoverEl.querySelector<HTMLDivElement>("#tb-bug-meta")!;
+    this.bugSubmitBtn =
+      this.bugPopoverEl.querySelector<HTMLButtonElement>("#tb-bug-submit")!;
     this.bugCopyBtn =
       this.bugPopoverEl.querySelector<HTMLButtonElement>("#tb-bug-copy")!;
     this.bugDownloadBtn =
       this.bugPopoverEl.querySelector<HTMLButtonElement>("#tb-bug-download")!;
-    this.bugGithubBtn =
-      this.bugPopoverEl.querySelector<HTMLButtonElement>("#tb-bug-github")!;
     this.bugStatusEl =
       this.bugPopoverEl.querySelector<HTMLDivElement>("#tb-bug-status")!;
     this.testBenchBtn =
@@ -696,7 +780,7 @@ export class TopBar {
       if (this.bugPopoverOpen) {
         this.refreshBugPopoverMeta();
         this.positionBugPopover();
-        this.bugNoteInputEl.focus();
+        this.bugTitleInputEl.focus();
       }
     });
 
@@ -707,38 +791,33 @@ export class TopBar {
       .querySelector<HTMLButtonElement>("#tb-bug-close")!
       .addEventListener("click", () => this.closeBugReportPopover());
 
-    this.bugNoteInputEl.addEventListener("input", () => {
+    const refreshMetaOnInput = () => {
       if (this.bugPopoverOpen) this.refreshBugPopoverMeta();
-    });
+    };
+    this.bugTitleInputEl.addEventListener("input", refreshMetaOnInput);
+    this.bugNotesInputEl.addEventListener("input", refreshMetaOnInput);
+    this.bugReporterInputEl.addEventListener("input", refreshMetaOnInput);
 
     this.bugCopyBtn.addEventListener("click", () => {
-      const bundle = buildBugReportBundle(
-        this.store.getState(),
-        this.bugNoteInputEl.value,
-        this.store.getRuleset()
-      );
+      const bundle = this.buildCurrentBugPayload();
       const payload = serializeBugReportBundle(bundle);
       this.copyTextSyncInGesture(payload);
       this.flashBugButtonLabel(
         "copy",
         this.bugCopyBtn,
         "✓ Copied JSON!",
-        "📋 Copy Bug Replay"
+        "📋 Copy JSON"
       );
-      const msg = "✓ Copied raw replay JSON — paste (Ctrl+V) into Discord or GitHub.";
+      const msg = "✓ Copied full bug report JSON — paste (Ctrl+V) into Discord or GitHub.";
       this.showBugStatus(msg, "success");
       this.callbacks.onToast?.(
-        "Bug replay copied — hit Ctrl+V in Discord (auto-attaches as message.txt) or GitHub.",
+        "Bug report JSON copied — hit Ctrl+V in Discord or GitHub.",
         "success"
       );
     });
 
     this.bugDownloadBtn.addEventListener("click", () => {
-      const bundle = buildBugReportBundle(
-        this.store.getState(),
-        this.bugNoteInputEl.value,
-        this.store.getRuleset()
-      );
+      const bundle = this.buildCurrentBugPayload();
       const payload = serializeBugReportBundle(bundle);
       const filename = buildBugReportFilename(bundle);
       const blob = new Blob([payload], { type: "application/json" });
@@ -760,35 +839,8 @@ export class TopBar {
       this.callbacks.onToast?.(`Downloaded ${filename}`, "info");
     });
 
-    this.bugGithubBtn.addEventListener("click", () => {
-      const bundle = buildBugReportBundle(
-        this.store.getState(),
-        this.bugNoteInputEl.value,
-        this.store.getRuleset()
-      );
-      const ghPayload = buildGitHubBugIssuePayload({
-        bundle,
-        note: this.bugNoteInputEl.value,
-      });
-      this.copyTextSyncInGesture(ghPayload.clipboardText);
-      window.open(ghPayload.issueUrl, "_blank", "noopener,noreferrer");
-      this.flashBugButtonLabel(
-        "github",
-        this.bugGithubBtn,
-        "✓ Issue Opened!",
-        "↗ Open GitHub Issue"
-      );
-      const feedbackMsg = ghPayload.embeddedInUrl
-        ? "Opened pre-filled GitHub Issue"
-        : "Opened GitHub Issue — press Ctrl+V to paste replay block";
-      this.showBugStatus(
-        feedbackMsg,
-        ghPayload.embeddedInUrl ? "success" : "info"
-      );
-      this.callbacks.onToast?.(
-        feedbackMsg,
-        ghPayload.embeddedInUrl ? "success" : "info"
-      );
+    this.bugSubmitBtn.addEventListener("click", () => {
+      void this.handleSubmitBugReport();
     });
 
     window.addEventListener("resize", () => {
@@ -1131,12 +1183,69 @@ export class TopBar {
       });
   }
 
+  private async handleSubmitBugReport(): Promise<void> {
+    if (this.bugSubmitInFlight) return;
+    const titleVal = this.bugTitleInputEl.value.trim();
+    const notesVal = this.bugNotesInputEl.value.trim();
+    if (titleVal.length < 3 && notesVal.length < 3) {
+      this.showBugStatus(
+        "Please add a brief summary or description (at least 3 characters) before submitting.",
+        "warn",
+        null
+      );
+      if (!notesVal) {
+        this.bugNotesInputEl.focus();
+      } else {
+        this.bugTitleInputEl.focus();
+      }
+      return;
+    }
+
+    this.bugSubmitInFlight = true;
+    this.bugSubmitBtn.disabled = true;
+    this.bugSubmitBtn.textContent = "Submitting…";
+
+    try {
+      const payload = this.buildCurrentBugPayload();
+      const submitFn = this.callbacks.onSubmitBugReport ?? submitBugReportToRelay;
+      const result = await submitFn(payload, {
+        website: this.bugWebsiteInputEl.value,
+      });
+      if (result.ok) {
+        this.bugTitleInputEl.value = "";
+        this.bugNotesInputEl.value = "";
+        this.showBugSubmittedSuccess(result.issueNumber, result.issueUrl);
+        this.refreshBugPopoverMeta();
+        this.callbacks.onToast?.(
+          `Submitted bug report as GitHub Issue #${result.issueNumber}.`,
+          "success"
+        );
+      } else {
+        const retrySuffix =
+          result.retryAfterSec !== undefined
+            ? ` (retry in ${result.retryAfterSec}s)`
+            : "";
+        const fallbackHint = /copy json|download/i.test(result.error)
+          ? ""
+          : " — You can still use 📋 Copy JSON or 💾 Download .json.";
+        const fullError = `${result.error}${retrySuffix}${fallbackHint}`;
+        this.showBugStatus(fullError, "error", null);
+        this.callbacks.onToast?.(fullError, "error");
+      }
+    } catch {
+      const fallbackError =
+        "Could not submit bug report (offline or network error). Your notes are preserved — use 📋 Copy JSON or 💾 Download .json.";
+      this.showBugStatus(fallbackError, "error", null);
+      this.callbacks.onToast?.(fallbackError, "error");
+    } finally {
+      this.bugSubmitInFlight = false;
+      this.bugSubmitBtn.disabled = false;
+      this.bugSubmitBtn.textContent = "🚀 Submit Bug to GitHub";
+    }
+  }
+
   private refreshBugPopoverMeta(): void {
-    const bundle = buildBugReportBundle(
-      this.store.getState(),
-      this.bugNoteInputEl.value,
-      this.store.getRuleset()
-    );
+    const bundle = this.buildCurrentBugPayload();
     const bytes = serializeBugReportBundle(bundle).length;
     const kb = (bytes / 1024).toFixed(1);
     const seedLabel =

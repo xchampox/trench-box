@@ -1,0 +1,1163 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { describe, it } from "node:test";
+import { EngineStore } from "../src/engine/state";
+import type {
+  CombatLogEntry,
+  MatchState,
+  SerializedMatchAction,
+  TerrainPiece,
+} from "../src/engine/types";
+import {
+  generateMap,
+  instantiateStarterWarbandPreset,
+  STARTER_WARBAND_PRESETS_V1_1,
+  v1_0Ruleset,
+} from "../src/rulesets/v1_0";
+import {
+  buildBugReportPayload,
+  DEFAULT_BUG_RELAY_URL,
+  formatBugReportGitHubIssue,
+  GITHUB_ISSUE_BODY_MAX_CHARS,
+  neutralizeGitHubMentions,
+  submitBugReportToRelay,
+  type BugReportPayload,
+  type SubmitBugReportResult,
+} from "../src/ui/bugReport";
+import { TopBar } from "../src/ui/topBar";
+import bugRelayWorker, {
+  handleBugRelayRequest,
+  resetRateLimitStoreForTests,
+  type BugRelayEnv,
+} from "../workers/bug-relay/src/index";
+
+const REPO_ROOT = path.resolve(import.meta.dirname, "..");
+
+function makeRichTestState(): MatchState {
+  const store = new EngineStore(v1_0Ruleset);
+  const southRoster = instantiateStarterWarbandPreset(
+    v1_0Ruleset,
+    STARTER_WARBAND_PRESETS_V1_1[0].id,
+    "south",
+    { deterministicIds: true }
+  );
+  const northRoster = instantiateStarterWarbandPreset(
+    v1_0Ruleset,
+    STARTER_WARBAND_PRESETS_V1_1[1].id,
+    "north",
+    { deterministicIds: true }
+  );
+
+  store.applyMatchStateMutation((draft) => {
+    draft.turn = 2;
+    draft.maxTurns = 4;
+    draft.activeSide = "south";
+    draft.rosters.south = southRoster;
+    draft.rosters.north = northRoster;
+    draft.matchConfig = {
+      scenarioId: "relic_hunt",
+      scenarioName: "Relic Hunt",
+      seed: 7302,
+      archetype: "decimated_ruins",
+      symmetry: "rotational_180",
+      controllers: { south: "human", north: "ai" },
+      provingGround: false,
+    };
+    draft.vp = { south: 5, north: 3 };
+    draft.deedsVp = { south: 2, north: 1 };
+
+    const s0 = southRoster.profiles[0]!;
+    const s1 = southRoster.profiles[1]!;
+    const n0 = northRoster.profiles[0]!;
+
+    draft.units[s0.id] = {
+      unitId: s0.id,
+      x: 12.5,
+      y: 16.0,
+      z: 3.0,
+      rot: 0,
+      markers: { blood: 2, blessing: 1 },
+      flags: ["activated", "tough_spent"],
+    };
+    draft.units[n0.id] = {
+      unitId: n0.id,
+      x: 13.4,
+      y: 16.2,
+      z: 3.0,
+      rot: 180,
+      markers: { blood: 1, infection: 2 },
+      flags: ["down"],
+    };
+
+    draft.activeActivation = {
+      unitId: s0.id,
+      refereeOverride: false,
+      downDecision: "none",
+      stoodUpFromDown: false,
+      movementSlot: "charge",
+      moveAllowanceInches: 9,
+      moveUsedInches: 6.5,
+      declaredChargeTargetId: n0.id,
+      chargeSucceeded: true,
+      chargeTargetIds: [n0.id],
+      chargeBonusRoll: 4,
+      dashAttempted: true,
+      dashPassed: true,
+      dashFailedEndPending: false,
+      dashAllowanceInches: 6,
+      dashUsedInches: 0,
+      activeDragMode: "move",
+      shootUsed: false,
+      shootWasAssault: false,
+      shootWasHeavy: false,
+      fightUsed: true,
+      spellsCastIds: [],
+      taediumRiskyPending: false,
+      appliedTriggers: [],
+    };
+    draft.pendingReaction = {
+      id: "rx_ledge_1",
+      kind: "combat_ledge_fall",
+      awaitingSide: "north",
+      actorUnitId: s0.id,
+      targetUnitId: n0.id,
+      payload: { step: "ledge_fall_roll" },
+    };
+    draft.scenarioState = {
+      phase: "activation",
+      startingMoraleCount: {
+        south: southRoster.profiles.length,
+        north: northRoster.profiles.length,
+      },
+      reinforcementQueueBySide: { south: [s1.id], north: [] },
+      unitScenarioCounters: {
+        [s0.id]: { label: "Reliquary", count: 1, tone: "amber" },
+      },
+      moralePhase: {
+        turn: 1,
+        checkedSides: { south: true, north: true },
+        passedSides: { south: true, north: false },
+        turnScored: true,
+      },
+      claimedDeeds: {
+        bloodletting: {
+          deedId: "bloodletting",
+          deedName: "Bloodletting",
+          side: "south",
+          turn: 2,
+          vp: 1,
+        },
+      },
+      turnMeleeKillsByUnit: {},
+      turnHistory: [],
+    };
+    draft.actionLog = [
+      { type: "DECLARE_CHARGE", side: "south", unitId: s0.id, targetId: n0.id },
+      { type: "COMMIT_FIGHT", side: "south", unitId: s0.id, targetId: n0.id },
+    ];
+    draft.combatLog = [
+      {
+        id: "cbt_1",
+        turn: 2,
+        kind: "melee",
+        attackerId: s0.id,
+        attackerLabel: `${s0.name} [${s0.code}]`,
+        weaponOrSpellLabel: "Trench Club",
+        targetLabel: `${n0.name} [${n0.code}]`,
+        actionOutcome: "DOWN",
+        targets: [
+          {
+            unitId: n0.id,
+            code: n0.code,
+            name: n0.name,
+            outcome: "down",
+            outcomeLabel: "DOWN",
+            bloodPlaced: 1,
+          },
+        ],
+      },
+    ];
+  });
+
+  return store.getState();
+}
+
+function makeSyntheticTerrainList(count: number, vertsPerPoly = 24): TerrainPiece[] {
+  const out: TerrainPiece[] = [];
+  for (let i = 0; i < count; i++) {
+    const pts = [];
+    for (let v = 0; v < vertsPerPoly; v++) {
+      const ang = (v / vertsPerPoly) * Math.PI * 2;
+      pts.push({
+        x: Number((10 + Math.cos(ang) * 1.5).toFixed(3)),
+        y: Number((10 + Math.sin(ang) * 1.5).toFixed(3)),
+      });
+    }
+    out.push({
+      id: `syn_ter_${i}`,
+      label: `Synthetic Wall Segment #${i} (Detailed Polygon Payload)`,
+      presetId: "ruin",
+      floorZ: 0,
+      blockingZ: 3.0,
+      tags: ["blocking", "cover", "ruined_building", `synthetic_poly_${i}`],
+      locked: false,
+      points: pts,
+    });
+  }
+  return out;
+}
+
+function extractFencedJsonFromBody(body: string): string {
+  const match = /```json\n([\s\S]*?)\n```/.exec(body);
+  assert.ok(match, "Expected ```json block in formatted GitHub Issue body");
+  return match[1]!;
+}
+
+// Lightweight mock DOM harness for real TopBar popover controller testing in Node
+interface MockNode {
+  tagName: string;
+  id: string;
+  className: string;
+  textContent: string;
+  innerHTML: string;
+  value: string;
+  disabled: boolean;
+  dataset: Record<string, string>;
+  style: Record<string, string>;
+  attributes: Map<string, string>;
+  children: MockNode[];
+  parentNode: MockNode | null;
+  focused: boolean;
+  classList: {
+    add: (...names: string[]) => void;
+    remove: (...names: string[]) => void;
+    toggle: (name: string, force?: boolean) => boolean;
+    contains: (name: string) => boolean;
+  };
+  addEventListener: (ev: string, fn: (e: unknown) => void) => void;
+  removeEventListener: (ev: string, fn: (e: unknown) => void) => void;
+  dispatch: (ev: string, payload?: Record<string, unknown>) => void;
+  click: () => void;
+  focus: () => void;
+  select: () => void;
+  remove: () => void;
+  appendChild: (child: MockNode) => MockNode;
+  contains: (target: unknown) => boolean;
+  setAttribute: (k: string, v: string) => void;
+  getAttribute: (k: string) => string | null;
+  querySelector: (selector: string) => MockNode | null;
+  querySelectorAll: (selector: string) => MockNode[];
+  getBoundingClientRect: () => {
+    top: number;
+    bottom: number;
+    left: number;
+    right: number;
+    width: number;
+    height: number;
+  };
+}
+
+function createMockNode(tagName: string, id = "", attrs: Record<string, string> = {}): MockNode {
+  const classes = new Set<string>();
+  const attrMap = new Map<string, string>(Object.entries(attrs));
+  const listeners = new Map<string, Array<(e: unknown) => void>>();
+  const dataset: Record<string, string> = {};
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k.startsWith("data-")) {
+      const camel = k
+        .slice(5)
+        .replace(/-([a-z])/g, (_, ch: string) => ch.toUpperCase());
+      dataset[camel] = v;
+    }
+  }
+  if (attrs.class) {
+    for (const c of attrs.class.split(/\s+/).filter(Boolean)) classes.add(c);
+  }
+
+  let rawInnerHtml = "";
+  let rawTextContent = "";
+
+  const node: MockNode = {
+    tagName: tagName.toUpperCase(),
+    id: id || attrs.id || "",
+    value: attrs.value ?? "",
+    disabled: false,
+    dataset,
+    style: {},
+    attributes: attrMap,
+    children: [],
+    parentNode: null,
+    focused: false,
+    get className() {
+      return [...classes].join(" ");
+    },
+    set className(val: string) {
+      classes.clear();
+      for (const c of String(val).split(/\s+/).filter(Boolean)) classes.add(c);
+    },
+    get textContent() {
+      return rawTextContent;
+    },
+    set textContent(val: string) {
+      rawTextContent = String(val);
+      rawInnerHtml = rawTextContent;
+    },
+    get innerHTML() {
+      return rawInnerHtml;
+    },
+    set innerHTML(val: string) {
+      rawInnerHtml = String(val);
+      rawTextContent = rawInnerHtml.replace(/<[^>]+>/g, "");
+      node.children = [];
+      // Parse top-level / nested elements with id or data-* attributes needed by TopBar
+      const tagRe = /<(button|input|textarea|div|span)\b([^>]*)>/gi;
+      let m: RegExpExecArray | null;
+      while ((m = tagRe.exec(rawInnerHtml)) !== null) {
+        const t = m[1]!;
+        const attrText = m[2] ?? "";
+        const parsedAttrs: Record<string, string> = {};
+        const aRe = /([\w-]+)="([^"]*)"/g;
+        let am: RegExpExecArray | null;
+        while ((am = aRe.exec(attrText)) !== null) {
+          parsedAttrs[am[1]!] = am[2]!;
+        }
+        if (
+          parsedAttrs.id ||
+          Object.keys(parsedAttrs).some((k) => k.startsWith("data-"))
+        ) {
+          const child = createMockNode(t, parsedAttrs.id ?? "", parsedAttrs);
+          child.parentNode = node;
+          node.children.push(child);
+        }
+      }
+    },
+    classList: {
+      add: (...names: string[]) => names.forEach((n) => classes.add(n)),
+      remove: (...names: string[]) => names.forEach((n) => classes.delete(n)),
+      toggle: (name: string, force?: boolean) => {
+        const next = force !== undefined ? force : !classes.has(name);
+        if (next) classes.add(name);
+        else classes.delete(name);
+        return next;
+      },
+      contains: (name: string) => classes.has(name),
+    },
+    addEventListener: (ev: string, fn: (e: unknown) => void) => {
+      const list = listeners.get(ev) ?? [];
+      list.push(fn);
+      listeners.set(ev, list);
+    },
+    removeEventListener: (ev: string, fn: (e: unknown) => void) => {
+      const list = listeners.get(ev);
+      if (!list) return;
+      listeners.set(
+        ev,
+        list.filter((f) => f !== fn)
+      );
+    },
+    dispatch: (ev: string, payload: Record<string, unknown> = {}) => {
+      const evt = {
+        target: node,
+        stopPropagation: () => {},
+        preventDefault: () => {},
+        ...payload,
+      };
+      for (const fn of listeners.get(ev) ?? []) {
+        fn(evt);
+      }
+    },
+    click: () => node.dispatch("click"),
+    focus: () => {
+      node.focused = true;
+    },
+    select: () => {},
+    remove: () => {
+      if (node.parentNode) {
+        node.parentNode.children = node.parentNode.children.filter(
+          (c) => c !== node
+        );
+        node.parentNode = null;
+      }
+    },
+    appendChild: (child: MockNode) => {
+      child.parentNode = node;
+      node.children.push(child);
+      return child;
+    },
+    contains: (target: unknown) => {
+      if (target === node) return true;
+      return node.children.some((c) => c.contains(target));
+    },
+    setAttribute: (k: string, v: string) => {
+      attrMap.set(k, String(v));
+      if (k === "id") node.id = String(v);
+    },
+    getAttribute: (k: string) => attrMap.get(k) ?? null,
+    querySelector: (selector: string) => {
+      return node.querySelectorAll(selector)[0] ?? null;
+    },
+    querySelectorAll: (selector: string) => {
+      const results: MockNode[] = [];
+      const visit = (n: MockNode) => {
+        for (const c of n.children) {
+          if (selector.startsWith("#")) {
+            if (c.id === selector.slice(1)) results.push(c);
+          } else if (selector.startsWith("[") && selector.endsWith("]")) {
+            const attrName = selector.slice(1, -1);
+            if (c.attributes.has(attrName)) results.push(c);
+          }
+          visit(c);
+        }
+      };
+      visit(node);
+      return results;
+    },
+    getBoundingClientRect: () => ({
+      top: 10,
+      bottom: 42,
+      left: 800,
+      right: 920,
+      width: 120,
+      height: 32,
+    }),
+  };
+  return node;
+}
+
+describe("Milestone M7E.4 — CI MapGen Determinism & Zero-Account Bug Report Relay", () => {
+  it("1. BugReportPayload enrichment, @mention neutralization, fence guard & progressive <= 62,000-char Tier 0 -> 1 -> 2 -> 3 compaction", async () => {
+    const state = makeRichTestState();
+
+    // 1A. Rich payload enrichment + auto-derived title + query token stripping
+    const payload = buildBugReportPayload(state, {
+      ruleset: v1_0Ruleset,
+      title: "",
+      notes:
+        "Ledge fall skipped Tough for @octocat and @admin!\nSecond line with ```json\nfake fence\n``` inside.",
+      reporter: "discord:@player123",
+      env: {
+        pagePath:
+          "/trench-box/?bench=scenarios_v1_1&token=supersecret123&demo=1#frag",
+        viewportWidth: 1536,
+        viewportHeight: 864,
+        devicePixelRatio: 1.25,
+        browserOs: "Chrome 131 / Windows",
+      },
+    });
+
+    assert.equal(payload.schemaVersion, 1);
+    assert.equal(
+      payload.title,
+      "Ledge fall skipped Tough for @octocat and @admin!"
+    );
+    assert.equal(payload.reporter, "discord:@player123");
+    assert.equal(
+      payload.environment.pagePath,
+      "/trench-box/?bench=scenarios_v1_1&demo=1",
+      "Sensitive query params (token) and URL hash fragments must be stripped"
+    );
+    assert.equal(payload.environment.viewport, "1536x864 @1.25x");
+    assert.equal(payload.activeSide, "south");
+    assert.ok(payload.activeUnit);
+    assert.ok(payload.activeActivation);
+    assert.equal(payload.activeActivation.moveUsed, true);
+    assert.equal(payload.activeActivation.dashUsed, true);
+    assert.equal(payload.activeActivation.fightUsed, true);
+    assert.equal(payload.activeActivation.chargeSucceeded, true);
+    assert.ok(payload.pendingReactionSummary);
+    assert.equal(payload.pendingReactionSummary.kind, "combat_ledge_fall");
+    assert.equal(payload.pendingReactionSummary.step, "ledge_fall_roll");
+    assert.equal(payload.claimedDeeds.length, 1);
+    assert.equal(payload.claimedDeeds[0]!.deedName, "Bloodletting");
+    assert.ok(
+      payload.unitsSnapshot.some((u) => u.queuedReinforcement && !u.deployed),
+      "Queued reinforcement units must appear in unitsSnapshot"
+    );
+    assert.ok(
+      payload.unitsSnapshot.some((u) => u.toughSpent && u.scenarioCounter?.count === 1),
+      "Unit flags (toughSpent) and scenario counters must appear in unitsSnapshot"
+    );
+
+    // Tier 0 formatting + @mention neutralization + zero "AI" branding
+    const tier0 = formatBugReportGitHubIssue(payload);
+    assert.equal(tier0.truncatedTier, 0);
+    assert.ok(tier0.body.length <= GITHUB_ISSUE_BODY_MAX_CHARS);
+    assert.ok(tier0.title.startsWith("[In-App Bug] "));
+    assert.doesNotMatch(tier0.title, /(^|[^\w/@])@octocat/);
+    assert.doesNotMatch(tier0.body, /(^|[^\w/@])@octocat/);
+    assert.doesNotMatch(tier0.body, /(^|[^\w/@])@admin/);
+    assert.doesNotMatch(tier0.body, /(^|[^\w/@])@player123/);
+    assert.ok(tier0.body.includes("Sparring Bot"));
+    assert.doesNotMatch(tier0.body, /\bNorth:\s*AI\b/);
+    assert.ok(
+      tier0.body.includes(
+        "<summary>Machine-Readable BugReport JSON (schemaVersion: 1)</summary>"
+      )
+    );
+    // Email addresses preserved intact by mention neutralizer
+    assert.equal(
+      neutralizeGitHubMentions("contact test@example.com and @someone"),
+      "contact test@example.com and @\u200Bsomeone"
+    );
+    // Embedded Tier 0 JSON must still parse cleanly even when user typed ``` fences!
+    const parsedT0 = JSON.parse(
+      extractFencedJsonFromBody(tier0.body)
+    ) as BugReportPayload;
+    assert.equal(parsedT0.schemaVersion, 1);
+    assert.equal(parsedT0.actionLog.length, 2);
+
+    // 1B. Tier 1 compaction: giant actionLog + combatLog (> 62,000 chars) trims logs while preserving original payload
+    const stateT1 = structuredClone(state);
+    const bigActionLog: SerializedMatchAction[] = [];
+    for (let i = 0; i < 320; i++) {
+      bigActionLog.push({
+        type: "MOVE_UNIT",
+        side: i % 2 === 0 ? "south" : "north",
+        unitId: `u_${i}`,
+        detail: `Move step ${i} along trench wall segment ${"x".repeat(160)}`,
+      });
+    }
+    const bigCombatLog: CombatLogEntry[] = [];
+    for (let i = 0; i < 45; i++) {
+      bigCombatLog.push({
+        id: `cbt_big_${i}`,
+        turn: 2,
+        kind: "ranged",
+        attackerId: "u_a",
+        attackerLabel: `Shooter ${i}`,
+        weaponOrSpellLabel: "Bolt Action Rifle",
+        targetLabel: `Target ${i}`,
+        actionOutcome: "MINOR",
+        targets: [
+          {
+            unitId: "u_b",
+            code: "T1",
+            name: `Target ${i}`,
+            outcome: "minor",
+            outcomeLabel: "MINOR",
+            bloodPlaced: 1,
+          },
+        ],
+      });
+    }
+    stateT1.actionLog = bigActionLog;
+    stateT1.combatLog = bigCombatLog;
+    const payloadT1 = buildBugReportPayload(stateT1, {
+      notes: "Oversized action and combat logs test",
+    });
+    const tier1 = formatBugReportGitHubIssue(payloadT1);
+    assert.equal(tier1.truncatedTier, 1);
+    assert.ok(
+      tier1.body.length <= GITHUB_ISSUE_BODY_MAX_CHARS,
+      `Tier 1 body length ${tier1.body.length} exceeded ${GITHUB_ISSUE_BODY_MAX_CHARS}`
+    );
+    const parsedT1 = JSON.parse(
+      extractFencedJsonFromBody(tier1.body)
+    ) as BugReportPayload;
+    assert.equal(parsedT1.actionLog.length, 40);
+    assert.equal(parsedT1.combatLogTail.length, 20);
+    assert.match(parsedT1.compactionNotice ?? "", /Tier 1/);
+    // Original payload stays 100% untruncated for Copy JSON / Download .json!
+    assert.equal(payloadT1.actionLog.length, 320);
+    assert.equal(payloadT1.combatLogTail.length, 45);
+
+    // 1C. Tier 2 compaction: seeded match with massive terrain polygons (> 65KB) omits terrain polygons in embedded copy
+    const stateT2 = structuredClone(state);
+    stateT2.terrain = makeSyntheticTerrainList(95, 24);
+    const payloadT2 = buildBugReportPayload(stateT2, {
+      notes: "Seeded oversized terrain test",
+    });
+    const tier2 = formatBugReportGitHubIssue(payloadT2);
+    assert.equal(tier2.truncatedTier, 2);
+    assert.ok(
+      tier2.body.length <= GITHUB_ISSUE_BODY_MAX_CHARS,
+      `Tier 2 body length ${tier2.body.length} exceeded ${GITHUB_ISSUE_BODY_MAX_CHARS}`
+    );
+    const parsedT2 = JSON.parse(
+      extractFencedJsonFromBody(tier2.body)
+    ) as BugReportPayload;
+    assert.equal(parsedT2.terrain, undefined);
+    assert.equal(parsedT2.terrainOmittedCount, 95);
+    assert.equal(payloadT2.terrain?.length, 95, "Original payload terrain must stay untruncated");
+
+    // 1D. Tier 3 compaction: unseeded massive terrain (> 80KB) hard-truncates embedded JSON cleanly <= 62,000 chars
+    const stateT3 = structuredClone(state);
+    stateT3.matchConfig = null;
+    stateT3.terrain = makeSyntheticTerrainList(110, 28);
+    const payloadT3 = buildBugReportPayload(stateT3, {
+      notes: "Unseeded giant custom terrain test",
+    });
+    const tier3 = formatBugReportGitHubIssue(payloadT3);
+    assert.equal(tier3.truncatedTier, 3);
+    assert.ok(
+      tier3.body.length <= GITHUB_ISSUE_BODY_MAX_CHARS,
+      `Tier 3 body length ${tier3.body.length} exceeded ${GITHUB_ISSUE_BODY_MAX_CHARS}`
+    );
+    assert.match(tier3.body, /Tier 3 truncated/);
+    assert.equal(payloadT3.terrain?.length, 110, "Original unseeded payload must stay untruncated");
+
+    // 1E. submitBugReportToRelay client wrapper with mocked fetchImpl
+    let capturedUrl = "";
+    const okRes = await submitBugReportToRelay(payload, {
+      fetchImpl: (async (input: RequestInfo | URL) => {
+        capturedUrl = String(input);
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            issueNumber: 123,
+            issueUrl: "https://github.com/xchampox/trench-box/issues/123",
+          }),
+          { status: 201, headers: { "Content-Type": "application/json" } }
+        );
+      }) as typeof fetch,
+    });
+    assert.equal(capturedUrl, DEFAULT_BUG_RELAY_URL);
+    assert.deepEqual(okRes, {
+      ok: true,
+      issueNumber: 123,
+      issueUrl: "https://github.com/xchampox/trench-box/issues/123",
+    });
+
+    const rlRes = await submitBugReportToRelay(payload, {
+      endpointUrl: "https://custom-relay.example/report-bug",
+      fetchImpl: (async () =>
+        new Response(
+          JSON.stringify({
+            ok: false,
+            error: "Too many requests",
+            retryAfterSec: 42,
+          }),
+          { status: 429, headers: { "Content-Type": "application/json" } }
+        )) as typeof fetch,
+    });
+    assert.deepEqual(rlRes, {
+      ok: false,
+      error: "Too many requests",
+      retryAfterSec: 42,
+    });
+  });
+
+  it("2. Cloudflare Worker relay: /health zero-token-leak, CORS 403, honeypot, empty-note 400, 512KB 413, per-IP 429, 201 create & 422 label-fallback retry", async () => {
+    resetRateLimitStoreForTests();
+    const fakeSecret = "github_pat_FAKE_UNIT_TEST_SECRET_DO_NOT_LEAK_999";
+    const env: BugRelayEnv = {
+      GITHUB_PAT: fakeSecret,
+      GITHUB_REPO: "xchampox/trench-box",
+    };
+
+    // 2A. GET /health (zero token leak!)
+    const healthRes = await bugRelayWorker.fetch(
+      new Request("https://trench-box-bug-relay.xchampox.workers.dev/health", {
+        method: "GET",
+        headers: { Origin: "https://xchampox.github.io" },
+      }),
+      env
+    );
+    assert.equal(healthRes.status, 200);
+    const healthText = await healthRes.text();
+    assert.equal(healthText.includes(fakeSecret), false);
+    assert.equal(healthText.includes("FAKE_UNIT_TEST"), false);
+    const healthJson = JSON.parse(healthText) as Record<string, unknown>;
+    assert.deepEqual(healthJson, {
+      ok: true,
+      service: "trench-box-bug-relay",
+      hasToken: true,
+    });
+    assert.equal(
+      healthRes.headers.get("Access-Control-Allow-Origin"),
+      "https://xchampox.github.io"
+    );
+
+    // 2B. CORS preflight (allowed vs disallowed)
+    const preflightOk = await handleBugRelayRequest(
+      new Request("https://relay.test/report-bug", {
+        method: "OPTIONS",
+        headers: { Origin: "http://localhost:5173" },
+      }),
+      env
+    );
+    assert.equal(preflightOk.status, 204);
+    assert.equal(
+      preflightOk.headers.get("Access-Control-Allow-Origin"),
+      "http://localhost:5173"
+    );
+
+    const preflightBlocked = await handleBugRelayRequest(
+      new Request("https://relay.test/report-bug", {
+        method: "OPTIONS",
+        headers: { Origin: "https://evil.example.com" },
+      }),
+      env
+    );
+    assert.equal(preflightBlocked.status, 403);
+
+    // 2C. Disallowed Origin on POST -> 403
+    const postBlocked = await handleBugRelayRequest(
+      new Request("https://relay.test/report-bug", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: "https://evil.example.com",
+        },
+        body: JSON.stringify({ schemaVersion: 1, notes: "Valid note" }),
+      }),
+      env
+    );
+    assert.equal(postBlocked.status, 403);
+
+    // 2D. Honeypot rejection -> 400
+    const honeypotRes = await handleBugRelayRequest(
+      new Request("https://relay.test/report-bug", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: "https://xchampox.github.io",
+        },
+        body: JSON.stringify({
+          schemaVersion: 1,
+          notes: "Spam bot submission",
+          website: "https://spam.example",
+        }),
+      }),
+      env
+    );
+    assert.equal(honeypotRes.status, 400);
+
+    // 2E. Empty notes/title -> 400
+    const emptyRes = await handleBugRelayRequest(
+      new Request("https://relay.test/report-bug", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: "https://xchampox.github.io",
+        },
+        body: JSON.stringify({
+          schemaVersion: 1,
+          title: "[In-App Bug]  ",
+          notes: "  ",
+        }),
+      }),
+      env
+    );
+    assert.equal(emptyRes.status, 400);
+
+    // 2F. Raw body > 512,000 bytes -> 413
+    const hugeRes = await handleBugRelayRequest(
+      new Request("https://relay.test/report-bug", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: "https://xchampox.github.io",
+        },
+        body: JSON.stringify({
+          schemaVersion: 1,
+          notes: "x".repeat(520_000),
+        }),
+      }),
+      env
+    );
+    assert.equal(hugeRes.status, 413);
+
+    // 2G. Successful 201 GitHub Issue creation + server-side clamping & @mention neutralization
+    const ghCalls: Array<{
+      url: string;
+      headers: Record<string, string>;
+      body: Record<string, unknown>;
+    }> = [];
+    const mockGhOkFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const hdrs = new Headers(init?.headers);
+      const parsed = JSON.parse(String(init?.body ?? "{}")) as Record<
+        string,
+        unknown
+      >;
+      ghCalls.push({
+        url: String(input),
+        headers: Object.fromEntries(hdrs.entries()),
+        body: parsed,
+      });
+      return new Response(
+        JSON.stringify({
+          number: 42,
+          html_url: "https://github.com/xchampox/trench-box/issues/42",
+        }),
+        { status: 201, headers: { "Content-Type": "application/json" } }
+      );
+    }) as typeof fetch;
+
+    const rlStore = new Map<string, number[]>();
+    const okRes = await handleBugRelayRequest(
+      new Request("https://relay.test/report-bug", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: "https://xchampox.github.io",
+          "CF-Connecting-IP": "203.0.113.10",
+        },
+        body: JSON.stringify({
+          schemaVersion: 1,
+          title: `Charge failed vs @victim ${"A".repeat(250)}`,
+          notes: "Details mentioning @otheruser",
+          body: `Body mentioning @otheruser ${"B".repeat(70_000)}`,
+        }),
+      }),
+      env,
+      { fetchImpl: mockGhOkFetch, now: () => 1_000_000, rateLimitStore: rlStore }
+    );
+    assert.equal(okRes.status, 201);
+    const okJson = (await okRes.json()) as Record<string, unknown>;
+    assert.deepEqual(okJson, {
+      ok: true,
+      issueNumber: 42,
+      issueUrl: "https://github.com/xchampox/trench-box/issues/42",
+    });
+    assert.equal(ghCalls.length, 1);
+    assert.equal(
+      ghCalls[0]!.url,
+      "https://api.github.com/repos/xchampox/trench-box/issues"
+    );
+    assert.equal(ghCalls[0]!.headers["authorization"], `Bearer ${fakeSecret}`);
+    assert.equal(ghCalls[0]!.headers["x-github-api-version"], "2022-11-28");
+    assert.equal(ghCalls[0]!.headers["user-agent"], "trench-box-bug-relay");
+    assert.deepEqual(ghCalls[0]!.body.labels, ["bug"]);
+    const sentTitle = String(ghCalls[0]!.body.title);
+    const sentBody = String(ghCalls[0]!.body.body);
+    assert.ok(sentTitle.startsWith("[In-App Bug] "));
+    assert.ok(sentTitle.length <= 200);
+    assert.ok(sentBody.length <= 65_000);
+    assert.doesNotMatch(sentTitle, /(^|[^\w/@])@victim/);
+    assert.doesNotMatch(sentBody, /(^|[^\w/@])@otheruser/);
+
+    // 2H. Per-IP rate limit: 5 allowed in 10 min, 6th returns 429 with retryAfterSec
+    for (let i = 0; i < 4; i++) {
+      const r = await handleBugRelayRequest(
+        new Request("https://relay.test/report-bug", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Origin: "https://xchampox.github.io",
+            "CF-Connecting-IP": "203.0.113.10",
+          },
+          body: JSON.stringify({
+            schemaVersion: 1,
+            notes: `Submission #${i + 2}`,
+          }),
+        }),
+        env,
+        {
+          fetchImpl: mockGhOkFetch,
+          now: () => 1_000_000 + (i + 1) * 1000,
+          rateLimitStore: rlStore,
+        }
+      );
+      assert.equal(r.status, 201);
+    }
+
+    const sixthRes = await handleBugRelayRequest(
+      new Request("https://relay.test/report-bug", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: "https://xchampox.github.io",
+          "CF-Connecting-IP": "203.0.113.10",
+        },
+        body: JSON.stringify({
+          schemaVersion: 1,
+          notes: "Submission #6 should be rate limited",
+        }),
+      }),
+      env,
+      {
+        fetchImpl: mockGhOkFetch,
+        now: () => 1_010_000,
+        rateLimitStore: rlStore,
+      }
+    );
+    assert.equal(sixthRes.status, 429);
+    const sixthJson = (await sixthRes.json()) as Record<string, unknown>;
+    assert.equal(sixthJson.ok, false);
+    assert.ok(
+      typeof sixthJson.retryAfterSec === "number" &&
+        sixthJson.retryAfterSec >= 500
+    );
+    assert.ok(sixthRes.headers.get("Retry-After"));
+
+    // 2I. 422 label-fallback retry: retries once without `labels` and succeeds with 201
+    const retryPayloads: Array<Record<string, unknown>> = [];
+    const mockLabel422Fetch = (async (
+      _input: RequestInfo | URL,
+      init?: RequestInit
+    ) => {
+      const body = JSON.parse(String(init?.body ?? "{}")) as Record<
+        string,
+        unknown
+      >;
+      retryPayloads.push(body);
+      if (retryPayloads.length === 1) {
+        return new Response(
+          JSON.stringify({
+            message: "Validation Failed",
+            errors: [{ resource: "Issue", field: "labels", code: "invalid" }],
+          }),
+          { status: 422, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          number: 99,
+          html_url: "https://github.com/xchampox/trench-box/issues/99",
+        }),
+        { status: 201, headers: { "Content-Type": "application/json" } }
+      );
+    }) as typeof fetch;
+
+    const retryRes = await handleBugRelayRequest(
+      new Request("https://relay.test/report-bug", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: "https://xchampox.github.io",
+          "CF-Connecting-IP": "198.51.100.77",
+        },
+        body: JSON.stringify({
+          schemaVersion: 1,
+          notes: "Label fallback retry verification",
+        }),
+      }),
+      env,
+      {
+        fetchImpl: mockLabel422Fetch,
+        now: () => 2_000_000,
+        rateLimitStore: new Map(),
+      }
+    );
+    assert.equal(retryRes.status, 201);
+    assert.equal(retryPayloads.length, 2);
+    assert.deepEqual(retryPayloads[0]!.labels, ["bug"]);
+    assert.equal("labels" in retryPayloads[1]!, false);
+    assert.deepEqual(await retryRes.json(), {
+      ok: true,
+      issueNumber: 99,
+      issueUrl: "https://github.com/xchampox/trench-box/issues/99",
+    });
+  });
+
+  it("3. TopBar Report Bug popover DOM/controller flow, static zero-token scan, 0 unseeded Math.random() in mapgen & CI mapgen invariants", async () => {
+    // 3A. Real TopBar controller flow with lightweight mock DOM
+    const prevDoc = (globalThis as Record<string, unknown>).document;
+    const prevWin = (globalThis as Record<string, unknown>).window;
+    const bodyNode = createMockNode("body");
+    (globalThis as Record<string, unknown>).document = {
+      body: bodyNode,
+      createElement: (tag: string) => createMockNode(tag),
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      querySelector: () => null,
+      activeElement: null,
+    };
+    (globalThis as Record<string, unknown>).window = {
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      innerWidth: 1440,
+      innerHeight: 900,
+      devicePixelRatio: 1,
+      location: { pathname: "/", search: "" },
+      setTimeout,
+      clearTimeout,
+    };
+
+    try {
+      const store = new EngineStore(v1_0Ruleset);
+      const container = createMockNode("div");
+
+      let resolveDeferred!: (res: SubmitBugReportResult) => void;
+      let submitCalls = 0;
+      let nextMockFn: (
+        payload: BugReportPayload
+      ) => Promise<SubmitBugReportResult> = () =>
+        new Promise<SubmitBugReportResult>((resolve) => {
+          resolveDeferred = resolve;
+        });
+
+      const topBar = new TopBar(
+        container as unknown as HTMLElement,
+        store,
+        {
+          onFitBoard: () => {},
+          onRequestClearTable: () => {},
+          onOpenWarbandImport: () => {},
+          onOpenMatchSetup: () => {},
+          onSubmitBugReport: async (payload) => {
+            submitCalls += 1;
+            return nextMockFn(payload);
+          },
+        }
+      );
+
+      const reportBtn = container.querySelector("#tb-report-bug")!;
+      const popover = bodyNode.querySelector("#tb-bug-popover")!;
+      const titleInput = popover.querySelector("#tb-bug-title")!;
+      const notesInput = popover.querySelector("#tb-bug-notes")!;
+      const reporterInput = popover.querySelector("#tb-bug-reporter")!;
+      const submitBtn = popover.querySelector("#tb-bug-submit")!;
+      const statusEl = popover.querySelector("#tb-bug-status")!;
+
+      // Open popover
+      reportBtn.click();
+      assert.equal(topBar.isBugReportOpen(), true);
+
+      // Validation guard: empty title & notes blocks submission and focuses textarea
+      titleInput.value = "";
+      notesInput.value = "";
+      submitBtn.click();
+      await Promise.resolve();
+      assert.equal(submitCalls, 0);
+      assert.equal(notesInput.focused, true);
+      assert.equal(statusEl.dataset.tone, "warn");
+      assert.equal(statusEl.classList.contains("hidden"), false);
+      assert.equal(topBar.isBugReportOpen(), true);
+
+      // In-flight lock: double-click only dispatches 1 request while disabled & showing "Submitting…"
+      titleInput.value = "Ledge fall skipped Tough";
+      notesInput.value = "Model fell 3 inches and Tough did not trigger.";
+      reporterInput.value = "Zan#1234";
+
+      submitBtn.click();
+      submitBtn.click();
+      await Promise.resolve();
+      assert.equal(submitCalls, 1);
+      assert.equal(submitBtn.disabled, true);
+      assert.equal(submitBtn.textContent, "Submitting…");
+
+      // Mocked success -> emerald confirmation + Issue #77 link + cleared title/notes + popover stays open
+      resolveDeferred({
+        ok: true,
+        issueNumber: 77,
+        issueUrl: "https://github.com/xchampox/trench-box/issues/77",
+      });
+      await new Promise((r) => setTimeout(r, 0));
+
+      assert.equal(submitBtn.disabled, false);
+      assert.equal(submitBtn.textContent, "🚀 Submit Bug to GitHub");
+      assert.equal(statusEl.dataset.tone, "success");
+      assert.match(statusEl.innerHTML, /Submitted as Issue #77/);
+      assert.match(
+        statusEl.innerHTML,
+        /href="https:\/\/github\.com\/xchampox\/trench-box\/issues\/77"/
+      );
+      assert.match(statusEl.innerHTML, /Open on GitHub ↗/);
+      assert.equal(titleInput.value, "");
+      assert.equal(notesInput.value, "");
+      assert.equal(reporterInput.value, "Zan#1234");
+      assert.equal(topBar.isBugReportOpen(), true);
+
+      // Mocked network failure -> preserves typed title & notes + shows error + fallback cue
+      titleInput.value = "Offline report title";
+      notesInput.value = "Important steps that must NOT be lost on error.";
+      nextMockFn = async () => ({
+        ok: false,
+        error: "Could not reach bug relay (offline).",
+      });
+      submitBtn.click();
+      await new Promise((r) => setTimeout(r, 0));
+
+      assert.equal(submitCalls, 2);
+      assert.equal(statusEl.dataset.tone, "error");
+      assert.match(statusEl.textContent, /Could not reach bug relay/);
+      assert.match(statusEl.textContent, /Copy JSON/);
+      assert.match(statusEl.textContent, /Download \.json/);
+      assert.equal(titleInput.value, "Offline report title");
+      assert.equal(
+        notesInput.value,
+        "Important steps that must NOT be lost on error."
+      );
+      assert.equal(topBar.isBugReportOpen(), true);
+    } finally {
+      if (prevDoc === undefined) {
+        delete (globalThis as Record<string, unknown>).document;
+      } else {
+        (globalThis as Record<string, unknown>).document = prevDoc;
+      }
+      if (prevWin === undefined) {
+        delete (globalThis as Record<string, unknown>).window;
+      } else {
+        (globalThis as Record<string, unknown>).window = prevWin;
+      }
+    }
+
+    // 3B. Static scan: 0 github_pat_ / ghp_ tokens anywhere in src/ or workers/
+    const walkFiles = (dir: string, acc: string[] = []): string[] => {
+      if (!fs.existsSync(dir)) return acc;
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (entry.name === "node_modules" || entry.name === ".wrangler") continue;
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) walkFiles(full, acc);
+        else acc.push(full);
+      }
+      return acc;
+    };
+    const tokenRe = /\b(?:github_pat_|ghp_)[A-Za-z0-9_]+/;
+    for (const rootDir of [
+      path.join(REPO_ROOT, "src"),
+      path.join(REPO_ROOT, "workers"),
+    ]) {
+      for (const file of walkFiles(rootDir)) {
+        const text = fs.readFileSync(file, "utf8");
+        assert.equal(
+          tokenRe.test(text),
+          false,
+          `Found embedded GitHub token pattern in ${path.relative(REPO_ROOT, file)}`
+        );
+      }
+    }
+
+    // 3C. Static scan: 0 unseeded Math.random() in procedural mapgen / prefab modules
+    const mapgenFiles = [
+      "src/rulesets/v1_0/mapGen.ts",
+      "src/rulesets/v1_0/terrainPrefabs.ts",
+      "src/rulesets/v1_0/mapgen/dzPopulation.ts",
+      "src/rulesets/v1_0/mapgen/compoundStitcher.ts",
+      "src/rulesets/v1_0/mapgen/objectiveFloorplans.ts",
+      "src/rulesets/v1_0/mapgen/kitbashRuins.ts",
+      "src/rulesets/v1_0/mapgen/organicVariation.ts",
+      "src/rulesets/v1_0/mapgen/terrainFeatures.ts",
+      "src/rulesets/v1_0/mapgen/goldenRulesAudit.ts",
+      "src/rulesets/v1_0/prefabs/ruinPrefabs.ts",
+      "src/rulesets/v1_0/prefabs/fortificationPrefabs.ts",
+      "src/rulesets/v1_0/prefabs/scatterAndAreaPrefabs.ts",
+    ];
+    for (const rel of mapgenFiles) {
+      const content = fs.readFileSync(path.join(REPO_ROOT, rel), "utf8");
+      assert.equal(
+        /\bMath\.random\s*\(/.test(content),
+        false,
+        `Unseeded Math.random() found in ${rel}`
+      );
+    }
+
+    // 3D. Deterministic CI mapgen regression check on decimated_ruins rotational_180 seeds 702 & 7302
+    for (const seed of [702, 7302]) {
+      const gen = generateMap({
+        board: { width: 36, height: 36 },
+        archetype: "decimated_ruins",
+        symmetry: "rotational_180",
+        seed,
+        ruleset: v1_0Ruleset,
+      });
+      assert.equal(
+        gen.audit.passed,
+        true,
+        `decimated_ruins rotational_180 seed=${seed} failed audit: ${gen.audit.failures.join("; ")}`
+      );
+      assert.ok(
+        gen.audit.southProtectedDzSlots >= 8 &&
+          gen.audit.northProtectedDzSlots >= 8,
+        `seed=${seed} DZ staging protection below 8 (S=${gen.audit.southProtectedDzSlots}, N=${gen.audit.northProtectedDzSlots})`
+      );
+      assert.ok(
+        gen.terrain.some((p) => p.tags.includes("courtyard_plaza")),
+        `seed=${seed} decimated_ruins rotational_180 must spawn >= 1 OPEN courtyard plaza skirt`
+      );
+    }
+  });
+});

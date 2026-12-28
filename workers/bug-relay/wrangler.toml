@@ -1,0 +1,18 @@
+# Trench Box — Zero-Account Bug Report -> GitHub Issues Relay (Cloudflare Worker)
+#
+# Secret management (NEVER commit tokens or .dev.vars to Git):
+#   1. Create a GitHub Fine-Grained Personal Access Token scoped ONLY to
+#      `xchampox/trench-box` with permission: `Issues: Read and write`.
+#   2. Upload it as an encrypted Cloudflare Worker secret:
+#        npx.cmd wrangler secret put GITHUB_PAT --config workers/bug-relay/wrangler.toml
+#   3. Deploy the Worker:
+#        npx.cmd wrangler deploy --config workers/bug-relay/wrangler.toml
+#
+# Optional non-secret overrides (via [vars] or Cloudflare dashboard):
+#   GITHUB_REPO = "xchampox/trench-box"
+#   ALLOWED_ORIGINS = "https://custom.example.com"
+
+name = "trench-box-bug-relay"
+main = "src/index.ts"
+compatibility_date = "2026-01-01"
+workers_dev = true

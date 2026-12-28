@@ -1228,8 +1228,8 @@ function closeOpenSightCorridorsAndStagingGaps(
   }
 
   // Ensure >= 8 protected DZ staging slots on both South and North DZs (Golden Rule #3, p. 29)
-  // by placing 1-5 DZ-frontage organic cover barricades if diagonal sightlines left a DZ under-protected.
-  for (let guardPass = 0; guardPass < 5; guardPass++) {
+  // by placing 1-6 DZ-frontage organic cover barricades if diagonal sightlines left a DZ under-protected.
+  for (let guardPass = 0; guardPass < 6; guardPass++) {
     const curLos = getLosEntries().map((e) => e.piece);
     const southProtected = countDzStagingSlotsForSide(
       "south",
@@ -1259,13 +1259,14 @@ function closeOpenSightCorridorsAndStagingGaps(
       northProtected < 8 &&
       symmetry === "rotational_180";
 
-    // Audit probes cells at x = 2.0 + k * 2.6 (k = 0..10 -> West-biased on 36x36).
+    // Audit probes cells at x = 2.0 + k * 2.6 (k = 0..12 -> West-biased on 36x36).
     // Under rotational_180, placing South at `W - cx` puts its 180° North mirror directly in front of North's `cx` cells!
     const rawAuditCols: number[] = [];
-    for (let k = 1; k <= 10; k++) {
+    for (let k = 0; k <= 12; k++) {
       const gx = 2.0 + k * 2.6;
-      if (gx <= W - 3.6) {
-        rawAuditCols.push(needNorthUnder180 ? W - gx : gx);
+      if (gx <= W - 2.0 + 1e-4) {
+        const targetX = needNorthUnder180 ? W - gx : gx;
+        rawAuditCols.push(Math.max(3.85, Math.min(W - 3.85, targetX)));
       }
     }
     shuffleInPlace(rawAuditCols, rng);
@@ -1277,39 +1278,46 @@ function closeOpenSightCorridorsAndStagingGaps(
       W - 6.2,
       W - 4.1,
     ];
-    // Stagger DZ staging cover depth & organic L-walls/shrines strictly clear of floating y = dzDepth sandbag bumpers!
+    // Prefer NML frontage (`dzDepth + 1.75..3.55`, strictly clear of the `|y - dzDepth| <= 1.35"`
+    // floating bumper ban AND zero impact on DZ walkable/rear-edge/exit playability) so a single
+    // barricade screens all 3 DZ staging rows (`dzDepth-1.4`, `dzDepth/2`, `1.45`) simultaneously,
+    // falling back to staggered interior DZ pockets only when needed.
     const yOffsets = allowDzTerrain
       ? [
-          Math.max(2.35, dzDepth - 0.95),
+          dzDepth + 1.75,
+          dzDepth + 2.65,
+          dzDepth + 3.55,
           Math.max(2.35, dzDepth - 1.75),
           Math.max(2.35, dzDepth - 2.35),
-          dzDepth + 1.95,
-          dzDepth + 3.05,
+          Math.max(2.35, dzDepth - 0.95),
         ]
-      : [dzDepth + 1.95, dzDepth + 3.05, dzDepth + 4.15];
+      : [dzDepth + 1.75, dzDepth + 2.65, dzDepth + 3.55, dzDepth + 4.25];
     let addedBarricade = false;
     let stagingChecksThisPass = 0;
+    const maxChecksThisPass = 26;
     for (const bufTry of [0.05, 0.02] as const) {
-      if (addedBarricade || stagingChecksThisPass >= 14) break;
+      if (addedBarricade || stagingChecksThisPass >= maxChecksThisPass) break;
       for (const pid of [
-        "desecrated_shrine",
-        "high_curtain_wall",
         "cover_supply_strongpoint",
+        "desecrated_shrine",
         "cover_crescent_sandbags",
+        "high_curtain_wall",
         "sandbag_barricade",
       ] as const) {
-        if (addedBarricade || stagingChecksThisPass >= 16) break;
+        if (addedBarricade || stagingChecksThisPass >= maxChecksThisPass) break;
         const bldgBufForPid =
           pid === "desecrated_shrine" || pid === "high_curtain_wall"
-            ? 2.65
+            ? bufTry === 0.02
+              ? 1.65
+              : 2.65
             : bufTry;
         for (const cxRaw of xCandidates) {
-          if (addedBarricade || stagingChecksThisPass >= 14) break;
+          if (addedBarricade || stagingChecksThisPass >= maxChecksThisPass) break;
           const cx = roundCoord(
             Math.max(3.85, Math.min(W - 3.85, cxRaw + (rng() - 0.5) * 0.35))
           );
           for (const baseY of yOffsets) {
-            if (addedBarricade || stagingChecksThisPass >= 14) break;
+            if (addedBarricade || stagingChecksThisPass >= maxChecksThisPass) break;
             const cy = roundCoord(needNorthOnly ? H - baseY : baseY);
             const rotChoice = [-22, -14, 14, 22][Math.floor(rng() * 4)];
             if (
@@ -1360,6 +1368,26 @@ function closeOpenSightCorridorsAndStagingGaps(
                 ))
             ) {
               stagingChecksThisPass += 1;
+              if (allowDzTerrain && baseY < dzDepth) {
+                const dp = auditDeploymentZonePlayability(
+                  ctx.terrain,
+                  board,
+                  dzDepth
+                );
+                if (
+                  dp.south.walkableRatio < 0.6 ||
+                  dp.north.walkableRatio < 0.6 ||
+                  dp.south.rearEdgeClearRatio < 0.5 ||
+                  dp.north.rearEdgeClearRatio < 0.5 ||
+                  dp.south.independentExitLanes < 2 ||
+                  dp.north.independentExitLanes < 2
+                ) {
+                  ctx.terrain.length = savedLen;
+                  ctx.envelopes.length = savedEnv;
+                  ctx.seq = savedSeq;
+                  continue;
+                }
+              }
               const nextLos = getLosEntries().map((e) => e.piece);
               const nextSouth = countDzStagingSlotsForSide(
                 "south",
@@ -5902,7 +5930,8 @@ export function generateVerifiedBattlefield(
             quickQ.difficultEquiv < 2 ||
             quickQ.linearCoverEquiv < 2 ||
             quickQ.smokeEquiv < 1 ||
-            quickQ.trenchesEquiv < (board.width >= 44 ? 2 : 1))) ||
+            quickQ.trenchesEquiv < (board.width >= 44 ? 2 : 1) ||
+            !built.terrain.some((p) => p.tags.includes("courtyard_plaza")))) ||
         (archetype === "no_mans_land" &&
           (quickQ.trenchesEquiv < (scenarioLayout === "from_below" ? 1 : 2) ||
             quickQ.dangerousEquiv < 2 ||

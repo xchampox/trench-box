@@ -211,29 +211,24 @@ describe("M6E.3: Dash/Stunt Marker Labels & 1-Click GitHub Bug Report Flow", () 
     );
     const downloadBlock = topBarSrc.slice(
       topBarSrc.indexOf('this.bugDownloadBtn.addEventListener("click"'),
-      topBarSrc.indexOf('this.bugGithubBtn.addEventListener("click"')
+      topBarSrc.indexOf('this.bugSubmitBtn.addEventListener("click"')
     );
-    const githubBlock = topBarSrc.slice(
-      topBarSrc.indexOf('this.bugGithubBtn.addEventListener("click"'),
+    const submitBlock = topBarSrc.slice(
+      topBarSrc.indexOf('this.bugSubmitBtn.addEventListener("click"'),
       topBarSrc.indexOf('window.addEventListener("resize"')
     );
 
-    assert.ok(copyBlock.length > 0 && downloadBlock.length > 0 && githubBlock.length > 0);
+    assert.ok(copyBlock.length > 0 && downloadBlock.length > 0 && submitBlock.length > 0);
     assert.equal(copyBlock.includes("closeBugReportPopover"), false);
     assert.equal(downloadBlock.includes("closeBugReportPopover"), false);
-    assert.equal(githubBlock.includes("closeBugReportPopover"), false);
+    assert.equal(submitBlock.includes("closeBugReportPopover"), false);
     assert.ok(copyBlock.includes("serializeBugReportBundle"));
     assert.ok(downloadBlock.includes("serializeBugReportBundle"));
     assert.ok(copyBlock.includes("✓ Copied JSON!"));
     assert.ok(downloadBlock.includes("✓ Downloaded!"));
-    assert.ok(githubBlock.includes("buildGitHubBugIssuePayload"));
-    assert.ok(
-      githubBlock.includes('window.open(ghPayload.issueUrl, "_blank", "noopener,noreferrer")')
-    );
-    assert.ok(
-      githubBlock.includes("Opened GitHub Issue — press Ctrl+V to paste replay block")
-    );
-    assert.ok(githubBlock.includes("Opened pre-filled GitHub Issue"));
+    assert.ok(submitBlock.includes("handleSubmitBugReport"));
+    assert.ok(topBarSrc.includes("submitBugReportToRelay"));
+    assert.ok(topBarSrc.includes("Open on GitHub ↗"));
 
     const css = readCombinedStyles();
     const assistRowMatch = /\.assist-mod-row\s*\{([^}]*)\}/.exec(css);

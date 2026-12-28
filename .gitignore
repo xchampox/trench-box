@@ -16,4 +16,9 @@ tests/fixtures/campaign/
 
 # Local environment secrets
 .env*
+.dev.vars*
+
+# Cloudflare Wrangler local build/cache state
+.wrangler/
+workers/**/.wrangler/
 
