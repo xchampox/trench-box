@@ -1,4 +1,10 @@
 import type { LoSRaySample25D, LoSResult25D, UnitProfile } from "./types";
+import {
+  BOARD_MAT_THEME,
+  LOS_AND_RING_THEME,
+  SIDE_TOKEN_THEME,
+  TERRAIN_MATERIAL_THEME,
+} from "./canvas/canvasTheme";
 
 const SLICE_HEIGHT_CSS_PX = 164;
 
@@ -98,7 +104,7 @@ export class LoSSliceRenderer {
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
 
     // Background frame
-    ctx.fillStyle = "#0c1015";
+    ctx.fillStyle = BOARD_MAT_THEME.sliceBg;
     ctx.fillRect(0, 0, w, h);
 
     if (!this.lastResult || !this.lastObserver || !this.lastTarget) {
@@ -188,7 +194,10 @@ export class LoSSliceRenderer {
       ctx.setLineDash([]);
 
       const label = zTick > 0 ? `+${zTick}"` : `${zTick}"`;
-      ctx.fillStyle = zTick === 0 ? "#d4a843" : "#7f8691";
+      ctx.fillStyle =
+        zTick === 0
+          ? BOARD_MAT_THEME.axisZeroLabelFill
+          : BOARD_MAT_THEME.axisMutedLabelFill;
       ctx.fillText(label, x0 - colW - 4, py);
     }
 
@@ -214,7 +223,7 @@ export class LoSSliceRenderer {
 
         if (!iv.terrainId) {
           // Natural 0" open ground surface line
-          ctx.strokeStyle = "#6e6249";
+          ctx.strokeStyle = BOARD_MAT_THEME.frameStroke;
           ctx.lineWidth = 1.5;
           ctx.beginPath();
           ctx.moveTo(ix0, zToY(0));
@@ -225,12 +234,12 @@ export class LoSSliceRenderer {
           const baseZ = Math.max(0, iv.floorZ);
           const yBase = zToY(baseZ);
           const colH = Math.max(2, yBase - yTop);
-          ctx.fillStyle = "rgba(148, 163, 184, 0.28)";
+          ctx.fillStyle = TERRAIN_MATERIAL_THEME.smoke.sliceFill;
           ctx.fillRect(ix0, yTop, iw, colH);
 
           ctx.save();
           ctx.setLineDash([4, 3]);
-          ctx.strokeStyle = "#cbd5e1";
+          ctx.strokeStyle = TERRAIN_MATERIAL_THEME.smoke.sliceStroke;
           ctx.lineWidth = 1.4;
           ctx.strokeRect(ix0, yTop, iw, colH);
           ctx.restore();
@@ -238,10 +247,10 @@ export class LoSSliceRenderer {
           // Recessed trench cavity floor & side walls up to 0"
           const yTrench = zToY(iv.obstacleTop);
           const yZero = zToY(0);
-          ctx.fillStyle = "rgba(20, 15, 12, 0.65)";
+          ctx.fillStyle = TERRAIN_MATERIAL_THEME.sunkenTrench.sliceCavityFill;
           ctx.fillRect(ix0, yZero, iw, yTrench - yZero);
 
-          ctx.strokeStyle = "#a8825a";
+          ctx.strokeStyle = TERRAIN_MATERIAL_THEME.sunkenTrench.sliceWallStroke;
           ctx.lineWidth = 1.6;
           ctx.beginPath();
           ctx.moveTo(ix0, yZero);
@@ -257,11 +266,14 @@ export class LoSSliceRenderer {
 
           ctx.fillStyle =
             iv.obstacleTop > 0
-              ? "rgba(64, 74, 88, 0.72)"
-              : "rgba(92, 78, 56, 0.45)";
+              ? TERRAIN_MATERIAL_THEME.sliceSolidBlock.elevatedFill
+              : TERRAIN_MATERIAL_THEME.sliceSolidBlock.groundFill;
           ctx.fillRect(ix0, yBlockTop, iw, bh);
 
-          ctx.strokeStyle = iv.obstacleTop > 0 ? "#b8c7d9" : "#bfa378";
+          ctx.strokeStyle =
+            iv.obstacleTop > 0
+              ? TERRAIN_MATERIAL_THEME.sliceSolidBlock.elevatedStroke
+              : TERRAIN_MATERIAL_THEME.sliceSolidBlock.groundStroke;
           ctx.lineWidth = 1.5;
           ctx.strokeRect(ix0, yBlockTop, iw, bh);
         }
@@ -272,9 +284,9 @@ export class LoSSliceRenderer {
             const yTopSlab = zToY(slab.topZ);
             const yBotSlab = zToY(slab.bottomZ);
             const sh = Math.max(3, yBotSlab - yTopSlab);
-            ctx.fillStyle = "rgba(116, 86, 52, 0.84)";
+            ctx.fillStyle = TERRAIN_MATERIAL_THEME.bridge.sliceSlabFill;
             ctx.fillRect(ix0, yTopSlab, iw, sh);
-            ctx.strokeStyle = "#f0c75e";
+            ctx.strokeStyle = TERRAIN_MATERIAL_THEME.bridge.sliceSlabStroke;
             ctx.lineWidth = 1.4;
             ctx.strokeRect(ix0, yTopSlab, iw, sh);
           }
@@ -361,19 +373,19 @@ export class LoSSliceRenderer {
         const isSouth = ub.side === "south";
         const isNorth = ub.side === "north";
         const fillStyle = isSouth
-          ? "rgba(56, 189, 248, 0.34)"
+          ? SIDE_TOKEN_THEME.south.bodyCoreFill
           : isNorth
-          ? "rgba(248, 113, 113, 0.36)"
+          ? SIDE_TOKEN_THEME.north.bodyCoreFill
           : "rgba(203, 213, 225, 0.32)";
         const strokeStyle = isSouth
-          ? "#7dd3fc"
+          ? SIDE_TOKEN_THEME.south.bodyCoreStroke
           : isNorth
-          ? "#fca5a5"
+          ? SIDE_TOKEN_THEME.north.bodyCoreStroke
           : "#e2e8f0";
         const labelStyle = isSouth
-          ? "#bae6fd"
+          ? SIDE_TOKEN_THEME.south.bodyCoreLabelFg
           : isNorth
-          ? "#fecaca"
+          ? SIDE_TOKEN_THEME.north.bodyCoreLabelFg
           : "#f1f5f9";
 
         ctx.save();
@@ -385,9 +397,9 @@ export class LoSSliceRenderer {
         ctx.rect(drawX, yBodyTop, drawW, bodyH);
         ctx.clip();
         ctx.strokeStyle = isSouth
-          ? "rgba(125, 211, 252, 0.32)"
+          ? SIDE_TOKEN_THEME.south.bodyCoreHatch
           : isNorth
-          ? "rgba(252, 165, 165, 0.34)"
+          ? SIDE_TOKEN_THEME.north.bodyCoreHatch
           : "rgba(226, 232, 240, 0.30)";
         ctx.lineWidth = 1;
         for (let hy = yBodyTop - drawW; hy < yBodyBot + drawW; hy += 5) {
@@ -434,7 +446,7 @@ export class LoSSliceRenderer {
       ctx.lineTo(tgtEdgeX, tgtTopY);
       ctx.lineTo(tgtEdgeX, tgtBaseY);
       ctx.closePath();
-      ctx.fillStyle = "rgba(52, 211, 153, 0.09)";
+      ctx.fillStyle = LOS_AND_RING_THEME.los.clear.coneFill;
       ctx.fill();
       ctx.restore();
     } else if (res.status === "PARTIAL") {
@@ -449,7 +461,7 @@ export class LoSSliceRenderer {
       ctx.lineTo(tgtEdgeX, tgtTopY);
       ctx.lineTo(tgtEdgeX, visBottomY);
       ctx.closePath();
-      ctx.fillStyle = "rgba(251, 191, 36, 0.12)";
+      ctx.fillStyle = LOS_AND_RING_THEME.los.partial.coneFill;
       ctx.fill();
 
       // Shadow-horizon ray in amber
@@ -457,7 +469,7 @@ export class LoSSliceRenderer {
       ctx.moveTo(eyeScreenX, eyeScreenY);
       ctx.lineTo(tgtEdgeX, visBottomY);
       ctx.setLineDash([3, 3]);
-      ctx.strokeStyle = "rgba(251, 191, 36, 0.75)";
+      ctx.strokeStyle = LOS_AND_RING_THEME.los.partial.horizonRay;
       ctx.lineWidth = 1.2;
       ctx.stroke();
       ctx.restore();
@@ -522,10 +534,10 @@ export class LoSSliceRenderer {
     ctx.save();
     ctx.beginPath();
     ctx.arc(eyeScreenX, eyeScreenY, 3.6, 0, Math.PI * 2);
-    ctx.fillStyle = "#ffe07d";
+    ctx.fillStyle = LOS_AND_RING_THEME.los.eyeMarkerFill;
     ctx.fill();
     ctx.lineWidth = 1.4;
-    ctx.strokeStyle = "#0b0d10";
+    ctx.strokeStyle = BOARD_MAT_THEME.voidInk;
     ctx.stroke();
     ctx.restore();
 
@@ -572,39 +584,34 @@ export class LoSSliceRenderer {
     const height = Math.max(3, yBottom - yTop);
     ctx.save();
 
+    const sideTheme = isSouth ? SIDE_TOKEN_THEME.south : SIDE_TOKEN_THEME.north;
     if (partialSplitY !== null && partialSplitY > yTop && partialSplitY < yBottom) {
       // Visible upper segment
-      ctx.fillStyle = isSouth
-        ? "rgba(62, 172, 194, 0.88)"
-        : "rgba(214, 72, 86, 0.88)";
+      ctx.fillStyle = sideTheme.silhouetteVisibleFill;
       ctx.fillRect(x, yTop, width, partialSplitY - yTop);
 
       // Shadowed lower segment
-      ctx.fillStyle = isSouth
-        ? "rgba(24, 62, 72, 0.55)"
-        : "rgba(82, 22, 29, 0.55)";
+      ctx.fillStyle = sideTheme.silhouetteShadowFill;
       ctx.fillRect(x, partialSplitY, width, yBottom - partialSplitY);
 
-      ctx.strokeStyle = "#fbbf24";
+      ctx.strokeStyle = LOS_AND_RING_THEME.los.partial.stroke;
       ctx.lineWidth = 1.4;
       ctx.beginPath();
       ctx.moveTo(x - 1, partialSplitY);
       ctx.lineTo(x + width + 1, partialSplitY);
       ctx.stroke();
     } else {
-      ctx.fillStyle = isSouth
-        ? "rgba(50, 146, 166, 0.82)"
-        : "rgba(184, 52, 66, 0.82)";
+      ctx.fillStyle = sideTheme.silhouetteFill;
       ctx.fillRect(x, yTop, width, height);
     }
 
-    ctx.strokeStyle = isSouth ? "#7ce3f7" : "#f7949e";
+    ctx.strokeStyle = sideTheme.silhouetteStroke;
     ctx.lineWidth = 1.4;
     ctx.strokeRect(x, yTop, width, height);
 
     // Code badge above column
     ctx.font = "700 9.5px 'Segoe UI', system-ui, sans-serif";
-    ctx.fillStyle = isSouth ? "#9be8f7" : "#ffb8c0";
+    ctx.fillStyle = sideTheme.silhouetteLabelFg;
     ctx.textAlign = "center";
     ctx.textBaseline = "bottom";
     ctx.fillText(code, x + width * 0.5, Math.max(11, yTop - 3));
@@ -629,8 +636,8 @@ export class LoSSliceRenderer {
       ctx.moveTo(xStart, yStart);
       ctx.lineTo(xEnd, yEnd);
       ctx.strokeStyle = isPrimaryTopRay
-        ? "#34d399"
-        : "rgba(52, 211, 153, 0.72)";
+        ? LOS_AND_RING_THEME.los.clear.stroke
+        : LOS_AND_RING_THEME.los.clear.secondaryRay;
       ctx.lineWidth = isPrimaryTopRay ? 2 : 1.4;
       ctx.stroke();
       ctx.restore();
@@ -647,8 +654,8 @@ export class LoSSliceRenderer {
     ctx.moveTo(xStart, yStart);
     ctx.lineTo(clipX, clipY);
     ctx.strokeStyle = isPrimaryTopRay
-      ? "#f87171"
-      : "rgba(248, 113, 113, 0.72)";
+      ? LOS_AND_RING_THEME.los.blocked.stroke
+      : LOS_AND_RING_THEME.los.blocked.secondaryRay;
     ctx.lineWidth = isPrimaryTopRay ? 1.9 : 1.3;
     ctx.stroke();
 
@@ -657,7 +664,7 @@ export class LoSSliceRenderer {
     ctx.moveTo(clipX, clipY);
     ctx.lineTo(xEnd, yEnd);
     ctx.setLineDash([3, 3]);
-    ctx.strokeStyle = "rgba(248, 113, 113, 0.34)";
+    ctx.strokeStyle = LOS_AND_RING_THEME.los.blocked.sliceOccludedRay;
     ctx.lineWidth = 1.1;
     ctx.stroke();
     ctx.setLineDash([]);
@@ -669,7 +676,7 @@ export class LoSSliceRenderer {
     ctx.lineTo(clipX + r, clipY + r);
     ctx.moveTo(clipX + r, clipY - r);
     ctx.lineTo(clipX - r, clipY + r);
-    ctx.strokeStyle = "#fca5a5";
+    ctx.strokeStyle = LOS_AND_RING_THEME.los.blocked.clipMark;
     ctx.lineWidth = 1.6;
     ctx.stroke();
 
@@ -749,7 +756,7 @@ export class LoSSliceRenderer {
     } else {
       ctx.fillStyle = "#98948a";
       ctx.fillText(this.idleLines[0] ?? "", w * 0.5, h * 0.38);
-      ctx.fillStyle = "#d4a843";
+      ctx.fillStyle = BOARD_MAT_THEME.axisZeroLabelFill;
       ctx.fillText(this.idleLines[1] ?? "", w * 0.5, h * 0.54);
     }
   }

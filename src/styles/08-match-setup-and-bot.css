@@ -260,7 +260,7 @@
 }
 
 .thud-bench-chip.is-selected:not(.armed) {
-  border-color: #d4a843;
+  border-color: var(--accent-gold);
   background: rgba(212, 168, 67, 0.2);
   box-shadow: 0 0 0 1px rgba(212, 168, 67, 0.45);
 }
@@ -373,70 +373,6 @@
   border-top: 1px solid rgba(255, 255, 255, 0.08);
 }
 
-.thud-deeds-popover {
-  pointer-events: auto;
-  width: 100%;
-  max-width: 560px;
-  background: rgba(15, 19, 26, 0.97);
-  border: 1px solid var(--border-brass);
-  border-radius: 8px;
-  padding: 8px 10px;
-  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.8);
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.thud-pop-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding-bottom: 5px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-  font-size: 12px;
-}
-
-.thud-deeds-list {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  max-height: 320px;
-  overflow-y: auto;
-}
-
-.thud-deed-row {
-  background: rgba(0, 0, 0, 0.25);
-  border: 1px solid rgba(255, 255, 255, 0.07);
-  border-radius: 6px;
-  padding: 6px 8px;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-
-.thud-deed-row.is-claimed {
-  border-color: rgba(212, 168, 67, 0.45);
-}
-
-.thud-deed-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: 11.5px;
-}
-
-.thud-deed-desc {
-  font-size: 10.5px;
-  color: #b5bcc7;
-}
-
-.thud-deed-override {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  margin-top: 2px;
-}
-
 .thud-deed-claim {
   font-size: 10px;
   font-weight: 800;
@@ -454,11 +390,6 @@
   background: rgba(159, 18, 57, 0.35);
   border: 1px solid #f43f5e;
   color: #ffe4e6;
-}
-
-.thud-deed-open {
-  font-size: 10px;
-  color: #94a3b8;
 }
 
 /* M7E.2 — Floating Top-Left Collapsible Glorious Deeds Canvas Overlay */
@@ -602,15 +533,6 @@
   line-height: 1.25;
 }
 
-.gd-deed-badges {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  flex: 0 0 auto;
-}
-
 .gd-deed-vp {
   flex-shrink: 0;
   font-size: 9.5px;
@@ -700,99 +622,7 @@
   margin-top: 4px;
 }
 
-/* Match Setup Modal */
-.msm-dialog {
-  width: min(820px, 95vw);
-  max-height: 90vh;
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.msm-header-actions {
-  gap: 6px;
-}
-
-.msm-header-launch-btn {
-  white-space: nowrap;
-  font-weight: 700;
-  padding: 5px 11px;
-}
-
-.msm-footer-actions {
-  position: sticky;
-  bottom: -18px;
-  z-index: 4;
-  margin: 4px -20px -18px;
-  padding: 10px 20px 14px;
-  background: rgba(19, 24, 32, 0.97);
-  border-top: 1px solid rgba(212, 168, 67, 0.24);
-  backdrop-filter: blur(6px);
-}
-
-.msm-mode-tabs {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 6px;
-}
-
-.msm-tab-btn {
-  padding: 7px 10px;
-  border-radius: 6px;
-  border: 1px solid var(--border-subtle);
-  background: rgba(0, 0, 0, 0.26);
-  color: var(--text-muted);
-  font-size: 12px;
-  font-weight: 700;
-  cursor: pointer;
-}
-
-.msm-tab-btn.active {
-  border-color: var(--border-brass);
-  background: rgba(212, 168, 67, 0.18);
-  color: #fde68a;
-}
-
-.msm-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
-  gap: 8px;
-}
-
-.msm-seed-bar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.msm-seed-input {
-  width: 120px;
-}
-
-.msm-audit-banner {
-  border-radius: 7px;
-  padding: 7px 10px;
-  border: 1px solid rgba(52, 211, 153, 0.45);
-  background: rgba(16, 185, 129, 0.1);
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-}
-
-.msm-audit-banner.audit-warn {
-  border-color: rgba(245, 158, 11, 0.5);
-  background: rgba(245, 158, 11, 0.1);
-}
-
-.msm-audit-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: 11.5px;
-}
-
+/* Shared Force & Audit Pill Styles (PreGameSetupPanel & WarbandImportModal) */
 .msm-audit-pills {
   display: flex;
   flex-wrap: wrap;
@@ -806,12 +636,6 @@
   border-radius: 4px;
   background: rgba(0, 0, 0, 0.35);
   color: #e2e8f0;
-}
-
-.msm-forces-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(310px, 1fr));
-  gap: 10px;
 }
 
 .msm-force-card {
@@ -1020,23 +844,6 @@
 
 .tb-bug-issue-link:hover {
   color: #d1fae5;
-}
-
-.msm-ver-badge {
-  margin-left: 6px;
-  vertical-align: middle;
-}
-
-.msm-ctrl-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-  padding: 6px 8px;
-  border-radius: 6px;
-  background: rgba(255, 255, 255, 0.03);
-  border: 1px solid rgba(255, 255, 255, 0.08);
 }
 
 .msm-force-head {
@@ -1278,12 +1085,6 @@
   bottom: 94px;
 }
 
-.xcom-hover-card {
-  z-index: 48;
-  width: 316px;
-  pointer-events: none;
-}
-
 .xcom-odd-box.kill.tough-active {
   border-color: rgba(251, 191, 36, 0.68);
   background: rgba(44, 30, 12, 0.74);
@@ -1431,12 +1232,6 @@
 .sin-donor-nudge:disabled {
   opacity: 0.3;
   cursor: not-allowed;
-}
-
-.sin-donor-empty {
-  color: #fda4af;
-  font-style: italic;
-  font-size: 10px;
 }
 
 .sin-donor-gate-prompt {

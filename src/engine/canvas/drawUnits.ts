@@ -15,6 +15,11 @@ import type {
   UnitState,
 } from "../types";
 import {
+  BOARD_MAT_THEME,
+  LOS_AND_RING_THEME,
+  SIDE_TOKEN_THEME,
+} from "./canvasTheme";
+import {
   type ActiveUnitDragVisuals,
   type CanvasRenderContext,
   roundRectPath,
@@ -365,16 +370,13 @@ export function drawDynamicAuras(
         ctx.ellipse(0, 0, auraRxPx, auraRyPx, 0, 0, Math.PI * 2);
       }
 
-      ctx.fillStyle = isSouth
-        ? "rgba(72, 181, 201, 0.055)"
-        : "rgba(219, 86, 98, 0.055)";
+      const sideTheme = isSouth ? SIDE_TOKEN_THEME.south : SIDE_TOKEN_THEME.north;
+      ctx.fillStyle = sideTheme.auraFill;
       ctx.fill();
 
       ctx.setLineDash([6, 5]);
       ctx.lineWidth = 1.5;
-      ctx.strokeStyle = isSouth
-        ? "rgba(104, 206, 224, 0.65)"
-        : "rgba(235, 112, 122, 0.65)";
+      ctx.strokeStyle = sideTheme.auraStroke;
       ctx.stroke();
       ctx.setLineDash([]);
       ctx.restore();
@@ -409,14 +411,12 @@ export function drawDynamicAuras(
       });
 
       ctx.fillStyle = "rgba(13, 16, 20, 0.88)";
-      ctx.strokeStyle = isSouth
-        ? "rgba(104, 206, 224, 0.72)"
-        : "rgba(235, 112, 122, 0.72)";
+      ctx.strokeStyle = sideTheme.auraBadgeBorder;
       ctx.lineWidth = 1;
       roundRectPath(ctx, placed.x - tw / 2, placed.y - th / 2, tw, th, 8);
       ctx.fill();
       ctx.stroke();
-      ctx.fillStyle = isSouth ? "#8be1f0" : "#f59ca4";
+      ctx.fillStyle = sideTheme.auraBadgeFg;
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       ctx.fillText(tagText, placed.x, placed.y);
@@ -699,18 +699,6 @@ export function drawUnderDeckUnitCues(rc: CanvasRenderContext,
   }
 }
 
-export function drawUnitToken(
-  rc: CanvasRenderContext,
-  ctx: CanvasRenderingContext2D,
-  profile: UnitProfile,
-  uState: UnitState,
-  isSelected: boolean,
-  isHovered: boolean
-): void {
-  drawUnitTokenBodyAndStatuses(rc, ctx, profile, uState, isSelected, isHovered);
-  drawUnitTokenMarkers(rc, ctx, profile, uState, isSelected, isHovered);
-}
-
 export function drawUnitTokenBodyAndStatuses(
   rc: CanvasRenderContext,
   ctx: CanvasRenderingContext2D,
@@ -807,7 +795,7 @@ export function drawUnitTokenBodyAndStatuses(
       ctx.ellipse(0, 0, rxPx + actPad, ryPx + actPad, 0, 0, Math.PI * 2);
     }
     ctx.setLineDash([6, 3]);
-    ctx.strokeStyle = "#34d399";
+    ctx.strokeStyle = SIDE_TOKEN_THEME.activeTurnHalo;
     ctx.lineWidth = 2.1;
     ctx.stroke();
     ctx.setLineDash([]);
@@ -823,7 +811,9 @@ export function drawUnitTokenBodyAndStatuses(
     } else {
       ctx.ellipse(0, 0, rxPx + 4.5, ryPx + 4.5, 0, 0, Math.PI * 2);
     }
-    ctx.strokeStyle = isSelected ? "#ffe07d" : "rgba(255, 224, 125, 0.55)";
+    ctx.strokeStyle = isSelected
+      ? SIDE_TOKEN_THEME.selectionHalo
+      : SIDE_TOKEN_THEME.hoverHalo;
     ctx.lineWidth = isSelected ? 2.6 : 1.8;
     ctx.stroke();
     ctx.restore();
@@ -857,13 +847,9 @@ export function drawUnitTokenBodyAndStatuses(
     0,
     Math.max(rxPx, ryPx)
   );
-  if (isSouth) {
-    baseGrad.addColorStop(0, "#2b6f7e");
-    baseGrad.addColorStop(1, "#163b44");
-  } else {
-    baseGrad.addColorStop(0, "#992834");
-    baseGrad.addColorStop(1, "#52131a");
-  }
+  const sideTheme = isSouth ? SIDE_TOKEN_THEME.south : SIDE_TOKEN_THEME.north;
+  baseGrad.addColorStop(0, sideTheme.baseGradInner);
+  baseGrad.addColorStop(1, sideTheme.baseGradOuter);
   ctx.fillStyle = baseGrad;
   ctx.fill();
   ctx.restore();
@@ -889,7 +875,7 @@ export function drawUnitTokenBodyAndStatuses(
     ctx.ellipse(0, 0, rxPx, ryPx, 0, 0, Math.PI * 2);
   }
   ctx.lineWidth = Math.max(1.8, Math.min(3, rxPx * 0.14));
-  ctx.strokeStyle = isSouth ? "#dfb44b" : "#cf8a4c";
+  ctx.strokeStyle = sideTheme.rimStroke;
   ctx.stroke();
 
   // Cracked-iron fracture accent around base rim when `tough_spent` is active
@@ -939,7 +925,7 @@ export function drawUnitTokenBodyAndStatuses(
     } else {
       ctx.ellipse(0, 0, inRx, inRy, 0, 0, Math.PI * 2);
     }
-    ctx.strokeStyle = "#fbbf24";
+    ctx.strokeStyle = SIDE_TOKEN_THEME.downRingStroke;
     ctx.lineWidth = 1.8;
     ctx.stroke();
     ctx.restore();
@@ -955,7 +941,7 @@ export function drawUnitTokenBodyAndStatuses(
   ctx.lineTo(notchHalfW, notchBaseY);
   ctx.lineTo(-notchHalfW, notchBaseY);
   ctx.closePath();
-  ctx.fillStyle = isSouth ? "#ffe082" : "#f5b97a";
+  ctx.fillStyle = sideTheme.facingNotchFill;
   ctx.fill();
   ctx.lineWidth = 1;
   ctx.strokeStyle = "#111317";
@@ -994,7 +980,7 @@ export function drawUnitTokenBodyAndStatuses(
   ctx.font = `700 ${fontSize}px 'Segoe UI', system-ui, sans-serif`;
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
-  ctx.fillStyle = "#f7f3e8";
+  ctx.fillStyle = SIDE_TOKEN_THEME.codeLabelFill;
   ctx.shadowColor = "rgba(0, 0, 0, 0.85)";
   ctx.shadowBlur = 3;
   ctx.fillText(
@@ -1014,12 +1000,12 @@ export function drawUnitTokenBodyAndStatuses(
     ctx.lineTo(xSpan, xSpan);
     ctx.moveTo(xSpan, -xSpan);
     ctx.lineTo(-xSpan, xSpan);
-    ctx.strokeStyle = "#0b0d10";
+    ctx.strokeStyle = BOARD_MAT_THEME.voidInk;
     ctx.lineWidth = 4.2;
     ctx.lineCap = "round";
     ctx.stroke();
 
-    ctx.strokeStyle = "#ef4444";
+    ctx.strokeStyle = SIDE_TOKEN_THEME.ooaCrossStroke;
     ctx.lineWidth = 2.2;
     ctx.stroke();
 
@@ -1499,13 +1485,13 @@ export function drawMovementAndThreatContours(rc: CanvasRenderContext,
             anchorPos,
             anchorRot,
             spec.outerDashRadiusInches,
-            "rgba(212, 168, 67, 0.025)",
-            "rgba(240, 199, 94, 0.58)",
+            LOS_AND_RING_THEME.rings.dash.fill,
+            LOS_AND_RING_THEME.rings.dash.stroke,
             1.45,
             [7, 5],
             spec.outerDashLabel,
             "bottom",
-            "#fde68a"
+            LOS_AND_RING_THEME.rings.dash.fg
           );
         }
         if (
@@ -1514,24 +1500,10 @@ export function drawMovementAndThreatContours(rc: CanvasRenderContext,
           spec.innerMoveRadiusInches > 0
         ) {
           const tone = spec.innerMoveTone ?? "move";
-          const stroke =
-            tone === "charge"
-              ? "rgba(251, 146, 60, 0.85)"
-              : tone === "retreat"
-              ? "rgba(248, 113, 113, 0.82)"
-              : "rgba(94, 234, 212, 0.82)";
-          const fill =
-            tone === "charge"
-              ? "rgba(251, 146, 60, 0.04)"
-              : tone === "retreat"
-              ? "rgba(248, 113, 113, 0.04)"
-              : "rgba(45, 212, 191, 0.038)";
-          const fg =
-            tone === "charge"
-              ? "#fed7aa"
-              : tone === "retreat"
-              ? "#fecaca"
-              : "#ccfbf1";
+          const ringTheme = LOS_AND_RING_THEME.rings[tone];
+          const stroke = ringTheme.staticStroke;
+          const fill = ringTheme.staticFill;
+          const fg = ringTheme.fg;
 
           drawBaseRing(
             profile,
@@ -1685,15 +1657,15 @@ export function drawCoverHugFeedback(rc: CanvasRenderContext,
           (activeCoverTerrainId === c.terrainId ||
             Boolean(c.mergedTerrainIds?.includes(activeCoverTerrainId))));
       const primaryStroke = !hasObserver
-        ? "#34d399"
+        ? LOS_AND_RING_THEME.coverHug.neutralStroke
         : isGrantingAgainstRay
-        ? "#fbbf24"
-        : "rgba(148, 163, 184, 0.55)";
+        ? LOS_AND_RING_THEME.coverHug.activeStroke
+        : LOS_AND_RING_THEME.coverHug.flankedStroke;
       const glowStroke = !hasObserver
-        ? "rgba(52, 211, 153, 0.28)"
+        ? LOS_AND_RING_THEME.coverHug.neutralGlow
         : isGrantingAgainstRay
-        ? "rgba(251, 191, 36, 0.32)"
-        : "rgba(148, 163, 184, 0.16)";
+        ? LOS_AND_RING_THEME.coverHug.activeGlow
+        : LOS_AND_RING_THEME.coverHug.flankedGlow;
 
       const terrSc = rc.worldToScreen(
         c.terrainEdgePoint.x,

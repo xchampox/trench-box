@@ -826,16 +826,8 @@ export class XcomHoverCard {
     this.container.appendChild(this.cardEl);
   }
 
-  setDeckCallbacks(callbacks: XcomDeckCallbacks | null): void {
-    this.deckCallbacks = callbacks;
-  }
-
   getActiveDeckUnitId(): string | null {
     return this.activeDeckUnitId;
-  }
-
-  getDeckUnitIds(): string[] {
-    return [...this.deckUnitIds];
   }
 
   getRootEl(): HTMLDivElement {
@@ -843,10 +835,6 @@ export class XcomHoverCard {
   }
 
   isDocked(): boolean {
-    return false;
-  }
-
-  isPinned(): boolean {
     return false;
   }
 

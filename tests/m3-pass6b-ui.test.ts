@@ -17,11 +17,9 @@ import {
   buildBotActionOverlaySpec,
   buildBugReportBundle,
   buildBugReportFilename,
-  buildFuzzInitialMatch,
   buildGitHubIssueUrl,
   chooseNextMatchAction,
   CLAIM_NO_MANS_LAND_SCENARIO,
-  computeDefaultMaxMatchPackets,
   describeReactionChoices,
   GITHUB_ISSUES_NEW_URL,
   MemoizedAiPreviewCache,
@@ -29,6 +27,10 @@ import {
   serializeBugReportBundle,
   v1_0Ruleset,
 } from "../src/rulesets/v1_0";
+import {
+  buildFuzzInitialMatch,
+  computeDefaultMaxMatchPackets,
+} from "../src/rulesets/v1_0/matchFuzzer";
 import {
   computeDarkStepperBoundsState,
   stepDarkStepperValue,

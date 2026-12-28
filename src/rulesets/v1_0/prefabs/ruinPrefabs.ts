@@ -2489,9 +2489,3 @@ export const HIGH_GROUND_RUIN_BUILDING_PREFABS: TerrainPrefabDef[] = [
     ],
   },
 ];
-
-export const RUIN_PREFABS: TerrainPrefabDef[] = [
-  ...CORE_RUIN_PREFABS,
-  ...EXTENDED_RUIN_PREFABS,
-  ...HIGH_GROUND_RUIN_BUILDING_PREFABS,
-];

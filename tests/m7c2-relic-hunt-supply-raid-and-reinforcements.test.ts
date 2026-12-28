@@ -53,7 +53,6 @@ import {
   readRelicHuntData,
   readSupplyRaidData,
   RELIC_HUNT_SCENARIO,
-  runHeadlessFuzzMatch,
   SCENARIO_CONTACT_TOLERANCE_INCHES,
   SUPPLY_RAID_SCENARIO,
   syncFromBelowVisuals,
@@ -62,6 +61,7 @@ import {
   v1_0Ruleset,
   validateSupplyCachePlacement,
 } from "../src/rulesets/v1_0";
+import { runHeadlessFuzzMatch } from "../src/rulesets/v1_0/matchFuzzer";
 
 /* ============================================================================
  * Shared Helpers

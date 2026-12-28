@@ -513,7 +513,7 @@ describe("Milestone 4H — Pre-Game UX & Visual Polish", () => {
     assert.match(css, /color-scheme:\s*dark/);
     assert.match(
       css,
-      /#app,\s*#app \*[\s\S]*?\.msm-dialog[\s\S]*?\.wbi-modal-dialog[\s\S]*?\.wbi-models-list[\s\S]*?\.msm-roster-chips[\s\S]*?\.wbi-roster-chips[\s\S]*?scrollbar-width:\s*thin;/
+      /#app,\s*#app \*[\s\S]*?\.pgs-scroll-body[\s\S]*?\.wbi-modal-dialog[\s\S]*?\.wbi-models-list[\s\S]*?\.msm-roster-chips[\s\S]*?\.pgs-roster-chips[\s\S]*?\.wbi-roster-chips[\s\S]*?scrollbar-width:\s*thin;/
     );
     assert.match(css, /#app::-webkit-scrollbar[\s\S]*?width:\s*6px;/);
     assert.match(css, /#app \*::-webkit-scrollbar-thumb[\s\S]*?background:/);

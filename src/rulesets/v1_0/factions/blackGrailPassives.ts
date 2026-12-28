@@ -16,10 +16,7 @@ import {
   resolveEffectiveUnitKeywords,
   resolveUnitEffectiveFactionId,
 } from "../loadoutRules";
-import {
-  unitHasTrampleAction,
-  type SubfactionGrantedUnitAbility,
-} from "../passiveModifiers";
+import type { SubfactionGrantedUnitAbility } from "../passiveModifiers";
 
 /* ============================================================================
  * Cult of the Black Grail, Dirge of the Lost Hegemon & The Great Hunger
@@ -446,13 +443,6 @@ export function unitHasGluttonousHorde(profile: UnitProfile, catalog?: RulesetCa
 
 export function unitHasCorpulent(profile: UnitProfile, catalog?: RulesetCatalog): boolean {
   return hasToken(profile, catalog, ["ab_corpulent"], ["corpulent"]);
-}
-
-export function unitHasBlackGrailTrample(
-  profile: UnitProfile,
-  catalog?: RulesetCatalog
-): boolean {
-  return unitHasTrampleAction(profile, catalog);
 }
 
 export function unitHasAbsorb(profile: UnitProfile, catalog?: RulesetCatalog): boolean {
@@ -1396,19 +1386,6 @@ export function getOpponentSpendableSuccessRollMax(
   return pools.bloodMax + pools.infectionMax;
 }
 
-export function splitOpponentSuccessRollSpend(
-  profile: UnitProfile,
-  uState: UnitState,
-  catalog: RulesetCatalog | undefined,
-  spent: number
-): MarkerSpendSplit {
-  const pools = getOpponentSpendableSuccessRollPools({ profile, uState, catalog });
-  return resolveOpponentSuccessRollMarkerSpend({
-    pools,
-    requestedBlood: spent,
-  });
-}
-
 export function getTargetInjuryMarkerPool(
   profile: UnitProfile,
   uState: UnitState,
@@ -1544,38 +1521,6 @@ export function formatBloodbathMixLabel(
     return `Bloodbath (${previewBbInf}☣ → ${bbDiceLabel})`;
   }
   return `Bloodbath (${bloodbathCost}/${pool.totalForBloodbath}→${bbDiceLabel})`;
-}
-
-export function splitTargetInjuryMarkerSpend(
-  profile: UnitProfile,
-  uState: UnitState,
-  catalog: RulesetCatalog | undefined,
-  totalSpent: number,
-  usedBloodbath: boolean,
-  bloodbathCost: number
-): MarkerSpendSplit {
-  const requested = Math.max(0, Math.round(totalSpent));
-  const pool = getTargetInjuryMarkerPool(
-    profile,
-    uState,
-    catalog,
-    bloodbathCost,
-    usedBloodbath
-  );
-  if (requested <= 0) {
-    return { bloodSpent: 0, infectionSpent: 0 };
-  }
-  const bbTotal = usedBloodbath ? pool.bloodForBloodbath + pool.infectionForBloodbath : 0;
-  const extraRequested = Math.max(0, requested - bbTotal);
-  const resolved = resolveTargetInjuryMarkerSpend({
-    pool,
-    usedBloodbath,
-    requestedBlood: extraRequested,
-  });
-  return {
-    bloodSpent: resolved.totalBloodSpent,
-    infectionSpent: resolved.totalInfectionSpent,
-  };
 }
 
 /* ============================================================================

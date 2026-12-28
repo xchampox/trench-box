@@ -1,3 +1,10 @@
+import {
+  BOARD_MAT_THEME,
+  LOS_AND_RING_THEME,
+  SIDE_TOKEN_THEME,
+  TERRAIN_MATERIAL_THEME,
+  XRAY_ELEVATION_THEME,
+} from "../engine/canvas/canvasTheme";
 import type { EngineStore } from "../engine/state";
 import { APP_VERSION_BADGE_TEXT } from "../rulesets/v1_0";
 import { makeDraggable, type DraggableController } from "./draggable";
@@ -634,10 +641,10 @@ export class QuickStartGuideModal {
       <div class="qsg-legend-item">
         <div class="tb-qsg-swatch" aria-hidden="true">
           <svg viewBox="0 0 54 30" width="54" height="30">
-            <rect x="1" y="1" width="52" height="28" rx="4" fill="#161b20" stroke="#6e6249" stroke-width="1.4" />
-            <line x1="18" y1="2" x2="18" y2="28" stroke="rgba(220,214,198,0.14)" stroke-width="1" />
-            <line x1="36" y1="2" x2="36" y2="28" stroke="rgba(212,168,67,0.32)" stroke-width="1" />
-            <line x1="2" y1="15" x2="52" y2="15" stroke="rgba(212,168,67,0.32)" stroke-width="1" />
+            <rect x="1" y="1" width="52" height="28" rx="4" fill="${BOARD_MAT_THEME.legendGroundFill}" stroke="${BOARD_MAT_THEME.frameStroke}" stroke-width="1.4" />
+            <line x1="18" y1="2" x2="18" y2="28" stroke="rgba(${BOARD_MAT_THEME.minorGridRgb},0.14)" stroke-width="1" />
+            <line x1="36" y1="2" x2="36" y2="28" stroke="rgba(${BOARD_MAT_THEME.majorGridRgb},0.32)" stroke-width="1" />
+            <line x1="2" y1="15" x2="52" y2="15" stroke="rgba(${BOARD_MAT_THEME.majorGridRgb},0.32)" stroke-width="1" />
           </svg>
         </div>
         <div class="qsg-legend-copy">
@@ -650,9 +657,9 @@ export class QuickStartGuideModal {
       <div class="qsg-legend-item">
         <div class="tb-qsg-swatch" aria-hidden="true">
           <svg viewBox="0 0 54 30" width="54" height="30">
-            <rect x="2" y="2" width="50" height="26" rx="4" fill="rgba(33, 25, 20, 0.92)" stroke="#9c7853" stroke-width="1.9" />
-            <rect x="12" y="8" width="30" height="14" rx="3.5" fill="rgba(11, 14, 19, 0.9)" stroke="#f59e0b" stroke-width="1" />
-            <text x="27" y="17.5" text-anchor="middle" fill="#fde68a" font-size="8.5" font-weight="800">Z -2"</text>
+            <rect x="2" y="2" width="50" height="26" rx="4" fill="${TERRAIN_MATERIAL_THEME.sunkenTrench.legendFill}" stroke="${TERRAIN_MATERIAL_THEME.sunkenTrench.stroke}" stroke-width="1.9" />
+            <rect x="12" y="8" width="30" height="14" rx="3.5" fill="rgba(11, 14, 19, 0.9)" stroke="${XRAY_ELEVATION_THEME.sunken.strokeTint}" stroke-width="1" />
+            <text x="27" y="17.5" text-anchor="middle" fill="${XRAY_ELEVATION_THEME.sunken.badgeFg}" font-size="8.5" font-weight="800">Z -2"</text>
           </svg>
         </div>
         <div class="qsg-legend-copy">
@@ -665,9 +672,9 @@ export class QuickStartGuideModal {
       <div class="qsg-legend-item">
         <div class="tb-qsg-swatch" aria-hidden="true">
           <svg viewBox="0 0 54 30" width="54" height="30">
-            <ellipse cx="27" cy="15" rx="22" ry="11" fill="rgba(66, 56, 44, 0.72)" stroke="#a89068" stroke-width="1.6" stroke-dasharray="4 2.5" />
-            <ellipse cx="27" cy="15" rx="14" ry="6.5" fill="rgba(26, 22, 18, 0.78)" stroke="rgba(52, 211, 153, 0.7)" stroke-width="1.1" />
-            <text x="27" y="17.5" text-anchor="middle" fill="#a7f3d0" font-size="7.2" font-weight="800">-1D IN</text>
+            <ellipse cx="27" cy="15" rx="22" ry="11" fill="${TERRAIN_MATERIAL_THEME.crater.legendOuterFill}" stroke="${TERRAIN_MATERIAL_THEME.crater.legendOuterStroke}" stroke-width="1.6" stroke-dasharray="4 2.5" />
+            <ellipse cx="27" cy="15" rx="14" ry="6.5" fill="${TERRAIN_MATERIAL_THEME.crater.legendInnerFill}" stroke="rgba(52, 211, 153, 0.7)" stroke-width="1.1" />
+            <text x="27" y="17.5" text-anchor="middle" fill="${XRAY_ELEVATION_THEME.openClimb.fg}" font-size="7.2" font-weight="800">-1D IN</text>
           </svg>
         </div>
         <div class="qsg-legend-copy">
@@ -680,9 +687,9 @@ export class QuickStartGuideModal {
       <div class="qsg-legend-item">
         <div class="tb-qsg-swatch" aria-hidden="true">
           <svg viewBox="0 0 54 30" width="54" height="30">
-            <rect x="2" y="2" width="50" height="26" rx="4" fill="rgba(68, 82, 96, 0.78)" stroke="#93c5fd" stroke-width="1.9" />
-            <rect x="11" y="8" width="32" height="14" rx="3.5" fill="rgba(11, 14, 19, 0.9)" stroke="#2dd4bf" stroke-width="1" />
-            <text x="27" y="17.5" text-anchor="middle" fill="#99f6e4" font-size="8.5" font-weight="800">Z +3"</text>
+            <rect x="2" y="2" width="50" height="26" rx="4" fill="${TERRAIN_MATERIAL_THEME.upperFloorMid.legendFill}" stroke="${TERRAIN_MATERIAL_THEME.upperFloorMid.stroke}" stroke-width="1.9" />
+            <rect x="11" y="8" width="32" height="14" rx="3.5" fill="rgba(11, 14, 19, 0.9)" stroke="${XRAY_ELEVATION_THEME.midElevated.strokeTint}" stroke-width="1" />
+            <text x="27" y="17.5" text-anchor="middle" fill="${XRAY_ELEVATION_THEME.midElevated.microBadgeFg}" font-size="8.5" font-weight="800">Z +3"</text>
           </svg>
         </div>
         <div class="qsg-legend-copy">
@@ -697,8 +704,8 @@ export class QuickStartGuideModal {
           <svg viewBox="0 0 54 30" width="54" height="30">
             <circle cx="20" cy="15" r="9.5" fill="#1e3640" stroke="#60d0e4" stroke-width="1.5" />
             <path d="M 27.5 7.2 A 12.2 12.2 0 0 1 27.5 22.8" fill="none" stroke="rgba(52, 211, 153, 0.34)" stroke-width="4.2" stroke-linecap="round" />
-            <path d="M 27.5 7.6 A 12.2 12.2 0 0 1 27.5 22.4" fill="none" stroke="#34d399" stroke-width="2.2" stroke-linecap="round" />
-            <line x1="38" y1="6" x2="38" y2="24" stroke="#34d399" stroke-width="2.4" stroke-linecap="round" />
+            <path d="M 27.5 7.6 A 12.2 12.2 0 0 1 27.5 22.4" fill="none" stroke="${LOS_AND_RING_THEME.coverHug.neutralStroke}" stroke-width="2.2" stroke-linecap="round" />
+            <line x1="38" y1="6" x2="38" y2="24" stroke="${LOS_AND_RING_THEME.coverHug.neutralStroke}" stroke-width="2.4" stroke-linecap="round" />
           </svg>
         </div>
         <div class="qsg-legend-copy">
@@ -711,8 +718,8 @@ export class QuickStartGuideModal {
       <div class="qsg-legend-item">
         <div class="tb-qsg-swatch" aria-hidden="true">
           <svg viewBox="0 0 54 30" width="54" height="30">
-            <rect x="3" y="5" width="48" height="20" rx="2" fill="rgba(44, 50, 60, 0.94)" stroke="#f1f5f9" stroke-width="1.6" />
-            <rect x="7" y="9" width="40" height="12" rx="2" fill="rgba(11, 14, 19, 0.9)" stroke="#facc15" stroke-width="1.1" stroke-dasharray="3 2" />
+            <rect x="3" y="5" width="48" height="20" rx="2" fill="${TERRAIN_MATERIAL_THEME.sheerWall.legendFill}" stroke="${TERRAIN_MATERIAL_THEME.sheerWall.outerArchStroke}" stroke-width="1.6" />
+            <rect x="7" y="9" width="40" height="12" rx="2" fill="rgba(11, 14, 19, 0.9)" stroke="${TERRAIN_MATERIAL_THEME.window.stroke}" stroke-width="1.1" stroke-dasharray="3 2" />
             <text x="27" y="17.2" text-anchor="middle" fill="#fef08a" font-size="6.8" font-weight="800">WIN / DOOR</text>
           </svg>
         </div>
@@ -726,7 +733,7 @@ export class QuickStartGuideModal {
       <div class="qsg-legend-item">
         <div class="tb-qsg-swatch" aria-hidden="true">
           <svg viewBox="0 0 54 30" width="54" height="30">
-            <rect x="3" y="4" width="48" height="22" rx="5" fill="rgba(94, 80, 58, 0.56)" stroke="#bfa378" stroke-width="1.7" stroke-dasharray="5 3.5" />
+            <rect x="3" y="4" width="48" height="22" rx="5" fill="${TERRAIN_MATERIAL_THEME.difficultGround.legendFill}" stroke="${TERRAIN_MATERIAL_THEME.difficultGround.stroke}" stroke-width="1.7" stroke-dasharray="5 3.5" />
             <circle cx="17" cy="14" r="2" fill="rgba(191, 163, 120, 0.55)" />
             <circle cx="29" cy="18" r="2.4" fill="rgba(191, 163, 120, 0.45)" />
             <circle cx="38" cy="12" r="1.7" fill="rgba(191, 163, 120, 0.5)" />
@@ -742,8 +749,8 @@ export class QuickStartGuideModal {
       <div class="qsg-legend-item">
         <div class="tb-qsg-swatch" aria-hidden="true">
           <svg viewBox="0 0 54 30" width="54" height="30">
-            <path d="M 3 9 Q 3 4 8 4 L 27 4 L 27 26 L 8 26 Q 3 26 3 21 Z" fill="rgba(180, 52, 20, 0.54)" stroke="#fb923c" stroke-width="1.6" stroke-dasharray="4 3" />
-            <path d="M 27 4 L 46 4 Q 51 4 51 9 L 51 21 Q 51 26 46 26 L 27 26 Z" fill="rgba(116, 148, 28, 0.48)" stroke="#bef264" stroke-width="1.6" stroke-dasharray="4 3" />
+            <path d="M 3 9 Q 3 4 8 4 L 27 4 L 27 26 L 8 26 Q 3 26 3 21 Z" fill="${TERRAIN_MATERIAL_THEME.dangerousFire.legendFill}" stroke="${TERRAIN_MATERIAL_THEME.dangerousFire.stroke}" stroke-width="1.6" stroke-dasharray="4 3" />
+            <path d="M 27 4 L 46 4 Q 51 4 51 9 L 51 21 Q 51 26 46 26 L 27 26 Z" fill="${TERRAIN_MATERIAL_THEME.dangerousGas.legendFill}" stroke="${TERRAIN_MATERIAL_THEME.dangerousGas.stroke}" stroke-width="1.6" stroke-dasharray="4 3" />
             <text x="15.5" y="18.5" text-anchor="middle" font-size="10">🔥</text>
             <text x="38.5" y="18.5" text-anchor="middle" font-size="10">☣</text>
           </svg>
@@ -758,7 +765,7 @@ export class QuickStartGuideModal {
       <div class="qsg-legend-item">
         <div class="tb-qsg-swatch" aria-hidden="true">
           <svg viewBox="0 0 54 30" width="54" height="30">
-            <ellipse cx="27" cy="15" rx="22" ry="10.5" fill="rgba(148, 163, 184, 0.38)" stroke="#cbd5e1" stroke-width="1.8" stroke-dasharray="5 3.5" />
+            <ellipse cx="27" cy="15" rx="22" ry="10.5" fill="${TERRAIN_MATERIAL_THEME.smoke.legendFill}" stroke="${TERRAIN_MATERIAL_THEME.smoke.legendStroke}" stroke-width="1.8" stroke-dasharray="5 3.5" />
             <ellipse cx="21" cy="14" rx="10" ry="5.5" fill="rgba(226, 232, 240, 0.16)" />
           </svg>
         </div>
@@ -772,10 +779,10 @@ export class QuickStartGuideModal {
       <div class="qsg-legend-item">
         <div class="tb-qsg-swatch" aria-hidden="true">
           <svg viewBox="0 0 54 30" width="54" height="30">
-            <circle cx="27" cy="15" r="11" fill="rgba(212, 168, 67, 0.18)" stroke="#f0c75e" stroke-width="1.7" stroke-dasharray="3 2" />
-            <circle cx="27" cy="15" r="5" fill="rgba(11, 14, 19, 0.9)" stroke="#f0c75e" stroke-width="1.3" />
-            <line x1="27" y1="8.5" x2="27" y2="21.5" stroke="#f0c75e" stroke-width="1.1" />
-            <line x1="20.5" y1="15" x2="33.5" y2="15" stroke="#f0c75e" stroke-width="1.1" />
+            <circle cx="27" cy="15" r="11" fill="rgba(212, 168, 67, 0.18)" stroke="${SIDE_TOKEN_THEME.selectedBrass}" stroke-width="1.7" stroke-dasharray="3 2" />
+            <circle cx="27" cy="15" r="5" fill="rgba(11, 14, 19, 0.9)" stroke="${SIDE_TOKEN_THEME.selectedBrass}" stroke-width="1.3" />
+            <line x1="27" y1="8.5" x2="27" y2="21.5" stroke="${SIDE_TOKEN_THEME.selectedBrass}" stroke-width="1.1" />
+            <line x1="20.5" y1="15" x2="33.5" y2="15" stroke="${SIDE_TOKEN_THEME.selectedBrass}" stroke-width="1.1" />
           </svg>
         </div>
         <div class="qsg-legend-copy">
@@ -789,10 +796,10 @@ export class QuickStartGuideModal {
         <div class="tb-qsg-swatch" aria-hidden="true">
           <svg viewBox="0 0 54 30" width="54" height="30">
             <rect x="2" y="3" width="50" height="24" rx="3" fill="rgba(45, 212, 191, 0.14)" />
-            <line x1="4" y1="5" x2="50" y2="5" stroke="rgba(251, 113, 133, 0.96)" stroke-width="2.6" />
-            <line x1="4" y1="11" x2="50" y2="11" stroke="rgba(251, 113, 133, 0.58)" stroke-width="1.2" stroke-dasharray="3.5 3" />
-            <rect x="9" y="13.5" width="36" height="12.5" rx="3.5" fill="rgba(48, 26, 6, 0.94)" stroke="#f59e0b" stroke-width="1" />
-            <text x="27" y="21.8" text-anchor="middle" fill="#fde68a" font-size="7.5" font-weight="800">🧗 +3.0"</text>
+            <line x1="4" y1="5" x2="50" y2="5" stroke="${XRAY_ELEVATION_THEME.ledgeRim.legendStroke}" stroke-width="2.6" />
+            <line x1="4" y1="11" x2="50" y2="11" stroke="${XRAY_ELEVATION_THEME.ledgeRim.legendInsetStroke}" stroke-width="1.2" stroke-dasharray="3.5 3" />
+            <rect x="9" y="13.5" width="36" height="12.5" rx="3.5" fill="${XRAY_ELEVATION_THEME.sheerClimb.bg}" stroke="${XRAY_ELEVATION_THEME.sheerClimb.stroke}" stroke-width="1" />
+            <text x="27" y="21.8" text-anchor="middle" fill="${XRAY_ELEVATION_THEME.sheerClimb.fg}" font-size="7.5" font-weight="800">🧗 +3.0"</text>
           </svg>
         </div>
         <div class="qsg-legend-copy">
@@ -805,9 +812,9 @@ export class QuickStartGuideModal {
       <div class="qsg-legend-item">
         <div class="tb-qsg-swatch" aria-hidden="true">
           <svg viewBox="0 0 54 30" width="54" height="30">
-            <circle cx="27" cy="15" r="11" fill="rgba(42, 120, 136, 0.25)" stroke="#58bed1" stroke-width="1.4" stroke-dasharray="3 2" />
+            <circle cx="27" cy="15" r="11" fill="rgba(42, 120, 136, 0.25)" stroke="${SIDE_TOKEN_THEME.south.markerRim}" stroke-width="1.4" stroke-dasharray="3 2" />
             <circle cx="27" cy="15" r="5.5" fill="rgba(94, 234, 212, 0.42)" stroke="#5eead4" stroke-width="1.6" />
-            <line x1="4" y1="15" x2="50" y2="15" stroke="#f0c75e" stroke-width="1.2" stroke-dasharray="2.5 2" />
+            <line x1="4" y1="15" x2="50" y2="15" stroke="${SIDE_TOKEN_THEME.selectedBrass}" stroke-width="1.2" stroke-dasharray="2.5 2" />
           </svg>
         </div>
         <div class="qsg-legend-copy">

@@ -14,12 +14,21 @@
   --north-crimson-bright: #e05c6a;
   --danger-red: #b93838;
   --text-main: #e6e2d8;
+  --text-secondary: #cbd5e1;
   --text-muted: #98948a;
+  --surface-glass: rgba(13, 17, 24, 0.94);
+  --status-ok-fg: #a7f3d0;
+  --status-ok-bg: rgba(16, 185, 129, 0.16);
+  --status-ok-border: #34d399;
+  --status-warn-fg: #fde68a;
+  --status-warn-bg: rgba(245, 158, 11, 0.18);
+  --status-warn-border: #fbbf24;
+  --status-bad-fg: #fecaca;
+  --status-bad-bg: rgba(239, 68, 68, 0.18);
+  --status-bad-border: #f87171;
+  --status-info-fg: #bae6fd;
   --font-ui: "Segoe UI", system-ui, -apple-system, sans-serif;
   --font-size-base: 14px;
-  --font-size-md: 13px;
-  --font-size-sm: 12px;
-  --font-size-xs: 11px;
 }
 
 *,
@@ -48,7 +57,6 @@ body,
 #app *,
 .modal-backdrop,
 .modal-dialog,
-.msm-dialog,
 .pgs-scroll-body,
 .wbi-modal-dialog,
 .wbi-models-list,
@@ -66,7 +74,6 @@ body,
 #app *::-webkit-scrollbar,
 .modal-backdrop::-webkit-scrollbar,
 .modal-dialog::-webkit-scrollbar,
-.msm-dialog::-webkit-scrollbar,
 .pgs-scroll-body::-webkit-scrollbar,
 .wbi-modal-dialog::-webkit-scrollbar,
 .wbi-models-list::-webkit-scrollbar,
@@ -84,7 +91,6 @@ body,
 #app *::-webkit-scrollbar-track,
 .modal-backdrop::-webkit-scrollbar-track,
 .modal-dialog::-webkit-scrollbar-track,
-.msm-dialog::-webkit-scrollbar-track,
 .pgs-scroll-body::-webkit-scrollbar-track,
 .wbi-modal-dialog::-webkit-scrollbar-track,
 .wbi-models-list::-webkit-scrollbar-track,
@@ -102,7 +108,6 @@ body,
 #app *::-webkit-scrollbar-thumb,
 .modal-backdrop::-webkit-scrollbar-thumb,
 .modal-dialog::-webkit-scrollbar-thumb,
-.msm-dialog::-webkit-scrollbar-thumb,
 .pgs-scroll-body::-webkit-scrollbar-thumb,
 .wbi-modal-dialog::-webkit-scrollbar-thumb,
 .wbi-models-list::-webkit-scrollbar-thumb,
@@ -120,7 +125,6 @@ body,
 #app *::-webkit-scrollbar-thumb:hover,
 .modal-backdrop::-webkit-scrollbar-thumb:hover,
 .modal-dialog::-webkit-scrollbar-thumb:hover,
-.msm-dialog::-webkit-scrollbar-thumb:hover,
 .pgs-scroll-body::-webkit-scrollbar-thumb:hover,
 .wbi-modal-dialog::-webkit-scrollbar-thumb:hover,
 .wbi-models-list::-webkit-scrollbar-thumb:hover,

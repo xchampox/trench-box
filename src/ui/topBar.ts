@@ -483,11 +483,7 @@ export class TopBar {
   }
 
   private syncHelpButtonActiveState(): void {
-    const isActive =
-      this.callbacks.onToggleQuickStartGuide ||
-      this.callbacks.onToggleContextualHelp
-        ? this.quickStartGuideOpen || this.contextualHelpOpen
-        : this.store.isLegendOpen();
+    const isActive = this.quickStartGuideOpen || this.contextualHelpOpen;
     this.legendBtn.classList.toggle("active", isActive);
     this.legendBtn.setAttribute("aria-pressed", isActive ? "true" : "false");
   }
@@ -903,8 +899,6 @@ export class TopBar {
         this.callbacks.onToggleQuickStartGuide();
       } else if (this.callbacks.onToggleContextualHelp) {
         this.callbacks.onToggleContextualHelp();
-      } else {
-        this.store.toggleLegend();
       }
     });
     this.losPinBtn.addEventListener("click", () =>

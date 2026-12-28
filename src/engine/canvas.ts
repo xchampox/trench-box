@@ -33,6 +33,7 @@ import type {
   Point2D,
   Side,
   StagedMoveGhost,
+  TerrainPiece,
   UnitProfile,
 } from "./types";
 import {
@@ -1020,7 +1021,7 @@ export class BattlefieldCanvas {
       bypassObstacleRouting: bypassEscapeHatch,
       autoSnapZ: this.store.getAutoSnapZ(),
       clampToMove,
-      terrain: state.terrain,
+      terrain: (this.dragState.effectiveTerrainAtStart ?? state.terrain) as TerrainPiece[],
       movementRules: ruleset.movement,
       blockers,
       board: state.board,
@@ -1225,6 +1226,7 @@ export class BattlefieldCanvas {
           staged.enforceEnemyEngagementBuffer,
         exemptEnemyTargetIdsAtStart: staged.exemptEnemyTargetIds,
         requireEndDisengagedAtStart: staged.requireEndDisengaged,
+        effectiveTerrainAtStart: staged.effectiveTerrain,
         preferredTargetZ: staged.preferredTargetZ,
         cycleStackedUnitOnClickId: null,
         waypoints: staged.waypoints.map((p) => ({ x: p.x, y: p.y })),
@@ -1444,6 +1446,7 @@ export class BattlefieldCanvas {
           requireEndDisengagedAtStart: Boolean(
             dragAllowAtStart?.requireEndDisengaged
           ),
+          effectiveTerrainAtStart: dragAllowAtStart?.effectiveTerrain,
           preferredTargetZ: null,
           cycleStackedUnitOnClickId,
           waypoints: [],
@@ -3030,7 +3033,7 @@ export class BattlefieldCanvas {
       drawCombatTargetingOverlay(rc, ctx);
     }
 
-    // 8.65. Memoized Pending AI Bot Preview Overlay (read-only O(1) cache, never runs AI search per frame)
+    // 8.65. Memoized Pending Sparring Bot Preview Overlay (read-only O(1) cache, never runs bot search per frame)
     if (!activeDragVisuals) {
       const botPreview = this.callbacks.getBotPreviewOverlay?.() ?? null;
       if (botPreview) {
@@ -3089,6 +3092,7 @@ export class BattlefieldCanvas {
   }
 }
 
+export * from "./canvas/canvasTheme";
 export * from "./canvas/canvasTypes";
 export * from "./canvas/drawTerrain";
 export * from "./canvas/drawUnits";

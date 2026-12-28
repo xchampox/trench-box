@@ -83,8 +83,8 @@ describe("Milestone M6B.2 — Launch Readiness, PWA Config, Pages Workflow & Opt
     assert.match(src, /registerType:\s*["']autoUpdate["']/);
     assert.match(src, /GITHUB_PAGES\s*===\s*["']true["']\s*\?\s*["']\/trench-box\/["']\s*:\s*["']\.\/["']/);
     assert.match(src, /display:\s*["']standalone["']/);
-    assert.match(src, /theme_color:\s*["']#0b0f14["']/i);
-    assert.match(src, /background_color:\s*["']#0b0f14["']/i);
+    assert.match(src, /theme_color:\s*["']#0b0d10["']/i);
+    assert.match(src, /background_color:\s*["']#0b0d10["']/i);
     assert.match(src, /Sparring Bot/);
     assert.equal(
       /\bAI\b/.test(src),
@@ -140,7 +140,7 @@ describe("Milestone M6B.2 — Launch Readiness, PWA Config, Pages Workflow & Opt
     );
     assert.match(
       indexHtml,
-      /<meta[^>]+name=["']theme-color["'][^>]+content=["']#0b0f14["']/i
+      /<meta[^>]+name=["']theme-color["'][^>]+content=["']#0b0d10["']/i
     );
     assert.equal(
       /\b(AI opponent|AI bot|generative[\s-]AI)\b/i.test(indexHtml),

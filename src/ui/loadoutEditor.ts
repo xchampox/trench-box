@@ -16,7 +16,7 @@ import {
   resolveUnitGoeticSlotsAndChoices,
   validateUnitLoadout,
 } from "../rulesets/v1_0";
-import type { ToastTone } from "./rightSidebar";
+import type { ToastTone } from "./toastManager";
 
 function escapeHtml(raw: string): string {
   return raw

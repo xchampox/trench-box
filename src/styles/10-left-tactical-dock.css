@@ -6,10 +6,6 @@
   width: 350px;
 }
 
-.side-drawer.is-tactical-mode.collapsed {
-  width: auto;
-}
-
 .left-dock-tabs {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -648,22 +644,6 @@
   gap: 6px;
 }
 
-.turn-hud.is-docked .thud-deeds-popover {
-  position: static;
-  max-width: none;
-  width: 100%;
-  box-shadow: none;
-  padding: 7px 8px;
-}
-
-.turn-hud.is-docked .thud-deeds-list {
-  max-height: 240px;
-}
-
-.turn-hud.is-docked .thud-deed-override {
-  flex-wrap: wrap;
-}
-
 .activation-ribbon-wrap.is-docked {
   position: static;
   top: auto;
@@ -840,10 +820,6 @@
 @media (max-width: 1600px) {
   .side-drawer.is-tactical-mode {
     width: 312px;
-  }
-
-  .side-drawer.is-tactical-mode.collapsed {
-    width: auto;
   }
 
   .left-dock-tabs {

@@ -34,10 +34,10 @@ import {
   listIchorPitPieces,
   listRegisteredScenarios,
   readFromBelowData,
-  runHeadlessFuzzMatch,
   syncFromBelowVisuals,
   v1_0Ruleset,
 } from "../src/rulesets/v1_0";
+import { runHeadlessFuzzMatch } from "../src/rulesets/v1_0/matchFuzzer";
 import {
   computeHalfForceTargetCount,
   selectHalfForceBenchIndices,

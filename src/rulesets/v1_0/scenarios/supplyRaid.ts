@@ -601,16 +601,36 @@ export function clearSupplyCacheZoneCache(): void {
   supplyCacheZoneBuildCount = 0;
 }
 
-function buildSupplyCacheTerrainSignature(state: MatchState): string {
-  const parts: string[] = [String(state.terrain.length)];
-  for (const t of state.terrain) {
-    const p0 = t.points[0];
-    const pLast = t.points[t.points.length - 1];
-    parts.push(
-      `${t.id}:${t.points.length}:${t.floorZ}:${t.blockingZ}:${p0 ? `${p0.x},${p0.y}` : ""}:${pLast ? `${pLast.x},${pLast.y}` : ""}`
-    );
+function fnv1aFeedSupplyCache(hash: number, text: string): number {
+  let h = hash >>> 0;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
   }
-  return parts.join("|");
+  return h;
+}
+
+export function buildSupplyCacheTerrainSignature(state: MatchState): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  const header = `${state.terrain.length}`;
+  h1 = fnv1aFeedSupplyCache(h1, header);
+  h2 = fnv1aFeedSupplyCache(h2, header);
+  for (let i = 0; i < state.terrain.length; i++) {
+    const t = state.terrain[i];
+    const meta = `|${t.id}:${t.points.length}:${roundCoord(t.floorZ)}:${roundCoord(
+      t.blockingZ
+    )}:${t.tags.join(",")}:`;
+    h1 = fnv1aFeedSupplyCache(h1, meta);
+    h2 = fnv1aFeedSupplyCache(h2, meta);
+    for (let j = 0; j < t.points.length; j++) {
+      const pt = t.points[j];
+      const coord = `${Math.round(pt.x * 100)},${Math.round(pt.y * 100)};`;
+      h1 = fnv1aFeedSupplyCache(h1, coord);
+      h2 = fnv1aFeedSupplyCache(h2, coord);
+    }
+  }
+  return `t${state.terrain.length}_${h1.toString(16)}_${h2.toString(16)}`;
 }
 
 function buildSupplyCacheZoneKey(
@@ -1199,31 +1219,6 @@ export function measureUnitRimToSupplyCacheRim2D(
     centerDist > 1e-6 ? { x: dx / centerDist, y: dy / centerDist } : { x: 1, y: 0 };
   const unitR = baseSupportRadiusInWorldDir(pose.rot, profile.base, dir);
   return Math.max(0, centerDist - unitR - cache.radiusInches);
-}
-
-export function hasAttackableSupplyCacheInMelee(
-  state: MatchState,
-  ruleset: RulesetConstants,
-  unitId: string
-): boolean {
-  if (!isSupplyRaidMatch(state)) return false;
-  const sr = readSupplyRaidData(state);
-  const prof = findProfileInState(state, unitId);
-  const u = state.units[unitId];
-  if (!sr || !prof || !u || isUnitNonBlocking(u, ruleset.statusFlags)) {
-    return false;
-  }
-  if (prof.side !== sr.attackerSide) return false;
-  const meleeRange = ruleset.movement.meleeRangeInches ?? 1.0;
-
-  for (const cache of sr.caches) {
-    if (!cache.intact) continue;
-    if (Math.abs(u.z - cache.z) > 1.0 + 1e-4) continue;
-    if (measureUnitRimToSupplyCacheRim2D(prof, u, cache) <= meleeRange + 1e-4) {
-      return true;
-    }
-  }
-  return false;
 }
 
 export function validateSupplyCacheAttackTarget(input: {

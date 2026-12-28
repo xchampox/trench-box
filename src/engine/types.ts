@@ -1242,6 +1242,8 @@ export interface UnitSpatialOverlaySpec {
     enforceEnemyEngagementBuffer: boolean;
     exemptEnemyTargetIds?: readonly string[];
     requireEndDisengaged: boolean;
+    /** Optional rules-agnostic terrain override (e.g. dynamic Difficult Terrain auras or water-cost stripping). */
+    effectiveTerrain?: readonly TerrainPiece[];
   };
 }
 
@@ -1390,6 +1392,8 @@ export interface StagedMoveGhost {
   enforceEnemyEngagementBuffer: boolean;
   exemptEnemyTargetIds?: readonly string[];
   requireEndDisengaged: boolean;
+  /** Optional rules-agnostic terrain override carried from `activeDragAllowance.effectiveTerrain`. */
+  effectiveTerrain?: readonly TerrainPiece[];
   /** True when the clamped Move leg was committed and the remaining tail is pre-staged awaiting Dash (Risky) pass. */
   awaitingDashUnlock?: boolean;
   /** Optional player preference for Diving Charge when staging a >=3.0" charge drop into melee (defaults true). */

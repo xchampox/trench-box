@@ -71,10 +71,6 @@
   gap: 6px;
 }
 
-.rs-inspector-body {
-  gap: 6px;
-}
-
 /* 1. Compact Identity Header */
 .ds-id-header {
   display: flex;
@@ -185,25 +181,10 @@
 }
 
 /* 2. Compact 4-Tile Clickable Combat Profile */
-.ds-combat-block {
-  padding: 5px 6px;
-  gap: 4px;
-}
-
 .ds-combat-hint {
   font-size: 10.5px;
   color: var(--text-muted);
   letter-spacing: 0.02em;
-}
-
-.ds-stat-tile {
-  padding: 4px 3px;
-  gap: 1px;
-}
-
-.ds-stat-tile strong {
-  font-size: 13.5px;
-  line-height: 1.15;
 }
 
 /* 3. Single-Row Inline Markers + Active Status & + Flags Strip */
@@ -469,83 +450,6 @@
   color: #f5f3ff;
 }
 
-/* 5. Compact Unscripted in v0.1 Pills & Overflow Drawer */
-.ds-unscripted-strip {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.ds-unscripted-pill-btn,
-.ds-unscripted-overflow-btn {
-  appearance: none;
-  font-family: inherit;
-  cursor: pointer;
-  padding: 2px 7px;
-  font-size: 11px;
-  transition: background 0.12s, border-color 0.12s;
-}
-
-.ds-unscripted-pill-btn:hover,
-.ds-unscripted-overflow-btn:hover,
-.ds-unscripted-pill-btn.active {
-  background: rgba(217, 119, 6, 0.42);
-  border-color: #fbbf24;
-  color: #fffbeb;
-}
-
-.ds-unscripted-overflow-btn {
-  align-self: flex-start;
-}
-
-.ds-unscripted-drawer-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  margin-bottom: 3px;
-  font-size: 10.5px;
-  color: #fffbeb;
-}
-
-.ds-unscripted-cat-tag {
-  font-size: 8.5px;
-  font-weight: 800;
-  text-transform: uppercase;
-  padding: 1px 5px;
-  border-radius: 3px;
-  background: rgba(251, 191, 36, 0.2);
-  border: 1px solid rgba(251, 191, 36, 0.48);
-  color: #fde68a;
-}
-
-.ds-unscripted-rules-text {
-  margin-top: 4px;
-  padding-top: 4px;
-  border-top: 1px solid rgba(245, 158, 11, 0.25);
-  font-size: 10.5px;
-  line-height: 1.4;
-  color: #e2dfd5;
-}
-
-.ds-unscripted-detail-inline {
-  margin-top: 6px;
-  padding-top: 5px;
-  border-top: 1px solid rgba(245, 158, 11, 0.3);
-}
-
-.ds-unscripted-trait-chip {
-  appearance: none;
-  font-family: inherit;
-  cursor: pointer;
-}
-
-.ds-unscripted-trait-chip:hover,
-.ds-unscripted-trait-chip.active {
-  background: rgba(251, 191, 36, 0.28);
-  border-color: #fbbf24;
-}
-
 .ds-kw-wrap {
   gap: 4px;
 }
@@ -792,7 +696,7 @@
   font-family: Consolas, "SFMono-Regular", monospace;
   font-size: 9.5px;
   font-weight: 800;
-  color: var(--accent-gold-bright, #f0c75e);
+  color: var(--accent-gold-bright);
   flex-shrink: 0;
 }
 
@@ -1005,7 +909,7 @@
 
 .ds-section-chev {
   font-size: 10px;
-  color: var(--accent-gold, #d4a843);
+  color: var(--accent-gold);
 }
 
 .ds-kit-group-head {

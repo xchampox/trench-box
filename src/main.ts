@@ -1947,11 +1947,6 @@ export function bootstrap(): BootstrappedApp {
         assistToast.dismiss();
         return;
       }
-      if (store.isLegendOpen()) {
-        e.preventDefault();
-        store.setLegendOpen(false);
-        return;
-      }
       if (!isEditableElement(e.target)) {
         if (store.dismissUnpinnedLoS()) {
           e.preventDefault();

@@ -351,17 +351,6 @@
   flex-wrap: wrap;
 }
 
-.wbi-base-pill {
-  font-size: 10px;
-  font-weight: 800;
-  padding: 1px 6px;
-  border-radius: 4px;
-  background: #232b36;
-  border: 1px solid #48566b;
-  color: #e4ebf5;
-  font-variant-numeric: tabular-nums;
-}
-
 .wbi-stat-pill {
   font-size: 10px;
   font-weight: 600;
@@ -473,20 +462,14 @@
   animation: diceTrayFlash 0.75s ease-out;
 }
 
-.ds-wrapper {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
 .ds-combat-block {
   background: rgba(0, 0, 0, 0.24);
   border: 1px solid rgba(212, 168, 67, 0.32);
   border-radius: 6px;
-  padding: 6px 7px;
+  padding: 5px 6px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
 }
 
 .ds-combat-head {
@@ -494,16 +477,6 @@
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-}
-
-.ds-cost-badge {
-  font-size: 11px;
-  font-weight: 700;
-  padding: 1px 6px;
-  border-radius: 4px;
-  background: rgba(212, 168, 67, 0.16);
-  border: 1px solid rgba(212, 168, 67, 0.38);
-  color: var(--accent-gold-bright);
 }
 
 .ds-stats-grid {
@@ -516,11 +489,11 @@
   background: var(--bg-input);
   border: 1px solid rgba(255, 255, 255, 0.07);
   border-radius: 5px;
-  padding: 5px 4px;
+  padding: 4px 3px;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 2px;
+  gap: 1px;
   text-align: center;
   color: var(--text-main);
   font-family: inherit;
@@ -537,20 +510,9 @@
 .ds-stat-tile strong {
   font-size: 13.5px;
   font-weight: 800;
+  line-height: 1.15;
   color: #f6f1e4;
   font-variant-numeric: tabular-nums;
-}
-
-.ds-to-dice {
-  font-size: 10.5px;
-  font-weight: 700;
-  color: var(--accent-gold-bright);
-  white-space: nowrap;
-}
-
-.ds-to-dice.muted {
-  color: var(--text-muted);
-  font-weight: 600;
 }
 
 .ds-stat-btn {
@@ -572,10 +534,6 @@
   border-color: rgba(88, 190, 209, 0.42);
 }
 
-.ds-armour-btn .ds-to-dice {
-  color: #8ee5f5;
-}
-
 .ds-armour-btn:hover {
   background: rgba(42, 120, 136, 0.24);
   border-color: #71d5e8;
@@ -583,11 +541,6 @@
 
 .ds-stat-na {
   opacity: 0.58;
-}
-
-/* Collapsible Datasheet Sections & Expandable Rules Drawers */
-.ds-section > summary {
-  color: #e5decb;
 }
 
 .ds-items-stack {
@@ -634,13 +587,6 @@
   background: rgba(255, 255, 255, 0.035);
 }
 
-.ds-item-title-row {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  min-width: 0;
-}
-
 .ds-chevron {
   font-size: 10px;
   color: var(--accent-gold);
@@ -667,16 +613,8 @@
   padding: 1px 6px;
   border-radius: 10px;
   background: rgba(240, 199, 94, 0.24);
-  border: 1px solid #f0c75e;
+  border: 1px solid var(--accent-gold-bright);
   color: #fff3c4;
-}
-
-.ds-item-pills {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  flex-wrap: wrap;
-  padding-left: 15px;
 }
 
 .ds-range-pill {
@@ -879,18 +817,6 @@
 }
 
 /* Card 1 Melee Proximity Readout */
-.melee-prox-box {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px;
-  background: rgba(0, 0, 0, 0.22);
-  border: 1px solid rgba(255, 255, 255, 0.05);
-  border-radius: 5px;
-  padding: 5px 7px;
-  min-height: 28px;
-}
-
 .melee-prox-pill {
   border-radius: 4px;
   padding: 2px 6px;
@@ -993,7 +919,7 @@
   right: auto;
   bottom: 58px;
   z-index: 36;
-  width: 312px;
+  width: 348px;
   max-width: calc(100% - 32px);
   background: rgba(18, 22, 29, 0.96);
   border: 1.5px solid var(--accent-gold);
@@ -1063,7 +989,7 @@
 .assist-sub {
   font-size: 11.5px;
   color: var(--text-muted);
-  white-space: nowrap;
+  white-space: normal;
   flex-shrink: 0;
 }
 
@@ -1126,22 +1052,6 @@
   font-size: 12px;
   font-weight: 600;
   color: var(--text-muted);
-}
-
-.assist-armour-pills {
-  display: flex;
-  gap: 4px;
-}
-
-.assist-arm-pill {
-  padding: 2px 7px;
-  font-variant-numeric: tabular-nums;
-}
-
-.assist-arm-pill.active {
-  background: rgba(92, 190, 209, 0.24);
-  border-color: #58bed1;
-  color: #c5f6ff;
 }
 
 .assist-roll-box {

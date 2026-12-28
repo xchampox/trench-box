@@ -250,6 +250,7 @@ export type DragState =
       enforceEnemyEngagementBufferAtStart: boolean;
       exemptEnemyTargetIdsAtStart?: readonly string[];
       requireEndDisengagedAtStart: boolean;
+      effectiveTerrainAtStart?: readonly TerrainPiece[];
       preferredTargetZ: number | null;
       cycleStackedUnitOnClickId: string | null;
       waypoints: Point2D[];

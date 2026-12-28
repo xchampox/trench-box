@@ -123,21 +123,6 @@ export type UnitSpecialActionKey =
   | MercenariesSpecialActionId
   | IronSultanateSpecialActionId;
 
-/**
- * Shared predicate for marker-removing heal special ACTIONs eligible for
- * heal-roll bonuses (such as `Holy Water of Lalibela` `+1D`).
- */
-export function isMarkerRemovingHealSpecialAction(actionId: string): boolean {
-  return (
-    actionId === "arise_and_be_healed" ||
-    actionId === "treat" ||
-    actionId === "laying_on_of_hands" ||
-    actionId === "gift_of_the_sacrament" ||
-    actionId === "ilm_al_mizan" ||
-    actionId === "school_of_medicine"
-  );
-}
-
 const SPECIAL_ACTION_DISPLAY_NAMES: Readonly<Record<string, string>> = {
   torture: "Torture",
   trample: "Trample",

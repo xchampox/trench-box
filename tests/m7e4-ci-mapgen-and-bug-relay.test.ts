@@ -33,11 +33,11 @@ import {
   instantiateStarterWarbandPreset,
   RESOLVE_LEDGE_FALL,
   resolveMultiStepCombatPreInjury,
-  runHeadlessFuzzMatch,
   STARTER_WARBAND_PRESETS_V1_1,
   startMultiStepCombatSubAttack,
   v1_0Ruleset,
 } from "../src/rulesets/v1_0";
+import { runHeadlessFuzzMatch } from "../src/rulesets/v1_0/matchFuzzer";
 import {
   buildBugReportPayload,
   DEFAULT_BUG_RELAY_URL,

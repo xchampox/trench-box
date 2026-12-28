@@ -10,14 +10,11 @@ import {
   applyMatchAction,
   chooseNextMatchAction,
   chooseOptimalBloodSpend,
-  computeDefaultMaxMatchPackets,
   COURT_SIN_FACTION_IDS,
-  extractReplayParitySnapshot,
   getScenarioDescriptor,
   instantiateStarterWarbandPreset,
   planFrontlineFirstSinDeductions,
   replayMatchActionLog,
-  runHeadlessFuzzSuite,
   STARTER_WARBAND_PRESETS_V1_1,
   v1_0Ruleset,
   validateMatchActionPacketJson,
@@ -25,6 +22,11 @@ import {
   validateWarbandRoster,
   type MatchActionPacket,
 } from "../src/rulesets/v1_0";
+import {
+  computeDefaultMaxMatchPackets,
+  extractReplayParitySnapshot,
+  runHeadlessFuzzSuite,
+} from "../src/rulesets/v1_0/matchFuzzer";
 
 function makeActivationTestMatch(
   southPresetId: string,

@@ -53,6 +53,8 @@ export interface DynamicMovementContourRequest {
   enforceEnemyEngagementBuffer?: boolean;
   exemptEnemyTargetIds?: readonly string[];
   autoSnapZ?: boolean;
+  /** Optional rules-agnostic terrain override (falls back to `state.terrain` when omitted). */
+  effectiveTerrain?: readonly TerrainPiece[];
   footprintReachCap?: {
     startCenter: Point2D;
     startRot: number;
@@ -121,8 +123,10 @@ function formatBaseKey(base: BaseShape): string {
  */
 export function computeMovementTerrainSignature(
   state: MatchState,
-  ruleset: RulesetConstants
+  ruleset: RulesetConstants,
+  terrainOverride?: readonly TerrainPiece[]
 ): string {
+  const terrain = terrainOverride ?? state.terrain;
   const m = ruleset.movement;
   let h1 = 0x811c9dc5;
   let h2 = 0x9e3779b9;
@@ -132,12 +136,12 @@ export function computeMovementTerrainSignature(
     m.fallMinDropInches
   }|${m.difficultTerrainMultiplier}|${m.impassableTag}|${m.difficultTag}|${
     m.dangerousTag ?? "dangerous"
-  }|${state.terrain.length}`;
+  }|${terrain.length}`;
   h1 = fnv1aFeed(h1, header);
   h2 = fnv1aFeed(h2, header);
 
-  for (let i = 0; i < state.terrain.length; i++) {
-    const piece = state.terrain[i];
+  for (let i = 0; i < terrain.length; i++) {
+    const piece = terrain[i];
     if (piece.points.length < 3) continue;
     const part = `|${piece.id}:${piece.partRole ?? ""}:${roundCoord(
       piece.floorZ
@@ -153,7 +157,7 @@ export function computeMovementTerrainSignature(
       h2 = fnv1aFeed(h2, coord);
     }
   }
-  return `t${state.terrain.length}_${h1.toString(16)}_${h2.toString(16)}`;
+  return `t${terrain.length}_${h1.toString(16)}_${h2.toString(16)}`;
 }
 
 function collectActiveBlockers(
@@ -798,10 +802,11 @@ export function buildDynamicMovementContour(
   const minLocalY = anchorPos.y - localPad;
   const maxLocalY = anchorPos.y + localPad;
 
+  const activeTerrain = input.effectiveTerrain ?? state.terrain;
   const localTerrainBoxes: LocalTerrainBox[] = [];
   const localTerrain: TerrainPiece[] = [];
-  for (let i = 0; i < state.terrain.length; i++) {
-    const piece = state.terrain[i];
+  for (let i = 0; i < activeTerrain.length; i++) {
+    const piece = activeTerrain[i];
     if (piece.points.length < 3) continue;
     let pMinX = Number.POSITIVE_INFINITY;
     let pMaxX = Number.NEGATIVE_INFINITY;
@@ -1295,7 +1300,8 @@ export class MovementContourCache {
 
     const terrainSig = computeMovementTerrainSignature(
       input.state,
-      input.ruleset
+      input.ruleset,
+      input.effectiveTerrain
     );
     const blockersSig = computeNearbyBlockersSignature(localBlockers);
     const rotKey =

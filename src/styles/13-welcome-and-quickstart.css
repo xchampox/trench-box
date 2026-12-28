@@ -1049,11 +1049,6 @@
   opacity: 0.45;
 }
 
-.qsg-footer-note {
-  color: #c9bfa9;
-  font-weight: 600;
-}
-
 @media (max-width: 760px) {
   .qsg-tabs {
     grid-template-columns: repeat(2, minmax(0, 1fr));

@@ -37,10 +37,10 @@ import {
   isSecretKeyRevealed,
   listRegisteredScenarios,
   listTrenchRaiderEligibleSections,
-  runHeadlessFuzzMatch,
   SELECT_SCENARIO_POST_DEPLOY,
   v1_0Ruleset,
 } from "../src/rulesets/v1_0";
+import { runHeadlessFuzzMatch } from "../src/rulesets/v1_0/matchFuzzer";
 
 /* ============================================================================
  * Test Builders

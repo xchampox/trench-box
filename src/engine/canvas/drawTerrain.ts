@@ -4,7 +4,6 @@ import {
   distanceToPolygonEdges,
   getBaseRadiiInches,
   isUnitNonBlocking,
-  pointInPolygon,
   polygonCentroid,
   roundCoord,
 } from "../geometry";
@@ -21,21 +20,41 @@ import {
   formatSignedInches,
   formatTerrainDisplayName,
   isFloorElevationPillCandidate,
-  arePolygonsTouchingOrAdjacent,
-  computeFloorPillWorldAnchor,
-  findConnectedUpperDeckFloorZ,
   shouldUseOuterMarginNameplate,
   computeOuterMarginNameplateBox,
-  type ScreenBadgeBox,
-  placeNonOverlappingXRayBadge,
-  polygonUnsignedArea,
   isPieceEffectivelyLocked,
 } from "./canvasTypes";
 import {
-  getFrameUnitScreenRects,
-  placeTerrainElevationPill,
-  type ScreenRect,
-} from "./labelDecollision";
+  BOARD_MAT_THEME,
+  SIDE_TOKEN_THEME,
+  TERRAIN_MATERIAL_THEME,
+} from "./canvasTheme";
+import {
+  type ClassifiedMultiFloorAperture,
+  classifyMultiFloorAperturePiece,
+  computeRampUpslopeVector,
+  doesScreenBoxOverlapAnyActiveUnit,
+  findTrenchSeamEdgeFlags,
+  getCachedTerrainLookup,
+  isBarbedWirePiece,
+  isCourtyardPlazaPiece,
+  isElevatedBridgeSpanPiece,
+  isFerroConcretePillboxPiece,
+  isHighGroundTerracePiece,
+  isIchorPitPiece,
+  isLadderTerrainPiece,
+  isLandmarkPiece,
+  isLinearCoverOrParapetPiece,
+  isRaisedEarthworkBankPiece,
+  isRockyPlateauOrHillPiece,
+  isTrenchChannelPiece,
+  isWalkableRampPiece,
+  strokePolygonSkippingBreaches,
+  traceOuterTrenchEdges,
+} from "./terrainClassifiers";
+
+export * from "./terrainClassifiers";
+export * from "./drawXRayTerrain";
 
 export function drawBoardAndGrid(rc: CanvasRenderContext, 
   ctx: CanvasRenderingContext2D,
@@ -48,7 +67,7 @@ export function drawBoardAndGrid(rc: CanvasRenderContext,
 
   // Drop shadow & grimdark tabletop mat gradient
   ctx.save();
-  ctx.shadowColor = "rgba(0, 0, 0, 0.72)";
+  ctx.shadowColor = BOARD_MAT_THEME.shadowColor;
   ctx.shadowBlur = 28;
   ctx.shadowOffsetY = 8;
   const grad = ctx.createRadialGradient(
@@ -59,8 +78,8 @@ export function drawBoardAndGrid(rc: CanvasRenderContext,
     topLeft.y + pxH * 0.5,
     Math.max(pxW, pxH) * 0.75
   );
-  grad.addColorStop(0, "#1a1f24");
-  grad.addColorStop(1, "#12161a");
+  grad.addColorStop(0, BOARD_MAT_THEME.matInnerStop);
+  grad.addColorStop(1, BOARD_MAT_THEME.matOuterStop);
   ctx.fillStyle = grad;
   ctx.fillRect(topLeft.x, topLeft.y, pxW, pxH);
   ctx.restore();
@@ -68,7 +87,7 @@ export function drawBoardAndGrid(rc: CanvasRenderContext,
   // 1" Subtle Minor Grid
   if (rc.pxPerInch >= 8) {
     const minorAlpha = Math.min(0.075, ((rc.pxPerInch - 8) / 14) * 0.075);
-    ctx.strokeStyle = `rgba(220, 214, 198, ${minorAlpha.toFixed(3)})`;
+    ctx.strokeStyle = `rgba(${BOARD_MAT_THEME.minorGridRgb}, ${minorAlpha.toFixed(3)})`;
     ctx.lineWidth = 1;
     ctx.beginPath();
     for (let x = 1; x < boardW; x++) {
@@ -87,7 +106,7 @@ export function drawBoardAndGrid(rc: CanvasRenderContext,
   }
 
   // 6" Major Grid
-  ctx.strokeStyle = "rgba(212, 168, 67, 0.17)";
+  ctx.strokeStyle = BOARD_MAT_THEME.majorGridStroke;
   ctx.lineWidth = 1;
   ctx.beginPath();
   for (let x = 6; x < boardW; x += 6) {
@@ -104,7 +123,7 @@ export function drawBoardAndGrid(rc: CanvasRenderContext,
 
   // Subtle center crosshair
   const centerScreen = rc.worldToScreen(boardW / 2, boardH / 2);
-  ctx.strokeStyle = "rgba(212, 168, 67, 0.35)";
+  ctx.strokeStyle = BOARD_MAT_THEME.centerCrosshairStroke;
   ctx.lineWidth = 1.25;
   ctx.beginPath();
   ctx.moveTo(centerScreen.x - 8, centerScreen.y);
@@ -114,7 +133,7 @@ export function drawBoardAndGrid(rc: CanvasRenderContext,
   ctx.stroke();
 
   // Board frame border
-  ctx.strokeStyle = "#6e6249";
+  ctx.strokeStyle = BOARD_MAT_THEME.frameStroke;
   ctx.lineWidth = 2;
   ctx.strokeRect(topLeft.x, topLeft.y, pxW, pxH);
 
@@ -122,8 +141,8 @@ export function drawBoardAndGrid(rc: CanvasRenderContext,
   const step =
     rc.pxPerInch >= 38 ? 1 : rc.pxPerInch >= 20 ? 2 : 6;
 
-  ctx.fillStyle = "#9d988c";
-  ctx.strokeStyle = "#6e6249";
+  ctx.fillStyle = BOARD_MAT_THEME.coordLabelFill;
+  ctx.strokeStyle = BOARD_MAT_THEME.frameStroke;
   ctx.lineWidth = 1;
   ctx.font = "600 11px 'Segoe UI', system-ui, sans-serif";
 
@@ -171,7 +190,7 @@ export function drawBoardAndGrid(rc: CanvasRenderContext,
   ctx.font = "700 11px 'Segoe UI', system-ui, sans-serif";
   ctx.textAlign = "center";
 
-  ctx.fillStyle = "rgba(214, 92, 102, 0.78)";
+  ctx.fillStyle = BOARD_MAT_THEME.compassNorthFill;
   ctx.textBaseline = "bottom";
   ctx.fillText(
     `▲ NORTH EDGE (y = ${boardH}")`,
@@ -179,7 +198,7 @@ export function drawBoardAndGrid(rc: CanvasRenderContext,
     topLeft.y - 24
   );
 
-  ctx.fillStyle = "rgba(92, 190, 209, 0.82)";
+  ctx.fillStyle = BOARD_MAT_THEME.compassSouthFill;
   ctx.textBaseline = "top";
   ctx.fillText(
     `▼ SOUTH EDGE (y = 0")`,
@@ -195,7 +214,8 @@ export function drawDeploymentZone(rc: CanvasRenderContext,
   isHovered: boolean
 ): void {
   if (dz.points.length < 3) return;
-  const isSouth = dz.side === "south";
+  const sideTheme =
+    dz.side === "south" ? SIDE_TOKEN_THEME.south : SIDE_TOKEN_THEME.north;
 
   ctx.save();
   ctx.beginPath();
@@ -206,59 +226,17 @@ export function drawDeploymentZone(rc: CanvasRenderContext,
   });
   ctx.closePath();
 
-  ctx.fillStyle = isSouth
-    ? "rgba(38, 118, 135, 0.13)"
-    : "rgba(156, 40, 52, 0.13)";
+  ctx.fillStyle = sideTheme.dzFill;
   ctx.fill();
 
   ctx.setLineDash([7, 5]);
   ctx.lineWidth = isSelected ? 2.5 : isHovered ? 2 : 1.5;
   ctx.strokeStyle = isSelected
-    ? "#f0c75e"
-    : isSouth
-    ? "rgba(84, 188, 209, 0.68)"
-    : "rgba(219, 86, 98, 0.68)";
+    ? SIDE_TOKEN_THEME.selectedBrass
+    : sideTheme.dzStroke;
   ctx.stroke();
   ctx.setLineDash([]);
   ctx.restore();
-}
-
-interface CachedTerrainLookup {
-  breachesByCompound: Map<string, TerrainPiece[]>;
-  trenchChannels: TerrainPiece[];
-}
-
-const terrainLookupCache = new WeakMap<
-  readonly TerrainPiece[],
-  CachedTerrainLookup
->();
-
-function getCachedTerrainLookup(
-  allTerrain: readonly TerrainPiece[]
-): CachedTerrainLookup {
-  let cached = terrainLookupCache.get(allTerrain);
-  if (cached) return cached;
-  const breachesByCompound = new Map<string, TerrainPiece[]>();
-  const trenchChannels: TerrainPiece[] = [];
-  for (const p of allTerrain) {
-    if (
-      p.compoundId &&
-      (p.partRole === "breach" || p.tags.includes("aperture_breach_both"))
-    ) {
-      let arr = breachesByCompound.get(p.compoundId);
-      if (!arr) {
-        arr = [];
-        breachesByCompound.set(p.compoundId, arr);
-      }
-      arr.push(p);
-    }
-    if (p.points.length >= 3 && isTrenchChannelPiece(p)) {
-      trenchChannels.push(p);
-    }
-  }
-  cached = { breachesByCompound, trenchChannels };
-  terrainLookupCache.set(allTerrain, cached);
-  return cached;
 }
 
 export function drawTerrainPiece(rc: CanvasRenderContext, 
@@ -665,58 +643,6 @@ export function drawTerrainPiece(rc: CanvasRenderContext,
   ctx.restore();
 }
 
-export function isTrenchChannelPiece(p: TerrainPiece): boolean {
-  return (p.floorZ < -0.2 || p.tags.includes("trench") || p.presetId === "trench") && !p.tags.includes("non_standable") && !p.tags.includes("impassable");
-}
-
-export function findTrenchSeamEdgeFlags(piece: TerrainPiece, allTerrain: readonly TerrainPiece[]): boolean[] {
-  const n = piece.points.length, flags = new Array<boolean>(n).fill(false);
-  if (n < 3 || !isTrenchChannelPiece(piece)) return flags;
-  const candidates =
-    allTerrain.length > 0
-      ? getCachedTerrainLookup(allTerrain).trenchChannels
-      : [];
-  const peers = candidates.filter((o) => o.id !== piece.id && Math.abs(o.floorZ - piece.floorZ) <= 0.05);
-  if (peers.length === 0) return flags;
-  for (let i = 0; i < n; i++) {
-    const a = piece.points[i], b = piece.points[(i + 1) % n];
-    flags[i] = peers.some((o) => {
-      const m = o.points.length;
-      for (let j = 0; j < m; j++) {
-        const oa = o.points[j], ob = o.points[(j + 1) % m];
-        if (
-          (Math.abs(a.x - ob.x) <= 0.026 &&
-            Math.abs(a.y - ob.y) <= 0.026 &&
-            Math.abs(b.x - oa.x) <= 0.026 &&
-            Math.abs(b.y - oa.y) <= 0.026 &&
-            distance2D(a, ob) <= 0.025 &&
-            distance2D(b, oa) <= 0.025) ||
-          (Math.abs(a.x - oa.x) <= 0.026 &&
-            Math.abs(a.y - oa.y) <= 0.026 &&
-            Math.abs(b.x - ob.x) <= 0.026 &&
-            Math.abs(b.y - ob.y) <= 0.026 &&
-            distance2D(a, oa) <= 0.025 &&
-            distance2D(b, ob) <= 0.025)
-        ) {
-          return true;
-        }
-      }
-      return false;
-    });
-  }
-  return flags;
-}
-
-function traceOuterTrenchEdges(rc: CanvasRenderContext, ctx: CanvasRenderingContext2D, pts: readonly Point2D[], seams: readonly boolean[]): void {
-  ctx.beginPath();
-  for (let i = 0; i < pts.length; i++) {
-    if (seams[i]) continue;
-    const sa = rc.worldToScreen(pts[i].x, pts[i].y), sb = rc.worldToScreen(pts[(i + 1) % pts.length].x, pts[(i + 1) % pts.length].y);
-    if (i === 0 || seams[i - 1]) ctx.moveTo(sa.x, sa.y);
-    ctx.lineTo(sb.x, sb.y);
-  }
-}
-
 function drawTrenchChannelVisuals(rc: CanvasRenderContext, ctx: CanvasRenderingContext2D, piece: TerrainPiece, seamFlags: readonly boolean[]): void {
   if (rc.pxPerInch < 9) return;
   const pts = piece.points, n = pts.length;
@@ -785,85 +711,6 @@ function drawTrenchChannelVisuals(rc: CanvasRenderContext, ctx: CanvasRenderingC
   ctx.restore();
 }
 
-export function strokePolygonSkippingBreaches(rc: CanvasRenderContext, 
-  ctx: CanvasRenderingContext2D,
-  points: readonly Point2D[],
-  breachPieces: readonly TerrainPiece[]
-): void {
-  const n = points.length;
-  if (n < 2) return;
-
-  const breachBounds = breachPieces.map((bp) => {
-    let minX = Number.POSITIVE_INFINITY;
-    let maxX = Number.NEGATIVE_INFINITY;
-    let minY = Number.POSITIVE_INFINITY;
-    let maxY = Number.NEGATIVE_INFINITY;
-    for (const pt of bp.points) {
-      if (pt.x < minX) minX = pt.x;
-      if (pt.x > maxX) maxX = pt.x;
-      if (pt.y < minY) minY = pt.y;
-      if (pt.y > maxY) maxY = pt.y;
-    }
-    return { bp, minX: minX - 0.08, maxX: maxX + 0.08, minY: minY - 0.08, maxY: maxY + 0.08 };
-  });
-
-  ctx.beginPath();
-  const samples = 24;
-  for (let i = 0; i < n; i++) {
-    const a = points[i];
-    const b = points[(i + 1) % n];
-    const edgeLen = distance2D(a, b);
-    if (edgeLen <= 1e-5) continue;
-
-    const eMinX = Math.min(a.x, b.x);
-    const eMaxX = Math.max(a.x, b.x);
-    const eMinY = Math.min(a.y, b.y);
-    const eMaxY = Math.max(a.y, b.y);
-    const nearBreaches = breachBounds.filter(
-      (bb) =>
-        eMaxX >= bb.minX &&
-        eMinX <= bb.maxX &&
-        eMaxY >= bb.minY &&
-        eMinY <= bb.maxY
-    );
-    if (nearBreaches.length === 0) {
-      const sa = rc.worldToScreen(a.x, a.y);
-      const sb = rc.worldToScreen(b.x, b.y);
-      ctx.moveTo(sa.x, sa.y);
-      ctx.lineTo(sb.x, sb.y);
-      continue;
-    }
-
-    const steps = Math.max(samples, Math.ceil(edgeLen / 0.15));
-    let penDown = false;
-    for (let s = 0; s <= steps; s++) {
-      const t = s / steps;
-      const wx = a.x + (b.x - a.x) * t;
-      const wy = a.y + (b.y - a.y) * t;
-      const pt = { x: wx, y: wy };
-      const insideBreach = nearBreaches.some(
-        ({ bp, minX, maxX, minY, maxY }) =>
-          wx >= minX &&
-          wx <= maxX &&
-          wy >= minY &&
-          wy <= maxY &&
-          (pointInPolygon(pt, bp.points) ||
-            distanceToPolygonEdges(pt, bp.points) <= 0.06)
-      );
-      const sp = rc.worldToScreen(wx, wy);
-      if (insideBreach) {
-        penDown = false;
-      } else if (!penDown) {
-        ctx.moveTo(sp.x, sp.y);
-        penDown = true;
-      } else {
-        ctx.lineTo(sp.x, sp.y);
-      }
-    }
-  }
-  ctx.stroke();
-}
-
 export function computeOuterMarginScreenCenter(rc: CanvasRenderContext, 
   parts: readonly TerrainPiece[],
   boxH: number
@@ -899,175 +746,6 @@ export function computeOuterMarginScreenCenter(rc: CanvasRenderContext,
     boxHeightPx: boxH,
     viewportHeightPx: rc.cssHeight,
   });
-}
-
-export function doesScreenBoxOverlapAnyActiveUnit(rc: CanvasRenderContext, 
-  boxLeft: number,
-  boxRight: number,
-  boxTop: number,
-  boxBottom: number
-): boolean {
-  const state = rc.store.getState();
-  const ruleset = rc.store.getRuleset();
-  for (const profile of [
-    ...state.rosters.south.profiles,
-    ...state.rosters.north.profiles,
-  ]) {
-    const u = state.units[profile.id];
-    if (!u || isUnitNonBlocking(u, ruleset.statusFlags)) continue;
-    const sc = rc.worldToScreen(u.x, u.y);
-    const { rx, ry } = getBaseRadiiInches(profile.base);
-    const rPx = Math.max(rx, ry) * rc.pxPerInch + 12;
-    if (
-      sc.x + rPx >= boxLeft - 4 &&
-      sc.x - rPx <= boxRight + 4 &&
-      sc.y + rPx + 12 >= boxTop - 4 &&
-      sc.y - rPx <= boxBottom + 4
-    ) {
-      return true;
-    }
-  }
-  return false;
-}
-
-export function isFerroConcretePillboxPiece(piece: TerrainPiece): boolean {
-  if (piece.tags.includes("high_ground")) return false;
-  return (
-    piece.tags.includes("pillbox") || piece.tags.includes("ferro_concrete")
-  );
-}
-
-export function isHighGroundTerracePiece(piece: TerrainPiece): boolean {
-  if (!piece.tags.includes("high_ground")) return false;
-  if (isWalkableRampPiece(piece)) return false;
-  if (
-    piece.partRole === "wall" ||
-    piece.partRole === "cover" ||
-    piece.partRole === "footprint" ||
-    piece.tags.includes("non_standable") ||
-    piece.tags.includes("impassable")
-  ) {
-    return false;
-  }
-  return (
-    piece.partRole !== "ladder" &&
-    !piece.tags.includes("ladder") &&
-    !piece.tags.includes("stairs")
-  );
-}
-
-export function isIchorPitPiece(piece: TerrainPiece): boolean {
-  return piece.tags.includes("ichor_pit");
-}
-
-export function isCourtyardPlazaPiece(piece: TerrainPiece): boolean {
-  return (
-    piece.tags.includes("courtyard_plaza") ||
-    piece.tags.includes("open_plaza")
-  );
-}
-
-export function isLandmarkPiece(piece: TerrainPiece): boolean {
-  if (
-    piece.partRole === "wall" ||
-    piece.partRole === "doorway" ||
-    piece.partRole === "window" ||
-    piece.tags.includes("wall")
-  ) {
-    return false;
-  }
-  return (
-    piece.tags.includes("landmark") ||
-    piece.partRole === "landmark" ||
-    piece.tags.includes("field_shrine") ||
-    piece.tags.includes("altar_of_torment") ||
-    piece.presetId === "landmark"
-  );
-}
-
-export function isBarbedWirePiece(piece: TerrainPiece): boolean {
-  return (
-    piece.presetId === "barbed_wire" ||
-    piece.tags.includes("barbed_wire") ||
-    /barbed\s*wire|razor\s*wire/i.test(piece.label)
-  );
-}
-
-export function isWalkableRampPiece(piece: TerrainPiece): boolean {
-  if (
-    piece.partRole === "ladder" ||
-    piece.tags.includes("ladder") ||
-    piece.tags.includes("stairs")
-  ) {
-    return false;
-  }
-  return (
-    piece.tags.includes("rear_approach") ||
-    ((piece.tags.includes("ramp") || piece.tags.includes("slope")) &&
-      (piece.tags.includes("raised_ground") || piece.presetId === "hill") &&
-      Boolean(piece.compoundId || piece.tags.includes("ramp")))
-  );
-}
-
-export function isRockyPlateauOrHillPiece(piece: TerrainPiece): boolean {
-  if (
-    isWalkableRampPiece(piece) ||
-    isLandmarkPiece(piece) ||
-    isFerroConcretePillboxPiece(piece) ||
-    isHighGroundTerracePiece(piece)
-  ) {
-    return false;
-  }
-  if (piece.presetId === "hill") return true;
-  return (
-    piece.tags.includes("raised_ground") &&
-    !piece.tags.includes("trench_wall")
-  );
-}
-
-export function isRaisedEarthworkBankPiece(piece: TerrainPiece): boolean {
-  if (
-    isWalkableRampPiece(piece) ||
-    isRockyPlateauOrHillPiece(piece) ||
-    isFerroConcretePillboxPiece(piece) ||
-    isHighGroundTerracePiece(piece)
-  ) {
-    return false;
-  }
-  return (
-    piece.tags.includes("raised_ground") &&
-    piece.tags.includes("trench_wall") &&
-    piece.floorZ > 0.25
-  );
-}
-
-export function isElevatedBridgeSpanPiece(piece: TerrainPiece): boolean {
-  return (
-    piece.tags.includes("bridge") &&
-    piece.floorZ >= 2.0 - 1e-4 &&
-    piece.partRole !== "cover" &&
-    !piece.tags.includes("non_standable")
-  );
-}
-
-export function isLinearCoverOrParapetPiece(piece: TerrainPiece): boolean {
-  if (
-    piece.tags.includes("smoke") ||
-    piece.tags.includes("catwalk_narrow") ||
-    piece.partRole === "wall" ||
-    piece.partRole === "window" ||
-    piece.partRole === "doorway" ||
-    piece.partRole === "breach" ||
-    piece.tags.includes("wall") ||
-    isLandmarkPiece(piece) ||
-    isLadderTerrainPiece(piece)
-  ) {
-    return false;
-  }
-  return (
-    piece.partRole === "cover" ||
-    (piece.presetId === "low_wall" && !piece.partRole)
-  );
 }
 
 function hashTerrainSeed(id: string): number {
@@ -1632,147 +1310,6 @@ function drawRaisedEarthworkBankDetail(
   ctx.stroke();
 
   ctx.restore();
-}
-
-/**
- * Computes the unit upslope direction vector for a walkable ramp/rear-approach piece:
- *  1. Finds the sibling platform piece sharing `rampPiece.compoundId` (`other.id !== rampPiece.id`,
- *     picking highest `floorZ`, or largest polygon area / highest `blockingZ` if `floorZ` ties).
- *  2. Finds the ramp polygon edge `(A, B)` whose midpoint has minimum distance to that sibling platform polygon.
- *  3. Computes the unit normal perpendicular to `(B - A)` and flips sign so `dot(normal, siblingCentroid - rampCentroid) > 0`.
- *     (Fallback when standalone with no sibling: normal to longest edge oriented toward `rampCentroid -> boardCenter`.)
- */
-export function computeRampUpslopeVector(
-  rampPiece: TerrainPiece,
-  allTerrain: readonly TerrainPiece[],
-  boardCenter: Point2D = { x: 24, y: 24 }
-): Point2D {
-  const pts = rampPiece.points;
-  const n = pts.length;
-  if (n < 2) return { x: 0, y: 1 };
-
-  const rampCentroid = polygonCentroid(pts);
-
-  let sibling: TerrainPiece | null = null;
-  let siblingArea = -1;
-  if (rampPiece.compoundId) {
-    for (const other of allTerrain) {
-      if (
-        other.id === rampPiece.id ||
-        other.compoundId !== rampPiece.compoundId ||
-        other.points.length < 3
-      ) {
-        continue;
-      }
-      const area = polygonUnsignedArea(other.points);
-      if (!sibling) {
-        sibling = other;
-        siblingArea = area;
-        continue;
-      }
-      const dz = other.floorZ - sibling.floorZ;
-      if (dz > 1e-4) {
-        sibling = other;
-        siblingArea = area;
-      } else if (Math.abs(dz) <= 1e-4) {
-        const dArea = area - siblingArea;
-        if (dArea > 1e-4) {
-          sibling = other;
-          siblingArea = area;
-        } else if (
-          Math.abs(dArea) <= 1e-4 &&
-          other.blockingZ > sibling.blockingZ + 1e-4
-        ) {
-          sibling = other;
-          siblingArea = area;
-        }
-      }
-    }
-  }
-
-  if (sibling) {
-    const siblingCentroid = polygonCentroid(sibling.points);
-    const toSibX = siblingCentroid.x - rampCentroid.x;
-    const toSibY = siblingCentroid.y - rampCentroid.y;
-    const toSibLen = Math.hypot(toSibX, toSibY);
-
-    let bestDist = Number.POSITIVE_INFINITY;
-    let bestScore = -1;
-    let bestNormal: Point2D | null = null;
-
-    for (let i = 0; i < n; i++) {
-      const a = pts[i];
-      const b = pts[(i + 1) % n];
-      const ex = b.x - a.x;
-      const ey = b.y - a.y;
-      const eLen = Math.hypot(ex, ey);
-      if (eLen <= 1e-5) continue;
-
-      const mid = { x: (a.x + b.x) * 0.5, y: (a.y + b.y) * 0.5 };
-      const dist = pointInPolygon(mid, sibling.points)
-        ? 0
-        : distanceToPolygonEdges(mid, sibling.points);
-
-      let nx = -ey / eLen;
-      let ny = ex / eLen;
-      let dotSib = nx * toSibX + ny * toSibY;
-      if (dotSib < 0) {
-        nx = -nx;
-        ny = -ny;
-        dotSib = -dotSib;
-      } else if (Math.abs(dotSib) <= 1e-9) {
-        const toMidX = mid.x - rampCentroid.x;
-        const toMidY = mid.y - rampCentroid.y;
-        if (nx * toMidX + ny * toMidY < 0) {
-          nx = -nx;
-          ny = -ny;
-        }
-      }
-
-      const align = toSibLen > 1e-5 ? Math.max(0.05, dotSib / toSibLen) : 1;
-      const tieScore = eLen * align;
-
-      if (
-        dist < bestDist - 1e-3 ||
-        (Math.abs(dist - bestDist) <= 1e-3 && tieScore > bestScore)
-      ) {
-        bestDist = dist;
-        bestScore = tieScore;
-        bestNormal = { x: nx, y: ny };
-      }
-    }
-
-    if (bestNormal) {
-      return bestNormal;
-    }
-  }
-
-  // Standalone fallback: normal to longest edge oriented toward `rampCentroid -> boardCenter`
-  let longestLen = 0;
-  let bestA = pts[0];
-  let bestB = pts[1 % n];
-  for (let i = 0; i < n; i++) {
-    const a = pts[i];
-    const b = pts[(i + 1) % n];
-    const eLen = distance2D(a, b);
-    if (eLen > longestLen) {
-      longestLen = eLen;
-      bestA = a;
-      bestB = b;
-    }
-  }
-  if (longestLen <= 1e-5) {
-    return { x: 0, y: 1 };
-  }
-  let nx = -(bestB.y - bestA.y) / longestLen;
-  let ny = (bestB.x - bestA.x) / longestLen;
-  const toCenterX = boardCenter.x - rampCentroid.x;
-  const toCenterY = boardCenter.y - rampCentroid.y;
-  if (nx * toCenterX + ny * toCenterY < 0) {
-    nx = -nx;
-    ny = -ny;
-  }
-  return { x: nx, y: ny };
 }
 
 function drawWalkableRampDetail(
@@ -3027,72 +2564,6 @@ export function drawTerrainSubPartDetail(rc: CanvasRenderContext,
   }
 }
 
-export function computeFloorBadgeInwardDirections(
-  floorScreenAnchor: Point2D,
-  placedBoxes: readonly ScreenBadgeBox[]
-): { normalDir: Point2D; tangentDir: Point2D } {
-  let nearestDist = Number.POSITIVE_INFINITY;
-  let awayX = 0;
-  let awayY = -1;
-  for (const b of placedBoxes) {
-    const bcx = (b.minX + b.maxX) * 0.5;
-    const bcy = (b.minY + b.maxY) * 0.5;
-    const dx = floorScreenAnchor.x - bcx;
-    const dy = floorScreenAnchor.y - bcy;
-    const dist = Math.hypot(dx, dy);
-    if (dist < nearestDist && dist <= 90) {
-      nearestDist = dist;
-      if (dist > 1e-3) {
-        awayX = dx / dist;
-        awayY = dy / dist;
-      }
-    }
-  }
-  return {
-    normalDir: { x: awayX, y: awayY },
-    tangentDir: { x: -awayY, y: awayX },
-  };
-}
-
-export function computePieceScreenAxes(rc: CanvasRenderContext, piece: TerrainPiece): {
-  tangentDir: Point2D;
-  normalDir: Point2D;
-  edgeLenPx: number;
-} {
-  let bestLen = 0;
-  let bestA = piece.points[0] ?? { x: 0, y: 0 };
-  let bestB = piece.points[1] ?? { x: 1, y: 0 };
-  for (let i = 0; i < piece.points.length; i++) {
-    const a = piece.points[i];
-    const b = piece.points[(i + 1) % piece.points.length];
-    const len = distance2D(a, b);
-    if (len > bestLen) {
-      bestLen = len;
-      bestA = a;
-      bestB = b;
-    }
-  }
-  const sa = rc.worldToScreen(bestA.x, bestA.y);
-  const sb = rc.worldToScreen(bestB.x, bestB.y);
-  const dx = sb.x - sa.x;
-  const dy = sb.y - sa.y;
-  const sLen = Math.hypot(dx, dy);
-  if (sLen <= 1e-4) {
-    return {
-      tangentDir: { x: 1, y: 0 },
-      normalDir: { x: 0, y: 1 },
-      edgeLenPx: 0,
-    };
-  }
-  const tx = dx / sLen;
-  const ty = dy / sLen;
-  return {
-    tangentDir: { x: tx, y: ty },
-    normalDir: { x: -ty, y: tx },
-    edgeLenPx: sLen,
-  };
-}
-
 export function drawCompoundTerrainGroupBadges(rc: CanvasRenderContext, 
   ctx: CanvasRenderingContext2D,
   terrain: readonly TerrainPiece[],
@@ -3252,414 +2723,6 @@ export function drawCompoundTerrainGroupBadges(rc: CanvasRenderContext,
   }
 }
 
-export function drawXRayElevationOverlay(rc: CanvasRenderContext, 
-  ctx: CanvasRenderingContext2D,
-  terrain: readonly TerrainPiece[],
-  floorPillIds?: ReadonlySet<string>,
-  sharedPlacedBoxes?: ScreenBadgeBox[],
-  unitScreenRects?: readonly ScreenRect[]
-): void {
-  if (terrain.length === 0) return;
-
-  const placedBoxes: ScreenBadgeBox[] = sharedPlacedBoxes ?? [];
-  const resolvedUnitRects = unitScreenRects ?? getFrameUnitScreenRects(rc);
-
-  // Pass 1: Walkable Elevation Tier Color-Tinting & Sliced Open-Only 1.0" Ledge Drop-Off Rims
-  for (const piece of terrain) {
-    if (piece.points.length < 3) continue;
-    if (!isWalkableXRayDeckPiece(piece)) continue;
-
-    let fillTint = "rgba(148, 163, 184, 0.08)";
-    let strokeTint = "rgba(148, 163, 184, 0.45)";
-    if (piece.floorZ < -0.1) {
-      fillTint = "rgba(217, 119, 6, 0.22)";
-      strokeTint = "#f59e0b";
-    } else if (piece.floorZ > 3.5) {
-      fillTint = "rgba(192, 132, 254, 0.26)";
-      strokeTint = "#e879f9";
-    } else if (piece.floorZ >= 0.5) {
-      fillTint = "rgba(45, 212, 191, 0.22)";
-      strokeTint = "#2dd4bf";
-    }
-
-    const siblingBreaches = piece.compoundId
-      ? terrain.filter(
-          (other) =>
-            other.id !== piece.id &&
-            other.compoundId === piece.compoundId &&
-            (other.partRole === "breach" ||
-              other.tags.includes("aperture_breach_both"))
-        )
-      : [];
-
-    ctx.save();
-    ctx.beginPath();
-    piece.points.forEach((pt, idx) => {
-      const sp = rc.worldToScreen(pt.x, pt.y);
-      if (idx === 0) ctx.moveTo(sp.x, sp.y);
-      else ctx.lineTo(sp.x, sp.y);
-    });
-    ctx.closePath();
-    ctx.fillStyle = fillTint;
-    ctx.fill();
-    ctx.strokeStyle = strokeTint;
-    ctx.lineWidth = 1.8;
-    const trenchSeams = isTrenchChannelPiece(piece) ? findTrenchSeamEdgeFlags(piece, terrain) : null;
-    if (siblingBreaches.length > 0) {
-      strokePolygonSkippingBreaches(rc, ctx, piece.points, siblingBreaches);
-    } else if (trenchSeams?.some(Boolean)) {
-      traceOuterTrenchEdges(rc, ctx, piece.points, trenchSeams);
-      ctx.stroke();
-    } else {
-      ctx.stroke();
-    }
-    ctx.restore();
-  }
-
-  const { rimSegments, climbPillSegments } =
-    computeOpenXRayLedgeSegments(terrain);
-
-  // Draw coral-red 1.0" Ledge Knockdown rims ONLY along genuine open un-walled drop-off segments
-  ctx.save();
-  for (const rim of rimSegments) {
-    const sa = rc.worldToScreen(rim.start.x, rim.start.y);
-    const sb = rc.worldToScreen(rim.end.x, rim.end.y);
-    ctx.beginPath();
-    ctx.moveTo(sa.x, sa.y);
-    ctx.lineTo(sb.x, sb.y);
-    ctx.strokeStyle = "rgba(251, 113, 133, 0.92)";
-    ctx.lineWidth = 2.8;
-    ctx.stroke();
-
-    const insetWorld = Math.min(1.0, rim.segLenInches * 0.45);
-    const ia = rc.worldToScreen(
-      rim.start.x - rim.outNormal.x * insetWorld,
-      rim.start.y - rim.outNormal.y * insetWorld
-    );
-    const ib = rc.worldToScreen(
-      rim.end.x - rim.outNormal.x * insetWorld,
-      rim.end.y - rim.outNormal.y * insetWorld
-    );
-    ctx.beginPath();
-    ctx.moveTo(ia.x, ia.y);
-    ctx.lineTo(ib.x, ib.y);
-    ctx.setLineDash([4, 4]);
-    ctx.strokeStyle = "rgba(251, 113, 133, 0.52)";
-    ctx.lineWidth = 1.25;
-    ctx.stroke();
-    ctx.setLineDash([]);
-  }
-  ctx.restore();
-
-  // Pass 2: Ladders, Explicit Multi-Floor Apertures (`WIN`, `DOOR`, `BREACH`) & Standalone Climbable Walls
-  // Placed into `placedBoxes` first so aperture badges stay pinned to their exact wall opening.
-  for (const piece of terrain) {
-    if (piece.points.length < 3) continue;
-    const isLadder = isLadderTerrainPiece(piece);
-    const aperture = classifyMultiFloorAperturePiece(piece, terrain);
-
-    if (isLadder) {
-      ctx.save();
-      ctx.beginPath();
-      piece.points.forEach((pt, idx) => {
-        const sp = rc.worldToScreen(pt.x, pt.y);
-        if (idx === 0) ctx.moveTo(sp.x, sp.y);
-        else ctx.lineTo(sp.x, sp.y);
-      });
-      ctx.closePath();
-      ctx.fillStyle = "rgba(16, 185, 129, 0.28)";
-      ctx.fill();
-      ctx.strokeStyle = "#34d399";
-      ctx.lineWidth = 2;
-      ctx.stroke();
-
-      const c = polygonCentroid(piece.points);
-      const sc = rc.worldToScreen(c.x, c.y);
-      const axes = computePieceScreenAxes(rc, piece);
-      const upperZ = findConnectedUpperDeckFloorZ(piece, terrain);
-      const lText =
-        piece.floorZ > 0.1 && upperZ !== null
-          ? `⇈ ${formatSignedInches(piece.floorZ)}→${formatSignedInches(upperZ)}`
-          : "⇈ OPEN CLIMB";
-      ctx.font = "800 9px 'Segoe UI', system-ui, sans-serif";
-      const lw = ctx.measureText(lText).width + 8;
-      const lh = 14;
-      const placed = placeNonOverlappingXRayBadge({
-        cx: sc.x,
-        cy: sc.y,
-        width: lw,
-        height: lh,
-        text: lText,
-        placedBoxes,
-        tangentDir: axes.tangentDir,
-        normalDir: axes.normalDir,
-        edgeLenPx: axes.edgeLenPx,
-        isValidCandidate: (cand) => {
-          const wPt = rc.screenToWorld(cand.x, cand.y);
-          return (
-            pointInPolygon(wPt, piece.points) ||
-            distanceToPolygonEdges(wPt, piece.points) <= 0.45
-          );
-        },
-      });
-      if (placed) {
-        ctx.fillStyle = "rgba(6, 40, 32, 0.94)";
-        ctx.strokeStyle = "#34d399";
-        ctx.lineWidth = 1.2;
-        roundRectPath(ctx, placed.x - lw / 2, placed.y - lh / 2, lw, lh, 4);
-        ctx.fill();
-        ctx.stroke();
-        ctx.fillStyle = "#a7f3d0";
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
-        ctx.fillText(lText, placed.x, placed.y + 0.5);
-      }
-      ctx.restore();
-    } else if (
-      aperture &&
-      !aperture.isSecondaryHiddenPart &&
-      rc.pxPerInch >= 13
-    ) {
-      const c = polygonCentroid(piece.points);
-      const sc = rc.worldToScreen(c.x, c.y);
-      const axes = computePieceScreenAxes(rc, piece);
-      ctx.save();
-      if (aperture.isUpperOnly) {
-        ctx.globalAlpha *= 0.28;
-      }
-      ctx.font = "800 8.5px 'Segoe UI', system-ui, sans-serif";
-      const ww = ctx.measureText(aperture.pillText).width + 8;
-      const wh = 13;
-      const placed = placeNonOverlappingXRayBadge({
-        cx: sc.x,
-        cy: sc.y,
-        width: ww,
-        height: wh,
-        text: aperture.pillText,
-        placedBoxes,
-        tangentDir: axes.tangentDir,
-        normalDir: axes.normalDir,
-        edgeLenPx: axes.edgeLenPx,
-        isValidCandidate: (cand) => {
-          const wPt = rc.screenToWorld(cand.x, cand.y);
-          return (
-            pointInPolygon(wPt, piece.points) ||
-            distanceToPolygonEdges(wPt, piece.points) <= 0.45
-          );
-        },
-      });
-      if (placed) {
-        ctx.fillStyle = "rgba(16, 20, 28, 0.94)";
-        ctx.strokeStyle = aperture.borderColor;
-        ctx.lineWidth = 1.1;
-        roundRectPath(ctx, placed.x - ww / 2, placed.y - wh / 2, ww, wh, 4);
-        ctx.fill();
-        ctx.stroke();
-        ctx.fillStyle = aperture.fgColor;
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
-        ctx.fillText(aperture.pillText, placed.x, placed.y + 0.5);
-      }
-      ctx.restore();
-    } else if (
-      !isWalkableXRayDeckPiece(piece) &&
-      !isLadder &&
-      !piece.tags.includes("impassable") &&
-      piece.blockingZ > 1.0 + 1e-4 &&
-      !piece.tags.includes("smoke") &&
-      !aperture
-    ) {
-      // Climbable standalone linear wall (e.g. 1.5" Ruined Stone Wall / 3.5" High Curtain Wall)
-      const c = polygonCentroid(piece.points);
-      const sc = rc.worldToScreen(c.x, c.y);
-      const axes = computePieceScreenAxes(rc, piece);
-      const wText = `🧗 SHEER +${piece.blockingZ.toFixed(1)}"`;
-      ctx.save();
-      ctx.font = "800 8.5px 'Segoe UI', system-ui, sans-serif";
-      const ww = ctx.measureText(wText).width + 8;
-      const wh = 13;
-      const placed = placeNonOverlappingXRayBadge({
-        cx: sc.x,
-        cy: sc.y,
-        width: ww,
-        height: wh,
-        text: wText,
-        placedBoxes,
-        tangentDir: axes.tangentDir,
-        normalDir: axes.normalDir,
-        edgeLenPx: axes.edgeLenPx,
-        isValidCandidate: (cand) => {
-          const wPt = rc.screenToWorld(cand.x, cand.y);
-          return (
-            pointInPolygon(wPt, piece.points) ||
-            distanceToPolygonEdges(wPt, piece.points) <= 0.45
-          );
-        },
-      });
-      if (placed) {
-        ctx.fillStyle = "rgba(48, 26, 6, 0.94)";
-        ctx.strokeStyle = "#f59e0b";
-        ctx.lineWidth = 1.1;
-        roundRectPath(ctx, placed.x - ww / 2, placed.y - wh / 2, ww, wh, 4);
-        ctx.fill();
-        ctx.stroke();
-        ctx.fillStyle = "#fde68a";
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
-        ctx.fillText(wText, placed.x, placed.y + 0.5);
-      }
-      ctx.restore();
-    }
-  }
-
-  // Pass 3: `Z +X"` Floor Contour Badges in the SAME shared `placedBoxes` collision pass,
-  // avoiding unit rects (`[CODE]`, OoA markers) and previously placed terrain badges while staying inside the deck polygon.
-  for (const piece of terrain) {
-    if (piece.points.length < 3) continue;
-    if (
-      !isFloorElevationPillCandidate(piece) ||
-      (floorPillIds && !floorPillIds.has(piece.id))
-    ) {
-      continue;
-    }
-    const strokeTint =
-      piece.floorZ < -0.1
-        ? "#f59e0b"
-        : piece.floorZ > 3.5
-        ? "#e879f9"
-        : "#2dd4bf";
-    const badgeFg =
-      piece.floorZ < -0.1
-        ? "#fde68a"
-        : piece.floorZ > 3.5
-        ? "#fae8ff"
-        : "#ccfbf1";
-
-    const c = computeFloorPillWorldAnchor(piece, terrain);
-    const sc = rc.worldToScreen(c.x, c.y);
-    const { normalDir, tangentDir } = computeFloorBadgeInwardDirections(
-      sc,
-      placedBoxes
-    );
-    const zLabel = `Z ${formatSignedInches(piece.floorZ)}`;
-    ctx.save();
-    ctx.font = "800 10px 'Segoe UI', system-ui, sans-serif";
-    const zw = ctx.measureText(zLabel).width + 10;
-    const zh = 16;
-    const polyScreen = piece.points.map((pt) => rc.worldToScreen(pt.x, pt.y));
-    const placed = placeTerrainElevationPill({
-      anchor: sc,
-      width: zw,
-      height: zh,
-      polygonScreen: polyScreen,
-      occupiedRects: placedBoxes,
-      unitRects: resolvedUnitRects,
-      normalDir,
-      tangentDir,
-      gapPx: 3,
-      meta: { kind: "terrain_elev", id: piece.id, text: zLabel },
-    });
-    if (placed.dimmed) {
-      ctx.globalAlpha *= placed.alpha;
-    }
-    ctx.fillStyle = "rgba(9, 13, 18, 0.94)";
-    ctx.strokeStyle = strokeTint;
-    ctx.lineWidth = 1.3;
-    roundRectPath(ctx, placed.x - zw / 2, placed.y - zh / 2, zw, zh, 5);
-    ctx.fill();
-    ctx.stroke();
-    ctx.fillStyle = badgeFg;
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillText(zLabel, placed.x, placed.y + 0.5);
-    if (!placed.collidedFallback) {
-      placedBoxes.push(placed.rect);
-    }
-    ctx.restore();
-  }
-
-  // Pass 4: Prioritized Open-Ledge Climb Pills (`🧗 +6.0"` before `🧗 +3.0"`, max 1 per open ledge direction),
-  // nudging away from unit tokens and skipping any `🧗` pill that overlaps an active unit token.
-  if (rc.pxPerInch >= 12 && climbPillSegments.length > 0) {
-    ctx.save();
-    ctx.font = "800 8.5px 'Segoe UI', system-ui, sans-serif";
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    for (const seg of climbPillSegments) {
-      const sa = rc.worldToScreen(seg.start.x, seg.start.y);
-      const sb = rc.worldToScreen(seg.end.x, seg.end.y);
-      const sm = rc.worldToScreen(seg.mid.x, seg.mid.y);
-      const sOut = rc.worldToScreen(
-        seg.mid.x + seg.outNormal.x,
-        seg.mid.y + seg.outNormal.y
-      );
-      const sDx = sb.x - sa.x;
-      const sDy = sb.y - sa.y;
-      const sLen = Math.hypot(sDx, sDy);
-      const nDx = sOut.x - sm.x;
-      const nDy = sOut.y - sm.y;
-      const nLen = Math.hypot(nDx, nDy);
-
-      const bw = ctx.measureText(seg.badgeText).width + 7;
-      const bh = 13;
-      const placed = placeNonOverlappingXRayBadge({
-        cx: sm.x,
-        cy: sm.y,
-        width: bw,
-        height: bh,
-        text: seg.badgeText,
-        placedBoxes,
-        tangentDir:
-          sLen > 1e-4 ? { x: sDx / sLen, y: sDy / sLen } : { x: 1, y: 0 },
-        normalDir:
-          nLen > 1e-4 ? { x: nDx / nLen, y: nDy / nLen } : { x: 0, y: 1 },
-        edgeLenPx: sLen,
-        isValidCandidate: (cand) =>
-          !doesScreenBoxOverlapAnyActiveUnit(rc, 
-            cand.x - bw * 0.5,
-            cand.x + bw * 0.5,
-            cand.y - bh * 0.5,
-            cand.y + bh * 0.5
-          ),
-      });
-      if (!placed) continue;
-
-      ctx.fillStyle = seg.isOpenTraversal
-        ? "rgba(6, 42, 34, 0.94)"
-        : "rgba(48, 26, 6, 0.94)";
-      ctx.strokeStyle = seg.isOpenTraversal ? "#34d399" : "#f59e0b";
-      ctx.lineWidth = 1.1;
-      roundRectPath(ctx, placed.x - bw / 2, placed.y - bh / 2, bw, bh, 4);
-      ctx.fill();
-      ctx.stroke();
-      ctx.fillStyle = seg.isOpenTraversal ? "#a7f3d0" : "#fde68a";
-      ctx.fillText(seg.badgeText, placed.x, placed.y + 0.5);
-    }
-    ctx.restore();
-  }
-}
-
-export function drawXRayHudBanner(rc: CanvasRenderContext, ctx: CanvasRenderingContext2D): void {
-  const text =
-    '👁 X-RAY ELEVATION [Tab / Hold V]  •  Teal: +3"  •  Violet: +6"  •  ⇈ Open Climb  •  🧗 Sheer  •  Coral: 1" Ledge';
-  ctx.save();
-  ctx.font = "700 10.5px 'Segoe UI', system-ui, sans-serif";
-  const w = Math.min(rc.cssWidth - 28, ctx.measureText(text).width + 22);
-  const x = 14;
-  const y = 14;
-  ctx.fillStyle = "rgba(9, 16, 24, 0.92)";
-  ctx.strokeStyle = "#38bdf8";
-  ctx.lineWidth = 1.4;
-  roundRectPath(ctx, x, y, w, 24, 6);
-  ctx.fill();
-  ctx.stroke();
-  ctx.fillStyle = "#e0f2fe";
-  ctx.textAlign = "left";
-  ctx.textBaseline = "middle";
-  ctx.fillText(text, x + 11, y + 12.5);
-  ctx.restore();
-}
-
 export function getTerrainVisualStyle(piece: TerrainPiece): {
   fill: string;
   stroke: string;
@@ -3668,24 +2731,24 @@ export function getTerrainVisualStyle(piece: TerrainPiece): {
 } {
   if (piece.tags.includes("smoke")) {
     return {
-      fill: "rgba(148, 163, 184, 0.11)",
-      stroke: "rgba(203, 213, 225, 0.38)",
+      fill: TERRAIN_MATERIAL_THEME.smoke.fill,
+      stroke: TERRAIN_MATERIAL_THEME.smoke.stroke,
       borderWidth: 1.15,
       dashed: true,
     };
   }
   if (isWalkableRampPiece(piece)) {
     return {
-      fill: "rgba(92, 74, 52, 0.76)",
-      stroke: "#b89668",
+      fill: TERRAIN_MATERIAL_THEME.walkableRamp.fill,
+      stroke: TERRAIN_MATERIAL_THEME.walkableRamp.stroke,
       borderWidth: 1.8,
       dashed: false,
     };
   }
   if (isFerroConcretePillboxPiece(piece)) {
     return {
-      fill: "rgba(58, 67, 79, 0.90)",
-      stroke: "#9aa8ba",
+      fill: TERRAIN_MATERIAL_THEME.ferroConcrete.fill,
+      stroke: TERRAIN_MATERIAL_THEME.ferroConcrete.stroke,
       borderWidth: 2.1,
       dashed: false,
     };
@@ -3761,16 +2824,16 @@ export function getTerrainVisualStyle(piece: TerrainPiece): {
   }
   if (isIchorPitPiece(piece)) {
     return {
-      fill: "rgba(22, 24, 34, 0.90)",
-      stroke: "#7e8a9c",
+      fill: TERRAIN_MATERIAL_THEME.ichorPit.fill,
+      stroke: TERRAIN_MATERIAL_THEME.ichorPit.stroke,
       borderWidth: 2.2,
       dashed: false,
     };
   }
   if (isCourtyardPlazaPiece(piece)) {
     return {
-      fill: "rgba(62, 66, 74, 0.34)",
-      stroke: "rgba(148, 160, 174, 0.48)",
+      fill: TERRAIN_MATERIAL_THEME.courtyardPlaza.fill,
+      stroke: TERRAIN_MATERIAL_THEME.courtyardPlaza.stroke,
       borderWidth: 1.2,
       dashed: true,
     };
@@ -3783,64 +2846,64 @@ export function getTerrainVisualStyle(piece: TerrainPiece): {
     piece.tags.includes("climb_device")
   ) {
     return {
-      fill: "rgba(20, 74, 58, 0.78)",
-      stroke: "#34d399",
+      fill: TERRAIN_MATERIAL_THEME.ladder.fill,
+      stroke: TERRAIN_MATERIAL_THEME.ladder.stroke,
       borderWidth: 1.9,
       dashed: false,
     };
   }
   if (piece.partRole === "window") {
     return {
-      fill: "rgba(168, 130, 72, 0.56)",
-      stroke: "#facc15",
+      fill: TERRAIN_MATERIAL_THEME.window.fill,
+      stroke: TERRAIN_MATERIAL_THEME.window.stroke,
       borderWidth: 1.8,
       dashed: true,
     };
   }
   if (piece.partRole === "wall" || piece.tags.includes("wall")) {
     return {
-      fill: "rgba(44, 50, 60, 0.90)",
-      stroke: "#cbd5e1",
+      fill: TERRAIN_MATERIAL_THEME.sheerWall.fill,
+      stroke: TERRAIN_MATERIAL_THEME.sheerWall.stroke,
       borderWidth: 2.1,
       dashed: false,
     };
   }
   if (piece.tags.includes("bridge")) {
     return {
-      fill: "rgba(52, 38, 25, 0.86)",
-      stroke: "#c9965b",
+      fill: TERRAIN_MATERIAL_THEME.bridge.fill,
+      stroke: TERRAIN_MATERIAL_THEME.bridge.stroke,
       borderWidth: 1.9,
       dashed: false,
     };
   }
   if (isLandmarkPiece(piece)) {
     return {
-      fill: "rgba(54, 63, 76, 0.9)",
-      stroke: "#94a3b8",
+      fill: TERRAIN_MATERIAL_THEME.landmark.fill,
+      stroke: TERRAIN_MATERIAL_THEME.landmark.stroke,
       borderWidth: 2.0,
       dashed: false,
     };
   }
   if (isBarbedWirePiece(piece)) {
     return {
-      fill: "rgba(68, 44, 34, 0.38)",
-      stroke: "#b87352",
+      fill: TERRAIN_MATERIAL_THEME.barbedWire.fill,
+      stroke: TERRAIN_MATERIAL_THEME.barbedWire.stroke,
       borderWidth: 1.6,
       dashed: true,
     };
   }
   if (isRockyPlateauOrHillPiece(piece)) {
     return {
-      fill: "rgba(74, 68, 60, 0.82)",
-      stroke: "#a89f91",
+      fill: TERRAIN_MATERIAL_THEME.rockyPlateau.fill,
+      stroke: TERRAIN_MATERIAL_THEME.rockyPlateau.stroke,
       borderWidth: 2.05,
       dashed: false,
     };
   }
   if (isRaisedEarthworkBankPiece(piece)) {
     return {
-      fill: "rgba(86, 70, 50, 0.74)",
-      stroke: "#c2a174",
+      fill: TERRAIN_MATERIAL_THEME.raisedEarthwork.fill,
+      stroke: TERRAIN_MATERIAL_THEME.raisedEarthwork.stroke,
       borderWidth: 1.95,
       dashed: false,
     };
@@ -3852,690 +2915,124 @@ export function getTerrainVisualStyle(piece: TerrainPiece): {
     return {
       fill:
         piece.floorZ > 3.5
-          ? "rgba(88, 76, 108, 0.68)"
-          : "rgba(68, 82, 96, 0.64)",
-      stroke: piece.floorZ > 3.5 ? "#d8b4fe" : "#93c5fd",
+          ? TERRAIN_MATERIAL_THEME.upperFloorHigh.fill
+          : TERRAIN_MATERIAL_THEME.upperFloorMid.fill,
+      stroke:
+        piece.floorZ > 3.5
+          ? TERRAIN_MATERIAL_THEME.upperFloorHigh.stroke
+          : TERRAIN_MATERIAL_THEME.upperFloorMid.stroke,
       borderWidth: 1.9,
       dashed: false,
     };
   }
   if (piece.tags.includes("impassable") && !piece.tags.includes("blocking")) {
     return {
-      fill: "rgba(32, 16, 18, 0.88)",
-      stroke: "#f87171",
+      fill: TERRAIN_MATERIAL_THEME.impassableHazard.fill,
+      stroke: TERRAIN_MATERIAL_THEME.impassableHazard.stroke,
       borderWidth: 2.1,
       dashed: true,
     };
   }
   if (piece.tags.includes("impassable")) {
     return {
-      fill: "rgba(44, 50, 60, 0.9)",
-      stroke: "#94a3b8",
+      fill: TERRAIN_MATERIAL_THEME.impassableSolid.fill,
+      stroke: TERRAIN_MATERIAL_THEME.impassableSolid.stroke,
       borderWidth: 2.1,
       dashed: false,
     };
   }
   if (piece.tags.includes("dangerous_fire")) {
     return {
-      fill: "rgba(180, 52, 20, 0.48)",
-      stroke: "#fb923c",
+      fill: TERRAIN_MATERIAL_THEME.dangerousFire.fill,
+      stroke: TERRAIN_MATERIAL_THEME.dangerousFire.stroke,
       borderWidth: 1.9,
       dashed: true,
     };
   }
   if (piece.tags.includes("dangerous_gas")) {
     return {
-      fill: "rgba(116, 148, 28, 0.42)",
-      stroke: "#bef264",
+      fill: TERRAIN_MATERIAL_THEME.dangerousGas.fill,
+      stroke: TERRAIN_MATERIAL_THEME.dangerousGas.stroke,
       borderWidth: 1.9,
       dashed: true,
     };
   }
   if (piece.tags.includes("trench_wall") && piece.floorZ > 0) {
     return {
-      fill: "rgba(86, 72, 52, 0.64)",
-      stroke: "#c2a174",
+      fill: TERRAIN_MATERIAL_THEME.trenchWall.fill,
+      stroke: TERRAIN_MATERIAL_THEME.trenchWall.stroke,
       borderWidth: 2.0,
       dashed: false,
     };
   }
   if (piece.presetId === "blocker") {
     return {
-      fill: "rgba(52, 58, 68, 0.82)",
-      stroke: "#cbd5e1",
+      fill: TERRAIN_MATERIAL_THEME.blocker.fill,
+      stroke: TERRAIN_MATERIAL_THEME.blocker.stroke,
       borderWidth: 2.1,
       dashed: false,
     };
   }
   if (piece.presetId === "ruin") {
     return {
-      fill: "rgba(74, 82, 94, 0.58)",
-      stroke: "#a3b1c2",
+      fill: TERRAIN_MATERIAL_THEME.ruin.fill,
+      stroke: TERRAIN_MATERIAL_THEME.ruin.stroke,
       borderWidth: 1.8,
       dashed: false,
     };
   }
   if (piece.presetId === "low_wall") {
     return {
-      fill: "rgba(126, 102, 66, 0.62)",
-      stroke: "#deb97e",
+      fill: TERRAIN_MATERIAL_THEME.lowCover.fill,
+      stroke: TERRAIN_MATERIAL_THEME.lowCover.stroke,
       borderWidth: 1.8,
       dashed: false,
     };
   }
   if (piece.presetId === "hill") {
     return {
-      fill: "rgba(74, 92, 62, 0.48)",
-      stroke: "#9ebd84",
+      fill: TERRAIN_MATERIAL_THEME.hill.fill,
+      stroke: TERRAIN_MATERIAL_THEME.hill.stroke,
       borderWidth: 1.8,
       dashed: false,
     };
   }
   if (piece.presetId === "trench" || piece.tags.includes("trench")) {
     return {
-      fill: "rgba(33, 25, 20, 0.8)",
-      stroke: "#9c7853",
+      fill: TERRAIN_MATERIAL_THEME.sunkenTrench.fill,
+      stroke: TERRAIN_MATERIAL_THEME.sunkenTrench.stroke,
       borderWidth: 2,
       dashed: false,
     };
   }
   if (piece.tags.includes("mined")) {
     return {
-      fill: "rgba(154, 52, 18, 0.44)",
-      stroke: "#fb923c",
+      fill: TERRAIN_MATERIAL_THEME.mined.fill,
+      stroke: TERRAIN_MATERIAL_THEME.mined.stroke,
       borderWidth: 1.9,
       dashed: true,
     };
   }
   if (piece.presetId === "barbed_wire") {
     return {
-      fill: "rgba(104, 56, 38, 0.46)",
-      stroke: "#e58e65",
+      fill: TERRAIN_MATERIAL_THEME.barbedWire.presetFill,
+      stroke: TERRAIN_MATERIAL_THEME.barbedWire.presetStroke,
       borderWidth: 1.8,
       dashed: true,
     };
   }
   if (piece.presetId === "dangerous" || piece.tags.includes("dangerous")) {
     return {
-      fill: "rgba(138, 48, 34, 0.42)",
-      stroke: "#e06d53",
+      fill: TERRAIN_MATERIAL_THEME.dangerousGeneric.fill,
+      stroke: TERRAIN_MATERIAL_THEME.dangerousGeneric.stroke,
       borderWidth: 1.6,
       dashed: true,
     };
   }
   return {
-    fill: "rgba(94, 80, 58, 0.42)",
-    stroke: "#bfa378",
+    fill: TERRAIN_MATERIAL_THEME.difficultGround.fill,
+    stroke: TERRAIN_MATERIAL_THEME.difficultGround.stroke,
     borderWidth: 1.6,
     dashed: true,
   };
-}
-
-export interface ComputedXRayLedgeSegment {
-  pieceId: string;
-  groupKey: string;
-  pieceFloorZ: number;
-  start: Point2D;
-  end: Point2D;
-  mid: Point2D;
-  outNormal: Point2D;
-  segLenInches: number;
-  dropDelta: number;
-  isOpenTraversal: boolean;
-  badgeText: string;
-}
-
-export function isLadderTerrainPiece(p: TerrainPiece): boolean {
-  return (
-    p.partRole === "ladder" ||
-    p.tags.includes("ladder") ||
-    p.tags.includes("stairs") ||
-    p.tags.includes("ramp") ||
-    p.tags.includes("climb_device")
-  );
-}
-
-export function isWalkableXRayDeckPiece(p: TerrainPiece): boolean {
-  return (
-    !p.tags.includes("impassable") &&
-    !p.tags.includes("wall") &&
-    !p.tags.includes("non_standable") &&
-    !p.tags.includes("aperture_breach_both") &&
-    p.partRole !== "wall" &&
-    p.partRole !== "window" &&
-    p.partRole !== "doorway" &&
-    p.partRole !== "breach" &&
-    p.partRole !== "cover" &&
-    p.partRole !== "landmark" &&
-    !isLadderTerrainPiece(p)
-  );
-}
-
-/**
- * Slices elevated walkable deck edges to extract:
- *  1. `rimSegments`: Open un-walled `>= 1.0"` drop-off segments (excluding solid perimeter walls & lintels).
- *  2. `climbPillSegments`: Deduplicated & prioritized `🧗 +X"` / `⇈ OPEN +X"` climb pills
- *     (computing true base-landing drop height so `+6.0"` beats narrow `+3.0"` outer lips,
- *     excluding wall/ladder/window/breach spans, and capping to at most `1` pill per continuous open ledge direction).
- */
-export function computeOpenXRayLedgeSegments(
-  terrain: readonly TerrainPiece[]
-): {
-  rimSegments: ComputedXRayLedgeSegment[];
-  climbPillSegments: ComputedXRayLedgeSegment[];
-} {
-  const rimSegments: ComputedXRayLedgeSegment[] = [];
-  const rawClimbCandidates: ComputedXRayLedgeSegment[] = [];
-
-  for (const piece of terrain) {
-    if (piece.points.length < 3 || piece.floorZ < 1.0 - 1e-4) continue;
-    if (!isWalkableXRayDeckPiece(piece)) continue;
-
-    const isTrenchOpenEdge =
-      piece.tags.includes("trench_wall") && piece.floorZ <= 3.0 + 1e-4;
-    const groupKey = piece.compoundId ?? piece.id;
-    const nPts = piece.points.length;
-
-    for (let i = 0; i < nPts; i++) {
-      const a = piece.points[i];
-      const b = piece.points[(i + 1) % nPts];
-      const edgeLen = distance2D(a, b);
-      if (edgeLen < 0.35) continue;
-
-      const edgeMid = { x: (a.x + b.x) * 0.5, y: (a.y + b.y) * 0.5 };
-      let nx = -(b.y - a.y) / edgeLen;
-      let ny = (b.x - a.x) / edgeLen;
-      if (
-        pointInPolygon(
-          { x: edgeMid.x + nx * 0.08, y: edgeMid.y + ny * 0.08 },
-          piece.points
-        )
-      ) {
-        nx = -nx;
-        ny = -ny;
-      }
-
-      const steps = Math.max(4, Math.ceil(edgeLen / 0.15));
-      interface SliceEval {
-        t0: number;
-        t1: number;
-        rimOpen: boolean;
-        climbEligible: boolean;
-        dropDelta: number;
-      }
-      const slices: SliceEval[] = [];
-
-      for (let s = 0; s < steps; s++) {
-        const t0 = s / steps;
-        const t1 = (s + 1) / steps;
-        const tm = (s + 0.5) / steps;
-        const mx = a.x + (b.x - a.x) * tm;
-        const my = a.y + (b.y - a.y) * tm;
-
-        let blockedByWall = false;
-        let touchesLadder = false;
-        let touchesWindowOrBreach = false;
-        let seamBridged = false;
-
-        for (const other of terrain) {
-          if (other.id === piece.id || other.points.length < 3) continue;
-          const otherWalkable = isWalkableXRayDeckPiece(other);
-          const otherLadder = isLadderTerrainPiece(other);
-          const topZ = Math.max(other.floorZ, other.blockingZ);
-          const botZ = other.undersideZ ?? Number.NEGATIVE_INFINITY;
-
-          // Solid walls, pillars, and upper doorway/window lintels blocking `[piece.floorZ, piece.floorZ + 1.45"]`
-          if (
-            !otherWalkable &&
-            !otherLadder &&
-            topZ >= piece.floorZ + 1.45 &&
-            botZ <= piece.floorZ + 1.0
-          ) {
-            for (const d of [-0.30, -0.14, 0.0, 0.14, 0.28, 0.42]) {
-              if (
-                pointInPolygon({ x: mx + nx * d, y: my + ny * d }, other.points)
-              ) {
-                blockedByWall = true;
-                break;
-              }
-            }
-          }
-          if (blockedByWall) break;
-
-          if (otherLadder) {
-            for (const d of [-0.32, -0.14, 0.0, 0.14, 0.35]) {
-              if (
-                pointInPolygon({ x: mx + nx * d, y: my + ny * d }, other.points)
-              ) {
-                touchesLadder = true;
-                break;
-              }
-            }
-          }
-
-          if (
-            other.partRole === "window" &&
-            other.blockingZ >= piece.floorZ + 0.45 &&
-            botZ <= piece.floorZ + 0.5
-          ) {
-            for (const d of [-0.32, -0.14, 0.0, 0.14, 0.32]) {
-              if (
-                pointInPolygon({ x: mx + nx * d, y: my + ny * d }, other.points)
-              ) {
-                touchesWindowOrBreach = true;
-                break;
-              }
-            }
-          } else if (
-            other.partRole === "breach" ||
-            other.tags.includes("aperture_breach_both")
-          ) {
-            for (const d of [-0.25, 0.0, 0.25]) {
-              if (
-                pointInPolygon({ x: mx + nx * d, y: my + ny * d }, other.points)
-              ) {
-                touchesWindowOrBreach = true;
-                break;
-              }
-            }
-          }
-
-          // Co-elevated adjacent walkable slab or higher solid bank just outside the seam
-          if (otherWalkable) {
-            const probeSeam = { x: mx + nx * 0.12, y: my + ny * 0.12 };
-            if (pointInPolygon(probeSeam, other.points)) {
-              if (Math.abs(other.floorZ - piece.floorZ) <= 0.05) {
-                seamBridged = true;
-              } else if (
-                other.floorZ > piece.floorZ + 0.05 &&
-                (other.undersideZ === undefined ||
-                  other.undersideZ <= piece.floorZ + 1.0)
-              ) {
-                blockedByWall = true;
-                break;
-              }
-            }
-          }
-        }
-
-        if (blockedByWall || seamBridged) {
-          slices.push({
-            t0,
-            t1,
-            rimOpen: false,
-            climbEligible: false,
-            dropDelta: 0,
-          });
-          continue;
-        }
-
-        // Measure actual landing floor elevation at +0.55" outward (real base-landing distance),
-        // so narrow <0.55" lower-deck lips beneath a +6.0" overhang resolve to the true +6.0" outer drop.
-        const probeLanding = { x: mx + nx * 0.55, y: my + ny * 0.55 };
-        let landingFloorZ = 0;
-        let foundLowerWalkable = false;
-        for (const other of terrain) {
-          if (other.id === piece.id || other.points.length < 3) continue;
-          if (!isWalkableXRayDeckPiece(other)) continue;
-          if (other.floorZ >= piece.floorZ - 0.05) continue;
-          if (pointInPolygon(probeLanding, other.points)) {
-            if (!foundLowerWalkable || other.floorZ > landingFloorZ) {
-              landingFloorZ = other.floorZ;
-              foundLowerWalkable = true;
-            }
-          }
-        }
-
-        const dropDelta = roundCoord(piece.floorZ - landingFloorZ);
-        if (dropDelta < 1.0 - 1e-4) {
-          slices.push({
-            t0,
-            t1,
-            rimOpen: false,
-            climbEligible: false,
-            dropDelta: 0,
-          });
-          continue;
-        }
-
-        slices.push({
-          t0,
-          t1,
-          rimOpen: true,
-          climbEligible: !touchesLadder && !touchesWindowOrBreach,
-          dropDelta,
-        });
-      }
-
-      const emitContiguousRuns = (
-        filterFn: (sl: SliceEval) => boolean,
-        minLenInches: number,
-        targetList: ComputedXRayLedgeSegment[]
-      ): void => {
-        let runStartIdx = -1;
-        let runDrop = 0;
-        const flushRun = (endIdxInclusive: number): void => {
-          if (runStartIdx < 0) return;
-          const tStart = slices[runStartIdx].t0;
-          const tEnd = slices[endIdxInclusive].t1;
-          const segLenInches = (tEnd - tStart) * edgeLen;
-          if (segLenInches >= minLenInches) {
-            const start = {
-              x: a.x + (b.x - a.x) * tStart,
-              y: a.y + (b.y - a.y) * tStart,
-            };
-            const end = {
-              x: a.x + (b.x - a.x) * tEnd,
-              y: a.y + (b.y - a.y) * tEnd,
-            };
-            const mid = {
-              x: (start.x + end.x) * 0.5,
-              y: (start.y + end.y) * 0.5,
-            };
-            const isOpenTraversal =
-              isTrenchOpenEdge && runDrop <= 3.0 + 1e-4;
-            const badgeText = isOpenTraversal
-              ? `⇈ OPEN +${runDrop.toFixed(1)}"`
-              : `🧗 +${runDrop.toFixed(1)}"`;
-            targetList.push({
-              pieceId: piece.id,
-              groupKey,
-              pieceFloorZ: piece.floorZ,
-              start,
-              end,
-              mid,
-              outNormal: { x: nx, y: ny },
-              segLenInches,
-              dropDelta: runDrop,
-              isOpenTraversal,
-              badgeText,
-            });
-          }
-          runStartIdx = -1;
-        };
-
-        for (let s = 0; s < slices.length; s++) {
-          const sl = slices[s];
-          if (!filterFn(sl)) {
-            flushRun(s - 1);
-            continue;
-          }
-          if (runStartIdx < 0) {
-            runStartIdx = s;
-            runDrop = sl.dropDelta;
-          } else if (Math.abs(sl.dropDelta - runDrop) > 0.2) {
-            flushRun(s - 1);
-            runStartIdx = s;
-            runDrop = sl.dropDelta;
-          }
-        }
-        flushRun(slices.length - 1);
-      };
-
-      emitContiguousRuns((sl) => sl.rimOpen, 0.35, rimSegments);
-      emitContiguousRuns((sl) => sl.climbEligible, 0.95, rawClimbCandidates);
-    }
-  }
-
-  // Sort highest actual drop (`+6.0"` before `+3.0"`), then highest deck Z, then longest open ledge
-  rawClimbCandidates.sort(
-    (a, b) =>
-      b.dropDelta - a.dropDelta ||
-      b.pieceFloorZ - a.pieceFloorZ ||
-      b.segLenInches - a.segLenInches
-  );
-
-  // Cluster co-directional parallel/stacked open ledges within each compound/piece
-  // so at most `1` climb pill renders per continuous open ledge direction (and `+6.0"` always wins over `+3.0"`).
-  const climbPillSegments: ComputedXRayLedgeSegment[] = [];
-  for (const cand of rawClimbCandidates) {
-    const tx = -cand.outNormal.y;
-    const ty = cand.outNormal.x;
-    const candT0 = Math.min(
-      cand.start.x * tx + cand.start.y * ty,
-      cand.end.x * tx + cand.end.y * ty
-    );
-    const candT1 = Math.max(
-      cand.start.x * tx + cand.start.y * ty,
-      cand.end.x * tx + cand.end.y * ty
-    );
-
-    const subsumed = climbPillSegments.some((kept) => {
-      if (kept.groupKey !== cand.groupKey) return false;
-      const dotN =
-        kept.outNormal.x * cand.outNormal.x +
-        kept.outNormal.y * cand.outNormal.y;
-      if (dotN < 0.88) return false;
-
-      const normalOffset = Math.abs(
-        (cand.mid.x - kept.mid.x) * kept.outNormal.x +
-          (cand.mid.y - kept.mid.y) * kept.outNormal.y
-      );
-      if (normalOffset > 0.65) return false;
-
-      // Same continuous open ledge direction & normal plane (or stacked +6" over +3" outer rim)
-      const keptT0 = Math.min(
-        kept.start.x * tx + kept.start.y * ty,
-        kept.end.x * tx + kept.end.y * ty
-      );
-      const keptT1 = Math.max(
-        kept.start.x * tx + kept.start.y * ty,
-        kept.end.x * tx + kept.end.y * ty
-      );
-      const tangentGap = Math.max(0, Math.max(candT0, keptT0) - Math.min(candT1, keptT1));
-      return tangentGap <= 2.5;
-    });
-
-    if (!subsumed) {
-      climbPillSegments.push(cand);
-    }
-  }
-
-  return { rimSegments, climbPillSegments };
-}
-
-export type MultiFloorApertureKind =
-  | "door_ground"
-  | "win_ground"
-  | "win_upper"
-  | "win_both"
-  | "breach_both";
-
-export interface ClassifiedMultiFloorAperture {
-  kind: MultiFloorApertureKind;
-  pillText: string;
-  isUpperOnly: boolean;
-  isSecondaryHiddenPart: boolean;
-  dualTierTicks: boolean;
-  fgColor: string;
-  borderColor: string;
-}
-
-/**
- * Classifies multi-story ruin doorways, windows, and breaches into the three v1.1 elevation tiers:
- *  1. Ground-Only (`DOOR @0"`, `WIN @0"`) — open/step-over at `Z 0"`, solid upper lintel at `Z +3"`.
- *  2. Upper-Floor-Only (`WIN @+3"`, `WIN @+6"`) — solid `0"→+3"` lower wall + `1"` upper sill (fades in X-Ray).
- *  3. Both Floors (`WIN 0"&+3"`, `BREACH 0"&+3"`) — open/climb-through on both ground and upper floor.
- */
-export function classifyMultiFloorAperturePiece(
-  piece: TerrainPiece,
-  allTerrain: readonly TerrainPiece[]
-): ClassifiedMultiFloorAperture | null {
-  if (piece.points.length < 3) return null;
-  if (
-    piece.partRole !== "breach" &&
-    piece.partRole !== "doorway" &&
-    piece.partRole !== "wall" &&
-    piece.partRole !== "window" &&
-    !piece.tags.includes("aperture_breach_both") &&
-    !piece.tags.includes("wall")
-  ) {
-    return null;
-  }
-
-  if (
-    piece.partRole === "breach" ||
-    piece.tags.includes("aperture_breach_both")
-  ) {
-    return {
-      kind: "breach_both",
-      pillText: 'BREACH 0"&+3"',
-      isUpperOnly: false,
-      isSecondaryHiddenPart: false,
-      dualTierTicks: true,
-      fgColor: "#a5f3fc",
-      borderColor: "#22d3ee",
-    };
-  }
-
-  const c = polygonCentroid(piece.points);
-  const isCoLocated = (other: TerrainPiece): boolean => {
-    if (other.id === piece.id || other.points.length < 3) return false;
-    if (
-      piece.compoundId &&
-      other.compoundId &&
-      piece.compoundId !== other.compoundId
-    ) {
-      return false;
-    }
-    const p0 = other.points[0];
-    if (Math.abs(p0.x - c.x) > 8 && Math.abs(p0.y - c.y) > 8) return false;
-    const oc = polygonCentroid(other.points);
-    return (
-      distance2D(c, oc) < 0.45 ||
-      pointInPolygon(c, other.points) ||
-      pointInPolygon(oc, piece.points)
-    );
-  };
-
-  if (piece.partRole === "doorway") {
-    return {
-      kind: "door_ground",
-      pillText: 'DOOR @0"',
-      isUpperOnly: false,
-      isSecondaryHiddenPart: false,
-      dualTierTicks: false,
-      fgColor: "#a7f3d0",
-      borderColor: "#34d399",
-    };
-  }
-
-  const isWallPart =
-    piece.partRole === "wall" || piece.tags.includes("wall");
-  if (isWallPart) {
-    if (piece.undersideZ !== undefined && piece.undersideZ >= 1.8) {
-      const hasGroundWindowBelow = allTerrain.some(
-        (other) =>
-          other.partRole === "window" &&
-          other.undersideZ === undefined &&
-          other.blockingZ <= 2.0 &&
-          isCoLocated(other)
-      );
-      if (hasGroundWindowBelow) {
-        return {
-          kind: "win_ground",
-          pillText: 'WIN @0"',
-          isUpperOnly: false,
-          isSecondaryHiddenPart: true,
-          dualTierTicks: false,
-          fgColor: "#fef08a",
-          borderColor: "#eab308",
-        };
-      }
-      return {
-        kind: "door_ground",
-        pillText: 'DOOR @0"',
-        isUpperOnly: false,
-        isSecondaryHiddenPart: false,
-        dualTierTicks: false,
-        fgColor: "#a7f3d0",
-        borderColor: "#34d399",
-      };
-    }
-    return null;
-  }
-
-  if (piece.partRole === "window") {
-    const isGroundTierWindow =
-      piece.undersideZ === undefined && piece.blockingZ <= 2.0;
-    if (isGroundTierWindow) {
-      const upperWindowAbove = allTerrain.find(
-        (other) =>
-          other.partRole === "window" &&
-          other.blockingZ >= 2.5 &&
-          isCoLocated(other)
-      );
-      if (upperWindowAbove) {
-        const upperDeckZ = roundCoord(
-          upperWindowAbove.floorZ >= 1.5
-            ? upperWindowAbove.floorZ
-            : Math.max(3, upperWindowAbove.blockingZ - 1.0)
-        );
-        return {
-          kind: "win_both",
-          pillText: `WIN 0"&${formatSignedInches(upperDeckZ)}`,
-          isUpperOnly: false,
-          isSecondaryHiddenPart: false,
-          dualTierTicks: true,
-          fgColor: "#fef08a",
-          borderColor: "#38bdf8",
-        };
-      }
-      return {
-        kind: "win_ground",
-        pillText: 'WIN @0"',
-        isUpperOnly: false,
-        isSecondaryHiddenPart: false,
-        dualTierTicks: false,
-        fgColor: "#fef08a",
-        borderColor: "#eab308",
-      };
-    }
-
-    // Elevated window/parapet (`blockingZ > 2.0`)
-    const hasCoLocatedGroundWindow = allTerrain.some(
-      (other) =>
-        other.partRole === "window" &&
-        other.undersideZ === undefined &&
-        other.blockingZ <= 2.0 &&
-        isCoLocated(other)
-    );
-    if (hasCoLocatedGroundWindow) {
-      return {
-        kind: "win_both",
-        pillText: 'WIN 0"&+3"',
-        isUpperOnly: false,
-        isSecondaryHiddenPart: true,
-        dualTierTicks: true,
-        fgColor: "#fef08a",
-        borderColor: "#38bdf8",
-      };
-    }
-
-    let upperDeckZ = piece.floorZ >= 1.5 ? roundCoord(piece.floorZ) : 0;
-    if (upperDeckZ < 1.5) {
-      const adjDeck = allTerrain.find(
-        (other) =>
-          isFloorElevationPillCandidate(other) &&
-          other.floorZ >= 1.5 &&
-          other.floorZ < piece.blockingZ - 0.25 &&
-          arePolygonsTouchingOrAdjacent(piece.points, other.points, 0.35)
-      );
-      upperDeckZ = adjDeck
-        ? roundCoord(adjDeck.floorZ)
-        : roundCoord(Math.max(3, piece.blockingZ - 1.0));
-    }
-
-    return {
-      kind: "win_upper",
-      pillText: `WIN @${formatSignedInches(upperDeckZ)}`,
-      isUpperOnly: true,
-      isSecondaryHiddenPart: false,
-      dualTierTicks: false,
-      fgColor: "#fde68a",
-      borderColor: "#f59e0b",
-    };
-  }
-
-  return null;
 }

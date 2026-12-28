@@ -19,9 +19,9 @@ import { createBlankMatchState, EngineStore } from "../src/engine/state";
 import type { Point2D, Side, TerrainPiece, UnitProfile } from "../src/engine/types";
 import {
   getScenarioDescriptor,
-  runHeadlessFuzzMatch,
   v1_0Ruleset,
 } from "../src/rulesets/v1_0";
+import { runHeadlessFuzzMatch } from "../src/rulesets/v1_0/matchFuzzer";
 
 function makeRectPoly(x: number, y: number, w: number, h: number): Point2D[] {
   return [

@@ -600,20 +600,6 @@ export function unitHasMercyCompanionTraining(
   );
 }
 
-export function unitHasMartyrdomCompanionTraining(
-  profile: UnitProfile,
-  catalog?: RulesetCatalog
-): boolean {
-  if (!unitIsTrenchCompanion(profile, catalog)) return false;
-  if (isUnitUpgradePurchased(profile, "ab_martyrdomcompanion", catalog)) return true;
-  return hasToken(
-    profile,
-    catalog,
-    ["ab_martyrdomcompanion", "up_martyrdomcompanion", "up_companion_martyrdom"],
-    ["martyrdom companion", "special training martyrdom companion"]
-  );
-}
-
 /**
  * Trench Companion `Guardian` (Rulebook p. 74): enemy models cannot use `INFILTRATOR`
  * to deploy within 12" (base-edge 3D) of a live Guardian, regardless of LoS.
@@ -804,17 +790,6 @@ export function isGoeticWarlockInHereticWarband(
   );
 }
 
-export function isGoeticWarlockInCourtWarband(
-  state: MatchState | null | undefined,
-  catalog: RulesetCatalog,
-  profile: UnitProfile
-): boolean {
-  if (!unitHasGoeticMagick(profile, catalog)) return false;
-  const fid = resolveUnitEffectiveFactionId(state, catalog, profile);
-  if (!fid) return false;
-  return factionInheritsFrom(catalog, fid, "fc_courtofthesevenheadedserpent");
-}
-
 export function isHereticWretchedDonor(
   catalog: RulesetCatalog,
   profile: UnitProfile
@@ -875,11 +850,6 @@ export function findOpposingBarbedEmbraceWarlock(
     }
   }
   return closest;
-}
-
-export function isNecroticGazeSpell(sourceId?: string | null): boolean {
-  const low = normId(sourceId);
-  return low === "up_necroticgaze" || low === "ab_necroticgaze";
 }
 
 /**

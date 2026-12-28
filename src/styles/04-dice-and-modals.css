@@ -94,7 +94,7 @@
 
 .dice-armour-pill.active {
   background: rgba(92, 190, 209, 0.22);
-  border-color: #58bed1;
+  border-color: var(--south-teal-bright);
   color: #c5f6ff;
 }
 
@@ -144,7 +144,7 @@
 .dice-roll-btn {
   flex: 1;
   background: linear-gradient(180deg, #b88a2d 0%, #86611b 100%);
-  border-color: #f0c75e;
+  border-color: var(--accent-gold-bright);
   color: #fffdf7;
   font-size: 13px;
   font-weight: 800;
@@ -513,10 +513,6 @@
   gap: 2px;
 }
 
-.rs-stat-grid .rs-span-2 {
-  grid-column: span 2;
-}
-
 .rs-stat-grid span {
   font-size: 11px;
   text-transform: uppercase;
@@ -632,10 +628,6 @@
 }
 
 .bottom-combat-slot:empty {
-  display: none;
-}
-
-.left-dock-combat-slot:empty {
   display: none;
 }
 

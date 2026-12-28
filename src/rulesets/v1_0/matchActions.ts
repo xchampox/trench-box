@@ -68,6 +68,7 @@ import {
   computeChargeMoveAllowance,
   computeDashMoveAllowance,
   computeDashRollModifiers,
+  buildEffectiveMoveTerrainForUnit,
   computeStandardMoveAllowance,
   evaluateActivationEconomy,
   evaluateChargeTargetCandidates,
@@ -166,7 +167,6 @@ import {
 } from "./factions/newAntiochPassives";
 import {
   applyLawOfHellFreedomToDraft,
-  buildGoldenCalfAltarDifficultTerrainOverlays,
   checkHideOrFadeTerrainEligibility,
   checkSharkToothBloodFrenzyEligibility,
   clearBrokenStealthFlagsOnDraft,
@@ -180,10 +180,8 @@ import {
   findOpposingUnholyHymnsBearer,
   HIDDEN_STEALTH_FLAG,
   isHereticSpecialActionId,
-  isWaterTerrainPiece,
   shouldTriggerLawOfHell,
   stripStealthFlags,
-  unitHasAbyssalArmour,
   unitHasPriceOfGreedAction,
   unitHasTheMarkOfCain,
   type HereticSpecialActionId,
@@ -2384,17 +2382,11 @@ export function applyMatchAction(
         intent: mode,
         toPoseOverride: destPosPreview,
       });
-      const baseTerrain = execMoveEval.abyssalArmourWaterOpen
-        ? draft.terrain.map((t) =>
-            isWaterTerrainPiece(t)
-              ? { ...t, tags: t.tags.filter((tag) => tag !== "difficult") }
-              : t
-          )
-        : draft.terrain;
-      const goldenCalfOverlays = buildGoldenCalfAltarDifficultTerrainOverlays(
+      const effectiveMoveTerrain = buildEffectiveMoveTerrainForUnit(
         draft,
+        p,
         ruleset,
-        p.side
+        execMoveEval
       );
       const moveExemptEnemyIds =
         mode === "charge"
@@ -2419,7 +2411,7 @@ export function applyMatchAction(
               desiredRot: rot,
               preferClimbDown: cleanPacket.preferClimbDown,
               ignoreDifficultTerrain: execMoveEval.ignoresDifficultTerrain,
-              terrainOverride: [...baseTerrain, ...goldenCalfOverlays],
+              terrainOverride: effectiveMoveTerrain,
             })
           : null;
       const evalPath =
@@ -2431,7 +2423,7 @@ export function applyMatchAction(
           preferClimbDown: cleanPacket.preferClimbDown, fly: p.fly,
           ignoreDifficultTerrain: execMoveEval.ignoresDifficultTerrain,
           autoSnapZ: true, clampToMove: true,
-          terrain: [...baseTerrain, ...goldenCalfOverlays], movementRules: ruleset.movement, blockers, board: draft.board,
+          terrain: effectiveMoveTerrain, movementRules: ruleset.movement, blockers, board: draft.board,
           enemyEngagementBuffer: mode === "retreat" ? undefined : {
             opposingSide: oppositeSide(p.side), bufferInches: ruleset.movement.meleeRangeInches,
             exemptUnitIds: moveExemptEnemyIds,
@@ -6079,18 +6071,10 @@ export function applyMatchAction(
               )
             );
       const blockers = buildActiveBlockers(draft, ruleset, retP.id);
-      const hasAbyssal = unitHasAbyssalArmour(retP, ruleset.catalog);
-      const baseTerrain = hasAbyssal
-        ? draft.terrain.map((t) =>
-            isWaterTerrainPiece(t)
-              ? { ...t, tags: t.tags.filter((tag) => tag !== "difficult") }
-              : t
-          )
-        : draft.terrain;
-      const goldenCalfOverlays = buildGoldenCalfAltarDifficultTerrainOverlays(
+      const effectiveRetreatTerrain = buildEffectiveMoveTerrainForUnit(
         draft,
-        ruleset,
-        retP.side
+        retP,
+        ruleset
       );
       const evalPath = evaluateMovePath3D({
         rawPoints: [
@@ -6114,7 +6098,7 @@ export function applyMatchAction(
         ),
         autoSnapZ: true,
         clampToMove: true,
-        terrain: [...baseTerrain, ...goldenCalfOverlays],
+        terrain: effectiveRetreatTerrain,
         movementRules: ruleset.movement,
         blockers,
         board: draft.board,

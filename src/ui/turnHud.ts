@@ -239,10 +239,6 @@ export class TurnHud {
     return this.rootEl;
   }
 
-  setDocked(docked: boolean): void {
-    this.rootEl.classList.toggle("is-docked", docked);
-  }
-
   isMatchSetupConfirmArmed(): boolean {
     return this.setupConfirmArmed;
   }

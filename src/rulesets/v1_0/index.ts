@@ -1830,7 +1830,6 @@ export * from "./starterPresets";
 export * from "./scenarios/index";
 export * from "./matchActions";
 export * from "./tacticalAi";
-export * from "./matchFuzzer";
 export * from "./bugReport";
 export * from "./sparringController";
 export * from "./provingGrounds";

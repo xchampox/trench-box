@@ -762,10 +762,6 @@ export class CombatPanel {
     return this.docked;
   }
 
-  isBottomBar(): boolean {
-    return this.bottomBarMounted;
-  }
-
   isShowingTaediumForUnit(unitId: string): boolean {
     return this.isOpen() && this.showingTaediumUnitId === unitId;
   }
@@ -1315,10 +1311,6 @@ export class CombatPanel {
       return this.store.getStateRevision() !== revBefore;
     }
     return false;
-  }
-
-  getPerTargetModifiers(): Record<string, PerTargetInjuryModifiers> {
-    return structuredClone(this.perTargetModifiers);
   }
 
   getActiveDeckUnitId(): string | null {

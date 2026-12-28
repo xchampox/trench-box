@@ -938,7 +938,11 @@ describe("Milestone 5F — Principality of New Antioch, Free State of Prussia & 
       "src/engine/state.ts",
       "src/engine/matchLoop.ts",
       "src/engine/canvas.ts",
+      "src/engine/losSlice.ts",
       "src/engine/movementContour.ts",
+      "src/engine/stagedMove.ts",
+      "src/engine/geometry.ts",
+      "src/engine/geometry/primitives.ts",
       "src/engine/geometry/movePath3d.ts",
       "src/engine/geometry/pathfinding.ts",
     ]);

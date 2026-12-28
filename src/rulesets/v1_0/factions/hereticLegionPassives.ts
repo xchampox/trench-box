@@ -5,7 +5,6 @@ import type {
   RulesetCatalog,
   RulesetConstants,
   Side,
-  StatusFlagDef,
   TerrainPiece,
   UnitProfile,
   UnitState,
@@ -1887,11 +1886,4 @@ export function isHereticSpecialActionId(
     actionId === "price_of_greed" ||
     actionId === "blood_frenzy"
   );
-}
-
-export function isUnitAliveOnBoardHeretic(
-  uState: UnitState | undefined,
-  statusFlags: readonly StatusFlagDef[]
-): uState is UnitState {
-  return isUnitAliveOnBoard(uState, statusFlags);
 }

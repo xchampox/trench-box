@@ -488,13 +488,13 @@ kbd {
 
 .tt-south {
   background: rgba(42, 120, 136, 0.4);
-  border: 1px solid #58bed1;
+  border: 1px solid var(--south-teal-bright);
   color: #b4f1fc;
 }
 
 .tt-north {
   background: rgba(145, 38, 50, 0.45);
-  border: 1px solid #e05c6a;
+  border: 1px solid var(--north-crimson-bright);
   color: #ffd0d5;
 }
 
@@ -533,7 +533,7 @@ kbd {
 .rs-inspector-body {
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 6px;
 }
 
 .rs-submeta {

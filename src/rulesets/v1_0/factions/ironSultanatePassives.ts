@@ -16,10 +16,7 @@ import {
   resolveEffectiveUnitKeywords,
   resolveUnitEffectiveFactionId,
 } from "../loadoutRules";
-import {
-  unitHasMusicalInstrumentPassive,
-  unitHasTrampleAction,
-} from "../passiveModifiers";
+import { unitHasMusicalInstrumentPassive } from "../passiveModifiers";
 
 /* ============================================================================
  * The Iron Sultanate — Unified Book-Matched Leaf Module
@@ -456,10 +453,6 @@ export function unitHasFireShield(profile: UnitProfile, catalog?: RulesetCatalog
   return hasToken(profile, catalog, ["eq_fireshield"], ["fire shield"]);
 }
 
-export function unitHasMaridShovel(profile: UnitProfile, catalog?: RulesetCatalog): boolean {
-  return hasToken(profile, catalog, ["eq_maridshovel"], ["marid shovel"]);
-}
-
 export function unitHasRegimentalKasik(profile: UnitProfile, catalog?: RulesetCatalog): boolean {
   return hasToken(profile, catalog, ["eq_regimentalkasik"], ["regimental kasik"]);
 }
@@ -560,13 +553,6 @@ export function evaluatePrizeSpecimensBlessingGain(input: {
     return 0;
   }
   return 1;
-}
-
-export function unitHasSultanateTrample(
-  profile: UnitProfile,
-  catalog?: RulesetCatalog
-): boolean {
-  return unitHasTrampleAction(profile, catalog);
 }
 
 export function unitHasCounterCharge(profile: UnitProfile, catalog?: RulesetCatalog): boolean {
@@ -1258,18 +1244,6 @@ export function evaluateIronSultanateDashModifiers(
   }
 
   return { diceMod, badges };
-}
-
-export function resolveIronSultanateEffectiveMove(
-  profile: UnitProfile,
-  catalog?: RulesetCatalog
-): number {
-  if (!unitHasThunderboltOfAlamut(profile, catalog)) {
-    return profile.move;
-  }
-  const catModel = catalog ? resolveCatalogModel(catalog, profile.modelId) : undefined;
-  const baseMove = catModel?.movement ?? catModel?.defaultMove ?? 6;
-  return profile.move <= baseMove ? profile.move + 2 : profile.move;
 }
 
 export function findOpposingBannerOfDesertWindBearer(

@@ -654,8 +654,12 @@ describe("Milestone M5G.2b — BenchTourBar Polish, FIFO Sin Swap, Canvas Non-Oc
 
     // F) Guardrail: zero faction names or v1.1 rule IDs in edited src/engine/canvas/*
     for (const rel of [
+      "src/engine/canvas/canvasTheme.ts",
       "src/engine/canvas/drawUnits.ts",
       "src/engine/canvas/drawOverlays.ts",
+      "src/engine/canvas/overlays/drawThreatOverlays.ts",
+      "src/engine/canvas/overlays/drawScenarioOverlays.ts",
+      "src/engine/canvas/overlays/drawDragAndSightlineOverlays.ts",
     ]) {
       const content = fs.readFileSync(path.resolve(process.cwd(), rel), "utf8");
       assert.equal(

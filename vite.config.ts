@@ -21,8 +21,8 @@ export default defineConfig(() => {
           short_name: "Trench Box",
           description:
             "Client-side 2.5D Trench Crusade tabletop sandbox with rules-verified LoS, elevation, and a deterministic Sparring Bot.",
-          theme_color: "#0b0f14",
-          background_color: "#0b0f14",
+          theme_color: "#0b0d10",
+          background_color: "#0b0d10",
           display: "standalone",
           icons: [
             {

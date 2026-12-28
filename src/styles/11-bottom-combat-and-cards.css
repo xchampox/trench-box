@@ -394,12 +394,15 @@
 .cbt-target-row {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   flex-wrap: wrap;
   gap: 6px;
   padding: 3px 6px;
   border-radius: 5px;
   background: rgba(15, 23, 42, 0.52);
   border: 1px solid rgba(148, 163, 184, 0.22);
+  cursor: pointer;
+  transition: border-color 0.12s ease, background-color 0.12s ease, box-shadow 0.12s ease;
 }
 
 .cbt-target-row.is-friendly {
@@ -443,17 +446,6 @@
   flex: 1 1 auto;
 }
 
-.cbt-target-row .cbt-pt-bb-btn {
-  font-size: 11px;
-  padding: 2px 6px;
-  white-space: nowrap;
-}
-
-.cbt-target-row .cbt-pt-bb-btn:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
-}
-
 .cbt-target-odds-pill {
   margin-left: auto;
   display: inline-flex;
@@ -473,11 +465,6 @@
 /* ============================================================================
  * Pass C-4: Stacked Multi-Target XcomHoverCard Deck & Live Combat-Row Highlight
  * ========================================================================== */
-
-.cbt-target-row {
-  cursor: pointer;
-  transition: border-color 0.12s ease, background-color 0.12s ease, box-shadow 0.12s ease;
-}
 
 .cbt-target-row:hover {
   border-color: rgba(240, 199, 94, 0.55);
@@ -600,14 +587,6 @@
   align-items: center;
   gap: 3px;
   flex-shrink: 0;
-}
-
-.xcom-deck-counter {
-  font-size: 9.5px;
-  font-weight: 800;
-  font-variant-numeric: tabular-nums;
-  color: #d4a843;
-  padding: 0 2px;
 }
 
 .xcom-deck-nav-btn {
@@ -743,28 +722,6 @@
   border-radius: 5px;
   background: rgba(146, 64, 14, 0.26);
   border: 1px solid rgba(245, 158, 11, 0.45);
-}
-
-.ds-unscripted-summary-box > summary {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.ds-unscripted-trait-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  margin-top: 4px;
-}
-
-.ds-unscripted-trait-chip {
-  font-size: 10px;
-  padding: 1px 6px;
-  border-radius: 3px;
-  background: rgba(251, 191, 36, 0.14);
-  border: 1px solid rgba(251, 191, 36, 0.35);
-  color: #fef3c7;
 }
 
 .msm-unscripted-details {
@@ -921,8 +878,7 @@
   color: #fecaca;
 }
 
-.cbt-scatter-bar,
-.cbt-post-damage-bar {
+.cbt-scatter-bar {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -930,8 +886,7 @@
   min-height: 32px;
 }
 
-.cbt-scatter-bar .cbt-bar-actions-right,
-.cbt-post-damage-bar .cbt-bar-actions-right {
+.cbt-scatter-bar .cbt-bar-actions-right {
   margin-left: auto;
   display: inline-flex;
   align-items: center;
@@ -973,8 +928,7 @@
     padding: 2px 6px;
   }
 
-  .cbt-scatter-bar,
-  .cbt-post-damage-bar {
+  .cbt-scatter-bar {
     gap: 6px;
     min-height: 28px;
   }
@@ -1111,7 +1065,7 @@
 }
 
 .cbt-choice-pill.is-selected {
-  border-color: var(--accent-gold-bright, #f0c75e);
+  border-color: var(--accent-gold-bright);
   background: rgba(6, 78, 59, 0.48);
   color: #ecfdf5;
   box-shadow: 0 0 0 1px rgba(240, 199, 94, 0.35);

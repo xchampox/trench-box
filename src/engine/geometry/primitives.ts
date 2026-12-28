@@ -501,19 +501,6 @@ export function isUnitNonBlocking(
   return state.flags.includes("ooa");
 }
 
-/**
- * Returns true iff vertical spans `[zA, zA + hA]` and `[zB, zB + hB]` strictly overlap
- * (so a z=0", h=1.5" ground unit does not collide with a z=+3.0" upper-floor unit).
- */
-export function areVerticalSpansOverlapping(
-  zA: number,
-  hA: number,
-  zB: number,
-  hB: number
-): boolean {
-  return zA < zB + hB - 1e-4 && zB < zA + hA - 1e-4;
-}
-
 export interface UnitFootprint3D {
   id: string;
   side?: Side;
@@ -1357,28 +1344,6 @@ export function computeTerrainPiecesCentroid(
     return { x: vSumX / vertCount, y: vSumY / vertCount };
   }
   return { x: 0, y: 0 };
-}
-
-export function translateTerrainPieces(
-  pieces: readonly TerrainPiece[],
-  dx: number,
-  dy: number
-): TerrainPiece[] {
-  return pieces.map((piece) => ({
-    ...piece,
-    points: translatePolygon(piece.points, dx, dy),
-  }));
-}
-
-export function rotateTerrainPiecesAroundPivot(
-  pieces: readonly TerrainPiece[],
-  pivot: Point2D,
-  deltaDeg: number
-): TerrainPiece[] {
-  return pieces.map((piece) => ({
-    ...piece,
-    points: rotatePolygonAroundPivot(piece.points, pivot, deltaDeg),
-  }));
 }
 
 export function roundCoord(val: number): number {

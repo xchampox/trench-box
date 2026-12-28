@@ -692,10 +692,6 @@ export class LeftTacticalDock {
     return this.turnSlotEl;
   }
 
-  getLosSlotEl(): HTMLDivElement {
-    return this.losSlotEl;
-  }
-
   getSpawnerPaneEl(): HTMLDivElement {
     return this.spawnerMountEl;
   }

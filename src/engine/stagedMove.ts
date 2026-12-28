@@ -17,6 +17,7 @@ import type {
   Point2D,
   Side,
   StagedMoveGhost,
+  TerrainPiece,
   UnitSpatialOverlaySpec,
 } from "./types";
 
@@ -100,6 +101,7 @@ function deriveStagedBudgetFromActivation(input: {
   enforceEnemyEngagementBuffer: boolean;
   exemptEnemyTargetIds?: readonly string[];
   requireEndDisengaged: boolean;
+  effectiveTerrain?: readonly TerrainPiece[];
 } {
   const { store, unitId, overlaySpec, startedEngaged } = input;
   const state = store.getState();
@@ -206,6 +208,9 @@ function deriveStagedBudgetFromActivation(input: {
         : undefined),
     requireEndDisengaged:
       allow?.requireEndDisengaged ?? activeMode === "retreat",
+    ...(allow?.effectiveTerrain
+      ? { effectiveTerrain: allow.effectiveTerrain }
+      : {}),
   };
 }
 
@@ -270,6 +275,9 @@ export function createStagedMoveGhost(input: {
     enforceEnemyEngagementBuffer: budget.enforceEnemyEngagementBuffer,
     exemptEnemyTargetIds: budget.exemptEnemyTargetIds,
     requireEndDisengaged: budget.requireEndDisengaged,
+    ...(budget.effectiveTerrain
+      ? { effectiveTerrain: budget.effectiveTerrain }
+      : {}),
     awaitingDashUnlock,
   };
 }
@@ -366,7 +374,7 @@ export function evaluateStagedMoveGhost(input: {
     bypassObstacleRouting: shiftBypass,
     autoSnapZ: store.getAutoSnapZ(),
     clampToMove,
-    terrain: state.terrain,
+    terrain: (staged.effectiveTerrain ?? state.terrain) as TerrainPiece[],
     movementRules: ruleset.movement,
     blockers,
     board: state.board,
@@ -436,6 +444,9 @@ export function syncStagedMoveWithActivation(input: {
         effectiveMoveCharacteristicInches: act.dashAllowanceInches,
         enforceEnemyEngagementBuffer: true,
         requireEndDisengaged: false,
+        effectiveTerrain:
+          overlaySpec?.activeDragAllowance?.effectiveTerrain ??
+          staged.effectiveTerrain,
         awaitingDashUnlock: false,
       };
     }
@@ -453,6 +464,9 @@ export function syncStagedMoveWithActivation(input: {
       maxMoveInches: 0,
       combinedMoveDashInches:
         overlaySpec?.outerDashRadiusInches ?? act.dashAllowanceInches,
+      effectiveTerrain:
+        overlaySpec?.activeDragAllowance?.effectiveTerrain ??
+        staged.effectiveTerrain,
       awaitingDashUnlock: true,
     };
   }
@@ -468,6 +482,10 @@ export function syncStagedMoveWithActivation(input: {
   return {
     ...staged,
     ...budget,
+    effectiveTerrain:
+      budget.effectiveTerrain ??
+      overlaySpec?.activeDragAllowance?.effectiveTerrain ??
+      staged.effectiveTerrain,
     awaitingDashUnlock: false,
   };
 }

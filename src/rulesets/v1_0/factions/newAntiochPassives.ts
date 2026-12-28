@@ -1299,18 +1299,6 @@ export function unitHasEireBerserker(
   return hasToken(profile, catalog, ["ab_berserker", "up_berserker"], ["berserker"]);
 }
 
-export function unitHasCarnyx(
-  profile: UnitProfile,
-  catalog?: RulesetCatalog
-): boolean {
-  return hasToken(
-    profile,
-    catalog,
-    ["eq_carnyx", "ab_carnyx", "up_carnyx"],
-    ["carnyx"]
-  );
-}
-
 export function unitGetsEireHitAndRunTactics(
   state: MatchState | null | undefined,
   catalog: RulesetCatalog | undefined,

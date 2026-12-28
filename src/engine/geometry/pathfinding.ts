@@ -1271,5 +1271,3 @@ export function computeWallBasePoint(
     dirRadius,
   };
 }
-
-export * from "./movePath3d";

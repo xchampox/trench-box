@@ -88,9 +88,6 @@ export const UNSCRIPTED_BASE_BANNER =
 export const UNSCRIPTED_DESCRIPTOR_BOOKKEEPING =
   "Campaign/Exploration bookkeeping rule — no in-match combat trigger needed";
 
-export const UNSCRIPTED_DESCRIPTOR_STAT_BAKED =
-  "Stat/keyword change baked into imported profile — verify situational triggers manually in v0.1";
-
 export const UNSCRIPTED_DESCRIPTOR_GOETIC =
   "In-match Goetic power/trigger not automated in v0.1 — base stats & weapons work";
 

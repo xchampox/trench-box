@@ -31,7 +31,6 @@ import {
   buildProvingGroundMatchState,
   checkDivingChargeEligibility,
   CLAIM_NO_MANS_LAND_SCENARIO,
-  computeDefaultMaxMatchPackets,
   computeMoveLoSSightlines,
   extractUnitCombatActions,
   extractUnitSpecialActions,
@@ -46,6 +45,7 @@ import {
   validateUnitLoadout,
   validateWarbandRoster,
 } from "../src/rulesets/v1_0";
+import { computeDefaultMaxMatchPackets } from "../src/rulesets/v1_0/matchFuzzer";
 import { canStartActivationForSide } from "../src/ui/activationBar";
 
 function findProfileByCode(

@@ -57,7 +57,6 @@ import {
   unitGrantsStrongKeyword,
   unitHasLegWoundPassive,
   unitHasMountaineerKitPassive,
-  unitHasMusicalInstrumentPassive,
   unitHasSevereNerveDamage,
   type SubfactionGrantedUnitAbility,
 } from "./passiveModifiers";
@@ -73,16 +72,12 @@ import {
   findOpposingDisturbingPresenceWarlock,
   hasUnitTriggeredStartActivationThisTurn,
   listCourtSubfactionGrantedUnitAbilities,
-  unitEffectiveNegatesFire,
-  unitHasBeaconOfCorruptionPassive,
-  unitHasCrownOfHellfirePassive,
   unitHasGluttonyIndolentElite,
   unitHasHellfireSpit,
   unitHasLocustGait,
   unitHasPrideful,
   unitHasProudDefiance,
   unitHasShroudOfBalakPassive,
-  unitHasTotemicPassive,
   warbandHasVetitiVoluptas,
   type CourtEndTickGroup,
 } from "./factions/courtPassives";
@@ -123,6 +118,7 @@ import {
   unitHasReiverLegacy,
 } from "./factions/newAntiochPassives";
 import {
+  buildGoldenCalfAltarDifficultTerrainOverlays,
   evaluateHereticDashModifiers,
   findOpposingDreadHarmonyBearer,
   findOpposingGoldenCalfAltarForMover,
@@ -820,27 +816,6 @@ export function unitHasAnyGoeticPower(
   return false;
 }
 
-export function unitHasMusicalInstrument(
-  profile: UnitProfile,
-  catalog?: RulesetCatalog
-): boolean {
-  return unitHasMusicalInstrumentPassive(profile, catalog);
-}
-
-export function unitHasBeaconOfCorruption(
-  profile: UnitProfile,
-  catalog?: RulesetCatalog
-): boolean {
-  return unitHasBeaconOfCorruptionPassive(profile, catalog);
-}
-
-export function unitHasTotemic(
-  profile: UnitProfile,
-  catalog?: RulesetCatalog
-): boolean {
-  return unitHasTotemicPassive(profile, catalog);
-}
-
 export function unitIsDemonic(
   profile: UnitProfile,
   catalog?: RulesetCatalog
@@ -855,23 +830,6 @@ export function unitIsElite(
 ): boolean {
   const t = collectUnitTraitTokens(profile, catalog);
   return hasAnyIdOrName(t, ["kw_elite"], ["elite"]);
-}
-
-export function unitNegatesFire(
-  profile: UnitProfile,
-  catalog?: RulesetCatalog
-): { negates: boolean; reason: string | null } {
-  if (catalog) {
-    return unitEffectiveNegatesFire(null, catalog, profile);
-  }
-  const t = collectUnitTraitTokens(profile, catalog);
-  if (hasAnyIdOrName(t, ["kw_negate_kw_fire"], ["negate fire"])) {
-    return { negates: true, reason: "NEGATE FIRE" };
-  }
-  if (unitIsDemonic(profile, catalog)) {
-    return { negates: true, reason: "DEMONIC" };
-  }
-  return { negates: false, reason: null };
 }
 
 export function unitIsPossessed(
@@ -896,13 +854,6 @@ export function unitHasChargeOfHatred(
     ],
     ["charge of hatred"]
   );
-}
-
-export function unitHasCrownOfHellfire(
-  profile: UnitProfile,
-  catalog?: RulesetCatalog
-): boolean {
-  return unitHasCrownOfHellfirePassive(profile, catalog);
 }
 
 export function unitRegenerateInfo(
@@ -3542,6 +3493,42 @@ export interface ResolvedLockedChargeResult {
   evalPath: EvaluatedMovePath3D | null;
 }
 
+/**
+ * Shared ruleset helper that constructs the effective movement terrain array for `unit`:
+ * - Strips `"difficult"` from water terrain pieces when `Abyssal Armour` applies.
+ * - Appends dynamic `3"` Difficult Terrain overlays around opposing `Golden Calf Altar` bearers.
+ * Returns `state.terrain` (exact reference, zero allocation) when no dynamic override applies.
+ */
+export function buildEffectiveMoveTerrainForUnit(
+  state: MatchState,
+  unit: UnitProfile,
+  ruleset: RulesetConstants,
+  moveEval?: { abyssalArmourWaterOpen?: boolean } | null
+): TerrainPiece[] {
+  const abyssalWaterOpen =
+    moveEval?.abyssalArmourWaterOpen ??
+    (unitHasAbyssalArmour(unit, ruleset.catalog) &&
+      state.terrain.some((t) => isWaterTerrainPiece(t)));
+  const goldenCalfOverlays = buildGoldenCalfAltarDifficultTerrainOverlays(
+    state,
+    ruleset,
+    unit.side
+  );
+  if (!abyssalWaterOpen && goldenCalfOverlays.length === 0) {
+    return state.terrain;
+  }
+  const baseTerrain = abyssalWaterOpen
+    ? state.terrain.map((t) =>
+        isWaterTerrainPiece(t)
+          ? { ...t, tags: t.tags.filter((tag) => tag !== "difficult") }
+          : t
+      )
+    : state.terrain;
+  return goldenCalfOverlays.length > 0
+    ? [...baseTerrain, ...goldenCalfOverlays]
+    : baseTerrain;
+}
+
 export function resolveLockedChargeDestination(
   input: ResolveLockedChargeInput
 ): ResolvedLockedChargeResult {
@@ -3582,7 +3569,9 @@ export function resolveLockedChargeDestination(
     cState,
     ruleset.statusFlags
   );
-  const terrain = input.terrainOverride ?? state.terrain;
+  const terrain =
+    input.terrainOverride ??
+    buildEffectiveMoveTerrainForUnit(state, charger, ruleset);
   const ignoreDifficultTerrain =
     input.ignoreDifficultTerrain ??
     evaluateMove(state, chargerId, { ruleset, intent: "charge" })
@@ -6150,6 +6139,14 @@ export function buildUnitSpatialOverlaySpec(
 
   const baseMoveEval = evaluateMove(state, unitId, { ruleset, intent: "move" });
   const ignoreDifficult = baseMoveEval.ignoresDifficultTerrain;
+  const rawEffectiveTerrain = buildEffectiveMoveTerrainForUnit(
+    state,
+    profile,
+    ruleset,
+    baseMoveEval
+  );
+  const effectiveTerrain =
+    rawEffectiveTerrain !== state.terrain ? rawEffectiveTerrain : undefined;
   const threatRadius = baseMoveEval.maxThreatReachInches;
   const threatLabel = `⚔ Threat ${threatRadius.toFixed(1)}"`;
 
@@ -6170,6 +6167,7 @@ export function buildUnitSpatialOverlaySpec(
         suppressFreeStrikes: true,
         enforceEnemyEngagementBuffer: false,
         requireEndDisengaged: false,
+        ...(!isTeleport && effectiveTerrain ? { effectiveTerrain } : {}),
       },
     };
   }
@@ -6389,6 +6387,7 @@ export function buildUnitSpatialOverlaySpec(
         enforceEnemyEngagementBuffer: enforceBuffer,
         exemptEnemyTargetIds: exemptIds,
         requireEndDisengaged: requireDisengaged,
+        ...(effectiveTerrain ? { effectiveTerrain } : {}),
       },
     };
   }
@@ -6427,6 +6426,7 @@ export function buildUnitSpatialOverlaySpec(
       suppressFreeStrikes: false,
       enforceEnemyEngagementBuffer: false,
       requireEndDisengaged: false,
+      ...(effectiveTerrain ? { effectiveTerrain } : {}),
     },
   };
 }

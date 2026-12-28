@@ -14,23 +14,20 @@
  *   9060  .tb-f1-header (Floating Mode Switcher Bar below TopBar Row 2)
  * ========================================================================== */
 
-.tb-help-unified-btn,
-.tb-f1-trigger-btn {
+.tb-help-unified-btn {
   border-color: rgba(212, 168, 67, 0.52);
   background: rgba(212, 168, 67, 0.14);
   color: var(--accent-gold-bright);
   font-weight: 700;
 }
 
-.tb-help-unified-btn:hover:not(:disabled),
-.tb-f1-trigger-btn:hover:not(:disabled) {
+.tb-help-unified-btn:hover:not(:disabled) {
   background: rgba(212, 168, 67, 0.24);
   border-color: var(--accent-gold-bright);
   color: #fff6dc;
 }
 
-.tb-help-unified-btn.active,
-.tb-f1-trigger-btn.active {
+.tb-help-unified-btn.active {
   background: rgba(212, 168, 67, 0.3);
   border-color: var(--accent-gold-bright);
   color: #fff9e6;
@@ -212,11 +209,11 @@
 
 .tb-f1-leader.tone-brass,
 .tb-f1-leader.tone-amber {
-  stroke: #d4a843;
+  stroke: var(--accent-gold);
 }
 
 .tb-f1-leader.tone-cyan {
-  stroke: #58bed1;
+  stroke: var(--south-teal-bright);
 }
 
 .tb-f1-leader.tone-emerald {
@@ -238,12 +235,12 @@
 .tb-f1-card-dot.tone-amber,
 .tb-f1-anchor-dot.is-inspect-focus,
 .tb-f1-card-dot.is-inspect-focus {
-  fill: #f0c75e;
+  fill: var(--accent-gold-bright);
 }
 
 .tb-f1-anchor-dot.tone-cyan,
 .tb-f1-card-dot.tone-cyan {
-  fill: #58bed1;
+  fill: var(--south-teal-bright);
 }
 
 .tb-f1-anchor-dot.tone-emerald,
@@ -448,7 +445,7 @@
 .tb-f1-hotspot.is-pinned .tb-f1-info-badge,
 .tb-f1-hotspot:hover .tb-f1-info-badge {
   background: #f59e0b;
-  color: #0b0d10;
+  color: var(--bg-void);
   border-color: #fde68a;
 }
 
@@ -458,7 +455,7 @@
   z-index: 9055;
   max-width: 370px;
   background: rgba(13, 17, 24, 0.96);
-  border: 1.5px solid #d4a843;
+  border: 1.5px solid var(--accent-gold);
   border-radius: 9px;
   padding: 12px 15px;
   box-shadow: 0 20px 48px rgba(0, 0, 0, 0.9);
@@ -500,7 +497,7 @@
   display: inline-block;
   padding: 2px 6px;
   border-radius: 4px;
-  background: #0b0d10;
+  background: var(--bg-void);
   border: 1px solid rgba(212, 168, 67, 0.55);
   color: #f6e7c1;
   font-family: Consolas, "SFMono-Regular", monospace;

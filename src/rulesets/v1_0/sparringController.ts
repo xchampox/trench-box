@@ -1164,11 +1164,6 @@ export class MemoizedAiPreviewCache {
     return this.computeCount;
   }
 
-  invalidate(): void {
-    this.cachedRevision = -1;
-    this.cachedPreview = null;
-  }
-
   syncLastBotAction(store: EngineStore): LastBotActionRecord | null {
     const status = evaluateLastBotActionLifecycle({
       record: this.lastBotAction,

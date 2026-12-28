@@ -194,18 +194,6 @@ export function getUnitCarriedIchorSamples(
   return Math.max(0, Math.round(fb?.carriedSamplesByUnitId[unitId] ?? 0));
 }
 
-export function getIchorPitSamplesRemaining(
-  state: MatchState,
-  pitTerrainId: string
-): number {
-  const fb = readFromBelowData(state);
-  if (!fb) return FROM_BELOW_PIT_INITIAL_SAMPLES;
-  const raw = fb.pitSamplesByTerrainId[pitTerrainId];
-  return typeof raw === "number"
-    ? Math.max(0, Math.round(raw))
-    : FROM_BELOW_PIT_INITIAL_SAMPLES;
-}
-
 /**
  * Projects `FromBelowRuntimeData` into the rules-agnostic presentation fields on
  * `draft.scenarioState` (`terrainBadges`, `scenarioMarkers`, `unitScenarioCounters`)

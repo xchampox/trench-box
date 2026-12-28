@@ -1821,10 +1821,6 @@ export class ContextualHelpOverlay {
     return this.hoveredControlId ?? this.pinnedControlId;
   }
 
-  getMeasuredZones(): readonly MeasuredHelpZone[] {
-    return this.measuredZones;
-  }
-
   getMeasuredControls(): readonly MeasuredHelpControl[] {
     return this.measuredControls;
   }
