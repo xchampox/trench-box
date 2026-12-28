@@ -10,6 +10,7 @@ import type {
   EngineStore,
 } from "../state";
 import type { MovementContourCache } from "../movementContour";
+import type { Point3D, VisualUnitPose } from "./canvasAnimations";
 import type {
   ActiveDragAllowanceMode,
   BoardConfig,
@@ -178,6 +179,18 @@ export interface BattlefieldCanvasCallbacks {
     rot: number;
     shiftBypass: boolean;
   }) => { ok: boolean; reason?: string | null };
+  /** Optional rules-agnostic gameplay dispatch lock (e.g., while an automated controller owns the turn or a beat timer is in flight). Camera, selection/inspection, and X-Ray remain responsive. */
+  isGameplayDispatchLocked?: () =>
+    | { locked: boolean; reason?: string | null }
+    | boolean;
+  /** Optional notification carrying transient 3D waypoints from a committed staged move (zero MatchState fields). */
+  onStagedMoveCommitted?: (info: {
+    unitId: string;
+    mode: ActiveDragAllowanceMode;
+    waypoints: readonly Point3D[];
+    hasGapJump: boolean;
+    isDivingCharge: boolean;
+  }) => void;
   /** Optional generic world-bounds clamp applied while dragging a unit (e.g. solid DZ line collision during deployment). */
   clampUnitDragPosition?: (input: {
     unitId: string;
@@ -337,6 +350,7 @@ export interface CanvasRenderContext {
   readonly lastCursorWorld: Point2D | null;
   readonly domTerrainTooltipActive?: boolean;
   readonly movementContourCache?: MovementContourCache;
+  getVisualUnitPose?(unitId: string, logicalPose: Point3D): VisualUnitPose;
   worldToScreen(wx: number, wy: number): Point2D;
   screenToWorld(sx: number, sy: number): Point2D;
 }

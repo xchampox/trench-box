@@ -144,6 +144,8 @@ export interface BenchTourDriver {
   confirmStagedReinforcement?: () => boolean;
   focusCamera: (worldPoint: Point2D) => void;
   openInspectorTab: () => void;
+  /** Called right before bench load, step jump, or Retry resets state so transient canvas FX & Bot timers flush atomically. */
+  onBeforeStateReset?: () => void;
   onSyncUrl?: (benchId: string, stepOneBased: number) => void;
   onStateChanged?: (snapshot: BenchTourSnapshot) => void;
 }
@@ -940,7 +942,8 @@ export class BenchTourController {
         this.lastResolvedStepIndex === clamped - 1 ||
         this.lastArmedStepIndex === clamped - 1);
 
-    // Dismiss any lingering transient UI before arming the new step
+    // Dismiss any lingering transient UI & flush FX/Bot timers before arming the new step
+    this.driver.onBeforeStateReset?.();
     this.driver.dismissStuntPrompt();
     this.driver.closeCombatPanel();
     this.store.clearStagedMove();

@@ -2,6 +2,7 @@ import {
   distance2D,
   evaluateMovePath3D,
   getEffectiveSilhouetteHeight,
+  getTerrainFloorAtPoint,
   isUnitNonBlocking,
   measureBaseEdgeGap2D,
   measureBaseEdgeGap3D,
@@ -9,6 +10,7 @@ import {
   roundCoord,
   type EvaluatedMovePath3D,
 } from "./geometry";
+import type { Point3D } from "./canvas/canvasAnimations";
 import type { CompletedUnitDragEvent } from "./canvas/canvasTypes";
 import type { EngineStore } from "./state";
 import type {
@@ -519,6 +521,10 @@ export interface CommitStagedMoveResult {
   spentInches?: number;
   retainedTail: StagedMoveGhost | null;
   completedUnitDrag: CompletedUnitDragEvent | null;
+  committedWaypoints3D?: Point3D[];
+  committedMode?: ActiveDragAllowanceMode;
+  hasGapJump?: boolean;
+  isDivingCharge?: boolean;
 }
 
 /**
@@ -533,6 +539,13 @@ export function commitStagedMoveAction(input: {
   store: EngineStore;
   staged?: StagedMoveGhost | null;
   getOverlaySpec?: (unitId: string) => UnitSpatialOverlaySpec | null;
+  onBeforeCommit?: (info: {
+    unitId: string;
+    mode: ActiveDragAllowanceMode;
+    waypoints: readonly Point3D[];
+    hasGapJump: boolean;
+    isDivingCharge: boolean;
+  }) => void;
 }): CommitStagedMoveResult {
   const { store, getOverlaySpec } = input;
   const rawStaged = input.staged ?? store.getStagedMove();
@@ -630,6 +643,43 @@ export function commitStagedMoveAction(input: {
 
   const commitMode: ActiveDragAllowanceMode =
     synced.dragMode === "idle" ? "move" : synced.dragMode;
+
+  const terrainBefore = store.getState().terrain;
+  const impassableTag = store.getRuleset().movement.impassableTag || "impassable";
+  const rawClamped2D =
+    eval3D.clampedPath.length >= 2
+      ? eval3D.clampedPath
+      : [synced.startPos, { x: nextX, y: nextY }];
+  const committedWaypoints3D: Point3D[] = rawClamped2D.map((pt, idx) => {
+    if (idx === 0) {
+      return { x: synced.startPos.x, y: synced.startPos.y, z: synced.startZ };
+    }
+    if (idx === rawClamped2D.length - 1) {
+      return { x: nextX, y: nextY, z: nextZ };
+    }
+    const zAt = roundCoord(
+      getTerrainFloorAtPoint(pt, terrainBefore, impassableTag)
+    );
+    return { x: roundCoord(pt.x), y: roundCoord(pt.y), z: zAt };
+  });
+
+  const preCommitProfile = store.findUnitProfile(synced.unitId);
+  const preCommitMinDive =
+    store.getRuleset().movement.divingChargeMinDropInches ?? 3.0;
+  const preCommitIsDivingCharge = Boolean(
+    (commitMode === "charge" ||
+      store.getState().activeActivation?.movementSlot === "charge") &&
+      ((preCommitProfile?.fly && synced.startZ - nextZ >= preCommitMinDive - 1e-4) ||
+        eval3D.fallEvents.some((fe) => fe.dropInches >= preCommitMinDive - 1e-4) ||
+        synced.startZ - nextZ >= preCommitMinDive - 1e-4)
+  );
+  input.onBeforeCommit?.({
+    unitId: synced.unitId,
+    mode: commitMode,
+    waypoints: committedWaypoints3D,
+    hasGapJump: eval3D.gapJumpEvents.length > 0,
+    isDivingCharge: preCommitIsDivingCharge,
+  });
 
   store.commitActivatedUnitMove({
     unitId: synced.unitId,
@@ -789,6 +839,14 @@ export function commitStagedMoveAction(input: {
     store.clearStagedMove();
   }
 
+  const isDivingCharge = Boolean(
+    (commitMode === "charge" ||
+      store.getState().activeActivation?.movementSlot === "charge") &&
+      (Boolean(perchedFlyDrop) ||
+        eval3D.fallEvents.some((fe) => fe.dropInches >= minDiveDrop - 1e-4) ||
+        synced.startZ - landedPos.z >= minDiveDrop - 1e-4)
+  );
+
   return {
     ok: true,
     committed: true,
@@ -796,5 +854,9 @@ export function commitStagedMoveAction(input: {
     spentInches,
     retainedTail,
     completedUnitDrag,
+    committedWaypoints3D,
+    committedMode: commitMode,
+    hasGapJump: eval3D.gapJumpEvents.length > 0,
+    isDivingCharge,
   };
 }

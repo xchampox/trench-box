@@ -195,7 +195,26 @@ export function renderSortedUnitTokens(
 
   const screenFootprints: UnitScreenFootprintInfo[] = sortedUnits.map(
     ({ profile, uState }) => {
-      const sp = rc.worldToScreen(uState.x, uState.y);
+      const vPose = rc.getVisualUnitPose
+        ? rc.getVisualUnitPose(profile.id, {
+            x: uState.x,
+            y: uState.y,
+            z: uState.z,
+          })
+        : {
+            x: uState.x,
+            y: uState.y,
+            z: uState.z,
+            liftPx: 0,
+            offsetPxX: 0,
+            offsetPxY: 0,
+            alpha: 1,
+          };
+      const baseSp = rc.worldToScreen(vPose.x, vPose.y);
+      const sp = {
+        x: baseSp.x + vPose.offsetPxX,
+        y: baseSp.y + vPose.offsetPxY - vPose.liftPx,
+      };
       const { rx, ry } = getBaseRadiiInches(profile.base);
       const hasMarkers = ruleset.markerTypes.some(
         (def) => (uState.markers[def.id] ?? 0) > 0
@@ -710,7 +729,26 @@ export function drawUnitTokenBodyAndStatuses(
   allFootprints?: readonly UnitScreenFootprintInfo[],
   deferZTag = false
 ): void {
-  const sp = rc.worldToScreen(uState.x, uState.y);
+  const vPose = rc.getVisualUnitPose
+    ? rc.getVisualUnitPose(profile.id, {
+        x: uState.x,
+        y: uState.y,
+        z: uState.z,
+      })
+    : {
+        x: uState.x,
+        y: uState.y,
+        z: uState.z,
+        liftPx: 0,
+        offsetPxX: 0,
+        offsetPxY: 0,
+        alpha: 1,
+      };
+  const baseSp = rc.worldToScreen(vPose.x, vPose.y);
+  const sp = {
+    x: baseSp.x + vPose.offsetPxX,
+    y: baseSp.y + vPose.offsetPxY - vPose.liftPx,
+  };
   const { rx, ry, isRound } = getBaseRadiiInches(profile.base);
   const rxPx = Math.max(4, rx * rc.pxPerInch);
   const ryPx = Math.max(4, ry * rc.pxPerInch);
@@ -770,6 +808,9 @@ export function drawUnitTokenBodyAndStatuses(
   });
 
   ctx.save();
+  if (vPose.alpha < 1) {
+    ctx.globalAlpha *= Math.max(0, vPose.alpha);
+  }
   if (xrayStyle.blurred) {
     ctx.globalAlpha *= xrayStyle.alphaMultiplier;
     if ("filter" in ctx) {
@@ -1241,7 +1282,26 @@ export function drawUnitTokenMarkers(
   if (activeMarkers.length === 0) return;
 
   const state = rc.store.getState();
-  const sp = rc.worldToScreen(uState.x, uState.y);
+  const vPose = rc.getVisualUnitPose
+    ? rc.getVisualUnitPose(profile.id, {
+        x: uState.x,
+        y: uState.y,
+        z: uState.z,
+      })
+    : {
+        x: uState.x,
+        y: uState.y,
+        z: uState.z,
+        liftPx: 0,
+        offsetPxX: 0,
+        offsetPxY: 0,
+        alpha: 1,
+      };
+  const baseSp = rc.worldToScreen(vPose.x, vPose.y);
+  const sp = {
+    x: baseSp.x + vPose.offsetPxX,
+    y: baseSp.y + vPose.offsetPxY - vPose.liftPx,
+  };
   const { rx, ry } = getBaseRadiiInches(profile.base);
   const rxPx = Math.max(4, rx * rc.pxPerInch);
   const ryPx = Math.max(4, ry * rc.pxPerInch);
@@ -1283,6 +1343,9 @@ export function drawUnitTokenMarkers(
   });
 
   ctx.save();
+  if (vPose.alpha < 1) {
+    ctx.globalAlpha *= Math.max(0, vPose.alpha);
+  }
   if (xrayStyle.blurred) {
     ctx.globalAlpha *= xrayStyle.alphaMultiplier;
     if ("filter" in ctx) {

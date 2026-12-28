@@ -58,6 +58,7 @@ import {
   getPendingSpecialChoice,
   getUnitTaediumSinGain,
   isEnemyBlockedFromFreeStrikeByUnstoppable,
+  isHumanGameplayDispatchLocked,
   isSideAiControlled,
   isUnitInBlessedFlockWarband,
   LEFT_HAND_PATH_RANGE_INCHES,
@@ -504,6 +505,10 @@ export interface ActivationBarCallbacks {
     }
   ) => void;
   onLeftHandPathResolved?: () => void;
+  /** Optional gameplay dispatch lock check (returns locked while Sparring Bot owns the turn or a Bot beat timer is in flight and Referee Override is OFF). */
+  isHumanDispatchLocked?: () => { locked: boolean; reason?: string | null };
+  /** Called immediately before an unlocked human action dispatches so in-flight canvas unit motions snap cleanly. */
+  onBeforeHumanAction?: () => void;
 }
 
 type OpenSubPopover =
@@ -598,6 +603,38 @@ export class ActivationBar {
     this.rootEl.setAttribute("role", "region");
     this.rootEl.setAttribute("aria-label", "Unit Activation Action Bar");
     (callbacks.mountEl ?? this.container).appendChild(this.rootEl);
+
+    this.rootEl.addEventListener(
+      "click",
+      (e) => {
+        const target = e.target as HTMLElement | null;
+        if (!target) return;
+        const btn = target.closest<HTMLButtonElement>("button");
+        if (!btn) return;
+        if (
+          btn.id === "bot-confirm-action" ||
+          btn.id === "bot-autodeploy-btn" ||
+          btn.id === "bot-focus-unit" ||
+          btn.id === "bot-take-control" ||
+          btn.id === "bot-last-action-dismiss" ||
+          btn.id === "act-btn-override" ||
+          btn.id === "act-idle-override" ||
+          btn.hasAttribute("data-bot-last-unit") ||
+          btn.hasAttribute("data-rx-choice-idx")
+        ) {
+          return;
+        }
+        const lock = this.checkHumanDispatchLock();
+        if (lock.locked) {
+          e.preventDefault();
+          e.stopPropagation();
+          e.stopImmediatePropagation();
+          return;
+        }
+        this.callbacks.onBeforeHumanAction?.();
+      },
+      true
+    );
 
     this.rootEl.addEventListener("pointerdown", (e) => e.stopPropagation());
     this.rootEl.addEventListener("wheel", (e) => e.stopPropagation());
@@ -1350,6 +1387,18 @@ export class ActivationBar {
       }${tail} (Ctrl+Z to undo)`,
       "success"
     );
+  }
+
+  private checkHumanDispatchLock(): { locked: boolean; reason: string | null } {
+    if (this.callbacks.isHumanDispatchLocked) {
+      const res = this.callbacks.isHumanDispatchLocked();
+      return { locked: Boolean(res.locked), reason: res.reason ?? null };
+    }
+    return isHumanGameplayDispatchLocked({
+      state: this.store.getState(),
+      ruleset: this.store.getRuleset(),
+      refereeOverride: this.store.getRefereeOverride(),
+    });
   }
 
   private renderLastBotActionPillHtml(): string {

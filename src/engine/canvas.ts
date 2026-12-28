@@ -103,6 +103,17 @@ import {
   drawThreatSightlinesOverlay,
   drawDynamicFirstMovementRing,
 } from "./canvas/drawOverlays";
+import {
+  CanvasAnimationController,
+  type ActiveCanvasAnimation,
+  type CanvasAnimationSpec,
+  type Point3D,
+  type VisualUnitPose,
+} from "./canvas/canvasAnimations";
+import {
+  drawGroundDecalAnimations,
+  drawOverUnitFxAnimations,
+} from "./canvas/drawAnimations";
 import { MovementContourCache } from "./movementContour";
 
 /** Screen-space drag travel above this threshold (in CSS px) is treated as a camera pan/drag and suppresses pick-mode click dispatch. */
@@ -159,6 +170,7 @@ export class BattlefieldCanvas {
   private cachedMoveLoS: MoveLoSSightlineResult | null = null;
   private threatWashCache = new ThreatOffscreenWashCache();
   private movementContourCache = new MovementContourCache();
+  private animController: CanvasAnimationController;
 
   constructor(
     container: HTMLElement,
@@ -190,6 +202,10 @@ export class BattlefieldCanvas {
 
     const board = this.store.getState().board;
     this.lastBoardKey = `${board.width}x${board.height}`;
+
+    this.animController = new CanvasAnimationController({
+      onFrameRender: () => this.requestRender(),
+    });
 
     this.resizeObserver = new ResizeObserver(() => {
       const wasInitial = this.cssWidth === 800 && this.cssHeight === 600;
@@ -314,7 +330,82 @@ export class BattlefieldCanvas {
     return this.pxPerInch;
   }
 
+  /* ==========================================================================
+   * Transient Canvas Animation Controls (Zero MatchState Fields, Demand-Only rAF)
+   * ======================================================================== */
+
+  setAnimationDurationMultiplierGetter(fn: () => number): void {
+    this.animController.setDurationMultiplierGetter(fn);
+  }
+
+  enqueueAnimations(
+    specs: readonly CanvasAnimationSpec[],
+    nowMs?: number
+  ): number {
+    return this.animController.enqueueAnimations(specs, nowMs);
+  }
+
+  snapInFlightUnitMotions(): number {
+    return this.animController.snapInFlightUnitMotions();
+  }
+
+  clearAllAnimations(): void {
+    this.animController.clearAllAnimations();
+  }
+
+  stepAnimationsAt(nowMs: number): number {
+    const remaining = this.animController.stepAnimationsAt(nowMs);
+    this.requestRender();
+    return remaining;
+  }
+
+  getActiveAnimationsSnapshot(nowMs?: number): readonly ActiveCanvasAnimation[] {
+    return this.animController.getActiveAnimationsSnapshot(nowMs);
+  }
+
+  isAnimationLoopActive(): boolean {
+    return this.animController.isRafActive();
+  }
+
+  getVisualUnitPose(
+    unitId: string,
+    logicalPose?: Point3D,
+    nowMs?: number
+  ): VisualUnitPose {
+    const fallback = logicalPose ?? (() => {
+      const u = this.store.getState().units[unitId];
+      return u ? { x: u.x, y: u.y, z: u.z } : { x: 0, y: 0, z: 0 };
+    })();
+    return this.animController.getVisualUnitPose(unitId, fallback, nowMs);
+  }
+
+  private getGameplayDispatchLock(): { locked: boolean; reason: string | null } {
+    const res = this.callbacks.isGameplayDispatchLocked?.();
+    if (!res) return { locked: false, reason: null };
+    if (typeof res === "boolean") {
+      return {
+        locked: res,
+        reason: res
+          ? "Gameplay actions are locked while Sparring Bot is acting."
+          : null,
+      };
+    }
+    return {
+      locked: Boolean(res.locked),
+      reason: res.reason ?? null,
+    };
+  }
+
   private getUnitDragPermission(unitId: string): UnitDragPermissionResult {
+    const dispatchLock = this.getGameplayDispatchLock();
+    if (dispatchLock.locked) {
+      return {
+        allowed: false,
+        reason:
+          dispatchLock.reason ??
+          "Gameplay actions are locked while Sparring Bot is acting.",
+      };
+    }
     return evaluateUnitDragPermission({
       unitId,
       state: this.store.getState(),
@@ -373,9 +464,12 @@ export class BattlefieldCanvas {
   }
 
   confirmStagedMove(): boolean {
+    if (this.getGameplayDispatchLock().locked) return false;
+    this.animController.snapInFlightUnitMotions();
     const res = commitStagedMoveAction({
       store: this.store,
       getOverlaySpec: this.callbacks.getUnitOverlaySpec,
+      onBeforeCommit: this.callbacks.onStagedMoveCommitted,
     });
     this.updateCursorStyle();
     this.updateTooltip();
@@ -402,6 +496,7 @@ export class BattlefieldCanvas {
    * without mutating committed MatchState until confirmed.
    */
   rotateActiveOrHovered(deltaDeg: number): boolean {
+    if (this.getGameplayDispatchLock().locked) return false;
     if (this.dragState?.kind === "unit" && this.dragState.isStagedDrag) {
       this.dragState.desiredRot = roundCoord(
         normalizeDegrees(this.dragState.desiredRot + deltaDeg)
@@ -1159,7 +1254,8 @@ export class BattlefieldCanvas {
 
     // 1. Check vertex handle hit on currently selected editable polygon
     const vertexHit = this.hitTestSelectedPolygonVertex(sx, sy);
-    if (vertexHit) {
+    if (vertexHit && !this.getGameplayDispatchLock().locked) {
+      this.animController.snapInFlightUnitMotions();
       this.callbacks.onStartDrag?.();
       this.canvas.setPointerCapture(e.pointerId);
       this.store.beginGesture();
@@ -1178,7 +1274,8 @@ export class BattlefieldCanvas {
 
     // 1.5. Hit-test parked Staged Move Ghost discs (click landing ghost = 1-click confirm; drag either ghost = re-stage)
     const parkedHit = this.hitTestParkedStagedGhost(world);
-    if (parkedHit) {
+    if (parkedHit && !this.getGameplayDispatchLock().locked) {
+      this.animController.snapInFlightUnitMotions();
       const { kind: ghostKind, staged, eval3D } = parkedHit;
       const anchorPos =
         ghostKind === "landing"
@@ -1306,6 +1403,7 @@ export class BattlefieldCanvas {
       const u = this.store.getState().units[hit.id];
       const profile = this.store.findUnitProfile(hit.id);
       if (u && profile) {
+        this.animController.snapInFlightUnitMotions();
         this.callbacks.onStartDrag?.();
         const ruleset = this.store.getRuleset();
         const meleeRange = ruleset.movement.meleeRangeInches;
@@ -1455,7 +1553,7 @@ export class BattlefieldCanvas {
         };
         this.hideTooltip();
       }
-    } else if (hit.kind === "marker") {
+    } else if (hit.kind === "marker" && !this.getGameplayDispatchLock().locked) {
       const stNow = this.store.getState();
       const m = stNow.scenarioMarkers.find((item) => item.id === hit.id);
       const canDragMarker =
@@ -1473,7 +1571,7 @@ export class BattlefieldCanvas {
         };
         this.hideTooltip();
       }
-    } else if (hit.kind === "terrain") {
+    } else if (hit.kind === "terrain" && !this.getGameplayDispatchLock().locked) {
       const stNow = this.store.getState();
       const piece = stNow.terrain.find((item) => item.id === hit.id);
       if (piece && !isPieceEffectivelyLocked(piece, stNow)) {
@@ -1489,7 +1587,7 @@ export class BattlefieldCanvas {
         };
         this.hideTooltip();
       }
-    } else if (hit.kind === "dz") {
+    } else if (hit.kind === "dz" && !this.getGameplayDispatchLock().locked) {
       if (isDzReshapeAllowed(this.store.getState())) {
         this.callbacks.onStartDrag?.();
         this.canvas.setPointerCapture(e.pointerId);
@@ -2001,11 +2099,22 @@ export class BattlefieldCanvas {
     } else if (kind === "pick_or_pan") {
       this.dragState = null;
       if (!shouldSuppressCanvasPickAfterDrag(activeDrag.movedPx)) {
+        const dispatchLock = this.getGameplayDispatchLock();
         const sx = activeDrag.startScreenX;
         const sy = activeDrag.startScreenY;
         const world = activeDrag.startWorld;
         const pickMode = this.store.getCanvasPickMode();
+        if (dispatchLock.locked && pickMode?.kind !== "los_target") {
+          const pickedHit = this.hitTestEntity(world, sx, sy);
+          if (pickedHit?.kind === "unit") {
+            this.store.selectEntity(pickedHit, { forceFocus: true });
+          }
+          this.updateCursorStyle();
+          this.requestRender();
+          return;
+        }
         if (activeDrag.mode === "pick_mode" && pickMode) {
+          this.animController.snapInFlightUnitMotions();
           if (pickMode.kind === "place_scenario_marker") {
             this.callbacks.onPickPreDeployMarker?.(world);
           } else if (pickMode.kind === "deploy_unit") {
@@ -2591,6 +2700,13 @@ export class BattlefieldCanvas {
 
   requestRender(): void {
     if (this.rafPending) return;
+    if (
+      typeof window === "undefined" ||
+      typeof window.requestAnimationFrame !== "function"
+    ) {
+      this.render();
+      return;
+    }
     this.rafPending = true;
     window.requestAnimationFrame(() => {
       this.rafPending = false;
@@ -2598,7 +2714,7 @@ export class BattlefieldCanvas {
     });
   }
 
-  private getRenderContext(): CanvasRenderContext {
+  private getRenderContext(animNowMs?: number): CanvasRenderContext {
     const domTerrainTooltipActive = Boolean(
       !this.dragState &&
         this.hovered?.kind === "terrain" &&
@@ -2606,6 +2722,7 @@ export class BattlefieldCanvas {
         !this.store.getCombatTargeting() &&
         !this.tooltipEl.classList.contains("hidden")
     );
+    const frameNow = animNowMs ?? this.animController.now();
     return {
       store: this.store,
       callbacks: this.callbacks,
@@ -2618,6 +2735,8 @@ export class BattlefieldCanvas {
       lastCursorWorld: this.lastCursorWorld,
       domTerrainTooltipActive,
       movementContourCache: this.movementContourCache,
+      getVisualUnitPose: (unitId: string, logicalPose: Point3D) =>
+        this.animController.getVisualUnitPose(unitId, logicalPose, frameNow),
       worldToScreen: (wx: number, wy: number) => this.worldToScreen(wx, wy),
       screenToWorld: (sx: number, sy: number) => this.screenToWorld(sx, sy),
     };
@@ -2627,7 +2746,10 @@ export class BattlefieldCanvas {
     const ctx = this.ctx;
     const state = this.store.getState();
     const selection = this.store.getSelection();
-    const rc = this.getRenderContext();
+    const animNowMs = this.animController.now();
+    const activeAnimations =
+      this.animController.getActiveAnimationsSnapshot(animNowMs);
+    const rc = this.getRenderContext(animNowMs);
 
     ctx.save();
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
@@ -2992,6 +3114,11 @@ export class BattlefieldCanvas {
       drawUnitDragUnderlay(rc, ctx, activeDragVisuals);
     }
 
+    // 7.5. Transient Ground Decal Bucket (`ground_decal`: above terrain floors, below unit tokens)
+    if (activeAnimations.length > 0) {
+      drawGroundDecalAnimations(rc, ctx, activeAnimations, animNowMs);
+    }
+
     // 8. Unit Tokens (sorted ascending by Z normally; in X-Ray mode blurred elevated units draw beneath razor-sharp ground/focused units)
     const sortedUnits = renderSortedUnitTokens(rc, ctx, state, selection, xray);
     // 8.1. Under-Deck X-Ray Ghost Rings & Stacked Underpass Callouts (always visible even when Tab X-Ray is OFF)
@@ -3002,6 +3129,11 @@ export class BattlefieldCanvas {
       activeDragVisuals,
       frameBadgeBoxes
     );
+
+    // 8.15. Transient Over-Unit FX Bucket (`over_unit_fx`: above unit tokens & roofs, strictly below screen-space pills & DOM overlays)
+    if (activeAnimations.length > 0) {
+      drawOverUnitFxAnimations(rc, ctx, activeAnimations, animNowMs);
+    }
 
     // 8.25. High-Visibility ⚔ Melee Engagement Tethers (above tokens so 0.00" contact badges stay crisp)
     drawMeleeEngagementTethers(rc, ctx, activeDragVisuals);
@@ -3093,6 +3225,8 @@ export class BattlefieldCanvas {
 }
 
 export * from "./canvas/canvasTheme";
+export * from "./canvas/canvasAnimations";
+export * from "./canvas/drawAnimations";
 export * from "./canvas/canvasTypes";
 export * from "./canvas/drawTerrain";
 export * from "./canvas/drawUnits";

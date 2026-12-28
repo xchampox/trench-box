@@ -171,7 +171,7 @@ export const CONTEXTUAL_HELP_ZONES: readonly ContextualHelpZoneSpec[] = [
     title: "TopBar Row 2 — 2.5D Tactical Overlays",
     selectors: ["#top-bar .topbar-row-2"],
     summary:
-      "Toggle Move LoS (L), X-Ray (Tab), Threat (T), Auto-Z, Smart Assist, Label density (C), Help & HUD Guide (F1 / ?), and Auras.",
+      "Toggle Move LoS (L), X-Ray (Tab), Threat (T), Auto-Z, Smart Assist, Label density (C), FX & Bot Speed, Help & HUD Guide (F1 / ?), and Auras.",
     bullets: [
       "Auto-Z snaps dropped units to topmost floor elevation",
       "Move LoS shows two-stage sightlines during drags",
@@ -453,6 +453,17 @@ export const CONTEXTUAL_HELP_CONTROLS: readonly ContextualHelpControlSpec[] = [
     tabletopRule:
       "Keeps busy multi-tier trench boards readable without losing objective markers or elevation readouts.",
     accent: "brass",
+  },
+  {
+    id: "fx_speed",
+    title: "FX & Bot Speed",
+    selectors: ["#tb-fx-speed"],
+    zoneId: "topbar_row2",
+    inTrenchBox:
+      "Cycles tactical canvas motion FX and Sparring Bot beat pacing between ⚡ 1× (280ms beats), ⚡ 2× (140ms beats), and ⚡ Instant (0ms). Preference is saved locally; respects reduced-motion.",
+    tabletopRule:
+      "Pure visual presentation pacing with zero rules impact — never alters MatchState, RNG, or Undo history.",
+    accent: "amber",
   },
   {
     id: "help_legend",

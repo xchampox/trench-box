@@ -80,6 +80,15 @@ const MAX_CHECKPOINT_SLOTS = 5;
 export const MAX_ROLL_LOG_ENTRIES = 30;
 export const MAX_COMBAT_LOG_ENTRIES = 40;
 
+export type StoreChangeKind =
+  | "init"
+  | "mutation"
+  | "undo"
+  | "redo"
+  | "clear"
+  | "import"
+  | "cancel_gesture";
+
 export interface MutationOptions {
   /**
    * Defaults to true. Set false during intermediate pointermove drag frames
@@ -1399,6 +1408,7 @@ export class EngineStore {
   private checkpoints: SavedCheckpoint[] = [];
   private scenarioHooks: ScenarioEngineLifecycleHooks | null = null;
   private stateRevision = 0;
+  private lastChangeKind: StoreChangeKind = "init";
 
   private listeners = new Set<() => void>();
 
@@ -1433,6 +1443,11 @@ export class EngineStore {
   /** Monotonic revision incremented strictly on committed MatchState transitions (undo/redo/mutations). */
   getStateRevision(): number {
     return this.stateRevision;
+  }
+
+  /** Transient runtime classification of the latest store transition (zero MatchState fields). */
+  getLastChangeKind(): StoreChangeKind {
+    return this.lastChangeKind;
   }
 
   getState(): MatchState {
@@ -1864,6 +1879,7 @@ export class EngineStore {
       this.selection = { kind: "unit", id: nextActiveUnitId };
       this.selectionFocusSeq += 1;
     }
+    this.lastChangeKind = "mutation";
     this.pushUndoSnapshot(before);
     this.syncAutoAuraDeclutter();
     this.validateSelectionExists();
@@ -2009,6 +2025,7 @@ export class EngineStore {
 
     if (shouldCommit && before) {
       if (!statesEqual(before, this.state)) {
+        this.lastChangeKind = "mutation";
         this.pushUndoSnapshot(before);
         this.saveToLocalStorage();
       }
@@ -2035,6 +2052,7 @@ export class EngineStore {
     this.gestureSnapshot = null;
 
     if (!statesEqual(before, this.state)) {
+      this.lastChangeKind = "mutation";
       this.pushUndoSnapshot(before);
       this.saveToLocalStorage();
       this.emit();
@@ -2046,6 +2064,7 @@ export class EngineStore {
     this.state = this.gestureSnapshot;
     this.gestureSnapshot = null;
     this.stateRevision += 1;
+    this.lastChangeKind = "cancel_gesture";
     this.validateSelectionExists();
     this.emit();
   }
@@ -2076,6 +2095,7 @@ export class EngineStore {
     }
     this.state = prev;
     this.stateRevision += 1;
+    this.lastChangeKind = "undo";
     this.syncAutoAuraDeclutter();
     this.validateSelectionExists();
     this.saveToLocalStorage();
@@ -2092,6 +2112,7 @@ export class EngineStore {
     }
     this.state = next;
     this.stateRevision += 1;
+    this.lastChangeKind = "redo";
     this.syncAutoAuraDeclutter();
     this.validateSelectionExists();
     this.saveToLocalStorage();
@@ -2631,14 +2652,24 @@ export class EngineStore {
     this.hoveredDeployUnitId = null;
     this.highlightedObjectiveId = null;
     this.disabledAuraRadii.clear();
-    this.mutate((draft) => {
-      delete draft.matchConfig;
-      delete draft.scenarioState;
-      delete draft.pendingReaction;
-      delete draft.rngCursor;
-      delete draft.actionLog;
-      Object.assign(draft, blank);
-    });
+    const before = cloneMatchState(this.state);
+    this.mutate(
+      (draft) => {
+        delete draft.matchConfig;
+        delete draft.scenarioState;
+        delete draft.pendingReaction;
+        delete draft.rngCursor;
+        delete draft.actionLog;
+        Object.assign(draft, blank);
+      },
+      { commit: false }
+    );
+    if (!statesEqual(before, this.state)) {
+      this.lastChangeKind = "clear";
+      this.pushUndoSnapshot(before);
+      this.saveToLocalStorage();
+      this.emit();
+    }
   }
 
   /* ==========================================================================
@@ -5995,10 +6026,20 @@ export class EngineStore {
    */
   applyImportedMatchState(nextState: MatchState): void {
     this.gestureSnapshot = null;
+    const before = cloneMatchState(this.state);
     const clean = cloneMatchState(nextState);
-    this.mutate((draft) => {
-      Object.assign(draft, clean);
-    });
+    this.mutate(
+      (draft) => {
+        Object.assign(draft, clean);
+      },
+      { commit: false }
+    );
+    if (!statesEqual(before, this.state)) {
+      this.lastChangeKind = "import";
+      this.pushUndoSnapshot(before);
+      this.saveToLocalStorage();
+      this.emit();
+    }
   }
 
   importMatchStateJson(

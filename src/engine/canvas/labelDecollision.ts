@@ -239,7 +239,22 @@ export function collectDeployedUnitScreenRects(
       if (!u) continue;
       const isOoA = u.flags.includes("ooa");
       if (excludeOoA && isOoA) continue;
-      const sp = rc.worldToScreen(u.x, u.y);
+      const vPose = rc.getVisualUnitPose
+        ? rc.getVisualUnitPose(profile.id, { x: u.x, y: u.y, z: u.z })
+        : {
+            x: u.x,
+            y: u.y,
+            z: u.z,
+            liftPx: 0,
+            offsetPxX: 0,
+            offsetPxY: 0,
+            alpha: 1,
+          };
+      const baseSp = rc.worldToScreen(vPose.x, vPose.y);
+      const sp = {
+        x: baseSp.x + vPose.offsetPxX,
+        y: baseSp.y + vPose.offsetPxY - vPose.liftPx,
+      };
       const { rx, ry } = getBaseRadiiInches(profile.base);
       const rxPx = Math.max(5, rx * rc.pxPerInch);
       const ryPx = Math.max(5, ry * rc.pxPerInch);

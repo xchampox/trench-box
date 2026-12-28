@@ -23,6 +23,14 @@ import {
   type SubmitBugReportResult,
 } from "./bugReport";
 import type { ToastTone } from "./rightSidebar";
+import {
+  cycleFxSpeedMode,
+  formatFxSpeedButtonLabel,
+  formatFxSpeedTooltip,
+  getFxSpeedMode,
+  subscribeFxSpeed,
+  type FxSpeedMode,
+} from "./fxSpeed";
 
 function escapeHtml(raw: string): string {
   return raw
@@ -131,6 +139,7 @@ export class TopBar {
   private meleeRangeBtn!: HTMLButtonElement;
   private moveLosBtn!: HTMLButtonElement;
   private xrayBtn!: HTMLButtonElement;
+  private fxSpeedBtn!: HTMLButtonElement;
   private legendBtn!: HTMLButtonElement;
   private losQuickGroupEl!: HTMLDivElement;
   private losPinBtn!: HTMLButtonElement;
@@ -177,6 +186,8 @@ export class TopBar {
     this.callbacks = callbacks;
 
     this.buildDOM(callbacks);
+    this.syncFxSpeedButton(getFxSpeedMode());
+    subscribeFxSpeed((mode) => this.syncFxSpeedButton(mode));
     this.syncFromStore();
     this.store.subscribe(() => this.syncFromStore());
   }
@@ -604,6 +615,9 @@ export class TopBar {
             <button type="button" class="seg-btn" data-label-mode="tactical" title="Tactical (Shortcut: C): Show ⊕ OBJ 1..5 &amp; Z +X&quot; elevation badges board-wide; keep nameplates &amp; aperture pills spotlight/zoom-gated">Tactical</button>
             <button type="button" class="seg-btn" data-label-mode="full" title="Full (Shortcut: C): Show all terrain nameplates, Floor • Block subtitles, and aperture pills">Full</button>
           </div>
+          <button type="button" class="tb-btn tb-toggle-pill tb-fx-speed-btn" id="tb-fx-speed" data-fx-speed="1x" title="Tactical FX &amp; Sparring Bot Speed (1× standard motion FX &amp; 280ms Sparring Bot beats) — Click to cycle 1× → 2× → Instant">
+            ⚡ 1×
+          </button>
           <button type="button" class="tb-btn tb-toggle-pill tb-help-unified-btn" id="tb-legend" aria-pressed="false" title="Open Starter Guide, 2.5D Map Legend &amp; Interactive HUD Inspector (F1 or ?)">
             ❓ Help &amp; HUD Guide (F1 / ?)
           </button>
@@ -716,6 +730,8 @@ export class TopBar {
     this.moveLosBtn =
       this.root.querySelector<HTMLButtonElement>("#tb-move-los")!;
     this.xrayBtn = this.root.querySelector<HTMLButtonElement>("#tb-xray")!;
+    this.fxSpeedBtn =
+      this.root.querySelector<HTMLButtonElement>("#tb-fx-speed")!;
     this.legendBtn = this.root.querySelector<HTMLButtonElement>("#tb-legend")!;
     this.losQuickGroupEl =
       this.root.querySelector<HTMLDivElement>("#tb-los-quick")!;
@@ -900,6 +916,10 @@ export class TopBar {
       } else if (this.callbacks.onToggleContextualHelp) {
         this.callbacks.onToggleContextualHelp();
       }
+    });
+    this.fxSpeedBtn.addEventListener("click", () => {
+      const next = cycleFxSpeedMode();
+      this.syncFxSpeedButton(next);
     });
     this.losPinBtn.addEventListener("click", () =>
       this.store.toggleLoSPinned()
@@ -1245,6 +1265,19 @@ export class TopBar {
     const seedLabel =
       bundle.seed !== null ? `Seed ${bundle.seed}` : "Sandbox (custom)";
     this.bugMetaEl.textContent = `${seedLabel} • T${bundle.turn} ${bundle.phase} • ${bundle.actionLog.length} actions • ${bundle.unitsSnapshot.length} units • ${kb} KB`;
+  }
+
+  private syncFxSpeedButton(mode: FxSpeedMode): void {
+    if (!this.fxSpeedBtn) return;
+    const label = formatFxSpeedButtonLabel(mode);
+    const tip = formatFxSpeedTooltip(mode);
+    this.fxSpeedBtn.textContent = label;
+    this.fxSpeedBtn.dataset.fxSpeed = mode;
+    this.fxSpeedBtn.title = tip;
+    this.fxSpeedBtn.dataset.hudTip = tip;
+    this.fxSpeedBtn.classList.toggle("active", mode !== "instant");
+    this.fxSpeedBtn.classList.toggle("is-instant", mode === "instant");
+    this.fxSpeedBtn.setAttribute("aria-label", tip);
   }
 
   private syncFromStore(): void {

@@ -1,0 +1,280 @@
+/**
+ * Zero-MatchState FX playback speed & Sparring Bot beat pacing controller (`M7F.1`).
+ * Persists explicit user choice in `localStorage` under `trench_box_fx_speed_v1`.
+ * Strictly zero faction, item, spell, ability, status, or scenario IDs.
+ */
+
+export type FxSpeedMode = "1x" | "2x" | "instant";
+
+export const FX_SPEED_STORAGE_KEY = "trench_box_fx_speed_v1";
+
+export const FX_SPEED_CYCLE_ORDER: readonly FxSpeedMode[] = [
+  "1x",
+  "2x",
+  "instant",
+];
+
+export interface FxSpeedEnvironment {
+  storage?: Pick<Storage, "getItem" | "setItem" | "removeItem"> | null;
+  hasWindow?: boolean;
+  hasRequestAnimationFrame?: boolean;
+  userAgent?: string;
+  prefersReducedMotion?: boolean;
+}
+
+export type FxSpeedListener = (mode: FxSpeedMode) => void;
+
+export function isValidFxSpeedMode(raw: unknown): raw is FxSpeedMode {
+  return raw === "1x" || raw === "2x" || raw === "instant";
+}
+
+function resolveDefaultStorage(): Pick<
+  Storage,
+  "getItem" | "setItem" | "removeItem"
+> | null {
+  try {
+    if (typeof window !== "undefined" && window.localStorage) {
+      return window.localStorage;
+    }
+    if (typeof globalThis !== "undefined" && "localStorage" in globalThis) {
+      const ls = (globalThis as { localStorage?: Storage }).localStorage;
+      if (ls && typeof ls.getItem === "function") return ls;
+    }
+  } catch {
+    // Restricted storage contexts (e.g. sandboxed iframe / private mode)
+  }
+  return null;
+}
+
+function detectPrefersReducedMotion(): boolean {
+  try {
+    if (
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function"
+    ) {
+      return Boolean(
+        window.matchMedia("(prefers-reduced-motion: reduce)")?.matches
+      );
+    }
+  } catch {
+    // Ignore matchMedia errors in headless environments
+  }
+  return false;
+}
+
+function detectHeadlessNonInteractive(env?: FxSpeedEnvironment): boolean {
+  const hasWindow =
+    env?.hasWindow !== undefined ? env.hasWindow : typeof window !== "undefined";
+  if (!hasWindow) return true;
+
+  const hasRaf =
+    env?.hasRequestAnimationFrame !== undefined
+      ? env.hasRequestAnimationFrame
+      : typeof window !== "undefined" &&
+        typeof window.requestAnimationFrame === "function";
+  if (!hasRaf) return true;
+
+  const ua =
+    env?.userAgent !== undefined
+      ? env.userAgent
+      : typeof navigator !== "undefined" && typeof navigator.userAgent === "string"
+      ? navigator.userAgent
+      : "";
+  if (/\b(?:Node\.js|jsdom)\b/i.test(ua)) {
+    return true;
+  }
+
+  return false;
+}
+
+export function resolveDefaultFxSpeedMode(
+  env?: FxSpeedEnvironment
+): FxSpeedMode {
+  const storage =
+    env && "storage" in env ? env.storage ?? null : resolveDefaultStorage();
+  if (storage) {
+    try {
+      const saved = storage.getItem(FX_SPEED_STORAGE_KEY);
+      if (isValidFxSpeedMode(saved)) {
+        return saved;
+      }
+    } catch {
+      // Ignore storage read errors
+    }
+  }
+
+  if (detectHeadlessNonInteractive(env)) {
+    return "instant";
+  }
+
+  const reducedMotion =
+    env?.prefersReducedMotion !== undefined
+      ? env.prefersReducedMotion
+      : detectPrefersReducedMotion();
+  if (reducedMotion) {
+    return "instant";
+  }
+
+  return "1x";
+}
+
+export function getFxDurationMultiplierForMode(mode: FxSpeedMode): number {
+  switch (mode) {
+    case "1x":
+      return 1.0;
+    case "2x":
+      return 0.5;
+    case "instant":
+      return 0;
+  }
+}
+
+export function getBotBeatDelayMsForMode(mode: FxSpeedMode): number {
+  switch (mode) {
+    case "1x":
+      return 280;
+    case "2x":
+      return 140;
+    case "instant":
+      return 0;
+  }
+}
+
+export function getNextFxSpeedMode(mode: FxSpeedMode): FxSpeedMode {
+  const idx = FX_SPEED_CYCLE_ORDER.indexOf(mode);
+  return FX_SPEED_CYCLE_ORDER[(idx + 1) % FX_SPEED_CYCLE_ORDER.length];
+}
+
+export function formatFxSpeedButtonLabel(mode: FxSpeedMode): string {
+  switch (mode) {
+    case "1x":
+      return "⚡ 1×";
+    case "2x":
+      return "⚡ 2×";
+    case "instant":
+      return "⚡ Instant";
+  }
+}
+
+export function formatFxSpeedTooltip(mode: FxSpeedMode): string {
+  const detail =
+    mode === "1x"
+      ? "1× standard motion FX & 280ms Sparring Bot beats"
+      : mode === "2x"
+      ? "2× brisk motion FX & 140ms Sparring Bot beats"
+      : "Instant (0ms) — skips motion FX & Sparring Bot beat pauses";
+  return `Tactical FX & Sparring Bot Speed (${detail}) — Click to cycle 1× → 2× → Instant`;
+}
+
+export interface FxSpeedController {
+  getMode(): FxSpeedMode;
+  setMode(mode: FxSpeedMode, opts?: { persist?: boolean }): FxSpeedMode;
+  cycleMode(): FxSpeedMode;
+  getDurationMultiplier(): number;
+  getBotBeatDelayMs(): number;
+  subscribe(listener: FxSpeedListener): () => void;
+  reset(env?: FxSpeedEnvironment): FxSpeedMode;
+}
+
+export function createFxSpeedController(
+  initialEnv?: FxSpeedEnvironment
+): FxSpeedController {
+  let envRef: FxSpeedEnvironment | undefined = initialEnv;
+  let currentMode: FxSpeedMode = resolveDefaultFxSpeedMode(envRef);
+  const listeners = new Set<FxSpeedListener>();
+
+  const persistMode = (mode: FxSpeedMode): void => {
+    const storage =
+      envRef && "storage" in envRef
+        ? envRef.storage ?? null
+        : resolveDefaultStorage();
+    if (!storage) return;
+    try {
+      storage.setItem(FX_SPEED_STORAGE_KEY, mode);
+    } catch {
+      // Ignore storage write errors
+    }
+  };
+
+  const notify = (mode: FxSpeedMode): void => {
+    for (const listener of listeners) {
+      listener(mode);
+    }
+  };
+
+  return {
+    getMode(): FxSpeedMode {
+      return currentMode;
+    },
+    setMode(mode: FxSpeedMode, opts?: { persist?: boolean }): FxSpeedMode {
+      const clean: FxSpeedMode = isValidFxSpeedMode(mode) ? mode : "1x";
+      const changed = clean !== currentMode;
+      currentMode = clean;
+      if (opts?.persist !== false) {
+        persistMode(clean);
+      }
+      if (changed) {
+        notify(clean);
+      }
+      return currentMode;
+    },
+    cycleMode(): FxSpeedMode {
+      return this.setMode(getNextFxSpeedMode(currentMode), { persist: true });
+    },
+    getDurationMultiplier(): number {
+      return getFxDurationMultiplierForMode(currentMode);
+    },
+    getBotBeatDelayMs(): number {
+      return getBotBeatDelayMsForMode(currentMode);
+    },
+    subscribe(listener: FxSpeedListener): () => void {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    reset(nextEnv?: FxSpeedEnvironment): FxSpeedMode {
+      envRef = nextEnv;
+      const next = resolveDefaultFxSpeedMode(envRef);
+      const changed = next !== currentMode;
+      currentMode = next;
+      if (changed) {
+        notify(next);
+      }
+      return currentMode;
+    },
+  };
+}
+
+const defaultFxSpeedController = createFxSpeedController();
+
+export function getFxSpeedMode(): FxSpeedMode {
+  return defaultFxSpeedController.getMode();
+}
+
+export function setFxSpeedMode(
+  mode: FxSpeedMode,
+  opts?: { persist?: boolean }
+): FxSpeedMode {
+  return defaultFxSpeedController.setMode(mode, opts);
+}
+
+export function cycleFxSpeedMode(): FxSpeedMode {
+  return defaultFxSpeedController.cycleMode();
+}
+
+export function getFxDurationMultiplier(): number {
+  return defaultFxSpeedController.getDurationMultiplier();
+}
+
+export function getBotBeatDelayMs(): number {
+  return defaultFxSpeedController.getBotBeatDelayMs();
+}
+
+export function subscribeFxSpeed(listener: FxSpeedListener): () => void {
+  return defaultFxSpeedController.subscribe(listener);
+}
+
+export function resetFxSpeedController(env?: FxSpeedEnvironment): FxSpeedMode {
+  return defaultFxSpeedController.reset(env);
+}

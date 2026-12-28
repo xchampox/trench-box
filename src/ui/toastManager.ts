@@ -3,6 +3,24 @@ export type ToastTone = "info" | "success" | "warn" | "error";
 export const TOAST_RESOLUTION_DURATION_MS = 10_000;
 export const TOAST_UI_TOGGLE_DURATION_MS = 3400;
 export const TOAST_HOVER_RESUME_MIN_MS = 2500;
+export const MAX_VISIBLE_BOT_TOASTS = 3;
+
+export function isBotToastMessage(message?: string): boolean {
+  if (!message) return false;
+  return /^\s*🤖/.test(message) || /\bSparring Bot\b/i.test(message);
+}
+
+interface TrackedBotToastEntry {
+  element: HTMLDivElement;
+  isPaused: () => boolean;
+  isDismissed: () => boolean;
+  evictImmediately: () => void;
+}
+
+const activeBotToastsByContainer = new WeakMap<
+  HTMLElement,
+  TrackedBotToastEntry[]
+>();
 
 /**
  * Classifies whether a toast message represents a combat, roll, stunt, dash,
@@ -89,10 +107,35 @@ export function mountHoverSafeToast(input: {
       }
     });
 
+  const isBotToast = isBotToastMessage(input.message);
+  if (isBotToast) {
+    let tracked = activeBotToastsByContainer.get(input.container);
+    if (!tracked) {
+      tracked = [];
+      activeBotToastsByContainer.set(input.container, tracked);
+    }
+    // Prune already-dismissed or detached entries first
+    for (let i = tracked.length - 1; i >= 0; i--) {
+      if (tracked[i].isDismissed()) {
+        tracked.splice(i, 1);
+      }
+    }
+    // Enforce cap: evict the oldest non-hovered Bot toast cleanly so Bot Duel never builds a tower
+    while (tracked.length >= MAX_VISIBLE_BOT_TOASTS) {
+      const oldestNonHoveredIdx = tracked.findIndex((entry) => !entry.isPaused());
+      if (oldestNonHoveredIdx < 0) break;
+      const [evicted] = tracked.splice(oldestNonHoveredIdx, 1);
+      evicted.evictImmediately();
+    }
+  }
+
   const item = document.createElement("div");
   item.className = `toast-item toast toast-${tone}`;
   item.setAttribute("role", "status");
   item.setAttribute("data-toast-duration-ms", String(durationMs));
+  if (isBotToast) {
+    item.setAttribute("data-toast-bot", "true");
+  }
   item.setAttribute("title", "Hover to pause • Click to dismiss");
   item.textContent = input.message;
   input.container.appendChild(item);
@@ -103,6 +146,14 @@ export function mountHoverSafeToast(input: {
   let dismissed = false;
   let dismissTimer: unknown = null;
   let removeTimer: unknown = null;
+
+  const removeFromBotTracker = (): void => {
+    if (!isBotToast) return;
+    const tracked = activeBotToastsByContainer.get(input.container);
+    if (!tracked) return;
+    const idx = tracked.findIndex((entry) => entry.element === item);
+    if (idx >= 0) tracked.splice(idx, 1);
+  };
 
   const clearTimers = (): void => {
     if (dismissTimer !== null) {
@@ -115,11 +166,22 @@ export function mountHoverSafeToast(input: {
     }
   };
 
+  const evictImmediately = (): void => {
+    if (dismissed) return;
+    dismissed = true;
+    paused = false;
+    clearTimers();
+    removeFromBotTracker();
+    item.classList.remove("is-paused");
+    item.remove();
+  };
+
   const dismiss = (): void => {
     if (dismissed) return;
     dismissed = true;
     paused = false;
     clearTimers();
+    removeFromBotTracker();
     item.classList.remove("is-paused");
     item.classList.add("toast-fade");
     if (fadeMs <= 0) {
@@ -131,6 +193,16 @@ export function mountHoverSafeToast(input: {
       }, fadeMs);
     }
   };
+
+  if (isBotToast) {
+    const tracked = activeBotToastsByContainer.get(input.container);
+    tracked?.push({
+      element: item,
+      isPaused: () => paused,
+      isDismissed: () => dismissed,
+      evictImmediately,
+    });
+  }
 
   const schedule = (ms: number): void => {
     if (dismissed) return;

@@ -24,9 +24,12 @@ import {
   getPendingRetreatFreeStrike,
   getProvingGroundBench,
   getScenarioDescriptor,
+  isHumanGameplayDispatchLocked,
+  isSideAiControlled,
   MemoizedAiPreviewCache,
   resolveLockedChargeDestination,
   resolveVisibleSecretIntelForViewer,
+  SparringBeatScheduler,
   unitHasStealthFlag,
   v1_0Ruleset,
   type MatchActionPacket,
@@ -54,6 +57,11 @@ import {
   type HelpOverlayMode,
 } from "./ui/contextualHelpOverlay";
 import { makeDraggable } from "./ui/draggable";
+import {
+  getBotBeatDelayMs,
+  getFxDurationMultiplier,
+  subscribeFxSpeed,
+} from "./ui/fxSpeed";
 import { GloriousDeedsOverlay } from "./ui/gloriousDeedsOverlay";
 import { LeftTacticalDock } from "./ui/leftTacticalDock";
 import { LoSHudCard } from "./ui/losHudCard";
@@ -71,6 +79,10 @@ import {
   type ToastTone,
 } from "./ui/rightSidebar";
 import { SpawnerDrawer } from "./ui/spawnerDrawer";
+import {
+  translateMatchStateTransitionToFx,
+  type StagedMoveFxHint,
+} from "./ui/tacticalFxTranslator";
 import { TopBar } from "./ui/topBar";
 import { TurnHud } from "./ui/turnHud";
 import { WarbandImportModal } from "./ui/warbandImportModal";
@@ -117,6 +129,7 @@ export interface BootstrappedApp {
   welcomeOverlay: WelcomeOverlay;
   viewportBanner: ViewportBanner;
   aiPreviewCache: MemoizedAiPreviewCache;
+  botBeatScheduler: SparringBeatScheduler;
 }
 
 export function bootstrap(): BootstrappedApp {
@@ -266,18 +279,106 @@ export function bootstrap(): BootstrappedApp {
   const aiPreviewCache = new MemoizedAiPreviewCache();
   let autoDeployBotActive = false;
   let autoDeployBotScheduled = false;
+  let pendingStagedMoveFxHint: StagedMoveFxHint | null = null;
+  let prevFxRevision = store.getStateRevision();
+  let prevFxStateSnapshot =
+    getFxDurationMultiplier() > 0 ? structuredClone(store.getState()) : null;
+
+  let topBar: TopBar | null = null;
+  let turnHud: TurnHud | null = null;
+  let preGameSetupPanel: PreGameSetupPanel | null = null;
+  let activationBar: ActivationBar | null = null;
+  let activationRibbon: ActivationRibbon | null = null;
+  let canvasRef: BattlefieldCanvas | null = null;
+  let combatPanel: CombatPanel | null = null;
+  let leftTacticalDock: LeftTacticalDock | null = null;
+  let spawnerDrawer: SpawnerDrawer | null = null;
+  let rightSidebar: RightSidebar | null = null;
+  let benchTourController: BenchTourController | null = null;
+  let benchTourBar: BenchTourBar | null = null;
+
+  const botBeatScheduler = new SparringBeatScheduler({
+    getDelayMs: () => getBotBeatDelayMs(),
+    onBeatStateChanged: () => {
+      activationBar?.refresh();
+      canvasRef?.requestRender();
+    },
+  });
+
+  const getHumanDispatchLock = () =>
+    isHumanGameplayDispatchLocked({
+      state: store.getState(),
+      ruleset: store.getRuleset(),
+      refereeOverride: store.getRefereeOverride(),
+      botBeatInFlight: botBeatScheduler.isBeatInFlight(),
+    });
+
+  let transientBotScatterOverlay: {
+    spec: import("./engine/types").BotActionPreviewOverlaySpec;
+    expiresAt: number;
+    timerId: number | null;
+  } | null = null;
+  const clearTransientBotScatter = (): void => {
+    if (transientBotScatterOverlay?.timerId != null) {
+      window.clearTimeout(transientBotScatterOverlay.timerId);
+    }
+    transientBotScatterOverlay = null;
+  };
+
+  const flushTransientFxAndBotBeats = (): void => {
+    botBeatScheduler.cancelPendingBeats();
+    autoDeployBotActive = false;
+    autoDeployBotScheduled = false;
+    pendingStagedMoveFxHint = null;
+    clearTransientBotScatter();
+    canvasRef?.clearAllAnimations();
+  };
+
+  subscribeFxSpeed((mode) => {
+    if (mode === "instant") {
+      canvasRef?.clearAllAnimations();
+      prevFxStateSnapshot = null;
+    } else {
+      prevFxRevision = store.getStateRevision();
+      prevFxStateSnapshot = structuredClone(store.getState());
+    }
+  });
 
   const confirmBotAction = (): boolean => {
-    const res = aiPreviewCache.confirmCurrentPreview(store);
-    if (!res.ok) {
-      showToast(res.reason, "error");
+    canvasRef?.snapInFlightUnitMotions();
+    let appliedAny = false;
+    let firstError: string | null = null;
+    botBeatScheduler.runConsecutiveBeats({
+      store,
+      previewCache: aiPreviewCache,
+      maxSteps: 12,
+      shouldContinue: (nextPreview, _count, lastPacket) => {
+        const curState = store.getState();
+        if (curState.pendingReaction) return false;
+        if (curState.scenarioState?.phase !== "activation") return false;
+        if (!curState.activeActivation) return false;
+        return (
+          nextPreview.awaitingSide === lastPacket.side &&
+          isSideAiControlled(curState, nextPreview.awaitingSide)
+        );
+      },
+      onStepApplied: (res) => {
+        appliedAny = true;
+        showToast(`🤖 ${res.summary}`, "info");
+      },
+      onStepError: (reason) => {
+        firstError = reason;
+      },
+    });
+    if (!appliedAny && firstError) {
+      showToast(firstError, "error");
       return false;
     }
-    showToast(`🤖 ${res.summary}`, "info");
-    return true;
+    return appliedAny;
   };
 
   const applyReactionPacket = (packet: MatchActionPacket): boolean => {
+    canvasRef?.snapInFlightUnitMotions();
     const res = aiPreviewCache.applyPacket(store, packet);
     if (!res.ok) {
       showToast(res.reason, "error");
@@ -288,6 +389,7 @@ export function bootstrap(): BootstrappedApp {
   };
 
   const triggerAutoDeployBot = (): void => {
+    canvasRef?.snapInFlightUnitMotions();
     autoDeployBotActive = true;
     const res = aiPreviewCache.autoDeployBotSteps(store);
     if (!res.ok) {
@@ -315,19 +417,6 @@ export function bootstrap(): BootstrappedApp {
       );
     }
   };
-
-  let topBar: TopBar | null = null;
-  let turnHud: TurnHud | null = null;
-  let preGameSetupPanel: PreGameSetupPanel | null = null;
-  let activationBar: ActivationBar | null = null;
-  let activationRibbon: ActivationRibbon | null = null;
-  let canvasRef: BattlefieldCanvas | null = null;
-  let combatPanel: CombatPanel | null = null;
-  let leftTacticalDock: LeftTacticalDock | null = null;
-  let spawnerDrawer: SpawnerDrawer | null = null;
-  let rightSidebar: RightSidebar | null = null;
-  let benchTourController: BenchTourController | null = null;
-  let benchTourBar: BenchTourBar | null = null;
 
   const assistToast = new AssistToast(canvasStageEl, store, {
     onToast: (msg, tone) => showToast(msg, tone),
@@ -376,20 +465,12 @@ export function bootstrap(): BootstrappedApp {
     },
   });
 
-  let transientBotScatterOverlay: {
-    spec: import("./engine/types").BotActionPreviewOverlaySpec;
-    expiresAt: number;
-    timerId: number | null;
-  } | null = null;
-  const clearTransientBotScatter = (): void => {
-    if (transientBotScatterOverlay?.timerId != null) {
-      window.clearTimeout(transientBotScatterOverlay.timerId);
-    }
-    transientBotScatterOverlay = null;
-  };
-
   combatPanel = new CombatPanel(canvasStageEl, store, {
     onToast: (msg, tone) => showToast(msg, tone),
+    isHumanDispatchLocked: () => getHumanDispatchLock(),
+    onBeforeHumanAction: () => {
+      canvasRef?.snapInFlightUnitMotions();
+    },
     onTogglesChanged: () => {
       syncDockMountsAndSightline();
       activationBar?.refresh();
@@ -789,6 +870,39 @@ export function bootstrap(): BootstrappedApp {
       hideHudTooltip();
     }
 
+    // Transient M7F.1 FX translation & Undo/Redo/Clear/Import atomic flush
+    const curFxRev = store.getStateRevision();
+    if (curFxRev !== prevFxRevision) {
+      const changeKind = store.getLastChangeKind();
+      const nextSnapshotState = store.getState();
+      const stagedHint = pendingStagedMoveFxHint;
+      pendingStagedMoveFxHint = null;
+      if (
+        changeKind === "undo" ||
+        changeKind === "redo" ||
+        changeKind === "clear" ||
+        changeKind === "import" ||
+        changeKind === "cancel_gesture"
+      ) {
+        flushTransientFxAndBotBeats();
+      } else if (getFxDurationMultiplier() > 0 && prevFxStateSnapshot) {
+        const fxSpecs = translateMatchStateTransitionToFx({
+          prev: prevFxStateSnapshot,
+          next: nextSnapshotState,
+          ruleset: store.getRuleset(),
+          stagedMoveHint: stagedHint,
+        });
+        if (fxSpecs.length > 0) {
+          canvasRef?.enqueueAnimations(fxSpecs);
+        }
+      }
+      prevFxRevision = curFxRev;
+      prevFxStateSnapshot =
+        getFxDurationMultiplier() > 0
+          ? structuredClone(nextSnapshotState)
+          : null;
+    }
+
     // Auto-select AI previewed acting unit so its datasheet opens in RightSidebar immediately
     const aiPreviewNow = aiPreviewCache.getPreview(store);
     const aiUnitId =
@@ -829,7 +943,7 @@ export function bootstrap(): BootstrappedApp {
       aiPreviewNow
     ) {
       autoDeployBotScheduled = true;
-      window.setTimeout(() => {
+      botBeatScheduler.scheduleBeat(() => {
         autoDeployBotScheduled = false;
         if (!autoDeployBotActive) return;
         const stepRes = aiPreviewCache.autoDeployBotSteps(store);
@@ -845,7 +959,7 @@ export function bootstrap(): BootstrappedApp {
             );
           }
         }
-      }, 0);
+      });
     }
   });
 
@@ -872,6 +986,10 @@ export function bootstrap(): BootstrappedApp {
     onStartDrag: () => {
       assistToast.dismiss();
       xcomHoverCard.hide();
+    },
+    isGameplayDispatchLocked: () => getHumanDispatchLock(),
+    onStagedMoveCommitted: (info) => {
+      pendingStagedMoveFxHint = info;
     },
     onCompleteUnitDrag: (ev) => {
       assistToast.presentFromDrag(ev);
@@ -1050,6 +1168,7 @@ export function bootstrap(): BootstrappedApp {
       return { ok: true };
     },
   });
+  canvas.setAnimationDurationMultiplierGetter(() => getFxDurationMultiplier());
   canvasRef = canvas;
 
   const panToUnit = (unitId: string): void => {
@@ -1065,6 +1184,7 @@ export function bootstrap(): BootstrappedApp {
     mode: SetupLaunchMode = "scenario_match",
     opts?: { preserveExistingTerrainReview?: boolean }
   ): void => {
+    flushTransientFxAndBotBeats();
     welcomeOverlay?.dismissForSession();
     preGameSetupPanel?.open(mode, opts);
     leftTacticalDock?.setCollapsed(false);
@@ -1091,6 +1211,7 @@ export function bootstrap(): BootstrappedApp {
         syncDockMountsAndSightline();
       },
       onMatchOrMapApplied: () => {
+        flushTransientFxAndBotBeats();
         benchTourController?.clear();
         aiPreviewCache.clearLastBotAction();
         lastTourFocusPoint = null;
@@ -1133,6 +1254,7 @@ export function bootstrap(): BootstrappedApp {
     onToggleDeedsOverlay: () => gloriousDeedsOverlay.toggle(),
     isDeedsOverlayExpanded: () => gloriousDeedsOverlay.isExpanded(),
     onStagedReinforcementChanged: () => canvasRef?.requestRender(),
+    onMapRerolled: () => flushTransientFxAndBotBeats(),
   });
 
   activationRibbon = new ActivationRibbon(topCenterHudEl, store, {
@@ -1140,6 +1262,7 @@ export function bootstrap(): BootstrappedApp {
     onToast: (msg, tone) => showToast(msg, tone),
     onScenarioEndTurn: () => turnHud?.triggerEndTurnToMorale(),
     onOpenLaunchpad: () => {
+      flushTransientFxAndBotBeats();
       welcomeOverlay?.reopen();
     },
   });
@@ -1306,6 +1429,10 @@ export function bootstrap(): BootstrappedApp {
     onLeftHandPathResolved: () => {
       benchTourController?.notifyExternalResolution();
     },
+    isHumanDispatchLocked: () => getHumanDispatchLock(),
+    onBeforeHumanAction: () => {
+      canvasRef?.snapInFlightUnitMotions();
+    },
   });
 
   const clearModalDialogEl =
@@ -1470,6 +1597,7 @@ export function bootstrap(): BootstrappedApp {
       turnHud?.confirmStagedReinforcement() ?? false,
     focusCamera: (worldPoint) => focusCameraOnWorldPoint(worldPoint),
     openInspectorTab: () => rightSidebar?.setActiveTab("inspector"),
+    onBeforeStateReset: () => flushTransientFxAndBotBeats(),
     onSyncUrl: (benchId, stepOneBased) => {
       if (benchTourUpdateUrl) {
         syncBenchQueryParam(benchId, stepOneBased);
@@ -1498,6 +1626,7 @@ export function bootstrap(): BootstrappedApp {
       return false;
     }
 
+    flushTransientFxAndBotBeats();
     preGameSetupPanel?.closeStandalone({ silent: true });
     aiPreviewCache.clearLastBotAction();
     combatPanel?.close();
@@ -1556,6 +1685,7 @@ export function bootstrap(): BootstrappedApp {
   };
 
   const startInstantClashDemo = (opts?: { seed?: number | null }): boolean => {
+    flushTransientFxAndBotBeats();
     preGameSetupPanel?.closeStandalone({ silent: true });
     aiPreviewCache.clearLastBotAction();
     benchTourController?.clear();
@@ -1681,6 +1811,7 @@ export function bootstrap(): BootstrappedApp {
   appRoot
     .querySelector<HTMLButtonElement>("#modal-confirm-clear")!
     .addEventListener("click", () => {
+      flushTransientFxAndBotBeats();
       preGameSetupPanel?.closeStandalone({ silent: true });
       benchTourController?.clear();
       aiPreviewCache.clearLastBotAction();
@@ -1988,6 +2119,7 @@ export function bootstrap(): BootstrappedApp {
     if (ctrlOrMeta && !e.shiftKey && e.key.toLowerCase() === "z") {
       if (!isEditableElement(e.target) && !canvas.isDraggingUnit()) {
         e.preventDefault();
+        flushTransientFxAndBotBeats();
         store.undo();
       }
       return;
@@ -2000,6 +2132,7 @@ export function bootstrap(): BootstrappedApp {
     ) {
       if (!isEditableElement(e.target) && !canvas.isDraggingUnit()) {
         e.preventDefault();
+        flushTransientFxAndBotBeats();
         store.redo();
       }
       return;
@@ -2023,6 +2156,8 @@ export function bootstrap(): BootstrappedApp {
         !canvas.isDraggingUnit()
       ) {
         if (!e.repeat) {
+          // Snap any in-flight unit motion slide/lunge/arc immediately on Space progression
+          canvas.snapInFlightUnitMotions();
           // Priority 1: Active staged reinforcement confirm, open Roll Charge popover,
           // pending AssistToast stunt prompt, or active multi-step CombatPanel reaction
           // ALWAYS advances 1 sub-step before advancing a Tour Step.
@@ -2225,6 +2360,7 @@ export function bootstrap(): BootstrappedApp {
     welcomeOverlay,
     viewportBanner,
     aiPreviewCache,
+    botBeatScheduler,
   };
 }
 

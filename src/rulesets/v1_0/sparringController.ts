@@ -1815,3 +1815,284 @@ export function autoDeployRemainingMatchUnits(
     firstSide,
   };
 }
+
+export interface HumanDispatchLockStatus {
+  locked: boolean;
+  reason: string | null;
+}
+
+/**
+ * Pure human gameplay dispatch lock (`M7F.1`):
+ * Locks human gameplay action dispatch (canvas unit/pick commits, `ActivationBar`,
+ * `CombatPanel`) whenever a `"bot"` controller owns the active turn/phase/pending-reaction
+ * OR a Bot beat timer is currently in flight AND `refereeOverride === false`.
+ * Always leaves camera pan/zoom, `Tab` X-Ray, unit inspection, `#tb-fx-speed`,
+ * `F1`/`?` Help, `🐛 Report Bug`, and `Ctrl+Z` / reset controls responsive.
+ */
+export function isHumanGameplayDispatchLocked(input: {
+  state: MatchState;
+  ruleset: RulesetConstants;
+  refereeOverride: boolean;
+  botBeatInFlight?: boolean;
+}): HumanDispatchLockStatus {
+  const { state, ruleset, refereeOverride, botBeatInFlight = false } = input;
+  if (refereeOverride) {
+    return { locked: false, reason: null };
+  }
+  if (botBeatInFlight) {
+    return {
+      locked: true,
+      reason:
+        "Sparring Bot beat in flight — wait for the step to settle or enable Referee Override.",
+    };
+  }
+  const cfg = state.matchConfig;
+  const sc = state.scenarioState;
+  if (!cfg || !sc) {
+    return { locked: false, reason: null };
+  }
+  if (sc.phase === "terrain_review" || sc.phase === "game_over") {
+    return { locked: false, reason: null };
+  }
+  const awaitingSide = getAwaitingSide(state, ruleset);
+  if (awaitingSide && isSideAiControlled(state, awaitingSide)) {
+    return {
+      locked: true,
+      reason:
+        "Sparring Bot owns the active turn — confirm Bot action (Space), Take Control, or enable Referee Override.",
+    };
+  }
+  return { locked: false, reason: null };
+}
+
+export interface SparringBeatSchedulerOptions {
+  getDelayMs?: () => number;
+  setTimer?: (fn: () => void, ms: number) => unknown;
+  clearTimer?: (handle: unknown) => void;
+  onBeatStateChanged?: (inFlight: boolean) => void;
+}
+
+/**
+ * Cancellation-safe monotonic-generation beat scheduler for browser `Sparring Bot` pacing (`M7F.1`).
+ * - Paces consecutive Bot steps at `getDelayMs()` (`280ms` at `1×`, `140ms` at `2×`, `0ms` at `Instant` / Node).
+ * - Every scheduled callback captures `generationId`; `cancelPendingBeats()` increments `generationId`
+ *   and clears any live timeout so stale callbacks can NEVER fire after Undo, reset, reroll, or bench jump.
+ */
+export class SparringBeatScheduler {
+  private generationId = 0;
+  private activeTimer: unknown = null;
+  private inFlight = false;
+  private getDelayMsFn: () => number;
+  private setTimerFn: (fn: () => void, ms: number) => unknown;
+  private clearTimerFn: (handle: unknown) => void;
+  private onBeatStateChanged?: (inFlight: boolean) => void;
+
+  constructor(opts?: SparringBeatSchedulerOptions) {
+    this.getDelayMsFn = opts?.getDelayMs ?? (() => 0);
+    this.setTimerFn =
+      opts?.setTimer ??
+      ((fn, ms) =>
+        typeof window !== "undefined" && typeof window.setTimeout === "function"
+          ? window.setTimeout(fn, ms)
+          : setTimeout(fn, ms));
+    this.clearTimerFn =
+      opts?.clearTimer ??
+      ((handle) => {
+        if (handle === null || handle === undefined) return;
+        if (
+          typeof window !== "undefined" &&
+          typeof window.clearTimeout === "function"
+        ) {
+          window.clearTimeout(handle as number);
+        } else {
+          clearTimeout(handle as ReturnType<typeof setTimeout>);
+        }
+      });
+    this.onBeatStateChanged = opts?.onBeatStateChanged;
+  }
+
+  getGenerationId(): number {
+    return this.generationId;
+  }
+
+  isBeatInFlight(): boolean {
+    return this.inFlight;
+  }
+
+  cancelPendingBeats(): number {
+    this.generationId += 1;
+    const wasInFlight = this.inFlight;
+    if (this.activeTimer !== null) {
+      this.clearTimerFn(this.activeTimer);
+      this.activeTimer = null;
+    }
+    this.inFlight = false;
+    if (wasInFlight) {
+      this.onBeatStateChanged?.(false);
+    }
+    return this.generationId;
+  }
+
+  scheduleBeat(callback: () => void, delayMsOverride?: number): number {
+    if (this.activeTimer !== null) {
+      this.clearTimerFn(this.activeTimer);
+      this.activeTimer = null;
+    }
+    this.generationId += 1;
+    const myGen = this.generationId;
+    const rawDelay =
+      typeof delayMsOverride === "number"
+        ? delayMsOverride
+        : this.getDelayMsFn();
+    const delayMs =
+      Number.isFinite(rawDelay) && rawDelay > 0 ? Math.round(rawDelay) : 0;
+
+    if (delayMs <= 0) {
+      const wasInFlight = this.inFlight;
+      this.inFlight = false;
+      if (wasInFlight) {
+        this.onBeatStateChanged?.(false);
+      }
+      callback();
+      return myGen;
+    }
+
+    const wasInFlight = this.inFlight;
+    this.inFlight = true;
+    if (!wasInFlight) {
+      this.onBeatStateChanged?.(true);
+    }
+    this.activeTimer = this.setTimerFn(() => {
+      if (this.generationId !== myGen) {
+        return;
+      }
+      this.activeTimer = null;
+      this.inFlight = false;
+      this.onBeatStateChanged?.(false);
+      callback();
+    }, delayMs);
+    return myGen;
+  }
+
+  /**
+   * Executes up to `maxSteps` consecutive Bot actions separated by `getDelayMs()`.
+   * At `0ms` (`Instant` / headless Node), runs synchronously with zero scheduled timers.
+   */
+  runConsecutiveBeats(input: {
+    store: EngineStore;
+    previewCache: MemoizedAiPreviewCache;
+    maxSteps?: number;
+    shouldContinue?: (
+      nextPreview: CachedAiPreview,
+      appliedCount: number,
+      lastPacket: MatchActionPacket
+    ) => boolean;
+    onStepApplied?: (res: {
+      summary: string;
+      packet: MatchActionPacket;
+      handedOffToHuman: boolean;
+    }) => void;
+    onStepError?: (reason: string) => void;
+    onFinished?: (appliedCount: number) => void;
+  }): number {
+    const maxSteps = Math.max(1, input.maxSteps ?? 16);
+    const startGen = this.cancelPendingBeats();
+    let appliedCount = 0;
+
+    const executeOneStep = (): void => {
+      if (this.generationId !== startGen && appliedCount > 0) {
+        return;
+      }
+      if (appliedCount >= maxSteps) {
+        input.onFinished?.(appliedCount);
+        return;
+      }
+      const res = input.previewCache.confirmCurrentPreview(input.store);
+      if (!res.ok) {
+        if (appliedCount === 0) {
+          input.onStepError?.(res.reason);
+        }
+        input.onFinished?.(appliedCount);
+        return;
+      }
+      appliedCount += 1;
+      input.onStepApplied?.({
+        summary: res.summary,
+        packet: res.packet,
+        handedOffToHuman: res.handedOffToHuman,
+      });
+
+      if (appliedCount >= maxSteps || res.handedOffToHuman) {
+        input.onFinished?.(appliedCount);
+        return;
+      }
+
+      const nextPreview = input.previewCache.getPreview(input.store);
+      if (
+        !nextPreview ||
+        (input.shouldContinue &&
+          !input.shouldContinue(nextPreview, appliedCount, res.packet))
+      ) {
+        input.onFinished?.(appliedCount);
+        return;
+      }
+
+      const delay = this.getDelayMsFn();
+      if (!Number.isFinite(delay) || delay <= 0) {
+        executeOneStep();
+      } else {
+        const scheduledGen = this.scheduleBeat(() => {
+          if (this.generationId !== scheduledGen) return;
+          runFromScheduledBeat(scheduledGen);
+        }, delay);
+      }
+    };
+
+    const runFromScheduledBeat = (expectedGen: number): void => {
+      if (this.generationId !== expectedGen) return;
+      if (appliedCount >= maxSteps) {
+        input.onFinished?.(appliedCount);
+        return;
+      }
+      const res = input.previewCache.confirmCurrentPreview(input.store);
+      if (!res.ok) {
+        input.onFinished?.(appliedCount);
+        return;
+      }
+      appliedCount += 1;
+      input.onStepApplied?.({
+        summary: res.summary,
+        packet: res.packet,
+        handedOffToHuman: res.handedOffToHuman,
+      });
+
+      if (appliedCount >= maxSteps || res.handedOffToHuman) {
+        input.onFinished?.(appliedCount);
+        return;
+      }
+
+      const nextPreview = input.previewCache.getPreview(input.store);
+      if (
+        !nextPreview ||
+        (input.shouldContinue &&
+          !input.shouldContinue(nextPreview, appliedCount, res.packet))
+      ) {
+        input.onFinished?.(appliedCount);
+        return;
+      }
+
+      const delay = this.getDelayMsFn();
+      if (!Number.isFinite(delay) || delay <= 0) {
+        runFromScheduledBeat(expectedGen);
+      } else {
+        const nextGen = this.scheduleBeat(() => {
+          if (this.generationId !== nextGen) return;
+          runFromScheduledBeat(nextGen);
+        }, delay);
+      }
+    };
+
+    executeOneStep();
+    return appliedCount;
+  }
+}

@@ -55,6 +55,7 @@ import {
   getScenarioDescriptor,
   getSpecialActionDisplayName,
   getTargetInjuryMarkerPool,
+  isHumanGameplayDispatchLocked,
   isPendingMultiStepCombatReaction,
   isSideAiControlled,
   isSupplyRaidMatch,
@@ -344,6 +345,8 @@ export interface CombatPanelCallbacks {
   onFocusRequested?: () => void;
   onActionResolved?: () => void;
   onTransientBotScatter?: (vis: TransientBotScatterVisual) => void;
+  isHumanDispatchLocked?: () => { locked: boolean; reason?: string | null };
+  onBeforeHumanAction?: () => void;
 }
 
 export class CombatPanel {
@@ -1284,10 +1287,24 @@ export class CombatPanel {
     return true;
   }
 
+  private checkHumanDispatchLock(): { locked: boolean; reason: string | null } {
+    if (this.callbacks.isHumanDispatchLocked) {
+      const res = this.callbacks.isHumanDispatchLocked();
+      return { locked: Boolean(res.locked), reason: res.reason ?? null };
+    }
+    return isHumanGameplayDispatchLocked({
+      state: this.store.getState(),
+      ruleset: this.store.getRuleset(),
+      refereeOverride: this.store.getRefereeOverride(),
+    });
+  }
+
   /**
    * Executes the currently armed combat attack or `★ Actions` special action (used by Space-driven tour Beat 1).
    */
   executeArmedAction(): boolean {
+    if (this.checkHumanDispatchLock().locked) return false;
+    this.callbacks.onBeforeHumanAction?.();
     if (this.store.getCombatTargeting()) {
       const revBefore = this.store.getStateRevision();
       this.handleResolveAttack({ autoDrainSteps: true });
@@ -2042,6 +2059,8 @@ export class CombatPanel {
     markerId?: string | null;
     worldPoint: Point2D;
   }): boolean {
+    if (this.checkHumanDispatchLock().locked) return false;
+    this.callbacks.onBeforeHumanAction?.();
     const pendingScatter = getPendingCombatScatter(this.store.getState());
     if (pendingScatter) {
       const angleDeg = projectCursorToScatterAngle(
@@ -2600,6 +2619,8 @@ export class CombatPanel {
   }
 
   private handleResolveAttack(opts?: { autoDrainSteps?: boolean }): void {
+    if (this.checkHumanDispatchLock().locked) return;
+    this.callbacks.onBeforeHumanAction?.();
     const ct = this.store.getCombatTargeting();
     if (!ct) return;
     const action = this.getActiveActionOption(ct);
@@ -6056,6 +6077,8 @@ export class CombatPanel {
     attackerId: string,
     chosen: UnitSpecialActionOption
   ): void {
+    if (this.checkHumanDispatchLock().locked) return;
+    this.callbacks.onBeforeHumanAction?.();
     if (!chosen.enabled || Boolean(chosen.lockReason)) {
       this.callbacks.onToast(
         `⛔ ${chosen.lockReason ?? "Action currently unavailable."}`,

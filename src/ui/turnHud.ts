@@ -89,6 +89,7 @@ export interface TurnHudCallbacks {
   onToggleDeedsOverlay?: () => void;
   isDeedsOverlayExpanded?: () => boolean;
   onStagedReinforcementChanged?: () => void;
+  onMapRerolled?: () => void;
   docked?: boolean;
   hideDuringTerrainReview?: boolean;
 }
@@ -2463,6 +2464,7 @@ export class TurnHud {
         });
         this.isInternalTerrainRegen = true;
         try {
+          this.callbacks.onMapRerolled?.();
           this.store.applyMatchStateMutation((draft) => {
             if (draft.matchConfig) {
               draft.matchConfig.seed = gen.seed;
