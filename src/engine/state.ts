@@ -21,6 +21,7 @@ import {
   translatePolygon,
   type UnitFootprint3D,
 } from "./geometry";
+import { resolveSafeLedgeOrDisplacementLanding } from "./matchLoop";
 import type { ResolvedStuntOutcome } from "./stunts";
 import type {
   ActionRollOutcome,
@@ -5432,10 +5433,37 @@ export class EngineStore {
       if (outcome.relocateTo) {
         const prevPos = { x: u.x, y: u.y };
         const prevZ = u.z;
-        u.x = roundCoord(outcome.relocateTo.x);
-        u.y = roundCoord(outcome.relocateTo.y);
-        u.z = roundCoord(outcome.relocateTo.z);
-        this.resolveDraftUnitNonOverlap(draft, unitId, prevPos);
+        const prof =
+          draft.rosters.south.profiles.find((p) => p.id === unitId) ??
+          draft.rosters.north.profiles.find((p) => p.id === unitId);
+        if (prof && !isUnitNonBlocking(u, this.ruleset.statusFlags)) {
+          const safe = resolveSafeLedgeOrDisplacementLanding({
+            preferredPos: { x: outcome.relocateTo.x, y: outcome.relocateTo.y },
+            preferredZ: outcome.relocateTo.z,
+            rot: u.rot,
+            base: prof.base,
+            effHeight: getEffectiveSilhouetteHeight(
+              prof,
+              u,
+              this.ruleset.statusFlags
+            ),
+            terrain: draft.terrain,
+            movementRules: this.ruleset.movement,
+            blockers: this.getActiveUnitFootprints(unitId, draft),
+            board: draft.board,
+            upperZ: prevZ,
+            requireBelowUpperZ: outcome.relocateTo.z < prevZ - 0.05,
+            fallbackPos: { x: prevPos.x, y: prevPos.y, z: prevZ },
+          });
+          u.x = roundCoord(safe.x);
+          u.y = roundCoord(safe.y);
+          u.z = roundCoord(safe.z);
+        } else {
+          u.x = roundCoord(outcome.relocateTo.x);
+          u.y = roundCoord(outcome.relocateTo.y);
+          u.z = roundCoord(outcome.relocateTo.z);
+          this.resolveDraftUnitNonOverlap(draft, unitId, prevPos);
+        }
         if (
           draft.scenarioState?.phase !== "deployment" &&
           Math.hypot(u.x - prevPos.x, u.y - prevPos.y, u.z - prevZ) >= 0.01 &&
@@ -5615,10 +5643,38 @@ export class EngineStore {
 
         if (delta.movedTo) {
           const prevPos = { x: u.x, y: u.y };
-          u.x = roundCoord(delta.movedTo.x);
-          u.y = roundCoord(delta.movedTo.y);
-          u.z = roundCoord(delta.movedTo.z);
-          this.resolveDraftUnitNonOverlap(draft, delta.unitId, prevPos);
+          const prevZ = u.z;
+          const prof =
+            draft.rosters.south.profiles.find((p) => p.id === delta.unitId) ??
+            draft.rosters.north.profiles.find((p) => p.id === delta.unitId);
+          if (prof && !isUnitNonBlocking(u, this.ruleset.statusFlags)) {
+            const safe = resolveSafeLedgeOrDisplacementLanding({
+              preferredPos: { x: delta.movedTo.x, y: delta.movedTo.y },
+              preferredZ: delta.movedTo.z,
+              rot: u.rot,
+              base: prof.base,
+              effHeight: getEffectiveSilhouetteHeight(
+                prof,
+                u,
+                this.ruleset.statusFlags
+              ),
+              terrain: draft.terrain,
+              movementRules: this.ruleset.movement,
+              blockers: this.getActiveUnitFootprints(delta.unitId, draft),
+              board: draft.board,
+              upperZ: prevZ,
+              requireBelowUpperZ: delta.movedTo.z < prevZ - 0.05,
+              fallbackPos: { x: prevPos.x, y: prevPos.y, z: prevZ },
+            });
+            u.x = roundCoord(safe.x);
+            u.y = roundCoord(safe.y);
+            u.z = roundCoord(safe.z);
+          } else {
+            u.x = roundCoord(delta.movedTo.x);
+            u.y = roundCoord(delta.movedTo.y);
+            u.z = roundCoord(delta.movedTo.z);
+            this.resolveDraftUnitNonOverlap(draft, delta.unitId, prevPos);
+          }
           for (const marker of draft.scenarioMarkers) {
             if (marker.carriedByUnitId === delta.unitId) {
               marker.x = u.x;

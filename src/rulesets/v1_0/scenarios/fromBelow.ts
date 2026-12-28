@@ -1,6 +1,7 @@
 import {
   baseSupportRadiusInWorldDir,
   distance2D,
+  getEffectiveSilhouetteHeight,
   isBaseInAreaTerrain,
   isUnitNonBlocking,
   measureBaseEdgeGap2D,
@@ -12,6 +13,7 @@ import {
   isBaseWhollyWithinZone,
   nextDeterministicMatchRng,
   oppositeSide,
+  resolveSafeLedgeOrDisplacementLanding,
   type ScenarioEndOfGameBonusResult,
   type ScenarioTurnEndScoringResult,
 } from "../../../engine/matchLoop";
@@ -791,9 +793,49 @@ function applyVolatileInjuryOutcomeToDraft(
     u.oracleCloakUsedTurn = res.setOracleCloakUsedTurn;
   }
   if (res.relocateTo) {
-    u.x = roundCoord(res.relocateTo.x);
-    u.y = roundCoord(res.relocateTo.y);
-    u.z = roundCoord(res.relocateTo.z);
+    if (!isUnitNonBlocking(u, ruleset.statusFlags)) {
+      const prevZ = u.z;
+      const blockers = [
+        ...draft.rosters.south.profiles,
+        ...draft.rosters.north.profiles,
+      ]
+        .filter((p) => p.id !== unitId)
+        .map((p) => ({ p, s: draft.units[p.id] }))
+        .filter(
+          (x): x is { p: typeof x.p; s: NonNullable<typeof x.s> } =>
+            Boolean(x.s) && !isUnitNonBlocking(x.s, ruleset.statusFlags)
+        )
+        .map(({ p, s }) => ({
+          id: p.id,
+          side: p.side,
+          center: { x: s.x, y: s.y },
+          rot: s.rot,
+          base: p.base,
+          z: s.z,
+          effHeight: getEffectiveSilhouetteHeight(p, s, ruleset.statusFlags),
+        }));
+      const safe = resolveSafeLedgeOrDisplacementLanding({
+        preferredPos: { x: res.relocateTo.x, y: res.relocateTo.y },
+        preferredZ: res.relocateTo.z,
+        rot: u.rot,
+        base: prof.base,
+        effHeight: getEffectiveSilhouetteHeight(prof, u, ruleset.statusFlags),
+        terrain: draft.terrain,
+        movementRules: ruleset.movement,
+        blockers,
+        board: draft.board,
+        upperZ: prevZ,
+        requireBelowUpperZ: res.relocateTo.z < prevZ - 0.05,
+        fallbackPos: { x: u.x, y: u.y, z: prevZ },
+      });
+      u.x = roundCoord(safe.x);
+      u.y = roundCoord(safe.y);
+      u.z = roundCoord(safe.z);
+    } else {
+      u.x = roundCoord(res.relocateTo.x);
+      u.y = roundCoord(res.relocateTo.y);
+      u.z = roundCoord(res.relocateTo.z);
+    }
   }
 
   if (res.rollLogEntries.length > 0) {

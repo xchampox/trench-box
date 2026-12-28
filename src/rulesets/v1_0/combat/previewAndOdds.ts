@@ -34,6 +34,7 @@ import {
   roundCoord,
   type TargetCoverEvaluation25D,
 } from "../../../engine/geometry";
+import { sanitizeLedgeDropOffLanding } from "../../../engine/matchLoop";
 import type {
   LedgeDropProximity,
   MatchState,
@@ -3395,47 +3396,64 @@ export function evaluateAttack(
     });
   }
 
-  const targetLedgeDrop: LedgeDropProximity | null =
-    !input.lightweightSightlineOnly &&
-    targetUnit &&
-    !targetUnit.state.flags.includes("down")
-      ? detectLedgeDropOffProximity({
-          unitPos: {
-            x: targetUnit.state.x,
-            y: targetUnit.state.y,
-            z: targetUnit.state.z,
-            rot: targetUnit.state.rot,
-          },
-          base: targetUnit.profile.base,
-          effHeight: getEffectiveSilhouetteHeight(
-            targetUnit.profile,
-            targetUnit.state,
-            ruleset.statusFlags
-          ),
-          terrain: state.terrain,
-          movementRules: ruleset.movement,
-          blockers: allUnits
-            .filter(
-              (u) =>
-                u.profile.id !== targetUnit.profile.id &&
-                !isUnitNonBlocking(u.state, ruleset.statusFlags)
-            )
-            .map((u) => ({
-              id: u.profile.id,
-              side: u.profile.side,
-              center: { x: u.state.x, y: u.state.y },
-              rot: u.state.rot,
-              base: u.profile.base,
-              z: u.state.z,
-              effHeight: getEffectiveSilhouetteHeight(
-                u.profile,
-                u.state,
-                ruleset.statusFlags
-              ),
-            })),
-          board: state.board,
-        })
-      : null;
+  const targetLedgeDrop: LedgeDropProximity | null = (() => {
+    if (
+      input.lightweightSightlineOnly ||
+      !targetUnit ||
+      targetUnit.state.flags.includes("down")
+    ) {
+      return null;
+    }
+    const targetUnitPos = {
+      x: targetUnit.state.x,
+      y: targetUnit.state.y,
+      z: targetUnit.state.z,
+      rot: targetUnit.state.rot,
+    };
+    const targetEffH = getEffectiveSilhouetteHeight(
+      targetUnit.profile,
+      targetUnit.state,
+      ruleset.statusFlags
+    );
+    const targetBlockers = allUnits
+      .filter(
+        (u) =>
+          u.profile.id !== targetUnit.profile.id &&
+          !isUnitNonBlocking(u.state, ruleset.statusFlags)
+      )
+      .map((u) => ({
+        id: u.profile.id,
+        side: u.profile.side,
+        center: { x: u.state.x, y: u.state.y },
+        rot: u.state.rot,
+        base: u.profile.base,
+        z: u.state.z,
+        effHeight: getEffectiveSilhouetteHeight(
+          u.profile,
+          u.state,
+          ruleset.statusFlags
+        ),
+      }));
+    const rawLedge = detectLedgeDropOffProximity({
+      unitPos: targetUnitPos,
+      base: targetUnit.profile.base,
+      effHeight: targetEffH,
+      terrain: state.terrain,
+      movementRules: ruleset.movement,
+      blockers: targetBlockers,
+      board: state.board,
+    });
+    return sanitizeLedgeDropOffLanding({
+      ledge: rawLedge,
+      unitPos: targetUnitPos,
+      base: targetUnit.profile.base,
+      effHeight: targetEffH,
+      terrain: state.terrain,
+      movementRules: ruleset.movement,
+      blockers: targetBlockers,
+      board: state.board,
+    });
+  })();
 
   const basePreview: CombatPreviewContext = {
     attackerProfile,

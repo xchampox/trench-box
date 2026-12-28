@@ -10,8 +10,6 @@ import {
 } from "../../../engine/combat";
 import { computeInjuryOdds } from "../../../engine/diceOdds";
 import {
-  areBasesOverlapping2D,
-  baseSupportRadiusInWorldDir,
   buildUnitLoSOccluders,
   computePointToPointLoS25D,
   computePointToUnitLoS25D,
@@ -28,9 +26,9 @@ import {
 } from "../../../engine/geometry";
 import {
   checkImmediateTableWipe,
-  isFootprintCleanAgainstSunkenTrenches,
   nextDeterministicMatchRng,
   oppositeSide,
+  resolveSafeLedgeOrDisplacementLanding,
 } from "../../../engine/matchLoop";
 import type {
   CombatLogEntry,
@@ -541,9 +539,30 @@ function applyDraftUnitDelta(
     u.oracleCloakUsedTurn = Math.max(1, Math.round(delta.setOracleCloakUsedTurn));
   }
   if (delta.movedTo) {
-    u.x = roundCoord(delta.movedTo.x);
-    u.y = roundCoord(delta.movedTo.y);
-    u.z = roundCoord(delta.movedTo.z);
+    const prof = findUnitProfile(draft, delta.unitId);
+    if (prof && !isUnitNonBlocking(u, ruleset.statusFlags)) {
+      const prevZ = u.z;
+      const safe = findSafeLedgeLandingSpot(
+        draft,
+        ruleset,
+        prof,
+        u.rot,
+        { x: delta.movedTo.x, y: delta.movedTo.y },
+        delta.movedTo.z,
+        {
+          upperZ: prevZ,
+          requireBelowUpperZ: delta.movedTo.z < prevZ - 0.05,
+          fallbackPos: { x: u.x, y: u.y, z: prevZ },
+        }
+      );
+      u.x = roundCoord(safe.x);
+      u.y = roundCoord(safe.y);
+      u.z = roundCoord(safe.z);
+    } else {
+      u.x = roundCoord(delta.movedTo.x);
+      u.y = roundCoord(delta.movedTo.y);
+      u.z = roundCoord(delta.movedTo.z);
+    }
     u.flags = u.flags.filter((f) => f !== "fortified" && f !== "dug_in");
   }
 }
@@ -4192,60 +4211,61 @@ function findSafeLedgeLandingSpot(
   victimProfile: UnitProfile,
   victimRot: number,
   rawPos: Point2D,
-  landingZ: number
+  landingZ: number,
+  opts?: {
+    upperZ?: number;
+    requireBelowUpperZ?: boolean;
+    outwardDir?: Point2D;
+    fallbackPos?: { x: number; y: number; z: number };
+  }
 ): { x: number; y: number; z: number } {
-  const supX = baseSupportRadiusInWorldDir(victimRot, victimProfile.base, { x: 1, y: 0 });
-  const supY = baseSupportRadiusInWorldDir(victimRot, victimProfile.base, { x: 0, y: 1 });
-  const clampPt = (pt: Point2D): Point2D => ({
-    x: roundCoord(Math.max(supX + 0.02, Math.min(draft.board.width - supX - 0.02, pt.x))),
-    y: roundCoord(Math.max(supY + 0.02, Math.min(draft.board.height - supY - 0.02, pt.y))),
-  });
-  const others = listAllBoardUnits(draft).filter(
-    (u) =>
-      u.profile.id !== victimProfile.id &&
-      !isUnitNonBlocking(u.state, ruleset.statusFlags)
-  );
-  const isClean = (pt: Point2D): boolean => {
-    if (
-      !isFootprintCleanAgainstSunkenTrenches(
-        { center: pt, rot: victimRot, base: victimProfile.base },
-        landingZ,
-        draft.terrain,
-        ruleset.movement.trenchTag
+  const victimState = draft.units[victimProfile.id];
+  const blockers = listAllBoardUnits(draft)
+    .filter(
+      (u) =>
+        u.profile.id !== victimProfile.id &&
+        !isUnitNonBlocking(u.state, ruleset.statusFlags)
+    )
+    .map((u) => ({
+      id: u.profile.id,
+      side: u.profile.side,
+      center: { x: u.state.x, y: u.state.y },
+      rot: u.state.rot,
+      base: u.profile.base,
+      z: u.state.z,
+      effHeight: getEffectiveSilhouetteHeight(
+        u.profile,
+        u.state,
+        ruleset.statusFlags
+      ),
+    }));
+  const effHeight = victimState
+    ? getEffectiveSilhouetteHeight(
+        victimProfile,
+        victimState,
+        ruleset.statusFlags
       )
-    ) {
-      return false;
-    }
-    for (const o of others) {
-      if (Math.abs(o.state.z - landingZ) >= 2.0) continue;
-      if (
-        areBasesOverlapping2D(
-          { center: pt, rot: victimRot, base: victimProfile.base },
-          { center: { x: o.state.x, y: o.state.y }, rot: o.state.rot, base: o.profile.base }
-        )
-      ) {
-        return false;
-      }
-    }
-    return true;
-  };
-  const basePt = clampPt(rawPos);
-  if (isClean(basePt)) {
-    return { x: basePt.x, y: basePt.y, z: roundCoord(landingZ) };
-  }
-  for (let rad = 0.25; rad <= 3.0 + 1e-4; rad += 0.25) {
-    for (let k = 0; k < 16; k++) {
-      const ang = (k / 16) * Math.PI * 2;
-      const cand = clampPt({
-        x: basePt.x + Math.cos(ang) * rad,
-        y: basePt.y + Math.sin(ang) * rad,
-      });
-      if (isClean(cand)) {
-        return { x: cand.x, y: cand.y, z: roundCoord(landingZ) };
-      }
-    }
-  }
-  return { x: basePt.x, y: basePt.y, z: roundCoord(landingZ) };
+    : victimProfile.silhouetteHeight;
+
+  return resolveSafeLedgeOrDisplacementLanding({
+    preferredPos: rawPos,
+    preferredZ: landingZ,
+    rot: victimRot,
+    base: victimProfile.base,
+    effHeight,
+    terrain: draft.terrain,
+    movementRules: ruleset.movement,
+    blockers,
+    board: draft.board,
+    upperZ: opts?.upperZ ?? victimState?.z,
+    requireBelowUpperZ: opts?.requireBelowUpperZ ?? true,
+    outwardDir: opts?.outwardDir,
+    fallbackPos:
+      opts?.fallbackPos ??
+      (victimState
+        ? { x: victimState.x, y: victimState.y, z: victimState.z }
+        : undefined),
+  });
 }
 
 export function resolveMultiStepCombatLedgeFall(input: {
@@ -4457,7 +4477,13 @@ export function resolveMultiStepCombatLedgeFall(input: {
       victimProf,
       victimState.rot,
       chk.ledge.fallLandingPos,
-      chk.ledge.fallLandingZ
+      chk.ledge.fallLandingZ,
+      {
+        upperZ: victimState.z,
+        requireBelowUpperZ: true,
+        outwardDir: chk.ledge.outwardNormal,
+        fallbackPos: { x: victimState.x, y: victimState.y, z: victimState.z },
+      }
     );
     const dropInches = roundCoord(Math.max(0, victimState.z - relocated.z));
 

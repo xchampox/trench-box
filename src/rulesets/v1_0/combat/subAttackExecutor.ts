@@ -24,6 +24,11 @@ import {
   roundCoord,
   type UnitFootprint3D,
 } from "../../../engine/geometry";
+import {
+  resolveSafeLedgeOrDisplacementLanding,
+  resolveSafeStraightLineDisplacement,
+  sanitizeLedgeDropOffLanding,
+} from "../../../engine/matchLoop";
 import type {
   CombatLogEntry,
   CombatLogTargetSummary,
@@ -1358,24 +1363,30 @@ export function executeCombatSubAttack(
     excludeUnitId: string
   ): UnitFootprint3D[] =>
     allUnits
-      .filter(
-        (u) =>
-          u.profile.id !== excludeUnitId &&
-          !isUnitNonBlocking(u.state, ruleset.statusFlags)
-      )
-      .map((u) => ({
-        id: u.profile.id,
-        side: u.profile.side,
-        center: { x: u.state.x, y: u.state.y },
-        rot: u.state.rot,
-        base: u.profile.base,
-        z: u.state.z,
-        effHeight: getEffectiveSilhouetteHeight(
-          u.profile,
-          u.state,
-          ruleset.statusFlags
-        ),
-      }));
+      .filter((u) => {
+        if (u.profile.id === excludeUnitId) return false;
+        if (isUnitNonBlocking(u.state, ruleset.statusFlags)) return false;
+        const d = deltaMap.get(u.profile.id);
+        if (d?.addFlags.includes("ooa")) return false;
+        return true;
+      })
+      .map((u) => {
+        const d = deltaMap.get(u.profile.id);
+        const pos = d?.movedTo ?? u.state;
+        return {
+          id: u.profile.id,
+          side: u.profile.side,
+          center: { x: pos.x, y: pos.y },
+          rot: u.state.rot,
+          base: u.profile.base,
+          z: pos.z,
+          effHeight: getEffectiveSilhouetteHeight(
+            u.profile,
+            u.state,
+            ruleset.statusFlags
+          ),
+        };
+      });
 
   const maybeResolvePostDownLedgeKnockdown = (opts: {
     targetProfile: UnitProfile;
@@ -1408,22 +1419,34 @@ export function executeCombatSubAttack(
       y: targetState.y,
       z: targetState.z,
     };
-    const ledge = detectLedgeDropOffProximity({
-      unitPos: {
-        x: checkPos.x,
-        y: checkPos.y,
-        z: checkPos.z,
-        rot: targetState.rot,
-      },
+    const ledgeUnitPos = {
+      x: checkPos.x,
+      y: checkPos.y,
+      z: checkPos.z,
+      rot: targetState.rot,
+    };
+    const ledgeEffH = getEffectiveSilhouetteHeight(
+      targetProfile,
+      targetState,
+      ruleset.statusFlags
+    );
+    const ledgeBlockers = buildActiveBlockersExcluding(targetProfile.id);
+    const ledge = sanitizeLedgeDropOffLanding({
+      ledge: detectLedgeDropOffProximity({
+        unitPos: ledgeUnitPos,
+        base: targetProfile.base,
+        effHeight: ledgeEffH,
+        terrain: state.terrain,
+        movementRules: ruleset.movement,
+        blockers: ledgeBlockers,
+        board: state.board,
+      }),
+      unitPos: ledgeUnitPos,
       base: targetProfile.base,
-      effHeight: getEffectiveSilhouetteHeight(
-        targetProfile,
-        targetState,
-        ruleset.statusFlags
-      ),
+      effHeight: ledgeEffH,
       terrain: state.terrain,
       movementRules: ruleset.movement,
-      blockers: buildActiveBlockersExcluding(targetProfile.id),
+      blockers: ledgeBlockers,
       board: state.board,
     });
 
@@ -1556,18 +1579,43 @@ export function executeCombatSubAttack(
     if (ledgeRes.addFlags.includes("ooa")) {
       tDelta.addFlags = tDelta.addFlags.filter((f) => f !== "down");
     }
-    if (ledgeRes.relocateTo) {
-      tDelta.movedTo = {
-        x: ledgeRes.relocateTo.x,
-        y: ledgeRes.relocateTo.y,
-        z: ledgeRes.relocateTo.z,
+    let resolvedRelocateTo = ledgeRes.relocateTo;
+    if (resolvedRelocateTo) {
+      const safeLanding = resolveSafeLedgeOrDisplacementLanding({
+        preferredPos: { x: resolvedRelocateTo.x, y: resolvedRelocateTo.y },
+        preferredZ: resolvedRelocateTo.z,
+        rot: targetState.rot,
+        base: targetProfile.base,
+        effHeight: getEffectiveSilhouetteHeight(
+          targetProfile,
+          targetState,
+          ruleset.statusFlags
+        ),
+        terrain: state.terrain,
+        movementRules: ruleset.movement,
+        blockers: buildActiveBlockersExcluding(targetProfile.id),
+        board: state.board,
+        upperZ: checkPos.z,
+        requireBelowUpperZ: true,
+        outwardDir: ledge.outwardNormal,
+        fallbackPos: { x: checkPos.x, y: checkPos.y, z: checkPos.z },
+      });
+      resolvedRelocateTo = {
+        x: roundCoord(safeLanding.x),
+        y: roundCoord(safeLanding.y),
+        z: roundCoord(safeLanding.z),
       };
+      tDelta.movedTo = resolvedRelocateTo;
       if (!tDelta.removeFlags.includes("dug_in")) {
         tDelta.removeFlags.push("dug_in");
       }
     }
     rollLogEntries.push(...ledgeRes.rollLogEntries);
     notesOut.push(...ledgeRes.notes);
+
+    const effectiveDropInches = resolvedRelocateTo
+      ? roundCoord(Math.max(0, checkPos.z - resolvedRelocateTo.z))
+      : ledge.dropInches;
 
     return {
       deferred: false,
@@ -1578,7 +1626,7 @@ export function executeCombatSubAttack(
         ...(ledgeRes.passed
           ? {}
           : {
-              dropInches: ledge.dropInches,
+              dropInches: effectiveDropInches,
               fallInjuryDice:
                 ledgeRes.injuryResult && ledgeRes.injuryResult.allDice.length > 0
                   ? ledgeRes.injuryResult.allDice
@@ -1589,7 +1637,7 @@ export function executeCombatSubAttack(
                   : undefined,
               fallOutcomeLabel:
                 ledgeRes.injuryResult?.outcomeLabel ?? "No Fall Injury Roll",
-              relocatedTo: ledgeRes.relocateTo ?? undefined,
+              relocatedTo: resolvedRelocateTo ?? undefined,
             }),
       },
     };
@@ -2371,7 +2419,7 @@ export function executeCombatSubAttack(
           x: slot.state.x + (dx / len) * (pushDist + 10),
           y: slot.state.y + (dy / len) * (pushDist + 10),
         };
-        const pushed = computeStraightLinePullDestination({
+        const rawPushed = computeStraightLinePullDestination({
           board: state.board,
           terrain: state.terrain,
           statusFlags: ruleset.statusFlags,
@@ -2382,6 +2430,21 @@ export function executeCombatSubAttack(
           targetState: slot.state,
           allUnits,
           pullDistanceInches: pushDist,
+        });
+        const pushed = resolveSafeStraightLineDisplacement({
+          start: { x: slot.state.x, y: slot.state.y, z: slot.state.z },
+          rawDest: { x: rawPushed.x, y: rawPushed.y, z: rawPushed.z },
+          rot: slot.state.rot,
+          base: slot.profile.base,
+          effHeight: getEffectiveSilhouetteHeight(
+            slot.profile,
+            slot.state,
+            ruleset.statusFlags
+          ),
+          terrain: state.terrain,
+          movementRules: ruleset.movement,
+          blockers: buildActiveBlockersExcluding(slot.profile.id),
+          board: state.board,
         });
         if (pushed.movedInches > 1e-3) {
           tDelta.movedTo = { x: pushed.x, y: pushed.y, z: pushed.z };
@@ -2449,7 +2512,7 @@ export function executeCombatSubAttack(
       !def.cannotBeForcedMoved &&
       isBaseEligibleForMaxDiameterMm(slot.profile, 40)
     ) {
-      pulledTo = computeStraightLinePullDestination({
+      const rawPulled = computeStraightLinePullDestination({
         board: state.board,
         terrain: state.terrain,
         statusFlags: ruleset.statusFlags,
@@ -2460,6 +2523,21 @@ export function executeCombatSubAttack(
         targetState: slot.state,
         allUnits,
         pullDistanceInches: Math.min(12, pullReq),
+      });
+      pulledTo = resolveSafeStraightLineDisplacement({
+        start: { x: slot.state.x, y: slot.state.y, z: slot.state.z },
+        rawDest: { x: rawPulled.x, y: rawPulled.y, z: rawPulled.z },
+        rot: slot.state.rot,
+        base: slot.profile.base,
+        effHeight: getEffectiveSilhouetteHeight(
+          slot.profile,
+          slot.state,
+          ruleset.statusFlags
+        ),
+        terrain: state.terrain,
+        movementRules: ruleset.movement,
+        blockers: buildActiveBlockersExcluding(slot.profile.id),
+        board: state.board,
       });
       if (pulledTo.movedInches > 1e-3) {
         tDelta.movedTo = {

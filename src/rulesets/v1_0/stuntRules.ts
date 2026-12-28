@@ -9,6 +9,7 @@ import {
   measureBaseEdgeGap2D,
   measureBaseEdgeGap3D,
 } from "../../engine/geometry";
+import { sanitizeLedgeDropOffLanding } from "../../engine/matchLoop";
 import {
   resolveDangerousTerrainStunt,
   resolveDivingChargeStunt,
@@ -1531,12 +1532,43 @@ export function executeV1VolatileReactionInjury(
     !outcome.addFlags.includes("ooa") &&
     !uState.flags.includes("down")
   ) {
-    const ledge = detectLedgeDropOffProximity({
-      unitPos: { x: uState.x, y: uState.y, z: uState.z, rot: uState.rot },
+    const uPos = { x: uState.x, y: uState.y, z: uState.z, rot: uState.rot };
+    const uEffH = getEffectiveSilhouetteHeight(profile, uState, ruleset.statusFlags);
+    const uBlockers = [
+      ...state.rosters.south.profiles,
+      ...state.rosters.north.profiles,
+    ]
+      .filter((p) => p.id !== unitId)
+      .map((p) => ({ p, s: state.units[p.id] }))
+      .filter(
+        (x): x is { p: typeof x.p; s: NonNullable<typeof x.s> } =>
+          Boolean(x.s) && !isUnitNonBlocking(x.s, ruleset.statusFlags)
+      )
+      .map(({ p, s }) => ({
+        id: p.id,
+        side: p.side,
+        center: { x: s.x, y: s.y },
+        rot: s.rot,
+        base: p.base,
+        z: s.z,
+        effHeight: getEffectiveSilhouetteHeight(p, s, ruleset.statusFlags),
+      }));
+    const ledge = sanitizeLedgeDropOffLanding({
+      ledge: detectLedgeDropOffProximity({
+        unitPos: uPos,
+        base: profile.base,
+        effHeight: uEffH,
+        terrain: state.terrain,
+        movementRules: ruleset.movement,
+        blockers: uBlockers,
+        board: state.board,
+      }),
+      unitPos: uPos,
       base: profile.base,
-      effHeight: getEffectiveSilhouetteHeight(profile, uState, ruleset.statusFlags),
+      effHeight: uEffH,
       terrain: state.terrain,
       movementRules: ruleset.movement,
+      blockers: uBlockers,
       board: state.board,
     });
     if (ledge) {

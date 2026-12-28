@@ -2,7 +2,23 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { describe, it } from "node:test";
-import { EngineStore } from "../src/engine/state";
+import { computeStraightLinePullDestination } from "../src/engine/combat";
+import {
+  areBaseAndPolygonOverlapping2D,
+  areBasesOverlapping2D,
+  baseSupportRadiusInWorldDir,
+  doesImpassableOrBarrierBlockAtZ,
+  getEffectiveSilhouetteHeight,
+  isNonStandableBarrierPiece,
+  isUnitNonBlocking,
+} from "../src/engine/geometry";
+import {
+  initializeScenarioMatch,
+  isFootprintCleanAgainstSunkenTrenches,
+  resolveSafeStraightLineDisplacement,
+  validateDeploymentPlacement,
+} from "../src/engine/matchLoop";
+import { createBlankMatchState, EngineStore } from "../src/engine/state";
 import type {
   CombatLogEntry,
   MatchState,
@@ -10,9 +26,16 @@ import type {
   TerrainPiece,
 } from "../src/engine/types";
 import {
+  applyMatchAction,
+  extractUnitCombatActions,
   generateMap,
+  getScenarioDescriptor,
   instantiateStarterWarbandPreset,
+  RESOLVE_LEDGE_FALL,
+  resolveMultiStepCombatPreInjury,
+  runHeadlessFuzzMatch,
   STARTER_WARBAND_PRESETS_V1_1,
+  startMultiStepCombatSubAttack,
   v1_0Ruleset,
 } from "../src/rulesets/v1_0";
 import {
@@ -1159,5 +1182,508 @@ describe("Milestone M7E.4 — CI MapGen Determinism & Zero-Account Bug Report Re
         `seed=${seed} decimated_ruins rotational_180 must spawn >= 1 OPEN courtyard plaza skirt`
       );
     }
+  });
+
+  it("4. Hotfix M7E.4b: 50mm ledge falls & non-move landings never straddle -2\" sunken trench rims (headless, interactive RESOLVE_LEDGE_FALL & seed=1404)", () => {
+    const assertSpatialClean = (st: MatchState, label: string): void => {
+      const alive = [
+        ...st.rosters.south.profiles,
+        ...st.rosters.north.profiles,
+      ]
+        .map((p) => ({ p, u: st.units[p.id] }))
+        .filter(
+          (x): x is { p: typeof x.p; u: NonNullable<typeof x.u> } =>
+            Boolean(x.u) && !isUnitNonBlocking(x.u, v1_0Ruleset.statusFlags)
+        );
+      for (const { p, u } of alive) {
+        const supX = baseSupportRadiusInWorldDir(u.rot, p.base, { x: 1, y: 0 });
+        const supY = baseSupportRadiusInWorldDir(u.rot, p.base, { x: 0, y: 1 });
+        assert.ok(
+          u.x >= supX - 0.02 &&
+            u.x <= st.board.width - supX + 0.02 &&
+            u.y >= supY - 0.02 &&
+            u.y <= st.board.height - supY + 0.02,
+          `${label}: [${p.code}] out of bounds at (${u.x}, ${u.y})`
+        );
+        assert.equal(
+          isFootprintCleanAgainstSunkenTrenches(
+            { center: { x: u.x, y: u.y }, rot: u.rot, base: p.base },
+            u.z,
+            st.terrain,
+            v1_0Ruleset.movement.trenchTag
+          ),
+          true,
+          `${label}: [${p.code}] straddles sunken trench rim at (${u.x}, ${u.y}, z=${u.z})`
+        );
+        const effH = getEffectiveSilhouetteHeight(p, u, v1_0Ruleset.statusFlags);
+        for (const piece of st.terrain) {
+          if (piece.points.length < 3 || piece.tags.includes("smoke")) continue;
+          const blocked =
+            (piece.tags.includes(v1_0Ruleset.movement.impassableTag) &&
+              doesImpassableOrBarrierBlockAtZ(
+                piece,
+                u.z,
+                effH,
+                v1_0Ruleset.movement.impassableTag
+              )) ||
+            (isNonStandableBarrierPiece(piece) &&
+              doesImpassableOrBarrierBlockAtZ(
+                piece,
+                u.z,
+                effH,
+                v1_0Ruleset.movement.impassableTag
+              ));
+          if (!blocked) continue;
+          assert.equal(
+            areBaseAndPolygonOverlapping2D(
+              { center: { x: u.x, y: u.y }, rot: u.rot, base: p.base },
+              piece.points,
+              1e-3
+            ),
+            false,
+            `${label}: [${p.code}] overlaps blocking wall/terrain "${piece.label}" at (${u.x}, ${u.y}, z=${u.z})`
+          );
+        }
+      }
+      for (let i = 0; i < alive.length; i++) {
+        for (let j = i + 1; j < alive.length; j++) {
+          const a = alive[i]!;
+          const b = alive[j]!;
+          if (Math.abs(a.u.z - b.u.z) >= 2.0) continue;
+          assert.equal(
+            areBasesOverlapping2D(
+              { center: { x: a.u.x, y: a.u.y }, rot: a.u.rot, base: a.p.base },
+              { center: { x: b.u.x, y: b.u.y }, rot: b.u.rot, base: b.p.base }
+            ),
+            false,
+            `${label}: base overlap between [${a.p.code}] and [${b.p.code}]`
+          );
+        }
+      }
+    };
+
+    const buildLedgeTrenchScenario = (opts: {
+      trenchWidth: number;
+      blockerInTrench?: boolean;
+      controllers: { south: "human" | "ai"; north: "human" | "ai" };
+      seed: number;
+    }) => {
+      const descriptor = getScenarioDescriptor("claim_no_mans_land");
+      const south = instantiateStarterWarbandPreset(
+        v1_0Ruleset,
+        "court_pride_800",
+        "south",
+        { deterministicIds: true }
+      );
+      const north = instantiateStarterWarbandPreset(
+        v1_0Ruleset,
+        "heretic_legion_800",
+        "north",
+        { deterministicIds: true }
+      );
+      const state = createBlankMatchState(v1_0Ruleset, { width: 36, height: 36 });
+      const terrain: TerrainPiece[] = [
+        {
+          id: "elevated_ledge_3",
+          label: "Elevated Masonry Ledge (+3.0\")",
+          presetId: "ruin",
+          floorZ: 3.0,
+          blockingZ: 3.0,
+          tags: ["elevated", "climbable", "cover"],
+          locked: true,
+          points: [
+            { x: 10, y: 10 },
+            { x: 16, y: 10 },
+            { x: 16, y: 16 },
+            { x: 10, y: 16 },
+          ],
+          partRole: "floor",
+        },
+        {
+          id: "sunken_trench_border",
+          label: "Sunken Trench (-2.0\")",
+          presetId: "trench",
+          floorZ: -2.0,
+          blockingZ: -2.0,
+          tags: ["trench", "cover"],
+          locked: true,
+          points: [
+            { x: 16, y: 10 },
+            { x: 16 + opts.trenchWidth, y: 10 },
+            { x: 16 + opts.trenchWidth, y: 16 },
+            { x: 16, y: 16 },
+          ],
+          partRole: "floor",
+        },
+      ];
+      initializeScenarioMatch(state, v1_0Ruleset, descriptor, {
+        board: { width: 36, height: 36 },
+        matchConfig: {
+          scenarioId: descriptor.id,
+          scenarioName: descriptor.name,
+          seed: opts.seed,
+          archetype: "decimated_ruins",
+          symmetry: "rotational_180",
+          controllers: opts.controllers,
+        },
+        terrain,
+        deploymentZones: [
+          {
+            id: "dz_south",
+            side: "south",
+            label: "South DZ",
+            points: [
+              { x: 0, y: 0 },
+              { x: 36, y: 0 },
+              { x: 36, y: 6 },
+              { x: 0, y: 6 },
+            ],
+          },
+          {
+            id: "dz_north",
+            side: "north",
+            label: "North DZ",
+            points: [
+              { x: 0, y: 30 },
+              { x: 36, y: 30 },
+              { x: 36, y: 36 },
+              { x: 0, y: 36 },
+            ],
+          },
+        ],
+        scenarioMarkers: [],
+        southRoster: {
+          name: south.name,
+          faction: south.faction,
+          profiles: south.profiles,
+        },
+        northRoster: {
+          name: north.name,
+          faction: north.faction,
+          profiles: north.profiles,
+        },
+        startInTerrainReview: false,
+      });
+
+      state.scenarioState!.phase = "activation";
+      state.activeSide = "north";
+
+      const praetor = south.profiles.find((p) => p.code === "PR")!;
+      assert.equal(praetor.base.kind, "round");
+      assert.equal(praetor.base.mm, 50);
+
+      const shooter = north.profiles.find((p) =>
+        (p.loadout?.equipment ?? []).some((e) => e.id === "eq_antimaterielrifle")
+      )!;
+      assert.ok(shooter, "Expected Heretic Legion Anti-Materiel Rifle gunner");
+
+      // Place 50mm Praetor right on the eastern edge of the +3.0" ledge bordering the -2.0" trench
+      state.units[praetor.id] = {
+        x: 15.0,
+        y: 13.0,
+        z: 3.0,
+        rot: 0,
+        markers: {},
+        flags: [],
+      };
+      // Place gunner with clean LoS on flat ground across the trench
+      state.units[shooter.id] = {
+        x: 24.0,
+        y: 13.0,
+        z: 0,
+        rot: 180,
+        markers: {},
+        flags: [],
+      };
+      if (opts.blockerInTrench) {
+        const blocker = south.profiles.find((p) => p.id !== praetor.id)!;
+        state.units[blocker.id] = {
+          x: 17.3,
+          y: 13.0,
+          z: -2.0,
+          rot: 0,
+          markers: {},
+          flags: [],
+        };
+      }
+
+      const amrAction = extractUnitCombatActions(
+        state,
+        v1_0Ruleset,
+        shooter.id,
+        { ignoreActivationLocks: true }
+      ).find((a) => a.actionKey.startsWith("shoot:eq_antimaterielrifle"));
+      assert.ok(amrAction, "Expected Anti-Materiel Rifle shoot action");
+
+      return { state, descriptor, praetor, shooter, amrAction };
+    };
+
+    // 4A. Narrow 1.6" sunken trench (too narrow for 50mm ≈ 1.97" base), Wide 2.6" sunken trench, & Occupied Wide 2.6" trench
+    for (const cfg of [
+      { name: "narrow-1.6in-trench", trenchWidth: 1.6, blockerInTrench: false, expectZ: 0 },
+      { name: "wide-2.6in-trench", trenchWidth: 2.6, blockerInTrench: false, expectZ: -2 },
+      { name: "wide-2.6in-trench-occupied", trenchWidth: 2.6, blockerInTrench: true, expectZ: -2 },
+    ]) {
+      // 4A-1: Headless `declare_attack` / bot auto-resolved ledge fall
+      let sawHeadlessFall = false;
+      for (let seedOffset = 0; seedOffset < 80; seedOffset++) {
+        const { state, descriptor, praetor, shooter, amrAction } =
+          buildLedgeTrenchScenario({
+            trenchWidth: cfg.trenchWidth,
+            blockerInTrench: cfg.blockerInTrench,
+            controllers: { south: "ai", north: "ai" },
+            seed: 4400 + seedOffset,
+          });
+        const started = applyMatchAction(
+          state,
+          { type: "start_activation", side: "north", unitId: shooter.id },
+          v1_0Ruleset,
+          descriptor
+        );
+        assert.equal(started.ok, true);
+        const atk = applyMatchAction(
+          started.state,
+          {
+            type: "declare_attack",
+            side: "north",
+            unitId: shooter.id,
+            actionKey: amrAction.actionKey,
+            targetUnitId: praetor.id,
+            toggles: {},
+          },
+          v1_0Ruleset,
+          descriptor
+        );
+        assert.equal(atk.ok, true, atk.ok ? "" : atk.reason);
+        assertSpatialClean(atk.state, `headless-${cfg.name}-seed${4400 + seedOffset}`);
+
+        const prAfter = atk.state.units[praetor.id]!;
+        if (
+          prAfter.z < 2.9 &&
+          !isUnitNonBlocking(prAfter, v1_0Ruleset.statusFlags)
+        ) {
+          sawHeadlessFall = true;
+          assert.equal(
+            prAfter.z,
+            cfg.expectZ,
+            `headless-${cfg.name}: expected 50mm Praetor to land at z=${cfg.expectZ}, got z=${prAfter.z} at (${prAfter.x}, ${prAfter.y})`
+          );
+          break;
+        }
+      }
+      assert.equal(
+        sawHeadlessFall,
+        true,
+        `Expected deterministic headless ledge fall on ${cfg.name}`
+      );
+
+      // 4A-2: Interactive `RESOLVE_LEDGE_FALL` (Step 2B) with manual failed 2D6 = [1, 1]
+      const { state, descriptor, praetor, shooter, amrAction } =
+        buildLedgeTrenchScenario({
+          trenchWidth: cfg.trenchWidth,
+          blockerInTrench: cfg.blockerInTrench,
+          controllers: { south: "human", north: "human" },
+          seed: 5501,
+        });
+      const started = applyMatchAction(
+        state,
+        { type: "start_activation", side: "north", unitId: shooter.id },
+        v1_0Ruleset,
+        descriptor
+      );
+      assert.equal(started.ok, true);
+
+      let curState = started.state;
+      const step1 = startMultiStepCombatSubAttack({
+        state: curState,
+        ruleset: v1_0Ruleset,
+        attackerId: shooter.id,
+        action: amrAction,
+        targetUnitId: praetor.id,
+        manualActionDice: [6, 6],
+        manualInjuryDice: [4, 4], // Exact 8 -> Taken Down (standing -> Down triggers combat_ledge_fall)
+      });
+      assert.equal(step1.ok, true, step1.reason);
+      curState = step1.state;
+      if (step1.stage === "combat_pre_injury") {
+        const step2 = resolveMultiStepCombatPreInjury({
+          state: curState,
+          ruleset: v1_0Ruleset,
+          manualInjuryDice: [4, 4],
+        });
+        assert.equal(step2.ok, true, step2.reason);
+        curState = step2.state;
+      }
+      assert.equal(
+        curState.pendingReaction?.kind,
+        "combat_ledge_fall",
+        `interactive-${cfg.name}: expected pending combat_ledge_fall reaction`
+      );
+
+      const lfRes = applyMatchAction(
+        curState,
+        {
+          type: RESOLVE_LEDGE_FALL,
+          side: "south",
+          reactionId: curState.pendingReaction!.id,
+          manualActionDice: [1, 1], // Guaranteed fail -> falls off ledge
+        },
+        v1_0Ruleset,
+        descriptor
+      );
+      assert.equal(lfRes.ok, true, lfRes.ok ? "" : lfRes.reason);
+      assertSpatialClean(lfRes.state, `interactive-${cfg.name}`);
+
+      const prLanded = lfRes.state.units[praetor.id]!;
+      assert.equal(
+        prLanded.z,
+        cfg.expectZ,
+        `interactive-${cfg.name}: expected 50mm Praetor to land at z=${cfg.expectZ}, got z=${prLanded.z} at (${prLanded.x}, ${prLanded.y})`
+      );
+    }
+
+    // 4B. Deployment validator & straight-line pull/push sunken-trench rim-straddle guards
+    {
+      const { state, descriptor, praetor, shooter } = buildLedgeTrenchScenario({
+        trenchWidth: 2.6,
+        controllers: { south: "human", north: "human" },
+        seed: 5502,
+      });
+      // Deployment validator rejects straddling a sunken trench rim inside DZ
+      const depState = structuredClone(state);
+      depState.units = {};
+      depState.scenarioState!.phase = "deployment";
+      depState.scenarioState!.deployment = {
+        wave: "standard",
+        nextSide: "south",
+        infiltratorMode: "normal",
+        infiltratorBandInches: 6,
+        placedOrderUnitIds: [],
+      };
+      depState.terrain = [
+        {
+          id: "dz_sunken_trench",
+          label: "DZ Sunken Trench",
+          presetId: "trench",
+          floorZ: -2.0,
+          blockingZ: -2.0,
+          tags: ["trench", "cover"],
+          locked: true,
+          points: [
+            { x: 14, y: 1 },
+            { x: 16.5, y: 1 },
+            { x: 16.5, y: 5 },
+            { x: 14, y: 5 },
+          ],
+          partRole: "floor",
+        },
+      ];
+      const straddleDep = validateDeploymentPlacement(
+        depState,
+        v1_0Ruleset,
+        descriptor,
+        {
+          unitId: praetor.id,
+          x: 14.3, // 50mm radius ~0.984" straddles x=14.0 trench wall!
+          y: 3.0,
+          rot: 0,
+          ignoreTurnOrder: true,
+        }
+      );
+      assert.equal(
+        straddleDep.ok,
+        false,
+        "validateDeploymentPlacement must reject 50mm base straddling a -2\" sunken trench rim"
+      );
+
+      // Straight-line pull across a narrow 1.6" sunken trench must land clean (no rim straddle)
+      const pullTerrain: TerrainPiece[] = [
+        {
+          id: "narrow_trench_pull",
+          label: "Narrow Trench (-2.0\")",
+          presetId: "trench",
+          floorZ: -2.0,
+          blockingZ: -2.0,
+          tags: ["trench", "cover"],
+          locked: true,
+          points: [
+            { x: 16, y: 10 },
+            { x: 17.6, y: 10 },
+            { x: 17.6, y: 16 },
+            { x: 16, y: 16 },
+          ],
+          partRole: "floor",
+        },
+      ];
+      const rawPullRes = computeStraightLinePullDestination({
+        board: { width: 36, height: 36 },
+        terrain: pullTerrain,
+        statusFlags: v1_0Ruleset.statusFlags,
+        losRules: v1_0Ruleset.los,
+        attackerProfile: shooter,
+        attackerState: { x: 24, y: 13, z: 0, rot: 180, markers: {}, flags: [] },
+        targetProfile: praetor,
+        targetState: { x: 14, y: 13, z: 0, rot: 0, markers: {}, flags: [] },
+        allUnits: [
+          {
+            profile: shooter,
+            state: { x: 24, y: 13, z: 0, rot: 180, markers: {}, flags: [] },
+          },
+          {
+            profile: praetor,
+            state: { x: 14, y: 13, z: 0, rot: 0, markers: {}, flags: [] },
+          },
+        ],
+        pullDistanceInches: 2.8, // Raw destination (16.8, 13) lands right inside narrow 1.6" trench!
+      });
+      const pullRes = resolveSafeStraightLineDisplacement({
+        start: { x: 14, y: 13, z: 0 },
+        rawDest: { x: rawPullRes.x, y: rawPullRes.y, z: rawPullRes.z },
+        rot: 0,
+        base: praetor.base,
+        effHeight: praetor.silhouetteHeight,
+        terrain: pullTerrain,
+        movementRules: v1_0Ruleset.movement,
+        blockers: [
+          {
+            id: shooter.id,
+            side: shooter.side,
+            center: { x: 24, y: 13 },
+            rot: 180,
+            base: shooter.base,
+            z: 0,
+            effHeight: shooter.silhouetteHeight,
+          },
+        ],
+        board: { width: 36, height: 36 },
+      });
+      assert.equal(
+        isFootprintCleanAgainstSunkenTrenches(
+          { center: { x: pullRes.x, y: pullRes.y }, rot: 0, base: praetor.base },
+          pullRes.z,
+          pullTerrain,
+          v1_0Ruleset.movement.trenchTag
+        ),
+        true,
+        `computeStraightLinePullDestination straddled sunken trench rim at (${pullRes.x}, ${pullRes.y}, z=${pullRes.z})`
+      );
+    }
+
+    // 4C. Targeted CI regression match: decimated_ruins / rotational_180, court_pride_800 vs heretic_legion_800, seed=1404
+    const fuzz1404 = runHeadlessFuzzMatch({
+      seed: 1404,
+      scenarioId: "supply_raid",
+      archetype: "decimated_ruins",
+      symmetry: "rotational_180",
+      boardSize: 36,
+      southPresetId: "court_pride_800",
+      northPresetId: "heretic_legion_800",
+    });
+    assert.equal(
+      fuzz1404.ok,
+      true,
+      `seed=1404 decimated_ruins rotational_180 failed: ${fuzz1404.failureReason}`
+    );
+    assert.equal(fuzz1404.finalPhase, "game_over");
   });
 });

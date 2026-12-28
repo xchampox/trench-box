@@ -42,6 +42,7 @@ import {
   placePreDeployScenarioMarker,
   queueUnitToReinforcements,
   resolveDzChoiceAndStartDeployment,
+  resolveSafeLedgeOrDisplacementLanding,
   resolveSideMoraleCheck,
   rollD6WithRng,
   scoreTurnObjectivesAndAdvance,
@@ -683,7 +684,7 @@ function buildActiveBlockers(state: MatchState, ruleset: RulesetConstants, exclu
   return out;
 }
 
-function snapNonOverlappingSafe(draft: MatchState, ruleset: RulesetConstants, unitId: string, approachFrom?: Point2D): void {
+function snapNonOverlappingSafe(draft: MatchState, ruleset: RulesetConstants, unitId: string, approachFrom?: Point2D & { z?: number }): void {
   const p = findProfile(draft, unitId);
   const u = draft.units[unitId];
   if (!p || !u || isUnitNonBlocking(u, ruleset.statusFlags)) return;
@@ -695,18 +696,53 @@ function snapNonOverlappingSafe(draft: MatchState, ruleset: RulesetConstants, un
   const curClean = isFootprintCleanAgainstSunkenTrenches(curFootprint, u.z, draft.terrain, ruleset.movement.trenchTag);
   if (!curOverlaps && curClean) return;
 
+  const effHeight = getEffectiveSilhouetteHeight(p, u, ruleset.statusFlags);
   const snapped = resolveNonOverlappingPosition({
     candidate: { x: u.x, y: u.y }, base: p.base, rot: u.rot, zEnd: u.z,
-    effHeight: getEffectiveSilhouetteHeight(p, u, ruleset.statusFlags),
+    effHeight,
     blockers, board: draft.board, approachFrom, terrain: draft.terrain, movementRules: ruleset.movement,
   });
+  const snapFp = { center: snapped, rot: u.rot, base: p.base };
   const snapClean = isFootprintCleanAgainstSunkenTrenches(
-    { center: snapped, rot: u.rot, base: p.base }, u.z, draft.terrain, ruleset.movement.trenchTag
+    snapFp, u.z, draft.terrain, ruleset.movement.trenchTag
   );
-  if (curOverlaps || snapClean) {
+  const snapOverlaps = blockers.some(
+    (b) => Math.abs(b.z - u.z) < 2.0 && areBasesOverlapping2D(snapFp, { center: b.center, rot: b.rot, base: b.base })
+  );
+  const supX = baseSupportRadiusInWorldDir(u.rot, p.base, { x: 1, y: 0 });
+  const supY = baseSupportRadiusInWorldDir(u.rot, p.base, { x: 0, y: 1 });
+  const snapInBounds =
+    snapped.x >= supX - 1e-3 &&
+    snapped.x <= draft.board.width - supX + 1e-3 &&
+    snapped.y >= supY - 1e-3 &&
+    snapped.y <= draft.board.height - supY + 1e-3;
+  if (snapClean && !snapOverlaps && snapInBounds) {
     u.x = roundCoord(snapped.x);
     u.y = roundCoord(snapped.y);
+    return;
   }
+
+  const safe = resolveSafeLedgeOrDisplacementLanding({
+    preferredPos: { x: u.x, y: u.y },
+    preferredZ: u.z,
+    rot: u.rot,
+    base: p.base,
+    effHeight,
+    terrain: draft.terrain,
+    movementRules: ruleset.movement,
+    blockers,
+    board: draft.board,
+    ...(approachFrom && typeof approachFrom.z === "number"
+      ? {
+          upperZ: approachFrom.z,
+          requireBelowUpperZ: u.z < approachFrom.z - 0.05,
+          fallbackPos: { x: approachFrom.x, y: approachFrom.y, z: approachFrom.z },
+        }
+      : {}),
+  });
+  u.x = roundCoord(safe.x);
+  u.y = roundCoord(safe.y);
+  u.z = roundCoord(safe.z);
 }
 
 function applyEndOfActivationCourtTicksToDraft(
@@ -818,40 +854,25 @@ function applySingleUnitDelta(
     let targetX = roundCoord(delta.movedTo.x);
     let targetY = roundCoord(delta.movedTo.y);
     let targetZ = roundCoord(delta.movedTo.z);
-    if (
-      p &&
-      !isFootprintCleanAgainstSunkenTrenches(
-        { center: { x: targetX, y: targetY }, rot: u.rot, base: p.base },
-        targetZ,
-        draft.terrain,
-        ruleset.movement.trenchTag
-      )
-    ) {
-      // Back off along the forced push/pull segment until wholly clean against sunken trench rims
-      let foundClean = false;
-      for (let step = 11; step >= 1; step--) {
-        const t = step / 12;
-        const cx = roundCoord(prev.x + (targetX - prev.x) * t);
-        const cy = roundCoord(prev.y + (targetY - prev.y) * t);
-        if (
-          isFootprintCleanAgainstSunkenTrenches(
-            { center: { x: cx, y: cy }, rot: u.rot, base: p.base },
-            targetZ,
-            draft.terrain,
-            ruleset.movement.trenchTag
-          )
-        ) {
-          targetX = cx;
-          targetY = cy;
-          foundClean = true;
-          break;
-        }
-      }
-      if (!foundClean) {
-        targetX = prev.x;
-        targetY = prev.y;
-        targetZ = prev.z;
-      }
+    if (p && !isUnitNonBlocking(u, ruleset.statusFlags)) {
+      const safe = resolveSafeLedgeOrDisplacementLanding({
+        preferredPos: { x: targetX, y: targetY },
+        preferredZ: targetZ,
+        rot: u.rot,
+        base: p.base,
+        effHeight: getEffectiveSilhouetteHeight(p, u, ruleset.statusFlags),
+        terrain: draft.terrain,
+        movementRules: ruleset.movement,
+        blockers: buildActiveBlockers(draft, ruleset, delta.unitId),
+        board: draft.board,
+        upperZ: prev.z,
+        requireBelowUpperZ: targetZ < prev.z - 0.05,
+        outwardDir: { x: targetX - prev.x, y: targetY - prev.y },
+        fallbackPos: { x: prev.x, y: prev.y, z: prev.z },
+      });
+      targetX = roundCoord(safe.x);
+      targetY = roundCoord(safe.y);
+      targetZ = roundCoord(safe.z);
     }
     u.x = targetX;
     u.y = targetY;
@@ -2984,6 +3005,7 @@ export function applyMatchAction(
         return succeed(`[${caster.code}] cast Slavemaster (Shoot [${yf.code}]).`);
       }
       if (cleanPacket.command === "move" && cleanPacket.moveTo) {
+        const prevYf = { x: yfU.x, y: yfU.y, z: yfU.z };
         const ev = evaluateMovePath3D({
           rawPoints: [{ x: yfU.x, y: yfU.y }, { x: cleanPacket.moveTo.x, y: cleanPacket.moveTo.y }],
           startZ: yfU.z, rot: yfU.rot, base: yf.base, effHeight: getEffectiveSilhouetteHeight(yf, yfU, ruleset.statusFlags),
@@ -2994,7 +3016,7 @@ export function applyMatchAction(
         yfU.x = roundCoord(ev.landingPos.x);
         yfU.y = roundCoord(ev.landingPos.y);
         yfU.z = roundCoord(ev.landingZ);
-        snapNonOverlappingSafe(draft, ruleset, yf.id);
+        snapNonOverlappingSafe(draft, ruleset, yf.id, prevYf);
         if (smVKey) resolveArmedVolatileReactionBlood(draft, ruleset, caster.id, smVKey);
         return succeed(`[${caster.code}] cast Slavemaster (Move [${yf.code}]).`);
       }
@@ -3407,10 +3429,30 @@ export function applyMatchAction(
         const fallRes = executeV1FallingInjury(draft, ruleset, jumperId, { dropInches: fallSpec.dropInches, fallLandingPos: fallSpec.pos, fallLandingZ: fallSpec.z }, { rng: nextDeterministicMatchRng(draft, `gapjump_fall_${jumperId}`) });
         const u = draft.units[jumperId];
         if (u) {
-          const prev = { x: u.x, y: u.y };
-          u.x = roundCoord(fallSpec.pos.x);
-          u.y = roundCoord(fallSpec.pos.y);
-          u.z = roundCoord(fallSpec.z);
+          const prev = { x: u.x, y: u.y, z: u.z };
+          if (jumperProf && !isUnitNonBlocking(u, ruleset.statusFlags)) {
+            const safe = resolveSafeLedgeOrDisplacementLanding({
+              preferredPos: { x: fallSpec.pos.x, y: fallSpec.pos.y },
+              preferredZ: fallSpec.z,
+              rot: u.rot,
+              base: jumperProf.base,
+              effHeight: getEffectiveSilhouetteHeight(jumperProf, u, ruleset.statusFlags),
+              terrain: draft.terrain,
+              movementRules: ruleset.movement,
+              blockers: buildActiveBlockers(draft, ruleset, jumperId),
+              board: draft.board,
+              upperZ: prev.z,
+              requireBelowUpperZ: fallSpec.z < prev.z - 0.05,
+              fallbackPos: prev,
+            });
+            u.x = roundCoord(safe.x);
+            u.y = roundCoord(safe.y);
+            u.z = roundCoord(safe.z);
+          } else {
+            u.x = roundCoord(fallSpec.pos.x);
+            u.y = roundCoord(fallSpec.pos.y);
+            u.z = roundCoord(fallSpec.z);
+          }
           snapNonOverlappingSafe(draft, ruleset, jumperId, prev);
           u.flags = stripStealthFlags(
             u.flags.filter((f) => f !== "dug_in" && f !== "fortified")

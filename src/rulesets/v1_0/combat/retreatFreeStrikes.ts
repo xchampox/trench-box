@@ -1,7 +1,9 @@
 import {
+  getEffectiveSilhouetteHeight,
   isUnitNonBlocking,
   roundCoord,
 } from "../../../engine/geometry";
+import { resolveSafeLedgeOrDisplacementLanding } from "../../../engine/matchLoop";
 import type {
   CombatLogEntry,
   MatchState,
@@ -108,9 +110,50 @@ function applyCombatUnitDeltaToDraft(
   if (flagSet.has("ooa")) flagSet.delete("down");
   u.flags = [...flagSet];
   if (delta.movedTo) {
-    u.x = roundCoord(delta.movedTo.x);
-    u.y = roundCoord(delta.movedTo.y);
-    u.z = roundCoord(delta.movedTo.z);
+    const prof = findUnitProfile(draft, delta.unitId);
+    if (prof && !isUnitNonBlocking(u, ruleset.statusFlags)) {
+      const prevZ = u.z;
+      const blockers = [
+        ...draft.rosters.south.profiles,
+        ...draft.rosters.north.profiles,
+      ]
+        .filter((p) => p.id !== delta.unitId)
+        .map((p) => ({ p, s: draft.units[p.id] }))
+        .filter(
+          (x): x is { p: typeof x.p; s: NonNullable<typeof x.s> } =>
+            Boolean(x.s) && !isUnitNonBlocking(x.s, ruleset.statusFlags)
+        )
+        .map(({ p, s }) => ({
+          id: p.id,
+          side: p.side,
+          center: { x: s.x, y: s.y },
+          rot: s.rot,
+          base: p.base,
+          z: s.z,
+          effHeight: getEffectiveSilhouetteHeight(p, s, ruleset.statusFlags),
+        }));
+      const safe = resolveSafeLedgeOrDisplacementLanding({
+        preferredPos: { x: delta.movedTo.x, y: delta.movedTo.y },
+        preferredZ: delta.movedTo.z,
+        rot: u.rot,
+        base: prof.base,
+        effHeight: getEffectiveSilhouetteHeight(prof, u, ruleset.statusFlags),
+        terrain: draft.terrain,
+        movementRules: ruleset.movement,
+        blockers,
+        board: draft.board,
+        upperZ: prevZ,
+        requireBelowUpperZ: delta.movedTo.z < prevZ - 0.05,
+        fallbackPos: { x: u.x, y: u.y, z: prevZ },
+      });
+      u.x = roundCoord(safe.x);
+      u.y = roundCoord(safe.y);
+      u.z = roundCoord(safe.z);
+    } else {
+      u.x = roundCoord(delta.movedTo.x);
+      u.y = roundCoord(delta.movedTo.y);
+      u.z = roundCoord(delta.movedTo.z);
+    }
   }
 }
 

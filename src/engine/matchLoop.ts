@@ -8,11 +8,16 @@ import {
   areBasesOverlapping2D,
   baseSupportRadiusInWorldDir,
   collectMatchStateUnitLoSOccluders,
+  computeBaseSupportAtElevation,
   computeLoS25D,
+  distance2D,
   distanceToPolygonEdges,
   doesImpassableOrBarrierBlockAtZ,
   doesPieceSolidMassOverlapUnitZ,
+  FLUSH_CONTACT_MARGIN_IN,
   getBaseRadiiInches,
+  getPolygonEdgeOutwardNormal,
+  getStackedWalkableFloorsAtPoint,
   getTerrainFloorAtPoint,
   isBaseOnOrInUnifiedTerrain,
   isNonStandableBarrierPiece,
@@ -25,16 +30,21 @@ import {
   polygonCentroid,
   roundCoord,
   sampleBasePerimeter,
+  signedPolygonArea2,
+  type UnitFootprint3D,
 } from "./geometry";
 import type { ScenarioEngineLifecycleHooks } from "./state";
 import type {
   BaseShape,
   BattlefieldArchetypeId,
+  BoardConfig,
   DeploymentZone,
   GloriousDeedDef,
   InfiltratorDeploymentMode,
+  LedgeDropProximity,
   MatchConfig,
   MatchState,
+  MovementRulesConfig,
   Point2D,
   RolledDie,
   RollLogEntry,
@@ -1842,6 +1852,22 @@ export function validateDeploymentPlacement(
     }
   }
 
+  // Unified sunken-trench rim-straddle guard (matches matchFuzzer & reinforcement/infiltrator validators)
+  const trenchTag = ruleset.movement.trenchTag || "trench";
+  if (
+    !isFootprintCleanAgainstSunkenTrenches(
+      candidateFootprint,
+      z,
+      state.terrain,
+      trenchTag
+    )
+  ) {
+    return {
+      ok: false,
+      reason: "Base straddles a sunken trench rim.",
+    };
+  }
+
   // Non-overlap with already-deployed units + Paranoid >8" friendly check
   for (const sideKey of ["south", "north"] as const) {
     for (const other of state.rosters[sideKey].profiles) {
@@ -2312,6 +2338,531 @@ function isDeploymentFootprintCleanAgainstSunkenTrenches(
     }
   }
   return true;
+}
+
+export interface ResolveSafeLedgeOrDisplacementLandingInput {
+  preferredPos: Point2D;
+  preferredZ?: number;
+  rot: number;
+  base: BaseShape;
+  effHeight: number;
+  terrain: readonly TerrainPiece[];
+  movementRules: MovementRulesConfig;
+  blockers?: readonly UnitFootprint3D[];
+  board?: BoardConfig;
+  upperZ?: number;
+  requireBelowUpperZ?: boolean;
+  outwardDir?: Point2D;
+  fallbackPos?: { x: number; y: number; z: number };
+  maxSearchRadiusInches?: number;
+}
+
+/**
+ * Shared rules-agnostic landing & displacement solver enforcing the unified
+ * sunken-trench rim-straddle invariant (`isFootprintCleanAgainstSunkenTrenches`),
+ * board bounds, unit base non-overlap, solid terrain/wall clearance, and full
+ * standable surface support for any base size (`25mm`–`60mm` / oval).
+ */
+export function resolveSafeLedgeOrDisplacementLanding(
+  input: ResolveSafeLedgeOrDisplacementLandingInput
+): { x: number; y: number; z: number } {
+  const {
+    preferredPos,
+    rot,
+    base,
+    effHeight,
+    terrain,
+    movementRules,
+    blockers = [],
+    board,
+    upperZ,
+    requireBelowUpperZ = false,
+    outwardDir,
+    fallbackPos,
+  } = input;
+
+  const impassableTag = movementRules.impassableTag || "impassable";
+  const trenchTag = movementRules.trenchTag || "trench";
+  const freeStep = movementRules.freeStepUpMaxInches ?? 1.0;
+  const slopeTags = movementRules.slopeTags ?? ["slope", "ramp"];
+  const maxOverhang = Math.max(
+    0,
+    Math.min(1, movementRules.maxLedgeOverhangRatio ?? 0.4)
+  );
+  const minSupportRatio = 1 - maxOverhang;
+  const { rx, ry } = getBaseRadiiInches(base);
+  const maxR = Math.max(rx, ry);
+  const supX = baseSupportRadiusInWorldDir(rot, base, { x: 1, y: 0 });
+  const supY = baseSupportRadiusInWorldDir(rot, base, { x: 0, y: 1 });
+  const maxSearchRadius = Math.max(2.5, input.maxSearchRadiusInches ?? 5.0);
+
+  const clampPt = (pt: Point2D): Point2D =>
+    board
+      ? {
+          x: roundCoord(
+            Math.max(supX + 0.02, Math.min(board.width - supX - 0.02, pt.x))
+          ),
+          y: roundCoord(
+            Math.max(supY + 0.02, Math.min(board.height - supY - 0.02, pt.y))
+          ),
+        }
+      : { x: roundCoord(pt.x), y: roundCoord(pt.y) };
+
+  const inBounds = (pt: Point2D): boolean =>
+    !board ||
+    (pt.x >= supX - 1e-3 &&
+      pt.x <= board.width - supX + 1e-3 &&
+      pt.y >= supY - 1e-3 &&
+      pt.y <= board.height - supY + 1e-3);
+
+  const lowerTerrain =
+    upperZ !== undefined
+      ? terrain.filter(
+          (p) => p.tags.includes(impassableTag) || p.floorZ < upperZ - 0.05
+        )
+      : terrain;
+
+  const { sunkenPieces, groups: unifiedSunkenGroups } =
+    buildUnifiedSunkenTrenchGroups(terrain, trenchTag);
+
+  const isCleanPose = (
+    pt: Point2D,
+    z: number,
+    relaxedElevatedSupport = false
+  ): boolean => {
+    if (!Number.isFinite(pt.x) || !Number.isFinite(pt.y) || !Number.isFinite(z)) {
+      return false;
+    }
+    if (!inBounds(pt)) return false;
+
+    const fp = { center: pt, rot, base };
+
+    if (
+      !isDeploymentFootprintCleanAgainstSunkenTrenches(
+        fp,
+        z,
+        sunkenPieces,
+        unifiedSunkenGroups
+      )
+    ) {
+      return false;
+    }
+
+    for (const b of blockers) {
+      if (Math.abs(b.z - z) >= 2.0) continue;
+      if (
+        areBasesOverlapping2D(fp, {
+          center: b.center,
+          rot: b.rot,
+          base: b.base,
+        })
+      ) {
+        return false;
+      }
+    }
+
+    for (const piece of terrain) {
+      if (piece.points.length < 3) continue;
+      if (piece.tags.includes("smoke")) continue;
+      if (
+        piece.undersideZ !== undefined &&
+        z + effHeight <= piece.undersideZ + 1e-4
+      ) {
+        continue;
+      }
+      const isImp =
+        piece.tags.includes(impassableTag) &&
+        doesImpassableOrBarrierBlockAtZ(piece, z, effHeight, impassableTag);
+      const isBar =
+        isNonStandableBarrierPiece(piece) &&
+        doesPieceSolidMassOverlapUnitZ(piece, z, effHeight);
+      const isSheer =
+        !piece.tags.some((t) => slopeTags.includes(t)) &&
+        !piece.tags.includes("ladder") &&
+        piece.floorZ > z + freeStep + 1e-4;
+      if (!isImp && !isBar && !isSheer) continue;
+      if (
+        pointInPolygon(pt, piece.points) ||
+        areBaseAndPolygonOverlapping2D(fp, piece.points, 1e-3)
+      ) {
+        return false;
+      }
+    }
+
+    if (z > 0.05 && !relaxedElevatedSupport) {
+      const sup = computeBaseSupportAtElevation(
+        pt,
+        rot,
+        base,
+        z,
+        terrain,
+        movementRules
+      );
+      if (sup.supportedRatio < minSupportRatio - 1e-3) {
+        return false;
+      }
+    }
+
+    return true;
+  };
+
+  const floorAt = (pt: Point2D, preferLower: boolean): number => {
+    const src = preferLower && upperZ !== undefined ? lowerTerrain : terrain;
+    return roundCoord(getTerrainFloorAtPoint(pt, src, impassableTag));
+  };
+
+  const basePt = clampPt(preferredPos);
+  const initialZ =
+    input.preferredZ !== undefined && Number.isFinite(input.preferredZ)
+      ? roundCoord(input.preferredZ)
+      : floorAt(basePt, requireBelowUpperZ);
+
+  const strictBelowActive = Boolean(
+    requireBelowUpperZ && upperZ !== undefined
+  );
+
+  // Fast path: preferred pose is already 100% clean and on a consistent floor
+  if (
+    (!strictBelowActive || initialZ < upperZ! - 1e-4) &&
+    isCleanPose(basePt, initialZ)
+  ) {
+    const actualFloor = floorAt(basePt, strictBelowActive);
+    if (
+      initialZ < -0.05 ||
+      Math.abs(actualFloor - initialZ) <= 0.25 ||
+      getStackedWalkableFloorsAtPoint(basePt, effHeight, terrain, movementRules).some(
+        (fz) => Math.abs(fz - initialZ) <= 0.25
+      )
+    ) {
+      return { x: basePt.x, y: basePt.y, z: initialZ };
+    }
+  }
+
+  const outLen = outwardDir ? Math.hypot(outwardDir.x, outwardDir.y) : 0;
+  const baseAng =
+    outwardDir && outLen > 1e-5
+      ? Math.atan2(outwardDir.y / outLen, outwardDir.x / outLen)
+      : 0;
+  const unitOut =
+    outwardDir && outLen > 1e-5
+      ? { x: outwardDir.x / outLen, y: outwardDir.y / outLen }
+      : { x: 1, y: 0 };
+
+  const searchPass = (
+    maxAllowedZ: number | null,
+    searchRadius: number,
+    relaxedElevatedSupport = false
+  ): { x: number; y: number; z: number } | null => {
+    let best = null as { x: number; y: number; z: number; score: number } | null;
+    const preferLower =
+      maxAllowedZ !== null && upperZ !== undefined && maxAllowedZ < upperZ;
+
+    const tryCandidate = (rawPt: Point2D, forcedZ?: number): void => {
+      const cand = clampPt(rawPt);
+      const cz =
+        forcedZ !== undefined ? roundCoord(forcedZ) : floorAt(cand, preferLower);
+      if (maxAllowedZ !== null && cz > maxAllowedZ) return;
+      if (!isCleanPose(cand, cz, relaxedElevatedSupport)) return;
+
+      const d = distance2D(basePt, cand);
+      const zMatchBonus =
+        initialZ < -0.05 && cz < -0.05 && Math.abs(cz - initialZ) <= 0.15
+          ? -0.35
+          : 0;
+      const score = d + zMatchBonus;
+      if (!best || score < best.score - 1e-4) {
+        best = { x: cand.x, y: cand.y, z: cz, score };
+      }
+    };
+
+    tryCandidate(basePt);
+
+    // Smart sunken-trench interior centroids & clean parapet-rim offsets
+    if (sunkenPieces.length > 0) {
+      const nearbySunken = sunkenPieces.filter(
+        (p) =>
+          pointInPolygon(basePt, p.points) ||
+          distanceToPolygonEdges(basePt, p.points) <= maxR + 2.5
+      );
+      for (const sp of nearbySunken) {
+        if (maxAllowedZ === null || sp.floorZ <= maxAllowedZ) {
+          const cent = polygonCentroid(sp.points);
+          if (distance2D(basePt, cent) <= searchRadius + 1.0) {
+            tryCandidate(cent, sp.floorZ);
+          }
+        }
+        const pts = sp.points;
+        const isCCW = signedPolygonArea2(pts) >= 0;
+        for (let i = 0; i < pts.length; i++) {
+          const a = pts[i];
+          const b = pts[(i + 1) % pts.length];
+          const vx = b.x - a.x;
+          const vy = b.y - a.y;
+          const lenSq = vx * vx + vy * vy;
+          if (lenSq <= 1e-10) continue;
+          const nOut = getPolygonEdgeOutwardNormal(a, b, isCCW);
+          const nIn = { x: -nOut.x, y: -nOut.y };
+          const t = Math.max(
+            0,
+            Math.min(
+              1,
+              ((basePt.x - a.x) * vx + (basePt.y - a.y) * vy) / lenSq
+            )
+          );
+          const proj = { x: a.x + t * vx, y: a.y + t * vy };
+          if (distance2D(basePt, proj) > searchRadius + maxR) continue;
+          const rIn = baseSupportRadiusInWorldDir(rot, base, nIn);
+          const rOut = baseSupportRadiusInWorldDir(rot, base, nOut);
+          for (const extra of [0.02, 0.15, 0.35]) {
+            if (maxAllowedZ === null || sp.floorZ <= maxAllowedZ) {
+              tryCandidate(
+                {
+                  x: proj.x + nIn.x * (rIn + FLUSH_CONTACT_MARGIN_IN + extra),
+                  y: proj.y + nIn.y * (rIn + FLUSH_CONTACT_MARGIN_IN + extra),
+                },
+                sp.floorZ
+              );
+            }
+            tryCandidate({
+              x: proj.x + nOut.x * (rOut + FLUSH_CONTACT_MARGIN_IN + extra),
+              y: proj.y + nOut.y * (rOut + FLUSH_CONTACT_MARGIN_IN + extra),
+            });
+          }
+        }
+      }
+    }
+
+    // Directional forward/lateral nudges along outwardDir
+    for (const step of [0.15, 0.3, 0.5, 0.75, 1.0, 1.35, 1.75]) {
+      if (step > searchRadius) break;
+      for (const deg of [0, 20, -20, 45, -45, 90, -90, 180]) {
+        const ang = baseAng + (deg * Math.PI) / 180;
+        const cand = {
+          x: basePt.x + Math.cos(ang) * step,
+          y: basePt.y + Math.sin(ang) * step,
+        };
+        tryCandidate(cand);
+        if (initialZ < -0.05) {
+          tryCandidate(cand, initialZ);
+        }
+      }
+    }
+
+    // Concentric radial rings around basePt
+    const radii: number[] = [];
+    for (let r = 0.25; r <= searchRadius + 1e-4; r += r < 1.5 ? 0.25 : 0.45) {
+      radii.push(Number(r.toFixed(3)));
+    }
+    const angleCount = 24;
+    for (const rad of radii) {
+      if (best && best.score + 0.35 < rad) break;
+      for (let k = 0; k < angleCount; k++) {
+        const stepIdx = k === 0 ? 0 : k % 2 === 1 ? (k + 1) / 2 : -k / 2;
+        const ang = baseAng + (stepIdx / angleCount) * Math.PI * 2;
+        const cand = {
+          x: basePt.x + Math.cos(ang) * rad,
+          y: basePt.y + Math.sin(ang) * rad,
+        };
+        tryCandidate(cand);
+      }
+    }
+
+    return best ? { x: best.x, y: best.y, z: best.z } : null;
+  };
+
+  if (strictBelowActive) {
+    const hitBelow = searchPass(upperZ! - 1e-4, maxSearchRadius, false);
+    if (hitBelow) return hitBelow;
+    const hitBelowRelaxed = searchPass(upperZ! - 1e-4, maxSearchRadius, true);
+    if (hitBelowRelaxed) return hitBelowRelaxed;
+  }
+
+  const capZ = upperZ !== undefined ? upperZ + 0.05 : null;
+  const hitAtOrBelow = searchPass(capZ, maxSearchRadius, false);
+  if (hitAtOrBelow) return hitAtOrBelow;
+
+  const hitWide = searchPass(null, Math.max(maxSearchRadius, 9.0), true);
+  if (hitWide) return hitWide;
+
+  if (fallbackPos) {
+    const fbPt = clampPt({ x: fallbackPos.x, y: fallbackPos.y });
+    const fbZ = roundCoord(fallbackPos.z);
+    if (isCleanPose(fbPt, fbZ, true)) {
+      return { x: fbPt.x, y: fbPt.y, z: fbZ };
+    }
+  }
+
+  const emergencyPt = clampPt({
+    x: basePt.x + unitOut.x * 0.01,
+    y: basePt.y + unitOut.y * 0.01,
+  });
+  return { x: emergencyPt.x, y: emergencyPt.y, z: initialZ };
+}
+
+/**
+ * Sanitizes a `LedgeDropProximity` landing pose through the unified
+ * sunken-trench rim-straddle & standable-surface solver, recalculating
+ * `dropInches` & `bonusInjuryDice` against the actual legal landing `z`.
+ * Returns `null` if no legal drop `> freeStepUpMaxInches` exists.
+ */
+export function sanitizeLedgeDropOffLanding(input: {
+  ledge: LedgeDropProximity | null;
+  unitPos: { x: number; y: number; z: number; rot: number };
+  base: BaseShape;
+  effHeight: number;
+  terrain: readonly TerrainPiece[];
+  movementRules: MovementRulesConfig;
+  blockers?: readonly UnitFootprint3D[];
+  board?: BoardConfig;
+}): LedgeDropProximity | null {
+  const { ledge, unitPos, base, effHeight, terrain, movementRules, blockers, board } = input;
+  if (!ledge) return null;
+  const safe = resolveSafeLedgeOrDisplacementLanding({
+    preferredPos: ledge.fallLandingPos,
+    preferredZ: ledge.fallLandingZ,
+    rot: unitPos.rot,
+    base,
+    effHeight,
+    terrain,
+    movementRules,
+    blockers,
+    board,
+    upperZ: unitPos.z,
+    requireBelowUpperZ: true,
+    outwardDir: ledge.outwardNormal,
+    fallbackPos: { x: unitPos.x, y: unitPos.y, z: unitPos.z },
+  });
+  const dropInches = roundCoord(Math.max(0, unitPos.z - safe.z));
+  const freeStep = movementRules.freeStepUpMaxInches ?? 1.0;
+  if (dropInches <= freeStep + 1e-4) {
+    return null;
+  }
+  const bonusDiv = Math.max(0.1, movementRules.fallBonusDicePerInches);
+  const bonusInjuryDice =
+    dropInches >= movementRules.fallMinDropInches - 1e-6
+      ? Math.floor((dropInches + 1e-6) / bonusDiv)
+      : 0;
+  return {
+    ...ledge,
+    fallLandingPos: { x: roundCoord(safe.x), y: roundCoord(safe.y) },
+    fallLandingZ: roundCoord(safe.z),
+    dropInches,
+    bonusInjuryDice,
+  };
+}
+
+/**
+ * Guards straight-line forced displacements (pull/push) against sunken-trench
+ * rim straddling, walls, board edges, and unit overlaps by backing off along the
+ * straight-line segment first before falling back to `resolveSafeLedgeOrDisplacementLanding`.
+ */
+export function resolveSafeStraightLineDisplacement(input: {
+  start: { x: number; y: number; z: number };
+  rawDest: { x: number; y: number; z: number };
+  rot: number;
+  base: BaseShape;
+  effHeight: number;
+  terrain: readonly TerrainPiece[];
+  movementRules: MovementRulesConfig;
+  blockers?: readonly UnitFootprint3D[];
+  board?: BoardConfig;
+}): { x: number; y: number; z: number; movedInches: number } {
+  const { start, rawDest, rot, base, effHeight, terrain, movementRules, blockers, board } = input;
+  const trenchTag = movementRules.trenchTag || "trench";
+  const impassableTag = movementRules.impassableTag || "impassable";
+  const dx = rawDest.x - start.x;
+  const dy = rawDest.y - start.y;
+  const len = Math.hypot(dx, dy);
+  const outwardDir = len > 1e-5 ? { x: dx / len, y: dy / len } : { x: 1, y: 0 };
+
+  const direct = resolveSafeLedgeOrDisplacementLanding({
+    preferredPos: { x: rawDest.x, y: rawDest.y },
+    preferredZ: rawDest.z,
+    rot,
+    base,
+    effHeight,
+    terrain,
+    movementRules,
+    blockers,
+    board,
+    outwardDir,
+    maxSearchRadiusInches: 0.25,
+    fallbackPos: start,
+  });
+  if (
+    distance2D(direct, rawDest) <= 0.05 &&
+    isFootprintCleanAgainstSunkenTrenches(
+      { center: direct, rot, base },
+      direct.z,
+      terrain,
+      trenchTag
+    )
+  ) {
+    return {
+      x: roundCoord(direct.x),
+      y: roundCoord(direct.y),
+      z: roundCoord(direct.z),
+      movedInches: distance2D(start, direct),
+    };
+  }
+
+  for (let step = 15; step >= 1; step--) {
+    const t = step / 16;
+    const cand = {
+      x: roundCoord(start.x + dx * t),
+      y: roundCoord(start.y + dy * t),
+    };
+    const cz = roundCoord(getTerrainFloorAtPoint(cand, terrain, impassableTag));
+    const check = resolveSafeLedgeOrDisplacementLanding({
+      preferredPos: cand,
+      preferredZ: cz,
+      rot,
+      base,
+      effHeight,
+      terrain,
+      movementRules,
+      blockers,
+      board,
+      outwardDir,
+      maxSearchRadiusInches: 0.2,
+    });
+    if (
+      distance2D(check, cand) <= 0.05 &&
+      isFootprintCleanAgainstSunkenTrenches(
+        { center: check, rot, base },
+        check.z,
+        terrain,
+        trenchTag
+      )
+    ) {
+      return {
+        x: roundCoord(check.x),
+        y: roundCoord(check.y),
+        z: roundCoord(check.z),
+        movedInches: distance2D(start, check),
+      };
+    }
+  }
+
+  const safe = resolveSafeLedgeOrDisplacementLanding({
+    preferredPos: { x: rawDest.x, y: rawDest.y },
+    preferredZ: rawDest.z,
+    rot,
+    base,
+    effHeight,
+    terrain,
+    movementRules,
+    blockers,
+    board,
+    outwardDir,
+    fallbackPos: start,
+  });
+  return {
+    x: roundCoord(safe.x),
+    y: roundCoord(safe.y),
+    z: roundCoord(safe.z),
+    movedInches: distance2D(start, safe),
+  };
 }
 
 interface TrenchSpineDeployCandidate {
