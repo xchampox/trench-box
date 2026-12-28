@@ -31,6 +31,7 @@ import {
   FORTIFICATION_PREFABS,
   HIGH_GROUND_CENTRAL_PREFAB_IDS,
   HIGH_GROUND_OUTER_PREFAB_POOL,
+  isEarthworkBastionHighGroundPrefabId,
 } from "./prefabs/fortificationPrefabs";
 import {
   CENTRAL_OBJECTIVE_TEMPLATES_180,
@@ -102,6 +103,7 @@ import {
 } from "./mapgen/compoundStitcher";
 import {
   auditDeploymentZonePlayability,
+  countDzRampedEarthworksBySide,
   populateDeploymentZones,
 } from "./mapgen/dzPopulation";
 
@@ -1026,6 +1028,24 @@ function closeOpenSightCorridorsAndStagingGaps(
         const savedEnvLen = ctx.envelopes.length;
         const savedSeq = ctx.seq;
         const ty = flipToNorth ? roundCoord(H - tr.y) : tr.y;
+        if (tr.prefabId === "earthwork_artillery_berm") {
+          const dzEarths = countDzRampedEarthworksBySide(
+            ctx.terrain,
+            board,
+            dzDepth
+          );
+          const nearSouthDz = ty < dzDepth + 2.1;
+          const nearNorthDz = ty > H - dzDepth - 2.1;
+          if (
+            (nearSouthDz && dzEarths.south >= 1) ||
+            (nearNorthDz && dzEarths.north >= 1) ||
+            (symMode !== "asymmetric" &&
+              (nearSouthDz || nearNorthDz) &&
+              (dzEarths.south >= 1 || dzEarths.north >= 1))
+          ) {
+            continue;
+          }
+        }
         if (
           wouldCreateCollinearDzWallRow(
             ctx.terrain,
@@ -1152,6 +1172,8 @@ function closeOpenSightCorridorsAndStagingGaps(
           roundCoord(dzDepth + 2.15),
           roundCoord(dzDepth + 3.65),
           roundCoord(H * 0.5 + 0.85),
+          roundCoord(H - dzDepth - 2.15),
+          roundCoord(H - dzDepth - 3.65),
         ];
         const nmlBlockerIds = isOuterFlankCol
           ? (["desecrated_shrine"] as const)
@@ -1482,12 +1504,19 @@ function ensureTwelveInchPerDzStaging(
               scatterBufferInches: buf,
             })
           ) {
+            const dzEarthsAfter = countDzRampedEarthworksBySide(
+              ctx.terrain,
+              board,
+              dzDepth
+            );
             const after = evaluatePerDzStagingAndDeployability(
               ctx.terrain,
               board,
               dzDepth
             );
             if (
+              dzEarthsAfter.south <= 1 &&
+              dzEarthsAfter.north <= 1 &&
               after.southDeployableRatio >= 0.78 &&
               after.northDeployableRatio >= 0.78 &&
               after.southStagingCount > snap.southStagingCount &&
@@ -1550,6 +1579,16 @@ function ensureTwelveInchPerDzStaging(
 
           for (let k = 0; k < sidePool.length; k++) {
             const pid = sidePool[(pickIdx + k) % sidePool.length];
+            if (pid === "earthwork_artillery_berm") {
+              const dzEarths = countDzRampedEarthworksBySide(
+                ctx.terrain,
+                board,
+                dzDepth
+              );
+              if ((isNorth ? dzEarths.north : dzEarths.south) >= 1) {
+                continue;
+              }
+            }
             const savedLen = ctx.terrain.length;
             const savedEnv = ctx.envelopes.length;
             const savedSeq = ctx.seq;
@@ -2096,12 +2135,23 @@ function buildSingleCandidateBattlefield(
     const nwMarker = { x: 8, y: roundCoord(H - dzDepth - 8) };
     const neMarker = { x: roundCoord(W - 8), y: roundCoord(H - dzDepth - 8) };
 
-    // 1. Central Objective (`obj_3`) strictly tallest (7.5"): weighted toward belltower_ruin in decimated_ruins
-    const pickBelltowerCenter =
-      archetype === "decimated_ruins" ? rng() < 0.72 : rng() < 0.5;
-    const centerPrefabId = pickBelltowerCenter
-      ? HIGH_GROUND_CENTRAL_PREFAB_IDS[1]
-      : HIGH_GROUND_CENTRAL_PREFAB_IDS[0];
+    // 1. Central Objective (`obj_3`) strictly tallest (7.5"):
+    //    - `decimated_ruins`: architectural Ruined Building centers ONLY (`0` Earthwork Bastions).
+    //    - `no_mans_land`: architectural Ruined Buildings + at most 1 Earthwork Bastion per board.
+    let earthworkBastionUsed = 0;
+    const archCentralIds = HIGH_GROUND_CENTRAL_PREFAB_IDS.filter(
+      (id) => !isEarthworkBastionHighGroundPrefabId(id)
+    );
+    const centerPrefabId =
+      archetype === "decimated_ruins"
+        ? archCentralIds[Math.floor(rng() * archCentralIds.length)]
+        : rng() < 0.72
+        ? archCentralIds[Math.floor(rng() * archCentralIds.length)]
+        : HIGH_GROUND_CENTRAL_PREFAB_IDS[0];
+    if (isEarthworkBastionHighGroundPrefabId(centerPrefabId)) {
+      earthworkBastionUsed += 1;
+    }
+    const centerPrefabShortLabel = findPrefabDef(centerPrefabId).shortLabel;
     const centerRot = centralRotChoices[Math.floor(rng() * 4)];
 
     const validateHgCandidate = (
@@ -2179,10 +2229,7 @@ function buildSingleCandidateBattlefield(
           y: roundCoord(centerMarker.y + jy),
         },
         rotDeg: centerRot,
-        label:
-          centerPrefabId === "high_ground_belltower_ruin_7_5"
-            ? 'Objective 3 Belltower Ruin (+7.5")'
-            : 'Objective 3 Citadel Spire (+7.5")',
+        label: `Objective 3 ${centerPrefabShortLabel}`,
         objectiveId: "obj_3",
         compoundIdOverride: "cmp_obj_3",
       });
@@ -2204,26 +2251,45 @@ function buildSingleCandidateBattlefield(
     registerPlacedGroup(ctx, centerPieces);
     placedHgGroups.push(centerPieces);
 
-    // 2. Select outer 4 High Ground prefabs across 5.0", 5.5", 6.0", 6.5" (weighted architectural in decimated_ruins)
-    const lowTierPool = HIGH_GROUND_OUTER_PREFAB_POOL.filter((e) => e.peakZ <= 5.5);
-    const highTierPool = HIGH_GROUND_OUTER_PREFAB_POOL.filter((e) => e.peakZ >= 6.0);
-    const weightPick = (
-      pool: readonly (typeof HIGH_GROUND_OUTER_PREFAB_POOL)[number][],
-      excludeIds: ReadonlySet<string> = new Set()
-    ) => {
-      const filtered = pool.filter((e) => !excludeIds.has(e.id));
-      const src = filtered.length > 0 ? filtered : pool;
-      if (archetype === "decimated_ruins") {
-        const archFirst = src.filter((e) => e.kind !== "natural");
-        if (archFirst.length > 0 && rng() < 0.82) {
-          return archFirst[Math.floor(rng() * archFirst.length)];
+    // 2. Select outer 4 High Ground prefabs across 5.0", 5.5", 6.0", 6.5":
+    //    - `decimated_ruins`: architectural Ruined Buildings ONLY (`0` Earthwork Bastion, `0` rocky_crag).
+    //    - `no_mans_land`: cap Earthwork Bastions to `<= 1` across ALL 5 Objectives (`0` on mirrored flanks
+    //      under `rotational_180` so a mirrored flank pair never spawns 2 brown earthwork cones).
+    const getEligibleOuterPool = () =>
+      HIGH_GROUND_OUTER_PREFAB_POOL.filter((e) => {
+        if (archetype === "decimated_ruins") {
+          return (
+            e.kind === "architectural" &&
+            !isEarthworkBastionHighGroundPrefabId(e.id)
+          );
         }
+        if (
+          isEarthworkBastionHighGroundPrefabId(e.id) &&
+          (symmetry === "rotational_180" || earthworkBastionUsed >= 1)
+        ) {
+          return false;
+        }
+        return true;
+      });
+
+    const pickOuterDef = (
+      predicate: (e: (typeof HIGH_GROUND_OUTER_PREFAB_POOL)[number]) => boolean,
+      excludeIds: ReadonlySet<string> = new Set()
+    ): (typeof HIGH_GROUND_OUTER_PREFAB_POOL)[number] => {
+      const eligible = getEligibleOuterPool();
+      const tierMatches = eligible.filter(predicate);
+      const basePool = tierMatches.length > 0 ? tierMatches : eligible;
+      const filtered = basePool.filter((e) => !excludeIds.has(e.id));
+      const src = filtered.length > 0 ? filtered : basePool;
+      const chosen = src[Math.floor(rng() * src.length)];
+      if (isEarthworkBastionHighGroundPrefabId(chosen.id)) {
+        earthworkBastionUsed += 1;
       }
-      return src[Math.floor(rng() * src.length)];
+      return chosen;
     };
 
-    let swDef = weightPick(lowTierPool);
-    let seDef = weightPick(highTierPool, new Set([swDef.id]));
+    let swDef = pickOuterDef((e) => e.peakZ <= 5.5);
+    let seDef = pickOuterDef((e) => e.peakZ >= 6.0, new Set([swDef.id]));
     let nwDef = seDef;
     let neDef = swDef;
     if (rng() < 0.5) {
@@ -2233,29 +2299,39 @@ function buildSingleCandidateBattlefield(
     }
     if (symmetry === "quasi_symmetric") {
       // Preserve North/South elevation parity while varying prefabs across all 4 outer slots!
-      const nwSameTier = HIGH_GROUND_OUTER_PREFAB_POOL.filter(
-        (e) => Math.abs(e.peakZ - seDef.peakZ) <= 0.55
+      nwDef = pickOuterDef(
+        (e) => Math.abs(e.peakZ - seDef.peakZ) <= 0.55,
+        new Set([seDef.id, swDef.id])
       );
-      const neSameTier = HIGH_GROUND_OUTER_PREFAB_POOL.filter(
-        (e) => Math.abs(e.peakZ - swDef.peakZ) <= 0.55
+      neDef = pickOuterDef(
+        (e) => Math.abs(e.peakZ - swDef.peakZ) <= 0.55,
+        new Set([swDef.id, nwDef.id])
       );
-      nwDef = weightPick(nwSameTier, new Set([seDef.id, swDef.id]));
-      neDef = weightPick(neSameTier, new Set([swDef.id, nwDef.id]));
     } else if (symmetry === "asymmetric") {
-      // Free variation across all 4 height tiers (5.0", 5.5", 6.0", 6.5")!
-      const tier50 = HIGH_GROUND_OUTER_PREFAB_POOL.filter((e) => e.peakZ === 5.0);
-      const tier55 = HIGH_GROUND_OUTER_PREFAB_POOL.filter((e) => e.peakZ === 5.5);
-      const tier60 = HIGH_GROUND_OUTER_PREFAB_POOL.filter((e) => e.peakZ === 6.0);
-      const tier65 = HIGH_GROUND_OUTER_PREFAB_POOL.filter((e) => e.peakZ === 6.5);
-      const picks = shuffleInPlace(
-        [
-          weightPick(tier50),
-          weightPick(tier55),
-          weightPick(tier60),
-          weightPick(tier65),
-        ],
-        rng
-      );
+      // Free variation across outer height tiers (5.0", 5.5"/6.0", 6.0", 6.5") while honoring Earthwork cap!
+      const tierPredicates: Array<
+        (e: (typeof HIGH_GROUND_OUTER_PREFAB_POOL)[number]) => boolean
+      > =
+        archetype === "decimated_ruins"
+          ? [
+              (e) => e.peakZ === 5.0,
+              (e) => e.peakZ === 6.0,
+              (e) => e.peakZ === 6.0,
+              (e) => e.peakZ === 6.5,
+            ]
+          : [
+              (e) => e.peakZ === 5.0,
+              (e) => e.peakZ === 5.5 || e.peakZ === 6.0,
+              (e) => e.peakZ === 6.0,
+              (e) => e.peakZ === 6.5,
+            ];
+      const usedAsym = new Set<string>();
+      const rawPicks = tierPredicates.map((pred) => {
+        const picked = pickOuterDef(pred, usedAsym);
+        usedAsym.add(picked.id);
+        return picked;
+      });
+      const picks = shuffleInPlace(rawPicks, rng);
       [swDef, seDef, nwDef, neDef] = picks;
     }
 
@@ -2379,20 +2455,43 @@ function buildSingleCandidateBattlefield(
       const primaryPlaced = tryPrefabForSlot(spec.def.id, true);
       if (primaryPlaced) return primaryPlaced;
 
-      // Compact High Ground fallback matching height tier (strictly validated >= 3.02" from all existing Objectives!)
+      // Compact non-Earthwork High Ground fallback matching height tier (strictly validated >= 3.02" from all existing Objectives!)
       const fallbackOrder =
-        spec.def.peakZ >= 6.0
-          ? ["high_ground_watchtower_6", "high_ground_fortified_butte_5"]
-          : ["high_ground_fortified_butte_5", "high_ground_watchtower_6"];
+        archetype === "decimated_ruins"
+          ? spec.def.peakZ >= 6.0
+            ? [
+                "high_ground_cloister_hall_6",
+                "high_ground_scaffolded_ruin_6",
+                "high_ground_corner_tenement_5",
+              ]
+            : [
+                "high_ground_corner_tenement_5",
+                "high_ground_cloister_hall_6",
+                "high_ground_scaffolded_ruin_6",
+              ]
+          : spec.def.peakZ >= 6.0
+          ? [
+              "high_ground_cloister_hall_6",
+              "high_ground_scaffolded_ruin_6",
+              "high_ground_corner_tenement_5",
+              "high_ground_rocky_crag_5",
+            ]
+          : [
+              "high_ground_corner_tenement_5",
+              "high_ground_rocky_crag_5",
+              "high_ground_cloister_hall_6",
+              "high_ground_scaffolded_ruin_6",
+            ];
       for (const fbId of fallbackOrder) {
         const fbPlaced = tryPrefabForSlot(fbId, false);
         if (fbPlaced) return fbPlaced;
       }
 
-      // Final deterministic fallback clamp
+      // Final deterministic non-Earthwork fallback clamp
       ctx.seq = savedSeq;
-      const fallbackDef = findPrefabDef("high_ground_fortified_butte_5");
-      return buildPrefabPieces(ctx, "high_ground_fortified_butte_5", {
+      const finalFallbackId = "high_ground_corner_tenement_5";
+      const fallbackDef = findPrefabDef(finalFallbackId);
+      return buildPrefabPieces(ctx, finalFallbackId, {
         center: spec.defaultCenter,
         rotDeg: spec.isSouth ? 0 : 180,
         label: `${spec.objId.toUpperCase().replace("_", " ")} ${fallbackDef.shortLabel}`,
@@ -2471,6 +2570,250 @@ function buildSingleCandidateBattlefield(
         controlledBy: "neutral",
         carriedByUnitId: null,
       });
+    }
+
+    if (archetype === "no_mans_land") {
+      // M7B.3 (Rulebook p. 32): Spawn 2-3 regular 1-2 story non-Objective Ruined Buildings
+      // (`objectiveId: undefined`, z=0 ground walls/breaches + 1 story +3.0" loft) in No Man's Land
+      // flanking/between the 5 High Ground Objectives.
+      // - `rotational_180`: 1 exact 180°-mirrored pair (2 buildings on 36"×36", up to 2 pairs = 4 on 48"×48").
+      // - `quasi_symmetric` / `asymmetric`: 2-3 buildings on 36"×36", up to 4 on 48"×48".
+      // - Bounded <= 16 candidate attempts per building, >= 2.6" from Objectives & map edges, >= 1.0" from trenches.
+      const nmlRuinPool = [
+        "ruin_flatiron_wedge",
+        "ruin_chapel_apse",
+        "ruin_boiler_corridor",
+        "ruin_corner_storefront",
+        "ruin_shattered_bastion",
+        "ruin_l_corner",
+      ];
+      const nmlAreaScale = computeBoardAreaScale(board);
+      const targetNmlRuins =
+        symmetry === "rotational_180"
+          ? W >= 44 && nmlAreaScale >= 1.5
+            ? 4
+            : 2
+          : W >= 44
+          ? 4
+          : 3;
+
+      const buildSouthNmlSpots = (): Point2D[] =>
+        W >= 44
+          ? [
+              { x: roundCoord(W * 0.5), y: roundCoord(dzDepth + 3.2) },
+              { x: roundCoord(W * 0.5), y: roundCoord(dzDepth + 4.4) },
+              { x: roundCoord(W * 0.5 - 6.8), y: roundCoord(dzDepth + 4.6) },
+              { x: roundCoord(W * 0.5 + 6.8), y: roundCoord(dzDepth + 4.6) },
+              { x: roundCoord(W * 0.5 - 9.2), y: roundCoord(H * 0.5 - 1.5) },
+              { x: roundCoord(W * 0.5 + 9.2), y: roundCoord(H * 0.5 - 1.5) },
+              { x: roundCoord(W * 0.5 - 5.2), y: roundCoord(dzDepth + 3.4) },
+              { x: roundCoord(W * 0.5 + 5.2), y: roundCoord(dzDepth + 3.4) },
+              { x: roundCoord(W * 0.5 - 10.5), y: roundCoord(H * 0.5) },
+              { x: roundCoord(W * 0.5 + 10.5), y: roundCoord(H * 0.5) },
+            ]
+          : [
+              { x: roundCoord(W * 0.5), y: roundCoord(dzDepth + 2.9) },
+              { x: roundCoord(W * 0.5 - 1.4), y: roundCoord(dzDepth + 2.95) },
+              { x: roundCoord(W * 0.5 + 1.4), y: roundCoord(dzDepth + 2.95) },
+              { x: roundCoord(W * 0.5), y: roundCoord(dzDepth + 3.35) },
+              { x: roundCoord(W * 0.5 - 2.6), y: roundCoord(dzDepth + 2.9) },
+              { x: roundCoord(W * 0.5 + 2.6), y: roundCoord(dzDepth + 2.9) },
+              { x: roundCoord(W * 0.5 - 3.4), y: roundCoord(dzDepth + 2.95) },
+              { x: roundCoord(W * 0.5 + 3.4), y: roundCoord(dzDepth + 2.95) },
+              { x: roundCoord(W * 0.5), y: roundCoord(dzDepth + 2.65) },
+              { x: roundCoord(W * 0.5 - 4.2), y: roundCoord(dzDepth + 3.05) },
+              { x: roundCoord(W * 0.5 + 4.2), y: roundCoord(dzDepth + 3.05) },
+            ];
+
+      const checkNmlRuinEdgeAndBounds = (
+        pieces: readonly TerrainPiece[]
+      ): boolean => {
+        for (const p of pieces) {
+          const bb = computePointsBBox(p.points);
+          if (
+            bb.minX < 2.6 - 1e-3 ||
+            bb.maxX > W - 2.6 + 1e-3 ||
+            bb.minY < Math.max(2.6, dzDepth + 0.35) - 1e-3 ||
+            bb.maxY > Math.min(H - 2.6, H - dzDepth - 0.35) + 1e-3
+          ) {
+            return false;
+          }
+        }
+        return true;
+      };
+
+      const trySpawnNmlHighGroundRuin = (
+        spot: Point2D,
+        prefabId: string,
+        northPrefabId: string,
+        rotDeg: number,
+        mode: MatchSymmetryMode
+      ): boolean => {
+        // Never attempt to place over central High Ground Objective `(W/2, H/2)`
+        if (
+          Math.abs(spot.x - W * 0.5) < 3.5 &&
+          Math.abs(spot.y - H * 0.5) < 3.5
+        ) {
+          return false;
+        }
+        const savedLen = ctx.terrain.length;
+        const savedEnv = ctx.envelopes.length;
+        const savedSeq = ctx.seq;
+        const placed = tryPlaceSymmetryAwarePrefab(
+          ctx,
+          board,
+          dzDepth,
+          mode,
+          rng,
+          {
+            southPrefabId: prefabId,
+            northPrefabId,
+            center: spot,
+            rotDeg,
+            buildingBufferInches: 2.6,
+            scatterBufferInches: 1.05,
+            extraTags: ["ruined_building"],
+          }
+        );
+        if (!placed) return false;
+        const addedPieces = ctx.terrain.slice(savedLen);
+        if (!checkNmlRuinEdgeAndBounds(addedPieces)) {
+          ctx.terrain.length = savedLen;
+          ctx.envelopes.length = savedEnv;
+          ctx.seq = savedSeq;
+          return false;
+        }
+        return true;
+      };
+
+      let nmlRuinsPlaced = 0;
+      const southSpots = shuffleInPlace(buildSouthNmlSpots(), rng);
+      const northSpots = shuffleInPlace(
+        buildSouthNmlSpots().map((pt) => ({
+          x: roundCoord(W - pt.x),
+          y: roundCoord(H - pt.y),
+        })),
+        rng
+      );
+
+      if (symmetry === "rotational_180") {
+        const pairGoal = Math.floor(targetNmlRuins / 2);
+        for (let pIdx = 0; pIdx < pairGoal; pIdx++) {
+          let attempts = 0;
+          let placedPair = false;
+          const orderedPids = shuffleInPlace([...nmlRuinPool], rng);
+          for (const spot of southSpots) {
+            if (placedPair || attempts >= 16) break;
+            const pid = orderedPids[attempts % orderedPids.length];
+            const rotCandidates =
+              pid === "ruin_boiler_corridor"
+                ? [90, 270]
+                : [0, 180, 90, 270];
+            const rot =
+              rotCandidates[Math.floor(rng() * rotCandidates.length)];
+            attempts += 1;
+            if (
+              trySpawnNmlHighGroundRuin(
+                spot,
+                pid,
+                pid,
+                rot,
+                "rotational_180"
+              )
+            ) {
+              nmlRuinsPlaced += 2;
+              placedPair = true;
+            }
+          }
+          if (!placedPair && nmlRuinsPlaced < 2) {
+            // Compact deterministic fallback for guaranteed 180° pair
+            const compactTries: Array<{ pid: string; rot: number; spot: Point2D }> = [
+              { pid: "ruin_boiler_corridor", rot: 90, spot: { x: roundCoord(W * 0.5), y: roundCoord(dzDepth + 2.85) } },
+              { pid: "ruin_flatiron_wedge", rot: 0, spot: { x: roundCoord(W * 0.5), y: roundCoord(dzDepth + 2.95) } },
+              { pid: "ruin_chapel_apse", rot: 0, spot: { x: roundCoord(W * 0.5), y: roundCoord(dzDepth + 2.95) } },
+              { pid: "ruin_boiler_corridor", rot: 90, spot: { x: roundCoord(W * 0.5 - 1.5), y: roundCoord(dzDepth + 2.85) } },
+              { pid: "ruin_boiler_corridor", rot: 90, spot: { x: roundCoord(W * 0.5 + 1.5), y: roundCoord(dzDepth + 2.85) } },
+            ];
+            for (const fb of compactTries) {
+              if (
+                trySpawnNmlHighGroundRuin(
+                  fb.spot,
+                  fb.pid,
+                  fb.pid,
+                  fb.rot,
+                  "rotational_180"
+                )
+              ) {
+                nmlRuinsPlaced += 2;
+                break;
+              }
+            }
+          }
+        }
+      } else {
+        // `quasi_symmetric` & `asymmetric`: place alternating South & North NML ruins up to target (2-3 on 36"×36", 3-4 on 48"×48")
+        const combinedSpots: Point2D[] = [];
+        const maxLen = Math.max(southSpots.length, northSpots.length);
+        for (let i = 0; i < maxLen; i++) {
+          if (i < southSpots.length) combinedSpots.push(southSpots[i]);
+          if (i < northSpots.length) combinedSpots.push(northSpots[i]);
+        }
+        let nextHalf: "south" | "north" = rng() < 0.5 ? "south" : "north";
+        for (let slot = 0; slot < targetNmlRuins; slot++) {
+          const halfSpots =
+            nextHalf === "south" ? southSpots : northSpots;
+          const orderedPids = shuffleInPlace([...nmlRuinPool], rng);
+          let attempts = 0;
+          let placedSlot = false;
+          for (const spot of halfSpots) {
+            if (placedSlot || attempts >= 16) break;
+            const pid = orderedPids[attempts % orderedPids.length];
+            const rotCandidates =
+              pid === "ruin_boiler_corridor"
+                ? [90, 270]
+                : [0, 180, 90, 270];
+            const rot =
+              rotCandidates[Math.floor(rng() * rotCandidates.length)];
+            attempts += 1;
+            if (
+              trySpawnNmlHighGroundRuin(spot, pid, pid, rot, "asymmetric")
+            ) {
+              nmlRuinsPlaced += 1;
+              placedSlot = true;
+            }
+          }
+          if (!placedSlot && nmlRuinsPlaced < 2) {
+            const fallbackHalfY =
+              nextHalf === "south"
+                ? roundCoord(dzDepth + 2.85)
+                : roundCoord(H - dzDepth - 2.85);
+            const compactTries: Array<{ pid: string; rot: number; x: number }> = [
+              { pid: "ruin_boiler_corridor", rot: 90, x: roundCoord(W * 0.5) },
+              { pid: "ruin_flatiron_wedge", rot: 0, x: roundCoord(W * 0.5) },
+              { pid: "ruin_chapel_apse", rot: 0, x: roundCoord(W * 0.5) },
+              { pid: "ruin_boiler_corridor", rot: 90, x: roundCoord(W * 0.5 - 2.2) },
+              { pid: "ruin_boiler_corridor", rot: 90, x: roundCoord(W * 0.5 + 2.2) },
+            ];
+            for (const fb of compactTries) {
+              if (
+                trySpawnNmlHighGroundRuin(
+                  { x: fb.x, y: fallbackHalfY },
+                  fb.pid,
+                  fb.pid,
+                  fb.rot,
+                  "asymmetric"
+                )
+              ) {
+                nmlRuinsPlaced += 1;
+                placedSlot = true;
+                break;
+              }
+            }
+          }
+          nextHalf = nextHalf === "south" ? "north" : "south";
+        }
+        void combinedSpots;
+      }
     }
 
     // Micro-Guardrail #3: In `the_high_ground` + `decimated_ruins`, spawn >= 2 non-Objective midfield
@@ -3211,7 +3554,12 @@ function buildSingleCandidateBattlefield(
       symmetry,
       rng,
       nmlTrenchTarget,
-      { relaxParapets: relaxOptional }
+      {
+        relaxParapets: relaxOptional,
+        ...(scenarioLayout === "the_high_ground"
+          ? { minBuildingGap: 1.02 }
+          : {}),
+      }
     );
 
     // 2) Raised ground (`rocky_plateau` with rear approach + `earthwork_artillery_berm`)
@@ -3249,16 +3597,14 @@ function buildSingleCandidateBattlefield(
           targetPairsOrCount: pairTarget - raisedPlaced,
           xMin: 4.4,
           xMax: W - 4.4,
-          yMin: !allowDzTerrain ? dzDepth + 2.1 : 3.6,
+          yMin: dzDepth + 2.1,
           yMax:
             symmetry === "asymmetric"
-              ? !allowDzTerrain
-                ? H - dzDepth - 2.1
-                : H - 3.6
+              ? H - dzDepth - 2.1
               : H * 0.5 - 1.1,
           minPoissonDist: 4.8,
           rotChoicesDeg: [-28, -15, 0, 15, 28],
-          allowDeploymentZoneTerrain: allowDzTerrain,
+          allowDeploymentZoneTerrain: false,
         }
       );
     }
@@ -3285,7 +3631,10 @@ function buildSingleCandidateBattlefield(
         symmetry === "asymmetric"
           ? landmarkMin - preLandmarkQuotas.landmarksEquiv
           : Math.ceil((landmarkMin - preLandmarkQuotas.landmarksEquiv) * 0.5);
-      const nmlLmYLo = !allowDzTerrain ? dzDepth + 1.5 : 3.0;
+      const nmlLmYLo =
+        !allowDzTerrain || scenarioLayout === "the_high_ground"
+          ? dzDepth + 1.5
+          : 3.0;
       scatterViaPoissonFreeSpace(ctx, board, dzDepth, symmetry, rng, {
         prefabPool: landmarkPool,
         targetPairsOrCount: needLmGroups,
@@ -3713,9 +4062,32 @@ function buildSingleCandidateBattlefield(
         symmetry,
         rng,
         2 - quotasNow.trenchesEquiv,
-        { relaxParapets: true }
+        {
+          relaxParapets: true,
+          ...(scenarioLayout === "the_high_ground"
+            ? { minBuildingGap: 1.02 }
+            : {}),
+        }
       );
       quotasNow = computeArchetypeQuotaSummary(ctx.terrain);
+      if (symmetry === "quasi_symmetric" && quotasNow.trenchesEquiv < 2) {
+        placeBentChevronEntrenchments(
+          ctx,
+          board,
+          dzDepth,
+          archetype,
+          "asymmetric",
+          rng,
+          2 - quotasNow.trenchesEquiv,
+          {
+            relaxParapets: true,
+            ...(scenarioLayout === "the_high_ground"
+              ? { minBuildingGap: 1.02 }
+              : {}),
+          }
+        );
+        quotasNow = computeArchetypeQuotaSummary(ctx.terrain);
+      }
     }
     if (archetype === "trench_lines" && quotasNow.raisedGroundEquiv < 1) {
       ensureTrenchLinesRaisedGroundQuota(
@@ -3743,14 +4115,19 @@ function buildSingleCandidateBattlefield(
     }
     if (archetype === "no_mans_land" && quotasNow.raisedGroundEquiv < 2) {
       topUpInFreeGridPocket(
-        ["earthwork_artillery_berm", "rocky_plateau"],
+        [
+          "earthwork_artillery_berm",
+          "rocky_plateau",
+          "compact_artillery_berm_76",
+          "compact_rocky_plateau_74",
+        ],
         2 - quotasNow.raisedGroundEquiv,
-        3.4,
+        dzDepth + 2.1,
         yTopSearchMax,
-        [-15, 0, 15]
+        [-15, 0, 15, 90, -90]
       );
       quotasNow = computeArchetypeQuotaSummary(ctx.terrain);
-      if (quotasNow.raisedGroundEquiv < 1) {
+      if (quotasNow.raisedGroundEquiv < 2) {
         ensureTrenchLinesRaisedGroundQuota(
           ctx,
           board,
@@ -3895,7 +4272,7 @@ function buildSingleCandidateBattlefield(
         topUpInFreeGridPocket(
           ["earthwork_artillery_berm", "rocky_plateau"],
           2,
-          dzDepth + 1.5,
+          dzDepth + 2.1,
           yTopSearchMax,
           [-15, 0, 15]
         );

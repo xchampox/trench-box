@@ -17,6 +17,7 @@ import {
   getPendingRetreatFreeStrike,
   getPendingSpecialChoice,
   IRON_SULTANATE_FACTION_IDS,
+  listFactionProvingGroundBenches,
   listProvingGroundBenches,
   PILGRIM_FACTION_IDS,
   resolveMultiStepCombatPostDamage,
@@ -1812,8 +1813,9 @@ describe("M6H.4a — 7-Bench Rules/State Fixes, Opponent -1D Gating, XCOM Ranges
       harness.cleanup();
     }
 
-    // C) 113/113 Proving Ground tourSteps remain valid
-    const benches = listProvingGroundBenches();
+    // C) 113/113 Proving Ground faction tourSteps remain valid
+    const benches = listFactionProvingGroundBenches();
+    assert.ok(listProvingGroundBenches().length >= benches.length);
     let totalSteps = 0;
     for (const bench of benches) {
       for (const step of bench.tourSteps) {

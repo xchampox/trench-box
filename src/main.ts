@@ -1299,6 +1299,7 @@ export function bootstrap(): BootstrappedApp {
           mode: "shoot",
           weaponId: step.kind.weaponId,
           targetId: step.kind.targetId,
+          targetScenarioMarkerId: step.kind.targetScenarioMarkerId,
           groundPoint: step.kind.groundPoint,
           firingMode: step.kind.firingMode,
         });
@@ -1309,6 +1310,7 @@ export function bootstrap(): BootstrappedApp {
           mode: "melee",
           weaponId: step.kind.weaponId,
           targetId: step.kind.targetId,
+          targetScenarioMarkerId: step.kind.targetScenarioMarkerId,
           firingMode: step.kind.firingMode,
         });
       }

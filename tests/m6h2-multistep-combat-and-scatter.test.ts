@@ -13,6 +13,7 @@ import {
   getPendingCombatPostDamage,
   getPendingCombatPreInjury,
   getPendingCombatScatter,
+  listFactionProvingGroundBenches,
   listProvingGroundBenches,
   projectCursorToScatterAngle,
   resolveMultiStepCombatPostDamage,
@@ -1338,8 +1339,9 @@ describe("Milestone M6H.2 — Conditional Up-to-3-Step Combat & Interactive SCAT
       if (!visited.has(f)) dfs(f, [f]);
     }
 
-    // C) All 113 tourSteps across 7 Proving Ground benches remain 100% valid
-    const benches = listProvingGroundBenches();
+    // C) All 113 tourSteps across 7 Proving Ground faction benches remain 100% valid
+    const benches = listFactionProvingGroundBenches();
+    assert.ok(listProvingGroundBenches().length >= benches.length);
     let totalSteps = 0;
     for (const bench of benches) {
       for (const step of bench.tourSteps) {

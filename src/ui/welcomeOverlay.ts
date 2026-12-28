@@ -62,6 +62,8 @@ export interface ProvingGroundBenchSummary {
   benchCount: number;
   stepCount: number;
   groupCount: number;
+  scenarioBenchCount: number;
+  scenarioStepCount: number;
   title: string;
   subtitle: string;
   badge: string;
@@ -90,12 +92,29 @@ export function countProvingGroundSubfactionGroups(
 }
 
 export function formatProvingGroundBenchSummary(
-  benches: ReadonlyArray<{ tourSteps: readonly unknown[] }> = PROVING_GROUND_BENCHES
+  benches: ReadonlyArray<{
+    benchCategory?: "faction" | "scenarios";
+    tourSteps: readonly unknown[];
+  }> = PROVING_GROUND_BENCHES
 ): ProvingGroundBenchSummary {
-  const benchCount = benches.length;
-  const stepCount = benches.reduce((sum, bench) => sum + bench.tourSteps.length, 0);
-  const groupCount = benches.reduce(
+  const factionBenches = benches.filter(
+    (bench) => bench.benchCategory !== "scenarios"
+  );
+  const scenarioBenches = benches.filter(
+    (bench) => bench.benchCategory === "scenarios"
+  );
+  const benchCount = factionBenches.length;
+  const stepCount = factionBenches.reduce(
+    (sum, bench) => sum + bench.tourSteps.length,
+    0
+  );
+  const groupCount = factionBenches.reduce(
     (sum, bench) => sum + countProvingGroundSubfactionGroups(bench.tourSteps),
+    0
+  );
+  const scenarioBenchCount = scenarioBenches.length;
+  const scenarioStepCount = scenarioBenches.reduce(
+    (sum, bench) => sum + bench.tourSteps.length,
     0
   );
   const benchWord = benchCount === 1 ? "Bench" : "Benches";
@@ -106,6 +125,8 @@ export function formatProvingGroundBenchSummary(
     benchCount,
     stepCount,
     groupCount,
+    scenarioBenchCount,
+    scenarioStepCount,
     title: `🧪 Guided Mechanics Tours (${benchCount} ${benchWord})`,
     subtitle: `Step through ${stepCount} interactive 2-beat rules demos${groupSuffix} covering 2.5D movement, spells, retreats, and faction kits.`,
     badge: `${benchCount} ${benchWord} • ${stepCount} ${stepWord}`,
@@ -730,16 +751,20 @@ export class WelcomeOverlay {
       `;
     }).join("");
 
-    const benchRowsHtml = PROVING_GROUND_BENCHES.map((bench) => {
+    const renderBenchRow = (
+      bench: (typeof PROVING_GROUND_BENCHES)[number]
+    ): string => {
+      const isScenarios = bench.benchCategory === "scenarios";
       const groupCount = countProvingGroundSubfactionGroups(bench.tourSteps);
-      const pillLabel =
-        groupCount > 0
-          ? `${groupCount} groups • ${bench.tourSteps.length} steps`
-          : `${bench.tourSteps.length} steps`;
+      const pillLabel = isScenarios
+        ? `${groupCount}/12 scenarios • ${bench.tourSteps.length} steps`
+        : groupCount > 0
+        ? `${groupCount} groups • ${bench.tourSteps.length} steps`
+        : `${bench.tourSteps.length} steps`;
       return `
         <button
           type="button"
-          class="wo-bench-row"
+          class="wo-bench-row${isScenarios ? " is-scenarios" : ""}"
           data-wo-bench-id="${escapeHtml(bench.id)}"
           title="${escapeHtml(bench.subtitle)}"
         >
@@ -750,7 +775,35 @@ export class WelcomeOverlay {
           <span class="wo-bench-step-pill">${escapeHtml(pillLabel)}</span>
         </button>
       `;
-    }).join("");
+    };
+
+    const scenarioBenches = PROVING_GROUND_BENCHES.filter(
+      (b) => b.benchCategory === "scenarios"
+    );
+    const factionBenches = PROVING_GROUND_BENCHES.filter(
+      (b) => b.benchCategory !== "scenarios"
+    );
+
+    const scenarioSectionHtml =
+      scenarioBenches.length > 0
+        ? `
+          <div class="wo-bench-section-head">
+            <span>Core Rules &amp; Scenarios</span>
+            <span class="wo-bench-category-badge">8/12 Scenarios Bench</span>
+          </div>
+          ${scenarioBenches.map(renderBenchRow).join("")}
+        `
+        : "";
+
+    const factionSectionHtml = `
+      <div class="wo-bench-section-head">
+        <span>Faction Compendium</span>
+        <span class="wo-bench-category-badge">${benchSummary.benchCount} Benches • ${benchSummary.groupCount} Groups</span>
+      </div>
+      ${factionBenches.map(renderBenchRow).join("")}
+    `;
+
+    const benchRowsHtml = `${scenarioSectionHtml}${factionSectionHtml}`;
 
     return `
       <div class="wo-stage-frame">

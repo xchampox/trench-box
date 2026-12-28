@@ -17,6 +17,7 @@ import {
   getEligibleSinDonors,
   getProvingGroundBench,
   getSideCritThreshold,
+  listFactionProvingGroundBenches,
   PROVING_GROUND_BENCHES,
   resolveUnitEffectiveFactionId,
   sideHasOverindulgence,
@@ -155,7 +156,8 @@ function createHeadlessSequentialDriver(store: EngineStore): BenchTourDriver {
 
 describe("Milestone M6C.1 — Subfaction-Sequenced Proving Grounds & Multi-Sin Court Expansion", () => {
   it("1. enforces non-empty, strictly contiguous subfactionGroup blocks in exact order across all 7 live benches", () => {
-    assert.equal(PROVING_GROUND_BENCHES.length, 7);
+    const factionBenches = listFactionProvingGroundBenches();
+    assert.equal(factionBenches.length, 7);
 
     const expectedGroupsByBench: Record<string, string[]> = {
       sloth_6c: [
@@ -212,7 +214,7 @@ describe("Milestone M6C.1 — Subfaction-Sequenced Proving Grounds & Multi-Sin C
       ],
     };
 
-    for (const bench of PROVING_GROUND_BENCHES) {
+    for (const bench of factionBenches) {
       const seenFinishedGroups = new Set<string>();
       let prevGroup: string | null = null;
 
@@ -252,7 +254,7 @@ describe("Milestone M6C.1 — Subfaction-Sequenced Proving Grounds & Multi-Sin C
   });
 
   it("2. validates every unit loadout via validateUnitLoadout, zero base overlaps, zero trench rim straddles & blockingZ: -2.0 on all 7 benches", () => {
-    for (const bench of PROVING_GROUND_BENCHES) {
+    for (const bench of listFactionProvingGroundBenches()) {
       const state = bench.buildState();
       const allProfiles = [
         ...state.rosters.south.profiles,
@@ -339,7 +341,7 @@ describe("Milestone M6C.1 — Subfaction-Sequenced Proving Grounds & Multi-Sin C
   });
 
   it("3. verifies every bench across BOTH full sequential 0 -> N-1 tour execution AND direct step-k jump initialization", () => {
-    for (const bench of PROVING_GROUND_BENCHES) {
+    for (const bench of listFactionProvingGroundBenches()) {
       // A) Direct step-index jump k = 0 .. N-1 via validateBenchTourStepWithStore + controller.startBench
       const jumpStore = new EngineStore(ruleset);
       const jumpCtrl = new BenchTourController(
@@ -560,7 +562,7 @@ describe("Milestone M6C.1 — Subfaction-Sequenced Proving Grounds & Multi-Sin C
   });
 
   it("5. renders non-clickable .tb-bench-popover-group headers in contiguous order, displays subfactionGroup in BenchTourBar, and preserves dark scrollbars & Blank Sandbox boot", () => {
-    for (const bench of PROVING_GROUND_BENCHES) {
+    for (const bench of listFactionProvingGroundBenches()) {
       const html = renderBenchPopoverStepListHtml(bench);
       const headerMatches = [
         ...html.matchAll(/<li class="tb-bench-popover-group" role="presentation">([\s\S]*?)<\/li>/g),

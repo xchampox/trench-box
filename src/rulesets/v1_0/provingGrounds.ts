@@ -25,6 +25,11 @@ import {
   buildNewAntioch5fBenchState,
 } from "./provingGrounds/newAntioch5f";
 import {
+  SCENARIOS_7D_CHECKLIST,
+  SCENARIOS_7D_TOUR_STEPS,
+  buildScenarios7dInitialBenchState,
+} from "./provingGrounds/scenarios7d";
+import {
   SLOTH_6C_CHECKLIST,
   SLOTH_6C_TOUR_STEPS,
   buildSloth6cBenchState,
@@ -40,7 +45,9 @@ export {
   instantiateProvingGroundPrefab,
   makeProvingGroundCustomPiece,
   makeProvingGroundRectPoints,
+  validateBenchRosterLoadouts,
   type BuildProvingGroundMatchInput,
+  type ProvingGroundBenchCategory,
   type ProvingGroundBenchSpec,
   type ProvingGroundPrefabPlacementOptions,
   type ProvingGroundTourStep,
@@ -113,10 +120,24 @@ export const PROVING_GROUND_BENCHES: readonly ProvingGroundBenchSpec[] = [
     tourSteps: MERCENARIES_5I_TOUR_STEPS,
     buildState: buildMercenaries5iBenchState,
   },
+  {
+    id: "scenarios_v1_1",
+    title: "⚔ Core Scenarios (8/12)",
+    subtitle:
+      'Per-Step Live Snapshots • I. Claim No Man\'s Land, II. Hunt for Heroes, III. Relic Hunt, VII. Supply Raid, VIII. From Below, IX. Fields of Glory, XI. The High Ground & XII. Great War',
+    benchCategory: "scenarios",
+    checklist: [...SCENARIOS_7D_CHECKLIST],
+    tourSteps: SCENARIOS_7D_TOUR_STEPS,
+    buildState: buildScenarios7dInitialBenchState,
+  },
 ];
 
 export function listProvingGroundBenches(): readonly ProvingGroundBenchSpec[] {
   return PROVING_GROUND_BENCHES;
+}
+
+export function listFactionProvingGroundBenches(): readonly ProvingGroundBenchSpec[] {
+  return PROVING_GROUND_BENCHES.filter((b) => b.benchCategory !== "scenarios");
 }
 
 export function getProvingGroundBench(

@@ -1775,9 +1775,28 @@ export const PILLBOX_AND_HIGH_GROUND_PREFABS: TerrainPrefabDef[] = [
   },
 ];
 
+/**
+ * Concentric earthwork / bastion High Ground structures capped at `<= 1` per board on
+ * `no_mans_land` and `0` on `decimated_ruins` (M7B.3).
+ */
+export const EARTHWORK_BASTION_HIGH_GROUND_IDS: readonly string[] = [
+  "high_ground_citadel_spire_7_5",
+  "high_ground_fortified_butte_5",
+  "high_ground_watchtower_6",
+  "high_ground_octagonal_bastion_5_5",
+];
+
+export function isEarthworkBastionHighGroundPrefabId(prefabId: string): boolean {
+  return (
+    EARTHWORK_BASTION_HIGH_GROUND_IDS.includes(prefabId) ||
+    prefabId.startsWith("high_ground_octagonal_bastion_")
+  );
+}
+
 export const HIGH_GROUND_CENTRAL_PREFAB_IDS: readonly string[] = [
   "high_ground_citadel_spire_7_5",
   "high_ground_belltower_ruin_7_5",
+  "high_ground_gothic_nave_ruin_7_5",
 ];
 
 export interface HighGroundOuterPrefabEntry {
@@ -1787,11 +1806,14 @@ export interface HighGroundOuterPrefabEntry {
 }
 
 export const HIGH_GROUND_OUTER_PREFAB_POOL: readonly HighGroundOuterPrefabEntry[] = [
+  { id: "high_ground_corner_tenement_5", peakZ: 5.0, kind: "architectural" },
   { id: "high_ground_fortified_butte_5", peakZ: 5.0, kind: "fortified" },
   { id: "high_ground_rocky_crag_5", peakZ: 5.0, kind: "natural" },
   { id: "high_ground_octagonal_bastion_5_5", peakZ: 5.5, kind: "fortified" },
-  { id: "high_ground_watchtower_6", peakZ: 6.0, kind: "architectural" },
+  { id: "high_ground_cloister_hall_6", peakZ: 6.0, kind: "architectural" },
   { id: "high_ground_scaffolded_ruin_6", peakZ: 6.0, kind: "architectural" },
+  { id: "high_ground_watchtower_6", peakZ: 6.0, kind: "fortified" },
+  { id: "high_ground_administratum_wing_6_5", peakZ: 6.5, kind: "architectural" },
   { id: "high_ground_rocky_crag_6_5", peakZ: 6.5, kind: "natural" },
 ];
 

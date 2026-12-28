@@ -44,13 +44,15 @@ export type ProvingGroundTourStepKind =
       type: "shoot";
       weaponId: string;
       targetId?: string;
+      targetScenarioMarkerId?: string;
       groundPoint?: { x: number; y: number; z: number };
       firingMode?: string;
     }
   | {
       type: "melee";
       weaponId?: string;
-      targetId: string;
+      targetId?: string;
+      targetScenarioMarkerId?: string;
       firingMode?: string;
     }
   | {
@@ -101,13 +103,23 @@ export interface ProvingGroundTourStep {
   focusPoint?: { x: number; y: number };
   chainFromPrevious?: boolean;
   setup?: ProvingGroundTourStepSetup;
+  /**
+   * Optional pure deterministic per-step `MatchState` snapshot builder.
+   * When present, `BenchTourController` loads this step's self-contained state
+   * (supporting multi-scenario / multi-phase steps including 0-unit `pre_deploy_markers`).
+   */
+  buildStepState?: (seed?: number) => MatchState;
   kind: ProvingGroundTourStepKind;
 }
+
+export type ProvingGroundBenchCategory = "faction" | "scenarios";
 
 export interface ProvingGroundBenchSpec {
   id: string;
   title: string;
   subtitle: string;
+  /** Defaults to `"faction"` when omitted; `"scenarios"` isolates non-faction benches from faction-count summaries. */
+  benchCategory?: ProvingGroundBenchCategory;
   checklist: string[];
   tourSteps: ProvingGroundTourStep[];
   buildState: () => MatchState;
@@ -785,4 +797,65 @@ export function buildCustomBenchUnitProfile(
   profile.ducats = metrics.costDucats;
   profile.glory = metrics.costGlory;
   return profile;
+}
+
+/**
+ * Strict v1.1 loadout + faction Armoury validator for all profiles on a Proving Ground
+ * `MatchState` (reusing the exact contract enforced by `buildProvingGroundMatchState`).
+ */
+export function validateBenchRosterLoadouts(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  benchId: string
+): void {
+  for (const side of ["south", "north"] as const) {
+    for (const profile of state.rosters[side].profiles) {
+      if (profile.sandboxLoadoutOverride) continue;
+      const effectiveFactionId =
+        resolveUnitEffectiveFactionId(state, ruleset.catalog, profile) ??
+        state.rosters[side].faction ??
+        null;
+      const catModel = resolveCatalogModel(ruleset.catalog, profile.modelId);
+      const loadoutReport = validateUnitLoadout({
+        state,
+        catalog: ruleset.catalog,
+        factionId: effectiveFactionId,
+        profile,
+        sandboxOverride: false,
+      });
+      const violations = [...loadoutReport.violations];
+
+      if (effectiveFactionId) {
+        const armById = new Map(
+          resolveMergedFactionArmouryEntries(
+            ruleset.catalog,
+            effectiveFactionId
+          ).map((a) => [a.itemId.toLowerCase(), a])
+        );
+        const innateEqSet = new Set(
+          (catModel?.innateEquipment ?? []).map((id) => id.toLowerCase())
+        );
+        for (const eqRef of profile.loadout?.equipment ?? []) {
+          const resolvedEq = resolveCatalogEquipmentByIdOrName(
+            ruleset.catalog,
+            eqRef.id,
+            eqRef.name
+          );
+          const lowId = (resolvedEq?.id ?? eqRef.id.trim()).toLowerCase();
+          if (innateEqSet.has(lowId)) continue;
+          if (!armById.has(lowId)) {
+            violations.push(
+              `"${resolvedEq?.name ?? eqRef.name}" (${lowId}) is not in faction "${effectiveFactionId}" Armoury.`
+            );
+          }
+        }
+      }
+
+      if (violations.length > 0) {
+        throw new Error(
+          `Proving Ground "${benchId}" rejected illegal loadout on ${side} [${profile.code}] ${profile.name} (${effectiveFactionId ?? "no-faction"}): ${violations.join("; ")}.`
+        );
+      }
+    }
+  }
 }

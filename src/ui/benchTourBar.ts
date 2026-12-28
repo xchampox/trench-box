@@ -24,7 +24,9 @@ import {
   getProvingGroundBench,
   isPendingMultiStepCombatReaction,
   LEFT_HAND_PATH_SPELL_ID,
+  SUPPLY_RAID_CACHE_RADIUS_INCHES,
   validateLeftHandPathDestination,
+  validateSupplyCacheAttackTarget,
   type ProvingGroundBenchSpec,
   type ProvingGroundTourStep,
   type ProvingGroundTourStepSetup,
@@ -319,8 +321,23 @@ function isChainedStepAlreadyReady(
   }
 
   if (step.kind.type === "melee") {
-    const tgtProf = findProfileInState(state, step.kind.targetId);
-    const tgtState = state.units[step.kind.targetId];
+    if (step.kind.targetScenarioMarkerId) {
+      const { action } = findMatchingCombatActionForStep(state, ruleset, step);
+      if (!action || !action.enabled) return false;
+      const cacheCheck = validateSupplyCacheAttackTarget({
+        state,
+        ruleset,
+        attackerId: step.actorId,
+        action,
+        cacheId: step.kind.targetScenarioMarkerId,
+      });
+      if (!cacheCheck.ok) return false;
+      return true;
+    }
+    const tgtId = step.kind.targetId;
+    if (!tgtId) return false;
+    const tgtProf = findProfileInState(state, tgtId);
+    const tgtState = state.units[tgtId];
     if (!tgtProf || !tgtState || tgtState.flags.includes("ooa")) return false;
     const gap2D = measureBaseEdgeGap2D(
       { center: { x: actorState.x, y: actorState.y }, rot: actorState.rot, base: actorProf.base },
@@ -337,6 +354,17 @@ function isChainedStepAlreadyReady(
       step
     );
     if (!action || !action.enabled) return false;
+    if (step.kind.targetScenarioMarkerId) {
+      const cacheCheck = validateSupplyCacheAttackTarget({
+        state,
+        ruleset,
+        attackerId: step.actorId,
+        action,
+        cacheId: step.kind.targetScenarioMarkerId,
+      });
+      if (!cacheCheck.ok) return false;
+      return true;
+    }
     const prev = buildCombatPreviewContext({
       state,
       ruleset,
@@ -366,12 +394,19 @@ export function prepareBenchStateForTourStep(input: {
   currentState: MatchState;
   ruleset: RulesetConstants;
   canPreserveChain: boolean;
+  seed?: number;
 }): MatchState {
-  const { bench, step, currentState, ruleset, canPreserveChain } = input;
-  const preserveLive = Boolean(step.chainFromPrevious && canPreserveChain);
+  const { bench, step, currentState, ruleset, canPreserveChain, seed } = input;
+  const hasActorId = Boolean(step.actorId && step.actorId.trim());
+  const preserveLive = Boolean(
+    !step.buildStepState && step.chainFromPrevious && canPreserveChain
+  );
 
   let working: MatchState;
-  if (preserveLive && currentState.units[step.actorId]) {
+  if (step.buildStepState) {
+    working = step.buildStepState(seed);
+    applyStepSetupOverrides(working, step.setup);
+  } else if (preserveLive && hasActorId && currentState.units[step.actorId]) {
     working = structuredClone(currentState);
     working.pendingReaction = null;
 
@@ -402,9 +437,17 @@ export function prepareBenchStateForTourStep(input: {
     applyStepSetupOverrides(working, step.setup);
   }
 
-  // Ensure actor is actively activated (keeping live activation if already active on this actor)
-  const actorProf = findProfileInState(working, step.actorId);
-  if (actorProf && working.activeActivation?.unitId !== step.actorId) {
+  // Only start an activation when the step state is in `"activation"` phase and `actorId` is deployed on the board
+  const phase = working.scenarioState?.phase ?? "activation";
+  const actorProf = hasActorId ? findProfileInState(working, step.actorId) : undefined;
+  const actorOnBoard = Boolean(hasActorId && working.units[step.actorId]);
+
+  if (
+    phase === "activation" &&
+    actorProf &&
+    actorOnBoard &&
+    working.activeActivation?.unitId !== step.actorId
+  ) {
     const uActor = working.units[step.actorId];
     if (uActor) {
       uActor.flags = uActor.flags.filter((f) => f !== "activated");
@@ -427,7 +470,9 @@ export function prepareBenchStateForTourStep(input: {
   // automatically stand it up at the start of activation so Move/Charge preview is live
   // (e.g. Witchburner `Dignified Conduct` preserving full 6" Move after standing up).
   if (
+    phase === "activation" &&
     actorProf &&
+    actorOnBoard &&
     step.kind.type === "stage_move" &&
     working.activeActivation?.unitId === step.actorId &&
     working.activeActivation.downDecision === "pending"
@@ -457,8 +502,17 @@ export function computeTourStepFocusPoint(
   state: MatchState,
   step: ProvingGroundTourStep
 ): Point2D | null {
-  const actor = state.units[step.actorId];
-  if (!actor) return null;
+  const actor = step.actorId ? state.units[step.actorId] : undefined;
+  if (!actor) {
+    if (step.focusPoint) {
+      return { x: step.focusPoint.x, y: step.focusPoint.y };
+    }
+    if (step.focusTargetId && state.units[step.focusTargetId]) {
+      const t = state.units[step.focusTargetId]!;
+      return { x: t.x, y: t.y };
+    }
+    return null;
+  }
 
   let secondary: Point2D | null = null;
   if (step.focusPoint) {
@@ -470,10 +524,28 @@ export function computeTourStepFocusPoint(
     secondary = { x: step.kind.destination.x, y: step.kind.destination.y };
   } else if (step.kind.type === "shoot" && step.kind.groundPoint) {
     secondary = { x: step.kind.groundPoint.x, y: step.kind.groundPoint.y };
+  } else if (
+    step.kind.type === "shoot" &&
+    step.kind.targetScenarioMarkerId
+  ) {
+    const markerId = step.kind.targetScenarioMarkerId;
+    const mk = state.scenarioState?.scenarioMarkers?.find(
+      (m) => m.id === markerId
+    );
+    if (mk) secondary = { x: mk.x, y: mk.y };
   } else if (step.kind.type === "shoot" && step.kind.targetId && state.units[step.kind.targetId]) {
     const t = state.units[step.kind.targetId]!;
     secondary = { x: t.x, y: t.y };
-  } else if (step.kind.type === "melee" && state.units[step.kind.targetId]) {
+  } else if (
+    step.kind.type === "melee" &&
+    step.kind.targetScenarioMarkerId
+  ) {
+    const markerId = step.kind.targetScenarioMarkerId;
+    const mk = state.scenarioState?.scenarioMarkers?.find(
+      (m) => m.id === markerId
+    );
+    if (mk) secondary = { x: mk.x, y: mk.y };
+  } else if (step.kind.type === "melee" && step.kind.targetId && state.units[step.kind.targetId]) {
     const t = state.units[step.kind.targetId]!;
     secondary = { x: t.x, y: t.y };
   } else if (step.kind.type === "spell") {
@@ -835,6 +907,7 @@ export class BenchTourController {
     const step = bench.tourSteps[clamped];
 
     const canPreserveChain =
+      !step.buildStepState &&
       !opts?.forceCleanReset &&
       Boolean(step.chainFromPrevious) &&
       (opts?.preserveChain === true ||
@@ -847,12 +920,16 @@ export class BenchTourController {
     this.store.clearStagedMove();
     this.store.clearCanvasPickMode();
 
+    const activeSeed =
+      this.explicitSeed !== null ? this.explicitSeed : undefined;
+
     const prepared = prepareBenchStateForTourStep({
       bench,
       step,
       currentState: this.store.getState(),
       ruleset: this.store.getRuleset(),
       canPreserveChain,
+      seed: activeSeed,
     });
 
     if (!canPreserveChain) {
@@ -871,14 +948,62 @@ export class BenchTourController {
 
     this.store.replaceMatchState(prepared);
     this.store.setRefereeOverride(false);
-    this.store.selectUnit(step.actorId, { forceFocus: true });
+
+    const hasDeployedActor = Boolean(
+      step.actorId && step.actorId.trim() && prepared.units[step.actorId]
+    );
+    if (hasDeployedActor) {
+      this.store.selectUnit(step.actorId, { forceFocus: true });
+    } else {
+      this.store.selectEntity(null);
+    }
+
+    const phase = prepared.scenarioState?.phase ?? "activation";
+    const pickActorProf =
+      step.actorId && step.actorId.trim()
+        ? findProfileInState(prepared, step.actorId)
+        : undefined;
+
+    // Auto-arm interactive phase pick modes on non-activation scenario snapshot steps
+    if (phase === "pre_deploy_markers" && prepared.scenarioState?.preDeployMarkers) {
+      const pdm = prepared.scenarioState.preDeployMarkers;
+      this.store.setCanvasPickMode({
+        kind: "place_scenario_marker",
+        side: pdm.nextSide,
+        label: `${pdm.markerKindLabel} ${pdm.placedCount + 1}`,
+        radiusInches: SUPPLY_RAID_CACHE_RADIUS_INCHES,
+      });
+    } else if (
+      phase === "deployment" &&
+      !hasDeployedActor &&
+      pickActorProf
+    ) {
+      this.store.setCanvasPickMode({
+        kind: "deploy_unit",
+        unitId: pickActorProf.id,
+        side: pickActorProf.side,
+        allowInfiltrateBand:
+          prepared.scenarioState?.deployment?.wave === "infiltrator",
+      });
+    } else if (
+      phase === "turn_start_reinforcements" &&
+      !hasDeployedActor &&
+      pickActorProf
+    ) {
+      this.store.setCanvasPickMode({
+        kind: "deploy_reinforcement",
+        unitId: pickActorProf.id,
+        side: pickActorProf.side,
+      });
+    }
 
     // Arm exact UI mode for this step
-    if (step.kind.type === "stage_move") {
+    if (step.kind.type === "stage_move" && hasDeployedActor) {
       stageMoveForTourStep(this.store, step);
     } else if (
       step.kind.type === "spell" &&
-      step.kind.spellId === LEFT_HAND_PATH_SPELL_ID
+      step.kind.spellId === LEFT_HAND_PATH_SPELL_ID &&
+      hasDeployedActor
     ) {
       if (step.kind.destination) {
         this.driver.armLeftHandPath(step.actorId, {
@@ -887,10 +1012,11 @@ export class BenchTourController {
         });
       }
     } else if (
-      step.kind.type === "shoot" ||
-      step.kind.type === "melee" ||
-      step.kind.type === "spell" ||
-      step.kind.type === "special_action"
+      hasDeployedActor &&
+      (step.kind.type === "shoot" ||
+        step.kind.type === "melee" ||
+        step.kind.type === "spell" ||
+        step.kind.type === "special_action")
     ) {
       this.driver.armCombatStep(step);
     } else if (step.kind.type === "inspect") {
@@ -1189,8 +1315,47 @@ export function validateBenchTourStep(
   step: ProvingGroundTourStep,
   ruleset: RulesetConstants
 ): BenchTourStepValidationResult {
-  const baseState = bench.buildState();
-  if (!baseState.units[step.actorId] || !findProfileInState(baseState, step.actorId)) {
+  const baseState = step.buildStepState
+    ? step.buildStepState(42)
+    : bench.buildState();
+  const phase = baseState.scenarioState?.phase ?? "activation";
+  const hasActorId = Boolean(step.actorId && step.actorId.trim());
+  const isPhaseLevelInspect =
+    Boolean(step.buildStepState) &&
+    step.kind.type === "inspect" &&
+    (phase === "pre_deploy_markers" ||
+      phase === "deployment" ||
+      phase === "turn_start_reinforcements" ||
+      phase === "post_deploy_secret");
+
+  if (isPhaseLevelInspect) {
+    if (hasActorId && !findProfileInState(baseState, step.actorId)) {
+      return {
+        benchId: bench.id,
+        stepId: step.id,
+        valid: false,
+        reason: `Missing roster profile for actorId "${step.actorId}" on bench "${bench.id}".`,
+      };
+    }
+    if (
+      (!hasActorId || !baseState.units[step.actorId]) &&
+      !step.focusPoint
+    ) {
+      return {
+        benchId: bench.id,
+        stepId: step.id,
+        valid: false,
+        reason: `Phase-level step "${step.id}" without a deployed actor must specify focusPoint.`,
+      };
+    }
+    return { benchId: bench.id, stepId: step.id, valid: true, reason: null };
+  }
+
+  if (
+    !hasActorId ||
+    !baseState.units[step.actorId] ||
+    !findProfileInState(baseState, step.actorId)
+  ) {
     return {
       benchId: bench.id,
       stepId: step.id,
@@ -1214,6 +1379,7 @@ export function validateBenchTourStep(
     currentState: baseState,
     ruleset,
     canPreserveChain: false,
+    seed: 42,
   });
 
   const kind = step.kind;
@@ -1289,14 +1455,21 @@ export function validateBenchTourStep(
   }
 
   if (kind.type === "shoot" || kind.type === "melee" || kind.type === "spell") {
-    const targetId =
-      kind.type === "melee"
-        ? kind.targetId
-        : kind.groundPoint
-        ? null
-        : kind.targetId ?? null;
+    const targetScenarioMarkerId =
+      kind.type === "shoot" || kind.type === "melee"
+        ? kind.targetScenarioMarkerId ?? null
+        : null;
+    const targetId = targetScenarioMarkerId
+      ? null
+      : kind.type === "melee"
+      ? kind.targetId ?? null
+      : kind.groundPoint
+      ? null
+      : kind.targetId ?? null;
     const targetPoint =
-      kind.type === "melee" ? null : kind.groundPoint ?? null;
+      kind.type === "melee" || targetScenarioMarkerId
+        ? null
+        : kind.groundPoint ?? null;
 
     if (targetId && !prepared.units[targetId]) {
       return {
@@ -1327,6 +1500,25 @@ export function validateBenchTourStep(
         valid: false,
         reason: `Combat action "${action.shortLabel}" is disabled: ${action.disabledReason ?? "locked"}.`,
       };
+    }
+
+    if (targetScenarioMarkerId) {
+      const cacheCheck = validateSupplyCacheAttackTarget({
+        state: prepared,
+        ruleset,
+        attackerId: step.actorId,
+        action,
+        cacheId: targetScenarioMarkerId,
+      });
+      if (!cacheCheck.ok) {
+        return {
+          benchId: bench.id,
+          stepId: step.id,
+          valid: false,
+          reason: `Supply Cache attack illegal: ${cacheCheck.reason}`,
+        };
+      }
+      return { benchId: bench.id, stepId: step.id, valid: true, reason: null };
     }
 
     const preview = buildCombatPreviewContext({
@@ -1373,9 +1565,12 @@ export function validateBenchTourStepWithStore(
     const prepared = prepareBenchStateForTourStep({
       bench,
       step,
-      currentState: bench.buildState(),
+      currentState: step.buildStepState
+        ? step.buildStepState(42)
+        : bench.buildState(),
       ruleset,
       canPreserveChain: false,
+      seed: 42,
     });
     store.replaceMatchState(prepared);
     const stagedOk = stageMoveForTourStep(store, step);

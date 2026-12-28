@@ -999,6 +999,7 @@ export class CombatPanel {
     spellId?: string;
     actionId?: string;
     targetId?: string;
+    targetScenarioMarkerId?: string;
     groundPoint?: { x: number; y: number; z: number };
     firingMode?: string;
     sinTier?: 1 | 2 | 3;
@@ -1099,17 +1100,17 @@ export class CombatPanel {
       sinDeductions = sinAllocationMapToDeductions(donors, this.attackerSinAlloc);
     }
 
-    const useGroundPoint = Boolean(opts.groundPoint);
-    const lockedPoint = opts.groundPoint
+    const useGroundPoint = Boolean(opts.groundPoint && !opts.targetScenarioMarkerId);
+    const lockedPoint = useGroundPoint && opts.groundPoint
       ? {
           x: opts.groundPoint.x,
           y: opts.groundPoint.y,
           z: opts.groundPoint.z,
         }
       : null;
-    const lockedUnitId = useGroundPoint
-      ? null
-      : opts.targetId ?? null;
+    const lockedMarkerId = opts.targetScenarioMarkerId ?? null;
+    const lockedUnitId =
+      useGroundPoint || lockedMarkerId ? null : opts.targetId ?? null;
     const subTotal =
       chosen.canAutocannonFullAuto && this.toggles.useAutocannonFullAuto
         ? 5
@@ -1129,6 +1130,7 @@ export class CombatPanel {
       groundTargetMode: useGroundPoint,
       lockedTargetUnitId: lockedUnitId,
       lockedTargetPoint: lockedPoint,
+      lockedTargetMarkerId: lockedMarkerId,
       lockedExtraTargetIds: [],
       subAttackIndex: 1,
       subAttackTotal: subTotal,

@@ -207,6 +207,72 @@ export function auditDeploymentZonePlayability(
 }
 
 /* ============================================================================
+ * Geometry Winding Guard & DZ Ramped Earthwork Cap Helpers (M7B.3)
+ * ========================================================================== */
+
+/**
+ * Mirrors a local 2D polygon across the Y axis (`x -> -x`) AND reverses its
+ * vertex order so CCW/CW polygon winding, outward wall normals, parapet
+ * extrusions, and `pointInPolygon` checks remain 100% preserved.
+ */
+export function mirrorLocalPolygonX(pts: readonly Point2D[]): Point2D[] {
+  return pts
+    .map((p) => ({ x: roundCoord(-p.x), y: roundCoord(p.y) }))
+    .reverse();
+}
+
+/**
+ * Returns true if a terrain group represents a ramped raised earthwork slab
+ * (such as `dz_earthwork`, `earthwork_artillery_berm`, or a ramped `earthwork_sector`).
+ */
+export function isRampedEarthworkGroup(parts: readonly TerrainPiece[]): boolean {
+  if (parts.length === 0) return false;
+  const hasRamp = parts.some(
+    (p) => p.tags.includes("ramp") || p.tags.includes("slope")
+  );
+  if (!hasRamp) return false;
+  return parts.some(
+    (p) =>
+      p.tags.includes("dz_earthwork") ||
+      p.tags.includes("earthwork_sector") ||
+      p.tags.includes("prefab_earthwork_artillery_berm") ||
+      (p.tags.includes("raised_ground") &&
+        !p.tags.includes("high_ground") &&
+        !p.tags.includes("rocky_crag") &&
+        !p.tags.includes("prefab_rocky_plateau"))
+  );
+}
+
+/**
+ * Counts distinct ramped raised earthwork groups overlapping the South DZ
+ * (`y < dzDepth`) and North DZ (`y > board.height - dzDepth`).
+ */
+export function countDzRampedEarthworksBySide(
+  terrain: readonly TerrainPiece[],
+  board: BoardConfig,
+  dzDepth: number
+): { south: number; north: number } {
+  const groups = new Map<string, TerrainPiece[]>();
+  for (const p of terrain) {
+    if (p.points.length < 3) continue;
+    const key = p.compoundId ?? p.id;
+    const arr = groups.get(key) ?? [];
+    arr.push(p);
+    groups.set(key, arr);
+  }
+  let south = 0;
+  let north = 0;
+  for (const parts of groups.values()) {
+    if (!isRampedEarthworkGroup(parts)) continue;
+    const allPts = parts.flatMap((p) => p.points);
+    const bb = computePointsBBox(allPts);
+    if (bb.minY < dzDepth - 0.1) south += 1;
+    if (bb.maxY > board.height - dzDepth + 0.1) north += 1;
+  }
+  return { south, north };
+}
+
+/* ============================================================================
  * Compact Turn-0 Balcony-Deployable DZ Ruin & Raised Earthwork Builders
  * ========================================================================== */
 
@@ -250,25 +316,24 @@ function chamferRectPts(
  *    inside `y <= dzDepth` even when straddling the `6"` DZ line!).
  *  - All corners `>= 90°`, footprint width `>= 3.8"` (`>= 2.4"` Anti-Wedge clean).
  */
-function buildCompactDzRuinPieces(
+export function buildCompactDzRuinPieces(
   ctx: PrefabSpawnContext,
   center: Point2D,
   rotDeg: number,
   variant: "corner" | "courtyard" | "mini",
   label: string,
-  flipSideWall: boolean
+  mirrorX: boolean
 ): TerrainPiece[] {
   const idx = ++ctx.seq;
   const compoundId = `cmp_gen_${idx}_dzruin`;
   const rot = normalizeDegrees(rotDeg);
-  const sign = flipSideWall ? -1 : 1;
   const halfW = variant === "courtyard" ? 2.4 : variant === "mini" ? 1.8 : 2.15;
   const halfH = variant === "mini" ? 1.6 : 1.85; // 3.2"–3.7" total depth (fits inside y in [1.65", 5.55"] or straddles y=6")
 
   const mapPts = (pts: readonly Point2D[]): Point2D[] => {
-    const mapped = pts.map((p) => {
-      const lx = sign < 0 ? -p.x : p.x;
-      const wp = localToWorld({ x: lx, y: p.y }, center, rot);
+    const localPts = mirrorX ? mirrorLocalPolygonX(pts) : pts;
+    const mapped = localPts.map((p) => {
+      const wp = localToWorld(p, center, rot);
       return { x: roundCoord(wp.x), y: roundCoord(wp.y) };
     });
     return polygonSignedArea(mapped) >= 0 ? mapped : [...mapped].reverse();
@@ -625,54 +690,75 @@ export function populateDeploymentZones(
       ? [3.55, 3.7]
       : dzDepth >= 10
       ? [dzDepth - 2.6, dzDepth - 1.15, dzDepth - 4.4]
-      : [dzDepth - 2.15, dzDepth - 2.35, dzDepth - 1.05];
+      : [dzDepth - 2.15, dzDepth - 1.95, dzDepth - 2.35, dzDepth - 1.05];
     const yOffsets = shuffleInPlace([...baseYChoices], rng);
     const primaryVariant: "corner" | "courtyard" =
       archetype === "decimated_ruins" && !isFromBelow4In && rng() < 0.55
         ? "courtyard"
         : "corner";
-    const flipWall = rng() < 0.5;
-    const baseRot = (isNorth ? 180 : 0) + (rng() - 0.5) * 14;
+    const mirrorX = rng() < 0.5;
+    const baseFace = isNorth ? 180 : 0;
+    // Keep L-corner shield walls angled toward enemy LoS/flanks (South: 0°/90°/270°, North: 180°/270°/90°)
+    // so Turn-1 DZ staging protection stays >= 8 while covering all 4 cardinals + ±12°–15° bombed-street skews.
+    const sideCardinals = shuffleInPlace(
+      [normalizeDegrees(baseFace + 90), normalizeDegrees(baseFace + 270)],
+      rng
+    );
+    const skewChoices = [-15, -13, -12, 12, 13, 15];
+    const pickedSkew =
+      rng() < 0.65
+        ? skewChoices[Math.floor(rng() * skewChoices.length)]
+        : 0;
+    const preferFlankCardinal = rng() < 0.42;
+    const primaryCardinal = preferFlankCardinal ? sideCardinals[0] : baseFace;
+    const rotTries = [
+      normalizeDegrees(primaryCardinal + pickedSkew),
+      preferFlankCardinal ? baseFace : sideCardinals[0],
+      sideCardinals[1],
+      baseFace,
+    ];
 
     for (const variant of [primaryVariant, "mini" as const]) {
-      for (const rawSouthY of yOffsets) {
-        const cy = roundCoord(isNorth ? H - rawSouthY : rawSouthY);
-        const cx = roundCoord(Math.max(4.0, Math.min(W - 4.0, slotX)));
-        ctx.seq = savedSeq;
-        const cand = buildCompactDzRuinPieces(
-          ctx,
-          { x: cx, y: cy },
-          baseRot,
-          variant,
-          isMirror180
-            ? `Staging Ruin ${indexLabel} A`
-            : `${isNorth ? "North" : "South"} Staging Ruin ${indexLabel}`,
-          flipWall
-        );
-        if (!isCleanDzPlacement(cand, 1.65, 0.95, 1.55)) {
+      for (const candRot of rotTries) {
+        for (const rawSouthY of yOffsets) {
+          const cy = roundCoord(isNorth ? H - rawSouthY : rawSouthY);
+          const cx = roundCoord(Math.max(4.0, Math.min(W - 4.0, slotX)));
           ctx.seq = savedSeq;
-          continue;
-        }
-        if (isMirror180) {
-          const mCand = mirror180Pieces(ctx, cand, board, "B");
-          if (
-            !isCleanDzPlacement(mCand, 1.65, 0.95, 1.55) ||
-            cand.some((a) =>
-              mCand.some((b) => isPolygonGapBelow(a.points, b.points, 2.75))
-            )
-          ) {
+          const cand = buildCompactDzRuinPieces(
+            ctx,
+            { x: cx, y: cy },
+            candRot,
+            variant,
+            isMirror180
+              ? `Staging Ruin ${indexLabel} A`
+              : `${isNorth ? "North" : "South"} Staging Ruin ${indexLabel}`,
+            mirrorX
+          );
+          if (!isCleanDzPlacement(cand, 1.65, 0.95, 1.55)) {
             ctx.seq = savedSeq;
             continue;
           }
-          if (commitDzPiecesWithGuard(cand, mCand)) {
-            dzRuinsPlaced += 2;
+          if (isMirror180) {
+            const mCand = mirror180Pieces(ctx, cand, board, "B");
+            if (
+              !isCleanDzPlacement(mCand, 1.65, 0.95, 1.55) ||
+              cand.some((a) =>
+                mCand.some((b) => isPolygonGapBelow(a.points, b.points, 2.75))
+              )
+            ) {
+              ctx.seq = savedSeq;
+              continue;
+            }
+            if (commitDzPiecesWithGuard(cand, mCand)) {
+              dzRuinsPlaced += 2;
+              return true;
+            }
+          } else if (commitDzPiecesWithGuard(cand, null)) {
+            dzRuinsPlaced += 1;
             return true;
           }
-        } else if (commitDzPiecesWithGuard(cand, null)) {
-          dzRuinsPlaced += 1;
-          return true;
+          ctx.seq = savedSeq;
         }
-        ctx.seq = savedSeq;
       }
     }
     return false;
@@ -696,13 +782,15 @@ export function populateDeploymentZones(
       for (const fx of fallbackXs) {
         const savedSeq = ctx.seq;
         const cy = roundCoord(isFromBelow4In ? 3.55 : Math.max(3.25, dzDepth - 2.65));
+        const fbMirror = rng() < 0.5;
+        const fbRot = normalizeDegrees([0, 90, 270, 12, -12][Math.floor(rng() * 5)]);
         const cand = buildCompactDzRuinPieces(
           ctx,
           { x: fx, y: cy },
-          0,
+          fbRot,
           "mini",
           isMirror180 ? "Staging Ruin 1 A" : "South Staging Ruin 1",
-          false
+          fbMirror
         );
         if (!isCleanDzPlacement(cand, 1.35, 0.9, 1.3)) {
           ctx.seq = savedSeq;
@@ -751,13 +839,17 @@ export function populateDeploymentZones(
           const cy = roundCoord(
             H - (isFromBelow4In ? 3.55 : Math.max(3.25, dzDepth - 2.65))
           );
+          const fbMirror = rng() < 0.5;
+          const fbRot = normalizeDegrees(
+            180 + [0, 90, 270, 12, -12][Math.floor(rng() * 5)]
+          );
           const cand = buildCompactDzRuinPieces(
             ctx,
             { x: fx, y: cy },
-            180,
+            fbRot,
             "mini",
             "North Staging Ruin 1",
-            false
+            fbMirror
           );
           if (!isCleanDzPlacement(cand, 1.35, 0.9, 1.3)) {
             ctx.seq = savedSeq;
@@ -872,9 +964,28 @@ export function populateDeploymentZones(
       return false;
     };
 
-    tryPlaceDzEarthworkForSide(false, 1);
-    if (!isMirror180) {
-      tryPlaceDzEarthworkForSide(true, 1);
+    // M7B.3 Cap: at most `<= 1` ramped raised earthwork per Deployment Zone!
+    const existingDzEarths = countDzRampedEarthworksBySide(
+      ctx.terrain,
+      board,
+      dzDepth
+    );
+    if (isMirror180) {
+      if (existingDzEarths.south === 0 && existingDzEarths.north === 0) {
+        tryPlaceDzEarthworkForSide(false, 1);
+      }
+    } else {
+      if (existingDzEarths.south === 0) {
+        tryPlaceDzEarthworkForSide(false, 1);
+      }
+      const afterSouth = countDzRampedEarthworksBySide(
+        ctx.terrain,
+        board,
+        dzDepth
+      );
+      if (afterSouth.north === 0) {
+        tryPlaceDzEarthworkForSide(true, 1);
+      }
     }
   }
 
@@ -898,6 +1009,7 @@ export function populateDeploymentZones(
     "cover_crescent_sandbags",
     "cover_supply_strongpoint",
     "sandbag_barricade",
+    "ruined_stone_wall",
     "shell_crater",
     "rubble_field",
     "cover_tank_traps",

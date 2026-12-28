@@ -1016,15 +1016,25 @@ export class TopBar {
       `
       : "";
 
-    const cardsHtml = PROVING_GROUND_BENCHES.map((bench) => {
+    const renderBenchCard = (
+      bench: (typeof PROVING_GROUND_BENCHES)[number]
+    ): string => {
       const isActive = bench.id === this.activeBenchId;
+      const isScenarios = bench.benchCategory === "scenarios";
       const stepsHtml = renderBenchPopoverStepListHtml(bench);
       return `
-        <div class="tb-bench-card ${isActive ? "is-active" : ""}">
+        <div class="tb-bench-card ${isActive ? "is-active" : ""}${
+          isScenarios ? " is-scenarios" : ""
+        }">
           <div class="tb-bench-card-head">
             <div class="tb-bench-card-titles">
               <div class="tb-bench-card-title">
                 ${escapeHtml(bench.title)}
+                ${
+                  isScenarios
+                    ? '<span class="tb-bench-category-badge">Core Rules &amp; Scenarios</span>'
+                    : ""
+                }
                 <code class="tb-bench-id-tag">?bench=${escapeHtml(bench.id)}</code>
               </div>
               <div class="tb-bench-card-sub">${escapeHtml(bench.subtitle)}</div>
@@ -1040,7 +1050,41 @@ export class TopBar {
           <ol class="tb-bench-step-list">${stepsHtml}</ol>
         </div>
       `;
-    }).join("");
+    };
+
+    const scenarioBenches = PROVING_GROUND_BENCHES.filter(
+      (b) => b.benchCategory === "scenarios"
+    );
+    const factionBenches = PROVING_GROUND_BENCHES.filter(
+      (b) => b.benchCategory !== "scenarios"
+    );
+
+    const scenariosSectionHtml =
+      scenarioBenches.length > 0
+        ? `
+          <div class="tb-bench-category-head">
+            <span>Core Rules &amp; Scenarios</span>
+            <span class="tb-bench-category-meta">8/12 Scenarios • ${scenarioBenches.reduce(
+              (sum, b) => sum + b.tourSteps.length,
+              0
+            )} Steps</span>
+          </div>
+          ${scenarioBenches.map(renderBenchCard).join("")}
+        `
+        : "";
+
+    const factionsSectionHtml = `
+      <div class="tb-bench-category-head">
+        <span>Faction Compendium</span>
+        <span class="tb-bench-category-meta">${factionBenches.length} Benches • ${factionBenches.reduce(
+          (sum, b) => sum + b.tourSteps.length,
+          0
+        )} Steps</span>
+      </div>
+      ${factionBenches.map(renderBenchCard).join("")}
+    `;
+
+    const cardsHtml = `${scenariosSectionHtml}${factionsSectionHtml}`;
 
     this.benchBodyEl.innerHTML = `${resetHtml}<div class="tb-bench-list">${cardsHtml}</div>`;
 

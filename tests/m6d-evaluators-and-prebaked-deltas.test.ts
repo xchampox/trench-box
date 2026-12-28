@@ -29,6 +29,7 @@ import {
   evaluateMove,
   executeCombatSubAttack,
   extractUnitCombatActions,
+  listFactionProvingGroundBenches,
   listProvingGroundBenches,
   resolveDefenderArmourSplit,
   v1_0Ruleset,
@@ -1519,8 +1520,9 @@ describe("Pass M6D: Shared evaluateMove / evaluateAttack Parity & Declarative TC
       }
     }
 
-    // 4D. Execute all 7 Proving Ground benches (113 steps) end-to-end
-    const benches = listProvingGroundBenches();
+    // 4D. Execute all 7 Proving Ground faction benches (113 steps) end-to-end
+    const benches = listFactionProvingGroundBenches();
+    assert.ok(listProvingGroundBenches().length >= benches.length);
     assert.equal(benches.length, 7);
     let totalStepsExecuted = 0;
     for (const bench of benches) {

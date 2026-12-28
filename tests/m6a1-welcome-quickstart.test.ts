@@ -10,6 +10,7 @@ import { createBlankMatchState, EngineStore } from "../src/engine/state";
 import { bootstrap } from "../src/main";
 import {
   getScenarioDescriptor,
+  listFactionProvingGroundBenches,
   PROVING_GROUND_BENCHES,
   v1_0Ruleset,
 } from "../src/rulesets/v1_0";
@@ -817,12 +818,14 @@ describe("Milestone M6A.1 — WelcomeOverlay, ?demo=1 Instant Clash, QuickStartG
         heretic_5h: 14,
         mercenaries_5i: 14,
       };
-      const totalSteps = PROVING_GROUND_BENCHES.reduce(
+      const factionBenches = listFactionProvingGroundBenches();
+      const totalSteps = factionBenches.reduce(
         (sum, b) => sum + b.tourSteps.length,
         0
       );
-      assert.equal(PROVING_GROUND_BENCHES.length, 7);
+      assert.equal(factionBenches.length, 7);
       assert.equal(totalSteps, 113);
+      assert.ok(PROVING_GROUND_BENCHES.length >= 7);
 
       const benchToggleBtn = woRoot.querySelector(
         '[data-wo-action="bench_picker"]'

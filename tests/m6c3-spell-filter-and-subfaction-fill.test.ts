@@ -10,6 +10,7 @@ import {
   extractUnitSpecialActions,
   filterCombatActionsForMenuGroup,
   getProvingGroundBench,
+  listFactionProvingGroundBenches,
   listUnitKnownSpells,
   PROVING_GROUND_BENCHES,
   resolveCanonicalSpellId,
@@ -662,11 +663,13 @@ describe("Milestone M6C.3 — Equipped-Only Cast Spell Filter & 7-Bench Subfacti
     assert.equal(Object.keys(blank.units).length, 0);
     assert.equal(blank.terrain.length, 0);
     assert.equal(blank.matchConfig ?? null, null);
-    assert.equal(PROVING_GROUND_BENCHES.length, 7);
+    const factionBenches = listFactionProvingGroundBenches();
+    assert.equal(factionBenches.length, 7);
     assert.equal(
-      PROVING_GROUND_BENCHES.reduce((s, b) => s + b.tourSteps.length, 0),
+      factionBenches.reduce((s, b) => s + b.tourSteps.length, 0),
       113
     );
+    assert.ok(PROVING_GROUND_BENCHES.length >= 7);
 
     // Every single catalog faction/subfaction has an exact matching subfactionGroup header across the 7 benches
     const normGroup = (raw: string): string =>
@@ -677,7 +680,7 @@ describe("Milestone M6C.3 — Equipped-Only Cast Spell Filter & 7-Bench Subfacti
         .replace(/^the\s+/, "")
         .trim();
     const allBenchGroups = new Set(
-      PROVING_GROUND_BENCHES.flatMap((b) =>
+      factionBenches.flatMap((b) =>
         b.tourSteps.map((s) => normGroup(s.subfactionGroup))
       )
     );

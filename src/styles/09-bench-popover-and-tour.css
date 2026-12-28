@@ -128,6 +128,47 @@
   gap: 8px;
 }
 
+.tb-bench-category-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 7px;
+  border-radius: 5px;
+  background: rgba(212, 168, 67, 0.12);
+  border: 1px solid rgba(212, 168, 67, 0.34);
+  color: #fde68a;
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.tb-bench-category-meta {
+  font-weight: 700;
+  color: #cbd5e1;
+  text-transform: none;
+  letter-spacing: 0.01em;
+}
+
+.tb-bench-category-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  background: rgba(212, 168, 67, 0.18);
+  border: 1px solid rgba(245, 198, 86, 0.45);
+  color: #fde68a;
+}
+
+.tb-bench-card.is-scenarios {
+  border-color: rgba(212, 168, 67, 0.38);
+  background: rgba(212, 168, 67, 0.06);
+}
+
 .tb-bench-card {
   display: flex;
   flex-direction: column;

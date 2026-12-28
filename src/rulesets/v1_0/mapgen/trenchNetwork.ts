@@ -3443,7 +3443,7 @@ export function placeBentChevronEntrenchments(
   symmetry: MatchSymmetryMode,
   rng: () => number,
   targetGroups = 1,
-  opts?: { relaxParapets?: boolean }
+  opts?: { relaxParapets?: boolean; minBuildingGap?: number }
 ): number {
   if (targetGroups <= 0) return 0;
   const W = board.width;
@@ -3525,27 +3525,45 @@ export function placeBentChevronEntrenchments(
 
   const hasWatercourseOnBoard =
     W < 44 && ctx.terrain.some((p) => p.tags.includes("watercourse"));
-  if (hasWatercourseOnBoard) {
-    for (let gy = dzClearYMin + 1.05; gy <= halfH - 1.05 + 1e-3; gy += 1.2) {
-      for (let gx = 3.8; gx <= W - 3.8 + 1e-3; gx += 1.6) {
+  if (hasWatercourseOnBoard || (opts?.minBuildingGap ?? 0) >= 1.0) {
+    const gxStep = (opts?.minBuildingGap ?? 0) >= 1.0 ? 0.9 : 1.6;
+    const gyStep = (opts?.minBuildingGap ?? 0) >= 1.0 ? 1.15 : 1.2;
+    for (let gy = dzClearYMin + 1.05; gy <= halfH - 1.05 + 1e-3; gy += gyStep) {
+      for (let gx = 3.8; gx <= W - 3.8 + 1e-3; gx += gxStep) {
         southCandidates.push(roundPt(gx, gy));
       }
     }
-    for (let gy = halfH + 1.05; gy <= dzClearYMax - 1.05 + 1e-3; gy += 1.2) {
-      for (let gx = 3.8; gx <= W - 3.8 + 1e-3; gx += 1.6) {
+    for (let gy = halfH + 1.05; gy <= dzClearYMax - 1.05 + 1e-3; gy += gyStep) {
+      for (let gx = 3.8; gx <= W - 3.8 + 1e-3; gx += gxStep) {
         northCandidates.push(roundPt(gx, gy));
       }
     }
   }
+  const minBldgGapFloor = opts?.minBuildingGap ?? 0;
   const sizePasses = [
-    { kind: "primary" as const, bldgGap: 1.06, waterGap: 0.78, otherGap: 0.36 },
-    { kind: "compact" as const, bldgGap: 1.02, waterGap: 0.62, otherGap: 0.32 },
-    { kind: "urban_fit" as const, bldgGap: 1.0, waterGap: 0.52, otherGap: 0.28 },
+    {
+      kind: "primary" as const,
+      bldgGap: Math.max(1.06, minBldgGapFloor),
+      waterGap: 0.78,
+      otherGap: 0.36,
+    },
+    {
+      kind: "compact" as const,
+      bldgGap: Math.max(1.02, minBldgGapFloor),
+      waterGap: 0.62,
+      otherGap: 0.32,
+    },
+    {
+      kind: "urban_fit" as const,
+      bldgGap: Math.max(1.0, minBldgGapFloor),
+      waterGap: 0.52,
+      otherGap: 0.28,
+    },
     ...(hasWatercourseOnBoard
       ? [
           {
             kind: "watercourse_fit" as const,
-            bldgGap: 0.24,
+            bldgGap: Math.max(0.24, minBldgGapFloor),
             waterGap: 0.16,
             otherGap: 0.16,
           },
@@ -3608,7 +3626,9 @@ export function placeBentChevronEntrenchments(
               pass.kind === "watercourse_fit"
                 ? 4.25 + rng() * 0.45
                 : pass.kind === "urban_fit"
-                ? 4.95 + rng() * 0.45
+                ? minBldgGapFloor >= 1.0
+                  ? 4.35 + rng() * 0.45
+                  : 4.95 + rng() * 0.45
                 : pass.kind === "compact"
                 ? 6.85 + rng() * 0.6
                 : archetype === "decimated_ruins"
@@ -3618,17 +3638,21 @@ export function placeBentChevronEntrenchments(
               pass.kind === "watercourse_fit"
                 ? 1.38
                 : pass.kind === "urban_fit"
-                ? 1.55
+                ? minBldgGapFloor >= 1.0
+                  ? 1.4
+                  : 1.55
                 : 1.95;
             const totalRun = Math.max(segCount * minSegRun, Math.min(10.5, baseRun));
             const corrHalfW =
               pass.kind === "watercourse_fit" || pass.kind === "urban_fit"
-                ? 1.26
+                ? minBldgGapFloor >= 1.0
+                  ? 1.2
+                  : 1.26
                 : pass.kind === "compact"
                 ? 1.3
                 : roundCoord(1.31 + rng() * 0.12);
             const bendDeg =
-              pass.kind === "urban_fit" ? 34 : 28 + rng() * 18;
+              pass.kind === "urban_fit" ? 26 : 28 + rng() * 18;
             const styleCandidates = TRENCH_TOPOLOGY_KINDS.filter(
               (k) => k !== lastStyle
             );
@@ -3637,7 +3661,7 @@ export function placeBentChevronEntrenchments(
             const topoTag = `trench_topo_${style}`;
             const rotChoices =
               pass.kind !== "primary"
-                ? [0, -22, 22, 180, 158, -158]
+                ? [0, 90, -90, -22, 22, 180, 158, -158]
                 : shuffleInPlace(
                     [-32, -16, 0, 16, 32, 148, 180, 212],
                     rng
@@ -3801,7 +3825,9 @@ export function placeBentChevronEntrenchments(
         pass.kind === "watercourse_fit"
           ? 4.25 + rng() * 0.45
           : pass.kind === "urban_fit"
-          ? 4.95 + rng() * 0.45
+          ? minBldgGapFloor >= 1.0
+            ? 4.35 + rng() * 0.45
+            : 4.95 + rng() * 0.45
           : pass.kind === "compact"
           ? 6.9
           : archetype === "decimated_ruins"
@@ -3811,12 +3837,16 @@ export function placeBentChevronEntrenchments(
         pass.kind === "watercourse_fit"
           ? 1.38
           : pass.kind === "urban_fit"
-          ? 1.55
+          ? minBldgGapFloor >= 1.0
+            ? 1.4
+            : 1.55
           : 1.95;
       const totalRun = Math.max(segCount * minSegRun, Math.min(10.5, baseRun));
       const corrHalfW =
         pass.kind === "watercourse_fit" || pass.kind === "urban_fit"
-          ? 1.26
+          ? minBldgGapFloor >= 1.0
+            ? 1.2
+            : 1.26
           : pass.kind === "compact"
           ? 1.31
           : roundCoord(1.32 + rng() * 0.12);

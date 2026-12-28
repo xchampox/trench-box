@@ -1,5 +1,9 @@
 import type { TerrainPrefabDef } from "../../engine/types";
-import { CORE_RUIN_PREFABS, EXTENDED_RUIN_PREFABS } from "./prefabs/ruinPrefabs";
+import {
+  CORE_RUIN_PREFABS,
+  EXTENDED_RUIN_PREFABS,
+  HIGH_GROUND_RUIN_BUILDING_PREFABS,
+} from "./prefabs/ruinPrefabs";
 import {
   BUNKER_ARMOURED_PREFAB,
   PILLBOX_AND_HIGH_GROUND_PREFABS,
@@ -12,7 +16,7 @@ export * from "./prefabs/fortificationPrefabs";
 export * from "./prefabs/scatterAndAreaPrefabs";
 
 /**
- * Trench Crusade v1.1 40-Prefab Standard Battlefield & Scenario Terrain Roster
+ * Trench Crusade v1.1 50-Prefab Standard Battlefield & Scenario Terrain Roster
  * (Organized across Rulebook pp. 29–31 Standard Terrain & pp. 91, 96–97 Scenario Categories).
  *
  * Architectural notes:
@@ -29,6 +33,7 @@ export const TERRAIN_PREFABS_V1_1: TerrainPrefabDef[] = [
   ...CORE_RUIN_PREFABS,
   BUNKER_ARMOURED_PREFAB,
   ...EXTENDED_RUIN_PREFABS,
+  ...HIGH_GROUND_RUIN_BUILDING_PREFABS,
   ...TRENCH_AND_RAISED_PREFABS,
   ...PILLBOX_AND_HIGH_GROUND_PREFABS,
   ...SCATTER_AND_AREA_PREFABS,

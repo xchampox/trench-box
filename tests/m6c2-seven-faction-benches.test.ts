@@ -23,6 +23,7 @@ import {
   getProvingGroundBench,
   getSideCritThreshold,
   getTargetInjuryMarkerPool,
+  listFactionProvingGroundBenches,
   listProvingGroundBenches,
   resolveUnitEffectiveFactionId,
   unitHasMarksmanshipOfIronWall,
@@ -104,7 +105,8 @@ function createHeadlessSequentialDriver(store: EngineStore): BenchTourDriver {
 
 describe("Milestone M6C.2 — Full 7-of-7 Major-Compendium Proving Ground Benches (Black Grail & Iron Sultanate)", () => {
   it("1. listProvingGroundBenches() exposes all 7 canonical benches in exact order with non-empty, strictly contiguous subfactionGroup blocks", () => {
-    const benches = listProvingGroundBenches();
+    const benches = listFactionProvingGroundBenches();
+    assert.ok(listProvingGroundBenches().length >= benches.length);
     assert.deepEqual(
       benches.map((b) => b.id),
       [

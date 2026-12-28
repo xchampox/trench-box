@@ -19,6 +19,7 @@ import {
   getSpecialActionDisplayName,
   IRON_SULTANATE_FACTION_IDS,
   isAmmunitionModifierKeyword,
+  listFactionProvingGroundBenches,
   listProvingGroundBenches,
   NEW_ANTIOCH_FACTION_IDS,
   PDF_ARTIST_INITIAL_TOKENS,
@@ -1485,7 +1486,8 @@ describe("Milestone M6H.3 — Play-Mode Inspector, Live TOUGH, Explicit AMMUNITI
   });
 
   it("6. All 113/113 Proving Ground tourSteps remain valid & 0 circular imports across src/rulesets/v1_0/** and src/importers/**", () => {
-    const benches = listProvingGroundBenches();
+    const benches = listFactionProvingGroundBenches();
+    assert.ok(listProvingGroundBenches().length >= benches.length);
     let totalSteps = 0;
     for (const bench of benches) {
       for (const step of bench.tourSteps) {

@@ -10,6 +10,7 @@ import {
   extractUnitCombatActions,
   extractUnitSpecialActions,
   IRON_SULTANATE_FACTION_IDS,
+  listFactionProvingGroundBenches,
   listProvingGroundBenches,
   resolveEquipmentActionGrant,
   v1_0Ruleset,
@@ -1343,8 +1344,9 @@ describe("M6H.4b — HUD Log BenchTourBar Clearance, QWERTZ Q/E Cycling, Provena
       harness.cleanup();
     }
 
-    // 5c. 113/113 Proving Ground tourSteps across all 7 benches
-    const benches = listProvingGroundBenches();
+    // 5c. 113/113 Proving Ground tourSteps across all 7 faction benches
+    const benches = listFactionProvingGroundBenches();
+    assert.ok(listProvingGroundBenches().length >= benches.length);
     assert.equal(benches.length, 7);
     const totalSteps = benches.reduce((acc, b) => acc + b.tourSteps.length, 0);
     assert.equal(totalSteps, 113, `Expected 113 tourSteps across 7 benches, got ${totalSteps}`);
