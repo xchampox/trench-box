@@ -623,6 +623,9 @@ export function drawDynamicFirstMovementRing(
   if (!getSpec) return;
 
   const state = rc.store.getState();
+  if (rc.store.getCombatTargeting() || state.pendingReaction) {
+    return;
+  }
   const ruleset = rc.store.getRuleset();
   const selection = rc.store.getSelection();
   const hoveredUnitId = rc.hovered?.kind === "unit" ? rc.hovered.id : null;

@@ -1605,6 +1605,7 @@ describe("M6H.4a — 7-Bench Rules/State Fixes, Opponent -1D Gating, XCOM Ranges
 
       // XcomHoverCard: F1 has 2 Blood -> Baseline% -> Max% kill range + "Max w/ 2🩸"; F3 has 0 Blood -> clean single %
       const card = new XcomHoverCard(harness.stage as unknown as HTMLElement);
+      card.setExpanded(true);
       const prevWithBlood = buildCombatPreviewContext({
         state: st,
         ruleset,

@@ -641,3 +641,265 @@
   color: #f0f9ff;
 }
 
+/* ============================================================================
+ * M7F.5b — Activation Replay Controls, Showcase Bench Styling & Clean HUD Mode
+ * ========================================================================== */
+
+.bot-last-action-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.bot-last-action-replay,
+.cbt-hud-replay-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 7px;
+  border-radius: 5px;
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  background: rgba(14, 165, 233, 0.16);
+  color: #bae6fd;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.bot-last-action-replay:hover:not(:disabled),
+.cbt-hud-replay-btn:hover:not(:disabled) {
+  background: rgba(14, 165, 233, 0.3);
+  border-color: rgba(125, 211, 252, 0.85);
+  color: #f0f9ff;
+}
+
+.bot-last-action-replay:disabled,
+.cbt-hud-replay-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.bot-last-action-replay.is-replaying,
+.cbt-hud-replay-btn.is-replaying {
+  border-color: rgba(248, 113, 113, 0.78);
+  background: rgba(220, 38, 38, 0.28);
+  color: #fee2e2;
+}
+
+.activation-replay-pill {
+  position: absolute;
+  top: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 165;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 11px;
+  border-radius: 999px;
+  background: rgba(10, 14, 22, 0.94);
+  border: 1.5px solid rgba(56, 189, 248, 0.75);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.75);
+  color: #e0f2fe;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  user-select: none;
+}
+
+.activation-replay-pill.hidden {
+  display: none;
+}
+
+.arp-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #38bdf8;
+  box-shadow: 0 0 8px rgba(56, 189, 248, 0.9);
+  flex-shrink: 0;
+}
+
+.arp-stop-btn {
+  border-color: rgba(248, 113, 113, 0.65);
+  background: rgba(220, 38, 38, 0.25);
+  color: #fee2e2;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 7px;
+}
+
+.btour-showcase-btn {
+  border-color: rgba(212, 168, 67, 0.45);
+  color: #fde68a;
+}
+
+.btour-showcase-btn:hover:not(:disabled) {
+  background: rgba(212, 168, 67, 0.22);
+  border-color: rgba(245, 198, 86, 0.85);
+  color: #fefce8;
+}
+
+.btour-showcase-btn.is-active {
+  background: rgba(212, 168, 67, 0.3);
+  border-color: rgba(250, 204, 21, 0.92);
+  color: #fef9c3;
+}
+
+.tb-bench-category-head.is-showcase {
+  background: rgba(168, 85, 247, 0.16);
+  border-color: rgba(192, 132, 252, 0.48);
+  color: #f3e8ff;
+}
+
+.tb-bench-card.is-showcase {
+  border-color: rgba(192, 132, 252, 0.45);
+  background: rgba(168, 85, 247, 0.08);
+}
+
+.tb-bench-category-badge.is-showcase {
+  background: rgba(168, 85, 247, 0.24);
+  border-color: rgba(216, 180, 254, 0.55);
+  color: #f3e8ff;
+}
+
+/* Clean HUD Recording / Screensaver Mode */
+body.is-showcase-clean-hud #top-bar,
+body.is-showcase-clean-hud #spawner-drawer,
+body.is-showcase-clean-hud #inspector-sidebar,
+body.is-showcase-clean-hud #top-center-hud,
+body.is-showcase-clean-hud #bottom-center-hud,
+body.is-showcase-clean-hud #combat-resolution-panel,
+body.is-showcase-clean-hud #combat-hud-log,
+body.is-showcase-clean-hud #glorious-deeds-overlay,
+body.is-showcase-clean-hud #bench-tour-bar,
+body.is-showcase-clean-hud #toast-container,
+body.is-showcase-clean-hud .toast-container,
+body.is-showcase-clean-hud #assist-toast,
+body.is-showcase-clean-hud #xcom-hover-card,
+body.is-showcase-clean-hud .xcom-hover-card,
+body.is-showcase-clean-hud #los-hud-card,
+body.is-showcase-clean-hud #hud-tooltip-dock {
+  display: none !important;
+}
+
+body.is-showcase-clean-hud .app-shell,
+body.is-showcase-clean-hud .workspace-body,
+body.is-showcase-clean-hud #canvas-stage {
+  width: 100vw;
+  height: 100vh;
+}
+
+.showcase-attract-pill {
+  position: fixed;
+  right: 14px;
+  bottom: 14px;
+  z-index: 260;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100vw - 28px);
+  padding: 6px 10px;
+  border-radius: 999px;
+  background: rgba(11, 14, 21, 0.9);
+  border: 1.5px solid rgba(212, 168, 67, 0.62);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.8);
+  color: #f8fafc;
+  font-size: 12px;
+  backdrop-filter: blur(8px);
+}
+
+.showcase-attract-pill.hidden {
+  display: none;
+}
+
+.showcase-attract-pill.is-minimized {
+  padding: 0;
+  width: 28px;
+  height: 28px;
+  justify-content: center;
+  border-radius: 50%;
+  background: rgba(11, 14, 21, 0.45);
+  border-color: rgba(148, 163, 184, 0.42);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.5);
+  opacity: 0.58;
+  transition: opacity 0.16s ease;
+}
+
+.showcase-attract-pill.is-minimized:hover {
+  opacity: 1;
+}
+
+.sap-restore-dot {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: #e2e8f0;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.sap-label {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 280px;
+  color: #fde68a;
+  font-weight: 600;
+}
+
+.sap-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.sap-btn {
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  background: rgba(30, 41, 59, 0.85);
+  color: #e2e8f0;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.sap-btn:hover {
+  background: rgba(51, 65, 85, 0.95);
+  border-color: rgba(203, 213, 225, 0.65);
+  color: #ffffff;
+}
+
+.sap-btn.is-playing {
+  border-color: rgba(56, 189, 248, 0.72);
+  background: rgba(14, 165, 233, 0.25);
+  color: #e0f2fe;
+}
+
+.sap-btn.sap-play-now {
+  border-color: rgba(212, 168, 67, 0.78);
+  background: rgba(212, 168, 67, 0.26);
+  color: #fef3c7;
+}
+
+.sap-btn.sap-play-now:hover {
+  background: rgba(212, 168, 67, 0.42);
+  color: #ffffff;
+}
+
+.sap-btn.sap-minimize-btn {
+  padding: 3px 6px;
+}
+
+

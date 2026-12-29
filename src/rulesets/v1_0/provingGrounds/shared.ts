@@ -117,19 +117,28 @@ export interface ProvingGroundTourStep {
    * (supporting multi-scenario / multi-phase steps including 0-unit `pre_deploy_markers`).
    */
   buildStepState?: (seed?: number) => MatchState;
+  /**
+   * Optional opt-in to keep multi-step combat pauses (e.g. interactive `combat_scatter`
+   * Stage A -> Stage B) active instead of auto-draining in 1 Space press.
+   */
+  interactiveMultiStep?: boolean;
   kind: ProvingGroundTourStepKind;
   /** Optional part 2/2 combo action armed automatically after part 1/2 resolves (e.g. Scenarios Step 6 & Step 13). */
   followUp?: ProvingGroundTourStepFollowUp;
 }
 
-export type ProvingGroundBenchCategory = "faction" | "scenarios";
+export type ProvingGroundBenchCategory = "faction" | "scenarios" | "showcase";
 
 export interface ProvingGroundBenchSpec {
   id: string;
   title: string;
   subtitle: string;
-  /** Defaults to `"faction"` when omitted; `"scenarios"` isolates non-faction benches from faction-count summaries. */
+  /** Defaults to `"faction"` when omitted; `"scenarios"` and `"showcase"` isolate non-faction benches from faction-count summaries. */
   benchCategory?: ProvingGroundBenchCategory;
+  /** When true, `BenchTourController` preserves each station's curated deterministic seed in browser sessions unless `&seed=` is explicitly passed. */
+  preserveDeterministicSeeds?: boolean;
+  /** When true (e.g. `fx_showcase`), fits the entire board cleanly inside the viewport once and skips per-station camera pan/zoom jumps. */
+  lockFullBoardCamera?: boolean;
   checklist: string[];
   tourSteps: ProvingGroundTourStep[];
   buildState: () => MatchState;
@@ -816,7 +825,8 @@ export function buildCustomBenchUnitProfile(
 export function validateBenchRosterLoadouts(
   state: MatchState,
   ruleset: RulesetConstants,
-  benchId: string
+  benchId: string,
+  opts?: { allowlistedArmouryIds?: ReadonlySet<string> }
 ): void {
   for (const side of ["south", "north"] as const) {
     for (const profile of state.rosters[side].profiles) {
@@ -853,6 +863,11 @@ export function validateBenchRosterLoadouts(
           );
           const lowId = (resolvedEq?.id ?? eqRef.id.trim()).toLowerCase();
           if (innateEqSet.has(lowId)) continue;
+          if (opts?.allowlistedArmouryIds?.has(lowId)) continue;
+          const isUniversalRulebookGloryItem =
+            resolvedEq?.currency === "glory" &&
+            resolvedEq?.sourcePdf === "Trench-Crusade-Digital-Rulebook.pdf";
+          if (isUniversalRulebookGloryItem) continue;
           if (!armById.has(lowId)) {
             violations.push(
               `"${resolvedEq?.name ?? eqRef.name}" (${lowId}) is not in faction "${effectiveFactionId}" Armoury.`

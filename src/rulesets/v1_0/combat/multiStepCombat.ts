@@ -44,11 +44,13 @@ import type {
 import { formatToastActionOutcome } from "../diceToastFormat";
 import {
   canCastDistinctSpell,
+  closeInProgressMovementActions,
   collectUnitTraitTokens,
   computeChargeMoveAllowance,
   computeDashMoveAllowance,
   computeStandardMoveAllowance,
   resolveEffectiveUnitMoveCharacteristic,
+  spellUsesCastSpellAction,
   unitHasShroudOfBalak,
   unitHasUnholyTrinket,
   unitKnowsSpell,
@@ -1567,6 +1569,7 @@ function finalizeDeferredCombatSubAttack(input: {
     }
 
     if (fin.actionMode === "shoot") {
+      closeInProgressMovementActions(act, "shoot");
       if (!act.shootUsed && fin.isSubmachineGun) {
         if (!act.appliedTriggers.includes("smg_first_burst_used")) {
           act.appliedTriggers.push("smg_first_burst_used");
@@ -1582,11 +1585,13 @@ function finalizeDeferredCombatSubAttack(input: {
       act.shootUsed = true;
       act.shootWasHeavy = act.shootWasHeavy || fin.isHeavyWeapon;
     } else if (fin.isTrampleAction) {
+      closeInProgressMovementActions(act, "fight");
       act.fightUsed = fin.prevFightUsedBeforeTrample;
       if (!act.appliedTriggers.includes("special_action:trample")) {
         act.appliedTriggers.push("special_action:trample");
       }
     } else if (fin.actionMode === "fight") {
+      closeInProgressMovementActions(act, "fight");
       act.fightUsed = true;
       const used = act.fightWeaponsUsed ?? [];
       if (!used.includes(fin.weaponSlotKey)) {
@@ -1605,6 +1610,7 @@ function finalizeDeferredCombatSubAttack(input: {
         }
       }
     } else if (fin.actionMode === "torture") {
+      closeInProgressMovementActions(act, "fight");
       act.fightUsed = true;
       const used = act.fightWeaponsUsed ?? [];
       if (!used.includes("torture")) {
@@ -1614,6 +1620,9 @@ function finalizeDeferredCombatSubAttack(input: {
         act.appliedTriggers.push("special_action:torture");
       }
     } else if (fin.actionMode === "spell") {
+      if (spellUsesCastSpellAction(fin.sourceId, ruleset.catalog)) {
+        closeInProgressMovementActions(act, "cast_spell");
+      }
       if (!act.spellsCastIds.includes(fin.sourceId)) {
         act.spellsCastIds.push(fin.sourceId);
       }
@@ -2436,6 +2445,9 @@ export function startMultiStepCombatSubAttack(
     }
     for (const d of plan.unitDeltas) applyDraftUnitDelta(draft, ruleset, d);
     if (draft.activeActivation?.unitId === attackerId) {
+      if (spellUsesCastSpellAction(action.sourceId, ruleset.catalog)) {
+        closeInProgressMovementActions(draft.activeActivation, "cast_spell");
+      }
       draft.activeActivation.charmOfAcediaPending = true;
       if (!draft.activeActivation.spellsCastIds.includes(action.sourceId)) {
         draft.activeActivation.spellsCastIds.push(action.sourceId);
@@ -3147,6 +3159,25 @@ export function startMultiStepCombatSubAttack(
 
   // Commit Step 1 deltas onto `draft` right now so Step 2 sees live Sin/Blood/Infection pools
   for (const d of deltaMap.values()) applyDraftUnitDelta(draft, ruleset, d);
+
+  // RAW v1.1 Movement Action Closure: entering Step 1 of an actual Shoot / Fight / Cast Spell
+  // closes any open Move or Dash ACTION immediately (even if Step 1 pauses on scatter or pre_injury).
+  if (draft.activeActivation?.unitId === attackerId) {
+    if (action.actionMode === "shoot") {
+      closeInProgressMovementActions(draft.activeActivation, "shoot");
+    } else if (
+      action.actionMode === "fight" ||
+      action.actionMode === "torture" ||
+      action.isTrampleAction
+    ) {
+      closeInProgressMovementActions(draft.activeActivation, "fight");
+    } else if (
+      action.actionMode === "spell" &&
+      spellUsesCastSpellAction(action.sourceId, ruleset.catalog)
+    ) {
+      closeInProgressMovementActions(draft.activeActivation, "cast_spell");
+    }
+  }
 
   const fin: DeferredCombatFinalizationContext = {
     attackerId,

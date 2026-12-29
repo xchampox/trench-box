@@ -127,7 +127,7 @@ function buildProgressFingerprint(state: MatchState): string {
   return (
     JSON.stringify(extractReplayParitySnapshot(state)) +
     `|${sc?.phase ?? ""}|${state.rngCursor ?? 0}|${act?.unitId ?? ""}|${act?.movementSlot ?? ""}|` +
-    `${act?.moveUsedInches ?? 0}|${act?.dashAttempted ?? false}|${act?.dashUsedInches ?? 0}|` +
+    `${act?.moveUsedInches ?? 0}|${act?.moveActionClosed ?? false}|${act?.dashAttempted ?? false}|${act?.dashUsedInches ?? 0}|${act?.dashActionClosed ?? false}|` +
     `${act?.shootUsed ?? false}|${act?.fightUsed ?? false}|${(act?.fightWeaponsUsed ?? []).join(",")}|` +
     `${(act?.appliedTriggers ?? []).join(",")}|${(act?.spellsCastIds ?? []).join(",")}|` +
     `${state.pendingReaction?.id ?? ""}|${sc?.preDeployMarkers?.placedCount ?? 0}|` +

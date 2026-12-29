@@ -291,6 +291,7 @@ export interface FireteamMemberEconomySnapshot {
   movementSlot: ActiveMovementSlot | null;
   moveAllowanceInches: number;
   moveUsedInches: number;
+  moveActionClosed?: boolean;
   moveStartPose?: { x: number; y: number; rot: number } | null;
   declaredChargeTargetId?: string | null;
   chargeSucceeded?: boolean | null;
@@ -301,6 +302,7 @@ export interface FireteamMemberEconomySnapshot {
   dashFailedEndPending: boolean;
   dashAllowanceInches: number;
   dashUsedInches: number;
+  dashActionClosed?: boolean;
   dashStartPose?: { x: number; y: number; rot: number } | null;
   activeDragMode: ActiveDragAllowanceMode;
   shootUsed: boolean;
@@ -328,6 +330,7 @@ export interface ActiveActivationState {
   movementSlot: ActiveMovementSlot | null;
   moveAllowanceInches: number;
   moveUsedInches: number;
+  moveActionClosed?: boolean;
   moveStartPose?: { x: number; y: number; rot: number } | null;
   declaredChargeTargetId?: string | null;
   chargeSucceeded?: boolean | null;
@@ -338,6 +341,7 @@ export interface ActiveActivationState {
   dashFailedEndPending: boolean;
   dashAllowanceInches: number;
   dashUsedInches: number;
+  dashActionClosed?: boolean;
   dashStartPose?: { x: number; y: number; rot: number } | null;
   activeDragMode: ActiveDragAllowanceMode;
   shootUsed: boolean;

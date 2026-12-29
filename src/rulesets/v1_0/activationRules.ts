@@ -4978,6 +4978,57 @@ export function hasAttackableScenarioMarkerInMelee(
   return false;
 }
 
+export type MovementClosureTriggerKind =
+  | "continue_move"
+  | "continue_dash"
+  | "move"
+  | "charge"
+  | "retreat"
+  | "dash"
+  | "shoot"
+  | "fight"
+  | "cast_spell"
+  | "special_action";
+
+/**
+ * RAW v1.1 Non-BG3 Movement & Dash Action Closure (*Rulebook p. 17*):
+ * - Once a model commits movement on a `Move` ACTION (`moveUsedInches > 0`) and starts or
+ *   resolves any other discrete `ACTION` (`Dash`, `Shoot`, `Fight`, `Cast Spell ACTION`, or
+ *   `★ Special Action`), `moveActionClosed` becomes `true` and leftover `Move` inches expire.
+ * - Once a model passes a `Dash` ACTION (`dashAttempted && dashPassed`) and starts or resolves
+ *   any other discrete `ACTION` (`Move`/`Charge`/`Retreat`, `Shoot`, `Fight`, `Cast Spell ACTION`,
+ *   or `★ Special Action`), `dashActionClosed` becomes `true` even at `0"` moved (no banking).
+ * - Uninterrupted continuations (`continue_move`, `continue_dash`, Sheer `Climb`, Gap `Jump`,
+ *   `Left-Hand Path`, and non-Action roll modifiers) preserve the active movement slot.
+ */
+export function closeInProgressMovementActions(
+  act: ActiveActivationState | null | undefined,
+  triggeringActionKind: MovementClosureTriggerKind
+): void {
+  if (!act) return;
+  const isMoveSlotContinuation =
+    triggeringActionKind === "continue_move" ||
+    triggeringActionKind === "move" ||
+    triggeringActionKind === "charge" ||
+    triggeringActionKind === "retreat";
+  const isDashSlotContinuation =
+    triggeringActionKind === "continue_dash" ||
+    triggeringActionKind === "dash";
+
+  if (!isMoveSlotContinuation && (act.moveUsedInches ?? 0) > 1e-4) {
+    act.moveActionClosed = true;
+    if (act.activeDragMode === "move") {
+      act.activeDragMode = "idle";
+    }
+  }
+  if (!isDashSlotContinuation && act.dashAttempted && act.dashPassed) {
+    act.dashActionClosed = true;
+    if (act.activeDragMode === "dash") {
+      act.activeDragMode = "idle";
+    }
+  }
+}
+
 export function evaluateActivationEconomy(
   state: MatchState,
   ruleset: RulesetConstants,
@@ -5168,6 +5219,11 @@ export function evaluateActivationEconomy(
     moveStatus = gate(true, endReason);
   } else if (isDownLocked) {
     moveStatus = gate(true, "Unit is Down — choose Stand Up first.");
+  } else if (act.moveActionClosed) {
+    moveStatus = gate(
+      true,
+      "Move Action already completed before another Action"
+    );
   } else if (act.movementSlot !== null && act.movementSlot !== "move") {
     moveStatus = gate(
       true,
@@ -5263,6 +5319,8 @@ export function evaluateActivationEconomy(
       true,
       `Cower Before The Lord (≤1" [${cherubNowBearer.code}] Wrathful Cherub Face): cannot take Risky Dash while within 1".`
     );
+  } else if (act.dashActionClosed) {
+    dashStatus = gate(true, "Dash Action already completed");
   } else if (act.dashAttempted && !act.dashPassed) {
     dashStatus = gate(true, "Dash already attempted this activation.");
   }
@@ -6219,8 +6277,11 @@ export function buildUnitSpatialOverlaySpec(
         : baseMoveEval.standardAllowanceInches;
     const liveDashAllowance = baseMoveEval.dashAllowanceInches;
 
+    const moveClosed = !override && Boolean(act.moveActionClosed);
+    const dashClosed = !override && Boolean(act.dashActionClosed);
+
     const remMove =
-      isDownLocked || heavyShootLockedMove || act.dashFailedEndPending
+      isDownLocked || heavyShootLockedMove || act.dashFailedEndPending || moveClosed
         ? 0
         : Math.max(0, roundCoord(liveMoveAllowance - act.moveUsedInches));
 
@@ -6228,6 +6289,7 @@ export function buildUnitSpatialOverlaySpec(
       !isDownLocked &&
       !heavyShootLockedMove &&
       !act.dashFailedEndPending &&
+      !dashClosed &&
       ((!hasShroud && !witchburnerNoDash) || override) &&
       (!act.dashAttempted || act.dashPassed);
 

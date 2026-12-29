@@ -1087,17 +1087,20 @@ export class TopBar {
     ): string => {
       const isActive = bench.id === this.activeBenchId;
       const isScenarios = bench.benchCategory === "scenarios";
+      const isShowcase = bench.benchCategory === "showcase";
       const stepsHtml = renderBenchPopoverStepListHtml(bench);
       return `
         <div class="tb-bench-card ${isActive ? "is-active" : ""}${
           isScenarios ? " is-scenarios" : ""
-        }">
+        }${isShowcase ? " is-showcase" : ""}">
           <div class="tb-bench-card-head">
             <div class="tb-bench-card-titles">
               <div class="tb-bench-card-title">
                 ${escapeHtml(bench.title)}
                 ${
-                  isScenarios
+                  isShowcase
+                    ? '<span class="tb-bench-category-badge is-showcase">Deterministic FX Reel</span>'
+                    : isScenarios
                     ? '<span class="tb-bench-category-badge">Core Rules &amp; Scenarios</span>'
                     : ""
                 }
@@ -1118,12 +1121,29 @@ export class TopBar {
       `;
     };
 
+    const showcaseBenches = PROVING_GROUND_BENCHES.filter(
+      (b) => b.benchCategory === "showcase"
+    );
     const scenarioBenches = PROVING_GROUND_BENCHES.filter(
       (b) => b.benchCategory === "scenarios"
     );
     const factionBenches = PROVING_GROUND_BENCHES.filter(
-      (b) => b.benchCategory !== "scenarios"
+      (b) => !b.benchCategory || b.benchCategory === "faction"
     );
+
+    const showcaseSectionHtml =
+      showcaseBenches.length > 0
+        ? `
+          <div class="tb-bench-category-head is-showcase">
+            <span>🎬 Tactical Showcase</span>
+            <span class="tb-bench-category-meta">${showcaseBenches.reduce(
+              (sum, b) => sum + b.tourSteps.length,
+              0
+            )} Deterministic Takes</span>
+          </div>
+          ${showcaseBenches.map(renderBenchCard).join("")}
+        `
+        : "";
 
     const scenariosSectionHtml =
       scenarioBenches.length > 0
@@ -1150,7 +1170,7 @@ export class TopBar {
       ${factionBenches.map(renderBenchCard).join("")}
     `;
 
-    const cardsHtml = `${scenariosSectionHtml}${factionsSectionHtml}`;
+    const cardsHtml = `${showcaseSectionHtml}${scenariosSectionHtml}${factionsSectionHtml}`;
 
     this.benchBodyEl.innerHTML = `${resetHtml}<div class="tb-bench-list">${cardsHtml}</div>`;
 

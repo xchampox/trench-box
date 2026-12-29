@@ -396,6 +396,7 @@ describe("M6E.1 — HIT vs. INJURY Modifier Row Split & Tabletop Flat-Modifier L
       const stageEl = new MiniElement("div");
       dom.body.appendChild(stageEl);
       const card = new XcomHoverCard(stageEl as unknown as HTMLElement);
+      card.setExpanded(true);
       card.update({ x: 300, y: 240 }, preview);
       const html = card.getRootEl().innerHTML;
       assert.ok(html.includes('data-mod-bucket="hit"'), "Expected 🎯 HIT modifier row");

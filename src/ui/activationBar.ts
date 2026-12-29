@@ -12,6 +12,7 @@ import { getAwaitingSide, isUnitLockedByMorpheanMind } from "../engine/matchLoop
 import { evaluateStagedMoveGhost } from "../engine/stagedMove";
 import type { EngineStore } from "../engine/state";
 import type {
+  ActiveActivationState,
   CombatActionMode,
   CombatLogEntry,
   ForcedMoveKind,
@@ -71,6 +72,7 @@ import {
   resolveUnitEffectiveFactionId,
   sinAllocationMapToDeductions,
   snapLeftHandPathCursor,
+  spellUsesCastSpellAction,
   unitHasActiveSacrificialLamb,
   unitHasGures,
   unitHasHolyDieselEngine,
@@ -509,6 +511,10 @@ export interface ActivationBarCallbacks {
   isHumanDispatchLocked?: () => { locked: boolean; reason?: string | null };
   /** Called immediately before an unlocked human action dispatches so in-flight canvas unit motions snap cleanly. */
   onBeforeHumanAction?: () => void;
+  canReplayLastBot?: () => boolean;
+  isReplayActive?: () => boolean;
+  onReplayLastBot?: () => void;
+  onStopReplay?: () => void;
 }
 
 type OpenSubPopover =
@@ -617,6 +623,7 @@ export class ActivationBar {
           btn.id === "bot-focus-unit" ||
           btn.id === "bot-take-control" ||
           btn.id === "bot-last-action-dismiss" ||
+          btn.id === "bot-last-action-replay" ||
           btn.id === "act-btn-override" ||
           btn.id === "act-idle-override" ||
           btn.id === "act-btn-referee-reset" ||
@@ -1419,6 +1426,17 @@ export class ActivationBar {
             rec.unitCode
           )}]</button>`
         : "";
+    const canReplayBot = Boolean(this.callbacks.canReplayLastBot?.());
+    const isReplaying = Boolean(this.callbacks.isReplayActive?.());
+    const replayBtnHtml = this.callbacks.onReplayLastBot
+      ? `<button type="button" id="bot-last-action-replay" class="mini-btn bot-last-action-replay${
+          isReplaying ? " is-replaying" : ""
+        }" ${!canReplayBot && !isReplaying ? "disabled" : ""} title="${
+          isReplaying
+            ? "Stop active activation replay (Esc)"
+            : "Replay Sparring Bot's last activation at 1× speed (0 undo changes)"
+        }">${isReplaying ? "⏹ Stop" : "↺ Replay"}</button>`
+      : "";
     return `
       <div id="bot-last-action-pill" class="bot-last-action-pill side-${rec.side}" role="status" aria-live="polite">
         <div class="bot-last-action-main">
@@ -1426,7 +1444,10 @@ export class ActivationBar {
           ${codeChipHtml}
           <span class="bot-last-action-text">${escapeHtml(detailText)}</span>
         </div>
-        <button type="button" id="bot-last-action-dismiss" class="mini-btn bot-last-action-dismiss" title="Dismiss last Bot action summary">✕</button>
+        <div class="bot-last-action-actions">
+          ${replayBtnHtml}
+          <button type="button" id="bot-last-action-dismiss" class="mini-btn bot-last-action-dismiss" title="Dismiss last Bot action summary">✕</button>
+        </div>
       </div>
     `;
   }
@@ -1441,6 +1462,16 @@ export class ActivationBar {
         this.store.dismissUnpinnedLoS();
         this.store.selectUnit(uid, { forceFocus: true });
         this.callbacks.onPanToUnit(uid);
+      });
+
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#bot-last-action-replay")
+      ?.addEventListener("click", () => {
+        if (this.callbacks.isReplayActive?.()) {
+          this.callbacks.onStopReplay?.();
+        } else {
+          this.callbacks.onReplayLastBot?.();
+        }
       });
 
     this.rootEl
@@ -3356,14 +3387,14 @@ export class ActivationBar {
         ? act.moveAllowanceInches
         : liveMoveEvalForBar.standardAllowanceInches;
     const effDashAllowForBar = liveMoveEvalForBar.dashAllowanceInches;
-    const remMove = Math.max(
-      0,
-      Number((effMoveAllowForBar - act.moveUsedInches).toFixed(1))
-    );
-    const remDash = Math.max(
-      0,
-      Number((effDashAllowForBar - act.dashUsedInches).toFixed(1))
-    );
+    const moveClosed = !act.refereeOverride && Boolean(act.moveActionClosed);
+    const dashClosed = !act.refereeOverride && Boolean(act.dashActionClosed);
+    const remMove = moveClosed
+      ? 0
+      : Math.max(0, Number((effMoveAllowForBar - act.moveUsedInches).toFixed(1)));
+    const remDash = dashClosed
+      ? 0
+      : Math.max(0, Number((effDashAllowForBar - act.dashUsedInches).toFixed(1)));
 
     const subPopoverHtml = this.renderSubPopoverHtml(profile);
     const pendingSpecial = getPendingSpecialChoice(state);
@@ -4295,7 +4326,9 @@ export class ActivationBar {
           this.store.updateActiveActivation({
             activeDragMode:
               act.activeDragMode === "dash"
-                ? act.movementSlot ?? "idle"
+                ? !act.moveActionClosed && act.movementSlot
+                  ? act.movementSlot
+                  : "idle"
                 : "dash",
           });
           return;
@@ -4336,6 +4369,16 @@ export class ActivationBar {
         this.store.updateActiveActivation({
           fightUsed: true,
           taediumRiskyPending: false,
+          ...(act.moveUsedInches > 1e-4 ? { moveActionClosed: true } : {}),
+          ...(act.dashAttempted && act.dashPassed
+            ? { dashActionClosed: true }
+            : {}),
+          ...((act.activeDragMode === "move" && act.moveUsedInches > 1e-4) ||
+          (act.activeDragMode === "dash" &&
+            act.dashAttempted &&
+            act.dashPassed)
+            ? { activeDragMode: "idle" as const }
+            : {}),
         });
         this.callbacks.onToast(
           `Logged Fight Action for [${profile.code}].`,
@@ -4516,6 +4559,7 @@ export class ActivationBar {
           const tgtProf = primaryId
             ? this.store.findUnitProfile(primaryId)
             : null;
+          const dashClosedOnCharge = Boolean(act.dashAttempted && act.dashPassed);
           this.openPopover = null;
           this.store.clearCanvasPickMode();
           this.store.updateActiveActivation({
@@ -4529,6 +4573,7 @@ export class ActivationBar {
                 ? econ.chargeSpec.maxBonusInches
                 : 0,
             moveAllowanceInches: allowance,
+            ...(dashClosedOnCharge ? { dashActionClosed: true } : {}),
           });
           this.callbacks.onToast(
             `Charge locked at ${allowance.toFixed(1)}"${
@@ -4576,6 +4621,7 @@ export class ActivationBar {
           const tgtProf = primaryId
             ? this.store.findUnitProfile(primaryId)
             : null;
+          const dashClosedOnCharge = Boolean(act.dashAttempted && act.dashPassed);
           this.openPopover = null;
           this.store.clearCanvasPickMode();
           this.store.updateActiveActivation({
@@ -4586,6 +4632,7 @@ export class ActivationBar {
             chargeTargetIds: primaryId ? [primaryId] : [],
             chargeBonusRoll: bonus,
             moveAllowanceInches: allowance,
+            ...(dashClosedOnCharge ? { dashActionClosed: true } : {}),
           });
           this.callbacks.onToast(
             `Rolled +${bonus}" Charge Bonus${
@@ -4721,6 +4768,7 @@ export class ActivationBar {
               dashFailedEndPending: false,
               dashAllowanceInches: dashAllow,
               activeDragMode: "dash",
+              ...(act.moveUsedInches > 1e-4 ? { moveActionClosed: true } : {}),
             },
           });
           this.callbacks.onToast(
@@ -4880,6 +4928,7 @@ export class ActivationBar {
             total: entry.total,
             mode: "action",
           });
+          const closeMoveOnDash = act.moveUsedInches > 1e-4;
           if (entry.outcome === "FAIL") {
             this.openPopover = null;
             this.store.updateActiveActivation({
@@ -4887,6 +4936,7 @@ export class ActivationBar {
               dashPassed: false,
               dashFailedEndPending: true,
               activeDragMode: "idle",
+              ...(closeMoveOnDash ? { moveActionClosed: true } : {}),
             });
             this.callbacks.onToast(
               `⚠ [${profile.code}] failed Risky Dash (${dashBreakdown}${holyDieselBloodNote} — Activation ends)`,
@@ -4900,6 +4950,7 @@ export class ActivationBar {
               dashFailedEndPending: false,
               dashAllowanceInches: dashAllow,
               activeDragMode: "dash",
+              ...(closeMoveOnDash ? { moveActionClosed: true } : {}),
             });
             this.callbacks.onToast(
               `[${profile.code}] PASSED Dash (${dashBreakdown}${holyDieselBloodNote}) — drag up to ${dashAllow.toFixed(
@@ -4926,6 +4977,15 @@ export class ActivationBar {
               shootWasAssault: wpn.isAssault,
               shootWasHeavy: wpn.isHeavy,
               taediumRiskyPending: false,
+              ...(act.moveUsedInches > 1e-4 ? { moveActionClosed: true } : {}),
+              ...(act.dashAttempted && act.dashPassed
+                ? { dashActionClosed: true }
+                : {}),
+              ...(act.activeDragMode === "move" && act.moveUsedInches > 1e-4
+                ? { activeDragMode: "idle" }
+                : act.activeDragMode === "dash" && act.dashAttempted && act.dashPassed
+                ? { activeDragMode: "idle" }
+                : {}),
             });
             this.callbacks.onToast(
               `Logged Shoot (${wpn.name}) for [${profile.code}].`,
@@ -4942,6 +5002,11 @@ export class ActivationBar {
             shootUsed: true,
             taediumRiskyPending: false,
             dashFailedEndPending: true,
+            ...(act.moveUsedInches > 1e-4 ? { moveActionClosed: true } : {}),
+            ...(act.dashAttempted && act.dashPassed
+              ? { dashActionClosed: true }
+              : {}),
+            activeDragMode: "idle",
           });
         });
     }
@@ -5153,10 +5218,31 @@ export class ActivationBar {
                   amount: d.amount,
                 }))
               : [];
+          const closesMoveDash = spellUsesCastSpellAction(
+            spellId,
+            ruleset.catalog
+          );
+          const spellClosePatch: Partial<ActiveActivationState> = closesMoveDash
+            ? {
+                ...(act.moveUsedInches > 1e-4 ? { moveActionClosed: true } : {}),
+                ...(act.dashAttempted && act.dashPassed
+                  ? { dashActionClosed: true }
+                  : {}),
+                ...((act.activeDragMode === "move" && act.moveUsedInches > 1e-4) ||
+                (act.activeDragMode === "dash" &&
+                  act.dashAttempted &&
+                  act.dashPassed)
+                  ? { activeDragMode: "idle" as const }
+                  : {}),
+              }
+            : {};
           this.openPopover = null;
           this.store.castActivationSpell({
             spellId,
             deductions,
+            ...(Object.keys(spellClosePatch).length > 0
+              ? { activationPatch: spellClosePatch }
+              : {}),
           });
           this.callbacks.onToast(
             `Cast spell "${spellId}"${

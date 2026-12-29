@@ -180,6 +180,10 @@ export function formatFxSpeedTooltip(mode: FxSpeedMode): string {
 
 export interface FxSpeedController {
   getMode(): FxSpeedMode;
+  getEffectiveMode(): FxSpeedMode;
+  getTransientOverride(): FxSpeedMode | null;
+  setTransientOverride(mode: FxSpeedMode | null): FxSpeedMode | null;
+  withTransientOverride<T>(mode: FxSpeedMode, fn: () => T): T;
   setMode(mode: FxSpeedMode, opts?: { persist?: boolean }): FxSpeedMode;
   cycleMode(): FxSpeedMode;
   getDurationMultiplier(): number;
@@ -193,6 +197,7 @@ export function createFxSpeedController(
 ): FxSpeedController {
   let envRef: FxSpeedEnvironment | undefined = initialEnv;
   let currentMode: FxSpeedMode = resolveDefaultFxSpeedMode(envRef);
+  let transientOverride: FxSpeedMode | null = null;
   const listeners = new Set<FxSpeedListener>();
 
   const persistMode = (mode: FxSpeedMode): void => {
@@ -218,6 +223,26 @@ export function createFxSpeedController(
     getMode(): FxSpeedMode {
       return currentMode;
     },
+    getEffectiveMode(): FxSpeedMode {
+      return transientOverride ?? currentMode;
+    },
+    getTransientOverride(): FxSpeedMode | null {
+      return transientOverride;
+    },
+    setTransientOverride(mode: FxSpeedMode | null): FxSpeedMode | null {
+      transientOverride =
+        mode !== null && isValidFxSpeedMode(mode) ? mode : null;
+      return transientOverride;
+    },
+    withTransientOverride<T>(mode: FxSpeedMode, fn: () => T): T {
+      const prev = transientOverride;
+      transientOverride = isValidFxSpeedMode(mode) ? mode : null;
+      try {
+        return fn();
+      } finally {
+        transientOverride = prev;
+      }
+    },
     setMode(mode: FxSpeedMode, opts?: { persist?: boolean }): FxSpeedMode {
       const clean: FxSpeedMode = isValidFxSpeedMode(mode) ? mode : "1x";
       const changed = clean !== currentMode;
@@ -234,10 +259,10 @@ export function createFxSpeedController(
       return this.setMode(getNextFxSpeedMode(currentMode), { persist: true });
     },
     getDurationMultiplier(): number {
-      return getFxDurationMultiplierForMode(currentMode);
+      return getFxDurationMultiplierForMode(transientOverride ?? currentMode);
     },
     getBotBeatDelayMs(beatKind?: BotBeatKind): number {
-      return getBotBeatDelayMsForMode(currentMode, beatKind);
+      return getBotBeatDelayMsForMode(transientOverride ?? currentMode, beatKind);
     },
     subscribe(listener: FxSpeedListener): () => void {
       listeners.add(listener);
@@ -247,6 +272,7 @@ export function createFxSpeedController(
     },
     reset(nextEnv?: FxSpeedEnvironment): FxSpeedMode {
       envRef = nextEnv;
+      transientOverride = null;
       const next = resolveDefaultFxSpeedMode(envRef);
       const changed = next !== currentMode;
       currentMode = next;
@@ -262,6 +288,27 @@ const defaultFxSpeedController = createFxSpeedController();
 
 export function getFxSpeedMode(): FxSpeedMode {
   return defaultFxSpeedController.getMode();
+}
+
+export function getEffectiveFxSpeedMode(): FxSpeedMode {
+  return defaultFxSpeedController.getEffectiveMode();
+}
+
+export function getTransientFxSpeedOverride(): FxSpeedMode | null {
+  return defaultFxSpeedController.getTransientOverride();
+}
+
+export function setTransientFxSpeedOverride(
+  mode: FxSpeedMode | null
+): FxSpeedMode | null {
+  return defaultFxSpeedController.setTransientOverride(mode);
+}
+
+export function withTransientFxSpeedOverride<T>(
+  mode: FxSpeedMode,
+  fn: () => T
+): T {
+  return defaultFxSpeedController.withTransientOverride(mode, fn);
 }
 
 export function setFxSpeedMode(

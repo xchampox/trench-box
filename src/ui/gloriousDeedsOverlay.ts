@@ -11,7 +11,13 @@ import type { ToastTone } from "./rightSidebar";
 export interface GloriousDeedsOverlayCallbacks {
   onToast?: (message: string, tone?: ToastTone) => void;
   onToggleStateChanged?: (expanded: boolean) => void;
+  /** Duration in ms for the inline newly-claimed Deed ping badge when collapsed (default `4000`). */
+  claimPingDurationMs?: number;
+  setTimer?: (fn: () => void, ms: number) => unknown;
+  clearTimer?: (handle: unknown) => void;
 }
+
+export const GLORIOUS_DEEDS_CLAIM_PING_MS = 4000;
 
 function escapeHtml(raw: string): string {
   return raw
@@ -25,8 +31,10 @@ function escapeHtml(raw: string): string {
  * Floating top-left `#canvas-stage` widget for active Scenario Glorious Deeds (`0` `MatchState` fields):
  * - Auto-hides when `matchConfig == null`, `matchPhase === "terrain_review"`, or the active scenario
  *   defines `0` in-match Glorious Deeds (e.g. *XII. Great War* or Standalone Map).
- * - Defaults to expanded on new scenario match start and preserves manual expand/collapse state across
- *   store updates during that match.
+ * - Defaults to collapsed on initial mount, new scenario match start, and Proving Ground bench/station
+ *   loads, preserving manual expand/collapse state across turns within that match.
+ * - Triggers a golden pulse + `~4000ms` inline claim badge (`✦ <Deed Name> (+X VP)`) + unread dot
+ *   whenever a Deed is newly claimed during gameplay while collapsed (excluding bulk snapshot loads).
  * - Preserves `.gd-overlay-list` `scrollTop` synchronously across every render/store update.
  * - Gates manual `Referee: [Claim South] [Claim North] [Clear]` buttons strictly on `store.getRefereeOverride()`.
  * - Dynamically offsets below `BenchTourBar` whenever visible and horizontally overlapping.
@@ -39,11 +47,16 @@ export class GloriousDeedsOverlay {
   private toggleBtnEl: HTMLButtonElement;
   private listEl: HTMLDivElement;
 
-  private collapsed = false;
+  private collapsed = true;
   private wasVisibleInMatch = false;
   private lastMatchSessionKey = "";
   private savedScrollTop = 0;
   private lastAppliedTopPx = -1;
+  private knownClaimedDeedIds = new Set<string>();
+  private hasBaselineClaimSnapshot = false;
+  private unreadClaimPing = false;
+  private activePingLabel: string | null = null;
+  private pingTimer: unknown = null;
   private unsubStore: (() => void) | null = null;
   private resizeObserver: ResizeObserver | null = null;
   private mutationObserver: MutationObserver | null = null;
@@ -132,10 +145,61 @@ export class GloriousDeedsOverlay {
     return this.isVisible() && !this.collapsed;
   }
 
+  public hasUnreadClaimPing(): boolean {
+    return this.unreadClaimPing;
+  }
+
+  public getActivePingLabel(): string | null {
+    return this.activePingLabel;
+  }
+
+  private clearPingTimer(): void {
+    if (this.pingTimer === null || this.pingTimer === undefined) return;
+    if (this.callbacks.clearTimer) {
+      this.callbacks.clearTimer(this.pingTimer);
+    } else if (
+      typeof window !== "undefined" &&
+      typeof window.clearTimeout === "function"
+    ) {
+      window.clearTimeout(this.pingTimer as number);
+    } else {
+      clearTimeout(this.pingTimer as ReturnType<typeof setTimeout>);
+    }
+    this.pingTimer = null;
+  }
+
+  private clearClaimPingState(): void {
+    this.clearPingTimer();
+    this.unreadClaimPing = false;
+    this.activePingLabel = null;
+  }
+
+  private triggerCollapsedClaimPing(label: string): void {
+    this.clearPingTimer();
+    this.unreadClaimPing = true;
+    this.activePingLabel = label;
+    const durationMs =
+      this.callbacks.claimPingDurationMs ?? GLORIOUS_DEEDS_CLAIM_PING_MS;
+    const schedule =
+      this.callbacks.setTimer ??
+      ((fn: () => void, ms: number) =>
+        typeof window !== "undefined" && typeof window.setTimeout === "function"
+          ? window.setTimeout(fn, ms)
+          : setTimeout(fn, ms));
+    this.pingTimer = schedule(() => {
+      this.pingTimer = null;
+      this.activePingLabel = null;
+      this.render();
+    }, Math.max(50, durationMs));
+  }
+
   public setCollapsed(collapsed: boolean): void {
     const next = Boolean(collapsed);
     if (this.collapsed === next) return;
     this.collapsed = next;
+    if (!next) {
+      this.clearClaimPingState();
+    }
     this.render();
     this.callbacks.onToggleStateChanged?.(!this.collapsed);
   }
@@ -225,7 +289,11 @@ export class GloriousDeedsOverlay {
     if (!cfg || !sc || sc.phase === "terrain_review") {
       const wasExpanded = this.isExpanded();
       this.wasVisibleInMatch = false;
+      this.hasBaselineClaimSnapshot = false;
+      this.knownClaimedDeedIds.clear();
+      this.clearClaimPingState();
       this.rootEl.classList.add("hidden");
+      this.rootEl.classList.remove("is-claim-pinging", "has-unread-ping");
       if (wasExpanded) {
         this.callbacks.onToggleStateChanged?.(false);
       }
@@ -237,22 +305,65 @@ export class GloriousDeedsOverlay {
     if (activeDeeds.length === 0) {
       const wasExpanded = this.isExpanded();
       this.wasVisibleInMatch = false;
+      this.hasBaselineClaimSnapshot = false;
+      this.knownClaimedDeedIds.clear();
+      this.clearClaimPingState();
       this.rootEl.classList.add("hidden");
+      this.rootEl.classList.remove("is-claim-pinging", "has-unread-ping");
       if (wasExpanded) {
         this.callbacks.onToggleStateChanged?.(false);
       }
       return;
     }
 
-    // Default to expanded whenever a new scenario match starts (or transitions out of terrain_review)
-    const sessionKey = `${cfg.scenarioId}|${cfg.seed}|${cfg.archetype}|${state.board.width}x${state.board.height}`;
+    // Default to collapsed on initial mount, new match start, or bench/station snapshot switch
+    const lastChangeKind = this.store.getLastChangeKind?.() ?? "mutation";
+    const sessionKey = `${cfg.scenarioId}|${cfg.seed}|${cfg.archetype}|${state.board.width}x${state.board.height}|${cfg.provingGround ? "pg" : "match"}`;
     const isNewMatchStart =
       !this.wasVisibleInMatch || sessionKey !== this.lastMatchSessionKey;
+    const isBulkReplace =
+      lastChangeKind === "import" ||
+      lastChangeKind === "clear" ||
+      lastChangeKind === "init";
+    const isHistoryJump =
+      lastChangeKind === "undo" || lastChangeKind === "redo";
+    const currentClaimIds = Object.keys(sc.claimedDeeds);
+
     if (isNewMatchStart) {
       this.wasVisibleInMatch = true;
       this.lastMatchSessionKey = sessionKey;
-      this.collapsed = false;
+      this.collapsed = true;
       this.savedScrollTop = 0;
+      this.knownClaimedDeedIds = new Set(currentClaimIds);
+      this.hasBaselineClaimSnapshot = true;
+      this.clearClaimPingState();
+    } else if (isBulkReplace || isHistoryJump || !this.hasBaselineClaimSnapshot) {
+      // Bulk snapshot loads / station switches / imports / undo-redo sync baseline cleanly without false pings
+      if (cfg.provingGround && isBulkReplace) {
+        this.collapsed = true;
+      }
+      this.knownClaimedDeedIds = new Set(currentClaimIds);
+      this.hasBaselineClaimSnapshot = true;
+      this.clearClaimPingState();
+    } else {
+      const newlyClaimed = currentClaimIds
+        .filter((id) => !this.knownClaimedDeedIds.has(id))
+        .map((id) => sc.claimedDeeds[id])
+        .filter(Boolean);
+      this.knownClaimedDeedIds = new Set(currentClaimIds);
+
+      if (newlyClaimed.length > 0 && this.collapsed) {
+        const first = newlyClaimed[0]!;
+        const def = activeDeeds.find((d) => d.id === first.deedId);
+        const vp =
+          typeof first.vp === "number" ? first.vp : (def?.vp ?? 0);
+        const vpText = vp > 0 ? ` (+${vp} VP)` : "";
+        const badgeText =
+          newlyClaimed.length === 1
+            ? `✦ ${first.deedName}${vpText}`
+            : `✦ ${first.deedName}${vpText} +${newlyClaimed.length - 1}`;
+        this.triggerCollapsedClaimPing(badgeText);
+      }
     }
 
     // Capture live scrollTop synchronously BEFORE updating DOM
@@ -261,8 +372,16 @@ export class GloriousDeedsOverlay {
 
     this.rootEl.classList.remove("hidden");
     this.rootEl.classList.toggle("is-collapsed", this.collapsed);
+    this.rootEl.classList.toggle(
+      "is-claim-pinging",
+      this.collapsed && Boolean(this.activePingLabel)
+    );
+    this.rootEl.classList.toggle(
+      "has-unread-ping",
+      this.collapsed && this.unreadClaimPing
+    );
 
-    const claimedCount = Object.keys(sc.claimedDeeds).length;
+    const claimedCount = currentClaimIds.length;
     const southDeedVp = state.deedsVp.south;
     const northDeedVp = state.deedsVp.north;
     const isReferee = this.store.getRefereeOverride();
@@ -271,8 +390,18 @@ export class GloriousDeedsOverlay {
       "aria-expanded",
       this.collapsed ? "false" : "true"
     );
+    const unreadDotHtml =
+      this.collapsed && this.unreadClaimPing
+        ? `<span class="gd-unread-dot" data-gd-unread-dot aria-hidden="true"></span>`
+        : "";
+    const pingBadgeHtml =
+      this.collapsed && this.activePingLabel
+        ? `<span class="gd-claim-ping-badge" data-gd-claim-ping>${escapeHtml(
+            this.activePingLabel
+          )}</span>`
+        : "";
     this.toggleBtnEl.innerHTML = this.collapsed
-      ? `<span class="gd-head-label">🏆 Deeds ${claimedCount}/${activeDeeds.length} • S:${southDeedVp} N:${northDeedVp}</span><span class="gd-overlay-chevron" aria-hidden="true">▸</span>`
+      ? `<span class="gd-head-label">${unreadDotHtml}🏆 Deeds ${claimedCount}/${activeDeeds.length} • S:${southDeedVp} N:${northDeedVp}</span>${pingBadgeHtml}<span class="gd-overlay-chevron" aria-hidden="true">▸</span>`
       : `<span class="gd-head-label">🏆 Glorious Deeds (${claimedCount}/${activeDeeds.length})</span><span class="gd-head-meta">S:${southDeedVp} N:${northDeedVp}</span><span class="gd-overlay-chevron" aria-hidden="true">▾</span>`;
 
     this.listEl.classList.toggle("hidden", this.collapsed);
@@ -341,6 +470,7 @@ export class GloriousDeedsOverlay {
   }
 
   public dispose(): void {
+    this.clearPingTimer();
     this.unsubStore?.();
     this.unsubStore = null;
     this.resizeObserver?.disconnect();

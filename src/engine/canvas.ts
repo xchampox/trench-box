@@ -29,6 +29,7 @@ import type {
 import type {
   ActiveDragAllowanceMode,
   EntitySelection,
+  MatchState,
   MoveLoSOriginStage,
   MoveLoSSightlineResult,
   Point2D,
@@ -174,6 +175,8 @@ export class BattlefieldCanvas {
   private threatWashCache = new ThreatOffscreenWashCache();
   private movementContourCache = new MovementContourCache();
   private animController: CanvasAnimationController;
+  private replayDisplayState: MatchState | null = null;
+  private replayStateVersion = 0;
 
   constructor(
     container: HTMLElement,
@@ -254,7 +257,7 @@ export class BattlefieldCanvas {
    * ======================================================================== */
 
   worldToScreen(wx: number, wy: number): Point2D {
-    const boardHeight = this.store.getState().board.height;
+    const boardHeight = (this.replayDisplayState ?? this.store.getState()).board.height;
     return {
       x: this.offsetX + wx * this.pxPerInch,
       y: this.offsetY + (boardHeight - wy) * this.pxPerInch,
@@ -262,7 +265,7 @@ export class BattlefieldCanvas {
   }
 
   screenToWorld(sx: number, sy: number): Point2D {
-    const boardHeight = this.store.getState().board.height;
+    const boardHeight = (this.replayDisplayState ?? this.store.getState()).board.height;
     return {
       x: (sx - this.offsetX) / this.pxPerInch,
       y: boardHeight - (sy - this.offsetY) / this.pxPerInch,
@@ -270,11 +273,24 @@ export class BattlefieldCanvas {
   }
 
   fitBoard(): void {
+    this.fitBoardToViewport();
+  }
+
+  /**
+   * Fits the entire tabletop board cleanly inside the visible canvas stage.
+   * When `paddingPx` is provided, applies uniform viewport breathing padding (e.g. stationary
+   * full-board framing); otherwise respects top HUD inset clearance.
+   */
+  fitBoardToViewport(paddingPx?: number): void {
     const { width, height } = this.store.getState().board;
+    const hasExplicitPad =
+      typeof paddingPx === "number" && Number.isFinite(paddingPx);
     const topHudInset = Math.max(0, this.callbacks.getTopHudInsetPx?.() ?? 0);
-    const padX = 56;
-    const padTop = Math.max(68, Math.ceil(topHudInset) + 26);
-    const padBottom = 56;
+    const padX = hasExplicitPad ? Math.max(8, paddingPx!) : 56;
+    const padTop = hasExplicitPad
+      ? Math.max(8, paddingPx!, Math.ceil(topHudInset) + 12)
+      : Math.max(68, Math.ceil(topHudInset) + 26);
+    const padBottom = hasExplicitPad ? Math.max(8, paddingPx!) : 56;
     const availW = Math.max(120, this.cssWidth - padX * 2);
     const availH = Math.max(120, this.cssHeight - padTop - padBottom);
 
@@ -316,7 +332,7 @@ export class BattlefieldCanvas {
   }
 
   panToWorld(wx: number, wy: number): void {
-    const boardHeight = this.store.getState().board.height;
+    const boardHeight = (this.replayDisplayState ?? this.store.getState()).board.height;
     const topHudInset = Math.max(0, this.callbacks.getTopHudInsetPx?.() ?? 0);
     const centerScreenY = ( Math.min(this.cssHeight * 0.45, topHudInset) + this.cssHeight ) * 0.5;
     this.offsetX = this.cssWidth * 0.5 - wx * this.pxPerInch;
@@ -338,6 +354,94 @@ export class BattlefieldCanvas {
       this.pxPerInch = targetPxPerInch;
     }
     this.panToWorld(worldPoint.x, worldPoint.y);
+  }
+
+  /**
+   * Consent-based camera framing: smoothly pans & fits a world-space action bounding box
+   * into the visible viewport whenever any corner falls outside the central viewport band.
+   */
+  focusWorldBounds(
+    bounds: { minX: number; minY: number; maxX: number; maxY: number },
+    options?: {
+      paddingPx?: number;
+      minZoomPercent?: number;
+      maxZoomPercent?: number;
+      onlyIfOutsideViewportRatio?: number;
+    }
+  ): void {
+    const minX = Math.min(bounds.minX, bounds.maxX);
+    const maxX = Math.max(bounds.minX, bounds.maxX);
+    const minY = Math.min(bounds.minY, bounds.maxY);
+    const maxY = Math.max(bounds.minY, bounds.maxY);
+    if (
+      !Number.isFinite(minX) ||
+      !Number.isFinite(maxX) ||
+      !Number.isFinite(minY) ||
+      !Number.isFinite(maxY)
+    ) {
+      return;
+    }
+
+    const topHudInset = Math.max(0, this.callbacks.getTopHudInsetPx?.() ?? 0);
+    const ratio = options?.onlyIfOutsideViewportRatio;
+    if (ratio !== undefined && ratio > 0 && ratio <= 1) {
+      const marginX = ((1 - ratio) * 0.5) * this.cssWidth;
+      const effTop = Math.min(this.cssHeight * 0.4, topHudInset);
+      const availH = Math.max(40, this.cssHeight - effTop);
+      const marginY = ((1 - ratio) * 0.5) * availH;
+      const topLeft = this.worldToScreen(minX, maxY);
+      const bottomRight = this.worldToScreen(maxX, minY);
+      const fitsInsideCentral =
+        topLeft.x >= marginX &&
+        bottomRight.x <= this.cssWidth - marginX &&
+        topLeft.y >= effTop + marginY &&
+        bottomRight.y <= this.cssHeight - marginY;
+      if (fitsInsideCentral) {
+        return;
+      }
+    }
+
+    const paddingPx = Math.max(16, options?.paddingPx ?? 64);
+    const minZoomPx = Math.max(
+      MIN_PX_PER_INCH,
+      BASE_PX_PER_INCH * ((options?.minZoomPercent ?? 85) / 100)
+    );
+    const maxZoomPx = Math.min(
+      MAX_PX_PER_INCH,
+      BASE_PX_PER_INCH * ((options?.maxZoomPercent ?? 135) / 100)
+    );
+    const availW = Math.max(120, this.cssWidth - paddingPx * 2);
+    const padTop = Math.max(paddingPx, Math.ceil(topHudInset) + 20);
+    const availH = Math.max(120, this.cssHeight - padTop - paddingPx);
+    const spanW = Math.max(3.5, maxX - minX);
+    const spanH = Math.max(3.5, maxY - minY);
+    const idealScale = Math.min(availW / spanW, availH / spanH);
+
+    this.pxPerInch = Math.max(
+      minZoomPx,
+      Math.min(maxZoomPx, idealScale)
+    );
+    this.panToWorld((minX + maxX) * 0.5, (minY + maxY) * 0.5);
+  }
+
+  /**
+   * Transient read-only display state override (used by `ActivationReplayController`).
+   * Renders the supplied snapshot without mutating `EngineStore` or Undo history.
+   */
+  setReplayDisplayState(state: MatchState | null): void {
+    this.replayDisplayState = state;
+    this.replayStateVersion += 1;
+    if (state !== null) {
+      this.hovered = null;
+      this.hoveredVertex = null;
+      this.hideTooltip();
+    }
+    this.updateCursorStyle();
+    this.requestRender();
+  }
+
+  isReplayDisplayActive(): boolean {
+    return this.replayDisplayState !== null;
   }
 
   /**
@@ -392,6 +496,10 @@ export class BattlefieldCanvas {
     return this.animController.getActiveAnimationsSnapshot(nowMs);
   }
 
+  hasActiveAnimations(nowMs?: number): boolean {
+    return this.animController.hasActiveAnimations(nowMs);
+  }
+
   isAnimationLoopActive(): boolean {
     return this.animController.isRafActive();
   }
@@ -402,7 +510,7 @@ export class BattlefieldCanvas {
     nowMs?: number
   ): VisualUnitPose {
     const fallback = logicalPose ?? (() => {
-      const u = this.store.getState().units[unitId];
+      const u = (this.replayDisplayState ?? this.store.getState()).units[unitId];
       return u ? { x: u.x, y: u.y, z: u.z } : { x: 0, y: 0, z: 0 };
     })();
     return this.animController.getVisualUnitPose(unitId, fallback, nowMs);
@@ -676,6 +784,7 @@ export class BattlefieldCanvas {
       "wheel",
       (e) => {
         e.preventDefault();
+        this.callbacks.onUserCanvasInteraction?.();
         const rect = this.canvas.getBoundingClientRect();
         const sx = e.clientX - rect.left;
         const sy = e.clientY - rect.top;
@@ -687,7 +796,7 @@ export class BattlefieldCanvas {
           Math.min(MAX_PX_PER_INCH, this.pxPerInch * zoomFactor)
         );
 
-        const boardHeight = this.store.getState().board.height;
+        const boardHeight = (this.replayDisplayState ?? this.store.getState()).board.height;
         this.pxPerInch = nextScale;
         this.offsetX = sx - worldBefore.x * this.pxPerInch;
         this.offsetY = sy - (boardHeight - worldBefore.y) * this.pxPerInch;
@@ -1188,6 +1297,20 @@ export class BattlefieldCanvas {
   }
 
   private onPointerDown(e: PointerEvent): void {
+    // Clicking/dragging canvas while read-only replay is active cancels replay cleanly
+    // and consumes the event so no live unit underneath is accidentally dragged or picked.
+    if (this.replayDisplayState !== null) {
+      e.preventDefault();
+      e.stopPropagation();
+      this.callbacks.onCancelReplay?.();
+      if (this.replayDisplayState !== null) {
+        this.setReplayDisplayState(null);
+      }
+      return;
+    }
+
+    this.callbacks.onUserCanvasInteraction?.();
+
     const rect = this.canvas.getBoundingClientRect();
     const sx = e.clientX - rect.left;
     const sy = e.clientY - rect.top;
@@ -2821,9 +2944,34 @@ export class BattlefieldCanvas {
     });
   }
 
+  private buildReplayStoreProxy(replayState: MatchState): EngineStore {
+    const liveStore = this.store;
+    const rev = -(this.replayStateVersion + 1);
+    const proxy = Object.create(liveStore) as EngineStore;
+    proxy.getState = () => replayState;
+    proxy.findUnitProfile = (id: string) =>
+      replayState.rosters.south.profiles.find((p) => p.id === id) ??
+      replayState.rosters.north.profiles.find((p) => p.id === id);
+    proxy.getActiveUnitFootprints = (excludeUnitId?: string) =>
+      liveStore.getActiveUnitFootprints(excludeUnitId, replayState);
+    proxy.getSelection = () => null;
+    proxy.getCombatTargeting = () => null;
+    proxy.getLoSPair = () => null;
+    proxy.getStagedMove = () => null;
+    proxy.getCanvasPickMode = () => null;
+    proxy.getThreatMode = () => "off";
+    proxy.getStateRevision = () => rev;
+    return proxy;
+  }
+
   private getRenderContext(animNowMs?: number): CanvasRenderContext {
+    const isReplay = this.replayDisplayState !== null;
+    const effectiveStore = isReplay
+      ? this.buildReplayStoreProxy(this.replayDisplayState!)
+      : this.store;
     const domTerrainTooltipActive = Boolean(
-      !this.dragState &&
+      !isReplay &&
+        !this.dragState &&
         this.hovered?.kind === "terrain" &&
         this.lastCursorScreen &&
         !this.store.getCombatTargeting() &&
@@ -2831,15 +2979,15 @@ export class BattlefieldCanvas {
     );
     const frameNow = animNowMs ?? this.animController.now();
     return {
-      store: this.store,
+      store: effectiveStore,
       callbacks: this.callbacks,
       cssWidth: this.cssWidth,
       cssHeight: this.cssHeight,
       pxPerInch: this.pxPerInch,
-      dragState: this.dragState,
-      hovered: this.hovered,
-      hoveredVertex: this.hoveredVertex,
-      lastCursorWorld: this.lastCursorWorld,
+      dragState: isReplay ? null : this.dragState,
+      hovered: isReplay ? null : this.hovered,
+      hoveredVertex: isReplay ? null : this.hoveredVertex,
+      lastCursorWorld: isReplay ? null : this.lastCursorWorld,
       domTerrainTooltipActive,
       movementContourCache: this.movementContourCache,
       getVisualUnitPose: (unitId: string, logicalPose: Point3D) =>
@@ -2851,8 +2999,9 @@ export class BattlefieldCanvas {
 
   private render(): void {
     const ctx = this.ctx;
-    const state = this.store.getState();
-    const selection = this.store.getSelection();
+    const isReplay = this.replayDisplayState !== null;
+    const state = this.replayDisplayState ?? this.store.getState();
+    const selection = isReplay ? null : this.store.getSelection();
     const animNowMs = this.animController.now();
     const activeAnimations =
       this.animController.getActiveAnimationsSnapshot(animNowMs);
@@ -2942,8 +3091,9 @@ export class BattlefieldCanvas {
     }
 
     const floorPillIds = selectRepresentativeFloorPillIds(state.terrain);
-    const scenarioOverlay =
-      this.callbacks.getScenarioOverlay?.(this.lastCursorWorld) ?? null;
+    const scenarioOverlay = isReplay
+      ? null
+      : this.callbacks.getScenarioOverlay?.(this.lastCursorWorld) ?? null;
 
     // Shared per-frame screen-space badge collision registry across `⊕ OBJ`, `Z +X"`, apertures, and `⬇ UNDER Z 0"`
     const frameBadgeBoxes: ScreenBadgeBox[] = [];
@@ -3058,6 +3208,7 @@ export class BattlefieldCanvas {
     let activeDragVisuals: ActiveUnitDragVisuals | null = null;
 
     if (
+      !isReplay &&
       this.dragState?.kind === "unit" &&
       this.dragState.moved &&
       (this.dragState.waypoints.length > 0 ||
@@ -3124,7 +3275,7 @@ export class BattlefieldCanvas {
           scoutZ: eval3D.desiredEndZ,
         };
       }
-    } else if (this.dragState?.kind !== "unit") {
+    } else if (!isReplay && this.dragState?.kind !== "unit") {
       const parked = this.store.getStagedMove();
       if (parked) {
         const profile = this.store.findUnitProfile(parked.unitId);
@@ -3179,16 +3330,24 @@ export class BattlefieldCanvas {
     }
 
     // 5.54. 2.5D LoS-True Threat Visibility Wash (`Selected` or `All`, memoized offscreen bitmap)
-    drawThreatVisibilityUnderlay(rc, ctx, this.threatWashCache, activeDragVisuals);
+    if (!isReplay) {
+      drawThreatVisibilityUnderlay(rc, ctx, this.threatWashCache, activeDragVisuals);
 
-    // 5.55. Two-Tone Move / Dash Contours (pose-keyed dynamic 2.5D 1st movement ring beneath tokens)
-    drawMovementAndThreatContours(rc, ctx, activeDragVisuals);
-    drawDynamicFirstMovementRing(
-      rc,
-      ctx,
-      this.movementContourCache,
-      activeDragVisuals
-    );
+      // 5.55. Two-Tone Move / Dash Contours (suppressed while aiming, pending reaction, or Showcase Auto-Play)
+      const suppressMovementRings =
+        Boolean(this.store.getCombatTargeting()) ||
+        Boolean(state.pendingReaction) ||
+        Boolean(this.callbacks.shouldSuppressMovementRings?.());
+      if (!suppressMovementRings) {
+        drawMovementAndThreatContours(rc, ctx, activeDragVisuals);
+        drawDynamicFirstMovementRing(
+          rc,
+          ctx,
+          this.movementContourCache,
+          activeDragVisuals
+        );
+      }
+    }
 
     // 5.6. 1" Melee Engagement Rings (beneath tokens)
     drawMeleeRingsUnderlay(rc, ctx, activeDragVisuals);
@@ -3272,15 +3431,17 @@ export class BattlefieldCanvas {
     }
 
     // 8.56. 2.5D LoS Threat Sightlines (`Selected` outgoing / `All` live incoming overwatch)
-    drawThreatSightlinesOverlay(rc, ctx, activeDragVisuals);
+    if (!isReplay) {
+      drawThreatSightlinesOverlay(rc, ctx, activeDragVisuals);
+    }
 
     // 8.6. Active XCOM Combat Targeting Ray & BLAST Splash Overlay
-    if (!activeDragVisuals && this.store.getCombatTargeting()) {
+    if (!isReplay && !activeDragVisuals && this.store.getCombatTargeting()) {
       drawCombatTargetingOverlay(rc, ctx);
     }
 
     // 8.65. Memoized Pending Sparring Bot Preview Overlay (read-only O(1) cache, never runs bot search per frame)
-    if (!activeDragVisuals) {
+    if (!isReplay && !activeDragVisuals) {
       const botPreview = this.callbacks.getBotPreviewOverlay?.() ?? null;
       if (botPreview) {
         drawBotPreviewOverlay(rc, ctx, botPreview);
@@ -3305,7 +3466,7 @@ export class BattlefieldCanvas {
 
     // 9.6. Active Redeploy Range Ring & Placement Ghost (e.g. Left-Hand Path)
     const redeployOverlay =
-      this.store.getCanvasPickMode()?.kind === "redeploy_point"
+      !isReplay && this.store.getCanvasPickMode()?.kind === "redeploy_point"
         ? this.callbacks.getRedeployOverlay?.(this.lastCursorWorld) ?? null
         : null;
     if (redeployOverlay) {
@@ -3313,7 +3474,7 @@ export class BattlefieldCanvas {
     }
 
     // 10. Polygon Vertex Handles for Selected Editable Polygon
-    if (selection?.kind === "terrain") {
+    if (!isReplay && selection?.kind === "terrain") {
       const piece = state.terrain.find((t) => t.id === selection.id);
       if (
         piece &&

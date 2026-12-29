@@ -418,7 +418,52 @@
 
 .glorious-deeds-overlay.is-collapsed {
   width: auto;
-  max-width: 260px;
+  max-width: min(440px, calc(100% - 24px));
+}
+
+@keyframes gdClaimGoldenPulse {
+  0% {
+    box-shadow: 0 0 0 0 rgba(250, 204, 21, 0.72), 0 10px 26px rgba(0, 0, 0, 0.65);
+    border-color: #fde047;
+  }
+  55% {
+    box-shadow: 0 0 0 7px rgba(250, 204, 21, 0), 0 10px 26px rgba(0, 0, 0, 0.65);
+    border-color: #facc15;
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(250, 204, 21, 0), 0 10px 26px rgba(0, 0, 0, 0.65);
+    border-color: var(--border-brass);
+  }
+}
+
+.glorious-deeds-overlay.is-claim-pinging {
+  border-color: #fde047;
+  animation: gdClaimGoldenPulse 1.3s ease-out 3;
+}
+
+.gd-unread-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  margin-right: 5px;
+  vertical-align: middle;
+  background: #facc15;
+  box-shadow: 0 0 6px rgba(250, 204, 21, 0.9);
+}
+
+.gd-claim-ping-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(234, 179, 8, 0.24);
+  border: 1px solid rgba(250, 204, 21, 0.75);
+  color: #fef08a;
+  font-size: 10.5px;
+  font-weight: 800;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .gd-overlay-head {

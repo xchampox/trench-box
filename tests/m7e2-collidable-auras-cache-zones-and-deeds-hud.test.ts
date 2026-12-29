@@ -903,7 +903,7 @@ describe("M7E.2 — Collidable Anti-Infiltrator Auras, Reinforcement Rails, Supp
       assert.equal(store.getState().scenarioState?.phase, "terrain_review");
       assert.equal(overlay.isVisible(), false, "Overlay must hide during terrain_review");
 
-      // 5c. Transition out of terrain_review -> deployment_rolloff -> deployment -> defaults to EXPANDED!
+      // 5c. Transition out of terrain_review -> deployment_rolloff -> deployment -> defaults to COLLAPSED (M7F.5c), expanding cleanly on toggle!
       store.applyMatchStateMutation((draft) => {
         lockTerrainAndBeginDzRollOff(draft);
         resolveDzChoiceAndStartDeployment(
@@ -914,7 +914,13 @@ describe("M7E.2 — Collidable Anti-Infiltrator Auras, Reinforcement Rails, Supp
         );
       });
       assert.equal(overlay.isVisible(), true);
-      assert.equal(overlay.isExpanded(), true, "New scenario match must default Glorious Deeds expanded");
+      assert.equal(
+        overlay.isExpanded(),
+        false,
+        "New scenario match must default Glorious Deeds collapsed (M7F.5c)"
+      );
+      overlay.setCollapsed(false);
+      assert.equal(overlay.isExpanded(), true);
 
       // 5d. Standard Play-Mode hides manual Referee buttons
       const listEl = overlay.getListElement() as unknown as MiniElement;

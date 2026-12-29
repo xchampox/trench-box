@@ -489,7 +489,7 @@ describe("Milestone M7F.5a — Opposing Warp Rings, High-Arc 2.5D Lobbed Blasts 
         blink && blink.kind === "void_blink_swap",
         "Manual <canvas> redeploy_point click MUST preserve void_blink_swap post-commit (0 premature snap)"
       );
-      assert.equal(blink.durationMs, 520, "void_blink_swap 1x duration should be ~520ms");
+      assert.equal(blink.durationMs, 760, "void_blink_swap 1x duration should be ~760ms (M7F.5c)");
 
       const toPos = {
         x: store.getState().units.s1.x,
@@ -497,7 +497,7 @@ describe("Milestone M7F.5a — Opposing Warp Rings, High-Arc 2.5D Lobbed Blasts 
         z: 0,
       };
       // Phase 1 (early t ~ 0.20): holds at `from` (10, 10) with imploding scale < 1
-      const phase1Pose = canvas.getVisualUnitPose("s1", toPos, 1000 + 105);
+      const phase1Pose = canvas.getVisualUnitPose("s1", toPos, 1000 + 152);
       assert.ok(
         Math.hypot(phase1Pose.x - 10, phase1Pose.y - 10) < 0.05,
         `Expected Phase 1 pose held at origin (10,10), got (${phase1Pose.x}, ${phase1Pose.y})`
@@ -510,7 +510,7 @@ describe("Milestone M7F.5a — Opposing Warp Rings, High-Arc 2.5D Lobbed Blasts 
       );
 
       // Phase 2 (t ~ 0.72): materialized at `to` with arrival pop scale > 1.0
-      const phase2Pose = canvas.getVisualUnitPose("s1", toPos, 1000 + 375);
+      const phase2Pose = canvas.getVisualUnitPose("s1", toPos, 1000 + 547);
       assert.ok(
         Math.hypot(phase2Pose.x - toPos.x, phase2Pose.y - toPos.y) < 0.05,
         `Expected Phase 2 pose materialized at destination, got (${phase2Pose.x}, ${phase2Pose.y})`
@@ -525,7 +525,7 @@ describe("Milestone M7F.5a — Opposing Warp Rings, High-Arc 2.5D Lobbed Blasts 
       const swapAnim: ActiveCanvasAnimation = {
         id: 99,
         startMs: 1000,
-        durationMs: 520,
+        durationMs: 760,
         kind: "void_blink_swap",
         unitId: "s1",
         from: { x: 10, y: 10, z: 0 },
@@ -535,16 +535,16 @@ describe("Milestone M7F.5a — Opposing Warp Rings, High-Arc 2.5D Lobbed Blasts 
         partnerTo: { x: 10, y: 10, z: 0 },
         unitRadiusInches: 0.63,
       };
-      drawOverUnitFxAnimations(harness.rc, harness.ctx, [swapAnim], 1000 + 130);
-      drawOverUnitFxAnimations(harness.rc, harness.ctx, [swapAnim], 1000 + 380);
+      drawOverUnitFxAnimations(harness.rc, harness.ctx, [swapAnim], 1000 + 210);
+      drawOverUnitFxAnimations(harness.rc, harness.ctx, [swapAnim], 1000 + 560);
       assert.equal(
         harness.quadraticCalls,
         0,
         "Opposing warp rings MUST NOT draw a connecting tether/arc between from and to"
       );
       assert.ok(
-        harness.arcCalls >= 12,
-        `Expected synchronized 3-ring dual implosions + eruptions, got ${harness.arcCalls} arc calls`
+        harness.arcCalls >= 20,
+        `Expected synchronized 5-ring dual implosions + eruptions, got ${harness.arcCalls} arc calls`
       );
       assert.ok(harness.strokes.includes(GRIMDARK_FX_THEME.abyssalPlum.bright));
       assert.ok(harness.strokes.includes(GRIMDARK_FX_THEME.boneIvoryGlint.glint));

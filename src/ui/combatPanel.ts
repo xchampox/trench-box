@@ -349,6 +349,10 @@ export interface CombatPanelCallbacks {
   isHumanDispatchLocked?: () => { locked: boolean; reason?: string | null };
   onBeforeHumanAction?: () => void;
   onResetCombatFxNonces?: () => void;
+  canReplayLatest?: () => boolean;
+  isReplayActive?: () => boolean;
+  onReplayLatest?: () => void;
+  onStopReplay?: () => void;
 }
 
 export class CombatPanel {
@@ -504,6 +508,7 @@ export class CombatPanel {
   public triggerPrimaryPendingReactionAction(): boolean {
     if (this.panelEl.classList.contains("hidden")) return false;
     const selectors = [
+      "#cbt-scatter-autopick-btn",
       "#cbt-step2-roll-btn",
       "#cbt-ledge-roll-btn",
       "#cbt-choice-apply-btn",
@@ -1308,12 +1313,12 @@ export class CombatPanel {
   /**
    * Executes the currently armed combat attack or `★ Actions` special action (used by Space-driven tour Beat 1).
    */
-  executeArmedAction(): boolean {
+  executeArmedAction(opts?: { autoDrainSteps?: boolean }): boolean {
     if (this.checkHumanDispatchLock().locked) return false;
     this.callbacks.onBeforeHumanAction?.();
     if (this.store.getCombatTargeting()) {
       const revBefore = this.store.getStateRevision();
-      this.handleResolveAttack({ autoDrainSteps: true });
+      this.handleResolveAttack({ autoDrainSteps: opts?.autoDrainSteps ?? true });
       return this.store.getStateRevision() !== revBefore;
     }
     if (this.specialActionsAttackerId && this.specialActionSelectedId) {
@@ -1892,14 +1897,12 @@ export class CombatPanel {
           maxRangeInches: maxRange,
           badges: [
             {
-              text: `📦 ${mkCheck.cache.label} (${mkCheck.distanceInches.toFixed(1)}")`,
-              tone: "good",
+              text: `${mkCheck.distanceInches.toFixed(1)}"`,
+              tone: mkCheck.isLongRange ? "warn" : "good",
             },
-            ...(mkCheck.isLongRange
-              ? [{ text: "LONG RANGE (-1D)", tone: "warn" as const }]
-              : []),
           ],
           blastCircle: null,
+          affectedSpokes: null,
         };
       }
     }
@@ -1968,53 +1971,15 @@ export class CombatPanel {
         tone: "bad",
       });
     } else {
+      // M7F.5c: minimal mid-sightline distance tick (full LoS/Cover/Range/Modifiers live in right-docked #xcom-hover-card)
+      const distTick =
+        action.isMeleeAttack || action.isPistolInMelee
+          ? `${legality.gap3D.toFixed(2)}"`
+          : `${legality.gap3D.toFixed(1)}"`;
       badges.push({
-        text: action.isMeleeAttack
-          ? `MELEE ${legality.gap3D.toFixed(2)}"`
-          : action.isPistolInMelee
-          ? `PISTOL ${legality.gap3D.toFixed(2)}"`
-          : `${legality.gap3D.toFixed(1)}" ${
-              legality.isLongRange ? "LONG" : "SHORT"
-            }`,
-        tone: legality.isLongRange ? "warn" : "good",
+        text: distTick,
+        tone: legality.isLongRange || cover.hasCover ? "warn" : "good",
       });
-
-      if (cover.hasCover) {
-        badges.push({
-          text: action.isOphidianRifle
-            ? "COVER (+1D OPHIDIAN)"
-            : action.parsed.hasIgnoreCover && action.isRangedAttack
-            ? "IGNORE COVER"
-            : action.isMeleeAttack
-            ? "DEFENDED OBSTACLE (-1D)"
-            : "COVER (-1D)",
-          tone:
-            action.isOphidianRifle ||
-            (action.parsed.hasIgnoreCover && action.isRangedAttack)
-              ? "good"
-              : "warn",
-        });
-      } else if (action.requiresLoS) {
-        badges.push({ text: "TRUE LOS", tone: "good" });
-      } else {
-        badges.push({ text: "NO LOS REQ", tone: "good" });
-      }
-
-      if (legality.isElevatedPosition) {
-        badges.push({ text: 'ELEV +3.0"+ (+1D)', tone: "good" });
-      }
-      if (preview.divingChargeBonusActive) {
-        badges.push({ text: "🦅 DIVING +1D", tone: "good" });
-      }
-      if (preview.targetLedgeDrop) {
-        badges.push({
-          text: `⚠ LEDGE -${preview.targetLedgeDrop.dropInches.toFixed(1)}"`,
-          tone: "warn",
-        });
-      }
-      if (legality.shootingIntoMelee.applies) {
-        badges.push({ text: "INTO MELEE (50%)", tone: "warn" });
-      }
     }
 
     const lineTone: CombatCanvasOverlaySpec["lineTone"] = !legality.legal
@@ -2045,6 +2010,70 @@ export class CombatPanel {
           }
         : null;
 
+    const isAreaOrMultiTarget =
+      Boolean(blastCircle) ||
+      action.parsed.cleaveCount > 1 ||
+      Boolean(action.isCrushingBlows) ||
+      Boolean(action.parsed.hasFlamethrower) ||
+      (preview.affectedTargets?.length ?? 0) >= 2;
+
+    let affectedSpokes: CombatCanvasOverlaySpec["affectedSpokes"] = null;
+    if (legality.legal && isAreaOrMultiTarget) {
+      const originWorld: Point2D = blastCircle
+        ? { x: blastCircle.center.x, y: blastCircle.center.y }
+        : { x: atkState.x, y: atkState.y };
+      const spokeMap = new Map<
+        string,
+        {
+          unitId: string;
+          centerWorld: Point2D;
+          baseRadiusInches: number;
+          tone: "enemy" | "friendly" | "melee_chain";
+        }
+      >();
+      const pushSpokeUnit = (
+        uid: string,
+        tone: "enemy" | "friendly" | "melee_chain"
+      ): void => {
+        if (spokeMap.has(uid)) return;
+        const up = this.store.findUnitProfile(uid);
+        const us = state.units[uid];
+        if (!up || !us) return;
+        const radii = getBaseRadiiInches(up.base);
+        spokeMap.set(uid, {
+          unitId: uid,
+          centerWorld: { x: us.x, y: us.y },
+          baseRadiusInches: Math.max(0.4, (radii.rx + radii.ry) * 0.5),
+          tone,
+        });
+      };
+
+      if (blastCircle) {
+        for (const eid of blastCircle.enemyUnitIds) {
+          pushSpokeUnit(eid, "enemy");
+        }
+        for (const fid of blastCircle.friendlySplashUnitIds) {
+          pushSpokeUnit(fid, "friendly");
+        }
+        for (const cid of blastCircle.meleeChainFriendlyUnitIds) {
+          pushSpokeUnit(cid, "melee_chain");
+        }
+      }
+      for (const at of preview.affectedTargets ?? []) {
+        pushSpokeUnit(
+          at.unitId,
+          at.isFriendlyToAttacker ? "friendly" : "enemy"
+        );
+      }
+
+      if (spokeMap.size > 0) {
+        affectedSpokes = {
+          originWorld,
+          targets: Array.from(spokeMap.values()),
+        };
+      }
+    }
+
     return {
       attackerId: ct.attackerId,
       fromWorld,
@@ -2054,6 +2083,7 @@ export class CombatPanel {
       maxRangeInches: maxRange,
       badges,
       blastCircle,
+      affectedSpokes,
     };
   }
 
@@ -2929,6 +2959,18 @@ export class CombatPanel {
       `
       : "";
 
+    const canReplayLatest = Boolean(this.callbacks.canReplayLatest?.());
+    const isReplaying = Boolean(this.callbacks.isReplayActive?.());
+    const replayBtnHtml = this.callbacks.onReplayLatest
+      ? `<button type="button" id="cbt-hud-replay" class="mini-btn cbt-hud-replay-btn${
+          isReplaying ? " is-replaying" : ""
+        }" ${!canReplayLatest && !isReplaying ? "disabled" : ""} title="${
+          isReplaying
+            ? "Stop active activation replay (Esc)"
+            : "Replay latest activation at 1× speed (0 undo changes)"
+        }">${isReplaying ? "⏹ Stop" : "↺ Replay"}</button>`
+      : "";
+
     this.hudLogEl.innerHTML = `
       <div class="cbt-hud-pill-row">
         <span class="cbt-hud-drag-bar draggable-handle" title="Drag Combat Log (double-click to reset)">⠿</span>
@@ -2940,6 +2982,7 @@ export class CombatPanel {
     )}</span>
           <span>${this.hudLogExpanded ? "▴" : "▾"}</span>
         </button>
+        ${replayBtnHtml}
         <button type="button" class="mini-btn drag-reset-btn" data-drag-reset title="Reset Combat Log position">↺</button>
       </div>
       ${listHtml}
@@ -2952,6 +2995,20 @@ export class CombatPanel {
         this.hudLogExpanded = !this.hudLogExpanded;
         this.renderHudCombatLog();
       });
+
+    this.hudLogEl
+      .querySelector<HTMLButtonElement>("#cbt-hud-replay")
+      ?.addEventListener("click", () => {
+        if (this.callbacks.isReplayActive?.()) {
+          this.callbacks.onStopReplay?.();
+        } else {
+          this.callbacks.onReplayLatest?.();
+        }
+      });
+  }
+
+  public refreshHudLog(): void {
+    this.renderHudCombatLog();
   }
 
   render(): void {

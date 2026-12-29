@@ -1074,19 +1074,24 @@ describe("Milestone M7F.2a — Attack Delivery Primitives (8–15), delayMs Sync
         next: infernoNext,
         ruleset: v1_0Ruleset,
       });
+      const siphon = fxInf.find((s) => s.kind === "sin_siphon");
       const occult = fxInf.find((s) => s.kind === "occult_cast");
       const blast = fxInf.find((s) => s.kind === "lobbed_blast");
       const downShudder = fxInf.find(
         (s) => s.kind === "posture_presence" && s.variant === "down_shudder"
       );
+      assert.ok(siphon && siphon.kind === "sin_siphon");
+      assert.equal(siphon.durationMs, 450);
+      assert.equal(siphon.delayMs ?? 0, 0);
       assert.ok(occult && occult.kind === "occult_cast");
       assert.equal(occult.donorPositions?.length, 1);
       assert.deepEqual(occult.donorPositions?.[0], { x: 6, y: 10, z: 0 });
       assert.equal(occult.suppressOutboundHex, true);
+      assert.equal(occult.delayMs, 450);
       assert.ok(blast && blast.kind === "lobbed_blast");
-      assert.equal(blast.delayMs, 80, "Expected Burning Inferno lobbed_blast delayed by 80ms post-wisp beat");
+      assert.equal(blast.delayMs, 450, "Expected Burning Inferno lobbed_blast delayed by 450ms pre-cast sin_siphon beat");
       assert.equal(blast.blastRadiusInches, 2);
-      assert.ok(downShudder && (downShudder.delayMs ?? 0) >= 200);
+      assert.ok(downShudder && (downShudder.delayMs ?? 0) >= 650);
       pushAll(fxInf);
 
       // Direct non-blast Goetic spell (Raining Blood) -> outbound hex tether

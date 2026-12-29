@@ -661,6 +661,7 @@ describe("Milestone M5I.1 — Browser RNG Re-Seeding, Iron Fists/Champion 2nd-Sw
       assert.equal(candPrev.totalActionDiceMod, 0, "CombatPanel.buildPreviewForCandidate must forward subAttackIndex=2");
       assert.equal(Math.round(candPrev.odds!.action.hitProb * 100), 58);
 
+      hover.setExpanded(true);
       hover.update({ cursorScreen: { x: 400, y: 400 }, targetLocked: true }, candPrev);
       const hoverHtml = (hover.getRootEl() as unknown as MiniEl).innerHTML;
       assert.match(hoverHtml, /Off-Hand -1D/, "XcomHoverCard must render Off-Hand -1D pill on swing 2/2");

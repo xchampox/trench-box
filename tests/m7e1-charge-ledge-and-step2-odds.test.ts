@@ -907,6 +907,7 @@ describe("Milestone M7E.1 — RAW v1.1 Target-Locked Charge, Interactive Ledge-F
       });
 
       const card = new XcomHoverCard(root as unknown as HTMLElement);
+      card.setExpanded(true);
       const sniperAct = extractUnitCombatActions(
         store.getState(),
         ruleset,

@@ -1456,9 +1456,9 @@ export function chooseNextMatchAction(state: MatchState, side: Side, options?: T
       });
       if (pits.length > 0) {
         const canStepClear =
-          (act.movementSlot === null && act.moveAllowanceInches >= 1.2) ||
-          (!act.dashAttempted && act.dashAllowanceInches >= 1.2) ||
-          (act.dashPassed && act.dashUsedInches < 0.05);
+          (act.movementSlot === null && !act.moveActionClosed && act.moveAllowanceInches >= 1.2) ||
+          (!act.dashAttempted && !act.dashActionClosed && act.dashAllowanceInches >= 1.2) ||
+          (act.dashPassed && !act.dashActionClosed && act.dashUsedInches < 0.05);
         const curBlood = uState.markers.blood ?? 0;
         if (canStepClear || curBlood <= 3 || state.turn >= state.maxTurns) {
           return {
@@ -1619,9 +1619,9 @@ export function chooseNextMatchAction(state: MatchState, side: Side, options?: T
   }
 
   const canStillAct =
-    !act.shootUsed || econ.isEngaged || (econ.fightStatus.enabled && !act.fightUsed) || act.movementSlot === null ||
-    (act.movementSlot === "charge" && act.moveUsedInches < 0.05) || !act.dashAttempted ||
-    (act.dashPassed && act.dashUsedInches < 0.05) || econ.knownSpells.some((s) => !s.locked);
+    !act.shootUsed || econ.isEngaged || (econ.fightStatus.enabled && !act.fightUsed) || (act.movementSlot === null && !act.moveActionClosed) ||
+    (act.movementSlot === "charge" && !act.moveActionClosed && act.moveUsedInches < 0.05) || (!act.dashAttempted && !act.dashActionClosed) ||
+    (act.dashPassed && !act.dashActionClosed && act.dashUsedInches < 0.05) || econ.knownSpells.some((s) => !s.locked);
   const trySwitchFireteam = (): TacticalAiDecision | null => {
     if (!act.fireteamPartnerId || !act.fireteamPartnerSnapshot) return null;
     const ps = act.fireteamPartnerSnapshot;
@@ -1666,7 +1666,7 @@ export function chooseNextMatchAction(state: MatchState, side: Side, options?: T
     return { packet: bestAttack.packet, reason: bestAttack.reason };
   }
 
-  if (act.movementSlot === null && act.moveAllowanceInches >= 0.5 && !onControlledObj) {
+  if (act.movementSlot === null && !act.moveActionClosed && act.moveAllowanceInches >= 0.5 && !onControlledObj) {
     if (econ.chargeStatus.enabled) {
       const cands = evaluateChargeTargetCandidates(state, ruleset, profile.id).filter(
         (c) => c.eligible && c.gap3D <= Math.min(12, act.moveAllowanceInches + 3.5)
@@ -1709,7 +1709,7 @@ export function chooseNextMatchAction(state: MatchState, side: Side, options?: T
       const moveDest = findBestMoveDestination({ state, side, unitId: profile.id, mode: "move", maxMove: act.moveAllowanceInches, ruleset, objectives });
       if (moveDest) return { packet: { type: "move_unit", side, unitId: profile.id, mode: "move", x: moveDest.x, y: moveDest.y, z: moveDest.z }, reason: moveDest.reason };
     }
-  } else if (act.movementSlot === "charge" && act.moveUsedInches < 0.05 && (act.declaredChargeTargetId || act.chargeTargetIds.length > 0)) {
+  } else if (act.movementSlot === "charge" && !act.moveActionClosed && act.moveUsedInches < 0.05 && (act.declaredChargeTargetId || act.chargeTargetIds.length > 0)) {
     const chargeTgtId = act.declaredChargeTargetId ?? act.chargeTargetIds[0];
     const chDest = findBestMoveDestination({ state, side, unitId: profile.id, mode: "charge", maxMove: act.moveAllowanceInches, chargeTargetId: chargeTgtId, ruleset, objectives });
     if (chDest) return { packet: { type: "move_unit", side, unitId: profile.id, mode: "charge", x: chDest.x, y: chDest.y, z: chDest.z }, reason: chDest.reason };
@@ -1745,7 +1745,7 @@ export function chooseNextMatchAction(state: MatchState, side: Side, options?: T
           : `Attempt Risky Dash [${profile.code}] toward Objective`,
       };
     }
-  } else if (act.dashPassed && !econ.isEngaged && act.dashUsedInches < 0.05) {
+  } else if (act.dashPassed && !act.dashActionClosed && !econ.isEngaged && act.dashUsedInches < 0.05) {
     const dashDest = findBestMoveDestination({ state, side, unitId: profile.id, mode: "dash", maxMove: act.dashAllowanceInches, ruleset, objectives });
     if (dashDest) return { packet: { type: "move_unit", side, unitId: profile.id, mode: "dash", x: dashDest.x, y: dashDest.y, z: dashDest.z }, reason: dashDest.reason };
   }

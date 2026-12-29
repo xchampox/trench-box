@@ -262,12 +262,21 @@ export type CanvasAnimationSpec =
       delayMs?: number;
     }
   | {
+      kind: "sin_siphon";
+      casterPos: Point3D;
+      casterBaseRadiusInches?: number;
+      donorPositions: readonly Point3D[];
+      durationMs?: number;
+      delayMs?: number;
+    }
+  | {
       kind: "occult_cast";
       element?: FxElementFilter;
       accents?: FxAttackAccents;
       casterPos: Point3D;
       casterBaseRadiusInches?: number;
       donorPositions?: readonly Point3D[];
+      skipInlineDonorSiphon?: boolean;
       targetPositions?: readonly Point3D[];
       suppressOutboundHex?: boolean;
       durationMs?: number;
@@ -396,11 +405,14 @@ export type ActiveCanvasAnimation = CanvasAnimationSpec & {
   readonly endMs?: number;
 };
 
+export const SIN_SIPHON_LEAD_IN_MS = 450;
+
 export const DEFAULT_ANIMATION_DURATIONS_MS = {
   ground_slide: 400,
   impact_lunge: 440,
   airborne_arc: 460,
-  void_blink_swap: 520,
+  void_blink_swap: 760,
+  sin_siphon: SIN_SIPHON_LEAD_IN_MS,
   forced_skid_yank: 420,
   stealth_fortify: 680,
   down_shudder: 720,
@@ -633,8 +645,12 @@ export function getDefaultSpecDurationMs(spec: CanvasAnimationSpec): number {
         return DEFAULT_ANIMATION_DURATIONS_MS.melee_clash_heavy;
       }
       return DEFAULT_ANIMATION_DURATIONS_MS.melee_clash_standard;
+    case "sin_siphon":
+      return DEFAULT_ANIMATION_DURATIONS_MS.sin_siphon;
     case "occult_cast":
-      return spec.donorPositions && spec.donorPositions.length > 0
+      return spec.donorPositions &&
+        spec.donorPositions.length > 0 &&
+        !spec.skipInlineDonorSiphon
         ? DEFAULT_ANIMATION_DURATIONS_MS.occult_cast_with_donors
         : DEFAULT_ANIMATION_DURATIONS_MS.occult_cast;
     case "liturgical_command":
@@ -1296,8 +1312,18 @@ export class CanvasAnimationController {
     return this.rafId !== null;
   }
 
-  hasActiveAnimations(): boolean {
-    return this.animations.length > 0;
+  /**
+   * Returns `true` while any enqueued animation's delayed + primary burst window
+   * (`nowMs < anim.startMs + anim.durationMs`, where `startMs = enqueueNow + scaledDelayMs`)
+   * is still active, excluding lingering `ground_decal` aftermath fade tails (`decalDurationMs`).
+   */
+  hasActiveAnimations(nowMs?: number): boolean {
+    if (this.animations.length === 0) return false;
+    const effectiveNow = typeof nowMs === "number" ? nowMs : this.nowFn();
+    this.pruneExpiredAt(effectiveNow);
+    return this.animations.some(
+      (a) => a.durationMs > 0 && effectiveNow < a.startMs + a.durationMs
+    );
   }
 
   getActiveAnimationsSnapshot(nowMs?: number): readonly ActiveCanvasAnimation[] {

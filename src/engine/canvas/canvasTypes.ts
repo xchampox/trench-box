@@ -88,6 +88,13 @@ export interface CombatScatterCanvasOverlaySpec {
   previewMeleeChainUnitIds: string[];
 }
 
+export interface CombatAffectedSpokeTarget {
+  unitId: string;
+  centerWorld: Point2D;
+  baseRadiusInches: number;
+  tone: "enemy" | "friendly" | "melee_chain";
+}
+
 export interface CombatCanvasOverlaySpec {
   attackerId: string;
   fromWorld: Point2D;
@@ -102,6 +109,10 @@ export interface CombatCanvasOverlaySpec {
     enemyUnitIds: string[];
     friendlySplashUnitIds: string[];
     meleeChainFriendlyUnitIds: string[];
+  } | null;
+  affectedSpokes?: {
+    originWorld: Point2D;
+    targets: CombatAffectedSpokeTarget[];
   } | null;
   scatterOverlay?: CombatScatterCanvasOverlaySpec | null;
 }
@@ -199,6 +210,12 @@ export interface BattlefieldCanvasCallbacks {
     rot: number;
     shiftBypass: boolean;
   }) => Point2D;
+  /** Optional hook invoked when a canvas pointerdown cancels an active read-only replay display pass. */
+  onCancelReplay?: () => boolean | void;
+  /** Optional notification invoked on canvas pointer/wheel interaction (e.g. pausing hands-free showcase auto-play). */
+  onUserCanvasInteraction?: () => void;
+  /** Optional predicate suppressing active movement rings & Move+Dash contours (e.g. during hands-free ShowcaseAutoPlayer playback). */
+  shouldSuppressMovementRings?: () => boolean;
 }
 
 export type DragState =

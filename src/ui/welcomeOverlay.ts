@@ -93,12 +93,12 @@ export function countProvingGroundSubfactionGroups(
 
 export function formatProvingGroundBenchSummary(
   benches: ReadonlyArray<{
-    benchCategory?: "faction" | "scenarios";
+    benchCategory?: "faction" | "scenarios" | "showcase";
     tourSteps: readonly unknown[];
   }> = PROVING_GROUND_BENCHES
 ): ProvingGroundBenchSummary {
   const factionBenches = benches.filter(
-    (bench) => bench.benchCategory !== "scenarios"
+    (bench) => !bench.benchCategory || bench.benchCategory === "faction"
   );
   const scenarioBenches = benches.filter(
     (bench) => bench.benchCategory === "scenarios"
@@ -491,6 +491,7 @@ function escapeHtml(raw: string): string {
 
 export interface WelcomeOverlayCallbacks {
   onLaunchInstantClash: () => void;
+  onLaunchShowcase?: () => void;
   onOpenWarbandImport: () => void;
   onOpenMatchSetup: () => void;
   onLoadProvingGroundBench: (benchId: string) => void;
@@ -587,6 +588,16 @@ export class WelcomeOverlay {
           this.setBenchPickerOpen(false);
           this.callbacks.onLoadProvingGroundBench(benchId);
         });
+      });
+
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#wo-watch-showcase")
+      ?.addEventListener("click", () => {
+        if (this.callbacks.onLaunchShowcase) {
+          this.callbacks.onLaunchShowcase();
+        } else {
+          this.callbacks.onLoadProvingGroundBench("fx_showcase");
+        }
       });
 
     this.rootEl
@@ -755,8 +766,11 @@ export class WelcomeOverlay {
       bench: (typeof PROVING_GROUND_BENCHES)[number]
     ): string => {
       const isScenarios = bench.benchCategory === "scenarios";
+      const isShowcase = bench.benchCategory === "showcase";
       const groupCount = countProvingGroundSubfactionGroups(bench.tourSteps);
-      const pillLabel = isScenarios
+      const pillLabel = isShowcase
+        ? `${bench.tourSteps.length} deterministic takes`
+        : isScenarios
         ? `${groupCount}/12 scenarios • ${bench.tourSteps.length} steps`
         : groupCount > 0
         ? `${groupCount} groups • ${bench.tourSteps.length} steps`
@@ -764,7 +778,9 @@ export class WelcomeOverlay {
       return `
         <button
           type="button"
-          class="wo-bench-row${isScenarios ? " is-scenarios" : ""}"
+          class="wo-bench-row${isScenarios ? " is-scenarios" : ""}${
+        isShowcase ? " is-showcase" : ""
+      }"
           data-wo-bench-id="${escapeHtml(bench.id)}"
           title="${escapeHtml(bench.subtitle)}"
         >
@@ -777,12 +793,26 @@ export class WelcomeOverlay {
       `;
     };
 
+    const showcaseBenches = PROVING_GROUND_BENCHES.filter(
+      (b) => b.benchCategory === "showcase"
+    );
     const scenarioBenches = PROVING_GROUND_BENCHES.filter(
       (b) => b.benchCategory === "scenarios"
     );
     const factionBenches = PROVING_GROUND_BENCHES.filter(
-      (b) => b.benchCategory !== "scenarios"
+      (b) => !b.benchCategory || b.benchCategory === "faction"
     );
+
+    const showcaseSectionHtml =
+      showcaseBenches.length > 0
+        ? `
+          <div class="wo-bench-section-head">
+            <span>Tactical FX Reel</span>
+            <span class="wo-bench-category-badge">Deterministic Showcase</span>
+          </div>
+          ${showcaseBenches.map(renderBenchRow).join("")}
+        `
+        : "";
 
     const scenarioSectionHtml =
       scenarioBenches.length > 0
@@ -803,7 +833,7 @@ export class WelcomeOverlay {
       ${factionBenches.map(renderBenchRow).join("")}
     `;
 
-    const benchRowsHtml = `${scenarioSectionHtml}${factionSectionHtml}`;
+    const benchRowsHtml = `${showcaseSectionHtml}${scenarioSectionHtml}${factionSectionHtml}`;
 
     return `
       <div class="wo-stage-frame">
@@ -839,6 +869,9 @@ export class WelcomeOverlay {
 
           <footer class="wo-footer">
             <div class="wo-footer-left">
+              <button type="button" id="wo-watch-showcase" class="action-btn secondary-btn compact-btn" title="Watch the hands-free 8-take 2.5D &amp; Grimdark FX Showcase Reel (?showcase=1)">
+                🎬 Watch Tactical Showcase
+              </button>
               <button type="button" id="wo-open-guide" class="action-btn secondary-btn compact-btn">
                 📖 60-Second Starter Guide (?)
               </button>

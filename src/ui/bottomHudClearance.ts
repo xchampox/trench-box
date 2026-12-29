@@ -563,3 +563,149 @@ export function measureVisibleBenchTourBarRect(
     height: r.height,
   };
 }
+
+/* ============================================================================
+ * M7F.5c — Right-Docked `#xcom-hover-card` Placement Below Top-Right HUD Pills
+ * ========================================================================== */
+
+export const DEFAULT_XCOM_DOCK_RIGHT_PX = 12;
+export const DEFAULT_XCOM_DOCK_TOP_PX = 12;
+export const XCOM_DOCK_STACK_GAP_PX = 8;
+export const DEFAULT_XCOM_DOCK_WIDTH_PX = 316;
+
+/**
+ * Reads the live visible `#combat-hud-log` / `.combat-hud-log` rect inside `container`
+ * (or `document`), safely returning `null` when hidden, unmounted, or in headless Node.
+ */
+export function measureVisibleCombatHudLogRect(
+  container?: HTMLElement | null
+): HudOverlayBoxMeasure | null {
+  const root: { querySelector?: <T extends Element>(s: string) => T | null } | null =
+    container ?? (typeof document !== "undefined" ? document : null);
+  if (!root || typeof root.querySelector !== "function") return null;
+  const el =
+    root.querySelector<HTMLElement>("#combat-hud-log") ??
+    root.querySelector<HTMLElement>(".combat-hud-log");
+  if (!el || el.classList?.contains("hidden")) return null;
+  if (
+    typeof window !== "undefined" &&
+    typeof window.getComputedStyle === "function"
+  ) {
+    try {
+      const cs = window.getComputedStyle(el);
+      if (cs.display === "none" || cs.visibility === "hidden") return null;
+    } catch {
+      // Ignore headless stubs
+    }
+  }
+  if (typeof el.getBoundingClientRect !== "function") return null;
+  const r = el.getBoundingClientRect();
+  if (!r || !(r.width > 2 && r.height > 2)) return null;
+  return {
+    left: r.left,
+    top: r.top,
+    right: r.right,
+    bottom: r.bottom,
+    width: r.width,
+    height: r.height,
+  };
+}
+
+export interface RightDockedXcomPlacementInput {
+  stageRect: StageRectMeasure;
+  benchBarRect?: HudOverlayBoxMeasure | null;
+  combatHudLogRect?: HudOverlayBoxMeasure | null;
+  bottomClearancePx?: number;
+  cardWidthPx?: number;
+  rightInsetPx?: number;
+  defaultTopPx?: number;
+  stackGapPx?: number;
+}
+
+export interface RightDockedXcomPlacementResult {
+  rightPx: number;
+  topPx: number;
+  maxHeightPx: number;
+  stackedBelowBench: boolean;
+  stackedBelowCombatLog: boolean;
+}
+
+/**
+ * Pure right-edge dock solver for `#xcom-hover-card` (`right: 12px`, `left: auto`):
+ * stacks `8px` below whichever top-right HUD pills (`BenchTourBar` and/or `.combat-hud-log`)
+ * are currently visible and horizontally overlap the right-docked card column, bounded cleanly
+ * above `--bottom-hud-clearance`.
+ */
+export function resolveRightDockedXcomCardPlacement(
+  input: RightDockedXcomPlacementInput
+): RightDockedXcomPlacementResult {
+  const rightPx = input.rightInsetPx ?? DEFAULT_XCOM_DOCK_RIGHT_PX;
+  const defaultTop = input.defaultTopPx ?? DEFAULT_XCOM_DOCK_TOP_PX;
+  const gapPx = input.stackGapPx ?? XCOM_DOCK_STACK_GAP_PX;
+  const stageW = Math.max(1, input.stageRect.width || 1000);
+  const stageH = Math.max(1, input.stageRect.height || 700);
+  const cardW =
+    typeof input.cardWidthPx === "number" &&
+    Number.isFinite(input.cardWidthPx) &&
+    input.cardWidthPx > 20 &&
+    input.cardWidthPx < stageW - 1
+      ? input.cardWidthPx
+      : Math.min(DEFAULT_XCOM_DOCK_WIDTH_PX, Math.max(180, stageW - rightPx * 2));
+
+  const cardRightLocal = stageW - rightPx;
+  const cardLeftLocal = Math.max(0, cardRightLocal - cardW);
+
+  let topPx = defaultTop;
+  let stackedBelowBench = false;
+  let stackedBelowCombatLog = false;
+
+  const benchLocal = toLocalOverlayBox(input.benchBarRect, input.stageRect);
+  if (
+    benchLocal &&
+    benchLocal.left < cardRightLocal - 0.5 &&
+    benchLocal.right > cardLeftLocal + 0.5 &&
+    benchLocal.top < stageH * 0.55
+  ) {
+    const nextTop = Math.ceil(benchLocal.bottom + gapPx);
+    if (nextTop > topPx) {
+      topPx = nextTop;
+      stackedBelowBench = true;
+    }
+  }
+
+  const hudLogLocal = toLocalOverlayBox(
+    input.combatHudLogRect,
+    input.stageRect
+  );
+  if (
+    hudLogLocal &&
+    hudLogLocal.left < cardRightLocal - 0.5 &&
+    hudLogLocal.right > cardLeftLocal + 0.5 &&
+    hudLogLocal.top < stageH * 0.72
+  ) {
+    const nextTop = Math.ceil(hudLogLocal.bottom + gapPx);
+    if (nextTop > topPx) {
+      topPx = nextTop;
+      stackedBelowCombatLog = true;
+    }
+  }
+
+  const bottomClearance = Math.max(
+    DEFAULT_BOTTOM_HUD_CLEARANCE_PX,
+    Math.round(input.bottomClearancePx ?? DEFAULT_BOTTOM_HUD_CLEARANCE_PX)
+  );
+  const maxTop = Math.max(defaultTop, stageH - bottomClearance - 96);
+  const clampedTop = Math.round(Math.min(topPx, maxTop));
+  const maxHeightPx = Math.max(
+    96,
+    Math.floor(stageH - clampedTop - bottomClearance - gapPx)
+  );
+
+  return {
+    rightPx,
+    topPx: clampedTop,
+    maxHeightPx,
+    stackedBelowBench,
+    stackedBelowCombatLog,
+  };
+}

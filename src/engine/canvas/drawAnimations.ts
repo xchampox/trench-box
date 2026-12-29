@@ -1551,25 +1551,25 @@ function drawVoidBlinkSwapOverFx(
   const implodeOuterR = computeScaledFxOuterRadiusPx(
     unitRadius,
     rc.pxPerInch,
-    2.25,
-    22
+    3.6,
+    42
   );
   const implodeInnerR = Math.max(
-    3,
-    computeScaledFxOuterRadiusPx(unitRadius, rc.pxPerInch, 0.12, 3)
+    4,
+    computeScaledFxOuterRadiusPx(unitRadius, rc.pxPerInch, 0.14, 4)
   );
   const eruptInnerR = Math.max(
-    3,
-    computeScaledFxOuterRadiusPx(unitRadius, rc.pxPerInch, 0.14, 3)
+    4,
+    computeScaledFxOuterRadiusPx(unitRadius, rc.pxPerInch, 0.16, 4)
   );
   const eruptOuterR = computeScaledFxOuterRadiusPx(
     unitRadius,
     rc.pxPerInch,
-    2.35,
-    22
+    3.6,
+    42
   );
 
-  // Phase 1 — Departure Implosion (`t = 0.00 -> 0.52`): 3 staggered concentric rings pulling outside-in into dark singularity flash
+  // Phase 1 — Departure Implosion (`t = 0.00 -> 0.52`): 5 staggered concentric rings pulling outside-in into dark singularity flash
   const drawImplodingOrigin = (ox: number, oy: number): void => {
     if (t > 0.56) return;
     const p1 = clamp01(t / 0.52);
@@ -1577,51 +1577,54 @@ function drawVoidBlinkSwapOverFx(
 
     // Dark abyssalPlum.pool singularity core tightening inward
     const coreR = Math.max(
-      4,
-      implodeOuterR * 0.48 * (1 - easeOutCubic(p1) * 0.82)
+      5,
+      implodeOuterR * 0.44 * (1 - easeOutCubic(p1) * 0.82)
     );
-    ctx.globalAlpha = 0.68 * (1 - p1 * 0.35) * phaseFade;
+    ctx.globalAlpha = 0.72 * (1 - p1 * 0.32) * phaseFade;
     ctx.fillStyle = GRIMDARK_FX_THEME.abyssalPlum.pool;
     ctx.beginPath();
     ctx.arc(ox, oy, coreR, 0, Math.PI * 2);
     ctx.fill();
 
-    // 3 staggered concentric rings collapsing outside-in (`2.25x -> 0.12x`)
+    // 5 staggered concentric rings collapsing outside-in (`3.6x / >=42px -> 0.14x`)
     const ringColors = [
       GRIMDARK_FX_THEME.abyssalPlum.bright,
       GRIMDARK_FX_THEME.abyssalPlum.violet,
+      GRIMDARK_FX_THEME.abyssalPlum.bright,
+      GRIMDARK_FX_THEME.boneIvoryGlint.glint,
       GRIMDARK_FX_THEME.boneIvoryGlint.glint,
     ] as const;
-    const staggers = [0.0, 0.14, 0.28] as const;
-    for (let i = 0; i < 3; i++) {
+    const ringWidths = [3.2, 2.8, 2.6, 2.2, 1.8] as const;
+    const staggers = [0.0, 0.08, 0.16, 0.24, 0.32] as const;
+    for (let i = 0; i < 5; i++) {
       const startFrac = staggers[i];
       if (p1 < startFrac) continue;
       const localP = clamp01((p1 - startFrac) / (1 - startFrac));
       const eased = easeOutQuad(localP);
       const r = implodeOuterR + (implodeInnerR - implodeOuterR) * eased;
       const ringAlpha =
-        (localP < 0.2 ? localP / 0.2 : 1 - Math.max(0, localP - 0.72) / 0.28) *
-        0.95 *
+        (localP < 0.18 ? localP / 0.18 : 1 - Math.max(0, localP - 0.74) / 0.26) *
+        0.96 *
         phaseFade;
       if (ringAlpha <= 0.01) continue;
       ctx.beginPath();
       ctx.arc(ox, oy, Math.max(2, r), 0, Math.PI * 2);
-      strokeWithObsidianHalo(ctx, ringColors[i], i === 2 ? 2.0 : 2.8, ringAlpha);
+      strokeWithObsidianHalo(ctx, ringColors[i], ringWidths[i], ringAlpha);
     }
 
     // Singularity pinpoint flash right near collapse (`p1 = 0.68 -> 1.0`)
     if (p1 >= 0.68) {
       const flashP = clamp01((p1 - 0.68) / 0.32);
-      const flashAlpha = Math.sin(flashP * Math.PI) * 0.96 * phaseFade;
+      const flashAlpha = Math.sin(flashP * Math.PI) * 0.98 * phaseFade;
       ctx.globalAlpha = flashAlpha;
       ctx.fillStyle = GRIMDARK_FX_THEME.boneIvoryGlint.glint;
       ctx.beginPath();
-      ctx.arc(ox, oy, 3.5 + flashP * 5.5, 0, Math.PI * 2);
+      ctx.arc(ox, oy, 4 + flashP * 6.5, 0, Math.PI * 2);
       ctx.fill();
     }
   };
 
-  // Phase 2 — Arrival Eruption (`t = 0.44 -> 1.00`): 3 staggered concentric rings erupting inside-out (`0.14x -> 2.35x`)
+  // Phase 2 — Arrival Eruption (`t = 0.44 -> 1.00`): 5 staggered concentric rings erupting inside-out (`0.16x -> 3.6x / >=42px`)
   const drawExpandingArrival = (ax: number, ay: number): void => {
     if (t < 0.44) return;
     const p2 = clamp01((t - 0.44) / 0.56);
@@ -1630,43 +1633,47 @@ function drawVoidBlinkSwapOverFx(
     // Brief central abyssalPlum bloom & bone-ivory rift flash on eruption onset
     if (p2 < 0.45) {
       const onsetFade = 1 - p2 / 0.45;
-      ctx.globalAlpha = 0.56 * onsetFade;
+      ctx.globalAlpha = 0.6 * onsetFade;
       ctx.fillStyle = GRIMDARK_FX_THEME.abyssalPlum.pool;
       ctx.beginPath();
       ctx.arc(
         ax,
         ay,
-        eruptInnerR + easeOutCubic(p2 / 0.45) * eruptOuterR * 0.52,
+        eruptInnerR + easeOutCubic(p2 / 0.45) * eruptOuterR * 0.48,
         0,
         Math.PI * 2
       );
       ctx.fill();
 
-      ctx.globalAlpha = 0.9 * onsetFade;
+      ctx.globalAlpha = 0.94 * onsetFade;
       ctx.fillStyle = GRIMDARK_FX_THEME.boneIvoryGlint.glint;
       ctx.beginPath();
-      ctx.arc(ax, ay, 4 + (1 - onsetFade) * 6, 0, Math.PI * 2);
+      ctx.arc(ax, ay, 4.5 + (1 - onsetFade) * 7, 0, Math.PI * 2);
       ctx.fill();
     }
 
-    // 3 staggered concentric rings erupting inside-out (`0.14x -> 2.35x`)
+    // 5 staggered concentric rings erupting inside-out (`0.16x -> 3.6x / >=42px`)
     const ringColors = [
       GRIMDARK_FX_THEME.abyssalPlum.bright,
       GRIMDARK_FX_THEME.abyssalPlum.violet,
+      GRIMDARK_FX_THEME.abyssalPlum.bright,
+      GRIMDARK_FX_THEME.boneIvoryGlint.glint,
       GRIMDARK_FX_THEME.boneIvoryGlint.glint,
     ] as const;
-    const staggers = [0.0, 0.13, 0.26] as const;
-    for (let i = 0; i < 3; i++) {
+    const ringWidths = [3.4, 3.0, 2.6, 2.2, 1.9] as const;
+    const staggers = [0.0, 0.075, 0.15, 0.225, 0.30] as const;
+    for (let i = 0; i < 5; i++) {
       const startFrac = staggers[i];
       if (p2 < startFrac) continue;
       const localP = clamp01((p2 - startFrac) / (1 - startFrac));
       const eased = easeOutCubic(localP);
       const r = eruptInnerR + (eruptOuterR - eruptInnerR) * eased;
-      const ringAlpha = (1 - easeOutQuad(localP)) * 0.96 * Math.max(0.25, overallFade);
+      const ringAlpha =
+        (1 - easeOutQuad(localP)) * 0.97 * Math.max(0.28, overallFade);
       if (ringAlpha <= 0.01) continue;
       ctx.beginPath();
       ctx.arc(ax, ay, Math.max(2, r), 0, Math.PI * 2);
-      strokeWithObsidianHalo(ctx, ringColors[i], i === 2 ? 2.0 : 3.0, ringAlpha);
+      strokeWithObsidianHalo(ctx, ringColors[i], ringWidths[i], ringAlpha);
     }
   };
 
@@ -2847,6 +2854,150 @@ function drawMeleeClashOverFx(
   ctx.restore();
 }
 
+/**
+ * Dedicated `~450ms` pre-cast Sin Siphon phase (`sin_siphon`):
+ * High-contrast curved crimson-`abyssalPlum` siphon arcs with 3 staggered traveling
+ * ember orbs pulling from each remote donor's base into a growing rotating occult
+ * charge-halo on the spellcaster before the outbound spell launches.
+ */
+function drawSinSiphonOverFx(
+  rc: CanvasRenderContext,
+  ctx: CanvasRenderingContext2D,
+  anim: Extract<ActiveCanvasAnimation, { kind: "sin_siphon" }>,
+  t: number
+): void {
+  const casterSc = rc.worldToScreen(anim.casterPos.x, anim.casterPos.y);
+  const rPx = toBaseRadiusPx(rc, anim.casterBaseRadiusInches);
+  const donors = anim.donorPositions;
+  if (donors.length === 0) return;
+
+  const arcEnvelope =
+    t < 0.14
+      ? easeOutCubic(t / 0.14)
+      : t <= 0.84
+      ? 1
+      : clamp01(1 - (t - 0.84) / 0.16);
+
+  ctx.save();
+  ctx.lineCap = "round";
+
+  for (let i = 0; i < donors.length; i++) {
+    const dSc = rc.worldToScreen(donors[i].x, donors[i].y);
+    const midX = (dSc.x + casterSc.x) * 0.5;
+    const midY = (dSc.y + casterSc.y) * 0.5;
+    const dx = casterSc.x - dSc.x;
+    const dy = casterSc.y - dSc.y;
+    const len = Math.max(10, Math.hypot(dx, dy));
+    const sign = i % 2 === 0 ? 1 : -1;
+    const bow = Math.min(48, Math.max(18, len * 0.25));
+    const ctrlX = midX + (-dy / len) * sign * bow;
+    const ctrlY = midY + (dx / len) * sign * bow;
+
+    // Donor departure ring pulse
+    const donorPulseR = Math.max(16, rPx * (1.0 + easeOutCubic(Math.min(1, t * 1.4)) * 0.75));
+    ctx.beginPath();
+    ctx.arc(dSc.x, dSc.y, donorPulseR, 0, Math.PI * 2);
+    strokeWithObsidianHalo(
+      ctx,
+      GRIMDARK_FX_THEME.abyssalPlum.bright,
+      2.2,
+      0.78 * (1 - t * 0.65)
+    );
+
+    // Outer abyssalPlum siphon tether + inner crimson vein with obsidian backing
+    ctx.beginPath();
+    ctx.moveTo(dSc.x, dSc.y);
+    ctx.quadraticCurveTo(ctrlX, ctrlY, casterSc.x, casterSc.y);
+    strokeWithObsidianHalo(
+      ctx,
+      GRIMDARK_FX_THEME.abyssalPlum.bright,
+      3.4,
+      0.86 * arcEnvelope
+    );
+
+    ctx.globalAlpha = 0.9 * arcEnvelope;
+    ctx.strokeStyle = GRIMDARK_FX_THEME.darkCrimsonSplatter.arterial;
+    ctx.lineWidth = 1.8;
+    ctx.setLineDash([7, 5]);
+    ctx.beginPath();
+    ctx.moveTo(dSc.x, dSc.y);
+    ctx.quadraticCurveTo(ctrlX, ctrlY, casterSc.x, casterSc.y);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // 3 bright staggered traveling ember orbs racing from donor -> caster
+    const orbStaggers = [0.0, 0.22, 0.44] as const;
+    for (let k = 0; k < orbStaggers.length; k++) {
+      const sFrac = orbStaggers[k];
+      if (t < sFrac) continue;
+      const localU = clamp01((t - sFrac) / (1 - sFrac));
+      const u = easeOutQuad(localU);
+      const inv = 1 - u;
+      const ox = inv * inv * dSc.x + 2 * inv * u * ctrlX + u * u * casterSc.x;
+      const oy = inv * inv * dSc.y + 2 * inv * u * ctrlY + u * u * casterSc.y;
+      const orbR = k === 0 ? 5.6 : k === 1 ? 4.6 : 3.8;
+      const orbAlpha =
+        (localU < 0.12 ? localU / 0.12 : 1 - Math.max(0, localU - 0.85) / 0.15) *
+        0.98;
+
+      ctx.globalAlpha = orbAlpha * 0.9;
+      ctx.fillStyle = GRIMDARK_FX_THEME.contrastBacking.obsidianHalo;
+      ctx.beginPath();
+      ctx.arc(ox, oy, orbR + 2.2, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.globalAlpha = orbAlpha;
+      ctx.fillStyle =
+        k % 2 === 0
+          ? GRIMDARK_FX_THEME.darkCrimsonSplatter.arterial
+          : GRIMDARK_FX_THEME.abyssalPlum.bright;
+      ctx.beginPath();
+      ctx.arc(ox, oy, orbR, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = GRIMDARK_FX_THEME.boneIvoryGlint.glint;
+      ctx.beginPath();
+      ctx.arc(ox, oy, orbR * 0.45, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  // Growing occult charge-halo around caster peaking right as the spell launches (`t -> 1.0`)
+  const chargeP = easeOutCubic(t);
+  const haloR = Math.max(20, rPx * (0.95 + chargeP * 0.9));
+  const haloAlpha = t < 0.15 ? (t / 0.15) * 0.9 : 0.94 * (1 - Math.max(0, t - 0.92) / 0.08);
+  ctx.save();
+  ctx.translate(casterSc.x, casterSc.y);
+  ctx.rotate(chargeP * 1.4);
+
+  ctx.globalAlpha = 0.28 * chargeP * haloAlpha;
+  ctx.fillStyle = GRIMDARK_FX_THEME.abyssalPlum.pool;
+  ctx.beginPath();
+  ctx.arc(0, 0, haloR * 0.88, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.beginPath();
+  ctx.arc(0, 0, haloR, 0, Math.PI * 2);
+  strokeWithObsidianHalo(
+    ctx,
+    GRIMDARK_FX_THEME.abyssalPlum.bright,
+    3.0,
+    haloAlpha
+  );
+
+  ctx.beginPath();
+  ctx.arc(0, 0, haloR * 0.72, 0, Math.PI * 2);
+  strokeWithObsidianHalo(
+    ctx,
+    GRIMDARK_FX_THEME.darkCrimsonSplatter.arterial,
+    2.0,
+    haloAlpha * 0.9
+  );
+  ctx.restore();
+
+  ctx.restore();
+}
+
 function drawOccultCastOverFx(
   rc: CanvasRenderContext,
   ctx: CanvasRenderingContext2D,
@@ -2855,7 +3006,7 @@ function drawOccultCastOverFx(
 ): void {
   const casterSc = rc.worldToScreen(anim.casterPos.x, anim.casterPos.y);
   const rPx = toBaseRadiusPx(rc, anim.casterBaseRadiusInches);
-  const donors = anim.donorPositions ?? [];
+  const donors = anim.skipInlineDonorSiphon ? [] : anim.donorPositions ?? [];
   const hasDonors = donors.length > 0;
   const fade = computePunchEnvelope(t);
   const el = normalizeElementFilter(anim.element ?? "occult");
@@ -3910,8 +4061,20 @@ function drawFloatingCalloutOverFx(
   const floatY = easeOutCubic(t) * 26;
   const alpha = t <= 0.65 ? 1.0 : clamp01(1 - (t - 0.65) / 0.35);
 
+  const baseLiftPx =
+    anim.tone === "teleport"
+      ? Math.max(
+          rPx + 14,
+          computeScaledFxOuterRadiusPx(
+            resolveAnimRadiusInches(anim),
+            rc.pxPerInch,
+            3.6,
+            42
+          ) + 10
+        )
+      : rPx + 10;
   const cx = sc.x;
-  const cy = sc.y - (rPx + 10 + stackIdx * 20) - floatY;
+  const cy = sc.y - (baseLiftPx + stackIdx * 20) - floatY;
   const borderCol = GRIMDARK_FX_THEME.calloutBorder[anim.tone];
   const fgCol = GRIMDARK_FX_THEME.calloutFg[anim.tone];
 
@@ -4076,6 +4239,8 @@ export function drawOverUnitFxAnimations(
       drawOriginNovaOverFx(rc, ctx, anim, t);
     } else if (anim.kind === "melee_clash") {
       drawMeleeClashOverFx(rc, ctx, anim, t);
+    } else if (anim.kind === "sin_siphon") {
+      drawSinSiphonOverFx(rc, ctx, anim, t);
     } else if (anim.kind === "occult_cast") {
       drawOccultCastOverFx(rc, ctx, anim, t);
     } else if (anim.kind === "liturgical_command") {

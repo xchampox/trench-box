@@ -55,6 +55,7 @@ export interface BenchTourSnapshot {
   awaitingRetreatFreeStrike?: boolean;
   awaitingPendingReactionKind?: string | null;
   awaitingStagedReinforcement?: boolean;
+  awaitingFollowUpTransition?: boolean;
 }
 
 /**
@@ -127,7 +128,7 @@ export function classifyBenchTourResolvedOutcome(input: {
 
 export interface BenchTourDriver {
   armCombatStep: (step: ProvingGroundTourStep) => boolean;
-  executeCombatStep: () => boolean;
+  executeCombatStep: (opts?: { autoDrainSteps?: boolean }) => boolean;
   closeCombatPanel: () => void;
   armLeftHandPath: (unitId: string, destination: Point2D) => boolean;
   executeLeftHandPath: (unitId: string, destination: Point2D) => boolean;
@@ -143,6 +144,10 @@ export interface BenchTourDriver {
   /** Confirms the currently staged reinforcement ghost. */
   confirmStagedReinforcement?: () => boolean;
   focusCamera: (worldPoint: Point2D) => void;
+  /** Optional full-board viewport fit invoked once when loading a `lockFullBoardCamera` bench (e.g. `fx_showcase`). */
+  fitBoardToViewport?: () => void;
+  /** Optional live check for active primary canvas animations (gates `followUp` Part 2 arming until Part 1 FX land). */
+  hasActiveAnimations?: () => boolean;
   openInspectorTab: () => void;
   /** Called right before bench load, step jump, or Retry resets state so transient canvas FX, toasts & Bot timers flush atomically. */
   onBeforeStateReset?: () => void;
@@ -724,7 +729,14 @@ export interface BenchTourControllerOptions {
   explicitSeed?: number | null;
   /** Optional injectable 32-bit seed generator for deterministic unit testing of browser re-seeding. */
   seedGenerator?: () => number;
+  /** Optional timer hooks for deterministic testing of animation-gated `followUp` Part 2 transitions. */
+  setTimer?: (fn: () => void, ms: number) => unknown;
+  clearTimer?: (handle: unknown) => void;
 }
+
+export const BENCH_TOUR_FOLLOWUP_BREATHE_MS = 350;
+export const BENCH_TOUR_ANIM_POLL_MS = 100;
+export const BENCH_TOUR_ANIM_WAIT_MAX_MS = 2400;
 
 let browserSeedNonce = 0;
 
@@ -836,6 +848,11 @@ export class BenchTourController {
   private lastArmedStepIndex: number | null = null;
   private lastResolvedStepIndex: number | null = null;
   private isHandlingSpace = false;
+  private followUpTimer: unknown = null;
+  private followUpGenerationId = 0;
+  private pendingFollowUpStep: ProvingGroundTourStep | null = null;
+  private readonly setTimerFn: (fn: () => void, ms: number) => unknown;
+  private readonly clearTimerFn: (handle: unknown) => void;
 
   constructor(
     store: EngineStore,
@@ -850,6 +867,38 @@ export class BenchTourController {
         ? opts.explicitSeed
         : parseExplicitUrlSeedParam();
     this.seedGenerator = opts?.seedGenerator;
+    this.setTimerFn =
+      opts?.setTimer ??
+      ((fn, ms) =>
+        typeof window !== "undefined" && typeof window.setTimeout === "function"
+          ? window.setTimeout(fn, ms)
+          : setTimeout(fn, ms));
+    this.clearTimerFn =
+      opts?.clearTimer ??
+      ((handle) => {
+        if (handle === null || handle === undefined) return;
+        if (
+          typeof window !== "undefined" &&
+          typeof window.clearTimeout === "function"
+        ) {
+          window.clearTimeout(handle as number);
+        } else {
+          clearTimeout(handle as ReturnType<typeof setTimeout>);
+        }
+      });
+  }
+
+  private cancelPendingFollowUpTransition(): void {
+    this.followUpGenerationId += 1;
+    if (this.followUpTimer !== null && this.followUpTimer !== undefined) {
+      this.clearTimerFn(this.followUpTimer);
+      this.followUpTimer = null;
+    }
+    this.pendingFollowUpStep = null;
+  }
+
+  isPendingFollowUpTransition(): boolean {
+    return this.pendingFollowUpStep !== null;
   }
 
   private shouldUseFreshBrowserEntropy(): boolean {
@@ -910,10 +959,12 @@ export class BenchTourController {
       awaitingStagedReinforcement: Boolean(
         this.driver.hasStagedReinforcement?.()
       ),
+      awaitingFollowUpTransition: this.pendingFollowUpStep !== null,
     };
   }
 
   clear(): void {
+    this.cancelPendingFollowUpTransition();
     this.benchId = null;
     this.stepIndex = 0;
     this.subStepIndex = 0;
@@ -933,6 +984,7 @@ export class BenchTourController {
   ): boolean {
     const bench = getProvingGroundBench(benchId);
     if (!bench || bench.tourSteps.length === 0) return false;
+    this.cancelPendingFollowUpTransition();
     this.benchId = bench.id;
     this.paused = false;
     this.lastArmedStepIndex = null;
@@ -941,9 +993,13 @@ export class BenchTourController {
       0,
       Math.min(bench.tourSteps.length - 1, opts?.stepIndex ?? 0)
     );
-    return this.arm(targetIdx, {
+    const armed = this.arm(targetIdx, {
       forceCleanReset: opts?.forceCleanReset ?? true,
     });
+    if (armed && bench.lockFullBoardCamera) {
+      this.driver.fitBoardToViewport?.();
+    }
+    return armed;
   }
 
   arm(
@@ -952,6 +1008,7 @@ export class BenchTourController {
   ): boolean {
     const bench = this.getBench();
     if (!bench || bench.tourSteps.length === 0) return false;
+    this.cancelPendingFollowUpTransition();
     const clamped = Math.max(0, Math.min(bench.tourSteps.length - 1, index));
     const step = bench.tourSteps[clamped];
 
@@ -988,7 +1045,10 @@ export class BenchTourController {
         reseedBenchMatchStateForBrowser(prepared, {
           explicitSeed: this.explicitSeed,
         });
-      } else if (this.shouldUseFreshBrowserEntropy()) {
+      } else if (
+        !bench.preserveDeterministicSeeds &&
+        this.shouldUseFreshBrowserEntropy()
+      ) {
         reseedBenchMatchStateForBrowser(prepared, {
           previousSeed: this.lastBrowserSeed ?? prepared.matchConfig?.seed,
           seedGenerator: this.seedGenerator,
@@ -1082,9 +1142,11 @@ export class BenchTourController {
       }
     }
 
-    const focusPt = computeTourStepFocusPoint(this.store.getState(), step);
-    if (focusPt) {
-      this.driver.focusCamera(focusPt);
+    if (!bench.lockFullBoardCamera) {
+      const focusPt = computeTourStepFocusPoint(this.store.getState(), step);
+      if (focusPt) {
+        this.driver.focusCamera(focusPt);
+      }
     }
 
     if (preActivationState) {
@@ -1172,97 +1234,161 @@ export class BenchTourController {
     };
   }
 
+  private commitArmFollowUpPart2(step: ProvingGroundTourStep): void {
+    if (!step.followUp || this.subStepIndex !== 0) return;
+    const followActorId = step.followUp.actorId ?? step.actorId;
+    const curState = this.store.getState();
+    const ruleset = this.store.getRuleset();
+    const followProf = findProfileInState(curState, followActorId);
+    const followU = curState.units[followActorId];
+    const followAlive = Boolean(
+      followProf && followU && !followU.flags.includes("ooa")
+    );
+
+    const sameActor = followActorId === step.actorId;
+    if (!followAlive) {
+      this.markResolved(step);
+      return;
+    }
+    if (sameActor && curState.activeActivation?.unitId !== followActorId) {
+      // Same-actor Part 1 ended activation (e.g. failed Diving Charge Risky roll) -> resolve immediately with risky_fail!
+      this.markResolved(step);
+      return;
+    }
+
+    // If Part 2 uses a different actor (e.g. Step 6 switching [YM1] -> [ST1]), cleanly end Part 1 activation and start Part 2 actor
+    if (!sameActor && followProf) {
+      let nextState = curState;
+      if (
+        nextState.activeActivation &&
+        nextState.activeActivation.unitId !== followActorId
+      ) {
+        const prevActProf = findProfileInState(
+          nextState,
+          nextState.activeActivation.unitId
+        );
+        if (prevActProf) {
+          const endRes = applyMatchAction(
+            nextState,
+            {
+              type: "end_activation",
+              side: prevActProf.side,
+              unitId: prevActProf.id,
+            },
+            ruleset
+          );
+          if (endRes.ok) nextState = endRes.state;
+        }
+      }
+      if (nextState.activeActivation?.unitId !== followActorId) {
+        const startRes = applyMatchAction(
+          nextState,
+          {
+            type: "start_activation",
+            side: followProf.side,
+            unitId: followActorId,
+          },
+          ruleset
+        );
+        if (startRes.ok) {
+          nextState = startRes.state;
+          this.store.replaceMatchState(nextState);
+        }
+      }
+    }
+
+    this.subStepIndex = 1;
+    const postState = this.store.getState();
+    this.armedRollTopId = postState.rollLog[0]?.id ?? null;
+    this.armedCombatTopId = postState.combatLog?.[0]?.id ?? null;
+    this.store.selectUnit(followActorId, { forceFocus: true });
+
+    const synth = this.buildFollowUpSynthStep(step)!;
+    if (synth.kind.type === "stage_move") {
+      stageMoveForTourStep(this.store, synth);
+    } else if (
+      synth.kind.type === "shoot" ||
+      synth.kind.type === "melee" ||
+      synth.kind.type === "spell" ||
+      synth.kind.type === "special_action"
+    ) {
+      this.driver.armCombatStep(synth);
+    }
+    const bench = this.getBench();
+    if (!bench?.lockFullBoardCamera) {
+      const focusPt = computeTourStepFocusPoint(this.store.getState(), synth);
+      if (focusPt) {
+        this.driver.focusCamera(focusPt);
+      }
+    }
+    this.phase = "armed";
+  }
+
   /**
-   * Transitions a 2-part combo tour step (e.g. Scenarios Step 6 & Step 13) from
-   * Part 1/2 into Part 2/2 (auto-arming `step.followUp` and keeping `phase === "armed"`),
-   * or marks the step resolved if Part 2/2 just completed (or Part 1 failed a Risky roll
-   * that ended the same actor's activation).
+   * Transitions a 2-part combo tour step (e.g. Scenarios Step 6 & Step 13 or Showcase Stations 4/6/7/8)
+   * from Part 1/2 into Part 2/2 (auto-arming `step.followUp` and keeping `phase === "armed"`),
+   * waiting for active Part 1 canvas animations + `~350ms` breathe beat when animations are in flight.
    */
   private advanceToFollowUpOrResolve(step: ProvingGroundTourStep): void {
     if (step.followUp && this.subStepIndex === 0) {
       const followActorId = step.followUp.actorId ?? step.actorId;
       const curState = this.store.getState();
-      const ruleset = this.store.getRuleset();
       const followProf = findProfileInState(curState, followActorId);
       const followU = curState.units[followActorId];
       const followAlive = Boolean(
         followProf && followU && !followU.flags.includes("ooa")
       );
-
       const sameActor = followActorId === step.actorId;
-      if (!followAlive) {
-        this.markResolved(step);
-        return;
-      }
-      if (sameActor && curState.activeActivation?.unitId !== followActorId) {
-        // Same-actor Part 1 ended activation (e.g. failed Diving Charge Risky roll) -> resolve immediately with risky_fail!
-        this.markResolved(step);
-        return;
-      }
-
-      // If Part 2 uses a different actor (e.g. Step 6 switching [YM1] -> [ST1]), cleanly end Part 1 activation and start Part 2 actor
-      if (!sameActor && followProf) {
-        let nextState = curState;
-        if (
-          nextState.activeActivation &&
-          nextState.activeActivation.unitId !== followActorId
-        ) {
-          const prevActProf = findProfileInState(
-            nextState,
-            nextState.activeActivation.unitId
-          );
-          if (prevActProf) {
-            const endRes = applyMatchAction(
-              nextState,
-              {
-                type: "end_activation",
-                side: prevActProf.side,
-                unitId: prevActProf.id,
-              },
-              ruleset
-            );
-            if (endRes.ok) nextState = endRes.state;
-          }
-        }
-        if (nextState.activeActivation?.unitId !== followActorId) {
-          const startRes = applyMatchAction(
-            nextState,
-            {
-              type: "start_activation",
-              side: followProf.side,
-              unitId: followActorId,
-            },
-            ruleset
-          );
-          if (startRes.ok) {
-            nextState = startRes.state;
-            this.store.replaceMatchState(nextState);
-          }
-        }
-      }
-
-      this.subStepIndex = 1;
-      const postState = this.store.getState();
-      this.armedRollTopId = postState.rollLog[0]?.id ?? null;
-      this.armedCombatTopId = postState.combatLog?.[0]?.id ?? null;
-      this.store.selectUnit(followActorId, { forceFocus: true });
-
-      const synth = this.buildFollowUpSynthStep(step)!;
-      if (synth.kind.type === "stage_move") {
-        stageMoveForTourStep(this.store, synth);
-      } else if (
-        synth.kind.type === "shoot" ||
-        synth.kind.type === "melee" ||
-        synth.kind.type === "spell" ||
-        synth.kind.type === "special_action"
+      if (
+        !followAlive ||
+        (sameActor && curState.activeActivation?.unitId !== followActorId)
       ) {
-        this.driver.armCombatStep(synth);
+        this.markResolved(step);
+        return;
       }
-      const focusPt = computeTourStepFocusPoint(this.store.getState(), synth);
-      if (focusPt) {
-        this.driver.focusCamera(focusPt);
+
+      if (this.driver.hasActiveAnimations?.()) {
+        this.cancelPendingFollowUpTransition();
+        this.pendingFollowUpStep = step;
+        const myGen = this.followUpGenerationId;
+        let waitedMs = 0;
+
+        const finishArm = (): void => {
+          if (this.followUpGenerationId !== myGen) return;
+          this.followUpTimer = null;
+          this.pendingFollowUpStep = null;
+          this.commitArmFollowUpPart2(step);
+          this.emit();
+        };
+
+        const pollAnimations = (): void => {
+          if (this.followUpGenerationId !== myGen) return;
+          if (
+            this.driver.hasActiveAnimations?.() &&
+            waitedMs < BENCH_TOUR_ANIM_WAIT_MAX_MS
+          ) {
+            waitedMs += BENCH_TOUR_ANIM_POLL_MS;
+            this.followUpTimer = this.setTimerFn(
+              pollAnimations,
+              BENCH_TOUR_ANIM_POLL_MS
+            );
+            return;
+          }
+          // Part 1 primary FX settled (or max safety guard reached) -> 350ms breathe beat before arming Part 2
+          this.followUpTimer = this.setTimerFn(
+            finishArm,
+            BENCH_TOUR_FOLLOWUP_BREATHE_MS
+          );
+        };
+
+        this.followUpTimer = this.setTimerFn(
+          pollAnimations,
+          BENCH_TOUR_ANIM_POLL_MS
+        );
+        return;
       }
-      this.phase = "armed";
+
+      this.commitArmFollowUpPart2(step);
       return;
     }
 
@@ -1389,6 +1515,15 @@ export class BenchTourController {
 
     if (opts?.shiftKey) {
       return this.skipNext();
+    }
+
+    // If a deferred animation-gated Part 2 arm is pending and user manually presses Space, arm Part 2 immediately!
+    if (this.pendingFollowUpStep) {
+      const pendingStep = this.pendingFollowUpStep;
+      this.cancelPendingFollowUpTransition();
+      this.commitArmFollowUpPart2(pendingStep);
+      this.emit();
+      return true;
     }
 
     // Priority 1A: Staged reinforcement confirmation takes precedence even on inspect-type phase steps (Step 5)
@@ -1565,7 +1700,9 @@ export class BenchTourController {
         });
       }
     } else {
-      executed = this.driver.executeCombatStep();
+      executed = this.driver.executeCombatStep({
+        autoDrainSteps: !activeStep.interactiveMultiStep,
+      });
     }
 
     if (executed) {
@@ -1899,6 +2036,9 @@ function getBeat1CtaLabel(snap: BenchTourSnapshot): string {
   if (snap.awaitingStagedReinforcement) {
     return "Space: ✓ Confirm Deploy";
   }
+  if (snap.awaitingPendingReactionKind === "combat_scatter") {
+    return "Space: 💥 Resolve Scatter";
+  }
   if (snap.awaitingPendingReactionKind === "combat_pre_injury") {
     return "Space: 🎲 Roll Injury";
   }
@@ -1993,6 +2133,14 @@ export function renderBenchPopoverStepListHtml(
   return rows.join("");
 }
 
+export interface BenchTourBarCallbacks {
+  isAutoPlayActive?: () => boolean;
+  isCleanHudActive?: () => boolean;
+  onToggleAutoPlay?: () => void;
+  onToggleCleanHud?: () => void;
+  onManualUserNav?: () => void;
+}
+
 /**
  * Compact dark tactical HUD widget anchored centered near the top of `#canvas-stage`
  * (visible strictly when `state.matchConfig?.provingGround === true`).
@@ -2001,14 +2149,17 @@ export class BenchTourBar {
   private rootEl: HTMLDivElement;
   private controller: BenchTourController;
   private store: EngineStore;
+  private callbacks: BenchTourBarCallbacks;
 
   constructor(
     canvasStageContainer: HTMLElement,
     store: EngineStore,
-    controller: BenchTourController
+    controller: BenchTourController,
+    callbacks?: BenchTourBarCallbacks
   ) {
     this.store = store;
     this.controller = controller;
+    this.callbacks = callbacks ?? {};
 
     this.rootEl = document.createElement("div");
     this.rootEl.id = "bench-tour-bar";
@@ -2115,6 +2266,42 @@ export class BenchTourBar {
         ? "btour-cta-btn is-inspect"
         : "btour-cta-btn";
 
+    const autoPlayOn = Boolean(this.callbacks.isAutoPlayActive?.());
+    const cleanHudOn = Boolean(this.callbacks.isCleanHudActive?.());
+    const showcaseBtnsHtml =
+      this.callbacks.onToggleAutoPlay || this.callbacks.onToggleCleanHud
+        ? `
+          ${
+            this.callbacks.onToggleAutoPlay
+              ? `<button
+                  type="button"
+                  id="btour-autoplay"
+                  class="btour-icon-btn btour-showcase-btn${
+                    autoPlayOn ? " is-active" : ""
+                  }"
+                  title="${
+                    autoPlayOn
+                      ? "Pause hands-free Auto-Play loop"
+                      : "Start hands-free Auto-Play loop across tour steps"
+                  }"
+                >${autoPlayOn ? "⏸ Pause" : "▶ Auto-Play"}</button>`
+              : ""
+          }
+          ${
+            this.callbacks.onToggleCleanHud
+              ? `<button
+                  type="button"
+                  id="btour-clean-hud"
+                  class="btour-icon-btn btour-showcase-btn${
+                    cleanHudOn ? " is-active" : ""
+                  }"
+                  title="Toggle Clean HUD recording mode (hides sidebars & HUD chrome for full-stage capture)"
+                >🎥 Clean HUD</button>`
+              : ""
+          }
+        `
+        : "";
+
     this.rootEl.innerHTML = `
       <div class="btour-row">
         <div class="btour-header-row">
@@ -2144,6 +2331,7 @@ export class BenchTourBar {
                 }"
                 title="Reset bench cleanly & re-arm Step ${stepNum}"
               >↺ Retry</button>
+              ${showcaseBtnsHtml}
             </div>
           </div>
           <button
@@ -2187,30 +2375,47 @@ export class BenchTourBar {
       .querySelector<HTMLButtonElement>("#btour-prev")
       ?.addEventListener("click", (e) => {
         (e.currentTarget as HTMLButtonElement).blur();
+        this.callbacks.onManualUserNav?.();
         this.controller.prev();
       });
     this.rootEl
       .querySelector<HTMLButtonElement>("#btour-next")
       ?.addEventListener("click", (e) => {
         (e.currentTarget as HTMLButtonElement).blur();
+        this.callbacks.onManualUserNav?.();
         this.controller.skipNext();
       });
     this.rootEl
       .querySelector<HTMLButtonElement>("#btour-retry")
       ?.addEventListener("click", (e) => {
         (e.currentTarget as HTMLButtonElement).blur();
+        this.callbacks.onManualUserNav?.();
         this.controller.retry();
+      });
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#btour-autoplay")
+      ?.addEventListener("click", (e) => {
+        (e.currentTarget as HTMLButtonElement).blur();
+        this.callbacks.onToggleAutoPlay?.();
+      });
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#btour-clean-hud")
+      ?.addEventListener("click", (e) => {
+        (e.currentTarget as HTMLButtonElement).blur();
+        this.callbacks.onToggleCleanHud?.();
       });
     this.rootEl
       .querySelector<HTMLButtonElement>("#btour-cta")
       ?.addEventListener("click", (e) => {
         (e.currentTarget as HTMLButtonElement).blur();
+        this.callbacks.onManualUserNav?.();
         this.controller.handleSpace();
       });
     this.rootEl
       .querySelector<HTMLButtonElement>("#btour-freeplay")
       ?.addEventListener("click", (e) => {
         (e.currentTarget as HTMLButtonElement).blur();
+        this.callbacks.onManualUserNav?.();
         this.controller.pauseToFreePlay();
       });
   }

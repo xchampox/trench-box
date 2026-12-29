@@ -69,6 +69,7 @@ import {
   computeDashMoveAllowance,
   computeDashRollModifiers,
   buildEffectiveMoveTerrainForUnit,
+  closeInProgressMovementActions,
   computeStandardMoveAllowance,
   evaluateActivationEconomy,
   evaluateChargeTargetCandidates,
@@ -81,6 +82,7 @@ import {
   resolveLockedChargeDestination,
   resolveOpponentPerversionChoice,
   resolveUnitChargeBonusSpec,
+  spellUsesCastSpellAction,
   unitHasChthonicVessel,
   unitHasEntropysArrow,
   unitHasLeftHandPath,
@@ -998,6 +1000,23 @@ function commitCombatPlanWithInterrupts(input: {
   const { draft, before, ruleset, descriptor, attackerId, action, plan } = input;
   const attackerProf = findProfile(draft, attackerId);
   if (!attackerProf) return;
+
+  if (draft.activeActivation?.unitId === attackerId) {
+    if (action.actionMode === "shoot") {
+      closeInProgressMovementActions(draft.activeActivation, "shoot");
+    } else if (
+      action.actionMode === "fight" ||
+      action.actionMode === "torture" ||
+      action.isTrampleAction
+    ) {
+      closeInProgressMovementActions(draft.activeActivation, "fight");
+    } else if (
+      action.actionMode === "spell" &&
+      spellUsesCastSpellAction(action.sourceId, ruleset.catalog)
+    ) {
+      closeInProgressMovementActions(draft.activeActivation, "cast_spell");
+    }
+  }
 
   if (plan.removedTerrainIds?.length) {
     const rem = new Set(plan.removedTerrainIds);
@@ -2097,9 +2116,11 @@ export function applyMatchAction(
           partnerSnap = {
             unitId: pp.id, beganActivationDown: pDown, downDecision: pDown ? "pending" : "stood_free", stoodUpFromDown: false,
             movementSlot: null, moveAllowanceInches: computeStandardMoveAllowance(pp, false, pDown, ruleset.catalog, draft, ruleset), moveUsedInches: 0,
+            moveActionClosed: false,
             moveStartPose: { x: roundCoord(pu.x), y: roundCoord(pu.y), rot: roundCoord(normalizeDegrees(pu.rot)) },
             chargeTargetIds: [], chargeBonusRoll: null, dashAttempted: false, dashPassed: false, dashFailedEndPending: false,
             dashAllowanceInches: computeDashMoveAllowance(pp, ruleset, false, draft.rosters[pp.side].faction, pDown, draft), dashUsedInches: 0,
+            dashActionClosed: false,
             dashStartPose: null, activeDragMode: "idle", shootUsed: false, shootWasAssault: false, shootWasHeavy: false,
             fightUsed: false, spellsCastIds: [], taediumRiskyPending: false, appliedTriggers: [pBannerTag],
           };
@@ -2127,10 +2148,11 @@ export function applyMatchAction(
         beganActivationDown: startingDown, refereeOverride: false, downDecision: startingDown ? "pending" : "stood_free",
         stoodUpFromDown: false, movementSlot: null,
         moveAllowanceInches: computeStandardMoveAllowance(p, false, startingDown, ruleset.catalog, draft, ruleset), moveUsedInches: 0,
+        moveActionClosed: false,
         moveStartPose: { x: roundCoord(u.x), y: roundCoord(u.y), rot: roundCoord(normalizeDegrees(u.rot)) },
         chargeTargetIds: [], chargeBonusRoll: null, dashAttempted: false, dashPassed: false, dashFailedEndPending: false,
         dashAllowanceInches: computeDashMoveAllowance(p, ruleset, false, draft.rosters[p.side].faction, startingDown, draft),
-        dashUsedInches: 0, dashStartPose: null, activeDragMode: "idle", shootUsed: false, shootWasAssault: false,
+        dashUsedInches: 0, dashActionClosed: false, dashStartPose: null, activeDragMode: "idle", shootUsed: false, shootWasAssault: false,
         shootWasHeavy: false, fightUsed: false, spellsCastIds: [], taediumRiskyPending: false, appliedTriggers: mainStartTriggers,
       };
       applyStartOfActivationHooksToUnit(draft, ruleset, descriptor, p.id);
@@ -2291,6 +2313,7 @@ export function applyMatchAction(
       ) {
         act.appliedTriggers.push("first_action_non_charge");
       }
+      closeInProgressMovementActions(act, "dash");
       act.dashAttempted = true;
       let passed = false;
       let dashFace = "";
@@ -2396,6 +2419,7 @@ export function applyMatchAction(
       ) {
         act.appliedTriggers.push("first_action_charge");
       }
+      closeInProgressMovementActions(act, "charge");
       act.movementSlot = "charge";
       act.activeDragMode = "charge";
       act.declaredChargeTargetId = requestedTargetId;
@@ -2415,9 +2439,21 @@ export function applyMatchAction(
       const econ = evaluateActivationEconomy(draft, ruleset, act.unitId);
       if (!p || !u || !econ) return fail("Active unit state missing.");
       const mode = cleanPacket.mode;
-      if ((mode === "move" && !econ.moveStatus.enabled) || (mode === "charge" && !econ.chargeStatus.enabled) || (mode === "retreat" && !econ.retreatStatus.enabled) || (mode === "dash" && (!act.dashPassed || act.dashAllowanceInches <= 0))) {
+      if (
+        (mode === "move" && !econ.moveStatus.enabled) ||
+        (mode === "charge" && !econ.chargeStatus.enabled) ||
+        (mode === "retreat" && !econ.retreatStatus.enabled) ||
+        (mode === "dash" &&
+          (!act.dashPassed ||
+            act.dashAllowanceInches <= 0 ||
+            (!act.refereeOverride && Boolean(act.dashActionClosed))))
+      ) {
         return fail(`${mode} is locked.`);
       }
+      closeInProgressMovementActions(
+        act,
+        mode === "dash" ? "continue_dash" : "continue_move"
+      );
 
       if (
         isFromBelowMatch(draft) &&
@@ -3150,6 +3186,9 @@ export function applyMatchAction(
         ? nextVolatileActionInvocationKey(draft, "spell_slavemaster")
         : null;
       if (smVKey) armVolatileReactionForAction(draft, ruleset, caster.id, smVKey);
+      if (spellUsesCastSpellAction("up_slavemaster", ruleset.catalog)) {
+        closeInProgressMovementActions(act, "cast_spell");
+      }
       act.spellsCastIds.push("up_slavemaster");
 
       if (cleanPacket.command === "sacrifice") {
@@ -3238,6 +3277,10 @@ export function applyMatchAction(
           cacheId: cleanPacket.targetScenarioMarkerId,
         });
         if (!check.ok) return fail(check.reason);
+        closeInProgressMovementActions(
+          act,
+          action.actionMode === "shoot" ? "shoot" : "fight"
+        );
 
         const isBotSide =
           resolveSideController(draft, attackerProf.side) === "bot";
@@ -3374,6 +3417,10 @@ export function applyMatchAction(
           rng: nextDeterministicMatchRng(draft, `shrine_${cleanPacket.unitId}`),
         });
         if (!shRes.legal) return fail(shRes.illegalReason ?? "Illegal Field Shrine attack.");
+        closeInProgressMovementActions(
+          act,
+          action.actionMode === "shoot" ? "shoot" : "fight"
+        );
         if (shRes.removedTerrainIds.length > 0) {
           const rem = new Set(shRes.removedTerrainIds);
           draft.terrain = draft.terrain.filter((t) => !rem.has(t.id));
@@ -3897,6 +3944,9 @@ export function applyMatchAction(
       const usedKey = `special_action:${actionId}`;
       if (act.appliedTriggers.includes(usedKey)) {
         return fail(`Special action "${actionId}" already taken this Activation.`);
+      }
+      if (actionId !== "holy_diesel_boost") {
+        closeInProgressMovementActions(act, "special_action");
       }
 
       // Scenario VIII (From Below) — 4 Roll-Free Scenario ★ Actions (Rulebook p. 91)
@@ -6777,6 +6827,7 @@ export function applyMatchAction(
             ruleset
           ),
           moveUsedInches: 0,
+          moveActionClosed: false,
           moveStartPose: {
             x: roundCoord(u.x),
             y: roundCoord(u.y),
@@ -6798,6 +6849,7 @@ export function applyMatchAction(
             draft
           ),
           dashUsedInches: 0,
+          dashActionClosed: false,
           dashStartPose: null,
           activeDragMode: "idle",
           shootUsed: false,

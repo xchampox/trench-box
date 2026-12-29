@@ -36,6 +36,10 @@ import {
 } from "./rulesets/v1_0";
 import "./style.css";
 import { ActivationBar } from "./ui/activationBar";
+import {
+  ActivationReplayController,
+  shallowCloneReplayState,
+} from "./ui/activationReplay";
 import { ActivationRibbon } from "./ui/activationRibbon";
 import { AssistToast } from "./ui/assistToast";
 import {
@@ -81,6 +85,10 @@ import {
 } from "./ui/rightSidebar";
 import { SpawnerDrawer } from "./ui/spawnerDrawer";
 import {
+  ShowcaseAutoPlayer,
+  shouldAutoLaunchShowcaseFromUrl,
+} from "./ui/showcaseAutoPlayer";
+import {
   CombatStep1FxNonceTracker,
   translateMatchStateTransitionToFx,
   type StagedMoveFxHint,
@@ -123,6 +131,8 @@ export interface BootstrappedApp {
   activationBar: ActivationBar;
   benchTourBar: BenchTourBar;
   benchTourController: BenchTourController;
+  activationReplay: ActivationReplayController;
+  showcaseAutoPlayer: ShowcaseAutoPlayer;
   spawnerDrawer: SpawnerDrawer;
   rightSidebar: RightSidebar;
   xcomHoverCard: XcomHoverCard;
@@ -286,6 +296,7 @@ export function bootstrap(): BootstrappedApp {
   let prevFxRevision = store.getStateRevision();
   let prevFxStateSnapshot =
     getFxDurationMultiplier() > 0 ? structuredClone(store.getState()) : null;
+  let prevReplayStateSnapshot = shallowCloneReplayState(store.getState());
 
   let topBar: TopBar | null = null;
   let turnHud: TurnHud | null = null;
@@ -299,6 +310,17 @@ export function bootstrap(): BootstrappedApp {
   let rightSidebar: RightSidebar | null = null;
   let benchTourController: BenchTourController | null = null;
   let benchTourBar: BenchTourBar | null = null;
+  let showcaseAutoPlayer: ShowcaseAutoPlayer | null = null;
+
+  const activationReplay = new ActivationReplayController({
+    getRuleset: () => store.getRuleset(),
+    getCanvas: () => canvasRef,
+    stageContainer: canvasStageEl,
+    onStatusChanged: () => {
+      activationBar?.refresh();
+      combatPanel?.refreshHudLog();
+    },
+  });
 
   const botBeatScheduler = new SparringBeatScheduler({
     getDelayMs: (beatKind) => getBotBeatDelayMs(beatKind),
@@ -328,7 +350,14 @@ export function bootstrap(): BootstrappedApp {
     transientBotScatterOverlay = null;
   };
 
-  const flushTransientFxAndBotBeats = (opts?: { clearToasts?: boolean }): void => {
+  const flushTransientFxAndBotBeats = (opts?: {
+    clearToasts?: boolean;
+    clearReplayTapes?: boolean;
+  }): void => {
+    activationReplay.stopReplay();
+    if (opts?.clearReplayTapes) {
+      activationReplay.clearAllTapes();
+    }
     botBeatScheduler.cancelPendingBeats();
     autoDeployBotActive = false;
     autoDeployBotScheduled = false;
@@ -353,6 +382,7 @@ export function bootstrap(): BootstrappedApp {
   });
 
   const confirmBotAction = (): boolean => {
+    activationReplay.stopReplay();
     canvasRef?.snapInFlightUnitMotions();
     let appliedAny = false;
     let firstError: string | null = null;
@@ -386,6 +416,7 @@ export function bootstrap(): BootstrappedApp {
   };
 
   const applyReactionPacket = (packet: MatchActionPacket): boolean => {
+    activationReplay.stopReplay();
     canvasRef?.snapInFlightUnitMotions();
     const res = aiPreviewCache.applyPacket(store, packet);
     if (!res.ok) {
@@ -440,6 +471,10 @@ export function bootstrap(): BootstrappedApp {
     onCycle: (delta) => {
       combatPanel?.cycleDeckCard(delta);
     },
+    isSuppressed: () =>
+      Boolean(
+        showcaseAutoPlayer?.isPlaying() || showcaseAutoPlayer?.isCleanHud()
+      ),
   });
 
   const syncDockMountsAndSightline = (): void => {
@@ -477,10 +512,20 @@ export function bootstrap(): BootstrappedApp {
     onToast: (msg, tone) => showToast(msg, tone),
     isHumanDispatchLocked: () => getHumanDispatchLock(),
     onBeforeHumanAction: () => {
+      activationReplay.stopReplay();
       canvasRef?.snapInFlightUnitMotions();
     },
     onResetCombatFxNonces: () => {
       combatFxTracker.clear();
+    },
+    canReplayLatest: () => activationReplay.getStatus().hasLatestTape,
+    isReplayActive: () => activationReplay.isPlaying(),
+    onReplayLatest: () => {
+      showcaseAutoPlayer?.notifyUserInteraction();
+      activationReplay.playLatestActivation();
+    },
+    onStopReplay: () => {
+      activationReplay.stopReplay();
     },
     onTogglesChanged: () => {
       syncDockMountsAndSightline();
@@ -492,6 +537,11 @@ export function bootstrap(): BootstrappedApp {
       syncDockMountsAndSightline();
     },
     onActionResolved: () => {
+      const rx = store.getState().pendingReaction;
+      if (!rx || rx.kind !== "combat_pre_injury") {
+        leftTacticalDock?.clearLiveHover();
+        xcomHoverCard.resetAndHide();
+      }
       benchTourController?.notifyExternalResolution();
     },
     onTransientBotScatter: (vis) => {
@@ -897,19 +947,34 @@ export function bootstrap(): BootstrappedApp {
         changeKind === "cancel_gesture"
       ) {
         flushTransientFxAndBotBeats();
-      } else if (getFxDurationMultiplier() > 0 && prevFxStateSnapshot) {
-        const fxSpecs = translateMatchStateTransitionToFx({
-          prev: prevFxStateSnapshot,
+        activationReplay.recordTransition({
+          prev: prevReplayStateSnapshot,
           next: nextSnapshotState,
-          ruleset: store.getRuleset(),
+          changeKind,
           stagedMoveHint: stagedHint,
-          combatFxTracker,
         });
-        if (fxSpecs.length > 0) {
-          canvasRef?.enqueueAnimations(fxSpecs);
+      } else {
+        activationReplay.recordTransition({
+          prev: prevReplayStateSnapshot,
+          next: nextSnapshotState,
+          changeKind,
+          stagedMoveHint: stagedHint,
+        });
+        if (getFxDurationMultiplier() > 0 && prevFxStateSnapshot) {
+          const fxSpecs = translateMatchStateTransitionToFx({
+            prev: prevFxStateSnapshot,
+            next: nextSnapshotState,
+            ruleset: store.getRuleset(),
+            stagedMoveHint: stagedHint,
+            combatFxTracker,
+          });
+          if (fxSpecs.length > 0) {
+            canvasRef?.enqueueAnimations(fxSpecs);
+          }
         }
       }
       prevFxRevision = curFxRev;
+      prevReplayStateSnapshot = shallowCloneReplayState(nextSnapshotState);
       prevFxStateSnapshot =
         getFxDurationMultiplier() > 0
           ? structuredClone(nextSnapshotState)
@@ -997,9 +1062,16 @@ export function bootstrap(): BootstrappedApp {
       !leftDrawerEl.classList.contains("collapsed") &&
       leftTacticalDock?.getActiveMode() === "spawner",
     onStartDrag: () => {
+      activationReplay.stopReplay();
       assistToast.dismiss();
       xcomHoverCard.hide();
     },
+    onCancelReplay: () => activationReplay.stopReplay(),
+    onUserCanvasInteraction: () => {
+      showcaseAutoPlayer?.notifyUserInteraction();
+    },
+    shouldSuppressMovementRings: () =>
+      Boolean(showcaseAutoPlayer?.isPlaying()),
     isGameplayDispatchLocked: () => getHumanDispatchLock(),
     onStagedMoveCommitted: (info) => {
       pendingStagedMoveFxHint = info;
@@ -1224,7 +1296,8 @@ export function bootstrap(): BootstrappedApp {
         syncDockMountsAndSightline();
       },
       onMatchOrMapApplied: () => {
-        flushTransientFxAndBotBeats();
+        showcaseAutoPlayer?.stop();
+        flushTransientFxAndBotBeats({ clearReplayTapes: true });
         benchTourController?.clear();
         aiPreviewCache.clearLastBotAction();
         lastTourFocusPoint = null;
@@ -1267,7 +1340,7 @@ export function bootstrap(): BootstrappedApp {
     onToggleDeedsOverlay: () => gloriousDeedsOverlay.toggle(),
     isDeedsOverlayExpanded: () => gloriousDeedsOverlay.isExpanded(),
     onStagedReinforcementChanged: () => canvasRef?.requestRender(),
-    onMapRerolled: () => flushTransientFxAndBotBeats(),
+    onMapRerolled: () => flushTransientFxAndBotBeats({ clearReplayTapes: true }),
   });
 
   activationRibbon = new ActivationRibbon(topCenterHudEl, store, {
@@ -1275,7 +1348,8 @@ export function bootstrap(): BootstrappedApp {
     onToast: (msg, tone) => showToast(msg, tone),
     onScenarioEndTurn: () => turnHud?.triggerEndTurnToMorale(),
     onOpenLaunchpad: () => {
-      flushTransientFxAndBotBeats();
+      showcaseAutoPlayer?.stop();
+      flushTransientFxAndBotBeats({ clearReplayTapes: true });
       welcomeOverlay?.reopen();
     },
   });
@@ -1444,7 +1518,17 @@ export function bootstrap(): BootstrappedApp {
     },
     isHumanDispatchLocked: () => getHumanDispatchLock(),
     onBeforeHumanAction: () => {
+      activationReplay.stopReplay();
       canvasRef?.snapInFlightUnitMotions();
+    },
+    canReplayLastBot: () => activationReplay.getStatus().hasLastBotTape,
+    isReplayActive: () => activationReplay.isPlaying(),
+    onReplayLastBot: () => {
+      showcaseAutoPlayer?.notifyUserInteraction();
+      activationReplay.playLastBotActivation();
+    },
+    onStopReplay: () => {
+      activationReplay.stopReplay();
     },
   });
 
@@ -1569,7 +1653,7 @@ export function bootstrap(): BootstrappedApp {
       }
       return false;
     },
-    executeCombatStep: () => combatPanel?.executeArmedAction() ?? false,
+    executeCombatStep: (opts) => combatPanel?.executeArmedAction(opts) ?? false,
     closeCombatPanel: () => {
       combatPanel?.close();
       xcomHoverCard.resetAndHide();
@@ -1590,6 +1674,11 @@ export function bootstrap(): BootstrappedApp {
     confirmStagedReinforcement: () =>
       turnHud?.confirmStagedReinforcement() ?? false,
     focusCamera: (worldPoint) => focusCameraOnWorldPoint(worldPoint),
+    fitBoardToViewport: () => {
+      lastTourFocusPoint = null;
+      canvas.fitBoardToViewport(24);
+    },
+    hasActiveAnimations: () => canvas.hasActiveAnimations(),
     openInspectorTab: () => rightSidebar?.setActiveTab("inspector"),
     onBeforeStateReset: () => {
       flushTransientFxAndBotBeats({ clearToasts: true });
@@ -1616,21 +1705,81 @@ export function bootstrap(): BootstrappedApp {
     },
     onStateChanged: (snap) => {
       benchTourBar?.render(snap);
+      showcaseAutoPlayer?.syncTourSnapshot(snap);
       syncDockMountsAndSightline();
       combatPanel?.syncHudLogClearance();
       gloriousDeedsOverlay.syncLayout();
+      xcomHoverCard.syncLayout();
     },
   }, {
     explicitSeed: explicitUrlSeed,
   });
 
-  benchTourBar = new BenchTourBar(canvasStageEl, store, benchTourController);
+  showcaseAutoPlayer = new ShowcaseAutoPlayer({
+    benchTourController,
+    stageContainer: canvasStageEl,
+    hasActiveAnimations: () => canvas.hasActiveAnimations(),
+    onLayoutResize: () => {
+      const lockFullBoard = Boolean(
+        benchTourController?.getBench()?.lockFullBoardCamera
+      );
+      canvas.resize();
+      if (lockFullBoard) {
+        canvas.fitBoardToViewport(24);
+      } else if (lastTourFocusPoint) {
+        focusCameraOnWorldPoint(lastTourFocusPoint);
+      } else {
+        canvas.fitBoard();
+      }
+      window.requestAnimationFrame(() => {
+        canvas.resize();
+        if (lockFullBoard) {
+          canvas.fitBoardToViewport(24);
+        } else if (lastTourFocusPoint) {
+          focusCameraOnWorldPoint(lastTourFocusPoint);
+        }
+      });
+    },
+    onPlayNow: () => {
+      startInstantClashDemo();
+    },
+    onStatusChanged: (status) => {
+      if (status.isPlaying || status.cleanHud) {
+        xcomHoverCard.hide();
+      }
+      canvas.requestRender();
+      if (benchTourController) {
+        benchTourBar?.render(benchTourController.getSnapshot());
+      }
+    },
+  });
+
+  benchTourBar = new BenchTourBar(canvasStageEl, store, benchTourController, {
+    isAutoPlayActive: () => showcaseAutoPlayer?.isPlaying() ?? false,
+    isCleanHudActive: () => showcaseAutoPlayer?.isCleanHud() ?? false,
+    onToggleAutoPlay: () => {
+      activationReplay.stopReplay();
+      showcaseAutoPlayer?.togglePlay();
+    },
+    onToggleCleanHud: () => {
+      showcaseAutoPlayer?.toggleCleanHud();
+    },
+    onManualUserNav: () => {
+      activationReplay.stopReplay();
+      showcaseAutoPlayer?.notifyUserInteraction();
+    },
+  });
 
   let welcomeOverlay: WelcomeOverlay | null = null;
 
   const loadProvingGroundBench = (
     benchId: string,
-    opts?: { updateUrl?: boolean; isReset?: boolean; stepIndex?: number }
+    opts?: {
+      updateUrl?: boolean;
+      isReset?: boolean;
+      stepIndex?: number;
+      preserveShowcaseMode?: boolean;
+    }
   ): boolean => {
     const bench = getProvingGroundBench(benchId);
     if (!bench) {
@@ -1638,7 +1787,10 @@ export function bootstrap(): BootstrappedApp {
       return false;
     }
 
-    flushTransientFxAndBotBeats({ clearToasts: true });
+    if (!opts?.preserveShowcaseMode) {
+      showcaseAutoPlayer?.pause();
+    }
+    flushTransientFxAndBotBeats({ clearToasts: true, clearReplayTapes: true });
     preGameSetupPanel?.closeStandalone({ silent: true });
     aiPreviewCache.clearLastBotAction();
     combatPanel?.close();
@@ -1671,15 +1823,24 @@ export function bootstrap(): BootstrappedApp {
       }
     }
 
+    const lockFullBoard = Boolean(bench.lockFullBoardCamera);
+    if (lockFullBoard) {
+      lastTourFocusPoint = null;
+    }
+
     canvas.resize();
-    if (lastTourFocusPoint) {
+    if (lockFullBoard) {
+      canvas.fitBoardToViewport(24);
+    } else if (lastTourFocusPoint) {
       focusCameraOnWorldPoint(lastTourFocusPoint);
     } else {
       canvas.fitBoard();
     }
     window.requestAnimationFrame(() => {
       canvas.resize();
-      if (lastTourFocusPoint) {
+      if (lockFullBoard) {
+        canvas.fitBoardToViewport(24);
+      } else if (lastTourFocusPoint) {
         focusCameraOnWorldPoint(lastTourFocusPoint);
       } else {
         canvas.ensureTopHudClearance();
@@ -1696,8 +1857,30 @@ export function bootstrap(): BootstrappedApp {
     return true;
   };
 
+  const launchTacticalShowcase = (opts?: {
+    cleanHud?: boolean;
+    autoPlay?: boolean;
+    updateUrl?: boolean;
+  }): boolean => {
+    const loaded = loadProvingGroundBench("fx_showcase", {
+      updateUrl: opts?.updateUrl ?? false,
+      stepIndex: 0,
+      preserveShowcaseMode: true,
+    });
+    if (!loaded) return false;
+    const cleanHud = opts?.cleanHud ?? true;
+    const autoPlay = opts?.autoPlay ?? true;
+    if (autoPlay) {
+      showcaseAutoPlayer?.start({ cleanHud });
+    } else if (cleanHud) {
+      showcaseAutoPlayer?.setCleanHud(true);
+    }
+    return true;
+  };
+
   const startInstantClashDemo = (opts?: { seed?: number | null }): boolean => {
-    flushTransientFxAndBotBeats({ clearToasts: true });
+    showcaseAutoPlayer?.stop();
+    flushTransientFxAndBotBeats({ clearToasts: true, clearReplayTapes: true });
     preGameSetupPanel?.closeStandalone({ silent: true });
     aiPreviewCache.clearLastBotAction();
     benchTourController?.clear();
@@ -1743,6 +1926,9 @@ export function bootstrap(): BootstrappedApp {
   welcomeOverlay = new WelcomeOverlay(canvasStageEl, store, {
     onLaunchInstantClash: () => {
       startInstantClashDemo();
+    },
+    onLaunchShowcase: () => {
+      launchTacticalShowcase({ cleanHud: true, autoPlay: true, updateUrl: false });
     },
     onOpenWarbandImport: () => warbandModal.open(),
     onOpenMatchSetup: () => openPreGameSetup("scenario_match"),
@@ -1823,7 +2009,8 @@ export function bootstrap(): BootstrappedApp {
   appRoot
     .querySelector<HTMLButtonElement>("#modal-confirm-clear")!
     .addEventListener("click", () => {
-      flushTransientFxAndBotBeats();
+      showcaseAutoPlayer?.stop();
+      flushTransientFxAndBotBeats({ clearReplayTapes: true });
       preGameSetupPanel?.closeStandalone({ silent: true });
       benchTourController?.clear();
       aiPreviewCache.clearLastBotAction();
@@ -2024,6 +2211,14 @@ export function bootstrap(): BootstrappedApp {
 
     // Escape mid-drag cancels active drag cleanly with zero Undo entry; next dismisses popovers, Assist toast, and unpinned LoS
     if (e.key === "Escape") {
+      if (showcaseAutoPlayer?.restoreMinimizedPill()) {
+        e.preventDefault();
+        return;
+      }
+      if (activationReplay.stopReplay()) {
+        e.preventDefault();
+        return;
+      }
       if (topBar?.disarmClearConfirm() || topBar?.disarmMatchSetupConfirm()) {
         e.preventDefault();
         return;
@@ -2168,6 +2363,8 @@ export function bootstrap(): BootstrappedApp {
         !canvas.isDraggingUnit()
       ) {
         if (!e.repeat) {
+          activationReplay.stopReplay();
+          showcaseAutoPlayer?.notifyUserInteraction();
           // Snap any in-flight unit motion slide/lunge/arc immediately on Space progression
           canvas.snapInFlightUnitMotions();
           // Priority 1: Active staged reinforcement confirm, open Roll Charge popover,
@@ -2314,10 +2511,12 @@ export function bootstrap(): BootstrappedApp {
     store.setXRayMomentary(false);
   });
 
-  // Optional `?bench=<id>&step=<1-based>` Proving Ground auto-loader (runs strictly AFTER default blank boot)
+  // Optional `?showcase=1` or `?bench=<id>&step=<1-based>` auto-loader (runs strictly AFTER default blank boot)
   const initialSearchParams = new URLSearchParams(window.location.search);
   const initialBenchParam = initialSearchParams.get("bench");
-  if (initialBenchParam) {
+  if (shouldAutoLaunchShowcaseFromUrl(window.location.search)) {
+    launchTacticalShowcase({ cleanHud: true, autoPlay: true, updateUrl: false });
+  } else if (initialBenchParam) {
     const matchedBench = getProvingGroundBench(initialBenchParam);
     if (matchedBench) {
       const rawStepParam = Number.parseInt(
@@ -2364,6 +2563,8 @@ export function bootstrap(): BootstrappedApp {
     activationBar,
     benchTourBar,
     benchTourController,
+    activationReplay,
+    showcaseAutoPlayer: showcaseAutoPlayer!,
     spawnerDrawer,
     rightSidebar,
     xcomHoverCard,

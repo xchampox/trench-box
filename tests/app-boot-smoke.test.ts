@@ -1013,7 +1013,8 @@ describe("App Boot Smoke — index.html Mount Parity, Synchronous Boot & Single 
       const xcomCardEl = app.xcomHoverCard.getRootEl() as unknown as StubElement;
       assert.equal(xcomCardEl.parentElement, canvasStage);
       assert.equal(losSlot?.contains(xcomCardEl), false);
-      assert.equal(app.xcomHoverCard.isDocked(), false);
+      assert.equal(app.xcomHoverCard.isDocked(), true);
+      app.xcomHoverCard.setExpanded(true);
 
       // 2. Activate Sorcerer [SR] and open CombatPanel on Burning Inferno (1 Sin) targeting a legal North enemy
       const st = app.store.getState();
@@ -1652,6 +1653,7 @@ describe("App Boot Smoke — index.html Mount Parity, Synchronous Boot & Single 
 
       const combatEl = app.combatPanel.getRootEl() as unknown as StubElement;
       const xcomEl = app.xcomHoverCard.getRootEl() as unknown as StubElement;
+      app.xcomHoverCard.setExpanded(true);
       const groundBtn = combatEl.querySelector("#cbt-ground-mode-btn");
       assert.ok(groundBtn, "Expected ⊕ Ground button on Burning Inferno");
       assert.ok(

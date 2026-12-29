@@ -599,6 +599,7 @@ describe("Milestone 5B: Playtest UI Fixes, Auto Activation Ticks & Court/Wrath P
       const stageEl = new MiniElement("div");
       dom.body.appendChild(stageEl);
       const hoverCard = new XcomHoverCard(stageEl as unknown as HTMLElement);
+      hoverCard.setExpanded(true);
       hoverCard.update({ x: 300, y: 250 }, preview);
       const cardHtml = hoverCard.getRootEl().innerHTML;
       assert.ok(cardHtml.includes("Undead Fortitude -1 InjD"), `Expected deduplicated pill, got: ${cardHtml}`);

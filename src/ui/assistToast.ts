@@ -15,6 +15,7 @@ import {
   computeInjuryOdds,
   formatOddsPercent,
 } from "../engine/diceOdds";
+import { nextDeterministicMatchRng } from "../engine/matchLoop";
 import type { EngineStore } from "../engine/state";
 import type { ResolvedStuntOutcome } from "../engine/stunts";
 import type {
@@ -1694,6 +1695,29 @@ export class AssistToast {
       ? parseManualDiceCsv(this.physicalInjuryCsv)
       : undefined;
 
+    const stuntRng =
+      state.matchConfig?.seed !== undefined
+        ? (() => {
+            let nextCur = Math.max(0, Math.trunc(state.rngCursor ?? 0));
+            const pseudoDraft = {
+              ...state,
+              rngCursor: nextCur,
+            };
+            const rng = nextDeterministicMatchRng(
+              pseudoDraft,
+              `stunt_${item.kind}_${item.unitId}`
+            );
+            nextCur = pseudoDraft.rngCursor ?? nextCur + 1;
+            this.store.applyMatchStateMutation(
+              (draft) => {
+                draft.rngCursor = nextCur;
+              },
+              { commit: false }
+            );
+            return rng;
+          })()
+        : undefined;
+
     const rollOpts = {
       blessingSpent: this.blessingSpent,
       bloodSpentByOpponent: this.bloodSpentByOpponent,
@@ -1702,6 +1726,7 @@ export class AssistToast {
       manualInjuryDiceMod: this.manualInjuryModDelta,
       manualActionDice,
       manualInjuryDice,
+      rng: stuntRng,
     };
 
     if (item.kind === "dangerous") {

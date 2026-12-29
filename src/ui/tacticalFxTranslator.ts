@@ -515,6 +515,10 @@ export function translateMatchStateTransitionToFx(
     );
 
   if (isTeleportTransition) {
+    const siphonSpec = specs.find((s) => s.kind === "sin_siphon");
+    const teleportDelayMs = siphonSpec
+      ? (siphonSpec.delayMs ?? 0) + getDefaultSpecDurationMs(siphonSpec)
+      : 0;
     for (const m of movedUnits) {
       if (handledMovedIds.has(m.unitId)) continue;
       if (!activeUnitId || m.unitId === activeUnitId || movedUnits.length === 1) {
@@ -524,6 +528,7 @@ export function translateMatchStateTransitionToFx(
           from: toPoint3D(m.prevU),
           to: toPoint3D(m.nextU),
           baseRadiusInches: getBaseRadiusInchesForUnit(next, m.unitId),
+          ...(teleportDelayMs > 0 ? { delayMs: teleportDelayMs } : {}),
         });
         handledMovedIds.add(m.unitId);
       }
@@ -1083,7 +1088,7 @@ export function translateMatchStateTransitionToFx(
         });
       }
     } else if (sp.kind === "void_blink_swap" && !sp.vanishOnly) {
-      const arrivalDelayMs = (sp.delayMs ?? 0) + 230;
+      const arrivalDelayMs = (sp.delayMs ?? 0) + 340;
       pushCallout({
         entityKey: entityKeyForPoint(sp.to, sp.unitId),
         priority: 4,

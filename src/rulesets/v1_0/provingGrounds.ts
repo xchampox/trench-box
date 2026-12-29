@@ -5,6 +5,11 @@ import {
   buildBlackGrail5dBenchState,
 } from "./provingGrounds/blackGrail";
 import {
+  FX_SHOWCASE_7F_CHECKLIST,
+  FX_SHOWCASE_7F_TOUR_STEPS,
+  buildFxShowcase7fInitialBenchState,
+} from "./provingGrounds/fxShowcase7f";
+import {
   HERETIC_5H_CHECKLIST,
   HERETIC_5H_TOUR_STEPS,
   buildHeretic5hBenchState,
@@ -130,6 +135,18 @@ export const PROVING_GROUND_BENCHES: readonly ProvingGroundBenchSpec[] = [
     tourSteps: SCENARIOS_7D_TOUR_STEPS,
     buildState: buildScenarios7dInitialBenchState,
   },
+  {
+    id: "fx_showcase",
+    title: "🎬 Tactical Showcase — 2.5D & Grimdark FX Reel",
+    subtitle:
+      '8 Deterministic Showcase Takes • Hellfire Scatter, Left-Hand Path Blink, Light of Samael Ramp Push, +5" Spire Dive Splat & Crit CLEAVE, Flamethrower Cache, Black Grail Bio-Rush, Holy Shrapnel & FUMBLE, M.U.R.A.D. & Tormentor Chain',
+    benchCategory: "showcase",
+    preserveDeterministicSeeds: true,
+    lockFullBoardCamera: true,
+    checklist: [...FX_SHOWCASE_7F_CHECKLIST],
+    tourSteps: FX_SHOWCASE_7F_TOUR_STEPS,
+    buildState: buildFxShowcase7fInitialBenchState,
+  },
 ];
 
 export function listProvingGroundBenches(): readonly ProvingGroundBenchSpec[] {
@@ -137,7 +154,9 @@ export function listProvingGroundBenches(): readonly ProvingGroundBenchSpec[] {
 }
 
 export function listFactionProvingGroundBenches(): readonly ProvingGroundBenchSpec[] {
-  return PROVING_GROUND_BENCHES.filter((b) => b.benchCategory !== "scenarios");
+  return PROVING_GROUND_BENCHES.filter(
+    (b) => !b.benchCategory || b.benchCategory === "faction"
+  );
 }
 
 export function getProvingGroundBench(

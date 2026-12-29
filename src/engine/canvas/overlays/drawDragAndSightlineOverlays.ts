@@ -18,6 +18,7 @@ import type {
   UnitProfile,
 } from "../../types";
 import {
+  type CombatAffectedSpokeTarget,
   type CombatCanvasOverlaySpec,
   type ActiveUnitDragVisuals,
   VERTEX_HANDLE_RADIUS_PX,
@@ -1621,6 +1622,79 @@ export function drawPolygonVertexHandles(rc: CanvasRenderContext,
   ctx.restore();
 }
 
+function drawDimAffectedUnitSpokes(
+  rc: CanvasRenderContext,
+  ctx: CanvasRenderingContext2D,
+  originWorld: Point2D,
+  targets: readonly CombatAffectedSpokeTarget[]
+): void {
+  if (targets.length === 0) return;
+  const origSc = rc.worldToScreen(originWorld.x, originWorld.y);
+
+  ctx.save();
+  ctx.lineCap = "round";
+
+  for (const t of targets) {
+    const tSc = rc.worldToScreen(t.centerWorld.x, t.centerWorld.y);
+    const rimPx = Math.max(8, t.baseRadiusInches * rc.pxPerInch) + 5;
+    const dx = tSc.x - origSc.x;
+    const dy = tSc.y - origSc.y;
+    const distPx = Math.hypot(dx, dy);
+
+    const spokeStroke =
+      t.tone === "enemy"
+        ? "rgba(248, 113, 113, 0.42)"
+        : t.tone === "melee_chain"
+        ? "rgba(251, 146, 60, 0.50)"
+        : "rgba(251, 191, 36, 0.48)";
+    const bracketStroke =
+      t.tone === "enemy"
+        ? "rgba(248, 113, 113, 0.62)"
+        : t.tone === "melee_chain"
+        ? "rgba(251, 146, 60, 0.72)"
+        : "rgba(251, 191, 36, 0.68)";
+
+    // Dim dashed spoke from blast center / attacker base to affected unit's outer rim
+    if (distPx > rimPx + 3) {
+      const ux = dx / distPx;
+      const uy = dy / distPx;
+      const endX = tSc.x - ux * rimPx;
+      const endY = tSc.y - uy * rimPx;
+      ctx.beginPath();
+      ctx.setLineDash([4, 4]);
+      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = spokeStroke;
+      ctx.moveTo(origSc.x, origSc.y);
+      ctx.lineTo(endX, endY);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    // Soft 4-corner rim bracket around affected unit's base (zero text clutter)
+    ctx.beginPath();
+    const arcSpan = Math.PI * 0.22;
+    for (let q = 0; q < 4; q++) {
+      const centerAng = q * (Math.PI * 0.5) + Math.PI * 0.25;
+      ctx.moveTo(
+        tSc.x + Math.cos(centerAng - arcSpan * 0.5) * rimPx,
+        tSc.y + Math.sin(centerAng - arcSpan * 0.5) * rimPx
+      );
+      ctx.arc(
+        tSc.x,
+        tSc.y,
+        rimPx,
+        centerAng - arcSpan * 0.5,
+        centerAng + arcSpan * 0.5
+      );
+    }
+    ctx.lineWidth = 1.8;
+    ctx.strokeStyle = bracketStroke;
+    ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
 export function drawCombatTargetingOverlay(
   rc: CanvasRenderContext,
   ctx: CanvasRenderingContext2D,
@@ -1750,10 +1824,28 @@ export function drawCombatTargetingOverlay(
       };
 
       if (sc.previewLegal) {
+        const scatterSpokes: CombatAffectedSpokeTarget[] = [];
+        const pushScatterSpoke = (
+          uid: string,
+          tone: "enemy" | "friendly" | "melee_chain"
+        ): void => {
+          const up = rc.store.findUnitProfile(uid);
+          const us = state.units[uid];
+          if (!up || !us) return;
+          const radii = getBaseRadiiInches(up.base);
+          scatterSpokes.push({
+            unitId: uid,
+            centerWorld: { x: us.x, y: us.y },
+            baseRadiusInches: Math.max(0.4, (radii.rx + radii.ry) * 0.5),
+            tone,
+          });
+        };
         for (const eid of sc.previewEnemyUnitIds) {
+          pushScatterSpoke(eid, "enemy");
           drawScatterHitRing(eid, "#ef4444", "rgba(239, 68, 68, 0.22)");
         }
         for (const fid of sc.previewFriendlyUnitIds) {
+          pushScatterSpoke(fid, "friendly");
           drawScatterHitRing(
             fid,
             "#f59e0b",
@@ -1762,6 +1854,7 @@ export function drawCombatTargetingOverlay(
           );
         }
         for (const cid of sc.previewMeleeChainUnitIds) {
+          pushScatterSpoke(cid, "melee_chain");
           drawScatterHitRing(
             cid,
             "#fb923c",
@@ -1769,6 +1862,7 @@ export function drawCombatTargetingOverlay(
             '⚠ 1" MELEE SPLASH'
           );
         }
+        drawDimAffectedUnitSpokes(rc, ctx, sc.previewPoint, scatterSpokes);
       }
 
       // Landed point reticle
@@ -1926,6 +2020,16 @@ export function drawCombatTargetingOverlay(
         '⚠ 1" MELEE SPLASH'
       );
     }
+  }
+
+  // 2.5. Subtle dim dashed spoke lines & rim brackets to every affected area/multi-target unit
+  if (spec.affectedSpokes && spec.affectedSpokes.targets.length > 0) {
+    drawDimAffectedUnitSpokes(
+      rc,
+      ctx,
+      spec.affectedSpokes.originWorld,
+      spec.affectedSpokes.targets
+    );
   }
 
   // 3. Sightline ray from attacker perimeter to hovered/locked target

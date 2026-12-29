@@ -11,6 +11,7 @@
 
 import {
   resolveLobbedBlastPhaseDurationsMs,
+  SIN_SIPHON_LEAD_IN_MS,
   type CanvasAnimationSpec,
   type FxAttackAccents,
   type FxElementFilter,
@@ -61,7 +62,7 @@ export interface CombatDeliveryTranslationResult {
   sinDonorUnitIds: readonly string[];
 }
 
-const REMOTE_SIN_WISP_BEAT_MS = 80;
+const REMOTE_SIN_WISP_BEAT_MS = SIN_SIPHON_LEAD_IN_MS;
 
 const LITURGICAL_COMMAND_ACTION_IDS = new Set<string>([
   "ammunition_sacrament",
@@ -1102,9 +1103,22 @@ function buildAttackDeliverySpecs(input: {
   // (Composes cleanly with Primitive 11 `lobbed_blast` on spells like `Burning Inferno`!)
   // -------------------------------------------------------------------------
   if (isSpell) {
-    const wispBeatMs = donorPositions.length > 0 ? REMOTE_SIN_WISP_BEAT_MS : 0;
+    const hasRemoteDonors = donorPositions.length > 0;
+    const siphonLeadInMs = hasRemoteDonors ? REMOTE_SIN_WISP_BEAT_MS : 0;
     const isBlastSpell =
       blastRadiusInches > 0 || actionMeta.isBurningInferno;
+
+    const specs: CanvasAnimationSpec[] = [];
+    if (hasRemoteDonors) {
+      specs.push({
+        kind: "sin_siphon",
+        casterPos: attackerPos,
+        casterBaseRadiusInches: attackerRadius,
+        donorPositions,
+        durationMs: SIN_SIPHON_LEAD_IN_MS,
+        delayMs: 0,
+      });
+    }
 
     if (isBlastSpell) {
       const aimPt = isFumble
@@ -1123,16 +1137,17 @@ function buildAttackDeliverySpecs(input: {
         aimPoint: aimPt,
         landedPoint: landedPt,
       });
-      const specs: CanvasAnimationSpec[] = [
+      specs.push(
         {
           kind: "occult_cast",
           element: filter.element,
           ...(filter.accents ? { accents: filter.accents } : {}),
           casterPos: attackerPos,
           casterBaseRadiusInches: attackerRadius,
-          donorPositions: donorPositions.length > 0 ? donorPositions : undefined,
+          donorPositions: hasRemoteDonors ? donorPositions : undefined,
+          ...(hasRemoteDonors ? { skipInlineDonorSiphon: true } : {}),
           suppressOutboundHex: true,
-          delayMs: 0,
+          delayMs: siphonLeadInMs,
         },
         {
           kind: "lobbed_blast",
@@ -1143,29 +1158,31 @@ function buildAttackDeliverySpecs(input: {
           aimPoint: aimPt,
           landedPoint: landedPt,
           blastRadiusInches: effBlast,
-          delayMs: wispBeatMs,
-        },
-      ];
-      return { specs, deliveryArrivalMs: wispBeatMs + phases.arrivalMs };
+          delayMs: siphonLeadInMs,
+        }
+      );
+      return { specs, deliveryArrivalMs: siphonLeadInMs + phases.arrivalMs };
     }
 
     const targetPositions = resolvedTargets.map((t) => t.pos);
+    specs.push({
+      kind: "occult_cast",
+      element: filter.element,
+      ...(filter.accents ? { accents: filter.accents } : {}),
+      casterPos: attackerPos,
+      casterBaseRadiusInches: attackerRadius,
+      donorPositions: hasRemoteDonors ? donorPositions : undefined,
+      ...(hasRemoteDonors ? { skipInlineDonorSiphon: true } : {}),
+      targetPositions: targetPositions.length > 0 ? targetPositions : undefined,
+      suppressOutboundHex: false,
+      delayMs: siphonLeadInMs,
+    });
     return {
-      specs: [
-        {
-          kind: "occult_cast",
-          element: filter.element,
-          ...(filter.accents ? { accents: filter.accents } : {}),
-          casterPos: attackerPos,
-          casterBaseRadiusInches: attackerRadius,
-          donorPositions: donorPositions.length > 0 ? donorPositions : undefined,
-          targetPositions: targetPositions.length > 0 ? targetPositions : undefined,
-          suppressOutboundHex: false,
-          delayMs: 0,
-        },
-      ],
+      specs,
       deliveryArrivalMs:
-        targetPositions.length > 0 ? wispBeatMs + 240 : wispBeatMs + 100,
+        targetPositions.length > 0
+          ? siphonLeadInMs + 240
+          : siphonLeadInMs + 100,
     };
   }
 
@@ -1476,7 +1493,8 @@ function buildPendingScatterStageAFx(input: {
         actionHint?.sinDonorUnitIds
       )
     : [];
-  const wispBeatMs = donorPositions.length > 0 ? REMOTE_SIN_WISP_BEAT_MS : 0;
+  const hasRemoteDonors = donorPositions.length > 0;
+  const siphonLeadInMs = hasRemoteDonors ? REMOTE_SIN_WISP_BEAT_MS : 0;
   const murad = isMuradBombardSignal(actionMeta, sourceIdLow, labelLow);
   const filter = resolveCombatAttackFxFilter({
     state: prev,
@@ -1492,6 +1510,16 @@ function buildPendingScatterStageAFx(input: {
   });
 
   const specs: CanvasAnimationSpec[] = [];
+  if (hasRemoteDonors) {
+    specs.push({
+      kind: "sin_siphon",
+      casterPos: attackerPos,
+      casterBaseRadiusInches: getBaseRadiusInches(prev, fin.attackerId),
+      donorPositions,
+      durationMs: SIN_SIPHON_LEAD_IN_MS,
+      delayMs: 0,
+    });
+  }
   if (isSpell) {
     specs.push({
       kind: "occult_cast",
@@ -1499,9 +1527,10 @@ function buildPendingScatterStageAFx(input: {
       ...(filter.accents ? { accents: filter.accents } : {}),
       casterPos: attackerPos,
       casterBaseRadiusInches: getBaseRadiusInches(prev, fin.attackerId),
-      donorPositions: donorPositions.length > 0 ? donorPositions : undefined,
+      donorPositions: hasRemoteDonors ? donorPositions : undefined,
+      ...(hasRemoteDonors ? { skipInlineDonorSiphon: true } : {}),
       suppressOutboundHex: true,
-      delayMs: 0,
+      delayMs: siphonLeadInMs,
     });
   }
   specs.push({
@@ -1515,7 +1544,7 @@ function buildPendingScatterStageAFx(input: {
     ...(murad
       ? { secondaryRippleRadiusInches: Math.max(payload.blastRadiusInches + 0.9, 3.9) }
       : {}),
-    delayMs: wispBeatMs,
+    delayMs: siphonLeadInMs,
   });
   return specs;
 }
@@ -1860,18 +1889,31 @@ function translateSpecialAndAuraDeliveryFx(input: {
         const tp = resolveUnitPos(prev, next, explicitTargetId);
         if (tp) targetPositions.push(tp);
       }
+      const hasRemoteDonors = donorPositions.length > 0;
+      const siphonLeadInMs = hasRemoteDonors ? REMOTE_SIN_WISP_BEAT_MS : 0;
+      if (hasRemoteDonors) {
+        specs.push({
+          kind: "sin_siphon",
+          casterPos,
+          casterBaseRadiusInches: getBaseRadiusInches(prev, actorId),
+          donorPositions,
+          durationMs: SIN_SIPHON_LEAD_IN_MS,
+          delayMs: 0,
+        });
+      }
       specs.push({
         kind: "occult_cast",
         casterPos,
         casterBaseRadiusInches: getBaseRadiusInches(prev, actorId),
-        donorPositions: donorPositions.length > 0 ? donorPositions : undefined,
+        donorPositions: hasRemoteDonors ? donorPositions : undefined,
+        ...(hasRemoteDonors ? { skipInlineDonorSiphon: true } : {}),
         targetPositions: targetPositions.length > 0 ? targetPositions : undefined,
         suppressOutboundHex: false,
+        delayMs: siphonLeadInMs,
       });
       return {
         specs,
-        targetReactionDelayMs:
-          (donorPositions.length > 0 ? REMOTE_SIN_WISP_BEAT_MS : 0) + 95,
+        targetReactionDelayMs: siphonLeadInMs + 95,
         attackerId: actorId,
         isFumbleSelfHit: false,
         sinDonorUnitIds: donorInfo.donorUnitIds,

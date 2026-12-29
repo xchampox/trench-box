@@ -1453,6 +1453,7 @@ describe("Milestone M7E.3 — Diving Charge, 38-Deed Multi-Step Audit, Scenario 
       const stage = dom.document.createElement("div");
       dom.document.body.appendChild(stage);
       const card = new XcomHoverCard(stage as unknown as HTMLElement);
+      card.setExpanded(true);
       card.update(
         { cursorScreen: { x: 350, y: 260 }, targetScreen: { x: 350, y: 260 }, targetLocked: true },
         preview
@@ -1683,6 +1684,7 @@ describe("Milestone M7E.3 — Diving Charge, 38-Deed Multi-Step Audit, Scenario 
         stageMount as unknown as HTMLElement,
         deedsStore
       );
+      deedsOverlay.setCollapsed(false);
       const claimedRow = deedsOverlay
         .getListElement()
         .querySelector('[data-deed-id="gd_bloodletting"]')!;

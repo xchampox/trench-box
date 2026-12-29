@@ -1064,6 +1064,7 @@ export function validateAndNormalizeMatchState(
         moveUsedInches: isFiniteNumber(ps.moveUsedInches)
           ? Math.max(0, roundCoord(ps.moveUsedInches))
           : 0,
+        ...(ps.moveActionClosed ? { moveActionClosed: true } : {}),
         ...(typeof ps.declaredChargeTargetId === "string" && units[ps.declaredChargeTargetId]
           ? { declaredChargeTargetId: ps.declaredChargeTargetId }
           : ps.declaredChargeTargetId === null
@@ -1091,6 +1092,7 @@ export function validateAndNormalizeMatchState(
         dashUsedInches: isFiniteNumber(ps.dashUsedInches)
           ? Math.max(0, roundCoord(ps.dashUsedInches))
           : 0,
+        ...(ps.dashActionClosed ? { dashActionClosed: true } : {}),
         activeDragMode: validDragModes.has(
           ps.activeDragMode as ActiveDragAllowanceMode
         )
@@ -1161,6 +1163,7 @@ export function validateAndNormalizeMatchState(
       moveUsedInches: isFiniteNumber(a.moveUsedInches)
         ? Math.max(0, roundCoord(a.moveUsedInches))
         : 0,
+      ...(a.moveActionClosed ? { moveActionClosed: true } : {}),
       ...(typeof a.declaredChargeTargetId === "string" && units[a.declaredChargeTargetId]
         ? { declaredChargeTargetId: a.declaredChargeTargetId }
         : a.declaredChargeTargetId === null
@@ -1188,6 +1191,7 @@ export function validateAndNormalizeMatchState(
       dashUsedInches: isFiniteNumber(a.dashUsedInches)
         ? Math.max(0, roundCoord(a.dashUsedInches))
         : 0,
+      ...(a.dashActionClosed ? { dashActionClosed: true } : {}),
       activeDragMode: validDragModes.has(
         a.activeDragMode as ActiveDragAllowanceMode
       )
@@ -4474,6 +4478,7 @@ export class EngineStore {
         movementSlot: null,
         moveAllowanceInches: pDown ? 0 : Math.max(0, roundCoord(pMoveAllow)),
         moveUsedInches: 0,
+        moveActionClosed: false,
         chargeTargetIds: [],
         chargeBonusRoll: null,
         dashAttempted: false,
@@ -4481,6 +4486,7 @@ export class EngineStore {
         dashFailedEndPending: false,
         dashAllowanceInches: pDown ? 0 : Math.max(0, roundCoord(pDashAllow)),
         dashUsedInches: 0,
+        dashActionClosed: false,
         activeDragMode: "idle",
         shootUsed: false,
         shootWasAssault: false,
@@ -4533,6 +4539,7 @@ export class EngineStore {
           ? 0
           : Math.max(0, roundCoord(input.moveAllowanceInches)),
         moveUsedInches: 0,
+        moveActionClosed: false,
         chargeTargetIds: [],
         chargeBonusRoll: null,
         dashAttempted: false,
@@ -4542,6 +4549,7 @@ export class EngineStore {
           ? 0
           : Math.max(0, roundCoord(input.dashAllowanceInches)),
         dashUsedInches: 0,
+        dashActionClosed: false,
         activeDragMode: "idle",
         shootUsed: false,
         shootWasAssault: false,
@@ -4607,6 +4615,7 @@ export class EngineStore {
         movementSlot: a.movementSlot,
         moveAllowanceInches: a.moveAllowanceInches,
         moveUsedInches: a.moveUsedInches,
+        ...(a.moveActionClosed ? { moveActionClosed: true } : {}),
         moveStartPose: a.moveStartPose ? { ...a.moveStartPose } : null,
         ...(a.declaredChargeTargetId !== undefined
           ? { declaredChargeTargetId: a.declaredChargeTargetId }
@@ -4621,6 +4630,7 @@ export class EngineStore {
         dashFailedEndPending: a.dashFailedEndPending,
         dashAllowanceInches: a.dashAllowanceInches,
         dashUsedInches: a.dashUsedInches,
+        ...(a.dashActionClosed ? { dashActionClosed: true } : {}),
         dashStartPose: a.dashStartPose ? { ...a.dashStartPose } : null,
         activeDragMode: "idle",
         shootUsed: a.shootUsed,
@@ -4683,6 +4693,7 @@ export class EngineStore {
         movementSlot: incoming.movementSlot,
         moveAllowanceInches: incoming.moveAllowanceInches,
         moveUsedInches: incoming.moveUsedInches,
+        ...(incoming.moveActionClosed ? { moveActionClosed: true } : {}),
         moveStartPose: incoming.moveStartPose ?? {
           x: roundCoord(newActorUnit.x),
           y: roundCoord(newActorUnit.y),
@@ -4701,6 +4712,7 @@ export class EngineStore {
         dashFailedEndPending: incoming.dashFailedEndPending,
         dashAllowanceInches: incoming.dashAllowanceInches,
         dashUsedInches: incoming.dashUsedInches,
+        ...(incoming.dashActionClosed ? { dashActionClosed: true } : {}),
         dashStartPose: incoming.dashStartPose ?? null,
         activeDragMode: "idle",
         shootUsed: incoming.shootUsed,
@@ -4929,6 +4941,9 @@ export class EngineStore {
           }
           a.activeDragMode = "dash";
           a.dashUsedInches = roundCoord(Math.max(0, baseUsed + effectiveSpent));
+          if (a.moveUsedInches > 1e-4) {
+            a.moveActionClosed = true;
+          }
         } else {
           const baseUsed =
             typeof input.usedAtDragStart === "number" &&
@@ -4956,6 +4971,9 @@ export class EngineStore {
             a.activeDragMode = a.movementSlot;
           }
           a.moveUsedInches = roundCoord(Math.max(0, baseUsed + effectiveSpent));
+          if (a.dashAttempted && a.dashPassed) {
+            a.dashActionClosed = true;
+          }
           if (a.movementSlot === "charge") {
             if (typeof input.chargeSucceeded === "boolean") {
               a.chargeSucceeded = input.chargeSucceeded;

@@ -2,12 +2,20 @@ import { formatOddsPercent } from "../engine/diceOdds";
 import type { Point2D } from "../engine/types";
 import type { CombatPreviewContext } from "../rulesets/v1_0";
 import {
+  DEFAULT_BOTTOM_HUD_CLEARANCE_PX,
+  measureVisibleBenchTourBarRect,
+  measureVisibleCombatHudLogRect,
+  resolveRightDockedXcomCardPlacement,
+} from "./bottomHudClearance";
+import {
   partitionCombatModifiers,
   renderModifierChipsHtml,
   renderModifierRowsHtml,
   type ModifierChip,
 } from "./combatModifierChips";
 import { isEditableHotkeyTarget } from "./quickStartGuideModal";
+
+export const XCOM_EXPANDED_STORAGE_KEY = "trench_box_xcom_expanded_v1";
 
 export interface TargetDeckCycleKeyEventLike {
   key: string;
@@ -768,6 +776,10 @@ export interface XcomHoverPositionInput {
 export interface XcomDeckCallbacks {
   onSelectUnit?: (unitId: string) => void;
   onCycle?: (delta: -1 | 1) => void;
+  /** When true (e.g. ShowcaseAutoPlayer actively playing or Clean HUD active), `#xcom-hover-card` stays hidden. */
+  isSuppressed?: () => boolean;
+  /** Optional storage override for deterministic headless unit tests of compact/expanded persistence. */
+  storage?: Pick<Storage, "getItem" | "setItem"> | null;
 }
 
 export interface XcomStep2TargetCardEntry {
@@ -806,8 +818,16 @@ export class XcomHoverCard {
 
   private targetLocked = false;
   private activeDeckUnitId: string | null = null;
-  private deckUnitIds: string[] = [];
   private deckCallbacks: XcomDeckCallbacks | null = null;
+  private expanded = false;
+  private lastStep1Payload: {
+    pos: XcomHoverPositionInput | null;
+    preview: CombatPreviewContext;
+  } | null = null;
+  private lastStep2Payload: {
+    pos: XcomHoverPositionInput | null;
+    snapshot: XcomStep2HoverSnapshot;
+  } | null = null;
 
   constructor(
     canvasStageContainer: HTMLElement,
@@ -815,15 +835,51 @@ export class XcomHoverCard {
   ) {
     this.container = canvasStageContainer;
     this.deckCallbacks = deckCallbacks ?? null;
+    this.expanded = this.readExpandedPref();
     this.cardEl = document.createElement("div");
-    this.cardEl.className = "xcom-hover-card hidden";
+    this.cardEl.id = "xcom-hover-card";
+    this.cardEl.className = "xcom-hover-card is-right-docked hidden";
     this.cardEl.setAttribute("aria-hidden", "true");
     this.cardEl.addEventListener("pointerdown", (e) => {
-      if (this.targetLocked && this.deckUnitIds.length >= 2) {
-        e.stopPropagation();
-      }
+      e.stopPropagation();
     });
     this.container.appendChild(this.cardEl);
+  }
+
+  private getStorage(): Pick<Storage, "getItem" | "setItem"> | null {
+    if (this.deckCallbacks && "storage" in this.deckCallbacks) {
+      return this.deckCallbacks.storage ?? null;
+    }
+    try {
+      if (typeof window !== "undefined" && window.localStorage) {
+        return window.localStorage;
+      }
+      if (typeof localStorage !== "undefined") {
+        return localStorage;
+      }
+    } catch {
+      // Ignore restricted storage contexts
+    }
+    return null;
+  }
+
+  private readExpandedPref(): boolean {
+    try {
+      return this.getStorage()?.getItem(XCOM_EXPANDED_STORAGE_KEY) === "true";
+    } catch {
+      return false;
+    }
+  }
+
+  private persistExpandedPref(expanded: boolean): void {
+    try {
+      this.getStorage()?.setItem(
+        XCOM_EXPANDED_STORAGE_KEY,
+        expanded ? "true" : "false"
+      );
+    } catch {
+      // Ignore storage quota/security errors
+    }
   }
 
   getActiveDeckUnitId(): string | null {
@@ -835,7 +891,38 @@ export class XcomHoverCard {
   }
 
   isDocked(): boolean {
-    return false;
+    return true;
+  }
+
+  isExpanded(): boolean {
+    return this.expanded;
+  }
+
+  setExpanded(expanded: boolean): void {
+    const next = Boolean(expanded);
+    if (this.expanded === next) return;
+    this.expanded = next;
+    this.persistExpandedPref(next);
+    if (!this.cardEl.classList.contains("hidden")) {
+      if (this.lastStep2Payload) {
+        this.updateStep2(
+          this.lastStep2Payload.pos,
+          this.lastStep2Payload.snapshot
+        );
+      } else if (this.lastStep1Payload) {
+        this.update(this.lastStep1Payload.pos, this.lastStep1Payload.preview);
+      }
+    }
+  }
+
+  toggleExpanded(): boolean {
+    this.setExpanded(!this.expanded);
+    return this.expanded;
+  }
+
+  syncLayout(): void {
+    if (this.cardEl.classList.contains("hidden")) return;
+    this.applyDockedPosition();
   }
 
   hide(): void {
@@ -853,14 +940,29 @@ export class XcomHoverCard {
   resetAndHide(): void {
     this.targetLocked = false;
     this.activeDeckUnitId = null;
-    this.deckUnitIds = [];
+    this.lastStep1Payload = null;
+    this.lastStep2Payload = null;
     this.hide();
+  }
+
+  private bindExpandToggle(): void {
+    this.cardEl
+      .querySelector<HTMLButtonElement>("[data-xcom-expand-toggle]")
+      ?.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this.toggleExpanded();
+      });
   }
 
   update(
     posInput: Point2D | XcomHoverPositionInput | null,
     preview: CombatPreviewContext | null
   ): void {
+    if (this.deckCallbacks?.isSuppressed?.()) {
+      this.hide();
+      return;
+    }
+
     const pos: XcomHoverPositionInput | null = !posInput
       ? null
       : "cursorScreen" in posInput
@@ -869,16 +971,25 @@ export class XcomHoverCard {
 
     if (!preview || (!preview.targetUnit && !preview.targetPoint)) {
       this.targetLocked = false;
+      this.lastStep1Payload = null;
+      this.lastStep2Payload = null;
       this.hide();
       return;
     }
 
+    this.lastStep1Payload = { pos, preview };
+    this.lastStep2Payload = null;
     this.targetLocked = Boolean(pos?.targetLocked);
+    this.cardEl.classList.toggle("is-expanded", this.expanded);
+    this.cardEl.classList.toggle("is-compact", !this.expanded);
+    this.cardEl.setAttribute(
+      "data-xcom-mode",
+      this.expanded ? "expanded" : "compact"
+    );
 
     const { action, legality, cover, odds, targetDefense, blastPreview } =
       preview;
     const affectedTargets = preview.affectedTargets ?? [];
-    this.deckUnitIds = affectedTargets.map((t) => t.unitId);
 
     let activeIdx = 0;
     if (affectedTargets.length > 0) {
@@ -931,7 +1042,7 @@ export class XcomHoverCard {
       `;
       this.cardEl.classList.remove("hidden");
       this.cardEl.setAttribute("aria-hidden", "false");
-      this.applyFloatingPosition(pos);
+      this.applyDockedPosition();
       return;
     }
 
@@ -1338,45 +1449,140 @@ export class XcomHoverCard {
         </div>
       `;
 
+    const expandBtnHtml = `<button type="button" id="xcom-expand-toggle" class="xcom-expand-btn" data-xcom-expand-toggle aria-expanded="${
+      this.expanded ? "true" : "false"
+    }" title="${
+      this.expanded
+        ? "Collapse to compact % strip"
+        : "Expand full HIT / INJURY modifiers & Bloodbath details"
+    }">${this.expanded ? "▴" : "▾"}</button>`;
+
+    const compactMetaTags: string[] = [];
+    if (effectiveOdds && effectiveOdds.action.riskyEndActivationProb > 0) {
+      compactMetaTags.push(`<span class="xcom-tag warn">⚡ Risky</span>`);
+    }
+    if (effectiveOdds?.bloodbathComparison) {
+      compactMetaTags.push(`<span class="xcom-tag bb">🩸 BB</span>`);
+    }
+
+    const compactRangeCondition = cover.hasCover
+      ? action.isMeleeAttack
+        ? "OBSTACLE"
+        : "COVER"
+      : legality.isLongRange
+      ? "LONG"
+      : "CLEAR";
+    const compactRangeVal = action.isMeleeAttack || action.isPistolInMelee
+      ? `${legality.gap3D.toFixed(2)}"`
+      : `${legality.gap3D.toFixed(1)}"`;
+    const compactTargetLabel = activeTarget
+      ? `[${activeTarget.profile.code}] ${activeTarget.profile.name}`
+      : targetTitle;
+
     this.cardEl.setAttribute("data-xcom-stage", "step1");
-    this.cardEl.innerHTML = `
-      ${deckStripHtml}
-      <div class="xcom-head">
-        <div class="xcom-title-col">
-          <div class="xcom-wpn">${escapeHtml(action.shortLabel)}</div>
-          <div class="xcom-tgt">${headerTargetHtml}</div>
-        </div>
-        <div class="xcom-head-tags">
-          <span class="xcom-tag neutral">${escapeHtml(rangeBadge)}</span>
-          ${coverTag}
-          ${elevTag}
-        </div>
-      </div>
+    if (!this.expanded) {
+      const compactKillHtml = hasUnspentTough
+        ? `
+          <div class="xcom-odd-box kill tough-active">
+            <span class="xcom-odd-lbl">KILL</span>
+            <strong class="xcom-odd-val${
+              showStripRange ? " is-range" : ""
+            }" data-xcom-kill-if-hit>${
+              showStripRange && effectiveMaxSpend
+                ? `<span class="xhc-range-nowrap">${condStripPct} → ${condStripMaxPct}</span>`
+                : condKillPct
+            }</strong>
+            <span class="xcom-strip-tough-pill"${
+              showStripRange ? " data-xcom-strip-range" : ""
+            }>🛡 ${condStripPct}</span>
+          </div>
+        `
+        : `
+          <div class="xcom-odd-box kill">
+            <span class="xcom-odd-lbl">KILL</span>
+            ${
+              showKillRange && effectiveMaxSpend
+                ? `<strong class="xcom-odd-val is-range" data-xcom-kill-range><span class="xhc-range-nowrap">${condKillPct} → ${condKillMaxPct}</span></strong>`
+                : `<strong class="xcom-odd-val" data-xcom-kill-if-hit>${condKillPct}</strong>`
+            }
+          </div>
+        `;
 
-      <div class="xcom-odds-grid">
-        <div class="xcom-odd-box hit">
-          <span class="xcom-odd-lbl">HIT${
-            preview.critThreshold < 12 ? ` (${preview.critThreshold}+ CRIT)` : ""
-          }</span>
-          <strong class="xcom-odd-val">${hitPct}</strong>
-          <span class="xcom-odd-sub">Crit ${critPct}</span>
+      this.cardEl.innerHTML = `
+        ${deckStripHtml}
+        <div class="xcom-compact-head">
+          <div class="xcom-compact-title" title="${escapeHtml(
+            `${action.shortLabel} → ${compactTargetLabel}`
+          )}">
+            <span class="xcom-wpn">${escapeHtml(action.shortLabel)}</span>
+            <span class="xcom-compact-arrow">→</span>
+            <span class="xcom-compact-tgt">${escapeHtml(compactTargetLabel)}</span>
+            <span class="xcom-compact-sep">•</span>
+            <span class="xcom-tag ${
+              cover.hasCover || legality.isLongRange ? "warn" : "good"
+            }">${escapeHtml(compactRangeVal)} ${escapeHtml(
+        compactRangeCondition
+      )}</span>
+            ${compactMetaTags.join("")}
+            ${xcomToughBadgeHtml}
+          </div>
+          ${expandBtnHtml}
         </div>
-        <div class="xcom-odd-box down">
-          <span class="xcom-odd-lbl">DOWN (IF HIT)</span>
-          ${downValHtml}
-          ${downSubHtml}
+        <div class="xcom-odds-grid is-compact">
+          <div class="xcom-odd-box hit">
+            <span class="xcom-odd-lbl">HIT</span>
+            <strong class="xcom-odd-val">${hitPct}</strong>
+          </div>
+          <div class="xcom-odd-box down">
+            <span class="xcom-odd-lbl">DOWN</span>
+            ${downValHtml}
+          </div>
+          ${compactKillHtml}
         </div>
-        ${killBoxHtml}
-      </div>
+      `;
+    } else {
+      this.cardEl.innerHTML = `
+        ${deckStripHtml}
+        <div class="xcom-head">
+          <div class="xcom-title-col">
+            <div class="xcom-wpn">${escapeHtml(action.shortLabel)}</div>
+            <div class="xcom-tgt">${headerTargetHtml}</div>
+          </div>
+          <div class="xcom-head-tags">
+            <span class="xcom-tag neutral">${escapeHtml(rangeBadge)}</span>
+            ${coverTag}
+            ${elevTag}
+            ${expandBtnHtml}
+          </div>
+        </div>
 
-      ${modRowsHtml}
-      ${
-        alerts.length > 0
-          ? `<div class="xcom-alerts-wrap">${alerts.join("")}</div>`
-          : ""
-      }
-      <div class="xcom-click-hint">${footerHint}</div>
-    `;
+        <div class="xcom-odds-grid">
+          <div class="xcom-odd-box hit">
+            <span class="xcom-odd-lbl">HIT${
+              preview.critThreshold < 12 ? ` (${preview.critThreshold}+ CRIT)` : ""
+            }</span>
+            <strong class="xcom-odd-val">${hitPct}</strong>
+            <span class="xcom-odd-sub">Crit ${critPct}</span>
+          </div>
+          <div class="xcom-odd-box down">
+            <span class="xcom-odd-lbl">DOWN (IF HIT)</span>
+            ${downValHtml}
+            ${downSubHtml}
+          </div>
+          ${killBoxHtml}
+        </div>
+
+        ${modRowsHtml}
+        ${
+          alerts.length > 0
+            ? `<div class="xcom-alerts-wrap">${alerts.join("")}</div>`
+            : ""
+        }
+        <div class="xcom-click-hint">${footerHint}</div>
+      `;
+    }
+
+    this.bindExpandToggle();
 
     if (isStacked && this.targetLocked) {
       this.cardEl
@@ -1403,7 +1609,7 @@ export class XcomHoverCard {
 
     this.cardEl.classList.remove("hidden");
     this.cardEl.setAttribute("aria-hidden", "false");
-    this.applyFloatingPosition(pos);
+    this.applyDockedPosition();
   }
 
   /**
@@ -1411,12 +1617,17 @@ export class XcomHoverCard {
    * - Tile 1 shows `HIT LANDED` / `CRIT HIT` (`✓ <rollTotal>` or `✓ AUTO`) + `Step 2: Injury`.
    * - Tile 2 (`DOWN`) & Tile 3 (`KILL (OoA)`) display the exact post-hit conditional odds
    *   synced live to CombatPanel's Step 2 toggles/steppers.
-   * - Hides stale Step 1 `⚡ Risky End` banner and renders live `🩸 INJURY` chips.
+   * - Hides stale Step 1 `⚡ Risky End` banner and renders live `🩸 INJURY` chips when expanded.
    */
   updateStep2(
     posInput: Point2D | XcomHoverPositionInput | null,
     snapshot: XcomStep2HoverSnapshot | null
   ): void {
+    if (this.deckCallbacks?.isSuppressed?.()) {
+      this.hide();
+      return;
+    }
+
     const pos: XcomHoverPositionInput | null = !posInput
       ? null
       : "cursorScreen" in posInput
@@ -1425,13 +1636,21 @@ export class XcomHoverCard {
 
     if (!snapshot || snapshot.targets.length === 0) {
       this.targetLocked = false;
+      this.lastStep2Payload = null;
       this.hide();
       return;
     }
 
+    this.lastStep2Payload = { pos, snapshot };
+    this.lastStep1Payload = null;
     this.targetLocked = true;
+    this.cardEl.classList.toggle("is-expanded", this.expanded);
+    this.cardEl.classList.toggle("is-compact", !this.expanded);
+    this.cardEl.setAttribute(
+      "data-xcom-mode",
+      this.expanded ? "expanded" : "compact"
+    );
     const targets = snapshot.targets;
-    this.deckUnitIds = targets.map((t) => t.unitId);
 
     const preferredId =
       pos?.activeDeckUnitId ?? snapshot.activeUnitId ?? this.activeDeckUnitId;
@@ -1577,46 +1796,99 @@ export class XcomHoverCard {
         `
         : "";
 
-    this.cardEl.innerHTML = `
-      ${deckStripHtml}
-      <div class="xcom-head">
-        <div class="xcom-title-col">
-          <div class="xcom-wpn">${escapeHtml(snapshot.weaponLabel)}</div>
-          <div class="xcom-tgt">${targetBadgeHtml} <span class="xcom-tgt-name">${escapeHtml(
-      active.name
-    )}</span>${toughBadgeHtml ? ` ${toughBadgeHtml}` : ""}</div>
-        </div>
-        <div class="xcom-head-tags">
-          <span class="xcom-tag good">${escapeHtml(hitTitle)}</span>
-          ${
-            snapshot.rangeBadge
-              ? `<span class="xcom-tag neutral">${escapeHtml(
-                  snapshot.rangeBadge
-                )}</span>`
-              : ""
-          }
-        </div>
-      </div>
+    const expandBtnHtml = `<button type="button" id="xcom-expand-toggle" class="xcom-expand-btn" data-xcom-expand-toggle aria-expanded="${
+      this.expanded ? "true" : "false"
+    }" title="${
+      this.expanded
+        ? "Collapse to compact Step 2 strip"
+        : "Expand live Step 2 INJURY modifiers"
+    }">${this.expanded ? "▴" : "▾"}</button>`;
 
-      <div class="xcom-odds-grid">
-        <div class="xcom-odd-box hit is-landed">
-          <span class="xcom-odd-lbl">${escapeHtml(hitTitle)}</span>
-          <strong class="xcom-odd-val" data-xcom-step2-hit>${escapeHtml(
-            hitVal
-          )}</strong>
-          <span class="xcom-odd-sub">Step 2: Injury</span>
+    if (!this.expanded) {
+      this.cardEl.innerHTML = `
+        ${deckStripHtml}
+        <div class="xcom-compact-head">
+          <div class="xcom-compact-title">
+            <span class="xcom-wpn">${escapeHtml(snapshot.weaponLabel)}</span>
+            <span class="xcom-compact-arrow">→</span>
+            <span class="xcom-compact-tgt">[${escapeHtml(active.code)}] ${escapeHtml(
+        active.name
+      )}</span>
+            <span class="xcom-tag good">${escapeHtml(hitTitle)}</span>
+            ${toughBadgeHtml}
+          </div>
+          ${expandBtnHtml}
         </div>
-        <div class="xcom-odd-box down">
-          <span class="xcom-odd-lbl">DOWN</span>
-          <strong class="xcom-odd-val" data-xcom-step2-down>${downPct}</strong>
-          ${downSubHtml}
+        <div class="xcom-odds-grid is-compact">
+          <div class="xcom-odd-box hit is-landed">
+            <span class="xcom-odd-lbl">${escapeHtml(hitTitle)}</span>
+            <strong class="xcom-odd-val" data-xcom-step2-hit>${escapeHtml(
+              hitVal
+            )}</strong>
+            <span class="xcom-odd-sub">Step 2: Injury</span>
+          </div>
+          <div class="xcom-odd-box down">
+            <span class="xcom-odd-lbl">DOWN</span>
+            <strong class="xcom-odd-val" data-xcom-step2-down>${downPct}</strong>
+          </div>
+          <div class="xcom-odd-box kill${
+            active.hasUnspentTough ? " tough-active" : ""
+          }">
+            <span class="xcom-odd-lbl">KILL (OoA)</span>
+            <strong class="xcom-odd-val" data-xcom-step2-kill>${killPct}</strong>
+            ${
+              active.hasUnspentTough
+                ? `<span class="xcom-strip-tough-pill">🛡 ${stripToughPct}</span>`
+                : ""
+            }
+          </div>
         </div>
-        ${killBoxHtml}
-      </div>
+      `;
+    } else {
+      this.cardEl.innerHTML = `
+        ${deckStripHtml}
+        <div class="xcom-head">
+          <div class="xcom-title-col">
+            <div class="xcom-wpn">${escapeHtml(snapshot.weaponLabel)}</div>
+            <div class="xcom-tgt">${targetBadgeHtml} <span class="xcom-tgt-name">${escapeHtml(
+        active.name
+      )}</span>${toughBadgeHtml ? ` ${toughBadgeHtml}` : ""}</div>
+          </div>
+          <div class="xcom-head-tags">
+            <span class="xcom-tag good">${escapeHtml(hitTitle)}</span>
+            ${
+              snapshot.rangeBadge
+                ? `<span class="xcom-tag neutral">${escapeHtml(
+                    snapshot.rangeBadge
+                  )}</span>`
+                : ""
+            }
+            ${expandBtnHtml}
+          </div>
+        </div>
 
-      ${injuryRowHtml}
-      <div class="xcom-click-hint">🎲 Step 2 — adjust Injury modifiers in Combat Bar &amp; Roll Injury</div>
-    `;
+        <div class="xcom-odds-grid">
+          <div class="xcom-odd-box hit is-landed">
+            <span class="xcom-odd-lbl">${escapeHtml(hitTitle)}</span>
+            <strong class="xcom-odd-val" data-xcom-step2-hit>${escapeHtml(
+              hitVal
+            )}</strong>
+            <span class="xcom-odd-sub">Step 2: Injury</span>
+          </div>
+          <div class="xcom-odd-box down">
+            <span class="xcom-odd-lbl">DOWN</span>
+            <strong class="xcom-odd-val" data-xcom-step2-down>${downPct}</strong>
+            ${downSubHtml}
+          </div>
+          ${killBoxHtml}
+        </div>
+
+        ${injuryRowHtml}
+        <div class="xcom-click-hint">🎲 Step 2 — adjust Injury modifiers in Combat Bar &amp; Roll Injury</div>
+      `;
+    }
+
+    this.bindExpandToggle();
 
     if (isStacked) {
       this.cardEl
@@ -1641,69 +1913,53 @@ export class XcomHoverCard {
 
     this.cardEl.classList.remove("hidden");
     this.cardEl.setAttribute("aria-hidden", "false");
-    this.applyFloatingPosition(pos);
+    this.applyDockedPosition();
   }
 
-  private collectHudObstacles(stageRect: DOMRect): ScreenRect[] {
-    return collectVisibleHudObstacles(stageRect);
+  private readBottomClearancePx(): number {
+    try {
+      const raw =
+        typeof this.container.style?.getPropertyValue === "function"
+          ? this.container.style.getPropertyValue("--bottom-hud-clearance")
+          : "";
+      const parsed = Number.parseFloat(raw);
+      if (Number.isFinite(parsed) && parsed > 0) {
+        return parsed;
+      }
+    } catch {
+      // Ignore headless stubs
+    }
+    return DEFAULT_BOTTOM_HUD_CLEARANCE_PX;
   }
 
-  private applyFloatingPosition(pos: XcomHoverPositionInput | null): void {
-    const stageRect = this.container.getBoundingClientRect();
-    const stageW = stageRect.width || 1000;
-    const stageH = stageRect.height || 700;
-    const cardRect = this.cardEl.getBoundingClientRect();
-    const cardW =
-      cardRect.width > 10 && cardRect.width < stageW - 1
-        ? cardRect.width
-        : 296;
-    const cardH =
-      cardRect.height > 10 && cardRect.height < stageH - 1
-        ? cardRect.height
-        : 196;
-
-    const targetCenter = pos?.targetScreen ?? pos?.cursorScreen ?? {
-      x: stageW * 0.5,
-      y: stageH * 0.42,
-    };
-    const targetBaseR = Math.max(8, pos?.targetBaseRadiusPx ?? 14);
-    const blastR = Math.max(0, pos?.blastRadiusPx ?? 0);
-    const targetAvoidRadius = Math.max(
-      targetBaseR + 24,
-      blastR > 0 ? blastR + 16 : 0
-    );
-
-    const attackerCircle: ScreenAvoidCircle | null = pos?.attackerScreen
+  private applyDockedPosition(): void {
+    const rawStage =
+      typeof this.container.getBoundingClientRect === "function"
+        ? this.container.getBoundingClientRect()
+        : null;
+    const stageRect = rawStage
       ? {
-          x: pos.attackerScreen.x,
-          y: pos.attackerScreen.y,
-          radius: Math.max(8, pos.attackerBaseRadiusPx ?? 14) + 24,
+          left: rawStage.left,
+          top: rawStage.top,
+          width: rawStage.width || 1000,
+          height: rawStage.height || 700,
         }
-      : null;
-
-    const hudObstacles = this.collectHudObstacles(stageRect);
-
-    const solved = solveXcomHoverCardPosition({
-      cardWidth: cardW,
-      cardHeight: cardH,
-      stageBounds: {
-        left: 0,
-        top: 0,
-        right: stageW,
-        bottom: stageH,
-      },
-      target: {
-        x: targetCenter.x,
-        y: targetCenter.y,
-        radius: targetAvoidRadius,
-      },
-      attacker: attackerCircle,
-      hudObstacles,
-      edgePaddingPx: 10,
-      gapPx: 10,
+      : { left: 0, top: 0, width: 1000, height: 700 };
+    const cardRect =
+      typeof this.cardEl.getBoundingClientRect === "function"
+        ? this.cardEl.getBoundingClientRect()
+        : null;
+    const placed = resolveRightDockedXcomCardPlacement({
+      stageRect,
+      benchBarRect: measureVisibleBenchTourBarRect(this.container),
+      combatHudLogRect: measureVisibleCombatHudLogRect(this.container),
+      bottomClearancePx: this.readBottomClearancePx(),
+      cardWidthPx: cardRect?.width,
     });
 
-    this.cardEl.style.left = `${solved.left}px`;
-    this.cardEl.style.top = `${solved.top}px`;
+    this.cardEl.style.left = "auto";
+    this.cardEl.style.right = `${placed.rightPx}px`;
+    this.cardEl.style.top = `${placed.topPx}px`;
+    this.cardEl.style.maxHeight = `${placed.maxHeightPx}px`;
   }
 }
