@@ -549,6 +549,30 @@ export const GRIMDARK_FX_THEME = {
     bright: "#c084fc",
     pool: "rgba(88, 28, 135, 0.52)",
   },
+  blightChartreuse: {
+    primary: "#84cc16",
+    bright: "#a3e635",
+    ichor: "#3f6212",
+    stain: "rgba(63, 98, 18, 0.56)",
+    spore: "#d9f99d",
+  },
+  sacredGold: {
+    primary: "#e5b84b",
+    bright: "#fde68a",
+    ivory: "#fffbeb",
+    halo: "rgba(229, 184, 75, 0.44)",
+  },
+  phosphorTracer: {
+    primary: "#67e8f9",
+    core: "#ecfeff",
+    glow: "rgba(103, 232, 249, 0.48)",
+  },
+  ironChain: {
+    primary: "#94a3b8",
+    dark: "#334155",
+    barb: "#dc2626",
+    glint: "#f8fafc",
+  },
   contrastBacking: {
     obsidianHalo: "rgba(8, 10, 13, 0.85)",
     calloutPillBg: "rgba(11, 13, 16, 0.90)",

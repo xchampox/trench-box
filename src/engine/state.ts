@@ -5155,6 +5155,7 @@ export class EngineStore {
 
     this.canvasPickMode = null;
     this.stagedMove = null;
+    this.lastChangeKind = "mutation";
 
     this.mutate((draft) => {
       const a = draft.activeActivation;

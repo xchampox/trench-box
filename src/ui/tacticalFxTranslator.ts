@@ -1083,6 +1083,7 @@ export function translateMatchStateTransitionToFx(
         });
       }
     } else if (sp.kind === "void_blink_swap" && !sp.vanishOnly) {
+      const arrivalDelayMs = (sp.delayMs ?? 0) + 230;
       pushCallout({
         entityKey: entityKeyForPoint(sp.to, sp.unitId),
         priority: 4,
@@ -1092,7 +1093,7 @@ export function translateMatchStateTransitionToFx(
         label: "✦ TELEPORT",
         tone: "teleport",
         unitRadiusInches: sp.unitRadiusInches ?? sp.baseRadiusInches ?? 0.63,
-        delayMs: sp.delayMs ?? 0,
+        delayMs: arrivalDelayMs,
       });
       if (sp.partnerUnitId && sp.partnerTo) {
         pushCallout({
@@ -1104,7 +1105,7 @@ export function translateMatchStateTransitionToFx(
           label: "✦ TELEPORT",
           tone: "teleport",
           unitRadiusInches: sp.unitRadiusInches ?? sp.baseRadiusInches ?? 0.63,
-          delayMs: sp.delayMs ?? 0,
+          delayMs: arrivalDelayMs,
         });
       }
     } else if (sp.kind === "infection_fx") {
@@ -1183,7 +1184,7 @@ export function translateMatchStateTransitionToFx(
           x: sp.worldPos.x,
           y: sp.worldPos.y,
           z: sp.worldPos.z,
-          label: isFumble ? "💥 FUMBLE" : "⚠ FAIL",
+          label: isFumble ? "⚠ FUMBLE" : "⚠ FAIL",
           tone: "fumble",
           unitRadiusInches: sp.unitRadiusInches ?? sp.baseRadiusInches ?? 0.63,
           delayMs: sp.delayMs ?? 0,

@@ -15,6 +15,29 @@ export interface Point3D {
 
 export type HitFlashTone = "blood" | "white" | "bile" | "gold" | "ash";
 
+export type FxElementFilter =
+  | "kinetic"
+  | "fire"
+  | "gas"
+  | "blight"
+  | "shrapnel"
+  | "occult"
+  | "sacred";
+
+export interface FxAttackAccents {
+  armourPiercing?: boolean;
+  heavyCaliber?: boolean;
+  criticalHit?: boolean;
+  buckshotSpread?: boolean;
+  cleaveSweep?: boolean;
+  chainTether?: boolean;
+  tracerGlow?: boolean;
+  /** Dual-layer splinter rays when a non-shrapnel element (e.g. `sacred`) also radiates shrapnel. */
+  shrapnelSplinters?: boolean;
+  /** Scales critical star-glint burst ~1.3x larger when paired with a weapon critical multiplier. */
+  criticalWeapon?: boolean;
+}
+
 export type MarkerPopKind = "blood" | "infection" | "sin" | "blessing";
 
 export type FloatingCalloutTone =
@@ -166,6 +189,8 @@ export type CanvasAnimationSpec =
       kind: "ballistic_tracer";
       variant: "single" | "automatic_burst" | "shotgun_fan";
       outcome: "hit" | "miss";
+      element?: FxElementFilter;
+      accents?: FxAttackAccents;
       from: Point3D;
       to: Point3D;
       fromBaseRadiusInches?: number;
@@ -175,7 +200,8 @@ export type CanvasAnimationSpec =
     }
   | {
       kind: "stream_cone";
-      element: "fire" | "gas";
+      element: FxElementFilter;
+      accents?: FxAttackAccents;
       from: Point3D;
       to: Point3D;
       coneHalfAngleRad?: number;
@@ -187,6 +213,8 @@ export type CanvasAnimationSpec =
   | {
       kind: "piercing_beam";
       tone?: "blight" | "sulfur" | "iron" | "brass";
+      element?: FxElementFilter;
+      accents?: FxAttackAccents;
       segments: readonly { from: Point3D; to: Point3D }[];
       piercedTargets: readonly { pos: Point3D; baseRadiusInches?: number }[];
       durationMs?: number;
@@ -198,7 +226,8 @@ export type CanvasAnimationSpec =
         | "full_lob_and_detonate"
         | "outbound_to_aim"
         | "scatter_hop_and_detonate";
-      element: "shrapnel" | "fire" | "gas";
+      element: FxElementFilter;
+      accents?: FxAttackAccents;
       from: Point3D;
       aimPoint: Point3D;
       landedPoint?: Point3D;
@@ -209,7 +238,8 @@ export type CanvasAnimationSpec =
     }
   | {
       kind: "origin_nova";
-      element: "gas" | "radiant" | "hellfire" | "blight";
+      element: FxElementFilter | "radiant" | "hellfire";
+      accents?: FxAttackAccents;
       origin: Point3D;
       radiusInches: number;
       baseRadiusInches?: number;
@@ -220,6 +250,8 @@ export type CanvasAnimationSpec =
       kind: "melee_clash";
       variant: "standard" | "cleave_crescent" | "heavy_critical";
       outcome: "hit" | "miss";
+      element?: FxElementFilter;
+      accents?: FxAttackAccents;
       attackerUnitId: string;
       from: Point3D;
       to: Point3D;
@@ -231,6 +263,8 @@ export type CanvasAnimationSpec =
     }
   | {
       kind: "occult_cast";
+      element?: FxElementFilter;
+      accents?: FxAttackAccents;
       casterPos: Point3D;
       casterBaseRadiusInches?: number;
       donorPositions?: readonly Point3D[];
@@ -366,7 +400,7 @@ export const DEFAULT_ANIMATION_DURATIONS_MS = {
   ground_slide: 400,
   impact_lunge: 440,
   airborne_arc: 460,
-  void_blink_swap: 460,
+  void_blink_swap: 520,
   forced_skid_yank: 420,
   stealth_fortify: 680,
   down_shudder: 720,
@@ -377,9 +411,10 @@ export const DEFAULT_ANIMATION_DURATIONS_MS = {
   ballistic_tracer_shotgun: 300,
   stream_cone: 520,
   piercing_beam: 420,
-  lobbed_blast_outbound: 340,
-  lobbed_blast_scatter_hop: 520,
-  lobbed_blast_full: 620,
+  lobbed_blast_outbound: 560,
+  lobbed_blast_scatter_hop: 310,
+  lobbed_blast_detonation: 460,
+  lobbed_blast_full: 1020,
   origin_nova: 540,
   melee_clash_standard: 450,
   melee_clash_cleave: 470,
@@ -409,10 +444,105 @@ export const DEFAULT_DECAL_DURATIONS_MS = {
   blood_splatter: 1500,
   blood_bloodbath: 1750,
   ooa_decal: 1650,
-  lobbed_blast_full: 1550,
-  lobbed_blast_scatter_hop: 1500,
+  lobbed_blast_aftermath: 1150,
+  lobbed_blast_full: 1710,
+  lobbed_blast_scatter_hop: 1460,
   cache_splinter_pop: 1600,
 } as const;
+
+export interface LobbedBlastPhaseDurationsMs {
+  outboundMs: number;
+  hopMs: number;
+  detonationMs: number;
+  arrivalMs: number;
+  totalActiveMs: number;
+  totalDecalMs: number;
+  hasScatterHop: boolean;
+}
+
+/**
+ * Computes deliberate `1x` outbound artillery/grenade flight duration (`560–740ms`)
+ * scaled smoothly across `6"–36"` world throw/shot distance.
+ */
+export function computeLobbedOutboundFlightMs(
+  from: Point3D,
+  to: Point3D
+): number {
+  const dist = Math.hypot(to.x - from.x, to.y - from.y);
+  const frac = clamp01((dist - 6) / 30);
+  return Math.round(560 + frac * 180);
+}
+
+/**
+ * Computes readable `1x` secondary scatter bounce-hop duration (`280–340ms`)
+ * scaled smoothly across `1"–6"` hop distance.
+ */
+export function computeLobbedScatterHopMs(
+  aimPoint: Point3D,
+  landedPoint: Point3D
+): number {
+  const dist = Math.hypot(
+    landedPoint.x - aimPoint.x,
+    landedPoint.y - aimPoint.y
+  );
+  const frac = clamp01((dist - 1) / 5);
+  return Math.round(280 + frac * 60);
+}
+
+export function resolveLobbedBlastPhaseDurationsMs(
+  spec: Pick<
+    Extract<CanvasAnimationSpec, { kind: "lobbed_blast" }>,
+    "phase" | "from" | "aimPoint" | "landedPoint"
+  >
+): LobbedBlastPhaseDurationsMs {
+  const landed = spec.landedPoint ?? spec.aimPoint;
+  const detonationMs = DEFAULT_ANIMATION_DURATIONS_MS.lobbed_blast_detonation;
+  const aftermathMs = DEFAULT_DECAL_DURATIONS_MS.lobbed_blast_aftermath;
+
+  if (spec.phase === "outbound_to_aim") {
+    const outboundMs = computeLobbedOutboundFlightMs(spec.from, spec.aimPoint);
+    const bounceTickMs = 90;
+    return {
+      outboundMs,
+      hopMs: 0,
+      detonationMs: bounceTickMs,
+      arrivalMs: outboundMs,
+      totalActiveMs: outboundMs + bounceTickMs,
+      totalDecalMs: outboundMs + bounceTickMs,
+      hasScatterHop: false,
+    };
+  }
+
+  if (spec.phase === "scatter_hop_and_detonate") {
+    const hopMs = computeLobbedScatterHopMs(spec.aimPoint, landed);
+    return {
+      outboundMs: 0,
+      hopMs,
+      detonationMs,
+      arrivalMs: hopMs,
+      totalActiveMs: hopMs + detonationMs,
+      totalDecalMs: hopMs + aftermathMs,
+      hasScatterHop: true,
+    };
+  }
+
+  const outboundMs = computeLobbedOutboundFlightMs(spec.from, spec.aimPoint);
+  const hasScatterHop =
+    Math.hypot(landed.x - spec.aimPoint.x, landed.y - spec.aimPoint.y) > 0.05;
+  const hopMs = hasScatterHop
+    ? computeLobbedScatterHopMs(spec.aimPoint, landed)
+    : 0;
+  const arrivalMs = outboundMs + hopMs;
+  return {
+    outboundMs,
+    hopMs,
+    detonationMs,
+    arrivalMs,
+    totalActiveMs: arrivalMs + detonationMs,
+    totalDecalMs: arrivalMs + aftermathMs,
+    hasScatterHop,
+  };
+}
 
 export function getDefaultSpecDecalDurationMs(spec: CanvasAnimationSpec): number | undefined {
   if (typeof spec.durationMs === "number" && Number.isFinite(spec.durationMs) && spec.durationMs > 0) {
@@ -428,11 +558,11 @@ export function getDefaultSpecDecalDurationMs(spec: CanvasAnimationSpec): number
         ? DEFAULT_DECAL_DURATIONS_MS.ooa_decal
         : undefined;
     case "lobbed_blast":
-      if (spec.phase === "full_lob_and_detonate") {
-        return DEFAULT_DECAL_DURATIONS_MS.lobbed_blast_full;
-      }
-      if (spec.phase === "scatter_hop_and_detonate") {
-        return DEFAULT_DECAL_DURATIONS_MS.lobbed_blast_scatter_hop;
+      if (
+        spec.phase === "full_lob_and_detonate" ||
+        spec.phase === "scatter_hop_and_detonate"
+      ) {
+        return resolveLobbedBlastPhaseDurationsMs(spec).totalDecalMs;
       }
       return undefined;
     case "scenario_hazard_fx":
@@ -492,13 +622,7 @@ export function getDefaultSpecDurationMs(spec: CanvasAnimationSpec): number {
     case "piercing_beam":
       return DEFAULT_ANIMATION_DURATIONS_MS.piercing_beam;
     case "lobbed_blast":
-      if (spec.phase === "outbound_to_aim") {
-        return DEFAULT_ANIMATION_DURATIONS_MS.lobbed_blast_outbound;
-      }
-      if (spec.phase === "scatter_hop_and_detonate") {
-        return DEFAULT_ANIMATION_DURATIONS_MS.lobbed_blast_scatter_hop;
-      }
-      return DEFAULT_ANIMATION_DURATIONS_MS.lobbed_blast_full;
+      return resolveLobbedBlastPhaseDurationsMs(spec).totalActiveMs;
     case "origin_nova":
       return DEFAULT_ANIMATION_DURATIONS_MS.origin_nova;
     case "melee_clash":
@@ -800,68 +924,70 @@ export function evaluateAnimationPoseForUnit(
   }
 
   if (anim.kind === "void_blink_swap") {
-    const computeArrivalScale = (progress: number): number => {
-      if (progress < 0.16) {
-        return 0.62 + 0.50 * easeOutCubic(progress / 0.16);
-      }
-      if (progress < 0.34) {
-        return 1.12 - 0.12 * easeOutQuad((progress - 0.16) / 0.18);
-      }
-      return 1;
-    };
-    if (anim.unitId === unitId && !anim.vanishOnly) {
+    const evaluateWarpPose = (
+      fromPt: Point3D,
+      toPt: Point3D,
+      vanishOnly: boolean
+    ): VisualUnitPose => {
       if (isDelayedPreImpact) {
         return {
-          x: anim.from.x,
-          y: anim.from.y,
-          z: anim.from.z,
+          x: fromPt.x,
+          y: fromPt.y,
+          z: fromPt.z,
           liftPx: 0,
           offsetPxX: 0,
           offsetPxY: 0,
           alpha: 1,
         };
       }
-      // Crisp phase-in + scale-in pop at arrival coordinate after occult rift flash
-      const alpha = t < 0.22 ? 0.25 + (t / 0.22) * 0.75 : 1;
-      const scale = computeArrivalScale(t);
+      // Phase 1 — Departure Implosion (`t = 0.00 -> 0.48`, synced with visual window `0.00 -> 0.52`):
+      // Hold token at `from`, collapse scale `1.0 -> 0.14`, fade alpha near singularity collapse.
+      if (t < 0.48 || vanishOnly) {
+        const p1 = clamp01(t / 0.48);
+        const collapseCurve = p1 * (0.45 + 0.55 * p1);
+        const scale = Math.max(0.14, 1.0 - 0.86 * collapseCurve);
+        const alpha =
+          p1 < 0.65 ? 1 : clamp01(1 - (p1 - 0.65) / 0.35);
+        return {
+          x: fromPt.x,
+          y: fromPt.y,
+          z: fromPt.z,
+          liftPx: 0,
+          offsetPxX: 0,
+          offsetPxY: 0,
+          alpha: vanishOnly && t >= 0.48 ? 0 : alpha,
+          scale,
+        };
+      }
+      // Phase 2 — Arrival Eruption (`t = 0.48 -> 1.00`, synced with visual eruption `0.44 -> 1.00`):
+      // Materialize at `to` with spring pop `0.16 -> 1.14 -> 1.0`.
+      const p2 = clamp01((t - 0.48) / 0.52);
+      const alpha = p2 < 0.28 ? 0.15 + (p2 / 0.28) * 0.85 : 1;
+      const scale =
+        p2 < 0.52
+          ? 0.16 + 0.98 * easeOutCubic(p2 / 0.52)
+          : 1.14 - 0.14 * easeOutQuad((p2 - 0.52) / 0.48);
       return {
-        x: anim.to.x,
-        y: anim.to.y,
-        z: anim.to.z,
+        x: toPt.x,
+        y: toPt.y,
+        z: toPt.z,
         liftPx: 0,
         offsetPxX: 0,
         offsetPxY: 0,
         alpha,
         scale,
       };
+    };
+
+    if (anim.unitId === unitId) {
+      return evaluateWarpPose(anim.from, anim.to, Boolean(anim.vanishOnly));
     }
     if (
       anim.partnerUnitId === unitId &&
+      anim.partnerFrom &&
       anim.partnerTo
     ) {
-      if (isDelayedPreImpact && anim.partnerFrom) {
-        return {
-          x: anim.partnerFrom.x,
-          y: anim.partnerFrom.y,
-          z: anim.partnerFrom.z,
-          liftPx: 0,
-          offsetPxX: 0,
-          offsetPxY: 0,
-          alpha: 1,
-        };
-      }
-      const alpha = t < 0.22 ? 0.25 + (t / 0.22) * 0.75 : 1;
-      const scale = computeArrivalScale(t);
-      return {
-        x: anim.partnerTo.x,
-        y: anim.partnerTo.y,
-        z: anim.partnerTo.z,
-        liftPx: 0,
-        offsetPxX: 0,
-        offsetPxY: 0,
-        alpha,
-        scale,
-      };
+      return evaluateWarpPose(anim.partnerFrom, anim.partnerTo, false);
     }
   }
 

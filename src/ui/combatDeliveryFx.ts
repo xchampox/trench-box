@@ -9,9 +9,12 @@
  * Zero `MatchState` fields; zero side effects outside the transient nonce tracker.
  */
 
-import type {
-  CanvasAnimationSpec,
-  Point3D,
+import {
+  resolveLobbedBlastPhaseDurationsMs,
+  type CanvasAnimationSpec,
+  type FxAttackAccents,
+  type FxElementFilter,
+  type Point3D,
 } from "../engine/canvas/canvasAnimations";
 import { resolveGroundPointElevationZ } from "../engine/combat";
 import { getBaseRadiiInches } from "../engine/geometry";
@@ -28,6 +31,7 @@ import {
   getPendingCombatPreInjury,
   getPendingCombatScatter,
   parseWeaponKeywords,
+  resolveAmmunitionConferredKeyword,
   type DeferredCombatFinalizationContext,
   type ParsedWeaponKeywords,
   type PendingCombatPreInjuryPayload,
@@ -364,6 +368,8 @@ export function resolveScenarioMarkerTargetPos(input: {
 
 interface ResolvedActionFxMeta {
   sourceId: string;
+  slotKey: string;
+  category: string;
   keywords: string[];
   parsed: ParsedWeaponKeywords;
   isMeleeAttack: boolean;
@@ -379,16 +385,74 @@ interface ResolvedActionFxMeta {
   canPuntGunOvercharge: boolean;
 }
 
+const BLIGHT_BIO_PROFILE_IDS = new Set<string>([
+  "eq_parasitegrenades",
+  "eq_infestedrifle",
+  "eq_visceracannon",
+  "eq_locustspitter",
+  "eq_vomitus",
+  "eq_putridshotgun",
+]);
+
+const SACRED_CONSECRATED_PROFILE_IDS = new Set<string>([
+  "eq_holygrenade",
+  "eq_vengefulscripture",
+  "eq_warcross",
+  "eq_wrathfulcherubface",
+  "eq_donkeysjawbone",
+]);
+
+const OCCULT_PROFILE_IDS = new Set<string>([
+  "eq_demonicauragrenade",
+  "eq_bowoflethe",
+]);
+
+const BUCKSHOT_SHRAPNEL_IDS = new Set<string>([
+  "eq_blunderbuss",
+  "eq_40boreringgun",
+  "eq_alaybozan",
+  "eq_puntgun",
+  "eq_fiendboundgatlinggun",
+]);
+
+const CHAIN_TETHER_IDS = new Set<string>([
+  "eq_tormentorchain",
+  "up_lanceofasmoday",
+  "eq_lanceofasmoday",
+]);
+
+const EXPLICIT_NON_BLAST_FLASK_GRENADE_IDS = new Set<string>([
+  "eq_incendiarygrenades",
+  "eq_molotovcocktail",
+  "eq_parasitegrenades",
+]);
+
+const LIQUID_FIRE_WEAPON_IDS = new Set<string>([
+  "eq_incendiarygrenades",
+  "eq_molotovcocktail",
+]);
+
 function extractSourceIdFromActionKey(actionKey?: string | null): string {
   if (!actionKey) return "";
   const parts = actionKey.split(":");
   if (parts.length >= 2 && parts[1]) {
-    return parts[1].trim().toLowerCase();
+    const raw = parts[1].trim().toLowerCase();
+    const hashIdx = raw.indexOf("#");
+    return hashIdx >= 0 ? raw.slice(0, hashIdx) : raw;
   }
   const hashIdx = actionKey.indexOf("#");
   return (hashIdx >= 0 ? actionKey.slice(0, hashIdx) : actionKey)
     .trim()
     .toLowerCase();
+}
+
+function extractSlotKeyFromActionKey(actionKey?: string | null): string {
+  if (!actionKey) return "";
+  const parts = actionKey.split(":");
+  if (parts.length >= 2 && parts[1]) {
+    return parts[1].trim().toLowerCase();
+  }
+  return actionKey.trim().toLowerCase();
 }
 
 function resolveActionFxMeta(
@@ -401,11 +465,16 @@ function resolveActionFxMeta(
   weaponOrSpellLabel?: string | null
 ): ResolvedActionFxMeta {
   const labelLow = (weaponOrSpellLabel ?? "").trim().toLowerCase();
+  const slotKey = extractSlotKeyFromActionKey(actionKey);
   let sourceId =
     (explicitSourceId ?? "").trim().toLowerCase() ||
     extractSourceIdFromActionKey(actionKey);
 
   let eqEntry = sourceId ? ruleset.catalog.equipment[sourceId] : undefined;
+
+  const normLabel = (s: string): string =>
+    s.trim().toLowerCase().replace(/[\s\-_]+/g, " ");
+  const labelNorm = normLabel(labelLow);
 
   if (!eqEntry && labelLow) {
     const prof = findProfile(state, attackerId);
@@ -413,7 +482,13 @@ function resolveActionFxMeta(
     for (const ref of eqRefs) {
       const refId = ref.id.trim().toLowerCase();
       const refName = ref.name.trim().toLowerCase();
-      if (refName === labelLow || labelLow.includes(refName)) {
+      const refNorm = normLabel(refName);
+      if (
+        refName === labelLow ||
+        labelLow.includes(refName) ||
+        refNorm === labelNorm ||
+        labelNorm.includes(refNorm)
+      ) {
         sourceId = refId;
         eqEntry = ruleset.catalog.equipment[refId];
         if (eqEntry) break;
@@ -423,7 +498,7 @@ function resolveActionFxMeta(
   if (!eqEntry && labelLow) {
     for (const [id, item] of Object.entries(ruleset.catalog.equipment)) {
       const nameLow = item.name.trim().toLowerCase();
-      if (nameLow === labelLow) {
+      if (nameLow === labelLow || normLabel(nameLow) === labelNorm) {
         sourceId = id.toLowerCase();
         eqEntry = item;
         break;
@@ -435,14 +510,17 @@ function resolveActionFxMeta(
     ? [...(eqEntry.keywords ?? []), ...(eqEntry.modifiers ?? [])]
     : [];
   const parsed = parseWeaponKeywords(rawKeywords);
+  const category = (eqEntry?.category ?? "").trim().toLowerCase();
   const isMeleeAttack =
     actionKind === "fight" ||
     actionKind === "free_strike" ||
     actionKind === "torture" ||
-    eqEntry?.category?.toLowerCase() === "melee";
+    category === "melee";
 
   return {
     sourceId,
+    slotKey,
+    category,
     keywords: rawKeywords,
     parsed,
     isMeleeAttack,
@@ -477,23 +555,294 @@ function resolveActionFxMeta(
   };
 }
 
-function inferBlastElement(
-  labelLow: string,
-  hasFire: boolean,
-  hasGas: boolean
-): "shrapnel" | "fire" | "gas" {
-  if (hasGas || /\b(gas|miasma|blight|putrid|plague)\b/i.test(labelLow)) {
-    return "gas";
+export interface ResolvedCombatAttackFxFilter {
+  element: FxElementFilter;
+  accents?: FxAttackAccents;
+}
+
+function resolveBoundAmmoIdsForWeapon(
+  state: MatchState,
+  attackerId: string,
+  sourceId: string,
+  slotKey: string
+): string[] {
+  const out = new Set<string>();
+  const u = state.units[attackerId];
+  const bound = u?.boundAmmunition;
+  if (bound) {
+    if (slotKey && typeof bound[slotKey] === "string" && bound[slotKey]) {
+      out.add(bound[slotKey].trim().toLowerCase());
+    }
+    if (sourceId && typeof bound[sourceId] === "string" && bound[sourceId]) {
+      out.add(bound[sourceId].trim().toLowerCase());
+    }
+    for (const [k, v] of Object.entries(bound)) {
+      if (!v) continue;
+      const kLow = k.trim().toLowerCase();
+      const baseK = kLow.includes("#") ? kLow.slice(0, kLow.indexOf("#")) : kLow;
+      if (sourceId && baseK === sourceId) {
+        out.add(v.trim().toLowerCase());
+      }
+    }
+  }
+  return Array.from(out);
+}
+
+/**
+ * Resolves Trench Crusade v1.1 weapon/spell keywords, active `AMMUNITION (...)` grants,
+ * rolled combat outcomes/notes, and special profiles into rules-agnostic `FxElementFilter`
+ * + `FxAttackAccents` descriptors strictly outside `src/engine/`.
+ */
+export function resolveCombatAttackFxFilter(input: {
+  state: MatchState;
+  ruleset: RulesetConstants;
+  attackerId: string;
+  actionMeta: ResolvedActionFxMeta;
+  actionKind: "shoot" | "fight" | "free_strike" | "torture" | "spell";
+  sourceId?: string | null;
+  actionKey?: string | null;
+  label: string;
+  actionOutcome?: string | null;
+  blastRadiusInches?: number;
+  combatNotes?: readonly string[];
+  usedBloodbath?: boolean;
+  actionPoolDesc?: string | null;
+}): ResolvedCombatAttackFxFilter {
+  const {
+    state,
+    ruleset,
+    attackerId,
+    actionMeta,
+    actionKind,
+    actionKey,
+    label,
+    actionOutcome,
+    blastRadiusInches = 0,
+    combatNotes = [],
+    usedBloodbath = false,
+    actionPoolDesc,
+  } = input;
+
+  const sourceId = (input.sourceId ?? actionMeta.sourceId ?? "").trim().toLowerCase();
+  const labelLow = label.trim().toLowerCase();
+  const notesText = [...combatNotes, actionPoolDesc ?? ""].join(" ").toLowerCase();
+  const combinedText = `${labelLow} ${notesText}`;
+  const parsed = actionMeta.parsed;
+  const isMelee =
+    actionKind === "fight" ||
+    actionKind === "free_strike" ||
+    actionKind === "torture" ||
+    actionMeta.isMeleeAttack;
+  const isSpell = actionKind === "spell" || sourceId.startsWith("up_");
+  const isChainWeapon =
+    CHAIN_TETHER_IDS.has(sourceId) ||
+    /\b(tormentor chain|lance of asmoday)\b/i.test(labelLow);
+
+  // Active bound AMMUNITION (...) keywords for this weapon
+  const boundAmmoIds = resolveBoundAmmoIdsForWeapon(
+    state,
+    attackerId,
+    sourceId,
+    actionMeta.slotKey
+  );
+  const ammoKeywords = new Set<string>();
+  for (const ammoId of boundAmmoIds) {
+    const conferred = resolveAmmunitionConferredKeyword(ruleset.catalog, ammoId);
+    if (conferred) {
+      ammoKeywords.add(conferred.keyword.trim().toUpperCase());
+    }
+  }
+
+  // Priority #1: FIRE (checks actual FIRE / incendiary / inferno — NEVER FLAMETHROWER alone,
+  // so Black Grail Corruption Belcher `eq_corruptionbelcher` with FLAMETHROWER + GAS resolves to "gas"!)
+  const hasFire =
+    parsed.hasFire ||
+    ammoKeywords.has("FIRE") ||
+    boundAmmoIds.includes("eq_incendiaryammunition") ||
+    boundAmmoIds.includes("eq_contractincendiaryammunition") ||
+    actionMeta.isBurningInferno ||
+    sourceId === "eq_incendiarygrenades" ||
+    sourceId === "eq_molotovcocktail" ||
+    /\b(incendiary ammo|apollyon'?s ember|alchemical fire|burning inferno|infernal bomb|incendiary grenade|molotov|hellfire)\b/i.test(
+      combinedText
+    );
+
+  // Priority #2: GAS
+  const hasGas =
+    parsed.hasGas ||
+    ammoKeywords.has("GAS") ||
+    sourceId === "eq_gasgrenades" ||
+    sourceId === "eq_serpentassaultgun" ||
+    sourceId === "eq_gascenser" ||
+    sourceId === "eq_corruptionbelcher" ||
+    /\b(gas grenade|gas censer|serpent assault gun|corruption belcher|cloud of gas|miasma)\b/i.test(
+      labelLow
+    );
+
+  // Priority #3: BLIGHT (`INFECTION MARKERS` or Black Grail bio-profiles)
+  const hasBlight =
+    parsed.hasInfectionMarkers ||
+    BLIGHT_BIO_PROFILE_IDS.has(sourceId) ||
+    /\b(parasite grenade|infested rifle|viscera cannon|locust spitter|vomitus|putrid shotgun|torrent of bile)\b/i.test(
+      labelLow
+    );
+
+  // Priority #4: SACRED (Faithful consecrated profiles)
+  const hasSacred =
+    SACRED_CONSECRATED_PROFILE_IDS.has(sourceId) ||
+    /\b(holy grenade|vengeful scripture|war cross|warcross|wrathful cherub|donkey'?s jawbone)\b/i.test(
+      labelLow
+    );
+
+  // Priority #5: SHRAPNEL
+  const hasShrapnel =
+    parsed.hasShrapnel ||
+    ammoKeywords.has("SHRAPNEL") ||
+    /\b(frag grenade|shrapnel)\b/i.test(labelLow);
+
+  // Priority #6: OCCULT (Goetic spells / Demonic Aura Grenade / Bow of Lethe)
+  const hasOccult =
+    isSpell ||
+    OCCULT_PROFILE_IDS.has(sourceId) ||
+    /\b(demonic aura grenade|bow of lethe)\b/i.test(labelLow);
+
+  let element: FxElementFilter = "kinetic";
+  if (hasFire) {
+    element = "fire";
+  } else if (hasGas) {
+    element = "gas";
+  } else if (hasBlight) {
+    element = "blight";
+  } else if (hasSacred) {
+    element = "sacred";
+  } else if (hasShrapnel) {
+    element = "shrapnel";
+  } else if (hasOccult) {
+    element = "occult";
+  }
+
+  // Stackable Accents
+  const accents: FxAttackAccents = {};
+
+  // Dual golden bell-shrapnel rays on consecrated SHRAPNEL profiles (e.g. Holy Grenade)
+  if (element === "sacred" && hasShrapnel) {
+    accents.shrapnelSplinters = true;
+  }
+
+  // buckshotSpread: SHOTGUN or non-blast ranged SHRAPNEL scatterguns (never chain weapons)
+  const isBuckshotSpread =
+    !isMelee &&
+    !isChainWeapon &&
+    (parsed.hasShotgun ||
+      actionMeta.isHeavyShotgun ||
+      (blastRadiusInches <= 0 &&
+        (BUCKSHOT_SHRAPNEL_IDS.has(sourceId) ||
+          (parsed.hasShrapnel && actionMeta.category === "ranged"))) ||
+      /\b(shotgun|blunderbuss|40-bore|40 bore|alaybozan|punt gun|fiendbound gatling|scattergun)\b/i.test(
+        labelLow
+      ));
+  if (isBuckshotSpread && blastRadiusInches <= 0) {
+    accents.buckshotSpread = true;
+  }
+
+  // armourPiercing: ARMOUR PIERCING / effective IGNORE ARMOUR (incl. AP/Corrosive Ammo,
+  // 3-Sin Burning Inferno direct/base hit, Surgical Strike, Sniper Crit Bull's Eye, Headshot, Liquid Fire on Crit, Despatch)
+  const spellSinTierMatch = (actionKey ?? "").match(/:(\d+)$/);
+  const spellSinTier = spellSinTierMatch ? Number.parseInt(spellSinTierMatch[1], 10) : 0;
+  const is3SinBurningInferno =
+    actionMeta.isBurningInferno &&
+    (spellSinTier >= 3 ||
+      blastRadiusInches >= 3 ||
+      /\b3[\s-]*sin\b/i.test(combinedText));
+  const hasApAmmo =
+    boundAmmoIds.includes("eq_armourpiercingbullets") ||
+    boundAmmoIds.includes("eq_corrosiveammunition") ||
+    ammoKeywords.has("IGNORE ARMOUR") ||
+    Array.from(ammoKeywords).some((k) => k.startsWith("ARMOUR PIERCING"));
+  const isLiquidFireCrit =
+    actionOutcome === "CRITICAL" &&
+    (LIQUID_FIRE_WEAPON_IDS.has(sourceId) || /\bliquid fire\b/i.test(combinedText));
+  const hasArmourPiercing =
+    parsed.armourPiercingCount > 0 ||
+    parsed.hasIgnoreArmour ||
+    hasApAmmo ||
+    is3SinBurningInferno ||
+    isLiquidFireCrit ||
+    /\b(ignore armour|armour piercing|ap bullets|corrosive ammo|surgical strike|bull'?s eye|headshot|despatch)\b/i.test(
+      combinedText
+    );
+  if (hasArmourPiercing) {
+    accents.armourPiercing = true;
+  }
+
+  // heavyCaliber: HEAVY, DEADLY, Bloodbath, or >= +2 weapon Injury Dice/Modifier
+  const hasHeavyCaliber =
+    parsed.hasHeavy ||
+    parsed.hasDeadly ||
+    usedBloodbath ||
+    parsed.injuryDiceMod >= 2 ||
+    parsed.flatInjuryMod >= 2 ||
+    /\b(bloodbath|deadly)\b/i.test(notesText);
+  if (hasHeavyCaliber) {
+    accents.heavyCaliber = true;
+  }
+
+  // criticalHit: strictly when rolled hit outcome is CRITICAL (12+)
+  if (actionOutcome === "CRITICAL") {
+    accents.criticalHit = true;
+    if (parsed.hasCritical) {
+      accents.criticalWeapon = true;
+    }
+  }
+
+  // cleaveSweep: CLEAVE or Swinging Blow
+  const hasCleaveSweep =
+    parsed.cleaveCount > 1 ||
+    actionMeta.isCrushingBlows ||
+    /\b(cleave|swinging blow|crushing blows)\b/i.test(combinedText);
+  if (hasCleaveSweep) {
+    accents.cleaveSweep = true;
+  }
+
+  // chainTether: Tormentor Chain / Lance of Asmoday
+  if (isChainWeapon) {
+    accents.chainTether = true;
+  }
+
+  // tracerGlow: Tracer Bullets / Alchemical Ammunition
+  const hasTracerGlow =
+    boundAmmoIds.includes("eq_tracerbullets") ||
+    boundAmmoIds.includes("eq_alchemicalammunition") ||
+    /\b(tracer bullets|alchemical ammo|alchemical ammunition)\b/i.test(combinedText);
+  if (hasTracerGlow) {
+    accents.tracerGlow = true;
+  }
+
+  return {
+    element,
+    ...(Object.keys(accents).length > 0 ? { accents } : {}),
+  };
+}
+
+function isNonBlastThrownFlaskGrenade(
+  actionMeta: ResolvedActionFxMeta,
+  sourceIdLow: string,
+  labelLow: string
+): boolean {
+  if (EXPLICIT_NON_BLAST_FLASK_GRENADE_IDS.has(sourceIdLow)) {
+    return true;
   }
   if (
-    hasFire ||
-    /\b(fire|incendiary|infernal|inferno|flame|hellfire|napalm|burning)\b/i.test(
-      labelLow
-    )
+    /\b(incendiary grenade|molotov cocktail|parasite grenade)\b/i.test(labelLow)
   ) {
-    return "fire";
+    return true;
   }
-  return "shrapnel";
+  // Gate generic category === "grenade" strictly on FUMBLE so solid thrown weapons
+  // like Warcross (`eq_warcross`) and Jaws of Iron (`eq_jawsofiron`) stay on ballistic_tracer.
+  const isGrenadeCategory =
+    actionMeta.category === "grenade" ||
+    actionMeta.keywords.some((k) => k.trim().toUpperCase() === "GRENADE");
+  return isGrenadeCategory && actionMeta.parsed.hasFumble;
 }
 
 function isMuradBombardSignal(
@@ -522,8 +871,8 @@ function inferBlastRadiusFromLabel(labelLow: string): number {
     labelLow.includes("murad") ||
     labelLow.includes("satchel charge") ||
     labelLow.includes("trench mortar") ||
-    labelLow.includes("rocket-propelled") ||
-    labelLow.includes("rocket propelled")
+    labelLow.includes("gas grenade") ||
+    labelLow.includes("demonic aura grenade")
   ) {
     return 3;
   }
@@ -532,7 +881,10 @@ function inferBlastRadiusFromLabel(labelLow: string): number {
     if (labelLow.includes("2 sin")) return 2;
     return 1;
   }
-  if (labelLow.includes("grenade")) {
+  if (
+    labelLow.includes("frag grenade") ||
+    labelLow.includes("holy grenade")
+  ) {
     return 2;
   }
   return 0;
@@ -546,6 +898,7 @@ function buildAttackDeliverySpecs(input: {
   actionMeta: ResolvedActionFxMeta;
   actionKind: "shoot" | "fight" | "free_strike" | "torture" | "spell";
   sourceId?: string | null;
+  actionKey?: string | null;
   label: string;
   actionOutcome?: string | null;
   subAttackTotal?: number;
@@ -562,13 +915,18 @@ function buildAttackDeliverySpecs(input: {
   overrideBlastRadiusInches?: number;
   donorPositions: readonly Point3D[];
   beamChainHop?: boolean;
+  combatNotes?: readonly string[];
+  usedBloodbath?: boolean;
+  actionPoolDesc?: string | null;
 }): { specs: CanvasAnimationSpec[]; deliveryArrivalMs: number } {
   const {
     prev,
     next,
+    ruleset,
     attackerId,
     actionMeta,
     actionKind,
+    actionKey,
     label,
     actionOutcome,
     subAttackTotal,
@@ -579,6 +937,9 @@ function buildAttackDeliverySpecs(input: {
     scatterInfo,
     donorPositions,
     beamChainHop,
+    combatNotes,
+    usedBloodbath,
+    actionPoolDesc,
   } = input;
 
   const attackerPos = resolveUnitPos(prev, next, attackerId);
@@ -591,6 +952,7 @@ function buildAttackDeliverySpecs(input: {
     actionMeta.keywords.map((k) => k.trim().toUpperCase())
   );
   const parsed = actionMeta.parsed;
+  const isFumble = actionOutcome === "FUMBLE";
 
   // Resolve target world positions (units -> explicit point -> scenario marker -> facing fallback)
   const resolvedTargets: Array<{
@@ -599,7 +961,7 @@ function buildAttackDeliverySpecs(input: {
     baseRadiusInches: number;
   }> = [];
   for (const tid of targetUnitIds) {
-    if (tid === attackerId && actionOutcome !== "FUMBLE") continue;
+    if (tid === attackerId && !isFumble) continue;
     const p = resolveUnitPos(prev, next, tid);
     if (p) {
       resolvedTargets.push({
@@ -686,10 +1048,35 @@ function buildAttackDeliverySpecs(input: {
   }
 
   const primaryTarget = resolvedTargets[0] ?? null;
-  const isMiss = actionOutcome === "FAIL" || actionOutcome === "FUMBLE";
+  const isMiss = actionOutcome === "FAIL" || isFumble;
   const isSpell =
     actionKind === "spell" ||
     sourceIdLow.startsWith("up_");
+
+  // Compute effective BLAST radius
+  const blastRadiusInches = Math.max(
+    input.overrideBlastRadiusInches ?? 0,
+    scatterInfo?.blastRadiusInches ?? 0,
+    parsed.blastRadiusInches,
+    inferBlastRadiusFromLabel(labelLow)
+  );
+
+  // Resolve rules-agnostic elemental filter & stackable modifier accents
+  const filter = resolveCombatAttackFxFilter({
+    state: prev,
+    ruleset,
+    attackerId,
+    actionMeta,
+    actionKind,
+    sourceId: sourceIdLow,
+    actionKey,
+    label,
+    actionOutcome,
+    blastRadiusInches,
+    combatNotes,
+    usedBloodbath,
+    actionPoolDesc,
+  });
 
   // -------------------------------------------------------------------------
   // Primitive 12: Self-Centered 360° Origin Nova (`Gas Censer`)
@@ -699,7 +1086,8 @@ function buildAttackDeliverySpecs(input: {
       specs: [
         {
           kind: "origin_nova",
-          element: "gas",
+          element: filter.element === "kinetic" ? "gas" : filter.element,
+          ...(filter.accents ? { accents: filter.accents } : {}),
           origin: attackerPos,
           radiusInches: 6.0,
           baseRadiusInches: attackerRadius,
@@ -708,14 +1096,6 @@ function buildAttackDeliverySpecs(input: {
       deliveryArrivalMs: 65,
     };
   }
-
-  // Compute effective BLAST radius
-  const blastRadiusInches = Math.max(
-    input.overrideBlastRadiusInches ?? 0,
-    scatterInfo?.blastRadiusInches ?? 0,
-    parsed.blastRadiusInches,
-    inferBlastRadiusFromLabel(labelLow)
-  );
 
   // -------------------------------------------------------------------------
   // Primitive 14: Occult / Goetic Cast + Remote DEMONIC Sin-Donor Wisps
@@ -727,16 +1107,27 @@ function buildAttackDeliverySpecs(input: {
       blastRadiusInches > 0 || actionMeta.isBurningInferno;
 
     if (isBlastSpell) {
-      const aimPt =
-        scatterInfo?.originPoint ??
-        targetPoint ??
-        primaryTarget?.pos ??
-        attackerPos;
-      const landedPt = scatterInfo?.landedPoint ?? aimPt;
+      const aimPt = isFumble
+        ? attackerPos
+        : scatterInfo?.originPoint ??
+          targetPoint ??
+          primaryTarget?.pos ??
+          attackerPos;
+      const landedPt = isFumble
+        ? attackerPos
+        : scatterInfo?.landedPoint ?? aimPt;
       const effBlast = Math.max(1, blastRadiusInches);
+      const phases = resolveLobbedBlastPhaseDurationsMs({
+        phase: "full_lob_and_detonate",
+        from: attackerPos,
+        aimPoint: aimPt,
+        landedPoint: landedPt,
+      });
       const specs: CanvasAnimationSpec[] = [
         {
           kind: "occult_cast",
+          element: filter.element,
+          ...(filter.accents ? { accents: filter.accents } : {}),
           casterPos: attackerPos,
           casterBaseRadiusInches: attackerRadius,
           donorPositions: donorPositions.length > 0 ? donorPositions : undefined,
@@ -746,7 +1137,8 @@ function buildAttackDeliverySpecs(input: {
         {
           kind: "lobbed_blast",
           phase: "full_lob_and_detonate",
-          element: inferBlastElement(labelLow, true, parsed.hasGas),
+          element: filter.element,
+          ...(filter.accents ? { accents: filter.accents } : {}),
           from: attackerPos,
           aimPoint: aimPt,
           landedPoint: landedPt,
@@ -754,7 +1146,7 @@ function buildAttackDeliverySpecs(input: {
           delayMs: wispBeatMs,
         },
       ];
-      return { specs, deliveryArrivalMs: wispBeatMs + 140 };
+      return { specs, deliveryArrivalMs: wispBeatMs + phases.arrivalMs };
     }
 
     const targetPositions = resolvedTargets.map((t) => t.pos);
@@ -762,6 +1154,8 @@ function buildAttackDeliverySpecs(input: {
       specs: [
         {
           kind: "occult_cast",
+          element: filter.element,
+          ...(filter.accents ? { accents: filter.accents } : {}),
           casterPos: attackerPos,
           casterBaseRadiusInches: attackerRadius,
           donorPositions: donorPositions.length > 0 ? donorPositions : undefined,
@@ -829,6 +1223,8 @@ function buildAttackDeliverySpecs(input: {
           {
             kind: "piercing_beam",
             tone: isBile ? "blight" : "sulfur",
+            element: filter.element,
+            ...(filter.accents ? { accents: filter.accents } : {}),
             segments,
             piercedTargets: resolvedTargets.map((rt) => ({
               pos: rt.pos,
@@ -851,17 +1247,20 @@ function buildAttackDeliverySpecs(input: {
       labelLow
     );
   if (isStreamCone && primaryTarget) {
-    const element: "fire" | "gas" =
-      parsed.hasGas || /\b(gas|putrid|bile|miasma|plague)\b/i.test(labelLow)
-        ? "gas"
-        : "fire";
+    const streamElement =
+      filter.element === "kinetic"
+        ? parsed.hasGas || /\b(gas|putrid|bile|miasma|plague|belcher)\b/i.test(labelLow)
+          ? "gas"
+          : "fire"
+        : filter.element;
     return {
       specs: [
         {
           kind: "stream_cone",
-          element,
+          element: streamElement,
+          ...(filter.accents ? { accents: filter.accents } : {}),
           from: attackerPos,
-          to: primaryTarget.pos,
+          to: isFumble ? attackerPos : primaryTarget.pos,
           fromBaseRadiusInches: attackerRadius,
           toBaseRadiusInches: primaryTarget.baseRadiusInches,
         },
@@ -871,42 +1270,63 @@ function buildAttackDeliverySpecs(input: {
   }
 
   // -------------------------------------------------------------------------
-  // Primitive 11: Lobbed BLAST & SCATTER
+  // Primitive 11: Lobbed BLAST, SCATTER & Non-BLAST Thrown Flask/Explosive Grenades
   // -------------------------------------------------------------------------
-  if (blastRadiusInches > 0) {
-    if (scatterInfo?.blocked) {
+  const isNonBlastThrownGrenade =
+    blastRadiusInches <= 0 &&
+    isNonBlastThrownFlaskGrenade(actionMeta, sourceIdLow, labelLow);
+  if (blastRadiusInches > 0 || isNonBlastThrownGrenade) {
+    if (scatterInfo?.blocked && !isFumble) {
       // Scatter blocked (0 legal LoS points): miss without detonation
       return { specs: [], deliveryArrivalMs: 0 };
     }
-    const aimPt =
-      scatterInfo?.originPoint ??
-      targetPoint ??
-      primaryTarget?.pos ??
-      attackerPos;
-    const landedPt = scatterInfo?.landedPoint ?? aimPt;
+    const aimPt = isFumble
+      ? attackerPos
+      : scatterInfo?.originPoint ??
+        targetPoint ??
+        primaryTarget?.pos ??
+        attackerPos;
+    const landedPt = isFumble
+      ? attackerPos
+      : scatterInfo?.landedPoint ?? aimPt;
     const murad = isMuradBombardSignal(actionMeta, sourceIdLow, labelLow);
+    const effBlastRadius =
+      blastRadiusInches > 0
+        ? blastRadiusInches
+        : Number(
+            (
+              (isFumble
+                ? attackerRadius
+                : primaryTarget?.baseRadiusInches ?? attackerRadius) * 1.15
+            ).toFixed(2)
+          );
     const secondaryRippleRadiusInches = murad
-      ? Math.max(blastRadiusInches + 0.9, 3.9)
+      ? Math.max(effBlastRadius + 0.9, 3.9)
       : undefined;
-    const hasHop =
-      Math.hypot(landedPt.x - aimPt.x, landedPt.y - aimPt.y) > 0.05;
+    const phases = resolveLobbedBlastPhaseDurationsMs({
+      phase: "full_lob_and_detonate",
+      from: attackerPos,
+      aimPoint: aimPt,
+      landedPoint: landedPt,
+    });
 
     return {
       specs: [
         {
           kind: "lobbed_blast",
           phase: "full_lob_and_detonate",
-          element: inferBlastElement(labelLow, parsed.hasFire, parsed.hasGas),
+          element: filter.element,
+          ...(filter.accents ? { accents: filter.accents } : {}),
           from: attackerPos,
           aimPoint: aimPt,
           landedPoint: landedPt,
-          blastRadiusInches,
+          blastRadiusInches: effBlastRadius,
           ...(secondaryRippleRadiusInches
             ? { secondaryRippleRadiusInches }
             : {}),
         },
       ],
-      deliveryArrivalMs: hasHop ? 150 : 135,
+      deliveryArrivalMs: phases.arrivalMs,
     };
   }
 
@@ -928,6 +1348,7 @@ function buildAttackDeliverySpecs(input: {
     if (!tgt) return { specs: [], deliveryArrivalMs: 0 };
 
     const isCleave =
+      Boolean(filter.accents?.cleaveSweep) ||
       parsed.cleaveCount > 1 ||
       actionMeta.isCrushingBlows ||
       labelLow.includes("crushing blows") ||
@@ -958,6 +1379,8 @@ function buildAttackDeliverySpecs(input: {
           kind: "melee_clash",
           variant,
           outcome: isMiss ? "miss" : "hit",
+          element: filter.element,
+          ...(filter.accents ? { accents: filter.accents } : {}),
           attackerUnitId: attackerId,
           from: attackerPos,
           to: tgt.pos,
@@ -973,8 +1396,9 @@ function buildAttackDeliverySpecs(input: {
   // -------------------------------------------------------------------------
   // Primitive 8: Ballistic Tracer (`single` | `automatic_burst` | `shotgun_fan`)
   // -------------------------------------------------------------------------
-  if (primaryTarget) {
+  if (primaryTarget || isFumble) {
     const isShotgun =
+      Boolean(filter.accents?.buckshotSpread) ||
       parsed.hasShotgun ||
       actionMeta.isHeavyShotgun ||
       /\b(shotgun|punt gun|blunderbuss|scattergun)\b/i.test(labelLow);
@@ -998,10 +1422,14 @@ function buildAttackDeliverySpecs(input: {
           kind: "ballistic_tracer",
           variant,
           outcome: isMiss ? "miss" : "hit",
+          element: filter.element,
+          ...(filter.accents ? { accents: filter.accents } : {}),
           from: attackerPos,
-          to: primaryTarget.pos,
+          to: isFumble ? attackerPos : primaryTarget!.pos,
           fromBaseRadiusInches: attackerRadius,
-          toBaseRadiusInches: primaryTarget.baseRadiusInches,
+          toBaseRadiusInches: isFumble
+            ? attackerRadius
+            : primaryTarget!.baseRadiusInches,
         },
       ],
       deliveryArrivalMs:
@@ -1039,7 +1467,6 @@ function buildPendingScatterStageAFx(input: {
   );
   const labelLow = fin.shortLabel.toLowerCase();
   const sourceIdLow = fin.sourceId.toLowerCase();
-  const parsed = actionMeta.parsed;
   const isSpell = fin.actionMode === "spell" || sourceIdLow.startsWith("up_");
   const donorPositions = isSpell
     ? detectRemoteSinDonorPositions(
@@ -1051,11 +1478,25 @@ function buildPendingScatterStageAFx(input: {
     : [];
   const wispBeatMs = donorPositions.length > 0 ? REMOTE_SIN_WISP_BEAT_MS : 0;
   const murad = isMuradBombardSignal(actionMeta, sourceIdLow, labelLow);
+  const filter = resolveCombatAttackFxFilter({
+    state: prev,
+    ruleset,
+    attackerId: fin.attackerId,
+    actionMeta,
+    actionKind: fin.actionMode,
+    sourceId: sourceIdLow,
+    actionKey: fin.actionKey,
+    label: fin.shortLabel,
+    actionOutcome: fin.actionOutcome,
+    blastRadiusInches: payload.blastRadiusInches,
+  });
 
   const specs: CanvasAnimationSpec[] = [];
   if (isSpell) {
     specs.push({
       kind: "occult_cast",
+      element: filter.element,
+      ...(filter.accents ? { accents: filter.accents } : {}),
       casterPos: attackerPos,
       casterBaseRadiusInches: getBaseRadiusInches(prev, fin.attackerId),
       donorPositions: donorPositions.length > 0 ? donorPositions : undefined,
@@ -1066,7 +1507,8 @@ function buildPendingScatterStageAFx(input: {
   specs.push({
     kind: "lobbed_blast",
     phase: "outbound_to_aim",
-    element: inferBlastElement(labelLow, parsed.hasFire || isSpell, parsed.hasGas),
+    element: filter.element,
+    ...(filter.accents ? { accents: filter.accents } : {}),
     from: attackerPos,
     aimPoint: payload.originPoint,
     blastRadiusInches: Math.max(1, payload.blastRadiusInches),
@@ -1084,7 +1526,7 @@ function buildPendingScatterStageBFx(input: {
   ruleset: RulesetConstants;
   prevScatter: PendingCombatScatterPayload;
   landedPoint: Point3D;
-}): CanvasAnimationSpec[] {
+}): { specs: CanvasAnimationSpec[]; arrivalMs: number } {
   const { prev, ruleset, prevScatter, landedPoint } = input;
   const fin = prevScatter.finalization;
   const actionMeta = resolveActionFxMeta(
@@ -1098,30 +1540,50 @@ function buildPendingScatterStageBFx(input: {
   );
   const labelLow = fin.shortLabel.toLowerCase();
   const sourceIdLow = fin.sourceId.toLowerCase();
-  const parsed = actionMeta.parsed;
-  const isSpell = fin.actionMode === "spell" || sourceIdLow.startsWith("up_");
   const murad = isMuradBombardSignal(actionMeta, sourceIdLow, labelLow);
+  const filter = resolveCombatAttackFxFilter({
+    state: prev,
+    ruleset,
+    attackerId: fin.attackerId,
+    actionMeta,
+    actionKind: fin.actionMode,
+    sourceId: sourceIdLow,
+    actionKey: fin.actionKey,
+    label: fin.shortLabel,
+    actionOutcome: fin.actionOutcome,
+    blastRadiusInches: prevScatter.blastRadiusInches,
+  });
+  const phases = resolveLobbedBlastPhaseDurationsMs({
+    phase: "scatter_hop_and_detonate",
+    from: prevScatter.originPoint,
+    aimPoint: prevScatter.originPoint,
+    landedPoint,
+  });
 
-  return [
-    {
-      kind: "lobbed_blast",
-      phase: "scatter_hop_and_detonate",
-      element: inferBlastElement(labelLow, parsed.hasFire || isSpell, parsed.hasGas),
-      from: prevScatter.originPoint,
-      aimPoint: prevScatter.originPoint,
-      landedPoint,
-      blastRadiusInches: Math.max(1, prevScatter.blastRadiusInches),
-      ...(murad
-        ? {
-            secondaryRippleRadiusInches: Math.max(
-              prevScatter.blastRadiusInches + 0.9,
-              3.9
-            ),
-          }
-        : {}),
-      delayMs: 0,
-    },
-  ];
+  return {
+    specs: [
+      {
+        kind: "lobbed_blast",
+        phase: "scatter_hop_and_detonate",
+        element: filter.element,
+        ...(filter.accents ? { accents: filter.accents } : {}),
+        from: prevScatter.originPoint,
+        aimPoint: prevScatter.originPoint,
+        landedPoint,
+        blastRadiusInches: Math.max(1, prevScatter.blastRadiusInches),
+        ...(murad
+          ? {
+              secondaryRippleRadiusInches: Math.max(
+                prevScatter.blastRadiusInches + 0.9,
+                3.9
+              ),
+            }
+          : {}),
+        delayMs: 0,
+      },
+    ],
+    arrivalMs: phases.arrivalMs,
+  };
 }
 
 function buildPreInjuryStep1Fx(input: {
@@ -1209,6 +1671,7 @@ function buildPreInjuryStep1Fx(input: {
     actionMeta,
     actionKind: fin.actionMode,
     sourceId: fin.sourceId,
+    actionKey: fin.actionKey,
     label: fin.shortLabel,
     actionOutcome: fin.actionOutcome,
     subAttackTotal: fin.subAttackTotal,
@@ -1604,7 +2067,7 @@ export function translateCombatDeliveryFx(input: {
       };
     }
 
-    const specs = buildPendingScatterStageBFx({
+    const builtB = buildPendingScatterStageBFx({
       prev,
       next,
       ruleset,
@@ -1619,8 +2082,8 @@ export function translateCombatDeliveryFx(input: {
     }
 
     return {
-      specs,
-      targetReactionDelayMs: nextPreInj ? 0 : 110,
+      specs: builtB.specs,
+      targetReactionDelayMs: nextPreInj ? 0 : builtB.arrivalMs,
       attackerId: fin.attackerId,
       isFumbleSelfHit: false,
       sinDonorUnitIds: [],
@@ -1843,6 +2306,12 @@ export function translateCombatDeliveryFx(input: {
             ))
       );
 
+      const entryNotes = entry.targets.flatMap((t) => [
+        ...(t.notes ?? []),
+        t.injuryPoolDesc ?? "",
+      ]);
+      const entryUsedBloodbath = entry.targets.some((t) => Boolean(t.usedBloodbath));
+
       const built = buildAttackDeliverySpecs({
         prev,
         next,
@@ -1851,6 +2320,7 @@ export function translateCombatDeliveryFx(input: {
         actionMeta,
         actionKind: entry.kind,
         sourceId: actionMeta.sourceId || null,
+        actionKey: actionKeyHint,
         label: entry.weaponOrSpellLabel,
         actionOutcome: entry.actionOutcome ?? null,
         subAttackTotal: entry.subAttackTotal,
@@ -1862,6 +2332,9 @@ export function translateCombatDeliveryFx(input: {
         overrideBlastRadiusInches: isPuntOvercharge ? 3 : undefined,
         donorPositions,
         beamChainHop: actionHint?.beamChainHop,
+        combatNotes: entryNotes,
+        usedBloodbath: entryUsedBloodbath,
+        actionPoolDesc: entry.actionPoolDesc ?? null,
       });
       allSpecs.push(...built.specs);
       maxArrivalMs = Math.max(maxArrivalMs, built.deliveryArrivalMs);

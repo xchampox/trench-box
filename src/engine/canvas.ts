@@ -159,6 +159,7 @@ export class BattlefieldCanvas {
   private isShiftPressed = false;
   private isSyncingUnitDrag = false;
   private isSyncingStagedMove = false;
+  private isFinishingDrag = false;
   private xrayCycledElevatedUnitId: string | null = null;
   private lastResolvedDzPillScreens = new Map<string, Point2D>();
   private lastWaypointTimestamp = 0;
@@ -624,10 +625,10 @@ export class BattlefieldCanvas {
     const { pointerId, kind } = this.dragState;
     const wasStagedUnit =
       this.dragState.kind === "unit" && this.dragState.isStagedDrag;
+    this.dragState = null;
     if (this.canvas.hasPointerCapture(pointerId)) {
       this.canvas.releasePointerCapture(pointerId);
     }
-    this.dragState = null;
     if (kind !== "pan" && kind !== "blocked_unit" && !wasStagedUnit) {
       this.store.cancelGesture();
     }
@@ -1916,12 +1917,20 @@ export class BattlefieldCanvas {
   }
 
   private finishActiveDrag(): void {
-    if (!this.dragState) return;
-    const activeDrag = this.dragState;
-    const { pointerId, kind } = activeDrag;
-    if (this.canvas.hasPointerCapture(pointerId)) {
-      this.canvas.releasePointerCapture(pointerId);
-    }
+    if (!this.dragState || this.isFinishingDrag) return;
+    this.isFinishingDrag = true;
+    try {
+      const activeDrag = this.dragState;
+      const { pointerId, kind } = activeDrag;
+      if (kind !== "unit" || activeDrag.isStagedDrag) {
+        // Clear dragState BEFORE releasing pointer capture so synchronous/re-entrant
+        // `lostpointercapture` can never re-enter `finishActiveDrag()` and snap freshly
+        // enqueued animations (e.g. `void_blink_swap` after `onPickRedeployPoint`).
+        this.dragState = null;
+      }
+      if (this.canvas.hasPointerCapture(pointerId)) {
+        this.canvas.releasePointerCapture(pointerId);
+      }
 
     let completedUnitDrag: CompletedUnitDragEvent | null = null;
 
@@ -2325,6 +2334,9 @@ export class BattlefieldCanvas {
 
     if (completedUnitDrag) {
       this.callbacks.onCompleteUnitDrag?.(completedUnitDrag);
+    }
+    } finally {
+      this.isFinishingDrag = false;
     }
   }
 
