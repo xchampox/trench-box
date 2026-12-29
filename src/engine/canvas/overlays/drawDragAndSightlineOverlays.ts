@@ -2479,6 +2479,12 @@ export function drawRedeployOverlay(
   ctx: CanvasRenderingContext2D,
   spec: RedeployOverlaySpec
 ): void {
+  if (
+    rc.callbacks.shouldSuppressRedeployOverlay?.() ||
+    rc.callbacks.shouldSuppressMovementRings?.()
+  ) {
+    return;
+  }
   const state = rc.store.getState();
   const originSc = rc.worldToScreen(spec.originCenter.x, spec.originCenter.y);
   const rangePx = Math.max(8, spec.rangeRadiusFromOriginCenterInches * rc.pxPerInch);

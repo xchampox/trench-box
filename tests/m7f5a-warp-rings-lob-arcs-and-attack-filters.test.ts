@@ -349,7 +349,7 @@ class MiniDomElement {
 }
 
 describe("Milestone M7F.5a — Opposing Warp Rings, High-Arc 2.5D Lobbed Blasts & Keyword-Driven Attack Filters", () => {
-  it("1. manual <canvas> redeploy_point click preserves void_blink_swap at 1x, holds imploding scale at origin in Phase 1 before erupting at destination in Phase 2, with zero connecting tether", () => {
+  it("1. manual <canvas> redeploy_point click preserves 1150ms void_blink_swap + 2100ms void-scorch decal at 1x, runs three-phase implode -> vanish gap -> arrival pop, and renders 5 >=76px concentric rings with zero connecting tether", () => {
     const prevDoc = (globalThis as Record<string, unknown>).document;
     const prevWin = (globalThis as Record<string, unknown>).window;
     const prevRO = (globalThis as Record<string, unknown>).ResizeObserver;
@@ -489,15 +489,29 @@ describe("Milestone M7F.5a — Opposing Warp Rings, High-Arc 2.5D Lobbed Blasts 
         blink && blink.kind === "void_blink_swap",
         "Manual <canvas> redeploy_point click MUST preserve void_blink_swap post-commit (0 premature snap)"
       );
-      assert.equal(blink.durationMs, 760, "void_blink_swap 1x duration should be ~760ms (M7F.5c)");
+      assert.equal(blink.durationMs, 1150, "void_blink_swap 1x duration should be 1150ms (M7F.5d)");
+      assert.equal(
+        blink.decalDurationMs,
+        2100,
+        "void_blink_swap 1x lingering void-scorch decalDurationMs should be 2100ms (M7F.5d)"
+      );
+      const tpCallout = activeAfterClick.find(
+        (a) => a.kind === "floating_callout" && a.tone === "teleport"
+      );
+      assert.ok(tpCallout && tpCallout.kind === "floating_callout");
+      assert.equal(
+        tpCallout.delayMs,
+        640,
+        "✦ TELEPORT callout must erupt with Phase 3 arrival (640ms at 1x without remote Sin siphon)"
+      );
 
       const toPos = {
         x: store.getState().units.s1.x,
         y: store.getState().units.s1.y,
         z: 0,
       };
-      // Phase 1 (early t ~ 0.20): holds at `from` (10, 10) with imploding scale < 1
-      const phase1Pose = canvas.getVisualUnitPose("s1", toPos, 1000 + 152);
+      // Phase 1 (t ~ 0.20): holds at `from` (10, 10) with imploding scale < 0.92 & >= 0.08
+      const phase1Pose = canvas.getVisualUnitPose("s1", toPos, 1000 + 230);
       assert.ok(
         Math.hypot(phase1Pose.x - 10, phase1Pose.y - 10) < 0.05,
         `Expected Phase 1 pose held at origin (10,10), got (${phase1Pose.x}, ${phase1Pose.y})`
@@ -505,27 +519,52 @@ describe("Milestone M7F.5a — Opposing Warp Rings, High-Arc 2.5D Lobbed Blasts 
       assert.ok(
         typeof phase1Pose.scale === "number" &&
           phase1Pose.scale < 0.92 &&
-          phase1Pose.scale >= 0.14,
-        `Expected Phase 1 imploding scale < 0.92, got ${phase1Pose.scale}`
+          phase1Pose.scale >= 0.08,
+        `Expected Phase 1 imploding scale < 0.92 & >= 0.08, got ${phase1Pose.scale}`
+      );
+      assert.equal(phase1Pose.alpha, 1, "Phase 1 early pose should still be visible while imploding");
+
+      // Phase 2 — True Void Vanish Gap (0.44 <= t < 0.56, e.g. t = 0.50 -> +575ms): alpha === 0 off-board
+      const vanishPose = canvas.getVisualUnitPose("s1", toPos, 1000 + 575);
+      assert.equal(
+        vanishPose.alpha,
+        0,
+        `Expected Phase 2 vanish gap alpha === 0, got ${vanishPose.alpha}`
+      );
+      assert.equal(vanishPose.scale, 0.06);
+      assert.ok(
+        Math.hypot(vanishPose.x - toPos.x, vanishPose.y - toPos.y) < 0.05,
+        "Phase 2 vanish pose should stage at destination with alpha = 0"
       );
 
-      // Phase 2 (t ~ 0.72): materialized at `to` with arrival pop scale > 1.0
-      const phase2Pose = canvas.getVisualUnitPose("s1", toPos, 1000 + 547);
+      // Phase 3 (t = 0.72 -> +828ms): materialized at `to` with full alpha & arrival spring-pop scale > 1.01
+      const phase3Pose = canvas.getVisualUnitPose("s1", toPos, 1000 + 828);
       assert.ok(
-        Math.hypot(phase2Pose.x - toPos.x, phase2Pose.y - toPos.y) < 0.05,
-        `Expected Phase 2 pose materialized at destination, got (${phase2Pose.x}, ${phase2Pose.y})`
+        Math.hypot(phase3Pose.x - toPos.x, phase3Pose.y - toPos.y) < 0.05,
+        `Expected Phase 3 pose materialized at destination, got (${phase3Pose.x}, ${phase3Pose.y})`
       );
+      assert.equal(phase3Pose.alpha, 1, "Phase 3 arrival alpha must reach 1.0 by t = 0.70");
       assert.ok(
-        typeof phase2Pose.scale === "number" && phase2Pose.scale > 1.01,
-        `Expected Phase 2 arrival pop scale > 1.0, got ${phase2Pose.scale}`
+        typeof phase3Pose.scale === "number" && phase3Pose.scale > 1.15,
+        `Expected Phase 3 arrival pop scale peaking near 1.20, got ${phase3Pose.scale}`
       );
 
-      // Render Phase 1 & Phase 2 opposing warp rings + partner swap: ZERO connecting quadraticCurveTo tether!
+      // Primary burst + delayed ✦ TELEPORT callout (640 + 920 = 1560ms) gate hasActiveAnimations(),
+      // while the lingering 2100ms void-scorch ground decal persists after hasActiveAnimations() returns false
+      assert.equal(canvas.hasActiveAnimations(1000 + 1100), true);
+      assert.equal(canvas.hasActiveAnimations(1000 + 1600), false);
+      assert.ok(
+        canvas.getActiveAnimationsSnapshot(1000 + 1700).some((a) => a.kind === "void_blink_swap"),
+        "Lingering void-scorch decal must stay in snapshot through 2100ms"
+      );
+
+      // Render Phase 1, Phase 2 rift crack, Phase 3 eruption + Ground Void-Scorch Decal: ZERO connecting quadraticCurveTo tether!
       const harness = createRecordingCanvasHarness();
       const swapAnim: ActiveCanvasAnimation = {
         id: 99,
         startMs: 1000,
-        durationMs: 760,
+        durationMs: 1150,
+        decalDurationMs: 2100,
         kind: "void_blink_swap",
         unitId: "s1",
         from: { x: 10, y: 10, z: 0 },
@@ -535,19 +574,30 @@ describe("Milestone M7F.5a — Opposing Warp Rings, High-Arc 2.5D Lobbed Blasts 
         partnerTo: { x: 10, y: 10, z: 0 },
         unitRadiusInches: 0.63,
       };
-      drawOverUnitFxAnimations(harness.rc, harness.ctx, [swapAnim], 1000 + 210);
-      drawOverUnitFxAnimations(harness.rc, harness.ctx, [swapAnim], 1000 + 560);
+      drawOverUnitFxAnimations(harness.rc, harness.ctx, [swapAnim], 1000 + 230); // Phase 1 implosion
+      drawOverUnitFxAnimations(harness.rc, harness.ctx, [swapAnim], 1000 + 600); // Phase 2 rift crack
+      drawOverUnitFxAnimations(harness.rc, harness.ctx, [swapAnim], 1000 + 820); // Phase 3 eruption
+      drawGroundDecalAnimations(harness.rc, harness.ctx, [swapAnim], 1000 + 1500); // Lingering ground void-scorch
       assert.equal(
         harness.quadraticCalls,
         0,
         "Opposing warp rings MUST NOT draw a connecting tether/arc between from and to"
       );
       assert.ok(
-        harness.arcCalls >= 20,
-        `Expected synchronized 5-ring dual implosions + eruptions, got ${harness.arcCalls} arc calls`
+        harness.arcCalls >= 24,
+        `Expected synchronized 5-ring dual implosions + eruptions + void-scorch decals, got ${harness.arcCalls} arc calls`
       );
       assert.ok(harness.strokes.includes(GRIMDARK_FX_THEME.abyssalPlum.bright));
       assert.ok(harness.strokes.includes(GRIMDARK_FX_THEME.boneIvoryGlint.glint));
+      assert.ok(harness.fills.includes(GRIMDARK_FX_THEME.abyssalPlum.pool));
+      assert.ok(harness.fills.includes(GRIMDARK_FX_THEME.gunsmokeSoot.dark));
+      const allowedColors = collectAllowedThemeColors();
+      for (const col of [...harness.fills, ...harness.strokes]) {
+        assert.ok(
+          allowedColors.has(col),
+          `void_blink_swap must use strictly GRIMDARK_FX_THEME tokens, saw "${col}"`
+        );
+      }
       assert.ok(harness.coords.every((n) => Number.isFinite(n)));
     } finally {
       setFxSpeedMode("instant");

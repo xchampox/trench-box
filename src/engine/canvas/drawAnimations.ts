@@ -1383,6 +1383,131 @@ function drawScenarioHazardGroundDecal(
   ctx.restore();
 }
 
+function drawVoidBlinkSwapGroundDecal(
+  rc: CanvasRenderContext,
+  ctx: CanvasRenderingContext2D,
+  anim: Extract<ActiveCanvasAnimation, { kind: "void_blink_swap" }>,
+  primaryT: number,
+  decalT: number
+): void {
+  const unitRadius = resolveAnimRadiusInches(anim);
+  const scorchR = computeScaledFxOuterRadiusPx(unitRadius, rc.pxPerInch, 2.3, 32);
+
+  const drawOriginScorch = (pt: Point3D): void => {
+    const sc = rc.worldToScreen(pt.x, pt.y);
+    const formFrac = easeOutCubic(clamp01(primaryT / 0.44));
+    const fade =
+      decalT <= 0.56 ? 1 : clamp01(1 - easeOutQuad((decalT - 0.56) / 0.44));
+    const alphaScale = (0.28 + 0.72 * formFrac) * fade;
+    if (alphaScale <= 0.01) return;
+
+    const rNow = scorchR * (0.48 + 0.52 * formFrac);
+    ctx.save();
+    ctx.translate(sc.x, sc.y);
+
+    // Charred gunsmoke soot void-scorch base disc
+    ctx.globalAlpha = 0.58 * alphaScale;
+    ctx.fillStyle = GRIMDARK_FX_THEME.gunsmokeSoot.dark;
+    ctx.beginPath();
+    ctx.arc(0, 0, rNow, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Deep abyssalPlum void-burn pool
+    ctx.globalAlpha = 0.56 * alphaScale;
+    ctx.fillStyle = GRIMDARK_FX_THEME.abyssalPlum.pool;
+    ctx.beginPath();
+    ctx.arc(0, 0, rNow * 0.86, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Cracked arcane scorch rim
+    ctx.globalAlpha = 0.74 * alphaScale;
+    ctx.strokeStyle = GRIMDARK_FX_THEME.abyssalPlum.primary;
+    ctx.lineWidth = 2.4;
+    ctx.setLineDash([6, 4]);
+    ctx.beginPath();
+    ctx.arc(0, 0, rNow * 0.94, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Radial rift-scar fracture ticks across the scorched ground
+    ctx.lineCap = "round";
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2 + 0.25;
+      const r0 = rNow * 0.16;
+      const r1 = rNow * (0.68 + (i % 2) * 0.24);
+      ctx.globalAlpha = 0.72 * alphaScale;
+      ctx.strokeStyle =
+        i % 2 === 0
+          ? GRIMDARK_FX_THEME.gunsmokeSoot.dark
+          : GRIMDARK_FX_THEME.abyssalPlum.violet;
+      ctx.lineWidth = i % 2 === 0 ? 2.4 : 1.7;
+      ctx.beginPath();
+      ctx.moveTo(Math.cos(a) * r0, Math.sin(a) * r0);
+      ctx.lineTo(Math.cos(a) * r1, Math.sin(a) * r1);
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  };
+
+  const drawArrivalBurnRing = (pt: Point3D): void => {
+    if (primaryT < 0.52) return;
+    const sc = rc.worldToScreen(pt.x, pt.y);
+    const formFrac = easeOutCubic(clamp01((primaryT - 0.52) / 0.34));
+    const fade =
+      decalT <= 0.62 ? 1 : clamp01(1 - easeOutQuad((decalT - 0.62) / 0.38));
+    const alphaScale = formFrac * fade;
+    if (alphaScale <= 0.01) return;
+
+    const rNow = scorchR * (0.42 + 0.46 * formFrac);
+    ctx.save();
+    ctx.translate(sc.x, sc.y);
+
+    // Subtler arrival arcane burn wash + dark rim
+    ctx.globalAlpha = 0.38 * alphaScale;
+    ctx.fillStyle = GRIMDARK_FX_THEME.abyssalPlum.pool;
+    ctx.beginPath();
+    ctx.arc(0, 0, rNow, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.globalAlpha = 0.54 * alphaScale;
+    ctx.strokeStyle = GRIMDARK_FX_THEME.gunsmokeSoot.dark;
+    ctx.lineWidth = 3.0;
+    ctx.beginPath();
+    ctx.arc(0, 0, rNow * 0.96, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.globalAlpha = 0.68 * alphaScale;
+    ctx.strokeStyle = GRIMDARK_FX_THEME.abyssalPlum.violet;
+    ctx.lineWidth = 1.8;
+    ctx.setLineDash([5, 4]);
+    ctx.beginPath();
+    ctx.arc(0, 0, rNow * 0.92, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    ctx.globalAlpha = 0.42 * alphaScale;
+    ctx.strokeStyle = GRIMDARK_FX_THEME.abyssalPlum.bright;
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.arc(0, 0, rNow * 0.64, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.restore();
+  };
+
+  drawOriginScorch(anim.from);
+  if (!anim.vanishOnly) {
+    if (anim.partnerFrom && anim.partnerTo) {
+      drawOriginScorch(anim.partnerFrom);
+      drawArrivalBurnRing(anim.to);
+      drawArrivalBurnRing(anim.partnerTo);
+    } else {
+      drawArrivalBurnRing(anim.to);
+    }
+  }
+}
+
 /**
  * Bucket 2 (`ground_decal`): rendered strictly ABOVE terrain floors and BELOW unit tokens.
  */
@@ -1427,6 +1552,14 @@ export function drawGroundDecalAnimations(
         clamp01((nowMs - anim.startMs) / anim.durationMs),
         Boolean(anim.heavyLanding),
         resolveAnimRadiusInches(anim)
+      );
+    } else if (anim.kind === "void_blink_swap") {
+      drawVoidBlinkSwapGroundDecal(
+        rc,
+        ctx,
+        anim,
+        clamp01((nowMs - anim.startMs) / anim.durationMs),
+        t
       );
     } else if (anim.kind === "forced_skid_yank") {
       drawForcedSkidDirtGouge(
@@ -1548,126 +1681,180 @@ function drawVoidBlinkSwapOverFx(
   const fromSc = rc.worldToScreen(anim.from.x, anim.from.y);
   const toSc = rc.worldToScreen(anim.to.x, anim.to.y);
   const unitRadius = resolveAnimRadiusInches(anim);
-  const implodeOuterR = computeScaledFxOuterRadiusPx(
+  // Explosion-scale portal outer radius (~5.2x unitRadius, >= 76px zoom floor)
+  const portalOuterR = computeScaledFxOuterRadiusPx(
     unitRadius,
     rc.pxPerInch,
-    3.6,
-    42
+    5.2,
+    76
   );
-  const implodeInnerR = Math.max(
-    4,
-    computeScaledFxOuterRadiusPx(unitRadius, rc.pxPerInch, 0.14, 4)
-  );
-  const eruptInnerR = Math.max(
-    4,
-    computeScaledFxOuterRadiusPx(unitRadius, rc.pxPerInch, 0.16, 4)
-  );
-  const eruptOuterR = computeScaledFxOuterRadiusPx(
-    unitRadius,
-    rc.pxPerInch,
-    3.6,
-    42
-  );
+  const implodeInnerR = Math.max(4, portalOuterR * 0.06);
+  const eruptInnerR = Math.max(4, portalOuterR * 0.08);
 
-  // Phase 1 — Departure Implosion (`t = 0.00 -> 0.52`): 5 staggered concentric rings pulling outside-in into dark singularity flash
+  const ringColors = [
+    GRIMDARK_FX_THEME.abyssalPlum.bright,
+    GRIMDARK_FX_THEME.abyssalPlum.violet,
+    GRIMDARK_FX_THEME.abyssalPlum.bright,
+    GRIMDARK_FX_THEME.abyssalPlum.violet,
+    GRIMDARK_FX_THEME.boneIvoryGlint.glint,
+  ] as const;
+  const ringWidths = [3.6, 3.3, 3.0, 2.7, 2.4] as const;
+  const ringStaggers = [0.0, 0.06, 0.12, 0.18, 0.24] as const;
+
+  // Phase 1 — Departure Implosion (`t = 0.00 -> 0.48`):
+  // Pull 5 thick staggered concentric rings outside-in (`1.0x -> 0.06x` outer radius)
+  // into a bright boneIvoryGlint + abyssalPlum singularity pinch flash (`t = 0.38 -> 0.48`).
   const drawImplodingOrigin = (ox: number, oy: number): void => {
-    if (t > 0.56) return;
-    const p1 = clamp01(t / 0.52);
-    const phaseFade = t <= 0.52 ? 1 : clamp01(1 - (t - 0.52) / 0.04);
+    if (t > 0.48) return;
+    const p1 = clamp01(t / 0.48);
 
-    // Dark abyssalPlum.pool singularity core tightening inward
+    // Contracting dark abyssalPlum singularity core
     const coreR = Math.max(
       5,
-      implodeOuterR * 0.44 * (1 - easeOutCubic(p1) * 0.82)
+      portalOuterR * 0.36 * (1 - easeOutCubic(p1) * 0.84)
     );
-    ctx.globalAlpha = 0.72 * (1 - p1 * 0.32) * phaseFade;
+    ctx.globalAlpha = 0.72 * (1 - p1 * 0.28);
     ctx.fillStyle = GRIMDARK_FX_THEME.abyssalPlum.pool;
     ctx.beginPath();
     ctx.arc(ox, oy, coreR, 0, Math.PI * 2);
     ctx.fill();
 
-    // 5 staggered concentric rings collapsing outside-in (`3.6x / >=42px -> 0.14x`)
-    const ringColors = [
-      GRIMDARK_FX_THEME.abyssalPlum.bright,
-      GRIMDARK_FX_THEME.abyssalPlum.violet,
-      GRIMDARK_FX_THEME.abyssalPlum.bright,
-      GRIMDARK_FX_THEME.boneIvoryGlint.glint,
-      GRIMDARK_FX_THEME.boneIvoryGlint.glint,
-    ] as const;
-    const ringWidths = [3.2, 2.8, 2.6, 2.2, 1.8] as const;
-    const staggers = [0.0, 0.08, 0.16, 0.24, 0.32] as const;
+    // 5 thick staggered concentric rings collapsing outside-in
     for (let i = 0; i < 5; i++) {
-      const startFrac = staggers[i];
+      const startFrac = ringStaggers[i];
       if (p1 < startFrac) continue;
       const localP = clamp01((p1 - startFrac) / (1 - startFrac));
       const eased = easeOutQuad(localP);
-      const r = implodeOuterR + (implodeInnerR - implodeOuterR) * eased;
+      const r = portalOuterR + (implodeInnerR - portalOuterR) * eased;
       const ringAlpha =
-        (localP < 0.18 ? localP / 0.18 : 1 - Math.max(0, localP - 0.74) / 0.26) *
-        0.96 *
-        phaseFade;
+        (localP < 0.16 ? localP / 0.16 : 1 - Math.max(0, localP - 0.76) / 0.24) *
+        0.96;
       if (ringAlpha <= 0.01) continue;
       ctx.beginPath();
       ctx.arc(ox, oy, Math.max(2, r), 0, Math.PI * 2);
       strokeWithObsidianHalo(ctx, ringColors[i], ringWidths[i], ringAlpha);
     }
 
-    // Singularity pinpoint flash right near collapse (`p1 = 0.68 -> 1.0`)
-    if (p1 >= 0.68) {
-      const flashP = clamp01((p1 - 0.68) / 0.32);
-      const flashAlpha = Math.sin(flashP * Math.PI) * 0.98 * phaseFade;
-      ctx.globalAlpha = flashAlpha;
+    // Bright boneIvoryGlint + abyssalPlum singularity pinch flash (`t = 0.38 -> 0.48`)
+    if (t >= 0.38) {
+      const pinchP = clamp01((t - 0.38) / 0.10);
+      const pinchAlpha = Math.sin(pinchP * Math.PI) * 0.98;
+      const pinchCoreR = 5.5 + Math.sin(pinchP * Math.PI) * 11;
+      const pinchHaloR = pinchCoreR * 1.9;
+
+      ctx.globalAlpha = pinchAlpha * 0.88;
+      ctx.fillStyle = GRIMDARK_FX_THEME.abyssalPlum.bright;
+      ctx.beginPath();
+      ctx.arc(ox, oy, pinchHaloR, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.globalAlpha = pinchAlpha;
       ctx.fillStyle = GRIMDARK_FX_THEME.boneIvoryGlint.glint;
       ctx.beginPath();
-      ctx.arc(ox, oy, 4 + flashP * 6.5, 0, Math.PI * 2);
+      ctx.arc(ox, oy, pinchCoreR, 0, Math.PI * 2);
       ctx.fill();
+
+      // Crisp 4-point pinch star flare
+      const flareSpan = 16 + Math.sin(pinchP * Math.PI) * 20;
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(ox - flareSpan, oy);
+      ctx.lineTo(ox + flareSpan, oy);
+      ctx.moveTo(ox, oy - flareSpan);
+      ctx.lineTo(ox, oy + flareSpan);
+      strokeWithObsidianHalo(
+        ctx,
+        GRIMDARK_FX_THEME.boneIvoryGlint.glint,
+        2.6,
+        pinchAlpha
+      );
     }
   };
 
-  // Phase 2 — Arrival Eruption (`t = 0.44 -> 1.00`): 5 staggered concentric rings erupting inside-out (`0.16x -> 3.6x / >=42px`)
+  // Phase 2 & 3 — Destination Rift Crack (`t = 0.48 -> 0.58`) + Eruption (`t = 0.52 -> 1.00`):
+  // Pre-open a bright dark-violet/ivory rift tear at `to` during the vanish gap while uncovered,
+  // then erupt 5 thick staggered concentric rings inside-out (`0.08x -> 1.0x` outer radius).
   const drawExpandingArrival = (ax: number, ay: number): void => {
-    if (t < 0.44) return;
-    const p2 = clamp01((t - 0.44) / 0.56);
-    const overallFade = 1 - easeOutQuad(p2);
+    if (t < 0.48) return;
 
-    // Brief central abyssalPlum bloom & bone-ivory rift flash on eruption onset
-    if (p2 < 0.45) {
-      const onsetFade = 1 - p2 / 0.45;
-      ctx.globalAlpha = 0.6 * onsetFade;
+    // Pre-open dark-violet/ivory rift tear during vanish gap (`t = 0.48 -> 0.58`, softly dissolving by `0.68`)
+    if (t <= 0.68) {
+      const openP = easeOutCubic(clamp01((t - 0.48) / 0.10));
+      const tearFade =
+        t <= 0.58 ? 1 : clamp01(1 - easeOutQuad((t - 0.58) / 0.10));
+      const slitHalfH = Math.max(10, portalOuterR * 0.44 * openP);
+      const slitHalfW = Math.max(4, portalOuterR * 0.15 * openP);
+
+      // Dark abyssalPlum rift maw
+      ctx.globalAlpha = 0.86 * tearFade;
+      ctx.fillStyle = GRIMDARK_FX_THEME.abyssalPlum.pool;
+      ctx.beginPath();
+      ctx.moveTo(ax, ay - slitHalfH);
+      ctx.lineTo(ax + slitHalfW, ay);
+      ctx.lineTo(ax, ay + slitHalfH);
+      ctx.lineTo(ax - slitHalfW, ay);
+      ctx.closePath();
+      ctx.fill();
+
+      // Violet-bright rift tear rim over obsidian halo
+      ctx.beginPath();
+      ctx.moveTo(ax, ay - slitHalfH);
+      ctx.lineTo(ax + slitHalfW, ay);
+      ctx.lineTo(ax, ay + slitHalfH);
+      ctx.lineTo(ax - slitHalfW, ay);
+      ctx.closePath();
+      strokeWithObsidianHalo(
+        ctx,
+        GRIMDARK_FX_THEME.abyssalPlum.bright,
+        3.0,
+        0.96 * tearFade
+      );
+
+      // Blazing boneIvoryGlint vertical tear core + cross glint
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(ax, ay - slitHalfH * 0.82);
+      ctx.lineTo(ax, ay + slitHalfH * 0.82);
+      strokeWithObsidianHalo(
+        ctx,
+        GRIMDARK_FX_THEME.boneIvoryGlint.glint,
+        2.8,
+        0.98 * tearFade
+      );
+
+      ctx.globalAlpha = 0.94 * tearFade;
+      ctx.fillStyle = GRIMDARK_FX_THEME.boneIvoryGlint.glint;
+      ctx.beginPath();
+      ctx.arc(ax, ay, 4.5 + openP * 6.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // 5 thick staggered concentric rings erupting inside-out (`t = 0.52 -> 1.00`)
+    if (t < 0.52) return;
+    const eruptP = clamp01((t - 0.52) / 0.48);
+    const overallFade = 1 - easeOutQuad(eruptP);
+
+    if (eruptP < 0.42) {
+      const onsetFade = 1 - eruptP / 0.42;
+      ctx.globalAlpha = 0.56 * onsetFade;
       ctx.fillStyle = GRIMDARK_FX_THEME.abyssalPlum.pool;
       ctx.beginPath();
       ctx.arc(
         ax,
         ay,
-        eruptInnerR + easeOutCubic(p2 / 0.45) * eruptOuterR * 0.48,
+        eruptInnerR + easeOutCubic(eruptP / 0.42) * portalOuterR * 0.42,
         0,
         Math.PI * 2
       );
       ctx.fill();
-
-      ctx.globalAlpha = 0.94 * onsetFade;
-      ctx.fillStyle = GRIMDARK_FX_THEME.boneIvoryGlint.glint;
-      ctx.beginPath();
-      ctx.arc(ax, ay, 4.5 + (1 - onsetFade) * 7, 0, Math.PI * 2);
-      ctx.fill();
     }
 
-    // 5 staggered concentric rings erupting inside-out (`0.16x -> 3.6x / >=42px`)
-    const ringColors = [
-      GRIMDARK_FX_THEME.abyssalPlum.bright,
-      GRIMDARK_FX_THEME.abyssalPlum.violet,
-      GRIMDARK_FX_THEME.abyssalPlum.bright,
-      GRIMDARK_FX_THEME.boneIvoryGlint.glint,
-      GRIMDARK_FX_THEME.boneIvoryGlint.glint,
-    ] as const;
-    const ringWidths = [3.4, 3.0, 2.6, 2.2, 1.9] as const;
-    const staggers = [0.0, 0.075, 0.15, 0.225, 0.30] as const;
     for (let i = 0; i < 5; i++) {
-      const startFrac = staggers[i];
-      if (p2 < startFrac) continue;
-      const localP = clamp01((p2 - startFrac) / (1 - startFrac));
+      const startFrac = ringStaggers[i];
+      if (eruptP < startFrac) continue;
+      const localP = clamp01((eruptP - startFrac) / (1 - startFrac));
       const eased = easeOutCubic(localP);
-      const r = eruptInnerR + (eruptOuterR - eruptInnerR) * eased;
+      const r = eruptInnerR + (portalOuterR - eruptInnerR) * eased;
       const ringAlpha =
         (1 - easeOutQuad(localP)) * 0.97 * Math.max(0.28, overallFade);
       if (ringAlpha <= 0.01) continue;
@@ -4068,13 +4255,14 @@ function drawFloatingCalloutOverFx(
           computeScaledFxOuterRadiusPx(
             resolveAnimRadiusInches(anim),
             rc.pxPerInch,
-            3.6,
-            42
+            5.2,
+            76
           ) + 10
         )
       : rPx + 10;
   const cx = sc.x;
-  const cy = sc.y - (baseLiftPx + stackIdx * 20) - floatY;
+  const rawCy = sc.y - (baseLiftPx + stackIdx * 20) - floatY;
+  const cy = anim.tone === "teleport" ? Math.max(18, rawCy) : rawCy;
   const borderCol = GRIMDARK_FX_THEME.calloutBorder[anim.tone];
   const fgCol = GRIMDARK_FX_THEME.calloutFg[anim.tone];
 

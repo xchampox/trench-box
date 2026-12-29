@@ -1071,7 +1071,13 @@ export function bootstrap(): BootstrappedApp {
       showcaseAutoPlayer?.notifyUserInteraction();
     },
     shouldSuppressMovementRings: () =>
-      Boolean(showcaseAutoPlayer?.isPlaying()),
+      Boolean(
+        showcaseAutoPlayer?.isPlaying() || showcaseAutoPlayer?.isCleanHud()
+      ),
+    shouldSuppressRedeployOverlay: () =>
+      Boolean(
+        showcaseAutoPlayer?.isPlaying() || showcaseAutoPlayer?.isCleanHud()
+      ),
     isGameplayDispatchLocked: () => getHumanDispatchLock(),
     onStagedMoveCommitted: (info) => {
       pendingStagedMoveFxHint = info;

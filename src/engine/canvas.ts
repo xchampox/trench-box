@@ -3464,9 +3464,14 @@ export class BattlefieldCanvas {
       );
     }
 
-    // 9.6. Active Redeploy Range Ring & Placement Ghost (e.g. Left-Hand Path)
+    // 9.6. Active Redeploy Range Ring & Placement Ghost (suppressed during showcase/Clean HUD or replay)
+    const suppressRedeployOverlay =
+      this.isReplayDisplayActive() ||
+      Boolean(this.callbacks.shouldSuppressRedeployOverlay?.()) ||
+      Boolean(this.callbacks.shouldSuppressMovementRings?.());
     const redeployOverlay =
-      !isReplay && this.store.getCanvasPickMode()?.kind === "redeploy_point"
+      !suppressRedeployOverlay &&
+      this.store.getCanvasPickMode()?.kind === "redeploy_point"
         ? this.callbacks.getRedeployOverlay?.(this.lastCursorWorld) ?? null
         : null;
     if (redeployOverlay) {

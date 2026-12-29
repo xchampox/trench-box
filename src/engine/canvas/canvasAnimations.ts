@@ -411,7 +411,7 @@ export const DEFAULT_ANIMATION_DURATIONS_MS = {
   ground_slide: 400,
   impact_lunge: 440,
   airborne_arc: 460,
-  void_blink_swap: 760,
+  void_blink_swap: 1150,
   sin_siphon: SIN_SIPHON_LEAD_IN_MS,
   forced_skid_yank: 420,
   stealth_fortify: 680,
@@ -456,6 +456,7 @@ export const DEFAULT_DECAL_DURATIONS_MS = {
   blood_splatter: 1500,
   blood_bloodbath: 1750,
   ooa_decal: 1650,
+  void_blink_swap: 2100,
   lobbed_blast_aftermath: 1150,
   lobbed_blast_full: 1710,
   lobbed_blast_scatter_hop: 1460,
@@ -569,6 +570,8 @@ export function getDefaultSpecDecalDurationMs(spec: CanvasAnimationSpec): number
       return spec.variant === "ooa_decal"
         ? DEFAULT_DECAL_DURATIONS_MS.ooa_decal
         : undefined;
+    case "void_blink_swap":
+      return DEFAULT_DECAL_DURATIONS_MS.void_blink_swap;
     case "lobbed_blast":
       if (
         spec.phase === "full_lob_and_detonate" ||
@@ -940,6 +943,11 @@ export function evaluateAnimationPoseForUnit(
   }
 
   if (anim.kind === "void_blink_swap") {
+    // Once the primary rift burst completes (`startMs + durationMs`), release the unit pose
+    // immediately while the lingering ground void-scorch decal continues fading out.
+    if (!isDelayedPreImpact && nowMs >= anim.startMs + anim.durationMs) {
+      return null;
+    }
     const evaluateWarpPose = (
       fromPt: Point3D,
       toPt: Point3D,
@@ -956,14 +964,14 @@ export function evaluateAnimationPoseForUnit(
           alpha: 1,
         };
       }
-      // Phase 1 — Departure Implosion (`t = 0.00 -> 0.48`, synced with visual window `0.00 -> 0.52`):
-      // Hold token at `from`, collapse scale `1.0 -> 0.14`, fade alpha near singularity collapse.
-      if (t < 0.48 || vanishOnly) {
-        const p1 = clamp01(t / 0.48);
+      // Phase 1 — Departure Implosion (`t = 0.00 -> 0.44`):
+      // Hold token at `from`, collapse scale `1.0 -> 0.08`, and fade alpha `1.0 -> 0` by `t = 0.42`.
+      if (t < 0.44) {
+        const p1 = clamp01(t / 0.44);
         const collapseCurve = p1 * (0.45 + 0.55 * p1);
-        const scale = Math.max(0.14, 1.0 - 0.86 * collapseCurve);
+        const scale = Math.max(0.08, 1.0 - 0.92 * collapseCurve);
         const alpha =
-          p1 < 0.65 ? 1 : clamp01(1 - (p1 - 0.65) / 0.35);
+          t <= 0.24 ? 1 : clamp01(1 - (t - 0.24) / (0.42 - 0.24));
         return {
           x: fromPt.x,
           y: fromPt.y,
@@ -971,18 +979,35 @@ export function evaluateAnimationPoseForUnit(
           liftPx: 0,
           offsetPxX: 0,
           offsetPxY: 0,
-          alpha: vanishOnly && t >= 0.48 ? 0 : alpha,
+          alpha,
           scale,
         };
       }
-      // Phase 2 — Arrival Eruption (`t = 0.48 -> 1.00`, synced with visual eruption `0.44 -> 1.00`):
-      // Materialize at `to` with spring pop `0.16 -> 1.14 -> 1.0`.
-      const p2 = clamp01((t - 0.48) / 0.52);
-      const alpha = p2 < 0.28 ? 0.15 + (p2 / 0.28) * 0.85 : 1;
-      const scale =
-        p2 < 0.52
-          ? 0.16 + 0.98 * easeOutCubic(p2 / 0.52)
-          : 1.14 - 0.14 * easeOutQuad((p2 - 0.52) / 0.48);
+      // Phase 2 — True Void Vanish Gap (`t = 0.44 -> 0.56`, ~138ms completely off-board;
+      // or permanent vanish for `vanishOnly` at `t >= 0.44`):
+      // Return `alpha = 0` so the destination rift cracks open visibly uncovered.
+      if (t < 0.56 || vanishOnly) {
+        return {
+          x: toPt.x,
+          y: toPt.y,
+          z: toPt.z,
+          liftPx: 0,
+          offsetPxX: 0,
+          offsetPxY: 0,
+          alpha: 0,
+          scale: 0.06,
+        };
+      }
+      // Phase 3 — Arrival Rift Eruption (`t = 0.56 -> 1.00`):
+      // Materialize at `to`, ramping `alpha: 0 -> 1.0` (`0.56 -> 0.70`)
+      // and spring-popping `scale: 0.14 -> 1.20 -> 1.0` (`0.56 -> 0.86`).
+      const alpha = clamp01((t - 0.56) / (0.70 - 0.56));
+      let scale = 1.0;
+      if (t < 0.72) {
+        scale = 0.14 + 1.06 * easeOutCubic((t - 0.56) / (0.72 - 0.56));
+      } else if (t < 0.86) {
+        scale = 1.20 - 0.20 * easeOutQuad((t - 0.72) / (0.86 - 0.72));
+      }
       return {
         x: toPt.x,
         y: toPt.y,

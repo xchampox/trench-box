@@ -214,8 +214,10 @@ export interface BattlefieldCanvasCallbacks {
   onCancelReplay?: () => boolean | void;
   /** Optional notification invoked on canvas pointer/wheel interaction (e.g. pausing hands-free showcase auto-play). */
   onUserCanvasInteraction?: () => void;
-  /** Optional predicate suppressing active movement rings & Move+Dash contours (e.g. during hands-free ShowcaseAutoPlayer playback). */
+  /** Optional predicate suppressing active movement rings & Move+Dash contours (e.g. during hands-free playback or Clean HUD). */
   shouldSuppressMovementRings?: () => boolean;
+  /** Optional predicate suppressing active redeploy range circles & cursor validation pills (e.g. during hands-free playback or Clean HUD). */
+  shouldSuppressRedeployOverlay?: () => boolean;
 }
 
 export type DragState =

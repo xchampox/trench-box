@@ -1088,7 +1088,7 @@ export function translateMatchStateTransitionToFx(
         });
       }
     } else if (sp.kind === "void_blink_swap" && !sp.vanishOnly) {
-      const arrivalDelayMs = (sp.delayMs ?? 0) + 340;
+      const arrivalDelayMs = (sp.delayMs ?? 0) + 640;
       pushCallout({
         entityKey: entityKeyForPoint(sp.to, sp.unitId),
         priority: 4,

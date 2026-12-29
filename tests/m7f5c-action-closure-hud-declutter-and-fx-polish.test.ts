@@ -6,6 +6,7 @@ import { describe, it } from "node:test";
 import {
   CanvasAnimationController,
   DEFAULT_ANIMATION_DURATIONS_MS,
+  DEFAULT_DECAL_DURATIONS_MS,
   SIN_SIPHON_LEAD_IN_MS,
   type ActiveCanvasAnimation,
 } from "../src/engine/canvas/canvasAnimations";
@@ -14,9 +15,15 @@ import type {
   CanvasRenderContext,
   CombatCanvasOverlaySpec,
 } from "../src/engine/canvas/canvasTypes";
-import { drawOverUnitFxAnimations } from "../src/engine/canvas/drawAnimations";
+import {
+  drawGroundDecalAnimations,
+  drawOverUnitFxAnimations,
+} from "../src/engine/canvas/drawAnimations";
 import { drawMovementAndThreatContours } from "../src/engine/canvas/drawUnits";
-import { drawCombatTargetingOverlay } from "../src/engine/canvas/overlays/drawDragAndSightlineOverlays";
+import {
+  drawCombatTargetingOverlay,
+  drawRedeployOverlay,
+} from "../src/engine/canvas/overlays/drawDragAndSightlineOverlays";
 import {
   initializeScenarioMatch,
   lockTerrainAndBeginDzRollOff,
@@ -1074,25 +1081,79 @@ describe("Milestone M7F.5c — RAW v1.1 Movement Action Closure, HUD/Canvas Decl
     }
   });
 
-  it("3. Deliverable 3: 760ms 5-ring >=42px void_blink_swap, 450ms pre-cast sin_siphon lead-in, accurate hasActiveAnimations() (delay+duration, excluding decals), stationary full-board fx_showcase camera, and animation-gated ShowcaseAutoPlayer / followUp pacing", () => {
-    // 3A. void_blink_swap: 760ms default, 5 concentric rings per phase, >=42px outer radius, 0 connecting arcs
-    assert.equal(DEFAULT_ANIMATION_DURATIONS_MS.void_blink_swap, 760);
+  it("3. Deliverable 3: 1150ms 5-ring >=76px three-phase void_blink_swap + 2100ms void-scorch decal, redeploy_point suppression during showcase/Clean HUD, 450ms pre-cast sin_siphon lead-in, accurate hasActiveAnimations() (delay+duration, excluding decals), stationary full-board fx_showcase camera, and animation-gated ShowcaseAutoPlayer / followUp pacing", () => {
+    // 3A. void_blink_swap: 1150ms primary + 2100ms void-scorch decal, 5 concentric rings per phase, >=76px outer radius, 0 connecting arcs
+    assert.equal(DEFAULT_ANIMATION_DURATIONS_MS.void_blink_swap, 1150);
+    assert.equal(DEFAULT_DECAL_DURATIONS_MS.void_blink_swap, 2100);
     assert.equal(SIN_SIPHON_LEAD_IN_MS, 450);
 
     const store = new EngineStore(v1_0Ruleset);
     store.replaceMatchState(makeActivationTestState());
-    const hWarp = createRecordingCanvasHarness(store, 14); // Even at low zoom, floor must stay >= 42px!
+
+    // Three-phase getVisualUnitPose verification (implode -> vanish gap alpha===0 -> arrival pop)
+    const warpCtrl = new CanvasAnimationController({
+      now: () => 1000,
+      getDurationMultiplier: () => 1,
+      requestFrame: () => 1,
+      cancelFrame: () => {},
+      onFrameRender: () => {},
+    });
+    warpCtrl.enqueueAnimations(
+      [
+        {
+          kind: "void_blink_swap",
+          unitId: "s1",
+          from: { x: 10, y: 10, z: 0 },
+          to: { x: 18, y: 14, z: 0 },
+          unitRadiusInches: 0.63,
+        },
+      ],
+      1000
+    );
+    const p1Pose = warpCtrl.getVisualUnitPose("s1", { x: 18, y: 14, z: 0 }, 1000 + 230); // t=0.20
+    assert.ok(Math.hypot(p1Pose.x - 10, p1Pose.y - 10) < 0.05);
+    assert.ok(typeof p1Pose.scale === "number" && p1Pose.scale < 0.9 && p1Pose.scale >= 0.08);
+    const p2Vanish = warpCtrl.getVisualUnitPose("s1", { x: 18, y: 14, z: 0 }, 1000 + 575); // t=0.50
+    assert.equal(p2Vanish.alpha, 0, "Phase 2 vanish gap (0.44 <= t < 0.56) must hold alpha === 0");
+    const p3Arrive = warpCtrl.getVisualUnitPose("s1", { x: 18, y: 14, z: 0 }, 1000 + 828); // t=0.72
+    assert.ok(Math.hypot(p3Arrive.x - 18, p3Arrive.y - 14) < 0.05);
+    assert.equal(p3Arrive.alpha, 1);
+    assert.ok(typeof p3Arrive.scale === "number" && p3Arrive.scale > 1.15);
+    assert.equal(warpCtrl.hasActiveAnimations(1000 + 1149), true);
+    assert.equal(warpCtrl.hasActiveAnimations(1000 + 1200), false);
+    assert.equal(warpCtrl.getActiveAnimationsSnapshot(1000 + 1600).length, 1);
+
+    // vanishOnly remains alpha === 0 for all t >= 0.44 (no destination materialization)
+    warpCtrl.enqueueAnimations(
+      [
+        {
+          kind: "void_blink_swap",
+          unitId: "s1",
+          from: { x: 10, y: 10, z: 0 },
+          to: { x: 10, y: 10, z: 0 },
+          vanishOnly: true,
+          unitRadiusInches: 0.63,
+        },
+      ],
+      3000
+    );
+    const vanishOnlyLate = warpCtrl.getVisualUnitPose("s1", { x: 10, y: 10, z: 0 }, 3000 + 860); // t ~ 0.75
+    assert.equal(vanishOnlyLate.alpha, 0, "vanishOnly must remain alpha === 0 for t >= 0.44");
+
+    // 5 concentric rings at >= 76px zoom floor & 100% GRIMDARK_FX_THEME void-scorch ground decal
+    const hWarp = createRecordingCanvasHarness(store, 14); // Even at low zoom, floor must stay >= 76px!
     const warpAnim: ActiveCanvasAnimation = {
       id: 1,
       startMs: 1000,
-      durationMs: 760,
+      durationMs: 1150,
+      decalDurationMs: 2100,
       kind: "void_blink_swap",
       unitId: "s1",
       from: { x: 10, y: 10, z: 0 },
       to: { x: 18, y: 14, z: 0 },
       unitRadiusInches: 0.63,
     };
-    drawOverUnitFxAnimations(hWarp.rc, hWarp.ctx, [warpAnim], 1000 + 180); // Phase 1 implosion (all 5 staggers active)
+    drawOverUnitFxAnimations(hWarp.rc, hWarp.ctx, [warpAnim], 1000 + 200); // Phase 1 implosion (all 5 staggers active)
     assert.ok(
       hWarp.arcRadii.length >= 6,
       `Expected core + 5 concentric warp rings in Phase 1, got ${hWarp.arcRadii.length} arc calls`
@@ -1101,23 +1162,87 @@ describe("Milestone M7F.5c — RAW v1.1 Movement Action Closure, HUD/Canvas Decl
     drawOverUnitFxAnimations(hWarpEarly.rc, hWarpEarly.ctx, [warpAnim], 1000 + 1);
     const outerImplodeR = Math.max(...hWarpEarly.arcRadii);
     assert.ok(
-      outerImplodeR >= 41.5,
-      `Expected void_blink_swap outer radius >= 42px floor at low zoom, got ${outerImplodeR}`
+      outerImplodeR >= 75.5,
+      `Expected void_blink_swap outer radius >= 76px floor at low zoom, got ${outerImplodeR}`
     );
     assert.equal(hWarpEarly.quadraticCalls, 0);
 
     const hWarpArrive = createRecordingCanvasHarness(store, 10);
-    drawOverUnitFxAnimations(hWarpArrive.rc, hWarpArrive.ctx, [warpAnim], 1000 + 575);
+    drawOverUnitFxAnimations(hWarpArrive.rc, hWarpArrive.ctx, [warpAnim], 1000 + 805); // t = 0.70 (all 5 eruption rings)
     assert.ok(
       hWarpArrive.arcRadii.length >= 5,
-      `Expected 5 concentric eruption warp rings in Phase 2, got ${hWarpArrive.arcRadii.length} arc calls`
+      `Expected 5 concentric eruption warp rings in Phase 3, got ${hWarpArrive.arcRadii.length} arc calls`
     );
     const hWarpLate = createRecordingCanvasHarness(store, 10);
-    drawOverUnitFxAnimations(hWarpLate.rc, hWarpLate.ctx, [warpAnim], 1000 + 660);
+    drawOverUnitFxAnimations(hWarpLate.rc, hWarpLate.ctx, [warpAnim], 1000 + 1040); // t ~ 0.90
     const outerEruptR = Math.max(...hWarpLate.arcRadii);
     assert.ok(
-      outerEruptR >= 40,
-      `Expected arrival warp outer radius near >= 42px floor at low zoom, got ${outerEruptR}`
+      outerEruptR >= 72,
+      `Expected arrival warp outer radius expanding toward >= 76px floor at low zoom, got ${outerEruptR}`
+    );
+
+    // Lingering ground_decal void-scorch uses strictly GRIMDARK_FX_THEME tokens
+    const hDecal = createRecordingCanvasHarness(store, 14);
+    drawGroundDecalAnimations(hDecal.rc, hDecal.ctx, [warpAnim], 1000 + 1500);
+    assert.ok(hDecal.fills.includes(GRIMDARK_FX_THEME.abyssalPlum.pool));
+    assert.ok(hDecal.fills.includes(GRIMDARK_FX_THEME.gunsmokeSoot.dark));
+    assert.ok(hDecal.strokes.includes(GRIMDARK_FX_THEME.abyssalPlum.primary));
+    assert.ok(hDecal.strokes.includes(GRIMDARK_FX_THEME.abyssalPlum.violet));
+    const allowedFxColors = new Set<string>();
+    for (const grp of Object.values(GRIMDARK_FX_THEME)) {
+      for (const c of Object.values(grp)) allowedFxColors.add(c);
+    }
+    for (const col of [...hDecal.fills, ...hDecal.strokes]) {
+      assert.ok(
+        allowedFxColors.has(col),
+        `void_blink_swap ground_decal must use only GRIMDARK_FX_THEME tokens, got "${col}"`
+      );
+    }
+
+    // 3A-ii. redeploy_point range circle & parked-cursor validation pill suppress during showcase auto-play / Clean HUD, stay active in manual play
+    const sampleRedeploySpec = {
+      originCenter: { x: 10, y: 10 },
+      rangeRadiusFromOriginCenterInches: 24,
+      rangeLabel: '24.0" Left-Hand Path',
+      highlightTerrainIds: [],
+      ghost: {
+        center: { x: -2, y: 40 },
+        rot: 0,
+        base: { kind: "round" as const, mm: 32 },
+        code: "S1",
+        valid: false,
+        badgeText: "✕ Clickable is outside battlefield bounds.",
+      },
+    };
+    const hRedeployManual = createRecordingCanvasHarness(store, 18);
+    hRedeployManual.rc.callbacks.shouldSuppressRedeployOverlay = () => false;
+    hRedeployManual.rc.callbacks.shouldSuppressMovementRings = () => false;
+    drawRedeployOverlay(hRedeployManual.rc, hRedeployManual.ctx, sampleRedeploySpec);
+    assert.ok(
+      hRedeployManual.strokeCalls > 0 && hRedeployManual.arcRadii.length >= 1,
+      "drawRedeployOverlay must render range circle and cursor pill during manual play"
+    );
+
+    const hRedeploySuppressed = createRecordingCanvasHarness(store, 18);
+    hRedeploySuppressed.rc.callbacks.shouldSuppressRedeployOverlay = () => true;
+    drawRedeployOverlay(hRedeploySuppressed.rc, hRedeploySuppressed.ctx, sampleRedeploySpec);
+    assert.equal(
+      hRedeploySuppressed.strokeCalls,
+      0,
+      "drawRedeployOverlay must suppress range circle & cursor pill when showcase/Clean HUD suppression is active"
+    );
+
+    const hRedeployRingSuppressed = createRecordingCanvasHarness(store, 18);
+    hRedeployRingSuppressed.rc.callbacks.shouldSuppressMovementRings = () => true;
+    drawRedeployOverlay(
+      hRedeployRingSuppressed.rc,
+      hRedeployRingSuppressed.ctx,
+      sampleRedeploySpec
+    );
+    assert.equal(
+      hRedeployRingSuppressed.strokeCalls,
+      0,
+      "drawRedeployOverlay must also honor shouldSuppressMovementRings() fallback"
     );
 
     // 3B. Remote-donor Burning Inferno (Stage A combat_scatter) emits 450ms sin_siphon
