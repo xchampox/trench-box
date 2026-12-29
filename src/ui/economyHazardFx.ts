@@ -538,7 +538,7 @@ export function translateEconomySurvivabilityAndHazardFx(
         intensity: nextSin - prevSin,
         unitRadiusInches: baseRadiusInches,
         baseRadiusInches,
-        ...withDelay(targetRecs.length > 0 ? delayMs : 0),
+        ...withDelay(targetRecs.length > 0 || !attackerId ? delayMs : 0),
       });
     } else if (nextSin < prevSin) {
       const explicitPerversion =
@@ -582,6 +582,7 @@ export function translateEconomySurvivabilityAndHazardFx(
         intensity: nextBless - prevBless,
         unitRadiusInches: baseRadiusInches,
         baseRadiusInches,
+        ...withDelay(!attackerId ? delayMs : 0),
       });
     }
     const lostBloodOrInf = nextBlood < prevBlood || nextInf < prevInf;

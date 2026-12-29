@@ -649,7 +649,7 @@ describe("M6H.4b — HUD Log BenchTourBar Clearance, QWERTZ Q/E Cycling, Provena
       height: 76,
     };
 
-    // Guard #1: first-roll / zero-width hudLogRect still detects horizontal overlap and shifts to 104 + 10 = 114px
+    // Guard #1: first-roll / zero-width hudLogRect still detects horizontal overlap and shifts to 104 + 8 = 112px
     const firstRollPlacement = resolveCombatHudLogPlacement({
       stageRect,
       hudLogRect: { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 },
@@ -658,7 +658,7 @@ describe("M6H.4b — HUD Log BenchTourBar Clearance, QWERTZ Q/E Cycling, Provena
     });
     assert.equal(firstRollPlacement.horizontallyOverlapsBench, true);
     assert.equal(firstRollPlacement.clearedBenchBar, true);
-    assert.equal(firstRollPlacement.top, 114);
+    assert.equal(firstRollPlacement.top, 112);
 
     // Dismissed / absent BenchTourBar restores exact 72px default top offset
     const dismissedPlacement = resolveCombatHudLogPlacement({
@@ -687,7 +687,7 @@ describe("M6H.4b — HUD Log BenchTourBar Clearance, QWERTZ Q/E Cycling, Provena
         benchBarRect: expandedBenchRect,
       }
     );
-    assert.equal(clampedUnderBench.top, 114, "Drag under BenchTourBar must clamp below benchBottom + 10");
+    assert.equal(clampedUnderBench.top, 112, "Drag under BenchTourBar must clamp below benchBottom + 8");
 
     // Dragging off the right/bottom edges stays strictly inside stage bounds
     const clampedEdges = clampCombatHudLogDragPosition(
@@ -735,8 +735,8 @@ describe("M6H.4b — HUD Log BenchTourBar Clearance, QWERTZ Q/E Cycling, Provena
       assert.equal(hudLogEl.classList.contains("hidden"), false);
       assert.equal(
         hudLogEl.style.top,
-        "114px",
-        "First roll with visible BenchTourBar must immediately offset .combat-hud-log to 114px"
+        "112px",
+        "First roll with visible BenchTourBar must immediately offset .combat-hud-log to 112px"
       );
 
       // Hide BenchTourBar -> sync restores 72px default

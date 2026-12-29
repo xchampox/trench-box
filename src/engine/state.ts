@@ -5004,6 +5004,7 @@ export class EngineStore {
     }
 
     if (!statesEqual(before, this.state)) {
+      this.lastChangeKind = "mutation";
       this.pushUndoSnapshot(before);
       this.saveToLocalStorage();
     }

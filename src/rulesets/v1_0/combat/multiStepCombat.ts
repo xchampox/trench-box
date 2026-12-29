@@ -41,6 +41,7 @@ import type {
   UnitProfile,
   UnitState,
 } from "../../../engine/types";
+import { formatToastActionOutcome } from "../diceToastFormat";
 import {
   canCastDistinctSpell,
   collectUnitTraitTokens,
@@ -3652,7 +3653,7 @@ export function startMultiStepCombatSubAttack(
       ok: true,
       state: draft,
       stage: "done",
-      toastMessage: `${action.shortLabel}: ${actionRoll.outcome} (0 models caught in area)`,
+      toastMessage: `${action.shortLabel}: ${formatToastActionOutcome(actionRoll.outcome)} (0 models caught in area)`,
       toastTone: "info",
       nextSubAttackRecommended: finalRes.nextSubAttackRecommended,
       subAttackIndex: subIdx,

@@ -6,8 +6,24 @@ export interface DiceRollBreakdownInput {
   netDiceDiff?: number;
   poolDesc?: string;
   total?: number;
+  /** Optional action outcome (`"NO_ROLL"`, `"AUTO_SUCCESS"`, etc.) for roll-free outcomes. */
+  outcome?: string | null;
   /** Optional explicit mode ("normal" | "deadly" | "bloodbath" | "action" | "injury"). */
   mode?: "normal" | "deadly" | "bloodbath" | "action" | "injury";
+}
+
+/**
+ * Formats a human-readable hit outcome label for toast roll summaries,
+ * matching `.combat-hud-log` parity (`"NO_ROLL"` -> `"Auto (No Roll)"`).
+ */
+export function formatToastActionOutcome(
+  outcome?: string | null,
+  fallback = "OK"
+): string {
+  if (!outcome) return fallback;
+  if (outcome === "NO_ROLL") return "Auto (No Roll)";
+  if (outcome === "AUTO_SUCCESS") return "Auto-Hit";
+  return outcome;
 }
 
 function inferSignedDiceMod(
@@ -60,7 +76,11 @@ export function formatDiceRollBreakdown(input: DiceRollBreakdownInput): string {
       ? [...input.diceRolled]
       : [];
 
-  if (faces.length === 0) return "";
+  if (faces.length === 0) {
+    if (input.outcome === "NO_ROLL") return "Auto (No Roll)";
+    if (input.outcome === "AUTO_SUCCESS") return "Auto-Hit";
+    return "";
+  }
 
   const keptCount =
     input.allDice && input.allDice.length > 0

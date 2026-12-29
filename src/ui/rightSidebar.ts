@@ -80,9 +80,12 @@ import {
   type LoadoutEditorUIState,
 } from "./loadoutEditor";
 import {
+  MAX_VISIBLE_BOT_TOASTS,
+  MAX_VISIBLE_TOASTS,
   TOAST_HOVER_RESUME_MIN_MS,
   TOAST_RESOLUTION_DURATION_MS,
   TOAST_UI_TOGGLE_DURATION_MS,
+  clearAllToasts,
   getToastDurationMs,
   isResolutionOutcomeToastMessage,
   mountHoverSafeToast,
@@ -91,9 +94,12 @@ import {
 } from "./toastManager";
 
 export {
+  MAX_VISIBLE_BOT_TOASTS,
+  MAX_VISIBLE_TOASTS,
   TOAST_HOVER_RESUME_MIN_MS,
   TOAST_RESOLUTION_DURATION_MS,
   TOAST_UI_TOGGLE_DURATION_MS,
+  clearAllToasts,
   getToastDurationMs,
   isResolutionOutcomeToastMessage,
   mountHoverSafeToast,

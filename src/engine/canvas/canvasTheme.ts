@@ -583,6 +583,7 @@ export const GRIMDARK_FX_THEME = {
     fumble: "#fb923c",
     fear: "#cbd5e1",
     hazard: "#f97316",
+    teleport: "#c084fc",
   },
   calloutFg: {
     blood: "#fecaca",
@@ -600,5 +601,6 @@ export const GRIMDARK_FX_THEME = {
     fumble: "#fed7aa",
     fear: "#f1f5f9",
     hazard: "#ffedd5",
+    teleport: "#f3e8ff",
   },
 } as const;

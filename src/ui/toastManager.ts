@@ -3,24 +3,54 @@ export type ToastTone = "info" | "success" | "warn" | "error";
 export const TOAST_RESOLUTION_DURATION_MS = 10_000;
 export const TOAST_UI_TOGGLE_DURATION_MS = 3400;
 export const TOAST_HOVER_RESUME_MIN_MS = 2500;
-export const MAX_VISIBLE_BOT_TOASTS = 3;
+export const MAX_VISIBLE_TOASTS = 3;
+export const MAX_VISIBLE_BOT_TOASTS = MAX_VISIBLE_TOASTS;
 
 export function isBotToastMessage(message?: string): boolean {
   if (!message) return false;
   return /^\s*🤖/.test(message) || /\bSparring Bot\b/i.test(message);
 }
 
-interface TrackedBotToastEntry {
+interface TrackedToastEntry {
   element: HTMLDivElement;
   isPaused: () => boolean;
   isDismissed: () => boolean;
   evictImmediately: () => void;
 }
 
-const activeBotToastsByContainer = new WeakMap<
+const activeToastsByContainer = new WeakMap<
   HTMLElement,
-  TrackedBotToastEntry[]
+  TrackedToastEntry[]
 >();
+
+/**
+ * Immediately clears and cancels timers for all active toasts mounted in `container`.
+ * Used on `BenchTourController` station transitions (`Next`, `Prev`, `↺ Retry`, `Restart`,
+ * and initial bench load) so stale toasts never carry over between stations.
+ */
+export function clearAllToasts(container: HTMLElement): number {
+  const tracked = activeToastsByContainer.get(container);
+  let cleared = 0;
+  if (tracked && tracked.length > 0) {
+    const snapshot = tracked.slice();
+    tracked.length = 0;
+    for (const entry of snapshot) {
+      if (!entry.isDismissed()) {
+        cleared += 1;
+      }
+      entry.evictImmediately();
+    }
+  }
+  // Also prune any untracked stray `.toast-item` DOM nodes if present
+  if (typeof container.querySelectorAll === "function") {
+    const stray = Array.from(container.querySelectorAll<HTMLElement>(".toast-item"));
+    for (const el of stray) {
+      el.remove();
+      cleared += 1;
+    }
+  }
+  return cleared;
+}
 
 /**
  * Classifies whether a toast message represents a combat, roll, stunt, dash,
@@ -108,25 +138,24 @@ export function mountHoverSafeToast(input: {
     });
 
   const isBotToast = isBotToastMessage(input.message);
-  if (isBotToast) {
-    let tracked = activeBotToastsByContainer.get(input.container);
-    if (!tracked) {
-      tracked = [];
-      activeBotToastsByContainer.set(input.container, tracked);
+  let tracked = activeToastsByContainer.get(input.container);
+  if (!tracked) {
+    tracked = [];
+    activeToastsByContainer.set(input.container, tracked);
+  }
+  // Prune already-dismissed entries first
+  for (let i = tracked.length - 1; i >= 0; i--) {
+    if (tracked[i].isDismissed()) {
+      tracked.splice(i, 1);
     }
-    // Prune already-dismissed or detached entries first
-    for (let i = tracked.length - 1; i >= 0; i--) {
-      if (tracked[i].isDismissed()) {
-        tracked.splice(i, 1);
-      }
-    }
-    // Enforce cap: evict the oldest non-hovered Bot toast cleanly so Bot Duel never builds a tower
-    while (tracked.length >= MAX_VISIBLE_BOT_TOASTS) {
-      const oldestNonHoveredIdx = tracked.findIndex((entry) => !entry.isPaused());
-      if (oldestNonHoveredIdx < 0) break;
-      const [evicted] = tracked.splice(oldestNonHoveredIdx, 1);
-      evicted.evictImmediately();
-    }
+  }
+  // Enforce global `MAX_VISIBLE_TOASTS = 3` cap across all toasts (human, Space, and Bot):
+  // evict the oldest non-hovered toast cleanly so toasts never build a tall left-edge column.
+  while (tracked.length >= MAX_VISIBLE_TOASTS) {
+    const oldestNonHoveredIdx = tracked.findIndex((entry) => !entry.isPaused());
+    if (oldestNonHoveredIdx < 0) break;
+    const [evicted] = tracked.splice(oldestNonHoveredIdx, 1);
+    evicted.evictImmediately();
   }
 
   const item = document.createElement("div");
@@ -147,12 +176,11 @@ export function mountHoverSafeToast(input: {
   let dismissTimer: unknown = null;
   let removeTimer: unknown = null;
 
-  const removeFromBotTracker = (): void => {
-    if (!isBotToast) return;
-    const tracked = activeBotToastsByContainer.get(input.container);
-    if (!tracked) return;
-    const idx = tracked.findIndex((entry) => entry.element === item);
-    if (idx >= 0) tracked.splice(idx, 1);
+  const removeFromTracker = (): void => {
+    const list = activeToastsByContainer.get(input.container);
+    if (!list) return;
+    const idx = list.findIndex((entry) => entry.element === item);
+    if (idx >= 0) list.splice(idx, 1);
   };
 
   const clearTimers = (): void => {
@@ -171,7 +199,7 @@ export function mountHoverSafeToast(input: {
     dismissed = true;
     paused = false;
     clearTimers();
-    removeFromBotTracker();
+    removeFromTracker();
     item.classList.remove("is-paused");
     item.remove();
   };
@@ -181,7 +209,7 @@ export function mountHoverSafeToast(input: {
     dismissed = true;
     paused = false;
     clearTimers();
-    removeFromBotTracker();
+    removeFromTracker();
     item.classList.remove("is-paused");
     item.classList.add("toast-fade");
     if (fadeMs <= 0) {
@@ -194,15 +222,12 @@ export function mountHoverSafeToast(input: {
     }
   };
 
-  if (isBotToast) {
-    const tracked = activeBotToastsByContainer.get(input.container);
-    tracked?.push({
-      element: item,
-      isPaused: () => paused,
-      isDismissed: () => dismissed,
-      evictImmediately,
-    });
-  }
+  tracked.push({
+    element: item,
+    isPaused: () => paused,
+    isDismissed: () => dismissed,
+    evictImmediately,
+  });
 
   const schedule = (ms: number): void => {
     if (dismissed) return;

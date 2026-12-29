@@ -183,7 +183,7 @@ export function bindBottomHudClearanceObserver(
  * ========================================================================== */
 
 export const DEFAULT_COMBAT_HUD_LOG_TOP_PX = 72;
-export const COMBAT_HUD_LOG_BENCH_GAP_PX = 10;
+export const COMBAT_HUD_LOG_BENCH_GAP_PX = 8;
 export const COMBAT_HUD_LOG_EDGE_PAD_PX = 10;
 export const DEFAULT_COMBAT_HUD_LOG_RIGHT_INSET_PX = 12;
 export const DEFAULT_COMBAT_HUD_LOG_FALLBACK_WIDTH_PX = 348;

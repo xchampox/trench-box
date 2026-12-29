@@ -1704,8 +1704,8 @@ describe("Milestone M7E.3 — Diving Charge, 38-Deed Multi-Step Audit, Scenario 
         path.resolve("src/styles/08-match-setup-and-bot.css"),
         "utf8"
       );
-      assert.match(cssText, /\.gd-overlay-list\s*\{[^}]*overflow-x:\s*hidden/s);
-      assert.match(cssText, /\.gd-deed-row\s*\{[^}]*overflow-x:\s*hidden/s);
+      assert.match(cssText, /\.gd-overlay-list,\s*\.gd-list\s*\{[^}]*overflow-x:\s*hidden/s);
+      assert.match(cssText, /\.gd-deed-row,\s*\.gd-deed-card\s*\{[^}]*flex-shrink:\s*0[^}]*overflow:\s*visible/s);
       assert.match(cssText, /\.gd-deed-claim\s*\{[^}]*text-overflow:\s*ellipsis/s);
       deedsOverlay.dispose();
     } finally {

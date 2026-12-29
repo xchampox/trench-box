@@ -41,6 +41,7 @@ import {
   extractUnitSpecialActions,
   filterCombatActionsForMenuGroup,
   formatBloodbathMixLabel,
+  formatToastActionOutcome,
   getBlackGrailBloodbathDiscount,
   getEligibleSinDonors,
   getEngagedOpposingUnits,
@@ -2875,7 +2876,7 @@ export class CombatPanel {
               const tgts =
                 e.targets.length === 0
                   ? `<span class="rs-micro-hint">${escapeHtml(
-                      actBreakdown || (e.actionOutcome ?? "MISS")
+                      actBreakdown || formatToastActionOutcome(e.actionOutcome, "MISS")
                     )}</span>`
                   : e.targets
                       .map((t) => {
@@ -2914,7 +2915,7 @@ export class CombatPanel {
                 sub
               )}</span>
                     <span class="cbt-hud-out">${escapeHtml(
-                      actBreakdown || (e.actionOutcome ?? "")
+                      actBreakdown || formatToastActionOutcome(e.actionOutcome, "")
                     )}</span>
                   </div>
                   <div class="cbt-hud-item-sub">→ ${escapeHtml(
@@ -2935,7 +2936,7 @@ export class CombatPanel {
           <span>⚔ Combat Log (${entries.length}): <strong>${escapeHtml(
       latest.weaponOrSpellLabel
     )}</strong> → ${escapeHtml(
-      latestBreakdown || (latest.actionOutcome ?? "OK")
+      latestBreakdown || formatToastActionOutcome(latest.actionOutcome, "OK")
     )}</span>
           <span>${this.hudLogExpanded ? "▴" : "▾"}</span>
         </button>
@@ -7852,6 +7853,7 @@ export class CombatPanel {
             this.postDeployPriorityObjId = objId;
             this.store.setHighlightedObjectiveId(objId);
             this.render();
+            this.callbacks.onTogglesChanged?.();
           });
         });
 

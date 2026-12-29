@@ -4415,6 +4415,8 @@ export interface UnitSpellOption extends UnitKnownSpellSummary {
 export interface ActionButtonStatus {
   enabled: boolean;
   reason: string | null;
+  bypassedByOverride?: boolean;
+  rawLockReason?: string | null;
 }
 
 export interface EvaluatedActivationEconomy {
@@ -5137,8 +5139,21 @@ export function evaluateActivationEconomy(
     : null;
 
   const gate = (condLocked: boolean, reason: string): ActionButtonStatus => {
-    if (!condLocked || override) return { enabled: true, reason: null };
-    return { enabled: false, reason };
+    if (!condLocked) return { enabled: true, reason: null };
+    if (override) {
+      return {
+        enabled: true,
+        reason: null,
+        bypassedByOverride: true,
+        rawLockReason: reason,
+      };
+    }
+    return {
+      enabled: false,
+      reason,
+      bypassedByOverride: false,
+      rawLockReason: reason,
+    };
   };
 
   const activationEndedByRollOrReload =
@@ -5410,6 +5425,13 @@ export function evaluateActivationEconomy(
       true,
       "Non-ASSAULT Shoot locks out Charge/Fight this activation."
     );
+  } else if (override && act.fightUsed) {
+    fightStatus = {
+      enabled: true,
+      reason: null,
+      bypassedByOverride: true,
+      rawLockReason: "Fight ACTION already taken this Activation.",
+    };
   }
 
   // 7. Cast Spell (with v1.1 Shroud of Balak same-spell 2nd-cast lockout rule on Cast Spell ACTION spells ONLY)

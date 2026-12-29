@@ -74,7 +74,7 @@ export class GloriousDeedsOverlay {
 
     this.listEl = document.createElement("div");
     this.listEl.id = "gd-overlay-list";
-    this.listEl.className = "gd-overlay-list";
+    this.listEl.className = "gd-overlay-list gd-list";
     this.listEl.addEventListener("scroll", () => {
       this.savedScrollTop = this.listEl.scrollTop;
     });
@@ -315,7 +315,7 @@ export class GloriousDeedsOverlay {
             `
             : "";
           return `
-            <div class="gd-deed-row ${claim ? "is-claimed" : ""}" data-deed-id="${escapeHtml(d.id)}">
+            <div class="gd-deed-row gd-deed-card ${claim ? "is-claimed" : ""}" data-deed-id="${escapeHtml(d.id)}">
               <div class="gd-deed-top">
                 <strong class="gd-deed-title">${escapeHtml(d.name)}</strong>
                 ${weightPill}

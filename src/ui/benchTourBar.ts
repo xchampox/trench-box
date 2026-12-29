@@ -144,8 +144,13 @@ export interface BenchTourDriver {
   confirmStagedReinforcement?: () => boolean;
   focusCamera: (worldPoint: Point2D) => void;
   openInspectorTab: () => void;
-  /** Called right before bench load, step jump, or Retry resets state so transient canvas FX & Bot timers flush atomically. */
+  /** Called right before bench load, step jump, or Retry resets state so transient canvas FX, toasts & Bot timers flush atomically. */
   onBeforeStateReset?: () => void;
+  /** Called right after arming a step whose `start_activation` pre-activated the unit with marker ticks, so step-entry FX can pulse. */
+  onStepStartActivationFx?: (
+    preActivationState: MatchState,
+    postActivationState: MatchState
+  ) => void;
   onSyncUrl?: (benchId: string, stepOneBased: number) => void;
   onStateChanged?: (snapshot: BenchTourSnapshot) => void;
 }
@@ -404,14 +409,14 @@ function isChainedStepAlreadyReady(
  *   `RELOAD`, *Overcharge*, `OoA`, displacement, or `activated` lock can ever deadlock Step `k`.
  * - Starts `step.actorId`'s activation cleanly if not already actively activated.
  */
-export function prepareBenchStateForTourStep(input: {
+export function prepareBenchStateWithActivationDiff(input: {
   bench: ProvingGroundBenchSpec;
   step: ProvingGroundTourStep;
   currentState: MatchState;
   ruleset: RulesetConstants;
   canPreserveChain: boolean;
   seed?: number;
-}): MatchState {
+}): { state: MatchState; preActivationState: MatchState | null } {
   const { bench, step, currentState, ruleset, canPreserveChain, seed } = input;
   const hasActorId = Boolean(step.actorId && step.actorId.trim());
   const preserveLive = Boolean(
@@ -457,6 +462,7 @@ export function prepareBenchStateForTourStep(input: {
   const phase = working.scenarioState?.phase ?? "activation";
   const actorProf = hasActorId ? findProfileInState(working, step.actorId) : undefined;
   const actorOnBoard = Boolean(hasActorId && working.units[step.actorId]);
+  let preActivationState: MatchState | null = null;
 
   if (
     phase === "activation" &&
@@ -468,6 +474,7 @@ export function prepareBenchStateForTourStep(input: {
     if (uActor) {
       uActor.flags = uActor.flags.filter((f) => f !== "activated");
     }
+    preActivationState = structuredClone(working);
     const startRes = applyMatchAction(
       working,
       {
@@ -479,6 +486,8 @@ export function prepareBenchStateForTourStep(input: {
     );
     if (startRes.ok) {
       working = startRes.state;
+    } else {
+      preActivationState = null;
     }
   }
 
@@ -508,7 +517,18 @@ export function prepareBenchStateForTourStep(input: {
     }
   }
 
-  return working;
+  return { state: working, preActivationState };
+}
+
+export function prepareBenchStateForTourStep(input: {
+  bench: ProvingGroundBenchSpec;
+  step: ProvingGroundTourStep;
+  currentState: MatchState;
+  ruleset: RulesetConstants;
+  canPreserveChain: boolean;
+  seed?: number;
+}): MatchState {
+  return prepareBenchStateWithActivationDiff(input).state;
 }
 
 /**
@@ -815,6 +835,7 @@ export class BenchTourController {
   private paused = false;
   private lastArmedStepIndex: number | null = null;
   private lastResolvedStepIndex: number | null = null;
+  private isHandlingSpace = false;
 
   constructor(
     store: EngineStore,
@@ -952,14 +973,15 @@ export class BenchTourController {
     const activeSeed =
       this.explicitSeed !== null ? this.explicitSeed : undefined;
 
-    const prepared = prepareBenchStateForTourStep({
-      bench,
-      step,
-      currentState: this.store.getState(),
-      ruleset: this.store.getRuleset(),
-      canPreserveChain,
-      seed: activeSeed,
-    });
+    const { state: prepared, preActivationState } =
+      prepareBenchStateWithActivationDiff({
+        bench,
+        step,
+        currentState: this.store.getState(),
+        ruleset: this.store.getRuleset(),
+        canPreserveChain,
+        seed: activeSeed,
+      });
 
     if (!canPreserveChain) {
       if (this.explicitSeed !== null) {
@@ -972,6 +994,12 @@ export class BenchTourController {
           seedGenerator: this.seedGenerator,
         });
         this.lastBrowserSeed = prepared.matchConfig?.seed;
+      }
+      if (preActivationState?.matchConfig && prepared.matchConfig) {
+        preActivationState.matchConfig = {
+          ...preActivationState.matchConfig,
+          seed: prepared.matchConfig.seed,
+        };
       }
     }
 
@@ -1057,6 +1085,13 @@ export class BenchTourController {
     const focusPt = computeTourStepFocusPoint(this.store.getState(), step);
     if (focusPt) {
       this.driver.focusCamera(focusPt);
+    }
+
+    if (preActivationState) {
+      this.driver.onStepStartActivationFx?.(
+        preActivationState,
+        this.store.getState()
+      );
     }
 
     this.stepIndex = clamped;
@@ -1303,6 +1338,7 @@ export class BenchTourController {
    * Left-Hand Path teleport, staged move, or stunt prompt while the tour is armed.
    */
   notifyExternalResolution(): void {
+    if (this.isHandlingSpace) return;
     if (!this.isActive() || this.paused) return;
     const snap = this.getSnapshot();
     if (!snap.step || snap.step.kind.type === "inspect") return;
@@ -1337,6 +1373,19 @@ export class BenchTourController {
     if (!bench) return false;
     const step = bench.tourSteps[this.stepIndex];
     if (!step) return false;
+
+    this.isHandlingSpace = true;
+    try {
+      return this.handleSpaceInner(step, opts);
+    } finally {
+      this.isHandlingSpace = false;
+    }
+  }
+
+  private handleSpaceInner(
+    step: ProvingGroundTourStep,
+    opts?: { shiftKey?: boolean }
+  ): boolean {
 
     if (opts?.shiftKey) {
       return this.skipNext();
@@ -2068,33 +2117,41 @@ export class BenchTourBar {
 
     this.rootEl.innerHTML = `
       <div class="btour-row">
-        <div class="btour-left">
-          <span class="btour-step-pill" title="${escapeHtml(
-            `${snap.benchTitle} · ${snap.step.stationLabel}`
-          )}">🧪 Step ${stepNum}/${snap.totalSteps}</span>
-          <div class="btour-nav-group">
-            <button
-              type="button"
-              id="btour-prev"
-              class="btour-icon-btn"
-              title="Previous Step (wraps 1 → ${snap.totalSteps})"
-              ${snap.totalSteps <= 1 ? "disabled" : ""}
-            >◀</button>
-            <button
-              type="button"
-              id="btour-next"
-              class="btour-icon-btn"
-              title="Skip to Next Step (Shift+Space)"
-            >▶</button>
-            <button
-              type="button"
-              id="btour-retry"
-              class="btour-icon-btn btour-retry-btn${
-                isAnyFail ? " is-highlighted" : ""
-              }"
-              title="Reset bench cleanly & re-arm Step ${stepNum}"
-            >↺ Retry</button>
+        <div class="btour-header-row">
+          <div class="btour-left">
+            <span class="btour-step-pill" title="${escapeHtml(
+              `${snap.benchTitle} · ${snap.step.stationLabel}`
+            )}">🧪 Step ${stepNum}/${snap.totalSteps}</span>
+            <div class="btour-nav-group">
+              <button
+                type="button"
+                id="btour-prev"
+                class="btour-icon-btn"
+                title="Previous Step (wraps 1 → ${snap.totalSteps})"
+                ${snap.totalSteps <= 1 ? "disabled" : ""}
+              >◀</button>
+              <button
+                type="button"
+                id="btour-next"
+                class="btour-icon-btn"
+                title="Skip to Next Step (Shift+Space)"
+              >▶</button>
+              <button
+                type="button"
+                id="btour-retry"
+                class="btour-icon-btn btour-retry-btn${
+                  isAnyFail ? " is-highlighted" : ""
+                }"
+                title="Reset bench cleanly & re-arm Step ${stepNum}"
+              >↺ Retry</button>
+            </div>
           </div>
+          <button
+            type="button"
+            id="btour-freeplay"
+            class="btour-freeplay-btn"
+            title="Pause tour so Space returns to normal free play"
+          >✕ Free Play</button>
         </div>
 
         <div class="btour-copy" title="${escapeHtml(
@@ -2122,12 +2179,6 @@ export class BenchTourBar {
             class="${ctaClass}"
             title="Press Space (or click) · Shift+Space skips"
           >${escapeHtml(ctaLabel)}</button>
-          <button
-            type="button"
-            id="btour-freeplay"
-            class="btour-freeplay-btn"
-            title="Pause tour so Space returns to normal free play"
-          >✕ Free Play</button>
         </div>
       </div>
     `;

@@ -675,6 +675,7 @@ export const SLOTH_6C_TOUR_STEPS: ProvingGroundTourStep[] = [
     expect: "Live 2.5D sightlines clear partial wall onto Cover [CH] & [DC]",
     actorId: "preset_south_court_sloth_800_3",
     focusTargetId: "preset_north_heretic_legion_800_3",
+    focusPoint: { x: 27.6, y: 14.5 },
     kind: {
       type: "stage_move",
       mode: "move",

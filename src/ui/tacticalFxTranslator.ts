@@ -9,10 +9,11 @@
  * Zero MatchState fields; zero side effects outside the optional transient nonce tracker.
  */
 
-import type {
-  CanvasAnimationSpec,
-  FloatingCalloutTone,
-  Point3D,
+import {
+  getDefaultSpecDurationMs,
+  type CanvasAnimationSpec,
+  type FloatingCalloutTone,
+  type Point3D,
 } from "../engine/canvas/canvasAnimations";
 import { getBaseRadiiInches, pointInPolygon } from "../engine/geometry";
 import type {
@@ -896,13 +897,34 @@ export function translateMatchStateTransitionToFx(
   // =========================================================================
   // M7F.2b Marker Economy, Survivability, Backlash & Scenario Hazards (16–22)
   // =========================================================================
+  // When a MOVE / DASH / CHARGE commit triggers a marker delta (e.g. Pustulent Followers
+  // placing +1 Infection on an adjacent enemy upon Dash arrival), sync delayMs to the
+  // acting unit's in-flight motion duration so the burst & callout fire on touchdown.
+  let moveArrivalDelayMs = 0;
+  if (reactionDelayMs <= 0 && newCombatLogs.length === 0) {
+    for (const sp of specs) {
+      if (
+        sp.kind === "ground_slide" ||
+        sp.kind === "airborne_arc" ||
+        (sp.kind === "impact_lunge" && sp.variant === "charge_bump")
+      ) {
+        moveArrivalDelayMs = Math.max(
+          moveArrivalDelayMs,
+          getDefaultSpecDurationMs(sp)
+        );
+      }
+    }
+  }
+  const effectiveEconomyDelayMs =
+    reactionDelayMs > 0 ? reactionDelayMs : moveArrivalDelayMs;
+
   const economyHazardSpecs = translateEconomySurvivabilityAndHazardFx({
     prev,
     next,
     ruleset,
     lastAction,
     newCombatLogs,
-    deliveryArrivalMs: reactionDelayMs,
+    deliveryArrivalMs: effectiveEconomyDelayMs,
     attackerId: delivery.attackerId,
     isFumbleSelfHit: delivery.isFumbleSelfHit,
     sinDonorUnitIds: delivery.sinDonorUnitIds,
@@ -1060,6 +1082,31 @@ export function translateMatchStateTransitionToFx(
           delayMs: sp.delayMs ?? 0,
         });
       }
+    } else if (sp.kind === "void_blink_swap" && !sp.vanishOnly) {
+      pushCallout({
+        entityKey: entityKeyForPoint(sp.to, sp.unitId),
+        priority: 4,
+        x: sp.to.x,
+        y: sp.to.y,
+        z: sp.to.z,
+        label: "✦ TELEPORT",
+        tone: "teleport",
+        unitRadiusInches: sp.unitRadiusInches ?? sp.baseRadiusInches ?? 0.63,
+        delayMs: sp.delayMs ?? 0,
+      });
+      if (sp.partnerUnitId && sp.partnerTo) {
+        pushCallout({
+          entityKey: entityKeyForPoint(sp.partnerTo, sp.partnerUnitId),
+          priority: 4,
+          x: sp.partnerTo.x,
+          y: sp.partnerTo.y,
+          z: sp.partnerTo.z,
+          label: "✦ TELEPORT",
+          tone: "teleport",
+          unitRadiusInches: sp.unitRadiusInches ?? sp.baseRadiusInches ?? 0.63,
+          delayMs: sp.delayMs ?? 0,
+        });
+      }
     } else if (sp.kind === "infection_fx") {
       const gain = Math.max(1, Math.round(sp.intensity ?? 1));
       pushCallout({
@@ -1068,7 +1115,7 @@ export function translateMatchStateTransitionToFx(
         x: sp.worldPos.x,
         y: sp.worldPos.y,
         z: sp.worldPos.z,
-        label: `+${gain} ☣`,
+        label: `+${gain} ☣ INFECT`,
         tone: "infection",
         unitRadiusInches: sp.unitRadiusInches ?? sp.baseRadiusInches ?? 0.63,
         delayMs: sp.delayMs ?? 0,

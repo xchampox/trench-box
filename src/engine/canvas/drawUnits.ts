@@ -826,6 +826,14 @@ export function drawUnitTokenBodyAndStatuses(
     }
   }
   ctx.translate(sp.x, sp.y);
+  if (
+    typeof vPose.scale === "number" &&
+    Number.isFinite(vPose.scale) &&
+    Math.abs(vPose.scale - 1) > 1e-3 &&
+    typeof ctx.scale === "function"
+  ) {
+    ctx.scale(vPose.scale, vPose.scale);
+  }
 
   // 1. Acting-unit halo + Inspected selection / hover halo
   if (isActiveTurnUnit && !isOoA) {
@@ -1391,6 +1399,14 @@ export function drawUnitTokenMarkers(
     }
   }
   ctx.translate(sp.x, sp.y);
+  if (
+    typeof vPose.scale === "number" &&
+    Number.isFinite(vPose.scale) &&
+    Math.abs(vPose.scale - 1) > 1e-3 &&
+    typeof ctx.scale === "function"
+  ) {
+    ctx.scale(vPose.scale, vPose.scale);
+  }
 
   const showIndividualRimPips = rc.pxPerInch >= 14 && !isOoA;
 

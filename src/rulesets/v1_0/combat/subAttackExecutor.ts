@@ -2414,26 +2414,14 @@ export function executeCombatSubAttack(
       const dy = slot.state.y - attackerState.y;
       const len = Math.hypot(dx, dy);
       if (len > 1e-4) {
-        const farAnchor = {
-          ...attackerState,
-          x: slot.state.x + (dx / len) * (pushDist + 10),
-          y: slot.state.y + (dy / len) * (pushDist + 10),
+        const rawPushDest = {
+          x: slot.state.x + (dx / len) * pushDist,
+          y: slot.state.y + (dy / len) * pushDist,
+          z: slot.state.z,
         };
-        const rawPushed = computeStraightLinePullDestination({
-          board: state.board,
-          terrain: state.terrain,
-          statusFlags: ruleset.statusFlags,
-          losRules: ruleset.los,
-          attackerProfile,
-          attackerState: farAnchor,
-          targetProfile: slot.profile,
-          targetState: slot.state,
-          allUnits,
-          pullDistanceInches: pushDist,
-        });
         const pushed = resolveSafeStraightLineDisplacement({
           start: { x: slot.state.x, y: slot.state.y, z: slot.state.z },
-          rawDest: { x: rawPushed.x, y: rawPushed.y, z: rawPushed.z },
+          rawDest: rawPushDest,
           rot: slot.state.rot,
           base: slot.profile.base,
           effHeight: getEffectiveSilhouetteHeight(
@@ -2445,11 +2433,43 @@ export function executeCombatSubAttack(
           movementRules: ruleset.movement,
           blockers: buildActiveBlockersExcluding(slot.profile.id),
           board: state.board,
+          allowUpwardClimb: false,
         });
         if (pushed.movedInches > 1e-3) {
           tDelta.movedTo = { x: pushed.x, y: pushed.y, z: pushed.z };
           tDelta.removeFlags.push("dug_in");
           injury.notes.push(`Light of Samael: pushed ${pushed.movedInches.toFixed(1)}" away`);
+          const pushDropInches = roundCoord(
+            Math.max(
+              0,
+              slot.state.z - pushed.z,
+              pushed.maxSingleDropInches,
+              pushed.totalDropFromPeakInches
+            )
+          );
+          if (pushDropInches >= ruleset.movement.fallMinDropInches - 1e-6) {
+            const pushFall = executeV1FallingInjury(
+              state,
+              ruleset,
+              slot.profile.id,
+              {
+                dropInches: pushDropInches,
+                fallLandingPos: { x: pushed.x, y: pushed.y },
+                fallLandingZ: pushed.z,
+              },
+              { rng }
+            );
+            if (pushFall) {
+              for (const [mk, mv] of Object.entries(pushFall.markerDeltas)) {
+                addMarkerDelta(tDelta, mk, mv);
+              }
+              for (const f of pushFall.addFlags) {
+                if (f && !tDelta.addFlags.includes(f)) tDelta.addFlags.push(f);
+              }
+              rollLogEntries.push(...pushFall.rollLogEntries);
+              injury.notes.push(...pushFall.notes);
+            }
+          }
         }
       }
     }
@@ -2497,12 +2517,8 @@ export function executeCombatSubAttack(
     }
 
     // Tormentor Chain `Dragged Forwards` <= 12" straight-line pull on <= 40mm base (+ Falling check if pulled off >= 3.0" ledge, Fix #6)
-    let pulledTo: {
-      x: number;
-      y: number;
-      z: number;
-      movedInches: number;
-    } | null = null;
+    let pulledTo: ReturnType<typeof resolveSafeStraightLineDisplacement> | null =
+      null;
     let forcedPullFallSummary: CombatLogTargetSummary["forcedPullFall"];
     const pullReq = tDecision.tormentorPullInches ?? 0;
     if (
@@ -2524,6 +2540,9 @@ export function executeCombatSubAttack(
         allUnits,
         pullDistanceInches: Math.min(12, pullReq),
       });
+      // Rulebook p. 36 "Dragged Forwards": Tormentor Chain allows Climb, Jump, or Jump Down
+      // during the straight-line pull (`allowUpwardClimb: true`) while the forward 0->maxDist
+      // sweep still halts flush against Impassable terrain and intervening unit bases.
       pulledTo = resolveSafeStraightLineDisplacement({
         start: { x: slot.state.x, y: slot.state.y, z: slot.state.z },
         rawDest: { x: rawPulled.x, y: rawPulled.y, z: rawPulled.z },
@@ -2538,6 +2557,7 @@ export function executeCombatSubAttack(
         movementRules: ruleset.movement,
         blockers: buildActiveBlockersExcluding(slot.profile.id),
         board: state.board,
+        allowUpwardClimb: true,
       });
       if (pulledTo.movedInches > 1e-3) {
         tDelta.movedTo = {
@@ -2551,7 +2571,12 @@ export function executeCombatSubAttack(
         );
 
         const pullDropInches = roundCoord(
-          Math.max(0, slot.state.z - pulledTo.z)
+          Math.max(
+            0,
+            slot.state.z - pulledTo.z,
+            pulledTo.maxSingleDropInches,
+            pulledTo.totalDropFromPeakInches
+          )
         );
         if (pullDropInches >= ruleset.movement.fallMinDropInches - 1e-6) {
           const pullFall = executeV1FallingInjury(

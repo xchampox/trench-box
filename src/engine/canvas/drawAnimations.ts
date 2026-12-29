@@ -1098,94 +1098,175 @@ function drawVoidBlinkSwapOverFx(
 ): void {
   const fromSc = rc.worldToScreen(anim.from.x, anim.from.y);
   const toSc = rc.worldToScreen(anim.to.x, anim.to.y);
-  const rPx = toBaseRadiusPx(rc, anim.baseRadiusInches);
+  const rPx = toBaseRadiusPx(rc, anim.baseRadiusInches, anim.unitRadiusInches);
+  const shockMaxR = computeScaledFxOuterRadiusPx(
+    resolveAnimRadiusInches(anim),
+    rc.pxPerInch,
+    2.0,
+    22
+  );
   const fade = 1 - easeOutQuad(t);
+  const punch = computePunchEnvelope(t);
 
-  ctx.save();
-  // Fading dark-ash occult afterimage disc at origin
-  ctx.globalAlpha = 0.65 * fade;
-  ctx.fillStyle = GRIMDARK_FX_THEME.gunsmokeSoot.plume;
-  ctx.beginPath();
-  ctx.arc(fromSc.x, fromSc.y, rPx * (1 - t * 0.28), 0, Math.PI * 2);
-  ctx.fill();
-  ctx.strokeStyle = GRIMDARK_FX_THEME.gunsmokeSoot.primary;
-  ctx.lineWidth = 1.8;
-  ctx.setLineDash([4, 3]);
-  ctx.stroke();
-  ctx.setLineDash([]);
-
-  // Arrival rift ring at destination
-  if (!anim.vanishOnly) {
-    const ringR = rPx * (1.28 - easeOutCubic(t) * 0.32);
-    ctx.globalAlpha = 0.85 * fade;
-    ctx.strokeStyle = GRIMDARK_FX_THEME.tarnishedBrass.bright;
-    ctx.lineWidth = 2.2;
+  const drawImplodingOrigin = (ox: number, oy: number): void => {
+    const collapse = easeOutCubic(t);
+    const coreR = Math.max(4, rPx * (1.1 - collapse * 0.82));
+    ctx.globalAlpha = 0.72 * fade;
+    ctx.fillStyle = GRIMDARK_FX_THEME.abyssalPlum.pool;
     ctx.beginPath();
-    ctx.arc(toSc.x, toSc.y, ringR, 0, Math.PI * 2);
-    ctx.stroke();
-
-    ctx.globalAlpha = 0.55 * fade;
-    ctx.strokeStyle = GRIMDARK_FX_THEME.boneIvoryGlint.glint;
-    ctx.lineWidth = 1.2;
-    ctx.beginPath();
-    ctx.arc(toSc.x, toSc.y, rPx * (0.75 + easeOutCubic(t) * 0.55), 0, Math.PI * 2);
-    ctx.stroke();
-  }
-
-  // Twin opposing curved swap arcs connecting A <-> B
-  if (anim.partnerFrom && anim.partnerTo) {
-    const pFromSc = rc.worldToScreen(anim.partnerFrom.x, anim.partnerFrom.y);
-    const pToSc = rc.worldToScreen(anim.partnerTo.x, anim.partnerTo.y);
-
-    // Partner origin afterimage + arrival ring
-    ctx.globalAlpha = 0.6 * fade;
-    ctx.fillStyle = GRIMDARK_FX_THEME.gunsmokeSoot.plume;
-    ctx.beginPath();
-    ctx.arc(pFromSc.x, pFromSc.y, rPx * (1 - t * 0.28), 0, Math.PI * 2);
+    ctx.arc(ox, oy, coreR, 0, Math.PI * 2);
     ctx.fill();
 
-    ctx.globalAlpha = 0.85 * fade;
-    ctx.strokeStyle = GRIMDARK_FX_THEME.tarnishedBrass.bright;
-    ctx.lineWidth = 2.0;
+    // Imploding outer void ring with obsidian halo
+    const ringR = Math.max(5, shockMaxR * (0.95 - collapse * 0.68));
+    ctx.setLineDash([5, 4]);
     ctx.beginPath();
-    ctx.arc(pToSc.x, pToSc.y, rPx * (1.25 - easeOutCubic(t) * 0.3), 0, Math.PI * 2);
-    ctx.stroke();
+    ctx.arc(ox, oy, ringR, 0, Math.PI * 2);
+    strokeWithObsidianHalo(
+      ctx,
+      GRIMDARK_FX_THEME.abyssalPlum.bright,
+      2.6,
+      0.92 * fade
+    );
+    ctx.setLineDash([]);
+  };
 
-    const midX = (fromSc.x + toSc.x) * 0.5;
-    const midY = (fromSc.y + toSc.y) * 0.5;
-    const dx = toSc.x - fromSc.x;
-    const dy = toSc.y - fromSc.y;
-    const len = Math.max(12, Math.hypot(dx, dy));
+  const drawExpandingArrival = (ax: number, ay: number): void => {
+    const expand = easeOutCubic(t);
+    const outerR = Math.max(12, rPx * 0.7 + expand * (shockMaxR - rPx * 0.35));
+    const innerR = Math.max(8, rPx * (0.65 + expand * 0.85));
+
+    // Abyssal plum energy bloom
+    ctx.globalAlpha = 0.36 * fade;
+    ctx.fillStyle = GRIMDARK_FX_THEME.abyssalPlum.pool;
+    ctx.beginPath();
+    ctx.arc(ax, ay, outerR * 0.86, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Expanding shock-ring with obsidian contrast halo
+    ctx.beginPath();
+    ctx.arc(ax, ay, outerR, 0, Math.PI * 2);
+    strokeWithObsidianHalo(
+      ctx,
+      GRIMDARK_FX_THEME.abyssalPlum.bright,
+      3.0,
+      0.95 * fade
+    );
+
+    // Crisp inner rift flash ring
+    ctx.beginPath();
+    ctx.arc(ax, ay, innerR, 0, Math.PI * 2);
+    strokeWithObsidianHalo(
+      ctx,
+      GRIMDARK_FX_THEME.boneIvoryGlint.glint,
+      1.6,
+      0.78 * fade
+    );
+  };
+
+  const drawVoidStreakArc = (
+    ax: number,
+    ay: number,
+    bx: number,
+    by: number,
+    curveSign: number,
+    coreStroke: string
+  ): void => {
+    const dx = bx - ax;
+    const dy = by - ay;
+    const len = Math.hypot(dx, dy);
+    if (len < 4) return;
+    const midX = (ax + bx) * 0.5;
+    const midY = (ay + by) * 0.5;
     const nx = -dy / len;
     const ny = dx / len;
-    const bulge = Math.min(48, Math.max(16, len * 0.26));
+    const bulge = Math.min(46, Math.max(14, len * 0.18)) * curveSign;
+    const ctrlX = midX + nx * bulge;
+    const ctrlY = midY + ny * bulge;
 
-    // Arc 1: A -> B (curved +normal)
-    ctx.globalAlpha = 0.82 * fade;
-    ctx.strokeStyle = GRIMDARK_FX_THEME.tarnishedBrass.bright;
-    ctx.lineWidth = 2.2;
+    // Directional void-streak tether with obsidian halo
+    ctx.lineCap = "round";
     ctx.beginPath();
-    ctx.moveTo(fromSc.x, fromSc.y);
-    ctx.quadraticCurveTo(
-      midX + nx * bulge,
-      midY + ny * bulge,
-      toSc.x,
-      toSc.y
-    );
-    ctx.stroke();
+    ctx.moveTo(ax, ay);
+    ctx.quadraticCurveTo(ctrlX, ctrlY, bx, by);
+    strokeWithObsidianHalo(ctx, coreStroke, 3.0, 0.88 * punch);
 
-    // Arc 2: B -> A (curved -normal)
-    ctx.strokeStyle = GRIMDARK_FX_THEME.boneIvoryGlint.primary;
-    ctx.lineWidth = 2.0;
+    // Inner bright arcane thread
+    ctx.globalAlpha = 0.72 * fade;
+    ctx.strokeStyle = GRIMDARK_FX_THEME.boneIvoryGlint.glint;
+    ctx.lineWidth = 1.25;
+    ctx.setLineDash([7, 5]);
     ctx.beginPath();
-    ctx.moveTo(pFromSc.x, pFromSc.y);
-    ctx.quadraticCurveTo(
-      midX - nx * bulge,
-      midY - ny * bulge,
-      pToSc.x,
-      pToSc.y
-    );
+    ctx.moveTo(ax, ay);
+    ctx.quadraticCurveTo(ctrlX, ctrlY, bx, by);
     ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Travelling void spark & directional arrowhead along the quadratic Bezier
+    const u = easeOutCubic(Math.min(1, t * 1.35));
+    const omt = 1 - u;
+    const sx = omt * omt * ax + 2 * omt * u * ctrlX + u * u * bx;
+    const sy = omt * omt * ay + 2 * omt * u * ctrlY + u * u * by;
+    const tanX = 2 * omt * (ctrlX - ax) + 2 * u * (bx - ctrlX);
+    const tanY = 2 * omt * (ctrlY - ay) + 2 * u * (by - ctrlY);
+    const ang = Math.atan2(tanY, tanX);
+
+    ctx.save();
+    ctx.translate(sx, sy);
+    ctx.rotate(ang);
+    ctx.globalAlpha = 0.94 * fade;
+    ctx.fillStyle = GRIMDARK_FX_THEME.abyssalPlum.bright;
+    ctx.beginPath();
+    ctx.moveTo(8, 0);
+    ctx.lineTo(-5, -4.5);
+    ctx.lineTo(-2.5, 0);
+    ctx.lineTo(-5, 4.5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = GRIMDARK_FX_THEME.boneIvoryGlint.glint;
+    ctx.beginPath();
+    ctx.arc(1.5, 0, 2.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  };
+
+  ctx.save();
+  drawImplodingOrigin(fromSc.x, fromSc.y);
+
+  if (!anim.vanishOnly) {
+    if (anim.partnerFrom && anim.partnerTo) {
+      const pFromSc = rc.worldToScreen(anim.partnerFrom.x, anim.partnerFrom.y);
+      const pToSc = rc.worldToScreen(anim.partnerTo.x, anim.partnerTo.y);
+      drawImplodingOrigin(pFromSc.x, pFromSc.y);
+      drawVoidStreakArc(
+        fromSc.x,
+        fromSc.y,
+        toSc.x,
+        toSc.y,
+        1,
+        GRIMDARK_FX_THEME.abyssalPlum.bright
+      );
+      drawVoidStreakArc(
+        pFromSc.x,
+        pFromSc.y,
+        pToSc.x,
+        pToSc.y,
+        -1,
+        GRIMDARK_FX_THEME.tarnishedBrass.bright
+      );
+      drawExpandingArrival(toSc.x, toSc.y);
+      drawExpandingArrival(pToSc.x, pToSc.y);
+    } else {
+      drawVoidStreakArc(
+        fromSc.x,
+        fromSc.y,
+        toSc.x,
+        toSc.y,
+        1,
+        GRIMDARK_FX_THEME.abyssalPlum.bright
+      );
+      drawExpandingArrival(toSc.x, toSc.y);
+    }
   }
   ctx.restore();
 }

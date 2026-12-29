@@ -971,6 +971,15 @@ export class LeftTacticalDock {
     this.lastHover = info;
   }
 
+  clearLiveHover(): void {
+    this.lastHover = {
+      screenPos: null,
+      worldPos: null,
+      hoveredUnitId: null,
+      activeDragGhost: null,
+    };
+  }
+
   getLastHover(): LeftDockHoverSnapshot {
     return this.lastHover;
   }
@@ -1272,8 +1281,19 @@ export class LeftTacticalDock {
       return;
     }
 
-    // Outside CombatPanel: synthesize live floating Target Odds next to hovered enemy from active or staged ghost origin
-    if (resolved.targetUnitId) {
+    // Outside CombatPanel: synthesize live floating Target Odds next to hovered enemy from active or staged ghost origin,
+    // EXCEPT when a non-attack placement/pick mode (e.g. Left-Hand Path teleport, deploy, reinforcement, marker)
+    // or non-attack ★ Actions / post_deploy_secret view is staged (prevents phantom "Out of range (...)" hover pills).
+    const activePickKind = this.store.getCanvasPickMode()?.kind ?? null;
+    const suppressNonAttackPlacementHover =
+      activePickKind === "redeploy_point" ||
+      activePickKind === "deploy_unit" ||
+      activePickKind === "deploy_reinforcement" ||
+      activePickKind === "place_scenario_marker" ||
+      state.scenarioState?.phase === "post_deploy_secret" ||
+      combatPanel.isSpecialActionsOpenForUnit(resolved.observerId);
+
+    if (resolved.targetUnitId && !suppressNonAttackPlacementHover) {
       const evalState: MatchState =
         resolved.originKind === "ghost"
           ? {

@@ -619,6 +619,7 @@ export class ActivationBar {
           btn.id === "bot-last-action-dismiss" ||
           btn.id === "act-btn-override" ||
           btn.id === "act-idle-override" ||
+          btn.id === "act-btn-referee-reset" ||
           btn.hasAttribute("data-bot-last-unit") ||
           btn.hasAttribute("data-rx-choice-idx")
         ) {
@@ -1772,6 +1773,22 @@ export class ActivationBar {
                 >
                   ${overrideOn ? "🔓 Override: ON" : "🔒 Override"}
                 </button>
+                ${
+                  overrideOn && !u.flags.includes("ooa")
+                    ? `
+                      <button
+                        type="button"
+                        id="act-btn-referee-reset"
+                        class="act-btn act-referee-reset-btn"
+                        title="Referee: reset [${escapeHtml(
+                          profile.code
+                        )}]'s activation status so it can activate again (Ctrl+Z undoable)"
+                      >
+                        ↺ Reset Activation
+                      </button>
+                    `
+                    : ""
+                }
               `
               : `
                 ${jumpActiveHtml}
@@ -1814,6 +1831,22 @@ export class ActivationBar {
                 >
                   ${overrideOn ? "🔓 Override: ON" : "🔒 Override"}
                 </button>
+                ${
+                  overrideOn && !u.flags.includes("ooa")
+                    ? `
+                      <button
+                        type="button"
+                        id="act-btn-referee-reset"
+                        class="act-btn act-referee-reset-btn"
+                        title="Referee: reset [${escapeHtml(
+                          profile.code
+                        )}]'s activation status so it can activate again (Ctrl+Z undoable)"
+                      >
+                        ↺ Reset Activation
+                      </button>
+                    `
+                    : ""
+                }
 
                 <button
                   type="button"
@@ -1866,6 +1899,12 @@ export class ActivationBar {
       .querySelector<HTMLButtonElement>("#act-idle-override")
       ?.addEventListener("click", () => {
         this.store.toggleRefereeOverride();
+      });
+
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#act-btn-referee-reset")
+      ?.addEventListener("click", () => {
+        this.handleRefereeResetActivation(profile);
       });
 
     this.rootEl
@@ -3394,6 +3433,21 @@ export class ActivationBar {
         this.store.getRefereeOverride() || act.refereeOverride
       ),
     });
+    const formatOverrideTip = (
+      status: { bypassedByOverride?: boolean; rawLockReason?: string | null; reason: string | null },
+      fallbackTip: string
+    ): string => {
+      if (pendingSpecialGateReason) return pendingSpecialGateReason;
+      if (status.bypassedByOverride && status.rawLockReason) {
+        return `⚖ Referee Override — bypasses RAW lock: ${status.rawLockReason}`;
+      }
+      return status.reason ?? fallbackTip;
+    };
+    const overrideClass = (status: { bypassedByOverride?: boolean }): string =>
+      status.bypassedByOverride ? " is-override-bypass" : "";
+    const overrideBadge = (status: { bypassedByOverride?: boolean }): string =>
+      status.bypassedByOverride ? "⚖ " : "";
+
     const showSpellBtn = shouldShowActivationSpellButton(econ, {
       allowCustomSpell,
     });
@@ -3408,15 +3462,16 @@ export class ActivationBar {
                 : act.spellsCastIds.length > 0
                 ? "passed"
                 : ""
-            }"
+            }${overrideClass(econ.castSpellStatus)}"
             ${!econ.castSpellStatus.enabled || Boolean(pendingSpecialGateReason) ? "disabled" : ""}
             title="${escapeHtml(
-              pendingSpecialGateReason ??
-                econ.castSpellStatus.reason ??
+              formatOverrideTip(
+                econ.castSpellStatus,
                 "Cast Goetic Spell & spend Sin markers"
+              )
             )}"
           >
-            ✦ Spell${
+            ${overrideBadge(econ.castSpellStatus)}✦ Spell${
               act.spellsCastIds.length > 0
                 ? ` (${act.spellsCastIds.length})`
                 : ""
@@ -3524,15 +3579,16 @@ export class ActivationBar {
                 (act.movementSlot === "move" && act.activeDragMode !== "dash")
                   ? "active"
                   : ""
-              }"
+              }${overrideClass(econ.moveStatus)}"
               ${!econ.moveStatus.enabled || Boolean(pendingSpecialGateReason) ? "disabled" : ""}
               title="${escapeHtml(
-                pendingSpecialGateReason ??
-                  econ.moveStatus.reason ??
+                formatOverrideTip(
+                  econ.moveStatus,
                   `Standard Move (${remMove}" remaining; cannot enter ≤1" of enemies)`
+                )
               )}"
             >
-              Move ${remMove}"
+              ${overrideBadge(econ.moveStatus)}Move ${remMove}"
             </button>
 
             <button
@@ -3544,14 +3600,16 @@ export class ActivationBar {
                 (act.movementSlot === "charge" && act.activeDragMode !== "dash")
                   ? "active"
                   : ""
-              }"
+              }${overrideClass(econ.chargeStatus)}"
               ${!econ.chargeStatus.enabled || Boolean(pendingSpecialGateReason) ? "disabled" : ""}
               title="${escapeHtml(
                 pendingSpecialGateReason ??
                   (chargeDisabledAfterMove
                     ? CHARGE_AFTER_MOVE_UNDO_HINT
-                    : econ.chargeStatus.reason ??
-                      `Declare Charge (${econ.chargeSpec.label})`)
+                    : formatOverrideTip(
+                        econ.chargeStatus,
+                        `Declare Charge (${econ.chargeSpec.label})`
+                      ))
               )}"
               ${
                 chargeDisabledAfterMove
@@ -3559,7 +3617,7 @@ export class ActivationBar {
                   : ""
               }
             >
-              ⚔ Charge${
+              ${overrideBadge(econ.chargeStatus)}⚔ Charge${
                 act.movementSlot === "charge" ? ` ${remMove}"` : ""
               }
             </button>
@@ -3573,15 +3631,16 @@ export class ActivationBar {
                   act.activeDragMode !== "dash")
                   ? "active"
                   : ""
-              }"
+              }${overrideClass(econ.retreatStatus)}"
               ${!econ.retreatStatus.enabled || Boolean(pendingSpecialGateReason) ? "disabled" : ""}
               title="${escapeHtml(
-                pendingSpecialGateReason ??
-                  econ.retreatStatus.reason ??
+                formatOverrideTip(
+                  econ.retreatStatus,
                   'Retreat from ≤1" engagement (enemies get 1 Free Strike each; must end >1" away)'
+                )
               )}"
             >
-              ↩ Retreat
+              ${overrideBadge(econ.retreatStatus)}↩ Retreat
             </button>
           </div>
 
@@ -3594,15 +3653,13 @@ export class ActivationBar {
                 : act.dashPassed
                 ? "passed"
                 : ""
-            }"
+            }${overrideClass(econ.dashStatus)}"
             ${!econ.dashStatus.enabled || Boolean(pendingSpecialGateReason) ? "disabled" : ""}
             title="${escapeHtml(
-              pendingSpecialGateReason ??
-                econ.dashStatus.reason ??
-                dashBtnTooltip
+              formatOverrideTip(econ.dashStatus, dashBtnTooltip)
             )}"
           >
-            💨 Dash ${act.dashPassed ? `${remDash}"` : `(Risky ${dashBtnOdds.passPct})`}
+            ${overrideBadge(econ.dashStatus)}💨 Dash ${act.dashPassed ? `${remDash}"` : `(Risky ${dashBtnOdds.passPct})`}
           </button>
 
           <div class="act-sep"></div>
@@ -3616,29 +3673,31 @@ export class ActivationBar {
                 : act.shootUsed
                 ? "passed"
                 : ""
-            }"
+            }${overrideClass(econ.shootStatus)}"
             ${!econ.shootStatus.enabled || Boolean(pendingSpecialGateReason) ? "disabled" : ""}
             title="${escapeHtml(
-              pendingSpecialGateReason ??
-                econ.shootStatus.reason ??
+              formatOverrideTip(
+                econ.shootStatus,
                 "Log Ranged Attack (ASSAULT / HEAVY checks)"
+              )
             )}"
           >
-            🎯 Shoot${act.shootUsed ? " ✓" : ""}
+            ${overrideBadge(econ.shootStatus)}🎯 Shoot${act.shootUsed ? " ✓" : ""}
           </button>
 
           <button
             type="button"
             id="act-btn-fight"
-            class="act-btn ${act.fightUsed ? "passed" : ""}"
+            class="act-btn ${act.fightUsed ? "passed" : ""}${overrideClass(econ.fightStatus)}"
             ${!econ.fightStatus.enabled || Boolean(pendingSpecialGateReason) ? "disabled" : ""}
             title="${escapeHtml(
-              pendingSpecialGateReason ??
-                econ.fightStatus.reason ??
+              formatOverrideTip(
+                econ.fightStatus,
                 'Log Melee Fight Action (≤1" enemy)'
+              )
             )}"
           >
-            🗡 Fight${act.fightUsed ? " ✓" : ""}
+            ${overrideBadge(econ.fightStatus)}🗡 Fight${act.fightUsed ? " ✓" : ""}
           </button>
 
           ${spellBtnHtml}
@@ -3650,15 +3709,16 @@ export class ActivationBar {
           <button
             type="button"
             id="act-btn-defer"
-            class="act-btn"
+            class="act-btn${overrideClass(econ.deferStatus)}"
             ${!econ.deferStatus.enabled || Boolean(pendingSpecialGateReason) ? "disabled" : ""}
             title="${escapeHtml(
-              pendingSpecialGateReason ??
-                econ.deferStatus.reason ??
+              formatOverrideTip(
+                econ.deferStatus,
                 "Defer Activation (Entropy's Arrow) — moves unit to ⏳ Deferred slot"
+              )
             )}"
           >
-            ⏳ Defer
+            ${overrideBadge(econ.deferStatus)}⏳ Defer
           </button>
 
           <div class="act-sep"></div>
@@ -3687,6 +3747,23 @@ export class ActivationBar {
                 : "🔒 Override"
             }
           </button>
+
+          ${
+            this.store.getRefereeOverride()
+              ? `
+                <button
+                  type="button"
+                  id="act-btn-referee-reset"
+                  class="act-btn act-referee-reset-btn"
+                  title="Referee: clear per-activation Move, Dash, Charge, Shoot, Fight &amp; Spell locks for [${escapeHtml(
+                    profile.code
+                  )}] without altering markers or Down/OoA (Ctrl+Z undoable)"
+                >
+                  ↺ Reset Activation
+                </button>
+              `
+              : ""
+          }
 
           <button
             type="button"
@@ -4333,6 +4410,12 @@ export class ActivationBar {
       });
 
     this.rootEl
+      .querySelector<HTMLButtonElement>("#act-btn-referee-reset")
+      ?.addEventListener("click", () => {
+        this.handleRefereeResetActivation(profile);
+      });
+
+    this.rootEl
       .querySelector<HTMLButtonElement>("#act-btn-end")
       ?.addEventListener("click", () =>
         this.handleRequestEndActivation(profile.id)
@@ -4340,6 +4423,30 @@ export class ActivationBar {
 
     // Sub-Popover Controls
     this.bindPopoverEvents(profile);
+  }
+
+  private handleRefereeResetActivation(profile: UnitProfile): void {
+    if (!this.store.getRefereeOverride()) return;
+    const curState = this.store.getState();
+    const ruleset = this.store.getRuleset();
+    const res = applyMatchAction(
+      curState,
+      {
+        type: "referee_reset_activation",
+        side: profile.side,
+        unitId: profile.id,
+      },
+      ruleset
+    );
+    if (!res.ok) {
+      this.callbacks.onToast(`⛔ ${res.reason}`, "error");
+      return;
+    }
+    this.openPopover = null;
+    this.store.clearStagedMove();
+    this.store.clearCanvasPickMode();
+    this.store.replaceMatchState(res.state);
+    this.callbacks.onToast(`${res.summary} (Ctrl+Z to undo).`, "info");
   }
 
   private bindPopoverEvents(profile: UnitProfile): void {

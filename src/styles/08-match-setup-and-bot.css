@@ -392,7 +392,7 @@
   color: #ffe4e6;
 }
 
-/* M7E.2 — Floating Top-Left Collapsible Glorious Deeds Canvas Overlay */
+/* M7E.2 / M7F.4 — Floating Top-Left Collapsible Glorious Deeds Canvas Overlay */
 .glorious-deeds-overlay {
   position: absolute;
   left: 12px;
@@ -400,6 +400,7 @@
   z-index: 26;
   width: 296px;
   max-width: calc(100% - 24px);
+  max-height: calc(100% - var(--bottom-hud-clearance, 12px) - 24px);
   display: flex;
   flex-direction: column;
   background: rgba(13, 17, 23, 0.93);
@@ -481,12 +482,15 @@
   flex: 0 0 auto;
 }
 
-.gd-overlay-list {
+.gd-overlay-list,
+.gd-list {
   display: flex;
   flex-direction: column;
   gap: 5px;
   padding: 7px 8px;
-  max-height: min(290px, 42vh);
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: min(360px, calc(100vh - var(--bottom-hud-clearance, 12px) - 160px));
   overflow-y: auto;
   overflow-x: hidden;
   box-sizing: border-box;
@@ -494,13 +498,16 @@
   scrollbar-color: rgba(212, 168, 67, 0.42) rgba(10, 13, 18, 0.75);
 }
 
-.gd-overlay-list.hidden {
+.gd-overlay-list.hidden,
+.gd-list.hidden {
   display: none;
 }
 
-.gd-deed-row {
+.gd-deed-row,
+.gd-deed-card {
   display: flex;
   flex-direction: column;
+  flex-shrink: 0;
   gap: 3px;
   padding: 6px 7px;
   border-radius: 6px;
@@ -508,7 +515,7 @@
   border: 1px solid rgba(148, 163, 184, 0.22);
   box-sizing: border-box;
   max-width: 100%;
-  overflow-x: hidden;
+  overflow: visible;
 }
 
 .gd-deed-row.is-claimed {

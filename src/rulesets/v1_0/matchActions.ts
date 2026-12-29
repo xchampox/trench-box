@@ -130,7 +130,7 @@ import {
   type PerTargetInjuryModifiers,
   type UnitCombatStateDelta,
 } from "./combatRules";
-import { formatDiceRollBreakdown } from "./diceToastFormat";
+import { formatDiceRollBreakdown, formatToastActionOutcome } from "./diceToastFormat";
 import { v1_0Ruleset } from "./index";
 import {
   evaluateLeftHandPathAvailability,
@@ -576,6 +576,7 @@ export type MatchActionPacket =
       side: Side;
       reactionId?: string;
     }
+  | { type: "referee_reset_activation"; side: Side; unitId: string }
   | { type: "end_activation"; side: Side; unitId: string }
   | { type: "end_turn"; side: Side };
 
@@ -1421,7 +1422,7 @@ function runAttackSequence(input: {
           }
         }
         const tp = findProfile(draft, tid);
-        outcomes.push(`[${tp?.code ?? tid}] ${plan.combatLogEntry.actionOutcome ?? "OK"}`);
+        outcomes.push(`[${tp?.code ?? tid}] ${formatToastActionOutcome(plan.combatLogEntry.actionOutcome, "OK")}`);
         lastSummary = `[${attackerProf.code}] Swinging Blow (${outcomes.join(", ")})`;
         if (draft.pendingReaction || !draft.activeActivation || draft.scenarioState?.phase === "game_over") break;
       }
@@ -1565,7 +1566,7 @@ function runAttackSequence(input: {
         );
       }
     }
-    lastSummary = `[${attackerProf.code}] ${action.shortLabel} (${plan.combatLogEntry.actionOutcome ?? "OK"})`;
+    lastSummary = `[${attackerProf.code}] ${action.shortLabel} (${formatToastActionOutcome(plan.combatLogEntry.actionOutcome, "OK")})`;
     if (draft.pendingReaction || !draft.activeActivation || draft.scenarioState?.phase === "game_over") break;
   }
   if (
@@ -1641,7 +1642,12 @@ export function applyMatchAction(
         state.pendingReaction?.kind === "combat_ledge_fall" ||
         state.pendingReaction?.kind === "combat_post_damage"
     );
-  const expectedSide = rawExpectedSide ?? (isSandboxActiveSpecialAction ? cleanPacket.side : null);
+  const isRefereeResetPacket = cleanPacket.type === "referee_reset_activation";
+  const expectedSide =
+    rawExpectedSide ??
+    (isSandboxActiveSpecialAction || isRefereeResetPacket
+      ? cleanPacket.side
+      : null);
   if (!expectedSide) return { ok: false, state, awaitingSide: null, reason: "Match is complete or in Blank Sandbox." };
   const isProvingGroundFreeStart =
     Boolean(state.matchConfig?.provingGround) &&
@@ -1665,6 +1671,7 @@ export function applyMatchAction(
       (state.pendingReaction?.kind === "combat_post_damage" &&
         cleanPacket.type === "resolve_combat_post_damage"));
   if (
+    !isRefereeResetPacket &&
     !isProvingGroundFreeStart &&
     !isRetreatFsSideExempt &&
     !isCombatMultiStepSideExempt &&
@@ -1672,7 +1679,7 @@ export function applyMatchAction(
   ) {
     return { ok: false, state, awaitingSide: expectedSide, reason: `Wrong side for "${cleanPacket.type}": awaiting "${expectedSide}", got "${cleanPacket.side}".` };
   }
-  if (state.pendingReaction) {
+  if (state.pendingReaction && !isRefereeResetPacket) {
     const isSpecialChoice = state.pendingReaction.kind === "special_action_choice";
     const isRetreatFs = state.pendingReaction.kind === "retreat_free_strike";
     const isCombatScatter = state.pendingReaction.kind === "combat_scatter";
@@ -6722,6 +6729,99 @@ export function applyMatchAction(
         awaitingSide: getAwaitingSide(nextState, ruleset),
         summary: msRes.toastMessage,
       };
+    }
+
+    case "referee_reset_activation": {
+      const p = findProfile(draft, cleanPacket.unitId);
+      const u = draft.units[cleanPacket.unitId];
+      if (!p || !u) {
+        return fail("Target unit is not deployed on the battlefield.");
+      }
+      if (isUnitNonBlocking(u, ruleset.statusFlags)) {
+        return fail("Cannot reset activation for an Out of Action model.");
+      }
+
+      if (draft.activeActivation?.unitId === p.id) {
+        const prevAct = draft.activeActivation;
+        const startingDown = u.flags.includes("down");
+        const mainBannerTag = findOpposingBannerOfDesertWindBearer(draft, ruleset, p.id)
+          ? "banner_desert_wind_sandstorm"
+          : "banner_desert_wind_clear";
+        const resetTriggers: string[] = [mainBannerTag];
+        if (unitIsUnguidedBlessedFlockCommunicantAtPosition(draft, ruleset, p.id)) {
+          resetTriggers.push("guidance_risky");
+        } else {
+          resetTriggers.push("guidance_guided");
+        }
+        if (findOpposingWrathfulCherubFaceBearer(draft, ruleset, p.id)) {
+          resetTriggers.push("cherub_must_retreat");
+        }
+        draft.activeActivation = {
+          unitId: p.id,
+          fireteamPartnerId: prevAct.fireteamPartnerId,
+          ...(prevAct.fireteamPartnerSnapshot
+            ? { fireteamPartnerSnapshot: prevAct.fireteamPartnerSnapshot }
+            : {}),
+          ...(prevAct.fireteamPartnerId ? { jointHitTargetIds: [] } : {}),
+          beganActivationDown: startingDown,
+          refereeOverride: prevAct.refereeOverride,
+          downDecision: startingDown ? "pending" : "stood_free",
+          stoodUpFromDown: false,
+          movementSlot: null,
+          moveAllowanceInches: computeStandardMoveAllowance(
+            p,
+            false,
+            startingDown,
+            ruleset.catalog,
+            draft,
+            ruleset
+          ),
+          moveUsedInches: 0,
+          moveStartPose: {
+            x: roundCoord(u.x),
+            y: roundCoord(u.y),
+            rot: roundCoord(normalizeDegrees(u.rot)),
+          },
+          declaredChargeTargetId: null,
+          chargeSucceeded: null,
+          chargeTargetIds: [],
+          chargeBonusRoll: null,
+          dashAttempted: false,
+          dashPassed: false,
+          dashFailedEndPending: false,
+          dashAllowanceInches: computeDashMoveAllowance(
+            p,
+            ruleset,
+            false,
+            draft.rosters[p.side].faction,
+            startingDown,
+            draft
+          ),
+          dashUsedInches: 0,
+          dashStartPose: null,
+          activeDragMode: "idle",
+          shootUsed: false,
+          shootWasAssault: false,
+          shootWasHeavy: false,
+          fightUsed: false,
+          fightWeaponsUsed: [],
+          spellsCastIds: [],
+          taediumRiskyPending: false,
+          divingChargeBonusPending: false,
+          appliedTriggers: resetTriggers,
+        };
+        if (draft.pendingReaction?.actorUnitId === p.id) {
+          draft.pendingReaction = null;
+        }
+        return succeed(
+          `⚖ Referee reset active locks for [${p.code}] (Move/Dash/Charge/Shoot/Fight/Spells cleared).`
+        );
+      }
+
+      u.flags = u.flags.filter((f) => f !== "activated" && f !== "deferred");
+      return succeed(
+        `⚖ Referee reset activation status for [${p.code}] (ready to activate again).`
+      );
     }
 
     case "end_activation": {

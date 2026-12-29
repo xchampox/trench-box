@@ -910,6 +910,31 @@
   color: #fee2e2;
 }
 
+.act-referee-reset-btn {
+  background: rgba(180, 83, 9, 0.28);
+  border: 1px dashed #f59e0b;
+  color: #fde68a;
+}
+
+.act-referee-reset-btn:hover:not(:disabled) {
+  background: rgba(217, 119, 6, 0.42);
+  border-color: #fbbf24;
+  color: #fffbeb;
+}
+
+.act-btn.is-override-bypass {
+  border-style: dashed;
+  border-color: #f59e0b;
+  background: rgba(180, 83, 9, 0.22);
+  color: #fde68a;
+}
+
+.act-btn.is-override-bypass:hover:not(:disabled) {
+  background: rgba(217, 119, 6, 0.36);
+  border-color: #fbbf24;
+  color: #fffbeb;
+}
+
 .act-end-cta {
   background: rgba(212, 168, 67, 0.24);
   border-color: var(--accent-gold);

@@ -357,6 +357,8 @@ export function formatBotPacketHeadline(
       return "Resolve Ledge Check";
     case "resolve_combat_post_damage":
       return "Resolve Post-Damage Choice";
+    case "referee_reset_activation":
+      return `Referee Reset Activation (${unitTag(state, packet.unitId)})`;
     case "end_activation":
       return `End Activation (${unitTag(state, packet.unitId)})`;
     case "end_turn":

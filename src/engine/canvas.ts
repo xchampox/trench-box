@@ -14,6 +14,7 @@ import {
   pointInPolygon,
   roundCoord,
 } from "./geometry";
+import { resolveSafeLedgeOrDisplacementLanding } from "./matchLoop";
 import {
   canConfirmStagedMove,
   commitStagedMoveAction,
@@ -320,6 +321,32 @@ export class BattlefieldCanvas {
     this.offsetX = this.cssWidth * 0.5 - wx * this.pxPerInch;
     this.offsetY = centerScreenY - (boardHeight - wy) * this.pxPerInch;
     this.emitTelemetry();
+    this.requestRender();
+  }
+
+  /**
+   * Deterministically frames a world coordinate at least at `minZoomPercent` (default `105%`),
+   * without relying on synthetic `WheelEvent` loops.
+   */
+  focusWorldPoint(worldPoint: Point2D, minZoomPercent = 105): void {
+    const targetPxPerInch = Math.max(
+      MIN_PX_PER_INCH,
+      Math.min(MAX_PX_PER_INCH, BASE_PX_PER_INCH * (minZoomPercent / 100))
+    );
+    if (this.pxPerInch < targetPxPerInch) {
+      this.pxPerInch = targetPxPerInch;
+    }
+    this.panToWorld(worldPoint.x, worldPoint.y);
+  }
+
+  /**
+   * Clears transient pointer hover and tooltip state (e.g. on tour station jumps).
+   */
+  clearHoverState(): void {
+    this.hovered = null;
+    this.hoveredVertex = null;
+    this.hideTooltip();
+    this.updateCursorStyle();
     this.requestRender();
   }
 
@@ -1438,9 +1465,23 @@ export class BattlefieldCanvas {
           this.store.beginGesture();
         }
 
-        // Smooth ergonomics: in instant-drop mode, auto-arm "move" mode on drag start.
-        // In Staged Ghost Mode, NEVER mutate MatchState or movementSlot until confirmed!
+        // Smooth ergonomics: in instant-drop mode, auto-arm "move" mode on drag start,
+        // EXCEPT when Referee Override is ON without an explicitly armed Move/Dash/Charge/Retreat mode
+        // (free Referee token reposition leaves moveUsed=false and never hijacks activeUnitId).
         const preAct = this.store.getState().activeActivation;
+        const refereeOnAtStart = Boolean(
+          this.store.getRefereeOverride() || preAct?.refereeOverride
+        );
+        const hasExplicitArmedMoveMode = Boolean(
+          preAct &&
+            (preAct.unitId === hit.id || preAct.fireteamPartnerId === hit.id) &&
+            preAct.activeDragMode !== "idle"
+        );
+        const isFreeRefereeReposition = Boolean(
+          refereeOnAtStart &&
+            !forcedAtStart.active &&
+            !hasExplicitArmedMoveMode
+        );
         const isDownLocked =
           u.flags.includes("down") ||
           preAct?.downDecision === "pending" ||
@@ -1448,6 +1489,7 @@ export class BattlefieldCanvas {
         if (
           !useStagedMode &&
           !forcedAtStart.active &&
+          !isFreeRefereeReposition &&
           preAct &&
           preAct.unitId === hit.id &&
           !isDownLocked &&
@@ -1474,6 +1516,7 @@ export class BattlefieldCanvas {
         const dragAllowAtStart = overlayAtStart?.activeDragAllowance;
         const isActivatedUnitDrag = Boolean(
           !forcedAtStart.active &&
+            !isFreeRefereeReposition &&
             actNow &&
             (actNow.unitId === hit.id || actNow.fireteamPartnerId === hit.id)
         );
@@ -1520,8 +1563,9 @@ export class BattlefieldCanvas {
           isActivatedUnitDrag,
           forcedMoveAtStart: forcedAtStart.active,
           refereeOverrideAtStart: Boolean(
-            isActivatedUnitDrag && actNow?.refereeOverride
+            refereeOnAtStart || (isActivatedUnitDrag && actNow?.refereeOverride)
           ),
+          isFreeRefereeReposition,
           dragModeAtStart,
           usedAtDragStart,
           remainingAtDragStart,
@@ -2003,7 +2047,50 @@ export class BattlefieldCanvas {
           ) {
             this.store.cancelGesture();
           } else {
-            if (activeDrag.isActivatedUnitDrag) {
+            if (activeDrag.isFreeRefereeReposition) {
+              const curState = this.store.getState();
+              const ruleset = this.store.getRuleset();
+              const prof = this.store.findUnitProfile(activeDrag.unitId);
+              const curU = curState.units[activeDrag.unitId];
+              let finalX = nextX;
+              let finalY = nextY;
+              let finalZ = nextZ;
+              if (prof && curU && this.store.getAutoSnapZ()) {
+                const effH = getEffectiveSilhouetteHeight(
+                  prof,
+                  curU,
+                  ruleset.statusFlags
+                );
+                const blockers = isUnitNonBlocking(curU, ruleset.statusFlags)
+                  ? []
+                  : this.store.getActiveUnitFootprints(activeDrag.unitId);
+                const safePose = resolveSafeLedgeOrDisplacementLanding({
+                  preferredPos: { x: nextX, y: nextY },
+                  preferredZ: nextZ,
+                  rot: curU.rot,
+                  base: prof.base,
+                  effHeight: effH,
+                  terrain: curState.terrain,
+                  movementRules: ruleset.movement,
+                  blockers,
+                  board: curState.board,
+                  fallbackPos: {
+                    x: activeDrag.startUnitPos.x,
+                    y: activeDrag.startUnitPos.y,
+                    z: activeDrag.startZ,
+                  },
+                });
+                finalX = roundCoord(safePose.x);
+                finalY = roundCoord(safePose.y);
+                finalZ = roundCoord(safePose.z);
+              }
+              this.store.moveUnit(activeDrag.unitId, finalX, finalY, {
+                commit: false,
+                z: finalZ,
+                approachFrom: activeDrag.startUnitPos,
+              });
+              this.store.commitGesture();
+            } else if (activeDrag.isActivatedUnitDrag) {
               this.store.commitActivatedUnitMove({
                 unitId: activeDrag.unitId,
                 x: nextX,
@@ -2021,6 +2108,13 @@ export class BattlefieldCanvas {
                 approachFrom: activeDrag.startUnitPos,
               });
               this.store.commitGesture();
+            }
+
+            if (activeDrag.isFreeRefereeReposition) {
+              this.updateCursorStyle();
+              this.updateTooltip();
+              this.requestRender();
+              return;
             }
 
             let perchedFlyDrop: CompletedUnitDragEvent["perchedFlyDrop"] = null;

@@ -252,6 +252,7 @@ export type DragState =
       isActivatedUnitDrag: boolean;
       forcedMoveAtStart: boolean;
       refereeOverrideAtStart: boolean;
+      isFreeRefereeReposition?: boolean;
       dragModeAtStart: ActiveDragAllowanceMode;
       usedAtDragStart: number;
       remainingAtDragStart: number;

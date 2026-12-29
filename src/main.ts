@@ -74,6 +74,7 @@ import {
   shouldHandleQuickStartHotkey,
 } from "./ui/quickStartGuideModal";
 import {
+  clearAllToasts,
   mountHoverSafeToast,
   RightSidebar,
   type ToastTone,
@@ -327,7 +328,7 @@ export function bootstrap(): BootstrappedApp {
     transientBotScatterOverlay = null;
   };
 
-  const flushTransientFxAndBotBeats = (): void => {
+  const flushTransientFxAndBotBeats = (opts?: { clearToasts?: boolean }): void => {
     botBeatScheduler.cancelPendingBeats();
     autoDeployBotActive = false;
     autoDeployBotScheduled = false;
@@ -335,6 +336,9 @@ export function bootstrap(): BootstrappedApp {
     combatFxTracker.clear();
     clearTransientBotScatter();
     canvasRef?.clearAllAnimations();
+    if (opts?.clearToasts) {
+      clearAllToasts(toastContainerEl);
+    }
   };
 
   subscribeFxSpeed((mode) => {
@@ -481,6 +485,7 @@ export function bootstrap(): BootstrappedApp {
     onTogglesChanged: () => {
       syncDockMountsAndSightline();
       activationBar?.refresh();
+      canvasRef?.requestRender();
     },
     onFocusRequested: () => {
       leftTacticalDock?.ensureTacticalHudAndScrollToCombat();
@@ -1515,26 +1520,7 @@ export function bootstrap(): BootstrappedApp {
 
   const focusCameraOnWorldPoint = (worldPoint: { x: number; y: number }): void => {
     lastTourFocusPoint = { x: worldPoint.x, y: worldPoint.y };
-    const canvasEl =
-      canvasStageEl.querySelector<HTMLCanvasElement>(".battlefield-canvas");
-    if (canvasEl && typeof WheelEvent !== "undefined") {
-      const rect = canvasEl.getBoundingClientRect();
-      const cx = rect.left + rect.width * 0.5;
-      const cy = rect.top + rect.height * 0.5;
-      let guard = 0;
-      while (canvas.getZoomPercent() < 100 && guard < 12) {
-        canvasEl.dispatchEvent(
-          new WheelEvent("wheel", {
-            deltaY: -120,
-            clientX: cx,
-            clientY: cy,
-            cancelable: true,
-          })
-        );
-        guard += 1;
-      }
-    }
-    canvas.panToWorld(worldPoint.x, worldPoint.y);
+    canvas.focusWorldPoint(worldPoint, 105);
   };
 
   const explicitUrlSeed = parseExplicitUrlSeedParam(window.location.search);
@@ -1605,7 +1591,24 @@ export function bootstrap(): BootstrappedApp {
       turnHud?.confirmStagedReinforcement() ?? false,
     focusCamera: (worldPoint) => focusCameraOnWorldPoint(worldPoint),
     openInspectorTab: () => rightSidebar?.setActiveTab("inspector"),
-    onBeforeStateReset: () => flushTransientFxAndBotBeats(),
+    onBeforeStateReset: () => {
+      flushTransientFxAndBotBeats({ clearToasts: true });
+      canvasRef?.clearHoverState();
+      leftTacticalDock?.clearLiveHover();
+      xcomHoverCard.resetAndHide();
+    },
+    onStepStartActivationFx: (preActivationState, postActivationState) => {
+      if (getFxDurationMultiplier() <= 0) return;
+      const fxSpecs = translateMatchStateTransitionToFx({
+        prev: preActivationState,
+        next: postActivationState,
+        ruleset: store.getRuleset(),
+        combatFxTracker,
+      });
+      if (fxSpecs.length > 0) {
+        canvasRef?.enqueueAnimations(fxSpecs);
+      }
+    },
     onSyncUrl: (benchId, stepOneBased) => {
       if (benchTourUpdateUrl) {
         syncBenchQueryParam(benchId, stepOneBased);
@@ -1615,6 +1618,7 @@ export function bootstrap(): BootstrappedApp {
       benchTourBar?.render(snap);
       syncDockMountsAndSightline();
       combatPanel?.syncHudLogClearance();
+      gloriousDeedsOverlay.syncLayout();
     },
   }, {
     explicitSeed: explicitUrlSeed,
@@ -1634,7 +1638,7 @@ export function bootstrap(): BootstrappedApp {
       return false;
     }
 
-    flushTransientFxAndBotBeats();
+    flushTransientFxAndBotBeats({ clearToasts: true });
     preGameSetupPanel?.closeStandalone({ silent: true });
     aiPreviewCache.clearLastBotAction();
     combatPanel?.close();
@@ -1693,7 +1697,7 @@ export function bootstrap(): BootstrappedApp {
   };
 
   const startInstantClashDemo = (opts?: { seed?: number | null }): boolean => {
-    flushTransientFxAndBotBeats();
+    flushTransientFxAndBotBeats({ clearToasts: true });
     preGameSetupPanel?.closeStandalone({ silent: true });
     aiPreviewCache.clearLastBotAction();
     benchTourController?.clear();

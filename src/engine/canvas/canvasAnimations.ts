@@ -32,7 +32,8 @@ export type FloatingCalloutTone =
   | "ooa"
   | "fumble"
   | "fear"
-  | "hazard";
+  | "hazard"
+  | "teleport";
 
 export interface VisualUnitPose {
   x: number;
@@ -42,6 +43,7 @@ export interface VisualUnitPose {
   offsetPxX: number;
   offsetPxY: number;
   alpha: number;
+  scale?: number;
   hitFlashAlpha?: number;
   hitFlashTone?: HitFlashTone;
   badgePopScaleByKind?: Partial<Record<MarkerPopKind, number>>;
@@ -364,7 +366,7 @@ export const DEFAULT_ANIMATION_DURATIONS_MS = {
   ground_slide: 400,
   impact_lunge: 440,
   airborne_arc: 460,
-  void_blink_swap: 400,
+  void_blink_swap: 460,
   forced_skid_yank: 420,
   stealth_fortify: 680,
   down_shudder: 720,
@@ -798,6 +800,15 @@ export function evaluateAnimationPoseForUnit(
   }
 
   if (anim.kind === "void_blink_swap") {
+    const computeArrivalScale = (progress: number): number => {
+      if (progress < 0.16) {
+        return 0.62 + 0.50 * easeOutCubic(progress / 0.16);
+      }
+      if (progress < 0.34) {
+        return 1.12 - 0.12 * easeOutQuad((progress - 0.16) / 0.18);
+      }
+      return 1;
+    };
     if (anim.unitId === unitId && !anim.vanishOnly) {
       if (isDelayedPreImpact) {
         return {
@@ -810,8 +821,9 @@ export function evaluateAnimationPoseForUnit(
           alpha: 1,
         };
       }
-      // Brief phase-in at arrival coordinate after occult rift flash
-      const alpha = t < 0.2 ? 0.35 + (t / 0.2) * 0.65 : 1;
+      // Crisp phase-in + scale-in pop at arrival coordinate after occult rift flash
+      const alpha = t < 0.22 ? 0.25 + (t / 0.22) * 0.75 : 1;
+      const scale = computeArrivalScale(t);
       return {
         x: anim.to.x,
         y: anim.to.y,
@@ -820,6 +832,7 @@ export function evaluateAnimationPoseForUnit(
         offsetPxX: 0,
         offsetPxY: 0,
         alpha,
+        scale,
       };
     }
     if (
@@ -837,7 +850,8 @@ export function evaluateAnimationPoseForUnit(
           alpha: 1,
         };
       }
-      const alpha = t < 0.2 ? 0.35 + (t / 0.2) * 0.65 : 1;
+      const alpha = t < 0.22 ? 0.25 + (t / 0.22) * 0.75 : 1;
+      const scale = computeArrivalScale(t);
       return {
         x: anim.partnerTo.x,
         y: anim.partnerTo.y,
@@ -846,6 +860,7 @@ export function evaluateAnimationPoseForUnit(
         offsetPxX: 0,
         offsetPxY: 0,
         alpha,
+        scale,
       };
     }
   }
@@ -1253,6 +1268,7 @@ export class CanvasAnimationController {
     let offsetPxX = 0;
     let offsetPxY = 0;
     let alpha = 1;
+    let scale = 1;
     let hitFlashAlpha = 0;
     let hitFlashTone: HitFlashTone | undefined;
     let badgePopScaleByKind: Partial<Record<MarkerPopKind, number>> | undefined;
@@ -1266,6 +1282,9 @@ export class CanvasAnimationController {
         z = pose.z;
         liftPx = Math.max(liftPx, pose.liftPx);
         alpha = Math.min(alpha, pose.alpha);
+        if (typeof pose.scale === "number" && Number.isFinite(pose.scale)) {
+          scale = pose.scale;
+        }
       } else {
         offsetPxX += pose.offsetPxX;
         offsetPxY += pose.offsetPxY;
@@ -1297,6 +1316,7 @@ export class CanvasAnimationController {
       offsetPxX,
       offsetPxY,
       alpha,
+      ...(Math.abs(scale - 1) > 1e-3 ? { scale } : {}),
       ...(hitFlashAlpha > 0
         ? { hitFlashAlpha, hitFlashTone }
         : {}),
