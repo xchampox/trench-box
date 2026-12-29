@@ -300,7 +300,7 @@ export function bootstrap(): BootstrappedApp {
   let benchTourBar: BenchTourBar | null = null;
 
   const botBeatScheduler = new SparringBeatScheduler({
-    getDelayMs: () => getBotBeatDelayMs(),
+    getDelayMs: (beatKind) => getBotBeatDelayMs(beatKind),
     onBeatStateChanged: () => {
       activationBar?.refresh();
       canvasRef?.requestRender();

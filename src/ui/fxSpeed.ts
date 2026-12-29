@@ -6,6 +6,14 @@
 
 export type FxSpeedMode = "1x" | "2x" | "instant";
 
+export type BotBeatKind = "activate_or_phase" | "move" | "combat_or_action";
+
+export const BOT_BEAT_DELAYS_1X_MS: Readonly<Record<BotBeatKind, number>> = {
+  activate_or_phase: 440,
+  move: 740,
+  combat_or_action: 960,
+};
+
 export const FX_SPEED_STORAGE_KEY = "trench_box_fx_speed_v1";
 
 export const FX_SPEED_CYCLE_ORDER: readonly FxSpeedMode[] = [
@@ -129,12 +137,16 @@ export function getFxDurationMultiplierForMode(mode: FxSpeedMode): number {
   }
 }
 
-export function getBotBeatDelayMsForMode(mode: FxSpeedMode): number {
+export function getBotBeatDelayMsForMode(
+  mode: FxSpeedMode,
+  beatKind: BotBeatKind = "activate_or_phase"
+): number {
+  const base = BOT_BEAT_DELAYS_1X_MS[beatKind] ?? BOT_BEAT_DELAYS_1X_MS.activate_or_phase;
   switch (mode) {
     case "1x":
-      return 280;
+      return base;
     case "2x":
-      return 140;
+      return Math.round(base * 0.5);
     case "instant":
       return 0;
   }
@@ -159,9 +171,9 @@ export function formatFxSpeedButtonLabel(mode: FxSpeedMode): string {
 export function formatFxSpeedTooltip(mode: FxSpeedMode): string {
   const detail =
     mode === "1x"
-      ? "1× standard motion FX & 280ms Sparring Bot beats"
+      ? "1× saccade-safe FX & action-weighted Sparring Bot beats (440/740/960ms)"
       : mode === "2x"
-      ? "2× brisk motion FX & 140ms Sparring Bot beats"
+      ? "2× brisk FX & action-weighted Sparring Bot beats (220/370/480ms)"
       : "Instant (0ms) — skips motion FX & Sparring Bot beat pauses";
   return `Tactical FX & Sparring Bot Speed (${detail}) — Click to cycle 1× → 2× → Instant`;
 }
@@ -171,7 +183,7 @@ export interface FxSpeedController {
   setMode(mode: FxSpeedMode, opts?: { persist?: boolean }): FxSpeedMode;
   cycleMode(): FxSpeedMode;
   getDurationMultiplier(): number;
-  getBotBeatDelayMs(): number;
+  getBotBeatDelayMs(beatKind?: BotBeatKind): number;
   subscribe(listener: FxSpeedListener): () => void;
   reset(env?: FxSpeedEnvironment): FxSpeedMode;
 }
@@ -224,8 +236,8 @@ export function createFxSpeedController(
     getDurationMultiplier(): number {
       return getFxDurationMultiplierForMode(currentMode);
     },
-    getBotBeatDelayMs(): number {
-      return getBotBeatDelayMsForMode(currentMode);
+    getBotBeatDelayMs(beatKind?: BotBeatKind): number {
+      return getBotBeatDelayMsForMode(currentMode, beatKind);
     },
     subscribe(listener: FxSpeedListener): () => void {
       listeners.add(listener);
@@ -267,8 +279,8 @@ export function getFxDurationMultiplier(): number {
   return defaultFxSpeedController.getDurationMultiplier();
 }
 
-export function getBotBeatDelayMs(): number {
-  return defaultFxSpeedController.getBotBeatDelayMs();
+export function getBotBeatDelayMs(beatKind?: BotBeatKind): number {
+  return defaultFxSpeedController.getBotBeatDelayMs(beatKind);
 }
 
 export function subscribeFxSpeed(listener: FxSpeedListener): () => void {

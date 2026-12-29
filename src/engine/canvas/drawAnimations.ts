@@ -10,7 +10,7 @@
  */
 
 import { GRIMDARK_FX_THEME, SIDE_TOKEN_THEME } from "./canvasTheme";
-import type { CanvasRenderContext } from "./canvasTypes";
+import { roundRectPath, type CanvasRenderContext } from "./canvasTypes";
 import {
   clamp01,
   easeOutCubic,
@@ -21,17 +21,93 @@ import {
   type Point3D,
 } from "./canvasAnimations";
 
-function toBaseRadiusPx(
-  rc: CanvasRenderContext,
-  baseRadiusInches?: number
+/**
+ * Computes zoom-independent outer splash radius in CSS pixels (`>= minPx`)
+ * so unit-anchored FX always erupt cleanly outside `50mm`/`60mm` bases and never
+ * collapse to sub-pixel specks when zoomed out.
+ */
+export function computeScaledFxOuterRadiusPx(
+  unitRadiusInches: number | undefined,
+  pxPerInch: number,
+  multiplier = 2.0,
+  minPx = 22
 ): number {
   const inches =
-    typeof baseRadiusInches === "number" &&
-    Number.isFinite(baseRadiusInches) &&
-    baseRadiusInches > 0.1
+    typeof unitRadiusInches === "number" &&
+    Number.isFinite(unitRadiusInches) &&
+    unitRadiusInches > 0.1
+      ? unitRadiusInches
+      : 0.63;
+  return Math.max(minPx, inches * pxPerInch * multiplier);
+}
+
+function resolveAnimRadiusInches(anim: {
+  unitRadiusInches?: number;
+  baseRadiusInches?: number;
+}): number {
+  if (
+    typeof anim.unitRadiusInches === "number" &&
+    Number.isFinite(anim.unitRadiusInches) &&
+    anim.unitRadiusInches > 0.1
+  ) {
+    return anim.unitRadiusInches;
+  }
+  if (
+    typeof anim.baseRadiusInches === "number" &&
+    Number.isFinite(anim.baseRadiusInches) &&
+    anim.baseRadiusInches > 0.1
+  ) {
+    return anim.baseRadiusInches;
+  }
+  return 0.63;
+}
+
+function toBaseRadiusPx(
+  rc: CanvasRenderContext,
+  baseRadiusInches?: number,
+  unitRadiusInches?: number
+): number {
+  const inches =
+    typeof unitRadiusInches === "number" &&
+    Number.isFinite(unitRadiusInches) &&
+    unitRadiusInches > 0.1
+      ? unitRadiusInches
+      : typeof baseRadiusInches === "number" &&
+        Number.isFinite(baseRadiusInches) &&
+        baseRadiusInches > 0.1
       ? baseRadiusInches
       : 0.63; // ~32mm standard base radius
   return Math.max(6, inches * rc.pxPerInch);
+}
+
+/**
+ * Punchy 3-stage visibility envelope for attack/spell deliveries:
+ * - Fast strike (`0..0.28`): rapid ramp `0 -> 1`
+ * - Bright peak hold (`0.28..0.55`): sustained `1.0` peak
+ * - Clean decay (`0.55..1.0`): smooth fade `1 -> 0`
+ */
+export function computePunchEnvelope(t: number): number {
+  const c = clamp01(t);
+  if (c < 0.28) return easeOutCubic(c / 0.28);
+  if (c <= 0.55) return 1;
+  return clamp01(1 - easeOutQuad((c - 0.55) / 0.45));
+}
+
+function strokeWithObsidianHalo(
+  ctx: CanvasRenderingContext2D,
+  coreStyle: string,
+  coreWidth: number,
+  alpha: number
+): void {
+  ctx.globalAlpha = Math.min(1, alpha * 0.92);
+  ctx.strokeStyle = GRIMDARK_FX_THEME.contrastBacking.obsidianHalo;
+  ctx.lineWidth = coreWidth + 2.4;
+  ctx.stroke();
+
+  ctx.globalAlpha = alpha;
+  ctx.strokeStyle = coreStyle;
+  ctx.lineWidth = coreWidth;
+  ctx.stroke();
 }
 
 function drawPolylineDustTicks(
@@ -276,59 +352,122 @@ function drawStandaloneOoADecal(
   ctx: CanvasRenderingContext2D,
   worldPos: Point3D,
   t: number,
-  baseRadiusInches?: number
+  baseRadiusInches?: number,
+  unitRadiusInches?: number
 ): void {
   const sc = rc.worldToScreen(worldPos.x, worldPos.y);
-  const rPx = toBaseRadiusPx(rc, baseRadiusInches);
-  // Hold crisp visibility through first 45%, then fade cleanly
-  const fade = t < 0.45 ? 1 : clamp01(1 - (t - 0.45) / 0.55);
-  const expand = easeOutCubic(Math.min(1, t * 2.2));
+  const rPx = toBaseRadiusPx(rc, baseRadiusInches, unitRadiusInches);
+  const stainR = Math.max(22, rPx * 1.5);
+  // Hold crisp floor stain through first 55%, then fade smoothly over lingering decal lifetime
+  const fade = t < 0.55 ? 1 : clamp01(1 - (t - 0.55) / 0.45);
+  const expand = easeOutCubic(Math.min(1, t * 2.8));
 
   ctx.save();
   ctx.translate(sc.x, sc.y);
 
-  // Ash & dark crimson ground splatter disc
-  ctx.globalAlpha = 0.55 * fade;
+  // Dark ash-and-blood aftermath stain on terrain floor (1.5x unitRadius, min 22px)
+  ctx.globalAlpha = 0.64 * fade;
   ctx.fillStyle = GRIMDARK_FX_THEME.gunsmokeSoot.plume;
   ctx.beginPath();
-  ctx.arc(0, 0, rPx * (0.85 + expand * 0.32), 0, Math.PI * 2);
+  ctx.arc(0, 0, stainR * (0.72 + expand * 0.28), 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.globalAlpha = 0.58 * fade;
+  ctx.fillStyle = GRIMDARK_FX_THEME.darkCrimsonSplatter.mist;
+  ctx.beginPath();
+  ctx.arc(0, 0, stainR * (0.58 + expand * 0.26), 0, Math.PI * 2);
   ctx.fill();
 
   ctx.globalAlpha = 0.72 * fade;
   ctx.strokeStyle = GRIMDARK_FX_THEME.darkCrimsonSplatter.primary;
-  ctx.lineWidth = 2.2;
+  ctx.lineWidth = 2.6;
   ctx.beginPath();
-  ctx.arc(0, 0, rPx * (0.9 + expand * 0.4), 0, Math.PI * 2);
+  ctx.arc(0, 0, stainR * (0.76 + expand * 0.24), 0, Math.PI * 2);
   ctx.stroke();
 
-  // Subtle grimdark crimson splatter ticks
-  ctx.fillStyle = GRIMDARK_FX_THEME.darkCrimsonSplatter.mist;
-  for (let i = 0; i < 6; i++) {
-    const a = (i / 6) * Math.PI * 2 + 0.4;
-    const dist = rPx * (0.65 + expand * 0.42 + (i % 2) * 0.16);
+  // Outer crimson splatter flecks beyond base rim
+  ctx.fillStyle = GRIMDARK_FX_THEME.darkCrimsonSplatter.bright;
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2 + 0.35;
+    const dist = stainR * (0.68 + expand * 0.32 + (i % 2) * 0.14);
+    ctx.globalAlpha = 0.66 * fade;
     ctx.beginPath();
-    ctx.arc(Math.cos(a) * dist, Math.sin(a) * dist, 2.2 + (i % 2), 0, Math.PI * 2);
+    ctx.arc(Math.cos(a) * dist, Math.sin(a) * dist, 2.5 + (i % 2) * 1.2, 0, Math.PI * 2);
     ctx.fill();
   }
 
-  // Iron cross & bone-ivory skull emblem
-  const crossSpan = Math.max(6, rPx * 0.58);
-  ctx.globalAlpha = 0.88 * fade;
-  ctx.strokeStyle = GRIMDARK_FX_THEME.darkCrimsonSplatter.bright;
-  ctx.lineWidth = 2.2;
+  ctx.restore();
+}
+
+/**
+ * Indoor-safe `over_unit_fx` OoA skull + shockwave rendered ABOVE 2nd-story roofs (`~850ms`)
+ * so kills inside multi-story ruins are never hidden or dimmed by upper decks.
+ */
+function drawOoAOverUnitSkullAndShockwave(
+  rc: CanvasRenderContext,
+  ctx: CanvasRenderingContext2D,
+  worldPos: Point3D,
+  t: number,
+  baseRadiusInches?: number,
+  unitRadiusInches?: number
+): void {
+  const sc = rc.worldToScreen(worldPos.x, worldPos.y);
+  const rPx = toBaseRadiusPx(rc, baseRadiusInches, unitRadiusInches);
+  const ringMaxR = Math.max(24, rPx * 1.35);
+  const fade = t < 0.55 ? 1 : clamp01(1 - (t - 0.55) / 0.45);
+  const expand = easeOutCubic(Math.min(1, t * 1.9));
+
+  ctx.save();
+  ctx.translate(sc.x, sc.y);
+
+  // Expanding crimson/bone shockwave ring with obsidian under-halo
+  const ringR = rPx * 0.7 + expand * (ringMaxR - rPx * 0.35);
+  ctx.beginPath();
+  ctx.arc(0, 0, ringR, 0, Math.PI * 2);
+  strokeWithObsidianHalo(
+    ctx,
+    GRIMDARK_FX_THEME.darkCrimsonSplatter.arterial,
+    3.2,
+    0.94 * fade
+  );
+
+  // Secondary inner bone-ivory pulse ring
+  ctx.globalAlpha = 0.78 * fade;
+  ctx.strokeStyle = GRIMDARK_FX_THEME.boneIvoryGlint.glint;
+  ctx.lineWidth = 1.8;
+  ctx.beginPath();
+  ctx.arc(0, 0, Math.max(12, ringR * 0.76), 0, Math.PI * 2);
+  ctx.stroke();
+
+  // High-contrast crimson cross-slash with dark obsidian halo
+  const crossSpan = Math.max(12, ringMaxR * 0.62);
   ctx.lineCap = "round";
   ctx.beginPath();
   ctx.moveTo(-crossSpan, -crossSpan);
   ctx.lineTo(crossSpan, crossSpan);
   ctx.moveTo(crossSpan, -crossSpan);
   ctx.lineTo(-crossSpan, crossSpan);
-  ctx.stroke();
+  strokeWithObsidianHalo(
+    ctx,
+    GRIMDARK_FX_THEME.darkCrimsonSplatter.arterial,
+    3.6,
+    0.95 * fade
+  );
 
-  ctx.fillStyle = GRIMDARK_FX_THEME.boneIvoryGlint.primary;
-  ctx.font = `${Math.max(11, Math.round(rPx * 0.85))}px 'Segoe UI Emoji', 'Segoe UI Symbol', sans-serif`;
+  // Bold iron-and-ivory skull emblem over dark backing badge
+  const skullFontPx = Math.max(16, Math.round(ringMaxR * 0.78));
+  ctx.globalAlpha = 0.88 * fade;
+  ctx.fillStyle = GRIMDARK_FX_THEME.contrastBacking.obsidianHalo;
+  ctx.beginPath();
+  ctx.arc(0, 0, Math.max(10, skullFontPx * 0.56), 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.globalAlpha = 0.98 * fade;
+  ctx.fillStyle = GRIMDARK_FX_THEME.boneIvoryGlint.glint;
+  ctx.font = `900 ${skullFontPx}px 'Segoe UI Emoji', 'Segoe UI Symbol', sans-serif`;
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
-  ctx.fillText("☠", 0, 0);
+  ctx.fillText("☠", 0, 1);
 
   ctx.restore();
 }
@@ -402,8 +541,8 @@ function drawBallisticMissKickGround(
   anim: Extract<ActiveCanvasAnimation, { kind: "ballistic_tracer" }>,
   t: number
 ): void {
-  if (anim.outcome !== "miss" || t < 0.42) return;
-  const kickT = clamp01((t - 0.42) / 0.58);
+  if (anim.outcome !== "miss" || t < 0.30) return;
+  const kickT = clamp01((t - 0.30) / 0.70);
   const fade = 1 - easeOutQuad(kickT);
   const fromSc = rc.worldToScreen(anim.from.x, anim.from.y);
   const toSc = rc.worldToScreen(anim.to.x, anim.to.y);
@@ -411,26 +550,26 @@ function drawBallisticMissKickGround(
   const missSc = computeMissDeflectedScreenPoint(fromSc, toSc, tgtRPx);
 
   ctx.save();
-  ctx.globalAlpha = 0.62 * fade;
+  // >= 16px deflected dirt/gravel plume on miss
+  const plumeR = 8 + kickT * 12;
+  ctx.globalAlpha = 0.72 * fade;
   ctx.fillStyle = GRIMDARK_FX_THEME.gravelEarthDust.cloud;
   ctx.beginPath();
-  ctx.arc(missSc.x, missSc.y, 3 + kickT * 9, 0, Math.PI * 2);
+  ctx.arc(missSc.x, missSc.y, plumeR, 0, Math.PI * 2);
   ctx.fill();
 
-  ctx.globalAlpha = 0.72 * fade;
-  ctx.strokeStyle = GRIMDARK_FX_THEME.gravelEarthDust.ochre;
-  ctx.lineWidth = 1.6;
   ctx.beginPath();
-  ctx.arc(missSc.x, missSc.y, 4 + kickT * 11, 0, Math.PI * 2);
-  ctx.stroke();
+  ctx.arc(missSc.x, missSc.y, plumeR + 3, 0, Math.PI * 2);
+  strokeWithObsidianHalo(ctx, GRIMDARK_FX_THEME.gravelEarthDust.ochre, 2.4, 0.85 * fade);
 
-  // Small gravel debris flecks
-  ctx.fillStyle = GRIMDARK_FX_THEME.gravelEarthDust.mud;
-  for (let i = 0; i < 4; i++) {
-    const a = (i / 4) * Math.PI * 2 + 0.55;
-    const d = 3 + kickT * 10;
+  // Gravel debris flecks erupting outward
+  ctx.fillStyle = GRIMDARK_FX_THEME.gravelEarthDust.ochre;
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * Math.PI * 2 + 0.45;
+    const d = 6 + kickT * 14;
+    ctx.globalAlpha = 0.85 * fade;
     ctx.beginPath();
-    ctx.arc(missSc.x + Math.cos(a) * d, missSc.y + Math.sin(a) * d, 1.6, 0, Math.PI * 2);
+    ctx.arc(missSc.x + Math.cos(a) * d, missSc.y + Math.sin(a) * d, 2.2, 0, Math.PI * 2);
     ctx.fill();
   }
   ctx.restore();
@@ -597,11 +736,11 @@ function drawBloodGroundDecal(
   t: number
 ): void {
   const sc = rc.worldToScreen(anim.worldPos.x, anim.worldPos.y);
-  const rPx = toBaseRadiusPx(rc, anim.baseRadiusInches);
+  const rPx = toBaseRadiusPx(rc, anim.baseRadiusInches, anim.unitRadiusInches);
   const isHeavyBurst = anim.variant === "bloodbath";
   const intensity = Math.max(1, Math.min(6, Math.round(anim.intensity ?? (isHeavyBurst ? 3 : 1))));
-  const expand = easeOutCubic(Math.min(1, t * 1.8));
-  const fade = t < 0.42 ? 1 : clamp01(1 - (t - 0.42) / 0.58);
+  const expand = easeOutCubic(Math.min(1, t * 2.4));
+  const fade = t < 0.52 ? 1 : clamp01(1 - (t - 0.52) / 0.48);
 
   let dirAngle = 0;
   let hasDir = false;
@@ -619,57 +758,58 @@ function drawBloodGroundDecal(
   ctx.translate(sc.x, sc.y);
 
   if (isHeavyBurst) {
-    // Wider dark-crimson arterial pool decal beneath token
-    const poolR = rPx * (1.05 + expand * (0.65 + intensity * 0.06));
-    ctx.globalAlpha = 0.56 * fade;
+    // Wide outer arterial pool decal extending cleanly outside 50mm/60mm base rim (1.9x–2.4x unitRadius, min 26px)
+    const poolR = Math.max(26, rPx * (1.35 + expand * (0.85 + intensity * 0.08)));
+    ctx.globalAlpha = 0.62 * fade;
     ctx.fillStyle = GRIMDARK_FX_THEME.darkCrimsonSplatter.mist;
     ctx.beginPath();
     ctx.arc(0, 0, poolR, 0, Math.PI * 2);
     ctx.fill();
 
-    ctx.globalAlpha = 0.72 * fade;
-    ctx.strokeStyle = GRIMDARK_FX_THEME.darkCrimsonSplatter.primary;
-    ctx.lineWidth = 2.4;
     ctx.beginPath();
-    ctx.arc(0, 0, poolR * 0.92, 0, Math.PI * 2);
-    ctx.stroke();
+    ctx.arc(0, 0, poolR * 0.94, 0, Math.PI * 2);
+    strokeWithObsidianHalo(ctx, GRIMDARK_FX_THEME.darkCrimsonSplatter.bright, 2.8, 0.78 * fade);
 
-    const blotCount = Math.max(6, Math.min(10, 4 + intensity));
-    ctx.fillStyle = GRIMDARK_FX_THEME.darkCrimsonSplatter.primary;
+    const blotCount = Math.max(8, Math.min(12, 6 + intensity));
     for (let i = 0; i < blotCount; i++) {
       const a = (i / blotCount) * Math.PI * 2 + 0.35;
-      const dist = poolR * (0.72 + (i % 3) * 0.16);
-      ctx.globalAlpha = 0.65 * fade;
+      const dist = Math.max(rPx * 1.1, poolR * (0.78 + (i % 3) * 0.16));
+      ctx.globalAlpha = 0.72 * fade;
+      ctx.fillStyle =
+        i % 2 === 0
+          ? GRIMDARK_FX_THEME.darkCrimsonSplatter.bright
+          : GRIMDARK_FX_THEME.darkCrimsonSplatter.primary;
       ctx.beginPath();
-      ctx.arc(Math.cos(a) * dist, Math.sin(a) * dist, 2.6 + (i % 2) * 1.4, 0, Math.PI * 2);
+      ctx.arc(Math.cos(a) * dist, Math.sin(a) * dist, 3.2 + (i % 2) * 1.6, 0, Math.PI * 2);
       ctx.fill();
     }
   } else {
-    // Brief dark-crimson spatter settling near base
-    const scaleBoost = intensity >= 2 ? 1.24 : 1.0;
-    const spatterR = rPx * (0.78 + expand * 0.34) * scaleBoost;
-    ctx.globalAlpha = 0.48 * fade;
+    // Outer spatter extending outside unit base rim (1.5x–2.0x unitRadius, min 22px)
+    const scaleBoost = intensity >= 2 ? 1.24 : 1.05;
+    const outerR = Math.max(22, rPx * (1.2 + expand * 0.65) * scaleBoost);
+    const offsetDist = hasDir ? rPx * 0.55 : 0;
+    ctx.globalAlpha = 0.52 * fade;
     ctx.fillStyle = GRIMDARK_FX_THEME.darkCrimsonSplatter.mist;
     ctx.beginPath();
     ctx.arc(
-      hasDir ? Math.cos(dirAngle) * rPx * 0.25 : 0,
-      hasDir ? Math.sin(dirAngle) * rPx * 0.25 : 0,
-      spatterR * 0.68,
+      Math.cos(dirAngle) * offsetDist,
+      Math.sin(dirAngle) * offsetDist,
+      outerR * 0.78,
       0,
       Math.PI * 2
     );
     ctx.fill();
 
-    const dropCount = intensity >= 2 ? 6 : 4;
-    ctx.fillStyle = GRIMDARK_FX_THEME.darkCrimsonSplatter.primary;
+    const dropCount = intensity >= 2 ? 7 : 5;
     for (let i = 0; i < dropCount; i++) {
       const a = hasDir
-        ? dirAngle + (i - (dropCount - 1) * 0.5) * 0.42
+        ? dirAngle + (i - (dropCount - 1) * 0.5) * 0.38
         : (i / dropCount) * Math.PI * 2 + 0.4;
-      const dist = spatterR * (0.68 + (i % 2) * 0.28);
-      ctx.globalAlpha = 0.62 * fade;
+      const dist = Math.max(rPx * 1.05, outerR * (0.76 + (i % 2) * 0.24));
+      ctx.globalAlpha = 0.72 * fade;
+      ctx.fillStyle = GRIMDARK_FX_THEME.darkCrimsonSplatter.bright;
       ctx.beginPath();
-      ctx.arc(Math.cos(a) * dist, Math.sin(a) * dist, 2.0 + (i % 2) * 0.9, 0, Math.PI * 2);
+      ctx.arc(Math.cos(a) * dist, Math.sin(a) * dist, 2.6 + (i % 2) * 1.1, 0, Math.PI * 2);
       ctx.fill();
     }
   }
@@ -809,10 +949,14 @@ export function drawGroundDecalAnimations(
     if (anim.durationMs <= 0) continue;
     const endMs = getAnimationEndMs(anim);
     if (nowMs >= endMs || nowMs < anim.startMs) continue;
-    const t = clamp01((nowMs - anim.startMs) / anim.durationMs);
+    const decalSpan =
+      typeof anim.decalDurationMs === "number" && anim.decalDurationMs > 0
+        ? anim.decalDurationMs
+        : anim.durationMs;
+    const t = clamp01((nowMs - anim.startMs) / decalSpan);
 
     if (anim.kind === "ground_slide") {
-      drawPolylineDustTicks(rc, ctx, anim.waypoints, t);
+      drawPolylineDustTicks(rc, ctx, anim.waypoints, clamp01((nowMs - anim.startMs) / anim.durationMs));
     } else if (
       anim.kind === "impact_lunge" &&
       anim.variant === "trample_wake"
@@ -822,8 +966,8 @@ export function drawGroundDecalAnimations(
         ctx,
         anim.from,
         anim.to,
-        t,
-        anim.baseRadiusInches
+        clamp01((nowMs - anim.startMs) / anim.durationMs),
+        resolveAnimRadiusInches(anim)
       );
     } else if (anim.kind === "airborne_arc") {
       drawAirborneGroundShadowAndLanding(
@@ -831,9 +975,9 @@ export function drawGroundDecalAnimations(
         ctx,
         anim.from,
         anim.to,
-        t,
+        clamp01((nowMs - anim.startMs) / anim.durationMs),
         Boolean(anim.heavyLanding),
-        anim.baseRadiusInches
+        resolveAnimRadiusInches(anim)
       );
     } else if (anim.kind === "forced_skid_yank") {
       drawForcedSkidDirtGouge(
@@ -841,31 +985,64 @@ export function drawGroundDecalAnimations(
         ctx,
         anim.from,
         anim.to,
-        t,
-        anim.baseRadiusInches
+        clamp01((nowMs - anim.startMs) / anim.durationMs),
+        resolveAnimRadiusInches(anim)
       );
     } else if (
       anim.kind === "posture_presence" &&
       anim.variant === "down_shudder"
     ) {
-      drawDownDustPuff(rc, ctx, anim.worldPos, t, anim.baseRadiusInches);
+      drawDownDustPuff(
+        rc,
+        ctx,
+        anim.worldPos,
+        clamp01((nowMs - anim.startMs) / anim.durationMs),
+        resolveAnimRadiusInches(anim)
+      );
     } else if (
       anim.kind === "posture_presence" &&
       anim.variant === "ooa_decal"
     ) {
-      drawStandaloneOoADecal(rc, ctx, anim.worldPos, t, anim.baseRadiusInches);
+      drawStandaloneOoADecal(
+        rc,
+        ctx,
+        anim.worldPos,
+        t,
+        anim.baseRadiusInches,
+        anim.unitRadiusInches
+      );
     } else if (anim.kind === "ballistic_tracer") {
-      drawBallisticMissKickGround(rc, ctx, anim, t);
+      drawBallisticMissKickGround(
+        rc,
+        ctx,
+        anim,
+        clamp01((nowMs - anim.startMs) / anim.durationMs)
+      );
     } else if (anim.kind === "stream_cone") {
-      drawStreamConeGroundWake(rc, ctx, anim, t);
+      drawStreamConeGroundWake(
+        rc,
+        ctx,
+        anim,
+        clamp01((nowMs - anim.startMs) / anim.durationMs)
+      );
     } else if (anim.kind === "lobbed_blast") {
       drawLobbedBlastGroundDecal(rc, ctx, anim, t);
     } else if (anim.kind === "origin_nova") {
-      drawOriginNovaGroundDecal(rc, ctx, anim, t);
+      drawOriginNovaGroundDecal(
+        rc,
+        ctx,
+        anim,
+        clamp01((nowMs - anim.startMs) / anim.durationMs)
+      );
     } else if (anim.kind === "blood_fx") {
       drawBloodGroundDecal(rc, ctx, anim, t);
     } else if (anim.kind === "infection_fx") {
-      drawInfectionGroundDecal(rc, ctx, anim, t);
+      drawInfectionGroundDecal(
+        rc,
+        ctx,
+        anim,
+        clamp01((nowMs - anim.startMs) / anim.durationMs)
+      );
     } else if (anim.kind === "scenario_hazard_fx") {
       drawScenarioHazardGroundDecal(rc, ctx, anim, t);
     }
@@ -1225,30 +1402,62 @@ function drawBallisticTracerOverFx(
   const ny = ux;
   const muzzleX = fromSc.x + ux * Math.min(fromRPx * 0.9, dist * 0.35);
   const muzzleY = fromSc.y + uy * Math.min(fromRPx * 0.9, dist * 0.35);
+  const env = computePunchEnvelope(t);
 
   ctx.save();
 
+  // Faint full-path gunsmoke contrail so the eye easily tracks full-board shots
+  ctx.globalAlpha = 0.34 * env;
+  ctx.strokeStyle = GRIMDARK_FX_THEME.gunsmokeSoot.wisp;
+  ctx.lineWidth = 2.6;
+  ctx.lineCap = "round";
+  ctx.beginPath();
+  ctx.moveTo(muzzleX, muzzleY);
+  ctx.lineTo(toSc.x, toSc.y);
+  ctx.stroke();
+
+  // Zoom-proof >= 12px bright muzzle star
+  if (t < 0.48) {
+    const mf = 1 - easeOutQuad(t / 0.48);
+    const starR = Math.max(12, 13 + mf * 5);
+    ctx.save();
+    ctx.translate(muzzleX, muzzleY);
+    ctx.beginPath();
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * Math.PI * 2 + Math.atan2(uy, ux);
+      const r = i % 2 === 0 ? starR : starR * 0.34;
+      const sx = Math.cos(a) * r;
+      const sy = Math.sin(a) * r;
+      if (i === 0) ctx.moveTo(sx, sy);
+      else ctx.lineTo(sx, sy);
+    }
+    ctx.closePath();
+    ctx.globalAlpha = 0.86 * mf;
+    ctx.fillStyle = GRIMDARK_FX_THEME.contrastBacking.obsidianHalo;
+    ctx.fill();
+    ctx.globalAlpha = 0.96 * mf;
+    ctx.fillStyle = GRIMDARK_FX_THEME.sulfurCrimsonEmber.hotCore;
+    ctx.fill();
+    ctx.strokeStyle = GRIMDARK_FX_THEME.sulfurCrimsonEmber.ember;
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+    ctx.restore();
+  }
+
   if (anim.variant === "shotgun_fan") {
-    // Heavy muzzle smoke puff + tapered 5-pellet spread fan
-    const puffFade = clamp01(1 - t / 0.55);
+    const puffFade = clamp01(1 - t / 0.62);
     if (puffFade > 0) {
-      ctx.globalAlpha = 0.65 * puffFade;
+      ctx.globalAlpha = 0.68 * puffFade;
       ctx.fillStyle = GRIMDARK_FX_THEME.gunsmokeSoot.wisp;
       ctx.beginPath();
-      ctx.arc(muzzleX + ux * 5, muzzleY + uy * 5, 5 + (1 - puffFade) * 9, 0, Math.PI * 2);
-      ctx.fill();
-
-      ctx.globalAlpha = 0.92 * puffFade;
-      ctx.fillStyle = GRIMDARK_FX_THEME.sulfurCrimsonEmber.ember;
-      ctx.beginPath();
-      ctx.arc(muzzleX, muzzleY, 4.5 * puffFade + 1.5, 0, Math.PI * 2);
+      ctx.arc(muzzleX + ux * 6, muzzleY + uy * 6, 7 + (1 - puffFade) * 12, 0, Math.PI * 2);
       ctx.fill();
     }
 
-    const fanAngles = [-0.17, -0.085, 0, 0.085, 0.17];
-    const headFrac = easeOutQuad(Math.min(1, t / 0.72));
-    const tailFrac = Math.max(0, headFrac - 0.42);
-    const fade = 1 - Math.max(0, (t - 0.52) / 0.48);
+    const fanAngles = [-0.18, -0.09, 0, 0.09, 0.18];
+    const headFrac = easeOutQuad(Math.min(1, t / 0.56));
+    const tailFrac = Math.max(0, headFrac - 0.34);
+    const fade = computePunchEnvelope(t);
 
     for (let i = 0; i < fanAngles.length; i++) {
       const a = Math.atan2(uy, ux) + fanAngles[i];
@@ -1260,25 +1469,26 @@ function drawBallisticTracerOverFx(
       const x1 = muzzleX + cos * (segDist * headFrac);
       const y1 = muzzleY + sin * (segDist * headFrac);
 
-      ctx.globalAlpha = 0.88 * fade;
-      ctx.strokeStyle =
-        i === 2
-          ? GRIMDARK_FX_THEME.boneIvoryGlint.glint
-          : GRIMDARK_FX_THEME.tarnishedBrass.bright;
-      ctx.lineWidth = i === 2 ? 2.2 : 1.5;
       ctx.lineCap = "round";
       ctx.beginPath();
       ctx.moveTo(x0, y0);
       ctx.lineTo(x1, y1);
-      ctx.stroke();
+      strokeWithObsidianHalo(
+        ctx,
+        i === 2
+          ? GRIMDARK_FX_THEME.boneIvoryGlint.glint
+          : GRIMDARK_FX_THEME.tarnishedBrass.bright,
+        i === 2 ? 3.2 : 2.5,
+        0.94 * fade
+      );
     }
   } else {
     const streaks =
       anim.variant === "automatic_burst"
         ? [
-            { delay: 0.0, lateral: -3.2 },
-            { delay: 0.16, lateral: 2.8 },
-            { delay: 0.32, lateral: -0.8 },
+            { delay: 0.0, lateral: -4.0 },
+            { delay: 0.14, lateral: 3.6 },
+            { delay: 0.28, lateral: -1.0 },
           ]
         : [{ delay: 0.0, lateral: 0 }];
 
@@ -1286,19 +1496,9 @@ function drawBallisticTracerOverFx(
       const localT = clamp01((t - s.delay) / (1 - s.delay));
       if (t < s.delay) continue;
 
-      // Muzzle flash tick at start of each streak
-      if (localT < 0.32) {
-        const mf = 1 - localT / 0.32;
-        ctx.globalAlpha = 0.92 * mf;
-        ctx.fillStyle = GRIMDARK_FX_THEME.sharpIronSpark.spark;
-        ctx.beginPath();
-        ctx.arc(muzzleX, muzzleY, 3 + mf * 3.5, 0, Math.PI * 2);
-        ctx.fill();
-      }
-
-      const head = easeOutQuad(Math.min(1, localT / 0.68));
-      const tail = Math.max(0, head - 0.38);
-      const fade = 1 - Math.max(0, (localT - 0.58) / 0.42);
+      const head = easeOutQuad(Math.min(1, localT / 0.45));
+      const tail = Math.max(0, head - 0.26);
+      const fade = computePunchEnvelope(localT);
       const lx = nx * s.lateral;
       const ly = ny * s.lateral;
       const x0 = muzzleX + (toSc.x - muzzleX) * tail + lx * tail;
@@ -1306,20 +1506,21 @@ function drawBallisticTracerOverFx(
       const x1 = muzzleX + (toSc.x - muzzleX) * head + lx * head;
       const y1 = muzzleY + (toSc.y - muzzleY) * head + ly * head;
 
-      // Outer tarnished-brass sheath
-      ctx.globalAlpha = 0.72 * fade;
-      ctx.strokeStyle = GRIMDARK_FX_THEME.tarnishedBrass.bright;
-      ctx.lineWidth = 3.2;
+      // Dark-haloed 3px hot-brass/ivory tracer chord
       ctx.lineCap = "round";
       ctx.beginPath();
       ctx.moveTo(x0, y0);
       ctx.lineTo(x1, y1);
-      ctx.stroke();
+      strokeWithObsidianHalo(
+        ctx,
+        GRIMDARK_FX_THEME.tarnishedBrass.bright,
+        3.4,
+        0.92 * fade
+      );
 
-      // Inner ivory-hot core
-      ctx.globalAlpha = 0.96 * fade;
+      ctx.globalAlpha = 0.98 * fade;
       ctx.strokeStyle = GRIMDARK_FX_THEME.boneIvoryGlint.glint;
-      ctx.lineWidth = 1.4;
+      ctx.lineWidth = 1.8;
       ctx.beginPath();
       ctx.moveTo(x0, y0);
       ctx.lineTo(x1, y1);
@@ -1327,28 +1528,34 @@ function drawBallisticTracerOverFx(
     }
   }
 
-  // Impact spark on target rim for hits
-  if (anim.outcome === "hit" && t >= 0.45) {
-    const impT = clamp01((t - 0.45) / 0.55);
+  // Zoom-proof >= 18px impact spark burst on target rim for hits
+  if (anim.outcome === "hit" && t >= 0.30) {
+    const impT = clamp01((t - 0.30) / 0.70);
     const fade = 1 - easeOutQuad(impT);
-    const rimX = toSc.x - ux * Math.min(toRPx * 0.65, dist * 0.25);
-    const rimY = toSc.y - uy * Math.min(toRPx * 0.65, dist * 0.25);
+    const rimX = toSc.x - ux * Math.min(toRPx * 0.55, dist * 0.22);
+    const rimY = toSc.y - uy * Math.min(toRPx * 0.55, dist * 0.22);
+    const burstR = Math.max(18, toRPx * 1.15);
 
-    ctx.globalAlpha = 0.9 * fade;
-    ctx.strokeStyle = GRIMDARK_FX_THEME.sharpIronSpark.spark;
-    ctx.lineWidth = 2.0;
     ctx.beginPath();
-    ctx.arc(rimX, rimY, 3 + impT * 9, 0, Math.PI * 2);
-    ctx.stroke();
+    ctx.arc(rimX, rimY, 6 + easeOutCubic(impT) * (burstR - 4), 0, Math.PI * 2);
+    strokeWithObsidianHalo(ctx, GRIMDARK_FX_THEME.sharpIronSpark.spark, 2.8, 0.94 * fade);
 
-    ctx.strokeStyle = GRIMDARK_FX_THEME.sulfurCrimsonEmber.ember;
-    ctx.lineWidth = 1.5;
-    for (let i = 0; i < 5; i++) {
-      const a = (i / 5) * Math.PI * 2 + impT * 0.4;
+    ctx.lineCap = "round";
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2 + impT * 0.35;
+      const s0 = 4 + impT * 4;
+      const s1 = 10 + easeOutCubic(impT) * burstR;
       ctx.beginPath();
-      ctx.moveTo(rimX + Math.cos(a) * 2.5, rimY + Math.sin(a) * 2.5);
-      ctx.lineTo(rimX + Math.cos(a) * (6 + impT * 8), rimY + Math.sin(a) * (6 + impT * 8));
-      ctx.stroke();
+      ctx.moveTo(rimX + Math.cos(a) * s0, rimY + Math.sin(a) * s0);
+      ctx.lineTo(rimX + Math.cos(a) * s1, rimY + Math.sin(a) * s1);
+      strokeWithObsidianHalo(
+        ctx,
+        i % 2 === 0
+          ? GRIMDARK_FX_THEME.boneIvoryGlint.glint
+          : GRIMDARK_FX_THEME.sulfurCrimsonEmber.ember,
+        2.5,
+        0.92 * fade
+      );
     }
   }
   ctx.restore();
@@ -1806,13 +2013,14 @@ function drawMeleeClashOverFx(
   const fromRPx = toBaseRadiusPx(rc, anim.fromBaseRadiusInches);
   const toRPx = toBaseRadiusPx(rc, anim.toBaseRadiusInches);
   const baseAngle = Math.atan2(toSc.y - fromSc.y, toSc.x - fromSc.x);
-  const fade = 1 - Math.max(0, (t - 0.35) / 0.65);
-  const sweep = easeOutCubic(Math.min(1, t / 0.68));
+  const env = computePunchEnvelope(t);
+  const sweep = easeOutCubic(Math.min(1, t / 0.36));
+  const outerTargetArcR = Math.max(22, toRPx * 1.45);
 
   ctx.save();
+  ctx.lineCap = "round";
   if (anim.variant === "cleave_crescent") {
-    // Wide steel crescent arc spanning target bearing(s)
-    let spanHalf = 0.92;
+    let spanHalf = 1.05;
     if (anim.extraTargets && anim.extraTargets.length > 0) {
       for (const et of anim.extraTargets) {
         const eSc = rc.worldToScreen(et.x, et.y);
@@ -1822,85 +2030,87 @@ function drawMeleeClashOverFx(
             Math.cos(Math.atan2(eSc.y - fromSc.y, eSc.x - fromSc.x) - baseAngle)
           )
         );
-        spanHalf = Math.max(spanHalf, Math.min(Math.PI * 0.75, diff + 0.42));
+        spanHalf = Math.max(spanHalf, Math.min(Math.PI * 0.78, diff + 0.45));
       }
     }
-    const arcR = Math.max(fromRPx + 8, Math.hypot(toSc.x - fromSc.x, toSc.y - fromSc.y) * 0.78);
+    const arcR = Math.max(
+      fromRPx + 12,
+      outerTargetArcR,
+      Math.hypot(toSc.x - fromSc.x, toSc.y - fromSc.y) * 0.88
+    );
     const startA = baseAngle - spanHalf;
     const endA = startA + spanHalf * 2 * sweep;
 
-    ctx.globalAlpha = 0.82 * fade;
-    ctx.strokeStyle = GRIMDARK_FX_THEME.sharpIronSpark.primary;
-    ctx.lineWidth = 4.6;
-    ctx.lineCap = "round";
     ctx.beginPath();
     ctx.arc(fromSc.x, fromSc.y, arcR, startA, endA);
-    ctx.stroke();
+    strokeWithObsidianHalo(ctx, GRIMDARK_FX_THEME.sharpIronSpark.core, 5.0, 0.94 * env);
 
-    ctx.globalAlpha = 0.96 * fade;
-    ctx.strokeStyle = GRIMDARK_FX_THEME.boneIvoryGlint.glint;
-    ctx.lineWidth = 1.8;
+    ctx.globalAlpha = 0.96 * env;
+    ctx.strokeStyle = GRIMDARK_FX_THEME.sulfurCrimsonEmber.ember;
+    ctx.lineWidth = 2.4;
     ctx.beginPath();
-    ctx.arc(fromSc.x, fromSc.y, arcR + 1.5, startA, endA);
+    ctx.arc(fromSc.x, fromSc.y, arcR + 2.5, startA, endA);
     ctx.stroke();
   } else {
-    // Standard slash arc or heavy/critical clash centered on contact point
-    const contactX = fromSc.x + (toSc.x - fromSc.x) * 0.62;
-    const contactY = fromSc.y + (toSc.y - fromSc.y) * 0.62;
-    const arcR = Math.max(10, toRPx * 0.95);
-    const span = anim.variant === "heavy_critical" ? 1.25 : 0.9;
+    // Wide 3.5–5px two-layer steel-and-ember crescent arc sweeping outside target base
+    const span = anim.variant === "heavy_critical" ? 1.42 : 1.12;
     const startA = baseAngle - span * 0.5;
     const endA = startA + span * sweep;
+    const arcR = Math.max(outerTargetArcR, fromRPx + 10);
 
-    ctx.globalAlpha = 0.9 * fade;
-    ctx.strokeStyle =
+    ctx.beginPath();
+    ctx.arc(toSc.x, toSc.y, arcR, startA + Math.PI, endA + Math.PI);
+    strokeWithObsidianHalo(
+      ctx,
       anim.outcome === "miss"
         ? GRIMDARK_FX_THEME.sharpIronSpark.steel
-        : GRIMDARK_FX_THEME.sharpIronSpark.core;
-    ctx.lineWidth = anim.variant === "heavy_critical" ? 3.8 : 2.6;
-    ctx.lineCap = "round";
-    ctx.beginPath();
-    ctx.arc(fromSc.x, fromSc.y, Math.max(fromRPx + 6, Math.hypot(contactX - fromSc.x, contactY - fromSc.y)), startA, endA);
-    ctx.stroke();
+        : GRIMDARK_FX_THEME.sharpIronSpark.core,
+      anim.variant === "heavy_critical" ? 5.0 : 3.8,
+      0.95 * env
+    );
 
-    if (anim.variant === "heavy_critical") {
-      // Crossed iron-and-ember clash sparks + heavy impact ring
-      const sparkSpan = 7 + sweep * (arcR * 0.85);
-      ctx.globalAlpha = 0.94 * fade;
+    if (anim.outcome === "hit") {
+      ctx.globalAlpha = 0.88 * env;
       ctx.strokeStyle = GRIMDARK_FX_THEME.sulfurCrimsonEmber.ember;
-      ctx.lineWidth = 2.6;
-      ctx.beginPath();
-      ctx.moveTo(contactX - sparkSpan, contactY - sparkSpan * 0.7);
-      ctx.lineTo(contactX + sparkSpan, contactY + sparkSpan * 0.7);
-      ctx.moveTo(contactX + sparkSpan * 0.7, contactY - sparkSpan);
-      ctx.lineTo(contactX - sparkSpan * 0.7, contactY + sparkSpan);
-      ctx.stroke();
-
-      ctx.strokeStyle = GRIMDARK_FX_THEME.tarnishedBrass.bright;
       ctx.lineWidth = 2.2;
       ctx.beginPath();
-      ctx.arc(contactX, contactY, 4 + sweep * (arcR * 0.95), 0, Math.PI * 2);
+      ctx.arc(toSc.x, toSc.y, arcR + 2.4, startA + Math.PI, endA + Math.PI);
       ctx.stroke();
+    }
+
+    const contactX = fromSc.x + (toSc.x - fromSc.x) * 0.68;
+    const contactY = fromSc.y + (toSc.y - fromSc.y) * 0.68;
+
+    if (anim.variant === "heavy_critical") {
+      // Crossed high-impact flash spikes + brass impact ring
+      const sparkSpan = Math.max(16, 10 + sweep * outerTargetArcR * 0.95);
+      ctx.beginPath();
+      ctx.moveTo(contactX - sparkSpan, contactY - sparkSpan * 0.72);
+      ctx.lineTo(contactX + sparkSpan, contactY + sparkSpan * 0.72);
+      ctx.moveTo(contactX + sparkSpan * 0.72, contactY - sparkSpan);
+      ctx.lineTo(contactX - sparkSpan * 0.72, contactY + sparkSpan);
+      strokeWithObsidianHalo(ctx, GRIMDARK_FX_THEME.sulfurCrimsonEmber.hotCore, 3.6, 0.96 * env);
+
+      ctx.beginPath();
+      ctx.arc(contactX, contactY, 6 + sweep * outerTargetArcR * 0.9, 0, Math.PI * 2);
+      strokeWithObsidianHalo(ctx, GRIMDARK_FX_THEME.tarnishedBrass.bright, 2.8, 0.90 * env);
     } else if (anim.outcome === "hit") {
-      // Crisp hit spark
-      ctx.globalAlpha = 0.9 * fade;
-      ctx.strokeStyle = GRIMDARK_FX_THEME.sharpIronSpark.spark;
-      ctx.lineWidth = 1.8;
-      for (let i = 0; i < 4; i++) {
-        const a = baseAngle + (i - 1.5) * 0.65;
+      for (let i = 0; i < 6; i++) {
+        const a = baseAngle + (i - 2.5) * 0.55;
+        const s0 = 4;
+        const s1 = 10 + sweep * Math.max(14, toRPx * 0.85);
         ctx.beginPath();
-        ctx.moveTo(contactX + Math.cos(a) * 2, contactY + Math.sin(a) * 2);
-        ctx.lineTo(contactX + Math.cos(a) * (6 + sweep * 7), contactY + Math.sin(a) * (6 + sweep * 7));
-        ctx.stroke();
+        ctx.moveTo(contactX + Math.cos(a) * s0, contactY + Math.sin(a) * s0);
+        ctx.lineTo(contactX + Math.cos(a) * s1, contactY + Math.sin(a) * s1);
+        strokeWithObsidianHalo(ctx, GRIMDARK_FX_THEME.sharpIronSpark.spark, 2.4, 0.92 * env);
       }
     } else {
-      // Miss glance tick
-      ctx.globalAlpha = 0.68 * fade;
+      ctx.globalAlpha = 0.72 * env;
       ctx.strokeStyle = GRIMDARK_FX_THEME.gunsmokeSoot.primary;
-      ctx.lineWidth = 1.6;
-      ctx.setLineDash([3, 3]);
+      ctx.lineWidth = 2.4;
+      ctx.setLineDash([4, 3]);
       ctx.beginPath();
-      ctx.arc(contactX, contactY, 5 + sweep * 6, baseAngle - 0.8, baseAngle + 0.8);
+      ctx.arc(contactX, contactY, 8 + sweep * 10, baseAngle - 0.9, baseAngle + 0.9);
       ctx.stroke();
       ctx.setLineDash([]);
     }
@@ -1918,14 +2128,14 @@ function drawOccultCastOverFx(
   const rPx = toBaseRadiusPx(rc, anim.casterBaseRadiusInches);
   const donors = anim.donorPositions ?? [];
   const hasDonors = donors.length > 0;
-  const fade = 1 - Math.max(0, (t - 0.5) / 0.5);
+  const fade = computePunchEnvelope(t);
 
   ctx.save();
 
-  // 1. Converging crimson-ash siphon wisps from remote donors into caster
+  // 1. Converging crimson-ash siphon wisps from remote donors into caster (~80–90ms beat)
   if (hasDonors) {
-    const wispT = clamp01(t / 0.48);
-    const wispFade = 1 - Math.max(0, (t - 0.42) / 0.25);
+    const wispT = clamp01(t / 0.24);
+    const wispFade = 1 - Math.max(0, (t - 0.26) / 0.22);
     if (wispFade > 0) {
       for (let i = 0; i < donors.length; i++) {
         const dSc = rc.worldToScreen(donors[i].x, donors[i].y);
@@ -1938,10 +2148,9 @@ function drawOccultCastOverFx(
         const ctrlX = midX + (-dy / len) * sign * Math.min(34, len * 0.22);
         const ctrlY = midY + (dx / len) * sign * Math.min(34, len * 0.22);
 
-        // Siphon curve trail
-        ctx.globalAlpha = 0.72 * wispFade;
-        ctx.strokeStyle = GRIMDARK_FX_THEME.darkCrimsonSplatter.primary;
-        ctx.lineWidth = 2.4;
+        ctx.globalAlpha = 0.80 * wispFade;
+        ctx.strokeStyle = GRIMDARK_FX_THEME.darkCrimsonSplatter.bright;
+        ctx.lineWidth = 2.8;
         ctx.setLineDash([5, 3]);
         ctx.beginPath();
         ctx.moveTo(dSc.x, dSc.y);
@@ -1949,42 +2158,37 @@ function drawOccultCastOverFx(
         ctx.stroke();
         ctx.setLineDash([]);
 
-        // Moving crimson-ash wisp orb along quadratic Bezier
         const u = easeOutCubic(wispT);
         const inv = 1 - u;
         const wx = inv * inv * dSc.x + 2 * inv * u * ctrlX + u * u * casterSc.x;
         const wy = inv * inv * dSc.y + 2 * inv * u * ctrlY + u * u * casterSc.y;
-        ctx.globalAlpha = 0.95 * wispFade;
+        ctx.globalAlpha = 0.96 * wispFade;
         ctx.fillStyle = GRIMDARK_FX_THEME.darkCrimsonSplatter.arterial;
         ctx.beginPath();
-        ctx.arc(wx, wy, 4.0, 0, Math.PI * 2);
+        ctx.arc(wx, wy, 4.8, 0, Math.PI * 2);
         ctx.fill();
-        ctx.strokeStyle = GRIMDARK_FX_THEME.gunsmokeSoot.dark;
-        ctx.lineWidth = 1.4;
+        ctx.strokeStyle = GRIMDARK_FX_THEME.contrastBacking.obsidianHalo;
+        ctx.lineWidth = 1.8;
         ctx.stroke();
       }
     }
   }
 
-  // 2. Occult geometric sigil ring around caster
-  const sigilStart = hasDonors ? 0.22 : 0;
+  // 2. Occult geometric sigil ring around caster (outside base rim)
+  const sigilStart = hasDonors ? 0.14 : 0;
   if (t >= sigilStart) {
     const sigilT = clamp01((t - sigilStart) / (1 - sigilStart));
-    const sigilR = rPx * (1.1 + easeOutCubic(sigilT) * 0.55);
+    const sigilR = Math.max(22, rPx * (1.2 + easeOutCubic(sigilT) * 0.65));
     ctx.save();
     ctx.translate(casterSc.x, casterSc.y);
-    ctx.rotate(sigilT * 0.85);
-    ctx.globalAlpha = 0.88 * fade;
-    ctx.strokeStyle = GRIMDARK_FX_THEME.darkCrimsonSplatter.bright;
-    ctx.lineWidth = 2.0;
+    ctx.rotate(sigilT * 0.9);
     ctx.beginPath();
     ctx.arc(0, 0, sigilR, 0, Math.PI * 2);
-    ctx.stroke();
+    strokeWithObsidianHalo(ctx, GRIMDARK_FX_THEME.darkCrimsonSplatter.arterial, 2.8, 0.90 * fade);
 
-    // Inner 6-point occult hexagram inscribed in sigil
-    ctx.globalAlpha = 0.78 * fade;
-    ctx.strokeStyle = GRIMDARK_FX_THEME.tarnishedBrass.primary;
-    ctx.lineWidth = 1.4;
+    ctx.globalAlpha = 0.86 * fade;
+    ctx.strokeStyle = GRIMDARK_FX_THEME.tarnishedBrass.bright;
+    ctx.lineWidth = 1.8;
     for (let tri = 0; tri < 2; tri++) {
       ctx.beginPath();
       for (let v = 0; v < 3; v++) {
@@ -2000,43 +2204,132 @@ function drawOccultCastOverFx(
     ctx.restore();
   }
 
-  // 3. Outbound occult hex tether(s) when not suppressed in favor of lobbed_blast
+  // 3. Targeted Non-Area Occult Lance & Trailing Ember Bolt + Target Arrival Sigil Flare
   const targets = anim.suppressOutboundHex ? [] : anim.targetPositions ?? [];
-  const hexStart = hasDonors ? 0.36 : 0.12;
-  if (targets.length > 0 && t >= hexStart) {
-    const hexT = clamp01((t - hexStart) / (1 - hexStart));
-    const reach = easeOutCubic(Math.min(1, hexT / 0.65));
+  const lanceStart = hasDonors ? 0.16 : 0.04;
+  // Bolt travels over ~240ms (reaching target near t ≈ 0.50 without donors or t ≈ 0.58 with donors)
+  const lanceTravelSpan = hasDonors ? 0.42 : 0.48;
+  if (targets.length > 0 && t >= lanceStart) {
+    const lanceElapsed = t - lanceStart;
+    const travelT = clamp01(lanceElapsed / lanceTravelSpan);
+    const reach = easeOutQuad(travelT);
+    const lanceFade = computePunchEnvelope(clamp01(lanceElapsed / (1 - lanceStart)));
+
     for (const tgt of targets) {
       const tSc = rc.worldToScreen(tgt.x, tgt.y);
-      const curX = casterSc.x + (tSc.x - casterSc.x) * reach;
-      const curY = casterSc.y + (tSc.y - casterSc.y) * reach;
+      const dx = tSc.x - casterSc.x;
+      const dy = tSc.y - casterSc.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist <= 3) continue;
+      const ux = dx / dist;
+      const uy = dy / dist;
+      const nx = -uy;
+      const ny = ux;
 
-      ctx.globalAlpha = 0.86 * fade;
-      ctx.strokeStyle = GRIMDARK_FX_THEME.darkCrimsonSplatter.bright;
-      ctx.lineWidth = 2.4;
+      const curX = casterSc.x + dx * reach;
+      const curY = casterSc.y + dy * reach;
+
+      // Full-board searing crimson-gold / obsidian occult lance beam
+      ctx.lineCap = "round";
       ctx.beginPath();
       ctx.moveTo(casterSc.x, casterSc.y);
       ctx.lineTo(curX, curY);
-      ctx.stroke();
+      strokeWithObsidianHalo(ctx, GRIMDARK_FX_THEME.darkCrimsonSplatter.arterial, 4.4, 0.94 * lanceFade);
 
-      ctx.globalAlpha = 0.78 * fade;
+      ctx.globalAlpha = 0.96 * lanceFade;
       ctx.strokeStyle = GRIMDARK_FX_THEME.tarnishedBrass.bright;
-      ctx.lineWidth = 1.2;
-      ctx.setLineDash([4, 4]);
+      ctx.lineWidth = 2.2;
       ctx.beginPath();
       ctx.moveTo(casterSc.x, casterSc.y);
       ctx.lineTo(curX, curY);
       ctx.stroke();
-      ctx.setLineDash([]);
 
-      if (hexT >= 0.45) {
-        const hT = clamp01((hexT - 0.45) / 0.55);
-        ctx.globalAlpha = 0.88 * (1 - hT);
-        ctx.strokeStyle = GRIMDARK_FX_THEME.darkCrimsonSplatter.arterial;
-        ctx.lineWidth = 2.0;
+      ctx.globalAlpha = 0.92 * lanceFade;
+      ctx.strokeStyle = GRIMDARK_FX_THEME.boneIvoryGlint.glint;
+      ctx.lineWidth = 1.1;
+      ctx.beginPath();
+      ctx.moveTo(casterSc.x, casterSc.y);
+      ctx.lineTo(curX, curY);
+      ctx.stroke();
+
+      // Leading searing spearhead & trailing ember motes while traveling
+      if (travelT < 0.98) {
+        ctx.save();
+        ctx.translate(curX, curY);
+        ctx.rotate(Math.atan2(uy, ux));
+        ctx.globalAlpha = 0.95 * lanceFade;
+        ctx.fillStyle = GRIMDARK_FX_THEME.contrastBacking.obsidianHalo;
         ctx.beginPath();
-        ctx.arc(tSc.x, tSc.y, rPx * (0.7 + hT * 0.75), 0, Math.PI * 2);
-        ctx.stroke();
+        ctx.moveTo(11, 0);
+        ctx.lineTo(-9, -6.5);
+        ctx.lineTo(-4, 0);
+        ctx.lineTo(-9, 6.5);
+        ctx.closePath();
+        ctx.fill();
+
+        ctx.fillStyle = GRIMDARK_FX_THEME.sulfurCrimsonEmber.hotCore;
+        ctx.beginPath();
+        ctx.moveTo(9, 0);
+        ctx.lineTo(-7, -4.5);
+        ctx.lineTo(-3, 0);
+        ctx.lineTo(-7, 4.5);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+
+        // Trailing ember sparks along the bolt wake
+        for (let e = 1; e <= 5; e++) {
+          const frac = Math.max(0, reach - e * 0.09);
+          const jitter = (e % 2 === 0 ? 1 : -1) * (3 + e * 1.1);
+          const ex = casterSc.x + dx * frac + nx * jitter;
+          const ey = casterSc.y + dy * frac + ny * jitter;
+          ctx.globalAlpha = 0.88 * lanceFade;
+          ctx.fillStyle =
+            e % 2 === 0
+              ? GRIMDARK_FX_THEME.sulfurCrimsonEmber.ember
+              : GRIMDARK_FX_THEME.tarnishedBrass.bright;
+          ctx.beginPath();
+          ctx.arc(ex, ey, 2.8 - e * 0.25, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
+      // Target arrival sigil flare once the lance strikes targetPos
+      if (travelT >= 0.88) {
+        const hitStart = lanceStart + lanceTravelSpan * 0.88;
+        const hT = clamp01((t - hitStart) / Math.max(0.12, 1 - hitStart));
+        const hFade = 1 - easeOutQuad(hT);
+        const flareR = Math.max(24, rPx * (1.25 + easeOutCubic(hT) * 1.05));
+
+        ctx.save();
+        ctx.translate(tSc.x, tSc.y);
+        ctx.rotate(-hT * 1.1);
+        ctx.beginPath();
+        ctx.arc(0, 0, flareR, 0, Math.PI * 2);
+        strokeWithObsidianHalo(ctx, GRIMDARK_FX_THEME.darkCrimsonSplatter.arterial, 3.2, 0.94 * hFade);
+
+        ctx.beginPath();
+        ctx.arc(0, 0, flareR * 0.72, 0, Math.PI * 2);
+        strokeWithObsidianHalo(ctx, GRIMDARK_FX_THEME.tarnishedBrass.bright, 2.2, 0.88 * hFade);
+
+        // 6-point searing impact burst spikes
+        for (let k = 0; k < 6; k++) {
+          const a = (k / 6) * Math.PI * 2;
+          const r0 = flareR * 0.52;
+          const r1 = flareR * 1.24;
+          ctx.beginPath();
+          ctx.moveTo(Math.cos(a) * r0, Math.sin(a) * r0);
+          ctx.lineTo(Math.cos(a) * r1, Math.sin(a) * r1);
+          strokeWithObsidianHalo(
+            ctx,
+            k % 2 === 0
+              ? GRIMDARK_FX_THEME.sulfurCrimsonEmber.hotCore
+              : GRIMDARK_FX_THEME.darkCrimsonSplatter.arterial,
+            2.4,
+            0.90 * hFade
+          );
+        }
+        ctx.restore();
       }
     }
   }
@@ -2139,11 +2432,11 @@ function drawBloodOverFx(
   t: number
 ): void {
   const sc = rc.worldToScreen(anim.worldPos.x, anim.worldPos.y);
-  const rPx = toBaseRadiusPx(rc, anim.baseRadiusInches);
+  const rPx = toBaseRadiusPx(rc, anim.baseRadiusInches, anim.unitRadiusInches);
   const isHeavyBurst = anim.variant === "bloodbath";
   const intensity = Math.max(1, Math.min(6, Math.round(anim.intensity ?? (isHeavyBurst ? 3 : 1))));
   const eased = easeOutCubic(t);
-  const fade = 1 - easeOutQuad(t);
+  const fade = computePunchEnvelope(t);
 
   let dirAngle = -Math.PI * 0.5;
   let hasDir = false;
@@ -2159,68 +2452,85 @@ function drawBloodOverFx(
 
   ctx.save();
   ctx.translate(sc.x, sc.y);
+  ctx.lineCap = "round";
 
+  const innerStartR = rPx * 0.85;
   if (isHeavyBurst) {
-    // Heavy 3-6 radial crimson arterial burst
-    const burstRays = Math.max(6, Math.min(12, 4 + intensity * 2));
-    const maxLen = rPx * (1.2 + intensity * 0.14);
+    // Heavy 3-6 radial crimson arterial burst erupting outside base rim (out to 2.6x unitRadius, min 28px)
+    const burstRays = Math.max(8, Math.min(12, 6 + intensity * 2));
+    const maxOuterR = Math.max(28, rPx * (2.25 + intensity * 0.1));
 
-    // Expanding arterial shock ring
-    ctx.globalAlpha = 0.88 * fade;
-    ctx.strokeStyle = GRIMDARK_FX_THEME.darkCrimsonSplatter.arterial;
-    ctx.lineWidth = 3.0;
     ctx.beginPath();
-    ctx.arc(0, 0, rPx * (0.65 + eased * 1.05), 0, Math.PI * 2);
-    ctx.stroke();
+    ctx.arc(0, 0, innerStartR + eased * (maxOuterR - innerStartR) * 0.82, 0, Math.PI * 2);
+    strokeWithObsidianHalo(ctx, GRIMDARK_FX_THEME.darkCrimsonSplatter.arterial, 3.6, 0.94 * fade);
 
-    // Radial arterial streaks & droplets
-    ctx.lineCap = "round";
     for (let i = 0; i < burstRays; i++) {
-      const a = (i / burstRays) * Math.PI * 2 + (i % 2) * 0.16;
-      const rayScale = 0.72 + (i % 3) * 0.22;
-      const r0 = rPx * 0.32 + eased * rPx * 0.25;
-      const r1 = r0 + eased * maxLen * rayScale;
+      const a = (i / burstRays) * Math.PI * 2 + (i % 2) * 0.14;
+      const rayScale = 0.78 + (i % 3) * 0.16;
+      const r0 = innerStartR + eased * (rPx * 0.18);
+      const r1 = innerStartR + eased * (maxOuterR - innerStartR) * rayScale;
 
-      ctx.globalAlpha = 0.92 * fade;
-      ctx.strokeStyle =
-        i % 2 === 0
-          ? GRIMDARK_FX_THEME.darkCrimsonSplatter.arterial
-          : GRIMDARK_FX_THEME.darkCrimsonSplatter.bright;
-      ctx.lineWidth = i % 2 === 0 ? 2.6 : 1.8;
       ctx.beginPath();
       ctx.moveTo(Math.cos(a) * r0, Math.sin(a) * r0);
       ctx.lineTo(Math.cos(a) * r1, Math.sin(a) * r1);
-      ctx.stroke();
+      strokeWithObsidianHalo(
+        ctx,
+        i % 2 === 0
+          ? GRIMDARK_FX_THEME.darkCrimsonSplatter.arterial
+          : GRIMDARK_FX_THEME.darkCrimsonSplatter.specular,
+        i % 2 === 0 ? 3.4 : 2.6,
+        0.95 * fade
+      );
 
-      ctx.fillStyle = GRIMDARK_FX_THEME.darkCrimsonSplatter.arterial;
+      ctx.globalAlpha = 0.95 * fade;
+      ctx.fillStyle = GRIMDARK_FX_THEME.contrastBacking.obsidianHalo;
       ctx.beginPath();
-      ctx.arc(Math.cos(a) * (r1 + 2), Math.sin(a) * (r1 + 2), 2.4 + (i % 2), 0, Math.PI * 2);
+      ctx.arc(Math.cos(a) * (r1 + 2.5), Math.sin(a) * (r1 + 2.5), 4.6, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle =
+        i % 3 === 0
+          ? GRIMDARK_FX_THEME.darkCrimsonSplatter.specular
+          : GRIMDARK_FX_THEME.darkCrimsonSplatter.arterial;
+      ctx.beginPath();
+      ctx.arc(Math.cos(a) * (r1 + 2.5), Math.sin(a) * (r1 + 2.5), 3.0 + (i % 2), 0, Math.PI * 2);
       ctx.fill();
     }
   } else {
-    // Directional/radial crimson droplets scaled subtly by +1 vs +2+
-    const dropCount = intensity >= 2 ? 7 : 5;
-    const reach = rPx * (intensity >= 2 ? 1.25 : 0.98);
-    ctx.lineCap = "round";
+    // Directional/radial droplets erupting cleanly outside unit rim (0.85x -> 1.9x–2.25x unitRadius, min 22px)
+    const dropCount = intensity >= 2 ? 8 : 6;
+    const maxOuterR = Math.max(22, rPx * (intensity >= 2 ? 2.25 : 1.9));
     for (let i = 0; i < dropCount; i++) {
-      const spread = hasDir ? 1.25 : Math.PI * 2;
+      const spread = hasDir ? 1.35 : Math.PI * 2;
       const a = hasDir
         ? dirAngle + ((i / Math.max(1, dropCount - 1)) - 0.5) * spread
         : (i / dropCount) * Math.PI * 2 + 0.3;
-      const d0 = rPx * 0.35;
-      const d1 = d0 + eased * reach * (0.72 + (i % 3) * 0.18);
+      const d0 = innerStartR;
+      const d1 = innerStartR + eased * (maxOuterR - innerStartR) * (0.76 + (i % 3) * 0.14);
 
-      ctx.globalAlpha = 0.86 * fade;
-      ctx.strokeStyle = GRIMDARK_FX_THEME.darkCrimsonSplatter.bright;
-      ctx.lineWidth = intensity >= 2 ? 2.1 : 1.6;
       ctx.beginPath();
       ctx.moveTo(Math.cos(a) * d0, Math.sin(a) * d0);
       ctx.lineTo(Math.cos(a) * d1, Math.sin(a) * d1);
-      ctx.stroke();
+      strokeWithObsidianHalo(
+        ctx,
+        i % 3 === 0
+          ? GRIMDARK_FX_THEME.darkCrimsonSplatter.specular
+          : GRIMDARK_FX_THEME.darkCrimsonSplatter.arterial,
+        intensity >= 2 ? 3.2 : 2.6,
+        0.92 * fade
+      );
 
-      ctx.fillStyle = GRIMDARK_FX_THEME.darkCrimsonSplatter.arterial;
+      ctx.globalAlpha = 0.94 * fade;
+      ctx.fillStyle = GRIMDARK_FX_THEME.contrastBacking.obsidianHalo;
       ctx.beginPath();
-      ctx.arc(Math.cos(a) * d1, Math.sin(a) * d1, intensity >= 2 ? 2.6 : 2.0, 0, Math.PI * 2);
+      ctx.arc(Math.cos(a) * d1, Math.sin(a) * d1, 4.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle =
+        i % 3 === 0
+          ? GRIMDARK_FX_THEME.darkCrimsonSplatter.specular
+          : GRIMDARK_FX_THEME.darkCrimsonSplatter.arterial;
+      ctx.beginPath();
+      ctx.arc(Math.cos(a) * d1, Math.sin(a) * d1, intensity >= 2 ? 3.0 : 2.4, 0, Math.PI * 2);
       ctx.fill();
     }
   }
@@ -2235,53 +2545,38 @@ function drawInfectionOverFx(
   t: number
 ): void {
   const sc = rc.worldToScreen(anim.worldPos.x, anim.worldPos.y);
-  const rPx = toBaseRadiusPx(rc, anim.baseRadiusInches);
+  const rPx = toBaseRadiusPx(rc, anim.baseRadiusInches, anim.unitRadiusInches);
+  const outerR = Math.max(22, rPx * 2.1);
   const eased = easeOutCubic(t);
-  const fade = 1 - easeOutQuad(t);
-  const puffCount = (anim.intensity ?? 1) >= 2 ? 7 : 5;
+  const fade = computePunchEnvelope(t);
+  const puffCount = (anim.intensity ?? 1) >= 2 ? 8 : 6;
 
   ctx.save();
   ctx.translate(sc.x, sc.y);
 
-  // Billowing bile-green/ochre spore cloud
+  // Expanding vivid toxic bile-chartreuse outer spore ring
+  ctx.beginPath();
+  ctx.arc(0, 0, rPx * 0.85 + eased * (outerR - rPx * 0.75), 0, Math.PI * 2);
+  strokeWithObsidianHalo(ctx, GRIMDARK_FX_THEME.oliveMiasmaSpore.toxic, 3.0, 0.90 * fade);
+
+  // Billowing bile-green/chartreuse spore puffs outside base rim
   for (let i = 0; i < puffCount; i++) {
     const a = (i / puffCount) * Math.PI * 2 + eased * 0.45;
-    const dist = rPx * (0.45 + eased * 0.72);
+    const dist = rPx * 0.85 + eased * (outerR - rPx * 0.65);
     const px = Math.cos(a) * dist;
-    const py = Math.sin(a) * dist - eased * 6;
-    const pr = Math.max(3, rPx * (0.28 + (i % 2) * 0.1) * (1 - t * 0.25));
+    const py = Math.sin(a) * dist - eased * 8;
+    const pr = Math.max(4.5, rPx * (0.32 + (i % 2) * 0.1) * (1 - t * 0.2));
 
-    ctx.globalAlpha = 0.56 * fade;
-    ctx.fillStyle =
-      i % 2 === 0
-        ? GRIMDARK_FX_THEME.oliveMiasmaSpore.haze
-        : GRIMDARK_FX_THEME.gravelEarthDust.cloud;
+    ctx.globalAlpha = 0.64 * fade;
+    ctx.fillStyle = GRIMDARK_FX_THEME.oliveMiasmaSpore.haze;
     ctx.beginPath();
     ctx.arc(px, py, pr, 0, Math.PI * 2);
     ctx.fill();
 
-    ctx.globalAlpha = 0.85 * fade;
-    ctx.fillStyle = GRIMDARK_FX_THEME.oliveMiasmaSpore.spore;
+    ctx.globalAlpha = 0.94 * fade;
+    ctx.fillStyle = GRIMDARK_FX_THEME.oliveMiasmaSpore.brightCore;
     ctx.beginPath();
-    ctx.arc(px * 0.82, py - 2, 1.8, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
-  // Falling putrid droplets dripping downward from upper rim
-  ctx.strokeStyle = GRIMDARK_FX_THEME.oliveMiasmaSpore.toxic;
-  ctx.fillStyle = GRIMDARK_FX_THEME.oliveMiasmaSpore.primary;
-  ctx.lineWidth = 1.6;
-  ctx.lineCap = "round";
-  for (let i = 0; i < 3; i++) {
-    const dx = (i - 1) * rPx * 0.48;
-    const dyStart = -rPx * 0.35 + eased * (rPx * 0.85);
-    ctx.globalAlpha = 0.88 * fade;
-    ctx.beginPath();
-    ctx.moveTo(dx, dyStart - 4.5);
-    ctx.lineTo(dx, dyStart);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.arc(dx, dyStart + 1.5, 2.0, 0, Math.PI * 2);
+    ctx.arc(px * 0.88, py - 1.5, 2.8, 0, Math.PI * 2);
     ctx.fill();
   }
 
@@ -2295,72 +2590,61 @@ function drawSinOverFx(
   t: number
 ): void {
   const sc = rc.worldToScreen(anim.worldPos.x, anim.worldPos.y);
-  const rPx = toBaseRadiusPx(rc, anim.baseRadiusInches);
+  const rPx = toBaseRadiusPx(rc, anim.baseRadiusInches, anim.unitRadiusInches);
+  const outerR = Math.max(22, rPx * 2.0);
   const eased = easeOutCubic(t);
-  const fade = 1 - easeOutQuad(t);
+  const fade = computePunchEnvelope(t);
 
   ctx.save();
   ctx.translate(sc.x, sc.y);
 
   if (anim.variant === "ember_gain") {
-    // Dark brass-crimson rim pulse
-    ctx.globalAlpha = 0.88 * fade;
-    ctx.strokeStyle = GRIMDARK_FX_THEME.darkCrimsonSplatter.bright;
-    ctx.lineWidth = 2.4;
     ctx.beginPath();
-    ctx.arc(0, 0, rPx * (0.92 + eased * 0.48), 0, Math.PI * 2);
+    ctx.arc(0, 0, rPx * 0.9 + eased * (outerR - rPx * 0.8), 0, Math.PI * 2);
+    strokeWithObsidianHalo(ctx, GRIMDARK_FX_THEME.sulfurCrimsonEmber.ember, 3.0, 0.92 * fade);
+
+    ctx.globalAlpha = 0.8 * fade;
+    ctx.strokeStyle = GRIMDARK_FX_THEME.darkCrimsonSplatter.arterial;
+    ctx.lineWidth = 2.0;
+    ctx.beginPath();
+    ctx.arc(0, 0, Math.max(16, rPx * (0.95 + eased * 0.42)), 0, Math.PI * 2);
     ctx.stroke();
 
-    ctx.globalAlpha = 0.72 * fade;
-    ctx.strokeStyle = GRIMDARK_FX_THEME.tarnishedBrass.primary;
-    ctx.lineWidth = 1.5;
-    ctx.beginPath();
-    ctx.arc(0, 0, rPx * (0.78 + eased * 0.28), 0, Math.PI * 2);
-    ctx.stroke();
-
-    // Rising infernal ember motes
-    const moteCount = Math.min(8, 4 + Math.max(1, anim.intensity ?? 1) * 2);
+    const moteCount = Math.min(10, 5 + Math.max(1, anim.intensity ?? 1) * 2);
     for (let i = 0; i < moteCount; i++) {
       const frac = i / moteCount;
-      const sway = Math.sin(t * Math.PI * 4 + i * 1.4) * 3.2;
-      const mx = (frac - 0.5) * rPx * 1.5 + sway;
-      const my = rPx * 0.25 - eased * (rPx * 1.4 + (i % 3) * 5);
+      const sway = Math.sin(t * Math.PI * 4 + i * 1.4) * 3.8;
+      const mx = (frac - 0.5) * Math.max(26, rPx * 2.0) + sway;
+      const my = -rPx * 0.25 - eased * (Math.max(22, rPx * 1.65) + (i % 3) * 6);
 
-      ctx.globalAlpha = 0.94 * fade;
+      ctx.globalAlpha = 0.95 * fade;
+      ctx.fillStyle = GRIMDARK_FX_THEME.contrastBacking.obsidianHalo;
+      ctx.beginPath();
+      ctx.arc(mx, my, 4.2, 0, Math.PI * 2);
+      ctx.fill();
       ctx.fillStyle =
         i % 2 === 0
-          ? GRIMDARK_FX_THEME.sulfurCrimsonEmber.ember
-          : GRIMDARK_FX_THEME.darkCrimsonSplatter.arterial;
+          ? GRIMDARK_FX_THEME.sulfurCrimsonEmber.hotCore
+          : GRIMDARK_FX_THEME.sulfurCrimsonEmber.ember;
       ctx.beginPath();
-      ctx.arc(mx, my, 2.2 + (i % 2) * 0.8, 0, Math.PI * 2);
+      ctx.arc(mx, my, 2.8 + (i % 2) * 0.8, 0, Math.PI * 2);
       ctx.fill();
     }
   } else {
-    // Cold ash-gray smoke snuff-out ring + dying cinders
-    const ringR = rPx * (1.28 - eased * 0.35);
-    ctx.globalAlpha = 0.78 * fade;
-    ctx.strokeStyle = GRIMDARK_FX_THEME.gunsmokeSoot.primary;
-    ctx.lineWidth = 3.2;
+    const ringR = Math.max(22, rPx * (1.6 - eased * 0.45));
     ctx.beginPath();
     ctx.arc(0, 0, ringR, 0, Math.PI * 2);
-    ctx.stroke();
+    strokeWithObsidianHalo(ctx, GRIMDARK_FX_THEME.sharpIronSpark.steel, 3.4, 0.88 * fade);
 
     for (let i = 0; i < 6; i++) {
       const a = (i / 6) * Math.PI * 2 + eased * 0.4;
-      const dist = rPx * (0.75 + eased * 0.55);
+      const dist = rPx * 0.9 + eased * (outerR - rPx * 0.7);
       const px = Math.cos(a) * dist;
-      const py = Math.sin(a) * dist - eased * 4;
-      ctx.globalAlpha = 0.62 * fade;
+      const py = Math.sin(a) * dist - eased * 6;
+      ctx.globalAlpha = 0.72 * fade;
       ctx.fillStyle = GRIMDARK_FX_THEME.gunsmokeSoot.wisp;
       ctx.beginPath();
-      ctx.arc(px, py, Math.max(2.5, rPx * 0.22 * (1 - t * 0.3)), 0, Math.PI * 2);
-      ctx.fill();
-
-      // Dying dull cinder spark
-      ctx.globalAlpha = 0.72 * fade;
-      ctx.fillStyle = GRIMDARK_FX_THEME.gunsmokeSoot.dark;
-      ctx.beginPath();
-      ctx.arc(px * 0.85, py + 2.5, 1.5, 0, Math.PI * 2);
+      ctx.arc(px, py, Math.max(3.5, rPx * 0.28 * (1 - t * 0.3)), 0, Math.PI * 2);
       ctx.fill();
     }
   }
@@ -2375,80 +2659,64 @@ function drawBlessingCleanseOverFx(
   t: number
 ): void {
   const sc = rc.worldToScreen(anim.worldPos.x, anim.worldPos.y);
-  const rPx = toBaseRadiusPx(rc, anim.baseRadiusInches);
+  const rPx = toBaseRadiusPx(rc, anim.baseRadiusInches, anim.unitRadiusInches);
+  const outerR = Math.max(22, rPx * 1.95);
   const eased = easeOutCubic(t);
-  const fade = 1 - easeOutQuad(t);
+  const fade = computePunchEnvelope(t);
 
   ctx.save();
   ctx.translate(sc.x, sc.y);
 
   if (anim.variant === "blessing_glint") {
-    // Crisp tarnished-gold / ivory 4-point cross-star glint rising above the unit rim
-    const starY = -rPx * 0.65 - eased * (rPx * 0.75);
-    const starSpan = Math.max(7, rPx * (0.58 + Math.sin(t * Math.PI) * 0.35));
+    const starY = -rPx * 0.85 - eased * (Math.max(18, rPx * 0.9));
+    const starSpan = Math.max(11, rPx * (0.72 + Math.sin(t * Math.PI) * 0.35));
 
-    // Soft halo behind star
-    ctx.globalAlpha = 0.55 * fade;
+    ctx.globalAlpha = 0.65 * fade;
     ctx.fillStyle = GRIMDARK_FX_THEME.tarnishedBrass.glow;
     ctx.beginPath();
-    ctx.arc(0, starY, starSpan * 0.65, 0, Math.PI * 2);
+    ctx.arc(0, starY, starSpan * 0.82, 0, Math.PI * 2);
     ctx.fill();
 
-    // Outer tarnished-gold 4-point cross-star
-    ctx.globalAlpha = 0.94 * fade;
-    ctx.fillStyle = GRIMDARK_FX_THEME.tarnishedBrass.bright;
     ctx.beginPath();
     for (let i = 0; i < 8; i++) {
       const a = (i / 8) * Math.PI * 2;
-      const rad = i % 2 === 0 ? starSpan : starSpan * 0.26;
+      const rad = i % 2 === 0 ? starSpan : starSpan * 0.28;
       const px = Math.cos(a) * rad;
       const py = starY + Math.sin(a) * rad;
       if (i === 0) ctx.moveTo(px, py);
       else ctx.lineTo(px, py);
     }
     ctx.closePath();
+    ctx.globalAlpha = 0.95 * fade;
+    ctx.fillStyle = GRIMDARK_FX_THEME.tarnishedBrass.bright;
     ctx.fill();
+    strokeWithObsidianHalo(ctx, GRIMDARK_FX_THEME.boneIvoryGlint.glint, 2.0, 0.96 * fade);
 
-    // Inner bright ivory cross core
-    ctx.globalAlpha = 0.98 * fade;
-    ctx.strokeStyle = GRIMDARK_FX_THEME.boneIvoryGlint.glint;
-    ctx.lineWidth = 1.6;
     ctx.beginPath();
-    ctx.moveTo(-starSpan * 0.65, starY);
-    ctx.lineTo(starSpan * 0.65, starY);
-    ctx.moveTo(0, starY - starSpan * 0.65);
-    ctx.lineTo(0, starY + starSpan * 0.65);
-    ctx.stroke();
-
-    // Rim gold shimmer ring
-    ctx.globalAlpha = 0.72 * fade;
-    ctx.strokeStyle = GRIMDARK_FX_THEME.tarnishedBrass.primary;
-    ctx.lineWidth = 1.8;
-    ctx.beginPath();
-    ctx.arc(0, 0, rPx * (0.95 + eased * 0.38), 0, Math.PI * 2);
-    ctx.stroke();
+    ctx.arc(0, 0, rPx * 0.95 + eased * (outerR - rPx * 0.85), 0, Math.PI * 2);
+    strokeWithObsidianHalo(ctx, GRIMDARK_FX_THEME.tarnishedBrass.bright, 2.8, 0.86 * fade);
   } else {
-    // Soft ascending ivory-gold purification motes
-    ctx.globalAlpha = 0.62 * fade;
-    ctx.strokeStyle = GRIMDARK_FX_THEME.boneIvoryGlint.warm;
-    ctx.lineWidth = 1.6;
     ctx.beginPath();
-    ctx.arc(0, 0, rPx * (0.88 + eased * 0.45), 0, Math.PI * 2);
-    ctx.stroke();
+    ctx.arc(0, 0, rPx * 0.9 + eased * (outerR - rPx * 0.8), 0, Math.PI * 2);
+    strokeWithObsidianHalo(ctx, GRIMDARK_FX_THEME.boneIvoryGlint.glint, 2.6, 0.84 * fade);
 
-    const moteCount = 6;
+    const moteCount = 8;
     for (let i = 0; i < moteCount; i++) {
       const a = (i / moteCount) * Math.PI * 2 + eased * 0.7;
-      const rad = rPx * (0.55 + (i % 2) * 0.25);
+      const rad = Math.max(14, rPx * (0.85 + (i % 2) * 0.25));
       const mx = Math.cos(a) * rad;
-      const my = Math.sin(a) * rad * 0.55 - eased * (rPx * 1.25 + (i % 3) * 4);
-      ctx.globalAlpha = 0.9 * fade;
+      const my = Math.sin(a) * rad * 0.55 - eased * (Math.max(22, rPx * 1.55) + (i % 3) * 5);
+      ctx.globalAlpha = 0.94 * fade;
+      ctx.fillStyle = GRIMDARK_FX_THEME.contrastBacking.obsidianHalo;
+      ctx.beginPath();
+      ctx.arc(mx, my, 4.0, 0, Math.PI * 2);
+      ctx.fill();
       ctx.fillStyle =
         i % 2 === 0
           ? GRIMDARK_FX_THEME.boneIvoryGlint.glint
           : GRIMDARK_FX_THEME.tarnishedBrass.bright;
       ctx.beginPath();
-      ctx.arc(mx, my, 2.2 + (i % 2) * 0.7, 0, Math.PI * 2);
+      ctx.arc(mx, my, 2.8 + (i % 2) * 0.7, 0, Math.PI * 2);
       ctx.fill();
     }
   }
@@ -2463,15 +2731,15 @@ function drawSurvivabilityOverFx(
   t: number
 ): void {
   const sc = rc.worldToScreen(anim.worldPos.x, anim.worldPos.y);
-  const rPx = toBaseRadiusPx(rc, anim.baseRadiusInches);
+  const rPx = toBaseRadiusPx(rc, anim.baseRadiusInches, anim.unitRadiusInches);
+  const outerR = Math.max(22, rPx * 2.15);
   const eased = easeOutCubic(t);
-  const fade = 1 - easeOutQuad(t);
+  const fade = computePunchEnvelope(t);
 
   ctx.save();
   ctx.translate(sc.x, sc.y);
 
   if (anim.variant === "armour_deflect") {
-    // Angled steel ricochet chevron + bright metallic spark ticks on target rim
     let incAngle = -Math.PI * 0.75;
     if (anim.fromPos) {
       const fSc = rc.worldToScreen(anim.fromPos.x, anim.fromPos.y);
@@ -2481,7 +2749,7 @@ function drawSurvivabilityOverFx(
         incAngle = Math.atan2(dy, dx);
       }
     }
-    const rimDist = rPx * 0.95;
+    const rimDist = Math.max(12, rPx * 1.05);
     const rx = Math.cos(incAngle) * rimDist;
     const ry = Math.sin(incAngle) * rimDist;
 
@@ -2489,93 +2757,83 @@ function drawSurvivabilityOverFx(
     ctx.translate(rx, ry);
     ctx.rotate(incAngle);
 
-    // Steel ricochet chevron
-    const chev = Math.max(6, rPx * 0.55);
-    ctx.globalAlpha = 0.95 * fade;
-    ctx.strokeStyle = GRIMDARK_FX_THEME.sharpIronSpark.core;
-    ctx.lineWidth = 2.6;
+    // High-contrast two-layer steel ricochet chevron outside rim
+    const chev = Math.max(10, rPx * 0.72);
     ctx.lineCap = "round";
     ctx.beginPath();
-    ctx.moveTo(chev * 0.45, -chev * 0.7);
-    ctx.lineTo(-chev * 0.25, 0);
-    ctx.lineTo(chev * 0.45, chev * 0.7);
-    ctx.stroke();
+    ctx.moveTo(chev * 0.5, -chev * 0.8);
+    ctx.lineTo(-chev * 0.3, 0);
+    ctx.lineTo(chev * 0.5, chev * 0.8);
+    strokeWithObsidianHalo(ctx, GRIMDARK_FX_THEME.sharpIronSpark.core, 3.6, 0.96 * fade);
 
-    // Glancing metallic spark ticks
-    ctx.strokeStyle = GRIMDARK_FX_THEME.sharpIronSpark.spark;
-    ctx.lineWidth = 1.6;
-    for (const sa of [-1.15, -0.55, 0.55, 1.15]) {
-      const s0 = 3 + eased * 4;
-      const s1 = 7 + eased * (rPx * 0.85);
+    // Glancing metallic spark ticks extending out to outerR
+    for (const sa of [-1.2, -0.58, 0.58, 1.2]) {
+      const s0 = 4 + eased * 4;
+      const s1 = 10 + eased * Math.max(16, outerR * 0.65);
       ctx.beginPath();
       ctx.moveTo(Math.cos(sa) * s0, Math.sin(sa) * s0);
       ctx.lineTo(Math.cos(sa) * s1, Math.sin(sa) * s1);
-      ctx.stroke();
+      strokeWithObsidianHalo(ctx, GRIMDARK_FX_THEME.sharpIronSpark.spark, 2.5, 0.92 * fade);
     }
     ctx.restore();
   } else {
-    // Heraldic iron-and-brass shield emblem fracturing outward into 5 tumbling shards
-    const shieldScale = Math.max(9, rPx * 0.82);
+    // Heraldic iron-and-brass shield emblem fracturing outward beyond base rim
+    const shieldScale = Math.max(14, rPx * 0.95);
 
-    // Brief intact shield flash during first 28%
-    if (t < 0.28) {
-      const flashFade = 1 - t / 0.28;
-      ctx.globalAlpha = 0.85 * flashFade;
-      ctx.strokeStyle = GRIMDARK_FX_THEME.tarnishedBrass.bright;
-      ctx.fillStyle = GRIMDARK_FX_THEME.gunsmokeSoot.dark;
-      ctx.lineWidth = 2.2;
+    if (t < 0.30) {
+      const flashFade = 1 - t / 0.30;
+      ctx.globalAlpha = 0.92 * flashFade;
+      ctx.fillStyle = GRIMDARK_FX_THEME.contrastBacking.obsidianHalo;
       ctx.beginPath();
-      ctx.moveTo(0, -shieldScale * 0.85);
-      ctx.lineTo(shieldScale * 0.72, -shieldScale * 0.45);
-      ctx.lineTo(shieldScale * 0.52, shieldScale * 0.42);
-      ctx.lineTo(0, shieldScale * 0.9);
-      ctx.lineTo(-shieldScale * 0.52, shieldScale * 0.42);
-      ctx.lineTo(-shieldScale * 0.72, -shieldScale * 0.45);
+      ctx.moveTo(0, -shieldScale * 0.88);
+      ctx.lineTo(shieldScale * 0.76, -shieldScale * 0.45);
+      ctx.lineTo(shieldScale * 0.54, shieldScale * 0.44);
+      ctx.lineTo(0, shieldScale * 0.94);
+      ctx.lineTo(-shieldScale * 0.54, shieldScale * 0.44);
+      ctx.lineTo(-shieldScale * 0.76, -shieldScale * 0.45);
       ctx.closePath();
       ctx.fill();
-      ctx.stroke();
+      strokeWithObsidianHalo(ctx, GRIMDARK_FX_THEME.tarnishedBrass.bright, 3.0, 0.95 * flashFade);
     }
 
-    // 5 tumbling fractured shield shards flying outward
+    // 5 tumbling fractured shield shards erupting from 0.85x to 2.2x unitRadius (min 22px)
     const shardAngles = [-2.4, -0.9, 0.25, 1.55, 2.65];
     for (let i = 0; i < shardAngles.length; i++) {
       const a = shardAngles[i];
-      const dist = shieldScale * 0.25 + eased * (rPx * 1.15);
+      const dist = rPx * 0.85 + eased * (outerR - rPx * 0.65);
       const sx = Math.cos(a) * dist;
       const sy = Math.sin(a) * dist;
-      const spin = a + eased * (i % 2 === 0 ? 1.8 : -1.8);
-      const sz = Math.max(4, shieldScale * 0.34);
+      const spin = a + eased * (i % 2 === 0 ? 2.0 : -2.0);
+      const sz = Math.max(5.5, shieldScale * 0.38);
 
       ctx.save();
       ctx.translate(sx, sy);
       ctx.rotate(spin);
-      ctx.globalAlpha = 0.92 * fade;
+      ctx.beginPath();
+      ctx.moveTo(-sz, -sz * 0.5);
+      ctx.lineTo(sz * 0.95, -sz * 0.15);
+      ctx.lineTo(sz * 0.2, sz * 0.9);
+      ctx.closePath();
+      ctx.globalAlpha = 0.94 * fade;
       ctx.fillStyle =
         i % 2 === 0
           ? GRIMDARK_FX_THEME.sharpIronSpark.steel
-          : GRIMDARK_FX_THEME.tarnishedBrass.dim;
-      ctx.strokeStyle =
+          : GRIMDARK_FX_THEME.tarnishedBrass.primary;
+      ctx.fill();
+      strokeWithObsidianHalo(
+        ctx,
         i % 2 === 0
           ? GRIMDARK_FX_THEME.sharpIronSpark.core
-          : GRIMDARK_FX_THEME.tarnishedBrass.bright;
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      ctx.moveTo(-sz, -sz * 0.5);
-      ctx.lineTo(sz * 0.9, -sz * 0.15);
-      ctx.lineTo(sz * 0.2, sz * 0.85);
-      ctx.closePath();
-      ctx.fill();
-      ctx.stroke();
+          : GRIMDARK_FX_THEME.tarnishedBrass.bright,
+        2.2,
+        0.95 * fade
+      );
       ctx.restore();
     }
 
-    // Shatter spark ring
-    ctx.globalAlpha = 0.78 * fade;
-    ctx.strokeStyle = GRIMDARK_FX_THEME.sharpIronSpark.spark;
-    ctx.lineWidth = 1.8;
     ctx.beginPath();
-    ctx.arc(0, 0, rPx * (0.85 + eased * 0.7), 0, Math.PI * 2);
-    ctx.stroke();
+    ctx.arc(0, 0, rPx * 0.85 + eased * (outerR - rPx * 0.7), 0, Math.PI * 2);
+    strokeWithObsidianHalo(ctx, GRIMDARK_FX_THEME.sharpIronSpark.spark, 2.8, 0.90 * fade);
   }
 
   ctx.restore();
@@ -2913,6 +3171,72 @@ function drawScenarioHazardOverFx(
   ctx.restore();
 }
 
+function drawFloatingCalloutOverFx(
+  rc: CanvasRenderContext,
+  ctx: CanvasRenderingContext2D,
+  anim: Extract<ActiveCanvasAnimation, { kind: "floating_callout" }>,
+  t: number
+): void {
+  const sc = rc.worldToScreen(anim.x, anim.y);
+  const rPx = toBaseRadiusPx(rc, anim.baseRadiusInches, anim.unitRadiusInches);
+  const stackIdx = Math.max(0, Math.min(2, Math.trunc(anim.stackIndex ?? 0)));
+
+  // Pop scale 1.28 -> 1.0 over first ~140ms (first 15% of 920ms), float up 26px, hold alpha=1 through 65%
+  const popT = clamp01(t / 0.15);
+  const scale = t < 0.15 ? 1.28 - 0.28 * easeOutCubic(popT) : 1.0;
+  const floatY = easeOutCubic(t) * 26;
+  const alpha = t <= 0.65 ? 1.0 : clamp01(1 - (t - 0.65) / 0.35);
+
+  const cx = sc.x;
+  const cy = sc.y - (rPx + 10 + stackIdx * 20) - floatY;
+  const borderCol = GRIMDARK_FX_THEME.calloutBorder[anim.tone];
+  const fgCol = GRIMDARK_FX_THEME.calloutFg[anim.tone];
+
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.translate(cx, cy);
+  if (typeof ctx.scale === "function") {
+    ctx.scale(scale, scale);
+  }
+
+  ctx.font = "800 12.5px 'Segoe UI Condensed', 'Arial Narrow', 'Segoe UI', system-ui, sans-serif";
+  const textW =
+    typeof ctx.measureText === "function"
+      ? ctx.measureText(anim.label).width
+      : anim.label.length * 7;
+  const padX = 8;
+  const pillW = Math.max(36, textW + padX * 2);
+  const pillH = 20;
+
+  // Compact dark-iron pill with 1.5px high-contrast GRIMDARK_FX_THEME border
+  ctx.fillStyle = GRIMDARK_FX_THEME.contrastBacking.calloutPillBg;
+  ctx.strokeStyle = borderCol;
+  ctx.lineWidth = 1.5;
+  if (typeof ctx.arcTo === "function") {
+    roundRectPath(ctx, -pillW * 0.5, -pillH * 0.5, pillW, pillH, 6);
+  } else {
+    ctx.beginPath();
+    ctx.moveTo(-pillW * 0.5, -pillH * 0.5);
+    ctx.lineTo(pillW * 0.5, -pillH * 0.5);
+    ctx.lineTo(pillW * 0.5, pillH * 0.5);
+    ctx.lineTo(-pillW * 0.5, pillH * 0.5);
+    ctx.closePath();
+  }
+  ctx.fill();
+  ctx.stroke();
+
+  // Crisp bold condensed typography with dark text-shadow
+  ctx.shadowColor = "rgba(0, 0, 0, 0.92)";
+  ctx.shadowBlur = 3;
+  ctx.shadowOffsetY = 1;
+  ctx.fillStyle = fgCol;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(anim.label, 0, 0.5);
+
+  ctx.restore();
+}
+
 /**
  * Bucket 4 (`over_unit_fx`): rendered ABOVE unit tokens & roofs,
  * strictly BELOW `labelDecollision.ts` screen-space pills and DOM overlays.
@@ -2924,6 +3248,11 @@ export function drawOverUnitFxAnimations(
   nowMs: number
 ): void {
   if (animations.length === 0) return;
+
+  const callouts: Array<{
+    anim: Extract<ActiveCanvasAnimation, { kind: "floating_callout" }>;
+    t: number;
+  }> = [];
 
   for (const anim of animations) {
     if (anim.durationMs <= 0) continue;
@@ -2942,7 +3271,20 @@ export function drawOverUnitFxAnimations(
       continue;
     }
 
+    // Active over_unit_fx burst finishes at startMs + durationMs (lingering ground decals finish at endMs)
+    if (nowMs >= anim.startMs + anim.durationMs) {
+      continue;
+    }
+
     const t = clamp01((nowMs - anim.startMs) / anim.durationMs);
+
+    if (anim.kind === "floating_callout") {
+      callouts.push({ anim, t });
+      continue;
+    }
+    if (anim.kind === "marker_badge_pop") {
+      continue;
+    }
 
     if (anim.kind === "impact_lunge" && anim.variant === "charge_bump") {
       const endPos = anim.waypoints[anim.waypoints.length - 1];
@@ -2953,20 +3295,17 @@ export function drawOverUnitFxAnimations(
           endPos,
           anim.targetWorld,
           t,
-          anim.baseRadiusInches
+          resolveAnimRadiusInches(anim)
         );
       }
     } else if (anim.kind === "airborne_arc" && anim.heavyLanding && t >= 0.7) {
       const hitT = clamp01((t - 0.7) / 0.3);
       const toSc = rc.worldToScreen(anim.to.x, anim.to.y);
-      const rPx = toBaseRadiusPx(rc, anim.baseRadiusInches);
+      const rPx = toBaseRadiusPx(rc, anim.baseRadiusInches, anim.unitRadiusInches);
       ctx.save();
-      ctx.globalAlpha = 0.82 * (1 - hitT);
-      ctx.strokeStyle = GRIMDARK_FX_THEME.sharpIronSpark.spark;
-      ctx.lineWidth = 2.2;
       ctx.beginPath();
-      ctx.arc(toSc.x, toSc.y, rPx * (0.8 + hitT * 0.9), 0, Math.PI * 2);
-      ctx.stroke();
+      ctx.arc(toSc.x, toSc.y, Math.max(22, rPx * (0.9 + hitT * 1.1)), 0, Math.PI * 2);
+      strokeWithObsidianHalo(ctx, GRIMDARK_FX_THEME.sharpIronSpark.spark, 2.8, 0.88 * (1 - hitT));
       ctx.restore();
     } else if (anim.kind === "void_blink_swap") {
       drawVoidBlinkSwapOverFx(rc, ctx, anim, t);
@@ -2980,6 +3319,18 @@ export function drawOverUnitFxAnimations(
       drawStealthFortifyOverFx(rc, ctx, anim, t);
     } else if (
       anim.kind === "posture_presence" &&
+      anim.variant === "ooa_decal"
+    ) {
+      drawOoAOverUnitSkullAndShockwave(
+        rc,
+        ctx,
+        anim.worldPos,
+        t,
+        anim.baseRadiusInches,
+        anim.unitRadiusInches
+      );
+    } else if (
+      anim.kind === "posture_presence" &&
       (anim.variant === "infiltrator_unveil" || anim.variant === "deploy_pulse")
     ) {
       drawDeployPresenceOverFx(
@@ -2988,7 +3339,7 @@ export function drawOverUnitFxAnimations(
         anim.worldPos,
         anim.variant,
         t,
-        anim.baseRadiusInches
+        resolveAnimRadiusInches(anim)
       );
     } else if (anim.kind === "ballistic_tracer") {
       drawBallisticTracerOverFx(rc, ctx, anim, t);
@@ -3021,5 +3372,10 @@ export function drawOverUnitFxAnimations(
     } else if (anim.kind === "scenario_hazard_fx") {
       drawScenarioHazardOverFx(rc, ctx, anim, t);
     }
+  }
+
+  // Final over_unit_fx pass: compact rising micro-callouts float strictly above all vector bursts & roofs
+  for (const item of callouts) {
+    drawFloatingCalloutOverFx(rc, ctx, item.anim, item.t);
   }
 }

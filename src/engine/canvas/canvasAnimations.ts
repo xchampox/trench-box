@@ -13,6 +13,27 @@ export interface Point3D {
   z: number;
 }
 
+export type HitFlashTone = "blood" | "white" | "bile" | "gold" | "ash";
+
+export type MarkerPopKind = "blood" | "infection" | "sin" | "blessing";
+
+export type FloatingCalloutTone =
+  | "blood"
+  | "bloodbath"
+  | "crit"
+  | "infection"
+  | "sin"
+  | "sin_snuff"
+  | "blessing"
+  | "cleanse"
+  | "armour"
+  | "tough"
+  | "down"
+  | "ooa"
+  | "fumble"
+  | "fear"
+  | "hazard";
+
 export interface VisualUnitPose {
   x: number;
   y: number;
@@ -21,6 +42,9 @@ export interface VisualUnitPose {
   offsetPxX: number;
   offsetPxY: number;
   alpha: number;
+  hitFlashAlpha?: number;
+  hitFlashTone?: HitFlashTone;
+  badgePopScaleByKind?: Partial<Record<MarkerPopKind, number>>;
 }
 
 export type CanvasAnimationSpec =
@@ -30,6 +54,7 @@ export type CanvasAnimationSpec =
       waypoints: readonly Point3D[];
       durationMs?: number;
       delayMs?: number;
+      unitRadiusInches?: number;
       baseRadiusInches?: number;
     }
   | {
@@ -40,6 +65,7 @@ export type CanvasAnimationSpec =
       targetWorld: Point3D;
       durationMs?: number;
       delayMs?: number;
+      unitRadiusInches?: number;
       baseRadiusInches?: number;
     }
   | {
@@ -50,6 +76,7 @@ export type CanvasAnimationSpec =
       to: Point3D;
       durationMs?: number;
       delayMs?: number;
+      unitRadiusInches?: number;
       baseRadiusInches?: number;
     }
   | {
@@ -61,6 +88,7 @@ export type CanvasAnimationSpec =
       heavyLanding?: boolean;
       durationMs?: number;
       delayMs?: number;
+      unitRadiusInches?: number;
       baseRadiusInches?: number;
     }
   | {
@@ -74,6 +102,7 @@ export type CanvasAnimationSpec =
       vanishOnly?: boolean;
       durationMs?: number;
       delayMs?: number;
+      unitRadiusInches?: number;
       baseRadiusInches?: number;
     }
   | {
@@ -85,6 +114,7 @@ export type CanvasAnimationSpec =
       actorWorld?: Point3D;
       durationMs?: number;
       delayMs?: number;
+      unitRadiusInches?: number;
       baseRadiusInches?: number;
     }
   | {
@@ -92,6 +122,7 @@ export type CanvasAnimationSpec =
       unitId: string;
       worldPos: Point3D;
       variant: "stealth_veil" | "stealth_break" | "fortify_ticks";
+      unitRadiusInches?: number;
       baseRadiusInches?: number;
       durationMs?: number;
       delayMs?: number;
@@ -101,6 +132,8 @@ export type CanvasAnimationSpec =
       variant: "down_shudder";
       unitId: string;
       worldPos: Point3D;
+      fromPos?: Point3D;
+      unitRadiusInches?: number;
       baseRadiusInches?: number;
       durationMs?: number;
       delayMs?: number;
@@ -109,6 +142,7 @@ export type CanvasAnimationSpec =
       kind: "posture_presence";
       variant: "ooa_decal";
       worldPos: Point3D;
+      unitRadiusInches?: number;
       baseRadiusInches?: number;
       /** Side palette used to hold pre-impact token silhouette while `delayMs > 0 && nowMs < startMs`. */
       side?: Side;
@@ -121,6 +155,7 @@ export type CanvasAnimationSpec =
       variant: "infiltrator_unveil" | "deploy_pulse";
       unitId: string;
       worldPos: Point3D;
+      unitRadiusInches?: number;
       baseRadiusInches?: number;
       durationMs?: number;
       delayMs?: number;
@@ -217,6 +252,7 @@ export type CanvasAnimationSpec =
       unitId?: string;
       intensity?: number;
       fromPos?: Point3D;
+      unitRadiusInches?: number;
       baseRadiusInches?: number;
       durationMs?: number;
       delayMs?: number;
@@ -226,6 +262,7 @@ export type CanvasAnimationSpec =
       worldPos: Point3D;
       unitId?: string;
       intensity?: number;
+      unitRadiusInches?: number;
       baseRadiusInches?: number;
       durationMs?: number;
       delayMs?: number;
@@ -236,6 +273,7 @@ export type CanvasAnimationSpec =
       worldPos: Point3D;
       unitId?: string;
       intensity?: number;
+      unitRadiusInches?: number;
       baseRadiusInches?: number;
       durationMs?: number;
       delayMs?: number;
@@ -246,6 +284,7 @@ export type CanvasAnimationSpec =
       worldPos: Point3D;
       unitId?: string;
       intensity?: number;
+      unitRadiusInches?: number;
       baseRadiusInches?: number;
       durationMs?: number;
       delayMs?: number;
@@ -256,6 +295,7 @@ export type CanvasAnimationSpec =
       worldPos: Point3D;
       unitId?: string;
       fromPos?: Point3D;
+      unitRadiusInches?: number;
       baseRadiusInches?: number;
       durationMs?: number;
       delayMs?: number;
@@ -268,6 +308,7 @@ export type CanvasAnimationSpec =
       from?: Point3D;
       to?: Point3D;
       tone?: "crimson" | "blight" | "ember";
+      unitRadiusInches?: number;
       baseRadiusInches?: number;
       durationMs?: number;
       delayMs?: number;
@@ -284,7 +325,28 @@ export type CanvasAnimationSpec =
       handoffFrom?: Point3D;
       handoffTo?: Point3D;
       hazardTone?: "wire" | "fire" | "gas";
+      unitRadiusInches?: number;
       baseRadiusInches?: number;
+      durationMs?: number;
+      delayMs?: number;
+    }
+  | {
+      kind: "floating_callout";
+      x: number;
+      y: number;
+      z: number;
+      label: string;
+      tone: FloatingCalloutTone;
+      stackIndex?: number;
+      unitRadiusInches?: number;
+      baseRadiusInches?: number;
+      durationMs?: number;
+      delayMs?: number;
+    }
+  | {
+      kind: "marker_badge_pop";
+      unitId: string;
+      markerKind: MarkerPopKind;
       durationMs?: number;
       delayMs?: number;
     };
@@ -293,55 +355,101 @@ export type ActiveCanvasAnimation = CanvasAnimationSpec & {
   readonly id: number;
   readonly startMs: number;
   readonly durationMs: number;
+  readonly decalDurationMs?: number;
   readonly delayMs?: number;
   readonly endMs?: number;
 };
 
 export const DEFAULT_ANIMATION_DURATIONS_MS = {
-  ground_slide: 220,
-  impact_lunge: 240,
-  airborne_arc: 260,
-  void_blink_swap: 220,
-  forced_skid_yank: 220,
-  stealth_fortify: 280,
-  down_shudder: 240,
-  ooa_decal: 400,
-  deploy_presence: 280,
-  ballistic_tracer_single: 150,
-  ballistic_tracer_burst: 190,
-  ballistic_tracer_shotgun: 170,
-  stream_cone: 260,
-  piercing_beam: 220,
-  lobbed_blast_outbound: 180,
-  lobbed_blast_scatter_hop: 280,
-  lobbed_blast_full: 320,
-  origin_nova: 280,
-  melee_clash_standard: 190,
-  melee_clash_cleave: 210,
-  melee_clash_heavy: 220,
-  occult_cast: 240,
-  occult_cast_with_donors: 290,
-  liturgical_command: 260,
-  blood_splatter: 220,
-  blood_bloodbath: 320,
-  infection_fx: 260,
-  sin_fx: 260,
-  blessing_cleanse_fx: 260,
-  armour_deflect: 200,
-  tough_shatter: 300,
-  fumble_smoke: 240,
-  iron_chain_pin: 280,
-  backlash_arc: 240,
-  scenario_flare: 280,
-  cache_splinter_pop: 300,
-  volatile_ichor_splash: 300,
-  dangerous_terrain_sparks: 240,
+  ground_slide: 400,
+  impact_lunge: 440,
+  airborne_arc: 460,
+  void_blink_swap: 400,
+  forced_skid_yank: 420,
+  stealth_fortify: 680,
+  down_shudder: 720,
+  ooa_decal: 850,
+  deploy_presence: 700,
+  ballistic_tracer_single: 280,
+  ballistic_tracer_burst: 340,
+  ballistic_tracer_shotgun: 300,
+  stream_cone: 520,
+  piercing_beam: 420,
+  lobbed_blast_outbound: 340,
+  lobbed_blast_scatter_hop: 520,
+  lobbed_blast_full: 620,
+  origin_nova: 540,
+  melee_clash_standard: 450,
+  melee_clash_cleave: 470,
+  melee_clash_heavy: 480,
+  occult_cast: 480,
+  occult_cast_with_donors: 560,
+  liturgical_command: 520,
+  blood_splatter: 720,
+  blood_bloodbath: 840,
+  infection_fx: 740,
+  sin_fx: 720,
+  blessing_cleanse_fx: 720,
+  armour_deflect: 680,
+  tough_shatter: 820,
+  fumble_smoke: 720,
+  iron_chain_pin: 780,
+  backlash_arc: 700,
+  scenario_flare: 740,
+  cache_splinter_pop: 780,
+  volatile_ichor_splash: 780,
+  dangerous_terrain_sparks: 700,
+  floating_callout: 920,
+  marker_badge_pop: 550,
 } as const;
 
-export function getAnimationEndMs(anim: Pick<ActiveCanvasAnimation, "startMs" | "durationMs" | "endMs">): number {
-  return typeof anim.endMs === "number" && Number.isFinite(anim.endMs)
-    ? anim.endMs
-    : anim.startMs + anim.durationMs;
+export const DEFAULT_DECAL_DURATIONS_MS = {
+  blood_splatter: 1500,
+  blood_bloodbath: 1750,
+  ooa_decal: 1650,
+  lobbed_blast_full: 1550,
+  lobbed_blast_scatter_hop: 1500,
+  cache_splinter_pop: 1600,
+} as const;
+
+export function getDefaultSpecDecalDurationMs(spec: CanvasAnimationSpec): number | undefined {
+  if (typeof spec.durationMs === "number" && Number.isFinite(spec.durationMs) && spec.durationMs > 0) {
+    return undefined;
+  }
+  switch (spec.kind) {
+    case "blood_fx":
+      return spec.variant === "bloodbath"
+        ? DEFAULT_DECAL_DURATIONS_MS.blood_bloodbath
+        : DEFAULT_DECAL_DURATIONS_MS.blood_splatter;
+    case "posture_presence":
+      return spec.variant === "ooa_decal"
+        ? DEFAULT_DECAL_DURATIONS_MS.ooa_decal
+        : undefined;
+    case "lobbed_blast":
+      if (spec.phase === "full_lob_and_detonate") {
+        return DEFAULT_DECAL_DURATIONS_MS.lobbed_blast_full;
+      }
+      if (spec.phase === "scatter_hop_and_detonate") {
+        return DEFAULT_DECAL_DURATIONS_MS.lobbed_blast_scatter_hop;
+      }
+      return undefined;
+    case "scenario_hazard_fx":
+      return spec.variant === "cache_splinter_pop"
+        ? DEFAULT_DECAL_DURATIONS_MS.cache_splinter_pop
+        : undefined;
+    default:
+      return undefined;
+  }
+}
+
+export function getAnimationEndMs(
+  anim: Pick<ActiveCanvasAnimation, "startMs" | "durationMs" | "decalDurationMs" | "endMs">
+): number {
+  if (typeof anim.endMs === "number" && Number.isFinite(anim.endMs)) {
+    return anim.endMs;
+  }
+  const span = Math.max(anim.durationMs, anim.decalDurationMs ?? 0);
+  return anim.startMs + span;
 }
 
 export function getDefaultSpecDurationMs(spec: CanvasAnimationSpec): number {
@@ -438,6 +546,10 @@ export function getDefaultSpecDurationMs(spec: CanvasAnimationSpec): number {
         return DEFAULT_ANIMATION_DURATIONS_MS.dangerous_terrain_sparks;
       }
       return DEFAULT_ANIMATION_DURATIONS_MS.scenario_flare;
+    case "floating_callout":
+      return DEFAULT_ANIMATION_DURATIONS_MS.floating_callout;
+    case "marker_badge_pop":
+      return DEFAULT_ANIMATION_DURATIONS_MS.marker_badge_pop;
   }
 }
 
@@ -531,6 +643,54 @@ export function samplePolyline3D(
   return { ...waypoints[waypoints.length - 1] };
 }
 
+function computeHitFlashAlpha(elapsedMs: number, windowMs = 260): number {
+  if (elapsedMs < 0 || elapsedMs >= windowMs) return 0;
+  const f = elapsedMs / windowMs;
+  if (f < 0.18) {
+    return clamp01(f / 0.18);
+  }
+  return clamp01(1 - easeOutQuad((f - 0.18) / 0.82));
+}
+
+function computeBadgePopScale(elapsedMs: number, windowMs = 550): number {
+  if (elapsedMs < 0 || elapsedMs >= windowMs) return 1;
+  const f = elapsedMs / windowMs;
+  if (f < 0.22) {
+    // Fast pop up to 1.95x
+    return 1 + 0.95 * easeOutCubic(f / 0.22);
+  }
+  // Smooth settle from 1.95x back to 1.0x
+  return 1 + 0.95 * (1 - easeOutQuad((f - 0.22) / 0.78));
+}
+
+function computeDirectionalKnockPx(
+  fromPos: Point3D | undefined,
+  worldPos: Point3D,
+  elapsedMs: number,
+  maxKnockPx: number,
+  windowMs = 260
+): { ox: number; oy: number } {
+  if (!fromPos || elapsedMs < 0 || elapsedMs >= windowMs) {
+    return { ox: 0, oy: 0 };
+  }
+  const dx = worldPos.x - fromPos.x;
+  const dy = worldPos.y - fromPos.y;
+  const dist = Math.hypot(dx, dy);
+  if (dist <= 1e-4) return { ox: 0, oy: 0 };
+  // Screen Y is inverted relative to world +Y
+  const uxScreen = dx / dist;
+  const uyScreen = -dy / dist;
+  const f = elapsedMs / windowMs;
+  const amp =
+    f < 0.24
+      ? easeOutCubic(f / 0.24)
+      : 1 - easeOutQuad((f - 0.24) / 0.76);
+  return {
+    ox: uxScreen * maxKnockPx * amp,
+    oy: uyScreen * maxKnockPx * amp,
+  };
+}
+
 export function evaluateAnimationPoseForUnit(
   anim: ActiveCanvasAnimation,
   unitId: string,
@@ -551,6 +711,7 @@ export function evaluateAnimationPoseForUnit(
   const t = isDelayedPreImpact
     ? 0
     : clamp01((nowMs - anim.startMs) / anim.durationMs);
+  const elapsedMs = isDelayedPreImpact ? -1 : nowMs - anim.startMs;
 
   if (anim.kind === "ground_slide" && anim.unitId === unitId) {
     const pos = samplePolyline3D(anim.waypoints, easeOutCubic(t));
@@ -705,17 +866,26 @@ export function evaluateAnimationPoseForUnit(
         alpha: 1,
       };
     }
-    // Damped horizontal shudder (~3.5 cycles decaying exponentially)
-    const decay = Math.pow(1 - t, 1.6);
-    const offsetPxX = Math.sin(t * Math.PI * 7) * 5.2 * decay;
+    // Strong damped horizontal shake (±10px) + optional directional knock & blood hit-flash
+    const decay = Math.pow(1 - t, 1.55);
+    const shakeX = Math.sin(t * Math.PI * 7) * 10.0 * decay;
+    const knock = computeDirectionalKnockPx(
+      anim.fromPos,
+      anim.worldPos,
+      elapsedMs,
+      9.5,
+      Math.min(280, anim.durationMs)
+    );
+    const flash = computeHitFlashAlpha(elapsedMs, Math.min(260, anim.durationMs));
     return {
       x: logicalPose.x,
       y: logicalPose.y,
       z: logicalPose.z,
       liftPx: 0,
-      offsetPxX,
-      offsetPxY: 0,
+      offsetPxX: shakeX + knock.ox,
+      offsetPxY: knock.oy,
       alpha: 1,
+      ...(flash > 0 ? { hitFlashAlpha: flash, hitFlashTone: "blood" as const } : {}),
     };
   }
 
@@ -723,20 +893,20 @@ export function evaluateAnimationPoseForUnit(
     if (isDelayedPreImpact) {
       return null;
     }
-    // Crisp attacker micro-jab toward target (screen Y is flipped relative to world +Y)
+    // Punchy attacker forward jab (10–14px) toward target (screen Y is flipped relative to world +Y)
     const dx = anim.to.x - anim.from.x;
     const dy = anim.to.y - anim.from.y;
     const dist = Math.hypot(dx, dy);
     if (dist <= 1e-4) return null;
     const uxScreen = dx / dist;
     const uyScreen = -dy / dist;
-    const jabFrac = t < 0.65 ? Math.sin((t / 0.65) * Math.PI) : 0;
+    const jabFrac = t < 0.58 ? Math.sin((t / 0.58) * Math.PI) : 0;
     const maxJabPx =
       anim.variant === "heavy_critical"
-        ? 7.5
+        ? 14.0
         : anim.variant === "cleave_crescent"
-        ? 6.2
-        : 5.5;
+        ? 12.0
+        : 10.5;
     return {
       x: logicalPose.x,
       y: logicalPose.y,
@@ -745,6 +915,177 @@ export function evaluateAnimationPoseForUnit(
       offsetPxX: uxScreen * jabFrac * maxJabPx,
       offsetPxY: uyScreen * jabFrac * maxJabPx,
       alpha: 1,
+    };
+  }
+
+  if (isDelayedPreImpact) {
+    return null;
+  }
+
+  if (anim.kind === "blood_fx" && anim.unitId === unitId) {
+    const flash = computeHitFlashAlpha(elapsedMs, Math.min(260, anim.durationMs));
+    const pop = computeBadgePopScale(elapsedMs, Math.min(550, anim.durationMs));
+    const knock = computeDirectionalKnockPx(
+      anim.fromPos,
+      anim.worldPos,
+      elapsedMs,
+      anim.variant === "bloodbath" ? 12.0 : 9.0,
+      Math.min(260, anim.durationMs)
+    );
+    if (flash <= 0 && pop <= 1.001 && Math.abs(knock.ox) < 0.01 && Math.abs(knock.oy) < 0.01) {
+      return null;
+    }
+    return {
+      x: logicalPose.x,
+      y: logicalPose.y,
+      z: logicalPose.z,
+      liftPx: 0,
+      offsetPxX: knock.ox,
+      offsetPxY: knock.oy,
+      alpha: 1,
+      ...(flash > 0 ? { hitFlashAlpha: flash, hitFlashTone: "blood" as const } : {}),
+      ...(pop > 1.001 ? { badgePopScaleByKind: { blood: pop } } : {}),
+    };
+  }
+
+  if (anim.kind === "infection_fx" && anim.unitId === unitId) {
+    const flash = computeHitFlashAlpha(elapsedMs, Math.min(260, anim.durationMs));
+    const pop = computeBadgePopScale(elapsedMs, Math.min(550, anim.durationMs));
+    if (flash <= 0 && pop <= 1.001) return null;
+    return {
+      x: logicalPose.x,
+      y: logicalPose.y,
+      z: logicalPose.z,
+      liftPx: 0,
+      offsetPxX: 0,
+      offsetPxY: 0,
+      alpha: 1,
+      ...(flash > 0 ? { hitFlashAlpha: flash, hitFlashTone: "bile" as const } : {}),
+      ...(pop > 1.001 ? { badgePopScaleByKind: { infection: pop } } : {}),
+    };
+  }
+
+  if (anim.kind === "sin_fx" && anim.unitId === unitId) {
+    const flash = computeHitFlashAlpha(elapsedMs, Math.min(260, anim.durationMs));
+    const pop = computeBadgePopScale(elapsedMs, Math.min(550, anim.durationMs));
+    if (flash <= 0 && pop <= 1.001) return null;
+    return {
+      x: logicalPose.x,
+      y: logicalPose.y,
+      z: logicalPose.z,
+      liftPx: 0,
+      offsetPxX: 0,
+      offsetPxY: 0,
+      alpha: 1,
+      ...(flash > 0
+        ? {
+            hitFlashAlpha: flash,
+            hitFlashTone: (anim.variant === "perversion_snuff" ? "ash" : "gold") as HitFlashTone,
+          }
+        : {}),
+      ...(pop > 1.001 ? { badgePopScaleByKind: { sin: pop } } : {}),
+    };
+  }
+
+  if (anim.kind === "blessing_cleanse_fx" && anim.unitId === unitId) {
+    const flash = computeHitFlashAlpha(elapsedMs, Math.min(260, anim.durationMs));
+    const pop =
+      anim.variant === "blessing_glint"
+        ? computeBadgePopScale(elapsedMs, Math.min(550, anim.durationMs))
+        : 1;
+    if (flash <= 0 && pop <= 1.001) return null;
+    return {
+      x: logicalPose.x,
+      y: logicalPose.y,
+      z: logicalPose.z,
+      liftPx: 0,
+      offsetPxX: 0,
+      offsetPxY: 0,
+      alpha: 1,
+      ...(flash > 0 ? { hitFlashAlpha: flash, hitFlashTone: "gold" as const } : {}),
+      ...(pop > 1.001 ? { badgePopScaleByKind: { blessing: pop } } : {}),
+    };
+  }
+
+  if (anim.kind === "survivability_fx" && anim.unitId === unitId) {
+    const flash = computeHitFlashAlpha(elapsedMs, Math.min(260, anim.durationMs));
+    const knock = computeDirectionalKnockPx(
+      anim.fromPos,
+      anim.worldPos,
+      elapsedMs,
+      anim.variant === "tough_shatter" ? 11.5 : 8.0,
+      Math.min(260, anim.durationMs)
+    );
+    if (flash <= 0 && Math.abs(knock.ox) < 0.01 && Math.abs(knock.oy) < 0.01) {
+      return null;
+    }
+    return {
+      x: logicalPose.x,
+      y: logicalPose.y,
+      z: logicalPose.z,
+      liftPx: 0,
+      offsetPxX: knock.ox,
+      offsetPxY: knock.oy,
+      alpha: 1,
+      ...(flash > 0 ? { hitFlashAlpha: flash, hitFlashTone: "white" as const } : {}),
+    };
+  }
+
+  if (anim.kind === "setback_backlash_fx" && anim.unitId === unitId) {
+    const flash = computeHitFlashAlpha(elapsedMs, Math.min(240, anim.durationMs));
+    if (flash <= 0) return null;
+    const tone: HitFlashTone =
+      anim.variant === "backlash_arc"
+        ? anim.tone === "blight"
+          ? "bile"
+          : "blood"
+        : "ash";
+    return {
+      x: logicalPose.x,
+      y: logicalPose.y,
+      z: logicalPose.z,
+      liftPx: 0,
+      offsetPxX: 0,
+      offsetPxY: 0,
+      alpha: 1,
+      hitFlashAlpha: flash,
+      hitFlashTone: tone,
+    };
+  }
+
+  if (
+    anim.kind === "scenario_hazard_fx" &&
+    anim.unitId === unitId &&
+    (anim.variant === "volatile_ichor_splash" ||
+      anim.variant === "dangerous_terrain_sparks")
+  ) {
+    const flash = computeHitFlashAlpha(elapsedMs, Math.min(240, anim.durationMs));
+    if (flash <= 0) return null;
+    return {
+      x: logicalPose.x,
+      y: logicalPose.y,
+      z: logicalPose.z,
+      liftPx: 0,
+      offsetPxX: 0,
+      offsetPxY: 0,
+      alpha: 1,
+      hitFlashAlpha: flash,
+      hitFlashTone: anim.hazardTone === "gas" ? "bile" : "blood",
+    };
+  }
+
+  if (anim.kind === "marker_badge_pop" && anim.unitId === unitId) {
+    const pop = computeBadgePopScale(elapsedMs, anim.durationMs);
+    if (pop <= 1.001) return null;
+    return {
+      x: logicalPose.x,
+      y: logicalPose.y,
+      z: logicalPose.z,
+      liftPx: 0,
+      offsetPxX: 0,
+      offsetPxY: 0,
+      alpha: 1,
+      badgePopScaleByKind: { [anim.markerKind]: pop },
     };
   }
 
@@ -863,13 +1204,19 @@ export class CanvasAnimationController {
         }
       }
 
+      const rawDecal = getDefaultSpecDecalDurationMs(spec);
+      const scaledDecal =
+        typeof rawDecal === "number" && rawDecal > 0
+          ? Math.round(rawDecal * mult)
+          : undefined;
       const startMs = baseNow + scaledDelay;
-      const endMs = startMs + scaledDuration;
+      const endMs = startMs + Math.max(scaledDuration, scaledDecal ?? 0);
       const active: ActiveCanvasAnimation = {
         ...spec,
         id: this.nextId++,
         startMs,
         durationMs: scaledDuration,
+        ...(scaledDecal !== undefined ? { decalDurationMs: scaledDecal } : {}),
         delayMs: scaledDelay,
         endMs,
       };
@@ -906,6 +1253,9 @@ export class CanvasAnimationController {
     let offsetPxX = 0;
     let offsetPxY = 0;
     let alpha = 1;
+    let hitFlashAlpha = 0;
+    let hitFlashTone: HitFlashTone | undefined;
+    let badgePopScaleByKind: Partial<Record<MarkerPopKind, number>> | undefined;
 
     for (const anim of this.animations) {
       const pose = evaluateAnimationPoseForUnit(anim, unitId, logicalPose, tNow);
@@ -921,9 +1271,37 @@ export class CanvasAnimationController {
         offsetPxY += pose.offsetPxY;
         alpha = Math.min(alpha, pose.alpha);
       }
+      if (
+        typeof pose.hitFlashAlpha === "number" &&
+        pose.hitFlashAlpha > hitFlashAlpha
+      ) {
+        hitFlashAlpha = pose.hitFlashAlpha;
+        hitFlashTone = pose.hitFlashTone;
+      }
+      if (pose.badgePopScaleByKind) {
+        if (!badgePopScaleByKind) badgePopScaleByKind = {};
+        for (const k of ["blood", "infection", "sin", "blessing"] as const) {
+          const val = pose.badgePopScaleByKind[k];
+          if (typeof val === "number" && val > (badgePopScaleByKind[k] ?? 1)) {
+            badgePopScaleByKind[k] = val;
+          }
+        }
+      }
     }
 
-    return { x, y, z, liftPx, offsetPxX, offsetPxY, alpha };
+    return {
+      x,
+      y,
+      z,
+      liftPx,
+      offsetPxX,
+      offsetPxY,
+      alpha,
+      ...(hitFlashAlpha > 0
+        ? { hitFlashAlpha, hitFlashTone }
+        : {}),
+      ...(badgePopScaleByKind ? { badgePopScaleByKind } : {}),
+    };
   }
 
   snapInFlightUnitMotions(nowMs?: number): number {
@@ -938,7 +1316,8 @@ export class CanvasAnimationController {
         continue;
       }
       // Zero pending delayMs holds on unit-pose reaction/offset and impact FX animations
-      // so rapid human inputs never leave stale delayed effects behind.
+      // so rapid human inputs never leave stale delayed effects behind, while letting passive
+      // decals and floating callouts fade naturally.
       if (
         tNow < anim.startMs &&
         ((anim.kind === "posture_presence" && anim.variant === "down_shudder") ||
@@ -949,13 +1328,16 @@ export class CanvasAnimationController {
           anim.kind === "blessing_cleanse_fx" ||
           anim.kind === "survivability_fx" ||
           anim.kind === "setback_backlash_fx" ||
-          anim.kind === "scenario_hazard_fx")
+          anim.kind === "scenario_hazard_fx" ||
+          anim.kind === "floating_callout" ||
+          anim.kind === "marker_badge_pop")
       ) {
+        const span = Math.max(anim.durationMs, anim.decalDurationMs ?? 0);
         nextAnims.push({
           ...anim,
           startMs: tNow,
           delayMs: 0,
-          endMs: tNow + anim.durationMs,
+          endMs: tNow + span,
         });
         changed += 1;
         continue;

@@ -289,6 +289,77 @@ export function buildStateWithPendingSinDeltas(
   return changed ? { ...state, units: nextUnits } : state;
 }
 
+export const AUTO_SEQ_TRIGGER_PREFIX = "auto_seq:";
+
+export interface ActiveAutomaticSequenceState {
+  actionKey: string;
+  nextSubAttackIndex: number;
+  subAttackTotal: number;
+  previousTargetUnitId: string | null;
+  previousTargetPos: { x: number; y: number; z: number } | null;
+}
+
+/**
+ * Parses an ongoing `AUTOMATIC N` multi-shot ranged continuation token stored inside
+ * existing `ActiveActivationState.appliedTriggers` (`0` new `MatchState` fields).
+ * Format: `auto_seq:<actionKey>|<nextSubIdx>|<subTotal>|<prevTargetId>|<x>|<y>|<z>`.
+ */
+export function parseActiveAutomaticSequence(
+  appliedTriggers?: readonly string[] | null
+): ActiveAutomaticSequenceState | null {
+  if (!appliedTriggers || appliedTriggers.length === 0) return null;
+  for (let i = appliedTriggers.length - 1; i >= 0; i--) {
+    const raw = appliedTriggers[i];
+    if (!raw || !raw.startsWith(AUTO_SEQ_TRIGGER_PREFIX)) continue;
+    const parts = raw.slice(AUTO_SEQ_TRIGGER_PREFIX.length).split("|");
+    const actionKey = parts[0] ?? "";
+    const nextSubAttackIndex = Number.parseInt(parts[1] ?? "", 10);
+    const subAttackTotal = Number.parseInt(parts[2] ?? "", 10);
+    if (
+      !actionKey ||
+      !Number.isFinite(nextSubAttackIndex) ||
+      !Number.isFinite(subAttackTotal) ||
+      nextSubAttackIndex < 2 ||
+      nextSubAttackIndex > subAttackTotal
+    ) {
+      continue;
+    }
+    const prevId = parts[3] ? parts[3] : null;
+    const px = Number.parseFloat(parts[4] ?? "");
+    const py = Number.parseFloat(parts[5] ?? "");
+    const pz = Number.parseFloat(parts[6] ?? "");
+    const previousTargetPos =
+      Number.isFinite(px) && Number.isFinite(py) && Number.isFinite(pz)
+        ? { x: px, y: py, z: pz }
+        : null;
+    return {
+      actionKey,
+      nextSubAttackIndex,
+      subAttackTotal,
+      previousTargetUnitId: prevId,
+      previousTargetPos,
+    };
+  }
+  return null;
+}
+
+export function formatActiveAutomaticSequenceTrigger(
+  seq: ActiveAutomaticSequenceState
+): string {
+  const posPart = seq.previousTargetPos
+    ? `${seq.previousTargetPos.x.toFixed(2)}|${seq.previousTargetPos.y.toFixed(2)}|${seq.previousTargetPos.z.toFixed(2)}`
+    : "||";
+  return `${AUTO_SEQ_TRIGGER_PREFIX}${seq.actionKey}|${seq.nextSubAttackIndex}|${seq.subAttackTotal}|${seq.previousTargetUnitId ?? ""}|${posPart}`;
+}
+
+export function clearAutomaticSequenceTriggers(appliedTriggers: string[]): void {
+  for (let i = appliedTriggers.length - 1; i >= 0; i--) {
+    if (appliedTriggers[i]?.startsWith(AUTO_SEQ_TRIGGER_PREFIX)) {
+      appliedTriggers.splice(i, 1);
+    }
+  }
+}
+
 export function extractUnitCombatActions(
   state: MatchState,
   ruleset: RulesetConstants,

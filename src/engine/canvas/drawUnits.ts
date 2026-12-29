@@ -16,6 +16,7 @@ import type {
 } from "../types";
 import {
   BOARD_MAT_THEME,
+  GRIMDARK_FX_THEME,
   LOS_AND_RING_THEME,
   SIDE_TOKEN_THEME,
 } from "./canvasTheme";
@@ -29,7 +30,9 @@ import {
   placeNonOverlappingXRayBadge,
   computeXRayElevatedUnitVisualStyle,
   isUnitStandingOnTopSurface,
+  shouldSuppressActiveBotHumanOverlays,
 } from "./canvasTypes";
+import type { MarkerPopKind } from "./canvasAnimations";
 import {
   getFrameActiveUnitScreenRects,
   getFrameDzGuideLabelRects,
@@ -919,6 +922,36 @@ export function drawUnitTokenBodyAndStatuses(
   ctx.strokeStyle = sideTheme.rimStroke;
   ctx.stroke();
 
+  // M7F.3 On-Token Hit-Flash & Bright Rim Flare (~260ms peak-to-fade after projectile arrival)
+  if (vPose.hitFlashAlpha && vPose.hitFlashAlpha > 0.01 && !isOoA) {
+    const toneKey = vPose.hitFlashTone ?? "white";
+    const flashFill = GRIMDARK_FX_THEME.hitFlashFill[toneKey];
+    const flashRim = GRIMDARK_FX_THEME.hitFlashRim[toneKey];
+    ctx.save();
+    ctx.beginPath();
+    if (isRound) {
+      ctx.arc(0, 0, rxPx, 0, Math.PI * 2);
+    } else {
+      ctx.ellipse(0, 0, rxPx, ryPx, 0, 0, Math.PI * 2);
+    }
+    ctx.globalAlpha = 0.65 * vPose.hitFlashAlpha;
+    ctx.fillStyle = flashFill;
+    ctx.fill();
+
+    // High-contrast rim flare outside base rim
+    ctx.beginPath();
+    if (isRound) {
+      ctx.arc(0, 0, rxPx + 1.5, 0, Math.PI * 2);
+    } else {
+      ctx.ellipse(0, 0, rxPx + 1.5, ryPx + 1.5, 0, 0, Math.PI * 2);
+    }
+    ctx.globalAlpha = 0.96 * vPose.hitFlashAlpha;
+    ctx.strokeStyle = flashRim;
+    ctx.lineWidth = 3.2;
+    ctx.stroke();
+    ctx.restore();
+  }
+
   // Cracked-iron fracture accent around base rim when `tough_spent` is active
   if (uState.flags.includes("tough_spent") && !isOoA) {
     ctx.save();
@@ -1385,16 +1418,32 @@ export function drawUnitTokenMarkers(
     ctx.save();
     activeMarkers.forEach((group, gIdx) => {
       const isSin = group.def.id === "sin";
+      const popScale =
+        vPose.badgePopScaleByKind?.[group.def.id as MarkerPopKind] ?? 1;
+      const isPopping = popScale > 1.02;
+      const effPipR = pipR * Math.min(1.95, Math.max(1, popScale));
       for (let k = 0; k < group.count; k++) {
         const px = Math.cos(cursorAngle) * orbitRx;
         const py = Math.sin(cursorAngle) * orbitRy;
 
+        if (isPopping) {
+          ctx.beginPath();
+          ctx.arc(px, py, effPipR + 2.2, 0, Math.PI * 2);
+          ctx.strokeStyle = GRIMDARK_FX_THEME.contrastBacking.obsidianHalo;
+          ctx.lineWidth = 3.2;
+          ctx.stroke();
+        }
+
         ctx.beginPath();
-        ctx.arc(px, py, pipR, 0, Math.PI * 2);
+        ctx.arc(px, py, effPipR, 0, Math.PI * 2);
         ctx.fillStyle = group.def.color;
         ctx.fill();
-        ctx.lineWidth = isSin ? 1.4 : 1.2;
-        ctx.strokeStyle = isSin ? "#f0c75e" : "#0b0d10";
+        ctx.lineWidth = isPopping ? 2.0 : isSin ? 1.4 : 1.2;
+        ctx.strokeStyle = isPopping
+          ? GRIMDARK_FX_THEME.boneIvoryGlint.glint
+          : isSin
+          ? "#f0c75e"
+          : "#0b0d10";
         ctx.stroke();
 
         if (k < group.count - 1) {
@@ -1408,31 +1457,62 @@ export function drawUnitTokenMarkers(
     ctx.restore();
   }
 
-  // Render crisp numeric count pills when zoomed out, hovered/selected, or any count >= 4
+  // Render crisp numeric count pills when zoomed out, hovered/selected, any count >= 4, or actively popping
   const hasHighCount = activeMarkers.some((m) => m.count >= 4);
-  if (!showIndividualRimPips || isHovered || isSelected || hasHighCount) {
+  const hasAnyPop = activeMarkers.some(
+    (m) => (vPose.badgePopScaleByKind?.[m.def.id as MarkerPopKind] ?? 1) > 1.02
+  );
+  if (!showIndividualRimPips || isHovered || isSelected || hasHighCount || hasAnyPop) {
     const pillR = 6.2;
     const stepX = 14.2;
     const startX = -((activeMarkers.length - 1) * stepX) / 2;
     const pipY = showIndividualRimPips ? -(ryPx + 15.5) : -(ryPx + 9);
 
     ctx.save();
-    ctx.font = "800 9px 'Segoe UI', system-ui, sans-serif";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
 
     activeMarkers.forEach((item, idx) => {
       const px = startX + idx * stepX;
+      const popScale =
+        vPose.badgePopScaleByKind?.[item.def.id as MarkerPopKind] ?? 1;
+      const isPopping = popScale > 1.02;
+      const effScale = Math.min(1.95, Math.max(1, popScale));
+
+      ctx.save();
+      ctx.translate(px, pipY);
+      if (isPopping) {
+        if (typeof ctx.scale === "function") {
+          ctx.scale(effScale, effScale);
+        }
+        // High-contrast highlight halo ring on popping badge
+        ctx.beginPath();
+        ctx.arc(0, 0, pillR + 2.1, 0, Math.PI * 2);
+        ctx.strokeStyle = GRIMDARK_FX_THEME.contrastBacking.obsidianHalo;
+        ctx.lineWidth = 2.6;
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(0, 0, pillR + 1.4, 0, Math.PI * 2);
+        ctx.strokeStyle = GRIMDARK_FX_THEME.boneIvoryGlint.glint;
+        ctx.lineWidth = 1.4;
+        ctx.stroke();
+      }
+      ctx.font = "800 9px 'Segoe UI', system-ui, sans-serif";
       ctx.beginPath();
-      ctx.arc(px, pipY, pillR, 0, Math.PI * 2);
+      ctx.arc(0, 0, pillR, 0, Math.PI * 2);
       ctx.fillStyle = item.def.color;
       ctx.fill();
-      ctx.lineWidth = item.def.id === "sin" ? 1.4 : 1.3;
-      ctx.strokeStyle = item.def.id === "sin" ? "#f0c75e" : "#0b0d10";
+      ctx.lineWidth = isPopping ? 1.6 : item.def.id === "sin" ? 1.4 : 1.3;
+      ctx.strokeStyle = isPopping
+        ? GRIMDARK_FX_THEME.boneIvoryGlint.glint
+        : item.def.id === "sin"
+        ? "#f0c75e"
+        : "#0b0d10";
       ctx.stroke();
 
       ctx.fillStyle = "#ffffff";
-      ctx.fillText(`${item.count}`, px, pipY + 0.5);
+      ctx.fillText(`${item.count}`, 0, 0.5);
+      ctx.restore();
     });
     ctx.restore();
   }
@@ -1519,9 +1599,19 @@ export function drawMovementAndThreatContours(rc: CanvasRenderContext,
   };
 
   // 1. Selected / Activating Unit Two-Tone Move & Move+Dash Contours
-  const focalUnitId =
-    state.activeActivation?.unitId ??
-    (selection?.kind === "unit" ? selection.id : null);
+  const hoveredUnitId = rc.hovered?.kind === "unit" ? rc.hovered.id : null;
+  const suppressBotContours = shouldSuppressActiveBotHumanOverlays(
+    state,
+    rc.store.getRefereeOverride(),
+    hoveredUnitId
+  );
+  if (suppressBotContours && !hoveredUnitId) {
+    return;
+  }
+  const focalUnitId = suppressBotContours
+    ? hoveredUnitId
+    : state.activeActivation?.unitId ??
+      (selection?.kind === "unit" ? selection.id : null);
 
   if (focalUnitId) {
     const profile = rc.store.findUnitProfile(focalUnitId);

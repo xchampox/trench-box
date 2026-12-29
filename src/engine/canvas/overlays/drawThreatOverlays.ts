@@ -29,6 +29,7 @@ import {
   roundRectPath,
   type ScreenBadgeBox,
   placeNonOverlappingXRayBadge,
+  shouldSuppressActiveBotHumanOverlays,
 } from "../canvasTypes";
 import {
   ENEMY_CONTOUR_PALETTE,
@@ -624,10 +625,23 @@ export function drawDynamicFirstMovementRing(
   const state = rc.store.getState();
   const ruleset = rc.store.getRuleset();
   const selection = rc.store.getSelection();
+  const hoveredUnitId = rc.hovered?.kind === "unit" ? rc.hovered.id : null;
+  if (
+    shouldSuppressActiveBotHumanOverlays(
+      state,
+      rc.store.getRefereeOverride(),
+      hoveredUnitId
+    )
+  ) {
+    return;
+  }
 
   const focalUnitId =
-    state.activeActivation?.unitId ??
-    (selection?.kind === "unit" ? selection.id : null);
+    hoveredUnitId &&
+    shouldSuppressActiveBotHumanOverlays(state, rc.store.getRefereeOverride(), null)
+      ? hoveredUnitId
+      : state.activeActivation?.unitId ??
+        (selection?.kind === "unit" ? selection.id : null);
   if (!focalUnitId) return;
 
   const profile = rc.store.findUnitProfile(focalUnitId);

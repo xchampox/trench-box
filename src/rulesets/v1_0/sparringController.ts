@@ -1060,7 +1060,23 @@ function extractPacketActorUnitId(
   return null;
 }
 
-function formatBotActivationStepLabel(
+function formatInjuryOutcomeBadge(rawOutcome: string): string {
+  switch (rawOutcome.trim().toUpperCase()) {
+    case "OUT_OF_ACTION":
+      return "☠ OoA";
+    case "DOWN":
+      return "↓ Down";
+    case "MINOR":
+    case "MINOR_HIT":
+      return "🩸 Minor";
+    case "NO_EFFECT":
+      return "🛡 No Effect";
+    default:
+      return rawOutcome;
+  }
+}
+
+export function formatBotActivationStepLabel(
   beforeState: MatchState,
   afterState: MatchState,
   ruleset: RulesetConstants,
@@ -1098,14 +1114,87 @@ function formatBotActivationStepLabel(
           : act?.isMeleeAttack
           ? "Fought"
           : "Shot";
-      const prevTopId = beforeState.rollLog[0]?.id ?? null;
+
+      const prevTopRollId = beforeState.rollLog[0]?.id ?? null;
       const newRolls = [];
       for (const r of afterState.rollLog) {
-        if (r.id === prevTopId) break;
+        if (r.id === prevTopRollId) break;
         newRolls.push(r);
       }
-      const actionRoll =
-        newRolls.find((r) => r.mode === "action") ?? newRolls[0] ?? null;
+      const prevTopCombatId = beforeState.combatLog?.[0]?.id ?? null;
+      const newCombatEntries = [];
+      for (const c of afterState.combatLog ?? []) {
+        if (c.id === prevTopCombatId) break;
+        newCombatEntries.push(c);
+      }
+
+      const actionRoll = newRolls.find((r) => r.mode === "action") ?? null;
+      const injuryRoll =
+        newRolls.find((r) => r.mode === "injury" || r.mode === "bloodbath") ??
+        null;
+      const latestEntry = newCombatEntries[0] ?? null;
+
+      // Explicit missed Hit Roll (only when an actual Hit Roll failed or fumbled)
+      if (
+        latestEntry &&
+        (latestEntry.actionOutcome === "FAIL" ||
+          latestEntry.actionOutcome === "FUMBLE")
+      ) {
+        const missWord =
+          latestEntry.actionOutcome === "FUMBLE" ? "Fumble" : "Miss";
+        if (actionRoll) {
+          const modSuffix =
+            actionRoll.diceMod !== 0
+              ? ` (${formatSignedInt(actionRoll.diceMod)}D)`
+              : "";
+          return `${verb} ${weaponName} → ${missWord} ${actionRoll.total}${modSuffix}`;
+        }
+        return typeof latestEntry.actionTotal === "number"
+          ? `${verb} ${weaponName} → ${missWord} ${latestEntry.actionTotal}`
+          : `${verb} ${weaponName} → ${missWord}`;
+      }
+
+      // Auto-hit / direct Injury Roll (e.g. Light of Samael, Flamethrower, Vomitus): NEVER label as "Miss"!
+      const isAutoHitOrNoActionRoll =
+        !actionRoll ||
+        latestEntry?.actionOutcome === "NO_ROLL" ||
+        latestEntry?.actionOutcome === "AUTO_SUCCESS";
+
+      if (isAutoHitOrNoActionRoll) {
+        const primaryTarget = latestEntry?.targets?.[0] ?? null;
+        if (primaryTarget) {
+          const injOutcomeTag = formatInjuryOutcomeBadge(primaryTarget.outcome);
+          const injTotal =
+            typeof primaryTarget.injuryTotal === "number"
+              ? primaryTarget.injuryTotal
+              : injuryRoll?.total;
+          const modSuffix =
+            injuryRoll && injuryRoll.diceMod !== 0
+              ? ` (${formatSignedInt(injuryRoll.diceMod)}D)`
+              : "";
+          return typeof injTotal === "number"
+            ? `${verb} ${weaponName} → ${injOutcomeTag} ${injTotal}${modSuffix}`
+            : `${verb} ${weaponName} → ${injOutcomeTag}`;
+        }
+        if (injuryRoll) {
+          const injOutcomeTag = formatInjuryOutcomeBadge(injuryRoll.outcome);
+          const modSuffix =
+            injuryRoll.diceMod !== 0
+              ? ` (${formatSignedInt(injuryRoll.diceMod)}D)`
+              : "";
+          return `${verb} ${weaponName} → ${injOutcomeTag} ${injuryRoll.total}${modSuffix}`;
+        }
+        if (
+          latestEntry &&
+          (latestEntry.actionOutcome === "NO_ROLL" ||
+            latestEntry.actionOutcome === "AUTO_SUCCESS" ||
+            latestEntry.actionOutcome === "SUCCESS" ||
+            latestEntry.actionOutcome === "CRITICAL")
+        ) {
+          return `${verb} ${weaponName} → Hit`;
+        }
+      }
+
       if (actionRoll) {
         const outcomeWord =
           actionRoll.outcome === "CRITICAL"
@@ -1117,7 +1206,12 @@ function formatBotActivationStepLabel(
           actionRoll.diceMod !== 0
             ? ` (${formatSignedInt(actionRoll.diceMod)}D)`
             : "";
-        return `${verb} ${weaponName} → ${outcomeWord} ${actionRoll.total}${modSuffix}`;
+        const targetOutcome = latestEntry?.targets?.[0]?.outcome;
+        const targetSuffix =
+          outcomeWord !== "Miss" && targetOutcome
+            ? ` (${formatInjuryOutcomeBadge(targetOutcome)})`
+            : "";
+        return `${verb} ${weaponName} → ${outcomeWord} ${actionRoll.total}${modSuffix}${targetSuffix}`;
       }
       return `${verb} ${weaponName}`;
     }
@@ -1865,16 +1959,46 @@ export function isHumanGameplayDispatchLocked(input: {
   return { locked: false, reason: null };
 }
 
+export type BotBeatKind = "activate_or_phase" | "move" | "combat_or_action";
+
+export function classifyPacketBotBeatKind(
+  packet: Pick<MatchActionPacket, "type">
+): BotBeatKind {
+  switch (packet.type) {
+    case "move_unit":
+    case "declare_charge":
+    case "attempt_dash":
+    case "cast_left_hand_path":
+      return "move";
+    case "declare_attack":
+    case "unit_special_action":
+    case "cast_slavemaster":
+    case "resolve_combat_scatter":
+    case "resolve_combat_pre_injury":
+    case "resolve_ledge_fall":
+    case "resolve_combat_post_damage":
+    case "resolve_retreat_free_strike":
+    case "resolve_reaction":
+    case "resolve_special_choice":
+    case "break_vessel":
+    case "arm_taedium_operandi":
+      return "combat_or_action";
+    default:
+      return "activate_or_phase";
+  }
+}
+
 export interface SparringBeatSchedulerOptions {
-  getDelayMs?: () => number;
+  getDelayMs?: (beatKind?: BotBeatKind) => number;
   setTimer?: (fn: () => void, ms: number) => unknown;
   clearTimer?: (handle: unknown) => void;
   onBeatStateChanged?: (inFlight: boolean) => void;
 }
 
 /**
- * Cancellation-safe monotonic-generation beat scheduler for browser `Sparring Bot` pacing (`M7F.1`).
- * - Paces consecutive Bot steps at `getDelayMs()` (`280ms` at `1×`, `140ms` at `2×`, `0ms` at `Instant` / Node).
+ * Cancellation-safe monotonic-generation beat scheduler for browser `Sparring Bot` pacing (`M7F.1` + `M7F.3`).
+ * - Paces consecutive Bot steps using action-weighted `getDelayMs(beatKind)`
+ *   (`440ms`/`740ms`/`960ms` at `1×`, halved at `2×`, `0ms` at `Instant` / Node).
  * - Every scheduled callback captures `generationId`; `cancelPendingBeats()` increments `generationId`
  *   and clears any live timeout so stale callbacks can NEVER fire after Undo, reset, reroll, or bench jump.
  */
@@ -1882,7 +2006,7 @@ export class SparringBeatScheduler {
   private generationId = 0;
   private activeTimer: unknown = null;
   private inFlight = false;
-  private getDelayMsFn: () => number;
+  private getDelayMsFn: (beatKind?: BotBeatKind) => number;
   private setTimerFn: (fn: () => void, ms: number) => unknown;
   private clearTimerFn: (handle: unknown) => void;
   private onBeatStateChanged?: (inFlight: boolean) => void;
@@ -2037,7 +2161,7 @@ export class SparringBeatScheduler {
         return;
       }
 
-      const delay = this.getDelayMsFn();
+      const delay = this.getDelayMsFn(classifyPacketBotBeatKind(res.packet));
       if (!Number.isFinite(delay) || delay <= 0) {
         executeOneStep();
       } else {
@@ -2081,7 +2205,7 @@ export class SparringBeatScheduler {
         return;
       }
 
-      const delay = this.getDelayMsFn();
+      const delay = this.getDelayMsFn(classifyPacketBotBeatKind(res.packet));
       if (!Number.isFinite(delay) || delay <= 0) {
         runFromScheduledBeat(expectedGen);
       } else {

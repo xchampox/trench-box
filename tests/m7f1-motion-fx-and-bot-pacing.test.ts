@@ -245,7 +245,7 @@ describe("Milestone M7F.1 — Tactical Flare Foundation, Motion & Posture Primit
     });
     assert.equal(browserCtrl.getMode(), "1x");
     assert.equal(browserCtrl.getDurationMultiplier(), 1.0);
-    assert.equal(browserCtrl.getBotBeatDelayMs(), 280);
+    assert.equal(browserCtrl.getBotBeatDelayMs(), 440);
     assert.equal(formatFxSpeedButtonLabel("1x"), "⚡ 1×");
     assert.equal(formatFxSpeedButtonLabel("2x"), "⚡ 2×");
     assert.equal(formatFxSpeedButtonLabel("instant"), "⚡ Instant");
@@ -256,7 +256,7 @@ describe("Milestone M7F.1 — Tactical Flare Foundation, Motion & Posture Primit
     // Cycle: 1x -> 2x -> instant -> 1x
     assert.equal(browserCtrl.cycleMode(), "2x");
     assert.equal(browserCtrl.getDurationMultiplier(), 0.5);
-    assert.equal(browserCtrl.getBotBeatDelayMs(), 140);
+    assert.equal(browserCtrl.getBotBeatDelayMs(), 220);
     assert.equal(storage.getItem(FX_SPEED_STORAGE_KEY), "2x");
 
     assert.equal(browserCtrl.cycleMode(), "instant");

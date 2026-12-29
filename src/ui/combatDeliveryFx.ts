@@ -770,7 +770,8 @@ function buildAttackDeliverySpecs(input: {
           delayMs: 0,
         },
       ],
-      deliveryArrivalMs: wispBeatMs + 100,
+      deliveryArrivalMs:
+        targetPositions.length > 0 ? wispBeatMs + 240 : wispBeatMs + 100,
     };
   }
 

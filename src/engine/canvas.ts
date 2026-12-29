@@ -62,6 +62,7 @@ import {
   isPieceEffectivelyLocked,
   evaluateUnitDragPermission,
   type UnitDragPermissionResult,
+  shouldSuppressActiveBotHumanOverlays,
 } from "./canvas/canvasTypes";
 import {
   drawBoardAndGrid,
@@ -2816,7 +2817,14 @@ export class BattlefieldCanvas {
         });
       }
     }
-    if (state.activeActivation) {
+    const hoveredUnitIdForBotCheck =
+      this.hovered?.kind === "unit" ? this.hovered.id : null;
+    const suppressBotSpotlights = shouldSuppressActiveBotHumanOverlays(
+      state,
+      this.store.getRefereeOverride(),
+      hoveredUnitIdForBotCheck
+    );
+    if (state.activeActivation && !suppressBotSpotlights) {
       pushUnitSpotlight(state.activeActivation.unitId);
       pushUnitSpotlight(state.activeActivation.fireteamPartnerId);
     }

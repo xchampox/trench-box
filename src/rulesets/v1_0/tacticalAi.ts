@@ -26,6 +26,7 @@ import {
   getPendingCombatPostDamage,
   getPendingCombatPreInjury,
   getPendingCombatScatter,
+  parseActiveAutomaticSequence,
   pickOpponentOptimalScatterCandidate,
   type CombatAttackToggles,
 } from "./combatRules";
@@ -1501,6 +1502,119 @@ export function chooseNextMatchAction(state: MatchState, side: Side, options?: T
         },
         reason: `Claim ${nearRels[0].reliquary.label} with [${profile.code}]`,
       };
+    }
+  }
+
+  // Continue any in-progress AUTOMATIC N ranged burst BEFORE moving, casting spells, or ending activation!
+  const activeAutoSeq = parseActiveAutomaticSequence(act.appliedTriggers);
+  if (
+    activeAutoSeq &&
+    !act.dashFailedEndPending &&
+    !act.reloadEndPending &&
+    !econ.isEngaged
+  ) {
+    const autoAction = extractUnitCombatActions(state, ruleset, profile.id, {
+      activeSequenceActionKey: activeAutoSeq.actionKey,
+    }).find((a) => a.actionKey === activeAutoSeq.actionKey && a.enabled);
+    if (autoAction) {
+      const oppSide = oppositeSide(side);
+      const enemies = listAliveUnits(state, ruleset, oppSide);
+      const spread = autoAction.automaticSpreadInches ?? 6;
+      const prevProf = activeAutoSeq.previousTargetUnitId
+        ? findUnit(state, activeAutoSeq.previousTargetUnitId)?.profile ??
+          state.rosters[oppSide].profiles.find(
+            (p) => p.id === activeAutoSeq.previousTargetUnitId
+          ) ??
+          null
+        : null;
+      const anchorPos = activeAutoSeq.previousTargetPos;
+      const prevTgtId = activeAutoSeq.previousTargetUnitId;
+      let bestFollowUp: ScoredAttack | null = null;
+
+      for (const enemy of enemies) {
+        if (
+          autoAction.focusedFireSameTargetOnly &&
+          prevTgtId &&
+          enemy.profile.id !== prevTgtId
+        ) {
+          continue;
+        }
+        if (
+          prevTgtId &&
+          enemy.profile.id !== prevTgtId &&
+          anchorPos
+        ) {
+          const dist2D = prevProf
+            ? measureBaseEdgeGap2D(
+                { center: { x: anchorPos.x, y: anchorPos.y }, rot: 0, base: prevProf.base },
+                { center: { x: enemy.uState.x, y: enemy.uState.y }, rot: enemy.uState.rot, base: enemy.profile.base }
+              ).gap2D
+            : distance2D(anchorPos, { x: enemy.uState.x, y: enemy.uState.y });
+          const dist3D = measureBaseEdgeGap3D(dist2D, anchorPos.z, enemy.uState.z);
+          if (dist3D > spread + 1e-4) continue;
+        }
+        const followToggles: CombatAttackToggles = {
+          ...(prevTgtId ? { previousTargetId: prevTgtId } : {}),
+        };
+        const pv = buildCombatPreviewContext({
+          state,
+          ruleset,
+          attackerId: profile.id,
+          action: autoAction,
+          targetUnitId: enemy.profile.id,
+          toggles: followToggles,
+          skipMaxSpendProjection: true,
+        });
+        if (!pv?.legality.legal) continue;
+
+        const td = pv.targetDefense;
+        const bloodChoice =
+          td && (enemy.uState.markers.blood ?? 0) > 0
+            ? chooseOptimalBloodSpend({
+                ruleset,
+                targetCurrentBlood: enemy.uState.markers.blood ?? 0,
+                baseInjuryDiceMod: td.baseInjuryDiceMod,
+                netFlatMod: td.netInjuryOnNormal.netFlatMod,
+                bloodbathAvailable: td.bloodbathAvailable,
+                bloodbathCost: td.bloodbathCost,
+                isDeadly: autoAction.parsed.hasDeadly,
+                targetIsGolem: td.isGolem,
+                targetHasUnspentTough: td.hasUnspentTough,
+                targetHasStandfast: td.hasStandfast,
+                targetInSoporificSmog: td.inSoporificSmog,
+              })
+            : null;
+        const finalToggles: Extract<MatchActionPacket, { type: "declare_attack" }>["toggles"] = {
+          ...(bloodChoice?.useBloodbath ? { useBloodbath: true } : {}),
+          ...(bloodChoice && bloodChoice.extraBloodDiceSpent > 0
+            ? { extraBloodDiceSpent: bloodChoice.extraBloodDiceSpent }
+            : {}),
+        };
+        const val = unitThreatValue(enemy.profile, enemy.uState);
+        const util =
+          val *
+            ((pv.odds?.outOfActionProb ?? 0) * 5.2 +
+              (pv.odds?.downProb ?? 0) * 2.4 +
+              (pv.odds?.minorHitProb ?? 0.3) * 0.9) +
+          (enemy.profile.id === prevTgtId ? 0.15 : 0);
+        if (!bestFollowUp || util > bestFollowUp.utility + 1e-4) {
+          bestFollowUp = {
+            packet: {
+              type: "declare_attack",
+              side,
+              unitId: profile.id,
+              actionKey: autoAction.actionKey,
+              targetUnitId: enemy.profile.id,
+              ...(Object.keys(finalToggles).length > 0 ? { toggles: finalToggles } : {}),
+            },
+            utility: util,
+            reason: `Shoot [${enemy.profile.code}] w/ ${autoAction.shortLabel} (${activeAutoSeq.nextSubAttackIndex}/${activeAutoSeq.subAttackTotal} AUTOMATIC follow-up)`,
+          };
+        }
+      }
+      if (bestFollowUp) {
+        return { packet: bestFollowUp.packet, reason: bestFollowUp.reason };
+      }
     }
   }
 

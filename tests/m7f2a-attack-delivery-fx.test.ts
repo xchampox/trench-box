@@ -357,9 +357,10 @@ describe("Milestone M7F.2a — Attack Delivery Primitives (8–15), delayMs Sync
     const s2Mid = ctrl.getVisualUnitPose("s2", { x: 6, y: 10, z: 0 }, 1150);
     assert.notEqual(s2Mid.offsetPxX, 0, "Expected down_shudder to shudder after startMs");
 
-    // Post-impact ooa_decal at nowMs = 1200 transitions into iron-skull + ash/blood ground decal
+    // Post-impact ooa_decal at nowMs = 1200 transitions into indoor-safe over_unit_fx skull + ash/blood ground decal
     const postHarness = createRecordingCanvasHarness();
     drawGroundDecalAnimations(postHarness.rc, postHarness.ctx, snap, 1200);
+    drawOverUnitFxAnimations(postHarness.rc, postHarness.ctx, snap, 1200);
     assert.ok(postHarness.texts.includes("☠"));
     assert.ok(postHarness.strokes.includes(GRIMDARK_FX_THEME.darkCrimsonSplatter.primary));
 

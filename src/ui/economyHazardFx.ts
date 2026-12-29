@@ -471,11 +471,16 @@ export function translateEconomySurvivabilityAndHazardFx(
       return au ? toPoint3D(au) : undefined;
     })();
 
+    // Track which marker kinds already got a full FX burst on this unit so any
+    // remaining marker count changes (e.g. spends/decreases `[4] -> [1]`) still pop the rim badge!
+    const poppedMarkerKinds = new Set<"blood" | "infection" | "sin" | "blessing">();
+
     // -----------------------------------------------------------------------
     // Primitive 16: Blood Splatter & 3–6 Bloodbath Burst (`blood_fx`)
     // -----------------------------------------------------------------------
     const bbInfo = bloodbathUnits.get(unitId);
     if (bbInfo) {
+      poppedMarkerKinds.add("blood");
       specs.push({
         kind: "blood_fx",
         variant: "bloodbath",
@@ -485,10 +490,12 @@ export function translateEconomySurvivabilityAndHazardFx(
         ...(bbInfo.fromPos ?? primaryAtkPos
           ? { fromPos: bbInfo.fromPos ?? primaryAtkPos }
           : {}),
+        unitRadiusInches: baseRadiusInches,
         baseRadiusInches,
         ...withDelay(delayMs),
       });
     } else if (nextBlood > prevBlood) {
+      poppedMarkerKinds.add("blood");
       specs.push({
         kind: "blood_fx",
         variant: "splatter",
@@ -496,6 +503,7 @@ export function translateEconomySurvivabilityAndHazardFx(
         worldPos,
         intensity: nextBlood - prevBlood,
         ...(primaryAtkPos ? { fromPos: primaryAtkPos } : {}),
+        unitRadiusInches: baseRadiusInches,
         baseRadiusInches,
         ...withDelay(delayMs),
       });
@@ -505,11 +513,13 @@ export function translateEconomySurvivabilityAndHazardFx(
     // Primitive 17: Infection Spore Puff & Putrid Drip (`infection_fx`)
     // -----------------------------------------------------------------------
     if (nextInf > prevInf) {
+      poppedMarkerKinds.add("infection");
       specs.push({
         kind: "infection_fx",
         unitId,
         worldPos,
         intensity: nextInf - prevInf,
+        unitRadiusInches: baseRadiusInches,
         baseRadiusInches,
         ...withDelay(delayMs),
       });
@@ -519,12 +529,14 @@ export function translateEconomySurvivabilityAndHazardFx(
     // Primitive 18: Sin Ember & Perversion of God's Laws Gray Snuff (`sin_fx`)
     // -----------------------------------------------------------------------
     if (nextSin > prevSin) {
+      poppedMarkerKinds.add("sin");
       specs.push({
         kind: "sin_fx",
         variant: "ember_gain",
         unitId,
         worldPos,
         intensity: nextSin - prevSin,
+        unitRadiusInches: baseRadiusInches,
         baseRadiusInches,
         ...withDelay(targetRecs.length > 0 ? delayMs : 0),
       });
@@ -543,12 +555,14 @@ export function translateEconomySurvivabilityAndHazardFx(
           (lastActionType === "declare_attack" && unitId !== attackerId) ||
           lastActionType === "resolve_combat_pre_injury");
       if (explicitPerversion || demonicVictimUnderAttack) {
+        poppedMarkerKinds.add("sin");
         specs.push({
           kind: "sin_fx",
           variant: "perversion_snuff",
           unitId,
           worldPos,
           intensity: prevSin - nextSin,
+          unitRadiusInches: baseRadiusInches,
           baseRadiusInches,
           ...withDelay(delayMs),
         });
@@ -559,12 +573,14 @@ export function translateEconomySurvivabilityAndHazardFx(
     // Primitive 19: Blessing Glint & Heal / Cleanse Motes (`blessing_cleanse_fx`)
     // -----------------------------------------------------------------------
     if (nextBless > prevBless) {
+      poppedMarkerKinds.add("blessing");
       specs.push({
         kind: "blessing_cleanse_fx",
         variant: "blessing_glint",
         unitId,
         worldPos,
         intensity: nextBless - prevBless,
+        unitRadiusInches: baseRadiusInches,
         baseRadiusInches,
       });
     }
@@ -579,6 +595,7 @@ export function translateEconomySurvivabilityAndHazardFx(
         unitId,
         worldPos,
         intensity: Math.max(1, totalCleansed),
+        unitRadiusInches: baseRadiusInches,
         baseRadiusInches,
         ...withDelay(
           newCombatLogs.length > 0 && deliveryArrivalMs > 0
@@ -586,6 +603,26 @@ export function translateEconomySurvivabilityAndHazardFx(
             : 0
         ),
       });
+    }
+
+    // Emit lightweight marker_badge_pop for any marker count change (`!=`) not already covered above
+    const markerPairs: Array<["blood" | "infection" | "sin" | "blessing", number, number]> = [
+      ["blood", prevBlood, nextBlood],
+      ["infection", prevInf, nextInf],
+      ["sin", prevSin, nextSin],
+      ["blessing", prevBless, nextBless],
+    ];
+    for (const [mKind, beforeVal, afterVal] of markerPairs) {
+      if (beforeVal !== afterVal && !poppedMarkerKinds.has(mKind)) {
+        specs.push({
+          kind: "marker_badge_pop",
+          unitId,
+          markerKind: mKind,
+          ...withDelay(
+            mKind === "sin" && excludedSinSpenderIds.has(unitId) ? 0 : delayMs
+          ),
+        });
+      }
     }
 
     // -----------------------------------------------------------------------
@@ -600,6 +637,8 @@ export function translateEconomySurvivabilityAndHazardFx(
         variant: "tough_shatter",
         unitId,
         worldPos,
+        ...(primaryAtkPos ? { fromPos: primaryAtkPos } : {}),
+        unitRadiusInches: baseRadiusInches,
         baseRadiusInches,
         ...withDelay(delayMs),
       });
@@ -627,6 +666,7 @@ export function translateEconomySurvivabilityAndHazardFx(
       const poppedTough = toughShatteredUnits.has(t.unitId);
       if (becameDown || becameOoA || poppedTough) continue;
 
+      const tgtRadius = getBaseRadiusInches(prev, t.unitId);
       armourDeflectedUnits.add(t.unitId);
       specs.push({
         kind: "survivability_fx",
@@ -634,7 +674,8 @@ export function translateEconomySurvivabilityAndHazardFx(
         unitId: t.unitId,
         worldPos: toPoint3D(nextU ?? prevU!),
         ...(fromPos ? { fromPos } : {}),
-        baseRadiusInches: getBaseRadiusInches(prev, t.unitId),
+        unitRadiusInches: tgtRadius,
+        baseRadiusInches: tgtRadius,
         ...withDelay(impactDelayFor(t.unitId)),
       });
     }

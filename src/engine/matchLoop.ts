@@ -5257,6 +5257,10 @@ export function beginMoralePhase(
     passedSides: { south: false, north: false },
     turnScored: false,
   };
+  const nextAwaiting = getAwaitingSide(draft, ruleset);
+  if (nextAwaiting) {
+    draft.activeSide = nextAwaiting;
+  }
 }
 
 export function chooseSimultaneousMoraleOrder(
@@ -5269,6 +5273,7 @@ export function chooseSimultaneousMoraleOrder(
   }
   mp.orderFirstSide = firstSide;
   mp.orderDecided = true;
+  draft.activeSide = firstSide;
   return { ok: true };
 }
 
@@ -5472,6 +5477,8 @@ export function resolveSideMoraleCheck(
     mp.passedSides[side] = true;
     descriptor.onMoralePassed?.(draft, ruleset, side);
     syncDeedsVp(draft, ruleset);
+    const nextAw = getAwaitingSide(draft, ruleset);
+    if (nextAw) draft.activeSide = nextAw;
     return {
       ok: true,
       passed: true,
@@ -5502,6 +5509,8 @@ export function resolveSideMoraleCheck(
   }
 
   sideSt.shaken = true;
+  const nextAwShaken = getAwaitingSide(draft, ruleset);
+  if (nextAwShaken) draft.activeSide = nextAwShaken;
   return {
     ok: true,
     passed: false,

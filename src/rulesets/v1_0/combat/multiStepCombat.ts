@@ -101,7 +101,9 @@ import { isGoeticWarlockInHereticWarband } from "../factions/mercenariesPassives
 import { findUnitProfile, listAllBoardUnits } from "./keywordsAndArmour";
 import {
   buildStateWithPendingSinDeltas,
+  clearAutomaticSequenceTriggers,
   extractUnitCombatActions,
+  formatActiveAutomaticSequenceTrigger,
   planDefaultSinDeductions,
   type UnitCombatActionOption,
 } from "./actionExtractor";
@@ -1696,6 +1698,31 @@ function finalizeDeferredCombatSubAttack(input: {
     !endedAttackerActivation &&
     !endsReason &&
     fin.subAttackIndex < fin.subAttackTotal;
+
+  if (draft.activeActivation?.unitId === fin.attackerId) {
+    clearAutomaticSequenceTriggers(draft.activeActivation.appliedTriggers);
+    if (
+      nextSubAttackRecommended &&
+      fin.actionMode === "shoot" &&
+      fin.subAttackIndex < fin.subAttackTotal
+    ) {
+      const prevTgtId = fin.effectiveTargetUnitId ?? fin.targetUnitId ?? null;
+      const prevTgtU = prevTgtId ? draft.units[prevTgtId] : undefined;
+      draft.activeActivation.appliedTriggers.push(
+        formatActiveAutomaticSequenceTrigger({
+          actionKey: fin.actionKey,
+          nextSubAttackIndex: fin.subAttackIndex + 1,
+          subAttackTotal: fin.subAttackTotal,
+          previousTargetUnitId: prevTgtId,
+          previousTargetPos: prevTgtU
+            ? { x: prevTgtU.x, y: prevTgtU.y, z: prevTgtU.z }
+            : fin.targetPoint
+            ? { x: fin.targetPoint.x, y: fin.targetPoint.y, z: fin.targetPoint.z }
+            : null,
+        })
+      );
+    }
+  }
 
   return {
     endedAttackerActivation,

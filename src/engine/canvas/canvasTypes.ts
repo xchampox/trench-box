@@ -355,6 +355,29 @@ export interface CanvasRenderContext {
   screenToWorld(sx: number, sy: number): Point2D;
 }
 
+export function shouldSuppressActiveBotHumanOverlays(
+  state: MatchState,
+  refereeOverride: boolean,
+  hoveredUnitId?: string | null
+): boolean {
+  if (refereeOverride) return false;
+  const activeUnitId = state.activeActivation?.unitId ?? null;
+  if (!activeUnitId) return false;
+  const controllers = state.matchConfig?.controllers;
+  if (!controllers) return false;
+  const isSouthActive = state.rosters.south.profiles.some(
+    (p) => p.id === activeUnitId
+  );
+  const activeSide: Side | null = isSouthActive
+    ? "south"
+    : state.rosters.north.profiles.some((p) => p.id === activeUnitId)
+    ? "north"
+    : null;
+  if (!activeSide || controllers[activeSide] !== "ai") return false;
+  if (hoveredUnitId) return false;
+  return true;
+}
+
 export function drawPillLabel(
   ctx: CanvasRenderingContext2D,
   cx: number,

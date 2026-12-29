@@ -11,6 +11,7 @@
 
 import type {
   CanvasAnimationSpec,
+  FloatingCalloutTone,
   Point3D,
 } from "../engine/canvas/canvasAnimations";
 import { getBaseRadiiInches, pointInPolygon } from "../engine/geometry";
@@ -821,6 +822,7 @@ export function translateMatchStateTransitionToFx(
         kind: "posture_presence",
         variant: "ooa_decal",
         worldPos: toPoint3D(prevU),
+        unitRadiusInches: radiusInches,
         baseRadiusInches: radiusInches,
         ...(prof ? { side: prof.side, unitCode: prof.code } : {}),
         ...(shouldDelayUnitReaction(unitId)
@@ -834,11 +836,17 @@ export function translateMatchStateTransitionToFx(
       const prevDown = isUnitDown(prevU, ruleset);
       const nextDown = isUnitDown(nextU, ruleset);
       if (!prevDown && nextDown) {
+        const atkU =
+          delivery.attackerId && delivery.attackerId !== unitId
+            ? prev.units[delivery.attackerId] ?? next.units[delivery.attackerId]
+            : undefined;
         specs.push({
           kind: "posture_presence",
           variant: "down_shudder",
           unitId,
           worldPos: toPoint3D(nextU),
+          ...(atkU ? { fromPos: toPoint3D(atkU) } : {}),
+          unitRadiusInches: radiusInches,
           baseRadiusInches: radiusInches,
           ...(shouldDelayUnitReaction(unitId)
             ? { delayMs: reactionDelayMs }
@@ -902,6 +910,286 @@ export function translateMatchStateTransitionToFx(
   });
   for (const eSpec of economyHazardSpecs) {
     specs.push(eSpec);
+  }
+
+  // =========================================================================
+  // M7F.3 Compact Rising Grimdark Micro-Callouts (`floating_callout`, max 3/unit)
+  // =========================================================================
+  interface CalloutCandidate {
+    entityKey: string;
+    priority: number;
+    x: number;
+    y: number;
+    z: number;
+    label: string;
+    tone: FloatingCalloutTone;
+    unitRadiusInches: number;
+    delayMs: number;
+  }
+  const calloutBuckets = new Map<string, CalloutCandidate[]>();
+  const pushCallout = (cand: CalloutCandidate): void => {
+    const list = calloutBuckets.get(cand.entityKey) ?? [];
+    if (list.some((existing) => existing.tone === cand.tone)) return;
+    list.push(cand);
+    calloutBuckets.set(cand.entityKey, list);
+  };
+  const entityKeyForPoint = (pos: Point3D, unitId?: string): string =>
+    unitId
+      ? `u:${unitId}`
+      : `p:${pos.x.toFixed(1)},${pos.y.toFixed(1)}`;
+  const hasCombatFumbleForUnit = new Set<string>(
+    newCombatLogs
+      .filter((c) => c.actionOutcome === "FUMBLE")
+      .map((c) => c.attackerId)
+  );
+
+  // Critical Hit callouts from newly committed combat logs
+  for (const entry of newCombatLogs) {
+    if (entry.actionOutcome !== "CRITICAL") continue;
+    const critTargets =
+      entry.targets.length > 0
+        ? entry.targets.map((t) => t.unitId)
+        : typeof lastAction?.targetUnitId === "string"
+        ? [lastAction.targetUnitId]
+        : actionHint?.targetUnitId
+        ? [actionHint.targetUnitId]
+        : [];
+    for (const tid of critTargets) {
+      const tu = next.units[tid] ?? prev.units[tid];
+      if (!tu) continue;
+      pushCallout({
+        entityKey: entityKeyForPoint(tu, tid),
+        priority: 4,
+        x: tu.x,
+        y: tu.y,
+        z: tu.z,
+        label: "⚔ CRIT",
+        tone: "crit",
+        unitRadiusInches: getBaseRadiusInchesForUnit(prev, tid),
+        delayMs: shouldDelayUnitReaction(tid) ? reactionDelayMs : 0,
+      });
+    }
+  }
+
+  // Derive callouts from emitted reaction/economy/hazard specs (automatically inherits delayMs & disambiguation!)
+  for (const sp of specs) {
+    if (sp.kind === "posture_presence" && sp.variant === "ooa_decal") {
+      // Try matching the unit that just transitioned to OoA at this coordinate so callouts stack cleanly
+      let matchedUid: string | undefined;
+      for (const [uid, prevU] of Object.entries(prev.units)) {
+        if (!isUnitOoA(prevU) && isUnitOoA(next.units[uid])) {
+          if (dist2D(prevU, sp.worldPos) <= 0.05) {
+            matchedUid = uid;
+            break;
+          }
+        }
+      }
+      pushCallout({
+        entityKey: entityKeyForPoint(sp.worldPos, matchedUid),
+        priority: 1,
+        x: sp.worldPos.x,
+        y: sp.worldPos.y,
+        z: sp.worldPos.z,
+        label: "☠ OOA",
+        tone: "ooa",
+        unitRadiusInches: sp.unitRadiusInches ?? sp.baseRadiusInches ?? 0.63,
+        delayMs: sp.delayMs ?? 0,
+      });
+    } else if (sp.kind === "posture_presence" && sp.variant === "down_shudder") {
+      pushCallout({
+        entityKey: entityKeyForPoint(sp.worldPos, sp.unitId),
+        priority: 5,
+        x: sp.worldPos.x,
+        y: sp.worldPos.y,
+        z: sp.worldPos.z,
+        label: "↓ DOWN",
+        tone: "down",
+        unitRadiusInches: sp.unitRadiusInches ?? sp.baseRadiusInches ?? 0.63,
+        delayMs: sp.delayMs ?? 0,
+      });
+    } else if (sp.kind === "survivability_fx") {
+      if (sp.variant === "tough_shatter") {
+        pushCallout({
+          entityKey: entityKeyForPoint(sp.worldPos, sp.unitId),
+          priority: 2,
+          x: sp.worldPos.x,
+          y: sp.worldPos.y,
+          z: sp.worldPos.z,
+          label: "💔 TOUGH!",
+          tone: "tough",
+          unitRadiusInches: sp.unitRadiusInches ?? sp.baseRadiusInches ?? 0.63,
+          delayMs: sp.delayMs ?? 0,
+        });
+      } else {
+        pushCallout({
+          entityKey: entityKeyForPoint(sp.worldPos, sp.unitId),
+          priority: 6,
+          x: sp.worldPos.x,
+          y: sp.worldPos.y,
+          z: sp.worldPos.z,
+          label: "🛡 ARMOUR",
+          tone: "armour",
+          unitRadiusInches: sp.unitRadiusInches ?? sp.baseRadiusInches ?? 0.63,
+          delayMs: sp.delayMs ?? 0,
+        });
+      }
+    } else if (sp.kind === "blood_fx") {
+      if (sp.variant === "bloodbath") {
+        pushCallout({
+          entityKey: entityKeyForPoint(sp.worldPos, sp.unitId),
+          priority: 3,
+          x: sp.worldPos.x,
+          y: sp.worldPos.y,
+          z: sp.worldPos.z,
+          label: "🩸 BLOODBATH",
+          tone: "bloodbath",
+          unitRadiusInches: sp.unitRadiusInches ?? sp.baseRadiusInches ?? 0.63,
+          delayMs: sp.delayMs ?? 0,
+        });
+      } else {
+        const gain = Math.max(1, Math.round(sp.intensity ?? 1));
+        pushCallout({
+          entityKey: entityKeyForPoint(sp.worldPos, sp.unitId),
+          priority: 7,
+          x: sp.worldPos.x,
+          y: sp.worldPos.y,
+          z: sp.worldPos.z,
+          label: `+${gain} 🩸`,
+          tone: "blood",
+          unitRadiusInches: sp.unitRadiusInches ?? sp.baseRadiusInches ?? 0.63,
+          delayMs: sp.delayMs ?? 0,
+        });
+      }
+    } else if (sp.kind === "infection_fx") {
+      const gain = Math.max(1, Math.round(sp.intensity ?? 1));
+      pushCallout({
+        entityKey: entityKeyForPoint(sp.worldPos, sp.unitId),
+        priority: 8,
+        x: sp.worldPos.x,
+        y: sp.worldPos.y,
+        z: sp.worldPos.z,
+        label: `+${gain} ☣`,
+        tone: "infection",
+        unitRadiusInches: sp.unitRadiusInches ?? sp.baseRadiusInches ?? 0.63,
+        delayMs: sp.delayMs ?? 0,
+      });
+    } else if (sp.kind === "sin_fx") {
+      const amt = Math.max(1, Math.round(sp.intensity ?? 1));
+      if (sp.variant === "ember_gain") {
+        pushCallout({
+          entityKey: entityKeyForPoint(sp.worldPos, sp.unitId),
+          priority: 9,
+          x: sp.worldPos.x,
+          y: sp.worldPos.y,
+          z: sp.worldPos.z,
+          label: `+${amt} 🔥 SIN`,
+          tone: "sin",
+          unitRadiusInches: sp.unitRadiusInches ?? sp.baseRadiusInches ?? 0.63,
+          delayMs: sp.delayMs ?? 0,
+        });
+      } else {
+        pushCallout({
+          entityKey: entityKeyForPoint(sp.worldPos, sp.unitId),
+          priority: 9,
+          x: sp.worldPos.x,
+          y: sp.worldPos.y,
+          z: sp.worldPos.z,
+          label: `💨 -${amt} SIN`,
+          tone: "sin_snuff",
+          unitRadiusInches: sp.unitRadiusInches ?? sp.baseRadiusInches ?? 0.63,
+          delayMs: sp.delayMs ?? 0,
+        });
+      }
+    } else if (sp.kind === "blessing_cleanse_fx") {
+      if (sp.variant === "blessing_glint") {
+        const amt = Math.max(1, Math.round(sp.intensity ?? 1));
+        pushCallout({
+          entityKey: entityKeyForPoint(sp.worldPos, sp.unitId),
+          priority: 10,
+          x: sp.worldPos.x,
+          y: sp.worldPos.y,
+          z: sp.worldPos.z,
+          label: `+${amt} ✦ BLESS`,
+          tone: "blessing",
+          unitRadiusInches: sp.unitRadiusInches ?? sp.baseRadiusInches ?? 0.63,
+          delayMs: sp.delayMs ?? 0,
+        });
+      } else {
+        pushCallout({
+          entityKey: entityKeyForPoint(sp.worldPos, sp.unitId),
+          priority: 10,
+          x: sp.worldPos.x,
+          y: sp.worldPos.y,
+          z: sp.worldPos.z,
+          label: "✦ CLEANSE",
+          tone: "cleanse",
+          unitRadiusInches: sp.unitRadiusInches ?? sp.baseRadiusInches ?? 0.63,
+          delayMs: sp.delayMs ?? 0,
+        });
+      }
+    } else if (sp.kind === "setback_backlash_fx") {
+      if (sp.variant === "fumble_smoke") {
+        const isFumble = Boolean(sp.unitId && hasCombatFumbleForUnit.has(sp.unitId));
+        pushCallout({
+          entityKey: entityKeyForPoint(sp.worldPos, sp.unitId),
+          priority: 11,
+          x: sp.worldPos.x,
+          y: sp.worldPos.y,
+          z: sp.worldPos.z,
+          label: isFumble ? "💥 FUMBLE" : "⚠ FAIL",
+          tone: "fumble",
+          unitRadiusInches: sp.unitRadiusInches ?? sp.baseRadiusInches ?? 0.63,
+          delayMs: sp.delayMs ?? 0,
+        });
+      } else if (sp.variant === "iron_chain_pin") {
+        pushCallout({
+          entityKey: entityKeyForPoint(sp.worldPos, sp.unitId),
+          priority: 12,
+          x: sp.worldPos.x,
+          y: sp.worldPos.y,
+          z: sp.worldPos.z,
+          label: "⛓ PINNED",
+          tone: "fear",
+          unitRadiusInches: sp.unitRadiusInches ?? sp.baseRadiusInches ?? 0.63,
+          delayMs: sp.delayMs ?? 0,
+        });
+      }
+    } else if (
+      sp.kind === "scenario_hazard_fx" &&
+      (sp.variant === "dangerous_terrain_sparks" ||
+        sp.variant === "volatile_ichor_splash")
+    ) {
+      pushCallout({
+        entityKey: entityKeyForPoint(sp.worldPos, sp.unitId),
+        priority: 13,
+        x: sp.worldPos.x,
+        y: sp.worldPos.y,
+        z: sp.worldPos.z,
+        label: "⚠ HAZARD",
+        tone: "hazard",
+        unitRadiusInches: sp.unitRadiusInches ?? sp.baseRadiusInches ?? 0.63,
+        delayMs: sp.delayMs ?? 0,
+      });
+    }
+  }
+
+  for (const list of calloutBuckets.values()) {
+    list.sort((a, b) => a.priority - b.priority);
+    const top = list.slice(0, 3);
+    for (let idx = 0; idx < top.length; idx++) {
+      const c = top[idx];
+      specs.push({
+        kind: "floating_callout",
+        x: c.x,
+        y: c.y,
+        z: c.z,
+        label: c.label,
+        tone: c.tone,
+        stackIndex: idx,
+        unitRadiusInches: c.unitRadiusInches,
+        ...(c.delayMs > 0 ? { delayMs: c.delayMs } : {}),
+      });
+    }
   }
 
   return specs;

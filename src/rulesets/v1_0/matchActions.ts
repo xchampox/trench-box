@@ -97,18 +97,21 @@ import {
 import {
   applyRetreatOnLeaveHooks,
   buildCombatPreviewContext,
+  clearAutomaticSequenceTriggers,
   collectEligibleRetreatFreeStrikes,
   executeCombatSubAttack,
   executeDirectAttackAgainstFieldShrine,
   executeDirectAttackAgainstScenarioMarker,
   executeRetreatFreeStrikes,
   extractUnitCombatActions,
+  formatActiveAutomaticSequenceTrigger,
   getLockedTenderiserMaulState,
   getPendingCombatLedgeFall,
   getPendingCombatPostDamage,
   getPendingCombatPreInjury,
   getPendingCombatScatter,
   getPendingRetreatFreeStrike,
+  parseActiveAutomaticSequence,
   planDefaultSinDeductions,
   resolveDefenderArmourSplit,
   resolveMultiStepCombatLedgeFall,
@@ -1222,6 +1225,88 @@ function commitCombatPlanWithInterrupts(input: {
   else if (shouldEndActivation) finishActiveActivation(draft, ruleset, descriptor, attackerProf.side);
 }
 
+function pickNextAutomaticSubAttackTarget(input: {
+  state: MatchState;
+  ruleset: RulesetConstants;
+  attackerProf: UnitProfile;
+  action: ReturnType<typeof extractUnitCombatActions>[number];
+  previousTargetUnitId: string | null;
+  previousTargetPos: { x: number; y: number; z: number } | null;
+}): string | null {
+  const { state, ruleset, attackerProf, action, previousTargetUnitId, previousTargetPos } = input;
+  if (previousTargetUnitId) {
+    const prevU = state.units[previousTargetUnitId];
+    if (prevU && !isUnitNonBlocking(prevU, ruleset.statusFlags)) {
+      return previousTargetUnitId;
+    }
+  }
+  if (action.focusedFireSameTargetOnly) {
+    return null;
+  }
+  const oppSide = oppositeSide(attackerProf.side);
+  const spread = action.automaticSpreadInches ?? 6;
+  const anchorPos =
+    previousTargetPos ??
+    (previousTargetUnitId && state.units[previousTargetUnitId]
+      ? {
+          x: state.units[previousTargetUnitId].x,
+          y: state.units[previousTargetUnitId].y,
+          z: state.units[previousTargetUnitId].z,
+        }
+      : null);
+
+  let bestId: string | null = null;
+  let bestScore = Number.NEGATIVE_INFINITY;
+  for (const ep of state.rosters[oppSide].profiles) {
+    const eu = state.units[ep.id];
+    if (!eu || isUnitNonBlocking(eu, ruleset.statusFlags)) continue;
+    if (anchorPos && previousTargetUnitId) {
+      const prevProf = findProfile(state, previousTargetUnitId);
+      const dist = prevProf
+        ? measureBaseEdgeGap2D(
+            { center: { x: anchorPos.x, y: anchorPos.y }, rot: 0, base: prevProf.base },
+            { center: { x: eu.x, y: eu.y }, rot: eu.rot, base: ep.base }
+          ).gap2D
+        : Math.hypot(eu.x - anchorPos.x, eu.y - anchorPos.y);
+      if (dist > spread + 0.05) continue;
+    }
+    const pv = buildCombatPreviewContext({
+      state,
+      ruleset,
+      attackerId: attackerProf.id,
+      action,
+      targetUnitId: ep.id,
+      toggles: previousTargetUnitId ? { previousTargetId: previousTargetUnitId } : undefined,
+      skipMaxSpendProjection: true,
+    });
+    if (!pv?.legality.legal) continue;
+    const score = (pv.odds?.outOfActionProb ?? 0) * 5 + (pv.odds?.downProb ?? 0) * 2 + (pv.odds?.action.hitProb ?? 0.5);
+    if (score > bestScore) {
+      bestScore = score;
+      bestId = ep.id;
+    }
+  }
+  return bestId;
+}
+
+function stripOneShotSubAttackToggles(
+  toggles: CombatAttackToggles | undefined,
+  previousTargetUnitId: string | null
+): CombatAttackToggles | undefined {
+  if (!toggles && !previousTargetUnitId) return undefined;
+  return {
+    ...(toggles ?? {}),
+    useBloodbath: false,
+    extraBloodDiceSpent: 0,
+    extraInfectionDiceSpent: 0,
+    spendTargetBlood: 0,
+    spendTargetBlessings: 0,
+    targetBlessingSpent: 0,
+    useBloodMagic: false,
+    ...(previousTargetUnitId ? { previousTargetId: previousTargetUnitId } : {}),
+  };
+}
+
 function runAttackSequence(input: {
   draft: MatchState;
   before: MatchState;
@@ -1344,12 +1429,21 @@ function runAttackSequence(input: {
     }
   }
 
-  const subTotal =
-    action.canExcruciate && packet.toggles?.useExcruciate
-      ? 2
-      : action.canAutocannonFullAuto && packet.toggles?.useAutocannonFullAuto
-      ? 5
-      : action.subAttackCount;
+  const activeAutoSeq =
+    draft.activeActivation?.unitId === attackerProf.id
+      ? parseActiveAutomaticSequence(draft.activeActivation.appliedTriggers)
+      : null;
+  const isResumingAutoSeq = Boolean(
+    activeAutoSeq && activeAutoSeq.actionKey === action.actionKey
+  );
+  const startSubIdx = isResumingAutoSeq ? activeAutoSeq!.nextSubAttackIndex : 1;
+  const subTotal = isResumingAutoSeq
+    ? activeAutoSeq!.subAttackTotal
+    : action.canExcruciate && packet.toggles?.useExcruciate
+    ? 2
+    : action.canAutocannonFullAuto && packet.toggles?.useAutocannonFullAuto
+    ? 5
+    : action.subAttackCount;
   const perTargetModifiers =
     packet.perTargetModifiers ?? packet.toggles?.perTargetModifiers;
   const perTargetDecisions: Record<string, PerTargetInjuryDecision> = {};
@@ -1379,35 +1473,106 @@ function runAttackSequence(input: {
     };
   }
 
+  let curTargetUnitId = packet.targetUnitId;
+  let prevTargetUnitId: string | null = isResumingAutoSeq
+    ? activeAutoSeq!.previousTargetUnitId
+    : packet.targetUnitId ?? null;
+  let prevTargetPos: { x: number; y: number; z: number } | null = isResumingAutoSeq
+    ? activeAutoSeq!.previousTargetPos
+    : packet.targetUnitId && draft.units[packet.targetUnitId]
+    ? {
+        x: draft.units[packet.targetUnitId].x,
+        y: draft.units[packet.targetUnitId].y,
+        z: draft.units[packet.targetUnitId].z,
+      }
+    : null;
+
   let lastSummary = `[${attackerProf.code}] used ${action.shortLabel}`;
-  for (let subIdx = 1; subIdx <= subTotal; subIdx++) {
-    if (subIdx > 1 && packet.targetUnitId) {
-      const tu = draft.units[packet.targetUnitId];
-      if (!tu || isUnitNonBlocking(tu, ruleset.statusFlags)) break;
+  for (let subIdx = startSubIdx; subIdx <= subTotal; subIdx++) {
+    if (subIdx > startSubIdx && curTargetUnitId) {
+      const tu = draft.units[curTargetUnitId];
+      if (!tu || isUnitNonBlocking(tu, ruleset.statusFlags)) {
+        if (action.actionMode !== "shoot") break;
+        const nextTgt = pickNextAutomaticSubAttackTarget({
+          state: draft,
+          ruleset,
+          attackerProf,
+          action,
+          previousTargetUnitId: prevTargetUnitId,
+          previousTargetPos: prevTargetPos,
+        });
+        if (!nextTgt) break;
+        curTargetUnitId = nextTgt;
+      }
     }
+    const subToggles =
+      subIdx > startSubIdx
+        ? stripOneShotSubAttackToggles(
+            packet.toggles as CombatAttackToggles | undefined,
+            prevTargetUnitId
+          )
+        : isResumingAutoSeq && prevTargetUnitId
+        ? {
+            ...(packet.toggles as CombatAttackToggles | undefined),
+            previousTargetId: prevTargetUnitId,
+          }
+        : (packet.toggles as CombatAttackToggles | undefined);
     const rng = nextDeterministicMatchRng(draft, `atk_${attackerProf.id}_s${subIdx}`);
     const scatterDeg = typeof packet.scatterAngleDeg === "number" ? packet.scatterAngleDeg : Math.floor(rng() * 360);
     const plan = executeCombatSubAttack({
       state: draft, ruleset, attackerId: attackerProf.id, action,
-      targetUnitId: packet.targetUnitId, extraTargetUnitIds: packet.extraTargetUnitIds,
-      targetPoint: packet.targetPoint, toggles: packet.toggles as CombatAttackToggles | undefined,
-      perTargetModifiers,
-      perTargetDecisions, sinDeductionsOverride: packet.sinDeductionsOverride,
-      bloodMagicSinDeductions: packet.bloodMagicSinDeductions,
+      targetUnitId: curTargetUnitId, extraTargetUnitIds: packet.extraTargetUnitIds,
+      targetPoint: packet.targetPoint, toggles: subToggles,
+      perTargetModifiers: subIdx === startSubIdx ? perTargetModifiers : undefined,
+      perTargetDecisions: subIdx === startSubIdx ? perTargetDecisions : undefined,
+      sinDeductionsOverride: subIdx === startSubIdx ? packet.sinDeductionsOverride : undefined,
+      bloodMagicSinDeductions: subIdx === startSubIdx ? packet.bloodMagicSinDeductions : undefined,
       scatterAngleDeg: scatterDeg, subAttackIndex: subIdx, subAttackTotal: subTotal, rng,
     });
-    if (!plan.legal) return subIdx === 1 ? { ok: false, reason: plan.illegalReason ?? "Illegal attack." } : { ok: true, summary: lastSummary };
+    if (!plan.legal) return subIdx === startSubIdx ? { ok: false, reason: plan.illegalReason ?? "Illegal attack." } : { ok: true, summary: lastSummary };
     commitCombatPlanWithInterrupts({
       draft, before, ruleset, descriptor, attackerId: attackerProf.id, action, plan,
       useUnholyTrinketOnFail: packet.toggles?.useUnholyTrinketOnFail,
     });
+    if (curTargetUnitId && draft.units[curTargetUnitId]) {
+      prevTargetUnitId = curTargetUnitId;
+      prevTargetPos = {
+        x: draft.units[curTargetUnitId].x,
+        y: draft.units[curTargetUnitId].y,
+        z: draft.units[curTargetUnitId].z,
+      };
+    }
     if (action.isTenderiserMaul && draft.activeActivation?.unitId === attackerProf.id) {
       if (!draft.activeActivation.appliedTriggers.includes("mulch_mode:crushing")) {
         draft.activeActivation.appliedTriggers.push("mulch_mode:crushing");
       }
     }
+    if (draft.activeActivation?.unitId === attackerProf.id) {
+      clearAutomaticSequenceTriggers(draft.activeActivation.appliedTriggers);
+      if (
+        action.actionMode === "shoot" &&
+        subIdx < subTotal &&
+        plan.nextSubAttackRecommended
+      ) {
+        draft.activeActivation.appliedTriggers.push(
+          formatActiveAutomaticSequenceTrigger({
+            actionKey: action.actionKey,
+            nextSubAttackIndex: subIdx + 1,
+            subAttackTotal: subTotal,
+            previousTargetUnitId: prevTargetUnitId,
+            previousTargetPos: prevTargetPos,
+          })
+        );
+      }
+    }
     lastSummary = `[${attackerProf.code}] ${action.shortLabel} (${plan.combatLogEntry.actionOutcome ?? "OK"})`;
     if (draft.pendingReaction || !draft.activeActivation || draft.scenarioState?.phase === "game_over") break;
+  }
+  if (
+    draft.activeActivation?.unitId === attackerProf.id &&
+    !draft.pendingReaction
+  ) {
+    clearAutomaticSequenceTriggers(draft.activeActivation.appliedTriggers);
   }
   return { ok: true, summary: lastSummary };
 }
@@ -1632,6 +1797,20 @@ export function applyMatchAction(
     draft.actionLog = [...(draft.actionLog ?? []), cleanPacket as SerializedMatchAction];
     return { ok: true, state: draft, awaitingSide: getAwaitingSide(draft, ruleset), summary };
   };
+
+  // RAW v1.1: AUTOMATIC N shots are a single Shoot ACTION and cannot be split across
+  // movement, dashes, spells, or other actions — clear any pending sequence token on non-continuing actions.
+  if (
+    draft.activeActivation &&
+    cleanPacket.type !== "declare_attack" &&
+    cleanPacket.type !== "resolve_reaction" &&
+    cleanPacket.type !== "resolve_combat_scatter" &&
+    cleanPacket.type !== "resolve_combat_pre_injury" &&
+    cleanPacket.type !== "resolve_ledge_fall" &&
+    cleanPacket.type !== "resolve_combat_post_damage"
+  ) {
+    clearAutomaticSequenceTriggers(draft.activeActivation.appliedTriggers);
+  }
 
   switch (cleanPacket.type) {
     case "lock_terrain":
@@ -3020,7 +3199,10 @@ export function applyMatchAction(
       if (!act || act.unitId !== cleanPacket.unitId) return fail("Attacker is not active.");
       const attackerProf = findProfile(draft, cleanPacket.unitId);
       if (!attackerProf) return fail("Attacker profile missing.");
-      const action = extractUnitCombatActions(draft, ruleset, cleanPacket.unitId).find((a) => a.actionKey === cleanPacket.actionKey);
+      const activeSeqForLookup = parseActiveAutomaticSequence(act.appliedTriggers);
+      const action = extractUnitCombatActions(draft, ruleset, cleanPacket.unitId, {
+        activeSequenceActionKey: activeSeqForLookup?.actionKey,
+      }).find((a) => a.actionKey === cleanPacket.actionKey);
       if (!action || !action.enabled) return fail(action?.disabledReason ?? "Combat action unavailable.");
 
       // Micro-Guardrail #2: per-invocation Volatile Reaction arming (skipping only Off-Hand continuation
@@ -3209,41 +3391,111 @@ export function applyMatchAction(
         resolveSideController(draft, oppositeSide(attackerProf.side)) === "human";
       if (cleanPacket.multiStep === true || botAttackingHuman) {
         const hadActiveBeforeMs = Boolean(draft.activeActivation?.unitId === attackerProf.id);
-        const subTotal =
-          action.canExcruciate && cleanPacket.toggles?.useExcruciate
-            ? 2
-            : action.canAutocannonFullAuto &&
-              cleanPacket.toggles?.useAutocannonFullAuto
-            ? 5
-            : action.subAttackCount;
+        const activeAutoSeq = parseActiveAutomaticSequence(
+          draft.activeActivation?.appliedTriggers
+        );
+        const isResumingAutoSeq = Boolean(
+          activeAutoSeq && activeAutoSeq.actionKey === action.actionKey
+        );
+        if (
+          draft.activeActivation &&
+          activeAutoSeq &&
+          activeAutoSeq.actionKey !== action.actionKey
+        ) {
+          clearAutomaticSequenceTriggers(draft.activeActivation.appliedTriggers);
+        }
+        const startSubIdx = isResumingAutoSeq ? activeAutoSeq!.nextSubAttackIndex : 1;
+        const subTotal = isResumingAutoSeq
+          ? activeAutoSeq!.subAttackTotal
+          : action.canExcruciate && cleanPacket.toggles?.useExcruciate
+          ? 2
+          : action.canAutocannonFullAuto &&
+            cleanPacket.toggles?.useAutocannonFullAuto
+          ? 5
+          : action.subAttackCount;
         const atkIsBot =
           resolveSideController(draft, attackerProf.side) === "bot";
-        const maxSwingsThisCall = atkIsBot ? subTotal : 1;
+        // For Bot AUTOMATIC N ranged bursts vs Human, fire 1 shot per beat so each shot gets
+        // crisp pacing, fresh target/Blood evaluation, and seamless Step-2 pause continuation via `auto_seq:`.
+        const maxSwingsEnd =
+          atkIsBot && action.actionMode === "shoot" && subTotal > 1
+            ? startSubIdx
+            : atkIsBot
+            ? subTotal
+            : startSubIdx;
         let curDraft = draft;
         let lastToast = `[${attackerProf.code}] used ${action.shortLabel}`;
         let msFinished = false;
-        for (let subIdx = 1; subIdx <= maxSwingsThisCall; subIdx++) {
-          if (subIdx > 1 && cleanPacket.targetUnitId) {
-            const tu = curDraft.units[cleanPacket.targetUnitId];
-            if (!tu || isUnitNonBlocking(tu, ruleset.statusFlags)) break;
+        let curTargetId = cleanPacket.targetUnitId;
+        let prevTargetId: string | null = isResumingAutoSeq
+          ? activeAutoSeq!.previousTargetUnitId
+          : cleanPacket.targetUnitId ?? null;
+        let prevTargetPos: { x: number; y: number; z: number } | null =
+          isResumingAutoSeq
+            ? activeAutoSeq!.previousTargetPos
+            : cleanPacket.targetUnitId && curDraft.units[cleanPacket.targetUnitId]
+            ? {
+                x: curDraft.units[cleanPacket.targetUnitId].x,
+                y: curDraft.units[cleanPacket.targetUnitId].y,
+                z: curDraft.units[cleanPacket.targetUnitId].z,
+              }
+            : null;
+        for (let subIdx = startSubIdx; subIdx <= maxSwingsEnd; subIdx++) {
+          if (subIdx > startSubIdx && curTargetId) {
+            const tu = curDraft.units[curTargetId];
+            if (!tu || isUnitNonBlocking(tu, ruleset.statusFlags)) {
+              if (action.actionMode !== "shoot") break;
+              const nextTgt = pickNextAutomaticSubAttackTarget({
+                state: curDraft,
+                ruleset,
+                attackerProf,
+                action,
+                previousTargetUnitId: prevTargetId,
+                previousTargetPos: prevTargetPos,
+              });
+              if (!nextTgt) break;
+              curTargetId = nextTgt;
+            }
           }
           const preStepState = curDraft;
+          const stepToggles =
+            subIdx > startSubIdx
+              ? stripOneShotSubAttackToggles(
+                  cleanPacket.toggles as CombatAttackToggles | undefined,
+                  prevTargetId
+                )
+              : isResumingAutoSeq && prevTargetId
+              ? {
+                  ...(cleanPacket.toggles as CombatAttackToggles | undefined),
+                  previousTargetId: prevTargetId,
+                }
+              : (cleanPacket.toggles as CombatAttackToggles | undefined);
           const msRes = startMultiStepCombatSubAttack({
             state: curDraft,
             ruleset,
             attackerId: attackerProf.id,
             action,
-            targetUnitId: cleanPacket.targetUnitId,
+            targetUnitId: curTargetId,
             extraTargetUnitIds: cleanPacket.extraTargetUnitIds,
             targetPoint: cleanPacket.targetPoint,
-            toggles: cleanPacket.toggles as CombatAttackToggles | undefined,
+            toggles: stepToggles,
             perTargetModifiers:
-              cleanPacket.perTargetModifiers ??
-              cleanPacket.toggles?.perTargetModifiers,
-            sinDeductionsOverride: cleanPacket.sinDeductionsOverride,
-            bloodMagicSinDeductions: cleanPacket.bloodMagicSinDeductions,
-            manualActionDice: cleanPacket.manualActionDice,
-            manualInjuryDice: cleanPacket.manualInjuryDice,
+              subIdx === startSubIdx
+                ? cleanPacket.perTargetModifiers ??
+                  cleanPacket.toggles?.perTargetModifiers
+                : undefined,
+            sinDeductionsOverride:
+              subIdx === startSubIdx
+                ? cleanPacket.sinDeductionsOverride
+                : undefined,
+            bloodMagicSinDeductions:
+              subIdx === startSubIdx
+                ? cleanPacket.bloodMagicSinDeductions
+                : undefined,
+            manualActionDice:
+              subIdx === startSubIdx ? cleanPacket.manualActionDice : undefined,
+            manualInjuryDice:
+              subIdx === startSubIdx ? cleanPacket.manualInjuryDice : undefined,
             useUnholyTrinketOnFail: cleanPacket.toggles?.useUnholyTrinketOnFail,
             subAttackIndex: subIdx,
             subAttackTotal: subTotal,
@@ -3257,6 +3509,14 @@ export function applyMatchAction(
           }
           curDraft = msRes.state;
           lastToast = msRes.toastMessage;
+          if (curTargetId && curDraft.units[curTargetId]) {
+            prevTargetId = curTargetId;
+            prevTargetPos = {
+              x: curDraft.units[curTargetId].x,
+              y: curDraft.units[curTargetId].y,
+              z: curDraft.units[curTargetId].z,
+            };
+          }
           if (msRes.committedLogEntry) {
             if (isFromBelowMatch(curDraft)) {
               for (const d of msRes.committedPlan?.unitDeltas ?? []) {

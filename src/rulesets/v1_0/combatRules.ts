@@ -16,6 +16,11 @@ export {
   unitHasSaintsReliquary,
 } from "./combat/keywordsAndArmour";
 export {
+  AUTO_SEQ_TRIGGER_PREFIX,
+  type ActiveAutomaticSequenceState,
+  parseActiveAutomaticSequence,
+  formatActiveAutomaticSequenceTrigger,
+  clearAutomaticSequenceTriggers,
   type UnitCombatActionOption,
   planDefaultSinDeductions,
   filterCombatActionsForMenuGroup,

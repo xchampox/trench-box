@@ -2030,6 +2030,32 @@ export function drawBotPreviewOverlay(
 
   ctx.save();
 
+  // Helper to resolve live visual pose (interpolated slide/arc/lift/recoil) for smooth 🤖 pill & halo tracking
+  const resolveBotOverlayUnitScreen = (
+    unitId: string,
+    u: { x: number; y: number; z: number }
+  ): { world: Point2D; screen: Point2D } => {
+    const vPose = rc.getVisualUnitPose
+      ? rc.getVisualUnitPose(unitId, { x: u.x, y: u.y, z: u.z })
+      : {
+          x: u.x,
+          y: u.y,
+          z: u.z,
+          liftPx: 0,
+          offsetPxX: 0,
+          offsetPxY: 0,
+          alpha: 1,
+        };
+    const baseSc = rc.worldToScreen(vPose.x, vPose.y);
+    return {
+      world: { x: vPose.x, y: vPose.y },
+      screen: {
+        x: baseSc.x + vPose.offsetPxX,
+        y: baseSc.y + vPose.offsetPxY - vPose.liftPx,
+      },
+    };
+  };
+
   // 1. Highlighted target unit rings (charge targets, reaction targets, etc.)
   if (preview.highlightUnitIds && preview.highlightUnitIds.length > 0) {
     for (const uid of preview.highlightUnitIds) {
@@ -2037,7 +2063,7 @@ export function drawBotPreviewOverlay(
       const prof = rc.store.findUnitProfile(uid);
       const u = state.units[uid];
       if (!prof || !u) continue;
-      const sp = rc.worldToScreen(u.x, u.y);
+      const sp = resolveBotOverlayUnitScreen(uid, u).screen;
       const { rx, ry, isRound } = getBaseRadiiInches(prof.base);
       const rxPx = Math.max(5, rx * rc.pxPerInch) + 6;
       const ryPx = Math.max(5, ry * rc.pxPerInch) + 6;
@@ -2056,14 +2082,17 @@ export function drawBotPreviewOverlay(
     }
   }
 
-  // 2. Acting AI unit halo ring (when on board)
+  // 2. Acting Bot unit halo ring (tracks getVisualUnitPose smoothly during slides/flights)
   let pillAnchorWorld: Point2D | null = null;
+  let pillAnchorScreenOverride: Point2D | null = null;
   if (preview.actorUnitId) {
     const actorProf = rc.store.findUnitProfile(preview.actorUnitId);
     const actorUnit = state.units[preview.actorUnitId];
     if (actorProf && actorUnit) {
-      pillAnchorWorld = { x: actorUnit.x, y: actorUnit.y };
-      const sp = rc.worldToScreen(actorUnit.x, actorUnit.y);
+      const resolved = resolveBotOverlayUnitScreen(preview.actorUnitId, actorUnit);
+      pillAnchorWorld = resolved.world;
+      pillAnchorScreenOverride = resolved.screen;
+      const sp = resolved.screen;
       const { rx, ry, isRound } = getBaseRadiiInches(actorProf.base);
       const rxPx = Math.max(5, rx * rc.pxPerInch) + 8;
       const ryPx = Math.max(5, ry * rc.pxPerInch) + 8;
@@ -2284,15 +2313,20 @@ export function drawBotPreviewOverlay(
     const pillW = ctx.measureText(labelText).width + 20;
     ctx.restore();
 
-    let rayP1 = rc.worldToScreen(pillAnchorWorld.x, pillAnchorWorld.y);
+    let rayP1 =
+      !preview.ghostPose && !preview.attackLine && pillAnchorScreenOverride
+        ? pillAnchorScreenOverride
+        : rc.worldToScreen(pillAnchorWorld.x, pillAnchorWorld.y);
     let rayP2 = rayP1;
     if (preview.attackLine) {
-      rayP1 = rc.worldToScreen(preview.attackLine.from.x, preview.attackLine.from.y);
+      rayP1 =
+        pillAnchorScreenOverride ??
+        rc.worldToScreen(preview.attackLine.from.x, preview.attackLine.from.y);
       rayP2 = rc.worldToScreen(preview.attackLine.to.x, preview.attackLine.to.y);
     } else if (preview.pathPoints && preview.pathPoints.length >= 2) {
       const first = preview.pathPoints[0];
       const last = preview.pathPoints[preview.pathPoints.length - 1];
-      rayP1 = rc.worldToScreen(first.x, first.y);
+      rayP1 = pillAnchorScreenOverride ?? rc.worldToScreen(first.x, first.y);
       rayP2 = rc.worldToScreen(last.x, last.y);
     }
 
