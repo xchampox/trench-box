@@ -538,6 +538,7 @@ export interface CommitStagedMoveResult {
 export function commitStagedMoveAction(input: {
   store: EngineStore;
   staged?: StagedMoveGhost | null;
+  eval3DOverride?: EvaluatedMovePath3D | null;
   getOverlaySpec?: (unitId: string) => UnitSpatialOverlaySpec | null;
   onBeforeCommit?: (info: {
     unitId: string;
@@ -595,11 +596,13 @@ export function commitStagedMoveAction(input: {
     };
   }
 
-  const eval3D = evaluateStagedMoveGhost({
-    store,
-    staged: synced,
-    shiftBypass: false,
-  });
+  const eval3D =
+    input.eval3DOverride ??
+    evaluateStagedMoveGhost({
+      store,
+      staged: synced,
+      shiftBypass: false,
+    });
   if (!eval3D) {
     store.clearStagedMove();
     return {

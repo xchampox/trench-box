@@ -35,70 +35,80 @@ import {
   traceOuterTrenchEdges,
 } from "./terrainClassifiers";
 
-export function drawXRayElevationOverlay(rc: CanvasRenderContext, 
+/**
+ * Draws the X-Ray elevation color-tint fill & outer outline for a single walkable deck piece.
+ * Used both by the elevation-interleaved terrain pass (so `objFloorZ` Objective floor reticles
+ * sit cleanly ABOVE walkable floor tints and UNDERNEATH walls/pillars/upper decks) and by the
+ * combined `drawXRayElevationOverlay` helper.
+ */
+export function drawXRayWalkableDeckTint(
+  rc: CanvasRenderContext,
   ctx: CanvasRenderingContext2D,
-  terrain: readonly TerrainPiece[],
-  floorPillIds?: ReadonlySet<string>,
-  sharedPlacedBoxes?: ScreenBadgeBox[],
-  unitScreenRects?: readonly ScreenRect[]
+  piece: TerrainPiece,
+  terrain: readonly TerrainPiece[]
 ): void {
-  if (terrain.length === 0) return;
+  if (piece.points.length < 3) return;
+  if (!isWalkableXRayDeckPiece(piece)) return;
 
-  const placedBoxes: ScreenBadgeBox[] = sharedPlacedBoxes ?? [];
-  const resolvedUnitRects = unitScreenRects ?? getFrameUnitScreenRects(rc);
-
-  // Pass 1: Walkable Elevation Tier Color-Tinting & Sliced Open-Only 1.0" Ledge Drop-Off Rims
-  for (const piece of terrain) {
-    if (piece.points.length < 3) continue;
-    if (!isWalkableXRayDeckPiece(piece)) continue;
-
-    let fillTint: string = XRAY_ELEVATION_THEME.ground.fillTint;
-    let strokeTint: string = XRAY_ELEVATION_THEME.ground.strokeTint;
-    if (piece.floorZ < -0.1) {
-      fillTint = XRAY_ELEVATION_THEME.sunken.fillTint;
-      strokeTint = XRAY_ELEVATION_THEME.sunken.strokeTint;
-    } else if (piece.floorZ > 3.5) {
-      fillTint = XRAY_ELEVATION_THEME.highElevated.fillTint;
-      strokeTint = XRAY_ELEVATION_THEME.highElevated.strokeTint;
-    } else if (piece.floorZ >= 0.5) {
-      fillTint = XRAY_ELEVATION_THEME.midElevated.fillTint;
-      strokeTint = XRAY_ELEVATION_THEME.midElevated.strokeTint;
-    }
-
-    const siblingBreaches = piece.compoundId
-      ? terrain.filter(
-          (other) =>
-            other.id !== piece.id &&
-            other.compoundId === piece.compoundId &&
-            (other.partRole === "breach" ||
-              other.tags.includes("aperture_breach_both"))
-        )
-      : [];
-
-    ctx.save();
-    ctx.beginPath();
-    piece.points.forEach((pt, idx) => {
-      const sp = rc.worldToScreen(pt.x, pt.y);
-      if (idx === 0) ctx.moveTo(sp.x, sp.y);
-      else ctx.lineTo(sp.x, sp.y);
-    });
-    ctx.closePath();
-    ctx.fillStyle = fillTint;
-    ctx.fill();
-    ctx.strokeStyle = strokeTint;
-    ctx.lineWidth = 1.8;
-    const trenchSeams = isTrenchChannelPiece(piece) ? findTrenchSeamEdgeFlags(piece, terrain) : null;
-    if (siblingBreaches.length > 0) {
-      strokePolygonSkippingBreaches(rc, ctx, piece.points, siblingBreaches);
-    } else if (trenchSeams?.some(Boolean)) {
-      traceOuterTrenchEdges(rc, ctx, piece.points, trenchSeams);
-      ctx.stroke();
-    } else {
-      ctx.stroke();
-    }
-    ctx.restore();
+  let fillTint: string = XRAY_ELEVATION_THEME.ground.fillTint;
+  let strokeTint: string = XRAY_ELEVATION_THEME.ground.strokeTint;
+  if (piece.floorZ < -0.1) {
+    fillTint = XRAY_ELEVATION_THEME.sunken.fillTint;
+    strokeTint = XRAY_ELEVATION_THEME.sunken.strokeTint;
+  } else if (piece.floorZ > 3.5) {
+    fillTint = XRAY_ELEVATION_THEME.highElevated.fillTint;
+    strokeTint = XRAY_ELEVATION_THEME.highElevated.strokeTint;
+  } else if (piece.floorZ >= 0.5) {
+    fillTint = XRAY_ELEVATION_THEME.midElevated.fillTint;
+    strokeTint = XRAY_ELEVATION_THEME.midElevated.strokeTint;
   }
 
+  const siblingBreaches = piece.compoundId
+    ? terrain.filter(
+        (other) =>
+          other.id !== piece.id &&
+          other.compoundId === piece.compoundId &&
+          (other.partRole === "breach" ||
+            other.tags.includes("aperture_breach_both"))
+      )
+    : [];
+
+  ctx.save();
+  ctx.beginPath();
+  piece.points.forEach((pt, idx) => {
+    const sp = rc.worldToScreen(pt.x, pt.y);
+    if (idx === 0) ctx.moveTo(sp.x, sp.y);
+    else ctx.lineTo(sp.x, sp.y);
+  });
+  ctx.closePath();
+  ctx.fillStyle = fillTint;
+  ctx.fill();
+  ctx.strokeStyle = strokeTint;
+  ctx.lineWidth = 1.8;
+  const trenchSeams = isTrenchChannelPiece(piece)
+    ? findTrenchSeamEdgeFlags(piece, terrain)
+    : null;
+  if (siblingBreaches.length > 0) {
+    strokePolygonSkippingBreaches(rc, ctx, piece.points, siblingBreaches);
+  } else if (trenchSeams?.some(Boolean)) {
+    traceOuterTrenchEdges(rc, ctx, piece.points, trenchSeams);
+    ctx.stroke();
+  } else {
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+/**
+ * Draws X-Ray open-ledge 1.0" coral drop-off rims and ladder polygon fills/strokes
+ * strictly BEFORE the unified post-terrain pill pass so no geometry strokes can cross pills.
+ */
+export function drawXRayLedgeRimsAndLadderSurfaces(
+  rc: CanvasRenderContext,
+  ctx: CanvasRenderingContext2D,
+  terrain: readonly TerrainPiece[]
+): ComputedXRayLedgeSegment[] {
+  if (terrain.length === 0) return [];
   const { rimSegments, climbPillSegments } =
     computeOpenXRayLedgeSegments(terrain);
 
@@ -134,7 +144,53 @@ export function drawXRayElevationOverlay(rc: CanvasRenderContext,
   }
   ctx.restore();
 
-  // Pass 2: Ladders, Explicit Multi-Floor Apertures (`WIN`, `DOOR`, `BREACH`) & Standalone Climbable Walls
+  // Flush all ladder polygon fills/strokes BEFORE any X-Ray pills draw
+  for (const piece of terrain) {
+    if (piece.points.length < 3 || !isLadderTerrainPiece(piece)) continue;
+    ctx.save();
+    ctx.beginPath();
+    piece.points.forEach((pt, idx) => {
+      const sp = rc.worldToScreen(pt.x, pt.y);
+      if (idx === 0) ctx.moveTo(sp.x, sp.y);
+      else ctx.lineTo(sp.x, sp.y);
+    });
+    ctx.closePath();
+    ctx.fillStyle = XRAY_ELEVATION_THEME.openClimb.ladderFill;
+    ctx.fill();
+    ctx.strokeStyle = XRAY_ELEVATION_THEME.openClimb.stroke;
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  return climbPillSegments;
+}
+
+/**
+ * Unified Post-Terrain X-Ray Pill Pass:
+ * Flushes ALL ladder, aperture (`WIN`/`DOOR`/`BREACH`), standalone climbable wall (`SHEER`),
+ * `Z +X"` floor contour, and open-ledge climb pills strictly AFTER all terrain polygons,
+ * wall outlines, blocking pillars, Objective `( + )` floor reticles, aperture tick strokes,
+ * ledge rims, and ladder fills have finished drawing.
+ */
+export function drawXRayTerrainPills(
+  rc: CanvasRenderContext,
+  ctx: CanvasRenderingContext2D,
+  terrain: readonly TerrainPiece[],
+  floorPillIds?: ReadonlySet<string>,
+  sharedPlacedBoxes?: ScreenBadgeBox[],
+  unitScreenRects?: readonly ScreenRect[],
+  precomputedClimbPillSegments?: readonly ComputedXRayLedgeSegment[]
+): void {
+  if (terrain.length === 0) return;
+
+  const placedBoxes: ScreenBadgeBox[] = sharedPlacedBoxes ?? [];
+  const resolvedUnitRects = unitScreenRects ?? getFrameUnitScreenRects(rc);
+  const climbPillSegments =
+    precomputedClimbPillSegments ??
+    computeOpenXRayLedgeSegments(terrain).climbPillSegments;
+
+  // Pass 2 (Pills Only): Ladders, Explicit Multi-Floor Apertures (`WIN`, `DOOR`, `BREACH`) & Standalone Climbable Walls
   // Placed into `placedBoxes` first so aperture badges stay pinned to their exact wall opening.
   for (const piece of terrain) {
     if (piece.points.length < 3) continue;
@@ -143,19 +199,6 @@ export function drawXRayElevationOverlay(rc: CanvasRenderContext,
 
     if (isLadder) {
       ctx.save();
-      ctx.beginPath();
-      piece.points.forEach((pt, idx) => {
-        const sp = rc.worldToScreen(pt.x, pt.y);
-        if (idx === 0) ctx.moveTo(sp.x, sp.y);
-        else ctx.lineTo(sp.x, sp.y);
-      });
-      ctx.closePath();
-      ctx.fillStyle = XRAY_ELEVATION_THEME.openClimb.ladderFill;
-      ctx.fill();
-      ctx.strokeStyle = XRAY_ELEVATION_THEME.openClimb.stroke;
-      ctx.lineWidth = 2;
-      ctx.stroke();
-
       const c = polygonCentroid(piece.points);
       const sc = rc.worldToScreen(c.x, c.y);
       const axes = computePieceScreenAxes(rc, piece);
@@ -424,6 +467,30 @@ export function drawXRayElevationOverlay(rc: CanvasRenderContext,
     }
     ctx.restore();
   }
+}
+
+export function drawXRayElevationOverlay(
+  rc: CanvasRenderContext,
+  ctx: CanvasRenderingContext2D,
+  terrain: readonly TerrainPiece[],
+  floorPillIds?: ReadonlySet<string>,
+  sharedPlacedBoxes?: ScreenBadgeBox[],
+  unitScreenRects?: readonly ScreenRect[]
+): void {
+  if (terrain.length === 0) return;
+  for (const piece of terrain) {
+    drawXRayWalkableDeckTint(rc, ctx, piece, terrain);
+  }
+  const climbPillSegments = drawXRayLedgeRimsAndLadderSurfaces(rc, ctx, terrain);
+  drawXRayTerrainPills(
+    rc,
+    ctx,
+    terrain,
+    floorPillIds,
+    sharedPlacedBoxes,
+    unitScreenRects,
+    climbPillSegments
+  );
 }
 
 export function drawXRayHudBanner(rc: CanvasRenderContext, ctx: CanvasRenderingContext2D): void {

@@ -2,6 +2,7 @@ import {
   distance2D,
   distanceToPolygonEdges,
   type EvaluatedMovePath3D,
+  isNonStandableBarrierPiece,
   pointInPolygon,
   polygonCentroid,
   roundCoord,
@@ -11,6 +12,10 @@ import type {
 } from "../state";
 import type { MovementContourCache } from "../movementContour";
 import type { Point3D, VisualUnitPose } from "./canvasAnimations";
+import type {
+  ScoutCanvasOverlaySpec,
+  ScoutGhostPose,
+} from "./scoutGhosts";
 import type {
   ActiveDragAllowanceMode,
   BoardConfig,
@@ -28,6 +33,7 @@ import type {
   Point2D,
   RedeployOverlaySpec,
   ScenarioCanvasOverlaySpec,
+  ScenarioMarker,
   Side,
   TerrainPiece,
   UnitProfile,
@@ -218,6 +224,32 @@ export interface BattlefieldCanvasCallbacks {
   shouldSuppressMovementRings?: () => boolean;
   /** Optional predicate suppressing active redeploy range circles & cursor validation pills (e.g. during hands-free playback or Clean HUD). */
   shouldSuppressRedeployOverlay?: () => boolean;
+  /** Optional predicate enabling transient Multi-Ghost Pre-Activation Scouting (`👁 SCOUT`) on canvas drags. */
+  isScoutModeEligible?: () => boolean;
+  /** Optional read-only overlay builder for transient Multi-Ghost Pre-Activation Scouting. */
+  getScoutCanvasOverlay?: (info: {
+    ghosts: ReadonlyMap<string, ScoutGhostPose>;
+    focusedUnitId: string | null;
+    hoveredTargetUnitId: string | null;
+  }) => ScoutCanvasOverlaySpec | null;
+  /** Optional notification whenever transient scout ghosts, focused ghost, or scout hover target changes. */
+  onScoutGhostsChanged?: (info: {
+    ghosts: ReadonlyMap<string, ScoutGhostPose>;
+    focusedUnitId: string | null;
+    hoveredTargetUnitId: string | null;
+    cursorScreen: Point2D | null;
+  }) => void;
+  /** Optional hook invoked on `Alt + Left-Click` on a terrain piece or Objective marker to open the 3D Piece & LoS Inspector. */
+  onInspectTerrain3D?: (target: { kind: "terrain" | "marker"; id: string }) => void;
+  /** Optional rules-agnostic locked-Charge drag evaluator for live continuous 0.00" rim-slide previews & commits. */
+  resolveLockedChargeDragEvaluation?: (input: {
+    unitId: string;
+    desiredPos: Point2D;
+    desiredZ: number | null;
+    desiredRot: number;
+    maxMove: number;
+    effectiveTerrain?: readonly TerrainPiece[];
+  }) => EvaluatedMovePath3D | null;
 }
 
 export type DragState =
@@ -230,6 +262,19 @@ export type DragState =
       startOffsetX: number;
       startOffsetY: number;
       movedPx?: number;
+      rightClickScoutGhostUnitId?: string | null;
+    }
+  | {
+      kind: "scout_ghost_drag";
+      pointerId: number;
+      unitId: string;
+      startedFromGhost: boolean;
+      grabOffsetWorld: Point2D;
+      startScreenX: number;
+      startScreenY: number;
+      movedPx: number;
+      spawnedOrMoved: boolean;
+      cycleStackedUnitOnClickId: string | null;
     }
   | {
       kind: "pick_or_pan";
@@ -370,6 +415,7 @@ export interface CanvasRenderContext {
   readonly lastCursorWorld: Point2D | null;
   readonly domTerrainTooltipActive?: boolean;
   readonly movementContourCache?: MovementContourCache;
+  readonly scoutGhosts?: ReadonlyMap<string, ScoutGhostPose>;
   getVisualUnitPose?(unitId: string, logicalPose: Point3D): VisualUnitPose;
   worldToScreen(wx: number, wy: number): Point2D;
   screenToWorld(sx: number, sy: number): Point2D;
@@ -1384,6 +1430,183 @@ export interface UnitDragPermissionResult {
  * - Outside match activation (Blank Sandbox / Deployment repositioning), preserves free dragging
  *   unless another unit is mid-activation in Clamp mode.
  */
+/**
+ * Resolves the standable surface elevation `objFloorZ` at `(point.x, point.y)` for
+ * elevation-layered Objective `( + )` floor reticles (100% rules-agnostic):
+ * - Ignores `smoke`, `impassable`, `non_standable` barriers (`wall`, `window`, `doorway`),
+ *   solid `cover`/`landmark` blocks, and overhanging upper lofts (`undersideZ !== undefined`)
+ *   so an Objective centered on an interior blocking pillar resolves to the room's walkable
+ *   floor `z`, while an Objective on a solid walkable hill/bastion resolves to that `topZ`.
+ */
+export function resolveObjectiveStandableFloorZ(
+  point: Point2D,
+  terrain: readonly TerrainPiece[],
+  impassableTag = "impassable"
+): number {
+  let highestSolidFloorZ: number | null = null;
+  for (let i = 0; i < terrain.length; i++) {
+    const piece = terrain[i];
+    if (piece.points.length < 3) continue;
+    if (piece.tags.includes("smoke")) continue;
+    if (impassableTag && piece.tags.includes(impassableTag)) continue;
+    if (isNonStandableBarrierPiece(piece)) continue;
+    if (piece.partRole === "cover" || piece.partRole === "landmark") continue;
+    if (piece.undersideZ !== undefined) continue;
+    if (!pointInPolygon(point, piece.points)) continue;
+    if (highestSolidFloorZ === null || piece.floorZ > highestSolidFloorZ) {
+      highestSolidFloorZ = piece.floorZ;
+    }
+  }
+  return highestSolidFloorZ !== null ? roundCoord(highestSolidFloorZ) : 0;
+}
+
+/**
+ * Computes the effective visual elevation top (`layerTopZ`) of a terrain piece for
+ * elevation-sorted terrain / Objective-reticle interleaving.
+ * Walkable sunken trench cavities resolve to their recessed `floorZ` (`< 0"`), while
+ * walkable hills/floors resolve to `floorZ` and walls/pillars/parapets/lofts resolve to
+ * `Math.max(floorZ, blockingZ)`.
+ */
+export function getTerrainPieceLayerTopZ(piece: TerrainPiece): number {
+  if (
+    piece.floorZ < -0.1 &&
+    !isNonStandableBarrierPiece(piece) &&
+    !piece.tags.includes("impassable")
+  ) {
+    return roundCoord(piece.floorZ);
+  }
+  return roundCoord(Math.max(piece.floorZ, piece.blockingZ));
+}
+
+export type TerrainPassDrawItem =
+  | {
+      kind: "terrain";
+      piece: TerrainPiece;
+      layerTopZ: number;
+    }
+  | {
+      kind: "objective_reticle";
+      marker: ScenarioMarker;
+      objFloorZ: number;
+    };
+
+/**
+ * Pure elevation-sorted draw-order planner for the terrain pass (100% rules-agnostic):
+ * - Resolves each uncarried Objective marker's standable surface elevation `objFloorZ` via
+ *   `resolveObjectiveStandableFloorZ` (ignoring `non_standable` / solid blocking pillars & walls).
+ * - Interleaves terrain pieces by `layerTopZ = getTerrainPieceLayerTopZ(piece)` (preserving
+ *   intra-bucket array order) so Objective `( + )` floor reticles draw ABOVE walkable surfaces
+ *   with `topZ <= objFloorZ` and UNDERNEATH walls, interior blocking pillars, `non_standable`
+ *   parapets, and upper lofts whose `topZ > objFloorZ`.
+ * - Smoke banks always flush last after all solid terrain and Objective floor reticles.
+ */
+export function planTerrainAndObjectiveDrawOrder(
+  terrain: readonly TerrainPiece[],
+  scenarioMarkers: readonly ScenarioMarker[],
+  units: MatchState["units"] = {},
+  impassableTag = "impassable"
+): TerrainPassDrawItem[] {
+  const nonSmokeBase: Array<{ piece: TerrainPiece; layerTopZ: number }> = [];
+  const elevatedBridges: Array<{ piece: TerrainPiece; layerTopZ: number }> = [];
+  const smokePieces: Array<{ piece: TerrainPiece; layerTopZ: number }> = [];
+
+  for (const piece of terrain) {
+    const layerTopZ = getTerrainPieceLayerTopZ(piece);
+    if (piece.tags.includes("smoke")) {
+      smokePieces.push({ piece, layerTopZ });
+    } else if (piece.tags.includes("bridge") && piece.floorZ >= 2.0 - 1e-4) {
+      elevatedBridges.push({ piece, layerTopZ });
+    } else {
+      nonSmokeBase.push({ piece, layerTopZ });
+    }
+  }
+
+  const objectiveEntries: Array<{ marker: ScenarioMarker; objFloorZ: number }> =
+    [];
+  for (const marker of scenarioMarkers) {
+    if (marker.kind !== "objective") continue;
+    if (marker.carriedByUnitId && units[marker.carriedByUnitId]) continue;
+    const objFloorZ = resolveObjectiveStandableFloorZ(
+      { x: marker.x, y: marker.y },
+      terrain,
+      impassableTag
+    );
+    objectiveEntries.push({ marker, objFloorZ });
+  }
+
+  if (objectiveEntries.length === 0) {
+    const out: TerrainPassDrawItem[] = [];
+    for (const item of nonSmokeBase) {
+      out.push({ kind: "terrain", piece: item.piece, layerTopZ: item.layerTopZ });
+    }
+    for (const item of elevatedBridges) {
+      out.push({ kind: "terrain", piece: item.piece, layerTopZ: item.layerTopZ });
+    }
+    for (const item of smokePieces) {
+      out.push({ kind: "terrain", piece: item.piece, layerTopZ: item.layerTopZ });
+    }
+    return out;
+  }
+
+  const sortedZs = objectiveEntries
+    .map((e) => e.objFloorZ)
+    .sort((a, b) => a - b);
+  const zLevels: number[] = [];
+  for (const z of sortedZs) {
+    if (zLevels.length === 0 || z - zLevels[zLevels.length - 1] > 0.05) {
+      zLevels.push(z);
+    }
+  }
+
+  const bucketCount = zLevels.length + 1;
+  const baseBuckets: Array<Array<{ piece: TerrainPiece; layerTopZ: number }>> =
+    Array.from({ length: bucketCount }, () => []);
+  const bridgeBuckets: Array<
+    Array<{ piece: TerrainPiece; layerTopZ: number }>
+  > = Array.from({ length: bucketCount }, () => []);
+
+  const resolveBucketIndex = (layerTopZ: number): number => {
+    for (let k = 0; k < zLevels.length; k++) {
+      if (layerTopZ <= zLevels[k] + 0.05) return k;
+    }
+    return zLevels.length;
+  };
+
+  for (const item of nonSmokeBase) {
+    baseBuckets[resolveBucketIndex(item.layerTopZ)].push(item);
+  }
+  for (const item of elevatedBridges) {
+    bridgeBuckets[resolveBucketIndex(item.layerTopZ)].push(item);
+  }
+
+  const out: TerrainPassDrawItem[] = [];
+  for (let b = 0; b < bucketCount; b++) {
+    for (const item of baseBuckets[b]) {
+      out.push({ kind: "terrain", piece: item.piece, layerTopZ: item.layerTopZ });
+    }
+    for (const item of bridgeBuckets[b]) {
+      out.push({ kind: "terrain", piece: item.piece, layerTopZ: item.layerTopZ });
+    }
+    if (b < zLevels.length) {
+      const levelZ = zLevels[b];
+      for (const obj of objectiveEntries) {
+        if (Math.abs(obj.objFloorZ - levelZ) <= 0.05) {
+          out.push({
+            kind: "objective_reticle",
+            marker: obj.marker,
+            objFloorZ: obj.objFloorZ,
+          });
+        }
+      }
+    }
+  }
+
+  for (const item of smokePieces) {
+    out.push({ kind: "terrain", piece: item.piece, layerTopZ: item.layerTopZ });
+  }
+  return out;
+}
+
 export function evaluateUnitDragPermission(
   input: UnitDragPermissionInput
 ): UnitDragPermissionResult {

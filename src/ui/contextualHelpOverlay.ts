@@ -226,7 +226,7 @@ export const CONTEXTUAL_HELP_ZONES: readonly ContextualHelpZoneSpec[] = [
       "#canvas-stage",
     ],
     summary:
-      "2.5D battlefield canvas: Right-Drag/Wheel pan & zoom, drag units to stage moves, Backspace pops waypoints, Q / E cycles stacked hover cards.",
+      "2.5D battlefield canvas: Right-Drag/Wheel pan & zoom, drag units to stage moves, Backspace pops waypoints, Q / E cycles stacked hover cards, Alt+Click terrain: 3D View.",
     preferredSlot: "center",
     accent: "violet",
     priority: 80,

@@ -1,20 +1,27 @@
 import {
+  areBaseAndPolygonOverlapping2D,
   areBasesOverlapping2D,
   baseSupportRadiusInWorldDir,
   collectMatchStateUnitLoSOccluders,
+  computeBaseSupportAtElevation,
   computeLoS25D,
   computeUnitCoverHugContacts,
   detectDangerousTerrainAtPosition,
   distance2D,
+  doesImpassableOrBarrierBlockAtZ,
+  doesPieceSolidMassOverlapUnitZ,
   evaluateMovePath3D,
   getBaseRadiiInches,
   getEffectiveSilhouetteHeight,
+  getStackedWalkableFloorsAtPoint,
   getTerrainFloorAtPoint,
   isBaseInAreaTerrain,
+  isNonStandableBarrierPiece,
   isUnitNonBlocking,
   measureBaseEdgeGap2D,
   measureBaseEdgeGap3D,
   normalizeDegrees,
+  pointInPolygon,
   roundCoord,
   type EvaluatedMovePath3D,
   type UnitFootprint3D,
@@ -3483,6 +3490,9 @@ export interface ResolvedLockedChargeResult {
   landingZ: number;
   rot: number;
   spentInches: number;
+  firstContactCost?: number;
+  slidArcCost?: number;
+  isRimSlide?: boolean;
   gapToTarget3D: number;
   gapToTarget2D: number;
   chargeSucceeded: boolean;
@@ -3765,10 +3775,14 @@ export function resolveLockedChargeDestination(
     }
   }
 
-  // Step B: Check RAW v1.1 legal exceptions for explicit `desiredPos`:
+  // Step B: Check RAW v1.1 legal exceptions / continuations for explicit `desiredPos`:
   // 1) Diving Charge (p. 22): >= 3.0" Jump Down landing within 1.0" of target `T`
-  // 2) Suicidal Bravery multi-charge rim slide (pp. 18, 79): stays in 0.00" contact with `T`
-  //    AND finishes within <= 1.0" of at least 1 OTHER enemy model within `chargeBudget`.
+  // 2) Continuous 0.00" Base-Contact Rim-Slide (p. 18): after reaching initial shortest-route
+  //    0.00" contact (`firstContactCost`), allow sliding continuously CW or CCW along T's 0.00"
+  //    contact ring up to `remainingBudget = chargeBudget - firstContactCost`, clamping cleanly
+  //    against impassable walls, non_standable barriers, board edges, unit overlaps, sunken-trench
+  //    rim straddles, and untraversable elevation cliffs. Supports both single-target positioning
+  //    wraps AND `Suicidal Bravery` multi-enemy tags in one unified continuous solver.
   const minDiveDrop =
     ruleset.movement.divingChargeMinDropInches ??
     ruleset.movement.fallMinDropInches ??
@@ -3797,6 +3811,9 @@ export function resolveLockedChargeDestination(
         landingZ: desiredEval.landingZ,
         rot,
         spentInches: desiredEval.spentInches,
+        firstContactCost: desiredEval.spentInches,
+        slidArcCost: 0,
+        isRimSlide: false,
         gapToTarget3D: desiredEval.gap3D,
         gapToTarget2D: desiredEval.gap2D,
         chargeSucceeded: true,
@@ -3808,88 +3825,512 @@ export function resolveLockedChargeDestination(
       };
     }
 
-    // Exception 2: Suicidal Bravery rim slide (contact with T + within <= 1.0" of another enemy)
-    if (bestCanonical.valid && bestCanonical.gap3D <= 0.08) {
-      // Project desiredPt onto T's exact 0.00" base-contact rim if near it
-      const dirToDesired = {
-        x: desiredPt.x - tState.x,
-        y: desiredPt.y - tState.y,
-      };
-      const dirLen = Math.hypot(dirToDesired.x, dirToDesired.y);
-      const rimPt: Point2D =
-        dirLen > 1e-4
-          ? {
-              x: roundCoord(
-                tState.x + (dirToDesired.x / dirLen) * contactDistApprox
-              ),
-              y: roundCoord(
-                tState.y + (dirToDesired.y / dirLen) * contactDistApprox
-              ),
-            }
-          : desiredPt;
+    // Unified Continuous 0.00" Base-Contact Rim-Slide (single-target + Suicidal Bravery multi-charge)
+    const firstContactPos = bestCanonical.landingPos;
+    const firstContactZ = bestCanonical.landingZ;
+    const firstContactCost = bestCanonical.spentInches;
+    const remainingBudget = roundCoord(chargeBudget - firstContactCost);
+    const distDesiredToTargetCenter = distance2D(desiredPt, {
+      x: tState.x,
+      y: tState.y,
+    });
+    const distDesiredToFirstContact = distance2D(desiredPt, firstContactPos);
 
-      const tryPts = [desiredPt, rimPt];
-      for (const tryPt of tryPts) {
-        const g2Check = measureBaseEdgeGap2D(
-          { center: tryPt, rot, base: charger.base },
-          {
-            center: { x: tState.x, y: tState.y },
-            rot: tState.rot,
-            base: target.base,
-          }
-        ).gap2D;
-        if (g2Check > 0.09) continue;
+    // Preserve deterministic default when Sparring Bot, matchFuzzer, or a direct click targets the enemy center
+    if (
+      bestCanonical.valid &&
+      bestCanonical.gap3D <= 0.08 &&
+      remainingBudget > 0.02 &&
+      distDesiredToTargetCenter > 0.15 &&
+      distDesiredToFirstContact > 0.04
+    ) {
+      const startAngle = Math.atan2(
+        firstContactPos.y - tState.y,
+        firstContactPos.x - tState.x
+      );
+      const desiredAngle = Math.atan2(
+        desiredPt.y - tState.y,
+        desiredPt.x - tState.x
+      );
+      let deltaAngle = desiredAngle - startAngle;
+      while (deltaAngle > Math.PI) deltaAngle -= Math.PI * 2;
+      while (deltaAngle <= -Math.PI) deltaAngle += Math.PI * 2;
 
-        const otherEngagedAtTry = activeEnemies
-          .filter((e) => e.profile.id !== targetUnitId)
-          .filter((e) => {
-            const g2o = measureBaseEdgeGap2D(
-              { center: tryPt, rot, base: charger.base },
+      if (Math.abs(deltaAngle) >= 0.02) {
+        const impassableTag = ruleset.movement.impassableTag || "impassable";
+        const difficultTag = ruleset.movement.difficultTag || "difficult";
+        const slopeTags = ruleset.movement.slopeTags ?? ["slope", "ramp"];
+        const freeStep = ruleset.movement.freeStepUpMaxInches ?? 1.0;
+        const openClimbMax = ruleset.movement.trenchFreeExitMaxInches ?? 3.0;
+        const fallMinDrop = ruleset.movement.fallMinDropInches ?? 3.0;
+        const minAreaOverlap =
+          ruleset.movement.areaTerrainMinOverlapRatio ?? 0.5;
+        const maxOverhang = Math.max(
+          0,
+          Math.min(1, ruleset.movement.maxLedgeOverhangRatio ?? 0.4)
+        );
+        const minSupportRatio = 1 - maxOverhang;
+
+        const computeContactRingPointAtAngle = (theta: number): Point2D => {
+          const cosT = Math.cos(theta);
+          const sinT = Math.sin(theta);
+          const rC = baseSupportRadiusInWorldDir(rot, charger.base, {
+            x: -cosT,
+            y: -sinT,
+          });
+          const rT = baseSupportRadiusInWorldDir(tState.rot, target.base, {
+            x: cosT,
+            y: sinT,
+          });
+          let dist = rC + rT + 0.004;
+          for (let iter = 0; iter < 3; iter++) {
+            const probe: Point2D = {
+              x: tState.x + cosT * dist,
+              y: tState.y + sinT * dist,
+            };
+            const g2 = measureBaseEdgeGap2D(
+              { center: probe, rot, base: charger.base },
               {
-                center: { x: e.state.x, y: e.state.y },
-                rot: e.state.rot,
-                base: e.profile.base,
+                center: { x: tState.x, y: tState.y },
+                rot: tState.rot,
+                base: target.base,
               }
             ).gap2D;
-            return (
-              measureBaseEdgeGap3D(g2o, tState.z, e.state.z) <=
-              meleeRange + 1e-4
-            );
-          })
-          .map((e) => e.profile.id);
-
-        if (otherEngagedAtTry.length === 0) continue;
-
-        const slideEval = evaluateRawPoints(
-          [
-            { x: cState.x, y: cState.y },
-            bestCanonical.landingPos,
-            tryPt,
-          ],
-          {
-            preferredTargetZ: tState.z,
-            exemptIds: [targetUnitId, ...otherEngagedAtTry],
+            const err = g2 - 0.004;
+            if (Math.abs(err) <= 0.002) break;
+            dist = Math.max(0.05, dist - err);
           }
-        );
-        const slideTouchesTarget = slideEval.gap3D <= 0.09;
-        const slideTouchesOther = slideEval.engagedEnemyIds.some(
-          (id) => id !== targetUnitId
-        );
-        if (slideEval.valid && slideTouchesTarget && slideTouchesOther) {
+          return {
+            x: roundCoord(tState.x + cosT * dist),
+            y: roundCoord(tState.y + sinT * dist),
+          };
+        };
+
+        const evaluateArcPoseAtAngle = (
+          theta: number,
+          prevZ: number
+        ):
+          | {
+              ok: true;
+              pt: Point2D;
+              z: number;
+              gap2D: number;
+              gap3D: number;
+            }
+          | { ok: false } => {
+          const pt = computeContactRingPointAtAngle(theta);
+          if (
+            pt.x < supX - 1e-3 ||
+            pt.x > state.board.width - supX + 1e-3 ||
+            pt.y < supY - 1e-3 ||
+            pt.y > state.board.height - supY + 1e-3
+          ) {
+            return { ok: false };
+          }
+
+          const stackedFloors = getStackedWalkableFloorsAtPoint(
+            pt,
+            effHeight,
+            terrain,
+            ruleset.movement
+          );
+          const candidateFloors =
+            stackedFloors.length > 0
+              ? stackedFloors
+              : [getTerrainFloorAtPoint(pt, terrain, impassableTag)];
+          let candZ = candidateFloors[0];
+          let bestFloorScore = Number.POSITIVE_INFINITY;
+          for (const f of candidateFloors) {
+            const score =
+              Math.abs(f - prevZ) + Math.abs(f - tState.z) * 0.25;
+            if (score < bestFloorScore) {
+              bestFloorScore = score;
+              candZ = f;
+            }
+          }
+          candZ = roundCoord(candZ);
+
+          const dz = candZ - prevZ;
+          if (!charger.fly) {
+            if (dz > openClimbMax + 1e-4) return { ok: false };
+            if (dz < -(fallMinDrop - 1e-4)) return { ok: false };
+          }
+
+          const g2 = measureBaseEdgeGap2D(
+            { center: pt, rot, base: charger.base },
+            {
+              center: { x: tState.x, y: tState.y },
+              rot: tState.rot,
+              base: target.base,
+            }
+          ).gap2D;
+          const g3 = measureBaseEdgeGap3D(g2, candZ, tState.z);
+          if (g3 > 0.09) return { ok: false };
+
+          const fp = { center: pt, rot, base: charger.base };
+          if (
+            !isFootprintCleanAgainstSunkenTrenches(
+              fp,
+              candZ,
+              terrain,
+              ruleset.movement.trenchTag
+            )
+          ) {
+            return { ok: false };
+          }
+
+          for (const b of blockers) {
+            if (Math.abs(b.z - candZ) >= 2.0) continue;
+            if (
+              areBasesOverlapping2D(fp, {
+                center: b.center,
+                rot: b.rot,
+                base: b.base,
+              })
+            ) {
+              return { ok: false };
+            }
+          }
+
+          for (const piece of terrain) {
+            if (piece.points.length < 3) continue;
+            if (piece.tags.includes("smoke")) continue;
+            if (
+              piece.undersideZ !== undefined &&
+              candZ + effHeight <= piece.undersideZ + 1e-4
+            ) {
+              continue;
+            }
+            const isImp =
+              piece.tags.includes(impassableTag) &&
+              doesImpassableOrBarrierBlockAtZ(
+                piece,
+                candZ,
+                effHeight,
+                impassableTag
+              );
+            const isBar =
+              isNonStandableBarrierPiece(piece) &&
+              doesPieceSolidMassOverlapUnitZ(piece, candZ, effHeight);
+            const isSheer =
+              !piece.tags.some((t) => slopeTags.includes(t)) &&
+              !piece.tags.includes("ladder") &&
+              piece.floorZ > candZ + freeStep + 1e-4;
+            if (!isImp && !isBar && !isSheer) continue;
+            if (
+              pointInPolygon(pt, piece.points) ||
+              areBaseAndPolygonOverlapping2D(fp, piece.points, 1e-3)
+            ) {
+              return { ok: false };
+            }
+          }
+
+          if (candZ > 0.05) {
+            const sup = computeBaseSupportAtElevation(
+              pt,
+              rot,
+              charger.base,
+              candZ,
+              terrain,
+              ruleset.movement
+            );
+            if (sup.supportedRatio < minSupportRatio - 1e-3) {
+              return { ok: false };
+            }
+          }
+
           return {
             ok: true,
-            landingPos: slideEval.landingPos,
-            landingZ: slideEval.landingZ,
+            pt,
+            z: candZ,
+            gap2D: roundCoord(g2),
+            gap3D: roundCoord(g3),
+          };
+        };
+
+        const computeArcStepCost = (
+          fromPt: Point2D,
+          fromZ: number,
+          toPt: Point2D,
+          toZ: number
+        ): { horiz: number; cost: number; inDifficult: boolean } => {
+          const horiz = distance2D(fromPt, toPt);
+          const dz = toZ - fromZ;
+          const inDifficult =
+            !ignoreDifficultTerrain &&
+            !charger.fly &&
+            terrain.some(
+              (piece) =>
+                piece.points.length >= 3 &&
+                piece.tags.includes(difficultTag) &&
+                Math.abs(piece.floorZ - toZ) <= freeStep + 1e-4 &&
+                isBaseInAreaTerrain(
+                  { center: toPt, rot, base: charger.base },
+                  piece.points,
+                  minAreaOverlap
+                )
+            );
+          const horizCost = inDifficult ? horiz * 2 : horiz;
+          const vertCost =
+            !charger.fly && dz > freeStep + 1e-4 ? dz : 0;
+          return { horiz, cost: horizCost + vertCost, inDifficult };
+        };
+
+        const avgRingR = Math.max(
+          0.25,
+          distance2D(firstContactPos, { x: tState.x, y: tState.y })
+        );
+        // Step size strictly <= 0.05" along the contact ring arc
+        const stepRad = Math.min(0.045 / avgRingR, Math.abs(deltaAngle));
+        const numSteps = Math.max(
+          1,
+          Math.ceil(Math.abs(deltaAngle) / Math.max(1e-4, stepRad))
+        );
+        const dTheta = deltaAngle / numSteps;
+
+        let lastValidAngle = startAngle;
+        let lastValidPos = firstContactPos;
+        let lastValidZ = firstContactZ;
+        let lastGap2D = bestCanonical.gap2D;
+        let lastGap3D = bestCanonical.gap3D;
+        let accumArcCost = 0;
+        let accumHorizDist = 0;
+        let traversedDifficultOnArc = false;
+        let wasClampedOnArc = false;
+        const arcWaypoints: Point2D[] = [firstContactPos];
+        const arcSampledPoses: Array<{ pt: Point2D; z: number }> = [];
+
+        for (let k = 1; k <= numSteps; k++) {
+          const theta = startAngle + dTheta * k;
+          const evPose = evaluateArcPoseAtAngle(theta, lastValidZ);
+          if (!evPose.ok) {
+            // Bisect between lastValidAngle and blocked theta for smooth flush clamping
+            let lo = lastValidAngle;
+            let hi = theta;
+            let bestSub: {
+              angle: number;
+              pt: Point2D;
+              z: number;
+              gap2D: number;
+              gap3D: number;
+              horiz: number;
+              cost: number;
+              inDifficult: boolean;
+            } | null = null;
+            for (let iter = 0; iter < 6; iter++) {
+              const mid = (lo + hi) * 0.5;
+              const subEv = evaluateArcPoseAtAngle(mid, lastValidZ);
+              if (subEv.ok) {
+                const subStep = computeArcStepCost(
+                  lastValidPos,
+                  lastValidZ,
+                  subEv.pt,
+                  subEv.z
+                );
+                if (accumArcCost + subStep.cost <= remainingBudget + 1e-4) {
+                  lo = mid;
+                  bestSub = {
+                    angle: mid,
+                    pt: subEv.pt,
+                    z: subEv.z,
+                    gap2D: subEv.gap2D,
+                    gap3D: subEv.gap3D,
+                    horiz: subStep.horiz,
+                    cost: subStep.cost,
+                    inDifficult: subStep.inDifficult,
+                  };
+                } else {
+                  hi = mid;
+                }
+              } else {
+                hi = mid;
+              }
+            }
+            if (bestSub) {
+              accumArcCost += bestSub.cost;
+              accumHorizDist += bestSub.horiz;
+              if (bestSub.inDifficult) traversedDifficultOnArc = true;
+              lastValidAngle = bestSub.angle;
+              lastValidPos = bestSub.pt;
+              lastValidZ = bestSub.z;
+              lastGap2D = bestSub.gap2D;
+              lastGap3D = bestSub.gap3D;
+              arcWaypoints.push(bestSub.pt);
+              arcSampledPoses.push({ pt: bestSub.pt, z: bestSub.z });
+            }
+            wasClampedOnArc = true;
+            break;
+          }
+
+          const step = computeArcStepCost(
+            lastValidPos,
+            lastValidZ,
+            evPose.pt,
+            evPose.z
+          );
+          if (accumArcCost + step.cost > remainingBudget + 1e-4) {
+            // Bisect between lastValidAngle and theta to consume exact remainingBudget
+            let lo = lastValidAngle;
+            let hi = theta;
+            let bestSub: {
+              angle: number;
+              pt: Point2D;
+              z: number;
+              gap2D: number;
+              gap3D: number;
+              horiz: number;
+              cost: number;
+              inDifficult: boolean;
+            } | null = null;
+            for (let iter = 0; iter < 6; iter++) {
+              const mid = (lo + hi) * 0.5;
+              const subEv = evaluateArcPoseAtAngle(mid, lastValidZ);
+              if (subEv.ok) {
+                const subStep = computeArcStepCost(
+                  lastValidPos,
+                  lastValidZ,
+                  subEv.pt,
+                  subEv.z
+                );
+                if (accumArcCost + subStep.cost <= remainingBudget + 1e-4) {
+                  lo = mid;
+                  bestSub = {
+                    angle: mid,
+                    pt: subEv.pt,
+                    z: subEv.z,
+                    gap2D: subEv.gap2D,
+                    gap3D: subEv.gap3D,
+                    horiz: subStep.horiz,
+                    cost: subStep.cost,
+                    inDifficult: subStep.inDifficult,
+                  };
+                } else {
+                  hi = mid;
+                }
+              } else {
+                hi = mid;
+              }
+            }
+            if (bestSub) {
+              accumArcCost += bestSub.cost;
+              accumHorizDist += bestSub.horiz;
+              if (bestSub.inDifficult) traversedDifficultOnArc = true;
+              lastValidAngle = bestSub.angle;
+              lastValidPos = bestSub.pt;
+              lastValidZ = bestSub.z;
+              lastGap2D = bestSub.gap2D;
+              lastGap3D = bestSub.gap3D;
+              arcWaypoints.push(bestSub.pt);
+              arcSampledPoses.push({ pt: bestSub.pt, z: bestSub.z });
+            }
+            wasClampedOnArc = true;
+            break;
+          }
+
+          accumArcCost += step.cost;
+          accumHorizDist += step.horiz;
+          if (step.inDifficult) traversedDifficultOnArc = true;
+          lastValidAngle = theta;
+          lastValidPos = evPose.pt;
+          lastValidZ = evPose.z;
+          lastGap2D = evPose.gap2D;
+          lastGap3D = evPose.gap3D;
+          arcSampledPoses.push({ pt: evPose.pt, z: evPose.z });
+          if (
+            k === numSteps ||
+            distance2D(arcWaypoints[arcWaypoints.length - 1], evPose.pt) >= 0.14
+          ) {
+            arcWaypoints.push(evPose.pt);
+          }
+        }
+
+        if (accumHorizDist > 0.02) {
+          const lastWp = arcWaypoints[arcWaypoints.length - 1];
+          if (!lastWp || distance2D(lastWp, lastValidPos) > 1e-3) {
+            arcWaypoints.push(lastValidPos);
+          }
+          const totalEffective = roundCoord(
+            Math.min(chargeBudget, firstContactCost + accumArcCost)
+          );
+          const totalHoriz = roundCoord(
+            bestCanonical.ev.horizLength + accumHorizDist
+          );
+          const baseClampedPath =
+            bestCanonical.ev.clampedPath.length > 0
+              ? bestCanonical.ev.clampedPath
+              : [{ x: cState.x, y: cState.y }, firstContactPos];
+          const mergedClampedPath = [
+            ...baseClampedPath,
+            ...arcWaypoints.slice(1),
+          ];
+
+          // Preserve dangerous terrain detection along the slid contact arc
+          const dangerousEvents = [...bestCanonical.ev.dangerousTerrainEvents];
+          const seenDangerIds = new Set(
+            dangerousEvents.map((ev) => ev.terrainId)
+          );
+          const hazardTagSet = new Set(bestCanonical.ev.traversedHazardTags);
+          for (const sample of arcSampledPoses) {
+            const dEv = detectDangerousTerrainAtPosition({
+              pos: sample.pt,
+              z: sample.z,
+              rot,
+              base: charger.base,
+              terrain,
+              movementRules: ruleset.movement,
+            });
+            if (dEv && !seenDangerIds.has(dEv.terrainId)) {
+              seenDangerIds.add(dEv.terrainId);
+              dangerousEvents.push(dEv);
+              const pieceTags =
+                terrain.find((tp) => tp.id === dEv.terrainId)?.tags ?? [];
+              for (const tag of pieceTags) hazardTagSet.add(tag);
+            }
+          }
+
+          const mergedEvalPath: EvaluatedMovePath3D = {
+            ...bestCanonical.ev,
+            landingPos: lastValidPos,
+            landingZ: lastValidZ,
+            desiredEndZ: lastValidZ,
+            horizLength: totalHoriz,
+            effectiveMoveDist: totalEffective,
+            clampedEffectiveDist: totalEffective,
+            isClamped: wasClampedOnArc,
+            overshoot: 0,
+            clampedPath: mergedClampedPath,
+            routedPath: mergedClampedPath,
+            overshootPath: [],
+            dangerousTerrainEvents: dangerousEvents,
+            traversedHazardTags: Array.from(hazardTagSet),
+            traversedDifficultPenalty:
+              bestCanonical.ev.traversedDifficultPenalty ||
+              traversedDifficultOnArc,
+          };
+
+          const engagedAtSlide = measureEngagedEnemies(
+            lastValidPos,
+            lastValidZ
+          );
+          return {
+            ok: true,
+            landingPos: lastValidPos,
+            landingZ: lastValidZ,
             rot,
-            spentInches: slideEval.spentInches,
-            gapToTarget3D: slideEval.gap3D,
-            gapToTarget2D: slideEval.gap2D,
+            spentInches: totalEffective,
+            firstContactCost: roundCoord(firstContactCost),
+            slidArcCost: roundCoord(accumArcCost),
+            isRimSlide: true,
+            gapToTarget3D: lastGap3D,
+            gapToTarget2D: lastGap2D,
             chargeSucceeded: true,
             shortByInches: 0,
-            isRimSlideMultiCharge: true,
+            isRimSlideMultiCharge: engagedAtSlide.some(
+              (id) => id !== targetUnitId
+            ),
             isDivingCharge: false,
-            engagedEnemyIds: slideEval.engagedEnemyIds,
-            evalPath: slideEval.ev,
+            engagedEnemyIds: engagedAtSlide,
+            evalPath: mergedEvalPath,
           };
         }
       }
@@ -3912,6 +4353,9 @@ export function resolveLockedChargeDestination(
     landingZ: bestCanonical.landingZ,
     rot,
     spentInches: bestCanonical.spentInches,
+    firstContactCost: bestCanonical.spentInches,
+    slidArcCost: 0,
+    isRimSlide: false,
     gapToTarget3D: bestCanonical.gap3D,
     gapToTarget2D: bestCanonical.gap2D,
     chargeSucceeded,

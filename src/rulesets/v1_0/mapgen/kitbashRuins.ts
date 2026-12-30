@@ -262,8 +262,9 @@ export function buildKitbashedMultiWingRuinPrefab(
           partRole: "wall",
           floorZ: 8.4,
           blockingZ: 8.4,
+          undersideZ: 5.8,
           tags: ["impassable", "blocking", "cover", "wall"],
-          localPoints: rectPts(-3.2, -2.5, -2.4, -1.7),
+          localPoints: rectPts(-3.2, -2.5, -2.75, -1.65),
         },
         {
           partKey: "belfry_parapet",
@@ -274,7 +275,7 @@ export function buildKitbashedMultiWingRuinPrefab(
           blockingZ: 7.0,
           undersideZ: 5.75,
           tags: ["elevated", "cover", "blocking", "non_standable"],
-          localPoints: rectPts(-2.4, -2.05, -1.0, -1.65),
+          localPoints: rectPts(-2.75, -2.5, -0.95, -2.05),
         },
         {
           partKey: "belfry_upper_ladder",
@@ -345,12 +346,12 @@ export function buildKitbashedMultiWingRuinPrefab(
         undersideZ: 2.75,
         tags: ["elevated", "climbable", "cover"],
         localPoints: [
-          { x: -3.0, y: 0.4 },
+          { x: -2.9, y: 0.4 },
           { x: 2.65, y: 0.4 },
           { x: 2.65, y: 1.65 },
           { x: -1.0, y: 1.65 },
-          { x: -1.0, y: 2.4 },
-          { x: -3.0, y: 2.4 },
+          { x: -1.0, y: 2.1 },
+          { x: -2.9, y: 2.1 },
         ],
       },
       {
@@ -361,7 +362,7 @@ export function buildKitbashedMultiWingRuinPrefab(
         floorZ: 6.0,
         blockingZ: 6.0,
         tags: ["impassable", "blocking", "cover", "wall"],
-        localPoints: rectPts(-3.45, 0.4, -3.0, 2.85),
+        localPoints: rectPts(-3.45, 0.4, -2.9, 2.85),
       },
       {
         partKey: "nw_buttress_north",
@@ -371,7 +372,7 @@ export function buildKitbashedMultiWingRuinPrefab(
         floorZ: 0,
         blockingZ: 4.0,
         tags: ["elevated", "cover", "blocking", "climbable", "non_standable"],
-        localPoints: rectPts(-3.0, 2.4, -1.0, 2.85),
+        localPoints: rectPts(-2.9, 2.1, -1.0, 2.85),
       },
       {
         partKey: "north_hall_wall",
@@ -473,7 +474,7 @@ export function buildKitbashedMultiWingRuinPrefab(
           blockingZ: 6.0,
           undersideZ: 5.75,
           tags: ["elevated", "climbable", "cover", "belfry"],
-          localPoints: rectPts(-3.0, 0.65, -1.2, 2.4),
+          localPoints: rectPts(-2.9, 0.65, -1.2, 2.1),
         },
         {
           partKey: "belfry_pillar",
@@ -482,8 +483,9 @@ export function buildKitbashedMultiWingRuinPrefab(
           partRole: "wall",
           floorZ: 8.5,
           blockingZ: 8.5,
+          undersideZ: 6.0,
           tags: ["impassable", "blocking", "cover", "wall"],
-          localPoints: rectPts(-3.45, 2.05, -2.65, 2.85),
+          localPoints: rectPts(-3.45, 2.05, -2.9, 2.85),
         },
         {
           partKey: "belfry_parapet",
@@ -494,7 +496,7 @@ export function buildKitbashedMultiWingRuinPrefab(
           blockingZ: 7.0,
           undersideZ: 5.75,
           tags: ["elevated", "cover", "blocking", "non_standable"],
-          localPoints: rectPts(-2.65, 2.0, -1.25, 2.4),
+          localPoints: rectPts(-2.9, 2.1, -1.2, 2.85),
         },
         {
           partKey: "belfry_ladder",
@@ -587,9 +589,9 @@ export function buildKitbashedMultiWingRuinPrefab(
         tags: ["impassable", "blocking", "cover", "wall"],
         localPoints: [
           { x: 1.25, y: -2.35 },
-          { x: 1.15, y: -1.9 },
+          { x: 2.95, y: -0.88 },
           { x: 2.5, y: -0.88 },
-          { x: 2.95, y: -1.05 },
+          { x: 1.15, y: -1.9 },
         ],
       },
       {
@@ -602,9 +604,9 @@ export function buildKitbashedMultiWingRuinPrefab(
         tags: ["impassable", "blocking", "cover", "wall"],
         localPoints: [
           { x: 1.15, y: 1.75 },
-          { x: 1.25, y: 2.15 },
-          { x: 2.95, y: 1.05 },
           { x: 2.5, y: 0.88 },
+          { x: 2.95, y: 0.88 },
+          { x: 1.25, y: 2.15 },
         ],
       },
       {
@@ -697,7 +699,13 @@ export function buildKitbashedMultiWingRuinPrefab(
           blockingZ: 6.0,
           undersideZ: 5.75,
           tags: ["elevated", "climbable", "cover", "belfry"],
-          localPoints: rectPts(0.05, -1.9, 1.65, -0.3),
+          localPoints: [
+            { x: 0.05, y: -1.9 },
+            { x: 1.15, y: -1.9 },
+            { x: 1.825, y: -1.39 },
+            { x: 1.825, y: -0.3 },
+            { x: 0.05, y: -0.3 },
+          ],
         },
         {
           partKey: "belfry_pillar",
@@ -706,8 +714,14 @@ export function buildKitbashedMultiWingRuinPrefab(
           partRole: "wall",
           floorZ: 8.4,
           blockingZ: 8.4,
+          undersideZ: 5.6,
           tags: ["impassable", "blocking", "cover", "wall"],
-          localPoints: rectPts(0.85, -2.35, 1.55, -1.65),
+          localPoints: [
+            { x: 1.25, y: -2.35 },
+            { x: 2.1, y: -1.615 },
+            { x: 1.825, y: -1.39 },
+            { x: 1.15, y: -1.9 },
+          ],
         },
         {
           partKey: "belfry_window",
@@ -718,7 +732,12 @@ export function buildKitbashedMultiWingRuinPrefab(
           blockingZ: 7.0,
           undersideZ: 5.75,
           tags: ["elevated", "cover", "blocking", "non_standable"],
-          localPoints: rectPts(0.1, -1.9, 0.85, -1.5),
+          localPoints: [
+            { x: 0.05, y: -2.35 },
+            { x: 1.25, y: -2.35 },
+            { x: 1.15, y: -1.9 },
+            { x: 0.05, y: -1.9 },
+          ],
         },
         {
           partKey: "belfry_upper_ladder",
@@ -919,8 +938,9 @@ export function buildKitbashedMultiWingRuinPrefab(
           partRole: "wall",
           floorZ: 8.4,
           blockingZ: 8.4,
+          undersideZ: 5.8,
           tags: ["impassable", "blocking", "cover", "wall"],
-          localPoints: rectPts(1.95, 1.7, 2.75, 2.5),
+          localPoints: rectPts(2.3, 1.7, 2.75, 2.5),
         },
         {
           partKey: "belfry_window",
@@ -931,7 +951,7 @@ export function buildKitbashedMultiWingRuinPrefab(
           blockingZ: 7.0,
           undersideZ: 5.75,
           tags: ["elevated", "cover", "blocking", "non_standable"],
-          localPoints: rectPts(0.6, 1.65, 1.95, 2.05),
+          localPoints: rectPts(0.55, 2.05, 2.3, 2.5),
         },
         {
           partKey: "belfry_upper_ladder",
@@ -964,7 +984,7 @@ export function buildKitbashedMultiWingRuinPrefab(
   // `cruciform_180`: 180°-point-symmetric multi-wing Cruciform Transept Keep (12-vertex footprint)
   // Staggered breaches guarantee 0° and 90° centerline LoS rays hit solid 5.8" walls while leaving 2.6"+ 60mm portals.
   const swDeck = rectPts(-3.65, -2.5, -1.45, -0.45);
-  const swTranseptWall = rectPts(-2.85, -3.6, 0.25, -3.15);
+  const swTranseptWall = rectPts(-2.85, -3.6, 0.25, -2.95);
   const swCornerWall = rectPts(-4.1, -2.95, -3.65, 0.25);
   const seBreach = rectPts(0.25, -3.6, 2.85, -3.15);
   const westBreach = rectPts(-4.1, 0.25, -3.65, 2.95);

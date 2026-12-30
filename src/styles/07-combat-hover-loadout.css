@@ -198,20 +198,34 @@
   left: auto;
   top: 12px;
   z-index: 48;
-  width: 316px;
+  width: 356px;
   max-width: calc(100% - 24px);
   max-height: calc(100% - var(--bottom-hud-clearance, 12px) - 24px);
+  box-sizing: border-box;
+  overflow-x: hidden;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(212, 168, 67, 0.42) transparent;
   background: rgba(11, 14, 19, 0.95);
   border: 1.5px solid var(--accent-gold-bright);
   border-radius: 8px;
-  padding: 7px 9px;
+  padding: 6px 8px;
   box-shadow: 0 14px 34px rgba(0, 0, 0, 0.84);
   pointer-events: auto;
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 4px;
   backdrop-filter: blur(5px);
+}
+
+.xcom-hover-card > * {
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.xcom-hover-card.is-scout-preview {
+  border-color: rgba(56, 189, 248, 0.85);
 }
 
 .xcom-hover-card.hidden {
@@ -303,17 +317,27 @@
   align-items: flex-start;
   justify-content: space-between;
   gap: 6px;
+  min-width: 0;
+}
+
+.xcom-title-col {
+  min-width: 0;
+  flex: 1 1 auto;
 }
 
 .xcom-wpn {
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 800;
   color: #fff6dc;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
 }
 
 .xcom-tgt {
-  font-size: 12px;
+  font-size: 11.5px;
   color: #cbd5e1;
+  line-height: 1.22;
+  overflow-wrap: anywhere;
 }
 
 .xcom-head-tags {
@@ -321,14 +345,24 @@
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: 3px;
+  min-width: 0;
+  flex-shrink: 0;
+  max-width: 58%;
 }
 
 .xcom-tag {
-  font-size: 10.5px;
+  font-size: 10px;
   font-weight: 800;
   padding: 1px 5px;
   border-radius: 3px;
-  letter-spacing: 0.03em;
+  letter-spacing: 0.025em;
+  white-space: nowrap;
+}
+
+.xcom-tag.scout {
+  background: rgba(14, 116, 144, 0.36);
+  border: 1px solid rgba(56, 189, 248, 0.78);
+  color: #bae6fd;
 }
 
 .xcom-tag.neutral {
@@ -364,19 +398,21 @@
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 5px;
+  min-width: 0;
 }
 
 .xcom-odd-box {
   background: rgba(22, 28, 36, 0.92);
   border: 1px solid rgba(255, 255, 255, 0.08);
   border-radius: 6px;
-  padding: 5px 6px;
+  padding: 4px 4px;
   display: flex;
   flex-direction: column;
   align-items: center;
   text-align: center;
   min-width: 0;
   overflow: hidden;
+  box-sizing: border-box;
 }
 
 .xcom-odd-box.hit {
@@ -393,22 +429,24 @@
 }
 
 .xcom-odd-lbl {
-  font-size: 10.5px;
+  font-size: 9.5px;
   font-weight: 800;
   color: var(--text-muted);
-  letter-spacing: 0.04em;
+  letter-spacing: 0.025em;
+  line-height: 1.15;
+  white-space: nowrap;
 }
 
 .xcom-odd-val {
-  font-size: 18.5px;
+  font-size: 17px;
   font-weight: 900;
   color: #fff8e7;
   font-variant-numeric: tabular-nums;
-  line-height: 1.15;
+  line-height: 1.12;
 }
 
 .xcom-odd-val.is-range {
-  font-size: 13.5px;
+  font-size: 13px;
   white-space: nowrap;
   letter-spacing: -0.01em;
 }
@@ -419,9 +457,9 @@
 }
 
 .xcom-if-hit-sub {
-  font-size: 10.5px;
+  font-size: 10px;
   color: #cbd5e1;
-  line-height: 1.2;
+  line-height: 1.15;
 }
 
 .xcom-odd-box.hit.is-landed {
@@ -438,27 +476,30 @@
 }
 
 .xcom-odd-sub {
-  font-size: 11px;
+  font-size: 10px;
   color: #cbd5e1;
+  line-height: 1.15;
 }
 
 .xcom-nuke-sub {
-  font-size: 10px;
+  font-size: 9.5px;
   font-weight: 700;
   color: #fde68a;
-  line-height: 1.2;
+  line-height: 1.15;
 }
 
 .xcom-alerts-wrap {
   display: flex;
   flex-wrap: wrap;
   gap: 3px;
+  min-width: 0;
 }
 
 .xcom-mod-rows {
   display: flex;
   flex-direction: column;
   gap: 3px;
+  min-width: 0;
 }
 
 .xcom-mod-row {
@@ -471,23 +512,23 @@
 .xcom-mod-rows:not(.is-bar) .xcom-mod-row.is-hit + .xcom-mod-row.is-injury,
 .xcom-mod-rows:not(.is-bar) .xcom-mod-row.is-injury.has-hit-divider {
   border-top: 1px solid rgba(255, 255, 255, 0.12);
-  padding-top: 5px;
-  margin-top: 2px;
+  padding-top: 3px;
+  margin-top: 1px;
 }
 
 .xcom-mod-row-label {
-  flex: 0 0 74px;
-  min-width: 74px;
+  flex: 0 0 68px;
+  min-width: 68px;
   display: inline-flex;
   align-items: center;
   justify-content: flex-start;
   gap: 3px;
-  font-size: 11px;
+  font-size: 10px;
   font-weight: 700;
   letter-spacing: 0.05em;
   text-transform: uppercase;
-  line-height: 1.2;
-  padding: 1.5px 5px;
+  line-height: 1.18;
+  padding: 1.5px 4px;
   border-radius: 3px;
   background: rgba(255, 255, 255, 0.04);
   border: 1px solid rgba(255, 255, 255, 0.14);
@@ -495,6 +536,7 @@
   color: #d6c8a8;
   white-space: nowrap;
   user-select: none;
+  box-sizing: border-box;
 }
 
 .xcom-mod-row-label.is-hit {
@@ -525,13 +567,17 @@
 }
 
 .xcom-mod-pill {
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 700;
-  padding: 1.5px 6px;
+  padding: 1px 5px;
+  line-height: 1.24;
   border-radius: 3px;
   background: rgba(255, 255, 255, 0.07);
   color: #e2e8f0;
   cursor: help;
+  max-width: 100%;
+  box-sizing: border-box;
+  overflow-wrap: anywhere;
 }
 
 .xcom-mod-pill.pos {
@@ -550,11 +596,15 @@
 }
 
 .xcom-alert {
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 700;
   padding: 2px 6px;
+  line-height: 1.24;
   border-radius: 4px;
   width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+  overflow-wrap: anywhere;
 }
 
 .xcom-alert.warn {
@@ -582,11 +632,125 @@
 }
 
 .xcom-click-hint {
-  font-size: 10.5px;
+  font-size: 10px;
+  line-height: 1.2;
   color: var(--text-muted);
   text-align: center;
   border-top: 1px solid rgba(255, 255, 255, 0.06);
-  padding-top: 4px;
+  padding-top: 3px;
+}
+
+/* Floating Transient Multi-Ghost Pre-Activation Scouting Pill (`#scout-ghost-pill`) */
+.scout-ghost-pill {
+  position: absolute;
+  left: 50%;
+  bottom: calc(var(--bottom-hud-clearance, 12px) + 6px);
+  transform: translateX(-50%);
+  z-index: 44;
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 8px;
+  max-width: calc(100% - 28px);
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: rgba(11, 15, 22, 0.94);
+  border: 1.5px solid rgba(56, 189, 248, 0.72);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.78);
+  color: #e2e8f0;
+  font-size: 11.5px;
+  line-height: 1.2;
+  backdrop-filter: blur(6px);
+  pointer-events: auto;
+  white-space: nowrap;
+}
+
+.scout-ghost-pill.hidden {
+  display: none;
+}
+
+.sgp-brand {
+  font-weight: 800;
+  color: #7dd3fc;
+  letter-spacing: 0.04em;
+}
+
+.sgp-count {
+  font-weight: 700;
+  color: #f1f5f9;
+}
+
+.sgp-unit-code {
+  font-weight: 800;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 11px;
+}
+
+.sgp-unit-code.side-south {
+  background: rgba(38, 118, 135, 0.36);
+  border: 1px solid rgba(88, 190, 209, 0.72);
+  color: #bae6fd;
+}
+
+.sgp-unit-code.side-north {
+  background: rgba(156, 40, 52, 0.36);
+  border: 1px solid rgba(240, 110, 124, 0.72);
+  color: #fecdd3;
+}
+
+.sgp-exposure {
+  font-weight: 800;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+}
+
+.sgp-exposure.is-exposed {
+  background: rgba(153, 27, 27, 0.42);
+  border: 1px solid rgba(248, 113, 113, 0.78);
+  color: #fecaca;
+}
+
+.sgp-exposure.is-hidden {
+  background: rgba(6, 78, 59, 0.42);
+  border: 1px solid rgba(52, 211, 153, 0.72);
+  color: #a7f3d0;
+}
+
+.sgp-nolos {
+  font-weight: 800;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  background: rgba(88, 28, 135, 0.44);
+  border: 1px solid rgba(192, 132, 252, 0.72);
+  color: #e9d5ff;
+  cursor: help;
+}
+
+.sgp-hint {
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.sgp-clear-btn {
+  appearance: none;
+  border: 1px solid rgba(248, 113, 113, 0.62);
+  background: rgba(127, 29, 29, 0.38);
+  color: #fee2e2;
+  border-radius: 999px;
+  padding: 2px 8px;
+  font-size: 10.5px;
+  font-weight: 800;
+  cursor: pointer;
+  line-height: 1.25;
+}
+
+.sgp-clear-btn:hover {
+  background: rgba(185, 28, 28, 0.62);
+  border-color: #fca5a5;
+  color: #ffffff;
 }
 
 /* Docked Tactical Combat Resolution Panel */

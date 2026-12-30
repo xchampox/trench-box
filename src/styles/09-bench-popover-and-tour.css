@@ -780,6 +780,7 @@ body.is-showcase-clean-hud .toast-container,
 body.is-showcase-clean-hud #assist-toast,
 body.is-showcase-clean-hud #xcom-hover-card,
 body.is-showcase-clean-hud .xcom-hover-card,
+body.is-showcase-clean-hud #scout-ghost-pill,
 body.is-showcase-clean-hud #los-hud-card,
 body.is-showcase-clean-hud #hud-tooltip-dock {
   display: none !important;
@@ -901,5 +902,209 @@ body.is-showcase-clean-hud #canvas-stage {
 .sap-btn.sap-minimize-btn {
   padding: 3px 6px;
 }
+
+/* ============================================================================
+ * M7F.7 — Floating Rotatable 3D Piece & LoS Inspector (`#piece-inspector-3d`)
+ * ========================================================================== */
+
+.piece-inspector-3d {
+  position: absolute;
+  left: 16px;
+  bottom: 84px;
+  width: 392px;
+  max-width: calc(100% - 24px);
+  z-index: 44;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px 9px;
+  box-sizing: border-box;
+  border-radius: 10px;
+  background: rgba(11, 15, 22, 0.96);
+  border: 1px solid rgba(212, 168, 67, 0.56);
+  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.68), 0 0 0 1px rgba(56, 189, 248, 0.14);
+  color: #e2e8f0;
+  pointer-events: auto;
+  user-select: none;
+}
+
+.piece-inspector-3d.hidden {
+  display: none;
+}
+
+body.is-showcase-clean-hud .piece-inspector-3d {
+  display: none !important;
+}
+
+.pi3d-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: grab;
+  padding-bottom: 4px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.18);
+}
+
+.piece-inspector-3d.is-dragging .pi3d-header {
+  cursor: grabbing;
+}
+
+.pi3d-title-block {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.pi3d-title {
+  font-size: 12.5px;
+  font-weight: 800;
+  color: #f8fafc;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pi3d-subtitle {
+  font-size: 10.5px;
+  color: #94a3b8;
+  font-weight: 600;
+}
+
+.pi3d-close-btn {
+  flex-shrink: 0;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  background: rgba(30, 41, 59, 0.72);
+  color: #cbd5e1;
+  font-size: 12px;
+  font-weight: 800;
+  cursor: pointer;
+  line-height: 1;
+}
+
+.pi3d-close-btn:hover {
+  background: rgba(153, 27, 27, 0.55);
+  border-color: rgba(248, 113, 113, 0.72);
+  color: #fff1f2;
+}
+
+.pi3d-canvas-wrap {
+  position: relative;
+  border-radius: 7px;
+  overflow: hidden;
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  background: #0c1015;
+}
+
+.pi3d-canvas {
+  display: block;
+  width: 372px;
+  max-width: 100%;
+  height: 264px;
+  cursor: grab;
+  touch-action: none;
+}
+
+.pi3d-canvas:active {
+  cursor: grabbing;
+}
+
+.pi3d-ray-status {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  right: 6px;
+  padding: 3px 8px;
+  border-radius: 5px;
+  font-size: 10.5px;
+  font-weight: 700;
+  pointer-events: none;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  background: rgba(11, 15, 22, 0.90);
+  border: 1px solid rgba(148, 163, 184, 0.35);
+}
+
+.pi3d-ray-status.hidden {
+  display: none;
+}
+
+.pi3d-ray-status.tone-clear {
+  border-color: rgba(52, 211, 153, 0.72);
+  color: #d1fae5;
+}
+
+.pi3d-ray-status.tone-cover {
+  border-color: rgba(251, 191, 36, 0.75);
+  color: #fef3c7;
+}
+
+.pi3d-ray-status.tone-blocked {
+  border-color: rgba(248, 113, 113, 0.78);
+  color: #fee2e2;
+}
+
+.pi3d-ray-status.tone-indirect {
+  border-color: rgba(167, 139, 250, 0.72);
+  color: #ddd6fe;
+}
+
+.pi3d-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.pi3d-btn {
+  padding: 3px 8px;
+  border-radius: 5px;
+  border: 1px solid rgba(148, 163, 184, 0.32);
+  background: rgba(30, 41, 59, 0.82);
+  color: #cbd5e1;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.pi3d-btn:hover {
+  background: rgba(51, 65, 85, 0.95);
+  border-color: rgba(212, 168, 67, 0.6);
+  color: #f8fafc;
+}
+
+.pi3d-btn.active {
+  background: rgba(14, 165, 233, 0.28);
+  border-color: rgba(56, 189, 248, 0.85);
+  color: #e0f2fe;
+}
+
+.pi3d-hint {
+  font-size: 10px;
+  color: #8492a6;
+  text-align: center;
+}
+
+.rs-3d-action-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.rs-view-3d-btn {
+  flex: 0 0 auto;
+}
+
+.rs-3d-hint {
+  font-size: 10.5px;
+  color: #94a3b8;
+  font-weight: 600;
+}
+
 
 

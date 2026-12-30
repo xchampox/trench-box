@@ -628,3 +628,145 @@ export const GRIMDARK_FX_THEME = {
     teleport: "#f3e8ff",
   },
 } as const;
+
+/**
+ * Rules-agnostic visual tokens for elevation-layered translucent Objective `( + )` floor reticles.
+ */
+export const OBJECTIVE_RETICLE_THEME = {
+  obsidianHalo: "rgba(8, 10, 14, 0.72)",
+  selectedHalo: "#f5d061",
+  hoverHalo: "rgba(245, 208, 97, 0.58)",
+  priorityHalo: "rgba(251, 191, 36, 0.92)",
+  neutral: {
+    ringStroke: "rgba(224, 180, 76, 0.92)",
+    ringWash: "rgba(224, 180, 76, 0.11)",
+    innerRingStroke: "rgba(247, 238, 215, 0.45)",
+    crosshairStroke: "rgba(247, 238, 215, 0.72)",
+  },
+  south: {
+    ringStroke: "rgba(88, 190, 209, 0.95)",
+    ringWash: "rgba(56, 189, 248, 0.13)",
+    innerRingStroke: "rgba(139, 225, 240, 0.52)",
+    crosshairStroke: "rgba(186, 230, 253, 0.78)",
+  },
+  north: {
+    ringStroke: "rgba(240, 110, 124, 0.95)",
+    ringWash: "rgba(244, 63, 94, 0.13)",
+    innerRingStroke: "rgba(253, 164, 175, 0.52)",
+    crosshairStroke: "rgba(254, 205, 211, 0.78)",
+  },
+  contested: {
+    ringStroke: "rgba(250, 204, 21, 0.95)",
+    ringWash: "rgba(245, 158, 11, 0.14)",
+    innerRingStroke: "rgba(253, 224, 71, 0.54)",
+    crosshairStroke: "rgba(254, 240, 138, 0.78)",
+  },
+} as const;
+
+/**
+ * Rules-agnostic visual tokens for transient Multi-Ghost Pre-Activation Scouting (`👁 SCOUT`).
+ */
+export const SCOUT_GHOST_THEME = {
+  south: {
+    discFill: "rgba(38, 118, 135, 0.34)",
+    rimStroke: "#58bed1",
+    tetherStroke: "rgba(88, 190, 209, 0.52)",
+    codeFill: "#e0f2fe",
+  },
+  north: {
+    discFill: "rgba(156, 40, 52, 0.34)",
+    rimStroke: "#f06e7c",
+    tetherStroke: "rgba(240, 110, 124, 0.52)",
+    codeFill: "#ffe4e6",
+  },
+  focusedHalo: "#f5d061",
+  orderBadgeBg: "rgba(11, 14, 19, 0.94)",
+  orderBadgeFg: "#fef3c7",
+  orderBadgeBorder: "rgba(240, 199, 94, 0.85)",
+  tiers: {
+    move: {
+      bg: "rgba(8, 36, 44, 0.94)",
+      border: "#22d3ee",
+      fg: "#a5f3fc",
+    },
+    move_dash: {
+      bg: "rgba(44, 28, 6, 0.94)",
+      border: "#fbbf24",
+      fg: "#fde68a",
+    },
+    scout: {
+      bg: "rgba(28, 18, 46, 0.94)",
+      border: "#a78bfa",
+      fg: "#ddd6fe",
+    },
+  },
+  exposure: {
+    clearStroke: "rgba(248, 113, 113, 0.88)",
+    coverStroke: "rgba(251, 191, 36, 0.85)",
+    ignoreCoverStroke: "rgba(251, 113, 133, 0.90)",
+    indirectStroke: "rgba(167, 139, 250, 0.56)",
+    pillBg: "rgba(13, 16, 22, 0.92)",
+    clearFg: "#fecaca",
+    coverFg: "#fde68a",
+    ignoreCoverFg: "#fda4af",
+    indirectFg: "#ddd6fe",
+  },
+  outgoing: {
+    clearStroke: "#34d399",
+    coverStroke: "#fbbf24",
+    ignoreCoverStroke: "#2dd4bf",
+    indirectStroke: "rgba(167, 139, 250, 0.72)",
+    blockedStroke: "#f87171",
+    pillBg: "rgba(11, 14, 20, 0.94)",
+  },
+  trade: {
+    can_shoot_only: {
+      stroke: "#22d3ee",
+      fg: "#a5f3fc",
+      pillBg: "rgba(8, 34, 42, 0.94)",
+      glyph: "→",
+    },
+    mutual_trade: {
+      stroke: "#fbbf24",
+      fg: "#fde68a",
+      pillBg: "rgba(44, 28, 6, 0.94)",
+      glyph: "↔",
+    },
+    exposed_only: {
+      stroke: "#f87171",
+      fg: "#fecaca",
+      pillBg: "rgba(46, 12, 18, 0.94)",
+      glyph: "←",
+    },
+  },
+} as const;
+
+/**
+ * Rules-agnostic cohesive 3D masonry & aperture trim tokens for `pieceInspector3d.ts` (`M7F.9`).
+ * Ensures solid windowsill bases (`[floorZ, blockingZ]`), doorway overhead lintels
+ * (`[undersideZ, topZ]`), and adjacent `wall` blocks share one continuous masonry material.
+ */
+export const INSPECTOR_3D_MASONRY_THEME = {
+  wall: {
+    topFill: "rgba(74, 84, 98, 0.94)",
+    sideFillLight: "rgba(56, 65, 78, 0.94)",
+    sideFillDark: "rgba(38, 45, 55, 0.96)",
+    stroke: TERRAIN_MATERIAL_THEME.sheerWall.stroke,
+    highlightStroke: "#f8fafc",
+  },
+  aperture: {
+    windowFrameStrokeDefault: "rgba(250, 204, 21, 0.68)",
+    windowFrameFillDefault: "rgba(250, 204, 21, 0.05)",
+    windowSillTrimDefault: "#facc15",
+    windowFrameStrokeXRay: "#facc15",
+    windowFrameFillXRay: "rgba(250, 204, 21, 0.20)",
+    doorFrameStrokeDefault: "rgba(52, 211, 153, 0.62)",
+    doorFrameFillDefault: "rgba(52, 211, 153, 0.04)",
+    doorFrameStrokeXRay: "#34d399",
+    doorFrameFillXRay: "rgba(52, 211, 153, 0.20)",
+    breachThresholdStrokeDefault: "rgba(34, 211, 238, 0.44)",
+    breachThresholdFillDefault: "rgba(34, 211, 238, 0.04)",
+    breachFrameStrokeXRay: "#22d3ee",
+    breachFrameFillXRay: "rgba(34, 211, 238, 0.16)",
+  },
+} as const;

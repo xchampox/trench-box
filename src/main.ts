@@ -5,6 +5,10 @@ import {
   validateDeploymentPlacement,
 } from "./engine/matchLoop";
 import {
+  isPreActivationScoutModeEligible,
+  type ScoutGhostPose,
+} from "./engine/canvas/scoutGhosts";
+import {
   canConfirmStagedMove,
   evaluateStagedMoveGhost,
 } from "./engine/stagedMove";
@@ -12,6 +16,7 @@ import { EngineStore } from "./engine/state";
 import {
   applyMatchAction,
   applyRetreatOnLeaveHooks,
+  buildScoutCanvasOverlayBundle,
   buildUnitSpatialOverlaySpec,
   canAutoStageRetreatForEngagedUnit,
   classifyEngagedMoveDestination,
@@ -32,6 +37,7 @@ import {
   SparringBeatScheduler,
   unitHasStealthFlag,
   v1_0Ruleset,
+  type EvaluateScoutOverlayBundleResult,
   type MatchActionPacket,
 } from "./rulesets/v1_0";
 import "./style.css";
@@ -67,8 +73,14 @@ import {
   subscribeFxSpeed,
 } from "./ui/fxSpeed";
 import { GloriousDeedsOverlay } from "./ui/gloriousDeedsOverlay";
-import { LeftTacticalDock } from "./ui/leftTacticalDock";
+import {
+  LeftTacticalDock,
+  type LeftDockScoutPreviewContext,
+} from "./ui/leftTacticalDock";
 import { LoSHudCard } from "./ui/losHudCard";
+import { PieceInspectorModal } from "./ui/pieceInspectorModal";
+import { ScoutGhostPill } from "./ui/scoutGhostPill";
+import type { Inspector3DRaySpec } from "./engine/canvas/pieceInspector3d";
 import {
   PreGameSetupPanel,
   type SetupLaunchMode,
@@ -311,12 +323,88 @@ export function bootstrap(): BootstrappedApp {
   let benchTourController: BenchTourController | null = null;
   let benchTourBar: BenchTourBar | null = null;
   let showcaseAutoPlayer: ShowcaseAutoPlayer | null = null;
+  let scoutGhostPill: ScoutGhostPill | null = null;
+  let pieceInspector3D: PieceInspectorModal | null = null;
+  let scoutEvalCacheKey = "";
+  let scoutEvalCacheResult: EvaluateScoutOverlayBundleResult | null = null;
+  let lastScoutCursorScreen: { x: number; y: number } | null = null;
+
+  const isScoutModeCurrentlyEligible = (): boolean =>
+    isPreActivationScoutModeEligible({
+      state: store.getState(),
+      refereeOverride: store.getRefereeOverride(),
+      isGameplayDispatchLocked: getHumanDispatchLock().locked,
+      isReplayActive: activationReplay.isPlaying(),
+      isShowcasePlaying: showcaseAutoPlayer?.isPlaying() ?? false,
+      isCleanHud: showcaseAutoPlayer?.isCleanHud() ?? false,
+      hasCombatTargeting: Boolean(store.getCombatTargeting()),
+      hasCanvasPickMode: Boolean(store.getCanvasPickMode()),
+    });
+
+  const buildScoutCacheKey = (
+    ghosts: ReadonlyMap<string, ScoutGhostPose>,
+    focusedUnitId: string | null,
+    hoveredTargetUnitId: string | null
+  ): string => {
+    const rev = store.getStateRevision();
+    const parts: string[] = [
+      String(rev),
+      focusedUnitId ?? "",
+      hoveredTargetUnitId ?? "",
+    ];
+    for (const g of ghosts.values()) {
+      parts.push(`${g.unitId}:${g.x},${g.y},${g.z},${g.rot}#${g.orderIndex}`);
+    }
+    return parts.join("|");
+  };
+
+  const evaluateMemoizedScoutBundle = (
+    ghosts: ReadonlyMap<string, ScoutGhostPose>,
+    focusedUnitId: string | null,
+    hoveredTargetUnitId: string | null
+  ): EvaluateScoutOverlayBundleResult | null => {
+    if (ghosts.size === 0) {
+      scoutEvalCacheKey = "";
+      scoutEvalCacheResult = null;
+      return null;
+    }
+    const key = buildScoutCacheKey(ghosts, focusedUnitId, hoveredTargetUnitId);
+    if (key === scoutEvalCacheKey && scoutEvalCacheResult) {
+      return scoutEvalCacheResult;
+    }
+    const bundle = buildScoutCanvasOverlayBundle({
+      state: store.getState(),
+      ruleset: store.getRuleset(),
+      scoutGhosts: ghosts,
+      focusedUnitId,
+      hoveredTargetUnitId,
+    });
+    scoutEvalCacheKey = key;
+    scoutEvalCacheResult = bundle;
+    return bundle;
+  };
+
+  const clearAllScoutGhosts = (): boolean => {
+    scoutEvalCacheKey = "";
+    scoutEvalCacheResult = null;
+    lastScoutCursorScreen = null;
+    scoutGhostPill?.hide();
+    const hadGhosts = canvasRef?.clearScoutGhosts() ?? false;
+    if (hadGhosts) {
+      xcomHoverCard.hide();
+      syncDockMountsAndSightline();
+    }
+    return hadGhosts;
+  };
 
   const activationReplay = new ActivationReplayController({
     getRuleset: () => store.getRuleset(),
     getCanvas: () => canvasRef,
     stageContainer: canvasStageEl,
     onStatusChanged: () => {
+      if (activationReplay.isPlaying()) {
+        clearAllScoutGhosts();
+      }
       activationBar?.refresh();
       combatPanel?.refreshHudLog();
     },
@@ -325,6 +413,9 @@ export function bootstrap(): BootstrappedApp {
   const botBeatScheduler = new SparringBeatScheduler({
     getDelayMs: (beatKind) => getBotBeatDelayMs(beatKind),
     onBeatStateChanged: () => {
+      if (botBeatScheduler.isBeatInFlight()) {
+        clearAllScoutGhosts();
+      }
       activationBar?.refresh();
       canvasRef?.requestRender();
     },
@@ -354,6 +445,7 @@ export function bootstrap(): BootstrappedApp {
     clearToasts?: boolean;
     clearReplayTapes?: boolean;
   }): void => {
+    clearAllScoutGhosts();
     activationReplay.stopReplay();
     if (opts?.clearReplayTapes) {
       activationReplay.clearAllTapes();
@@ -486,6 +578,34 @@ export function bootstrap(): BootstrappedApp {
       );
     }
     if (combatPanel) {
+      const hasScoutGhosts = canvasRef?.hasScoutGhosts() ?? false;
+      let scoutPreviewCtx: LeftDockScoutPreviewContext | null = null;
+      if (hasScoutGhosts && canvasRef) {
+        const ghosts = canvasRef.getScoutGhosts();
+        const focusedId = canvasRef.getFocusedScoutGhostUnitId();
+        const hoveredTgtId = canvasRef.getHoveredScoutTargetUnitId();
+        const bundle = evaluateMemoizedScoutBundle(
+          ghosts,
+          focusedId,
+          hoveredTgtId
+        );
+        if (bundle && focusedId && hoveredTgtId && bundle.outgoingPreview) {
+          const atkProf = store.findUnitProfile(focusedId);
+          const activeSideNow = store.getState().activeSide ?? "south";
+          if (atkProf) {
+            scoutPreviewCtx = {
+              projectedState: bundle.projectedState,
+              observerId: focusedId,
+              targetUnitId: hoveredTgtId,
+              preview: bundle.outgoingPreview,
+              cursorScreen: lastScoutCursorScreen,
+              attackerCode: atkProf.code,
+              attackerName: atkProf.name,
+              isEnemyGhost: atkProf.side !== activeSideNow,
+            };
+          }
+        }
+      }
       leftTacticalDock.refreshSightlineAndOdds(
         combatPanel,
         xcomHoverCard,
@@ -494,9 +614,14 @@ export function bootstrap(): BootstrappedApp {
               worldToScreen: (wx, wy) => canvasRef!.worldToScreen(wx, wy),
               getPxPerInch: () => canvasRef!.getPxPerInch(),
             }
-          : undefined
+          : undefined,
+        {
+          hasActiveScoutGhosts: hasScoutGhosts,
+          scoutPreview: scoutPreviewCtx,
+        }
       );
     }
+    pieceInspector3D?.refresh();
   };
 
   leftTacticalDock = new LeftTacticalDock(leftDrawerEl, store, {
@@ -775,13 +900,18 @@ export function bootstrap(): BootstrappedApp {
           desiredRot: stagedNow.desiredRot,
         });
         if (locked.ok) {
+          const arcWaypoints =
+            locked.evalPath && locked.evalPath.clampedPath.length > 2
+              ? locked.evalPath.clampedPath.slice(1, -1)
+              : [];
           store.setStagedMove({
             ...stagedNow,
-            waypoints: [],
+            waypoints: arcWaypoints,
             desiredPos: locked.landingPos,
             preferredTargetZ: locked.landingZ,
           });
-          const committed = canvasRef?.confirmStagedMove() ?? false;
+          const committed =
+            canvasRef?.confirmStagedMove(locked.evalPath) ?? false;
           if (committed) {
             store.updateActiveActivation(
               {
@@ -932,8 +1062,16 @@ export function bootstrap(): BootstrappedApp {
       hideHudTooltip();
     }
 
-    // Transient M7F.1 FX translation & Undo/Redo/Clear/Import atomic flush
+    // Auto-clear transient Multi-Ghost Scouting on any mutating store action, activation, Referee ON, Bot turn, or phase exit
     const curFxRev = store.getStateRevision();
+    if (
+      canvasRef?.hasScoutGhosts() &&
+      (curFxRev !== prevFxRevision || !isScoutModeCurrentlyEligible())
+    ) {
+      clearAllScoutGhosts();
+    }
+
+    // Transient M7F.1 FX translation & Undo/Redo/Clear/Import atomic flush
     if (curFxRev !== prevFxRevision) {
       const changeKind = store.getLastChangeKind();
       const nextSnapshotState = store.getState();
@@ -1078,6 +1216,68 @@ export function bootstrap(): BootstrappedApp {
       Boolean(
         showcaseAutoPlayer?.isPlaying() || showcaseAutoPlayer?.isCleanHud()
       ),
+    isScoutModeEligible: () => isScoutModeCurrentlyEligible(),
+    getScoutCanvasOverlay: ({ ghosts, focusedUnitId, hoveredTargetUnitId }) =>
+      evaluateMemoizedScoutBundle(ghosts, focusedUnitId, hoveredTargetUnitId)
+        ?.overlay ?? null,
+    onScoutGhostsChanged: ({
+      ghosts,
+      focusedUnitId,
+      hoveredTargetUnitId,
+      cursorScreen,
+    }) => {
+      lastScoutCursorScreen = cursorScreen;
+      const bundle = evaluateMemoizedScoutBundle(
+        ghosts,
+        focusedUnitId,
+        hoveredTargetUnitId
+      );
+      if (!bundle || ghosts.size === 0) {
+        scoutGhostPill?.hide();
+      } else {
+        const focusedProf = focusedUnitId
+          ? store.findUnitProfile(focusedUnitId)
+          : undefined;
+        scoutGhostPill?.update({
+          ghostCount: ghosts.size,
+          focusedCode: focusedProf?.code ?? null,
+          focusedSide: focusedProf?.side ?? null,
+          incomingCount: bundle.incomingCount,
+          indirectNoLosThreats: bundle.indirectNoLosThreats,
+        });
+      }
+      syncDockMountsAndSightline();
+    },
+    onInspectTerrain3D: (target) => {
+      showcaseAutoPlayer?.notifyUserInteraction();
+      pieceInspector3D?.open(target);
+    },
+    resolveLockedChargeDragEvaluation: ({
+      unitId,
+      desiredPos,
+      desiredZ,
+      desiredRot,
+      maxMove,
+      effectiveTerrain,
+    }) => {
+      const st = store.getState();
+      const act = st.activeActivation;
+      if (!act || act.unitId !== unitId || act.refereeOverride) return null;
+      const targetId = act.declaredChargeTargetId ?? act.chargeTargetIds[0];
+      if (!targetId || maxMove < 0.05) return null;
+      const locked = resolveLockedChargeDestination({
+        state: st,
+        ruleset: store.getRuleset(),
+        chargerId: unitId,
+        targetUnitId: targetId,
+        chargeBudget: maxMove,
+        desiredPos,
+        desiredZ,
+        desiredRot,
+        terrainOverride: effectiveTerrain,
+      });
+      return locked.ok ? locked.evalPath : null;
+    },
     isGameplayDispatchLocked: () => getHumanDispatchLock(),
     onStagedMoveCommitted: (info) => {
       pendingStagedMoveFxHint = info;
@@ -1362,6 +1562,11 @@ export function bootstrap(): BootstrappedApp {
   syncDockMountsAndSightline();
 
   new LoSHudCard(canvasStageEl, store);
+  scoutGhostPill = new ScoutGhostPill(canvasStageEl, {
+    onClear: () => {
+      clearAllScoutGhosts();
+    },
+  });
 
   const viewportBanner = new ViewportBanner(viewportBannerMountEl);
   let contextualHelpOverlay: ContextualHelpOverlay | null = null;
@@ -1751,8 +1956,10 @@ export function bootstrap(): BootstrappedApp {
     },
     onStatusChanged: (status) => {
       if (status.isPlaying || status.cleanHud) {
+        clearAllScoutGhosts();
         xcomHoverCard.hide();
       }
+      pieceInspector3D?.syncSuppression();
       canvas.requestRender();
       if (benchTourController) {
         benchTourBar?.render(benchTourController.getSnapshot());
@@ -1994,6 +2201,101 @@ export function bootstrap(): BootstrappedApp {
   rightSidebar = new RightSidebar(rightSidebarEl, store, {
     onToast: (msg, tone) => showToast(msg, tone),
     onOpenPasteModal: () => openPasteModal(),
+    onInspect3D: (target) => {
+      showcaseAutoPlayer?.notifyUserInteraction();
+      pieceInspector3D?.open(target);
+    },
+  });
+
+  pieceInspector3D = new PieceInspectorModal(canvasStageEl, store, {
+    getScoutGhosts: () => canvas.getScoutGhosts(),
+    isSuppressed: () =>
+      Boolean(
+        showcaseAutoPlayer?.isPlaying() || showcaseAutoPlayer?.isCleanHud()
+      ),
+    getActiveRays: () => {
+      const rays: Inspector3DRaySpec[] = [];
+      const seen = new Set<string>();
+      const pushRay = (r: Inspector3DRaySpec): void => {
+        const key = `${r.observerId}->${r.targetId}`;
+        if (seen.has(key)) return;
+        seen.add(key);
+        rays.push(r);
+      };
+
+      // 1. Focused `👁 SCOUT` ghost outgoing preview & incoming exposure spokes
+      if (canvas.hasScoutGhosts()) {
+        const ghosts = canvas.getScoutGhosts();
+        const focusedId = canvas.getFocusedScoutGhostUnitId();
+        const hoveredTgtId = canvas.getHoveredScoutTargetUnitId();
+        const bundle = evaluateMemoizedScoutBundle(
+          ghosts,
+          focusedId,
+          hoveredTgtId
+        );
+        if (bundle) {
+          if (
+            bundle.overlay.outgoingLine &&
+            !(
+              bundle.overlay.outgoingLine.isIndirectNoLoS &&
+              bundle.overlay.outgoingLine.losStatus === "BLOCKED"
+            )
+          ) {
+            const out = bundle.overlay.outgoingLine;
+            pushRay({
+              id: `scout-out:${out.fromUnitId}:${out.toUnitId}`,
+              observerId: out.fromUnitId,
+              targetId: out.toUnitId,
+              isIndirectNoLoS: Boolean(out.isIndirectNoLoS),
+              statusOverride: out.statusTag,
+              stateOverride: bundle.projectedState,
+            });
+          }
+          for (const spoke of (bundle.overlay.tradeSpokes ?? []).slice(0, 3)) {
+            if (!bundle.overlay.focusedUnitId) continue;
+            const obsId =
+              spoke.direction === "can_shoot_only"
+                ? bundle.overlay.focusedUnitId
+                : spoke.opponentUnitId;
+            const tgtId =
+              spoke.direction === "can_shoot_only"
+                ? spoke.opponentUnitId
+                : bundle.overlay.focusedUnitId;
+            pushRay({
+              id: `scout-trade:${obsId}:${tgtId}`,
+              observerId: obsId,
+              targetId: tgtId,
+              isIndirectNoLoS: false,
+              statusOverride: spoke.statusTag,
+              stateOverride: bundle.projectedState,
+            });
+          }
+        }
+      }
+
+      // 2. Active Combat Targeting hovered pair
+      const cbt = store.getCombatTargeting();
+      const liveHoverId = leftTacticalDock?.getLastHover().hoveredUnitId ?? null;
+      if (cbt && liveHoverId && liveHoverId !== cbt.attackerId) {
+        pushRay({
+          id: `combat:${cbt.attackerId}:${liveHoverId}`,
+          observerId: cbt.attackerId,
+          targetId: liveHoverId,
+        });
+      }
+
+      // 3. Explicit Left-Dock 2.5D LoS pair
+      const losPair = store.getLoSPair();
+      if (losPair && losPair.observerId !== losPair.targetId) {
+        pushRay({
+          id: `los:${losPair.observerId}:${losPair.targetId}`,
+          observerId: losPair.observerId,
+          targetId: losPair.targetId,
+        });
+      }
+
+      return rays;
+    },
   });
 
   // Sync initial zoom telemetry
@@ -2245,6 +2547,10 @@ export function bootstrap(): BootstrappedApp {
         e.preventDefault();
         return;
       }
+      if (clearAllScoutGhosts()) {
+        e.preventDefault();
+        return;
+      }
       if (store.getCanvasPickMode()?.kind === "redeploy_point") {
         e.preventDefault();
         store.clearCanvasPickMode();
@@ -2271,6 +2577,10 @@ export function bootstrap(): BootstrappedApp {
       if (store.getCanvasPickMode()) {
         e.preventDefault();
         store.clearCanvasPickMode();
+        return;
+      }
+      if (pieceInspector3D?.close()) {
+        e.preventDefault();
         return;
       }
       if (turnHud?.closePopovers()) {

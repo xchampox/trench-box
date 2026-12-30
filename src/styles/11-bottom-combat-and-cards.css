@@ -485,39 +485,29 @@
 
 .xcom-hover-card.is-stacked {
   isolation: isolate;
+  box-shadow:
+    0 14px 34px rgba(0, 0, 0, 0.84),
+    4px 4px 0 0 rgba(14, 18, 25, 0.94),
+    4px 4px 0 1.5px rgba(212, 168, 67, 0.56);
 }
 
-.xcom-hover-card.is-stacked::before,
-.xcom-hover-card.is-stacked.stack-depth-3::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  border-radius: 8px;
-  pointer-events: none;
-}
-
-.xcom-hover-card.is-stacked::before {
-  transform: translate(5px, 5px);
-  z-index: -1;
-  background: rgba(14, 18, 25, 0.92);
-  border: 1.5px solid rgba(212, 168, 67, 0.58);
-  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.72);
-}
-
-.xcom-hover-card.is-stacked.stack-depth-3::after {
-  transform: translate(10px, 10px);
-  z-index: -2;
-  background: rgba(11, 14, 20, 0.84);
-  border: 1px solid rgba(212, 168, 67, 0.34);
-  box-shadow: 0 14px 30px rgba(0, 0, 0, 0.65);
+.xcom-hover-card.is-stacked.stack-depth-3 {
+  box-shadow:
+    0 14px 34px rgba(0, 0, 0, 0.84),
+    4px 4px 0 0 rgba(14, 18, 25, 0.94),
+    4px 4px 0 1.5px rgba(212, 168, 67, 0.56),
+    8px 8px 0 0 rgba(11, 14, 20, 0.86),
+    8px 8px 0 1px rgba(212, 168, 67, 0.36);
 }
 
 .xcom-deck-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
-  padding-bottom: 5px;
+  gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+  padding-bottom: 4px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.08);
   pointer-events: none;
 }
@@ -544,9 +534,9 @@
   color: #cbd5e1;
   border-radius: 4px;
   padding: 1px 5px;
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 800;
-  line-height: 1.35;
+  line-height: 1.25;
   letter-spacing: 0.02em;
   cursor: pointer;
   white-space: nowrap;

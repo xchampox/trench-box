@@ -45,15 +45,47 @@ export function getFrameUnitScreenRects(
   return cached;
 }
 
+export function collectScoutGhostScreenRects(
+  rc: CanvasRenderContext
+): ScreenRect[] {
+  const ghosts = rc.scoutGhosts;
+  if (!ghosts || ghosts.size === 0) return [];
+  const rects: ScreenRect[] = [];
+  const ordered = Array.from(ghosts.values()).sort(
+    (a, b) => a.orderIndex - b.orderIndex
+  );
+  for (const ghost of ordered) {
+    const profile = rc.store.findUnitProfile(ghost.unitId);
+    if (!profile) continue;
+    const sp = rc.worldToScreen(ghost.x, ghost.y);
+    const { rx, ry } = getBaseRadiiInches(profile.base);
+    const rxPx = Math.max(7, rx * rc.pxPerInch);
+    const ryPx = Math.max(7, ry * rc.pxPerInch);
+    rects.push({
+      minX: sp.x - rxPx - 7,
+      maxX: sp.x + rxPx + 7,
+      minY: sp.y - ryPx - 7,
+      maxY: sp.y + ryPx + 7,
+      kind: "unit",
+      id: `scout:${ghost.unitId}`,
+      text: profile.code,
+    });
+  }
+  return rects;
+}
+
 export function getFrameActiveUnitScreenRects(
   rc: CanvasRenderContext
 ): readonly ScreenRect[] {
   let cached = frameActiveUnitRectsCache.get(rc);
   if (!cached) {
-    cached = collectDeployedUnitScreenRects(rc, rc.store.getState(), {
-      excludeOoA: true,
-      ringPadPx: 6,
-    });
+    cached = [
+      ...collectDeployedUnitScreenRects(rc, rc.store.getState(), {
+        excludeOoA: true,
+        ringPadPx: 6,
+      }),
+      ...collectScoutGhostScreenRects(rc),
+    ];
     frameActiveUnitRectsCache.set(rc, cached);
   }
   return cached;

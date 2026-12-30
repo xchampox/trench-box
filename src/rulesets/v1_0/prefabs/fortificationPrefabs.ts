@@ -1373,7 +1373,7 @@ export const PILLBOX_AND_HIGH_GROUND_PREFABS: TerrainPrefabDef[] = [
           "ruined_building",
           "timber_scaffolding",
         ],
-        localPoints: rectPts(-0.65, -0.55, 2.55, 2.35),
+        localPoints: rectPts(-0.7, -0.55, 2.55, 2.35),
       },
       {
         partKey: "scaffold_crown_parapet",

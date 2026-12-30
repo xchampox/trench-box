@@ -761,6 +761,12 @@ export function solveXcomHoverCardPosition(
   };
 }
 
+export interface XcomScoutPreviewHeader {
+  attackerCode: string;
+  attackerName: string;
+  isEnemyGhost?: boolean;
+}
+
 export interface XcomHoverPositionInput {
   cursorScreen: Point2D | null;
   attackerScreen?: Point2D | null;
@@ -771,6 +777,8 @@ export interface XcomHoverPositionInput {
   targetLocked?: boolean;
   /** Preferred front card unit ID when rendering a 2+ target stacked deck. */
   activeDeckUnitId?: string | null;
+  /** When set, marks this read-only preview as coming from a transient Multi-Ghost `👁 SCOUT` probe. */
+  scoutPreview?: XcomScoutPreviewHeader | null;
 }
 
 export interface XcomDeckCallbacks {
@@ -1011,6 +1019,18 @@ export class XcomHoverCard {
       ? `Ground Point (${preview.targetPoint.x.toFixed(1)}", ${preview.targetPoint.y.toFixed(1)}")`
       : "Target";
 
+    const scoutPreview = pos?.scoutPreview ?? null;
+    this.cardEl.classList.toggle("is-scout-preview", Boolean(scoutPreview));
+    this.cardEl.setAttribute(
+      "data-xcom-scout-mode",
+      scoutPreview ? "scout" : "live"
+    );
+    const scoutBadgeHtml = scoutPreview
+      ? `<span class="xcom-tag scout" data-xcom-scout-preview title="Read-only preview from [${escapeHtml(
+          scoutPreview.attackerCode
+        )}] ${escapeHtml(scoutPreview.attackerName)} scout ghost">👁 SCOUT PREVIEW</span>`
+      : "";
+
     if (!legality.legal) {
       this.cardEl.classList.remove(
         "is-stacked",
@@ -1028,6 +1048,7 @@ export class XcomHoverCard {
             <div class="xcom-tgt">→ ${escapeHtml(targetTitle)}</div>
           </div>
           <div class="xcom-head-tags">
+            ${scoutBadgeHtml}
             <span class="xcom-tag bad">ILLEGAL</span>
           </div>
         </div>
@@ -1035,7 +1056,9 @@ export class XcomHoverCard {
           legality.reason ?? "Invalid target"
         )}</div>
         <div class="xcom-click-hint">${
-          this.targetLocked
+          scoutPreview
+            ? "👁 Scout Preview (read-only) • Right-click ghost to remove • Esc to clear"
+            : this.targetLocked
             ? "Target locked • Pick another target or press Esc"
             : "Move to clear LoS / range • Esc or Right-Click to exit"
         }</div>
@@ -1369,7 +1392,9 @@ export class XcomHoverCard {
       )}</span>${xcomToughBadgeHtml ? ` ${xcomToughBadgeHtml}` : ""}`;
     }
 
-    const footerHint = isStacked
+    const footerHint = scoutPreview
+      ? "👁 Scout Preview (read-only) • Right-click ghost to remove • Esc to clear"
+      : isStacked
       ? this.targetLocked
         ? "🎯 Locked • Click card tabs or press Q / E to cycle targets"
         : "Click target to lock • Q / E cycles stacked cards once locked"
@@ -1514,6 +1539,7 @@ export class XcomHoverCard {
           <div class="xcom-compact-title" title="${escapeHtml(
             `${action.shortLabel} → ${compactTargetLabel}`
           )}">
+            ${scoutBadgeHtml}
             <span class="xcom-wpn">${escapeHtml(action.shortLabel)}</span>
             <span class="xcom-compact-arrow">→</span>
             <span class="xcom-compact-tgt">${escapeHtml(compactTargetLabel)}</span>
@@ -1549,6 +1575,7 @@ export class XcomHoverCard {
             <div class="xcom-tgt">${headerTargetHtml}</div>
           </div>
           <div class="xcom-head-tags">
+            ${scoutBadgeHtml}
             <span class="xcom-tag neutral">${escapeHtml(rangeBadge)}</span>
             ${coverTag}
             ${elevTag}

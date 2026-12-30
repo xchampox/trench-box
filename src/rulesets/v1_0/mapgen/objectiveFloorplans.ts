@@ -555,7 +555,7 @@ export const CENTRAL_CLOISTER_180_PREFAB: TerrainPrefabDef = {
       floorZ: 6.0,
       blockingZ: 6.0,
       tags: ["impassable", "blocking", "cover", "wall"],
-      localPoints: rectPts(-3.9, 3.2, -3.45, 3.65),
+      localPoints: rectPts(-3.9, 3.2, -2.85, 3.65),
     },
     {
       partKey: "se_pillar",
@@ -565,7 +565,7 @@ export const CENTRAL_CLOISTER_180_PREFAB: TerrainPrefabDef = {
       floorZ: 6.0,
       blockingZ: 6.0,
       tags: ["impassable", "blocking", "cover", "wall"],
-      localPoints: rectPts(3.45, -3.65, 3.9, -3.2),
+      localPoints: rectPts(2.85, -3.65, 3.9, -3.2),
     },
     {
       partKey: "west_breach",
@@ -652,7 +652,7 @@ export const CENTRAL_SANCTUM_180_PREFAB: TerrainPrefabDef = {
       blockingZ: 3.0,
       undersideZ: 2.75,
       tags: ["elevated", "climbable", "cover"],
-      localPoints: rectPts(-3.65, -2.4, -1.7, -0.15),
+      localPoints: rectPts(-3.65, -2.55, -1.7, -0.15),
     },
     {
       partKey: "east_walkway",
@@ -663,7 +663,7 @@ export const CENTRAL_SANCTUM_180_PREFAB: TerrainPrefabDef = {
       blockingZ: 3.0,
       undersideZ: 2.75,
       tags: ["elevated", "climbable", "cover"],
-      localPoints: rectPts(1.7, 0.15, 3.65, 2.4),
+      localPoints: rectPts(1.7, 0.15, 3.65, 2.55),
     },
     {
       partKey: "sw_wall",
@@ -775,7 +775,7 @@ export const CENTRAL_SANCTUM_180_PREFAB: TerrainPrefabDef = {
       floorZ: 0,
       blockingZ: 4.0,
       tags: ["elevated", "cover", "blocking", "climbable", "non_standable"],
-      localPoints: rectPts(-3.65, -3.0, -1.7, -2.4),
+      localPoints: rectPts(-3.65, -3.0, -1.7, -2.55),
     },
     {
       partKey: "ne_window",
@@ -785,7 +785,7 @@ export const CENTRAL_SANCTUM_180_PREFAB: TerrainPrefabDef = {
       floorZ: 0,
       blockingZ: 4.0,
       tags: ["elevated", "cover", "blocking", "climbable", "non_standable"],
-      localPoints: rectPts(1.7, 2.4, 3.65, 3.0),
+      localPoints: rectPts(1.7, 2.55, 3.65, 3.0),
     },
     {
       partKey: "se_ladder",

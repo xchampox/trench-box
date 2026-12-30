@@ -213,6 +213,7 @@ export interface RightSidebarCallbacks {
   onToast: (message: string, tone?: ToastTone) => void;
   onOpenPasteModal: () => void;
   onLayoutResize?: () => void;
+  onInspect3D?: (target: { kind: "terrain" | "marker"; id: string }) => void;
 }
 
 const STANDARD_TERRAIN_TAGS = [
@@ -4083,6 +4084,12 @@ export class RightSidebar {
       : "";
 
     this.inspectorBodyEl.innerHTML = `
+      <div class="rs-3d-action-row">
+        <button type="button" id="ui-terr-view-3d" class="action-btn secondary-btn compact-btn rs-view-3d-btn" title="Open rotatable 3D Piece & LoS Inspector (or Alt+Click terrain on canvas)">
+          🧊 View in 3D
+        </button>
+        <span class="rs-3d-hint">Alt+Click terrain</span>
+      </div>
       ${compoundSectionHtml}
       <div class="rs-submeta" id="ui-terr-submeta"></div>
 
@@ -4138,6 +4145,12 @@ export class RightSidebar {
       }</div>
       <div class="chip-wrap">${tagChipsHtml}</div>
     `;
+
+    this.inspectorBodyEl
+      .querySelector<HTMLButtonElement>("#ui-terr-view-3d")
+      ?.addEventListener("click", () => {
+        this.callbacks.onInspect3D?.({ kind: "terrain", id: terrainId });
+      });
 
     const labelIn = this.inspectorBodyEl.querySelector<HTMLInputElement>(
       "#ui-terr-label"
@@ -4361,6 +4374,12 @@ export class RightSidebar {
     ].join("");
 
     this.inspectorBodyEl.innerHTML = `
+      <div class="rs-3d-action-row">
+        <button type="button" id="ui-mk-view-3d" class="action-btn secondary-btn compact-btn rs-view-3d-btn" title="Open rotatable 3D Piece & LoS Inspector around this marker (or Alt+Click Objective)">
+          🧊 View in 3D
+        </button>
+        <span class="rs-3d-hint">Alt+Click Objective</span>
+      </div>
       <div class="rs-submeta" id="ui-mk-submeta"></div>
 
       <div class="grid-2col">
@@ -4403,6 +4422,12 @@ export class RightSidebar {
         </select>
       </div>
     `;
+
+    this.inspectorBodyEl
+      .querySelector<HTMLButtonElement>("#ui-mk-view-3d")
+      ?.addEventListener("click", () => {
+        this.callbacks.onInspect3D?.({ kind: "marker", id: markerId });
+      });
 
     const labelIn =
       this.inspectorBodyEl.querySelector<HTMLInputElement>("#ui-mk-label")!;

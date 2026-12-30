@@ -36,6 +36,7 @@ import {
 } from "../canvasTypes";
 import {
   LOS_AND_RING_THEME,
+  OBJECTIVE_RETICLE_THEME,
   SCENARIO_TONE_STYLES,
   SIDE_TOKEN_THEME,
   XRAY_ELEVATION_THEME,
@@ -740,12 +741,125 @@ export function drawNormalTerrainMicroBadges(rc: CanvasRenderContext,
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       ctx.fillText(tag, placed.x, placed.y + 0.5);
-      if (!placed.collidedFallback) {
-        placedBoxes.push(placed.rect);
-      }
+      placedBoxes.push(placed.rect);
     }
     ctx.restore();
   }
+}
+
+/**
+ * Draws an elevation-layered, translucent hollow Objective `( + )` floor reticle at `objFloorZ`.
+ * Styled wide enough (`>= 0.72"` radius) so the outer target ring and 4 cardinal crosshair ticks
+ * stay crisp around a narrow central structural pillar, while walls/pillars/upper lofts drawn in
+ * higher elevation tiers naturally sit on top of its center.
+ */
+export function drawObjectiveFloorReticle(
+  rc: CanvasRenderContext,
+  ctx: CanvasRenderingContext2D,
+  marker: ScenarioMarker,
+  isSelected: boolean,
+  isHovered: boolean,
+  opts?: { controlledByOverride?: Side | "neutral" | "contested" }
+): void {
+  const sp = rc.worldToScreen(marker.x, marker.y);
+  const ringRadiusPx = Math.max(13, 0.72 * rc.pxPerInch);
+  const ctrl = opts?.controlledByOverride ?? marker.controlledBy;
+  const tone =
+    ctrl === "south"
+      ? OBJECTIVE_RETICLE_THEME.south
+      : ctrl === "north"
+      ? OBJECTIVE_RETICLE_THEME.north
+      : ctrl === "contested"
+      ? OBJECTIVE_RETICLE_THEME.contested
+      : OBJECTIVE_RETICLE_THEME.neutral;
+
+  ctx.save();
+  ctx.translate(sp.x, sp.y);
+
+  if (isSelected || isHovered) {
+    ctx.beginPath();
+    ctx.arc(0, 0, ringRadiusPx + 5.5, 0, Math.PI * 2);
+    ctx.strokeStyle = isSelected
+      ? OBJECTIVE_RETICLE_THEME.selectedHalo
+      : OBJECTIVE_RETICLE_THEME.hoverHalo;
+    ctx.lineWidth = 2.2;
+    ctx.stroke();
+  }
+
+  // Subtle translucent floor wash (never an opaque dark medallion)
+  ctx.beginPath();
+  ctx.arc(0, 0, ringRadiusPx, 0, Math.PI * 2);
+  ctx.fillStyle = tone.ringWash;
+  ctx.fill();
+
+  // Dark obsidian contrast casing behind outer hollow target ring & 4 outer crosshair ticks
+  const tickIn = ringRadiusPx + 1.5;
+  const tickOut = ringRadiusPx + 6.5;
+  ctx.lineCap = "round";
+  ctx.strokeStyle = OBJECTIVE_RETICLE_THEME.obsidianHalo;
+  ctx.lineWidth = 4.0;
+  ctx.beginPath();
+  ctx.arc(0, 0, ringRadiusPx, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(0, -tickIn);
+  ctx.lineTo(0, -tickOut);
+  ctx.moveTo(0, tickIn);
+  ctx.lineTo(0, tickOut);
+  ctx.moveTo(-tickIn, 0);
+  ctx.lineTo(-tickOut, 0);
+  ctx.moveTo(tickIn, 0);
+  ctx.lineTo(tickOut, 0);
+  ctx.stroke();
+
+  // Foreground hollow target ring & outer crosshair ticks
+  ctx.strokeStyle = tone.ringStroke;
+  ctx.lineWidth = 2.0;
+  ctx.beginPath();
+  ctx.arc(0, 0, ringRadiusPx, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.lineWidth = 1.8;
+  ctx.beginPath();
+  ctx.moveTo(0, -tickIn);
+  ctx.lineTo(0, -tickOut);
+  ctx.moveTo(0, tickIn);
+  ctx.lineTo(0, tickOut);
+  ctx.moveTo(-tickIn, 0);
+  ctx.lineTo(-tickOut, 0);
+  ctx.moveTo(tickIn, 0);
+  ctx.lineTo(tickOut, 0);
+  ctx.stroke();
+
+  // Inner subtle dashed guide ring
+  ctx.setLineDash([3, 3]);
+  ctx.beginPath();
+  ctx.arc(0, 0, ringRadiusPx * 0.56, 0, Math.PI * 2);
+  ctx.strokeStyle = tone.innerRingStroke;
+  ctx.lineWidth = 1.1;
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  // Crisp hollow-center crosshair `+` (naturally occluded beneath any central blocking pillar)
+  const crossR = Math.max(4, ringRadiusPx * 0.36);
+  ctx.strokeStyle = OBJECTIVE_RETICLE_THEME.obsidianHalo;
+  ctx.lineWidth = 3.0;
+  ctx.beginPath();
+  ctx.moveTo(-crossR, 0);
+  ctx.lineTo(crossR, 0);
+  ctx.moveTo(0, -crossR);
+  ctx.lineTo(0, crossR);
+  ctx.stroke();
+
+  ctx.strokeStyle = tone.crosshairStroke;
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(-crossR, 0);
+  ctx.lineTo(crossR, 0);
+  ctx.moveTo(0, -crossR);
+  ctx.lineTo(0, crossR);
+  ctx.stroke();
+
+  ctx.restore();
 }
 
 export function drawScenarioMarker(rc: CanvasRenderContext, 
@@ -754,7 +868,8 @@ export function drawScenarioMarker(rc: CanvasRenderContext,
   isSelected: boolean,
   isHovered: boolean,
   handledByScenarioOverlay = false,
-  resolvedMedallionScreen?: Point2D
+  resolvedMedallionScreen?: Point2D,
+  opts?: { skipObjectiveFloorReticle?: boolean }
 ): void {
   const sp = rc.worldToScreen(marker.x, marker.y);
   const radiusPx = Math.max(10, 0.58 * rc.pxPerInch);
@@ -765,6 +880,44 @@ export function drawScenarioMarker(rc: CanvasRenderContext,
       : marker.controlledBy === "north"
       ? SIDE_TOKEN_THEME.north.markerRim
       : "#e0b44c";
+
+  if (marker.kind === "objective") {
+    if (!opts?.skipObjectiveFloorReticle) {
+      drawObjectiveFloorReticle(rc, ctx, marker, isSelected, isHovered);
+    }
+    if (!handledByScenarioOverlay) {
+      ctx.save();
+      ctx.translate(sp.x, sp.y);
+      const medallion = formatObjectiveMedallionText({
+        idOrLabel: marker.label || marker.id,
+        controlledBy: marker.controlledBy,
+      });
+      ctx.font = "800 9.5px 'Segoe UI', system-ui, sans-serif";
+      const mw = ctx.measureText(medallion).width + 12;
+      const mh = 15;
+      const mx = resolvedMedallionScreen ? resolvedMedallionScreen.x - sp.x : 0;
+      const my = resolvedMedallionScreen
+        ? resolvedMedallionScreen.y - sp.y
+        : Math.max(13, 0.72 * rc.pxPerInch) + 11;
+      ctx.fillStyle = "rgba(11, 14, 19, 0.92)";
+      ctx.strokeStyle = rimColor;
+      ctx.lineWidth = 1.15;
+      roundRectPath(ctx, mx - mw * 0.5, my - mh * 0.5, mw, mh, 7.5);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle =
+        marker.controlledBy === "south"
+          ? "#7dd3fc"
+          : marker.controlledBy === "north"
+          ? "#fda4af"
+          : "#f3cf7a";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(medallion, mx, my + 0.5);
+      ctx.restore();
+    }
+    return;
+  }
 
   ctx.save();
   ctx.translate(sp.x, sp.y);
@@ -830,56 +983,13 @@ export function drawScenarioMarker(rc: CanvasRenderContext,
   ctx.lineWidth = 1;
   ctx.stroke();
 
-  if (marker.kind === "objective") {
-    // Crisp white-cross reticle pip inside disc (never cramming "Objective 1 (SW)" across a 12px disc)
-    const crossR = Math.max(3.5, radiusPx * 0.42);
-    ctx.strokeStyle = "#f7eed7";
-    ctx.lineWidth = 1.7;
-    ctx.beginPath();
-    ctx.moveTo(-crossR, 0);
-    ctx.lineTo(crossR, 0);
-    ctx.moveTo(0, -crossR);
-    ctx.lineTo(0, crossR);
-    ctx.stroke();
+  ctx.fillStyle = "#f7eed7";
+  ctx.font = "700 10px 'Segoe UI', system-ui, sans-serif";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(marker.label, 0, 0.5);
 
-    // Single compact medallion when not already rendered by active Scenario Overlay
-    if (!handledByScenarioOverlay) {
-      const medallion = formatObjectiveMedallionText({
-        idOrLabel: marker.label || marker.id,
-        controlledBy: marker.controlledBy,
-      });
-      ctx.font = "800 9.5px 'Segoe UI', system-ui, sans-serif";
-      const mw = ctx.measureText(medallion).width + 12;
-      const mh = 15;
-      const mx = resolvedMedallionScreen ? resolvedMedallionScreen.x - sp.x : 0;
-      const my = resolvedMedallionScreen
-        ? resolvedMedallionScreen.y - sp.y
-        : radiusPx + 11;
-      ctx.fillStyle = "rgba(11, 14, 19, 0.92)";
-      ctx.strokeStyle = rimColor;
-      ctx.lineWidth = 1.15;
-      roundRectPath(ctx, mx - mw * 0.5, my - mh * 0.5, mw, mh, 7.5);
-      ctx.fill();
-      ctx.stroke();
-      ctx.fillStyle =
-        marker.controlledBy === "south"
-          ? "#7dd3fc"
-          : marker.controlledBy === "north"
-          ? "#fda4af"
-          : "#f3cf7a";
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      ctx.fillText(medallion, mx, my + 0.5);
-    }
-  } else {
-    ctx.fillStyle = "#f7eed7";
-    ctx.font = "700 10px 'Segoe UI', system-ui, sans-serif";
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillText(marker.label, 0, 0.5);
-  }
-
-  if (marker.z !== 0 && marker.kind !== "objective") {
+  if (marker.z !== 0) {
     const zTxt = `z${formatSignedInches(marker.z)}`;
     ctx.font = "700 8.5px 'Segoe UI', system-ui, sans-serif";
     const zw = ctx.measureText(zTxt).width + 6;
@@ -1285,8 +1395,28 @@ export function drawScenarioOverlayTop(
   ];
 
   // 1. Unified Compact Objective Medallion (`⊕ OBJ 1` / `⊕ OBJ 1 • SOUTH 1:0`)
+  // + top-layer emphasis ring for highlighted / ★ PRIORITY objectives so roofed priority targets stay readable
   for (const obj of overlay.objectives) {
     const sp = rc.worldToScreen(obj.center.x, obj.center.y);
+    const hasPriorityNote = Boolean(
+      obj.badgeNote && /priority/i.test(obj.badgeNote)
+    );
+    if (obj.highlighted || hasPriorityNote) {
+      const emphR = Math.max(15, 0.78 * rc.pxPerInch);
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(sp.x, sp.y, emphR, 0, Math.PI * 2);
+      ctx.strokeStyle = OBJECTIVE_RETICLE_THEME.obsidianHalo;
+      ctx.lineWidth = 4.0;
+      ctx.stroke();
+      ctx.setLineDash(obj.highlighted ? [] : [5, 3]);
+      ctx.strokeStyle = OBJECTIVE_RETICLE_THEME.priorityHalo;
+      ctx.lineWidth = obj.highlighted ? 2.4 : 1.9;
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+    }
+
     const baseBadgeText = formatObjectiveMedallionText({
       idOrLabel: obj.objectiveId || obj.label,
       controlledBy: obj.controlledBy,

@@ -571,7 +571,7 @@ export function measureVisibleBenchTourBarRect(
 export const DEFAULT_XCOM_DOCK_RIGHT_PX = 12;
 export const DEFAULT_XCOM_DOCK_TOP_PX = 12;
 export const XCOM_DOCK_STACK_GAP_PX = 8;
-export const DEFAULT_XCOM_DOCK_WIDTH_PX = 316;
+export const DEFAULT_XCOM_DOCK_WIDTH_PX = 356;
 
 /**
  * Reads the live visible `#combat-hud-log` / `.combat-hud-log` rect inside `container`

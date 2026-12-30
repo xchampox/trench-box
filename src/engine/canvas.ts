@@ -65,13 +65,16 @@ import {
   evaluateUnitDragPermission,
   type UnitDragPermissionResult,
   shouldSuppressActiveBotHumanOverlays,
+  planTerrainAndObjectiveDrawOrder,
 } from "./canvas/canvasTypes";
 import {
   drawBoardAndGrid,
   drawDeploymentZone,
   drawTerrainPiece,
   drawCompoundTerrainGroupBadges,
-  drawXRayElevationOverlay,
+  drawXRayWalkableDeckTint,
+  drawXRayLedgeRimsAndLadderSurfaces,
+  drawXRayTerrainPills,
   drawXRayHudBanner,
 } from "./canvas/drawTerrain";
 import {
@@ -87,6 +90,7 @@ import {
   resolveFrameObjectiveMedallions,
   drawDeploymentZonePills,
   drawNormalTerrainMicroBadges,
+  drawObjectiveFloorReticle,
   drawScenarioMarker,
   drawScenarioTerrainBadges,
   drawScenarioBoardMarkers,
@@ -105,7 +109,14 @@ import {
   drawThreatVisibilityUnderlay,
   drawThreatSightlinesOverlay,
   drawDynamicFirstMovementRing,
+  drawScoutGhostsOverlay,
 } from "./canvas/drawOverlays";
+import {
+  hitTestProjectedOpposingUnit,
+  hitTestScoutGhosts,
+  snapScoutGhostPose,
+  type ScoutGhostPose,
+} from "./canvas/scoutGhosts";
 import {
   CanvasAnimationController,
   type ActiveCanvasAnimation,
@@ -177,6 +188,12 @@ export class BattlefieldCanvas {
   private animController: CanvasAnimationController;
   private replayDisplayState: MatchState | null = null;
   private replayStateVersion = 0;
+
+  // Transient Multi-Ghost Pre-Activation Scouting (`👁 SCOUT`) — zero MatchState fields, zero Undo mutations
+  private scoutGhosts = new Map<string, ScoutGhostPose>();
+  private scoutNextOrderIndex = 1;
+  private focusedScoutGhostUnitId: string | null = null;
+  private hoveredScoutTargetUnitId: string | null = null;
 
   constructor(
     container: HTMLElement,
@@ -444,6 +461,123 @@ export class BattlefieldCanvas {
     return this.replayDisplayState !== null;
   }
 
+  /* ==========================================================================
+   * Transient Multi-Ghost Pre-Activation Scouting (`👁 SCOUT`, Zero MatchState)
+   * ======================================================================== */
+
+  getScoutGhosts(): ReadonlyMap<string, ScoutGhostPose> {
+    return this.scoutGhosts;
+  }
+
+  getFocusedScoutGhostUnitId(): string | null {
+    return this.focusedScoutGhostUnitId;
+  }
+
+  getHoveredScoutTargetUnitId(): string | null {
+    return this.hoveredScoutTargetUnitId;
+  }
+
+  hasScoutGhosts(): boolean {
+    return this.scoutGhosts.size > 0;
+  }
+
+  private notifyScoutGhostsChanged(): void {
+    this.callbacks.onScoutGhostsChanged?.({
+      ghosts: this.scoutGhosts,
+      focusedUnitId: this.focusedScoutGhostUnitId,
+      hoveredTargetUnitId: this.hoveredScoutTargetUnitId,
+      cursorScreen: this.lastCursorScreen,
+    });
+  }
+
+  upsertScoutGhost(
+    unitId: string,
+    rawWorldPos: Point2D,
+    desiredRot?: number
+  ): ScoutGhostPose | null {
+    const state = this.store.getState();
+    const ruleset = this.store.getRuleset();
+    const existing = this.scoutGhosts.get(unitId);
+    const orderIndex = existing ? existing.orderIndex : this.scoutNextOrderIndex;
+    const snapped = snapScoutGhostPose({
+      state,
+      ruleset,
+      scoutGhosts: this.scoutGhosts,
+      unitId,
+      desiredPos: rawWorldPos,
+      desiredRot: desiredRot ?? existing?.rot,
+      orderIndex,
+    });
+    if (!snapped) return null;
+    if (!existing) {
+      this.scoutNextOrderIndex += 1;
+    }
+    this.scoutGhosts.set(unitId, snapped);
+    this.focusedScoutGhostUnitId = unitId;
+    this.hoveredScoutTargetUnitId = null;
+    this.notifyScoutGhostsChanged();
+    this.updateCursorStyle();
+    this.requestRender();
+    return snapped;
+  }
+
+  focusScoutGhost(unitId: string): boolean {
+    if (!this.scoutGhosts.has(unitId)) return false;
+    this.focusedScoutGhostUnitId = unitId;
+    this.hoveredScoutTargetUnitId = null;
+    this.store.selectEntity({ kind: "unit", id: unitId }, { forceFocus: true });
+    this.notifyScoutGhostsChanged();
+    this.requestRender();
+    return true;
+  }
+
+  removeScoutGhost(unitId: string): boolean {
+    if (!this.scoutGhosts.delete(unitId)) return false;
+    if (this.scoutGhosts.size === 0) {
+      this.scoutNextOrderIndex = 1;
+      this.focusedScoutGhostUnitId = null;
+      this.hoveredScoutTargetUnitId = null;
+    } else if (this.focusedScoutGhostUnitId === unitId) {
+      let latest: ScoutGhostPose | null = null;
+      for (const g of this.scoutGhosts.values()) {
+        if (!latest || g.orderIndex > latest.orderIndex) {
+          latest = g;
+        }
+      }
+      this.focusedScoutGhostUnitId = latest?.unitId ?? null;
+      this.hoveredScoutTargetUnitId = null;
+    }
+    this.notifyScoutGhostsChanged();
+    this.updateCursorStyle();
+    this.requestRender();
+    return true;
+  }
+
+  clearScoutGhosts(): boolean {
+    if (
+      this.scoutGhosts.size === 0 &&
+      this.focusedScoutGhostUnitId === null &&
+      this.hoveredScoutTargetUnitId === null
+    ) {
+      return false;
+    }
+    this.scoutGhosts.clear();
+    this.scoutNextOrderIndex = 1;
+    this.focusedScoutGhostUnitId = null;
+    this.hoveredScoutTargetUnitId = null;
+    if (this.dragState?.kind === "scout_ghost_drag") {
+      const pid = this.dragState.pointerId;
+      this.dragState = null;
+      if (this.canvas.hasPointerCapture(pid)) {
+        this.canvas.releasePointerCapture(pid);
+      }
+    }
+    this.notifyScoutGhostsChanged();
+    this.updateCursorStyle();
+    this.requestRender();
+    return true;
+  }
+
   /**
    * Clears transient pointer hover and tooltip state (e.g. on tour station jumps).
    */
@@ -600,11 +734,12 @@ export class BattlefieldCanvas {
     return canConfirmStagedMove(this.store);
   }
 
-  confirmStagedMove(): boolean {
+  confirmStagedMove(eval3DOverride?: EvaluatedMovePath3D | null): boolean {
     if (this.getGameplayDispatchLock().locked) return false;
     this.animController.snapInFlightUnitMotions();
     const res = commitStagedMoveAction({
       store: this.store,
+      eval3DOverride,
       getOverlaySpec: this.callbacks.getUnitOverlaySpec,
       onBeforeCommit: this.callbacks.onStagedMoveCommitted,
     });
@@ -737,7 +872,7 @@ export class BattlefieldCanvas {
     if (this.canvas.hasPointerCapture(pointerId)) {
       this.canvas.releasePointerCapture(pointerId);
     }
-    if (kind !== "pan" && kind !== "blocked_unit" && !wasStagedUnit) {
+    if (kind !== "pan" && kind !== "blocked_unit" && kind !== "scout_ghost_drag" && !wasStagedUnit) {
       this.store.cancelGesture();
     }
     this.callbacks.onCanvasHoverUpdate?.({
@@ -840,6 +975,10 @@ export class BattlefieldCanvas {
           hoveredUnitId: null,
           activeDragGhost: null,
         });
+        if (this.hoveredScoutTargetUnitId !== null) {
+          this.hoveredScoutTargetUnitId = null;
+          this.notifyScoutGhostsChanged();
+        }
         this.emitTelemetry();
         this.requestRender();
       }
@@ -1003,11 +1142,37 @@ export class BattlefieldCanvas {
     if (key === this.cachedDragEvalKey) {
       return this.cachedDragEval;
     }
-    const evaluated = evaluateStagedMoveGhost({
-      store: this.store,
-      staged,
-      shiftBypass: false,
-    });
+    const state = this.store.getState();
+    const act = state.activeActivation;
+    const isLockedChargeStaged = Boolean(
+      !staged.awaitingDashUnlock &&
+        !this.store.getRefereeOverride() &&
+        act &&
+        act.unitId === staged.unitId &&
+        !act.refereeOverride &&
+        (staged.dragMode === "charge" || act.movementSlot === "charge") &&
+        (act.declaredChargeTargetId || act.chargeTargetIds.length > 0) &&
+        this.callbacks.resolveLockedChargeDragEvaluation
+    );
+    const evaluated = isLockedChargeStaged
+      ? this.callbacks.resolveLockedChargeDragEvaluation!({
+          unitId: staged.unitId,
+          desiredPos: staged.desiredPos,
+          desiredZ: staged.preferredTargetZ ?? null,
+          desiredRot: staged.desiredRot,
+          maxMove: staged.maxMoveInches,
+          effectiveTerrain: staged.effectiveTerrain,
+        }) ??
+        evaluateStagedMoveGhost({
+          store: this.store,
+          staged,
+          shiftBypass: false,
+        })
+      : evaluateStagedMoveGhost({
+          store: this.store,
+          staged,
+          shiftBypass: false,
+        });
     this.cachedDragEvalKey = key;
     this.cachedDragEval = evaluated;
     return evaluated;
@@ -1171,6 +1336,36 @@ export class BattlefieldCanvas {
       return this.cachedDragEval;
     }
 
+    const isLockedChargeDrag = Boolean(
+      isActiveUnit &&
+        !refereeOverride &&
+        !this.isShiftPressed &&
+        !this.dragState.forcedMoveAtStart &&
+        state.activeActivation &&
+        state.activeActivation.unitId === profile.id &&
+        !state.activeActivation.refereeOverride &&
+        (this.dragState.dragModeAtStart === "charge" ||
+          state.activeActivation.movementSlot === "charge") &&
+        (state.activeActivation.declaredChargeTargetId ||
+          state.activeActivation.chargeTargetIds.length > 0) &&
+        this.callbacks.resolveLockedChargeDragEvaluation
+    );
+    if (isLockedChargeDrag) {
+      const lockedEval = this.callbacks.resolveLockedChargeDragEvaluation!({
+        unitId: this.dragState.unitId,
+        desiredPos: this.dragState.desiredPos,
+        desiredZ: this.dragState.preferredTargetZ ?? null,
+        desiredRot: effectiveRot,
+        maxMove,
+        effectiveTerrain: this.dragState.effectiveTerrainAtStart,
+      });
+      if (lockedEval) {
+        this.cachedDragEvalKey = key;
+        this.cachedDragEval = lockedEval;
+        return lockedEval;
+      }
+    }
+
     const rawPoints: Point2D[] = [
       this.dragState.startUnitPos,
       ...this.dragState.waypoints,
@@ -1330,12 +1525,22 @@ export class BattlefieldCanvas {
     }
 
     // Right-drag, Middle-drag, or Space + Left-drag -> Camera Pan
+    // (Short Right-Click <= 6px on an existing scout ghost removes only that ghost!)
     if (
       e.button === 2 ||
       e.button === 1 ||
       (e.button === 0 && this.isSpacePressed)
     ) {
       e.preventDefault();
+      const rightClickGhost =
+        e.button === 2 && this.scoutGhosts.size > 0
+          ? hitTestScoutGhosts(
+              world,
+              this.scoutGhosts,
+              this.store.getState(),
+              this.focusedScoutGhostUnitId
+            )
+          : null;
       this.canvas.setPointerCapture(e.pointerId);
       this.dragState = {
         kind: "pan",
@@ -1346,6 +1551,7 @@ export class BattlefieldCanvas {
         startOffsetX: this.offsetX,
         startOffsetY: this.offsetY,
         movedPx: 0,
+        rightClickScoutGhostUnitId: rightClickGhost?.unitId ?? null,
       };
       this.hideTooltip();
       this.updateCursorStyle();
@@ -1354,7 +1560,7 @@ export class BattlefieldCanvas {
 
     if (e.button !== 0) return;
 
-    // Alt + Left-Click on a unit sets transient 2.5D LoS Target without dragging
+    // Alt + Left-Click: on a unit sets transient 2.5D LoS Target; on terrain or Objective opens 3D Piece & LoS Inspector
     if (e.altKey) {
       const altHit = this.hitTestEntity(world, sx, sy);
       if (altHit?.kind === "unit") {
@@ -1376,6 +1582,13 @@ export class BattlefieldCanvas {
         this.updateCursorStyle();
         this.updateTooltip();
         this.requestRender();
+      } else if (altHit?.kind === "terrain" || altHit?.kind === "marker") {
+        e.preventDefault();
+        this.hideTooltip();
+        this.callbacks.onInspectTerrain3D?.({
+          kind: altHit.kind,
+          id: altHit.id,
+        });
       }
       return;
     }
@@ -1488,6 +1701,40 @@ export class BattlefieldCanvas {
       return;
     }
 
+    // 1.75. Transient Multi-Ghost Pre-Activation Scouting (`👁 SCOUT`): hit-test parked ghosts first
+    const scoutEligible = Boolean(this.callbacks.isScoutModeEligible?.());
+    if (scoutEligible && this.scoutGhosts.size > 0) {
+      const hitGhost = hitTestScoutGhosts(
+        world,
+        this.scoutGhosts,
+        this.store.getState(),
+        this.focusedScoutGhostUnitId
+      );
+      if (hitGhost) {
+        this.focusScoutGhost(hitGhost.unitId);
+        this.canvas.setPointerCapture(e.pointerId);
+        this.dragState = {
+          kind: "scout_ghost_drag",
+          pointerId: e.pointerId,
+          unitId: hitGhost.unitId,
+          startedFromGhost: true,
+          grabOffsetWorld: {
+            x: hitGhost.x - world.x,
+            y: hitGhost.y - world.y,
+          },
+          startScreenX: sx,
+          startScreenY: sy,
+          movedPx: 0,
+          spawnedOrMoved: false,
+          cycleStackedUnitOnClickId: null,
+        };
+        this.hideTooltip();
+        this.updateCursorStyle();
+        this.requestRender();
+        return;
+      }
+    }
+
     // 2. Hit-test entities in priority order: Unit -> Marker -> Terrain -> DZ border
     const prevSelection = this.store.getSelection();
     const hit = this.hitTestEntity(world, sx, sy);
@@ -1526,6 +1773,38 @@ export class BattlefieldCanvas {
     if (hit.kind === "unit") {
       const dragPerm = this.getUnitDragPermission(hit.id);
       if (!dragPerm.allowed) {
+        const stNow = this.store.getState();
+        const hitU = stNow.units[hit.id];
+        if (
+          scoutEligible &&
+          hitU &&
+          !isUnitNonBlocking(hitU, this.store.getRuleset().statusFlags)
+        ) {
+          this.store.selectEntity(
+            { kind: "unit", id: hit.id },
+            { forceFocus: true }
+          );
+          this.canvas.setPointerCapture(e.pointerId);
+          this.dragState = {
+            kind: "scout_ghost_drag",
+            pointerId: e.pointerId,
+            unitId: hit.id,
+            startedFromGhost: false,
+            grabOffsetWorld: {
+              x: hitU.x - world.x,
+              y: hitU.y - world.y,
+            },
+            startScreenX: sx,
+            startScreenY: sy,
+            movedPx: 0,
+            spawnedOrMoved: false,
+            cycleStackedUnitOnClickId,
+          };
+          this.hideTooltip();
+          this.updateCursorStyle();
+          this.requestRender();
+          return;
+        }
         const targetSelectId = cycleStackedUnitOnClickId ?? hit.id;
         this.store.selectEntity(
           { kind: "unit", id: targetSelectId },
@@ -1840,6 +2119,24 @@ export class BattlefieldCanvas {
         return;
       }
 
+      if (this.dragState.kind === "scout_ghost_drag") {
+        const distPx = Math.hypot(
+          sx - this.dragState.startScreenX,
+          sy - this.dragState.startScreenY
+        );
+        if (distPx > this.dragState.movedPx) {
+          this.dragState.movedPx = distPx;
+        }
+        if (shouldSuppressCanvasPickAfterDrag(this.dragState.movedPx)) {
+          this.dragState.spawnedOrMoved = true;
+          this.upsertScoutGhost(this.dragState.unitId, {
+            x: world.x + this.dragState.grabOffsetWorld.x,
+            y: world.y + this.dragState.grabOffsetWorld.y,
+          });
+        }
+        return;
+      }
+
       if (this.dragState.kind === "blocked_unit") {
         const distPx = Math.hypot(
           sx - this.dragState.startScreenX,
@@ -1993,6 +2290,29 @@ export class BattlefieldCanvas {
       });
       this.requestRender();
       return;
+    }
+
+    // Focused Scout Ghost hover: detect opposing units at their `projectedState` pose
+    if (
+      this.focusedScoutGhostUnitId &&
+      this.scoutGhosts.has(this.focusedScoutGhostUnitId)
+    ) {
+      const nextScoutTarget = hitTestProjectedOpposingUnit(
+        world,
+        this.scoutGhosts,
+        this.store.getState(),
+        this.focusedScoutGhostUnitId,
+        this.store.getRuleset().statusFlags
+      );
+      if (nextScoutTarget !== this.hoveredScoutTargetUnitId) {
+        this.hoveredScoutTargetUnitId = nextScoutTarget;
+        this.notifyScoutGhostsChanged();
+        this.requestRender();
+      }
+    } else if (this.hoveredScoutTargetUnitId !== null) {
+      this.hoveredScoutTargetUnitId = null;
+      this.notifyScoutGhostsChanged();
+      this.requestRender();
     }
 
     if (hoveredUnitId !== prevHoveredUnitId) {
@@ -2417,6 +2737,22 @@ export class BattlefieldCanvas {
       this.updateCursorStyle();
       this.requestRender();
       return;
+    } else if (kind === "scout_ghost_drag") {
+      this.dragState = null;
+      if (
+        !activeDrag.spawnedOrMoved &&
+        !activeDrag.startedFromGhost &&
+        activeDrag.cycleStackedUnitOnClickId
+      ) {
+        const nextId = activeDrag.cycleStackedUnitOnClickId;
+        const nextZ = this.store.getState().units[nextId]?.z ?? 0;
+        this.xrayCycledElevatedUnitId =
+          this.store.isXRayActive() && nextZ > 0.5 + 1e-4 ? nextId : null;
+        this.store.selectEntity(
+          { kind: "unit", id: nextId },
+          { forceFocus: true }
+        );
+      }
     } else if (kind === "blocked_unit") {
       this.dragState = null;
     } else if (kind === "pan") {
@@ -2426,11 +2762,14 @@ export class BattlefieldCanvas {
       const wasShortRightClick =
         activeDrag.panButton === 2 &&
         !shouldSuppressCanvasPickAfterDrag(activeDrag.movedPx ?? 0);
+      const rightClickGhostId = activeDrag.rightClickScoutGhostUnitId ?? null;
       this.dragState = null;
       if (wasShortLeftClick) {
         this.store.selectEntity(null);
       } else if (wasShortRightClick) {
-        if (this.callbacks.onRightClickCancelStagedReinforcement?.()) {
+        if (rightClickGhostId && this.removeScoutGhost(rightClickGhostId)) {
+          // Removed single parked scout ghost cleanly
+        } else if (this.callbacks.onRightClickCancelStagedReinforcement?.()) {
           // Canceled staged reinforcement ghost while keeping deploy_reinforcement armed
         } else if (this.store.getCombatTargeting()) {
           this.store.clearCombatTargeting();
@@ -2639,6 +2978,18 @@ export class BattlefieldCanvas {
       return;
     }
     if (this.lastCursorWorld) {
+      if (this.scoutGhosts.size > 0) {
+        const hitScoutGhost = hitTestScoutGhosts(
+          this.lastCursorWorld,
+          this.scoutGhosts,
+          this.store.getState(),
+          this.focusedScoutGhostUnitId
+        );
+        if (hitScoutGhost) {
+          this.canvas.style.cursor = "grab";
+          return;
+        }
+      }
       const ghostHover = this.hitTestParkedStagedGhost(this.lastCursorWorld);
       if (ghostHover) {
         this.canvas.style.cursor =
@@ -2666,7 +3017,9 @@ export class BattlefieldCanvas {
         return;
       }
       if (this.hovered.kind === "unit" && !this.canDragUnit(this.hovered.id)) {
-        this.canvas.style.cursor = "pointer";
+        this.canvas.style.cursor = this.callbacks.isScoutModeEligible?.()
+          ? "grab"
+          : "pointer";
         return;
       }
       this.canvas.style.cursor = "move";
@@ -2990,6 +3343,8 @@ export class BattlefieldCanvas {
       lastCursorWorld: isReplay ? null : this.lastCursorWorld,
       domTerrainTooltipActive,
       movementContourCache: this.movementContourCache,
+      scoutGhosts:
+        !isReplay && this.scoutGhosts.size > 0 ? this.scoutGhosts : undefined,
       getVisualUnitPose: (unitId: string, logicalPose: Point3D) =>
         this.animController.getVisualUnitPose(unitId, logicalPose, frameNow),
       worldToScreen: (wx: number, wy: number) => this.worldToScreen(wx, wy),
@@ -3126,28 +3481,47 @@ export class BattlefieldCanvas {
       );
     };
 
-    // Layer 4a: Ground, trench, plateau, ramp, landmark, and ruin pieces (preserving compound part order)
-    for (const piece of state.terrain) {
-      const isElevatedBridge =
-        piece.tags.includes("bridge") && piece.floorZ >= 2.0 - 1e-4;
-      if (isElevatedBridge || piece.tags.includes("smoke")) continue;
-      renderPiece(piece);
-    }
-    // Layer 4b: Elevated +2.0"+ skyway bridges above z=0 trenches, mud, and ruin walls
-    for (const piece of state.terrain) {
-      const isElevatedBridge =
-        piece.tags.includes("bridge") && piece.floorZ >= 2.0 - 1e-4;
-      if (!isElevatedBridge || piece.tags.includes("smoke")) continue;
-      renderPiece(piece);
-    }
-    // Layer 4c: Translucent billowing smoke banks softly overlaying ground terrain
-    for (const piece of state.terrain) {
-      if (!piece.tags.includes("smoke")) continue;
-      renderPiece(piece);
+    // Layer 4a–4c: Elevation-interleaved terrain polygons + Objective `( + )` floor reticles at standable `objFloorZ`
+    // (Walkable floors/plazas/hills with topZ <= objFloorZ -> Objective floor reticle -> taller walls/pillars/lofts/bridges -> smoke)
+    const terrainDrawOrder = planTerrainAndObjectiveDrawOrder(
+      state.terrain,
+      state.scenarioMarkers,
+      state.units,
+      this.store.getRuleset().movement.impassableTag || "impassable"
+    );
+    for (const item of terrainDrawOrder) {
+      if (item.kind === "terrain") {
+        renderPiece(item.piece);
+        if (xray && !item.piece.tags.includes("smoke")) {
+          drawXRayWalkableDeckTint(rc, ctx, item.piece, state.terrain);
+        }
+      } else {
+        const marker = item.marker;
+        const isSelected =
+          selection?.kind === "marker" && selection.id === marker.id;
+        const isHovered =
+          this.hovered?.kind === "marker" && this.hovered.id === marker.id;
+        const matchedObj = scenarioOverlay?.objectives.find(
+          (obj) =>
+            obj.objectiveId === marker.id ||
+            distance2D(obj.center, { x: marker.x, y: marker.y }) <= 0.75
+        );
+        drawObjectiveFloorReticle(rc, ctx, marker, isSelected, isHovered, {
+          controlledByOverride: matchedObj?.controlledBy,
+        });
+      }
     }
 
+    // Layer 4d (X-Ray geometry): Open-ledge drop-off rims & ladder fills strictly BEFORE unified post-terrain pill pass
+    const xrayClimbPillSegments = xray
+      ? drawXRayLedgeRimsAndLadderSurfaces(rc, ctx, state.terrain)
+      : null;
+
+    // Layer 4e: Unified Post-Terrain Pill Pass (ALL `Z`, `LADDER`/`RAMP`, `BREACH`/`WIN`/`DOOR`, `SHEER`, and climb pills
+    // flush strictly AFTER all terrain polygons, wall outlines, blocking pillars, Objective floor reticles, and aperture ticks)
     if (!xray && !singlePartMode) {
-      drawNormalTerrainMicroBadges(rc, 
+      drawNormalTerrainMicroBadges(
+        rc,
         ctx,
         state.terrain,
         floorPillIds,
@@ -3162,8 +3536,21 @@ export class BattlefieldCanvas {
       );
     }
 
+    if (xray) {
+      drawXRayTerrainPills(
+        rc,
+        ctx,
+        state.terrain,
+        floorPillIds,
+        frameBadgeBoxes,
+        undefined,
+        xrayClimbPillSegments ?? undefined
+      );
+    }
+
     if (!singlePartMode) {
-      drawCompoundTerrainGroupBadges(rc, 
+      drawCompoundTerrainGroupBadges(
+        rc,
         ctx,
         state.terrain,
         selectedCompoundId,
@@ -3171,15 +3558,6 @@ export class BattlefieldCanvas {
         xray,
         labelMode,
         editTerrainMode
-      );
-    }
-
-    if (xray) {
-      drawXRayElevationOverlay(rc, 
-        ctx,
-        state.terrain,
-        floorPillIds,
-        frameBadgeBoxes
       );
     }
 
@@ -3369,13 +3747,15 @@ export class BattlefieldCanvas {
               distance2D(obj.center, { x: marker.x, y: marker.y }) <= 0.75
           )
       );
-      drawScenarioMarker(rc, 
+      drawScenarioMarker(
+        rc,
         ctx,
         marker,
         isSelected,
         isHovered,
         handledByScenarioOverlay,
-        resolvedObjectiveMedallions.get(`marker:${marker.id}`)
+        resolvedObjectiveMedallions.get(`marker:${marker.id}`),
+        { skipObjectiveFloorReticle: marker.kind === "objective" }
       );
     }
 
@@ -3445,6 +3825,19 @@ export class BattlefieldCanvas {
       const botPreview = this.callbacks.getBotPreviewOverlay?.() ?? null;
       if (botPreview) {
         drawBotPreviewOverlay(rc, ctx, botPreview);
+      }
+    }
+
+    // 8.7. Transient Multi-Ghost Pre-Activation Scouting (`👁 SCOUT`) Ghosts & Focus-Gated Sightlines
+    if (!isReplay && this.scoutGhosts.size > 0) {
+      const scoutOverlay =
+        this.callbacks.getScoutCanvasOverlay?.({
+          ghosts: this.scoutGhosts,
+          focusedUnitId: this.focusedScoutGhostUnitId,
+          hoveredTargetUnitId: this.hoveredScoutTargetUnitId,
+        }) ?? null;
+      if (scoutOverlay) {
+        drawScoutGhostsOverlay(rc, ctx, scoutOverlay, frameBadgeBoxes);
       }
     }
 

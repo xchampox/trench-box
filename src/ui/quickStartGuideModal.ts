@@ -575,6 +575,10 @@ export class QuickStartGuideModal {
                 <span>2.5D X-Ray &amp; Elevation View</span>
               </div>
               <div class="qsg-hotkey-row">
+                <span class="qsg-hotkey-keys"><kbd class="tb-qsg-kbd">Alt+Click</kbd> terrain</span>
+                <span>3D Piece &amp; LoS View (or 2.5D LoS on unit)</span>
+              </div>
+              <div class="qsg-hotkey-row">
                 <span class="qsg-hotkey-keys"><kbd class="tb-qsg-kbd">T</kbd> / <kbd class="tb-qsg-kbd">L</kbd></span>
                 <span>Cycle 2.5D Threat contours / toggle Move LoS</span>
               </div>

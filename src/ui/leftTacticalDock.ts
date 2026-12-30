@@ -483,6 +483,17 @@ export interface LeftTacticalDockCallbacks {
   onModeChanged?: (isTacticalVisible: boolean) => void;
 }
 
+export interface LeftDockScoutPreviewContext {
+  projectedState: MatchState;
+  observerId: string;
+  targetUnitId: string;
+  preview: CombatPreviewContext;
+  cursorScreen: Point2D | null;
+  attackerCode: string;
+  attackerName: string;
+  isEnemyGhost: boolean;
+}
+
 export interface LeftDockHoverSnapshot {
   screenPos: Point2D | null;
   worldPos: Point2D | null;
@@ -996,7 +1007,11 @@ export class LeftTacticalDock {
       | {
           worldToScreen: (wx: number, wy: number) => Point2D;
           getPxPerInch?: () => number;
-        }
+        },
+    scoutOpts?: {
+      hasActiveScoutGhosts?: boolean;
+      scoutPreview?: LeftDockScoutPreviewContext | null;
+    }
   ): void {
     const worldToScreen =
       typeof projection === "function" ? projection : projection?.worldToScreen;
@@ -1016,6 +1031,118 @@ export class LeftTacticalDock {
     this.losSlotEl.classList.toggle("hidden", hideSightline);
     const tacticalVisible = this.isTacticalHudVisible() && !hideSightline;
 
+    const getUnitScreenRadiusPx = (prof: UnitProfile | undefined): number => {
+      if (!prof) return 14;
+      const radii = getBaseRadiiInches(prof.base);
+      return Math.max(8, Math.max(radii.rx, radii.ry) * pxPerInch);
+    };
+
+    // Transient Multi-Ghost Pre-Activation Scouting (`👁 SCOUT`) takes clean priority while ghosts are parked
+    if (scoutOpts?.hasActiveScoutGhosts && !ct && !state.pendingReaction) {
+      const sp = scoutOpts.scoutPreview ?? null;
+      if (!sp) {
+        this.renderIdleSliceUi();
+        xcomHoverCard.hide();
+        return;
+      }
+      const obsProf = findProfileInState(sp.projectedState, sp.observerId);
+      const obsU = sp.projectedState.units[sp.observerId];
+      const tgtProf = findProfileInState(sp.projectedState, sp.targetUnitId);
+      const tgtU = sp.projectedState.units[sp.targetUnitId];
+      if (!obsProf || !obsU || !tgtProf || !tgtU) {
+        this.renderIdleSliceUi();
+        xcomHoverCard.hide();
+        return;
+      }
+
+      if (tacticalVisible) {
+        const scoutLos: LoSResult25D = computeLoS25D({
+          observerProfile: obsProf,
+          observerState: obsU,
+          targetProfile: tgtProf,
+          targetState: tgtU,
+          terrain: sp.projectedState.terrain,
+          statusFlags: ruleset.statusFlags,
+          infiniteHeightTags: ruleset.los?.infiniteHeightTags,
+          unitOccluders: collectMatchStateUnitLoSOccluders(
+            sp.projectedState,
+            ruleset.statusFlags,
+            [obsProf.id, tgtProf.id]
+          ),
+        });
+        this.losOriginBadgeEl.className =
+          "left-los-origin-badge origin-ghost stage-scout";
+        this.losOriginBadgeEl.textContent = "GHOST ORIGIN • SCOUT";
+        const statusClass =
+          scoutLos.status === "CLEAR"
+            ? "los-clear"
+            : scoutLos.status === "PARTIAL"
+            ? "los-partial"
+            : "los-blocked";
+        this.losVerdictBadgeEl.className = `los-badge ${statusClass}`;
+        this.losVerdictBadgeEl.textContent = formatLoSVerdictLabel(
+          scoutLos.status
+        );
+        this.losVerdictBadgeEl.removeAttribute("aria-hidden");
+        this.losPairEl.innerHTML = `
+          <span class="los-hud-unit side-${obsProf.side}">[${escapeHtml(
+          obsProf.code
+        )}]</span>
+          <span class="los-hud-arrow">→</span>
+          <span class="los-hud-unit side-${tgtProf.side}">[${escapeHtml(
+          tgtProf.code
+        )}]</span>
+        `;
+        this.losMetricsEl.classList.remove("hidden");
+        this.losMetricsEl.innerHTML = `
+          <div><span>2D Gap</span><strong>${scoutLos.horizGap.toFixed(
+            2
+          )}"</strong></div>
+          <div><span>3D Gap</span><strong>${scoutLos.gap3D.toFixed(
+            2
+          )}"</strong></div>
+          <div class="los-span-col">
+            <span>Eye → Target Z</span>
+            <strong>${formatSignedInches(
+              scoutLos.eyeZ
+            )} → [${formatSignedInches(scoutLos.z2)}..${formatSignedInches(
+          scoutLos.z2 + scoutLos.h2
+        )}]</strong>
+          </div>
+        `;
+        this.losSliceRenderer.render(scoutLos, obsProf, tgtProf);
+      } else {
+        this.renderIdleSliceUi();
+      }
+
+      const attackerScreen = worldToScreen
+        ? worldToScreen(obsU.x, obsU.y)
+        : null;
+      const targetScreen = worldToScreen
+        ? worldToScreen(tgtU.x, tgtU.y)
+        : sp.cursorScreen;
+      const blastRadiusPx =
+        (sp.preview.action.parsed.blastRadiusInches ?? 0) * pxPerInch;
+      xcomHoverCard.update(
+        {
+          cursorScreen: sp.cursorScreen ?? targetScreen,
+          attackerScreen,
+          targetScreen,
+          targetBaseRadiusPx: getUnitScreenRadiusPx(tgtProf),
+          blastRadiusPx,
+          attackerBaseRadiusPx: getUnitScreenRadiusPx(obsProf),
+          targetLocked: false,
+          scoutPreview: {
+            attackerCode: sp.attackerCode,
+            attackerName: sp.attackerName,
+            isEnemyGhost: sp.isEnemyGhost,
+          },
+        },
+        sp.preview
+      );
+      return;
+    }
+
     const sel = this.store.getSelection();
     const selectedUnitId = sel?.kind === "unit" ? sel.id : null;
 
@@ -1032,12 +1159,6 @@ export class LeftTacticalDock {
       combatTargeting: ct,
       stagedGhost,
     });
-
-    const getUnitScreenRadiusPx = (prof: UnitProfile | undefined): number => {
-      if (!prof) return 14;
-      const radii = getBaseRadiiInches(prof.base);
-      return Math.max(8, Math.max(radii.rx, radii.ry) * pxPerInch);
-    };
 
     const pendingPreInjury = getPendingCombatPreInjury(state);
     const updateStep2PreInjuryCard = (): boolean => {
