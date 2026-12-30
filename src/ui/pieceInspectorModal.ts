@@ -2,6 +2,7 @@ import {
   clampInspector3DCamera,
   DEFAULT_INSPECTOR_3D_CAMERA,
   extractInspectableCompound,
+  formatInspectorZRangeLabel,
   renderPieceInspector3D,
   type InspectableCompoundResult,
   type Inspector3DCamera,
@@ -247,9 +248,9 @@ export class PieceInspectorModal {
     const partCount = compound.pieces.length;
     const partText =
       partCount === 1 ? "1 part" : `${partCount} parts`;
-    this.subtitleEl.textContent = `Z ${formatSignedInches(
-      compound.bounds.minZ
-    )} → ${formatSignedInches(compound.bounds.maxZ)} • ${partText}`;
+    this.subtitleEl.textContent = `${formatInspectorZRangeLabel(
+      compound.bounds
+    )} • ${partText}`;
 
     this.cutawayBtn.classList.toggle("active", this.cutawayUpperFloors);
     this.openingsBtn.classList.toggle("active", this.highlightApertures);

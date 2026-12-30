@@ -1,16 +1,20 @@
 import {
   collectMatchStateUnitLoSOccluders,
+  collectSegmentEdgeParamTs,
   computeLoS25D,
   distance2D,
   distanceToPolygonEdges,
+  distanceToSegment,
   getBaseRadiiInches,
   getEffectiveSilhouetteHeight,
+  getPolygonEdgeOutwardNormal,
   getUnitBodyCoreRadiusInches,
   isNonStandableBarrierPiece,
   isUnitNonBlocking,
   pointInPolygon,
   polygonCentroid,
   roundCoord,
+  signedPolygonArea2,
 } from "../geometry";
 import type {
   LoSResult25D,
@@ -26,6 +30,7 @@ import type {
 import {
   BOARD_MAT_THEME,
   INSPECTOR_3D_MASONRY_THEME,
+  INSPECTOR_3D_VOLUME_PLUME_THEME,
   LOS_AND_RING_THEME,
   OBJECTIVE_RETICLE_THEME,
   SCOUT_GHOST_THEME,
@@ -218,6 +223,238 @@ export function resolveTerrainPieceVerticalBounds(
 
 export const CUTAWAY_GROUND_WALL_STUMP_Z = 1.4;
 export const WALL_QUAD_SUBDIVISION_MAX_INCHES = 1.25;
+export const SUNKEN_FLOOR_Z_SEAM_TOL = 0.05;
+export const SUNKEN_XY_SEAM_TOL = 0.05;
+export const SKY_HIGH_LOS_VOLUME_MIN_BLOCKING_Z = 20;
+export const SKY_HIGH_PLUME_CLEARANCE_ABOVE_SOLID_IN = 1.5;
+export const SKY_HIGH_PLUME_MIN_HEIGHT_IN = 5.0;
+
+/**
+ * Rules-agnostic detector for infinite-height / sky-high non-standable LoS volume
+ * blockers (`blockingZ >= 20"`), driven strictly by numeric elevation properties.
+ */
+export function isSkyHighLoSVolumePiece(piece: TerrainPiece): boolean {
+  return (
+    piece.blockingZ >= SKY_HIGH_LOS_VOLUME_MIN_BLOCKING_Z &&
+    piece.floorZ < SKY_HIGH_LOS_VOLUME_MIN_BLOCKING_Z
+  );
+}
+
+/**
+ * Returns the tallest `< 20"` solid/standable terrain top elevation among `pieces`
+ * (minimum `0"`), used to cap sky-high obscuring volumes cleanly above local cover/ruins.
+ */
+export function computeMaxSolidNonSkyTopZ(
+  pieces: readonly TerrainPiece[]
+): number {
+  let maxTop = 0;
+  for (const p of pieces) {
+    if (isSkyHighLoSVolumePiece(p)) continue;
+    const vb = resolveTerrainPieceVerticalBounds(p);
+    if (vb.topZ < SKY_HIGH_LOS_VOLUME_MIN_BLOCKING_Z && vb.topZ > maxTop) {
+      maxTop = vb.topZ;
+    }
+  }
+  return roundCoord(maxTop);
+}
+
+/**
+ * Computes the 3D Inspector visual extrusion top elevation for a piece (`M7F.9b`):
+ * - Regular `< 20"` terrain returns its true engine `topZ`.
+ * - Sky-high non-standable LoS volume blockers (`blockingZ >= 20"`) clamp visually to
+ *   `Math.max(maxSolidNonSkyTopZ + 1.5, baseZ + 5.0)` so camera framing stays tight.
+ */
+export function resolveInspectorVisualTopZ(
+  piece: TerrainPiece,
+  contextPieces: readonly TerrainPiece[]
+): number {
+  const vb = resolveTerrainPieceVerticalBounds(piece);
+  if (!isSkyHighLoSVolumePiece(piece)) {
+    return vb.topZ;
+  }
+  const baseZ = vb.bottomZ;
+  const maxSolidNonSkyTopZ = computeMaxSolidNonSkyTopZ(contextPieces);
+  return roundCoord(
+    Math.max(
+      maxSolidNonSkyTopZ + SKY_HIGH_PLUME_CLEARANCE_ABOVE_SOLID_IN,
+      baseZ + SKY_HIGH_PLUME_MIN_HEIGHT_IN
+    )
+  );
+}
+
+/**
+ * Formats the header Z-range label for the 3D Inspector, showing `∞` when the
+ * compound includes a sky-high obscuring LoS volume (`blockingZ >= 20"`).
+ */
+export function formatInspectorZRangeLabel(
+  bounds: Pick<
+    InspectableCompoundBounds,
+    "minZ" | "maxZ" | "rawMaxZ" | "hasInfiniteHeightVolume"
+  >
+): string {
+  const isInfinite =
+    Boolean(bounds.hasInfiniteHeightVolume) ||
+    (bounds.rawMaxZ !== undefined &&
+      bounds.rawMaxZ >= SKY_HIGH_LOS_VOLUME_MIN_BLOCKING_Z);
+  const maxLabel = isInfinite ? "∞" : formatSignedInches(bounds.maxZ);
+  return `Z ${formatSignedInches(bounds.minZ)} → ${maxLabel}`;
+}
+
+export interface EdgeInterval {
+  t0: number;
+  t1: number;
+}
+
+/**
+ * True when `piece` is a walkable recessed basin / sunken trench cavity (`floorZ < 0`).
+ */
+export function isSunkenBasinPiece(piece: TerrainPiece): boolean {
+  return resolveTerrainPieceVerticalBounds(piece).isSunken;
+}
+
+/**
+ * Subtracts interior edge intervals `[t0, t1]` along edge `edgeIndex` of a sunken
+ * basin polygon that abut or lie inside any co-level sunken peer (`|ΔfloorZ| <= 0.05"`
+ * within `<= seamTolerance` XY, default `0.05"`), handling full shared miter seams,
+ * partial T-junction overlaps, and overlapping bays so multi-bay trenches extrude
+ * strictly along their outer perimeter as one continuous excavated channel.
+ */
+export function computeSunkenExteriorEdgeIntervals(
+  piece: TerrainPiece,
+  edgeIndex: number,
+  peers: readonly TerrainPiece[],
+  seamTolerance = SUNKEN_XY_SEAM_TOL
+): EdgeInterval[] {
+  const pts = piece.points;
+  const n = pts.length;
+  if (n < 3 || edgeIndex < 0 || edgeIndex >= n || !isSunkenBasinPiece(piece)) {
+    return [];
+  }
+
+  const v0 = pts[edgeIndex];
+  const v1 = pts[(edgeIndex + 1) % n];
+  const edgeLen = distance2D(v0, v1);
+  if (edgeLen <= 1e-5) return [];
+
+  const matchingPeers = peers.filter(
+    (other) =>
+      other.id !== piece.id &&
+      other.points.length >= 3 &&
+      isSunkenBasinPiece(other) &&
+      Math.abs(other.floorZ - piece.floorZ) <= SUNKEN_FLOOR_Z_SEAM_TOL + 1e-6
+  );
+  if (matchingPeers.length === 0) {
+    return [{ t0: 0, t1: 1 }];
+  }
+
+  const isCCW = signedPolygonArea2(pts) >= 0;
+  const nOut = getPolygonEdgeOutwardNormal(v0, v1, isCCW);
+  const dx = v1.x - v0.x;
+  const dy = v1.y - v0.y;
+  const lenSq = dx * dx + dy * dy;
+
+  const rawTs: number[] = [0, 1];
+  const peerEdgeMeta: Array<{
+    peer: TerrainPiece;
+    edges: Array<{ a: Point2D; b: Point2D; nOut: Point2D }>;
+  }> = [];
+
+  for (const peer of matchingPeers) {
+    const oPts = peer.points;
+    const oCCW = signedPolygonArea2(oPts) >= 0;
+    const oEdges: Array<{ a: Point2D; b: Point2D; nOut: Point2D }> = [];
+    for (let j = 0; j < oPts.length; j++) {
+      const oa = oPts[j];
+      const ob = oPts[(j + 1) % oPts.length];
+      oEdges.push({
+        a: oa,
+        b: ob,
+        nOut: getPolygonEdgeOutwardNormal(oa, ob, oCCW),
+      });
+      collectSegmentEdgeParamTs(v0, v1, oa, ob, rawTs);
+      // Project peer vertices within XY seam tolerance so tiny-gap T-junctions split cleanly
+      if (distanceToSegment(oa, v0, v1) <= seamTolerance + 1e-4) {
+        const t = ((oa.x - v0.x) * dx + (oa.y - v0.y) * dy) / lenSq;
+        if (t > 1e-5 && t < 1 - 1e-5) rawTs.push(t);
+      }
+      if (distanceToSegment(ob, v0, v1) <= seamTolerance + 1e-4) {
+        const t = ((ob.x - v0.x) * dx + (ob.y - v0.y) * dy) / lenSq;
+        if (t > 1e-5 && t < 1 - 1e-5) rawTs.push(t);
+      }
+    }
+    peerEdgeMeta.push({ peer, edges: oEdges });
+  }
+
+  rawTs.sort((a, b) => a - b);
+  const uniqueTs: number[] = [];
+  for (const t of rawTs) {
+    const clamped = Math.max(0, Math.min(1, t));
+    if (
+      uniqueTs.length === 0 ||
+      clamped - uniqueTs[uniqueTs.length - 1] > 1e-5
+    ) {
+      uniqueTs.push(clamped);
+    }
+  }
+  if (uniqueTs[0] !== 0) uniqueTs[0] = 0;
+  if (uniqueTs[uniqueTs.length - 1] !== 1) {
+    uniqueTs[uniqueTs.length - 1] = 1;
+  }
+
+  const kept: EdgeInterval[] = [];
+  for (let k = 0; k < uniqueTs.length - 1; k++) {
+    const t0 = uniqueTs[k];
+    const t1 = uniqueTs[k + 1];
+    if ((t1 - t0) * edgeLen <= 1e-4) continue;
+
+    const tMid = (t0 + t1) * 0.5;
+    const mid: Point2D = {
+      x: v0.x + dx * tMid,
+      y: v0.y + dy * tMid,
+    };
+    const tightProbe: Point2D = {
+      x: mid.x + nOut.x * 0.005,
+      y: mid.y + nOut.y * 0.005,
+    };
+
+    let isInteriorSeam = false;
+    for (const { peer, edges } of peerEdgeMeta) {
+      if (
+        pointInPolygon(mid, peer.points) ||
+        pointInPolygon(tightProbe, peer.points)
+      ) {
+        isInteriorSeam = true;
+        break;
+      }
+      for (const oe of edges) {
+        const d = distanceToSegment(mid, oe.a, oe.b);
+        if (d > seamTolerance + 1e-5) continue;
+        // Require opposing outward normals so perpendicular corners stay intact
+        const normDot = nOut.x * oe.nOut.x + nOut.y * oe.nOut.y;
+        if (normDot >= -0.5) continue;
+        const seamProbe: Point2D = {
+          x: mid.x + nOut.x * (d + 0.005),
+          y: mid.y + nOut.y * (d + 0.005),
+        };
+        if (pointInPolygon(seamProbe, peer.points)) {
+          isInteriorSeam = true;
+          break;
+        }
+      }
+      if (isInteriorSeam) break;
+    }
+
+    if (!isInteriorSeam) {
+      if (kept.length > 0 && Math.abs(t0 - kept[kept.length - 1].t1) <= 1e-4) {
+        kept[kept.length - 1].t1 = t1;
+      } else {
+        kept.push({ t0, t1 });
+      }
+    }
+  }
+
+  return kept;
+}
 
 /**
  * Predicate for `cutawayUpperFloors`: hides/ghosts overhanging slabs/bridges (`(undersideZ ?? 0) > 0`)
@@ -249,9 +486,15 @@ export interface CutawayVerticalBoundsResult {
  */
 export function resolveCutawayEffectiveVerticalBounds(
   piece: TerrainPiece,
-  cutawayUpperFloors: boolean
+  cutawayUpperFloors: boolean,
+  contextPieces?: readonly TerrainPiece[]
 ): CutawayVerticalBoundsResult {
   const bounds = resolveTerrainPieceVerticalBounds(piece);
+  const isSkyHigh = isSkyHighLoSVolumePiece(piece);
+  const cappedTopZ =
+    isSkyHigh && contextPieces
+      ? resolveInspectorVisualTopZ(piece, contextPieces)
+      : bounds.topZ;
   const isCutawayGhosted = cutawayUpperFloors && isPieceCutawayGhosted(piece);
   const isWallOrPillar =
     piece.partRole === "wall" ||
@@ -261,11 +504,12 @@ export function resolveCutawayEffectiveVerticalBounds(
   const shouldClampToStump =
     cutawayUpperFloors &&
     !isCutawayGhosted &&
+    !isSkyHigh &&
     !bounds.isHollow &&
     !bounds.isSunken &&
     !bounds.isFlatFootprint &&
     piece.floorZ < 2.0 - 1e-4 &&
-    bounds.topZ > CUTAWAY_GROUND_WALL_STUMP_Z + 1e-4 &&
+    cappedTopZ > CUTAWAY_GROUND_WALL_STUMP_Z + 1e-4 &&
     isWallOrPillar;
 
   return {
@@ -274,7 +518,7 @@ export function resolveCutawayEffectiveVerticalBounds(
     isClampedToStump: shouldClampToStump,
     effectiveTopZ: shouldClampToStump
       ? CUTAWAY_GROUND_WALL_STUMP_Z
-      : bounds.topZ,
+      : cappedTopZ,
   };
 }
 
@@ -698,7 +942,12 @@ export interface InspectableCompoundBounds {
   minY: number;
   maxY: number;
   minZ: number;
+  /** Visual/camera-framed max Z (capping `blockingZ >= 20"` sky-high volumes). */
   maxZ: number;
+  /** True engine-truth max Z before visual plume capping. */
+  rawMaxZ?: number;
+  /** True when any primary piece in the compound is a sky-high volume (`blockingZ >= 20"`). */
+  hasInfiniteHeightVolume?: boolean;
   cx: number;
   cy: number;
   cz: number;
@@ -820,7 +1069,10 @@ export function extractInspectableCompound(
       (seedPiece.partRole === "trench_lane" ||
         (seedPiece.floorZ < -0.1 && seedPiece.tags.includes("trench")))
   );
-  const seedIsSmoke = Boolean(seedPiece?.tags.includes("smoke"));
+  const seedIsSkyVolume = Boolean(
+    seedPiece &&
+      (seedPiece.tags.includes("smoke") || isSkyHighLoSVolumePiece(seedPiece))
+  );
 
   if (seedPiece) {
     const queue: TerrainPiece[] = [seedPiece];
@@ -832,7 +1084,12 @@ export function extractInspectableCompound(
 
       for (const other of terrain) {
         if (compoundIds.has(other.id) || other.points.length < 3) continue;
-        if (other.tags.includes("smoke") && !seedIsSmoke) continue;
+        if (
+          (other.tags.includes("smoke") || isSkyHighLoSVolumePiece(other)) &&
+          !seedIsSkyVolume
+        ) {
+          continue;
+        }
 
         const sameCompoundId = Boolean(
           cur.compoundId &&
@@ -861,19 +1118,22 @@ export function extractInspectableCompound(
     }
   }
 
-  // Compute primary compound bounding box
+  // Compute primary compound XY bounds first so nearby context can inform sky-high plume capping
   let minX = Number.POSITIVE_INFINITY;
   let maxX = Number.NEGATIVE_INFINITY;
   let minY = Number.POSITIVE_INFINITY;
   let maxY = Number.NEGATIVE_INFINITY;
   let minZ = 0;
   let maxZ = 1.5;
+  let rawMaxZ = 1.5;
+  let hasInfiniteHeightVolume = false;
 
   if (pieces.length > 0) {
     for (const p of pieces) {
       const vb = resolveTerrainPieceVerticalBounds(p);
       if (vb.bottomZ < minZ) minZ = vb.bottomZ;
-      if (vb.topZ > maxZ) maxZ = vb.topZ;
+      if (vb.topZ > rawMaxZ) rawMaxZ = vb.topZ;
+      if (isSkyHighLoSVolumePiece(p)) hasInfiniteHeightVolume = true;
       for (const pt of p.points) {
         if (pt.x < minX) minX = pt.x;
         if (pt.x > maxX) maxX = pt.x;
@@ -888,6 +1148,7 @@ export function extractInspectableCompound(
     maxY = objectiveMarker.y + 3.0;
     minZ = Math.min(0, objectiveMarker.z);
     maxZ = Math.max(2.5, objectiveMarker.z + 2.0);
+    rawMaxZ = maxZ;
   }
 
   const baseBox = { minX, maxX, minY, maxY };
@@ -909,6 +1170,12 @@ export function extractInspectableCompound(
   }
 
   const allTerrainForObj = [...pieces, ...nearbyPieces];
+  if (pieces.length > 0) {
+    for (const p of pieces) {
+      const visTop = resolveInspectorVisualTopZ(p, allTerrainForObj);
+      if (visTop > maxZ) maxZ = visTop;
+    }
+  }
   const objectives: Array<{ marker: ScenarioMarker; objFloorZ: number }> = [];
   for (const m of state.scenarioMarkers) {
     if (m.kind !== "objective") continue;
@@ -926,7 +1193,8 @@ export function extractInspectableCompound(
       impassableTag
     );
     objectives.push({ marker: m, objFloorZ });
-    if (objFloorZ > maxZ) maxZ = objFloorZ + 0.5;
+    if (objFloorZ + 0.5 > maxZ) maxZ = objFloorZ + 0.5;
+    if (objFloorZ + 0.5 > rawMaxZ) rawMaxZ = objFloorZ + 0.5;
   }
 
   const cx = roundCoord((minX + maxX) * 0.5);
@@ -957,6 +1225,8 @@ export function extractInspectableCompound(
       maxY: roundCoord(maxY),
       minZ: roundCoord(minZ),
       maxZ: roundCoord(maxZ),
+      rawMaxZ: roundCoord(rawMaxZ),
+      hasInfiniteHeightVolume,
       cx,
       cy,
       cz,
@@ -1167,7 +1437,7 @@ export interface Inspector3DRenderOptions {
 interface RenderQuad3D {
   points: Point3D[];
   fill: string;
-  stroke: string;
+  stroke: string | null;
   lineWidth: number;
   dash?: number[];
   alpha?: number;
@@ -1199,12 +1469,12 @@ export function resolvePiece3DMaterial(
 ): MaterialColors3D {
   const isNonStandable =
     isNonStandableBarrierPiece(piece) || piece.tags.includes("non_standable");
-  if (piece.tags.includes("smoke")) {
+  if (piece.tags.includes("smoke") || isSkyHighLoSVolumePiece(piece)) {
     return {
-      topFill: "rgba(148, 163, 184, 0.24)",
-      sideFillLight: "rgba(148, 163, 184, 0.16)",
-      sideFillDark: "rgba(100, 116, 139, 0.20)",
-      stroke: TERRAIN_MATERIAL_THEME.smoke.sliceStroke,
+      topFill: INSPECTOR_3D_VOLUME_PLUME_THEME.topWashFill,
+      sideFillLight: INSPECTOR_3D_VOLUME_PLUME_THEME.sideFillLight,
+      sideFillDark: INSPECTOR_3D_VOLUME_PLUME_THEME.sideFillDark,
+      stroke: INSPECTOR_3D_VOLUME_PLUME_THEME.rimStroke,
       isNonStandableRim: false,
     };
   }
@@ -1683,13 +1953,17 @@ function draw3DCylinder(input: {
 
 export interface Inspector3DPlacedLabel {
   id: string;
-  kind: "unit" | "aperture";
+  kind: "unit" | "aperture" | "plume";
   text: string;
   rect: ScreenRect;
 }
 
 export interface Inspector3DRenderSummary {
   drawnFaceCount: number;
+  /** Number of sunken trench vertical wall sub-quads emitted after interior miter culling (`M7F.9b`). */
+  sunkenWallQuadCount: number;
+  /** Number of sky-high (`blockingZ >= 20"`) obscuring volumes rendered with capped plume height. */
+  cappedPlumeCount: number;
   unitCount: number;
   downReferenceCageCount: number;
   drawnBreachVolumeCount: number;
@@ -1778,12 +2052,23 @@ export function renderPieceInspector3D(
   const allTerrainFlat = allPieces.map((e) => e.piece);
 
   const quads: RenderQuad3D[] = [];
+  let sunkenWallQuadCount = 0;
+  let cappedPlumeCount = 0;
+  const pendingPlumeLabels: Array<{
+    id: string;
+    text: string;
+    anchor: Point2D;
+    wisps: Array<{ a: Point3D; b: Point3D }>;
+    alpha: number;
+  }> = [];
 
   for (const { piece, isNearby } of allPieces) {
     if (piece.points.length < 3) continue;
+    const isSkyHigh = isSkyHighLoSVolumePiece(piece);
     const cutaway = resolveCutawayEffectiveVerticalBounds(
       piece,
-      cutawayUpperFloors
+      cutawayUpperFloors,
+      allTerrainFlat
     );
     const vb = cutaway.bounds;
     const ghostedByCutaway = cutaway.isCutawayGhosted;
@@ -1798,12 +2083,76 @@ export function renderPieceInspector3D(
     const isSolidOpaquePiece =
       !isNearby &&
       !ghostedByCutaway &&
+      !isSkyHigh &&
       !piece.tags.includes("smoke") &&
       !vb.isFlatFootprint &&
       !vb.isSunken;
 
     if (isLadder) {
       // Ladders are drawn in a dedicated crisp structural sub-pass
+      continue;
+    }
+
+    if (isSkyHigh) {
+      cappedPlumeCount += 1;
+      const plumeAlpha = isNearby ? 0.28 : ghostedByCutaway ? 0.14 : 0.72;
+      // Translucent vertical volume walls up to capped `effectiveTopZ` (never opaque occluders)
+      for (let i = 0; i < pts.length; i++) {
+        const next = (i + 1) % pts.length;
+        const p0 = pts[i];
+        const p1 = pts[next];
+        const shadeLight = p1.x - p0.x + (p1.y - p0.y) >= 0;
+        quads.push({
+          points: [
+            { x: p0.x, y: p0.y, z: vb.bottomZ },
+            { x: p1.x, y: p1.y, z: vb.bottomZ },
+            { x: p1.x, y: p1.y, z: effectiveTopZ },
+            { x: p0.x, y: p0.y, z: effectiveTopZ },
+          ],
+          fill: shadeLight ? mat.sideFillLight : mat.sideFillDark,
+          stroke: mat.stroke,
+          lineWidth: 1.0,
+          dash: [4, 3],
+          alpha: plumeAlpha,
+          layerBias: 0.45,
+          isSolidOccluder: false,
+        });
+      }
+      // Open-topped dashed cap rim signaling infinite upward extent
+      quads.push({
+        points: pts.map((p) => ({ x: p.x, y: p.y, z: effectiveTopZ })),
+        fill: mat.topFill,
+        stroke: INSPECTOR_3D_VOLUME_PLUME_THEME.rimStroke,
+        lineWidth: 1.25,
+        dash: [4, 3],
+        alpha: plumeAlpha,
+        layerBias: 0.5,
+        isSolidOccluder: false,
+      });
+      // Rising vertical wisp ticks at up to 4 perimeter vertices
+      const wispStep = Math.max(1, Math.floor(pts.length / 4));
+      const wisps: Array<{ a: Point3D; b: Point3D }> = [];
+      for (let i = 0; i < pts.length && wisps.length < 4; i += wispStep) {
+        const wp = pts[i];
+        wisps.push({
+          a: { x: wp.x, y: wp.y, z: effectiveTopZ },
+          b: { x: wp.x, y: wp.y, z: effectiveTopZ + 0.55 },
+        });
+      }
+      const pc = polygonCentroid(pts);
+      const topAnchor = projectPoint3D(
+        { x: pc.x, y: pc.y, z: effectiveTopZ + 0.35 },
+        centroid,
+        camera,
+        viewport
+      );
+      pendingPlumeLabels.push({
+        id: `plume:${piece.id}`,
+        text: "↑ ∞",
+        anchor: { x: topAnchor.x, y: topAnchor.y },
+        wisps,
+        alpha: isNearby ? 0.58 : 0.96,
+      });
       continue;
     }
 
@@ -1851,34 +2200,56 @@ export function renderPieceInspector3D(
     }
 
     if (vb.isSunken) {
-      // Recessed trench floor at `bottomZ` (< 0) + inner trench walls rising to z = 0
+      // Continuous recessed trench floor fill (no interior seam strokes dividing bays)
       quads.push({
         points: pts.map((p) => ({ x: p.x, y: p.y, z: vb.bottomZ })),
         fill: mat.topFill,
-        stroke: mat.stroke,
-        lineWidth: 1.15,
+        stroke: null,
+        lineWidth: 0,
         alpha: baseAlpha,
         layerBias: -1.5,
       });
+      // Extrude vertical basin walls & z = 0 top rim strokes strictly along exterior intervals
       for (let i = 0; i < pts.length; i++) {
+        const exteriorIntervals = computeSunkenExteriorEdgeIntervals(
+          piece,
+          i,
+          allTerrainFlat
+        );
+        if (exteriorIntervals.length === 0) continue;
+
         const next = (i + 1) % pts.length;
         const p0 = pts[i];
         const p1 = pts[next];
-        const shadeLight = p1.x - p0.x - (p1.y - p0.y) >= 0;
-        const subWalls = subdivideVerticalWallQuad(p0, p1, vb.bottomZ, 0);
-        for (const sw of subWalls) {
-          quads.push({
-            points: sw.points,
-            fill: shadeLight ? mat.sideFillLight : mat.sideFillDark,
-            stroke: mat.stroke,
-            lineWidth: 0.85,
-            alpha: baseAlpha,
-            layerBias: -1.2,
-            edgeStrokeMask:
-              subWalls.length > 1
-                ? [true, sw.isLastSegment, true, sw.isFirstSegment]
-                : undefined,
-          });
+        const edx = p1.x - p0.x;
+        const edy = p1.y - p0.y;
+        const shadeLight = edx - edy >= 0;
+
+        for (const iv of exteriorIntervals) {
+          const a: Point2D = {
+            x: p0.x + edx * iv.t0,
+            y: p0.y + edy * iv.t0,
+          };
+          const b: Point2D = {
+            x: p0.x + edx * iv.t1,
+            y: p0.y + edy * iv.t1,
+          };
+          const subWalls = subdivideVerticalWallQuad(a, b, vb.bottomZ, 0);
+          for (const sw of subWalls) {
+            sunkenWallQuadCount += 1;
+            quads.push({
+              points: sw.points,
+              fill: shadeLight ? mat.sideFillLight : mat.sideFillDark,
+              stroke: mat.stroke,
+              lineWidth: 0.85,
+              alpha: baseAlpha,
+              layerBias: -1.2,
+              edgeStrokeMask:
+                subWalls.length > 1
+                  ? [true, sw.isLastSegment, true, sw.isFirstSegment]
+                  : undefined,
+            });
+          }
         }
       }
       continue;
@@ -2770,6 +3141,61 @@ export function renderPieceInspector3D(
     ctx.restore();
   }
 
+  // Rising wisp ticks & `↑ ∞` pills for capped sky-high obscuring volumes
+  for (const plume of pendingPlumeLabels) {
+    ctx.save();
+    ctx.globalAlpha = plume.alpha;
+    ctx.strokeStyle = INSPECTOR_3D_VOLUME_PLUME_THEME.wispStroke;
+    ctx.lineWidth = 1.0;
+    ctx.setLineDash([2, 2]);
+    ctx.beginPath();
+    for (const w of plume.wisps) {
+      const sa = projectPoint3D(w.a, centroid, camera, viewport);
+      const sb = projectPoint3D(w.b, centroid, camera, viewport);
+      ctx.moveTo(sa.x, sa.y);
+      ctx.lineTo(sb.x, sb.y);
+    }
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    ctx.font = "800 8.5px 'Segoe UI', system-ui, sans-serif";
+    const tw = ctx.measureText(plume.text).width + 8;
+    const th = 13;
+    const placed = placeViewportClampedFloatingPill({
+      anchor: plume.anchor,
+      pillWidth: tw,
+      pillHeight: th,
+      viewportWidth: W,
+      viewportHeight: Math.max(60, H - 24),
+      occupiedRects: occupiedLabelRects,
+      insetPx: 8,
+      gapPx: 3,
+      preferredNudgeY: "up",
+      meta: { kind: "badge", id: plume.id, text: plume.text },
+    });
+    occupiedLabelRects.push(placed.rect);
+    placedLabels.push({
+      id: plume.id,
+      kind: "plume",
+      text: plume.text,
+      rect: placed.rect,
+    });
+
+    roundRectPath(ctx, placed.x - tw * 0.5, placed.y - th * 0.5, tw, th, 4);
+    ctx.fillStyle = INSPECTOR_3D_VOLUME_PLUME_THEME.pillBg;
+    ctx.fill();
+    ctx.strokeStyle = INSPECTOR_3D_VOLUME_PLUME_THEME.pillBorder;
+    ctx.lineWidth = 1;
+    ctx.setLineDash([3, 2]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = INSPECTOR_3D_VOLUME_PLUME_THEME.pillFg;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(plume.text, placed.x, placed.y + 0.5);
+    ctx.restore();
+  }
+
   // 9. Active 3D `computeLoS25D` Sightline Rays & Exact 3D Hit / Occlusion Pins
   for (const trace of rayTraces) {
     const sEye = projectPoint3D(trace.eyePoint, centroid, camera, viewport);
@@ -3007,6 +3433,8 @@ export function renderPieceInspector3D(
 
   return {
     drawnFaceCount: projectedQuads.length,
+    sunkenWallQuadCount,
+    cappedPlumeCount,
     unitCount: unitEntries.length,
     downReferenceCageCount,
     drawnBreachVolumeCount,

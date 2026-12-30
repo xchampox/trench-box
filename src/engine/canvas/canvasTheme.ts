@@ -770,3 +770,18 @@ export const INSPECTOR_3D_MASONRY_THEME = {
     breachFrameFillXRay: "rgba(34, 211, 238, 0.16)",
   },
 } as const;
+
+/**
+ * Rules-agnostic visual tokens for capped sky-high / infinite-height obscuring
+ * LoS volumes (`blockingZ >= 20"`) in `pieceInspector3d.ts` (`M7F.9b`).
+ */
+export const INSPECTOR_3D_VOLUME_PLUME_THEME = {
+  sideFillLight: "rgba(148, 163, 184, 0.16)",
+  sideFillDark: "rgba(100, 116, 139, 0.21)",
+  topWashFill: "rgba(203, 213, 225, 0.08)",
+  rimStroke: "rgba(203, 213, 225, 0.62)",
+  wispStroke: "rgba(226, 232, 240, 0.44)",
+  pillBg: "rgba(12, 16, 24, 0.90)",
+  pillBorder: "rgba(203, 213, 225, 0.68)",
+  pillFg: "#e2e8f0",
+} as const;
